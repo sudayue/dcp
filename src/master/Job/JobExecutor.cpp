@@ -5,6 +5,7 @@
 
 #include "JobExecutor.h"
 
+#include <algorithm>
 #include <exception>
 #include <utility>
 
@@ -28,7 +29,7 @@ bool JobExecutor::Start()
     if (m_started) {
         return true;
     }
-    if (m_options.workerThreads == 0 || m_options.queueCapacity == 0) {
+    if (m_options.workerThreads == 0 || m_options.queueCapacity == 0 || m_options.queueMaxPayloadBytes == 0) {
         return false;
     }
 
@@ -57,17 +58,21 @@ bool JobExecutor::Start()
     return true;
 }
 
-bool JobExecutor::TrySubmit(std::function<void()> execute, std::function<void()> cancel)
+bool JobExecutor::TrySubmit(std::function<void()> execute, std::function<void()> cancel, std::size_t payloadBytes)
 {
     if (!execute || !cancel) {
         return false;
     }
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        if (!m_started || !m_accepting || m_queue.size() >= m_options.queueCapacity) {
+        // 条数与字节两道上限任一耗尽即拒绝：闭包各持一份完整输入，只限条数无法约束内存。
+        // 拒绝路径不入账，因此无需回滚；只有 push_back 成功才计入 m_queuedBytes
+        if (!m_started || !m_accepting || m_queue.size() >= m_options.queueCapacity ||
+            m_queuedBytes + payloadBytes > m_options.queueMaxPayloadBytes) {
             return false;
         }
-        m_queue.push_back({std::move(execute), std::move(cancel)});
+        m_queuedBytes += payloadBytes;
+        m_queue.push_back({std::move(execute), std::move(cancel), payloadBytes});
     }
     m_taskCondition.notify_one();
     return true;
@@ -90,7 +95,9 @@ void JobExecutor::Stop()
         m_started = false;
         m_accepting = false;
         m_stopping = true;
+        // swap 把全部排队任务移出队列，字节预算随之清零；取消回调在锁外执行
         cancelledTasks.swap(m_queue);
+        m_queuedBytes = 0;
         workers.swap(m_workers);
     }
 
@@ -116,6 +123,17 @@ std::size_t JobExecutor::QueuedTaskCount() const
     return m_queue.size();
 }
 
+std::size_t JobExecutor::QueuedPayloadBytes() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_queuedBytes;
+}
+
+void JobExecutor::ReleaseBudgetLocked(std::size_t payloadBytes)
+{
+    m_queuedBytes -= std::min(m_queuedBytes, payloadBytes);
+}
+
 void JobExecutor::RunWorker()
 {
     while (true) {
@@ -131,6 +149,8 @@ void JobExecutor::RunWorker()
             }
             task = std::move(m_queue.front());
             m_queue.pop_front();
+            // Task 已离开队列，其字节占用同时结算；仍在锁内，与 TrySubmit 的入账互斥
+            ReleaseBudgetLocked(task.payloadBytes);
         }
         InvokeNoThrow(task.execute);
     }

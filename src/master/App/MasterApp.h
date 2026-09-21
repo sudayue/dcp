@@ -36,20 +36,18 @@
 #include <memory>
 #include <string>
 
+#include "Http/HttpServer.h"
 #include "Job/JobOptions.h"
 #include "Worker/WorkerOptions.h"
 #include "Runtime/RuntimeDbOptions.h"
 
 namespace dcp {
 
-// 前向声明：北向网关与 httplib 封装的完整类型仅在 MasterApp.cpp 中使用
+// 前向声明：北向网关的完整类型仅在 MasterApp.cpp 中使用
 class HttpGateway;
-class HttpServer;
 
 inline constexpr int kDefaultMasterHttpPort = 8710;
 inline constexpr int kDefaultMasterControlPort = 8711;
-/// 北向 HTTP 工作线程数：须大于同步 calculate 在途上限，为探针与短请求保留线程余量
-inline constexpr int kDefaultMasterHttpWorkerThreads = 32;
 
 /** @brief Master 到 Worker 的 RPC Channel 超时配置 */
 struct MasterChannelOptions
@@ -78,7 +76,9 @@ struct MasterAppOptions
 {
     int port = kDefaultMasterHttpPort;
     int workerControlPort = kDefaultMasterControlPort;
-    int httpWorkerThreads = kDefaultMasterHttpWorkerThreads;
+    /// 北向 HTTP 监听与资源上限（线程数、监听地址、待处理队列、请求体字节）；
+    /// 默认值由 HttpServerOptions 单点定义，由 MasterConfig 从 YAML 覆盖
+    HttpServerOptions http;
     MasterInitConfig masterConfig;
     bool readyOnStart = true;  ///< 分布式 Master 启动完成后自动发布 ready；Standalone 延迟到 Worker 就绪
 };

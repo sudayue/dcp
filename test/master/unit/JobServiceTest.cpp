@@ -90,6 +90,61 @@ TEST_F(JobServiceTest, RejectsInvalidOrNotStartedRequestWithoutCreatingJob)
     EXPECT_EQ(0U, service.JobCount());
 }
 
+TEST_F(JobServiceTest, RejectsOversizedPayloadBeforeParsing)
+{
+    JobRegistry registry;
+    WorkerService workers({}, m_runtimeDb);
+    RegisterRoute(workers);
+    std::atomic<int> calls{0};
+    JobServiceOptions options;
+    options.maxPayloadBytes = 64;
+    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const ExecutionCommand&) {
+                           calls.fetch_add(1, std::memory_order_relaxed);
+                           return ExecutionOutcome::Succeeded("{}", "ok");
+                       }),
+                       options);
+    ASSERT_TRUE(service.Start());
+
+    // 合法 JSON 但超限：按长度廉价拒绝，不解析、不建 Job、不占排队字节预算
+    const std::string oversizedPayload = R"({"pad":")" + std::string(4096, 'x') + R"("})";
+    const RouteJobStartResult rejected = service.StartJob("model/7", oversizedPayload);
+    EXPECT_EQ(JobStartCode::kInvalidArgument, rejected.code);
+    EXPECT_EQ("JSON payload 超过大小上限", rejected.message);
+    EXPECT_TRUE(rejected.jobId.empty());
+    EXPECT_EQ(0U, service.JobCount());
+
+    // 同步入口同样先做长度拒绝，不得依赖北向 HTTP 已做上限校验
+    const auto syncRejected = service.Calculate(Command(oversizedPayload));
+    EXPECT_EQ(ExecutionCode::kInvalidArgument, syncRejected.Code());
+    EXPECT_EQ("JSON payload 超过大小上限", syncRejected.Message());
+    EXPECT_EQ(0, calls.load(std::memory_order_relaxed));
+
+    // 未超限仍正常受理，证明上限没有误伤合法请求
+    EXPECT_EQ(JobStartCode::kOk, service.StartJob("model/7", "{}").code);
+    service.Stop();
+}
+
+TEST_F(JobServiceTest, RejectsZeroPayloadLimitAtConstruction)
+{
+    JobRegistry registry;
+    WorkerService workers({}, m_runtimeDb);
+    JobServiceOptions options;
+    options.maxPayloadBytes = 0;
+    EXPECT_THROW(JobService(registry, workers, MakePort([](const WorkerDispatchTarget&, const ExecutionCommand&) {
+                                return ExecutionOutcome::Succeeded("{}", "ok");
+                            }),
+                            options),
+                 std::invalid_argument);
+
+    JobServiceOptions zeroBudget;
+    zeroBudget.executor.queueMaxPayloadBytes = 0;
+    EXPECT_THROW(JobService(registry, workers, MakePort([](const WorkerDispatchTarget&, const ExecutionCommand&) {
+                                return ExecutionOutcome::Succeeded("{}", "ok");
+                            }),
+                            zeroBudget),
+                 std::invalid_argument);
+}
+
 TEST_F(JobServiceTest, AcceptedAsyncJobCallsRunOnceAndStoresSuccess)
 {
     JobRegistry registry;

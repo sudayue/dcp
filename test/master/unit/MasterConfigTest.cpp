@@ -1,6 +1,7 @@
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
+#include <string>
 
 #include <gtest/gtest.h>
 
@@ -35,7 +36,7 @@ TEST(MasterConfigTest, BuildsTypedOptionsAndRejectsInvalidPort)
     const MasterProcessConfig config = LoadMasterProcessConfig(path);
     EXPECT_EQ(9000, config.appOptions.port);
     EXPECT_EQ(9001, config.appOptions.workerControlPort);
-    EXPECT_EQ(33, config.appOptions.httpWorkerThreads);
+    EXPECT_EQ(33, config.appOptions.http.workerThreads);
     EXPECT_EQ(5U, config.appOptions.masterConfig.jobService.maxInflightCalculations);
     EXPECT_EQ(std::chrono::milliseconds(12000), config.appOptions.masterConfig.workerService.heartbeatTimeout);
     EXPECT_EQ(std::chrono::milliseconds(14000), config.appOptions.masterConfig.jobRegistry.terminalRetention);
@@ -82,6 +83,52 @@ TEST(MasterConfigTest, RejectsInvalidRetentionAndResultBudgetBoundaries)
     std::filesystem::remove(path);
 }
 
+TEST(MasterConfigTest, LoadsHttpAndPayloadLimits)
+{
+    const auto path = std::filesystem::temp_directory_path() / "dcp_master_config_limits_test.yaml";
+    {
+        std::ofstream output(path);
+        output << "master:\n"
+                  "  http:\n"
+                  "    listen_address: \"127.0.0.1\"\n"
+                  "    max_queued_requests: 64\n"
+                  "    payload_max_bytes: 1024\n"
+                  "  max_payload_bytes: 512\n"
+                  "  job_executor:\n"
+                  "    queue_max_payload_bytes: 2048\n";
+    }
+    const MasterProcessConfig config = LoadMasterProcessConfig(path);
+    EXPECT_EQ("127.0.0.1", config.appOptions.http.listenAddress);
+    EXPECT_EQ(64U, config.appOptions.http.maxQueuedRequests);
+    EXPECT_EQ(1024U, config.appOptions.http.payloadMaxLength);
+    EXPECT_EQ(512U, config.appOptions.masterConfig.jobService.maxPayloadBytes);
+    EXPECT_EQ(2048U, config.appOptions.masterConfig.jobService.executor.queueMaxPayloadBytes);
+    std::filesystem::remove(path);
+}
+
+TEST(MasterConfigTest, RejectsInconsistentPayloadLimits)
+{
+    const auto path = std::filesystem::temp_directory_path() / "dcp_master_config_limits_invalid_test.yaml";
+    const auto expectRejected = [&path](const std::string& yaml) {
+        {
+            std::ofstream output(path);
+            output << yaml;
+        }
+        EXPECT_THROW(LoadMasterProcessConfig(path), std::runtime_error);
+    };
+
+    // 排队字节预算容不下一份最大输入：大输入永远无法入队，属不可能配置
+    expectRejected("master:\n  max_payload_bytes: 4096\n  job_executor:\n    queue_max_payload_bytes: 1024\n");
+    // 0 在 cpp-httplib / 预算语义中均意味着“不限制”或“不可用”，不得静默接受
+    expectRejected("master:\n  http:\n    max_queued_requests: 0\n");
+    expectRejected("master:\n  http:\n    payload_max_bytes: 0\n");
+    expectRejected("master:\n  http:\n    listen_address: \"\"\n");
+    expectRejected("master:\n  max_payload_bytes: 0\n");
+    expectRejected("master:\n  job_executor:\n    queue_max_payload_bytes: 0\n");
+
+    std::filesystem::remove(path);
+}
+
 TEST(MasterConfigTest, UsesAppDefaultsWhenFieldsAreMissing)
 {
     const auto path = std::filesystem::temp_directory_path() / "dcp_master_config_defaults_test.yaml";
@@ -95,9 +142,16 @@ TEST(MasterConfigTest, UsesAppDefaultsWhenFieldsAreMissing)
 
     EXPECT_EQ(directOptions.port, config.appOptions.port);
     EXPECT_EQ(directOptions.workerControlPort, config.appOptions.workerControlPort);
-    EXPECT_EQ(directOptions.httpWorkerThreads, config.appOptions.httpWorkerThreads);
+    EXPECT_EQ(directOptions.http.workerThreads, config.appOptions.http.workerThreads);
+    EXPECT_EQ(directOptions.http.listenAddress, config.appOptions.http.listenAddress);
+    EXPECT_EQ(directOptions.http.maxQueuedRequests, config.appOptions.http.maxQueuedRequests);
+    EXPECT_EQ(directOptions.http.payloadMaxLength, config.appOptions.http.payloadMaxLength);
     EXPECT_EQ(directOptions.masterConfig.jobService.maxInflightCalculations,
               config.appOptions.masterConfig.jobService.maxInflightCalculations);
+    EXPECT_EQ(directOptions.masterConfig.jobService.maxPayloadBytes,
+              config.appOptions.masterConfig.jobService.maxPayloadBytes);
+    EXPECT_EQ(directOptions.masterConfig.jobService.executor.queueMaxPayloadBytes,
+              config.appOptions.masterConfig.jobService.executor.queueMaxPayloadBytes);
     std::filesystem::remove(path);
 }
 

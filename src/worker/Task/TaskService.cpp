@@ -62,13 +62,15 @@ struct TaskService::Impl
 
     ExecutionOutcome Calculate(const ExecutionCommand& command)
     {
-        const nlohmann::json payload = nlohmann::json::parse(command.payloadJson, nullptr, false);
-        if (payload.is_discarded() || !payload.is_object()) {
-            return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "JSON payload 无效");
-        }
+        // Permit 先于解析取得：计算槽限流必须覆盖 DOM 解析阶段，否则超大输入
+        // 可在不占槽的情况下耗尽内存与 CPU；解析失败时 Permit 由 RAII 自动释放
         auto permit = TryAcquire();
         if (!permit.has_value()) {
             return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Worker 并发容量已满");
+        }
+        const nlohmann::json payload = nlohmann::json::parse(command.payloadJson, nullptr, false);
+        if (payload.is_discarded() || !payload.is_object()) {
+            return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "JSON payload 无效");
         }
         const auto target = plugins.Select(command.target);
         if (!target.has_value()) {

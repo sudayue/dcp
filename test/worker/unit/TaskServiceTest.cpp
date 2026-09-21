@@ -177,6 +177,25 @@ TEST_F(TaskServiceTest, CapacityGateRejectsConcurrentCalculate)
     EXPECT_EQ(execution_contract::ExecutionCode::kSucceeded, first.Code());
 }
 
+TEST_F(TaskServiceTest, AcquiresPermitBeforeParsingPayload)
+{
+    m_runtime.Block();
+    auto first = execution_contract::ExecutionOutcome::Failed(execution_contract::ExecutionCode::kInternal, "未执行");
+    std::thread caller([&]() { first = m_taskService->Calculate(Command("model/acoustic/12", "{}")); });
+    ASSERT_TRUE(m_runtime.WaitEntered());
+
+    // Permit 已耗尽：即使 payload 超大且非法，也必须是容量拒绝而不是解析结果，
+    // 证明计算槽限流覆盖 DOM 解析阶段（解析发生在取 Permit 之后）
+    const std::string oversizedInvalidPayload(4 * 1024 * 1024, 'x');
+    const auto rejected = m_taskService->Calculate(Command("model/acoustic/12", oversizedInvalidPayload));
+    EXPECT_EQ(execution_contract::ExecutionCode::kUnavailable, rejected.Code());
+    EXPECT_EQ("Worker 并发容量已满", rejected.Message());
+
+    m_runtime.Release();
+    caller.join();
+    EXPECT_EQ(execution_contract::ExecutionCode::kSucceeded, first.Code());
+}
+
 TEST_F(TaskServiceTest, StopWaitsForActiveCalculateAndRejectsLaterCalls)
 {
     m_runtime.Block();

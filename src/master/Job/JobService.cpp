@@ -61,8 +61,14 @@ JobService::JobService(JobRegistry& jobRegistry, WorkerService& workerService, J
     if (m_options.executor.workerThreads == 0 || m_options.executor.queueCapacity == 0) {
         throw std::invalid_argument("JobExecutor 线程数和队列容量必须大于 0");
     }
+    if (m_options.executor.queueMaxPayloadBytes == 0) {
+        throw std::invalid_argument("JobExecutor 排队字节预算必须大于 0");
+    }
     if (m_options.maxInflightCalculations == 0) {
         throw std::invalid_argument("同步计算在途上限必须大于 0");
+    }
+    if (m_options.maxPayloadBytes == 0) {
+        throw std::invalid_argument("单次输入字节上限必须大于 0");
     }
     m_options.sweepInterval = std::clamp(m_options.sweepInterval, std::chrono::milliseconds(1), kMaximumSweepInterval);
 }
@@ -74,6 +80,10 @@ JobService::~JobService()
 
 RouteJobStartResult JobService::StartJob(const std::string& routeKey, const std::string& payloadJson)
 {
+    // 廉价长度拒绝先于 DOM 解析：超大输入不应付出解析成本，也不应占用排队字节预算
+    if (payloadJson.size() > m_options.maxPayloadBytes) {
+        return {JobStartCode::kInvalidArgument, "JSON payload 超过大小上限", ""};
+    }
     const nlohmann::json payload = nlohmann::json::parse(payloadJson, nullptr, false);
     if (!IsValidRouteKey(routeKey) || payload.is_discarded() || !payload.is_object()) {
         return {JobStartCode::kInvalidArgument, "route_key 或 JSON payload 无效", ""};
@@ -90,7 +100,8 @@ RouteJobStartResult JobService::StartJob(const std::string& routeKey, const std:
 
         const bool submitted = m_executor.TrySubmit(
             [this, jobId, routeKey, payloadJson]() { ExecuteAsync(jobId, routeKey, payloadJson); },
-            [this, jobId]() { m_jobRegistry.FailPendingJob(jobId, "Master 正在停止，任务未开始执行"); });
+            [this, jobId]() { m_jobRegistry.FailPendingJob(jobId, "Master 正在停止，任务未开始执行"); },
+            payloadJson.size());
         if (!submitted) {
             m_jobRegistry.RemovePendingJob(jobId);
             return {JobStartCode::kUnavailable, "异步任务队列已满或正在停止，请稍后重试", ""};
@@ -116,6 +127,11 @@ ExecutionOutcome JobService::Calculate(const ExecutionCommand& command)
 
 ExecutionOutcome JobService::Run(const ExecutionCommand& command)
 {
+    // 同步入口同样先做廉价长度拒绝：JobService 是可复用服务，不得依赖北向 HTTP
+    // 已经做过 payload 上限校验
+    if (command.payloadJson.size() > m_options.maxPayloadBytes) {
+        return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "JSON payload 超过大小上限");
+    }
     const nlohmann::json payload = nlohmann::json::parse(command.payloadJson, nullptr, false);
     if (payload.is_discarded() || !payload.is_object()) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "JSON payload 无效");

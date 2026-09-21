@@ -18,12 +18,36 @@
 #include "Log/Log.h"
 
 namespace dcp {
+namespace {
+
+/**
+ * @brief 校验监听与资源上限配置
+ * @throws std::invalid_argument 任一上限为 0 时；0 在 cpp-httplib 中意味着“不限制”，
+ *   会使待处理队列与停机排空时延无界，因此不得静默接受
+ */
+HttpServerOptions ValidateOptions(HttpServerOptions options)
+{
+    if (options.workerThreads <= 0) {
+        throw std::invalid_argument("北向 HTTP 线程数必须大于 0");
+    }
+    if (options.listenAddress.empty()) {
+        throw std::invalid_argument("北向 HTTP 监听地址不得为空");
+    }
+    if (options.maxQueuedRequests == 0) {
+        throw std::invalid_argument("北向 HTTP 待处理请求上限必须大于 0（0 在 cpp-httplib 中表示不限制）");
+    }
+    if (options.payloadMaxLength == 0) {
+        throw std::invalid_argument("北向 HTTP 请求体上限必须大于 0");
+    }
+    return options;
+}
+
+}  // namespace
+
 struct HttpServer::Impl
 {
-    explicit Impl(int workerThreads)
-        : m_workerThreads(workerThreads > 0 ? workerThreads : throw std::invalid_argument("北向 HTTP 线程数必须大于 0"))
-    {
-    }
+    explicit Impl(HttpServerOptions options) : m_options(ValidateOptions(std::move(options))) {}
+
     enum class State
     {
         kNew,
@@ -33,7 +57,7 @@ struct HttpServer::Impl
 
     mutable std::mutex m_lifecycleMutex;
     State m_state = State::kNew;
-    int m_workerThreads;
+    HttpServerOptions m_options;
     httplib::Server m_server;
     std::thread m_listenThread;
 };
@@ -48,12 +72,23 @@ constexpr auto kListenReadyTimeout = std::chrono::seconds(5);
 
 }  // namespace
 
-HttpServer::HttpServer(int workerThreads) : m_impl(std::make_unique<Impl>(workerThreads))
+HttpServer::HttpServer(int workerThreads) : HttpServer(HttpServerOptions{workerThreads}) {}
+
+HttpServer::HttpServer(HttpServerOptions options) : m_impl(std::make_unique<Impl>(std::move(options)))
 {
     // httplib 默认池为 max(8, 硬件核数-1)，且默认读写超时不约束 handler 执行时长：
     // 慢 Worker 计算会让线程挂满 channel 超时，故线程池大小必须显式配置
-    const auto threadCount = static_cast<std::size_t>(m_impl->m_workerThreads);
-    m_impl->m_server.new_task_queue = [threadCount]() { return new httplib::ThreadPool(threadCount); };
+    const auto threadCount = static_cast<std::size_t>(m_impl->m_options.workerThreads);
+    // ThreadPool(n, max_n, mqr)：max_n = n 禁用动态扩线程，使并发度可预测；
+    // mqr > 0 才有待处理队列上限（默认 0 不限制，会使 Join 排空无界）
+    const auto maxQueuedRequests = m_impl->m_options.maxQueuedRequests;
+    m_impl->m_server.new_task_queue = [threadCount, maxQueuedRequests]() {
+        return new httplib::ThreadPool(threadCount, threadCount, maxQueuedRequests);
+    };
+
+    // httplib 默认请求体上限为 100 MiB，不是本项目的内存预算；改为显式配置值，
+    // 使超大载荷在读取阶段就被拒绝，不进入 handler 与 DOM 解析
+    m_impl->m_server.set_payload_max_length(m_impl->m_options.payloadMaxLength);
 
     // httplib 默认开启 SO_REUSEPORT，会允许两个进程绑定同一端口；改回与原 brpc 一致的
     // SO_REUSEADDR，保证端口被占用时 Start 立即失败
@@ -100,8 +135,8 @@ bool HttpServer::Start(int port)
         return false;
     }
     // 先同步绑定端口，端口占用等错误可立即返回 false
-    if (!m_impl->m_server.bind_to_port("0.0.0.0", port)) {
-        ERRLOG("北向 HTTP 端口绑定失败：%d", port);
+    if (!m_impl->m_server.bind_to_port(m_impl->m_options.listenAddress, port)) {
+        ERRLOG("北向 HTTP 端口绑定失败：%s:%d", m_impl->m_options.listenAddress.c_str(), port);
         return false;
     }
 
