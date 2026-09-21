@@ -67,4 +67,10 @@ std::size_t JobRegistry::TotalResultBytes() const
     return m_table.TotalResultBytes();
 }
 
+std::size_t JobRegistry::TotalErrorBytes() const
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    return m_table.TotalErrorBytes();
+}
+
 }  // namespace dcp

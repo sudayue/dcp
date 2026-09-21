@@ -6,12 +6,16 @@
 #include "JobTable.h"
 
 #include <algorithm>
+#include <string_view>
 #include <utility>
 
 namespace dcp {
 namespace {
 
 constexpr const char* kResultStorageLimitMessage = "任务结果超过 Master 存储限制";
+
+/// 错误文本被截断时追加的固定后缀，使调用方能识别文案不完整
+constexpr std::string_view kErrorMessageTruncatedSuffix = "...[truncated]";
 
 }  // namespace
 
@@ -59,6 +63,9 @@ bool JobTable::CompleteJob(const std::string& jobId, const execution_contract::E
     if (job == m_jobs.end() || IsTerminal(job->second.state)) {
         return false;
     }
+    // 进入终态前强制数量硬上限，不依赖后台清扫的批量限速；
+    // 本作业尚未终态，不在 m_terminalJobs 中，不会被自己触发的淘汰误删
+    EnforceTerminalCapacity();
     JobRecord& record = job->second;
     if (!outcome.IsSucceeded()) {
         FailRecord(&record, outcome.Message().empty() ? "异步计算失败" : outcome.Message(), now);
@@ -70,7 +77,7 @@ bool JobTable::CompleteJob(const std::string& jobId, const execution_contract::E
     }
     record.state = JobState::kSucceeded;
     record.progressPercent = 100;
-    record.errorMessage.clear();
+    ReleaseErrorBytes(&record);
     record.updatedAt = now;
     MarkTerminal(&record, now);
     return true;
@@ -82,6 +89,7 @@ bool JobTable::FailPendingJob(const std::string& jobId, const std::string& error
     if (job == m_jobs.end() || job->second.state != JobState::kPending) {
         return false;
     }
+    EnforceTerminalCapacity();
     FailRecord(&job->second, errorMessage, now);
     return true;
 }
@@ -120,6 +128,24 @@ std::size_t JobTable::TotalResultBytes() const
     return m_totalResultBytes;
 }
 
+std::size_t JobTable::TotalErrorBytes() const
+{
+    return m_totalErrorBytes;
+}
+
+void JobTable::EnforceTerminalCapacity()
+{
+    while (!m_terminalJobs.empty() && m_terminalJobs.size() >= m_options.maxTerminalJobs) {
+        const std::string oldestJobId = m_terminalJobs.begin()->second;
+        const std::size_t sizeBeforeRemoval = m_terminalJobs.size();
+        RemoveJob(oldestJobId);
+        if (m_terminalJobs.size() >= sizeBeforeRemoval) {
+            // 终态索引与主表不一致时 RemoveJob 不会缩小索引；退出而不是无限循环
+            break;
+        }
+    }
+}
+
 bool JobTable::IsTerminal(JobState state)
 {
     return state == JobState::kSucceeded || state == JobState::kFailed;
@@ -129,7 +155,7 @@ void JobTable::FailRecord(JobRecord* record, const std::string& errorMessage, Jo
 {
     record->state = JobState::kFailed;
     record->progressPercent = 100;
-    record->errorMessage = errorMessage.empty() ? "任务执行失败" : errorMessage;
+    SetErrorMessage(record, errorMessage.empty() ? "任务执行失败" : errorMessage);
     record->updatedAt = now;
     MarkTerminal(record, now);
 }
@@ -149,6 +175,12 @@ bool JobTable::StoreResult(JobRecord* record, const std::string& resultJson)
     const std::size_t oldResultBytes = record->resultJson.size();
     if (newResultBytes > m_options.maxResultBytesPerJob) {
         ClearResult(record);
+        return false;
+    }
+    // 不可能装入时直接失败，**不淘汰任何旧数据**：淘汰既救不了本次提交（总额仍不够），
+    // 又会白白丢弃已保留的成功结果。该分支仅在直接构造出单结果上限 > 总预算的
+    // 不一致选项时可达（YAML 入口已拒绝这种组合）
+    if (newResultBytes > m_options.maxTotalResultBytes) {
         return false;
     }
     const std::size_t additionalBytes = newResultBytes > oldResultBytes ? newResultBytes - oldResultBytes : 0;
@@ -190,6 +222,31 @@ void JobTable::ClearResult(JobRecord* record)
     record->resultJson.clear();
 }
 
+std::string JobTable::TruncateErrorMessage(const std::string& errorMessage) const
+{
+    if (errorMessage.size() <= m_options.maxErrorMessageBytes) {
+        return errorMessage;
+    }
+    // 保留前缀 + 固定后缀，总长仍不超上限；上限小于后缀长时只留后缀
+    const std::size_t suffixLength = kErrorMessageTruncatedSuffix.size();
+    const std::size_t keptLength =
+        m_options.maxErrorMessageBytes > suffixLength ? m_options.maxErrorMessageBytes - suffixLength : 0;
+    return errorMessage.substr(0, keptLength) + std::string(kErrorMessageTruncatedSuffix);
+}
+
+void JobTable::SetErrorMessage(JobRecord* record, const std::string& errorMessage)
+{
+    ReleaseErrorBytes(record);
+    record->errorMessage = TruncateErrorMessage(errorMessage);
+    m_totalErrorBytes += record->errorMessage.size();
+}
+
+void JobTable::ReleaseErrorBytes(JobRecord* record)
+{
+    m_totalErrorBytes -= std::min(m_totalErrorBytes, record->errorMessage.size());
+    record->errorMessage.clear();
+}
+
 void JobTable::RemoveJob(const std::string& jobId)
 {
     const auto job = m_jobs.find(jobId);
@@ -200,6 +257,7 @@ void JobTable::RemoveJob(const std::string& jobId)
         m_terminalJobs.erase({*job->second.finishedAt, jobId});
     }
     ClearResult(&job->second);
+    ReleaseErrorBytes(&job->second);
     m_jobs.erase(job);
 }
 

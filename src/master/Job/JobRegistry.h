@@ -36,6 +36,8 @@ public:
     std::size_t JobCount() const;
     std::size_t CleanupTerminalJobs();
     std::size_t TotalResultBytes() const;
+    /** @brief 当前保留的错误文本字节总数 */
+    std::size_t TotalErrorBytes() const;
 
 private:
     mutable bthread::Mutex m_mutex;

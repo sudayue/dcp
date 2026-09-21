@@ -36,6 +36,8 @@ MasterProcessConfig LoadMasterProcessConfig(const std::filesystem::path& path)
     reader.Fill("master.job_registry.max_result_bytes_per_job",
                 appOptions.masterConfig.jobRegistry.maxResultBytesPerJob);
     reader.Fill("master.job_registry.max_total_result_bytes", appOptions.masterConfig.jobRegistry.maxTotalResultBytes);
+    reader.Fill("master.job_registry.max_error_message_bytes",
+                appOptions.masterConfig.jobRegistry.maxErrorMessageBytes);
     reader.Fill("master.job_registry.cleanup_batch_size", appOptions.masterConfig.jobRegistry.cleanupBatchSize);
     reader.Fill("master.job_executor.worker_threads", appOptions.masterConfig.jobService.executor.workerThreads);
     reader.Fill("master.job_executor.queue_capacity", appOptions.masterConfig.jobService.executor.queueCapacity);
@@ -62,6 +64,7 @@ MasterProcessConfig LoadMasterProcessConfig(const std::filesystem::path& path)
         appOptions.masterConfig.jobRegistry.maxTotalResultBytes == 0 ||
         appOptions.masterConfig.jobRegistry.maxResultBytesPerJob >
             appOptions.masterConfig.jobRegistry.maxTotalResultBytes ||
+        appOptions.masterConfig.jobRegistry.maxErrorMessageBytes == 0 ||
         appOptions.masterConfig.jobRegistry.cleanupBatchSize == 0 || jobService.executor.workerThreads == 0 ||
         jobService.executor.queueCapacity == 0 || jobService.executor.queueMaxPayloadBytes == 0 ||
         // 排队字节预算必须能容下至少一份最大输入，否则大输入永远无法入队

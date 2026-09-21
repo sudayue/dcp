@@ -125,6 +125,8 @@ TEST(MasterConfigTest, RejectsInconsistentPayloadLimits)
     expectRejected("master:\n  http:\n    listen_address: \"\"\n");
     expectRejected("master:\n  max_payload_bytes: 0\n");
     expectRejected("master:\n  job_executor:\n    queue_max_payload_bytes: 0\n");
+    // 错误文本上限为 0 会使任何失败都无法保留文案
+    expectRejected("master:\n  job_registry:\n    max_error_message_bytes: 0\n");
 
     std::filesystem::remove(path);
 }
@@ -152,6 +154,8 @@ TEST(MasterConfigTest, UsesAppDefaultsWhenFieldsAreMissing)
               config.appOptions.masterConfig.jobService.maxPayloadBytes);
     EXPECT_EQ(directOptions.masterConfig.jobService.executor.queueMaxPayloadBytes,
               config.appOptions.masterConfig.jobService.executor.queueMaxPayloadBytes);
+    EXPECT_EQ(directOptions.masterConfig.jobRegistry.maxErrorMessageBytes,
+              config.appOptions.masterConfig.jobRegistry.maxErrorMessageBytes);
     std::filesystem::remove(path);
 }
 
