@@ -207,5 +207,42 @@ TEST_F(WorkerClientTest, EmptyEndpointIsTransportFailure)
     EXPECT_EQ(ExecutionCode::kTransportFailure, m_client->Calculate({}, Command()).Code());
 }
 
+TEST_F(WorkerClientTest, RemoveChannelByKeyIsIdempotent)
+{
+    // 未缓存的目标：按 key 移除返回 false 且不抛，计数为 0
+    EXPECT_FALSE(m_client->RemoveChannel(Target()));
+    EXPECT_EQ(0U, m_client->ChannelCount());
+
+    // 建立缓存后按 key 移除成功；重复移除幂等
+    const auto entry = WorkerClientTestPeer::Acquire(*m_client, Target());
+    ASSERT_TRUE(entry != nullptr);
+    EXPECT_EQ(1U, m_client->ChannelCount());
+    EXPECT_TRUE(m_client->RemoveChannel(Target()));
+    EXPECT_EQ(0U, m_client->ChannelCount());
+    EXPECT_FALSE(m_client->RemoveChannel(Target()));
+    EXPECT_EQ(0U, m_client->ChannelCount());
+}
+
+TEST_F(WorkerClientTest, LateRemovalOfOldInstanceDoesNotEvictNewInstance)
+{
+    // 同 endpoint 换新实例：两个身份各有独立缓存条目
+    const WorkerDispatchTarget oldTarget{Target().endpoint, "instance-old"};
+    const WorkerDispatchTarget newTarget{Target().endpoint, "instance-new"};
+    const auto oldEntry = WorkerClientTestPeer::Acquire(*m_client, oldTarget);
+    const auto newEntry = WorkerClientTestPeer::Acquire(*m_client, newTarget);
+    ASSERT_TRUE(oldEntry != nullptr);
+    ASSERT_TRUE(newEntry != nullptr);
+    ASSERT_NE(oldEntry, newEntry);
+    EXPECT_EQ(2U, m_client->ChannelCount());
+
+    // 旧实例的迟到移除事件按 (endpoint, instanceId) 精确匹配，不得误删新实例
+    EXPECT_TRUE(m_client->RemoveChannel(oldTarget));
+    EXPECT_EQ(1U, m_client->ChannelCount());
+    EXPECT_EQ(newEntry, WorkerClientTestPeer::Acquire(*m_client, newTarget));
+
+    EXPECT_TRUE(m_client->RemoveChannel(newTarget));
+    EXPECT_EQ(0U, m_client->ChannelCount());
+}
+
 }  // namespace
 }  // namespace dcp

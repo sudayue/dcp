@@ -24,7 +24,7 @@ struct WorkerClient::Impl
 {
     explicit Impl(WorkerClientOptions options) : m_options(std::move(options)) {}
     WorkerClientOptions m_options;
-    bthread::Mutex m_mutex;
+    mutable bthread::Mutex m_mutex;
     std::map<ChannelKey, std::shared_ptr<ChannelEntry>> m_channels;
 };
 WorkerClient::ChannelEntry::ChannelEntry() : channel(std::make_unique<brpc::Channel>()) {}
@@ -175,6 +175,18 @@ void WorkerClient::RemoveChannel(const WorkerDispatchTarget& target, const std::
     if (existingChannel != m_impl->m_channels.end() && existingChannel->second == entry) {
         m_impl->m_channels.erase(existingChannel);
     }
+}
+
+bool WorkerClient::RemoveChannel(const WorkerDispatchTarget& target)
+{
+    std::lock_guard<bthread::Mutex> lock(m_impl->m_mutex);
+    return m_impl->m_channels.erase({target.endpoint, target.workerInstanceId}) != 0;
+}
+
+std::size_t WorkerClient::ChannelCount() const
+{
+    std::lock_guard<bthread::Mutex> lock(m_impl->m_mutex);
+    return m_impl->m_channels.size();
 }
 
 }  // namespace dcp

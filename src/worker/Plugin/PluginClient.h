@@ -7,6 +7,7 @@
 #define DCP_WORKER_PLUGIN_PLUGIN_CLIENT_H
 
 #include <chrono>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -37,8 +38,14 @@ public:
 
     PluginProbeResult Probe(const std::string& endpoint);
     execution_contract::ExecutionOutcome Calculate(const worker::PluginTarget& target, std::string_view payloadJson);
+    /**
+     * @brief 按目标身份移除缓存 Channel；返回是否实际移除
+     * @note 只删除容器持有的引用；已在途调用继续持有自己的 shared_ptr，不强制销毁
+     */
     bool RemoveChannel(const worker::PluginTarget& target);
     void ClearChannels();
+    /** @brief 当前缓存的 Channel 条目数，供收敛断言与容量指标使用 */
+    std::size_t ChannelCount() const;
 
 private:
     struct ChannelEntry;

@@ -7,8 +7,10 @@
 #include <chrono>
 #include <filesystem>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <unistd.h>
@@ -403,6 +405,63 @@ TEST_F(WorkerServiceTest, SelectionReplacementReportsAndExpiryRemainAtomicUnderC
     const auto expired = service.ReserveWorker(Route("model/7"));
     ASSERT_TRUE(std::holds_alternative<ReserveFailure>(expired));
     EXPECT_EQ(ReserveFailure::kNotFound, std::get<ReserveFailure>(expired));
+}
+
+TEST_F(WorkerServiceTest, SessionRemovedCallbackCarriesOldInstanceIdentity)
+{
+    // DCP-05：实例替换、显式失效、心跳过期三条路径均需发出移除事件，
+    // 且携带的是**被移除实例**的身份，否则装配层无法按旧身份清客户端缓存
+    auto now = std::chrono::steady_clock::now();
+    WorkerServiceOptions options;
+    options.heartbeatTimeout = std::chrono::milliseconds(10);
+    options.clockNow = [&now]() { return now; };
+    std::vector<WorkerSession> removedSessions;
+    options.sessionRemovedCallback = [&removedSessions](const WorkerSession& session) {
+        removedSessions.push_back(session);
+    };
+    WorkerService service(options, *m_runtimeDb);
+
+    // 路径一：实例替换 —— 通知携带被替换的旧身份，而不是新身份
+    ASSERT_TRUE(service.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);
+    EXPECT_TRUE(removedSessions.empty());
+    ASSERT_TRUE(service.RegisterWorkerV2("worker-a", "instance-b", 1).accepted);
+    ASSERT_EQ(1U, removedSessions.size());
+    EXPECT_EQ("worker-a", removedSessions.back().endpoint);
+    EXPECT_EQ("instance-a", removedSessions.back().instanceId);
+
+    // 路径二：显式失效
+    EXPECT_TRUE(service.InvalidateSession({"worker-a", "instance-b"}));
+    ASSERT_EQ(2U, removedSessions.size());
+    EXPECT_EQ("instance-b", removedSessions.back().instanceId);
+
+    // 失配身份不得发出事件（否则迟到事件会误删新实例的缓存）
+    ASSERT_TRUE(service.RegisterWorkerV2("worker-a", "instance-c", 1).accepted);
+    EXPECT_FALSE(service.InvalidateSession({"worker-a", "instance-stale"}));
+    ASSERT_EQ(2U, removedSessions.size());
+
+    // 路径三：心跳过期（worker-a/instance-c 与 worker-c/instance-x 均在旧时刻注册，同时过期）
+    ASSERT_TRUE(service.RegisterWorkerV2("worker-c", "instance-x", 1).accepted);
+    now += std::chrono::milliseconds(11);
+    EXPECT_EQ(2U, service.ExpireSessions());
+    ASSERT_EQ(4U, removedSessions.size());
+    // 过期批内的顺序取决于目录容器迭代序，故按集合断言而不假定先后
+    const std::set<std::pair<std::string, std::string>> expiredIdentities{
+        {removedSessions[2].endpoint, removedSessions[2].instanceId},
+        {removedSessions[3].endpoint, removedSessions[3].instanceId}};
+    EXPECT_EQ(1U, expiredIdentities.count({"worker-a", "instance-c"}));
+    EXPECT_EQ(1U, expiredIdentities.count({"worker-c", "instance-x"}));
+    EXPECT_FALSE(service.HasWorker("worker-a"));
+    EXPECT_FALSE(service.HasWorker("worker-c"));
+}
+
+TEST_F(WorkerServiceTest, MissingSessionRemovedCallbackIsSafe)
+{
+    // 未装配回调时三条路径均不得报错，保持向后兼容
+    WorkerService service({}, *m_runtimeDb);
+    ASSERT_TRUE(service.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);
+    EXPECT_TRUE(service.RegisterWorkerV2("worker-a", "instance-b", 1).accepted);
+    EXPECT_TRUE(service.InvalidateSession({"worker-a", "instance-b"}));
+    EXPECT_EQ(0U, service.ExpireSessions());
 }
 
 }  // namespace

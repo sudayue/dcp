@@ -110,6 +110,11 @@ private:
     void ProjectWorker(const WorkerSession& session, std::uint64_t sequence);
     void ProjectPlugins(const WorkerSession& session, std::uint64_t sequence, const std::vector<PluginInfo>& plugins);
     void ProjectOffline(const WorkerSession& session, std::uint64_t sequence);
+    /**
+     * @brief 向装配层发出会话移除事件，使其清理客户端缓存
+     * @note 必须在目录锁**外**调用；回调为空时不做任何事
+     */
+    void NotifySessionRemoved(const WorkerSession& session) const;
     static void* ExpiryRoutine(void* argument);
 
     WorkerServiceOptions m_options;

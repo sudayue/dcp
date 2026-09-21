@@ -6,6 +6,7 @@
 #ifndef DCP_MASTER_WORKER_WORKER_CLIENT_H
 #define DCP_MASTER_WORKER_WORKER_CLIENT_H
 
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <utility>
@@ -38,6 +39,20 @@ public:
     /** @brief 执行一次同步计算；Controller 固定禁用自动重试 */
     execution_contract::ExecutionOutcome Calculate(const WorkerDispatchTarget& target,
                                                    const execution_contract::ExecutionCommand& command);
+
+    /**
+     * @brief 按目标身份无条件移除缓存 Channel；返回是否实际移除
+     *
+     * 由目录驱动的会话移除事件（心跳过期、实例替换、显式失效）调用，使缓存与目录
+     * 收敛。按 endpoint + instanceId 精确匹配，因此旧实例的迟到移除事件不会误删新实例。
+     *
+     * @note 只删除容器持有的引用；已在途调用继续持有自己的 shared_ptr<ChannelEntry>，
+     *   不强制销毁也不中断其 RPC
+     */
+    bool RemoveChannel(const WorkerDispatchTarget& target);
+
+    /** @brief 当前缓存的 Channel 条目数，供收敛断言与容量指标使用 */
+    std::size_t ChannelCount() const;
 
 private:
     friend class WorkerClientTestPeer;

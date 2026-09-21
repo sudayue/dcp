@@ -51,6 +51,7 @@ struct WorkerApp::Impl
     void Stop();
     void RunUntilAskedToQuit();
     State GetState() const;
+    std::size_t PluginChannelCount() const;
 
     struct StartProgress
     {
@@ -140,8 +141,10 @@ PluginServiceOptions WorkerApp::Impl::BuildPluginServiceOptions(const Options& o
     (void)options;
     PluginServiceOptions serviceOptions;
     serviceOptions.expirySweepInterval = std::chrono::seconds(1);
-    serviceOptions.explicitRemovalCallback = [this](const worker::PluginTarget& target) {
-        m_pluginClient.RemoveChannel(target);
+    // 唯一移除出口：心跳过期、实例替换、计算失败摘除与显式移除均经此清 Channel 缓存，
+    // 按被移除实例的准确 endpoint + instanceId 匹配，旧实例的迟到事件不会误删新实例
+    serviceOptions.removedCallback = [this](const worker::PluginRemoved& removed) {
+        m_pluginClient.RemoveChannel(worker::PluginTarget{removed.instance.instanceId, removed.instance.rpcEndpoint});
     };
     serviceOptions.stoppingCallback = [this] { m_pluginClient.ClearChannels(); };
     serviceOptions.pluginsChangedCallback = [this]() {
@@ -380,7 +383,8 @@ void WorkerApp::Impl::StopImpl(const StartProgress& progress)
     m_sessionTarget.store(nullptr, std::memory_order_release);
 
     // 步骤 4：停止健康探测并清空实时目录与 Channel 池。
-    // 必须在 TaskService 释放前完成：目录清空触发的移除回调仍可能访问 TaskService。
+    // 必须在 Impl 析构前完成：目录清空触发的 removedCallback 会访问 m_pluginClient，
+    // 而 stoppingCallback 会调 ClearChannels；两者均仅依赖本 Impl 的成员生命周期
     if (progress.healthProbeStarted) {
         m_pluginService.Stop();
     }
@@ -398,6 +402,12 @@ WorkerApp::State WorkerApp::Impl::GetState() const
         return State::kStopping;
     }
     return m_state;
+}
+
+std::size_t WorkerApp::Impl::PluginChannelCount() const
+{
+    // PluginClient::ChannelCount 内部已加锁，无需再取生命周期锁
+    return m_pluginClient.ChannelCount();
 }
 
 void WorkerApp::Impl::RollbackStart(const StartProgress& progress)
@@ -459,5 +469,10 @@ void WorkerApp::RunUntilAskedToQuit()
 WorkerApp::State WorkerApp::GetState() const
 {
     return m_impl->GetState();
+}
+
+std::size_t WorkerApp::PluginChannelCount() const
+{
+    return m_impl->PluginChannelCount();
 }
 }  // namespace dcp

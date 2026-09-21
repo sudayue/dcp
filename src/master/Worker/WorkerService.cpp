@@ -78,6 +78,13 @@ void WorkerService::ProjectOffline(const WorkerSession& session, std::uint64_t s
     }
 }
 
+void WorkerService::NotifySessionRemoved(const WorkerSession& session) const
+{
+    if (m_options.sessionRemovedCallback) {
+        m_options.sessionRemovedCallback(session);
+    }
+}
+
 void* WorkerService::ExpiryRoutine(void* argument)
 {
     auto* service = static_cast<WorkerService*>(argument);
@@ -103,6 +110,10 @@ WorkerRegisterResult WorkerService::RegisterWorkerV2(const std::string& endpoint
     }
     if (change.projection) {
         ProjectWorker(change.projection->session, change.projection->sequence);
+    }
+    // 实例替换：旧会话已从目录消失，锁外通知装配层按旧身份清理客户端缓存
+    if (change.result.replacedSession.has_value()) {
+        NotifySessionRemoved(*change.result.replacedSession);
     }
     return change.result;
 }
@@ -140,6 +151,7 @@ bool WorkerService::InvalidateSession(const WorkerDispatchTarget& target)
     }
     if (removed) {
         ProjectOffline(removed->session, removed->sequence);
+        NotifySessionRemoved(removed->session);
     }
     return removed.has_value();
 }
@@ -153,6 +165,7 @@ std::size_t WorkerService::ExpireSessions()
     }
     for (const auto& entry : removed) {
         ProjectOffline(entry.session, entry.sequence);
+        NotifySessionRemoved(entry.session);
     }
     return removed.size();
 }

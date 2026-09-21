@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <functional>
 #include <future>
 #include <memory>
@@ -437,6 +438,128 @@ TEST_F(WorkerAppLifecycleTest, RejectsDynamicOrWildcardEndpoint)
     WorkerApp wildcard(Options("0.0.0.0:8720"));
     EXPECT_FALSE(wildcard.Start());
     EXPECT_EQ(0, m_master.m_registerCount.load());
+}
+
+/**
+ * @brief 生成合法 UUID v4 形式的 instanceId
+ *
+ * 注册入口要求 instance_id 为 36 位小写十六进制 UUID，且 version 位（下标 14）为 '4'、
+ * variant 位（下标 19）为 '8'～'b'（见 common/Identity/Uuid.cpp），因此不能直接用序号拼接。
+ */
+std::string MakeChurnInstanceId(int round)
+{
+    char buffer[40];
+    std::snprintf(buffer, sizeof(buffer), "%08d-0000-4000-8000-%012d", round, round);
+    return std::string(buffer);
+}
+
+/** @brief Probe 返回可变 instance_id 的假插件运行时，用于驱动实例替换 */
+class ReplaceableRuntime final : public dcp::plugin::v2::PluginRuntimeV2Service
+{
+public:
+    void Probe(google::protobuf::RpcController*, const dcp::plugin::v2::ProbeRequest*,
+               dcp::plugin::v2::ProbeResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard guard(done);
+        response->mutable_plugin()->set_type(dcp::common::v2::Plugin::MODEL);
+        response->mutable_plugin()->set_id(7);
+        response->mutable_plugin()->set_name("替换测试插件");
+        response->set_instance_id(InstanceId());
+    }
+
+    void Calculate(google::protobuf::RpcController*, const dcp::plugin::v2::PluginCalculateRequest*,
+                   dcp::plugin::v2::PluginCalculateResponse* response, google::protobuf::Closure* done) override
+    {
+        brpc::ClosureGuard guard(done);
+        response->set_success(true);
+        response->set_data("{}");
+    }
+
+    void SetInstanceId(std::string instanceId)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_instanceId = std::move(instanceId);
+    }
+
+    std::string InstanceId() const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_instanceId;
+    }
+
+private:
+    mutable std::mutex m_mutex;
+    std::string m_instanceId = "00000000-0000-4000-8000-000000000000";
+};
+
+TEST_F(WorkerAppLifecycleTest, ChannelCacheConvergesAfterInstanceChurn)
+{
+    // DCP-05 回归：验证 WorkerApp **实际装配**的 removedCallback 使 Channel 缓存与目录收敛。
+    // 漏接时心跳过期与实例替换不会清缓存，滚动重启会使条目数随轮次单调增长
+    ReplaceableRuntime runtime;
+    brpc::Server pluginServer;
+    ASSERT_EQ(0, pluginServer.AddService(&runtime, brpc::SERVER_DOESNT_OWN_SERVICE));
+    ASSERT_EQ(0, pluginServer.Start("127.0.0.1:0", nullptr));
+    const std::string pluginEndpoint = "127.0.0.1:" + std::to_string(pluginServer.listen_address().port);
+
+    auto options = Options();
+    options.maxConcurrency = 1;
+    WorkerApp app(options);
+    ASSERT_TRUE(app.Start());
+    ASSERT_EQ(0U, app.PluginChannelCount());
+
+    brpc::Channel channel;
+    brpc::ChannelOptions channelOptions;
+    channelOptions.timeout_ms = 3000;
+    channelOptions.max_retry = 0;
+    ASSERT_EQ(0, channel.Init(options.workerEndpoint.c_str(), &channelOptions));
+    dcp::worker::v2::PluginRegistrationService_Stub registration(&channel);
+    dcp::worker::v2::WorkerExecutionV2Service_Stub execution(&channel);
+
+    brpc::Controller identityController;
+    dcp::worker::v2::WorkerProbeRequest identityRequest;
+    dcp::worker::v2::WorkerProbeResponse identityResponse;
+    execution.WorkerProbe(&identityController, &identityRequest, &identityResponse, nullptr);
+    ASSERT_FALSE(identityController.Failed());
+
+    // 滚动替换：每轮换新 instanceId 注册，并实际发起一次 Calculate 以建立 Channel
+    // （Probe 用局部 Channel 不入缓存，只有 Calculate 会缓存）
+    constexpr int kChurnRounds = 20;
+    for (int round = 0; round < kChurnRounds; ++round) {
+        const std::string instanceId = MakeChurnInstanceId(round);
+        runtime.SetInstanceId(instanceId);
+
+        dcp::worker::v2::RegisterPluginRequest registrationRequest;
+        registrationRequest.mutable_plugin()->set_type(dcp::common::v2::Plugin::MODEL);
+        registrationRequest.mutable_plugin()->set_id(7);
+        registrationRequest.mutable_plugin()->set_name("替换测试插件");
+        registrationRequest.set_endpoint(pluginEndpoint);
+        registrationRequest.set_instance_id(instanceId);
+        brpc::Controller registrationController;
+        dcp::worker::v2::RegisterPluginResponse registrationResponse;
+        registration.RegisterPlugin(&registrationController, &registrationRequest, &registrationResponse, nullptr);
+        ASSERT_FALSE(registrationController.Failed()) << "第 " << round << " 轮注册 RPC 失败";
+        ASSERT_TRUE(registrationResponse.success())
+            << "第 " << round << " 轮注册被拒：" << registrationResponse.message();
+
+        brpc::Controller calculateController;
+        dcp::worker::v2::WorkerCalculateRequest calculateRequest;
+        calculateRequest.set_expected_instance_id(identityResponse.instance_id());
+        calculateRequest.set_route_key("model/7");
+        calculateRequest.set_data("{}");
+        dcp::worker::v2::WorkerCalculateResponse calculateResponse;
+        execution.Calculate(&calculateController, &calculateRequest, &calculateResponse, nullptr);
+        ASSERT_FALSE(calculateController.Failed()) << "第 " << round << " 轮计算 RPC 失败";
+        EXPECT_TRUE(calculateResponse.success()) << "第 " << round << " 轮计算被拒：" << calculateResponse.message();
+
+        // 稳态下只应保留当前实例的 Channel；容许 1 条余量以吸收移除通知与本轮建立的交错
+        EXPECT_LE(app.PluginChannelCount(), 2U) << "第 " << round << " 轮后缓存未收敛";
+    }
+    EXPECT_LE(app.PluginChannelCount(), 2U);
+
+    app.Stop();
+    // 停止路径经 stoppingCallback 清空全部缓存
+    EXPECT_EQ(0U, app.PluginChannelCount());
 }
 
 }  // namespace

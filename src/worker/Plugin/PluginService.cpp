@@ -142,8 +142,8 @@ std::optional<worker::PluginRemoved> PluginService::Remove(const worker::Runtime
 {
     const auto removed = m_directory.Remove(expected, reason);
     if (removed.has_value()) {
-        InvokeNoThrow("PluginService.ExplicitRemoval", m_options.explicitRemovalCallback,
-                      worker::PluginTarget{removed->instance.instanceId, removed->instance.rpcEndpoint});
+        // 显式移除与心跳过期/实例替换走**同一**出口，避免装配层漏接某条路径
+        // 而使该路径的 Channel 缓存静默泄漏
         HandleRemoval(*removed);
         NotifyPluginsChanged();
     }

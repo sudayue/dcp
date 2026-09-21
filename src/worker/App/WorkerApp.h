@@ -30,6 +30,7 @@
 #define DCP_WORKER_APP_WORKER_APP_H
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -179,6 +180,15 @@ public:
 
     /** @brief 在线程安全的生命周期锁下读取应用状态 */
     State GetState() const;
+
+    /**
+     * @brief 当前缓存的 Plugin Channel 条目数
+     *
+     * 供运维观测与“目录移除后缓存收敛”断言使用：实例替换、心跳过期与显式移除均经
+     * 统一的 removedCallback 清理缓存，因此正常收敛时该值应回到在线实例量附近，
+     * 而不随滚动重启轮次单调增长。
+     */
+    std::size_t PluginChannelCount() const;
 
 private:
     struct Impl;

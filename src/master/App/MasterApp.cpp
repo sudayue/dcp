@@ -87,13 +87,20 @@ void MasterApp::Impl::BuildLocked()
         WARNLOG("RuntimeDb 初始化失败，Master 将继续运行但无本机状态投影");
     }
     m_jobRegistry = std::make_unique<JobRegistry>(m_opts.masterConfig.jobRegistry);
-    m_workerService = std::make_unique<WorkerService>(m_opts.masterConfig.workerService, *m_runtimeDb);
+    // WorkerClient / WorkerProbeClient 必须先于 WorkerService 构造：会话移除回调需捕获
+    // WorkerClient 指针，使心跳过期/实例替换/显式失效能同步清理 Channel 缓存
     m_workerClient = std::make_unique<WorkerClient>(
         WorkerClientOptions{m_opts.masterConfig.channel.connectTimeoutMs, m_opts.masterConfig.channel.timeoutMs});
     m_probeClient = std::make_unique<WorkerProbeClient>(WorkerProbeClientOptions{
         m_opts.masterConfig.channel.connectTimeoutMs, m_opts.masterConfig.channel.probeTimeoutMs});
 
     auto* workerClient = m_workerClient.get();
+    WorkerServiceOptions workerServiceOptions = m_opts.masterConfig.workerService;
+    workerServiceOptions.sessionRemovedCallback = [workerClient](const WorkerSession& session) {
+        workerClient->RemoveChannel(WorkerDispatchTarget{session.endpoint, session.instanceId});
+    };
+    m_workerService = std::make_unique<WorkerService>(workerServiceOptions, *m_runtimeDb);
+
     JobExecutionPort executionPort;
     executionPort.calculate = [workerClient](const WorkerDispatchTarget& target,
                                              const execution_contract::ExecutionCommand& command) {
@@ -235,6 +242,9 @@ void MasterApp::Impl::ResetLocked()
     if (m_jobService) {
         m_jobService->Stop();
     }
+    // 顺序不变量：WorkerService::Stop() 必须早于下方 m_workerClient.reset()。
+    // Stop 会 join 过期清扫 bthread，之后不再产生 sessionRemovedCallback；而该回调
+    // 捕获了 WorkerClient 裸指针，先释放 client 会造成悬空调用
     if (m_workerService) {
         m_workerService->Stop();
     }

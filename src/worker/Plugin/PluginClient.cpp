@@ -206,6 +206,12 @@ void PluginClient::ClearChannels()
     m_impl->m_channels.clear();
 }
 
+std::size_t PluginClient::ChannelCount() const
+{
+    std::lock_guard<bthread::Mutex> lock(m_impl->m_mutex);
+    return m_impl->m_channels.size();
+}
+
 std::shared_ptr<PluginClient::ChannelEntry> PluginClient::GetOrCreateChannel(const worker::PluginTarget& target)
 {
     const auto key = std::make_pair(target.rpcEndpoint, target.instanceId);

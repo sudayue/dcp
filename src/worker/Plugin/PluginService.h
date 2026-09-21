@@ -24,12 +24,20 @@ namespace dcp {
 using PluginExecutionPort =
     std::function<execution_contract::ExecutionOutcome(const worker::PluginTarget&, std::string_view)>;
 
+/**
+ * @brief PluginService 外围回调
+ *
+ * 实例移除只有**一个**统一出口 `removedCallback`：心跳过期、实例替换、计算失败摘除
+ * 与显式移除均经 `HandleRemoval` 触发，携带被移除实例的准确身份。不得再为某一条
+ * 移除路径单独增加回调，否则装配层漏接时该路径的资源（如 Channel 缓存）会静默泄漏。
+ * `stoppingCallback` 是批量语义（清空全部缓存），不属于逐实例移除事件。
+ */
 struct PluginServiceOptions
 {
     std::chrono::milliseconds expirySweepInterval{1000};
+    /// 任一实例被移除时触发（唯一移除出口），参数携带旧实例的 endpoint + instanceId
     std::function<void(const worker::PluginRemoved&)> removedCallback;
     std::function<void()> pluginsChangedCallback;
-    std::function<void(const worker::PluginTarget&)> explicitRemovalCallback;
     std::function<void()> stoppingCallback;
 };
 
