@@ -121,9 +121,17 @@ Standalone 使用正式 localhost RPC 链，不存在本地任务旁路。HTTP�
 master:
   port: 8710
   worker_control_port: 8711
+  http:
+    worker_threads: 32
+    listen_address: "0.0.0.0"
+    max_queued_requests: 256
+    payload_max_bytes: 16777216
+  max_inflight_calculations: 16
+  max_payload_bytes: 16777216
   job_executor:
     worker_threads: 4
     queue_capacity: 1024
+    queue_max_payload_bytes: 268435456
 
 worker:
   master_control_address: "127.0.0.1:8711"
@@ -457,6 +465,11 @@ manual 使用 PID 文件和 `/proc/<pid>/exe` 精确校验；systemd 使用正�
 ## 8. 安全与可观测性
 
 DCP 不提供应用层身份认证。跨主机生产链路应由防火墙、服务网格或 mTLS sidecar 提供访问控制、加密和对端身份校验。
+
+**北向监听边界**：`master.http.listen_address` 默认 `0.0.0.0`（绑定全部网卡）。由于北向无调用者认证，
+隔离部署应显式改为 `127.0.0.1` 并由反向代理承担对外暴露与访问控制。Master 控制面对 Worker 的
+校验（endpoint 格式 + 反向 Probe 身份 + `instance_id` 防旧实例误调）**不是调用者身份认证**，
+instance_id 也不承担安全凭证职责。跨租户或不可信网络部署需额外引入身份认证、注册授权与传输保护。
 
 Worker 的 `allowed_plugin_endpoint_hosts` 应配置最小范围，避免无边界 CIDR 和云元数据地址。
 
