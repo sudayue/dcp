@@ -643,6 +643,9 @@ TEST(MasterHttpServiceTest, QueryJob_InvalidJsonReturnsErrorBody)
         return dcp::execution_contract::ExecutionOutcome::Succeeded("{}");
     };
     dcp::JobService jobService(jobRegistry, workerService, port);
+    // 必须 Start 开放准入闸门：否则 Calculate 在闸门前就被拒为 kUnavailable（映射 503/2002），
+    // 会使期望 503 的用例**假通过**而实际未验证任何映射逻辑
+    ASSERT_TRUE(jobService.Start());
     dcp::HttpGateway gateway(workerService, jobService);
 
     dcp::GatewayHttpRequest request;
@@ -678,6 +681,9 @@ TEST(MasterHttpServiceTest, CalculateTransportFailureMapsToUnavailableThroughJob
             dcp::execution_contract::ExecutionCode::kTransportFailure, "传输失败");
     };
     dcp::JobService jobService(jobRegistry, workerService, std::move(port));
+    // 必须 Start 开放准入闸门：否则 Calculate 在闸门前就被拒为 kUnavailable（映射 503/2002），
+    // 会使期望 503 的用例**假通过**而实际未验证任何映射逻辑
+    ASSERT_TRUE(jobService.Start());
     dcp::HttpGateway gateway(workerService, jobService);
 
     dcp::GatewayHttpRequest request;
@@ -715,6 +721,9 @@ TEST(MasterHttpServiceTest, Calculate_LegacyDuplicateIdReturnsConflict)
         return dcp::execution_contract::ExecutionOutcome::Succeeded("{}");
     };
     dcp::JobService jobService(jobRegistry, workerService, std::move(port));
+    // 必须 Start 开放准入闸门：否则 Calculate 在闸门前就被拒为 kUnavailable（映射 503/2002），
+    // 会使期望 503 的用例**假通过**而实际未验证任何映射逻辑
+    ASSERT_TRUE(jobService.Start());
     dcp::HttpGateway gateway(workerService, jobService);
 
     dcp::GatewayHttpRequest request;
@@ -741,6 +750,9 @@ TEST(MasterHttpServiceTest, Calculate_InvalidRouteKeyInPath)
         return dcp::execution_contract::ExecutionOutcome::Succeeded("{}");
     };
     dcp::JobService jobService(jobRegistry, workerService, port);
+    // 必须 Start 开放准入闸门：否则 Calculate 在闸门前就被拒为 kUnavailable（映射 503/2002），
+    // 会使期望 503 的用例**假通过**而实际未验证任何映射逻辑
+    ASSERT_TRUE(jobService.Start());
     dcp::HttpGateway gateway(workerService, jobService);
 
     dcp::GatewayHttpRequest request;
@@ -774,6 +786,9 @@ TEST(MasterHttpServiceTest, Calculate_InvalidSuccessDataIsNotSilentlyEmptied)
         return dcp::execution_contract::ExecutionOutcome::Succeeded("not-a-json", "计算成功");
     };
     dcp::JobService jobService(jobRegistry, workerService, std::move(port));
+    // 必须 Start 开放准入闸门：否则 Calculate 在闸门前就被拒为 kUnavailable（映射 503/2002），
+    // 会使期望 503 的用例**假通过**而实际未验证任何映射逻辑
+    ASSERT_TRUE(jobService.Start());
     dcp::HttpGateway gateway(workerService, jobService);
 
     dcp::GatewayHttpRequest request;
@@ -811,6 +826,9 @@ TEST(MasterHttpServiceTest, Calculate_ValidObjectResultKeepsLegacyShape)
         return dcp::execution_contract::ExecutionOutcome::Succeeded(R"({"value":42})", "计算成功");
     };
     dcp::JobService jobService(jobRegistry, workerService, std::move(port));
+    // 必须 Start 开放准入闸门：否则 Calculate 在闸门前就被拒为 kUnavailable（映射 503/2002），
+    // 会使期望 503 的用例**假通过**而实际未验证任何映射逻辑
+    ASSERT_TRUE(jobService.Start());
     dcp::HttpGateway gateway(workerService, jobService);
 
     dcp::GatewayHttpRequest request;
@@ -924,6 +942,9 @@ TEST(MasterHttpServiceTest, ListPlugins_SubtypeAndHostTypeGolden)
         return dcp::execution_contract::ExecutionOutcome::Succeeded("{}");
     };
     dcp::JobService jobService(jobRegistry, workerService, std::move(port));
+    // 必须 Start 开放准入闸门：否则 Calculate 在闸门前就被拒为 kUnavailable（映射 503/2002），
+    // 会使期望 503 的用例**假通过**而实际未验证任何映射逻辑
+    ASSERT_TRUE(jobService.Start());
     dcp::HttpGateway gateway(workerService, jobService);
 
     dcp::GatewayHttpRequest request;

@@ -30,6 +30,14 @@ struct JobServiceOptions
     std::size_t maxInflightCalculations = 16;
     /// 单次输入字节上限：先做长度等廉价拒绝再解析，避免为超大输入付出 DOM 解析成本
     std::size_t maxPayloadBytes = 16 * 1024 * 1024;
+    /**
+     * @brief Stop 等待已 admitted 同步计算退出的上限
+     *
+     * 超时后记错并继续停止，**不强杀**：同步计算可能在等 Worker RPC（最长
+     * `channel.timeout_ms`），强行终止会丢失已承诺工作的收敛。本值应不小于
+     * 单跳 RPC 超时，否则停机时会经常走到超时分支。
+     */
+    std::chrono::milliseconds stopDrainTimeout{30000};
 };
 }  // namespace dcp
 #endif

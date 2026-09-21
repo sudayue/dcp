@@ -22,6 +22,22 @@
 #include "Worker/WorkerService.h"
 
 namespace dcp {
+
+/**
+ * @brief 仅供测试：直接驱动 JobService 的私有执行实现
+ *
+ * `Execute` 已收窄为私有（公开入口只有 `Calculate` 与 `StartJob`），本结构使测试能
+ * 单独验证“校验→预留 Worker→单次执行→条件失效收敛”的编排，而不受同步在途门禁干扰。
+ */
+struct JobServiceTestAccess
+{
+    static execution_contract::ExecutionOutcome Execute(JobService& service,
+                                                        const execution_contract::ExecutionCommand& command)
+    {
+        return service.Execute(command);
+    }
+};
+
 namespace {
 
 using execution_contract::ExecutionCode;
@@ -230,7 +246,7 @@ TEST_F(JobServiceTest, OldInstanceMismatchCannotEvictReplacementWorker)
                            return ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "实例失配");
                        }));
     ASSERT_TRUE(service.Start());
-    EXPECT_EQ(ExecutionCode::kInstanceMismatch, service.Run(Command()).Code());
+    EXPECT_EQ(ExecutionCode::kInstanceMismatch, JobServiceTestAccess::Execute(service, Command()).Code());
     auto reservation = workers.ReserveWorker(Route());
     ASSERT_TRUE(std::holds_alternative<WorkerReservation>(reservation));
     EXPECT_EQ("new-instance", std::get<WorkerReservation>(reservation).Target().workerInstanceId);
@@ -248,11 +264,11 @@ TEST_F(JobServiceTest, NonConnectionFailuresPreserveWorkerSession)
     ASSERT_TRUE(service.Start());
     for (const auto status : {ExecutionCode::kUnavailable, ExecutionCode::kTimeout, ExecutionCode::kExecutionFailed}) {
         injected = status;
-        EXPECT_EQ(status, service.Run(Command()).Code());
+        EXPECT_EQ(status, JobServiceTestAccess::Execute(service, Command()).Code());
         EXPECT_TRUE(std::holds_alternative<WorkerReservation>(workers.ReserveWorker(Route())));
     }
     injected = ExecutionCode::kTransportFailure;
-    EXPECT_EQ(injected, service.Run(Command()).Code());
+    EXPECT_EQ(injected, JobServiceTestAccess::Execute(service, Command()).Code());
     EXPECT_TRUE(std::holds_alternative<ReserveFailure>(workers.ReserveWorker(Route())));
 }
 
@@ -407,7 +423,7 @@ TEST_F(JobServiceTest, RetriesJobIdCollisionAndLifecycleIsIdempotent)
     service.Stop();
 }
 
-TEST_F(JobServiceTest, RunHoldsReservationUntilCalculateReturns)
+TEST_F(JobServiceTest, ExecuteHoldsReservationUntilCalculateReturns)
 {
     JobRegistry registry;
     WorkerService workers({}, m_runtimeDb);
@@ -425,12 +441,12 @@ TEST_F(JobServiceTest, RunHoldsReservationUntilCalculateReturns)
                        }));
 
     ExecutionOutcome first = ExecutionOutcome::Failed(ExecutionCode::kInternal, "未执行");
-    std::thread caller([&]() { first = service.Run(Command()); });
+    std::thread caller([&]() { first = JobServiceTestAccess::Execute(service, Command()); });
     {
         std::unique_lock<std::mutex> lock(mutex);
         ASSERT_TRUE(condition.wait_for(lock, std::chrono::seconds(1), [&]() { return entered; }));
     }
-    EXPECT_EQ(ExecutionCode::kUnavailable, service.Run(Command()).Code());
+    EXPECT_EQ(ExecutionCode::kUnavailable, JobServiceTestAccess::Execute(service, Command()).Code());
     {
         std::lock_guard<std::mutex> lock(mutex);
         release = true;
@@ -459,6 +475,9 @@ TEST_F(JobServiceTest, InflightCalculationLimitRejectsExcessAndReleasesSlot)
                            return ExecutionOutcome::Succeeded("{}", "ok");
                        }),
                        options);
+    // 必须显式 Start：准入闸门关闭时 Calculate 应被拒。本用例之前未调 Start 却能跑通，
+    // 正是因为它依赖了 DCP-10 的缺陷（Calculate 不检查生命周期与准入）
+    ASSERT_TRUE(service.Start());
 
     std::thread first([&]() {
         const auto result = service.Calculate(Command());
@@ -494,6 +513,8 @@ TEST_F(JobServiceTest, TimeoutDoesNotEvictWorkerSession)
                            calls.fetch_add(1, std::memory_order_relaxed);
                            return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "模拟超时");
                        }));
+    // 同 InflightCalculationLimit…：本用例之前未调 Start 却能跑通，也是依赖了 DCP-10 缺陷
+    ASSERT_TRUE(service.Start());
 
     // 超时是慢而未必死：不得触发会话逐出
     ASSERT_EQ(ExecutionCode::kTimeout, service.Calculate(Command()).Code());
@@ -501,6 +522,135 @@ TEST_F(JobServiceTest, TimeoutDoesNotEvictWorkerSession)
     // 第二次调度仍命中同一 Worker，而非 kNotFound
     ASSERT_EQ(ExecutionCode::kTimeout, service.Calculate(Command()).Code());
     EXPECT_EQ(2, calls.load(std::memory_order_relaxed));
+}
+
+TEST_F(JobServiceTest, CalculateRejectedBeforeStartAndAfterStop)
+{
+    JobRegistry registry;
+    WorkerService workers({}, m_runtimeDb);
+    RegisterRoute(workers);
+    std::atomic<int> calls{0};
+    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const ExecutionCommand&) {
+                           calls.fetch_add(1, std::memory_order_relaxed);
+                           return ExecutionOutcome::Succeeded("{}", "ok");
+                       }));
+
+    // 未启动：准入闸门关闭，同步入口同样被拒（改动前 Calculate 不检查 accepting，
+    // 因此公开 Run 可绕过生命周期与限流）
+    EXPECT_EQ(ExecutionCode::kUnavailable, service.Calculate(Command()).Code());
+    EXPECT_EQ(0, calls.load(std::memory_order_relaxed));
+
+    ASSERT_TRUE(service.Start());
+    EXPECT_EQ(ExecutionCode::kSucceeded, service.Calculate(Command()).Code());
+    EXPECT_EQ(1, calls.load(std::memory_order_relaxed));
+
+    service.Stop();
+    // 停止后闸门已关：同步与异步入口均不再受理，且执行端口不被调用
+    EXPECT_EQ(ExecutionCode::kUnavailable, service.Calculate(Command()).Code());
+    EXPECT_EQ(JobStartCode::kUnavailable, service.StartJob("model/7", "{}").code);
+    EXPECT_EQ(1, calls.load(std::memory_order_relaxed));
+    // Stop 与 StartJob 竞争后不得遗留孤儿 Pending 记录（受理失败就不建记录）
+    EXPECT_EQ(0U, service.JobCount());
+
+    // Stop 幂等，且幂等调用后闸门仍为关闭
+    service.Stop();
+    EXPECT_EQ(ExecutionCode::kUnavailable, service.Calculate(Command()).Code());
+    EXPECT_EQ(1, calls.load(std::memory_order_relaxed));
+}
+
+TEST_F(JobServiceTest, StopWaitsForInflightCalculations)
+{
+    JobRegistry registry;
+    WorkerService workers({}, m_runtimeDb);
+    RegisterRoute(workers);
+    std::mutex mutex;
+    std::condition_variable condition;
+    bool entered = false;
+    bool release = false;
+    JobServiceOptions options;
+    options.stopDrainTimeout = std::chrono::milliseconds(5000);
+    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const ExecutionCommand&) {
+                           std::unique_lock<std::mutex> lock(mutex);
+                           entered = true;
+                           condition.notify_all();
+                           condition.wait(lock, [&]() { return release; });
+                           return ExecutionOutcome::Succeeded("{}", "ok");
+                       }),
+                       options);
+    ASSERT_TRUE(service.Start());
+
+    std::thread caller([&]() { EXPECT_EQ(ExecutionCode::kSucceeded, service.Calculate(Command()).Code()); });
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        ASSERT_TRUE(condition.wait_for(lock, std::chrono::seconds(2), [&]() { return entered; }));
+    }
+    EXPECT_EQ(1U, service.InflightCalculationCount());
+
+    std::atomic<bool> stopReturned{false};
+    std::thread stopper([&]() {
+        service.Stop();
+        stopReturned.store(true, std::memory_order_release);
+    });
+    // 已 admitted 的同步计算尚未退出：Stop 必须等待，不得提前返回
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    EXPECT_FALSE(stopReturned.load(std::memory_order_acquire));
+    // 等待期间新请求立即被拒（闸门已关）而不是排队
+    EXPECT_EQ(ExecutionCode::kUnavailable, service.Calculate(Command()).Code());
+
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        release = true;
+    }
+    condition.notify_all();
+    caller.join();
+    stopper.join();
+    EXPECT_TRUE(stopReturned.load(std::memory_order_acquire));
+    EXPECT_EQ(0U, service.InflightCalculationCount());
+}
+
+TEST_F(JobServiceTest, StopReturnsAfterDrainTimeoutWithoutKillingInflight)
+{
+    JobRegistry registry;
+    WorkerService workers({}, m_runtimeDb);
+    RegisterRoute(workers);
+    std::mutex mutex;
+    std::condition_variable condition;
+    bool entered = false;
+    bool release = false;
+    JobServiceOptions options;
+    options.stopDrainTimeout = std::chrono::milliseconds(50);
+    JobService service(registry, workers, MakePort([&](const WorkerDispatchTarget&, const ExecutionCommand&) {
+                           std::unique_lock<std::mutex> lock(mutex);
+                           entered = true;
+                           condition.notify_all();
+                           condition.wait(lock, [&]() { return release; });
+                           return ExecutionOutcome::Succeeded("{}", "ok");
+                       }),
+                       options);
+    ASSERT_TRUE(service.Start());
+
+    std::thread caller([&]() { service.Calculate(Command()); });
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        ASSERT_TRUE(condition.wait_for(lock, std::chrono::seconds(2), [&]() { return entered; }));
+    }
+
+    // 已承诺工作不退出时，Stop 在 stopDrainTimeout 后记错并继续，而不是无限期挂住
+    const auto stopStarted = std::chrono::steady_clock::now();
+    service.Stop();
+    const auto stopElapsed = std::chrono::steady_clock::now() - stopStarted;
+    EXPECT_GE(stopElapsed, std::chrono::milliseconds(40));
+    EXPECT_LT(stopElapsed, std::chrono::seconds(10));
+
+    // 不强杀：在途计算仍在进行，释放后仍能正常收敛
+    EXPECT_EQ(1U, service.InflightCalculationCount());
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        release = true;
+    }
+    condition.notify_all();
+    caller.join();
+    EXPECT_EQ(0U, service.InflightCalculationCount());
 }
 
 }  // namespace

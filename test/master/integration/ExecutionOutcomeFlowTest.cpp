@@ -127,6 +127,9 @@ protected:
             return m_workerClient.Calculate(target, command);
         };
         m_jobService = std::make_unique<JobService>(m_jobRegistry, *m_workerService, std::move(executionPort));
+        // 必须 Start 开放准入闸门：否则 Calculate 在闸门前就被拒为 kUnavailable，
+        // 而 kUnavailable 恰好也映射 503/2002，会使 ExecutionFailed 等场景**假通过**
+        ASSERT_TRUE(m_jobService->Start());
         m_gateway = std::make_unique<HttpGateway>(*m_workerService, *m_jobService);
     }
 

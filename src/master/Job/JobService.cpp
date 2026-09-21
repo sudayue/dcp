@@ -29,21 +29,6 @@ using execution_contract::RouteKey;
 constexpr auto kMaximumSweepInterval = std::chrono::milliseconds(std::numeric_limits<std::int64_t>::max() / 1000);
 constexpr std::size_t kMaximumJobIdGenerationAttempts = 3;
 
-/** @brief 在途槽位 RAII 守卫：Calculate 返回（含异常路径之外的正常返回）后释放 */
-class InflightGuard
-{
-public:
-    explicit InflightGuard(std::atomic<std::size_t>& counter) : m_counter(counter) {}
-
-    InflightGuard(const InflightGuard&) = delete;
-    InflightGuard& operator=(const InflightGuard&) = delete;
-
-    ~InflightGuard() { m_counter.fetch_sub(1, std::memory_order_release); }
-
-private:
-    std::atomic<std::size_t>& m_counter;
-};
-
 }  // namespace
 
 JobService::JobService(JobRegistry& jobRegistry, WorkerService& workerService, JobExecutionPort executionPort,
@@ -88,7 +73,7 @@ RouteJobStartResult JobService::StartJob(const std::string& routeKey, const std:
     if (!IsValidRouteKey(routeKey) || payload.is_discarded() || !payload.is_object()) {
         return {JobStartCode::kInvalidArgument, "route_key 或 JSON payload 无效", ""};
     }
-    if (!m_accepting.load(std::memory_order_acquire)) {
+    if (!AdmissionOpen()) {
         return {JobStartCode::kUnavailable, "服务尚未启动或正在停止，不接受新任务", ""};
     }
 
@@ -113,19 +98,21 @@ RouteJobStartResult JobService::StartJob(const std::string& routeKey, const std:
 
 ExecutionOutcome JobService::Calculate(const ExecutionCommand& command)
 {
-    // 在途闸门：非阻塞 CAS 获取，超限快速拒绝，避免慢 Worker 计算占满北向 HTTP 线程池
-    std::size_t current = m_inflightCalculations.load(std::memory_order_relaxed);
-    while (current < m_options.maxInflightCalculations) {
-        if (m_inflightCalculations.compare_exchange_weak(current, current + 1, std::memory_order_acquire,
-                                                         std::memory_order_relaxed)) {
-            const InflightGuard guard(m_inflightCalculations);
-            return Run(command);
-        }
+    // 准入闸门：非阻塞获取，超限或已关闭快速拒绝。避免慢 Worker 计算占满北向 HTTP 线程池，
+    // 并保证 Stop 返回后不会再有新的同步计算进入
+    switch (TryAdmitCalculation()) {
+        case AdmissionResult::kClosed:
+            return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "服务尚未启动或正在停止，不接受新任务");
+        case AdmissionResult::kFull:
+            return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "同步计算在途数量已达上限，请稍后重试");
+        case AdmissionResult::kAdmitted:
+            break;
     }
-    return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "同步计算在途数量已达上限，请稍后重试");
+    const InflightGuard guard(*this);
+    return Execute(command);
 }
 
-ExecutionOutcome JobService::Run(const ExecutionCommand& command)
+ExecutionOutcome JobService::Execute(const ExecutionCommand& command)
 {
     // 同步入口同样先做廉价长度拒绝：JobService 是可复用服务，不得依赖北向 HTTP
     // 已经做过 payload 上限校验
@@ -165,6 +152,65 @@ std::size_t JobService::JobCount() const
     return m_jobRegistry.JobCount();
 }
 
+std::size_t JobService::InflightCalculationCount() const
+{
+    std::lock_guard<std::mutex> lock(m_admissionMutex);
+    return m_inflightCalculations;
+}
+
+JobService::AdmissionResult JobService::TryAdmitCalculation()
+{
+    std::lock_guard<std::mutex> lock(m_admissionMutex);
+    if (!m_admissionOpen) {
+        return AdmissionResult::kClosed;
+    }
+    if (m_inflightCalculations >= m_options.maxInflightCalculations) {
+        return AdmissionResult::kFull;
+    }
+    ++m_inflightCalculations;
+    return AdmissionResult::kAdmitted;
+}
+
+void JobService::ReleaseCalculation()
+{
+    std::lock_guard<std::mutex> lock(m_admissionMutex);
+    if (m_inflightCalculations > 0) {
+        --m_inflightCalculations;
+    }
+    if (m_inflightCalculations == 0) {
+        m_drainCondition.notify_all();
+    }
+}
+
+void JobService::OpenAdmission()
+{
+    std::lock_guard<std::mutex> lock(m_admissionMutex);
+    m_admissionOpen = true;
+}
+
+void JobService::CloseAdmission()
+{
+    std::lock_guard<std::mutex> lock(m_admissionMutex);
+    m_admissionOpen = false;
+}
+
+bool JobService::AdmissionOpen() const
+{
+    std::lock_guard<std::mutex> lock(m_admissionMutex);
+    return m_admissionOpen;
+}
+
+void JobService::WaitForInflightDrain()
+{
+    std::unique_lock<std::mutex> lock(m_admissionMutex);
+    const auto deadline = std::chrono::steady_clock::now() + m_options.stopDrainTimeout;
+    if (!m_drainCondition.wait_until(lock, deadline, [this]() { return m_inflightCalculations == 0; })) {
+        // 不强杀：同步计算可能在等 Worker RPC，强行终止会丢失已承诺工作的收敛
+        ERRLOG("JobService 停止：等待 %zu 个同步在途计算超时（%lld ms），继续停止而不强杀", m_inflightCalculations,
+               static_cast<long long>(m_options.stopDrainTimeout.count()));
+    }
+}
+
 bool JobService::Start()
 {
     {
@@ -194,7 +240,7 @@ bool JobService::Start()
         return false;
     }
 
-    m_accepting.store(true, std::memory_order_release);
+    OpenAdmission();
     {
         std::lock_guard<bthread::Mutex> lock(m_lifecycleMutex);
         m_lifecycleState = LifecycleState::kRunning;
@@ -211,14 +257,19 @@ void JobService::Stop()
             m_lifecycleCondition.wait(lock);
         }
         if (m_lifecycleState == LifecycleState::kStopped) {
-            m_accepting.store(false, std::memory_order_release);
+            CloseAdmission();
             return;
         }
         m_lifecycleState = LifecycleState::kStopping;
     }
 
-    m_accepting.store(false, std::memory_order_release);
+    // ① 关闭准入闸门：与 TryAdmitCalculation 共用 m_admissionMutex，构成同一线性化点，
+    // 此后不会再有新的同步计算或异步作业被受理
+    CloseAdmission();
+    // ② 停止执行器：取消排队项并 join 运行中的异步任务
     m_executor.Stop();
+    // ③ 等待已 admitted 的同步计算退出；超时记错并继续，不强杀
+    WaitForInflightDrain();
     // 谓词修改与 notify 同持 m_waitMutex，遵循标准唤醒纪律（避免丢失唤醒窗口）
     {
         std::lock_guard<bthread::Mutex> lock(m_waitMutex);
@@ -241,7 +292,7 @@ void JobService::ExecuteAsync(const std::string& jobId, const std::string& route
     }
     const auto parsedRouteKey = RouteKey::Parse(routeKey);
     const ExecutionOutcome result = parsedRouteKey.has_value()
-                                        ? Run({*parsedRouteKey, payloadJson})
+                                        ? Execute({*parsedRouteKey, payloadJson})
                                         : ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "route_key 无效");
     m_jobRegistry.CompleteJob(jobId, result);
 }
