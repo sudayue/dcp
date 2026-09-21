@@ -3,6 +3,90 @@
 > 来源：2026-08-23 全量架构审查报告 + H-1～H-7 整改过程中的新发现。
 > 本文件只存事实与代码位置；计划与状态见 task_plan.md。
 
+> **归档状态（2026-09-21 核对）**：本轮（M/I/E/T + F/W/N/B）整改 P1 未开工即被
+> `docs/DCP_0921_架构与实现审查.md` 的 DCP-01～22 体系承接。下表按 HEAD `90cab1b`
+> 逐项核对当前状态；标注「未核对」者本轮未验证，如需继续处理须先复核。
+> 承接方案见 `docs/DCP_0921_整改执行方案.md`。正文以下为归档原貌，不再修改。
+
+| 编号 | 当前状态 | 依据 / 承接 |
+|---|---|---|
+| M-1 超时一刀切逐出 Worker | 已关闭 | `WorkerClient.cpp:135-142` 已按 `brpc::ERPCTIMEDOUT` 分流为 `kTimeout`；`JobService.cpp:135-138` 超时保留会话。DCP-07 进一步区分「未启动」与「完成未知」 |
+| M-2 WorkerClient Channel 无淘汰 | 部分关闭 → **DCP-05** | RPC 失败路径已有 `WorkerClient::RemoveChannel(target, entry)`（:171-178）；目录驱动（过期/替换）淘汰仍缺 |
+| M-3 PluginService 请求路径全表扫描 | 已关闭 → 残留 **DCP-15** | 过期收敛已集中到 `PluginService::RunExpiryLoop`（:165-181），请求路径不再前置扫描；两遍扫描与完整实例复制仍在 |
+| M-4 ApplyPluginReport 全局锁内 O(W×P) | 仍开放 → **DCP-15** | `WorkerDirectory.cpp:108-118` 仍在目录锁内做跨 Worker 名称冲突扫描 |
+| M-5 SetAllowedEndpointHosts 数据竞争 API | 仍开放 | `PluginRegistrationV2Rpc.cpp:49` 写侧仍无锁；`WorkerApp.cpp:238` 仍只在启动前调用一次（隐含约定未文档化） |
+| I-1 endpoint 校验双实现 | 已关闭 | `PluginRegistrationV2Rpc.cpp` 已缩至 137 行，150 行匿名空间校验移除，统一走 `net::RequireFixed` |
+| I-2 常量双轨与死码 | 大部分关闭 | `PluginConstants.h` 死常量已删，`kPluginError*` 收敛至 3 个并注明「仅保留实际使用者」；与 `PluginClient.h` 默认值是否仍重复未核对 |
+| I-3 结果大小双轨 | 部分关闭 | `PluginHostAppBase.cpp:66-68` 已传通 `maxResultBytes`（取包声明与运行时默认较小者）；ModelHost 侧残留未核对 |
+| I-4 HostExecutor YAML 错误处理不一致 | 已关闭 | `HostExecutor.cpp:126-160` 各资源字段现均显式 try/catch 报错（注释「资源限制字段统一显式报错」） |
+| I-5 ExecutionContext 字段不可信 | 仍开放 → **DCP-09 + DCP-22** | `algorithm` 仍取 `algorithms.front()`（`HostExecutor.cpp:377`）；`requestId` 已由指针地址改为进程内单调序号 `exec-N`，但仍不与 Master jobId 关联 |
+| I-6 健康检查死接口 | 部分关闭 → **DCP-22** | `IPlugin.h:146-153` 已注明 `IsHealthy` 为预留且无运行时调用点；`PluginExecutor::Healthy` 现状未核对 |
+| I-7 common 目标 include 路径拼凑 | 未核对 | — |
+| I-8 CLI 三风格并存 | 未核对 | — |
+| E-1 CI 分支与 lint find | 已关闭 | `ci.yml` `on.push.branches` 现为 `[main, "[0-9]*"]`；lint find 已加显式括号 |
+| E-2 `.gitignore` `/conan/` 规则 | 未核对 | — |
+| E-3 e2e 固定端口 | 未核对 | — |
+| E-4 固定 /tmp db | 已关闭 | `JobServiceTest.cpp:75`、`MasterHttpServiceTest.cpp:581,610,642,679,706` 均已加 `getpid()` 后缀 |
+| T-1 src/common/Log 零测试 | 已关闭 | `test/common/unit/LogConfigTest.cpp` 已存在 |
+| T-2 StandaloneApp 白盒测试 | 已关闭 | `test/standalone/unit/StandaloneAppLifecycleTest.cpp` 已存在 |
+| T-3 worker 无 integration 层 | 仍开放 | `test/worker/` 仍只有 `unit/` |
+| T-4 bellhop 绕过 dcp_add_gtest | 部分关闭 | 已改用 `dcp_add_gtest`（`test/algorithm/bellhop/CMakeLists.txt:20,27,36,50`）；`-fno-tree-ter` 仍硬编码于 :44 |
+| F-1 RuntimeDb 无 WAL / BUSY 永久降级 | 已修 → 残留 **DCP-06** | 现 WAL + `busy_timeout=5000`（:203）+ `IsBusyCode` 保留可用（:434-475）；但 `SetReady`（:227-239）策略仍与其他写路径不一致 |
+| F-2 调度热路径 O(W×P) | 仍开放 → **DCP-15** | — |
+| F-3 Job↔Worker 类型层循环依赖 | 未核对 | — |
+| F-4 bthread 周期清扫样板三处重复 | 仍开放 | `JobService::SweepRoutine`、`WorkerService::ExpiryRoutine`、`PluginService::RunExpiryLoop` 三处样板仍在 |
+| F-5 异步 payload 重复解析 | 仍开放 → **DCP-14** | 现已量化为全链 5 次全量 DOM 解析 + 9 次进程内全量复制（见 DCP-14 修订） |
+| F-6 身份二元组 Data Clump + 双命名 | 仍开放 → **DCP-13** | `WorkerTypes.h` `instanceId` vs `workerInstanceId`；`PluginTypes.h:48-58` `PluginTarget` 与 `RuntimeToken` 字段顺序相反 |
+| F-7 Calculate 不受 m_accepting 闸门 | 仍开放 → **DCP-10** | `JobService.cpp:103-115` 仍不检查 `m_accepting` |
+| F-8 JobExecutionPort 捕获裸指针 | 未核对 | — |
+| F-9 文档称处理 SIGINT | 仍开放 | 五个 main 仍只注册 SIGTERM（`MasterMain.cpp:45`、`StandaloneMain.cpp:43`、`WorkerMain.cpp:46`、`PluginHostMain.cpp:193`、`ModelHostMain.cpp:350`）；`MasterApp.cpp:202` 注释仍写「SIGINT/SIGTERM」 |
+| F-10 dcp_master_core PUBLIC 链接过宽 | 未核对 | — |
+| F-11 RuntimeDb 样板重复 | 仍开放 | Prepare→bind→step→WARN→Rollback→Mark 样板仍重复；`ProjectPlugins` 循环内仍重复 Prepare（:337-350） |
+| F-12 未使用 include | 未核对 | — |
+| F-13 非 object JSON 误报 | 仍开放 | `HttpGateway.cpp:493`（合法 JSON 但非 object）与 :498（`job_id` 非字符串）均报「HTTP 请求体不是有效 JSON」 |
+| F-14 accepted=false 分支不可达 | 未核对 | — |
+| W-1 插件超时当传输失败摘除 | 已修 | `PluginService.cpp:116-122` 超时不摘除实例 |
+| W-2 退避失效重试风暴 | 已修 → 残留 **DCP-03** | 退避已生效（`MasterSession.cpp:303-319`），但退避期间压住心跳，健康 Worker 可被误判离线 |
+| W-3 MasterSession Start/Stop 并发 | 未核对 | — |
+| W-4 SelectInstance 锁内 O(N) | 仍开放 → **DCP-15** | `PluginCatalog.cpp:145-166` 仍两遍扫描（`count_if` + 循环）并复制完整 `PluginInstance` |
+| W-5 bthread_start_background 失败不释放 guard | 未核对 | — |
+| W-6 RegisterPlugin 持锁执行回调 | 仍开放 | `PluginRegistration.cpp:56-66` 仍持 `m_registrationMutex` 调 `ReplaceVerified` |
+| W-7 PluginChannelPoolOptions 字面量重复 | 未核对 | — |
+| W-8 启动日志重复拼端口 | 仍开放 | `WorkerMain.cpp:43` `"worker started. master=%s:%s"` 对已含端口的 `masterControlAddress` 再拼端口 |
+| W-9 PluginDirectory.h include 前缀 | 已关闭 | `PluginDirectory.h:21` 现为无前缀 `"PluginCatalog.h"` |
+| W-10 停机注释描述不存在的约束 | 仍开放 → **DCP-05** | `removedCallback` 生产环境仍未装配（`WorkerApp.cpp:143-147` 只装配 explicitRemoval/stopping/pluginsChanged 三个回调） |
+| W-11 SelectInstance 无生产调用方 | 未核对 | — |
+| W-12 注册身份校验双重重复 | 未核对 | — |
+| W-13 静默覆盖 workerInstanceId | 未核对 | — |
+| N-1 插件执行无框架侧超时 | 已修 → 残留 **DCP-07** | 现有 `executionTimeout` 看门狗（`PluginRuntime.cpp:105-112`）；但排队等待仍无 deadline（:53-54） |
+| N-2 IPlugin 库路径无包含性校验 | 已修 | — |
+| N-3 ModelHost 侧结果上限残留 | 未核对 | — |
+| N-4 ModelHost `--http` 名不副实 | 仍开放 | `ModelHostMain.cpp:50` `DEFINE_string(http, ...)` 实际仍启动 baidu_std（:257） |
+| N-5 default_timeout_ms 漏网 | 已关闭 | 已纳入显式报错（`HostExecutor.cpp:126-133`） |
+| N-6 metadataDigest 死码 + OpenSSL 冗余链接 | 未核对 | — |
+| N-7 ToProtoType switch 双份 | 未核对 | — |
+| N-8 版本规范化三处重复 | 未核对 | — |
+| N-9 LogConfig.cpp include 顺序 | 仍开放 | `LogConfig.cpp:9-10` 第一个 include 仍是 `"Log/Log.h"` 而非对应头 `"LogConfig.h"`，违反 AGENTS.md |
+| N-10 IPlugin.h guard 与位置不符 | 仍开放 | `IPlugin.h:12-13` 仍为 `DCP_COMMON_PLUGIN_IPLUGIN_H`，文件实际位于 `src/plugins/` |
+| N-11 demo_interface.h 用 pragma once | 仍开放 | `plugins/demo_model/include/demo_interface.h:9` |
+| N-12 超限载荷先 parse 后拒绝 | 已关闭 | `PluginExecutionState.cpp:18-21` 现先判 `size` 再 `parse` |
+| N-13 StandaloneMain SIGTERM 注册过晚 | 未核对 | `StandaloneMain.cpp:43` |
+| N-14 全空串 algorithms 通过加载校验 | 仍开放 → **DCP-09** | `HostExecutor.cpp:112-118` 空串条目被跳过，全空串清单仍通过加载，运行期才报「插件未声明算法」（:369-372） |
+| B-1 CI 缺 conan profile detect | 已修 | `ci.yml` 已加 `conan profile detect --force` |
+| B-2 E-1a 声称完成实际未落地 | 已修 | 见 E-1 |
+| B-3 守卫脚本目标名不存在且未接入 CI | 已关闭 | 脚本已重写为 `MASTER`/`WORKER`/`PLUGIN`/`CORES` 集合（`check-target-dependencies.py:16-21`），并已接入 `ci.yml`「Check core source, compile and link isolation」 |
+| B-4 CI 零缓存 | 未核对 | — |
+| B-5 测试无默认 TIMEOUT / job 无 timeout-minutes | 仍开放 | `dcp_add_gtest`（`test/CMakeLists.txt:123`）未设默认 TIMEOUT（仅 script/e2e 测试显式设置）；`ci.yml` 各 job 仍无 `timeout-minutes` |
+| B-6 brpc recipe 双轨 | 未核对 | — |
+| B-7 测试直接编译生产源文件 | 未核对 | — |
+| B-8 可执行目标重复链接 | 未核对 | — |
+| B-9 PROTOBUF_IMPORT_DIRS 死变量 | 未核对 | — |
+| B-10 test_http_e2e.sh 端口覆盖破损 | 未核对 | — |
+| B-11 package.sh 死码 | 未核对 | — |
+| B-12 coverage job 与 build.sh 漂移 | 未核对 | — |
+| B-13 clang-format 未固定版本 | 仍开放 | `ci.yml` lint job 仍 `apt-get install -y clang-format` 前无 `update`、未固定版本；banned-patterns 仍不覆盖 `test/` |
+| B-14 e2e 挂在 if(GTest_FOUND) 内 | 未核对 | — |
+
 ## 一、运行层问题定位
 
 ### M-1 超时一刀切逐出 Worker
