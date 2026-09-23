@@ -5,6 +5,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "Json/JsonObjectText.h"
+
 namespace dcp::plugin {
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
@@ -33,17 +35,17 @@ std::optional<std::string> PluginExecutionState::ValidateInput(std::string_view 
 ExecutionOutcome PluginExecutionState::MapResult(PluginExecuteResult result) const
 {
     if (!result.success) {
-        return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed,
-                                        result.errorMessage.empty() ? "执行失败" : result.errorMessage);
+        const std::string message = result.errorMessage.empty() ? "执行失败" : result.errorMessage;
+        // 失败也可能携带诊断结果：尺寸合规且为合法 JSON object 时一并透传，否则只带 message
+        if (!result.resultJson.empty() && result.resultJson.size() <= m_limits.maxResultBytes &&
+            common::IsJsonObjectText(result.resultJson)) {
+            return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, message, std::move(result.resultJson));
+        }
+        return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, message);
     }
-    // 先判尺寸再解析：超大结果不应付出 DOM 解析成本。执行器限制与 Runtime 限制可能不同，
-    // Runtime 仍须自行把关
+    // 成功结果由插件负责生成，运行时仅限制大小，不解析或改写结果原文
     if (result.resultJson.size() > m_limits.maxResultBytes) {
-        return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "执行结果必须是大小受限的 JSON object");
-    }
-    const nlohmann::json output = nlohmann::json::parse(result.resultJson, nullptr, false);
-    if (output.is_discarded() || !output.is_object()) {
-        return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "执行结果必须是大小受限的 JSON object");
+        return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "执行结果超过大小限制");
     }
     return ExecutionOutcome::Succeeded(std::move(result.resultJson), "ok");
 }

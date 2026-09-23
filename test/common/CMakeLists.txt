@@ -41,6 +41,12 @@ dcp_add_gtest(dcp_common_execution_contract_test
     LIBS dcp::execution_contract
 )
 
+dcp_add_gtest(dcp_common_json_object_text_test
+    SOURCES unit/JsonObjectTextTest.cpp
+    INCLUDES ${DCP_COMMON_TEST_INCLUDES}
+    LIBS nlohmann_json::nlohmann_json
+)
+
 dcp_add_gtest(dcp_common_protocol_v2_contract_test
     SOURCES unit/ProtocolV2ContractTest.cpp
     LIBS
@@ -57,4 +63,5 @@ message(STATUS "  - dcp_common_log_config_test (unit)")
 message(STATUS "  - dcp_common_endpoint_test (unit)")
 message(STATUS "  - dcp_common_plugin_identity_test (unit)")
 message(STATUS "  - dcp_common_execution_contract_test (unit)")
+message(STATUS "  - dcp_common_json_object_text_test (unit)")
 message(STATUS "  - dcp_common_protocol_v2_contract_test (unit)")

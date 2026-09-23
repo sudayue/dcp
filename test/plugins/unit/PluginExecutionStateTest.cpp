@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include <stdexcept>
+#include <string>
 
 #include "plugins/Core/PluginExecutionState.h"
 
@@ -48,12 +49,49 @@ TEST(PluginExecutionStateTest, InputAndResultLimits)
     result.resultJson = "{}";
     EXPECT_TRUE(state.MapResult(result).IsSucceeded());
     result.resultJson = "[]";
-    EXPECT_FALSE(state.MapResult(result).IsSucceeded());
+    EXPECT_EQ("[]", state.MapResult(result).ResultJson());
     result.resultJson = "{ }";
     EXPECT_FALSE(state.MapResult(result).IsSucceeded());
+    result.resultJson.clear();
+    const auto emptyResult = state.MapResult(result);
+    EXPECT_TRUE(emptyResult.IsSucceeded());
+    EXPECT_TRUE(emptyResult.ResultJson().empty());
+    result.resultJson = "x";
+    EXPECT_EQ("x", state.MapResult(result).ResultJson());
     result.success = false;
     result.errorMessage = "执行失败";
     EXPECT_EQ("执行失败", state.MapResult(result).Message());
+}
+
+TEST(PluginExecutionStateTest, FailureCarriesValidResultButDropsInvalidOrOversized)
+{
+    PluginExecutionLimits limits;
+    limits.maxResultBytes = 64;
+    PluginExecutionState state(limits);
+
+    // 失败但结果为合法 JSON object 且在尺寸内 → 透传失败结果
+    PluginExecuteResult withResult;
+    withResult.success = false;
+    withResult.errorMessage = "算法返回错误码 3";
+    withResult.resultJson = R"({"converged":false})";
+    const auto carried = state.MapResult(withResult);
+    EXPECT_FALSE(carried.IsSucceeded());
+    EXPECT_EQ("算法返回错误码 3", carried.Message());
+    EXPECT_EQ(R"({"converged":false})", carried.ResultJson());
+
+    // 失败但结果非法（非 object）→ 只带 message，不带结果
+    PluginExecuteResult invalidResult;
+    invalidResult.success = false;
+    invalidResult.errorMessage = "boom";
+    invalidResult.resultJson = "not-json";
+    EXPECT_TRUE(state.MapResult(invalidResult).ResultJson().empty());
+
+    // 失败且结果超尺寸 → 只带 message
+    PluginExecuteResult oversized;
+    oversized.success = false;
+    oversized.errorMessage = "boom";
+    oversized.resultJson = std::string(limits.maxResultBytes + 1, 'x');
+    EXPECT_TRUE(state.MapResult(oversized).ResultJson().empty());
 }
 
 TEST(PluginExecutionStateTest, ZeroMaxRunningIsRejectedAtNormalization)

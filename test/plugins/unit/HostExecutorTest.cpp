@@ -165,7 +165,7 @@ TEST_F(HostExecutorTest, AccessorsReturnParsedValues)
     EXPECT_GT(executor->MaxConcurrency(), 0);
     EXPECT_GT(executor->MaxQueueDepth(), 0);
     EXPECT_GT(executor->MaxPayloadBytes(), 0U);
-    EXPECT_GT(executor->MaxResultSizeMb(), 0);
+    EXPECT_EQ(32, executor->MaxResultSizeMb());
     EXPECT_GT(executor->DefaultTimeoutMs(), 0);
 }
 

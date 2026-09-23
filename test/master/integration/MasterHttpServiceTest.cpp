@@ -301,10 +301,9 @@ TEST(MasterHttpServiceTest, Calculate_Post)
 
     const std::string body = cntl.response_attachment().to_string();
     const auto responseJson = nlohmann::json::parse(body);
-    ASSERT_TRUE(responseJson.contains("result")) << body;
-    ASSERT_TRUE(responseJson.at("result").is_object()) << body;
-    ASSERT_TRUE(responseJson.at("result").contains("accepted")) << body;
-    EXPECT_EQ(responseJson.at("result").at("accepted"), true);
+    // 新契约：成功 body 直接是结果对象本身（无 result 外层）
+    ASSERT_TRUE(responseJson.contains("accepted")) << body;
+    EXPECT_EQ(responseJson.at("accepted"), true);
     EXPECT_EQ(worker.LastRouteKey(), kRouteKey);
 
     app.Stop();
@@ -346,11 +345,12 @@ TEST(MasterHttpServiceTest, CalculateContentTypeAndResponseContract)
         ASSERT_FALSE(controller.Failed()) << contentType << ": " << controller.ErrorText();
         EXPECT_EQ(brpc::HTTP_STATUS_OK, controller.http_response().status_code());
         const auto responseJson = nlohmann::json::parse(controller.response_attachment().to_string());
-        EXPECT_EQ(3U, responseJson.size());
-        EXPECT_EQ("计算成功", responseJson.at("message"));
-        EXPECT_EQ("SUCCESS", responseJson.at("status"));
-        EXPECT_EQ(true, responseJson.at("result").at("accepted"));
+        // 新契约：成功 body = 结果对象本身，无 message/status/result 信封
+        EXPECT_EQ(1U, responseJson.size());
+        EXPECT_EQ(true, responseJson.at("accepted"));
         EXPECT_FALSE(responseJson.contains("code"));
+        EXPECT_FALSE(responseJson.contains("status"));
+        EXPECT_FALSE(responseJson.contains("result"));
         EXPECT_FALSE(responseJson.contains("job_id"));
     }
 
@@ -391,8 +391,8 @@ TEST(MasterHttpServiceTest, Calculate_LegacyIdRequest)
     EXPECT_EQ(forwardedPayload.at("freq"), nlohmann::json::array({100, 200}));
 
     const auto responseJson = nlohmann::json::parse(controller.response_attachment().to_string());
-    ASSERT_TRUE(responseJson.contains("result"));
-    EXPECT_EQ(responseJson.at("result").at("accepted"), true);
+    // 新契约：成功 body 直接是结果对象本身（无 result 外层）
+    EXPECT_EQ(responseJson.at("accepted"), true);
 
     app.Stop();
 }
@@ -768,7 +768,7 @@ TEST(MasterHttpServiceTest, Calculate_InvalidRouteKeyInPath)
     EXPECT_EQ("URL 中的 route_key 无效", responseJson.at("message"));
 }
 
-TEST(MasterHttpServiceTest, Calculate_InvalidSuccessDataIsNotSilentlyEmptied)
+TEST(MasterHttpServiceTest, Calculate_SuccessDataIsForwardedWithoutRewriting)
 {
     dcp::JobRegistry jobRegistry;
     dcp::RuntimeDb runtimeDb(
@@ -780,14 +780,12 @@ TEST(MasterHttpServiceTest, Calculate_InvalidSuccessDataIsNotSilentlyEmptied)
     report.session = {"worker-a", "instance-a"};
     report.plugins.push_back({dcp::PluginKey{dcp::PluginType::kModel, "", 7}, "测试模型"});
     ASSERT_TRUE(workerService.ApplyPluginReport(report).accepted);
+    std::string resultText = "not-a-json";
     dcp::JobExecutionPort port;
-    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
-        // Worker 返回了非 JSON 的成功数据
-        return dcp::execution_contract::ExecutionOutcome::Succeeded("not-a-json", "计算成功");
+    port.calculate = [&resultText](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
+        return dcp::execution_contract::ExecutionOutcome::Succeeded(resultText, "计算成功");
     };
     dcp::JobService jobService(jobRegistry, workerService, std::move(port));
-    // 必须 Start 开放准入闸门：否则 Calculate 在闸门前就被拒为 kUnavailable（映射 503/2002），
-    // 会使期望 503 的用例**假通过**而实际未验证任何映射逻辑
     ASSERT_TRUE(jobService.Start());
     dcp::HttpGateway gateway(workerService, jobService);
 
@@ -798,18 +796,18 @@ TEST(MasterHttpServiceTest, Calculate_InvalidSuccessDataIsNotSilentlyEmptied)
 
     const dcp::GatewayHttpResponse response = gateway.Handle(request);
 
-    // DCP-14：正常 Plugin 已在 Runtime 侧校验结果必为 object，走到这里说明远端协议异常
-    // 或执行端口被替换。不得静默输出空 result 伪造一个成功空结果（那会隐藏数据损坏），
-    // 必须产出明确错误
-    EXPECT_EQ(500, response.status);
-    const auto responseJson = nlohmann::json::parse(response.body);
-    EXPECT_EQ(2001, responseJson.at("code"));
-    EXPECT_EQ("执行结果不是合法 JSON object", responseJson.at("message"));
-    EXPECT_FALSE(responseJson.contains("result"));
-    EXPECT_FALSE(responseJson.contains("status"));
+    EXPECT_EQ(200, response.status);
+    EXPECT_EQ("application/json", response.contentType);
+    EXPECT_EQ(resultText, response.body);
+
+    resultText.clear();
+    const dcp::GatewayHttpResponse emptyResponse = gateway.Handle(request);
+    EXPECT_EQ(200, emptyResponse.status);
+    EXPECT_EQ("application/json", emptyResponse.contentType);
+    EXPECT_TRUE(emptyResponse.body.empty());
 }
 
-TEST(MasterHttpServiceTest, Calculate_ValidObjectResultKeepsLegacyShape)
+TEST(MasterHttpServiceTest, Calculate_ValidObjectResultReturnsBareResult)
 {
     dcp::JobRegistry jobRegistry;
     dcp::RuntimeDb runtimeDb(
@@ -823,7 +821,7 @@ TEST(MasterHttpServiceTest, Calculate_ValidObjectResultKeepsLegacyShape)
     ASSERT_TRUE(workerService.ApplyPluginReport(report).accepted);
     dcp::JobExecutionPort port;
     port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
-        return dcp::execution_contract::ExecutionOutcome::Succeeded(R"({"value":42})", "计算成功");
+        return dcp::execution_contract::ExecutionOutcome::Succeeded(R"({ "value" : 42 })", "计算成功");
     };
     dcp::JobService jobService(jobRegistry, workerService, std::move(port));
     // 必须 Start 开放准入闸门：否则 Calculate 在闸门前就被拒为 kUnavailable（映射 503/2002），
@@ -838,14 +836,52 @@ TEST(MasterHttpServiceTest, Calculate_ValidObjectResultKeepsLegacyShape)
 
     const dcp::GatewayHttpResponse response = gateway.Handle(request);
 
-    // 兼容要求：合法 object 结果的输出格式必须与改动前完全一致
+    // 新契约：成功响应 body 直接是结果 JSON 原文（无 status/result 信封）
     EXPECT_EQ(200, response.status);
+    EXPECT_EQ("application/json", response.contentType);
+    EXPECT_EQ(R"({ "value" : 42 })", response.body);
     const auto responseJson = nlohmann::json::parse(response.body);
-    EXPECT_EQ("SUCCESS", responseJson.at("status"));
+    EXPECT_FALSE(responseJson.contains("status"));
+    EXPECT_FALSE(responseJson.contains("result"));
     EXPECT_FALSE(responseJson.contains("code"));
+    EXPECT_EQ(42, responseJson.at("value").get<int>());
+}
+
+TEST(MasterHttpServiceTest, Calculate_FailureCarriesResultAndMapsTo500)
+{
+    dcp::JobRegistry jobRegistry;
+    dcp::RuntimeDb runtimeDb(
+        dcp::RuntimeDbOptions{"/tmp/dcp_test_http_gateway_fail_result_" + std::to_string(getpid()) + ".db", "master"});
+    runtimeDb.Initialize(getpid());
+    dcp::WorkerService workerService({}, runtimeDb);
+    ASSERT_TRUE(workerService.RegisterWorkerV2("worker-a", "instance-a", 1).accepted);
+    dcp::WorkerPluginReport report;
+    report.session = {"worker-a", "instance-a"};
+    report.plugins.push_back({dcp::PluginKey{dcp::PluginType::kModel, "", 7}, "测试模型"});
+    ASSERT_TRUE(workerService.ApplyPluginReport(report).accepted);
+    dcp::JobExecutionPort port;
+    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
+        return dcp::execution_contract::ExecutionOutcome::Failed(
+            dcp::execution_contract::ExecutionCode::kExecutionFailed, "算法返回错误码 3", R"({"converged":false})");
+    };
+    dcp::JobService jobService(jobRegistry, workerService, std::move(port));
+    ASSERT_TRUE(jobService.Start());
+    dcp::HttpGateway gateway(workerService, jobService);
+
+    dcp::GatewayHttpRequest request;
+    request.method = "POST";
+    request.path = "/api/dcp/v1/plugins/model/7/calculate";
+    request.body = "{}";
+
+    const dcp::GatewayHttpResponse response = gateway.Handle(request);
+
+    // 模型计算失败：HTTP 500 + code=2004 + message + 失败结果并入 result 成员
+    EXPECT_EQ(500, response.status);
+    const auto responseJson = nlohmann::json::parse(response.body);
+    EXPECT_EQ(2004, responseJson.at("code"));
+    EXPECT_EQ("算法返回错误码 3", responseJson.at("message"));
     ASSERT_TRUE(responseJson.contains("result"));
-    EXPECT_TRUE(responseJson.at("result").is_object());
-    EXPECT_EQ(42, responseJson.at("result").at("value").get<int>());
+    EXPECT_FALSE(responseJson.at("result").at("converged").get<bool>());
 }
 
 // ==================== ListPlugins tests ====================

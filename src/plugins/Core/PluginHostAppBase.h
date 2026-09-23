@@ -86,7 +86,7 @@ protected:
         std::size_t maxRunning = 1;
         std::size_t maxQueued = 64;
         std::size_t maxPayloadBytes = 16 * 1024 * 1024;
-        /// 包内声明的结果字节上限；0 表示执行器无声明，沿用运行时默认（64MB）
+        /// 宿主归一化后的结果字节上限；0 表示沿用通用运行时默认（64 MiB）
         std::size_t maxResultBytes = 0;
         /// 包内声明的执行超时毫秒数；0 表示执行器无声明，沿用运行时默认（120s）
         int executionTimeoutMs = 0;

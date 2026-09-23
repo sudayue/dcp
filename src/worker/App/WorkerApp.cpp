@@ -25,6 +25,7 @@
 #include <string>
 #include <vector>
 
+#include <brpc/protocol.h>
 #include <brpc/server.h>
 #include <bthread/bthread.h>
 #include <bthread/condition_variable.h>
@@ -453,6 +454,12 @@ WorkerApp::WorkerApp(const Options& options) : m_impl(std::make_unique<Impl>(opt
 WorkerApp::~WorkerApp() = default;
 bool WorkerApp::Start()
 {
+    // 大结果（≤256MB）需跨 brpc 传输：抬高全局 max_body_size（默认 64MB）；
+    // protobuf 单消息流上限由 brpc 依据该值自动放开，无需单独设置
+    constexpr auto kBrpcMaxBodySize = 512ull * 1024 * 1024;
+    if (brpc::FLAGS_max_body_size < kBrpcMaxBodySize) {
+        brpc::FLAGS_max_body_size = kBrpcMaxBodySize;
+    }
     return m_impl->Start();
 }
 

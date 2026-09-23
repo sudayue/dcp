@@ -275,8 +275,8 @@ PY
 
     local response
     response="$(post_json '/api/dcp/v1/plugins/host/1001/calculate')"
-    if [[ "$(printf '%s' "${response}" | json_value status)" != "SUCCESS" ]] ||
-        ! grep -q 'DemoModel v1.0' <<<"${response}"; then
+    # 新契约：同步成功=HTTP 200（curl -f）+ body 为结果本身，无 status 字段
+    if ! grep -q 'DemoModel v1.0' <<<"${response}"; then
         echo "Standalone 同步计算失败: ${response}" >&2
         exit 1
     fi

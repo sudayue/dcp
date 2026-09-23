@@ -50,7 +50,7 @@ public:
         if (m_fail) {
             return {false, {}, "模拟执行失败"};
         }
-        return {true, m_invalidResult ? "[]" : R"({"echo":)" + std::string(payloadJson) + "}", {}};
+        return {true, m_arrayResult ? "[]" : R"({"echo":)" + std::string(payloadJson) + "}", {}};
     }
 
     void Block()
@@ -77,7 +77,7 @@ public:
 
     bool m_fail = false;
     bool m_throw = false;
-    bool m_invalidResult = false;
+    bool m_arrayResult = false;
     std::atomic<int> m_calls{0};
 
 private:
@@ -123,7 +123,7 @@ TEST(PluginRuntimeTest, RejectsInvalidOrOversizedInput)
     EXPECT_EQ(ExecutionCode::kInvalidArgument, runtime.Calculate(std::string(65, 'x')).Code());
 }
 
-TEST(PluginRuntimeTest, MapsExecutorFailureExceptionAndInvalidResult)
+TEST(PluginRuntimeTest, MapsExecutorFailureExceptionAndForwardsSuccessResult)
 {
     auto executor = std::make_unique<FakeExecutor>();
     auto* observer = executor.get();
@@ -134,8 +134,10 @@ TEST(PluginRuntimeTest, MapsExecutorFailureExceptionAndInvalidResult)
     observer->m_throw = true;
     EXPECT_EQ(ExecutionCode::kExecutionFailed, runtime.Calculate("{}").Code());
     observer->m_throw = false;
-    observer->m_invalidResult = true;
-    EXPECT_EQ(ExecutionCode::kExecutionFailed, runtime.Calculate("{}").Code());
+    observer->m_arrayResult = true;
+    const auto forwarded = runtime.Calculate("{}");
+    EXPECT_EQ(ExecutionCode::kSucceeded, forwarded.Code());
+    EXPECT_EQ("[]", forwarded.ResultJson());
 }
 
 TEST(PluginRuntimeTest, CapacityRejectsWhenNoQueueSlotRemains)

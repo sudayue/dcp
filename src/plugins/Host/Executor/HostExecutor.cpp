@@ -404,6 +404,8 @@ PluginExecuteResult HostExecutor::Execute(std::string_view payloadJson)
     if (executionResult.code != 0) {
         result.errorMessage = executionResult.message.empty() ? "插件返回错误码 " + std::to_string(executionResult.code)
                                                               : executionResult.message;
+        // 保留已产出的失败结果（若有），交由 MapResult 校验后透传
+        result.resultJson = std::move(executionResult.result);
         return result;
     }
 

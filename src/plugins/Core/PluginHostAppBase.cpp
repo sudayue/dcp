@@ -5,11 +5,11 @@
 
 #include "PluginHostAppBase.h"
 
-#include <algorithm>
 #include <chrono>
 #include <stdexcept>
 #include <utility>
 
+#include <brpc/protocol.h>
 #include <brpc/server.h>
 
 #include "Identity/Uuid.h"
@@ -67,9 +67,9 @@ bool PluginHostAppBase::BuildRuntimeLocked(StartupInfo* info)
     runtimeOptions.maxRunning = config.maxRunning == 0 ? loaded.maxRunning : config.maxRunning;
     runtimeOptions.maxQueued = config.maxQueued == 0 ? loaded.maxQueued : config.maxQueued;
     runtimeOptions.maxPayloadBytes = loaded.maxPayloadBytes;
-    // 结果上限传通：包声明与运行时默认取较小者，避免两道独立限制语义混乱
+    // 宿主已归一化结果上限：Model 单独设置 256 MiB，Host 保留原有 64 MiB 运行时封顶
     if (loaded.maxResultBytes > 0) {
-        runtimeOptions.maxResultBytes = std::min(runtimeOptions.maxResultBytes, loaded.maxResultBytes);
+        runtimeOptions.maxResultBytes = loaded.maxResultBytes;
     }
     // 执行超时传通：包声明优先，未声明时沿用运行时默认看门狗
     if (loaded.executionTimeoutMs > 0) {
@@ -146,6 +146,12 @@ bool PluginHostAppBase::ResetLocked()
 
 bool PluginHostAppBase::Start()
 {
+    // 大结果（≤256MB）需跨 brpc 传输：抬高全局 max_body_size（默认 64MB）；
+    // protobuf 单消息流上限由 brpc 依据该值自动放开，无需单独设置
+    constexpr auto kBrpcMaxBodySize = 512ull * 1024 * 1024;
+    if (brpc::FLAGS_max_body_size < kBrpcMaxBodySize) {
+        brpc::FLAGS_max_body_size = kBrpcMaxBodySize;
+    }
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_state == State::kRunning) {
         return true;

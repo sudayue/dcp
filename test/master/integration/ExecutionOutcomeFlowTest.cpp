@@ -11,6 +11,7 @@
 
 #include <unistd.h>
 #include <brpc/closure_guard.h>
+#include <brpc/controller.h>
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
@@ -39,10 +40,11 @@ struct ExecutionFlowScenario
     PluginResponse::ErrorCode pluginErrorCode;
     bool stopPluginBeforeCalculate = false;
     bool pluginMustBeRemoved = false;
-    /// 北向 HTTP 状态码：超时单独映射 504，其余可重试失败映射 503
+    /// 北向 HTTP 状态码：模型计算失败 500、超时 504、可重试失败 503
     int expectedHttpStatus = 503;
-    /// 北向统一错误码（HttpGateway 的 ErrorCode 数值）：kUnavailable = 2002、kTimeout = 2003
+    /// 北向统一错误码（HttpGateway 的 ErrorCode 数值）：kUnavailable = 2002、kTimeout = 2003、kExecutionFailed = 2004
     int expectedErrorCode = 2002;
+    int rpcErrorCode = 0;
 };
 
 class FailingPluginRpc final : public dcp::plugin::v2::PluginRuntimeV2Service
@@ -59,16 +61,20 @@ public:
         response->set_instance_id("plugin-instance");
     }
 
-    void Calculate(google::protobuf::RpcController*, const dcp::plugin::v2::PluginCalculateRequest*,
+    void Calculate(google::protobuf::RpcController* controller, const dcp::plugin::v2::PluginCalculateRequest*,
                    PluginResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
         response->set_success(false);
         response->set_error_code(errorCode);
         response->set_message("注入 Plugin 执行失败");
+        if (rpcErrorCode != 0) {
+            static_cast<brpc::Controller*>(controller)->SetFailed(rpcErrorCode, "注入 RPC 错误");
+        }
     }
 
     PluginResponse::ErrorCode errorCode = PluginResponse::EXECUTION_FAILED;
+    int rpcErrorCode = 0;
 };
 
 class ExecutionOutcomeFlowTest : public ::testing::TestWithParam<ExecutionFlowScenario>
@@ -89,6 +95,7 @@ protected:
     void SetUp() override
     {
         m_pluginRpc.errorCode = GetParam().pluginErrorCode;
+        m_pluginRpc.rpcErrorCode = GetParam().rpcErrorCode;
         ASSERT_EQ(0, m_pluginServer.AddService(&m_pluginRpc, brpc::SERVER_DOESNT_OWN_SERVICE));
         ASSERT_EQ(0, m_pluginServer.Start("127.0.0.1:0", nullptr));
         m_pluginServerRunning = true;
@@ -186,7 +193,7 @@ protected:
     std::unique_ptr<HttpGateway> m_gateway;
 };
 
-TEST_P(ExecutionOutcomeFlowTest, PluginFailureMapsToExistingHttpContractAndAppliesRemovalPolicy)
+TEST_P(ExecutionOutcomeFlowTest, PluginFailureMapsToHttpContractAndAppliesRemovalPolicy)
 {
     if (GetParam().stopPluginBeforeCalculate) {
         StopPluginServer();
@@ -207,12 +214,16 @@ TEST_P(ExecutionOutcomeFlowTest, PluginFailureMapsToExistingHttpContractAndAppli
 
 INSTANTIATE_TEST_SUITE_P(
     ErrorPropagation, ExecutionOutcomeFlowTest,
-    ::testing::Values(ExecutionFlowScenario{"ExecutionFailed", PluginResponse::EXECUTION_FAILED, false, false},
-                      // 超时与“容量满/不可用”语义不同：前者执行是否完成未知且不得透明重试，
-                      // 故单独映射 504 / kTimeout(2003)，不再压到 503 / kUnavailable(2002)
-                      ExecutionFlowScenario{"Timeout", PluginResponse::TIMEOUT, false, false, 504, 2003},
-                      ExecutionFlowScenario{"TransportFailure", PluginResponse::EXECUTION_FAILED, true, true},
-                      ExecutionFlowScenario{"InstanceMismatch", PluginResponse::INSTANCE_MISMATCH, false, true}),
+    ::testing::Values(
+        ExecutionFlowScenario{"ExecutionFailed", PluginResponse::EXECUTION_FAILED, false, false, 500, 2004},
+        // 模型计算失败为确定性失败（重试无效），单独映射 500 / kExecutionFailed(2004)，
+        // 不再与可重试的 503 / kUnavailable(2002) 混用
+        // 超时与“容量满/不可用”语义不同：前者执行是否完成未知且不得透明重试，
+        // 故单独映射 504 / kTimeout(2003)，不再压到 503 / kUnavailable(2002)
+        ExecutionFlowScenario{"Timeout", PluginResponse::TIMEOUT, false, false, 504, 2003},
+        ExecutionFlowScenario{"RpcFailure", PluginResponse::EXECUTION_FAILED, false, false, 503, 2002, brpc::EINTERNAL},
+        ExecutionFlowScenario{"TransportFailure", PluginResponse::EXECUTION_FAILED, true, true},
+        ExecutionFlowScenario{"InstanceMismatch", PluginResponse::INSTANCE_MISMATCH, false, true}),
     [](const ::testing::TestParamInfo<ExecutionFlowScenario>& info) { return info.param.name; });
 
 }  // namespace

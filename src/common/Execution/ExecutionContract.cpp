@@ -71,6 +71,14 @@ ExecutionOutcome ExecutionOutcome::Failed(ExecutionCode code, std::string messag
     return ExecutionOutcome(code, {}, std::move(message));
 }
 
+ExecutionOutcome ExecutionOutcome::Failed(ExecutionCode code, std::string message, std::string resultData)
+{
+    if (code == ExecutionCode::kSucceeded) {
+        throw std::invalid_argument("失败结果不能使用成功状态码");
+    }
+    return ExecutionOutcome(code, std::move(resultData), std::move(message));
+}
+
 ExecutionCode ExecutionOutcome::Code() const noexcept
 {
     return m_code;
@@ -84,6 +92,11 @@ bool ExecutionOutcome::IsSucceeded() const noexcept
 const std::string& ExecutionOutcome::ResultJson() const noexcept
 {
     return m_resultJson;
+}
+
+std::string ExecutionOutcome::TakeResultJson() && noexcept
+{
+    return std::move(m_resultJson);
 }
 
 const std::string& ExecutionOutcome::Message() const noexcept

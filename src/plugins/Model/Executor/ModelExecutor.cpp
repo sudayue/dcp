@@ -55,7 +55,7 @@ struct ModelPackageData
     std::string calculationFunctionName;
     std::string calculationFunctionSignature;
     std::size_t maxPayloadBytes = 16 * 1024 * 1024;
-    std::size_t maxResultBytes = 32 * 1024 * 1024;
+    std::size_t maxResultBytes = 256 * 1024 * 1024;
     std::size_t maxConcurrency = 1;
     std::size_t maxQueueDepth = 64;
 };
@@ -434,11 +434,12 @@ PluginExecuteResult ModelExecutor::Execute(std::string_view payloadJson)
             returnCode =
                 reinterpret_cast<int (*)(const char*, char**)>(m_impl->functionSymbol)(inputJson.c_str(), &rawOutput);
             const std::unique_ptr<char, decltype(&std::free)> outputGuard(rawOutput, &std::free);
-            if (rawOutput != nullptr && returnCode == 0) {
+            if (rawOutput != nullptr) {
                 // 先用**有界**长度扫描判尺寸，避免为超限输出付出一次无界 NUL 扫描 + 全量复制。
                 // 扫描上限取 maxResultBytes + 1：足以区分“恰好等于上限”与“超限”。
                 // strnlen 是 POSIX 接口（非 ISO C++），仅在全局命名空间；读取不超 maxlen 字节，
-                // 而缓冲区要么在该范围内含 NUL、要么确实至少有 maxlen 个非 NUL 字节，因此安全
+                // 而缓冲区要么在该范围内含 NUL、要么确实至少有 maxlen 个非 NUL 字节，因此安全。
+                // 失败（returnCode!=0）时也捕获输出，以便透传模型的失败结果/诊断
                 const std::size_t outputLength = ::strnlen(rawOutput, m_impl->packageData.maxResultBytes + 1);
                 if (outputLength > m_impl->packageData.maxResultBytes) {
                     result.errorMessage = "模型结果超过大小限制";
@@ -466,6 +467,8 @@ PluginExecuteResult ModelExecutor::Execute(std::string_view payloadJson)
 
     if (returnCode != 0) {
         result.errorMessage = "算法返回错误码 " + std::to_string(returnCode);
+        // 保留已产出的失败结果（若有），交由 MapResult 校验后透传，不在此丢弃诊断信息
+        result.resultJson = std::move(outputJson);
         return result;
     }
 

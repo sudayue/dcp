@@ -229,10 +229,7 @@ TEST(PluginServiceTest, RpcErrorClassificationPreservesHealthyDirectoryAndTaskSt
     for (const int errorCode : {brpc::ELIMIT, brpc::EOVERCROWDED, brpc::EINTERNAL, brpc::EREQUEST}) {
         runtime.errorCode = errorCode;
         const auto result = tasks.Calculate({Route("host/1001"), "{}"});
-        const auto expected = errorCode == brpc::ELIMIT || errorCode == brpc::EOVERCROWDED
-                                  ? ExecutionCode::kUnavailable
-                                  : ExecutionCode::kExecutionFailed;
-        EXPECT_EQ(expected, result.Code());
+        EXPECT_EQ(ExecutionCode::kUnavailable, result.Code());
         EXPECT_TRUE(service.Select(Route("host/1001")).has_value());
     }
     runtime.errorCode = brpc::EEOF;

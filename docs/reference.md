@@ -187,7 +187,10 @@ plugin:
 POST /api/dcp/v1/plugins/{route_key}/calculate
 ```
 
-请求体是插件 JSON 原文。响应由 `HttpGateway` 将内部调用状态映射为 HTTP 状态和统一 JSON。
+请求体是插件 JSON 原文。**同步成功响应不再包信封**：`HttpGateway` 直接以算法结果原文作为响应体，成败仅由 HTTP 状态码判定。
+
+- **成功**：HTTP 200 + `Content-Type: application/json`，body = 插件结果原文（无 `status`/`message`/`result` 外层）。插件负责保证结果符合约定的 JSON object 格式；DCP 不校验或改写成功结果，空结果也作为空 body 透传。结果合法时，调用方直接 `parse(body)` 即得结果；旧契约的 `parse(body).result` 需改为 `parse(body)`。
+- **失败**：HTTP 非 200 + `application/json`，body = `{"code":<int>,"message":"<文案>"}`；当失败源于模型计算且模型产出了失败结果时，额外带 `"result":<失败结果 JSON>` 成员。硬失败（超时/传输/输入非法/无可用 Worker）无结果，仅 `code`+`message`。
 
 请求体字节上限由 `master.http.payload_max_bytes` 控制（默认 16 MiB），超限在读取阶段即返回 **413**，
 不进入 handler 与 JSON 解析。北向待处理请求数由 `master.http.max_queued_requests`（默认 256）约束，
@@ -198,16 +201,30 @@ POST /api/dcp/v1/plugins/{route_key}/calculate
 
 | 内部执行码 | 北向 `code` | HTTP | 语义 |
 |---|---|---|---|
-| 成功 | `0` | 200 | — |
+| 成功 | — | 200 | body = 插件结果原文（无 `code` 字段） |
 | `kInvalidArgument` | `1001` | 400 | 输入非法，重试无意义 |
 | `kNotFound` | `1002` | 404 | `route_key` 无可用 Worker |
 | `kTimeout` | `2003` | **504** | 执行是否完成**未知**，不得透明重试 |
-| `kExecutionFailed` / `kUnavailable` / `kTransportFailure` / `kInstanceMismatch` | `2002` | 503 | 可重试 |
+| `kExecutionFailed` | `2004` | **500** | 模型计算失败，确定性、重试无意义 |
+| `kUnavailable` / `kTransportFailure` / `kInstanceMismatch` | `2002` | 503 | 可重试 |
 | `kInternal` | `2001` | 500 | Master 内部错误 |
 
 > **兼容性说明**：超时早期版本与「容量满」一同压到 503，现单独映射 504。两者语义不同：
 > 503 可重试，504 意味着下游可能仍在执行（brpc 客户端取消不保证服务端操作取消），
 > 对有副作用的计算重试可能造成重复执行。依赖 503 判定超时的客户端需相应调整。
+
+> **破坏性变更（结果信封）**：同步成功响应由此前的 `{"status":"SUCCESS","message":..,"result":{..}}`
+> 改为 **body 直接是插件结果原文**；合法 JSON 结果的调用方需将 `parse(body).result` 改为 `parse(body)`，并以 HTTP 200
+> 判定成功（不再读 body 内的 `status`）。失败响应仍为 JSON，新增可选 `result` 成员承载模型失败结果。
+
+> **破坏性变更（计算失败状态码）**：`kExecutionFailed` 由 503/2002 拆分为 **500/2004**，以区分
+> 「可重试的不可用（503）」与「不可重试的模型计算失败（500）」。依赖 503 判定计算失败的客户端需调整。
+
+> **Model 大结果传输**：本次默认结果上限提升到 256 MiB 仅针对 Model 类型（`model_info.json` 的
+> `max_result_bytes` 与 Model 运行时默认值）；Host/IPlugin 保持默认 32 MiB，仍可由 `plugin.yaml` 配置，
+> 运行时封顶维持 64 MiB。
+> brpc 全局 `max_body_size` 已在各进程启动时抬至 512 MiB（默认 64 MiB 不足以传输 Model 大结果）；
+> protobuf 单消息流上限由 brpc 依据 `max_body_size` 自动放开，无需单独设置。
 
 兼容入口：
 

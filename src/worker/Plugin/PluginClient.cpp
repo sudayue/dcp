@@ -73,6 +73,10 @@ ExecutionOutcome FromResponse(const dcp::plugin::v2::PluginCalculateResponse& re
             code = ExecutionCode::kInternal;
             break;
     }
+    // 仅模型计算失败（EXECUTION_FAILED）可能携带失败结果/诊断，其余结构化错误只带 message
+    if (code == ExecutionCode::kExecutionFailed) {
+        return ExecutionOutcome::Failed(code, response.message(), response.data());
+    }
     return ExecutionOutcome::Failed(code, response.message());
 }
 
@@ -172,8 +176,7 @@ ExecutionOutcome PluginClient::Calculate(const worker::PluginTarget& target, std
             case brpc::ECLOSE:
                 break;
             default:
-                return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed,
-                                                "RPC 请求失败：" + controller.ErrorText());
+                return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "RPC 请求失败：" + controller.ErrorText());
         }
         RemoveChannel(target, channel);
         return ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, controller.ErrorText());

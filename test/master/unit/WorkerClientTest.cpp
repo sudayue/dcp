@@ -173,10 +173,7 @@ TEST_F(WorkerClientTest, LimitsAndServerErrorsKeepCachedChannel)
     for (const int errorCode : {brpc::ELIMIT, brpc::EOVERCROWDED, brpc::EINTERNAL, brpc::EREQUEST}) {
         m_server.errorCode = errorCode;
         const auto result = m_client->Calculate(Target(), Command());
-        const auto expected = errorCode == brpc::ELIMIT || errorCode == brpc::EOVERCROWDED
-                                  ? ExecutionCode::kUnavailable
-                                  : ExecutionCode::kExecutionFailed;
-        EXPECT_EQ(expected, result.Code());
+        EXPECT_EQ(ExecutionCode::kUnavailable, result.Code());
         EXPECT_EQ(entry, WorkerClientTestPeer::Acquire(*m_client, Target()));
     }
     EXPECT_EQ(4U, m_server.calculateV2CallCount.load());

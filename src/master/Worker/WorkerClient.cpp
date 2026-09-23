@@ -73,6 +73,10 @@ ExecutionOutcome FromResponse(const dcp::worker::v2::WorkerCalculateResponse& re
             code = ExecutionCode::kInternal;
             break;
     }
+    // 仅模型计算失败（EXECUTION_FAILED）可能携带失败结果/诊断，其余结构化错误只带 message
+    if (code == ExecutionCode::kExecutionFailed) {
+        return ExecutionOutcome::Failed(code, response.message(), response.data());
+    }
     return ExecutionOutcome::Failed(code, response.message());
 }
 
@@ -154,8 +158,7 @@ ExecutionOutcome WorkerClient::Calculate(const WorkerDispatchTarget& target,
             case brpc::ECLOSE:
                 break;
             default:
-                return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed,
-                                                "RPC 请求失败：" + controller.ErrorText());
+                return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "RPC 请求失败：" + controller.ErrorText());
         }
         RemoveChannel(target, entry);
         return ExecutionOutcome::Failed(ExecutionCode::kTransportFailure,

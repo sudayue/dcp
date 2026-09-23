@@ -327,7 +327,7 @@ start_model() {
 
 post_json() {
     local path="$1"
-    curl -sS -X POST "http://127.0.0.1:${MASTER_PORT}${path}" \
+    curl -fsS -X POST "http://127.0.0.1:${MASTER_PORT}${path}" \
         -H 'Content-Type: application/json' -d '{"value":7}'
 }
 
@@ -338,8 +338,8 @@ assert_sync_success() {
         echo "同步计算请求失败: ${path}: ${response}" >&2
         exit 1
     fi
-    if [[ "$(printf '%s' "${response}" | json_value status)" != "SUCCESS" ]] ||
-        ! grep -q 'DemoModel v1.0' <<<"${response}"; then
+    # 新契约：成功=HTTP 200（curl -f 已保证）+ body 为结果本身，无 status 字段
+    if ! grep -q 'DemoModel v1.0' <<<"${response}"; then
         echo "同步计算失败: ${path}: ${response}" >&2
         exit 1
     fi
@@ -423,8 +423,8 @@ assert_model_sync_success() {
         echo "模型同步计算请求失败: ${path}: ${response}" >&2
         exit 1
     fi
-    if [[ "$(printf '%s' "${response}" | json_value status)" != "SUCCESS" ]] ||
-        ! grep -q '"echo"' <<<"${response}"; then
+    # 新契约：成功=HTTP 200 + body 为结果本身，无 status 字段
+    if ! grep -q '"echo"' <<<"${response}"; then
         echo "模型同步计算失败: ${path}: ${response}" >&2
         exit 1
     fi
@@ -447,8 +447,8 @@ assert_legacy_model_success() {
     local response
     response="$(curl -fsS -X POST "http://127.0.0.1:${MASTER_PORT}/api/dcp/v1/jobs/calculate" \
         -H 'Content-Type: application/json' -d '{"id":7,"input_payload":{"value":7}}')"
-    if [[ "$(printf '%s' "${response}" | json_value status)" != "SUCCESS" ]] ||
-        ! grep -q '"echo"' <<<"${response}"; then
+    # 新契约：成功=HTTP 200（curl -f）+ body 为结果本身，无 status 字段
+    if ! grep -q '"echo"' <<<"${response}"; then
         echo "旧同步入口 id=7 计算失败: ${response}" >&2
         exit 1
     fi

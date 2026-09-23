@@ -294,7 +294,7 @@ start_model() {
 post_json() {
     local path="$1"
     local payload="${2:-{\"value\":7\}}"
-    curl -sS -X POST "http://127.0.0.1:${MASTER_PORT}${path}" \
+    curl -fsS -X POST "http://127.0.0.1:${MASTER_PORT}${path}" \
         -H 'Content-Type: application/json' -d "${payload}"
 }
 
@@ -306,8 +306,8 @@ assert_sync_success() {
         echo "同步计算请求失败: ${path}: ${response}" >&2
         exit 1
     fi
-    if [[ "$(printf '%s' "${response}" | json_value status)" != "SUCCESS" ]] ||
-        ! grep -q "${marker}" <<<"${response}"; then
+    # 新契约：成功=HTTP 200（curl -f）+ body 为结果本身，无 status 字段
+    if ! grep -q "${marker}" <<<"${response}"; then
         echo "同步计算失败: ${path}: ${response}" >&2
         exit 1
     fi
@@ -368,7 +368,8 @@ assert_capacity_exhaustion() {
                 exit 1
             fi
             wait "${slow_pid}" || true
-            if [[ "$(json_value status <"${RUNTIME_ROOT}/slow-response.json")" != "SUCCESS" ]]; then
+            # 新契约：同步成功 body 为结果本身（无 status），以结果 marker 判定成功
+            if ! grep -q '"echo"' "${RUNTIME_ROOT}/slow-response.json"; then
                 echo "后台慢任务未按预期成功: $(cat "${RUNTIME_ROOT}/slow-response.json")" >&2
                 exit 1
             fi

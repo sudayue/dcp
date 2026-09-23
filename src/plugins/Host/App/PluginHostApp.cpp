@@ -7,11 +7,13 @@
 
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <utility>
 
 #include "Log/Log.h"
+#include "plugins/Core/PluginExecutionState.h"
 #include "plugins/Host/Executor/HostExecutor.h"
 
 namespace dcp {
@@ -44,7 +46,8 @@ bool PluginHostApp::LoadExecutorLocked(const PluginProcessConfig& config,
     loaded->maxRunning = static_cast<std::size_t>(executor->MaxConcurrency());
     loaded->maxQueued = static_cast<std::size_t>(executor->MaxQueueDepth());
     loaded->maxPayloadBytes = executor->MaxPayloadBytes();
-    loaded->maxResultBytes = static_cast<std::size_t>(executor->MaxResultSizeMb()) * 1024 * 1024;
+    loaded->maxResultBytes = std::min(static_cast<std::size_t>(executor->MaxResultSizeMb()) * 1024 * 1024,
+                                      plugin::PluginExecutionLimits{}.maxResultBytes);
     loaded->executionTimeoutMs = executor->DefaultTimeoutMs();
     loaded->executor = std::move(executor);
     return true;

@@ -79,6 +79,12 @@ public:
      */
     static ExecutionOutcome Failed(ExecutionCode code, std::string message);
 
+    /**
+     * @brief 构造失败结果并携带失败结果载荷（如模型产出的诊断/部分结果）
+     * @throws std::invalid_argument 当 code 为 kSucceeded 时
+     */
+    static ExecutionOutcome Failed(ExecutionCode code, std::string message, std::string resultData);
+
     /** @brief 返回执行结果码 */
     ExecutionCode Code() const noexcept;
 
@@ -87,6 +93,9 @@ public:
 
     /** @brief 返回成功结果 JSON；失败时恒为空 */
     const std::string& ResultJson() const noexcept;
+
+    /** @brief 取走成功结果 JSON 的所有权（移动后本对象结果为空）；用于零拷贝透传 */
+    std::string TakeResultJson() && noexcept;
 
     /** @brief 返回执行结果说明 */
     const std::string& Message() const noexcept;

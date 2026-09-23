@@ -180,10 +180,8 @@ TEST_F(PluginClientTest, LimitsAndServerErrorsAreNotConnectionFailures)
     for (const int errorCode : {brpc::ELIMIT, brpc::EOVERCROWDED, brpc::EINTERNAL, brpc::EREQUEST}) {
         m_runtime.m_errorCode = errorCode;
         const auto result = client.Calculate({"plugin-instance", m_runtime.Endpoint()}, "{}");
-        const auto expected = errorCode == brpc::ELIMIT || errorCode == brpc::EOVERCROWDED
-                                  ? execution_contract::ExecutionCode::kUnavailable
-                                  : execution_contract::ExecutionCode::kExecutionFailed;
-        EXPECT_EQ(expected, result.Code());
+        EXPECT_EQ(execution_contract::ExecutionCode::kUnavailable, result.Code());
+        EXPECT_EQ(1U, client.ChannelCount());
     }
     EXPECT_EQ(4, m_runtime.m_calculateCalls.load());
 }

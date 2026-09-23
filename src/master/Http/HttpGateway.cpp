@@ -18,6 +18,7 @@
 #include "HttpServer.h"
 #include "Job/JobService.h"
 #include "Log/Log.h"
+#include "Json/JsonObjectText.h"
 #include "Plugin/PluginIdentity.h"
 #include "Protocol/ProtocolValidation.h"
 #include "Worker/WorkerService.h"
@@ -35,6 +36,7 @@ enum class ErrorCode
     kInternal = 2001,
     kUnavailable = 2002,
     kTimeout = 2003,
+    kExecutionFailed = 2004,
 };
 
 constexpr std::string_view kPluginsPath = "/api/dcp/v1/plugins";
@@ -96,6 +98,7 @@ int ErrorCodeToHttpStatus(ErrorCode code)
             return 503;
         case ErrorCode::kTimeout:
             return 504;
+        case ErrorCode::kExecutionFailed:
         case ErrorCode::kInternal:
         default:
             return 500;
@@ -119,6 +122,7 @@ ErrorCode MapExecutionCodeToErrorCode(execution_contract::ExecutionCode code)
         case ExecutionCode::kTimeout:
             return ErrorCode::kTimeout;
         case ExecutionCode::kExecutionFailed:
+            return ErrorCode::kExecutionFailed;
         case ExecutionCode::kUnavailable:
         case ExecutionCode::kTransportFailure:
         case ExecutionCode::kInstanceMismatch:
@@ -219,6 +223,25 @@ GatewayHttpResponse MakeResponse(ErrorCode code, nlohmann::json body)
 GatewayHttpResponse MakeErrorResponse(ErrorCode code, const std::string& message)
 {
     return MakeResponse(code, nlohmann::json{{"message", message}});
+}
+
+/**
+ * @brief 失败响应体：{code,message[,result]}
+ *
+ * 失败结果通常很小，直接 parse 后作为 result 成员嵌入（无需成功路径那套零拷贝拼接）；
+ * 为空或非法则省略 result。code 与状态码由 MakeResponse 统一写入。
+ */
+GatewayHttpResponse MakeExecutionErrorResponse(ErrorCode code, const std::string& message, std::string_view resultJson)
+{
+    nlohmann::json body;
+    body["message"] = message;
+    if (!resultJson.empty()) {
+        nlohmann::json failureResult = nlohmann::json::parse(resultJson, nullptr, false);
+        if (!failureResult.is_discarded()) {
+            body["result"] = std::move(failureResult);
+        }
+    }
+    return MakeResponse(code, std::move(body));
 }
 
 /** @brief HTTP method 不符响应：405 + code=1001 */
@@ -427,8 +450,9 @@ void HttpGateway::RegisterRoutes(HttpServer& server)
                                 }
 
                                 httpResponse.status = response.status;
-                                if (!response.body.empty()) {
-                                    httpResponse.set_content(response.body, response.contentType);
+                                if (!response.body.empty() || response.status == 200) {
+                                    // 空成功结果也要原样转发；右值重载接管大结果字符串
+                                    httpResponse.set_content(std::move(response.body), response.contentType);
                                 }
                             });
 }
@@ -506,18 +530,20 @@ GatewayHttpResponse HttpGateway::HandleCalculate(const GatewayHttpRequest& reque
     if (!parsedRouteKey.has_value()) {
         return MakeErrorResponse(ErrorCode::kInvalidArgument, "route_key 无效");
     }
-    const execution_contract::ExecutionOutcome result =
-        m_jobService.Calculate({*parsedRouteKey, std::move(payloadJson)});
+    execution_contract::ExecutionOutcome result = m_jobService.Calculate({*parsedRouteKey, std::move(payloadJson)});
     const ErrorCode code = MapExecutionCodeToErrorCode(result.Code());
-    nlohmann::json body;
-    if (!result.Message().empty()) {
-        body["message"] = result.Message();
+    const std::string_view resultJson = result.ResultJson();
+    if (result.IsSucceeded()) {
+        // 成功：不校验、不改写结果原文，直接转交 HTTP 响应
+        GatewayHttpResponse response;
+        response.status = 200;
+        response.contentType = "application/json";
+        response.body = std::move(result).TakeResultJson();
+        return response;
     }
-    body["status"] = result.IsSucceeded() ? "SUCCESS" : "FAILED";
-    if (!WriteResultField(body, result.ResultJson())) {
-        return MakeErrorResponse(ErrorCode::kInternal, "执行结果不是合法 JSON object");
-    }
-    return MakeResponse(code, std::move(body));
+    // 失败：{code,message[,result]}；失败结果合法则原样附带，否则省略
+    const bool carryResult = !resultJson.empty() && common::IsJsonObjectText(resultJson);
+    return MakeExecutionErrorResponse(code, result.Message(), carryResult ? resultJson : std::string_view{});
 }
 
 GatewayHttpResponse HttpGateway::HandleQueryJob(const GatewayHttpRequest& request)

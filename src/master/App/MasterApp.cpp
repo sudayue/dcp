@@ -13,6 +13,7 @@
 #include <string>
 
 #include <unistd.h>
+#include <brpc/protocol.h>
 #include <brpc/server.h>
 
 #include "Http/HttpGateway.h"
@@ -278,6 +279,12 @@ MasterApp::MasterApp(const MasterAppOptions& opts) : m_impl(std::make_unique<Imp
 MasterApp::~MasterApp() = default;
 bool MasterApp::Start()
 {
+    // 大结果（≤256MB）需跨 brpc 传输：抬高全局 max_body_size（默认 64MB）；
+    // protobuf 单消息流上限由 brpc 依据该值自动放开，无需单独设置
+    constexpr auto kBrpcMaxBodySize = 512ull * 1024 * 1024;
+    if (brpc::FLAGS_max_body_size < kBrpcMaxBodySize) {
+        brpc::FLAGS_max_body_size = kBrpcMaxBodySize;
+    }
     return m_impl->Start();
 }
 

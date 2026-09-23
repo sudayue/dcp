@@ -33,7 +33,7 @@ struct GatewayHttpResponse
 {
     int status = 200;                              ///< HTTP 状态码
     std::string contentType = "application/json";  ///< Content-Type
-    std::string body;                              ///< JSON 响应体
+    std::string body;                              ///< 响应体；同步成功时为插件结果原文
 };
 
 /**

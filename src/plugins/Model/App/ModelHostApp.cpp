@@ -33,6 +33,7 @@ bool ModelHostApp::LoadExecutorLocked(const PluginProcessConfig& config,
     loaded->maxRunning = executor->MaxConcurrency();
     loaded->maxQueued = executor->MaxQueueDepth();
     loaded->maxPayloadBytes = executor->MaxPayloadBytes();
+    loaded->maxResultBytes = 256 * 1024 * 1024;
     loaded->executor = std::move(executor);
     return true;
 }
