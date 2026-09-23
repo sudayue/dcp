@@ -82,13 +82,19 @@ set(DCP_PLUGIN_DIRECTORIES "" CACHE STRING
 set(DCP_E2E_PLUGIN_DIRECTORY "plugins/demo_model")
 if(BUILD_TESTING AND NOT DCP_E2E_PLUGIN_DIRECTORY IN_LIST DCP_PLUGIN_DIRECTORIES)
     list(APPEND DCP_PLUGIN_DIRECTORIES "${DCP_E2E_PLUGIN_DIRECTORY}")
+    set(DCP_E2E_PLUGIN_AUTOMATIC TRUE)
 endif()
 foreach(plugin_dir IN LISTS DCP_PLUGIN_DIRECTORIES)
     set(plugin_path "${CMAKE_SOURCE_DIR}/${plugin_dir}")
     # 有 CMakeLists.txt → 传统模式（如 bellhop）
     if(EXISTS "${plugin_path}/CMakeLists.txt")
         message(STATUS "Building plugin (traditional): ${plugin_dir}")
-        add_subdirectory("${plugin_path}")
+        if(DCP_E2E_PLUGIN_AUTOMATIC AND plugin_dir STREQUAL DCP_E2E_PLUGIN_DIRECTORY)
+            # 自动加入的端到端夹具仅在对应测试目标需要时构建。
+            add_subdirectory("${plugin_path}" EXCLUDE_FROM_ALL)
+        else()
+            add_subdirectory("${plugin_path}")
+        endif()
     else()
         message(WARNING "Skipping ${plugin_dir}: no CMakeLists.txt found "
                         "(ZIP packages are run via dcp_model_host, not built)")
@@ -97,7 +103,8 @@ endforeach()
 
 # 检查是否启用了测试构建选项
 if(BUILD_TESTING)
-    add_subdirectory(test)
+    # 保留 CTest 目录，普通构建跳过测试目标。
+    add_subdirectory(test EXCLUDE_FROM_ALL)
 endif()
 
 # 覆盖率报告目标（需先 cmake -DENABLE_COVERAGE=ON 编译并运行测试）

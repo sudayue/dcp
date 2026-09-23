@@ -111,6 +111,7 @@ if(DCP_PYTHON3_EXECUTABLE)
                 --test-algorithm $<TARGET_FILE:dcp_test_algo>
     )
     dcp_label_test(dcp_model_host_cli_test plugin integration)
+    set_tests_properties(dcp_model_host_cli_test PROPERTIES DCP_BUILD_TARGETS "dcp_model_host;dcp_test_algo")
     set_tests_properties(dcp_model_host_cli_test PROPERTIES TIMEOUT 60)
 
     add_test(
@@ -120,6 +121,7 @@ if(DCP_PYTHON3_EXECUTABLE)
                 --plugin-host $<TARGET_FILE:dcp_plugin_host>
     )
     dcp_label_test(dcp_plugin_host_cli_test plugin integration)
+    set_tests_properties(dcp_plugin_host_cli_test PROPERTIES DCP_BUILD_TARGETS dcp_plugin_host)
     set_tests_properties(dcp_plugin_host_cli_test PROPERTIES TIMEOUT 60)
 endif()
 

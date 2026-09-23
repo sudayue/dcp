@@ -31,6 +31,8 @@ Plugin Process 由部署脚本、systemd 或外部编排系统管理，并主动
 ./scripts/build.sh clean
 ```
 
+Debug/Release 默认只编译业务产物。`run_tests.sh` 会按所选测试增量编译所需目标；`--list` 不编译。
+
 主要产物：
 
 ```text

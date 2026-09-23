@@ -12,6 +12,8 @@
 ./scripts/build.sh clean
 ```
 
+Debug/Release 默认只编译业务产物。执行 `run_tests.sh` 时才按所选测试增量编译测试及夹具；`--list` 不编译。
+
 依赖由 Conan 2 管理，生成器为 Ninja。主要可执行文件：
 
 ```text
@@ -26,10 +28,12 @@ build/<mode>/plugin_host/dcp_plugin_host
 
 业务单元测试只链接对应 `dcp_master_core`、`dcp_worker_core` 或 `dcp_plugin_core`。使用 RPC 的测试显式声明对应协议和 brpc 依赖，不能把依赖重新加回 core 来修复编译错误。静态库的 PRIVATE 实现依赖仍可进入最终链接，因此核心源码和源文件归属也必须保持纯业务。
 
-Debug/Release 构建后执行：
+Debug/Release 构建后，先编译核心测试目标，再执行门禁：
 
 ```bash
+cmake --build build/debug --target dcp_master_core_test dcp_worker_core_test dcp_plugin_core_test
 python3 scripts/ci/check-target-dependencies.py --build-dir build/debug
+cmake --build build/release --target dcp_master_core_test dcp_worker_core_test dcp_plugin_core_test
 python3 scripts/ci/check-target-dependencies.py --build-dir build/release
 ```
 
@@ -40,6 +44,7 @@ python3 scripts/ci/check-target-dependencies.py --build-dir build/release
 两个 Release 路由基准仍经过正式同步入口：
 
 ```bash
+cmake --build build/release --target dcp_master_route_index_benchmark dcp_route_index_benchmark
 build/release/test/dcp_master_route_index_benchmark 10000 16 100000
 build/release/test/dcp_route_index_benchmark 10000 16 100000
 ```

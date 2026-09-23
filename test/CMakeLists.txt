@@ -60,12 +60,15 @@ function(dcp_label_test test_name module layer)
 endfunction()
 
 function(dcp_add_script_test)
-    cmake_parse_arguments(DCP_SCRIPT "RUN_SERIAL" "NAME;TIMEOUT;MODULE;LAYER" "COMMAND" ${ARGN})
+    cmake_parse_arguments(DCP_SCRIPT "RUN_SERIAL" "NAME;TIMEOUT;MODULE;LAYER" "COMMAND;BUILD_TARGETS" ${ARGN})
     if(NOT DCP_SCRIPT_NAME OR NOT DCP_SCRIPT_COMMAND OR NOT DCP_SCRIPT_MODULE OR NOT DCP_SCRIPT_LAYER)
         message(FATAL_ERROR "dcp_add_script_test requires NAME, COMMAND, MODULE and LAYER")
     endif()
     add_test(NAME ${DCP_SCRIPT_NAME} COMMAND ${DCP_SCRIPT_COMMAND})
     dcp_label_test(${DCP_SCRIPT_NAME} ${DCP_SCRIPT_MODULE} ${DCP_SCRIPT_LAYER})
+    if(DCP_SCRIPT_BUILD_TARGETS)
+        set_tests_properties(${DCP_SCRIPT_NAME} PROPERTIES DCP_BUILD_TARGETS "${DCP_SCRIPT_BUILD_TARGETS}")
+    endif()
     if(DCP_SCRIPT_TIMEOUT)
         set_tests_properties(${DCP_SCRIPT_NAME} PROPERTIES TIMEOUT ${DCP_SCRIPT_TIMEOUT})
     endif()
@@ -88,6 +91,7 @@ if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(
         NAME dcp_scripts_dcpctl_status_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_dcpctl_status.py
+        BUILD_TARGETS dcp_master dcp_worker dcp_standalone dcp_model_host dcp_plugin_host
         MODULE scripts LAYER integration TIMEOUT 30
     )
     dcp_add_script_test(
@@ -98,6 +102,7 @@ if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(
         NAME dcp_scripts_start_stop_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_start_stop.py
+        BUILD_TARGETS dcp_master dcp_worker dcp_standalone dcp_model_host dcp_plugin_host
         MODULE scripts LAYER integration TIMEOUT 30
     )
     dcp_add_script_test(
@@ -128,6 +133,7 @@ if(GTest_FOUND)
         endif()
         target_link_libraries(${target_name} PRIVATE ${DCP_TEST_LIBS} GTest::gtest GTest::gtest_main)
         add_test(NAME ${target_name} COMMAND ${target_name})
+        set_tests_properties(${target_name} PROPERTIES DCP_BUILD_TARGETS ${target_name})
 
         dcp_infer_test_module(${target_name} module)
         dcp_infer_test_layer(${target_name} "${DCP_TEST_SOURCES}" layer)
@@ -137,6 +143,7 @@ if(GTest_FOUND)
     dcp_add_script_test(
         NAME dcp_http_e2e_test
         COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_http_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
+        BUILD_TARGETS dcp_master dcp_worker dcp_model_host dcp_plugin_host dcp_demo_model_plugin dcp_test_algo
         MODULE master LAYER system TIMEOUT 90
     )
     set_tests_properties(dcp_http_e2e_test PROPERTIES LABELS "module:master;layer:system;suite:http-e2e")
@@ -144,6 +151,7 @@ if(GTest_FOUND)
     dcp_add_script_test(
         NAME dcp_multi_worker_e2e_test
         COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_multi_worker_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
+        BUILD_TARGETS dcp_master dcp_worker dcp_model_host dcp_plugin_host dcp_demo_model_plugin dcp_test_algo
         MODULE master LAYER system TIMEOUT 120
     )
     set_tests_properties(dcp_multi_worker_e2e_test PROPERTIES LABELS "module:master;layer:system;suite:http-e2e")
@@ -151,6 +159,7 @@ if(GTest_FOUND)
     dcp_add_script_test(
         NAME dcp_standalone_e2e_test
         COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_standalone_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
+        BUILD_TARGETS dcp_standalone dcp_model_host dcp_plugin_host dcp_demo_model_plugin dcp_test_algo
         MODULE standalone LAYER system TIMEOUT 60
     )
 

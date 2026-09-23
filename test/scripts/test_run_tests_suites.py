@@ -149,6 +149,40 @@ class SuiteContractTest(unittest.TestCase):
         expected = self.expected_for_suite("master") & self.expected_for_suite("unit")
         self.assertEqual(actual, expected)
 
+    def test_build_graph_defers_unselected_test_sources(self) -> None:
+        def commands(target: str) -> str:
+            result = subprocess.run(
+                ["ninja", "-C", str(self.build_dir), "-t", "commands", target],
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            return result.stdout
+
+        self.assertNotIn("test/common/unit/EndpointTest.cpp", commands("all"))
+        endpoint_commands = commands("dcp_common_endpoint_test")
+        self.assertIn("test/common/unit/EndpointTest.cpp", endpoint_commands)
+        self.assertNotIn("test/common/unit/YamlReaderTest.cpp", endpoint_commands)
+
+    def test_ctest_catalog_declares_required_build_targets(self) -> None:
+        tests_by_name = {test["name"]: test for test in self.tests}
+
+        def build_targets(name: str) -> Set[str]:
+            for prop in tests_by_name[name].get("properties", []):
+                if prop.get("name") == "DCP_BUILD_TARGETS":
+                    return set(prop["value"].split(";"))
+            return set()
+
+        self.assertEqual(build_targets("dcp_common_endpoint_test"), {"dcp_common_endpoint_test"})
+        self.assertEqual(
+            build_targets("dcp_model_host_cli_test"), {"dcp_model_host", "dcp_test_algo"}
+        )
+        self.assertTrue(
+            {"dcp_master", "dcp_worker", "dcp_demo_model_plugin", "dcp_test_algo"}
+            <= build_targets("dcp_http_e2e_test")
+        )
+
     def test_empty_and_unknown_selection_fail(self) -> None:
         empty = self.run_list("--regex", "^__missing_test__$")
         self.assertNotEqual(empty.returncode, 0)

@@ -32,6 +32,7 @@ usage() {
   unit integration system
 
 suite 完全基于 CTest 的 module:/layer: 标签。
+执行测试前仅增量构建命中的测试及其依赖；--list 不构建。
 其余参数原样透传给 ctest；如需避免歧义，使用 -- 分隔。
 USAGE
 }
@@ -114,18 +115,21 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 CATALOG_JSON="${TMP_DIR}/ctest.json"
 SELECTED_FILE="${TMP_DIR}/selected.txt"
+BUILD_TARGETS_FILE="${TMP_DIR}/build-targets.txt"
 
 ctest "${CTEST_ARGS[@]}" --test-dir "${BUILD_DIR}" --show-only=json-v1 >"${CATALOG_JSON}"
 
-if ! python3 - "${CATALOG_JSON}" "${CUSTOM_REGEX}" "${SUITES[@]}" >"${SELECTED_FILE}" <<'PY'
+if ! python3 - "${CATALOG_JSON}" "${SELECTED_FILE}" "${BUILD_TARGETS_FILE}" "${CUSTOM_REGEX}" "${SUITES[@]}" <<'PY'
 import json
 import re
 import sys
 from pathlib import Path
 
 catalog_path = Path(sys.argv[1])
-name_pattern = sys.argv[2]
-suites = sys.argv[3:]
+selected_path = Path(sys.argv[2])
+build_targets_path = Path(sys.argv[3])
+name_pattern = sys.argv[4]
+suites = sys.argv[5:]
 
 modules = {"common", "master", "worker", "bellhop", "plugin", "standalone", "scripts"}
 layers = {"unit", "integration", "system"}
@@ -171,13 +175,21 @@ def suite_matches(module, layer, current):
     return False
 
 catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+selected_tests = []
+build_targets = set()
 for test in catalog.get("tests", []):
     name = test["name"]
     if re.fullmatch(r"[A-Za-z0-9_]+", name) is None:
         raise SystemExit(f"Unsupported CTest test name: {name}")
     module, layer, current = classify(test)
     if suite_matches(module, layer, current) and (compiled_name is None or compiled_name.search(name)):
-        print(name)
+        selected_tests.append(name)
+        for prop in test.get("properties", []):
+            if prop.get("name") == "DCP_BUILD_TARGETS":
+                build_targets.update(prop["value"].split(";"))
+
+selected_path.write_text("".join(f"{name}\n" for name in selected_tests), encoding="utf-8")
+build_targets_path.write_text("".join(f"{target}\n" for target in sorted(build_targets)), encoding="utf-8")
 PY
 then
     exit 2
@@ -192,6 +204,11 @@ fi
 if [[ "${LIST_ONLY}" == "true" ]]; then
     printf '%s\n' "${SELECTED_TESTS[@]}"
     exit 0
+fi
+
+mapfile -t BUILD_TARGETS <"${BUILD_TARGETS_FILE}"
+if [[ ${#BUILD_TARGETS[@]} -gt 0 ]]; then
+    cmake --build "${BUILD_DIR}" --parallel "$(nproc)" --target "${BUILD_TARGETS[@]}"
 fi
 
 # CTest 测试名由项目统一限制为字母、数字和下划线，可安全构造成精确正则。

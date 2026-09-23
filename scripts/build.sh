@@ -22,8 +22,8 @@ usage() {
   scripts/build.sh [debug|release|prod|clean] [--cache-restore <file>]
 
 命令:
-  debug     编译 Debug 版本，开启测试
-  release   编译 Release 版本，开启测试
+  debug     编译 Debug 版本；登记测试，但默认不编译测试
+  release   编译 Release 版本；登记测试，但默认不编译测试
   prod      编译 Release 版本，关闭测试（适用于 Docker 生产构建）
   clean     清理 build/ 和 test_reports/
 
@@ -38,6 +38,7 @@ usage() {
   DCP_USE_OFFLINE_ENV=0    不自动使用已恢复的 .offline-env（默认自动使用）
 
 说明:
+  测试由 scripts/run_tests.sh 按所选范围增量编译后执行。
   prod 模式与 release 等同，额外关闭 BUILD_TESTING 并添加 -pthread 链接标志。
   Conan 模式下会自动执行 conan install 下载/编译依赖。
   Conan 要求系统已安装 conan（pip install conan）。
