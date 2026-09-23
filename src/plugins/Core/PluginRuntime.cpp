@@ -58,12 +58,12 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
             }
         }
         // 准入通过后才复制输入：队列满或 Runtime 已停止时不应付出这份全量复制。
-        // data 由调用方（同步 RPC 处理栈）持有，本函数全程同步，此处仍有效
-        const std::string payloadCopy(data);
+        // 执行线程可能晚于 RPC 返回，因此由线程接管这份独立的输入。
+        std::string payloadCopy(data);
 
         try {
             // 算法结束才归还实际槽位；线程持有执行器及其动态库，RPC 返回不释放这些资源。
-            std::thread worker([self = shared_from_this(), payloadCopy, outcome] {
+            std::thread worker([self = shared_from_this(), payloadCopy = std::move(payloadCopy), outcome] {
                 {
                     std::lock_guard<std::mutex> lock(self->mutex);
                     if (self->execution.State() != PluginRuntimeState::kRunning) {

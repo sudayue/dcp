@@ -115,6 +115,27 @@ TEST(PluginRuntimeTest, ExecutesValidJsonObject)
     EXPECT_EQ(12, runtime.Identity().key.id);
 }
 
+TEST(PluginRuntimeTest, ExecutionKeepsInputAfterCallerChangesBuffer)
+{
+    auto executor = std::make_unique<FakeExecutor>();
+    auto* observer = executor.get();
+    observer->Block();
+    PluginRuntime runtime(std::move(executor), MakeOptions());
+    std::string input = R"({"value":"original"})";
+    ExecutionOutcome result = ExecutionOutcome::Failed(ExecutionCode::kInternal, "尚未执行");
+    std::thread caller([&]() { result = runtime.Calculate(input); });
+    const bool entered = observer->WaitEntered();
+    if (entered) {
+        input = R"({"value":"modified"})";
+    }
+    observer->Release();
+    caller.join();
+
+    ASSERT_TRUE(entered);
+    EXPECT_EQ(ExecutionCode::kSucceeded, result.Code());
+    EXPECT_EQ(R"({"echo":{"value":"original"}})", result.ResultJson());
+}
+
 TEST(PluginRuntimeTest, RejectsInvalidOrOversizedInput)
 {
     PluginRuntime runtime(std::make_unique<FakeExecutor>(), MakeOptions());
