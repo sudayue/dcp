@@ -4,8 +4,8 @@
  */
 
 #include <atomic>
-#include <future>
 #include <chrono>
+#include <future>
 #include <string>
 #include <thread>
 #include <vector>
@@ -21,6 +21,7 @@
 #include "Plugin/PluginService.h"
 #include "plugin_runtime_v2.pb.h"
 #include "Task/TaskService.h"
+#include "../../support/AsyncExecution.h"
 
 namespace dcp {
 namespace {
@@ -89,37 +90,25 @@ private:
 TEST(PluginServiceTest, ExecutionKeepsDirectoryAndCallbacksAccessible)
 {
     PluginDirectory directory;
-    std::promise<void> entered;
-    std::promise<void> release;
-    auto released = release.get_future().share();
+    execution_contract::ExecutionDone pending;
     PluginServiceOptions options;
     std::size_t callbackCount = 0;
     options.removedCallback = [&](const worker::PluginRemoved&) {
         EXPECT_EQ(0U, directory.Count());
         ++callbackCount;
     };
-    PluginService service(options, directory, [&](const worker::PluginTarget&, std::string_view) {
-        entered.set_value();
-        released.wait();
-        return execution_contract::ExecutionOutcome::Succeeded("{}");
-    });
+    PluginService service(
+        options, directory,
+        [&](worker::PluginTarget, std::string, execution_contract::ExecutionDone done) { pending = std::move(done); });
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9001")).IsSuccess());
-    auto calculation =
-        std::async(std::launch::async, [&] { return service.Calculate({"instance-a", "127.0.0.1:9001"}, "{}"); });
-    const auto enteredStatus = entered.get_future().wait_for(std::chrono::seconds(2));
-    if (enteredStatus != std::future_status::ready) {
-        release.set_value();
-        FAIL() << "计算未进入执行端口";
-    }
-    auto query = std::async(std::launch::async, [&] {
-        EXPECT_TRUE(service.Select(Route("host/1001")));
-        EXPECT_TRUE(service.Touch({"127.0.0.1:9001", "instance-a"}));
-        EXPECT_TRUE(service.Remove({"127.0.0.1:9001", "instance-a"}, worker::PluginRemovalReason::kRuntimeReplaced));
-    });
-    const auto queryStatus = query.wait_for(std::chrono::seconds(2));
-    release.set_value();
-    EXPECT_EQ(std::future_status::ready, queryStatus);
-    query.get();
+    auto calculation = test::StartCalculate(service, worker::PluginTarget{"instance-a", "127.0.0.1:9001"}, "{}");
+    ASSERT_TRUE(pending);
+    EXPECT_EQ(std::future_status::timeout, calculation.wait_for(std::chrono::milliseconds(0)));
+    EXPECT_TRUE(service.Select(Route("host/1001")));
+    EXPECT_TRUE(service.Touch({"127.0.0.1:9001", "instance-a"}));
+    EXPECT_TRUE(service.Remove({"127.0.0.1:9001", "instance-a"}, worker::PluginRemovalReason::kRuntimeReplaced));
+    pending(execution_contract::ExecutionOutcome::Succeeded("{}"));
+    pending = {};
     EXPECT_TRUE(calculation.get().IsSucceeded());
     EXPECT_EQ(1U, callbackCount);
 }
@@ -128,9 +117,10 @@ TEST(PluginServiceTest, LifecycleIsIdempotent)
 {
     PluginDirectory directory;
     PluginClient client;
-    PluginService service({}, directory, [&](const worker::PluginTarget& target, std::string_view payload) {
-        return client.Calculate(target, payload);
-    });
+    PluginService service(
+        {}, directory, [&](worker::PluginTarget target, std::string payload, execution_contract::ExecutionDone done) {
+            client.CalculateAsync(std::move(target), std::move(payload), std::move(done));
+        });
     EXPECT_EQ(PluginServiceState::kCreated, service.GetState());
     EXPECT_TRUE(service.Start());
     EXPECT_TRUE(service.Start());
@@ -143,9 +133,10 @@ TEST(PluginServiceTest, VerifiedRuntimeIsSelectableAndReported)
 {
     PluginDirectory directory;
     PluginClient client;
-    PluginService service({}, directory, [&](const worker::PluginTarget& target, std::string_view payload) {
-        return client.Calculate(target, payload);
-    });
+    PluginService service(
+        {}, directory, [&](worker::PluginTarget target, std::string payload, execution_contract::ExecutionDone done) {
+            client.CalculateAsync(std::move(target), std::move(payload), std::move(done));
+        });
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9001")).IsSuccess());
 
     const auto target = service.Select(Route("host/1001"));
@@ -163,9 +154,11 @@ TEST(PluginServiceTest, ReplaceAndRemoveEmitChangeCallbacks)
     PluginServiceOptions options;
     options.removedCallback = [&removed](const worker::PluginRemoved& event) { removed.push_back(event); };
     options.pluginsChangedCallback = [&changed]() { ++changed; };
-    PluginService service(options, directory, [&](const worker::PluginTarget& target, std::string_view payload) {
-        return client.Calculate(target, payload);
-    });
+    PluginService service(
+        options, directory,
+        [&](worker::PluginTarget target, std::string payload, execution_contract::ExecutionDone done) {
+            client.CalculateAsync(std::move(target), std::move(payload), std::move(done));
+        });
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-old", "127.0.0.1:9001")).IsSuccess());
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-new", "127.0.0.1:9001")).IsSuccess());
     ASSERT_TRUE(
@@ -180,9 +173,10 @@ TEST(PluginServiceTest, StaleTouchAndRemovalCannotAffectReplacement)
 {
     PluginDirectory directory;
     PluginClient client;
-    PluginService service({}, directory, [&](const worker::PluginTarget& target, std::string_view payload) {
-        return client.Calculate(target, payload);
-    });
+    PluginService service(
+        {}, directory, [&](worker::PluginTarget target, std::string payload, execution_contract::ExecutionDone done) {
+            client.CalculateAsync(std::move(target), std::move(payload), std::move(done));
+        });
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-old", "127.0.0.1:9001")).IsSuccess());
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-new", "127.0.0.1:9001")).IsSuccess());
 
@@ -199,14 +193,15 @@ TEST(PluginServiceTest, CalculateTimeoutKeepsInstanceSelectable)
     PluginClientOptions clientOptions;
     clientOptions.rpcTimeoutMs = 50;
     PluginClient client(clientOptions);
-    PluginService service({}, directory, [&](const worker::PluginTarget& target, std::string_view payload) {
-        return client.Calculate(target, payload);
-    });
+    PluginService service(
+        {}, directory, [&](worker::PluginTarget target, std::string payload, execution_contract::ExecutionDone done) {
+            client.CalculateAsync(std::move(target), std::move(payload), std::move(done));
+        });
     DelayedRuntime runtime;
     ASSERT_TRUE(runtime.Start());
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-a", runtime.Endpoint())).IsSuccess());
 
-    const auto result = service.Calculate({"instance-a", runtime.Endpoint()}, "{}");
+    const auto result = test::Calculate(service, worker::PluginTarget{"instance-a", runtime.Endpoint()}, "{}");
     EXPECT_EQ(ExecutionCode::kTimeout, result.Code());
     // 超时不应摘除实例：慢负载场景下实例保持可选，故障收敛交给心跳过期
     EXPECT_TRUE(service.Select(Route("host/1001")).has_value());
@@ -220,20 +215,21 @@ TEST(PluginServiceTest, RpcErrorClassificationPreservesHealthyDirectoryAndTaskSt
     ASSERT_TRUE(runtime.Start());
     PluginDirectory directory;
     PluginClient client;
-    PluginService service({}, directory, [&](const worker::PluginTarget& target, std::string_view payload) {
-        return client.Calculate(target, payload);
-    });
+    PluginService service(
+        {}, directory, [&](worker::PluginTarget target, std::string payload, execution_contract::ExecutionDone done) {
+            client.CalculateAsync(std::move(target), std::move(payload), std::move(done));
+        });
     TaskService tasks({}, service);
     ASSERT_TRUE(tasks.Start());
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-a", runtime.Endpoint())).IsSuccess());
     for (const int errorCode : {brpc::ELIMIT, brpc::EOVERCROWDED, brpc::EINTERNAL, brpc::EREQUEST}) {
         runtime.errorCode = errorCode;
-        const auto result = tasks.Calculate({Route("host/1001"), "{}"});
+        const auto result = test::Calculate(tasks, {Route("host/1001"), "{}"});
         EXPECT_EQ(ExecutionCode::kUnavailable, result.Code());
         EXPECT_TRUE(service.Select(Route("host/1001")).has_value());
     }
     runtime.errorCode = brpc::EEOF;
-    EXPECT_EQ(ExecutionCode::kUnavailable, tasks.Calculate({Route("host/1001"), "{}"}).Code());
+    EXPECT_EQ(ExecutionCode::kUnavailable, test::Calculate(tasks, {Route("host/1001"), "{}"}).Code());
     EXPECT_FALSE(service.Select(Route("host/1001")).has_value());
     tasks.Stop();
     runtime.Stop();
@@ -253,9 +249,11 @@ TEST(PluginServiceTest, HeartbeatExpiryLoopRemovesAndNotifies)
             removed.fetch_add(1, std::memory_order_relaxed);
         }
     };
-    PluginService service(options, directory, [&](const worker::PluginTarget& target, std::string_view payload) {
-        return client.Calculate(target, payload);
-    });
+    PluginService service(
+        options, directory,
+        [&](worker::PluginTarget target, std::string payload, execution_contract::ExecutionDone done) {
+            client.CalculateAsync(std::move(target), std::move(payload), std::move(done));
+        });
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9001")).IsSuccess());
     ASSERT_TRUE(service.Start());
     for (int attempt = 0; attempt < 100 && removed.load(std::memory_order_relaxed) == 0; ++attempt) {

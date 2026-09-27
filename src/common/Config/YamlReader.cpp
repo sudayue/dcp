@@ -46,6 +46,11 @@ bool YamlReader::Has(std::string_view path) const
     return node.IsDefined() && !node.IsNull();
 }
 
+bool YamlReader::Contains(std::string_view path) const
+{
+    return FindNode(path).IsDefined();
+}
+
 YAML::Node YamlReader::FindNode(std::string_view path) const
 {
     if (path.empty()) {

@@ -156,6 +156,8 @@ public:
      * @note 多次调用是安全的
      * @see RunUntilAskedToQuit()
      */
+    /** @brief 关闭新计算准入与 HTTP 监听，保留控制面供 Worker 排空 */
+    void Close();
     void Stop();
 
     /**

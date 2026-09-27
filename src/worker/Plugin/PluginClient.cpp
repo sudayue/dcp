@@ -6,8 +6,10 @@
 #include "PluginClient.h"
 
 #include <algorithm>
-#include <map>
 #include <cerrno>
+#include <exception>
+#include <map>
+#include <stdexcept>
 #include <utility>
 
 #include <brpc/channel.h>
@@ -88,7 +90,7 @@ struct PluginClient::ChannelEntry
     std::unique_ptr<dcp::plugin::v2::PluginRuntimeV2Service_Stub> stub;
 };
 
-PluginClient::PluginClient(PluginClientOptions options) : m_impl(std::make_unique<Impl>(std::move(options)))
+PluginClient::PluginClient(PluginClientOptions options) : m_impl(std::make_shared<Impl>(std::move(options)))
 {
     m_impl->m_options.connectTimeoutMs = std::max(1, m_impl->m_options.connectTimeoutMs);
     m_impl->m_options.rpcTimeoutMs = std::max(1, m_impl->m_options.rpcTimeoutMs);
@@ -140,67 +142,121 @@ PluginProbeResult PluginClient::Probe(const std::string& endpoint)
     return result;
 }
 
-ExecutionOutcome PluginClient::Calculate(const worker::PluginTarget& target, std::string_view payloadJson)
+void PluginClient::CalculateAsync(worker::PluginTarget target, std::string payloadJson,
+                                  execution_contract::ExecutionDone done)
 {
-    const auto channel = GetOrCreateChannel(target);
-    if (!channel) {
-        return ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, "无法连接到插件端点: " + target.rpcEndpoint);
+    if (!done) {
+        throw std::invalid_argument("计算完成函数不得为空");
     }
+    struct RpcCall final : google::protobuf::Closure
+    {
+        std::shared_ptr<Impl> impl;
+        std::shared_ptr<ChannelEntry> channel;
+        worker::PluginTarget target;
+        brpc::Controller controller;
+        dcp::plugin::v2::PluginCalculateResponse response;
+        execution_contract::ExecutionDone done;
+
+        void RemoveChannel()
+        {
+            std::lock_guard<bthread::Mutex> lock(impl->m_mutex);
+            const auto entry = impl->m_channels.find({target.rpcEndpoint, target.instanceId});
+            if (entry != impl->m_channels.end() && entry->second == channel) {
+                impl->m_channels.erase(entry);
+            }
+        }
+
+        ExecutionOutcome Result()
+        {
+            if (controller.Failed()) {
+                // 超时与连接级失败分流：超时可能是插件慢负载而非实例死亡，摘除决策交给调用方
+                if (controller.ErrorCode() == static_cast<int>(brpc::ERPCTIMEDOUT)) {
+                    return ExecutionOutcome::Failed(ExecutionCode::kTimeout,
+                                                    "Plugin Calculate 超时（" +
+                                                        std::to_string(impl->m_options.rpcTimeoutMs) +
+                                                        "ms）: endpoint=" + target.rpcEndpoint);
+                }
+                switch (controller.ErrorCode()) {
+                    case brpc::ELIMIT:
+                    case brpc::EOVERCROWDED:
+                        return ExecutionOutcome::Failed(ExecutionCode::kUnavailable,
+                                                        "远端暂时不可用：" + controller.ErrorText());
+                    case ECONNREFUSED:
+                    case ECONNRESET:
+                    case ECONNABORTED:
+                    case ENOTCONN:
+                    case EPIPE:
+                    case brpc::EFAILEDSOCKET:
+                    case brpc::EEOF:
+                    case brpc::ECLOSE:
+                        break;
+                    default:
+                        return ExecutionOutcome::Failed(ExecutionCode::kUnavailable,
+                                                        "RPC 请求失败：" + controller.ErrorText());
+                }
+                RemoveChannel();
+                return ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, controller.ErrorText());
+            }
+            ExecutionOutcome outcome = FromResponse(response);
+            if (outcome.Code() == ExecutionCode::kInstanceMismatch) {
+                RemoveChannel();
+            }
+            return outcome;
+        }
+
+        void Run() override
+        {
+            const std::unique_ptr<RpcCall> self(this);
+            auto outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法读取 Plugin 响应");
+            try {
+                outcome = Result();
+            } catch (const std::exception& error) {
+                ERRLOG("Plugin 响应转换异常：%s", error.what());
+            }
+            auto completion = std::move(done);
+            try {
+                completion(std::move(outcome));
+            } catch (...) {
+                ERRLOG("Plugin 完成通知发生异常");
+            }
+        }
+    };
+
+    std::unique_ptr<RpcCall> call;
     dcp::plugin::v2::PluginCalculateRequest request;
-    request.set_data(std::string(payloadJson));
-    request.set_expected_instance_id(target.instanceId);
-    dcp::plugin::v2::PluginCalculateResponse response;
-    brpc::Controller controller;
-    controller.set_timeout_ms(m_impl->m_options.rpcTimeoutMs);
-    controller.set_max_retry(0);
-    channel->stub->Calculate(&controller, &request, &response, nullptr);
-    if (controller.Failed()) {
-        // 超时与连接级失败分流：超时可能是插件慢负载而非实例死亡，摘除决策交给调用方
-        if (controller.ErrorCode() == static_cast<int>(brpc::ERPCTIMEDOUT)) {
-            return ExecutionOutcome::Failed(ExecutionCode::kTimeout,
-                                            "Plugin Calculate 超时（" + std::to_string(m_impl->m_options.rpcTimeoutMs) +
-                                                "ms）: endpoint=" + target.rpcEndpoint);
+    try {
+        const auto channel = GetOrCreateChannel(target);
+        if (!channel) {
+            done(ExecutionOutcome::Failed(ExecutionCode::kTransportFailure,
+                                          "无法连接到插件端点: " + target.rpcEndpoint));
+            return;
         }
-        switch (controller.ErrorCode()) {
-            case brpc::ELIMIT:
-            case brpc::EOVERCROWDED:
-                return ExecutionOutcome::Failed(ExecutionCode::kUnavailable,
-                                                "远端暂时不可用：" + controller.ErrorText());
-            case ECONNREFUSED:
-            case ECONNRESET:
-            case ECONNABORTED:
-            case ENOTCONN:
-            case EPIPE:
-            case brpc::EFAILEDSOCKET:
-            case brpc::EEOF:
-            case brpc::ECLOSE:
-                break;
-            default:
-                return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "RPC 请求失败：" + controller.ErrorText());
+        call = std::make_unique<RpcCall>();
+        call->impl = m_impl;
+        call->channel = channel;
+        call->target = std::move(target);
+        request.set_data(std::move(payloadJson));
+        request.set_expected_instance_id(call->target.instanceId);
+        call->controller.set_timeout_ms(call->impl->m_options.rpcTimeoutMs);
+        call->controller.set_max_retry(0);
+    } catch (const std::exception& error) {
+        if (done) {
+            done(ExecutionOutcome::Failed(ExecutionCode::kInternal,
+                                          "无法发起 Plugin 计算：" + std::string(error.what())));
         }
-        RemoveChannel(target, channel);
-        return ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, controller.ErrorText());
+        return;
     }
-    ExecutionOutcome outcome = FromResponse(response);
-    if (outcome.Code() == ExecutionCode::kInstanceMismatch) {
-        RemoveChannel(target, channel);
-    }
-    return outcome;
+    // 保持 Channel 至 CallMethod 返回；完成回调可能先于发起尾部释放 RpcCall。
+    const auto channel = call->channel;
+    call->done = std::move(done);
+    auto* rpc = call.release();
+    channel->stub->Calculate(&rpc->controller, &request, &rpc->response, rpc);
 }
 
 bool PluginClient::RemoveChannel(const worker::PluginTarget& target)
 {
     std::lock_guard<bthread::Mutex> lock(m_impl->m_mutex);
     return m_impl->m_channels.erase({target.rpcEndpoint, target.instanceId}) != 0;
-}
-
-void PluginClient::RemoveChannel(const worker::PluginTarget& target, const std::shared_ptr<ChannelEntry>& entry)
-{
-    std::lock_guard<bthread::Mutex> lock(m_impl->m_mutex);
-    const auto existing = m_impl->m_channels.find({target.rpcEndpoint, target.instanceId});
-    if (existing != m_impl->m_channels.end() && existing->second == entry) {
-        m_impl->m_channels.erase(existing);
-    }
 }
 
 void PluginClient::ClearChannels()

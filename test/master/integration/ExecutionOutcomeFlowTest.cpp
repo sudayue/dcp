@@ -9,12 +9,12 @@
 #include <string>
 #include <utility>
 
-#include <unistd.h>
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
+#include <unistd.h>
 
 #include "Http/HttpGateway.h"
 #include "Job/JobRegistry.h"
@@ -82,10 +82,11 @@ class ExecutionOutcomeFlowTest : public ::testing::TestWithParam<ExecutionFlowSc
 protected:
     ExecutionOutcomeFlowTest()
         : m_pluginClient(PluginClientOptions{100, 500, std::chrono::milliseconds(100)}),
-          m_pluginService({}, m_pluginDirectory,
-                          [&](const worker::PluginTarget& target, std::string_view payload) {
-                              return m_pluginClient.Calculate(target, payload);
-                          }),
+          m_pluginService(
+              {}, m_pluginDirectory,
+              [&](worker::PluginTarget target, std::string payload, execution_contract::ExecutionDone done) {
+                  m_pluginClient.CalculateAsync(std::move(target), std::move(payload), std::move(done));
+              }),
           m_taskService({}, m_pluginService),
           m_workerRpc(&m_taskService, "worker-instance"),
           m_workerClient(WorkerClientOptions{100, 1000})
@@ -129,9 +130,9 @@ protected:
         ASSERT_TRUE(m_workerService->ApplyPluginReport(report).accepted);
 
         JobExecutionPort executionPort;
-        executionPort.calculate = [this](const WorkerDispatchTarget& target,
-                                         const execution_contract::ExecutionCommand& command) {
-            return m_workerClient.Calculate(target, command);
+        executionPort.calculate = [this](WorkerDispatchTarget target, execution_contract::ExecutionCommand command,
+                                         execution_contract::ExecutionDone done) {
+            m_workerClient.CalculateAsync(std::move(target), std::move(command), std::move(done));
         };
         m_jobService = std::make_unique<JobService>(m_jobRegistry, *m_workerService, std::move(executionPort));
         // 必须 Start 开放准入闸门：否则 Calculate 在闸门前就被拒为 kUnavailable，

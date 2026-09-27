@@ -20,23 +20,9 @@
 #include "Job/JobService.h"
 #include "Runtime/RuntimeDb.h"
 #include "Worker/WorkerService.h"
+#include "../../support/AsyncExecution.h"
 
 namespace dcp {
-
-/**
- * @brief 仅供测试：直接驱动 JobService 的私有执行实现
- *
- * `Execute` 已收窄为私有（公开入口只有 `Calculate` 与 `StartJob`），本结构使测试能
- * 单独验证“校验→预留 Worker→单次执行→条件失效收敛”的编排，而不受同步在途门禁干扰。
- */
-struct JobServiceTestAccess
-{
-    static execution_contract::ExecutionOutcome Execute(JobService& service,
-                                                        const execution_contract::ExecutionCommand& command)
-    {
-        return service.Execute(command);
-    }
-};
 
 namespace {
 
@@ -71,7 +57,7 @@ protected:
         std::function<ExecutionOutcome(const WorkerDispatchTarget&, const ExecutionCommand&)> calculate)
     {
         JobExecutionPort port;
-        port.calculate = std::move(calculate);
+        port.calculate = test::InlineExecution(std::move(calculate));
         return port;
     }
 
@@ -130,7 +116,7 @@ TEST_F(JobServiceTest, RejectsOversizedPayloadBeforeParsing)
     EXPECT_EQ(0U, service.JobCount());
 
     // 同步入口同样先做长度拒绝，不得依赖北向 HTTP 已做上限校验
-    const auto syncRejected = service.Calculate(Command(oversizedPayload));
+    const auto syncRejected = test::Calculate(service, Command(oversizedPayload));
     EXPECT_EQ(ExecutionCode::kInvalidArgument, syncRejected.Code());
     EXPECT_EQ("JSON payload 超过大小上限", syncRejected.Message());
     EXPECT_EQ(0, calls.load(std::memory_order_relaxed));
@@ -172,7 +158,7 @@ TEST_F(JobServiceTest, SyncAndAsyncRetainSameCodeForSameFailure)
     ASSERT_TRUE(service.Start());
 
     // 同步入口：执行码直接体现在返回的 outcome 上
-    const auto syncOutcome = service.Calculate(Command());
+    const auto syncOutcome = test::Calculate(service, Command());
     EXPECT_EQ(ExecutionCode::kTimeout, syncOutcome.Code());
 
     // 异步入口：同一失败必须在终态记录中保留同一执行码，而不是退化为仅剩文案
@@ -246,7 +232,7 @@ TEST_F(JobServiceTest, OldInstanceMismatchCannotEvictReplacementWorker)
                            return ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "实例失配");
                        }));
     ASSERT_TRUE(service.Start());
-    EXPECT_EQ(ExecutionCode::kInstanceMismatch, JobServiceTestAccess::Execute(service, Command()).Code());
+    EXPECT_EQ(ExecutionCode::kInstanceMismatch, test::Calculate(service, Command()).Code());
     auto reservation = workers.ReserveWorker(Route());
     ASSERT_TRUE(std::holds_alternative<WorkerReservation>(reservation));
     EXPECT_EQ("new-instance", std::get<WorkerReservation>(reservation).Target().workerInstanceId);
@@ -264,11 +250,11 @@ TEST_F(JobServiceTest, NonConnectionFailuresPreserveWorkerSession)
     ASSERT_TRUE(service.Start());
     for (const auto status : {ExecutionCode::kUnavailable, ExecutionCode::kTimeout, ExecutionCode::kExecutionFailed}) {
         injected = status;
-        EXPECT_EQ(status, JobServiceTestAccess::Execute(service, Command()).Code());
+        EXPECT_EQ(status, test::Calculate(service, Command()).Code());
         EXPECT_TRUE(std::holds_alternative<WorkerReservation>(workers.ReserveWorker(Route())));
     }
     injected = ExecutionCode::kTransportFailure;
-    EXPECT_EQ(injected, JobServiceTestAccess::Execute(service, Command()).Code());
+    EXPECT_EQ(injected, test::Calculate(service, Command()).Code());
     EXPECT_TRUE(std::holds_alternative<ReserveFailure>(workers.ReserveWorker(Route())));
 }
 
@@ -390,7 +376,7 @@ TEST_F(JobServiceTest, CalculateExceptionIsContainedForSyncAndAsync)
                        }));
     ASSERT_TRUE(service.Start());
 
-    EXPECT_EQ(ExecutionCode::kInternal, service.Calculate(Command()).Code());
+    EXPECT_EQ(ExecutionCode::kInternal, test::Calculate(service, Command()).Code());
     const RouteJobStartResult started = service.StartJob("model/7", "{}");
     ASSERT_EQ(JobStartCode::kOk, started.code);
     const auto completed = WaitForTerminal(service, started.jobId);
@@ -440,13 +426,14 @@ TEST_F(JobServiceTest, ExecuteHoldsReservationUntilCalculateReturns)
                            return ExecutionOutcome::Succeeded("{}", "ok");
                        }));
 
+    ASSERT_TRUE(service.Start());
     ExecutionOutcome first = ExecutionOutcome::Failed(ExecutionCode::kInternal, "未执行");
-    std::thread caller([&]() { first = JobServiceTestAccess::Execute(service, Command()); });
+    std::thread caller([&]() { first = test::Calculate(service, Command()); });
     {
         std::unique_lock<std::mutex> lock(mutex);
         ASSERT_TRUE(condition.wait_for(lock, std::chrono::seconds(1), [&]() { return entered; }));
     }
-    EXPECT_EQ(ExecutionCode::kUnavailable, JobServiceTestAccess::Execute(service, Command()).Code());
+    EXPECT_EQ(ExecutionCode::kUnavailable, test::Calculate(service, Command()).Code());
     {
         std::lock_guard<std::mutex> lock(mutex);
         release = true;
@@ -480,7 +467,7 @@ TEST_F(JobServiceTest, InflightCalculationLimitRejectsExcessAndReleasesSlot)
     ASSERT_TRUE(service.Start());
 
     std::thread first([&]() {
-        const auto result = service.Calculate(Command());
+        const auto result = test::Calculate(service, Command());
         EXPECT_EQ(ExecutionCode::kSucceeded, result.Code());
     });
     {
@@ -488,7 +475,7 @@ TEST_F(JobServiceTest, InflightCalculationLimitRejectsExcessAndReleasesSlot)
         ASSERT_TRUE(condition.wait_for(lock, std::chrono::seconds(1), [&]() { return firstEntered; }));
     }
     // 唯一在途槽位被占：超限同步请求立即拒绝，不进入排队
-    const auto rejected = service.Calculate(Command());
+    const auto rejected = test::Calculate(service, Command());
     EXPECT_EQ(ExecutionCode::kUnavailable, rejected.Code());
 
     {
@@ -499,7 +486,7 @@ TEST_F(JobServiceTest, InflightCalculationLimitRejectsExcessAndReleasesSlot)
     first.join();
 
     // 槽位随首个请求返回而归还，后续同步请求恢复正常受理
-    const auto recovered = service.Calculate(Command());
+    const auto recovered = test::Calculate(service, Command());
     EXPECT_EQ(ExecutionCode::kSucceeded, recovered.Code());
 }
 
@@ -517,10 +504,10 @@ TEST_F(JobServiceTest, TimeoutDoesNotEvictWorkerSession)
     ASSERT_TRUE(service.Start());
 
     // 超时是慢而未必死：不得触发会话逐出
-    ASSERT_EQ(ExecutionCode::kTimeout, service.Calculate(Command()).Code());
+    ASSERT_EQ(ExecutionCode::kTimeout, test::Calculate(service, Command()).Code());
 
     // 第二次调度仍命中同一 Worker，而非 kNotFound
-    ASSERT_EQ(ExecutionCode::kTimeout, service.Calculate(Command()).Code());
+    ASSERT_EQ(ExecutionCode::kTimeout, test::Calculate(service, Command()).Code());
     EXPECT_EQ(2, calls.load(std::memory_order_relaxed));
 }
 
@@ -537,16 +524,16 @@ TEST_F(JobServiceTest, CalculateRejectedBeforeStartAndAfterStop)
 
     // 未启动：准入闸门关闭，同步入口同样被拒（改动前 Calculate 不检查 accepting，
     // 因此公开 Run 可绕过生命周期与限流）
-    EXPECT_EQ(ExecutionCode::kUnavailable, service.Calculate(Command()).Code());
+    EXPECT_EQ(ExecutionCode::kUnavailable, test::Calculate(service, Command()).Code());
     EXPECT_EQ(0, calls.load(std::memory_order_relaxed));
 
     ASSERT_TRUE(service.Start());
-    EXPECT_EQ(ExecutionCode::kSucceeded, service.Calculate(Command()).Code());
+    EXPECT_EQ(ExecutionCode::kSucceeded, test::Calculate(service, Command()).Code());
     EXPECT_EQ(1, calls.load(std::memory_order_relaxed));
 
     service.Stop();
     // 停止后闸门已关：同步与异步入口均不再受理，且执行端口不被调用
-    EXPECT_EQ(ExecutionCode::kUnavailable, service.Calculate(Command()).Code());
+    EXPECT_EQ(ExecutionCode::kUnavailable, test::Calculate(service, Command()).Code());
     EXPECT_EQ(JobStartCode::kUnavailable, service.StartJob("model/7", "{}").code);
     EXPECT_EQ(1, calls.load(std::memory_order_relaxed));
     // Stop 与 StartJob 竞争后不得遗留孤儿 Pending 记录（受理失败就不建记录）
@@ -554,7 +541,7 @@ TEST_F(JobServiceTest, CalculateRejectedBeforeStartAndAfterStop)
 
     // Stop 幂等，且幂等调用后闸门仍为关闭
     service.Stop();
-    EXPECT_EQ(ExecutionCode::kUnavailable, service.Calculate(Command()).Code());
+    EXPECT_EQ(ExecutionCode::kUnavailable, test::Calculate(service, Command()).Code());
     EXPECT_EQ(1, calls.load(std::memory_order_relaxed));
 }
 
@@ -579,7 +566,7 @@ TEST_F(JobServiceTest, StopWaitsForInflightCalculations)
                        options);
     ASSERT_TRUE(service.Start());
 
-    std::thread caller([&]() { EXPECT_EQ(ExecutionCode::kSucceeded, service.Calculate(Command()).Code()); });
+    std::thread caller([&]() { EXPECT_EQ(ExecutionCode::kSucceeded, test::Calculate(service, Command()).Code()); });
     {
         std::unique_lock<std::mutex> lock(mutex);
         ASSERT_TRUE(condition.wait_for(lock, std::chrono::seconds(2), [&]() { return entered; }));
@@ -595,7 +582,7 @@ TEST_F(JobServiceTest, StopWaitsForInflightCalculations)
     std::this_thread::sleep_for(std::chrono::milliseconds(30));
     EXPECT_FALSE(stopReturned.load(std::memory_order_acquire));
     // 等待期间新请求立即被拒（闸门已关）而不是排队
-    EXPECT_EQ(ExecutionCode::kUnavailable, service.Calculate(Command()).Code());
+    EXPECT_EQ(ExecutionCode::kUnavailable, test::Calculate(service, Command()).Code());
 
     {
         std::lock_guard<std::mutex> lock(mutex);
@@ -608,7 +595,7 @@ TEST_F(JobServiceTest, StopWaitsForInflightCalculations)
     EXPECT_EQ(0U, service.InflightCalculationCount());
 }
 
-TEST_F(JobServiceTest, StopReturnsAfterDrainTimeoutWithoutKillingInflight)
+TEST_F(JobServiceTest, StopContinuesWaitingAfterDrainDiagnostic)
 {
     JobRegistry registry;
     WorkerService workers({}, m_runtimeDb);
@@ -629,20 +616,14 @@ TEST_F(JobServiceTest, StopReturnsAfterDrainTimeoutWithoutKillingInflight)
                        options);
     ASSERT_TRUE(service.Start());
 
-    std::thread caller([&]() { service.Calculate(Command()); });
+    std::thread caller([&]() { test::Calculate(service, Command()); });
     {
         std::unique_lock<std::mutex> lock(mutex);
         ASSERT_TRUE(condition.wait_for(lock, std::chrono::seconds(2), [&]() { return entered; }));
     }
 
-    // 已承诺工作不退出时，Stop 在 stopDrainTimeout 后记错并继续，而不是无限期挂住
-    const auto stopStarted = std::chrono::steady_clock::now();
-    service.Stop();
-    const auto stopElapsed = std::chrono::steady_clock::now() - stopStarted;
-    EXPECT_GE(stopElapsed, std::chrono::milliseconds(40));
-    EXPECT_LT(stopElapsed, std::chrono::seconds(10));
-
-    // 不强杀：在途计算仍在进行，释放后仍能正常收敛
+    auto stopped = std::async(std::launch::async, [&] { service.Stop(); });
+    EXPECT_EQ(std::future_status::timeout, stopped.wait_for(std::chrono::milliseconds(100)));
     EXPECT_EQ(1U, service.InflightCalculationCount());
     {
         std::lock_guard<std::mutex> lock(mutex);
@@ -650,7 +631,47 @@ TEST_F(JobServiceTest, StopReturnsAfterDrainTimeoutWithoutKillingInflight)
     }
     condition.notify_all();
     caller.join();
+    stopped.get();
     EXPECT_EQ(0U, service.InflightCalculationCount());
+}
+
+TEST_F(JobServiceTest, AsyncReturnKeepsReservationAndPermitThroughCompletionTail)
+{
+    JobRegistry registry;
+    WorkerService workers({}, m_runtimeDb);
+    RegisterRoute(workers, "worker-a", "instance-a", 1);
+    std::promise<execution_contract::ExecutionDone> dispatched;
+    JobExecutionPort port;
+    port.calculate = [&](WorkerDispatchTarget, ExecutionCommand, execution_contract::ExecutionDone done) {
+        dispatched.set_value(std::move(done));
+    };
+    JobServiceOptions options;
+    options.maxInflightCalculations = 1;
+    JobService service(registry, workers, std::move(port), options);
+    ASSERT_TRUE(service.Start());
+    std::promise<void> entered;
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    service.CalculateAsync(Command(), [&](ExecutionOutcome result) {
+        EXPECT_TRUE(result.IsSucceeded());
+        entered.set_value();
+        released.wait();
+    });
+    auto done = dispatched.get_future().get();
+    EXPECT_EQ(1U, service.InflightCalculationCount());
+    EXPECT_EQ(ExecutionCode::kUnavailable, test::Calculate(service, Command()).Code());
+    std::thread completing([done = std::move(done)]() mutable { done(ExecutionOutcome::Succeeded("{}", "完成")); });
+    entered.get_future().wait();
+    EXPECT_TRUE(std::holds_alternative<ReserveFailure>(workers.ReserveWorker(Route())));
+    service.Close();
+    EXPECT_EQ(JobStartCode::kUnavailable, service.StartJob("model/7", "{}").code);
+    auto stopped = std::async(std::launch::async, [&] { service.Stop(); });
+    EXPECT_EQ(std::future_status::timeout, stopped.wait_for(std::chrono::milliseconds(20)));
+    release.set_value();
+    completing.join();
+    stopped.get();
+    EXPECT_EQ(0U, service.InflightCalculationCount());
+    EXPECT_TRUE(std::holds_alternative<WorkerReservation>(workers.ReserveWorker(Route())));
 }
 
 }  // namespace

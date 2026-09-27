@@ -7,12 +7,14 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <future>
+#include <httplib.h>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 
-#include <httplib.h>
 #include <nlohmann/json.hpp>
 
 #include "HttpServer.h"
@@ -530,7 +532,12 @@ GatewayHttpResponse HttpGateway::HandleCalculate(const GatewayHttpRequest& reque
     if (!parsedRouteKey.has_value()) {
         return MakeErrorResponse(ErrorCode::kInvalidArgument, "route_key 无效");
     }
-    execution_contract::ExecutionOutcome result = m_jobService.Calculate({*parsedRouteKey, std::move(payloadJson)});
+    auto completion = std::make_shared<std::promise<execution_contract::ExecutionOutcome>>();
+    auto future = completion->get_future();
+    m_jobService.CalculateAsync(
+        {*parsedRouteKey, std::move(payloadJson)},
+        [completion](execution_contract::ExecutionOutcome outcome) { completion->set_value(std::move(outcome)); });
+    auto result = future.get();
     const ErrorCode code = MapExecutionCodeToErrorCode(result.Code());
     const std::string_view resultJson = result.ResultJson();
     if (result.IsSucceeded()) {

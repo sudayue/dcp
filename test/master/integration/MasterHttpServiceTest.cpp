@@ -16,13 +16,12 @@
 #include <utility>
 #include <vector>
 
-#include <unistd.h>
-
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 #include <brpc/http_status_code.h>
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
+#include <unistd.h>
 
 #include "Http/HttpGateway.h"
 #include "Job/JobService.h"
@@ -32,6 +31,7 @@
 #include "RouteWorkerTestServer.h"
 #include "Runtime/RuntimeDb.h"
 #include "Worker/WorkerService.h"
+#include "../../support/AsyncExecution.h"
 
 namespace {
 
@@ -639,9 +639,10 @@ TEST(MasterHttpServiceTest, QueryJob_InvalidJsonReturnsErrorBody)
     runtimeDb.Initialize(getpid());
     dcp::WorkerService workerService({}, runtimeDb);
     dcp::JobExecutionPort port;
-    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
-        return dcp::execution_contract::ExecutionOutcome::Succeeded("{}");
-    };
+    port.calculate = dcp::test::InlineExecution(
+        [](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
+            return dcp::execution_contract::ExecutionOutcome::Succeeded("{}");
+        });
     dcp::JobService jobService(jobRegistry, workerService, port);
     // 必须 Start 开放准入闸门：否则 Calculate 在闸门前就被拒为 kUnavailable（映射 503/2002），
     // 会使期望 503 的用例**假通过**而实际未验证任何映射逻辑
@@ -676,10 +677,11 @@ TEST(MasterHttpServiceTest, CalculateTransportFailureMapsToUnavailableThroughJob
     report.plugins.push_back({dcp::PluginKey{dcp::PluginType::kModel, "", 7}, "测试模型"});
     ASSERT_TRUE(workerService.ApplyPluginReport(report).accepted);
     dcp::JobExecutionPort port;
-    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
-        return dcp::execution_contract::ExecutionOutcome::Failed(
-            dcp::execution_contract::ExecutionCode::kTransportFailure, "传输失败");
-    };
+    port.calculate = dcp::test::InlineExecution(
+        [](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
+            return dcp::execution_contract::ExecutionOutcome::Failed(
+                dcp::execution_contract::ExecutionCode::kTransportFailure, "传输失败");
+        });
     dcp::JobService jobService(jobRegistry, workerService, std::move(port));
     // 必须 Start 开放准入闸门：否则 Calculate 在闸门前就被拒为 kUnavailable（映射 503/2002），
     // 会使期望 503 的用例**假通过**而实际未验证任何映射逻辑
@@ -717,9 +719,10 @@ TEST(MasterHttpServiceTest, Calculate_LegacyDuplicateIdReturnsConflict)
     reportB.plugins.push_back({dcp::PluginKey{dcp::PluginType::kModel, "acoustic", 7}, "测试声学模型"});
     ASSERT_TRUE(workerService.ApplyPluginReport(reportB).accepted);
     dcp::JobExecutionPort port;
-    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
-        return dcp::execution_contract::ExecutionOutcome::Succeeded("{}");
-    };
+    port.calculate = dcp::test::InlineExecution(
+        [](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
+            return dcp::execution_contract::ExecutionOutcome::Succeeded("{}");
+        });
     dcp::JobService jobService(jobRegistry, workerService, std::move(port));
     // 必须 Start 开放准入闸门：否则 Calculate 在闸门前就被拒为 kUnavailable（映射 503/2002），
     // 会使期望 503 的用例**假通过**而实际未验证任何映射逻辑
@@ -746,9 +749,10 @@ TEST(MasterHttpServiceTest, Calculate_InvalidRouteKeyInPath)
     runtimeDb.Initialize(getpid());
     dcp::WorkerService workerService({}, runtimeDb);
     dcp::JobExecutionPort port;
-    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
-        return dcp::execution_contract::ExecutionOutcome::Succeeded("{}");
-    };
+    port.calculate = dcp::test::InlineExecution(
+        [](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
+            return dcp::execution_contract::ExecutionOutcome::Succeeded("{}");
+        });
     dcp::JobService jobService(jobRegistry, workerService, port);
     // 必须 Start 开放准入闸门：否则 Calculate 在闸门前就被拒为 kUnavailable（映射 503/2002），
     // 会使期望 503 的用例**假通过**而实际未验证任何映射逻辑
@@ -782,9 +786,10 @@ TEST(MasterHttpServiceTest, Calculate_SuccessDataIsForwardedWithoutRewriting)
     ASSERT_TRUE(workerService.ApplyPluginReport(report).accepted);
     std::string resultText = "not-a-json";
     dcp::JobExecutionPort port;
-    port.calculate = [&resultText](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
-        return dcp::execution_contract::ExecutionOutcome::Succeeded(resultText, "计算成功");
-    };
+    port.calculate = dcp::test::InlineExecution(
+        [&resultText](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
+            return dcp::execution_contract::ExecutionOutcome::Succeeded(resultText, "计算成功");
+        });
     dcp::JobService jobService(jobRegistry, workerService, std::move(port));
     ASSERT_TRUE(jobService.Start());
     dcp::HttpGateway gateway(workerService, jobService);
@@ -820,9 +825,10 @@ TEST(MasterHttpServiceTest, Calculate_ValidObjectResultReturnsBareResult)
     report.plugins.push_back({dcp::PluginKey{dcp::PluginType::kModel, "", 7}, "测试模型"});
     ASSERT_TRUE(workerService.ApplyPluginReport(report).accepted);
     dcp::JobExecutionPort port;
-    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
-        return dcp::execution_contract::ExecutionOutcome::Succeeded(R"({ "value" : 42 })", "计算成功");
-    };
+    port.calculate = dcp::test::InlineExecution(
+        [](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
+            return dcp::execution_contract::ExecutionOutcome::Succeeded(R"({ "value" : 42 })", "计算成功");
+        });
     dcp::JobService jobService(jobRegistry, workerService, std::move(port));
     // 必须 Start 开放准入闸门：否则 Calculate 在闸门前就被拒为 kUnavailable（映射 503/2002），
     // 会使期望 503 的用例**假通过**而实际未验证任何映射逻辑
@@ -860,10 +866,11 @@ TEST(MasterHttpServiceTest, Calculate_FailureCarriesResultAndMapsTo500)
     report.plugins.push_back({dcp::PluginKey{dcp::PluginType::kModel, "", 7}, "测试模型"});
     ASSERT_TRUE(workerService.ApplyPluginReport(report).accepted);
     dcp::JobExecutionPort port;
-    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
-        return dcp::execution_contract::ExecutionOutcome::Failed(
-            dcp::execution_contract::ExecutionCode::kExecutionFailed, "算法返回错误码 3", R"({"converged":false})");
-    };
+    port.calculate = dcp::test::InlineExecution(
+        [](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
+            return dcp::execution_contract::ExecutionOutcome::Failed(
+                dcp::execution_contract::ExecutionCode::kExecutionFailed, "算法返回错误码 3", R"({"converged":false})");
+        });
     dcp::JobService jobService(jobRegistry, workerService, std::move(port));
     ASSERT_TRUE(jobService.Start());
     dcp::HttpGateway gateway(workerService, jobService);
@@ -974,9 +981,10 @@ TEST(MasterHttpServiceTest, ListPlugins_SubtypeAndHostTypeGolden)
     report.plugins.push_back({dcp::PluginKey{dcp::PluginType::kHost, "", 3}, "测试 Host 插件"});
     ASSERT_TRUE(workerService.ApplyPluginReport(report).accepted);
     dcp::JobExecutionPort port;
-    port.calculate = [](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
-        return dcp::execution_contract::ExecutionOutcome::Succeeded("{}");
-    };
+    port.calculate = dcp::test::InlineExecution(
+        [](const dcp::WorkerDispatchTarget&, const dcp::execution_contract::ExecutionCommand&) {
+            return dcp::execution_contract::ExecutionOutcome::Succeeded("{}");
+        });
     dcp::JobService jobService(jobRegistry, workerService, std::move(port));
     // 必须 Start 开放准入闸门：否则 Calculate 在闸门前就被拒为 kUnavailable（映射 503/2002），
     // 会使期望 503 的用例**假通过**而实际未验证任何映射逻辑

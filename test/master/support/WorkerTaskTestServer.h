@@ -9,15 +9,15 @@
 #define DCP_TEST_MASTER_SUPPORT_WORKER_TASK_TEST_SERVER_H
 
 #include <atomic>
-
-#include <bthread/bthread.h>
 #include <cstdint>
+#include <future>
 #include <string>
 
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
 #include <brpc/errno.pb.h>
 #include <brpc/server.h>
+#include <bthread/bthread.h>
 
 #include "worker_execution_v2.pb.h"
 
@@ -47,6 +47,10 @@ public:
         response->set_data(calculateV2Data);
         response->set_message(calculateV2Message);
         response->set_error_code(calculateV2ErrorCode);
+        if (releaseCalculate.valid()) {
+            enteredCalculate.set_value();
+            releaseCalculate.wait();
+        }
         // 延迟回包制造真实超时；用 bthread 让出执行线程，避免拖垮服务器其余请求
         const int delayMs = calculateDelayMs.load(std::memory_order_acquire);
         if (delayMs > 0) {
@@ -79,6 +83,9 @@ public:
 
     /** @brief 返回服务器监听地址 */
     std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
+
+    std::promise<void> enteredCalculate;
+    std::shared_future<void> releaseCalculate;
 
     // 可配置响应
     int errorCode = 0;

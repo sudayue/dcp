@@ -22,6 +22,7 @@ master:
   # 单次输入字节上限：同步与异步入口均先做长度廉价拒绝再解析
   max_payload_bytes: 16777216
   job_executor:
+    max_inflight: 4
     # 异步排队 payload 总字节预算：queue_capacity 只约束条数，而闭包各持一份完整输入，
     # 必须同时约束字节。须 >= master.max_payload_bytes，否则大输入永远无法入队
     queue_max_payload_bytes: 268435456

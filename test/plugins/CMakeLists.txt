@@ -168,9 +168,3 @@ message(STATUS "  - dcp_plugin_host_cli_test (integration)")
 message(STATUS "  - dcp_model_host_worker_registration_test (integration)")
 message(STATUS "  - dcp_plugin_registration_session_test (integration)")
 message(STATUS "  - dcp_plugin_registration_client_v2_test (integration)")
-
-dcp_add_gtest(dcp_plugin_core_test
-    SOURCES unit/PluginExecutionStateTest.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src
-    LIBS dcp_plugin_core
-)

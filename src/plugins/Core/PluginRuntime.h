@@ -1,6 +1,6 @@
 /**
  * @file PluginRuntime.h
- * @brief Plugin 进程同步计算运行时
+ * @brief Plugin 进程有界异步计算运行时
  */
 
 #ifndef DCP_PLUGINS_CORE_PLUGIN_RUNTIME_H
@@ -13,10 +13,27 @@
 #include <string_view>
 
 #include "common/Execution/ExecutionContract.h"
-#include "PluginExecutionState.h"
+#include "PluginExecutor.h"
 #include "PluginShutdown.h"
 
 namespace dcp::plugin {
+
+/** @brief 归一化后的执行限制；maxRunning 必须为正，maxQueued 为 0 表示不排队 */
+struct PluginExecutionLimits
+{
+    std::size_t maxRunning = 1;
+    std::size_t maxQueued = 64;
+    std::size_t maxPayloadBytes = 16 * 1024 * 1024;
+    std::size_t maxResultBytes = 64 * 1024 * 1024;
+};
+
+enum class PluginRuntimeState
+{
+    kRunning,
+    kFaulted,
+    kStopping,
+    kStopped,
+};
 
 struct PluginRuntimeOptions : PluginExecutionLimits
 {
@@ -27,7 +44,7 @@ struct PluginRuntimeOptions : PluginExecutionLimits
     std::shared_ptr<PluginShutdown> shutdown = std::make_shared<PluginShutdown>();
 };
 
-/** @brief 统一封装同步准入、执行、结果校验与停止等待 */
+/** @brief 拥有排队输入、实际执行和完成责任；超时回包不释放真实执行槽 */
 class PluginRuntime final
 {
 public:
@@ -37,7 +54,8 @@ public:
     PluginRuntime(const PluginRuntime&) = delete;
     PluginRuntime& operator=(const PluginRuntime&) = delete;
 
-    execution_contract::ExecutionOutcome Calculate(std::string_view payloadJson);
+    /** @brief 接纳或立即拒绝计算，不等待执行槽及算法结果 */
+    void CalculateAsync(std::string payloadJson, execution_contract::ExecutionDone done);
     const PluginIdentity& Identity() const noexcept;
     void RequestStop();
     bool WaitStopped();

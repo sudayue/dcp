@@ -26,18 +26,18 @@ build/<mode>/plugin_host/dcp_plugin_host
 
 ### 核心依赖边界
 
-业务单元测试只链接对应 `dcp_master_core`、`dcp_worker_core` 或 `dcp_plugin_core`。使用 RPC 的测试显式声明对应协议和 brpc 依赖，不能把依赖重新加回 core 来修复编译错误。静态库的 PRIVATE 实现依赖仍可进入最终链接，因此核心源码和源文件归属也必须保持纯业务。
+业务单元测试只链接对应 `dcp_master_core` 或 `dcp_worker_core`；Plugin 执行策略直接测试 `dcp_plugin_runtime`。使用 RPC 的测试显式声明对应协议和 brpc 依赖，不能把依赖重新加回 core 来修复编译错误。静态库的 PRIVATE 实现依赖仍可进入最终链接，因此核心源码和源文件归属也必须保持纯业务。
 
 Debug/Release 构建后，先编译核心测试目标，再执行门禁：
 
 ```bash
-cmake --build build/debug --target dcp_master_core_test dcp_worker_core_test dcp_plugin_core_test
+cmake --build build/debug --target dcp_master_core_test dcp_worker_core_test
 python3 scripts/ci/check-target-dependencies.py --build-dir build/debug
-cmake --build build/release --target dcp_master_core_test dcp_worker_core_test dcp_plugin_core_test
+cmake --build build/release --target dcp_master_core_test dcp_worker_core_test
 python3 scripts/ci/check-target-dependencies.py --build-dir build/release
 ```
 
-门禁检查 CMake 直接/传递链接图（含别名、Conan 导入目标和库路径）、核心手写源及实际头依赖、三个独立核心测试的最终链接命令与动态加载库。依赖 Ninja 编译记录、`compile_commands.json` 和已生成的测试程序；缺失证据即失败。完整项目仍由 Conan 管理 brpc，此拆分不提供独立的无 brpc 发行包。
+门禁检查 CMake 直接/传递链接图（含别名、Conan 导入目标和库路径）、核心手写源及实际头依赖、两个独立核心测试的最终链接命令与动态加载库。依赖 Ninja 编译记录、`compile_commands.json` 和已生成的测试程序；缺失证据即失败。完整项目仍由 Conan 管理 brpc，此拆分不提供独立的无 brpc 发行包。
 
 核心接口使用普通业务值，时间操作显式接收时间点；锁、时钟采样、线程、通知和停机属于外围。函数名简短表达动作，状态前提与失败语义写在 Doxygen 注释中，例如 `FailPendingJob`。源文件沿用业务目录组织，不新增 Domain 层目录。
 
@@ -134,7 +134,7 @@ master:
   max_inflight_calculations: 16
   max_payload_bytes: 16777216
   job_executor:
-    worker_threads: 4
+    max_inflight: 4
     queue_capacity: 1024
     queue_max_payload_bytes: 268435456
 
@@ -247,12 +247,18 @@ GET  /api/dcp/v1/jobs/{job_id}
 GET  /api/dcp/v1/jobs/status?job_id=<job_id>
 ```
 
-异步任务由固定线程数、有界队列的 `JobExecutor` 执行，并与同步请求共用一次性 `Worker.Calculate` 执行链。
+异步任务由真实有界队列和并发窗口 `JobExecutor` 派发，与同步 HTTP 请求共用回调式计算链。
+`master.job_executor.max_inflight` 默认 4，表示在途任务上限，不再代表等待线程数。旧配置
+`master.job_executor.worker_threads` 已删除；只要出现旧键就拒绝启动，需直接迁移为 `max_inflight`。
+HTTP 与 Plugin RPC 调度线程的 `worker_threads` 配置保持原意。
 队列满时受理请求返回 HTTP 503 且不创建 Job；受理后的传输失败写入 Job 的 `Failed` 终态，不透明换 Worker、
 不自动重试。队列除条数上限（`master.job_executor.queue_capacity`）外还受**字节预算**
 （`master.job_executor.queue_max_payload_bytes`，默认 256 MiB）约束——每个排队闭包各持一份完整输入，
 只限条数无法约束内存；单份输入上限由 `master.max_payload_bytes`（默认 16 MiB）控制，同步与异步入口
 均先做长度廉价拒绝再解析。
+
+停止时取消尚未派发的 Job，并等待已派发任务及其完成闭包清理。30 秒是排空诊断阈值，
+不是释放依赖的截止时间；不会在回调仍引用服务时提前销毁对象。
 
 查询响应字段：
 
@@ -348,7 +354,7 @@ Worker 反连 Plugin 执行 Probe，验证插件端点可达且 `instance_id` �
 
 ### 5.4 容量和故障
 
-`PluginRuntime` 对同步/异步执行共用 `max_running` 和 `max_queued`。达到上限时快速拒绝，不无限堆积。
+`PluginRuntime` 使用真实执行集合与等待队列实现 `max_running` 和 `max_queued`；RPC handler 交接完成函数后返回。达到上限时快速拒绝，不无限堆积。
 
 RPC timeout 只限制调用方等待，不能安全取消已经进入第三方代码的线程。永久阻塞由 systemd、Kubernetes 或其他进程监督器重启处理。
 

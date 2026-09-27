@@ -30,7 +30,7 @@ TEST(MasterConfigTest, BuildsTypedOptionsAndRejectsInvalidPort)
                   "    max_total_result_bytes: 32\n"
                   "    cleanup_batch_size: 17\n"
                   "  job_executor:\n"
-                  "    worker_threads: 3\n"
+                  "    max_inflight: 3\n"
                   "    queue_capacity: 18\n";
     }
     const MasterProcessConfig config = LoadMasterProcessConfig(path);
@@ -44,7 +44,7 @@ TEST(MasterConfigTest, BuildsTypedOptionsAndRejectsInvalidPort)
     EXPECT_EQ(16U, config.appOptions.masterConfig.jobRegistry.maxResultBytesPerJob);
     EXPECT_EQ(32U, config.appOptions.masterConfig.jobRegistry.maxTotalResultBytes);
     EXPECT_EQ(17U, config.appOptions.masterConfig.jobRegistry.cleanupBatchSize);
-    EXPECT_EQ(3U, config.appOptions.masterConfig.jobService.executor.workerThreads);
+    EXPECT_EQ(3U, config.appOptions.masterConfig.jobService.executor.maxInflight);
     EXPECT_EQ(18U, config.appOptions.masterConfig.jobService.executor.queueCapacity);
     EXPECT_EQ(std::filesystem::path(kDefaultRuntimeDbPath), config.appOptions.masterConfig.runtimeDb.dbPath);
     EXPECT_EQ("master", config.appOptions.masterConfig.runtimeDb.mode);
@@ -125,6 +125,10 @@ TEST(MasterConfigTest, RejectsInconsistentPayloadLimits)
     expectRejected("master:\n  http:\n    listen_address: \"\"\n");
     expectRejected("master:\n  max_payload_bytes: 0\n");
     expectRejected("master:\n  job_executor:\n    queue_max_payload_bytes: 0\n");
+    expectRejected("master:\n  job_executor:\n    worker_threads: 4\n");
+    expectRejected("master:\n  job_executor:\n    worker_threads: null\n");
+    expectRejected("master:\n  job_executor:\n    worker_threads: 4\n    max_inflight: 4\n");
+    expectRejected("master:\n  job_executor:\n    max_inflight: 0\n");
     // 错误文本上限为 0 会使任何失败都无法保留文案
     expectRejected("master:\n  job_registry:\n    max_error_message_bytes: 0\n");
 

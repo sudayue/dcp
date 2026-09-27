@@ -15,8 +15,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 MASTER = {"dcp_master", *(f"dcp_master_{layer}" for layer in ("core", "runtime", "rpc", "app"))}
 WORKER = {"dcp_worker", *(f"dcp_worker_{layer}" for layer in ("core", "runtime", "rpc", "app"))}
-PLUGIN = {"dcp_model_host", "dcp_plugin_host", *(f"dcp_plugin_{layer}" for layer in ("core", "runtime", "rpc", "app"))}
-CORES = {"dcp_master_core", "dcp_worker_core", "dcp_plugin_core"}
+PLUGIN = {"dcp_model_host", "dcp_plugin_host", *(f"dcp_plugin_{layer}" for layer in ("runtime", "rpc", "app"))}
+CORES = {"dcp_master_core", "dcp_worker_core"}
 CORE_TESTS = {target + "_test" for target in CORES}
 REQUIRED = MASTER | WORKER | PLUGIN | CORE_TESTS | {"dcp_standalone", "dcp_standalone_core"}
 NODE = re.compile(r'"([^"\n]+)"\s*\[\s*label\s*=\s*"((?:\\.|[^"\\])*)"')

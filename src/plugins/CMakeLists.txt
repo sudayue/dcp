@@ -18,14 +18,9 @@ target_link_libraries(dcp_plugin_identity_resolver
         SQLite::SQLite3
 )
 
-# 插件业务策略不依赖运行时、网络或 Proto。
-add_library(dcp_plugin_core STATIC Core/PluginExecutionState.cpp)
-target_include_directories(dcp_plugin_core PUBLIC ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(dcp_plugin_core PUBLIC dcp::execution_contract PRIVATE nlohmann_json::nlohmann_json)
-
 add_library(dcp_plugin_runtime STATIC Core/PluginRuntime.cpp)
 target_include_directories(dcp_plugin_runtime PUBLIC ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(dcp_plugin_runtime PUBLIC dcp_plugin_core PRIVATE dcp::log)
+target_link_libraries(dcp_plugin_runtime PUBLIC dcp::execution_contract PRIVATE dcp::log nlohmann_json::nlohmann_json)
 
 add_library(dcp_plugin_rpc STATIC
     Core/PluginRegistrationClientV2.cpp Core/PluginRuntimeV2Adapter.cpp Core/RegistrationSession.cpp)

@@ -1,6 +1,6 @@
 /**
  * @file WorkerClient.h
- * @brief Master 到 Worker v2 同步计算客户端
+ * @brief Master 到 Worker v2 异步计算客户端
  */
 
 #ifndef DCP_MASTER_WORKER_WORKER_CLIENT_H
@@ -36,9 +36,9 @@ public:
     WorkerClient(const WorkerClient&) = delete;
     WorkerClient& operator=(const WorkerClient&) = delete;
 
-    /** @brief 执行一次同步计算；Controller 固定禁用自动重试 */
-    execution_contract::ExecutionOutcome Calculate(const WorkerDispatchTarget& target,
-                                                   const execution_contract::ExecutionCommand& command);
+    /** @brief 执行一次异步计算；Controller 固定禁用自动重试 */
+    void CalculateAsync(WorkerDispatchTarget target, execution_contract::ExecutionCommand command,
+                        execution_contract::ExecutionDone done);
 
     /**
      * @brief 按目标身份无条件移除缓存 Channel；返回是否实际移除
@@ -70,10 +70,11 @@ private:
     /** @brief 在锁外初始化，按 endpoint 与实例身份复用通道 */
     std::shared_ptr<ChannelEntry> GetChannel(const WorkerDispatchTarget& target);
     /** @brief 仅删除本次调用使用的条目，保留随后创建的通道 */
-    void RemoveChannel(const WorkerDispatchTarget& target, const std::shared_ptr<ChannelEntry>& entry);
-
     struct Impl;
-    std::unique_ptr<Impl> m_impl;
+    static void RemoveChannel(const std::shared_ptr<Impl>& impl, const WorkerDispatchTarget& target,
+                              const std::shared_ptr<ChannelEntry>& entry);
+
+    std::shared_ptr<Impl> m_impl;
 };
 
 }  // namespace dcp

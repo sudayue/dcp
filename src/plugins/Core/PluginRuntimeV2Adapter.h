@@ -22,7 +22,7 @@ public:
     void Probe(google::protobuf::RpcController* controller, const dcp::plugin::v2::ProbeRequest* request,
                dcp::plugin::v2::ProbeResponse* response, google::protobuf::Closure* done) override;
 
-    /** @brief 将 v2 Calculate 委托给共享同步执行 seam */
+    /** @brief 将 v2 Calculate 委托给共享异步运行时 */
     void Calculate(google::protobuf::RpcController* controller, const dcp::plugin::v2::PluginCalculateRequest* request,
                    dcp::plugin::v2::PluginCalculateResponse* response, google::protobuf::Closure* done) override;
 

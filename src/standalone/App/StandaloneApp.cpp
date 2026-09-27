@@ -3,9 +3,7 @@
  * @brief 单机模式正式 Master/Worker 组合实现
  */
 
-#include "App/StandaloneApp.h"
-
-#include "App/StandaloneConfig.h"
+#include "StandaloneApp.h"
 
 #include <exception>
 #include <string>
@@ -14,6 +12,7 @@
 #include <brpc/server.h>
 #include <bthread/bthread.h>
 
+#include "App/StandaloneConfig.h"
 #include "Log/Log.h"
 #include "master/App/MasterApp.h"
 #include "worker/App/WorkerApp.h"
@@ -40,6 +39,9 @@ bool StandaloneApp::Start()
     }
 
     const auto rollback = [this]() {
+        if (m_master) {
+            m_master->Close();
+        }
         if (m_worker) {
             m_worker->Stop();
             m_worker.reset();
@@ -128,6 +130,9 @@ void StandaloneApp::Stop()
     }
 
     // 逆序停止：先撤销 Worker 准入、刷新终态并注销，再停止 Master 控制面。
+    if (master) {
+        master->Close();
+    }
     if (worker) {
         worker->Stop();
     }

@@ -48,9 +48,10 @@ class PluginRegistrationV2RpcTest : public ::testing::Test
 {
 protected:
     PluginRegistrationV2RpcTest()
-        : m_service({}, m_directory, [&](const worker::PluginTarget& target, std::string_view payload) {
-              return m_client.Calculate(target, payload);
-          })
+        : m_service({}, m_directory,
+                    [&](worker::PluginTarget target, std::string payload, execution_contract::ExecutionDone done) {
+                        m_client.CalculateAsync(std::move(target), std::move(payload), std::move(done));
+                    })
     {
     }
 

@@ -24,10 +24,10 @@ MasterApp
 | `HttpServer` | `Http/` | cpp-httplib Server 生命周期 |
 | `HttpGateway` | `Http/` | HTTP 路由、JSON 和错误映射 |
 | `JobService` | `Job/` | 同步/异步共用的原子预留与单次 Calculate 编排 |
-| `JobExecutor` | `Job/` | 固定线程数、有界队列与停止收敛 |
+| `JobExecutor` | `Job/` | 有界队列、异步并发窗口与安全排空 |
 | `JobRegistry` | `Job/` | Job 状态、结果预算与终态保护 |
 | `WorkerService` | `Worker/` | Worker 实例/心跳、完整 Plugin 集合、容量预留和路由 |
-| `WorkerClient` | `Worker/` | Master 到固定 Worker 的 v2 Calculate RPC |
+| `WorkerClient` | `Worker/` | Master 到固定 Worker 的 v2 异步 Calculate RPC |
 | `MasterControlV2Rpc` | `Worker/` | Worker 注册、心跳和完整 Plugin 报告 |
 | `RuntimeDb` | `Runtime/` | Worker/Plugin/ready 的 best-effort 运维投影 |
 

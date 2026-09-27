@@ -1,6 +1,6 @@
 /**
  * @file PluginService.h
- * @brief Worker Plugin 目录与同步计算业务入口
+ * @brief Worker Plugin 目录与异步计算业务入口
  */
 
 #ifndef DCP_WORKER_PLUGIN_PLUGIN_SERVICE_H
@@ -21,8 +21,7 @@
 
 namespace dcp {
 
-using PluginExecutionPort =
-    std::function<execution_contract::ExecutionOutcome(const worker::PluginTarget&, std::string_view)>;
+using PluginExecutionPort = std::function<void(worker::PluginTarget, std::string, execution_contract::ExecutionDone)>;
 
 /**
  * @brief PluginService 外围回调
@@ -63,7 +62,8 @@ public:
     void Stop();
     RegisterResult ReplaceVerified(const worker::RegisterPluginCommand& command);
     bool Touch(const worker::RuntimeToken& token);
-    execution_contract::ExecutionOutcome Calculate(const worker::PluginTarget& target, std::string_view payloadJson);
+    /** @brief 异步计算并在完成路径收敛失效实例；由 TaskService 保证排空期间存活 */
+    void CalculateAsync(worker::PluginTarget target, std::string payloadJson, execution_contract::ExecutionDone done);
     std::optional<worker::PluginTarget> Select(const execution_contract::RouteKey& routeKey);
     std::optional<worker::PluginInstance> SelectInstance(const execution_contract::RouteKey& routeKey);
     worker::PluginProjection CaptureProjection();

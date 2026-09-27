@@ -3,7 +3,7 @@
  * @brief Master 进程 YAML 配置适配器实现
  */
 
-#include "App/MasterConfig.h"
+#include "MasterConfig.h"
 
 #include <chrono>
 #include <cstdint>
@@ -39,7 +39,10 @@ MasterProcessConfig LoadMasterProcessConfig(const std::filesystem::path& path)
     reader.Fill("master.job_registry.max_error_message_bytes",
                 appOptions.masterConfig.jobRegistry.maxErrorMessageBytes);
     reader.Fill("master.job_registry.cleanup_batch_size", appOptions.masterConfig.jobRegistry.cleanupBatchSize);
-    reader.Fill("master.job_executor.worker_threads", appOptions.masterConfig.jobService.executor.workerThreads);
+    if (reader.Contains("master.job_executor.worker_threads")) {
+        throw std::runtime_error("master.job_executor.worker_threads 已移除，请改用 max_inflight");
+    }
+    reader.Fill("master.job_executor.max_inflight", appOptions.masterConfig.jobService.executor.maxInflight);
     reader.Fill("master.job_executor.queue_capacity", appOptions.masterConfig.jobService.executor.queueCapacity);
     reader.Fill("master.job_executor.queue_max_payload_bytes",
                 appOptions.masterConfig.jobService.executor.queueMaxPayloadBytes);
@@ -65,7 +68,7 @@ MasterProcessConfig LoadMasterProcessConfig(const std::filesystem::path& path)
         appOptions.masterConfig.jobRegistry.maxResultBytesPerJob >
             appOptions.masterConfig.jobRegistry.maxTotalResultBytes ||
         appOptions.masterConfig.jobRegistry.maxErrorMessageBytes == 0 ||
-        appOptions.masterConfig.jobRegistry.cleanupBatchSize == 0 || jobService.executor.workerThreads == 0 ||
+        appOptions.masterConfig.jobRegistry.cleanupBatchSize == 0 || jobService.executor.maxInflight == 0 ||
         jobService.executor.queueCapacity == 0 || jobService.executor.queueMaxPayloadBytes == 0 ||
         // 排队字节预算必须能容下至少一份最大输入，否则大输入永远无法入队
         jobService.executor.queueMaxPayloadBytes < jobService.maxPayloadBytes ||

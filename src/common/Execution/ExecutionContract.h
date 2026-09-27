@@ -6,6 +6,7 @@
 #ifndef DCP_COMMON_EXECUTION_EXECUTION_CONTRACT_H
 #define DCP_COMMON_EXECUTION_EXECUTION_CONTRACT_H
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -107,6 +108,13 @@ private:
     std::string m_resultJson;
     std::string m_message;
 };
+
+/**
+ * @brief 单次计算的完成通知；允许在发起函数返回前执行
+ * @note 必须非空且只交付一次；正常失败通过结果交付，接纳后不得再向调用者抛异常。
+ *       完成函数不得抛异常，也不得同步等待自身所在服务停止。
+ */
+using ExecutionDone = std::function<void(ExecutionOutcome)>;
 
 }  // namespace dcp::execution_contract
 

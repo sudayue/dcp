@@ -1,12 +1,13 @@
 /**
  * @file PluginService.cpp
- * @brief Worker Plugin 目录与同步计算业务入口实现
+ * @brief Worker Plugin 目录与异步计算业务入口实现
  */
 
 #include "PluginService.h"
 
 #include <algorithm>
 #include <exception>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -99,27 +100,43 @@ bool PluginService::Touch(const worker::RuntimeToken& token)
     return m_directory.Touch(token);
 }
 
-ExecutionOutcome PluginService::Calculate(const worker::PluginTarget& target, std::string_view payloadJson)
+void PluginService::CalculateAsync(worker::PluginTarget target, std::string payloadJson,
+                                   execution_contract::ExecutionDone done)
 {
-    ExecutionOutcome result = m_execute(target, payloadJson);
-    if (result.Code() == ExecutionCode::kTransportFailure || result.Code() == ExecutionCode::kInstanceMismatch) {
-        const auto removed = m_directory.Remove({target.rpcEndpoint, target.instanceId},
-                                                result.Code() == ExecutionCode::kInstanceMismatch
-                                                    ? worker::PluginRemovalReason::kCalculateInstanceMismatch
-                                                    : worker::PluginRemovalReason::kCalculateTransportFailed);
-        if (removed.has_value()) {
-            HandleRemoval(*removed);
-            NotifyPluginsChanged();
+    if (!done) {
+        throw std::invalid_argument("计算完成函数不得为空");
+    }
+    auto complete = [this, target, done = std::move(done)](ExecutionOutcome result) mutable {
+        try {
+            if (result.Code() == ExecutionCode::kTransportFailure ||
+                result.Code() == ExecutionCode::kInstanceMismatch) {
+                const auto removed = m_directory.Remove({target.rpcEndpoint, target.instanceId},
+                                                        result.Code() == ExecutionCode::kInstanceMismatch
+                                                            ? worker::PluginRemovalReason::kCalculateInstanceMismatch
+                                                            : worker::PluginRemovalReason::kCalculateTransportFailed);
+                if (removed) {
+                    HandleRemoval(*removed);
+                    NotifyPluginsChanged();
+                }
+                result = ExecutionOutcome::Failed(ExecutionCode::kUnavailable, result.Message());
+            } else if (result.Code() == ExecutionCode::kTimeout) {
+                WARNLOG("Plugin Calculate 超时: endpoint=%s instanceId=%s", target.rpcEndpoint.c_str(),
+                        target.instanceId.c_str());
+            }
+        } catch (const std::exception& error) {
+            result = ExecutionOutcome::Failed(ExecutionCode::kInternal,
+                                              "处理 Plugin 结果异常：" + std::string(error.what()));
         }
-        return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, result.Message());
+        auto completion = std::move(done);
+        InvokeNoThrow("PluginService.Calculate", completion, std::move(result));
+    };
+    try {
+        m_execute(std::move(target), std::move(payloadJson), complete);
+    } catch (const std::exception& error) {
+        complete(ExecutionOutcome::Failed(ExecutionCode::kInternal, "调用 Plugin 异常：" + std::string(error.what())));
+    } catch (...) {
+        complete(ExecutionOutcome::Failed(ExecutionCode::kInternal, "调用 Plugin 发生未知异常"));
     }
-    if (result.Code() == ExecutionCode::kTimeout) {
-        // 超时不摘除实例（与 Master 侧 M-1 合同对齐）：慢负载不应导致健康实例被逐出，
-        // 持续故障最终由心跳过期清扫收敛
-        WARNLOG("Plugin Calculate 超时: endpoint=%s instanceId=%s", target.rpcEndpoint.c_str(),
-                target.instanceId.c_str());
-    }
-    return result;
 }
 
 std::optional<worker::PluginTarget> PluginService::Select(const execution_contract::RouteKey& routeKey)

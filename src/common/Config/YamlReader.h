@@ -46,6 +46,9 @@ public:
      */
     bool Has(std::string_view path) const;
 
+    /** @brief 判断配置键是否显式出现，包括 null；用于拒绝已移除的配置项 */
+    bool Contains(std::string_view path) const;
+
     /**
      * @brief 读取指定路径并转换为目标类型
      * @param path 点分隔配置路径

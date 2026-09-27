@@ -1,15 +1,11 @@
-/**
- * @file JobExecutorTest.cpp
- * @brief Master 有界异步 Job 执行器测试
- */
-
+/** @brief 有界异步派发、预算与停机行为测试 */
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
-#include <cstddef>
-#include <mutex>
+#include <future>
+#include <limits>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 
 #include <gtest/gtest.h>
 
@@ -17,227 +13,170 @@
 
 namespace dcp {
 namespace {
+using execution_contract::ExecutionCode;
+using execution_contract::ExecutionDone;
+using execution_contract::ExecutionOutcome;
+using namespace std::chrono_literals;
+
+/** @brief 保存真正未完成的异步任务，发起函数立即返回 */
+struct Pending
+{
+    std::promise<ExecutionDone> started;
+    JobExecutor::TaskStart Start()
+    {
+        return [this](ExecutionDone done) { started.set_value(std::move(done)); };
+    }
+    ExecutionDone Wait() { return started.get_future().get(); }
+};
+auto IgnoreResult()
+{
+    return [](ExecutionOutcome) {};
+}
+auto Succeed()
+{
+    return [](ExecutionDone done) { done(ExecutionOutcome::Succeeded("{}", "完成")); };
+}
+void Finish(ExecutionDone& done)
+{
+    auto completion = std::exchange(done, {});
+    completion(ExecutionOutcome::Succeeded("{}", "完成"));
+}
 
 TEST(JobExecutorTest, QueueFullRejectsAndStopCancelsQueuedTask)
 {
     JobExecutor executor({1, 1});
     ASSERT_TRUE(executor.Start());
-
-    std::mutex mutex;
-    std::condition_variable condition;
-    bool firstStarted = false;
-    bool releaseFirst = false;
-    std::atomic<int> executed{0};
+    Pending first;
     std::atomic<int> cancelled{0};
-    ASSERT_TRUE(executor.TrySubmit(
-        [&]() {
-            std::unique_lock<std::mutex> lock(mutex);
-            firstStarted = true;
-            condition.notify_all();
-            condition.wait(lock, [&]() { return releaseFirst; });
-            executed.fetch_add(1, std::memory_order_relaxed);
-        },
-        [&]() { cancelled.fetch_add(1, std::memory_order_relaxed); }, 0));
-    {
-        std::unique_lock<std::mutex> lock(mutex);
-        ASSERT_TRUE(condition.wait_for(lock, std::chrono::seconds(1), [&]() { return firstStarted; }));
-    }
-    ASSERT_TRUE(executor.TrySubmit([&]() { executed.fetch_add(1, std::memory_order_relaxed); },
-                                   [&]() { cancelled.fetch_add(1, std::memory_order_relaxed); }, 0));
-    EXPECT_FALSE(executor.TrySubmit([&]() { executed.fetch_add(1, std::memory_order_relaxed); },
-                                    [&]() { cancelled.fetch_add(1, std::memory_order_relaxed); }, 0));
-
-    std::thread stopper([&]() { executor.Stop(); });
-    for (int attempt = 0; attempt < 100 && cancelled.load(std::memory_order_relaxed) == 0; ++attempt) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    EXPECT_EQ(1, cancelled.load(std::memory_order_relaxed));
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        releaseFirst = true;
-    }
-    condition.notify_all();
-    stopper.join();
-
-    EXPECT_EQ(1, executed.load(std::memory_order_relaxed));
-    EXPECT_FALSE(executor.TrySubmit([]() {}, []() {}, 0));
+    ASSERT_TRUE(executor.TrySubmit(first.Start(), IgnoreResult(), [] {}, 10));
+    auto done = first.Wait();
+    EXPECT_EQ(1U, executor.InflightTaskCount());
+    EXPECT_EQ(0U, executor.QueuedPayloadBytes());
+    ASSERT_TRUE(executor.TrySubmit(Succeed(), IgnoreResult(), [&] { ++cancelled; }, 20));
+    EXPECT_FALSE(executor.TrySubmit(Succeed(), IgnoreResult(), [] {}, 1));
+    executor.Close();
+    EXPECT_EQ(1, cancelled.load());
+    EXPECT_EQ(0U, executor.QueuedPayloadBytes());
+    auto stopped = std::async(std::launch::async, [&] { executor.Stop(); });
+    EXPECT_EQ(std::future_status::timeout, stopped.wait_for(20ms));
+    Finish(done);
+    stopped.get();
+    EXPECT_EQ(0U, executor.InflightTaskCount());
+    EXPECT_FALSE(executor.TrySubmit(Succeed(), IgnoreResult(), [] {}, 0));
 }
 
-TEST(JobExecutorTest, CallbackExceptionDoesNotTerminateWorkerAndExecutorCanRestart)
+TEST(JobExecutorTest, RejectsQueuedBytesWithoutOverflowAndReleasesOnDequeue)
+{
+    JobExecutor executor({1, 8, 1000});
+    ASSERT_TRUE(executor.Start());
+    Pending first;
+    ASSERT_TRUE(executor.TrySubmit(first.Start(), IgnoreResult(), [] {}, 0));
+    auto done = first.Wait();
+    Pending second;
+    Pending third;
+    ASSERT_TRUE(executor.TrySubmit(second.Start(), IgnoreResult(), [] {}, 600));
+    EXPECT_FALSE(executor.TrySubmit(Succeed(), IgnoreResult(), [] {}, 600));
+    EXPECT_FALSE(executor.TrySubmit(Succeed(), IgnoreResult(), [] {}, std::numeric_limits<std::size_t>::max()));
+    ASSERT_TRUE(executor.TrySubmit(third.Start(), IgnoreResult(), [] {}, 400));
+    EXPECT_EQ(1000U, executor.QueuedPayloadBytes());
+    EXPECT_FALSE(executor.TrySubmit(Succeed(), IgnoreResult(), [] {}, 1));
+    Finish(done);
+    done = second.Wait();
+    EXPECT_EQ(400U, executor.QueuedPayloadBytes());
+    Finish(done);
+    done = third.Wait();
+    EXPECT_EQ(0U, executor.QueuedPayloadBytes());
+    Finish(done);
+    executor.Stop();
+}
+
+TEST(JobExecutorTest, WindowIsHeldUntilCompletionTailReturns)
 {
     JobExecutor executor({1, 2});
     ASSERT_TRUE(executor.Start());
+    Pending first;
+    Pending second;
+    std::promise<void> entered;
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    ASSERT_TRUE(executor.TrySubmit(
+        first.Start(),
+        [&](ExecutionOutcome) {
+            entered.set_value();
+            released.wait();
+        },
+        [] {}, 0));
+    auto done = first.Wait();
+    ASSERT_TRUE(executor.TrySubmit(second.Start(), IgnoreResult(), [] {}, 0));
+    auto secondStarted = second.started.get_future();
+    std::thread completing([&] { Finish(done); });
+    entered.get_future().wait();
+    EXPECT_EQ(1U, executor.InflightTaskCount());
+    EXPECT_EQ(std::future_status::timeout, secondStarted.wait_for(20ms));
+    release.set_value();
+    completing.join();
+    done = secondStarted.get();
+    Finish(done);
+    executor.Stop();
+}
+
+TEST(JobExecutorTest, ExceptionsConvergeAndExecutorCanRestart)
+{
+    JobExecutor executor({1, 2});
+    ASSERT_TRUE(executor.Start());
+    std::promise<ExecutionCode> failed;
+    ASSERT_TRUE(executor.TrySubmit([](ExecutionDone) { throw std::runtime_error("模拟发起异常"); },
+                                   [&](ExecutionOutcome result) {
+                                       failed.set_value(result.Code());
+                                       throw std::runtime_error("模拟终态异常");
+                                   },
+                                   [] {}, 0));
+    EXPECT_EQ(ExecutionCode::kInternal, failed.get_future().get());
+    executor.Stop();
+    ASSERT_TRUE(executor.Start());
+    std::promise<void> completed;
+    ASSERT_TRUE(executor.TrySubmit(Succeed(), [&](ExecutionOutcome) { completed.set_value(); }, [] {}, 0));
+    completed.get_future().wait();
+    executor.Stop();
+}
+
+TEST(JobExecutorTest, InlineCompletionDoesNotLoseWakeupsOrRecurse)
+{
+    JobExecutor executor({4, 1024});
+    ASSERT_TRUE(executor.Start());
+    constexpr int COUNT = 1000;
     std::atomic<int> completed{0};
-    ASSERT_TRUE(executor.TrySubmit([]() { throw std::runtime_error("模拟任务异常"); }, []() {}, 0));
-    ASSERT_TRUE(executor.TrySubmit([&]() { completed.fetch_add(1, std::memory_order_release); }, []() {}, 0));
-    for (int attempt = 0; attempt < 100 && completed.load(std::memory_order_acquire) == 0; ++attempt) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    std::promise<void> allDone;
+    for (int index = 0; index < COUNT; ++index) {
+        ASSERT_TRUE(executor.TrySubmit(
+            Succeed(),
+            [&](ExecutionOutcome) {
+                if (++completed == COUNT) {
+                    allDone.set_value();
+                }
+            },
+            [] {}, 0));
     }
+    auto result = allDone.get_future();
+    EXPECT_EQ(std::future_status::ready, result.wait_for(5s));
     executor.Stop();
-    EXPECT_EQ(1, completed.load(std::memory_order_acquire));
+    EXPECT_EQ(COUNT, completed.load());
+    EXPECT_EQ(0U, executor.InflightTaskCount());
+}
 
+TEST(JobExecutorTest, RejectsInvalidCapacityAndCallbacks)
+{
+    JobExecutor zeroWindow({0, 1, 1});
+    JobExecutor zeroQueue({1, 0, 1});
+    JobExecutor zeroBytes({1, 1, 0});
+    EXPECT_FALSE(zeroWindow.Start());
+    EXPECT_FALSE(zeroQueue.Start());
+    EXPECT_FALSE(zeroBytes.Start());
+    JobExecutor executor;
     ASSERT_TRUE(executor.Start());
-    ASSERT_TRUE(executor.TrySubmit([&]() { completed.fetch_add(1, std::memory_order_release); }, []() {}, 0));
-    for (int attempt = 0; attempt < 100 && completed.load(std::memory_order_acquire) == 1; ++attempt) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    executor.Stop();
-    EXPECT_EQ(2, completed.load(std::memory_order_acquire));
+    EXPECT_FALSE(executor.TrySubmit({}, IgnoreResult(), [] {}, 0));
+    EXPECT_FALSE(executor.TrySubmit(Succeed(), {}, [] {}, 0));
+    EXPECT_FALSE(executor.TrySubmit(Succeed(), IgnoreResult(), {}, 0));
 }
-
-/** @brief 字节预算配置：条数容量充足，使字节成为唯一约束 */
-JobExecutorOptions ByteBudgetOptions(std::size_t queueMaxPayloadBytes)
-{
-    JobExecutorOptions options;
-    options.workerThreads = 1;
-    options.queueCapacity = 8;
-    options.queueMaxPayloadBytes = queueMaxPayloadBytes;
-    return options;
-}
-
-TEST(JobExecutorTest, ZeroByteBudgetPreventsStart)
-{
-    JobExecutor executor(ByteBudgetOptions(0));
-    EXPECT_FALSE(executor.Start());
-}
-
-TEST(JobExecutorTest, RejectsWhenQueuedBytesExceedBudget)
-{
-    JobExecutor executor(ByteBudgetOptions(1000));
-    ASSERT_TRUE(executor.Start());
-
-    // 占住唯一执行线程，使后续任务停留在队列中，便于观察排队字节
-    std::mutex mutex;
-    std::condition_variable condition;
-    bool blockerStarted = false;
-    bool releaseBlocker = false;
-    ASSERT_TRUE(executor.TrySubmit(
-        [&]() {
-            std::unique_lock<std::mutex> lock(mutex);
-            blockerStarted = true;
-            condition.notify_all();
-            condition.wait(lock, [&]() { return releaseBlocker; });
-        },
-        []() {}, 0));
-    {
-        std::unique_lock<std::mutex> lock(mutex);
-        ASSERT_TRUE(condition.wait_for(lock, std::chrono::seconds(5), [&]() { return blockerStarted; }));
-    }
-
-    // 600 + 600 > 1000：第二条因字节预算被拒，尽管条数容量仍剩 6 个
-    EXPECT_TRUE(executor.TrySubmit([]() {}, []() {}, 600));
-    EXPECT_EQ(600U, executor.QueuedPayloadBytes());
-    EXPECT_FALSE(executor.TrySubmit([]() {}, []() {}, 600));
-    EXPECT_EQ(600U, executor.QueuedPayloadBytes());
-    // 400 恰好补足余量：预算为闭区间（累计 <= 上限即接受）
-    EXPECT_TRUE(executor.TrySubmit([]() {}, []() {}, 400));
-    EXPECT_EQ(1000U, executor.QueuedPayloadBytes());
-    EXPECT_EQ(2U, executor.QueuedTaskCount());
-    // 已满：即使 1 字节也拒绝
-    EXPECT_FALSE(executor.TrySubmit([]() {}, []() {}, 1));
-
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        releaseBlocker = true;
-    }
-    condition.notify_all();
-    executor.Stop();
-    EXPECT_EQ(0U, executor.QueuedPayloadBytes());
-    EXPECT_EQ(0U, executor.QueuedTaskCount());
-}
-
-TEST(JobExecutorTest, DequeuingReleasesPayloadBudget)
-{
-    JobExecutor executor(ByteBudgetOptions(1000));
-    ASSERT_TRUE(executor.Start());
-
-    std::mutex mutex;
-    std::condition_variable condition;
-    bool blockerStarted = false;
-    bool releaseBlocker = false;
-    std::atomic<int> executed{0};
-    std::atomic<int> cancelled{0};
-    ASSERT_TRUE(executor.TrySubmit(
-        [&]() {
-            std::unique_lock<std::mutex> lock(mutex);
-            blockerStarted = true;
-            condition.notify_all();
-            condition.wait(lock, [&]() { return releaseBlocker; });
-        },
-        []() {}, 0));
-    {
-        std::unique_lock<std::mutex> lock(mutex);
-        ASSERT_TRUE(condition.wait_for(lock, std::chrono::seconds(5), [&]() { return blockerStarted; }));
-    }
-
-    ASSERT_TRUE(executor.TrySubmit([&]() { executed.fetch_add(1, std::memory_order_release); },
-                                   [&]() { cancelled.fetch_add(1, std::memory_order_relaxed); }, 300));
-    ASSERT_TRUE(executor.TrySubmit([&]() { executed.fetch_add(1, std::memory_order_release); },
-                                   [&]() { cancelled.fetch_add(1, std::memory_order_relaxed); }, 700));
-    EXPECT_EQ(1000U, executor.QueuedPayloadBytes());
-
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        releaseBlocker = true;
-    }
-    condition.notify_all();
-    // 出队路径：两个任务被执行，字节占用随之结算归零，且不走 cancel
-    for (int attempt = 0; attempt < 500 && executed.load(std::memory_order_acquire) < 2; ++attempt) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    EXPECT_EQ(2, executed.load(std::memory_order_acquire));
-    EXPECT_EQ(0U, executor.QueuedPayloadBytes());
-    EXPECT_EQ(0, cancelled.load(std::memory_order_relaxed));
-
-    executor.Stop();
-    EXPECT_EQ(0U, executor.QueuedPayloadBytes());
-}
-
-TEST(JobExecutorTest, StopCancelsQueuedTasksAndReleasesPayloadBudget)
-{
-    JobExecutor executor(ByteBudgetOptions(1000));
-    ASSERT_TRUE(executor.Start());
-
-    std::mutex mutex;
-    std::condition_variable condition;
-    bool blockerStarted = false;
-    bool releaseBlocker = false;
-    std::atomic<int> cancelled{0};
-    ASSERT_TRUE(executor.TrySubmit(
-        [&]() {
-            std::unique_lock<std::mutex> lock(mutex);
-            blockerStarted = true;
-            condition.notify_all();
-            condition.wait(lock, [&]() { return releaseBlocker; });
-        },
-        []() {}, 0));
-    {
-        std::unique_lock<std::mutex> lock(mutex);
-        ASSERT_TRUE(condition.wait_for(lock, std::chrono::seconds(5), [&]() { return blockerStarted; }));
-    }
-
-    ASSERT_TRUE(executor.TrySubmit([]() {}, [&]() { cancelled.fetch_add(1, std::memory_order_relaxed); }, 300));
-    ASSERT_TRUE(executor.TrySubmit([]() {}, [&]() { cancelled.fetch_add(1, std::memory_order_relaxed); }, 700));
-    EXPECT_EQ(1000U, executor.QueuedPayloadBytes());
-    EXPECT_EQ(2U, executor.QueuedTaskCount());
-
-    // 取消路径：blocker 仍未释放，Stop 将两个排队任务 swap 出并回调 cancel，预算归零
-    std::thread stopper([&]() { executor.Stop(); });
-    for (int attempt = 0; attempt < 500 && cancelled.load(std::memory_order_relaxed) < 2; ++attempt) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    EXPECT_EQ(2, cancelled.load(std::memory_order_relaxed));
-    EXPECT_EQ(0U, executor.QueuedPayloadBytes());
-
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        releaseBlocker = true;
-    }
-    condition.notify_all();
-    stopper.join();
-    EXPECT_EQ(0U, executor.QueuedPayloadBytes());
-    EXPECT_EQ(0U, executor.QueuedTaskCount());
-}
-
 }  // namespace
 }  // namespace dcp

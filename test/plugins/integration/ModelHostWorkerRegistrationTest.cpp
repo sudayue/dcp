@@ -3,23 +3,23 @@
  * @brief ModelHost 进程（PluginRuntime）接入真实 Worker 注册入口的集成测试
  */
 
-#include <chrono>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <optional>
+#include <signal.h>
+#include <spawn.h>
+#include <sqlite3.h>
 #include <string>
 #include <thread>
 #include <vector>
 
-#include <spawn.h>
 #include <brpc/server.h>
 #include <gtest/gtest.h>
-#include <signal.h>
-#include <sqlite3.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -29,8 +29,7 @@
 #include "Plugin/PluginClient.h"
 #include "Plugin/PluginService.h"
 #include "PortUtils.h"
-
-extern char** environ;
+#include "../../support/AsyncExecution.h"
 
 namespace dcp {
 namespace {
@@ -139,8 +138,8 @@ public:
         : m_directory(directory),
           m_client(MakeClientOptions()),
           m_service(MakeServiceOptions(), *m_directory,
-                    [&](const worker::PluginTarget& target, std::string_view payload) {
-                        return m_client.Calculate(target, payload);
+                    [&](worker::PluginTarget target, std::string payload, execution_contract::ExecutionDone done) {
+                        m_client.CalculateAsync(std::move(target), std::move(payload), std::move(done));
                     }),
           m_registrationV2Rpc(m_service, [this](const std::string& endpoint) { return m_client.Probe(endpoint); })
     {
@@ -376,10 +375,10 @@ protected:
         const worker::PluginTarget target{probe.instanceId, endpoint};
         const auto marker = m_temporaryDirectory / "entered";
         const std::string payload = "{\"marker\":\"" + marker.string() + "\"}";
-        auto running = std::async(std::launch::async, [&] { return client.Calculate(target, payload); });
+        auto running = std::async(std::launch::async, [&] { return test::Calculate(client, target, payload); });
         const bool entered = WaitUntil([&] { return std::filesystem::exists(marker); }, std::chrono::seconds(2));
         EXPECT_TRUE(entered);
-        auto queued = std::async(std::launch::async, [&] { return client.Calculate(target, payload); });
+        auto queued = std::async(std::launch::async, [&] { return test::Calculate(client, target, payload); });
         const auto start = std::chrono::steady_clock::now();
         if (!host) {
             process.SignalStop();

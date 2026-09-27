@@ -7,14 +7,14 @@
 
 #include <exception>
 #include <memory>
-#include <stdexcept>
-#include <utility>
 #include <mutex>
+#include <stdexcept>
 #include <string>
+#include <utility>
 
-#include <unistd.h>
 #include <brpc/protocol.h>
 #include <brpc/server.h>
+#include <unistd.h>
 
 #include "Http/HttpGateway.h"
 #include "Http/HttpServer.h"
@@ -33,6 +33,7 @@ struct MasterApp::Impl
     Impl(const MasterAppOptions& opts);
     ~Impl();
     bool Start();
+    void Close();
     void Stop();
     void RunUntilAskedToQuit();
     bool SetReady(bool ready);
@@ -43,6 +44,7 @@ struct MasterApp::Impl
         kStopped,
         kStarting,
         kRunning,
+        kClosing,
         kStopping,
     };
 
@@ -50,6 +52,7 @@ struct MasterApp::Impl
     bool RegisterLocked();
     bool StartServicesLocked();
     bool SetReadyLocked(bool ready);
+    void CloseLocked();
     void ResetLocked();
 
     MasterAppOptions m_opts;
@@ -103,9 +106,9 @@ void MasterApp::Impl::BuildLocked()
     m_workerService = std::make_unique<WorkerService>(workerServiceOptions, *m_runtimeDb);
 
     JobExecutionPort executionPort;
-    executionPort.calculate = [workerClient](const WorkerDispatchTarget& target,
-                                             const execution_contract::ExecutionCommand& command) {
-        return workerClient->Calculate(target, command);
+    executionPort.calculate = [workerClient](WorkerDispatchTarget target, execution_contract::ExecutionCommand command,
+                                             execution_contract::ExecutionDone done) {
+        workerClient->CalculateAsync(std::move(target), std::move(command), std::move(done));
     };
     m_jobService = std::make_unique<JobService>(*m_jobRegistry, *m_workerService, std::move(executionPort),
                                                 m_opts.masterConfig.jobService);
@@ -158,6 +161,9 @@ bool MasterApp::Impl::Start()
     std::lock_guard<std::mutex> lock(m_lifecycleMutex);
     if (m_state == State::kRunning) {
         return true;
+    }
+    if (m_state != State::kStopped) {
+        return false;
     }
     m_state = State::kStarting;
 
@@ -220,13 +226,33 @@ void MasterApp::Impl::RunUntilAskedToQuit()
     server->RunUntilAskedToQuit();
 }
 
-void MasterApp::Impl::ResetLocked()
+void MasterApp::Impl::CloseLocked()
 {
+    if (m_jobService) {
+        m_jobService->Close();
+    }
     if (m_runtimeDb && m_runtimeDb->IsAvailable() && !SetReadyLocked(false)) {
         WARNLOG("RuntimeDb ready=0 投影失败");
     }
     if (m_httpStarted && m_httpServer) {
         m_httpServer->Stop();
+    }
+}
+
+void MasterApp::Impl::Close()
+{
+    std::lock_guard<std::mutex> lock(m_lifecycleMutex);
+    if (m_state == State::kRunning) {
+        m_state = State::kClosing;
+    }
+    CloseLocked();
+}
+
+void MasterApp::Impl::ResetLocked()
+{
+    CloseLocked();
+    if (m_jobService) {
+        m_jobService->Stop();
     }
     if (m_workerControlStarted && m_workerControlServer) {
         m_workerControlServer->Stop(0);
@@ -240,9 +266,6 @@ void MasterApp::Impl::ResetLocked()
     m_httpStarted = false;
     m_workerControlStarted = false;
 
-    if (m_jobService) {
-        m_jobService->Stop();
-    }
     // 顺序不变量：WorkerService::Stop() 必须早于下方 m_workerClient.reset()。
     // Stop 会 join 过期清扫 bthread，之后不再产生 sessionRemovedCallback；而该回调
     // 捕获了 WorkerClient 裸指针，先释放 client 会造成悬空调用
@@ -286,6 +309,11 @@ bool MasterApp::Start()
         brpc::FLAGS_max_body_size = kBrpcMaxBodySize;
     }
     return m_impl->Start();
+}
+
+void MasterApp::Close()
+{
+    m_impl->Close();
 }
 
 void MasterApp::Stop()

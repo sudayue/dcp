@@ -1,55 +1,67 @@
-/**
- * @file TaskService.cpp
- * @brief Worker 同步计算与本地容量门禁实现
+/** @file TaskService.cpp
+ * @brief Worker 异步计算与请求生命周期准入
  */
-
 #include "TaskService.h"
 
-#include <algorithm>
 #include <condition_variable>
+#include <exception>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 
 #include <nlohmann/json.hpp>
 
+#include "Log/Log.h"
 #include "TaskAdmission.h"
 
 namespace dcp {
-
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionCommand;
+using execution_contract::ExecutionDone;
 using execution_contract::ExecutionOutcome;
 
-struct TaskService::Impl
+struct TaskService::Impl : std::enable_shared_from_this<Impl>
 {
     class Permit
     {
     public:
-        explicit Permit(Impl* service) : m_service(service) {}
-        ~Permit()
-        {
-            if (m_service == nullptr) {
-                return;
-            }
-            {
-                std::lock_guard<std::mutex> lock(m_service->mutex);
-                m_service->admission.Release();
-            }
-            m_service->condition.notify_all();
-        }
-
+        explicit Permit(std::shared_ptr<Impl> service) : m_service(std::move(service)) {}
+        Permit(Permit&& other) noexcept : m_service(std::move(other.m_service)) {}
+        Permit& operator=(Permit&&) = delete;
         Permit(const Permit&) = delete;
         Permit& operator=(const Permit&) = delete;
+        ~Permit()
+        {
+            if (m_service) {
+                std::lock_guard<std::mutex> lock(m_service->mutex);
+                m_service->admission.Release();
+                m_service->condition.notify_all();
+            }
+        }
 
     private:
-        Impl* m_service;
+        std::shared_ptr<Impl> m_service;
     };
 
-    Impl(TaskServiceOptions serviceOptions, PluginService& pluginService)
-        : plugins(pluginService), admission(serviceOptions.maxTasks)
+    struct Call
     {
-    }
+        Call(Permit admitted, ExecutionDone completion) : permit(std::move(admitted)), done(std::move(completion)) {}
+        void Complete(ExecutionOutcome result)
+        {
+            auto completion = std::move(done);
+            try {
+                completion(std::move(result));
+            } catch (...) {
+                ERRLOG("TaskService 完成通知发生异常");
+            }
+        }
+        // 先清理上游捕获，再归还 Permit；局部发起者也持有 Call，覆盖内联完成后的发起尾部。
+        Permit permit;
+        ExecutionDone done;
+    };
+
+    Impl(TaskServiceOptions options, PluginService& service) : plugins(service), admission(options.maxTasks) {}
 
     std::optional<Permit> TryAcquire()
     {
@@ -57,49 +69,69 @@ struct TaskService::Impl
         if (!admission.TryAcquire()) {
             return std::nullopt;
         }
-        return std::optional<Permit>(std::in_place, this);
+        return std::optional<Permit>(std::in_place, shared_from_this());
     }
 
-    ExecutionOutcome Calculate(const ExecutionCommand& command)
+    void CalculateAsync(ExecutionCommand command, ExecutionDone done)
     {
-        // Permit 先于解析取得：计算槽限流必须覆盖 DOM 解析阶段，否则超大输入
-        // 可在不占槽的情况下耗尽内存与 CPU；解析失败时 Permit 由 RAII 自动释放
+        if (!done) {
+            throw std::invalid_argument("计算完成函数不得为空");
+        }
         auto permit = TryAcquire();
-        if (!permit.has_value()) {
-            return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Worker 并发容量已满");
+        if (!permit) {
+            done(ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Worker 并发容量已满"));
+            return;
         }
-        const nlohmann::json payload = nlohmann::json::parse(command.payloadJson, nullptr, false);
-        if (payload.is_discarded() || !payload.is_object()) {
-            return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "JSON payload 无效");
+        std::shared_ptr<Call> call;
+        try {
+            call = std::make_shared<Call>(std::move(*permit), std::move(done));
+            const auto payload = nlohmann::json::parse(command.payloadJson, nullptr, false);
+            if (payload.is_discarded() || !payload.is_object()) {
+                call->Complete(ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "JSON payload 无效"));
+                return;
+            }
+            const auto target = plugins.Select(command.target);
+            if (!target) {
+                call->Complete(ExecutionOutcome::Failed(ExecutionCode::kNotFound, "route_key 没有可用 Plugin"));
+                return;
+            }
+            plugins.CalculateAsync(*target, std::move(command.payloadJson),
+                                   [call](ExecutionOutcome result) { call->Complete(std::move(result)); });
+        } catch (const std::exception& error) {
+            auto outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal,
+                                                    "无法发起 Plugin 计算：" + std::string(error.what()));
+            if (call) {
+                call->Complete(std::move(outcome));
+            } else {
+                done(std::move(outcome));
+            }
         }
-        const auto target = plugins.Select(command.target);
-        if (!target.has_value()) {
-            return ExecutionOutcome::Failed(ExecutionCode::kNotFound, "route_key 没有可用 Plugin");
-        }
-        return plugins.Calculate(*target, command.payloadJson);
+    }
+
+    void Close()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        admission.BeginStop();
     }
 
     void Stop()
     {
         std::unique_lock<std::mutex> lock(mutex);
         admission.BeginStop();
-        condition.wait(lock, [this]() { return admission.IsDrained(); });
+        condition.wait(lock, [this] { return admission.IsDrained(); });
         admission.FinishStop();
-        condition.notify_all();
     }
 
     PluginService& plugins;
-    // 容量门禁使用 std 同步原语家族（与下方 condition_variable 同族），不依赖 bthread 调度
     mutable std::mutex mutex;
     std::condition_variable condition;
     TaskAdmission admission;
 };
 
 TaskService::TaskService(TaskServiceOptions options, PluginService& plugins)
-    : m_impl(std::make_unique<Impl>(std::move(options), plugins))
+    : m_impl(std::make_shared<Impl>(std::move(options), plugins))
 {
 }
-
 TaskService::~TaskService()
 {
     Stop();
@@ -111,14 +143,19 @@ bool TaskService::Start()
     return m_impl->admission.Start();
 }
 
+void TaskService::Close()
+{
+    m_impl->Close();
+}
 void TaskService::Stop()
 {
     m_impl->Stop();
 }
 
-ExecutionOutcome TaskService::Calculate(const ExecutionCommand& command)
+void TaskService::CalculateAsync(ExecutionCommand command, ExecutionDone done)
 {
-    return m_impl->Calculate(command);
+    const auto impl = m_impl;
+    impl->CalculateAsync(std::move(command), std::move(done));
 }
 
 TaskServiceState TaskService::GetState() const
@@ -126,16 +163,13 @@ TaskServiceState TaskService::GetState() const
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     return m_impl->admission.State();
 }
-
 std::size_t TaskService::ActiveTaskCount() const
 {
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     return m_impl->admission.ActiveCount();
 }
-
 std::size_t TaskService::MaxTaskCount() const
 {
     return m_impl->admission.Capacity();
 }
-
 }  // namespace dcp

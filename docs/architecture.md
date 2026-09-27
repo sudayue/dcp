@@ -14,7 +14,7 @@ Standalone 不维护本地任务旁路，而是在同一进程内组合正式 `M
 | 进程 | 主要职责 |
 |---|---|
 | Master | 北向 HTTP、Job 投影、Worker 选择、南向控制面和运行态投影 |
-| Worker | Plugin 注册/心跳、同步任务执行和完整 Plugin 集合上报 |
+| Worker | Plugin 注册/心跳、异步转发计算和完整 Plugin 集合上报 |
 | ModelHost | 加载 ZIP 模型包，通过纯 C ABI 执行算法 |
 | PluginHost | 加载同工具链构建的 `IPlugin` 动态库 |
 | Standalone | 组合正式 Master 与 Worker，不复制业务实现 |
@@ -30,7 +30,7 @@ MasterApp
 ├── HttpServer           cpp-httplib 北向 HTTP Server
 ├── HttpGateway          HTTP 路由、JSON 与业务适配
 ├── JobService           同步/异步共用的单次执行编排
-├── JobExecutor          固定线程数、有界异步队列
+├── JobExecutor          真实有界队列、异步并发窗口
 ├── JobRegistry          同步拥有 JobTable（状态、终态保留与结果预算）
 ├── WorkerService        同步拥有 WorkerDirectory（实例、心跳、容量与路由）
 ├── WorkerClient         Master -> Worker v2 Calculate RPC
@@ -42,16 +42,20 @@ MasterApp
 ### 2.1 同步调用
 
 1. `HttpGateway` 解析 `route_key` 和 JSON。
-2. `JobService::Calculate` 经 `WorkerService::ReserveWorker` 原子预留容量并固定 `WorkerDispatchTarget`。
-3. `WorkerClient` 调用该 Worker 的 `Calculate` RPC。
-4. 调用结果转换为统一 `ExecutionOutcome` 后返回 HTTP。
+2. `JobService::CalculateAsync` 经 `WorkerService::ReserveWorker` 原子预留容量并固定 `WorkerDispatchTarget`。
+3. `WorkerClient::CalculateAsync` 发起异步 brpc 调用；请求状态持有 Controller、response 和 Channel。
+4. 回调交付统一 `ExecutionOutcome`，仅 HTTP handler 通过 future 等待结果；RPC handler 不等待下游。
 
 ### 2.2 异步调用
 
 1. `JobService::StartJob` 创建 `JobRecord`（PENDING）并提交到有界执行器，队列满即拒绝。
-2. 执行线程经 `WorkerService::ReserveWorker` 固定 Worker 实例后发起 `Calculate`。
+2. 单个 ExecutionQueue 合并唤醒派发泵，在 `maxInflight` 窗口内经 `WorkerService::ReserveWorker` 固定 Worker 实例并发起 `CalculateAsync`，不创建等待线程。
 3. `JobRegistry` 在原 bthread 锁内委托 `JobTable` 执行状态迁移、预算回收及清理；终态不可重复完成。
 4. Worker 调用传输失败或实例失效时，本次 Job 失败，不跨 Worker 重放。
+
+计算完成函数允许立即执行，也可能稍后执行；完成权只交付一次。WorkerReservation、Worker Permit 和 Job 并发窗口随请求状态持有，覆盖完成回调与捕获对象清理。禁止在自身完成函数中调用排空式 Stop。
+
+Master 的 `Close()` 先关闭新计算与 HTTP 接纳、取消排队 Job，保留 Worker 控制面；`Stop()` 等待在途回调后才释放依赖。排空超过 30 秒仅告警，继续等待。Standalone 依次执行 Master.Close、Worker.Stop、Master.Stop。
 
 ## 3. Worker
 
@@ -95,8 +99,9 @@ ModelHost 与 PluginHost 共享以下框架能力：
 
 部署侧职责分离：运维身份是 type + 实例名（`conf/plugins/{models,hosts}/<name>.yaml`、PID 文件、systemd 实例），路由身份是完整 PluginKey；逻辑插件包路径 `plugins/{type}/[<subtype>/]<id>/` 由 PluginKey 派生。
 
-`PluginExecutionState` 维护输入/结果限制、运行/等待容量及 Running/Faulted/Stopping/Stopped 状态。
-`PluginRuntime` 是其唯一同步所有者，保留原 mutex、condition_variable、算法线程和看门狗。
+`PluginRuntime::Impl` 直接拥有 pending/running 请求集合与 Running/Faulted/Stopping/Stopped 状态。
+集合大小就是容量事实；输入/结果校验在 Runtime 内完成，不再保留独立影子计数。
+算法在实际执行线程运行，单个共享看门狗监视最早期限，等待项不创建线程。
 首次执行看门狗超时进入 Faulted，唤醒全部排队请求并永久拒绝新计算；实际运行槽仅在算法真正结束后归还。
 执行线程持有 Runtime 实现、执行器及动态库，RPC 返回不代表算法结束。禁用看门狗（运行时 executionTimeout 为 0）仍使用受管理的执行线程。
 
@@ -165,7 +170,7 @@ Master 与 Worker 的 core/runtime/rpc/app 均禁止互链；Plugin 各层禁止
 | `WorkerDirectory` | `WorkerDirectoryOwner`，由 `WorkerService` 与在途预留共享持有 | 选择和占用在同一原 bthread 临界区；释放也经该锁；SQLite 投影在锁外 |
 | `PluginCatalog` | `PluginDirectory` | 原 bthread 锁内登记、选择、心跳及移除；注册日志、通知回调在锁外 |
 | `TaskAdmission` | `TaskService::Impl` | 原 std::mutex 内准入/释放，condition_variable 等待排空；完整计算不持锁 |
-| `PluginExecutionState` | `PluginRuntime::Impl` | 原 std::mutex 内运行/等待计数与故障/停止转换；算法和结果校验在锁外 |
+| pending/running 请求集合 | `PluginRuntime::Impl` | std::mutex 内准入与状态转换；算法、回调与结果校验在锁外 |
 
 目录查询返回值或快照，不暴露内部容器引用。核心时间操作显式接收 steady_clock 时间点；查询过滤过期实例，定时清理才实际移除，不新增每次查询前的全表清扫。
 
@@ -188,7 +193,7 @@ Master 与 Worker 的 core/runtime/rpc/app 均禁止互链；Plugin 各层禁止
 |---|---|---|---|---|
 | Master | `dcp_master_core` | `dcp_master_runtime` | `dcp_master_rpc` | `dcp_master_app` / `dcp_master` |
 | Worker | `dcp_worker_core` | `dcp_worker_runtime` | `dcp_worker_rpc` | `dcp_worker_app` / `dcp_worker` |
-| Plugin | `dcp_plugin_core` | `dcp_plugin_runtime` | `dcp_plugin_rpc` | `dcp_plugin_app` / `dcp_model_host`、`dcp_plugin_host` |
+| Plugin | execution contract 与 Plugin 类型 | `dcp_plugin_runtime` | `dcp_plugin_rpc` | `dcp_plugin_app` / `dcp_model_host`、`dcp_plugin_host` |
 | Standalone | 复用正式核心 | 复用正式运行时 | 复用正式通信 | `dcp_standalone_core` / `dcp_standalone` |
 
 基础能力仍使用 `dcp_protocol_*_v2`、`dcp::execution_contract`、`dcp::config`、`dcp::log` 等窄目标。

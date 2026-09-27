@@ -37,7 +37,8 @@ public:
     PluginClient& operator=(const PluginClient&) = delete;
 
     PluginProbeResult Probe(const std::string& endpoint);
-    execution_contract::ExecutionOutcome Calculate(const worker::PluginTarget& target, std::string_view payloadJson);
+    /** @brief 发起单次计算，结果通过 done 交付；允许立即完成 */
+    void CalculateAsync(worker::PluginTarget target, std::string payloadJson, execution_contract::ExecutionDone done);
     /**
      * @brief 按目标身份移除缓存 Channel；返回是否实际移除
      * @note 只删除容器持有的引用；已在途调用继续持有自己的 shared_ptr，不强制销毁
@@ -50,10 +51,9 @@ public:
 private:
     struct ChannelEntry;
     std::shared_ptr<ChannelEntry> GetOrCreateChannel(const worker::PluginTarget& target);
-    void RemoveChannel(const worker::PluginTarget& target, const std::shared_ptr<ChannelEntry>& entry);
 
     struct Impl;
-    std::unique_ptr<Impl> m_impl;
+    std::shared_ptr<Impl> m_impl;
 };
 
 }  // namespace dcp

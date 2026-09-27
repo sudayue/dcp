@@ -13,7 +13,6 @@
 #include <string>
 
 #include "common/Execution/ExecutionContract.h"
-
 #include "Worker/WorkerTypes.h"
 
 namespace dcp {
@@ -66,8 +65,7 @@ enum class JobStartCode
 /** @brief JobService 唯一执行端口 */
 struct JobExecutionPort
 {
-    std::function<execution_contract::ExecutionOutcome(const WorkerDispatchTarget&,
-                                                       const execution_contract::ExecutionCommand&)>
+    std::function<void(WorkerDispatchTarget, execution_contract::ExecutionCommand, execution_contract::ExecutionDone)>
         calculate;
 };
 

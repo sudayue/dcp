@@ -43,10 +43,14 @@ TEST_F(YamlReaderTest, ReadsNestedValuesAndSequences)
 worker:
   endpoint: "127.0.0.1:8720"
   max_tasks: 8
+  removed_key: null
   hosts: ["plugin-a", "plugin-b"]
 )"));
 
     EXPECT_TRUE(reader.Has("worker.endpoint"));
+    EXPECT_TRUE(reader.Contains("worker.removed_key"));
+    EXPECT_FALSE(reader.Has("worker.removed_key"));
+    EXPECT_FALSE(reader.Contains("worker.missing"));
     EXPECT_FALSE(reader.Has("worker.missing"));
     EXPECT_EQ(reader.Get<std::string>("worker.endpoint"), "127.0.0.1:8720");
     EXPECT_EQ(reader.Get<int>("worker.max_tasks"), 8);

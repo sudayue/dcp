@@ -13,6 +13,7 @@
 
 #include "Worker/WorkerClient.h"
 #include "support/WorkerTaskTestServer.h"
+#include "../../support/AsyncExecution.h"
 
 namespace dcp {
 
@@ -25,7 +26,7 @@ public:
     static void Evict(WorkerClient& client, const WorkerDispatchTarget& target,
                       const std::shared_ptr<WorkerClient::ChannelEntry>& entry)
     {
-        client.RemoveChannel(target, entry);
+        client.RemoveChannel(client.m_impl, target, entry);
     }
 };
 
@@ -106,7 +107,7 @@ TEST_F(WorkerClientTest, ReusedEndpointHasIndependentInstanceChannels)
 
 TEST_F(WorkerClientTest, MapsCalculateRequestAndResponse)
 {
-    const auto result = m_client->Calculate(Target(), Command(R"({"input":1})"));
+    const auto result = test::Calculate(*m_client, Target(), Command(R"({"input":1})"));
 
     EXPECT_EQ(ExecutionCode::kSucceeded, result.Code());
     EXPECT_EQ(R"({"value":"calculated-v2"})", result.ResultJson());
@@ -120,7 +121,7 @@ TEST_F(WorkerClientTest, WorkerRejectionKeepsMessageAsDiagnosticOnly)
     m_server.calculateV2Success = false;
     m_server.calculateV2Message = "worker capacity exceeded";
 
-    const auto result = m_client->Calculate(Target(), Command());
+    const auto result = test::Calculate(*m_client, Target(), Command());
 
     EXPECT_EQ(ExecutionCode::kExecutionFailed, result.Code());
     EXPECT_TRUE(result.ResultJson().empty());
@@ -131,10 +132,10 @@ TEST_F(WorkerClientTest, NewErrorCodeWinsAndConflictingSuccessIsInternal)
 {
     m_server.calculateV2Success = false;
     m_server.calculateV2ErrorCode = dcp::worker::v2::WorkerCalculateResponse::TIMEOUT;
-    EXPECT_EQ(ExecutionCode::kTimeout, m_client->Calculate(Target(), Command()).Code());
+    EXPECT_EQ(ExecutionCode::kTimeout, test::Calculate(*m_client, Target(), Command()).Code());
 
     m_server.calculateV2Success = true;
-    EXPECT_EQ(ExecutionCode::kInternal, m_client->Calculate(Target(), Command()).Code());
+    EXPECT_EQ(ExecutionCode::kInternal, test::Calculate(*m_client, Target(), Command()).Code());
 }
 
 TEST_F(WorkerClientTest, MapsEveryWireErrorCode)
@@ -152,7 +153,7 @@ TEST_F(WorkerClientTest, MapsEveryWireErrorCode)
     m_server.calculateV2Success = false;
     for (const auto& [wireCode, executionCode] : cases) {
         m_server.calculateV2ErrorCode = wireCode;
-        EXPECT_EQ(executionCode, m_client->Calculate(Target(), Command()).Code());
+        EXPECT_EQ(executionCode, test::Calculate(*m_client, Target(), Command()).Code());
     }
 }
 
@@ -161,7 +162,7 @@ TEST_F(WorkerClientTest, TransportFailureIsNotRetried)
     // 服务器端主动置失败：立即返回传输失败，且 max_retry=0 不产生第二次调用
     m_server.dropCalculateV2Response.store(true, std::memory_order_release);
 
-    const auto result = m_client->Calculate(Target(), Command());
+    const auto result = test::Calculate(*m_client, Target(), Command());
 
     EXPECT_EQ(ExecutionCode::kTransportFailure, result.Code());
     EXPECT_EQ(1U, m_server.calculateV2CallCount.load(std::memory_order_acquire));
@@ -172,7 +173,7 @@ TEST_F(WorkerClientTest, LimitsAndServerErrorsKeepCachedChannel)
     const auto entry = WorkerClientTestPeer::Acquire(*m_client, Target());
     for (const int errorCode : {brpc::ELIMIT, brpc::EOVERCROWDED, brpc::EINTERNAL, brpc::EREQUEST}) {
         m_server.errorCode = errorCode;
-        const auto result = m_client->Calculate(Target(), Command());
+        const auto result = test::Calculate(*m_client, Target(), Command());
         EXPECT_EQ(ExecutionCode::kUnavailable, result.Code());
         EXPECT_EQ(entry, WorkerClientTestPeer::Acquire(*m_client, Target()));
     }
@@ -184,7 +185,7 @@ TEST_F(WorkerClientTest, TimeoutIsDistinguishedFromTransportFailure)
     // 服务器延迟 300ms 回包 > 客户端 100ms 超时：必须归类为 kTimeout 而非连接级失败
     m_server.calculateDelayMs.store(300, std::memory_order_release);
 
-    const auto result = m_client->Calculate(Target(), Command());
+    const auto result = test::Calculate(*m_client, Target(), Command());
 
     EXPECT_EQ(ExecutionCode::kTimeout, result.Code());
     EXPECT_EQ("model/7", m_server.lastRouteKey);
@@ -194,14 +195,14 @@ TEST_F(WorkerClientTest, ConnectionRefusedMapsToTransportFailure)
 {
     const WorkerDispatchTarget unreachable{"127.0.0.1:1", "instance-a"};
 
-    const auto result = m_client->Calculate(unreachable, Command());
+    const auto result = test::Calculate(*m_client, unreachable, Command());
 
     EXPECT_EQ(ExecutionCode::kTransportFailure, result.Code());
 }
 
 TEST_F(WorkerClientTest, EmptyEndpointIsTransportFailure)
 {
-    EXPECT_EQ(ExecutionCode::kTransportFailure, m_client->Calculate({}, Command()).Code());
+    EXPECT_EQ(ExecutionCode::kTransportFailure, test::Calculate(*m_client, WorkerDispatchTarget{}, Command()).Code());
 }
 
 TEST_F(WorkerClientTest, RemoveChannelByKeyIsIdempotent)
@@ -239,6 +240,23 @@ TEST_F(WorkerClientTest, LateRemovalOfOldInstanceDoesNotEvictNewInstance)
 
     EXPECT_TRUE(m_client->RemoveChannel(newTarget));
     EXPECT_EQ(0U, m_client->ChannelCount());
+}
+
+TEST_F(WorkerClientTest, AsyncCallOwnsInputAndSurvivesClientDestruction)
+{
+    std::promise<void> release;
+    m_server.releaseCalculate = release.get_future().share();
+    m_client = std::make_unique<WorkerClient>(WorkerClientOptions{100, 5000});
+    auto command = Command(R"({"owned":true})");
+    auto result = test::StartCalculate(*m_client, Target(), command);
+    m_server.enteredCalculate.get_future().wait();
+    command.payloadJson.clear();
+    EXPECT_TRUE(m_client->RemoveChannel(Target()));
+    m_client.reset();
+    EXPECT_EQ(std::future_status::timeout, result.wait_for(std::chrono::milliseconds(20)));
+    release.set_value();
+    EXPECT_TRUE(result.get().IsSucceeded());
+    EXPECT_EQ(R"({"owned":true})", m_server.lastPayloadJson);
 }
 
 }  // namespace

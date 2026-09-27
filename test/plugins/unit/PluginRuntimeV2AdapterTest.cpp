@@ -3,6 +3,8 @@
  * @brief Plugin v2 Probe/Calculate Adapter 合同测试
  */
 
+#include <chrono>
+#include <future>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -14,6 +16,17 @@
 
 namespace dcp::plugin {
 namespace {
+
+class Completion final : public google::protobuf::Closure
+{
+public:
+    void Run() override { m_done.set_value(); }
+    void Wait() { m_done.get_future().get(); }
+    auto Future() { return m_done.get_future(); }
+
+private:
+    std::promise<void> m_done;
+};
 
 class V2FakeExecutor final : public PluginExecutor
 {
@@ -28,6 +41,10 @@ public:
 
     PluginExecuteResult Execute(std::string_view data) override
     {
+        if (release.valid()) {
+            entered.set_value();
+            release.wait();
+        }
         ++m_executeCount;
         if (m_failNext) {
             m_failNext = false;
@@ -35,6 +52,9 @@ public:
         }
         return {true, R"({"echo":)" + std::string(data) + "}", {}};
     }
+
+    std::promise<void> entered;
+    std::shared_future<void> release;
 
     void FailNext() { m_failNext = true; }
     int ExecuteCount() const noexcept { return m_executeCount; }
@@ -85,7 +105,9 @@ TEST(PluginRuntimeV2AdapterTest, MissingOrWrongIdentityNeverExecutesAlgorithm)
         request.set_expected_instance_id(identity);
         request.set_data("{}");
         dcp::plugin::v2::PluginCalculateResponse response;
-        adapter.Calculate(nullptr, &request, &response, nullptr);
+        Completion completion;
+        adapter.Calculate(nullptr, &request, &response, &completion);
+        completion.Wait();
         EXPECT_FALSE(response.success());
         EXPECT_EQ(dcp::plugin::v2::PluginCalculateResponse::INSTANCE_MISMATCH, response.error_code());
     }
@@ -103,7 +125,9 @@ TEST(PluginRuntimeV2AdapterTest, CalculateDelegatesToSharedRuntimeExecution)
     request.set_expected_instance_id("plugin-instance-v2");
     request.set_data(R"({"frequency":100})");
     dcp::plugin::v2::PluginCalculateResponse response;
-    adapter.Calculate(nullptr, &request, &response, nullptr);
+    Completion completion;
+    adapter.Calculate(nullptr, &request, &response, &completion);
+    completion.Wait();
 
     EXPECT_TRUE(response.success());
     EXPECT_EQ(response.error_code(), dcp::plugin::v2::PluginCalculateResponse::UNSPECIFIED);
@@ -124,12 +148,39 @@ TEST(PluginRuntimeV2AdapterTest, CalculatePreservesSharedFailureMapping)
     request.set_expected_instance_id("plugin-instance-v2");
     request.set_data(R"({"frequency":100})");
     dcp::plugin::v2::PluginCalculateResponse response;
-    adapter.Calculate(nullptr, &request, &response, nullptr);
+    Completion completion;
+    adapter.Calculate(nullptr, &request, &response, &completion);
+    completion.Wait();
 
     EXPECT_FALSE(response.success());
     EXPECT_EQ(response.error_code(), dcp::plugin::v2::PluginCalculateResponse::EXECUTION_FAILED);
     EXPECT_TRUE(response.data().empty());
     EXPECT_EQ(response.message(), "模拟计算失败");
+    runtime.Stop();
+}
+
+TEST(PluginRuntimeV2AdapterTest, HandlerReturnsAndOwnsPayloadBeforeAlgorithmCompletes)
+{
+    auto executor = std::make_unique<V2FakeExecutor>();
+    auto* observer = executor.get();
+    std::promise<void> release;
+    observer->release = release.get_future().share();
+    PluginRuntime runtime(std::move(executor), MakeV2Options());
+    PluginRuntimeV2Adapter adapter(runtime);
+    dcp::plugin::v2::PluginCalculateRequest request;
+    request.set_expected_instance_id("plugin-instance-v2");
+    request.set_data(R"({"owned":true})");
+    dcp::plugin::v2::PluginCalculateResponse response;
+    Completion completion;
+    auto replied = completion.Future();
+    adapter.Calculate(nullptr, &request, &response, &completion);
+    request.Clear();
+    observer->entered.get_future().wait();
+    EXPECT_EQ(std::future_status::timeout, replied.wait_for(std::chrono::milliseconds(20)));
+    release.set_value();
+    replied.get();
+    EXPECT_TRUE(response.success());
+    EXPECT_EQ(R"({"echo":{"owned":true}})", response.data());
     runtime.Stop();
 }
 

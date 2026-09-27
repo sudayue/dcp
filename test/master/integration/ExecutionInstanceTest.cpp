@@ -1,9 +1,9 @@
 /** @brief 两级真实端口复用时的执行实例隔离测试 */
 #include <atomic>
 #include <chrono>
-#include <thread>
 #include <memory>
 #include <string>
+#include <thread>
 
 #include <brpc/server.h>
 #include <gtest/gtest.h>
@@ -16,6 +16,7 @@
 #include "Worker/WorkerClient.h"
 #include "plugins/Core/PluginRuntime.h"
 #include "plugins/Core/PluginRuntimeV2Adapter.h"
+#include "../../support/AsyncExecution.h"
 
 namespace dcp {
 namespace {
@@ -64,9 +65,10 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
 
     PluginDirectory directory;
     PluginClient pluginClient;
-    PluginService plugins({}, directory, [&](const worker::PluginTarget& target, std::string_view payload) {
-        return pluginClient.Calculate(target, payload);
-    });
+    PluginService plugins(
+        {}, directory, [&](worker::PluginTarget target, std::string payload, execution_contract::ExecutionDone done) {
+            pluginClient.CalculateAsync(std::move(target), std::move(payload), std::move(done));
+        });
     worker::RegisterPluginCommand registration;
     registration.identity = oldRuntime.Identity();
     registration.instanceId = oldRuntime.InstanceId();
@@ -83,7 +85,9 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
     WorkerClient workerClient;
     const auto originalRoute = *execution_contract::RouteKey::Parse("model/7");
     EXPECT_EQ(execution_contract::ExecutionCode::kSucceeded,
-              workerClient.Calculate({workerEndpoint, "old-worker"}, {originalRoute, "{}"}).Code());
+              test::Calculate(workerClient, WorkerDispatchTarget{workerEndpoint, "old-worker"},
+                              execution_contract::ExecutionCommand{originalRoute, "{}"})
+                  .Code());
 
     oldPluginServer->Stop(0);
     oldPluginServer->Join();
@@ -109,7 +113,7 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
     ASSERT_TRUE(newPluginReady);
     // 旧进程彻底退出后，同端口新进程拒绝旧身份；目录按原目标清理，允许异 Key 接管。
     EXPECT_EQ(execution_contract::ExecutionCode::kUnavailable,
-              plugins.Calculate({"old-plugin", pluginEndpoint}, "{}").Code());
+              test::Calculate(plugins, worker::PluginTarget{"old-plugin", pluginEndpoint}, "{}").Code());
     registration.identity = newRuntime.Identity();
     registration.instanceId = newRuntime.InstanceId();
     ASSERT_TRUE(plugins.ReplaceVerified(registration).IsSuccess());
@@ -117,7 +121,7 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
     const auto parsedRoute = *execution_contract::RouteKey::Parse(route);
 
     EXPECT_EQ(execution_contract::ExecutionCode::kUnavailable,
-              plugins.Calculate({"old-plugin", pluginEndpoint}, "{}").Code());
+              test::Calculate(plugins, worker::PluginTarget{"old-plugin", pluginEndpoint}, "{}").Code());
     ASSERT_TRUE(plugins.Select(parsedRoute).has_value());
     EXPECT_EQ("new-plugin", plugins.Select(parsedRoute)->instanceId);
     EXPECT_EQ(0, observer->calls.load());
@@ -131,10 +135,14 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
     ASSERT_EQ(0, newWorkerServer.AddService(&newWorkerRpc, brpc::SERVER_DOESNT_OWN_SERVICE));
     ASSERT_EQ(0, newWorkerServer.Start(workerEndpoint.c_str(), nullptr));
     EXPECT_EQ(execution_contract::ExecutionCode::kInstanceMismatch,
-              workerClient.Calculate({workerEndpoint, "old-worker"}, {parsedRoute, "{}"}).Code());
+              test::Calculate(workerClient, WorkerDispatchTarget{workerEndpoint, "old-worker"},
+                              execution_contract::ExecutionCommand{parsedRoute, "{}"})
+                  .Code());
     EXPECT_EQ(0, observer->calls.load());
     EXPECT_EQ(execution_contract::ExecutionCode::kSucceeded,
-              workerClient.Calculate({workerEndpoint, "new-worker"}, {parsedRoute, "{}"}).Code());
+              test::Calculate(workerClient, WorkerDispatchTarget{workerEndpoint, "new-worker"},
+                              execution_contract::ExecutionCommand{parsedRoute, "{}"})
+                  .Code());
     EXPECT_EQ(1, observer->calls.load());
     newWorkerServer.Stop(0);
     newWorkerServer.Join();

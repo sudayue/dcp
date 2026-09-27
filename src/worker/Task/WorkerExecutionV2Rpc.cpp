@@ -5,6 +5,8 @@
 
 #include "WorkerExecutionV2Rpc.h"
 
+#include <exception>
+#include <memory>
 #include <utility>
 
 #include <brpc/closure_guard.h>
@@ -51,6 +53,26 @@ void WriteOutcome(const ExecutionOutcome& outcome, dcp::worker::v2::WorkerCalcul
     response->set_message(outcome.Message());
 }
 
+/** @brief 原响应的唯一完成所有者 */
+struct Reply
+{
+    google::protobuf::RpcController* controller = nullptr;
+    dcp::worker::v2::WorkerCalculateResponse* response = nullptr;
+    google::protobuf::Closure* done = nullptr;
+    ~Reply() { brpc::ClosureGuard guard(done); }
+    void Complete(const ExecutionOutcome& outcome)
+    {
+        brpc::ClosureGuard guard(std::exchange(done, nullptr));
+        try {
+            WriteOutcome(outcome, response);
+        } catch (...) {
+            if (controller) {
+                controller->SetFailed("无法写入计算响应");
+            }
+        }
+    }
+};
+
 }  // namespace
 
 WorkerExecutionV2Rpc::WorkerExecutionV2Rpc(TaskService* taskService, std::string workerInstanceId)
@@ -77,7 +99,6 @@ void WorkerExecutionV2Rpc::Calculate(google::protobuf::RpcController* controller
                                      google::protobuf::Closure* done)
 {
     brpc::ClosureGuard doneGuard(done);
-    (void)controller;
     if (request == nullptr || request->expected_instance_id().empty() ||
         request->expected_instance_id() != m_workerInstanceId) {
         response->set_success(false);
@@ -99,7 +120,23 @@ void WorkerExecutionV2Rpc::Calculate(google::protobuf::RpcController* controller
         WriteOutcome(ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "route_key 无效"), response);
         return;
     }
-    WriteOutcome(m_taskService->Calculate({*routeKey, request->data()}), response);
+    std::shared_ptr<Reply> reply;
+    try {
+        reply = std::make_shared<Reply>();
+        reply->controller = controller;
+        reply->response = response;
+        reply->done = doneGuard.release();
+        m_taskService->CalculateAsync({*routeKey, request->data()},
+                                      [reply](ExecutionOutcome outcome) { reply->Complete(outcome); });
+    } catch (const std::exception& error) {
+        const auto failure =
+            ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法发起计算：" + std::string(error.what()));
+        if (reply) {
+            reply->Complete(failure);
+        } else {
+            WriteOutcome(failure, response);
+        }
+    }
 }
 
 void WorkerExecutionV2Rpc::SetReady(bool ready)

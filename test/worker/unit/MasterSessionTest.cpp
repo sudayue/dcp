@@ -11,10 +11,10 @@
 #include <thread>
 #include <vector>
 
+#include <brpc/channel.h>
 #include <brpc/closure_guard.h>
 #include <brpc/server.h>
 #include <gtest/gtest.h>
-#include <brpc/channel.h>
 
 #include "Master/MasterSession.h"
 #include "Plugin/PluginClient.h"
@@ -206,9 +206,10 @@ protected:
     FakeMasterControl m_master;
     PluginDirectory m_directory;
     PluginClient m_client;
-    PluginService m_plugins{{}, m_directory, [&](const worker::PluginTarget& target, std::string_view payload) {
-                                return m_client.Calculate(target, payload);
-                            }};
+    PluginService m_plugins{
+        {}, m_directory, [&](worker::PluginTarget target, std::string payload, execution_contract::ExecutionDone done) {
+            m_client.CalculateAsync(std::move(target), std::move(payload), std::move(done));
+        }};
 };
 
 TEST_F(MasterSessionTest, RegistersAndReportsEmptyProjection)

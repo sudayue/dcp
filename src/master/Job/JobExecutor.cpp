@@ -1,170 +1,304 @@
-/**
- * @file JobExecutor.cpp
- * @brief Master 有界异步 Job 执行器实现
- */
-
+/** @brief 有界业务队列和合并唤醒驱动的 Job 派发 */
 #include "JobExecutor.h"
 
-#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <exception>
+#include <mutex>
 #include <utility>
+
+#include <bthread/bthread.h>
+#include <bthread/execution_queue.h>
 
 #include "Log/Log.h"
 
 namespace dcp {
+using execution_contract::ExecutionCode;
+using execution_contract::ExecutionDone;
+using execution_contract::ExecutionOutcome;
 
-JobExecutor::JobExecutor(JobExecutorOptions options) : m_options(options) {}
+struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
+{
+    enum class State
+    {
+        kStopped,
+        kStarting,
+        kRunning,
+        kClosing,
+        kClosed,
+        kDraining
+    };
+    struct Task
+    {
+        TaskStart start;
+        ExecutionDone complete;
+        std::function<void()> cancel;
+        std::size_t payloadBytes;
+    };
+    struct Flight
+    {
+        Flight(std::shared_ptr<Impl> executor, Task pending) : owner(std::move(executor)), task(std::move(pending)) {}
+        ~Flight()
+        {
+            // 闭包可能引用 JobService；清理完毕后才允许 Stop 宣布窗口排空。
+            task.start = {};
+            task.complete = {};
+            task.cancel = {};
+            owner->Finish();
+        }
+        void Complete(ExecutionOutcome result)
+        {
+            auto completion = std::move(task.complete);
+            try {
+                completion(std::move(result));
+            } catch (...) {
+                ERRLOG("Job 终态处理发生异常");
+            }
+        }
+        std::shared_ptr<Impl> owner;
+        Task task;
+    };
 
+    explicit Impl(JobExecutorOptions executorOptions) : options(executorOptions) {}
+
+    bool Start()
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        condition.wait(lock, [this] {
+            return state != State::kStarting && state != State::kClosing && state != State::kDraining;
+        });
+        if (state == State::kRunning) {
+            return true;
+        }
+        if (state != State::kStopped || options.maxInflight == 0 || options.queueCapacity == 0 ||
+            options.queueMaxPayloadBytes == 0) {
+            return false;
+        }
+        state = State::kStarting;
+        lock.unlock();
+        const int error = bthread::execution_queue_start(&pump, nullptr, &Impl::ExecutePump, this);
+        lock.lock();
+        state = error == 0 ? State::kRunning : State::kStopped;
+        condition.notify_all();
+        return error == 0;
+    }
+
+    /** @brief 锁内合并通知；默认 ExecutionQueue 从不原地执行业务函数 */
+    bool WakeLocked()
+    {
+        if (state != State::kRunning || pumpScheduled || queue.empty() || inflight >= options.maxInflight) {
+            return true;
+        }
+        if (bthread::execution_queue_execute(pump, 0, &bthread::TASK_OPTIONS_NORMAL) != 0) {
+            ERRLOG("JobExecutor 无法投递派发通知，关闭接纳");
+            return false;
+        }
+        pumpScheduled = true;
+        return true;
+    }
+
+    bool TrySubmit(Task task)
+    {
+        if (!task.start || !task.complete || !task.cancel) {
+            return false;
+        }
+        bool scheduled = true;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (state != State::kRunning || queue.size() >= options.queueCapacity ||
+                task.payloadBytes > options.queueMaxPayloadBytes - queuedBytes) {
+                return false;
+            }
+            const auto bytes = task.payloadBytes;
+            try {
+                queue.push_back(std::move(task));
+            } catch (const std::exception& error) {
+                ERRLOG("Job 入队失败：%s", error.what());
+                return false;
+            }
+            queuedBytes += bytes;
+            scheduled = WakeLocked();
+        }
+        if (!scheduled) {
+            Close(true);
+        }
+        return true;
+    }
+
+    void Close(bool failed = false)
+    {
+        std::deque<Task> cancelled;
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            condition.wait(lock, [this] { return state != State::kStarting && state != State::kClosing; });
+            if (state != State::kRunning) {
+                return;
+            }
+            state = State::kClosing;
+            cancelled.swap(queue);
+            queuedBytes = 0;
+        }
+        for (auto& task : cancelled) {
+            try {
+                if (failed) {
+                    task.complete(ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法派发 Job"));
+                } else {
+                    task.cancel();
+                }
+            } catch (...) {
+                ERRLOG("Job 取消处理发生异常");
+            }
+        }
+        cancelled.clear();
+        std::lock_guard<std::mutex> lock(mutex);
+        state = State::kClosed;
+        condition.notify_all();
+    }
+
+    void Stop()
+    {
+        Close();
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            while (state != State::kClosed) {
+                if (state == State::kStopped) {
+                    return;
+                }
+                if (state == State::kRunning) {
+                    lock.unlock();
+                    Close();
+                    lock.lock();
+                } else {
+                    condition.wait(lock);
+                }
+            }
+            state = State::kDraining;
+            if (!condition.wait_for(lock, std::chrono::seconds(30), [this] { return inflight == 0; })) {
+                WARNLOG("JobExecutor 排空超过 30 秒，继续等待 %zu 个任务", inflight);
+                condition.wait(lock, [this] { return inflight == 0; });
+            }
+        }
+        bthread::execution_queue_stop(pump);
+        bthread::execution_queue_join(pump);
+        std::lock_guard<std::mutex> lock(mutex);
+        pumpScheduled = false;
+        state = State::kStopped;
+        condition.notify_all();
+    }
+
+    void Finish()
+    {
+        bool scheduled = true;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            --inflight;
+            scheduled = WakeLocked();
+            condition.notify_all();
+        }
+        if (!scheduled) {
+            Close(true);
+        }
+    }
+
+    void Pump()
+    {
+        constexpr std::size_t MAX_BATCH_SIZE = 32;
+        for (std::size_t index = 0; index < MAX_BATCH_SIZE; ++index) {
+            std::shared_ptr<Flight> flight;
+            try {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (state != State::kRunning || queue.empty() || inflight >= options.maxInflight) {
+                    break;
+                }
+                flight = std::make_shared<Flight>(shared_from_this(), std::move(queue.front()));
+                queuedBytes -= flight->task.payloadBytes;
+                queue.pop_front();
+                ++inflight;
+            } catch (const std::exception& error) {
+                ERRLOG("无法建立 Job 派发状态：%s", error.what());
+                Close(true);
+                break;
+            }
+            try {
+                flight->task.start(
+                    [flight](ExecutionOutcome outcome) mutable { flight->Complete(std::move(outcome)); });
+            } catch (const std::exception& error) {
+                flight->Complete(
+                    ExecutionOutcome::Failed(ExecutionCode::kInternal, "启动 Job 异常：" + std::string(error.what())));
+            } catch (...) {
+                flight->Complete(ExecutionOutcome::Failed(ExecutionCode::kInternal, "启动 Job 发生未知异常"));
+            }
+        }
+        bool scheduled = true;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            pumpScheduled = false;
+            scheduled = WakeLocked();
+        }
+        if (!scheduled) {
+            Close(true);
+        }
+        bthread_yield();
+    }
+
+    static int ExecutePump(void* context, bthread::TaskIterator<int>& notifications)
+    {
+        if (!notifications.is_queue_stopped()) {
+            auto* executor = static_cast<Impl*>(context);
+            for (; notifications; ++notifications) {
+                executor->Pump();
+            }
+        }
+        return 0;
+    }
+
+    JobExecutorOptions options;
+    mutable std::mutex mutex;
+    std::condition_variable condition;
+    State state = State::kStopped;
+    std::deque<Task> queue;
+    std::size_t queuedBytes = 0;
+    std::size_t inflight = 0;
+    bthread::ExecutionQueueId<int> pump{};
+    bool pumpScheduled = false;
+};
+
+JobExecutor::JobExecutor(JobExecutorOptions options) : m_impl(std::make_shared<Impl>(options)) {}
 JobExecutor::~JobExecutor()
 {
     Stop();
 }
-
 bool JobExecutor::Start()
 {
-    std::unique_lock<std::mutex> lock(m_mutex);
-    while (m_stopInProgress) {
-        m_lifecycleCondition.wait(lock);
-    }
-    if (m_started) {
-        return true;
-    }
-    if (m_options.workerThreads == 0 || m_options.queueCapacity == 0 || m_options.queueMaxPayloadBytes == 0) {
-        return false;
-    }
-
-    m_stopping = false;
-    try {
-        for (std::size_t i = 0; i < m_options.workerThreads; ++i) {
-            m_workers.emplace_back(&JobExecutor::RunWorker, this);
-        }
-    } catch (const std::exception& error) {
-        ERRLOG("JobExecutor 启动线程失败：%s", error.what());
-        m_stopping = true;
-        std::vector<std::thread> workers;
-        workers.swap(m_workers);
-        lock.unlock();
-        m_taskCondition.notify_all();
-        for (auto& worker : workers) {
-            worker.join();
-        }
-        lock.lock();
-        m_stopping = false;
-        return false;
-    }
-
-    m_started = true;
-    m_accepting = true;
-    return true;
+    return m_impl->Start();
 }
-
-bool JobExecutor::TrySubmit(std::function<void()> execute, std::function<void()> cancel, std::size_t payloadBytes)
+bool JobExecutor::TrySubmit(TaskStart start, ExecutionDone complete, std::function<void()> cancel,
+                            std::size_t payloadBytes)
 {
-    if (!execute || !cancel) {
-        return false;
-    }
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        // 条数与字节两道上限任一耗尽即拒绝：闭包各持一份完整输入，只限条数无法约束内存。
-        // 拒绝路径不入账，因此无需回滚；只有 push_back 成功才计入 m_queuedBytes
-        if (!m_started || !m_accepting || m_queue.size() >= m_options.queueCapacity ||
-            m_queuedBytes + payloadBytes > m_options.queueMaxPayloadBytes) {
-            return false;
-        }
-        m_queuedBytes += payloadBytes;
-        m_queue.push_back({std::move(execute), std::move(cancel), payloadBytes});
-    }
-    m_taskCondition.notify_one();
-    return true;
+    return m_impl->TrySubmit({std::move(start), std::move(complete), std::move(cancel), payloadBytes});
 }
-
+void JobExecutor::Close()
+{
+    m_impl->Close();
+}
 void JobExecutor::Stop()
 {
-    std::deque<Task> cancelledTasks;
-    std::vector<std::thread> workers;
-    {
-        std::unique_lock<std::mutex> lock(m_mutex);
-        while (m_stopInProgress) {
-            m_lifecycleCondition.wait(lock);
-        }
-        if (!m_started) {
-            m_accepting = false;
-            return;
-        }
-        m_stopInProgress = true;
-        m_started = false;
-        m_accepting = false;
-        m_stopping = true;
-        // swap 把全部排队任务移出队列，字节预算随之清零；取消回调在锁外执行
-        cancelledTasks.swap(m_queue);
-        m_queuedBytes = 0;
-        workers.swap(m_workers);
-    }
-
-    for (const auto& task : cancelledTasks) {
-        InvokeNoThrow(task.cancel);
-    }
-    m_taskCondition.notify_all();
-    for (auto& worker : workers) {
-        worker.join();
-    }
-
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        m_stopping = false;
-        m_stopInProgress = false;
-    }
-    m_lifecycleCondition.notify_all();
+    m_impl->Stop();
 }
-
 std::size_t JobExecutor::QueuedTaskCount() const
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    return m_queue.size();
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    return m_impl->queue.size();
 }
-
 std::size_t JobExecutor::QueuedPayloadBytes() const
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    return m_queuedBytes;
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    return m_impl->queuedBytes;
 }
-
-void JobExecutor::ReleaseBudgetLocked(std::size_t payloadBytes)
+std::size_t JobExecutor::InflightTaskCount() const
 {
-    m_queuedBytes -= std::min(m_queuedBytes, payloadBytes);
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    return m_impl->inflight;
 }
-
-void JobExecutor::RunWorker()
-{
-    while (true) {
-        Task task;
-        {
-            std::unique_lock<std::mutex> lock(m_mutex);
-            m_taskCondition.wait(lock, [this]() { return m_stopping || !m_queue.empty(); });
-            if (m_queue.empty()) {
-                if (m_stopping) {
-                    return;
-                }
-                continue;
-            }
-            task = std::move(m_queue.front());
-            m_queue.pop_front();
-            // Task 已离开队列，其字节占用同时结算；仍在锁内，与 TrySubmit 的入账互斥
-            ReleaseBudgetLocked(task.payloadBytes);
-        }
-        InvokeNoThrow(task.execute);
-    }
-}
-
-void JobExecutor::InvokeNoThrow(const std::function<void()>& callback) noexcept
-{
-    try {
-        callback();
-    } catch (const std::exception& error) {
-        ERRLOG("JobExecutor 回调异常：%s", error.what());
-    } catch (...) {
-        ERRLOG("JobExecutor 回调发生未知异常");
-    }
-}
-
 }  // namespace dcp

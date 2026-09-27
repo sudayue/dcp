@@ -15,14 +15,14 @@
 #include "WorkerApp.h"
 
 #include <algorithm>
-#include <exception>
-#include <utility>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <brpc/protocol.h>
@@ -169,8 +169,8 @@ WorkerApp::Impl::Impl(const Options& options)
       m_pluginDirectory(PluginDirectoryOptions{std::chrono::milliseconds(options.pluginHeartbeatTimeoutMs), {}}),
       m_pluginClient(MakePluginClientOptions(options)),
       m_pluginService(BuildPluginServiceOptions(options), m_pluginDirectory,
-                      [&](const worker::PluginTarget& target, std::string_view payload) {
-                          return m_pluginClient.Calculate(target, payload);
+                      [&](worker::PluginTarget target, std::string payload, execution_contract::ExecutionDone done) {
+                          m_pluginClient.CalculateAsync(std::move(target), std::move(payload), std::move(done));
                       }),
       m_registrationV2Rpc(std::make_unique<PluginRegistrationV2Rpc>(
           m_pluginService, [this](const std::string& endpoint) { return m_pluginClient.Probe(endpoint); })),
@@ -361,9 +361,16 @@ void WorkerApp::Impl::StopImpl(const StartProgress& progress)
         m_taskV2Rpc->SetReady(false);
     }
 
-    // 步骤 1：停止接收新请求，等待进行中请求完成（先停收口，再注销，避免竞态）
+    if (m_taskService) {
+        m_taskService->Close();
+    }
+
+    // 先停止接收，再等待计算回调清理，最后排空全部协议 handler。
     if (m_rpcServer && progress.serverStarted) {
         m_rpcServer->Stop(0);
+        if (progress.taskMonitorStarted) {
+            m_taskService->Stop();
+        }
         m_rpcServer->Join();
         m_rpcServer.reset();
         INFOLOG("Worker RPC Server 已停止");
@@ -371,8 +378,7 @@ void WorkerApp::Impl::StopImpl(const StartProgress& progress)
         m_rpcServer.reset();
     }
 
-    // 步骤 2：等待同步任务完成。
-    if (progress.taskMonitorStarted) {
+    if (!progress.serverStarted && progress.taskMonitorStarted) {
         m_taskService->Stop();
     }
 
@@ -420,6 +426,9 @@ void WorkerApp::Impl::RollbackStart(const StartProgress& progress)
     // 先关闭 RPC 入口并等待在途注册完成，再清理其回调目标，避免回滚期间并发访问已销毁状态。
     if (m_rpcServer && progress.serverStarted) {
         m_rpcServer->Stop(0);
+        if (progress.taskMonitorStarted) {
+            m_taskService->Stop();
+        }
         m_rpcServer->Join();
     }
     if (progress.taskMonitorStarted) {
