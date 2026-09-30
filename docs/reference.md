@@ -92,7 +92,16 @@ python3 scripts/ci/check-target-dependencies.py
 git diff --check
 ```
 
-C++ 改动应执行项目 `.clang-format`。核心业务层不得引入 protobuf 类型，Proto 转换只允许出现在 RPC/HTTP 适配层。
+格式和静态分析使用 LLVM 18，通过统一入口按影响范围执行：
+
+```bash
+./scripts/verify.sh format src/common/Net/Endpoint.cpp
+./scripts/verify.sh tidy --mode debug src/common/Net/Endpoint.cpp
+./scripts/verify.sh quick --suite common --regex endpoint -- src/common/Net/Endpoint.cpp
+```
+
+工具版本、完整命令、历史规则迁移和验证矩阵见 [verification.md](verification.md)，Agent 统一约定见
+[AGENTS.md](../AGENTS.md)。核心业务层不得引入 protobuf 类型，Proto 转换只允许出现在 RPC 适配层。
 
 ## 2. 运行模式
 

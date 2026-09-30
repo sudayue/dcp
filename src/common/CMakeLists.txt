@@ -95,6 +95,12 @@ add_library(dcp_protocol_plugin_v2 STATIC ${DCP_plugin_runtime_v2_PROTO_SRCS})
 target_include_directories(dcp_protocol_plugin_v2 PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(dcp_protocol_plugin_v2 PUBLIC dcp_protocol_common_v2 protobuf::libprotobuf)
 
+# 生成协议遵循 protoc 输出，不运行手写代码的命名和可读性规则。
+set_target_properties(
+    dcp_protocol_common_v2 dcp_protocol_master_v2 dcp_protocol_worker_v2 dcp_protocol_plugin_v2
+    PROPERTIES CXX_CLANG_TIDY ""
+)
+
 # ========== dcp::log — 基础日志组件（Log/Log.h 宏 + Log/LogConfig.{h,cpp} 配置/初始化） ==========
 # 配置、框架进程与仓库内插件实现依赖它。
 # Log.h 仅宏（轻依赖 spdlog+fmt）；LogConfig.cpp 封装配置/初始化（spdlog 内置 rotating_file_sink）。

@@ -1,342 +1,145 @@
-# AGENTS.md
+# DCP 仓库协作规范
 
-## 项目概述
+本文件是本仓库的人类与 Agent 协作入口。所有交流使用中文；代码注释、日志、错误信息和提交描述默认使用中文。
+协议字段、API、标识符、行业术语和外部要求的文本保留约定写法，不破坏兼容性。
 
-DCP（Distributed Computing Platform）是基于 brpc 的分布式计算调度平台，
-采用 Master + Worker + Plugin Process 三层架构。
+## 任务边界与工作流程
 
-- **Master**：接收北向 HTTP 请求，管理作业生命周期，调度 Worker 执行
-- **Worker**：接收 Plugin 注册与心跳，维护实例目录，按 `route_key` 选择实例并同步转发计算
-- **Plugin Process**：独立进程实现 `PluginRuntimeService` brpc 协议，封装具体算法
-- **Standalone**：同进程组合正式 `MasterApp + WorkerApp`，组件之间仍使用 localhost RPC
+1. 开始前检查工作区状态，阅读相关模块 README、现行架构和涉及的接口；保留用户已有改动。
+2. 明确目标、修改范围和验收条件。简单任务直接执行；跨模块任务先列出阶段、依赖、风险和验证方式。
+3. 每个阶段形成可验证的完整行为，同步实现、调用者、必要测试和现行文档；不要只改接口声明。
+4. 按影响范围执行最小充分验证，报告实际命令、结果与未覆盖范围。完成目标后及时停止。
+5. 范围外的问题只记录级别、影响和建议；若直接阻塞任务，说明阻塞关系并交由用户决定是否扩展。
 
-### 技术栈
+- 已授权范围内的常规文件读写、可逆修改和验证直接执行，不重复请求编辑许可；工具权限以实际环境为准。
+- 不覆盖、回退或清理无关改动；不擅自执行 clean、破坏性 Git 操作、部署或发布。
+- 多阶段计划应记录目标、非目标、涉及模块、接口/兼容性影响、验收标准和剩余事项。
+  优先续写已有任务文档；仅在需要跨会话交接或用户要求时新增持久化计划。
+- 现行架构文档描述当前设计，随设计变更更新；历史计划、发布说明和整改归档不是当前完成证据。
+- 只在用户或适用规则明确要求时使用子 Agent；委派时划定文件边界，避免并发修改同一文件，最终统一验证。
 
-- C++17、CMake 3.16+、Ninja 构建系统
-- brpc（RPC 框架）、protobuf（序列化）、gflags（配置）
-- yaml-cpp（插件清单解析）、Eigen / nlohmann-json（算法库）
-- GTest + CTest（测试框架）
+## 项目地图与事实来源
 
-### 核心依赖
-
-依赖由 Conan 2 统一管理（`conanfile.py` 声明，brpc 自建 recipe 在 `conan/recipes/brpc/`），CMake 通过
-`cmake/DcpDependencies.cmake` 调用 Conan 的 `find_package(CONFIG)` 解析依赖并配置 `dcp::` 别名：
-
-| 依赖 | 别名 | 用途 |
-|------|------|------|
-| brpc | `dcp::brpc` | RPC 框架 |
-| protobuf | `protobuf::libprotobuf` | 序列化 + brpc 服务桩 |
-| gflags | `dcp::gflags` | 命令行参数 |
-| yaml-cpp | `dcp::yaml_cpp` | plugin.yaml 解析 |
-| OpenSSL | `OpenSSL::SSL/Crypto` | brpc 传输层 |
-
-### 目录结构
+DCP 使用 C++17、CMake 3.16+、Ninja、Conan 2、brpc、protobuf、gflags、yaml-cpp 和 GTest/CTest。
+版本以 `VERSION` 为准，依赖以 `conanfile.py` 和 `cmake/DcpDependencies.cmake` 为准。
 
 ```text
-dcp/
-├── src/
-│   ├── common/        # protocol/config/log/runtime-support 等基础目标
-│   │   └── Protocol/  # Proto 定义（Common/ + MasterWorker/ + WorkerPlugin/）
-│   ├── master/        # Master 进程（dcp_master_core + dcp_master）
-│   ├── worker/        # Worker 进程（dcp_worker_core + dcp_worker）
-│   ├── plugins/       # PluginRuntime、ModelHost、PluginHost 与内部合同
-│   └── standalone/    # 单机模式（dcp_standalone_core + dcp_standalone）
-├── plugins/           # 随源码构建的 IPlugin 插件示例
-│   └── demo_model/    # 端到端测试示例
-├── test/              # 测试（按模块+层级组织）
-├── config/            # 运行时配置文件
-├── resources/db/      # plugin.db Schema、基线数据和迁移 SQL
-├── cmake/             # CMake 模块（依赖与 target 级告警）
-├── conan/             # Conan profile 与自建 recipe
-├── scripts/           # 构建、测试和部署脚本
-├── docs/              # 当前架构、参考、发布说明与整改归档
-└── VERSION            # 统一版本号（当前 2.2.0）
+Client --HTTP--> Master --brpc--> Worker --brpc--> Plugin Process
+Standalone = 同进程 MasterApp + WorkerApp，组件之间仍走 localhost RPC
 ```
 
-### Proto 定义
+| 位置 | 职责与阅读入口 |
+|---|---|
+| `src/common/` | 共享协议、配置、日志、身份、网络工具；Proto 在 `Protocol/` 统一生成 |
+| `src/master/` | HTTP、Job 编排、Worker 选择、RuntimeDb 运维投影 |
+| `src/worker/` | Plugin 注册/租约/路由、异步转发计算、MasterSession |
+| `src/plugins/` | PluginRuntime、身份解析、ModelHost、PluginHost 与内部合同 |
+| `src/standalone/` | 正式 MasterApp + WorkerApp 的生命周期组合根 |
+| `plugins/` | 随源码构建的 IPlugin 示例；外部算法包不属于框架核心 |
+| `test/` | 模块级 unit/integration/system、脚本合同测试和性能探针 |
+| `resources/db/` | 静态身份库 Schema、基线数据和迁移 |
+| `scripts/` | 构建、测试、质量检查、打包与部署入口 |
+| `docs/architecture.md` | 当前架构、身份/路由、依赖和生命周期合同 |
+| `docs/reference.md` | 开发、接口、配置与部署参考 |
+| `docs/verification.md` | 验证矩阵、工具版本、命令和结果边界 |
 
-| 文件 | Package | 用途 |
-|------|---------|------|
-| `src/common/Protocol/Common/common_v2.proto` | `dcp.common.v2` | 共享 v2 类型（Plugin 描述、endpoint 等） |
-| `src/common/Protocol/MasterWorker/master_control_v2.proto` | `dcp.master.v2` | Master ↔ Worker 控制面（注册、心跳、Plugin 报告） |
-| `src/common/Protocol/MasterWorker/worker_execution_v2.proto` | `dcp.worker.v2` | Master → Worker 任务执行 |
-| `src/common/Protocol/WorkerPlugin/plugin_registration_v2.proto` | `dcp.worker.v2` | Plugin → Worker 注册与心跳 |
-| `src/common/Protocol/WorkerPlugin/plugin_runtime_v2.proto` | `dcp.plugin.v2` | Worker ↔ Plugin Process 执行协议（Probe/Calculate） |
+只阅读任务涉及的部分，不把历史归档或外部项目约定直接复制为 DCP 约束。
 
-北向 HTTP 无 Proto：Master 北向为 cpp-httplib + nlohmann/json（`src/master/Http/HttpServer` + `HttpGateway`），
-`master_http.proto` 已于 R10 删除。
+## 架构与领域约束
 
-## 编码风格规范
+- 依赖方向为 app 装配 runtime/rpc，runtime 管理 core 的同步与生命周期，rpc 做协议适配。
+  core 不依赖 brpc/bthread/butil、protobuf、runtime/rpc/app，不拥有锁、线程或后台任务。
+- 公共能力通过 `dcp_protocol_*_v2`、`dcp::config`、`dcp::log` 等窄目标传播。
+  不为修复编译错误给 core 重新引入传输层依赖。
+- 所有 Proto 在 `src/common/Protocol/` 统一编译，protoc 来自 `protobuf::protoc`。
+  protobuf 类型停留在 RPC 适配层；北向 HTTP 使用 cpp-httplib + nlohmann/json。
+- Master、Worker、Plugin 宿主不互相链接实现；Standalone 和明确的跨模块集成测试可以组合正式组件。
+  Standalone 不建立另一套任务状态、执行旁路或故障语义。
+- 算法在独立 Plugin Process 中执行。Worker 不直接加载算法库，也不扫描、解压或拉起插件进程。
+  Model 包使用 `model_info.json + lib/`，IPlugin 包使用 `plugin.yaml + lib/`。
+- `PluginKey(type, subtype, id)` 是逻辑身份，`route_key` 是执行路由，`instance_id` 是一次进程实例身份。
+  旧实例的延迟回调不得修改同 endpoint 上的新实例。
+- `PluginDirectory` 是 Worker 实时实例/租约/路由的权威；`plugin_runtime.db` 仅是单向运维投影。
+  `plugin.db` 的静态身份访问集中在 `PluginIdentityResolver`，不得用运维投影参与调度。
+- CMake 使用目标级依赖和告警；手写目标保持 `dcp::warnings`，不得全局关闭 `-Werror`。
+  生成 Proto 的豁免只作用于生成目标。目标平台以 `CMAKE_SYSTEM_PROCESSOR` 为准，支持 x86_64/aarch64。
 
-### 测试规范
-- 测试文件命名：`<模块名>Test.cpp`（如 `JobServiceTest.cpp`, `PluginDirectoryTest.cpp`）
-- 测试目标命名：`dcp_<模块>_<名称>_test`（如 `dcp_common_endpoint_test`, `dcp_master_job_service_test`）
-- 测试目录结构：`test/<模块>/[unit|integration|system]/`
-- 测试用例应具有实际检测意义，验证边界条件、异常场景和核心逻辑
-- 禁止"为写而写"的测试，每个测试必须验证具体的行为或属性
-- 头文件不需要写测试用例，测试只关注实现文件的行为
-- 集成测试中使用匿名命名空间 (`namespace { ... }`) 封装测试辅助代码
+## 设计、所有权与并发
 
-### Include 顺序规范
-`#include` 指令按以下顺序排列，组间空一行：
-1. **源文件对应的头文件**（使用 `""`）—— `.cpp` 文件第一个 include 必须是其对应的 `.h` 文件
-2. **标准库/STL 头文件**（使用 `<>`）—— 如 `<string>`, `<memory>`, `<vector>` 等
-3. **第三方库头文件**（使用 `<>`）—— 如 `<gtest/gtest.h>`, `<gflags/gflags.h>`, `<brpc/server.h>` 等
-4. **项目内部头文件**（使用 `""`）—— 其他项目内头文件（包括 protobuf 生成的 `.pb.h`）
+- 优先值语义、RAII 和标准库。仅在类型能表达业务含义、不变量、所有权或生命周期时引入抽象；
+  不为缩短名字或假想扩展创建单字段包装、Manager、Factory 或 Interface。
+- 外部输入先校验/转换，再进入有效领域对象和核心计算。不要在每层重复校验已建立的不变量。
+  使用现有错误约定处理可失败操作，不用运行时断言代替输入校验或错误处理。
+- `std::optional<T>` 表达正常缺失；多种业务结果使用明确的结果类型。
+  确定且有效的计算优先返回普通值；optional 成功时直接返回值，缺失时返回 `std::nullopt`。
+- 禁止嵌套三元表达式；复杂选择使用清晰的 `if/else`。函数名只表达动作和必要对象，
+  条件、失败行为、副作用写入接口注释，例如 `FailPendingJob`。
+- 使用 `unique_ptr` 管理独占所有权，只有确实共享生命周期才使用 `shared_ptr`。
+  裸指针/引用仅表示借用；`string_view` 不得越过其底层存储生命周期。
+  禁止裸指针拥有资源、C 风格数组作为数据成员、宏定义常量。
+- 回调可能立即执行也可能异步执行，完成权只能交付一次；回调在内部锁外执行，异常在边界隔离。
+  请求状态必须覆盖 Controller、response、Channel、permit、动态库等被借用资源的整个使用期。
+- `Start/Stop` 串行化、幂等并支持失败回滚；按照依赖顺序启动、逆序释放。
+  禁止在完成回调内调用等待自身排空的 Stop；具体 Close/Stop 顺序以架构文档为准。
+- 多字段不变量用同一个同步边界维护，不把多个 atomic 当作整体事务。
+  core 的时间判断接收显式时间点；时钟采样、锁和等待留在外围。
+- 新依赖须提供 STL 无法合理替代的能力，优先轻量、可靠且活跃维护的库；通过 Conan 声明。
+  不因采用其他项目的配置引入 C++20 要求或新运行时依赖。
 
-示例：
-```cpp
-// 1. 对应头文件（使用 ""）
-#include "MasterApp.h"
+## 编码规则
 
-// 2. 标准库（使用 <>）
-#include <atomic>
-#include <memory>
-#include <string>
+机械格式以 `.clang-format` 为准，静态分析以 `.clang-tidy` 为准，编辑器基础设置以 `.editorconfig` 为准。
+工具基线为 LLVM 18；格式/命名调整只覆盖当前任务涉及的手写文件，不顺带重排全仓库。
 
-// 3. 第三方库（使用 <>）
-#include <gflags/gflags.h>
-#include <brpc/server.h>
+### 命名
 
-// 4. 项目其他头文件（使用 ""）
-#include "service/MasterServiceImpl.h"
-#include "log/Log.h"
-```
+| 对象 | 规则 | 示例 |
+|---|---|---|
+| 类型、函数、方法 | PascalCase | `JobService`、`SubmitJob` |
+| 文件 | PascalCase + `.h/.cpp`；既有外部 ABI/插件文件名按合同保留 | `JobService.cpp` |
+| 参数、局部变量、公开数据成员 | camelCase | `timeoutMs`、`routeKey` |
+| 私有/受保护成员 | `m_` + camelCase | `m_jobRegistry` |
+| 编译期、全局、静态常量 | `k` + PascalCase | `kConnectTimeoutMs` |
+| 枚举类型/枚举值 | PascalCase / `k` + PascalCase | `JobStatus::kRunning` |
+| 类型模板参数 | 有语义的 PascalCase | `TValue`、`TCallback` |
+| 命名空间 | 小写，可用下划线分词 | `dcp::execution_contract` |
+| Proto 消息/字段 | PascalCase / snake_case | `SubmitJobRequest`、`input_payload` |
+| CMake 目标和产物 | snake_case | `dcp_master_core`、`dcp_model_host` |
 
-**同目录引用不加前缀**：被引用头文件与当前文件位于同一目录时，`#include` 直接写文件名，不加目录前缀；跨目录引用仍写相对 `src/` 的路径前缀。
+普通局部 const 变量仍用 camelCase；新常量遵循现有主流的 `kPascalCase`，历史 UPPER_SNAKE_CASE
+仅随相关代码修改逐步统一，不做无关重命名。外部 API 覆写和生成代码保留原名。
 
-| 场景 | 写法 |
-|------|------|
-| `LogConfig.cpp` 引用同目录 `LogConfig.h` | `#include "LogConfig.h"` |
-| `LogConfig.h` 引用同目录 `Log.h` | `#include "Log.h"` |
-| `MasterApp.cpp` 引用 `service/MasterServiceImpl.h`（跨目录） | `#include "service/MasterServiceImpl.h"` |
+名字应说明业务用途，避免无意义单字母和过度缩写；循环计数器、数学坐标和标准物理符号可例外。
+接口改名时同步更新声明、实现、调用者和测试。不要仅为满足长度/复杂度指标拆出无意义包装。
 
-### 命名约定
-| 类型 | 风格 | 示例 |
-|------|------|------|
-| 头文件/源文件 | PascalCase + `.h`/`.cpp` | `MasterApp.h`, `WorkerApp.cpp` |
-| 类/结构体 | PascalCase | `MasterApp`, `WorkerServiceImpl` |
-| 函数/方法 | PascalCase | `Start()`, `SubmitJob()` |
-| 变量/参数 | camelCase | `numThreads`, `rayInfo` |
-| 成员变量 | `m_` + camelCase | `m_port`, `m_masterServiceImpl` |
-| 常量 | UPPER_SNAKE_CASE + `k` 前缀枚举值 | `MAX_SSP_POINTS`, `kRunning`, `kOk` |
-| 枚举/枚举值 | PascalCase 枚举 + `k` + PascalCase 值 | `JobStatus::kRunning`, `ErrorCode::kNotFound` |
-| 模板参数 | PascalCase + 前缀 | `TValue`, `O3D`, `R3D` |
-| 命名空间 | lowercase | `dcp`, `dcp::v1`, `dcp::plugin::v1` |
-| Proto 消息/字段 | PascalCase/underscore | `SubmitJobRequest`, `input_payload` |
-| CMake 目标 | lowercase + 下划线 | `dcp_protocol`, `dcp_master_core` |
-| 可执行文件/动态库产物 | snake_case（与 CMake 目标同名，禁止 PascalCase） | `dcp_master`, `dcp_model_host`, `dcp_plugin_host` |
+### Include、格式与注释
 
-### 函数与方法命名语义规范
+- Include 顺序：对应头文件（存在时）→ 标准库 → 第三方/系统头 → 其他项目头，各组空一行、组内排序。
+  标准库与第三方用 `<>`，项目头和生成 `.pb.h` 用 `""`。
+- 同目录头只写文件名；跨目录路径相对所属 target 暴露的 include 根，不添加无效的 `src/` 前缀。
+- `.cpp` 有对应头时将其放首位；Main、测试等无对应头的文件不创建空头来满足规则。
+- 4 空格、120 列、命名空间不额外缩进；函数/类/结构体/枚举大括号换行，控制语句/命名空间不换行。
+  构造初始化列表每项一行、逗号前置；保留简短类内函数的现有格式。
+- 头文件使用传统 include guards：`DCP_<MODULE>_<FILE>_H`，不使用 `#pragma once`。
+- 接口用中文 Doxygen 说明行为、参数、返回值、错误及必要的生命周期约束。
+  复杂逻辑解释原因与不变量，物理公式注明含义；不写复述代码的注释。
+- C++17 优先使用 `override`、`= default/delete`、`enum class`、range-for、结构化绑定等表达意图；
+  不为使用新语法改变原有合同。
 
-- 使用简短、明确的名称表达动作与必要的业务对象，避免像句子一样堆叠条件、时序和实现细节。
-- 状态前提、适用条件、失败行为及副作用写在接口的 Doxygen 注释中，不全部编码进函数名。
-- 例如使用 `FailPendingJob`，并以注释说明“仅将 Pending 作业标记为派发失败，其他状态保持不变”；避免 `ApplyDispatchFailureIfPending`。
-- 简短不等于缩写：保留必要的业务含义，遵循现有 PascalCase 命名约定。
-- 修改接口名称时，同步更新对应外围入口、实现、调用处和测试，保持同一动作命名一致。
+## 测试与交付
 
-### 变量命名语义规范
-**所有变量名必须具有明确的语义含义**，禁止使用无意义的单字母或缩写（除非是数学公式中的标准符号或循环计数器）。
+- C++ 测试文件为 `<模块名>Test.cpp`，位于 `test/<模块>/<unit|integration|system>/`，
+  目标为 `dcp_<模块>_<名称>_test`；集成测试辅助代码放匿名命名空间。
+- 脚本合同测试沿用 `test/scripts/test_*.py`，通过 `dcp_add_script_test` 注册。
+- 测试必须验证具体行为：状态迁移、边界输入、失败、容量、回调重入、停止/重启等。
+  头文件中的模板或 inline 行为通过消费者测试验证，不因实现位于头文件而跳过。
+- 行为变更增加必要回归；纯文档/格式修改不添加无意义测试。新增工具验证其失败路径和选择范围。
+- 使用 `./scripts/build.sh` 和 `./scripts/run_tests.sh` 作为构建/测试入口；
+  已配置环境中的专项目标或诊断可以使用底层 CMake/CTest，交付时说明范围。
+- 每阶段检查改动文件格式、必要编译和相关测试；公共接口、协议、生命周期、CMake 或依赖变更扩大到消费者/集成。
+  合并、发布或明确要求时执行完整检查；Sanitizer 按内存/并发风险选择，不默认跑全部配置。
+- 已通过的检查，仅在后续修改影响结论时重跑。不得把旧结果、空测试选择或带阻断错误的输出当作通过。
+- 提交采用 `<type>(<scope>): <中文描述>`；type 为 feat/fix/refactor/docs/test/chore/style，
+  不附加 AI 署名或生成记录。仅在用户要求或当前交付流程明确包含时提交。
 
-#### 命名原则
-1. **清晰表达用途**：变量名应清楚表达其存储的数据或代表的概念
-2. **避免单字母名称**：除循环计数器（`i`, `j`, `k`）和数学坐标（`x`, `y`, `z`）外，禁止使用单字母
-3. **避免过度缩写**：除非是领域内广泛接受的缩写（如 `ssp` 表示 Sound Speed Profile）
-4. **结构体成员也要有意义**：即使是紧凑的数据结构，成员名也应清晰表达含义
-
-#### 示例对照
-| ❌ 不推荐 | ✅ 推荐 | 说明 |
-|----------|--------|------|
-| `int n` | `int numAngles` | 数量 |
-| `std::string s` | `std::string algorithm` | 算法名 |
-| `auto* p` | `auto* jobRuntime` | 运行时指针 |
-| `bool f` | `bool isStarted` | 状态标志 |
-| `int t` | `int timeoutMs` | 超时时间 |
-
-#### 允许的例外情况
-- **循环计数器**：`i`, `j`, `k` 用于 for/while 循环
-- **数学公式符号**：在实现已知物理公式时，可使用标准符号（如 `c` 表示声速，`rho` 表示密度）
-- **临时变量**：极短期的临时变量可使用简短名称，但仍需有基本含义（如 `tmp`, `val`）
-
-#### 结构体命名特别要求
-结构体成员即使空间紧凑，也应使用完整单词或清晰的缩写：
-```cpp
-// ❌ 不推荐：成员名无意义
-struct Options {
-    int p;
-    std::string d;
-};
-
-// ✅ 推荐：成员名清晰表达含义
-struct Options {
-    int port;              ///< 监听端口
-    std::string outputDir; ///< 输出目录
-};
-```
-
-### 注释风格
-- 使用 **Doxygen 风格**块注释
-- 函数/方法前使用 `@brief`, `@param`, `@return`, `@throws` 等标签
-- 所有注释使用**中文**（物理公式和原有英文注释除外）
-
-```cpp
-/**
- * @brief 计算声速剖面插值
- * @param depth 深度（米）
- * @param range 距离（米）
- * @return 声速值（m/s）
- * @throws std::invalid_argument 当深度超出范围时
- */
-double GetSoundSpeed(double depth, double range) const;
-```
-
-### 头文件保护
-- 统一使用传统 include guards
-- 格式：`<PROJECT>_<MODULE>_<FILE>_H`，如 `DCP_MASTER_MASTER_APP_H`, `DCP_COMMON_PLUGIN_PLUGIN_MANIFEST_H`
-- 禁止混用 `#pragma once` 与传统 guards
-
-### 格式化
-- 缩进：4 空格，不使用 Tab
-- 行宽：120 字符
-- 大括号：函数大括号换行，其他不换行
-- 命名空间内不额外缩进
-- 成员初始化列表：每项一行，逗号前置
-
-### C++17 特性使用指南
-- 使用 `std::unique_ptr` / `std::shared_ptr` 管理所有权
-- 使用 `std::atomic` 进行线程安全的状态管理
-- 使用 `std::filesystem` 进行文件系统操作（测试代码中已使用）
-- 使用 `std::function` 封装可调用对象（如执行回调、事件处理器）
-- 使用 `override` 标记虚函数重写
-- 使用 `= default` / `= delete` 控制特殊成员函数
-- 使用 `enum class` 替代 C 风格枚举
-- 使用 `auto` 推导复杂类型（迭代器、模板返回值等）
-- 使用 range-based for 循环
-- 使用结构化绑定（`auto [key, value] = ...`）简化代码
-- 使用 `std::string_view` 传递只读字符串参数
-
-### 禁止事项
-- 禁止使用裸指针进行内存管理（函数参数传递除外）
-- 禁止使用 C 风格数组作为数据结构成员
-- 禁止使用 `#define` 定义常量（使用 `inline constexpr` 或 `static constexpr`）
-- 禁止在 `src/` 内直接链接 `src/algorithm`（算法通过独立插件进程接入）
-- 禁止 Worker 直接依赖 dcp_master_core（仅跨模块集成测试可例外）
-
-### 引入第三方库的标准
-引入第三方库时应遵循以下标准：
-1. **优先 header-only**: 减少编译依赖（如 Eigen、nlohmann/json）
-2. **功能独特**: STL 无法替代
-3. **质量可靠**: 广泛使用，活跃维护
-4. **轻量级**: 避免引入重量级框架（如 Boost）
-5. **Conan 托管**: 依赖库通过 `conanfile.py` 声明（ConanCenter 或自建 recipe），由 `DcpDependencies.cmake` 经 `find_package(CONFIG)` 解析
-
-## 注释要求
-
-### 行内注释
-- 复杂算法逻辑必须有注释说明
-- 物理公式注释需注明含义
-- 禁止无意义注释（如 `// increment i`）
-
-## Commit 规范
-
-### 格式
-```
-<类型>(<范围>): <描述>
-
-[可选的详细描述]
-```
-
-### 类型
-| 类型 | 说明 |
-|------|------|
-| `feat` | 新功能 |
-| `fix` | 修复 bug |
-| `refactor` | 重构（非新功能，非 bug 修复） |
-| `docs` | 文档变更 |
-| `test` | 测试相关 |
-| `chore` | 构建/工具/配置变更 |
-| `style` | 代码格式化（不影响逻辑） |
-
-### 示例
-```
-feat(core): 实现射线步进算法
-fix(io): 修复.arr文件字节序问题
-refactor(data): 使用std::vector替代裸指针数组
-docs(api): 补充setup()函数文档
-test(step): 添加步进算法单元测试
-chore(cmake): 配置CMake支持C++17
-```
-
-### 语言
-- Commit message 使用中文
-- 代码注释使用中文（物理公式和原有英文注释除外）
-
-## Agent 行为要求
-
-- **所有与用户的交流使用中文**
-- 代码中的注释使用中文（除物理公式和原有英文注释外）
-- 错误信息使用中文
-- **严格遵守当前任务边界**：围绕用户明确目标实施，不得因代码审查、关联搜索或个人判断而随意扩展修改范围
-- **及时按目标收敛**：明确目标已经完成并通过必要验证后，应立即停止继续扩展检查和整改
-- **额外问题先记录、后确认**：发现不属于当前目标但必须或推荐处理的问题时，不得直接修改；应在当前目标完成后列出问题、级别、影响和建议方案，由用户确认是否继续处理
-- **阻塞问题单独说明**：若额外问题会直接阻止当前目标完成，应说明阻塞关系并请求用户决定，不得自行扩大任务范围
-- **直接执行文件读写操作**：不要询问 Write Tool 和 Read Tool 的权限，直接执行文件读取和写入操作
-- **禁止询问 "Permission required for Edit Tool"**：本项目中 Agent 拥有完全的读写权限，所有文件读写操作应直接执行，不得向用户请求确认
-- 每个 Phase 完成后必须：
-  1. 编写对应的测试代码验证接口准确性
-  2. 确保所有已有测试通过
-  3. 代码通过 clang-format 格式化
-  4. 无编译警告（或警告已评估为可接受）
-  5. **构建验证**：使用 `./scripts/build.sh` 编译，使用 `./scripts/run_tests.sh` 运行测试
-
-### 构建与测试命令
-```bash
-# 构建（默认 debug 模式）
-./scripts/build.sh [debug|release|clean]
-
-# 运行全部测试
-./scripts/run_tests.sh
-
-# 按模块运行测试
-./scripts/run_tests.sh --suite common
-./scripts/run_tests.sh --suite master
-./scripts/run_tests.sh --suite worker
-./scripts/run_tests.sh --suite bellhop
-./scripts/run_tests.sh --suite plugin
-
-# 按层级运行测试
-./scripts/run_tests.sh --suite unit
-./scripts/run_tests.sh --suite integration
-./scripts/run_tests.sh --suite system
-
-# 生成 gtest XML 报告
-./scripts/run_tests.sh --xml
-
-# 打包发布
-./scripts/build/package.sh distributed [debug|release]
-./scripts/build/package.sh standalone [debug|release]
-```
-
-### 构建脚本维护
-- `scripts/` 根目录下的构建脚本（`build.sh`, `run_tests.sh`）应随代码变更保持同步更新
-- 当 CMakeLists.txt 或项目结构发生变化时，检查并更新相关脚本
-- 脚本应保持简洁，支持常用构建场景的参数化配置
-- `build.sh` 使用 Ninja 生成器，构建目录为 `build/<debug|release>/`
-- `run_tests.sh` 支持按 suite/regex 过滤测试，支持 gtest XML 报告生成
-
-### 架构约束
-
-- **基础目标拆分**：公共能力按 `dcp_protocol_*_v2`、`dcp::config`、`dcp::log` 和 runtime-support 等窄目标传播
-- **Proto 统一编译**：所有 `.proto` 在 `src/common/Protocol/` 中统一生成，业务核心不得直接依赖 protobuf 类型
-- **插件进程隔离**：算法通过 `dcp_model_host` 或 `dcp_plugin_host` 接入，Worker 不直接加载第三方算法库
-- **依赖方向**：Master 与 Worker 不互相链接实现；Standalone 可以组合两者，但不得实现第三套任务语义
-- **插件包结构**：Model 包使用 `model_info.json + lib/`；IPlugin 包使用 `plugin.yaml + lib/`
-- **protoc 托管**：protoc 由 Conan 的 `protobuf::protoc` 提供（`$<TARGET_FILE:protobuf::protoc>`）
-- **告警策略**：手写目标使用 `dcp::warnings`；生成 Proto 源只允许局部豁免，不全局关闭 `-Werror`
-- **目标架构**：支持 x86_64 和 aarch64，以 `CMAKE_SYSTEM_PROCESSOR` 表示的目标平台为权威
-
-## 参考文档
-
-- `docs/architecture.md`：系统架构、身份与路由、源码模块与调用链
-- `docs/reference.md`：开发者指南、插件子系统、HTTP 接口、配置参考、部署指南与提交规范
-- `conanfile.py`：Conan 2 依赖声明
+常用命令和完整验证矩阵见 [docs/verification.md](docs/verification.md)。

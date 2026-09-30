@@ -79,6 +79,11 @@ endfunction()
 
 if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(
+        NAME dcp_scripts_verify_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_verify.py
+        MODULE scripts LAYER unit TIMEOUT 60
+    )
+    dcp_add_script_test(
         NAME dcp_scripts_target_dependencies_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_target_dependencies.py
         MODULE scripts LAYER unit TIMEOUT 30

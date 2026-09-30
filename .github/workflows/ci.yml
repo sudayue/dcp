@@ -19,10 +19,16 @@ jobs:
           ! grep -rn "std::cerr\|std::cout" src/ --include="*.cpp" --include="*.h" \
             | grep -v "// .*std::cerr\|// .*std::cout\|^src/master/MasterApp.h"
 
-      - name: Check clang-format
+      - name: Install LLVM 18
         run: |
-          sudo apt-get install -y clang-format
-          find src/ test/ \( -name "*.cpp" -o -name "*.h" \) | xargs -r clang-format --dry-run -Werror -style=file
+          sudo apt-get update
+          sudo apt-get install -y clang-format-18 clang-tidy-18
+
+      - name: Check verification contracts
+        run: python3 test/scripts/test_verify.py
+
+      - name: Check clang-format
+        run: ./scripts/verify.sh format --all
 
   build-and-test:
     name: Build & Test (${{ matrix.build_type }})
@@ -46,11 +52,11 @@ jobs:
       - name: Build (Conan)
         run: ./scripts/build.sh ${{ matrix.build_type }}
 
-      - name: Check core source, compile and link isolation
-        run: python3 scripts/ci/check-target-dependencies.py --build-dir build/${{ matrix.build_type }}
-
       - name: Run tests
         run: ./scripts/run_tests.sh ${{ matrix.build_type }}
+
+      - name: Check core source, compile and link isolation
+        run: python3 scripts/ci/check-target-dependencies.py --build-dir build/${{ matrix.build_type }}
 
   coverage:
     name: Coverage Report
@@ -82,7 +88,7 @@ jobs:
         run: cmake --build build/debug -j$(nproc)
 
       - name: Run tests
-        run: cd build/debug && ctest --output-on-failure
+        run: ./scripts/run_tests.sh debug
 
       - name: Generate coverage report
         run: cmake --build build/debug --target coverage-report

@@ -12,6 +12,18 @@ scripts/
 
 ---
 
+## 根目录 — 开发与质量入口
+
+| 脚本 | 用途 | 用法 |
+|------|------|------|
+| `build.sh` | Conan + Ninja 增量构建 | `./scripts/build.sh debug` |
+| `run_tests.sh` | 按 suite/regex 编译并运行测试 | `./scripts/run_tests.sh debug --suite master` |
+| `verify.sh` | 格式、静态分析和组合验证 | `./scripts/verify.sh --help` |
+
+`verify.sh` 委托同目录的 `verify.py`，只使用 Python 标准库。
+format/tidy 显式选择文件或 `--all`；quick 选择测试范围；full 执行完整检查。
+工具固定 LLVM 18，详细前提和结果边界见 [验证约定](../docs/verification.md)。
+
 ## build/ — 构建与打包
 
 在开发机上使用，产出可分发 tarball。

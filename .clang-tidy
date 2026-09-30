@@ -1,14 +1,19 @@
-# DCP 项目 clang-tidy 配置
-# 聚焦正确性检查，不重复 clang-format 的风格职责
----
+# DCP 静态检查基线：clang-tidy 18，C++17。
+# 显式关闭默认集合；命名和复杂度先作提示，不触发全仓历史整改。
+InheritParentConfig: false
 Checks: >
+  -*,
   clang-diagnostic-*,
   clang-analyzer-*,
   bugprone-empty-catch,
   bugprone-macro-parentheses,
   bugprone-suspicious-string-compare,
   bugprone-unchecked-optional-access,
+  bugprone-optional-value-conversion,
   bugprone-use-after-move,
+  bugprone-dangling-handle,
+  bugprone-infinite-loop,
+  bugprone-sizeof-expression,
   bugprone-unused-return-value,
   bugprone-branch-clone,
   bugprone-misplaced-widening-cast,
@@ -19,14 +24,59 @@ Checks: >
   performance-unnecessary-copy-initialization,
   performance-for-range-copy,
   performance-move-const-arg,
+  performance-inefficient-vector-operation,
+  performance-unnecessary-value-param,
+  readability-identifier-naming,
+  readability-misleading-indentation,
+  readability-inconsistent-declaration-parameter-name,
   readability-redundant-smartptr-get,
   readability-redundant-string-init,
-  readability-redundant-member-init
-
+  readability-redundant-member-init,
+  readability-function-cognitive-complexity,
+  readability-function-size
 WarningsAsErrors: >
   clang-diagnostic-*,
-  bugprone-empty-catch
-
+  clang-analyzer-*,
+  bugprone-empty-catch,
+  bugprone-use-after-move,
+  bugprone-dangling-handle,
+  bugprone-unchecked-optional-access,
+  modernize-use-override,
+  modernize-use-nullptr,
+  readability-misleading-indentation
+HeaderFilterRegex: '(^|.*/)(src|test|plugins)/'
+SystemHeaders: false
+FormatStyle: file
 CheckOptions:
-  - key: modernize-use-nullptr.NullMacros
-    value: 'NULL'
+  modernize-use-nullptr.NullMacros: 'NULL'
+  readability-identifier-naming.NamespaceCase: lower_case
+  readability-identifier-naming.ClassCase: CamelCase
+  readability-identifier-naming.StructCase: CamelCase
+  readability-identifier-naming.EnumCase: CamelCase
+  readability-identifier-naming.EnumConstantCase: CamelCase
+  readability-identifier-naming.EnumConstantPrefix: k
+  readability-identifier-naming.FunctionCase: CamelCase
+  readability-identifier-naming.MethodCase: CamelCase
+  readability-identifier-naming.VariableCase: camelBack
+  readability-identifier-naming.ParameterCase: camelBack
+  readability-identifier-naming.LocalVariableCase: camelBack
+  readability-identifier-naming.LocalConstantCase: camelBack
+  readability-identifier-naming.LocalConstantPrefix: ''
+  readability-identifier-naming.PrivateMemberCase: camelBack
+  readability-identifier-naming.PrivateMemberPrefix: m_
+  readability-identifier-naming.ProtectedMemberCase: camelBack
+  readability-identifier-naming.ProtectedMemberPrefix: m_
+  readability-identifier-naming.PublicMemberCase: camelBack
+  readability-identifier-naming.ConstantCase: CamelCase
+  readability-identifier-naming.ConstantPrefix: k
+  readability-identifier-naming.ConstexprVariableCase: CamelCase
+  readability-identifier-naming.ConstexprVariablePrefix: k
+  readability-identifier-naming.GlobalConstantCase: CamelCase
+  readability-identifier-naming.GlobalConstantPrefix: k
+  readability-identifier-naming.StaticConstantCase: CamelCase
+  readability-identifier-naming.StaticConstantPrefix: k
+  readability-identifier-naming.TypeTemplateParameterCase: CamelCase
+  # 与参考项目保持可读性提示阈值；超限先评估职责，不机械拆函数。
+  readability-function-cognitive-complexity.Threshold: '45'
+  readability-function-size.StatementThreshold: '100'
+  readability-function-size.ParameterThreshold: '5'

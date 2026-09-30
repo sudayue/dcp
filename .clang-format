@@ -1,43 +1,57 @@
-# DCP 项目 clang-format 配置
-# 风格基于 Google，适配项目现有代码规范
+# DCP 格式基线：clang-format 18，保留既有 Google 派生风格。
 BasedOnStyle: Google
-
-# 行宽：120 字符（项目现有代码使用宽行）
+Language: Cpp
+Standard: c++17
 ColumnLimit: 120
-
-# 缩进：4 空格
 IndentWidth: 4
+ContinuationIndentWidth: 4
 TabWidth: 4
 UseTab: Never
-
-# 访问修饰符缩进：-4（匹配项目现有风格）
 AccessModifierOffset: -4
+NamespaceIndentation: None
 
-# 大括号风格
 BreakBeforeBraces: Custom
 BraceWrapping:
-  AfterFunction: true       # 函数大括号换行
-  AfterClass: true          # 类大括号换行
+  AfterFunction: true
+  AfterClass: true
   AfterStruct: true
   AfterEnum: true
+  AfterUnion: true
   AfterNamespace: false
-  BeforeElse: false         # else 与 if 同行
-  BeforeCatch: false        # catch 与 if 同行
+  AfterControlStatement: Never
+  BeforeElse: false
+  BeforeCatch: false
+  BeforeWhile: false
+  IndentBraces: false
 
-# 短函数单行
 AllowShortFunctionsOnASingleLine: Inline
+AllowShortBlocksOnASingleLine: Never
 AllowShortIfStatementsOnASingleLine: Never
 AllowShortLoopsOnASingleLine: false
+BreakConstructorInitializers: BeforeComma
+PackConstructorInitializers: Never
+ConstructorInitializerIndentWidth: 4
 
-# 指针和引用绑定
+# 禁止从原文件推导指针风格，否则 PointerAlignment 可能被覆盖。
+DerivePointerAlignment: false
 PointerAlignment: Left
 ReferenceAlignment: Left
-
-# 命名空间注释
 FixNamespaceComments: true
-
-# 其他
-SortIncludes: false          # 包含顺序遵循项目规定
 Cpp11BracedListStyle: true
 SpaceBeforeParens: ControlStatements
 SpacesInAngles: false
+
+# 对应头自动获得优先级 0；Test/Main 不误认业务头为自身对应头。
+SortIncludes: CaseSensitive
+IncludeBlocks: Regroup
+IncludeIsMainRegex: '$'
+IncludeCategories:
+  # 第三方单段头和 POSIX 头必须先于无路径标准头匹配。
+  - Regex: '^<(httplib\.h|sqlite3\.h|unistd\.h|dlfcn\.h|pthread\.h|signal\.h|fcntl\.h|sys/.*|arpa/.*|netinet/.*)>$'
+    Priority: 2
+  - Regex: '^<[^/]+>$'
+    Priority: 1
+  - Regex: '^<.*>$'
+    Priority: 2
+  - Regex: '^".*"$'
+    Priority: 3

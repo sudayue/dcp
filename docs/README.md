@@ -8,6 +8,7 @@ DCP（Distributed Compute Platform）是基于 brpc 的分布式计算平台。
 |------|------|
 | [architecture.md](architecture.md) | 系统架构、身份与路由、源码模块与调用链 |
 | [reference.md](reference.md) | 开发者指南、插件子系统、HTTP 接口、配置参考、部署指南与提交规范 |
+| [verification.md](verification.md) | 工具版本、格式与静态检查入口、验证矩阵和诊断处理 |
 | [northbound-concurrency-evolution.md](northbound-concurrency-evolution.md) | 北向 HTTP 并发模型演进备忘（bthread 化方向、触发条件与替代阶梯） |
 | [release-notes-2.2.0.md](release-notes-2.2.0.md) | DCP 2.2.0 主要变更、兼容性和验收结果 |
 | [release-notes-2.1.1.md](release-notes-2.1.1.md) | DCP 2.1.1 历史发布说明（Schema v4 时点） |
