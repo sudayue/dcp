@@ -17,10 +17,10 @@
 
 #include "DcpJobClient.h"
 #include "Identity/Uuid.h"
+#include "Preparation/AcousticEnvironmentPreparer.h"
+#include "Protocol/Acoustic/SectionCodec.h"
 #include "ResultAssembler.h"
 #include "TaskPlanner.h"
-#include "acoustic/Codec/SectionCodec.h"
-#include "acoustic/Preparation/AcousticEnvironmentPreparer.h"
 
 namespace dcp::acoustic {
 namespace {
@@ -94,7 +94,7 @@ CalculationError PreparationError(const PreparationFailure& failure)
     return {CalculationErrorCode::kDataError, failure.message};
 }
 
-std::size_t EnvironmentBytes(const EnvironmentSection& environment)
+std::size_t EnvironmentBytes(const AcousticMedium& environment)
 {
     return sizeof(double) * (environment.soundSpeed.speedMps.size() + environment.soundSpeed.depthM.size() +
                              environment.soundSpeed.rangeM.size() + environment.bathymetry.rangeM.size() +
@@ -210,33 +210,66 @@ private:
     }
     bool PrepareSection(const PlannedTask& item)
     {
-        std::vector<double> depths;
-        if (m_request.mode == CalculationMode::kSingle) {
-            depths = {m_request.sourceDepthM};
-        } else {
-            depths = {m_request.transmitDepthM, m_request.receiveDepthM};
-        }
-        auto outcome = m_preparer.Prepare(
-            {m_request.longitudeDeg, m_request.latitudeDeg, m_request.bearingsDeg[item.sectionIndex],
-             m_request.maxRangeM},
-            m_request.environment, m_request.rangeStepM, m_request.depthStepM, m_request.solver, depths,
-            m_request.mode != CalculationMode::kSingle
-        );
+        auto outcome = m_preparer.Prepare(m_request, item.sectionIndex);
         if (const auto* error = std::get_if<PreparationFailure>(&outcome)) {
             NoteFailure(PreparationError(*error), m_next);
             return false;
         }
-        m_prepared = std::get<PreparedEnvironment>(std::move(outcome));
-        if (m_request.mode == CalculationMode::kSingle && m_request.environment.observation) {
-            m_prepared->environment.warnings.emplace_back("单源模式未应用观测修正");
-        }
+        m_prepared = std::get<PreparedSection>(std::move(outcome));
         m_preparedSection = item.sectionIndex;
-        if (EnvironmentBytes(m_prepared->environment) > m_options.maxBufferedInputBytes / 6) {
+        if (EnvironmentBytes(m_prepared->input.medium) > m_options.maxBufferedInputBytes / 6) {
             NoteFailure({CalculationErrorCode::kCapacity, "准备、编码和 HTTP 暂存的输入内存预留超过预算"}, m_next);
             return false;
         }
 
         return true;
+    }
+    struct Submission
+    {
+        std::string payload;
+        ExpectedSection expected;
+        std::size_t resultBudget;
+    };
+    std::variant<Submission, CalculationError> PrepareSubmission(const PlannedTask& item, PreparedSection& prepared)
+    {
+        auto& input = prepared.input;
+        input.sourceDepthM = item.sourceDepthM;
+        const SectionIdentity identity{
+            m_calculationId, m_calculationId + "-" + std::to_string(m_next), item.sectionIndex, item.sourceRole,
+            m_request.bearingsDeg[item.sectionIndex]
+        };
+        auto checked = InputContract::Check(input);
+        if (const auto* failure = std::get_if<InputFailure>(&checked)) {
+            return CalculationError{CalculationErrorCode::kInvalidArgument, failure->message};
+        }
+        auto encoded = SectionCodec::EncodeTask(identity, prepared.preparation, input);
+        if (const auto* failure = std::get_if<SectionCodecFailure>(&encoded)) {
+            return CalculationError{CalculationErrorCode::kInvalidArgument, failure->message};
+        }
+        auto payload = std::get<std::string>(std::move(encoded));
+        if (payload.size() > m_options.maxInputBytes) {
+            return CalculationError{CalculationErrorCode::kCapacity, "单断面编码输入超过 SDK 预算"};
+        }
+        const auto resultBytes = InputContract::ResultBytes(input.grid);
+        if (!resultBytes) {
+            return CalculationError{CalculationErrorCode::kCapacity, "实际结果网格超出支持容量"};
+        }
+        const auto& record = prepared.preparation;
+        ExpectedSection expected{
+            identity.calculationId,
+            identity.taskId,
+            identity.sectionIndex,
+            identity.sourceRole,
+            identity.bearingDeg,
+            input.frequencyHz,
+            input.sourceDepthM,
+            input.grid,
+            std::get<InputContract>(std::move(checked)).effectiveParameters,
+            record.provenance,
+            record.preparationRule,
+            record.warnings
+        };
+        return Submission{std::move(payload), std::move(expected), *resultBytes + 32768};
     }
     void FillWindow()
     {
@@ -249,41 +282,22 @@ private:
                 break;
             }
 
-            SectionTask task;
-            task.calculationId = m_calculationId;
-            task.taskId = m_calculationId + "-" + std::to_string(m_next);
-            task.sectionIndex = item.sectionIndex;
-            task.sourceRole = item.sourceRole;
-            task.sourceDepthM = item.sourceDepthM;
-            task.frequencyHz = m_request.frequencyHz;
-            task.bearingDeg = m_request.bearingsDeg[item.sectionIndex];
-            // PrepareSection 成功必定发布准备结果；循环仅在编码后才可能释放它。
+            // PrepareSection 成功发布准备结果；编码同步借用同一份物理环境。
             // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-            const auto& prepared = *m_prepared;
-            task.grid = prepared.grid;
-            task.solver = prepared.solver;
-            task.environment = prepared.environment;
-            const auto expected = ExpectSection(task);
-            auto encoded = SectionCodec::EncodeTask(task);
-            task.environment = {};
-            if (const auto* error = std::get_if<SectionCodecFailure>(&encoded)) {
-                NoteFailure({CalculationErrorCode::kInvalidArgument, error->message}, m_next);
+            auto prepared = PrepareSubmission(item, *m_prepared);
+            if (const auto* error = std::get_if<CalculationError>(&prepared)) {
+                NoteFailure(*error, m_next);
                 break;
             }
-            auto payload = std::get<std::string>(std::move(encoded));
-            if (payload.size() > m_options.maxInputBytes) {
-                NoteFailure({CalculationErrorCode::kCapacity, "单断面编码输入超过 SDK 预算"}, m_next);
-                break;
-            }
-            const std::size_t resultBudget = 8 * (expected.grid.rangeCount * expected.grid.depthCount +
-                                                  expected.grid.rangeCount + expected.grid.depthCount) +
-                                             32768;
-            auto submitted =
-                transport.Submit(m_implementation, expected.taskId, std::move(payload), resultBudget, m_deadline);
+            auto submission = std::get<Submission>(std::move(prepared));
+            auto submitted = transport.Submit(
+                m_implementation, submission.expected.taskId, std::move(submission.payload), submission.resultBudget,
+                m_deadline
+            );
             const auto jobIndex = m_jobs.size();
             m_jobs.push_back(std::move(submitted.job));
             if (!m_jobs.back().jobId.empty()) {
-                m_active.push_back({jobIndex, m_next, expected, resultBudget});
+                m_active.push_back({jobIndex, m_next, std::move(submission.expected), submission.resultBudget});
             }
             if (submitted.failure) {
                 NoteFailure(std::move(*submitted.failure), m_next);
@@ -357,12 +371,12 @@ private:
                 if (const auto* error = std::get_if<SectionCodecFailure>(&decoded)) {
                     NoteFailure({CalculationErrorCode::kProtocol, error->message}, pending.taskIndex);
                 } else {
-                    auto result = std::get<SectionResult>(std::move(decoded));
+                    auto result = std::get<SectionResultMessage>(std::move(decoded));
                     if (const auto error = ValidateSectionResult(result, pending.expected)) {
                         NoteFailure(*error, pending.taskIndex);
                     } else {
-                        ++m_completedRoles[result.sectionIndex];
-                        if (m_completedRoles[result.sectionIndex] ==
+                        ++m_completedRoles[result.identity.sectionIndex];
+                        if (m_completedRoles[result.identity.sectionIndex] ==
                             (m_request.mode == CalculationMode::kSingle ? 1U : 2U)) {
                             ++m_progress.completedSections;
                         }
@@ -424,11 +438,11 @@ private:
     ImplementationInfo m_implementation;
     std::string m_calculationId;
     AcousticEnvironmentPreparer m_preparer;
-    std::optional<PreparedEnvironment> m_prepared;
+    std::optional<PreparedSection> m_prepared;
     std::size_t m_preparedSection;
     std::vector<RemoteJobInfo> m_jobs;
     std::vector<ActiveJob> m_active;
-    std::vector<SectionResult> m_results;
+    std::vector<SectionResultMessage> m_results;
     std::vector<std::size_t> m_completedRoles;
     std::size_t m_next = 0;
 };

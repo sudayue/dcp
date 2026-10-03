@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -7,6 +8,7 @@
 
 #include "ResultAssembler.h"
 #include "TaskPlanner.h"
+#include "acoustic/InputContract.h"
 
 namespace {
 using namespace dcp::acoustic;
@@ -25,21 +27,21 @@ TlRequest Request()
     request.depthStepM = 100.0;
     return request;
 }
-SectionResult Result(std::size_t section, SourceRole role, double value)
+SectionResultMessage Result(std::size_t section, SourceRole role, double value)
 {
-    SectionResult result;
-    result.calculationId = "calculation";
-    result.taskId = "task-" + std::to_string(section) + "-" + std::to_string(static_cast<int>(role));
-    result.sectionIndex = section;
-    result.sourceRole = role;
-    result.bearingDeg = section == 1 ? 0.0 : 90.0;
+    SectionResultMessage result;
+    result.identity.calculationId = "calculation";
+    result.identity.taskId = "task-" + std::to_string(section) + "-" + std::to_string(static_cast<int>(role));
+    result.identity.sectionIndex = section;
+    result.identity.sourceRole = role;
+    result.identity.bearingDeg = section == 1 ? 0.0 : 90.0;
     result.frequencyHz = 500.0;
     result.sourceDepthM = role == SourceRole::kReceive ? 150.0 : 100.0;
-    result.rangeM = {0.0, 1000.0};
-    result.depthM = {0.0, 100.0};
-    result.tlDb = {value, value + 1, value + 2, value + 3};
-    result.minTlDb = value;
-    result.displayMinTlDb = value + 0.5;
+    result.field.rangeM = {0.0, 1000.0};
+    result.field.depthM = {0.0, 100.0};
+    result.field.tlDb = {value, value + 1, value + 2, value + 3};
+    result.field.minTlDb = value;
+    result.field.displayMinTlDb = value + 0.5;
     return result;
 }
 TEST(AcousticSdkCoreTest, PlannerPreservesInputOrderAndUsesTwoIndependentRolesForActAndMix)
@@ -94,7 +96,7 @@ TEST(AcousticSdkCoreTest, PlannerReservesDecodeCopiesAlongsideRetainedResults)
 }
 TEST(AcousticSdkCoreTest, OutOfOrderPairingPreservesRepeatedBearingsAndOriginalDbAverage)
 {
-    std::vector<SectionResult> results;
+    std::vector<SectionResultMessage> results;
     for (std::size_t section = 0; section < 3; ++section) {
         results.push_back(Result(section, SourceRole::kTransmit, 10.0 + static_cast<double>(section)));
         results.push_back(Result(section, SourceRole::kReceive, 20.0 + static_cast<double>(section)));
@@ -115,20 +117,20 @@ TEST(AcousticSdkCoreTest, OutOfOrderPairingPreservesRepeatedBearingsAndOriginalD
 TEST(AcousticSdkCoreTest, AssemblerKeepsWarningsAndRejectsDifferentPairCorrections)
 {
     auto transmit = Result(0, SourceRole::kTransmit, 10.0);
-    transmit.warnings = {"声速尾部已填补"};
+    transmit.preparation.warnings = {"声速尾部已填补"};
     auto receive = Result(0, SourceRole::kReceive, 20.0);
-    receive.warnings = transmit.warnings;
+    receive.preparation.warnings = transmit.preparation.warnings;
     const auto output = AssembleResults("calculation", CalculationMode::kAct, {}, {transmit, receive}, 1);
     ASSERT_TRUE(std::holds_alternative<TlResult>(output));
-    EXPECT_EQ(std::get<TlResult>(output).sections.front().warnings, transmit.warnings);
-    receive.warnings.clear();
+    EXPECT_EQ(std::get<TlResult>(output).sections.front().warnings, transmit.preparation.warnings);
+    receive.preparation.warnings.clear();
     EXPECT_TRUE(std::holds_alternative<CalculationError>(
         AssembleResults("calculation", CalculationMode::kAct, {}, {transmit, receive}, 1)
     ));
 }
 TEST(AcousticSdkCoreTest, AssemblerRejectsDuplicateMissingAndMismatchedActualGrids)
 {
-    const auto reject = [](std::vector<SectionResult> results) {
+    const auto reject = [](std::vector<SectionResultMessage> results) {
         return std::holds_alternative<CalculationError>(
             AssembleResults("calculation", CalculationMode::kMix, {}, std::move(results), 1)
         );
@@ -136,9 +138,53 @@ TEST(AcousticSdkCoreTest, AssemblerRejectsDuplicateMissingAndMismatchedActualGri
     EXPECT_TRUE(reject({Result(0, SourceRole::kTransmit, 10.0)}));
     EXPECT_TRUE(reject({Result(0, SourceRole::kTransmit, 10.0), Result(0, SourceRole::kTransmit, 20.0)}));
     auto receive = Result(0, SourceRole::kReceive, 20.0);
-    receive.rangeM.back() = 1001.0;
+    receive.field.rangeM.back() = 1001.0;
     EXPECT_TRUE(reject({Result(0, SourceRole::kTransmit, 10.0), receive}));
-    receive.tlDb.clear();
+    receive.field.tlDb.clear();
     EXPECT_TRUE(reject({Result(0, SourceRole::kTransmit, 10.0), receive}));
+}
+TEST(AcousticSdkCoreTest, RejectsTamperedIdentitySourceParametersAxesAndPreparation)
+{
+    auto reference = Result(0, SourceRole::kSingle, 10.0);
+    reference.preparation.provenance = {{"dataset", "sound_speed", "digest", 0, false}};
+    reference.preparation.warnings = {"准备告警"};
+    const ReceiverGrid grid{0.0, 1000.0, 2, 0.0, 100.0, 2};
+    reference.field.effectiveParameters = InputContract::EffectiveParameters({}, grid, false);
+    const ExpectedSection expected{
+        reference.identity.calculationId,
+        reference.identity.taskId,
+        reference.identity.sectionIndex,
+        reference.identity.sourceRole,
+        reference.identity.bearingDeg,
+        reference.frequencyHz,
+        reference.sourceDepthM,
+        grid,
+        reference.field.effectiveParameters,
+        reference.preparation.provenance,
+        reference.preparation.preparationRule,
+        reference.preparation.warnings
+    };
+    ASSERT_FALSE(ValidateSectionResult(reference, expected));
+    const std::vector<std::function<void(SectionResultMessage&)>> corruptions{
+        [](auto& value) { value.identity.calculationId += "changed"; },
+        [](auto& value) { value.identity.taskId += "changed"; },
+        [](auto& value) { ++value.identity.sectionIndex; },
+        [](auto& value) { value.identity.sourceRole = SourceRole::kReceive; },
+        [](auto& value) { value.identity.bearingDeg += 1.0; },
+        [](auto& value) { value.frequencyHz += 1.0; },
+        [](auto& value) { value.sourceDepthM += 1.0; },
+        [](auto& value) { value.field.rangeM.back() += 1.0; },
+        [](auto& value) { value.field.depthM.back() += 1.0; },
+        [](auto& value) { value.field.effectiveParameters.stepM += 1.0; },
+        [](auto& value) { value.field.effectiveParameters.verticalArray.phaseSign = 1; },
+        [](auto& value) { value.preparation.provenance.front().fingerprint += "changed"; },
+        [](auto& value) { value.preparation.preparationRule += "changed"; },
+        [](auto& value) { value.preparation.warnings.clear(); }
+    };
+    for (const auto& corrupt : corruptions) {
+        auto value = reference;
+        corrupt(value);
+        EXPECT_TRUE(ValidateSectionResult(value, expected));
+    }
 }
 }  // namespace

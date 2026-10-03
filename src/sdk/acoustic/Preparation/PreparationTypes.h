@@ -3,7 +3,7 @@
 
 #include <string>
 
-#include "acoustic/EnvironmentSection.h"
+#include "Protocol/Acoustic/SectionMessages.h"
 #include "dcp/acoustic/SolverParameters.h"
 
 namespace dcp::acoustic {
@@ -18,11 +18,10 @@ struct PreparationFailure
     PreparationCode code;
     std::string message;
 };
-struct PreparedEnvironment
+struct PreparedSection
 {
-    EnvironmentSection environment;
-    ReceiverGrid grid;
-    SolverParameters solver;
+    SectionInput input;
+    PreparationRecord preparation;
 };
 }  // namespace dcp::acoustic
 

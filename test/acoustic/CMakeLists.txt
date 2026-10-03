@@ -1,3 +1,7 @@
+dcp_add_gtest(dcp_acoustic_contract_test
+    SOURCES unit/InputContractTest.cpp
+    LIBS dcp_acoustic_contract
+)
 dcp_add_gtest(dcp_acoustic_solver_test
     SOURCES unit/TlSolverTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/test
@@ -7,7 +11,7 @@ target_compile_definitions(dcp_acoustic_solver_test PRIVATE
     DCP_ACOUSTIC_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 dcp_add_gtest(dcp_acoustic_section_codec_test
     SOURCES unit/SectionCodecTest.cpp
-    LIBS dcp_acoustic_contract dcp_protocol_acoustic_v1
+    LIBS dcp_acoustic_codec dcp_protocol_acoustic_v1
 )
 dcp_add_gtest(dcp_acoustic_tl_executor_test
     SOURCES unit/AcousticTlExecutorTest.cpp
@@ -32,7 +36,7 @@ add_dependencies(dcp_acoustic_tl_end_to_end_test dcp_acoustic_tl)
 dcp_add_gtest(dcp_acoustic_preparation_test
     SOURCES unit/AcousticPreparationTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/test
-    LIBS dcp_acoustic_preparation dcp_acoustic_solver dcp_identity nlohmann_json::nlohmann_json netCDF::netcdf
+    LIBS dcp_acoustic_preparation dcp_acoustic_solver dcp_acoustic_codec dcp_identity nlohmann_json::nlohmann_json netCDF::netcdf
 )
 target_compile_definitions(dcp_acoustic_preparation_test PRIVATE
     DCP_ACOUSTIC_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
@@ -58,3 +62,5 @@ if(DCP_PYTHON3_EXECUTABLE)
         BUILD_TARGETS dcp_acoustic_sdk dcp_acoustic_tl dcp_standalone dcp_environment_fixture_tool
         MODULE acoustic LAYER system TIMEOUT 120 RUN_SERIAL)
 endif()
+target_compile_definitions(dcp_acoustic_section_codec_test PRIVATE
+    DCP_ACOUSTIC_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")

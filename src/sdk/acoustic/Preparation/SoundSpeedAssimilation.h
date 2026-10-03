@@ -5,6 +5,7 @@
 
 #include "PreparationTypes.h"
 #include "dcp/acoustic/EnvironmentOptions.h"
+#include "environment/EnvironmentTypes.h"
 
 namespace dcp::acoustic {
 /** @brief 在各距离列按原垂向核修正声速：5 点忽略缺测平滑、200 m 指数延拓、exp(-(r/L)²)。

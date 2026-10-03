@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <fstream>
 #include <future>
@@ -9,8 +10,9 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include "acoustic/InputContract.h"
 #include "acoustic/SectionTestSupport.h"
-#include "acoustic/Solver/TlSolver.h"
+#include "acoustic/TlSolver.h"
 
 namespace {
 using namespace dcp::acoustic;
@@ -26,17 +28,13 @@ nlohmann::json ReadReference(const std::string& name)
     return value;
 }
 
-SectionResult SolveTask(const SectionTask& task, const SolverControl& control = {})
+SectionField SolveTask(const SectionInput& task, const SolverControl& control = {})
 {
-    auto prepared = FastAcousticInput::Prepare(task);
-    if (const auto* failure = std::get_if<SolverFailure>(&prepared)) {
-        throw std::runtime_error(failure->message);
-    }
-    auto output = TlSolver::Solve(std::move(std::get<FastAcousticInput>(prepared)), control);
+    auto output = TlSolver::Solve(task, control);
     if (const auto* failure = std::get_if<SolverFailure>(&output)) {
         throw std::runtime_error(failure->message);
     }
-    return std::move(std::get<SectionResult>(output));
+    return std::move(std::get<SectionField>(output));
 }
 
 class TlReferenceTest : public ::testing::TestWithParam<const char*>
@@ -46,7 +44,7 @@ class TlReferenceTest : public ::testing::TestWithParam<const char*>
 TEST_P(TlReferenceTest, MatchesOriginalSingleThreadCoordinatesAndAllTlValues)
 {
     const auto reference = ReadReference(GetParam());
-    const auto task = test_support::TaskFromReference(reference.at("input"));
+    const auto task = test_support::InputFromReference(reference.at("input"));
     const auto result = SolveTask(task);
     const auto& expected = reference.at("expected");
     EXPECT_EQ(result.rangeM, expected.at("rangeM").get<std::vector<double>>());
@@ -54,7 +52,6 @@ TEST_P(TlReferenceTest, MatchesOriginalSingleThreadCoordinatesAndAllTlValues)
     EXPECT_EQ(result.tlDb, expected.at("tlDb").get<std::vector<double>>());
     EXPECT_DOUBLE_EQ(result.minTlDb, expected.at("minTlDb").get<double>());
     EXPECT_DOUBLE_EQ(result.displayMinTlDb, expected.at("displayMinTlDb").get<double>());
-    EXPECT_EQ(result.taskId, task.taskId);
 }
 INSTANTIATE_TEST_SUITE_P(
     OriginalGlobal, TlReferenceTest,
@@ -68,24 +65,24 @@ INSTANTIATE_TEST_SUITE_P(
 
 TEST(TlSolverTest, RejectsNonFiniteShapeUncoveredSourceAndOversizedInputBeforeEngine)
 {
-    const auto base = test_support::TaskFromReference(ReadReference("Incoherent").at("input"));
+    const auto base = test_support::InputFromReference(ReadReference("Incoherent").at("input"));
     auto task = base;
     task.frequencyHz = std::numeric_limits<double>::quiet_NaN();
-    EXPECT_TRUE(std::holds_alternative<SolverFailure>(FastAcousticInput::Prepare(task)));
+    EXPECT_TRUE(std::holds_alternative<SolverFailure>(TlSolver::Solve(task)));
     task = base;
-    task.environment.soundSpeed.speedMps.pop_back();
-    EXPECT_TRUE(std::holds_alternative<SolverFailure>(FastAcousticInput::Prepare(task)));
+    task.medium.soundSpeed.speedMps.pop_back();
+    EXPECT_TRUE(std::holds_alternative<SolverFailure>(TlSolver::Solve(task)));
     task = base;
     task.sourceDepthM = 1001.0;
-    EXPECT_TRUE(std::holds_alternative<SolverFailure>(FastAcousticInput::Prepare(task)));
+    EXPECT_TRUE(std::holds_alternative<SolverFailure>(TlSolver::Solve(task)));
     task = base;
     task.grid.rangeCount = 10000000;
-    EXPECT_TRUE(std::holds_alternative<SolverFailure>(FastAcousticInput::Prepare(task)));
+    EXPECT_TRUE(std::holds_alternative<SolverFailure>(TlSolver::Solve(task)));
 }
 
 TEST(TlSolverTest, ComputesThinAxesWithoutMirrorIndexOverflowAndKeepsActualCoordinates)
 {
-    auto task = test_support::TaskFromReference(ReadReference("Incoherent").at("input"));
+    auto task = test_support::InputFromReference(ReadReference("Incoherent").at("input"));
     task.grid.rangeCount = 2;
     task.grid.depthCount = 1;
     task.grid.startDepthM = 500.0;
@@ -99,22 +96,20 @@ TEST(TlSolverTest, ComputesThinAxesWithoutMirrorIndexOverflowAndKeepsActualCoord
 
 TEST(TlSolverTest, RejectsWorkBudgetAndReturnsCanceledWithoutLeavingBackgroundThreads)
 {
-    const auto task = test_support::TaskFromReference(ReadReference("VerticalLong").at("input"));
-    auto prepared = FastAcousticInput::Prepare(task);
-    ASSERT_TRUE(std::holds_alternative<FastAcousticInput>(prepared));
-    const auto beforeAllocation = FastAcousticInput::Prepare(task, 1);
-    ASSERT_TRUE(std::holds_alternative<SolverFailure>(beforeAllocation));
-    EXPECT_EQ(std::get<SolverFailure>(beforeAllocation).code, SolverFailureCode::kCapacityExceeded);
+    const auto task = test_support::InputFromReference(ReadReference("VerticalLong").at("input"));
     SolverControl control;
     control.maxWorkBytes = 1;
-    const auto limited = TlSolver::Solve(std::move(std::get<FastAcousticInput>(prepared)), control);
+    const auto beforeAllocation = TlSolver::Solve(task, control);
+    ASSERT_TRUE(std::holds_alternative<SolverFailure>(beforeAllocation));
+    EXPECT_EQ(std::get<SolverFailure>(beforeAllocation).code, SolverFailureCode::kInputCapacityExceeded);
+    const auto checked = std::get<InputContract>(InputContract::Check(task));
+    control.maxWorkBytes = checked.ownedInputBytes + checked.conversionBytes;
+    const auto limited = TlSolver::Solve(task, control);
     ASSERT_TRUE(std::holds_alternative<SolverFailure>(limited));
-    EXPECT_EQ(std::get<SolverFailure>(limited).code, SolverFailureCode::kCapacityExceeded);
-    prepared = FastAcousticInput::Prepare(task);
-    ASSERT_TRUE(std::holds_alternative<FastAcousticInput>(prepared));
+    EXPECT_EQ(std::get<SolverFailure>(limited).code, SolverFailureCode::kWorkCapacityExceeded);
     control = {};
     control.shouldStop = [] { return true; };
-    const auto canceled = TlSolver::Solve(std::move(std::get<FastAcousticInput>(prepared)), control);
+    const auto canceled = TlSolver::Solve(task, control);
     ASSERT_TRUE(std::holds_alternative<SolverFailure>(canceled));
     EXPECT_EQ(std::get<SolverFailure>(canceled).code, SolverFailureCode::kCanceled);
     EXPECT_NO_THROW(SolveTask(task));
@@ -122,7 +117,7 @@ TEST(TlSolverTest, RejectsWorkBudgetAndReturnsCanceledWithoutLeavingBackgroundTh
 
 TEST(TlSolverTest, ConcurrentObjectsOwnIndependentEnvironmentAndResults)
 {
-    const auto task = test_support::TaskFromReference(ReadReference("Coherent").at("input"));
+    const auto task = test_support::InputFromReference(ReadReference("Coherent").at("input"));
     auto first = std::async(std::launch::async, [&task] { return SolveTask(task); });
     auto second = std::async(std::launch::async, [&task] { return SolveTask(task); });
     const auto a = first.get();
@@ -133,13 +128,13 @@ TEST(TlSolverTest, ConcurrentObjectsOwnIndependentEnvironmentAndResults)
 
 TEST(TlSolverTest, HandlesDeepWaterWith102DynamicLayersAndNonDivisibleActualAxes)
 {
-    auto task = test_support::TaskFromReference(ReadReference("Incoherent").at("input"));
+    auto task = test_support::InputFromReference(ReadReference("Incoherent").at("input"));
     task.grid = {0.0, 5432.1, 19, 0.0, 3500.0, 23};
     task.solver.boxRangeM = 6432.1;
     task.solver.boxDepthM = 4000.0;
     task.solver.rayCount = 101;
     task.solver.stepM = 50.0;
-    auto& speed = task.environment.soundSpeed;
+    auto& speed = task.medium.soundSpeed;
     speed.rangeM = {-1000.0, 7000.0};
     speed.depthM.clear();
     speed.speedMps.clear();
@@ -148,7 +143,7 @@ TEST(TlSolverTest, HandlesDeepWaterWith102DynamicLayersAndNonDivisibleActualAxes
         speed.speedMps.push_back(1500.0);
         speed.speedMps.push_back(1500.0);
     }
-    task.environment.bathymetry = {{}, {3500.0}};
+    task.medium.bathymetry = {{}, {3500.0}};
     const auto result = SolveTask(task);
     ASSERT_EQ(result.rangeM.size(), 19U);
     ASSERT_EQ(result.depthM.size(), 23U);
@@ -158,15 +153,15 @@ TEST(TlSolverTest, HandlesDeepWaterWith102DynamicLayersAndNonDivisibleActualAxes
 }
 TEST(TlSolverTest, HandlesShallowEnvironmentAndBoundedParallelExecution)
 {
-    auto task = test_support::TaskFromReference(ReadReference("Incoherent").at("input"));
+    auto task = test_support::InputFromReference(ReadReference("Incoherent").at("input"));
     task.sourceDepthM = 50.0;
     task.grid = {0.0, 1234.5, 13, 0.0, 150.0, 15};
     task.solver.boxRangeM = 2234.5;
     task.solver.boxDepthM = 650.0;
     task.solver.rayCount = 201;
     task.solver.stepM = 15.0;
-    task.environment.soundSpeed = {{}, {0.0, 650.0}, {1500.0, 1500.0}};
-    task.environment.bathymetry = {{}, {150.0}};
+    task.medium.soundSpeed = {{}, {0.0, 650.0}, {1500.0, 1500.0}};
+    task.medium.bathymetry = {{}, {150.0}};
     SolverControl control;
     control.maxThreads = 2;
     const auto result = SolveTask(task, control);
@@ -174,5 +169,56 @@ TEST(TlSolverTest, HandlesShallowEnvironmentAndBoundedParallelExecution)
     EXPECT_DOUBLE_EQ(result.rangeM.back(), 1234.5);
     EXPECT_DOUBLE_EQ(result.depthM.back(), 150.0);
     EXPECT_TRUE(std::all_of(result.tlDb.begin(), result.tlDb.end(), [](double value) { return std::isfinite(value); }));
+}
+TEST(TlSolverTest, MovedInputAndReturnedFieldOwnIndependentLifetimes)
+{
+    auto input = test_support::InputFromReference(ReadReference("Incoherent").at("input"));
+    auto output = TlSolver::Solve(std::move(input));
+    ASSERT_TRUE(std::holds_alternative<SectionField>(output));
+    input = {};
+    auto field = std::get<SectionField>(std::move(output));
+    output = SolverFailure{SolverFailureCode::kCanceled, "已释放临时结果"};
+    EXPECT_EQ(field.tlDb, ReadReference("Incoherent").at("expected").at("tlDb").get<std::vector<double>>());
+    EXPECT_DOUBLE_EQ(
+        field.effectiveParameters.stepM,
+        static_cast<float>(ReadReference("Incoherent").at("input").at("deltas").get<double>())
+    );
+}
+TEST(TlSolverTest, StopFailuresJoinAllWorkersAndAllocationFailurePropagates)
+{
+    const auto input = test_support::InputFromReference(ReadReference("VerticalLong").at("input"));
+    SolverControl control;
+    control.maxThreads = 4;
+    std::atomic<std::size_t> calls{0};
+    control.shouldStop = [&] {
+        if (++calls > 20) {
+            throw std::runtime_error("停止回调失败");
+        }
+        return false;
+    };
+    const auto failed = TlSolver::Solve(input, control);
+    ASSERT_TRUE(std::holds_alternative<SolverFailure>(failed));
+    EXPECT_EQ(std::get<SolverFailure>(failed).code, SolverFailureCode::kNumericalError);
+    const auto finishedCalls = calls.load();
+    EXPECT_NO_THROW(SolveTask(input));
+    EXPECT_EQ(calls.load(), finishedCalls);
+    control.shouldStop = []() -> bool { throw std::bad_alloc(); };
+    EXPECT_THROW(TlSolver::Solve(input, control), std::bad_alloc);
+    control.shouldStop = []() -> bool { throw 1; };
+    EXPECT_EQ(std::get<SolverFailure>(TlSolver::Solve(input, control)).code, SolverFailureCode::kNumericalError);
+}
+TEST(TlSolverTest, CancellationDuringParallelWorkQuiescesBeforeReturn)
+{
+    const auto input = test_support::InputFromReference(ReadReference("VerticalLong").at("input"));
+    std::atomic<std::size_t> calls{0};
+    SolverControl control;
+    control.maxThreads = 4;
+    control.shouldStop = [&] { return ++calls > 40; };
+    const auto result = TlSolver::Solve(input, control);
+    ASSERT_TRUE(std::holds_alternative<SolverFailure>(result));
+    EXPECT_EQ(std::get<SolverFailure>(result).code, SolverFailureCode::kCanceled);
+    const auto finishedCalls = calls.load();
+    EXPECT_NO_THROW(SolveTask(input));
+    EXPECT_EQ(calls.load(), finishedCalls);
 }
 }  // namespace

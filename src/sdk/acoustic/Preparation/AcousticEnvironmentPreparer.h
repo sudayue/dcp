@@ -6,7 +6,7 @@
 #include <vector>
 
 #include "PreparationTypes.h"
-#include "dcp/acoustic/EnvironmentOptions.h"
+#include "dcp/acoustic/TlRequest.h"
 #include "environment/EnvironmentReader.h"
 
 namespace dcp::acoustic {
@@ -16,16 +16,12 @@ class AcousticEnvironmentPreparer
 public:
     /** @brief reader 为借用；必须覆盖所有 Prepare 调用的生命周期。 */
     explicit AcousticEnvironmentPreparer(environment::EnvironmentReader& reader);
-    /** @brief 为一个方位采样环境，构造实际接收网格和原传播箱体。
-     * @param sourceDepthsM 本断面所有角色的声源深度；任一无效时在派发前失败。
-     * @param applyObservation 是否应用已借用的观测；SDK 单源分支传 false，不复制或校验被忽略观测。
-     * @return 自有准备结果或明确失败；范围、步长和深度均为米。
+    /** @brief 为指定方位准备一份自有环境；一次检查所有角色深度并按模式应用观测。
+     * @param request 本次公开计算请求；仅在调用内借用。
+     * @param sectionIndex 方位下标，越界返回输入失败。
+     * @return 可供本方位各角色依次编码的输入与准备记录，或明确失败。
      */
-    std::variant<PreparedEnvironment, PreparationFailure> Prepare(
-        const environment::GeographicSection& section, const EnvironmentOptions& options, double rangeStepM,
-        double depthStepM, SolverParameters solver, const std::vector<double>& sourceDepthsM,
-        bool applyObservation = true
-    );
+    std::variant<PreparedSection, PreparationFailure> Prepare(const TlRequest& request, std::size_t sectionIndex);
 
 private:
     struct Sources;
@@ -36,12 +32,12 @@ private:
     static std::optional<PreparationFailure> CorrectSources(
         Sources& sources, const EnvironmentOptions& options, bool applyObservation
     );
-    static std::variant<PreparedEnvironment, PreparationFailure> Configure(
+    static std::variant<PreparedSection, PreparationFailure> Configure(
         const Sources& sources, const environment::GeographicSection& section, double rangeStepM, double depthStepM,
         SolverParameters solver, const std::vector<double>& sourceDepthsM
     );
-    static std::variant<PreparedEnvironment, PreparationFailure> Assemble(
-        Sources sources, const EnvironmentOptions& options, PreparedEnvironment result
+    static std::variant<PreparedSection, PreparationFailure> Assemble(
+        Sources sources, const EnvironmentOptions& options, PreparedSection result
     );
     environment::EnvironmentReader& m_reader;
 };

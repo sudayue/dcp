@@ -13,7 +13,7 @@
 
 #include "DcpJobClient.h"
 #include "Identity/Uuid.h"
-#include "acoustic/Codec/SectionCodec.h"
+#include "Protocol/Acoustic/SectionCodec.h"
 #include "dcp/acoustic/AcousticClient.h"
 #include "support/EnvironmentFixture.h"
 

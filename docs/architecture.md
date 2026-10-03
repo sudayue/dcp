@@ -36,7 +36,7 @@ Standalone = 同进程 MasterApp + WorkerApp，组件之间仍走 localhost RPC
 | src/platform/standalone | 正式组件组合 |
 | src/plugins/External/Model | 外部包校验、库生命周期、业务 ABI 适配及 dcp_model 入口 |
 | src/modules/environment | NetCDF 局部读取、四类布局、坐标采样、元数据缓存和文件身份 |
-| src/modules/acoustic | 断面值合同/编解码、声学准备、内存求解器与引擎 |
+| src/modules/acoustic | 纯数值输入合同、内存 TL 求解与私有引擎 |
 | src/plugins/Builtin/acoustic_tl | 内置 TL 执行器和独立 dcp_acoustic_tl 进程 |
 | src/sdk/acoustic | 阻塞 Calculate、任务窗口、HTTP Job 协调与汇总 |
 | include/dcp/acoustic | SDK 的公开 C++17 头；安装不暴露 Engine 或 protobuf |
@@ -141,8 +141,8 @@ Standalone 先启动 ready=0 的 Master，再启动并登记 Worker，最后发�
 调用方进程
   AcousticClient
     -> EnvironmentReader + AcousticEnvironmentPreparer
-    -> TaskPlanner -> SectionTaskCodec
-    -> HTTP Job 窗口 -> DCP -> AcousticTlExecutor -> TlSolver
+    -> TaskPlanner -> PrepareSubmission -> SectionCodec
+    -> HTTP Job 窗口 -> DCP -> AcousticTlExecutor -> TlSolver::Solve(input, control)
     <- ResultAssembler <- 实际坐标轴 + 深度主序 TL
 ```
 
@@ -151,16 +151,25 @@ TL 求解只在插件进程完成。SDK 不链接本地求解器；Master/Worker
 模块是可复用业务源码，不等同于 SDK；首期仅导出 `dcp::acoustic`，环境和求解目标仍是内部构建目标。
 
 单源每个方位生成一个任务；ACT/MIX 每个方位生成两个角色任务，逐点取 dB 算术平均，不反转方位。
-每个任务拥有已采样环境，插件不接收服务器文件路径、不读 NetCDF。
-Codec 建立维度、枚举、有限物理值和网格预算不变量后进入求解器。
+SDK 按方位准备一份物理环境，各角色依次借用编码，随后释放；每个解码任务拥有自己的数值数组。
+插件不接收服务器文件路径、不读 NetCDF。Codec 负责帧、版本、必需字段、枚举、数组长度及安全转换，
+完整物理不变量在 Solve 内通过 InputContract 建立；SDK 提交前在另一个信任入口复用同一检查。
 旧核的精度转换、累积顺序、垂直阵、TL 后处理和显示阈值保留；真实最小值与显示阈值分别返回。
-实际轴由原引擎生成，不能用请求步长推算替代。
+实际轴由共享 InputContract 按端点与点数生成，求解引擎和 SDK 回执检查消费同一规则。
+单点取起点；原核 float 量化、自动步长和二维声速有效插值只在原请求上规范一次。
 
 EnvironmentReader 按显式布局读取 GEBCO、直接声速、WOA 温度/盐度，维度顺序可调整。
 NetCDF 句柄通过 RAII 管理；底层 NetCDF 调用串行化，多个对象各自拥有缓存。
 数据以局部列/超切片读取，不加载整张全球数据。元数据缓存最多 8 项/8 MiB，
 文件设备号、inode、大小和纳秒修改/变化时间参与读取身份与缓存失效。
-尾部缺测、2D Quad、原点外推列、接收网格、传播箱体和观测修正归声学准备层。
+尾部缺测、原点外推列、网格点数、默认传播箱体、阵列相干设置和观测修正归 SDK 准备层。
+二维声速的有效 Quad 插值、实际轴、量化与自动步长归纯数值输入合同。
+
+声场消息与 SectionCodec 位于 common/Protocol/Acoustic，身份和 PreparationRecord 不进入声学模块。
+SectionInput 按值交付 Solve；SectionField 自有实际轴、TL、统计和有效参数。
+单个 maxWorkBytes 覆盖输入、转换、声压线程缓冲与后处理的同时存活量；不与 SDK 暂存、总结果或协议预算混用。
+求解器允许在本次调用内创建并回收线程，停止检查不读取墙上时钟，bad_alloc 传播到 Runtime。
+SDK、合同、求解器和编解码分别构建，内部目标保持 PIC/隐藏符号，仅既有 SDK 对外安装。
 
 0..360 经度的数据在经度 0 处规范化到首列；原函数曾映射到 360 再夹到末列。
 这项接缝修正与六组原采样对照分开说明，不声明所有边界与旧错误行为等价。

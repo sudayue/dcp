@@ -5,7 +5,7 @@
 #include <variant>
 #include <vector>
 
-#include "acoustic/SectionResult.h"
+#include "Protocol/Acoustic/SectionMessages.h"
 #include "dcp/acoustic/CalculationError.h"
 #include "dcp/acoustic/TlResult.h"
 
@@ -21,17 +21,18 @@ struct ExpectedSection
     double frequencyHz;
     double sourceDepthM;
     ReceiverGrid grid;
-    SolverParameters solver;
+    SolverParameters effectiveParameters;
     std::vector<DataSourceRecord> provenance;
     std::string preparationRule;
     std::vector<std::string> warnings;
 };
-ExpectedSection ExpectSection(const SectionTask& task);
-std::optional<CalculationError> ValidateSectionResult(const SectionResult& result, const ExpectedSection& expected);
+std::optional<CalculationError> ValidateSectionResult(
+    const SectionResultMessage& result, const ExpectedSection& expected
+);
 /** @brief 按任务关联归位；配对只在相同实际网格与来源下逐点平均，缺失/重复返回失败。 */
 std::variant<TlResult, CalculationError> AssembleResults(
     std::string calculationId, CalculationMode mode, ImplementationInfo implementation,
-    std::vector<SectionResult> results, std::size_t sectionCount
+    std::vector<SectionResultMessage> results, std::size_t sectionCount
 );
 }  // namespace dcp::acoustic
 

@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <limits>
 
+#include "acoustic/InputContract.h"
+
 namespace dcp::acoustic {
 std::optional<CalculationError> ValidateRequest(const TlRequest& request)
 {
@@ -71,13 +73,17 @@ std::variant<std::vector<PlannedTask>, CalculationError> PlanTasks(
     const double ranges = std::floor(request.maxRangeM / request.rangeStepM) + 1.0;
     const double depths = std::floor(maximumDepthM / request.depthStepM) + 1.0;
     const std::size_t roles = request.mode == CalculationMode::kSingle ? 1 : 2;
-    const double taskCount = static_cast<double>(request.bearingsDeg.size() * roles);
-    // 保留全部角色结果；顺序下载期间另预留 HTTP 字节、protobuf 扩容和转换数组的临时副本。
-    // 四份额外预留覆盖 RepeatedField 的几何扩容；轴、来源、参数与告警再保留 32 KiB/份。
-    const double reservation = (taskCount + 4.0) * (8.0 * ranges * depths + 8.0 * (ranges + depths) + 32768.0);
-    if (!std::isfinite(maximumDepthM) || maximumDepthM <= 0.0 || maximumDepthM > 100000.0 ||
-        !std::isfinite(reservation) || ranges > 65536.0 || depths > 65536.0 || ranges * depths > 2097152.0 ||
-        reservation > static_cast<double>(maxResultBytes)) {
+    if (!std::isfinite(maximumDepthM) || maximumDepthM <= 0.0 || maximumDepthM > 100000.0 || !std::isfinite(ranges) ||
+        !std::isfinite(depths) || ranges > 65536.0 || depths > 65536.0) {
+        return CalculationError{CalculationErrorCode::kCapacity, "按所选声速覆盖深度预留的总结果或单断面网格超过预算"};
+    }
+    const ReceiverGrid grid{0.0, request.maxRangeM, static_cast<std::size_t>(ranges),
+                            0.0, maximumDepthM,     static_cast<std::size_t>(depths)};
+    const auto fieldBytes = InputContract::ResultBytes(grid);
+    const auto taskCount = request.bearingsDeg.size() * roles;
+    // 保留全部角色结果；四份额外预留覆盖 HTTP 字节、protobuf 扩容和转换数组。
+    // 来源、参数与告警另留 32 KiB/份；用除法比较避免总量乘法溢出。
+    if (!fieldBytes || *fieldBytes + 32768 > maxResultBytes / (taskCount + 4)) {
         return CalculationError{CalculationErrorCode::kCapacity, "按所选声速覆盖深度预留的总结果或单断面网格超过预算"};
     }
     std::vector<PlannedTask> result;

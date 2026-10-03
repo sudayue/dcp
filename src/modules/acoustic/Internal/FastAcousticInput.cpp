@@ -1,0 +1,258 @@
+#include "FastAcousticInput.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <stdexcept>
+#include <utility>
+
+#include "Engine/Attenuation.h"
+#include "Engine/Boundary.h"
+#include "Engine/Interpolation.h"
+#include "Engine/SoundSpeed.h"
+#include "Engine/VerticalArray.h"
+#include "FastAcousticInputState.h"
+#include "acoustic/InputContract.h"
+
+namespace dcp::acoustic {
+namespace {
+template <class TEnum, class TValue, std::size_t Size>
+TValue MapEnum(TEnum value, const std::array<TValue, Size>& choices)
+{
+    const auto index = static_cast<std::size_t>(value);
+    return choices[index];
+}
+engine::VectorXd ToEigen(const std::vector<double>& values)
+{
+    return Eigen::Map<const Eigen::VectorXd>(values.data(), static_cast<Eigen::Index>(values.size()));
+}
+void SetHalfSpace(engine::HSInfo& halfSpace, const BottomMaterial& material, double depth)
+{
+    halfSpace.depth = depth;
+    halfSpace.alphaR = material.compressionalSpeedMps;
+    halfSpace.alphaI = material.compressionalAttenuationDbPerWavelength;
+    halfSpace.betaR = material.shearSpeedMps;
+    halfSpace.betaI = material.shearAttenuationDbPerWavelength;
+    halfSpace.rho = material.densityGPerCm3;
+    halfSpace.bc = engine::BoundaryCondition::kHalfSpace;
+}
+engine::HSInfo2 MaterialAt(const BottomMaterial& material, double depth, engine::EngineParameters& params)
+{
+    engine::HSInfo2 output{};
+    output.depth = depth;
+    output.alphaR = material.compressionalSpeedMps;
+    output.alphaI = material.compressionalAttenuationDbPerWavelength;
+    output.betaR = material.shearSpeedMps;
+    output.betaI = material.shearAttenuationDbPerWavelength;
+    output.rho = material.densityGPerCm3;
+    output.cP = engine::ComplexSoundSpeed(output.alphaR, output.alphaI, params.freqinfo->freq, params.attenUnit);
+    output.cS = engine::ComplexSoundSpeed(output.betaR, output.betaI, params.freqinfo->freq, params.attenUnit);
+    return output;
+}
+void SetBoundary(engine::EngineParameters& params, const AcousticMedium& environment, const SolverParameters& solver)
+{
+    params.attenUnit = MapEnum(
+        solver.absorptionModel,
+        std::array{
+            engine::AttenuationMode::kDbPerWavelength, engine::AttenuationMode::kDbPerLambdaThorpe,
+            engine::AttenuationMode::kDbPerLambdaFrancGarr
+        }
+    );
+    params.ft = 1000.0;
+    params.bdry->top.hs.depth = 0.0;
+    auto& bottom = params.bdry->bot.hs;
+    SetHalfSpace(bottom, environment.bottomMaterials.front(), environment.bathymetry.waterDepthM.back());
+    bottom.cP = engine::ComplexSoundSpeed(bottom.alphaR, bottom.alphaI, params.freqinfo->freq, params.attenUnit);
+    bottom.cS = engine::ComplexSoundSpeed(bottom.betaR, bottom.betaI, params.freqinfo->freq, params.attenUnit);
+    params.natiPts = 2;
+    params.top.resize(1, 2);
+    params.top(0).x = engine::Vector2d(-engine::kInfiniteRange, 0.0);
+    params.top(1).x = engine::Vector2d(engine::kInfiniteRange, 0.0);
+    params.atiType = engine::BoundaryShapeMode::kNone;
+    const auto& bathymetry = environment.bathymetry;
+    if (bathymetry.rangeM.empty()) {
+        params.nbtyPts = 2;
+        params.bot.resize(1, 2);
+        params.bot(0).x = engine::Vector2d(-engine::kInfiniteRange, bottom.depth);
+        params.bot(1).x = engine::Vector2d(engine::kInfiniteRange, bottom.depth);
+        params.btyType = engine::BoundaryShapeMode::kNone;
+    } else {
+        const auto count = bathymetry.rangeM.size();
+        params.nbtyPts = static_cast<int>(count + 2);
+        params.bot.resize(1, params.nbtyPts);
+        for (std::size_t index = 0; index < count; ++index) {
+            auto& point = params.bot(static_cast<Eigen::Index>(index + 1));
+            point.x = engine::Vector2d(bathymetry.rangeM[index], bathymetry.waterDepthM[index]);
+            const auto& material = environment.bottomRangeM.empty() ? environment.bottomMaterials.front()
+                                                                    : environment.bottomMaterials[index];
+            point.hs = MaterialAt(material, bathymetry.waterDepthM[index], params);
+        }
+        params.bot(0) = params.bot(1);
+        params.bot(0).x.x() = -engine::kInfiniteRange;
+        params.bot(params.nbtyPts - 1) = params.bot(params.nbtyPts - 2);
+        params.bot(params.nbtyPts - 1).x.x() = engine::kInfiniteRange;
+        params.btyType = environment.bottomRangeM.empty() ? engine::BoundaryShapeMode::kLinearShort
+                                                          : engine::BoundaryShapeMode::kLinearLong;
+    }
+    engine::ComputeBdryTangentNormal(params);
+}
+}  // namespace
+
+FastAcousticInput::FastAcousticInput(std::unique_ptr<Impl> impl)
+    : m_impl(std::move(impl))
+{
+}
+FastAcousticInput::~FastAcousticInput() = default;
+FastAcousticInput::FastAcousticInput(FastAcousticInput&&) noexcept = default;
+FastAcousticInput& FastAcousticInput::operator=(FastAcousticInput&&) noexcept = default;
+
+std::variant<FastAcousticInput, SolverFailure> FastAcousticInput::Prepare(
+    const SectionInput& input, const InputContract& contract
+)
+{
+    try {
+        auto impl = std::make_unique<Impl>();
+        impl->reservedInputBytes = contract.ownedInputBytes + contract.conversionBytes;
+        auto& params = impl->parameters;
+        auto& result = impl->result;
+        result.effectiveParameters = contract.effectiveParameters;
+        impl->frequency.freq = input.frequencyHz;
+        impl->frequency.nfreq = 1;
+        using BeamKind = engine::BeamOptions::BeamKind;
+        using Width = engine::BeamOptions::BeamWidthKind;
+        using Curvature = engine::BeamOptions::BeamCurvatureKind;
+        using Run = engine::RunMode;
+        using Ssp = engine::SspMode;
+        auto& beam = impl->beam;
+        beam.beamType.SetBeamType(MapEnum(
+            input.solver.beamType,
+            std::array{
+                BeamKind::kGeometricCartesian, BeamKind::kGeometricRayCentered, BeamKind::kGaussianCartesian,
+                BeamKind::kGaussianRayCentered, BeamKind::kGaussianSimple, BeamKind::kCervenyCartesian,
+                BeamKind::kCervenyRayCentered
+            }
+        ));
+        beam.beamType.SetBeamWidthType(MapEnum(
+            input.solver.beamWidth,
+            std::array{Width::kMinimum, Width::kSpaceFilling, Width::kWKB, Width::kCerveny, Width::kNone}
+        ));
+        beam.beamType.SetBeamCurvatureType(
+            MapEnum(input.solver.beamCurvature, std::array{Curvature::kSingle, Curvature::kDouble, Curvature::kZero})
+        );
+        beam.beamType.SetBeamShiftType(
+            input.solver.beamShift ? engine::BeamOptions::BeamShiftKind::kShift
+                                   : engine::BeamOptions::BeamShiftKind::kNone
+        );
+        beam.runType =
+            MapEnum(input.solver.fieldMode, std::array{Run::kIncoherent, Run::kCoherent, Run::kSemiCoherent});
+        beam.sourceType = engine::SourceMode::kPoint;
+        beam.gridType = engine::GridMode::kRectangular;
+        // 原 JSON 入口 box/deltas 使用 float；保留这一有效参数量化。
+        beam.box.r = result.effectiveParameters.boxRangeM;
+        beam.box.z = result.effectiveParameters.boxDepthM;
+        beam.deltas = result.effectiveParameters.stepM;
+        beam.autoDeltas = contract.automaticStep;
+        beam.epsMultiplier = 1.0f;
+        beam.rLoop = 100.0f;
+        beam.nimage = 3;
+        beam.iBeamWindow = 5;
+        beam.component = ' ';
+        auto& pos = impl->positions;
+        pos.nSx = 1;
+        pos.nSy = 1;
+        pos.nRr = static_cast<int>(input.grid.rangeCount);
+        pos.nRz = static_cast<int>(input.grid.depthCount);
+        pos.nRzPerRange = pos.nRz;
+        pos.rr = ToEigen(InputContract::Axis(input.grid.startRangeM, input.grid.endRangeM, input.grid.rangeCount));
+        pos.rz = ToEigen(InputContract::Axis(input.grid.startDepthM, input.grid.endDepthM, input.grid.depthCount));
+        if (pos.nRr >= 2) {
+            pos.deltaR = pos.rr[pos.nRr - 1] - pos.rr[pos.nRr - 2];
+        }
+        auto& array = params.txVerticalArray;
+        array.enable = input.solver.verticalArray.enabled;
+        array.centerDepth = input.sourceDepthM;
+        array.elementSpacing = input.solver.verticalArray.elementSpacingM;
+        array.elementCount = static_cast<int>(input.solver.verticalArray.elementCount);
+        array.elementDepths = input.solver.verticalArray.elementDepthsM;
+        array.steerAngleDeg = input.solver.verticalArray.steeringAngleDeg;
+        array.normalizePower = input.solver.verticalArray.normalizePower;
+        array.phaseSign = input.solver.verticalArray.phaseSign;
+        if (array.enable) {
+            pos.sz = ToEigen(engine::BuildTxArrayDepths(array));
+        } else {
+            pos.sz = engine::VectorXd::Constant(1, input.sourceDepthM);
+        }
+        pos.nSz = static_cast<int>(pos.sz.size());
+        auto& angles = impl->angles;
+        angles.nalpha = static_cast<int>(input.solver.rayCount);
+        engine::Linspace(
+            result.effectiveParameters.minLaunchAngleDeg, result.effectiveParameters.maxLaunchAngleDeg, angles.nalpha,
+            angles.alpha
+        );
+        for (Eigen::Index index = 0; index < angles.alpha.size(); ++index) {
+            angles.alpha[index] *= engine::kDegRad;
+        }
+        angles.dalpha = (angles.alpha[angles.nalpha - 1] - angles.alpha[0]) / (angles.nalpha - 1);
+        auto& sound = impl->soundSpeed;
+        const auto& environmentSound = input.medium.soundSpeed;
+        sound.z = ToEigen(environmentSound.depthM);
+        sound.nPts = static_cast<int>(sound.z.size());
+        sound.nz = sound.nPts;
+        sound.rho = engine::VectorXd::Ones(sound.nPts);
+        sound.alphaI = engine::VectorXd::Zero(sound.nPts);
+        sound.betaR = engine::VectorXd::Zero(sound.nPts);
+        sound.betaI = engine::VectorXd::Zero(sound.nPts);
+        sound.attenUnit = MapEnum(
+            input.solver.absorptionModel,
+            std::array{
+                engine::AttenuationMode::kDbPerWavelength, engine::AttenuationMode::kDbPerLambdaThorpe,
+                engine::AttenuationMode::kDbPerLambdaFrancGarr
+            }
+        );
+        sound.type = MapEnum(
+            result.effectiveParameters.soundSpeedInterpolation,
+            std::array{Ssp::kLinear, Ssp::kN2Linear, Ssp::kPchip, Ssp::kCubic, Ssp::kQuad}
+        );
+        if (environmentSound.rangeM.empty()) {
+            sound.nr = 1;
+            sound.alphaR = ToEigen(environmentSound.speedMps);
+        } else {
+            sound.is2D = true;
+            sound.nr = static_cast<int>(environmentSound.rangeM.size());
+            sound.seg.r = ToEigen(environmentSound.rangeM);
+            sound.cMat.resize(sound.nPts, sound.nr);
+            for (int depthIndex = 0; depthIndex < sound.nPts; ++depthIndex) {
+                for (int rangeIndex = 0; rangeIndex < sound.nr; ++rangeIndex) {
+                    sound.cMat(depthIndex, rangeIndex) =
+                        environmentSound.speedMps[static_cast<std::size_t>(depthIndex) * sound.nr + rangeIndex];
+                }
+            }
+            sound.alphaR = sound.cMat.col(0);
+        }
+        SetBoundary(params, input.medium, input.solver);
+        params.bdry->bot.hs.bc = MapEnum(
+            input.solver.bottomBoundary,
+            std::array{
+                engine::BoundaryCondition::kHalfSpace, engine::BoundaryCondition::kVacuum,
+                engine::BoundaryCondition::kRigid
+            }
+        );
+        params.bdry->top.hs.bc = MapEnum(
+            input.solver.surfaceBoundary,
+            std::array{engine::BoundaryCondition::kVacuum, engine::BoundaryCondition::kRigid}
+        );
+        engine::PrepareSoundSpeed(params);
+        auto& pattern = impl->sourcePattern;
+        pattern.nsbpPts = 2;
+        pattern.theta.resize(2);
+        pattern.pat.resize(2);
+        pattern.theta << -180.0, 180.0;
+        pattern.pat << 1.0, 1.0;
+        return FastAcousticInput(std::move(impl));
+    } catch (const std::invalid_argument& failure) {
+        return SolverFailure{SolverFailureCode::kInvalidInput, failure.what()};
+    } catch (const std::runtime_error& failure) {
+        return SolverFailure{SolverFailureCode::kInvalidInput, failure.what()};
+    }
+}
+}  // namespace dcp::acoustic

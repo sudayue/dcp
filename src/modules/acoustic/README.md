@@ -1,13 +1,25 @@
-# acoustic — 声场业务
+# acoustic — 内存 TL 求解
 
-单断面任务/结果和 Codec 由 SDK 与插件共同消费。
-Preparation/ 从 EnvironmentReader 输出构造声场环境和有效参数，处理原尾部规则、观测、网格与箱体。
-Solver/ 接收已采样的内存环境，不依赖 HTTP、TaskClient、NetCDF 或 Global 部署目录。
-Solver/Engine/ 是原计算核心的最小闭包，来源映射在 SourceManifest.json。
+本模块接收自有数值断面 `SectionInput`，通过唯一入口
+`TlSolver::Solve(std::move(input), control)` 返回 `SectionField` 或 `SolverFailure`。
+输入转换、有限工作线程、工作内存预留和 TL 后处理均在本次调用内结束。
 
-公开 SDK 的角色拆分/Job 协调/结果汇总在 src/sdk/acoustic；具体 Execute 在 Builtin/acoustic_tl。
-数值基线与重放工具位于 test/acoustic/fixtures 和 reference，覆盖范围见各自 README。
+- `AcousticMedium` 拥有声速场、水深和显式底质，不借用环境读取对象。空声速距离轴表示一维剖面；空地形/底质轴分别表示一个常量值。
+- `InputContract` 是纯标准库合同：物理输入、维度、轴覆盖、实际坐标、原核浮点量化、自动步长和容量检查。SDK 与求解器复用同一规则；原请求与有效参数分开保存。
+- `SectionField` 拥有实际轴和深度主序 TL，索引为 `depthIndex * rangeM.size() + rangeIndex`。真实最小值与显示阈值分开返回。
+- `Internal/` 只由求解目标使用，包含引擎转换、线程声压与后处理；`Internal/Engine/SourceManifest.json` 保留原始版本和来源摘要。
 
-## 实现与所有权
+## 执行与失败
 
-AcousticEnvironmentPreparer 在单次调用内保存采样字段，私有方法完成读取、修正、有效参数和装配。Codec 编解码共用领域校验，解码不重新编码 protobuf。Trace 模块的 RayTrace 拥有一条射线的推进与 influence 状态，只借用固定参数和线程声压缓冲。射线分配、线程合并顺序和数值精度保持原合同。
+`SolverControl` 默认 1 个线程、256 MiB 工作预算，支持 1–8 个线程。
+预算覆盖接管输入的实际容量、转换存储、并行声压及后处理同时存活量；超预算在对应分配前拒绝。
+`shouldStop` 可被多个线程调用，必须线程安全。求解器不采样时钟，停止或异常返回前所有工作线程均结束。
+`std::bad_alloc` 传播到运行时异常边界；其他失败区分非法输入、输入转换容量、计算容量、取消和数值错误。
+
+## 依赖与消费者
+
+`dcp_acoustic_contract` 仅依赖标准库和现有公共值头；`dcp_acoustic_solver` 私有依赖 Eigen、Threads。
+消息身份、来源及 v1 编解码在 `src/platform/common/Protocol/Acoustic`；文件采样、观测和网格准备在
+`src/sdk/acoustic/Preparation`。SDK 不链接求解器，具体插件执行器直接调用 `Solve`。
+这些内部目标不单独安装，不新增公开 SDK。原核对照与重放工具位于 `test/acoustic/fixtures` 和 `reference`。
+1D PCHIP 原对照仍不具备重复性，本次没有扩大数值等价声明。

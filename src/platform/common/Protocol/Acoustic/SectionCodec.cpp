@@ -66,40 +66,37 @@ TEnum ReadEnum(std::uint32_t value, std::uint32_t count)
     }
     return static_cast<TEnum>(value);
 }
-template <class TValue>
-void CheckIdentity(const TValue& value)
+void CheckIdentity(const SectionIdentity& value, double frequencyHz, double sourceDepthM)
 {
     CheckText(value.calculationId, 128);
     CheckText(value.taskId, 128);
     ReadEnum<SourceRole>(static_cast<std::uint32_t>(value.sourceRole), 3);
-    if (!std::isfinite(value.bearingDeg) || !std::isfinite(value.frequencyHz) || !std::isfinite(value.sourceDepthM) ||
+    if (!std::isfinite(value.bearingDeg) || !std::isfinite(frequencyHz) || !std::isfinite(sourceDepthM) ||
         value.sectionIndex >= kMaxAxisPoints) {
         throw std::invalid_argument("断面关联字段或物理标量无效");
     }
 }
-template <class TValue>
-void WriteIdentity(const TValue& value, wire::SectionIdentity* output)
+void WriteIdentity(const SectionIdentity& value, double frequencyHz, double sourceDepthM, wire::SectionIdentity* output)
 {
-    CheckIdentity(value);
+    CheckIdentity(value, frequencyHz, sourceDepthM);
     output->set_calculation_id(value.calculationId);
     output->set_task_id(value.taskId);
     output->set_section_index(value.sectionIndex);
     output->set_source_role(static_cast<std::uint32_t>(value.sourceRole));
     output->set_bearing_deg(value.bearingDeg);
-    output->set_frequency_hz(value.frequencyHz);
-    output->set_source_depth_m(value.sourceDepthM);
+    output->set_frequency_hz(frequencyHz);
+    output->set_source_depth_m(sourceDepthM);
 }
-template <class TValue>
-void ReadIdentity(const wire::SectionIdentity& input, TValue& value)
+void ReadIdentity(const wire::SectionIdentity& input, SectionIdentity& value, double& frequencyHz, double& sourceDepthM)
 {
     value.calculationId = input.calculation_id();
     value.taskId = input.task_id();
     value.sectionIndex = ReadSize(input.section_index(), kMaxAxisPoints - 1);
     value.sourceRole = ReadEnum<SourceRole>(input.source_role(), 3);
     value.bearingDeg = input.bearing_deg();
-    value.frequencyHz = input.frequency_hz();
-    value.sourceDepthM = input.source_depth_m();
-    CheckIdentity(value);
+    frequencyHz = input.frequency_hz();
+    sourceDepthM = input.source_depth_m();
+    CheckIdentity(value, frequencyHz, sourceDepthM);
 }
 std::vector<double> ReadArray(
     const google::protobuf::RepeatedField<double>& input, std::size_t maximum = kMaxAxisPoints
@@ -209,8 +206,7 @@ SolverParameters ReadSolver(const wire::SolverParameters& value)
     return output;
 }
 void WriteProvenance(
-    const std::vector<environment::DataSourceRecord>& value,
-    google::protobuf::RepeatedPtrField<wire::DataSourceRecord>* output
+    const std::vector<DataSourceRecord>& value, google::protobuf::RepeatedPtrField<wire::DataSourceRecord>* output
 )
 {
     if (value.size() > kMaxProvenanceRecords) {
@@ -228,14 +224,12 @@ void WriteProvenance(
         encoded->set_observations_applied(record.observationsApplied);
     }
 }
-std::vector<environment::DataSourceRecord> ReadProvenance(
-    const google::protobuf::RepeatedPtrField<wire::DataSourceRecord>& value
-)
+std::vector<DataSourceRecord> ReadProvenance(const google::protobuf::RepeatedPtrField<wire::DataSourceRecord>& value)
 {
     if (static_cast<std::size_t>(value.size()) > kMaxProvenanceRecords) {
         throw std::invalid_argument("环境来源记录过多");
     }
-    std::vector<environment::DataSourceRecord> output;
+    std::vector<DataSourceRecord> output;
     output.reserve(value.size());
     for (const auto& record : value) {
         CheckText(record.dataset_id(), 256);
@@ -248,32 +242,32 @@ std::vector<environment::DataSourceRecord> ReadProvenance(
     }
     return output;
 }
-void CheckTaskShape(const SectionTask& task)
+void CheckTaskShape(const SectionInput& task, const PreparationRecord& preparation)
 {
     const auto& grid = task.grid;
     if (grid.rangeCount == 0 || grid.depthCount == 0 || grid.rangeCount > kMaxAxisPoints ||
         grid.depthCount > kMaxAxisPoints || grid.rangeCount > kMaxSectionGridCells / grid.depthCount) {
         throw std::invalid_argument("接收网格为空或超出支持规模");
     }
-    const auto& speed = task.environment.soundSpeed;
+    const auto& speed = task.medium.soundSpeed;
     const auto ranges = std::max<std::size_t>(1, speed.rangeM.size());
     if (speed.depthM.size() < 2 || speed.depthM.size() > kMaxAxisPoints || ranges > kMaxAxisPoints ||
         ranges > kMaxSectionGridCells / speed.depthM.size() || speed.speedMps.size() != speed.depthM.size() * ranges) {
         throw std::invalid_argument("声速矩阵维度不一致或超限");
     }
-    const auto& bathymetry = task.environment.bathymetry;
-    const auto bottomCount = task.environment.bottomMaterials.size();
+    const auto& bathymetry = task.medium.bathymetry;
+    const auto bottomCount = task.medium.bottomMaterials.size();
     if (bathymetry.waterDepthM.size() != std::max<std::size_t>(1, bathymetry.rangeM.size()) ||
         bathymetry.rangeM.size() > kMaxAxisPoints || bottomCount == 0 || bottomCount > kMaxAxisPoints ||
-        (task.environment.bottomRangeM.empty() && bottomCount != 1) ||
-        (!task.environment.bottomRangeM.empty() &&
-         (task.environment.bottomRangeM != bathymetry.rangeM || bottomCount != bathymetry.rangeM.size()))) {
+        (task.medium.bottomRangeM.empty() && bottomCount != 1) ||
+        (!task.medium.bottomRangeM.empty() &&
+         (task.medium.bottomRangeM != bathymetry.rangeM || bottomCount != bathymetry.rangeM.size()))) {
         throw std::invalid_argument("地形或底质剖面维度不一致或超限");
     }
-    CheckText(task.environment.preparationRule, 128);
-    CheckWarnings(task.environment.warnings);
+    CheckText(preparation.preparationRule, 128);
+    CheckWarnings(preparation.warnings);
 }
-void CheckResult(const SectionResult& result)
+void CheckResult(const SectionField& result, const PreparationRecord& preparation)
 {
     CheckFinite(result.rangeM, kMaxAxisPoints);
     CheckFinite(result.depthM, kMaxAxisPoints);
@@ -289,8 +283,8 @@ void CheckResult(const SectionResult& result)
         result.minTlDb != *std::min_element(result.tlDb.begin(), result.tlDb.end())) {
         throw std::invalid_argument("TL 结果的实际坐标、矩阵或统计值不一致");
     }
-    CheckText(result.preparationRule, 128);
-    CheckWarnings(result.warnings);
+    CheckText(preparation.preparationRule, 128);
+    CheckWarnings(preparation.warnings);
 }
 template <class TMessage>
 TMessage Parse(std::string_view bytes)
@@ -324,31 +318,33 @@ std::string Serialize(const TMessage& value)
 }
 }  // namespace
 
-std::variant<std::string, SectionCodecFailure> SectionCodec::EncodeTask(const SectionTask& task)
+std::variant<std::string, SectionCodecFailure> SectionCodec::EncodeTask(
+    const SectionIdentity& identity, const PreparationRecord& preparation, const SectionInput& input
+)
 {
     try {
-        CheckTaskShape(task);
+        CheckTaskShape(input, preparation);
         wire::SectionTask output;
         output.set_protocol_version(kSectionProtocolVersion);
-        WriteIdentity(task, output.mutable_identity());
+        WriteIdentity(identity, input.frequencyHz, input.sourceDepthM, output.mutable_identity());
         auto* grid = output.mutable_grid();
-        grid->set_start_range_m(task.grid.startRangeM);
-        grid->set_end_range_m(task.grid.endRangeM);
-        grid->set_range_count(task.grid.rangeCount);
-        grid->set_start_depth_m(task.grid.startDepthM);
-        grid->set_end_depth_m(task.grid.endDepthM);
-        grid->set_depth_count(task.grid.depthCount);
-        WriteSolver(task.solver, output.mutable_solver());
+        grid->set_start_range_m(input.grid.startRangeM);
+        grid->set_end_range_m(input.grid.endRangeM);
+        grid->set_range_count(input.grid.rangeCount);
+        grid->set_start_depth_m(input.grid.startDepthM);
+        grid->set_end_depth_m(input.grid.endDepthM);
+        grid->set_depth_count(input.grid.depthCount);
+        WriteSolver(input.solver, output.mutable_solver());
         auto* environment = output.mutable_environment();
         auto* speed = environment->mutable_sound_speed();
-        WriteArray(task.environment.soundSpeed.rangeM, speed->mutable_range_m());
-        WriteArray(task.environment.soundSpeed.depthM, speed->mutable_depth_m());
-        WriteArray(task.environment.soundSpeed.speedMps, speed->mutable_speed_mps(), kMaxSectionGridCells);
+        WriteArray(input.medium.soundSpeed.rangeM, speed->mutable_range_m());
+        WriteArray(input.medium.soundSpeed.depthM, speed->mutable_depth_m());
+        WriteArray(input.medium.soundSpeed.speedMps, speed->mutable_speed_mps(), kMaxSectionGridCells);
         auto* bathymetry = environment->mutable_bathymetry();
-        WriteArray(task.environment.bathymetry.rangeM, bathymetry->mutable_range_m());
-        WriteArray(task.environment.bathymetry.waterDepthM, bathymetry->mutable_water_depth_m());
-        WriteArray(task.environment.bottomRangeM, environment->mutable_bottom_range_m());
-        for (const auto& material : task.environment.bottomMaterials) {
+        WriteArray(input.medium.bathymetry.rangeM, bathymetry->mutable_range_m());
+        WriteArray(input.medium.bathymetry.waterDepthM, bathymetry->mutable_water_depth_m());
+        WriteArray(input.medium.bottomRangeM, environment->mutable_bottom_range_m());
+        for (const auto& material : input.medium.bottomMaterials) {
             auto* bottom = environment->add_bottom_materials();
             bottom->set_compressional_speed_mps(material.compressionalSpeedMps);
             bottom->set_compressional_attenuation_db_per_wavelength(material.compressionalAttenuationDbPerWavelength);
@@ -356,9 +352,9 @@ std::variant<std::string, SectionCodecFailure> SectionCodec::EncodeTask(const Se
             bottom->set_shear_attenuation_db_per_wavelength(material.shearAttenuationDbPerWavelength);
             bottom->set_density_g_per_cm3(material.densityGPerCm3);
         }
-        WriteProvenance(task.environment.provenance, environment->mutable_provenance());
-        environment->set_preparation_rule(task.environment.preparationRule);
-        for (const auto& warning : task.environment.warnings) {
+        WriteProvenance(preparation.provenance, environment->mutable_provenance());
+        environment->set_preparation_rule(preparation.preparationRule);
+        for (const auto& warning : preparation.warnings) {
             environment->add_warnings(warning);
         }
         return Serialize(output);
@@ -368,7 +364,7 @@ std::variant<std::string, SectionCodecFailure> SectionCodec::EncodeTask(const Se
         return SectionCodecFailure{failure.what()};
     }
 }
-std::variant<SectionTask, SectionCodecFailure> SectionCodec::DecodeTask(std::string_view bytes)
+std::variant<SectionTaskMessage, SectionCodecFailure> SectionCodec::DecodeTask(std::string_view bytes)
 {
     try {
         const auto input = Parse<wire::SectionTask>(bytes);
@@ -376,58 +372,62 @@ std::variant<SectionTask, SectionCodecFailure> SectionCodec::DecodeTask(std::str
             !input.environment().has_sound_speed() || !input.environment().has_bathymetry()) {
             throw std::invalid_argument("声场任务缺少网格、求解参数或环境");
         }
-        SectionTask task;
-        ReadIdentity(input.identity(), task);
+        SectionTaskMessage message;
+        auto& task = message.input;
+        auto& preparation = message.preparation;
+        ReadIdentity(input.identity(), message.identity, task.frequencyHz, task.sourceDepthM);
         const auto& grid = input.grid();
         task.grid = {grid.start_range_m(), grid.end_range_m(), ReadSize(grid.range_count(), kMaxAxisPoints),
                      grid.start_depth_m(), grid.end_depth_m(), ReadSize(grid.depth_count(), kMaxAxisPoints)};
         task.solver = ReadSolver(input.solver());
         const auto& environment = input.environment();
         const auto& speed = environment.sound_speed();
-        task.environment.soundSpeed = {
+        task.medium.soundSpeed = {
             ReadArray(speed.range_m()), ReadArray(speed.depth_m()), ReadArray(speed.speed_mps(), kMaxSectionGridCells)
         };
         const auto& bathymetry = environment.bathymetry();
-        task.environment.bathymetry = {ReadArray(bathymetry.range_m()), ReadArray(bathymetry.water_depth_m())};
-        task.environment.bottomRangeM = ReadArray(environment.bottom_range_m());
+        task.medium.bathymetry = {ReadArray(bathymetry.range_m()), ReadArray(bathymetry.water_depth_m())};
+        task.medium.bottomRangeM = ReadArray(environment.bottom_range_m());
         if (static_cast<std::size_t>(environment.bottom_materials_size()) > kMaxAxisPoints) {
             throw std::invalid_argument("底质剖面超限");
         }
-        task.environment.bottomMaterials.reserve(environment.bottom_materials_size());
+        task.medium.bottomMaterials.reserve(environment.bottom_materials_size());
         for (const auto& material : environment.bottom_materials()) {
-            task.environment.bottomMaterials.push_back(
+            task.medium.bottomMaterials.push_back(
                 {material.compressional_speed_mps(), material.compressional_attenuation_db_per_wavelength(),
                  material.shear_speed_mps(), material.shear_attenuation_db_per_wavelength(),
                  material.density_g_per_cm3()}
             );
         }
-        task.environment.provenance = ReadProvenance(environment.provenance());
-        task.environment.preparationRule = environment.preparation_rule();
-        task.environment.warnings = ReadWarnings(environment.warnings());
-        CheckTaskShape(task);
-        return task;
+        preparation.provenance = ReadProvenance(environment.provenance());
+        preparation.preparationRule = environment.preparation_rule();
+        preparation.warnings = ReadWarnings(environment.warnings());
+        CheckTaskShape(task, preparation);
+        return message;
     } catch (const std::bad_alloc&) {
         throw;
     } catch (const std::exception& failure) {
         return SectionCodecFailure{failure.what()};
     }
 }
-std::variant<std::string, SectionCodecFailure> SectionCodec::EncodeResult(const SectionResult& result)
+std::variant<std::string, SectionCodecFailure> SectionCodec::EncodeResult(const SectionResultMessage& message)
 {
     try {
-        CheckResult(result);
+        const auto& result = message.field;
+        const auto& preparation = message.preparation;
+        CheckResult(result, preparation);
         wire::SectionResult output;
         output.set_protocol_version(kSectionProtocolVersion);
-        WriteIdentity(result, output.mutable_identity());
+        WriteIdentity(message.identity, message.frequencyHz, message.sourceDepthM, output.mutable_identity());
         WriteArray(result.rangeM, output.mutable_range_m());
         WriteArray(result.depthM, output.mutable_depth_m());
         WriteArray(result.tlDb, output.mutable_tl_db(), kMaxSectionGridCells);
         output.set_min_tl_db(result.minTlDb);
         output.set_display_min_tl_db(result.displayMinTlDb);
         WriteSolver(result.effectiveParameters, output.mutable_effective_parameters());
-        WriteProvenance(result.provenance, output.mutable_provenance());
-        output.set_preparation_rule(result.preparationRule);
-        for (const auto& warning : result.warnings) {
+        WriteProvenance(preparation.provenance, output.mutable_provenance());
+        output.set_preparation_rule(preparation.preparationRule);
+        for (const auto& warning : preparation.warnings) {
             output.add_warnings(warning);
         }
         return Serialize(output);
@@ -437,26 +437,28 @@ std::variant<std::string, SectionCodecFailure> SectionCodec::EncodeResult(const 
         return SectionCodecFailure{failure.what()};
     }
 }
-std::variant<SectionResult, SectionCodecFailure> SectionCodec::DecodeResult(std::string_view bytes)
+std::variant<SectionResultMessage, SectionCodecFailure> SectionCodec::DecodeResult(std::string_view bytes)
 {
     try {
         const auto input = Parse<wire::SectionResult>(bytes);
         if (!input.has_effective_parameters()) {
             throw std::invalid_argument("声场结果缺少实际求解参数");
         }
-        SectionResult result;
-        ReadIdentity(input.identity(), result);
+        SectionResultMessage message;
+        auto& result = message.field;
+        auto& preparation = message.preparation;
+        ReadIdentity(input.identity(), message.identity, message.frequencyHz, message.sourceDepthM);
         result.rangeM = ReadArray(input.range_m());
         result.depthM = ReadArray(input.depth_m());
         result.tlDb = ReadArray(input.tl_db(), kMaxSectionGridCells);
         result.minTlDb = input.min_tl_db();
         result.displayMinTlDb = input.display_min_tl_db();
         result.effectiveParameters = ReadSolver(input.effective_parameters());
-        result.provenance = ReadProvenance(input.provenance());
-        result.preparationRule = input.preparation_rule();
-        result.warnings = ReadWarnings(input.warnings());
-        CheckResult(result);
-        return result;
+        preparation.provenance = ReadProvenance(input.provenance());
+        preparation.preparationRule = input.preparation_rule();
+        preparation.warnings = ReadWarnings(input.warnings());
+        CheckResult(result, preparation);
+        return message;
     } catch (const std::bad_alloc&) {
         throw;
     } catch (const std::exception& failure) {

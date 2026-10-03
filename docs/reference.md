@@ -212,6 +212,19 @@ Worker 内存 PluginDirectory 是活实例/租约权威，Master 根据活 Worke
 公开头不含 protobuf、Eigen、NetCDF 或 brpc。详细请求、返回、并发、错误和预算见 [SDK 手册](acoustic-sdk.md)。
 内部 modules/environment 与 modules/acoustic 可以由明确消费者链接，首期没有独立环境或求解 SDK 安装承诺。
 
+内部内存求解入口为 `TlSolver::Solve(SectionInput, SolverControl)`，返回
+`std::variant<SectionField, SolverFailure>`。推荐移动输入；返回值拥有全部实际轴与深度主序 TL。
+控制默认 1 线程/256 MiB，最大 8 线程；shouldStop 必须线程安全，所有线程在返回前回收。
+`kInvalidInput` / `kInputCapacityExceeded` 映射插件 InvalidArgument；
+`kWorkCapacityExceeded` / `kNumericalError` 映射 ExecutionFailed；`kCanceled` 按外围期限映射 Timeout/Unavailable。
+`std::bad_alloc` 仍由插件运行时异常边界处理。
+
+`dcp_acoustic_contract` 为纯数值值类型及共享输入规则，`dcp_acoustic_solver` 为私有引擎实现，
+`dcp_acoustic_codec` 为 common/Protocol/Acoustic 的业务消息编解码，`dcp_acoustic_preparation` 为 SDK 环境准备。
+任务频率/源深度在 C++ 中仅由 SectionInput 持有；结果消息保留相应请求标量与独立 SectionField。
+v1 protobuf 的字段编号、含义、operation 和 schema 均保持不变。
+
+
 ## 7. 发布包、安装与控制
 
 ```bash

@@ -5,8 +5,8 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
-#include "acoustic/Codec/SectionCodec.h"
-#include "acoustic/SectionTestSupport.h"
+#include "Protocol/Acoustic/SectionCodec.h"
+#include "acoustic/MessageTestSupport.h"
 #include "plugins/Builtin/acoustic_tl/AcousticTlExecutor.h"
 
 namespace {
@@ -20,7 +20,7 @@ TEST(AcousticTlExecutorTest, ComputesExactReferenceAndReturnsBinaryBusinessSchem
     nlohmann::json reference;
     stream >> reference;
     const auto task = test_support::TaskFromReference(reference.at("input"));
-    const auto bytes = SectionCodec::EncodeTask(task);
+    const auto bytes = SectionCodec::EncodeTask(task.identity, task.preparation, task.input);
     ASSERT_TRUE(std::holds_alternative<std::string>(bytes));
     plugin::AcousticTlExecutor executor;
     plugin::ExecutionRequest request{
@@ -34,10 +34,10 @@ TEST(AcousticTlExecutorTest, ComputesExactReferenceAndReturnsBinaryBusinessSchem
     EXPECT_EQ(result.Result().schemaId, kSectionResultSchema);
     EXPECT_EQ(result.Result().encoding, execution_contract::PayloadEncoding::kProtobuf);
     const auto decoded = SectionCodec::DecodeResult(result.ResultData());
-    ASSERT_TRUE(std::holds_alternative<SectionResult>(decoded));
-    const auto& output = std::get<SectionResult>(decoded);
-    EXPECT_EQ(output.tlDb, reference.at("expected").at("tlDb").get<std::vector<double>>());
-    EXPECT_EQ(output.rangeM, reference.at("expected").at("rangeM").get<std::vector<double>>());
+    ASSERT_TRUE(std::holds_alternative<SectionResultMessage>(decoded));
+    const auto& output = std::get<SectionResultMessage>(decoded);
+    EXPECT_EQ(output.field.tlDb, reference.at("expected").at("tlDb").get<std::vector<double>>());
+    EXPECT_EQ(output.field.rangeM, reference.at("expected").at("rangeM").get<std::vector<double>>());
     plugin::PluginExecutionContext limited;
     limited.maxResultBytes = 1;
     EXPECT_EQ(executor.Execute(request, limited).Code(), ExecutionCode::kInvalidArgument);
@@ -46,6 +46,36 @@ TEST(AcousticTlExecutorTest, ComputesExactReferenceAndReturnsBinaryBusinessSchem
     EXPECT_EQ(executor.Execute(request, limited).Code(), ExecutionCode::kUnavailable);
     request.input.encoding = execution_contract::PayloadEncoding::kJson;
     EXPECT_EQ(executor.Execute(request, {}).Code(), ExecutionCode::kInvalidArgument);
+}
+TEST(AcousticTlExecutorTest, KeepsInvalidInputWorkCapacityAndDeadlineFailureMappings)
+{
+    std::ifstream stream(std::string(DCP_ACOUSTIC_FIXTURE_DIRECTORY) + "/Incoherent.json");
+    const auto reference = nlohmann::json::parse(stream);
+    auto task = test_support::TaskFromReference(reference.at("input"));
+    plugin::AcousticTlExecutor executor;
+    const auto execute = [&](const plugin::PluginExecutionContext& context) {
+        const auto bytes = SectionCodec::EncodeTask(task.identity, task.preparation, task.input);
+        plugin::ExecutionRequest request{
+            "failure-case",
+            std::string(kTlOperation),
+            {std::string(kSectionTaskSchema), 1, execution_contract::PayloadEncoding::kProtobuf,
+             std::get<std::string>(bytes)}
+        };
+        return executor.Execute(request, context).Code();
+    };
+    task.input.sourceDepthM = 99999.0;
+    EXPECT_EQ(execute({}), ExecutionCode::kInvalidArgument);
+    task = test_support::TaskFromReference(reference.at("input"));
+    task.input.grid.rangeCount = 2048;
+    task.input.grid.depthCount = 1024;
+    task.input.solver.verticalArray.enabled = true;
+    task.input.solver.verticalArray.elementCount = 64;
+    EXPECT_EQ(execute({}), ExecutionCode::kExecutionFailed);
+    task = test_support::TaskFromReference(reference.at("input"));
+    plugin::PluginExecutionContext deadline;
+    deadline.deadline = std::chrono::steady_clock::now();
+    deadline.stopRequested = [] { return true; };
+    EXPECT_EQ(execute(deadline), ExecutionCode::kTimeout);
 }
 TEST(AcousticTlExecutorTest, DescribesBuiltinSourceWithSamePlatformExecutionContract)
 {

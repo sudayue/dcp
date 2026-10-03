@@ -10,7 +10,7 @@
 #include <nlohmann/json.hpp>
 
 #include "Identity/Uuid.h"
-#include "acoustic/Codec/SectionCodec.h"
+#include "Protocol/Acoustic/SectionCodec.h"
 
 namespace dcp::acoustic {
 namespace {

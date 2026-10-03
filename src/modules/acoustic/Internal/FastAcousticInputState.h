@@ -3,14 +3,14 @@
 
 #include "Engine/EngineParameters.h"
 #include "FastAcousticInput.h"
-#include "acoustic/SectionResult.h"
+#include "acoustic/SectionField.h"
 
 namespace dcp::acoustic {
 /** @brief 每次求解独占的参数值；引擎中的指针仅借用同一对象的值成员。 */
 struct FastAcousticInput::Impl
 {
     std::size_t reservedInputBytes = 0;
-    SectionResult result;
+    SectionField result;
     engine::FreqInfo frequency{};
     engine::Position positions{};
     engine::BeamStructure beam{};

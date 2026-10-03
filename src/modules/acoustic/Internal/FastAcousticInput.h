@@ -5,21 +5,10 @@
 #include <string>
 #include <variant>
 
-#include "acoustic/SectionTask.h"
+#include "acoustic/InputContract.h"
+#include "acoustic/TlSolver.h"
 
 namespace dcp::acoustic {
-enum class SolverFailureCode
-{
-    kInvalidInput,
-    kCapacityExceeded,
-    kCanceled,
-    kNumericalError
-};
-struct SolverFailure
-{
-    SolverFailureCode code;
-    std::string message;
-};
 /** @brief 已校验并完成原引擎预处理的内存输入；独占内部对象，可移动，不可复制。 */
 class FastAcousticInput final
 {
@@ -29,9 +18,9 @@ public:
     FastAcousticInput& operator=(FastAcousticInput&&) noexcept;
     FastAcousticInput(const FastAcousticInput&) = delete;
     FastAcousticInput& operator=(const FastAcousticInput&) = delete;
-    /** @brief 校验任务并建立求解不变量；预处理按 maxWorkBytes 预留，不访问文件或网络。 */
+    /** @brief 转换已检查的物理输入；仅供 TlSolver 在预算通过后使用，不重复建立物理不变量。 */
     static std::variant<FastAcousticInput, SolverFailure> Prepare(
-        const SectionTask& task, std::size_t maxWorkBytes = 256 * 1024 * 1024
+        const SectionInput& input, const InputContract& contract
     );
 
 private:

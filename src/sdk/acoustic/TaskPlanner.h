@@ -5,7 +5,7 @@
 #include <variant>
 #include <vector>
 
-#include "acoustic/SectionTask.h"
+#include "Protocol/Acoustic/SectionMessages.h"
 #include "dcp/acoustic/CalculationError.h"
 #include "dcp/acoustic/TlRequest.h"
 

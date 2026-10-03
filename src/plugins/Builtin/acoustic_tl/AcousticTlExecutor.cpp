@@ -5,8 +5,8 @@
 #include <utility>
 #include <variant>
 
-#include "acoustic/Codec/SectionCodec.h"
-#include "acoustic/Solver/TlSolver.h"
+#include "Protocol/Acoustic/SectionCodec.h"
+#include "acoustic/TlSolver.h"
 
 namespace dcp::plugin {
 using execution_contract::ExecutionCode;
@@ -25,32 +25,34 @@ ExecutionOutcome AcousticTlExecutor::Execute(const ExecutionRequest& request, co
     if (const auto* failure = std::get_if<acoustic::SectionCodecFailure>(&decoded)) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, failure->message);
     }
-    const auto& task = std::get<acoustic::SectionTask>(decoded);
-    const auto minimumBytes =
-        sizeof(double) * (task.grid.rangeCount * task.grid.depthCount + task.grid.rangeCount + task.grid.depthCount);
-    if (minimumBytes > context.maxResultBytes) {
+    auto& task = std::get<acoustic::SectionTaskMessage>(decoded);
+    const auto minimumBytes = acoustic::InputContract::ResultBytes(task.input.grid);
+    if (!minimumBytes || *minimumBytes > context.maxResultBytes) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "结果字节预算不足以容纳所请求的实际网格");
     }
-    auto prepared = acoustic::FastAcousticInput::Prepare(task);
-    if (const auto* failure = std::get_if<acoustic::SolverFailure>(&prepared)) {
-        return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, failure->message);
-    }
+    const auto frequencyHz = task.input.frequencyHz;
+    const auto sourceDepthM = task.input.sourceDepthM;
     acoustic::SolverControl control;
     control.maxThreads = std::min<std::size_t>(8, context.allowedThreads);
     control.shouldStop = context.stopRequested;
-    auto solved = acoustic::TlSolver::Solve(std::move(std::get<acoustic::FastAcousticInput>(prepared)), control);
+    auto solved = acoustic::TlSolver::Solve(std::move(task.input), control);
     if (const auto* failure = std::get_if<acoustic::SolverFailure>(&solved)) {
         if (failure->code == acoustic::SolverFailureCode::kCanceled) {
             const auto code = std::chrono::steady_clock::now() >= context.deadline ? ExecutionCode::kTimeout
                                                                                    : ExecutionCode::kUnavailable;
             return ExecutionOutcome::Failed(code, failure->message);
         }
-        if (failure->code == acoustic::SolverFailureCode::kInvalidInput) {
+        if (failure->code == acoustic::SolverFailureCode::kInvalidInput ||
+            failure->code == acoustic::SolverFailureCode::kInputCapacityExceeded) {
             return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, failure->message);
         }
         return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, failure->message);
     }
-    auto encoded = acoustic::SectionCodec::EncodeResult(std::get<acoustic::SectionResult>(solved));
+    acoustic::SectionResultMessage result{
+        std::move(task.identity), std::move(task.preparation), frequencyHz, sourceDepthM,
+        std::get<acoustic::SectionField>(std::move(solved))
+    };
+    auto encoded = acoustic::SectionCodec::EncodeResult(result);
     if (const auto* failure = std::get_if<acoustic::SectionCodecFailure>(&encoded)) {
         return ExecutionOutcome::Failed(ExecutionCode::kInternal, failure->message);
     }

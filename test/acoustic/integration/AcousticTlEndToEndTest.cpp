@@ -26,10 +26,10 @@
 
 #include "Identity/Uuid.h"
 #include "PortUtils.h"
-#include "acoustic/Codec/SectionCodec.h"
-#include "acoustic/Preparation/AcousticEnvironmentPreparer.h"
-#include "acoustic/SectionTestSupport.h"
-#include "acoustic/Solver/TlSolver.h"
+#include "Preparation/AcousticEnvironmentPreparer.h"
+#include "Protocol/Acoustic/SectionCodec.h"
+#include "acoustic/MessageTestSupport.h"
+#include "acoustic/TlSolver.h"
 #include "dcp/acoustic/AcousticClient.h"
 #include "master/App/MasterApp.h"
 #include "plugins/Builtin/acoustic_tl/AcousticTlExecutor.h"
@@ -207,17 +207,18 @@ protected:
         }
         return false;
     }
-    SectionTask Task(std::size_t index = 0) const
+    SectionTaskMessage Task(std::size_t index = 0) const
     {
         auto task = test_support::TaskFromReference(m_reference.at("input"));
-        task.taskId = "actual-section-" + std::to_string(index);
-        task.sectionIndex = index;
+        task.identity.taskId = "actual-section-" + std::to_string(index);
+        task.identity.sectionIndex = index;
         return task;
     }
-    Download Calculate(SectionTask task, std::size_t budget = 1024 * 1024, std::chrono::milliseconds timeout = 20s)
-        const
+    Download Calculate(
+        SectionTaskMessage task, std::size_t budget = 1024 * 1024, std::chrono::milliseconds timeout = 20s
+    ) const
     {
-        const auto bytes = SectionCodec::EncodeTask(task);
+        const auto bytes = SectionCodec::EncodeTask(task.identity, task.preparation, task.input);
         if (!std::holds_alternative<std::string>(bytes)) {
             throw std::runtime_error("测试任务编码失败");
         }
@@ -279,18 +280,18 @@ TEST_F(AcousticTlEndToEndTest, FormalHttpTwoRpcHopsReturnExactOriginalTlAndActua
     EXPECT_TRUE(IsValidUuid(instance));
     EXPECT_EQ(output.terminal.at("execution_receipt").at("plugin_instance_id"), instance);
     const auto result = SectionCodec::DecodeResult(output.response.body);
-    ASSERT_TRUE(std::holds_alternative<SectionResult>(result));
-    const auto& section = std::get<SectionResult>(result);
-    EXPECT_EQ(section.taskId, task.taskId);
-    EXPECT_EQ(section.tlDb, m_reference.at("expected").at("tlDb").get<std::vector<double>>());
-    EXPECT_EQ(section.rangeM, m_reference.at("expected").at("rangeM").get<std::vector<double>>());
-    EXPECT_EQ(section.depthM, m_reference.at("expected").at("depthM").get<std::vector<double>>());
+    ASSERT_TRUE(std::holds_alternative<SectionResultMessage>(result));
+    const auto& section = std::get<SectionResultMessage>(result);
+    EXPECT_EQ(section.identity.taskId, task.identity.taskId);
+    EXPECT_EQ(section.field.tlDb, m_reference.at("expected").at("tlDb").get<std::vector<double>>());
+    EXPECT_EQ(section.field.rangeM, m_reference.at("expected").at("rangeM").get<std::vector<double>>());
+    EXPECT_EQ(section.field.depthM, m_reference.at("expected").at("depthM").get<std::vector<double>>());
     EXPECT_FALSE(output.terminal.contains("result"));
 }
 TEST_F(AcousticTlEndToEndTest, InvalidPhysicalSourceAndInsufficientResultBudgetNeverReturnSuccess)
 {
     auto task = Task();
-    task.sourceDepthM = 2000.0;
+    task.input.sourceDepthM = 2000.0;
     const auto invalid = Calculate(task);
     EXPECT_EQ(invalid.terminal.at("state"), "failed");
     EXPECT_EQ(invalid.response.status, 409);
@@ -311,11 +312,11 @@ TEST_F(AcousticTlEndToEndTest, MultipleActualPluginProcessesPreserveOutOfOrderSe
     ASSERT_EQ(b.response.status, 200) << b.terminal.dump();
     const auto decodedA = SectionCodec::DecodeResult(a.response.body);
     const auto decodedB = SectionCodec::DecodeResult(b.response.body);
-    ASSERT_TRUE(std::holds_alternative<SectionResult>(decodedA));
-    ASSERT_TRUE(std::holds_alternative<SectionResult>(decodedB));
-    EXPECT_EQ(std::get<SectionResult>(decodedA).sectionIndex, 1U);
-    EXPECT_EQ(std::get<SectionResult>(decodedB).sectionIndex, 2U);
-    EXPECT_EQ(std::get<SectionResult>(decodedA).tlDb, std::get<SectionResult>(decodedB).tlDb);
+    ASSERT_TRUE(std::holds_alternative<SectionResultMessage>(decodedA));
+    ASSERT_TRUE(std::holds_alternative<SectionResultMessage>(decodedB));
+    EXPECT_EQ(std::get<SectionResultMessage>(decodedA).identity.sectionIndex, 1U);
+    EXPECT_EQ(std::get<SectionResultMessage>(decodedB).identity.sectionIndex, 2U);
+    EXPECT_EQ(std::get<SectionResultMessage>(decodedA).field.tlDb, std::get<SectionResultMessage>(decodedB).field.tlDb);
     EXPECT_NE(
         a.response.get_header_value("DCP-Plugin-Instance-Id"), b.response.get_header_value("DCP-Plugin-Instance-Id")
     );
@@ -349,37 +350,21 @@ TlRequest SyntheticSdkRequest(const dcp::test::AcousticEnvironmentFixture& envir
     request.environment = environment.Options();
     return request;
 }
-SectionResult LocalSection(const TlRequest& request, std::size_t index, double depth)
+SectionField LocalSection(const TlRequest& request, std::size_t index, double depth)
 {
     environment::EnvironmentReader reader;
     AcousticEnvironmentPreparer preparer(reader);
-    auto preparation = preparer.Prepare(
-        {request.longitudeDeg, request.latitudeDeg, request.bearingsDeg[index], request.maxRangeM}, request.environment,
-        request.rangeStepM, request.depthStepM, request.solver, {depth}
-    );
+    auto preparation = preparer.Prepare(request, index);
     if (const auto* failure = std::get_if<PreparationFailure>(&preparation)) {
         throw std::runtime_error(failure->message);
     }
-    auto prepared = std::get<PreparedEnvironment>(std::move(preparation));
-    SectionTask task;
-    task.calculationId = "local-comparison";
-    task.taskId = "local-" + std::to_string(index);
-    task.sectionIndex = index;
-    task.bearingDeg = request.bearingsDeg[index];
-    task.frequencyHz = request.frequencyHz;
-    task.sourceDepthM = depth;
-    task.grid = prepared.grid;
-    task.solver = prepared.solver;
-    task.environment = std::move(prepared.environment);
-    auto input = FastAcousticInput::Prepare(std::move(task));
-    if (const auto* failure = std::get_if<SolverFailure>(&input)) {
-        throw std::runtime_error(failure->message);
-    }
-    auto output = TlSolver::Solve(std::get<FastAcousticInput>(std::move(input)));
+    auto prepared = std::get<PreparedSection>(std::move(preparation));
+    prepared.input.sourceDepthM = depth;
+    auto output = TlSolver::Solve(std::move(prepared.input));
     if (const auto* failure = std::get_if<SolverFailure>(&output)) {
         throw std::runtime_error(failure->message);
     }
-    return std::get<SectionResult>(std::move(output));
+    return std::get<SectionField>(std::move(output));
 }
 TEST_F(AcousticTlEndToEndTest, SdkUsesFormalJobsAndReturnsOwnedResultsInRequestedOrder)
 {
@@ -499,6 +484,7 @@ TEST_F(AcousticTlEndToEndTest, SdkActAndMixPreservePairingWithArrayAndObservatio
     request.solver.verticalArray.enabled = true;
     request.solver.verticalArray.elementCount = 5;
     request.environment.observation = SoundSpeedObservation{{0.0, 100.0, 200.0}, {1500.0, 1501.0, 1502.0}, 3000.0, 0.7};
+    request.mode = CalculationMode::kAct;
     const auto transmit = LocalSection(request, 0, request.transmitDepthM);
     const auto receive = LocalSection(request, 0, request.receiveDepthM);
     std::vector<double> expected(transmit.tlDb.size());
@@ -642,38 +628,38 @@ TEST_F(AcousticTlEndToEndTest, DISABLED_ReportsSdkWindowWithRealEnvironment)
 // 人工容量证据：单独运行，不将绝对时间阈值作为共享 CI 门禁。
 TEST_F(AcousticTlEndToEndTest, DISABLED_ReportsIndependentDeclaredCapacityProfilesThroughFormalBinaryChain)
 {
-    std::vector<std::pair<std::string, SectionTask>> profiles;
+    std::vector<std::pair<std::string, SectionTaskMessage>> profiles;
     profiles.emplace_back("typical", Task(0));
     auto large = Task(1);
-    large.grid.rangeCount = 1024;
-    large.grid.depthCount = 256;
-    large.solver.rayCount = 31;
+    large.input.grid.rangeCount = 1024;
+    large.input.grid.depthCount = 256;
+    large.input.solver.rayCount = 31;
     profiles.emplace_back("large_grid", large);
-    large.grid.rangeCount = 2048;
-    large.grid.depthCount = 1024;
+    large.input.grid.rangeCount = 2048;
+    large.input.grid.depthCount = 1024;
     profiles.emplace_back("max_cells", large);
     auto rays = Task(2);
-    rays.grid = {0.0, 50.0, 8, 0.0, 150.0, 8};
-    rays.sourceDepthM = 50.0;
-    rays.solver.rayCount = 100000;
-    rays.solver.minLaunchAngleDeg = -1.0;
-    rays.solver.maxLaunchAngleDeg = 1.0;
-    rays.solver.stepM = 100.0;
-    rays.solver.boxRangeM = 1050.0;
-    rays.solver.boxDepthM = 650.0;
-    rays.environment.soundSpeed = {{}, {0.0, 650.0}, {1500.0, 1500.0}};
-    rays.environment.bathymetry = {{}, {150.0}};
+    rays.input.grid = {0.0, 50.0, 8, 0.0, 150.0, 8};
+    rays.input.sourceDepthM = 50.0;
+    rays.input.solver.rayCount = 100000;
+    rays.input.solver.minLaunchAngleDeg = -1.0;
+    rays.input.solver.maxLaunchAngleDeg = 1.0;
+    rays.input.solver.stepM = 100.0;
+    rays.input.solver.boxRangeM = 1050.0;
+    rays.input.solver.boxDepthM = 650.0;
+    rays.input.medium.soundSpeed = {{}, {0.0, 650.0}, {1500.0, 1500.0}};
+    rays.input.medium.bathymetry = {{}, {150.0}};
     profiles.emplace_back("max_rays_small_grid", rays);
     auto array = Task(3);
-    array.grid.rangeCount = 11;
-    array.grid.depthCount = 11;
-    array.solver.fieldMode = FieldMode::kCoherent;
-    array.solver.rayCount = 31;
-    array.solver.verticalArray.enabled = true;
-    array.solver.verticalArray.elementCount = 64;
+    array.input.grid.rangeCount = 11;
+    array.input.grid.depthCount = 11;
+    array.input.solver.fieldMode = FieldMode::kCoherent;
+    array.input.solver.rayCount = 31;
+    array.input.solver.verticalArray.enabled = true;
+    array.input.solver.verticalArray.elementCount = 64;
     profiles.emplace_back("max_elements_small_grid", array);
     for (auto& [name, task] : profiles) {
-        const auto encoded = SectionCodec::EncodeTask(task);
+        const auto encoded = SectionCodec::EncodeTask(task.identity, task.preparation, task.input);
         ASSERT_TRUE(std::holds_alternative<std::string>(encoded));
         const auto start = std::chrono::steady_clock::now();
         const auto output = Calculate(task, 32 * 1024 * 1024, 90s);
@@ -681,13 +667,16 @@ TEST_F(AcousticTlEndToEndTest, DISABLED_ReportsIndependentDeclaredCapacityProfil
         const auto elapsed =
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
         auto decoded = SectionCodec::DecodeResult(output.response.body);
-        ASSERT_TRUE(std::holds_alternative<SectionResult>(decoded));
-        EXPECT_EQ(std::get<SectionResult>(decoded).tlDb.size(), task.grid.rangeCount * task.grid.depthCount);
+        ASSERT_TRUE(std::holds_alternative<SectionResultMessage>(decoded));
+        EXPECT_EQ(
+            std::get<SectionResultMessage>(decoded).field.tlDb.size(),
+            task.input.grid.rangeCount * task.input.grid.depthCount
+        );
         const nlohmann::json report{
             {"profile", name},
-            {"cells", task.grid.rangeCount * task.grid.depthCount},
-            {"rays", task.solver.rayCount},
-            {"elements", task.solver.verticalArray.elementCount},
+            {"cells", task.input.grid.rangeCount * task.input.grid.depthCount},
+            {"rays", task.input.solver.rayCount},
+            {"elements", task.input.solver.verticalArray.elementCount},
             {"input_bytes", std::get<std::string>(encoded).size()},
             {"result_bytes", output.response.body.size()},
             {"elapsed_ms", elapsed.count()},

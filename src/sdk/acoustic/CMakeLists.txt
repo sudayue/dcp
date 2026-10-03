@@ -1,8 +1,16 @@
+add_library(dcp_acoustic_preparation STATIC Preparation/AcousticEnvironmentPreparer.cpp
+    Preparation/SoundSpeedAssimilation.cpp)
+target_include_directories(dcp_acoustic_preparation PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
+    ${PROJECT_SOURCE_DIR}/src/platform/common)
+target_link_libraries(dcp_acoustic_preparation PUBLIC dcp_acoustic_contract dcp_environment PRIVATE dcp::warnings)
+set_target_properties(dcp_acoustic_preparation PROPERTIES POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+
 find_package(Threads REQUIRED)
 
 add_library(dcp_acoustic_sdk_internal STATIC TaskPlanner.cpp ResultAssembler.cpp DcpJobClient.cpp)
 target_include_directories(dcp_acoustic_sdk_internal PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(dcp_acoustic_sdk_internal PUBLIC dcp_acoustic_contract PRIVATE dcp_identity httplib::httplib
+target_link_libraries(dcp_acoustic_sdk_internal PUBLIC dcp_acoustic_codec PRIVATE dcp_identity httplib::httplib
     nlohmann_json::nlohmann_json dcp::warnings)
 set_target_properties(dcp_acoustic_sdk_internal PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
 

@@ -6,14 +6,12 @@
 
 #include <nlohmann/json.hpp>
 
-#include "acoustic/SectionTask.h"
+#include "acoustic/SectionInput.h"
 
 namespace dcp::acoustic::test_support {
-inline SectionTask TaskFromReference(const nlohmann::json& input)
+inline SectionInput InputFromReference(const nlohmann::json& input)
 {
-    SectionTask task;
-    task.calculationId = "baseline-calculation";
-    task.taskId = "baseline-section";
+    SectionInput task;
     task.frequencyHz = input.at("freq").get<double>();
     task.sourceDepthM = input.at("SrcDepth").at(0).get<double>();
     task.grid = {input.at("RecvRange").at("Start"), input.at("RecvRange").at("End"), input.at("RecvRange").at("NRr"),
@@ -61,11 +59,11 @@ inline SectionTask TaskFromReference(const nlohmann::json& input)
     task.solver.minLaunchAngleDeg = input.at("Angles").at("Start");
     task.solver.maxLaunchAngleDeg = input.at("Angles").at("End");
     const auto& sound = input.at("SSP").at("Dim1");
-    task.environment.soundSpeed.depthM = sound.at("Depth").get<std::vector<double>>();
-    task.environment.soundSpeed.speedMps = sound.at("C").get<std::vector<double>>();
+    task.medium.soundSpeed.depthM = sound.at("Depth").get<std::vector<double>>();
+    task.medium.soundSpeed.speedMps = sound.at("C").get<std::vector<double>>();
     const auto& bottom = input.at("Boudnary").at("Bottom").at("halfspace");
-    task.environment.bathymetry = {{}, {bottom.at("Depth")}};
-    task.environment.bottomMaterials = {
+    task.medium.bathymetry = {{}, {bottom.at("Depth")}};
+    task.medium.bottomMaterials = {
         {bottom.at("AlphaR"), bottom.at("AlphaI"), bottom.at("BetaR"), bottom.at("BetaI"), bottom.at("Density")}
     };
     const auto& vertical = input.at("TxVerticalArray");

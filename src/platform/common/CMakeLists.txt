@@ -140,3 +140,10 @@ target_link_libraries(dcp_identity PRIVATE stduuid::stduuid)
 add_executable(dcp_plugin_probe Protocol/PluginProbeMain.cpp)
 target_link_libraries(dcp_plugin_probe PRIVATE dcp::execution_rpc_codec dcp_protocol_plugin_v3
     dcp::brpc dcp::net dcp::identity nlohmann_json::nlohmann_json)
+
+# 声场业务消息与协议适配；数值合同目标由后续 modules 装配，不反向传播 protobuf。
+add_library(dcp_acoustic_codec STATIC Protocol/Acoustic/SectionCodec.cpp)
+target_include_directories(dcp_acoustic_codec PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(dcp_acoustic_codec PUBLIC dcp_acoustic_contract PRIVATE dcp_protocol_acoustic_v1 dcp::warnings)
+set_target_properties(dcp_acoustic_codec PROPERTIES POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)

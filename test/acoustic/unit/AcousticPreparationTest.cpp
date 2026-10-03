@@ -10,9 +10,11 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
-#include "acoustic/Preparation/AcousticEnvironmentPreparer.h"
-#include "acoustic/Preparation/SoundSpeedAssimilation.h"
-#include "acoustic/Solver/FastAcousticInput.h"
+#include "Preparation/AcousticEnvironmentPreparer.h"
+#include "Preparation/SoundSpeedAssimilation.h"
+#include "Protocol/Acoustic/SectionCodec.h"
+#include "acoustic/InputContract.h"
+#include "acoustic/TlSolver.h"
 #include "support/EnvironmentFixture.h"
 
 namespace {
@@ -53,40 +55,39 @@ TEST(AcousticPreparationTest, PreparesSyntheticAxesAndRejectsMissingBottomOrInva
     auto options = environment.Options();
     dcp::environment::EnvironmentReader reader;
     AcousticEnvironmentPreparer preparer(reader);
-    const dcp::environment::GeographicSection section{150.0, 30.0, 90.0, 5000.0};
-    SolverParameters solver;
-    solver.rayCount = 31;
-    auto outcome = preparer.Prepare(section, options, 500.0, 200.0, solver, {100.0});
-    ASSERT_TRUE(std::holds_alternative<PreparedEnvironment>(outcome))
+    TlRequest request;
+    request.longitudeDeg = 150.0;
+    request.latitudeDeg = 30.0;
+    request.bearingsDeg = {90.0};
+    request.maxRangeM = 5000.0;
+    request.frequencyHz = 500.0;
+    request.sourceDepthM = 100.0;
+    request.rangeStepM = 500.0;
+    request.depthStepM = 200.0;
+    request.solver.rayCount = 31;
+    request.environment = options;
+    auto outcome = preparer.Prepare(request, 0);
+    ASSERT_TRUE(std::holds_alternative<PreparedSection>(outcome))
         << (std::get_if<PreparationFailure>(&outcome) ? std::get<PreparationFailure>(outcome).message : "");
-    auto prepared = std::get<PreparedEnvironment>(std::move(outcome));
-    EXPECT_EQ(prepared.grid.rangeCount, 11U);
-    EXPECT_DOUBLE_EQ(prepared.grid.endRangeM, 5000.0);
-    EXPECT_DOUBLE_EQ(prepared.solver.boxRangeM, 6000.0);
-    EXPECT_EQ(prepared.environment.soundSpeed.depthM.size(), 5U);
-    EXPECT_DOUBLE_EQ(prepared.environment.soundSpeed.rangeM.front(), -20000000.0);
-    EXPECT_DOUBLE_EQ(prepared.environment.soundSpeed.rangeM[1], 0.0);
-    EXPECT_GE(prepared.environment.bathymetry.rangeM.size(), 2U);
-    EXPECT_EQ(prepared.environment.bottomRangeM, prepared.environment.bathymetry.rangeM);
-    EXPECT_EQ(prepared.environment.bottomMaterials.size(), prepared.environment.bottomRangeM.size());
-    EXPECT_EQ(prepared.environment.provenance.size(), 3U);
-    SectionTask task;
-    task.calculationId = "prepare-calculation";
-    task.taskId = "prepare-task";
-    task.bearingDeg = 90.0;
-    task.frequencyHz = 500.0;
-    task.sourceDepthM = 100.0;
-    task.grid = prepared.grid;
-    task.solver = prepared.solver;
-    task.environment = std::move(prepared.environment);
-    EXPECT_TRUE(std::holds_alternative<FastAcousticInput>(FastAcousticInput::Prepare(std::move(task))));
-    const auto belowBottom = preparer.Prepare(section, options, 500.0, 200.0, solver, {99999.0});
+    auto prepared = std::get<PreparedSection>(std::move(outcome));
+    EXPECT_EQ(prepared.input.grid.rangeCount, 11U);
+    EXPECT_DOUBLE_EQ(prepared.input.grid.endRangeM, 5000.0);
+    EXPECT_DOUBLE_EQ(prepared.input.solver.boxRangeM, 6000.0);
+    EXPECT_EQ(prepared.input.medium.soundSpeed.depthM.size(), 5U);
+    EXPECT_DOUBLE_EQ(prepared.input.medium.soundSpeed.rangeM.front(), -20000000.0);
+    EXPECT_DOUBLE_EQ(prepared.input.medium.soundSpeed.rangeM[1], 0.0);
+    EXPECT_GE(prepared.input.medium.bathymetry.rangeM.size(), 2U);
+    EXPECT_EQ(prepared.input.medium.bottomRangeM, prepared.input.medium.bathymetry.rangeM);
+    EXPECT_EQ(prepared.input.medium.bottomMaterials.size(), prepared.input.medium.bottomRangeM.size());
+    EXPECT_EQ(prepared.preparation.provenance.size(), 3U);
+    EXPECT_TRUE(std::holds_alternative<SectionField>(TlSolver::Solve(std::move(prepared.input))));
+    request.sourceDepthM = 99999.0;
+    const auto belowBottom = preparer.Prepare(request, 0);
     ASSERT_TRUE(std::holds_alternative<PreparationFailure>(belowBottom));
     EXPECT_EQ(std::get<PreparationFailure>(belowBottom).code, PreparationCode::kInvalidInput);
-    options.bottomMaterials.clear();
-    EXPECT_TRUE(
-        std::holds_alternative<PreparationFailure>(preparer.Prepare(section, options, 500.0, 200.0, solver, {100.0}))
-    );
+    request.sourceDepthM = 100.0;
+    request.environment.bottomMaterials.clear();
+    EXPECT_TRUE(std::holds_alternative<PreparationFailure>(preparer.Prepare(request, 0)));
 }
 
 TEST(AcousticPreparationTest, RejectsOversizedBottomBeforeReadingEnvironmentFiles)
@@ -95,7 +96,10 @@ TEST(AcousticPreparationTest, RejectsOversizedBottomBeforeReadingEnvironmentFile
     AcousticEnvironmentPreparer preparer(reader);
     EnvironmentOptions options;
     options.bottomMaterials.assign(65537, BottomMaterial{1650.0, 0.5, 0.0, 0.0, 1.8});
-    const auto outcome = preparer.Prepare({150.0, 30.0, 90.0, 5000.0}, options, 500.0, 200.0, {}, {100.0});
+    TlRequest request;
+    request.environment = options;
+    request.bearingsDeg = {90.0};
+    const auto outcome = preparer.Prepare(request, 0);
     ASSERT_TRUE(std::holds_alternative<PreparationFailure>(outcome));
     EXPECT_EQ(std::get<PreparationFailure>(outcome).code, PreparationCode::kInvalidInput);
 }
@@ -109,13 +113,29 @@ TEST(AcousticPreparationTest, AppliesObservationBeforeGuardColumnAndForcesArrayC
     solver.verticalArray.enabled = true;
     solver.verticalArray.elementCount = 5;
     options.observation = SoundSpeedObservation{{0.0, 100.0, 200.0}, {1500.0, 1501.0, 1502.0}, 3000.0, 0.7};
-    const auto outcome = preparer.Prepare({150.0, 30.0, 90.0, 5000.0}, options, 500.0, 200.0, solver, {100.0, 150.0});
-    ASSERT_TRUE(std::holds_alternative<PreparedEnvironment>(outcome));
-    const auto& prepared = std::get<PreparedEnvironment>(outcome);
-    EXPECT_EQ(prepared.solver.fieldMode, FieldMode::kCoherent);
-    EXPECT_EQ(prepared.solver.soundSpeedInterpolation, SoundSpeedInterpolation::kQuadratic);
-    EXPECT_TRUE(prepared.environment.provenance.front().observationsApplied);
-    const auto& sound = prepared.environment.soundSpeed;
+    TlRequest request;
+    request.longitudeDeg = 150.0;
+    request.latitudeDeg = 30.0;
+    request.bearingsDeg = {90.0};
+    request.maxRangeM = 5000.0;
+    request.frequencyHz = 500.0;
+    request.mode = CalculationMode::kAct;
+    request.transmitDepthM = 100.0;
+    request.receiveDepthM = 150.0;
+    request.rangeStepM = 500.0;
+    request.depthStepM = 200.0;
+    request.solver = solver;
+    request.environment = options;
+    const auto outcome = preparer.Prepare(request, 0);
+    ASSERT_TRUE(std::holds_alternative<PreparedSection>(outcome));
+    const auto& prepared = std::get<PreparedSection>(outcome);
+    EXPECT_EQ(prepared.input.solver.fieldMode, FieldMode::kCoherent);
+    EXPECT_EQ(
+        std::get<InputContract>(InputContract::Check(prepared.input)).effectiveParameters.soundSpeedInterpolation,
+        SoundSpeedInterpolation::kQuadratic
+    );
+    EXPECT_TRUE(prepared.preparation.provenance.front().observationsApplied);
+    const auto& sound = prepared.input.medium.soundSpeed;
     for (std::size_t depth = 0; depth < sound.depthM.size(); ++depth) {
         EXPECT_DOUBLE_EQ(sound.speedMps[depth * sound.rangeM.size()], sound.speedMps[depth * sound.rangeM.size() + 1]);
     }
@@ -152,5 +172,44 @@ TEST(AcousticPreparationTest, GeographicSamplesMatchOriginalSourceOnTwoRealIndep
         EXPECT_EQ(actual.latitudeIndices, expected.at("latitudeIndices").get<std::vector<std::size_t>>());
         EXPECT_EQ(actual.longitudeIndices, expected.at("longitudeIndices").get<std::vector<std::size_t>>());
     }
+}
+TEST(AcousticPreparationTest, EncodesBothRolesFromOneOwnedMediumAndRejectsSecondInvalidSource)
+{
+    dcp::test::AcousticEnvironmentFixture environment;
+    dcp::environment::EnvironmentReader reader;
+    AcousticEnvironmentPreparer preparer(reader);
+    TlRequest request;
+    request.longitudeDeg = 150.0;
+    request.latitudeDeg = 30.0;
+    request.bearingsDeg = {90.0};
+    request.frequencyHz = 500.0;
+    request.maxRangeM = 5000.0;
+    request.rangeStepM = 500.0;
+    request.depthStepM = 200.0;
+    request.mode = CalculationMode::kAct;
+    request.transmitDepthM = 100.0;
+    request.receiveDepthM = 150.0;
+    request.environment = environment.Options();
+    auto outcome = preparer.Prepare(request, 0);
+    ASSERT_TRUE(std::holds_alternative<PreparedSection>(outcome));
+    auto prepared = std::get<PreparedSection>(std::move(outcome));
+    const auto* speeds = prepared.input.medium.soundSpeed.speedMps.data();
+    SectionIdentity identity{"calculate", "transmit", 0, SourceRole::kTransmit, 90.0};
+    const auto transmit = SectionCodec::EncodeTask(identity, prepared.preparation, prepared.input);
+    identity.taskId = "receive";
+    identity.sourceRole = SourceRole::kReceive;
+    prepared.input.sourceDepthM = request.receiveDepthM;
+    const auto receive = SectionCodec::EncodeTask(identity, prepared.preparation, prepared.input);
+    EXPECT_EQ(speeds, prepared.input.medium.soundSpeed.speedMps.data());
+    ASSERT_TRUE(std::holds_alternative<std::string>(transmit));
+    ASSERT_TRUE(std::holds_alternative<std::string>(receive));
+    const auto first = std::get<SectionTaskMessage>(SectionCodec::DecodeTask(std::get<std::string>(transmit)));
+    const auto second = std::get<SectionTaskMessage>(SectionCodec::DecodeTask(std::get<std::string>(receive)));
+    EXPECT_EQ(first.input.medium.soundSpeed.speedMps, second.input.medium.soundSpeed.speedMps);
+    EXPECT_DOUBLE_EQ(first.input.sourceDepthM, 100.0);
+    EXPECT_DOUBLE_EQ(second.input.sourceDepthM, 150.0);
+    request.receiveDepthM = 99999.0;
+    EXPECT_TRUE(std::holds_alternative<PreparationFailure>(preparer.Prepare(request, 0)));
+    EXPECT_TRUE(std::holds_alternative<PreparationFailure>(preparer.Prepare(request, 1)));
 }
 }  // namespace

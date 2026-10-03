@@ -9,33 +9,52 @@
 #include <utility>
 #include <vector>
 
-#include "Engine/Influence.h"
-#include "Engine/Interpolation.h"
-#include "Engine/SoundSpeed.h"
-#include "Engine/Trace.h"
-#include "Engine/VerticalArray.h"
-#include "FastAcousticInputState.h"
-#include "TransmissionLoss.h"
+#include "Internal/Engine/Influence.h"
+#include "Internal/Engine/Interpolation.h"
+#include "Internal/Engine/SoundSpeed.h"
+#include "Internal/Engine/Trace.h"
+#include "Internal/Engine/VerticalArray.h"
+#include "Internal/FastAcousticInputState.h"
+#include "Internal/TransmissionLoss.h"
 
 namespace dcp::acoustic {
-std::variant<SectionResult, SolverFailure> TlSolver::Solve(FastAcousticInput input, const SolverControl& control)
+std::variant<SectionField, SolverFailure> TlSolver::Solve(SectionInput input, const SolverControl& control)
 {
-    if (!input.m_impl || control.maxThreads == 0 || control.maxThreads > 8 || control.maxWorkBytes == 0) {
-        return SolverFailure{SolverFailureCode::kInvalidInput, "求解输入已移动或线程/工作内存预算无效"};
-    }
-    auto& state = *input.m_impl;
-    auto& params = state.parameters;
-    const auto cells = static_cast<std::size_t>(state.positions.nRr) * state.positions.nRzPerRange;
-    const auto sourceCells = cells * static_cast<std::size_t>(state.positions.nSz);
-    const auto tasks = static_cast<std::size_t>(engine::GetNumJobs(params.pos, params.angles));
-    const auto threads = std::min(control.maxThreads, tasks);
-    // 含各线程声压、合并声压、阵列场及高斯的两份 double 数组；分配前拒绝超预算。
-    const auto pressureBytes = sizeof(std::complex<float>) * sourceCells;
-    const auto fixedBytes = state.reservedInputBytes + cells * (3 * sizeof(double) + sizeof(std::complex<float>));
-    if (fixedBytes > control.maxWorkBytes || pressureBytes > (control.maxWorkBytes - fixedBytes) / (threads + 1)) {
-        return SolverFailure{SolverFailureCode::kCapacityExceeded, "本断面、阵元与线程组合超过求解工作内存预算"};
-    }
     try {
+        if (control.maxThreads == 0 || control.maxThreads > 8 || control.maxWorkBytes == 0) {
+            return SolverFailure{SolverFailureCode::kInvalidInput, "线程或工作内存预算无效"};
+        }
+        if (control.shouldStop && control.shouldStop()) {
+            throw engine::SolverCanceled{};
+        }
+        auto checked = InputContract::Check(input);
+        if (const auto* failure = std::get_if<InputFailure>(&checked)) {
+            return SolverFailure{SolverFailureCode::kInvalidInput, failure->message};
+        }
+        const auto& contract = std::get<InputContract>(checked);
+        if (contract.ownedInputBytes + contract.conversionBytes > control.maxWorkBytes) {
+            return SolverFailure{
+                SolverFailureCode::kInputCapacityExceeded, "输入、声速转换与参数对象超过求解工作内存预算"
+            };
+        }
+        auto converted = FastAcousticInput::Prepare(input, contract);
+        if (const auto* failure = std::get_if<SolverFailure>(&converted)) {
+            return *failure;
+        }
+        auto& state = *std::get<FastAcousticInput>(converted).m_impl;
+        auto& params = state.parameters;
+        const auto cells = static_cast<std::size_t>(state.positions.nRr) * state.positions.nRzPerRange;
+        const auto sourceCells = cells * static_cast<std::size_t>(state.positions.nSz);
+        const auto tasks = static_cast<std::size_t>(engine::GetNumJobs(params.pos, params.angles));
+        const auto threads = std::min(control.maxThreads, tasks);
+        // 含各线程声压、合并声压、阵列场及高斯的两份 double 数组；分配前拒绝超预算。
+        const auto pressureBytes = sizeof(std::complex<float>) * sourceCells;
+        const auto fixedBytes = state.reservedInputBytes + cells * (3 * sizeof(double) + sizeof(std::complex<float>));
+        if (fixedBytes > control.maxWorkBytes || pressureBytes > (control.maxWorkBytes - fixedBytes) / (threads + 1)) {
+            return SolverFailure{
+                SolverFailureCode::kWorkCapacityExceeded, "本断面、阵元与线程组合超过求解工作内存预算"
+            };
+        }
         std::atomic<bool> abort{false};
         params.shouldStop = [&] { return abort.load() || (control.shouldStop && control.shouldStop()); };
         std::vector<std::vector<std::complex<float>>> fields(threads);
@@ -128,6 +147,8 @@ std::variant<SectionResult, SolverFailure> TlSolver::Solve(FastAcousticInput inp
         throw;
     } catch (const std::exception& failure) {
         return SolverFailure{SolverFailureCode::kNumericalError, std::string("声场求解失败：") + failure.what()};
+    } catch (...) {
+        return SolverFailure{SolverFailureCode::kNumericalError, "声场求解或停止检查抛出未知异常"};
     }
 }
 }  // namespace dcp::acoustic
