@@ -58,15 +58,13 @@ struct WorkerApp::Impl
     {
         bool serverStarted = false;
         bool masterSessionStarted = false;
-        bool healthProbeStarted = false;
-        bool taskMonitorStarted = false;
+        bool pluginServiceStarted = false;
+        bool taskServiceStarted = false;
     };
 
     /** @brief 执行唯一启动 owner 的分阶段启动事务 */
     bool StartImpl(StartProgress* progress);
-    /** @brief 按已完成阶段逆序回滚启动事务 */
-    void RollbackStart(const StartProgress& progress);
-    /** @brief 按固定停机顺序释放完整运行态 */
+    /** @brief 正常停止和启动回滚共用；只释放实际启动的阶段。 */
     void StopImpl(const StartProgress& progress);
     /** @brief 判断测试故障注入是否命中指定阶段 */
     bool ShouldFailStartStage(StartStage stage) const;
@@ -228,7 +226,7 @@ bool WorkerApp::Impl::Start()
             return true;
         }
     }
-    RollbackStart(progress);
+    StopImpl(progress);
     {
         std::lock_guard<bthread::Mutex> lock(m_lifecycleMutex);
         m_state = m_stopRequested ? State::kStopped : State::kFailed;
@@ -288,15 +286,15 @@ bool WorkerApp::Impl::StartImpl(StartProgress* progress)
         return false;
     }
 
-    // 步骤 3：启动 Plugin 心跳超时清理与同步任务服务。
+    // 步骤 3：启动 Plugin 租约清理与异步任务服务。
     if (ShouldFailStartStage(StartStage::kPluginExpiryMonitor) || !m_pluginService.Start()) {
         return false;
     }
-    progress->healthProbeStarted = true;
+    progress->pluginServiceStarted = true;
     if (ShouldFailStartStage(StartStage::kTaskService) || !m_taskService->Start()) {
         return false;
     }
-    progress->taskMonitorStarted = true;
+    progress->taskServiceStarted = true;
 
     // 全部子模块就绪并注册后，才放行 Task RPC
     m_executionRpc->SetReady(true);
@@ -346,8 +344,8 @@ void WorkerApp::Impl::Stop()
     StartProgress progress;
     progress.serverStarted = true;
     progress.masterSessionStarted = true;
-    progress.healthProbeStarted = true;
-    progress.taskMonitorStarted = true;
+    progress.pluginServiceStarted = true;
+    progress.taskServiceStarted = true;
     StopImpl(progress);
     {
         std::lock_guard<bthread::Mutex> lock(m_lifecycleMutex);
@@ -372,7 +370,7 @@ void WorkerApp::Impl::StopImpl(const StartProgress& progress)
     // 先停止接收，再等待计算回调清理，最后排空全部协议 handler。
     if (m_rpcServer && progress.serverStarted) {
         m_rpcServer->Stop(0);
-        if (progress.taskMonitorStarted) {
+        if (progress.taskServiceStarted) {
             m_taskService->Stop();
         }
         m_rpcServer->Join();
@@ -382,21 +380,21 @@ void WorkerApp::Impl::StopImpl(const StartProgress& progress)
         m_rpcServer.reset();
     }
 
-    if (!progress.serverStarted && progress.taskMonitorStarted) {
+    if (!progress.serverStarted && progress.taskServiceStarted) {
         m_taskService->Stop();
     }
 
     // 步骤 3：停止控制面上报。
-    if (progress.masterSessionStarted && m_masterSession) {
+    if (m_masterSession) {
         m_masterSession->Stop();
     }
     // 会话已停：后续业务通知直接丢弃，不再转发
     m_sessionTarget.store(nullptr, std::memory_order_release);
 
-    // 步骤 4：停止健康探测并清空实时目录与 Channel 池。
+    // 步骤 4：停止插件目录服务并清空实时目录与 Channel 池。
     // 必须在 Impl 析构前完成：目录清空触发的 removedCallback 会访问 m_pluginClient，
     // 而 stoppingCallback 会调 ClearChannels；两者均仅依赖本 Impl 的成员生命周期
-    if (progress.healthProbeStarted) {
+    if (progress.pluginServiceStarted) {
         m_pluginService.Stop();
     }
 
@@ -419,37 +417,6 @@ std::size_t WorkerApp::Impl::PluginChannelCount() const
 {
     // PluginClient::ChannelCount 内部已加锁，无需再取生命周期锁
     return m_pluginClient.ChannelCount();
-}
-
-void WorkerApp::Impl::RollbackStart(const StartProgress& progress)
-{
-    // 关闭 Task RPC 准入，避免回滚期间接受新任务
-    if (m_executionRpc) {
-        m_executionRpc->SetReady(false);
-    }
-    // 先关闭 RPC 入口并等待在途注册完成，再清理其回调目标，避免回滚期间并发访问已销毁状态。
-    if (m_rpcServer && progress.serverStarted) {
-        m_rpcServer->Stop(0);
-        if (progress.taskMonitorStarted) {
-            m_taskService->Stop();
-        }
-        m_rpcServer->Join();
-    }
-    if (progress.taskMonitorStarted) {
-        m_taskService->Stop();
-    }
-    // MasterSession 未构造或未启动时其 Stop() 为空操作；注册失败时不会触发注销。
-    if (m_masterSession) {
-        m_masterSession->Stop();
-    }
-    m_sessionTarget.store(nullptr, std::memory_order_release);
-    // 先停健康探测（join 健康线程），再释放 TaskService：目录清空回调仍可能访问它。
-    if (progress.healthProbeStarted) {
-        m_pluginService.Stop();
-    }
-    m_rpcServer.reset();
-    m_executionRpc.reset();
-    m_taskService.reset();
 }
 
 bool WorkerApp::Impl::ShouldFailStartStage(StartStage stage) const

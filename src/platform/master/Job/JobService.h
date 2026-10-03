@@ -50,6 +50,7 @@ public:
 
 private:
     class ResultWriter;
+    class AdmissionGuard;
     enum class State
     {
         kStopped,
@@ -63,7 +64,6 @@ private:
         execution_contract::ExecutionInvocation invocation, JobTimePoint deadline,
         execution_contract::ExecutionDone done
     );
-    void ScheduleResult(execution_contract::ExecutionOutcome outcome, execution_contract::ExecutionDone done);
     static void* SweepRoutine(void* argument);
     JobRegistry& m_jobRegistry;
     WorkerService& m_workerService;

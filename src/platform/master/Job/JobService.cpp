@@ -9,6 +9,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
 #include <utility>
 
 #include "Identity/Uuid.h"
@@ -43,15 +44,26 @@ public:
         }
         return true;
     }
-    bool Submit(std::function<void()> write)
+    void Submit(ExecutionOutcome outcome, ExecutionDone done)
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        if (!m_accepting || m_queue.size() >= m_maxPending) {
-            return false;
+        Delivery delivery{std::move(outcome), std::move(done)};
+        if (!delivery.outcome.IsSucceeded()) {
+            Deliver(std::move(delivery));
+            return;
         }
-        m_queue.push_back(std::move(write));
-        m_condition.notify_one();
-        return true;
+        try {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_accepting && m_queue.size() < m_maxPending) {
+                // Delivery 的移动不抛异常；分配失败时完成权仍在当前栈上。
+                m_queue.push_back(std::move(delivery));
+                m_condition.notify_one();
+                return;
+            }
+        } catch (...) {
+            ERRLOG("无法调度有界结果写入");
+        }
+        delivery.outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法调度结果写入，Job 失败");
+        Deliver(std::move(delivery));
     }
     void Stop()
     {
@@ -66,32 +78,67 @@ public:
     }
 
 private:
+    struct Delivery
+    {
+        ExecutionOutcome outcome;
+        ExecutionDone done;
+    };
+    static_assert(std::is_nothrow_move_constructible_v<Delivery>);
+    static void Deliver(Delivery delivery) noexcept
+    {
+        try {
+            delivery.done(std::move(delivery.outcome));
+        } catch (...) {
+            ERRLOG("Job 结果写入完成通知异常，完成权已交付");
+        }
+    }
     void Run()
     {
         while (true) {
-            std::function<void()> write;
+            std::optional<Delivery> delivery;
             {
                 std::unique_lock<std::mutex> lock(m_mutex);
                 m_condition.wait(lock, [this] { return !m_accepting || !m_queue.empty(); });
                 if (m_queue.empty()) {
                     return;
                 }
-                write = std::move(m_queue.front());
+                delivery.emplace(std::move(m_queue.front()));
                 m_queue.pop_front();
             }
-            try {
-                write();
-            } catch (...) {
-                ERRLOG("Job 结果写入完成通知异常");
-            }
+            Deliver(std::move(*delivery));
         }
     }
     const std::size_t m_maxPending;
     std::mutex m_mutex;
     std::condition_variable m_condition;
-    std::deque<std::function<void()>> m_queue;
+    std::deque<Delivery> m_queue;
     std::thread m_thread;
     bool m_accepting = false;
+};
+
+/** @brief Pending 预留仅在队列接纳后提交；借用 jobId 的生命周期覆盖守卫。 */
+class JobService::AdmissionGuard
+{
+public:
+    AdmissionGuard(JobRegistry& registry, const std::string& jobId) noexcept
+        : m_registry(registry)
+        , m_jobId(jobId)
+    {
+    }
+    ~AdmissionGuard()
+    {
+        if (!m_committed) {
+            m_registry.RemovePendingJob(m_jobId);
+        }
+    }
+    AdmissionGuard(const AdmissionGuard&) = delete;
+    AdmissionGuard& operator=(const AdmissionGuard&) = delete;
+    void Commit() noexcept { m_committed = true; }
+
+private:
+    JobRegistry& m_registry;
+    const std::string& m_jobId;
+    bool m_committed = false;
 };
 
 JobService::JobService(
@@ -184,6 +231,7 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
             }
             return {code, failure->message, {}, std::chrono::milliseconds::zero()};
         }
+        AdmissionGuard admission(m_jobRegistry, jobId);
         const auto inputBytes = invocation.request.input.data.size();
         bool accepted = false;
         try {
@@ -196,7 +244,7 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
                     Dispatch(
                         std::move(invocation), deadline,
                         [this, done = std::move(done)](ExecutionOutcome outcome) mutable {
-                            ScheduleResult(std::move(outcome), std::move(done));
+                            m_resultWriter->Submit(std::move(outcome), std::move(done));
                         }
                     );
                 },
@@ -204,11 +252,9 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
                 [this, jobId] { m_jobRegistry.FailPendingJob(jobId); }, inputBytes
             );
         } catch (...) {
-            m_jobRegistry.RemovePendingJob(jobId);
             return {JobStartCode::kInternalError, "无法建立 Job 派发状态", {}, std::chrono::milliseconds::zero()};
         }
         if (!accepted) {
-            m_jobRegistry.RemovePendingJob(jobId);
             return {
                 JobStartCode::kUnavailable,
                 "Job 队列数量或字节容量已满，任务未接纳",
@@ -216,36 +262,10 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
                 std::chrono::milliseconds::zero()
             };
         }
+        admission.Commit();
         return {JobStartCode::kOk, "Job 已接纳", jobId, m_jobRegistry.ResultRetention()};
     }
     return {JobStartCode::kInternalError, "无法生成唯一 Job 标识", {}, std::chrono::milliseconds::zero()};
-}
-void JobService::ScheduleResult(ExecutionOutcome outcome, ExecutionDone done)
-{
-    if (!outcome.IsSucceeded()) {
-        done(std::move(outcome));
-        return;
-    }
-    std::shared_ptr<ExecutionDone> completion;
-    try {
-        completion = std::make_shared<ExecutionDone>();
-    } catch (...) {
-        done(ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法建立结果写入完成状态"));
-        return;
-    }
-    completion->swap(done);
-    try {
-        if (m_resultWriter->Submit([completion, outcome = std::move(outcome)]() mutable {
-                auto finish = std::move(*completion);
-                finish(std::move(outcome));
-            })) {
-            return;
-        }
-    } catch (...) {
-        ERRLOG("无法调度有界结果写入");
-    }
-    auto finish = std::move(*completion);
-    finish(ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法调度结果写入，Job 失败"));
 }
 void JobService::Dispatch(ExecutionInvocation invocation, JobTimePoint deadline, ExecutionDone done)
 {

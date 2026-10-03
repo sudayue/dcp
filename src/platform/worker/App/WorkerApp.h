@@ -104,7 +104,7 @@ public:
         std::int64_t pluginHeartbeatTimeoutMs = kDefaultPluginHeartbeatTimeoutMs;  ///< 插件心跳超时（ms）
         MasterSessionOptions masterSession;                                        ///< Master 控制面会话策略
         PluginChannelPoolOptions pluginChannel;                                    ///< Plugin 执行 RPC Channel 策略
-        TaskServiceOptions taskService;                                            ///< Worker 同步容量策略
+        TaskServiceOptions taskService;                                            ///< Worker 异步容量策略
         std::function<bool(StartStage)> failStartStage;                            ///< 测试启动故障注入
 
         /**
@@ -149,7 +149,7 @@ public:
      * 2. 校验 Master 与 Worker 均为可连接的固定 endpoint
      * 3. 启动 Worker RPC Server
      * 4. 构造 MasterSession 并向 Master 注册 Worker
-     * 5. 启动上报 bthread、健康探测与任务监控，最后开放 Task RPC
+     * 5. 启动上报 bthread、插件目录服务与任务服务，最后开放 Task RPC
      *
      * Plugin 集合变化回调在服务构造期固定接线，转发目标为 MasterSession 原子指针；
      * 会话构造前的通知被安全丢弃，注册成功后会完整上报当前 Plugin 集合。
@@ -171,7 +171,7 @@ public:
     /**
      * @brief 停止 Worker 并释放资源
      *
-     * 按顺序停止 RPC Server、任务/健康状态生产者和 MasterSession 上报线程。
+     * 关闭任务准入和监听，排空任务与 RPC，停止 MasterSession 后断开通知并释放目录服务。
      *
      * @note 可重复调用（幂等操作）
      * @see RunUntilAskedToQuit()

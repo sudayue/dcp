@@ -6,8 +6,12 @@
  * ready 发布；以及故障注入下的逆序回滚与资源释放。
  */
 
+#include <atomic>
+#include <chrono>
 #include <filesystem>
+#include <future>
 #include <string>
+#include <utility>
 
 #include <gtest/gtest.h>
 #include <httplib.h>
@@ -85,6 +89,61 @@ TEST_F(StandaloneAppLifecycleTest, SuccessfulStartServesStatusAndStopIsIdempoten
 
     app.Stop();
     app.Stop();  // Stop 幂等
+}
+
+TEST_F(StandaloneAppLifecycleTest, ConcurrentStopAndRestartWaitForTheSameDrain)
+{
+    using namespace std::chrono_literals;
+    auto options = MakeOptions();
+    ASSERT_TRUE(PortsAllocated());
+    std::promise<void> draining;
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    std::atomic<int> stops{0};
+    options.beforeStopDrain = [&] {
+        if (stops.fetch_add(1) == 0) {
+            draining.set_value();
+            released.wait();
+        }
+    };
+    StandaloneApp app(options);
+    ASSERT_TRUE(app.Start());
+    auto first = std::async(std::launch::async, [&] { app.Stop(); });
+    const auto entered = draining.get_future().wait_for(3s);
+    if (entered != std::future_status::ready) {
+        release.set_value();
+    }
+    ASSERT_EQ(entered, std::future_status::ready);
+    std::promise<void> secondEntered;
+    auto second = std::async(std::launch::async, [&] {
+        secondEntered.set_value();
+        app.Stop();
+    });
+    secondEntered.get_future().wait();
+    EXPECT_EQ(second.wait_for(40ms), std::future_status::timeout);
+    auto restart = std::async(std::launch::async, [&] { return app.Start(); });
+    EXPECT_EQ(restart.wait_for(40ms), std::future_status::timeout);
+    release.set_value();
+    first.get();
+    second.get();
+    EXPECT_TRUE(restart.get());
+    httplib::Client client("127.0.0.1", options.port);
+    const auto response = client.Get("/status");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 200);
+    app.Stop();
+}
+
+TEST_F(StandaloneAppLifecycleTest, FailedStartCanRestartAfterRollback)
+{
+    auto options = MakeOptions();
+    ASSERT_TRUE(PortsAllocated());
+    bool first = true;
+    options.failAfterMasterStart = [&] { return std::exchange(first, false); };
+    StandaloneApp app(options);
+    EXPECT_FALSE(app.Start());
+    EXPECT_TRUE(app.Start());
+    app.Stop();
 }
 
 }  // namespace

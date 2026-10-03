@@ -33,13 +33,13 @@ StandaloneApp::~StandaloneApp()
 
 bool StandaloneApp::Start()
 {
-    std::lock_guard<std::mutex> lock(m_lifecycleMutex);
-    if (m_started.load(std::memory_order_acquire)) {
+    std::unique_lock<std::mutex> lock(m_lifecycleMutex);
+    m_lifecycleCondition.wait(lock, [this] { return m_state != State::kStopping; });
+    if (m_state == State::kRunning) {
         return true;
     }
-    if (m_master || m_worker) {
-        return false;
-    }
+    m_state = State::kStarting;
+    ++m_generation;
 
     const auto rollback = [this]() {
         if (m_master) {
@@ -53,6 +53,9 @@ bool StandaloneApp::Start()
             m_master->Stop();
             m_master.reset();
         }
+        m_state = State::kStopped;
+        m_drainedGeneration = m_generation;
+        m_lifecycleCondition.notify_all();
         return false;
     };
 
@@ -107,6 +110,7 @@ bool StandaloneApp::Start()
         return rollback();
     }
 
+    m_state = State::kRunning;
     m_started.store(true, std::memory_order_release);
     INFOLOG(
         "Standalone ready: http=127.0.0.1:%d control=127.0.0.1:%d worker=%s", m_options.port,
@@ -129,11 +133,29 @@ void StandaloneApp::Stop()
 {
     std::unique_ptr<WorkerApp> worker;
     std::unique_ptr<MasterApp> master;
+    std::uint64_t generation;
     {
-        std::lock_guard<std::mutex> lock(m_lifecycleMutex);
+        std::unique_lock<std::mutex> lock(m_lifecycleMutex);
+        generation = m_generation;
+        if (m_state == State::kStopping) {
+            m_lifecycleCondition.wait(lock, [this, generation] { return m_drainedGeneration >= generation; });
+            return;
+        }
+        if (m_state == State::kStopped) {
+            return;
+        }
+        m_state = State::kStopping;
         m_started.store(false, std::memory_order_release);
         worker = std::move(m_worker);
         master = std::move(m_master);
+    }
+
+    if (m_options.beforeStopDrain) {
+        try {
+            m_options.beforeStopDrain();
+        } catch (...) {
+            ERRLOG("Standalone 停止测试屏障异常，继续排空");
+        }
     }
 
     // 逆序停止：先撤销 Worker 准入、刷新终态并注销，再停止 Master 控制面。
@@ -145,6 +167,14 @@ void StandaloneApp::Stop()
     }
     if (master) {
         master->Stop();
+    }
+    worker.reset();
+    master.reset();
+    {
+        std::lock_guard<std::mutex> lock(m_lifecycleMutex);
+        m_drainedGeneration = generation;
+        m_state = State::kStopped;
+        m_lifecycleCondition.notify_all();
     }
 }
 

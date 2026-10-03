@@ -17,3 +17,5 @@ Master 的 HTTP、Job、结果存储和容量配置从同一 `master` 段读取�
 4. 停止先关闭 Master 准入和 HTTP 监听，再停止 Worker，最后排空并停止 Master。
 
 Standalone 使用相同的 Job 终态、二进制下载、保留期限及执行不确定性语义。
+
+Start/Stop 由显式生命周期状态及代号协调。旧组件和回调实际排空前保持停止中；并发 Stop 等待同一代完成，Start 在其后才创建新一代。失败启动回滚后可重试。

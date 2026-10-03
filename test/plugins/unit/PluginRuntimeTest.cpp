@@ -205,6 +205,53 @@ TEST(PluginRuntimeTest, StopWaitsForActiveExecutionAndRejectsNewWork)
     EXPECT_TRUE(stopped.load(std::memory_order_acquire));
 }
 
+TEST(PluginRuntimeTest, StoppingCannotDeliverLateSuccessWhileQueuedCallbackDrains)
+{
+    using namespace std::chrono_literals;
+    auto executor = std::make_unique<FakeExecutor>();
+    auto* observer = executor.get();
+    observer->Block();
+    PluginRuntime runtime(std::move(executor), MakeOptions(1, 1, 500ms));
+    PluginExecutionBudget budget;
+    budget.maxResultBytes = 128;
+    budget.deadline = std::chrono::steady_clock::now() + 500ms;
+    std::promise<ExecutionOutcome> completed;
+    auto result = completed.get_future();
+    runtime.CalculateAsync(test::MakePluginRequest("running"), budget, [&](ExecutionOutcome outcome) {
+        completed.set_value(std::move(outcome));
+    });
+    const bool executing = observer->WaitEntered();
+    if (!executing) {
+        observer->Release();
+    }
+    ASSERT_TRUE(executing);
+    std::promise<void> queuedCallback;
+    std::promise<void> releaseCallback;
+    auto release = releaseCallback.get_future().share();
+    runtime.CalculateAsync(test::MakePluginRequest("queued"), [&](ExecutionOutcome outcome) {
+        EXPECT_EQ(outcome.Code(), ExecutionCode::kUnavailable);
+        queuedCallback.set_value();
+        release.wait();
+    });
+    auto stopping = std::async(std::launch::async, [&] { runtime.RequestStop(); });
+    const auto draining = queuedCallback.get_future().wait_for(2s);
+    if (draining != std::future_status::ready) {
+        observer->Release();
+        releaseCallback.set_value();
+        stopping.get();
+    }
+    ASSERT_EQ(draining, std::future_status::ready);
+    // Stop 已进入排队回调，Monitor 不再推进；实际算法在两个期限后才返回。
+    std::this_thread::sleep_for(600ms);
+    observer->Release();
+    const auto returned = result.wait_for(2s);
+    releaseCallback.set_value();
+    stopping.get();
+    ASSERT_EQ(returned, std::future_status::ready);
+    EXPECT_EQ(result.get().Code(), ExecutionCode::kTimeout);
+    EXPECT_TRUE(runtime.WaitStopped());
+}
+
 TEST(PluginRuntimeTest, ExecutionTimeoutFaultsPermanentlyWithoutReleasingActualSlot)
 {
     auto executor = std::make_unique<FakeExecutor>();

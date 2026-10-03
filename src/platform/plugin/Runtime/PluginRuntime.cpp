@@ -59,14 +59,62 @@ ExecutionOutcome CallExpired(bool executionMayContinue)
 
 struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
 {
-    struct Run
+    /** @brief 单次执行状态；所有可变状态由 Runtime 的 mutex 保护，不拥有线程或锁。
+     * 完成权可先于算法返回交付；running 仍持有对象，直到执行和回调尾部全部退出。
+     */
+    class Run
     {
-        ExecutionRequest request;
-        ExecutionDone done;
-        PluginExecutionBudget budget;
-        Clock::time_point watchdogDeadline = Clock::time_point::max();
-        bool started = false;
-        bool timedOut = false;
+    public:
+        enum class DeadlineState
+        {
+            kAvailable,
+            kCallExpired,
+            kWatchdogExpired
+        };
+        Run(ExecutionRequest request, PluginExecutionBudget budget, ExecutionDone done)
+            : m_request(std::move(request))
+            , m_done(std::move(done))
+            , m_budget(budget)
+        {
+        }
+        const ExecutionRequest& Request() const { return m_request; }
+        const PluginExecutionBudget& Budget() const { return m_budget; }
+        bool HasCompletion() const { return bool(m_done); }
+        bool IsExecuting() const { return m_executing; }
+        bool IsTimedOut() const { return m_timedOut; }
+        Clock::time_point WatchdogDeadline() const { return m_watchdogDeadline; }
+        void BeginExecution(Clock::time_point now, std::chrono::milliseconds timeout)
+        {
+            m_executing = true;
+            if (timeout.count() > 0) {
+                m_watchdogDeadline = now + timeout;
+            }
+        }
+        DeadlineState EvaluateDeadline(Clock::time_point now) const
+        {
+            if (m_executing && now >= m_watchdogDeadline) {
+                return DeadlineState::kWatchdogExpired;
+            }
+            if (now >= m_budget.deadline) {
+                return DeadlineState::kCallExpired;
+            }
+            return DeadlineState::kAvailable;
+        }
+        ExecutionDone TakeCompletion() { return std::exchange(m_done, {}); }
+        ExecutionDone ExpireCompletion()
+        {
+            m_timedOut = m_timedOut || (HasCompletion() && m_executing);
+            return TakeCompletion();
+        }
+        void MarkExecutionReturned() { m_executing = false; }
+
+    private:
+        ExecutionRequest m_request;
+        ExecutionDone m_done;
+        PluginExecutionBudget m_budget;
+        Clock::time_point m_watchdogDeadline = Clock::time_point::max();
+        bool m_executing = false;
+        bool m_timedOut = false;
     };
 
     Impl(std::unique_ptr<PluginExecutor> runtimeExecutor, PluginRuntimeOptions runtimeOptions)
@@ -115,10 +163,7 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
                 return;
             }
             budget.maxResultBytes = std::min(options.maxResultBytes, budget.maxResultBytes);
-            run = std::make_shared<Run>();
-            run->request = std::move(request);
-            run->done = std::move(done);
-            run->budget = budget;
+            run = std::make_shared<Run>(std::move(request), budget, std::move(done));
             bool launch = false;
             bool accepted = false;
             {
@@ -129,9 +174,9 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
                         launch = true;
                         accepted = true;
                     } else if (pending.size() < options.maxQueued &&
-                               run->request.input.data.size() <= options.maxQueuedBytes - queuedBytes) {
+                               run->Request().input.data.size() <= options.maxQueuedBytes - queuedBytes) {
                         pending.push_back(run);
-                        queuedBytes += run->request.input.data.size();
+                        queuedBytes += run->Request().input.data.size();
                         accepted = true;
                     }
                 }
@@ -141,12 +186,12 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
                 Launch(std::move(run));
             } else if (!accepted) {
                 Deliver(
-                    std::move(run->done),
+                    run->TakeCompletion(),
                     ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Runtime 不可用或执行队列容量已满")
                 );
             }
         } catch (const std::exception& error) {
-            auto completion = run ? std::move(run->done) : std::move(done);
+            auto completion = run ? run->TakeCompletion() : std::move(done);
             if (completion) {
                 Deliver(
                     std::move(completion),
@@ -181,33 +226,30 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
     {
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if (state != PluginRuntimeState::kRunning || !run->done) {
+            if (state != PluginRuntimeState::kRunning || !run->HasCompletion()) {
                 return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "执行启动前 Runtime 已停止接纳");
             }
             const auto now = Clock::now();
-            if (now >= run->budget.deadline) {
+            if (run->EvaluateDeadline(now) != Run::DeadlineState::kAvailable) {
                 return CallExpired(false);
             }
-            run->started = true;
-            if (options.executionTimeout.count() > 0) {
-                run->watchdogDeadline = now + options.executionTimeout;
-            }
+            run->BeginExecution(now, options.executionTimeout);
             condition.notify_all();
         }
         try {
             PluginExecutionContext context;
-            context.deadline = std::min(run->budget.deadline, run->watchdogDeadline);
-            context.maxResultBytes = run->budget.maxResultBytes;
+            context.deadline = std::min(run->Budget().deadline, run->WatchdogDeadline());
+            context.maxResultBytes = run->Budget().maxResultBytes;
             context.allowedThreads = options.allowedThreads;
             context.stopRequested = [shutdown = options.shutdown, deadline = context.deadline] {
                 return Clock::now() >= deadline || shutdown->Deadline() != Clock::time_point::max();
             };
-            auto result = executor->Execute(run->request, context);
-            if (result.IsSucceeded() && result.ResultData().size() > run->budget.maxResultBytes) {
+            auto result = executor->Execute(run->Request(), context);
+            if (result.IsSucceeded() && result.ResultData().size() > run->Budget().maxResultBytes) {
                 std::lock_guard<std::mutex> lock(mutex);
                 ++rejectedResults;
             }
-            return BoundResult(std::move(result), run->budget.maxResultBytes);
+            return BoundResult(std::move(result), run->Budget().maxResultBytes);
         } catch (const std::exception& error) {
             return ExecutionOutcome::Failed(
                 ExecutionCode::kExecutionFailed, "执行器异常：" + std::string(error.what())
@@ -225,18 +267,20 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
         {
             std::lock_guard<std::mutex> lock(mutex);
             const auto now = Clock::now();
-            fault = state == PluginRuntimeState::kRunning && run->started && now >= run->watchdogDeadline;
-            run->started = false;
+            const auto deadlineState = run->EvaluateDeadline(now);
+            fault = state == PluginRuntimeState::kRunning && deadlineState == Run::DeadlineState::kWatchdogExpired;
+            run->MarkExecutionReturned();
             if (fault) {
                 state = PluginRuntimeState::kFaulted;
                 result = ExecutionOutcome::Failed(ExecutionCode::kTimeout, "执行超时，Runtime 已进入故障状态");
-            } else if (now >= run->budget.deadline) {
+            } else if (deadlineState != Run::DeadlineState::kAvailable) {
+                // 停止已接管 Runtime 时仍须交付过期结果，不能让看门狗分类掩盖调用超时。
                 result = CallExpired(false);
             }
             if (!result.IsSucceeded()) {
                 recentError = result.Message().substr(0, 4096);
             }
-            completion = std::move(run->done);
+            completion = run->TakeCompletion();
             condition.notify_all();
         }
         if (fault) {
@@ -253,7 +297,7 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
         std::shared_ptr<Run> next;
         if (state == PluginRuntimeState::kRunning && !pending.empty()) {
             next = pending.front();
-            queuedBytes -= next->request.input.data.size();
+            queuedBytes -= next->Request().input.data.size();
             running.splice(running.end(), pending, pending.begin());
         }
         condition.notify_all();
@@ -269,17 +313,18 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (!pending.empty()) {
-                    queuedBytes -= pending.front()->request.input.data.size();
-                    completion = std::move(pending.front()->done);
+                    queuedBytes -= pending.front()->Request().input.data.size();
+                    completion = pending.front()->TakeCompletion();
                     pending.pop_front();
                 } else {
-                    const auto waiting =
-                        std::find_if(running.begin(), running.end(), [](const auto& run) { return bool(run->done); });
+                    const auto waiting = std::find_if(running.begin(), running.end(), [](const auto& run) {
+                        return bool(run->HasCompletion());
+                    });
                     if (waiting == running.end()) {
                         return;
                     }
-                    completion = std::move((*waiting)->done);
-                    executionMayContinue = (*waiting)->started;
+                    completion = (*waiting)->TakeCompletion();
+                    executionMayContinue = (*waiting)->IsExecuting();
                 }
             }
             Deliver(
@@ -301,29 +346,29 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
             bool fault = false;
             bool executionMayContinue = false;
             for (const auto& run : running) {
-                if (run->started) {
-                    deadline = std::min(deadline, run->watchdogDeadline);
-                    if (now >= run->watchdogDeadline) {
+                if (run->IsExecuting()) {
+                    deadline = std::min(deadline, run->WatchdogDeadline());
+                    if (run->EvaluateDeadline(now) == Run::DeadlineState::kWatchdogExpired) {
                         expired = run;
                         fault = true;
                         executionMayContinue = true;
                         break;
                     }
                 }
-                if (run->done) {
-                    deadline = std::min(deadline, run->budget.deadline);
-                    if (!expired && now >= run->budget.deadline) {
+                if (run->HasCompletion()) {
+                    deadline = std::min(deadline, run->Budget().deadline);
+                    if (!expired && run->EvaluateDeadline(now) == Run::DeadlineState::kCallExpired) {
                         expired = run;
-                        executionMayContinue = run->started;
+                        executionMayContinue = run->IsExecuting();
                     }
                 }
             }
             if (!expired) {
                 for (auto iterator = pending.begin(); iterator != pending.end(); ++iterator) {
-                    deadline = std::min(deadline, (*iterator)->budget.deadline);
-                    if (now >= (*iterator)->budget.deadline) {
+                    deadline = std::min(deadline, (*iterator)->Budget().deadline);
+                    if ((*iterator)->EvaluateDeadline(now) == Run::DeadlineState::kCallExpired) {
                         expired = *iterator;
-                        queuedBytes -= expired->request.input.data.size();
+                        queuedBytes -= expired->Request().input.data.size();
                         pending.erase(iterator);
                         break;
                     }
@@ -337,9 +382,8 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
                 }
                 continue;
             }
-            auto completion = std::move(expired->done);
+            auto completion = expired->ExpireCompletion();
             if (completion && executionMayContinue) {
-                expired->timedOut = true;
                 recentError = "调用已超时，实际算法仍未退出";
             }
             if (fault) {
@@ -473,7 +517,7 @@ PluginRuntimeSnapshot PluginRuntime::Snapshot() const
 {
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     const auto timedOut = std::count_if(m_impl->running.begin(), m_impl->running.end(), [](const auto& run) {
-        return run->started && run->timedOut;
+        return run->IsExecuting() && run->IsTimedOut();
     });
     return {
         m_impl->state,
