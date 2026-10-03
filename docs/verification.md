@@ -22,15 +22,15 @@
 
 ```bash
 # 只检查显式文件格式；不修改文件
-./scripts/verify.sh format src/common/Net/Endpoint.cpp src/common/Net/Endpoint.h
+./scripts/verify.sh format src/platform/common/Net/Endpoint.cpp src/platform/common/Net/Endpoint.h
 
 # 静态分析：必须已有对应编译数据库和生成头
 ./scripts/build.sh debug
-./scripts/verify.sh tidy --mode debug src/common/Net/Endpoint.cpp
+./scripts/verify.sh tidy --mode debug src/platform/common/Net/Endpoint.cpp
 
 # 日常改动：增量构建生产目标、编译并执行选定测试、检查指定文件
 ./scripts/verify.sh quick --suite common --regex endpoint -- \
-  src/common/Net/Endpoint.cpp src/common/Net/Endpoint.h
+  src/platform/common/Net/Endpoint.cpp src/platform/common/Net/Endpoint.h
 
 # 纯脚本/配置修改可省略 C++ 文件列表
 ./scripts/verify.sh quick --suite scripts --regex verify
@@ -44,8 +44,8 @@
 ```
 
 无参数或非法参数返回失败，不启动全量验证。文件路径相对于调用目录。
-`--all` 只选择 Git 跟踪的 `src/`、`test/`、`plugins/` 手写 C++；
-新建未跟踪文件应显式列出。生成的 `.pb.h/.pb.cc`、build、Conan 缓存和外部源码不参与。
+`--all` 选择 Git 跟踪和未被忽略的新 `src/`、`test/`、`plugins/`、`include/`、`examples/` 手写 C++，
+跳过已经删除的路径。生成的 `.pb.h/.pb.cc`、build、Conan 缓存和外部源码不参与。
 
 `tidy` 拒绝头文件作为独立输入，也拒绝不在编译数据库中的源文件，避免缺失参数时静默退化。
 头文件变更须明确列出受影响编译单元；quick 只能防止“只给头文件”，无法自动证明调用者覆盖完整。
@@ -104,3 +104,177 @@ git diff --check
   历史格式问题仍会令门禁失败，不通过隐藏文件、扩大豁免或降低错误级掩盖。
 - 交付报告写明实际命令、模式、测试范围、失败与未验证项。
   已有记录不能代替本次结果；未受后续改动影响的检查不重复执行。
+
+## 阶段 P3 历史验证
+
+- `./scripts/build.sh debug`：通过，日志 `build/debug/P3CanonicalBuild.log`。
+- `./scripts/run_tests.sh debug --suite master --suite standalone --suite plugin --regex '^(dcp_master_|dcp_standalone_|dcp_model_process_test$)'`：命中 24 项，初次 23 通过、Standalone 旧脚本失败。
+- 迁移后 `./scripts/run_tests.sh debug --suite standalone --regex '^dcp_standalone_e2e_test$'`：1/1 通过。真实 Standalone 与三个 dcp_model 进程覆盖两种 ABI、原错误码和 HTTP v2 原始下载。
+- `python3 scripts/verify.py tidy --mode debug src/platform/master/Job/JobService.cpp test/master/integration/ExecutionOutcomeFlowTest.cpp test/master/system/MasterEndToEndTest.cpp test/plugins/integration/ModelProcessTest.cpp`：4 个单元通过；命名/复杂度仍有提示级诊断。
+- `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug`：通过；测试分类脚本合同修正旧路径后 1/1 通过。
+- 上述门禁覆盖本阶段正式 Job/HTTP 消费者；旧宿主和 v1 脚本的最终删除以及声场/SDK 验收尚未完成。
+
+## 本次声场集成验证记录
+
+环境：Linux x86_64 / GCC 15.2 / C++17 / LLVM 18，WSL Ubuntu 26.04。
+本任务未迁移生产库，未修改 Global 和用户环境数据；保留原有工作区改动，运行与安装均在独立测试目录。
+以下记录区分阶段证据与最终门禁；没有执行或失败的检查不标记通过。
+
+| 检查 | 实际命令/证据 | 结论 |
+|---|---|---|
+| 原实现重放 | `python3 test/acoustic/reference/ReplayOriginal.py --global-dir /home/ss/workspace/Global --output build/verification/OriginalReferenceFinal` | 18 TL 各 3 次逐值一致；6 采样、21 观测值一致 |
+| 新求解/准备对照 | `build/debug/P8NumericalBuildTests.log`、`build/debug/FinalLastConsumerTestsRepair.log` | 24 求解对照通过；准备阶段补充底质容量输入回归，随最后消费者重检通过 |
+| 正式最大规模 | `build/debug/P8CapacityProfilesMeasured.log` | 独立 5 profile 通过，见下表 |
+| 独立 SDK 安装消费 | `build/debug/P9ComponentsSmoke.log` | CMake 独立编译与实际 SDK 计算通过 |
+| 五组件阶段消费 | `build/debug/P9ActualComponentsConsumer.log` | 打包、组合安装、两类程序、原 Model 导入、SDK 计算及定向卸载通过 |
+| 当前源码包实际消费 | `python3 test/scripts/test_component_packages.py --build-dir build/debug` 及 `build/release`；两目录的 `FinalPackageConsumer.log` | 两种模式各五组件均通过；包含最后 HTTP 修正和随包验证报告，SDK 实际计算为 30 深度点 × 11 距离点 |
+| 合成 NetCDF 安装消费 | `python3 test/scripts/test_component_packages.py --build-dir build/debug --reuse-packages --synthetic-environment`，`build/debug/FinalSyntheticConsumer.log` | 通过；在缺少用户全球数据的 CI 中验证同一安装消费通路 |
+| 运维/进程链 | `build/debug/P9OpsAndProcessGate.log` | 所选 9 CTest 通过，含单/双 Worker 与 Standalone |
+| Debug 正式构建 | `./scripts/build.sh debug`，`build/debug/FinalDebugBuild.log`、`build/debug/FinalReviewedBuild.log` | 通过；后续测试入口增量编译最后修改的消费者 |
+| Debug 全套首次 | `./scripts/run_tests.sh debug -- --parallel 4`，`build/debug/FinalDebugTests.log` | 68/70 通过；2 项测试迁移问题已定位，不算全套通过 |
+| Debug 全套修正后 | `./scripts/run_tests.sh debug -- --parallel 4`，`build/debug/FinalDebugComplete.log` | 70/70 通过，164.81 s |
+| Debug 最后消费者 | `./scripts/run_tests.sh debug --regex 'acoustic\|plugin_host_lifecycle\|worker_client\|plugin_client' -- --parallel 3`，`build/debug/FinalLastConsumerTestsRepair.log` | 11/11 通过；覆盖准备输入、SDK HTTP 和安装消费者 |
+| Debug 测试可选值修正 | `./scripts/run_tests.sh debug --regex 'execution_v3_codec\|plugin_descriptor\|execution_instance\|master_worker_service\|model_process\|worker_plugin_directory\|worker_plugin_service' -- --parallel 3`，`build/debug/FinalGuardConsumerTests.log` | 7/7 通过 |
+| Release 正式构建 | `./scripts/build.sh release`，`build/release/FinalReleaseBuild.log`、`build/release/FinalIncrementalReleaseBuild.log` | 通过；后者重新编译最后的 SDK HTTP 修正 |
+| Release 全套 | `./scripts/run_tests.sh release -- --parallel 4`，`build/release/FinalReleaseTests.log` | 70/70 通过，117.64 s；早于最后的 HTTP 和测试可选值修正 |
+| Release 最后消费者 | `./scripts/run_tests.sh release --regex 'acoustic\|plugin_host_lifecycle\|worker_client\|plugin_client\|execution_v3_codec\|plugin_descriptor\|execution_instance\|master_worker_service\|model_process\|worker_plugin_directory\|worker_plugin_service' -- --parallel 3`，`build/release/FinalAffectedReleaseTests.log` | 18/18 通过，13.17 s；补齐上述最后修改的消费者和安装消费 |
+| 依赖隔离 | `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` 及 `build/release`，两目录的 `FinalDependencies.log` | 两种模式均通过，包含实际头依赖、生产禁链和动态库检查 |
+| 涉及文件格式 | `python3 scripts/verify.py format <所选文件>`，`build/debug/FinalFormatSelection.json`、`build/debug/FinalChangedFormat.log` | 242 文件通过；清单包含改动和新建的手写 C++ 文件，未包含已删除文件或原实现重放模板 |
+| 全仓格式 | `python3 scripts/verify.py format --all`，`build/debug/FinalAllFormat.log` | 失败：4 个未修改的历史 Bellhop 测试文件，见下文 |
+| 涉及编译单元静态分析 | `python3 scripts/verify.py tidy --mode debug <所选编译单元>`，`build/debug/FinalTidySelection.json`、`FinalTidy.log`、`FinalTidyRepair.log` | 130 单元初次发现诊断；其余已通过的单元保留结果，10 个修正/受影响单元重检通过；不是全仓 tidy |
+| ASan/UBSan | 下方命令；`build/asan/FinalSanitizerRecheck.log` | 9/9 通过，52.42 s；LeakSanitizer 精确抑制边界见下文 |
+
+首次两项失败为旧宿主/Proto 测试目录断言及并发用例错误假定频率变化必然改变 TL。
+它们已同步当前目标和不同声源深度；相关正式 SDK 并发、经度接缝和 HTTP 存储指标已重检通过。
+参考文档缺失 calc_function_name 已补齐，修正后的 Debug/Release 全套均通过。
+最后修改的消费者随后增量重检，未重复执行不受这些修改影响的测试。
+
+### 两轴审查结论
+
+**规范审查**：发现安装状态目录/锁文件的链接逃逸，以及启动记录写入失败遗留子进程。
+已增加路径校验、原子状态写入和仅针对新建失管子进程的失败回滚；对应失败路径测试通过。
+普通 Stop 继续保持 SIGTERM 语义，外部算法不承诺强制取消。
+
+**需求审查**：发现单源错误应用观测、解码临时结果漏算预算、公开告警缺失。
+已修正生效分支，采用保守结果预留并在下载前限制实际字节，贯通有界告警及配对来源校验。
+复查发现未使用观测的复制，又改为借用请求和显式生效开关；显式底质容量在读取前校验。
+两轴审查复核均无剩余阻断项，相关行为由最后的 SDK/协议/准备消费者覆盖。
+
+### 静态检查边界
+
+130 个编译单元的初次 tidy 失败记录保留。修正 GTest 断言未建立可选值可访问条件的问题，
+测试改为直接检查同一次查询取得的值；并重检受影响 HTTP、Worker 和测试单元。
+初次检查期间有一个头文件正在写入而被读取，产生暂态 NUL 诊断；保存文件没有 NUL，
+对应 WorkerClient 编译单元重检通过，后续检查期间不并发写入被分析文件。
+未知枚举值输入测试和依赖顺序构造的 ModelWorker 成员布局，分别在最窄位置以明确规则名
+和中文理由说明分析器诊断；没有关闭目录级检查或降低 -Werror。
+命名/复杂度/按值回调等提示按接口职责评估，不以消除提示为理由创建包装或改变借用合同。
+
+全仓格式未通过的四个文件均已用 `git diff --quiet HEAD -- <文件>` 确认未修改：
+
+- `test/algorithm/bellhop/integration/CalculationTest.cpp`
+- `test/algorithm/bellhop/system/EndToEndTest.cpp`
+- `test/algorithm/bellhop/unit/InterfaceTest.cpp`
+- `test/algorithm/bellhop/unit/ParamsTest.cpp`
+
+这些属于范围外历史格式问题，影响全仓格式/完整组合门禁；建议另行安排仅格式整改。
+本任务没有重排这些文件，也没有把 `verify.py full` 标为通过。
+
+### 内存与生命周期专项
+
+专项使用全工程编译参数，使求解、环境、SDK、结果存储和插件生命周期的调用者一并受检：
+
+```bash
+cmake -S . -B build/asan -G Ninja \
+  -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_TOOLCHAIN_FILE=/home/ss/workspace/dcp/build/debug/conan_toolchain.cmake \
+  -DDCP_USE_CONAN=ON -DBUILD_TESTING=ON -DDCP_ENABLE_CLANG_TIDY=OFF \
+  -DCMAKE_CXX_FLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer' \
+  -DDCP_ACOUSTIC_SANITIZERS=OFF
+
+cmake --build build/asan -j 2 --target \
+  dcp_acoustic_solver_test dcp_acoustic_section_codec_test dcp_acoustic_preparation_test \
+  dcp_acoustic_sdk_core_test dcp_acoustic_sdk_transport_test dcp_environment_reader_test \
+  dcp_plugin_runtime_test dcp_plugin_host_lifecycle_test dcp_master_job_result_store_test
+
+ASAN_OPTIONS=detect_leaks=1:strict_string_checks=1 \
+UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+LSAN_OPTIONS="suppressions=$(pwd)/test/sanitizers/BrpcLeak.supp:print_suppressions=1" \
+ctest --test-dir build/asan --output-on-failure --parallel 1 \
+  -R '^dcp_(acoustic_(solver|section_codec|preparation|sdk_core|sdk_transport)|environment_reader|plugin_runtime|plugin_host_lifecycle|master_job_result_store)_test$'
+```
+
+初次 7/9 通过，SDK 原始 HTTP send 入口未初始化请求时钟，UBSan 报告时间点相减溢出；
+改用公开 Get/Post 入口并验证单个 Content-Type、总超时分类和无重试后，相关消费者通过。
+另一个报告为 brpc 1.17.0 Server::StartInternal 有意保留的 KeyTablePool。
+保持 detect_leaks=1，以 `test/sanitizers/BrpcLeak.supp` 只匹配该上游函数；
+最终日志实际匹配 16 allocations / 1408 bytes，详见
+[专项说明](../test/sanitizers/README.md) 与 `build/asan/Testing/Temporary/LastTest.log`。
+重检 9/9 通过，没有禁用 DCP 对象泄漏检查；TSan 没有执行，不把 ASan/UBSan 当作数据竞争证明。
+
+### 交付归档
+
+最终包位于 `build/dist/`，按 Debug/Release 和五个组件区分，配套 `.sha256`。
+本机目标为 linux-x86_64；旧命名归档保留，不作为本次交付证据。
+安装消费通过后仅同步本报告的最终文字，再用相同组件命令生成归档；计算代码和配置不再变动。
+归档清单校验各组件验证报告的内容摘要，以及文件清单记录和 sidecar 摘要。
+
+```bash
+for mode in debug release; do
+  ./scripts/build/package.sh distributed "$mode"
+  ./scripts/build/package.sh standalone "$mode"
+  ./scripts/build/package.sh plugin acoustic_tl "$mode"
+  ./scripts/build/package.sh plugin model "$mode"
+  ./scripts/build/package.sh sdk acoustic "$mode"
+done
+```
+
+该步骤不安装到生产目录、不启用 systemd 服务、不提交或发布。
+
+### 容量 profile 与测量口径
+
+下面是单线程求解、正式 HTTP + 两个 RPC 跳的独立配置，输入为合成平底/声速；
+不是从真实全球环境推导的完整业务输入。KiB 为 `/proc/<pid>/status` 的 VmHWM。
+
+| profile | 网格点 | 射线 | 阵元 | 输入/结果 bytes | 时延 ms | Master+Worker+client HWM KiB | Plugin HWM KiB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| typical | 561 | 91 | 0 | 247 / 5161 | 266 | 58404 | 40356 |
+| large_grid | 262144 | 31 | 0 | 251 / 2107574 | 3114 | 66572 | 45932 |
+| max_cells | 2097152 | 31 | 0 | 251 / 16801975 | 24308 | 168964 | 91152 |
+| max_rays_small_grid | 64 | 100000 | 0 | 251 / 820 | 8440 | 169136 | 91152 |
+| max_elements_small_grid | 121 | 31 | 64 | 255 / 1328 | 5435 | 169312 | 91152 |
+
+这五组顺序运行于同一测试进程和同一 Plugin；HWM 是累计峰值，不是每组增量，也未分开 Master/Worker/client。
+最大网格使用 90 s 任务预算；默认 20 s 测试预算第一次超时，不能把超时当成算法已经停止。
+各 profile 分别证明对应规模，不能把最大网格、射线、阵元、线程同时组合。
+插件工作内存默认 256 MiB，SDK 窗口/输入/缓冲/输出默认 4/16 MiB/64 MiB/256 MiB，
+Master 存储默认 1 GiB、单结果 128 MiB、下载 16，成功 TTL 使用显式配置。
+预算是分配估计和接纳上限，不宣称为进程 RSS 硬上限。
+
+人工重放容量测试：
+
+```bash
+build/debug/test/acoustic/dcp_acoustic_tl_end_to_end_test \
+  --gtest_also_run_disabled_tests \
+  --gtest_filter=AcousticTlEndToEndTest.DISABLED_ReportsIndependentDeclaredCapacityProfilesThroughFormalBinaryChain
+```
+
+真实数据、ACT 配对与四任务窗口的 DISABLED_ReportsSdkWindowWithRealEnvironment 已通过：
+10 个任务、1509508 个汇总网格点、12076064 TL bytes，37252 ms；
+Master+Worker+SDK HWM 从 58516 KiB 增至 143632 KiB，Plugin HWM 50000 KiB；
+采样存储峰值 used/reserved 为 24390542/9990720 bytes。
+证据为 build/debug/P8SdkWindowMeasured.log。存储值是回调采样峰值，未声称连续监测峰值；
+此测量早于告警和解码预算审查修复，数值及容量规模仍适用，最终行为以后续回归为准。
+绝对运行时间不作为共享 CI 的性能阈值。
+
+### 替代覆盖与限制
+
+旧 v2 注册/运行适配、数值身份/路由和两类 Host 测试已删除。
+对应行为由 ExecutionV3Codec、PluginDescriptor、PluginRuntimeRpc、PluginHostLifecycle、
+PluginReleaseCatalog/WorkerReleaseDirectory、ExecutionInstance、ModelProcess 和 HTTP/Standalone 消费者覆盖。
+新客户端测试覆盖不透明字节、原错误码、请求/Channel 所有权、销毁、无重试与旧实例迟到回调。
+结果存储覆盖预留、发布、TTL/墓碑、不提前淘汰、下载期间清理、写入/读取/删除失败和目录独占。
+
+数值结论不包含完整旧 TaskClient/底质自动查询部署、温盐转声速和原 1D PCHIP 重复性。
+SDK 二维环境采用原 Quad；经度 0 的首列规范化单独验证并明确与旧接缝错误的差异。
+aarch64 未实机验证；Linux x86_64 通过不能用于证明另一架构可运行。
