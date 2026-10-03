@@ -18,9 +18,10 @@ C++17、LLVM 18 BlockIndent；对象拥有相关状态和不变量，纯计算�
 - P3 已完成：Standalone 同代排空有 red/green 证据；Worker 共用清理；Job 接纳守卫与具体交付队列；Plugin 执行对象。生命周期 4/4、Job 5/5、Runtime/Model 5/5 通过。
 - P4 已完成：环境读取会话、准备私有方法、Codec 共用校验、RayTrace。环境/Codec 3/3、求解/执行器 2/2、准备/SDK 5/5 通过，Release 正式构建通过。
 - P5 已完成：两项候选分别通过 18 组逐值基线和 108 组差分，但均未达到大网格总耗时改善 3% 的门槛，不采纳。生产 TransmissionLoss 保持原实现。原始测量见 [性能报告](remediation/code-performance-2026-10.json)，可重放程序和候选在 build/verification/remediation/performance/。
+- P6 已完成：安装事务、共享进程记录、受管进程、具名 ELF 检查；安装合同 16 项、进程合同 8 项、状态合同 5 项通过。五组件正式打包与安装已在 Debug/Release 全量测试中通过。
 
 ## 剩余阶段
-P6、P7 由后续提交交付。各阶段提交以已验证的最终实现组织，完整验收记录在 P7 汇总。
+P7 由后续提交交付。各阶段提交以已验证的最终实现组织，完整验收记录在 P7 汇总。
 
 ## 旧 Bellhop 测试映射
 旧测试依赖已不存在的 bellhop_core，无法构建且不属于当前产品接口。

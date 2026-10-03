@@ -13,6 +13,7 @@ import sqlite3
 import sys
 import tempfile
 
+from process_record import ProcessRecord
 from plugin_registry import RegistryError, register_release, validate_registry
 
 COMPONENTS = {"distributed", "standalone", "acoustic_tl", "model", "acoustic_sdk"}
@@ -83,19 +84,14 @@ def manifests(prefix):
 
 
 def alive_record(prefix, assets=None):
-    for record in (prefix / "run").glob("**/*.pid"):
-        try:
-            value = json.loads(record.read_text())
-            if assets is not None:
-                executable = Path(value.get("executable", "")).resolve()
-                if executable not in assets:
-                    continue
-            stat = Path(f"/proc/{int(value['pid'])}/stat").read_text()
-            fields = stat[stat.rfind(")") + 2:].split()
-            if fields[0] != "Z" and fields[19] == str(value["start_ticks"]):
-                return record
-        except (OSError, ValueError, KeyError, IndexError):
+    for path in (prefix / "run").glob("**/*.pid"):
+        record = ProcessRecord.read(path)
+        if record is None:
             continue
+        if assets is not None and Path(record.executable).resolve() not in assets:
+            continue
+        if record.is_same_process():
+            return path
     return None
 
 
@@ -114,121 +110,168 @@ def write_json(path, value):
             temporary.unlink(missing_ok=True)
 
 
-def install(source, prefix):
-    source = source.resolve()
-    prefix.mkdir(parents=True, exist_ok=True)
-    prefix = prefix.resolve()
-    manifest = load_package(source)
-    existing = manifests(prefix)
-    component = manifest["component"]
-    assets = {safe_path(prefix, entry["path"]).resolve() for entry in manifest["files"]}
-    active = alive_record(prefix, assets)
-    if active:
-        raise ValueError(f"组件升级前必须停止受管进程：{active}")
-    old = {entry["path"]: entry for entry in existing.get(component, {}).get("files", [])}
-    owners = {}
-    for key, value in existing.items():
-        if key != component:
-            for entry in value["files"]:
-                owners.setdefault(entry["path"], []).append(key)
-    planned = []
-    installed = []
-    for entry in manifest["files"]:
-        entry = dict(entry)
-        name = entry["path"]
-        rendered = None
-        if name.startswith("systemd/") and name.endswith(".service"):
-            if any(character in str(prefix) for character in ("\n", "\r", '"', "%")):
-                raise ValueError("systemd 安装前缀含不可展开的特殊字符")
-            rendered = (source / name).read_text().replace("@PREFIX@", str(prefix)).encode()
-            entry["sha256"] = hashlib.sha256(rendered).hexdigest()
-        destination = safe_path(prefix, name)
-        if name.split("/", 1)[0] == "conf" and (destination.exists() or destination.is_symlink()):
-            if matches(destination, entry):
-                installed.append(entry)
-                continue
-            entry["path"] += ".new"
-            destination = safe_path(prefix, entry["path"])
-        elif name in owners and not matches(destination, entry):
-            raise ValueError(f"共享资产与已安装组件 {owners[name]} 冲突：{name}")
-        elif (destination.exists() or destination.is_symlink()) and name not in old and not matches(destination, entry):
-            raise ValueError(f"目标存在未由本组件管理的文件：{name}")
-        planned.append((source / name, destination, entry, rendered))
-        installed.append(entry)
-    database = safe_path(prefix, "db/plugin.db")
-    manifest_path = safe_path(prefix, f"manifests/{component}.json")
-    connection = None
-    created_database = False
-    touched = []
-    with tempfile.TemporaryDirectory(prefix="dcp-install-") as temporary:
-        backup = Path(temporary)
-        def remember(path):
-            if any(item[0] == path for item in touched):
-                return
-            saved = backup / str(len(touched))
-            present = path.exists() or path.is_symlink()
-            if present:
-                shutil.copy2(path, saved, follow_symlinks=False)
-            touched.append((path, saved if present else None))
-        try:
-            if component != "acoustic_sdk":
-                database.parent.mkdir(parents=True, exist_ok=True)
-                created_database = not database.exists()
-                if database.is_symlink():
-                    raise ValueError("静态登记库不能是符号链接")
-                connection = sqlite3.connect(database)
-                connection.execute("PRAGMA foreign_keys=ON")
-                if created_database:
-                    connection.executescript((source / "share/dcp/plugin_schema.sql").read_text())
-                connection.execute("BEGIN IMMEDIATE")
-                validate_registry(connection)
-                if "registration" in manifest:
-                    register_release(connection, manifest["registration"])
-            for origin, destination, entry, rendered in planned:
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                remember(destination)
-                staging = destination.with_name(destination.name + ".pending")
-                if staging.exists() or staging.is_symlink():
-                    staging.unlink()
-                if origin.is_symlink():
-                    staging.symlink_to(origin.readlink())
-                elif rendered is not None:
-                    staging.write_bytes(rendered)
-                    staging.chmod(entry["mode"])
-                else:
-                    shutil.copy2(origin, staging)
-                    staging.chmod(entry["mode"])
-                staging.replace(destination)
-            retained = {entry["path"] for entry in installed}
-            for name, entry in old.items():
-                destination = safe_path(prefix, name)
-                if name not in retained and name not in owners and name.split("/", 1)[0] not in PROTECTED and matches(destination, entry):
-                    remember(destination)
-                    destination.unlink()
-            owned = {**manifest, "files": installed}
-            owned.pop("registration", None)
-            if "registration" in manifest:
-                owned["registration"] = manifest["registration"]
-            path = manifest_path
-            remember(path)
-            write_json(path, owned)
-            if connection:
-                connection.commit()
-        except Exception:
-            if connection:
-                connection.rollback()
-            for path, saved in reversed(touched):
+class ComponentInstallation:
+    """拥有一次安装的文件计划、数据库事务和回滚记录；入口只需调用 run。"""
+
+    def __init__(self, source, prefix):
+        self._source = source.resolve()
+        prefix.mkdir(parents=True, exist_ok=True)
+        self._prefix = prefix.resolve()
+        self._connection = None
+        self._created_database = False
+        self._touched = []
+        self._pending = set()
+        self._backup = None
+
+    def run(self):
+        self._validate()
+        with tempfile.TemporaryDirectory(prefix="dcp-install-") as temporary:
+            self._backup = Path(temporary)
+            try:
+                self._open_registry()
+                self._apply()
+                self._commit()
+            except Exception:
+                self._rollback()
+                raise
+            finally:
+                if self._connection:
+                    self._connection.close()
+        print(f"组件安装完成：{self._component} -> {self._prefix}")
+
+    def _validate(self):
+        self._manifest = load_package(self._source)
+        self._existing = manifests(self._prefix)
+        self._component = self._manifest["component"]
+        assets = {safe_path(self._prefix, entry["path"]).resolve() for entry in self._manifest["files"]}
+        active = alive_record(self._prefix, assets)
+        if active:
+            raise ValueError(f"组件升级前必须停止受管进程：{active}")
+        self._old = {entry["path"]: entry for entry in self._existing.get(self._component, {}).get("files", [])}
+        self._owners = {}
+        for key, value in self._existing.items():
+            if key != self._component:
+                for entry in value["files"]:
+                    self._owners.setdefault(entry["path"], []).append(key)
+        self._planned = []
+        self._installed = []
+        for entry in self._manifest["files"]:
+            entry = dict(entry)
+            name = entry["path"]
+            rendered = None
+            if name.startswith("systemd/") and name.endswith(".service"):
+                if any(character in str(self._prefix) for character in ("\n", "\r", '"', "%")):
+                    raise ValueError("systemd 安装前缀含不可展开的特殊字符")
+                rendered = (self._source / name).read_text().replace("@PREFIX@", str(self._prefix)).encode()
+                entry["sha256"] = hashlib.sha256(rendered).hexdigest()
+            destination = safe_path(self._prefix, name)
+            if name.split("/", 1)[0] == "conf" and (destination.exists() or destination.is_symlink()):
+                if matches(destination, entry):
+                    self._installed.append(entry)
+                    continue
+                entry["path"] += ".new"
+                destination = safe_path(self._prefix, entry["path"])
+            elif name in self._owners and not matches(destination, entry):
+                raise ValueError(f"共享资产与已安装组件 {self._owners[name]} 冲突：{name}")
+            elif (destination.exists() or destination.is_symlink()) and name not in self._old and not matches(destination, entry):
+                raise ValueError(f"目标存在未由本组件管理的文件：{name}")
+            self._planned.append((self._source / name, destination, entry, rendered))
+            self._installed.append(entry)
+        self._database = safe_path(self._prefix, "db/plugin.db")
+        self._manifest_path = safe_path(self._prefix, f"manifests/{self._component}.json")
+
+    def _remember(self, path):
+        if any(item[0] == path for item in self._touched):
+            return
+        saved = self._backup / str(len(self._touched))
+        present = path.exists() or path.is_symlink()
+        if present:
+            shutil.copy2(path, saved, follow_symlinks=False)
+        self._touched.append((path, saved if present else None))
+
+    def _open_registry(self):
+        if self._component != "acoustic_sdk":
+            self._database.parent.mkdir(parents=True, exist_ok=True)
+            self._created_database = not self._database.exists()
+            if self._database.is_symlink():
+                raise ValueError("静态登记库不能是符号链接")
+            self._connection = sqlite3.connect(self._database)
+            self._connection.execute("PRAGMA foreign_keys=ON")
+            if self._created_database:
+                self._connection.executescript((self._source / "share/dcp/plugin_schema.sql").read_text())
+            self._connection.execute("BEGIN IMMEDIATE")
+            validate_registry(self._connection)
+            if "registration" in self._manifest:
+                register_release(self._connection, self._manifest["registration"])
+
+    def _apply(self):
+        for origin, destination, entry, rendered in self._planned:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            self._remember(destination)
+            staging = destination.with_name(destination.name + ".pending")
+            if staging.exists() or staging.is_symlink():
+                staging.unlink()
+            self._pending.add(staging)
+            if origin.is_symlink():
+                staging.symlink_to(origin.readlink())
+            elif rendered is not None:
+                staging.write_bytes(rendered)
+                staging.chmod(entry["mode"])
+            else:
+                shutil.copy2(origin, staging)
+                staging.chmod(entry["mode"])
+            staging.replace(destination)
+            self._pending.discard(staging)
+        retained = {entry["path"] for entry in self._installed}
+        for name, entry in self._old.items():
+            destination = safe_path(self._prefix, name)
+            if name not in retained and name not in self._owners and name.split("/", 1)[0] not in PROTECTED and matches(destination, entry):
+                self._remember(destination)
+                destination.unlink()
+
+    def _commit(self):
+        owned = {**self._manifest, "files": self._installed}
+        owned.pop("registration", None)
+        if "registration" in self._manifest:
+            owned["registration"] = self._manifest["registration"]
+        path = self._manifest_path
+        self._remember(path)
+        write_json(path, owned)
+        if self._connection:
+            self._connection.commit()
+
+    def _rollback(self):
+        # 一项恢复失败不能阻断其他资源恢复；最后报告仍需人工处理的清理错误。
+        failures = []
+        if self._connection:
+            try:
+                self._connection.rollback()
+            except sqlite3.Error as error:
+                failures.append(error)
+        for path, saved in reversed(self._touched):
+            try:
                 if path.exists() or path.is_symlink():
                     path.unlink()
                 if saved:
                     shutil.copy2(saved, path, follow_symlinks=False)
-            if created_database and database.exists():
-                database.unlink()
-            raise
-        finally:
-            if connection:
-                connection.close()
-    print(f"组件安装完成：{component} -> {prefix}")
+            except OSError as error:
+                failures.append(error)
+        for staging in self._pending:
+            try:
+                staging.unlink(missing_ok=True)
+            except OSError as error:
+                failures.append(error)
+        if self._created_database:
+            try:
+                self._database.unlink(missing_ok=True)
+            except OSError as error:
+                failures.append(error)
+        if failures:
+            raise OSError("安装回滚未完成：" + "; ".join(str(error) for error in failures)) from failures[0]
+
+
+def install(source, prefix):
+    ComponentInstallation(source, prefix).run()
 
 
 def uninstall(component, prefix):

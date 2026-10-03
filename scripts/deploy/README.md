@@ -23,3 +23,9 @@
 模型 import 保留原包内容与 model_info.json，动态库 ABI 检查交给 dcp_model。
 包内 systemd 模板不会被自动写入系统或启用；dcp-plugin@ 在前台 exec 具体进程。
 完整配置、组件升级、摘要冲突及运维命令见 [reference.md](../../docs/reference.md)。
+
+## 安装事务与进程记录
+
+ComponentInstallation 在原组件管理工具内拥有安装计划、数据库事务和文件备份，文件与清单写入或数据库提交失败均回滚；临时 `.pending` 文件同时清理。配置 `.new`、共享资产归属及管理员配置保留规则不变。
+
+ProcessRecord 由安装和进程控制工具共用。安装检查同一次进程是否仍存活，控制信号还要求实际程序路径匹配。ManagedProcess 负责启停、状态查询和纳管失败回收；常规停止仅发 SIGTERM，强制回收仅针对本次创建但尚未纳管的子进程，迟到停止不删除新一代记录。打包检查以具名 ELF 检查结果汇总架构、相对 RPATH 与运行库要求。

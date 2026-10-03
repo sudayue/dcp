@@ -39,6 +39,7 @@ foreach(component IN LISTS DCP_INSTALL_COMPONENTS)
         "${PROJECT_SOURCE_DIR}/scripts/deploy/uninstall.sh" DESTINATION . COMPONENT ${component})
     install(FILES "${PROJECT_SOURCE_DIR}/scripts/deploy/component_manager.py"
         "${PROJECT_SOURCE_DIR}/scripts/deploy/plugin_registry.py"
+        "${PROJECT_SOURCE_DIR}/scripts/deploy/process_record.py"
         "${PROJECT_SOURCE_DIR}/scripts/deploy/register-plugin.py"
         DESTINATION tools COMPONENT ${component})
     install(FILES "${PROJECT_SOURCE_DIR}/docs/acoustic-integration-plan.md"

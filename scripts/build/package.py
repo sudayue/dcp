@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPONENTS = {"distributed", "standalone", "acoustic_tl", "model", "acoustic_sdk"}
@@ -22,6 +23,38 @@ def digest(path):
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             value.update(block)
     return value.hexdigest()
+
+
+class ElfInspection(NamedTuple):
+    requirements: dict
+    dependencies: list
+
+
+def inspect_elf(path, architecture):
+    """非 ELF 返回 None；ELF 返回运行库要求，错误架构或 RPATH 在打包前失败。"""
+    with path.open("rb") as stream:
+        header = stream.read(20)
+    if not header.startswith(b"\x7fELF"):
+        return None
+    if len(header) < 20 or header[5] not in {1, 2}:
+        raise ValueError(f"ELF 头不完整或字节序无效：{path.name}")
+    endian = "<" if header[5] == 1 else ">"
+    machine = struct.unpack_from(endian + "H", header, 18)[0]
+    expected = {"x86_64": 62, "aarch64": 183}.get(architecture)
+    if expected is None or machine != expected:
+        raise ValueError(f"ELF 目标架构与 CMake 元数据不符：{path.name}")
+    versions = subprocess.check_output(["readelf", "--version-info", str(path)], text=True)
+    requirements = {"glibc": (), "glibcxx": (), "cxxabi": ()}
+    for label, prefix in (("glibc", "GLIBC"), ("glibcxx", "GLIBCXX"), ("cxxabi", "CXXABI")):
+        for version in re.findall(prefix + r"_([0-9]+(?:\.[0-9]+)+)", versions):
+            requirements[label] = max(requirements[label], tuple(map(int, version.split("."))))
+    dynamic = subprocess.check_output(["readelf", "-d", str(path)], text=True)
+    for line in dynamic.splitlines():
+        if "RPATH" in line or "RUNPATH" in line:
+            paths = re.search(r"\[(.*?)\]", line)
+            if paths and any(value and not value.startswith(("$ORIGIN", "${ORIGIN}")) for value in paths.group(1).split(":")):
+                raise ValueError(f"安装文件含非相对 RPATH：{path.name}")
+    return ElfInspection(requirements, re.findall(r"Shared library: \[(.*?)\]", dynamic))
 
 
 def package(component, mode):
@@ -51,23 +84,11 @@ def package(component, mode):
         dependencies = {}
         for path in sorted(stage.rglob("*")):
             if path.is_file() and not path.is_symlink():
-                with path.open("rb") as stream: header = stream.read(20)
-                if header.startswith(b"\x7fELF"):
-                    endian = "<" if header[5] == 1 else ">"
-                    machine = struct.unpack_from(endian + "H", header, 18)[0]
-                    expected = 62 if metadata["arch"] == "x86_64" else 183
-                    if machine != expected: raise ValueError(f"ELF 目标架构与 CMake 元数据不符：{path.name}")
-                    versions = subprocess.check_output(["readelf", "--version-info", str(path)], text=True)
-                    for label, prefix in (("glibc", "GLIBC"), ("glibcxx", "GLIBCXX"), ("cxxabi", "CXXABI")):
-                        for version in re.findall(prefix + r"_([0-9]+(?:\.[0-9]+)+)", versions):
-                            requirements[label] = max(requirements[label], tuple(map(int, version.split("."))))
-                    dynamic = subprocess.check_output(["readelf", "-d", str(path)], text=True)
-                    for line in dynamic.splitlines():
-                        if "RPATH" in line or "RUNPATH" in line:
-                            paths = re.search(r"\[(.*?)\]", line)
-                            if paths and any(value and not value.startswith(("$ORIGIN", "${ORIGIN}")) for value in paths.group(1).split(":")):
-                                raise ValueError(f"安装文件含非相对 RPATH：{path.name}")
-                    dependencies[path.relative_to(stage).as_posix()] = re.findall(r"Shared library: \[(.*?)\]", dynamic)
+                inspection = inspect_elf(path, metadata["arch"])
+                if inspection is not None:
+                    for label, version in inspection.requirements.items():
+                        requirements[label] = max(requirements[label], version)
+                    dependencies[path.relative_to(stage).as_posix()] = inspection.dependencies
             if path.is_symlink():
                 manifest["files"].append({"path": path.relative_to(stage).as_posix(), "link": path.readlink().as_posix()})
             elif path.is_file():

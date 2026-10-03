@@ -17,6 +17,7 @@ import tempfile
 import time
 
 from component_manager import manifests, safe_path, write_json
+from process_record import ProcessRecord, process_stat
 from plugin_registry import RegistryError, register_release, valid_id, validate_registry
 
 
@@ -46,31 +47,6 @@ def plugin_config(prefix, name):
     return program, config, description
 
 
-def process_stat(pid):
-    try:
-        value = Path(f"/proc/{pid}/stat").read_text()
-        fields = value[value.rfind(")") + 2:].split()
-        if fields[0] == "Z":
-            return None
-        return fields[19]
-    except (OSError, IndexError):
-        return None
-
-
-def live(record):
-    try:
-        value = json.loads(record.read_text())
-        pid = int(value["pid"])
-        if process_stat(pid) != str(value["start_ticks"]):
-            return None
-        executable = Path(f"/proc/{pid}/exe").resolve()
-        if executable != Path(value["executable"]).resolve():
-            return None
-        return value
-    except (OSError, ValueError, KeyError):
-        return None
-
-
 def target(prefix, kind, name=None):
     if kind == "plugin":
         program, config, description = plugin_config(prefix, name)
@@ -88,63 +64,88 @@ def target(prefix, kind, name=None):
     return program, command, prefix / "run" / (key + ".pid"), description
 
 
-def start(prefix, kind, name, foreground=False):
-    program, command, record, description = target(prefix, kind, name)
-    if live(record):
-        print("实例已经运行")
-        return
-    (prefix / "run").mkdir(parents=True, exist_ok=True)
-    (prefix / "logs/plugins").mkdir(parents=True, exist_ok=True)
-    if kind == "plugin":
-        subprocess.run([*command, "--verify"], cwd=prefix, check=True, timeout=10)
-    if foreground:
-        write_json(record, {"pid": os.getpid(), "start_ticks": process_stat(os.getpid()), "executable": str(program),
-                            "name": description["instance_name"]})
-        try:
-            os.chdir(prefix)
-            os.execv(program, command)
-        except OSError:
-            record.unlink(missing_ok=True)
-            raise
-    log = prefix / "logs" / (record.stem + ".console.log")
-    with log.open("ab") as output:
-        process = subprocess.Popen(command, cwd=prefix, stdin=subprocess.DEVNULL, stdout=output,
-                                   stderr=subprocess.STDOUT, start_new_session=True)
-    try:
-        time.sleep(0.15)
-        if process.poll() is not None:
-            raise ValueError(f"实例启动失败，退出码 {process.returncode}；查看 {log}")
-        write_json(record, {"pid": process.pid, "start_ticks": process_stat(process.pid), "executable": str(program),
-                            "name": description["instance_name"]})
-    except BaseException:
-        # 仅回滚本次新建但尚未纳管的子进程；常规 stop 仍只发送 SIGTERM。
-        if process.poll() is None:
-            process.terminate()
+class ManagedProcess:
+    """拥有受管记录及本次尚未纳管的子进程，集中查询、启停和失败回收。"""
+
+    def __init__(self, record):
+        self._record = record
+        self._child = None
+
+    def snapshot(self):
+        value = ProcessRecord.read(self._record)
+        return value.as_dict() if value is not None and value.is_managed() else None
+
+    @classmethod
+    def start(cls, prefix, kind, name, foreground=False):
+        program, command, record, description = target(prefix, kind, name)
+        managed = cls(record)
+        if managed.snapshot():
+            print("实例已经运行")
+            return
+        (prefix / "run").mkdir(parents=True, exist_ok=True)
+        (prefix / "logs/plugins").mkdir(parents=True, exist_ok=True)
+        if kind == "plugin":
+            subprocess.run([*command, "--verify"], cwd=prefix, check=True, timeout=10)
+        if foreground:
+            write_json(record, {"pid": os.getpid(), "start_ticks": process_stat(os.getpid()), "executable": str(program),
+                                "name": description["instance_name"]})
             try:
-                process.wait(timeout=10)
+                os.chdir(prefix)
+                os.execv(program, command)
+            except OSError:
+                record.unlink(missing_ok=True)
+                raise
+        log = prefix / "logs" / (record.stem + ".console.log")
+        with log.open("ab") as output:
+            managed._child = subprocess.Popen(command, cwd=prefix, stdin=subprocess.DEVNULL, stdout=output,
+                                       stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            time.sleep(0.15)
+            if managed._child.poll() is not None:
+                raise ValueError(f"实例启动失败，退出码 {managed._child.returncode}；查看 {log}")
+            write_json(record, {"pid": managed._child.pid, "start_ticks": process_stat(managed._child.pid), "executable": str(program),
+                                "name": description["instance_name"]})
+        except BaseException:
+            managed._reap_unmanaged_child()
+            raise
+        print(f"已启动 {description['instance_name']}，PID={managed._child.pid}，程序={program.name}")
+        return managed
+
+    def _reap_unmanaged_child(self):
+        # 只对本次 Popen 返回的子进程升级信号；常规 stop 始终只发送 SIGTERM。
+        if self._child.poll() is None:
+            self._child.terminate()
+            try:
+                self._child.wait(timeout=10)
             except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+                self._child.kill()
+                self._child.wait()
         else:
-            process.wait()
-        raise
-    print(f"已启动 {description['instance_name']}，PID={process.pid}，程序={program.name}")
+            self._child.wait()
+
+    def stop(self, timeout=10):
+        value = ProcessRecord.read(self._record)
+        if value is None or not value.is_managed():
+            print(f"实例未运行或 PID 记录已失效：{self._record.stem}")
+            return
+        os.kill(value.pid, signal.SIGTERM)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and value.is_managed():
+            time.sleep(0.02)
+        if value.is_managed():
+            raise ValueError("停止期限已到，实例仍在运行；未强制终止算法")
+        # 迟到的停止不能删除同一路径下新一代实例的记录。
+        if ProcessRecord.read(self._record) == value:
+            self._record.unlink(missing_ok=True)
+        print(f"已停止 {value.name}")
+
+
+def start(prefix, kind, name, foreground=False):
+    ManagedProcess.start(prefix, kind, name, foreground)
 
 
 def stop_record(record, timeout=10):
-    value = live(record)
-    if not value:
-        # 不删除未知格式记录，不向可能复用 PID 的进程发信号。
-        print(f"实例未运行或 PID 记录已失效：{record.stem}")
-        return
-    os.kill(value["pid"], signal.SIGTERM)
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline and live(record):
-        time.sleep(0.02)
-    if live(record):
-        raise ValueError("停止期限已到，实例仍在运行；未强制终止算法")
-    record.unlink(missing_ok=True)
-    print(f"已停止 {value['name']}")
+    ManagedProcess(record).stop(timeout)
 
 
 def stop(prefix, kind, name):
@@ -187,7 +188,7 @@ def status(prefix, kind, name, database=None):
     for key, current in requests:
         try:
             program, _, record, description = target(prefix, key, current)
-            value = live(record)
+            value = ManagedProcess(record).snapshot()
             item = {"instance_name": description["instance_name"], "program": program.name,
                     "status": "running" if value else "stopped", "pid": value["pid"] if value else None,
                     "endpoint": description["endpoint"], "worker_endpoint": description["worker_endpoint"],

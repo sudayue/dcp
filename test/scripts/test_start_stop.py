@@ -31,6 +31,17 @@ class ProcessControlTest(unittest.TestCase):
             kill.assert_not_called()
         self.assertTrue(record.exists())
 
+    def test_malformed_or_nonpositive_pid_never_signals(self):
+        record = self.prefix / "run/plugin-invalid.pid"
+        for value in ([], {"pid": -1, "start_ticks": "0", "executable": sys.executable},
+                      {"pid": 0, "start_ticks": "0", "executable": sys.executable},
+                      {"pid": os.getpid(), "start_ticks": None, "executable": sys.executable}):
+            manager.write_json(record, value)
+            with mock.patch.object(control.os, "kill") as kill:
+                control.stop_record(record)
+            kill.assert_not_called()
+            self.assertTrue(record.exists())
+
     def test_matching_process_record_stops_only_owned_child(self):
         process = subprocess.Popen(["/bin/sleep", "30"])
         self.addCleanup(lambda: process.kill() if process.poll() is None else None)
@@ -38,7 +49,7 @@ class ProcessControlTest(unittest.TestCase):
         executable = Path(f"/proc/{process.pid}/exe").resolve()
         manager.write_json(record, {"pid": process.pid, "start_ticks": control.process_stat(process.pid),
                                     "executable": str(executable), "name": "child"})
-        self.assertIsNotNone(control.live(record))
+        self.assertIsNotNone(control.ManagedProcess(record).snapshot())
         control.stop_record(record, timeout=2)
         process.wait(timeout=2)
         self.assertEqual(process.returncode, -15)

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """验证组件资产归属、配置保留、事务登记与失败回滚，全部使用临时前缀。"""
 
+from contextlib import closing
 import copy
 import hashlib
 import importlib.util
@@ -11,6 +12,7 @@ import platform
 import shutil
 import sqlite3
 import subprocess
+import struct
 import sys
 import tempfile
 import unittest
@@ -21,6 +23,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/deploy"))
 import component_manager as manager
 import process_control as control
+
+PACKAGE_SPEC = importlib.util.spec_from_file_location("dcp_package", ROOT / "scripts/build/package.py")
+packaging = importlib.util.module_from_spec(PACKAGE_SPEC)
+PACKAGE_SPEC.loader.exec_module(packaging)
 
 
 class ComponentContractTest(unittest.TestCase):
@@ -73,14 +79,14 @@ class ComponentContractTest(unittest.TestCase):
     def test_conflicting_release_rolls_back_and_preserves_unrelated_registration(self):
         manager.install(self.package(registration=self.registration()), self.prefix)
         database = self.prefix / "db/plugin.db"
-        with sqlite3.connect(database) as connection:
+        with closing(sqlite3.connect(database)) as connection, connection:
             connection.execute("UPDATE plugin SET enabled=0 WHERE plugin_id='test.acoustic'")
             connection.execute("INSERT INTO plugin VALUES('test.other','其他','builtin','',1)")
         with self.assertRaises(manager.RegistryError):
             manager.install(self.package(text="v2", registration=self.registration("b" * 64)), self.prefix)
         self.assertEqual((self.prefix / "plugins/acoustic_tl/bin/algorithm").read_text(), "v1")
         self.assertFalse((self.prefix / "conf/plugins/example.yaml.new").exists())
-        with sqlite3.connect(database) as connection:
+        with closing(sqlite3.connect(database)) as connection, connection:
             self.assertEqual(connection.execute("SELECT enabled FROM plugin WHERE plugin_id='test.acoustic'").fetchone(), (0,))
             self.assertEqual(connection.execute("SELECT count(*) FROM plugin WHERE plugin_id='test.other'").fetchone(), (1,))
         manifest = manager.manifests(self.prefix)["acoustic_tl"]
@@ -92,12 +98,111 @@ class ComponentContractTest(unittest.TestCase):
         package = self.package(text="v2")
         copy_file = shutil.copy2
         def injected(source, target, **kwargs):
-            if Path(source) == package / "tools/shared.txt": raise OSError("注入文件写入失败")
+            if Path(source) == package / "tools/shared.txt":
+                Path(target).write_text("部分写入")
+                raise OSError("注入文件写入失败")
             return copy_file(source, target, **kwargs)
         with mock.patch.object(manager.shutil, "copy2", side_effect=injected):
             with self.assertRaises(OSError): manager.install(package, self.prefix)
         self.assertEqual((self.prefix / "plugins/acoustic_tl/bin/algorithm").read_text(), "v1")
         self.assertEqual((self.prefix / "manifests/acoustic_tl.json").read_bytes(), original)
+        self.assertEqual(list(self.prefix.rglob("*.pending")), [])
+
+    def test_manifest_failure_restores_files_and_registration(self):
+        manager.install(self.package(registration=self.registration()), self.prefix)
+        original = (self.prefix / "manifests/acoustic_tl.json").read_bytes()
+        registration = self.registration()
+        registration["version"] = "2.0"
+        package = self.package(text="v2", registration=registration)
+        with mock.patch.object(manager, "write_json", side_effect=OSError("注入清单写入失败")):
+            with self.assertRaises(OSError):
+                manager.install(package, self.prefix)
+        self.assertEqual((self.prefix / "plugins/acoustic_tl/bin/algorithm").read_text(), "v1")
+        self.assertEqual((self.prefix / "manifests/acoustic_tl.json").read_bytes(), original)
+        self.assertEqual(list(self.prefix.rglob("*.pending")), [])
+        with closing(sqlite3.connect(self.prefix / "db/plugin.db")) as connection, connection:
+            self.assertEqual(connection.execute("SELECT version FROM plugin_release").fetchall(), [("1.0",)])
+
+    def test_commit_failure_restores_manifest_assets_and_database(self):
+        manager.install(self.package(registration=self.registration()), self.prefix)
+        original = (self.prefix / "manifests/acoustic_tl.json").read_bytes()
+        registration = self.registration()
+        registration["version"] = "2.0"
+        package = self.package(text="v2", registration=registration)
+        connect = sqlite3.connect
+        class FailingCommit(sqlite3.Connection):
+            def commit(self):
+                raise sqlite3.OperationalError("注入提交失败")
+        with mock.patch.object(manager.sqlite3, "connect", side_effect=lambda *a, **kw: connect(*a, factory=FailingCommit, **kw)):
+            with self.assertRaises(sqlite3.OperationalError):
+                manager.install(package, self.prefix)
+        self.assertEqual((self.prefix / "plugins/acoustic_tl/bin/algorithm").read_text(), "v1")
+        self.assertEqual((self.prefix / "manifests/acoustic_tl.json").read_bytes(), original)
+        self.assertFalse((self.prefix / "conf/plugins/example.yaml.new").exists())
+        with closing(connect(self.prefix / "db/plugin.db")) as connection, connection:
+            self.assertEqual(connection.execute("SELECT version FROM plugin_release").fetchall(), [("1.0",)])
+
+    def test_existing_staging_directory_cannot_block_asset_rollback(self):
+        manager.install(self.package(), self.prefix)
+        original = (self.prefix / "manifests/acoustic_tl.json").read_bytes()
+        staging = self.prefix / "tools/shared.txt.pending"
+        staging.mkdir()
+        with self.assertRaises(OSError):
+            manager.install(self.package(text="v2"), self.prefix)
+        self.assertEqual((self.prefix / "plugins/acoustic_tl/bin/algorithm").read_text(), "v1")
+        self.assertEqual((self.prefix / "manifests/acoustic_tl.json").read_bytes(), original)
+        self.assertTrue(staging.is_dir())
+
+    def test_staging_cleanup_failure_still_rolls_back_assets_and_registration(self):
+        manager.install(self.package(registration=self.registration()), self.prefix)
+        original = (self.prefix / "manifests/acoustic_tl.json").read_bytes()
+        registration = self.registration()
+        registration["version"] = "2.0"
+        package = self.package(text="v2", registration=registration)
+        staging = self.prefix / "tools/shared.txt.pending"
+        copy_file, unlink = shutil.copy2, Path.unlink
+        def fail_copy(source, destination, **kwargs):
+            if Path(source) == package / "tools/shared.txt":
+                Path(destination).write_text("部分写入")
+                raise OSError("注入文件写入失败")
+            return copy_file(source, destination, **kwargs)
+        def fail_cleanup(path, *args, **kwargs):
+            if path == staging:
+                raise OSError("注入暂存文件清理失败")
+            return unlink(path, *args, **kwargs)
+        with mock.patch.object(manager.shutil, "copy2", side_effect=fail_copy), \
+             mock.patch.object(Path, "unlink", new=fail_cleanup):
+            with self.assertRaises(OSError):
+                manager.install(package, self.prefix)
+        self.assertEqual((self.prefix / "plugins/acoustic_tl/bin/algorithm").read_text(), "v1")
+        self.assertEqual((self.prefix / "manifests/acoustic_tl.json").read_bytes(), original)
+        with closing(sqlite3.connect(self.prefix / "db/plugin.db")) as connection:
+            self.assertEqual(connection.execute("SELECT version FROM plugin_release").fetchall(), [("1.0",)])
+
+    def test_elf_inspection_rejects_wrong_architecture_and_absolute_rpath(self):
+        path = self.root / "program"
+        path.write_bytes(b"plain file")
+        self.assertIsNone(packaging.inspect_elf(path, "x86_64"))
+        path.write_bytes(b"\x7fELF")
+        with self.assertRaisesRegex(ValueError, "ELF 头"):
+            packaging.inspect_elf(path, "x86_64")
+        header = bytearray(20)
+        header[:4] = b"\x7fELF"
+        header[5] = 1
+        struct.pack_into("<H", header, 18, 183)
+        path.write_bytes(header)
+        with self.assertRaisesRegex(ValueError, "架构"):
+            packaging.inspect_elf(path, "x86_64")
+        struct.pack_into("<H", header, 18, 62)
+        path.write_bytes(header)
+        versions = "GLIBC_2.17 GLIBCXX_3.4.29 CXXABI_1.3.13"
+        with mock.patch.object(packaging.subprocess, "check_output", side_effect=[versions, "RUNPATH [/tmp/build]"]):
+            with self.assertRaisesRegex(ValueError, "RPATH"):
+                packaging.inspect_elf(path, "x86_64")
+        with mock.patch.object(packaging.subprocess, "check_output", side_effect=[versions, "RUNPATH [$ORIGIN/../lib]\nShared library: [libm.so.6]"]):
+            result = packaging.inspect_elf(path, "x86_64")
+        self.assertEqual(result.requirements, {"glibc": (2,17), "glibcxx": (3,4,29), "cxxabi": (1,3,13)})
+        self.assertEqual(result.dependencies, ["libm.so.6"])
 
     def test_uninstall_preserves_locally_modified_asset(self):
         manager.install(self.package(), self.prefix)
