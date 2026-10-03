@@ -39,6 +39,8 @@ class DcpConan(ConanFile):
     # ========== 依赖声明 ==========
     requires = (
         "brpc/1.17.0",
+        "netcdf/4.9.2",      # 本地 NetCDF/CDF 与 HDF5 数据读取
+        "eigen/3.3.8",       # 原 TL 单线程数值基线所用头库
         "protobuf/3.21.12",
         "gflags/2.2.2",
         "openssl/3.0.14",     # 3.0.x ABI 兼容，soname libssl.so.3 不变
