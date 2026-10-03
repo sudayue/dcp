@@ -9,7 +9,8 @@
 
 原单断面的 18 组 TL、6 组采样和 21 个观测修正值有独立原源码对照。
 完整原 ScjsExeNew 的 TaskClient/底质自动查询部署流程没有执行；首期底质采用显式调用参数。
-原 1D PCHIP 基线重复性不足；公开 SDK 的二维环境走原 Quad 分支。
+一维 PCHIP 的端点越界与节点行初始化已修复，并由隔离插值性质及污染诊断覆盖；
+该缺陷修正不与旧未定义行为输出宣称等价。公开 SDK 的二维环境走原 Quad 分支。
 温盐文件可读取，首期没有温盐生成声速公式。aarch64 仅有目标选择与 ELF 检查，未实机验收。
 
 ## 1. 总体结构
@@ -140,8 +141,9 @@ Standalone 先启动 ready=0 的 Master，再启动并登记 Worker，最后发�
 ```text
 调用方进程
   AcousticClient
-    -> EnvironmentReader + AcousticEnvironmentPreparer
-    -> TaskPlanner -> PrepareSubmission -> SectionCodec
+    -> CalculationSession + TaskPlan（读取文件前规划一次）
+    -> AcousticEnvironmentPreparer -> EnvironmentReader
+    -> PrepareSubmission -> SectionCodec
     -> HTTP Job 窗口 -> DCP -> AcousticTlExecutor -> TlSolver::Solve(input, control)
     <- ResultAssembler <- 实际坐标轴 + 深度主序 TL
 ```
@@ -150,7 +152,9 @@ SDK 是调用方加载的动态库，不是独立服务进程。它在调用方�
 TL 求解只在插件进程完成。SDK 不链接本地求解器；Master/Worker 和通用插件框架不链接声场或环境模块。
 模块是可复用业务源码，不等同于 SDK；首期仅导出 `dcp::acoustic`，环境和求解目标仍是内部构建目标。
 
-单源每个方位生成一个任务；ACT/MIX 每个方位生成两个角色任务，逐点取 dB 算术平均，不反转方位。
+CalculationSession 唯一拥有 TaskPlan：有序角色和深度、方位数量、观测策略。准备、派发、进度及
+回执集合消费同一计划；mode 只填公开结果。单源每方位一个任务，ACT/MIX 按发射、接收顺序
+各一任务，逐点取 dB 算术平均，不反转方位。
 SDK 按方位准备一份物理环境，各角色依次借用编码，随后释放；每个解码任务拥有自己的数值数组。
 插件不接收服务器文件路径、不读 NetCDF。Codec 负责帧、版本、必需字段、枚举、数组长度及安全转换，
 完整物理不变量在 Solve 内通过 InputContract 建立；SDK 提交前在另一个信任入口复用同一检查。
@@ -164,11 +168,19 @@ NetCDF 句柄通过 RAII 管理；底层 NetCDF 调用串行化，多个对象�
 文件设备号、inode、大小和纳秒修改/变化时间参与读取身份与缓存失效。
 尾部缺测、原点外推列、网格点数、默认传播箱体、阵列相干设置和观测修正归 SDK 准备层。
 二维声速的有效 Quad 插值、实际轴、量化与自动步长归纯数值输入合同。
+合同成功值只含有效标量，Check 成功路径与 ApplyTo 不分配；求解器及 SDK 只复制一次参数并应用已算字段。
+环境模块拥有 DatasetLayout、DatasetSelection 和 SourceRecord，不依赖声学类型。SDK 准备边界
+完整转换公开选项，移动来源字符串和采样数组，并在应用观测后设置公开 observationsApplied。
 
 声场消息与 SectionCodec 位于 common/Protocol/Acoustic，身份和 PreparationRecord 不进入声学模块。
 SectionInput 按值交付 Solve；SectionField 自有实际轴、TL、统计和有效参数。
-单个 maxWorkBytes 覆盖输入、转换、声压线程缓冲与后处理的同时存活量；不与 SDK 暂存、总结果或协议预算混用。
-求解器允许在本次调用内创建并回收线程，停止检查不读取墙上时钟，bad_alloc 传播到 Runtime。
+一次求解由不可复制、不可移动的私有 SectionSolve 拥有输入、有效参数、原核存储、声压、线程状态和结果。
+引擎只借用其稳定内部地址，全部工作线程结束后才返回；Engine 继续是原核私有适配，没有新增算法后端。
+单个 maxWorkBytes 的公式留在实际分配者，按 input capacity、参数阵元副本、Eigen 转换临时量与对齐预留、
+线程启动数据、线程及合并声压、阵列、TL/平滑/坐标、filtered 和实际 histogram 的同时存活量逐次检查。
+C++ 线程启动数据按实际调用元组与当前 libstdc++ 的实测上界预留，join 后释放；运行库升级须重验证。
+filtered 和 histogram 在各自分配前检查，保留统计顺序及桶数上限；不与 SDK 暂存、总结果或协议预算混用。
+求解器允许在本次调用内创建并回收线程，停止检查不读取墙上时钟。全部线程加入后，bad_alloc 优先于并发取消或线程启动异常传播到 Runtime。
 SDK、合同、求解器和编解码分别构建，内部目标保持 PIC/隐藏符号，仅既有 SDK 对外安装。
 
 0..360 经度的数据在经度 0 处规范化到首列；原函数曾映射到 360 再夹到末列。
@@ -188,7 +200,7 @@ SDK、合同、求解器和编解码分别构建，内部目标保持 PIC/隐藏
 默认窗口 4、单输入 16 MiB、待准备/编码输入 64 MiB、最终输出 256 MiB。
 准备阶段在分配前估计中间复制预算，插件默认每次求解工作预算 256 MiB。
 条数、字节、网格、射线、阵元与线程同时参与预算，多个独立极值不表示允许同时取最大。
-内存预算是可解释的分配估计，不是操作系统 RSS 硬上限。
+求解预算约束已列出的数值存储，不包括线程栈、分配器元数据及进程 RSS；SDK 的暂存、结果和协议额度各自独立。
 
 五类组件由 CMake install 定义：distributed、standalone、acoustic_tl、model、acoustic_sdk。
 具体插件保持不同程序名，共享运维入口按组件清单找到程序。

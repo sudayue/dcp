@@ -615,3 +615,74 @@ LLVM 18 格式与 Debug E2E 静态分析通过，日志 `phase6-quality-0/1.log`
 不猜测参数、不补造主数据库、不跳过诊断、不放宽消费者 Internal 门禁。
 工具合同 20/20 与 Debug 隔离诊断 8/8、单独诊断 tidy 已通过，证据 `build/verification/diagnostic-integration-20261004-014051/`。
 完整入口最后复验单独记录，以上失败不作为 full 通过。
+
+### 声场完整整改：最终质量、数值与真实链路复验
+
+Linux x86_64；实现 revision `92a9fff`，加入隔离诊断接线后的验收 HEAD `5b8ff25`。
+证据为 `build/verification/acoustic-remediation-s1drpksg/`，本节记录实际运行，不代替后续性能验收。
+
+- `./scripts/verify.sh full`：退出 0，`full-complete.log` 和 command/status JSON 保存起止及 revision。
+  Debug/Release 各 74/74 默认 CTest，分别 411.95/164.33 秒；双配置直接、传递、实际头依赖及动态库门禁通过。
+  LLVM 18 格式实际选择 265 个手写文件，Debug tidy 选择主库 145 个编译单元及隔离诊断 1 个单元；
+  完整选择清单为 `final-quality-selection.json`。已有原核冗余初始化等提示级诊断保留，未加宽泛抑制。
+- ASan/UBSan：最新实现构建 11 个目标并运行以下实际选择，11/11 通过，314.04 秒。
+  `ASAN_OPTIONS=detect_leaks=1:strict_string_checks=1`、`UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`，
+  `LSAN_OPTIONS=suppressions=/home/ss/workspace/dcp/test/sanitizers/BrpcLeak.supp`；仅使用已有精确抑制。
+
+~~~bash
+ctest --test-dir build/asan --output-on-failure --parallel 3 \
+  -R '^(dcp_acoustic_(contract|solver|section_codec|preparation|sdk_core|sdk_transport|tl_executor|tl_end_to_end)_test|dcp_environment_reader_test|dcp_plugin_(runtime|host_lifecycle)_test)$'
+ctest --test-dir build/tsan-acoustic --output-on-failure \
+  -R '^dcp_acoustic_solver_test$'
+~~~
+
+- TSan 使用独立 GCC 15 构建、`-fsanitize=thread -fno-omit-frame-pointer`，未与 ASan 混用或添加抑制。
+  求解器 35/35 内部用例通过，524.55 秒，含并发、取消、分配异常、启动失败及预算；
+  ASan 的实际编译/测试命令和环境为 `final-asan-startup-commands.json`，TSan 为 `final-tsan-commands.json`；
+  最新构建、测试及完整内部输出为 `final-*-startup-*`。
+- Debug/Release 默认 CTest 的隔离 PCHIP 诊断各 8/8，实际源码三个 TU 分别编译并链接，
+  ASan/UBSan、Eigen NaN 初始化及五种工作区污染覆盖已知有效读取集合；不宣称全程序未初始化读取检测。
+  原 18 组冻结夹具不改。最新 Release archives 重链接公开 Solve 驱动后，72 原配置与 16 修复后 PCHIP 配置，
+  共 88 份 JSON 与阶段 1 同名结果逐字节一致，见 `final-reference-startup/revision.json`。
+- 实际运行 `ReplayOriginal.py --global-dir /home/ss/workspace/Global --output build/verification/acoustic-remediation-s1drpksg/original-replay-current`，
+  核对 18 组 TL、6 组采样和 21 个观测值，记录 `original-replay-current.log`；原模板及期望未重录。
+
+最新安装和正式进程产物另执行以下六个真实数据组合，均退出 0，无 skip；参数、数据尺寸与耗时
+完整保存于 `final-real-results.json`，日志为 `final-<mode>-<topology>-real.log` 与 `final-<mode>-act-real.log`：
+
+~~~bash
+# mode 分别为 debug/release，topology 分别为 standalone/distributed。
+python3 test/scripts/test_acoustic_sdk_install.py \
+  --build-dir build/<mode> --mode <topology> --data-dir data
+build/<mode>/test/acoustic/dcp_acoustic_tl_end_to_end_test \
+  --gtest_also_run_disabled_tests \
+  --gtest_filter=AcousticTlEndToEndTest.DISABLED_ReportsSdkWindowWithRealEnvironment
+~~~
+
+数据前提 `data/sp_1.nc` 和 `data/GEBCO_2026.nc` 实际存在且非空。安装消费者仅主头和 `dcp::acoustic`，
+四进程路径使用正式 Master/Worker/独立插件，正常逆序退出；真实 ACT 为 5 方位、10 任务、窗口 4。
+正式 E2E 的 PCHIP 后续请求、失败映射、超时真实槽、排空与一次完成通知仍通过。
+
+`final-startup-compatibility-review.json` 复核 9 个公开头、v1 proto、24 个冻结夹具、9 个重放来源文件、
+Engine 原始来源清单、VERSION 及 11 个登记源码与基线相同。完整重构建后 SDK 的两模式 SHA、
+6 项导出（含版本标识）及 SONAME 再次核对相同，记录 `final-post-build-sdk-abi.json`。
+相关七个源码/测试根没有空目录、零文件或旧实现引用清理候选；此前旧包装及状态袋已在阶段 2 删除。
+真实数据、离线缓存、历史证据及无关文件保留。没有生产数据库原始快照，不声明生产库内容比较。
+
+第一次 full 的共享资产冲突、第二次的隔离诊断数据库缺失及旧快照 tidy 主动中止记录均保留，
+不计为通过；本节依据最后完整入口退出 0。aarch64 实机未覆盖，仍是该平台发布前的独立条件。
+
+
+### 声场完整整改：阶段 7 完整成本验收
+
+Linux x86_64，同一 GCC 15 Release 工具链；基线为 PCHIP 修复后 `6a5997f`，结构整改后为 `92a9fff`。完整质量接线 `5b8ff25` 不改变生产实现。正式证据目录 `build/verification/acoustic-remediation-s1drpksg/performance/formal-run-dmA3Pwn3/`。
+
+- `RunFormal.sh <current-v3> <idle-background.json>` 实际退出 0，Solve、分配、SDK 各 48 项、两轮、每版本 2 热 + 7 实测，各 1728 条；默认容量 576 条，两版本各轮 46 成功、2 工作容量失败。容量失败不计为数值通过。
+- 正式数值摘要无差异，记录分配全部 complete 且余额归零；192 个 SDK 进程组按启动 PID 关联、逆序正常退出。前后源码、矩阵、工具和产物门禁通过，3252 个正式背景窗口无违规。两既有服务按身份登记保留、单核 CPU 门槛 1%；不宣称完全隔离机器。
+- 两项 Solve 双轮退化候选在 `diagnosis-run-44nfizcz/solve-confirmation/` 完成 72 条同规格独立确认，前后门禁通过。分别 +21.93%/−79.06%、−2.25%/+8.59%，方向不稳定；原正式负向记录不覆盖。SDK 无双轮超过 3% 退化候选。
+- `RunPhaseDiagnostic.py --kind solve|sdk --output <新目录>` 实际各完成六项、60 条（36 稳态），每版本 2 热 + 3 实测。直接计时合同、转换、射线/线程、合并/阵列、TL/轴、准备、编解码、HTTP 阻塞、轮询、关联及汇总，实际次数、数值、背景、退出与前后门禁全部通过。标签嵌套与插件跨实例并行不相加成端到端成本；HTTP 阻塞包含远端等待，不称纯网络延迟。
+- 便携导出门禁直接拒绝缺失/重复/额外样本、预热标记错误、身份变化和数值摘要篡改，并核对完整背景窗口、进程组/PID与阶段事件次数。`WriteAcceptanceReport.py --run <正式目录> --diagnosis <诊断摘要> --output docs/remediation` 退出 0，保留全部原始数据和工具源文。
+
+[完整成本报告](remediation/acoustic-cost-2026-10.md)及[便携 JSON](remediation/acoustic-cost-2026-10.json)包含实际完整命令、输入/编译/产物摘要、逐轮七样本、中位数/范围/MAD/配对、分配、每进程峰值、吞吐、冷启动及阶段事件。本次没有稳定整体提速证据；结构整改不等同提速，没有恢复此前未达门槛的微优化。阶段插桩只覆盖所选六项，独立算法正确性仍由原核夹具和重放证明；其他硬件/aarch64 实机未覆盖。
+
+文档及成本报告冻结后实际执行 `ctest --test-dir build/<mode> --output-on-failure -R '^dcp_scripts_component_packages_test$'`：Debug/Release 各明确选中并通过 1/1，分别 144.98/95.89 秒，冻结输入未变化。实际参数、输入摘要、结果和日志为本轮根目录的 `final-document-freeze.json`、`final-document-package-results.json` 与 `final-document-package-<mode>.log`。复验后仅补记本段结果及整改完成状态，未改生产实现或打包逻辑。
