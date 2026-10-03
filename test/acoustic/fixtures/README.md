@@ -10,3 +10,8 @@ GlobalSamplingExpected.json 保存六组真实文件布局下的原采样轴/索
 ACT/MIX 汇总与正式链路在消费者中验证；原底质自动查询和 TaskClient 部署未执行。
 
 可复现原对照工具在 [reference](../reference/README.md)；原生 native-f64 临时输出不是业务传输协议。
+
+`task-v1.bin`（321 字节）和 `result-v1.bin`（327 字节）是 2026-10-03 内存求解重构前，
+由旧 SectionCodec 的小型自有输入/结果生成的兼容样本，用于核对旧帧解码、原字段语义、
+编码字节、来源、告警和 double 精度。
+这些协议样本与原核数值夹具独立，数值期望没有重录。
