@@ -7,7 +7,8 @@
 - `AcousticMedium` 拥有声速场、水深和显式底质，不借用环境读取对象。空声速距离轴表示一维剖面；空地形/底质轴分别表示一个常量值。
 - `InputContract` 是纯标准库合同：物理输入、维度、轴覆盖、实际坐标、原核浮点量化、自动步长和容量检查。SDK 与求解器复用同一规则；原请求与有效参数分开保存。
 - `SectionField` 拥有实际轴和深度主序 TL，索引为 `depthIndex * rangeM.size() + rangeIndex`。真实最小值与显示阈值分开返回。
-- `Internal/` 只由求解目标使用，包含引擎转换、线程声压与后处理；`Internal/Engine/SourceManifest.json` 保留原始版本和来源摘要。
+- `Internal/SectionSolve` 独占一次求解的输入、原核存储和线程声压，私有行为完成转换、累积和结果形成；对象不可复制或移动，原核只借用其内部稳定地址。
+- `Internal/` 只由求解目标使用，线程通过作用域守卫在异常时停止并加入，正常加入不触发取消；`Internal/Engine/SourceManifest.json` 保留原始版本和来源摘要。
 
 ## 执行与失败
 

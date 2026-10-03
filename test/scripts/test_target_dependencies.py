@@ -70,7 +70,7 @@ class TargetDependenciesTest(unittest.TestCase):
         ])))
 
     def test_acoustic_private_and_transitive_headers_have_one_owner(self):
-        private = ROOT / "src/modules/acoustic/Internal/FastAcousticInput.h"
+        private = ROOT / "src/modules/acoustic/Internal/SectionSolve.h"
         for target in ("dcp_acoustic_codec", "dcp_acoustic_sdk", "dcp_acoustic_solver_test", "custom_consumer"):
             self.assertTrue(CHECKER.acoustic_header_errors(target, [private]))
         self.assertEqual([], CHECKER.acoustic_header_errors("dcp_acoustic_solver", [private, Path("/usr/include/thread")]))

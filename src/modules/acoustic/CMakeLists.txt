@@ -1,7 +1,8 @@
 find_package(Threads REQUIRED)
 
 add_library(dcp_acoustic_solver STATIC
-    Internal/FastAcousticInput.cpp
+    Internal/SectionSolve.cpp
+    Internal/SectionSolveInput.cpp
     TlSolver.cpp
     Internal/TransmissionLoss.cpp
     Internal/Engine/Attenuation.cpp

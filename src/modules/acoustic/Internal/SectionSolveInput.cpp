@@ -1,5 +1,3 @@
-#include "FastAcousticInput.h"
-
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -11,8 +9,7 @@
 #include "Engine/Interpolation.h"
 #include "Engine/SoundSpeed.h"
 #include "Engine/VerticalArray.h"
-#include "FastAcousticInputState.h"
-#include "acoustic/InputContract.h"
+#include "SectionSolve.h"
 
 namespace dcp::acoustic {
 namespace {
@@ -98,32 +95,32 @@ void SetBoundary(engine::EngineParameters& params, const AcousticMedium& environ
 }
 }  // namespace
 
-FastAcousticInput::FastAcousticInput(std::unique_ptr<Impl> impl)
-    : m_impl(std::move(impl))
+std::optional<SolverFailure> SectionSolve::PrepareInput()
 {
-}
-FastAcousticInput::~FastAcousticInput() = default;
-FastAcousticInput::FastAcousticInput(FastAcousticInput&&) noexcept = default;
-FastAcousticInput& FastAcousticInput::operator=(FastAcousticInput&&) noexcept = default;
-
-std::variant<FastAcousticInput, SolverFailure> FastAcousticInput::Prepare(
-    const SectionInput& input, const InputContract& contract
-)
-{
+    auto checked = InputContract::Check(m_input);
+    if (const auto* failure = std::get_if<InputFailure>(&checked)) {
+        return SolverFailure{SolverFailureCode::kInvalidInput, failure->message};
+    }
+    m_contract = std::get<InputContract>(std::move(checked));
+    const auto& contract = *m_contract;
+    m_reservedInputBytes = contract.ownedInputBytes + contract.conversionBytes;
+    if (m_reservedInputBytes > m_control.maxWorkBytes) {
+        return SolverFailure{SolverFailureCode::kInputCapacityExceeded, "输入、声速转换与参数对象超过求解工作内存预算"};
+    }
+    const auto& input = m_input;
     try {
-        auto impl = std::make_unique<Impl>();
-        impl->reservedInputBytes = contract.ownedInputBytes + contract.conversionBytes;
-        auto& params = impl->parameters;
-        auto& result = impl->result;
+        m_engine = std::make_unique<EngineStorage>();
+        auto& params = m_engine->parameters;
+        auto& result = m_engine->result;
         result.effectiveParameters = contract.effectiveParameters;
-        impl->frequency.freq = input.frequencyHz;
-        impl->frequency.nfreq = 1;
+        m_engine->frequency.freq = input.frequencyHz;
+        m_engine->frequency.nfreq = 1;
         using BeamKind = engine::BeamOptions::BeamKind;
         using Width = engine::BeamOptions::BeamWidthKind;
         using Curvature = engine::BeamOptions::BeamCurvatureKind;
         using Run = engine::RunMode;
         using Ssp = engine::SspMode;
-        auto& beam = impl->beam;
+        auto& beam = m_engine->beam;
         beam.beamType.SetBeamType(MapEnum(
             input.solver.beamType,
             std::array{
@@ -157,7 +154,7 @@ std::variant<FastAcousticInput, SolverFailure> FastAcousticInput::Prepare(
         beam.nimage = 3;
         beam.iBeamWindow = 5;
         beam.component = ' ';
-        auto& pos = impl->positions;
+        auto& pos = m_engine->positions;
         pos.nSx = 1;
         pos.nSy = 1;
         pos.nRr = static_cast<int>(input.grid.rangeCount);
@@ -183,7 +180,7 @@ std::variant<FastAcousticInput, SolverFailure> FastAcousticInput::Prepare(
             pos.sz = engine::VectorXd::Constant(1, input.sourceDepthM);
         }
         pos.nSz = static_cast<int>(pos.sz.size());
-        auto& angles = impl->angles;
+        auto& angles = m_engine->angles;
         angles.nalpha = static_cast<int>(input.solver.rayCount);
         engine::Linspace(
             result.effectiveParameters.minLaunchAngleDeg, result.effectiveParameters.maxLaunchAngleDeg, angles.nalpha,
@@ -193,7 +190,7 @@ std::variant<FastAcousticInput, SolverFailure> FastAcousticInput::Prepare(
             angles.alpha[index] *= engine::kDegRad;
         }
         angles.dalpha = (angles.alpha[angles.nalpha - 1] - angles.alpha[0]) / (angles.nalpha - 1);
-        auto& sound = impl->soundSpeed;
+        auto& sound = m_engine->soundSpeed;
         const auto& environmentSound = input.medium.soundSpeed;
         sound.z = ToEigen(environmentSound.depthM);
         sound.nPts = static_cast<int>(sound.z.size());
@@ -242,13 +239,13 @@ std::variant<FastAcousticInput, SolverFailure> FastAcousticInput::Prepare(
             std::array{engine::BoundaryCondition::kVacuum, engine::BoundaryCondition::kRigid}
         );
         engine::PrepareSoundSpeed(params);
-        auto& pattern = impl->sourcePattern;
+        auto& pattern = m_engine->sourcePattern;
         pattern.nsbpPts = 2;
         pattern.theta.resize(2);
         pattern.pat.resize(2);
         pattern.theta << -180.0, 180.0;
         pattern.pat << 1.0, 1.0;
-        return FastAcousticInput(std::move(impl));
+        return std::nullopt;
     } catch (const std::invalid_argument& failure) {
         return SolverFailure{SolverFailureCode::kInvalidInput, failure.what()};
     } catch (const std::runtime_error& failure) {

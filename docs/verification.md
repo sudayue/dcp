@@ -487,3 +487,13 @@ SDK 二维环境会采用有效 Quad，因此其端到端通过不能覆盖该�
 初次整套 ASan 的 28 个其他用例成功，但整个 CTest 因该断言失败；没有将该次运行记为通过。
 修正后的阶段专项是上述两个用例，整套 ASan 将在最终验收重跑。
 本阶段未执行 TSan、完整原实现重放、aarch64 或生产部署。
+
+## 声场整改实施：阶段 2（2026-10-04）
+
+证据仍在 acoustic-remediation-s1drpksg。Release 求解 29/29；Debug 通过 solver、
+tl_executor、tl_end_to_end 三个 CTest（内部求解 29/29、正式链路 10/10）。Release
+执行器、正式链路及依赖检查器脚本 3/3，日志 phase2-check-0/1.log。
+SolverAuditPhase2 对照阶段 1 的 72 个原配置和 16 个 PCHIP 配置，实际轴、全 TL、
+统计和有效标量逐字节相同；输出位于 phase2-reference。LLVM 18 格式与 Debug 三个
+改动实现的 tidy 通过，无阻断诊断，提示日志 phase2-tidy.log。
+该阶段保持原预算和分配时机，尚未实施预算修正；没有重复计入阶段 1 的 ASan 结果。
