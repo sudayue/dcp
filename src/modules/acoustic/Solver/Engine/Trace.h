@@ -22,25 +22,47 @@ void Distances2D(
     double& distTop, double& distBot
 );
 
-bool RayInit(
-    RayID& rInit, Vector2d& xs, Ray2DPoint& point0, Vector2d& gradc, double& rho, int& isegTop, int& isegBot,
-    Vector2d& rTopSeg, Vector2d& rBotSeg, Vector2d& dEndTop, Vector2d& dEndBot, double& distBegTop, double& distBegBot,
-    const EngineParameters& params, BoundaryState& boundaryState
-);
+/** @brief 单射线推进及声压贡献；固定参数和当前线程缓冲借用到 Accumulate 返回。
+ * 每个对象只累加一次，状态不在线程之间共享，声压合并仍由 TlSolver 按原顺序完成。
+ */
+class RayTrace
+{
+public:
+    RayTrace(RayID ray, std::complex<float>* pressure, const EngineParameters& params);
+    bool Accumulate();
 
-bool RayUpdate(
-    Ray2DPoint& oldPoint, Ray2DPoint& newPoint, Ray2DPoint& newNewPoint, int& isegTop, int& isegBot, Vector2d& rTopSeg,
-    Vector2d& rBotSeg, Vector2d& dEndTop, Vector2d& dEndBot, double& distBegTop, double& distBegBot, double& distEndTop,
-    double& distEndBot, int& iSegz, int& iSegr, bool& isTopRefl, bool& isBotRefl, const EngineParameters& params,
-    BoundaryState& boundaryState
-);
-
-bool RayTerminate(
-    Ray2DPoint& point, int& nsteps, int is, double& distBegTop, double& distEndTop, double& distBegBot,
-    double& distEndBot, const EngineParameters& params
-);
-
-bool MainFieldMode(RayID& rinit, std::complex<float>* uAllSource, const EngineParameters& params);
+private:
+    bool Initialize();
+    bool Advance();
+    bool ShouldTerminate();
+    RayID m_ray;
+    std::complex<float>* m_pressure;
+    const EngineParameters& m_params;
+    BoundaryState m_boundary;
+    Vector2d m_source;
+    Vector2d m_gradient;
+    int m_topSegment = 0;
+    int m_bottomSegment = 0;
+    int m_depthSegment = 0;
+    int m_rangeSegment = 0;
+    Vector2d m_topSegmentRange;
+    Vector2d m_bottomSegmentRange;
+    Vector2d m_topDisplacement;
+    Vector2d m_bottomDisplacement;
+    double m_beginTopDistance = 0.0;
+    double m_beginBottomDistance = 0.0;
+    double m_endTopDistance = 0.0;
+    double m_endBottomDistance = 0.0;
+    bool m_topReflection = false;
+    bool m_bottomReflection = false;
+    Ray2DPoint m_point;
+    Ray2DPoint m_nextPoint;
+    Ray2DPoint m_reflectedPoint;
+    InfluenceRayInfo m_influence;
+    int32_t m_step = 0;
+    int32_t m_steps = 0;
+    bool m_bounced = false;
+};
 
 int FindRoot(VectorXd& sbpTheta, double srcDeclAngle);
 

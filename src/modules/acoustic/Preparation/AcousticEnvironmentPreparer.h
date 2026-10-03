@@ -1,6 +1,7 @@
 #ifndef DCP_ACOUSTIC_ENVIRONMENT_PREPARER_H
 #define DCP_ACOUSTIC_ENVIRONMENT_PREPARER_H
 
+#include <optional>
 #include <variant>
 #include <vector>
 
@@ -27,6 +28,21 @@ public:
     );
 
 private:
+    struct Sources;
+    std::variant<Sources, PreparationFailure> ReadSources(
+        const environment::GeographicSection& section, const environment::DatasetSpec& soundSpec,
+        const environment::DatasetSpec& bathymetrySpec
+    );
+    static std::optional<PreparationFailure> CorrectSources(
+        Sources& sources, const EnvironmentOptions& options, bool applyObservation
+    );
+    static std::variant<PreparedEnvironment, PreparationFailure> Configure(
+        const Sources& sources, const environment::GeographicSection& section, double rangeStepM, double depthStepM,
+        SolverParameters solver, const std::vector<double>& sourceDepthsM
+    );
+    static std::variant<PreparedEnvironment, PreparationFailure> Assemble(
+        Sources sources, const EnvironmentOptions& options, PreparedEnvironment result
+    );
     environment::EnvironmentReader& m_reader;
 };
 }  // namespace dcp::acoustic

@@ -358,6 +358,7 @@ std::vector<double> ReadValues(
 
 struct EnvironmentReader::Impl
 {
+    class ReadSession;
     explicit Impl(EnvironmentReaderOptions input)
         : options(input)
     {
@@ -408,6 +409,71 @@ struct EnvironmentReader::Impl
     }
 };
 
+/** @brief 一次读取持有文件和只读元数据；调用者保持 NetcdfMutex 锁覆盖整个会话。 */
+class EnvironmentReader::Impl::ReadSession
+{
+public:
+    ReadSession(Impl& owner, const DatasetSpec& spec)
+        : m_owner(owner)
+        , m_spec(spec)
+        , m_fingerprint(Fingerprint(spec.selection.path))
+        , m_file(spec.selection.path)
+        , m_metadata(owner.GetMetadata(m_file.Id(), spec, m_fingerprint))
+    {
+    }
+    DatasetInfo Inspect() const
+    {
+        VerifyIdentity();
+        return m_metadata->info;
+    }
+    std::variant<EnvironmentReadResult, EnvironmentReadFailure> ReadSection(
+        const GeographicSection& section, SamplingRule rule
+    )
+    {
+        auto sampled = SampleSection(m_metadata->info, section, rule, m_owner.options.maxSamples);
+        if (const auto* failure = std::get_if<EnvironmentReadFailure>(&sampled)) {
+            return *failure;
+        }
+        auto samples = std::get<GeographicSamples>(std::move(sampled));
+        auto values = ReadValues(m_file.Id(), m_spec, *m_metadata, samples, m_owner.options.maxValues);
+        VerifyIdentity();
+        EnvironmentField field;
+        switch (m_spec.selection.layout) {
+            case acoustic::DatasetLayout::kGebco:
+                field = ElevationSection{std::move(samples.rangeM), std::move(values)};
+                break;
+            case acoustic::DatasetLayout::kDirectSoundSpeed:
+                field = SoundSpeedSection{std::move(samples.rangeM), m_metadata->info.depthM, std::move(values)};
+                break;
+            case acoustic::DatasetLayout::kWoaTemperature:
+                field = TemperatureSection{std::move(samples.rangeM), m_metadata->info.depthM, std::move(values)};
+                break;
+            case acoustic::DatasetLayout::kWoaSalinity:
+                field = SalinitySection{std::move(samples.rangeM), m_metadata->info.depthM, std::move(values)};
+                break;
+            default:
+                return EnvironmentReadFailure{EnvironmentReadCode::kInvalidInput, "不支持的数据布局"};
+        }
+        return EnvironmentReadResult{
+            std::move(field),
+            {m_spec.selection.datasetId, m_metadata->quantity, m_fingerprint, m_spec.selection.timeIndex, false}
+        };
+    }
+
+private:
+    void VerifyIdentity() const
+    {
+        if (Fingerprint(m_spec.selection.path) != m_fingerprint) {
+            throw ReadError(EnvironmentReadCode::kDatasetChanged, "数据文件在读取期间被替换或修改");
+        }
+    }
+    Impl& m_owner;
+    const DatasetSpec& m_spec;
+    const std::string m_fingerprint;
+    const NcFile m_file;
+    const std::shared_ptr<const Metadata> m_metadata;
+};
+
 EnvironmentReader::EnvironmentReader(EnvironmentReaderOptions options)
     : m_impl(std::make_unique<Impl>(options))
 {
@@ -418,13 +484,7 @@ std::variant<DatasetInfo, EnvironmentReadFailure> EnvironmentReader::Inspect(con
 {
     const std::lock_guard<std::mutex> guard(NetcdfMutex());
     try {
-        const std::string fingerprint = Fingerprint(spec.selection.path);
-        const NcFile file(spec.selection.path);
-        const auto metadata = m_impl->GetMetadata(file.Id(), spec, fingerprint);
-        if (Fingerprint(spec.selection.path) != fingerprint) {
-            return EnvironmentReadFailure{EnvironmentReadCode::kDatasetChanged, "数据文件在读取期间被替换或修改"};
-        }
-        return metadata->info;
+        return Impl::ReadSession(*m_impl, spec).Inspect();
     } catch (const ReadError& error) {
         return EnvironmentReadFailure{error.Code(), error.what()};
     }
@@ -436,39 +496,7 @@ std::variant<EnvironmentReadResult, EnvironmentReadFailure> EnvironmentReader::R
 {
     const std::lock_guard<std::mutex> guard(NetcdfMutex());
     try {
-        const std::string fingerprint = Fingerprint(spec.selection.path);
-        const NcFile file(spec.selection.path);
-        const auto metadata = m_impl->GetMetadata(file.Id(), spec, fingerprint);
-        auto sampled = SampleSection(metadata->info, section, rule, m_impl->options.maxSamples);
-        if (const auto* failure = std::get_if<EnvironmentReadFailure>(&sampled)) {
-            return *failure;
-        }
-        auto samples = std::get<GeographicSamples>(std::move(sampled));
-        auto values = ReadValues(file.Id(), spec, *metadata, samples, m_impl->options.maxValues);
-        if (Fingerprint(spec.selection.path) != fingerprint) {
-            return EnvironmentReadFailure{EnvironmentReadCode::kDatasetChanged, "数据文件在读取期间被替换或修改"};
-        }
-        EnvironmentField field;
-        switch (spec.selection.layout) {
-            case acoustic::DatasetLayout::kGebco:
-                field = ElevationSection{std::move(samples.rangeM), std::move(values)};
-                break;
-            case acoustic::DatasetLayout::kDirectSoundSpeed:
-                field = SoundSpeedSection{std::move(samples.rangeM), metadata->info.depthM, std::move(values)};
-                break;
-            case acoustic::DatasetLayout::kWoaTemperature:
-                field = TemperatureSection{std::move(samples.rangeM), metadata->info.depthM, std::move(values)};
-                break;
-            case acoustic::DatasetLayout::kWoaSalinity:
-                field = SalinitySection{std::move(samples.rangeM), metadata->info.depthM, std::move(values)};
-                break;
-            default:
-                return EnvironmentReadFailure{EnvironmentReadCode::kInvalidInput, "不支持的数据布局"};
-        }
-        return EnvironmentReadResult{
-            std::move(field),
-            {spec.selection.datasetId, metadata->quantity, fingerprint, spec.selection.timeIndex, false}
-        };
+        return Impl::ReadSession(*m_impl, spec).ReadSection(section, rule);
     } catch (const ReadError& error) {
         return EnvironmentReadFailure{error.Code(), error.what()};
     }

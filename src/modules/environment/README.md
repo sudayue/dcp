@@ -10,3 +10,7 @@ NetCDF API 访问串行化，各对象拥有自己的缓存；替换文件触发
 
 TL 首期只消费直接声速 + GEBCO + 显式底质；温盐到声速公式没有实现。
 输入/输出都是自有业务值，插件不读取环境文件。
+
+## 读取会话
+
+EnvironmentReader 的私有 ReadSession 拥有一次打开的 NetCDF 文件、初始文件身份和共享只读元数据；读取后统一复核身份。会话始终位于现有 NetCDF 同步边界内，缓存仍由各 EnvironmentReader 独立拥有。

@@ -52,7 +52,7 @@ std::variant<SectionResult, SolverFailure> TlSolver::Solve(FastAcousticInput inp
                     }
                     engine::RayID ray{};
                     if (engine::GetJobIndex(ray, static_cast<int>(taskIndex), params.pos, params.angles)) {
-                        engine::MainFieldMode(ray, fields[threadIndex].data(), params);
+                        engine::RayTrace(ray, fields[threadIndex].data(), params).Accumulate();
                     }
                 }
             } catch (...) {

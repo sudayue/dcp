@@ -203,278 +203,262 @@ void Distances2D(
     distBot = -(botn.x() * dBot.x() + botn.y() * dBot.y());
 }
 
-bool RayInit(
-    RayID& rInit, Vector2d& xs, Ray2DPoint& point0, Vector2d& gradc, double& rho, int& isegTop, int& isegBot,
-    Vector2d& rTopSeg, Vector2d& rBotSeg, Vector2d& dEndTop, Vector2d& dEndBot, double& distBegTop, double& distBegBot,
-    const EngineParameters& params, BoundaryState& boundaryState
-)
+RayTrace::RayTrace(RayID ray, std::complex<float>* pressure, const EngineParameters& params)
+    : m_ray(std::move(ray))
+    , m_pressure(pressure)
+    , m_params(params)
 {
-    xs = Vector2d(float(0.0), params.pos->sz((rInit.iSz)));
-    SSPOutput sspOut;
-    int iSegz = 0, iSegR = 0;
-    const double& freq = params.freqinfo->freq;
+    m_reflectedPoint.c = NAN;
+}
 
-    if (rInit.iSz < 0 || (rInit.iAlpha >= params.angles->nalpha) || (rInit.iAlpha < 0 && !std::isfinite(rInit.alpha))) {
+bool RayTrace::Initialize()
+{
+    m_source = Vector2d(float(0.0), m_params.pos->sz((m_ray.iSz)));
+    SSPOutput sspOut;
+    int initialDepthSegment = 0, initialRangeSegment = 0;
+    const double& freq = m_params.freqinfo->freq;
+
+    if (m_ray.iSz < 0 || (m_ray.iAlpha >= m_params.angles->nalpha) ||
+        (m_ray.iAlpha < 0 && !std::isfinite(m_ray.alpha))) {
         return false;
     }
 
-    if (rInit.iAlpha >= 0) {
-        rInit.alpha = params.angles->alpha(rInit.iAlpha);
+    if (m_ray.iAlpha >= 0) {
+        m_ray.alpha = m_params.angles->alpha(m_ray.iAlpha);
     }
-    rInit.srcDeclAngle = kRadDeg * rInit.alpha;
-    rInit.srcAzimAngle = NAN;
-    EvaluateSSP(xs, iSegz, iSegR, *params.ssp, sspOut);
+    m_ray.srcDeclAngle = kRadDeg * m_ray.alpha;
+    m_ray.srcAzimAngle = NAN;
+    EvaluateSSP(m_source, initialDepthSegment, initialRangeSegment, *m_params.ssp, sspOut);
 
-    gradc = sspOut.gradc;
-    rho = sspOut.rho;
+    m_gradient = sspOut.gradc;
+    m_influence.rho0 = sspOut.rho;
 
-    int ibp = FindRoot(params.sbp->theta, rInit.srcDeclAngle);
-    double s = (rInit.srcDeclAngle - params.sbp->theta(ibp)) / (params.sbp->theta(ibp + 1) - params.sbp->theta(ibp));
-    double amp0 = (1 - s) * params.sbp->pat(ibp) + s * params.sbp->pat(ibp + 1);
+    int ibp = FindRoot(m_params.sbp->theta, m_ray.srcDeclAngle);
+    double s =
+        (m_ray.srcDeclAngle - m_params.sbp->theta(ibp)) / (m_params.sbp->theta(ibp + 1) - m_params.sbp->theta(ibp));
+    double amp0 = (1 - s) * m_params.sbp->pat(ibp) + s * m_params.sbp->pat(ibp + 1);
 
-    if (params.beam->runType == RunMode::kSemiCoherent) {
-        amp0 *= sqrt(2.0) * std::abs(std::sin(2 * kPi * freq / sspOut.c.real() * xs.y() * std::sin(rInit.alpha)));
-    }
-
-    point0.c = sspOut.c.real();
-    point0.x = xs;
-    point0.t.x() = std::cos(rInit.alpha) / sspOut.c.real();
-    point0.t.y() = std::sin(rInit.alpha) / sspOut.c.real();
-    point0.p = Vector2d(1.0, 0.0);
-    point0.q = Vector2d(0.0, 1.0);
-    point0.tau = std::complex<double>(0.0, 0.0);
-    point0.amp = amp0;
-    point0.phase = 0.0;
-    point0.numTopBnc = 0;
-    point0.numBotBnc = 0;
-
-    if (params.beam->beamType.GetBeamType() == BeamOptions::BeamKind::kGeometricCartesian) {
-        point0.q.x() = 0.0;
-        point0.q.y() = 0.0;
+    if (m_params.beam->runType == RunMode::kSemiCoherent) {
+        amp0 *= sqrt(2.0) * std::abs(std::sin(2 * kPi * freq / sspOut.c.real() * m_source.y() * std::sin(m_ray.alpha)));
     }
 
-    GetTopSeg(params, point0.x.x(), isegTop, rTopSeg);
-    GetBotSeg(params, point0.x.x(), isegBot, rBotSeg);
+    m_point.c = sspOut.c.real();
+    m_point.x = m_source;
+    m_point.t.x() = std::cos(m_ray.alpha) / sspOut.c.real();
+    m_point.t.y() = std::sin(m_ray.alpha) / sspOut.c.real();
+    m_point.p = Vector2d(1.0, 0.0);
+    m_point.q = Vector2d(0.0, 1.0);
+    m_point.tau = std::complex<double>(0.0, 0.0);
+    m_point.amp = amp0;
+    m_point.phase = 0.0;
+    m_point.numTopBnc = 0;
+    m_point.numBotBnc = 0;
+
+    if (m_params.beam->beamType.GetBeamType() == BeamOptions::BeamKind::kGeometricCartesian) {
+        m_point.q.x() = 0.0;
+        m_point.q.y() = 0.0;
+    }
+
+    GetTopSeg(m_params, m_point.x.x(), m_topSegment, m_topSegmentRange);
+    GetBotSeg(m_params, m_point.x.x(), m_bottomSegment, m_bottomSegmentRange);
     Distances2D(
-        point0.x, params.top(isegTop).x, params.bot(isegBot).x, params.top(isegTop).n, params.bot(isegBot).n, dEndTop,
-        dEndBot, distBegTop, distBegBot
+        m_point.x, m_params.top(m_topSegment).x, m_params.bot(m_bottomSegment).x, m_params.top(m_topSegment).n,
+        m_params.bot(m_bottomSegment).n, m_topDisplacement, m_bottomDisplacement, m_beginTopDistance,
+        m_beginBottomDistance
     );
 
-    if (IsLong(params.atiType)) {
-        boundaryState.topCp = params.top(isegTop).hs.cP;
-        boundaryState.topCs = params.top(isegTop).hs.cS;
-        boundaryState.topRho = params.top(isegTop).hs.rho;
+    if (IsLong(m_params.atiType)) {
+        m_boundary.topCp = m_params.top(m_topSegment).hs.cP;
+        m_boundary.topCs = m_params.top(m_topSegment).hs.cS;
+        m_boundary.topRho = m_params.top(m_topSegment).hs.rho;
     } else {
-        boundaryState.topCp = params.bdry->top.hs.cP;
-        boundaryState.topCs = params.bdry->top.hs.cS;
-        boundaryState.topRho = params.bdry->top.hs.rho;
+        m_boundary.topCp = m_params.bdry->top.hs.cP;
+        m_boundary.topCs = m_params.bdry->top.hs.cS;
+        m_boundary.topRho = m_params.bdry->top.hs.rho;
     }
 
-    if (IsLong(params.btyType)) {
-        boundaryState.bottomCp = params.bot(isegBot).hs.cP;
-        boundaryState.bottomCs = params.bot(isegBot).hs.cS;
-        boundaryState.bottomRho = params.bot(isegBot).hs.rho;
+    if (IsLong(m_params.btyType)) {
+        m_boundary.bottomCp = m_params.bot(m_bottomSegment).hs.cP;
+        m_boundary.bottomCs = m_params.bot(m_bottomSegment).hs.cS;
+        m_boundary.bottomRho = m_params.bot(m_bottomSegment).hs.rho;
     } else {
-        boundaryState.bottomCp = params.bdry->bot.hs.cP;
-        boundaryState.bottomCs = params.bdry->bot.hs.cS;
-        boundaryState.bottomRho = params.bdry->bot.hs.rho;
+        m_boundary.bottomCp = m_params.bdry->bot.hs.cP;
+        m_boundary.bottomCs = m_params.bdry->bot.hs.cS;
+        m_boundary.bottomRho = m_params.bdry->bot.hs.rho;
     }
 
-    if (distBegTop <= 0.0 || distBegBot <= 0.0) {
+    if (m_beginTopDistance <= 0.0 || m_beginBottomDistance <= 0.0) {
         throw std::runtime_error("Trace 数值计算出现无效状态");
-
-        return false;
     }
 
     return true;
 }
-
-bool RayUpdate(
-    Ray2DPoint& oldPoint, Ray2DPoint& newPoint, Ray2DPoint& newNewPoint, int& isegTop, int& isegBot, Vector2d& rTopSeg,
-    Vector2d& rBotSeg, Vector2d& dEndTop, Vector2d& dEndBot, double& distBegTop, double& distBegBot, double& distEndTop,
-    double& distEndBot, int& iSegz, int& iSegr, bool& isTopRefl, bool& isBotRefl, const EngineParameters& params,
-    BoundaryState& boundaryState
-)
+bool RayTrace::Advance()
 {
     SSPOutput sspOut;
     Vector2d topnInt, botnInt, toptInt, bottInt;
 
-    isTopRefl = isBotRefl = false;
+    m_topReflection = m_bottomReflection = false;
 
     Step2D(
-        oldPoint, newPoint, params.top(isegTop).x, params.top(isegTop).n, params.bot(isegBot).x, params.bot(isegBot).n,
-        params, rTopSeg, rBotSeg, iSegz, iSegr
+        m_point, m_nextPoint, m_params.top(m_topSegment).x, m_params.top(m_topSegment).n,
+        m_params.bot(m_bottomSegment).x, m_params.bot(m_bottomSegment).n, m_params, m_topSegmentRange,
+        m_bottomSegmentRange, m_depthSegment, m_rangeSegment
     );
-    if ((newPoint.x.x() < rTopSeg.x()) || (newPoint.x.x() > rTopSeg.y())) {
-        GetTopSeg(params, newPoint.x.x(), isegTop, rTopSeg);
+    if ((m_nextPoint.x.x() < m_topSegmentRange.x()) || (m_nextPoint.x.x() > m_topSegmentRange.y())) {
+        GetTopSeg(m_params, m_nextPoint.x.x(), m_topSegment, m_topSegmentRange);
 
-        if (IsLong(params.atiType)) {
-            boundaryState.topCp = params.top(isegTop).hs.cP;
-            boundaryState.topCs = params.top(isegTop).hs.cS;
-            boundaryState.topRho = params.top(isegTop).hs.rho;
+        if (IsLong(m_params.atiType)) {
+            m_boundary.topCp = m_params.top(m_topSegment).hs.cP;
+            m_boundary.topCs = m_params.top(m_topSegment).hs.cS;
+            m_boundary.topRho = m_params.top(m_topSegment).hs.rho;
         } else {
-            boundaryState.topCp = params.bdry->top.hs.cP;
-            boundaryState.topCs = params.bdry->top.hs.cS;
-            boundaryState.topRho = params.bdry->top.hs.rho;
+            m_boundary.topCp = m_params.bdry->top.hs.cP;
+            m_boundary.topCs = m_params.bdry->top.hs.cS;
+            m_boundary.topRho = m_params.bdry->top.hs.rho;
         }
     }
 
-    if ((newPoint.x.x() < rBotSeg.x()) || (newPoint.x.x() > rBotSeg.y())) {
-        GetBotSeg(params, newPoint.x.x(), isegBot, rBotSeg);
-        if (IsLong(params.btyType)) {
-            boundaryState.bottomCp = params.bot(isegBot).hs.cP;
-            boundaryState.bottomCs = params.bot(isegBot).hs.cS;
-            boundaryState.bottomRho = params.bot(isegBot).hs.rho;
+    if ((m_nextPoint.x.x() < m_bottomSegmentRange.x()) || (m_nextPoint.x.x() > m_bottomSegmentRange.y())) {
+        GetBotSeg(m_params, m_nextPoint.x.x(), m_bottomSegment, m_bottomSegmentRange);
+        if (IsLong(m_params.btyType)) {
+            m_boundary.bottomCp = m_params.bot(m_bottomSegment).hs.cP;
+            m_boundary.bottomCs = m_params.bot(m_bottomSegment).hs.cS;
+            m_boundary.bottomRho = m_params.bot(m_bottomSegment).hs.rho;
         } else {
-            boundaryState.bottomCp = params.bdry->bot.hs.cP;
-            boundaryState.bottomCs = params.bdry->bot.hs.cS;
-            boundaryState.bottomRho = params.bdry->bot.hs.rho;
+            m_boundary.bottomCp = m_params.bdry->bot.hs.cP;
+            m_boundary.bottomCs = m_params.bdry->bot.hs.cS;
+            m_boundary.bottomRho = m_params.bdry->bot.hs.rho;
         }
     }
 
     Distances2D(
-        newPoint.x, params.top(isegTop).x, params.bot(isegBot).x, params.top(isegTop).n, params.bot(isegBot).n, dEndTop,
-        dEndBot, distEndTop, distEndBot
+        m_nextPoint.x, m_params.top(m_topSegment).x, m_params.bot(m_bottomSegment).x, m_params.top(m_topSegment).n,
+        m_params.bot(m_bottomSegment).n, m_topDisplacement, m_bottomDisplacement, m_endTopDistance, m_endBottomDistance
     );
 
-    if (distBegTop > 0.0 && distEndTop <= 0.0) {
-        isTopRefl = true;
-        if (IsCurve(params.atiType)) {
-            double sss = dEndTop.dot(params.top(isegTop).t) / params.top(isegTop).len;
-            topnInt.x() = (1 - sss) * params.top(isegTop).noden.x() + +sss * params.top(isegTop + 1).noden.x();
-            topnInt.y() = (1 - sss) * params.top(isegTop).noden.y() + sss * params.top(isegTop + 1).noden.y();
-            toptInt.x() = (1 - sss) * params.top(isegTop).nodet.x() + sss * params.top(isegTop + 1).nodet.x();
-            toptInt.y() = (1 - sss) * params.top(isegTop).nodet.y() + sss * params.top(isegTop + 1).nodet.y();
+    if (m_beginTopDistance > 0.0 && m_endTopDistance <= 0.0) {
+        m_topReflection = true;
+        if (IsCurve(m_params.atiType)) {
+            double sss = m_topDisplacement.dot(m_params.top(m_topSegment).t) / m_params.top(m_topSegment).len;
+            topnInt.x() =
+                (1 - sss) * m_params.top(m_topSegment).noden.x() + +sss * m_params.top(m_topSegment + 1).noden.x();
+            topnInt.y() =
+                (1 - sss) * m_params.top(m_topSegment).noden.y() + sss * m_params.top(m_topSegment + 1).noden.y();
+            toptInt.x() =
+                (1 - sss) * m_params.top(m_topSegment).nodet.x() + sss * m_params.top(m_topSegment + 1).nodet.x();
+            toptInt.y() =
+                (1 - sss) * m_params.top(m_topSegment).nodet.y() + sss * m_params.top(m_topSegment + 1).nodet.y();
         } else {
-            toptInt = params.top(isegTop).t;
-            topnInt = params.top(isegTop).n;
+            toptInt = m_params.top(m_topSegment).t;
+            topnInt = m_params.top(m_topSegment).n;
         }
 
         Reflect2D(
-            params, newPoint, newNewPoint, true, toptInt, topnInt, params.top(isegTop).kappa, iSegz, iSegr,
-            boundaryState.topCp, boundaryState.topCs, boundaryState.topRho
+            m_params, m_nextPoint, m_reflectedPoint, true, toptInt, topnInt, m_params.top(m_topSegment).kappa,
+            m_depthSegment, m_rangeSegment, m_boundary.topCp, m_boundary.topCs, m_boundary.topRho
         );
-        newNewPoint.numTopBnc = newPoint.numTopBnc + 1;
-        newNewPoint.numBotBnc = newPoint.numBotBnc;
+        m_reflectedPoint.numTopBnc = m_nextPoint.numTopBnc + 1;
+        m_reflectedPoint.numBotBnc = m_nextPoint.numBotBnc;
         Distances2D(
-            newNewPoint.x, params.top(isegTop).x, params.bot(isegBot).x, params.top(isegTop).n, params.bot(isegBot).n,
-            dEndTop, dEndBot, distEndTop, distEndBot
+            m_reflectedPoint.x, m_params.top(m_topSegment).x, m_params.bot(m_bottomSegment).x,
+            m_params.top(m_topSegment).n, m_params.bot(m_bottomSegment).n, m_topDisplacement, m_bottomDisplacement,
+            m_endTopDistance, m_endBottomDistance
         );
-    } else if (distBegBot > 0.0 && distEndBot <= 0.0) {
-        isBotRefl = true;
-        if (IsCurve(params.btyType)) {
-            double sss = dEndBot.dot(params.bot(isegBot).t) / params.bot(isegBot).len;
-            botnInt.x() = (1 - sss) * params.bot(isegBot).noden.x() + sss * params.bot(isegBot + 1).noden.x();
-            botnInt.y() = (1 - sss) * params.bot(isegBot).noden.y() + sss * params.bot(isegBot + 1).noden.y();
-            bottInt.x() = (1 - sss) * params.bot(isegBot).nodet.x() + sss * params.bot(isegBot + 1).nodet.x();
-            bottInt.y() = (1 - sss) * params.bot(isegBot).nodet.y() + sss * params.bot(isegBot + 1).nodet.y();
+    } else if (m_beginBottomDistance > 0.0 && m_endBottomDistance <= 0.0) {
+        m_bottomReflection = true;
+        if (IsCurve(m_params.btyType)) {
+            double sss = m_bottomDisplacement.dot(m_params.bot(m_bottomSegment).t) / m_params.bot(m_bottomSegment).len;
+            botnInt.x() =
+                (1 - sss) * m_params.bot(m_bottomSegment).noden.x() + sss * m_params.bot(m_bottomSegment + 1).noden.x();
+            botnInt.y() =
+                (1 - sss) * m_params.bot(m_bottomSegment).noden.y() + sss * m_params.bot(m_bottomSegment + 1).noden.y();
+            bottInt.x() =
+                (1 - sss) * m_params.bot(m_bottomSegment).nodet.x() + sss * m_params.bot(m_bottomSegment + 1).nodet.x();
+            bottInt.y() =
+                (1 - sss) * m_params.bot(m_bottomSegment).nodet.y() + sss * m_params.bot(m_bottomSegment + 1).nodet.y();
         } else {
-            botnInt = params.bot(isegBot).n;
-            bottInt = params.bot(isegBot).t;
+            botnInt = m_params.bot(m_bottomSegment).n;
+            bottInt = m_params.bot(m_bottomSegment).t;
         }
 
         Reflect2D(
-            params, newPoint, newNewPoint, false, bottInt, botnInt, params.bot(isegBot).kappa, iSegz, iSegr,
-            boundaryState.bottomCp, boundaryState.bottomCs, boundaryState.bottomRho
+            m_params, m_nextPoint, m_reflectedPoint, false, bottInt, botnInt, m_params.bot(m_bottomSegment).kappa,
+            m_depthSegment, m_rangeSegment, m_boundary.bottomCp, m_boundary.bottomCs, m_boundary.bottomRho
         );
-        newNewPoint.numTopBnc = newPoint.numTopBnc;
-        newNewPoint.numBotBnc = newPoint.numBotBnc + 1;
+        m_reflectedPoint.numTopBnc = m_nextPoint.numTopBnc;
+        m_reflectedPoint.numBotBnc = m_nextPoint.numBotBnc + 1;
         Distances2D(
-            newNewPoint.x, params.top(isegTop).x, params.bot(isegBot).x, params.top(isegTop).n, params.bot(isegBot).n,
-            dEndTop, dEndBot, distEndTop, distEndBot
+            m_reflectedPoint.x, m_params.top(m_topSegment).x, m_params.bot(m_bottomSegment).x,
+            m_params.top(m_topSegment).n, m_params.bot(m_bottomSegment).n, m_topDisplacement, m_bottomDisplacement,
+            m_endTopDistance, m_endBottomDistance
         );
     }
 
-    return (isBotRefl || isTopRefl);
+    return (m_bottomReflection || m_topReflection);
 }
-
-bool RayTerminate(
-    Ray2DPoint& point, int& nsteps, int is, double& distBegTop, double& distEndTop, double& distBegBot,
-    double& distEndBot, const EngineParameters& params
-)
+bool RayTrace::ShouldTerminate()
 {
-    if (std::abs(point.x.x()) > params.beam->box.r || std::abs(point.x.y()) > params.beam->box.z || point.amp < 0.005 ||
-        (distBegTop < 0.0 && distEndTop < 0.0) || (distBegBot < 0.0 && distEndBot < 0.0)) {
-        nsteps = is + 1;
+    if (std::abs(m_point.x.x()) > m_params.beam->box.r || std::abs(m_point.x.y()) > m_params.beam->box.z ||
+        m_point.amp < 0.005 || (m_beginTopDistance < 0.0 && m_endTopDistance < 0.0) ||
+        (m_beginBottomDistance < 0.0 && m_endBottomDistance < 0.0)) {
+        m_steps = m_step + 1;
         return true;
-    } else if (is >= kMaxRaySteps - 3) {
-        nsteps = is;
+    } else if (m_step >= kMaxRaySteps - 3) {
+        m_steps = m_step;
         return true;
     }
 
-    distBegTop = distEndTop;
-    distBegBot = distEndBot;
+    m_beginTopDistance = m_endTopDistance;
+    m_beginBottomDistance = m_endBottomDistance;
     return false;
 }
-
-bool MainFieldMode(RayID& rinit, std::complex<float>* uAllSource, const EngineParameters& params)
+bool RayTrace::Accumulate()
 {
-    BoundaryState boundaryState;
-    Vector2d gradc, xs;
-    double distBegTop, distEndTop, distBegBot, distEndBot;
-    Vector2d dEndTop, dEndBot, topnInt, botnInt, toptInt, bottInt;
-    int isegTop = 0, isegBot = 0, iSegz = 0, iSegr = 0;
-    Vector2d rTopSeg, rBotSeg;
-
-    bool isTopRefl = false, isBotRefl = false;
-
-    Ray2DPoint point0, point1, point2;
-    point2.c = NAN;
-    InfluenceRayInfo inflray;
-    bool bounceFlag = false;
-
-    bool isInit = RayInit(
-        rinit, xs, point0, gradc, inflray.rho0, isegTop, isegBot, rTopSeg, rBotSeg, dEndTop, dEndBot, distBegTop,
-        distBegBot, params, boundaryState
-    );
+    bool isInit = Initialize();
 
     if (!isInit)
         return false;
 
     InitInfluence(
-        inflray, point0, rinit, gradc, *params.pos, *params.angles, *params.beam, *params.ssp, params.freqinfo->freq,
-        iSegr, iSegz
+        m_influence, m_point, m_ray, m_gradient, *m_params.pos, *m_params.angles, *m_params.beam, *m_params.ssp,
+        m_params.freqinfo->freq, m_rangeSegment, m_depthSegment
     );
 
-    int32_t is = 0;
-    int32_t nsteps = 0;
-
     while (true) {
-        if (params.shouldStop && params.shouldStop()) {
+        if (m_params.shouldStop && m_params.shouldStop()) {
             throw SolverCanceled{};
         }
-        bool isRefl = RayUpdate(
-            point0, point1, point2, isegTop, isegBot, rTopSeg, rBotSeg, dEndTop, dEndBot, distBegTop, distBegBot,
-            distEndTop, distEndBot, iSegz, iSegr, isTopRefl, isBotRefl, params, boundaryState
-        );
+        bool isRefl = Advance();
 
         if (!StepInfluence(
-                point0, point1, inflray, is, uAllSource, params.bdry, params.ssp, params.pos, params.beam, iSegr, iSegz
+                m_point, m_nextPoint, m_influence, m_step, m_pressure, m_params.bdry, m_params.ssp, m_params.pos,
+                m_params.beam, m_rangeSegment, m_depthSegment
             )) {
             break;
         }
 
-        ++is;
+        ++m_step;
         if (isRefl) {
             if (!StepInfluence(
-                    point1, point2, inflray, is, uAllSource, params.bdry, params.ssp, params.pos, params.beam, iSegr,
-                    iSegz
+                    m_nextPoint, m_reflectedPoint, m_influence, m_step, m_pressure, m_params.bdry, m_params.ssp,
+                    m_params.pos, m_params.beam, m_rangeSegment, m_depthSegment
                 ))
                 break;
-            point0 = point2;
-            ++is;
-            bounceFlag = true;
+            m_point = m_reflectedPoint;
+            ++m_step;
+            m_bounced = true;
         } else {
-            point0 = point1;
+            m_point = m_nextPoint;
         }
 
-        bool isTerminate = RayTerminate(point0, nsteps, is, distBegTop, distEndTop, distBegBot, distEndBot, params);
+        bool isTerminate = ShouldTerminate();
 
         if (isTerminate)
             break;
     }
 
-    return bounceFlag;
+    return m_bounced;
 }
 
 int FindRoot(VectorXd& sbpTheta, double srcDeclAngle)

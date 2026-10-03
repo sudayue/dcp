@@ -67,7 +67,7 @@ TEnum ReadEnum(std::uint32_t value, std::uint32_t count)
     return static_cast<TEnum>(value);
 }
 template <class TValue>
-void WriteIdentity(const TValue& value, wire::SectionIdentity* output)
+void CheckIdentity(const TValue& value)
 {
     CheckText(value.calculationId, 128);
     CheckText(value.taskId, 128);
@@ -76,6 +76,11 @@ void WriteIdentity(const TValue& value, wire::SectionIdentity* output)
         value.sectionIndex >= kMaxAxisPoints) {
         throw std::invalid_argument("断面关联字段或物理标量无效");
     }
+}
+template <class TValue>
+void WriteIdentity(const TValue& value, wire::SectionIdentity* output)
+{
+    CheckIdentity(value);
     output->set_calculation_id(value.calculationId);
     output->set_task_id(value.taskId);
     output->set_section_index(value.sectionIndex);
@@ -94,8 +99,7 @@ void ReadIdentity(const wire::SectionIdentity& input, TValue& value)
     value.bearingDeg = input.bearing_deg();
     value.frequencyHz = input.frequency_hz();
     value.sourceDepthM = input.source_depth_m();
-    wire::SectionIdentity checked;
-    WriteIdentity(value, &checked);
+    CheckIdentity(value);
 }
 std::vector<double> ReadArray(
     const google::protobuf::RepeatedField<double>& input, std::size_t maximum = kMaxAxisPoints
@@ -116,7 +120,7 @@ void WriteArray(
     CheckFinite(input, maximum);
     output->Add(input.begin(), input.end());
 }
-void WriteSolver(const SolverParameters& value, wire::SolverParameters* output)
+void CheckSolver(const SolverParameters& value)
 {
     ReadEnum<FieldMode>(static_cast<std::uint32_t>(value.fieldMode), 3);
     ReadEnum<BeamType>(static_cast<std::uint32_t>(value.beamType), 7);
@@ -126,8 +130,6 @@ void WriteSolver(const SolverParameters& value, wire::SolverParameters* output)
     ReadEnum<SurfaceBoundary>(static_cast<std::uint32_t>(value.surfaceBoundary), 2);
     ReadEnum<AbsorptionModel>(static_cast<std::uint32_t>(value.absorptionModel), 3);
     ReadEnum<BottomBoundary>(static_cast<std::uint32_t>(value.bottomBoundary), 3);
-    output->set_absorption_model(static_cast<std::uint32_t>(value.absorptionModel));
-    output->set_bottom_boundary(static_cast<std::uint32_t>(value.bottomBoundary));
     if (value.rayCount < 2 || value.rayCount > 100000 || !std::isfinite(value.minLaunchAngleDeg) ||
         !std::isfinite(value.maxLaunchAngleDeg) || value.minLaunchAngleDeg < -180.0 ||
         value.maxLaunchAngleDeg > 180.0 || value.maxLaunchAngleDeg <= value.minLaunchAngleDeg ||
@@ -135,6 +137,20 @@ void WriteSolver(const SolverParameters& value, wire::SolverParameters* output)
         !std::isfinite(value.boxDepthM) || value.boxDepthM < 0.0) {
         throw std::invalid_argument("求解参数含无效数量、坐标或角度");
     }
+    const auto& array = value.verticalArray;
+    if (!std::isfinite(array.elementSpacingM) || array.elementSpacingM <= 0.0 ||
+        !std::isfinite(array.steeringAngleDeg) || array.elementCount > 64 ||
+        (array.phaseSign != -1 && array.phaseSign != 1) ||
+        (array.enabled && array.elementDepthsM.empty() && array.elementCount == 0)) {
+        throw std::invalid_argument("垂直阵配置含无效标量");
+    }
+    CheckFinite(array.elementDepthsM, 64);
+}
+void WriteSolver(const SolverParameters& value, wire::SolverParameters* output)
+{
+    CheckSolver(value);
+    output->set_absorption_model(static_cast<std::uint32_t>(value.absorptionModel));
+    output->set_bottom_boundary(static_cast<std::uint32_t>(value.bottomBoundary));
     output->set_field_mode(static_cast<std::uint32_t>(value.fieldMode));
     output->set_beam_type(static_cast<std::uint32_t>(value.beamType));
     output->set_beam_width(static_cast<std::uint32_t>(value.beamWidth));
@@ -149,17 +165,11 @@ void WriteSolver(const SolverParameters& value, wire::SolverParameters* output)
     output->set_box_range_m(value.boxRangeM);
     output->set_box_depth_m(value.boxDepthM);
     const auto& array = value.verticalArray;
-    if (!std::isfinite(array.elementSpacingM) || array.elementSpacingM <= 0.0 ||
-        !std::isfinite(array.steeringAngleDeg) || array.elementCount > 64 ||
-        (array.phaseSign != -1 && array.phaseSign != 1) ||
-        (array.enabled && array.elementDepthsM.empty() && array.elementCount == 0)) {
-        throw std::invalid_argument("垂直阵配置含无效标量");
-    }
     auto* encoded = output->mutable_vertical_array();
     encoded->set_enabled(array.enabled);
     encoded->set_element_count(array.elementCount);
     encoded->set_element_spacing_m(array.elementSpacingM);
-    WriteArray(array.elementDepthsM, encoded->mutable_element_depths_m(), 64);
+    encoded->mutable_element_depths_m()->Add(array.elementDepthsM.begin(), array.elementDepthsM.end());
     encoded->set_steering_angle_deg(array.steeringAngleDeg);
     encoded->set_normalize_power(array.normalizePower);
     encoded->set_phase_sign(array.phaseSign);
@@ -195,8 +205,7 @@ SolverParameters ReadSolver(const wire::SolverParameters& value)
         array.normalize_power(),
         array.phase_sign()
     };
-    wire::SolverParameters checked;
-    WriteSolver(output, &checked);
+    CheckSolver(output);
     return output;
 }
 void WriteProvenance(
