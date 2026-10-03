@@ -8,7 +8,6 @@
 #include "Engine/SoundSpeed.h"
 #include "Engine/Trace.h"
 #include "Engine/VerticalArray.h"
-#include "TransmissionLoss.h"
 
 namespace dcp::acoustic {
 namespace {
@@ -65,10 +64,16 @@ std::variant<SectionField, SolverFailure> SectionSolve::Run()
         if (const auto failure = PrepareInput()) {
             return *failure;
         }
+        m_capacityCode = SolverFailureCode::kWorkCapacityExceeded;
         if (const auto failure = AccumulatePressure()) {
             return *failure;
         }
         return FinishField();
+    } catch (const CapacityExceeded& failure) {
+        if (failure.code == SolverFailureCode::kInputCapacityExceeded) {
+            return SolverFailure{failure.code, "输入与原核转换存储超过求解工作内存预算"};
+        }
+        return SolverFailure{failure.code, "声压与 TL 后处理存储超过求解工作内存预算"};
     } catch (const engine::SolverCanceled&) {
         return SolverFailure{SolverFailureCode::kCanceled, "本地求解在停止检查点结束"};
     } catch (const std::bad_alloc&) {
@@ -88,13 +93,10 @@ std::optional<SolverFailure> SectionSolve::AccumulatePressure()
     m_sourceCells = m_cells * static_cast<std::size_t>(state.positions.nSz);
     m_tasks = static_cast<std::size_t>(engine::GetNumJobs(params.pos, params.angles));
     m_threadCount = std::min(m_control.maxThreads, m_tasks);
-    // 含各线程声压、合并声压、阵列场及高斯的两份 double 数组；分配前拒绝超预算。
-    const auto pressureBytes = sizeof(std::complex<float>) * m_sourceCells;
-    const auto fixedBytes = m_reservedInputBytes + m_cells * (3 * sizeof(double) + sizeof(std::complex<float>));
-    if (fixedBytes > m_control.maxWorkBytes ||
-        pressureBytes > (m_control.maxWorkBytes - fixedBytes) / (m_threadCount + 1)) {
-        return SolverFailure{SolverFailureCode::kWorkCapacityExceeded, "本断面、阵元与线程组合超过求解工作内存预算"};
-    }
+    const auto pressureBytes = ArrayBytes(m_sourceCells, sizeof(std::complex<float>));
+    RequirePeak(AddBytes(
+        ArrayBytes(m_threadCount, sizeof(std::vector<std::complex<float>>)), ArrayBytes(m_threadCount, pressureBytes)
+    ));
     params.shouldStop = [this] { return m_abort.load() || (m_control.shouldStop && m_control.shouldStop()); };
     m_fields.resize(m_threadCount);
     for (auto& field : m_fields) {
@@ -119,6 +121,7 @@ std::optional<SolverFailure> SectionSolve::AccumulatePressure()
             m_abort.store(true);
         }
     };
+    RequirePeak(ArrayBytes(m_threadCount - 1, sizeof(std::thread)));
     m_workers.reserve(m_threadCount - 1);
     WorkerJoiner joiner(m_workers, m_abort);
     for (std::size_t index = 1; index < m_threadCount; ++index) {
@@ -140,7 +143,7 @@ SectionField SectionSolve::FinishField()
     const auto cells = m_cells;
     const auto sourceCells = m_sourceCells;
     const auto threads = m_threadCount;
-    engine::EngineOutput output;
+    auto& output = m_output;
     output.pressure = std::move(fields[0]);
     for (std::size_t index = 1; index < threads; ++index) {
         for (std::size_t cell = 0; cell < sourceCells; ++cell) {
@@ -160,23 +163,29 @@ SectionField SectionSolve::FinishField()
             params.freqinfo->freq, params.beam
         );
     }
+    if (params.txVerticalArray.enable) {
+        const auto elements = static_cast<std::size_t>(params.pos->nSz);
+        const auto depthsBytes = ArrayBytes(elements, sizeof(double));
+        const auto elementsBytes = ArrayBytes(elements, sizeof(engine::TxArrayElement));
+        const auto arrayBytes = ArrayBytes(cells, sizeof(std::complex<float>));
+        // 参考声速只借用临时深度；权重生成时深度与阵元并存，合成时阵元与场并存。
+        RequirePeak(AddBytes(elementsBytes, std::max(depthsBytes, arrayBytes)));
+    }
     engine::CombineTxVerticalArrayPressure(params, output);
     if (params.shouldStop()) {
         throw engine::SolverCanceled{};
     }
-    std::vector<std::complex<float>> pressure;
     if (params.txVerticalArray.enable) {
-        pressure = std::move(output.arrayPressure);
+        m_pressure = std::move(output.arrayPressure);
     } else {
-        pressure = std::move(output.pressure);
+        m_pressure = std::move(output.pressure);
     }
-    auto tl = ConvertTransmissionLoss(pressure, state.positions.nRzPerRange, state.positions.nRr, state.angles.nalpha);
-    auto result = std::move(state.result);
+    ConvertTransmissionLoss();
+    auto& result = state.result;
+    RequirePeak(ArrayBytes(static_cast<std::size_t>(state.positions.nRr), sizeof(double)));
     result.rangeM.assign(state.positions.rr.data(), state.positions.rr.data() + state.positions.nRr);
+    RequirePeak(ArrayBytes(static_cast<std::size_t>(state.positions.nRz), sizeof(double)));
     result.depthM.assign(state.positions.rz.data(), state.positions.rz.data() + state.positions.nRz);
-    result.tlDb = std::move(tl.tlDb);
-    result.minTlDb = tl.minTlDb;
-    result.displayMinTlDb = tl.displayMinTlDb;
-    return result;
+    return std::move(result);
 }
 }  // namespace dcp::acoustic

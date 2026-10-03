@@ -15,13 +15,16 @@ struct InputFailure
 {
     std::string message;
 };
-/** @brief 物理校验后的轻量合同；保留原请求，单独记录有效参数与转换预留。 */
+/** @brief 物理校验后的有效标量；成功路径不分配，保留原请求并只规范化一次。 */
 struct InputContract
 {
-    SolverParameters effectiveParameters;
+    double boxRangeM = 0.0;
+    double boxDepthM = 0.0;
+    double stepM = 0.0;
+    double minLaunchAngleDeg = 0.0;
+    double maxLaunchAngleDeg = 0.0;
+    SoundSpeedInterpolation soundSpeedInterpolation = SoundSpeedInterpolation::kLinear;
     bool automaticStep = false;
-    std::size_t ownedInputBytes = 0;
-    std::size_t conversionBytes = 0;
 
     /** @brief 检查物理值、枚举、维度及覆盖；不分配场数组，失败不返回部分合同。 */
     static std::variant<InputContract, InputFailure> Check(const SectionInput& input);
@@ -31,12 +34,8 @@ struct InputContract
     static std::vector<double> Axis(double start, double end, std::size_t count);
     /** @brief 无额外轴分配地检查实际坐标，采用与 Axis 完全相同的运算顺序。 */
     static bool MatchesAxis(const std::vector<double>& axis, double start, double end, std::size_t count);
-    /** @brief 将已检查的原始参数量化一次；接收网格单点时自动步长使用实际起点。
-     * @throws std::invalid_argument 自动步长无效。
-     */
-    static SolverParameters EffectiveParameters(
-        const SolverParameters& requested, const ReceiverGrid& grid, bool twoDimensionalSound
-    );
+    /** @brief 将已确定的有效标量写入自有参数；不重新量化，不改变阵元等容器及其存储。 */
+    void ApplyTo(SolverParameters& parameters) const noexcept;
     /** @brief 检查一个角色及其阵元相对海面的深度；SDK 在派发任何角色前复用此规则。 */
     static std::optional<InputFailure> CheckSource(
         double depthM, double waterDepthM, const VerticalArrayParameters& array

@@ -2,6 +2,7 @@
 #include <atomic>
 #include <cmath>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <limits>
 #include <string>
@@ -10,6 +11,7 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include "acoustic/AllocationTracker.h"
 #include "acoustic/InputContract.h"
 #include "acoustic/SectionTestSupport.h"
 #include "acoustic/TlSolver.h"
@@ -102,11 +104,6 @@ TEST(TlSolverTest, RejectsWorkBudgetAndReturnsCanceledWithoutLeavingBackgroundTh
     const auto beforeAllocation = TlSolver::Solve(task, control);
     ASSERT_TRUE(std::holds_alternative<SolverFailure>(beforeAllocation));
     EXPECT_EQ(std::get<SolverFailure>(beforeAllocation).code, SolverFailureCode::kInputCapacityExceeded);
-    const auto checked = std::get<InputContract>(InputContract::Check(task));
-    control.maxWorkBytes = checked.ownedInputBytes + checked.conversionBytes;
-    const auto limited = TlSolver::Solve(task, control);
-    ASSERT_TRUE(std::holds_alternative<SolverFailure>(limited));
-    EXPECT_EQ(std::get<SolverFailure>(limited).code, SolverFailureCode::kWorkCapacityExceeded);
     control = {};
     control.shouldStop = [] { return true; };
     const auto canceled = TlSolver::Solve(task, control);
@@ -262,6 +259,164 @@ TEST(TlSolverTest, NonuniformPchipProfilesRemainRepeatableAcrossConcurrentCalls)
         EXPECT_TRUE(std::all_of(result.tlDb.begin(), result.tlDb.end(), [](double value) {
             return std::isfinite(value);
         }));
+    }
+}
+std::size_t MinimumBudget(const std::function<bool(std::size_t)>& accepted)
+{
+    std::size_t lower = 1;
+    std::size_t upper = 1024 * 1024;
+    if (!accepted(upper)) {
+        throw std::runtime_error("测试输入在充足预算下未完成求解");
+    }
+    while (lower < upper) {
+        const auto middle = lower + (upper - lower) / 2;
+        if (accepted(middle)) {
+            upper = middle;
+        } else {
+            lower = middle + 1;
+        }
+    }
+    return lower;
+}
+SectionInput BudgetInput(const nlohmann::json& reference, SoundSpeedInterpolation interpolation, bool array)
+{
+    auto input = test_support::InputFromReference(reference.at("input"));
+    input.grid.rangeCount = 5;
+    input.grid.depthCount = 5;
+    input.solver.rayCount = 8;
+    input.solver.soundSpeedInterpolation = interpolation;
+    if (interpolation == SoundSpeedInterpolation::kQuadratic) {
+        input.medium.soundSpeed = {{-1000.0, 7000.0}, {0.0, 1000.0}, {1500.0, 1500.0, 1500.0, 1500.0}};
+    }
+    if (array) {
+        input.solver.fieldMode = FieldMode::kCoherent;
+        input.solver.verticalArray.enabled = true;
+        input.solver.verticalArray.elementCount = 2;
+        input.solver.verticalArray.elementDepthsM = {450.0, 550.0};
+    }
+    return input;
+}
+TEST(TlSolverTest, BudgetBoundariesSeparateInputAndWorkWithoutExposingStorageFormula)
+{
+    const auto reference = ReadReference("Incoherent");
+    for (const auto interpolation :
+         {SoundSpeedInterpolation::kLinear, SoundSpeedInterpolation::kN2Linear, SoundSpeedInterpolation::kPchip,
+          SoundSpeedInterpolation::kCubic, SoundSpeedInterpolation::kQuadratic}) {
+        for (const bool array : {false, true}) {
+            for (const std::size_t threads : {1U, 8U}) {
+                SCOPED_TRACE(
+                    ::testing::Message() << "插值=" << static_cast<int>(interpolation) << " 阵列=" << array
+                                         << " 线程=" << threads
+                );
+                const auto solve = [&](std::size_t budget) {
+                    SolverControl control;
+                    control.maxThreads = threads;
+                    control.maxWorkBytes = budget;
+                    return TlSolver::Solve(BudgetInput(reference, interpolation, array), control);
+                };
+                const auto successful = MinimumBudget([&](std::size_t budget) {
+                    const auto output = solve(budget);
+                    if (const auto* failure = std::get_if<SolverFailure>(&output)) {
+                        EXPECT_TRUE(
+                            failure->code == SolverFailureCode::kInputCapacityExceeded ||
+                            failure->code == SolverFailureCode::kWorkCapacityExceeded
+                        );
+                        return false;
+                    }
+                    return true;
+                });
+                const auto below = solve(successful - 1);
+                ASSERT_TRUE(std::holds_alternative<SolverFailure>(below));
+                EXPECT_EQ(std::get<SolverFailure>(below).code, SolverFailureCode::kWorkCapacityExceeded);
+                const auto inputAccepted = MinimumBudget([&](std::size_t budget) {
+                    const auto output = solve(budget);
+                    if (const auto* failure = std::get_if<SolverFailure>(&output)) {
+                        return failure->code != SolverFailureCode::kInputCapacityExceeded;
+                    }
+                    return true;
+                });
+                ASSERT_LT(inputAccepted, successful);
+                const auto beforeInput = solve(inputAccepted - 1);
+                ASSERT_TRUE(std::holds_alternative<SolverFailure>(beforeInput));
+                EXPECT_EQ(std::get<SolverFailure>(beforeInput).code, SolverFailureCode::kInputCapacityExceeded);
+                EXPECT_EQ(std::get<SolverFailure>(solve(inputAccepted)).code, SolverFailureCode::kWorkCapacityExceeded);
+                const auto exact = solve(successful);
+                const auto abundant = solve(1024 * 1024);
+                ASSERT_TRUE(std::holds_alternative<SectionField>(exact));
+                ASSERT_TRUE(std::holds_alternative<SectionField>(abundant));
+                const auto& actual = std::get<SectionField>(exact);
+                const auto& expected = std::get<SectionField>(abundant);
+                EXPECT_EQ(actual.tlDb, expected.tlDb);
+                EXPECT_EQ(actual.rangeM, expected.rangeM);
+                EXPECT_EQ(actual.depthM, expected.depthM);
+                EXPECT_DOUBLE_EQ(actual.minTlDb, expected.minTlDb);
+                EXPECT_DOUBLE_EQ(actual.displayMinTlDb, expected.displayMinTlDb);
+            }
+        }
+    }
+}
+TEST(TlSolverTest, MovedInputCapacityCountsAndInvalidPhysicsPrecedesBudget)
+{
+    const auto reference = ReadReference("Incoherent");
+    const auto factory = [&] {
+        auto input = BudgetInput(reference, SoundSpeedInterpolation::kLinear, false);
+        input.medium.soundSpeed.speedMps.reserve(100000);
+        return input;
+    };
+    SolverControl control;
+    control.maxWorkBytes = 100000;
+    const auto oversized = TlSolver::Solve(factory(), control);
+    ASSERT_TRUE(std::holds_alternative<SolverFailure>(oversized));
+    EXPECT_EQ(std::get<SolverFailure>(oversized).code, SolverFailureCode::kInputCapacityExceeded);
+    auto invalid = factory();
+    invalid.sourceDepthM = 2000.0;
+    EXPECT_EQ(
+        std::get<SolverFailure>(TlSolver::Solve(std::move(invalid), control)).code, SolverFailureCode::kInvalidInput
+    );
+    control.maxWorkBytes = 1024 * 1024;
+    EXPECT_TRUE(std::holds_alternative<SectionField>(TlSolver::Solve(factory(), control)));
+}
+TEST(TlSolverTest, MeasuredAllocationPeakFitsTheAcceptedBudgetAndAllStorageIsReleased)
+{
+    const auto reference = ReadReference("Incoherent");
+    for (const auto interpolation :
+         {SoundSpeedInterpolation::kLinear, SoundSpeedInterpolation::kN2Linear, SoundSpeedInterpolation::kPchip,
+          SoundSpeedInterpolation::kCubic, SoundSpeedInterpolation::kQuadratic}) {
+        for (const bool array : {false, true}) {
+            for (const std::size_t threads : {1U, 8U}) {
+                SolverControl control;
+                control.maxThreads = threads;
+                const auto minimum = MinimumBudget([&](std::size_t budget) {
+                    control.maxWorkBytes = budget;
+                    return std::holds_alternative<SectionField>(
+                        TlSolver::Solve(BudgetInput(reference, interpolation, array), control)
+                    );
+                });
+                control.maxWorkBytes = minimum;
+                test_support::AllocationStats stats;
+                bool successful = false;
+                {
+                    test_support::AllocationScope scope;
+                    {
+                        auto input = BudgetInput(reference, interpolation, array);
+                        auto output = TlSolver::Solve(std::move(input), control);
+                        successful = std::holds_alternative<SectionField>(output);
+                    }
+                    stats = scope.Stats();
+                }
+                SCOPED_TRACE(
+                    ::testing::Message() << "插值=" << static_cast<int>(interpolation) << " 阵列=" << array
+                                         << " 线程=" << threads << " 预算=" << minimum
+                );
+                ASSERT_TRUE(stats.complete);
+                EXPECT_TRUE(successful);
+                EXPECT_GT(stats.cAllocationCount, 0U);
+                EXPECT_GT(stats.cppAllocationCount, 0U);
+                EXPECT_LE(stats.peakBytes, minimum);
+                EXPECT_EQ(stats.currentBytes, 0U);
+                EXPECT_EQ(stats.currentAllocations, 0U);
+            }
+        }
     }
 }
 }  // namespace

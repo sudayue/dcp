@@ -497,3 +497,21 @@ SolverAuditPhase2 对照阶段 1 的 72 个原配置和 16 个 PCHIP 配置，�
 统计和有效标量逐字节相同；输出位于 phase2-reference。LLVM 18 格式与 Debug 三个
 改动实现的 tidy 通过，无阻断诊断，提示日志 phase2-tidy.log。
 该阶段保持原预算和分配时机，尚未实施预算修正；没有重复计入阶段 1 的 ASan 结果。
+
+### 声场完整整改：阶段 3（实际分配预算）
+
+本轮证据仍在 `build/verification/acoustic-remediation-s1drpksg/`，数值基线为阶段 1 修复后的产物。
+输入合同成功结果只含标量，`ApplyTo` 保留原浮点运算顺序；分配记录直接确认十次合法检查及应用均为零次分配。
+引擎存储、轴转换临时量、阵元、声压、TL 平滑、filtered 及实际 histogram 在分配前核对同时存活量。
+预算计入输入实际 capacity 和 Eigen 自行申请的对齐预留，不承诺线程栈、分配器元数据或 RSS 限额。
+
+实际执行：
+
+- `cmake --build build/{debug,release} --target dcp_acoustic_contract_test dcp_acoustic_solver_test dcp_acoustic_sdk_core_test dcp_acoustic_tl_executor_test dcp_acoustic_tl_end_to_end_test -j3`；Release 的已通过合同/核心目标未重复编译。
+- `ctest --test-dir build/{debug,release} --output-on-failure -R '^dcp_acoustic_(contract|solver|sdk_core|tl_executor|tl_end_to_end)_test$' --parallel 3`：各 5/5 通过；求解器 32 个用例。
+- `SolverAuditPhase3` 核对原 18 场景 × 1/2/4/8 线程和四个修正后的 PCHIP 场景 × 同四线程配置，共 88 份输出全部逐值相同，记录 `phase3-numerical-comparison.json`。
+- 公开 Solve 二分预算诊断：20 个插值/阵列/线程场景，A−1 为输入容量失败、A 为工作容量失败、B−1 为工作容量失败、B 成功；实际分配峰值不超过 B，退出后所记录分配全部释放。
+- 同一 5×5 网格/8 射线场景的输入阈值由 67088–67168 B 修正为 3608–3920 B，成功阈值由 68288–71568 B 修正为 4288–8128 B。明细及旧/新输出在 `budget-audit-comparison.json`；这是存储规则修正，不能作为性能结论。
+- LLVM 18 格式和 Debug 静态分析覆盖改动实现、共享头消费者及分配记录器；原核函数规模等提示保留，未全局降低告警。
+
+完整 Sanitizer、安装消费者、真实数据及全工程质量检查留待最终阶段，不以本阶段的普通构建替代。

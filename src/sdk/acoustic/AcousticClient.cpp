@@ -254,21 +254,12 @@ private:
         if (!resultBytes) {
             return CalculationError{CalculationErrorCode::kCapacity, "实际结果网格超出支持容量"};
         }
+        auto effective = input.solver;
+        std::get<InputContract>(checked).ApplyTo(effective);
         const auto& record = prepared.preparation;
-        ExpectedSection expected{
-            identity.calculationId,
-            identity.taskId,
-            identity.sectionIndex,
-            identity.sourceRole,
-            identity.bearingDeg,
-            input.frequencyHz,
-            input.sourceDepthM,
-            input.grid,
-            std::get<InputContract>(std::move(checked)).effectiveParameters,
-            record.provenance,
-            record.preparationRule,
-            record.warnings
-        };
+        ExpectedSection expected{identity.calculationId, identity.taskId,   identity.sectionIndex,  identity.sourceRole,
+                                 identity.bearingDeg,    input.frequencyHz, input.sourceDepthM,     input.grid,
+                                 std::move(effective),   record.provenance, record.preparationRule, record.warnings};
         return Submission{std::move(payload), std::move(expected), *resultBytes + 32768};
     }
     void FillWindow()

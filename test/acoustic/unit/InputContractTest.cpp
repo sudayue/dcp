@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include "acoustic/AllocationTracker.h"
 #include "acoustic/InputContract.h"
 
 namespace {
@@ -39,16 +40,14 @@ TEST(InputContractTest, QuantizesOnceAndKeepsRawRequestUnchanged)
     ASSERT_TRUE(std::holds_alternative<InputContract>(checked));
     const auto& result = std::get<InputContract>(checked);
     EXPECT_TRUE(result.automaticStep);
-    EXPECT_DOUBLE_EQ(result.effectiveParameters.stepM, 50.0);
-    EXPECT_DOUBLE_EQ(
-        result.effectiveParameters.boxRangeM, static_cast<float>(input.solver.boxRangeM / 1000.0) * 1000.0
-    );
+    EXPECT_DOUBLE_EQ(result.stepM, 50.0);
+    EXPECT_DOUBLE_EQ(result.boxRangeM, static_cast<float>(input.solver.boxRangeM / 1000.0) * 1000.0);
     EXPECT_DOUBLE_EQ(input.solver.stepM, 0.0);
     input.grid.depthCount = 1;
     input.grid.startDepthM = 123.45;
     const auto single = InputContract::Check(input);
     ASSERT_TRUE(std::holds_alternative<InputContract>(single));
-    EXPECT_DOUBLE_EQ(std::get<InputContract>(single).effectiveParameters.stepM, 123.45 / 10.0f);
+    EXPECT_DOUBLE_EQ(std::get<InputContract>(single).stepM, 123.45 / 10.0f);
     input.grid.startDepthM = 0.0;
     EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
 }
@@ -59,10 +58,7 @@ TEST(InputContractTest, SelectsTwoDimensionalInterpolationAndRejectsMissingCover
     input.medium.soundSpeed.speedMps = {1500.0, 1501.0, 1520.0, 1521.0};
     const auto checked = InputContract::Check(input);
     ASSERT_TRUE(std::holds_alternative<InputContract>(checked));
-    EXPECT_EQ(
-        std::get<InputContract>(checked).effectiveParameters.soundSpeedInterpolation,
-        SoundSpeedInterpolation::kQuadratic
-    );
+    EXPECT_EQ(std::get<InputContract>(checked).soundSpeedInterpolation, SoundSpeedInterpolation::kQuadratic);
     input.medium.soundSpeed.rangeM.back() = 500.0;
     EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
 }
@@ -87,7 +83,7 @@ TEST(InputContractTest, RejectsInvalidEnumNonFiniteShapeAxesAndSource)
     input.sourceDepthM = 600.0;
     EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
 }
-TEST(InputContractTest, ChecksGridOverflowLimitsAndOwnedCapacity)
+TEST(InputContractTest, ChecksGridOverflowAndLimits)
 {
     auto input = ExampleInput();
     EXPECT_EQ(InputContract::ResultBytes(input.grid), (8U * (48U + 8U + 6U)));
@@ -100,9 +96,49 @@ TEST(InputContractTest, ChecksGridOverflowLimitsAndOwnedCapacity)
     EXPECT_TRUE(InputContract::ResultBytes(input.grid));
     ++input.grid.rangeCount;
     EXPECT_FALSE(InputContract::ResultBytes(input.grid));
-    input = ExampleInput();
-    const auto before = std::get<InputContract>(InputContract::Check(input)).ownedInputBytes;
-    input.medium.soundSpeed.speedMps.reserve(1000);
-    EXPECT_GT(std::get<InputContract>(InputContract::Check(input)).ownedInputBytes, before);
+}
+TEST(InputContractTest, AppliesEffectiveScalarsWithoutChangingArrayStorageOrRawInput)
+{
+    auto input = ExampleInput();
+    input.solver.verticalArray.enabled = true;
+    input.solver.verticalArray.elementDepthsM = {200.0, 210.0};
+    const auto checked = InputContract::Check(input);
+    ASSERT_TRUE(std::holds_alternative<InputContract>(checked));
+    auto parameters = input.solver;
+    parameters.verticalArray.elementDepthsM.reserve(16);
+    const auto* data = parameters.verticalArray.elementDepthsM.data();
+    const auto capacity = parameters.verticalArray.elementDepthsM.capacity();
+    std::get<InputContract>(checked).ApplyTo(parameters);
+    EXPECT_EQ(parameters.verticalArray.elementDepthsM.data(), data);
+    EXPECT_EQ(parameters.verticalArray.elementDepthsM.capacity(), capacity);
+    EXPECT_EQ(parameters.verticalArray.elementDepthsM, input.solver.verticalArray.elementDepthsM);
+    EXPECT_DOUBLE_EQ(parameters.stepM, 50.0);
+    EXPECT_DOUBLE_EQ(input.solver.stepM, 0.0);
+}
+TEST(InputContractTest, SuccessfulValidationAndApplicationAllocateNoStorage)
+{
+    auto input = ExampleInput();
+    input.solver.verticalArray.enabled = true;
+    input.solver.verticalArray.elementDepthsM = {200.0, 210.0};
+    auto parameters = input.solver;
+    test_support::AllocationStats stats;
+    bool valid = true;
+    {
+        test_support::AllocationScope scope;
+        for (int repeat = 0; repeat < 10; ++repeat) {
+            auto checked = InputContract::Check(input);
+            if (const auto* contract = std::get_if<InputContract>(&checked)) {
+                contract->ApplyTo(parameters);
+            } else {
+                valid = false;
+            }
+        }
+        stats = scope.Stats();
+    }
+    ASSERT_TRUE(stats.complete);
+    EXPECT_TRUE(valid);
+    EXPECT_EQ(stats.allocationCount, 0U);
+    EXPECT_EQ(stats.peakBytes, 0U);
+    EXPECT_DOUBLE_EQ(parameters.stepM, 50.0);
 }
 }  // namespace

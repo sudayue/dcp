@@ -1,5 +1,6 @@
-#include "TransmissionLoss.h"
+#include "SectionSolve.h"
 
+// 保留原核的浮点转换与累积顺序，在所属求解对象中检查后处理分配。
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -18,8 +19,13 @@ int ReflectIndex(int index, int count)
     }
     return index < count ? index : period - index - 1;
 }
-void SmoothIntensity(std::vector<double>& values, int rows, int columns)
+}  // namespace
+
+void SectionSolve::SmoothIntensity()
 {
+    auto& values = m_engine->result.tlDb;
+    const auto rows = m_engine->positions.nRzPerRange;
+    const auto columns = m_engine->positions.nRr;
     std::array<double, 7> kernel{};
     double total = 0.0;
     for (int index = -3; index <= 3; ++index) {
@@ -30,6 +36,7 @@ void SmoothIntensity(std::vector<double>& values, int rows, int columns)
     for (auto& value : kernel) {
         value /= total;
     }
+    RequirePeak(ArrayBytes(values.size(), sizeof(double)));
     std::vector<double> temporary(values.size());
     for (int row = 0; row < rows; ++row) {
         for (int column = 0; column < columns; ++column) {
@@ -52,10 +59,14 @@ void SmoothIntensity(std::vector<double>& values, int rows, int columns)
         }
     }
 }
-double DisplayThreshold(const std::vector<double>& values, double minimum, std::size_t rayCount)
+double SectionSolve::DisplayThreshold() const
 {
+    const auto& values = m_engine->result.tlDb;
+    const auto minimum = m_engine->result.minTlDb;
+    const auto rayCount = static_cast<std::size_t>(m_engine->angles.nalpha);
     constexpr double kExcludedTl = 160.0;
     std::vector<double> filtered;
+    RequirePeak(ArrayBytes(values.size(), sizeof(double)));
     filtered.reserve(values.size());
     double maximum = values.front();
     for (const auto value : values) {
@@ -68,6 +79,10 @@ double DisplayThreshold(const std::vector<double>& values, double minimum, std::
     if (!std::isfinite(binsValue) || binsValue < 1.0 || binsValue > 1000000.0) {
         throw std::runtime_error("TL 显示统计范围无效");
     }
+    RequirePeak(
+        ArrayBytes(static_cast<std::size_t>(binsValue), sizeof(std::size_t)),
+        ArrayBytes(filtered.capacity(), sizeof(double))
+    );
     std::vector<std::size_t> histogram(static_cast<std::size_t>(binsValue));
     for (const auto value : filtered) {
         const auto index = static_cast<std::size_t>(std::clamp(value, minimum, maximum) - minimum);
@@ -105,19 +120,17 @@ double DisplayThreshold(const std::vector<double>& values, double minimum, std::
     const double offset = rayCount < 1000 ? 60.0 : 50.0;
     return 10.0 * std::round((median + 0.75 * deviation) / 10.0) - offset;
 }
-}  // namespace
-
-TransmissionLoss ConvertTransmissionLoss(
-    const std::vector<std::complex<float>>& pressure, std::size_t rows, std::size_t columns, std::size_t rayCount
-)
+void SectionSolve::ConvertTransmissionLoss()
 {
-    TransmissionLoss result;
+    auto& result = m_engine->result;
+    const auto& pressure = m_pressure;
+    RequirePeak(ArrayBytes(pressure.size(), sizeof(double)));
     result.tlDb.resize(pressure.size());
     for (std::size_t index = 0; index < pressure.size(); ++index) {
         const float intensity = std::abs(pressure[index]) * std::abs(pressure[index]);
         result.tlDb[index] = intensity;
     }
-    SmoothIntensity(result.tlDb, static_cast<int>(rows), static_cast<int>(columns));
+    SmoothIntensity();
     for (auto& value : result.tlDb) {
         float amplitude = static_cast<float>(std::sqrt(value));
         if (!std::isfinite(amplitude)) {
@@ -129,7 +142,6 @@ TransmissionLoss ConvertTransmissionLoss(
         value = tl;
     }
     result.minTlDb = *std::min_element(result.tlDb.begin(), result.tlDb.end());
-    result.displayMinTlDb = DisplayThreshold(result.tlDb, result.minTlDb, rayCount);
-    return result;
+    result.displayMinTlDb = DisplayThreshold();
 }
 }  // namespace dcp::acoustic

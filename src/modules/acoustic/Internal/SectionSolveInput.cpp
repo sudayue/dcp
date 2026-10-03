@@ -1,3 +1,6 @@
+#include "SectionSolve.h"
+
+// 输入转换只消费本次已验证合同，所有原核存储由所属求解对象拥有。
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -9,7 +12,6 @@
 #include "Engine/Interpolation.h"
 #include "Engine/SoundSpeed.h"
 #include "Engine/VerticalArray.h"
-#include "SectionSolve.h"
 
 namespace dcp::acoustic {
 namespace {
@@ -103,16 +105,17 @@ std::optional<SolverFailure> SectionSolve::PrepareInput()
     }
     m_contract = std::get<InputContract>(std::move(checked));
     const auto& contract = *m_contract;
-    m_reservedInputBytes = contract.ownedInputBytes + contract.conversionBytes;
-    if (m_reservedInputBytes > m_control.maxWorkBytes) {
-        return SolverFailure{SolverFailureCode::kInputCapacityExceeded, "输入、声速转换与参数对象超过求解工作内存预算"};
-    }
+    // 成功合同只含标量；输入校验优先于预算拒绝，随后才复制有效参数中的动态阵元。
+    RequirePeak(
+        AddBytes(sizeof(EngineStorage), ArrayBytes(m_input.solver.verticalArray.elementDepthsM.size(), sizeof(double)))
+    );
     const auto& input = m_input;
     try {
         m_engine = std::make_unique<EngineStorage>();
         auto& params = m_engine->parameters;
         auto& result = m_engine->result;
-        result.effectiveParameters = contract.effectiveParameters;
+        result.effectiveParameters = input.solver;
+        contract.ApplyTo(result.effectiveParameters);
         m_engine->frequency.freq = input.frequencyHz;
         m_engine->frequency.nfreq = 1;
         using BeamKind = engine::BeamOptions::BeamKind;
@@ -160,7 +163,14 @@ std::optional<SolverFailure> SectionSolve::PrepareInput()
         pos.nRr = static_cast<int>(input.grid.rangeCount);
         pos.nRz = static_cast<int>(input.grid.depthCount);
         pos.nRzPerRange = pos.nRz;
+        // Axis 返回的标准容器与转换得到的 Eigen 轴在赋值表达式内同时存活。
+        RequirePeak(AddBytes(
+            ArrayBytes(input.grid.rangeCount, sizeof(double)), EigenBytes(input.grid.rangeCount, sizeof(double))
+        ));
         pos.rr = ToEigen(InputContract::Axis(input.grid.startRangeM, input.grid.endRangeM, input.grid.rangeCount));
+        RequirePeak(AddBytes(
+            ArrayBytes(input.grid.depthCount, sizeof(double)), EigenBytes(input.grid.depthCount, sizeof(double))
+        ));
         pos.rz = ToEigen(InputContract::Axis(input.grid.startDepthM, input.grid.endDepthM, input.grid.depthCount));
         if (pos.nRr >= 2) {
             pos.deltaR = pos.rr[pos.nRr - 1] - pos.rr[pos.nRr - 2];
@@ -170,18 +180,24 @@ std::optional<SolverFailure> SectionSolve::PrepareInput()
         array.centerDepth = input.sourceDepthM;
         array.elementSpacing = input.solver.verticalArray.elementSpacingM;
         array.elementCount = static_cast<int>(input.solver.verticalArray.elementCount);
+        RequirePeak(ArrayBytes(input.solver.verticalArray.elementDepthsM.size(), sizeof(double)));
         array.elementDepths = input.solver.verticalArray.elementDepthsM;
         array.steerAngleDeg = input.solver.verticalArray.steeringAngleDeg;
         array.normalizePower = input.solver.verticalArray.normalizePower;
         array.phaseSign = input.solver.verticalArray.phaseSign;
         if (array.enable) {
+            const auto elements =
+                array.elementDepths.empty() ? static_cast<std::size_t>(array.elementCount) : array.elementDepths.size();
+            RequirePeak(AddBytes(ArrayBytes(elements, sizeof(double)), EigenBytes(elements, sizeof(double))));
             pos.sz = ToEigen(engine::BuildTxArrayDepths(array));
         } else {
+            RequirePeak(EigenBytes(1, sizeof(double)));
             pos.sz = engine::VectorXd::Constant(1, input.sourceDepthM);
         }
         pos.nSz = static_cast<int>(pos.sz.size());
         auto& angles = m_engine->angles;
         angles.nalpha = static_cast<int>(input.solver.rayCount);
+        RequirePeak(EigenBytes(input.solver.rayCount, sizeof(double)));
         engine::Linspace(
             result.effectiveParameters.minLaunchAngleDeg, result.effectiveParameters.maxLaunchAngleDeg, angles.nalpha,
             angles.alpha
@@ -192,12 +208,17 @@ std::optional<SolverFailure> SectionSolve::PrepareInput()
         angles.dalpha = (angles.alpha[angles.nalpha - 1] - angles.alpha[0]) / (angles.nalpha - 1);
         auto& sound = m_engine->soundSpeed;
         const auto& environmentSound = input.medium.soundSpeed;
+        RequirePeak(EigenBytes(environmentSound.depthM.size(), sizeof(double)));
         sound.z = ToEigen(environmentSound.depthM);
         sound.nPts = static_cast<int>(sound.z.size());
         sound.nz = sound.nPts;
+        RequirePeak(EigenBytes(environmentSound.depthM.size(), sizeof(double)));
         sound.rho = engine::VectorXd::Ones(sound.nPts);
+        RequirePeak(EigenBytes(environmentSound.depthM.size(), sizeof(double)));
         sound.alphaI = engine::VectorXd::Zero(sound.nPts);
+        RequirePeak(EigenBytes(environmentSound.depthM.size(), sizeof(double)));
         sound.betaR = engine::VectorXd::Zero(sound.nPts);
+        RequirePeak(EigenBytes(environmentSound.depthM.size(), sizeof(double)));
         sound.betaI = engine::VectorXd::Zero(sound.nPts);
         sound.attenUnit = MapEnum(
             input.solver.absorptionModel,
@@ -212,11 +233,14 @@ std::optional<SolverFailure> SectionSolve::PrepareInput()
         );
         if (environmentSound.rangeM.empty()) {
             sound.nr = 1;
+            RequirePeak(EigenBytes(environmentSound.speedMps.size(), sizeof(double)));
             sound.alphaR = ToEigen(environmentSound.speedMps);
         } else {
             sound.is2D = true;
             sound.nr = static_cast<int>(environmentSound.rangeM.size());
+            RequirePeak(EigenBytes(environmentSound.rangeM.size(), sizeof(double)));
             sound.seg.r = ToEigen(environmentSound.rangeM);
+            RequirePeak(EigenBytes(environmentSound.speedMps.size(), sizeof(double)));
             sound.cMat.resize(sound.nPts, sound.nr);
             for (int depthIndex = 0; depthIndex < sound.nPts; ++depthIndex) {
                 for (int rangeIndex = 0; rangeIndex < sound.nr; ++rangeIndex) {
@@ -224,8 +248,13 @@ std::optional<SolverFailure> SectionSolve::PrepareInput()
                         environmentSound.speedMps[static_cast<std::size_t>(depthIndex) * sound.nr + rangeIndex];
                 }
             }
+            RequirePeak(EigenBytes(environmentSound.depthM.size(), sizeof(double)));
             sound.alphaR = sound.cMat.col(0);
         }
+        const auto bottomPoints =
+            input.medium.bathymetry.rangeM.empty() ? 2U : AddBytes(input.medium.bathymetry.rangeM.size(), 2);
+        // 仅使用平面或线性边界，原核不创建曲线法向量临时数组。
+        RequirePeak(AddBytes(EigenBytes(2, sizeof(engine::BdryPt)), EigenBytes(bottomPoints, sizeof(engine::BdryPt))));
         SetBoundary(params, input.medium, input.solver);
         params.bdry->bot.hs.bc = MapEnum(
             input.solver.bottomBoundary,
@@ -238,9 +267,28 @@ std::optional<SolverFailure> SectionSolve::PrepareInput()
             input.solver.surfaceBoundary,
             std::array{engine::BoundaryCondition::kVacuum, engine::BoundaryCondition::kRigid}
         );
+        const auto depthCount = environmentSound.depthM.size();
+        auto interpolationBytes = ArrayBytes(2, EigenBytes(depthCount, sizeof(std::complex<double>)));
+        if (sound.type == Ssp::kN2Linear) {
+            interpolationBytes =
+                AddBytes(interpolationBytes, ArrayBytes(2, EigenBytes(depthCount, sizeof(std::complex<double>))));
+        } else if (sound.type == Ssp::kPchip) {
+            interpolationBytes =
+                AddBytes(interpolationBytes, ArrayBytes(2, EigenBytes(depthCount, 4 * sizeof(std::complex<double>))));
+        } else if (sound.type == Ssp::kCubic) {
+            interpolationBytes = AddBytes(interpolationBytes, EigenBytes(depthCount, 4 * sizeof(std::complex<double>)));
+        } else if (sound.type == Ssp::kQuad) {
+            interpolationBytes = AddBytes(
+                interpolationBytes,
+                EigenBytes(depthCount - 1, ArrayBytes(environmentSound.rangeM.size(), sizeof(double)))
+            );
+        }
+        // PrepareSoundSpeed 的模式专属矩阵与 c/cz 同时存活；PCHIP/Spline 原地使用这些矩阵。
+        RequirePeak(interpolationBytes);
         engine::PrepareSoundSpeed(params);
         auto& pattern = m_engine->sourcePattern;
         pattern.nsbpPts = 2;
+        RequirePeak(ArrayBytes(2, EigenBytes(2, sizeof(double))));
         pattern.theta.resize(2);
         pattern.pat.resize(2);
         pattern.theta << -180.0, 180.0;

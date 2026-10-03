@@ -149,7 +149,7 @@ TEST(AcousticSdkCoreTest, RejectsTamperedIdentitySourceParametersAxesAndPreparat
     reference.preparation.provenance = {{"dataset", "sound_speed", "digest", 0, false}};
     reference.preparation.warnings = {"准备告警"};
     const ReceiverGrid grid{0.0, 1000.0, 2, 0.0, 100.0, 2};
-    reference.field.effectiveParameters = InputContract::EffectiveParameters({}, grid, false);
+    reference.field.effectiveParameters.stepM = 10.0;
     const ExpectedSection expected{
         reference.identity.calculationId,
         reference.identity.taskId,

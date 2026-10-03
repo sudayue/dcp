@@ -219,17 +219,18 @@ bool InputContract::MatchesAxis(const std::vector<double>& axis, double start, d
     }
     return true;
 }
-SolverParameters InputContract::EffectiveParameters(
-    const SolverParameters& requested, const ReceiverGrid& grid, bool twoDimensionalSound
-)
+namespace {
+InputContract NormalizeParameters(const SolverParameters& requested, const ReceiverGrid& grid, bool twoDimensionalSound)
 {
-    auto effective = requested;
+    InputContract effective;
+    effective.soundSpeedInterpolation = requested.soundSpeedInterpolation;
     effective.boxRangeM = static_cast<float>(requested.boxRangeM / 1000.0) * 1000.0;
     effective.boxDepthM = static_cast<float>(requested.boxDepthM);
     effective.stepM = static_cast<float>(requested.stepM);
     effective.minLaunchAngleDeg = static_cast<float>(requested.minLaunchAngleDeg);
     effective.maxLaunchAngleDeg = static_cast<float>(requested.maxLaunchAngleDeg);
-    if (std::abs(effective.stepM) < 1e-6) {
+    effective.automaticStep = std::abs(effective.stepM) < 1e-6;
+    if (effective.automaticStep) {
         const double lastDepth = grid.depthCount == 1 ? grid.startDepthM : grid.endDepthM;
         effective.stepM = lastDepth / 10.0f;
         Require(effective.stepM > 0.0, "自动步长要求接收深度终点大于海面");
@@ -238,6 +239,17 @@ SolverParameters InputContract::EffectiveParameters(
         effective.soundSpeedInterpolation = SoundSpeedInterpolation::kQuadratic;
     }
     return effective;
+}
+}  // namespace
+
+void InputContract::ApplyTo(SolverParameters& parameters) const noexcept
+{
+    parameters.boxRangeM = boxRangeM;
+    parameters.boxDepthM = boxDepthM;
+    parameters.stepM = stepM;
+    parameters.minLaunchAngleDeg = minLaunchAngleDeg;
+    parameters.maxLaunchAngleDeg = maxLaunchAngleDeg;
+    parameters.soundSpeedInterpolation = soundSpeedInterpolation;
 }
 std::optional<std::size_t> InputContract::ResultBytes(const ReceiverGrid& grid)
 {
@@ -257,31 +269,7 @@ std::variant<InputContract, InputFailure> InputContract::Check(const SectionInpu
 {
     try {
         ValidateInput(input);
-        InputContract contract;
-        contract.effectiveParameters =
-            EffectiveParameters(input.solver, input.grid, !input.medium.soundSpeed.rangeM.empty());
-        contract.automaticStep = std::abs(static_cast<double>(static_cast<float>(input.solver.stepM))) < 1e-6;
-        const auto& sound = input.medium.soundSpeed;
-        const auto& water = input.medium.bathymetry;
-        // 输入仍由 Solve 拥有，转换期间与引擎存储同时存活；按 capacity 覆盖移动交付的预留空间。
-        std::size_t owned = sizeof(SectionInput);
-        for (const auto* values :
-             {&sound.rangeM, &sound.depthM, &sound.speedMps, &water.rangeM, &water.waterDepthM,
-              &input.medium.bottomRangeM, &input.solver.verticalArray.elementDepthsM}) {
-            owned = Add(owned, Multiply(values->capacity(), sizeof(double)));
-        }
-        contract.ownedInputBytes =
-            Add(owned, Multiply(input.medium.bottomMaterials.capacity(), sizeof(BottomMaterial)));
-        // 两份声速矩阵、插值系数及临时量、边界点、引擎/结果坐标和角度；保持原有保守预留。
-        std::size_t converted = Multiply(sound.speedMps.size(), 2 * sizeof(double));
-        converted = Add(converted, Multiply(sound.depthM.size(), 288));
-        converted = Add(converted, Multiply(water.waterDepthM.size(), 256));
-        converted = Add(converted, Multiply(input.solver.rayCount, sizeof(double)));
-        converted = Add(converted, Multiply(Add(input.grid.rangeCount, input.grid.depthCount), 2 * sizeof(double)));
-        contract.conversionBytes = Add(converted, 65536);
-        // 先验证总量可表示，再由求解器与本次执行额度比较。
-        Add(contract.ownedInputBytes, contract.conversionBytes);
-        return contract;
+        return NormalizeParameters(input.solver, input.grid, !input.medium.soundSpeed.rangeM.empty());
     } catch (const std::invalid_argument& failure) {
         return InputFailure{failure.what()};
     }

@@ -54,15 +54,30 @@ private:
         }
     };
 
+    struct CapacityExceeded
+    {
+        SolverFailureCode code;
+    };
+
     std::optional<SolverFailure> PrepareInput();
     std::optional<SolverFailure> AccumulatePressure();
     SectionField FinishField();
+    void ConvertTransmissionLoss();
+    void SmoothIntensity();
+    double DisplayThreshold() const;
+
+    std::size_t AddBytes(std::size_t first, std::size_t second) const;
+    std::size_t ArrayBytes(std::size_t count, std::size_t valueBytes) const;
+    std::size_t EigenBytes(std::size_t count, std::size_t valueBytes) const;
+    std::size_t CurrentBytes() const;
+    /** @brief 下次分配及仅在当前函数内存活的临时量，均在分配发生前计入工作峰值。 */
+    void RequirePeak(std::size_t allocationBytes, std::size_t temporaryBytes = 0) const;
 
     SectionInput m_input;
     const SolverControl& m_control;
     std::optional<InputContract> m_contract;
     std::unique_ptr<EngineStorage> m_engine;
-    std::size_t m_reservedInputBytes = 0;
+    SolverFailureCode m_capacityCode = SolverFailureCode::kInputCapacityExceeded;
     std::size_t m_cells = 0;
     std::size_t m_sourceCells = 0;
     std::size_t m_tasks = 0;
@@ -72,6 +87,8 @@ private:
     std::mutex m_failureMutex;
     std::exception_ptr m_failure;
     std::vector<std::thread> m_workers;
+    engine::EngineOutput m_output;
+    std::vector<std::complex<float>> m_pressure;
 };
 }  // namespace dcp::acoustic
 

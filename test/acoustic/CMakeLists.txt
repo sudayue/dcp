@@ -1,9 +1,10 @@
 dcp_add_gtest(dcp_acoustic_contract_test
-    SOURCES unit/InputContractTest.cpp
+    SOURCES unit/InputContractTest.cpp AllocationTracker.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/test
     LIBS dcp_acoustic_contract
 )
 dcp_add_gtest(dcp_acoustic_solver_test
-    SOURCES unit/TlSolverTest.cpp
+    SOURCES unit/TlSolverTest.cpp AllocationTracker.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/test
     LIBS dcp_acoustic_solver nlohmann_json::nlohmann_json
 )
@@ -68,3 +69,10 @@ if(DCP_PYTHON3_EXECUTABLE)
 endif()
 target_compile_definitions(dcp_acoustic_section_codec_test PRIVATE
     DCP_ACOUSTIC_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+
+# 分配记录器同时覆盖标准容器和静态数值实现中的 Eigen C 分配。
+foreach(target dcp_acoustic_contract_test dcp_acoustic_solver_test)
+    target_link_options(${target} PRIVATE
+        -Wl,--wrap=malloc -Wl,--wrap=free -Wl,--wrap=calloc -Wl,--wrap=realloc
+        -Wl,--wrap=posix_memalign -Wl,--wrap=aligned_alloc)
+endforeach()
