@@ -41,8 +41,9 @@ TEST_F(PluginProcessOptionsTest, LoadsLimitsAndCooperativeThreadBudget)
 }
 TEST_F(PluginProcessOptionsTest, RejectsInvalidCapacityAndTimeout)
 {
-    for (const auto* extra : {"max_input_bytes: -1\n", "max_result_bytes: 0\n", "rpc_threads: 0\n",
-                              "shutdown_timeout_ms: 0\n", "execution_timeout_ms: -1\n", "max_running: null\n"}) {
+    for (const auto* extra :
+         {"max_input_bytes: -1\n", "max_result_bytes: 0\n", "rpc_threads: 0\n", "shutdown_timeout_ms: 0\n",
+          "execution_timeout_ms: -1\n", "max_running: null\n"}) {
         SCOPED_TRACE(extra);
         EXPECT_THROW(Read(extra), std::exception);
     }

@@ -169,12 +169,18 @@ TEST_F(RuntimeDbTest, SchemaIncludesCompleteReleaseAndIndependentCapacityProfile
     ReadOnlyDb reader(m_dbPath);
     const auto workerColumns = reader.ColumnNames("worker_runtime");
     const auto pluginColumns = reader.ColumnNames("plugin_runtime");
-    EXPECT_EQ((std::set<std::string>{"worker_endpoint", "projection_sequence", "status", "worker_instance_id"}),
-              std::set(workerColumns.begin(), workerColumns.end()));
-    EXPECT_EQ((std::set<std::string>{"worker_endpoint", "plugin_id", "version", "package_digest", "profile_index",
-                                     "display_name", "source", "adapter", "operations_json", "max_running",
-                                     "max_queued", "max_queued_bytes", "max_input_bytes", "max_result_bytes"}),
-              std::set(pluginColumns.begin(), pluginColumns.end()));
+    EXPECT_EQ(
+        (std::set<std::string>{"worker_endpoint", "projection_sequence", "status", "worker_instance_id"}),
+        std::set(workerColumns.begin(), workerColumns.end())
+    );
+    EXPECT_EQ(
+        (std::set<std::string>{
+            "worker_endpoint", "plugin_id", "version", "package_digest", "profile_index", "display_name", "source",
+            "adapter", "operations_json", "max_running", "max_queued", "max_queued_bytes", "max_input_bytes",
+            "max_result_bytes"
+        }),
+        std::set(pluginColumns.begin(), pluginColumns.end())
+    );
 }
 
 TEST_F(RuntimeDbTest, ReadyLifecycleIsExplicitAndIdempotent)
@@ -493,8 +499,9 @@ TEST_F(RuntimeDbTest, DescriptorProfilesRemainIndependentAndRetainFullReleaseAnd
     EXPECT_EQ(reader.Text("SELECT source FROM plugin_runtime WHERE profile_index=0"), "builtin");
     EXPECT_EQ(reader.Int64("SELECT max_input_bytes FROM plugin_runtime WHERE profile_index=0"), 16);
     EXPECT_EQ(reader.Int64("SELECT max_result_bytes FROM plugin_runtime WHERE profile_index=1"), 16);
-    EXPECT_EQ(reader.Text("SELECT json_extract(operations_json, '$[0].input.id') FROM plugin_runtime LIMIT 1"),
-              "echo.input");
+    EXPECT_EQ(
+        reader.Text("SELECT json_extract(operations_json, '$[0].input.id') FROM plugin_runtime LIMIT 1"), "echo.input"
+    );
     EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM plugin_runtime"), 2);
     ASSERT_TRUE(db.ProjectDescriptors({"worker-a", 1, "old-instance"}, {}));
     EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM plugin_runtime"), 2);
@@ -518,11 +525,15 @@ TEST_F(RuntimeDbTest, FailedDescriptorWriteRollsBackWorkerAndEntireProfileSnapsh
     sqlite3* rawDatabase = nullptr;
     ASSERT_EQ(sqlite3_open(m_dbPath.c_str(), &rawDatabase), SQLITE_OK);
     const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> writer(rawDatabase, &sqlite3_close);
-    ASSERT_EQ(sqlite3_exec(writer.get(),
-                           "CREATE TRIGGER reject_profile BEFORE INSERT ON plugin_runtime "
-                           "WHEN NEW.display_name='模拟写入失败' BEGIN SELECT RAISE(ABORT,'模拟写入失败'); END;",
-                           nullptr, nullptr, nullptr),
-              SQLITE_OK);
+    ASSERT_EQ(
+        sqlite3_exec(
+            writer.get(),
+            "CREATE TRIGGER reject_profile BEFORE INSERT ON plugin_runtime "
+            "WHEN NEW.display_name='模拟写入失败' BEGIN SELECT RAISE(ABORT,'模拟写入失败'); END;",
+            nullptr, nullptr, nullptr
+        ),
+        SQLITE_OK
+    );
     auto invalid = valid;
     invalid.displayName = "模拟写入失败";
     EXPECT_FALSE(db.ProjectDescriptors({"worker-a", 2, "replacement-instance"}, {valid, invalid}));

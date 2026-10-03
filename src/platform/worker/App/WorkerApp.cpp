@@ -168,14 +168,16 @@ WorkerApp::Impl::Impl(const Options& options)
     , m_failStartStage(options.failStartStage)
     , m_pluginDirectory(PluginDirectoryOptions{std::chrono::milliseconds(options.pluginHeartbeatTimeoutMs), {}})
     , m_pluginClient(MakePluginClientOptions(options))
-    , m_pluginService(BuildPluginServiceOptions(options), m_pluginDirectory,
-                      [this](worker::PluginTarget target, execution_contract::ExecutionInvocation invocation,
-                             worker::TimePoint deadline, execution_contract::ExecutionDone done) {
-                          m_pluginClient.ExecuteAsync(std::move(target), std::move(invocation), deadline,
-                                                      std::move(done));
-                      })
+    , m_pluginService(
+          BuildPluginServiceOptions(options), m_pluginDirectory,
+          [this](
+              worker::PluginTarget target, execution_contract::ExecutionInvocation invocation,
+              worker::TimePoint deadline, execution_contract::ExecutionDone done
+          ) { m_pluginClient.ExecuteAsync(std::move(target), std::move(invocation), deadline, std::move(done)); }
+      )
     , m_registrationRpc(std::make_unique<PluginRegistrationRpc>(
-          m_pluginService, [this](const std::string& endpoint) { return m_pluginClient.Probe(endpoint); }))
+          m_pluginService, [this](const std::string& endpoint) { return m_pluginClient.Probe(endpoint); }
+      ))
     , m_taskService(std::make_unique<TaskService>(MakeTaskServiceOptions(options), m_pluginService))
     , m_rpcServer()
 {

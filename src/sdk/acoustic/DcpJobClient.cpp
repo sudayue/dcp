@@ -78,11 +78,10 @@ DcpJobClient::DcpJobClient(ClientOptions options)
     m_client->set_decompress(false);
 }
 
-std::variant<DcpJobClient::HttpReply, CalculationError> DcpJobClient::Call(const std::string& method,
-                                                                           const std::string& path,
-                                                                           httplib::Headers headers, std::string body,
-                                                                           std::size_t maxBytes,
-                                                                           CalculationDeadline deadline)
+std::variant<DcpJobClient::HttpReply, CalculationError> DcpJobClient::Call(
+    const std::string& method, const std::string& path, httplib::Headers headers, std::string body,
+    std::size_t maxBytes, CalculationDeadline deadline
+)
 {
     const auto now = std::chrono::steady_clock::now();
     if (now >= deadline) {
@@ -103,8 +102,10 @@ std::variant<DcpJobClient::HttpReply, CalculationError> DcpJobClient::Call(const
         const bool expired = std::chrono::steady_clock::now() >= deadline ||
                              response.error() == httplib::Error::Timeout ||
                              response.error() == httplib::Error::ConnectionTimeout;
-        return CalculationError{expired ? CalculationErrorCode::kTimeout : CalculationErrorCode::kTransport,
-                                "DCP HTTP 调用未获得完整回执；未自动重试"};
+        return CalculationError{
+            expired ? CalculationErrorCode::kTimeout : CalculationErrorCode::kTransport,
+            "DCP HTTP 调用未获得完整回执；未自动重试"
+        };
     }
     if (response->body.size() > maxBytes) {
         return CalculationError{CalculationErrorCode::kProtocol, "DCP HTTP 回执超过读取预算"};
@@ -148,12 +149,15 @@ std::variant<ImplementationInfo, CalculationError> DcpJobClient::Discover(Calcul
             }
         }
         if (compatible.empty()) {
-            return CalculationError{CalculationErrorCode::kImplementationNotFound,
-                                    "所选插件没有兼容的在线声场业务发布"};
+            return CalculationError{
+                CalculationErrorCode::kImplementationNotFound, "所选插件没有兼容的在线声场业务发布"
+            };
         }
         if (compatible.size() != 1) {
-            return CalculationError{CalculationErrorCode::kImplementationAmbiguous,
-                                    "存在多个兼容在线发布，请明确指定 version 或 packageDigest"};
+            return CalculationError{
+                CalculationErrorCode::kImplementationAmbiguous,
+                "存在多个兼容在线发布，请明确指定 version 或 packageDigest"
+            };
         }
         return std::move(compatible.front());
     } catch (const Json::exception&) {
@@ -161,8 +165,10 @@ std::variant<ImplementationInfo, CalculationError> DcpJobClient::Discover(Calcul
     }
 }
 
-JobSubmission DcpJobClient::Submit(const ImplementationInfo& implementation, const std::string& taskId,
-                                   std::string payload, std::size_t maxResultBytes, CalculationDeadline deadline)
+JobSubmission DcpJobClient::Submit(
+    const ImplementationInfo& implementation, const std::string& taskId, std::string payload,
+    std::size_t maxResultBytes, CalculationDeadline deadline
+)
 {
     JobSubmission submission;
     submission.job = {taskId, taskId, {}, RemoteJobState::kUnknown, false};
@@ -172,16 +178,20 @@ JobSubmission DcpJobClient::Submit(const ImplementationInfo& implementation, con
         submission.failure = CalculationError{CalculationErrorCode::kTimeout, "提交前计算期限已到达"};
         return submission;
     }
-    httplib::Headers headers = {{"DCP-Plugin-Version", implementation.version},
-                                {"DCP-Package-Digest", implementation.packageDigest},
-                                {"DCP-Operation", std::string(kTlOperation)},
-                                {"DCP-Input-Schema", std::string(kSectionTaskSchema)},
-                                {"DCP-Input-Schema-Version", "1"},
-                                {"DCP-Request-Id", taskId},
-                                {"DCP-Timeout-Ms", std::to_string(remaining)},
-                                {"DCP-Max-Result-Bytes", std::to_string(maxResultBytes)}};
-    auto response = Call("POST", std::string(kPluginsPath) + implementation.pluginId + "/jobs", std::move(headers),
-                         std::move(payload), kMaxMetadataBytes, deadline);
+    httplib::Headers headers = {
+        {"DCP-Plugin-Version", implementation.version},
+        {"DCP-Package-Digest", implementation.packageDigest},
+        {"DCP-Operation", std::string(kTlOperation)},
+        {"DCP-Input-Schema", std::string(kSectionTaskSchema)},
+        {"DCP-Input-Schema-Version", "1"},
+        {"DCP-Request-Id", taskId},
+        {"DCP-Timeout-Ms", std::to_string(remaining)},
+        {"DCP-Max-Result-Bytes", std::to_string(maxResultBytes)}
+    };
+    auto response = Call(
+        "POST", std::string(kPluginsPath) + implementation.pluginId + "/jobs", std::move(headers), std::move(payload),
+        kMaxMetadataBytes, deadline
+    );
     if (const auto* failure = std::get_if<CalculationError>(&response)) {
         submission.failure = *failure;
         submission.job.executionMayContinue = true;
@@ -217,9 +227,9 @@ JobSubmission DcpJobClient::Submit(const ImplementationInfo& implementation, con
     return submission;
 }
 
-std::variant<JobSnapshot, CalculationError> DcpJobClient::Poll(RemoteJobInfo& job,
-                                                               const ImplementationInfo& implementation,
-                                                               CalculationDeadline deadline)
+std::variant<JobSnapshot, CalculationError> DcpJobClient::Poll(
+    RemoteJobInfo& job, const ImplementationInfo& implementation, CalculationDeadline deadline
+)
 {
     auto response = Call("GET", std::string(kJobsPath) + job.jobId, {}, {}, kMaxMetadataBytes, deadline);
     if (const auto* failure = std::get_if<CalculationError>(&response)) {
@@ -282,10 +292,10 @@ std::variant<JobSnapshot, CalculationError> DcpJobClient::Poll(RemoteJobInfo& jo
     }
 }
 
-std::variant<std::string, CalculationError> DcpJobClient::Download(const RemoteJobInfo& job,
-                                                                   const ImplementationInfo& implementation,
-                                                                   const JobSnapshot& snapshot,
-                                                                   CalculationDeadline deadline)
+std::variant<std::string, CalculationError> DcpJobClient::Download(
+    const RemoteJobInfo& job, const ImplementationInfo& implementation, const JobSnapshot& snapshot,
+    CalculationDeadline deadline
+)
 {
     if (snapshot.resultBytes == 0 || snapshot.resultBytes > kMaxSectionMessageBytes ||
         snapshot.resultBytes > m_options.maxResultBytes) {

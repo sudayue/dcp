@@ -24,12 +24,15 @@ PluginSelection Route(std::string_view value)
     return test::TestSelection("test.model." + suffix);
 }
 
-worker::RegisterPluginCommand MakeCommand(const std::string& instanceId, const std::string& endpoint,
-                                          const std::string& subtype = "acoustic", std::int64_t id = 12)
+worker::RegisterPluginCommand MakeCommand(
+    const std::string& instanceId, const std::string& endpoint, const std::string& subtype = "acoustic",
+    std::int64_t id = 12
+)
 {
     worker::RegisterPluginCommand command;
-    command.descriptor = test::TestDescriptor("test.model." + (subtype.empty() ? std::string("default") : subtype) +
-                                              "." + std::to_string(id));
+    command.descriptor = test::TestDescriptor(
+        "test.model." + (subtype.empty() ? std::string("default") : subtype) + "." + std::to_string(id)
+    );
     command.descriptor.displayName = "Bellhop 声场模型";
     command.instanceName = "测试实例";
     command.instanceId = instanceId;
@@ -168,7 +171,8 @@ TEST(PluginDirectoryTest, RouteBucketsRemainIsolatedAcrossRemoveAndClear)
     EXPECT_EQ("instance-c", isolated->instanceId);
 
     ASSERT_TRUE(
-        directory.Remove({"127.0.0.1:9201", "instance-b"}, worker::PluginRemovalReason::kWorkerStopping).has_value());
+        directory.Remove({"127.0.0.1:9201", "instance-b"}, worker::PluginRemovalReason::kWorkerStopping).has_value()
+    );
     const auto remaining = directory.Select(Route("model/acoustic/12"), 1, 1);
     if (!remaining) {
         FAIL() << "删除其他实例后丢失仍在线目标";
@@ -312,7 +316,8 @@ TEST(PluginDirectoryTest, RemovedEndpointCanBeReusedByDifferentPluginId)
     PluginDirectory directory;
     ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9200")).IsSuccess());
     ASSERT_TRUE(
-        directory.Remove({"127.0.0.1:9200", "instance-a"}, worker::PluginRemovalReason::kWorkerStopping).has_value());
+        directory.Remove({"127.0.0.1:9200", "instance-a"}, worker::PluginRemovalReason::kWorkerStopping).has_value()
+    );
 
     // 旧实例移除后端口即释放，异 Key 插件可复用同端口注册，endpoint 归属不得残留
     const auto result = directory.ReplaceVerified(MakeCommand("instance-b", "127.0.0.1:9200", "acoustic", 99));

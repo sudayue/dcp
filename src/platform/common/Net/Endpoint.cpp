@@ -28,8 +28,9 @@ Endpoint ParseEndpoint(std::string_view field, std::string_view value)
     }
 
     const std::string_view host = value.substr(0, separator);
-    if (std::any_of(host.begin(), host.end(),
-                    [](char character) { return std::isspace(static_cast<unsigned char>(character)) != 0; })) {
+    if (std::any_of(host.begin(), host.end(), [](char character) {
+            return std::isspace(static_cast<unsigned char>(character)) != 0;
+        })) {
         throw std::runtime_error(std::string(field) + " 的 host 无效");
     }
 

@@ -38,8 +38,8 @@ public:
      */
     static std::unique_ptr<ModelExecutor> Load(ModelPackage package, std::string& error);
 
-    execution_contract::ExecutionOutcome Execute(const ExecutionRequest& request,
-                                                 const PluginExecutionContext& context) override;
+    execution_contract::ExecutionOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext& context)
+        override;
 
     /** @brief 获取模型运行时版本（model_info.json 的 version 字段，去 V 前缀） */
     const std::string& RuntimeVersion() const noexcept;

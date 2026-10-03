@@ -40,8 +40,10 @@ public:
     /** @brief 向选定 Worker 发送精确发布与不透明业务字节；完成可同步执行且只执行一次。
      * @param deadline 本地稳态时钟期限，发起前扣除已消耗时间；超时不承诺算法已停止。
      */
-    void ExecuteAsync(WorkerDispatchTarget target, execution_contract::ExecutionInvocation invocation,
-                      std::chrono::steady_clock::time_point deadline, execution_contract::ExecutionDone done);
+    void ExecuteAsync(
+        WorkerDispatchTarget target, execution_contract::ExecutionInvocation invocation,
+        std::chrono::steady_clock::time_point deadline, execution_contract::ExecutionDone done
+    );
 
     /**
      * @brief 按目标身份无条件移除缓存 Channel；返回是否实际移除
@@ -73,8 +75,10 @@ private:
     std::shared_ptr<ChannelEntry> GetChannel(const WorkerDispatchTarget& target);
     /** @brief 仅删除本次调用使用的条目，保留随后创建的通道 */
     struct Impl;
-    static void RemoveChannel(const std::shared_ptr<Impl>& impl, const WorkerDispatchTarget& target,
-                              const std::shared_ptr<ChannelEntry>& entry);
+    static void RemoveChannel(
+        const std::shared_ptr<Impl>& impl, const WorkerDispatchTarget& target,
+        const std::shared_ptr<ChannelEntry>& entry
+    );
 
     std::shared_ptr<Impl> m_impl;
 };

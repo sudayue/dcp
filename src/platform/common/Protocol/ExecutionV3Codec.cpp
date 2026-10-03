@@ -39,8 +39,9 @@ std::optional<PayloadEncoding> ReadEncoding(common::v3::PayloadEncoding encoding
     }
 }
 
-std::optional<PayloadSchema> ReadSchema(std::string_view id, std::uint32_t version,
-                                        common::v3::PayloadEncoding encoding)
+std::optional<PayloadSchema> ReadSchema(
+    std::string_view id, std::uint32_t version, common::v3::PayloadEncoding encoding
+)
 {
     const auto decoded = ReadEncoding(encoding);
     if (!IsValidPluginId(id) || version == 0 || !decoded) {
@@ -143,8 +144,10 @@ void WriteDescriptor(const PluginDescriptor& descriptor, common::v3::PluginDescr
     output->Clear();
     output->set_plugin_id(descriptor.pluginId);
     output->set_display_name(descriptor.displayName);
-    output->set_source(descriptor.source == PluginSource::kBuiltin ? common::v3::PluginDescriptor::BUILTIN
-                                                                   : common::v3::PluginDescriptor::EXTERNAL);
+    output->set_source(
+        descriptor.source == PluginSource::kBuiltin ? common::v3::PluginDescriptor::BUILTIN
+                                                    : common::v3::PluginDescriptor::EXTERNAL
+    );
     output->set_adapter(descriptor.adapter);
     output->set_version(descriptor.version);
     output->set_package_digest(descriptor.packageDigest);
@@ -186,10 +189,12 @@ std::optional<PluginDescriptor> ReadDescriptor(const common::v3::PluginDescripto
     descriptor.adapter = input.adapter();
     descriptor.version = input.version();
     descriptor.packageDigest = input.package_digest();
-    descriptor.limits = {input.limits().max_running(), input.limits().max_queued(),
-                         static_cast<std::size_t>(input.limits().max_queued_bytes()),
-                         static_cast<std::size_t>(input.limits().max_input_bytes()),
-                         static_cast<std::size_t>(input.limits().max_result_bytes())};
+    descriptor.limits = {
+        input.limits().max_running(), input.limits().max_queued(),
+        static_cast<std::size_t>(input.limits().max_queued_bytes()),
+        static_cast<std::size_t>(input.limits().max_input_bytes()),
+        static_cast<std::size_t>(input.limits().max_result_bytes())
+    };
     descriptor.operations.reserve(static_cast<std::size_t>(input.operations_size()));
     for (const auto& operation : input.operations()) {
         const auto inputSchema =
@@ -209,8 +214,9 @@ std::optional<PluginDescriptor> ReadDescriptor(const common::v3::PluginDescripto
     return descriptor;
 }
 
-void WriteInvocation(ExecutionInvocation invocation, std::string_view expectedInstanceId,
-                     execution::v3::ExecuteRequest* output)
+void WriteInvocation(
+    ExecutionInvocation invocation, std::string_view expectedInstanceId, execution::v3::ExecuteRequest* output
+)
 {
     output->Clear();
     output->set_protocol_version(kExecutionProtocolVersion);
@@ -230,8 +236,9 @@ void WriteInvocation(ExecutionInvocation invocation, std::string_view expectedIn
     input->set_data(std::move(invocation.request.input.data));
 }
 
-std::optional<ExecutionInvocation> ReadInvocation(const execution::v3::ExecuteRequest& input, std::size_t maxInputBytes,
-                                                  std::string& error)
+std::optional<ExecutionInvocation> ReadInvocation(
+    const execution::v3::ExecuteRequest& input, std::size_t maxInputBytes, std::string& error
+)
 {
     error.clear();
     const auto& target = input.target();
@@ -257,15 +264,17 @@ std::optional<ExecutionInvocation> ReadInvocation(const execution::v3::ExecuteRe
     ExecutionInvocation invocation;
     invocation.target = {target.plugin_id(), target.exact_version(), target.package_digest()};
     invocation.request = {
-        input.request_id(), target.operation(), {schema->id, schema->version, schema->encoding, input.input().data()}};
+        input.request_id(), target.operation(), {schema->id, schema->version, schema->encoding, input.input().data()}
+    };
     invocation.remainingTimeoutMs = input.remaining_timeout_ms();
     invocation.maxResultBytes = static_cast<std::size_t>(input.max_result_bytes());
     return invocation;
 }
 
-void WriteOutcome(std::string_view requestId, const PluginSelection& selected, const PayloadSchema& outputSchema,
-                  std::string_view localPluginInstanceId, ExecutionOutcome outcome,
-                  execution::v3::ExecuteResponse* output)
+void WriteOutcome(
+    std::string_view requestId, const PluginSelection& selected, const PayloadSchema& outputSchema,
+    std::string_view localPluginInstanceId, ExecutionOutcome outcome, execution::v3::ExecuteResponse* output
+)
 {
     output->Clear();
     output->set_protocol_version(kExecutionProtocolVersion);
@@ -320,9 +329,10 @@ void WriteOutcome(std::string_view requestId, const PluginSelection& selected, c
     error->set_diagnostics(outcome.Diagnostics().data(), bytes);
 }
 
-ExecutionOutcome ReadOutcome(execution::v3::ExecuteResponse input, std::string_view requestId,
-                             const PluginSelection& selected, const PayloadSchema& outputSchema,
-                             std::size_t maxResultBytes)
+ExecutionOutcome ReadOutcome(
+    execution::v3::ExecuteResponse input, std::string_view requestId, const PluginSelection& selected,
+    const PayloadSchema& outputSchema, std::size_t maxResultBytes
+)
 {
     if (input.protocol_version() != kExecutionProtocolVersion || input.request_id() != requestId) {
         return InvalidResponse("RPC 响应的版本或关联标识不一致");
@@ -337,25 +347,32 @@ ExecutionOutcome ReadOutcome(execution::v3::ExecuteResponse input, std::string_v
         if (error.has_external_code()) {
             externalCode = error.external_code();
         }
-        return ExecutionOutcome::Failed(*code, error.message(),
-                                        std::move(*input.mutable_error()->mutable_diagnostics()), externalCode,
-                                        error.execution_may_continue());
+        return ExecutionOutcome::Failed(
+            *code, error.message(), std::move(*input.mutable_error()->mutable_diagnostics()), externalCode,
+            error.execution_may_continue()
+        );
     }
     if (!input.has_result() || !MatchesTarget(input.result().target(), selected) ||
         !IsValidUuid(input.result().plugin_instance_id()) || input.result().output().data().size() > maxResultBytes ||
         input.result().message().size() > kMaxMessageBytes) {
         return InvalidResponse("RPC 成功响应缺少结果、实现/实例失配或超过预算");
     }
-    const auto schema = ReadSchema(input.result().output().schema_id(), input.result().output().schema_version(),
-                                   input.result().output().encoding());
+    const auto schema = ReadSchema(
+        input.result().output().schema_id(), input.result().output().schema_version(),
+        input.result().output().encoding()
+    );
     if (!schema || !(*schema == outputSchema)) {
         return InvalidResponse("RPC 输出 schema 与固定合同不一致");
     }
-    ExecutionReceipt receipt{{selected.pluginId, selected.version, selected.packageDigest},
-                             selected.operation,
-                             input.result().plugin_instance_id()};
-    ExecutionPayload result{schema->id, schema->version, schema->encoding,
-                            std::move(*input.mutable_result()->mutable_output()->mutable_data())};
+    ExecutionReceipt receipt{
+        {selected.pluginId, selected.version, selected.packageDigest},
+        selected.operation,
+        input.result().plugin_instance_id()
+    };
+    ExecutionPayload result{
+        schema->id, schema->version, schema->encoding,
+        std::move(*input.mutable_result()->mutable_output()->mutable_data())
+    };
     return ExecutionOutcome::Succeeded(std::move(result), input.result().message(), std::move(receipt));
 }
 

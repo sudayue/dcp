@@ -17,20 +17,23 @@ inline PluginDescriptor TestDescriptor(std::string pluginId = "test.echo")
     descriptor.displayName = "测试计算";
     descriptor.version = "1.0";
     descriptor.packageDigest.assign(64, 'a');
-    descriptor.operations = {{"echo.copy",
-                              {"echo.input", 1, execution_contract::PayloadEncoding::kProtobuf},
-                              {"echo.output", 1, execution_contract::PayloadEncoding::kProtobuf}}};
+    descriptor.operations = {
+        {"echo.copy",
+         {"echo.input", 1, execution_contract::PayloadEncoding::kProtobuf},
+         {"echo.output", 1, execution_contract::PayloadEncoding::kProtobuf}}
+    };
     return descriptor;
 }
-inline execution_contract::ExecutionInvocation TestInvocation(std::string data = "{}",
-                                                              std::string pluginId = "test.echo")
+inline execution_contract::ExecutionInvocation TestInvocation(
+    std::string data = "{}", std::string pluginId = "test.echo"
+)
 {
     const auto descriptor = TestDescriptor(std::move(pluginId));
     execution_contract::ExecutionInvocation invocation;
     invocation.target = {descriptor.pluginId, descriptor.version, descriptor.packageDigest};
-    invocation.request = {"test-request",
-                          "echo.copy",
-                          {"echo.input", 1, execution_contract::PayloadEncoding::kProtobuf, std::move(data)}};
+    invocation.request = {
+        "test-request", "echo.copy", {"echo.input", 1, execution_contract::PayloadEncoding::kProtobuf, std::move(data)}
+    };
     return invocation;
 }
 inline PluginSelection TestSelection(std::string pluginId = "test.echo")

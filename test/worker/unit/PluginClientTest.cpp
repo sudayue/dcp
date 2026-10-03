@@ -27,8 +27,10 @@ protected:
     {
         auto promise = std::make_shared<std::promise<ExecutionOutcome>>();
         auto future = promise->get_future();
-        client.ExecuteAsync(Target(), test::TestInvocation(std::move(data)), std::chrono::steady_clock::now() + 2s,
-                            [promise](ExecutionOutcome outcome) { promise->set_value(std::move(outcome)); });
+        client.ExecuteAsync(
+            Target(), test::TestInvocation(std::move(data)), std::chrono::steady_clock::now() + 2s,
+            [promise](ExecutionOutcome outcome) { promise->set_value(std::move(outcome)); }
+        );
         return future;
     }
     test::PluginTestServer m_server;
@@ -137,13 +139,15 @@ TEST_F(PluginClientTest, InvalidTargetAndExpiredDeadlineAreRejectedBeforeSending
     auto target = Target();
     target.descriptor.packageDigest.assign(64, 'b');
     std::promise<ExecutionOutcome> result;
-    client.ExecuteAsync(target, invocation, std::chrono::steady_clock::now() + 1s,
-                        [&](ExecutionOutcome outcome) { result.set_value(std::move(outcome)); });
+    client.ExecuteAsync(target, invocation, std::chrono::steady_clock::now() + 1s, [&](ExecutionOutcome outcome) {
+        result.set_value(std::move(outcome));
+    });
     EXPECT_EQ(result.get_future().get().Code(), ExecutionCode::kNotFound);
     EXPECT_EQ(m_server.calls.load(), 0);
     std::promise<ExecutionOutcome> expired;
-    client.ExecuteAsync(Target(), invocation, std::chrono::steady_clock::now() - 1ms,
-                        [&](ExecutionOutcome outcome) { expired.set_value(std::move(outcome)); });
+    client.ExecuteAsync(Target(), invocation, std::chrono::steady_clock::now() - 1ms, [&](ExecutionOutcome outcome) {
+        expired.set_value(std::move(outcome));
+    });
     EXPECT_EQ(expired.get_future().get().Code(), ExecutionCode::kTimeout);
     EXPECT_EQ(m_server.calls.load(), 0);
 }

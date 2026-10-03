@@ -2,9 +2,11 @@
 
 namespace dcp::acoustic::engine {
 
-void Reflect2D(const EngineParameters& params, Ray2DPoint& oldPoint, Ray2DPoint& newPoint, bool isTop, Vector2d tBdry,
-               Vector2d nBdry, double kappa, int& iSegz, int& iSegr, std::complex<double> halfSpaceCp,
-               std::complex<double> halfSpaceCs, double halfSpaceDensity)
+void Reflect2D(
+    const EngineParameters& params, Ray2DPoint& oldPoint, Ray2DPoint& newPoint, bool isTop, Vector2d tBdry,
+    Vector2d nBdry, double kappa, int& iSegz, int& iSegr, std::complex<double> halfSpaceCp,
+    std::complex<double> halfSpaceCs, double halfSpaceDensity
+)
 {
     double freq = params.freqinfo->freq;
     double omega = 2.0 * kPi * freq;
@@ -188,8 +190,10 @@ void InterpolateReflectionCoefficient(ReflectionCoefficient& rInt, Matrix<Reflec
     }
 }
 
-void Distances2D(Vector2d rayx, Vector2d topx, Vector2d botx, Vector2d topn, Vector2d botn, Vector2d& dTop,
-                 Vector2d& dBot, double& distTop, double& distBot)
+void Distances2D(
+    Vector2d rayx, Vector2d topx, Vector2d botx, Vector2d topn, Vector2d botn, Vector2d& dTop, Vector2d& dBot,
+    double& distTop, double& distBot
+)
 {
     dTop = rayx - topx;
     dBot = rayx - botx;
@@ -199,9 +203,11 @@ void Distances2D(Vector2d rayx, Vector2d topx, Vector2d botx, Vector2d topn, Vec
     distBot = -(botn.x() * dBot.x() + botn.y() * dBot.y());
 }
 
-bool RayInit(RayID& rInit, Vector2d& xs, Ray2DPoint& point0, Vector2d& gradc, double& rho, int& isegTop, int& isegBot,
-             Vector2d& rTopSeg, Vector2d& rBotSeg, Vector2d& dEndTop, Vector2d& dEndBot, double& distBegTop,
-             double& distBegBot, const EngineParameters& params, BoundaryState& boundaryState)
+bool RayInit(
+    RayID& rInit, Vector2d& xs, Ray2DPoint& point0, Vector2d& gradc, double& rho, int& isegTop, int& isegBot,
+    Vector2d& rTopSeg, Vector2d& rBotSeg, Vector2d& dEndTop, Vector2d& dEndBot, double& distBegTop, double& distBegBot,
+    const EngineParameters& params, BoundaryState& boundaryState
+)
 {
     xs = Vector2d(float(0.0), params.pos->sz((rInit.iSz)));
     SSPOutput sspOut;
@@ -249,8 +255,10 @@ bool RayInit(RayID& rInit, Vector2d& xs, Ray2DPoint& point0, Vector2d& gradc, do
 
     GetTopSeg(params, point0.x.x(), isegTop, rTopSeg);
     GetBotSeg(params, point0.x.x(), isegBot, rBotSeg);
-    Distances2D(point0.x, params.top(isegTop).x, params.bot(isegBot).x, params.top(isegTop).n, params.bot(isegBot).n,
-                dEndTop, dEndBot, distBegTop, distBegBot);
+    Distances2D(
+        point0.x, params.top(isegTop).x, params.bot(isegBot).x, params.top(isegTop).n, params.bot(isegBot).n, dEndTop,
+        dEndBot, distBegTop, distBegBot
+    );
 
     if (IsLong(params.atiType)) {
         boundaryState.topCp = params.top(isegTop).hs.cP;
@@ -281,18 +289,22 @@ bool RayInit(RayID& rInit, Vector2d& xs, Ray2DPoint& point0, Vector2d& gradc, do
     return true;
 }
 
-bool RayUpdate(Ray2DPoint& oldPoint, Ray2DPoint& newPoint, Ray2DPoint& newNewPoint, int& isegTop, int& isegBot,
-               Vector2d& rTopSeg, Vector2d& rBotSeg, Vector2d& dEndTop, Vector2d& dEndBot, double& distBegTop,
-               double& distBegBot, double& distEndTop, double& distEndBot, int& iSegz, int& iSegr, bool& isTopRefl,
-               bool& isBotRefl, const EngineParameters& params, BoundaryState& boundaryState)
+bool RayUpdate(
+    Ray2DPoint& oldPoint, Ray2DPoint& newPoint, Ray2DPoint& newNewPoint, int& isegTop, int& isegBot, Vector2d& rTopSeg,
+    Vector2d& rBotSeg, Vector2d& dEndTop, Vector2d& dEndBot, double& distBegTop, double& distBegBot, double& distEndTop,
+    double& distEndBot, int& iSegz, int& iSegr, bool& isTopRefl, bool& isBotRefl, const EngineParameters& params,
+    BoundaryState& boundaryState
+)
 {
     SSPOutput sspOut;
     Vector2d topnInt, botnInt, toptInt, bottInt;
 
     isTopRefl = isBotRefl = false;
 
-    Step2D(oldPoint, newPoint, params.top(isegTop).x, params.top(isegTop).n, params.bot(isegBot).x,
-           params.bot(isegBot).n, params, rTopSeg, rBotSeg, iSegz, iSegr);
+    Step2D(
+        oldPoint, newPoint, params.top(isegTop).x, params.top(isegTop).n, params.bot(isegBot).x, params.bot(isegBot).n,
+        params, rTopSeg, rBotSeg, iSegz, iSegr
+    );
     if ((newPoint.x.x() < rTopSeg.x()) || (newPoint.x.x() > rTopSeg.y())) {
         GetTopSeg(params, newPoint.x.x(), isegTop, rTopSeg);
 
@@ -320,8 +332,10 @@ bool RayUpdate(Ray2DPoint& oldPoint, Ray2DPoint& newPoint, Ray2DPoint& newNewPoi
         }
     }
 
-    Distances2D(newPoint.x, params.top(isegTop).x, params.bot(isegBot).x, params.top(isegTop).n, params.bot(isegBot).n,
-                dEndTop, dEndBot, distEndTop, distEndBot);
+    Distances2D(
+        newPoint.x, params.top(isegTop).x, params.bot(isegBot).x, params.top(isegTop).n, params.bot(isegBot).n, dEndTop,
+        dEndBot, distEndTop, distEndBot
+    );
 
     if (distBegTop > 0.0 && distEndTop <= 0.0) {
         isTopRefl = true;
@@ -336,12 +350,16 @@ bool RayUpdate(Ray2DPoint& oldPoint, Ray2DPoint& newPoint, Ray2DPoint& newNewPoi
             topnInt = params.top(isegTop).n;
         }
 
-        Reflect2D(params, newPoint, newNewPoint, true, toptInt, topnInt, params.top(isegTop).kappa, iSegz, iSegr,
-                  boundaryState.topCp, boundaryState.topCs, boundaryState.topRho);
+        Reflect2D(
+            params, newPoint, newNewPoint, true, toptInt, topnInt, params.top(isegTop).kappa, iSegz, iSegr,
+            boundaryState.topCp, boundaryState.topCs, boundaryState.topRho
+        );
         newNewPoint.numTopBnc = newPoint.numTopBnc + 1;
         newNewPoint.numBotBnc = newPoint.numBotBnc;
-        Distances2D(newNewPoint.x, params.top(isegTop).x, params.bot(isegBot).x, params.top(isegTop).n,
-                    params.bot(isegBot).n, dEndTop, dEndBot, distEndTop, distEndBot);
+        Distances2D(
+            newNewPoint.x, params.top(isegTop).x, params.bot(isegBot).x, params.top(isegTop).n, params.bot(isegBot).n,
+            dEndTop, dEndBot, distEndTop, distEndBot
+        );
     } else if (distBegBot > 0.0 && distEndBot <= 0.0) {
         isBotRefl = true;
         if (IsCurve(params.btyType)) {
@@ -355,19 +373,25 @@ bool RayUpdate(Ray2DPoint& oldPoint, Ray2DPoint& newPoint, Ray2DPoint& newNewPoi
             bottInt = params.bot(isegBot).t;
         }
 
-        Reflect2D(params, newPoint, newNewPoint, false, bottInt, botnInt, params.bot(isegBot).kappa, iSegz, iSegr,
-                  boundaryState.bottomCp, boundaryState.bottomCs, boundaryState.bottomRho);
+        Reflect2D(
+            params, newPoint, newNewPoint, false, bottInt, botnInt, params.bot(isegBot).kappa, iSegz, iSegr,
+            boundaryState.bottomCp, boundaryState.bottomCs, boundaryState.bottomRho
+        );
         newNewPoint.numTopBnc = newPoint.numTopBnc;
         newNewPoint.numBotBnc = newPoint.numBotBnc + 1;
-        Distances2D(newNewPoint.x, params.top(isegTop).x, params.bot(isegBot).x, params.top(isegTop).n,
-                    params.bot(isegBot).n, dEndTop, dEndBot, distEndTop, distEndBot);
+        Distances2D(
+            newNewPoint.x, params.top(isegTop).x, params.bot(isegBot).x, params.top(isegTop).n, params.bot(isegBot).n,
+            dEndTop, dEndBot, distEndTop, distEndBot
+        );
     }
 
     return (isBotRefl || isTopRefl);
 }
 
-bool RayTerminate(Ray2DPoint& point, int& nsteps, int is, double& distBegTop, double& distEndTop, double& distBegBot,
-                  double& distEndBot, const EngineParameters& params)
+bool RayTerminate(
+    Ray2DPoint& point, int& nsteps, int is, double& distBegTop, double& distEndTop, double& distBegBot,
+    double& distEndBot, const EngineParameters& params
+)
 {
     if (std::abs(point.x.x()) > params.beam->box.r || std::abs(point.x.y()) > params.beam->box.z || point.amp < 0.005 ||
         (distBegTop < 0.0 && distEndTop < 0.0) || (distBegBot < 0.0 && distEndBot < 0.0)) {
@@ -399,14 +423,18 @@ bool MainFieldMode(RayID& rinit, std::complex<float>* uAllSource, const EnginePa
     InfluenceRayInfo inflray;
     bool bounceFlag = false;
 
-    bool isInit = RayInit(rinit, xs, point0, gradc, inflray.rho0, isegTop, isegBot, rTopSeg, rBotSeg, dEndTop, dEndBot,
-                          distBegTop, distBegBot, params, boundaryState);
+    bool isInit = RayInit(
+        rinit, xs, point0, gradc, inflray.rho0, isegTop, isegBot, rTopSeg, rBotSeg, dEndTop, dEndBot, distBegTop,
+        distBegBot, params, boundaryState
+    );
 
     if (!isInit)
         return false;
 
-    InitInfluence(inflray, point0, rinit, gradc, *params.pos, *params.angles, *params.beam, *params.ssp,
-                  params.freqinfo->freq, iSegr, iSegz);
+    InitInfluence(
+        inflray, point0, rinit, gradc, *params.pos, *params.angles, *params.beam, *params.ssp, params.freqinfo->freq,
+        iSegr, iSegz
+    );
 
     int32_t is = 0;
     int32_t nsteps = 0;
@@ -415,19 +443,23 @@ bool MainFieldMode(RayID& rinit, std::complex<float>* uAllSource, const EnginePa
         if (params.shouldStop && params.shouldStop()) {
             throw SolverCanceled{};
         }
-        bool isRefl =
-            RayUpdate(point0, point1, point2, isegTop, isegBot, rTopSeg, rBotSeg, dEndTop, dEndBot, distBegTop,
-                      distBegBot, distEndTop, distEndBot, iSegz, iSegr, isTopRefl, isBotRefl, params, boundaryState);
+        bool isRefl = RayUpdate(
+            point0, point1, point2, isegTop, isegBot, rTopSeg, rBotSeg, dEndTop, dEndBot, distBegTop, distBegBot,
+            distEndTop, distEndBot, iSegz, iSegr, isTopRefl, isBotRefl, params, boundaryState
+        );
 
-        if (!StepInfluence(point0, point1, inflray, is, uAllSource, params.bdry, params.ssp, params.pos, params.beam,
-                           iSegr, iSegz)) {
+        if (!StepInfluence(
+                point0, point1, inflray, is, uAllSource, params.bdry, params.ssp, params.pos, params.beam, iSegr, iSegz
+            )) {
             break;
         }
 
         ++is;
         if (isRefl) {
-            if (!StepInfluence(point1, point2, inflray, is, uAllSource, params.bdry, params.ssp, params.pos,
-                               params.beam, iSegr, iSegz))
+            if (!StepInfluence(
+                    point1, point2, inflray, is, uAllSource, params.bdry, params.ssp, params.pos, params.beam, iSegr,
+                    iSegz
+                ))
                 break;
             point0 = point2;
             ++is;

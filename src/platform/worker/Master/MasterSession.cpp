@@ -50,12 +50,15 @@ struct MasterSession::Impl
     };
 
     bool InitChannel();
-    void CallRegisterWorker(const dcp::master::v3::RegisterWorkerRequest& request,
-                            dcp::master::v3::RegisterWorkerResponse* response);
-    void CallHeartbeat(const dcp::master::v3::WorkerHeartbeatRequest& request,
-                       dcp::master::v3::WorkerHeartbeatResponse* response);
-    void CallReportPlugins(const dcp::master::v3::ReportPluginsRequest& request,
-                           dcp::master::v3::ReportPluginsResponse* response);
+    void CallRegisterWorker(
+        const dcp::master::v3::RegisterWorkerRequest& request, dcp::master::v3::RegisterWorkerResponse* response
+    );
+    void CallHeartbeat(
+        const dcp::master::v3::WorkerHeartbeatRequest& request, dcp::master::v3::WorkerHeartbeatResponse* response
+    );
+    void CallReportPlugins(
+        const dcp::master::v3::ReportPluginsRequest& request, dcp::master::v3::ReportPluginsResponse* response
+    );
 
     static void* ReportRoutine(void* argument);
     void RunReportLoop();
@@ -216,8 +219,9 @@ bool MasterSession::Impl::InitChannel()
     return true;
 }
 
-void MasterSession::Impl::CallRegisterWorker(const dcp::master::v3::RegisterWorkerRequest& request,
-                                             dcp::master::v3::RegisterWorkerResponse* response)
+void MasterSession::Impl::CallRegisterWorker(
+    const dcp::master::v3::RegisterWorkerRequest& request, dcp::master::v3::RegisterWorkerResponse* response
+)
 {
     brpc::Controller controller;
     controller.set_timeout_ms(m_options.rpcTimeoutMs);
@@ -229,8 +233,9 @@ void MasterSession::Impl::CallRegisterWorker(const dcp::master::v3::RegisterWork
     }
 }
 
-void MasterSession::Impl::CallHeartbeat(const dcp::master::v3::WorkerHeartbeatRequest& request,
-                                        dcp::master::v3::WorkerHeartbeatResponse* response)
+void MasterSession::Impl::CallHeartbeat(
+    const dcp::master::v3::WorkerHeartbeatRequest& request, dcp::master::v3::WorkerHeartbeatResponse* response
+)
 {
     brpc::Controller controller;
     controller.set_timeout_ms(m_options.rpcTimeoutMs);
@@ -241,8 +246,9 @@ void MasterSession::Impl::CallHeartbeat(const dcp::master::v3::WorkerHeartbeatRe
     }
 }
 
-void MasterSession::Impl::CallReportPlugins(const dcp::master::v3::ReportPluginsRequest& request,
-                                            dcp::master::v3::ReportPluginsResponse* response)
+void MasterSession::Impl::CallReportPlugins(
+    const dcp::master::v3::ReportPluginsRequest& request, dcp::master::v3::ReportPluginsResponse* response
+)
 {
     brpc::Controller controller;
     controller.set_timeout_ms(m_options.rpcTimeoutMs);

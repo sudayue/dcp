@@ -105,7 +105,8 @@ TEST(JobTableTest, FailureMetadataIsBoundedAndCleanupIsBatched)
         ASSERT_TRUE(table.CreatePendingJob(id, test::MakeJobInvocation(), kOutput, now + 1ms, now, {}));
         ASSERT_TRUE(table.BeginCompletion(id, {}));
         const auto failed = execution_contract::ExecutionOutcome::Failed(
-            execution_contract::ExecutionCode::kExecutionFailed, "long error", "diagnostics", 17);
+            execution_contract::ExecutionCode::kExecutionFailed, "long error", "diagnostics", 17
+        );
         ASSERT_TRUE(table.CompleteJob(id, failed, std::nullopt, JobFailureStage::kExecution, now, {}));
     }
     EXPECT_EQ(Find(table, "a", now).errorMessage, "lon");

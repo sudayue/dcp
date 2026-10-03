@@ -179,8 +179,9 @@ void CleanupOrphans(int directoryDescriptor)
 
 bool WriteFile(int directoryDescriptor, StoredFile& file, std::string_view bytes, std::string& error)
 {
-    FileDescriptor writer(openat(directoryDescriptor, file.temporaryName.c_str(),
-                                 O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+    FileDescriptor writer(openat(
+        directoryDescriptor, file.temporaryName.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600
+    ));
     if (writer.Get() < 0) {
         error = StorageError("创建临时结果失败");
         return false;
@@ -207,8 +208,9 @@ bool WriteFile(int directoryDescriptor, StoredFile& file, std::string_view bytes
         error = StorageError("校验或同步结果失败");
         return false;
     }
-    if (!writer.Close() || linkat(directoryDescriptor, file.temporaryName.c_str(), directoryDescriptor,
-                                  file.publishedName.c_str(), 0) != 0) {
+    if (!writer.Close() ||
+        linkat(directoryDescriptor, file.temporaryName.c_str(), directoryDescriptor, file.publishedName.c_str(), 0) !=
+            0) {
         error = StorageError("关闭或原子发布结果失败");
         return false;
     }
@@ -259,8 +261,9 @@ std::size_t JobResultLease::Size() const noexcept
 {
     return m_impl ? m_impl->file->size : 0;
 }
-bool JobResultLease::Read(std::size_t offset, char* buffer, std::size_t length, std::size_t& bytesRead,
-                          std::string& error) const
+bool JobResultLease::Read(
+    std::size_t offset, char* buffer, std::size_t length, std::size_t& bytesRead, std::string& error
+) const
 {
     bytesRead = 0;
     if (!m_impl || offset > Size() || (length != 0 && !buffer)) {
@@ -269,9 +272,10 @@ bool JobResultLease::Read(std::size_t offset, char* buffer, std::size_t length, 
     }
     const auto expected = std::min(length, Size() - offset);
     while (bytesRead < expected) {
-        const auto readBytes =
-            pread(m_impl->file->reader.Get(), buffer + bytesRead, std::min(kWriteChunkBytes, expected - bytesRead),
-                  static_cast<off_t>(offset + bytesRead));
+        const auto readBytes = pread(
+            m_impl->file->reader.Get(), buffer + bytesRead, std::min(kWriteChunkBytes, expected - bytesRead),
+            static_cast<off_t>(offset + bytesRead)
+        );
         if (readBytes < 0 && errno == EINTR) {
             continue;
         }
@@ -316,7 +320,8 @@ struct JobResultStore::Impl
             throw std::runtime_error(StorageError("打开结果存储目录失败"));
         }
         resources->owner = FileDescriptor(
-            openat(resources->directory.Get(), ".DcpResultOwner", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600));
+            openat(resources->directory.Get(), ".DcpResultOwner", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600)
+        );
         if (resources->owner.Get() < 0 || flock(resources->owner.Get(), LOCK_EX | LOCK_NB) != 0) {
             throw std::runtime_error(StorageError("无法取得结果目录独占权"));
         }

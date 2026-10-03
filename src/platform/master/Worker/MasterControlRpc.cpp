@@ -14,8 +14,9 @@ namespace dcp {
 namespace {
 constexpr int kMaxReportedProfiles = 4096;
 
-bool ValidateSession(std::uint32_t protocolVersion, const std::string& endpoint, const std::string& instanceId,
-                     std::string& error)
+bool ValidateSession(
+    std::uint32_t protocolVersion, const std::string& endpoint, const std::string& instanceId, std::string& error
+)
 {
     if (protocolVersion != protocol::kExecutionProtocolVersion || !IsValidUuid(instanceId)) {
         error = "Worker 控制协议版本或实例身份无效";
@@ -37,8 +38,9 @@ MasterControlRpc::MasterControlRpc(WorkerService& workerService, WorkerProbeFunc
 {
 }
 
-void MasterControlRpc::RegisterWorker(const master::v3::RegisterWorkerRequest& request,
-                                      master::v3::RegisterWorkerResponse* response)
+void MasterControlRpc::RegisterWorker(
+    const master::v3::RegisterWorkerRequest& request, master::v3::RegisterWorkerResponse* response
+)
 {
     response->set_protocol_version(protocol::kExecutionProtocolVersion);
     response->set_success(false);
@@ -59,8 +61,9 @@ void MasterControlRpc::RegisterWorker(const master::v3::RegisterWorkerRequest& r
     }
 }
 
-void MasterControlRpc::WorkerHeartbeat(const master::v3::WorkerHeartbeatRequest& request,
-                                       master::v3::WorkerHeartbeatResponse* response)
+void MasterControlRpc::WorkerHeartbeat(
+    const master::v3::WorkerHeartbeatRequest& request, master::v3::WorkerHeartbeatResponse* response
+)
 {
     response->set_protocol_version(protocol::kExecutionProtocolVersion);
     response->set_registered(false);
@@ -71,8 +74,9 @@ void MasterControlRpc::WorkerHeartbeat(const master::v3::WorkerHeartbeatRequest&
     response->set_registered(m_workerService.TouchWorker({request.endpoint(), request.instance_id()}));
 }
 
-void MasterControlRpc::ReportPlugins(const master::v3::ReportPluginsRequest& request,
-                                     master::v3::ReportPluginsResponse* response)
+void MasterControlRpc::ReportPlugins(
+    const master::v3::ReportPluginsRequest& request, master::v3::ReportPluginsResponse* response
+)
 {
     response->set_protocol_version(protocol::kExecutionProtocolVersion);
     response->set_success(false);
@@ -104,24 +108,28 @@ void MasterControlRpc::ReportPlugins(const master::v3::ReportPluginsRequest& req
     }
 }
 
-void MasterControlRpc::RegisterWorker(google::protobuf::RpcController*,
-                                      const master::v3::RegisterWorkerRequest* request,
-                                      master::v3::RegisterWorkerResponse* response, google::protobuf::Closure* done)
+void MasterControlRpc::RegisterWorker(
+    google::protobuf::RpcController*, const master::v3::RegisterWorkerRequest* request,
+    master::v3::RegisterWorkerResponse* response, google::protobuf::Closure* done
+)
 {
     brpc::ClosureGuard doneGuard(done);
     RegisterWorker(*request, response);
 }
 
-void MasterControlRpc::WorkerHeartbeat(google::protobuf::RpcController*,
-                                       const master::v3::WorkerHeartbeatRequest* request,
-                                       master::v3::WorkerHeartbeatResponse* response, google::protobuf::Closure* done)
+void MasterControlRpc::WorkerHeartbeat(
+    google::protobuf::RpcController*, const master::v3::WorkerHeartbeatRequest* request,
+    master::v3::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
+)
 {
     brpc::ClosureGuard doneGuard(done);
     WorkerHeartbeat(*request, response);
 }
 
-void MasterControlRpc::ReportPlugins(google::protobuf::RpcController*, const master::v3::ReportPluginsRequest* request,
-                                     master::v3::ReportPluginsResponse* response, google::protobuf::Closure* done)
+void MasterControlRpc::ReportPlugins(
+    google::protobuf::RpcController*, const master::v3::ReportPluginsRequest* request,
+    master::v3::ReportPluginsResponse* response, google::protobuf::Closure* done
+)
 {
     brpc::ClosureGuard doneGuard(done);
     ReportPlugins(*request, response);

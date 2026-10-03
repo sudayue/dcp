@@ -59,7 +59,8 @@ TEST_F(LogConfigTest, ReadsAllFieldsFromYaml)
         "  level: \"debug\"\n"
         "  max_size: 1048576\n"
         "  max_files: 3\n"
-        "  console: true\n");
+        "  console: true\n"
+    );
 
     EXPECT_EQ("debug", config.level);
     EXPECT_EQ(1048576U, config.maxSize);

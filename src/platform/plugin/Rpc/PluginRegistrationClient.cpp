@@ -49,9 +49,10 @@ PluginRegistrationClient::PluginRegistrationClient(PluginRegistrationClientOptio
     net::RequireFixed("Worker endpoint", m_options.workerEndpoint);
 }
 
-RegistrationAttempt PluginRegistrationClient::RegisterPlugin(const PluginDescriptor& plugin,
-                                                             const std::string& endpoint, const std::string& instanceId,
-                                                             const std::string& instanceName) const
+RegistrationAttempt PluginRegistrationClient::RegisterPlugin(
+    const PluginDescriptor& plugin, const std::string& endpoint, const std::string& instanceId,
+    const std::string& instanceName
+) const
 {
     if (ValidatePluginDescriptor(plugin) || !IsValidEndpoint(endpoint) || !IsValidUuid(instanceId) ||
         instanceName.empty() || instanceName.size() > 128 || instanceName.find('\0') != std::string::npos) {
@@ -81,8 +82,9 @@ RegistrationAttempt PluginRegistrationClient::RegisterPlugin(const PluginDescrip
     return {true, response.success(), response.message().substr(0, protocol::kMaxMessageBytes)};
 }
 
-RegistrationAttempt PluginRegistrationClient::PluginHeartbeat(const std::string& endpoint,
-                                                              const std::string& instanceId) const
+RegistrationAttempt PluginRegistrationClient::PluginHeartbeat(
+    const std::string& endpoint, const std::string& instanceId
+) const
 {
     if (!IsValidEndpoint(endpoint) || !IsValidUuid(instanceId)) {
         return {false, false, "Plugin 续租请求字段非法"};

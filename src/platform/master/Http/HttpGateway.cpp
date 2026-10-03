@@ -136,16 +136,18 @@ std::int64_t EpochMs(JobWallTimePoint time)
 }
 Json JobJson(const JobRecord& record)
 {
-    Json output{{"job_id", record.jobId},
-                {"request_id", record.requestId},
-                {"state", StateName(record.state)},
-                {"plugin_id", record.selection.pluginId},
-                {"version", record.selection.version},
-                {"package_digest", record.selection.packageDigest},
-                {"operation", record.selection.operation},
-                {"result_retention_ms", record.resultRetention.count()},
-                {"created_at", EpochMs(record.createdAt)},
-                {"updated_at", EpochMs(record.updatedAt)}};
+    Json output{
+        {"job_id", record.jobId},
+        {"request_id", record.requestId},
+        {"state", StateName(record.state)},
+        {"plugin_id", record.selection.pluginId},
+        {"version", record.selection.version},
+        {"package_digest", record.selection.packageDigest},
+        {"operation", record.selection.operation},
+        {"result_retention_ms", record.resultRetention.count()},
+        {"created_at", EpochMs(record.createdAt)},
+        {"updated_at", EpochMs(record.updatedAt)}
+    };
     if (record.finishedAt) {
         output["completed_at"] = EpochMs(*record.finishedAt);
     }
@@ -155,17 +157,21 @@ Json JobJson(const JobRecord& record)
         output["result_schema"] = SchemaJson(result.schema);
         output["result_expires_at"] = EpochMs(result.expiresAtWall);
         output["result_expired"] = record.resultExpired;
-        output["execution_receipt"] = {{"plugin_id", result.receipt.target.pluginId},
-                                       {"version", result.receipt.target.version},
-                                       {"package_digest", result.receipt.target.packageDigest},
-                                       {"operation", result.receipt.operation},
-                                       {"plugin_instance_id", result.receipt.pluginInstanceId}};
+        output["execution_receipt"] = {
+            {"plugin_id", result.receipt.target.pluginId},
+            {"version", result.receipt.target.version},
+            {"package_digest", result.receipt.target.packageDigest},
+            {"operation", result.receipt.operation},
+            {"plugin_instance_id", result.receipt.pluginInstanceId}
+        };
     }
     if (record.executionCode && *record.executionCode != ExecutionCode::kSucceeded) {
-        Json error{{"code", CodeName(*record.executionCode)},
-                   {"message", record.errorMessage},
-                   {"stage", FailureStageName(record.failureStage)},
-                   {"execution_may_continue", record.executionMayContinue}};
+        Json error{
+            {"code", CodeName(*record.executionCode)},
+            {"message", record.errorMessage},
+            {"stage", FailureStageName(record.failureStage)},
+            {"execution_may_continue", record.executionMayContinue}
+        };
         if (record.externalCode) {
             error["external_code"] = *record.externalCode;
         }
@@ -183,13 +189,15 @@ bool ParseUnsigned(std::string_view text, std::uint64_t maximum, std::uint64_t& 
     return !text.empty() && parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() && value > 0 &&
            value <= maximum;
 }
-std::optional<ExecutionInvocation> ParseSubmission(const GatewayHttpRequest& request, const std::string& pluginId,
-                                                   std::string& error)
+std::optional<ExecutionInvocation> ParseSubmission(
+    const GatewayHttpRequest& request, const std::string& pluginId, std::string& error
+)
 {
-    constexpr std::array<std::string_view, 9> kRequiredHeaders{
-        "content-type",   "dcp-plugin-version", "dcp-package-digest",
-        "dcp-operation",  "dcp-input-schema",   "dcp-input-schema-version",
-        "dcp-request-id", "dcp-timeout-ms",     "dcp-max-result-bytes"};
+    constexpr std::array<std::string_view, 9> kRequiredHeaders{"content-type",        "dcp-plugin-version",
+                                                               "dcp-package-digest",  "dcp-operation",
+                                                               "dcp-input-schema",    "dcp-input-schema-version",
+                                                               "dcp-request-id",      "dcp-timeout-ms",
+                                                               "dcp-max-result-bytes"};
     std::map<std::string, std::string> fields;
     for (const auto& [name, value] : request.headers) {
         const auto normalized = LowerAscii(name);
@@ -225,8 +233,9 @@ std::optional<ExecutionInvocation> ParseSubmission(const GatewayHttpRequest& req
     }
     std::uint64_t schemaVersion = 0;
     std::uint64_t resultBytes = 0;
-    if (!ParseUnsigned(fields.at("dcp-input-schema-version"), std::numeric_limits<std::uint32_t>::max(),
-                       schemaVersion) ||
+    if (!ParseUnsigned(
+            fields.at("dcp-input-schema-version"), std::numeric_limits<std::uint32_t>::max(), schemaVersion
+        ) ||
         !ParseUnsigned(fields.at("dcp-timeout-ms"), std::numeric_limits<int>::max(), invocation.remainingTimeoutMs) ||
         !ParseUnsigned(fields.at("dcp-max-result-bytes"), std::numeric_limits<int>::max(), resultBytes)) {
         error = "提交的 schema 版本、期限或结果字节预算无效";
@@ -273,24 +282,27 @@ void HttpGateway::RegisterRoutes(HttpServer& server)
             return;
         }
         auto lease = std::shared_ptr<JobResultLease>(std::move(output.result));
-        response.set_content_provider(lease->Size(), output.contentType,
-                                      [lease](std::size_t offset, std::size_t length, httplib::DataSink& sink) {
-                                          std::array<char, kDownloadChunkBytes> buffer{};
-                                          std::size_t sent = 0;
-                                          while (sent < length) {
-                                              std::size_t read = 0;
-                                              std::string error;
-                                              if (!lease->Read(offset + sent, buffer.data(),
-                                                               std::min(buffer.size(), length - sent), read, error) ||
-                                                  read == 0 || !sink.write(buffer.data(), read)) {
-                                                  lease->MarkDownloadFailed();
-                                                  ERRLOG("结果下载未完成：%s", error.c_str());
-                                                  return false;
-                                              }
-                                              sent += read;
-                                          }
-                                          return true;
-                                      });
+        response.set_content_provider(
+            lease->Size(), output.contentType,
+            [lease](std::size_t offset, std::size_t length, httplib::DataSink& sink) {
+                std::array<char, kDownloadChunkBytes> buffer{};
+                std::size_t sent = 0;
+                while (sent < length) {
+                    std::size_t read = 0;
+                    std::string error;
+                    if (!lease->Read(
+                            offset + sent, buffer.data(), std::min(buffer.size(), length - sent), read, error
+                        ) ||
+                        read == 0 || !sink.write(buffer.data(), read)) {
+                        lease->MarkDownloadFailed();
+                        ERRLOG("结果下载未完成：%s", error.c_str());
+                        return false;
+                    }
+                    sent += read;
+                }
+                return true;
+            }
+        );
     });
 }
 GatewayHttpResponse HttpGateway::Handle(const GatewayHttpRequest& request)
@@ -302,14 +314,16 @@ GatewayHttpResponse HttpGateway::Handle(const GatewayHttpRequest& request)
                 return MethodNotAllowed("GET, HEAD");
             }
             const auto storage = m_resultStore.Snapshot();
-            return Reply(200, {{"result_store",
-                                {{"used_bytes", storage.usedBytes},
-                                 {"reserved_bytes", storage.reservedBytes},
-                                 {"entries", storage.entries},
-                                 {"active_downloads", storage.activeDownloads},
-                                 {"cleanup_failures", storage.cleanupFailures},
-                                 {"download_failures", storage.downloadFailures},
-                                 {"cleanup_failed", storage.cleanupFailed}}}});
+            return Reply(
+                200, {{"result_store",
+                       {{"used_bytes", storage.usedBytes},
+                        {"reserved_bytes", storage.reservedBytes},
+                        {"entries", storage.entries},
+                        {"active_downloads", storage.activeDownloads},
+                        {"cleanup_failures", storage.cleanupFailures},
+                        {"download_failures", storage.downloadFailures},
+                        {"cleanup_failed", storage.cleanupFailed}}}}
+            );
         }
         if (path == kPluginsPath) {
             return request.method == "GET" || request.method == "HEAD" ? ListPlugins({})
@@ -381,16 +395,18 @@ GatewayHttpResponse HttpGateway::SubmitJob(const GatewayHttpRequest& request, co
         }
     }
     const auto statusUrl = std::string(kJobsPrefix) + started.jobId;
-    return Reply(202, {{"job_id", started.jobId},
-                       {"request_id", requestId},
-                       {"state", "queued"},
-                       {"plugin_id", selected.pluginId},
-                       {"version", selected.version},
-                       {"package_digest", selected.packageDigest},
-                       {"operation", selected.operation},
-                       {"result_retention_ms", started.resultRetention.count()},
-                       {"status_url", statusUrl},
-                       {"result_url", statusUrl + "/result"}});
+    return Reply(
+        202, {{"job_id", started.jobId},
+              {"request_id", requestId},
+              {"state", "queued"},
+              {"plugin_id", selected.pluginId},
+              {"version", selected.version},
+              {"package_digest", selected.packageDigest},
+              {"operation", selected.operation},
+              {"result_retention_ms", started.resultRetention.count()},
+              {"status_url", statusUrl},
+              {"result_url", statusUrl + "/result"}}
+    );
 }
 GatewayHttpResponse HttpGateway::QueryJob(const std::string& jobId)
 {
@@ -428,15 +444,17 @@ GatewayHttpResponse HttpGateway::ReadResult(const std::string& jobId)
     const auto& result = *record->result;
     GatewayHttpResponse response;
     response.contentType = ContentType(result.schema.encoding);
-    response.headers = {{"DCP-Plugin-Id", record->selection.pluginId},
-                        {"DCP-Plugin-Version", record->selection.version},
-                        {"DCP-Package-Digest", record->selection.packageDigest},
-                        {"DCP-Operation", record->selection.operation},
-                        {"DCP-Request-Id", record->requestId},
-                        {"DCP-Result-Schema", result.schema.id},
-                        {"DCP-Result-Schema-Version", std::to_string(result.schema.version)},
-                        {"DCP-Result-Bytes", std::to_string(result.bytes)},
-                        {"DCP-Plugin-Instance-Id", result.receipt.pluginInstanceId}};
+    response.headers = {
+        {"DCP-Plugin-Id", record->selection.pluginId},
+        {"DCP-Plugin-Version", record->selection.version},
+        {"DCP-Package-Digest", record->selection.packageDigest},
+        {"DCP-Operation", record->selection.operation},
+        {"DCP-Request-Id", record->requestId},
+        {"DCP-Result-Schema", result.schema.id},
+        {"DCP-Result-Schema-Version", std::to_string(result.schema.version)},
+        {"DCP-Result-Bytes", std::to_string(result.bytes)},
+        {"DCP-Plugin-Instance-Id", result.receipt.pluginInstanceId}
+    };
     response.result = std::make_unique<JobResultLease>(std::get<JobResultLease>(std::move(read)));
     return response;
 }
@@ -447,9 +465,14 @@ GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)
         if (!pluginId.empty() && pluginId != descriptor.pluginId) {
             continue;
         }
-        auto [found, inserted] = plugins.emplace(descriptor.pluginId, Json{{"plugin_id", descriptor.pluginId},
-                                                                           {"display_name", descriptor.displayName},
-                                                                           {"releases", Json::array()}});
+        auto [found, inserted] = plugins.emplace(
+            descriptor.pluginId,
+            Json{
+                {"plugin_id", descriptor.pluginId},
+                {"display_name", descriptor.displayName},
+                {"releases", Json::array()}
+            }
+        );
         (void)inserted;
         auto& releases = found->second["releases"];
         auto release = std::find_if(releases.begin(), releases.end(), [&](const Json& item) {
@@ -458,24 +481,30 @@ GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)
         if (release == releases.end()) {
             Json operations = Json::array();
             for (const auto& operation : descriptor.operations) {
-                operations.push_back({{"name", operation.name},
-                                      {"input", SchemaJson(operation.input)},
-                                      {"output", SchemaJson(operation.output)}});
+                operations.push_back(
+                    {{"name", operation.name},
+                     {"input", SchemaJson(operation.input)},
+                     {"output", SchemaJson(operation.output)}}
+                );
             }
-            releases.push_back({{"version", descriptor.version},
-                                {"package_digest", descriptor.packageDigest},
-                                {"source", PluginSourceName(descriptor.source)},
-                                {"adapter", descriptor.adapter},
-                                {"operations", std::move(operations)},
-                                {"capacity_profiles", Json::array()}});
+            releases.push_back(
+                {{"version", descriptor.version},
+                 {"package_digest", descriptor.packageDigest},
+                 {"source", PluginSourceName(descriptor.source)},
+                 {"adapter", descriptor.adapter},
+                 {"operations", std::move(operations)},
+                 {"capacity_profiles", Json::array()}}
+            );
             release = std::prev(releases.end());
         }
         const auto& limits = descriptor.limits;
-        (*release)["capacity_profiles"].push_back({{"max_running", limits.maxRunning},
-                                                   {"max_queued", limits.maxQueued},
-                                                   {"max_queued_bytes", limits.maxQueuedBytes},
-                                                   {"max_input_bytes", limits.maxInputBytes},
-                                                   {"max_result_bytes", limits.maxResultBytes}});
+        (*release)["capacity_profiles"].push_back(
+            {{"max_running", limits.maxRunning},
+             {"max_queued", limits.maxQueued},
+             {"max_queued_bytes", limits.maxQueuedBytes},
+             {"max_input_bytes", limits.maxInputBytes},
+             {"max_result_bytes", limits.maxResultBytes}}
+        );
     }
     if (!pluginId.empty()) {
         const auto found = plugins.find(pluginId);

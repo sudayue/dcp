@@ -36,8 +36,9 @@ struct Reply
         brpc::ClosureGuard guard(completion);
         try {
             if (outcome.IsSucceeded() && !outcome.Receipt()) {
-                outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "成功响应缺少实际插件回执", {},
-                                                   std::nullopt, true);
+                outcome = ExecutionOutcome::Failed(
+                    ExecutionCode::kInternal, "成功响应缺少实际插件回执", {}, std::nullopt, true
+                );
             }
             const auto& result = outcome.Result();
             const PayloadSchema schema{result.schemaId, result.schemaVersion, result.encoding};
@@ -55,8 +56,9 @@ struct Reply
     PluginSelection selection;
 };
 
-void Fail(std::string_view requestId, ExecutionCode code, const std::string& message,
-          execution::v3::ExecuteResponse* response)
+void Fail(
+    std::string_view requestId, ExecutionCode code, const std::string& message, execution::v3::ExecuteResponse* response
+)
 {
     protocol::WriteOutcome(requestId, {}, {}, {}, ExecutionOutcome::Failed(code, message), response);
 }
@@ -79,9 +81,10 @@ void WorkerExecutionRpc::SetReady(bool ready) noexcept
     m_ready.store(ready, std::memory_order_release);
 }
 
-void WorkerExecutionRpc::WorkerProbe(google::protobuf::RpcController* controller,
-                                     const worker::v3::WorkerProbeRequest* request,
-                                     worker::v3::WorkerProbeResponse* response, google::protobuf::Closure* done)
+void WorkerExecutionRpc::WorkerProbe(
+    google::protobuf::RpcController* controller, const worker::v3::WorkerProbeRequest* request,
+    worker::v3::WorkerProbeResponse* response, google::protobuf::Closure* done
+)
 {
     brpc::ClosureGuard guard(done);
     if (request->protocol_version() != protocol::kExecutionProtocolVersion) {
@@ -93,9 +96,10 @@ void WorkerExecutionRpc::WorkerProbe(google::protobuf::RpcController* controller
     response->set_protocol_version(protocol::kExecutionProtocolVersion);
 }
 
-void WorkerExecutionRpc::Execute(google::protobuf::RpcController* controller,
-                                 const execution::v3::ExecuteRequest* request, execution::v3::ExecuteResponse* response,
-                                 google::protobuf::Closure* done)
+void WorkerExecutionRpc::Execute(
+    google::protobuf::RpcController* controller, const execution::v3::ExecuteRequest* request,
+    execution::v3::ExecuteResponse* response, google::protobuf::Closure* done
+)
 {
     const auto arrival = worker::TimePoint::clock::now();
     brpc::ClosureGuard guard(done);
@@ -124,8 +128,9 @@ void WorkerExecutionRpc::Execute(google::protobuf::RpcController* controller,
         reply->done = guard.release();
         ownsCompletion = true;
         const auto deadline = arrival + std::chrono::milliseconds(invocation->remainingTimeoutMs);
-        m_tasks.ExecuteAsync(std::move(*invocation), deadline,
-                             [reply](ExecutionOutcome outcome) { reply->Complete(std::move(outcome)); });
+        m_tasks.ExecuteAsync(std::move(*invocation), deadline, [reply](ExecutionOutcome outcome) {
+            reply->Complete(std::move(outcome));
+        });
     } catch (const std::exception& error) {
         const auto message = "无法发起 Worker 执行：" + std::string(error.what());
         if (ownsCompletion) {

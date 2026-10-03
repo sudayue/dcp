@@ -25,8 +25,9 @@ WorkerDirectory::WorkerDirectory(std::chrono::milliseconds heartbeatTimeout)
     : m_heartbeatTimeout(heartbeatTimeout)
 {
 }
-std::shared_ptr<WorkerSlot> WorkerDirectory::MakeWorkerSlot(const std::string& endpoint, const std::string& instanceId,
-                                                            std::uint32_t capacity)
+std::shared_ptr<WorkerSlot> WorkerDirectory::MakeWorkerSlot(
+    const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity
+)
 {
     auto slot = std::make_shared<WorkerSlot>();
     slot->m_endpoint = endpoint;
@@ -35,9 +36,9 @@ std::shared_ptr<WorkerSlot> WorkerDirectory::MakeWorkerSlot(const std::string& e
     return slot;
 }
 
-WorkerRegistrationChange WorkerDirectory::RegisterWorker(const std::string& endpoint,
-                                                         const std::string& workerInstanceId, std::uint32_t capacity,
-                                                         WorkerServiceTimePoint now)
+WorkerRegistrationChange WorkerDirectory::RegisterWorker(
+    const std::string& endpoint, const std::string& workerInstanceId, std::uint32_t capacity, WorkerServiceTimePoint now
+)
 {
     if (endpoint.empty() || workerInstanceId.empty() || capacity == 0) {
         return {};
@@ -123,14 +124,15 @@ WorkerReportChange WorkerDirectory::ApplyReleaseReport(const WorkerPluginReport&
     state.reportedDescriptors = std::move(descriptors);
     state.hasPluginReport = true;
     AddWorkerRoutes(state);
-    return {{true, "完整发布容量集合已应用"},
-            WorkerProjection{report.session, ++m_projectionSequence, state.reportedDescriptors}};
+    return {
+        {true, "完整发布容量集合已应用"},
+        WorkerProjection{report.session, ++m_projectionSequence, state.reportedDescriptors}
+    };
 }
 
-std::variant<WorkerLease, ReserveFailure> WorkerDirectory::ReserveWorker(const PluginSelection& selection,
-                                                                         std::size_t inputBytes,
-                                                                         std::size_t maxResultBytes,
-                                                                         WorkerServiceTimePoint now)
+std::variant<WorkerLease, ReserveFailure> WorkerDirectory::ReserveWorker(
+    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, WorkerServiceTimePoint now
+)
 {
     const auto found = m_workersByRelease.find({selection.pluginId, selection.version});
     if (found == m_workersByRelease.end() || maxResultBytes == 0) {
@@ -185,8 +187,8 @@ std::variant<WorkerLease, ReserveFailure> WorkerDirectory::ReserveWorker(const P
 
 std::vector<PluginDescriptor> WorkerDirectory::ListPluginDescriptors(WorkerServiceTimePoint now) const
 {
-    using ProfileKey = std::tuple<std::string, std::string, std::string, std::size_t, std::size_t, std::size_t,
-                                  std::size_t, std::size_t>;
+    using ProfileKey = std::tuple<
+        std::string, std::string, std::string, std::size_t, std::size_t, std::size_t, std::size_t, std::size_t>;
     std::map<ProfileKey, PluginDescriptor> profiles;
     for (const auto& [endpoint, state] : m_workers) {
         (void)endpoint;
@@ -240,8 +242,9 @@ bool WorkerDirectory::IsExpired(const WorkerState& state, WorkerServiceTimePoint
     return HasElapsed(state.lastHeartbeatAt, m_heartbeatTimeout, now);
 }
 
-bool WorkerDirectory::HasElapsed(WorkerServiceTimePoint start, std::chrono::milliseconds timeout,
-                                 WorkerServiceTimePoint now)
+bool WorkerDirectory::HasElapsed(
+    WorkerServiceTimePoint start, std::chrono::milliseconds timeout, WorkerServiceTimePoint now
+)
 {
     if (timeout < std::chrono::milliseconds::zero()) {
         return true;
@@ -267,7 +270,8 @@ std::vector<WorkerProjection> WorkerDirectory::ExpireSessions(WorkerServiceTimeP
             continue;
         }
         expiredWorkers.push_back(
-            WorkerProjection{{workerIterator->first, workerIterator->second.instanceId}, ++m_projectionSequence, {}});
+            WorkerProjection{{workerIterator->first, workerIterator->second.instanceId}, ++m_projectionSequence, {}}
+        );
         RemoveWorkerRoutes(workerIterator->second);
         workerIterator = m_workers.erase(workerIterator);
     }
@@ -285,11 +289,12 @@ void WorkerDirectory::AddWorkerRoutes(const WorkerState& state)
         if (std::find(workers.begin(), workers.end(), state.slot) != workers.end()) {
             continue;
         }
-        const auto insertion =
-            std::lower_bound(workers.begin(), workers.end(), state.slot,
-                             [](const std::shared_ptr<WorkerSlot>& left, const std::shared_ptr<WorkerSlot>& right) {
-                                 return left->m_endpoint < right->m_endpoint;
-                             });
+        const auto insertion = std::lower_bound(
+            workers.begin(), workers.end(), state.slot,
+            [](const std::shared_ptr<WorkerSlot>& left, const std::shared_ptr<WorkerSlot>& right) {
+                return left->m_endpoint < right->m_endpoint;
+            }
+        );
         workers.insert(insertion, state.slot);
     }
 }

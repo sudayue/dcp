@@ -28,9 +28,11 @@ RegisterResult PluginDirectory::ReplaceVerified(const worker::RegisterPluginComm
         result = m_catalog.ReplaceVerified(command, Now());
     }
     if (result.IsChanged()) {
-        INFOLOG("插件实例已注册：plugin_id=%s version=%s instance_id=%s endpoint=%s",
-                result.instance.descriptor.pluginId.c_str(), result.instance.descriptor.version.c_str(),
-                result.instance.instanceId.c_str(), result.instance.rpcEndpoint.c_str());
+        INFOLOG(
+            "插件实例已注册：plugin_id=%s version=%s instance_id=%s endpoint=%s",
+            result.instance.descriptor.pluginId.c_str(), result.instance.descriptor.version.c_str(),
+            result.instance.instanceId.c_str(), result.instance.rpcEndpoint.c_str()
+        );
     }
     return result;
 }
@@ -46,23 +48,25 @@ bool PluginDirectory::Touch(const worker::RuntimeToken& expected)
     return m_catalog.Touch(expected, Now());
 }
 
-std::optional<worker::PluginRemoved> PluginDirectory::Remove(const worker::RuntimeToken& expected,
-                                                             worker::PluginRemovalReason reason)
+std::optional<worker::PluginRemoved> PluginDirectory::Remove(
+    const worker::RuntimeToken& expected, worker::PluginRemovalReason reason
+)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     return m_catalog.Remove(expected, reason);
 }
 
-std::optional<worker::PluginTarget> PluginDirectory::Select(const PluginSelection& selection, std::size_t inputBytes,
-                                                            std::size_t maxResultBytes)
+std::optional<worker::PluginTarget> PluginDirectory::Select(
+    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
+)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     return m_catalog.Select(selection, inputBytes, maxResultBytes, Now());
 }
 
-std::optional<worker::PluginInstance> PluginDirectory::SelectInstance(const PluginSelection& selection,
-                                                                      std::size_t inputBytes,
-                                                                      std::size_t maxResultBytes)
+std::optional<worker::PluginInstance> PluginDirectory::SelectInstance(
+    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
+)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     return m_catalog.SelectInstance(selection, inputBytes, maxResultBytes, Now());

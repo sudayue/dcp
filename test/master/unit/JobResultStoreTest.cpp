@@ -73,7 +73,8 @@ TEST_F(JobResultStoreTest, BinaryBytesAndOffsetsRemainExactAfterAtomicPublicatio
     const std::string data(
         "\0\xff\xfe\x7f"
         "abc\0",
-        8);
+        8
+    );
     ASSERT_TRUE(Publish("job-a", data));
     EXPECT_EQ(m_store->UsedBytes(), data.size());
     EXPECT_EQ(m_store->Snapshot().reservedBytes, 0U);

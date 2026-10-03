@@ -43,8 +43,9 @@ ExecutionOutcome BoundResult(ExecutionOutcome result, std::size_t maxResultBytes
     }
     constexpr std::size_t kMaxDiagnosticBytes = 64 * 1024;
     if (result.Diagnostics().size() > std::min(maxResultBytes, kMaxDiagnosticBytes)) {
-        return ExecutionOutcome::Failed(result.Code(), result.Message(), {}, result.ExternalCode(),
-                                        result.ExecutionMayContinue());
+        return ExecutionOutcome::Failed(
+            result.Code(), result.Message(), {}, result.ExternalCode(), result.ExecutionMayContinue()
+        );
     }
     return result;
 }
@@ -103,8 +104,10 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
                     ++rejectedInputs;
                     recentError = "输入载荷或结果预算超过 Runtime 限制";
                 }
-                Deliver(std::move(done), ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument,
-                                                                  "输入载荷或结果预算超过 Runtime 限制"));
+                Deliver(
+                    std::move(done),
+                    ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "输入载荷或结果预算超过 Runtime 限制")
+                );
                 return;
             }
             if (Clock::now() >= budget.deadline) {
@@ -137,14 +140,18 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
             if (launch) {
                 Launch(std::move(run));
             } else if (!accepted) {
-                Deliver(std::move(run->done),
-                        ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Runtime 不可用或执行队列容量已满"));
+                Deliver(
+                    std::move(run->done),
+                    ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Runtime 不可用或执行队列容量已满")
+                );
             }
         } catch (const std::exception& error) {
             auto completion = run ? std::move(run->done) : std::move(done);
             if (completion) {
-                Deliver(std::move(completion), ExecutionOutcome::Failed(ExecutionCode::kInternal,
-                                                                        "无法接纳计算：" + std::string(error.what())));
+                Deliver(
+                    std::move(completion),
+                    ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法接纳计算：" + std::string(error.what()))
+                );
             }
         }
     }
@@ -162,8 +169,10 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
                 worker.detach();
                 return;
             } catch (const std::exception& error) {
-                run = Finish(run, ExecutionOutcome::Failed(ExecutionCode::kInternal,
-                                                           "无法启动执行线程：" + std::string(error.what())));
+                run = Finish(
+                    run,
+                    ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法启动执行线程：" + std::string(error.what()))
+                );
             }
         }
     }
@@ -200,8 +209,9 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
             }
             return BoundResult(std::move(result), run->budget.maxResultBytes);
         } catch (const std::exception& error) {
-            return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed,
-                                            "执行器异常：" + std::string(error.what()));
+            return ExecutionOutcome::Failed(
+                ExecutionCode::kExecutionFailed, "执行器异常：" + std::string(error.what())
+            );
         } catch (...) {
             return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "执行器发生未知异常");
         }
@@ -272,9 +282,12 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
                     executionMayContinue = (*waiting)->started;
                 }
             }
-            Deliver(std::move(completion),
-                    ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Runtime 已故障或正在停止", {}, std::nullopt,
-                                             executionMayContinue));
+            Deliver(
+                std::move(completion),
+                ExecutionOutcome::Failed(
+                    ExecutionCode::kUnavailable, "Runtime 已故障或正在停止", {}, std::nullopt, executionMayContinue
+                )
+            );
         }
     }
 
@@ -340,8 +353,9 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
             if (completion) {
                 auto result = CallExpired(executionMayContinue);
                 if (fault) {
-                    result = ExecutionOutcome::Failed(ExecutionCode::kTimeout, "执行超时，Runtime 已进入故障状态", {},
-                                                      std::nullopt, true);
+                    result = ExecutionOutcome::Failed(
+                        ExecutionCode::kTimeout, "执行超时，Runtime 已进入故障状态", {}, std::nullopt, true
+                    );
                 }
                 Deliver(std::move(completion), std::move(result));
             }
@@ -387,8 +401,9 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
             monitor.join();
         }
         std::unique_lock<std::mutex> lock(mutex);
-        if (!condition.wait_until(lock, options.shutdown->Deadline(),
-                                  [this] { return running.empty() && stopDrains == 0; })) {
+        if (!condition.wait_until(lock, options.shutdown->Deadline(), [this] {
+                return running.empty() && stopDrains == 0;
+            })) {
             return false;
         }
         state = PluginRuntimeState::kStopped;
@@ -430,8 +445,9 @@ void PluginRuntime::CalculateAsync(ExecutionRequest request, execution_contract:
     impl->CalculateAsync(std::move(request), budget, std::move(done));
 }
 
-void PluginRuntime::CalculateAsync(ExecutionRequest request, PluginExecutionBudget budget,
-                                   execution_contract::ExecutionDone done)
+void PluginRuntime::CalculateAsync(
+    ExecutionRequest request, PluginExecutionBudget budget, execution_contract::ExecutionDone done
+)
 {
     const auto impl = m_impl;
     impl->CalculateAsync(std::move(request), budget, std::move(done));
@@ -456,16 +472,19 @@ bool PluginRuntime::WaitStopped()
 PluginRuntimeSnapshot PluginRuntime::Snapshot() const
 {
     std::lock_guard<std::mutex> lock(m_impl->mutex);
-    const auto timedOut = std::count_if(m_impl->running.begin(), m_impl->running.end(),
-                                        [](const auto& run) { return run->started && run->timedOut; });
-    return {m_impl->state,
-            m_impl->running.size(),
-            m_impl->pending.size(),
-            m_impl->queuedBytes,
-            static_cast<std::size_t>(timedOut),
-            m_impl->rejectedInputs,
-            m_impl->rejectedResults,
-            m_impl->recentError};
+    const auto timedOut = std::count_if(m_impl->running.begin(), m_impl->running.end(), [](const auto& run) {
+        return run->started && run->timedOut;
+    });
+    return {
+        m_impl->state,
+        m_impl->running.size(),
+        m_impl->pending.size(),
+        m_impl->queuedBytes,
+        static_cast<std::size_t>(timedOut),
+        m_impl->rejectedInputs,
+        m_impl->rejectedResults,
+        m_impl->recentError
+    };
 }
 
 const PluginExecutionLimits& PluginRuntime::Limits() const noexcept

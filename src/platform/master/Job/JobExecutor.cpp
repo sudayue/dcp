@@ -236,11 +236,12 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
                 break;
             }
             try {
-                flight->task.start(
-                    [flight](ExecutionOutcome outcome) mutable { flight->Complete(std::move(outcome)); });
+                flight->task.start([flight](ExecutionOutcome outcome) mutable { flight->Complete(std::move(outcome)); }
+                );
             } catch (const std::exception& error) {
                 flight->Complete(
-                    ExecutionOutcome::Failed(ExecutionCode::kInternal, "启动 Job 异常：" + std::string(error.what())));
+                    ExecutionOutcome::Failed(ExecutionCode::kInternal, "启动 Job 异常：" + std::string(error.what()))
+                );
             } catch (...) {
                 flight->Complete(ExecutionOutcome::Failed(ExecutionCode::kInternal, "启动 Job 发生未知异常"));
             }
@@ -291,8 +292,9 @@ bool JobExecutor::Start()
 {
     return m_impl->Start();
 }
-bool JobExecutor::TrySubmit(TaskStart start, ExecutionDone complete, std::function<void()> cancel,
-                            std::size_t payloadBytes)
+bool JobExecutor::TrySubmit(
+    TaskStart start, ExecutionDone complete, std::function<void()> cancel, std::size_t payloadBytes
+)
 {
     return m_impl->TrySubmit({std::move(start), std::move(complete), std::move(cancel), payloadBytes});
 }

@@ -108,8 +108,10 @@ bool StandaloneApp::Start()
     }
 
     m_started.store(true, std::memory_order_release);
-    INFOLOG("Standalone ready: http=127.0.0.1:%d control=127.0.0.1:%d worker=%s", m_options.port,
-            m_options.workerControlPort, m_options.workerEndpoint.c_str());
+    INFOLOG(
+        "Standalone ready: http=127.0.0.1:%d control=127.0.0.1:%d worker=%s", m_options.port,
+        m_options.workerControlPort, m_options.workerEndpoint.c_str()
+    );
     return true;
 }
 

@@ -18,9 +18,11 @@ PluginDescriptor MakeDescriptor()
     descriptor.adapter = "model";
     descriptor.version = "1.5";
     descriptor.packageDigest = std::string(64, 'a');
-    descriptor.operations = {{"model.invoke",
-                              {"model.json", 1, execution_contract::PayloadEncoding::kJson},
-                              {"model.json", 1, execution_contract::PayloadEncoding::kJson}}};
+    descriptor.operations = {
+        {"model.invoke",
+         {"model.json", 1, execution_contract::PayloadEncoding::kJson},
+         {"model.json", 1, execution_contract::PayloadEncoding::kJson}}
+    };
     return descriptor;
 }
 
@@ -30,9 +32,10 @@ TEST(PluginDescriptorTest, PluginIdRejectsPathAmbiguityAndInvalidBytes)
          {std::string("dcp.acoustic_tl"), std::string("a"), std::string(128, 'a'), std::string("model.fast-tl_2")}) {
         EXPECT_TRUE(IsValidPluginId(id)) << id;
     }
-    for (const std::string& id : {std::string(), std::string("Model.tl"), std::string("2model"), std::string("model/3"),
-                                  std::string("../model"), std::string("model%2ftl"), std::string("model tl"),
-                                  std::string("模型"), std::string("model\0tl", 8), std::string(129, 'a')}) {
+    for (const std::string& id :
+         {std::string(), std::string("Model.tl"), std::string("2model"), std::string("model/3"),
+          std::string("../model"), std::string("model%2ftl"), std::string("model tl"), std::string("模型"),
+          std::string("model\0tl", 8), std::string(129, 'a')}) {
         EXPECT_FALSE(IsValidPluginId(id));
     }
 }
@@ -76,11 +79,13 @@ TEST(PluginDescriptorTest, ValidatesSourceContractsAndCapacityAtTheBoundary)
 TEST(PluginDescriptorTest, SelectsOnlyExactReleaseAndSupportedSchema)
 {
     const auto descriptor = MakeDescriptor();
-    PluginSelection selection{descriptor.pluginId,
-                              descriptor.version,
-                              descriptor.packageDigest,
-                              "model.invoke",
-                              {"model.json", 1, execution_contract::PayloadEncoding::kJson}};
+    PluginSelection selection{
+        descriptor.pluginId,
+        descriptor.version,
+        descriptor.packageDigest,
+        "model.invoke",
+        {"model.json", 1, execution_contract::PayloadEncoding::kJson}
+    };
     EXPECT_TRUE(MatchesPlugin(descriptor, selection));
     selection.version = "2.0";
     EXPECT_FALSE(MatchesPlugin(descriptor, selection));

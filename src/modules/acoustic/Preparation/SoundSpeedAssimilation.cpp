@@ -23,8 +23,9 @@ double InterpolateObservation(const SoundSpeedObservation& observation, double d
 }
 }  // namespace
 
-std::optional<PreparationFailure> ApplySoundSpeedObservation(environment::SoundSpeedSection& section,
-                                                             const SoundSpeedObservation& observation)
+std::optional<PreparationFailure> ApplySoundSpeedObservation(
+    environment::SoundSpeedSection& section, const SoundSpeedObservation& observation
+)
 {
     const auto depths = section.depthM.size();
     const auto columns = std::max<std::size_t>(1, section.rangeM.size());

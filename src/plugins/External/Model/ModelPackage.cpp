@@ -283,8 +283,9 @@ std::optional<ModelPackage> ModelPackage::Read(const fs::path& directory, std::s
             package.algorithms.push_back(package.externalName);
         }
         std::sort(package.algorithms.begin(), package.algorithms.end());
-        package.algorithms.erase(std::unique(package.algorithms.begin(), package.algorithms.end()),
-                                 package.algorithms.end());
+        package.algorithms.erase(
+            std::unique(package.algorithms.begin(), package.algorithms.end()), package.algorithms.end()
+        );
         package.maxPayloadBytes = ReadSize(metadata, "max_payload_bytes", package.maxPayloadBytes);
         package.maxResultBytes = ReadSize(metadata, "max_result_bytes", package.maxResultBytes);
         package.maxRunning = ReadSize(metadata, "max_concurrency", package.maxRunning);

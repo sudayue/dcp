@@ -48,8 +48,9 @@ TEST(WorkerReleaseDirectory, SelectionDoesNotCombineByteMaximaFromDifferentInsta
     auto second = Descriptor();
     second.limits.maxResultBytes = 16;
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {first, second}), now).result.accepted);
-    EXPECT_EQ(std::get<ReserveFailure>(directory.ReserveWorker(Selection(first), 512, 512, now)),
-              ReserveFailure::kNotFound);
+    EXPECT_EQ(
+        std::get<ReserveFailure>(directory.ReserveWorker(Selection(first), 512, 512, now)), ReserveFailure::kNotFound
+    );
     auto result = directory.ReserveWorker(Selection(first), 16, 4096, now);
     ASSERT_TRUE(std::holds_alternative<WorkerLease>(result));
     if (const auto* lease = std::get_if<WorkerLease>(&result)) {
@@ -126,8 +127,9 @@ TEST(WorkerReleaseDirectory, EmptyReportRemovesRoutesAndStaleWorkerCannotReplace
     ASSERT_TRUE(directory.RegisterWorker(session.endpoint, session.instanceId, 2, now).result.accepted);
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {descriptor}), now).result.accepted);
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {}), now).result.accepted);
-    EXPECT_EQ(std::get<ReserveFailure>(directory.ReserveWorker(Selection(descriptor), 1, 1, now)),
-              ReserveFailure::kNotFound);
+    EXPECT_EQ(
+        std::get<ReserveFailure>(directory.ReserveWorker(Selection(descriptor), 1, 1, now)), ReserveFailure::kNotFound
+    );
     ASSERT_TRUE(directory.RegisterWorker(session.endpoint, "worker-2", 2, now).result.accepted);
     EXPECT_FALSE(directory.ApplyReleaseReport(Report(session, {descriptor}), now).result.accepted);
     EXPECT_TRUE(directory.ListPluginDescriptors(now).empty());
@@ -147,16 +149,20 @@ TEST(WorkerReleaseDirectory, ReservationsRespectCapacityAndReleaseTargetsOrigina
     if (!oldLease) {
         return;
     }
-    EXPECT_EQ(std::get<ReserveFailure>(directory.ReserveWorker(Selection(descriptor), 1, 1, now)),
-              ReserveFailure::kUnavailable);
+    EXPECT_EQ(
+        std::get<ReserveFailure>(directory.ReserveWorker(Selection(descriptor), 1, 1, now)),
+        ReserveFailure::kUnavailable
+    );
     ASSERT_TRUE(directory.RegisterWorker(session.endpoint, "worker-2", 1, now).result.accepted);
-    ASSERT_TRUE(
-        directory.ApplyReleaseReport(Report({session.endpoint, "worker-2"}, {descriptor}), now).result.accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report({session.endpoint, "worker-2"}, {descriptor}), now).result.accepted
+    );
     auto current = directory.ReserveWorker(Selection(descriptor), 1, 1, now);
     ASSERT_TRUE(std::holds_alternative<WorkerLease>(current));
     directory.Release(oldLease->slot);
-    EXPECT_EQ(std::get<ReserveFailure>(directory.ReserveWorker(Selection(descriptor), 1, 1, now)),
-              ReserveFailure::kUnavailable);
+    EXPECT_EQ(
+        std::get<ReserveFailure>(directory.ReserveWorker(Selection(descriptor), 1, 1, now)),
+        ReserveFailure::kUnavailable
+    );
     EXPECT_EQ(oldLease->Target().workerInstanceId, "worker-1");
     if (const auto* lease = std::get_if<WorkerLease>(&current)) {
         directory.Release(lease->slot);
@@ -173,8 +179,10 @@ TEST(WorkerReleaseDirectory, ExpiredWorkerDescriptorsAndRoutesAreUnavailableBefo
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {descriptor}), now).result.accepted);
     const auto expired = now + std::chrono::milliseconds(11);
     EXPECT_TRUE(directory.ListPluginDescriptors(expired).empty());
-    EXPECT_EQ(std::get<ReserveFailure>(directory.ReserveWorker(Selection(descriptor), 1, 1, expired)),
-              ReserveFailure::kNotFound);
+    EXPECT_EQ(
+        std::get<ReserveFailure>(directory.ReserveWorker(Selection(descriptor), 1, 1, expired)),
+        ReserveFailure::kNotFound
+    );
     EXPECT_EQ(directory.ExpireSessions(expired).size(), 1U);
 }
 

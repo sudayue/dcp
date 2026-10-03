@@ -32,20 +32,26 @@ constexpr const char* SourceBasename(const char* path)
 // printf 风格日志宏：fmt::sprintf 处理 % 格式，spdlog 输出。
 // do-while(0) 包裹确保 if/else 场景下宏展开为单条语句。
 // 使用 spdlog::source_loc 传入裁剪后的文件名、行号、函数名，由 pattern 渲染。
-#define INFOLOG(...)                                                                                                 \
-    do {                                                                                                             \
-        spdlog::log(spdlog::source_loc{SourceBasename(__FILE__), __LINE__, __FUNCTION__}, spdlog::level::info, "{}", \
-                    fmt::sprintf(__VA_ARGS__));                                                                      \
+#define INFOLOG(...)                                                                                         \
+    do {                                                                                                     \
+        spdlog::log(                                                                                         \
+            spdlog::source_loc{SourceBasename(__FILE__), __LINE__, __FUNCTION__}, spdlog::level::info, "{}", \
+            fmt::sprintf(__VA_ARGS__)                                                                        \
+        );                                                                                                   \
     } while (0)
-#define WARNLOG(...)                                                                                                 \
-    do {                                                                                                             \
-        spdlog::log(spdlog::source_loc{SourceBasename(__FILE__), __LINE__, __FUNCTION__}, spdlog::level::warn, "{}", \
-                    fmt::sprintf(__VA_ARGS__));                                                                      \
+#define WARNLOG(...)                                                                                         \
+    do {                                                                                                     \
+        spdlog::log(                                                                                         \
+            spdlog::source_loc{SourceBasename(__FILE__), __LINE__, __FUNCTION__}, spdlog::level::warn, "{}", \
+            fmt::sprintf(__VA_ARGS__)                                                                        \
+        );                                                                                                   \
     } while (0)
-#define ERRLOG(...)                                                                                                 \
-    do {                                                                                                            \
-        spdlog::log(spdlog::source_loc{SourceBasename(__FILE__), __LINE__, __FUNCTION__}, spdlog::level::err, "{}", \
-                    fmt::sprintf(__VA_ARGS__));                                                                     \
+#define ERRLOG(...)                                                                                         \
+    do {                                                                                                    \
+        spdlog::log(                                                                                        \
+            spdlog::source_loc{SourceBasename(__FILE__), __LINE__, __FUNCTION__}, spdlog::level::err, "{}", \
+            fmt::sprintf(__VA_ARGS__)                                                                       \
+        );                                                                                                  \
     } while (0)
 
 // DBGLOG：release 构建编译期消除（与历史 butil DLOG 行为一致）
@@ -54,10 +60,12 @@ constexpr const char* SourceBasename(const char* path)
     do {            \
     } while (0)
 #else
-#define DBGLOG(...)                                                                                                   \
-    do {                                                                                                              \
-        spdlog::log(spdlog::source_loc{SourceBasename(__FILE__), __LINE__, __FUNCTION__}, spdlog::level::debug, "{}", \
-                    fmt::sprintf(__VA_ARGS__));                                                                       \
+#define DBGLOG(...)                                                                                           \
+    do {                                                                                                      \
+        spdlog::log(                                                                                          \
+            spdlog::source_loc{SourceBasename(__FILE__), __LINE__, __FUNCTION__}, spdlog::level::debug, "{}", \
+            fmt::sprintf(__VA_ARGS__)                                                                         \
+        );                                                                                                    \
     } while (0)
 #endif
 

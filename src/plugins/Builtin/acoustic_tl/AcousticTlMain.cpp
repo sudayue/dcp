@@ -88,8 +88,9 @@ std::optional<dcp::plugin::LoadedPlugin> Load(dcp::PluginDescriptor descriptor, 
 int Run()
 {
     if (!FLAGS_config.empty()) {
-        for (const auto* name : {"listen_endpoint", "advertise_endpoint", "worker_endpoint", "instance_name",
-                                 "execution_timeout_ms", "shutdown_timeout_ms", "solver_threads"}) {
+        for (const auto* name :
+             {"listen_endpoint", "advertise_endpoint", "worker_endpoint", "instance_name", "execution_timeout_ms",
+              "shutdown_timeout_ms", "solver_threads"}) {
             if (!gflags::GetCommandLineFlagInfoOrDie(name).is_default) {
                 throw std::invalid_argument("config 与单独的公共启动参数不能混用；请在实例 YAML 中修改");
             }

@@ -43,8 +43,10 @@ bool WaitUntil(const std::function<bool()>& predicate, std::chrono::milliseconds
 class FakeMasterControl final : public dcp::master::v3::MasterControlService
 {
 public:
-    void RegisterWorker(google::protobuf::RpcController*, const dcp::master::v3::RegisterWorkerRequest* request,
-                        dcp::master::v3::RegisterWorkerResponse* response, google::protobuf::Closure* done) override
+    void RegisterWorker(
+        google::protobuf::RpcController*, const dcp::master::v3::RegisterWorkerRequest* request,
+        dcp::master::v3::RegisterWorkerResponse* response, google::protobuf::Closure* done
+    ) override
     {
         brpc::ClosureGuard doneGuard(done);
         std::unique_lock<std::mutex> lock(m_mutex);
@@ -59,8 +61,10 @@ public:
         response->set_message(m_acceptRegister ? "ok" : "拒绝注册");
     }
 
-    void WorkerHeartbeat(google::protobuf::RpcController*, const dcp::master::v3::WorkerHeartbeatRequest*,
-                         dcp::master::v3::WorkerHeartbeatResponse* response, google::protobuf::Closure* done) override
+    void WorkerHeartbeat(
+        google::protobuf::RpcController*, const dcp::master::v3::WorkerHeartbeatRequest*,
+        dcp::master::v3::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
+    ) override
     {
         brpc::ClosureGuard doneGuard(done);
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -70,8 +74,10 @@ public:
         m_registered = true;
     }
 
-    void ReportPlugins(google::protobuf::RpcController*, const dcp::master::v3::ReportPluginsRequest* request,
-                       dcp::master::v3::ReportPluginsResponse* response, google::protobuf::Closure* done) override
+    void ReportPlugins(
+        google::protobuf::RpcController*, const dcp::master::v3::ReportPluginsRequest* request,
+        dcp::master::v3::ReportPluginsResponse* response, google::protobuf::Closure* done
+    ) override
     {
         brpc::ClosureGuard doneGuard(done);
         std::function<void()> callback;
@@ -229,9 +235,11 @@ protected:
         return options;
     }
 
-    void AddPlugin(std::size_t inputBytes = 1024, std::size_t resultBytes = 1024,
-                   const std::string& instanceId = "22222222-2222-4222-8222-222222222222",
-                   const std::string& endpoint = "127.0.0.1:9200")
+    void AddPlugin(
+        std::size_t inputBytes = 1024, std::size_t resultBytes = 1024,
+        const std::string& instanceId = "22222222-2222-4222-8222-222222222222",
+        const std::string& endpoint = "127.0.0.1:9200"
+    )
     {
         worker::RegisterPluginCommand command;
         command.descriptor.pluginId = "test.model";
@@ -250,13 +258,14 @@ protected:
     FakeMasterControl m_master;
     PluginDirectory m_directory;
     PluginClient m_client;
-    PluginService m_plugins{{},
-                            m_directory,
-                            [&](worker::PluginTarget target, execution_contract::ExecutionInvocation invocation,
-                                worker::TimePoint deadline, execution_contract::ExecutionDone done) {
-                                m_client.ExecuteAsync(std::move(target), std::move(invocation), deadline,
-                                                      std::move(done));
-                            }};
+    PluginService m_plugins{
+        {},
+        m_directory,
+        [&](worker::PluginTarget target, execution_contract::ExecutionInvocation invocation, worker::TimePoint deadline,
+            execution_contract::ExecutionDone done) {
+            m_client.ExecuteAsync(std::move(target), std::move(invocation), deadline, std::move(done));
+        }
+    };
 };
 
 TEST_F(MasterSessionTest, RegistersAndReportsEmptyProjection)
@@ -296,8 +305,10 @@ TEST_F(MasterSessionTest, AddAndRemoveAreReportedWellBeforeLongHeartbeatDeadline
     session.NotifyPluginsChanged();
     EXPECT_TRUE(WaitUntil([&] { return m_master.LastPluginCount() == 1; }, std::chrono::milliseconds(300)));
     EXPECT_TRUE(m_directory
-                    .Remove({"127.0.0.1:9200", "22222222-2222-4222-8222-222222222222"},
-                            worker::PluginRemovalReason::kRuntimeReplaced)
+                    .Remove(
+                        {"127.0.0.1:9200", "22222222-2222-4222-8222-222222222222"},
+                        worker::PluginRemovalReason::kRuntimeReplaced
+                    )
                     .has_value());
     session.NotifyPluginsChanged();
     EXPECT_TRUE(WaitUntil([&] { return m_master.LastPluginCount() == 0; }, std::chrono::milliseconds(300)));
@@ -331,8 +342,9 @@ TEST_F(MasterSessionTest, ContinuousChangesDoNotPostponeHeartbeats)
         AddPlugin();
         session.NotifyPluginsChanged();
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        m_directory.Remove({"127.0.0.1:9200", "22222222-2222-4222-8222-222222222222"},
-                           worker::PluginRemovalReason::kRuntimeReplaced);
+        m_directory.Remove(
+            {"127.0.0.1:9200", "22222222-2222-4222-8222-222222222222"}, worker::PluginRemovalReason::kRuntimeReplaced
+        );
         session.NotifyPluginsChanged();
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     } while (std::chrono::steady_clock::now() < deadline);
@@ -456,8 +468,10 @@ TEST_F(MasterSessionTest, ReportsActualIndependentProfilesAndDeduplicatesOnlyIde
     for (const auto& profile : profiles) {
         EXPECT_EQ(profile.plugin_id(), "test.model");
         EXPECT_EQ(profile.operations_size(), 1);
-        EXPECT_TRUE((profile.limits().max_input_bytes() == 16 && profile.limits().max_result_bytes() == 4096) ||
-                    (profile.limits().max_input_bytes() == 1024 && profile.limits().max_result_bytes() == 16));
+        EXPECT_TRUE(
+            (profile.limits().max_input_bytes() == 16 && profile.limits().max_result_bytes() == 4096) ||
+            (profile.limits().max_input_bytes() == 1024 && profile.limits().max_result_bytes() == 16)
+        );
     }
     session.Stop();
 }

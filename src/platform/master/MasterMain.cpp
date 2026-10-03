@@ -39,8 +39,10 @@ int main(int argc, char* argv[])
         ERRLOG("Master 启动失败，请检查前序日志");
         return 1;
     }
-    INFOLOG("master started. http=0.0.0.0:%d worker_control=0.0.0.0:%d", processConfig.appOptions.port,
-            processConfig.appOptions.workerControlPort);
+    INFOLOG(
+        "master started. http=0.0.0.0:%d worker_control=0.0.0.0:%d", processConfig.appOptions.port,
+        processConfig.appOptions.workerControlPort
+    );
 
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
     app.RunUntilAskedToQuit();

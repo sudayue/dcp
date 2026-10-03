@@ -21,8 +21,10 @@ class WorkerClientTestPeer
 public:
     static auto Acquire(WorkerClient& client, const WorkerDispatchTarget& target) { return client.GetChannel(target); }
 
-    static void Evict(WorkerClient& client, const WorkerDispatchTarget& target,
-                      const std::shared_ptr<WorkerClient::ChannelEntry>& entry)
+    static void Evict(
+        WorkerClient& client, const WorkerDispatchTarget& target,
+        const std::shared_ptr<WorkerClient::ChannelEntry>& entry
+    )
     {
         client.RemoveChannel(client.m_impl, target, entry);
     }
@@ -42,8 +44,10 @@ protected:
     {
         auto promise = std::make_shared<std::promise<ExecutionOutcome>>();
         auto future = promise->get_future();
-        client.ExecuteAsync(Target(), test::TestInvocation(std::move(data)), std::chrono::steady_clock::now() + 2s,
-                            [promise](ExecutionOutcome outcome) { promise->set_value(std::move(outcome)); });
+        client.ExecuteAsync(
+            Target(), test::TestInvocation(std::move(data)), std::chrono::steady_clock::now() + 2s,
+            [promise](ExecutionOutcome outcome) { promise->set_value(std::move(outcome)); }
+        );
         return future;
     }
     test::WorkerTaskTestServer m_server;
@@ -161,13 +165,15 @@ TEST_F(WorkerClientTest, InvalidTargetAndExpiredDeadlineAreRejectedBeforeSending
     auto target = Target();
     target.descriptor.packageDigest.assign(64, 'b');
     std::promise<ExecutionOutcome> result;
-    client.ExecuteAsync(target, invocation, std::chrono::steady_clock::now() + 1s,
-                        [&](ExecutionOutcome outcome) { result.set_value(std::move(outcome)); });
+    client.ExecuteAsync(target, invocation, std::chrono::steady_clock::now() + 1s, [&](ExecutionOutcome outcome) {
+        result.set_value(std::move(outcome));
+    });
     EXPECT_EQ(result.get_future().get().Code(), ExecutionCode::kNotFound);
     EXPECT_EQ(m_server.calls.load(), 0);
     std::promise<ExecutionOutcome> expired;
-    client.ExecuteAsync(Target(), invocation, std::chrono::steady_clock::now() - 1ms,
-                        [&](ExecutionOutcome outcome) { expired.set_value(std::move(outcome)); });
+    client.ExecuteAsync(Target(), invocation, std::chrono::steady_clock::now() - 1ms, [&](ExecutionOutcome outcome) {
+        expired.set_value(std::move(outcome));
+    });
     EXPECT_EQ(expired.get_future().get().Code(), ExecutionCode::kTimeout);
     EXPECT_EQ(m_server.calls.load(), 0);
 }

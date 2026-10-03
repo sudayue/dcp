@@ -138,8 +138,10 @@ ExecutionOutcome ModelLibrary::Invoke(const std::string& input, std::size_t maxR
         return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "模型执行发生未知异常");
     }
     if (returnCode != 0) {
-        return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "算法返回错误码 " + std::to_string(returnCode),
-                                        std::move(output), returnCode);
+        return ExecutionOutcome::Failed(
+            ExecutionCode::kExecutionFailed, "算法返回错误码 " + std::to_string(returnCode), std::move(output),
+            returnCode
+        );
     }
     if (output.empty()) {
         return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "模型返回空结果");

@@ -115,7 +115,8 @@ TEST(PluginReleaseCatalog, SameEndpointRestartIsProtectedFromOldHeartbeatsAndRem
     }
     EXPECT_FALSE(catalog.Touch({first.rpcEndpoint, first.instanceId}, now));
     EXPECT_FALSE(
-        catalog.Remove({first.rpcEndpoint, first.instanceId}, worker::PluginRemovalReason::kCalculateTransportFailed));
+        catalog.Remove({first.rpcEndpoint, first.instanceId}, worker::PluginRemovalReason::kCalculateTransportFailed)
+    );
     EXPECT_TRUE(catalog.Find(second.instanceId, now));
 }
 

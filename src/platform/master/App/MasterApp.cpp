@@ -99,9 +99,11 @@ void MasterApp::Impl::BuildLocked()
     // WorkerClient / WorkerProbeClient 必须先于 WorkerService 构造：会话移除回调需捕获
     // WorkerClient 指针，使心跳过期/实例替换/显式失效能同步清理 Channel 缓存
     m_workerClient = std::make_unique<WorkerClient>(
-        WorkerClientOptions{m_opts.masterConfig.channel.connectTimeoutMs, m_opts.masterConfig.channel.timeoutMs});
+        WorkerClientOptions{m_opts.masterConfig.channel.connectTimeoutMs, m_opts.masterConfig.channel.timeoutMs}
+    );
     m_probeClient = std::make_unique<WorkerProbeClient>(WorkerProbeClientOptions{
-        m_opts.masterConfig.channel.connectTimeoutMs, m_opts.masterConfig.channel.probeTimeoutMs});
+        m_opts.masterConfig.channel.connectTimeoutMs, m_opts.masterConfig.channel.probeTimeoutMs
+    });
 
     auto* workerClient = m_workerClient.get();
     WorkerServiceOptions workerServiceOptions = m_opts.masterConfig.workerService;
@@ -111,18 +113,21 @@ void MasterApp::Impl::BuildLocked()
     m_workerService = std::make_unique<WorkerService>(workerServiceOptions, *m_runtimeDb);
 
     JobExecutionPort executionPort;
-    executionPort.execute = [workerClient](WorkerDispatchTarget target,
-                                           execution_contract::ExecutionInvocation invocation, JobTimePoint deadline,
-                                           execution_contract::ExecutionDone done) {
+    executionPort.execute = [workerClient](
+                                WorkerDispatchTarget target, execution_contract::ExecutionInvocation invocation,
+                                JobTimePoint deadline, execution_contract::ExecutionDone done
+                            ) {
         workerClient->ExecuteAsync(std::move(target), std::move(invocation), deadline, std::move(done));
     };
-    m_jobService = std::make_unique<JobService>(*m_jobRegistry, *m_workerService, std::move(executionPort),
-                                                m_opts.masterConfig.jobService);
+    m_jobService = std::make_unique<JobService>(
+        *m_jobRegistry, *m_workerService, std::move(executionPort), m_opts.masterConfig.jobService
+    );
     m_httpGateway = std::make_unique<HttpGateway>(*m_workerService, *m_jobService, *m_resultStore);
     m_httpServer = std::make_unique<HttpServer>(m_opts.http);
     m_httpGateway->RegisterRoutes(*m_httpServer);
-    m_masterControlRpc = std::make_unique<MasterControlRpc>(
-        *m_workerService, [this](const std::string& endpoint) { return m_probeClient->Probe(endpoint); });
+    m_masterControlRpc = std::make_unique<MasterControlRpc>(*m_workerService, [this](const std::string& endpoint) {
+        return m_probeClient->Probe(endpoint);
+    });
 }
 
 bool MasterApp::Impl::RegisterLocked()

@@ -30,8 +30,9 @@ public:
     FastAcousticInput(const FastAcousticInput&) = delete;
     FastAcousticInput& operator=(const FastAcousticInput&) = delete;
     /** @brief 校验任务并建立求解不变量；预处理按 maxWorkBytes 预留，不访问文件或网络。 */
-    static std::variant<FastAcousticInput, SolverFailure> Prepare(const SectionTask& task,
-                                                                  std::size_t maxWorkBytes = 256 * 1024 * 1024);
+    static std::variant<FastAcousticInput, SolverFailure> Prepare(
+        const SectionTask& task, std::size_t maxWorkBytes = 256 * 1024 * 1024
+    );
 
 private:
     struct Impl;

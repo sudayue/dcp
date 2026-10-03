@@ -12,8 +12,8 @@ namespace dcp::plugin {
 class AcousticTlExecutor final : public PluginExecutor
 {
 public:
-    execution_contract::ExecutionOutcome Execute(const ExecutionRequest& request,
-                                                 const PluginExecutionContext& context) override;
+    execution_contract::ExecutionOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext& context)
+        override;
 };
 /** @brief 以实际可执行文件摘要建立本实现的固定描述；不负责静态身份登记。 */
 PluginDescriptor AcousticTlDescriptor(std::string digest);

@@ -98,8 +98,9 @@ HttpServer::HttpServer(HttpServerOptions options)
 
     // httplib 默认开启 SO_REUSEPORT，会允许两个进程绑定同一端口；改回与原 brpc 一致的
     // SO_REUSEADDR，保证端口被占用时 Start 立即失败
-    m_impl->m_server.set_socket_options(
-        [](socket_t socket) { httplib::set_socket_opt(socket, SOL_SOCKET, SO_REUSEADDR, 1); });
+    m_impl->m_server.set_socket_options([](socket_t socket) {
+        httplib::set_socket_opt(socket, SOL_SOCKET, SO_REUSEADDR, 1);
+    });
 
     // 等价于原 brpc ServerOptions.idle_timeout_sec=60 的 keep-alive 与读写超时
     m_impl->m_server.set_keep_alive_timeout(kIdleTimeoutSec);

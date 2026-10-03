@@ -32,8 +32,10 @@ enum class RegisterStatus
 struct RegisterResult
 {
     RegisterResult() = default;
-    RegisterResult(RegisterStatus resultStatus, std::string resultMessage, worker::PluginInstance resultInstance,
-                   std::optional<worker::PluginRemoved> replacedInstance = std::nullopt)
+    RegisterResult(
+        RegisterStatus resultStatus, std::string resultMessage, worker::PluginInstance resultInstance,
+        std::optional<worker::PluginRemoved> replacedInstance = std::nullopt
+    )
         : status(resultStatus)
         , message(std::move(resultMessage))
         , instance(std::move(resultInstance))
@@ -66,14 +68,17 @@ public:
     RegisterResult ReplaceVerified(const worker::RegisterPluginCommand& command, worker::TimePoint now);
     bool Touch(const worker::RuntimeToken& expected, worker::TimePoint now);
 
-    std::optional<worker::PluginRemoved> Remove(const worker::RuntimeToken& expected,
-                                                worker::PluginRemovalReason reason);
+    std::optional<worker::PluginRemoved> Remove(
+        const worker::RuntimeToken& expected, worker::PluginRemovalReason reason
+    );
 
     /** @brief 按精确发布、操作、schema 和本次字节预算选择活实例。 */
-    std::optional<worker::PluginTarget> Select(const PluginSelection& selection, std::size_t inputBytes,
-                                               std::size_t maxResultBytes, worker::TimePoint now);
-    std::optional<worker::PluginInstance> SelectInstance(const PluginSelection& selection, std::size_t inputBytes,
-                                                         std::size_t maxResultBytes, worker::TimePoint now);
+    std::optional<worker::PluginTarget> Select(
+        const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, worker::TimePoint now
+    );
+    std::optional<worker::PluginInstance> SelectInstance(
+        const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, worker::TimePoint now
+    );
     std::optional<worker::PluginInstance> Find(std::string_view instanceId, worker::TimePoint now) const;
 
     std::vector<worker::PluginRemoved> Expire(worker::TimePoint now);

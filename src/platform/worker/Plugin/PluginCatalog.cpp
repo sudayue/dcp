@@ -87,8 +87,9 @@ bool PluginCatalog::Touch(const worker::RuntimeToken& expected, worker::TimePoin
     return true;
 }
 
-std::optional<worker::PluginRemoved> PluginCatalog::Remove(const worker::RuntimeToken& expected,
-                                                           worker::PluginRemovalReason reason)
+std::optional<worker::PluginRemoved> PluginCatalog::Remove(
+    const worker::RuntimeToken& expected, worker::PluginRemovalReason reason
+)
 {
     const auto instanceIterator = m_instances.find(expected.instanceId);
     if (instanceIterator == m_instances.end() || !MatchesToken(instanceIterator->second, expected)) {
@@ -101,8 +102,9 @@ std::optional<worker::PluginRemoved> PluginCatalog::Remove(const worker::Runtime
     return removed;
 }
 
-std::optional<worker::PluginTarget> PluginCatalog::Select(const PluginSelection& selection, std::size_t inputBytes,
-                                                          std::size_t maxResultBytes, worker::TimePoint now)
+std::optional<worker::PluginTarget> PluginCatalog::Select(
+    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, worker::TimePoint now
+)
 {
     const auto instance = SelectInstance(selection, inputBytes, maxResultBytes, now);
     if (!instance) {
@@ -111,9 +113,9 @@ std::optional<worker::PluginTarget> PluginCatalog::Select(const PluginSelection&
     return worker::PluginTarget{instance->instanceId, instance->rpcEndpoint, instance->descriptor};
 }
 
-std::optional<worker::PluginInstance> PluginCatalog::SelectInstance(const PluginSelection& selection,
-                                                                    std::size_t inputBytes, std::size_t maxResultBytes,
-                                                                    worker::TimePoint now)
+std::optional<worker::PluginInstance> PluginCatalog::SelectInstance(
+    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, worker::TimePoint now
+)
 {
     const auto found = m_pluginsByRelease.find({selection.pluginId, selection.version});
     if (found == m_pluginsByRelease.end() || maxResultBytes == 0) {
@@ -168,10 +170,12 @@ worker::PluginProjection PluginCatalog::Capture(worker::TimePoint now) const
         }
     }
     // 字典序排序保证投影稳定：实例增删会导致 unordered_map 遍历序变化，进而引发上报指纹抖动
-    std::sort(projection.plugins.begin(), projection.plugins.end(),
-              [](const worker::PluginInstance& left, const worker::PluginInstance& right) {
-                  return left.instanceId < right.instanceId;
-              });
+    std::sort(
+        projection.plugins.begin(), projection.plugins.end(),
+        [](const worker::PluginInstance& left, const worker::PluginInstance& right) {
+            return left.instanceId < right.instanceId;
+        }
+    );
     return projection;
 }
 

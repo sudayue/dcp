@@ -94,8 +94,10 @@ private:
     bool m_accepting = false;
 };
 
-JobService::JobService(JobRegistry& jobs, WorkerService& workers, JobExecutionPort execution, JobServiceOptions options,
-                       JobIdGenerator idGenerator)
+JobService::JobService(
+    JobRegistry& jobs, WorkerService& workers, JobExecutionPort execution, JobServiceOptions options,
+    JobIdGenerator idGenerator
+)
     : m_jobRegistry(jobs)
     , m_workerService(workers)
     , m_executionPort(std::move(execution))
@@ -108,8 +110,10 @@ JobService::JobService(JobRegistry& jobs, WorkerService& workers, JobExecutionPo
         m_options.executor.queueMaxPayloadBytes < m_options.maxPayloadBytes || m_options.maxPayloadBytes == 0) {
         throw std::invalid_argument("Job 执行端口、数量与字节容量无效");
     }
-    m_options.sweepInterval = std::clamp(m_options.sweepInterval, std::chrono::milliseconds(1),
-                                         std::chrono::milliseconds(std::numeric_limits<std::int64_t>::max() / 1000));
+    m_options.sweepInterval = std::clamp(
+        m_options.sweepInterval, std::chrono::milliseconds(1),
+        std::chrono::milliseconds(std::numeric_limits<std::int64_t>::max() / 1000)
+    );
 }
 JobService::~JobService()
 {
@@ -118,10 +122,12 @@ JobService::~JobService()
 JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint deadline)
 {
     if (invocation.request.input.data.size() > m_options.maxPayloadBytes || deadline <= JobTimePoint::clock::now()) {
-        return {JobStartCode::kInvalidArgument,
-                "输入超过平台大小上限，或接纳前执行期限已到",
-                {},
-                std::chrono::milliseconds::zero()};
+        return {
+            JobStartCode::kInvalidArgument,
+            "输入超过平台大小上限，或接纳前执行期限已到",
+            {},
+            std::chrono::milliseconds::zero()
+        };
     }
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
@@ -148,19 +154,23 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
         }
     }
     if (!outputSchema) {
-        return {knownRelease ? JobStartCode::kInvalidArgument : JobStartCode::kNotFound,
-                knownRelease ? "没有单个插件容量配置支持本次输入与结果预算" : "没有匹配精确发布与操作合同的在线实现",
-                {},
-                std::chrono::milliseconds::zero()};
+        return {
+            knownRelease ? JobStartCode::kInvalidArgument : JobStartCode::kNotFound,
+            knownRelease ? "没有单个插件容量配置支持本次输入与结果预算" : "没有匹配精确发布与操作合同的在线实现",
+            {},
+            std::chrono::milliseconds::zero()
+        };
     }
     constexpr std::size_t kMaxIdAttempts = 3;
     for (std::size_t attempt = 0; attempt < kMaxIdAttempts; ++attempt) {
         const auto jobId = m_jobIdGenerator();
         if (!IsValidUuid(jobId)) {
-            return {JobStartCode::kInternalError,
-                    "Job 标识生成器没有产生规范 UUID v4",
-                    {},
-                    std::chrono::milliseconds::zero()};
+            return {
+                JobStartCode::kInternalError,
+                "Job 标识生成器没有产生规范 UUID v4",
+                {},
+                std::chrono::milliseconds::zero()
+            };
         }
         if (auto failure = m_jobRegistry.CreatePendingJob(jobId, invocation, *outputSchema, deadline)) {
             if (failure->code == ResultStoreCode::kDuplicate) {
@@ -183,23 +193,28 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
                         done(ExecutionOutcome::Failed(ExecutionCode::kTimeout, "排队期间 Job 执行期限已到"));
                         return;
                     }
-                    Dispatch(std::move(invocation), deadline,
-                             [this, done = std::move(done)](ExecutionOutcome outcome) mutable {
-                                 ScheduleResult(std::move(outcome), std::move(done));
-                             });
+                    Dispatch(
+                        std::move(invocation), deadline,
+                        [this, done = std::move(done)](ExecutionOutcome outcome) mutable {
+                            ScheduleResult(std::move(outcome), std::move(done));
+                        }
+                    );
                 },
                 [this, jobId](ExecutionOutcome outcome) { m_jobRegistry.CompleteJob(jobId, std::move(outcome)); },
-                [this, jobId] { m_jobRegistry.FailPendingJob(jobId); }, inputBytes);
+                [this, jobId] { m_jobRegistry.FailPendingJob(jobId); }, inputBytes
+            );
         } catch (...) {
             m_jobRegistry.RemovePendingJob(jobId);
             return {JobStartCode::kInternalError, "无法建立 Job 派发状态", {}, std::chrono::milliseconds::zero()};
         }
         if (!accepted) {
             m_jobRegistry.RemovePendingJob(jobId);
-            return {JobStartCode::kUnavailable,
-                    "Job 队列数量或字节容量已满，任务未接纳",
-                    {},
-                    std::chrono::milliseconds::zero()};
+            return {
+                JobStartCode::kUnavailable,
+                "Job 队列数量或字节容量已满，任务未接纳",
+                {},
+                std::chrono::milliseconds::zero()
+            };
         }
         return {JobStartCode::kOk, "Job 已接纳", jobId, m_jobRegistry.ResultRetention()};
     }
@@ -275,28 +290,35 @@ void JobService::Dispatch(ExecutionInvocation invocation, JobTimePoint deadline,
     };
     std::shared_ptr<DispatchCall> call;
     try {
-        auto reserved = m_workerService.ReserveWorker(execution_contract::MakePluginSelection(invocation),
-                                                      invocation.request.input.data.size(), invocation.maxResultBytes);
+        auto reserved = m_workerService.ReserveWorker(
+            execution_contract::MakePluginSelection(invocation), invocation.request.input.data.size(),
+            invocation.maxResultBytes
+        );
         if (std::holds_alternative<ReserveFailure>(reserved)) {
             const bool missing = std::get<ReserveFailure>(reserved) == ReserveFailure::kNotFound;
-            done(ExecutionOutcome::Failed(missing ? ExecutionCode::kNotFound : ExecutionCode::kUnavailable,
-                                          missing ? "精确发布的可用实现已离线" : "支持该发布的 Worker 在途容量已满"));
+            done(ExecutionOutcome::Failed(
+                missing ? ExecutionCode::kNotFound : ExecutionCode::kUnavailable,
+                missing ? "精确发布的可用实现已离线" : "支持该发布的 Worker 在途容量已满"
+            ));
             return;
         }
         call = std::make_shared<DispatchCall>(done, std::get<WorkerReservation>(std::move(reserved)), m_workerService);
-        m_executionPort.execute(call->target, std::move(invocation), deadline,
-                                [call](ExecutionOutcome outcome) { call->Complete(std::move(outcome)); });
+        m_executionPort.execute(call->target, std::move(invocation), deadline, [call](ExecutionOutcome outcome) {
+            call->Complete(std::move(outcome));
+        });
     } catch (const std::exception& error) {
-        auto failure = ExecutionOutcome::Failed(ExecutionCode::kInternal, "Job 发起异常：" + std::string(error.what()),
-                                                {}, std::nullopt, call != nullptr);
+        auto failure = ExecutionOutcome::Failed(
+            ExecutionCode::kInternal, "Job 发起异常：" + std::string(error.what()), {}, std::nullopt, call != nullptr
+        );
         if (call) {
             call->Complete(std::move(failure));
         } else {
             done(std::move(failure));
         }
     } catch (...) {
-        auto failure = ExecutionOutcome::Failed(ExecutionCode::kInternal, "Job 发起发生未知异常", {}, std::nullopt,
-                                                call != nullptr);
+        auto failure = ExecutionOutcome::Failed(
+            ExecutionCode::kInternal, "Job 发起发生未知异常", {}, std::nullopt, call != nullptr
+        );
         if (call) {
             call->Complete(std::move(failure));
         } else {

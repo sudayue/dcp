@@ -36,12 +36,16 @@ int main(int argc, char* argv[])
 
     dcp::WorkerApp app(processConfig.appOptions);
     if (!app.Start()) {
-        ERRLOG("Worker 启动失败：master=%s endpoint=%s", processConfig.appOptions.masterControlAddress.c_str(),
-               processConfig.appOptions.workerEndpoint.c_str());
+        ERRLOG(
+            "Worker 启动失败：master=%s endpoint=%s", processConfig.appOptions.masterControlAddress.c_str(),
+            processConfig.appOptions.workerEndpoint.c_str()
+        );
         return 1;
     }
-    INFOLOG("worker started. master=%s:%s", processConfig.appOptions.masterControlAddress.c_str(),
-            processConfig.appOptions.workerEndpoint.c_str());
+    INFOLOG(
+        "worker started. master=%s:%s", processConfig.appOptions.masterControlAddress.c_str(),
+        processConfig.appOptions.workerEndpoint.c_str()
+    );
 
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
     app.RunUntilAskedToQuit();

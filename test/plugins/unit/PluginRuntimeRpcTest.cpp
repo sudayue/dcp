@@ -71,9 +71,9 @@ protected:
         m_descriptor.displayName = "字节回显测试插件";
         m_descriptor.version = "1.0";
         m_descriptor.packageDigest.assign(64, 'a');
-        m_descriptor.operations = {{"echo.copy",
-                                    {"test.input", 1, PayloadEncoding::kProtobuf},
-                                    {"test.output", 1, PayloadEncoding::kProtobuf}}};
+        m_descriptor.operations = {
+            {"echo.copy", {"test.input", 1, PayloadEncoding::kProtobuf}, {"test.output", 1, PayloadEncoding::kProtobuf}}
+        };
         m_descriptor.limits.maxRunning = 1;
         m_descriptor.limits.maxQueued = 1;
         m_descriptor.limits.maxQueuedBytes = 1024;
@@ -121,7 +121,8 @@ protected:
         ExecutionInvocation invocation;
         invocation.target = {m_descriptor.pluginId, m_descriptor.version, m_descriptor.packageDigest};
         invocation.request = {
-            GenerateUuidV4(), "echo.copy", {"test.input", 1, PayloadEncoding::kProtobuf, std::move(bytes)}};
+            GenerateUuidV4(), "echo.copy", {"test.input", 1, PayloadEncoding::kProtobuf, std::move(bytes)}
+        };
         invocation.remainingTimeoutMs = 1000;
         invocation.maxResultBytes = 1024;
         return invocation;
@@ -146,9 +147,10 @@ protected:
 
     ExecutionOutcome Decode(execution::v3::ExecuteResponse response, const ExecutionInvocation& invocation) const
     {
-        return protocol::ReadOutcome(std::move(response), invocation.request.requestId,
-                                     execution_contract::MakePluginSelection(invocation),
-                                     m_descriptor.operations.front().output, invocation.maxResultBytes);
+        return protocol::ReadOutcome(
+            std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
+            m_descriptor.operations.front().output, invocation.maxResultBytes
+        );
     }
 
     PluginDescriptor m_descriptor;
@@ -213,12 +215,14 @@ TEST_F(PluginRuntimeRpcTest, RejectsUnsupportedOperationSchemaAndProtocol)
 {
     auto invocation = Invocation("opaque");
     invocation.request.operation = "echo.unknown";
-    EXPECT_EQ(Decode(Call(Request(invocation, m_runtime->InstanceId())), invocation).Code(),
-              ExecutionCode::kInvalidArgument);
+    EXPECT_EQ(
+        Decode(Call(Request(invocation, m_runtime->InstanceId())), invocation).Code(), ExecutionCode::kInvalidArgument
+    );
     invocation = Invocation("opaque");
     invocation.request.input.schemaVersion = 2;
-    EXPECT_EQ(Decode(Call(Request(invocation, m_runtime->InstanceId())), invocation).Code(),
-              ExecutionCode::kInvalidArgument);
+    EXPECT_EQ(
+        Decode(Call(Request(invocation, m_runtime->InstanceId())), invocation).Code(), ExecutionCode::kInvalidArgument
+    );
     auto request = Request(invocation, m_runtime->InstanceId());
     request.set_protocol_version(2);
     EXPECT_EQ(Decode(Call(request), invocation).Code(), ExecutionCode::kInvalidArgument);

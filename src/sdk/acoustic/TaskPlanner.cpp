@@ -17,8 +17,9 @@ std::optional<CalculationError> ValidateRequest(const TlRequest& request)
         !std::isfinite(request.maxRangeM) || request.maxRangeM <= 0.0 || request.maxRangeM > 1000000.0 ||
         !std::isfinite(request.rangeStepM) || request.rangeStepM <= 0.0 || !std::isfinite(request.depthStepM) ||
         request.depthStepM <= 0.0 || request.bearingsDeg.empty() || request.bearingsDeg.size() > 64 ||
-        !std::all_of(request.bearingsDeg.begin(), request.bearingsDeg.end(),
-                     [](double value) { return std::isfinite(value); })) {
+        !std::all_of(request.bearingsDeg.begin(), request.bearingsDeg.end(), [](double value) {
+            return std::isfinite(value);
+        })) {
         return invalid("坐标、频率、范围、网格或方位数量无效；首期最多 64 个方位");
     }
     if (request.mode != CalculationMode::kSingle && request.mode != CalculationMode::kAct &&
@@ -60,8 +61,9 @@ std::optional<CalculationError> ValidateRequest(const TlRequest& request)
     return std::nullopt;
 }
 
-std::variant<std::vector<PlannedTask>, CalculationError> PlanTasks(const TlRequest& request, double maximumDepthM,
-                                                                   std::size_t maxResultBytes)
+std::variant<std::vector<PlannedTask>, CalculationError> PlanTasks(
+    const TlRequest& request, double maximumDepthM, std::size_t maxResultBytes
+)
 {
     if (const auto failure = ValidateRequest(request)) {
         return *failure;

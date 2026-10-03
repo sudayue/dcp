@@ -20,11 +20,11 @@ public:
      * @param applyObservation 是否应用已借用的观测；SDK 单源分支传 false，不复制或校验被忽略观测。
      * @return 自有准备结果或明确失败；范围、步长和深度均为米。
      */
-    std::variant<PreparedEnvironment, PreparationFailure> Prepare(const environment::GeographicSection& section,
-                                                                  const EnvironmentOptions& options, double rangeStepM,
-                                                                  double depthStepM, SolverParameters solver,
-                                                                  const std::vector<double>& sourceDepthsM,
-                                                                  bool applyObservation = true);
+    std::variant<PreparedEnvironment, PreparationFailure> Prepare(
+        const environment::GeographicSection& section, const EnvironmentOptions& options, double rangeStepM,
+        double depthStepM, SolverParameters solver, const std::vector<double>& sourceDepthsM,
+        bool applyObservation = true
+    );
 
 private:
     environment::EnvironmentReader& m_reader;

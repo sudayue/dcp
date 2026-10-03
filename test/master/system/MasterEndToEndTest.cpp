@@ -62,16 +62,20 @@ public:
                m_server.Start("127.0.0.1:0", nullptr) == 0;
     }
     std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
-    void WorkerProbe(google::protobuf::RpcController*, const worker::v3::WorkerProbeRequest*,
-                     worker::v3::WorkerProbeResponse* response, google::protobuf::Closure* done) override
+    void WorkerProbe(
+        google::protobuf::RpcController*, const worker::v3::WorkerProbeRequest*,
+        worker::v3::WorkerProbeResponse* response, google::protobuf::Closure* done
+    ) override
     {
         brpc::ClosureGuard guard(done);
         response->set_protocol_version(3);
         response->set_instance_id(instanceId);
         response->set_capacity(1);
     }
-    void Execute(google::protobuf::RpcController* controller, const execution::v3::ExecuteRequest* request,
-                 execution::v3::ExecuteResponse* response, google::protobuf::Closure* done) override
+    void Execute(
+        google::protobuf::RpcController* controller, const execution::v3::ExecuteRequest* request,
+        execution::v3::ExecuteResponse* response, google::protobuf::Closure* done
+    ) override
     {
         brpc::ClosureGuard guard(done);
         std::string error;
@@ -80,10 +84,11 @@ public:
             static_cast<brpc::Controller*>(controller)->SetFailed("测试输入无效");
             return;
         }
-        protocol::WriteOutcome(request->request_id(), execution_contract::MakePluginSelection(*invocation),
-                               descriptor.operations.front().output, pluginInstanceId,
-                               execution_contract::ExecutionOutcome::Succeeded(invocation->request.input.data),
-                               response);
+        protocol::WriteOutcome(
+            request->request_id(), execution_contract::MakePluginSelection(*invocation),
+            descriptor.operations.front().output, pluginInstanceId,
+            execution_contract::ExecutionOutcome::Succeeded(invocation->request.input.data), response
+        );
     }
     bool Register(int controlPort)
     {

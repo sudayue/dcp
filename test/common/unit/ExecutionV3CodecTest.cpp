@@ -26,9 +26,11 @@ PluginDescriptor MakeDescriptor()
     value.displayName = "二进制合同验证";
     value.version = "1.0";
     value.packageDigest = std::string(64, 'a');
-    value.operations = {{"test.echo",
-                         {"test.echo.input", 1, PayloadEncoding::kProtobuf},
-                         {"test.echo.result", 1, PayloadEncoding::kProtobuf}}};
+    value.operations = {
+        {"test.echo",
+         {"test.echo.input", 1, PayloadEncoding::kProtobuf},
+         {"test.echo.result", 1, PayloadEncoding::kProtobuf}}
+    };
     return value;
 }
 
@@ -38,7 +40,8 @@ ExecutionInvocation MakeInvocation()
     ExecutionInvocation value;
     value.target = {descriptor.pluginId, descriptor.version, descriptor.packageDigest};
     value.request = {
-        "request-1", "test.echo", {"test.echo.input", 1, PayloadEncoding::kProtobuf, std::string("\0\xff\x80\x12", 4)}};
+        "request-1", "test.echo", {"test.echo.input", 1, PayloadEncoding::kProtobuf, std::string("\0\xff\x80\x12", 4)}
+    };
     value.remainingTimeoutMs = 1000;
     value.maxResultBytes = 1024;
     return value;
@@ -116,8 +119,10 @@ TEST(ExecutionV3CodecTest, SuccessPreservesTypedBytesAndActualInstanceReceipt)
     const auto selection = execution_contract::MakePluginSelection(invocation);
     const PayloadSchema output{"test.echo.result", 1, PayloadEncoding::kProtobuf};
     execution::v3::ExecuteResponse response;
-    WriteOutcome(invocation.request.requestId, selection, output, kInstanceId,
-                 ExecutionOutcome::Succeeded(invocation.request.input.data), &response);
+    WriteOutcome(
+        invocation.request.requestId, selection, output, kInstanceId,
+        ExecutionOutcome::Succeeded(invocation.request.input.data), &response
+    );
     EXPECT_EQ(response.outcome_case(), execution::v3::ExecuteResponse::kResult);
     EXPECT_FALSE(response.has_error());
     const auto outcome = ReadOutcome(std::move(response), invocation.request.requestId, selection, output, 1024);
@@ -141,8 +146,10 @@ TEST(ExecutionV3CodecTest, ErrorHasNoResultAndPreservesExternalCodeUncertaintyAn
     const PayloadSchema output{"test.echo.result", 1, PayloadEncoding::kProtobuf};
     const std::string diagnostics("\0\xff\x80", 3);
     execution::v3::ExecuteResponse response;
-    WriteOutcome(invocation.request.requestId, selection, output, kInstanceId,
-                 ExecutionOutcome::Failed(ExecutionCode::kTimeout, "算法仍可能继续", diagnostics, 17, true), &response);
+    WriteOutcome(
+        invocation.request.requestId, selection, output, kInstanceId,
+        ExecutionOutcome::Failed(ExecutionCode::kTimeout, "算法仍可能继续", diagnostics, 17, true), &response
+    );
     EXPECT_EQ(response.outcome_case(), execution::v3::ExecuteResponse::kError);
     EXPECT_FALSE(response.has_result());
     const auto outcome = ReadOutcome(std::move(response), invocation.request.requestId, selection, output, 1024);
@@ -159,8 +166,10 @@ TEST(ExecutionV3CodecTest, ChangedReleaseWrongCorrelationMissingOutcomeAndOversi
     const auto selection = execution_contract::MakePluginSelection(invocation);
     const PayloadSchema output{"test.echo.result", 1, PayloadEncoding::kProtobuf};
     execution::v3::ExecuteResponse response;
-    WriteOutcome(invocation.request.requestId, selection, output, kInstanceId,
-                 ExecutionOutcome::Succeeded(std::string(4, 'x')), &response);
+    WriteOutcome(
+        invocation.request.requestId, selection, output, kInstanceId, ExecutionOutcome::Succeeded(std::string(4, 'x')),
+        &response
+    );
     const auto valid = response;
     response.mutable_result()->mutable_target()->set_package_digest(std::string(64, 'b'));
     EXPECT_FALSE(ReadOutcome(response, invocation.request.requestId, selection, output, 1024).IsSucceeded());
@@ -179,8 +188,10 @@ TEST(ExecutionV3CodecTest, WrongExecutorOutputSchemaCannotBecomeSuccessfulWireDa
     const auto selection = execution_contract::MakePluginSelection(invocation);
     const PayloadSchema output{"test.echo.result", 1, PayloadEncoding::kProtobuf};
     execution::v3::ExecuteResponse response;
-    WriteOutcome(invocation.request.requestId, selection, output, kInstanceId,
-                 ExecutionOutcome::Succeeded({"wrong.result", 1, PayloadEncoding::kProtobuf, "unexpected"}), &response);
+    WriteOutcome(
+        invocation.request.requestId, selection, output, kInstanceId,
+        ExecutionOutcome::Succeeded({"wrong.result", 1, PayloadEncoding::kProtobuf, "unexpected"}), &response
+    );
     EXPECT_TRUE(response.has_error());
     EXPECT_FALSE(response.has_result());
 }

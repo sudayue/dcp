@@ -37,42 +37,53 @@ void RequireAxis(const std::vector<double>& axis, std::size_t minimum)
 }
 void RequireMaterial(const environment::BottomMaterial& material)
 {
-    Require(std::isfinite(material.compressionalSpeedMps) && material.compressionalSpeedMps > 0.0 &&
-                material.compressionalSpeedMps <= 20000.0 && std::isfinite(material.shearSpeedMps) &&
-                material.shearSpeedMps >= 0.0 && material.shearSpeedMps <= 20000.0 &&
-                std::isfinite(material.densityGPerCm3) && material.densityGPerCm3 > 0.0 &&
-                material.densityGPerCm3 <= 100.0 && std::isfinite(material.compressionalAttenuationDbPerWavelength) &&
-                material.compressionalAttenuationDbPerWavelength >= 0.0 &&
-                std::isfinite(material.shearAttenuationDbPerWavelength) &&
-                material.shearAttenuationDbPerWavelength >= 0.0,
-            "显式半空间底质参数无效");
+    Require(
+        std::isfinite(material.compressionalSpeedMps) && material.compressionalSpeedMps > 0.0 &&
+            material.compressionalSpeedMps <= 20000.0 && std::isfinite(material.shearSpeedMps) &&
+            material.shearSpeedMps >= 0.0 && material.shearSpeedMps <= 20000.0 &&
+            std::isfinite(material.densityGPerCm3) && material.densityGPerCm3 > 0.0 &&
+            material.densityGPerCm3 <= 100.0 && std::isfinite(material.compressionalAttenuationDbPerWavelength) &&
+            material.compressionalAttenuationDbPerWavelength >= 0.0 &&
+            std::isfinite(material.shearAttenuationDbPerWavelength) && material.shearAttenuationDbPerWavelength >= 0.0,
+        "显式半空间底质参数无效"
+    );
 }
 void ValidateTask(const SectionTask& task)
 {
-    Require(!task.calculationId.empty() && task.calculationId.size() <= 128 && !task.taskId.empty() &&
-                task.taskId.size() <= 128,
-            "计算和断面标识必须非空且不超过 128 字节");
-    Require(std::isfinite(task.frequencyHz) && task.frequencyHz > 0.0 && task.frequencyHz <= 1000000.0 &&
-                std::isfinite(task.bearingDeg) && std::isfinite(task.sourceDepthM) && task.sourceDepthM > 0.0,
-            "声源频率、方位或深度无效");
+    Require(
+        !task.calculationId.empty() && task.calculationId.size() <= 128 && !task.taskId.empty() &&
+            task.taskId.size() <= 128,
+        "计算和断面标识必须非空且不超过 128 字节"
+    );
+    Require(
+        std::isfinite(task.frequencyHz) && task.frequencyHz > 0.0 && task.frequencyHz <= 1000000.0 &&
+            std::isfinite(task.bearingDeg) && std::isfinite(task.sourceDepthM) && task.sourceDepthM > 0.0,
+        "声源频率、方位或深度无效"
+    );
     const auto& grid = task.grid;
-    Require(grid.rangeCount > 0 && grid.depthCount > 0 && grid.rangeCount <= kMaxCells &&
-                grid.depthCount <= kMaxCells / grid.rangeCount,
-            "接收网格为空或超过 2097152 点");
-    Require(std::isfinite(grid.startRangeM) && std::isfinite(grid.endRangeM) && grid.startRangeM >= 0.0 &&
-                grid.endRangeM >= grid.startRangeM && grid.endRangeM <= 10000000.0 &&
-                (grid.rangeCount == 1 || grid.endRangeM > grid.startRangeM) && std::isfinite(grid.startDepthM) &&
-                std::isfinite(grid.endDepthM) && grid.startDepthM >= 0.0 && grid.endDepthM >= grid.startDepthM &&
-                grid.endDepthM <= 100000.0 && (grid.depthCount == 1 || grid.endDepthM > grid.startDepthM),
-            "接收网格坐标无效");
+    Require(
+        grid.rangeCount > 0 && grid.depthCount > 0 && grid.rangeCount <= kMaxCells &&
+            grid.depthCount <= kMaxCells / grid.rangeCount,
+        "接收网格为空或超过 2097152 点"
+    );
+    Require(
+        std::isfinite(grid.startRangeM) && std::isfinite(grid.endRangeM) && grid.startRangeM >= 0.0 &&
+            grid.endRangeM >= grid.startRangeM && grid.endRangeM <= 10000000.0 &&
+            (grid.rangeCount == 1 || grid.endRangeM > grid.startRangeM) && std::isfinite(grid.startDepthM) &&
+            std::isfinite(grid.endDepthM) && grid.startDepthM >= 0.0 && grid.endDepthM >= grid.startDepthM &&
+            grid.endDepthM <= 100000.0 && (grid.depthCount == 1 || grid.endDepthM > grid.startDepthM),
+        "接收网格坐标无效"
+    );
     const auto& solver = task.solver;
-    Require(solver.rayCount >= 2 && solver.rayCount <= kMaxRays && std::isfinite(solver.minLaunchAngleDeg) &&
-                std::isfinite(solver.maxLaunchAngleDeg) && solver.minLaunchAngleDeg >= -180.0 &&
-                solver.maxLaunchAngleDeg <= 180.0 && solver.maxLaunchAngleDeg > solver.minLaunchAngleDeg &&
-                std::isfinite(solver.stepM) && solver.stepM >= 0.0 && std::isfinite(solver.boxRangeM) &&
-                solver.boxRangeM > grid.endRangeM && solver.boxRangeM <= 10000000.0 &&
-                std::isfinite(solver.boxDepthM) && solver.boxDepthM > grid.endDepthM && solver.boxDepthM <= 100000.0,
-            "射线、步长或计算箱体参数无效");
+    Require(
+        solver.rayCount >= 2 && solver.rayCount <= kMaxRays && std::isfinite(solver.minLaunchAngleDeg) &&
+            std::isfinite(solver.maxLaunchAngleDeg) && solver.minLaunchAngleDeg >= -180.0 &&
+            solver.maxLaunchAngleDeg <= 180.0 && solver.maxLaunchAngleDeg > solver.minLaunchAngleDeg &&
+            std::isfinite(solver.stepM) && solver.stepM >= 0.0 && std::isfinite(solver.boxRangeM) &&
+            solver.boxRangeM > grid.endRangeM && solver.boxRangeM <= 10000000.0 && std::isfinite(solver.boxDepthM) &&
+            solver.boxDepthM > grid.endDepthM && solver.boxDepthM <= 100000.0,
+        "射线、步长或计算箱体参数无效"
+    );
     const auto& environment = task.environment;
     const auto& sound = environment.soundSpeed;
     RequireAxis(sound.depthM, 2);
@@ -80,11 +91,15 @@ void ValidateTask(const SectionTask& task)
         RequireAxis(sound.rangeM, 2);
         Require(sound.rangeM.front() <= 0.0 && sound.rangeM.back() >= solver.boxRangeM, "二维声速轴未覆盖传播箱体");
     }
-    Require(!sound.rangeM.empty() || solver.soundSpeedInterpolation != SoundSpeedInterpolation::kQuadratic,
-            "二维插值要求距离声速矩阵");
+    Require(
+        !sound.rangeM.empty() || solver.soundSpeedInterpolation != SoundSpeedInterpolation::kQuadratic,
+        "二维插值要求距离声速矩阵"
+    );
     const auto columns = std::max<std::size_t>(1, sound.rangeM.size());
-    Require(columns <= kMaxCells / sound.depthM.size() && sound.speedMps.size() == sound.depthM.size() * columns,
-            "声速矩阵与独立坐标轴不一致或超出容量");
+    Require(
+        columns <= kMaxCells / sound.depthM.size() && sound.speedMps.size() == sound.depthM.size() * columns,
+        "声速矩阵与独立坐标轴不一致或超出容量"
+    );
     for (const auto value : sound.speedMps) {
         Require(std::isfinite(value) && value > 0.0 && value <= 20000.0, "声速矩阵含无效值");
     }
@@ -93,25 +108,31 @@ void ValidateTask(const SectionTask& task)
         Require(bathymetry.waterDepthM.size() == 1, "常量水深必须只有一个深度值");
     } else {
         RequireAxis(bathymetry.rangeM, 2);
-        Require(bathymetry.waterDepthM.size() == bathymetry.rangeM.size() && bathymetry.rangeM.front() <= 0.0 &&
-                    bathymetry.rangeM.back() >= grid.endRangeM,
-                "地形剖面维度或覆盖范围无效");
+        Require(
+            bathymetry.waterDepthM.size() == bathymetry.rangeM.size() && bathymetry.rangeM.front() <= 0.0 &&
+                bathymetry.rangeM.back() >= grid.endRangeM,
+            "地形剖面维度或覆盖范围无效"
+        );
     }
     for (const auto value : bathymetry.waterDepthM) {
         Require(std::isfinite(value) && value > 0.0 && value <= 100000.0, "地形剖面必须为正海水深度");
     }
-    Require(sound.depthM.front() <= 0.0 &&
-                sound.depthM.back() >= *std::max_element(bathymetry.waterDepthM.begin(), bathymetry.waterDepthM.end()),
-            "声速深度轴未覆盖海水边界");
+    Require(
+        sound.depthM.front() <= 0.0 &&
+            sound.depthM.back() >= *std::max_element(bathymetry.waterDepthM.begin(), bathymetry.waterDepthM.end()),
+        "声速深度轴未覆盖海水边界"
+    );
     Require(task.sourceDepthM < bathymetry.waterDepthM.front(), "声源落在海底或海底以下");
     Require(!environment.bottomMaterials.empty(), "必须显式提供底质，不能使用隐式默认值");
     if (environment.bottomRangeM.empty()) {
         Require(environment.bottomMaterials.size() == 1, "常量底质只能有一组材料参数");
     } else {
         RequireAxis(environment.bottomRangeM, 2);
-        Require(environment.bottomRangeM == bathymetry.rangeM &&
-                    environment.bottomMaterials.size() == environment.bottomRangeM.size(),
-                "首期底质剖面须与地形采样轴一一对应");
+        Require(
+            environment.bottomRangeM == bathymetry.rangeM &&
+                environment.bottomMaterials.size() == environment.bottomRangeM.size(),
+            "首期底质剖面须与地形采样轴一一对应"
+        );
     }
     for (const auto& material : environment.bottomMaterials) {
         RequireMaterial(material);
@@ -119,18 +140,22 @@ void ValidateTask(const SectionTask& task)
     const auto& array = solver.verticalArray;
     if (array.enabled) {
         const auto count = array.elementDepthsM.empty() ? array.elementCount : array.elementDepthsM.size();
-        Require(count >= 1 && count <= kMaxElements && std::isfinite(array.elementSpacingM) &&
-                    array.elementSpacingM > 0.0 && std::isfinite(array.steeringAngleDeg) &&
-                    (array.phaseSign == -1 || array.phaseSign == 1),
-                "垂直阵参数无效");
+        Require(
+            count >= 1 && count <= kMaxElements && std::isfinite(array.elementSpacingM) &&
+                array.elementSpacingM > 0.0 && std::isfinite(array.steeringAngleDeg) &&
+                (array.phaseSign == -1 || array.phaseSign == 1),
+            "垂直阵参数无效"
+        );
         for (std::size_t index = 0; index < count; ++index) {
             const auto depth =
                 array.elementDepthsM.empty()
                     ? task.sourceDepthM +
                           (static_cast<double>(index) - 0.5 * static_cast<double>(count - 1)) * array.elementSpacingM
                     : array.elementDepthsM[index];
-            Require(std::isfinite(depth) && depth > 0.0 && depth < bathymetry.waterDepthM.front(),
-                    "垂直阵阵元落在海面或海底之外");
+            Require(
+                std::isfinite(depth) && depth > 0.0 && depth < bathymetry.waterDepthM.front(),
+                "垂直阵阵元落在海面或海底之外"
+            );
         }
     }
 }
@@ -169,12 +194,17 @@ engine::HSInfo2 MaterialAt(const environment::BottomMaterial& material, double d
     output.cS = engine::ComplexSoundSpeed(output.betaR, output.betaI, params.freqinfo->freq, params.attenUnit);
     return output;
 }
-void SetBoundary(engine::EngineParameters& params, const EnvironmentSection& environment,
-                 const SolverParameters& solver)
+void SetBoundary(
+    engine::EngineParameters& params, const EnvironmentSection& environment, const SolverParameters& solver
+)
 {
-    params.attenUnit = MapEnum(solver.absorptionModel, std::array{engine::AttenuationMode::kDbPerWavelength,
-                                                                  engine::AttenuationMode::kDbPerLambdaThorpe,
-                                                                  engine::AttenuationMode::kDbPerLambdaFrancGarr});
+    params.attenUnit = MapEnum(
+        solver.absorptionModel,
+        std::array{
+            engine::AttenuationMode::kDbPerWavelength, engine::AttenuationMode::kDbPerLambdaThorpe,
+            engine::AttenuationMode::kDbPerLambdaFrancGarr
+        }
+    );
     params.ft = 1000.0;
     params.bdry->top.hs.depth = 0.0;
     auto& bottom = params.bdry->bot.hs;
@@ -223,8 +253,9 @@ FastAcousticInput::~FastAcousticInput() = default;
 FastAcousticInput::FastAcousticInput(FastAcousticInput&&) noexcept = default;
 FastAcousticInput& FastAcousticInput::operator=(FastAcousticInput&&) noexcept = default;
 
-std::variant<FastAcousticInput, SolverFailure> FastAcousticInput::Prepare(const SectionTask& task,
-                                                                          std::size_t maxWorkBytes)
+std::variant<FastAcousticInput, SolverFailure> FastAcousticInput::Prepare(
+    const SectionTask& task, std::size_t maxWorkBytes
+)
 {
     try {
         ValidateTask(task);
@@ -260,18 +291,25 @@ std::variant<FastAcousticInput, SolverFailure> FastAcousticInput::Prepare(const 
         using Run = engine::RunMode;
         using Ssp = engine::SspMode;
         auto& beam = impl->beam;
-        beam.beamType.SetBeamType(
-            MapEnum(task.solver.beamType,
-                    std::array{BeamKind::kGeometricCartesian, BeamKind::kGeometricRayCentered,
-                               BeamKind::kGaussianCartesian, BeamKind::kGaussianRayCentered, BeamKind::kGaussianSimple,
-                               BeamKind::kCervenyCartesian, BeamKind::kCervenyRayCentered}));
-        beam.beamType.SetBeamWidthType(
-            MapEnum(task.solver.beamWidth,
-                    std::array{Width::kMinimum, Width::kSpaceFilling, Width::kWKB, Width::kCerveny, Width::kNone}));
+        beam.beamType.SetBeamType(MapEnum(
+            task.solver.beamType,
+            std::array{
+                BeamKind::kGeometricCartesian, BeamKind::kGeometricRayCentered, BeamKind::kGaussianCartesian,
+                BeamKind::kGaussianRayCentered, BeamKind::kGaussianSimple, BeamKind::kCervenyCartesian,
+                BeamKind::kCervenyRayCentered
+            }
+        ));
+        beam.beamType.SetBeamWidthType(MapEnum(
+            task.solver.beamWidth,
+            std::array{Width::kMinimum, Width::kSpaceFilling, Width::kWKB, Width::kCerveny, Width::kNone}
+        ));
         beam.beamType.SetBeamCurvatureType(
-            MapEnum(task.solver.beamCurvature, std::array{Curvature::kSingle, Curvature::kDouble, Curvature::kZero}));
-        beam.beamType.SetBeamShiftType(task.solver.beamShift ? engine::BeamOptions::BeamShiftKind::kShift
-                                                             : engine::BeamOptions::BeamShiftKind::kNone);
+            MapEnum(task.solver.beamCurvature, std::array{Curvature::kSingle, Curvature::kDouble, Curvature::kZero})
+        );
+        beam.beamType.SetBeamShiftType(
+            task.solver.beamShift ? engine::BeamOptions::BeamShiftKind::kShift
+                                  : engine::BeamOptions::BeamShiftKind::kNone
+        );
         beam.runType = MapEnum(task.solver.fieldMode, std::array{Run::kIncoherent, Run::kCoherent, Run::kSemiCoherent});
         beam.sourceType = engine::SourceMode::kPoint;
         beam.gridType = engine::GridMode::kRectangular;
@@ -312,8 +350,10 @@ std::variant<FastAcousticInput, SolverFailure> FastAcousticInput::Prepare(const 
         pos.nSz = static_cast<int>(pos.sz.size());
         auto& angles = impl->angles;
         angles.nalpha = static_cast<int>(task.solver.rayCount);
-        engine::Linspace(static_cast<float>(task.solver.minLaunchAngleDeg),
-                         static_cast<float>(task.solver.maxLaunchAngleDeg), angles.nalpha, angles.alpha);
+        engine::Linspace(
+            static_cast<float>(task.solver.minLaunchAngleDeg), static_cast<float>(task.solver.maxLaunchAngleDeg),
+            angles.nalpha, angles.alpha
+        );
         for (Eigen::Index index = 0; index < angles.alpha.size(); ++index) {
             angles.alpha[index] *= engine::kDegRad;
         }
@@ -327,12 +367,17 @@ std::variant<FastAcousticInput, SolverFailure> FastAcousticInput::Prepare(const 
         sound.alphaI = engine::VectorXd::Zero(sound.nPts);
         sound.betaR = engine::VectorXd::Zero(sound.nPts);
         sound.betaI = engine::VectorXd::Zero(sound.nPts);
-        sound.attenUnit =
-            MapEnum(task.solver.absorptionModel,
-                    std::array{engine::AttenuationMode::kDbPerWavelength, engine::AttenuationMode::kDbPerLambdaThorpe,
-                               engine::AttenuationMode::kDbPerLambdaFrancGarr});
-        sound.type = MapEnum(task.solver.soundSpeedInterpolation,
-                             std::array{Ssp::kLinear, Ssp::kN2Linear, Ssp::kPchip, Ssp::kCubic, Ssp::kQuad});
+        sound.attenUnit = MapEnum(
+            task.solver.absorptionModel,
+            std::array{
+                engine::AttenuationMode::kDbPerWavelength, engine::AttenuationMode::kDbPerLambdaThorpe,
+                engine::AttenuationMode::kDbPerLambdaFrancGarr
+            }
+        );
+        sound.type = MapEnum(
+            task.solver.soundSpeedInterpolation,
+            std::array{Ssp::kLinear, Ssp::kN2Linear, Ssp::kPchip, Ssp::kCubic, Ssp::kQuad}
+        );
         if (environmentSound.rangeM.empty()) {
             sound.nr = 1;
             sound.alphaR = ToEigen(environmentSound.speedMps);
@@ -352,11 +397,17 @@ std::variant<FastAcousticInput, SolverFailure> FastAcousticInput::Prepare(const 
             sound.alphaR = sound.cMat.col(0);
         }
         SetBoundary(params, task.environment, task.solver);
-        params.bdry->bot.hs.bc = MapEnum(task.solver.bottomBoundary, std::array{engine::BoundaryCondition::kHalfSpace,
-                                                                                engine::BoundaryCondition::kVacuum,
-                                                                                engine::BoundaryCondition::kRigid});
-        params.bdry->top.hs.bc = MapEnum(task.solver.surfaceBoundary, std::array{engine::BoundaryCondition::kVacuum,
-                                                                                 engine::BoundaryCondition::kRigid});
+        params.bdry->bot.hs.bc = MapEnum(
+            task.solver.bottomBoundary,
+            std::array{
+                engine::BoundaryCondition::kHalfSpace, engine::BoundaryCondition::kVacuum,
+                engine::BoundaryCondition::kRigid
+            }
+        );
+        params.bdry->top.hs.bc = MapEnum(
+            task.solver.surfaceBoundary,
+            std::array{engine::BoundaryCondition::kVacuum, engine::BoundaryCondition::kRigid}
+        );
         if (std::abs(beam.deltas) < 1e-6) {
             beam.deltas = (pos.rz[pos.nRz - 1] - params.bdry->top.hs.depth) / 10.0f;
             Require(beam.deltas > 0.0, "自动步长要求接收深度终点大于海面");

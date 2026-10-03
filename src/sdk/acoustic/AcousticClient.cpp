@@ -63,8 +63,9 @@ std::optional<CalculationError> ValidateOptions(const ClientOptions& options)
                          });
     const bool validVersion =
         !options.version || (!options.version->empty() && options.version->size() <= 128 &&
-                             std::all_of(options.version->begin(), options.version->end(),
-                                         [](unsigned char value) { return value > 32 && value < 127; }));
+                             std::all_of(options.version->begin(), options.version->end(), [](unsigned char value) {
+                                 return value > 32 && value < 127;
+                             }));
     const bool validDigest = !options.packageDigest ||
                              (options.packageDigest->size() == 64 &&
                               std::all_of(options.packageDigest->begin(), options.packageDigest->end(), [](char value) {
@@ -109,9 +110,10 @@ struct ActiveJob
     std::size_t resultBudget;
 };
 
-CalculateOutcome RunCalculation(const TlRequest& request, const ClientOptions& options,
-                                environment::EnvironmentReader& reader, const ProgressCallback& callback,
-                                CalculationDeadline deadline)
+CalculateOutcome RunCalculation(
+    const TlRequest& request, const ClientOptions& options, environment::EnvironmentReader& reader,
+    const ProgressCallback& callback, CalculationDeadline deadline
+)
 {
     if (const auto error = ValidateRequest(request)) {
         return *error;
@@ -132,8 +134,10 @@ CalculateOutcome RunCalculation(const TlRequest& request, const ClientOptions& o
         try {
             callback(progress);
         } catch (const std::exception& error) {
-            noteFailure({CalculationErrorCode::kCallbackFailed,
-                         std::string("进度回调失败：") + std::string(std::string_view(error.what()).substr(0, 4096))});
+            noteFailure(
+                {CalculationErrorCode::kCallbackFailed,
+                 std::string("进度回调失败：") + std::string(std::string_view(error.what()).substr(0, 4096))}
+            );
         } catch (...) {
             noteFailure({CalculationErrorCode::kCallbackFailed, "进度回调抛出未知异常"});
         }
@@ -192,10 +196,12 @@ CalculateOutcome RunCalculation(const TlRequest& request, const ClientOptions& o
                 } else {
                     depths = {request.transmitDepthM, request.receiveDepthM};
                 }
-                auto outcome = preparer.Prepare({request.longitudeDeg, request.latitudeDeg,
-                                                 request.bearingsDeg[item.sectionIndex], request.maxRangeM},
-                                                request.environment, request.rangeStepM, request.depthStepM,
-                                                request.solver, depths, request.mode != CalculationMode::kSingle);
+                auto outcome = preparer.Prepare(
+                    {request.longitudeDeg, request.latitudeDeg, request.bearingsDeg[item.sectionIndex],
+                     request.maxRangeM},
+                    request.environment, request.rangeStepM, request.depthStepM, request.solver, depths,
+                    request.mode != CalculationMode::kSingle
+                );
                 if (const auto* error = std::get_if<PreparationFailure>(&outcome)) {
                     noteFailure(PreparationError(*error), next);
                     break;
@@ -206,8 +212,9 @@ CalculateOutcome RunCalculation(const TlRequest& request, const ClientOptions& o
                 }
                 preparedSection = item.sectionIndex;
                 if (EnvironmentBytes(prepared->environment) > options.maxBufferedInputBytes / 6) {
-                    noteFailure({CalculationErrorCode::kCapacity, "准备、编码和 HTTP 暂存的输入内存预留超过预算"},
-                                next);
+                    noteFailure(
+                        {CalculationErrorCode::kCapacity, "准备、编码和 HTTP 暂存的输入内存预留超过预算"}, next
+                    );
                     break;
                 }
             }
@@ -277,8 +284,9 @@ CalculateOutcome RunCalculation(const TlRequest& request, const ClientOptions& o
                 } else if (snapshot.state == RemoteJobState::kSucceeded) {
                     finished = true;
                     if (!failure && snapshot.resultBytes > pending.resultBudget) {
-                        noteFailure({CalculationErrorCode::kCapacity, "断面成功结果超过预留的下载解码预算"},
-                                    pending.taskIndex);
+                        noteFailure(
+                            {CalculationErrorCode::kCapacity, "断面成功结果超过预留的下载解码预算"}, pending.taskIndex
+                        );
                     }
                     if (!failure) {
                         auto downloaded = transport.Download(job, implementation, snapshot, deadline);
@@ -326,8 +334,9 @@ CalculateOutcome RunCalculation(const TlRequest& request, const ClientOptions& o
         noteFailure({CalculationErrorCode::kTimeout, "计算完成后总期限已到达"});
     }
     if (!failure) {
-        auto assembled = AssembleResults(calculationId, request.mode, implementation, std::move(results),
-                                         request.bearingsDeg.size());
+        auto assembled = AssembleResults(
+            calculationId, request.mode, implementation, std::move(results), request.bearingsDeg.size()
+        );
         if (const auto* error = std::get_if<CalculationError>(&assembled)) {
             noteFailure(*error);
         } else {
@@ -361,7 +370,8 @@ struct AcousticClient::Impl
         : options(std::move(input))
         , reader(environment::EnvironmentReaderOptions{
               8, 8 * 1024 * 1024, 65536,
-              std::min<std::size_t>(2 * 1024 * 1024, options.maxBufferedInputBytes / sizeof(double) / 6)})
+              std::min<std::size_t>(2 * 1024 * 1024, options.maxBufferedInputBytes / sizeof(double) / 6)
+          })
     {
         if (options.endpoint.compare(0, 17, "http://localhost:") == 0) {
             options.endpoint = "http://127.0.0.1:" + options.endpoint.substr(17);
@@ -392,7 +402,8 @@ CalculateOutcome AcousticClient::Calculate(const TlRequest& request, ProgressCal
     if (const auto error = ValidateOptions(m_impl->options)) {
         return *error;
     }
-    return RunCalculation(request, m_impl->options, m_impl->reader, progress,
-                          std::chrono::steady_clock::now() + m_impl->options.timeout);
+    return RunCalculation(
+        request, m_impl->options, m_impl->reader, progress, std::chrono::steady_clock::now() + m_impl->options.timeout
+    );
 }
 }  // namespace dcp::acoustic

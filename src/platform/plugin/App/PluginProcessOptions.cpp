@@ -61,8 +61,9 @@ void ValidatePluginProcessOptions(const PluginProcessOptions& options)
         net::RequireFixed("plugin.worker_endpoint", options.workerEndpoint);
     }
     if (options.instanceName.size() > 128 ||
-        !std::all_of(options.instanceName.begin(), options.instanceName.end(),
-                     [](unsigned char value) { return value >= 32 && value != 127; })) {
+        !std::all_of(options.instanceName.begin(), options.instanceName.end(), [](unsigned char value) {
+            return value >= 32 && value != 127;
+        })) {
         throw std::invalid_argument("插件实例展示名超出长度或包含控制字符");
     }
     constexpr auto kMaxInteger = std::numeric_limits<int>::max();

@@ -26,8 +26,8 @@ namespace {
 class CountingExecutor final : public plugin::PluginExecutor
 {
 public:
-    execution_contract::ExecutionOutcome Execute(const plugin::ExecutionRequest&,
-                                                 const plugin::PluginExecutionContext&) override
+    execution_contract::ExecutionOutcome Execute(const plugin::ExecutionRequest&, const plugin::PluginExecutionContext&)
+        override
     {
         ++calls;
         return execution_contract::ExecutionOutcome::Succeeded("{}");
@@ -68,12 +68,13 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
 
     PluginDirectory directory;
     PluginClient pluginClient;
-    PluginService plugins({}, directory,
-                          [&](worker::PluginTarget target, execution_contract::ExecutionInvocation invocation,
-                              worker::TimePoint limit, execution_contract::ExecutionDone done) {
-                              pluginClient.ExecuteAsync(std::move(target), std::move(invocation), limit,
-                                                        std::move(done));
-                          });
+    PluginService plugins(
+        {}, directory,
+        [&](worker::PluginTarget target, execution_contract::ExecutionInvocation invocation, worker::TimePoint limit,
+            execution_contract::ExecutionDone done) {
+            pluginClient.ExecuteAsync(std::move(target), std::move(invocation), limit, std::move(done));
+        }
+    );
     worker::RegisterPluginCommand registration;
     registration.descriptor = oldDescriptor;
     registration.instanceName = "old";
@@ -89,10 +90,14 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
     ASSERT_EQ(0, oldWorkerServer->Start("127.0.0.1:0", nullptr));
     const std::string workerEndpoint = Endpoint(*oldWorkerServer);
     WorkerClient workerClient;
-    EXPECT_EQ(execution_contract::ExecutionCode::kSucceeded,
-              test::Execute(workerClient, WorkerDispatchTarget{workerEndpoint, oldWorkerId, oldDescriptor},
-                            test::TestInvocation(), deadline())
-                  .Code());
+    EXPECT_EQ(
+        execution_contract::ExecutionCode::kSucceeded,
+        test::Execute(
+            workerClient, WorkerDispatchTarget{workerEndpoint, oldWorkerId, oldDescriptor}, test::TestInvocation(),
+            deadline()
+        )
+            .Code()
+    );
 
     oldPluginServer->Stop(0);
     oldPluginServer->Join();
@@ -117,19 +122,27 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
     } while (std::chrono::steady_clock::now() < probeDeadline);
     ASSERT_TRUE(newPluginReady);
     // 新进程拒绝旧实例；清理只针对原实例，允许同端口的新逻辑实现接管。
-    EXPECT_EQ(execution_contract::ExecutionCode::kUnavailable,
-              test::Execute(plugins, worker::PluginTarget{test::kTestInstanceId, pluginEndpoint, oldDescriptor},
-                            test::TestInvocation(), deadline())
-                  .Code());
+    EXPECT_EQ(
+        execution_contract::ExecutionCode::kUnavailable,
+        test::Execute(
+            plugins, worker::PluginTarget{test::kTestInstanceId, pluginEndpoint, oldDescriptor}, test::TestInvocation(),
+            deadline()
+        )
+            .Code()
+    );
     registration.descriptor = newDescriptor;
     registration.instanceId = newRuntime.InstanceId();
     ASSERT_TRUE(plugins.ReplaceVerified(registration).IsSuccess());
     const auto selection = test::TestSelection(newDescriptor.pluginId);
 
-    EXPECT_EQ(execution_contract::ExecutionCode::kUnavailable,
-              test::Execute(plugins, worker::PluginTarget{test::kTestInstanceId, pluginEndpoint, oldDescriptor},
-                            test::TestInvocation(), deadline())
-                  .Code());
+    EXPECT_EQ(
+        execution_contract::ExecutionCode::kUnavailable,
+        test::Execute(
+            plugins, worker::PluginTarget{test::kTestInstanceId, pluginEndpoint, oldDescriptor}, test::TestInvocation(),
+            deadline()
+        )
+            .Code()
+    );
     const auto selected = plugins.Select(selection, 2, 64 * 1024 * 1024);
     if (!selected) {
         FAIL() << "新实例未进入实时选择目录";
@@ -146,15 +159,23 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
     brpc::Server newWorkerServer;
     ASSERT_EQ(0, newWorkerServer.AddService(&newWorkerRpc, brpc::SERVER_DOESNT_OWN_SERVICE));
     ASSERT_EQ(0, newWorkerServer.Start(workerEndpoint.c_str(), nullptr));
-    EXPECT_EQ(execution_contract::ExecutionCode::kInstanceMismatch,
-              test::Execute(workerClient, WorkerDispatchTarget{workerEndpoint, oldWorkerId, newDescriptor},
-                            test::TestInvocation("{}", newDescriptor.pluginId), deadline())
-                  .Code());
+    EXPECT_EQ(
+        execution_contract::ExecutionCode::kInstanceMismatch,
+        test::Execute(
+            workerClient, WorkerDispatchTarget{workerEndpoint, oldWorkerId, newDescriptor},
+            test::TestInvocation("{}", newDescriptor.pluginId), deadline()
+        )
+            .Code()
+    );
     EXPECT_EQ(0, observer->calls.load());
-    EXPECT_EQ(execution_contract::ExecutionCode::kSucceeded,
-              test::Execute(workerClient, WorkerDispatchTarget{workerEndpoint, newWorkerId, newDescriptor},
-                            test::TestInvocation("{}", newDescriptor.pluginId), deadline())
-                  .Code());
+    EXPECT_EQ(
+        execution_contract::ExecutionCode::kSucceeded,
+        test::Execute(
+            workerClient, WorkerDispatchTarget{workerEndpoint, newWorkerId, newDescriptor},
+            test::TestInvocation("{}", newDescriptor.pluginId), deadline()
+        )
+            .Code()
+    );
     EXPECT_EQ(1, observer->calls.load());
     newWorkerServer.Stop(0);
     newWorkerServer.Join();

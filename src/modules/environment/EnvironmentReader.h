@@ -50,9 +50,9 @@ public:
     EnvironmentReader(const EnvironmentReader&) = delete;
     EnvironmentReader& operator=(const EnvironmentReader&) = delete;
     std::variant<DatasetInfo, EnvironmentReadFailure> Inspect(const DatasetSpec& spec);
-    std::variant<EnvironmentReadResult, EnvironmentReadFailure> ReadSection(const DatasetSpec& spec,
-                                                                            const GeographicSection& section,
-                                                                            SamplingRule rule = SamplingRule::kNearest);
+    std::variant<EnvironmentReadResult, EnvironmentReadFailure> ReadSection(
+        const DatasetSpec& spec, const GeographicSection& section, SamplingRule rule = SamplingRule::kNearest
+    );
 
 private:
     struct Impl;

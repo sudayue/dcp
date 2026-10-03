@@ -151,7 +151,8 @@ TEST_F(MasterControlRpcTest, CapacityProfilesAreNeverCombined)
     m_rpc.ReportPlugins(request, &response);
     ASSERT_TRUE(response.success()) << response.message();
     const PluginSelection selection{
-        m_descriptor.pluginId, m_descriptor.version, m_descriptor.packageDigest, "echo.copy", {"echo.input", 1}};
+        m_descriptor.pluginId, m_descriptor.version, m_descriptor.packageDigest, "echo.copy", {"echo.input", 1}
+    };
     const auto unavailable = m_service.ReserveWorker(selection, 100, 100);
     ASSERT_TRUE(std::holds_alternative<ReserveFailure>(unavailable));
     EXPECT_EQ(std::get<ReserveFailure>(unavailable), ReserveFailure::kNotFound);
@@ -189,15 +190,18 @@ TEST_F(MasterControlRpcTest, UnavailableProjectionDoesNotPreventRegistrationOrRo
     m_rpc.ReportPlugins(MakeReport(), &response);
     ASSERT_TRUE(response.success()) << response.message();
     const PluginSelection selection{
-        m_descriptor.pluginId, m_descriptor.version, m_descriptor.packageDigest, "echo.copy", {"echo.input", 1}};
+        m_descriptor.pluginId, m_descriptor.version, m_descriptor.packageDigest, "echo.copy", {"echo.input", 1}
+    };
     EXPECT_TRUE(std::holds_alternative<WorkerReservation>(m_service.ReserveWorker(selection, 10, 10)));
 }
 
 class ProbeWorker final : public worker::v3::WorkerExecutionService
 {
 public:
-    void WorkerProbe(google::protobuf::RpcController*, const worker::v3::WorkerProbeRequest* request,
-                     worker::v3::WorkerProbeResponse* response, google::protobuf::Closure* done) override
+    void WorkerProbe(
+        google::protobuf::RpcController*, const worker::v3::WorkerProbeRequest* request,
+        worker::v3::WorkerProbeResponse* response, google::protobuf::Closure* done
+    ) override
     {
         brpc::ClosureGuard guard(done);
         ++calls;
@@ -206,8 +210,10 @@ public:
         response->set_capacity(capacity);
         EXPECT_EQ(request->protocol_version(), 3U);
     }
-    void Execute(google::protobuf::RpcController*, const execution::v3::ExecuteRequest*,
-                 execution::v3::ExecuteResponse*, google::protobuf::Closure* done) override
+    void Execute(
+        google::protobuf::RpcController*, const execution::v3::ExecuteRequest*, execution::v3::ExecuteResponse*,
+        google::protobuf::Closure* done
+    ) override
     {
         brpc::ClosureGuard guard(done);
     }

@@ -29,8 +29,10 @@ PluginSelection Route(std::string_view value)
     return test::TestSelection("test.model." + std::string(value.substr(value.find_last_of('/') + 1)));
 }
 
-WorkerPluginReport MakeReport(const std::string& endpoint, const std::string& instanceId, std::int64_t pluginId = 7,
-                              const std::string& name = "测试模型")
+WorkerPluginReport MakeReport(
+    const std::string& endpoint, const std::string& instanceId, std::int64_t pluginId = 7,
+    const std::string& name = "测试模型"
+)
 {
     WorkerPluginReport report;
     report.session = {endpoint, instanceId};
@@ -443,7 +445,8 @@ TEST_F(WorkerServiceTest, SessionRemovedCallbackCarriesOldInstanceIdentity)
     // 过期批内的顺序取决于目录容器迭代序，故按集合断言而不假定先后
     const std::set<std::pair<std::string, std::string>> expiredIdentities{
         {removedSessions[2].endpoint, removedSessions[2].instanceId},
-        {removedSessions[3].endpoint, removedSessions[3].instanceId}};
+        {removedSessions[3].endpoint, removedSessions[3].instanceId}
+    };
     EXPECT_EQ(1U, expiredIdentities.count({"worker-a", "instance-c"}));
     EXPECT_EQ(1U, expiredIdentities.count({"worker-c", "instance-x"}));
     EXPECT_FALSE(service.HasWorker("worker-a"));

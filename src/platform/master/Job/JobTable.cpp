@@ -19,9 +19,10 @@ JobTable::JobTable(JobTableOptions options)
         throw std::invalid_argument("Job 保留期限必须显式配置为正值，期限及元数据容量必须有界");
     }
 }
-bool JobTable::CreatePendingJob(const std::string& jobId, const execution_contract::ExecutionInvocation& invocation,
-                                const PayloadSchema& expectedOutput, JobTimePoint deadline, JobTimePoint now,
-                                JobWallTimePoint wallNow)
+bool JobTable::CreatePendingJob(
+    const std::string& jobId, const execution_contract::ExecutionInvocation& invocation,
+    const PayloadSchema& expectedOutput, JobTimePoint deadline, JobTimePoint now, JobWallTimePoint wallNow
+)
 {
     if (jobId.empty() || m_jobs.count(jobId) != 0 || m_jobs.size() >= m_options.maxAdmittedJobs || deadline <= now) {
         return false;
@@ -78,9 +79,10 @@ std::optional<JobRecord> JobTable::BeginCompletion(const std::string& jobId, Job
     m_deadlines.erase({found->second.deadline, jobId});
     return record;
 }
-void JobTable::CommitTerminal(JobRecord record, const ExecutionOutcome& outcome,
-                              std::optional<JobResultMetadata> result, JobFailureStage stage, JobTimePoint now,
-                              JobWallTimePoint wallNow)
+void JobTable::CommitTerminal(
+    JobRecord record, const ExecutionOutcome& outcome, std::optional<JobResultMetadata> result, JobFailureStage stage,
+    JobTimePoint now, JobWallTimePoint wallNow
+)
 {
     auto expiry = now + m_options.failureRetention;
     if (result) {
@@ -106,9 +108,10 @@ void JobTable::CommitTerminal(JobRecord record, const ExecutionOutcome& outcome,
     m_deadlines.erase({record.deadline, record.jobId});
     m_jobs.at(record.jobId) = std::move(record);
 }
-bool JobTable::CompleteJob(const std::string& jobId, const ExecutionOutcome& outcome,
-                           std::optional<JobResultMetadata> result, JobFailureStage stage, JobTimePoint now,
-                           JobWallTimePoint wallNow)
+bool JobTable::CompleteJob(
+    const std::string& jobId, const ExecutionOutcome& outcome, std::optional<JobResultMetadata> result,
+    JobFailureStage stage, JobTimePoint now, JobWallTimePoint wallNow
+)
 {
     const auto found = m_jobs.find(jobId);
     if (found == m_jobs.end() || found->second.state != JobState::kPublishing ||
@@ -124,8 +127,10 @@ bool JobTable::FailPendingJob(const std::string& jobId, JobTimePoint now, JobWal
     if (found == m_jobs.end() || found->second.state != JobState::kPending) {
         return false;
     }
-    CommitTerminal(found->second, ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Master 停止，任务未派发"),
-                   std::nullopt, JobFailureStage::kShutdown, now, wallNow);
+    CommitTerminal(
+        found->second, ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Master 停止，任务未派发"), std::nullopt,
+        JobFailureStage::kShutdown, now, wallNow
+    );
     return true;
 }
 std::optional<JobRecord> JobTable::FindJob(const std::string& jobId, JobTimePoint now) const
@@ -153,10 +158,14 @@ JobSweepChange JobTable::Sweep(JobTimePoint now, JobWallTimePoint wallNow)
         const auto jobId = m_deadlines.begin()->second;
         const auto& record = m_jobs.at(jobId);
         change.releaseResults.push_back(jobId);
-        CommitTerminal(record,
-                       ExecutionOutcome::Failed(ExecutionCode::kTimeout, "Job 已超过接纳时的执行期限", {}, std::nullopt,
-                                                record.state == JobState::kRunning),
-                       std::nullopt, JobFailureStage::kDeadline, now, wallNow);
+        CommitTerminal(
+            record,
+            ExecutionOutcome::Failed(
+                ExecutionCode::kTimeout, "Job 已超过接纳时的执行期限", {}, std::nullopt,
+                record.state == JobState::kRunning
+            ),
+            std::nullopt, JobFailureStage::kDeadline, now, wallNow
+        );
         ++change.timedOutJobs;
         ++processed;
     }

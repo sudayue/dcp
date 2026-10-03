@@ -58,9 +58,10 @@ ExecutionOutcome AcousticTlExecutor::Execute(const ExecutionRequest& request, co
     if (bytes.size() > context.maxResultBytes) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "编码后的 TL 结果超过本次预算");
     }
-    return ExecutionOutcome::Succeeded(ExecutionPayload{std::string(acoustic::kSectionResultSchema),
-                                                        acoustic::kSectionProtocolVersion, PayloadEncoding::kProtobuf,
-                                                        std::move(bytes)});
+    return ExecutionOutcome::Succeeded(ExecutionPayload{
+        std::string(acoustic::kSectionResultSchema), acoustic::kSectionProtocolVersion, PayloadEncoding::kProtobuf,
+        std::move(bytes)
+    });
 }
 PluginDescriptor AcousticTlDescriptor(std::string digest)
 {
@@ -73,7 +74,8 @@ PluginDescriptor AcousticTlDescriptor(std::string digest)
     descriptor.operations = {
         {std::string(acoustic::kTlOperation),
          {std::string(acoustic::kSectionTaskSchema), acoustic::kSectionProtocolVersion, PayloadEncoding::kProtobuf},
-         {std::string(acoustic::kSectionResultSchema), acoustic::kSectionProtocolVersion, PayloadEncoding::kProtobuf}}};
+         {std::string(acoustic::kSectionResultSchema), acoustic::kSectionProtocolVersion, PayloadEncoding::kProtobuf}}
+    };
     descriptor.limits = {1, 4, 64 * 1024 * 1024, acoustic::kMaxSectionMessageBytes, 32 * 1024 * 1024};
     return descriptor;
 }

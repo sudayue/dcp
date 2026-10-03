@@ -24,8 +24,9 @@ public:
      * @return 拥有成功载荷或错误的统一结果；业务不支持时返回明确失败。
      * @note 不保存参数引用；异常由 Runtime 边界隔离。注册描述由装配层另行持有。
      */
-    virtual execution_contract::ExecutionOutcome Execute(const ExecutionRequest& request,
-                                                         const PluginExecutionContext& context) = 0;
+    virtual execution_contract::ExecutionOutcome Execute(
+        const ExecutionRequest& request, const PluginExecutionContext& context
+    ) = 0;
 };
 
 }  // namespace dcp::plugin

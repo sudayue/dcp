@@ -20,10 +20,14 @@ public:
     /** @brief 借用 Runtime；描述必须与实际容量一致，Runtime 寿命须覆盖所有 RPC。 */
     PluginRuntimeRpc(PluginRuntime& runtime, PluginDescriptor descriptor, std::string instanceName);
 
-    void Probe(google::protobuf::RpcController* controller, const v3::ProbeRequest* request,
-               v3::ProbeResponse* response, google::protobuf::Closure* done) override;
-    void Execute(google::protobuf::RpcController* controller, const execution::v3::ExecuteRequest* request,
-                 execution::v3::ExecuteResponse* response, google::protobuf::Closure* done) override;
+    void Probe(
+        google::protobuf::RpcController* controller, const v3::ProbeRequest* request, v3::ProbeResponse* response,
+        google::protobuf::Closure* done
+    ) override;
+    void Execute(
+        google::protobuf::RpcController* controller, const execution::v3::ExecuteRequest* request,
+        execution::v3::ExecuteResponse* response, google::protobuf::Closure* done
+    ) override;
 
 private:
     PluginRuntime& m_runtime;

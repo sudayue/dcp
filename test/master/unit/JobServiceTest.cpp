@@ -58,13 +58,13 @@ protected:
         ASSERT_TRUE(m_workers->RegisterWorker(m_session.endpoint, m_session.instanceId, 4).accepted);
         Report({test::MakeJobDescriptor()});
         JobExecutionPort port;
-        port.execute = [this](WorkerDispatchTarget target, ExecutionInvocation invocation, JobTimePoint,
-                              ExecutionDone done) {
-            ++m_calls;
-            std::lock_guard<std::mutex> lock(m_mutex);
-            m_pending.push_back({std::move(target), std::move(invocation), std::move(done)});
-            m_condition.notify_all();
-        };
+        port.execute =
+            [this](WorkerDispatchTarget target, ExecutionInvocation invocation, JobTimePoint, ExecutionDone done) {
+                ++m_calls;
+                std::lock_guard<std::mutex> lock(m_mutex);
+                m_pending.push_back({std::move(target), std::move(invocation), std::move(done)});
+                m_condition.notify_all();
+            };
         JobServiceOptions options;
         options.executor = {1, 1, 64};
         options.maxPayloadBytes = 64;
@@ -151,7 +151,8 @@ TEST_F(JobServiceTest, ReservesOutputBeforeDispatchAndPreservesOpaqueOwnedInput)
     const std::string bytes(
         "\0\xff"
         "abc",
-        5);
+        5
+    );
     const auto accepted = Submit(bytes);
     ASSERT_EQ(accepted.code, JobStartCode::kOk);
     auto call = WaitCall();
@@ -218,8 +219,9 @@ TEST_F(JobServiceTest, TransportFailureIsNotRetriedAndCarriesUncertainExecution)
     const auto accepted = Submit();
     ASSERT_EQ(accepted.code, JobStartCode::kOk);
     auto call = WaitCall();
-    Finish(call,
-           ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, "连接中断", "有限诊断", std::nullopt, true));
+    Finish(
+        call, ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, "连接中断", "有限诊断", std::nullopt, true)
+    );
     const auto record = WaitState(accepted.jobId, JobState::kFailed);
     EXPECT_EQ(record.executionCode, ExecutionCode::kTransportFailure);
     EXPECT_EQ(record.diagnostics, "有限诊断");

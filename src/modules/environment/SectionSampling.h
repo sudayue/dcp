@@ -38,10 +38,9 @@ struct GeographicSamples
 /** @brief 纯数值采样；GlobalFast 保留旧 span/count 分辨率、圆球正算和 111120 m/度轴标注。
  * @param maxSamples 输出点数上限；超出覆盖或容量返回失败，不钳位到无关位置。
  */
-std::variant<GeographicSamples, EnvironmentReadFailure> SampleSection(const DatasetInfo& info,
-                                                                      const GeographicSection& section,
-                                                                      SamplingRule rule,
-                                                                      std::size_t maxSamples = 65536);
+std::variant<GeographicSamples, EnvironmentReadFailure> SampleSection(
+    const DatasetInfo& info, const GeographicSection& section, SamplingRule rule, std::size_t maxSamples = 65536
+);
 }  // namespace dcp::environment
 
 #endif  // DCP_ENVIRONMENT_SECTION_SAMPLING_H

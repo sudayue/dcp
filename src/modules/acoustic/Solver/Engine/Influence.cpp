@@ -4,9 +4,10 @@
 
 namespace dcp::acoustic::engine {
 
-bool InitInfluence(InfluenceRayInfo& inflray, const Ray2DPoint& point0, RayID& rinit, const Vector2d& gradc,
-                   const Position& pos, const AnglesStructure& angles, const BeamStructure& beam, SSPStructure& ssp,
-                   double freq, int& iSegr, int& iSegz)
+bool InitInfluence(
+    InfluenceRayInfo& inflray, const Ray2DPoint& point0, RayID& rinit, const Vector2d& gradc, const Position& pos,
+    const AnglesStructure& angles, const BeamStructure& beam, SSPStructure& ssp, double freq, int& iSegr, int& iSegz
+)
 {
     bool isGaussian = IsGaussianGeomInfl(beam);
 
@@ -80,9 +81,10 @@ bool InitInfluence(InfluenceRayInfo& inflray, const Ray2DPoint& point0, RayID& r
     return true;
 }
 
-bool StepInfluenceCervenyRayCen(const Ray2DPoint& point0, const Ray2DPoint& point1, InfluenceRayInfo& inflray,
-                                std::complex<float>* uAllSources, const BdryType* bdry, const Position& pos,
-                                const BeamStructure& beam)
+bool StepInfluenceCervenyRayCen(
+    const Ray2DPoint& point0, const Ray2DPoint& point1, InfluenceRayInfo& inflray, std::complex<float>* uAllSources,
+    const BdryType* bdry, const Position& pos, const BeamStructure& beam
+)
 {
     std::complex<double> eps0, eps1, pB0, pB1, qB0, qB1, gamma0, gamma1;
 
@@ -112,10 +114,12 @@ bool StepInfluenceCervenyRayCen(const Ray2DPoint& point0, const Ray2DPoint& poin
         for (int image = 1; image <= beam.nimage; ++image) {
             double nA, rA, nB, rB;
             int32_t ir1, ir2;
-            ComputeNormalRangeIndex(nB, rB, ir2, FlipBeamForImage(point1.x, image, bdry),
-                                    FlipNormalForImage(rayn1, image), zR, pos);
-            ComputeNormalRangeIndex(nA, rA, ir1, FlipBeamForImage(inflray.x, image, bdry),
-                                    FlipNormalForImage(inflray.rayn1, image), zR, pos);
+            ComputeNormalRangeIndex(
+                nB, rB, ir2, FlipBeamForImage(point1.x, image, bdry), FlipNormalForImage(rayn1, image), zR, pos
+            );
+            ComputeNormalRangeIndex(
+                nA, rA, ir1, FlipBeamForImage(inflray.x, image, bdry), FlipNormalForImage(inflray.rayn1, image), zR, pos
+            );
 
             if (inflray.lastValid && ir1 < ir2) {
                 for (int ir = ir1 + 1; ir <= ir2; ++ir) {
@@ -133,8 +137,10 @@ bool StepInfluenceCervenyRayCen(const Ray2DPoint& point0, const Ray2DPoint& poin
                         c = point0.c;
                         tau = point0.tau + w * (point1.tau - point0.tau);
                         contri = inflray.ratio1 * point1.amp * std::sqrt(c * std::abs(eps1) / q) *
-                                 std::exp(-std::complex<double>(0.0, 1.0) *
-                                          (inflray.omega * (tau + 0.5 * gamma * nSq) - point1.phase));
+                                 std::exp(
+                                     -std::complex<double>(0.0, 1.0) *
+                                     (inflray.omega * (tau + 0.5 * gamma * nSq) - point1.phase)
+                                 );
 
                         int32_t kmah = oldKmah;
                         BranchCut(qB0, q, beam.beamType.GetBeamWidthType(), kmah);
@@ -159,9 +165,11 @@ bool StepInfluenceCervenyRayCen(const Ray2DPoint& point0, const Ray2DPoint& poin
     return true;
 }
 
-bool StepInfluenceCervenyCart(const Ray2DPoint& point0, const Ray2DPoint& point1, InfluenceRayInfo& inflray, int is,
-                              std::complex<float>* uAllSources, const BdryType* bdry, SSPStructure& ssp, int& iSegr,
-                              int& iSegz, const Position& pos, const BeamStructure& beam)
+bool StepInfluenceCervenyCart(
+    const Ray2DPoint& point0, const Ray2DPoint& point1, InfluenceRayInfo& inflray, int is,
+    std::complex<float>* uAllSources, const BdryType* bdry, SSPStructure& ssp, int& iSegr, int& iSegz,
+    const Position& pos, const BeamStructure& beam
+)
 {
     std::complex<double> eps0, eps1, pB0, pB1, qB0, qB1, gamma0, gamma1;
     double zR;
@@ -233,10 +241,11 @@ bool StepInfluenceCervenyCart(const Ray2DPoint& point0, const Ray2DPoint& point1
                 }
 
                 if (inflray.omega * gamma.imag() * Square(deltaz) < inflray.iBeamWindow2) {
-                    contri +=
-                        polarity * point1.amp * Hermite(deltaz, inflray.radMax, 2.0 * inflray.radMax) *
-                        std::exp(-std::complex<double>(0.0, 1.0) *
-                                 (inflray.omega * (tau + rayt.y() * deltaz + gamma * Square(deltaz)) - point1.phase));
+                    contri += polarity * point1.amp * Hermite(deltaz, inflray.radMax, 2.0 * inflray.radMax) *
+                              std::exp(
+                                  -std::complex<double>(0.0, 1.0) *
+                                  (inflray.omega * (tau + rayt.y() * deltaz + gamma * Square(deltaz)) - point1.phase)
+                              );
                 }
             }
             if (IsCoherent(beam)) {
@@ -251,9 +260,11 @@ bool StepInfluenceCervenyCart(const Ray2DPoint& point0, const Ray2DPoint& point1
     return true;
 }
 
-bool InfluenceGeoCore(double s, double n1, const Vector2d& dq, const std::complex<double>& dtau, int ir, int iz,
-                      const Ray2DPoint& point0, const Ray2DPoint& point1, const InfluenceRayInfo& inflray,
-                      std::complex<float>* uAllSources, const Position& pos, const BeamStructure& beam)
+bool InfluenceGeoCore(
+    double s, double n1, const Vector2d& dq, const std::complex<double>& dtau, int ir, int iz, const Ray2DPoint& point0,
+    const Ray2DPoint& point1, const InfluenceRayInfo& inflray, std::complex<float>* uAllSources, const Position& pos,
+    const BeamStructure& beam
+)
 {
     bool isGaussian = IsGaussianGeomInfl(beam);
     Vector2d qInterp = point0.q + s * dq;
@@ -288,8 +299,10 @@ bool InfluenceGeoCore(double s, double n1, const Vector2d& dq, const std::comple
     return true;
 }
 
-bool StepInfluenceGeoRayCen(const Ray2DPoint& point0, const Ray2DPoint& point1, InfluenceRayInfo& inflray,
-                            std::complex<float>* uAllSources, const Position* pos, const BeamStructure& beam)
+bool StepInfluenceGeoRayCen(
+    const Ray2DPoint& point0, const Ray2DPoint& point1, InfluenceRayInfo& inflray, std::complex<float>* uAllSources,
+    const Position* pos, const BeamStructure& beam
+)
 {
     double phaseq = QScalar(point0.q);
     IncPhaseIfCaustic(inflray, phaseq, true);
@@ -340,8 +353,10 @@ bool StepInfluenceGeoRayCen(const Ray2DPoint& point0, const Ray2DPoint& point1, 
     return true;
 }
 
-bool StepInfluenceGeoCart(const Ray2DPoint& point0, const Ray2DPoint& point1, InfluenceRayInfo& inflray,
-                          std::complex<float>* uAllSources, const Position* pos, const BeamStructure* beam)
+bool StepInfluenceGeoCart(
+    const Ray2DPoint& point0, const Ray2DPoint& point1, InfluenceRayInfo& inflray, std::complex<float>* uAllSources,
+    const Position* pos, const BeamStructure* beam
+)
 {
     double rA = inflray.x.x();
     double rB = point1.x.x();
@@ -420,8 +435,10 @@ bool StepInfluenceGeoCart(const Ray2DPoint& point0, const Ray2DPoint& point1, In
     return true;
 }
 
-bool StepInfluenceSgb(const Ray2DPoint& point0, const Ray2DPoint& point1, InfluenceRayInfo& inflray, int32_t is,
-                      std::complex<float>* uAllSources, const Position* pos, const BeamStructure* beam)
+bool StepInfluenceSgb(
+    const Ray2DPoint& point0, const Ray2DPoint& point1, InfluenceRayInfo& inflray, int32_t is,
+    std::complex<float>* uAllSources, const Position* pos, const BeamStructure* beam
+)
 {
     double w;
     Vector2d x, rayt;
@@ -462,8 +479,9 @@ bool StepInfluenceSgb(const Ray2DPoint& point0, const Ray2DPoint& point1, Influe
                 double cnst = inflray.ratio1 * cn * point1.amp / std::sqrt(sx1);
                 w = std::exp(-a * Square(thet));
                 double phaseInt = point1.phase + inflray.phase;
-                ApplyContribution(uAllSources, cnst, w, inflray.omega, delay, phaseInt, inflray.ir, iz, inflray, *pos,
-                                  *beam);
+                ApplyContribution(
+                    uAllSources, cnst, w, inflray.omega, delay, phaseInt, inflray.ir, iz, inflray, *pos, *beam
+                );
             }
         }
 
@@ -476,9 +494,11 @@ bool StepInfluenceSgb(const Ray2DPoint& point0, const Ray2DPoint& point1, Influe
     return true;
 }
 
-bool StepInfluence(const Ray2DPoint& point0, const Ray2DPoint& point1, InfluenceRayInfo& inflray, int32_t is,
-                   std::complex<float>* uAllSources, const BdryType* bdry, SSPStructure* ssp, const Position* pos,
-                   const BeamStructure* beam, int& iSegr, int& iSegz)
+bool StepInfluence(
+    const Ray2DPoint& point0, const Ray2DPoint& point1, InfluenceRayInfo& inflray, int32_t is,
+    std::complex<float>* uAllSources, const BdryType* bdry, SSPStructure* ssp, const Position* pos,
+    const BeamStructure* beam, int& iSegr, int& iSegz
+)
 {
     if (point1.q(0) > 1e15) {
         return false;
@@ -487,8 +507,9 @@ bool StepInfluence(const Ray2DPoint& point0, const Ray2DPoint& point1, Influence
         if (IsRayCenInfl(*beam)) {
             return StepInfluenceCervenyRayCen(point0, point1, inflray, uAllSources, bdry, *pos, *beam);
         } else {
-            return StepInfluenceCervenyCart(point0, point1, inflray, is, uAllSources, bdry, *ssp, iSegr, iSegz, *pos,
-                                            *beam);
+            return StepInfluenceCervenyCart(
+                point0, point1, inflray, is, uAllSources, bdry, *ssp, iSegr, iSegz, *pos, *beam
+            );
         }
     } else if (IsSGBInfl(*beam)) {
         return StepInfluenceSgb(point0, point1, inflray, is, uAllSources, pos, beam);
@@ -503,9 +524,10 @@ bool StepInfluence(const Ray2DPoint& point0, const Ray2DPoint& point1, Influence
     }
 }
 
-void ApplyContribution(std::complex<float>* uAllSources, double cnst, double w, double omega,
-                       std::complex<double> delay, double phaseInt, int ir, int iz, const InfluenceRayInfo& inflray,
-                       const Position& pos, const BeamStructure& beam)
+void ApplyContribution(
+    std::complex<float>* uAllSources, double cnst, double w, double omega, std::complex<double> delay, double phaseInt,
+    int ir, int iz, const InfluenceRayInfo& inflray, const Position& pos, const BeamStructure& beam
+)
 {
     std::complex<float> dfield;
     if (IsCoherent(beam)) {
@@ -521,15 +543,19 @@ void ApplyContribution(std::complex<float>* uAllSources, double cnst, double w, 
     AddToField(uAllSources, dfield, ir, iz, inflray, &pos);
 }
 
-void AddToField(std::complex<float>* uAllSources, const std::complex<float>& dfield, int32_t ir, int32_t iz,
-                const InfluenceRayInfo& inflray, const Position* pos)
+void AddToField(
+    std::complex<float>* uAllSources, const std::complex<float>& dfield, int32_t ir, int32_t iz,
+    const InfluenceRayInfo& inflray, const Position* pos
+)
 {
     size_t base = GetFieldAddr(inflray.init.iSz, iz, ir, pos);
     uAllSources[base] += dfield;
 }
 
-void ScalePressure(double dalpha, double c, VectorXd& r, std::complex<float>* uSingleSource, int nRz, int nr,
-                   double freq, const BeamStructure* beam)
+void ScalePressure(
+    double dalpha, double c, VectorXd& r, std::complex<float>* uSingleSource, int nRz, int nr, double freq,
+    const BeamStructure* beam
+)
 {
     double cnst;
 
@@ -585,8 +611,10 @@ int RToIR(double r, const Position* pos)
     return std::max(std::min((int)temp, pos->nRr - 1), 0);
 }
 
-void AdjustSigma(double& sigma, const Ray2DPoint& point0, const Ray2DPoint& point1, const InfluenceRayInfo& inflray,
-                 const BeamStructure& beam)
+void AdjustSigma(
+    double& sigma, const Ray2DPoint& point0, const Ray2DPoint& point1, const InfluenceRayInfo& inflray,
+    const BeamStructure& beam
+)
 {
     if (!IsGaussianGeomInfl(beam))
         return;
@@ -609,16 +637,18 @@ double QScalar(const MatrixXd& q)
     return q.determinant();
 }
 
-void ComputeNormalRangeIndex(double& n, double& r, int& ir, const Vector2d& x, const Vector2d& normal, double zR,
-                             const Position& pos)
+void ComputeNormalRangeIndex(
+    double& n, double& r, int& ir, const Vector2d& x, const Vector2d& normal, double zR, const Position& pos
+)
 {
     n = (zR - x.y()) / normal.y();
     r = x.x() + n * normal.x();
     ir = RToIR(r, &pos);
 }
 
-std::complex<double> PickEpsilon(double omega, double c, const Vector2d& gradc, double angle, double dangle,
-                                 const BeamStructure& beam)
+std::complex<double> PickEpsilon(
+    double omega, double c, const Vector2d& gradc, double angle, double dangle, const BeamStructure& beam
+)
 {
     std::complex<double> epsilonOpt;
     double halfwidth;
@@ -666,8 +696,10 @@ std::complex<double> PickEpsilon(double omega, double c, const Vector2d& gradc, 
     return epsilonOpt * beam.epsMultiplier;
 }
 
-std::complex<double> ComputeGamma(const Ray2DPoint& point, const std::complex<double>& pB,
-                                  const std::complex<double>& qB, SSPStructure& ssp, int& iSegr, int& iSegz)
+std::complex<double> ComputeGamma(
+    const Ray2DPoint& point, const std::complex<double>& pB, const std::complex<double>& qB, SSPStructure& ssp,
+    int& iSegr, int& iSegz
+)
 {
     Vector2d rayt = point.c * point.t;
     Vector2d rayn = Vector2d(rayt.y(), -rayt.x());
@@ -687,8 +719,10 @@ std::complex<double> ComputeGamma(const Ray2DPoint& point, const std::complex<do
         return 0.0;
     }
 }
-void ComputeEpsilonPQ(std::complex<double>& eps, std::complex<double>& pB, std::complex<double>& qB,
-                      const Ray2DPoint& point, const InfluenceRayInfo& inflray, const BeamStructure& beam)
+void ComputeEpsilonPQ(
+    std::complex<double>& eps, std::complex<double>& pB, std::complex<double>& qB, const Ray2DPoint& point,
+    const InfluenceRayInfo& inflray, const BeamStructure& beam
+)
 {
     if (beam.beamType.GetBeamWidthType() == BeamOptions::BeamWidthKind::kCerveny) {
         eps = std::complex<double>(0.0, 1.0) * std::abs(point.q.x() / point.q.y());

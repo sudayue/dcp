@@ -10,8 +10,10 @@
 
 namespace dcp::execution_contract {
 
-ExecutionOutcome::ExecutionOutcome(ExecutionCode code, ExecutionPayload result, std::string message,
-                                   std::optional<int> externalCode, bool executionMayContinue)
+ExecutionOutcome::ExecutionOutcome(
+    ExecutionCode code, ExecutionPayload result, std::string message, std::optional<int> externalCode,
+    bool executionMayContinue
+)
     : m_code(code)
     , m_result(std::move(result))
     , m_message(std::move(message))
@@ -27,7 +29,8 @@ PluginSelection MakePluginSelection(const ExecutionInvocation& invocation)
         invocation.target.version,
         invocation.target.packageDigest,
         invocation.request.operation,
-        {invocation.request.input.schemaId, invocation.request.input.schemaVersion, invocation.request.input.encoding}};
+        {invocation.request.input.schemaId, invocation.request.input.schemaVersion, invocation.request.input.encoding}
+    };
 }
 
 ExecutionOutcome ExecutionOutcome::Succeeded(std::string resultData, std::string message)
@@ -37,8 +40,9 @@ ExecutionOutcome ExecutionOutcome::Succeeded(std::string resultData, std::string
     return ExecutionOutcome(ExecutionCode::kSucceeded, std::move(result), std::move(message));
 }
 
-ExecutionOutcome ExecutionOutcome::Succeeded(ExecutionPayload result, std::string message,
-                                             std::optional<ExecutionReceipt> receipt)
+ExecutionOutcome ExecutionOutcome::Succeeded(
+    ExecutionPayload result, std::string message, std::optional<ExecutionReceipt> receipt
+)
 {
     ExecutionOutcome outcome(ExecutionCode::kSucceeded, std::move(result), std::move(message));
     outcome.m_receipt = std::move(receipt);
@@ -53,8 +57,10 @@ ExecutionOutcome ExecutionOutcome::Failed(ExecutionCode code, std::string messag
     return ExecutionOutcome(code, {}, std::move(message));
 }
 
-ExecutionOutcome ExecutionOutcome::Failed(ExecutionCode code, std::string message, std::string diagnostics,
-                                          std::optional<int> externalCode, bool executionMayContinue)
+ExecutionOutcome ExecutionOutcome::Failed(
+    ExecutionCode code, std::string message, std::string diagnostics, std::optional<int> externalCode,
+    bool executionMayContinue
+)
 {
     if (code == ExecutionCode::kSucceeded) {
         throw std::invalid_argument("失败结果不能使用成功状态码");

@@ -27,8 +27,10 @@ namespace {
 class FakeRegistry final : public dcp::worker::v3::PluginRegistrationService
 {
 public:
-    void RegisterPlugin(google::protobuf::RpcController*, const dcp::worker::v3::RegisterPluginRequest*,
-                        dcp::worker::v3::RegisterPluginResponse* response, google::protobuf::Closure* done) override
+    void RegisterPlugin(
+        google::protobuf::RpcController*, const dcp::worker::v3::RegisterPluginRequest*,
+        dcp::worker::v3::RegisterPluginResponse* response, google::protobuf::Closure* done
+    ) override
     {
         brpc::ClosureGuard doneGuard(done);
         m_v3RegisterCount.fetch_add(1, std::memory_order_relaxed);
@@ -52,8 +54,10 @@ public:
         response->set_message("ok");
     }
 
-    void PluginHeartbeat(google::protobuf::RpcController*, const dcp::worker::v3::PluginHeartbeatRequest*,
-                         dcp::worker::v3::PluginHeartbeatResponse* response, google::protobuf::Closure* done) override
+    void PluginHeartbeat(
+        google::protobuf::RpcController*, const dcp::worker::v3::PluginHeartbeatRequest*,
+        dcp::worker::v3::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+    ) override
     {
         brpc::ClosureGuard doneGuard(done);
         m_heartbeatCount.fetch_add(1, std::memory_order_relaxed);
@@ -143,8 +147,9 @@ RegistrationTransport MakeTransport(const std::string& workerEndpoint)
     descriptor.operations = {{"model.invoke", {"model.json", 1}, {"model.json", 1}}};
     RegistrationTransport transport;
     transport.registerPlugin = [client, descriptor] {
-        return client.RegisterPlugin(descriptor, "127.0.0.1:9001", "123e4567-e89b-42d3-a456-426614174000",
-                                     "bellhop-test");
+        return client.RegisterPlugin(
+            descriptor, "127.0.0.1:9001", "123e4567-e89b-42d3-a456-426614174000", "bellhop-test"
+        );
     };
     transport.heartbeat = [client] {
         return client.PluginHeartbeat("127.0.0.1:9001", "123e4567-e89b-42d3-a456-426614174000");
@@ -197,8 +202,9 @@ TEST(RegistrationSessionTest, InitialFailureRetriesInBackground)
     ASSERT_TRUE(server.Start());
     RegistrationSession session(MakeOptions(), MakeTransport(server.Endpoint()));
     EXPECT_TRUE(session.Start());
-    EXPECT_TRUE(WaitUntil([&]() { return registry.m_v3RegisterCount.load() >= 3 && session.IsRegistered(); },
-                          std::chrono::seconds(2)));
+    EXPECT_TRUE(WaitUntil(
+        [&]() { return registry.m_v3RegisterCount.load() >= 3 && session.IsRegistered(); }, std::chrono::seconds(2)
+    ));
     session.Stop();
 }
 

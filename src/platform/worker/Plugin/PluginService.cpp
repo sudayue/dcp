@@ -112,8 +112,9 @@ bool PluginService::Touch(const worker::RuntimeToken& token)
     return m_directory.Touch(token);
 }
 
-execution_contract::ExecutionDone PluginService::Completion(worker::PluginTarget target,
-                                                            execution_contract::ExecutionDone done)
+execution_contract::ExecutionDone PluginService::Completion(
+    worker::PluginTarget target, execution_contract::ExecutionDone done
+)
 {
     if (!done) {
         throw std::invalid_argument("计算完成函数不得为空");
@@ -145,23 +146,29 @@ execution_contract::ExecutionDone PluginService::Completion(worker::PluginTarget
                     HandleRemoval(*removed);
                     NotifyPluginsChanged();
                 }
-                result = ExecutionOutcome::Failed(ExecutionCode::kUnavailable, result.Message(), result.Diagnostics(),
-                                                  result.ExternalCode(), result.ExecutionMayContinue());
+                result = ExecutionOutcome::Failed(
+                    ExecutionCode::kUnavailable, result.Message(), result.Diagnostics(), result.ExternalCode(),
+                    result.ExecutionMayContinue()
+                );
             } else if (result.Code() == ExecutionCode::kTimeout) {
-                WARNLOG("插件调用超时：endpoint=%s instance_id=%s", target.rpcEndpoint.c_str(),
-                        target.instanceId.c_str());
+                WARNLOG(
+                    "插件调用超时：endpoint=%s instance_id=%s", target.rpcEndpoint.c_str(), target.instanceId.c_str()
+                );
             }
         } catch (const std::exception& error) {
-            result =
-                ExecutionOutcome::Failed(ExecutionCode::kInternal, "处理插件结果异常：" + std::string(error.what()), {},
-                                         std::nullopt, result.ExecutionMayContinue());
+            result = ExecutionOutcome::Failed(
+                ExecutionCode::kInternal, "处理插件结果异常：" + std::string(error.what()), {}, std::nullopt,
+                result.ExecutionMayContinue()
+            );
         }
         InvokeNoThrow("PluginService 完成", completion, std::move(result));
     };
 }
 
-void PluginService::ExecuteAsync(worker::PluginTarget target, execution_contract::ExecutionInvocation invocation,
-                                 worker::TimePoint deadline, execution_contract::ExecutionDone done)
+void PluginService::ExecuteAsync(
+    worker::PluginTarget target, execution_contract::ExecutionInvocation invocation, worker::TimePoint deadline,
+    execution_contract::ExecutionDone done
+)
 {
     auto complete = Completion(target, std::move(done));
     if (!m_invoke || GetState() == PluginServiceState::kStopping || GetState() == PluginServiceState::kStopped) {
@@ -171,15 +178,17 @@ void PluginService::ExecuteAsync(worker::PluginTarget target, execution_contract
     try {
         m_invoke(std::move(target), std::move(invocation), deadline, complete);
     } catch (const std::exception& error) {
-        complete(ExecutionOutcome::Failed(ExecutionCode::kInternal, "调用插件异常：" + std::string(error.what()), {},
-                                          std::nullopt, true));
+        complete(ExecutionOutcome::Failed(
+            ExecutionCode::kInternal, "调用插件异常：" + std::string(error.what()), {}, std::nullopt, true
+        ));
     } catch (...) {
         complete(ExecutionOutcome::Failed(ExecutionCode::kInternal, "调用插件发生未知异常", {}, std::nullopt, true));
     }
 }
 
-std::optional<worker::PluginTarget> PluginService::Select(const PluginSelection& selection, std::size_t inputBytes,
-                                                          std::size_t maxResultBytes)
+std::optional<worker::PluginTarget> PluginService::Select(
+    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
+)
 {
     return m_directory.Select(selection, inputBytes, maxResultBytes);
 }
@@ -189,8 +198,9 @@ worker::PluginProjection PluginService::CaptureProjection()
     return m_directory.Capture();
 }
 
-std::optional<worker::PluginRemoved> PluginService::Remove(const worker::RuntimeToken& expected,
-                                                           worker::PluginRemovalReason reason)
+std::optional<worker::PluginRemoved> PluginService::Remove(
+    const worker::RuntimeToken& expected, worker::PluginRemovalReason reason
+)
 {
     const auto removed = m_directory.Remove(expected, reason);
     if (removed.has_value()) {

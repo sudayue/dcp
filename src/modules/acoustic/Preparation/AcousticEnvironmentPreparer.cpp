@@ -98,7 +98,8 @@ AcousticEnvironmentPreparer::AcousticEnvironmentPreparer(environment::Environmen
 
 std::variant<PreparedEnvironment, PreparationFailure> AcousticEnvironmentPreparer::Prepare(
     const environment::GeographicSection& section, const EnvironmentOptions& options, double rangeStepM,
-    double depthStepM, SolverParameters solver, const std::vector<double>& sourceDepthsM, bool applyObservation)
+    double depthStepM, SolverParameters solver, const std::vector<double>& sourceDepthsM, bool applyObservation
+)
 {
     if (!std::isfinite(section.maxRangeM) || section.maxRangeM <= 0.0 || section.maxRangeM > 1000000.0 ||
         !std::isfinite(rangeStepM) || rangeStepM <= 0.0 || !std::isfinite(depthStepM) || depthStepM <= 0.0 ||
@@ -125,13 +126,15 @@ std::variant<PreparedEnvironment, PreparationFailure> AcousticEnvironmentPrepare
     }
     auto sampledSection = section;
     sampledSection.maxRangeM = solver.boxRangeM;
-    auto soundRead = m_reader.ReadSection(std::get<environment::DatasetSpec>(soundSpec), sampledSection,
-                                          environment::SamplingRule::kGlobalFast);
+    auto soundRead = m_reader.ReadSection(
+        std::get<environment::DatasetSpec>(soundSpec), sampledSection, environment::SamplingRule::kGlobalFast
+    );
     if (const auto* failure = std::get_if<environment::EnvironmentReadFailure>(&soundRead)) {
         return ReadFailure(*failure);
     }
-    auto bathymetryRead = m_reader.ReadSection(std::get<environment::DatasetSpec>(bathymetrySpec), sampledSection,
-                                               environment::SamplingRule::kGlobalFast);
+    auto bathymetryRead = m_reader.ReadSection(
+        std::get<environment::DatasetSpec>(bathymetrySpec), sampledSection, environment::SamplingRule::kGlobalFast
+    );
     if (const auto* failure = std::get_if<environment::EnvironmentReadFailure>(&bathymetryRead)) {
         return ReadFailure(*failure);
     }
@@ -197,8 +200,9 @@ std::variant<PreparedEnvironment, PreparationFailure> AcousticEnvironmentPrepare
     result.environment.bathymetry = {std::move(elevation.rangeM), std::move(elevation.elevationM)};
     result.environment.bottomRangeM = result.environment.bathymetry.rangeM;
     if (options.bottomRangeM.empty() && options.bottomMaterials.size() == 1) {
-        result.environment.bottomMaterials.assign(result.environment.bottomRangeM.size(),
-                                                  options.bottomMaterials.front());
+        result.environment.bottomMaterials.assign(
+            result.environment.bottomRangeM.size(), options.bottomMaterials.front()
+        );
     } else if (options.bottomRangeM == result.environment.bottomRangeM &&
                options.bottomMaterials.size() == options.bottomRangeM.size()) {
         result.environment.bottomMaterials = options.bottomMaterials;
@@ -220,7 +224,8 @@ std::variant<PreparedEnvironment, PreparationFailure> AcousticEnvironmentPrepare
     result.environment.provenance = {
         std::move(soundResult.provenance),
         std::move(bathymetryResult.provenance),
-        {"caller.bottom", "bottom.explicit.db_per_wavelength.g_per_cm3", "caller.supplied", 0, false}};
+        {"caller.bottom", "bottom.explicit.db_per_wavelength.g_per_cm3", "caller.supplied", 0, false}
+    };
     return result;
 }
 }  // namespace dcp::acoustic

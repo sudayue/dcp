@@ -83,8 +83,10 @@ std::shared_ptr<WorkerClient::ChannelEntry> WorkerClient::GetChannel(const Worke
     return m_impl->m_channels.emplace(key, std::move(entry)).first->second;
 }
 
-void WorkerClient::ExecuteAsync(WorkerDispatchTarget target, execution_contract::ExecutionInvocation invocation,
-                                std::chrono::steady_clock::time_point deadline, execution_contract::ExecutionDone done)
+void WorkerClient::ExecuteAsync(
+    WorkerDispatchTarget target, execution_contract::ExecutionInvocation invocation,
+    std::chrono::steady_clock::time_point deadline, execution_contract::ExecutionDone done
+)
 {
     if (!done) {
         throw std::invalid_argument("计算完成函数不得为空");
@@ -126,11 +128,13 @@ void WorkerClient::ExecuteAsync(WorkerDispatchTarget target, execution_contract:
             if (controller.Failed()) {
                 if (controller.ErrorCode() == static_cast<int>(brpc::ERPCTIMEDOUT)) {
                     return ExecutionOutcome::Failed(
-                        ExecutionCode::kTimeout, "Worker RPC 超时：" + controller.ErrorText(), {}, std::nullopt, true);
+                        ExecutionCode::kTimeout, "Worker RPC 超时：" + controller.ErrorText(), {}, std::nullopt, true
+                    );
                 }
                 if (controller.ErrorCode() == brpc::EINTERNAL) {
-                    return ExecutionOutcome::Failed(ExecutionCode::kInternal, "RPC 服务内部错误", {}, std::nullopt,
-                                                    true);
+                    return ExecutionOutcome::Failed(
+                        ExecutionCode::kInternal, "RPC 服务内部错误", {}, std::nullopt, true
+                    );
                 }
                 if (controller.ErrorCode() == brpc::EREQUEST) {
                     return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "RPC 服务拒绝请求");
@@ -139,11 +143,13 @@ void WorkerClient::ExecuteAsync(WorkerDispatchTarget target, execution_contract:
                     return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Worker RPC 容量已满");
                 }
                 RemoveChannel();
-                return ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, controller.ErrorText(), {},
-                                                std::nullopt, true);
+                return ExecutionOutcome::Failed(
+                    ExecutionCode::kTransportFailure, controller.ErrorText(), {}, std::nullopt, true
+                );
             }
-            auto outcome = protocol::ReadOutcome(std::move(response), request.request_id(), selection, outputSchema,
-                                                 maxResultBytes);
+            auto outcome = protocol::ReadOutcome(
+                std::move(response), request.request_id(), selection, outputSchema, maxResultBytes
+            );
             if (outcome.Code() == ExecutionCode::kInstanceMismatch) {
                 RemoveChannel();
             }
@@ -231,8 +237,9 @@ void WorkerClient::ExecuteAsync(WorkerDispatchTarget target, execution_contract:
     stub.Execute(&call->controller, &call->request, &call->response, completion.release());
 }
 
-void WorkerClient::RemoveChannel(const std::shared_ptr<Impl>& impl, const WorkerDispatchTarget& target,
-                                 const std::shared_ptr<ChannelEntry>& entry)
+void WorkerClient::RemoveChannel(
+    const std::shared_ptr<Impl>& impl, const WorkerDispatchTarget& target, const std::shared_ptr<ChannelEntry>& entry
+)
 {
     std::lock_guard<bthread::Mutex> lock(impl->m_mutex);
     const auto existingChannel = impl->m_channels.find({target.endpoint, target.workerInstanceId});

@@ -97,8 +97,9 @@ void ReadIdentity(const wire::SectionIdentity& input, TValue& value)
     wire::SectionIdentity checked;
     WriteIdentity(value, &checked);
 }
-std::vector<double> ReadArray(const google::protobuf::RepeatedField<double>& input,
-                              std::size_t maximum = kMaxAxisPoints)
+std::vector<double> ReadArray(
+    const google::protobuf::RepeatedField<double>& input, std::size_t maximum = kMaxAxisPoints
+)
 {
     if (static_cast<std::size_t>(input.size()) > maximum) {
         throw std::invalid_argument("声场协议数组超限");
@@ -107,8 +108,10 @@ std::vector<double> ReadArray(const google::protobuf::RepeatedField<double>& inp
     CheckFinite(value, maximum);
     return value;
 }
-void WriteArray(const std::vector<double>& input, google::protobuf::RepeatedField<double>* output,
-                std::size_t maximum = kMaxAxisPoints)
+void WriteArray(
+    const std::vector<double>& input, google::protobuf::RepeatedField<double>* output,
+    std::size_t maximum = kMaxAxisPoints
+)
 {
     CheckFinite(input, maximum);
     output->Add(input.begin(), input.end());
@@ -183,19 +186,23 @@ SolverParameters ReadSolver(const wire::SolverParameters& value)
     output.boxRangeM = value.box_range_m();
     output.boxDepthM = value.box_depth_m();
     const auto& array = value.vertical_array();
-    output.verticalArray = {array.enabled(),
-                            ReadSize(array.element_count(), 64),
-                            array.element_spacing_m(),
-                            ReadArray(array.element_depths_m(), 64),
-                            array.steering_angle_deg(),
-                            array.normalize_power(),
-                            array.phase_sign()};
+    output.verticalArray = {
+        array.enabled(),
+        ReadSize(array.element_count(), 64),
+        array.element_spacing_m(),
+        ReadArray(array.element_depths_m(), 64),
+        array.steering_angle_deg(),
+        array.normalize_power(),
+        array.phase_sign()
+    };
     wire::SolverParameters checked;
     WriteSolver(output, &checked);
     return output;
 }
-void WriteProvenance(const std::vector<environment::DataSourceRecord>& value,
-                     google::protobuf::RepeatedPtrField<wire::DataSourceRecord>* output)
+void WriteProvenance(
+    const std::vector<environment::DataSourceRecord>& value,
+    google::protobuf::RepeatedPtrField<wire::DataSourceRecord>* output
+)
 {
     if (value.size() > kMaxProvenanceRecords) {
         throw std::invalid_argument("环境来源记录过多");
@@ -213,7 +220,8 @@ void WriteProvenance(const std::vector<environment::DataSourceRecord>& value,
     }
 }
 std::vector<environment::DataSourceRecord> ReadProvenance(
-    const google::protobuf::RepeatedPtrField<wire::DataSourceRecord>& value)
+    const google::protobuf::RepeatedPtrField<wire::DataSourceRecord>& value
+)
 {
     if (static_cast<std::size_t>(value.size()) > kMaxProvenanceRecords) {
         throw std::invalid_argument("环境来源记录过多");
@@ -224,9 +232,10 @@ std::vector<environment::DataSourceRecord> ReadProvenance(
         CheckText(record.dataset_id(), 256);
         CheckText(record.quantity(), 128);
         CheckText(record.fingerprint(), 256);
-        output.push_back({record.dataset_id(), record.quantity(), record.fingerprint(),
-                          ReadSize(record.time_index(), std::numeric_limits<std::size_t>::max()),
-                          record.observations_applied()});
+        output.push_back(
+            {record.dataset_id(), record.quantity(), record.fingerprint(),
+             ReadSize(record.time_index(), std::numeric_limits<std::size_t>::max()), record.observations_applied()}
+        );
     }
     return output;
 }
@@ -280,8 +289,9 @@ TMessage Parse(std::string_view bytes)
     if (bytes.empty() || bytes.size() > kMaxSectionMessageBytes) {
         throw std::invalid_argument("声场业务消息为空或超过字节上限");
     }
-    google::protobuf::io::CodedInputStream input(reinterpret_cast<const std::uint8_t*>(bytes.data()),
-                                                 static_cast<int>(bytes.size()));
+    google::protobuf::io::CodedInputStream input(
+        reinterpret_cast<const std::uint8_t*>(bytes.data()), static_cast<int>(bytes.size())
+    );
     input.SetTotalBytesLimit(static_cast<int>(kMaxSectionMessageBytes));
     input.SetRecursionLimit(32);
     TMessage message;
@@ -365,8 +375,9 @@ std::variant<SectionTask, SectionCodecFailure> SectionCodec::DecodeTask(std::str
         task.solver = ReadSolver(input.solver());
         const auto& environment = input.environment();
         const auto& speed = environment.sound_speed();
-        task.environment.soundSpeed = {ReadArray(speed.range_m()), ReadArray(speed.depth_m()),
-                                       ReadArray(speed.speed_mps(), kMaxSectionGridCells)};
+        task.environment.soundSpeed = {
+            ReadArray(speed.range_m()), ReadArray(speed.depth_m()), ReadArray(speed.speed_mps(), kMaxSectionGridCells)
+        };
         const auto& bathymetry = environment.bathymetry();
         task.environment.bathymetry = {ReadArray(bathymetry.range_m()), ReadArray(bathymetry.water_depth_m())};
         task.environment.bottomRangeM = ReadArray(environment.bottom_range_m());
@@ -378,7 +389,8 @@ std::variant<SectionTask, SectionCodecFailure> SectionCodec::DecodeTask(std::str
             task.environment.bottomMaterials.push_back(
                 {material.compressional_speed_mps(), material.compressional_attenuation_db_per_wavelength(),
                  material.shear_speed_mps(), material.shear_attenuation_db_per_wavelength(),
-                 material.density_g_per_cm3()});
+                 material.density_g_per_cm3()}
+            );
         }
         task.environment.provenance = ReadProvenance(environment.provenance());
         task.environment.preparationRule = environment.preparation_rule();

@@ -206,8 +206,9 @@ RuntimeDbInitResult RuntimeDb::Initialize(int ownerPid)
         return RuntimeDbInitResult::kProjectionUnavailable;
     }
 
-    const int openResult = sqlite3_open_v2(m_options.dbPath.c_str(), &m_db,
-                                           SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr);
+    const int openResult = sqlite3_open_v2(
+        m_options.dbPath.c_str(), &m_db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr
+    );
     if (openResult != SQLITE_OK) {
         WARNLOG("RuntimeDb 打开失败：%s", m_db != nullptr ? sqlite3_errmsg(m_db) : "未知错误");
         CloseLocked();
@@ -312,12 +313,13 @@ bool RuntimeDb::ProjectDescriptors(const WorkerRuntimeRow& worker, const std::ve
                 return nlohmann::json{
                     {"id", value.id},
                     {"version", value.version},
-                    {"encoding", value.encoding == execution_contract::PayloadEncoding::kJson ? "json" : "protobuf"}};
+                    {"encoding", value.encoding == execution_contract::PayloadEncoding::kJson ? "json" : "protobuf"}
+                };
             };
             for (const auto& operation : descriptor.operations) {
-                operations.push_back({{"name", operation.name},
-                                      {"input", schema(operation.input)},
-                                      {"output", schema(operation.output)}});
+                operations.push_back(
+                    {{"name", operation.name}, {"input", schema(operation.input)}, {"output", schema(operation.output)}}
+                );
             }
             rows.push_back({&descriptor, operations.dump()});
         }

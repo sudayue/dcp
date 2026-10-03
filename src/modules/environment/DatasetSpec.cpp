@@ -35,8 +35,9 @@ std::variant<DatasetSpec, EnvironmentReadFailure> MakeDatasetSpec(acoustic::Data
     if (!options.valueVariable.empty()) {
         variable = options.valueVariable;
     }
-    for (const auto* name : {&variable, &options.longitudeVariable, &options.latitudeVariable, &options.depthVariable,
-                             &options.timeVariable}) {
+    for (const auto* name :
+         {&variable, &options.longitudeVariable, &options.latitudeVariable, &options.depthVariable,
+          &options.timeVariable}) {
         if (name->empty() || name->size() > 256 || name->find('\0') != std::string::npos) {
             return EnvironmentReadFailure{EnvironmentReadCode::kInvalidInput, "数据变量名无效"};
         }

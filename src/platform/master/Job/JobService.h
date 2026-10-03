@@ -30,8 +30,10 @@ using JobIdGenerator = std::function<std::string()>;
 class JobService
 {
 public:
-    JobService(JobRegistry& jobs, WorkerService& workers, JobExecutionPort execution, JobServiceOptions options = {},
-               JobIdGenerator idGenerator = {});
+    JobService(
+        JobRegistry& jobs, WorkerService& workers, JobExecutionPort execution, JobServiceOptions options = {},
+        JobIdGenerator idGenerator = {}
+    );
     ~JobService();
     JobService(const JobService&) = delete;
     JobService& operator=(const JobService&) = delete;
@@ -57,8 +59,10 @@ private:
         kClosed,
         kDraining
     };
-    void Dispatch(execution_contract::ExecutionInvocation invocation, JobTimePoint deadline,
-                  execution_contract::ExecutionDone done);
+    void Dispatch(
+        execution_contract::ExecutionInvocation invocation, JobTimePoint deadline,
+        execution_contract::ExecutionDone done
+    );
     void ScheduleResult(execution_contract::ExecutionOutcome outcome, execution_contract::ExecutionDone done);
     static void* SweepRoutine(void* argument);
     JobRegistry& m_jobRegistry;

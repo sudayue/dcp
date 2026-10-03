@@ -56,12 +56,15 @@ TEST_P(TlReferenceTest, MatchesOriginalSingleThreadCoordinatesAndAllTlValues)
     EXPECT_DOUBLE_EQ(result.displayMinTlDb, expected.at("displayMinTlDb").get<double>());
     EXPECT_EQ(result.taskId, task.taskId);
 }
-INSTANTIATE_TEST_SUITE_P(OriginalGlobal, TlReferenceTest,
-                         ::testing::Values("Incoherent", "Coherent", "SemiCoherent", "VerticalShort", "VerticalLong",
-                                           "LegacyBeamBAngles", "Rays1001", "AbsorptionThorp",
-                                           "AbsorptionFrancoisGarrison", "InterpolationCubic", "InterpolationN2",
-                                           "SurfaceRigid", "BottomRigid", "BottomVacuum", "BeamGeometricRay",
-                                           "BeamGaussianRay", "BeamGaussianSimple", "BeamCervenyCartesian"));
+INSTANTIATE_TEST_SUITE_P(
+    OriginalGlobal, TlReferenceTest,
+    ::testing::Values(
+        "Incoherent", "Coherent", "SemiCoherent", "VerticalShort", "VerticalLong", "LegacyBeamBAngles", "Rays1001",
+        "AbsorptionThorp", "AbsorptionFrancoisGarrison", "InterpolationCubic", "InterpolationN2", "SurfaceRigid",
+        "BottomRigid", "BottomVacuum", "BeamGeometricRay", "BeamGaussianRay", "BeamGaussianSimple",
+        "BeamCervenyCartesian"
+    )
+);
 
 TEST(TlSolverTest, RejectsNonFiniteShapeUncoveredSourceAndOversizedInputBeforeEngine)
 {

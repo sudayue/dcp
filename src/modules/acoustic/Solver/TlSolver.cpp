@@ -94,11 +94,14 @@ std::variant<SectionResult, SolverFailure> TlSolver::Solve(FastAcousticInput inp
             int rangeSegment = 0;
             int depthSegment = 0;
             engine::SSPOutput sound{};
-            engine::EvaluateSSP(engine::Vector2d(0.0, params.pos->sz[source]), depthSegment, rangeSegment, *params.ssp,
-                                sound);
-            engine::ScalePressure(params.angles->dalpha, sound.c.real(), params.pos->rr,
-                                  output.pressure.data() + static_cast<std::size_t>(source) * cells, params.pos->nRz,
-                                  params.pos->nRr, params.freqinfo->freq, params.beam);
+            engine::EvaluateSSP(
+                engine::Vector2d(0.0, params.pos->sz[source]), depthSegment, rangeSegment, *params.ssp, sound
+            );
+            engine::ScalePressure(
+                params.angles->dalpha, sound.c.real(), params.pos->rr,
+                output.pressure.data() + static_cast<std::size_t>(source) * cells, params.pos->nRz, params.pos->nRr,
+                params.freqinfo->freq, params.beam
+            );
         }
         engine::CombineTxVerticalArrayPressure(params, output);
         if (params.shouldStop()) {

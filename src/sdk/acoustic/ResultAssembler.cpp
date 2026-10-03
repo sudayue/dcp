@@ -54,18 +54,20 @@ TlSection PublicSection(SectionResult result)
 
 ExpectedSection ExpectSection(const SectionTask& task)
 {
-    return {task.calculationId,
-            task.taskId,
-            task.sectionIndex,
-            task.sourceRole,
-            task.bearingDeg,
-            task.frequencyHz,
-            task.sourceDepthM,
-            task.grid,
-            task.solver,
-            task.environment.provenance,
-            task.environment.preparationRule,
-            task.environment.warnings};
+    return {
+        task.calculationId,
+        task.taskId,
+        task.sectionIndex,
+        task.sourceRole,
+        task.bearingDeg,
+        task.frequencyHz,
+        task.sourceDepthM,
+        task.grid,
+        task.solver,
+        task.environment.provenance,
+        task.environment.preparationRule,
+        task.environment.warnings
+    };
 }
 
 std::optional<CalculationError> ValidateSectionResult(const SectionResult& result, const ExpectedSection& expected)
@@ -103,9 +105,10 @@ std::optional<CalculationError> ValidateSectionResult(const SectionResult& resul
     return std::nullopt;
 }
 
-std::variant<TlResult, CalculationError> AssembleResults(std::string calculationId, CalculationMode mode,
-                                                         ImplementationInfo implementation,
-                                                         std::vector<SectionResult> results, std::size_t sectionCount)
+std::variant<TlResult, CalculationError> AssembleResults(
+    std::string calculationId, CalculationMode mode, ImplementationInfo implementation,
+    std::vector<SectionResult> results, std::size_t sectionCount
+)
 {
     const bool single = mode == CalculationMode::kSingle;
     if (sectionCount == 0 || sectionCount > 64 || results.size() != sectionCount * (single ? 1 : 2)) {

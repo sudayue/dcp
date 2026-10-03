@@ -36,7 +36,8 @@ std::unique_ptr<ModelExecutor> ModelExecutor::Load(ModelPackage package, std::st
 }
 
 execution_contract::ExecutionOutcome ModelExecutor::Execute(
-    const ExecutionRequest& request, const PluginExecutionContext& context)
+    const ExecutionRequest& request, const PluginExecutionContext& context
+)
 {
     using execution_contract::ExecutionCode;
     using execution_contract::ExecutionOutcome;
@@ -63,7 +64,8 @@ execution_contract::ExecutionOutcome ModelExecutor::Execute(
     }
     const auto message = result.Message();
     execution_contract::ExecutionPayload output{
-        "model.json", 1, execution_contract::PayloadEncoding::kJson, std::move(result).TakeResultData()};
+        "model.json", 1, execution_contract::PayloadEncoding::kJson, std::move(result).TakeResultData()
+    };
     return ExecutionOutcome::Succeeded(std::move(output), message);
 }
 

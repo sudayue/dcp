@@ -47,9 +47,10 @@ protected:
     }
     bool Create(const std::string& id, std::size_t budget = 32, JobTimePoint deadline = JobTimePoint{} + 1s)
     {
-        return !m_jobs->CreatePendingJob(id, test::MakeJobInvocation("input", budget),
-                                         {"binary.result", 1, execution_contract::PayloadEncoding::kProtobuf},
-                                         deadline);
+        return !m_jobs->CreatePendingJob(
+            id, test::MakeJobInvocation("input", budget),
+            {"binary.result", 1, execution_contract::PayloadEncoding::kProtobuf}, deadline
+        );
     }
     JobRecord Find(const std::string& id)
     {
@@ -80,7 +81,8 @@ TEST_F(JobRegistryTest, BinaryResultIsSeparateFromStatusAndCarriesActualReceipt)
     const std::string bytes(
         "\0\xff"
         "abc",
-        5);
+        5
+    );
     ASSERT_TRUE(Create("a"));
     ASSERT_TRUE(m_jobs->MarkRunning("a"));
     ASSERT_TRUE(m_jobs->CompleteJob("a", test::MakeJobResult(bytes)));
@@ -151,11 +153,14 @@ TEST_F(JobRegistryTest, WrongSchemaOrReceiptAndOversizedSuccessBecomeFailures)
         if (index == 0) {
             outcome = execution_contract::ExecutionOutcome::Succeeded(
                 {"wrong.schema", 1, execution_contract::PayloadEncoding::kProtobuf, "ok"}, {},
-                execution_contract::ExecutionReceipt{test::MakeJobInvocation().target, "binary.copy",
-                                                     "00000000-0000-4000-8000-000000000001"});
+                execution_contract::ExecutionReceipt{
+                    test::MakeJobInvocation().target, "binary.copy", "00000000-0000-4000-8000-000000000001"
+                }
+            );
         } else if (index == 1) {
             outcome = execution_contract::ExecutionOutcome::Succeeded(
-                {"binary.result", 1, execution_contract::PayloadEncoding::kProtobuf, "ok"});
+                {"binary.result", 1, execution_contract::PayloadEncoding::kProtobuf, "ok"}
+            );
         }
         EXPECT_TRUE(m_jobs->CompleteJob(id, std::move(outcome)));
         EXPECT_EQ(Find(id).state, JobState::kFailed);

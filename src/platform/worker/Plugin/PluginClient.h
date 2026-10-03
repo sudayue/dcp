@@ -39,8 +39,10 @@ public:
     /** @brief 通过 v3 探测并校验完整描述、实际实例与运维名称。 */
     PluginProbeResult Probe(const std::string& endpoint);
     /** @brief 转发业务字节；期限涵盖本跳发起，完成前及发起尾部拥有全部 RPC 资源，不重发。 */
-    void ExecuteAsync(worker::PluginTarget target, execution_contract::ExecutionInvocation invocation,
-                      worker::TimePoint deadline, execution_contract::ExecutionDone done);
+    void ExecuteAsync(
+        worker::PluginTarget target, execution_contract::ExecutionInvocation invocation, worker::TimePoint deadline,
+        execution_contract::ExecutionDone done
+    );
     /**
      * @brief 按目标身份移除缓存 Channel；返回是否实际移除
      * @note 只删除容器持有的引用；已在途调用继续持有自己的 shared_ptr，不强制销毁

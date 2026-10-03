@@ -23,10 +23,12 @@ TEST(AcousticTlExecutorTest, ComputesExactReferenceAndReturnsBinaryBusinessSchem
     const auto bytes = SectionCodec::EncodeTask(task);
     ASSERT_TRUE(std::holds_alternative<std::string>(bytes));
     plugin::AcousticTlExecutor executor;
-    plugin::ExecutionRequest request{"request.1",
-                                     std::string(kTlOperation),
-                                     {std::string(kSectionTaskSchema), 1,
-                                      execution_contract::PayloadEncoding::kProtobuf, std::get<std::string>(bytes)}};
+    plugin::ExecutionRequest request{
+        "request.1",
+        std::string(kTlOperation),
+        {std::string(kSectionTaskSchema), 1, execution_contract::PayloadEncoding::kProtobuf,
+         std::get<std::string>(bytes)}
+    };
     const auto result = executor.Execute(request, {});
     ASSERT_EQ(result.Code(), ExecutionCode::kSucceeded) << result.Message();
     EXPECT_EQ(result.Result().schemaId, kSectionResultSchema);

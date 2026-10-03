@@ -41,11 +41,12 @@ std::pair<double, double> Destination(const GeographicSection& section, double r
         kLegacyPi;
     double outputLongitude = section.longitudeDeg;
     if (rangeM >= 0.1) {
-        outputLongitude =
-            (section.longitudeDeg * kLegacyPi / 180.0 +
-             std::atan2(std::sin(arc) * std::sin(angle),
-                        std::cos(latitude) * std::cos(arc) - std::sin(latitude) * std::sin(arc) * std::cos(angle))) *
-            180.0 / kLegacyPi;
+        outputLongitude = (section.longitudeDeg * kLegacyPi / 180.0 +
+                           std::atan2(
+                               std::sin(arc) * std::sin(angle),
+                               std::cos(latitude) * std::cos(arc) - std::sin(latitude) * std::sin(arc) * std::cos(angle)
+                           )) *
+                          180.0 / kLegacyPi;
     }
     outputLongitude = std::remainder(outputLongitude, 360.0);
     return {outputLongitude, outputLatitude};
@@ -103,9 +104,9 @@ std::optional<std::size_t> FindIndex(const std::vector<double>& axis, double val
 }
 }  // namespace
 
-std::variant<GeographicSamples, EnvironmentReadFailure> SampleSection(const DatasetInfo& info,
-                                                                      const GeographicSection& section,
-                                                                      SamplingRule rule, std::size_t maxSamples)
+std::variant<GeographicSamples, EnvironmentReadFailure> SampleSection(
+    const DatasetInfo& info, const GeographicSection& section, SamplingRule rule, std::size_t maxSamples
+)
 {
     if (info.longitudeDeg.size() < 2 || info.latitudeDeg.size() < 2 || maxSamples == 0 ||
         !std::isfinite(section.longitudeDeg) || std::abs(section.longitudeDeg) > 360.0 ||

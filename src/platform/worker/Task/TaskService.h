@@ -30,8 +30,10 @@ public:
     void Stop();
     /** @brief Permit 覆盖发起、完成通知及清理尾部；允许内联完成 */
     /** @brief 执行业务字节，不解释 JSON；deadline 为本跳到达时建立的单调时钟期限。 */
-    void ExecuteAsync(execution_contract::ExecutionInvocation invocation, worker::TimePoint deadline,
-                      execution_contract::ExecutionDone done);
+    void ExecuteAsync(
+        execution_contract::ExecutionInvocation invocation, worker::TimePoint deadline,
+        execution_contract::ExecutionDone done
+    );
     TaskServiceState GetState() const;
     std::size_t ActiveTaskCount() const;
     std::size_t MaxTaskCount() const;

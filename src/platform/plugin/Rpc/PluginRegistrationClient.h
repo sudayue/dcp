@@ -23,8 +23,10 @@ class PluginRegistrationClient final
 public:
     explicit PluginRegistrationClient(PluginRegistrationClientOptions options);
 
-    RegistrationAttempt RegisterPlugin(const PluginDescriptor& plugin, const std::string& endpoint,
-                                       const std::string& instanceId, const std::string& instanceName) const;
+    RegistrationAttempt RegisterPlugin(
+        const PluginDescriptor& plugin, const std::string& endpoint, const std::string& instanceId,
+        const std::string& instanceName
+    ) const;
     RegistrationAttempt PluginHeartbeat(const std::string& endpoint, const std::string& instanceId) const;
 
 private:

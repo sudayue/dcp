@@ -13,8 +13,9 @@ bool IsValidText(std::string_view value, std::size_t maxBytes) noexcept
     if (value.empty() || value.size() > maxBytes) {
         return false;
     }
-    return std::none_of(value.begin(), value.end(),
-                        [](unsigned char character) { return character < 32 || character == 127; });
+    return std::none_of(value.begin(), value.end(), [](unsigned char character) {
+        return character < 32 || character == 127;
+    });
 }
 
 bool IsValidSchema(const PayloadSchema& schema) noexcept
@@ -44,10 +45,14 @@ bool operator==(const PluginCapacity& left, const PluginCapacity& right) noexcep
 
 bool operator==(const PluginDescriptor& left, const PluginDescriptor& right) noexcept
 {
-    return std::tie(left.pluginId, left.displayName, left.source, left.adapter, left.version, left.packageDigest,
-                    left.operations, left.limits) == std::tie(right.pluginId, right.displayName, right.source,
-                                                              right.adapter, right.version, right.packageDigest,
-                                                              right.operations, right.limits);
+    return std::tie(
+               left.pluginId, left.displayName, left.source, left.adapter, left.version, left.packageDigest,
+               left.operations, left.limits
+           ) ==
+           std::tie(
+               right.pluginId, right.displayName, right.source, right.adapter, right.version, right.packageDigest,
+               right.operations, right.limits
+           );
 }
 
 bool operator!=(const PluginDescriptor& left, const PluginDescriptor& right) noexcept
@@ -131,8 +136,10 @@ std::optional<std::string> ValidatePluginDescriptor(const PluginDescriptor& desc
 
 const PluginOperation* FindPluginOperation(const PluginDescriptor& descriptor, std::string_view operation) noexcept
 {
-    const auto found = std::find_if(descriptor.operations.begin(), descriptor.operations.end(),
-                                    [operation](const auto& candidate) { return candidate.name == operation; });
+    const auto found =
+        std::find_if(descriptor.operations.begin(), descriptor.operations.end(), [operation](const auto& candidate) {
+            return candidate.name == operation;
+        });
     if (found == descriptor.operations.end()) {
         return nullptr;
     }

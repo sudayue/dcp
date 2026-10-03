@@ -93,8 +93,9 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
         return std::optional<Permit>(std::in_place, shared_from_this());
     }
 
-    void ExecuteAsync(execution_contract::ExecutionInvocation invocation, worker::TimePoint deadline,
-                      ExecutionDone done)
+    void ExecuteAsync(
+        execution_contract::ExecutionInvocation invocation, worker::TimePoint deadline, ExecutionDone done
+    )
     {
         if (!done) {
             throw std::invalid_argument("计算完成函数不得为空");
@@ -114,12 +115,13 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
             const auto selection = execution_contract::MakePluginSelection(invocation);
             auto target = plugins.Select(selection, invocation.request.input.data.size(), invocation.maxResultBytes);
             if (!target) {
-                call->Complete(
-                    ExecutionOutcome::Failed(ExecutionCode::kNotFound, "没有符合精确发布、合同和容量的插件"));
+                call->Complete(ExecutionOutcome::Failed(ExecutionCode::kNotFound, "没有符合精确发布、合同和容量的插件")
+                );
                 return;
             }
-            plugins.ExecuteAsync(std::move(*target), std::move(invocation), deadline,
-                                 [call](ExecutionOutcome outcome) { call->Complete(std::move(outcome)); });
+            plugins.ExecuteAsync(std::move(*target), std::move(invocation), deadline, [call](ExecutionOutcome outcome) {
+                call->Complete(std::move(outcome));
+            });
         } catch (const std::exception& error) {
             auto outcome =
                 ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法发起插件执行：" + std::string(error.what()));
@@ -175,8 +177,9 @@ void TaskService::Stop()
     m_impl->Stop();
 }
 
-void TaskService::ExecuteAsync(execution_contract::ExecutionInvocation invocation, worker::TimePoint deadline,
-                               ExecutionDone done)
+void TaskService::ExecuteAsync(
+    execution_contract::ExecutionInvocation invocation, worker::TimePoint deadline, ExecutionDone done
+)
 {
     const auto impl = m_impl;
     impl->ExecuteAsync(std::move(invocation), deadline, std::move(done));

@@ -37,9 +37,10 @@ public:
     /** @brief 借用 store，所有在途完成方法排空后方可销毁 Registry 与 store。 */
     JobRegistry(JobRegistryOptions options, JobResultStore& store);
     /** @brief 接纳前原子预留元数据与输出容量；不解释业务字节，不保留完整输入。 */
-    std::optional<ResultStoreFailure> CreatePendingJob(const std::string& jobId,
-                                                       const execution_contract::ExecutionInvocation& invocation,
-                                                       const PayloadSchema& expectedOutput, JobTimePoint deadline);
+    std::optional<ResultStoreFailure> CreatePendingJob(
+        const std::string& jobId, const execution_contract::ExecutionInvocation& invocation,
+        const PayloadSchema& expectedOutput, JobTimePoint deadline
+    );
     bool RemovePendingJob(const std::string& jobId);
     bool MarkRunning(const std::string& jobId);
     /** @brief 只领取一次完成权；文件操作在表锁外，方法返回前拥有 outcome 的结果字节。 */

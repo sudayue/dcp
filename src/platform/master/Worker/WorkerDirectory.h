@@ -40,13 +40,16 @@ class WorkerDirectory
 {
 public:
     explicit WorkerDirectory(std::chrono::milliseconds heartbeatTimeout);
-    WorkerRegistrationChange RegisterWorker(const std::string& endpoint, const std::string& workerInstanceId,
-                                            std::uint32_t capacity, WorkerServiceTimePoint now);
+    WorkerRegistrationChange RegisterWorker(
+        const std::string& endpoint, const std::string& workerInstanceId, std::uint32_t capacity,
+        WorkerServiceTimePoint now
+    );
     bool TouchWorker(const WorkerSession& session, WorkerServiceTimePoint now);
     /** @brief 原子应用完整发布与实例容量 profile 集合，不合并互不相容的容量字段。 */
     WorkerReportChange ApplyReleaseReport(const WorkerPluginReport& report, WorkerServiceTimePoint now);
-    std::variant<WorkerLease, ReserveFailure> ReserveWorker(const PluginSelection& selection, std::size_t inputBytes,
-                                                            std::size_t maxResultBytes, WorkerServiceTimePoint now);
+    std::variant<WorkerLease, ReserveFailure> ReserveWorker(
+        const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, WorkerServiceTimePoint now
+    );
     std::vector<PluginDescriptor> ListPluginDescriptors(WorkerServiceTimePoint now) const;
     void Release(const std::shared_ptr<WorkerSlot>& slot) noexcept;
     std::optional<WorkerProjection> InvalidateSession(const WorkerDispatchTarget& target);
@@ -74,8 +77,9 @@ private:
     void RemoveWorkerRoutes(const WorkerState& state);
     bool IsExpired(const WorkerState& state, WorkerServiceTimePoint now) const;
     static bool HasElapsed(WorkerServiceTimePoint start, std::chrono::milliseconds timeout, WorkerServiceTimePoint now);
-    static std::shared_ptr<WorkerSlot> MakeWorkerSlot(const std::string& endpoint, const std::string& instanceId,
-                                                      std::uint32_t capacity);
+    static std::shared_ptr<WorkerSlot> MakeWorkerSlot(
+        const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity
+    );
     std::chrono::milliseconds m_heartbeatTimeout;
     std::unordered_map<std::string, WorkerState> m_workers;
     std::map<std::pair<std::string, std::string>, WorkerRouteBucket> m_workersByRelease;

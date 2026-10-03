@@ -42,7 +42,8 @@ std::shared_ptr<const std::vector<std::string>> PluginRegistrationRpc::AllowedHo
 }
 
 std::optional<worker::RegisterPluginCommand> PluginRegistrationRpc::Decode(
-    const worker::v3::RegisterPluginRequest& request, std::string& error) const
+    const worker::v3::RegisterPluginRequest& request, std::string& error
+) const
 {
     if (request.protocol_version() != protocol::kExecutionProtocolVersion || !request.has_plugin()) {
         error = "登记协议版本不受支持或缺少插件描述";
@@ -71,10 +72,10 @@ std::optional<worker::RegisterPluginCommand> PluginRegistrationRpc::Decode(
     return command;
 }
 
-void PluginRegistrationRpc::RegisterPlugin(google::protobuf::RpcController*,
-                                           const worker::v3::RegisterPluginRequest* request,
-                                           worker::v3::RegisterPluginResponse* response,
-                                           google::protobuf::Closure* done)
+void PluginRegistrationRpc::RegisterPlugin(
+    google::protobuf::RpcController*, const worker::v3::RegisterPluginRequest* request,
+    worker::v3::RegisterPluginResponse* response, google::protobuf::Closure* done
+)
 {
     brpc::ClosureGuard guard(done);
     response->set_protocol_version(protocol::kExecutionProtocolVersion);
@@ -100,10 +101,10 @@ void PluginRegistrationRpc::RegisterPlugin(google::protobuf::RpcController*,
     }
 }
 
-void PluginRegistrationRpc::PluginHeartbeat(google::protobuf::RpcController*,
-                                            const worker::v3::PluginHeartbeatRequest* request,
-                                            worker::v3::PluginHeartbeatResponse* response,
-                                            google::protobuf::Closure* done)
+void PluginRegistrationRpc::PluginHeartbeat(
+    google::protobuf::RpcController*, const worker::v3::PluginHeartbeatRequest* request,
+    worker::v3::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+)
 {
     brpc::ClosureGuard guard(done);
     response->set_protocol_version(protocol::kExecutionProtocolVersion);

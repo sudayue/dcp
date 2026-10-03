@@ -139,14 +139,16 @@ protected:
     }
     httplib::Headers Headers(const std::string& timeout = "3000") const
     {
-        return {{"DCP-Plugin-Version", m_descriptor.version},
-                {"DCP-Package-Digest", m_descriptor.packageDigest},
-                {"DCP-Operation", "binary.copy"},
-                {"DCP-Input-Schema", "binary.input"},
-                {"DCP-Input-Schema-Version", "1"},
-                {"DCP-Request-Id", "http-request-1"},
-                {"DCP-Timeout-Ms", timeout},
-                {"DCP-Max-Result-Bytes", "2097152"}};
+        return {
+            {"DCP-Plugin-Version", m_descriptor.version},
+            {"DCP-Package-Digest", m_descriptor.packageDigest},
+            {"DCP-Operation", "binary.copy"},
+            {"DCP-Input-Schema", "binary.input"},
+            {"DCP-Input-Schema-Version", "1"},
+            {"DCP-Request-Id", "http-request-1"},
+            {"DCP-Timeout-Ms", timeout},
+            {"DCP-Max-Result-Bytes", "2097152"}
+        };
     }
     Json Submit(const std::string& bytes, const std::string& timeout = "3000")
     {

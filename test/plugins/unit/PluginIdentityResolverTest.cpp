@@ -40,7 +40,8 @@ protected:
             m_digest +
             "',NULL,NULL,1);"
             "INSERT INTO plugin_release VALUES('model.bellhop','2026.10','" +
-            m_digest + "','外部模型 Bellhop','1.5',1);");
+            m_digest + "','外部模型 Bellhop','1.5',1);"
+        );
     }
 
     void TearDown() override { fs::remove_all(m_releaseTempDir); }
@@ -114,7 +115,8 @@ TEST_F(PluginReleaseResolverTest, DistinguishesDisabledUnboundAndMismatchedDiges
     EXPECT_EQ(resolver.ResolveModel("外部模型 Bellhop", "1.5", m_digest).status, IdentityResolveStatus::kDisabled);
     WriteSql(
         "INSERT INTO plugin_release VALUES('dcp.acoustic_tl','2.4.0',NULL,NULL,NULL,1);"
-        "UPDATE plugin SET enabled=1 WHERE plugin_id='dcp.acoustic_tl';");
+        "UPDATE plugin SET enabled=1 WHERE plugin_id='dcp.acoustic_tl';"
+    );
     const auto unbound = resolver.Resolve("dcp.acoustic_tl", "2.4.0", m_digest);
     EXPECT_EQ(unbound.status, IdentityResolveStatus::kDigestUnbound);
     EXPECT_FALSE(unbound.release);
@@ -125,7 +127,8 @@ TEST_F(PluginReleaseResolverTest, AmbiguousExternalMappingFailsClosed)
     WriteSql(
         "INSERT INTO plugin VALUES('model.other','重复外部模型','external','model',1);"
         "INSERT INTO plugin_release VALUES('model.other','1.0','" +
-        m_digest + "','外部模型 Bellhop','1.5',1);");
+        m_digest + "','外部模型 Bellhop','1.5',1);"
+    );
     PluginIdentityResolver resolver(m_releaseDatabasePath);
     const auto result = resolver.ResolveModel("外部模型 Bellhop", "1.5", m_digest);
     EXPECT_EQ(result.status, IdentityResolveStatus::kDatabaseError);
@@ -152,8 +155,10 @@ TEST_F(PluginReleaseResolverTest, QueriesAreReadOnlyAndMissingDatabaseIsNotCreat
     EXPECT_EQ(resolver.Resolve("dcp.acoustic_tl", "unknown", m_digest).status, IdentityResolveStatus::kNotFound);
     EXPECT_EQ(before, ReadBytes());
     const auto missing = m_releaseTempDir / "missing.db";
-    EXPECT_EQ(PluginIdentityResolver(missing).Resolve("dcp.acoustic_tl", "2.3.0", m_digest).status,
-              IdentityResolveStatus::kDatabaseError);
+    EXPECT_EQ(
+        PluginIdentityResolver(missing).Resolve("dcp.acoustic_tl", "2.3.0", m_digest).status,
+        IdentityResolveStatus::kDatabaseError
+    );
     EXPECT_FALSE(fs::exists(missing));
 }
 
@@ -164,7 +169,8 @@ TEST_F(PluginReleaseResolverTest, DoesNotAcceptOlderSchemaOrMalformedStoredIdent
     EXPECT_EQ(resolver.Resolve("dcp.acoustic_tl", "2.3.0", m_digest).status, IdentityResolveStatus::kDatabaseError);
     WriteSql(
         "PRAGMA user_version=6;PRAGMA ignore_check_constraints=ON;"
-        "UPDATE plugin SET source='unknown' WHERE plugin_id='dcp.acoustic_tl';");
+        "UPDATE plugin SET source='unknown' WHERE plugin_id='dcp.acoustic_tl';"
+    );
     const auto result = resolver.Resolve("dcp.acoustic_tl", "2.3.0", m_digest);
     EXPECT_EQ(result.status, IdentityResolveStatus::kDatabaseError);
     EXPECT_FALSE(result.release);

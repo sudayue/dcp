@@ -43,8 +43,10 @@ struct ExecutionFlowScenario
 class FailingPluginRpc final : public plugin::v3::PluginRuntimeService
 {
 public:
-    void Probe(google::protobuf::RpcController*, const plugin::v3::ProbeRequest*, plugin::v3::ProbeResponse* response,
-               google::protobuf::Closure* done) override
+    void Probe(
+        google::protobuf::RpcController*, const plugin::v3::ProbeRequest*, plugin::v3::ProbeResponse* response,
+        google::protobuf::Closure* done
+    ) override
     {
         brpc::ClosureGuard guard(done);
         response->set_protocol_version(3);
@@ -52,8 +54,10 @@ public:
         response->set_instance_id(instanceId);
         response->set_instance_name("failure-test");
     }
-    void Execute(google::protobuf::RpcController* controller, const execution::v3::ExecuteRequest* request,
-                 execution::v3::ExecuteResponse* response, google::protobuf::Closure* done) override
+    void Execute(
+        google::protobuf::RpcController* controller, const execution::v3::ExecuteRequest* request,
+        execution::v3::ExecuteResponse* response, google::protobuf::Closure* done
+    ) override
     {
         brpc::ClosureGuard guard(done);
         ++calls;
@@ -67,11 +71,14 @@ public:
             static_cast<brpc::Controller*>(controller)->SetFailed("测试执行封装无效");
             return;
         }
-        protocol::WriteOutcome(request->request_id(), execution_contract::MakePluginSelection(*invocation),
-                               descriptor.operations.front().output, instanceId,
-                               execution_contract::ExecutionOutcome::Failed(scenario.pluginCode, "注入算法错误",
-                                                                            "独立诊断", 17, scenario.mayContinue),
-                               response);
+        protocol::WriteOutcome(
+            request->request_id(), execution_contract::MakePluginSelection(*invocation),
+            descriptor.operations.front().output, instanceId,
+            execution_contract::ExecutionOutcome::Failed(
+                scenario.pluginCode, "注入算法错误", "独立诊断", 17, scenario.mayContinue
+            ),
+            response
+        );
     }
     PluginDescriptor descriptor = test::MakeJobDescriptor();
     std::string instanceId = GenerateUuidV4();
@@ -203,7 +210,9 @@ INSTANTIATE_TEST_SUITE_P(
         ExecutionFlowScenario{"Internal", ExecutionCode::kInternal, "internal_error"},
         ExecutionFlowScenario{"RpcFailure", ExecutionCode::kInternal, "internal_error", false, true, false, true},
         ExecutionFlowScenario{"TransportFailure", ExecutionCode::kInternal, "unavailable", true, true, true},
-        ExecutionFlowScenario{"InstanceMismatch", ExecutionCode::kInstanceMismatch, "unavailable", true, true}),
-    [](const ::testing::TestParamInfo<ExecutionFlowScenario>& info) { return info.param.name; });
+        ExecutionFlowScenario{"InstanceMismatch", ExecutionCode::kInstanceMismatch, "unavailable", true, true}
+    ),
+    [](const ::testing::TestParamInfo<ExecutionFlowScenario>& info) { return info.param.name; }
+);
 }  // namespace
 }  // namespace dcp

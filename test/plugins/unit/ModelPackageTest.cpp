@@ -30,11 +30,13 @@ protected:
         m_directory = fs::temp_directory_path() / ("dcp-model-package-" + std::to_string(stamp));
         fs::create_directories(m_directory / "lib");
         fs::copy_file(DCP_TEST_ALGO_SO_PATH, m_directory / "lib/libtest_algo.so");
-        m_metadata = {{"name", "测试模型"},
-                      {"model_version", "V1.5"},
-                      {"version", "v1.1"},
-                      {"dynamic_link_lib_name", "libtest_algo.so"},
-                      {"calc_function_name", "SolveTestStringRef"}};
+        m_metadata = {
+            {"name", "测试模型"},
+            {"model_version", "V1.5"},
+            {"version", "v1.1"},
+            {"dynamic_link_lib_name", "libtest_algo.so"},
+            {"calc_function_name", "SolveTestStringRef"}
+        };
         WriteMetadata();
     }
 

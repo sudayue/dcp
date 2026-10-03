@@ -7,12 +7,12 @@
 #include <limits>
 #include <map>
 #include <mutex>
-#include <netcdf.h>
 #include <numeric>
 #include <stdexcept>
 #include <string>
 #include <utility>
 
+#include <netcdf.h>
 #include <sys/stat.h>
 
 namespace dcp::environment {
@@ -242,7 +242,8 @@ Metadata LoadMetadata(int file, const DatasetSpec& spec, const std::string& fing
                 Check(nc_inq_varid(file, spec.selection.depthVariable.c_str(), &depthVariable), "缺少深度变量");
                 return depthVariable;
             }(),
-            "units");
+            "units"
+        );
         if (!units.empty() && units != "m" && units != "meters" && units != "metres") {
             throw ReadError(EnvironmentReadCode::kInvalidDataset, "深度坐标单位必须为米");
         }
@@ -311,8 +312,9 @@ Metadata LoadMetadata(int file, const DatasetSpec& spec, const std::string& fing
     return result;
 }
 
-std::vector<double> ReadValues(int file, const DatasetSpec& spec, const Metadata& metadata,
-                               const GeographicSamples& samples, std::size_t maxValues)
+std::vector<double> ReadValues(
+    int file, const DatasetSpec& spec, const Metadata& metadata, const GeographicSamples& samples, std::size_t maxValues
+)
 {
     const bool elevation = spec.selection.layout == acoustic::DatasetLayout::kGebco;
     const std::size_t depths = elevation ? 1 : metadata.info.depthM.size();
@@ -392,9 +394,10 @@ struct EnvironmentReader::Impl
         if (options.maxCacheEntries > 0 && metadata->cacheBytes <= options.maxCacheBytes) {
             while (!cache.empty() && (cache.size() >= options.maxCacheEntries ||
                                       cacheBytes > options.maxCacheBytes - metadata->cacheBytes)) {
-                const auto oldest = std::min_element(
-                    cache.begin(), cache.end(),
-                    [](const auto& left, const auto& right) { return left.second.used < right.second.used; });
+                const auto oldest =
+                    std::min_element(cache.begin(), cache.end(), [](const auto& left, const auto& right) {
+                        return left.second.used < right.second.used;
+                    });
                 cacheBytes -= oldest->second.metadata->cacheBytes;
                 cache.erase(oldest);
             }
@@ -428,7 +431,8 @@ std::variant<DatasetInfo, EnvironmentReadFailure> EnvironmentReader::Inspect(con
 }
 
 std::variant<EnvironmentReadResult, EnvironmentReadFailure> EnvironmentReader::ReadSection(
-    const DatasetSpec& spec, const GeographicSection& section, SamplingRule rule)
+    const DatasetSpec& spec, const GeographicSection& section, SamplingRule rule
+)
 {
     const std::lock_guard<std::mutex> guard(NetcdfMutex());
     try {
@@ -463,7 +467,8 @@ std::variant<EnvironmentReadResult, EnvironmentReadFailure> EnvironmentReader::R
         }
         return EnvironmentReadResult{
             std::move(field),
-            {spec.selection.datasetId, metadata->quantity, fingerprint, spec.selection.timeIndex, false}};
+            {spec.selection.datasetId, metadata->quantity, fingerprint, spec.selection.timeIndex, false}
+        };
     } catch (const ReadError& error) {
         return EnvironmentReadFailure{error.Code(), error.what()};
     }

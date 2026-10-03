@@ -73,7 +73,8 @@ execution::v3::ExecuteRequest MakeRequest(const std::string& workerInstanceId)
     execution_contract::ExecutionInvocation invocation;
     invocation.target = {"test.lifecycle", "1.0", std::string(64, 'a')};
     invocation.request = {
-        GenerateUuidV4(), "echo.copy", {"test.input", 1, execution_contract::PayloadEncoding::kJson, "{}"}};
+        GenerateUuidV4(), "echo.copy", {"test.input", 1, execution_contract::PayloadEncoding::kJson, "{}"}
+    };
     invocation.remainingTimeoutMs = 5000;
     invocation.maxResultBytes = 1024;
     execution::v3::ExecuteRequest request;
@@ -81,24 +82,29 @@ execution::v3::ExecuteRequest MakeRequest(const std::string& workerInstanceId)
     return request;
 }
 
-void WriteSuccess(const execution::v3::ExecuteRequest& request, const std::string& instanceId,
-                  execution::v3::ExecuteResponse* response)
+void WriteSuccess(
+    const execution::v3::ExecuteRequest& request, const std::string& instanceId,
+    execution::v3::ExecuteResponse* response
+)
 {
     std::string error;
     const auto invocation = protocol::ReadInvocation(request, 1024, error);
     ASSERT_TRUE(invocation) << error;
     if (invocation) {
-        protocol::WriteOutcome(request.request_id(), execution_contract::MakePluginSelection(*invocation),
-                               {"test.output", 1}, instanceId, execution_contract::ExecutionOutcome::Succeeded("{}"),
-                               response);
+        protocol::WriteOutcome(
+            request.request_id(), execution_contract::MakePluginSelection(*invocation), {"test.output", 1}, instanceId,
+            execution_contract::ExecutionOutcome::Succeeded("{}"), response
+        );
     }
 }
 
 class FakeMasterControl final : public dcp::master::v3::MasterControlService
 {
 public:
-    void RegisterWorker(google::protobuf::RpcController*, const dcp::master::v3::RegisterWorkerRequest* request,
-                        dcp::master::v3::RegisterWorkerResponse* response, google::protobuf::Closure* done) override
+    void RegisterWorker(
+        google::protobuf::RpcController*, const dcp::master::v3::RegisterWorkerRequest* request,
+        dcp::master::v3::RegisterWorkerResponse* response, google::protobuf::Closure* done
+    ) override
     {
         brpc::ClosureGuard doneGuard(done);
         m_registerCount.fetch_add(1, std::memory_order_relaxed);
@@ -117,16 +123,20 @@ public:
         }
     }
 
-    void WorkerHeartbeat(google::protobuf::RpcController*, const dcp::master::v3::WorkerHeartbeatRequest*,
-                         dcp::master::v3::WorkerHeartbeatResponse* response, google::protobuf::Closure* done) override
+    void WorkerHeartbeat(
+        google::protobuf::RpcController*, const dcp::master::v3::WorkerHeartbeatRequest*,
+        dcp::master::v3::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
+    ) override
     {
         brpc::ClosureGuard doneGuard(done);
         response->set_protocol_version(3);
         response->set_registered(m_knownToMaster.load(std::memory_order_acquire));
     }
 
-    void ReportPlugins(google::protobuf::RpcController*, const dcp::master::v3::ReportPluginsRequest*,
-                       dcp::master::v3::ReportPluginsResponse* response, google::protobuf::Closure* done) override
+    void ReportPlugins(
+        google::protobuf::RpcController*, const dcp::master::v3::ReportPluginsRequest*,
+        dcp::master::v3::ReportPluginsResponse* response, google::protobuf::Closure* done
+    ) override
     {
         brpc::ClosureGuard doneGuard(done);
         response->set_protocol_version(3);
@@ -174,8 +184,9 @@ protected:
     {
         brpc::ServiceOptions options;
         options.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-        ASSERT_EQ(0,
-                  m_masterServer.AddService(static_cast<dcp::master::v3::MasterControlService*>(&m_master), options));
+        ASSERT_EQ(
+            0, m_masterServer.AddService(static_cast<dcp::master::v3::MasterControlService*>(&m_master), options)
+        );
         ASSERT_EQ(0, m_masterServer.Start("127.0.0.1:0", nullptr));
     }
 
@@ -218,8 +229,10 @@ class BlockingRuntime final : public dcp::plugin::v3::PluginRuntimeService
 public:
     ~BlockingRuntime() override { Release(); }
 
-    void Probe(google::protobuf::RpcController*, const dcp::plugin::v3::ProbeRequest*,
-               dcp::plugin::v3::ProbeResponse* response, google::protobuf::Closure* done) override
+    void Probe(
+        google::protobuf::RpcController*, const dcp::plugin::v3::ProbeRequest*,
+        dcp::plugin::v3::ProbeResponse* response, google::protobuf::Closure* done
+    ) override
     {
         brpc::ClosureGuard guard(done);
         protocol::WriteDescriptor(MakeDescriptor("满载测试插件"), response->mutable_plugin());
@@ -228,8 +241,10 @@ public:
         response->set_instance_id(kInstanceId);
     }
 
-    void Execute(google::protobuf::RpcController*, const execution::v3::ExecuteRequest* request,
-                 execution::v3::ExecuteResponse* response, google::protobuf::Closure* done) override
+    void Execute(
+        google::protobuf::RpcController*, const execution::v3::ExecuteRequest* request,
+        execution::v3::ExecuteResponse* response, google::protobuf::Closure* done
+    ) override
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         ++calls;
@@ -369,7 +384,8 @@ TEST_F(WorkerAppLifecycleTest, WorkerReregistersAfterMasterRestartOnSameAddress)
     brpc::ServiceOptions serviceOptions;
     serviceOptions.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
     ASSERT_EQ(
-        0, firstServer.AddService(static_cast<dcp::master::v3::MasterControlService*>(&firstMaster), serviceOptions));
+        0, firstServer.AddService(static_cast<dcp::master::v3::MasterControlService*>(&firstMaster), serviceOptions)
+    );
     ASSERT_EQ(0, firstServer.Start(masterPort, nullptr));
 
     WorkerApp app(Options("", "127.0.0.1:" + std::to_string(masterPort)));
@@ -382,7 +398,8 @@ TEST_F(WorkerAppLifecycleTest, WorkerReregistersAfterMasterRestartOnSameAddress)
     FakeMasterControl secondMaster;
     brpc::Server secondServer;
     ASSERT_EQ(
-        0, secondServer.AddService(static_cast<dcp::master::v3::MasterControlService*>(&secondMaster), serviceOptions));
+        0, secondServer.AddService(static_cast<dcp::master::v3::MasterControlService*>(&secondMaster), serviceOptions)
+    );
     ASSERT_EQ(0, secondServer.Start(masterPort, nullptr));
 
     ASSERT_TRUE(WaitUntil([&secondMaster]() { return secondMaster.m_registerCount.load() >= 1; }));
@@ -500,8 +517,10 @@ std::string MakeChurnInstanceId(int round)
 class ReplaceableRuntime final : public dcp::plugin::v3::PluginRuntimeService
 {
 public:
-    void Probe(google::protobuf::RpcController*, const dcp::plugin::v3::ProbeRequest*,
-               dcp::plugin::v3::ProbeResponse* response, google::protobuf::Closure* done) override
+    void Probe(
+        google::protobuf::RpcController*, const dcp::plugin::v3::ProbeRequest*,
+        dcp::plugin::v3::ProbeResponse* response, google::protobuf::Closure* done
+    ) override
     {
         brpc::ClosureGuard guard(done);
         protocol::WriteDescriptor(MakeDescriptor("替换测试插件"), response->mutable_plugin());
@@ -510,8 +529,10 @@ public:
         response->set_instance_id(InstanceId());
     }
 
-    void Execute(google::protobuf::RpcController*, const execution::v3::ExecuteRequest* request,
-                 execution::v3::ExecuteResponse* response, google::protobuf::Closure* done) override
+    void Execute(
+        google::protobuf::RpcController*, const execution::v3::ExecuteRequest* request,
+        execution::v3::ExecuteResponse* response, google::protobuf::Closure* done
+    ) override
     {
         brpc::ClosureGuard guard(done);
         WriteSuccess(*request, InstanceId(), response);

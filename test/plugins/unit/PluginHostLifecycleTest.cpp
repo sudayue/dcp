@@ -58,7 +58,8 @@ PluginDescriptor Descriptor(PluginSource source = PluginSource::kBuiltin)
     descriptor.version = "1.0";
     descriptor.packageDigest.assign(64, 'a');
     descriptor.operations = {
-        {"echo.copy", {"test.input", 1, PayloadEncoding::kProtobuf}, {"test.output", 1, PayloadEncoding::kProtobuf}}};
+        {"echo.copy", {"test.input", 1, PayloadEncoding::kProtobuf}, {"test.output", 1, PayloadEncoding::kProtobuf}}
+    };
     descriptor.limits = {1, 8, 8192, 1024, 1024};
     return descriptor;
 }
@@ -102,8 +103,9 @@ private:
     std::shared_ptr<ExecutionGate> m_gate;
 };
 
-PluginLoader Loader(std::atomic<int>& loads, PluginDescriptor descriptor = Descriptor(),
-                    std::shared_ptr<ExecutionGate> gate = {})
+PluginLoader Loader(
+    std::atomic<int>& loads, PluginDescriptor descriptor = Descriptor(), std::shared_ptr<ExecutionGate> gate = {}
+)
 {
     return [&loads, descriptor = std::move(descriptor), gate = std::move(gate)](std::string&) {
         ++loads;
@@ -133,12 +135,14 @@ ExecutionOutcome Invoke(const PluginProcessOptions& options, const PluginHostSta
     v3::PluginRuntimeService_Stub stub(&channel);
     stub.Execute(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
-        return ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, controller.ErrorText(), {}, std::nullopt,
-                                        true);
+        return ExecutionOutcome::Failed(
+            ExecutionCode::kTransportFailure, controller.ErrorText(), {}, std::nullopt, true
+        );
     }
-    return protocol::ReadOutcome(std::move(response), invocation.request.requestId,
-                                 execution_contract::MakePluginSelection(invocation),
-                                 status.descriptor.operations.front().output, invocation.maxResultBytes);
+    return protocol::ReadOutcome(
+        std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
+        status.descriptor.operations.front().output, invocation.maxResultBytes
+    );
 }
 
 bool WaitUntil(const std::function<bool()>& predicate)

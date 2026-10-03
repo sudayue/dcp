@@ -18,22 +18,27 @@ inline SectionTask TaskFromReference(const nlohmann::json& input)
     task.sourceDepthM = input.at("SrcDepth").at(0).get<double>();
     task.grid = {input.at("RecvRange").at("Start"), input.at("RecvRange").at("End"), input.at("RecvRange").at("NRr"),
                  input.at("RecvDepth").at("Start"), input.at("RecvDepth").at("End"), input.at("RecvDepth").at("NRz")};
-    const std::map<std::string, FieldMode> modes{{"Coherent", FieldMode::kCoherent},
-                                                 {"Incoherent", FieldMode::kIncoherent},
-                                                 {"SemiCoherent", FieldMode::kSemiCoherent}};
+    const std::map<std::string, FieldMode> modes{
+        {"Coherent", FieldMode::kCoherent},
+        {"Incoherent", FieldMode::kIncoherent},
+        {"SemiCoherent", FieldMode::kSemiCoherent}
+    };
     task.solver.fieldMode = modes.at(input.at("RunType").get<std::string>());
     const std::map<std::string, BeamType> beams{
         {"G", BeamType::kGeometricCartesian}, {"g", BeamType::kGeometricRayCentered},
         {"B", BeamType::kGaussianCartesian},  {"b", BeamType::kGaussianRayCentered},
         {"SGB", BeamType::kGaussianSimple},   {"C", BeamType::kCervenyCartesian},
-        {"R", BeamType::kCervenyRayCentered}};
+        {"R", BeamType::kCervenyRayCentered}
+    };
     task.solver.beamType = beams.at(input.at("BeamType").get<std::string>());
     const auto& ssp = input.at("SSP");
-    const std::map<std::string, SoundSpeedInterpolation> interpolation{{"cLinear", SoundSpeedInterpolation::kLinear},
-                                                                       {"n2Linear", SoundSpeedInterpolation::kN2Linear},
-                                                                       {"cPCHIP", SoundSpeedInterpolation::kPchip},
-                                                                       {"cCubic", SoundSpeedInterpolation::kCubic},
-                                                                       {"Quad", SoundSpeedInterpolation::kQuadratic}};
+    const std::map<std::string, SoundSpeedInterpolation> interpolation{
+        {"cLinear", SoundSpeedInterpolation::kLinear},
+        {"n2Linear", SoundSpeedInterpolation::kN2Linear},
+        {"cPCHIP", SoundSpeedInterpolation::kPchip},
+        {"cCubic", SoundSpeedInterpolation::kCubic},
+        {"Quad", SoundSpeedInterpolation::kQuadratic}
+    };
     task.solver.soundSpeedInterpolation = interpolation.at(ssp.at("interpType"));
     if (ssp.value("Thorp", false)) {
         task.solver.absorptionModel = AbsorptionModel::kThorp;
@@ -61,7 +66,8 @@ inline SectionTask TaskFromReference(const nlohmann::json& input)
     const auto& bottom = input.at("Boudnary").at("Bottom").at("halfspace");
     task.environment.bathymetry = {{}, {bottom.at("Depth")}};
     task.environment.bottomMaterials = {
-        {bottom.at("AlphaR"), bottom.at("AlphaI"), bottom.at("BetaR"), bottom.at("BetaI"), bottom.at("Density")}};
+        {bottom.at("AlphaR"), bottom.at("AlphaI"), bottom.at("BetaR"), bottom.at("BetaI"), bottom.at("Density")}
+    };
     const auto& vertical = input.at("TxVerticalArray");
     task.solver.verticalArray.enabled = vertical.at("Enable");
     if (task.solver.verticalArray.enabled) {

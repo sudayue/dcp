@@ -75,8 +75,9 @@ enum class JobStartCode
 /** @brief 运行时只派发一次；deadline 属于本地稳态时钟，完成通知允许同步执行。 */
 struct JobExecutionPort
 {
-    std::function<void(WorkerDispatchTarget, execution_contract::ExecutionInvocation, JobTimePoint,
-                       execution_contract::ExecutionDone)>
+    std::function<void(
+        WorkerDispatchTarget, execution_contract::ExecutionInvocation, JobTimePoint, execution_contract::ExecutionDone
+    )>
         execute;
 };
 }  // namespace dcp

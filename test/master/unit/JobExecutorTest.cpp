@@ -105,7 +105,8 @@ TEST(JobExecutorTest, WindowIsHeldUntilCompletionTailReturns)
             entered.set_value();
             released.wait();
         },
-        [] {}, 0));
+        [] {}, 0
+    ));
     auto done = first.Wait();
     ASSERT_TRUE(executor.TrySubmit(second.Start(), IgnoreResult(), [] {}, 0));
     auto secondStarted = second.started.get_future();
@@ -125,12 +126,14 @@ TEST(JobExecutorTest, ExceptionsConvergeAndExecutorCanRestart)
     JobExecutor executor({1, 2});
     ASSERT_TRUE(executor.Start());
     std::promise<ExecutionCode> failed;
-    ASSERT_TRUE(executor.TrySubmit([](ExecutionDone) { throw std::runtime_error("模拟发起异常"); },
-                                   [&](ExecutionOutcome result) {
-                                       failed.set_value(result.Code());
-                                       throw std::runtime_error("模拟终态异常");
-                                   },
-                                   [] {}, 0));
+    ASSERT_TRUE(executor.TrySubmit(
+        [](ExecutionDone) { throw std::runtime_error("模拟发起异常"); },
+        [&](ExecutionOutcome result) {
+            failed.set_value(result.Code());
+            throw std::runtime_error("模拟终态异常");
+        },
+        [] {}, 0
+    ));
     EXPECT_EQ(ExecutionCode::kInternal, failed.get_future().get());
     executor.Stop();
     ASSERT_TRUE(executor.Start());
@@ -155,7 +158,8 @@ TEST(JobExecutorTest, InlineCompletionDoesNotLoseWakeupsOrRecurse)
                     allDone.set_value();
                 }
             },
-            [] {}, 0));
+            [] {}, 0
+        ));
     }
     auto result = allDone.get_future();
     EXPECT_EQ(std::future_status::ready, result.wait_for(5s));
@@ -210,7 +214,8 @@ TEST(JobExecutorTest, ExceptionAfterInlineCompletionDoesNotDeliverSecondCompleti
             ++count;
             completed.set_value();
         },
-        [] {}, 0));
+        [] {}, 0
+    ));
     completed.get_future().wait();
     executor.Stop();
     EXPECT_EQ(count.load(), 1);

@@ -128,7 +128,8 @@ struct PluginHostApp::Impl
         built.serverStarted = true;
         if (!options.workerEndpoint.empty()) {
             const PluginRegistrationClient client(
-                {options.workerEndpoint, static_cast<int>(options.registrationTimeout.count())});
+                {options.workerEndpoint, static_cast<int>(options.registrationTimeout.count())}
+            );
             RegistrationTransport transport;
             const auto endpoint = options.advertiseEndpoint;
             transport.registerPlugin = [client, endpoint, status] {

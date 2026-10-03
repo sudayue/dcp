@@ -118,11 +118,13 @@ public:
     ModelWorker()
         : m_instanceId(GenerateUuidV4())
         , m_directory(PluginDirectoryOptions{std::chrono::milliseconds(100), {}})
-        , m_plugins(PluginServiceOptions{std::chrono::milliseconds(10), {}, {}, {}}, m_directory,
-                    [this](worker::PluginTarget target, ExecutionInvocation invocation, worker::TimePoint deadline,
-                           execution_contract::ExecutionDone done) {
-                        m_client.ExecuteAsync(std::move(target), std::move(invocation), deadline, std::move(done));
-                    })
+        , m_plugins(
+              PluginServiceOptions{std::chrono::milliseconds(10), {}, {}, {}}, m_directory,
+              [this](
+                  worker::PluginTarget target, ExecutionInvocation invocation, worker::TimePoint deadline,
+                  execution_contract::ExecutionDone done
+              ) { m_client.ExecuteAsync(std::move(target), std::move(invocation), deadline, std::move(done)); }
+          )
         , m_registration(m_plugins, [this](const std::string& endpoint) { return m_client.Probe(endpoint); })
         , m_tasks(TaskServiceOptions{2}, m_plugins)
         , m_execution(m_tasks, m_instanceId)
@@ -180,9 +182,10 @@ public:
         worker::v3::WorkerExecutionService_Stub stub(&m_channel);
         stub.Execute(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
-        return protocol::ReadOutcome(std::move(response), invocation.request.requestId,
-                                     execution_contract::MakePluginSelection(invocation), {"model.json", 1},
-                                     invocation.maxResultBytes);
+        return protocol::ReadOutcome(
+            std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
+            {"model.json", 1}, invocation.maxResultBytes
+        );
     }
 
 private:
@@ -234,8 +237,10 @@ public:
     void CloseProjection() { m_database.Close(); }
     ExecutionOutcome Execute(ExecutionInvocation invocation)
     {
-        auto reserved = m_workers.ReserveWorker(execution_contract::MakePluginSelection(invocation),
-                                                invocation.request.input.data.size(), invocation.maxResultBytes);
+        auto reserved = m_workers.ReserveWorker(
+            execution_contract::MakePluginSelection(invocation), invocation.request.input.data.size(),
+            invocation.maxResultBytes
+        );
         if (std::holds_alternative<ReserveFailure>(reserved)) {
             return ExecutionOutcome::Failed(ExecutionCode::kNotFound, "测试 Master 没有满足合同的 Worker");
         }
@@ -246,7 +251,8 @@ public:
             std::chrono::steady_clock::now() + std::chrono::milliseconds(invocation.remainingTimeoutMs);
         m_client.ExecuteAsync(
             reservation->Target(), std::move(invocation), deadline,
-            [promise, reservation](ExecutionOutcome outcome) { promise->set_value(std::move(outcome)); });
+            [promise, reservation](ExecutionOutcome outcome) { promise->set_value(std::move(outcome)); }
+        );
         if (future.wait_for(std::chrono::seconds(3)) != std::future_status::ready) {
             return ExecutionOutcome::Failed(ExecutionCode::kInternal, "测试 Master 未收到执行完成");
         }
@@ -292,13 +298,14 @@ protected:
     void Register(const std::string& function, const std::string& abi, std::size_t resultBytes = 1024)
     {
         std::ofstream metadata(m_package / "model_info.json");
-        metadata << nlohmann::json{{"name", "进程测试模型"},
-                                   {"model_version", "V1.5"},
-                                   {"dynamic_link_lib_name", "libtest_algo.so"},
-                                   {"calc_function_name", function},
-                                   {"calc_func_signature", abi},
-                                   {"max_result_bytes", resultBytes}}
-                        .dump();
+        metadata << nlohmann::json{
+            {"name", "进程测试模型"},
+            {"model_version", "V1.5"},
+            {"dynamic_link_lib_name", "libtest_algo.so"},
+            {"calc_function_name", function},
+            {"calc_func_signature", abi},
+            {"max_result_bytes", resultBytes}
+        }.dump();
         metadata.close();
         std::string error;
         const auto package = ModelPackage::Read(m_package, error);
@@ -314,9 +321,12 @@ protected:
         const std::string schema((std::istreambuf_iterator<char>(schemaFile)), std::istreambuf_iterator<char>());
         ASSERT_EQ(sqlite3_exec(database.get(), schema.c_str(), nullptr, nullptr, nullptr), SQLITE_OK);
         ASSERT_EQ(
-            sqlite3_exec(database.get(), "INSERT INTO plugin VALUES('test.model','进程测试','external','model',1);",
-                         nullptr, nullptr, nullptr),
-            SQLITE_OK);
+            sqlite3_exec(
+                database.get(), "INSERT INTO plugin VALUES('test.model','进程测试','external','model',1);", nullptr,
+                nullptr, nullptr
+            ),
+            SQLITE_OK
+        );
         const auto sql = "INSERT INTO plugin_release VALUES('test.model','release.2','" + package->packageDigest +
                          "','进程测试模型','1.5',1);";
         ASSERT_EQ(sqlite3_exec(database.get(), sql.c_str(), nullptr, nullptr, nullptr), SQLITE_OK);
@@ -324,12 +334,14 @@ protected:
 
     void Start(const std::vector<std::string>& extra = {})
     {
-        std::vector<std::string> arguments{DCP_MODEL_PATH,
-                                           "--model_dir=" + m_package.string(),
-                                           "--plugin_db=" + m_database.string(),
-                                           "--listen_endpoint=" + m_endpoint,
-                                           "--advertise_endpoint=" + m_endpoint,
-                                           "--log_file=" + (m_root / "model.log").string()};
+        std::vector<std::string> arguments{
+            DCP_MODEL_PATH,
+            "--model_dir=" + m_package.string(),
+            "--plugin_db=" + m_database.string(),
+            "--listen_endpoint=" + m_endpoint,
+            "--advertise_endpoint=" + m_endpoint,
+            "--log_file=" + (m_root / "model.log").string()
+        };
         arguments.insert(arguments.end(), extra.begin(), extra.end());
         ASSERT_TRUE(m_process.Start(std::move(arguments)));
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
@@ -375,7 +387,8 @@ protected:
         WorkerApp worker(workerOptions);
         ASSERT_TRUE(worker.Start());
         ASSERT_NO_FATAL_FAILURE(
-            Start({"--worker_endpoint=" + workerOptions.workerEndpoint, "--heartbeat_interval_ms=20"}));
+            Start({"--worker_endpoint=" + workerOptions.workerEndpoint, "--heartbeat_interval_ms=20"})
+        );
         httplib::Client client("127.0.0.1", masterOptions.port);
         client.set_read_timeout(3, 0);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
@@ -393,14 +406,16 @@ protected:
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
         ASSERT_TRUE(discovered);
-        const httplib::Headers headers{{"DCP-Plugin-Version", m_descriptor.version},
-                                       {"DCP-Package-Digest", m_descriptor.packageDigest},
-                                       {"DCP-Operation", "model.invoke"},
-                                       {"DCP-Input-Schema", "model.json"},
-                                       {"DCP-Input-Schema-Version", "1"},
-                                       {"DCP-Request-Id", "model-http-request"},
-                                       {"DCP-Timeout-Ms", "2000"},
-                                       {"DCP-Max-Result-Bytes", "1024"}};
+        const httplib::Headers headers{
+            {"DCP-Plugin-Version", m_descriptor.version},
+            {"DCP-Package-Digest", m_descriptor.packageDigest},
+            {"DCP-Operation", "model.invoke"},
+            {"DCP-Input-Schema", "model.json"},
+            {"DCP-Input-Schema-Version", "1"},
+            {"DCP-Request-Id", "model-http-request"},
+            {"DCP-Timeout-Ms", "2000"},
+            {"DCP-Max-Result-Bytes", "1024"}
+        };
         const auto submitted =
             client.Post("/api/dcp/v2/plugins/test.model/jobs", headers, R"({"value":47})", "application/json");
         ASSERT_TRUE(submitted);
@@ -450,9 +465,11 @@ protected:
     {
         ExecutionInvocation invocation;
         invocation.target = {m_descriptor.pluginId, m_descriptor.version, m_descriptor.packageDigest};
-        invocation.request = {GenerateUuidV4(),
-                              "model.invoke",
-                              {"model.json", 1, execution_contract::PayloadEncoding::kJson, std::move(input)}};
+        invocation.request = {
+            GenerateUuidV4(),
+            "model.invoke",
+            {"model.json", 1, execution_contract::PayloadEncoding::kJson, std::move(input)}
+        };
         invocation.remainingTimeoutMs = 1000;
         invocation.maxResultBytes = m_descriptor.limits.maxResultBytes;
         return invocation;
@@ -468,9 +485,10 @@ protected:
         v3::PluginRuntimeService_Stub stub(&m_channel);
         stub.Execute(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
-        return protocol::ReadOutcome(std::move(response), invocation.request.requestId,
-                                     execution_contract::MakePluginSelection(invocation), {"model.json", 1},
-                                     invocation.maxResultBytes);
+        return protocol::ReadOutcome(
+            std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
+            {"model.json", 1}, invocation.maxResultBytes
+        );
     }
 
     std::filesystem::path m_root;
@@ -660,7 +678,8 @@ TEST_F(ModelProcessTest, MasterTimeoutDoesNotReleasePluginActualRunningSlot)
     WorkerApp worker(options);
     ASSERT_TRUE(worker.Start());
     ASSERT_NO_FATAL_FAILURE(
-        Start({"--worker_endpoint=" + options.workerEndpoint, "--max_queued=0", "--execution_timeout_ms=0"}));
+        Start({"--worker_endpoint=" + options.workerEndpoint, "--max_queued=0", "--execution_timeout_ms=0"})
+    );
     ASSERT_TRUE(master.WaitForPlugin());
     auto invocation = Invocation(R"({"sleep_ms":250})");
     invocation.remainingTimeoutMs = 40;

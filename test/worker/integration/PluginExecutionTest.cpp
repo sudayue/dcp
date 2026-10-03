@@ -41,8 +41,8 @@ public:
     {
     }
 
-    ExecutionOutcome Execute(const execution_contract::ExecutionRequest& request,
-                             const plugin::PluginExecutionContext&) override
+    ExecutionOutcome Execute(const execution_contract::ExecutionRequest& request, const plugin::PluginExecutionContext&)
+        override
     {
         ++calls;
         std::unique_lock<std::mutex> lock(m_mutex);
@@ -53,7 +53,9 @@ public:
                 execution_contract::ExecutionReceipt{
                     {m_descriptor.pluginId, m_descriptor.version, m_descriptor.packageDigest},
                     request.operation,
-                    GenerateUuidV4()});
+                    GenerateUuidV4()
+                }
+            );
         }
         return ExecutionOutcome::Succeeded(request.input.data);
     }
@@ -103,9 +105,9 @@ protected:
         m_descriptor.displayName = "字节测试插件";
         m_descriptor.version = "1.0";
         m_descriptor.packageDigest.assign(64, 'a');
-        m_descriptor.operations = {{"echo.copy",
-                                    {"test.input", 1, PayloadEncoding::kProtobuf},
-                                    {"test.output", 1, PayloadEncoding::kProtobuf}}};
+        m_descriptor.operations = {
+            {"echo.copy", {"test.input", 1, PayloadEncoding::kProtobuf}, {"test.output", 1, PayloadEncoding::kProtobuf}}
+        };
         m_descriptor.limits.maxQueued = 0;
         m_descriptor.limits.maxQueuedBytes = 0;
         m_descriptor.limits.maxInputBytes = 1024;
@@ -120,12 +122,14 @@ protected:
         };
         m_plugins = std::make_unique<PluginService>(
             std::move(options), *m_directory,
-            [this](worker::PluginTarget target, ExecutionInvocation invocation, worker::TimePoint deadline,
-                   execution_contract::ExecutionDone done) {
-                m_client->ExecuteAsync(std::move(target), std::move(invocation), deadline, std::move(done));
-            });
-        m_registration = std::make_unique<PluginRegistrationRpc>(
-            *m_plugins, [this](const std::string& endpoint) { return m_client->Probe(endpoint); });
+            [this](
+                worker::PluginTarget target, ExecutionInvocation invocation, worker::TimePoint deadline,
+                execution_contract::ExecutionDone done
+            ) { m_client->ExecuteAsync(std::move(target), std::move(invocation), deadline, std::move(done)); }
+        );
+        m_registration = std::make_unique<PluginRegistrationRpc>(*m_plugins, [this](const std::string& endpoint) {
+            return m_client->Probe(endpoint);
+        });
         m_tasks = std::make_unique<TaskService>(TaskServiceOptions{2}, *m_plugins);
         m_rpc = std::make_unique<WorkerExecutionRpc>(*m_tasks, m_workerId, 4096);
         ASSERT_TRUE(m_plugins->Start());
@@ -194,7 +198,8 @@ protected:
         ExecutionInvocation invocation;
         invocation.target = {m_descriptor.pluginId, m_descriptor.version, m_descriptor.packageDigest};
         invocation.request = {
-            "test.request-1", "echo.copy", {"test.input", 1, PayloadEncoding::kProtobuf, std::move(input)}};
+            "test.request-1", "echo.copy", {"test.input", 1, PayloadEncoding::kProtobuf, std::move(input)}
+        };
         invocation.maxResultBytes = 1024;
         invocation.remainingTimeoutMs = 500;
         return invocation;
@@ -209,9 +214,10 @@ protected:
         worker::v3::WorkerExecutionService_Stub stub(&m_channel);
         stub.Execute(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
-        return protocol::ReadOutcome(std::move(response), invocation.request.requestId,
-                                     execution_contract::MakePluginSelection(invocation),
-                                     {"test.output", 1, PayloadEncoding::kProtobuf}, invocation.maxResultBytes);
+        return protocol::ReadOutcome(
+            std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
+            {"test.output", 1, PayloadEncoding::kProtobuf}, invocation.maxResultBytes
+        );
     }
 
     PluginDescriptor m_descriptor;
@@ -334,8 +340,10 @@ TEST_F(PluginExecutionTest, OldFailureAndHeartbeatCannotAffectRestartedInstanceA
     EXPECT_FALSE(registration.PluginHeartbeat(m_pluginEndpoint, oldInstance).accepted);
     auto promise = std::make_shared<std::promise<ExecutionOutcome>>();
     auto future = promise->get_future();
-    m_plugins->ExecuteAsync(*target, Invocation("{}"), worker::TimePoint::clock::now() + std::chrono::seconds(1),
-                            [promise](ExecutionOutcome outcome) { promise->set_value(std::move(outcome)); });
+    m_plugins->ExecuteAsync(
+        *target, Invocation("{}"), worker::TimePoint::clock::now() + std::chrono::seconds(1),
+        [promise](ExecutionOutcome outcome) { promise->set_value(std::move(outcome)); }
+    );
     ASSERT_EQ(future.wait_for(std::chrono::seconds(2)), std::future_status::ready);
     EXPECT_EQ(future.get().Code(), ExecutionCode::kUnavailable);
     EXPECT_TRUE(m_directory->Find(m_pluginId));
@@ -351,8 +359,10 @@ TEST_F(PluginExecutionTest, ExpiredBeforeDispatchDoesNotReachAlgorithm)
     }
     auto promise = std::make_shared<std::promise<ExecutionOutcome>>();
     auto future = promise->get_future();
-    m_client->ExecuteAsync(*target, Invocation("{}"), worker::TimePoint::clock::now(),
-                           [promise](ExecutionOutcome outcome) { promise->set_value(std::move(outcome)); });
+    m_client->ExecuteAsync(
+        *target, Invocation("{}"), worker::TimePoint::clock::now(),
+        [promise](ExecutionOutcome outcome) { promise->set_value(std::move(outcome)); }
+    );
     ASSERT_EQ(future.wait_for(std::chrono::seconds(1)), std::future_status::ready);
     const auto outcome = future.get();
     EXPECT_EQ(outcome.Code(), ExecutionCode::kTimeout);

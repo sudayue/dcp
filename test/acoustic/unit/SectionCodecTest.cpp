@@ -105,8 +105,8 @@ TEST(SectionCodecTest, RejectsUnknownVersionTruncationMissingFieldsAndEnum)
     EXPECT_TRUE(std::holds_alternative<SectionCodecFailure>(SectionCodec::DecodeTask(wire.SerializeAsString())));
     wire.clear_environment();
     EXPECT_TRUE(std::holds_alternative<SectionCodecFailure>(SectionCodec::DecodeTask(wire.SerializeAsString())));
-    EXPECT_TRUE(
-        std::holds_alternative<SectionCodecFailure>(SectionCodec::DecodeTask(bytes.substr(0, bytes.size() - 1))));
+    EXPECT_TRUE(std::holds_alternative<SectionCodecFailure>(SectionCodec::DecodeTask(bytes.substr(0, bytes.size() - 1)))
+    );
     EXPECT_TRUE(std::holds_alternative<SectionCodecFailure>(SectionCodec::DecodeTask({})));
 }
 TEST(SectionCodecTest, RejectsIncorrectDimensionsStatisticsControlsAndOversizedFrame)

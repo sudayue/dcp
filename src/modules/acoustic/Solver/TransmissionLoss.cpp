@@ -107,8 +107,9 @@ double DisplayThreshold(const std::vector<double>& values, double minimum, std::
 }
 }  // namespace
 
-TransmissionLoss ConvertTransmissionLoss(const std::vector<std::complex<float>>& pressure, std::size_t rows,
-                                         std::size_t columns, std::size_t rayCount)
+TransmissionLoss ConvertTransmissionLoss(
+    const std::vector<std::complex<float>>& pressure, std::size_t rows, std::size_t columns, std::size_t rayCount
+)
 {
     TransmissionLoss result;
     result.tlDb.resize(pressure.size());

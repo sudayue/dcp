@@ -110,8 +110,10 @@ PluginProbeResult PluginClient::Probe(const std::string& endpoint)
     return result;
 }
 
-void PluginClient::ExecuteAsync(worker::PluginTarget target, execution_contract::ExecutionInvocation invocation,
-                                worker::TimePoint deadline, execution_contract::ExecutionDone done)
+void PluginClient::ExecuteAsync(
+    worker::PluginTarget target, execution_contract::ExecutionInvocation invocation, worker::TimePoint deadline,
+    execution_contract::ExecutionDone done
+)
 {
     if (!done) {
         throw std::invalid_argument("计算完成函数不得为空");
@@ -152,12 +154,14 @@ void PluginClient::ExecuteAsync(worker::PluginTarget target, execution_contract:
         {
             if (controller.Failed()) {
                 if (controller.ErrorCode() == static_cast<int>(brpc::ERPCTIMEDOUT)) {
-                    return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "插件 RPC 超时：" + controller.ErrorText(),
-                                                    {}, std::nullopt, true);
+                    return ExecutionOutcome::Failed(
+                        ExecutionCode::kTimeout, "插件 RPC 超时：" + controller.ErrorText(), {}, std::nullopt, true
+                    );
                 }
                 if (controller.ErrorCode() == brpc::EINTERNAL) {
-                    return ExecutionOutcome::Failed(ExecutionCode::kInternal, "RPC 服务内部错误", {}, std::nullopt,
-                                                    true);
+                    return ExecutionOutcome::Failed(
+                        ExecutionCode::kInternal, "RPC 服务内部错误", {}, std::nullopt, true
+                    );
                 }
                 if (controller.ErrorCode() == brpc::EREQUEST) {
                     return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "RPC 服务拒绝请求");
@@ -166,15 +170,18 @@ void PluginClient::ExecuteAsync(worker::PluginTarget target, execution_contract:
                     return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "插件 RPC 容量已满");
                 }
                 RemoveChannel();
-                return ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, controller.ErrorText(), {},
-                                                std::nullopt, true);
+                return ExecutionOutcome::Failed(
+                    ExecutionCode::kTransportFailure, controller.ErrorText(), {}, std::nullopt, true
+                );
             }
-            auto outcome = protocol::ReadOutcome(std::move(response), request.request_id(), selection, outputSchema,
-                                                 maxResultBytes);
+            auto outcome = protocol::ReadOutcome(
+                std::move(response), request.request_id(), selection, outputSchema, maxResultBytes
+            );
             const auto& receipt = outcome.Receipt();
             if (outcome.IsSucceeded() && receipt && receipt->pluginInstanceId != target.instanceId) {
-                outcome = ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "实际插件回执的实例不匹配", {},
-                                                   std::nullopt, true);
+                outcome = ExecutionOutcome::Failed(
+                    ExecutionCode::kInstanceMismatch, "实际插件回执的实例不匹配", {}, std::nullopt, true
+                );
             }
             if (outcome.Code() == ExecutionCode::kInstanceMismatch) {
                 RemoveChannel();

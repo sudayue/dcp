@@ -46,11 +46,14 @@ struct Reply
     }
 };
 
-void Reject(const execution::v3::ExecuteRequest* request, execution::v3::ExecuteResponse* response, ExecutionCode code,
-            std::string message)
+void Reject(
+    const execution::v3::ExecuteRequest* request, execution::v3::ExecuteResponse* response, ExecutionCode code,
+    std::string message
+)
 {
-    protocol::WriteOutcome(request ? request->request_id() : "", {}, {}, {},
-                           ExecutionOutcome::Failed(code, std::move(message)), response);
+    protocol::WriteOutcome(
+        request ? request->request_id() : "", {}, {}, {}, ExecutionOutcome::Failed(code, std::move(message)), response
+    );
 }
 
 }  // namespace
@@ -76,8 +79,10 @@ PluginRuntimeRpc::PluginRuntimeRpc(PluginRuntime& runtime, PluginDescriptor desc
     }
 }
 
-void PluginRuntimeRpc::Probe(google::protobuf::RpcController* controller, const v3::ProbeRequest* request,
-                             v3::ProbeResponse* response, google::protobuf::Closure* done)
+void PluginRuntimeRpc::Probe(
+    google::protobuf::RpcController* controller, const v3::ProbeRequest* request, v3::ProbeResponse* response,
+    google::protobuf::Closure* done
+)
 {
     brpc::ClosureGuard guard(done);
     if (!request || request->protocol_version() != protocol::kExecutionProtocolVersion ||
@@ -102,9 +107,10 @@ void PluginRuntimeRpc::Probe(google::protobuf::RpcController* controller, const 
     response->set_recent_error(snapshot.recentError);
 }
 
-void PluginRuntimeRpc::Execute(google::protobuf::RpcController* controller,
-                               const execution::v3::ExecuteRequest* request, execution::v3::ExecuteResponse* response,
-                               google::protobuf::Closure* done)
+void PluginRuntimeRpc::Execute(
+    google::protobuf::RpcController* controller, const execution::v3::ExecuteRequest* request,
+    execution::v3::ExecuteResponse* response, google::protobuf::Closure* done
+)
 {
     brpc::ClosureGuard guard(done);
     const auto receivedAt = std::chrono::steady_clock::now();
@@ -147,8 +153,9 @@ void PluginRuntimeRpc::Execute(google::protobuf::RpcController* controller,
         reply->outputSchema = operation->output;
         reply->instanceId = m_runtime.InstanceId();
         reply->done = guard.release();
-        m_runtime.CalculateAsync(std::move(invocation->request), budget,
-                                 [reply](ExecutionOutcome result) { reply->Complete(std::move(result)); });
+        m_runtime.CalculateAsync(std::move(invocation->request), budget, [reply](ExecutionOutcome result) {
+            reply->Complete(std::move(result));
+        });
     } catch (const std::exception& error) {
         auto failure =
             ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法发起插件执行：" + std::string(error.what()));

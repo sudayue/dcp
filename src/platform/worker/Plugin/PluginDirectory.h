@@ -39,13 +39,16 @@ public:
     RegisterResult ReplaceVerified(const worker::RegisterPluginCommand& command);
     bool Touch(const worker::RuntimeToken& expected);
 
-    std::optional<worker::PluginRemoved> Remove(const worker::RuntimeToken& expected,
-                                                worker::PluginRemovalReason reason);
+    std::optional<worker::PluginRemoved> Remove(
+        const worker::RuntimeToken& expected, worker::PluginRemovalReason reason
+    );
 
-    std::optional<worker::PluginTarget> Select(const PluginSelection& selection, std::size_t inputBytes,
-                                               std::size_t maxResultBytes);
-    std::optional<worker::PluginInstance> SelectInstance(const PluginSelection& selection, std::size_t inputBytes,
-                                                         std::size_t maxResultBytes);
+    std::optional<worker::PluginTarget> Select(
+        const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
+    );
+    std::optional<worker::PluginInstance> SelectInstance(
+        const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
+    );
     std::optional<worker::PluginInstance> Find(std::string_view instanceId) const;
 
     std::vector<worker::PluginRemoved> Expire();

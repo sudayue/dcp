@@ -35,17 +35,19 @@ class JobTable
 public:
     explicit JobTable(JobTableOptions options);
     /** @brief 原子预留元数据名额；容量不足时不淘汰尚在保留期内的终态。 */
-    bool CreatePendingJob(const std::string& jobId, const execution_contract::ExecutionInvocation& invocation,
-                          const PayloadSchema& expectedOutput, JobTimePoint deadline, JobTimePoint now,
-                          JobWallTimePoint wallNow);
+    bool CreatePendingJob(
+        const std::string& jobId, const execution_contract::ExecutionInvocation& invocation,
+        const PayloadSchema& expectedOutput, JobTimePoint deadline, JobTimePoint now, JobWallTimePoint wallNow
+    );
     bool RemovePendingJob(const std::string& jobId);
     bool MarkRunning(const std::string& jobId, JobTimePoint now, JobWallTimePoint wallNow);
     /** @brief 领取唯一完成权并关闭期限竞争；返回有限记录副本，缺失或已终态返回空。 */
     std::optional<JobRecord> BeginCompletion(const std::string& jobId, JobWallTimePoint wallNow);
     /** @brief 发布完成后提交终态；只接纳已领取完成权的记录，不保留 outcome 的大载荷。 */
-    bool CompleteJob(const std::string& jobId, const execution_contract::ExecutionOutcome& outcome,
-                     std::optional<JobResultMetadata> result, JobFailureStage stage, JobTimePoint now,
-                     JobWallTimePoint wallNow);
+    bool CompleteJob(
+        const std::string& jobId, const execution_contract::ExecutionOutcome& outcome,
+        std::optional<JobResultMetadata> result, JobFailureStage stage, JobTimePoint now, JobWallTimePoint wallNow
+    );
     bool FailPendingJob(const std::string& jobId, JobTimePoint now, JobWallTimePoint wallNow);
     std::optional<JobRecord> FindJob(const std::string& jobId, JobTimePoint now) const;
     std::size_t JobCount() const;
@@ -54,9 +56,10 @@ public:
 
 private:
     using IndexKey = std::pair<JobTimePoint, std::string>;
-    void CommitTerminal(JobRecord record, const execution_contract::ExecutionOutcome& outcome,
-                        std::optional<JobResultMetadata> result, JobFailureStage stage, JobTimePoint now,
-                        JobWallTimePoint wallNow);
+    void CommitTerminal(
+        JobRecord record, const execution_contract::ExecutionOutcome& outcome, std::optional<JobResultMetadata> result,
+        JobFailureStage stage, JobTimePoint now, JobWallTimePoint wallNow
+    );
     JobTableOptions m_options;
     std::unordered_map<std::string, JobRecord> m_jobs;
     std::set<IndexKey> m_deadlines;

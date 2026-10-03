@@ -20,8 +20,10 @@ namespace dcp::test {
 class PluginTestServer final : public dcp::plugin::v3::PluginRuntimeService
 {
 public:
-    void Probe(google::protobuf::RpcController*, const plugin::v3::ProbeRequest*, plugin::v3::ProbeResponse* response,
-               google::protobuf::Closure* done) override
+    void Probe(
+        google::protobuf::RpcController*, const plugin::v3::ProbeRequest*, plugin::v3::ProbeResponse* response,
+        google::protobuf::Closure* done
+    ) override
     {
         brpc::ClosureGuard guard(done);
         response->set_protocol_version(wrongVersion ? 99 : 3);
@@ -29,8 +31,10 @@ public:
         response->set_instance_name("测试实例");
         protocol::WriteDescriptor(descriptor, response->mutable_plugin());
     }
-    void Execute(google::protobuf::RpcController* controller, const execution::v3::ExecuteRequest* request,
-                 execution::v3::ExecuteResponse* response, google::protobuf::Closure* done) override
+    void Execute(
+        google::protobuf::RpcController* controller, const execution::v3::ExecuteRequest* request,
+        execution::v3::ExecuteResponse* response, google::protobuf::Closure* done
+    ) override
     {
         brpc::ClosureGuard guard(done);
         ++calls;
@@ -50,10 +54,13 @@ public:
         }
         auto outcome = code == execution_contract::ExecutionCode::kSucceeded
                            ? execution_contract::ExecutionOutcome::Succeeded(request->input().data(), "计算完成")
-                           : execution_contract::ExecutionOutcome::Failed(code, "模拟算法错误", diagnostics,
-                                                                          externalCode, mayContinue);
-        protocol::WriteOutcome(request->request_id(), TestSelection(), descriptor.operations.front().output, instanceId,
-                               std::move(outcome), response);
+                           : execution_contract::ExecutionOutcome::Failed(
+                                 code, "模拟算法错误", diagnostics, externalCode, mayContinue
+                             );
+        protocol::WriteOutcome(
+            request->request_id(), TestSelection(), descriptor.operations.front().output, instanceId,
+            std::move(outcome), response
+        );
         if (wrongRequestId) {
             response->set_request_id("other-request");
         }

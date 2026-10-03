@@ -81,8 +81,10 @@ private:
     bool m_entered = false;
 };
 
-PluginRuntimeOptions MakeOptions(std::size_t maxRunning = 1, std::size_t maxQueued = 1,
-                                 std::chrono::milliseconds executionTimeout = std::chrono::milliseconds(120000))
+PluginRuntimeOptions MakeOptions(
+    std::size_t maxRunning = 1, std::size_t maxQueued = 1,
+    std::chrono::milliseconds executionTimeout = std::chrono::milliseconds(120000)
+)
 {
     PluginRuntimeOptions options;
     options.instanceId = "plugin-instance";
@@ -487,12 +489,14 @@ TEST(PluginRuntimeTest, CallerTimeoutKeepsActualSlotAndCompletesOnlyOnce)
     std::promise<ExecutionOutcome> completed;
     auto result = completed.get_future();
     std::atomic<int> completions{0};
-    runtime.CalculateAsync(test::MakePluginRequest("{}"), MakeBudget(std::chrono::milliseconds(100)),
-                           [&](ExecutionOutcome outcome) {
-                               if (++completions == 1) {
-                                   completed.set_value(std::move(outcome));
-                               }
-                           });
+    runtime.CalculateAsync(
+        test::MakePluginRequest("{}"), MakeBudget(std::chrono::milliseconds(100)),
+        [&](ExecutionOutcome outcome) {
+            if (++completions == 1) {
+                completed.set_value(std::move(outcome));
+            }
+        }
+    );
     const bool entered = observer->WaitEntered();
     const bool returned = result.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
     EXPECT_TRUE(entered);
@@ -584,8 +588,10 @@ TEST(PluginRuntimeTest, PerCallResultBudgetAndInvalidCapacityAreEnforced)
     EXPECT_EQ(oversized.Code(), ExecutionCode::kExecutionFailed);
     EXPECT_TRUE(oversized.ResultData().empty());
     EXPECT_TRUE(StartWithBudget(runtime, "{}", MakeBudget(std::chrono::seconds(1), 6)).get().IsSucceeded());
-    EXPECT_EQ(StartWithBudget(runtime, "{}", MakeBudget(std::chrono::seconds(1), 0)).get().Code(),
-              ExecutionCode::kInvalidArgument);
+    EXPECT_EQ(
+        StartWithBudget(runtime, "{}", MakeBudget(std::chrono::seconds(1), 0)).get().Code(),
+        ExecutionCode::kInvalidArgument
+    );
     auto options = MakeOptions();
     options.maxQueuedBytes = 0;
     EXPECT_THROW(PluginRuntime(std::make_unique<FakeExecutor>(), options), std::invalid_argument);

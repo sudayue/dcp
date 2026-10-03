@@ -123,13 +123,15 @@ TEST(AcousticSdkCoreTest, AssemblerKeepsWarningsAndRejectsDifferentPairCorrectio
     EXPECT_EQ(std::get<TlResult>(output).sections.front().warnings, transmit.warnings);
     receive.warnings.clear();
     EXPECT_TRUE(std::holds_alternative<CalculationError>(
-        AssembleResults("calculation", CalculationMode::kAct, {}, {transmit, receive}, 1)));
+        AssembleResults("calculation", CalculationMode::kAct, {}, {transmit, receive}, 1)
+    ));
 }
 TEST(AcousticSdkCoreTest, AssemblerRejectsDuplicateMissingAndMismatchedActualGrids)
 {
     const auto reject = [](std::vector<SectionResult> results) {
         return std::holds_alternative<CalculationError>(
-            AssembleResults("calculation", CalculationMode::kMix, {}, std::move(results), 1));
+            AssembleResults("calculation", CalculationMode::kMix, {}, std::move(results), 1)
+        );
     };
     EXPECT_TRUE(reject({Result(0, SourceRole::kTransmit, 10.0)}));
     EXPECT_TRUE(reject({Result(0, SourceRole::kTransmit, 10.0), Result(0, SourceRole::kTransmit, 20.0)}));

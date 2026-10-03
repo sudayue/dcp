@@ -26,8 +26,9 @@ bool IsWildcard(std::string_view host) noexcept;
 bool IsLoopback(std::string_view host) noexcept;
 
 /** @throws std::runtime_error endpoint 为空、使用通配地址或不满足 loopback 约束 */
-Endpoint RequireFixed(std::string_view field, std::string_view value, bool allowWildcard = false,
-                      bool requireLoopback = false);
+Endpoint RequireFixed(
+    std::string_view field, std::string_view value, bool allowWildcard = false, bool requireLoopback = false
+);
 
 /**
  * @brief 校验插件/Worker 发布端点（host:port）

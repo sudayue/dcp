@@ -37,7 +37,8 @@ TEST_F(MasterConfigTest, LoadsExplicitRetentionStoreAndQueueBudgets)
         "    tombstone_retention_ms: 15000\n    max_admitted_jobs: 15\n    cleanup_batch_size: 17\n"
         "  result_store:\n    directory: /tmp/results\n    max_result_bytes: 16\n"
         "    max_total_bytes: 32\n    max_downloads: 2\n"
-        "  job_executor:\n    max_inflight: 3\n    queue_capacity: 18\n");
+        "  job_executor:\n    max_inflight: 3\n    queue_capacity: 18\n"
+    );
     const auto& init = config.appOptions.masterConfig;
     EXPECT_EQ(config.appOptions.port, 9000);
     EXPECT_EQ(init.jobRegistry.resultRetention, std::chrono::milliseconds(14000));
@@ -55,41 +56,52 @@ TEST_F(MasterConfigTest, RequiresExplicitPositiveRetentionAndResultDirectory)
     EXPECT_THROW(Load("{}\n"), std::runtime_error);
     EXPECT_THROW(Load("master:\n  job_registry:\n    result_retention_ms: 1000\n"), std::runtime_error);
     EXPECT_THROW(Load("master:\n  result_store:\n    directory: /tmp/results\n"), std::runtime_error);
-    EXPECT_THROW(Load("master:\n  job_registry:\n    result_retention_ms: 0\n"
-                      "  result_store:\n    directory: /tmp/results\n"),
-                 std::runtime_error);
+    EXPECT_THROW(
+        Load("master:\n  job_registry:\n    result_retention_ms: 0\n"
+             "  result_store:\n    directory: /tmp/results\n"),
+        std::runtime_error
+    );
 }
 TEST_F(MasterConfigTest, UsesProductionDefaultsForOptionalLimits)
 {
     const auto config = Load(
         "master:\n  job_registry:\n    result_retention_ms: 1000\n"
-        "  result_store:\n    directory: /tmp/results\n");
+        "  result_store:\n    directory: /tmp/results\n"
+    );
     const MasterAppOptions defaults;
     EXPECT_EQ(config.appOptions.port, defaults.port);
     EXPECT_EQ(config.appOptions.http.workerThreads, defaults.http.workerThreads);
-    EXPECT_EQ(config.appOptions.masterConfig.jobService.executor.maxInflight,
-              defaults.masterConfig.jobService.executor.maxInflight);
-    EXPECT_EQ(config.appOptions.masterConfig.resultStore.maxTotalBytes,
-              defaults.masterConfig.resultStore.maxTotalBytes);
+    EXPECT_EQ(
+        config.appOptions.masterConfig.jobService.executor.maxInflight,
+        defaults.masterConfig.jobService.executor.maxInflight
+    );
+    EXPECT_EQ(
+        config.appOptions.masterConfig.resultStore.maxTotalBytes, defaults.masterConfig.resultStore.maxTotalBytes
+    );
 }
 TEST_F(MasterConfigTest, RejectsInconsistentOrUnboundedResourceLimits)
 {
     const std::string required =
         "  job_registry:\n    result_retention_ms: 1000\n"
         "  result_store:\n    directory: /tmp/results\n";
-    for (const auto* fields : {"  port: 0\n", "  worker_control_port: 8710\n",
-                               "  max_payload_bytes: 4096\n  job_executor:\n    queue_max_payload_bytes: 1024\n",
-                               "  http:\n    payload_max_bytes: 1024\n", "  http:\n    max_queued_requests: 0\n",
-                               "  job_executor:\n    max_inflight: 0\n"}) {
+    for (const auto* fields :
+         {"  port: 0\n", "  worker_control_port: 8710\n",
+          "  max_payload_bytes: 4096\n  job_executor:\n    queue_max_payload_bytes: 1024\n",
+          "  http:\n    payload_max_bytes: 1024\n", "  http:\n    max_queued_requests: 0\n",
+          "  job_executor:\n    max_inflight: 0\n"}) {
         EXPECT_THROW(Load("master:\n" + required + fields), std::runtime_error) << fields;
     }
-    EXPECT_THROW(Load("master:\n  job_registry:\n    result_retention_ms: 31536000001\n"
-                      "  result_store:\n    directory: /tmp/results\n"),
-                 std::runtime_error);
-    EXPECT_THROW(Load("master:\n  job_registry:\n    result_retention_ms: 1000\n"
-                      "  result_store:\n    directory: /tmp/results\n    max_total_bytes: 32\n"
-                      "    max_result_bytes: 64\n"),
-                 std::runtime_error);
+    EXPECT_THROW(
+        Load("master:\n  job_registry:\n    result_retention_ms: 31536000001\n"
+             "  result_store:\n    directory: /tmp/results\n"),
+        std::runtime_error
+    );
+    EXPECT_THROW(
+        Load("master:\n  job_registry:\n    result_retention_ms: 1000\n"
+             "  result_store:\n    directory: /tmp/results\n    max_total_bytes: 32\n"
+             "    max_result_bytes: 64\n"),
+        std::runtime_error
+    );
 }
 TEST_F(MasterConfigTest, RejectsRemovedConfigurationEvenWhenNull)
 {

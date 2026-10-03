@@ -53,10 +53,12 @@ protected:
 
     void TearDown() override { fs::remove_all(m_tempDir); }
 
-    void WriteModelInfo(const std::string& name = "test_model", const std::string& modelVersion = "V1.5",
-                        const std::string& functionName = "SolveTestStringRef",
-                        const std::string& signature = "string_ref", bool includeSignature = true,
-                        std::size_t maxPayloadBytes = 16 * 1024 * 1024, std::size_t maxResultBytes = 32 * 1024 * 1024)
+    void WriteModelInfo(
+        const std::string& name = "test_model", const std::string& modelVersion = "V1.5",
+        const std::string& functionName = "SolveTestStringRef", const std::string& signature = "string_ref",
+        bool includeSignature = true, std::size_t maxPayloadBytes = 16 * 1024 * 1024,
+        std::size_t maxResultBytes = 32 * 1024 * 1024
+    )
     {
         std::ofstream file(m_modelDir / "model_info.json");
         file << "{\n"

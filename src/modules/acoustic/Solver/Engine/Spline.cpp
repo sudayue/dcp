@@ -87,8 +87,9 @@ void CSpline(VectorXd& tau, MatrixXcd& c, int n, int ibcbeg, int ibcend)
     c(3, n - 1) /= (tau(n - 1) - tau(0));
 }
 
-void SplineALL(MatrixXcd& c, int& iSegz, double& h, std::complex<double>& f, std::complex<double>& fx,
-               std::complex<double>& fxx)
+void SplineALL(
+    MatrixXcd& c, int& iSegz, double& h, std::complex<double>& f, std::complex<double>& fx, std::complex<double>& fxx
+)
 {
     const double half = 0.5;
     const double sixth = 1.0 / 6.0;

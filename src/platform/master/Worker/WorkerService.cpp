@@ -80,22 +80,25 @@ void* WorkerService::ExpiryRoutine(void* argument)
         if (!service->m_running.load(std::memory_order_acquire)) {
             break;
         }
-        service->m_waitCondition.wait_for(waitLock,
-                                          static_cast<int64_t>(service->m_options.expirySweepInterval.count()) * 1000);
+        service->m_waitCondition.wait_for(
+            waitLock, static_cast<int64_t>(service->m_options.expirySweepInterval.count()) * 1000
+        );
     }
     return nullptr;
 }
 
-WorkerRegisterResult WorkerService::RegisterWorker(const std::string& endpoint, const std::string& instanceId,
-                                                   std::uint32_t capacity)
+WorkerRegisterResult WorkerService::RegisterWorker(
+    const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity
+)
 {
     auto change = CommitRegistration(endpoint, instanceId, capacity);
     PublishRegistration(change);
     return change.result;
 }
 
-WorkerRegistrationChange WorkerService::CommitRegistration(const std::string& endpoint, const std::string& instanceId,
-                                                           std::uint32_t capacity)
+WorkerRegistrationChange WorkerService::CommitRegistration(
+    const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity
+)
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
     return m_owner->directory.RegisterWorker(endpoint, instanceId, capacity, m_options.clockNow());
@@ -121,14 +124,16 @@ WorkerPluginReportResult WorkerService::ApplyReleaseReport(const WorkerPluginRep
     if (change.projection &&
         !m_runtimeDb.ProjectDescriptors(
             {change.projection->session.endpoint, change.projection->sequence, change.projection->session.instanceId},
-            change.projection->descriptors)) {
+            change.projection->descriptors
+        )) {
         WARNLOG("插件发布容量投影失败：%s", change.projection->session.endpoint.c_str());
     }
     return change.result;
 }
 
-ReserveResult WorkerService::ReserveWorker(const PluginSelection& selection, std::size_t inputBytes,
-                                           std::size_t maxResultBytes)
+ReserveResult WorkerService::ReserveWorker(
+    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
+)
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
     auto result = m_owner->directory.ReserveWorker(selection, inputBytes, maxResultBytes, m_options.clockNow());

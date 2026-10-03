@@ -24,8 +24,10 @@ public:
 
     bool Start();
     /** @brief 接纳有界任务；失败不入队，接纳后的启动异常交付 complete */
-    bool TrySubmit(TaskStart start, execution_contract::ExecutionDone complete, std::function<void()> cancel,
-                   std::size_t payloadBytes);
+    bool TrySubmit(
+        TaskStart start, execution_contract::ExecutionDone complete, std::function<void()> cancel,
+        std::size_t payloadBytes
+    );
     /** @brief 关闭准入及新派发，在锁外取消排队项，不等待在途 RPC */
     void Close();
     /** @brief 排空完成尾部和派发设施；不得在自身启动或完成函数中调用 */

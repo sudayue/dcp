@@ -76,8 +76,9 @@ public:
     static ExecutionOutcome Succeeded(std::string resultData, std::string message = {});
 
     /** @brief 构造带业务 schema 的成功结果，跨 RPC 时同时保留实际实例回执。 */
-    static ExecutionOutcome Succeeded(ExecutionPayload result, std::string message = {},
-                                      std::optional<ExecutionReceipt> receipt = std::nullopt);
+    static ExecutionOutcome Succeeded(
+        ExecutionPayload result, std::string message = {}, std::optional<ExecutionReceipt> receipt = std::nullopt
+    );
 
     /**
      * @brief 构造失败结果
@@ -89,8 +90,10 @@ public:
      * @brief 构造失败结果并携带有限诊断；诊断与成功结果使用独立字段
      * @throws std::invalid_argument 当 code 为 kSucceeded 时
      */
-    static ExecutionOutcome Failed(ExecutionCode code, std::string message, std::string diagnostics,
-                                   std::optional<int> externalCode = std::nullopt, bool executionMayContinue = false);
+    static ExecutionOutcome Failed(
+        ExecutionCode code, std::string message, std::string diagnostics,
+        std::optional<int> externalCode = std::nullopt, bool executionMayContinue = false
+    );
 
     /** @brief 返回执行结果码 */
     ExecutionCode Code() const noexcept;
@@ -123,8 +126,10 @@ public:
     const std::string& Message() const noexcept;
 
 private:
-    ExecutionOutcome(ExecutionCode code, ExecutionPayload result, std::string message,
-                     std::optional<int> externalCode = std::nullopt, bool executionMayContinue = false);
+    ExecutionOutcome(
+        ExecutionCode code, ExecutionPayload result, std::string message,
+        std::optional<int> externalCode = std::nullopt, bool executionMayContinue = false
+    );
 
     ExecutionCode m_code;
     ExecutionPayload m_result;

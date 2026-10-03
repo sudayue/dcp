@@ -73,7 +73,8 @@ void Init(const LogConfig& config, const std::string& filePath)
                 std::filesystem::create_directories(logPath.parent_path(), errorCode);
             }
             sinks.push_back(
-                std::make_shared<spdlog::sinks::rotating_file_sink_mt>(filePath, config.maxSize, config.maxFiles));
+                std::make_shared<spdlog::sinks::rotating_file_sink_mt>(filePath, config.maxSize, config.maxFiles)
+            );
         }
 
         if (sinks.empty()) {

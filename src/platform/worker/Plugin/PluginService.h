@@ -21,8 +21,9 @@
 
 namespace dcp {
 
-using PluginInvocationPort = std::function<void(worker::PluginTarget, execution_contract::ExecutionInvocation,
-                                                worker::TimePoint, execution_contract::ExecutionDone)>;
+using PluginInvocationPort = std::function<void(
+    worker::PluginTarget, execution_contract::ExecutionInvocation, worker::TimePoint, execution_contract::ExecutionDone
+)>;
 
 /**
  * @brief PluginService 外围回调
@@ -65,13 +66,17 @@ public:
     bool Touch(const worker::RuntimeToken& token);
     /** @brief 异步计算并在完成路径收敛失效实例；由 TaskService 保证排空期间存活 */
     /** @brief 转发已建立业务合同的拥有输入；deadline 为本 Worker 接纳时的本地期限。 */
-    void ExecuteAsync(worker::PluginTarget target, execution_contract::ExecutionInvocation invocation,
-                      worker::TimePoint deadline, execution_contract::ExecutionDone done);
-    std::optional<worker::PluginTarget> Select(const PluginSelection& selection, std::size_t inputBytes,
-                                               std::size_t maxResultBytes);
+    void ExecuteAsync(
+        worker::PluginTarget target, execution_contract::ExecutionInvocation invocation, worker::TimePoint deadline,
+        execution_contract::ExecutionDone done
+    );
+    std::optional<worker::PluginTarget> Select(
+        const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
+    );
     worker::PluginProjection CaptureProjection();
-    std::optional<worker::PluginRemoved> Remove(const worker::RuntimeToken& expected,
-                                                worker::PluginRemovalReason reason);
+    std::optional<worker::PluginRemoved> Remove(
+        const worker::RuntimeToken& expected, worker::PluginRemovalReason reason
+    );
     PluginServiceState GetState() const;
     std::size_t PluginCount();
 

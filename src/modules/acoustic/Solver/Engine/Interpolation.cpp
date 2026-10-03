@@ -159,17 +159,21 @@ bool IsSemiCoherent(const BeamStructure& beam)
 bool IsCervenyInfl(const BeamStructure& beam)
 {
     auto beamKind = beam.beamType.GetBeamType();
-    return ((beamKind == BeamOptions::BeamKind::kCervenyRayCentered) ||
-            (beamKind == BeamOptions::BeamKind::kCervenyCartesian));
+    return (
+        (beamKind == BeamOptions::BeamKind::kCervenyRayCentered) ||
+        (beamKind == BeamOptions::BeamKind::kCervenyCartesian)
+    );
 }
 bool IsGeometricInfl(const BeamStructure& beam)
 {
     auto beamKind = beam.beamType.GetBeamType();
 
-    return ((beamKind == BeamOptions::BeamKind::kGeometricCartesian) ||
-            (beamKind == BeamOptions::BeamKind::kGeometricRayCentered) ||
-            (beamKind == BeamOptions::BeamKind::kGaussianCartesian) ||
-            (beamKind == BeamOptions::BeamKind::kGaussianRayCentered));
+    return (
+        (beamKind == BeamOptions::BeamKind::kGeometricCartesian) ||
+        (beamKind == BeamOptions::BeamKind::kGeometricRayCentered) ||
+        (beamKind == BeamOptions::BeamKind::kGaussianCartesian) ||
+        (beamKind == BeamOptions::BeamKind::kGaussianRayCentered)
+    );
 }
 
 bool IsSGBInfl(const BeamStructure& beam)
@@ -179,30 +183,38 @@ bool IsSGBInfl(const BeamStructure& beam)
 bool IsCartesianInfl(const BeamStructure& beam)
 {
     auto beamKind = beam.beamType.GetBeamType();
-    return ((beamKind == BeamOptions::BeamKind::kGeometricCartesian) ||
-            (beamKind == BeamOptions::BeamKind::kGaussianCartesian) ||
-            (beamKind == BeamOptions::BeamKind::kCervenyCartesian));
+    return (
+        (beamKind == BeamOptions::BeamKind::kGeometricCartesian) ||
+        (beamKind == BeamOptions::BeamKind::kGaussianCartesian) ||
+        (beamKind == BeamOptions::BeamKind::kCervenyCartesian)
+    );
 }
 
 bool IsRayCenInfl(const BeamStructure& beam)
 {
     auto beamKind = beam.beamType.GetBeamType();
-    return ((beamKind == BeamOptions::BeamKind::kGeometricRayCentered) ||
-            (beamKind == BeamOptions::BeamKind::kGaussianRayCentered) ||
-            (beamKind == BeamOptions::BeamKind::kCervenyRayCentered));
+    return (
+        (beamKind == BeamOptions::BeamKind::kGeometricRayCentered) ||
+        (beamKind == BeamOptions::BeamKind::kGaussianRayCentered) ||
+        (beamKind == BeamOptions::BeamKind::kCervenyRayCentered)
+    );
 }
 bool IsHatGeomInfl(const BeamStructure& beam)
 {
     auto beamKind = beam.beamType.GetBeamType();
-    return ((beamKind == BeamOptions::BeamKind::kGeometricCartesian) ||
-            (beamKind == BeamOptions::BeamKind::kGeometricRayCentered));
+    return (
+        (beamKind == BeamOptions::BeamKind::kGeometricCartesian) ||
+        (beamKind == BeamOptions::BeamKind::kGeometricRayCentered)
+    );
 }
 
 bool IsGaussianGeomInfl(const BeamStructure& beam)
 {
     auto beamKind = beam.beamType.GetBeamType();
-    return ((beamKind == BeamOptions::BeamKind::kGaussianCartesian) ||
-            (beamKind == BeamOptions::BeamKind::kGaussianRayCentered));
+    return (
+        (beamKind == BeamOptions::BeamKind::kGaussianCartesian) ||
+        (beamKind == BeamOptions::BeamKind::kGaussianRayCentered)
+    );
 }
 
 std::complex<float> ComplexDoubleToFloat(const std::complex<double>& a)

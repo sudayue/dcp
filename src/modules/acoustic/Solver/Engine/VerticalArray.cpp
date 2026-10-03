@@ -121,8 +121,10 @@ void CombineTxVerticalArrayPressure(const EngineParameters& params, EngineOutput
     output.arrayPressure.assign(fieldSize, std::complex<float>(0.0f, 0.0f));
 
     for (int isz = 0; isz < params.pos->nSz; ++isz) {
-        const std::complex<float> weight(static_cast<float>(output.arrayElements[isz].weight.real()),
-                                         static_cast<float>(output.arrayElements[isz].weight.imag()));
+        const std::complex<float> weight(
+            static_cast<float>(output.arrayElements[isz].weight.real()),
+            static_cast<float>(output.arrayElements[isz].weight.imag())
+        );
         const size_t sourceOffset = static_cast<size_t>(isz) * fieldSize;
         const std::complex<float>* sourceField = output.pressure.data() + sourceOffset;
         for (size_t addr = 0; addr < fieldSize; ++addr) {

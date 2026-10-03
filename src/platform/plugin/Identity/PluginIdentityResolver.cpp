@@ -134,8 +134,10 @@ bool ReadRelease(sqlite3_stmt* statement, PluginReleaseIdentity& release, bool& 
     return true;
 }
 
-PluginReleaseResolveResult QueryRelease(const std::filesystem::path& path, bool modelMapping, std::string_view first,
-                                        std::string_view second, std::string_view digest)
+PluginReleaseResolveResult QueryRelease(
+    const std::filesystem::path& path, bool modelMapping, std::string_view first, std::string_view second,
+    std::string_view digest
+)
 {
     PluginReleaseResolveResult result;
     sqlite3* rawDatabase = nullptr;
@@ -212,8 +214,9 @@ PluginReleaseResolveResult QueryRelease(const std::filesystem::path& path, bool 
 
 }  // namespace
 
-PluginReleaseResolveResult PluginIdentityResolver::Resolve(std::string_view pluginId, std::string_view version,
-                                                           std::string_view packageDigest) const
+PluginReleaseResolveResult PluginIdentityResolver::Resolve(
+    std::string_view pluginId, std::string_view version, std::string_view packageDigest
+) const
 {
     if (!IsValidPluginId(pluginId) || !IsValidPluginVersion(version) || !IsValidPackageDigest(packageDigest)) {
         return {IdentityResolveStatus::kInvalidArgument, std::nullopt, "插件标识、版本或包摘要非法"};
@@ -221,9 +224,9 @@ PluginReleaseResolveResult PluginIdentityResolver::Resolve(std::string_view plug
     return QueryRelease(m_databasePath, false, pluginId, version, packageDigest);
 }
 
-PluginReleaseResolveResult PluginIdentityResolver::ResolveModel(std::string_view externalName,
-                                                                std::string_view externalVersion,
-                                                                std::string_view packageDigest) const
+PluginReleaseResolveResult PluginIdentityResolver::ResolveModel(
+    std::string_view externalName, std::string_view externalVersion, std::string_view packageDigest
+) const
 {
     if (!IsValidRegistryText(externalName, 512) || !IsValidPluginVersion(externalVersion) ||
         !IsValidPackageDigest(packageDigest)) {

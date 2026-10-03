@@ -63,8 +63,9 @@ public:
     void Stop();
 
     /** @brief 登记已由 WorkerProbe 验证的 v3 Worker 实例及固定 capacity。 */
-    WorkerRegisterResult RegisterWorker(const std::string& endpoint, const std::string& workerInstanceId,
-                                        std::uint32_t capacity);
+    WorkerRegisterResult RegisterWorker(
+        const std::string& endpoint, const std::string& workerInstanceId, std::uint32_t capacity
+    );
 
     /** @brief 精确匹配当前实例时刷新 Worker 心跳 */
     bool TouchWorker(const WorkerSession& session);
@@ -103,8 +104,9 @@ public:
 
 private:
     friend class WorkerRegistration;
-    WorkerRegistrationChange CommitRegistration(const std::string& endpoint, const std::string& instanceId,
-                                                std::uint32_t capacity);
+    WorkerRegistrationChange CommitRegistration(
+        const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity
+    );
     void PublishRegistration(const WorkerRegistrationChange& change);
     void ProjectWorker(const WorkerSession& session, std::uint64_t sequence);
     void ProjectOffline(const WorkerSession& session, std::uint64_t sequence);

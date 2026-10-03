@@ -14,9 +14,9 @@ Standalone 在同一进程内组合正式 `MasterApp` 与 `WorkerApp`，仍通�
 | 进程 | 说明 |
 |---|---|
 | `dcp_master` | HTTP、Job 投影、Worker 路由与运行态投影 |
-| `dcp_worker` | Plugin 注册/心跳、同步任务执行和完整 Plugin 集合上报 |
-| `dcp_model_host` | ZIP 模型宿主，使用纯 C ABI |
-| `dcp_plugin_host` | `IPlugin` 动态库宿主 |
+| `dcp_worker` | Plugin 实例、租约与路由、异步任务转发 |
+| `dcp_model` | `model_info.json + lib/` 模型包与既有两种 ABI |
+| `dcp_acoustic_tl` | 内置声场 TL 插件进程 |
 | `dcp_standalone` | 单进程组合正式 Master 与 Worker |
 
 Plugin Process 由部署脚本、systemd 或外部编排系统管理，并主动注册；Worker 不扫描、解压或拉起插件。
@@ -28,7 +28,6 @@ Plugin Process 由部署脚本、systemd 或外部编排系统管理，并主动
 ```bash
 ./scripts/build.sh debug
 ./scripts/build.sh release
-./scripts/build.sh clean
 ```
 
 Debug/Release 默认只编译业务产物。`run_tests.sh` 会按所选测试增量编译所需目标；`--list` 不编译。
@@ -36,11 +35,11 @@ Debug/Release 默认只编译业务产物。`run_tests.sh` 会按所选测试增
 主要产物：
 
 ```text
-build/<mode>/src/master/dcp_master
-build/<mode>/src/worker/dcp_worker
-build/<mode>/src/standalone/dcp_standalone
-build/<mode>/bin/dcp_model_host
-build/<mode>/plugin_host/dcp_plugin_host
+build/<mode>/src/platform/master/dcp_master
+build/<mode>/src/platform/worker/dcp_worker
+build/<mode>/src/platform/standalone/dcp_standalone
+build/<mode>/bin/dcp_model
+build/<mode>/bin/dcp_acoustic_tl
 ```
 
 ## 测试
@@ -73,16 +72,16 @@ suite 从当前 CTest 标签和统一测试命名动态生成；空匹配会失�
 所有核心进程只接受一个配置参数：
 
 ```bash
-./build/debug/src/master/dcp_master --config=config/dcp.yaml
-./build/debug/src/worker/dcp_worker --config=config/dcp.yaml
-./build/debug/src/standalone/dcp_standalone --config=config/dcp.yaml
+./build/debug/src/platform/master/dcp_master --config=config/dcp.yaml
+./build/debug/src/platform/worker/dcp_worker --config=config/dcp.yaml
+./build/debug/src/platform/standalone/dcp_standalone --config=config/dcp.yaml
 ```
 
-ModelHost/PluginHost 由实例 YAML 指定包、监听、发布地址、Worker 和 `plugin.db`：
+具体插件由实例 YAML 指定监听、发布地址、Worker 和 `plugin.db`；Model 还指定模型包：
 
 ```bash
-./build/debug/bin/dcp_model_host --config=/path/to/model-instance.yaml
-./build/debug/plugin_host/dcp_plugin_host --config=/path/to/host-instance.yaml
+./build/debug/bin/dcp_model --config=/path/to/model-instance.yaml
+./build/debug/bin/dcp_acoustic_tl --config=/path/to/acoustic-instance.yaml
 ```
 
 ## 打包与安装
@@ -101,7 +100,7 @@ ModelHost/PluginHost 由实例 YAML 指定包、监听、发布地址、Worker �
 /opt/dcp/bin/dcpctl start plugin model bellhop
 ```
 
-部署目录、Schema v5、manual/systemd 和升级规则见 [部署合同](scripts/deploy/README.md)。
+部署目录、Schema v6、manual/systemd 和升级规则见 [部署合同](scripts/deploy/README.md)。
 
 ## 目录
 
@@ -110,10 +109,10 @@ config/       共享配置模板
 cmake/        CMake 模块
 conan/        Conan profile 与自建 recipe
 docs/         架构、参考、发布说明与整改归档
-plugins/      算法插件源码或示例
+include/dcp/  公开 SDK 头文件
 resources/    plugin.db Schema 与迁移 SQL
 scripts/      构建、测试、CI 与部署脚本
-src/          common/master/worker/plugins/standalone
+src/          platform/modules/plugins/sdk
 test/         unit/integration/system 与脚本测试
 ```
 
@@ -122,9 +121,10 @@ test/         unit/integration/system 与脚本测试
 - [系统架构](docs/architecture.md)
 - [开发、配置与接口参考](docs/reference.md)
 - [DCP 2.2.0 发布说明](docs/release-notes-2.2.0.md)
+- [代码实现整改记录](docs/code-remediation-plan.md)
 - [整改归档摘要](docs/remediation/README.md)
 - [部署合同](scripts/deploy/README.md)
-- [Master](src/master/README.md)
-- [Worker](src/worker/README.md)
+- [Master](src/platform/master/README.md)
+- [Worker](src/platform/worker/README.md)
 - [Plugin](src/plugins/README.md)
-- [Standalone](src/standalone/README.md)
+- [Standalone](src/platform/standalone/README.md)

@@ -33,8 +33,9 @@ std::optional<std::string> ValidateSuccessfulResult(const JobRecord& record, con
 
 JobRegistry::JobRegistry(JobRegistryOptions options, JobResultStore& store)
     : m_clockNow(options.clockNow ? std::move(options.clockNow) : [] { return JobTimePoint::clock::now(); })
-    , m_wallClockNow(options.wallClockNow ? std::move(options.wallClockNow)
-                                          : [] { return JobWallTimePoint::clock::now(); })
+    , m_wallClockNow(
+          options.wallClockNow ? std::move(options.wallClockNow) : [] { return JobWallTimePoint::clock::now(); }
+      )
     , m_resultRetention(options.resultRetention)
     , m_table(options)
     , m_store(store)
@@ -42,7 +43,8 @@ JobRegistry::JobRegistry(JobRegistryOptions options, JobResultStore& store)
 }
 std::optional<ResultStoreFailure> JobRegistry::CreatePendingJob(
     const std::string& jobId, const execution_contract::ExecutionInvocation& invocation,
-    const PayloadSchema& expectedOutput, JobTimePoint deadline)
+    const PayloadSchema& expectedOutput, JobTimePoint deadline
+)
 {
     const auto now = m_clockNow();
     const auto wallNow = m_wallClockNow();
@@ -102,8 +104,9 @@ bool JobRegistry::CompleteJob(const std::string& jobId, ExecutionOutcome outcome
     }
     if (m_clockNow() >= record->deadline) {
         stage = JobFailureStage::kDeadline;
-        outcome = ExecutionOutcome::Failed(ExecutionCode::kTimeout, "结果返回时 Job 执行期限已到", {}, std::nullopt,
-                                           outcome.ExecutionMayContinue());
+        outcome = ExecutionOutcome::Failed(
+            ExecutionCode::kTimeout, "结果返回时 Job 执行期限已到", {}, std::nullopt, outcome.ExecutionMayContinue()
+        );
     }
     if (outcome.IsSucceeded()) {
         std::string error;
@@ -114,8 +117,9 @@ bool JobRegistry::CompleteJob(const std::string& jobId, ExecutionOutcome outcome
             }
         } catch (const std::exception& exception) {
             stage = JobFailureStage::kStorage;
-            outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal,
-                                               "结果存储发布异常：" + std::string(exception.what()));
+            outcome = ExecutionOutcome::Failed(
+                ExecutionCode::kInternal, "结果存储发布异常：" + std::string(exception.what())
+            );
         } catch (...) {
             stage = JobFailureStage::kStorage;
             outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "结果存储发布发生未知异常");
@@ -132,11 +136,13 @@ bool JobRegistry::CompleteJob(const std::string& jobId, ExecutionOutcome outcome
         const auto& payload = outcome.Result();
         const auto& receipt = outcome.Receipt();
         if (receipt) {
-            metadata = JobResultMetadata{{payload.schemaId, payload.schemaVersion, payload.encoding},
-                                         payload.data.size(),
-                                         *receipt,
-                                         now + record->resultRetention,
-                                         wallNow + record->resultRetention};
+            metadata = JobResultMetadata{
+                {payload.schemaId, payload.schemaVersion, payload.encoding},
+                payload.data.size(),
+                *receipt,
+                now + record->resultRetention,
+                wallNow + record->resultRetention
+            };
             stage = JobFailureStage::kNone;
         }
     } else {
@@ -186,7 +192,8 @@ JobResultReadResult JobRegistry::AcquireResult(const std::string& jobId)
     const auto& failure = std::get<ResultStoreFailure>(result);
     return JobResultFailure{
         failure.code == ResultStoreCode::kCapacity ? JobResultCode::kUnavailable : JobResultCode::kStorageError,
-        failure.message};
+        failure.message
+    };
 }
 std::size_t JobRegistry::JobCount() const
 {

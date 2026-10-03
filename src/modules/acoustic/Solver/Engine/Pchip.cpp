@@ -45,8 +45,9 @@ void PCHIP(VectorXd& x, VectorXcd& y, int n, MatrixXcd& polyCoef, MatrixXcd& csW
     }
 }
 
-void HDel(VectorXd& x, VectorXcd& y, int ix, double& h1, double& h2, std::complex<double>& del1,
-          std::complex<double>& del2)
+void HDel(
+    VectorXd& x, VectorXcd& y, int ix, double& h1, double& h2, std::complex<double>& del1, std::complex<double>& del2
+)
 {
     h1 = x(ix) - x(ix - 1);
     h2 = x(ix + 1) - x(ix);
@@ -54,8 +55,9 @@ void HDel(VectorXd& x, VectorXcd& y, int ix, double& h1, double& h2, std::comple
     del2 = (y(ix + 1) - y(ix)) / h2;
 }
 
-std::complex<double> FprimeInteriorCmplx(const std::complex<double>& del1, const std::complex<double>& del2,
-                                         const std::complex<double>& fprime)
+std::complex<double> FprimeInteriorCmplx(
+    const std::complex<double>& del1, const std::complex<double>& del2, const std::complex<double>& fprime
+)
 {
     double fprimeR = InteriorDerivative(std::real(del1), std::real(del2), std::real(fprime));
     double fprimeI = InteriorDerivative(std::imag(del1), std::imag(del2), std::imag(fprime));
@@ -63,8 +65,9 @@ std::complex<double> FprimeInteriorCmplx(const std::complex<double>& del1, const
     return std::complex<double>(fprimeR, fprimeI);
 }
 
-std::complex<double> FprimeLeftEndCmplx(const std::complex<double>& del1, const std::complex<double>& del2,
-                                        const std::complex<double>& fprime)
+std::complex<double> FprimeLeftEndCmplx(
+    const std::complex<double>& del1, const std::complex<double>& del2, const std::complex<double>& fprime
+)
 {
     double fprimeR = LeftEndpointDerivative(std::real(del1), std::real(del2), std::real(fprime));
     double fprimeI = LeftEndpointDerivative(std::imag(del1), std::imag(del2), std::imag(fprime));
@@ -72,8 +75,9 @@ std::complex<double> FprimeLeftEndCmplx(const std::complex<double>& del1, const 
     return std::complex<double>(fprimeR, fprimeI);
 }
 
-std::complex<double> FprimeRightEndCmplx(const std::complex<double>& del1, const std::complex<double>& del2,
-                                         const std::complex<double>& fprime)
+std::complex<double> FprimeRightEndCmplx(
+    const std::complex<double>& del1, const std::complex<double>& del2, const std::complex<double>& fprime
+)
 {
     double fprimeR = RightEndpointDerivative(std::real(del1), std::real(del2), std::real(fprime));
     double fprimeI = RightEndpointDerivative(std::imag(del1), std::imag(del2), std::imag(fprime));

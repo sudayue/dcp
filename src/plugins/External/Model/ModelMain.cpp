@@ -66,24 +66,27 @@ std::optional<std::size_t> ReadLimit(std::int64_t value)
 
 json PackageDescription(const ModelPackage& package)
 {
-    return {{"source", "external"},
-            {"adapter", "model"},
-            {"external_name", package.externalName},
-            {"external_version", package.externalVersion},
-            {"display_name", package.externalName},
-            {"version", package.externalVersion},
-            {"package_digest", package.packageDigest},
-            {"runtime_version", package.runtimeVersion},
-            {"abi", package.abi == dcp::plugin::ModelAbi::kStringRef ? "string_ref" : "cstr"},
-            {"limits",
-             {{"max_running", package.maxRunning},
-              {"max_queued", package.maxQueued},
-              {"max_input_bytes", package.maxPayloadBytes},
-              {"max_result_bytes", package.maxResultBytes}}}};
+    return {
+        {"source", "external"},
+        {"adapter", "model"},
+        {"external_name", package.externalName},
+        {"external_version", package.externalVersion},
+        {"display_name", package.externalName},
+        {"version", package.externalVersion},
+        {"package_digest", package.packageDigest},
+        {"runtime_version", package.runtimeVersion},
+        {"abi", package.abi == dcp::plugin::ModelAbi::kStringRef ? "string_ref" : "cstr"},
+        {"limits",
+         {{"max_running", package.maxRunning},
+          {"max_queued", package.maxQueued},
+          {"max_input_bytes", package.maxPayloadBytes},
+          {"max_result_bytes", package.maxResultBytes}}}
+    };
 }
 
-std::optional<LoadedPlugin> LoadModel(const std::filesystem::path& modelDirectory,
-                                      const std::filesystem::path& databasePath, std::string& error)
+std::optional<LoadedPlugin> LoadModel(
+    const std::filesystem::path& modelDirectory, const std::filesystem::path& databasePath, std::string& error
+)
 {
     auto package = ModelPackage::Read(modelDirectory, error);
     if (!package) {
@@ -231,8 +234,10 @@ int Run()
         }
         const auto status = app.Status();
         if (status) {
-            INFOLOG("Model 插件已启动：plugin_id=%s version=%s instance_id=%s", status->descriptor.pluginId.c_str(),
-                    status->descriptor.version.c_str(), status->instanceId.c_str());
+            INFOLOG(
+                "Model 插件已启动：plugin_id=%s version=%s instance_id=%s", status->descriptor.pluginId.c_str(),
+                status->descriptor.version.c_str(), status->instanceId.c_str()
+            );
         }
         const bool healthy = app.RunUntilAskedToQuit();
         if (!app.Stop()) {
