@@ -77,17 +77,18 @@ def gcc_arguments(repo):
     return ["--gcc-install-dir=" + str(library.parent)]
 
 
-def execute(command, log, environment, timeout):
+def execute(command, log, environment, timeout, directory=None):
     started = time.monotonic()
     with log.open("w", encoding="utf-8") as output:
         try:
             completed = subprocess.run(list(map(str, command)), stdout=output, stderr=subprocess.STDOUT,
-                                       env=environment, timeout=timeout, check=False)
+                                       env=environment, cwd=directory, timeout=timeout, check=False)
             code = completed.returncode
         except subprocess.TimeoutExpired:
             output.write("\n诊断命令超过时限\n")
             code = 124
-    return {"command": list(map(str, command)), "exitCode": code,
+    return {"command": list(map(str, command)), "directory": str(Path(directory or Path.cwd()).resolve()),
+            "exitCode": code,
             "seconds": round(time.monotonic() - started, 6), "log": log.name}
 
 
@@ -103,12 +104,13 @@ def main():
     compiler = shutil.which(args.compiler)
     if not compiler:
         raise ValueError("找不到 clang++-18 编译器：" + args.compiler)
+    compiler = str(Path(compiler).absolute())
     version = subprocess.check_output([compiler, "--version"], text=True, timeout=10)
     if not re.search(r"clang version 18\.", version):
         raise ValueError("隔离诊断要求 LLVM 18 编译器")
     eigen = eigen_include(repo, args.eigen_include)
     engine = repo / "src/modules/acoustic/Internal/Engine"
-    sources = [Path(__file__).with_name("PchipDiagnostics.cpp"), engine / "Pchip.cpp", engine / "Spline.cpp"]
+    sources = [Path(__file__).resolve().with_name("PchipDiagnostics.cpp"), engine / "Pchip.cpp", engine / "Spline.cpp"]
     recorded = sources + [engine / "Pchip.h", engine / "Spline.h", engine / "EngineParameters.h", Path(__file__)]
     for path in recorded:
         if not path.is_file():
@@ -123,7 +125,7 @@ def main():
     binary = output / "pchip_diagnostics"
     flags = [*gcc_arguments(repo), "-std=c++17", "-O1", "-g", "-fno-omit-frame-pointer", "-fsanitize=address,undefined",
              "-DEIGEN_DONT_PARALLELIZE", "-DEIGEN_INITIALIZE_MATRICES_BY_NAN"]
-    command = [compiler, *flags, "-I", engine, "-isystem", eigen, *sources, "-o", binary]
+    common = [compiler, *flags, "-I", engine, "-isystem", eigen]
     environment = os.environ.copy()
     environment["ASAN_OPTIONS"] = "detect_leaks=1:abort_on_error=1"
     environment["UBSAN_OPTIONS"] = "halt_on_error=1:print_stacktrace=1"
@@ -131,12 +133,32 @@ def main():
               "tolerance": "逐分量 1e-12 * max(1, abs(actual), abs(expected))",
               "initializationScope": "PCHIP 有效读取集合的初始化覆盖及污染独立性；不等同全程序未初始化读取检测",
               "sources": [{"path": str(path.relative_to(repo)), "sha256": digest(path)} for path in recorded],
-              "runs": [], "selected": [], "passed": 0, "failed": 0}
+              "compilations": [], "compilationDatabase": "compile_commands.json",
+              "runs": [], "available": [], "selected": [], "passed": 0, "failed": 0}
     snapshots = output / "sources"
     snapshots.mkdir()
     for path in recorded:
         (snapshots / path.name).write_bytes(path.read_bytes())
-    report["build"] = execute(command, output / "build.log", environment, 180)
+    # 每个数据库条目对应已实际执行的单独 -c 命令，不把组合编译命令拆成推测参数。
+    commands = []
+    objects = []
+    for source in sources:
+        artifact = output / (source.stem + ".o")
+        command = [*common, "-c", source, "-o", artifact]
+        compiled = execute(command, output / (source.stem + "-compile.log"), environment, 180, output)
+        compiled.update({"file": str(source), "output": str(artifact)})
+        report["compilations"].append(compiled)
+        commands.append({"directory": compiled["directory"], "file": str(source),
+                         "arguments": compiled["command"], "output": str(artifact)})
+        objects.append(artifact)
+        if compiled["exitCode"] != 0:
+            report["build"] = compiled
+            break
+    else:
+        report["build"] = execute([*common, *objects, "-o", binary], output / "build.log", environment, 180, output)
+    database = output / report["compilationDatabase"]
+    database.write_text(json.dumps(commands, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    report["compilationDatabaseSha256"] = digest(database)
     if report["build"]["exitCode"] != 0:
         report["status"] = "build_failed"
     else:
@@ -147,6 +169,7 @@ def main():
         available = (output / "cases.log").read_text().splitlines()
         if not available or any(not re.fullmatch(r"[a-z][a-z0-9_]*", name) for name in available):
             raise ValueError("诊断程序没有返回有效的非空用例集合")
+        report["available"] = available
         selected = available if args.cases is None else args.cases
         if len(set(selected)) != len(selected) or any(name not in available for name in selected):
             raise ValueError("诊断用例未知或重复；可用用例：" + ", ".join(available))
