@@ -1,5 +1,7 @@
 #include <algorithm>
 #include <functional>
+#include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -44,40 +46,68 @@ SectionResultMessage Result(std::size_t section, SourceRole role, double value)
     result.field.displayMinTlDb = value + 0.5;
     return result;
 }
+TaskPlan Plan(CalculationMode mode = CalculationMode::kSingle, std::size_t sections = 3)
+{
+    auto request = Request();
+    request.mode = mode;
+    request.bearingsDeg.resize(sections);
+    return std::get<TaskPlan>(PlanTasks(request));
+}
 TEST(AcousticSdkCoreTest, PlannerPreservesInputOrderAndUsesTwoIndependentRolesForActAndMix)
 {
     auto request = Request();
-    ASSERT_FALSE(ValidateRequest(request));
-    const auto single = PlanTasks(request, 6600.0, 8 * 1024 * 1024);
-    ASSERT_TRUE(std::holds_alternative<std::vector<PlannedTask>>(single));
-    EXPECT_EQ(std::get<std::vector<PlannedTask>>(single).size(), 3U);
+    const auto single = PlanTasks(request);
+    ASSERT_TRUE(std::holds_alternative<TaskPlan>(single));
+    const auto& singlePlan = std::get<TaskPlan>(single);
+    EXPECT_EQ(singlePlan.sectionCount, 3U);
+    EXPECT_EQ(singlePlan.TaskCount(), 3U);
+    ASSERT_EQ(singlePlan.sources.size(), 1U);
+    EXPECT_EQ(singlePlan.sources.front().sourceRole, SourceRole::kSingle);
+    EXPECT_EQ(singlePlan.sources.front().sourceDepthM, 100.0);
+    EXPECT_FALSE(singlePlan.applyObservation);
     for (auto mode : {CalculationMode::kAct, CalculationMode::kMix}) {
         request.mode = mode;
-        const auto output = PlanTasks(request, 6600.0, 8 * 1024 * 1024);
-        ASSERT_TRUE(std::holds_alternative<std::vector<PlannedTask>>(output));
-        const auto& tasks = std::get<std::vector<PlannedTask>>(output);
-        ASSERT_EQ(tasks.size(), 6U);
-        for (std::size_t index = 0; index < 3; ++index) {
-            EXPECT_EQ(tasks[index * 2].sectionIndex, index);
-            EXPECT_EQ(tasks[index * 2 + 1].sectionIndex, index);
-            EXPECT_EQ(tasks[index * 2].sourceRole, SourceRole::kTransmit);
-            EXPECT_EQ(tasks[index * 2 + 1].sourceRole, SourceRole::kReceive);
-            EXPECT_EQ(tasks[index * 2 + 1].sourceDepthM, 150.0);
-        }
+        const auto output = PlanTasks(request);
+        ASSERT_TRUE(std::holds_alternative<TaskPlan>(output));
+        const auto& plan = std::get<TaskPlan>(output);
+        EXPECT_EQ(plan.sectionCount, 3U);
+        EXPECT_EQ(plan.TaskCount(), 6U);
+        ASSERT_EQ(plan.sources.size(), 2U);
+        EXPECT_EQ(plan.sources[0].sourceRole, SourceRole::kTransmit);
+        EXPECT_EQ(plan.sources[0].sourceDepthM, 100.0);
+        EXPECT_EQ(plan.sources[1].sourceRole, SourceRole::kReceive);
+        EXPECT_EQ(plan.sources[1].sourceDepthM, 150.0);
+        EXPECT_TRUE(plan.applyObservation);
     }
+}
+TEST(AcousticSdkCoreTest, PlannerValidatesOnlySelectedRoleDepthsAndRejectsUnknownModes)
+{
+    auto request = Request();
+    request.transmitDepthM = std::numeric_limits<double>::quiet_NaN();
+    request.receiveDepthM = -1.0;
+    EXPECT_TRUE(std::holds_alternative<TaskPlan>(PlanTasks(request)));
+    request.mode = CalculationMode::kAct;
+    EXPECT_TRUE(std::holds_alternative<CalculationError>(PlanTasks(request)));
+    request.transmitDepthM = 100.0;
+    request.receiveDepthM = 150.0;
+    request.sourceDepthM = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_TRUE(std::holds_alternative<TaskPlan>(PlanTasks(request)));
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+    request.mode = static_cast<CalculationMode>(99);
+    EXPECT_TRUE(std::holds_alternative<CalculationError>(PlanTasks(request)));
 }
 TEST(AcousticSdkCoreTest, PlannerRejectsUnsupportedBeamAndExcessiveFinalBufferBeforeDispatch)
 {
     auto request = Request();
     request.solver.beamType = BeamType::kCervenyRayCentered;
-    ASSERT_TRUE(ValidateRequest(request));
+    EXPECT_TRUE(std::holds_alternative<CalculationError>(PlanTasks(request)));
     request.solver.beamType = BeamType::kGeometricCartesian;
-    EXPECT_TRUE(std::holds_alternative<CalculationError>(PlanTasks(request, 6600.0, 1)));
+    EXPECT_TRUE(CheckResultBudget(request, std::get<TaskPlan>(PlanTasks(request)), 6600.0, 1));
     request.rangeStepM = 0.0001;
-    EXPECT_TRUE(std::holds_alternative<CalculationError>(PlanTasks(request, 6600.0, 1024 * 1024 * 1024)));
+    EXPECT_TRUE(CheckResultBudget(request, std::get<TaskPlan>(PlanTasks(request)), 6600.0, 1024 * 1024 * 1024));
     request = Request();
     request.bearingsDeg.resize(65);
-    EXPECT_TRUE(ValidateRequest(request));
+    EXPECT_TRUE(std::holds_alternative<CalculationError>(PlanTasks(request)));
 }
 TEST(AcousticSdkCoreTest, PlannerReservesDecodeCopiesAlongsideRetainedResults)
 {
@@ -86,13 +116,15 @@ TEST(AcousticSdkCoreTest, PlannerReservesDecodeCopiesAlongsideRetainedResults)
     request.maxRangeM = 1023.0;
     request.rangeStepM = 1.0;
     request.depthStepM = 1.0;
+    const auto single = std::get<TaskPlan>(PlanTasks(request));
     const std::size_t oneResultBytes = 8 * (1024 * 1024 + 1024 + 1024) + 32768;
-    EXPECT_TRUE(std::holds_alternative<CalculationError>(PlanTasks(request, 1023.0, oneResultBytes)));
-    EXPECT_TRUE(std::holds_alternative<CalculationError>(PlanTasks(request, 1023.0, 5 * oneResultBytes - 1)));
-    EXPECT_TRUE(std::holds_alternative<std::vector<PlannedTask>>(PlanTasks(request, 1023.0, 5 * oneResultBytes)));
+    EXPECT_TRUE(CheckResultBudget(request, single, 1023.0, oneResultBytes));
+    EXPECT_TRUE(CheckResultBudget(request, single, 1023.0, 5 * oneResultBytes - 1));
+    EXPECT_FALSE(CheckResultBudget(request, single, 1023.0, 5 * oneResultBytes));
     request.mode = CalculationMode::kAct;
-    EXPECT_TRUE(std::holds_alternative<CalculationError>(PlanTasks(request, 1023.0, 6 * oneResultBytes - 1)));
-    EXPECT_TRUE(std::holds_alternative<std::vector<PlannedTask>>(PlanTasks(request, 1023.0, 6 * oneResultBytes)));
+    const auto pair = std::get<TaskPlan>(PlanTasks(request));
+    EXPECT_TRUE(CheckResultBudget(request, pair, 1023.0, 6 * oneResultBytes - 1));
+    EXPECT_FALSE(CheckResultBudget(request, pair, 1023.0, 6 * oneResultBytes));
 }
 TEST(AcousticSdkCoreTest, OutOfOrderPairingPreservesRepeatedBearingsAndOriginalDbAverage)
 {
@@ -102,7 +134,8 @@ TEST(AcousticSdkCoreTest, OutOfOrderPairingPreservesRepeatedBearingsAndOriginalD
         results.push_back(Result(section, SourceRole::kReceive, 20.0 + static_cast<double>(section)));
     }
     std::reverse(results.begin(), results.end());
-    const auto output = AssembleResults("calculation", CalculationMode::kAct, {}, std::move(results), 3);
+    const auto output =
+        AssembleResults("calculation", CalculationMode::kAct, {}, std::move(results), Plan(CalculationMode::kAct));
     ASSERT_TRUE(std::holds_alternative<TlResult>(output));
     const auto& result = std::get<TlResult>(output);
     ASSERT_EQ(result.sections.size(), 3U);
@@ -120,20 +153,21 @@ TEST(AcousticSdkCoreTest, AssemblerKeepsWarningsAndRejectsDifferentPairCorrectio
     transmit.preparation.warnings = {"声速尾部已填补"};
     auto receive = Result(0, SourceRole::kReceive, 20.0);
     receive.preparation.warnings = transmit.preparation.warnings;
-    const auto output = AssembleResults("calculation", CalculationMode::kAct, {}, {transmit, receive}, 1);
+    const auto output =
+        AssembleResults("calculation", CalculationMode::kAct, {}, {transmit, receive}, Plan(CalculationMode::kAct, 1));
     ASSERT_TRUE(std::holds_alternative<TlResult>(output));
     EXPECT_EQ(std::get<TlResult>(output).sections.front().warnings, transmit.preparation.warnings);
     receive.preparation.warnings.clear();
     EXPECT_TRUE(std::holds_alternative<CalculationError>(
-        AssembleResults("calculation", CalculationMode::kAct, {}, {transmit, receive}, 1)
+        AssembleResults("calculation", CalculationMode::kAct, {}, {transmit, receive}, Plan(CalculationMode::kAct, 1))
     ));
 }
 TEST(AcousticSdkCoreTest, AssemblerRejectsDuplicateMissingAndMismatchedActualGrids)
 {
     const auto reject = [](std::vector<SectionResultMessage> results) {
-        return std::holds_alternative<CalculationError>(
-            AssembleResults("calculation", CalculationMode::kMix, {}, std::move(results), 1)
-        );
+        return std::holds_alternative<CalculationError>(AssembleResults(
+            "calculation", CalculationMode::kMix, {}, std::move(results), Plan(CalculationMode::kMix, 1)
+        ));
     };
     EXPECT_TRUE(reject({Result(0, SourceRole::kTransmit, 10.0)}));
     EXPECT_TRUE(reject({Result(0, SourceRole::kTransmit, 10.0), Result(0, SourceRole::kTransmit, 20.0)}));
@@ -164,7 +198,13 @@ TEST(AcousticSdkCoreTest, RejectsTamperedIdentitySourceParametersAxesAndPreparat
         reference.preparation.preparationRule,
         reference.preparation.warnings
     };
-    ASSERT_FALSE(ValidateSectionResult(reference, expected));
+    std::optional<SectionResultMessage> accepted;
+    ASSERT_FALSE(AcceptSectionResult(reference, expected, accepted));
+    if (!accepted.has_value()) {
+        FAIL() << "成功回执未进入会话槽位";
+        return;
+    }
+    EXPECT_EQ(accepted->field.tlDb, reference.field.tlDb);
     const std::vector<std::function<void(SectionResultMessage&)>> corruptions{
         [](auto& value) { value.identity.calculationId += "changed"; },
         [](auto& value) { value.identity.taskId += "changed"; },
@@ -181,10 +221,20 @@ TEST(AcousticSdkCoreTest, RejectsTamperedIdentitySourceParametersAxesAndPreparat
         [](auto& value) { value.preparation.preparationRule += "changed"; },
         [](auto& value) { value.preparation.warnings.clear(); }
     };
+    EXPECT_TRUE(AcceptSectionResult(reference, expected, accepted));
     for (const auto& corrupt : corruptions) {
         auto value = reference;
         corrupt(value);
-        EXPECT_TRUE(ValidateSectionResult(value, expected));
+        std::optional<SectionResultMessage> rejected;
+        EXPECT_TRUE(AcceptSectionResult(value, expected, rejected));
+        EXPECT_FALSE(rejected);
+        EXPECT_TRUE(AcceptSectionResult(std::move(value), expected, accepted));
+        if (!accepted.has_value()) {
+            FAIL() << "拒绝回执清除了已接收槽位";
+            return;
+        }
+        EXPECT_EQ(accepted->identity.taskId, reference.identity.taskId);
+        EXPECT_EQ(accepted->field.tlDb, reference.field.tlDb);
     }
 }
 }  // namespace

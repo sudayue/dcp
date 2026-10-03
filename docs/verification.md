@@ -515,3 +515,15 @@ SolverAuditPhase2 对照阶段 1 的 72 个原配置和 16 个 PCHIP 配置，�
 - LLVM 18 格式和 Debug 静态分析覆盖改动实现、共享头消费者及分配记录器；原核函数规模等提示保留，未全局降低告警。
 
 完整 Sanitizer、安装消费者、真实数据及全工程质量检查留待最终阶段，不以本阶段的普通构建替代。
+
+### 声场完整整改：阶段 4（SDK 单一任务计划）
+
+本轮证据目录 `build/verification/acoustic-remediation-s1drpksg/`。
+角色规划在读取文件前完成，回执仅在完整校验及接管成功后增加进度；单源忽略观测并告警、ACT/MIX 发射后接收共用准备环境的行为保留。
+
+- Debug/Release 构建 SDK core、preparation、transport、tl_end_to_end 和 SDK 动态库/正式插件；以 `ctest --test-dir build/<mode> --output-on-failure -R '^dcp_acoustic_(sdk_core|preparation|sdk_transport|tl_end_to_end|sdk_install)_test$' --parallel 3` 选中并通过各 5/5。
+- 新回归覆盖只校验被选角色的深度、Single/ACT/MIX 计划、重复/篡改不覆盖已接收槽位，并继续保留原 5/6 倍总结果预留边界。
+- 10 个手写文件 LLVM 18 格式检查通过；Debug 静态分析覆盖任务规划、汇总、准备、客户端和直接消费者。GTest optional 断言不能被静态分析识别的三处访问已用显式分支建立不变量，未新增抑制。
+- 首次构建遗漏准备测试对旧 `InputContract.effectiveParameters` 的引用，记录在 `phase4-debug-tests.log`；修复后的日志单独保留。首次静态分析的三个错误也保留在 `phase4-tidy.log`，不能计为通过。
+
+本阶段安装消费仍为默认 Standalone；四进程默认回归注册及全部真实数据拓扑验收在阶段 6 完成。

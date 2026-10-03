@@ -40,8 +40,6 @@ TlSection PublicSection(SectionResultMessage result)
     output.warnings = std::move(result.preparation.warnings);
     return output;
 }
-}  // namespace
-
 std::optional<CalculationError> ValidateSectionResult(
     const SectionResultMessage& result, const ExpectedSection& expected
 )
@@ -78,31 +76,48 @@ std::optional<CalculationError> ValidateSectionResult(
     }
     return std::nullopt;
 }
+}  // namespace
+
+std::optional<CalculationError> AcceptSectionResult(
+    SectionResultMessage result, const ExpectedSection& expected, std::optional<SectionResultMessage>& accepted
+)
+{
+    if (accepted) {
+        return CalculationError{CalculationErrorCode::kProtocol, "声场结果重复到达已接收角色"};
+    }
+    if (const auto error = ValidateSectionResult(result, expected)) {
+        return error;
+    }
+    accepted = std::move(result);
+    return std::nullopt;
+}
 
 std::variant<TlResult, CalculationError> AssembleResults(
     std::string calculationId, CalculationMode mode, ImplementationInfo implementation,
-    std::vector<SectionResultMessage> results, std::size_t sectionCount
+    std::vector<SectionResultMessage> results, const TaskPlan& plan
 )
 {
-    const bool single = mode == CalculationMode::kSingle;
-    if (sectionCount == 0 || sectionCount > 64 || results.size() != sectionCount * (single ? 1 : 2)) {
+    const auto sectionCount = plan.sectionCount;
+    const auto sourceCount = plan.sources.size();
+    if (sectionCount == 0 || sectionCount > 64 || sourceCount == 0 || sourceCount > 2 ||
+        results.size() != plan.TaskCount()) {
         return CalculationError{CalculationErrorCode::kProtocol, "声场结果数量不完整"};
     }
-    std::vector<std::optional<SectionResultMessage>> first(sectionCount);
-    std::vector<std::optional<SectionResultMessage>> second(sectionCount);
+    std::vector<std::optional<SectionResultMessage>> ordered(plan.TaskCount());
     for (auto& result : results) {
         if (result.field.rangeM.empty() || result.field.depthM.empty() || result.field.tlDb.empty() ||
             result.field.tlDb.size() != result.field.rangeM.size() * result.field.depthM.size()) {
             return CalculationError{CalculationErrorCode::kProtocol, "汇总结果的网格或数据维度无效"};
         }
+        const auto source = std::find_if(plan.sources.begin(), plan.sources.end(), [&](const auto& expected) {
+            return expected.sourceRole == result.identity.sourceRole && expected.sourceDepthM == result.sourceDepthM;
+        });
         if (result.identity.calculationId != calculationId || result.identity.sectionIndex >= sectionCount ||
-            (single && result.identity.sourceRole != SourceRole::kSingle) ||
-            (!single && result.identity.sourceRole != SourceRole::kTransmit &&
-             result.identity.sourceRole != SourceRole::kReceive)) {
+            source == plan.sources.end()) {
             return CalculationError{CalculationErrorCode::kProtocol, "汇总结果的关联或声源角色无效"};
         }
-        auto& slot = result.identity.sourceRole == SourceRole::kReceive ? second[result.identity.sectionIndex]
-                                                                        : first[result.identity.sectionIndex];
+        const auto sourceIndex = static_cast<std::size_t>(source - plan.sources.begin());
+        auto& slot = ordered[result.identity.sectionIndex * sourceCount + sourceIndex];
         if (slot) {
             return CalculationError{CalculationErrorCode::kProtocol, "汇总遇到重复声源角色"};
         }
@@ -114,13 +129,13 @@ std::variant<TlResult, CalculationError> AssembleResults(
     output.implementation = std::move(implementation);
     output.sections.reserve(sectionCount);
     for (std::size_t index = 0; index < sectionCount; ++index) {
-        auto& transmit = first[index];
+        auto& transmit = ordered[index * sourceCount];
         if (!transmit.has_value()) {
             return CalculationError{CalculationErrorCode::kProtocol, "汇总缺少必需声源角色"};
         }
         auto result = PublicSection(std::move(*transmit));
-        if (!single) {
-            auto& receiveSlot = second[index];
+        if (sourceCount == 2) {
+            auto& receiveSlot = ordered[index * sourceCount + 1];
             if (!receiveSlot.has_value()) {
                 return CalculationError{CalculationErrorCode::kProtocol, "汇总缺少接收声源角色"};
             }

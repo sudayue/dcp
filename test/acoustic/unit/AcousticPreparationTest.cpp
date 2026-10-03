@@ -13,6 +13,7 @@
 #include "Preparation/AcousticEnvironmentPreparer.h"
 #include "Preparation/SoundSpeedAssimilation.h"
 #include "Protocol/Acoustic/SectionCodec.h"
+#include "TaskPlanner.h"
 #include "acoustic/InputContract.h"
 #include "acoustic/TlSolver.h"
 #include "support/EnvironmentFixture.h"
@@ -66,7 +67,7 @@ TEST(AcousticPreparationTest, PreparesSyntheticAxesAndRejectsMissingBottomOrInva
     request.depthStepM = 200.0;
     request.solver.rayCount = 31;
     request.environment = options;
-    auto outcome = preparer.Prepare(request, 0);
+    auto outcome = preparer.Prepare(request, 0, std::get<TaskPlan>(PlanTasks(request)));
     ASSERT_TRUE(std::holds_alternative<PreparedSection>(outcome))
         << (std::get_if<PreparationFailure>(&outcome) ? std::get<PreparationFailure>(outcome).message : "");
     auto prepared = std::get<PreparedSection>(std::move(outcome));
@@ -82,12 +83,14 @@ TEST(AcousticPreparationTest, PreparesSyntheticAxesAndRejectsMissingBottomOrInva
     EXPECT_EQ(prepared.preparation.provenance.size(), 3U);
     EXPECT_TRUE(std::holds_alternative<SectionField>(TlSolver::Solve(std::move(prepared.input))));
     request.sourceDepthM = 99999.0;
-    const auto belowBottom = preparer.Prepare(request, 0);
+    const auto belowBottom = preparer.Prepare(request, 0, std::get<TaskPlan>(PlanTasks(request)));
     ASSERT_TRUE(std::holds_alternative<PreparationFailure>(belowBottom));
     EXPECT_EQ(std::get<PreparationFailure>(belowBottom).code, PreparationCode::kInvalidInput);
     request.sourceDepthM = 100.0;
     request.environment.bottomMaterials.clear();
-    EXPECT_TRUE(std::holds_alternative<PreparationFailure>(preparer.Prepare(request, 0)));
+    EXPECT_TRUE(
+        std::holds_alternative<PreparationFailure>(preparer.Prepare(request, 0, std::get<TaskPlan>(PlanTasks(request))))
+    );
 }
 
 TEST(AcousticPreparationTest, RejectsOversizedBottomBeforeReadingEnvironmentFiles)
@@ -99,7 +102,12 @@ TEST(AcousticPreparationTest, RejectsOversizedBottomBeforeReadingEnvironmentFile
     TlRequest request;
     request.environment = options;
     request.bearingsDeg = {90.0};
-    const auto outcome = preparer.Prepare(request, 0);
+    request.frequencyHz = 500.0;
+    request.sourceDepthM = 100.0;
+    request.maxRangeM = 1000.0;
+    request.rangeStepM = 100.0;
+    request.depthStepM = 100.0;
+    const auto outcome = preparer.Prepare(request, 0, std::get<TaskPlan>(PlanTasks(request)));
     ASSERT_TRUE(std::holds_alternative<PreparationFailure>(outcome));
     EXPECT_EQ(std::get<PreparationFailure>(outcome).code, PreparationCode::kInvalidInput);
 }
@@ -126,14 +134,13 @@ TEST(AcousticPreparationTest, AppliesObservationBeforeGuardColumnAndForcesArrayC
     request.depthStepM = 200.0;
     request.solver = solver;
     request.environment = options;
-    const auto outcome = preparer.Prepare(request, 0);
+    const auto outcome = preparer.Prepare(request, 0, std::get<TaskPlan>(PlanTasks(request)));
     ASSERT_TRUE(std::holds_alternative<PreparedSection>(outcome));
     const auto& prepared = std::get<PreparedSection>(outcome);
     EXPECT_EQ(prepared.input.solver.fieldMode, FieldMode::kCoherent);
-    EXPECT_EQ(
-        std::get<InputContract>(InputContract::Check(prepared.input)).effectiveParameters.soundSpeedInterpolation,
-        SoundSpeedInterpolation::kQuadratic
-    );
+    auto effective = prepared.input.solver;
+    std::get<InputContract>(InputContract::Check(prepared.input)).ApplyTo(effective);
+    EXPECT_EQ(effective.soundSpeedInterpolation, SoundSpeedInterpolation::kQuadratic);
     EXPECT_TRUE(prepared.preparation.provenance.front().observationsApplied);
     const auto& sound = prepared.input.medium.soundSpeed;
     for (std::size_t depth = 0; depth < sound.depthM.size(); ++depth) {
@@ -190,7 +197,7 @@ TEST(AcousticPreparationTest, EncodesBothRolesFromOneOwnedMediumAndRejectsSecond
     request.transmitDepthM = 100.0;
     request.receiveDepthM = 150.0;
     request.environment = environment.Options();
-    auto outcome = preparer.Prepare(request, 0);
+    auto outcome = preparer.Prepare(request, 0, std::get<TaskPlan>(PlanTasks(request)));
     ASSERT_TRUE(std::holds_alternative<PreparedSection>(outcome));
     auto prepared = std::get<PreparedSection>(std::move(outcome));
     const auto* speeds = prepared.input.medium.soundSpeed.speedMps.data();
@@ -209,7 +216,11 @@ TEST(AcousticPreparationTest, EncodesBothRolesFromOneOwnedMediumAndRejectsSecond
     EXPECT_DOUBLE_EQ(first.input.sourceDepthM, 100.0);
     EXPECT_DOUBLE_EQ(second.input.sourceDepthM, 150.0);
     request.receiveDepthM = 99999.0;
-    EXPECT_TRUE(std::holds_alternative<PreparationFailure>(preparer.Prepare(request, 0)));
-    EXPECT_TRUE(std::holds_alternative<PreparationFailure>(preparer.Prepare(request, 1)));
+    EXPECT_TRUE(
+        std::holds_alternative<PreparationFailure>(preparer.Prepare(request, 0, std::get<TaskPlan>(PlanTasks(request))))
+    );
+    EXPECT_TRUE(
+        std::holds_alternative<PreparationFailure>(preparer.Prepare(request, 1, std::get<TaskPlan>(PlanTasks(request))))
+    );
 }
 }  // namespace

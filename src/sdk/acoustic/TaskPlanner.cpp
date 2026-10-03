@@ -2,13 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdint>
-#include <limits>
 
 #include "acoustic/InputContract.h"
 
 namespace dcp::acoustic {
-std::optional<CalculationError> ValidateRequest(const TlRequest& request)
+std::variant<TaskPlan, CalculationError> PlanTasks(const TlRequest& request)
 {
     const auto invalid = [](const char* message) {
         return CalculationError{CalculationErrorCode::kInvalidArgument, message};
@@ -24,14 +22,26 @@ std::optional<CalculationError> ValidateRequest(const TlRequest& request)
         })) {
         return invalid("坐标、频率、范围、网格或方位数量无效；首期最多 64 个方位");
     }
-    if (request.mode != CalculationMode::kSingle && request.mode != CalculationMode::kAct &&
-        request.mode != CalculationMode::kMix) {
-        return invalid("不支持的计算模式");
+    TaskPlan plan;
+    plan.sectionCount = request.bearingsDeg.size();
+    switch (request.mode) {
+        case CalculationMode::kSingle:
+            plan.sources = {{SourceRole::kSingle, request.sourceDepthM}};
+            break;
+        case CalculationMode::kAct:
+        case CalculationMode::kMix:
+            plan.sources = {
+                {SourceRole::kTransmit, request.transmitDepthM}, {SourceRole::kReceive, request.receiveDepthM}
+            };
+            plan.applyObservation = true;
+            break;
+        default:
+            return invalid("不支持的计算模式");
     }
     const auto validDepth = [](double value) { return std::isfinite(value) && value > 0.0 && value <= 100000.0; };
-    if ((request.mode == CalculationMode::kSingle && !validDepth(request.sourceDepthM)) ||
-        (request.mode != CalculationMode::kSingle &&
-         (!validDepth(request.transmitDepthM) || !validDepth(request.receiveDepthM)))) {
+    if (!std::all_of(plan.sources.begin(), plan.sources.end(), [&](const auto& source) {
+            return validDepth(source.sourceDepthM);
+        })) {
         return invalid("声源角色深度无效");
     }
     const auto& solver = request.solver;
@@ -60,19 +70,15 @@ std::optional<CalculationError> ValidateRequest(const TlRequest& request)
         !std::all_of(array.elementDepthsM.begin(), array.elementDepthsM.end(), validDepth)) {
         return invalid("垂直阵配置无效");
     }
-    return std::nullopt;
+    return plan;
 }
 
-std::variant<std::vector<PlannedTask>, CalculationError> PlanTasks(
-    const TlRequest& request, double maximumDepthM, std::size_t maxResultBytes
+std::optional<CalculationError> CheckResultBudget(
+    const TlRequest& request, const TaskPlan& plan, double maximumDepthM, std::size_t maxResultBytes
 )
 {
-    if (const auto failure = ValidateRequest(request)) {
-        return *failure;
-    }
     const double ranges = std::floor(request.maxRangeM / request.rangeStepM) + 1.0;
     const double depths = std::floor(maximumDepthM / request.depthStepM) + 1.0;
-    const std::size_t roles = request.mode == CalculationMode::kSingle ? 1 : 2;
     if (!std::isfinite(maximumDepthM) || maximumDepthM <= 0.0 || maximumDepthM > 100000.0 || !std::isfinite(ranges) ||
         !std::isfinite(depths) || ranges > 65536.0 || depths > 65536.0) {
         return CalculationError{CalculationErrorCode::kCapacity, "按所选声速覆盖深度预留的总结果或单断面网格超过预算"};
@@ -80,22 +86,12 @@ std::variant<std::vector<PlannedTask>, CalculationError> PlanTasks(
     const ReceiverGrid grid{0.0, request.maxRangeM, static_cast<std::size_t>(ranges),
                             0.0, maximumDepthM,     static_cast<std::size_t>(depths)};
     const auto fieldBytes = InputContract::ResultBytes(grid);
-    const auto taskCount = request.bearingsDeg.size() * roles;
+    const auto taskCount = plan.TaskCount();
     // 保留全部角色结果；四份额外预留覆盖 HTTP 字节、protobuf 扩容和转换数组。
     // 来源、参数与告警另留 32 KiB/份；用除法比较避免总量乘法溢出。
     if (!fieldBytes || *fieldBytes + 32768 > maxResultBytes / (taskCount + 4)) {
         return CalculationError{CalculationErrorCode::kCapacity, "按所选声速覆盖深度预留的总结果或单断面网格超过预算"};
     }
-    std::vector<PlannedTask> result;
-    result.reserve(request.bearingsDeg.size() * roles);
-    for (std::size_t section = 0; section < request.bearingsDeg.size(); ++section) {
-        if (roles == 1) {
-            result.push_back({section, SourceRole::kSingle, request.sourceDepthM});
-        } else {
-            result.push_back({section, SourceRole::kTransmit, request.transmitDepthM});
-            result.push_back({section, SourceRole::kReceive, request.receiveDepthM});
-        }
-    }
-    return result;
+    return std::nullopt;
 }
 }  // namespace dcp::acoustic

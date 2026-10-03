@@ -73,7 +73,7 @@ AcousticEnvironmentPreparer::AcousticEnvironmentPreparer(environment::Environmen
 }
 
 std::variant<PreparedSection, PreparationFailure> AcousticEnvironmentPreparer::Prepare(
-    const TlRequest& request, std::size_t sectionIndex
+    const TlRequest& request, std::size_t sectionIndex, const TaskPlan& plan
 )
 {
     if (sectionIndex >= request.bearingsDeg.size()) {
@@ -86,17 +86,10 @@ std::variant<PreparedSection, PreparationFailure> AcousticEnvironmentPreparer::P
     const auto rangeStepM = request.rangeStepM;
     const auto depthStepM = request.depthStepM;
     auto solver = request.solver;
-    const bool applyObservation = request.mode != CalculationMode::kSingle;
-    std::vector<double> sourceDepthsM;
-    if (applyObservation) {
-        sourceDepthsM = {request.transmitDepthM, request.receiveDepthM};
-    } else {
-        sourceDepthsM = {request.sourceDepthM};
-    }
     if (!std::isfinite(section.maxRangeM) || section.maxRangeM <= 0.0 || section.maxRangeM > 1000000.0 ||
         !std::isfinite(rangeStepM) || rangeStepM <= 0.0 || !std::isfinite(depthStepM) || depthStepM <= 0.0 ||
         options.soundSpeed.layout != DatasetLayout::kDirectSoundSpeed ||
-        options.bathymetry.layout != DatasetLayout::kGebco || sourceDepthsM.empty() || sourceDepthsM.size() > 2 ||
+        options.bathymetry.layout != DatasetLayout::kGebco || plan.sources.empty() || plan.sources.size() > 2 ||
         options.bottomMaterials.empty() || options.bottomMaterials.size() > 65536 ||
         options.bottomRangeM.size() > 65536 ||
         !std::all_of(options.bottomMaterials.begin(), options.bottomMaterials.end(), InputContract::IsValidMaterial)) {
@@ -126,17 +119,17 @@ std::variant<PreparedSection, PreparationFailure> AcousticEnvironmentPreparer::P
         return *failure;
     }
     auto sources = std::get<Sources>(std::move(sampled));
-    if (const auto failure = CorrectSources(sources, options, applyObservation)) {
+    if (const auto failure = CorrectSources(sources, options, plan.applyObservation)) {
         return *failure;
     }
-    auto configured = Configure(sources, section, rangeStepM, depthStepM, std::move(solver), sourceDepthsM);
+    auto configured = Configure(sources, section, rangeStepM, depthStepM, std::move(solver), plan.sources);
     if (const auto* failure = std::get_if<PreparationFailure>(&configured)) {
         return *failure;
     }
     auto& result = std::get<PreparedSection>(configured);
     result.input.frequencyHz = request.frequencyHz;
-    result.input.sourceDepthM = sourceDepthsM.front();
-    if (!applyObservation && options.observation) {
+    result.input.sourceDepthM = plan.sources.front().sourceDepthM;
+    if (!plan.applyObservation && options.observation) {
         result.preparation.warnings.emplace_back("单源模式未应用观测修正");
     }
     return Assemble(std::move(sources), options, std::move(result));
@@ -188,16 +181,17 @@ std::optional<PreparationFailure> AcousticEnvironmentPreparer::CorrectSources(
 }
 std::variant<PreparedSection, PreparationFailure> AcousticEnvironmentPreparer::Configure(
     const Sources& sources, const environment::GeographicSection& section, double rangeStepM, double depthStepM,
-    SolverParameters solver, const std::vector<double>& sourceDepthsM
+    SolverParameters solver, const std::vector<PlannedSource>& sourcesToSolve
 )
 {
     if (sources.sound.depthM.back() < sources.maximumDepth || sources.sound.rangeM.back() < solver.boxRangeM ||
         sources.elevation.rangeM.size() < 2 || sources.elevation.rangeM.back() < section.maxRangeM) {
         return PreparationFailure{PreparationCode::kDataError, "采样环境未覆盖传播箱体或海水边界"};
     }
-    for (const double depth : sourceDepthsM) {
-        if (const auto failure =
-                InputContract::CheckSource(depth, sources.elevation.elevationM.front(), solver.verticalArray)) {
+    for (const auto& source : sourcesToSolve) {
+        if (const auto failure = InputContract::CheckSource(
+                source.sourceDepthM, sources.elevation.elevationM.front(), solver.verticalArray
+            )) {
             return PreparationFailure{PreparationCode::kInvalidInput, failure->message};
         }
     }

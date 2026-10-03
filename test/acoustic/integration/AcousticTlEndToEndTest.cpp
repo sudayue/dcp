@@ -30,6 +30,7 @@
 #include "PortUtils.h"
 #include "Preparation/AcousticEnvironmentPreparer.h"
 #include "Protocol/Acoustic/SectionCodec.h"
+#include "TaskPlanner.h"
 #include "acoustic/MessageTestSupport.h"
 #include "acoustic/TlSolver.h"
 #include "dcp/acoustic/AcousticClient.h"
@@ -387,7 +388,11 @@ SectionField LocalSection(const TlRequest& request, std::size_t index, double de
 {
     environment::EnvironmentReader reader;
     AcousticEnvironmentPreparer preparer(reader);
-    auto preparation = preparer.Prepare(request, index);
+    auto planned = PlanTasks(request);
+    if (const auto* failure = std::get_if<CalculationError>(&planned)) {
+        throw std::runtime_error(failure->message);
+    }
+    auto preparation = preparer.Prepare(request, index, std::get<TaskPlan>(planned));
     if (const auto* failure = std::get_if<PreparationFailure>(&preparation)) {
         throw std::runtime_error(failure->message);
     }

@@ -1,30 +1,38 @@
 # acoustic SDK 实现
 
-AcousticClient 的 PImpl 组合 EnvironmentReader、AcousticEnvironmentPreparer、TaskPlanner、
-DcpJobClient 和 ResultAssembler，导出头位于 include/dcp/acoustic。
+公开消费者只需包含 `dcp/acoustic/AcousticClient.h`，链接安装包导出的 `dcp::acoustic` 动态库目标。
+公开头、类型定义、导出符号及安装合同不暴露内部准备、消息、环境或求解目标。
+SDK 不链接本地求解器；所有计算通过正式 HTTP v2 Job 进入独立声场插件。
+公开 API、安装消费和生命周期见 [SDK 手册](../../../docs/acoustic-sdk.md)。
 
-Calculate 阻塞且回调在调用线程；同对象并发/重入拒绝，不创建 SDK 后台线程。
-TaskPlanner 按方位/角色生成稳定任务标识；DcpJobClient 使用正式 HTTP v2 Job，冻结精确发布；
-ResultAssembler 校验实际网格、任务关联和有效参数后汇总自有结果。
+`Calculate` 阻塞且回调在调用线程；同对象并发和回调重入拒绝，不创建 SDK 后台线程。
 输入准备、编码、派发窗口与最终输出各有预算；失败停止新增派发并收敛已知在途，不重试计算。
-
-SDK 不链接本地求解器。公开 API、安装消费和生命周期见 [SDK 手册](../../../docs/acoustic-sdk.md)。
 
 ## 单次计算状态
 
-AcousticClient 拥有跨调用环境缓存和并发准入；实现内的 CalculationSession 借用本次请求、配置、读取器和回调，拥有期限、精确发布、准备结果、派发窗口和首个失败。Run 完成前收敛已知在途任务，返回后不产生用户回调。网络客户端在输入校验和规划成功后建立。
+`AcousticClient` 拥有跨调用环境缓存和并发准入。实现内的 `CalculationSession` 借用本次请求、配置、
+读取器和回调，唯一拥有角色计划、期限、精确发布、准备结果、派发窗口、轻量预期合同、回执槽位和首个失败。
+`Run` 完成前收敛已知在途任务，返回后不产生用户回调。
 
+`PlanTasks(request)` 在读取文件前校验请求，一次确定 Single/ACT/MIX 的角色、源深度和观测策略。
+`TaskPlan` 只保留所有方位共用的有序角色与方位数量，不提前准备环境，也不展开复制角色数据。
+准备、编码、派发和进度计数均消费计划；ACT/MIX 都按发射、接收顺序生成任务，保留重复方位下标。
+读取所选声速覆盖深度后，会话调用 `CheckResultBudget` 检查所有角色结果及四份下载解码预留，
+成功后才建立网络客户端并冻结精确发布。
 
-## 准备与提交
+## 准备与回执
 
-`Preparation/AcousticEnvironmentPreparer::Prepare(request, sectionIndex)` 按方位惰性读取一份物理环境，
-内部处理单源/双角色深度、观测、尾部填补、水深、网格点数和默认箱体；SDK 垂直阵仍强制相干。
-准备结果包含自有 `SectionInput` 与 `PreparationRecord`，读取模块的数组在此转为声学数值容器。
+`Preparation/AcousticEnvironmentPreparer::Prepare(request, sectionIndex, plan)` 按方位惰性读取一份物理环境。
+它使用计划中的全部角色深度和观测策略，处理尾部填补、水深、网格点数与默认箱体；垂直阵仍强制相干。
+准备结果包含自有 `SectionInput` 与 `PreparationRecord`，读取模块的数组在此移动到声学数值容器。
 
 会话私有 `PrepareSubmission` 完成身份关联、共享输入合同检查、轻量预期结果、编码和结果预算。
-ACT/MIX 编码时只更新角色源深度，两次同步借用同一份环境；编码结束释放该方位的准备结果。
-派发后只保留身份、源参数、压缩网格、有效参数与来源告警；不保留环境矩阵。
-`ResultAssembler` 用共享实际轴规则和已确定的有效参数检查回执，再完成去重、角色配对与逐点平均。
+ACT/MIX 编码时只更新角色源深度，两次同步借用同一份环境；最后一个角色编码后释放该方位的准备结果。
+派发后只保留身份、源参数、压缩网格、有效参数与来源告警，不保留环境矩阵。
+
+每个已规划任务有一个会话拥有的回执槽位。下载前检查预算，`AcceptSectionResult` 校验身份、物理参数、
+实际轴、有效参数和准备记录并拒绝重复接收；失败不覆盖槽位或增加完成计数。
+所有槽位齐全后，`AssembleResults` 使用同一计划核对集合、角色和来源，再按原顺序配对并逐点平均。
+这些私有函数不持有跨调用状态，也不另建计算生命周期对象。
 
 `dcp_acoustic_preparation` 依赖环境读取与纯数值合同；SDK 通过独立 `dcp_acoustic_codec` 使用 v1 业务消息。
-公开头、导出符号和安装目标保持原合同。
