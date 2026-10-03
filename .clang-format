@@ -5,6 +5,8 @@ Standard: c++17
 ColumnLimit: 120
 IndentWidth: 4
 ContinuationIndentWidth: 4
+# 长参数列表在开括号后换行，续行固定缩进，不按首个参数所在列对齐。
+AlignAfterOpenBracket: BlockIndent
 TabWidth: 4
 UseTab: Never
 AccessModifierOffset: -4
