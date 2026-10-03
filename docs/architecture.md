@@ -193,3 +193,14 @@ NetCDF 句柄通过 RAII 管理；底层 NetCDF 调用串行化，多个对象�
 元数据/文件预留、保留和墓碑、下载期间清理、磁盘失败、应用启动回滚与重启。
 具体命令与未覆盖范围见 [verification.md](verification.md) 和实施计划。
 旧入口已删除；数值、容量和安装消费者的命令、证据及未覆盖范围在当前验证记录中维护。
+
+## 实现状态与资源归属补充
+
+- SDK 一次阻塞调用由实现内 CalculationSession 完整组织，AcousticClient 保留跨调用缓存和并发准入。
+- Standalone 的停止状态覆盖组件实际排空；同代 Stop 等待完成，后续 Start 才创建新一代。
+- Worker 正常停止和失败启动共用按实际启动进度清理的路径：关闭任务准入、停止监听、排空任务、等待 RPC、停止 MasterSession、断开通知、停止插件目录服务、释放适配器。
+- JobService 接纳守卫持有 Pending 预留到队列接纳；私有 ResultWriter 队列直接拥有 outcome 与完成权，在拒绝和停止路径一次交付。
+- PluginRuntime 的私有 Run 执行对象统一显式时间点的期限判断。交付完成权与算法真实返回分开记录，同一 Runtime 锁维护状态，回调在锁外执行。实际执行与回调尾部结束后才归还槽位，动态库仍由执行器共享生命周期保活。
+- EnvironmentReader 私有会话统一文件及元数据借用；RayTrace 在原 Trace 模块集中单射线状态，不改变任务分配和数值归约顺序。
+
+上述改动不调整公开 SDK 导出、HTTP/RPC 字段、配置、Model ABI 或数据库 Schema。

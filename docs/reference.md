@@ -271,3 +271,9 @@ manual dcpctl 不提供自动监督或自动重启；需要监督时由进程管
 内部 RPC v3、HTTP v2 和静态 schema 6 要整套切换，不能与旧宿主/旧 RPC 混用。
 首期 Job 不持久恢复，Master 重启后旧 Job 返回 404；正常 TTL 保证不覆盖磁盘故障或人工破坏。
 日志不记录完整业务 payload，关联使用 job_id/request_id/plugin_id/version/package_digest/instance_id。
+
+## 实现整改的开发约定
+
+长声明、定义和调用采用 LLVM 18 BlockIndent，4 空格续行，长参数列表右括号独占一行。单次计算、文件读取、执行或安装事务的状态由所属模块内部对象集中维护；纯数值转换保留函数，避免为流程步骤新增接口层。
+
+关键 SDK 行为测试使用自清理的小型 NetCDF 夹具，全球数据测试用于专项对照。Debug CI 在构建和测试后运行全量 tidy，确保生成头和编译数据库已就绪。验证结果及性能候选取舍见 [代码实现整改记录](code-remediation-plan.md)。

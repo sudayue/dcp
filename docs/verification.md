@@ -98,12 +98,63 @@ git diff --check
   不为消除诊断添加无意义包装、运行时断言或提高阈值。
 - 确认误报时仅在最窄位置使用带检查名的 `NOLINT/NOLINTNEXTLINE` 并附中文理由；
   不在整个目录关闭规则。第三方接口命名和生成代码按其合同处理。
-- 本次规则统一不授权全仓重排或业务重构。修改相关文件时逐步满足规则；
-  全量检查发现的历史问题单独记录范围和数量，整改须另行安排。
-- CI 保留全量格式检查，并固定与本地相同的版本和入口。
+- 日常规则调整不隐含全仓重排或业务重构；只有明确授权的专项才扩大范围。
+  本次 P0—P7 代码整改已获全仓授权；下方历史记录保留当时的范围和结论，不代表当前状态。
+- CI 保留全量格式检查，并固定与本地相同的版本和入口；Debug 构建、测试完成后执行全量 tidy。
   历史格式问题仍会令门禁失败，不通过隐藏文件、扩大豁免或降低错误级掩盖。
 - 交付报告写明实际命令、模式、测试范围、失败与未验证项。
   已有记录不能代替本次结果；未受后续改动影响的检查不重复执行。
+
+## 2026-10-03 全仓代码整改验证
+
+当前整改起点为 `0b06b69144e9df0e8a4f9c2adf30a55d668119e4`；阶段、兼容性与两轴审查见
+[代码整改记录](code-remediation-plan.md)。下方更早的声场集成记录为历史证据，不代表本次门禁。
+环境为 Linux x86_64 / WSL Ubuntu 26.04 / GCC 15.2.0 / CMake 4.2.3 / Ninja 1.13.2 / LLVM 18.1.8。
+本次日志统一位于 `build/verification/remediation/`。
+
+| 检查 | 本次执行及证据 | 结果 |
+|---|---|---|
+| 起点基线 | `./scripts/build.sh debug`、`./scripts/build.sh release`，对应 `baseline-*-build.log`；`./scripts/run_tests.sh debug`、`./scripts/run_tests.sh release`，对应 `baseline-*-tests.log` | 两模式构建成功、各 70/70 测试通过 |
+| 最终组合门禁 | `./scripts/verify.sh full`，`final-full.log` | exit 0；Debug 70/70（208.02 s）、Release 70/70（134.63 s）；254 文件格式、139 单元 tidy 和两模式依赖隔离均通过 |
+| 全仓格式 | `./scripts/verify.sh format --all`；正式 LLVM 18 合同 `python3 test/scripts/test_verify.py` | 254 个手写文件格式通过，14 项合同通过 |
+| 安装消费者 | full 中的 `dcp_scripts_component_packages_test` 与 `dcp_acoustic_sdk_install_test` | 两模式均通过五组件实际安装、两种 Model ABI、独立 SDK 编译和计算 |
+| 独立原实现重放 | `python3 test/acoustic/reference/ReplayOriginal.py --global-dir /home/ss/workspace/Global --output build/verification/remediation/original-replay`，`original-replay.log` 及目录内 `report.json` | 18 组 TL 各 3 次逐值一致、6 组采样和 21 个观测值一致 |
+| ASan/UBSan 首次专项 | `build/asan` 增量构建后执行下述 13 项 CTest；`asan-configure.log`、`asan-build.log`、`asan-tests.log` | 13/13 通过，128.29 s |
+| ASan/UBSan 最后修复重检 | 同配置重建后执行 6 项受影响 CTest；`asan-final-affected.log` 记录实际命令 | 6/6 通过，67.90 s |
+| 行为回归 | Standalone 同代排空、停止期间迟到完成、安装 pending 清理失败 | 各自先失败后通过；`p3-lifecycle-*`、`p3-runtime-race-*`、`p6-rollback-*` 日志 |
+| 性能候选 | 完整 TlSolver::Solve 与后处理分别计时；2 大网格、1 小网格，预热 2 次、交错测量 7 次，独立进程峰值 | 两候选数值通过、端到端门槛未满足，均不采纳；见 [原始报告](remediation/code-performance-2026-10.json) |
+
+最终全量首次尝试在 Release 遇到共享夹具的 GCC `array-bounds` 诊断，保留于
+`final-full-first-attempt.log`。改为直接初始化深度数组并按场景调整，未降低告警级别。
+随后完整检查发现 SDK 会话跨私有方法的 6 处可选值访问诊断，记录于
+`final-full-tidy-first.log`。在 4 个实际借用点用具名引用和最窄的规则标注说明不变量，
+规范复核确认：初始化成功后通信对象不重置，准备成功后结果直到编码结束才释放。
+`sdk-final-tidy-repair.log` 的定向重检通过；之后再次执行完整入口，不降低错误级别。
+另一次复验在打包期间同时更新随包验证文档，触发不同组件共享文档校验值冲突；
+`final-full-doc-race.log` 保留该失败。固定全部源文件和文档后重新执行，不修改安装冲突保护规则。
+关键合成数据回归不再以缺少全球数据为由跳过。
+Debug/Release 的 CTest 明细均无跳过项，独立安装 SDK 的实际计算已执行。
+
+Sanitizer 专项使用全工程 `-fsanitize=address,undefined -fno-omit-frame-pointer`，
+沿用 Debug Conan toolchain、开启 `BUILD_TESTING`，按影响范围构建消费目标；未默认执行所有配置。
+
+```bash
+ASAN_OPTIONS=detect_leaks=1:strict_string_checks=1 \
+UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+LSAN_OPTIONS=suppressions=/home/ss/workspace/dcp/test/sanitizers/BrpcLeak.supp:print_suppressions=1 \
+ctest --test-dir build/asan --output-on-failure -R \
+'^(dcp_acoustic_(solver|section_codec|tl_end_to_end|preparation|sdk_transport|sdk_core)_test|dcp_environment_reader_test|dcp_master_job_(service|result_store)_test|dcp_worker_app_lifecycle_test|dcp_plugin_(runtime|host_lifecycle)_test|dcp_standalone_app_lifecycle_test)$'
+```
+
+提示级诊断按职责评估：数值向量的按值参数和物理分支维持原计算语义；受容量接纳限制的
+后处理索引保留原转换次序；回调按值传递保留所有权和公开合同；optional 成功返回值遵循仓库规则。
+命名及复杂度提示包含原数值记号、私有 const 成员与 GTest 宏展开，不以清零提示为目标拆分类。
+本次共 243 条用户代码提示，分类汇总见 `build/verification/remediation/final-summary.json`。
+提示完整保留在日志中，不将 tidy 通过解释为零诊断。
+
+最后重检覆盖声学端到端、准备、SDK transport、环境读取、Plugin Runtime 和宿主生命周期；
+其余已通过的专项没有受最后修复影响。LSan 抑制仍仅针对已有 brpc 栈，不表示第三方泄漏已修复。
+1D PCHIP 原对照的重复性限制保留；本次未执行 aarch64 实机、TSan、真实部署或发布。
 
 ## 阶段 P3 历史验证
 
@@ -114,7 +165,7 @@ git diff --check
 - `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug`：通过；测试分类脚本合同修正旧路径后 1/1 通过。
 - 上述门禁覆盖本阶段正式 Job/HTTP 消费者；旧宿主和 v1 脚本的最终删除以及声场/SDK 验收尚未完成。
 
-## 本次声场集成验证记录
+## 历史声场集成验证记录（早于代码整改）
 
 环境：Linux x86_64 / GCC 15.2 / C++17 / LLVM 18，WSL Ubuntu 26.04。
 本任务未迁移生产库，未修改 Global 和用户环境数据；保留原有工作区改动，运行与安装均在独立测试目录。

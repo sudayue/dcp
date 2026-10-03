@@ -44,7 +44,7 @@ jobs:
       - name: Install system dependencies + Conan 2
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build cmake
+          sudo apt-get install -y ninja-build cmake clang-format-18 clang-tidy-18
           pip install conan==2.9.3
           # Conan 2 不会自动创建 default profile，新 runner 必须显式探测
           conan profile detect --force
@@ -54,6 +54,10 @@ jobs:
 
       - name: Run tests
         run: ./scripts/run_tests.sh ${{ matrix.build_type }}
+
+      - name: Check all Debug compilation units with clang-tidy 18
+        if: matrix.build_type == 'debug'
+        run: ./scripts/verify.sh tidy --all --mode debug
 
       - name: Check core source, compile and link isolation
         run: python3 scripts/ci/check-target-dependencies.py --build-dir build/${{ matrix.build_type }}
