@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <new>
+#include <tuple>
 #include <utility>
 
 #include "Engine/Influence.h"
@@ -128,6 +129,11 @@ std::optional<SolverFailure> SectionSolve::AccumulatePressure()
             m_abort.store(true);
         }
     };
+    // 当前 libstdc++ 实测的启动 payload 由调用值元组及派发头组成；额外两个指针覆盖头与对齐。
+    // 这是经运行库核对的保守上界，不是标准规定的布局或 RSS；升级运行库须重新验证。
+    const auto threadStartBytes =
+        AddBytes(sizeof(std::tuple<decltype(run), std::size_t>), ArrayBytes(2, sizeof(void*)));
+    m_threadStartBytes = ArrayBytes(m_threadCount - 1, threadStartBytes);
     RequirePeak(ArrayBytes(m_threadCount - 1, sizeof(std::thread)));
     m_workers.reserve(m_threadCount - 1);
     WorkerJoiner joiner(m_workers, m_abort);
@@ -144,6 +150,7 @@ std::optional<SolverFailure> SectionSolve::AccumulatePressure()
         run(0);
     }
     joiner.Join();
+    m_threadStartBytes = 0;
     // 分配失败必须到达运行时异常边界，不能被更早的普通取消或回调异常覆盖。
     if (m_allocationFailure) {
         std::rethrow_exception(m_allocationFailure);

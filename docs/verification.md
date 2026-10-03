@@ -587,3 +587,31 @@ LLVM 18 格式与 Debug E2E 静态分析通过，日志 `phase6-quality-0/1.log`
 - `launch-contract.log`：合同 7/7；`launch-format.log` 格式/差异检查通过；`launch-tidy.log` 三个实现单元静态分析通过，无新增抑制。
 - `launch-audit.log` 记录差异、实际命令和符号边界；测试去除 sleep 排序，仍严格核对异常、所有回调结束及随后并行求解。
 - 完整 Debug/Release、ASan/UBSan 与 TSan 求解全套另在最终验收记录，不把上述专项替代全套。
+
+### 最终预算复核：线程启动状态
+
+独立分配审计发现，`CurrentBytes` 已计入 704 B 求解对象，但未单列 7 份标准库线程启动堆状态（实测各 32 B）。
+四个极小网格成功预算 3888/3976/4112/4272 B，实际堆、接管输入和对象同时存活量超出 200/184/96/72 B。
+此前只比较堆峰与 B 会遗漏已计对象；红色记录 `thread-budget-owner-reconciliation.json` 与 `startup-budget-red-criterion.log` 保留。
+
+现按实际启动调用值元组及两个指针预留当前 libstdc++ 经核对的启动 payload 上界，安全加乘后在启动前计入，join 后清零。
+保留 std::thread、原分配时机、浮点及任务/合并顺序；默认额度、规模上限及失败分类不变。
+该预留不是标准规定的布局，运行库升级须重验证，不以线程栈、分配器元数据或 RSS 解释遗漏。
+
+- 新对象实测 712 B；Debug/Release 独立各四小网格及一个 256×4096 双阵元/8 线程场景，各重复三轮。
+- 小网格 B=4152/4224/4272/4408 B，完整峰=4096/4168/4216/4352 B，余量各 56 B；7 份启动状态全部同步存活。
+- 大网格最小 B=159422752 B，完整峰恰好相等；它由后处理峰主导，不能用其结论推断小网格安全。
+- 全部 B−1 为工作容量失败，B/B+1 成功；记录完整、返回后存活分配归零。
+- `startup-budget-independent-reconciliation.json` 与 public reconciliation 统一堆、输入和对象口径。
+- Debug、Release、GCC 15 TSan 各六项专项通过，新回归 TSan 重复五轮；LLVM 18 格式、六个编译单元 tidy 通过，无新增抑制。
+- 公开消费者仍只调用 Solve，不包含 Internal；私有对象 sizeof 仅由独立忽略诊断测量，未新增生产接口。
+
+### 完整质量入口接线补充
+
+两次 `verify.sh full` 的失败日志均保留：首次 Debug 73/74，组件包因验证期间文档变化而共享资产冲突；
+冻结后 Debug/Release 各 74/74、依赖通过，但 tidy 全量选择遇到隔离 PCHIP 诊断未在主编译数据库的问题。
+现隔离诊断真实按三个 TU 分别编译再链接，并记录实际命令、对象及输入摘要。
+静态入口从已配置 CTest 的输出中核对完整成功、当前源摘要及每条实际编译记录后单独分析该诊断，
+不猜测参数、不补造主数据库、不跳过诊断、不放宽消费者 Internal 门禁。
+工具合同 20/20 与 Debug 隔离诊断 8/8、单独诊断 tidy 已通过，证据 `build/verification/diagnostic-integration-20261004-014051/`。
+完整入口最后复验单独记录，以上失败不作为 full 通过。

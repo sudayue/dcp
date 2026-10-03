@@ -33,7 +33,7 @@ std::size_t SectionSolve::EigenBytes(std::size_t count, std::size_t valueBytes) 
 
 std::size_t SectionSolve::CurrentBytes() const
 {
-    std::size_t bytes = sizeof(SectionSolve);
+    std::size_t bytes = AddBytes(sizeof(SectionSolve), m_threadStartBytes);
     const auto addVector = [&](const auto& values) {
         bytes = AddBytes(bytes, ArrayBytes(values.capacity(), sizeof(*values.data())));
     };

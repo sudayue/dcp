@@ -481,6 +481,84 @@ TEST(TlSolverTest, BudgetBoundariesSeparateInputAndWorkWithoutExposingStorageFor
         }
     }
 }
+TEST(TlSolverTest, TinyGridBudgetIncludesConcurrentThreadStartupAndReleasesAllStorage)
+{
+    const auto reference = ReadReference("Incoherent");
+    for (const bool array : {false, true}) {
+        for (const std::size_t depths : {1U, 2U}) {
+            auto input = BudgetInput(reference, SoundSpeedInterpolation::kLinear, array);
+            input.grid.rangeCount = 1;
+            input.grid.depthCount = depths;
+            SolverControl control;
+            control.maxThreads = 8;
+            const auto minimum = MinimumBudget([&](std::size_t budget) {
+                control.maxWorkBytes = budget;
+                return std::holds_alternative<SectionField>(TlSolver::Solve(input, control));
+            });
+            control.maxWorkBytes = minimum - 1;
+            const auto below = TlSolver::Solve(input, control);
+            ASSERT_TRUE(std::holds_alternative<SolverFailure>(below));
+            EXPECT_EQ(std::get<SolverFailure>(below).code, SolverFailureCode::kWorkCapacityExceeded);
+
+            std::atomic<std::size_t> calls{0};
+            std::atomic<std::size_t> arrived{0};
+            std::atomic<bool> released{false};
+            std::atomic<bool> timedOut{false};
+            test_support::AllocationStats startup;
+            test_support::AllocationStats finished;
+            test_support::AllocationScope* allocationScope = nullptr;
+            control.maxWorkBytes = minimum;
+            control.shouldStop = [&] {
+                const auto call = calls.fetch_add(1);
+                if (call == 0 || call > control.maxThreads) {
+                    return false;
+                }
+                if (arrived.fetch_add(1) + 1 == control.maxThreads) {
+                    // 调用线程与七个工作线程均已进入回调，七份启动 payload 仍同时存活。
+                    startup = allocationScope->Stats();
+                    released.store(true);
+                } else {
+                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+                    while (!released.load() && std::chrono::steady_clock::now() < deadline) {
+                        std::this_thread::yield();
+                    }
+                    if (!released.load()) {
+                        timedOut.store(true);
+                        released.store(true);
+                    }
+                }
+                return timedOut.load();
+            };
+            bool successful = false;
+            {
+                test_support::AllocationScope scope;
+                allocationScope = &scope;
+                {
+                    auto owned = input;
+                    const auto result = TlSolver::Solve(std::move(owned), control);
+                    successful = std::holds_alternative<SectionField>(result);
+                }
+                finished = scope.Stats();
+            }
+            const auto key =
+                std::string("startup_array_") + std::to_string(array) + "_depths_" + std::to_string(depths);
+            RecordProperty(key + "_budget", std::to_string(minimum));
+            RecordProperty(key + "_live_bytes", std::to_string(startup.currentBytes));
+            RecordProperty(key + "_peak_bytes", std::to_string(finished.peakBytes));
+            SCOPED_TRACE(::testing::Message() << "阵列=" << array << " 网格=1x" << depths << " 预算=" << minimum);
+            EXPECT_TRUE(successful);
+            EXPECT_FALSE(timedOut.load());
+            EXPECT_EQ(arrived.load(), control.maxThreads);
+            ASSERT_TRUE(startup.complete);
+            ASSERT_TRUE(finished.complete);
+            EXPECT_GT(startup.currentAllocations, 0U);
+            // 本检查覆盖拥有的输入及堆 payload；私有 owner 的栈占用另由实现诊断与预算核对。
+            EXPECT_LE(finished.peakBytes, minimum);
+            EXPECT_EQ(finished.currentBytes, 0U);
+            EXPECT_EQ(finished.currentAllocations, 0U);
+        }
+    }
+}
 TEST(TlSolverTest, MovedInputCapacityCountsAndInvalidPhysicsPrecedesBudget)
 {
     const auto reference = ReadReference("Incoherent");

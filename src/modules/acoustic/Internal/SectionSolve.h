@@ -82,6 +82,8 @@ private:
     std::size_t m_sourceCells = 0;
     std::size_t m_tasks = 0;
     std::size_t m_threadCount = 0;
+    /** @brief 工作线程加入前同时存活的启动 payload 预留；线程运行库变化时须重新实测核对。 */
+    std::size_t m_threadStartBytes = 0;
     std::atomic<bool> m_abort{false};
     std::vector<std::vector<std::complex<float>>> m_fields;
     std::mutex m_failureMutex;
