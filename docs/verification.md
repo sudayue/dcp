@@ -329,3 +329,97 @@ PluginReleaseCatalog/WorkerReleaseDirectory、ExecutionInstance、ModelProcess �
 数值结论不包含完整旧 TaskClient/底质自动查询部署、温盐转声速和原 1D PCHIP 重复性。
 SDK 二维环境采用原 Quad；经度 0 的首列规范化单独验证并明确与旧接缝错误的差异。
 aarch64 未实机验证；Linux x86_64 通过不能用于证明另一架构可运行。
+
+
+## 2026-10-03 内存声场模块重构验证
+
+本轮将声学模块收窄为 `TlSolver::Solve(SectionInput, SolverControl)`，同步迁移协议消息、SDK 准备与消费者。
+以下为本轮实际验证，不沿用上方历史通过记录。证据目录为
+`build/verification/acoustic-memory-refactor/`，原实现重放使用独立的新目录
+`build/verification/acoustic-memory-refactor-original/`；均未覆盖以前的证据。
+
+### 本轮结果
+
+| 验证 | 实际范围与结果 |
+|---|---|
+| 改造前基线 | Debug acoustic/environment 9/9；保存 SDK 符号及旧 v1 输入 321 字节、结果 327 字节 |
+| 正式构建 | `./scripts/build.sh debug`、`./scripts/build.sh release` 均成功 |
+| 声学与环境 | Debug、Release 各 10/10；最后共享容量与初始化调整后再次各 10/10 |
+| 平台与门禁回归 | 两配置各 5/5；门禁增补缺失证据拒绝后，脚本测试各 1/1（内部 17 个用例） |
+| 实际依赖 | Debug、Release 均通过目标直接/传递禁链和实际头包含检查；缺少声学编译记录、对象或有效依赖会失败 |
+| 原核数值 | 现有 18 组单线程 TL 逐值相等；独立原实现每组重放 3 次，最大绝对差异 0；6 组采样、21 个观测值全部相等 |
+| 协议兼容 | 冻结 v1 输入/结果可解码，新编码字节一致；double、关联、来源、告警、畸形帧及规模回归通过 |
+| SDK 兼容 | Debug、Release 各 6 项导出符号（含版本符号）与改造前一致；公开头、VERSION、proto 和生产身份资源未改 |
+| 安装消费 | 两配置均通过现有独立安装消费者，实际编译、动态加载、正式链路计算通过 |
+| LLVM 18 | 涉及的 58 个手写头/实现格式通过；共 31 个编译单元完成 Debug 静态检查，阻断诊断修正后通过 |
+| ASan/UBSan | 全链所选 11/11；最终准备/规划调整的 4 个消费者重检 4/4 |
+| 审查及工作区 | 规范轴无硬违反，1 个依赖门禁建议已落实；方案轴 1 个文档旧路径已修正；`git diff --check` 通过，原用户改动保持原样 |
+
+声学与环境的 10 项为：`dcp_acoustic_contract_test`、`dcp_acoustic_solver_test`、
+`dcp_acoustic_section_codec_test`、`dcp_acoustic_tl_executor_test`、`dcp_acoustic_tl_end_to_end_test`、
+`dcp_acoustic_preparation_test`、`dcp_acoustic_sdk_transport_test`、`dcp_acoustic_sdk_core_test`、
+`dcp_acoustic_sdk_install_test`、`dcp_environment_reader_test`。
+新增合同测试只链接数值合同，不链接求解器或 protobuf。求解消费者和消费者测试仅调用 Solve，
+不包含 Internal 头；原 Engine 文件及 SourceManifest 与迁移前逐字节一致。
+
+### 实际主命令
+
+```bash
+for mode in debug release; do
+    ./scripts/build.sh "$mode"
+    ./scripts/run_tests.sh "$mode" --suite acoustic --suite environment -- --parallel 3
+    ./scripts/run_tests.sh "$mode" \
+        --regex '^(dcp_(master|worker)_core_test|dcp_plugin_(runtime|host_lifecycle)_test|dcp_scripts_target_dependencies_test)$' \
+        -- --parallel 3
+    python3 scripts/ci/check-target-dependencies.py --build-dir "build/$mode"
+done
+python3 test/acoustic/reference/ReplayOriginal.py \
+    --global-dir /home/ss/workspace/Global \
+    --output build/verification/acoustic-memory-refactor-original
+nm -D --defined-only build/debug/src/sdk/acoustic/libdcp_acoustic.so.2.2.0
+nm -D --defined-only build/release/src/sdk/acoustic/libdcp_acoustic.so.2.2.0
+git diff --check
+```
+
+主构建日志为 `{debug,release}-build.log`，平台日志为 `{debug,release}-platform.log`，
+最后消费者日志为 `{debug,release}-consumers-final.log`，最终依赖日志为
+`{debug,release}-dependencies-final.log`。符号对比忽略地址，比较类型、名称及版本，详见
+`sdk-symbols-before.txt`、`sdk-symbols-{debug,release}-after.txt`。
+
+格式使用 `./scripts/verify.sh format <本轮文件列表>`，文件列表包含 `changed-cpp.txt` 的 37 个文件与
+迁移的 21 个 Engine 头/实现；日志 `format-final.log`。
+静态分析使用 `./scripts/verify.sh tidy --mode debug <编译单元列表>`，先检查 `tidy-units.txt` 的
+30 个实现及消费者，随后对 4 个修正单元重检并增加 TaskPlanner.cpp（合计 31 个唯一编译单元）。
+证据为 `tidy-recheck.log`、`tidy-repair.log`、`tidy-planner.log`。提示级命名、复杂度和原核诊断仍保留，
+没有为降低指标拆分模块或改动原引擎。
+
+### 本轮内存检查与初次失败记录
+
+沿用本文件现有 `build/asan` 配置：全工程 `-fsanitize=address,undefined -fno-omit-frame-pointer`，
+`DCP_ACOUSTIC_SANITIZERS=OFF`，构建并行 2；测试并行 1，开启 detect_leaks、strict_string_checks 和
+UBSan halt_on_error。11 项为声学 suite 去掉安装测试的 8 项，加 environment_reader、plugin_runtime、
+plugin_host_lifecycle。最后重检 preparation、sdk_core、sdk_transport、tl_end_to_end 四项。
+对应 `asan-configure.log`、`asan-build.log`、`asan-tests.log`、`asan-rebuild-final.log`、
+`asan-consumers-final.log`。只保留既有 `BrpcLeak.supp` 对 `brpc::Server::StartInternal` 的精确抑制；
+最终重检实际匹配 2 allocations / 176 bytes，完整通过输出保存于 `asan-last-test-final.log`。
+没有新增宽泛抑制或关闭泄漏检测。
+
+阶段 3 首次 9/10：ACT/MIX 本地参考在入口迁移后仍传单源模式，观测因此未应用。
+明确本地参考的 ACT 模式后 2/2 专项及整套 10/10 通过，未重录数值期望。
+静态分析最初的消费者路径误写为 Main.cpp，已纠正为 AcousticTlMain.cpp；随后的两项阻断分别为
+准备结果在设置频率前经 variant 移动的未初始化诊断，以及故意非法枚举输入的分析诊断。
+准备结果改为先在 variant 内补齐标量后移动；非法枚举测试仅对该构造行注明精确 NOLINT 原因。
+修正后 4 个相关单元通过，其余已检查结果仍适用。
+
+本轮未跑全仓所有测试、TSan 或 aarch64 实机；ASan/UBSan 不代表数据竞争证明。
+1D PCHIP 原对照重复性限制继续保留，不声明全部数值分支等价。
+未重放 TaskClient、原底质查询或温盐转声速；未部署、发布或修改生产身份登记。
+
+### 清理与提交收尾
+
+用户后续授权清理残留并按阶段提交。已删除 3 个未跟踪 Python 字节码文件，移除 11 个空目录，
+包括旧 Acoustic Codec、旧 bellhop 测试树、master/support 和缓存目录；所有删除目标均核对位于
+仓库内，未使用递归清理。补充 `__pycache__/` 和 `*.py[cod]` 忽略规则并通过 `git check-ignore` 核对。
+原有 AGENTS.md 修改、plugins/README.md 删除、离线依赖包和 data/ 保留在工作区，未纳入本轮提交。
+源码、数值夹具和上述验收产物未因清理改变；提交前再次检查 `git diff --check` 和兼容夹具逐字节一致。
+本次收尾只调整忽略规则和说明文档，沿用上文已完成的构建与行为验证，没有重复运行整套测试。
