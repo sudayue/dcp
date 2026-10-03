@@ -572,4 +572,18 @@ SDK 的 `EnvironmentSelection` 完整转换所有枚举及字段，来源字符�
 - 两配置运行 `AcousticTlEndToEndTest.DISABLED_ReportsSdkWindowWithRealEnvironment`：各通过；5 方位、ACT 10 任务、窗口 4，汇总 1,509,508 格、12,076,064 TL 字节。日志 `phase6-<mode>-act-real.log`；显式数据前提现为断言，缺失不能记作通过。
 - 正式 E2E 覆盖 PCHIP 3/4 点后进程仍能处理下一请求、失败映射、超时后执行槽保留与停止排空；通用 runtime/host 回归覆盖一次性通知和生命周期。
 
+LLVM 18 格式与 Debug E2E 静态分析通过，日志 `phase6-quality-0/1.log`。
 上述耗时是本次行为验收观测，不据此宣称性能改善。性能对照与完整质量分别记录于后续阶段。
+
+### 最终复核补充：线程启动故障与晚到分配异常
+
+双轴审查的 Standards 未发现生产规范违规，指出一个并发测试的休眠排序假设；Spec 指出线程启动失败路径仍可掩盖已启动线程的分配异常。
+两项均已处理：普通并发不假定调度顺序；启动故障显式停止并加入线程后，先传播已记录分配异常，再传播启动异常。
+测试可执行文件通过 `pthread_create` interposition 与 `dlsym(RTLD_NEXT)` 注入第二次 EAGAIN，且严格确认正常三线程求解实际调用两次。
+拦截及 dl 链接只作用于 solver 测试，contract 和生产库没有该定义；未引入生产测试钩子。
+
+- `launch-red.log`：同步进入首个工作线程后制造第二个启动失败，旧实现唯一失败为未传播 bad_alloc。
+- `launch-green.log`：GCC 15 TSan 生命周期专项 4/4；`launch-repeat.log` 两个并发用例各重复五次通过。
+- `launch-contract.log`：合同 7/7；`launch-format.log` 格式/差异检查通过；`launch-tidy.log` 三个实现单元静态分析通过，无新增抑制。
+- `launch-audit.log` 记录差异、实际命令和符号边界；测试去除 sleep 排序，仍严格核对异常、所有回调结束及随后并行求解。
+- 完整 Debug/Release、ASan/UBSan 与 TSan 求解全套另在最终验收记录，不把上述专项替代全套。

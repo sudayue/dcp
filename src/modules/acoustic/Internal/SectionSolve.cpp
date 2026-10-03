@@ -131,14 +131,25 @@ std::optional<SolverFailure> SectionSolve::AccumulatePressure()
     RequirePeak(ArrayBytes(m_threadCount - 1, sizeof(std::thread)));
     m_workers.reserve(m_threadCount - 1);
     WorkerJoiner joiner(m_workers, m_abort);
-    for (std::size_t index = 1; index < m_threadCount; ++index) {
-        m_workers.emplace_back(run, index);
+    std::exception_ptr launchFailure;
+    try {
+        for (std::size_t index = 1; index < m_threadCount; ++index) {
+            m_workers.emplace_back(run, index);
+        }
+    } catch (...) {
+        launchFailure = std::current_exception();
+        m_abort.store(true);
     }
-    run(0);
+    if (!launchFailure) {
+        run(0);
+    }
     joiner.Join();
     // 分配失败必须到达运行时异常边界，不能被更早的普通取消或回调异常覆盖。
     if (m_allocationFailure) {
         std::rethrow_exception(m_allocationFailure);
+    }
+    if (launchFailure) {
+        std::rethrow_exception(launchFailure);
     }
     if (m_failure) {
         std::rethrow_exception(m_failure);

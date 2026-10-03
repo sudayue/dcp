@@ -9,7 +9,10 @@ dcp_add_gtest(dcp_acoustic_solver_test
     LIBS dcp_acoustic_solver nlohmann_json::nlohmann_json
 )
 target_compile_definitions(dcp_acoustic_solver_test PRIVATE
+    DCP_ACOUSTIC_TEST_THREAD_LAUNCH=1
     DCP_ACOUSTIC_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+# 拦截共享 libstdc++ 发起的 pthread_create；只作用于求解测试可执行文件。
+target_link_libraries(dcp_acoustic_solver_test PRIVATE ${CMAKE_DL_LIBS})
 dcp_add_gtest(dcp_acoustic_section_codec_test
     SOURCES unit/SectionCodecTest.cpp
     LIBS dcp_acoustic_codec dcp_protocol_acoustic_v1

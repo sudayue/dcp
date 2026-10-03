@@ -241,24 +241,92 @@ TEST(TlSolverTest, ConcurrentStopCallbacksPreserveAllocationFailureAndJoinBefore
             if (canceled.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
                 throw std::runtime_error("首个停止回调未请求取消");
             }
-            // 两线程都已进入外部回调；让先返回 true 的线程完成取消异常记录。
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
             if (allocationFailure) {
                 throw std::bad_alloc();
             }
-            throw std::runtime_error("取消之后的普通回调失败");
+            throw std::runtime_error("并发停止回调失败");
         };
         if (allocationFailure) {
             EXPECT_THROW(TlSolver::Solve(input, control), std::bad_alloc);
         } else {
             const auto result = TlSolver::Solve(input, control);
             ASSERT_TRUE(std::holds_alternative<SolverFailure>(result));
-            EXPECT_EQ(std::get<SolverFailure>(result).code, SolverFailureCode::kCanceled);
+            const auto code = std::get<SolverFailure>(result).code;
+            EXPECT_TRUE(code == SolverFailureCode::kCanceled || code == SolverFailureCode::kNumericalError);
         }
         EXPECT_EQ(activeCallbacks.load(), 0U);
         EXPECT_EQ(calls.load(), 3U);
         const auto completedCalls = calls.load();
         EXPECT_NO_THROW(SolveTask(input));
+        EXPECT_EQ(calls.load(), completedCalls);
+    }
+}
+TEST(TlSolverTest, ThreadLaunchFailureJoinsWorkersAndPreservesAllocationFailure)
+{
+    const auto input = test_support::InputFromReference(ReadReference("Incoherent").at("input"));
+    SolverControl control;
+    control.maxThreads = 3;
+    {
+        const test_support::ThreadLaunchFailureScope launches(0);
+        EXPECT_NO_THROW(SolveTask(input, control));
+        ASSERT_EQ(launches.Attempts(), 2U) << "测试必须命中 std::thread 的真实 pthread_create 调用";
+    }
+    for (const bool allocationFailure : {false, true}) {
+        std::atomic<std::size_t> calls{0};
+        std::atomic<std::size_t> activeCallbacks{0};
+        std::atomic<bool> callbackEntered{false};
+        std::atomic<bool> launchRejected{false};
+        bool synchronized = false;
+        control.shouldStop = [&] {
+            if (++calls == 1) {
+                return false;
+            }
+            struct CallbackExit
+            {
+                std::atomic<std::size_t>& active;
+                ~CallbackExit() { --active; }
+            };
+            ++activeCallbacks;
+            const CallbackExit exited{activeCallbacks};
+            callbackEntered.store(true);
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (!launchRejected.load() && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::yield();
+            }
+            if (!launchRejected.load()) {
+                throw std::runtime_error("第二次线程启动未到达拒绝边界");
+            }
+            if (allocationFailure) {
+                throw std::bad_alloc();
+            }
+            return true;
+        };
+        {
+            const test_support::ThreadLaunchFailureScope launches(2, [&] {
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+                while (!callbackEntered.load() && std::chrono::steady_clock::now() < deadline) {
+                    std::this_thread::yield();
+                }
+                synchronized = callbackEntered.load();
+                launchRejected.store(true);
+            });
+            if (allocationFailure) {
+                EXPECT_THROW(TlSolver::Solve(input, control), std::bad_alloc);
+            } else {
+                const auto result = TlSolver::Solve(input, control);
+                ASSERT_TRUE(std::holds_alternative<SolverFailure>(result));
+                EXPECT_EQ(std::get<SolverFailure>(result).code, SolverFailureCode::kNumericalError);
+            }
+            EXPECT_EQ(launches.Attempts(), 2U);
+        }
+        EXPECT_TRUE(synchronized);
+        EXPECT_EQ(activeCallbacks.load(), 0U);
+        EXPECT_EQ(calls.load(), 2U);
+        const auto completedCalls = calls.load();
+        control.shouldStop = {};
+        const test_support::ThreadLaunchFailureScope reused(0);
+        EXPECT_NO_THROW(SolveTask(input, control));
+        EXPECT_EQ(reused.Attempts(), 2U);
         EXPECT_EQ(calls.load(), completedCalls);
     }
 }

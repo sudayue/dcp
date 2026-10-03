@@ -8,6 +8,13 @@
 #include <limits>
 #include <new>
 
+#ifdef DCP_ACOUSTIC_TEST_THREAD_LAUNCH
+#include <utility>
+
+#include <dlfcn.h>
+#include <pthread.h>
+#endif
+
 extern "C" {
 void* __real_malloc(std::size_t size) noexcept;
 void __real_free(void* address) noexcept;
@@ -37,6 +44,9 @@ std::atomic_flag g_lock = ATOMIC_FLAG_INIT;
 std::atomic<bool> g_active{false};
 std::size_t g_epoch = 0;
 AllocationStats g_stats;
+#ifdef DCP_ACOUSTIC_TEST_THREAD_LAUNCH
+thread_local dcp::acoustic::test_support::ThreadLaunchFailureScope* g_threadLaunchScope = nullptr;
+#endif
 
 // 锁内仅操作固定表和标量；不得在这里记录日志、抛异常或创建其他 C++ 对象。
 class Guard final
@@ -235,6 +245,35 @@ AllocationStats AllocationScope::Stats() const noexcept
     }
     return g_stats;
 }
+#ifdef DCP_ACOUSTIC_TEST_THREAD_LAUNCH
+ThreadLaunchFailureScope::ThreadLaunchFailureScope(std::size_t failOnAttempt, std::function<void()> beforeFailure)
+    : m_failOnAttempt(failOnAttempt)
+    , m_beforeFailure(std::move(beforeFailure))
+    , m_previous(g_threadLaunchScope)
+{
+    g_threadLaunchScope = this;
+}
+
+ThreadLaunchFailureScope::~ThreadLaunchFailureScope()
+{
+    g_threadLaunchScope = m_previous;
+}
+
+int ThreadLaunchError()
+{
+    if (!g_threadLaunchScope) {
+        return 0;
+    }
+    auto& scope = *g_threadLaunchScope;
+    if (++scope.m_attempts != scope.m_failOnAttempt) {
+        return 0;
+    }
+    if (scope.m_beforeFailure) {
+        scope.m_beforeFailure();
+    }
+    return EAGAIN;
+}
+#endif
 }  // namespace dcp::acoustic::test_support
 
 extern "C" {
@@ -395,3 +434,22 @@ void operator delete[](void* address, std::align_val_t, const std::nothrow_t&) n
 {
     __wrap_free(address);
 }
+
+#ifdef DCP_ACOUSTIC_TEST_THREAD_LAUNCH
+// std::thread 的启动发生在共享 libstdc++ 内；可执行文件符号插入才能覆盖这个真实调用边界。
+// RTLD_NEXT 仍经过已装载的 Sanitizer 拦截器；本定义只编入 solver 测试，不影响合同测试或生产目标。
+extern "C" int pthread_create(
+    pthread_t* thread, const pthread_attr_t* attributes, void* (*entry)(void*), void* argument
+) noexcept
+{
+    if (const auto error = dcp::acoustic::test_support::ThreadLaunchError()) {
+        return error;
+    }
+    using CreateThread = int (*)(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
+    static const auto create = reinterpret_cast<CreateThread>(dlsym(RTLD_NEXT, "pthread_create"));
+    if (!create) {
+        return ENOSYS;
+    }
+    return create(thread, attributes, entry, argument);
+}
+#endif

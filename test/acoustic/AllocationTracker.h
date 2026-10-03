@@ -3,6 +3,10 @@
 
 #include <cstddef>
 
+#ifdef DCP_ACOUSTIC_TEST_THREAD_LAUNCH
+#include <functional>
+#endif
+
 namespace dcp::acoustic::test_support {
 /** @brief 当前测试计量周期的分配器请求字节；不含分配器元数据、线程栈或操作系统 RSS。 */
 struct AllocationStats
@@ -43,6 +47,30 @@ public:
 private:
     std::size_t m_epoch = 0;
 };
+#ifdef DCP_ACOUSTIC_TEST_THREAD_LAUNCH
+/** @brief 仅求解测试拦截本线程发起的 pthread_create；指定第几次返回 EAGAIN，零表示只计数。
+ * @note 回调在拒绝启动前运行，必须不抛异常；已启动线程须在周期结束前加入。
+ * 同一线程可嵌套周期，结束后恢复外层计数与注入规则。
+ */
+class ThreadLaunchFailureScope final
+{
+public:
+    explicit ThreadLaunchFailureScope(std::size_t failOnAttempt, std::function<void()> beforeFailure = {});
+    ~ThreadLaunchFailureScope();
+    ThreadLaunchFailureScope(const ThreadLaunchFailureScope&) = delete;
+    ThreadLaunchFailureScope& operator=(const ThreadLaunchFailureScope&) = delete;
+    ThreadLaunchFailureScope(ThreadLaunchFailureScope&&) = delete;
+    ThreadLaunchFailureScope& operator=(ThreadLaunchFailureScope&&) = delete;
+    std::size_t Attempts() const noexcept { return m_attempts; }
+
+private:
+    friend int ThreadLaunchError();
+    std::size_t m_failOnAttempt;
+    std::size_t m_attempts = 0;
+    std::function<void()> m_beforeFailure;
+    ThreadLaunchFailureScope* m_previous;
+};
+#endif
 }  // namespace dcp::acoustic::test_support
 
 #endif  // DCP_ACOUSTIC_ALLOCATION_TRACKER_H
