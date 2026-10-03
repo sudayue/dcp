@@ -20,7 +20,7 @@ dcp_add_gtest(dcp_acoustic_tl_end_to_end_test
     SOURCES integration/AcousticTlEndToEndTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/test ${PROJECT_SOURCE_DIR}/test/common/integration
     LIBS dcp_master_app dcp_worker_app dcp_acoustic_tl_executor dcp_acoustic_sdk dcp_acoustic_preparation httplib::httplib
-         nlohmann_json::nlohmann_json OpenSSL::Crypto SQLite::SQLite3
+         nlohmann_json::nlohmann_json OpenSSL::Crypto SQLite::SQLite3 netCDF::netcdf
 )
 target_compile_definitions(dcp_acoustic_tl_end_to_end_test PRIVATE
     DCP_ACOUSTIC_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
@@ -31,7 +31,8 @@ add_dependencies(dcp_acoustic_tl_end_to_end_test dcp_acoustic_tl)
 
 dcp_add_gtest(dcp_acoustic_preparation_test
     SOURCES unit/AcousticPreparationTest.cpp
-    LIBS dcp_acoustic_preparation dcp_acoustic_solver nlohmann_json::nlohmann_json
+    INCLUDES ${PROJECT_SOURCE_DIR}/test
+    LIBS dcp_acoustic_preparation dcp_acoustic_solver dcp_identity nlohmann_json::nlohmann_json netCDF::netcdf
 )
 target_compile_definitions(dcp_acoustic_preparation_test PRIVATE
     DCP_ACOUSTIC_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
@@ -39,7 +40,8 @@ target_compile_definitions(dcp_acoustic_preparation_test PRIVATE
 
 dcp_add_gtest(dcp_acoustic_sdk_transport_test
     SOURCES unit/AcousticSdkTransportTest.cpp
-    LIBS dcp_acoustic_sdk_internal dcp_acoustic_sdk dcp_identity httplib::httplib nlohmann_json::nlohmann_json
+    INCLUDES ${PROJECT_SOURCE_DIR}/test
+    LIBS dcp_acoustic_sdk_internal dcp_acoustic_sdk dcp_identity httplib::httplib nlohmann_json::nlohmann_json netCDF::netcdf
 )
 
 dcp_add_gtest(dcp_acoustic_sdk_core_test
@@ -53,7 +55,6 @@ if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(NAME dcp_acoustic_sdk_install_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_acoustic_sdk_install.py
             --build-dir ${PROJECT_BINARY_DIR}
-        BUILD_TARGETS dcp_acoustic_sdk dcp_acoustic_tl dcp_standalone
+        BUILD_TARGETS dcp_acoustic_sdk dcp_acoustic_tl dcp_standalone dcp_environment_fixture_tool
         MODULE acoustic LAYER system TIMEOUT 120 RUN_SERIAL)
-    set_tests_properties(dcp_acoustic_sdk_install_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()

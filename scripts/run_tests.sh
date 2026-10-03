@@ -28,7 +28,7 @@ usage() {
   --help                  显示帮助
 
 内置 suites:
-  all common master worker bellhop plugin standalone acoustic environment scripts http-e2e
+  all common master worker plugin standalone acoustic environment scripts http-e2e
   unit integration system
 
 suite 完全基于 CTest 的 module:/layer: 标签。
@@ -131,7 +131,7 @@ build_targets_path = Path(sys.argv[3])
 name_pattern = sys.argv[4]
 suites = sys.argv[5:]
 
-modules = {"common", "master", "worker", "bellhop", "plugin", "standalone", "scripts", "acoustic", "environment"}
+modules = {"common", "master", "worker", "plugin", "standalone", "scripts", "acoustic", "environment"}
 layers = {"unit", "integration", "system"}
 known_suites = {"all", "http-e2e", *modules, *layers}
 unknown = sorted(set(suites) - known_suites)

@@ -13,6 +13,7 @@
 #include "acoustic/Preparation/AcousticEnvironmentPreparer.h"
 #include "acoustic/Preparation/SoundSpeedAssimilation.h"
 #include "acoustic/Solver/FastAcousticInput.h"
+#include "support/EnvironmentFixture.h"
 
 namespace {
 using namespace dcp::acoustic;
@@ -46,24 +47,10 @@ TEST(AcousticPreparationTest, ObservationMatchesExtractedOriginalKernelAtEveryDe
     EXPECT_TRUE(ApplySoundSpeedObservation(section, observation).has_value());
 }
 
-EnvironmentOptions RealEnvironment()
+TEST(AcousticPreparationTest, PreparesSyntheticAxesAndRejectsMissingBottomOrInvalidSource)
 {
-    const std::filesystem::path root(DCP_ENVIRONMENT_DATA_DIRECTORY);
-    EnvironmentOptions options;
-    options.soundSpeed.path = (root / "sp_1.nc").string();
-    options.soundSpeed.datasetId = "direct-sp-1";
-    options.bathymetry.path = (root / "GEBCO_2026.nc").string();
-    options.bathymetry.datasetId = "gebco-2026";
-    options.bottomMaterials = {{1600.0, 0.5, 0.0, 0.0, 1.8}};
-    return options;
-}
-
-TEST(AcousticPreparationTest, PreparesIndependentRealAxesAndRejectsMissingBottomOrInvalidSource)
-{
-    auto options = RealEnvironment();
-    if (!std::filesystem::exists(options.soundSpeed.path) || !std::filesystem::exists(options.bathymetry.path)) {
-        GTEST_SKIP() << "大型环境数据未配置";
-    }
+    dcp::test::AcousticEnvironmentFixture environment;
+    auto options = environment.Options();
     dcp::environment::EnvironmentReader reader;
     AcousticEnvironmentPreparer preparer(reader);
     const dcp::environment::GeographicSection section{150.0, 30.0, 90.0, 5000.0};
@@ -76,10 +63,10 @@ TEST(AcousticPreparationTest, PreparesIndependentRealAxesAndRejectsMissingBottom
     EXPECT_EQ(prepared.grid.rangeCount, 11U);
     EXPECT_DOUBLE_EQ(prepared.grid.endRangeM, 5000.0);
     EXPECT_DOUBLE_EQ(prepared.solver.boxRangeM, 6000.0);
-    EXPECT_EQ(prepared.environment.soundSpeed.depthM.size(), 78U);
+    EXPECT_EQ(prepared.environment.soundSpeed.depthM.size(), 5U);
     EXPECT_DOUBLE_EQ(prepared.environment.soundSpeed.rangeM.front(), -20000000.0);
     EXPECT_DOUBLE_EQ(prepared.environment.soundSpeed.rangeM[1], 0.0);
-    EXPECT_GT(prepared.environment.bathymetry.rangeM.size(), prepared.environment.soundSpeed.rangeM.size());
+    EXPECT_GE(prepared.environment.bathymetry.rangeM.size(), 2U);
     EXPECT_EQ(prepared.environment.bottomRangeM, prepared.environment.bathymetry.rangeM);
     EXPECT_EQ(prepared.environment.bottomMaterials.size(), prepared.environment.bottomRangeM.size());
     EXPECT_EQ(prepared.environment.provenance.size(), 3U);
@@ -98,7 +85,8 @@ TEST(AcousticPreparationTest, PreparesIndependentRealAxesAndRejectsMissingBottom
     EXPECT_EQ(std::get<PreparationFailure>(belowBottom).code, PreparationCode::kInvalidInput);
     options.bottomMaterials.clear();
     EXPECT_TRUE(
-        std::holds_alternative<PreparationFailure>(preparer.Prepare(section, options, 500.0, 200.0, solver, {100.0})));
+        std::holds_alternative<PreparationFailure>(preparer.Prepare(section, options, 500.0, 200.0, solver, {100.0}))
+    );
 }
 
 TEST(AcousticPreparationTest, RejectsOversizedBottomBeforeReadingEnvironmentFiles)
@@ -113,10 +101,8 @@ TEST(AcousticPreparationTest, RejectsOversizedBottomBeforeReadingEnvironmentFile
 }
 TEST(AcousticPreparationTest, AppliesObservationBeforeGuardColumnAndForcesArrayCoherence)
 {
-    auto options = RealEnvironment();
-    if (!std::filesystem::exists(options.soundSpeed.path) || !std::filesystem::exists(options.bathymetry.path)) {
-        GTEST_SKIP() << "大型环境数据未配置";
-    }
+    dcp::test::AcousticEnvironmentFixture environment;
+    auto options = environment.Options();
     dcp::environment::EnvironmentReader reader;
     AcousticEnvironmentPreparer preparer(reader);
     SolverParameters solver;
@@ -157,7 +143,8 @@ TEST(AcousticPreparationTest, GeographicSamplesMatchOriginalSourceOnTwoRealIndep
         const auto result = dcp::environment::SampleSection(
             std::get<dcp::environment::DatasetInfo>(info),
             {sample.at("longitudeDeg"), sample.at("latitudeDeg"), sample.at("bearingDeg"), sample.at("maxRangeM")},
-            dcp::environment::SamplingRule::kGlobalFast);
+            dcp::environment::SamplingRule::kGlobalFast
+        );
         ASSERT_TRUE(std::holds_alternative<dcp::environment::GeographicSamples>(result));
         const auto& actual = std::get<dcp::environment::GeographicSamples>(result);
         const auto& expected = sample.at("expected");

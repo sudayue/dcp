@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
 
-MODULES = {"common", "master", "worker", "bellhop", "plugin", "standalone", "scripts", "acoustic", "environment"}
+MODULES = {"common", "master", "worker", "plugin", "standalone", "scripts", "acoustic", "environment"}
 LAYERS = {"unit", "integration", "system"}
 SUITES = ["all", *sorted(MODULES), "http-e2e", *sorted(LAYERS)]
 FORBIDDEN_ACTIVE_NAMES = {
@@ -121,11 +121,7 @@ class SuiteContractTest(unittest.TestCase):
             with self.subTest(suite=suite):
                 expected = self.expected_for_suite(suite)
                 result = self.run_list("--suite", suite)
-                if not expected:
-                    self.assertEqual(suite, "bellhop")
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("No tests matched", result.stderr)
-                    continue
+                self.assertTrue(expected, f"已注册 suite 不得为空：{suite}")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 actual = {line for line in result.stdout.splitlines() if line}
                 self.assertEqual(actual, expected)

@@ -33,6 +33,7 @@
 #include "dcp/acoustic/AcousticClient.h"
 #include "master/App/MasterApp.h"
 #include "plugins/Builtin/acoustic_tl/AcousticTlExecutor.h"
+#include "support/EnvironmentFixture.h"
 #include "worker/App/WorkerApp.h"
 
 namespace {
@@ -181,11 +182,12 @@ protected:
         auto child = std::make_unique<PluginChild>();
         const auto endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         const auto index = m_children.size();
-        ASSERT_TRUE(
-            child->Start({DCP_ACOUSTIC_TL_PATH, "--plugin_db=" + m_database.string(), "--listen_endpoint=" + endpoint,
-                          "--advertise_endpoint=" + endpoint, "--worker_endpoint=" + m_workerEndpoint,
-                          "--instance_name=acoustic-" + std::to_string(index),
-                          "--log_file=" + (m_root / ("acoustic-" + std::to_string(index) + ".log")).string()}));
+        ASSERT_TRUE(child->Start(
+            {DCP_ACOUSTIC_TL_PATH, "--plugin_db=" + m_database.string(), "--listen_endpoint=" + endpoint,
+             "--advertise_endpoint=" + endpoint, "--worker_endpoint=" + m_workerEndpoint,
+             "--instance_name=acoustic-" + std::to_string(index),
+             "--log_file=" + (m_root / ("acoustic-" + std::to_string(index) + ".log")).string()}
+        ));
         m_children.push_back(std::move(child));
     }
     bool WaitForRelease() const
@@ -212,8 +214,8 @@ protected:
         task.sectionIndex = index;
         return task;
     }
-    Download Calculate(SectionTask task, std::size_t budget = 1024 * 1024,
-                       std::chrono::milliseconds timeout = 20s) const
+    Download Calculate(SectionTask task, std::size_t budget = 1024 * 1024, std::chrono::milliseconds timeout = 20s)
+        const
     {
         const auto bytes = SectionCodec::EncodeTask(task);
         if (!std::holds_alternative<std::string>(bytes)) {
@@ -221,16 +223,19 @@ protected:
         }
         httplib::Client client("127.0.0.1", m_httpPort);
         client.set_read_timeout(10, 0);
-        httplib::Headers headers{{"DCP-Plugin-Version", m_descriptor.version},
-                                 {"DCP-Package-Digest", m_descriptor.packageDigest},
-                                 {"DCP-Operation", std::string(kTlOperation)},
-                                 {"DCP-Input-Schema", std::string(kSectionTaskSchema)},
-                                 {"DCP-Input-Schema-Version", "1"},
-                                 {"DCP-Request-Id", GenerateUuidV4()},
-                                 {"DCP-Timeout-Ms", std::to_string(timeout.count())},
-                                 {"DCP-Max-Result-Bytes", std::to_string(budget)}};
-        const auto response = client.Post("/api/dcp/v2/plugins/dcp.acoustic_tl/jobs", headers,
-                                          std::get<std::string>(bytes), "application/x-protobuf");
+        httplib::Headers headers{
+            {"DCP-Plugin-Version", m_descriptor.version},
+            {"DCP-Package-Digest", m_descriptor.packageDigest},
+            {"DCP-Operation", std::string(kTlOperation)},
+            {"DCP-Input-Schema", std::string(kSectionTaskSchema)},
+            {"DCP-Input-Schema-Version", "1"},
+            {"DCP-Request-Id", GenerateUuidV4()},
+            {"DCP-Timeout-Ms", std::to_string(timeout.count())},
+            {"DCP-Max-Result-Bytes", std::to_string(budget)}
+        };
+        const auto response = client.Post(
+            "/api/dcp/v2/plugins/dcp.acoustic_tl/jobs", headers, std::get<std::string>(bytes), "application/x-protobuf"
+        );
         if (!response || response->status != 202) {
             throw std::runtime_error("声场 Job 未接纳：" + (response ? response->body : "HTTP 连接失败"));
         }
@@ -311,8 +316,9 @@ TEST_F(AcousticTlEndToEndTest, MultipleActualPluginProcessesPreserveOutOfOrderSe
     EXPECT_EQ(std::get<SectionResult>(decodedA).sectionIndex, 1U);
     EXPECT_EQ(std::get<SectionResult>(decodedB).sectionIndex, 2U);
     EXPECT_EQ(std::get<SectionResult>(decodedA).tlDb, std::get<SectionResult>(decodedB).tlDb);
-    EXPECT_NE(a.response.get_header_value("DCP-Plugin-Instance-Id"),
-              b.response.get_header_value("DCP-Plugin-Instance-Id"));
+    EXPECT_NE(
+        a.response.get_header_value("DCP-Plugin-Instance-Id"), b.response.get_header_value("DCP-Plugin-Instance-Id")
+    );
 }
 
 TlRequest RealSdkRequest()
@@ -337,13 +343,20 @@ TlRequest RealSdkRequest()
     request.environment.bottomMaterials = {{1600.0, 0.5, 0.0, 0.0, 1.8}};
     return request;
 }
+TlRequest SyntheticSdkRequest(const dcp::test::AcousticEnvironmentFixture& environment)
+{
+    auto request = RealSdkRequest();
+    request.environment = environment.Options();
+    return request;
+}
 SectionResult LocalSection(const TlRequest& request, std::size_t index, double depth)
 {
     environment::EnvironmentReader reader;
     AcousticEnvironmentPreparer preparer(reader);
-    auto preparation =
-        preparer.Prepare({request.longitudeDeg, request.latitudeDeg, request.bearingsDeg[index], request.maxRangeM},
-                         request.environment, request.rangeStepM, request.depthStepM, request.solver, {depth});
+    auto preparation = preparer.Prepare(
+        {request.longitudeDeg, request.latitudeDeg, request.bearingsDeg[index], request.maxRangeM}, request.environment,
+        request.rangeStepM, request.depthStepM, request.solver, {depth}
+    );
     if (const auto* failure = std::get_if<PreparationFailure>(&preparation)) {
         throw std::runtime_error(failure->message);
     }
@@ -370,11 +383,8 @@ SectionResult LocalSection(const TlRequest& request, std::size_t index, double d
 }
 TEST_F(AcousticTlEndToEndTest, SdkUsesFormalJobsAndReturnsOwnedResultsInRequestedOrder)
 {
-    const auto request = RealSdkRequest();
-    if (!std::filesystem::exists(request.environment.soundSpeed.path) ||
-        !std::filesystem::exists(request.environment.bathymetry.path)) {
-        GTEST_SKIP() << "大型环境数据未配置";
-    }
+    dcp::test::AcousticEnvironmentFixture environment;
+    const auto request = SyntheticSdkRequest(environment);
     ClientOptions options;
     options.endpoint = "http://localhost:" + std::to_string(m_httpPort);
     options.maxInFlight = 2;
@@ -416,11 +426,8 @@ TEST_F(AcousticTlEndToEndTest, SdkUsesFormalJobsAndReturnsOwnedResultsInRequeste
 }
 TEST_F(AcousticTlEndToEndTest, SdkSingleLeavesObservationUnusedAndReportsPreparationWarnings)
 {
-    auto request = RealSdkRequest();
-    if (!std::filesystem::exists(request.environment.soundSpeed.path) ||
-        !std::filesystem::exists(request.environment.bathymetry.path)) {
-        GTEST_SKIP() << "大型环境数据未配置";
-    }
+    dcp::test::AcousticEnvironmentFixture environment;
+    auto request = SyntheticSdkRequest(environment);
     request.bearingsDeg.resize(1);
     const auto reference = LocalSection(request, 0, request.sourceDepthM);
     request.environment.observation = SoundSpeedObservation{{0.0, 100.0, 200.0}, {1480.0, 1490.0, 1500.0}, 3000.0, 0.7};
@@ -435,16 +442,14 @@ TEST_F(AcousticTlEndToEndTest, SdkSingleLeavesObservationUnusedAndReportsPrepara
     const auto& result = std::get<TlResult>(outcome).sections.front();
     EXPECT_EQ(result.tlDb, reference.tlDb);
     EXPECT_FALSE(result.provenance.front().observationsApplied);
-    EXPECT_NE(std::find(result.warnings.begin(), result.warnings.end(), "单源模式未应用观测修正"),
-              result.warnings.end());
+    EXPECT_NE(
+        std::find(result.warnings.begin(), result.warnings.end(), "单源模式未应用观测修正"), result.warnings.end()
+    );
 }
 TEST_F(AcousticTlEndToEndTest, IndependentSdkObjectsCalculateConcurrentlyWithOwnedCallbacks)
 {
-    auto first = RealSdkRequest();
-    if (!std::filesystem::exists(first.environment.soundSpeed.path) ||
-        !std::filesystem::exists(first.environment.bathymetry.path)) {
-        GTEST_SKIP() << "大型环境数据未配置";
-    }
+    dcp::test::AcousticEnvironmentFixture environment;
+    auto first = SyntheticSdkRequest(environment);
     first.bearingsDeg.resize(1);
     auto second = first;
     second.frequencyHz = 600.0;
@@ -488,11 +493,8 @@ TEST_F(AcousticTlEndToEndTest, IndependentSdkObjectsCalculateConcurrentlyWithOwn
 
 TEST_F(AcousticTlEndToEndTest, SdkActAndMixPreservePairingWithArrayAndObservation)
 {
-    auto request = RealSdkRequest();
-    if (!std::filesystem::exists(request.environment.soundSpeed.path) ||
-        !std::filesystem::exists(request.environment.bathymetry.path)) {
-        GTEST_SKIP() << "大型环境数据未配置";
-    }
+    dcp::test::AcousticEnvironmentFixture environment;
+    auto request = SyntheticSdkRequest(environment);
     request.bearingsDeg = {90.0};
     request.solver.verticalArray.enabled = true;
     request.solver.verticalArray.elementCount = 5;
@@ -522,11 +524,8 @@ TEST_F(AcousticTlEndToEndTest, SdkActAndMixPreservePairingWithArrayAndObservatio
 }
 TEST_F(AcousticTlEndToEndTest, SdkCallbackFailureStopsDispatchDrainsAndAllowsNextCall)
 {
-    const auto request = RealSdkRequest();
-    if (!std::filesystem::exists(request.environment.soundSpeed.path) ||
-        !std::filesystem::exists(request.environment.bathymetry.path)) {
-        GTEST_SKIP() << "大型环境数据未配置";
-    }
+    dcp::test::AcousticEnvironmentFixture environment;
+    const auto request = SyntheticSdkRequest(environment);
     ClientOptions options;
     options.endpoint = "http://127.0.0.1:" + std::to_string(m_httpPort);
     options.maxInFlight = 2;
@@ -550,10 +549,8 @@ TEST_F(AcousticTlEndToEndTest, SdkCallbackFailureStopsDispatchDrainsAndAllowsNex
 }
 TEST_F(AcousticTlEndToEndTest, SdkRejectsOutputBudgetAndInvalidOptionsBeforeSubmitting)
 {
-    const auto request = RealSdkRequest();
-    if (!std::filesystem::exists(request.environment.soundSpeed.path)) {
-        GTEST_SKIP() << "大型环境数据未配置";
-    }
+    dcp::test::AcousticEnvironmentFixture environment;
+    const auto request = SyntheticSdkRequest(environment);
     ClientOptions options;
     options.endpoint = "http://127.0.0.1:" + std::to_string(m_httpPort);
     options.maxResultBytes = 100;
@@ -626,17 +623,19 @@ TEST_F(AcousticTlEndToEndTest, DISABLED_ReportsSdkWindowWithRealEnvironment)
     }
     const auto elapsed =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
-    const nlohmann::json report{{"profile", "sdk_act_real_environment_window4"},
-                                {"tasks", 10},
-                                {"window", options.maxInFlight},
-                                {"aggregate_cells", cells},
-                                {"aggregate_tl_bytes", cells * sizeof(double)},
-                                {"elapsed_ms", elapsed.count()},
-                                {"master_worker_sdk_before_hwm_kib", before},
-                                {"master_worker_sdk_hwm_kib", HighWaterKiB(getpid())},
-                                {"plugin_hwm_kib", HighWaterKiB(m_children.front()->GetPid())},
-                                {"sampled_peak_store_reserved_bytes", peakReserved},
-                                {"sampled_peak_store_used_bytes", peakUsed}};
+    const nlohmann::json report{
+        {"profile", "sdk_act_real_environment_window4"},
+        {"tasks", 10},
+        {"window", options.maxInFlight},
+        {"aggregate_cells", cells},
+        {"aggregate_tl_bytes", cells * sizeof(double)},
+        {"elapsed_ms", elapsed.count()},
+        {"master_worker_sdk_before_hwm_kib", before},
+        {"master_worker_sdk_hwm_kib", HighWaterKiB(getpid())},
+        {"plugin_hwm_kib", HighWaterKiB(m_children.front()->GetPid())},
+        {"sampled_peak_store_reserved_bytes", peakReserved},
+        {"sampled_peak_store_used_bytes", peakUsed}
+    };
     std::cout << "SDK_CAPACITY " << report.dump() << '\n';
 }
 
@@ -684,15 +683,17 @@ TEST_F(AcousticTlEndToEndTest, DISABLED_ReportsIndependentDeclaredCapacityProfil
         auto decoded = SectionCodec::DecodeResult(output.response.body);
         ASSERT_TRUE(std::holds_alternative<SectionResult>(decoded));
         EXPECT_EQ(std::get<SectionResult>(decoded).tlDb.size(), task.grid.rangeCount * task.grid.depthCount);
-        const nlohmann::json report{{"profile", name},
-                                    {"cells", task.grid.rangeCount * task.grid.depthCount},
-                                    {"rays", task.solver.rayCount},
-                                    {"elements", task.solver.verticalArray.elementCount},
-                                    {"input_bytes", std::get<std::string>(encoded).size()},
-                                    {"result_bytes", output.response.body.size()},
-                                    {"elapsed_ms", elapsed.count()},
-                                    {"master_worker_client_hwm_kib", HighWaterKiB(getpid())},
-                                    {"plugin_hwm_kib", HighWaterKiB(m_children.front()->GetPid())}};
+        const nlohmann::json report{
+            {"profile", name},
+            {"cells", task.grid.rangeCount * task.grid.depthCount},
+            {"rays", task.solver.rayCount},
+            {"elements", task.solver.verticalArray.elementCount},
+            {"input_bytes", std::get<std::string>(encoded).size()},
+            {"result_bytes", output.response.body.size()},
+            {"elapsed_ms", elapsed.count()},
+            {"master_worker_client_hwm_kib", HighWaterKiB(getpid())},
+            {"plugin_hwm_kib", HighWaterKiB(m_children.front()->GetPid())}
+        };
         std::cout << "CAPACITY " << report.dump() << '\n';
     }
 }

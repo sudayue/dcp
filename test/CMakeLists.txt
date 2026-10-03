@@ -5,7 +5,7 @@ link_libraries(dcp::warnings)
 
 find_program(DCP_PYTHON3_EXECUTABLE NAMES python3)
 
-set(DCP_TEST_MODULES common master worker bellhop plugin standalone scripts acoustic environment)
+set(DCP_TEST_MODULES common master worker plugin standalone scripts acoustic environment)
 set(DCP_TEST_LAYERS unit integration system)
 
 function(dcp_infer_test_module test_name out_var)
@@ -19,8 +19,6 @@ function(dcp_infer_test_module test_name out_var)
         set(module acoustic)
     elseif(test_name MATCHES "^dcp_environment_")
         set(module environment)
-    elseif(test_name MATCHES "^dcp_bellhop_")
-        set(module bellhop)
     elseif(test_name MATCHES "^dcp_standalone_")
         set(module standalone)
     elseif(test_name MATCHES "^dcp_(plugin_|plugins_|model_|host_)")
@@ -178,7 +176,6 @@ if(GTest_FOUND)
         MODULE standalone LAYER system TIMEOUT 60
     )
 
-    add_subdirectory(algorithm/bellhop)
     add_subdirectory(acoustic)
     add_subdirectory(environment)
     add_subdirectory(common)

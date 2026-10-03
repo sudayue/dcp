@@ -15,6 +15,7 @@
 #include "Identity/Uuid.h"
 #include "acoustic/Codec/SectionCodec.h"
 #include "dcp/acoustic/AcousticClient.h"
+#include "support/EnvironmentFixture.h"
 
 namespace {
 using namespace dcp::acoustic;
@@ -28,22 +29,25 @@ protected:
         m_server.Get("/api/dcp/v2/plugins/dcp.acoustic_tl", [this](const auto&, auto& response) {
             ++m_discoveries;
             std::this_thread::sleep_for(std::chrono::milliseconds(m_discoveryDelayMs.load()));
-            auto release =
-                Json{{"version", "2.2.0"},
-                     {"package_digest", std::string(64, 'a')},
-                     {"operations",
-                      Json::array(
-                          {{{"name", kTlOperation},
-                            {"input", {{"id", kSectionTaskSchema}, {"version", 1}, {"encoding", "protobuf"}}},
-                            {"output", {{"id", kSectionResultSchema}, {"version", 1}, {"encoding", "protobuf"}}}}})}};
+            auto release = Json{
+                {"version", "2.2.0"},
+                {"package_digest", std::string(64, 'a')},
+                {"operations",
+                 Json::array(
+                     {{{"name", kTlOperation},
+                       {"input", {{"id", kSectionTaskSchema}, {"version", 1}, {"encoding", "protobuf"}}},
+                       {"output", {{"id", kSectionResultSchema}, {"version", 1}, {"encoding", "protobuf"}}}}}
+                 )}
+            };
             Json releases = Json::array({release});
             if (m_multipleVersions) {
                 release["version"] = "3.0.0";
                 release["package_digest"] = std::string(64, 'b');
                 releases.push_back(release);
             }
-            response.set_content(Json{{"plugin_id", "dcp.acoustic_tl"}, {"releases", releases}}.dump(),
-                                 "application/json");
+            response.set_content(
+                Json{{"plugin_id", "dcp.acoustic_tl"}, {"releases", releases}}.dump(), "application/json"
+            );
         });
         m_server.Post("/api/dcp/v2/plugins/dcp.acoustic_tl/jobs", [this](const auto& request, auto& response) {
             ++m_submissions;
@@ -58,8 +62,9 @@ protected:
                 return;
             }
             if (m_lostAcknowledgement) {
-                response.set_content_provider(10, "application/json",
-                                              [](std::size_t, std::size_t, httplib::DataSink&) { return false; });
+                response.set_content_provider(10, "application/json", [](std::size_t, std::size_t, httplib::DataSink&) {
+                    return false;
+                });
                 return;
             }
             auto body = Identity();
@@ -76,20 +81,24 @@ protected:
                 body["state"] = "running";
             } else if (m_remoteFailure) {
                 body["state"] = "failed";
-                body["error"] = {{"message", "外部求解失败"},
-                                 {"execution_may_continue", false},
-                                 {"external_code", 17},
-                                 {"diagnostics", "独立诊断"}};
+                body["error"] = {
+                    {"message", "外部求解失败"},
+                    {"execution_may_continue", false},
+                    {"external_code", 17},
+                    {"diagnostics", "独立诊断"}
+                };
             } else {
                 body["state"] = "succeeded";
                 body["result_bytes"] = m_resultBytes.size();
                 body["result_expired"] = m_expired.load();
                 body["result_schema"] = {{"id", kSectionResultSchema}, {"version", 1}, {"encoding", "protobuf"}};
-                body["execution_receipt"] = {{"plugin_id", "dcp.acoustic_tl"},
-                                             {"version", "2.2.0"},
-                                             {"package_digest", std::string(64, 'a')},
-                                             {"operation", kTlOperation},
-                                             {"plugin_instance_id", m_instanceId}};
+                body["execution_receipt"] = {
+                    {"plugin_id", "dcp.acoustic_tl"},
+                    {"version", "2.2.0"},
+                    {"package_digest", std::string(64, 'a')},
+                    {"operation", kTlOperation},
+                    {"plugin_instance_id", m_instanceId}
+                };
             }
             if (m_wrongStatusIdentity) {
                 body["request_id"] = "another-request";
@@ -105,8 +114,9 @@ protected:
             response.set_header("DCP-Result-Schema", std::string(kSectionResultSchema));
             response.set_header("DCP-Result-Schema-Version", "1");
             response.set_header("DCP-Result-Bytes", std::to_string(m_resultBytes.size()));
-            response.set_header("DCP-Plugin-Instance-Id",
-                                m_wrongDownloadIdentity ? dcp::GenerateUuidV4() : m_instanceId);
+            response.set_header(
+                "DCP-Plugin-Instance-Id", m_wrongDownloadIdentity ? dcp::GenerateUuidV4() : m_instanceId
+            );
             response.set_content(m_resultBytes, "application/x-protobuf");
         });
         const auto port = m_server.bind_to_any_port("127.0.0.1");
@@ -298,10 +308,7 @@ TEST_F(AcousticSdkTransportTest, DeadlineBeforeSubmissionPerformsNoIoAndRunningD
 
 TEST_F(AcousticSdkTransportTest, PublicCalculateStopsAtDeadlineWithNoLateUserCallbackOrRetry)
 {
-    const std::filesystem::path root(DCP_ENVIRONMENT_DATA_DIRECTORY);
-    if (!std::filesystem::exists(root / "sp_1.nc") || !std::filesystem::exists(root / "GEBCO_2026.nc")) {
-        GTEST_SKIP() << "大型环境数据未配置";
-    }
+    dcp::test::AcousticEnvironmentFixture environment;
     m_running = true;
     m_options.timeout = 200ms;
     m_options.maxInFlight = 1;
@@ -315,11 +322,7 @@ TEST_F(AcousticSdkTransportTest, PublicCalculateStopsAtDeadlineWithNoLateUserCal
     request.maxRangeM = 5000.0;
     request.rangeStepM = 500.0;
     request.depthStepM = 200.0;
-    request.environment.soundSpeed.path = (root / "sp_1.nc").string();
-    request.environment.soundSpeed.datasetId = "direct-sp-1";
-    request.environment.bathymetry.path = (root / "GEBCO_2026.nc").string();
-    request.environment.bathymetry.datasetId = "gebco-2026";
-    request.environment.bottomMaterials = {{1600.0, 0.5, 0.0, 0.0, 1.8}};
+    request.environment = environment.Options();
     std::size_t callbacks = 0;
     const auto start = std::chrono::steady_clock::now();
     const auto outcome = client.Calculate(request, [&](const Progress&) { ++callbacks; });

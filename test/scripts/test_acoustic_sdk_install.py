@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 '在仓库外安装 SDK、独立构建消费者，并通过正式进程完成实际计算。'
 import argparse
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -34,7 +35,7 @@ def run(build, data, root):
     acoustic = build / "bin/dcp_acoustic_tl"
     descriptor = json.loads(checked([acoustic, "--inspect"], root, environment).stdout)
     database = root / "plugin.db"
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection, connection:
         connection.executescript((ROOT / "resources/db/plugin_schema.sql").read_text())
     path = root / "descriptor.json"
     path.write_text(json.dumps(descriptor), encoding="utf-8")
@@ -94,14 +95,20 @@ logging:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, required=True)
-    parser.add_argument("--data-dir", type=Path, default=ROOT / "data")
+    parser.add_argument("--data-dir", type=Path, help="可选真实数据目录；默认使用共享合成夹具")
     args = parser.parse_args()
-    if not all((args.data_dir / name).is_file() for name in ("sp_1.nc", "GEBCO_2026.nc")):
-        print("跳过：大型环境数据未配置")
-        return 77
     try:
         with tempfile.TemporaryDirectory(prefix="dcp-installed-sdk-") as directory:
-            run(args.build_dir.resolve(), args.data_dir.resolve(), Path(directory))
+            root = Path(directory)
+            build = args.build_dir.resolve()
+            data = args.data_dir.resolve() if args.data_dir else root / "environment"
+            if args.data_dir is None:
+                generator = build / "test/environment/dcp_environment_fixture_tool"
+                # 非法参数必须失败；失败路径也不能依赖数据包是否存在。
+                invalid = subprocess.run([str(generator)], capture_output=True)
+                assert invalid.returncode != 0, "合成夹具工具不得接受缺失的输出目录"
+                checked([generator, data], root, dict(os.environ))
+            run(build, data, root)
     except subprocess.CalledProcessError as error:
         print(error.stdout, error.stderr)
         raise
