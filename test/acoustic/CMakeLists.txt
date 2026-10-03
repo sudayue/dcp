@@ -1,0 +1,59 @@
+dcp_add_gtest(dcp_acoustic_solver_test
+    SOURCES unit/TlSolverTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/test
+    LIBS dcp_acoustic_solver nlohmann_json::nlohmann_json
+)
+target_compile_definitions(dcp_acoustic_solver_test PRIVATE
+    DCP_ACOUSTIC_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+dcp_add_gtest(dcp_acoustic_section_codec_test
+    SOURCES unit/SectionCodecTest.cpp
+    LIBS dcp_acoustic_contract dcp_protocol_acoustic_v1
+)
+dcp_add_gtest(dcp_acoustic_tl_executor_test
+    SOURCES unit/AcousticTlExecutorTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/test
+    LIBS dcp_acoustic_tl_executor nlohmann_json::nlohmann_json
+)
+target_compile_definitions(dcp_acoustic_tl_executor_test PRIVATE
+    DCP_ACOUSTIC_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+dcp_add_gtest(dcp_acoustic_tl_end_to_end_test
+    SOURCES integration/AcousticTlEndToEndTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/test ${PROJECT_SOURCE_DIR}/test/common/integration
+    LIBS dcp_master_app dcp_worker_app dcp_acoustic_tl_executor dcp_acoustic_sdk dcp_acoustic_preparation httplib::httplib
+         nlohmann_json::nlohmann_json OpenSSL::Crypto SQLite::SQLite3
+)
+target_compile_definitions(dcp_acoustic_tl_end_to_end_test PRIVATE
+    DCP_ACOUSTIC_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
+    DCP_ACOUSTIC_TL_PATH="$<TARGET_FILE:dcp_acoustic_tl>"
+    DCP_ENVIRONMENT_DATA_DIRECTORY="${PROJECT_SOURCE_DIR}/data"
+    DCP_PLUGIN_SCHEMA_PATH="${PROJECT_SOURCE_DIR}/resources/db/plugin_schema.sql")
+add_dependencies(dcp_acoustic_tl_end_to_end_test dcp_acoustic_tl)
+
+dcp_add_gtest(dcp_acoustic_preparation_test
+    SOURCES unit/AcousticPreparationTest.cpp
+    LIBS dcp_acoustic_preparation dcp_acoustic_solver nlohmann_json::nlohmann_json
+)
+target_compile_definitions(dcp_acoustic_preparation_test PRIVATE
+    DCP_ACOUSTIC_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
+    DCP_ENVIRONMENT_DATA_DIRECTORY="${PROJECT_SOURCE_DIR}/data")
+
+dcp_add_gtest(dcp_acoustic_sdk_transport_test
+    SOURCES unit/AcousticSdkTransportTest.cpp
+    LIBS dcp_acoustic_sdk_internal dcp_acoustic_sdk dcp_identity httplib::httplib nlohmann_json::nlohmann_json
+)
+
+dcp_add_gtest(dcp_acoustic_sdk_core_test
+    SOURCES unit/AcousticSdkCoreTest.cpp
+    LIBS dcp_acoustic_sdk_internal
+)
+
+target_compile_definitions(dcp_acoustic_sdk_transport_test PRIVATE DCP_ENVIRONMENT_DATA_DIRECTORY="${PROJECT_SOURCE_DIR}/data")
+
+if(DCP_PYTHON3_EXECUTABLE)
+    dcp_add_script_test(NAME dcp_acoustic_sdk_install_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_acoustic_sdk_install.py
+            --build-dir ${PROJECT_BINARY_DIR}
+        BUILD_TARGETS dcp_acoustic_sdk dcp_acoustic_tl dcp_standalone
+        MODULE acoustic LAYER system TIMEOUT 120 RUN_SERIAL)
+    set_tests_properties(dcp_acoustic_sdk_install_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()

@@ -1,0 +1,31 @@
+syntax = "proto3";
+package dcp.worker.v3;
+import "common_v3.proto";
+option cc_enable_arenas = true;
+option cc_generic_services = true;
+
+service PluginRegistrationService {
+    rpc RegisterPlugin(RegisterPluginRequest) returns (RegisterPluginResponse);
+    rpc PluginHeartbeat(PluginHeartbeatRequest) returns (PluginHeartbeatResponse);
+}
+message RegisterPluginRequest {
+    dcp.common.v3.PluginDescriptor plugin = 1;
+    string endpoint = 2;
+    string instance_id = 3;
+    string instance_name = 4;
+    uint32 protocol_version = 10;
+}
+message RegisterPluginResponse {
+    bool success = 1;
+    string message = 2;
+    uint32 protocol_version = 10;
+}
+message PluginHeartbeatRequest {
+    string endpoint = 1;
+    string instance_id = 2;
+    uint32 protocol_version = 10;
+}
+message PluginHeartbeatResponse {
+    bool registered = 1;
+    uint32 protocol_version = 10;
+}

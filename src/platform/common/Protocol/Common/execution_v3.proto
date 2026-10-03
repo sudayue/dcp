@@ -1,0 +1,63 @@
+syntax = "proto3";
+package dcp.execution.v3;
+import "common_v3.proto";
+option cc_enable_arenas = true;
+
+message ExecutionTarget {
+    string plugin_id = 1;
+    string exact_version = 2;
+    string package_digest = 3;
+    string operation = 4;
+}
+
+message ExecutionPayload {
+    string schema_id = 1;
+    uint32 schema_version = 2;
+    dcp.common.v3.PayloadEncoding encoding = 3;
+    bytes data = 4;
+}
+
+message ExecuteRequest {
+    string request_id = 1;
+    string expected_instance_id = 2;
+    ExecutionTarget target = 3;
+    uint64 remaining_timeout_ms = 4;
+    uint64 max_result_bytes = 5;
+    ExecutionPayload input = 6;
+    uint32 protocol_version = 10;
+}
+
+message ExecutionResult {
+    ExecutionTarget target = 1;
+    ExecutionPayload output = 2;
+    string message = 3;
+    string plugin_instance_id = 4;
+}
+
+message ExecutionError {
+    enum Code {
+        CODE_UNSPECIFIED = 0;
+        INVALID_ARGUMENT = 1;
+        NOT_FOUND = 2;
+        UNAVAILABLE = 3;
+        EXECUTION_FAILED = 4;
+        TIMEOUT = 5;
+        TRANSPORT_FAILURE = 6;
+        INSTANCE_MISMATCH = 7;
+        INTERNAL = 8;
+    }
+    Code code = 1;
+    string message = 2;
+    bool execution_may_continue = 3;
+    optional int32 external_code = 4;
+    bytes diagnostics = 5;
+}
+
+message ExecuteResponse {
+    string request_id = 1;
+    oneof outcome {
+        ExecutionResult result = 2;
+        ExecutionError error = 3;
+    }
+    uint32 protocol_version = 10;
+}

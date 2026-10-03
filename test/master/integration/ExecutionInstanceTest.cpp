@@ -8,15 +8,17 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
+#include "../../support/AsyncExecution.h"
+#include "../../support/ExecutionFixture.h"
+#include "Identity/Uuid.h"
 #include "Plugin/PluginClient.h"
 #include "Plugin/PluginDirectory.h"
 #include "Plugin/PluginService.h"
 #include "Task/TaskService.h"
-#include "Task/WorkerExecutionV2Rpc.h"
+#include "Task/WorkerExecutionRpc.h"
 #include "Worker/WorkerClient.h"
-#include "plugins/Core/PluginRuntime.h"
-#include "plugins/Core/PluginRuntimeV2Adapter.h"
-#include "../../support/AsyncExecution.h"
+#include "plugin/Rpc/PluginRuntimeRpc.h"
+#include "plugin/Runtime/PluginRuntime.h"
 
 namespace dcp {
 namespace {
@@ -24,17 +26,13 @@ namespace {
 class CountingExecutor final : public plugin::PluginExecutor
 {
 public:
-    explicit CountingExecutor(int id) { m_identity = {{PluginType::kModel, "", id}, "隔离测试插件"}; }
-    const plugin::PluginIdentity& Identity() const noexcept override { return m_identity; }
-    plugin::PluginExecuteResult Execute(std::string_view) override
+    execution_contract::ExecutionOutcome Execute(const plugin::ExecutionRequest&,
+                                                 const plugin::PluginExecutionContext&) override
     {
         ++calls;
-        return {true, "{}", {}};
+        return execution_contract::ExecutionOutcome::Succeeded("{}");
     }
     std::atomic<int> calls{0};
-
-private:
-    plugin::PluginIdentity m_identity;
 };
 
 plugin::PluginRuntimeOptions RuntimeOptions(const std::string& instance)
@@ -49,15 +47,20 @@ std::string Endpoint(const brpc::Server& server)
     return "127.0.0.1:" + std::to_string(server.listen_address().port);
 }
 
-class ExecutionInstanceTest : public ::testing::TestWithParam<int>
+class ExecutionInstanceTest : public ::testing::TestWithParam<bool>
 {
 };
 
 TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTargets)
 {
-    auto oldExecutor = std::make_unique<CountingExecutor>(7);
-    plugin::PluginRuntime oldRuntime(std::move(oldExecutor), RuntimeOptions("old-plugin"));
-    plugin::PluginRuntimeV2Adapter oldPluginRpc(oldRuntime);
+    const auto oldWorkerId = GenerateUuidV4();
+    const auto newWorkerId = GenerateUuidV4();
+    const auto oldDescriptor = test::TestDescriptor();
+    const auto newDescriptor = test::TestDescriptor(GetParam() ? "test.echo" : "test.other");
+    const auto deadline = [] { return worker::TimePoint::clock::now() + std::chrono::seconds(2); };
+    auto oldExecutor = std::make_unique<CountingExecutor>();
+    plugin::PluginRuntime oldRuntime(std::move(oldExecutor), RuntimeOptions(test::kTestInstanceId));
+    plugin::PluginRuntimeRpc oldPluginRpc(oldRuntime, oldDescriptor, "old");
     auto oldPluginServer = std::make_unique<brpc::Server>();
     ASSERT_EQ(0, oldPluginServer->AddService(&oldPluginRpc, brpc::SERVER_DOESNT_OWN_SERVICE));
     ASSERT_EQ(0, oldPluginServer->Start("127.0.0.1:0", nullptr));
@@ -65,38 +68,40 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
 
     PluginDirectory directory;
     PluginClient pluginClient;
-    PluginService plugins(
-        {}, directory, [&](worker::PluginTarget target, std::string payload, execution_contract::ExecutionDone done) {
-            pluginClient.CalculateAsync(std::move(target), std::move(payload), std::move(done));
-        });
+    PluginService plugins({}, directory,
+                          [&](worker::PluginTarget target, execution_contract::ExecutionInvocation invocation,
+                              worker::TimePoint limit, execution_contract::ExecutionDone done) {
+                              pluginClient.ExecuteAsync(std::move(target), std::move(invocation), limit,
+                                                        std::move(done));
+                          });
     worker::RegisterPluginCommand registration;
-    registration.identity = oldRuntime.Identity();
+    registration.descriptor = oldDescriptor;
+    registration.instanceName = "old";
     registration.instanceId = oldRuntime.InstanceId();
     registration.rpcEndpoint = pluginEndpoint;
     ASSERT_TRUE(plugins.ReplaceVerified(registration).IsSuccess());
     TaskService tasks({}, plugins);
     ASSERT_TRUE(tasks.Start());
-    WorkerExecutionV2Rpc oldWorkerRpc(&tasks, "old-worker");
+    WorkerExecutionRpc oldWorkerRpc(tasks, oldWorkerId);
     oldWorkerRpc.SetReady(true);
     auto oldWorkerServer = std::make_unique<brpc::Server>();
     ASSERT_EQ(0, oldWorkerServer->AddService(&oldWorkerRpc, brpc::SERVER_DOESNT_OWN_SERVICE));
     ASSERT_EQ(0, oldWorkerServer->Start("127.0.0.1:0", nullptr));
     const std::string workerEndpoint = Endpoint(*oldWorkerServer);
     WorkerClient workerClient;
-    const auto originalRoute = *execution_contract::RouteKey::Parse("model/7");
     EXPECT_EQ(execution_contract::ExecutionCode::kSucceeded,
-              test::Calculate(workerClient, WorkerDispatchTarget{workerEndpoint, "old-worker"},
-                              execution_contract::ExecutionCommand{originalRoute, "{}"})
+              test::Execute(workerClient, WorkerDispatchTarget{workerEndpoint, oldWorkerId, oldDescriptor},
+                            test::TestInvocation(), deadline())
                   .Code());
 
     oldPluginServer->Stop(0);
     oldPluginServer->Join();
     oldPluginServer.reset();
     oldRuntime.Stop();
-    auto newExecutor = std::make_unique<CountingExecutor>(GetParam());
+    auto newExecutor = std::make_unique<CountingExecutor>();
     auto* observer = newExecutor.get();
-    plugin::PluginRuntime newRuntime(std::move(newExecutor), RuntimeOptions("new-plugin"));
-    plugin::PluginRuntimeV2Adapter newPluginRpc(newRuntime);
+    plugin::PluginRuntime newRuntime(std::move(newExecutor), RuntimeOptions(test::kReplacementInstanceId));
+    plugin::PluginRuntimeRpc newPluginRpc(newRuntime, newDescriptor, "new");
     brpc::Server newPluginServer;
     ASSERT_EQ(0, newPluginServer.AddService(&newPluginRpc, brpc::SERVER_DOESNT_OWN_SERVICE));
     ASSERT_EQ(0, newPluginServer.Start(pluginEndpoint.c_str(), nullptr));
@@ -104,44 +109,51 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
     bool newPluginReady = false;
     do {
         const auto probe = pluginClient.Probe(pluginEndpoint);
-        newPluginReady = probe.transportSucceeded && probe.instanceId == "new-plugin";
+        newPluginReady = probe.transportSucceeded && probe.instanceId == test::kReplacementInstanceId;
         if (newPluginReady) {
             break;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     } while (std::chrono::steady_clock::now() < probeDeadline);
     ASSERT_TRUE(newPluginReady);
-    // 旧进程彻底退出后，同端口新进程拒绝旧身份；目录按原目标清理，允许异 Key 接管。
+    // 新进程拒绝旧实例；清理只针对原实例，允许同端口的新逻辑实现接管。
     EXPECT_EQ(execution_contract::ExecutionCode::kUnavailable,
-              test::Calculate(plugins, worker::PluginTarget{"old-plugin", pluginEndpoint}, "{}").Code());
-    registration.identity = newRuntime.Identity();
+              test::Execute(plugins, worker::PluginTarget{test::kTestInstanceId, pluginEndpoint, oldDescriptor},
+                            test::TestInvocation(), deadline())
+                  .Code());
+    registration.descriptor = newDescriptor;
     registration.instanceId = newRuntime.InstanceId();
     ASSERT_TRUE(plugins.ReplaceVerified(registration).IsSuccess());
-    const std::string route = "model/" + std::to_string(GetParam());
-    const auto parsedRoute = *execution_contract::RouteKey::Parse(route);
+    const auto selection = test::TestSelection(newDescriptor.pluginId);
 
     EXPECT_EQ(execution_contract::ExecutionCode::kUnavailable,
-              test::Calculate(plugins, worker::PluginTarget{"old-plugin", pluginEndpoint}, "{}").Code());
-    ASSERT_TRUE(plugins.Select(parsedRoute).has_value());
-    EXPECT_EQ("new-plugin", plugins.Select(parsedRoute)->instanceId);
+              test::Execute(plugins, worker::PluginTarget{test::kTestInstanceId, pluginEndpoint, oldDescriptor},
+                            test::TestInvocation(), deadline())
+                  .Code());
+    const auto selected = plugins.Select(selection, 2, 64 * 1024 * 1024);
+    if (!selected) {
+        FAIL() << "新实例未进入实时选择目录";
+        return;
+    }
+    EXPECT_EQ(test::kReplacementInstanceId, selected->instanceId);
     EXPECT_EQ(0, observer->calls.load());
 
     oldWorkerServer->Stop(0);
     oldWorkerServer->Join();
     oldWorkerServer.reset();
-    WorkerExecutionV2Rpc newWorkerRpc(&tasks, "new-worker");
+    WorkerExecutionRpc newWorkerRpc(tasks, newWorkerId);
     newWorkerRpc.SetReady(true);
     brpc::Server newWorkerServer;
     ASSERT_EQ(0, newWorkerServer.AddService(&newWorkerRpc, brpc::SERVER_DOESNT_OWN_SERVICE));
     ASSERT_EQ(0, newWorkerServer.Start(workerEndpoint.c_str(), nullptr));
     EXPECT_EQ(execution_contract::ExecutionCode::kInstanceMismatch,
-              test::Calculate(workerClient, WorkerDispatchTarget{workerEndpoint, "old-worker"},
-                              execution_contract::ExecutionCommand{parsedRoute, "{}"})
+              test::Execute(workerClient, WorkerDispatchTarget{workerEndpoint, oldWorkerId, newDescriptor},
+                            test::TestInvocation("{}", newDescriptor.pluginId), deadline())
                   .Code());
     EXPECT_EQ(0, observer->calls.load());
     EXPECT_EQ(execution_contract::ExecutionCode::kSucceeded,
-              test::Calculate(workerClient, WorkerDispatchTarget{workerEndpoint, "new-worker"},
-                              execution_contract::ExecutionCommand{parsedRoute, "{}"})
+              test::Execute(workerClient, WorkerDispatchTarget{workerEndpoint, newWorkerId, newDescriptor},
+                            test::TestInvocation("{}", newDescriptor.pluginId), deadline())
                   .Code());
     EXPECT_EQ(1, observer->calls.load());
     newWorkerServer.Stop(0);
@@ -151,7 +163,7 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
     newPluginServer.Join();
 }
 
-INSTANTIATE_TEST_SUITE_P(SameAndDifferentPluginKey, ExecutionInstanceTest, ::testing::Values(7, 8));
+INSTANTIATE_TEST_SUITE_P(SameAndDifferentPluginId, ExecutionInstanceTest, ::testing::Values(true, false));
 
 }  // namespace
 }  // namespace dcp

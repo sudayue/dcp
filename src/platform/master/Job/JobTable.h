@@ -1,0 +1,67 @@
+/** @brief 纯标准库 Job 状态及元数据保留；时钟、锁、文件和线程均由外围管理。 */
+#ifndef DCP_MASTER_JOB_JOB_TABLE_H
+#define DCP_MASTER_JOB_JOB_TABLE_H
+
+#include <chrono>
+#include <cstddef>
+#include <optional>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "JobTypes.h"
+
+namespace dcp {
+struct JobTableOptions
+{
+    /// 部署必须显式配置正值；冻结在每个接纳的 Job 中，从成功发布开始计时。
+    std::chrono::milliseconds resultRetention{0};
+    std::chrono::milliseconds failureRetention{60000};
+    std::chrono::milliseconds tombstoneRetention{60000};
+    std::size_t maxAdmittedJobs = 10000;
+    std::size_t maxErrorMessageBytes = 4096;
+    std::size_t maxDiagnosticBytes = 64 * 1024;
+    std::size_t cleanupBatchSize = 256;
+};
+struct JobSweepChange
+{
+    std::vector<std::string> releaseResults;
+    std::size_t removedRecords = 0;
+    std::size_t timedOutJobs = 0;
+};
+class JobTable
+{
+public:
+    explicit JobTable(JobTableOptions options);
+    /** @brief 原子预留元数据名额；容量不足时不淘汰尚在保留期内的终态。 */
+    bool CreatePendingJob(const std::string& jobId, const execution_contract::ExecutionInvocation& invocation,
+                          const PayloadSchema& expectedOutput, JobTimePoint deadline, JobTimePoint now,
+                          JobWallTimePoint wallNow);
+    bool RemovePendingJob(const std::string& jobId);
+    bool MarkRunning(const std::string& jobId, JobTimePoint now, JobWallTimePoint wallNow);
+    /** @brief 领取唯一完成权并关闭期限竞争；返回有限记录副本，缺失或已终态返回空。 */
+    std::optional<JobRecord> BeginCompletion(const std::string& jobId, JobWallTimePoint wallNow);
+    /** @brief 发布完成后提交终态；只接纳已领取完成权的记录，不保留 outcome 的大载荷。 */
+    bool CompleteJob(const std::string& jobId, const execution_contract::ExecutionOutcome& outcome,
+                     std::optional<JobResultMetadata> result, JobFailureStage stage, JobTimePoint now,
+                     JobWallTimePoint wallNow);
+    bool FailPendingJob(const std::string& jobId, JobTimePoint now, JobWallTimePoint wallNow);
+    std::optional<JobRecord> FindJob(const std::string& jobId, JobTimePoint now) const;
+    std::size_t JobCount() const;
+    /** @brief 有界清理截止任务、成功结果与墓碑；返回应释放的存储引用，不执行文件操作。 */
+    JobSweepChange Sweep(JobTimePoint now, JobWallTimePoint wallNow);
+
+private:
+    using IndexKey = std::pair<JobTimePoint, std::string>;
+    void CommitTerminal(JobRecord record, const execution_contract::ExecutionOutcome& outcome,
+                        std::optional<JobResultMetadata> result, JobFailureStage stage, JobTimePoint now,
+                        JobWallTimePoint wallNow);
+    JobTableOptions m_options;
+    std::unordered_map<std::string, JobRecord> m_jobs;
+    std::set<IndexKey> m_deadlines;
+    std::set<IndexKey> m_terminal;
+};
+}  // namespace dcp
+
+#endif  // DCP_MASTER_JOB_JOB_TABLE_H

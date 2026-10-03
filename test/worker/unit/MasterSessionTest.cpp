@@ -1,11 +1,13 @@
 /**
  * @file MasterSessionTest.cpp
- * @brief Worker 控制面会话测试（C09.1-04 v2-only）
+ * @brief Worker 控制面会话测试
  */
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <functional>
+#include <future>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -16,11 +18,12 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
+#include "Identity/Uuid.h"
 #include "Master/MasterSession.h"
 #include "Plugin/PluginClient.h"
 #include "Plugin/PluginDirectory.h"
 #include "Plugin/PluginService.h"
-#include "master_control_v2.pb.h"
+#include "master_control_v3.pb.h"
 
 namespace dcp {
 namespace {
@@ -37,34 +40,38 @@ bool WaitUntil(const std::function<bool()>& predicate, std::chrono::milliseconds
     return predicate();
 }
 
-class FakeMasterControl final : public dcp::master::v2::MasterControlService
+class FakeMasterControl final : public dcp::master::v3::MasterControlService
 {
 public:
-    void RegisterWorker(google::protobuf::RpcController*, const dcp::master::v2::RegisterWorkerRequest* request,
-                        dcp::master::v2::RegisterWorkerResponse* response, google::protobuf::Closure* done) override
+    void RegisterWorker(google::protobuf::RpcController*, const dcp::master::v3::RegisterWorkerRequest* request,
+                        dcp::master::v3::RegisterWorkerResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::unique_lock<std::mutex> lock(m_mutex);
         ++m_registerCalls;
+        m_condition.notify_all();
+        m_condition.wait(lock, [this] { return !m_blockRegister; });
         m_lastEndpoint = request->endpoint();
         m_lastInstanceId = request->instance_id();
         m_lastCapacity = request->capacity();
+        response->set_protocol_version(m_responseVersion);
         response->set_success(m_acceptRegister);
         response->set_message(m_acceptRegister ? "ok" : "拒绝注册");
     }
 
-    void WorkerHeartbeat(google::protobuf::RpcController*, const dcp::master::v2::WorkerHeartbeatRequest*,
-                         dcp::master::v2::WorkerHeartbeatResponse* response, google::protobuf::Closure* done) override
+    void WorkerHeartbeat(google::protobuf::RpcController*, const dcp::master::v3::WorkerHeartbeatRequest*,
+                         dcp::master::v3::WorkerHeartbeatResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
         std::lock_guard<std::mutex> lock(m_mutex);
         ++m_heartbeatCalls;
+        response->set_protocol_version(m_responseVersion);
         response->set_registered(m_registered);
         m_registered = true;
     }
 
-    void ReportPlugins(google::protobuf::RpcController*, const dcp::master::v2::ReportPluginsRequest* request,
-                       dcp::master::v2::ReportPluginsResponse* response, google::protobuf::Closure* done) override
+    void ReportPlugins(google::protobuf::RpcController*, const dcp::master::v3::ReportPluginsRequest* request,
+                       dcp::master::v3::ReportPluginsResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
         std::function<void()> callback;
@@ -73,9 +80,11 @@ public:
             ++m_pluginReportCalls;
             m_reportTimes.push_back(std::chrono::steady_clock::now());
             m_lastPluginCount = request->plugins_size();
+            m_lastProfiles.assign(request->plugins().begin(), request->plugins().end());
             if (!request->plugins().empty()) {
-                m_lastPluginName = request->plugins(0).name();
+                m_lastPluginName = request->plugins(0).display_name();
             }
+            response->set_protocol_version(m_responseVersion);
             response->set_success(!m_rejectReports);
             response->set_message(m_rejectReports ? "暂不可用" : "ok");
             callback = std::move(m_onReport);
@@ -89,7 +98,7 @@ public:
     {
         brpc::ServiceOptions options;
         options.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-        if (m_server.AddService(static_cast<dcp::master::v2::MasterControlService*>(this), options) != 0) {
+        if (m_server.AddService(static_cast<dcp::master::v3::MasterControlService*>(this), options) != 0) {
             return false;
         }
         return m_server.Start("127.0.0.1:0", nullptr) == 0;
@@ -157,11 +166,37 @@ public:
         m_onReport = std::move(callback);
     }
 
+    void BlockRegister()
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_blockRegister = true;
+    }
+    void ReleaseRegister()
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_blockRegister = false;
+        m_condition.notify_all();
+    }
+    void SetProtocolVersion(std::uint32_t version)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_responseVersion = version;
+    }
+    std::vector<common::v3::PluginDescriptor> LastProfiles() const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_lastProfiles;
+    }
+
     bool m_acceptRegister = true;
 
 private:
     mutable std::mutex m_mutex;
     brpc::Server m_server;
+    std::condition_variable m_condition;
+    bool m_blockRegister = false;
+    std::uint32_t m_responseVersion = 3;
+    std::vector<common::v3::PluginDescriptor> m_lastProfiles;
     bool m_registered = true;
     bool m_rejectReports = false;
     int m_registerCalls = 0;
@@ -187,29 +222,41 @@ protected:
         MasterSessionOptions options;
         options.masterAddress = m_master.Address();
         options.workerEndpoint = "127.0.0.1:8720";
-        options.workerInstanceId = "worker-instance";
+        options.workerInstanceId = "11111111-1111-4111-8111-111111111111";
         options.maxConcurrency = 4;
         options.heartbeatInterval = std::chrono::milliseconds(20);
         options.rpcTimeoutMs = 200;
         return options;
     }
 
-    void AddPlugin()
+    void AddPlugin(std::size_t inputBytes = 1024, std::size_t resultBytes = 1024,
+                   const std::string& instanceId = "22222222-2222-4222-8222-222222222222",
+                   const std::string& endpoint = "127.0.0.1:9200")
     {
         worker::RegisterPluginCommand command;
-        command.identity = {{PluginType::kModel, "acoustic", 12}, "Bellhop 声场模型"};
-        command.instanceId = "plugin-instance";
-        command.rpcEndpoint = "127.0.0.1:9200";
+        command.descriptor.pluginId = "test.model";
+        command.descriptor.displayName = "Bellhop 声场模型";
+        command.descriptor.version = "1.0";
+        command.descriptor.packageDigest.assign(64, 'a');
+        command.descriptor.operations = {{"model.calculate", {"model.json", 1}, {"model.json", 1}}};
+        command.instanceName = "模型实例";
+        command.descriptor.limits.maxInputBytes = inputBytes;
+        command.descriptor.limits.maxResultBytes = resultBytes;
+        command.instanceId = instanceId;
+        command.rpcEndpoint = endpoint;
         ASSERT_TRUE(m_directory.ReplaceVerified(command).IsSuccess());
     }
 
     FakeMasterControl m_master;
     PluginDirectory m_directory;
     PluginClient m_client;
-    PluginService m_plugins{
-        {}, m_directory, [&](worker::PluginTarget target, std::string payload, execution_contract::ExecutionDone done) {
-            m_client.CalculateAsync(std::move(target), std::move(payload), std::move(done));
-        }};
+    PluginService m_plugins{{},
+                            m_directory,
+                            [&](worker::PluginTarget target, execution_contract::ExecutionInvocation invocation,
+                                worker::TimePoint deadline, execution_contract::ExecutionDone done) {
+                                m_client.ExecuteAsync(std::move(target), std::move(invocation), deadline,
+                                                      std::move(done));
+                            }};
 };
 
 TEST_F(MasterSessionTest, RegistersAndReportsEmptyProjection)
@@ -218,7 +265,7 @@ TEST_F(MasterSessionTest, RegistersAndReportsEmptyProjection)
     ASSERT_TRUE(session.Start(m_plugins));
     ASSERT_TRUE(WaitUntil([this]() { return m_master.PluginReportCalls() > 0; }));
 
-    EXPECT_EQ("worker-instance", session.InstanceId());
+    EXPECT_EQ("11111111-1111-4111-8111-111111111111", session.InstanceId());
     EXPECT_GE(m_master.RegisterCalls(), 1);
     EXPECT_GE(m_master.PluginReportCalls(), 1);
     EXPECT_EQ(0, m_master.LastPluginCount());
@@ -248,7 +295,9 @@ TEST_F(MasterSessionTest, AddAndRemoveAreReportedWellBeforeLongHeartbeatDeadline
     AddPlugin();
     session.NotifyPluginsChanged();
     EXPECT_TRUE(WaitUntil([&] { return m_master.LastPluginCount() == 1; }, std::chrono::milliseconds(300)));
-    EXPECT_TRUE(m_directory.Remove({"127.0.0.1:9200", "plugin-instance"}, worker::PluginRemovalReason::kRuntimeReplaced)
+    EXPECT_TRUE(m_directory
+                    .Remove({"127.0.0.1:9200", "22222222-2222-4222-8222-222222222222"},
+                            worker::PluginRemovalReason::kRuntimeReplaced)
                     .has_value());
     session.NotifyPluginsChanged();
     EXPECT_TRUE(WaitUntil([&] { return m_master.LastPluginCount() == 0; }, std::chrono::milliseconds(300)));
@@ -282,7 +331,8 @@ TEST_F(MasterSessionTest, ContinuousChangesDoNotPostponeHeartbeats)
         AddPlugin();
         session.NotifyPluginsChanged();
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        m_directory.Remove({"127.0.0.1:9200", "plugin-instance"}, worker::PluginRemovalReason::kRuntimeReplaced);
+        m_directory.Remove({"127.0.0.1:9200", "22222222-2222-4222-8222-222222222222"},
+                           worker::PluginRemovalReason::kRuntimeReplaced);
         session.NotifyPluginsChanged();
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     } while (std::chrono::steady_clock::now() < deadline);
@@ -360,6 +410,55 @@ TEST_F(MasterSessionTest, RegistrationFailureAndStopAreDeterministic)
     MasterSession session(Options());
     EXPECT_FALSE(session.Start(m_plugins));
     session.Stop();
+    session.Stop();
+}
+
+TEST_F(MasterSessionTest, ConcurrentStopWaitsForInitialRegistrationAndPreventsBackgroundStart)
+{
+    auto options = Options();
+    options.rpcTimeoutMs = 2000;
+    MasterSession session(options);
+    m_master.BlockRegister();
+    auto start = std::async(std::launch::async, [&] { return session.Start(m_plugins); });
+    const bool entered = WaitUntil([this] { return m_master.RegisterCalls() == 1; });
+    auto stop = std::async(std::launch::async, [&] { session.Stop(); });
+    const auto stoppedEarly = stop.wait_for(std::chrono::milliseconds(50));
+    m_master.ReleaseRegister();
+    EXPECT_TRUE(entered);
+    EXPECT_EQ(stoppedEarly, std::future_status::timeout);
+    EXPECT_FALSE(start.get());
+    stop.get();
+    EXPECT_EQ(m_master.PluginReportCalls(), 0);
+    EXPECT_FALSE(session.Start(m_plugins));
+}
+
+TEST_F(MasterSessionTest, WrongProtocolResponseFailsAndCanRetryAfterRollback)
+{
+    MasterSession session(Options());
+    m_master.SetProtocolVersion(2);
+    EXPECT_FALSE(session.Start(m_plugins));
+    m_master.SetProtocolVersion(3);
+    EXPECT_TRUE(session.Start(m_plugins));
+    EXPECT_TRUE(WaitUntil([this] { return m_master.PluginReportCalls() > 0; }));
+    session.Stop();
+}
+
+TEST_F(MasterSessionTest, ReportsActualIndependentProfilesAndDeduplicatesOnlyIdenticalDescriptions)
+{
+    AddPlugin(16, 4096);
+    AddPlugin(1024, 16, GenerateUuidV4(), "127.0.0.1:9201");
+    AddPlugin(16, 4096, GenerateUuidV4(), "127.0.0.1:9202");
+    MasterSession session(Options());
+    ASSERT_TRUE(session.Start(m_plugins));
+    ASSERT_TRUE(WaitUntil([this] { return m_master.LastPluginCount() == 2; }));
+    const auto profiles = m_master.LastProfiles();
+    ASSERT_EQ(profiles.size(), 2U);
+    for (const auto& profile : profiles) {
+        EXPECT_EQ(profile.plugin_id(), "test.model");
+        EXPECT_EQ(profile.operations_size(), 1);
+        EXPECT_TRUE((profile.limits().max_input_bytes() == 16 && profile.limits().max_result_bytes() == 4096) ||
+                    (profile.limits().max_input_bytes() == 1024 && profile.limits().max_result_bytes() == 16));
+    }
     session.Stop();
 }
 

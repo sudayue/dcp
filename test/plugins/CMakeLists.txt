@@ -5,166 +5,141 @@ add_library(dcp_test_algo SHARED unit/TestAlgo.cpp)
 set_target_properties(dcp_test_algo PROPERTIES OUTPUT_NAME test_algo)
 target_compile_features(dcp_test_algo PRIVATE cxx_std_17)
 
-add_library(dcp_test_blocking_plugin SHARED unit/BlockingPlugin.cpp)
-target_include_directories(dcp_test_blocking_plugin PRIVATE ${PROJECT_SOURCE_DIR}/src)
-target_compile_features(dcp_test_blocking_plugin PRIVATE cxx_std_17)
-target_link_libraries(dcp_test_blocking_plugin PRIVATE nlohmann_json::nlohmann_json pthread dcp::warnings)
+
 
 # ===== 单元测试 =====
 
+dcp_add_gtest(dcp_model_package_test
+    SOURCES unit/ModelPackageTest.cpp
+    LIBS dcp_model_adapter nlohmann_json::nlohmann_json
+)
+add_dependencies(dcp_model_package_test dcp_test_algo)
+target_compile_definitions(dcp_model_package_test PRIVATE
+    DCP_TEST_ALGO_SO_PATH="$<TARGET_FILE:dcp_test_algo>"
+)
+
 dcp_add_gtest(dcp_plugin_identity_resolver_test
     SOURCES unit/PluginIdentityResolverTest.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src
-    LIBS dcp_plugin_identity_resolver SQLite::SQLite3
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform ${PROJECT_SOURCE_DIR}/src
+    LIBS dcp_plugin_identity_resolver SQLite::SQLite3 dcp::identity
+)
+
+target_compile_definitions(dcp_plugin_identity_resolver_test PRIVATE
+    DCP_PLUGIN_SCHEMA_PATH="${PROJECT_SOURCE_DIR}/resources/db/plugin_schema.sql"
 )
 
 dcp_add_gtest(dcp_model_executor_test
     SOURCES unit/ModelExecutorTest.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/Model/Executor/ModelExecutor.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/Core/PackagePath.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src
-             ${PROJECT_SOURCE_DIR}/src/common
-    LIBS dcp::log dcp::plugin_identity dcp_plugin_identity_resolver
-         nlohmann_json::nlohmann_json OpenSSL::Crypto SQLite::SQLite3 dl pthread
+    LIBS dcp_model_adapter
 )
 add_dependencies(dcp_model_executor_test dcp_test_algo)
 target_compile_definitions(dcp_model_executor_test PRIVATE
     DCP_TEST_ALGO_SO_PATH="$<TARGET_FILE:dcp_test_algo>"
 )
 
-dcp_add_gtest(dcp_host_executor_test
-    SOURCES unit/HostExecutorTest.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/Host/Executor/HostExecutor.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/Core/PackagePath.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src
-             ${PROJECT_SOURCE_DIR}/src/common
-    LIBS dcp::log dcp::plugin_identity dcp_plugin_identity_resolver dcp::yaml_cpp OpenSSL::Crypto SQLite::SQLite3 dl pthread
-)
-add_dependencies(dcp_host_executor_test dcp_demo_model_plugin)
-target_compile_definitions(dcp_host_executor_test PRIVATE
-    DCP_TEST_HOST_PLUGIN_DIR="${PROJECT_BINARY_DIR}/plugins/demo_model"
-)
+
+
+
 
 dcp_add_gtest(dcp_plugin_runtime_test
     SOURCES unit/PluginRuntimeTest.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform ${PROJECT_SOURCE_DIR}/src
     LIBS dcp_plugin_runtime pthread
 )
 
-dcp_add_gtest(dcp_plugin_runtime_v2_adapter_test
-    SOURCES unit/PluginRuntimeV2AdapterTest.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src
-    LIBS dcp_plugin_rpc dcp::brpc pthread
-)
+set_tests_properties(dcp_plugin_runtime_test PROPERTIES TIMEOUT 30)
 
-dcp_add_gtest(dcp_plugin_process_config_test
-    SOURCES unit/PluginProcessConfigTest.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src
-             ${PROJECT_SOURCE_DIR}/src/plugins
-    LIBS dcp_plugin_app
+dcp_add_gtest(dcp_plugin_runtime_rpc_test
+    SOURCES unit/PluginRuntimeRpcTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform
+    LIBS dcp_plugin_rpc dcp::execution_rpc_codec dcp::identity dcp::brpc pthread
 )
+set_tests_properties(dcp_plugin_runtime_rpc_test PROPERTIES TIMEOUT 30)
 
-dcp_add_gtest(dcp_plugins_core_types_test
-    SOURCES unit/PluginTypesTest.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src
-    LIBS dcp::plugin_identity
-)
 
-dcp_add_gtest(dcp_model_host_app_test
-    SOURCES unit/ModelHostAppTest.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/Model/App/ModelHostApp.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/Model/Executor/ModelExecutor.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/Core/PackagePath.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src
-             ${PROJECT_SOURCE_DIR}/src/common
-    LIBS dcp::brpc dcp::log dcp::identity dcp_plugin_runtime dcp_plugin_rpc dcp_plugin_app
-         nlohmann_json::nlohmann_json OpenSSL::Crypto SQLite::SQLite3 dl pthread
-)
-add_dependencies(dcp_model_host_app_test dcp_test_algo)
-target_compile_definitions(dcp_model_host_app_test PRIVATE
-    DCP_TEST_ALGO_SO_PATH="$<TARGET_FILE:dcp_test_algo>"
-)
 
-dcp_add_gtest(dcp_plugin_host_app_test
-    SOURCES unit/PluginHostAppTest.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/Host/App/PluginHostApp.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/Host/Executor/HostExecutor.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/Core/PackagePath.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src
-             ${PROJECT_SOURCE_DIR}/src/common
-    LIBS dcp::brpc dcp::log dcp::identity dcp::yaml_cpp
-         dcp_plugin_runtime dcp_plugin_rpc dcp_plugin_app OpenSSL::Crypto SQLite::SQLite3 dl pthread
+dcp_add_gtest(dcp_plugin_host_lifecycle_test
+    SOURCES unit/PluginHostLifecycleTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform
+    LIBS dcp_plugin_app dcp_plugin_rpc dcp::execution_rpc_codec dcp::brpc pthread
 )
-add_dependencies(dcp_plugin_host_app_test dcp_demo_model_plugin)
-target_compile_definitions(dcp_plugin_host_app_test PRIVATE
-    DCP_TEST_HOST_PLUGIN_DIR="${PROJECT_BINARY_DIR}/plugins/demo_model"
-)
+set_tests_properties(dcp_plugin_host_lifecycle_test PROPERTIES TIMEOUT 30)
+
+
+
+
+
+
+
+
+
+
+
+
 
 # ===== 集成测试 =====
 
-if(DCP_PYTHON3_EXECUTABLE)
-    add_test(
-        NAME dcp_model_host_cli_test
-        COMMAND ${DCP_PYTHON3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/test/scripts/test_model_host_cli.py
-                --model-host $<TARGET_FILE:dcp_model_host>
-                --test-algorithm $<TARGET_FILE:dcp_test_algo>
-    )
-    dcp_label_test(dcp_model_host_cli_test plugin integration)
-    set_tests_properties(dcp_model_host_cli_test PROPERTIES DCP_BUILD_TARGETS "dcp_model_host;dcp_test_algo")
-    set_tests_properties(dcp_model_host_cli_test PROPERTIES TIMEOUT 60)
 
-    add_test(
-        NAME dcp_plugin_host_cli_test
-        COMMAND ${DCP_PYTHON3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/test/scripts/test_plugin_host_cli.py
-                --plugin-host $<TARGET_FILE:dcp_plugin_host>
-    )
-    dcp_label_test(dcp_plugin_host_cli_test plugin integration)
-    set_tests_properties(dcp_plugin_host_cli_test PROPERTIES DCP_BUILD_TARGETS dcp_plugin_host)
-    set_tests_properties(dcp_plugin_host_cli_test PROPERTIES TIMEOUT 60)
-endif()
 
-dcp_add_gtest(dcp_model_host_worker_registration_test
-    SOURCES integration/ModelHostWorkerRegistrationTest.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src
-             ${PROJECT_SOURCE_DIR}/src/worker
-             ${PROJECT_SOURCE_DIR}/test/common/integration
-    LIBS dcp_worker_rpc dcp_worker_runtime dcp::brpc SQLite::SQLite3 dcp::identity
-)
-add_dependencies(dcp_model_host_worker_registration_test dcp_model_host dcp_plugin_host dcp_test_algo dcp_test_blocking_plugin)
-target_compile_definitions(dcp_model_host_worker_registration_test PRIVATE
-    DCP_PLUGIN_HOST_PATH="$<TARGET_FILE:dcp_plugin_host>"
-    DCP_TEST_BLOCKING_SO="$<TARGET_FILE:dcp_test_blocking_plugin>"
-    DCP_MODEL_HOST_PATH="$<TARGET_FILE:dcp_model_host>"
-    DCP_TEST_ALGO_SO_PATH="$<TARGET_FILE:dcp_test_algo>"
-)
-set_tests_properties(dcp_model_host_worker_registration_test PROPERTIES TIMEOUT 30)
+
+
+
+
 
 dcp_add_gtest(dcp_plugin_registration_session_test
     SOURCES integration/RegistrationSessionTest.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src
-    LIBS dcp_plugin_rpc dcp_protocol_worker_v2 dcp::brpc
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform ${PROJECT_SOURCE_DIR}/src
+    LIBS dcp_plugin_rpc dcp_protocol_worker_v3 dcp::brpc
 )
+set_tests_properties(dcp_plugin_registration_session_test PROPERTIES TIMEOUT 30)
 
-dcp_add_gtest(dcp_plugin_registration_client_v2_test
-    SOURCES integration/PluginRegistrationClientV2Test.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src
-    LIBS dcp_plugin_rpc dcp_protocol_worker_v2 dcp::brpc
+dcp_add_gtest(dcp_plugin_registration_client_test
+    SOURCES integration/PluginRegistrationClientTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform
+    LIBS dcp_plugin_rpc dcp_protocol_worker_v3 dcp::brpc pthread
 )
+set_tests_properties(dcp_plugin_registration_client_test PROPERTIES TIMEOUT 30)
 
-message(STATUS "Plugin module tests configured:")
-message(STATUS "  - dcp_plugin_identity_resolver_test (unit)")
-message(STATUS "  - dcp_model_executor_test (unit)")
-message(STATUS "  - dcp_host_executor_test (unit)")
-message(STATUS "  - dcp_plugin_runtime_test (unit)")
-message(STATUS "  - dcp_plugin_runtime_v2_adapter_test (unit)")
-message(STATUS "  - dcp_plugin_process_config_test (unit)")
-message(STATUS "  - dcp_plugins_core_types_test (unit)")
-message(STATUS "  - dcp_model_host_app_test (unit)")
-message(STATUS "  - dcp_plugin_host_app_test (unit)")
-message(STATUS "  - dcp_model_host_cli_test (integration)")
-message(STATUS "  - dcp_plugin_host_cli_test (integration)")
-message(STATUS "  - dcp_model_host_worker_registration_test (integration)")
-message(STATUS "  - dcp_plugin_registration_session_test (integration)")
-message(STATUS "  - dcp_plugin_registration_client_v2_test (integration)")
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+if(DCP_PYTHON3_EXECUTABLE)
+    add_test(NAME dcp_model_cli_test COMMAND ${DCP_PYTHON3_EXECUTABLE}
+        ${PROJECT_SOURCE_DIR}/test/scripts/test_model_cli.py
+        --model $<TARGET_FILE:dcp_model> --test-algorithm $<TARGET_FILE:dcp_test_algo>)
+    dcp_label_test(dcp_model_cli_test plugin integration)
+    set_tests_properties(dcp_model_cli_test PROPERTIES DCP_BUILD_TARGETS "dcp_model;dcp_test_algo" TIMEOUT 60)
+endif()
+
+dcp_add_gtest(dcp_model_process_test
+    SOURCES integration/ModelProcessTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform ${PROJECT_SOURCE_DIR}/src
+             ${PROJECT_SOURCE_DIR}/test/common/integration ${PROJECT_SOURCE_DIR}/src/platform/worker
+    LIBS dcp_master_app dcp_master_rpc dcp_master_runtime dcp_worker_app dcp_model_adapter dcp_worker_rpc dcp_worker_runtime dcp::execution_rpc_codec dcp_protocol_plugin_v3 dcp::brpc
+         SQLite::SQLite3 dcp::identity dcp::httplib nlohmann_json::nlohmann_json pthread)
+add_dependencies(dcp_model_process_test dcp_model dcp_test_algo)
+target_compile_definitions(dcp_model_process_test PRIVATE
+    DCP_MODEL_PATH="$<TARGET_FILE:dcp_model>"
+    DCP_TEST_ALGO_SO_PATH="$<TARGET_FILE:dcp_test_algo>"
+    DCP_PLUGIN_SCHEMA_PATH="${PROJECT_SOURCE_DIR}/resources/db/plugin_schema.sql")
+set_tests_properties(dcp_model_process_test PROPERTIES TIMEOUT 45)
+
+dcp_add_gtest(dcp_plugin_process_options_test
+    SOURCES unit/PluginProcessOptionsTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform
+    LIBS dcp_plugin_app dcp::config dcp::identity)

@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
 
-MODULES = {"common", "master", "worker", "bellhop", "plugin", "standalone", "scripts"}
+MODULES = {"common", "master", "worker", "bellhop", "plugin", "standalone", "scripts", "acoustic", "environment"}
 LAYERS = {"unit", "integration", "system"}
 SUITES = ["all", *sorted(MODULES), "http-e2e", *sorted(LAYERS)]
 FORBIDDEN_ACTIVE_NAMES = {
@@ -34,11 +34,11 @@ ACTIVE_DOCS = [
     "docs/architecture.md",
     "docs/reference.md",
     "src/README.md",
-    "src/master/README.md",
-    "src/worker/README.md",
-    "src/worker/Task/README.md",
-    "src/plugins/README.md",
-    "src/standalone/README.md",
+    "src/platform/master/README.md",
+    "src/platform/worker/README.md",
+    "src/platform/worker/Task/README.md",
+    "src/platform/plugin/README.md",
+    "src/platform/standalone/README.md",
 ]
 
 
@@ -176,10 +176,10 @@ class SuiteContractTest(unittest.TestCase):
 
         self.assertEqual(build_targets("dcp_common_endpoint_test"), {"dcp_common_endpoint_test"})
         self.assertEqual(
-            build_targets("dcp_model_host_cli_test"), {"dcp_model_host", "dcp_test_algo"}
+            build_targets("dcp_model_cli_test"), {"dcp_model", "dcp_test_algo"}
         )
         self.assertTrue(
-            {"dcp_master", "dcp_worker", "dcp_demo_model_plugin", "dcp_test_algo"}
+            {"dcp_master", "dcp_worker", "dcp_model", "dcp_test_algo"}
             <= build_targets("dcp_http_e2e_test")
         )
 
@@ -196,9 +196,9 @@ class SuiteContractTest(unittest.TestCase):
         root_cmake = (self.source_dir / "CMakeLists.txt").read_text(encoding="utf-8")
         warnings_cmake = (self.source_dir / "cmake/DcpWarnings.cmake").read_text(encoding="utf-8")
         test_cmake = (self.source_dir / "test/CMakeLists.txt").read_text(encoding="utf-8")
-        common_cmake = (self.source_dir / "src/common/CMakeLists.txt").read_text(encoding="utf-8")
-        worker_cmake = (self.source_dir / "src/worker/CMakeLists.txt").read_text(encoding="utf-8")
-        standalone_cmake = (self.source_dir / "src/standalone/CMakeLists.txt").read_text(encoding="utf-8")
+        common_cmake = (self.source_dir / "src/platform/common/CMakeLists.txt").read_text(encoding="utf-8")
+        worker_cmake = (self.source_dir / "src/platform/worker/CMakeLists.txt").read_text(encoding="utf-8")
+        standalone_cmake = (self.source_dir / "src/platform/standalone/CMakeLists.txt").read_text(encoding="utf-8")
 
         self.assertIn("CMAKE_SYSTEM_PROCESSOR", root_cmake)
         self.assertNotIn("uname -m", root_cmake)
@@ -211,17 +211,17 @@ class SuiteContractTest(unittest.TestCase):
                          (self.source_dir / "src/CMakeLists.txt").read_text(encoding="utf-8"))
         self.assertIn("link_libraries(dcp::warnings)", test_cmake)
         for relative in (
-            "src/common/CMakeLists.txt",
-            "src/master/CMakeLists.txt",
-            "src/worker/CMakeLists.txt",
-            "src/standalone/CMakeLists.txt",
+            "src/platform/common/CMakeLists.txt",
+            "src/platform/master/CMakeLists.txt",
+            "src/platform/worker/CMakeLists.txt",
+            "src/platform/standalone/CMakeLists.txt",
         ):
             self.assertIn(
                 "link_libraries(dcp::warnings)",
                 (self.source_dir / relative).read_text(encoding="utf-8"),
                 relative,
             )
-        plugin_cmake = (self.source_dir / "src/plugins/CMakeLists.txt").read_text(encoding="utf-8")
+        plugin_cmake = (self.source_dir / "src/platform/plugin/CMakeLists.txt").read_text(encoding="utf-8")
         self.assertIn("link_libraries(dcp::warnings)", plugin_cmake)
         self.assertIn("add_library(dcp_plugin_runtime STATIC", plugin_cmake)
         removed_sdk_target = "dcp_" + "plugin_" + "sdk"
@@ -231,18 +231,18 @@ class SuiteContractTest(unittest.TestCase):
         self.assertNotIn(removed_install_path, plugin_cmake)
         self.assertNotIn("-Wno-error", worker_cmake)
         self.assertNotIn("-Wno-error", standalone_cmake)
-        self.assertIn("DCP_GENERATED_V2_PROTO_SOURCES", common_cmake)
+        self.assertIn("DCP_GENERATED_V3_PROTO_SOURCES", common_cmake)
         self.assertIn("-Wno-error", common_cmake)
-        master_cmake = (self.source_dir / "src/master/CMakeLists.txt").read_text(encoding="utf-8")
+        master_cmake = (self.source_dir / "src/platform/master/CMakeLists.txt").read_text(encoding="utf-8")
         # R10：北向 HTTP 切换为 cpp-httplib，master 不再有 protoc 生成目标与局部 -Wno-error 豁免
         self.assertNotIn("dcp_master_http_protocol", master_cmake)
         self.assertNotIn("-Wno-error", master_cmake)
 
     def test_model_contract_has_no_public_sdk_or_function_table_abi(self) -> None:
-        model_executor = (
-            self.source_dir / "src/plugins/Model/Executor/ModelExecutor.cpp"
-        ).read_text(encoding="utf-8")
-        plugin_cmake = (self.source_dir / "src/plugins/CMakeLists.txt").read_text(encoding="utf-8")
+        model_directory = self.source_dir / "src/plugins/External/Model"
+        model_executor = (model_directory / "ModelExecutor.cpp").read_text(encoding="utf-8")
+        model_package = (model_directory / "ModelPackage.cpp").read_text(encoding="utf-8")
+        plugin_cmake = (self.source_dir / "src/platform/plugin/CMakeLists.txt").read_text(encoding="utf-8")
         reference = (self.source_dir / "docs/reference.md").read_text(encoding="utf-8")
 
         removed_header = self.source_dir / "src/plugins" / "sdk" / ("DcpModel" + "Api.h")
@@ -251,8 +251,8 @@ class SuiteContractTest(unittest.TestCase):
         self.assertFalse(removed_header.exists())
         self.assertNotIn(removed_signature, model_executor)
         self.assertNotIn(removed_sdk_target, plugin_cmake)
-        self.assertIn('"string_ref"', model_executor)
-        self.assertIn('"cstr"', model_executor)
+        self.assertIn('"string_ref"', model_package)
+        self.assertIn('"cstr"', model_package)
         self.assertIn("calc_function_name", reference)
         self.assertIn("string_ref", reference)
         self.assertIn("cstr", reference)

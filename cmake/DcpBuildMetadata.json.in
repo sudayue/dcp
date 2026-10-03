@@ -1,0 +1,11 @@
+{
+  "version": "@PROJECT_VERSION@",
+  "system": "@CMAKE_SYSTEM_NAME@",
+  "arch": "@DCP_TARGET_ARCH@",
+  "compiler": "@CMAKE_CXX_COMPILER_ID@",
+  "compiler_version": "@CMAKE_CXX_COMPILER_VERSION@",
+  "cxx_standard": 17,
+  "glibcxx_use_cxx11_abi": 1,
+  "rpc_version": 3,
+  "acoustic_schema_version": 1
+}

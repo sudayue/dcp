@@ -1,0 +1,30 @@
+/** @file PluginExecutionLimits.h
+ * @brief 插件实例容量与一次调用的期限、结果预算。
+ */
+#ifndef DCP_PLUGIN_PLUGIN_EXECUTION_LIMITS_H
+#define DCP_PLUGIN_PLUGIN_EXECUTION_LIMITS_H
+
+#include <chrono>
+#include <cstddef>
+
+namespace dcp::plugin {
+
+/** @brief 实例上限；maxRunning 为正，maxQueued 为 0 表示不排队。 */
+struct PluginExecutionLimits
+{
+    std::size_t maxRunning = 1;
+    std::size_t maxQueued = 64;
+    std::size_t maxQueuedBytes = 64 * 1024 * 1024;
+    std::size_t maxPayloadBytes = 16 * 1024 * 1024;
+    std::size_t maxResultBytes = 64 * 1024 * 1024;
+};
+
+/** @brief 单次调用预算，期限从接纳前计时，覆盖排队与实际执行。 */
+struct PluginExecutionBudget
+{
+    std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max();
+    std::size_t maxResultBytes = 64 * 1024 * 1024;
+};
+
+}  // namespace dcp::plugin
+#endif  // DCP_PLUGIN_PLUGIN_EXECUTION_LIMITS_H

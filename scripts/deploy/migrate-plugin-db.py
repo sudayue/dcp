@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""安全迁移 DCP plugin.db 到 Schema v5。
+"""安全迁移 DCP plugin.db 到 Schema v6。
 
-只支持明确版本链 v2 -> v3 -> v4 -> v5，并在同目录一致性副本上验证后原子替换。
+使用 v2 -> v3 -> v4 -> v5 -> v6 的明确迁移链；v5 身份通过审核映射转录。
+未知登记要求显式映射，禁止生成包摘要；迁移前应停止修改静态库的进程。
 """
 
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
@@ -12,12 +14,15 @@ import sqlite3
 import sys
 import tempfile
 
+from plugin_registry import RegistryError, validate_registry, validate_plugin
 
-CURRENT_SCHEMA_VERSION = 5
+
+CURRENT_SCHEMA_VERSION = 6
 MIGRATION_FILES = {
     2: "002_to_003.sql",
     3: "003_to_004.sql",
     4: "004_to_005.sql",
+    5: "005_to_006.sql",
 }
 
 
@@ -26,12 +31,12 @@ class MigrationError(RuntimeError):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="迁移已有 plugin.db 到 Schema v5")
+    parser = argparse.ArgumentParser(description="迁移已有 plugin.db 到 Schema v6")
     parser.add_argument("--database", required=True, help="待迁移 plugin.db 路径")
     parser.add_argument(
         "--migrations",
         required=True,
-        help="包含 002_to_003.sql、003_to_004.sql 和 004_to_005.sql 的目录",
+        help="包含 v2 到 v6 的 SQL 及 005_to_006.json 审核映射的目录",
     )
     parser.add_argument(
         "--check-only",
@@ -41,8 +46,9 @@ def parse_args():
     parser.add_argument(
         "--require-current",
         action="store_true",
-        help="要求数据库已经是严格合法的 Schema v5，不执行迁移",
+        help="要求数据库已经是严格合法的 Schema v6，不执行迁移",
     )
+    parser.add_argument("--identity-map", help="站点旧身份到新 plugin_id 的显式 JSON 映射")
     return parser.parse_args()
 
 
@@ -265,10 +271,8 @@ def validate_v5_constraints(connection):
 
 def validate_v5_schema(connection):
     version = schema_version(connection)
-    if version != CURRENT_SCHEMA_VERSION:
-        raise MigrationError(
-            f"user_version={version}，期望 {CURRENT_SCHEMA_VERSION}"
-        )
+    if version != 5:
+        raise MigrationError(f"user_version={version}，期望 5")
     if table_names(connection) != {"plugin"}:
         raise MigrationError("Schema v5 表集合必须仅包含 plugin")
     expected_columns = (
@@ -304,38 +308,65 @@ def validate_v5_schema(connection):
 
 def identity_set(connection, version):
     if version in (2, 3):
-        rows = connection.execute(
-            "SELECT type, plugin_id, name, version, enabled FROM plugin_info"
-        )
-    elif version == 4:
-        rows = connection.execute(
-            "SELECT plugin_type, plugin_id, name, package_version, enabled FROM plugin"
-        )
-    else:
-        return {
-            tuple(row)
-            for row in connection.execute(
-                "SELECT type, subtype, id, name, package_version, enabled FROM plugin"
-            )
-        }
-    return {
-        (row[0], "", row[1], row[2], row[3], row[4])
-        for row in rows
-    }
+        return {(row[0], "", row[1], row[2], row[3], row[4]) for row in connection.execute(
+            "SELECT type,plugin_id,name,version,enabled FROM plugin_info")}
+    if version == 4:
+        return {(row[0], "", row[1], row[2], row[3], row[4]) for row in connection.execute(
+            "SELECT plugin_type,plugin_id,name,package_version,enabled FROM plugin")}
+    return set(connection.execute("SELECT type,subtype,id,name,package_version,enabled FROM plugin"))
 
 
 def read_migration(directory, source_version):
-    filename = MIGRATION_FILES[source_version]
-    path = os.path.join(directory, filename)
-    if not os.path.isfile(path):
-        raise MigrationError(f"缺少迁移 SQL: {path}")
-    with open(path, "r", encoding="utf-8") as source:
-        return source.read()
+    path = Path(directory) / MIGRATION_FILES[source_version]
+    return path.read_text(encoding="utf-8")
+
+
+def read_mapping(path):
+    path = Path(path)
+    if path.stat().st_size > 1024 * 1024:
+        raise MigrationError("身份映射文件超过 1 MiB")
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(rows, list):
+        raise MigrationError("身份映射必须为 JSON 数组")
+    result = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise MigrationError("身份映射行必须为对象")
+        key = (row["type"], row["subtype"], row["id"], row["name"])
+        if key in result:
+            raise MigrationError("存在重复的旧身份映射")
+        validate_plugin((row["plugin_id"], row.get("display_name", row["name"]), row["source"], row["adapter"], 1))
+        result[key] = row
+    return result
+
+
+def transcript_v5(connection, mappings):
+    rows = list(connection.execute("SELECT type,subtype,id,name,package_version,enabled FROM plugin_v5"))
+    for kind, subtype, old_id, name, version, enabled in rows:
+        mapping = mappings.get((kind, subtype, old_id, name))
+        if mapping is None:
+            raise MigrationError(f"旧身份缺少显式映射: type={kind} subtype={subtype} id={old_id} name={name}")
+        plugin_id = mapping["plugin_id"]
+        plugin = (plugin_id, mapping.get("display_name", name), mapping["source"], mapping["adapter"], enabled)
+        existing = connection.execute("SELECT * FROM plugin WHERE plugin_id=?", (plugin_id,)).fetchone()
+        if existing is None:
+            connection.execute("INSERT INTO plugin VALUES(?,?,?,?,?)", plugin)
+        elif existing[:4] != plugin[:4]:
+            raise MigrationError(f"映射到同一 plugin_id 的静态身份冲突: {plugin_id}")
+        else:
+            connection.execute("UPDATE plugin SET enabled=? WHERE plugin_id=?", (max(existing[4], enabled), plugin_id))
+        connection.execute("INSERT INTO plugin_release VALUES(?,?,?,?,?,?)", (plugin_id, version, None, name, version, enabled))
+    # 转录后逐行复核名称、版本、启用状态；核对成功才丢弃旧表。
+    for kind, subtype, old_id, name, version, enabled in rows:
+        mapping = mappings[(kind, subtype, old_id, name)]
+        actual = connection.execute("SELECT external_name,external_version,enabled,package_digest FROM plugin_release "
+                                    "WHERE plugin_id=? AND version=?", (mapping["plugin_id"], version)).fetchone()
+        if actual != (name, version, enabled, None):
+            raise MigrationError("迁移后旧包名称、版本或启用状态未完整保留")
+    connection.execute("DROP TABLE plugin_v5")
 
 
 def create_consistent_copy(source_path, destination_path):
-    if os.path.exists(destination_path):
-        os.remove(destination_path)
     source_uri = Path(source_path).resolve().as_uri() + "?mode=ro"
     with sqlite3.connect(source_uri, uri=True) as source:
         with sqlite3.connect(destination_path) as destination:
@@ -344,11 +375,8 @@ def create_consistent_copy(source_path, destination_path):
 
 
 def fsync_file(path):
-    descriptor = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+    with open(path, "rb") as stream:
+        os.fsync(stream.fileno())
 
 
 def fsync_directory(path):
@@ -364,116 +392,91 @@ def validate_source(connection, version):
         validate_legacy_schema(connection, version)
     elif version == 4:
         validate_v4_schema(connection)
+    elif version == 5:
+        validate_v5_schema(connection)
     else:
-        raise MigrationError(
-            f"不支持从 Schema v{version} 迁移到 v{CURRENT_SCHEMA_VERSION}"
-        )
+        raise MigrationError(f"不支持从 Schema v{version} 迁移到 v6")
 
 
-def migrate_copy(database_path, migration_directory):
+def migrate_copy(database_path, migration_directory, explicit_mapping=None):
     with sqlite3.connect(database_path) as connection:
         source_version = schema_version(connection)
-        if source_version == CURRENT_SCHEMA_VERSION:
-            validate_v5_schema(connection)
+        if source_version == 6:
+            validate_registry(connection)
             return source_version, False
-        if source_version not in MIGRATION_FILES:
-            raise MigrationError(
-                f"不支持从 Schema v{source_version} 迁移到 v{CURRENT_SCHEMA_VERSION}"
-            )
         validate_source(connection, source_version)
         original_identities = identity_set(connection, source_version)
-
-    current_version = source_version
-    while current_version < CURRENT_SCHEMA_VERSION:
-        migration_sql = read_migration(migration_directory, current_version)
+    mappings = read_mapping(Path(migration_directory) / "005_to_006.json")
+    if explicit_mapping:
+        mappings.update(read_mapping(explicit_mapping))
+    for current_version in range(source_version, 6):
         with sqlite3.connect(database_path) as connection:
-            connection.execute("PRAGMA foreign_keys = ON")
-            try:
-                connection.executescript(migration_sql)
-            except sqlite3.Error as error:
-                raise MigrationError(
-                    f"执行 {MIGRATION_FILES[current_version]} 失败: {error}"
-                ) from error
-            next_version = schema_version(connection)
-            if next_version != current_version + 1:
-                raise MigrationError(
-                    f"{MIGRATION_FILES[current_version]} 完成后 "
-                    f"user_version={next_version}，期望 {current_version + 1}"
-                )
-        current_version += 1
-
+            connection.execute("PRAGMA foreign_keys=ON")
+            connection.executescript(read_migration(migration_directory, current_version))
+            if schema_version(connection) != current_version + 1:
+                raise MigrationError("迁移 SQL 没有正确递增版本")
+            if current_version == 4:
+                if not original_identities <= identity_set(connection, 5):
+                    raise MigrationError("迁移到 v5 时丢失旧登记")
+            if current_version == 5:
+                if not original_identities <= set(connection.execute("SELECT type,subtype,id,name,package_version,enabled FROM plugin_v5")):
+                    raise MigrationError("v6 转录前丢失旧登记")
+                transcript_v5(connection, mappings)
     with sqlite3.connect(database_path) as connection:
-        validate_v5_schema(connection)
-        migrated_identities = identity_set(connection, CURRENT_SCHEMA_VERSION)
-        missing = original_identities - migrated_identities
-        if missing:
-            raise MigrationError(
-                f"迁移后丢失或修改了既有 PluginKey 身份: {sorted(missing)}"
-            )
+        validate_registry(connection)
     return source_version, True
 
 
-def remove_sidecars(database_path):
-    for suffix in ("-wal", "-shm"):
-        sidecar = database_path + suffix
-        if os.path.exists(sidecar):
-            os.remove(sidecar)
+def source_signature(path):
+    result = []
+    for suffix in ("", "-wal"):
+        candidate = Path(str(path) + suffix)
+        if candidate.exists():
+            state = candidate.stat()
+            result.append((suffix, state.st_ino, state.st_size, state.st_mtime_ns))
+    return result
 
 
 def validate_current_database(database_path):
-    database_path = os.path.abspath(database_path)
-    if not os.path.isfile(database_path):
-        raise MigrationError(f"plugin.db 不存在: {database_path}")
-    descriptor, temporary_path = tempfile.mkstemp(
-        prefix="plugin_db_validate_", suffix=".tmp"
-    )
+    with tempfile.TemporaryDirectory(prefix="dcp_registry_validate_") as directory:
+        copy = Path(directory) / "plugin.db"
+        create_consistent_copy(database_path, copy)
+        with sqlite3.connect(copy) as connection:
+            validate_registry(connection)
+
+
+def migrate_database(database_path, migration_directory, check_only, explicit_mapping=None):
+    database_path = Path(database_path).absolute()
+    if not database_path.is_file() or database_path.is_symlink():
+        raise MigrationError("plugin.db 必须为现存普通文件")
+    signature = source_signature(database_path)
+    descriptor, temporary = tempfile.mkstemp(prefix=".plugin_db_migrate_", suffix=".tmp", dir=database_path.parent)
     os.close(descriptor)
     try:
-        create_consistent_copy(database_path, temporary_path)
-        with sqlite3.connect(temporary_path) as connection:
-            validate_v5_schema(connection)
-    finally:
-        if os.path.exists(temporary_path):
-            os.remove(temporary_path)
-
-
-def migrate_database(database_path, migration_directory, check_only):
-    database_path = os.path.abspath(database_path)
-    migration_directory = os.path.abspath(migration_directory)
-    if not os.path.isfile(database_path):
-        raise MigrationError(f"plugin.db 不存在: {database_path}")
-    if not os.path.isdir(migration_directory):
-        raise MigrationError(f"迁移目录不存在: {migration_directory}")
-
-    database_directory = os.path.dirname(database_path)
-    descriptor, temporary_path = tempfile.mkstemp(
-        prefix=".plugin_db_migrate_", suffix=".tmp", dir=database_directory
-    )
-    os.close(descriptor)
-    try:
-        create_consistent_copy(database_path, temporary_path)
-        source_version, migrated = migrate_copy(temporary_path, migration_directory)
-        fsync_file(temporary_path)
-        if check_only or not migrated:
-            return source_version, migrated, None
-
-        backup_path = f"{database_path}.v{source_version}.bak"
-        backup_temporary = backup_path + ".tmp"
-        try:
-            create_consistent_copy(database_path, backup_temporary)
-            fsync_file(backup_temporary)
-            os.replace(backup_temporary, backup_path)
-        finally:
-            if os.path.exists(backup_temporary):
-                os.remove(backup_temporary)
-
-        os.replace(temporary_path, database_path)
-        remove_sidecars(database_path)
-        fsync_directory(database_directory)
+        create_consistent_copy(database_path, temporary)
+        source_version, changed = migrate_copy(temporary, migration_directory, explicit_mapping)
+        if check_only or not changed:
+            return source_version, changed, None
+        if signature != source_signature(database_path):
+            raise MigrationError("迁移期间源数据库发生变化，请停止静态库写入后重试")
+        backup_descriptor, backup_path = tempfile.mkstemp(prefix=database_path.name + f".v{source_version}.", suffix=".bak", dir=database_path.parent)
+        os.close(backup_descriptor)
+        create_consistent_copy(database_path, backup_path)
+        fsync_file(backup_path)
+        fsync_file(temporary)
+        if signature != source_signature(database_path):
+            raise MigrationError("保存备份期间源数据库发生变化，已保留备份并停止替换")
+        os.replace(temporary, database_path)
+        # 静态库无后台写者；同目录副本已经包含迁移前的 WAL 内容。
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(str(database_path) + suffix)
+            if sidecar.exists():
+                sidecar.unlink()
+        fsync_directory(database_path.parent)
         return source_version, True, backup_path
     finally:
-        if os.path.exists(temporary_path):
-            os.remove(temporary_path)
+        if os.path.exists(temporary):
+            os.remove(temporary)
 
 
 def main():
@@ -481,35 +484,19 @@ def main():
     try:
         if args.require_current:
             validate_current_database(args.database)
-            print(
-                f"plugin.db Schema v5 严格校验通过: "
-                f"{os.path.abspath(args.database)}"
-            )
+            print(f"plugin.db Schema v6 严格校验通过: {Path(args.database).absolute()}")
             return 0
-        source_version, migrated, backup_path = migrate_database(
-            args.database, args.migrations, args.check_only
-        )
-    except (OSError, sqlite3.Error, MigrationError) as error:
+        source_version, migrated, backup_path = migrate_database(args.database, args.migrations, args.check_only, args.identity_map)
+    except (OSError, sqlite3.Error, MigrationError, RegistryError, ValueError, KeyError, TypeError) as error:
         print(f"错误: plugin.db 迁移失败: {error}", file=sys.stderr)
         return 1
-
-    database_path = os.path.abspath(args.database)
     if args.check_only:
-        if migrated:
-            print(
-                f"plugin.db v{source_version}->v5 迁移预检通过: {database_path}"
-            )
-        else:
-            print(f"plugin.db Schema v5 校验通过: {database_path}")
-        return 0
-
-    if migrated:
-        print(
-            f"plugin.db 已从 Schema v{source_version} 迁移到 v5: {database_path}"
-        )
+        print(f"plugin.db v{source_version}->v6 迁移预检通过" if migrated else "plugin.db Schema v6 校验通过")
+    elif migrated:
+        print(f"plugin.db 已从 v{source_version} 迁移到 v6: {Path(args.database).absolute()}")
         print(f"迁移前备份: {backup_path}")
     else:
-        print(f"plugin.db 已是 Schema v5，校验通过: {database_path}")
+        print("plugin.db 已是 Schema v6，校验通过")
     return 0
 
 

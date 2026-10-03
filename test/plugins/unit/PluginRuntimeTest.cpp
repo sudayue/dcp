@@ -16,8 +16,9 @@
 
 #include <gtest/gtest.h>
 
-#include "plugins/Core/PluginRuntime.h"
 #include "../../support/AsyncExecution.h"
+#include "../../support/PluginRequest.h"
+#include "plugin/Runtime/PluginRuntime.h"
 
 namespace dcp::plugin {
 namespace {
@@ -28,30 +29,22 @@ using execution_contract::ExecutionOutcome;
 class FakeExecutor final : public PluginExecutor
 {
 public:
-    FakeExecutor()
+    ExecutionOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext&) override
     {
-        m_identity.key = {PluginType::kModel, "acoustic", 12};
-        m_identity.name = "Bellhop 声场模型";
-    }
-
-    const PluginIdentity& Identity() const noexcept override { return m_identity; }
-
-    PluginExecuteResult Execute(std::string_view payloadJson) override
-    {
-        ++m_calls;
+        ++calls;
         {
             std::unique_lock<std::mutex> lock(m_mutex);
             m_entered = true;
             m_condition.notify_all();
             m_condition.wait(lock, [this]() { return !m_blocked; });
         }
-        if (m_throw) {
+        if (throwOnExecute) {
             throw std::runtime_error("模拟执行异常");
         }
-        if (m_fail) {
-            return {false, {}, "模拟执行失败"};
+        if (fail) {
+            return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "模拟执行失败");
         }
-        return {true, m_arrayResult ? "[]" : R"({"echo":)" + std::string(payloadJson) + "}", {}};
+        return ExecutionOutcome::Succeeded(arrayResult ? "[]" : R"({"echo":)" + request.input.data + "}");
     }
 
     void Block()
@@ -76,13 +69,12 @@ public:
         m_condition.notify_all();
     }
 
-    bool m_fail = false;
-    bool m_throw = false;
-    bool m_arrayResult = false;
-    std::atomic<int> m_calls{0};
+    bool fail = false;
+    bool throwOnExecute = false;
+    bool arrayResult = false;
+    std::atomic<int> calls{0};
 
 private:
-    PluginIdentity m_identity;
     std::mutex m_mutex;
     std::condition_variable m_condition;
     bool m_blocked = false;
@@ -102,18 +94,27 @@ PluginRuntimeOptions MakeOptions(std::size_t maxRunning = 1, std::size_t maxQueu
     return options;
 }
 
+std::future<ExecutionOutcome> StartCalculate(PluginRuntime& runtime, std::string data)
+{
+    return test::StartCalculate(runtime, test::MakePluginRequest(std::move(data)));
+}
+
+ExecutionOutcome Calculate(PluginRuntime& runtime, std::string data)
+{
+    return StartCalculate(runtime, std::move(data)).get();
+}
+
 TEST(PluginRuntimeTest, ExecutesValidJsonObject)
 {
     auto executor = std::make_unique<FakeExecutor>();
     auto* observer = executor.get();
     PluginRuntime runtime(std::move(executor), MakeOptions(1, 1, std::chrono::milliseconds::zero()));
 
-    const auto result = test::Calculate(runtime, R"({"input":1})");
+    const auto result = Calculate(runtime, R"({"input":1})");
     EXPECT_EQ(ExecutionCode::kSucceeded, result.Code());
-    EXPECT_EQ(R"({"echo":{"input":1}})", result.ResultJson());
-    EXPECT_EQ(1, observer->m_calls.load());
+    EXPECT_EQ(R"({"echo":{"input":1}})", result.ResultData());
+    EXPECT_EQ(1, observer->calls.load());
     EXPECT_EQ("plugin-instance", runtime.InstanceId());
-    EXPECT_EQ(12, runtime.Identity().key.id);
 }
 
 TEST(PluginRuntimeTest, ExecutionKeepsInputAfterCallerChangesBuffer)
@@ -124,7 +125,7 @@ TEST(PluginRuntimeTest, ExecutionKeepsInputAfterCallerChangesBuffer)
     PluginRuntime runtime(std::move(executor), MakeOptions());
     std::string input = R"({"value":"original"})";
     ExecutionOutcome result = ExecutionOutcome::Failed(ExecutionCode::kInternal, "尚未执行");
-    std::thread caller([&]() { result = test::Calculate(runtime, input); });
+    std::thread caller([&]() { result = Calculate(runtime, input); });
     const bool entered = observer->WaitEntered();
     if (entered) {
         input = R"({"value":"modified"})";
@@ -134,15 +135,17 @@ TEST(PluginRuntimeTest, ExecutionKeepsInputAfterCallerChangesBuffer)
 
     ASSERT_TRUE(entered);
     EXPECT_EQ(ExecutionCode::kSucceeded, result.Code());
-    EXPECT_EQ(R"({"echo":{"value":"original"}})", result.ResultJson());
+    EXPECT_EQ(R"({"echo":{"value":"original"}})", result.ResultData());
 }
 
-TEST(PluginRuntimeTest, RejectsInvalidOrOversizedInput)
+TEST(PluginRuntimeTest, ForwardsOpaqueInputAndRejectsOversizedInput)
 {
     PluginRuntime runtime(std::make_unique<FakeExecutor>(), MakeOptions());
-    EXPECT_EQ(ExecutionCode::kInvalidArgument, test::Calculate(runtime, "[]").Code());
-    EXPECT_EQ(ExecutionCode::kInvalidArgument, test::Calculate(runtime, "invalid").Code());
-    EXPECT_EQ(ExecutionCode::kInvalidArgument, test::Calculate(runtime, std::string(65, 'x')).Code());
+    EXPECT_EQ(ExecutionCode::kSucceeded, Calculate(runtime, "[]").Code());
+    EXPECT_EQ(ExecutionCode::kSucceeded, Calculate(runtime, "invalid").Code());
+    const std::string binary("A\0\xffZ", 4);
+    EXPECT_EQ(R"({"echo":)" + binary + "}", Calculate(runtime, binary).ResultData());
+    EXPECT_EQ(ExecutionCode::kInvalidArgument, Calculate(runtime, std::string(65, 'x')).Code());
 }
 
 TEST(PluginRuntimeTest, MapsExecutorFailureExceptionAndForwardsSuccessResult)
@@ -150,16 +153,16 @@ TEST(PluginRuntimeTest, MapsExecutorFailureExceptionAndForwardsSuccessResult)
     auto executor = std::make_unique<FakeExecutor>();
     auto* observer = executor.get();
     PluginRuntime runtime(std::move(executor), MakeOptions());
-    observer->m_fail = true;
-    EXPECT_EQ(ExecutionCode::kExecutionFailed, test::Calculate(runtime, "{}").Code());
-    observer->m_fail = false;
-    observer->m_throw = true;
-    EXPECT_EQ(ExecutionCode::kExecutionFailed, test::Calculate(runtime, "{}").Code());
-    observer->m_throw = false;
-    observer->m_arrayResult = true;
-    const auto forwarded = test::Calculate(runtime, "{}");
+    observer->fail = true;
+    EXPECT_EQ(ExecutionCode::kExecutionFailed, Calculate(runtime, "{}").Code());
+    observer->fail = false;
+    observer->throwOnExecute = true;
+    EXPECT_EQ(ExecutionCode::kExecutionFailed, Calculate(runtime, "{}").Code());
+    observer->throwOnExecute = false;
+    observer->arrayResult = true;
+    const auto forwarded = Calculate(runtime, "{}");
     EXPECT_EQ(ExecutionCode::kSucceeded, forwarded.Code());
-    EXPECT_EQ("[]", forwarded.ResultJson());
+    EXPECT_EQ("[]", forwarded.ResultData());
 }
 
 TEST(PluginRuntimeTest, CapacityRejectsWhenNoQueueSlotRemains)
@@ -169,10 +172,10 @@ TEST(PluginRuntimeTest, CapacityRejectsWhenNoQueueSlotRemains)
     observer->Block();
     PluginRuntime runtime(std::move(executor), MakeOptions(1, 0));
     ExecutionOutcome first = ExecutionOutcome::Failed(ExecutionCode::kInternal, "尚未执行");
-    std::thread caller([&]() { first = test::Calculate(runtime, "{}"); });
+    std::thread caller([&]() { first = Calculate(runtime, "{}"); });
     ASSERT_TRUE(observer->WaitEntered());
 
-    EXPECT_EQ(ExecutionCode::kUnavailable, test::Calculate(runtime, "{}").Code());
+    EXPECT_EQ(ExecutionCode::kUnavailable, Calculate(runtime, "{}").Code());
     observer->Release();
     caller.join();
     EXPECT_EQ(ExecutionCode::kSucceeded, first.Code());
@@ -184,7 +187,7 @@ TEST(PluginRuntimeTest, StopWaitsForActiveExecutionAndRejectsNewWork)
     auto* observer = executor.get();
     observer->Block();
     PluginRuntime runtime(std::move(executor), MakeOptions());
-    std::thread caller([&]() { test::Calculate(runtime, "{}"); });
+    std::thread caller([&]() { Calculate(runtime, "{}"); });
     ASSERT_TRUE(observer->WaitEntered());
     std::atomic<bool> stopped{false};
     std::thread stopper([&]() {
@@ -193,7 +196,7 @@ TEST(PluginRuntimeTest, StopWaitsForActiveExecutionAndRejectsNewWork)
     });
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
     EXPECT_FALSE(stopped.load(std::memory_order_acquire));
-    EXPECT_EQ(ExecutionCode::kUnavailable, test::Calculate(runtime, "{}").Code());
+    EXPECT_EQ(ExecutionCode::kUnavailable, Calculate(runtime, "{}").Code());
     observer->Release();
     caller.join();
     stopper.join();
@@ -209,21 +212,22 @@ TEST(PluginRuntimeTest, ExecutionTimeoutFaultsPermanentlyWithoutReleasingActualS
 
     // 首个请求进入执行器后被阻塞，看门狗 100ms 内快速返回失败并放弃执行线程
     ExecutionOutcome first = ExecutionOutcome::Failed(ExecutionCode::kInternal, "尚未执行");
-    std::thread caller([&]() { first = test::Calculate(runtime, "{}"); });
+    std::thread caller([&]() { first = Calculate(runtime, "{}"); });
     ASSERT_TRUE(observer->WaitEntered());
     caller.join();
     EXPECT_EQ(ExecutionCode::kTimeout, first.Code());
+    EXPECT_TRUE(first.ExecutionMayContinue());
     EXPECT_NE(first.Message().find("执行超时"), std::string::npos);
 
     // 旧算法尚未结束时拒绝后续计算，实际槽位不得被复用。
-    const auto second = test::Calculate(runtime, "{}");
+    const auto second = Calculate(runtime, "{}");
     EXPECT_EQ(ExecutionCode::kUnavailable, second.Code());
-    EXPECT_EQ(1, observer->m_calls.load());
+    EXPECT_EQ(1, observer->calls.load());
     EXPECT_EQ(PluginRuntimeState::kFaulted, runtime.State());
 
     observer->Release();
     // 算法结束后仍不恢复接纳。
-    EXPECT_EQ(ExecutionCode::kUnavailable, test::Calculate(runtime, "{}").Code());
+    EXPECT_EQ(ExecutionCode::kUnavailable, Calculate(runtime, "{}").Code());
     runtime.Stop();
 }
 
@@ -237,14 +241,14 @@ TEST(PluginRuntimeTest, FaultWakesAllQueuedRequestsAndKeepsMultiSlotPeakBounded)
     PluginRuntime runtime(std::move(executor), options);
     std::vector<std::future<ExecutionOutcome>> callers;
     for (int index = 0; index < 12; ++index) {
-        callers.push_back(std::async(std::launch::async, [&] { return test::Calculate(runtime, "{}"); }));
+        callers.push_back(std::async(std::launch::async, [&] { return Calculate(runtime, "{}"); }));
     }
     EXPECT_TRUE(observer->WaitEntered());
     for (auto& caller : callers) {
         EXPECT_EQ(std::future_status::ready, caller.wait_for(std::chrono::seconds(1)));
         EXPECT_NE(ExecutionCode::kSucceeded, caller.get().Code());
     }
-    EXPECT_LE(observer->m_calls.load(), 2);
+    EXPECT_LE(observer->calls.load(), 2);
     EXPECT_TRUE(shutdown->Faulted());
     EXPECT_EQ(PluginRuntimeState::kFaulted, runtime.State());
     observer->Release();
@@ -261,7 +265,7 @@ TEST(PluginRuntimeTest, DisabledWatchdogStillReleasesHandlersOnStopAndKeepsExecu
     options.shutdownTimeout = std::chrono::milliseconds(50);
     const auto shutdown = options.shutdown;
     PluginRuntime runtime(std::move(executor), options);
-    auto caller = std::async(std::launch::async, [&] { return test::Calculate(runtime, "{}"); });
+    auto caller = std::async(std::launch::async, [&] { return Calculate(runtime, "{}"); });
     EXPECT_TRUE(observer->WaitEntered());
     runtime.RequestStop();
     const auto deadline = shutdown->Deadline();
@@ -270,7 +274,7 @@ TEST(PluginRuntimeTest, DisabledWatchdogStillReleasesHandlersOnStopAndKeepsExecu
     EXPECT_EQ(std::future_status::ready, caller.wait_for(std::chrono::seconds(1)));
     EXPECT_EQ(ExecutionCode::kUnavailable, caller.get().Code());
     EXPECT_FALSE(runtime.WaitStopped());
-    EXPECT_EQ(1, observer->m_calls.load());
+    EXPECT_EQ(1, observer->calls.load());
     observer->Release();
     // 截止时间已过仍可再次观察实际执行收敛；重复 Stop 不刷新期限。
     for (int attempt = 0; attempt < 100 && !runtime.WaitStopped(); ++attempt) {
@@ -285,12 +289,12 @@ TEST(PluginRuntimeTest, CompletionAndTimeoutRaceNeverRestartsFaultedRuntime)
         auto executor = std::make_unique<FakeExecutor>();
         auto* observer = executor.get();
         PluginRuntime runtime(std::move(executor), MakeOptions(1, 0, std::chrono::milliseconds(1)));
-        const auto result = test::Calculate(runtime, "{}");
+        const auto result = Calculate(runtime, "{}");
         if (result.Code() == ExecutionCode::kSucceeded) {
-            EXPECT_EQ(1, observer->m_calls.load());
+            EXPECT_EQ(1, observer->calls.load());
         } else {
             EXPECT_EQ(PluginRuntimeState::kFaulted, runtime.State());
-            EXPECT_EQ(ExecutionCode::kUnavailable, test::Calculate(runtime, "{}").Code());
+            EXPECT_EQ(ExecutionCode::kUnavailable, Calculate(runtime, "{}").Code());
         }
         runtime.Stop();
         EXPECT_EQ(PluginRuntimeState::kStopped, runtime.State());
@@ -303,10 +307,10 @@ TEST(PluginRuntimeTest, AsyncQueueReturnsBeforeExecutionAndKeepsCapacityBounded)
     auto* observer = executor.get();
     observer->Block();
     PluginRuntime runtime(std::move(executor), MakeOptions(1, 1));
-    auto first = test::StartCalculate(runtime, "{}");
+    auto first = StartCalculate(runtime, "{}");
     ASSERT_TRUE(observer->WaitEntered());
-    auto queued = test::StartCalculate(runtime, "{}");
-    auto rejected = test::StartCalculate(runtime, "{}");
+    auto queued = StartCalculate(runtime, "{}");
+    auto rejected = StartCalculate(runtime, "{}");
     EXPECT_EQ(std::future_status::timeout, first.wait_for(std::chrono::milliseconds(0)));
     EXPECT_EQ(std::future_status::timeout, queued.wait_for(std::chrono::milliseconds(0)));
     EXPECT_EQ(ExecutionCode::kUnavailable, rejected.get().Code());
@@ -314,7 +318,7 @@ TEST(PluginRuntimeTest, AsyncQueueReturnsBeforeExecutionAndKeepsCapacityBounded)
     EXPECT_TRUE(first.get().IsSucceeded());
     EXPECT_TRUE(queued.get().IsSucceeded());
     runtime.Stop();
-    EXPECT_EQ(2, observer->m_calls.load());
+    EXPECT_EQ(2, observer->calls.load());
 }
 
 TEST(PluginRuntimeTest, StopWaitsForCompletionTail)
@@ -323,7 +327,7 @@ TEST(PluginRuntimeTest, StopWaitsForCompletionTail)
     std::promise<void> entered;
     std::promise<void> release;
     auto released = release.get_future().share();
-    runtime.CalculateAsync("{}", [&](ExecutionOutcome) {
+    runtime.CalculateAsync(test::MakePluginRequest("{}"), [&](ExecutionOutcome) {
         entered.set_value();
         released.wait();
     });
@@ -335,6 +339,45 @@ TEST(PluginRuntimeTest, StopWaitsForCompletionTail)
     EXPECT_TRUE(stopped.get());
 }
 
+TEST(PluginRuntimeTest, StopCallbackCanRequestStopAgainAndDrainWaitsForItsTail)
+{
+    auto executor = std::make_unique<FakeExecutor>();
+    auto* observer = executor.get();
+    observer->Block();
+    PluginRuntime runtime(std::move(executor), MakeOptions(1, 1));
+    auto first = StartCalculate(runtime, "{}");
+    const bool entered = observer->WaitEntered();
+    if (!entered) {
+        observer->Release();
+        ADD_FAILURE() << "算法没有进入阻塞点";
+        return;
+    }
+    std::promise<void> callbackEntered;
+    std::promise<void> releaseCallback;
+    auto callbackReleased = releaseCallback.get_future().share();
+    std::atomic<int> callbackCount{0};
+    runtime.CalculateAsync(test::MakePluginRequest("{}"), [&](ExecutionOutcome outcome) {
+        EXPECT_EQ(outcome.Code(), ExecutionCode::kUnavailable);
+        EXPECT_FALSE(outcome.ExecutionMayContinue());
+        ++callbackCount;
+        runtime.RequestStop();
+        callbackEntered.set_value();
+        callbackReleased.wait();
+    });
+    auto stopRequest = std::async(std::launch::async, [&] { runtime.RequestStop(); });
+    auto enteredFuture = callbackEntered.get_future();
+    const bool callbackIsRunning = enteredFuture.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
+    EXPECT_TRUE(callbackIsRunning);
+    observer->Release();
+    first.get();
+    auto stopped = std::async(std::launch::async, [&] { return runtime.WaitStopped(); });
+    EXPECT_EQ(stopped.wait_for(std::chrono::milliseconds(20)), std::future_status::timeout);
+    releaseCallback.set_value();
+    stopRequest.get();
+    EXPECT_TRUE(stopped.get());
+    EXPECT_EQ(callbackCount.load(), 1);
+}
+
 TEST(PluginRuntimeTest, RejectsZeroRunningLimit)
 {
     EXPECT_THROW(PluginRuntime(std::make_unique<FakeExecutor>(), MakeOptions(0)), std::invalid_argument);
@@ -343,12 +386,10 @@ TEST(PluginRuntimeTest, RejectsZeroRunningLimit)
 class ResultExecutor final : public PluginExecutor
 {
 public:
-    const PluginIdentity& Identity() const noexcept override { return m_identity; }
-    PluginExecuteResult Execute(std::string_view) override { return result; }
-    PluginExecuteResult result;
+    ExecutionOutcome Execute(const ExecutionRequest&, const PluginExecutionContext&) override { return result; }
+    ExecutionOutcome result = ExecutionOutcome::Failed(ExecutionCode::kInternal, "尚未配置结果");
 
 private:
-    PluginIdentity m_identity;
 };
 
 TEST(PluginRuntimeTest, PreservesResultLimitsAndFailureDiagnostics)
@@ -359,19 +400,198 @@ TEST(PluginRuntimeTest, PreservesResultLimitsAndFailureDiagnostics)
     options.maxResultBytes = 64;
     PluginRuntime runtime(std::move(executor), options);
     for (const auto& result : {std::string("{}"), std::string("[]"), std::string(""), std::string("x")}) {
-        observer->result = {true, result, {}};
-        EXPECT_EQ(result, test::Calculate(runtime, "{}").ResultJson());
+        observer->result = ExecutionOutcome::Succeeded(result);
+        EXPECT_EQ(result, Calculate(runtime, "{}").ResultData());
     }
-    observer->result = {true, std::string(65, 'x'), {}};
-    EXPECT_EQ(ExecutionCode::kExecutionFailed, test::Calculate(runtime, "{}").Code());
-    observer->result = {false, R"({"converged":false})", "计算失败"};
-    EXPECT_EQ(R"({"converged":false})", test::Calculate(runtime, "{}").ResultJson());
+    observer->result = ExecutionOutcome::Succeeded(std::string(65, 'x'));
+    EXPECT_EQ(ExecutionCode::kExecutionFailed, Calculate(runtime, "{}").Code());
+    observer->result = ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "计算失败", R"({"converged":false})");
+    EXPECT_EQ(R"({"converged":false})", Calculate(runtime, "{}").Diagnostics());
     for (const auto& result : {std::string("not-json"), std::string(65, 'x')}) {
-        observer->result = {false, result, "计算失败"};
-        const auto outcome = test::Calculate(runtime, "{}");
-        EXPECT_TRUE(outcome.ResultJson().empty());
+        observer->result = ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "计算失败", result);
+        const auto outcome = Calculate(runtime, "{}");
+        if (result.size() <= options.maxResultBytes) {
+            EXPECT_EQ(result, outcome.Diagnostics());
+        } else {
+            EXPECT_TRUE(outcome.Diagnostics().empty());
+        }
         EXPECT_EQ("计算失败", outcome.Message());
     }
+}
+
+PluginExecutionBudget MakeBudget(std::chrono::milliseconds remaining, std::size_t maxResultBytes = 128)
+{
+    return {std::chrono::steady_clock::now() + remaining, maxResultBytes};
+}
+
+std::future<ExecutionOutcome> StartWithBudget(PluginRuntime& runtime, std::string data, PluginExecutionBudget budget)
+{
+    return test::StartCalculate(runtime, test::MakePluginRequest(std::move(data)), budget);
+}
+
+TEST(PluginRuntimeTest, ExpiredBudgetDoesNotInvokeAlgorithmOrFaultRuntime)
+{
+    auto executor = std::make_unique<FakeExecutor>();
+    auto* observer = executor.get();
+    PluginRuntime runtime(std::move(executor), MakeOptions(1, 1, std::chrono::milliseconds::zero()));
+    const auto expired = StartWithBudget(runtime, "{}", MakeBudget(std::chrono::milliseconds::zero())).get();
+    EXPECT_EQ(expired.Code(), ExecutionCode::kTimeout);
+    EXPECT_FALSE(expired.ExecutionMayContinue());
+    EXPECT_EQ(observer->calls.load(), 0);
+    EXPECT_EQ(runtime.State(), PluginRuntimeState::kRunning);
+    EXPECT_TRUE(Calculate(runtime, "{}").IsSucceeded());
+}
+
+TEST(PluginRuntimeTest, QueuedCallerDeadlineReleasesBytesWithoutInvokingAlgorithm)
+{
+    auto executor = std::make_unique<FakeExecutor>();
+    auto* observer = executor.get();
+    observer->Block();
+    auto options = MakeOptions(1, 1, std::chrono::milliseconds::zero());
+    options.maxQueuedBytes = 2;
+    PluginRuntime runtime(std::move(executor), options);
+    auto first = StartCalculate(runtime, "{}");
+    const bool entered = observer->WaitEntered();
+    if (!entered) {
+        observer->Release();
+        ADD_FAILURE() << "算法没有进入阻塞点";
+        return;
+    }
+    auto expired = StartWithBudget(runtime, "{}", MakeBudget(std::chrono::milliseconds(100)));
+    const bool returned = expired.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
+    EXPECT_TRUE(returned);
+    if (returned) {
+        const auto result = expired.get();
+        EXPECT_EQ(result.Code(), ExecutionCode::kTimeout);
+        EXPECT_FALSE(result.ExecutionMayContinue());
+        EXPECT_EQ(observer->calls.load(), 1);
+        const auto snapshot = runtime.Snapshot();
+        EXPECT_EQ(snapshot.state, PluginRuntimeState::kRunning);
+        EXPECT_EQ(snapshot.queued, 0);
+        EXPECT_EQ(snapshot.queuedBytes, 0);
+    }
+    auto replacement = StartCalculate(runtime, "{}");
+    observer->Release();
+    EXPECT_TRUE(first.get().IsSucceeded());
+    EXPECT_TRUE(replacement.get().IsSucceeded());
+    runtime.Stop();
+    EXPECT_EQ(observer->calls.load(), 2);
+}
+
+TEST(PluginRuntimeTest, CallerTimeoutKeepsActualSlotAndCompletesOnlyOnce)
+{
+    auto executor = std::make_unique<FakeExecutor>();
+    auto* observer = executor.get();
+    observer->Block();
+    PluginRuntime runtime(std::move(executor), MakeOptions(1, 0, std::chrono::milliseconds::zero()));
+    std::promise<ExecutionOutcome> completed;
+    auto result = completed.get_future();
+    std::atomic<int> completions{0};
+    runtime.CalculateAsync(test::MakePluginRequest("{}"), MakeBudget(std::chrono::milliseconds(100)),
+                           [&](ExecutionOutcome outcome) {
+                               if (++completions == 1) {
+                                   completed.set_value(std::move(outcome));
+                               }
+                           });
+    const bool entered = observer->WaitEntered();
+    const bool returned = result.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
+    EXPECT_TRUE(entered);
+    EXPECT_TRUE(returned);
+    if (returned) {
+        const auto outcome = result.get();
+        EXPECT_EQ(outcome.Code(), ExecutionCode::kTimeout);
+        EXPECT_TRUE(outcome.ExecutionMayContinue());
+        EXPECT_EQ(runtime.State(), PluginRuntimeState::kRunning);
+        EXPECT_EQ(runtime.Snapshot().running, 1);
+        EXPECT_EQ(runtime.Snapshot().timedOutRunning, 1);
+        EXPECT_EQ(Calculate(runtime, "{}").Code(), ExecutionCode::kUnavailable);
+    }
+    observer->Release();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (runtime.Snapshot().running != 0 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_EQ(runtime.Snapshot().running, 0);
+    EXPECT_EQ(runtime.Snapshot().timedOutRunning, 0);
+    EXPECT_TRUE(Calculate(runtime, "{}").IsSucceeded());
+    runtime.Stop();
+    EXPECT_EQ(completions.load(), 1);
+    EXPECT_EQ(observer->calls.load(), 2);
+}
+
+TEST(PluginRuntimeTest, QueueBytesAreBoundedIndependentlyOfRequestCount)
+{
+    auto executor = std::make_unique<FakeExecutor>();
+    auto* observer = executor.get();
+    observer->Block();
+    auto options = MakeOptions(1, 8, std::chrono::milliseconds::zero());
+    options.maxQueuedBytes = 4;
+    PluginRuntime runtime(std::move(executor), options);
+    auto first = StartCalculate(runtime, "{}");
+    const bool entered = observer->WaitEntered();
+    if (!entered) {
+        observer->Release();
+        ADD_FAILURE() << "算法没有进入阻塞点";
+        return;
+    }
+    auto queued = StartCalculate(runtime, "xxxx");
+    auto rejected = StartCalculate(runtime, "x");
+    EXPECT_EQ(rejected.get().Code(), ExecutionCode::kUnavailable);
+    const auto full = runtime.Snapshot();
+    EXPECT_EQ(full.running, 1);
+    EXPECT_EQ(full.queued, 1);
+    EXPECT_EQ(full.queuedBytes, 4);
+    observer->Release();
+    EXPECT_TRUE(first.get().IsSucceeded());
+    EXPECT_TRUE(queued.get().IsSucceeded());
+    runtime.Stop();
+    EXPECT_EQ(runtime.Snapshot().queuedBytes, 0);
+    EXPECT_EQ(observer->calls.load(), 2);
+}
+
+TEST(PluginRuntimeTest, HardWatchdogStillFaultsAfterCallerTimeout)
+{
+    auto executor = std::make_unique<FakeExecutor>();
+    auto* observer = executor.get();
+    observer->Block();
+    auto options = MakeOptions(1, 0, std::chrono::milliseconds(150));
+    const auto shutdown = options.shutdown;
+    PluginRuntime runtime(std::move(executor), options);
+    auto result = StartWithBudget(runtime, "{}", MakeBudget(std::chrono::milliseconds(40)));
+    const bool returned = result.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
+    EXPECT_TRUE(returned);
+    if (returned) {
+        const auto outcome = result.get();
+        EXPECT_EQ(outcome.Code(), ExecutionCode::kTimeout);
+        EXPECT_TRUE(outcome.ExecutionMayContinue());
+        EXPECT_TRUE(shutdown->WaitForRequest(std::chrono::milliseconds(500)));
+        EXPECT_TRUE(shutdown->Faulted());
+        EXPECT_EQ(runtime.State(), PluginRuntimeState::kFaulted);
+        EXPECT_EQ(Calculate(runtime, "{}").Code(), ExecutionCode::kUnavailable);
+    }
+    observer->Release();
+    runtime.Stop();
+    EXPECT_EQ(observer->calls.load(), 1);
+}
+
+TEST(PluginRuntimeTest, PerCallResultBudgetAndInvalidCapacityAreEnforced)
+{
+    auto executor = std::make_unique<ResultExecutor>();
+    auto* observer = executor.get();
+    PluginRuntime runtime(std::move(executor), MakeOptions());
+    observer->result = ExecutionOutcome::Succeeded(std::string(6, 'x'));
+    const auto oversized = StartWithBudget(runtime, "{}", MakeBudget(std::chrono::seconds(1), 5)).get();
+    EXPECT_EQ(oversized.Code(), ExecutionCode::kExecutionFailed);
+    EXPECT_TRUE(oversized.ResultData().empty());
+    EXPECT_TRUE(StartWithBudget(runtime, "{}", MakeBudget(std::chrono::seconds(1), 6)).get().IsSucceeded());
+    EXPECT_EQ(StartWithBudget(runtime, "{}", MakeBudget(std::chrono::seconds(1), 0)).get().Code(),
+              ExecutionCode::kInvalidArgument);
+    auto options = MakeOptions();
+    options.maxQueuedBytes = 0;
+    EXPECT_THROW(PluginRuntime(std::make_unique<FakeExecutor>(), options), std::invalid_argument);
+    options = MakeOptions();
+    options.executionTimeout = std::chrono::milliseconds(-1);
+    EXPECT_THROW(PluginRuntime(std::make_unique<FakeExecutor>(), options), std::invalid_argument);
 }
 
 }  // namespace

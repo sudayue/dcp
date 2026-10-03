@@ -1,0 +1,18 @@
+syntax = "proto3";
+package dcp.worker.v3;
+import "execution_v3.proto";
+option cc_enable_arenas = true;
+option cc_generic_services = true;
+
+service WorkerExecutionService {
+    rpc WorkerProbe(WorkerProbeRequest) returns (WorkerProbeResponse);
+    rpc Execute(dcp.execution.v3.ExecuteRequest) returns (dcp.execution.v3.ExecuteResponse);
+}
+message WorkerProbeRequest {
+    uint32 protocol_version = 10;
+}
+message WorkerProbeResponse {
+    string instance_id = 1;
+    uint32 capacity = 2;
+    uint32 protocol_version = 10;
+}

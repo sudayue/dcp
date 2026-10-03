@@ -1,0 +1,410 @@
+#include "JobService.h"
+
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <exception>
+#include <limits>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+#include <utility>
+
+#include "Identity/Uuid.h"
+#include "Log/Log.h"
+
+namespace dcp {
+using execution_contract::ExecutionCode;
+using execution_contract::ExecutionDone;
+using execution_contract::ExecutionInvocation;
+using execution_contract::ExecutionOutcome;
+
+class JobService::ResultWriter
+{
+public:
+    explicit ResultWriter(std::size_t maxPending)
+        : m_maxPending(maxPending)
+    {
+    }
+    ~ResultWriter() { Stop(); }
+    bool Start()
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_accepting) {
+            return true;
+        }
+        m_accepting = true;
+        try {
+            m_thread = std::thread([this] { Run(); });
+        } catch (...) {
+            m_accepting = false;
+            return false;
+        }
+        return true;
+    }
+    bool Submit(std::function<void()> write)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!m_accepting || m_queue.size() >= m_maxPending) {
+            return false;
+        }
+        m_queue.push_back(std::move(write));
+        m_condition.notify_one();
+        return true;
+    }
+    void Stop()
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_accepting = false;
+            m_condition.notify_all();
+        }
+        if (m_thread.joinable()) {
+            m_thread.join();
+        }
+    }
+
+private:
+    void Run()
+    {
+        while (true) {
+            std::function<void()> write;
+            {
+                std::unique_lock<std::mutex> lock(m_mutex);
+                m_condition.wait(lock, [this] { return !m_accepting || !m_queue.empty(); });
+                if (m_queue.empty()) {
+                    return;
+                }
+                write = std::move(m_queue.front());
+                m_queue.pop_front();
+            }
+            try {
+                write();
+            } catch (...) {
+                ERRLOG("Job 结果写入完成通知异常");
+            }
+        }
+    }
+    const std::size_t m_maxPending;
+    std::mutex m_mutex;
+    std::condition_variable m_condition;
+    std::deque<std::function<void()>> m_queue;
+    std::thread m_thread;
+    bool m_accepting = false;
+};
+
+JobService::JobService(JobRegistry& jobs, WorkerService& workers, JobExecutionPort execution, JobServiceOptions options,
+                       JobIdGenerator idGenerator)
+    : m_jobRegistry(jobs)
+    , m_workerService(workers)
+    , m_executionPort(std::move(execution))
+    , m_options(options)
+    , m_jobIdGenerator(idGenerator ? std::move(idGenerator) : JobIdGenerator([] { return GenerateUuidV4(); }))
+    , m_executor(m_options.executor)
+    , m_resultWriter(std::make_unique<ResultWriter>(m_options.executor.maxInflight))
+{
+    if (!m_executionPort.execute || m_options.executor.maxInflight == 0 || m_options.executor.queueCapacity == 0 ||
+        m_options.executor.queueMaxPayloadBytes < m_options.maxPayloadBytes || m_options.maxPayloadBytes == 0) {
+        throw std::invalid_argument("Job 执行端口、数量与字节容量无效");
+    }
+    m_options.sweepInterval = std::clamp(m_options.sweepInterval, std::chrono::milliseconds(1),
+                                         std::chrono::milliseconds(std::numeric_limits<std::int64_t>::max() / 1000));
+}
+JobService::~JobService()
+{
+    Stop();
+}
+JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint deadline)
+{
+    if (invocation.request.input.data.size() > m_options.maxPayloadBytes || deadline <= JobTimePoint::clock::now()) {
+        return {JobStartCode::kInvalidArgument,
+                "输入超过平台大小上限，或接纳前执行期限已到",
+                {},
+                std::chrono::milliseconds::zero()};
+    }
+    {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        if (m_state != State::kRunning) {
+            return {JobStartCode::kUnavailable, "Job 服务尚未启动或正在停止", {}, std::chrono::milliseconds::zero()};
+        }
+    }
+    const auto selection = execution_contract::MakePluginSelection(invocation);
+    std::optional<PayloadSchema> outputSchema;
+    bool knownRelease = false;
+    for (const auto& descriptor : m_workerService.ListPluginDescriptors()) {
+        if (!MatchesPlugin(descriptor, selection)) {
+            continue;
+        }
+        knownRelease = true;
+        if (invocation.request.input.data.size() <= descriptor.limits.maxInputBytes && invocation.maxResultBytes > 0 &&
+            invocation.maxResultBytes <= descriptor.limits.maxResultBytes) {
+            const auto* operation = FindPluginOperation(descriptor, invocation.request.operation);
+            if (!operation) {
+                continue;
+            }
+            outputSchema = operation->output;
+            break;
+        }
+    }
+    if (!outputSchema) {
+        return {knownRelease ? JobStartCode::kInvalidArgument : JobStartCode::kNotFound,
+                knownRelease ? "没有单个插件容量配置支持本次输入与结果预算" : "没有匹配精确发布与操作合同的在线实现",
+                {},
+                std::chrono::milliseconds::zero()};
+    }
+    constexpr std::size_t kMaxIdAttempts = 3;
+    for (std::size_t attempt = 0; attempt < kMaxIdAttempts; ++attempt) {
+        const auto jobId = m_jobIdGenerator();
+        if (!IsValidUuid(jobId)) {
+            return {JobStartCode::kInternalError,
+                    "Job 标识生成器没有产生规范 UUID v4",
+                    {},
+                    std::chrono::milliseconds::zero()};
+        }
+        if (auto failure = m_jobRegistry.CreatePendingJob(jobId, invocation, *outputSchema, deadline)) {
+            if (failure->code == ResultStoreCode::kDuplicate) {
+                continue;
+            }
+            JobStartCode code = JobStartCode::kUnavailable;
+            if (failure->code == ResultStoreCode::kInvalidArgument) {
+                code = JobStartCode::kInvalidArgument;
+            } else if (failure->code == ResultStoreCode::kStorageError) {
+                code = JobStartCode::kStorageError;
+            }
+            return {code, failure->message, {}, std::chrono::milliseconds::zero()};
+        }
+        const auto inputBytes = invocation.request.input.data.size();
+        bool accepted = false;
+        try {
+            accepted = m_executor.TrySubmit(
+                [this, jobId, deadline, invocation = std::move(invocation)](ExecutionDone done) mutable {
+                    if (!m_jobRegistry.MarkRunning(jobId)) {
+                        done(ExecutionOutcome::Failed(ExecutionCode::kTimeout, "排队期间 Job 执行期限已到"));
+                        return;
+                    }
+                    Dispatch(std::move(invocation), deadline,
+                             [this, done = std::move(done)](ExecutionOutcome outcome) mutable {
+                                 ScheduleResult(std::move(outcome), std::move(done));
+                             });
+                },
+                [this, jobId](ExecutionOutcome outcome) { m_jobRegistry.CompleteJob(jobId, std::move(outcome)); },
+                [this, jobId] { m_jobRegistry.FailPendingJob(jobId); }, inputBytes);
+        } catch (...) {
+            m_jobRegistry.RemovePendingJob(jobId);
+            return {JobStartCode::kInternalError, "无法建立 Job 派发状态", {}, std::chrono::milliseconds::zero()};
+        }
+        if (!accepted) {
+            m_jobRegistry.RemovePendingJob(jobId);
+            return {JobStartCode::kUnavailable,
+                    "Job 队列数量或字节容量已满，任务未接纳",
+                    {},
+                    std::chrono::milliseconds::zero()};
+        }
+        return {JobStartCode::kOk, "Job 已接纳", jobId, m_jobRegistry.ResultRetention()};
+    }
+    return {JobStartCode::kInternalError, "无法生成唯一 Job 标识", {}, std::chrono::milliseconds::zero()};
+}
+void JobService::ScheduleResult(ExecutionOutcome outcome, ExecutionDone done)
+{
+    if (!outcome.IsSucceeded()) {
+        done(std::move(outcome));
+        return;
+    }
+    std::shared_ptr<ExecutionDone> completion;
+    try {
+        completion = std::make_shared<ExecutionDone>();
+    } catch (...) {
+        done(ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法建立结果写入完成状态"));
+        return;
+    }
+    completion->swap(done);
+    try {
+        if (m_resultWriter->Submit([completion, outcome = std::move(outcome)]() mutable {
+                auto finish = std::move(*completion);
+                finish(std::move(outcome));
+            })) {
+            return;
+        }
+    } catch (...) {
+        ERRLOG("无法调度有界结果写入");
+    }
+    auto finish = std::move(*completion);
+    finish(ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法调度结果写入，Job 失败"));
+}
+void JobService::Dispatch(ExecutionInvocation invocation, JobTimePoint deadline, ExecutionDone done)
+{
+    struct DispatchCall
+    {
+        DispatchCall(ExecutionDone completion, WorkerReservation reserved, WorkerService& service)
+            : done(std::move(completion))
+            , reservation(std::move(reserved))
+            , workers(service)
+            , target(reservation.Target())
+        {
+        }
+        void Complete(ExecutionOutcome outcome)
+        {
+            ExecutionDone completion;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                completion = std::move(done);
+            }
+            if (!completion) {
+                return;
+            }
+            if (outcome.Code() == ExecutionCode::kTransportFailure ||
+                outcome.Code() == ExecutionCode::kInstanceMismatch) {
+                try {
+                    workers.InvalidateSession(target);
+                } catch (...) {
+                    ERRLOG("Worker 会话失效通知异常，继续交付 Job 完成权");
+                }
+            }
+            try {
+                completion(std::move(outcome));
+            } catch (...) {
+                ERRLOG("Job 完成回调异常，已隔离边界");
+            }
+        }
+        std::mutex mutex;
+        ExecutionDone done;
+        WorkerReservation reservation;
+        WorkerService& workers;
+        WorkerDispatchTarget target;
+    };
+    std::shared_ptr<DispatchCall> call;
+    try {
+        auto reserved = m_workerService.ReserveWorker(execution_contract::MakePluginSelection(invocation),
+                                                      invocation.request.input.data.size(), invocation.maxResultBytes);
+        if (std::holds_alternative<ReserveFailure>(reserved)) {
+            const bool missing = std::get<ReserveFailure>(reserved) == ReserveFailure::kNotFound;
+            done(ExecutionOutcome::Failed(missing ? ExecutionCode::kNotFound : ExecutionCode::kUnavailable,
+                                          missing ? "精确发布的可用实现已离线" : "支持该发布的 Worker 在途容量已满"));
+            return;
+        }
+        call = std::make_shared<DispatchCall>(done, std::get<WorkerReservation>(std::move(reserved)), m_workerService);
+        m_executionPort.execute(call->target, std::move(invocation), deadline,
+                                [call](ExecutionOutcome outcome) { call->Complete(std::move(outcome)); });
+    } catch (const std::exception& error) {
+        auto failure = ExecutionOutcome::Failed(ExecutionCode::kInternal, "Job 发起异常：" + std::string(error.what()),
+                                                {}, std::nullopt, call != nullptr);
+        if (call) {
+            call->Complete(std::move(failure));
+        } else {
+            done(std::move(failure));
+        }
+    } catch (...) {
+        auto failure = ExecutionOutcome::Failed(ExecutionCode::kInternal, "Job 发起发生未知异常", {}, std::nullopt,
+                                                call != nullptr);
+        if (call) {
+            call->Complete(std::move(failure));
+        } else {
+            done(std::move(failure));
+        }
+    }
+}
+std::optional<JobRecord> JobService::GetJob(const std::string& jobId)
+{
+    return m_jobRegistry.FindJob(jobId);
+}
+JobResultReadResult JobService::GetResult(const std::string& jobId)
+{
+    return m_jobRegistry.AcquireResult(jobId);
+}
+std::size_t JobService::JobCount() const
+{
+    return m_jobRegistry.JobCount();
+}
+bool JobService::Start()
+{
+    std::unique_lock<bthread::Mutex> lock(m_mutex);
+    while (m_state == State::kStarting || m_state == State::kClosing || m_state == State::kDraining) {
+        m_condition.wait(lock);
+    }
+    if (m_state == State::kRunning) {
+        return true;
+    }
+    if (m_state != State::kStopped) {
+        return false;
+    }
+    m_state = State::kStarting;
+    lock.unlock();
+    bool started = m_resultWriter->Start() && m_executor.Start();
+    if (started) {
+        started = bthread_start_background(&m_sweepBthread, nullptr, &JobService::SweepRoutine, this) == 0;
+    }
+    if (!started) {
+        m_executor.Stop();
+        m_resultWriter->Stop();
+    }
+    lock.lock();
+    m_state = started ? State::kRunning : State::kStopped;
+    m_condition.notify_all();
+    return started;
+}
+void JobService::Close()
+{
+    std::unique_lock<bthread::Mutex> lock(m_mutex);
+    while (m_state == State::kStarting || m_state == State::kClosing) {
+        m_condition.wait(lock);
+    }
+    if (m_state != State::kRunning) {
+        return;
+    }
+    m_state = State::kClosing;
+    m_condition.notify_all();
+    lock.unlock();
+    m_executor.Close();
+    lock.lock();
+    m_state = State::kClosed;
+    m_condition.notify_all();
+}
+void JobService::Stop()
+{
+    Close();
+    std::unique_lock<bthread::Mutex> lock(m_mutex);
+    while (m_state != State::kClosed) {
+        if (m_state == State::kStopped) {
+            return;
+        }
+        if (m_state == State::kRunning) {
+            lock.unlock();
+            Close();
+            lock.lock();
+        } else {
+            m_condition.wait(lock);
+        }
+    }
+    m_state = State::kDraining;
+    lock.unlock();
+    // 在途凭证保持到文件写入完成；写入线程必须晚于派发器排空停止。
+    m_executor.Stop();
+    m_resultWriter->Stop();
+    bthread_join(m_sweepBthread, nullptr);
+    lock.lock();
+    m_state = State::kStopped;
+    m_condition.notify_all();
+}
+void* JobService::SweepRoutine(void* argument)
+{
+    auto& service = *static_cast<JobService*>(argument);
+    std::unique_lock<bthread::Mutex> lock(service.m_mutex);
+    while (service.m_state == State::kStarting) {
+        service.m_condition.wait(lock);
+    }
+    while (service.m_state == State::kRunning) {
+        lock.unlock();
+        try {
+            service.m_jobRegistry.CleanupTerminalJobs();
+        } catch (...) {
+            ERRLOG("Job 期限清理异常");
+        }
+        lock.lock();
+        if (service.m_state == State::kRunning) {
+            service.m_condition.wait_for(lock, service.m_options.sweepInterval.count() * 1000);
+        }
+    }
+    return nullptr;
+}
+}  // namespace dcp

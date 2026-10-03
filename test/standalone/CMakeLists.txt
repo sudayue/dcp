@@ -1,10 +1,10 @@
 # Standalone 模块测试构建配置
 #
 set(DCP_STANDALONE_TEST_INCLUDES
-    ${PROJECT_SOURCE_DIR}/src/common
-    ${PROJECT_SOURCE_DIR}/src/master
-    ${PROJECT_SOURCE_DIR}/src/worker
-    ${PROJECT_SOURCE_DIR}/src/standalone
+    ${PROJECT_SOURCE_DIR}/src/platform/common
+    ${PROJECT_SOURCE_DIR}/src/platform/master
+    ${PROJECT_SOURCE_DIR}/src/platform/worker
+    ${PROJECT_SOURCE_DIR}/src/platform/standalone
     ${PROJECT_SOURCE_DIR}/test/common/integration
 )
 

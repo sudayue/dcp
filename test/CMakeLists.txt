@@ -5,7 +5,7 @@ link_libraries(dcp::warnings)
 
 find_program(DCP_PYTHON3_EXECUTABLE NAMES python3)
 
-set(DCP_TEST_MODULES common master worker bellhop plugin standalone scripts)
+set(DCP_TEST_MODULES common master worker bellhop plugin standalone scripts acoustic environment)
 set(DCP_TEST_LAYERS unit integration system)
 
 function(dcp_infer_test_module test_name out_var)
@@ -15,6 +15,10 @@ function(dcp_infer_test_module test_name out_var)
         set(module master)
     elseif(test_name MATCHES "^dcp_worker_")
         set(module worker)
+    elseif(test_name MATCHES "^dcp_acoustic_")
+        set(module acoustic)
+    elseif(test_name MATCHES "^dcp_environment_")
+        set(module environment)
     elseif(test_name MATCHES "^dcp_bellhop_")
         set(module bellhop)
     elseif(test_name MATCHES "^dcp_standalone_")
@@ -96,7 +100,7 @@ if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(
         NAME dcp_scripts_dcpctl_status_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_dcpctl_status.py
-        BUILD_TARGETS dcp_master dcp_worker dcp_standalone dcp_model_host dcp_plugin_host
+        BUILD_TARGETS dcp_master dcp_worker dcp_standalone dcp_model dcp_acoustic_tl
         MODULE scripts LAYER integration TIMEOUT 30
     )
     dcp_add_script_test(
@@ -107,13 +111,19 @@ if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(
         NAME dcp_scripts_start_stop_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_start_stop.py
-        BUILD_TARGETS dcp_master dcp_worker dcp_standalone dcp_model_host dcp_plugin_host
+        BUILD_TARGETS dcp_master dcp_worker dcp_standalone dcp_model dcp_acoustic_tl
         MODULE scripts LAYER integration TIMEOUT 30
     )
     dcp_add_script_test(
         NAME dcp_scripts_package_install_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_package_install.py
         MODULE scripts LAYER system TIMEOUT 120 RUN_SERIAL
+    )
+    dcp_add_script_test(
+        NAME dcp_scripts_component_packages_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_component_packages.py --build-dir ${PROJECT_BINARY_DIR}
+        BUILD_TARGETS dcp_master dcp_worker dcp_standalone dcp_acoustic_tl dcp_model dcp_plugin_probe dcp_acoustic_sdk dcp_test_algo
+        MODULE scripts LAYER system TIMEOUT 360 RUN_SERIAL
     )
 else()
     message(WARNING "python3 not found. Script contract tests will not be registered.")
@@ -123,11 +133,11 @@ find_package(GTest QUIET)
 if(GTest_FOUND)
     # 人工 Release 性能证据：不注册到 CTest，避免共享 CI 使用易抖动的绝对耗时断言。
     add_executable(dcp_route_index_benchmark performance/RouteSelectionBenchmark.cpp)
-    target_include_directories(dcp_route_index_benchmark PRIVATE ${PROJECT_SOURCE_DIR}/src/worker)
+    target_include_directories(dcp_route_index_benchmark PRIVATE ${PROJECT_SOURCE_DIR}/src/platform/worker)
     target_link_libraries(dcp_route_index_benchmark PRIVATE dcp_worker_runtime dcp::brpc dcp::spdlog)
 
     add_executable(dcp_master_route_index_benchmark performance/MasterRouteSelectionBenchmark.cpp)
-    target_include_directories(dcp_master_route_index_benchmark PRIVATE ${PROJECT_SOURCE_DIR}/src/master)
+    target_include_directories(dcp_master_route_index_benchmark PRIVATE ${PROJECT_SOURCE_DIR}/src/platform/master)
     target_link_libraries(dcp_master_route_index_benchmark PRIVATE dcp_master_runtime dcp::brpc dcp::spdlog)
 
     function(dcp_add_gtest target_name)
@@ -148,7 +158,7 @@ if(GTest_FOUND)
     dcp_add_script_test(
         NAME dcp_http_e2e_test
         COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_http_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
-        BUILD_TARGETS dcp_master dcp_worker dcp_model_host dcp_plugin_host dcp_demo_model_plugin dcp_test_algo
+        BUILD_TARGETS dcp_master dcp_worker dcp_model dcp_test_algo
         MODULE master LAYER system TIMEOUT 90
     )
     set_tests_properties(dcp_http_e2e_test PROPERTIES LABELS "module:master;layer:system;suite:http-e2e")
@@ -156,7 +166,7 @@ if(GTest_FOUND)
     dcp_add_script_test(
         NAME dcp_multi_worker_e2e_test
         COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_multi_worker_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
-        BUILD_TARGETS dcp_master dcp_worker dcp_model_host dcp_plugin_host dcp_demo_model_plugin dcp_test_algo
+        BUILD_TARGETS dcp_master dcp_worker dcp_model dcp_test_algo
         MODULE master LAYER system TIMEOUT 120
     )
     set_tests_properties(dcp_multi_worker_e2e_test PROPERTIES LABELS "module:master;layer:system;suite:http-e2e")
@@ -164,11 +174,13 @@ if(GTest_FOUND)
     dcp_add_script_test(
         NAME dcp_standalone_e2e_test
         COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_standalone_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
-        BUILD_TARGETS dcp_standalone dcp_model_host dcp_plugin_host dcp_demo_model_plugin dcp_test_algo
+        BUILD_TARGETS dcp_standalone dcp_model dcp_test_algo
         MODULE standalone LAYER system TIMEOUT 60
     )
 
     add_subdirectory(algorithm/bellhop)
+    add_subdirectory(acoustic)
+    add_subdirectory(environment)
     add_subdirectory(common)
     add_subdirectory(master)
     add_subdirectory(worker)

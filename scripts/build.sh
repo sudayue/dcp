@@ -32,7 +32,6 @@ usage() {
                           自动校验 sha256（如果 <file>.sha256 存在）
 
 环境变量:
-  DCP_PLUGIN_DIRECTORIES  指定要构建的插件目录
   DCP_OFFLINE=1           离线模式：conan install 添加 --no-remote，禁止网络访问
                           （离线服务器建议持久化设置：export DCP_OFFLINE=1）
   DCP_USE_OFFLINE_ENV=0    不自动使用已恢复的 .offline-env（默认自动使用）
@@ -97,13 +96,6 @@ case "${MODE}" in
         exit 1
         ;;
 esac
-
-# 支持通过环境变量 DCP_PLUGIN_DIRECTORIES 指定要构建的插件
-if [ -n "${DCP_PLUGIN_DIRECTORIES:-}" ]; then
-    DCP_PLUGIN_FLAG="-DDCP_PLUGIN_DIRECTORIES=${DCP_PLUGIN_DIRECTORIES}"
-else
-    DCP_PLUGIN_FLAG=""
-fi
 
 # ========== 架构检测 ==========
 case "$(uname -m)" in
@@ -189,7 +181,7 @@ echo "=== CMake 配置（Conan 模式）==="
 cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" \
     -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
     -DCMAKE_TOOLCHAIN_FILE="${BUILD_DIR}/conan_toolchain.cmake" \
-    ${CMAKE_EXTRA_ARGS} ${DCP_PLUGIN_FLAG} \
+    ${CMAKE_EXTRA_ARGS} \
     -DDCP_USE_CONAN=ON -G Ninja
 
 cmake --build "${BUILD_DIR}" -j"$(nproc)"

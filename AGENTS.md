@@ -30,12 +30,13 @@ Standalone = 同进程 MasterApp + WorkerApp，组件之间仍走 localhost RPC
 
 | 位置 | 职责与阅读入口 |
 |---|---|
-| `src/common/` | 共享协议、配置、日志、身份、网络工具；Proto 在 `Protocol/` 统一生成 |
-| `src/master/` | HTTP、Job 编排、Worker 选择、RuntimeDb 运维投影 |
-| `src/worker/` | Plugin 注册/租约/路由、异步转发计算、MasterSession |
-| `src/plugins/` | PluginRuntime、身份解析、ModelHost、PluginHost 与内部合同 |
-| `src/standalone/` | 正式 MasterApp + WorkerApp 的生命周期组合根 |
-| `plugins/` | 随源码构建的 IPlugin 示例；外部算法包不属于框架核心 |
+| `src/platform/common/` | 共享协议、配置、日志、身份、网络工具；Proto 在 `Protocol/` 统一生成 |
+| `src/platform/master/` | HTTP、Job 编排、Worker 选择、RuntimeDb 运维投影 |
+| `src/platform/worker/` | Plugin 注册/租约/路由、异步转发计算、MasterSession |
+| `src/platform/plugin/` | 通用 PluginRuntime、身份解析、RPC 与生命周期合同 |
+| `src/plugins/` | `Builtin/acoustic_tl` 与 `External/Model` 的具体插件进程 |
+| `src/platform/standalone/` | 正式 MasterApp + WorkerApp 的生命周期组合根 |
+| `src/modules/`、`src/sdk/`、`include/dcp/` | 同级环境/声学业务模块、SDK 实现与公开头 |
 | `test/` | 模块级 unit/integration/system、脚本合同测试和性能探针 |
 | `resources/db/` | 静态身份库 Schema、基线数据和迁移 |
 | `scripts/` | 构建、测试、质量检查、打包与部署入口 |
@@ -49,15 +50,16 @@ Standalone = 同进程 MasterApp + WorkerApp，组件之间仍走 localhost RPC
 
 - 依赖方向为 app 装配 runtime/rpc，runtime 管理 core 的同步与生命周期，rpc 做协议适配。
   core 不依赖 brpc/bthread/butil、protobuf、runtime/rpc/app，不拥有锁、线程或后台任务。
-- 公共能力通过 `dcp_protocol_*_v2`、`dcp::config`、`dcp::log` 等窄目标传播。
+- 公共能力通过 `dcp_protocol_*_v3`、`dcp::config`、`dcp::log` 等窄目标传播。
   不为修复编译错误给 core 重新引入传输层依赖。
-- 所有 Proto 在 `src/common/Protocol/` 统一编译，protoc 来自 `protobuf::protoc`。
+- 所有 Proto 在 `src/platform/common/Protocol/` 统一编译，protoc 来自 `protobuf::protoc`。
   protobuf 类型停留在 RPC 适配层；北向 HTTP 使用 cpp-httplib + nlohmann/json。
 - Master、Worker、Plugin 宿主不互相链接实现；Standalone 和明确的跨模块集成测试可以组合正式组件。
   Standalone 不建立另一套任务状态、执行旁路或故障语义。
 - 算法在独立 Plugin Process 中执行。Worker 不直接加载算法库，也不扫描、解压或拉起插件进程。
-  Model 包使用 `model_info.json + lib/`，IPlugin 包使用 `plugin.yaml + lib/`。
-- `PluginKey(type, subtype, id)` 是逻辑身份，`route_key` 是执行路由，`instance_id` 是一次进程实例身份。
+  Model 包使用 `model_info.json + lib/`；Builtin 由具体程序和执行器组成。
+- `plugin_id` 是逻辑实现身份，`version/package_digest + operation/schema` 确定执行选择，
+  `instance_id` 是一次进程实例身份，`instance_name` 仅用于运维展示。
   旧实例的延迟回调不得修改同 endpoint 上的新实例。
 - `PluginDirectory` 是 Worker 实时实例/租约/路由的权威；`plugin_runtime.db` 仅是单向运维投影。
   `plugin.db` 的静态身份访问集中在 `PluginIdentityResolver`，不得用运维投影参与调度。

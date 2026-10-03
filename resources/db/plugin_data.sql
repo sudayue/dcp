@@ -1,51 +1,31 @@
--- DCP 插件权威数据库 Schema v5 基线数据
--- Model 身份来源于 config/PROPOGATION.json 中已审核的 id 1..13；id=14 为测试占桩，不导入。
--- 版本号去除 V/v 前缀；当前基线数据 subtype 为空，复合身份（非空 subtype / 跨 type/subtype 复用 id）已由 Schema 与解析链路支持。
--- function_type/theory/institution/operating_system 属模型包元数据，不再复制到权威身份库。
-
+-- Schema v6 基线：转录 13 个受审 Model 的名称与版本，不伪造实际包摘要。
 BEGIN IMMEDIATE;
-
-INSERT INTO plugin (type, subtype, id, name, package_version, enabled)
-VALUES ('model', '', 1, 'am_bellhop_kylin_lib_IOA', '1.5', 1);
-
-INSERT INTO plugin (type, subtype, id, name, package_version, enabled)
-VALUES ('model', '', 2, 'am_ram_kylin_lib_IOA', '1.5', 1);
-
-INSERT INTO plugin (type, subtype, id, name, package_version, enabled)
-VALUES ('model', '', 3, 'am_oast_kylin_lib_IOA', '1.5', 1);
-
-INSERT INTO plugin (type, subtype, id, name, package_version, enabled)
-VALUES ('model', '', 4, 'Bellhop_kylin_lib_SYSU', '1.5', 1);
-
-INSERT INTO plugin (type, subtype, id, name, package_version, enabled)
-VALUES ('model', '', 5, 'Ram_kylin_lib_SYSU', '1.5', 1);
-
-INSERT INTO plugin (type, subtype, id, name, package_version, enabled)
-VALUES ('model', '', 6, 'Kraken_kylin_lib_SYSU', '1.5', 1);
-
-INSERT INTO plugin (type, subtype, id, name, package_version, enabled)
-VALUES ('model', '', 7, 'Bellhop_kylin_lib_ZAZN', '1.5', 1);
-
-INSERT INTO plugin (type, subtype, id, name, package_version, enabled)
-VALUES ('model', '', 8, 'Ram_kylin_lib_ZAZN', '1.5', 1);
-
-INSERT INTO plugin (type, subtype, id, name, package_version, enabled)
-VALUES ('model', '', 9, 'Kraken_kylin_lib_ZAZN', '1.5', 1);
-
-INSERT INTO plugin (type, subtype, id, name, package_version, enabled)
-VALUES ('model', '', 10, 'Bellhop_kylin_lib_ZHC', '1.5', 1);
-
-INSERT INTO plugin (type, subtype, id, name, package_version, enabled)
-VALUES ('model', '', 11, 'Ram_kylin_lib_ZHC', '1.5', 1);
-
-INSERT INTO plugin (type, subtype, id, name, package_version, enabled)
-VALUES ('model', '', 12, 'Kraken_kylin_lib_ZHC', '1.5', 1);
-
-INSERT INTO plugin (type, subtype, id, name, package_version, enabled)
-VALUES ('model', '', 13, 'Bellhop_kylin_lib_HEU', '1.5', 1);
-
--- 源码构建 Demo Host：dcp_plugin_host 解析为 host/1001。
-INSERT INTO plugin (type, subtype, id, name, package_version, enabled)
-VALUES ('host', '', 1001, 'demo_model', '1.0', 1);
-
+INSERT INTO plugin VALUES ('model.bellhop_ioa', 'am_bellhop_kylin_lib_IOA', 'external', 'model', 1);
+INSERT INTO plugin_release VALUES ('model.bellhop_ioa', '1.5', NULL, 'am_bellhop_kylin_lib_IOA', '1.5', 1);
+INSERT INTO plugin VALUES ('model.ram_ioa', 'am_ram_kylin_lib_IOA', 'external', 'model', 1);
+INSERT INTO plugin_release VALUES ('model.ram_ioa', '1.5', NULL, 'am_ram_kylin_lib_IOA', '1.5', 1);
+INSERT INTO plugin VALUES ('model.oast_ioa', 'am_oast_kylin_lib_IOA', 'external', 'model', 1);
+INSERT INTO plugin_release VALUES ('model.oast_ioa', '1.5', NULL, 'am_oast_kylin_lib_IOA', '1.5', 1);
+INSERT INTO plugin VALUES ('model.bellhop_sysu', 'Bellhop_kylin_lib_SYSU', 'external', 'model', 1);
+INSERT INTO plugin_release VALUES ('model.bellhop_sysu', '1.5', NULL, 'Bellhop_kylin_lib_SYSU', '1.5', 1);
+INSERT INTO plugin VALUES ('model.ram_sysu', 'Ram_kylin_lib_SYSU', 'external', 'model', 1);
+INSERT INTO plugin_release VALUES ('model.ram_sysu', '1.5', NULL, 'Ram_kylin_lib_SYSU', '1.5', 1);
+INSERT INTO plugin VALUES ('model.kraken_sysu', 'Kraken_kylin_lib_SYSU', 'external', 'model', 1);
+INSERT INTO plugin_release VALUES ('model.kraken_sysu', '1.5', NULL, 'Kraken_kylin_lib_SYSU', '1.5', 1);
+INSERT INTO plugin VALUES ('model.bellhop_zazn', 'Bellhop_kylin_lib_ZAZN', 'external', 'model', 1);
+INSERT INTO plugin_release VALUES ('model.bellhop_zazn', '1.5', NULL, 'Bellhop_kylin_lib_ZAZN', '1.5', 1);
+INSERT INTO plugin VALUES ('model.ram_zazn', 'Ram_kylin_lib_ZAZN', 'external', 'model', 1);
+INSERT INTO plugin_release VALUES ('model.ram_zazn', '1.5', NULL, 'Ram_kylin_lib_ZAZN', '1.5', 1);
+INSERT INTO plugin VALUES ('model.kraken_zazn', 'Kraken_kylin_lib_ZAZN', 'external', 'model', 1);
+INSERT INTO plugin_release VALUES ('model.kraken_zazn', '1.5', NULL, 'Kraken_kylin_lib_ZAZN', '1.5', 1);
+INSERT INTO plugin VALUES ('model.bellhop_zhc', 'Bellhop_kylin_lib_ZHC', 'external', 'model', 1);
+INSERT INTO plugin_release VALUES ('model.bellhop_zhc', '1.5', NULL, 'Bellhop_kylin_lib_ZHC', '1.5', 1);
+INSERT INTO plugin VALUES ('model.ram_zhc', 'Ram_kylin_lib_ZHC', 'external', 'model', 1);
+INSERT INTO plugin_release VALUES ('model.ram_zhc', '1.5', NULL, 'Ram_kylin_lib_ZHC', '1.5', 1);
+INSERT INTO plugin VALUES ('model.kraken_zhc', 'Kraken_kylin_lib_ZHC', 'external', 'model', 1);
+INSERT INTO plugin_release VALUES ('model.kraken_zhc', '1.5', NULL, 'Kraken_kylin_lib_ZHC', '1.5', 1);
+INSERT INTO plugin VALUES ('model.bellhop_heu', 'Bellhop_kylin_lib_HEU', 'external', 'model', 1);
+INSERT INTO plugin_release VALUES ('model.bellhop_heu', '1.5', NULL, 'Bellhop_kylin_lib_HEU', '1.5', 1);
+INSERT INTO plugin VALUES ('dcp.acoustic_tl', 'DCP 内置声场 TL 计算', 'builtin', '', 1);
+-- 内置版本与真实摘要由实际产物安装时登记，源码基线不提前绑定。
 COMMIT;

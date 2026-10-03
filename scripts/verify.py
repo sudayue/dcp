@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE_DIRS = {"src", "test", "plugins"}
+SOURCE_DIRS = {"src", "test", "plugins", "include", "examples"}
 SOURCE_SUFFIXES = {".cpp", ".cc", ".cxx", ".h", ".hpp", ".inl"}
 UNIT_SUFFIXES = {".cpp", ".cc", ".cxx"}
 
@@ -43,18 +43,18 @@ def source_file(path):
 
 
 def select_files(files, all_files=False):
-    """全量只枚举 Git 跟踪文件；未跟踪的新文件须显式传入。"""
+    """全量枚举已跟踪与未忽略的新源码，排除生成文件。"""
     if all_files and files:
         raise VerificationError("--all 与文件列表不能同时使用")
     if all_files:
         result = run(
-            ["git", "ls-files", "-z", "--", "src", "test", "plugins"],
+            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "src", "test", "plugins", "include", "examples"],
             stdout=subprocess.PIPE,
         )
         candidates = [
             ROOT / os.fsdecode(name)
             for name in result.stdout.split(b"\0")
-            if name and Path(os.fsdecode(name)).suffix in SOURCE_SUFFIXES
+            if name and (ROOT / os.fsdecode(name)).is_file() and Path(os.fsdecode(name)).suffix in SOURCE_SUFFIXES
             and not os.fsdecode(name).endswith((".pb.h", ".pb.cc"))
         ]
     else:
@@ -139,7 +139,7 @@ def check_tidy(files, mode):
     run([executable, f"--config-file={ROOT / '.clang-tidy'}", "--verify-config"])
     run([
         executable, "-p", build_dir, f"--config-file={ROOT / '.clang-tidy'}",
-        f"--header-filter=^{re.escape(str(ROOT))}/(src|test|plugins)/", *compiler_arguments(build_dir), *files,
+        f"--header-filter=^{re.escape(str(ROOT))}/(src|test|plugins|include|examples)/", *compiler_arguments(build_dir), *files,
     ])
 
 

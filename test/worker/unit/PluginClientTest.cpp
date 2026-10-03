@@ -1,238 +1,151 @@
-/**
- * @file PluginClientTest.cpp
- * @brief Worker 到 Plugin v2 客户端测试
- */
-
+/** @brief Worker 到 Plugin 的 v3 真实客户端合同测试。 */
 #include <array>
-#include <atomic>
 #include <chrono>
+#include <future>
+#include <memory>
 #include <string>
 #include <thread>
 
-#include <brpc/closure_guard.h>
-#include <brpc/controller.h>
 #include <brpc/errno.pb.h>
-#include <brpc/server.h>
 #include <gtest/gtest.h>
 
+#include "../../support/PluginTestServer.h"
 #include "Plugin/PluginClient.h"
-#include "plugin_runtime_v2.pb.h"
-#include "../../support/AsyncExecution.h"
 
 namespace dcp {
 namespace {
-
-class FakeRuntime final : public dcp::plugin::v2::PluginRuntimeV2Service
-{
-public:
-    void Probe(google::protobuf::RpcController*, const dcp::plugin::v2::ProbeRequest*,
-               dcp::plugin::v2::ProbeResponse* response, google::protobuf::Closure* done) override
-    {
-        brpc::ClosureGuard doneGuard(done);
-        response->mutable_plugin()->set_type(m_type);
-        response->mutable_plugin()->set_subtype("acoustic");
-        response->mutable_plugin()->set_id(12);
-        response->mutable_plugin()->set_name(m_name);
-        response->set_instance_id(m_instanceId);
-    }
-
-    void Calculate(google::protobuf::RpcController* controller, const dcp::plugin::v2::PluginCalculateRequest* request,
-                   dcp::plugin::v2::PluginCalculateResponse* response, google::protobuf::Closure* done) override
-    {
-        brpc::ClosureGuard doneGuard(done);
-        m_calculateCalls.fetch_add(1, std::memory_order_relaxed);
-        if (m_release.valid()) {
-            m_entered.set_value();
-            m_release.wait();
-        }
-        if (m_calculateDelayMs > 0) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(m_calculateDelayMs));
-        }
-        response->set_success(m_success);
-        response->set_data(request->data());
-        response->set_message(m_message);
-        response->set_error_code(m_responseErrorCode);
-        if (m_errorCode != 0) {
-            static_cast<brpc::Controller*>(controller)->SetFailed(m_errorCode, "注入 RPC 错误");
-        }
-        if (m_dropResponse) {
-            static_cast<brpc::Controller*>(controller)->SetFailed(brpc::EEOF, "模拟连接断开");
-        }
-    }
-
-    bool Start()
-    {
-        return m_server.AddService(this, brpc::SERVER_DOESNT_OWN_SERVICE) == 0 &&
-               m_server.Start("127.0.0.1:0", nullptr) == 0;
-    }
-
-    void Stop()
-    {
-        m_server.Stop(0);
-        m_server.Join();
-    }
-
-    std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
-
-    dcp::common::v2::Plugin::Type m_type = dcp::common::v2::Plugin::MODEL;
-    std::string m_name = "Bellhop 声场模型";
-    std::string m_instanceId = "plugin-instance";
-    int m_errorCode = 0;
-    bool m_success = true;
-    dcp::plugin::v2::PluginCalculateResponse::ErrorCode m_responseErrorCode =
-        dcp::plugin::v2::PluginCalculateResponse::UNSPECIFIED;
-    bool m_dropResponse = false;
-    int m_calculateDelayMs = 0;
-    std::shared_future<void> m_release;
-    std::promise<void> m_entered;
-    std::string m_message = "ok";
-    std::atomic<int> m_calculateCalls{0};
-
-private:
-    brpc::Server m_server;
-};
-
+using execution_contract::ExecutionCode;
+using execution_contract::ExecutionOutcome;
+using namespace std::chrono_literals;
 class PluginClientTest : public ::testing::Test
 {
 protected:
-    void SetUp() override { ASSERT_TRUE(m_runtime.Start()); }
-    void TearDown() override { m_runtime.Stop(); }
-
-    FakeRuntime m_runtime;
+    void SetUp() override { ASSERT_TRUE(m_server.Start()); }
+    void TearDown() override { m_server.Stop(); }
+    worker::PluginTarget Target() const { return {m_server.instanceId, m_server.Endpoint(), m_server.descriptor}; }
+    std::future<ExecutionOutcome> Start(PluginClient& client, std::string data = "{}")
+    {
+        auto promise = std::make_shared<std::promise<ExecutionOutcome>>();
+        auto future = promise->get_future();
+        client.ExecuteAsync(Target(), test::TestInvocation(std::move(data)), std::chrono::steady_clock::now() + 2s,
+                            [promise](ExecutionOutcome outcome) { promise->set_value(std::move(outcome)); });
+        return future;
+    }
+    test::PluginTestServer m_server;
 };
-
-TEST_F(PluginClientTest, ProbeReturnsLogicalAndRuntimeIdentity)
+TEST_F(PluginClientTest, ProbeVerifiesCompleteDescriptionVersionAndRuntimeIdentity)
 {
     PluginClient client;
-    const auto result = client.Probe(m_runtime.Endpoint());
-    EXPECT_TRUE(result.transportSucceeded);
-    EXPECT_TRUE(result.message.empty());
-    EXPECT_EQ((PluginKey{PluginType::kModel, "acoustic", 12}), result.plugin.key);
-    EXPECT_EQ("Bellhop 声场模型", result.plugin.name);
-    EXPECT_EQ("plugin-instance", result.instanceId);
+    auto probe = client.Probe(m_server.Endpoint());
+    ASSERT_TRUE(probe.transportSucceeded);
+    EXPECT_TRUE(probe.message.empty());
+    EXPECT_EQ(probe.descriptor, m_server.descriptor);
+    EXPECT_EQ(probe.instanceId, m_server.instanceId);
+    m_server.wrongVersion = true;
+    probe = client.Probe(m_server.Endpoint());
+    EXPECT_FALSE(probe.message.empty());
+    m_server.wrongVersion = false;
+    m_server.descriptor.pluginId.clear();
+    EXPECT_FALSE(client.Probe(m_server.Endpoint()).message.empty());
 }
-
-TEST_F(PluginClientTest, ProbeRejectsInvalidIdentity)
+TEST_F(PluginClientTest, BinaryInputAndStructuredAlgorithmFailureRemainSeparate)
 {
-    m_runtime.m_type = dcp::common::v2::Plugin::UNSPECIFIED;
     PluginClient client;
-    const auto result = client.Probe(m_runtime.Endpoint());
-    EXPECT_TRUE(result.transportSucceeded);
-    EXPECT_FALSE(result.message.empty());
+    const std::string bytes("a\0z", 3);
+    const auto success = Start(client, bytes).get();
+    EXPECT_TRUE(success.IsSucceeded());
+    EXPECT_EQ(success.ResultData(), bytes);
+    EXPECT_EQ(success.Result().schemaId, "echo.output");
+    m_server.code = ExecutionCode::kExecutionFailed;
+    m_server.diagnostics = "原算法诊断";
+    m_server.externalCode = 17;
+    const auto failure = Start(client).get();
+    EXPECT_EQ(failure.Code(), ExecutionCode::kExecutionFailed);
+    EXPECT_TRUE(failure.ResultData().empty());
+    EXPECT_EQ(failure.Diagnostics(), "原算法诊断");
+    EXPECT_EQ(failure.ExternalCode(), 17);
 }
-
-TEST_F(PluginClientTest, CalculateMapsSuccessAndBusinessRejection)
+TEST_F(PluginClientTest, EveryStructuredExecutionFailureIsPreserved)
 {
-    using execution_contract::ExecutionCode;
+    const std::array<ExecutionCode, 6> cases{ExecutionCode::kInvalidArgument, ExecutionCode::kNotFound,
+                                             ExecutionCode::kUnavailable,     ExecutionCode::kExecutionFailed,
+                                             ExecutionCode::kTimeout,         ExecutionCode::kInternal};
     PluginClient client;
-    worker::PluginTarget target{"plugin-instance", m_runtime.Endpoint()};
-    const auto success = test::Calculate(client, target, R"({"input":1})");
-    EXPECT_EQ(ExecutionCode::kSucceeded, success.Code());
-    EXPECT_EQ(R"({"input":1})", success.ResultJson());
-
-    m_runtime.m_success = false;
-    m_runtime.m_message = "插件拒绝";
-    const auto rejected = test::Calculate(client, target, "{}");
-    EXPECT_EQ(ExecutionCode::kExecutionFailed, rejected.Code());
-    EXPECT_EQ("插件拒绝", rejected.Message());
-}
-
-TEST_F(PluginClientTest, CalculatePrefersNewErrorCodeAndRejectsConflictingFields)
-{
-    using execution_contract::ExecutionCode;
-    PluginClient client;
-    worker::PluginTarget target{"plugin-instance", m_runtime.Endpoint()};
-
-    m_runtime.m_success = false;
-    m_runtime.m_responseErrorCode = dcp::plugin::v2::PluginCalculateResponse::TIMEOUT;
-    EXPECT_EQ(ExecutionCode::kTimeout, test::Calculate(client, target, "{}").Code());
-
-    m_runtime.m_success = true;
-    EXPECT_EQ(ExecutionCode::kInternal, test::Calculate(client, target, "{}").Code());
-}
-
-TEST_F(PluginClientTest, CalculateMapsEveryWireErrorCode)
-{
-    using ProtoResponse = dcp::plugin::v2::PluginCalculateResponse;
-    using execution_contract::ExecutionCode;
-    const std::array<std::pair<ProtoResponse::ErrorCode, ExecutionCode>, 7> cases{{
-        {ProtoResponse::INSTANCE_MISMATCH, ExecutionCode::kInstanceMismatch},
-        {ProtoResponse::INVALID_ARGUMENT, ExecutionCode::kInvalidArgument},
-        {ProtoResponse::NOT_FOUND, ExecutionCode::kNotFound},
-        {ProtoResponse::UNAVAILABLE, ExecutionCode::kUnavailable},
-        {ProtoResponse::EXECUTION_FAILED, ExecutionCode::kExecutionFailed},
-        {ProtoResponse::TIMEOUT, ExecutionCode::kTimeout},
-        {ProtoResponse::INTERNAL_ERROR, ExecutionCode::kInternal},
-    }};
-    PluginClient client;
-    m_runtime.m_success = false;
-    for (const auto& [wireCode, executionCode] : cases) {
-        m_runtime.m_responseErrorCode = wireCode;
-        EXPECT_EQ(executionCode,
-                  test::Calculate(client, worker::PluginTarget{"plugin-instance", m_runtime.Endpoint()}, "{}").Code());
+    for (auto code : cases) {
+        m_server.code = code;
+        EXPECT_EQ(Start(client).get().Code(), code);
     }
 }
-
-TEST_F(PluginClientTest, CalculateTransportFailureIsNotRetried)
-{
-    m_runtime.m_dropResponse = true;
-    PluginClient client;
-    const auto result = test::Calculate(client, worker::PluginTarget{"plugin-instance", m_runtime.Endpoint()}, "{}");
-    EXPECT_EQ(execution_contract::ExecutionCode::kTransportFailure, result.Code());
-    EXPECT_EQ(1, m_runtime.m_calculateCalls.load(std::memory_order_relaxed));
-}
-
-TEST_F(PluginClientTest, LimitsAndServerErrorsAreNotConnectionFailures)
+TEST_F(PluginClientTest, CapacityAndRpcFailuresUseSingleAttemptAndCorrectCachePolicy)
 {
     PluginClient client;
-    for (const int errorCode : {brpc::ELIMIT, brpc::EOVERCROWDED, brpc::EINTERNAL, brpc::EREQUEST}) {
-        m_runtime.m_errorCode = errorCode;
-        const auto result =
-            test::Calculate(client, worker::PluginTarget{"plugin-instance", m_runtime.Endpoint()}, "{}");
-        EXPECT_EQ(execution_contract::ExecutionCode::kUnavailable, result.Code());
-        EXPECT_EQ(1U, client.ChannelCount());
+    for (int error : {brpc::ELIMIT, brpc::EOVERCROWDED}) {
+        m_server.rpcError = error;
+        EXPECT_EQ(Start(client).get().Code(), ExecutionCode::kUnavailable);
+        EXPECT_EQ(client.ChannelCount(), 1U);
     }
-    EXPECT_EQ(4, m_runtime.m_calculateCalls.load());
+    m_server.rpcError = brpc::EEOF;
+    const auto failure = Start(client).get();
+    EXPECT_EQ(failure.Code(), ExecutionCode::kTransportFailure);
+    EXPECT_TRUE(failure.ExecutionMayContinue());
+    EXPECT_EQ(client.ChannelCount(), 0U);
+    EXPECT_EQ(m_server.calls.load(), 3);
 }
-
-TEST_F(PluginClientTest, SlowCalculateMapsToTimeoutNotTransportFailure)
+TEST_F(PluginClientTest, TimeoutKeepsChannelAndMarksAlgorithmUncertainty)
 {
-    m_runtime.m_calculateDelayMs = 300;
-    PluginClientOptions options;
-    options.rpcTimeoutMs = 50;
-    PluginClient client(options);
-    const auto result = test::Calculate(client, worker::PluginTarget{"plugin-instance", m_runtime.Endpoint()}, "{}");
-    EXPECT_EQ(execution_contract::ExecutionCode::kTimeout, result.Code());
-    EXPECT_FALSE(result.Message().empty());
+    PluginClient client({100, 20});
+    m_server.delayMs = 100;
+    const auto outcome = Start(client).get();
+    EXPECT_EQ(outcome.Code(), ExecutionCode::kTimeout);
+    EXPECT_TRUE(outcome.ExecutionMayContinue());
+    EXPECT_EQ(m_server.calls.load(), 1);
+    EXPECT_EQ(client.ChannelCount(), 1U);
 }
-
-TEST(PluginClientStandaloneTest, UnreachableEndpointReturnsTransportFailure)
+TEST_F(PluginClientTest, ConflictingReceiptIsRejectedAndOldRemovalCannotEvictNewInstance)
 {
-    PluginClientOptions options;
-    options.connectTimeoutMs = 20;
-    options.rpcTimeoutMs = 20;
-    options.probeTimeout = std::chrono::milliseconds(20);
-    PluginClient client(options);
-    EXPECT_FALSE(client.Probe("127.0.0.1:1").transportSucceeded);
-    EXPECT_EQ(execution_contract::ExecutionCode::kTransportFailure,
-              test::Calculate(client, worker::PluginTarget{"plugin-instance", "127.0.0.1:1"}, "{}").Code());
+    PluginClient client;
+    const auto original = Target();
+    EXPECT_TRUE(Start(client).get().IsSucceeded());
+    m_server.instanceId = test::kReplacementInstanceId;
+    EXPECT_TRUE(Start(client).get().IsSucceeded());
+    EXPECT_EQ(client.ChannelCount(), 2U);
+    EXPECT_TRUE(client.RemoveChannel(original));
+    EXPECT_FALSE(client.RemoveChannel(original));
+    EXPECT_EQ(client.ChannelCount(), 1U);
+    m_server.wrongRequestId = true;
+    const auto malformed = Start(client).get();
+    EXPECT_EQ(malformed.Code(), ExecutionCode::kInternal);
+    EXPECT_TRUE(malformed.ExecutionMayContinue());
 }
-
-TEST_F(PluginClientTest, AsyncCallOwnsInputAndSurvivesClientDestruction)
+TEST_F(PluginClientTest, RequestAndChannelSurviveClientDestructionAndReturnOnlyOnce)
 {
-    std::promise<void> release;
-    m_runtime.m_release = release.get_future().share();
     auto client = std::make_unique<PluginClient>();
-    std::string input = R"({"original":true})";
-    auto result = test::StartCalculate(*client, worker::PluginTarget{"plugin-instance", m_runtime.Endpoint()}, input);
-    m_runtime.m_entered.get_future().wait();
-    EXPECT_EQ(std::future_status::timeout, result.wait_for(std::chrono::milliseconds(0)));
-    input.clear();
-    client->ClearChannels();
+    std::promise<void> release;
+    m_server.release = release.get_future().share();
+    auto entered = m_server.entered.get_future();
+    auto result = Start(*client, std::string("owned\0input", 11));
+    ASSERT_EQ(entered.wait_for(1s), std::future_status::ready);
     client.reset();
     release.set_value();
-    EXPECT_EQ(R"({"original":true})", result.get().ResultJson());
+    EXPECT_EQ(result.get().ResultData(), std::string("owned\0input", 11));
+    EXPECT_EQ(m_server.calls.load(), 1);
 }
-
+TEST_F(PluginClientTest, InvalidTargetAndExpiredDeadlineAreRejectedBeforeSending)
+{
+    PluginClient client;
+    auto invocation = test::TestInvocation();
+    auto target = Target();
+    target.descriptor.packageDigest.assign(64, 'b');
+    std::promise<ExecutionOutcome> result;
+    client.ExecuteAsync(target, invocation, std::chrono::steady_clock::now() + 1s,
+                        [&](ExecutionOutcome outcome) { result.set_value(std::move(outcome)); });
+    EXPECT_EQ(result.get_future().get().Code(), ExecutionCode::kNotFound);
+    EXPECT_EQ(m_server.calls.load(), 0);
+    std::promise<ExecutionOutcome> expired;
+    client.ExecuteAsync(Target(), invocation, std::chrono::steady_clock::now() - 1ms,
+                        [&](ExecutionOutcome outcome) { expired.set_value(std::move(outcome)); });
+    EXPECT_EQ(expired.get_future().get().Code(), ExecutionCode::kTimeout);
+    EXPECT_EQ(m_server.calls.load(), 0);
+}
 }  // namespace
 }  // namespace dcp

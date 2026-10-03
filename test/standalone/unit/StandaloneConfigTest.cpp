@@ -1,22 +1,24 @@
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
 #include <array>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
 #include <utility>
 
+#include <arpa/inet.h>
 #include <gtest/gtest.h>
+#include <netinet/in.h>
 #include <sqlite3.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include "App/StandaloneApp.h"
 #include "App/StandaloneConfig.h"
 
 namespace dcp {
 namespace {
+const std::string kMasterYaml =
+    "master:\n  job_registry:\n    result_retention_ms: 1000\n"
+    "  result_store:\n    directory: /tmp/dcp-standalone-config-results\n";
 
 std::array<int, 3> PickFreePorts()
 {
@@ -76,7 +78,8 @@ TEST(StandaloneConfigTest, BuildsFormalMasterWorkerCompositionOptions)
     const auto path = std::filesystem::temp_directory_path() / "dcp_standalone_config_test.yaml";
     {
         std::ofstream output(path);
-        output << "standalone:\n"
+        output << kMasterYaml
+               << "standalone:\n"
                   "  port: 8080\n"
                   "  worker_control_port: 8081\n"
                   "  worker_endpoint: 127.0.0.1:8082\n"
@@ -98,7 +101,7 @@ TEST(StandaloneConfigTest, UsesAppDefaultsWhenFieldsAreMissing)
     const auto path = std::filesystem::temp_directory_path() / "dcp_standalone_config_defaults_test.yaml";
     {
         std::ofstream output(path);
-        output << "{}\n";
+        output << kMasterYaml;
     }
 
     const StandaloneProcessConfig config = LoadStandaloneProcessConfig(path);
@@ -117,31 +120,31 @@ TEST(StandaloneConfigTest, RejectsDynamicOrConflictingEndpoints)
     const auto path = std::filesystem::temp_directory_path() / "dcp_standalone_invalid_endpoint_test.yaml";
     {
         std::ofstream output(path);
-        output << "standalone:\n  worker_endpoint: 127.0.0.1:0\n";
+        output << kMasterYaml << "standalone:\n  worker_endpoint: 127.0.0.1:0\n";
     }
     EXPECT_THROW(LoadStandaloneProcessConfig(path), std::runtime_error);
 
     {
         std::ofstream output(path);
-        output << "standalone:\n  port: 8800\n  worker_control_port: 8800\n";
+        output << kMasterYaml << "standalone:\n  port: 8800\n  worker_control_port: 8800\n";
     }
     EXPECT_THROW(LoadStandaloneProcessConfig(path), std::runtime_error);
 
     {
         std::ofstream output(path);
-        output << "standalone:\n  worker_endpoint: 10.0.0.2:8720\n";
+        output << kMasterYaml << "standalone:\n  worker_endpoint: 10.0.0.2:8720\n";
     }
     EXPECT_THROW(LoadStandaloneProcessConfig(path), std::runtime_error);
 
     {
         std::ofstream output(path);
-        output << "standalone:\n  port: 8800\n  worker_endpoint: 127.0.0.1:8800\n";
+        output << kMasterYaml << "standalone:\n  port: 8800\n  worker_endpoint: 127.0.0.1:8800\n";
     }
     EXPECT_THROW(LoadStandaloneProcessConfig(path), std::runtime_error);
 
     {
         std::ofstream output(path);
-        output << "standalone:\n  worker_control_port: 8801\n  worker_endpoint: 127.0.0.1:8801\n";
+        output << kMasterYaml << "standalone:\n  worker_control_port: 8801\n  worker_endpoint: 127.0.0.1:8801\n";
     }
     EXPECT_THROW(LoadStandaloneProcessConfig(path), std::runtime_error);
     std::filesystem::remove(path);
@@ -161,7 +164,7 @@ TEST(StandaloneConfigTest, RejectsYamlTypeError)
     const auto path = std::filesystem::temp_directory_path() / "dcp_standalone_config_type_test.yaml";
     {
         std::ofstream output(path);
-        output << "standalone:\n  port: invalid\n";
+        output << kMasterYaml << "standalone:\n  port: invalid\n";
     }
     EXPECT_THROW(LoadStandaloneProcessConfig(path), std::runtime_error);
     std::filesystem::remove(path);
@@ -176,6 +179,8 @@ TEST(StandaloneConfigTest, FailureAfterMasterStartRollsBackAndStopIsIdempotent)
     options.workerControlPort = ports[1];
     options.workerEndpoint = "127.0.0.1:" + std::to_string(ports[2]);
     options.pluginRuntimeDatabasePath = databasePath.string();
+    options.masterConfig.jobRegistry.resultRetention = std::chrono::seconds(1);
+    options.masterConfig.resultStore.directory = databasePath.string() + ".results";
     options.failAfterMasterStart = []() { return true; };
 
     StandaloneApp app(options);
@@ -184,6 +189,7 @@ TEST(StandaloneConfigTest, FailureAfterMasterStartRollsBackAndStopIsIdempotent)
     app.Stop();
     app.Stop();
     std::filesystem::remove(databasePath);
+    std::filesystem::remove_all(options.masterConfig.resultStore.directory);
 }
 
 }  // namespace

@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""通过安装清单定位插件程序；PID 与启动时间共同约束启停目标。"""
+
+import argparse
+from contextlib import closing
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+
+from component_manager import manifests, safe_path, write_json
+from plugin_registry import RegistryError, register_release, valid_id, validate_registry
+
+
+def instance_name(name):
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name) is None:
+        raise ValueError("实例名只能包含字母、数字、点、下划线和连字符")
+    return name
+
+
+def plugin_config(prefix, name):
+    instance_name(name)
+    candidates = []
+    for manifest in manifests(prefix).values():
+        if "plugin_executable" not in manifest:
+            continue
+        config = safe_path(prefix, manifest["config_root"]) / (name + ".yaml")
+        if config.is_file():
+            program = safe_path(prefix, manifest["plugin_executable"])
+            candidates.append((program, config))
+    if len(candidates) != 1:
+        raise ValueError("实例配置缺失或同名配置存在于多个组件；实例名必须唯一")
+    program, config = candidates[0]
+    description = json.loads(subprocess.check_output([str(program), "--config=" + str(config), "--describe_config"],
+                                                     cwd=prefix, timeout=5, text=True))
+    if description["instance_name"] != name:
+        raise ValueError("配置中的 instance_name 必须与 YAML 文件名一致")
+    return program, config, description
+
+
+def process_stat(pid):
+    try:
+        value = Path(f"/proc/{pid}/stat").read_text()
+        fields = value[value.rfind(")") + 2:].split()
+        if fields[0] == "Z":
+            return None
+        return fields[19]
+    except (OSError, IndexError):
+        return None
+
+
+def live(record):
+    try:
+        value = json.loads(record.read_text())
+        pid = int(value["pid"])
+        if process_stat(pid) != str(value["start_ticks"]):
+            return None
+        executable = Path(f"/proc/{pid}/exe").resolve()
+        if executable != Path(value["executable"]).resolve():
+            return None
+        return value
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def target(prefix, kind, name=None):
+    if kind == "plugin":
+        program, config, description = plugin_config(prefix, name)
+        key = "plugin-" + name
+        command = [str(program), "--config=" + str(config)]
+    else:
+        if kind not in {"master", "worker", "standalone"}:
+            raise ValueError("服务目标非法")
+        program = prefix / "bin" / ("dcp_" + kind)
+        command = [str(program), "--config=" + str(prefix / "conf/dcp.yaml")]
+        description = {"instance_name": kind, "endpoint": "", "worker_endpoint": ""}
+        key = kind
+    if not program.is_file() or not os.access(program, os.X_OK):
+        raise ValueError(f"程序不可执行：{program}")
+    return program, command, prefix / "run" / (key + ".pid"), description
+
+
+def start(prefix, kind, name, foreground=False):
+    program, command, record, description = target(prefix, kind, name)
+    if live(record):
+        print("实例已经运行")
+        return
+    (prefix / "run").mkdir(parents=True, exist_ok=True)
+    (prefix / "logs/plugins").mkdir(parents=True, exist_ok=True)
+    if kind == "plugin":
+        subprocess.run([*command, "--verify"], cwd=prefix, check=True, timeout=10)
+    if foreground:
+        write_json(record, {"pid": os.getpid(), "start_ticks": process_stat(os.getpid()), "executable": str(program),
+                            "name": description["instance_name"]})
+        try:
+            os.chdir(prefix)
+            os.execv(program, command)
+        except OSError:
+            record.unlink(missing_ok=True)
+            raise
+    log = prefix / "logs" / (record.stem + ".console.log")
+    with log.open("ab") as output:
+        process = subprocess.Popen(command, cwd=prefix, stdin=subprocess.DEVNULL, stdout=output,
+                                   stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        time.sleep(0.15)
+        if process.poll() is not None:
+            raise ValueError(f"实例启动失败，退出码 {process.returncode}；查看 {log}")
+        write_json(record, {"pid": process.pid, "start_ticks": process_stat(process.pid), "executable": str(program),
+                            "name": description["instance_name"]})
+    except BaseException:
+        # 仅回滚本次新建但尚未纳管的子进程；常规 stop 仍只发送 SIGTERM。
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        else:
+            process.wait()
+        raise
+    print(f"已启动 {description['instance_name']}，PID={process.pid}，程序={program.name}")
+
+
+def stop_record(record, timeout=10):
+    value = live(record)
+    if not value:
+        # 不删除未知格式记录，不向可能复用 PID 的进程发信号。
+        print(f"实例未运行或 PID 记录已失效：{record.stem}")
+        return
+    os.kill(value["pid"], signal.SIGTERM)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and live(record):
+        time.sleep(0.02)
+    if live(record):
+        raise ValueError("停止期限已到，实例仍在运行；未强制终止算法")
+    record.unlink(missing_ok=True)
+    print(f"已停止 {value['name']}")
+
+
+def stop(prefix, kind, name):
+    if kind == "plugin":
+        record = prefix / "run" / ("plugin-" + instance_name(name) + ".pid")
+    else:
+        record = prefix / "run" / (kind + ".pid")
+    stop_record(record)
+
+
+def runtime_rows(prefix, database):
+    path = database if database else prefix / "data/plugin_runtime.db"
+    if not path.is_file():
+        return [], "missing"
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)) as connection:
+            connection.row_factory = sqlite3.Row
+            rows = [dict(row) for row in connection.execute("SELECT * FROM plugin_runtime ORDER BY plugin_id,version,worker_endpoint")]
+        return rows, "available"
+    except sqlite3.Error as error:
+        return [], "unavailable: " + str(error)
+
+
+def status(prefix, kind, name, database=None):
+    rows, projection = runtime_rows(prefix, database)
+    output = []
+    requests = []
+    if kind in {"all", "master", "worker", "standalone"}:
+        requests.extend((key, None) for key in ("master", "worker", "standalone") if kind in {"all", key} and (prefix / "bin" / ("dcp_" + key)).is_file())
+    if kind in {"plugin", "plugins", "all"}:
+        if name:
+            requests.append(("plugin", name))
+        else:
+            seen = set()
+            for manifest in manifests(prefix).values():
+                if "config_root" in manifest:
+                    for config in safe_path(prefix, manifest["config_root"]).glob("*.yaml"):
+                        if config.stem != "example" and config.stem not in seen:
+                            requests.append(("plugin", config.stem)); seen.add(config.stem)
+    for key, current in requests:
+        try:
+            program, _, record, description = target(prefix, key, current)
+            value = live(record)
+            item = {"instance_name": description["instance_name"], "program": program.name,
+                    "status": "running" if value else "stopped", "pid": value["pid"] if value else None,
+                    "endpoint": description["endpoint"], "worker_endpoint": description["worker_endpoint"],
+                    "projection": projection}
+            # 投影是 Worker 聚合的发布能力，不证明某个算法实例仍在运行。
+            item["releases"] = [row for row in rows if row["worker_endpoint"] == description["worker_endpoint"]] if key == "plugin" else []
+            if key == "plugin" and value:
+                try:
+                    observed = json.loads(subprocess.check_output([str(prefix / "bin/dcp_plugin_probe"), description["endpoint"]],
+                                                                 cwd=prefix, timeout=2, text=True, stderr=subprocess.PIPE))
+                    if observed["instance_name"] != description["instance_name"]:
+                        raise ValueError("端点上的插件实例展示名与配置不符")
+                    item["runtime"] = observed
+                except (OSError, ValueError, subprocess.SubprocessError) as error:
+                    item["runtime_error"] = str(error)
+            output.append(item)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            output.append({"instance_name": current or key, "status": "configuration_error", "error": str(error)})
+    return output
+
+
+def import_model(prefix, source, name, plugin_id):
+    instance_name(name)
+    if not valid_id(plugin_id):
+        raise ValueError("plugin_id 非法")
+    destination = prefix / "models" / name
+    if destination.exists() or destination.is_symlink():
+        raise ValueError("Model 安装目录已经存在；不覆盖外部算法包")
+    source = source.resolve()
+    for path in source.rglob("*"):
+        if path.is_symlink():
+            raise ValueError("导入的 Model 包不得含符号链接")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".import-", dir=destination.parent) as temporary:
+        pending = Path(temporary) / "model"
+        shutil.copytree(source, pending)
+        program = prefix / "plugins/model/bin/dcp_model"
+        description = json.loads(subprocess.check_output([str(program), "--inspect", "--model_dir=" + str(pending)],
+                                                        cwd=prefix, text=True, timeout=10))
+        description["plugin_id"] = plugin_id
+        with closing(sqlite3.connect(prefix / "db/plugin.db")) as connection, connection:
+            connection.execute("PRAGMA foreign_keys=ON")
+            connection.execute("BEGIN IMMEDIATE")
+            validate_registry(connection)
+            register_release(connection, description)
+            pending.replace(destination)
+            try:
+                connection.commit()
+            except Exception:
+                destination.replace(pending)
+                raise
+    print(f"Model 包已导入并登记：{plugin_id}，目录={destination}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--prefix", type=Path, required=True)
+    commands = parser.add_subparsers(dest="action", required=True)
+    for action in ("start", "stop", "restart", "status"):
+        command = commands.add_parser(action)
+        command.add_argument("kind", choices=("master", "worker", "standalone", "plugin", "plugins", "all"), default="all", nargs="?")
+        command.add_argument("name", nargs="?")
+        if action in {"start", "restart"}:
+            command.add_argument("--foreground", action="store_true")
+        if action == "status":
+            command.add_argument("--format", choices=("table", "json"), default="table")
+            command.add_argument("--runtime-db", type=Path)
+    command = commands.add_parser("plugin")
+    command.add_argument("operation", choices=("verify", "import"))
+    command.add_argument("name")
+    command.add_argument("--source", type=Path)
+    command.add_argument("--plugin-id")
+    args = parser.parse_args()
+    prefix = args.prefix.resolve()
+    try:
+        if args.action == "status":
+            output = status(prefix, args.kind, args.name, args.runtime_db)
+            if args.format == "json": print(json.dumps(output, ensure_ascii=False, indent=2))
+            else:
+                for row in output: print(f"{row['instance_name']}: {row['status']} {row.get('program', '')} PID={row.get('pid') or '-'} {row.get('endpoint', '')}")
+            return 0
+        (prefix / "run").mkdir(parents=True, exist_ok=True)
+        with (prefix / "run/.control.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if args.action == "plugin":
+                if args.operation == "import":
+                    if not args.source or not args.plugin_id: raise ValueError("导入必须指定 --source 和 --plugin-id")
+                    import_model(prefix, args.source, args.name, args.plugin_id)
+                else:
+                    _, command, _, _ = target(prefix, "plugin", args.name)
+                    subprocess.run([*command, "--verify"], cwd=prefix, check=True, timeout=10)
+            elif args.kind == "all":
+                if args.action != "stop": raise ValueError("只有 stop 支持 all；启动时需明确选择进程")
+                for record in sorted((prefix / "run").glob("plugin-*.pid")): stop_record(record)
+                for kind in ("standalone", "worker", "master"): stop(prefix, kind, None)
+            else:
+                if args.kind == "plugins" or (args.kind == "plugin" and not args.name): raise ValueError("插件启停必须指定一个实例名")
+                if args.action in {"stop", "restart"}: stop(prefix, args.kind, args.name)
+                if args.action in {"start", "restart"}: start(prefix, args.kind, args.name, args.foreground)
+    except (OSError, ValueError, KeyError, sqlite3.Error, RegistryError, subprocess.SubprocessError) as error:
+        print(f"错误：进程操作失败：{error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

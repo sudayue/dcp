@@ -1,12 +1,5 @@
-# src 目录是项目业务代码入口：
-# common 先构建协议、配置、运行时支持与日志目标，plugins 沉淀内部插件合同、运行时实现与宿主进程，
-# master/worker/standalone 再按职责依赖这些目标。
-
-# 设置 protobuf import 搜索路径，让 proto 文件可以跨目录 import
-set(PROTOBUF_IMPORT_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/common/Protocol")
-
-add_subdirectory(common)
+# src 是平台、具体插件和业务模块的装配入口。
+add_subdirectory(platform)
+add_subdirectory(modules)
 add_subdirectory(plugins)
-add_subdirectory(master)
-add_subdirectory(worker)
-add_subdirectory(standalone)
+add_subdirectory(sdk)

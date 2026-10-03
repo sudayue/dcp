@@ -178,5 +178,42 @@ TEST(JobExecutorTest, RejectsInvalidCapacityAndCallbacks)
     EXPECT_FALSE(executor.TrySubmit(Succeed(), {}, [] {}, 0));
     EXPECT_FALSE(executor.TrySubmit(Succeed(), IgnoreResult(), {}, 0));
 }
+TEST(JobExecutorTest, ConcurrentDuplicateCallbacksDeliverCompletionOnce)
+{
+    JobExecutor executor({1, 2});
+    ASSERT_TRUE(executor.Start());
+    Pending pending;
+    std::atomic<int> count{0};
+    ASSERT_TRUE(executor.TrySubmit(pending.Start(), [&](ExecutionOutcome) { ++count; }, [] {}, 0));
+    auto done = pending.Wait();
+    std::thread first([done] { done(ExecutionOutcome::Succeeded("first")); });
+    std::thread second([done] { done(ExecutionOutcome::Succeeded("second")); });
+    first.join();
+    second.join();
+    done = {};
+    executor.Stop();
+    EXPECT_EQ(count.load(), 1);
+    EXPECT_EQ(executor.InflightTaskCount(), 0U);
+}
+TEST(JobExecutorTest, ExceptionAfterInlineCompletionDoesNotDeliverSecondCompletion)
+{
+    JobExecutor executor({1, 2});
+    ASSERT_TRUE(executor.Start());
+    std::atomic<int> count{0};
+    std::promise<void> completed;
+    ASSERT_TRUE(executor.TrySubmit(
+        [](ExecutionDone done) {
+            done(ExecutionOutcome::Succeeded("bytes"));
+            throw std::runtime_error("完成后发起函数异常");
+        },
+        [&](ExecutionOutcome) {
+            ++count;
+            completed.set_value();
+        },
+        [] {}, 0));
+    completed.get_future().wait();
+    executor.Stop();
+    EXPECT_EQ(count.load(), 1);
+}
 }  // namespace
 }  // namespace dcp

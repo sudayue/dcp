@@ -1,0 +1,341 @@
+/** @file PluginHostApp.cpp
+ * @brief 通用宿主装配、失败回滚和停止资源顺序。
+ */
+#include "PluginHostApp.h"
+
+#include <chrono>
+#include <condition_variable>
+#include <exception>
+#include <mutex>
+#include <stdexcept>
+#include <utility>
+
+#include <brpc/server.h>
+
+#include "Identity/Uuid.h"
+#include "Log/Log.h"
+#include "plugin/Rpc/PluginRegistrationClient.h"
+#include "plugin/Rpc/PluginRuntimeRpc.h"
+#include "plugin/Runtime/PluginRuntime.h"
+#include "plugin/Runtime/RegistrationSession.h"
+
+namespace dcp::plugin {
+namespace {
+
+void ApplyLimit(const std::optional<std::size_t>& overrideValue, std::size_t& declared)
+{
+    if (overrideValue) {
+        if (*overrideValue > declared) {
+            throw std::invalid_argument("实例容量覆盖不得超过发布声明");
+        }
+        declared = *overrideValue;
+    }
+}
+
+PluginDescriptor ConfigureDescriptor(PluginDescriptor descriptor, const PluginProcessOptions& options)
+{
+    ApplyLimit(options.maxRunning, descriptor.limits.maxRunning);
+    ApplyLimit(options.maxQueued, descriptor.limits.maxQueued);
+    ApplyLimit(options.maxQueuedBytes, descriptor.limits.maxQueuedBytes);
+    ApplyLimit(options.maxInputBytes, descriptor.limits.maxInputBytes);
+    ApplyLimit(options.maxResultBytes, descriptor.limits.maxResultBytes);
+    if (const auto error = ValidatePluginDescriptor(descriptor)) {
+        throw std::invalid_argument(*error);
+    }
+    return descriptor;
+}
+
+}  // namespace
+
+struct PluginHostApp::Impl
+{
+    enum class State
+    {
+        kStopped,
+        kStarting,
+        kRunning,
+        kStopping,
+    };
+
+    struct Transition
+    {
+        bool completed = false;
+        bool succeeded = false;
+        std::string error;
+    };
+
+    struct Components
+    {
+        std::unique_ptr<PluginRuntime> runtime;
+        std::unique_ptr<PluginRuntimeRpc> rpc;
+        std::unique_ptr<RegistrationSession> registration;
+        std::unique_ptr<brpc::Server> server;
+        PluginHostStatus status;
+        bool serverStarted = false;
+    };
+
+    Impl(PluginProcessOptions processOptions, PluginLoader pluginLoader)
+        : options(std::move(processOptions))
+        , loader(std::move(pluginLoader))
+    {
+        ValidatePluginProcessOptions(options);
+        if (!loader) {
+            throw std::invalid_argument("插件加载回调不得为空");
+        }
+    }
+
+    ~Impl() { Stop(); }
+
+    bool Build(Components& built, const std::shared_ptr<PluginShutdown>& signal, std::string& error)
+    {
+        auto loaded = loader(error);
+        if (!loaded || !loaded->executor) {
+            if (error.empty()) {
+                error = "插件加载器未交付执行器";
+            }
+            return false;
+        }
+        auto& status = built.status;
+        status.descriptor = ConfigureDescriptor(std::move(loaded->descriptor), options);
+        status.instanceId = GenerateUuidV4();
+        status.instanceName = options.instanceName.empty() ? status.descriptor.pluginId : options.instanceName;
+        const auto& limits = status.descriptor.limits;
+        PluginRuntimeOptions execution;
+        execution.instanceId = status.instanceId;
+        execution.maxRunning = limits.maxRunning;
+        execution.maxQueued = limits.maxQueued;
+        execution.maxQueuedBytes = limits.maxQueuedBytes;
+        execution.maxPayloadBytes = limits.maxInputBytes;
+        execution.maxResultBytes = limits.maxResultBytes;
+        execution.allowedThreads = options.allowedThreads;
+        execution.executionTimeout = options.executionTimeout;
+        execution.shutdownTimeout = options.shutdownTimeout;
+        execution.shutdown = signal;
+        built.runtime = std::make_unique<PluginRuntime>(std::move(loaded->executor), std::move(execution));
+        built.rpc = std::make_unique<PluginRuntimeRpc>(*built.runtime, status.descriptor, status.instanceName);
+        built.server = std::make_unique<brpc::Server>();
+        if (built.server->AddService(built.rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+            error = "向插件 Server 添加 v3 服务失败";
+            return false;
+        }
+        brpc::ServerOptions serverOptions;
+        serverOptions.idle_timeout_sec = -1;
+        serverOptions.num_threads = static_cast<int>(options.rpcThreads);
+        if (built.server->Start(options.listenEndpoint.c_str(), &serverOptions) != 0) {
+            error = "插件监听启动失败：" + options.listenEndpoint;
+            return false;
+        }
+        built.serverStarted = true;
+        if (!options.workerEndpoint.empty()) {
+            const PluginRegistrationClient client(
+                {options.workerEndpoint, static_cast<int>(options.registrationTimeout.count())});
+            RegistrationTransport transport;
+            const auto endpoint = options.advertiseEndpoint;
+            transport.registerPlugin = [client, endpoint, status] {
+                return client.RegisterPlugin(status.descriptor, endpoint, status.instanceId, status.instanceName);
+            };
+            transport.heartbeat = [client, endpoint, instanceId = status.instanceId] {
+                return client.PluginHeartbeat(endpoint, instanceId);
+            };
+            RegistrationSessionOptions registration;
+            registration.heartbeatInterval = options.heartbeatInterval;
+            registration.initialRetryBackoff = options.registrationRetryBackoff;
+            built.registration = std::make_unique<RegistrationSession>(registration, std::move(transport));
+            if (!built.registration->Start()) {
+                error = "插件注册维护线程启动失败";
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** @brief 调用期间不持有 App 锁；Runtime 的完成回调可查询 App。 */
+    static bool Close(Components& closing)
+    {
+        if (closing.serverStarted) {
+            closing.server->Stop(0);
+        }
+        if (closing.runtime) {
+            closing.runtime->RequestStop();
+        }
+        if (closing.registration) {
+            closing.registration->Stop();
+            closing.registration.reset();
+        }
+        if (closing.serverStarted) {
+            closing.server->Join();
+        }
+        closing.serverStarted = false;
+        closing.server.reset();
+        closing.rpc.reset();
+        bool clean = true;
+        if (closing.runtime) {
+            clean = closing.runtime->WaitStopped();
+            closing.runtime.reset();
+        }
+        return clean;
+    }
+
+    bool Start(std::string& error)
+    {
+        std::shared_ptr<Transition> starting;
+        std::shared_ptr<PluginShutdown> signal;
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            error.clear();
+            if (state == State::kRunning) {
+                return true;
+            }
+            if (state == State::kStopping) {
+                error = "插件正在停止";
+                return false;
+            }
+            if (state == State::kStarting) {
+                starting = transition;
+                condition.wait(lock, [&starting] { return starting->completed; });
+                error = starting->error;
+                return starting->succeeded;
+            }
+            if (!cleanupSucceeded) {
+                error = "上次实际执行未排空，当前宿主拒绝重启";
+                return false;
+            }
+            starting = std::make_shared<Transition>();
+            auto preparedStop = std::make_shared<Transition>();
+            if (shutdown->Deadline() != std::chrono::steady_clock::time_point::max()) {
+                shutdown = std::make_shared<PluginShutdown>();
+            }
+            signal = shutdown;
+            stopTransition = std::move(preparedStop);
+            transition = starting;
+            state = State::kStarting;
+        }
+        std::unique_ptr<Components> built;
+        bool succeeded = false;
+        bool clean = true;
+        std::string failure;
+        try {
+            built = std::make_unique<Components>();
+            succeeded = Build(*built, signal, failure);
+        } catch (const std::exception& exception) {
+            failure = "插件启动异常：" + std::string(exception.what());
+        } catch (...) {
+            failure = "插件启动发生未知异常";
+        }
+        if (!succeeded && built) {
+            clean = Close(*built);
+            built.reset();
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            components = std::move(built);
+            cleanupSucceeded = clean;
+            state = succeeded ? State::kRunning : State::kStopped;
+            starting->succeeded = succeeded;
+            starting->error = succeeded ? std::string{} : std::move(failure);
+            starting->completed = true;
+            error = starting->error;
+            condition.notify_all();
+        }
+        return succeeded;
+    }
+
+    bool Stop()
+    {
+        std::shared_ptr<Transition> stopping;
+        std::unique_ptr<Components> closing;
+        std::shared_ptr<PluginShutdown> signal;
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            while (state == State::kStarting) {
+                const auto starting = transition;
+                condition.wait(lock, [&starting] { return starting->completed; });
+            }
+            if (state == State::kStopped) {
+                return cleanupSucceeded;
+            }
+            if (state == State::kStopping) {
+                stopping = transition;
+                condition.wait(lock, [&stopping] { return stopping->completed; });
+                return stopping->succeeded;
+            }
+            stopping = stopTransition;
+            transition = stopping;
+            state = State::kStopping;
+            signal = shutdown;
+            closing = std::move(components);
+        }
+        signal->Request(options.shutdownTimeout);
+        const bool clean = Close(*closing);
+        closing.reset();
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            cleanupSucceeded = clean;
+            state = State::kStopped;
+            stopping->succeeded = clean;
+            stopping->completed = true;
+            condition.notify_all();
+        }
+        return clean;
+    }
+
+    PluginProcessOptions options;
+    PluginLoader loader;
+    mutable std::mutex mutex;
+    std::condition_variable condition;
+    State state = State::kStopped;
+    bool cleanupSucceeded = true;
+    std::shared_ptr<Transition> transition;
+    std::shared_ptr<Transition> stopTransition;
+    std::shared_ptr<PluginShutdown> shutdown = std::make_shared<PluginShutdown>();
+    std::unique_ptr<Components> components;
+};
+
+PluginHostApp::PluginHostApp(PluginProcessOptions options, PluginLoader loader)
+    : m_impl(std::make_unique<Impl>(std::move(options), std::move(loader)))
+{
+}
+
+PluginHostApp::~PluginHostApp() = default;
+
+bool PluginHostApp::Start(std::string& error)
+{
+    return m_impl->Start(error);
+}
+
+bool PluginHostApp::Stop()
+{
+    return m_impl->Stop();
+}
+
+bool PluginHostApp::RunUntilAskedToQuit()
+{
+    std::shared_ptr<PluginShutdown> signal;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        if (m_impl->state != Impl::State::kRunning) {
+            return false;
+        }
+        signal = m_impl->shutdown;
+    }
+    while (!brpc::IsAskedToQuit() && !signal->WaitForRequest(std::chrono::milliseconds(50))) {
+    }
+    return !signal->Faulted();
+}
+
+std::optional<PluginHostStatus> PluginHostApp::Status() const
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    if (m_impl->state != Impl::State::kRunning) {
+        return std::nullopt;
+    }
+    return m_impl->components->status;
+}
+
+std::shared_ptr<PluginShutdown> PluginHostApp::ShutdownSignal() const
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    return m_impl->shutdown;
+}
+
+}  // namespace dcp::plugin

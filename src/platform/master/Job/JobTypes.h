@@ -1,0 +1,84 @@
+/** @brief Job 生命周期、冻结执行条件和有限元数据；不存放业务结果字节。 */
+#ifndef DCP_MASTER_JOB_JOB_TYPES_H
+#define DCP_MASTER_JOB_JOB_TYPES_H
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+
+#include "Worker/WorkerTypes.h"
+#include "common/Execution/ExecutionContract.h"
+
+namespace dcp {
+using JobTimePoint = std::chrono::steady_clock::time_point;
+using JobWallTimePoint = std::chrono::system_clock::time_point;
+
+enum class JobState
+{
+    kPending,
+    kRunning,
+    kPublishing,
+    kSucceeded,
+    kFailed,
+    kTimedOut
+};
+enum class JobFailureStage
+{
+    kNone,
+    kExecution,
+    kDeadline,
+    kStorage,
+    kShutdown
+};
+struct JobResultMetadata
+{
+    PayloadSchema schema;
+    std::size_t bytes = 0;
+    execution_contract::ExecutionReceipt receipt;
+    JobTimePoint expiresAt;
+    JobWallTimePoint expiresAtWall;
+};
+struct JobRecord
+{
+    std::string jobId;
+    std::string requestId;
+    PluginSelection selection;
+    PayloadSchema expectedOutput;
+    JobState state = JobState::kPending;
+    JobTimePoint deadline;
+    std::size_t maxResultBytes = 0;
+    std::chrono::milliseconds resultRetention{0};
+    JobWallTimePoint createdAt;
+    JobWallTimePoint updatedAt;
+    std::optional<JobWallTimePoint> finishedAt;
+    std::optional<JobResultMetadata> result;
+    bool resultExpired = false;
+    std::optional<execution_contract::ExecutionCode> executionCode;
+    JobFailureStage failureStage = JobFailureStage::kNone;
+    std::string errorMessage;
+    std::string diagnostics;
+    std::optional<int> externalCode;
+    bool executionMayContinue = false;
+};
+enum class JobStartCode
+{
+    kOk,
+    kInvalidArgument,
+    kNotFound,
+    kUnavailable,
+    kStorageError,
+    kInternalError
+};
+/** @brief 运行时只派发一次；deadline 属于本地稳态时钟，完成通知允许同步执行。 */
+struct JobExecutionPort
+{
+    std::function<void(WorkerDispatchTarget, execution_contract::ExecutionInvocation, JobTimePoint,
+                       execution_contract::ExecutionDone)>
+        execute;
+};
+}  // namespace dcp
+
+#endif  // DCP_MASTER_JOB_JOB_TYPES_H

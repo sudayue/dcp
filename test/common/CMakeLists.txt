@@ -2,13 +2,13 @@
 # 测试通用模块：协议和 YAML 基础读取
 
 set(DCP_COMMON_TEST_INCLUDES
-    ${PROJECT_SOURCE_DIR}/src/common
+    ${PROJECT_SOURCE_DIR}/src/platform/common
 )
 
-dcp_add_gtest(dcp_common_protocol_validation_test
-    SOURCES unit/ProtocolValidationTest.cpp
+dcp_add_gtest(dcp_common_uuid_test
+    SOURCES unit/UuidTest.cpp
     INCLUDES ${DCP_COMMON_TEST_INCLUDES}
-    LIBS dcp::protocol_validation dcp::identity
+    LIBS dcp::identity
 )
 
 dcp_add_gtest(dcp_common_yaml_reader_test
@@ -29,15 +29,11 @@ dcp_add_gtest(dcp_common_log_config_test
     LIBS dcp::log dcp::config
 )
 
-dcp_add_gtest(dcp_common_plugin_identity_test
-    SOURCES unit/PluginIdentityTest.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src
-    LIBS dcp::plugin_identity
-)
+
 
 dcp_add_gtest(dcp_common_execution_contract_test
     SOURCES unit/ExecutionContractTest.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform ${PROJECT_SOURCE_DIR}/src
     LIBS dcp::execution_contract
 )
 
@@ -47,21 +43,25 @@ dcp_add_gtest(dcp_common_json_object_text_test
     LIBS nlohmann_json::nlohmann_json
 )
 
-dcp_add_gtest(dcp_common_protocol_v2_contract_test
-    SOURCES unit/ProtocolV2ContractTest.cpp
-    LIBS
-        dcp_protocol_common_v2
-        dcp_protocol_master_v2
-        dcp_protocol_worker_v2
-        dcp_protocol_plugin_v2
+
+
+
+
+
+
+
+
+
+
+
+
+dcp_add_gtest(dcp_common_plugin_descriptor_test
+    SOURCES unit/PluginDescriptorTest.cpp
+    LIBS dcp::execution_contract
 )
 
-message(STATUS "Common module tests configured:")
-message(STATUS "  - dcp_common_protocol_validation_test (unit)")
-message(STATUS "  - dcp_common_yaml_reader_test (unit)")
-message(STATUS "  - dcp_common_log_config_test (unit)")
-message(STATUS "  - dcp_common_endpoint_test (unit)")
-message(STATUS "  - dcp_common_plugin_identity_test (unit)")
-message(STATUS "  - dcp_common_execution_contract_test (unit)")
-message(STATUS "  - dcp_common_json_object_text_test (unit)")
-message(STATUS "  - dcp_common_protocol_v2_contract_test (unit)")
+dcp_add_gtest(dcp_common_execution_v3_codec_test
+    SOURCES unit/ExecutionV3CodecTest.cpp
+    INCLUDES ${DCP_COMMON_TEST_INCLUDES}
+    LIBS dcp::execution_rpc_codec dcp_protocol_master_v3 dcp_protocol_worker_v3 dcp_protocol_plugin_v3
+)

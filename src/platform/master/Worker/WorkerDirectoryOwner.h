@@ -1,0 +1,19 @@
+/** @brief 由服务和在途预留共享持有的目录同步所有者 */
+#ifndef DCP_MASTER_WORKER_WORKER_DIRECTORY_OWNER_H
+#define DCP_MASTER_WORKER_WORKER_DIRECTORY_OWNER_H
+#include <bthread/mutex.h>
+
+#include "WorkerDirectory.h"
+
+namespace dcp {
+struct WorkerDirectoryOwner
+{
+    explicit WorkerDirectoryOwner(std::chrono::milliseconds timeout)
+        : directory(timeout)
+    {
+    }
+    bthread::Mutex mutex;
+    WorkerDirectory directory;
+};
+}  // namespace dcp
+#endif

@@ -15,10 +15,12 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 MASTER = {"dcp_master", *(f"dcp_master_{layer}" for layer in ("core", "runtime", "rpc", "app"))}
 WORKER = {"dcp_worker", *(f"dcp_worker_{layer}" for layer in ("core", "runtime", "rpc", "app"))}
-PLUGIN = {"dcp_model_host", "dcp_plugin_host", *(f"dcp_plugin_{layer}" for layer in ("runtime", "rpc", "app"))}
+PLUGIN = {"dcp_acoustic_tl", "dcp_model", *(f"dcp_plugin_{layer}" for layer in ("runtime", "rpc", "app"))}
+SDK = {"dcp_acoustic_sdk", "dcp_acoustic_sdk_internal"}
+GENERIC_PLUGIN = {"dcp_plugin_runtime", "dcp_plugin_rpc", "dcp_plugin_app"}
 CORES = {"dcp_master_core", "dcp_worker_core"}
 CORE_TESTS = {target + "_test" for target in CORES}
-REQUIRED = MASTER | WORKER | PLUGIN | CORE_TESTS | {"dcp_standalone", "dcp_standalone_core"}
+REQUIRED = MASTER | WORKER | PLUGIN | SDK | CORE_TESTS | {"dcp_standalone", "dcp_standalone_core"}
 NODE = re.compile(r'"([^"\n]+)"\s*\[\s*label\s*=\s*"((?:\\.|[^"\\])*)"')
 EDGE = re.compile(r'"([^"\n]+)"\s*->\s*"([^"\n]+)"')
 
@@ -66,11 +68,16 @@ def is_rpc(target):
         re.search(r"(^|[^a-z0-9])(brpc|bthread|butil|protobuf|protoc)([^a-z0-9]|$)", lowered) is not None
         or re.fullmatch(r"-l(?:brpc|bthread|butil|protobuf|protobuf-lite)", lowered) is not None
         or re.search(r"(^|/)lib(brpc|bthread|butil|protobuf|protobuf-lite)\.(a|so|dylib)(\.|$)", lowered) is not None
-        or lowered.startswith("dcp_protocol_") and lowered.endswith("_v2")
+        or re.fullmatch(r"dcp_protocol_[a-z0-9_]+_v[0-9]+", lowered) is not None
+        or lowered in {"dcp_execution_rpc_codec", "dcp::execution_rpc_codec"}
     )
 
 
 def forbidden(source, target):
+    if source in SDK and (target in MASTER | WORKER | GENERIC_PLUGIN or target in {"dcp_acoustic_solver", "dcp_acoustic_engine"}):
+        return True
+    if source in MASTER | WORKER | GENERIC_PLUGIN and (target.startswith("dcp_acoustic_") or target.startswith("dcp_environment") or target == "dcp_protocol_acoustic_v1"):
+        return True
     if source in CORES | CORE_TESTS:
         if is_rpc(target) or target.endswith(("_runtime", "_rpc", "_app")):
             return True
@@ -89,7 +96,7 @@ def forbidden(source, target):
 def check_graph(graph):
     """按生产目标身份检查；Standalone 和跨模块测试组合本身不受禁链约束。"""
     errors = [f"缺少必需生产目标：{name}" for name in sorted(REQUIRED - graph.keys())]
-    for source in sorted((MASTER | WORKER | PLUGIN | CORE_TESTS) & graph.keys()):
+    for source in sorted((MASTER | WORKER | PLUGIN | SDK | CORE_TESTS) & graph.keys()):
         pending = deque([(source, [source])])
         visited = {source}
         while pending:

@@ -79,3 +79,30 @@ extern "C" int SolveThrowingStringRef(const std::string& /*input*/, std::string&
 {
     throw std::runtime_error("测试算法异常");
 }
+
+/// cstr：成功返回空结果，验证适配层不会伪装为有效 JSON。
+extern "C" int SolveNullCstr(const char* /*input*/, char** output)
+{
+    *output = nullptr;
+    return 0;
+}
+
+/// cstr：错误返回码携带诊断，内存仍归调用方释放。
+extern "C" int SolveErrorCstr(const char* /*input*/, char** output)
+{
+    *output = ::strdup("{\"diagnostic\":\"test\"}");
+    return 17;
+}
+
+extern "C" int SolveLargeCstr(const char* /*input*/, char** output)
+{
+    *output = ::strdup(std::string(128, 'x').c_str());
+    return 0;
+}
+
+/// 模拟已经写出结果指针后抛异常的 C++ 算法，供泄漏检查使用。
+extern "C" int SolveAllocatedThrowingCstr(const char* /*input*/, char** output)
+{
+    *output = ::strdup("{\"diagnostic\":\"allocated\"}");
+    throw std::runtime_error("分配输出后抛出异常");
+}

@@ -10,44 +10,21 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <vector>
 
 #include <spdlog/spdlog.h>
 
+#include "../support/ExecutionFixture.h"
 #include "Plugin/PluginDirectory.h"
-
-#if __has_include("common/Execution/ExecutionContract.h")
-#include "common/Execution/ExecutionContract.h"
-#define DCP_BENCHMARK_INDEXED_ROUTE_KEY 1
-#else
-#define DCP_BENCHMARK_INDEXED_ROUTE_KEY 0
-#endif
 
 namespace {
 
 using Clock = std::chrono::steady_clock;
 
-#if DCP_BENCHMARK_INDEXED_ROUTE_KEY
-using BenchmarkRouteKey = dcp::execution_contract::RouteKey;
-
-BenchmarkRouteKey MakeBenchmarkRouteKey(std::string_view value)
-{
-    return *BenchmarkRouteKey::Parse(value);
-}
-#else
-using BenchmarkRouteKey = std::string;
-
-BenchmarkRouteKey MakeBenchmarkRouteKey(std::string_view value)
-{
-    return std::string(value);
-}
-#endif
-
 dcp::worker::RegisterPluginCommand MakeCommand(std::size_t instanceNumber, std::int64_t pluginId)
 {
     dcp::worker::RegisterPluginCommand command;
-    command.identity = {{dcp::PluginType::kModel, "", pluginId}, "性能基准模型"};
+    command.descriptor = dcp::test::TestDescriptor("benchmark.model." + std::to_string(pluginId));
     command.instanceId = "instance-" + std::to_string(instanceNumber);
     command.rpcEndpoint = "127.0.0.1:" + std::to_string(10000 + instanceNumber);
     return command;
@@ -91,13 +68,13 @@ int main(int argc, char** argv)
             }
         }
 
-        const BenchmarkRouteKey routeKey = MakeBenchmarkRouteKey("model/1");
+        const auto selection = dcp::test::TestSelection("benchmark.model.1");
         std::vector<std::int64_t> latencies;
         latencies.reserve(iterations);
         std::size_t checksum = 0;
         for (std::size_t iteration = 0; iteration < iterations; ++iteration) {
             const auto startedAt = Clock::now();
-            const auto selected = directory.Select(routeKey);
+            const auto selected = directory.Select(selection, 1, 1);
             const auto finishedAt = Clock::now();
             if (!selected.has_value()) {
                 throw std::runtime_error("性能基准未选中目标实例");

@@ -11,41 +11,18 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <variant>
 #include <vector>
 
 #include <spdlog/spdlog.h>
 
+#include "../support/ExecutionFixture.h"
 #include "Runtime/RuntimeDb.h"
 #include "Worker/WorkerService.h"
-
-#if __has_include("common/Execution/ExecutionContract.h")
-#include "common/Execution/ExecutionContract.h"
-#define DCP_BENCHMARK_INDEXED_ROUTE_KEY 1
-#else
-#define DCP_BENCHMARK_INDEXED_ROUTE_KEY 0
-#endif
 
 namespace {
 
 using Clock = std::chrono::steady_clock;
-
-#if DCP_BENCHMARK_INDEXED_ROUTE_KEY
-using BenchmarkRouteKey = dcp::execution_contract::RouteKey;
-
-BenchmarkRouteKey MakeBenchmarkRouteKey(std::string_view value)
-{
-    return *BenchmarkRouteKey::Parse(value);
-}
-#else
-using BenchmarkRouteKey = std::string;
-
-BenchmarkRouteKey MakeBenchmarkRouteKey(std::string_view value)
-{
-    return std::string(value);
-}
-#endif
 
 std::size_t ParsePositiveSize(const char* value, const char* name)
 {
@@ -81,26 +58,26 @@ int main(int argc, char** argv)
         for (std::size_t workerNumber = 0; workerNumber < totalWorkers; ++workerNumber) {
             const std::string endpoint = "worker-" + std::to_string(workerNumber);
             const std::string instanceId = "instance-" + std::to_string(workerNumber);
-            if (!service.RegisterWorkerV2(endpoint, instanceId, std::numeric_limits<std::uint32_t>::max()).accepted) {
+            if (!service.RegisterWorker(endpoint, instanceId, std::numeric_limits<std::uint32_t>::max()).accepted) {
                 throw std::runtime_error("性能基准 Worker 注册失败");
             }
             const std::int64_t pluginId =
                 workerNumber < routeCandidates ? 1 : static_cast<std::int64_t>(workerNumber - routeCandidates + 2);
             dcp::WorkerPluginReport report;
             report.session = {endpoint, instanceId};
-            report.plugins.push_back({{dcp::PluginType::kModel, "", pluginId}, "性能基准模型"});
-            if (!service.ApplyPluginReport(report).accepted) {
+            report.descriptors.push_back(dcp::test::TestDescriptor("benchmark.model." + std::to_string(pluginId)));
+            if (!service.ApplyReleaseReport(report).accepted) {
                 throw std::runtime_error("性能基准 Plugin 报告失败");
             }
         }
 
-        const BenchmarkRouteKey routeKey = MakeBenchmarkRouteKey("model/1");
+        const auto selection = dcp::test::TestSelection("benchmark.model.1");
         std::vector<std::int64_t> latencies;
         latencies.reserve(iterations);
         std::size_t checksum = 0;
         for (std::size_t iteration = 0; iteration < iterations; ++iteration) {
             const auto startedAt = Clock::now();
-            auto selected = service.ReserveWorker(routeKey);
+            auto selected = service.ReserveWorker(selection, 1, 1);
             const auto finishedAt = Clock::now();
             if (!std::holds_alternative<dcp::WorkerReservation>(selected)) {
                 throw std::runtime_error("性能基准未选中目标 Worker");

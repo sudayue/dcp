@@ -39,6 +39,16 @@ class TargetDependenciesTest(unittest.TestCase):
                     expected = " -> ".join([source, "bridge", target] if transitive else [source, target])
                     self.assertTrue(any(expected in error for error in errors), errors)
 
+    def test_sdk_cannot_link_local_solver_and_platform_cannot_link_acoustic_business(self):
+        for source, dependency in [("dcp_acoustic_sdk", "dcp_acoustic_solver"),
+                                   ("dcp_acoustic_sdk_internal", "dcp_plugin_runtime"),
+                                   ("dcp_master_rpc", "dcp_protocol_acoustic_v1"),
+                                   ("dcp_worker_runtime", "dcp_acoustic_contract"),
+                                   ("dcp_plugin_app", "dcp_environment")]:
+            with self.subTest(source=source, dependency=dependency):
+                self.assertTrue(CHECKER.check_graph(graph_with_edges([(source, "helper"), ("helper", dependency)])))
+        self.assertEqual([], CHECKER.check_graph(graph_with_edges([("dcp_acoustic_tl", "dcp_acoustic_solver")])))
+
     def test_standalone_and_cross_module_tests_are_allowed(self):
         graph = graph_with_edges([
             ("dcp_standalone", "dcp_standalone_core"),
@@ -96,7 +106,8 @@ class TargetDependenciesTest(unittest.TestCase):
         for core in CHECKER.CORES | CHECKER.CORE_TESTS:
             for dependency in ("dcp::brpc", "brpc::brpc", "CONAN_LIB::brpc_brpc_brpc_RELEASE",
                                "/opt/lib/libbrpc.a", "/opt/lib/libprotobuf.so.32", "protobuf::libprotobuf",
-                               "bthread", "butil", "-lbrpc", "-lprotobuf", "dcp_protocol_worker_v2", "dcp_master_runtime",
+                               "bthread", "butil", "-lbrpc", "-lprotobuf", "dcp_protocol_worker_v2", "dcp_protocol_common_v3", "dcp_protocol_plugin_v3",
+                                "dcp_execution_rpc_codec", "dcp_master_runtime",
                                "dcp_worker_rpc", "dcp_plugin_app"):
                 with self.subTest(core=core, dependency=dependency):
                     graph = graph_with_edges([(core, "helper"), ("helper", dependency)])

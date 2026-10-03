@@ -1,0 +1,186 @@
+#include "JobTable.h"
+
+#include <stdexcept>
+#include <utility>
+
+namespace dcp {
+using execution_contract::ExecutionCode;
+using execution_contract::ExecutionOutcome;
+
+JobTable::JobTable(JobTableOptions options)
+    : m_options(std::move(options))
+{
+    const auto maxRetention = std::chrono::hours(24 * 365);
+    if (m_options.resultRetention.count() <= 0 || m_options.resultRetention > maxRetention ||
+        m_options.failureRetention.count() <= 0 || m_options.failureRetention > maxRetention ||
+        m_options.tombstoneRetention.count() <= 0 || m_options.tombstoneRetention > maxRetention ||
+        m_options.maxAdmittedJobs == 0 || m_options.maxErrorMessageBytes == 0 || m_options.maxDiagnosticBytes == 0 ||
+        m_options.cleanupBatchSize == 0) {
+        throw std::invalid_argument("Job 保留期限必须显式配置为正值，期限及元数据容量必须有界");
+    }
+}
+bool JobTable::CreatePendingJob(const std::string& jobId, const execution_contract::ExecutionInvocation& invocation,
+                                const PayloadSchema& expectedOutput, JobTimePoint deadline, JobTimePoint now,
+                                JobWallTimePoint wallNow)
+{
+    if (jobId.empty() || m_jobs.count(jobId) != 0 || m_jobs.size() >= m_options.maxAdmittedJobs || deadline <= now) {
+        return false;
+    }
+    JobRecord record;
+    record.jobId = jobId;
+    record.requestId = invocation.request.requestId;
+    record.selection = execution_contract::MakePluginSelection(invocation);
+    record.expectedOutput = expectedOutput;
+    record.deadline = deadline;
+    record.maxResultBytes = invocation.maxResultBytes;
+    record.resultRetention = m_options.resultRetention;
+    record.createdAt = wallNow;
+    record.updatedAt = wallNow;
+    const auto inserted = m_deadlines.emplace(deadline, jobId);
+    try {
+        m_jobs.emplace(jobId, std::move(record));
+    } catch (...) {
+        m_deadlines.erase(inserted.first);
+        throw;
+    }
+    return true;
+}
+bool JobTable::RemovePendingJob(const std::string& jobId)
+{
+    const auto found = m_jobs.find(jobId);
+    if (found == m_jobs.end() || found->second.state != JobState::kPending) {
+        return false;
+    }
+    m_deadlines.erase({found->second.deadline, jobId});
+    m_jobs.erase(found);
+    return true;
+}
+bool JobTable::MarkRunning(const std::string& jobId, JobTimePoint now, JobWallTimePoint wallNow)
+{
+    const auto found = m_jobs.find(jobId);
+    if (found == m_jobs.end() || found->second.state != JobState::kPending || now >= found->second.deadline) {
+        return false;
+    }
+    found->second.state = JobState::kRunning;
+    found->second.updatedAt = wallNow;
+    return true;
+}
+std::optional<JobRecord> JobTable::BeginCompletion(const std::string& jobId, JobWallTimePoint wallNow)
+{
+    const auto found = m_jobs.find(jobId);
+    if (found == m_jobs.end() ||
+        (found->second.state != JobState::kPending && found->second.state != JobState::kRunning)) {
+        return std::nullopt;
+    }
+    auto record = found->second;
+    found->second.state = JobState::kPublishing;
+    found->second.updatedAt = wallNow;
+    m_deadlines.erase({found->second.deadline, jobId});
+    return record;
+}
+void JobTable::CommitTerminal(JobRecord record, const ExecutionOutcome& outcome,
+                              std::optional<JobResultMetadata> result, JobFailureStage stage, JobTimePoint now,
+                              JobWallTimePoint wallNow)
+{
+    auto expiry = now + m_options.failureRetention;
+    if (result) {
+        expiry = result->expiresAt;
+    }
+    record.state = JobState::kFailed;
+    if (outcome.IsSucceeded()) {
+        record.state = JobState::kSucceeded;
+    } else if (outcome.Code() == ExecutionCode::kTimeout) {
+        record.state = JobState::kTimedOut;
+    }
+    record.executionCode = outcome.Code();
+    record.failureStage = stage;
+    record.errorMessage =
+        outcome.IsSucceeded() ? std::string{} : outcome.Message().substr(0, m_options.maxErrorMessageBytes);
+    record.diagnostics = outcome.Diagnostics().substr(0, m_options.maxDiagnosticBytes);
+    record.externalCode = outcome.ExternalCode();
+    record.executionMayContinue = outcome.ExecutionMayContinue();
+    record.updatedAt = wallNow;
+    record.finishedAt = wallNow;
+    record.result = std::move(result);
+    m_terminal.emplace(expiry, record.jobId);
+    m_deadlines.erase({record.deadline, record.jobId});
+    m_jobs.at(record.jobId) = std::move(record);
+}
+bool JobTable::CompleteJob(const std::string& jobId, const ExecutionOutcome& outcome,
+                           std::optional<JobResultMetadata> result, JobFailureStage stage, JobTimePoint now,
+                           JobWallTimePoint wallNow)
+{
+    const auto found = m_jobs.find(jobId);
+    if (found == m_jobs.end() || found->second.state != JobState::kPublishing ||
+        outcome.IsSucceeded() != result.has_value()) {
+        return false;
+    }
+    CommitTerminal(found->second, outcome, std::move(result), stage, now, wallNow);
+    return true;
+}
+bool JobTable::FailPendingJob(const std::string& jobId, JobTimePoint now, JobWallTimePoint wallNow)
+{
+    const auto found = m_jobs.find(jobId);
+    if (found == m_jobs.end() || found->second.state != JobState::kPending) {
+        return false;
+    }
+    CommitTerminal(found->second, ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Master 停止，任务未派发"),
+                   std::nullopt, JobFailureStage::kShutdown, now, wallNow);
+    return true;
+}
+std::optional<JobRecord> JobTable::FindJob(const std::string& jobId, JobTimePoint now) const
+{
+    const auto found = m_jobs.find(jobId);
+    if (found == m_jobs.end()) {
+        return std::nullopt;
+    }
+    auto record = found->second;
+    if (record.result && now >= record.result->expiresAt) {
+        record.resultExpired = true;
+    }
+    return record;
+}
+std::size_t JobTable::JobCount() const
+{
+    return m_jobs.size();
+}
+JobSweepChange JobTable::Sweep(JobTimePoint now, JobWallTimePoint wallNow)
+{
+    JobSweepChange change;
+    change.releaseResults.reserve(m_options.cleanupBatchSize);
+    std::size_t processed = 0;
+    while (!m_deadlines.empty() && m_deadlines.begin()->first <= now && processed < m_options.cleanupBatchSize) {
+        const auto jobId = m_deadlines.begin()->second;
+        const auto& record = m_jobs.at(jobId);
+        change.releaseResults.push_back(jobId);
+        CommitTerminal(record,
+                       ExecutionOutcome::Failed(ExecutionCode::kTimeout, "Job 已超过接纳时的执行期限", {}, std::nullopt,
+                                                record.state == JobState::kRunning),
+                       std::nullopt, JobFailureStage::kDeadline, now, wallNow);
+        ++change.timedOutJobs;
+        ++processed;
+    }
+    while (!m_terminal.empty() && m_terminal.begin()->first <= now && processed < m_options.cleanupBatchSize) {
+        const auto key = *m_terminal.begin();
+        auto found = m_jobs.find(key.second);
+        auto& record = found->second;
+        if (record.state == JobState::kSucceeded && !record.resultExpired) {
+            change.releaseResults.push_back(key.second);
+            record.resultExpired = true;
+            const auto tombstoneExpiry = key.first + m_options.tombstoneRetention;
+            if (tombstoneExpiry > now) {
+                auto node = m_terminal.extract(m_terminal.begin());
+                node.value().first = tombstoneExpiry;
+                m_terminal.insert(std::move(node));
+                ++processed;
+                continue;
+            }
+        }
+        m_jobs.erase(found);
+        m_terminal.erase(m_terminal.begin());
+        ++change.removedRecords;
+        ++processed;
+    }
+    return change;
+}
+}  // namespace dcp

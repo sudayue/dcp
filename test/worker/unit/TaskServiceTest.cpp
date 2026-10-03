@@ -15,32 +15,33 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
+#include "../../support/AsyncExecution.h"
+#include "../../support/ExecutionFixture.h"
 #include "Plugin/PluginClient.h"
 #include "Plugin/PluginDirectory.h"
 #include "Plugin/PluginService.h"
 #include "Task/TaskService.h"
-#include "plugin_runtime_v2.pb.h"
-#include "../../support/AsyncExecution.h"
+#include "common/Protocol/ExecutionV3Codec.h"
+#include "plugin_runtime_v3.pb.h"
 
 namespace dcp {
 namespace {
 
-class FakePluginRuntime final : public dcp::plugin::v2::PluginRuntimeV2Service
+class FakePluginRuntime final : public dcp::plugin::v3::PluginRuntimeService
 {
 public:
-    void Probe(google::protobuf::RpcController*, const dcp::plugin::v2::ProbeRequest*,
-               dcp::plugin::v2::ProbeResponse* response, google::protobuf::Closure* done) override
+    void Probe(google::protobuf::RpcController*, const dcp::plugin::v3::ProbeRequest*,
+               dcp::plugin::v3::ProbeResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
-        response->set_instance_id("plugin-instance");
-        response->mutable_plugin()->set_type(dcp::common::v2::Plugin::MODEL);
-        response->mutable_plugin()->set_subtype("acoustic");
-        response->mutable_plugin()->set_id(12);
-        response->mutable_plugin()->set_name("Bellhop 声场模型");
+        response->set_protocol_version(3);
+        response->set_instance_id(test::kTestInstanceId);
+        response->set_instance_name("测试实例");
+        protocol::WriteDescriptor(test::TestDescriptor(), response->mutable_plugin());
     }
 
-    void Calculate(google::protobuf::RpcController*, const dcp::plugin::v2::PluginCalculateRequest* request,
-                   dcp::plugin::v2::PluginCalculateResponse* response, google::protobuf::Closure* done) override
+    void Execute(google::protobuf::RpcController*, const execution::v3::ExecuteRequest* request,
+                 execution::v3::ExecuteResponse* response, google::protobuf::Closure* done) override
     {
         brpc::ClosureGuard doneGuard(done);
         {
@@ -49,11 +50,12 @@ public:
             m_condition.notify_all();
             m_condition.wait(lock, [this]() { return !m_blocked; });
         }
-        response->set_success(m_success);
-        response->set_error_code(m_success ? dcp::plugin::v2::PluginCalculateResponse::UNSPECIFIED
-                                           : dcp::plugin::v2::PluginCalculateResponse::EXECUTION_FAILED);
-        response->set_data(request->data());
-        response->set_message(m_success ? "计算成功" : "插件拒绝");
+        auto outcome = m_success ? execution_contract::ExecutionOutcome::Succeeded(request->input().data())
+                                 : execution_contract::ExecutionOutcome::Failed(
+                                       execution_contract::ExecutionCode::kExecutionFailed, "插件拒绝");
+        protocol::WriteOutcome(request->request_id(), test::TestSelection(),
+                               {"echo.output", 1, execution_contract::PayloadEncoding::kProtobuf},
+                               test::kTestInstanceId, std::move(outcome), response);
     }
 
     bool Start()
@@ -112,8 +114,9 @@ protected:
     {
         ASSERT_TRUE(m_runtime.Start());
         worker::RegisterPluginCommand command;
-        command.identity = {{PluginType::kModel, "acoustic", 12}, "Bellhop 声场模型"};
-        command.instanceId = "plugin-instance";
+        command.descriptor = test::TestDescriptor();
+        command.instanceName = "测试实例";
+        command.instanceId = test::kTestInstanceId;
         command.rpcEndpoint = m_runtime.Endpoint();
         ASSERT_TRUE(m_directory.ReplaceVerified(command).IsSuccess());
         m_taskService = std::make_unique<TaskService>(TaskServiceOptions{1}, m_pluginService);
@@ -130,37 +133,44 @@ protected:
     FakePluginRuntime m_runtime;
     PluginDirectory m_directory;
     PluginClient m_client;
-    PluginService m_pluginService{
-        {}, m_directory, [&](worker::PluginTarget target, std::string payload, execution_contract::ExecutionDone done) {
-            m_client.CalculateAsync(std::move(target), std::move(payload), std::move(done));
-        }};
+    PluginService m_pluginService{{},
+                                  m_directory,
+                                  [&](worker::PluginTarget target, execution_contract::ExecutionInvocation invocation,
+                                      worker::TimePoint deadline, execution_contract::ExecutionDone done) {
+                                      m_client.ExecuteAsync(std::move(target), std::move(invocation), deadline,
+                                                            std::move(done));
+                                  }};
     std::unique_ptr<TaskService> m_taskService;
 };
 
-execution_contract::ExecutionCommand Command(std::string_view routeKey, std::string payloadJson)
+execution_contract::ExecutionInvocation Command(std::string_view routeKey, std::string payload)
 {
-    return {*execution_contract::RouteKey::Parse(routeKey), std::move(payloadJson)};
+    return test::TestInvocation(std::move(payload), routeKey == "model/acoustic/12" ? "test.echo" : "test.missing");
+}
+worker::TimePoint Deadline()
+{
+    return worker::TimePoint::clock::now() + std::chrono::seconds(2);
 }
 
 TEST_F(TaskServiceTest, CalculatesThroughSelectedPlugin)
 {
-    const auto result = test::Calculate(*m_taskService, Command("model/acoustic/12", R"({"input":1})"));
+    const auto result = test::Execute(*m_taskService, Command("model/acoustic/12", R"({"input":1})"), Deadline());
     EXPECT_EQ(execution_contract::ExecutionCode::kSucceeded, result.Code());
-    EXPECT_EQ(R"({"input":1})", result.ResultJson());
+    EXPECT_EQ(R"({"input":1})", result.ResultData());
 }
 
-TEST_F(TaskServiceTest, RejectsInvalidInputAndMissingRoute)
+TEST_F(TaskServiceTest, ForwardsOpaqueInputAndRejectsMissingImplementation)
 {
-    EXPECT_EQ(execution_contract::ExecutionCode::kInvalidArgument,
-              test::Calculate(*m_taskService, Command("model/acoustic/12", "[]")).Code());
+    EXPECT_EQ(execution_contract::ExecutionCode::kSucceeded,
+              test::Execute(*m_taskService, Command("model/acoustic/12", "[]"), Deadline()).Code());
     EXPECT_EQ(execution_contract::ExecutionCode::kNotFound,
-              test::Calculate(*m_taskService, Command("model/acoustic/99", "{}")).Code());
+              test::Execute(*m_taskService, Command("model/acoustic/99", "{}"), Deadline()).Code());
 }
 
 TEST_F(TaskServiceTest, MapsPluginBusinessRejection)
 {
     m_runtime.m_success = false;
-    const auto result = test::Calculate(*m_taskService, Command("model/acoustic/12", "{}"));
+    const auto result = test::Execute(*m_taskService, Command("model/acoustic/12", "{}"), Deadline());
     EXPECT_EQ(execution_contract::ExecutionCode::kExecutionFailed, result.Code());
 }
 
@@ -168,30 +178,33 @@ TEST_F(TaskServiceTest, CapacityGateRejectsConcurrentCalculate)
 {
     m_runtime.Block();
     auto first = execution_contract::ExecutionOutcome::Failed(execution_contract::ExecutionCode::kInternal, "未执行");
-    std::thread caller([&]() { first = test::Calculate(*m_taskService, Command("model/acoustic/12", "{}")); });
+    std::thread caller(
+        [&]() { first = test::Execute(*m_taskService, Command("model/acoustic/12", "{}"), Deadline()); });
     ASSERT_TRUE(m_runtime.WaitEntered());
 
-    const auto second = test::Calculate(*m_taskService, Command("model/acoustic/12", "{}"));
+    const auto second = test::Execute(*m_taskService, Command("model/acoustic/12", "{}"), Deadline());
     EXPECT_EQ(execution_contract::ExecutionCode::kUnavailable, second.Code());
-    EXPECT_EQ("Worker 并发容量已满", second.Message());
+    EXPECT_EQ("Worker 未就绪或并发容量已满", second.Message());
     m_runtime.Release();
     caller.join();
     EXPECT_EQ(execution_contract::ExecutionCode::kSucceeded, first.Code());
 }
 
-TEST_F(TaskServiceTest, AcquiresPermitBeforeParsingPayload)
+TEST_F(TaskServiceTest, AcquiresPermitBeforeDispatchAndInputBufferForwarding)
 {
     m_runtime.Block();
     auto first = execution_contract::ExecutionOutcome::Failed(execution_contract::ExecutionCode::kInternal, "未执行");
-    std::thread caller([&]() { first = test::Calculate(*m_taskService, Command("model/acoustic/12", "{}")); });
+    std::thread caller(
+        [&]() { first = test::Execute(*m_taskService, Command("model/acoustic/12", "{}"), Deadline()); });
     ASSERT_TRUE(m_runtime.WaitEntered());
 
     // Permit 已耗尽：即使 payload 超大且非法，也必须是容量拒绝而不是解析结果，
-    // 证明计算槽限流覆盖 DOM 解析阶段（解析发生在取 Permit 之后）
+    // 证明输入转发前先获取并发容量；平台不解析业务字节
     const std::string oversizedInvalidPayload(4 * 1024 * 1024, 'x');
-    const auto rejected = test::Calculate(*m_taskService, Command("model/acoustic/12", oversizedInvalidPayload));
+    const auto rejected =
+        test::Execute(*m_taskService, Command("model/acoustic/12", oversizedInvalidPayload), Deadline());
     EXPECT_EQ(execution_contract::ExecutionCode::kUnavailable, rejected.Code());
-    EXPECT_EQ("Worker 并发容量已满", rejected.Message());
+    EXPECT_EQ("Worker 未就绪或并发容量已满", rejected.Message());
 
     m_runtime.Release();
     caller.join();
@@ -201,7 +214,7 @@ TEST_F(TaskServiceTest, AcquiresPermitBeforeParsingPayload)
 TEST_F(TaskServiceTest, StopWaitsForActiveCalculateAndRejectsLaterCalls)
 {
     m_runtime.Block();
-    std::thread caller([this]() { test::Calculate(*m_taskService, Command("model/acoustic/12", "{}")); });
+    std::thread caller([this]() { test::Execute(*m_taskService, Command("model/acoustic/12", "{}"), Deadline()); });
     ASSERT_TRUE(m_runtime.WaitEntered());
     std::atomic<bool> stopped{false};
     std::thread stopper([&]() {
@@ -214,7 +227,7 @@ TEST_F(TaskServiceTest, StopWaitsForActiveCalculateAndRejectsLaterCalls)
     caller.join();
     stopper.join();
     EXPECT_EQ(execution_contract::ExecutionCode::kUnavailable,
-              test::Calculate(*m_taskService, Command("model/acoustic/12", "{}")).Code());
+              test::Execute(*m_taskService, Command("model/acoustic/12", "{}"), Deadline()).Code());
 }
 
 TEST_F(TaskServiceTest, AsyncReturnKeepsPermitUntilCompletionTail)
@@ -223,15 +236,16 @@ TEST_F(TaskServiceTest, AsyncReturnKeepsPermitUntilCompletionTail)
     std::promise<void> entered;
     std::promise<void> release;
     auto released = release.get_future().share();
-    m_taskService->CalculateAsync(Command("model/acoustic/12", "{}"), [&](execution_contract::ExecutionOutcome result) {
-        EXPECT_TRUE(result.IsSucceeded());
-        entered.set_value();
-        released.wait();
-    });
+    m_taskService->ExecuteAsync(Command("model/acoustic/12", "{}"), Deadline(),
+                                [&](execution_contract::ExecutionOutcome result) {
+                                    EXPECT_TRUE(result.IsSucceeded());
+                                    entered.set_value();
+                                    released.wait();
+                                });
     ASSERT_TRUE(m_runtime.WaitEntered());
     EXPECT_EQ(1U, m_taskService->ActiveTaskCount());
     EXPECT_EQ(execution_contract::ExecutionCode::kUnavailable,
-              test::Calculate(*m_taskService, Command("model/acoustic/12", "{}")).Code());
+              test::Execute(*m_taskService, Command("model/acoustic/12", "{}"), Deadline()).Code());
     m_runtime.Release();
     entered.get_future().wait();
     m_taskService->Close();

@@ -3,11 +3,14 @@
  * @brief RuntimeDb 只写运维投影测试（C09.1-03 schema v3 逻辑投影）
  */
 
-#include <atomic>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <optional>
+#include <poll.h>
 #include <set>
 #include <string>
 #include <thread>
@@ -15,15 +18,13 @@
 #include <vector>
 
 #include <fcntl.h>
-#include <poll.h>
+#include <gtest/gtest.h>
 #include <signal.h>
+#include <sqlite3.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include <gtest/gtest.h>
-#include <sqlite3.h>
-
-#include "Plugin/PluginIdentity.h"
+#include "../../support/ExecutionFixture.h"
 #include "Runtime/RuntimeDb.h"
 
 namespace dcp {
@@ -130,23 +131,20 @@ protected:
 
     static WorkerRuntimeRow MakeWorker(const std::string& endpoint, std::uint64_t sequence)
     {
-        return {endpoint, sequence};
+        return {endpoint, sequence, "test-worker-instance"};
     }
 
-    static PluginRuntimeRow MakePlugin(std::int64_t id, std::string subtype = "acoustic")
+    static PluginDescriptor MakePlugin(std::int64_t id)
     {
-        PluginRuntimeRow plugin;
-        plugin.type = PluginType::kModel;
-        plugin.subtype = std::move(subtype);
-        plugin.id = id;
-        plugin.name = "模型" + std::to_string(id);
+        auto plugin = test::TestDescriptor("test.model." + std::to_string(id));
+        plugin.displayName = "模型" + std::to_string(id);
         return plugin;
     }
 
     std::filesystem::path m_dbPath;
 };
 
-TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionThree)
+TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionFive)
 {
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
@@ -154,7 +152,7 @@ TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionThree)
 
     ReadOnlyDb reader(m_dbPath);
     ASSERT_TRUE(reader.IsOpen());
-    EXPECT_EQ(3, reader.Int64("PRAGMA user_version"));
+    EXPECT_EQ(5, reader.Int64("PRAGMA user_version"));
     EXPECT_EQ(getpid(), reader.Int64("SELECT owner_pid FROM runtime_meta WHERE singleton=1"));
     EXPECT_EQ("master", reader.Text("SELECT mode FROM runtime_meta WHERE singleton=1"));
     EXPECT_EQ(0, reader.Int64("SELECT ready FROM runtime_meta WHERE singleton=1"));
@@ -163,7 +161,7 @@ TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionThree)
     EXPECT_FALSE(db.IsAvailable());
 }
 
-TEST_F(RuntimeDbTest, SchemaV3ColumnsAreFrozenAndLogical)
+TEST_F(RuntimeDbTest, SchemaIncludesCompleteReleaseAndIndependentCapacityProfiles)
 {
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
@@ -171,9 +169,11 @@ TEST_F(RuntimeDbTest, SchemaV3ColumnsAreFrozenAndLogical)
     ReadOnlyDb reader(m_dbPath);
     const auto workerColumns = reader.ColumnNames("worker_runtime");
     const auto pluginColumns = reader.ColumnNames("plugin_runtime");
-    EXPECT_EQ((std::set<std::string>{"worker_endpoint", "projection_sequence", "status"}),
+    EXPECT_EQ((std::set<std::string>{"worker_endpoint", "projection_sequence", "status", "worker_instance_id"}),
               std::set(workerColumns.begin(), workerColumns.end()));
-    EXPECT_EQ((std::set<std::string>{"worker_endpoint", "type", "subtype", "id", "name"}),
+    EXPECT_EQ((std::set<std::string>{"worker_endpoint", "plugin_id", "version", "package_digest", "profile_index",
+                                     "display_name", "source", "adapter", "operations_json", "max_running",
+                                     "max_queued", "max_queued_bytes", "max_input_bytes", "max_result_bytes"}),
               std::set(pluginColumns.begin(), pluginColumns.end()));
 }
 
@@ -201,49 +201,49 @@ TEST_F(RuntimeDbTest, RegistrationCreatesOfflineWorker)
     EXPECT_EQ(1, reader.Int64("SELECT projection_sequence FROM worker_runtime WHERE worker_endpoint='worker-a'"));
 }
 
-TEST_F(RuntimeDbTest, ProjectPluginsReplacesFullLogicalSet)
+TEST_F(RuntimeDbTest, ProjectDescriptorsReplacesFullLogicalSet)
 {
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
     ASSERT_TRUE(db.ProjectWorker(MakeWorker("worker-a", 1)));
-    ASSERT_TRUE(db.ProjectPlugins(MakeWorker("worker-a", 2), {MakePlugin(1), MakePlugin(2)}));
+    ASSERT_TRUE(db.ProjectDescriptors(MakeWorker("worker-a", 2), {MakePlugin(1), MakePlugin(2)}));
 
     {
         ReadOnlyDb reader(m_dbPath);
         EXPECT_EQ("ONLINE", reader.Text("SELECT status FROM worker_runtime WHERE worker_endpoint='worker-a'"));
         EXPECT_EQ(2, reader.Int64("SELECT projection_sequence FROM worker_runtime WHERE worker_endpoint='worker-a'"));
         EXPECT_EQ(2, reader.Int64("SELECT COUNT(*) FROM plugin_runtime WHERE worker_endpoint='worker-a'"));
-        EXPECT_EQ("model", reader.Text("SELECT type FROM plugin_runtime WHERE id=1"));
-        EXPECT_EQ("acoustic", reader.Text("SELECT subtype FROM plugin_runtime WHERE id=1"));
-        EXPECT_EQ("模型1", reader.Text("SELECT name FROM plugin_runtime WHERE id=1"));
+        EXPECT_EQ("builtin", reader.Text("SELECT source FROM plugin_runtime WHERE plugin_id='test.model.1'"));
+        EXPECT_EQ("1.0", reader.Text("SELECT version FROM plugin_runtime WHERE plugin_id='test.model.1'"));
+        EXPECT_EQ("模型1", reader.Text("SELECT display_name FROM plugin_runtime WHERE plugin_id='test.model.1'"));
     }
 
-    ASSERT_TRUE(db.ProjectPlugins(MakeWorker("worker-a", 3), {MakePlugin(3)}));
+    ASSERT_TRUE(db.ProjectDescriptors(MakeWorker("worker-a", 3), {MakePlugin(3)}));
     ReadOnlyDb reader(m_dbPath);
     EXPECT_EQ(1, reader.Int64("SELECT COUNT(*) FROM plugin_runtime WHERE worker_endpoint='worker-a'"));
-    EXPECT_EQ(3, reader.Int64("SELECT id FROM plugin_runtime WHERE worker_endpoint='worker-a'"));
+    EXPECT_EQ("test.model.3", reader.Text("SELECT plugin_id FROM plugin_runtime WHERE worker_endpoint='worker-a'"));
 }
 
 TEST_F(RuntimeDbTest, StaleSequenceProjectionIsNoOp)
 {
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
-    ASSERT_TRUE(db.ProjectPlugins(MakeWorker("worker-a", 2), {MakePlugin(1)}));
+    ASSERT_TRUE(db.ProjectDescriptors(MakeWorker("worker-a", 2), {MakePlugin(1)}));
 
-    ASSERT_TRUE(db.ProjectPlugins(MakeWorker("worker-a", 1), {MakePlugin(9)}));
+    ASSERT_TRUE(db.ProjectDescriptors(MakeWorker("worker-a", 1), {MakePlugin(9)}));
 
     ReadOnlyDb reader(m_dbPath);
     EXPECT_EQ("ONLINE", reader.Text("SELECT status FROM worker_runtime WHERE worker_endpoint='worker-a'"));
     EXPECT_EQ(2, reader.Int64("SELECT projection_sequence FROM worker_runtime WHERE worker_endpoint='worker-a'"));
     EXPECT_EQ(1, reader.Int64("SELECT COUNT(*) FROM plugin_runtime WHERE worker_endpoint='worker-a'"));
-    EXPECT_EQ(1, reader.Int64("SELECT id FROM plugin_runtime WHERE worker_endpoint='worker-a'"));
+    EXPECT_EQ("test.model.1", reader.Text("SELECT plugin_id FROM plugin_runtime WHERE worker_endpoint='worker-a'"));
 }
 
 TEST_F(RuntimeDbTest, ProjectOfflineKeepsWorkerRowAndDeletesPluginRows)
 {
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
-    ASSERT_TRUE(db.ProjectPlugins(MakeWorker("worker-a", 1), {MakePlugin(1)}));
+    ASSERT_TRUE(db.ProjectDescriptors(MakeWorker("worker-a", 1), {MakePlugin(1)}));
     ASSERT_TRUE(db.ProjectOffline(MakeWorker("worker-a", 2)));
 
     ReadOnlyDb reader(m_dbPath);
@@ -257,29 +257,25 @@ TEST_F(RuntimeDbTest, ProjectOfflineKeepsWorkerRowAndDeletesPluginRows)
     EXPECT_EQ(0, reader.Int64("SELECT COUNT(*) FROM plugin_runtime WHERE worker_endpoint='worker-a'"));
 }
 
-TEST_F(RuntimeDbTest, PluginTypeTextUsesUnifiedMapping)
+TEST_F(RuntimeDbTest, SourceIndicatesOriginAndAdapterOnly)
 {
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
-
-    PluginRuntimeRow host = MakePlugin(7, "");
-    host.type = PluginType::kHost;
-    host.subtype = "";
-    ASSERT_TRUE(db.ProjectPlugins(MakeWorker("worker-a", 1), {MakePlugin(1), host}));
-
+    auto external = MakePlugin(7);
+    external.source = PluginSource::kExternal;
+    external.adapter = "model";
+    ASSERT_TRUE(db.ProjectDescriptors(MakeWorker("worker-a", 1), {MakePlugin(1), external}));
     ReadOnlyDb reader(m_dbPath);
-    EXPECT_EQ("model", reader.Text("SELECT type FROM plugin_runtime WHERE id=1"));
-    EXPECT_EQ("host", reader.Text("SELECT type FROM plugin_runtime WHERE id=7"));
-    EXPECT_EQ(PluginType::kModel, ParsePluginType("model").value());
-    EXPECT_EQ(PluginType::kHost, ParsePluginType("host").value());
-    EXPECT_EQ(reader.Text("SELECT type FROM plugin_runtime WHERE id=1"), PluginTypeName(PluginType::kModel));
+    EXPECT_EQ("builtin", reader.Text("SELECT source FROM plugin_runtime WHERE plugin_id='test.model.1'"));
+    EXPECT_EQ("external", reader.Text("SELECT source FROM plugin_runtime WHERE plugin_id='test.model.7'"));
+    EXPECT_EQ("model", reader.Text("SELECT adapter FROM plugin_runtime WHERE plugin_id='test.model.7'"));
 }
 
 TEST_F(RuntimeDbTest, PathAliasesRejectSecondOwnerWithoutChangingProjection)
 {
     RuntimeDb first(MakeOptions());
     ASSERT_EQ(RuntimeDbInitResult::kReady, first.Initialize(getpid()));
-    ASSERT_TRUE(first.ProjectPlugins(MakeWorker("worker-a", 1), {MakePlugin(7)}));
+    ASSERT_TRUE(first.ProjectDescriptors(MakeWorker("worker-a", 1), {MakePlugin(7)}));
     ASSERT_TRUE(first.SetReady(true));
     const auto alias = m_dbPath.string() + ".alias";
     std::filesystem::create_symlink(m_dbPath, alias);
@@ -292,7 +288,7 @@ TEST_F(RuntimeDbTest, PathAliasesRejectSecondOwnerWithoutChangingProjection)
         EXPECT_EQ(getpid(), reader.Int64("SELECT owner_pid FROM runtime_meta"));
         EXPECT_EQ(1, reader.Int64("SELECT ready FROM runtime_meta"));
         EXPECT_EQ(1, reader.Int64("SELECT COUNT(*) FROM worker_runtime"));
-        EXPECT_EQ(7, reader.Int64("SELECT id FROM plugin_runtime"));
+        EXPECT_EQ("test.model.7", reader.Text("SELECT plugin_id FROM plugin_runtime"));
     }
     std::filesystem::remove(alias);
 }
@@ -387,7 +383,7 @@ TEST_F(RuntimeDbTest, RestartRemovesStaleProjection)
     {
         RuntimeDb first(MakeOptions());
         ASSERT_EQ(RuntimeDbInitResult::kReady, first.Initialize(getpid()));
-        ASSERT_TRUE(first.ProjectPlugins(MakeWorker("worker-old", 1), {MakePlugin(1)}));
+        ASSERT_TRUE(first.ProjectDescriptors(MakeWorker("worker-old", 1), {MakePlugin(1)}));
         ASSERT_TRUE(first.SetReady(true));
     }
 
@@ -409,7 +405,7 @@ TEST_F(RuntimeDbTest, ConcurrentProjectionsRemainWholeTransactions)
     std::vector<std::thread> threads;
     for (std::int64_t id = 1; id <= 8; ++id) {
         threads.emplace_back([&, id]() {
-            if (!db.ProjectPlugins(MakeWorker("worker-a", static_cast<std::uint64_t>(id + 1)), {MakePlugin(id)})) {
+            if (!db.ProjectDescriptors(MakeWorker("worker-a", static_cast<std::uint64_t>(id + 1)), {MakePlugin(id)})) {
                 allSucceeded.store(false, std::memory_order_release);
             }
         });
@@ -421,7 +417,7 @@ TEST_F(RuntimeDbTest, ConcurrentProjectionsRemainWholeTransactions)
     EXPECT_TRUE(allSucceeded.load(std::memory_order_acquire));
     ReadOnlyDb reader(m_dbPath);
     EXPECT_EQ(1, reader.Int64("SELECT COUNT(*) FROM plugin_runtime WHERE worker_endpoint='worker-a'"));
-    EXPECT_EQ(8, reader.Int64("SELECT id FROM plugin_runtime WHERE worker_endpoint='worker-a'"));
+    EXPECT_EQ("test.model.8", reader.Text("SELECT plugin_id FROM plugin_runtime WHERE worker_endpoint='worker-a'"));
     EXPECT_EQ(9, reader.Int64("SELECT projection_sequence FROM worker_runtime WHERE worker_endpoint='worker-a'"));
 }
 
@@ -466,10 +462,75 @@ TEST_F(RuntimeDbTest, OpenFailureAndOperationsAfterCloseAreSafe)
     db.Close();
     EXPECT_FALSE(db.SetReady(true));
     EXPECT_FALSE(db.ProjectWorker(MakeWorker("worker-a", 1)));
-    EXPECT_FALSE(db.ProjectPlugins(MakeWorker("worker-a", 2), {MakePlugin(1)}));
+    EXPECT_FALSE(db.ProjectDescriptors(MakeWorker("worker-a", 2), {MakePlugin(1)}));
     EXPECT_FALSE(db.ProjectOffline(MakeWorker("worker-a", 2)));
 
     std::filesystem::remove(parentFile);
+}
+
+TEST_F(RuntimeDbTest, DescriptorProfilesRemainIndependentAndRetainFullReleaseAndOperation)
+{
+    RuntimeDb db(MakeOptions());
+    ASSERT_EQ(db.Initialize(getpid()), RuntimeDbInitResult::kReady);
+    PluginDescriptor first;
+    first.pluginId = "test.echo";
+    first.displayName = "字节计算";
+    first.version = "1.0";
+    first.packageDigest.assign(64, 'a');
+    first.operations = {{"echo.copy", {"echo.input", 1}, {"echo.output", 1}}};
+    first.limits.maxInputBytes = 16;
+    first.limits.maxResultBytes = 4096;
+    auto second = first;
+    second.limits.maxInputBytes = 1024;
+    second.limits.maxResultBytes = 16;
+    ASSERT_TRUE(db.ProjectDescriptors({"worker-a", 1, "worker-instance-a"}, {first, second}));
+    ReadOnlyDb reader(m_dbPath);
+    EXPECT_EQ(reader.Text("SELECT worker_instance_id FROM worker_runtime"), "worker-instance-a");
+    EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM plugin_runtime"), 2);
+    EXPECT_EQ(reader.Text("SELECT plugin_id FROM plugin_runtime WHERE profile_index=0"), "test.echo");
+    EXPECT_EQ(reader.Text("SELECT version FROM plugin_runtime WHERE profile_index=0"), "1.0");
+    EXPECT_EQ(reader.Text("SELECT package_digest FROM plugin_runtime WHERE profile_index=0"), first.packageDigest);
+    EXPECT_EQ(reader.Text("SELECT source FROM plugin_runtime WHERE profile_index=0"), "builtin");
+    EXPECT_EQ(reader.Int64("SELECT max_input_bytes FROM plugin_runtime WHERE profile_index=0"), 16);
+    EXPECT_EQ(reader.Int64("SELECT max_result_bytes FROM plugin_runtime WHERE profile_index=1"), 16);
+    EXPECT_EQ(reader.Text("SELECT json_extract(operations_json, '$[0].input.id') FROM plugin_runtime LIMIT 1"),
+              "echo.input");
+    EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM plugin_runtime"), 2);
+    ASSERT_TRUE(db.ProjectDescriptors({"worker-a", 1, "old-instance"}, {}));
+    EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM plugin_runtime"), 2);
+    EXPECT_EQ(reader.Text("SELECT worker_instance_id FROM worker_runtime"), "worker-instance-a");
+    ASSERT_TRUE(db.ProjectOffline({"worker-a", 2, "worker-instance-a"}));
+    EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM plugin_runtime"), 0);
+    EXPECT_EQ(reader.Text("SELECT status FROM worker_runtime"), "OFFLINE");
+}
+
+TEST_F(RuntimeDbTest, FailedDescriptorWriteRollsBackWorkerAndEntireProfileSnapshot)
+{
+    RuntimeDb db(MakeOptions());
+    ASSERT_EQ(db.Initialize(getpid()), RuntimeDbInitResult::kReady);
+    PluginDescriptor valid;
+    valid.pluginId = "test.echo";
+    valid.displayName = "原数据";
+    valid.version = "1.0";
+    valid.packageDigest.assign(64, 'a');
+    valid.operations = {{"echo.copy", {"echo.input", 1}, {"echo.output", 1}}};
+    ASSERT_TRUE(db.ProjectDescriptors({"worker-a", 1, "original-instance"}, {valid}));
+    sqlite3* rawDatabase = nullptr;
+    ASSERT_EQ(sqlite3_open(m_dbPath.c_str(), &rawDatabase), SQLITE_OK);
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> writer(rawDatabase, &sqlite3_close);
+    ASSERT_EQ(sqlite3_exec(writer.get(),
+                           "CREATE TRIGGER reject_profile BEFORE INSERT ON plugin_runtime "
+                           "WHEN NEW.display_name='模拟写入失败' BEGIN SELECT RAISE(ABORT,'模拟写入失败'); END;",
+                           nullptr, nullptr, nullptr),
+              SQLITE_OK);
+    auto invalid = valid;
+    invalid.displayName = "模拟写入失败";
+    EXPECT_FALSE(db.ProjectDescriptors({"worker-a", 2, "replacement-instance"}, {valid, invalid}));
+    ReadOnlyDb reader(m_dbPath);
+    EXPECT_EQ(reader.Int64("SELECT projection_sequence FROM worker_runtime"), 1);
+    EXPECT_EQ(reader.Text("SELECT worker_instance_id FROM worker_runtime"), "original-instance");
+    EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM plugin_runtime"), 1);
+    EXPECT_EQ(reader.Text("SELECT display_name FROM plugin_runtime"), "原数据");
 }
 
 }  // namespace

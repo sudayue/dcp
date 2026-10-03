@@ -1,11 +1,16 @@
-# src — 源码根目录
+# src — 源码装配入口
 
-| 子目录 | 说明 |
+| 目录 | 职责 |
 |---|---|
-| [common/](common/) | Proto、配置读取、日志、身份与协议校验等基础能力 |
-| [master/](master/) | HTTP、Job 编排、Worker 状态与南向 RPC |
-| [worker/](worker/) | Plugin 注册/心跳、任务执行与 Master 会话 |
-| [plugins/](plugins/) | Plugin Runtime、内部合同、ModelHost 与 PluginHost |
-| [standalone/](standalone/) | 组合正式 `MasterApp` 与 `WorkerApp` 的单机入口 |
+| platform/common | 通用执行合同、插件描述、协议、配置、日志、身份和网络工具 |
+| platform/master / worker | Job 编排和实例目录/异步转发 |
+| platform/plugin | 通用执行器、Runtime、RPC、身份解析和 PluginHostApp |
+| platform/standalone | 组合正式 MasterApp 与 WorkerApp，仍走 localhost RPC |
+| modules/environment | NetCDF 局部读取、显式布局、采样与文件身份 |
+| modules/acoustic | 断面合同/编码、声学准备、内存求解和数值后处理 |
+| plugins/Builtin/acoustic_tl | 框架自实现的 TL 插件进程 |
+| plugins/External/Model | 原 Model 包格式和动态库 ABI 的接入进程 |
+| sdk/acoustic | 面向调用方的阻塞 C++ SDK，DCP Job 协调与汇总 |
 
-执行链、依赖方向和状态边界见 [系统架构](../docs/architecture.md)。
+公开头位于 include/dcp/acoustic。SDK 不链接求解器，平台和通用框架不链接声场/环境业务。
+源码层次和生命周期见 [系统架构](../docs/architecture.md)。

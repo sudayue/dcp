@@ -20,7 +20,7 @@ MODE="${1:-debug}"
 CUSTOM_PORT="${2:-}"
 
 BUILD_DIR="${ROOT_DIR}/build/${MODE}"
-STANDALONE_BIN="${BUILD_DIR}/src/standalone/dcp_standalone"
+STANDALONE_BIN="${BUILD_DIR}/src/platform/standalone/dcp_standalone"
 
 if [[ ! -f "${STANDALONE_BIN}" ]]; then
     echo "[run-standalone] ERROR: dcp_standalone not found at ${STANDALONE_BIN}"

@@ -1,0 +1,64 @@
+/** @file PluginHostApp.h
+ * @brief 组合执行器、Runtime、RPC 和注册会话的唯一宿主生命周期。
+ */
+#ifndef DCP_PLUGIN_APP_PLUGIN_HOST_APP_H
+#define DCP_PLUGIN_APP_PLUGIN_HOST_APP_H
+
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+
+#include "PluginProcessOptions.h"
+#include "common/Plugin/PluginDescriptor.h"
+#include "plugin/PluginExecutor.h"
+#include "plugin/Runtime/PluginShutdown.h"
+
+namespace dcp::plugin {
+
+/** @brief 具体加载器交付的有效实现描述与独占执行器。 */
+struct LoadedPlugin
+{
+    PluginDescriptor descriptor;
+    std::unique_ptr<PluginExecutor> executor;
+};
+
+/** @brief 当前已启动进程的发布及实例事实；不参与外部 Model ABI。 */
+struct PluginHostStatus
+{
+    PluginDescriptor descriptor;
+    std::string instanceId;
+    std::string instanceName;
+};
+
+/** @brief 初始化资源的拥有型回调；失败填写 error，不得重入本 App 的 Start/Stop。 */
+using PluginLoader = std::function<std::optional<LoadedPlugin>(std::string& error)>;
+
+/** @brief Main 选择具体加载器；本类不扫描包、不拉起其他进程、不识别算法 ABI。 */
+class PluginHostApp final
+{
+public:
+    PluginHostApp(PluginProcessOptions options, PluginLoader loader);
+    ~PluginHostApp();
+
+    PluginHostApp(const PluginHostApp&) = delete;
+    PluginHostApp& operator=(const PluginHostApp&) = delete;
+
+    /** @brief 启动、失败回滚且幂等；停止正在进行时返回失败，成功时清空 error。 */
+    bool Start(std::string& error);
+    /** @brief 关闭接纳并排空 RPC/算法；回调不得调用本方法或销毁 App，排空失败后拒绝重启。 */
+    bool Stop();
+    /** @brief 等待进程退出请求或运行时故障，不持有生命周期锁。 */
+    bool RunUntilAskedToQuit();
+    /** @brief 返回当前启动状态副本，未运行时为 std::nullopt。 */
+    std::optional<PluginHostStatus> Status() const;
+    /** @brief 首次启动前取得停止信号供退出保障持有；重启会更换信号，调用方应更新保障。 */
+    std::shared_ptr<PluginShutdown> ShutdownSignal() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> m_impl;
+};
+
+}  // namespace dcp::plugin
+#endif  // DCP_PLUGIN_APP_PLUGIN_HOST_APP_H

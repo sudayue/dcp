@@ -50,7 +50,7 @@ class VerifyContractTest(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(VERIFY.VerificationError):
                 VERIFY.source_file(path)
         outside_link = self.root / "src/Escape.cpp"
-        outside_link.symlink_to(ROOT / "src/common/Net/Endpoint.cpp")
+        outside_link.symlink_to(ROOT / "src/platform/common/Net/Endpoint.cpp")
         with self.assertRaises(VERIFY.VerificationError):
             VERIFY.source_file(outside_link)
 
@@ -59,12 +59,14 @@ class VerifyContractTest(unittest.TestCase):
             with self.assertRaises(VERIFY.VerificationError):
                 VERIFY.select_files(files, all_files)
 
-    def test_all_uses_only_tracked_sources_and_handles_spaces(self):
+    def test_all_includes_new_public_sources_ignores_deleted_and_handles_spaces(self):
         spaced = self.write("test/With Space/WidgetTest.cpp", "")
-        catalog = b"src/Module/Widget.cpp\0test/With Space/WidgetTest.cpp\0src/Generated.pb.cc\0src/README.md\0"
+        public = self.write("include/dcp/acoustic/Client.h", "")
+        example = self.write("examples/Use.cpp", "")
+        catalog = b"src/Module/Widget.cpp\0test/With Space/WidgetTest.cpp\0src/Generated.pb.cc\0src/README.md\0src/Deleted.cpp\0include/dcp/acoustic/Client.h\0examples/Use.cpp\0"
         with mock.patch.object(VERIFY, "run", return_value=mock.Mock(stdout=catalog)) as runner:
-            self.assertEqual(VERIFY.select_files([], True), [self.source, spaced])
-            self.assertEqual(runner.call_args.args[0], ["git", "ls-files", "-z", "--", "src", "test", "plugins"])
+            self.assertEqual(VERIFY.select_files([], True), [self.source, spaced, public, example])
+            self.assertEqual(runner.call_args.args[0], ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "src", "test", "plugins", "include", "examples"])
 
     def test_tidy_requires_real_database_entry_and_rejects_header(self):
         with self.assertRaises(VERIFY.VerificationError):

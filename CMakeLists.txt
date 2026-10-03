@@ -85,42 +85,13 @@ message(STATUS "DCP_TARGET_ARCH=${DCP_TARGET_ARCH}")
 # 业务代码按模块拆分在 src 子目录下管理。
 add_subdirectory(src)
 
+include(DcpInstall)
+
 # 提前定义 BUILD_TESTING，使测试构建可加入真实进程插件夹具。
 include(CTest)
 
-# 按需构建源码插件，默认不构建；通过 -DDCP_PLUGIN_DIRECTORIES 指定。
-#
-# 仅支持传统 per-plugin CMakeLists.txt 模式（如 bellhop、demo_model）。
-# ZIP 算法包（仅 model_info.json + 预编译算法 .so）不经 CMake 构建，运行时由
-# dcp_model_host --model_dir <dir> 直接加载。
-#
-# 示例:
-#   cmake -DDCP_PLUGIN_DIRECTORIES="plugins/bellhop" ..
-#   cmake -DDCP_PLUGIN_DIRECTORIES="plugins/bellhop;plugins/demo_model" ..
-
-set(DCP_PLUGIN_DIRECTORIES "" CACHE STRING
-    "Semicolon-separated plugin directories to build (e.g. plugins/bellhop;plugins/demo_model)")
-set(DCP_E2E_PLUGIN_DIRECTORY "plugins/demo_model")
-if(BUILD_TESTING AND NOT DCP_E2E_PLUGIN_DIRECTORY IN_LIST DCP_PLUGIN_DIRECTORIES)
-    list(APPEND DCP_PLUGIN_DIRECTORIES "${DCP_E2E_PLUGIN_DIRECTORY}")
-    set(DCP_E2E_PLUGIN_AUTOMATIC TRUE)
-endif()
-foreach(plugin_dir IN LISTS DCP_PLUGIN_DIRECTORIES)
-    set(plugin_path "${CMAKE_SOURCE_DIR}/${plugin_dir}")
-    # 有 CMakeLists.txt → 传统模式（如 bellhop）
-    if(EXISTS "${plugin_path}/CMakeLists.txt")
-        message(STATUS "Building plugin (traditional): ${plugin_dir}")
-        if(DCP_E2E_PLUGIN_AUTOMATIC AND plugin_dir STREQUAL DCP_E2E_PLUGIN_DIRECTORY)
-            # 自动加入的端到端夹具仅在对应测试目标需要时构建。
-            add_subdirectory("${plugin_path}" EXCLUDE_FROM_ALL)
-        else()
-            add_subdirectory("${plugin_path}")
-        endif()
-    else()
-        message(WARNING "Skipping ${plugin_dir}: no CMakeLists.txt found "
-                        "(ZIP packages are run via dcp_model_host, not built)")
-    endif()
-endforeach()
+# 内置实现和外部 Model 适配器由 src/plugins 的明确构建目标提供。
+# Model 原始算法包在运行时加载，不作为 DCP 框架源码构建。
 
 # 检查是否启用了测试构建选项
 if(BUILD_TESTING)

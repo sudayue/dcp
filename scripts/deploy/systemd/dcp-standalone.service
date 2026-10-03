@@ -1,27 +1,15 @@
 [Unit]
-Description=DCP Standalone (Master + Worker 同进程)
-Documentation=https://github.com/your-org/dcp
-After=network.target network-online.target
-Wants=network-online.target
+Description=DCP standalone
+After=network.target
 Conflicts=dcp-master.service dcp-worker.service
-StartLimitIntervalSec=60s
-StartLimitBurst=5
 
 [Service]
 Type=simple
-User=@DCP_USER@
-Group=@DCP_GROUP@
 WorkingDirectory=@PREFIX@
-Environment="LD_LIBRARY_PATH=@PREFIX@/lib"
-ExecStart=@PREFIX@/bin/start.sh standalone --foreground
+ExecStart="@PREFIX@/bin/dcpctl" start standalone --foreground
+KillMode=control-group
+TimeoutStopSec=15
 Restart=on-failure
-RestartSec=5s
-KillMode=mixed
-KillSignal=SIGTERM
-TimeoutStopSec=30s
-StandardOutput=journal
-StandardError=journal
-SyslogIdentifier=dcp-standalone
 NoNewPrivileges=true
 PrivateTmp=true
 

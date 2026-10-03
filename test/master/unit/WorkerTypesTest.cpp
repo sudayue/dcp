@@ -63,7 +63,8 @@ TEST(JobTypes, JobRecordDefaultState)
 {
     JobRecord record;
     EXPECT_EQ(record.state, JobState::kPending);
-    EXPECT_EQ(record.progressPercent, 0U);
+    EXPECT_FALSE(record.result);
+    EXPECT_FALSE(record.resultExpired);
     EXPECT_FALSE(record.finishedAt.has_value());
 }
 

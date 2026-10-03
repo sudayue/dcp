@@ -1,0 +1,11 @@
+# 路径相对 DCP 安装根；将 example.yaml 复制为唯一实例名的 YAML 后调整端点。
+instance_name: acoustic_tl_node01
+plugin_db: db/plugin.db
+listen_endpoint: 127.0.0.1:8730
+advertise_endpoint: 127.0.0.1:8730
+worker_endpoint: 127.0.0.1:8720
+rpc_threads: 4
+execution_timeout_ms: 120000
+shutdown_timeout_ms: 5000
+log_file: logs/plugins/acoustic_tl_node01.log
+solver_threads: 1

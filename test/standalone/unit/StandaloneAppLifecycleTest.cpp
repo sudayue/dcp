@@ -6,13 +6,14 @@
  * ready 发布；以及故障注入下的逆序回滚与资源释放。
  */
 
+#include <filesystem>
 #include <string>
 
 #include <gtest/gtest.h>
 #include <httplib.h>
 
-#include "PortUtils.h"
 #include "App/StandaloneApp.h"
+#include "PortUtils.h"
 
 namespace dcp {
 namespace {
@@ -34,13 +35,19 @@ protected:
         // 测试进程持有，导致 Worker 绑定失败
         options.workerEndpoint = "127.0.0.1:" + std::to_string(m_workerPort);
         options.pluginRuntimeDatabasePath = "/tmp/dcp_standalone_lifecycle_" + std::to_string(::getpid()) + ".db";
+        options.masterConfig.jobRegistry.resultRetention = std::chrono::seconds(1);
+        options.masterConfig.resultStore.directory = options.pluginRuntimeDatabasePath + ".results";
+        m_resultDirectory = options.masterConfig.resultStore.directory;
         return options;
     }
 
     /** @brief 三个监听端口是否均分配成功 */
     bool PortsAllocated() const { return m_httpPort > 0 && m_controlPort > 0 && m_workerPort > 0; }
 
+    void TearDown() override { std::filesystem::remove_all(m_resultDirectory); }
+
 private:
+    std::filesystem::path m_resultDirectory;
     int m_httpPort = 0;
     int m_controlPort = 0;
     int m_workerPort = 0;

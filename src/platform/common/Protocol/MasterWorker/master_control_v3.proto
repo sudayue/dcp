@@ -1,0 +1,43 @@
+syntax = "proto3";
+package dcp.master.v3;
+import "common_v3.proto";
+option cc_enable_arenas = true;
+option cc_generic_services = true;
+
+service MasterControlService {
+    rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
+    rpc WorkerHeartbeat(WorkerHeartbeatRequest) returns (WorkerHeartbeatResponse);
+    rpc ReportPlugins(ReportPluginsRequest) returns (ReportPluginsResponse);
+}
+
+message RegisterWorkerRequest {
+    string endpoint = 1;
+    string instance_id = 2;
+    uint32 capacity = 3;
+    uint32 protocol_version = 10;
+}
+message RegisterWorkerResponse {
+    bool success = 1;
+    string message = 2;
+    uint32 protocol_version = 10;
+}
+message WorkerHeartbeatRequest {
+    string endpoint = 1;
+    string instance_id = 2;
+    uint32 protocol_version = 10;
+}
+message WorkerHeartbeatResponse {
+    bool registered = 1;
+    uint32 protocol_version = 10;
+}
+message ReportPluginsRequest {
+    string endpoint = 1;
+    string instance_id = 2;
+    repeated dcp.common.v3.PluginDescriptor plugins = 3;
+    uint32 protocol_version = 10;
+}
+message ReportPluginsResponse {
+    bool success = 1;
+    string message = 2;
+    uint32 protocol_version = 10;
+}

@@ -3,6 +3,7 @@
  * @brief ModelExecutor 单元测试
  */
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -10,14 +11,28 @@
 #include <string>
 
 #include <gtest/gtest.h>
-#include <sqlite3.h>
 
-#include "plugins/Model/Executor/ModelExecutor.h"
+#include "../../support/PluginRequest.h"
+#include "plugins/External/Model/ModelExecutor.h"
 
 namespace dcp::plugin {
 namespace {
 
+execution_contract::ExecutionOutcome Execute(ModelExecutor& executor, std::string payload)
+{
+    return executor.Execute(test::MakePluginRequest(std::move(payload)), {});
+}
+
 namespace fs = std::filesystem;
+
+std::unique_ptr<ModelExecutor> LoadExecutor(const fs::path& directory, std::string& error)
+{
+    auto package = ModelPackage::Read(directory, error);
+    if (!package) {
+        return nullptr;
+    }
+    return ModelExecutor::Load(std::move(*package), error);
+}
 
 #ifndef DCP_TEST_ALGO_SO_PATH
 #define DCP_TEST_ALGO_SO_PATH "libtest_algo.so"
@@ -34,8 +49,6 @@ protected:
         m_libDir = m_modelDir / "lib";
         fs::create_directories(m_libDir);
         fs::copy_file(DCP_TEST_ALGO_SO_PATH, m_libDir / "libtest_algo.so", fs::copy_options::overwrite_existing);
-        m_dbPath = m_tempDir / "plugin.db";
-        CreateDatabase();
     }
 
     void TearDown() override { fs::remove_all(m_tempDir); }
@@ -65,48 +78,18 @@ protected:
              << "}\n";
     }
 
-    void CreateDatabase()
-    {
-        sqlite3* database = nullptr;
-        ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
-        const char* schema =
-            "CREATE TABLE plugin("
-            "type TEXT,subtype TEXT,id INTEGER,name TEXT,"
-            "package_version TEXT,enabled INTEGER,PRIMARY KEY(type,subtype,id));"
-            "PRAGMA user_version=5;";
-        ASSERT_EQ(SQLITE_OK, sqlite3_exec(database, schema, nullptr, nullptr, nullptr));
-        sqlite3_exec(database, "INSERT INTO plugin VALUES('model','',7,'test_model','1.5',1);", nullptr, nullptr,
-                     nullptr);
-        sqlite3_close(database);
-    }
-
     fs::path m_tempDir;
     fs::path m_modelDir;
     fs::path m_libDir;
-    fs::path m_dbPath;
 };
 
-TEST_F(ModelExecutorTest, LoadWithIdentityResolution)
-{
-    WriteModelInfo();
-    PluginIdentityResolver resolver(m_dbPath);
-    std::string error;
-    auto executor = ModelExecutor::Load(m_modelDir, &resolver, error);
-
-    ASSERT_NE(executor, nullptr) << error;
-    const auto& identity = executor->Identity();
-    EXPECT_EQ(identity.key, (PluginKey{PluginKind::kModel, "", 7}));
-    EXPECT_EQ(identity.name, "test_model");
-}
-
-TEST_F(ModelExecutorTest, LoadWithoutIdentityResolution)
+TEST_F(ModelExecutorTest, LoadsValidatedPackageAndLibrary)
 {
     WriteModelInfo();
     std::string error;
-    auto executor = ModelExecutor::Load(m_modelDir, nullptr, error);
+    auto executor = LoadExecutor(m_modelDir, error);
 
     ASSERT_NE(executor, nullptr) << error;
-    EXPECT_EQ(executor->Identity().key.id, 0);
     EXPECT_EQ(executor->ModelName(), "test_model");
     EXPECT_EQ(executor->RuntimeVersion(), "1.1");
 }
@@ -130,18 +113,7 @@ TEST_F(ModelExecutorTest, LoadFailsForLibraryPathEscape)
              << "}\n";
     }
     std::string error;
-    auto executor = ModelExecutor::Load(m_modelDir, nullptr, error);
-
-    EXPECT_EQ(executor, nullptr);
-    EXPECT_FALSE(error.empty());
-}
-
-TEST_F(ModelExecutorTest, LoadFailsForUnknownModel)
-{
-    WriteModelInfo("unknown_model");
-    PluginIdentityResolver resolver(m_dbPath);
-    std::string error;
-    auto executor = ModelExecutor::Load(m_modelDir, &resolver, error);
+    auto executor = LoadExecutor(m_modelDir, error);
 
     EXPECT_EQ(executor, nullptr);
     EXPECT_FALSE(error.empty());
@@ -149,9 +121,8 @@ TEST_F(ModelExecutorTest, LoadFailsForUnknownModel)
 
 TEST_F(ModelExecutorTest, LoadFailsForMissingModelInfo)
 {
-    PluginIdentityResolver resolver(m_dbPath);
     std::string error;
-    auto executor = ModelExecutor::Load(m_modelDir, &resolver, error);
+    auto executor = LoadExecutor(m_modelDir, error);
 
     EXPECT_EQ(executor, nullptr);
     EXPECT_FALSE(error.empty());
@@ -161,53 +132,59 @@ TEST_F(ModelExecutorTest, ExecuteWithStringRef)
 {
     WriteModelInfo();
     std::string error;
-    auto executor = ModelExecutor::Load(m_modelDir, nullptr, error);
+    auto executor = LoadExecutor(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
 
-    const auto result = executor->Execute(R"({"value":42})");
-    ASSERT_TRUE(result.success) << result.errorMessage;
-    EXPECT_EQ(result.resultJson, R"({"echo":{"value":42}})");
+    const auto result = Execute(*executor, R"({"value":42})");
+    ASSERT_TRUE(result.IsSucceeded()) << result.Message();
+    EXPECT_EQ(result.ResultData(), R"({"echo":{"value":42}})");
+    EXPECT_EQ(result.Result().schemaId, "model.json");
+    EXPECT_EQ(result.Result().schemaVersion, 1);
+    EXPECT_EQ(result.Result().encoding, execution_contract::PayloadEncoding::kJson);
 }
 
 TEST_F(ModelExecutorTest, ExecuteWithCstr)
 {
     WriteModelInfo("test_model", "V1.5", "SolveTestCstr", "cstr");
     std::string error;
-    auto executor = ModelExecutor::Load(m_modelDir, nullptr, error);
+    auto executor = LoadExecutor(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
 
-    const auto result = executor->Execute(R"({"value":42})");
-    ASSERT_TRUE(result.success) << result.errorMessage;
-    EXPECT_EQ(result.resultJson, R"({"echo":{"value":42}})");
+    const auto result = Execute(*executor, R"({"value":42})");
+    ASSERT_TRUE(result.IsSucceeded()) << result.Message();
+    EXPECT_EQ(result.ResultData(), R"({"echo":{"value":42}})");
+    EXPECT_EQ(result.Result().schemaId, "model.json");
+    EXPECT_EQ(result.Result().schemaVersion, 1);
+    EXPECT_EQ(result.Result().encoding, execution_contract::PayloadEncoding::kJson);
 }
 
 TEST_F(ModelExecutorTest, MissingSignatureDefaultsToStringRef)
 {
     WriteModelInfo("test_model", "V1.5", "SolveTestStringRef", "", false);
     std::string error;
-    auto executor = ModelExecutor::Load(m_modelDir, nullptr, error);
+    auto executor = LoadExecutor(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
 
-    EXPECT_TRUE(executor->Execute(R"({"value":1})").success);
+    EXPECT_TRUE(Execute(*executor, R"({"value":1})").IsSucceeded());
 }
 
 TEST_F(ModelExecutorTest, FunctionNameIsResolvedFromModelInfo)
 {
     WriteModelInfo("test_model", "V1.5", "SolveAlternateStringRef");
     std::string error;
-    auto executor = ModelExecutor::Load(m_modelDir, nullptr, error);
+    auto executor = LoadExecutor(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
 
-    const auto result = executor->Execute(R"({"value":1})");
-    ASSERT_TRUE(result.success) << result.errorMessage;
-    EXPECT_EQ(result.resultJson, R"({"alternate":{"value":1}})");
+    const auto result = Execute(*executor, R"({"value":1})");
+    ASSERT_TRUE(result.IsSucceeded()) << result.Message();
+    EXPECT_EQ(result.ResultData(), R"({"alternate":{"value":1}})");
 }
 
 TEST_F(ModelExecutorTest, LoadFailsForUnknownFunction)
 {
     WriteModelInfo("test_model", "V1.5", "MissingFunction");
     std::string error;
-    auto executor = ModelExecutor::Load(m_modelDir, nullptr, error);
+    auto executor = LoadExecutor(m_modelDir, error);
 
     EXPECT_EQ(executor, nullptr);
     EXPECT_NE(error.find("dlsym"), std::string::npos);
@@ -217,7 +194,7 @@ TEST_F(ModelExecutorTest, LoadFailsForUnknownSignature)
 {
     WriteModelInfo("test_model", "V1.5", "SolveTestStringRef", "unknown");
     std::string error;
-    auto executor = ModelExecutor::Load(m_modelDir, nullptr, error);
+    auto executor = LoadExecutor(m_modelDir, error);
 
     EXPECT_EQ(executor, nullptr);
     EXPECT_EQ(error, "不支持的 calc_func_signature: unknown");
@@ -227,55 +204,99 @@ TEST_F(ModelExecutorTest, ExecuteRejectsOversizedPayload)
 {
     WriteModelInfo("test_model", "V1.5", "SolveTestStringRef", "string_ref", true, 8);
     std::string error;
-    auto executor = ModelExecutor::Load(m_modelDir, nullptr, error);
+    auto executor = LoadExecutor(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
 
-    const auto result = executor->Execute(R"({"value":42})");
-    EXPECT_FALSE(result.success);
-    EXPECT_EQ(result.errorMessage, "请求载荷超过插件限制");
+    const auto result = Execute(*executor, R"({"value":42})");
+    EXPECT_FALSE(result.IsSucceeded());
+    EXPECT_EQ(result.Message(), "请求载荷超过插件限制");
 }
 
 TEST_F(ModelExecutorTest, ExecuteRejectsOversizedResult)
 {
     WriteModelInfo("test_model", "V1.5", "SolveLargeStringRef", "string_ref", true, 16 * 1024 * 1024, 32);
     std::string error;
-    auto executor = ModelExecutor::Load(m_modelDir, nullptr, error);
+    auto executor = LoadExecutor(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
 
-    const auto result = executor->Execute("{}");
-    EXPECT_FALSE(result.success);
-    EXPECT_EQ(result.errorMessage, "模型结果超过大小限制");
+    const auto result = Execute(*executor, "{}");
+    EXPECT_FALSE(result.IsSucceeded());
+    EXPECT_EQ(result.Message(), "模型结果超过大小限制");
 }
 
 TEST_F(ModelExecutorTest, ExecuteReturnsAlgorithmError)
 {
     WriteModelInfo("test_model", "V1.5", "SolveErrorStringRef");
     std::string error;
-    auto executor = ModelExecutor::Load(m_modelDir, nullptr, error);
+    auto executor = LoadExecutor(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
 
-    const auto result = executor->Execute("{}");
-    EXPECT_FALSE(result.success);
-    EXPECT_EQ(result.errorMessage, "算法返回错误码 17");
+    const auto result = Execute(*executor, "{}");
+    EXPECT_FALSE(result.IsSucceeded());
+    EXPECT_EQ(result.Message(), "算法返回错误码 17");
+    EXPECT_EQ(result.ExternalCode(), 17);
+    EXPECT_TRUE(result.ResultData().empty());
 }
 
 TEST_F(ModelExecutorTest, ExecuteContainsAlgorithmException)
 {
     WriteModelInfo("test_model", "V1.5", "SolveThrowingStringRef");
     std::string error;
-    auto executor = ModelExecutor::Load(m_modelDir, nullptr, error);
+    auto executor = LoadExecutor(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
 
-    const auto result = executor->Execute("{}");
-    EXPECT_FALSE(result.success);
-    EXPECT_EQ(result.errorMessage, "模型执行异常");
+    const auto result = Execute(*executor, "{}");
+    EXPECT_FALSE(result.IsSucceeded());
+    EXPECT_EQ(result.Message(), "模型执行异常");
+}
+
+TEST_F(ModelExecutorTest, RejectsUnsupportedOperationSchemaAndEncoding)
+{
+    WriteModelInfo();
+    std::string error;
+    auto executor = LoadExecutor(m_modelDir, error);
+    ASSERT_NE(executor, nullptr) << error;
+    auto request = test::MakePluginRequest("{}");
+    request.operation = "acoustic.tl.section";
+    EXPECT_EQ(executor->Execute(request, {}).Code(), execution_contract::ExecutionCode::kInvalidArgument);
+    request.operation = "model.invoke";
+    request.input.schemaVersion = 2;
+    EXPECT_EQ(executor->Execute(request, {}).Code(), execution_contract::ExecutionCode::kInvalidArgument);
+    request.input.schemaVersion = 1;
+    request.input.encoding = execution_contract::PayloadEncoding::kProtobuf;
+    EXPECT_EQ(executor->Execute(request, {}).Code(), execution_contract::ExecutionCode::kInvalidArgument);
+}
+
+TEST_F(ModelExecutorTest, RejectsExpiredAndStoppedCallsBeforeInvokingAlgorithm)
+{
+    WriteModelInfo();
+    std::string error;
+    auto executor = LoadExecutor(m_modelDir, error);
+    ASSERT_NE(executor, nullptr) << error;
+    auto request = test::MakePluginRequest("{}");
+    PluginExecutionContext context;
+    context.deadline = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    EXPECT_EQ(executor->Execute(request, context).Code(), execution_contract::ExecutionCode::kTimeout);
+    context.deadline = std::chrono::steady_clock::time_point::max();
+    context.stopRequested = [] { return true; };
+    EXPECT_EQ(executor->Execute(request, context).Code(), execution_contract::ExecutionCode::kUnavailable);
+}
+
+TEST_F(ModelExecutorTest, ValidatesJsonInModelBoundary)
+{
+    WriteModelInfo();
+    std::string error;
+    auto executor = LoadExecutor(m_modelDir, error);
+    ASSERT_NE(executor, nullptr) << error;
+    EXPECT_EQ(Execute(*executor, "[]").Code(), execution_contract::ExecutionCode::kInvalidArgument);
+    EXPECT_EQ(Execute(*executor, "invalid").Code(), execution_contract::ExecutionCode::kInvalidArgument);
 }
 
 TEST_F(ModelExecutorTest, AccessorsReturnParsedValues)
 {
     WriteModelInfo();
     std::string error;
-    auto executor = ModelExecutor::Load(m_modelDir, nullptr, error);
+    auto executor = LoadExecutor(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
 
     EXPECT_EQ(executor->RuntimeVersion(), "1.1");

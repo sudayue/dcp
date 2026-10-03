@@ -1,8 +1,9 @@
 /**
  * @file PluginDirectoryTest.cpp
- * @brief Plugin v2 runtime 目录测试
+ * @brief Plugin 实例 目录测试
  */
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <string>
@@ -10,21 +11,27 @@
 
 #include <gtest/gtest.h>
 
+#include "../../support/ExecutionFixture.h"
 #include "Plugin/PluginDirectory.h"
 
 namespace dcp {
 namespace {
 
-execution_contract::RouteKey Route(std::string_view value)
+PluginSelection Route(std::string_view value)
 {
-    return *execution_contract::RouteKey::Parse(value);
+    auto suffix = std::string(value.substr(value.find('/') + 1));
+    std::replace(suffix.begin(), suffix.end(), '/', '.');
+    return test::TestSelection("test.model." + suffix);
 }
 
 worker::RegisterPluginCommand MakeCommand(const std::string& instanceId, const std::string& endpoint,
                                           const std::string& subtype = "acoustic", std::int64_t id = 12)
 {
     worker::RegisterPluginCommand command;
-    command.identity = {{PluginType::kModel, subtype, id}, "Bellhop 声场模型"};
+    command.descriptor = test::TestDescriptor("test.model." + (subtype.empty() ? std::string("default") : subtype) +
+                                              "." + std::to_string(id));
+    command.descriptor.displayName = "Bellhop 声场模型";
+    command.instanceName = "测试实例";
     command.instanceId = instanceId;
     command.rpcEndpoint = endpoint;
     return command;
@@ -35,26 +42,32 @@ TEST(PluginDirectoryTest, VerifiedRuntimeCanBeSelectedAndTouched)
     PluginDirectory directory;
     ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9200")).IsSuccess());
 
-    const auto target = directory.Select(Route("model/acoustic/12"));
-    ASSERT_TRUE(target.has_value());
+    const auto target = directory.Select(Route("model/acoustic/12"), 1, 1);
+    if (!target) {
+        FAIL() << "已登记实例没有可执行目标";
+        return;
+    }
     EXPECT_EQ("instance-a", target->instanceId);
     EXPECT_TRUE(directory.Touch({"127.0.0.1:9200", "instance-a"}));
 }
 
-TEST(PluginDirectoryTest, ReusedEndpointReplacesOnlySamePluginKey)
+TEST(PluginDirectoryTest, ReusedEndpointReplacesOnlySamePluginId)
 {
     PluginDirectory directory;
     ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-old", "127.0.0.1:9200")).IsSuccess());
     const auto replacement = directory.ReplaceVerified(MakeCommand("instance-new", "127.0.0.1:9200"));
     ASSERT_TRUE(replacement.IsSuccess());
-    ASSERT_TRUE(replacement.replaced.has_value());
+    if (!replacement.replaced) {
+        FAIL() << "替换注册丢失旧实例信息";
+        return;
+    }
     EXPECT_EQ("instance-old", replacement.replaced->instance.instanceId);
 
     const auto conflict = directory.ReplaceVerified(MakeCommand("other", "127.0.0.1:9200", "other"));
     EXPECT_EQ(RegisterStatus::kConflict, conflict.status);
 }
 
-TEST(PluginDirectoryTest, EmptySubtypeDoesNotAliasNamedSubtype)
+TEST(PluginDirectoryTest, DistinctPluginIdsCannotStealEndpoint)
 {
     PluginDirectory directory;
     ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-old", "127.0.0.1:9200", "")).IsSuccess());
@@ -65,7 +78,7 @@ TEST(PluginDirectoryTest, EmptySubtypeDoesNotAliasNamedSubtype)
     EXPECT_FALSE(directory.Find("instance-new").has_value());
 }
 
-TEST(PluginDirectoryTest, SameInstanceIdCannotChangePluginKey)
+TEST(PluginDirectoryTest, SameInstanceIdCannotChangePluginId)
 {
     PluginDirectory directory;
     ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9200", "")).IsSuccess());
@@ -74,8 +87,11 @@ TEST(PluginDirectoryTest, SameInstanceIdCannotChangePluginKey)
     EXPECT_EQ(RegisterStatus::kConflict, conflict.status);
 
     const auto instance = directory.Find("instance-a");
-    ASSERT_TRUE(instance.has_value());
-    EXPECT_TRUE(instance->identity.key.subtype.empty());
+    if (!instance) {
+        FAIL() << "冲突注册错误地删除了原实例";
+        return;
+    }
+    EXPECT_EQ(instance->descriptor.pluginId, "test.model.default.12");
 }
 
 TEST(PluginDirectoryTest, StaleTokenCannotTouchOrRemoveReplacement)
@@ -94,12 +110,11 @@ TEST(PluginDirectoryTest, IncompleteIdentityIsRejected)
 {
     PluginDirectory directory;
     auto command = MakeCommand("instance-a", "127.0.0.1:9200");
-    command.identity.name.clear();
+    command.descriptor.displayName.clear();
     EXPECT_EQ(RegisterStatus::kInvalid, directory.ReplaceVerified(command).status);
     EXPECT_FALSE(directory.Find("instance-a").has_value());
 
-    command.identity.name = "Bellhop 声场模型";
-    command.identity.key.subtype.clear();
+    command.descriptor.displayName = "Bellhop 声场模型";
     ASSERT_TRUE(directory.ReplaceVerified(command).IsSuccess());
 }
 
@@ -125,8 +140,13 @@ TEST(PluginDirectoryTest, RoundRobinSelectsLiveInstances)
     ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9200")).IsSuccess());
     ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-b", "127.0.0.1:9201")).IsSuccess());
 
-    EXPECT_NE(directory.Select(Route("model/acoustic/12"))->instanceId,
-              directory.Select(Route("model/acoustic/12"))->instanceId);
+    const auto first = directory.Select(Route("model/acoustic/12"), 1, 1);
+    const auto second = directory.Select(Route("model/acoustic/12"), 1, 1);
+    if (!first || !second) {
+        FAIL() << "在线轮转目录返回空目标";
+        return;
+    }
+    EXPECT_NE(first->instanceId, second->instanceId);
 }
 
 TEST(PluginDirectoryTest, RouteBucketsRemainIsolatedAcrossRemoveAndClear)
@@ -136,16 +156,28 @@ TEST(PluginDirectoryTest, RouteBucketsRemainIsolatedAcrossRemoveAndClear)
     ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-b", "127.0.0.1:9201")).IsSuccess());
     ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-c", "127.0.0.1:9202", "acoustic", 99)).IsSuccess());
 
-    EXPECT_EQ("instance-a", directory.Select(Route("model/acoustic/12"))->instanceId);
-    EXPECT_EQ("instance-b", directory.Select(Route("model/acoustic/12"))->instanceId);
-    EXPECT_EQ("instance-c", directory.Select(Route("model/acoustic/99"))->instanceId);
+    const auto first = directory.Select(Route("model/acoustic/12"), 1, 1);
+    const auto second = directory.Select(Route("model/acoustic/12"), 1, 1);
+    const auto isolated = directory.Select(Route("model/acoustic/99"), 1, 1);
+    if (!first || !second || !isolated) {
+        FAIL() << "发布隔离目录丢失在线目标";
+        return;
+    }
+    EXPECT_EQ("instance-a", first->instanceId);
+    EXPECT_EQ("instance-b", second->instanceId);
+    EXPECT_EQ("instance-c", isolated->instanceId);
 
     ASSERT_TRUE(
         directory.Remove({"127.0.0.1:9201", "instance-b"}, worker::PluginRemovalReason::kWorkerStopping).has_value());
-    EXPECT_EQ("instance-a", directory.Select(Route("model/acoustic/12"))->instanceId);
+    const auto remaining = directory.Select(Route("model/acoustic/12"), 1, 1);
+    if (!remaining) {
+        FAIL() << "删除其他实例后丢失仍在线目标";
+        return;
+    }
+    EXPECT_EQ("instance-a", remaining->instanceId);
     EXPECT_EQ(2U, directory.Clear(worker::PluginRemovalReason::kWorkerStopping).size());
-    EXPECT_FALSE(directory.Select(Route("model/acoustic/12")).has_value());
-    EXPECT_FALSE(directory.Select(Route("model/acoustic/99")).has_value());
+    EXPECT_FALSE(directory.Select(Route("model/acoustic/12"), 1, 1).has_value());
+    EXPECT_FALSE(directory.Select(Route("model/acoustic/99"), 1, 1).has_value());
 }
 
 TEST(PluginDirectoryTest, UnsweptExpiredMemberIsIgnoredDuringRoundRobin)
@@ -160,10 +192,21 @@ TEST(PluginDirectoryTest, UnsweptExpiredMemberIsIgnoredDuringRoundRobin)
     ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-b", "127.0.0.1:9201")).IsSuccess());
 
     now += std::chrono::milliseconds(6);
-    EXPECT_EQ("instance-b", directory.Select(Route("model/acoustic/12"))->instanceId);
-    EXPECT_EQ("instance-b", directory.Select(Route("model/acoustic/12"))->instanceId);
+    const auto first = directory.Select(Route("model/acoustic/12"), 1, 1);
+    const auto second = directory.Select(Route("model/acoustic/12"), 1, 1);
+    if (!first || !second) {
+        FAIL() << "忽略过期实例时丢失有效目标";
+        return;
+    }
+    EXPECT_EQ("instance-b", first->instanceId);
+    EXPECT_EQ("instance-b", second->instanceId);
     ASSERT_EQ(1U, directory.Expire().size());
-    EXPECT_EQ("instance-b", directory.Select(Route("model/acoustic/12"))->instanceId);
+    const auto afterSweep = directory.Select(Route("model/acoustic/12"), 1, 1);
+    if (!afterSweep) {
+        FAIL() << "过期清理丢失有效实例";
+        return;
+    }
+    EXPECT_EQ("instance-b", afterSweep->instanceId);
 }
 
 TEST(PluginDirectoryTest, SelectionAndEndpointReplacementRemainAtomic)
@@ -175,7 +218,7 @@ TEST(PluginDirectoryTest, SelectionAndEndpointReplacementRemainAtomic)
     std::atomic<bool> observedInvalidTarget{false};
     std::thread selector([&]() {
         while (!finished.load(std::memory_order_acquire)) {
-            const auto target = directory.Select(Route("model/acoustic/12"));
+            const auto target = directory.Select(Route("model/acoustic/12"), 1, 1);
             if (!target.has_value() || target->rpcEndpoint != endpoint || target->instanceId.empty()) {
                 observedInvalidTarget.store(true, std::memory_order_release);
                 return;
@@ -196,8 +239,11 @@ TEST(PluginDirectoryTest, SelectionAndEndpointReplacementRemainAtomic)
 
     EXPECT_TRUE(replacementsSucceeded);
     EXPECT_FALSE(observedInvalidTarget.load(std::memory_order_acquire));
-    const auto finalTarget = directory.Select(Route("model/acoustic/12"));
-    ASSERT_TRUE(finalTarget.has_value());
+    const auto finalTarget = directory.Select(Route("model/acoustic/12"), 1, 1);
+    if (!finalTarget) {
+        FAIL() << "原子替换完成后未找到最终目标";
+        return;
+    }
     EXPECT_EQ("instance-200", finalTarget->instanceId);
 }
 
@@ -206,30 +252,39 @@ TEST(PluginDirectoryTest, IdempotentDuplicateKeepsIdentityAndRefreshesHeartbeat)
     PluginDirectory directory;
     ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9200")).IsSuccess());
     const auto before = directory.Find("instance-a");
-    ASSERT_TRUE(before.has_value());
+    if (!before) {
+        FAIL() << "重复注册前未找到实例";
+        return;
+    }
 
     const auto result = directory.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9200"));
     EXPECT_EQ(RegisterStatus::kIdempotent, result.status);
     const auto after = directory.Find("instance-a");
-    ASSERT_TRUE(after.has_value());
-    EXPECT_EQ(before->identity.key.subtype, after->identity.key.subtype);
-    EXPECT_EQ(before->identity.name, after->identity.name);
+    if (!after) {
+        FAIL() << "重复注册后未找到实例";
+        return;
+    }
+    EXPECT_EQ(before->descriptor.pluginId, after->descriptor.pluginId);
+    EXPECT_EQ(before->descriptor, after->descriptor);
     EXPECT_EQ(before->instanceId, after->instanceId);
     EXPECT_GT(after->heartbeatDeadline, before->heartbeatDeadline);
 }
 
-TEST(PluginDirectoryTest, SameKeyDifferentNameConflictIsRejectedWithoutMutation)
+TEST(PluginDirectoryTest, SameReleaseDifferentDigestIsRejectedWithoutMutation)
 {
     PluginDirectory directory;
     ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9200")).IsSuccess());
 
     auto conflicting = MakeCommand("instance-b", "127.0.0.1:9201");
-    conflicting.identity.name = "另一个名字";
+    conflicting.descriptor.packageDigest.assign(64, 'b');
     EXPECT_EQ(RegisterStatus::kConflict, directory.ReplaceVerified(conflicting).status);
 
     const auto instance = directory.Find("instance-a");
-    ASSERT_TRUE(instance.has_value());
-    EXPECT_EQ("Bellhop 声场模型", instance->identity.name);
+    if (!instance) {
+        FAIL() << "摘要冲突错误地删除了原实例";
+        return;
+    }
+    EXPECT_EQ("Bellhop 声场模型", instance->descriptor.displayName);
     EXPECT_FALSE(directory.Find("instance-b").has_value());
 }
 
@@ -252,7 +307,7 @@ TEST(PluginDirectoryTest, TimeoutSweepRemovesOnlyExpiredSession)
     EXPECT_TRUE(directory.Find("instance-b").has_value());
 }
 
-TEST(PluginDirectoryTest, RemovedEndpointCanBeReusedByDifferentPluginKey)
+TEST(PluginDirectoryTest, RemovedEndpointCanBeReusedByDifferentPluginId)
 {
     PluginDirectory directory;
     ASSERT_TRUE(directory.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9200")).IsSuccess());
@@ -265,7 +320,7 @@ TEST(PluginDirectoryTest, RemovedEndpointCanBeReusedByDifferentPluginKey)
     EXPECT_FALSE(result.replaced.has_value());
 }
 
-TEST(PluginDirectoryTest, ExpiredEndpointCanBeReusedByDifferentPluginKey)
+TEST(PluginDirectoryTest, ExpiredEndpointCanBeReusedByDifferentPluginId)
 {
     auto now = worker::TimePoint{};
     PluginDirectoryOptions options;

@@ -1,12 +1,11 @@
 # DCP 用户配置
-# 未列出的超时、重试、队列、容量和数据库路径均使用代码内生产默认值。
+# 成功结果保留期和存储目录必须显式配置；其余配置采用对应 Options 的默认值。
 # Master / Worker / Standalone 共用此文件，各进程只读取自己的配置段。
 
 master:
   port: 8710
   worker_control_port: 8711
-  # 北向 HTTP 工作线程数：同步 calculate 最长占用线程 channel.timeout_ms（默认 120s），
-  # 池过小会被少量慢请求占满，拖垮 /status 探针与作业提交/查询
+  # 提交和查询只处理有限元数据；结果通过文件租约分段发送。
   http:
     worker_threads: 32
     # 监听地址：默认绑定全部网卡。隔离部署建议改为 127.0.0.1，由反向代理/防火墙
@@ -15,12 +14,20 @@ master:
     # 待处理请求上限：cpp-httplib 停机时会先排空已排队请求再退出，且未提供丢弃接口，
     # 因此 Join 最坏时延 ≈ max_queued_requests / worker_threads × 单请求最坏时延
     max_queued_requests: 256
-    # 单请求体字节上限：超限在读取阶段即拒绝，不进入 handler 与 DOM 解析
+    # 单请求体字节上限：超限在读取阶段即拒绝，不进入业务处理
     payload_max_bytes: 16777216
-  # 同步计算在途上限：超出立即返回 503 kUnavailable，保护北向线程池余量
-  max_inflight_calculations: 16
-  # 单次输入字节上限：同步与异步入口均先做长度廉价拒绝再解析
   max_payload_bytes: 16777216
+  job_registry:
+    result_retention_ms: 3600000
+    failure_retention_ms: 60000
+    tombstone_retention_ms: 60000
+    max_admitted_jobs: 10000
+  result_store:
+    directory: "data/job_results"
+    max_total_bytes: 1073741824
+    max_result_bytes: 134217728
+    min_free_bytes: 268435456
+    max_downloads: 16
   job_executor:
     max_inflight: 4
     # 异步排队 payload 总字节预算：queue_capacity 只约束条数，而闭包各持一份完整输入，
@@ -40,16 +47,6 @@ standalone:
   runtime_db:
     path: "data/plugin_runtime.db"
 
-plugin:
-  # package/listen/advertise 由每个插件实例配置或 CLI 明确覆盖。
-  worker_endpoint: "127.0.0.1:8720"
-  db_path: "data/plugin.db"
-  protocol_version: 3
-  max_running: 0
-  max_queued: 0
-  worker_threads: 4
-  heartbeat_interval_ms: 5000
-  shutdown_timeout_ms: 5000
 
 logging:
   level: "INFO"

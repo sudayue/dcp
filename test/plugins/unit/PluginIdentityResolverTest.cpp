@@ -6,237 +6,168 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <memory>
 #include <string>
 
 #include <gtest/gtest.h>
 #include <sqlite3.h>
 
-#include "common/Plugin/PluginIdentity.h"
-#include "plugins/Identity/PluginIdentityResolver.h"
+#include "Identity/Uuid.h"
+#include "plugin/Identity/PluginIdentityResolver.h"
 
 namespace dcp::plugin {
 namespace {
 
 namespace fs = std::filesystem;
 
-class PluginIdentityResolverTest : public ::testing::Test
+class PluginReleaseResolverTest : public ::testing::Test
 {
 protected:
     void SetUp() override
     {
-        m_tempDir = fs::temp_directory_path() / "dcp_resolver_test";
-        fs::create_directories(m_tempDir);
-        m_dbPath = m_tempDir / "plugin.db";
-        CreateDatabase();
+        m_releaseTempDir = fs::temp_directory_path() / ("dcp_release_resolver_" + GenerateUuidV4());
+        fs::create_directories(m_releaseTempDir);
+        m_releaseDatabasePath = m_releaseTempDir / "plugin.db";
+        std::ifstream input(DCP_PLUGIN_SCHEMA_PATH);
+        ASSERT_TRUE(input.good());
+        const std::string schema((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+        WriteSql(schema);
+        WriteSql(
+            "INSERT INTO plugin VALUES('dcp.acoustic_tl','内置声场','builtin','',1);"
+            "INSERT INTO plugin VALUES('model.bellhop','外部声场','external','model',1);"
+            "INSERT INTO plugin_release VALUES('dcp.acoustic_tl','2.3.0','" +
+            m_digest +
+            "',NULL,NULL,1);"
+            "INSERT INTO plugin_release VALUES('model.bellhop','2026.10','" +
+            m_digest + "','外部模型 Bellhop','1.5',1);");
     }
 
-    void TearDown() override { fs::remove_all(m_tempDir); }
+    void TearDown() override { fs::remove_all(m_releaseTempDir); }
 
-    void CreateDatabase()
+    void WriteSql(const std::string& sql)
     {
-        sqlite3* database = nullptr;
-        ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
-        const char* schema =
-            "CREATE TABLE plugin("
-            "type TEXT,subtype TEXT NOT NULL DEFAULT '',id INTEGER,name TEXT,"
-            "package_version TEXT,enabled INTEGER,PRIMARY KEY(type,subtype,id));"
-            "PRAGMA user_version=5;";
-        ASSERT_EQ(SQLITE_OK, sqlite3_exec(database, schema, nullptr, nullptr, nullptr));
-        sqlite3_exec(database,
-                     "INSERT INTO plugin VALUES('model','',7,'test_model','1.5',1);"
-                     "INSERT INTO plugin VALUES('model','',10,'test_model','2.0',1);"
-                     "INSERT INTO plugin VALUES('host','',8,'test_host','2.0',1);"
-                     "INSERT INTO plugin VALUES('model','',9,'disabled_model','1.0',0);",
-                     nullptr, nullptr, nullptr);
-        sqlite3_close(database);
+        sqlite3* rawDatabase = nullptr;
+        const int opened = sqlite3_open(m_releaseDatabasePath.string().c_str(), &rawDatabase);
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database(rawDatabase, sqlite3_close);
+        ASSERT_EQ(opened, SQLITE_OK);
+        ASSERT_EQ(sqlite3_exec(database.get(), sql.c_str(), nullptr, nullptr, nullptr), SQLITE_OK)
+            << sqlite3_errmsg(database.get());
     }
 
-    fs::path m_tempDir;
-    fs::path m_dbPath;
+    std::string ReadBytes() const
+    {
+        std::ifstream input(m_releaseDatabasePath, std::ios::binary);
+        return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    }
+
+    fs::path m_releaseTempDir;
+    fs::path m_releaseDatabasePath;
+    const std::string m_digest = std::string(64, 'a');
 };
 
-TEST_F(PluginIdentityResolverTest, ResolvesKnownModelPluginId)
+TEST_F(PluginReleaseResolverTest, ResolvesExactBuiltinReleaseAndOriginalModelMetadata)
 {
-    PluginIdentityResolver resolver(m_dbPath);
-    const auto result = resolver.Resolve(PluginKind::kModel, "test_model", "1.5");
-
-    ASSERT_EQ(result.status, IdentityResolveStatus::kFound);
-    ASSERT_TRUE(result.identity.has_value());
-    EXPECT_EQ(result.identity->key, (PluginKey{PluginType::kModel, "", 7}));
-    EXPECT_EQ(result.identity->name, "test_model");
+    PluginIdentityResolver resolver(m_releaseDatabasePath);
+    const auto native = resolver.Resolve("dcp.acoustic_tl", "2.3.0", m_digest);
+    ASSERT_EQ(native.status, IdentityResolveStatus::kFound);
+    ASSERT_TRUE(native.release);
+    if (!native.release) {
+        return;
+    }
+    EXPECT_EQ(native.release->pluginId, "dcp.acoustic_tl");
+    EXPECT_EQ(native.release->displayName, "内置声场");
+    EXPECT_EQ(native.release->source, PluginSource::kBuiltin);
+    EXPECT_TRUE(native.release->adapter.empty());
+    EXPECT_EQ(native.release->version, "2.3.0");
+    EXPECT_EQ(native.release->packageDigest, m_digest);
+    const auto model = resolver.ResolveModel("外部模型 Bellhop", "1.5", m_digest);
+    ASSERT_EQ(model.status, IdentityResolveStatus::kFound);
+    ASSERT_TRUE(model.release);
+    if (!model.release) {
+        return;
+    }
+    EXPECT_EQ(model.release->pluginId, "model.bellhop");
+    EXPECT_EQ(model.release->source, PluginSource::kExternal);
+    EXPECT_EQ(model.release->adapter, "model");
+    EXPECT_EQ(model.release->version, "2026.10");
 }
 
-TEST_F(PluginIdentityResolverTest, ResolvesKnownHostIdentity)
+TEST_F(PluginReleaseResolverTest, DoesNotGuessUnregisteredIdentityOrVersion)
 {
-    PluginIdentityResolver resolver(m_dbPath);
-    const auto result = resolver.Resolve(PluginKind::kHost, "test_host", "2.0");
-
-    ASSERT_EQ(result.status, IdentityResolveStatus::kFound);
-    ASSERT_TRUE(result.identity.has_value());
-    EXPECT_EQ(result.identity->key, (PluginKey{PluginType::kHost, "", 8}));
+    PluginIdentityResolver resolver(m_releaseDatabasePath);
+    EXPECT_EQ(resolver.Resolve("unknown", "2.3.0", m_digest).status, IdentityResolveStatus::kNotFound);
+    EXPECT_EQ(resolver.Resolve("dcp.acoustic_tl", "1.0", m_digest).status, IdentityResolveStatus::kNotFound);
+    EXPECT_EQ(resolver.ResolveModel("Bellhop", "1.5", m_digest).status, IdentityResolveStatus::kNotFound);
+    EXPECT_EQ(resolver.ResolveModel("外部模型 Bellhop", "1.0", m_digest).status, IdentityResolveStatus::kNotFound);
 }
 
-TEST_F(PluginIdentityResolverTest, ReturnsNotFoundForUnknownName)
+TEST_F(PluginReleaseResolverTest, DistinguishesDisabledUnboundAndMismatchedDigest)
 {
-    PluginIdentityResolver resolver(m_dbPath);
-    const auto result = resolver.Resolve(PluginKind::kModel, "unknown_model", "1.0");
-
-    EXPECT_EQ(result.status, IdentityResolveStatus::kNotFound);
-    EXPECT_FALSE(result.identity.has_value());
-    EXPECT_FALSE(result.message.empty());
+    PluginIdentityResolver resolver(m_releaseDatabasePath);
+    const auto wrong = resolver.Resolve("dcp.acoustic_tl", "2.3.0", std::string(64, 'b'));
+    EXPECT_EQ(wrong.status, IdentityResolveStatus::kDigestMismatch);
+    EXPECT_FALSE(wrong.release);
+    WriteSql("UPDATE plugin SET enabled=0 WHERE plugin_id='dcp.acoustic_tl';");
+    EXPECT_EQ(resolver.Resolve("dcp.acoustic_tl", "2.3.0", m_digest).status, IdentityResolveStatus::kDisabled);
+    WriteSql("UPDATE plugin_release SET enabled=0 WHERE plugin_id='model.bellhop';");
+    EXPECT_EQ(resolver.ResolveModel("外部模型 Bellhop", "1.5", m_digest).status, IdentityResolveStatus::kDisabled);
+    WriteSql(
+        "INSERT INTO plugin_release VALUES('dcp.acoustic_tl','2.4.0',NULL,NULL,NULL,1);"
+        "UPDATE plugin SET enabled=1 WHERE plugin_id='dcp.acoustic_tl';");
+    const auto unbound = resolver.Resolve("dcp.acoustic_tl", "2.4.0", m_digest);
+    EXPECT_EQ(unbound.status, IdentityResolveStatus::kDigestUnbound);
+    EXPECT_FALSE(unbound.release);
 }
 
-TEST_F(PluginIdentityResolverTest, ReturnsNotFoundForWrongVersion)
+TEST_F(PluginReleaseResolverTest, AmbiguousExternalMappingFailsClosed)
 {
-    PluginIdentityResolver resolver(m_dbPath);
-    const auto result = resolver.Resolve(PluginKind::kModel, "test_model", "9.9");
-
-    EXPECT_EQ(result.status, IdentityResolveStatus::kNotFound);
-}
-
-TEST_F(PluginIdentityResolverTest, ReturnsDisabledForDisabledPlugin)
-{
-    PluginIdentityResolver resolver(m_dbPath);
-    const auto result = resolver.Resolve(PluginKind::kModel, "disabled_model", "1.0");
-
-    EXPECT_EQ(result.status, IdentityResolveStatus::kDisabled);
-    EXPECT_FALSE(result.identity.has_value());
-}
-
-TEST_F(PluginIdentityResolverTest, ReturnsDatabaseErrorForMissingDatabase)
-{
-    PluginIdentityResolver resolver(m_tempDir / "nonexistent.db");
-    const auto result = resolver.Resolve(PluginKind::kModel, "test_model", "1.5");
-
+    WriteSql(
+        "INSERT INTO plugin VALUES('model.other','重复外部模型','external','model',1);"
+        "INSERT INTO plugin_release VALUES('model.other','1.0','" +
+        m_digest + "','外部模型 Bellhop','1.5',1);");
+    PluginIdentityResolver resolver(m_releaseDatabasePath);
+    const auto result = resolver.ResolveModel("外部模型 Bellhop", "1.5", m_digest);
     EXPECT_EQ(result.status, IdentityResolveStatus::kDatabaseError);
+    EXPECT_FALSE(result.release);
 }
 
-TEST_F(PluginIdentityResolverTest, ReturnsNotFoundForWrongKind)
+TEST_F(PluginReleaseResolverTest, RejectsInvalidExternalInputBeforeOpeningDatabase)
 {
-    PluginIdentityResolver resolver(m_dbPath);
-    const auto result = resolver.Resolve(PluginKind::kHost, "test_model", "1.5");
-
-    EXPECT_EQ(result.status, IdentityResolveStatus::kNotFound);
+    PluginIdentityResolver resolver(m_releaseTempDir / "absent.db");
+    EXPECT_EQ(resolver.Resolve("model/acoustic/12", "1.0", m_digest).status, IdentityResolveStatus::kInvalidArgument);
+    EXPECT_EQ(resolver.Resolve("dcp.acoustic_tl", " ", m_digest).status, IdentityResolveStatus::kInvalidArgument);
+    EXPECT_EQ(resolver.Resolve("dcp.acoustic_tl", "1.0", "fake").status, IdentityResolveStatus::kInvalidArgument);
+    const std::string embeddedNull("Bellhop\0other", 13);
+    EXPECT_EQ(resolver.ResolveModel(embeddedNull, "1.5", m_digest).status, IdentityResolveStatus::kInvalidArgument);
+    EXPECT_FALSE(fs::exists(m_releaseTempDir / "absent.db"));
 }
 
-TEST_F(PluginIdentityResolverTest, RejectsSchemaV4Database)
+TEST_F(PluginReleaseResolverTest, QueriesAreReadOnlyAndMissingDatabaseIsNotCreated)
 {
-    sqlite3* database = nullptr;
-    ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
-    ASSERT_EQ(SQLITE_OK, sqlite3_exec(database, "PRAGMA user_version=4;", nullptr, nullptr, nullptr));
-    sqlite3_close(database);
-
-    PluginIdentityResolver resolver(m_dbPath);
-    const auto result = resolver.Resolve(PluginKind::kModel, "test_model", "1.5");
-
-    EXPECT_EQ(IdentityResolveStatus::kDatabaseError, result.status);
-    EXPECT_NE(std::string::npos, result.message.find("期望 5"));
+    PluginIdentityResolver resolver(m_releaseDatabasePath);
+    const auto before = ReadBytes();
+    EXPECT_EQ(resolver.Resolve("dcp.acoustic_tl", "2.3.0", m_digest).status, IdentityResolveStatus::kFound);
+    EXPECT_EQ(resolver.ResolveModel("外部模型 Bellhop", "1.5", m_digest).status, IdentityResolveStatus::kFound);
+    EXPECT_EQ(resolver.Resolve("dcp.acoustic_tl", "unknown", m_digest).status, IdentityResolveStatus::kNotFound);
+    EXPECT_EQ(before, ReadBytes());
+    const auto missing = m_releaseTempDir / "missing.db";
+    EXPECT_EQ(PluginIdentityResolver(missing).Resolve("dcp.acoustic_tl", "2.3.0", m_digest).status,
+              IdentityResolveStatus::kDatabaseError);
+    EXPECT_FALSE(fs::exists(missing));
 }
 
-TEST_F(PluginIdentityResolverTest, PreservesPluginIdBeyondInt32Range)
+TEST_F(PluginReleaseResolverTest, DoesNotAcceptOlderSchemaOrMalformedStoredIdentity)
 {
-    sqlite3* database = nullptr;
-    ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
-    sqlite3_exec(database, "INSERT INTO plugin VALUES('model','',2147483648,'big_model','1.0',1);", nullptr, nullptr,
-                 nullptr);
-    sqlite3_close(database);
-
-    PluginIdentityResolver resolver(m_dbPath);
-    const auto result = resolver.Resolve(PluginKind::kModel, "big_model", "1.0");
-
-    ASSERT_EQ(result.status, IdentityResolveStatus::kFound);
-    EXPECT_EQ(result.identity->key.id, INT64_C(2147483648));
-}
-
-TEST_F(PluginIdentityResolverTest, RejectsInvalidSubtypeReturnedByDatabase)
-{
-    sqlite3* database = nullptr;
-    ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
-    sqlite3_exec(database, "INSERT INTO plugin VALUES('model','Invalid',11,'bad_model','1.0',1);", nullptr, nullptr,
-                 nullptr);
-    sqlite3_close(database);
-
-    PluginIdentityResolver resolver(m_dbPath);
-    const auto result = resolver.Resolve(PluginKind::kModel, "bad_model", "1.0");
-
-    EXPECT_EQ(IdentityResolveStatus::kDatabaseError, result.status);
-    EXPECT_NE(std::string::npos, result.message.find("subtype"));
-}
-
-TEST_F(PluginIdentityResolverTest, AcceptsCompositeIdentityAndBuildsThreePartRouteKey)
-{
-    sqlite3* database = nullptr;
-    ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
-    sqlite3_exec(database, "INSERT INTO plugin VALUES('model','route',12,'route_model','1.0',1);", nullptr, nullptr,
-                 nullptr);
-    sqlite3_close(database);
-
-    PluginIdentityResolver resolver(m_dbPath);
-    const auto result = resolver.Resolve(PluginKind::kModel, "route_model", "1.0");
-
-    ASSERT_EQ(IdentityResolveStatus::kFound, result.status);
-    ASSERT_TRUE(result.identity.has_value());
-    EXPECT_EQ(result.identity->key, (PluginKey{PluginType::kModel, "route", 12}));
-    EXPECT_EQ(MakeRouteKey(result.identity->key), "model/route/12");
-}
-
-TEST_F(PluginIdentityResolverTest, AcceptsSharedIdAcrossSubtypes)
-{
-    sqlite3* database = nullptr;
-    ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
-    sqlite3_exec(database, "INSERT INTO plugin VALUES('model','route',7,'route_model','1.0',1);", nullptr, nullptr,
-                 nullptr);
-    sqlite3_close(database);
-
-    PluginIdentityResolver resolver(m_dbPath);
-    const auto compositeResult = resolver.Resolve(PluginKind::kModel, "route_model", "1.0");
-    ASSERT_EQ(IdentityResolveStatus::kFound, compositeResult.status);
-    EXPECT_EQ(compositeResult.identity->key, (PluginKey{PluginType::kModel, "route", 7}));
-    EXPECT_EQ(MakeRouteKey(compositeResult.identity->key), "model/route/7");
-
-    const auto plainResult = resolver.Resolve(PluginKind::kModel, "test_model", "1.5");
-    ASSERT_EQ(IdentityResolveStatus::kFound, plainResult.status);
-    EXPECT_EQ(plainResult.identity->key, (PluginKey{PluginType::kModel, "", 7}));
-    EXPECT_EQ(MakeRouteKey(plainResult.identity->key), "model/7");
-}
-
-TEST_F(PluginIdentityResolverTest, AcceptsSharedIdAcrossTypes)
-{
-    sqlite3* database = nullptr;
-    ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.string().c_str(), &database));
-    sqlite3_exec(database, "INSERT INTO plugin VALUES('host','',7,'duplicate_id_host','1.0',1);", nullptr, nullptr,
-                 nullptr);
-    sqlite3_close(database);
-
-    PluginIdentityResolver resolver(m_dbPath);
-    const auto hostResult = resolver.Resolve(PluginKind::kHost, "duplicate_id_host", "1.0");
-    ASSERT_EQ(IdentityResolveStatus::kFound, hostResult.status);
-    EXPECT_EQ(hostResult.identity->key, (PluginKey{PluginType::kHost, "", 7}));
-    EXPECT_EQ(MakeRouteKey(hostResult.identity->key), "host/7");
-
-    const auto modelResult = resolver.Resolve(PluginKind::kModel, "test_model", "1.5");
-    ASSERT_EQ(IdentityResolveStatus::kFound, modelResult.status);
-    EXPECT_EQ(modelResult.identity->key, (PluginKey{PluginType::kModel, "", 7}));
-}
-
-TEST_F(PluginIdentityResolverTest, ListsRegisteredVersionsForDiagnostics)
-{
-    PluginIdentityResolver resolver(m_dbPath);
-    const auto result = resolver.ListVersions(PluginKind::kModel, "test_model");
-
-    ASSERT_EQ(IdentityResolveStatus::kFound, result.status);
-    ASSERT_EQ(2U, result.versions.size());
-    EXPECT_EQ("1.5", result.versions[0]);
-    EXPECT_EQ("2.0", result.versions[1]);
-}
-
-TEST_F(PluginIdentityResolverTest, ListVersionsReturnsNotFoundForUnknownName)
-{
-    PluginIdentityResolver resolver(m_dbPath);
-    const auto result = resolver.ListVersions(PluginKind::kModel, "missing");
-
-    EXPECT_EQ(IdentityResolveStatus::kNotFound, result.status);
-    EXPECT_TRUE(result.versions.empty());
+    PluginIdentityResolver resolver(m_releaseDatabasePath);
+    WriteSql("PRAGMA user_version=5;");
+    EXPECT_EQ(resolver.Resolve("dcp.acoustic_tl", "2.3.0", m_digest).status, IdentityResolveStatus::kDatabaseError);
+    WriteSql(
+        "PRAGMA user_version=6;PRAGMA ignore_check_constraints=ON;"
+        "UPDATE plugin SET source='unknown' WHERE plugin_id='dcp.acoustic_tl';");
+    const auto result = resolver.Resolve("dcp.acoustic_tl", "2.3.0", m_digest);
+    EXPECT_EQ(result.status, IdentityResolveStatus::kDatabaseError);
+    EXPECT_FALSE(result.release);
 }
 
 }  // namespace
