@@ -110,167 +110,207 @@ struct ActiveJob
     std::size_t resultBudget;
 };
 
-CalculateOutcome RunCalculation(
-    const TlRequest& request, const ClientOptions& options, environment::EnvironmentReader& reader,
-    const ProgressCallback& callback, CalculationDeadline deadline
-)
+/** @brief 一次阻塞计算的状态与完成权；借用对象覆盖 Run，不创建后台线程。 */
+class CalculationSession
 {
-    if (const auto error = ValidateRequest(request)) {
-        return *error;
+public:
+    CalculationSession(
+        const TlRequest& request, const ClientOptions& options, environment::EnvironmentReader& reader,
+        const ProgressCallback& callback, CalculationDeadline deadline
+    )
+        : m_request(request)
+        , m_options(options)
+        , m_reader(reader)
+        , m_callback(callback)
+        , m_deadline(deadline)
+        , m_progress{CalculationStage::kPreparing, request.bearingsDeg.size() * (request.mode == CalculationMode::kSingle ? 1U : 2U), 0, 0}
+        , m_preparer(reader)
+        , m_preparedSection(request.bearingsDeg.size())
+    {
     }
-    std::optional<CalculationError> failure;
-    const std::size_t total = request.bearingsDeg.size() * (request.mode == CalculationMode::kSingle ? 1 : 2);
-    Progress progress{CalculationStage::kPreparing, total, 0, 0};
-    const auto noteFailure = [&](CalculationError error, std::optional<std::size_t> task = std::nullopt) {
-        if (!failure) {
-            error.failedTaskIndex = task;
-            failure = std::move(error);
+    CalculateOutcome Run()
+    {
+        if (const auto error = ValidateRequest(m_request)) {
+            return *error;
         }
-    };
-    const auto reportProgress = [&]() {
-        if (!callback || failure) {
+        if (const auto error = Initialize()) {
+            return *error;
+        }
+        while ((!m_failure && m_next < m_plan.size()) || !m_active.empty()) {
+            if (std::chrono::steady_clock::now() >= m_deadline) {
+                NoteFailure({CalculationErrorCode::kTimeout, "计算总期限已到达，服务端在途算法可能继续执行"});
+                break;
+            }
+            FillWindow();
+            CollectResults();
+        }
+        return Finish();
+    }
+
+private:
+    void NoteFailure(CalculationError error, std::optional<std::size_t> task = std::nullopt)
+    {
+        if (!m_failure) {
+            error.failedTaskIndex = task;
+            m_failure = std::move(error);
+        }
+    }
+    void ReportProgress()
+    {
+        if (!m_callback || m_failure) {
             return;
         }
         try {
-            callback(progress);
+            m_callback(m_progress);
         } catch (const std::exception& error) {
-            noteFailure(
+            NoteFailure(
                 {CalculationErrorCode::kCallbackFailed,
                  std::string("进度回调失败：") + std::string(std::string_view(error.what()).substr(0, 4096))}
             );
         } catch (...) {
-            noteFailure({CalculationErrorCode::kCallbackFailed, "进度回调抛出未知异常"});
+            NoteFailure({CalculationErrorCode::kCallbackFailed, "进度回调抛出未知异常"});
         }
-    };
-    reportProgress();
-    if (failure) {
-        return *failure;
     }
-    auto spec = environment::MakeDatasetSpec(request.environment.soundSpeed);
-    if (const auto* error = std::get_if<environment::EnvironmentReadFailure>(&spec)) {
-        return CalculationError{CalculationErrorCode::kInvalidArgument, error->message};
-    }
-    auto inspected = reader.Inspect(std::get<environment::DatasetSpec>(spec));
-    if (const auto* error = std::get_if<environment::EnvironmentReadFailure>(&inspected)) {
-        return CalculationError{CalculationErrorCode::kDataError, error->message};
-    }
-    const auto& info = std::get<environment::DatasetInfo>(inspected);
-    if (info.depthM.empty()) {
-        return CalculationError{CalculationErrorCode::kDataError, "所选声速数据没有深度轴"};
-    }
-    auto planned = PlanTasks(request, info.depthM.back(), options.maxResultBytes);
-    if (const auto* error = std::get_if<CalculationError>(&planned)) {
-        return *error;
-    }
-    auto plan = std::get<std::vector<PlannedTask>>(std::move(planned));
-    DcpJobClient transport(options);
-    auto discovered = transport.Discover(deadline);
-    if (const auto* error = std::get_if<CalculationError>(&discovered)) {
-        return *error;
-    }
-    const auto implementation = std::get<ImplementationInfo>(std::move(discovered));
-    const std::string calculationId = dcp::GenerateUuidV4();
-    AcousticEnvironmentPreparer preparer(reader);
-    std::optional<PreparedEnvironment> prepared;
-    std::size_t preparedSection = request.bearingsDeg.size();
-    std::vector<RemoteJobInfo> jobs;
-    std::vector<ActiveJob> active;
-    std::vector<SectionResult> results;
-    jobs.reserve(plan.size());
-    active.reserve(options.maxInFlight);
-    results.reserve(plan.size());
-    std::vector<std::size_t> completedRoles(request.bearingsDeg.size(), 0);
-    std::size_t next = 0;
-    progress.stage = CalculationStage::kCalculating;
-    while ((!failure && next < plan.size()) || !active.empty()) {
-        if (std::chrono::steady_clock::now() >= deadline) {
-            noteFailure({CalculationErrorCode::kTimeout, "计算总期限已到达，服务端在途算法可能继续执行"});
-            break;
+    std::optional<CalculationError> Initialize()
+    {
+        ReportProgress();
+        if (m_failure) {
+            return *m_failure;
         }
-        while (!failure && next < plan.size() && active.size() < options.maxInFlight) {
-            const auto& item = plan[next];
-            if (!prepared || preparedSection != item.sectionIndex) {
-                std::vector<double> depths;
-                if (request.mode == CalculationMode::kSingle) {
-                    depths = {request.sourceDepthM};
-                } else {
-                    depths = {request.transmitDepthM, request.receiveDepthM};
-                }
-                auto outcome = preparer.Prepare(
-                    {request.longitudeDeg, request.latitudeDeg, request.bearingsDeg[item.sectionIndex],
-                     request.maxRangeM},
-                    request.environment, request.rangeStepM, request.depthStepM, request.solver, depths,
-                    request.mode != CalculationMode::kSingle
-                );
-                if (const auto* error = std::get_if<PreparationFailure>(&outcome)) {
-                    noteFailure(PreparationError(*error), next);
-                    break;
-                }
-                prepared = std::get<PreparedEnvironment>(std::move(outcome));
-                if (request.mode == CalculationMode::kSingle && request.environment.observation) {
-                    prepared->environment.warnings.emplace_back("单源模式未应用观测修正");
-                }
-                preparedSection = item.sectionIndex;
-                if (EnvironmentBytes(prepared->environment) > options.maxBufferedInputBytes / 6) {
-                    noteFailure(
-                        {CalculationErrorCode::kCapacity, "准备、编码和 HTTP 暂存的输入内存预留超过预算"}, next
-                    );
-                    break;
-                }
+        auto spec = environment::MakeDatasetSpec(m_request.environment.soundSpeed);
+        if (const auto* error = std::get_if<environment::EnvironmentReadFailure>(&spec)) {
+            return CalculationError{CalculationErrorCode::kInvalidArgument, error->message};
+        }
+        auto inspected = m_reader.Inspect(std::get<environment::DatasetSpec>(spec));
+        if (const auto* error = std::get_if<environment::EnvironmentReadFailure>(&inspected)) {
+            return CalculationError{CalculationErrorCode::kDataError, error->message};
+        }
+        const auto& info = std::get<environment::DatasetInfo>(inspected);
+        if (info.depthM.empty()) {
+            return CalculationError{CalculationErrorCode::kDataError, "所选声速数据没有深度轴"};
+        }
+        auto planned = PlanTasks(m_request, info.depthM.back(), m_options.maxResultBytes);
+        if (const auto* error = std::get_if<CalculationError>(&planned)) {
+            return *error;
+        }
+        m_plan = std::get<std::vector<PlannedTask>>(std::move(planned));
+        m_transport.emplace(m_options);
+        auto discovered = m_transport->Discover(m_deadline);
+        if (const auto* error = std::get_if<CalculationError>(&discovered)) {
+            return *error;
+        }
+        m_implementation = std::get<ImplementationInfo>(std::move(discovered));
+        m_calculationId = dcp::GenerateUuidV4();
+        m_jobs.reserve(m_plan.size());
+        m_active.reserve(m_options.maxInFlight);
+        m_results.reserve(m_plan.size());
+        m_completedRoles.assign(m_request.bearingsDeg.size(), 0);
+        m_progress.stage = CalculationStage::kCalculating;
+        return std::nullopt;
+    }
+    bool PrepareSection(const PlannedTask& item)
+    {
+        std::vector<double> depths;
+        if (m_request.mode == CalculationMode::kSingle) {
+            depths = {m_request.sourceDepthM};
+        } else {
+            depths = {m_request.transmitDepthM, m_request.receiveDepthM};
+        }
+        auto outcome = m_preparer.Prepare(
+            {m_request.longitudeDeg, m_request.latitudeDeg, m_request.bearingsDeg[item.sectionIndex],
+             m_request.maxRangeM},
+            m_request.environment, m_request.rangeStepM, m_request.depthStepM, m_request.solver, depths,
+            m_request.mode != CalculationMode::kSingle
+        );
+        if (const auto* error = std::get_if<PreparationFailure>(&outcome)) {
+            NoteFailure(PreparationError(*error), m_next);
+            return false;
+        }
+        m_prepared = std::get<PreparedEnvironment>(std::move(outcome));
+        if (m_request.mode == CalculationMode::kSingle && m_request.environment.observation) {
+            m_prepared->environment.warnings.emplace_back("单源模式未应用观测修正");
+        }
+        m_preparedSection = item.sectionIndex;
+        if (EnvironmentBytes(m_prepared->environment) > m_options.maxBufferedInputBytes / 6) {
+            NoteFailure({CalculationErrorCode::kCapacity, "准备、编码和 HTTP 暂存的输入内存预留超过预算"}, m_next);
+            return false;
+        }
+
+        return true;
+    }
+    void FillWindow()
+    {
+        // Run 仅在 Initialize 成功后调用；通信对象在本会话结束前不会重置。
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+        auto& transport = *m_transport;
+        while (!m_failure && m_next < m_plan.size() && m_active.size() < m_options.maxInFlight) {
+            const auto& item = m_plan[m_next];
+            if ((!m_prepared || m_preparedSection != item.sectionIndex) && !PrepareSection(item)) {
+                break;
             }
+
             SectionTask task;
-            task.calculationId = calculationId;
-            task.taskId = calculationId + "-" + std::to_string(next);
+            task.calculationId = m_calculationId;
+            task.taskId = m_calculationId + "-" + std::to_string(m_next);
             task.sectionIndex = item.sectionIndex;
             task.sourceRole = item.sourceRole;
             task.sourceDepthM = item.sourceDepthM;
-            task.frequencyHz = request.frequencyHz;
-            task.bearingDeg = request.bearingsDeg[item.sectionIndex];
-            task.grid = prepared->grid;
-            task.solver = prepared->solver;
-            task.environment = prepared->environment;
+            task.frequencyHz = m_request.frequencyHz;
+            task.bearingDeg = m_request.bearingsDeg[item.sectionIndex];
+            // PrepareSection 成功必定发布准备结果；循环仅在编码后才可能释放它。
+            // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+            const auto& prepared = *m_prepared;
+            task.grid = prepared.grid;
+            task.solver = prepared.solver;
+            task.environment = prepared.environment;
             const auto expected = ExpectSection(task);
             auto encoded = SectionCodec::EncodeTask(task);
             task.environment = {};
             if (const auto* error = std::get_if<SectionCodecFailure>(&encoded)) {
-                noteFailure({CalculationErrorCode::kInvalidArgument, error->message}, next);
+                NoteFailure({CalculationErrorCode::kInvalidArgument, error->message}, m_next);
                 break;
             }
             auto payload = std::get<std::string>(std::move(encoded));
-            if (payload.size() > options.maxInputBytes) {
-                noteFailure({CalculationErrorCode::kCapacity, "单断面编码输入超过 SDK 预算"}, next);
+            if (payload.size() > m_options.maxInputBytes) {
+                NoteFailure({CalculationErrorCode::kCapacity, "单断面编码输入超过 SDK 预算"}, m_next);
                 break;
             }
             const std::size_t resultBudget = 8 * (expected.grid.rangeCount * expected.grid.depthCount +
                                                   expected.grid.rangeCount + expected.grid.depthCount) +
                                              32768;
             auto submitted =
-                transport.Submit(implementation, expected.taskId, std::move(payload), resultBudget, deadline);
-            const auto jobIndex = jobs.size();
-            jobs.push_back(std::move(submitted.job));
-            if (!jobs.back().jobId.empty()) {
-                active.push_back({jobIndex, next, expected, resultBudget});
+                transport.Submit(m_implementation, expected.taskId, std::move(payload), resultBudget, m_deadline);
+            const auto jobIndex = m_jobs.size();
+            m_jobs.push_back(std::move(submitted.job));
+            if (!m_jobs.back().jobId.empty()) {
+                m_active.push_back({jobIndex, m_next, expected, resultBudget});
             }
             if (submitted.failure) {
-                noteFailure(std::move(*submitted.failure), next);
+                NoteFailure(std::move(*submitted.failure), m_next);
             }
-            ++next;
-            if (next >= plan.size() || plan[next].sectionIndex != preparedSection) {
-                prepared.reset();
+            ++m_next;
+            if (m_next >= m_plan.size() || m_plan[m_next].sectionIndex != m_preparedSection) {
+                m_prepared.reset();
             }
-            reportProgress();
+            ReportProgress();
         }
-        if (failure) {
-            prepared.reset();
+    }
+    void CollectResults()
+    {
+        // Run 仅在 Initialize 成功后调用；失败收敛也借用同一通信对象。
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+        auto& transport = *m_transport;
+        if (m_failure) {
+            m_prepared.reset();
         }
         bool finishedAny = false;
-        for (std::size_t index = 0; index < active.size();) {
-            auto& pending = active[index];
-            auto& job = jobs[pending.jobIndex];
-            auto queried = transport.Poll(job, implementation, deadline);
+        for (std::size_t index = 0; index < m_active.size();) {
+            auto& pending = m_active[index];
+            auto& job = m_jobs[pending.jobIndex];
+            auto queried = transport.Poll(job, m_implementation, m_deadline);
             bool finished = false;
             if (const auto* error = std::get_if<CalculationError>(&queried)) {
-                noteFailure(*error, pending.taskIndex);
+                NoteFailure(*error, pending.taskIndex);
                 if (job.state != RemoteJobState::kSucceeded) {
                     job.state = RemoteJobState::kUnknown;
                     job.executionMayContinue = true;
@@ -279,89 +319,119 @@ CalculateOutcome RunCalculation(
             } else {
                 const auto& snapshot = std::get<JobSnapshot>(queried);
                 if (snapshot.failure) {
-                    noteFailure(*snapshot.failure, pending.taskIndex);
+                    NoteFailure(*snapshot.failure, pending.taskIndex);
                     finished = true;
                 } else if (snapshot.state == RemoteJobState::kSucceeded) {
                     finished = true;
-                    if (!failure && snapshot.resultBytes > pending.resultBudget) {
-                        noteFailure(
-                            {CalculationErrorCode::kCapacity, "断面成功结果超过预留的下载解码预算"}, pending.taskIndex
-                        );
-                    }
-                    if (!failure) {
-                        auto downloaded = transport.Download(job, implementation, snapshot, deadline);
-                        if (const auto* error = std::get_if<CalculationError>(&downloaded)) {
-                            noteFailure(*error, pending.taskIndex);
-                        } else {
-                            auto decoded = SectionCodec::DecodeResult(std::get<std::string>(downloaded));
-                            if (const auto* error = std::get_if<SectionCodecFailure>(&decoded)) {
-                                noteFailure({CalculationErrorCode::kProtocol, error->message}, pending.taskIndex);
-                            } else {
-                                auto result = std::get<SectionResult>(std::move(decoded));
-                                if (const auto error = ValidateSectionResult(result, pending.expected)) {
-                                    noteFailure(*error, pending.taskIndex);
-                                } else {
-                                    ++completedRoles[result.sectionIndex];
-                                    if (completedRoles[result.sectionIndex] ==
-                                        (request.mode == CalculationMode::kSingle ? 1U : 2U)) {
-                                        ++progress.completedSections;
-                                    }
-                                    results.push_back(std::move(result));
-                                    ++progress.completedTasks;
-                                }
-                            }
-                        }
-                    }
+                    CollectResult(pending, job, snapshot);
                 }
             }
             if (finished) {
-                active.erase(active.begin() + static_cast<std::ptrdiff_t>(index));
+                m_active.erase(m_active.begin() + static_cast<std::ptrdiff_t>(index));
                 finishedAny = true;
-                reportProgress();
+                ReportProgress();
             } else {
                 ++index;
             }
         }
-        if (!finishedAny && !active.empty()) {
-            std::this_thread::sleep_until(std::min(deadline, std::chrono::steady_clock::now() + options.pollInterval));
+        if (!finishedAny && !m_active.empty()) {
+            std::this_thread::sleep_until(
+                std::min(m_deadline, std::chrono::steady_clock::now() + m_options.pollInterval)
+            );
         }
     }
-    for (const auto& pending : active) {
-        auto& job = jobs[pending.jobIndex];
-        job.executionMayContinue = true;
-    }
-    if (!failure && std::chrono::steady_clock::now() >= deadline) {
-        noteFailure({CalculationErrorCode::kTimeout, "计算完成后总期限已到达"});
-    }
-    if (!failure) {
-        auto assembled = AssembleResults(
-            calculationId, request.mode, implementation, std::move(results), request.bearingsDeg.size()
-        );
-        if (const auto* error = std::get_if<CalculationError>(&assembled)) {
-            noteFailure(*error);
-        } else {
-            progress.stage = CalculationStage::kCompleted;
-            progress.completedSections = request.bearingsDeg.size();
-            reportProgress();
-            if (!failure && std::chrono::steady_clock::now() >= deadline) {
-                noteFailure({CalculationErrorCode::kTimeout, "完成回调后总期限已到达"});
-            }
-            if (!failure) {
-                return std::get<TlResult>(std::move(assembled));
+    void CollectResult(const ActiveJob& pending, RemoteJobInfo& job, const JobSnapshot& snapshot)
+    {
+        if (!m_failure && snapshot.resultBytes > pending.resultBudget) {
+            NoteFailure({CalculationErrorCode::kCapacity, "断面成功结果超过预留的下载解码预算"}, pending.taskIndex);
+        }
+        if (!m_failure) {
+            // 只由成功初始化后的 CollectResults 调用，通信对象覆盖完整下载过程。
+            // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+            auto& transport = *m_transport;
+            auto downloaded = transport.Download(job, m_implementation, snapshot, m_deadline);
+            if (const auto* error = std::get_if<CalculationError>(&downloaded)) {
+                NoteFailure(*error, pending.taskIndex);
+            } else {
+                auto decoded = SectionCodec::DecodeResult(std::get<std::string>(downloaded));
+                if (const auto* error = std::get_if<SectionCodecFailure>(&decoded)) {
+                    NoteFailure({CalculationErrorCode::kProtocol, error->message}, pending.taskIndex);
+                } else {
+                    auto result = std::get<SectionResult>(std::move(decoded));
+                    if (const auto error = ValidateSectionResult(result, pending.expected)) {
+                        NoteFailure(*error, pending.taskIndex);
+                    } else {
+                        ++m_completedRoles[result.sectionIndex];
+                        if (m_completedRoles[result.sectionIndex] ==
+                            (m_request.mode == CalculationMode::kSingle ? 1U : 2U)) {
+                            ++m_progress.completedSections;
+                        }
+                        m_results.push_back(std::move(result));
+                        ++m_progress.completedTasks;
+                    }
+                }
             }
         }
     }
-    if (!failure) {
-        return CalculationError{CalculationErrorCode::kProtocol, "SDK 未得到完整结果或明确失败"};
+    CalculateOutcome Finish()
+    {
+        for (const auto& pending : m_active) {
+            auto& job = m_jobs[pending.jobIndex];
+            job.executionMayContinue = true;
+        }
+        if (!m_failure && std::chrono::steady_clock::now() >= m_deadline) {
+            NoteFailure({CalculationErrorCode::kTimeout, "计算完成后总期限已到达"});
+        }
+        if (!m_failure) {
+            auto assembled = AssembleResults(
+                m_calculationId, m_request.mode, m_implementation, std::move(m_results), m_request.bearingsDeg.size()
+            );
+            if (const auto* error = std::get_if<CalculationError>(&assembled)) {
+                NoteFailure(*error);
+            } else {
+                m_progress.stage = CalculationStage::kCompleted;
+                m_progress.completedSections = m_request.bearingsDeg.size();
+                ReportProgress();
+                if (!m_failure && std::chrono::steady_clock::now() >= m_deadline) {
+                    NoteFailure({CalculationErrorCode::kTimeout, "完成回调后总期限已到达"});
+                }
+                if (!m_failure) {
+                    return std::get<TlResult>(std::move(assembled));
+                }
+            }
+        }
+        if (!m_failure) {
+            return CalculationError{CalculationErrorCode::kProtocol, "SDK 未得到完整结果或明确失败"};
+        }
+        auto error = std::move(*m_failure);
+        error.completedTasks = m_progress.completedTasks;
+        error.executionMayContinue =
+            error.executionMayContinue ||
+            std::any_of(m_jobs.begin(), m_jobs.end(), [](const auto& job) { return job.executionMayContinue; });
+        error.jobs = std::move(m_jobs);
+        return error;
     }
-    auto error = std::move(*failure);
-    error.completedTasks = progress.completedTasks;
-    error.executionMayContinue =
-        error.executionMayContinue ||
-        std::any_of(jobs.begin(), jobs.end(), [](const auto& job) { return job.executionMayContinue; });
-    error.jobs = std::move(jobs);
-    return error;
-}
+
+    const TlRequest& m_request;
+    const ClientOptions& m_options;
+    environment::EnvironmentReader& m_reader;
+    const ProgressCallback& m_callback;
+    const CalculationDeadline m_deadline;
+    std::optional<CalculationError> m_failure;
+    Progress m_progress;
+    std::vector<PlannedTask> m_plan;
+    std::optional<DcpJobClient> m_transport;
+    ImplementationInfo m_implementation;
+    std::string m_calculationId;
+    AcousticEnvironmentPreparer m_preparer;
+    std::optional<PreparedEnvironment> m_prepared;
+    std::size_t m_preparedSection;
+    std::vector<RemoteJobInfo> m_jobs;
+    std::vector<ActiveJob> m_active;
+    std::vector<SectionResult> m_results;
+    std::vector<std::size_t> m_completedRoles;
+    std::size_t m_next = 0;
+};
 }  // namespace
 
 struct AcousticClient::Impl
@@ -402,8 +472,10 @@ CalculateOutcome AcousticClient::Calculate(const TlRequest& request, ProgressCal
     if (const auto error = ValidateOptions(m_impl->options)) {
         return *error;
     }
-    return RunCalculation(
-        request, m_impl->options, m_impl->reader, progress, std::chrono::steady_clock::now() + m_impl->options.timeout
-    );
+    return CalculationSession(
+               request, m_impl->options, m_impl->reader, progress,
+               std::chrono::steady_clock::now() + m_impl->options.timeout
+    )
+        .Run();
 }
 }  // namespace dcp::acoustic
