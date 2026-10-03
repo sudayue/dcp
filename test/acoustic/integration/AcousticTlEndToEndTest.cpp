@@ -1,6 +1,8 @@
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <filesystem>
 #include <fstream>
@@ -287,6 +289,37 @@ TEST_F(AcousticTlEndToEndTest, FormalHttpTwoRpcHopsReturnExactOriginalTlAndActua
     EXPECT_EQ(section.field.rangeM, m_reference.at("expected").at("rangeM").get<std::vector<double>>());
     EXPECT_EQ(section.field.depthM, m_reference.at("expected").at("depthM").get<std::vector<double>>());
     EXPECT_FALSE(output.terminal.contains("result"));
+}
+TEST_F(AcousticTlEndToEndTest, PchipRequestsKeepPluginAliveForSubsequentOrdinaryCalculation)
+{
+    std::string instance;
+    for (const std::size_t count : {3U, 4U}) {
+        auto task = Task(count);
+        task.input.solver.soundSpeedInterpolation = SoundSpeedInterpolation::kPchip;
+        auto& sound = task.input.medium.soundSpeed;
+        sound.depthM.resize(count);
+        sound.speedMps.assign(count, 1500.0);
+        for (std::size_t index = 0; index < count; ++index) {
+            sound.depthM[index] = 1000.0 * static_cast<double>(index) / static_cast<double>(count - 1);
+        }
+        const auto output = Calculate(std::move(task));
+        ASSERT_EQ(output.terminal.at("state"), "succeeded") << output.terminal.dump();
+        ASSERT_EQ(output.response.status, 200);
+        const auto decoded = SectionCodec::DecodeResult(output.response.body);
+        ASSERT_TRUE(std::holds_alternative<SectionResultMessage>(decoded));
+        const auto& field = std::get<SectionResultMessage>(decoded).field;
+        EXPECT_EQ(field.effectiveParameters.soundSpeedInterpolation, SoundSpeedInterpolation::kPchip);
+        EXPECT_TRUE(std::all_of(field.tlDb.begin(), field.tlDb.end(), [](double value) { return std::isfinite(value); })
+        );
+        const auto current = output.response.get_header_value("DCP-Plugin-Instance-Id");
+        if (instance.empty()) {
+            instance = current;
+        }
+        EXPECT_EQ(current, instance);
+    }
+    const auto ordinary = Calculate(Task(7));
+    ASSERT_EQ(ordinary.terminal.at("state"), "succeeded") << ordinary.terminal.dump();
+    EXPECT_EQ(ordinary.response.get_header_value("DCP-Plugin-Instance-Id"), instance);
 }
 TEST_F(AcousticTlEndToEndTest, InvalidPhysicalSourceAndInsufficientResultBudgetNeverReturnSuccess)
 {

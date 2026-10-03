@@ -221,4 +221,47 @@ TEST(TlSolverTest, CancellationDuringParallelWorkQuiescesBeforeReturn)
     EXPECT_NO_THROW(SolveTask(input));
     EXPECT_EQ(calls.load(), finishedCalls);
 }
+TEST(TlSolverTest, PchipHandlesTwoThreeFourAndLongProfilesWithRepeatableOwnedFields)
+{
+    const auto reference = ReadReference("Incoherent");
+    for (const std::size_t count : {2U, 3U, 4U, 7U}) {
+        auto input = test_support::InputFromReference(reference.at("input"));
+        input.solver.soundSpeedInterpolation = SoundSpeedInterpolation::kPchip;
+        auto& sound = input.medium.soundSpeed;
+        sound.depthM.resize(count);
+        sound.speedMps.assign(count, 1500.0);
+        for (std::size_t index = 0; index < count; ++index) {
+            sound.depthM[index] = 1000.0 * static_cast<double>(index) / static_cast<double>(count - 1);
+        }
+        const auto first = SolveTask(input);
+        const auto second = SolveTask(input);
+        EXPECT_EQ(first.tlDb, second.tlDb) << "剖面点数：" << count;
+        EXPECT_TRUE(std::all_of(first.tlDb.begin(), first.tlDb.end(), [](double value) { return std::isfinite(value); })
+        );
+        EXPECT_EQ(first.rangeM, second.rangeM);
+        EXPECT_EQ(first.depthM, second.depthM);
+        EXPECT_DOUBLE_EQ(first.minTlDb, second.minTlDb);
+        EXPECT_DOUBLE_EQ(first.displayMinTlDb, second.displayMinTlDb);
+        EXPECT_EQ(first.effectiveParameters.soundSpeedInterpolation, SoundSpeedInterpolation::kPchip);
+    }
+}
+TEST(TlSolverTest, NonuniformPchipProfilesRemainRepeatableAcrossConcurrentCalls)
+{
+    auto input = test_support::InputFromReference(ReadReference("Incoherent").at("input"));
+    input.solver.soundSpeedInterpolation = SoundSpeedInterpolation::kPchip;
+    input.medium.soundSpeed = {{}, {0.0, 70.0, 260.0, 540.0, 1000.0}, {1490.0, 1502.0, 1488.0, 1495.0, 1510.0}};
+    SolverControl control;
+    control.maxThreads = 4;
+    const auto reference = SolveTask(input, control);
+    auto first = std::async(std::launch::async, [&] { return SolveTask(input, control); });
+    auto second = std::async(std::launch::async, [&] { return SolveTask(input, control); });
+    for (const auto& result : {first.get(), second.get()}) {
+        EXPECT_EQ(result.tlDb, reference.tlDb);
+        EXPECT_DOUBLE_EQ(result.minTlDb, reference.minTlDb);
+        EXPECT_DOUBLE_EQ(result.displayMinTlDb, reference.displayMinTlDb);
+        EXPECT_TRUE(std::all_of(result.tlDb.begin(), result.tlDb.end(), [](double value) {
+            return std::isfinite(value);
+        }));
+    }
+}
 }  // namespace

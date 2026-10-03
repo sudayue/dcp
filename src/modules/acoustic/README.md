@@ -22,4 +22,6 @@
 消息身份、来源及 v1 编解码在 `src/platform/common/Protocol/Acoustic`；文件采样、观测和网格准备在
 `src/sdk/acoustic/Preparation`。SDK 不链接求解器，具体插件执行器直接调用 `Solve`。
 这些内部目标不单独安装，不新增公开 SDK。原核对照与重放工具位于 `test/acoustic/fixtures` 和 `reference`。
-1D PCHIP 原对照仍不具备重复性，本次没有扩大数值等价声明。
+一维 PCHIP 已修正原零基端点越界和样条节点值初始化。独立系数性质与工作区污染诊断
+位于 `test/acoustic/diagnostics`；原核来源和适配说明在 `Internal/Engine/README.md`。
+修复分支不与旧未定义行为宣称逐值等价，原 18 组冻结夹具保持不变。

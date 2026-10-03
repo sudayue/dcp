@@ -56,6 +56,10 @@ dcp_add_gtest(dcp_acoustic_sdk_core_test
 target_compile_definitions(dcp_acoustic_sdk_transport_test PRIVATE DCP_ENVIRONMENT_DATA_DIRECTORY="${PROJECT_SOURCE_DIR}/data")
 
 if(DCP_PYTHON3_EXECUTABLE)
+    dcp_add_script_test(NAME dcp_acoustic_pchip_diagnostic_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/RunPchipDiagnostics.py
+            --output ${PROJECT_BINARY_DIR}/verification/pchip-diagnostics
+        MODULE acoustic LAYER unit TIMEOUT 120 RUN_SERIAL)
     dcp_add_script_test(NAME dcp_acoustic_sdk_install_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_acoustic_sdk_install.py
             --build-dir ${PROJECT_BINARY_DIR}

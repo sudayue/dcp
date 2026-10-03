@@ -17,15 +17,16 @@ void PCHIP(VectorXd& x, VectorXcd& y, int n, MatrixXcd& polyCoef, MatrixXcd& csW
         for (ix = 0; ix < n; ++ix) {
             polyCoef(0, ix) = y(ix);
         }
-        HDel(x, y, 2, h1, h2, del1, del2);
+        HDel(x, y, 1, h1, h2, del1, del2);
         fprimeT = ((2.0 * h1 + h2) * del1 - h1 * del2) / (h1 + h2);
         polyCoef(1, 0) = FprimeLeftEndCmplx(del1, del2, fprimeT);
-        HDel(x, y, n - 1, h1, h2, del1, del2);
+        HDel(x, y, n - 2, h1, h2, del1, del2);
         fprimeT = (-h2 * del1 + (h1 + 2.0 * h2) * del2) / (h1 + h2);
         polyCoef(1, n - 1) = FprimeRightEndCmplx(del1, del2, fprimeT);
         iBCBeg = 1;
         iBCEnd = 1;
-        csWork.col(0) = polyCoef.col(0);
+        // 样条读取每个节点值；第 0 行须在进入 CSpline 前全部初始化。
+        csWork.row(0) = polyCoef.row(0);
         csWork(1, 0) = polyCoef(1, 0);
         csWork(1, n - 1) = polyCoef(1, n - 1);
         CSpline(x, csWork, n, iBCBeg, iBCEnd);

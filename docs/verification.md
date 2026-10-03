@@ -462,3 +462,28 @@ SDK 二维环境会采用有效 Quad，因此其端到端通过不能覆盖该�
 本次也未运行全算法分支、TSan、aarch64 实机或生产部署。
 当前必须先处理 PCHIP 缺陷，再进行后续状态与预算重构；不得沿用前轮“无剩余阻断项”
 推断当前所有合法算法分支安全。旧 18 组夹具及其原通过证据未被重录或修改。
+
+## 声场整改实施：阶段 0—1（2026-10-03）
+
+证据根为 `build/verification/acoustic-remediation-s1drpksg/`。阶段 0 保存既有工作区差异、
+公开头摘要和 SDK 导出符号、Release 对照库与编译命令；未包含数据或离线缓存。
+阶段 1 修正 PCHIP 两端零基索引及完整节点值行初始化，原核来源摘要、18 组夹具和重放模板不变。
+
+| 实际检查 | 命令/选择 | 结果 |
+|---|---|---|
+| 公开入口红色 | Debug solver，PchipHandlesTwoThreeFourAndLongProfilesWithRepeatableOwnedFields | 修复前 Eigen 断言退出；pchip-public-red.log |
+| 隔离红色 | RunPchipDiagnostics.py | 1/8 成功，其余 7 项断言；build/verification/pchip-diagnostics-red/ |
+| Debug | run_tests.sh debug，solver/pchip_diagnostic | 2/2；求解 29/29，性质 8/8；phase1-debug-green.log |
+| Release | 同上 release | 2/2；求解 29/29，性质 8/8；phase1-release-green.log |
+| 正式插件 | 两模式 tl_end_to_end | 各 10/10；包含 3/4 点 PCHIP 与后续请求；phase1-debug.log、phase1-release.log |
+| ASan/UBSan | 原 build/asan 全工程配置；solver 的两个 PCHIP 用例 | 2/2；phase1-asan-green.log |
+| 独立污染诊断 | clang++-18、ASan/UBSan、5 种污染各重复 3 次 | 两次 8/8；build/verification/pchip-diagnostics-green/ |
+| 同线程数数值 | SolverAudit，18 用例 × 1/2/4/8 线程 | 72 份字段与原基线逐字节一致；phase1-reference/ |
+| 数值缺陷正常基线 | 修复后 4 个 PCHIP 输入 × 4 个线程配置 | 16 份正常字段保存，不宣称与旧未定义行为等价 |
+| 格式与分析 | LLVM 18 改动手写文件；Debug Pchip、solver、E2E | 格式通过；tidy 无阻断诊断，提示保留于 phase1-tidy.log |
+
+新增测试初次错误要求 PCHIP 与线性插值字段位级相同，已删除这一跨算法断言，
+改为 PCHIP 自身重复一致、有限值及独立系数性质；旧 18 组严格比较仍保留。
+初次整套 ASan 的 28 个其他用例成功，但整个 CTest 因该断言失败；没有将该次运行记为通过。
+修正后的阶段专项是上述两个用例，整套 ASan 将在最终验收重跑。
+本阶段未执行 TSan、完整原实现重放、aarch64 或生产部署。
