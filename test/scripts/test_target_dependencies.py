@@ -49,6 +49,37 @@ class TargetDependenciesTest(unittest.TestCase):
                 self.assertTrue(CHECKER.check_graph(graph_with_edges([(source, "helper"), ("helper", dependency)])))
         self.assertEqual([], CHECKER.check_graph(graph_with_edges([("dcp_acoustic_tl", "dcp_acoustic_solver")])))
 
+    def test_acoustic_contract_solver_and_consumers_reject_transitive_dependencies(self):
+        pairs = [(source, dependency)
+                 for source in ("dcp_acoustic_contract", "dcp_acoustic_contract_test")
+                 for dependency in ("Eigen3::Eigen", "protobuf::libprotobuf", "httplib::httplib",
+                                    "netCDF::netcdf", "dcp_plugin_runtime", "dcp_acoustic_solver")]
+        pairs += [("dcp_acoustic_solver", dependency) for dependency in
+                  ("dcp_acoustic_codec", "dcp_acoustic_preparation", "dcp_environment", "httplib::httplib",
+                   "dcp_protocol_acoustic_v1", "dcp_acoustic_sdk", "/opt/lib/libnetcdf.so")]
+        for source, dependency in pairs:
+            for transitive in (False, True):
+                with self.subTest(source=source, dependency=dependency, transitive=transitive):
+                    edges = [(source, "bridge"), ("bridge", dependency)] if transitive else [(source, dependency)]
+                    self.assertTrue(CHECKER.check_graph(graph_with_edges(edges)))
+        self.assertEqual([], CHECKER.check_graph(graph_with_edges([
+            ("dcp_acoustic_solver", "dcp_acoustic_contract"), ("dcp_acoustic_solver", "Eigen3::Eigen"),
+            ("dcp_acoustic_solver", "Threads::Threads"), ("dcp_acoustic_codec", "dcp_acoustic_contract"),
+            ("dcp_acoustic_codec", "dcp_protocol_acoustic_v1"), ("dcp_acoustic_sdk", "dcp_acoustic_codec"),
+            ("dcp_acoustic_sdk", "dcp_acoustic_preparation"), ("dcp_acoustic_preparation", "dcp_environment")
+        ])))
+
+    def test_acoustic_private_and_transitive_headers_have_one_owner(self):
+        private = ROOT / "src/modules/acoustic/Internal/FastAcousticInput.h"
+        for target in ("dcp_acoustic_codec", "dcp_acoustic_sdk", "dcp_acoustic_solver_test", "custom_consumer"):
+            self.assertTrue(CHECKER.acoustic_header_errors(target, [private]))
+        self.assertEqual([], CHECKER.acoustic_header_errors("dcp_acoustic_solver", [private, Path("/usr/include/thread")]))
+        for header in ("/usr/include/Eigen/Core", "/usr/include/google/protobuf/message.h",
+                       "/repo/src/modules/environment/EnvironmentReader.h", "/usr/include/netcdf.h"):
+            self.assertTrue(CHECKER.acoustic_header_errors("dcp_acoustic_contract", [Path(header)]))
+        self.assertEqual([], CHECKER.acoustic_header_errors("dcp_acoustic_contract",
+            [ROOT / "include/dcp/acoustic/EnvironmentOptions.h"]))
+
     def test_standalone_and_cross_module_tests_are_allowed(self):
         graph = graph_with_edges([
             ("dcp_standalone", "dcp_standalone_core"),
@@ -141,7 +172,22 @@ class TargetDependenciesTest(unittest.TestCase):
                 CHECKER.check_build(Path(directory))
             (Path(directory) / "compile_commands.json").write_text("[]")
             errors = CHECKER.check_build(Path(directory))
-            self.assertEqual(len(CHECKER.CORES | CHECKER.CORE_TESTS), len(errors))
+            self.assertEqual(len(CHECKER.CORES | CHECKER.CORE_TESTS | CHECKER.ACOUSTIC), len(errors))
+
+    def test_acoustic_missing_object_or_valid_dependencies_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = "dcp_acoustic_contract"
+            output = root / f"CMakeFiles/{target}.dir/InputContract.cpp.o"
+            entry = {"file": str(root / "InputContract.cpp"), "command": f"c++ -o {output} -c InputContract.cpp",
+                     "directory": directory, "output": str(output)}
+            missing = CHECKER.check_acoustic_headers([entry], root)
+            self.assertTrue(any("缺少声学已编译对象" in error for error in missing))
+            output.parent.mkdir(parents=True)
+            output.touch()
+            with mock.patch.object(CHECKER, "run_tool", return_value="missing dependencies"):
+                invalid = CHECKER.check_acoustic_headers([entry], root)
+            self.assertTrue(any("缺少声学实际编译依赖" in error for error in invalid))
 
     def test_duplicate_production_source_ownership_fails(self):
         with tempfile.TemporaryDirectory() as directory:

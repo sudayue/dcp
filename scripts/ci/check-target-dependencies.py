@@ -20,7 +20,8 @@ SDK = {"dcp_acoustic_sdk", "dcp_acoustic_sdk_internal"}
 GENERIC_PLUGIN = {"dcp_plugin_runtime", "dcp_plugin_rpc", "dcp_plugin_app"}
 CORES = {"dcp_master_core", "dcp_worker_core"}
 CORE_TESTS = {target + "_test" for target in CORES}
-REQUIRED = MASTER | WORKER | PLUGIN | SDK | CORE_TESTS | {"dcp_standalone", "dcp_standalone_core"}
+ACOUSTIC = {"dcp_acoustic_contract", "dcp_acoustic_solver", "dcp_acoustic_codec", "dcp_acoustic_preparation", "dcp_acoustic_contract_test"}
+REQUIRED = MASTER | WORKER | PLUGIN | SDK | CORE_TESTS | ACOUSTIC | {"dcp_standalone", "dcp_standalone_core"}
 NODE = re.compile(r'"([^"\n]+)"\s*\[\s*label\s*=\s*"((?:\\.|[^"\\])*)"')
 EDGE = re.compile(r'"([^"\n]+)"\s*->\s*"([^"\n]+)"')
 
@@ -73,7 +74,19 @@ def is_rpc(target):
     )
 
 
+def is_acoustic_io(target):
+    """数值层禁止的文件、传输和准备依赖，覆盖别名、Conan 和直接库路径。"""
+    return (is_rpc(target) or target in MASTER | WORKER | GENERIC_PLUGIN
+            or target.startswith(("dcp_environment", "dcp_acoustic_codec", "dcp_acoustic_preparation", "dcp_acoustic_sdk"))
+            or re.search(r"(netcdf|hdf5|httplib|http_client)", target, re.IGNORECASE) is not None)
+
+
 def forbidden(source, target):
+    if source in {"dcp_acoustic_contract", "dcp_acoustic_contract_test"}:
+        if is_acoustic_io(target) or re.search(r"eigen", target, re.IGNORECASE) or target == "dcp_acoustic_solver":
+            return True
+    if source == "dcp_acoustic_solver" and is_acoustic_io(target):
+        return True
     if source in SDK and (target in MASTER | WORKER | GENERIC_PLUGIN or target in {"dcp_acoustic_solver", "dcp_acoustic_engine"}):
         return True
     if source in MASTER | WORKER | GENERIC_PLUGIN and (target.startswith("dcp_acoustic_") or target.startswith("dcp_environment") or target == "dcp_protocol_acoustic_v1"):
@@ -96,7 +109,7 @@ def forbidden(source, target):
 def check_graph(graph):
     """按生产目标身份检查；Standalone 和跨模块测试组合本身不受禁链约束。"""
     errors = [f"缺少必需生产目标：{name}" for name in sorted(REQUIRED - graph.keys())]
-    for source in sorted((MASTER | WORKER | PLUGIN | SDK | CORE_TESTS) & graph.keys()):
+    for source in sorted((MASTER | WORKER | PLUGIN | SDK | CORE_TESTS | ACOUSTIC) & graph.keys()):
         pending = deque([(source, [source])])
         visited = {source}
         while pending:
@@ -158,11 +171,63 @@ def run_tool(command, directory):
     return result.stdout
 
 
+def acoustic_header_errors(target, headers):
+    """检查实际包含闭包；只有求解目标可引用 Internal，合同仅允许公共值头。"""
+    errors = []
+    for header in headers:
+        path = str(header).replace("\\", "/")
+        if "/acoustic/Internal/" in path and target != "dcp_acoustic_solver":
+            errors.append(f"声学消费者包含私有实现：{target} -> {path}")
+        if target in {"dcp_acoustic_contract", "dcp_acoustic_contract_test", "dcp_acoustic_solver"}:
+            invalid = (is_rpc(path) or path.endswith(".pb.h") or
+                       re.search(r"/(environment|Protocol|runtime|rpc|Preparation)/|(?:netcdf|hdf5|httplib)", path))
+            if target != "dcp_acoustic_solver":
+                invalid = invalid or re.search(r"/(?:Eigen|eigen3)/", path)
+            if invalid:
+                errors.append(f"声学数值目标包含外围依赖：{target} -> {path}")
+    return errors
+
+
+def check_acoustic_headers(entries, build_dir):
+    """已编译消费者按实际依赖检查，所有源码再检查显式私有路径，防止转接头绕过。"""
+    errors = []
+    recorded = set()
+    for entry in entries:
+        arguments = shlex.split(entry["command"])
+        output = Path(entry.get("output") or arguments[arguments.index("-o") + 1])
+        match = re.search(r"CMakeFiles/([^/]+)\.dir/", str(output))
+        if not match:
+            continue
+        target = match[1]
+        recorded.add(target)
+        if not output.is_absolute():
+            output = Path(entry["directory"]) / output
+        if not output.is_file():
+            if target in ACOUSTIC:
+                errors.append(f"缺少声学已编译对象：{output}")
+            continue
+        dependencies = run_tool(["ninja", "-t", "deps", str(output.relative_to(build_dir))], build_dir)
+        headers = [Path(line.strip()) for line in dependencies.splitlines() if line.startswith("    ")]
+        if target in ACOUSTIC and ("(VALID)" not in dependencies or not headers):
+            errors.append(f"缺少声学实际编译依赖：{output}")
+        errors.extend(acoustic_header_errors(target, headers))
+    for target in sorted(ACOUSTIC - recorded):
+        errors.append(f"缺少声学实际编译记录：{target}")
+    for directory in (ROOT / "src", ROOT / "test"):
+        for source in directory.rglob("*"):
+            if source.suffix not in {".h", ".cpp"} or source.is_relative_to(ROOT / "src/modules/acoustic"):
+                continue
+            text = source.read_text(encoding="utf-8")
+            if re.search(r'^\s*#\s*include\s*[<"][^>"\n]*acoustic/(?:Internal|Solver)/', text, re.MULTILINE):
+                errors.append(f"声学消费者显式包含私有路径：{source}")
+    return errors
+
+
 def check_build(build_dir):
     """验证实际编译头依赖、独立测试链接命令和动态加载库；任何缺失均失败。"""
     build_dir = build_dir.resolve()
     entries = json.loads((build_dir / "compile_commands.json").read_text(encoding="utf-8"))
-    errors = []
+    errors = check_acoustic_headers(entries, build_dir)
     scanned = set()
     owners = {}
     production = MASTER | WORKER | PLUGIN | {"dcp_standalone", "dcp_standalone_core"}
