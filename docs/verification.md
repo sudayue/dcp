@@ -423,3 +423,42 @@ plugin_host_lifecycle。最后重检 preparation、sdk_core、sdk_transport、tl
 原有 AGENTS.md 修改、plugins/README.md 删除、离线依赖包和 data/ 保留在工作区，未纳入本轮提交。
 源码、数值夹具和上述验收产物未因清理改变；提交前再次检查 `git diff --check` 和兼容夹具逐字节一致。
 本次收尾只调整忽略规则和说明文档，沿用上文已完成的构建与行为验证，没有重复运行整套测试。
+
+## 2026-10-03 后续设计复核与端到端复验
+
+本次按用户对模块设计、遗留项及端到端能力的追问进行核查，生产代码未修改。
+revision 为 4df85f1（完整值见 revision.txt）；证据统一位于
+build/verification/acoustic-design-audit-t2xpgjwb/。建议实施步骤见
+[后续优化方案](acoustic-integration-plan.md#20-声场插件后续优化实施方案2026-10-03已批准实施)。
+以下记录是实施前审计；后续阶段另记实际结果，不能将其重复计为整改后的通过证据。
+
+### 实际执行
+
+| 检查 | 命令/范围 | 结果 |
+|---|---|---|
+| Debug 正式链路及安装 | ./scripts/run_tests.sh debug --regex '^(dcp_acoustic_tl_end_to_end_test\|dcp_acoustic_sdk_install_test)$' -- --parallel 1 | 2/2；端到端程序内部 9/9 |
+| Release 正式链路及安装 | 同一入口将模式改为 release | 2/2；端到端程序内部 9/9 |
+| 真实环境 ACT | Release 端到端程序显式开启 DISABLED_ReportsSdkWindowWithRealEnvironment | 1/1，无跳过；5 断面、10 任务、窗口 4，1509508 个汇总点 |
+| 安装 SDK 与真实数据 | python3 test/scripts/test_acoustic_sdk_install.py --build-dir build/release --data-dir data | 通过；30×11 点，最小 TL 56.009 dB |
+| 四个独立进程 | 证据目录 DistributedSdkAudit.py；基于现有安装消费者将 Standalone 启动替换为独立 Master/Worker | 通过；独立客户端实际计算，三个服务进程退出码均为 0 |
+| PCHIP 最小复现 | 证据目录 PchipProbe.cpp，经公开 Solve 调用现有 ASan/UBSan Debug 求解库 | 2 点成功；3、4 点均触发 Eigen 索引断言，退出 -6（SIGABRT） |
+
+实际完整命令、耗时和日志名记录在 runs.json 与 pchip-probe.json，汇总为 audit-summary.json。
+真实数据场景使用 data/sp_1.nc 与 data/GEBCO_2026.nc；本次未因缺少数据跳过。
+ACT 场景本次 Calculate 耗时 1715 ms，只是本机这次观测值，不与旧 Debug 测量直接比较，
+不据此宣称性能改善。四进程临时驱动尚未注册为固定 CTest。
+
+### 新确认缺陷及原结论修正
+
+一维 PCHIP 不是仅有“原实现重复性未证实”的验证限制。
+当前 InputContract 接受三点及四点剖面，而 Pchip.cpp 的 HDel 端点调用涉及读取数组末端以外的元素；
+上述公开入口探针已确认断言终止。原 Global 同源代码也包含该索引模式。
+
+另有 csWork 仅拷贝首列而 CSpline 读取首行各列的初始化覆盖风险，尚需独立诊断；
+本次没有把该风险表述为已验证的完整重复性根因。
+现有 ASan 构建首先触发的是 Eigen 索引断言，未产生 ASan 堆越界报告。
+
+SDK 二维环境会采用有效 Quad，因此其端到端通过不能覆盖该一维分支。
+本次也未运行全算法分支、TSan、aarch64 实机或生产部署。
+当前必须先处理 PCHIP 缺陷，再进行后续状态与预算重构；不得沿用前轮“无剩余阻断项”
+推断当前所有合法算法分支安全。旧 18 组夹具及其原通过证据未被重录或修改。
