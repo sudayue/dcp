@@ -1,0 +1,270 @@
+{
+  "formatVersion": 1,
+  "globalHead": "e95e954bd95e38f0f3cb14e6c3ee9f23ce03ab3a",
+  "scope": "原单断面、采样函数和观测函数；不包含 TaskClient 或原底质查询服务",
+  "sourceFiles": [
+    {
+      "path": "1_libs/calCommon/Geo.cpp",
+      "sha256": "47295600e448709dcb065e8a70c63fe89e3e032fa9f1bb05fe8bc3c57f9498f8"
+    },
+    {
+      "path": "1_libs/ncCommon/QuerySpace.cpp",
+      "sha256": "690a813557e809b939258e9f6922f0889b452224bead14358cae8c56088dfc0e"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/CalTLFast.cpp",
+      "sha256": "44bd89146a3d2abdb8bd054d6cdf83289e559af91b1272405bb46072a68ff916"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/include/ThreadPool.h",
+      "sha256": "2c8b1a2a71af4d59c9750660debe89e98ba9b4c0ed75dc1e58438c979d8a75bc"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/include/bhc_interface.h",
+      "sha256": "6923ed4a56119f4ade9b024e5a103a4a2970ee2f4bfebad173acc376e9da17ff"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/include/bhc_params.h",
+      "sha256": "0f6f3c7ee74d1b4b10440a93200448a97746bd1f699bb73f259b3e24373a8ead"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/include/fast_ray_preview.h",
+      "sha256": "21cfda7c5906747558b2e72cd47046109e4923e0932fcdf75c72639cd9b7b157"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/include/ray_region_analyzer.h",
+      "sha256": "e6dcccb863a1369719fe53fa49eddf36ce1dd3598cd4106fd5cdfbae2f13618d"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/nlohmann/json.hpp",
+      "sha256": "2432cbf7f4258453538eca193cd937fc777462ae2ce8ee9f46e6ee460ef56bea"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/AttenMod.cpp",
+      "sha256": "5a123bd86e3d31d63067c850e716d7b4a56bd749fc54c0c4f1e685215a6aef3a"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/AttenMod.h",
+      "sha256": "eac3e3d4471296342c921eb621c0dd751677bdc6547f45e7d886028bd34df119"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/arr.cpp",
+      "sha256": "17f7665cc9dcfadffc35a9697aab614c87fa2d7454a2955046de1d3f2f0c3b4e"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/arr.h",
+      "sha256": "863d264c79f26e8047d7a6fe5e32d730164bbe835d81d6f395c1617562961230"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/bisection_arrivals.cpp",
+      "sha256": "b8d6a06601d3b089e973ecd2a706dc0c5410f82f8d8add9258bd34c571753deb"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/bisection_arrivals.h",
+      "sha256": "8ff4624c0be9c16f9232283c65d2ec18b1aca47b83ccf67354bb0d7abdfae898"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/boundry.cpp",
+      "sha256": "a5480bf5cc7b37aa168bab6087efbdc27303b063f14896be74461ed73641d1a2"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/boundry.h",
+      "sha256": "656f7f325392d939f303b1a66e34e63ddf2706221540d5072e59831c7e4fefa8"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/fast_ray_preview.cpp",
+      "sha256": "4d7316e73868b065d950d1ef8751d89c776e0fd5693aa58060792352c8b02a75"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/influence.cpp",
+      "sha256": "65af85528f9aa3a4a2a993bb0a0592f18d37451fb99243a5bb67c1d85a15bb23"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/influence.h",
+      "sha256": "76d54a43462d0986e429bea17401db5b66ad343ebc67fd55fbfece642489fc39"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/pchipMod.cpp",
+      "sha256": "8618398f169d42d5b460ce1cdce69bcc501243f253511b89502c45f1f7128ceb"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/pchipMod.h",
+      "sha256": "17ce18f95aa1ebfbf0626d57a43e8204ca2671226cb4a9c134003d406278528d"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/run.cpp",
+      "sha256": "12c6833c02327048d2affa73653f7f32135059f14d21dcf735e82db95e316149"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/run.h",
+      "sha256": "459ee1ed4fca612236191dcd9bcee033969255c960b7bb818bb1fc4f6b186d5e"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/splinec.cpp",
+      "sha256": "12b973a0471cbe6f7f2c0a7e93aefcbffa1c659e75c88f338a2783df16a4e5f8"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/splinec.h",
+      "sha256": "ef25736bba51c687ca03cdf453ba9cdbd854665bdc26267d89ab131179a8e887"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/sspMod.cpp",
+      "sha256": "f25d71361e7c1613b5068e4ef1fd0503fc451260ee1f1d46999430f20f3e3f72"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/sspMod.h",
+      "sha256": "2dfd4192e0301ae45e0d6297495c46648b5e6e0fefd10fb23e1a5dcda51193a2"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/step.cpp",
+      "sha256": "0b1acbfa230e1108ce970ed82d8e23a6e1f1c27d050e8e3d1741f2eda66503ae"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/step.h",
+      "sha256": "0b586aa5a8dd24d64db3dbb4c98984dac4bed5acf061afa427de5e8a7357a9c7"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/trace.cpp",
+      "sha256": "2f4b9b1b0f04e852288858fb675f30089e75a0c378f16341f178638bad321d8b"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/trace.h",
+      "sha256": "af82dde15369e8b40cf0f034adbb9660610c7e1745f5b68da98d211d93aa1470"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/tx_vertical_array.cpp",
+      "sha256": "faebf273fc83b972817bdaf5f9b21b442cab3a18d624d5eb78527270ece7d295"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/algorithm/tx_vertical_array.h",
+      "sha256": "806b01abaa356ff8a6f4ece6d4e30344e331e4beee05d827583e6b640bec5d0e"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/convergence/ray_region_analyzer.cpp",
+      "sha256": "ba9af7f9b83594eb31ed95ef7a0967b2f50a035b20fe13d27e07d5256ea86954"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/module/bhc_interface.cpp",
+      "sha256": "ea5b7f3a4f4e09e84343e0891f2ccc37a186e788cecd4f734af9444d8081cc4c"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/module/fast_ray_preview_interface.cpp",
+      "sha256": "16ef7e7e9047a5b5faee0aca04f903e0860c49fdcfa8080d383e50bc54d91229"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/module/input_Angles.hpp",
+      "sha256": "6bff8559df85ec9abd4b487af9ac8523fc7110e916bce2fe785b87db55c403a8"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/module/input_Beam.hpp",
+      "sha256": "25b3ccc75c6977016e4cc0457b35e2933665c9a169c3cc9979e3880030ad8e3e"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/module/input_Freq.hpp",
+      "sha256": "d00827dae7be3d5117c45bcef3825fda36cc96480bd69306a30adcb33bd9a2ed"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/module/input_SSP.hpp",
+      "sha256": "89f25858636eb34321c4630c8f67829000d79639d7b83246cae4a7d6b583b99d"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/module/input_Sz_Rz_RR.hpp",
+      "sha256": "aea7e8c6da3db7402ee95eae459937a74a7dfb1d0ecdb1556fe680ddd9988ed1"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/module/input_boundary.hpp",
+      "sha256": "5585d204876ce5054369e5fe5c032d98608faeda2a4491b8860052f482539686"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/module/input_reflcoef.hpp",
+      "sha256": "725b5a0c30fae258586f74814045b12b2c80047f473e50e65bb1f72eaba72d75"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/module/input_sbp.hpp",
+      "sha256": "1737fbb1d0ece0b7b6116302cf381b34b4902e27c3b65a8d1dd81bc2ae154bc3"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/module/json_in_out.cpp",
+      "sha256": "d52e5a9e4895c92f591a05d23f583df702d97fc77b6d83b6ab112f3859792013"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/module/output_EigenRay.hpp",
+      "sha256": "dcc9751c2097680d5c063dffc65787ffb2142e22497f1b6038e2dd96c4ebf99a"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/module/output_arr.hpp",
+      "sha256": "4fde88139fd7dfa2b33a64065a3937e54cc9d2985b3ba1fd9e9661c280e29fa2"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/module/output_field.hpp",
+      "sha256": "d97d6fb1a0c065c5aca60aa00b7e9139515a8722bc1f6a3f22d03b88b1b0e7fc"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/module/output_ray.hpp",
+      "sha256": "fbf9ef68cf6ccd84f897bbfee1a4b048fa99712745331868ffe98880aa24f76a"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/module/paramsBase.h",
+      "sha256": "fb7f9f203356d575b7ff7ec0ed52ac09b7edcccfa358cf7d7d7fb165a57e346a"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/util/atomics.h",
+      "sha256": "fa0c30db7c0459f95dbafb0b986c88e28cffe0d4acd327fb934ee4da3b9d8592"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/util/util.cpp",
+      "sha256": "6943a8aa69b7d02d445562f0abd84ebe840f6bb2bf2802a928da93b2046219d0"
+    },
+    {
+      "path": "2_dependencies/models/fastAfModel/src/util/util.h",
+      "sha256": "30286a94024e8dabfde50a7cbd297b10852975ef5a5832e0361bfeb635b65989"
+    }
+  ],
+  "templates": [
+    {
+      "path": "CMakeLists.txt.in",
+      "sha256": "d2a376d46e6f34545eeceb69c90b0f7bbcb951af1d4a8ea58ba66cb302899d4c"
+    },
+    {
+      "path": "Observation.cpp.in",
+      "sha256": "7c64a67de9834a4dbcb87d2e71765cc6762528e6066255cb031fe4994fffc456"
+    },
+    {
+      "path": "OriginalTl.cpp.in",
+      "sha256": "aeaaf6ce018d1cb0e928ea844989d4b677bc06964f496b45a4eaaec3808eaa92"
+    },
+    {
+      "path": "OriginalTl.h.in",
+      "sha256": "9b4f0b514278e2cb2facbb7acdbfba182f418ec49c9c4c3b7525254f791a3e86"
+    },
+    {
+      "path": "OriginalTlMain.cpp.in",
+      "sha256": "514f7abbd9aad0eaaadf3542d3730bd84b1f46fea8256a52db69ac681c913006"
+    },
+    {
+      "path": "Sampling.cpp.in",
+      "sha256": "665c14a5103a7b042ecfa9f0a07534cecc777a817bf9e67bba049bd1366d8161"
+    }
+  ],
+  "tlCases": [
+    "AbsorptionFrancoisGarrison.json",
+    "AbsorptionThorp.json",
+    "BeamCervenyCartesian.json",
+    "BeamGaussianRay.json",
+    "BeamGaussianSimple.json",
+    "BeamGeometricRay.json",
+    "BottomRigid.json",
+    "BottomVacuum.json",
+    "Coherent.json",
+    "Incoherent.json",
+    "InterpolationCubic.json",
+    "InterpolationN2.json",
+    "LegacyBeamBAngles.json",
+    "Rays1001.json",
+    "SemiCoherent.json",
+    "SurfaceRigid.json",
+    "VerticalLong.json",
+    "VerticalShort.json"
+  ],
+  "historicalExtractSha256": "a8eb57457c1a30d168b98b9e83add9e81f534b7a39ad46f36ecc05a6afc325c2"
+}

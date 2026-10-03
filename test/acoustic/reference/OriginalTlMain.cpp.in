@@ -1,0 +1,53 @@
+#include "OriginalTl.h"
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+
+#include "nlohmann/json.hpp"
+
+int main(int argc, char** argv)
+{
+    try {
+        if (argc != 3) throw std::runtime_error("需要输入 JSON 和输出目录");
+        const std::filesystem::path input(argv[1]);
+        const std::filesystem::path outputDir(argv[2]);
+        std::filesystem::create_directories(outputDir);
+        nlohmann::json config;
+        std::ifstream(input) >> config;
+        const size_t count = config["RecvDepth"]["NRz"].get<size_t>() * config["RecvRange"]["NRr"].get<size_t>();
+        if (count == 0 || count > 1000000) throw std::runtime_error("基线规模无效");
+        std::vector<double> measured(count), original(count), ranges, depths;
+        int measuredDepth = 0, measuredRange = 0, originalDepth = 0, originalRange = 0;
+        FastAcousticMeasured(argv[1], measured.data(), measuredDepth, measuredRange, "", "", 0, ranges, depths);
+        FastAcoustic(argv[1], original.data(), originalDepth, originalRange, "", "", 0);
+        if (measuredDepth != originalDepth || measuredRange != originalRange || measured != original)
+            throw std::runtime_error("测量插桩与未插桩原函数结果不一致");
+        if (static_cast<size_t>(measuredDepth) * measuredRange != count || ranges.size() != static_cast<size_t>(measuredRange) || depths.size() != static_cast<size_t>(measuredDepth))
+            throw std::runtime_error("实际网格与输出尺寸不一致");
+        for (double value : measured) if (!std::isfinite(value)) throw std::runtime_error("TL 含非有限值");
+        constexpr double maxTl = 160.0;
+        const double minTl = *std::min_element(measured.begin(), measured.end());
+        const double median = median_TL1D(measured.data(), minTl, maxTl, 1.0, count);
+        const double deviation = standardDeviation(measured.data(), count, maxTl);
+        const int rayCount = config["Angles"]["NumRays"].get<int>();
+        const double displayMin = 10.0 * std::round((median + 0.75 * deviation) / 10.0) - (rayCount < 1000 ? 60.0 : 50.0);
+        nlohmann::json result{
+            {"runType",config["RunType"]}, {"rangeM",ranges}, {"depthM",depths},
+            {"tlDb",measured}, {"minTlDb",minTl}, {"maxTlDb",*std::max_element(measured.begin(), measured.end())},
+            {"displayMinTlDb",displayMin}, {"medianTlDb",median}, {"sampleStdDevTlDb",deviation},
+            {"instrumentationMatchesOriginal",true}, {"depthMajor",true}
+        };
+        std::ofstream(outputDir / "result.json") << result.dump(2) << '\n';
+        std::ofstream binary(outputDir / "tl.native-f64",std::ios::binary);
+        binary.write(reinterpret_cast<const char*>(measured.data()),static_cast<std::streamsize>(measured.size()*sizeof(double)));
+        std::cout << "基线完成：" << measuredDepth << " x " << measuredRange << '\n';
+        return 0;
+    } catch (const std::exception& exception) {
+        std::cerr << "基线失败：" << exception.what() << '\n';
+        return 1;
+    }
+}
