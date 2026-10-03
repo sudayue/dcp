@@ -6,6 +6,7 @@
 #include <string>
 #include <utility>
 
+#include "EnvironmentSelection.h"
 #include "SoundSpeedAssimilation.h"
 #include "acoustic/InputContract.h"
 
@@ -61,9 +62,10 @@ struct AcousticEnvironmentPreparer::Sources
 {
     environment::SoundSpeedSection sound;
     environment::ElevationSection elevation;
-    environment::DataSourceRecord soundProvenance;
-    environment::DataSourceRecord bathymetryProvenance;
+    environment::SourceRecord soundProvenance;
+    environment::SourceRecord bathymetryProvenance;
     bool tailFilled = false;
+    bool observationsApplied = false;
     double maximumDepth = 0.0;
 };
 
@@ -95,8 +97,8 @@ std::variant<PreparedSection, PreparationFailure> AcousticEnvironmentPreparer::P
         !std::all_of(options.bottomMaterials.begin(), options.bottomMaterials.end(), InputContract::IsValidMaterial)) {
         return PreparationFailure{PreparationCode::kInvalidInput, "范围、网格、声源、显式底质或数据布局配置无效"};
     }
-    auto soundSpec = environment::MakeDatasetSpec(options.soundSpeed);
-    auto bathymetrySpec = environment::MakeDatasetSpec(options.bathymetry);
+    auto soundSpec = MakeEnvironmentDatasetSpec(options.soundSpeed);
+    auto bathymetrySpec = MakeEnvironmentDatasetSpec(options.bathymetry);
     if (const auto* failure = std::get_if<environment::EnvironmentReadFailure>(&soundSpec)) {
         return ReadFailure(*failure);
     }
@@ -168,7 +170,7 @@ std::optional<PreparationFailure> AcousticEnvironmentPreparer::CorrectSources(
         if (const auto failure = ApplySoundSpeedObservation(sources.sound, *options.observation)) {
             return *failure;
         }
-        sources.soundProvenance.observationsApplied = true;
+        sources.observationsApplied = true;
     }
     for (auto& value : sources.elevation.elevationM) {
         if (!std::isfinite(value) || value > -10.0) {
@@ -254,11 +256,18 @@ std::variant<PreparedSection, PreparationFailure> AcousticEnvironmentPreparer::A
     result.input.medium.soundSpeed = {
         std::move(sources.sound.rangeM), std::move(sources.sound.depthM), std::move(sources.sound.speedMps)
     };
-    result.preparation.provenance = {
-        std::move(sources.soundProvenance),
-        std::move(sources.bathymetryProvenance),
-        {"caller.bottom", "bottom.explicit.db_per_wavelength.g_per_cm3", "caller.supplied", 0, false}
-    };
+    result.preparation.provenance.reserve(3);
+    result.preparation.provenance.push_back(DataSourceRecord{
+        std::move(sources.soundProvenance.datasetId), std::move(sources.soundProvenance.quantity),
+        std::move(sources.soundProvenance.fingerprint), sources.soundProvenance.timeIndex, sources.observationsApplied
+    });
+    result.preparation.provenance.push_back(DataSourceRecord{
+        std::move(sources.bathymetryProvenance.datasetId), std::move(sources.bathymetryProvenance.quantity),
+        std::move(sources.bathymetryProvenance.fingerprint), sources.bathymetryProvenance.timeIndex, false
+    });
+    result.preparation.provenance.push_back(
+        DataSourceRecord{"caller.bottom", "bottom.explicit.db_per_wavelength.g_per_cm3", "caller.supplied", 0, false}
+    );
     return result;
 }
 }  // namespace dcp::acoustic

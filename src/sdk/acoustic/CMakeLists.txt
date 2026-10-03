@@ -1,5 +1,5 @@
 add_library(dcp_acoustic_preparation STATIC Preparation/AcousticEnvironmentPreparer.cpp
-    Preparation/SoundSpeedAssimilation.cpp)
+    Preparation/EnvironmentSelection.cpp Preparation/SoundSpeedAssimilation.cpp)
 target_include_directories(dcp_acoustic_preparation PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
     ${PROJECT_SOURCE_DIR}/src/platform/common)
 target_link_libraries(dcp_acoustic_preparation PUBLIC dcp_acoustic_contract dcp_environment PRIVATE dcp::warnings)

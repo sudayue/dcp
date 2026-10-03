@@ -14,8 +14,8 @@
 #include "DcpJobClient.h"
 #include "Identity/Uuid.h"
 #include "Protocol/Acoustic/SectionCodec.h"
+#include "acoustic/EnvironmentTestSupport.h"
 #include "dcp/acoustic/AcousticClient.h"
-#include "support/EnvironmentFixture.h"
 
 namespace {
 using namespace dcp::acoustic;

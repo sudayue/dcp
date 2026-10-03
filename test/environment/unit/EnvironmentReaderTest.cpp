@@ -15,10 +15,48 @@
 
 namespace {
 using namespace dcp::environment;
-using dcp::acoustic::DatasetLayout;
-using dcp::acoustic::DatasetOptions;
 
 using dcp::test::NetcdfFixture;
+
+TEST(EnvironmentReaderTest, NormalizesNativeLayoutsAndRejectsInvalidSelections)
+{
+    struct ExpectedLayout
+    {
+        DatasetLayout layout;
+        const char* quantity;
+        const char* variable;
+    };
+    for (const auto& expected :
+         {ExpectedLayout{DatasetLayout::kGebco, "elevation.m", "elevation"},
+          ExpectedLayout{DatasetLayout::kDirectSoundSpeed, "sound_speed.m_per_s", "sp_array"},
+          ExpectedLayout{DatasetLayout::kWoaTemperature, "temperature.celsius", "t_an"},
+          ExpectedLayout{DatasetLayout::kWoaSalinity, "salinity.practical", "s_an"}}) {
+        DatasetSelection selection;
+        selection.layout = expected.layout;
+        selection.path = "/source.nc";
+        selection.datasetId = "native-source";
+        const auto outcome = MakeDatasetSpec(selection);
+        ASSERT_TRUE(std::holds_alternative<DatasetSpec>(outcome));
+        const auto& spec = std::get<DatasetSpec>(outcome);
+        EXPECT_EQ(spec.quantity, expected.quantity);
+        EXPECT_EQ(spec.valueVariable, expected.variable);
+        EXPECT_EQ(spec.selection.layout, expected.layout);
+    }
+    DatasetSelection invalid;
+    invalid.path = "/source.nc";
+    invalid.datasetId = "native-source";
+    // 故意构造合同外枚举，验证输入边界拒绝未知布局。
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+    invalid.layout = static_cast<DatasetLayout>(999);
+    auto outcome = MakeDatasetSpec(invalid);
+    ASSERT_TRUE(std::holds_alternative<EnvironmentReadFailure>(outcome));
+    EXPECT_EQ(std::get<EnvironmentReadFailure>(outcome).code, EnvironmentReadCode::kInvalidInput);
+    invalid.layout = DatasetLayout::kGebco;
+    invalid.longitudeVariable.clear();
+    outcome = MakeDatasetSpec(invalid);
+    ASSERT_TRUE(std::holds_alternative<EnvironmentReadFailure>(outcome));
+    EXPECT_EQ(std::get<EnvironmentReadFailure>(outcome).code, EnvironmentReadCode::kInvalidInput);
+}
 
 TEST(SectionSamplingTest, GlobalFastZeroLongitudeSelectsFirstColumnAcrossEquivalentTurns)
 {
@@ -53,6 +91,8 @@ TEST(EnvironmentReaderTest, ReadsReorderedColumnsAndPreservesMissingBeforeScalin
     EXPECT_DOUBLE_EQ(field.speedMps[2], 1500.0);
     EXPECT_EQ(result.provenance.quantity, "sound_speed.m_per_s.layout_convention");
     EXPECT_FALSE(result.provenance.fingerprint.empty());
+    EXPECT_EQ(result.provenance.datasetId, "合成环境");
+    EXPECT_EQ(result.provenance.timeIndex, 0U);
 }
 
 TEST(EnvironmentReaderTest, ReadsAll102WoaLayersAndRejectsUnavailableTime)
@@ -139,7 +179,7 @@ TEST(EnvironmentReaderTest, InspectsAndReadsLocalWindowsFromFourRepositoryDatase
         if (!std::filesystem::exists(root / name)) {
             GTEST_SKIP() << "大型环境数据未配置";
         }
-        DatasetOptions options;
+        DatasetSelection options;
         options.layout = layout;
         options.path = (root / name).string();
         options.datasetId = name;

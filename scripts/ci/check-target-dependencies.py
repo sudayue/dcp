@@ -21,7 +21,8 @@ GENERIC_PLUGIN = {"dcp_plugin_runtime", "dcp_plugin_rpc", "dcp_plugin_app"}
 CORES = {"dcp_master_core", "dcp_worker_core"}
 CORE_TESTS = {target + "_test" for target in CORES}
 ACOUSTIC = {"dcp_acoustic_contract", "dcp_acoustic_solver", "dcp_acoustic_codec", "dcp_acoustic_preparation", "dcp_acoustic_contract_test"}
-REQUIRED = MASTER | WORKER | PLUGIN | SDK | CORE_TESTS | ACOUSTIC | {"dcp_standalone", "dcp_standalone_core"}
+ENVIRONMENT = {"dcp_environment", "dcp_environment_reader_test", "dcp_environment_fixture_tool"}
+REQUIRED = MASTER | WORKER | PLUGIN | SDK | CORE_TESTS | ACOUSTIC | {"dcp_environment", "dcp_standalone", "dcp_standalone_core"}
 NODE = re.compile(r'"([^"\n]+)"\s*\[\s*label\s*=\s*"((?:\\.|[^"\\])*)"')
 EDGE = re.compile(r'"([^"\n]+)"\s*->\s*"([^"\n]+)"')
 
@@ -81,7 +82,16 @@ def is_acoustic_io(target):
             or re.search(r"(netcdf|hdf5|httplib|http_client)", target, re.IGNORECASE) is not None)
 
 
+def is_acoustic_business(target):
+    """环境层禁止声场类型与实现，覆盖别名和直接库链接。"""
+    return (target.startswith(("dcp_acoustic", "dcp::acoustic", "dcp_protocol_acoustic", "dcp::protocol_acoustic"))
+            or re.search(r"(?:^|/)libdcp_(?:protocol_)?acoustic[^/]*\.(?:a|so|dylib)(?:\.|$)", target) is not None
+            or target.startswith(("-ldcp_acoustic", "-ldcp_protocol_acoustic")))
+
+
 def forbidden(source, target):
+    if source in ENVIRONMENT and is_acoustic_business(target):
+        return True
     if source in {"dcp_acoustic_contract", "dcp_acoustic_contract_test"}:
         if is_acoustic_io(target) or re.search(r"eigen", target, re.IGNORECASE) or target == "dcp_acoustic_solver":
             return True
@@ -109,7 +119,7 @@ def forbidden(source, target):
 def check_graph(graph):
     """按生产目标身份检查；Standalone 和跨模块测试组合本身不受禁链约束。"""
     errors = [f"缺少必需生产目标：{name}" for name in sorted(REQUIRED - graph.keys())]
-    for source in sorted((MASTER | WORKER | PLUGIN | SDK | CORE_TESTS | ACOUSTIC) & graph.keys()):
+    for source in sorted((MASTER | WORKER | PLUGIN | SDK | CORE_TESTS | ACOUSTIC | ENVIRONMENT) & graph.keys()):
         pending = deque([(source, [source])])
         visited = {source}
         while pending:
@@ -176,6 +186,9 @@ def acoustic_header_errors(target, headers):
     errors = []
     for header in headers:
         path = str(header).replace("\\", "/")
+        if target in ENVIRONMENT and (re.search(r"/(?:acoustic|Acoustic)/", path)
+                                      or is_rpc(path) or path.endswith(".pb.h")):
+            errors.append(f"环境目标包含声场或协议依赖：{target} -> {path}")
         if "/acoustic/Internal/" in path and target != "dcp_acoustic_solver":
             errors.append(f"声学消费者包含私有实现：{target} -> {path}")
         if target in {"dcp_acoustic_contract", "dcp_acoustic_contract_test", "dcp_acoustic_solver"}:
@@ -188,7 +201,7 @@ def acoustic_header_errors(target, headers):
     return errors
 
 
-def check_acoustic_headers(entries, build_dir):
+def check_acoustic_headers(entries, build_dir, configured_targets=()):
     """已编译消费者按实际依赖检查，所有源码再检查显式私有路径，防止转接头绕过。"""
     errors = []
     recorded = set()
@@ -203,16 +216,22 @@ def check_acoustic_headers(entries, build_dir):
         if not output.is_absolute():
             output = Path(entry["directory"]) / output
         if not output.is_file():
-            if target in ACOUSTIC:
-                errors.append(f"缺少声学已编译对象：{output}")
+            if target in ACOUSTIC | ENVIRONMENT:
+                domain = "环境" if target in ENVIRONMENT else "声学"
+                errors.append(f"缺少{domain}已编译对象：{output}")
             continue
         dependencies = run_tool(["ninja", "-t", "deps", str(output.relative_to(build_dir))], build_dir)
         headers = [Path(line.strip()) for line in dependencies.splitlines() if line.startswith("    ")]
-        if target in ACOUSTIC and ("(VALID)" not in dependencies or not headers):
-            errors.append(f"缺少声学实际编译依赖：{output}")
+        if target in ACOUSTIC | ENVIRONMENT and ("(VALID)" not in dependencies or not headers):
+            domain = "环境" if target in ENVIRONMENT else "声学"
+            errors.append(f"缺少{domain}实际编译依赖：{output}")
+        if target in ENVIRONMENT and Path(entry["file"]).resolve() not in {header.resolve() for header in headers}:
+            errors.append(f"环境实际编译依赖未包含源文件：{entry['file']}")
         errors.extend(acoustic_header_errors(target, headers))
-    for target in sorted(ACOUSTIC - recorded):
-        errors.append(f"缺少声学实际编译记录：{target}")
+    required = ACOUSTIC | {"dcp_environment"} | (ENVIRONMENT & set(configured_targets))
+    for target in sorted(required - recorded):
+        domain = "环境" if target in ENVIRONMENT else "声学"
+        errors.append(f"缺少{domain}实际编译记录：{target}")
     for directory in (ROOT / "src", ROOT / "test"):
         for source in directory.rglob("*"):
             if source.suffix not in {".h", ".cpp"} or source.is_relative_to(ROOT / "src/modules/acoustic"):
@@ -223,11 +242,11 @@ def check_acoustic_headers(entries, build_dir):
     return errors
 
 
-def check_build(build_dir):
+def check_build(build_dir, configured_targets=()):
     """验证实际编译头依赖、独立测试链接命令和动态加载库；任何缺失均失败。"""
     build_dir = build_dir.resolve()
     entries = json.loads((build_dir / "compile_commands.json").read_text(encoding="utf-8"))
-    errors = check_acoustic_headers(entries, build_dir)
+    errors = check_acoustic_headers(entries, build_dir, configured_targets)
     scanned = set()
     owners = {}
     production = MASTER | WORKER | PLUGIN | {"dcp_standalone", "dcp_standalone_core"}
@@ -289,8 +308,9 @@ def main(argv=None):
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build" / "debug", help="已配置的 CMake 构建目录")
     arguments = parser.parse_args(argv)
     try:
-        errors = check_graph(load_configured_graph(arguments.build_dir))
-        errors.extend(check_build(arguments.build_dir))
+        graph = load_configured_graph(arguments.build_dir)
+        errors = check_graph(graph)
+        errors.extend(check_build(arguments.build_dir, graph))
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         errors = [str(error)]
     if errors:

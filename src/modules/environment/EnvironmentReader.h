@@ -30,7 +30,7 @@ using EnvironmentField = std::variant<ElevationSection, SoundSpeedSection, Tempe
 struct EnvironmentReadResult
 {
     EnvironmentField field;
-    DataSourceRecord provenance;
+    SourceRecord provenance;
 };
 struct EnvironmentReaderOptions
 {

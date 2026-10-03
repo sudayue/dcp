@@ -18,6 +18,7 @@
 #include "DcpJobClient.h"
 #include "Identity/Uuid.h"
 #include "Preparation/AcousticEnvironmentPreparer.h"
+#include "Preparation/EnvironmentSelection.h"
 #include "Protocol/Acoustic/SectionCodec.h"
 #include "ResultAssembler.h"
 #include "TaskPlanner.h"
@@ -180,7 +181,7 @@ private:
         if (m_failure) {
             return *m_failure;
         }
-        auto spec = environment::MakeDatasetSpec(m_request.environment.soundSpeed);
+        auto spec = MakeEnvironmentDatasetSpec(m_request.environment.soundSpeed);
         if (const auto* error = std::get_if<environment::EnvironmentReadFailure>(&spec)) {
             return CalculationError{CalculationErrorCode::kInvalidArgument, error->message};
         }

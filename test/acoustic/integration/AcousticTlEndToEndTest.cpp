@@ -31,12 +31,12 @@
 #include "Preparation/AcousticEnvironmentPreparer.h"
 #include "Protocol/Acoustic/SectionCodec.h"
 #include "TaskPlanner.h"
+#include "acoustic/EnvironmentTestSupport.h"
 #include "acoustic/MessageTestSupport.h"
 #include "acoustic/TlSolver.h"
 #include "dcp/acoustic/AcousticClient.h"
 #include "master/App/MasterApp.h"
 #include "plugins/Builtin/acoustic_tl/AcousticTlExecutor.h"
-#include "support/EnvironmentFixture.h"
 #include "worker/App/WorkerApp.h"
 
 namespace {

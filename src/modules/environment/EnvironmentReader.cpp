@@ -170,20 +170,20 @@ std::size_t DimensionPosition(const std::vector<int>& dimensions, int dimension)
     return static_cast<std::size_t>(found - dimensions.begin());
 }
 
-void CheckUnits(acoustic::DatasetLayout layout, const std::string& units)
+void CheckUnits(DatasetLayout layout, const std::string& units)
 {
     bool valid = false;
     switch (layout) {
-        case acoustic::DatasetLayout::kGebco:
+        case DatasetLayout::kGebco:
             valid = units == "m" || units == "meters" || units == "metres";
             break;
-        case acoustic::DatasetLayout::kDirectSoundSpeed:
+        case DatasetLayout::kDirectSoundSpeed:
             valid = units.empty() || units == "m/s" || units == "m s-1" || units == "meters per second";
             break;
-        case acoustic::DatasetLayout::kWoaTemperature:
+        case DatasetLayout::kWoaTemperature:
             valid = units == "degrees_celsius" || units == "degree_Celsius" || units == "Celsius";
             break;
-        case acoustic::DatasetLayout::kWoaSalinity:
+        case DatasetLayout::kWoaSalinity:
             valid = units == "1" || units == "psu";
             break;
         default:
@@ -201,9 +201,8 @@ Metadata LoadMetadata(int file, const DatasetSpec& spec, const std::string& fing
     auto longitude = ReadAxis(file, spec.selection.longitudeVariable, 2);
     auto latitude = ReadAxis(file, spec.selection.latitudeVariable, 2);
     const auto layout = spec.selection.layout;
-    const bool elevation = layout == acoustic::DatasetLayout::kGebco;
-    const bool timed =
-        layout == acoustic::DatasetLayout::kWoaTemperature || layout == acoustic::DatasetLayout::kWoaSalinity;
+    const bool elevation = layout == DatasetLayout::kGebco;
+    const bool timed = layout == DatasetLayout::kWoaTemperature || layout == DatasetLayout::kWoaSalinity;
     int variable = -1;
     Check(nc_inq_varid(file, spec.valueVariable.c_str(), &variable), "缺少所选业务变量");
     int count = 0;
@@ -265,7 +264,7 @@ Metadata LoadMetadata(int file, const DatasetSpec& spec, const std::string& fing
     const auto units = TextAttribute(file, variable, "units");
     CheckUnits(layout, units);
     result.quantity = spec.quantity;
-    if (units.empty() && layout == acoustic::DatasetLayout::kDirectSoundSpeed) {
+    if (units.empty() && layout == DatasetLayout::kDirectSoundSpeed) {
         result.quantity += ".layout_convention";
     }
     result.missing = NumericAttribute(file, variable, "_FillValue");
@@ -316,7 +315,7 @@ std::vector<double> ReadValues(
     int file, const DatasetSpec& spec, const Metadata& metadata, const GeographicSamples& samples, std::size_t maxValues
 )
 {
-    const bool elevation = spec.selection.layout == acoustic::DatasetLayout::kGebco;
+    const bool elevation = spec.selection.layout == DatasetLayout::kGebco;
     const std::size_t depths = elevation ? 1 : metadata.info.depthM.size();
     if (samples.rangeM.size() > maxValues / depths) {
         throw ReadError(EnvironmentReadCode::kCapacity, "环境断面的数值数量超出预算");
@@ -331,8 +330,8 @@ std::vector<double> ReadValues(
     if (!elevation) {
         count[metadata.depthPosition] = depths;
     }
-    if (spec.selection.layout == acoustic::DatasetLayout::kWoaTemperature ||
-        spec.selection.layout == acoustic::DatasetLayout::kWoaSalinity) {
+    if (spec.selection.layout == DatasetLayout::kWoaTemperature ||
+        spec.selection.layout == DatasetLayout::kWoaSalinity) {
         start[metadata.timePosition] = spec.selection.timeIndex;
     }
     for (std::size_t range = 0; range < ranges; ++range) {
@@ -439,16 +438,16 @@ public:
         VerifyIdentity();
         EnvironmentField field;
         switch (m_spec.selection.layout) {
-            case acoustic::DatasetLayout::kGebco:
+            case DatasetLayout::kGebco:
                 field = ElevationSection{std::move(samples.rangeM), std::move(values)};
                 break;
-            case acoustic::DatasetLayout::kDirectSoundSpeed:
+            case DatasetLayout::kDirectSoundSpeed:
                 field = SoundSpeedSection{std::move(samples.rangeM), m_metadata->info.depthM, std::move(values)};
                 break;
-            case acoustic::DatasetLayout::kWoaTemperature:
+            case DatasetLayout::kWoaTemperature:
                 field = TemperatureSection{std::move(samples.rangeM), m_metadata->info.depthM, std::move(values)};
                 break;
-            case acoustic::DatasetLayout::kWoaSalinity:
+            case DatasetLayout::kWoaSalinity:
                 field = SalinitySection{std::move(samples.rangeM), m_metadata->info.depthM, std::move(values)};
                 break;
             default:
@@ -456,7 +455,7 @@ public:
         }
         return EnvironmentReadResult{
             std::move(field),
-            {m_spec.selection.datasetId, m_metadata->quantity, m_fingerprint, m_spec.selection.timeIndex, false}
+            {m_spec.selection.datasetId, m_metadata->quantity, m_fingerprint, m_spec.selection.timeIndex}
         };
     }
 

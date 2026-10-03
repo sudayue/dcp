@@ -11,15 +11,72 @@
 #include <nlohmann/json.hpp>
 
 #include "Preparation/AcousticEnvironmentPreparer.h"
+#include "Preparation/EnvironmentSelection.h"
 #include "Preparation/SoundSpeedAssimilation.h"
 #include "Protocol/Acoustic/SectionCodec.h"
 #include "TaskPlanner.h"
+#include "acoustic/EnvironmentTestSupport.h"
 #include "acoustic/InputContract.h"
 #include "acoustic/TlSolver.h"
-#include "support/EnvironmentFixture.h"
 
 namespace {
 using namespace dcp::acoustic;
+
+TEST(AcousticPreparationTest, ConvertsEveryDatasetLayoutAndSelectionFieldWithoutBorrowing)
+{
+    const std::vector<std::pair<DatasetLayout, dcp::environment::DatasetLayout>> layouts{
+        {DatasetLayout::kGebco, dcp::environment::DatasetLayout::kGebco},
+        {DatasetLayout::kDirectSoundSpeed, dcp::environment::DatasetLayout::kDirectSoundSpeed},
+        {DatasetLayout::kWoaTemperature, dcp::environment::DatasetLayout::kWoaTemperature},
+        {DatasetLayout::kWoaSalinity, dcp::environment::DatasetLayout::kWoaSalinity}
+    };
+    for (const auto& [sdkLayout, environmentLayout] : layouts) {
+        DatasetOptions options;
+        options.layout = sdkLayout;
+        options.path = "/owned/source.nc";
+        options.datasetId = "owned-source";
+        options.valueVariable = "custom_value";
+        options.longitudeVariable = "custom_longitude";
+        options.latitudeVariable = "custom_latitude";
+        options.depthVariable = "custom_depth";
+        options.timeVariable = "custom_time";
+        options.timeIndex = 7;
+        auto converted = MakeEnvironmentDatasetSpec(options);
+        ASSERT_TRUE(std::holds_alternative<dcp::environment::DatasetSpec>(converted));
+        options = {};
+        const auto& spec = std::get<dcp::environment::DatasetSpec>(converted);
+        EXPECT_EQ(spec.selection.layout, environmentLayout);
+        EXPECT_EQ(spec.selection.path, "/owned/source.nc");
+        EXPECT_EQ(spec.selection.datasetId, "owned-source");
+        EXPECT_EQ(spec.selection.valueVariable, "custom_value");
+        EXPECT_EQ(spec.valueVariable, "custom_value");
+        EXPECT_EQ(spec.selection.longitudeVariable, "custom_longitude");
+        EXPECT_EQ(spec.selection.latitudeVariable, "custom_latitude");
+        EXPECT_EQ(spec.selection.depthVariable, "custom_depth");
+        EXPECT_EQ(spec.selection.timeVariable, "custom_time");
+        EXPECT_EQ(spec.selection.timeIndex, 7U);
+    }
+    DatasetOptions invalid;
+    invalid.path = "/owned/source.nc";
+    invalid.datasetId = "source";
+    // 故意构造合同外枚举，验证输入边界拒绝未知布局。
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+    invalid.layout = static_cast<DatasetLayout>(999);
+    auto outcome = MakeEnvironmentDatasetSpec(invalid);
+    ASSERT_TRUE(std::holds_alternative<dcp::environment::EnvironmentReadFailure>(outcome));
+    EXPECT_EQ(
+        std::get<dcp::environment::EnvironmentReadFailure>(outcome).code,
+        dcp::environment::EnvironmentReadCode::kInvalidInput
+    );
+    invalid.layout = DatasetLayout::kDirectSoundSpeed;
+    invalid.depthVariable.clear();
+    outcome = MakeEnvironmentDatasetSpec(invalid);
+    ASSERT_TRUE(std::holds_alternative<dcp::environment::EnvironmentReadFailure>(outcome));
+    EXPECT_EQ(
+        std::get<dcp::environment::EnvironmentReadFailure>(outcome).code,
+        dcp::environment::EnvironmentReadCode::kInvalidInput
+    );
+}
 
 TEST(AcousticPreparationTest, ObservationMatchesExtractedOriginalKernelAtEveryDepthAndRange)
 {
@@ -163,7 +220,7 @@ TEST(AcousticPreparationTest, GeographicSamplesMatchOriginalSourceOnTwoRealIndep
         if (!std::filesystem::exists(options.path)) {
             GTEST_SKIP() << "大型环境数据未配置";
         }
-        const auto spec = dcp::environment::MakeDatasetSpec(options);
+        const auto spec = MakeEnvironmentDatasetSpec(options);
         ASSERT_TRUE(std::holds_alternative<dcp::environment::DatasetSpec>(spec));
         const auto info = reader.Inspect(std::get<dcp::environment::DatasetSpec>(spec));
         ASSERT_TRUE(std::holds_alternative<dcp::environment::DatasetInfo>(info));

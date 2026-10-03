@@ -5,8 +5,6 @@
 #include <string>
 #include <vector>
 
-#include "dcp/acoustic/EnvironmentOptions.h"
-
 namespace dcp::environment {
 /** @brief 已采样声速；rangeM 可为空表示距离无关，矩阵为深度主序，单位 m/s。 */
 struct SoundSpeedSection
@@ -21,8 +19,14 @@ struct BathymetrySection
     std::vector<double> rangeM;
     std::vector<double> waterDepthM;
 };
-using acoustic::BottomMaterial;
-using acoustic::DataSourceRecord;
+/** @brief 本次读取的数据来源；fingerprint 为读取前后核对的文件标识。 */
+struct SourceRecord
+{
+    std::string datasetId;
+    std::string quantity;
+    std::string fingerprint;
+    std::size_t timeIndex = 0;
+};
 }  // namespace dcp::environment
 
 #endif  // DCP_ENVIRONMENT_ENVIRONMENT_TYPES_H

@@ -80,6 +80,93 @@ class TargetDependenciesTest(unittest.TestCase):
         self.assertEqual([], CHECKER.acoustic_header_errors("dcp_acoustic_contract",
             [ROOT / "include/dcp/acoustic/EnvironmentOptions.h"]))
 
+    def test_environment_rejects_acoustic_types_aliases_and_direct_libraries(self):
+        for source in CHECKER.ENVIRONMENT:
+            for dependency in ("dcp_acoustic_types", "dcp_acoustic_contract", "dcp_acoustic_solver",
+                               "dcp_acoustic_preparation", "dcp_acoustic_sdk", "dcp_protocol_acoustic_v1",
+                               "dcp::acoustic", "dcp::acoustic_contract", "/opt/lib/libdcp_acoustic.so.0.2",
+                               "libdcp_acoustic_contract.a", "-ldcp_acoustic",
+                               "/opt/lib/libdcp_protocol_acoustic_v1.a", "-ldcp_protocol_acoustic_v1"):
+                for transitive in (False, True):
+                    with self.subTest(source=source, dependency=dependency, transitive=transitive):
+                        edges = [(source, "bridge"), ("bridge", dependency)] if transitive else [(source, dependency)]
+                        errors = CHECKER.check_graph(graph_with_edges(edges))
+                        expected = " -> ".join([source, "bridge", dependency] if transitive else [source, dependency])
+                        self.assertTrue(any(expected in error for error in errors), errors)
+        graph = CHECKER.parse_graph(r'''digraph "dcp" {
+            "a" [ label = "custom_library\\n(dcp::acoustic)" ];
+            "b" [ label = "dcp_environment" ];
+            "b" -> "a";
+        }''')
+        graph.update({target: set() for target in CHECKER.REQUIRED - graph.keys()})
+        self.assertTrue(any("dcp::acoustic" in error for error in CHECKER.check_graph(graph)))
+        self.assertEqual([], CHECKER.check_graph(graph_with_edges([
+            ("dcp_environment", "netCDF::netcdf"),
+            ("dcp_environment_reader_test", "dcp_environment"),
+            ("dcp_environment_fixture_tool", "dcp_environment"),
+            ("dcp_acoustic_preparation", "dcp_environment"),
+            ("dcp_acoustic_sdk", "dcp_acoustic_preparation"),
+        ])))
+
+    def test_environment_actual_header_closure_rejects_bridged_acoustic_dependencies(self):
+        for target in CHECKER.ENVIRONMENT:
+            for header in ("include/dcp/acoustic/EnvironmentOptions.h",
+                           "src/sdk/acoustic/Preparation/EnvironmentSelection.h",
+                           "src/modules/acoustic/AcousticMedium.h",
+                           "src/platform/common/Protocol/Acoustic/SectionMessage.h",
+                           "build/generated/acoustic_section_v1.pb.h"):
+                with self.subTest(target=target, header=header):
+                    self.assertTrue(CHECKER.acoustic_header_errors(target, [ROOT / header]))
+            self.assertEqual([], CHECKER.acoustic_header_errors(target, [
+                ROOT / "src/modules/environment/EnvironmentTypes.h",
+                ROOT / "test/support/EnvironmentFixture.h", Path("/usr/include/netcdf.h")
+            ]))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = "dcp_environment"
+            output = root / f"CMakeFiles/{target}.dir/EnvironmentReader.cpp.o"
+            output.parent.mkdir(parents=True)
+            output.touch()
+            entry = {"file": str(root / "EnvironmentReader.cpp"), "command": f"c++ -o {output} -c source.cpp",
+                     "directory": directory, "output": str(output)}
+            dependencies = (f"{output}: #deps 2, deps mtime 1 (VALID)\n"
+                            f"    {root}/Bridge.h\n    {ROOT}/include/dcp/acoustic/EnvironmentOptions.h\n")
+            with mock.patch.object(CHECKER, "run_tool", return_value=dependencies):
+                errors = CHECKER.check_acoustic_headers([entry], root)
+            self.assertTrue(any("环境目标包含声场或协议依赖" in error for error in errors), errors)
+
+    def test_unconfigured_environment_tests_are_not_required(self):
+        graph = graph_with_edges([("dcp_environment", "netCDF::netcdf")])
+        self.assertEqual([], CHECKER.check_graph(graph))
+        with tempfile.TemporaryDirectory() as directory:
+            errors = CHECKER.check_acoustic_headers([], Path(directory), graph)
+        self.assertFalse(any("dcp_environment_reader_test" in error or
+                             "dcp_environment_fixture_tool" in error for error in errors), errors)
+        self.assertTrue(any("缺少环境实际编译记录：dcp_environment" == error for error in errors))
+
+    def test_environment_missing_actual_evidence_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for target in CHECKER.ENVIRONMENT:
+                with self.subTest(target=target):
+                    absent = CHECKER.check_acoustic_headers([], root, CHECKER.ENVIRONMENT)
+                    self.assertTrue(any(f"缺少环境实际编译记录：{target}" in error for error in absent))
+                    output = root / f"CMakeFiles/{target}.dir/Environment.cpp.o"
+                    entry = {"file": str(root / "Environment.cpp"), "command": f"c++ -o {output} -c source.cpp",
+                             "directory": directory, "output": str(output)}
+                    missing = CHECKER.check_acoustic_headers([entry], root)
+                    self.assertTrue(any("缺少环境已编译对象" in error for error in missing))
+                    output.parent.mkdir(parents=True)
+                    output.touch()
+                    for dependencies in ("missing dependencies", f"{output}: #deps 0, deps mtime 1 (VALID)"):
+                        with mock.patch.object(CHECKER, "run_tool", return_value=dependencies):
+                            invalid = CHECKER.check_acoustic_headers([entry], root)
+                        self.assertTrue(any("缺少环境实际编译依赖" in error for error in invalid))
+                    incomplete = f"{output}: #deps 1, deps mtime 1 (VALID)\n    {root}/OnlyBridge.h\n"
+                    with mock.patch.object(CHECKER, "run_tool", return_value=incomplete):
+                        invalid = CHECKER.check_acoustic_headers([entry], root, CHECKER.ENVIRONMENT)
+                    self.assertTrue(any("环境实际编译依赖未包含源文件" in error for error in invalid))
+
     def test_standalone_and_cross_module_tests_are_allowed(self):
         graph = graph_with_edges([
             ("dcp_standalone", "dcp_standalone_core"),
@@ -172,7 +259,7 @@ class TargetDependenciesTest(unittest.TestCase):
                 CHECKER.check_build(Path(directory))
             (Path(directory) / "compile_commands.json").write_text("[]")
             errors = CHECKER.check_build(Path(directory))
-            self.assertEqual(len(CHECKER.CORES | CHECKER.CORE_TESTS | CHECKER.ACOUSTIC), len(errors))
+            self.assertEqual(len(CHECKER.CORES | CHECKER.CORE_TESTS | CHECKER.ACOUSTIC | {"dcp_environment"}), len(errors))
 
     def test_acoustic_missing_object_or_valid_dependencies_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:

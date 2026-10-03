@@ -3,7 +3,7 @@
 #include <utility>
 
 namespace dcp::environment {
-std::variant<DatasetSpec, EnvironmentReadFailure> MakeDatasetSpec(acoustic::DatasetOptions options)
+std::variant<DatasetSpec, EnvironmentReadFailure> MakeDatasetSpec(DatasetSelection options)
 {
     if (options.path.empty() || options.path.size() > 4096 || options.path.find('\0') != std::string::npos ||
         options.datasetId.empty() || options.datasetId.size() > 256 ||
@@ -13,19 +13,19 @@ std::variant<DatasetSpec, EnvironmentReadFailure> MakeDatasetSpec(acoustic::Data
     std::string quantity;
     std::string variable;
     switch (options.layout) {
-        case acoustic::DatasetLayout::kGebco:
+        case DatasetLayout::kGebco:
             quantity = "elevation.m";
             variable = "elevation";
             break;
-        case acoustic::DatasetLayout::kDirectSoundSpeed:
+        case DatasetLayout::kDirectSoundSpeed:
             quantity = "sound_speed.m_per_s";
             variable = "sp_array";
             break;
-        case acoustic::DatasetLayout::kWoaTemperature:
+        case DatasetLayout::kWoaTemperature:
             quantity = "temperature.celsius";
             variable = "t_an";
             break;
-        case acoustic::DatasetLayout::kWoaSalinity:
+        case DatasetLayout::kWoaSalinity:
             quantity = "salinity.practical";
             variable = "s_an";
             break;

@@ -14,10 +14,14 @@ int main(int argc, char** argv)
     try {
         const std::filesystem::path output(argv[1]);
         std::filesystem::create_directories(output);
-        dcp::test::AcousticEnvironmentFixture fixture;
-        const auto options = fixture.Options();
-        std::filesystem::copy_file(options.soundSpeed.path, output / "sp_1.nc");
-        std::filesystem::copy_file(options.bathymetry.path, output / "GEBCO_2026.nc");
+        const dcp::test::NetcdfFixture sound(
+            dcp::environment::DatasetLayout::kDirectSoundSpeed, 0.0, false, dcp::test::FixtureGrid::kAcoustic
+        );
+        const dcp::test::NetcdfFixture bottom(
+            dcp::environment::DatasetLayout::kGebco, 0.0, false, dcp::test::FixtureGrid::kAcoustic
+        );
+        std::filesystem::copy_file(sound.Path(), output / "sp_1.nc");
+        std::filesystem::copy_file(bottom.Path(), output / "GEBCO_2026.nc");
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "合成环境导出失败：%s\n", error.what());

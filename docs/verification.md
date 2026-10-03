@@ -527,3 +527,20 @@ SolverAuditPhase2 对照阶段 1 的 72 个原配置和 16 个 PCHIP 配置，�
 - 首次构建遗漏准备测试对旧 `InputContract.effectiveParameters` 的引用，记录在 `phase4-debug-tests.log`；修复后的日志单独保留。首次静态分析的三个错误也保留在 `phase4-tidy.log`，不能计为通过。
 
 本阶段安装消费仍为默认 Standalone；四进程默认回归注册及全部真实数据拓扑验收在阶段 6 完成。
+
+### 声场完整整改：阶段 5（环境读取独立模型）
+
+环境自有 `DatasetLayout`、`DatasetSelection`、`SourceRecord`，不再链接声学值类型；观测应用标志仅由 SDK 准备层维护。
+SDK 的 `EnvironmentSelection` 完整转换所有枚举及字段，来源字符串和采样数组移动交付。共享环境夹具已移除 SDK 头依赖。
+
+证据目录仍为 `build/verification/acoustic-remediation-s1drpksg/`，完整命令在 `phase5-handoff.md`：
+
+- `./scripts/run_tests.sh {debug,release} --suite environment -- --parallel 3`：各 1/1 CTest、7/7 内部用例；四个真实数据源未跳过。
+- `./scripts/run_tests.sh {debug,release} --regex '^(dcp_acoustic_(preparation|sdk_transport|section_codec|tl_end_to_end|sdk_install)_test|dcp_scripts_target_dependencies_test)$' -- --parallel 3`：各 6/6；准备 7、传输 8、Codec 6、正式 E2E 10、依赖脚本 21 个内部用例。
+- 来源移动修改后重检 environment/preparation/tl_end_to_end：各 3/3；原 6 组采样和 21 个观测值实际执行未跳过。
+- 直接、传递、别名、库路径和实际头闭包非法依赖均被门禁拒绝；环境 reader/fixture 配置存在却缺编译证据时失败，未配置的测试目标不误报为缺失。
+- 16 个手写文件 LLVM 18 格式通过；Debug 静态分析 12 单元中两个非法枚举测试使用已有精确标注复验通过，最终 Preparer 另行复验通过。无宽泛抑制。
+- 双配置 SDK 导出六项与阶段 4 相同；公共 SDK 头、v1 schema 和旧期望夹具没有修改。
+
+早先错误目标名、空选择及两个故意非法枚举的静态检查失败日志全部保留，不作为通过证据。
+本阶段未另跑完整质量、Sanitizer、性能及 aarch64 实机；最终专项分别记录。
