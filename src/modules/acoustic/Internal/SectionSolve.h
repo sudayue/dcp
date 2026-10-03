@@ -86,6 +86,7 @@ private:
     std::vector<std::vector<std::complex<float>>> m_fields;
     std::mutex m_failureMutex;
     std::exception_ptr m_failure;
+    std::exception_ptr m_allocationFailure;
     std::vector<std::thread> m_workers;
     engine::EngineOutput m_output;
     std::vector<std::complex<float>> m_pressure;

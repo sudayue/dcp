@@ -1,11 +1,14 @@
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <fstream>
 #include <functional>
 #include <future>
 #include <limits>
+#include <new>
 #include <string>
+#include <thread>
 #include <variant>
 
 #include <gtest/gtest.h>
@@ -203,6 +206,61 @@ TEST(TlSolverTest, StopFailuresJoinAllWorkersAndAllocationFailurePropagates)
     EXPECT_THROW(TlSolver::Solve(input, control), std::bad_alloc);
     control.shouldStop = []() -> bool { throw 1; };
     EXPECT_EQ(std::get<SolverFailure>(TlSolver::Solve(input, control)).code, SolverFailureCode::kNumericalError);
+}
+TEST(TlSolverTest, ConcurrentStopCallbacksPreserveAllocationFailureAndJoinBeforeReturn)
+{
+    const auto input = test_support::InputFromReference(ReadReference("Incoherent").at("input"));
+    for (const bool allocationFailure : {false, true}) {
+        std::atomic<std::size_t> calls{0};
+        std::atomic<std::size_t> activeCallbacks{0};
+        std::promise<void> secondEntered;
+        auto bothEntered = secondEntered.get_future();
+        std::promise<void> cancelReturning;
+        auto canceled = cancelReturning.get_future();
+        SolverControl control;
+        control.maxThreads = 2;
+        control.shouldStop = [&] {
+            if (++calls == 1) {
+                return false;
+            }
+            struct CallbackExit
+            {
+                std::atomic<std::size_t>& active;
+                ~CallbackExit() { --active; }
+            };
+            const auto active = ++activeCallbacks;
+            const CallbackExit exited{activeCallbacks};
+            if (active == 1) {
+                if (bothEntered.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
+                    throw std::runtime_error("第二个计算线程未进入停止回调");
+                }
+                cancelReturning.set_value();
+                return true;
+            }
+            secondEntered.set_value();
+            if (canceled.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
+                throw std::runtime_error("首个停止回调未请求取消");
+            }
+            // 两线程都已进入外部回调；让先返回 true 的线程完成取消异常记录。
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (allocationFailure) {
+                throw std::bad_alloc();
+            }
+            throw std::runtime_error("取消之后的普通回调失败");
+        };
+        if (allocationFailure) {
+            EXPECT_THROW(TlSolver::Solve(input, control), std::bad_alloc);
+        } else {
+            const auto result = TlSolver::Solve(input, control);
+            ASSERT_TRUE(std::holds_alternative<SolverFailure>(result));
+            EXPECT_EQ(std::get<SolverFailure>(result).code, SolverFailureCode::kCanceled);
+        }
+        EXPECT_EQ(activeCallbacks.load(), 0U);
+        EXPECT_EQ(calls.load(), 3U);
+        const auto completedCalls = calls.load();
+        EXPECT_NO_THROW(SolveTask(input));
+        EXPECT_EQ(calls.load(), completedCalls);
+    }
 }
 TEST(TlSolverTest, CancellationDuringParallelWorkQuiescesBeforeReturn)
 {

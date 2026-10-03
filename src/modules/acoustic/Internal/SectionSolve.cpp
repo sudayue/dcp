@@ -1,6 +1,7 @@
 #include "SectionSolve.h"
 
 #include <algorithm>
+#include <new>
 #include <utility>
 
 #include "Engine/Influence.h"
@@ -113,6 +114,12 @@ std::optional<SolverFailure> SectionSolve::AccumulatePressure()
                     engine::RayTrace(ray, m_fields[threadIndex].data(), params).Accumulate();
                 }
             }
+        } catch (const std::bad_alloc&) {
+            std::lock_guard<std::mutex> lock(m_failureMutex);
+            if (!m_allocationFailure) {
+                m_allocationFailure = std::current_exception();
+            }
+            m_abort.store(true);
         } catch (...) {
             std::lock_guard<std::mutex> lock(m_failureMutex);
             if (!m_failure) {
@@ -129,6 +136,10 @@ std::optional<SolverFailure> SectionSolve::AccumulatePressure()
     }
     run(0);
     joiner.Join();
+    // 分配失败必须到达运行时异常边界，不能被更早的普通取消或回调异常覆盖。
+    if (m_allocationFailure) {
+        std::rethrow_exception(m_allocationFailure);
+    }
     if (m_failure) {
         std::rethrow_exception(m_failure);
     }
