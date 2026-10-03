@@ -17,3 +17,12 @@ Worker 不依赖这些目标，也不负责创建进程。
 执行器不接触引擎参数、Eigen 或工作内存公式。输入错误/输入转换容量不足映射 InvalidArgument，
 计算容量/数值错误映射 ExecutionFailed，取消由外围期限映射 Timeout 或 Unavailable。
 Runtime 的真实执行槽仍保留到算法及完成回调尾部结束。
+
+## 声场正式链路回归
+
+内置声场插件由已安装 SDK 的 Standalone 和 distributed 消费测试覆盖。
+后者实际运行消费者、Master、Worker 与独立插件；默认使用合成 NetCDF，不依赖全球数据。
+显式真实数据入口缺文件即失败。脚本按插件、Worker、Master 逆序停止，任何强制终止或异常退出均失败。
+正式 E2E 同时检查 PCHIP 请求之后的进程存活、失败映射、超时后的真实槽保留及停止排空；
+一次性通知由通用插件 runtime/host 生命周期测试共同覆盖。
+用法见 [接口参考](../../docs/reference.md)，实际验证见 [验证记录](../../docs/verification.md)。

@@ -290,3 +290,15 @@ manual dcpctl 不提供自动监督或自动重启；需要监督时由进程管
 长声明、定义和调用采用 LLVM 18 BlockIndent，4 空格续行，长参数列表右括号独占一行。单次计算、文件读取、执行或安装事务的状态由所属模块内部对象集中维护；纯数值转换保留函数，避免为流程步骤新增接口层。
 
 关键 SDK 行为测试使用自清理的小型 NetCDF 夹具，全球数据测试用于专项对照。Debug CI 在构建和测试后运行全量 tidy，确保生成头和编译数据库已就绪。验证结果及性能候选取舍见 [代码实现整改记录](code-remediation-plan.md)。
+
+## 声场安装消费验收
+
+调用方包含 `<dcp/acoustic/AcousticClient.h>` 并链接 `dcp::acoustic`，无需源码树或第三方开发头。
+`python3 test/scripts/test_acoustic_sdk_install.py --build-dir build/release --mode standalone` 使用安装产物和合成数据；
+改为 `--mode distributed` 实际启动消费者、Master、Worker、独立插件四个进程。
+默认 CTest 分别为 `dcp_acoustic_sdk_install_test` 和 `dcp_acoustic_sdk_distributed_test`。
+
+显式真实数据验收添加 `--data-dir data`，要求 `sp_1.nc` 和 `GEBCO_2026.nc` 存在且非空，缺失即失败。
+脚本仅使用自有临时数据库与目录；正常退出核对全部子进程，失败时保留日志路径。
+SDK 窗口/ACT 真实数据专项是 `AcousticTlEndToEndTest.DISABLED_ReportsSdkWindowWithRealEnvironment`，需显式启用。
+完整命令和实际覆盖结果见 [验证记录](verification.md)。

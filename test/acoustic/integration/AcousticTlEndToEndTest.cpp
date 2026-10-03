@@ -605,10 +605,12 @@ std::size_t HighWaterKiB(pid_t pid)
 TEST_F(AcousticTlEndToEndTest, DISABLED_ReportsSdkWindowWithRealEnvironment)
 {
     auto request = RealSdkRequest();
-    if (!std::filesystem::exists(request.environment.soundSpeed.path) ||
-        !std::filesystem::exists(request.environment.bathymetry.path)) {
-        GTEST_SKIP() << "大型环境数据未配置";
-    }
+    ASSERT_TRUE(std::filesystem::is_regular_file(request.environment.soundSpeed.path))
+        << "显式真实数据验收缺少声速文件";
+    ASSERT_TRUE(std::filesystem::is_regular_file(request.environment.bathymetry.path))
+        << "显式真实数据验收缺少地形文件";
+    ASSERT_GT(std::filesystem::file_size(request.environment.soundSpeed.path), 0U);
+    ASSERT_GT(std::filesystem::file_size(request.environment.bathymetry.path), 0U);
     request.bearingsDeg = {30.0, 60.0, 90.0, 120.0, 150.0};
     request.mode = CalculationMode::kAct;
     request.transmitDepthM = 100.0;

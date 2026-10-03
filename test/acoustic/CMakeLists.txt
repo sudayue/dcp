@@ -61,10 +61,18 @@ if(DCP_PYTHON3_EXECUTABLE)
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/RunPchipDiagnostics.py
             --output ${PROJECT_BINARY_DIR}/verification/pchip-diagnostics
         MODULE acoustic LAYER unit TIMEOUT 120 RUN_SERIAL)
+    dcp_add_script_test(NAME dcp_acoustic_sdk_install_contract_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_acoustic_sdk_install_contract.py
+        MODULE acoustic LAYER unit TIMEOUT 30)
     dcp_add_script_test(NAME dcp_acoustic_sdk_install_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_acoustic_sdk_install.py
             --build-dir ${PROJECT_BINARY_DIR}
         BUILD_TARGETS dcp_acoustic_sdk dcp_acoustic_tl dcp_standalone dcp_environment_fixture_tool
+        MODULE acoustic LAYER system TIMEOUT 120 RUN_SERIAL)
+    dcp_add_script_test(NAME dcp_acoustic_sdk_distributed_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_acoustic_sdk_install.py
+            --build-dir ${PROJECT_BINARY_DIR} --mode distributed
+        BUILD_TARGETS dcp_acoustic_sdk dcp_acoustic_tl dcp_master dcp_worker dcp_environment_fixture_tool
         MODULE acoustic LAYER system TIMEOUT 120 RUN_SERIAL)
 endif()
 target_compile_definitions(dcp_acoustic_section_codec_test PRIVATE

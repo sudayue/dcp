@@ -556,3 +556,20 @@ SDK 的 `EnvironmentSelection` 完整转换所有枚举及字段，来源字符�
 - LLVM 18 格式及 Debug `SectionSolve.cpp`、`TlSolverTest.cpp` 静态分析通过，记录 `parallel-allocation-root-0.log`。
 - 独立 GCC 15 TSan 构建的求解器全套 33/33 通过，289.18 秒，记录 `parallel-allocation-root-1.log`；未新增抑制。
 - 一次有时间上限的重复诊断在第二轮超时，原日志保留，不计为通过。
+
+### 声场完整整改：阶段 6（正式安装与四进程回归）
+
+`test_acoustic_sdk_install.py --mode standalone|distributed` 默认仍为 Standalone。
+新增 distributed CTest 使用已安装 SDK 的外部消费者与独立 Master、Worker、插件，使用临时身份库和合成 NetCDF。
+显式真实数据入口缺文件即失败，失败目录及日志保留；正常完成按插件、Worker、Master 逆序停止，强制杀死或非零退出均失败。
+
+证据目录仍为 `build/verification/acoustic-remediation-s1drpksg/`，实际执行：
+
+- 两配置构建 SDK、插件、solver、正式 E2E、Master、Worker、Standalone 和 fixture tool。
+- `./scripts/run_tests.sh <mode> --regex '^(dcp_acoustic_(solver|tl_end_to_end|sdk_install|sdk_install_contract|sdk_distributed)_test|dcp_plugin_(runtime|host_lifecycle)_test)$' -- --parallel 3`：Debug/Release 各 7/7，分别 58.59/7.07 秒；solver 33/33，E2E 10/10。
+- 安装脚本失败路径合同 3/3：无效 mode、显式缺失数据、仅自有临时目录清理、逆序停止及即使退出码为零但曾强制杀死仍失败。
+- `python3 test/scripts/test_acoustic_sdk_install.py --build-dir build/<mode> --mode <standalone|distributed> --data-dir data`：四种组合全部通过，无 skip；每次 30×11、真实最小值约 56.009 dB，所有子进程正常退出。
+- 两配置运行 `AcousticTlEndToEndTest.DISABLED_ReportsSdkWindowWithRealEnvironment`：各通过；5 方位、ACT 10 任务、窗口 4，汇总 1,509,508 格、12,076,064 TL 字节。日志 `phase6-<mode>-act-real.log`；显式数据前提现为断言，缺失不能记作通过。
+- 正式 E2E 覆盖 PCHIP 3/4 点后进程仍能处理下一请求、失败映射、超时后执行槽保留与停止排空；通用 runtime/host 回归覆盖一次性通知和生命周期。
+
+上述耗时是本次行为验收观测，不据此宣称性能改善。性能对照与完整质量分别记录于后续阶段。
