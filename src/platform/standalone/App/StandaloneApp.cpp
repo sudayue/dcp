@@ -86,6 +86,7 @@ bool StandaloneApp::Start()
         WorkerApp::Options workerOptions;
         workerOptions.masterControlAddress = "127.0.0.1:" + std::to_string(m_options.workerControlPort);
         workerOptions.workerEndpoint = m_options.workerEndpoint;
+        workerOptions.maxInputBytes = m_options.workerMaxInputBytes;
         workerOptions.maxConcurrency = m_options.workerMaxConcurrency;
         workerOptions.allowedPluginEndpointHosts = m_options.allowedPluginEndpointHosts;
         workerOptions.pluginHeartbeatTimeoutMs = m_options.pluginHeartbeatTimeoutMs;

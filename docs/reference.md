@@ -306,3 +306,5 @@ SDK 窗口/ACT 真实数据专项是 `AcousticTlEndToEndTest.DISABLED_ReportsSdk
 ## 构建依赖准备
 
 Conan 版本固定于 `conan/CONAN_VERSION`（当前 2.29.1）；所有构建、源码缓存、CI coverage 和 Docker 入口先调用 `scripts/build/prepare_dependencies.sh`，登记 brpc/1.17.0、Eigen、HDF5 和 NetCDF 本地 recipes。缓存命名只读取并校验 VERSION，缓存保存使用 `*:*` 包含 recipe/源码及二进制；二进制仅在工具链与配置匹配时复用。`BUILD_TESTING=ON` 时缺少 Python/GTest 配置失败，不缩小测试集合。容器当前命令见 docker/README.md。
+
+Worker 的 `worker.max_input_bytes` 和 Standalone 的 `standalone.worker_max_input_bytes` 统一控制接收与发布广告上限（默认 16 MiB，范围 1 字节至 256 MiB）；实际每插件广告取本上限与插件上限较小值。Model 宣告成功前核对结果为 JSON object，错误文本不包装成成功的 model.json。Runtime 期限/停止通知在有界通知线程中执行，回调尾部保留真实槽位及队列额度，停止等待遵守 shutdown_timeout_ms。

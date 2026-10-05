@@ -43,6 +43,7 @@ public:
         int workerControlPort = kDefaultStandaloneWorkerControlPort;    ///< Master 南向控制端口
         std::string workerEndpoint = kDefaultStandaloneWorkerEndpoint;  ///< localhost 固定 Worker endpoint
         std::string pluginRuntimeDatabasePath = kDefaultStandalonePluginRuntimeDatabasePath;
+        std::size_t workerMaxInputBytes = 16 * 1024 * 1024;
         int workerMaxConcurrency = kDefaultStandaloneWorkerMaxConcurrency;
         std::vector<std::string> allowedPluginEndpointHosts;
         std::int64_t pluginHeartbeatTimeoutMs = kDefaultPluginHeartbeatTimeoutMs;

@@ -270,9 +270,19 @@ TEST_F(TaskServiceTest, AsyncReturnKeepsPermitUntilCompletionTail)
     auto stopped = std::async(std::launch::async, [&] { m_taskService->Stop(); });
     EXPECT_EQ(std::future_status::timeout, stopped.wait_for(std::chrono::milliseconds(20)));
     EXPECT_EQ(1U, m_taskService->ActiveTaskCount());
+    const auto running = m_directory.Find(test::kTestInstanceId);
+    EXPECT_TRUE(running);
+    if (running) {
+        EXPECT_EQ(running->activeInvocations, 1U);
+    }
     release.set_value();
     stopped.get();
     EXPECT_EQ(0U, m_taskService->ActiveTaskCount());
+    const auto idle = m_directory.Find(test::kTestInstanceId);
+    ASSERT_TRUE(idle);
+    if (idle) {
+        EXPECT_EQ(idle->activeInvocations, 0U);
+    }
 }
 
 }  // namespace

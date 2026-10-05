@@ -44,6 +44,7 @@ struct PluginInstance
     TimePoint heartbeatDeadline;
     PluginDescriptor descriptor{};
     std::string instanceName{};
+    std::size_t activeInvocations = 0;
 };
 
 struct PluginTarget

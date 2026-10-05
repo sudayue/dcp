@@ -193,6 +193,17 @@ std::optional<worker::PluginTarget> PluginService::Select(
     return m_directory.Select(selection, inputBytes, maxResultBytes);
 }
 
+std::optional<worker::PluginTarget> PluginService::ReserveTarget(
+    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
+)
+{
+    return m_directory.Reserve(selection, inputBytes, maxResultBytes);
+}
+void PluginService::ReleaseTarget(const worker::RuntimeToken& target)
+{
+    m_directory.Release(target);
+}
+
 worker::PluginProjection PluginService::CaptureProjection()
 {
     return m_directory.Capture();

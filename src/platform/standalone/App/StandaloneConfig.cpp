@@ -19,7 +19,8 @@ void ValidateStandaloneOptions(const StandaloneApp::Options& options)
     if (options.port <= 0 || options.port > 65535 || options.workerControlPort <= 0 ||
         options.workerControlPort > 65535 || options.port == options.workerControlPort || workerPort <= 0 ||
         workerPort == options.port || workerPort == options.workerControlPort ||
-        options.pluginRuntimeDatabasePath.empty() || options.workerMaxConcurrency <= 0 ||
+        options.pluginRuntimeDatabasePath.empty() || options.workerMaxInputBytes == 0 ||
+        options.workerMaxInputBytes > 256 * 1024 * 1024 || options.workerMaxConcurrency <= 0 ||
         options.pluginHeartbeatTimeoutMs <= 0) {
         throw std::runtime_error("Standalone 配置值无效");
     }
@@ -37,6 +38,7 @@ StandaloneProcessConfig LoadStandaloneProcessConfig(const std::filesystem::path&
     reader.Fill("standalone.worker_control_port", options.workerControlPort);
     reader.Fill("standalone.worker_endpoint", options.workerEndpoint);
     reader.Fill("standalone.runtime_db.path", options.pluginRuntimeDatabasePath);
+    reader.Fill("standalone.worker_max_input_bytes", options.workerMaxInputBytes);
     reader.Fill("standalone.worker_max_concurrency", options.workerMaxConcurrency);
     reader.Fill("standalone.allowed_plugin_endpoint_hosts", options.allowedPluginEndpointHosts);
     reader.Fill("standalone.plugin_heartbeat_timeout_ms", options.pluginHeartbeatTimeoutMs);

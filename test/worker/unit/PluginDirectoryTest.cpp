@@ -363,4 +363,20 @@ TEST(PluginDirectoryTest, UnsweptExpiredInstanceDoesNotBlockEndpointReuse)
 }
 
 }  // namespace
+TEST(PluginDirectoryTest, AdvertisesAndSelectsOnlyInputsAcceptedByWorkerTransport)
+{
+    PluginDirectoryOptions options;
+    options.maxInputBytes = 16 * 1024 * 1024;
+    PluginDirectory directory(options);
+    auto command = MakeCommand("instance-a", "127.0.0.1:9200");
+    command.descriptor.limits.maxInputBytes = 64 * 1024 * 1024;
+    ASSERT_TRUE(directory.ReplaceVerified(command).IsSuccess());
+    const auto projection = directory.Capture();
+    ASSERT_EQ(projection.plugins.size(), 1U);
+    EXPECT_EQ(projection.plugins.front().descriptor.limits.maxInputBytes, options.maxInputBytes);
+    EXPECT_TRUE(directory.Select(Route("model/acoustic/12"), options.maxInputBytes, 1));
+    EXPECT_FALSE(directory.Select(Route("model/acoustic/12"), options.maxInputBytes + 1, 1));
+    EXPECT_EQ(directory.ReplaceVerified(command).status, RegisterStatus::kIdempotent);
+}
+
 }  // namespace dcp

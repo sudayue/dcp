@@ -241,14 +241,14 @@ TEST(PluginRuntimeTest, StoppingCannotDeliverLateSuccessWhileQueuedCallbackDrain
         stopping.get();
     }
     ASSERT_EQ(draining, std::future_status::ready);
-    // Stop 已进入排队回调，Monitor 不再推进；实际算法在两个期限后才返回。
+    // Stop 的通知不受排队回调阻塞；已经取得停止完成权后不再改为迟到的成功。
     std::this_thread::sleep_for(600ms);
     observer->Release();
     const auto returned = result.wait_for(2s);
     releaseCallback.set_value();
     stopping.get();
     ASSERT_EQ(returned, std::future_status::ready);
-    EXPECT_EQ(result.get().Code(), ExecutionCode::kTimeout);
+    EXPECT_EQ(result.get().Code(), ExecutionCode::kUnavailable);
     EXPECT_TRUE(runtime.WaitStopped());
 }
 
@@ -648,4 +648,99 @@ TEST(PluginRuntimeTest, PerCallResultBudgetAndInvalidCapacityAreEnforced)
 }
 
 }  // namespace
+TEST(PluginRuntimeTest, TimedOutCallbackTailKeepsSlotAfterAlgorithmReturns)
+{
+    using namespace std::chrono_literals;
+    auto executor = std::make_unique<FakeExecutor>();
+    auto* observer = executor.get();
+    observer->Block();
+    auto options = MakeOptions(1, 0, 0ms);
+    options.shutdownTimeout = 40ms;
+    PluginRuntime runtime(std::move(executor), options);
+    std::promise<void> entered;
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    runtime.CalculateAsync(test::MakePluginRequest("{}"), MakeBudget(30ms), [&](ExecutionOutcome outcome) {
+        EXPECT_EQ(outcome.Code(), ExecutionCode::kTimeout);
+        entered.set_value();
+        released.wait();
+    });
+    EXPECT_TRUE(observer->WaitEntered());
+    const auto notified = entered.get_future().wait_for(1s);
+    EXPECT_EQ(notified, std::future_status::ready);
+    observer->Release();
+    std::this_thread::sleep_for(20ms);
+    EXPECT_EQ(runtime.Snapshot().running, 1U);
+    EXPECT_EQ(Calculate(runtime, "{}").Code(), ExecutionCode::kUnavailable);
+    runtime.RequestStop();
+    EXPECT_FALSE(runtime.WaitStopped());
+    release.set_value();
+    const auto deadline = std::chrono::steady_clock::now() + 1s;
+    while (runtime.Snapshot().running && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::yield();
+    }
+    EXPECT_TRUE(runtime.WaitStopped());
+    EXPECT_EQ(observer->calls.load(), 1);
+}
+TEST(PluginRuntimeTest, BlockedTimeoutNotificationDoesNotPauseOtherDeadlineOrWatchdog)
+{
+    using namespace std::chrono_literals;
+    auto executor = std::make_unique<FakeExecutor>();
+    auto* observer = executor.get();
+    observer->Block();
+    auto options = MakeOptions(2, 0, 150ms);
+    const auto shutdown = options.shutdown;
+    PluginRuntime runtime(std::move(executor), options);
+    std::promise<void> entered;
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    runtime.CalculateAsync(test::MakePluginRequest("{}"), MakeBudget(30ms), [&](ExecutionOutcome outcome) {
+        EXPECT_EQ(outcome.Code(), ExecutionCode::kTimeout);
+        entered.set_value();
+        released.wait();
+    });
+    EXPECT_TRUE(observer->WaitEntered());
+    EXPECT_EQ(entered.get_future().wait_for(1s), std::future_status::ready);
+    auto second = StartWithBudget(runtime, "{}", MakeBudget(60ms));
+    const bool returned = second.wait_for(1s) == std::future_status::ready;
+    EXPECT_TRUE(returned);
+    if (returned) {
+        EXPECT_EQ(second.get().Code(), ExecutionCode::kTimeout);
+    }
+    EXPECT_TRUE(shutdown->WaitForRequest(500ms));
+    EXPECT_TRUE(shutdown->Faulted());
+    EXPECT_EQ(runtime.State(), PluginRuntimeState::kFaulted);
+    observer->Release();
+    release.set_value();
+    runtime.Stop();
+}
+TEST(PluginRuntimeTest, ExpiredQueuedCallbackStillConsumesQueueCountAndBytesUntilTailReturns)
+{
+    using namespace std::chrono_literals;
+    auto executor = std::make_unique<FakeExecutor>();
+    auto* observer = executor.get();
+    observer->Block();
+    auto options = MakeOptions(1, 1, 0ms);
+    PluginRuntime runtime(std::move(executor), options);
+    auto first = StartCalculate(runtime, "{}");
+    EXPECT_TRUE(observer->WaitEntered());
+    std::promise<void> entered;
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    runtime.CalculateAsync(test::MakePluginRequest("xxxx"), MakeBudget(30ms), [&](ExecutionOutcome outcome) {
+        EXPECT_EQ(outcome.Code(), ExecutionCode::kTimeout);
+        entered.set_value();
+        released.wait();
+    });
+    EXPECT_EQ(entered.get_future().wait_for(1s), std::future_status::ready);
+    EXPECT_EQ(runtime.Snapshot().queued, 1U);
+    EXPECT_EQ(runtime.Snapshot().queuedBytes, 4U);
+    EXPECT_EQ(Calculate(runtime, "x").Code(), ExecutionCode::kUnavailable);
+    release.set_value();
+    observer->Release();
+    EXPECT_TRUE(first.get().IsSucceeded());
+    runtime.Stop();
+    EXPECT_EQ(runtime.Snapshot().queuedBytes, 0U);
+    EXPECT_EQ(observer->calls.load(), 1);
+}
 }  // namespace dcp::plugin

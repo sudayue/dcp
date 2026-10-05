@@ -1,6 +1,7 @@
 /** @file PluginReleaseCatalogTest.cpp
  * @brief 纯核心对精确发布、实例租约和异构容量的行为验证。
  */
+#include <algorithm>
 #include <chrono>
 #include <string>
 #include <utility>
@@ -162,4 +163,40 @@ TEST(PluginReleaseCatalog, OnlyLiveEligibleInstancesParticipateInDeterministicRo
 }
 
 }  // namespace
+TEST(PluginReleaseCatalog, ReservationsFollowHeterogeneousCapacityAndFenceLateRelease)
+{
+    PluginCatalog catalog;
+    const worker::TimePoint now{};
+    auto first = Command("first", "127.0.0.1:1");
+    auto second = Command("second", "127.0.0.1:2");
+    first.descriptor.limits.maxRunning = 1;
+    first.descriptor.limits.maxQueued = 0;
+    second.descriptor.limits.maxRunning = 3;
+    second.descriptor.limits.maxQueued = 0;
+    ASSERT_TRUE(catalog.ReplaceVerified(first, now).IsSuccess());
+    ASSERT_TRUE(catalog.ReplaceVerified(second, now).IsSuccess());
+    std::vector<worker::PluginTarget> targets;
+    for (int index = 0; index < 4; ++index) {
+        auto target = catalog.Reserve(Selection(first), 1, 1, now);
+        ASSERT_TRUE(target);
+        if (target) {
+            targets.push_back(std::move(*target));
+        }
+    }
+    EXPECT_EQ(std::count_if(targets.begin(), targets.end(), [](const auto& t) { return t.instanceId == "first"; }), 1);
+    EXPECT_FALSE(catalog.Reserve(Selection(first), 1, 1, now));
+    catalog.Release({first.rpcEndpoint, first.instanceId});
+    const auto available = catalog.Reserve(Selection(first), 1, 1, now);
+    ASSERT_TRUE(available);
+    if (available) {
+        EXPECT_EQ(available->instanceId, first.instanceId);
+    }
+    auto replacement = Command("replacement", first.rpcEndpoint);
+    replacement.descriptor.limits = first.descriptor.limits;
+    ASSERT_TRUE(catalog.ReplaceVerified(replacement, now).IsSuccess());
+    ASSERT_TRUE(catalog.Reserve(Selection(first), 1, 1, now));
+    catalog.Release({first.rpcEndpoint, first.instanceId});
+    EXPECT_FALSE(catalog.Reserve(Selection(first), 1, 1, now));
+}
+
 }  // namespace dcp

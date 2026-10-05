@@ -23,3 +23,7 @@ Worker 接收 Plugin Process 主动注册，维护心跳有效的多实例路由
 - `MasterSession` 使用 `endpoint + instance_id` 对 Worker 状态修改做 fencing。
 
 Worker 产品代码和测试不依赖 `dcp_master_core`。
+
+输入容量由 Worker 接收上限与实际插件上限取较小值，进入目录和发布报告；worker.max_input_bytes / standalone.worker_max_input_bytes 默认 16 MiB，支持 1 字节至 256 MiB，RPC 同步使用相同配置。通道命中/发布缓存时在缓存锁内复核目录的完整实例令牌；移除回调在目录锁外执行，禁止反向锁序。
+
+首次派发在目录同步边界预留每实例在途计数，按在途数/运行容量选择同发布的低负载实例，并受运行+排队名额限制；请求对象在完成回调及发起尾部结束后归还准确实例预留。旧实例的迟到释放不影响新实例。不重试；在途计数只度量 Worker 可见调用，超时后的实际算法继续执行仍由 PluginRuntime 保留真实槽，不据此保证远端瞬时空闲。

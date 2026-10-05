@@ -21,6 +21,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -76,6 +77,7 @@ struct WorkerApp::Impl
     bthread::ConditionVariable m_lifecycleCondition;
     State m_state = State::kCreated;
     bool m_stopRequested = false;
+    std::size_t m_maxInputBytes;
     std::string m_masterControlAddress;                     ///< Master 地址
     std::string m_workerEndpoint;                           ///< Worker endpoint
     std::string m_workerInstanceId;                         ///< Worker 实例 ID（构造时生成，终生不变）
@@ -110,15 +112,19 @@ bool ValidateEndpoints(const std::string& masterControlAddress, const std::strin
 
 TaskServiceOptions MakeTaskServiceOptions(const WorkerApp::Options& options)
 {
+    if (options.maxInputBytes == 0 || options.maxInputBytes > 256 * 1024 * 1024) {
+        throw std::invalid_argument("Worker 输入上限必须在 1 字节至 256 MiB 之间");
+    }
     TaskServiceOptions serviceOptions = options.taskService;
     serviceOptions.maxTasks =
         static_cast<std::size_t>(options.maxConcurrency > 0 ? options.maxConcurrency : kDefaultWorkerMaxConcurrency);
     return serviceOptions;
 }
 
-PluginClientOptions MakePluginClientOptions(const WorkerApp::Options& options)
+PluginClientOptions MakePluginClientOptions(const WorkerApp::Options& options, PluginDirectory& directory)
 {
     PluginClientOptions clientOptions;
+    clientOptions.isCurrent = [&directory](const worker::RuntimeToken& token) { return directory.Contains(token); };
     clientOptions.connectTimeoutMs = options.pluginChannel.connectTimeoutMs;
     clientOptions.rpcTimeoutMs = options.pluginChannel.rpcTimeoutMs;
     clientOptions.probeTimeout = options.pluginChannel.probeTimeout;
@@ -158,14 +164,17 @@ PluginServiceOptions WorkerApp::Impl::BuildPluginServiceOptions(const Options& o
  * @brief 构造函数（使用 Options）
  */
 WorkerApp::Impl::Impl(const Options& options)
-    : m_masterControlAddress(options.masterControlAddress)
+    : m_maxInputBytes(options.maxInputBytes)
+    , m_masterControlAddress(options.masterControlAddress)
     , m_workerEndpoint(options.workerEndpoint)
     , m_workerInstanceId(GenerateUuidV4())
     , m_allowedPluginEndpointHosts(options.allowedPluginEndpointHosts)
     , m_masterSessionOptions(MakeMasterSessionOptions(options))
     , m_failStartStage(options.failStartStage)
-    , m_pluginDirectory(PluginDirectoryOptions{std::chrono::milliseconds(options.pluginHeartbeatTimeoutMs), {}})
-    , m_pluginClient(MakePluginClientOptions(options))
+    , m_pluginDirectory(
+          PluginDirectoryOptions{std::chrono::milliseconds(options.pluginHeartbeatTimeoutMs), {}, options.maxInputBytes}
+      )
+    , m_pluginClient(MakePluginClientOptions(options, m_pluginDirectory))
     , m_pluginService(
           BuildPluginServiceOptions(options), m_pluginDirectory,
           [this](
@@ -245,7 +254,7 @@ bool WorkerApp::Impl::StartImpl(StartProgress* progress)
 
     // 步骤 1：启动 RPC Server，同时暴露任务服务和插件注册服务。
     m_rpcServer = std::make_unique<brpc::Server>();
-    m_executionRpc = std::make_unique<WorkerExecutionRpc>(*m_taskService, m_workerInstanceId);
+    m_executionRpc = std::make_unique<WorkerExecutionRpc>(*m_taskService, m_workerInstanceId, m_maxInputBytes);
 
     if (m_rpcServer->AddService(m_executionRpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         ERRLOG("WorkerExecutionService 注册到 RPC Server 失败");

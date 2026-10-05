@@ -62,6 +62,11 @@ execution_contract::ExecutionOutcome ModelExecutor::Execute(
     if (!result.IsSucceeded()) {
         return result;
     }
+    if (!common::IsJsonObjectText(result.ResultData())) {
+        return ExecutionOutcome::Failed(
+            ExecutionCode::kExecutionFailed, "模型成功结果不符合 model.json JSON object 合同"
+        );
+    }
     const auto message = result.Message();
     execution_contract::ExecutionPayload output{
         "model.json", 1, execution_contract::PayloadEncoding::kJson, std::move(result).TakeResultData()

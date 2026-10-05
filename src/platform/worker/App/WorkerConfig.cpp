@@ -27,6 +27,7 @@ WorkerProcessConfig LoadWorkerProcessConfig(const std::filesystem::path& path)
     };
     reader.Fill("worker.master_control_address", appOptions.masterControlAddress);
     reader.Fill("worker.endpoint", appOptions.workerEndpoint);
+    reader.Fill("worker.max_input_bytes", appOptions.maxInputBytes);
     reader.Fill("worker.max_concurrency", appOptions.maxConcurrency);
     reader.Fill("worker.allowed_plugin_endpoint_hosts", appOptions.allowedPluginEndpointHosts);
     reader.Fill("worker.plugin_heartbeat_timeout_ms", appOptions.pluginHeartbeatTimeoutMs);
@@ -44,7 +45,8 @@ WorkerProcessConfig LoadWorkerProcessConfig(const std::filesystem::path& path)
         throw std::runtime_error("Worker endpoint 配置无效: " + std::string(error.what()));
     }
 
-    if (appOptions.maxConcurrency <= 0 || appOptions.pluginHeartbeatTimeoutMs <= 0 ||
+    if (appOptions.maxInputBytes == 0 || appOptions.maxInputBytes > 256 * 1024 * 1024 ||
+        appOptions.maxConcurrency <= 0 || appOptions.pluginHeartbeatTimeoutMs <= 0 ||
         appOptions.masterSession.rpcTimeoutMs <= 0 || appOptions.masterSession.heartbeatInterval.count() <= 0 ||
         appOptions.pluginChannel.connectTimeoutMs <= 0 || appOptions.pluginChannel.rpcTimeoutMs <= 0 ||
         appOptions.pluginChannel.probeTimeout.count() <= 0) {

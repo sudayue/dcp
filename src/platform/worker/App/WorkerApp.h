@@ -99,6 +99,7 @@ public:
     {
         std::string masterControlAddress;  ///< Master 南向地址，格式 "ip:port"，默认 "127.0.0.1:8711"
         std::string workerEndpoint;  ///< Worker 自身 endpoint（唯一标识），格式 "ip:port"，默认 "127.0.0.1:8720"
+        std::size_t maxInputBytes = 16 * 1024 * 1024;         ///< Worker 接收与发布广告共用的输入上限
         int maxConcurrency = kDefaultWorkerMaxConcurrency;    ///< 最大并发作业数
         std::vector<std::string> allowedPluginEndpointHosts;  ///< 允许反连的插件主机或 DNS 后缀
         std::int64_t pluginHeartbeatTimeoutMs = kDefaultPluginHeartbeatTimeoutMs;  ///< 插件心跳超时（ms）

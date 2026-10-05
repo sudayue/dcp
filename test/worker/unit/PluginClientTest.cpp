@@ -152,4 +152,17 @@ TEST_F(PluginClientTest, InvalidTargetAndExpiredDeadlineAreRejectedBeforeSending
     EXPECT_EQ(m_server.calls.load(), 0);
 }
 }  // namespace
+TEST_F(PluginClientTest, RetirementDuringChannelCreationCannotRepopulateCache)
+{
+    std::atomic<int> checks{0};
+    PluginClientOptions options;
+    options.isCurrent = [&](const worker::RuntimeToken&) { return ++checks == 1; };
+    PluginClient client(options);
+    const auto result = Start(client).get();
+    EXPECT_EQ(result.Code(), ExecutionCode::kTransportFailure);
+    EXPECT_EQ(checks.load(), 2);
+    EXPECT_EQ(client.ChannelCount(), 0U);
+    EXPECT_EQ(m_server.calls.load(), 0);
+}
+
 }  // namespace dcp

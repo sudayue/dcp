@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -26,6 +27,7 @@ struct PluginDirectoryOptions
 {
     std::chrono::milliseconds heartbeatTimeout{15000};
     std::function<worker::TimePoint()> clockNow;
+    std::size_t maxInputBytes = std::numeric_limits<std::size_t>::max();
 };
 
 /**
@@ -46,9 +48,17 @@ public:
     std::optional<worker::PluginTarget> Select(
         const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
     );
+    /** @brief 原子预留首次派发容量；按在途数/运行容量选择，完成尾部须 Release。 */
+    std::optional<worker::PluginTarget> Reserve(
+        const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
+    );
+    /** @brief 准确实例的在途派发完成；已删除实例的迟到释放无效。 */
+    void Release(const worker::RuntimeToken& target);
     std::optional<worker::PluginInstance> SelectInstance(
         const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
     );
+    /** @brief 不复制描述地核对完整实例令牌及实时租约。 */
+    bool Contains(const worker::RuntimeToken& token) const;
     std::optional<worker::PluginInstance> Find(std::string_view instanceId) const;
 
     std::vector<worker::PluginRemoved> Expire();

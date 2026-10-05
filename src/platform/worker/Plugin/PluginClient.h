@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -24,6 +25,8 @@ struct PluginClientOptions
     int connectTimeoutMs = dcp::kPluginConnectTimeoutMs;
     int rpcTimeoutMs = static_cast<int>(dcp::kDefaultPluginCalculateTimeoutMs);
     std::chrono::milliseconds probeTimeout{dcp::kPluginConnectTimeoutMs};
+    /// 发布缓存时校验实时目录；调用在客户端缓存锁内，目录移除回调必须在目录锁外。
+    std::function<bool(const worker::RuntimeToken&)> isCurrent{};
 };
 
 /** @brief 管理到 Plugin v3 进程的 Channel、Probe 与单次 Execute。 */

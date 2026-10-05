@@ -294,6 +294,18 @@ TEST_F(ModelExecutorTest, ValidatesJsonInModelBoundary)
     EXPECT_EQ(Execute(*executor, "invalid").Code(), execution_contract::ExecutionCode::kInvalidArgument);
 }
 
+TEST_F(ModelExecutorTest, RejectsAlgorithmSuccessContainingNonJsonOutput)
+{
+    WriteModelInfo("test_model", "V1.5", "SolveLargeStringRef");
+    std::string error;
+    auto executor = LoadExecutor(m_modelDir, error);
+    ASSERT_NE(executor, nullptr) << error;
+    const auto result = Execute(*executor, "{}");
+    EXPECT_EQ(result.Code(), execution_contract::ExecutionCode::kExecutionFailed);
+    EXPECT_TRUE(result.ResultData().empty());
+    EXPECT_NE(result.Message().find("JSON object"), std::string::npos);
+}
+
 TEST_F(ModelExecutorTest, AccessorsReturnParsedValues)
 {
     WriteModelInfo();

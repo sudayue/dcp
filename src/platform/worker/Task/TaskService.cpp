@@ -56,6 +56,12 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
             , done(std::move(completion))
         {
         }
+        ~Call()
+        {
+            if (target && reservedFrom) {
+                reservedFrom->ReleaseTarget({target->rpcEndpoint, target->instanceId});
+            }
+        }
         void Complete(ExecutionOutcome result)
         {
             ExecutionDone completion;
@@ -73,6 +79,8 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
             }
         }
         // 先清理上游捕获，再归还 Permit；局部发起者也持有 Call，覆盖内联完成后的发起尾部。
+        PluginService* reservedFrom = nullptr;
+        std::optional<worker::PluginTarget> target;
         Permit permit;
         ExecutionDone done;
         std::mutex mutex;
@@ -113,13 +121,16 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
                 return;
             }
             const auto selection = execution_contract::MakePluginSelection(invocation);
-            auto target = plugins.Select(selection, invocation.request.input.data.size(), invocation.maxResultBytes);
+            auto target =
+                plugins.ReserveTarget(selection, invocation.request.input.data.size(), invocation.maxResultBytes);
             if (!target) {
                 call->Complete(ExecutionOutcome::Failed(ExecutionCode::kNotFound, "没有符合精确发布、合同和容量的插件")
                 );
                 return;
             }
-            plugins.ExecuteAsync(std::move(*target), std::move(invocation), deadline, [call](ExecutionOutcome outcome) {
+            call->reservedFrom = &plugins;
+            const auto& reserved = call->target.emplace(std::move(*target));
+            plugins.ExecuteAsync(reserved, std::move(invocation), deadline, [call](ExecutionOutcome outcome) {
                 call->Complete(std::move(outcome));
             });
         } catch (const std::exception& error) {

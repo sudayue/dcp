@@ -292,6 +292,9 @@ std::shared_ptr<PluginClient::ChannelEntry> PluginClient::GetOrCreateChannel(con
     const auto key = std::make_pair(target.rpcEndpoint, target.instanceId);
     {
         std::lock_guard<bthread::Mutex> lock(m_impl->m_mutex);
+        if (m_impl->m_options.isCurrent && !m_impl->m_options.isCurrent({target.rpcEndpoint, target.instanceId})) {
+            return nullptr;
+        }
         const auto existing = m_impl->m_channels.find(key);
         if (existing != m_impl->m_channels.end()) {
             return existing->second;
@@ -309,6 +312,9 @@ std::shared_ptr<PluginClient::ChannelEntry> PluginClient::GetOrCreateChannel(con
     }
     entry->v3Stub = std::make_unique<dcp::plugin::v3::PluginRuntimeService_Stub>(&entry->channel);
     std::lock_guard<bthread::Mutex> lock(m_impl->m_mutex);
+    if (m_impl->m_options.isCurrent && !m_impl->m_options.isCurrent({target.rpcEndpoint, target.instanceId})) {
+        return nullptr;
+    }
     return m_impl->m_channels.emplace(key, entry).first->second;
 }
 

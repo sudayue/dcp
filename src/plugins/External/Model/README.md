@@ -10,5 +10,14 @@
 文件名、8 字节大端文件长度和原始文件内容。时间、权限和绝对安装路径不参与摘要。
 文件符号链接必须指向包内文件，目录符号链接需要在打包时展开。发布包在运行时保持只读。
 
-当前 P2 子阶段仍使用原身份和 v2 装配入口；统一身份、执行接口和 `dcp_model` 启动入口将在同阶段替换，
-不能将本次模块拆分作为 P2 已完成的证据。完整目标见 [声场集成计划](../../../../docs/acoustic-integration-plan.md)。
+当前程序为 `dcp_model`，通过 PluginHostApp/PluginRuntime 与 v3 RPC 接入 Worker；静态身份由 PluginIdentityResolver 从 Schema 6 plugin.db 解析。实例 YAML 明确 model_dir、plugin_id、version、instance_name 和端点，instance_name 只用于展示。
+
+输入和成功输出都必须是 JSON object，使用 model.json/1/kJson；外部函数宣告成功但返回非法 JSON 时映射为 execution_failed，不冒充成功。运行容量、期限和 Stop 由通用 Runtime 约束，ModelLibrary 的所有权覆盖实际执行尾部。
+
+~~~bash
+./build/debug/bin/dcp_model --config=/path/to/model-instance.yaml --describe_config
+./build/debug/bin/dcp_model --config=/path/to/model-instance.yaml --verify
+./build/debug/bin/dcp_model --config=/path/to/model-instance.yaml
+~~~
+
+实际包的登记、导入和安装见 [接口参考](../../../../docs/reference.md)。历史 P2 计划保留在整改归档，不作为当前设计依据。

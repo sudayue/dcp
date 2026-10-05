@@ -1,5 +1,6 @@
 #include "PluginDirectory.h"
 
+#include <algorithm>
 #include <mutex>
 #include <utility>
 
@@ -22,10 +23,13 @@ worker::TimePoint PluginDirectory::Now() const
 
 RegisterResult PluginDirectory::ReplaceVerified(const worker::RegisterPluginCommand& command)
 {
+    auto effective = command;
+    effective.descriptor.limits.maxInputBytes =
+        std::min(effective.descriptor.limits.maxInputBytes, m_options.maxInputBytes);
     RegisterResult result;
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
-        result = m_catalog.ReplaceVerified(command, Now());
+        result = m_catalog.ReplaceVerified(effective, Now());
     }
     if (result.IsChanged()) {
         INFOLOG(
@@ -64,12 +68,31 @@ std::optional<worker::PluginTarget> PluginDirectory::Select(
     return m_catalog.Select(selection, inputBytes, maxResultBytes, Now());
 }
 
+std::optional<worker::PluginTarget> PluginDirectory::Reserve(
+    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
+)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    return m_catalog.Reserve(selection, inputBytes, maxResultBytes, Now());
+}
+void PluginDirectory::Release(const worker::RuntimeToken& target)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    m_catalog.Release(target);
+}
+
 std::optional<worker::PluginInstance> PluginDirectory::SelectInstance(
     const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
 )
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     return m_catalog.SelectInstance(selection, inputBytes, maxResultBytes, Now());
+}
+
+bool PluginDirectory::Contains(const worker::RuntimeToken& token) const
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    return m_catalog.Contains(token, Now());
 }
 
 std::optional<worker::PluginInstance> PluginDirectory::Find(std::string_view instanceId) const
