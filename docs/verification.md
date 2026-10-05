@@ -764,3 +764,97 @@ PluginService、PluginExecution、WorkerAppLifecycle 和 StandaloneAppLifecycle�
 见 `build/verification/design-simplification-20261005/cost-report.md` 和 `final-evidence.json`。
 实际命令、接口迁移及剩余峰值归因工作见[设计简化整改记录](remediation/project-remediation-2026-10.md)。
 未覆盖 aarch64 实机或生产部署；后续按用户授权分阶段提交，未推送、部署或发布。
+
+## 2026-10-06 声学 SDK 3.0 职责迁移
+
+本轮实现声学 SDK 3.0 请求和安装合同，直接删除旧请求接口及临时转换；HTTP v2、声学 protobuf v1
+及既有线格式枚举值保持。源配置由 variant 派生模式，共享环境选择不含布局，Reader 的数据规格、
+元数据读取、实际时间索引和缓存身份仍显式保留布局。
+
+业务计划、环境准备、物理结果检查和数值合成已移入 `src/modules/acoustic/`。SDK 维护一次计算的
+计划、任务身份、窗口、期限、槽位、预算及完成权；插件调用正式求解器。修改填补、观测或平均规则
+的实现入口位于声学业务模块。纯准备测试不再编码或求解，跨模块断言迁入准备集成测试。
+`Poll` 返回完整快照后由会话更新状态；结果过期和下载失败保留 `Succeeded`，解析失败不半更新。
+
+以下命令从 `/home/ss/workspace/dcp` 实际运行，当前平台为 Linux x86_64：
+
+~~~bash
+./scripts/build.sh debug
+./scripts/run_tests.sh debug --suite acoustic --suite environment
+./scripts/run_tests.sh debug --regex '^dcp_(master|worker)_core_test$'
+./scripts/run_tests.sh debug --suite scripts --regex target_dependencies
+python3 scripts/ci/check-target-dependencies.py --build-dir build/debug
+
+./scripts/build.sh release
+./scripts/run_tests.sh release --suite acoustic --suite environment
+python3 scripts/ci/check-target-dependencies.py --build-dir build/release
+git diff --check
+~~~
+
+- Debug/Release 声学和环境各 16/16 通过，日志为 `build/acoustic-debug-final.log` 和
+  `build/acoustic-release-tests.log`。包括既有数值夹具、求解选项和线程矩阵、三种模式、准备、Codec、
+  SDK 状态及正式链。Debug Master/Worker core 2/2，见 `build/acoustic-core-tests.log`。
+- 依赖门禁脚本测试 22 个用例通过，对应 CTest 1/1；最后记录为
+  `build/acoustic-gate-delivery-tests.log`。生产 Debug/Release 门禁均退出 0，见
+  `build/acoustic-gate-final-debug.log`、`build/acoustic-gate-final-release.log`。
+  门禁覆盖直接及传递链接、别名、直接库路径、实际头闭包和缺少有效依赖证据的拒绝路径，保留合法依赖正例。
+- 完整测试后的会话、合成和时间索引补充修改分别重验相关选择，未复用受影响的旧通过结果。
+  最终时间索引及共享夹具修改后，两模式准备、SDK transport、环境、安装消费者及 E2E 各 7/7，
+  见 `build/acoustic-time-debug.log`、`build/acoustic-time-release.log`。
+  合成、Codec、SDK core 的最后 3/3 见 `build/acoustic-composition-debug.log`、
+  `build/acoustic-composition-release.log`；正式主产物两模式重新构建完成。
+- 安装消费者覆盖 standalone 与 distributed 正式进程链、CMake 查找版本 3、拒绝版本 2、
+  `libdcp_acoustic.so.3`、`DCP_ACOUSTIC_3`、独立公共头编译及只安装共享环境选择头。
+  两模式最后消费者选择已通过，见 `build/acoustic-debug-consumers-final.log`、
+  `build/acoustic-release-consumers-final.log`；上述时间索引复验再次覆盖安装消费者。
+
+LLVM 18 质量检查只选择本轮涉及的现存手写文件：最终 44 个格式检查通过，记录为
+`build/acoustic-format-final.log`；选择清单为 `build/debug/AcousticV3QualitySelection.json`。
+受影响 32 个编译单元执行 tidy，初轮阻断的 optional 访问修复后复验通过；后续合成、环境及共享夹具
+消费者分别定向复验。实际诊断和修复日志为 `build/acoustic-quality.log`、
+`build/acoustic-quality-repair.log`、`build/acoustic-quality-composition.log`、
+`build/acoustic-time-tidy.log`、`build/acoustic-fixture-tidy.log`。已有提示级诊断保留，
+未全局关闭告警或扩大抑制；删除文件不作为检查输入。
+
+专项 ASan/UBSan 复用独立 `build/asan`，按本轮目标重新配置和构建，最后 9/9 通过，4.29 秒：
+
+~~~bash
+cmake -S . -B build/asan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_TOOLCHAIN_FILE=/home/ss/workspace/dcp/build/debug/conan_toolchain.cmake \
+  -DDCP_USE_CONAN=ON -DBUILD_TESTING=ON -DDCP_ENABLE_CLANG_TIDY=OFF \
+  -DCMAKE_CXX_FLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer' \
+  -DDCP_ACOUSTIC_SANITIZERS=OFF
+cmake --build build/asan --parallel 4 --target \
+  dcp_acoustic_calculation_plan_test dcp_acoustic_field_composition_test \
+  dcp_acoustic_contract_test dcp_acoustic_preparation_test \
+  dcp_acoustic_preparation_integration_test dcp_acoustic_section_codec_test \
+  dcp_acoustic_sdk_core_test dcp_acoustic_sdk_transport_test dcp_environment_reader_test
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:strict_string_checks=1 \
+UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+LSAN_OPTIONS=suppressions=/home/ss/workspace/dcp/test/sanitizers/BrpcLeak.supp:print_suppressions=1 \
+ctest --test-dir build/asan --output-on-failure \
+  -R '^dcp_(acoustic_(calculation_plan|field_composition|contract|preparation|preparation_integration|section_codec|sdk_core|sdk_transport)|environment_reader)_test$'
+~~~
+
+最后构建和测试记录为 `build/acoustic-asan-time-build.log`、`build/acoustic-asan-time-final.log`。
+保留泄漏检测和错误即停，仅沿用既有 `BrpcLeak.supp` 精确抑制。本轮未运行全工程 TSan。
+
+真实数据另显式运行以下两项，各 1/1 通过、无 skip，记录为 `build/acoustic-real-environment.log`、
+`build/acoustic-real-sampling.log`：
+
+~~~bash
+build/debug/test/environment/dcp_environment_reader_test \
+  --gtest_filter=EnvironmentReaderTest.InspectsAndReadsLocalWindowsFromFourRepositoryDatasets
+build/debug/test/acoustic/dcp_acoustic_preparation_test \
+  --gtest_filter=AcousticPreparationTest.GeographicSamplesMatchOriginalSourceOnTwoRealIndependentGrids
+~~~
+
+前者覆盖四布局真实文件局部读取；后者核对两独立真实栅格的六组采样期望。合成夹具和原核数值期望
+未重录。非零 WOA 时间索引及同文件、同变量、不同 WOA 布局的缓存隔离另由生成数据回归固定。
+未运行默认禁用的 `DISABLED_ReportsSdkWindowWithRealEnvironment` 和
+`DISABLED_ReportsIndependentDeclaredCapacityProfilesThroughFormalBinaryChain` 容量/峰值专项，
+不宣称本轮性能、RSS 或完整真实数据容量验收；aarch64 实机及生产部署未覆盖。
+
+初轮构建、夹具和 tidy 的失败记录保留，不计为通过；本文依据修复后的完整选择及后续受影响复验。
+最终格式、两模式实际依赖门禁和 `git diff --check` 退出 0。用户原有文档、真实数据和离线缓存改动保留；
+实现验收后按授权分阶段提交接口与职责迁移、依赖与安装门禁及本验证记录；未推送、部署或发布。
