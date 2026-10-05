@@ -50,7 +50,7 @@ TEST(WorkerReleaseDirectory, SelectionDoesNotCombineByteMaximaFromDifferentInsta
     first.limits.maxInputBytes = 16;
     auto second = Descriptor();
     second.limits.maxResultBytes = 16;
-    ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {first, second}), now).result.accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {first, second}), now).accepted);
     EXPECT_EQ(
         std::get<ReserveFailure>(directory.ReserveWorker(Selection(first), 512, 512, now)), ReserveFailure::kNotFound
     );
@@ -77,13 +77,13 @@ TEST(WorkerReleaseDirectory, DefinitionConflictRejectsWholeReportAndPreservesExi
     ASSERT_TRUE(directory.RegisterWorker(first.endpoint, first.instanceId, 2, now).result.accepted);
     ASSERT_TRUE(directory.RegisterWorker(second.endpoint, second.instanceId, 2, now).result.accepted);
     auto descriptor = Descriptor();
-    ASSERT_TRUE(directory.ApplyReleaseReport(Report(first, {descriptor}), now).result.accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(first, {descriptor}), now).accepted);
     auto changed = descriptor;
     changed.packageDigest.assign(64, 'b');
-    EXPECT_FALSE(directory.ApplyReleaseReport(Report(second, {changed}), now).result.accepted);
+    EXPECT_FALSE(directory.ApplyReleaseReport(Report(second, {changed}), now).accepted);
     changed = descriptor;
     changed.operations.front().output.version = 2;
-    EXPECT_FALSE(directory.ApplyReleaseReport(Report(first, {descriptor, changed}), now).result.accepted);
+    EXPECT_FALSE(directory.ApplyReleaseReport(Report(first, {descriptor, changed}), now).accepted);
     auto result = directory.ReserveWorker(Selection(descriptor), 1, 1, now);
     ASSERT_TRUE(std::holds_alternative<WorkerLease>(result));
     if (const auto* lease = std::get_if<WorkerLease>(&result)) {
@@ -107,8 +107,8 @@ TEST(WorkerReleaseDirectory, DifferentVersionsAndCapacityProfilesRemainVisibleWh
     auto anotherVersion = original;
     anotherVersion.version = "2.0";
     anotherVersion.packageDigest.assign(64, 'b');
-    ASSERT_TRUE(directory.ApplyReleaseReport(Report(first, {original, anotherVersion}), now).result.accepted);
-    ASSERT_TRUE(directory.ApplyReleaseReport(Report(second, {renamed}), now).result.accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(first, {original, anotherVersion}), now).accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(second, {renamed}), now).accepted);
     const auto available = directory.ListPluginDescriptors(now);
     ASSERT_EQ(available.size(), 2U);
     EXPECT_EQ(available.front().displayName, "Alpha");
@@ -128,13 +128,13 @@ TEST(WorkerReleaseDirectory, EmptyReportRemovesRoutesAndStaleWorkerCannotReplace
     const WorkerSession session{"127.0.0.1:1", "worker-1"};
     const auto descriptor = Descriptor();
     ASSERT_TRUE(directory.RegisterWorker(session.endpoint, session.instanceId, 2, now).result.accepted);
-    ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {descriptor}), now).result.accepted);
-    ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {}), now).result.accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {descriptor}), now).accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {}), now).accepted);
     EXPECT_EQ(
         std::get<ReserveFailure>(directory.ReserveWorker(Selection(descriptor), 1, 1, now)), ReserveFailure::kNotFound
     );
     ASSERT_TRUE(directory.RegisterWorker(session.endpoint, "worker-2", 2, now).result.accepted);
-    EXPECT_FALSE(directory.ApplyReleaseReport(Report(session, {descriptor}), now).result.accepted);
+    EXPECT_FALSE(directory.ApplyReleaseReport(Report(session, {descriptor}), now).accepted);
     EXPECT_TRUE(directory.ListPluginDescriptors(now).empty());
 }
 
@@ -145,7 +145,7 @@ TEST(WorkerReleaseDirectory, ReservationsRespectCapacityAndReleaseTargetsOrigina
     const WorkerSession session{"127.0.0.1:1", "worker-1"};
     const auto descriptor = Descriptor();
     ASSERT_TRUE(directory.RegisterWorker(session.endpoint, session.instanceId, 1, now).result.accepted);
-    ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {descriptor}), now).result.accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {descriptor}), now).accepted);
     auto result = directory.ReserveWorker(Selection(descriptor), 1, 1, now);
     ASSERT_TRUE(std::holds_alternative<WorkerLease>(result));
     const auto* oldLease = std::get_if<WorkerLease>(&result);
@@ -157,8 +157,7 @@ TEST(WorkerReleaseDirectory, ReservationsRespectCapacityAndReleaseTargetsOrigina
         ReserveFailure::kUnavailable
     );
     ASSERT_TRUE(directory.RegisterWorker(session.endpoint, "worker-2", 1, now).result.accepted);
-    ASSERT_TRUE(directory.ApplyReleaseReport(Report({session.endpoint, "worker-2"}, {descriptor}), now).result.accepted
-    );
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report({session.endpoint, "worker-2"}, {descriptor}), now).accepted);
     auto current = directory.ReserveWorker(Selection(descriptor), 1, 1, now);
     ASSERT_TRUE(std::holds_alternative<WorkerLease>(current));
     directory.Release(oldLease->slot);
@@ -179,7 +178,7 @@ TEST(WorkerReleaseDirectory, ExpiredWorkerDescriptorsAndRoutesAreUnavailableBefo
     const WorkerSession session{"127.0.0.1:1", "worker-1"};
     const auto descriptor = Descriptor();
     ASSERT_TRUE(directory.RegisterWorker(session.endpoint, session.instanceId, 1, now).result.accepted);
-    ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {descriptor}), now).result.accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {descriptor}), now).accepted);
     const auto expired = now + std::chrono::milliseconds(11);
     EXPECT_TRUE(directory.ListPluginDescriptors(expired).empty());
     EXPECT_EQ(
@@ -198,19 +197,19 @@ TEST(WorkerReleaseDirectory, OlderSourceReportCannotRestoreRemovedRoutesOnSameIn
     ASSERT_TRUE(directory.RegisterWorker(session.endpoint, session.instanceId, 2, now).result.accepted);
     auto oldReport = Report(session, {descriptor});
     oldReport.reportSequence = 10;
-    ASSERT_TRUE(directory.ApplyReleaseReport(oldReport, now).result.accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(oldReport, now).accepted);
     auto removed = Report(session, {});
     removed.reportSequence = 11;
-    ASSERT_TRUE(directory.ApplyReleaseReport(removed, now).result.accepted);
-    EXPECT_FALSE(directory.ApplyReleaseReport(oldReport, now).result.accepted);
-    EXPECT_FALSE(directory.ApplyReleaseReport(removed, now).result.accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(removed, now).accepted);
+    EXPECT_FALSE(directory.ApplyReleaseReport(oldReport, now).accepted);
+    EXPECT_FALSE(directory.ApplyReleaseReport(removed, now).accepted);
     oldReport.reportSequence = 0;
-    EXPECT_FALSE(directory.ApplyReleaseReport(oldReport, now).result.accepted);
+    EXPECT_FALSE(directory.ApplyReleaseReport(oldReport, now).accepted);
     EXPECT_TRUE(directory.ListPluginDescriptors(now).empty());
     ASSERT_TRUE(directory.RegisterWorker(session.endpoint, "worker-2", 2, now).result.accepted);
     oldReport.session.instanceId = "worker-2";
     oldReport.reportSequence = 1;
-    EXPECT_TRUE(directory.ApplyReleaseReport(oldReport, now).result.accepted);
+    EXPECT_TRUE(directory.ApplyReleaseReport(oldReport, now).accepted);
 }
 
 TEST(WorkerReleaseDirectory, NarrowAdmissionPreservesSeparateCapacityAndExpiredSessionRules)
@@ -223,7 +222,7 @@ TEST(WorkerReleaseDirectory, NarrowAdmissionPreservesSeparateCapacityAndExpiredS
     auto second = Descriptor();
     second.limits.maxResultBytes = 16;
     ASSERT_TRUE(directory.RegisterWorker(session.endpoint, session.instanceId, 2, now).result.accepted);
-    ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {first, second}), now).result.accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {first, second}), now).accepted);
     const auto invalid = directory.CheckAdmission(Selection(first), 512, 512, now);
     EXPECT_TRUE(invalid.knownRelease);
     EXPECT_FALSE(invalid.outputSchema);

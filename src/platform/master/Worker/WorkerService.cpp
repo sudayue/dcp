@@ -214,7 +214,7 @@ WorkerRegistrationChange WorkerService::CommitRegistration(
 
 void WorkerService::PublishRegistration(const WorkerRegistrationChange& change)
 {
-    if (change.projection) {
+    if (change.directoryChanged) {
         m_projection->Changed();
     }
     if (change.result.replacedSession) {
@@ -224,15 +224,15 @@ void WorkerService::PublishRegistration(const WorkerRegistrationChange& change)
 
 WorkerPluginReportResult WorkerService::ApplyReleaseReport(const WorkerPluginReport& report)
 {
-    WorkerReportChange change;
+    WorkerPluginReportResult result;
     {
         std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
-        change = m_owner->directory.ApplyReleaseReport(report, m_options.clockNow());
+        result = m_owner->directory.ApplyReleaseReport(report, m_options.clockNow());
     }
-    if (change.projection) {
+    if (result.accepted) {
         m_projection->Changed();
     }
-    return change.result;
+    return result;
 }
 
 ReserveResult WorkerService::ReserveWorker(
@@ -263,28 +263,30 @@ std::vector<PluginDescriptor> WorkerService::ListPluginDescriptors() const
 
 bool WorkerService::InvalidateSession(const WorkerDispatchTarget& target)
 {
-    std::optional<WorkerProjection> removed;
+    std::optional<WorkerSession> removed;
     {
         std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
         removed = m_owner->directory.InvalidateSession(target);
     }
     if (removed) {
         m_projection->Changed();
-        NotifySessionRemoved(removed->session);
+        NotifySessionRemoved(*removed);
     }
     return removed.has_value();
 }
 
 std::size_t WorkerService::ExpireSessions()
 {
-    std::vector<WorkerProjection> removed;
+    std::vector<WorkerSession> removed;
     {
         std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
         removed = m_owner->directory.ExpireSessions(m_options.clockNow());
     }
-    for (const auto& entry : removed) {
+    if (!removed.empty()) {
         m_projection->Changed();
-        NotifySessionRemoved(entry.session);
+    }
+    for (const auto& session : removed) {
+        NotifySessionRemoved(session);
     }
     return removed.size();
 }

@@ -113,21 +113,6 @@ bool RemoveProjectionFile(const std::filesystem::path& path)
     return true;
 }
 
-constexpr const char* kWorkerUpsertSql =
-    "INSERT INTO worker_runtime(worker_endpoint, projection_sequence, status, worker_instance_id) "
-    "VALUES(?, ?, ?, ?) "
-    "ON CONFLICT(worker_endpoint) DO UPDATE SET "
-    "projection_sequence=excluded.projection_sequence, "
-    "status=excluded.status, worker_instance_id=excluded.worker_instance_id "
-    "WHERE excluded.projection_sequence > worker_runtime.projection_sequence";
-
-bool BindWorkerStatement(sqlite3_stmt* statement, const WorkerRuntimeRow& worker, const char* status)
-{
-    return BindText(statement, 1, worker.endpoint) &&
-           sqlite3_bind_int64(statement, 2, static_cast<sqlite3_int64>(worker.sequence)) == SQLITE_OK &&
-           BindText(statement, 3, status) && BindText(statement, 4, worker.instanceId);
-}
-
 }  // namespace
 
 /** @brief 排他锁描述符持有至 Close；不删除锁文件，避免产生不同锁 inode */
@@ -260,79 +245,7 @@ bool RuntimeDb::SetReady(bool ready)
     return true;
 }
 
-bool RuntimeDb::ProjectWorker(const WorkerRuntimeRow& worker)
-{
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    if (!m_available || m_db == nullptr || worker.endpoint.empty() || worker.sequence == 0) {
-        return false;
-    }
-    if (!BeginLocked()) {
-        return false;
-    }
-
-    Statement workerStatement = Prepare(m_db, kWorkerUpsertSql);
-    if (!workerStatement || !BindWorkerStatement(workerStatement.get(), worker, "OFFLINE")) {
-        WARNLOG("RuntimeDb 投影 Worker 注册失败：%s", sqlite3_errmsg(m_db));
-        RollbackLocked();
-        MarkUnavailableLocked();
-        return false;
-    }
-    if (!StepDoneLocked(workerStatement.get(), "投影 Worker 注册")) {
-        RollbackLocked();
-        return false;
-    }
-
-    if (sqlite3_changes(m_db) == 0) {
-        return CommitLocked();
-    }
-
-    // 新注册视为新会话：旧 Plugin 逻辑投影不再可信，显式删除。
-    Statement plugins = Prepare(m_db, "DELETE FROM plugin_runtime WHERE worker_endpoint=?");
-    if (!plugins || !BindText(plugins.get(), 1, worker.endpoint)) {
-        WARNLOG("RuntimeDb 清理旧 Plugin 投影失败：%s", sqlite3_errmsg(m_db));
-        RollbackLocked();
-        MarkUnavailableLocked();
-        return false;
-    }
-    if (!StepDoneLocked(plugins.get(), "清理旧 Plugin 投影")) {
-        RollbackLocked();
-        return false;
-    }
-
-    return CommitLocked();
-}
-
-bool RuntimeDb::ProjectDescriptors(const WorkerRuntimeRow& worker, const std::vector<PluginDescriptor>& descriptors)
-{
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    if (!m_available || !m_db || worker.endpoint.empty() || worker.instanceId.empty() || worker.sequence == 0 ||
-        !BeginLocked()) {
-        return false;
-    }
-    auto statement = Prepare(m_db, kWorkerUpsertSql);
-    if (!statement || !BindWorkerStatement(statement.get(), worker, "ONLINE") ||
-        !StepDoneLocked(statement.get(), "投影发布所属 Worker")) {
-        RollbackLocked();
-        return false;
-    }
-    if (sqlite3_changes(m_db) == 0) {
-        return CommitLocked();
-    }
-    for (const char* sql : {"DELETE FROM plugin_runtime WHERE worker_endpoint=?"}) {
-        auto remove = Prepare(m_db, sql);
-        if (!remove || !BindText(remove.get(), 1, worker.endpoint) || !StepDoneLocked(remove.get(), "清理旧插件投影")) {
-            RollbackLocked();
-            return false;
-        }
-    }
-    if (!WritePluginsLocked(worker, descriptors)) {
-        RollbackLocked();
-        return false;
-    }
-    return CommitLocked();
-}
-
-bool RuntimeDb::WritePluginsLocked(const WorkerRuntimeRow& worker, const std::vector<PluginDescriptor>& descriptors)
+bool RuntimeDb::WritePluginsLocked(const std::string& endpoint, const std::vector<PluginDescriptor>& descriptors)
 {
     constexpr const char* kInsertSql = "INSERT INTO plugin_runtime VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
     std::int64_t index = 0;
@@ -353,7 +266,7 @@ bool RuntimeDb::WritePluginsLocked(const WorkerRuntimeRow& worker, const std::ve
         const auto operationsText = operations.dump();
         const auto& limits = descriptor.limits;
         auto insert = Prepare(m_db, kInsertSql);
-        if (!insert || !BindText(insert.get(), 1, worker.endpoint) || !BindText(insert.get(), 2, descriptor.pluginId) ||
+        if (!insert || !BindText(insert.get(), 1, endpoint) || !BindText(insert.get(), 2, descriptor.pluginId) ||
             !BindText(insert.get(), 3, descriptor.version) || !BindText(insert.get(), 4, descriptor.packageDigest) ||
             sqlite3_bind_int64(insert.get(), 5, index++) != SQLITE_OK ||
             !BindText(insert.get(), 6, descriptor.displayName) ||
@@ -370,49 +283,6 @@ bool RuntimeDb::WritePluginsLocked(const WorkerRuntimeRow& worker, const std::ve
         }
     }
     return true;
-}
-
-bool RuntimeDb::ProjectOffline(const WorkerRuntimeRow& worker)
-{
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    if (!m_available || m_db == nullptr || worker.endpoint.empty() || worker.sequence == 0) {
-        return false;
-    }
-    if (!BeginLocked()) {
-        return false;
-    }
-
-    Statement workerStatement = Prepare(m_db, kWorkerUpsertSql);
-    if (!workerStatement || !BindWorkerStatement(workerStatement.get(), worker, "OFFLINE")) {
-        WARNLOG("RuntimeDb 投影 Worker 离线失败：%s", sqlite3_errmsg(m_db));
-        RollbackLocked();
-        MarkUnavailableLocked();
-        return false;
-    }
-    if (!StepDoneLocked(workerStatement.get(), "投影 Worker 离线")) {
-        RollbackLocked();
-        return false;
-    }
-
-    if (sqlite3_changes(m_db) == 0) {
-        return CommitLocked();
-    }
-
-    // 离线必须显式删除 Plugin 行，而不是依赖 ON DELETE CASCADE：
-    // OFFLINE worker 行需要继续保留给 dcpctl status workers。
-    Statement plugins = Prepare(m_db, "DELETE FROM plugin_runtime WHERE worker_endpoint=?");
-    if (!plugins || !BindText(plugins.get(), 1, worker.endpoint)) {
-        WARNLOG("RuntimeDb 删除离线 Worker 的 Plugin 投影失败：%s", sqlite3_errmsg(m_db));
-        RollbackLocked();
-        MarkUnavailableLocked();
-        return false;
-    }
-    if (!StepDoneLocked(plugins.get(), "删除离线 Worker 的 Plugin 投影")) {
-        RollbackLocked();
-        return false;
-    }
-
-    return CommitLocked();
 }
 
 bool RuntimeDb::ReconcileWorkers(const std::vector<WorkerProjection>& workers)
@@ -449,14 +319,13 @@ bool RuntimeDb::ReconcileWorkers(const std::vector<WorkerProjection>& workers)
         "worker_instance_id=excluded.worker_instance_id, projection_sequence=excluded.projection_sequence, "
         "status=excluded.status";
     for (const auto& entry : workers) {
-        const WorkerRuntimeRow worker{entry.session.endpoint, entry.sequence, entry.session.instanceId};
         auto statement = Prepare(m_db, kReplaceSql);
-        if (!statement || !BindText(statement.get(), 1, worker.endpoint) ||
-            !BindText(statement.get(), 2, worker.instanceId) ||
-            sqlite3_bind_int64(statement.get(), 3, static_cast<sqlite3_int64>(worker.sequence)) != SQLITE_OK ||
+        if (!statement || !BindText(statement.get(), 1, entry.session.endpoint) ||
+            !BindText(statement.get(), 2, entry.session.instanceId) ||
+            sqlite3_bind_int64(statement.get(), 3, static_cast<sqlite3_int64>(entry.sequence)) != SQLITE_OK ||
             !BindText(statement.get(), 4, entry.online ? "ONLINE" : "OFFLINE") ||
             !StepDoneLocked(statement.get(), "对账 Worker") ||
-            (entry.online && !WritePluginsLocked(worker, entry.descriptors))) {
+            (entry.online && !WritePluginsLocked(entry.session.endpoint, entry.descriptors))) {
             RollbackLocked();
             MarkUnavailableLocked();
             return false;

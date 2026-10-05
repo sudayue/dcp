@@ -29,12 +29,7 @@ struct WorkerProjection
 struct WorkerRegistrationChange
 {
     WorkerRegisterResult result;
-    std::optional<WorkerProjection> projection;
-};
-struct WorkerReportChange
-{
-    WorkerPluginReportResult result;
-    std::optional<WorkerProjection> projection;
+    bool directoryChanged = false;
 };
 /** @brief 外围所有者串行访问的唯一 Worker 状态表 */
 class WorkerDirectory
@@ -47,7 +42,7 @@ public:
     );
     bool TouchWorker(const WorkerSession& session, WorkerServiceTimePoint now);
     /** @brief 原子应用完整发布与实例容量 profile 集合，不合并互不相容的容量字段。 */
-    WorkerReportChange ApplyReleaseReport(const WorkerPluginReport& report, WorkerServiceTimePoint now);
+    WorkerPluginReportResult ApplyReleaseReport(const WorkerPluginReport& report, WorkerServiceTimePoint now);
     std::variant<WorkerLease, ReserveFailure> ReserveWorker(
         const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, WorkerServiceTimePoint now
     );
@@ -56,8 +51,8 @@ public:
     ) const;
     std::vector<PluginDescriptor> ListPluginDescriptors(WorkerServiceTimePoint now) const;
     void Release(const std::shared_ptr<WorkerSlot>& slot) noexcept;
-    std::optional<WorkerProjection> InvalidateSession(const WorkerDispatchTarget& target);
-    std::vector<WorkerProjection> ExpireSessions(WorkerServiceTimePoint now);
+    std::optional<WorkerSession> InvalidateSession(const WorkerDispatchTarget& target);
+    std::vector<WorkerSession> ExpireSessions(WorkerServiceTimePoint now);
     /** @brief 完整当前状态，用于后台运维对账；不含已移除会话。 */
     std::vector<WorkerProjection> CaptureProjection() const;
     std::size_t WorkerCount() const;

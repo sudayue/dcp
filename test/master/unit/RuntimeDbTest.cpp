@@ -26,6 +26,7 @@
 
 #include "../../support/ExecutionFixture.h"
 #include "Runtime/RuntimeDb.h"
+#include "Worker/WorkerDirectory.h"
 
 namespace dcp {
 namespace {
@@ -129,9 +130,12 @@ protected:
         return options;
     }
 
-    static WorkerRuntimeRow MakeWorker(const std::string& endpoint, std::uint64_t sequence)
+    static WorkerProjection MakeWorker(
+        const std::string& endpoint, std::uint64_t sequence, std::vector<PluginDescriptor> descriptors = {},
+        bool online = false
+    )
     {
-        return {endpoint, sequence, "test-worker-instance"};
+        return {{endpoint, "test-worker-instance"}, sequence, std::move(descriptors), online};
     }
 
     static PluginDescriptor MakePlugin(std::int64_t id)
@@ -200,19 +204,19 @@ TEST_F(RuntimeDbTest, RegistrationCreatesOfflineWorker)
 {
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
-    ASSERT_TRUE(db.ProjectWorker(MakeWorker("worker-a", 1)));
+    ASSERT_TRUE(db.ReconcileWorkers({MakeWorker("worker-a", 1)}));
 
     ReadOnlyDb reader(m_dbPath);
     EXPECT_EQ("OFFLINE", reader.Text("SELECT status FROM worker_runtime WHERE worker_endpoint='worker-a'"));
     EXPECT_EQ(1, reader.Int64("SELECT projection_sequence FROM worker_runtime WHERE worker_endpoint='worker-a'"));
 }
 
-TEST_F(RuntimeDbTest, ProjectDescriptorsReplacesFullLogicalSet)
+TEST_F(RuntimeDbTest, SnapshotReplacesFullLogicalSet)
 {
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
-    ASSERT_TRUE(db.ProjectWorker(MakeWorker("worker-a", 1)));
-    ASSERT_TRUE(db.ProjectDescriptors(MakeWorker("worker-a", 2), {MakePlugin(1), MakePlugin(2)}));
+    ASSERT_TRUE(db.ReconcileWorkers({MakeWorker("worker-a", 1)}));
+    ASSERT_TRUE(db.ReconcileWorkers({MakeWorker("worker-a", 2, {MakePlugin(1), MakePlugin(2)}, true)}));
 
     {
         ReadOnlyDb reader(m_dbPath);
@@ -224,41 +228,39 @@ TEST_F(RuntimeDbTest, ProjectDescriptorsReplacesFullLogicalSet)
         EXPECT_EQ("模型1", reader.Text("SELECT display_name FROM plugin_runtime WHERE plugin_id='test.model.1'"));
     }
 
-    ASSERT_TRUE(db.ProjectDescriptors(MakeWorker("worker-a", 3), {MakePlugin(3)}));
+    ASSERT_TRUE(db.ReconcileWorkers({MakeWorker("worker-a", 3, {MakePlugin(3)}, true)}));
     ReadOnlyDb reader(m_dbPath);
     EXPECT_EQ(1, reader.Int64("SELECT COUNT(*) FROM plugin_runtime WHERE worker_endpoint='worker-a'"));
     EXPECT_EQ("test.model.3", reader.Text("SELECT plugin_id FROM plugin_runtime WHERE worker_endpoint='worker-a'"));
 }
 
-TEST_F(RuntimeDbTest, StaleSequenceProjectionIsNoOp)
+TEST_F(RuntimeDbTest, MissingSessionRetainsOfflineHistoryAndDeletesProfiles)
 {
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
-    ASSERT_TRUE(db.ProjectDescriptors(MakeWorker("worker-a", 2), {MakePlugin(1)}));
-
-    ASSERT_TRUE(db.ProjectDescriptors(MakeWorker("worker-a", 1), {MakePlugin(9)}));
-
+    ASSERT_TRUE(db.ReconcileWorkers({MakeWorker("worker-a", 2, {MakePlugin(1)}, true)}));
+    ASSERT_TRUE(db.ReconcileWorkers({}));
+    ASSERT_TRUE(db.ReconcileWorkers({}));
     ReadOnlyDb reader(m_dbPath);
-    EXPECT_EQ("ONLINE", reader.Text("SELECT status FROM worker_runtime WHERE worker_endpoint='worker-a'"));
-    EXPECT_EQ(2, reader.Int64("SELECT projection_sequence FROM worker_runtime WHERE worker_endpoint='worker-a'"));
-    EXPECT_EQ(1, reader.Int64("SELECT COUNT(*) FROM plugin_runtime WHERE worker_endpoint='worker-a'"));
-    EXPECT_EQ("test.model.1", reader.Text("SELECT plugin_id FROM plugin_runtime WHERE worker_endpoint='worker-a'"));
+    EXPECT_EQ("OFFLINE", reader.Text("SELECT status FROM worker_runtime"));
+    EXPECT_EQ(2, reader.Int64("SELECT projection_sequence FROM worker_runtime"));
+    EXPECT_EQ(0, reader.Int64("SELECT COUNT(*) FROM plugin_runtime"));
 }
 
-TEST_F(RuntimeDbTest, ProjectOfflineKeepsWorkerRowAndDeletesPluginRows)
+TEST_F(RuntimeDbTest, OfflineSnapshotKeepsWorkerRowAndDeletesPluginRows)
 {
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
-    ASSERT_TRUE(db.ProjectDescriptors(MakeWorker("worker-a", 1), {MakePlugin(1)}));
-    ASSERT_TRUE(db.ProjectOffline(MakeWorker("worker-a", 2)));
+    ASSERT_TRUE(db.ReconcileWorkers({MakeWorker("worker-a", 1, {MakePlugin(1)}, true)}));
+    ASSERT_TRUE(db.ReconcileWorkers({MakeWorker("worker-a", 2)}));
 
     ReadOnlyDb reader(m_dbPath);
     EXPECT_EQ("OFFLINE", reader.Text("SELECT status FROM worker_runtime WHERE worker_endpoint='worker-a'"));
     EXPECT_EQ(2, reader.Int64("SELECT projection_sequence FROM worker_runtime WHERE worker_endpoint='worker-a'"));
     EXPECT_EQ(0, reader.Int64("SELECT COUNT(*) FROM plugin_runtime WHERE worker_endpoint='worker-a'"));
 
-    // 旧 sequence 的 offline 不得复活或写入任何内容。
-    ASSERT_TRUE(db.ProjectOffline(MakeWorker("worker-a", 1)));
+    // 重复对账不复活离线实例。
+    ASSERT_TRUE(db.ReconcileWorkers({MakeWorker("worker-a", 2)}));
     EXPECT_EQ("OFFLINE", reader.Text("SELECT status FROM worker_runtime WHERE worker_endpoint='worker-a'"));
     EXPECT_EQ(0, reader.Int64("SELECT COUNT(*) FROM plugin_runtime WHERE worker_endpoint='worker-a'"));
 }
@@ -270,7 +272,7 @@ TEST_F(RuntimeDbTest, SourceIndicatesOriginAndAdapterOnly)
     auto external = MakePlugin(7);
     external.source = PluginSource::kExternal;
     external.adapter = "model";
-    ASSERT_TRUE(db.ProjectDescriptors(MakeWorker("worker-a", 1), {MakePlugin(1), external}));
+    ASSERT_TRUE(db.ReconcileWorkers({MakeWorker("worker-a", 1, {MakePlugin(1), external}, true)}));
     ReadOnlyDb reader(m_dbPath);
     EXPECT_EQ("builtin", reader.Text("SELECT source FROM plugin_runtime WHERE plugin_id='test.model.1'"));
     EXPECT_EQ("external", reader.Text("SELECT source FROM plugin_runtime WHERE plugin_id='test.model.7'"));
@@ -281,7 +283,7 @@ TEST_F(RuntimeDbTest, PathAliasesRejectSecondOwnerWithoutChangingProjection)
 {
     RuntimeDb first(MakeOptions());
     ASSERT_EQ(RuntimeDbInitResult::kReady, first.Initialize(getpid()));
-    ASSERT_TRUE(first.ProjectDescriptors(MakeWorker("worker-a", 1), {MakePlugin(7)}));
+    ASSERT_TRUE(first.ReconcileWorkers({MakeWorker("worker-a", 1, {MakePlugin(7)}, true)}));
     ASSERT_TRUE(first.SetReady(true));
     const auto alias = m_dbPath.string() + ".alias";
     std::filesystem::create_symlink(m_dbPath, alias);
@@ -389,7 +391,7 @@ TEST_F(RuntimeDbTest, RestartRemovesStaleProjection)
     {
         RuntimeDb first(MakeOptions());
         ASSERT_EQ(RuntimeDbInitResult::kReady, first.Initialize(getpid()));
-        ASSERT_TRUE(first.ProjectDescriptors(MakeWorker("worker-old", 1), {MakePlugin(1)}));
+        ASSERT_TRUE(first.ReconcileWorkers({MakeWorker("worker-old", 1, {MakePlugin(1)}, true)}));
         ASSERT_TRUE(first.SetReady(true));
     }
 
@@ -405,13 +407,14 @@ TEST_F(RuntimeDbTest, ConcurrentProjectionsRemainWholeTransactions)
 {
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
-    ASSERT_TRUE(db.ProjectWorker(MakeWorker("worker-a", 1)));
+    ASSERT_TRUE(db.ReconcileWorkers({MakeWorker("worker-a", 1)}));
 
     std::atomic<bool> allSucceeded{true};
     std::vector<std::thread> threads;
     for (std::int64_t id = 1; id <= 8; ++id) {
         threads.emplace_back([&, id]() {
-            if (!db.ProjectDescriptors(MakeWorker("worker-a", static_cast<std::uint64_t>(id + 1)), {MakePlugin(id)})) {
+            if (!db.ReconcileWorkers({MakeWorker("worker-a", static_cast<std::uint64_t>(id + 1), {MakePlugin(id)}, true)
+                })) {
                 allSucceeded.store(false, std::memory_order_release);
             }
         });
@@ -423,8 +426,14 @@ TEST_F(RuntimeDbTest, ConcurrentProjectionsRemainWholeTransactions)
     EXPECT_TRUE(allSucceeded.load(std::memory_order_acquire));
     ReadOnlyDb reader(m_dbPath);
     EXPECT_EQ(1, reader.Int64("SELECT COUNT(*) FROM plugin_runtime WHERE worker_endpoint='worker-a'"));
-    EXPECT_EQ("test.model.8", reader.Text("SELECT plugin_id FROM plugin_runtime WHERE worker_endpoint='worker-a'"));
-    EXPECT_EQ(9, reader.Int64("SELECT projection_sequence FROM worker_runtime WHERE worker_endpoint='worker-a'"));
+    const auto sequence =
+        reader.Int64("SELECT projection_sequence FROM worker_runtime WHERE worker_endpoint='worker-a'");
+    EXPECT_GE(sequence, 2);
+    EXPECT_LE(sequence, 9);
+    EXPECT_EQ(
+        "test.model." + std::to_string(sequence - 1),
+        reader.Text("SELECT plugin_id FROM plugin_runtime WHERE worker_endpoint='worker-a'")
+    );
 }
 
 TEST_F(RuntimeDbTest, TransientWriteContentionDoesNotPermanentlyDegrade)
@@ -438,15 +447,15 @@ TEST_F(RuntimeDbTest, TransientWriteContentionDoesNotPermanentlyDegrade)
     ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.c_str(), &blocker));
     ASSERT_EQ(SQLITE_OK, sqlite3_exec(blocker, "BEGIN EXCLUSIVE", nullptr, nullptr, nullptr));
 
-    EXPECT_FALSE(db.ProjectWorker(MakeWorker("worker-a", 1)));
+    EXPECT_FALSE(db.ReconcileWorkers({MakeWorker("worker-a", 1)}));
     EXPECT_TRUE(db.IsAvailable());
 
     sqlite3_exec(blocker, "ROLLBACK", nullptr, nullptr, nullptr);
     sqlite3_close(blocker);
 
     // 锁释放后同一实例恢复投影
-    EXPECT_TRUE(db.ProjectWorker(MakeWorker("worker-a", 1)));
-    EXPECT_TRUE(db.ProjectOffline(MakeWorker("worker-a", 2)));
+    EXPECT_TRUE(db.ReconcileWorkers({MakeWorker("worker-a", 1)}));
+    EXPECT_TRUE(db.ReconcileWorkers({MakeWorker("worker-a", 2)}));
 }
 
 TEST_F(RuntimeDbTest, OpenFailureAndOperationsAfterCloseAreSafe)
@@ -467,9 +476,9 @@ TEST_F(RuntimeDbTest, OpenFailureAndOperationsAfterCloseAreSafe)
     ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
     db.Close();
     EXPECT_FALSE(db.SetReady(true));
-    EXPECT_FALSE(db.ProjectWorker(MakeWorker("worker-a", 1)));
-    EXPECT_FALSE(db.ProjectDescriptors(MakeWorker("worker-a", 2), {MakePlugin(1)}));
-    EXPECT_FALSE(db.ProjectOffline(MakeWorker("worker-a", 2)));
+    EXPECT_FALSE(db.ReconcileWorkers({MakeWorker("worker-a", 1)}));
+    EXPECT_FALSE(db.ReconcileWorkers({MakeWorker("worker-a", 2, {MakePlugin(1)}, true)}));
+    EXPECT_FALSE(db.ReconcileWorkers({MakeWorker("worker-a", 2)}));
 
     std::filesystem::remove(parentFile);
 }
@@ -489,7 +498,7 @@ TEST_F(RuntimeDbTest, DescriptorProfilesRemainIndependentAndRetainFullReleaseAnd
     auto second = first;
     second.limits.maxInputBytes = 1024;
     second.limits.maxResultBytes = 16;
-    ASSERT_TRUE(db.ProjectDescriptors({"worker-a", 1, "worker-instance-a"}, {first, second}));
+    ASSERT_TRUE(db.ReconcileWorkers({{{"worker-a", "worker-instance-a"}, 1, {first, second}, true}}));
     ReadOnlyDb reader(m_dbPath);
     EXPECT_EQ(reader.Text("SELECT worker_instance_id FROM worker_runtime"), "worker-instance-a");
     EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM plugin_runtime"), 2);
@@ -503,10 +512,7 @@ TEST_F(RuntimeDbTest, DescriptorProfilesRemainIndependentAndRetainFullReleaseAnd
         reader.Text("SELECT json_extract(operations_json, '$[0].input.id') FROM plugin_runtime LIMIT 1"), "echo.input"
     );
     EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM plugin_runtime"), 2);
-    ASSERT_TRUE(db.ProjectDescriptors({"worker-a", 1, "old-instance"}, {}));
-    EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM plugin_runtime"), 2);
-    EXPECT_EQ(reader.Text("SELECT worker_instance_id FROM worker_runtime"), "worker-instance-a");
-    ASSERT_TRUE(db.ProjectOffline({"worker-a", 2, "worker-instance-a"}));
+    ASSERT_TRUE(db.ReconcileWorkers({{{"worker-a", "worker-instance-a"}, 2, {}, false}}));
     EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM plugin_runtime"), 0);
     EXPECT_EQ(reader.Text("SELECT status FROM worker_runtime"), "OFFLINE");
 }
@@ -521,7 +527,7 @@ TEST_F(RuntimeDbTest, FailedDescriptorWriteRollsBackWorkerAndEntireProfileSnapsh
     valid.version = "1.0";
     valid.packageDigest.assign(64, 'a');
     valid.operations = {{"echo.copy", {"echo.input", 1}, {"echo.output", 1}}};
-    ASSERT_TRUE(db.ProjectDescriptors({"worker-a", 1, "original-instance"}, {valid}));
+    ASSERT_TRUE(db.ReconcileWorkers({{{"worker-a", "original-instance"}, 1, {valid}, true}}));
     sqlite3* rawDatabase = nullptr;
     ASSERT_EQ(sqlite3_open(m_dbPath.c_str(), &rawDatabase), SQLITE_OK);
     const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> writer(rawDatabase, &sqlite3_close);
@@ -536,7 +542,7 @@ TEST_F(RuntimeDbTest, FailedDescriptorWriteRollsBackWorkerAndEntireProfileSnapsh
     );
     auto invalid = valid;
     invalid.displayName = "模拟写入失败";
-    EXPECT_FALSE(db.ProjectDescriptors({"worker-a", 2, "replacement-instance"}, {valid, invalid}));
+    EXPECT_FALSE(db.ReconcileWorkers({{{"worker-a", "replacement-instance"}, 2, {valid, invalid}, true}}));
     ReadOnlyDb reader(m_dbPath);
     EXPECT_EQ(reader.Int64("SELECT projection_sequence FROM worker_runtime"), 1);
     EXPECT_EQ(reader.Text("SELECT worker_instance_id FROM worker_runtime"), "original-instance");

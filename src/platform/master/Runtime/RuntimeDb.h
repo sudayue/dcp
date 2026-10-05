@@ -28,14 +28,6 @@ struct sqlite3_stmt;
 
 namespace dcp {
 
-/** @brief Worker 逻辑投影行（C09.1-03 schema v3） */
-struct WorkerRuntimeRow
-{
-    std::string endpoint;
-    std::uint64_t sequence = 0;
-    std::string instanceId{};
-};
-
 /** @brief 启动时区分 owner 冲突与可降级的投影故障 */
 enum class RuntimeDbInitResult
 {
@@ -68,17 +60,6 @@ public:
     /** @brief 更新进程就绪状态 */
     bool SetReady(bool ready);
 
-    /** @brief 投影已注册但尚无有效投影的 Worker（OFFLINE） */
-    bool ProjectWorker(const WorkerRuntimeRow& worker);
-
-    /** @brief 单事务替换 Worker（ONLINE）及其全部 Plugin 逻辑投影 */
-
-    /** @brief 原子投影 v3 完整发布容量描述；每条 profile 独立存储，写失败不影响业务目录。 */
-    bool ProjectDescriptors(const WorkerRuntimeRow& worker, const std::vector<PluginDescriptor>& descriptors);
-
-    /** @brief 将 Worker 标记 OFFLINE，并显式删除其全部 Plugin 逻辑行 */
-    bool ProjectOffline(const WorkerRuntimeRow& worker);
-
     /** @brief 单事务对账权威快照，缺失会话标记离线；失败可重试并修复 Schema。 */
     bool ReconcileWorkers(const std::vector<WorkerProjection>& workers);
 
@@ -89,7 +70,7 @@ public:
     bool IsAvailable() const;
 
 private:
-    bool WritePluginsLocked(const WorkerRuntimeRow& worker, const std::vector<PluginDescriptor>& descriptors);
+    bool WritePluginsLocked(const std::string& endpoint, const std::vector<PluginDescriptor>& descriptors);
     bool CreateSchemaLocked();
     bool ExecuteLocked(const char* sql);
     bool BeginLocked();
