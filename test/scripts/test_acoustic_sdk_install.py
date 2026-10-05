@@ -81,6 +81,31 @@ def run(build, data, root, mode):
     consumer = root / "consumer"
     checked(["cmake", "-S", prefix / "examples", "-B", consumer, f"-DCMAKE_PREFIX_PATH={prefix}"], root, environment)
     checked(["cmake", "--build", consumer], root, environment)
+    if not (prefix / "lib/libdcp_acoustic.so.3").is_file():
+        raise RuntimeError("SDK 3 的共享库主版本缺失")
+    symbols = checked(["nm", "-D", "--defined-only", prefix / "lib/libdcp_acoustic.so.3"], root, environment).stdout
+    if "DCP_ACOUSTIC_3" not in symbols or "DCP_ACOUSTIC_2" in symbols:
+        raise RuntimeError("SDK 符号版本不是 DCP_ACOUSTIC_3")
+    legacy = root / "legacy-consumer"
+    legacy.mkdir()
+    (legacy / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.16)\nproject(legacy LANGUAGES CXX)\n"
+        "find_package(DcpAcoustic 2 REQUIRED)\n")
+    try:
+        checked(["cmake", "-S", legacy, "-B", legacy / "build", f"-DCMAKE_PREFIX_PATH={prefix}"], root, environment)
+    except subprocess.CalledProcessError as error:
+        if "not compatible" not in error.stderr:
+            raise RuntimeError("SDK 2 查找失败的原因不是版本不兼容") from error
+    else:
+        raise RuntimeError("SDK 3 错误兼容了版本 2 消费者")
+    headers = sorted((prefix / "include").rglob("*.h"))
+    allowed = {prefix / "include/dcp/environment/DatasetSelection.h"}
+    if any("environment" in header.parts and header not in allowed for header in headers):
+        raise RuntimeError("SDK 安装泄露了环境读取内部接口")
+    for header in headers:
+        standalone_header = root / "public-header.cpp"
+        standalone_header.write_text(f'#include <{header.relative_to(prefix / "include")}>\n')
+        checked(["c++", "-std=c++17", "-fsyntax-only", f"-I{prefix / 'include'}", standalone_header], root, environment)
     linked = checked(["ldd", prefix / "lib/libdcp_acoustic.so"], root, environment)
     if "not found" in linked.stdout or ".offline-env" in linked.stdout:
         raise RuntimeError("安装 SDK 仍依赖未安装或仓库内的运行库：" + linked.stdout)

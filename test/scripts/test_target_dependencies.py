@@ -69,6 +69,27 @@ class TargetDependenciesTest(unittest.TestCase):
             ("dcp_acoustic_sdk", "dcp_acoustic_preparation"), ("dcp_acoustic_preparation", "dcp_environment")
         ])))
 
+    def test_preparation_sdk_plugin_seams_cover_paths_aliases_and_bridges(self):
+        pairs = [("dcp_acoustic_preparation", dependency) for dependency in
+                 ("dcp::acoustic_sdk", "/opt/lib/libdcp_acoustic_codec.a", "-ldcp_acoustic_solver",
+                  "Eigen3::Eigen", "protobuf::libprotobuf")]
+        pairs += [("dcp_acoustic_tl_executor", dependency) for dependency in
+                  ("dcp::environment", "/opt/lib/libdcp_acoustic_preparation.a", "-ldcp_acoustic", "netCDF::netcdf")]
+        pairs += [("dcp_acoustic_sdk", "/opt/lib/libdcp_acoustic_solver.a")]
+        for source, dependency in pairs:
+            with self.subTest(source=source, dependency=dependency):
+                errors = CHECKER.check_graph(graph_with_edges([(source, "bridge"), ("bridge", dependency)]))
+                self.assertTrue(errors)
+        for source, header in [("dcp_acoustic_preparation", "/repo/src/platform/common/Protocol/Acoustic/SectionMessages.h"),
+                               ("dcp_acoustic_sdk", "/repo/src/modules/acoustic/TlSolver.h"),
+                               ("dcp_acoustic_tl_executor", "/repo/src/modules/environment/EnvironmentReader.h")]:
+            self.assertTrue(CHECKER.acoustic_header_errors(source, [Path(header)]))
+        self.assertEqual([], CHECKER.check_graph(graph_with_edges([
+            ("dcp_acoustic_preparation", "dcp_environment"), ("dcp_acoustic_preparation", "dcp_acoustic_contract"),
+            ("dcp_acoustic_sdk", "dcp_acoustic_preparation"), ("dcp_acoustic_sdk", "dcp_acoustic_codec"),
+            ("dcp_acoustic_tl_executor", "dcp_acoustic_solver"), ("dcp_acoustic_tl_executor", "dcp_acoustic_codec")
+        ])))
+
     def test_acoustic_private_and_transitive_headers_have_one_owner(self):
         private = ROOT / "src/modules/acoustic/Internal/SectionSolve.h"
         for target in ("dcp_acoustic_codec", "dcp_acoustic_sdk", "dcp_acoustic_solver_test", "custom_consumer"):
@@ -77,8 +98,10 @@ class TargetDependenciesTest(unittest.TestCase):
         for header in ("/usr/include/Eigen/Core", "/usr/include/google/protobuf/message.h",
                        "/repo/src/modules/environment/EnvironmentReader.h", "/usr/include/netcdf.h"):
             self.assertTrue(CHECKER.acoustic_header_errors("dcp_acoustic_contract", [Path(header)]))
-        self.assertEqual([], CHECKER.acoustic_header_errors("dcp_acoustic_contract",
+        self.assertTrue(CHECKER.acoustic_header_errors("dcp_acoustic_contract",
             [ROOT / "include/dcp/acoustic/EnvironmentOptions.h"]))
+        self.assertEqual([], CHECKER.acoustic_header_errors("dcp_acoustic_contract",
+            [ROOT / "include/dcp/acoustic/TlSection.h", ROOT / "include/dcp/acoustic/CalculationParameters.h"]))
 
     def test_environment_rejects_acoustic_types_aliases_and_direct_libraries(self):
         for source in CHECKER.ENVIRONMENT:
@@ -259,7 +282,8 @@ class TargetDependenciesTest(unittest.TestCase):
                 CHECKER.check_build(Path(directory))
             (Path(directory) / "compile_commands.json").write_text("[]")
             errors = CHECKER.check_build(Path(directory))
-            self.assertEqual(len(CHECKER.CORES | CHECKER.CORE_TESTS | CHECKER.ACOUSTIC | {"dcp_environment"}), len(errors))
+            self.assertEqual(len(CHECKER.CORES | CHECKER.CORE_TESTS | CHECKER.ACOUSTIC | CHECKER.SDK |
+                                 {"dcp_environment", "dcp_acoustic_tl", "dcp_acoustic_tl_executor"}), len(errors))
 
     def test_acoustic_missing_object_or_valid_dependencies_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:

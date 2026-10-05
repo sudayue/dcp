@@ -15,13 +15,17 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 MASTER = {"dcp_master", *(f"dcp_master_{layer}" for layer in ("core", "runtime", "rpc", "app"))}
 WORKER = {"dcp_worker", *(f"dcp_worker_{layer}" for layer in ("core", "runtime", "rpc", "app"))}
-PLUGIN = {"dcp_acoustic_tl", "dcp_model", *(f"dcp_plugin_{layer}" for layer in ("runtime", "rpc", "app"))}
+PLUGIN = {"dcp_acoustic_tl", "dcp_acoustic_tl_executor", "dcp_model", *(f"dcp_plugin_{layer}" for layer in ("runtime", "rpc", "app"))}
 SDK = {"dcp_acoustic_sdk", "dcp_acoustic_sdk_internal"}
 GENERIC_PLUGIN = {"dcp_plugin_runtime", "dcp_plugin_rpc", "dcp_plugin_app"}
 CORES = {"dcp_master_core", "dcp_worker_core"}
 CORE_TESTS = {target + "_test" for target in CORES}
-ACOUSTIC = {"dcp_acoustic_contract", "dcp_acoustic_solver", "dcp_acoustic_codec", "dcp_acoustic_preparation", "dcp_acoustic_contract_test"}
+PURE_ACOUSTIC = {"dcp_acoustic_contract", "dcp_acoustic_contract_test",
+                 "dcp_acoustic_calculation_plan_test", "dcp_acoustic_field_composition_test"}
+PREPARATION = {"dcp_acoustic_preparation", "dcp_acoustic_preparation_test"}
+ACOUSTIC = PURE_ACOUSTIC | PREPARATION | {"dcp_acoustic_solver", "dcp_acoustic_codec"}
 ENVIRONMENT = {"dcp_environment", "dcp_environment_reader_test", "dcp_environment_fixture_tool"}
+HEADER_TARGETS = ACOUSTIC | ENVIRONMENT | SDK | {"dcp_acoustic_tl", "dcp_acoustic_tl_executor"}
 REQUIRED = MASTER | WORKER | PLUGIN | SDK | CORE_TESTS | ACOUSTIC | {"dcp_environment", "dcp_standalone", "dcp_standalone_core"}
 NODE = re.compile(r'"([^"\n]+)"\s*\[\s*label\s*=\s*"((?:\\.|[^"\\])*)"')
 EDGE = re.compile(r'"([^"\n]+)"\s*->\s*"([^"\n]+)"')
@@ -75,11 +79,20 @@ def is_rpc(target):
     )
 
 
+def is_module_link(target, module):
+    """识别目标、别名、-l 和直接库路径，不依赖图中其他节点存在。"""
+    if module == "acoustic_sdk" and (target in {"dcp::acoustic", "-ldcp_acoustic"} or
+            re.search(r"(?:^|/)libdcp_acoustic\.(?:a|so|dylib)(?:\.|$)", target)):
+        return True
+    return (target.startswith(("dcp_" + module, "dcp::" + module, "-ldcp_" + module))
+            or re.search(r"(?:^|/)libdcp_" + module + r"[^/]*\.(?:a|so|dylib)(?:\.|$)", target) is not None)
+
+
 def is_acoustic_io(target):
     """数值层禁止的文件、传输和准备依赖，覆盖别名、Conan 和直接库路径。"""
     return (is_rpc(target) or target in MASTER | WORKER | GENERIC_PLUGIN
-            or target.startswith(("dcp_environment", "dcp_acoustic_codec", "dcp_acoustic_preparation", "dcp_acoustic_sdk"))
-            or re.search(r"(netcdf|hdf5|httplib|http_client)", target, re.IGNORECASE) is not None)
+            or any(is_module_link(target, module) for module in ("environment", "acoustic_codec", "acoustic_preparation", "acoustic_sdk"))
+            or re.search(r"(netcdf|hdf5|httplib|http_client|curl|openssl|asio)", target, re.IGNORECASE) is not None)
 
 
 def is_acoustic_business(target):
@@ -92,12 +105,20 @@ def is_acoustic_business(target):
 def forbidden(source, target):
     if source in ENVIRONMENT and is_acoustic_business(target):
         return True
-    if source in {"dcp_acoustic_contract", "dcp_acoustic_contract_test"}:
-        if is_acoustic_io(target) or re.search(r"eigen", target, re.IGNORECASE) or target == "dcp_acoustic_solver":
+    if source in PURE_ACOUSTIC:
+        if is_acoustic_io(target) or re.search(r"eigen", target, re.IGNORECASE) or is_module_link(target, "acoustic_solver"):
             return True
+    if source in PREPARATION and (is_rpc(target) or
+            any(is_module_link(target, module) for module in ("acoustic_sdk", "acoustic_codec", "acoustic_solver")) or
+            re.search(r"eigen|httplib|http_client", target, re.IGNORECASE)):
+        return True
+    if source in {"dcp_acoustic_tl", "dcp_acoustic_tl_executor"} and (
+            any(is_module_link(target, module) for module in ("environment", "acoustic_preparation", "acoustic_sdk")) or
+            re.search(r"netcdf|hdf5", target, re.IGNORECASE)):
+        return True
     if source == "dcp_acoustic_solver" and is_acoustic_io(target):
         return True
-    if source in SDK and (target in MASTER | WORKER | GENERIC_PLUGIN or target in {"dcp_acoustic_solver", "dcp_acoustic_engine"}):
+    if source in SDK and (target in MASTER | WORKER | GENERIC_PLUGIN or any(is_module_link(target, module) for module in ("acoustic_solver", "acoustic_engine"))):
         return True
     if source in MASTER | WORKER | GENERIC_PLUGIN and (target.startswith("dcp_acoustic_") or target.startswith("dcp_environment") or target == "dcp_protocol_acoustic_v1"):
         return True
@@ -119,7 +140,7 @@ def forbidden(source, target):
 def check_graph(graph):
     """按生产目标身份检查；Standalone 和跨模块测试组合本身不受禁链约束。"""
     errors = [f"缺少必需生产目标：{name}" for name in sorted(REQUIRED - graph.keys())]
-    for source in sorted((MASTER | WORKER | PLUGIN | SDK | CORE_TESTS | ACOUSTIC | ENVIRONMENT) & graph.keys()):
+    for source in sorted((MASTER | WORKER | PLUGIN | SDK | CORE_TESTS | ACOUSTIC | ENVIRONMENT | SDK | {"dcp_acoustic_tl", "dcp_acoustic_tl_executor"}) & graph.keys()):
         pending = deque([(source, [source])])
         visited = {source}
         while pending:
@@ -191,13 +212,23 @@ def acoustic_header_errors(target, headers):
             errors.append(f"环境目标包含声场或协议依赖：{target} -> {path}")
         if "/acoustic/Internal/" in path and target != "dcp_acoustic_solver":
             errors.append(f"声学消费者包含私有实现：{target} -> {path}")
-        if target in {"dcp_acoustic_contract", "dcp_acoustic_contract_test", "dcp_acoustic_solver"}:
+        if target in PURE_ACOUSTIC | {"dcp_acoustic_solver"}:
             invalid = (is_rpc(path) or path.endswith(".pb.h") or
-                       re.search(r"/(environment|Protocol|runtime|rpc|Preparation)/|(?:netcdf|hdf5|httplib)", path))
+                       re.search(r"/(environment|Protocol|runtime|rpc|Preparation|sdk)/|(?:netcdf|hdf5|httplib|curl|openssl|asio)", path))
+            if target in PURE_ACOUSTIC:
+                invalid = invalid or re.search(r"dcp/acoustic/(?:AcousticClient|ClientOptions|CalculationError|EnvironmentOptions|TlRequest|TlResult)\.h$", path)
             if target != "dcp_acoustic_solver":
                 invalid = invalid or re.search(r"/(?:Eigen|eigen3)/", path)
             if invalid:
                 errors.append(f"声学数值目标包含外围依赖：{target} -> {path}")
+        if target in PREPARATION and (is_rpc(path) or path.endswith(".pb.h") or
+                re.search(r"/sdk/|/Protocol/|/Eigen/|/eigen3/|/acoustic/(?:TlSolver|AcousticClient)\.h$|httplib", path)):
+            errors.append(f"声学准备包含传输或求解依赖：{target} -> {path}")
+        if target in SDK and re.search(r"/acoustic/(?:TlSolver\.h|Internal/)", path):
+            errors.append(f"SDK 包含本地求解器：{target} -> {path}")
+        if target in {"dcp_acoustic_tl", "dcp_acoustic_tl_executor"} and re.search(
+                r"/environment/|/Preparation/|/sdk/|dcp/acoustic/(?:AcousticClient|TlRequest|EnvironmentOptions)\.h|netcdf|hdf5", path):
+            errors.append(f"声场插件包含环境读取或 SDK：{target} -> {path}")
     return errors
 
 
@@ -216,19 +247,20 @@ def check_acoustic_headers(entries, build_dir, configured_targets=()):
         if not output.is_absolute():
             output = Path(entry["directory"]) / output
         if not output.is_file():
-            if target in ACOUSTIC | ENVIRONMENT:
+            if target in HEADER_TARGETS:
                 domain = "环境" if target in ENVIRONMENT else "声学"
                 errors.append(f"缺少{domain}已编译对象：{output}")
             continue
         dependencies = run_tool(["ninja", "-t", "deps", str(output.relative_to(build_dir))], build_dir)
         headers = [Path(line.strip()) for line in dependencies.splitlines() if line.startswith("    ")]
-        if target in ACOUSTIC | ENVIRONMENT and ("(VALID)" not in dependencies or not headers):
+        if target in HEADER_TARGETS and ("(VALID)" not in dependencies or not headers):
             domain = "环境" if target in ENVIRONMENT else "声学"
             errors.append(f"缺少{domain}实际编译依赖：{output}")
-        if target in ENVIRONMENT and Path(entry["file"]).resolve() not in {header.resolve() for header in headers}:
-            errors.append(f"环境实际编译依赖未包含源文件：{entry['file']}")
+        if target in HEADER_TARGETS and Path(entry["file"]).resolve() not in {header.resolve() for header in headers}:
+            domain = "环境" if target in ENVIRONMENT else "声学"
+            errors.append(f"{domain}实际编译依赖未包含源文件：{entry['file']}")
         errors.extend(acoustic_header_errors(target, headers))
-    required = ACOUSTIC | {"dcp_environment"} | (ENVIRONMENT & set(configured_targets))
+    required = ACOUSTIC | SDK | {"dcp_acoustic_tl", "dcp_acoustic_tl_executor", "dcp_environment"} | (ENVIRONMENT & set(configured_targets))
     for target in sorted(required - recorded):
         domain = "环境" if target in ENVIRONMENT else "声学"
         errors.append(f"缺少{domain}实际编译记录：{target}")
