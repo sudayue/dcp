@@ -1,61 +1,20 @@
-# DCP 构建基础镜像（Ubuntu 20.04 + 编译工具链 + Conan 2 依赖缓存）
-#
-# 此镜像为 DCP 的"构建器"层：固化编译工具链与全部 Conan 依赖（恢复到 /root/.conan2）。
-# Dockerfile.standalone / Dockerfile.plugin-base 从此镜像出发，仅编译 DCP 源码，
-# Conan 包不再下载/编译（cache 命中）。
-#
-# 依赖来源：从 x86_64 联网机用 scripts/build/prepare_source_cache.sh 生成的 Conan 源码缓存
-# tarball 恢复（含 recipe + source + 已编译 binary）。恢复后 conan install 直接命中 cache，
-# 不联网、不重新编译。Conan 版本须与生成 cache 的机器一致（2.29.1）。
-#
-# 构建（需先在联网机运行 prepare_source_cache.sh 生成 cache tarball）：
-#   docker build -t dcp-build-base:20.04-amd64 -f docker/Dockerfile.build-base .
-#
-# 导出（离线环境 docker load 复用）：
-#   docker save dcp-build-base:20.04-amd64 | gzip > docker/images/dcp-build-base-20.04-amd64.tar.gz
-#
-# 由 docker/scripts/build_base_image.sh 自动完成 cache 准备 + 构建 + 导出。
-
+# 与准备缓存的环境使用同一 Conan 版本；缓存必须由调用者明确选择。
 FROM ubuntu:20.04
-
 ENV DEBIAN_FRONTEND=noninteractive
-
-# ---- 编译工具链 + Conan 2 + 现代 CMake ----
-# Ubuntu 20.04 自带 cmake 3.16 过旧：不支持对非 GLOBAL IMPORTED 目标创建 ALIAS
-# （DCP 的 dcp:: 别名），且手动提升 IMPORTED_GLOBAL 会破坏 INTERFACE_INCLUDE_DIRECTORIES
-# 传递。通过 pip 安装现代 CMake（≥3.28），与宿主机行为一致。
+COPY conan/CONAN_VERSION /tmp/CONAN_VERSION
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    libc6-dev \
-    ninja-build \
-    ca-certificates \
-    python3 \
-    python3-pip \
-    python3-venv \
-    unzip \
-    && pip3 install --no-cache-dir conan==2.29.1 cmake \
+    build-essential ninja-build ca-certificates python3 python3-pip python3-venv unzip \
     && rm -rf /var/lib/apt/lists/*
-
-# ---- Conan 默认 profile ----
+RUN pip3 install --timeout 180 --retries 5 --no-cache-dir "conan==$(cat /tmp/CONAN_VERSION)" cmake
 RUN conan profile detect --force
-
 WORKDIR /workspace/dcp
-
-# ---- 恢复 Conan 依赖缓存（recipe + source + binary，离线）----
-# CACHE_FILE 须由 build_base_image.sh 通过 --build-arg CACHE_FILE=<arch_token 命名> 注入，
-# 文件须存在于 Docker 构建上下文（由 prepare_source_cache.sh 在宿主机联网生成）。
-# 默认值仅为文档示意，实际构建必须显式注入，否则 COPY 失败。
-ARG CACHE_FILE=dcp_source_cache_v2.1.0_amd64_release.tgz
+ARG CACHE_FILE
 COPY ${CACHE_FILE} /tmp/dcp_cache.tgz
-RUN conan cache restore /tmp/dcp_cache.tgz \
-    && rm -f /tmp/dcp_cache.tgz
-
-# ---- 注册自建 brpc recipe ----
-# COPY 依赖声明构成独立缓存层（源码变更不触发重新恢复 cache）。
-# 仅 conan export（把 brpc recipe 注册进 cache，下游 conan install 需要它）；
-# 不在此处 conan install 验证 cache 命中——那会多出一个无下游产物的 Docker 层，
-# cache 命中由下游 Dockerfile.standalone/plugin-base 的 conan install --build=missing 自然验证。
-COPY conanfile.py /workspace/dcp/
-COPY profiles /workspace/dcp/profiles
-COPY recipes /workspace/dcp/recipes
-RUN conan export conan/recipes/brpc/all --version=1.17.0
+RUN conan cache restore /tmp/dcp_cache.tgz && rm /tmp/dcp_cache.tgz
+COPY VERSION conanfile.py ./
+COPY conan/ conan/
+COPY scripts/build/prepare_dependencies.sh scripts/build/prepare_dependencies.sh
+RUN ./scripts/build/prepare_dependencies.sh \
+    && case "$(uname -m)" in x86_64) profile=amd64 ;; aarch64) profile=aarch64 ;; *) exit 1 ;; esac \
+    && conan install . -of=build/release -s build_type=Release -pr=default \
+       -pr="conan/profiles/${profile}" --build=missing --no-remote

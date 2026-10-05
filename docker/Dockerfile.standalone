@@ -1,97 +1,17 @@
-# DCP Standalone Docker 镜像（Ubuntu 20.04）
-#
-# 两层镜像设计：
-#   - builder 阶段 FROM dcp-build-base（已固化 Conan 依赖缓存），仅编译 DCP 源码
-#   - 运行时阶段 FROM ubuntu:20.04，仅含 DCP 二进制 + 收集的 .so 依赖
-#
-# 用法:
-#   docker build -t dcp-standalone:latest -f docker/Dockerfile.standalone .
-#
-# 离线构建（使用预构建基础镜像）:
-#   docker build -t dcp-standalone:latest \
-#     --build-arg BUILD_BASE=dcp-build-base:20.04-amd64 \
-#     -f docker/Dockerfile.standalone .
-#
-# 运行:
-#   docker run -d --name dcp -p 8710:8710 dcp-standalone:latest
-
-ARG BUILD_BASE=dcp-build-base:20.04
-
-# ============================================================
-# Stage 1: 编译 DCP + 打包运行时文件
-# ============================================================
+# 容器直接消费正式 CMake 组件安装，不维护第二套产物路径。
+ARG BUILD_BASE=dcp-build-base:20.04-amd64
 FROM ${BUILD_BASE} AS builder
-
-# 后续 RUN 使用 bash（依赖 source、函数定义等 bash 语法）
-SHELL ["/bin/bash", "-c"]
-
-WORKDIR /workspace
-
-# 复制项目源码（.dockerignore 排除不需要的文件；依赖声明层已在 build-base 镜像中固化）
+WORKDIR /workspace/dcp
 COPY . .
-
-# 编译 DCP（DCP_PLUGIN_DIRECTORIES 环境变量由 build.sh 读取并传递给 cmake）
-# build.sh 自动执行 conan install（命中 build-base 镜像 cache，不联网）+ cmake 构建
-RUN DCP_PLUGIN_DIRECTORIES=plugins/demo_model ./scripts/build.sh prod
-
-# 收集运行时文件 + .so 依赖（.so 收集委托共享脚本）
-COPY docker/scripts/collect_runtime_deps.sh /tmp/collect_runtime_deps.sh
-RUN mkdir -p /opt/dcp/bin /opt/dcp/lib /opt/dcp/conf /opt/dcp/plugins /opt/dcp/data /opt/dcp/logs && \
-    chmod +x /tmp/collect_runtime_deps.sh && \
-    echo "--- 主程序 ---" && \
-    cp build/release/src/standalone/dcp_standalone /opt/dcp/bin/ && \
-    strip /opt/dcp/bin/dcp_standalone && \
-    echo "--- Model Manager ---" && \
-    if [ -f build/release/bin/dcp_model_host ]; then \
-        cp build/release/bin/dcp_model_host /opt/dcp/bin/; \
-    fi && \
-    echo "--- 配置文件 ---" && \
-    cp config/dcp.yaml /opt/dcp/conf/ && \
-    python3 scripts/build/generate_plugin_db.py \
-        --schema resources/db/plugin_schema.sql \
-        --data resources/db/plugin_data.sql \
-        --output /opt/dcp/data/plugin.db && \
-    echo "--- 插件 ---" && \
-    if [ -d build/release/plugins ]; then \
-        for plugin_dir in build/release/plugins/*/; do \
-	        plugin_id="$(basename "${plugin_dir}")"; \
-	        mkdir -p "/opt/dcp/plugins/${plugin_id}/lib"; \
-	        cp "${plugin_dir}plugin.yaml" "/opt/dcp/plugins/${plugin_id}/" 2>/dev/null || true; \
-	        cp "${plugin_dir}model_info.json" "/opt/dcp/plugins/${plugin_id}/" 2>/dev/null || true; \
-	        find "${plugin_dir}lib" -maxdepth 1 -name '*.so*' -exec cp {} "/opt/dcp/plugins/${plugin_id}/lib/" \; 2>/dev/null || true; \
-	    done; \
-    fi && \
-    echo "--- 共享库依赖收集 ---" && \
-    /tmp/collect_runtime_deps.sh /opt/dcp/lib build/release/conanrun.sh \
-        /opt/dcp/bin/dcp_standalone /opt/dcp/bin/dcp_model_host && \
-    echo "--- 运行时文件清单 ---" && \
-    find /opt/dcp -type f -o -type l | sort
-
-# ============================================================
-# Stage 2: 最小运行时镜像
-# ============================================================
+RUN DCP_USE_OFFLINE_ENV=0 DCP_OFFLINE=1 ./scripts/build.sh prod \
+    && cmake --install build/release --prefix /opt/dcp --component standalone
 FROM ubuntu:20.04
-
-# 从 builder 复制运行时文件
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /opt/dcp /opt/dcp
-
-# 复制 CA 证书（替代 apt 安装 ca-certificates）
-COPY --from=builder /etc/ssl/certs /etc/ssl/certs
-
-# 复制 unzip + 依赖（ZIP 插件解压需要，避免 apt）
-COPY --from=builder /usr/bin/unzip /usr/bin/unzip
-# libbz2 架构相关路径（amd64: x86_64-linux-gnu，arm64: aarch64-linux-gnu）
-# 注意：必须用 /usr/lib/ 而非 /lib/，因为 /lib 是 /usr/lib 的符号链接，
-#       Docker COPY 的 glob 展开不会跟随目录符号链接
-COPY --from=builder /usr/lib/*-linux-gnu/libbz2.so.1.0 /usr/lib/
-
-# 设置库搜索路径
-ENV LD_LIBRARY_PATH=/opt/dcp/lib
-
 WORKDIR /opt/dcp
-
 EXPOSE 8710
-VOLUME ["/opt/dcp/logs"]
-
+STOPSIGNAL SIGTERM
 ENTRYPOINT ["/opt/dcp/bin/dcp_standalone"]
 CMD ["--config=/opt/dcp/conf/dcp.yaml"]

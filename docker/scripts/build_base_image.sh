@@ -106,13 +106,9 @@ echo ""
 # ---------------------------------------------------------------------------
 # cache 文件名与 prepare_source_cache.sh 一致：dcp_source_cache_v<ver>_<ARCH_TOKEN>_release.tgz
 # ARCH_TOKEN 用 amd64/aarch64（注意不是镜像 tag 的 arm64）。
-DCP_VERSION="$(grep -E '^\s*version\s*=' "${PROJECT_DIR}/conanfile.py" | head -1 | sed 's/.*"\(.*\)".*/\1/')"
-if [[ -z "${DCP_VERSION}" ]]; then
-    echo "❌ 无法从 conanfile.py 读取 version" >&2
-    exit 1
-fi
+DCP_VERSION="$(python3 "${PROJECT_DIR}/scripts/build/read_version.py")"
 CACHE_FILE_NAME="dcp_source_cache_v${DCP_VERSION}_${ARCH_TOKEN}_release.tgz"
-CACHE_FILE_PATH="${PROJECT_DIR}/${CACHE_FILE_NAME}"
+CACHE_FILE_PATH="${PROJECT_DIR}/.cache/source/${CACHE_FILE_NAME}"
 
 if [[ -f "${CACHE_FILE_PATH}" ]]; then
     echo "--- 复用已有 Conan 缓存: ${CACHE_FILE_NAME} ---"
@@ -134,7 +130,7 @@ echo "--- 构建镜像 ---"
 cd "${PROJECT_DIR}"
 docker build \
     ${CACHE_ARG} \
-    --build-arg "CACHE_FILE=${CACHE_FILE_NAME}" \
+    --build-arg "CACHE_FILE=.cache/source/${CACHE_FILE_NAME}" \
     -t "${TAG}" \
     -f docker/Dockerfile.build-base \
     .
@@ -148,6 +144,7 @@ docker images "${TAG}"
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- 导出 tar.gz ---"
+mkdir -p "$(dirname "${OUTPUT}")"
 docker save "${TAG}" | gzip > "${OUTPUT}"
 echo "  ${OUTPUT}"
 echo "  大小: $(du -h "${OUTPUT}" | cut -f1)"
@@ -156,7 +153,4 @@ echo ""
 echo "=== 完成 ==="
 echo "离线机器上加载: gunzip -c dcp-build-base-20.04-${PKG_ARCH}.tar.gz | docker load"
 
-# 清理宿主机临时 cache tarball（已固化进镜像，避免污染工作区）
-if [[ -f "${CACHE_FILE_PATH}" ]]; then
-    rm -f "${CACHE_FILE_PATH}" "${CACHE_FILE_PATH}.sha256"
-fi
+# 保留输入缓存归档，后续构建和离线交付可复用。

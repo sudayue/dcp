@@ -302,3 +302,7 @@ manual dcpctl 不提供自动监督或自动重启；需要监督时由进程管
 脚本仅使用自有临时数据库与目录；正常退出核对全部子进程，失败时保留日志路径。
 SDK 窗口/ACT 真实数据专项是 `AcousticTlEndToEndTest.DISABLED_ReportsSdkWindowWithRealEnvironment`，需显式启用。
 完整命令和实际覆盖结果见 [验证记录](verification.md)。
+
+## 构建依赖准备
+
+Conan 版本固定于 `conan/CONAN_VERSION`（当前 2.29.1）；所有构建、源码缓存、CI coverage 和 Docker 入口先调用 `scripts/build/prepare_dependencies.sh`，登记 brpc/1.17.0、Eigen、HDF5 和 NetCDF 本地 recipes。缓存命名只读取并校验 VERSION，缓存保存使用 `*:*` 包含 recipe/源码及二进制；二进制仅在工具链与配置匹配时复用。`BUILD_TESTING=ON` 时缺少 Python/GTest 配置失败，不缩小测试集合。容器当前命令见 docker/README.md。

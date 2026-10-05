@@ -45,7 +45,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build cmake clang-format-18 clang-tidy-18
-          pip install conan==2.9.3
+          pip install "conan==$(cat conan/CONAN_VERSION)"
           # Conan 2 不会自动创建 default profile，新 runner 必须显式探测
           conan profile detect --force
 
@@ -75,11 +75,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build cmake lcov
-          pip install conan==2.9.3
+          pip install "conan==$(cat conan/CONAN_VERSION)"
           conan profile detect --force
 
       - name: Configure CMake with coverage (Conan)
         run: |
+          ./scripts/build/prepare_dependencies.sh
           conan install . -of=build/debug -s build_type=Debug -pr=default -pr=conan/profiles/amd64 --build=missing
           cmake -S . -B build/debug -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug \

@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""构建准备、版本、必需测试依赖与正式容器入口的失败合同。"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class BuildDeliveryTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="dcp-build-delivery-")
+        self.root = Path(self.temporary.name)
+        self.addCleanup(self.temporary.cleanup)
+
+    def prepare_bootstrap(self):
+        for name in ["scripts/build/prepare_dependencies.sh", "conan/CONAN_VERSION"]:
+            target = self.root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, target)
+        for name in ["brpc/all", "eigen", "hdf5", "netcdf"]:
+            target = self.root / "conan/recipes" / name / "conanfile.py"
+            target.parent.mkdir(parents=True)
+            target.touch()
+        binary = self.root / "bin/conan"
+        binary.parent.mkdir()
+        binary.write_text('#!/usr/bin/env python3\n'
+                          'import json, os, sys\n'
+                          'if sys.argv[1] == "--version":\n'
+                          ' print("Conan version " + os.environ.get("FAKE_VERSION", "2.29.1"))\n'
+                          'else:\n'
+                          ' with open(os.environ["RECORD"], "a") as f: f.write(json.dumps(sys.argv[1:]) + "\\n")\n'
+                          ' if os.environ.get("FAIL_RECIPE") and sys.argv[2].endswith(os.environ["FAIL_RECIPE"]): sys.exit(7)\n')
+        binary.chmod(0o755)
+        self.env = dict(os.environ, PATH=str(binary.parent) + os.pathsep + os.environ["PATH"],
+                        DCP_USE_OFFLINE_ENV="0", RECORD=str(self.root / "calls.jsonl"))
+
+    def bootstrap(self):
+        return subprocess.run(["bash", str(self.root / "scripts/build/prepare_dependencies.sh")],
+                              env=self.env, capture_output=True, text=True)
+
+    def calls(self):
+        path = self.root / "calls.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_all_four_recipes_and_brpc_version(self):
+        self.prepare_bootstrap()
+        result = self.bootstrap()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls()
+        self.assertEqual([Path(c[1]).relative_to(self.root / "conan/recipes").as_posix() for c in calls],
+                         ["brpc/all", "eigen", "hdf5", "netcdf"])
+        self.assertEqual(calls[0][2:], ["--version=1.17.0"])
+
+    def test_wrong_version_and_missing_recipe_fail_before_any_export(self):
+        self.prepare_bootstrap()
+        self.env["FAKE_VERSION"] = "2.9.3"
+        self.assertNotEqual(self.bootstrap().returncode, 0)
+        self.assertEqual(self.calls(), [])
+        self.env.pop("FAKE_VERSION")
+        (self.root / "conan/recipes/netcdf/conanfile.py").unlink()
+        self.assertNotEqual(self.bootstrap().returncode, 0)
+        self.assertEqual(self.calls(), [])
+
+    def test_export_failure_stops_without_preparing_later_recipes(self):
+        self.prepare_bootstrap()
+        self.env["FAIL_RECIPE"] = "eigen"
+        self.assertEqual(self.bootstrap().returncode, 7)
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_source_cache_keeps_binary_selection_and_version_filename(self):
+        self.prepare_bootstrap()
+        for name in ["prepare_source_cache.sh", "read_version.py"]:
+            shutil.copy2(ROOT / "scripts/build" / name, self.root / "scripts/build" / name)
+        (self.root / "VERSION").write_text("2.2.0\n")
+        binary = self.root / "bin/conan"
+        with binary.open("a") as output:
+            output.write('if sys.argv[1:3] == ["cache", "save"]:\n'
+                         ' from pathlib import Path\n'
+                         ' Path(next(a.split("=", 1)[1] for a in sys.argv if a.startswith("--file="))).write_bytes(b"fixture")\n')
+        result = subprocess.run(["bash", str(self.root / "scripts/build/prepare_source_cache.sh")],
+                                env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        save = [call for call in self.calls() if call[:2] == ["cache", "save"]]
+        self.assertEqual(save[0][2], "*:*")
+        archive = self.root / ".cache/source/dcp_source_cache_v2.2.0_amd64_release.tgz"
+        self.assertEqual(archive.read_bytes(), b"fixture")
+        self.assertTrue(archive.with_suffix(".tgz.sha256").exists())
+
+    def test_version_uses_version_file_and_rejects_empty_or_expression(self):
+        reader = load_module("dcp_read_version", ROOT / "scripts/build/read_version.py")
+        (self.root / "conanfile.py").write_text("version = _read_version()")
+        (self.root / "VERSION").write_text("2.2.0\n")
+        self.assertEqual(reader.read_version(self.root), "2.2.0")
+        for value in ["", "version = _read_version()", "2.2.0/name"]:
+            (self.root / "VERSION").write_text(value)
+            with self.assertRaises(ValueError):
+                reader.read_version(self.root)
+
+    def test_plugin_entrypoint_executes_formal_binary_with_config_and_working_root(self):
+        config = self.root / "instance.yaml"
+        config.touch()
+        output = self.root / "invocation.json"
+        for component, program in [("model", "dcp_model"), ("acoustic_tl", "dcp_acoustic_tl")]:
+            binary = self.root / "plugins" / component / "bin" / program
+            binary.parent.mkdir(parents=True)
+            binary.write_text('#!/usr/bin/env python3\nimport json, os, sys\n'
+                              'with open(os.environ["RECORD"], "w") as f: json.dump([os.getcwd(), sys.argv[1:]], f)\n')
+            binary.chmod(0o755)
+            result = subprocess.run(["bash", str(ROOT / "docker/scripts/plugin-entrypoint.sh"), program, str(config)],
+                                    env=dict(os.environ, DCP_INSTALL_ROOT=str(self.root), RECORD=str(output)),
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(output.read_text()), [str(self.root), [f"--config={config}"]])
+        result = subprocess.run(["bash", str(ROOT / "docker/scripts/plugin-entrypoint.sh"), "dcp_model_host", str(config)],
+                                env=dict(os.environ, DCP_INSTALL_ROOT=str(self.root)), capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_model_zip_rejects_escape_symlink_and_missing_layout(self):
+        models = load_module("dcp_docker_models", ROOT / "docker/scripts/build_models.py")
+        for name in ["../escape", "/escape", "model_info.json"]:
+            archive = self.root / "model.zip"
+            with zipfile.ZipFile(archive, "w") as output:
+                output.writestr(name, "{}")
+            with self.assertRaises(ValueError):
+                models.extract_model(archive, self.root / "extract")
+        archive = self.root / "symlink.zip"
+        with zipfile.ZipFile(archive, "w") as output:
+            entry = zipfile.ZipInfo("link")
+            entry.external_attr = 0o120777 << 16
+            output.writestr(entry, "outside")
+        with self.assertRaises(ValueError):
+            models.extract_model(archive, self.root / "symlink-extract")
+
+    def test_model_zip_valid_layout_and_file_capacity(self):
+        models = load_module("dcp_docker_models", ROOT / "docker/scripts/build_models.py")
+        archive = self.root / "valid.zip"
+        with zipfile.ZipFile(archive, "w") as output:
+            output.writestr("model/model_info.json", '{"name":"fixture"}')
+            output.writestr("model/lib/library.so", "fixture")
+        package = models.extract_model(archive, self.root / "valid")
+        self.assertEqual(package, self.root / "valid/model")
+        self.assertEqual((package / "lib/library.so").read_text(), "fixture")
+        archive = self.root / "excessive.zip"
+        with zipfile.ZipFile(archive, "w") as output:
+            for index in range(4097):
+                output.writestr(f"item{index}", "")
+        with self.assertRaises(ValueError):
+            models.extract_model(archive, self.root / "excessive")
+
+    def test_enabled_testing_fails_for_missing_python_or_gtest(self):
+        toolchain = ROOT / "build/debug/conan_toolchain.cmake"
+        if not toolchain.exists():
+            self.skipTest("专项 CMake 故障注入需要已配置 Debug 依赖")
+        for key, option, message in [("python", "-DDCP_PYTHON3_EXECUTABLE=/dcp-missing-python", "python3"),
+                                     ("gtest", "-DCMAKE_DISABLE_FIND_PACKAGE_GTest=TRUE", "GTest")]:
+            result = subprocess.run(["cmake", "-S", str(ROOT), "-B", str(self.root / key), "-G", "Ninja",
+                                     f"-DCMAKE_TOOLCHAIN_FILE={toolchain}", "-DCMAKE_BUILD_TYPE=Debug", "-DBUILD_TESTING=ON", option],
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(message, result.stdout + result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

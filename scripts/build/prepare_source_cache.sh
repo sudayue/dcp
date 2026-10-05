@@ -3,9 +3,9 @@
 # DCP Conan 源码缓存准备脚本（x86_64 联网机用）
 # =============================================================================
 # 功能：
-#   1. 导出 brpc 自建 recipe 到 Conan cache
+#   1. 登记全部本地 recipe 到 Conan cache
 #   2. conan install --build='*' 下载全部依赖源码 + 编译（触发 source tarball 下载）
-#   3. conan cache save '*' 打包全量缓存（recipe + source + binary）
+#   3. conan cache save '*:*' 打包全量缓存（recipe + source + binary）
 #   4. 生成 sha256 校验和
 #
 # 用法：
@@ -50,11 +50,7 @@ esac
 # ------------------------------------------------------------------
 # 读取 DCP 版本号（用于 cache 文件命名）
 # ------------------------------------------------------------------
-DCP_VERSION="$(grep -E '^\s*version\s*=' "${ROOT_DIR}/conanfile.py" | head -1 | sed 's/.*"\(.*\)".*/\1/')"
-if [[ -z "${DCP_VERSION}" ]]; then
-    echo "错误: 无法从 conanfile.py 读取 version"
-    exit 1
-fi
+DCP_VERSION="$(python3 "${ROOT_DIR}/scripts/build/read_version.py")"
 
 CACHE_DIR="${ROOT_DIR}/.cache/source"
 mkdir -p "${CACHE_DIR}"
@@ -69,10 +65,10 @@ echo "  产物:     ${CACHE_FILE}"
 echo ""
 
 # ------------------------------------------------------------------
-# Step 1: 导出 brpc recipe
+# Step 1: 登记本地 recipe
 # ------------------------------------------------------------------
-echo "--- Step 1: 导出 brpc recipe ---"
-conan export "${ROOT_DIR}/conan/recipes/brpc/all" --version=1.17.0
+echo "--- Step 1: 登记本地 recipe ---"
+source "${ROOT_DIR}/scripts/build/prepare_dependencies.sh"
 echo ""
 
 # ------------------------------------------------------------------
@@ -94,7 +90,7 @@ echo "=== 编译完成 ==="
 # ------------------------------------------------------------------
 echo ""
 echo "--- Step 3: conan cache save ---"
-conan cache save '*' --file="${CACHE_FILE}"
+conan cache save '*:*' --file="${CACHE_FILE}"
 
 echo ""
 echo "=== 缓存打包完成 ==="

@@ -142,18 +142,7 @@ if ! command -v conan &> /dev/null; then
     exit 1
 fi
 
-# 固定数值基线所用的 Eigen recipe，与其源码归档摘要一同受审。
-if ! conan export "${ROOT_DIR}/conan/recipes/eigen"; then
-    echo "错误: 原声场 Eigen 依赖 recipe 登记失败。" >&2
-    exit 1
-fi
-
-for recipe in hdf5 netcdf; do
-    if ! conan export "${ROOT_DIR}/conan/recipes/${recipe}"; then
-        echo "错误: 环境数据依赖 recipe 登记失败: ${recipe}" >&2
-        exit 1
-    fi
-done
+source "${ROOT_DIR}/scripts/build/prepare_dependencies.sh"
 
 echo "=== Conan 模式：安装依赖 (arch=${DCP_ARCH}) ==="
 # 离线模式：--cache-restore 或 DCP_OFFLINE=1 时添加 --no-remote

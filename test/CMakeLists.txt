@@ -4,6 +4,9 @@
 link_libraries(dcp::warnings)
 
 find_program(DCP_PYTHON3_EXECUTABLE NAMES python3)
+if(NOT DCP_PYTHON3_EXECUTABLE OR NOT EXISTS "${DCP_PYTHON3_EXECUTABLE}")
+    message(FATAL_ERROR "BUILD_TESTING=ON 必须提供可用的 python3，不能缩小测试集合")
+endif()
 
 set(DCP_TEST_MODULES common master worker plugin standalone scripts acoustic environment)
 set(DCP_TEST_LAYERS unit integration system)
@@ -81,6 +84,11 @@ endfunction()
 
 if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(
+        NAME dcp_scripts_build_delivery_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_build_delivery.py
+        MODULE scripts LAYER integration TIMEOUT 90
+    )
+    dcp_add_script_test(
         NAME dcp_scripts_verify_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_verify.py
         MODULE scripts LAYER unit TIMEOUT 60
@@ -124,10 +132,10 @@ if(DCP_PYTHON3_EXECUTABLE)
         MODULE scripts LAYER system TIMEOUT 360 RUN_SERIAL
     )
 else()
-    message(WARNING "python3 not found. Script contract tests will not be registered.")
+    message(FATAL_ERROR "启用测试时不能缺少 python3")
 endif()
 
-find_package(GTest QUIET)
+find_package(GTest REQUIRED)
 if(GTest_FOUND)
     # 人工 Release 性能证据：不注册到 CTest，避免共享 CI 使用易抖动的绝对耗时断言。
     add_executable(dcp_route_index_benchmark performance/RouteSelectionBenchmark.cpp)
@@ -195,5 +203,5 @@ if(GTest_FOUND)
         )
     endif()
 else()
-    message(WARNING "GTest not found. C++ tests will not be registered.")
+    message(FATAL_ERROR "启用测试时不能缺少 GTest")
 endif()

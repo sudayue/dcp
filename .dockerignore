@@ -1,54 +1,26 @@
-# DCP Docker 构建忽略文件
-# 减少构建上下文大小，加速 docker build
-
-# 构建输出
+# 构建所需 docs 和 cmake 必须进入上下文；大型数据、缓存和用户资料排除。
 build/
 out/
-
-# Git
+data/
+runtime/
+.offline-env/
 .git/
-.gitignore
-.gitattributes
-
-# 文档（构建不需要）
-docs/
-
-# 测试
-test/
-cmake-build-*/
-
-# CI/CD
-.github/
-.gitlab-ci.yml
-.travis.yml
-
-# Docker 预构建镜像（docker 构建上下文不需要，用通配符覆盖全部 .tar.gz）
-docker/images/*.tar.gz
-
-# Claude Code
+.agents/
+.codex/
 .claude/
-
-# IDE
+.github/
+.cache/*
+!.cache/source/
+.cache/source/*
+!.cache/source/dcp_source_cache_*.tgz
+docker/images/
 .idea/
 .vscode/
 .vs/
-*.swp
-*.swo
-*~
-
-# OS
-.DS_Store
-Thumbs.db
+cmake-build-*/
 __pycache__/
 *.pyc
-
-# Conan 源码缓存（build_base_image.sh 生成，Dockerfile.build-base 需 COPY，不忽略）
-
-# 插件 .git 目录
-plugins/*/.git/
-
-# bellhop 大型非源码目录（Rust 构建产物、文档）
-plugins/bellhop/bellhop-ly-main/bellhop-rust/
-plugins/bellhop/bellhop-ly-main/docs/
-plugins/bellhop/bellhop-ly-main/build/
-plugins/bellhop/bellhop-ly-main/for_test/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db

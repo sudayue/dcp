@@ -1,35 +1,6 @@
-# =============================================================================
-# DCP 插件容器 Dockerfile（薄镜像 — 需要先构建 dcp-plugin-base）
-# =============================================================================
-# 基于共享基础镜像，仅添加本插件的解压文件。构建秒级完成。
-#
-# 前置条件：
-#   1. 已构建 dcp-plugin-base:<ver>-<arch> 镜像（docker/scripts/build-from-zips.sh 自动完成）
-#   2. 插件 ZIP 已解压到临时目录（如 .tmp/<package_digest>/）
-#
-# 用法：
-#   docker build -f docker/Dockerfile.plugin \
-#     --build-arg RUNTIME_BASE=dcp-plugin-base:1.0.0-amd64 \
-#     --build-arg MODEL_DIR=.tmp/abc123def456 \
-#     -t dcp-model-<name>:<version> .
-# =============================================================================
-
+# 构建上下文是已校验的 Model 包，避免覆盖正式宿主 bin/lib。
 ARG RUNTIME_BASE=dcp-plugin-base:latest
 FROM ${RUNTIME_BASE}
-
-ARG MODEL_DIR
-COPY ${MODEL_DIR} /opt/dcp/plugins/model/
-
-# 校验 COPY 结果：确保 model_info.json 和 lib/ 目录存在
-RUN if [ ! -f /opt/dcp/plugins/model/model_info.json ]; then \
-        echo "ERROR: model_info.json not found in /opt/dcp/plugins/model/"; \
-        exit 1; \
-    fi && \
-    if [ ! -d /opt/dcp/plugins/model/lib ]; then \
-        echo "ERROR: lib directory not found in /opt/dcp/plugins/model/"; \
-        exit 1; \
-    fi && \
-    echo "Plugin files validated:" && \
-    find /opt/dcp/plugins/model -type f | sort
-
-ENTRYPOINT ["/opt/dcp/bin/plugin-entrypoint.sh"]
+ARG MODEL_DIR=.
+COPY ${MODEL_DIR} /opt/dcp/models/default/
+RUN test -f /opt/dcp/models/default/model_info.json && test -d /opt/dcp/models/default/lib

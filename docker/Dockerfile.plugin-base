@@ -1,94 +1,18 @@
-# =============================================================================
-# DCP 插件运行时基础镜像
-# =============================================================================
-# 包含所有插件共用的 dcp_plugin_host、dcp_model_host、运行时依赖。
-# 此镜像被 Dockerfile.plugin 继承，避免每个 ZIP 重复编译。
-#
-# 两层镜像设计：builder 阶段 FROM dcp-build-base（已固化 Conan 依赖缓存），
-# 仅编译 dcp_plugin_host + dcp_model_host，不联网。
-#
-# 用法：
-#   docker build -f docker/Dockerfile.plugin-base \
-#     --build-arg BUILD_BASE=dcp-build-base:20.04-amd64 \
-#     -t dcp-plugin-base:1.0.0-amd64 .
-# =============================================================================
-
-ARG BUILD_BASE=dcp-build-base:20.04
-
-# ============================================================
-# Stage 1: 编译 dcp_plugin_host + dcp_model_host
-# ============================================================
+# 两个正式插件进程与依赖由组件安装规则提供。
+ARG BUILD_BASE=dcp-build-base:20.04-amd64
 FROM ${BUILD_BASE} AS builder
-
-# 后续 RUN 使用 bash（依赖 source、内联 case 等 bash 语法）
-SHELL ["/bin/bash", "-c"]
-
-WORKDIR /workspace
-
-# 复制项目源码（依赖声明层已在 build-base 镜像中固化）
+WORKDIR /workspace/dcp
 COPY . .
-
-# 先 conan install（命中 build-base 镜像 cache，不联网）生成 conan_toolchain/conanrun
-# profile 按容器架构自动选择，与 build-base / scripts/build.sh 的 -pr=default -pr=conan/profiles/<arch>
-# 一致（compiler.cppstd 是 package_id 组成部分，必须与 cache 生成时匹配，否则 cache miss）。
-RUN _arch="$(uname -m)" \
-    && case "${_arch}" in \
-        x86_64|amd64)  _prof="conan/profiles/amd64" ;; \
-        aarch64|arm64) _prof="conan/profiles/aarch64" ;; \
-        *) echo "unsupported arch: ${_arch}"; exit 1 ;; \
-    esac \
-    && conan install . \
-        -of=build/release \
-        -s build_type=Release \
-        -pr=default \
-        -pr="${_prof}" \
-        --build=missing
-
-# 编译 dcp_plugin_host + dcp_model_host（不编译任何插件，
-# ZIP 中的算法 .so 是预编译的，运行时由 dcp_model_host dlopen 加载）
-RUN cmake -S . -B build/release -G Ninja \
-      -DCMAKE_BUILD_TYPE=Release \
-      -DCMAKE_TOOLCHAIN_FILE=build/release/conan_toolchain.cmake \
-      -DBUILD_TESTING=OFF \
-      -DCMAKE_EXE_LINKER_FLAGS=-pthread \
-    && cmake --build build/release -j"$(nproc)"
-
-# 收集运行时 .so 文件：调用共享脚本（source conanrun.sh 获取 Conan cache 路径后 ldd 解析）
-COPY docker/scripts/collect_runtime_deps.sh /tmp/collect_runtime_deps.sh
-RUN mkdir -p /opt/dcp/bin /opt/dcp/lib /opt/dcp/data && \
-    chmod +x /tmp/collect_runtime_deps.sh && \
-    cp build/release/plugin_host/dcp_plugin_host /opt/dcp/bin/ && \
-    cp build/release/bin/dcp_model_host /opt/dcp/bin/ && \
-    /tmp/collect_runtime_deps.sh /opt/dcp/lib build/release/conanrun.sh \
-        /opt/dcp/bin/dcp_plugin_host /opt/dcp/bin/dcp_model_host && \
-    python3 scripts/build/generate_plugin_db.py \
-        --schema resources/db/plugin_schema.sql \
-        --data resources/db/plugin_data.sql \
-        --output /opt/dcp/data/plugin.db
-
-# ============================================================
-# Stage 2: 最小运行时基础镜像
-# ============================================================
+RUN DCP_USE_OFFLINE_ENV=0 DCP_OFFLINE=1 ./scripts/build.sh prod \
+    && cmake --install build/release --prefix /opt/dcp --component model \
+    && cmake --install build/release --prefix /opt/dcp --component acoustic_tl
 FROM ubuntu:20.04
-
-# 从 builder 收集运行时文件（零 apt，离线构建友好）
-COPY --from=builder /opt/dcp/bin/dcp_plugin_host /opt/dcp/bin/dcp_plugin_host
-COPY --from=builder /opt/dcp/bin/dcp_model_host /opt/dcp/bin/dcp_model_host
-COPY --from=builder /opt/dcp/lib/ /opt/dcp/lib/
-COPY --from=builder /opt/dcp/data/plugin.db /opt/dcp/data/plugin.db
-
-# CA 证书（替代 apt install ca-certificates）
-COPY --from=builder /etc/ssl/certs /etc/ssl/certs
-
-# unzip + 依赖（替代 apt install unzip）
-COPY --from=builder /usr/bin/unzip /usr/bin/unzip
-# libbz2 架构相关路径（注意：必须用 /usr/lib/ 而非 /lib/，因为 /lib 是 /usr/lib 的符号链接，
-# Docker COPY 的 glob 展开不会跟随目录符号链接）
-COPY --from=builder /usr/lib/*-linux-gnu/libbz2.so.1.0 /usr/lib/
-
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /opt/dcp /opt/dcp
 COPY docker/scripts/plugin-entrypoint.sh /opt/dcp/bin/plugin-entrypoint.sh
-RUN chmod +x /opt/dcp/bin/plugin-entrypoint.sh
-
-ENV LD_LIBRARY_PATH=/opt/dcp/lib
-
-# 无 ENTRYPOINT — 这是基础镜像，由 Dockerfile.plugin 设置
+WORKDIR /opt/dcp
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/opt/dcp/bin/plugin-entrypoint.sh"]
+CMD ["dcp_model", "/opt/dcp/conf/plugins/model/instance.yaml"]
