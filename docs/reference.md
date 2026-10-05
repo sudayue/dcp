@@ -255,7 +255,7 @@ v1 protobuf 的字段编号、含义、operation 和 schema 均保持不变。
 ```
 
 组件升级/卸载前停掉拥有该组件程序的本地进程；无关组件可以继续运行。
-`manifests/<组件>.json` 记录文件所有者；共享同内容文件可有多个所有者，冲突文件拒绝覆盖。
+`manifests/<组件>.json` 记录文件所有者；共享同内容文件可有多个所有者；变更共享内容须用重复 --source 将全部所有者纳入同一个安装事务，批内冲突或遗漏所有者拒绝写入。安装与启停共用 .dcp-lifecycle.lock。
 配置保留，新模板写 `.new`；手工修改的自有文件保留。数据库、环境数据、models、日志和 run 均保留。
 内置登记事务不改变其他逻辑插件或管理员停用状态；同版本不同摘要拒绝升级，必须使用新的发布版本。
 
@@ -272,7 +272,7 @@ dcpctl start plugin model_node01
 启停使用 PID、启动时间和实际可执行路径校验，旧 PID 记录不会停止其他进程。
 状态把本机进程、只读运维投影和实际 Probe 分开报告；投影里有能力不等于本机进程运行。
 Probe 给出真实 running/queued/queued_input_bytes、超时后仍运行数、输入/结果拒绝数及最近有限错误。
-停止超过期限报错，不自动强制结束外部算法；失败请求不重放。
+dcpctl 停止超过期限报错并保留 PID 记录，仅发 SIGTERM；插件默认等待 runtime 停止期限加 10 秒，平台 60 秒，可用 --timeout 覆盖。插件宿主自身超期以退出码 2 失败退出；systemd 外层 60 秒期限后可发 SIGKILL，插件启动前校验期限与余量匹配。完整调整方法见 scripts/deploy/README.md；失败请求不重放。
 
 包内 systemd 模板仅供显式安装使用；不会写入 /etc、启用服务或部署生产环境。
 Master/Worker/Standalone 模板对应各服务；`dcp-plugin@<实例名>.service` 使用清单发现具体插件程序。

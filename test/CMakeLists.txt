@@ -115,6 +115,10 @@ if(DCP_PYTHON3_EXECUTABLE)
         MODULE scripts LAYER unit TIMEOUT 60
     )
     dcp_add_script_test(
+        NAME dcp_scripts_dev_entrypoints_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_dev_entrypoints.py
+        MODULE scripts LAYER unit)
+    dcp_add_script_test(
         NAME dcp_scripts_start_stop_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_start_stop.py
         BUILD_TARGETS dcp_master dcp_worker dcp_standalone dcp_model dcp_acoustic_tl

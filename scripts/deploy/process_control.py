@@ -3,8 +3,8 @@
 
 import argparse
 from contextlib import closing
-import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -16,7 +16,7 @@ import sys
 import tempfile
 import time
 
-from component_manager import manifests, safe_path, write_json
+from component_manager import lifecycle_lock, manifests, safe_path, write_json
 from process_record import ProcessRecord, process_stat
 from plugin_registry import RegistryError, register_release, valid_id, validate_registry
 
@@ -64,6 +64,44 @@ def target(prefix, kind, name=None):
     return program, command, prefix / "run" / (key + ".pid"), description
 
 
+def positive_seconds(text):
+    value = float(text)
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError("停止等待秒数必须为有限正数")
+    return value
+
+
+def configured_stop_seconds(description):
+    milliseconds = description.get("shutdown_timeout_ms", 5000)
+    if type(milliseconds) is not int or not 0 < milliseconds <= 2147483647:
+        raise ValueError("插件停止期限无效")
+    return milliseconds / 1000 + 10
+
+
+def validate_supervisor_deadline(kind, description):
+    outer = os.environ.get("DCP_SYSTEMD_STOP_TIMEOUT_SEC")
+    if kind == "plugin" and outer is not None:
+        try:
+            deadline = positive_seconds(outer)
+        except (ValueError, argparse.ArgumentTypeError) as error:
+            raise ValueError("systemd 停止期限环境值无效") from error
+        if configured_stop_seconds(description) >= deadline:
+            raise ValueError("插件排空期限加 10 秒余量须小于 systemd 停止期限；同步调整实例 YAML 和服务 drop-in")
+
+
+def stop_timeout(prefix, kind, name, override=None):
+    """CLI 只发 SIGTERM；默认等待覆盖插件自身排空期限和退出余量。"""
+    if override is not None:
+        return override
+    if kind == "plugin":
+        try:
+            _, _, description = plugin_config(prefix, name)
+            return configured_stop_seconds(description)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            print(f"停止配置不可读，使用 60 秒等待；仍按精确 PID 记录发信号：{error}", file=sys.stderr)
+    return 60
+
+
 class ManagedProcess:
     """拥有受管记录及本次尚未纳管的子进程，集中查询、启停和失败回收。"""
 
@@ -87,6 +125,7 @@ class ManagedProcess:
         if kind == "plugin":
             subprocess.run([*command, "--verify"], cwd=prefix, check=True, timeout=10)
         if foreground:
+            validate_supervisor_deadline(kind, description)
             write_json(record, {"pid": os.getpid(), "start_ticks": process_stat(os.getpid()), "executable": str(program),
                                 "name": description["instance_name"]})
             try:
@@ -123,7 +162,7 @@ class ManagedProcess:
         else:
             self._child.wait()
 
-    def stop(self, timeout=10):
+    def stop(self, timeout=60):
         value = ProcessRecord.read(self._record)
         if value is None or not value.is_managed():
             print(f"实例未运行或 PID 记录已失效：{self._record.stem}")
@@ -144,16 +183,17 @@ def start(prefix, kind, name, foreground=False):
     ManagedProcess.start(prefix, kind, name, foreground)
 
 
-def stop_record(record, timeout=10):
+def stop_record(record, timeout=60):
     ManagedProcess(record).stop(timeout)
 
 
-def stop(prefix, kind, name):
+def stop(prefix, kind, name, timeout=None):
     if kind == "plugin":
         record = prefix / "run" / ("plugin-" + instance_name(name) + ".pid")
     else:
         record = prefix / "run" / (kind + ".pid")
-    stop_record(record)
+    wait = stop_timeout(prefix, kind, name, timeout) if ManagedProcess(record).snapshot() else 60
+    stop_record(record, wait)
 
 
 def runtime_rows(prefix, database):
@@ -253,6 +293,8 @@ def main():
         command.add_argument("name", nargs="?")
         if action in {"start", "restart"}:
             command.add_argument("--foreground", action="store_true")
+        if action in {"stop", "restart"}:
+            command.add_argument("--timeout", type=positive_seconds, help="等待正常退出的秒数；届满报错并保留记录，不发 SIGKILL")
         if action == "status":
             command.add_argument("--format", choices=("table", "json"), default="table")
             command.add_argument("--runtime-db", type=Path)
@@ -271,8 +313,7 @@ def main():
                 for row in output: print(f"{row['instance_name']}: {row['status']} {row.get('program', '')} PID={row.get('pid') or '-'} {row.get('endpoint', '')}")
             return 0
         (prefix / "run").mkdir(parents=True, exist_ok=True)
-        with (prefix / "run/.control.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with lifecycle_lock(prefix):
             if args.action == "plugin":
                 if args.operation == "import":
                     if not args.source or not args.plugin_id: raise ValueError("导入必须指定 --source 和 --plugin-id")
@@ -282,11 +323,12 @@ def main():
                     subprocess.run([*command, "--verify"], cwd=prefix, check=True, timeout=10)
             elif args.kind == "all":
                 if args.action != "stop": raise ValueError("只有 stop 支持 all；启动时需明确选择进程")
-                for record in sorted((prefix / "run").glob("plugin-*.pid")): stop_record(record)
-                for kind in ("standalone", "worker", "master"): stop(prefix, kind, None)
+                for record in sorted((prefix / "run").glob("plugin-*.pid")):
+                    stop(prefix, "plugin", record.stem.removeprefix("plugin-"), args.timeout)
+                for kind in ("standalone", "worker", "master"): stop(prefix, kind, None, args.timeout)
             else:
                 if args.kind == "plugins" or (args.kind == "plugin" and not args.name): raise ValueError("插件启停必须指定一个实例名")
-                if args.action in {"stop", "restart"}: stop(prefix, args.kind, args.name)
+                if args.action in {"stop", "restart"}: stop(prefix, args.kind, args.name, args.timeout)
                 if args.action in {"start", "restart"}: start(prefix, args.kind, args.name, args.foreground)
     except (OSError, ValueError, KeyError, sqlite3.Error, RegistryError, subprocess.SubprocessError) as error:
         print(f"错误：进程操作失败：{error}", file=sys.stderr)

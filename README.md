@@ -94,13 +94,13 @@ suite 从当前 CTest 标签和统一测试命名动态生成；空匹配会失�
 在发布包目录中：
 
 ```bash
-./install.sh --prefix /opt
+./install.sh --prefix /opt/dcp
 /opt/dcp/bin/dcpctl status
 /opt/dcp/bin/dcpctl start standalone
-/opt/dcp/bin/dcpctl start plugin model bellhop
+/opt/dcp/bin/dcpctl start plugin model_node01
 ```
 
-部署目录、Schema v6、manual/systemd 和升级规则见 [部署合同](scripts/deploy/README.md)。
+插件启动示例要求另外安装 model 组件、导入外部算法并准备 conf/plugins/model/model_node01.yaml。部署目录、Schema v6、manual/systemd 和升级规则见 [部署合同](scripts/deploy/README.md)。
 
 ## 目录
 

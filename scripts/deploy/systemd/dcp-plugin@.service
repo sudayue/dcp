@@ -6,8 +6,10 @@ After=network.target
 Type=simple
 WorkingDirectory=@PREFIX@
 ExecStart="@PREFIX@/bin/dcpctl" start plugin %i --foreground
+Environment=DCP_SYSTEMD_STOP_TIMEOUT_SEC=60
 KillMode=control-group
-TimeoutStopSec=15
+TimeoutStopSec=60
+SendSIGKILL=yes
 Restart=on-failure
 
 [Install]

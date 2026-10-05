@@ -2,6 +2,7 @@
 """组件文件校验、受管升级和清单卸载；保留配置、环境数据与外部 Model 包。"""
 
 import argparse
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
@@ -18,6 +19,17 @@ from plugin_registry import RegistryError, register_release, validate_registry
 
 COMPONENTS = {"distributed", "standalone", "acoustic_tl", "model", "acoustic_sdk"}
 PROTECTED = {"conf", "db", "data", "models", "logs", "run"}
+
+
+@contextmanager
+def lifecycle_lock(prefix):
+    """同一安装根的安装、卸载、导入和进程启停共用锁；不跟随外部链接。"""
+    prefix.mkdir(parents=True, exist_ok=True)
+    lock_path = safe_path(prefix, ".dcp-lifecycle.lock")
+    descriptor = os.open(lock_path, os.O_CREAT | os.O_APPEND | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
 
 
 def hash_file(path):
@@ -114,7 +126,10 @@ class ComponentInstallation:
     """拥有一次安装的文件计划、数据库事务和回滚记录；入口只需调用 run。"""
 
     def __init__(self, source, prefix):
-        self._source = source.resolve()
+        sources = [source] if isinstance(source, Path) else source
+        self._sources = [value.resolve() for value in sources]
+        if not self._sources:
+            raise ValueError("至少指定一个组件包")
         prefix.mkdir(parents=True, exist_ok=True)
         self._prefix = prefix.resolve()
         self._connection = None
@@ -140,45 +155,60 @@ class ComponentInstallation:
         print(f"组件安装完成：{self._component} -> {self._prefix}")
 
     def _validate(self):
-        self._manifest = load_package(self._source)
+        self._packages = [(source, load_package(source)) for source in self._sources]
+        components = [manifest["component"] for _, manifest in self._packages]
+        if len(set(components)) != len(components):
+            raise ValueError("批量安装不能包含重复组件")
+        self._component = ", ".join(components)
         self._existing = manifests(self._prefix)
-        self._component = self._manifest["component"]
-        assets = {safe_path(self._prefix, entry["path"]).resolve() for entry in self._manifest["files"]}
+        self._old = {entry["path"]: entry for component in components
+                     for entry in self._existing.get(component, {}).get("files", [])}
+        self._owners = {}
+        for key, value in self._existing.items():
+            if key not in components:
+                for entry in value["files"]:
+                    self._owners.setdefault(entry["path"], []).append(key)
+        assets = {safe_path(self._prefix, entry["path"]).resolve()
+                  for _, manifest in self._packages for entry in manifest["files"]}
+        assets.update(safe_path(self._prefix, name).resolve() for name in self._old)
         active = alive_record(self._prefix, assets)
         if active:
             raise ValueError(f"组件升级前必须停止受管进程：{active}")
-        self._old = {entry["path"]: entry for entry in self._existing.get(self._component, {}).get("files", [])}
-        self._owners = {}
-        for key, value in self._existing.items():
-            if key != self._component:
-                for entry in value["files"]:
-                    self._owners.setdefault(entry["path"], []).append(key)
         self._planned = []
-        self._installed = []
-        for entry in self._manifest["files"]:
-            entry = dict(entry)
-            name = entry["path"]
-            rendered = None
-            if name.startswith("systemd/") and name.endswith(".service"):
-                if any(character in str(self._prefix) for character in ("\n", "\r", '"', "%")):
-                    raise ValueError("systemd 安装前缀含不可展开的特殊字符")
-                rendered = (self._source / name).read_text().replace("@PREFIX@", str(self._prefix)).encode()
-                entry["sha256"] = hashlib.sha256(rendered).hexdigest()
-            destination = safe_path(self._prefix, name)
-            if name.split("/", 1)[0] == "conf" and (destination.exists() or destination.is_symlink()):
-                if matches(destination, entry):
-                    self._installed.append(entry)
-                    continue
-                entry["path"] += ".new"
-                destination = safe_path(self._prefix, entry["path"])
-            elif name in self._owners and not matches(destination, entry):
-                raise ValueError(f"共享资产与已安装组件 {self._owners[name]} 冲突：{name}")
-            elif (destination.exists() or destination.is_symlink()) and name not in self._old and not matches(destination, entry):
-                raise ValueError(f"目标存在未由本组件管理的文件：{name}")
-            self._planned.append((self._source / name, destination, entry, rendered))
-            self._installed.append(entry)
+        self._installed = {}
+        selected = {}
+        for source, manifest in self._packages:
+            installed = []
+            for value in manifest["files"]:
+                entry = dict(value)
+                name = entry["path"]
+                rendered = None
+                if name.startswith("systemd/") and name.endswith(".service"):
+                    if any(character in str(self._prefix) for character in ("\n", "\r", '"', "%")):
+                        raise ValueError("systemd 安装前缀含不可展开的特殊字符")
+                    rendered = (source / name).read_text().replace("@PREFIX@", str(self._prefix)).encode()
+                    entry["sha256"] = hashlib.sha256(rendered).hexdigest()
+                destination = safe_path(self._prefix, name)
+                if name.split("/", 1)[0] == "conf" and (destination.exists() or destination.is_symlink()):
+                    if matches(destination, entry):
+                        installed.append(entry)
+                        continue
+                    entry["path"] += ".new"
+                    destination = safe_path(self._prefix, entry["path"])
+                if entry["path"] in self._owners and not matches(destination, entry):
+                    raise ValueError(f"共享资产与未参与升级组件 {self._owners[entry['path']]} 冲突：{entry['path']}")
+                if (destination.exists() or destination.is_symlink()) and entry["path"] not in self._old and not matches(destination, entry):
+                    raise ValueError(f"目标存在未由参与组件管理的文件：{entry['path']}")
+                prior = selected.get(entry["path"])
+                if prior is not None:
+                    if prior != entry:
+                        raise ValueError(f"批量包内共享资产内容或权限不一致：{entry['path']}")
+                else:
+                    selected[entry["path"]] = entry
+                    self._planned.append((source / name, destination, entry, rendered))
+                installed.append(entry)
+            self._installed[manifest["component"]] = installed
         self._database = safe_path(self._prefix, "db/plugin.db")
-        self._manifest_path = safe_path(self._prefix, f"manifests/{self._component}.json")
 
     def _remember(self, path):
         if any(item[0] == path for item in self._touched):
@@ -190,39 +220,43 @@ class ComponentInstallation:
         self._touched.append((path, saved if present else None))
 
     def _open_registry(self):
-        if self._component != "acoustic_sdk":
-            self._database.parent.mkdir(parents=True, exist_ok=True)
-            self._created_database = not self._database.exists()
-            if self._database.is_symlink():
-                raise ValueError("静态登记库不能是符号链接")
-            self._connection = sqlite3.connect(self._database)
-            self._connection.execute("PRAGMA foreign_keys=ON")
-            if self._created_database:
-                self._connection.executescript((self._source / "share/dcp/plugin_schema.sql").read_text())
-            self._connection.execute("BEGIN IMMEDIATE")
-            validate_registry(self._connection)
-            if "registration" in self._manifest:
-                register_release(self._connection, self._manifest["registration"])
+        packages = [(source, manifest) for source, manifest in self._packages if manifest["component"] != "acoustic_sdk"]
+        if not packages:
+            return
+        self._database.parent.mkdir(parents=True, exist_ok=True)
+        self._created_database = not self._database.exists()
+        if self._database.is_symlink():
+            raise ValueError("静态登记库不能是符号链接")
+        self._connection = sqlite3.connect(self._database)
+        self._connection.execute("PRAGMA foreign_keys=ON")
+        if self._created_database:
+            self._connection.executescript((packages[0][0] / "share/dcp/plugin_schema.sql").read_text())
+        self._connection.execute("BEGIN IMMEDIATE")
+        validate_registry(self._connection)
+        for _, manifest in packages:
+            if "registration" in manifest:
+                register_release(self._connection, manifest["registration"])
 
     def _apply(self):
         for origin, destination, entry, rendered in self._planned:
             destination.parent.mkdir(parents=True, exist_ok=True)
             self._remember(destination)
-            staging = destination.with_name(destination.name + ".pending")
-            if staging.exists() or staging.is_symlink():
-                staging.unlink()
-            self._pending.add(staging)
-            if origin.is_symlink():
-                staging.symlink_to(origin.readlink())
-            elif rendered is not None:
-                staging.write_bytes(rendered)
-                staging.chmod(entry["mode"])
-            else:
-                shutil.copy2(origin, staging)
-                staging.chmod(entry["mode"])
-            staging.replace(destination)
-            self._pending.discard(staging)
-        retained = {entry["path"] for entry in self._installed}
+            # 只清理本次独占创建的随机目录，预存 <文件>.pending 不属于安装事务。
+            with tempfile.TemporaryDirectory(prefix=".dcp-install-", dir=destination.parent) as temporary:
+                staging = Path(temporary) / destination.name
+                self._pending.add(staging)
+                if origin.is_symlink():
+                    staging.symlink_to(origin.readlink())
+                elif rendered is not None:
+                    with staging.open("xb") as stream:
+                        stream.write(rendered)
+                    staging.chmod(entry["mode"])
+                else:
+                    shutil.copy2(origin, staging)
+                    staging.chmod(entry["mode"])
+                staging.replace(destination)
+                self._pending.discard(staging)
+        retained = {entry["path"] for entries in self._installed.values() for entry in entries}
         for name, entry in self._old.items():
             destination = safe_path(self._prefix, name)
             if name not in retained and name not in self._owners and name.split("/", 1)[0] not in PROTECTED and matches(destination, entry):
@@ -230,13 +264,11 @@ class ComponentInstallation:
                 destination.unlink()
 
     def _commit(self):
-        owned = {**self._manifest, "files": self._installed}
-        owned.pop("registration", None)
-        if "registration" in self._manifest:
-            owned["registration"] = self._manifest["registration"]
-        path = self._manifest_path
-        self._remember(path)
-        write_json(path, owned)
+        for _, manifest in self._packages:
+            owned = {**manifest, "files": self._installed[manifest["component"]]}
+            path = safe_path(self._prefix, f"manifests/{manifest['component']}.json")
+            self._remember(path)
+            write_json(path, owned)
         if self._connection:
             self._connection.commit()
 
@@ -302,7 +334,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     target = commands.add_parser("install")
-    target.add_argument("--source", type=Path, required=True)
+    target.add_argument("--source", type=Path, action="append", required=True, help="可重复指定，所有组件在同一事务升级")
     target.add_argument("--prefix", type=Path, required=True, help="组件共用的最终安装目录，不自动添加 dcp")
     target = commands.add_parser("uninstall")
     target.add_argument("component", choices=sorted(COMPONENTS))
@@ -311,10 +343,7 @@ def main():
     try:
         args.prefix.mkdir(parents=True, exist_ok=True)
         args.prefix = args.prefix.resolve()
-        lock_path = safe_path(args.prefix, ".component-install.lock")
-        descriptor = os.open(lock_path, os.O_CREAT | os.O_APPEND | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(descriptor, "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with lifecycle_lock(args.prefix):
             if args.action == "install":
                 install(args.source, args.prefix)
             else:

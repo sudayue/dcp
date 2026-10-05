@@ -26,6 +26,24 @@
 
 ## 安装事务与进程记录
 
-ComponentInstallation 在原组件管理工具内拥有安装计划、数据库事务和文件备份，文件与清单写入或数据库提交失败均回滚；临时 `.pending` 文件同时清理。配置 `.new`、共享资产归属及管理员配置保留规则不变。
+ComponentInstallation 在原组件管理工具内拥有安装计划、数据库事务和文件备份，文件与清单写入或数据库提交失败均回滚；暂存文件仅在本次独占创建的随机目录内清理，预存 `<文件>.pending` 文件、目录与链接均保留。配置 `.new`、共享资产归属及管理员配置保留规则不变。
 
 ProcessRecord 由安装和进程控制工具共用。安装检查同一次进程是否仍存活，控制信号还要求实际程序路径匹配。ManagedProcess 负责启停、状态查询和纳管失败回收；常规停止仅发 SIGTERM，强制回收仅针对本次创建但尚未纳管的子进程，迟到停止不删除新一代记录。打包检查以具名 ELF 检查结果汇总架构、相对 RPATH 与运行库要求。
+
+## 批量升级和共同锁
+
+安装、卸载、Model 导入与进程启停共用安装根 `.dcp-lifecycle.lock`，竞争时立即失败；不跟随锁文件链接。共享资产内容改变时，所有既有所有者须在同一个批量安装中参与，批内内容/权限必须一致；未参与所有者仍受保护。
+
+~~~bash
+python3 /path/pkg-a/tools/component_manager.py install --source /path/pkg-a --source /path/pkg-b --prefix /opt/dcp
+~~~
+
+所有包先完成校验，再统一写文件、清单和静态登记事务；任何写入或提交失败恢复所有参与组件。`install.sh --source /path/pkg-b --prefix /opt/dcp` 可将当前解包组件与第二组件一起安装。
+
+## 停止期限和退出政策
+
+常规 dcpctl 仅发送 SIGTERM；插件默认等待 describe_config 的 shutdown_timeout_ms/1000 + 10 秒，平台默认 60 秒。stop/restart 支持 `--timeout <有限正秒数>`；届满报错且保留仍有效的进程记录，不发 SIGKILL。启动纳管失败仅对本次创建的未纳管子进程在清理期限后升级信号。
+
+插件 Runtime 自身超出 shutdown_timeout_ms 时，由独立 HostProcessExitGuard 以退出码 2 强制失败退出；这与 dcpctl 超期报错不同。systemd 模板采用有限 TimeoutStopSec=60、SendSIGKILL=yes；超出外层期限由 systemd 对 control-group 强制终止，这是明确的故障收敛政策。
+
+插件前台启动校验 shutdown_timeout_ms/1000 + 10 小于 DCP_SYSTEMD_STOP_TIMEOUT_SEC（模板 60），不满足时拒绝启动。需要更长排空时同步调整实例 YAML、服务 drop-in 的 TimeoutStopSec 和 Environment=DCP_SYSTEMD_STOP_TIMEOUT_SEC；平台长下载/排空也须由管理员按容量与连接行为选择外层期限。模板仅分发，本任务不写入或启用系统服务。

@@ -2,6 +2,8 @@
 """进程启停的 PID 复用、指定目标和配置发现合同。"""
 
 import json
+import signal
+import time
 import os
 from pathlib import Path
 import subprocess
@@ -122,6 +124,60 @@ class ProcessControlTest(unittest.TestCase):
         process.terminate.assert_called_once()
         process.kill.assert_called_once()
         self.assertEqual(process.wait.call_count, 2)
+
+    def test_plugin_stop_wait_covers_runtime_configuration_and_cli_override(self):
+        description = {"shutdown_timeout_ms": 30000}
+        with mock.patch.object(control, "plugin_config", return_value=(None, None, description)):
+            self.assertEqual(control.stop_timeout(self.prefix, "plugin", "node"), 40)
+            self.assertEqual(control.stop_timeout(self.prefix, "plugin", "node", 90), 90)
+        self.assertEqual(control.stop_timeout(self.prefix, "master", None), 60)
+        for text in ("0", "-1", "nan", "inf"):
+            with self.subTest(text=text), self.assertRaises(Exception): control.positive_seconds(text)
+
+    def child(self, source, name):
+        process = subprocess.Popen([sys.executable, "-c", source], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: process.kill() if process.poll() is None else None)
+        self.addCleanup(lambda: process.stdout.close())
+        self.assertEqual(process.stdout.readline().strip(), "ready")
+        record = self.prefix / "run" / (name + ".pid")
+        manager.write_json(record, {"pid": process.pid, "start_ticks": control.process_stat(process.pid),
+                                   "executable": str(Path(f"/proc/{process.pid}/exe").resolve()), "name": name})
+        return process, record
+
+    def test_graceful_slow_child_finishes_before_wait_deadline(self):
+        source = "import signal,time,sys\ndef stop(*args):\n time.sleep(.2)\n sys.exit(0)\n"                  "signal.signal(signal.SIGTERM,stop)\nprint('ready',flush=True)\nwhile True: time.sleep(.02)"
+        process, record = self.child(source, "slow")
+        started = time.monotonic()
+        control.stop_record(record, timeout=2)
+        process.wait(timeout=2)
+        self.assertEqual(process.returncode, 0)
+        self.assertGreaterEqual(time.monotonic() - started, .15)
+        self.assertFalse(record.exists())
+
+    def test_deadline_keeps_live_child_and_record_without_sigkill(self):
+        source = "import signal,time\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\n"                  "print('ready',flush=True)\nwhile True: time.sleep(.02)"
+        process, record = self.child(source, "stuck")
+        with mock.patch.object(control.os, "kill", wraps=os.kill) as kill:
+            with self.assertRaisesRegex(ValueError, "未强制终止"):
+                control.stop_record(record, timeout=.05)
+            kill.assert_called_once_with(process.pid, signal.SIGTERM)
+        self.assertIsNone(process.poll())
+        self.assertTrue(record.exists())
+        process.kill()
+        process.wait(timeout=2)
+
+    def test_systemd_deadline_is_finite_and_plugin_runtime_must_fit(self):
+        for unit in (ROOT / "scripts/deploy/systemd").glob("*.service"):
+            with self.subTest(unit=unit.name):
+                self.assertIn("TimeoutStopSec=60", unit.read_text())
+                self.assertIn("SendSIGKILL=yes", unit.read_text())
+        with mock.patch.dict(os.environ, {"DCP_SYSTEMD_STOP_TIMEOUT_SEC": "60"}):
+            control.validate_supervisor_deadline("plugin", {"shutdown_timeout_ms": 30000})
+            with self.assertRaisesRegex(ValueError, "drop-in"):
+                control.validate_supervisor_deadline("plugin", {"shutdown_timeout_ms": 60000})
+        with mock.patch.dict(os.environ, {"DCP_SYSTEMD_STOP_TIMEOUT_SEC": "120"}):
+            control.validate_supervisor_deadline("plugin", {"shutdown_timeout_ms": 60000})
+
 
 
 if __name__ == "__main__":

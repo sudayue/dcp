@@ -111,6 +111,7 @@ int Run()
         std::cout << nlohmann::json{{"instance_name", options.instanceName},
                                     {"endpoint", options.advertiseEndpoint},
                                     {"worker_endpoint", options.workerEndpoint},
+                                    {"shutdown_timeout_ms", options.shutdownTimeout.count()},
                                     {"log_file", FLAGS_log_file}}
                          .dump()
                   << '\n';
