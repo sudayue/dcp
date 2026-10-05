@@ -228,7 +228,7 @@ JobSubmission DcpJobClient::Submit(
 }
 
 std::variant<JobSnapshot, CalculationError> DcpJobClient::Poll(
-    RemoteJobInfo& job, const ImplementationInfo& implementation, CalculationDeadline deadline
+    const RemoteJobInfo& job, const ImplementationInfo& implementation, CalculationDeadline deadline
 )
 {
     auto response = Call("GET", std::string(kJobsPath) + job.jobId, {}, {}, kMaxMetadataBytes, deadline);
@@ -262,8 +262,6 @@ std::variant<JobSnapshot, CalculationError> DcpJobClient::Poll(
                 snapshot.failure->diagnostics = failure.at("diagnostics").get<std::string>();
             }
             snapshot.state = RemoteJobState::kFailed;
-            job.state = snapshot.state;
-            job.executionMayContinue = snapshot.failure->executionMayContinue;
             return snapshot;
         }
         if (state != "succeeded") {
@@ -281,10 +279,8 @@ std::variant<JobSnapshot, CalculationError> DcpJobClient::Poll(
             return CalculationError{CalculationErrorCode::kProtocol, "DCP 成功回执的实现、实例或结果合同不一致"};
         }
         snapshot.state = RemoteJobState::kSucceeded;
-        job.state = snapshot.state;
-        job.executionMayContinue = false;
         if (body.at("result_expired").get<bool>()) {
-            return CalculationError{CalculationErrorCode::kResultExpired, "DCP 成功结果已过期"};
+            snapshot.failure = CalculationError{CalculationErrorCode::kResultExpired, "DCP 成功结果已过期"};
         }
         return snapshot;
     } catch (const Json::exception&) {

@@ -1,39 +1,24 @@
 # acoustic SDK 实现
 
-公开消费者只需包含 `dcp/acoustic/AcousticClient.h`，链接安装包导出的 `dcp::acoustic` 动态库目标。
-公开头、类型定义、导出符号及安装合同不暴露内部准备、消息、环境或求解目标。
-SDK 不链接本地求解器；所有计算通过正式 HTTP v2 Job 进入独立声场插件。
-公开 API、安装消费和生命周期见 [SDK 手册](../../../docs/acoustic-sdk.md)。
+SDK 3.0 只协调一次完整计算：公开请求适配、按业务计划展开任务、调用准备、提交 HTTP v2 Job、窗口与期限、回执槽位、失败收敛和公开结果装配。
+公开消费者包含 `dcp/acoustic/AcousticClient.h`，使用 `find_package(DcpAcoustic 3 REQUIRED)` 和 `dcp::acoustic`。
+公开纯值头及共享 DatasetSelection 随 SDK 安装，Reader、协议和求解器内部头不安装。详见 [SDK 手册](../../../docs/acoustic-sdk.md)。
 
-`Calculate` 阻塞且回调在调用线程；同对象并发和回调重入拒绝，不创建 SDK 后台线程。
-输入准备、编码、派发窗口与最终输出各有预算；失败停止新增派发并收敛已知在途，不重试计算。
+`AcousticClient` 拥有配置、跨调用 Reader 缓存和并发准入；`CalculationSession` 拥有稳定只读的 CalculationPlan、期限、发布、窗口、任务状态、槽位、计数与完成权。
+`Calculate` 阻塞，回调在调用线程执行；同对象并发与回调重入返回 Busy，返回后无回调。失败停止新增派发，在剩余期限内收敛已知在途，不重试。
 
-## 单次计算状态
+## 业务调用边界
 
-`AcousticClient` 拥有跨调用环境缓存和并发准入。实现内的 `CalculationSession` 借用本次请求、配置、
-读取器和回调，唯一拥有角色计划、期限、精确发布、准备结果、派发窗口、轻量预期合同、回执槽位和首个失败。
-`Run` 完成前收敛已知在途任务，返回后不产生用户回调。
+会话消费声学模块的 `PlanCalculation`，不决定角色策略。`AcousticEnvironmentPreparer::Create(reader, environment, plan)` 借用稳定 Reader、环境选择和计划；准备对象先于计划销毁。
+准备按方位惰性建立自有 `PreparedSection`，一次检查全部角色与阵元并缓存有效标量。每方位环境只准备一次，各角色同步借用编码，最后一角色编码后释放。
+会话只更新当前角色源深度，用缓存合同构造预期物理结果；发送插件的参数仍是原请求与补齐默认值，避免重复规范化。
 
-`PlanTasks(request)` 在读取文件前校验请求，一次确定 Single/ACT/MIX 的角色、源深度和观测策略。
-`TaskPlan` 只保留所有方位共用的有序角色与方位数量，不提前准备环境，也不展开复制角色数据。
-准备、编码、派发和进度计数均消费计划；ACT/MIX 都按发射、接收顺序生成任务，保留重复方位下标。
-读取所选声速覆盖深度后，会话调用 `CheckResultBudget` 检查所有角色结果及四份下载解码预留，
-成功后才建立网络客户端并冻结精确发布。
+`DcpJobClient::Poll` 借用 const Job，返回完整有效快照或错误。会话先统一更新任务状态再处理结果；解析失败不半更新。结果过期与下载失败保留 Succeeded，不声称算法仍在执行。
+`AcceptSectionResult` 校验任务身份和重复回执，再调用声学模块 `CheckSectionResult`；失败不占用或覆盖槽位。
+`AssembleResults` 检查槽位完整性并按计划顺序调用 `ComposeSection`，不实现物理参数比较与数值平均。
 
-## 准备与回执
+## 容量与依赖
 
-`Preparation/AcousticEnvironmentPreparer::Prepare(request, sectionIndex, plan)` 按方位惰性读取一份物理环境。
-它使用计划中的全部角色深度和观测策略，处理尾部填补、水深、网格点数与默认箱体；垂直阵仍强制相干。
-准备结果包含自有 `SectionInput` 与 `PreparationRecord`，读取模块的数组在此移动到声学数值容器。
-
-会话私有 `PrepareSubmission` 完成身份关联、共享输入合同检查、轻量预期结果、编码和结果预算。
-ACT/MIX 编码时只更新角色源深度，两次同步借用同一份环境；最后一个角色编码后释放该方位的准备结果。
-派发后只保留身份、源参数、压缩网格、有效参数与来源告警，不保留环境矩阵。
-
-每个已规划任务有一个会话拥有的回执槽位。下载前检查预算，`AcceptSectionResult` 校验身份、物理参数、
-实际轴、有效参数和准备记录并拒绝重复接收；失败不覆盖槽位或增加完成计数。
-会话直接移动固定槽位给 `AssembleResults`，不创建中间结果列表或再次归位。解码层维护结构与维度，
-接收层维护单结果关联；汇总层只检查槽位完整性与双源实际坐标、物理输入及来源的配对条件，再按原顺序逐点平均。
-这些私有函数不持有跨调用状态，也不另建计算生命周期对象。
-
-`dcp_acoustic_preparation` 依赖环境读取与纯数值合同；SDK 通过独立 `dcp_acoustic_codec` 使用 v1 业务消息。
+准备模块只估计单角色物理字节数；`SessionBudget.h` 集中维护六份输入、任务数加四份结果、每份 32 KiB 的现有预留。
+输入检查发生在准备完成后，这些预留不是 RSS 或准备阶段分配前硬限制。
+SDK 链接 preparation、contract、codec 和 HTTP，禁止本地 solver。角色、填补、观测和平均规则均在声学业务模块维护。

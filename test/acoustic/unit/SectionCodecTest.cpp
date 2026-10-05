@@ -44,17 +44,17 @@ SectionResultMessage ExampleResult()
     result.identity.sectionIndex = task.identity.sectionIndex;
     result.identity.sourceRole = task.identity.sourceRole;
     result.identity.bearingDeg = task.identity.bearingDeg;
-    result.frequencyHz = task.input.frequencyHz;
-    result.sourceDepthM = task.input.sourceDepthM;
-    result.field.rangeM = {0.0, 283.5, 567.0};
-    result.field.depthM = {0.0, 500.0};
-    result.field.tlDb = {std::nextafter(55.123456789, 60.0), 70.0, 80.0, 60.0, 55.0, 100.0};
-    result.field.minTlDb = 55.0;
-    result.field.displayMinTlDb = 10.0;
-    result.field.effectiveParameters = task.input.solver;
-    result.preparation.provenance = task.preparation.provenance;
-    result.preparation.preparationRule = task.preparation.preparationRule;
-    result.preparation.warnings = task.preparation.warnings;
+    result.output.frequencyHz = task.input.frequencyHz;
+    result.output.sourceDepthM = task.input.sourceDepthM;
+    result.output.field.rangeM = {0.0, 283.5, 567.0};
+    result.output.field.depthM = {0.0, 500.0};
+    result.output.field.tlDb = {std::nextafter(55.123456789, 60.0), 70.0, 80.0, 60.0, 55.0, 100.0};
+    result.output.field.minTlDb = 55.0;
+    result.output.field.displayMinTlDb = 10.0;
+    result.output.field.effectiveParameters = task.input.solver;
+    result.output.preparation.provenance = task.preparation.provenance;
+    result.output.preparation.preparationRule = task.preparation.preparationRule;
+    result.output.preparation.warnings = task.preparation.warnings;
     return result;
 }
 std::variant<std::string, SectionCodecFailure> EncodeExampleTask()
@@ -108,13 +108,13 @@ TEST(SectionCodecTest, KeepsAllDoubleValuesAndActualAxesWithoutJsonConversion)
     const auto decoded = SectionCodec::DecodeResult(std::get<std::string>(encoded));
     ASSERT_TRUE(std::holds_alternative<SectionResultMessage>(decoded));
     const auto& output = std::get<SectionResultMessage>(decoded);
-    EXPECT_EQ(output.field.tlDb, result.field.tlDb);
-    EXPECT_EQ(output.field.rangeM, result.field.rangeM);
-    EXPECT_EQ(output.field.depthM, result.field.depthM);
+    EXPECT_EQ(output.output.field.tlDb, result.output.field.tlDb);
+    EXPECT_EQ(output.output.field.rangeM, result.output.field.rangeM);
+    EXPECT_EQ(output.output.field.depthM, result.output.field.depthM);
     EXPECT_EQ(output.identity.sourceRole, SourceRole::kTransmit);
-    EXPECT_DOUBLE_EQ(output.field.minTlDb, result.field.minTlDb);
-    EXPECT_DOUBLE_EQ(output.field.displayMinTlDb, result.field.displayMinTlDb);
-    EXPECT_EQ(output.preparation.warnings, result.preparation.warnings);
+    EXPECT_DOUBLE_EQ(output.output.field.minTlDb, result.output.field.minTlDb);
+    EXPECT_DOUBLE_EQ(output.output.field.displayMinTlDb, result.output.field.displayMinTlDb);
+    EXPECT_EQ(output.output.preparation.warnings, result.output.preparation.warnings);
 }
 TEST(SectionCodecTest, RejectsUnknownVersionTruncationMissingFieldsAndEnum)
 {
@@ -152,10 +152,10 @@ TEST(SectionCodecTest, RejectsIncorrectDimensionsStatisticsControlsAndOversizedF
         SectionCodec::EncodeTask(task.identity, task.preparation, task.input)
     ));
     auto result = ExampleResult();
-    result.field.minTlDb = 54.0;
+    result.output.field.minTlDb = 54.0;
     EXPECT_TRUE(std::holds_alternative<SectionCodecFailure>(SectionCodec::EncodeResult(result)));
     result = ExampleResult();
-    result.field.tlDb[1] = std::numeric_limits<double>::quiet_NaN();
+    result.output.field.tlDb[1] = std::numeric_limits<double>::quiet_NaN();
     EXPECT_TRUE(std::holds_alternative<SectionCodecFailure>(SectionCodec::EncodeResult(result)));
     const std::string tooLarge(kMaxSectionMessageBytes + 1, 'x');
     EXPECT_TRUE(std::holds_alternative<SectionCodecFailure>(SectionCodec::DecodeResult(tooLarge)));
@@ -168,7 +168,7 @@ TEST(SectionCodecTest, RejectsExcessiveAndMalformedWarningsOnBothBusinessFrames)
         SectionCodec::EncodeTask(task.identity, task.preparation, task.input)
     ));
     auto result = ExampleResult();
-    result.preparation.warnings = {std::string(257, 'x')};
+    result.output.preparation.warnings = {std::string(257, 'x')};
     EXPECT_TRUE(std::holds_alternative<SectionCodecFailure>(SectionCodec::EncodeResult(result)));
     const auto encoded = SectionCodec::EncodeResult(ExampleResult());
     ASSERT_TRUE(std::holds_alternative<std::string>(encoded));

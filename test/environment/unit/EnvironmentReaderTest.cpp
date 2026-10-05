@@ -46,30 +46,63 @@ TEST(EnvironmentReaderTest, NormalizesNativeLayoutsAndRejectsInvalidSelections)
           ExpectedLayout{DatasetLayout::kWoaTemperature, "temperature.celsius", "t_an"},
           ExpectedLayout{DatasetLayout::kWoaSalinity, "salinity.practical", "s_an"}}) {
         DatasetSelection selection;
-        selection.layout = expected.layout;
         selection.path = "/source.nc";
         selection.datasetId = "native-source";
-        const auto outcome = MakeDatasetSpec(selection);
+        const auto outcome = MakeDatasetSpec(expected.layout, selection);
         ASSERT_TRUE(std::holds_alternative<DatasetSpec>(outcome));
         const auto& spec = std::get<DatasetSpec>(outcome);
         EXPECT_EQ(spec.quantity, expected.quantity);
         EXPECT_EQ(spec.valueVariable, expected.variable);
-        EXPECT_EQ(spec.selection.layout, expected.layout);
+        EXPECT_EQ(spec.layout, expected.layout);
     }
     DatasetSelection invalid;
     invalid.path = "/source.nc";
     invalid.datasetId = "native-source";
     // 故意构造合同外枚举，验证输入边界拒绝未知布局。
     // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
-    invalid.layout = static_cast<DatasetLayout>(999);
-    auto outcome = MakeDatasetSpec(invalid);
+    auto outcome = MakeDatasetSpec(static_cast<DatasetLayout>(999), invalid);
     ASSERT_TRUE(std::holds_alternative<EnvironmentReadFailure>(outcome));
     EXPECT_EQ(std::get<EnvironmentReadFailure>(outcome).code, EnvironmentReadCode::kInvalidInput);
-    invalid.layout = DatasetLayout::kGebco;
     invalid.longitudeVariable.clear();
-    outcome = MakeDatasetSpec(invalid);
+    outcome = MakeDatasetSpec(DatasetLayout::kGebco, invalid);
     ASSERT_TRUE(std::holds_alternative<EnvironmentReadFailure>(outcome));
     EXPECT_EQ(std::get<EnvironmentReadFailure>(outcome).code, EnvironmentReadCode::kInvalidInput);
+}
+
+TEST(EnvironmentReaderTest, SharedSelectionOwnsEveryCustomField)
+{
+    DatasetSelection selection;
+    selection.path = "/owned/source.nc";
+    selection.datasetId = "custom";
+    selection.valueVariable = "custom_value";
+    selection.longitudeVariable = "longitude";
+    selection.latitudeVariable = "latitude";
+    selection.depthVariable = "level";
+    selection.timeVariable = "record";
+    selection.timeIndex = 7;
+    const auto spec = std::get<DatasetSpec>(MakeDatasetSpec(DatasetLayout::kWoaTemperature, selection));
+    selection = {};
+    EXPECT_EQ(spec.selection.path, "/owned/source.nc");
+    EXPECT_EQ(spec.selection.datasetId, "custom");
+    EXPECT_EQ(spec.valueVariable, "custom_value");
+    EXPECT_EQ(spec.selection.longitudeVariable, "longitude");
+    EXPECT_EQ(spec.selection.latitudeVariable, "latitude");
+    EXPECT_EQ(spec.selection.depthVariable, "level");
+    EXPECT_EQ(spec.selection.timeVariable, "record");
+    EXPECT_EQ(spec.selection.timeIndex, 7U);
+}
+TEST(EnvironmentReaderTest, CacheSeparatesWoaLayoutsForSameFileAndVariable)
+{
+    NetcdfFixture fixture(DatasetLayout::kWoaSalinity);
+    EnvironmentReader reader;
+    auto salinity = fixture.Spec();
+    salinity.selection.valueVariable = "s_an";
+    ASSERT_TRUE(std::holds_alternative<DatasetInfo>(reader.Inspect(salinity)));
+    auto temperature = std::get<DatasetSpec>(MakeDatasetSpec(DatasetLayout::kWoaTemperature, salinity.selection));
+    auto inspected = reader.Inspect(temperature);
+    ASSERT_TRUE(std::holds_alternative<EnvironmentReadFailure>(inspected));
+    EXPECT_EQ(std::get<EnvironmentReadFailure>(inspected).code, EnvironmentReadCode::kInvalidDataset);
+    EXPECT_TRUE(std::holds_alternative<DatasetInfo>(reader.Inspect(salinity)));
 }
 
 TEST(SectionSamplingTest, GlobalFastZeroLongitudeSelectsFirstColumnAcrossEquivalentTurns)
@@ -129,6 +162,40 @@ TEST(EnvironmentReaderTest, ReadsAll102WoaLayersAndRejectsUnavailableTime)
         const auto invalid = reader.Inspect(spec);
         ASSERT_TRUE(std::holds_alternative<EnvironmentReadFailure>(invalid));
         EXPECT_EQ(std::get<EnvironmentReadFailure>(invalid).code, EnvironmentReadCode::kInvalidInput);
+    }
+}
+
+TEST(EnvironmentReaderTest, ReadsActualNonzeroTimeIndexAcrossCachedWoaMetadata)
+{
+    EnvironmentReader reader;
+    for (const auto layout : {DatasetLayout::kWoaTemperature, DatasetLayout::kWoaSalinity}) {
+        NetcdfFixture fixture(layout, 0.0, false, dcp::test::FixtureGrid::kGlobal, 2);
+        auto spec = fixture.Spec();
+        ASSERT_TRUE(std::holds_alternative<DatasetInfo>(reader.Inspect(spec)));
+        spec.selection.timeIndex = 1;
+        const auto selected = reader.ReadSection(spec, {-90.0, 0.0, 90.0, 0.0});
+        ASSERT_TRUE(std::holds_alternative<EnvironmentReadResult>(selected));
+        const auto& result = std::get<EnvironmentReadResult>(selected);
+        EXPECT_EQ(result.provenance.timeIndex, 1U);
+        if (layout == DatasetLayout::kWoaTemperature) {
+            EXPECT_EQ(std::get<TemperatureSection>(result.field).temperatureC, std::vector<double>(102, 20.0));
+        } else {
+            EXPECT_EQ(std::get<SalinitySection>(result.field).practicalSalinity, std::vector<double>(102, 20.0));
+        }
+        spec.selection.timeIndex = 0;
+        const auto first = reader.ReadSection(spec, {-90.0, 0.0, 90.0, 0.0});
+        ASSERT_TRUE(std::holds_alternative<EnvironmentReadResult>(first));
+        if (layout == DatasetLayout::kWoaTemperature) {
+            EXPECT_EQ(
+                std::get<TemperatureSection>(std::get<EnvironmentReadResult>(first).field).temperatureC,
+                std::vector<double>(102, 10.0)
+            );
+        } else {
+            EXPECT_EQ(
+                std::get<SalinitySection>(std::get<EnvironmentReadResult>(first).field).practicalSalinity,
+                std::vector<double>(102, 10.0)
+            );
+        }
     }
 }
 
@@ -194,10 +261,9 @@ TEST(EnvironmentReaderTest, InspectsAndReadsLocalWindowsFromFourRepositoryDatase
             GTEST_SKIP() << "大型环境数据未配置";
         }
         DatasetSelection options;
-        options.layout = layout;
         options.path = (root / name).string();
         options.datasetId = name;
-        const auto spec = std::get<DatasetSpec>(MakeDatasetSpec(options));
+        const auto spec = std::get<DatasetSpec>(MakeDatasetSpec(layout, options));
         const auto info = reader.Inspect(spec);
         ASSERT_TRUE(std::holds_alternative<DatasetInfo>(info))
             << (std::get_if<EnvironmentReadFailure>(&info) ? std::get<EnvironmentReadFailure>(info).message : name);

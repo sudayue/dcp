@@ -214,7 +214,8 @@ Worker 内存 PluginDirectory 是活实例/租约权威，Master 根据活 Worke
 
 ## 6. 声场 SDK
 
-仅导出 C++17 `dcp::acoustic`；SDK 在调用方进程读取环境与汇总，所有 TL 求解通过 DCP。
+使用 `find_package(DcpAcoustic 3 REQUIRED)`，安装 libdcp_acoustic.so.3 和 DCP_ACOUSTIC_3。
+请求使用互斥源 variant，不保留旧接口；HTTP v2 与声学 protobuf v1 保持。仅导出 C++17 `dcp::acoustic`；SDK 在调用方进程读取环境与汇总，所有 TL 求解通过 DCP。
 公开头不含 protobuf、Eigen、NetCDF 或 brpc。详细请求、返回、并发、错误和预算见 [SDK 手册](acoustic-sdk.md)。
 内部 modules/environment 与 modules/acoustic 可以由明确消费者链接，首期没有独立环境或求解 SDK 安装承诺。
 
@@ -226,7 +227,7 @@ Worker 内存 PluginDirectory 是活实例/租约权威，Master 根据活 Worke
 `std::bad_alloc` 仍由插件运行时异常边界处理。
 
 `dcp_acoustic_contract` 为纯数值值类型及共享输入规则，`dcp_acoustic_solver` 为私有引擎实现，
-`dcp_acoustic_codec` 为 common/Protocol/Acoustic 的业务消息编解码，`dcp_acoustic_preparation` 为 SDK 环境准备。
+`dcp_acoustic_codec` 为 common/Protocol/Acoustic 的业务消息编解码，`dcp_acoustic_preparation` 为声学业务准备，纯业务计划和合成属于 `dcp_acoustic_contract`。
 任务频率/源深度在 C++ 中仅由 SectionInput 持有；结果消息保留相应请求标量与独立 SectionField。
 v1 protobuf 的字段编号、含义、operation 和 schema 均保持不变。
 
@@ -241,7 +242,7 @@ v1 protobuf 的字段编号、含义、operation 和 schema 均保持不变。
 ./scripts/build/package.sh sdk acoustic release
 ```
 
-产物位于 build/dist，形如 `dcp-plugin-acoustic-tl-2.2.0-linux-x86_64-release.tar.gz`，
+产物位于 build/dist，形如 `dcp-plugin-acoustic-tl-3.0.0-linux-x86_64-release.tar.gz`，
 其他前缀为 dcp-distributed/dcp-standalone/dcp-plugin-model/dcp-acoustic-sdk。
 包记录目标架构、C++ ABI、最低 glibc/GLIBCXX/CXXABI、文件摘要及相对链接；不携带用户环境数据。
 运行依赖闭包放在组件私有 lib 中，相对 RPATH 不要求配置全局 LD_LIBRARY_PATH。

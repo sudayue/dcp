@@ -3,7 +3,7 @@
 
 #include <vector>
 
-#include "dcp/acoustic/EnvironmentOptions.h"
+#include "dcp/acoustic/MediumTypes.h"
 
 namespace dcp::acoustic {
 /** @brief 自有声速场；空距离轴表示一维剖面，否则 speedMps 按深度主序排列。 */

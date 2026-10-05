@@ -3,7 +3,7 @@
 #include <utility>
 
 namespace dcp::environment {
-std::variant<DatasetSpec, EnvironmentReadFailure> MakeDatasetSpec(DatasetSelection options)
+std::variant<DatasetSpec, EnvironmentReadFailure> MakeDatasetSpec(DatasetLayout layout, DatasetSelection options)
 {
     if (options.path.empty() || options.path.size() > 4096 || options.path.find('\0') != std::string::npos ||
         options.datasetId.empty() || options.datasetId.size() > 256 ||
@@ -12,7 +12,7 @@ std::variant<DatasetSpec, EnvironmentReadFailure> MakeDatasetSpec(DatasetSelecti
     }
     std::string quantity;
     std::string variable;
-    switch (options.layout) {
+    switch (layout) {
         case DatasetLayout::kGebco:
             quantity = "elevation.m";
             variable = "elevation";
@@ -42,6 +42,6 @@ std::variant<DatasetSpec, EnvironmentReadFailure> MakeDatasetSpec(DatasetSelecti
             return EnvironmentReadFailure{EnvironmentReadCode::kInvalidInput, "数据变量名无效"};
         }
     }
-    return DatasetSpec{std::move(options), std::move(quantity), std::move(variable)};
+    return DatasetSpec{layout, std::move(options), std::move(quantity), std::move(variable)};
 }
 }  // namespace dcp::environment

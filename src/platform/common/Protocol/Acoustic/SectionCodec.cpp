@@ -533,12 +533,14 @@ std::variant<SectionTaskMessage, SectionCodecFailure> SectionCodec::DecodeTask(s
 std::variant<std::string, SectionCodecFailure> SectionCodec::EncodeResult(const SectionResultMessage& message)
 {
     try {
-        const auto& result = message.field;
-        const auto& preparation = message.preparation;
+        const auto& result = message.output.field;
+        const auto& preparation = message.output.preparation;
         CheckResult(result, preparation);
         wire::SectionResult output;
         output.set_protocol_version(kSectionProtocolVersion);
-        WriteIdentity(message.identity, message.frequencyHz, message.sourceDepthM, output.mutable_identity());
+        WriteIdentity(
+            message.identity, message.output.frequencyHz, message.output.sourceDepthM, output.mutable_identity()
+        );
         WriteArray(result.rangeM, output.mutable_range_m());
         WriteArray(result.depthM, output.mutable_depth_m());
         WriteArray(result.tlDb, output.mutable_tl_db(), kMaxSectionGridCells);
@@ -565,9 +567,9 @@ std::variant<SectionResultMessage, SectionCodecFailure> SectionCodec::DecodeResu
             throw std::invalid_argument("声场结果缺少实际求解参数");
         }
         SectionResultMessage message;
-        auto& result = message.field;
-        auto& preparation = message.preparation;
-        ReadIdentity(input.identity(), message.identity, message.frequencyHz, message.sourceDepthM);
+        auto& result = message.output.field;
+        auto& preparation = message.output.preparation;
+        ReadIdentity(input.identity(), message.identity, message.output.frequencyHz, message.output.sourceDepthM);
         result.rangeM = ReadArray(input.range_m());
         result.depthM = ReadArray(input.depth_m());
         result.tlDb = ReadArray(input.tl_db(), kMaxSectionGridCells);

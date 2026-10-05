@@ -36,8 +36,8 @@ TEST(AcousticTlExecutorTest, ComputesExactReferenceAndReturnsBinaryBusinessSchem
     const auto decoded = SectionCodec::DecodeResult(result.ResultData());
     ASSERT_TRUE(std::holds_alternative<SectionResultMessage>(decoded));
     const auto& output = std::get<SectionResultMessage>(decoded);
-    EXPECT_EQ(output.field.tlDb, reference.at("expected").at("tlDb").get<std::vector<double>>());
-    EXPECT_EQ(output.field.rangeM, reference.at("expected").at("rangeM").get<std::vector<double>>());
+    EXPECT_EQ(output.output.field.tlDb, reference.at("expected").at("tlDb").get<std::vector<double>>());
+    EXPECT_EQ(output.output.field.rangeM, reference.at("expected").at("rangeM").get<std::vector<double>>());
     plugin::PluginExecutionContext limited;
     limited.maxResultBytes = 1;
     EXPECT_EQ(executor.Execute(request, limited).Code(), ExecutionCode::kInvalidArgument);

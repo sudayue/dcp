@@ -49,8 +49,8 @@ ExecutionOutcome AcousticTlExecutor::Execute(const ExecutionRequest& request, co
         return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, failure->message);
     }
     acoustic::SectionResultMessage result{
-        std::move(task.identity), std::move(task.preparation), frequencyHz, sourceDepthM,
-        std::get<acoustic::SectionField>(std::move(solved))
+        std::move(task.identity),
+        {frequencyHz, sourceDepthM, std::get<acoustic::SectionField>(std::move(solved)), std::move(task.preparation)}
     };
     auto encoded = acoustic::SectionCodec::EncodeResult(result);
     if (const auto* failure = std::get_if<acoustic::SectionCodecFailure>(&encoded)) {

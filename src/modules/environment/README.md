@@ -1,13 +1,14 @@
 # environment — 环境数据
 
-DatasetLayout、DatasetSelection 和 SourceRecord 是环境模块自有类型；DatasetSpec 建立路径、布局、变量和时间选择的有效值；EnvironmentReader 隐藏 NetCDF 句柄、
+DatasetLayout 和 SourceRecord 是环境模块内部类型；DatasetSelection 是 include/dcp/environment 中的共享纯值选择，不含 layout。DatasetSpec 建立路径、布局、变量和时间选择的有效值；EnvironmentReader 隐藏 NetCDF 句柄、
 维度/属性、局部读取、文件身份和有界元数据缓存。SectionSampling 负责纯数值地理采样。
 
 四种显式布局为 GEBCO elevation、直接声速 sp_array、WOA t_an 和 s_an。
 缺测/缩放按存储属性处理，使用动态层数而非静态数组；实际 WOA 102 层经过消费者验证。
 NetCDF API 访问串行化，各对象拥有自己的缓存；替换文件触发失效。默认填充值覆盖全部允许的数值类型，在缩放前识别；坐标轴与业务变量维度必须一一对应。
-声速观测和传播环境转换位于 SDK 的 src/sdk/acoustic/Preparation，避免环境模块承担声学角色选择。
-SDK 的 MakeEnvironmentDatasetSpec 显式转换每个公开枚举和选择字段；来源记录由 SDK 增补实际观测标志。
+声速观测和传播环境转换位于 src/modules/acoustic/Preparation，环境模块不承担声学角色选择。
+MakeDatasetSpec(layout, selection) 显式建立规格；元数据、维度、单位、WOA 时间和输出均消费 spec.layout。
+缓存键仍包含 layout，不能跨布局复用同文件同变量的元数据。来源记录由声学准备增补实际观测标志。
 环境模块不包含或链接公开声学类型、SDK、声场协议和求解实现。环境测试及 NetcdfFixture 工具使用原生环境选择；
 依赖门禁同时检查直接/传递目标和实际编译头闭包，缺少必需编译证据时失败。
 

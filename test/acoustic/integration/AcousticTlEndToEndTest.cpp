@@ -28,11 +28,11 @@
 
 #include "Identity/Uuid.h"
 #include "PortUtils.h"
-#include "Preparation/AcousticEnvironmentPreparer.h"
 #include "Protocol/Acoustic/SectionCodec.h"
-#include "TaskPlanner.h"
+#include "acoustic/CalculationPlan.h"
 #include "acoustic/EnvironmentTestSupport.h"
 #include "acoustic/MessageTestSupport.h"
+#include "acoustic/Preparation/AcousticEnvironmentPreparer.h"
 #include "acoustic/TlSolver.h"
 #include "dcp/acoustic/AcousticClient.h"
 #include "master/App/MasterApp.h"
@@ -286,9 +286,9 @@ TEST_F(AcousticTlEndToEndTest, FormalHttpTwoRpcHopsReturnExactOriginalTlAndActua
     ASSERT_TRUE(std::holds_alternative<SectionResultMessage>(result));
     const auto& section = std::get<SectionResultMessage>(result);
     EXPECT_EQ(section.identity.taskId, task.identity.taskId);
-    EXPECT_EQ(section.field.tlDb, m_reference.at("expected").at("tlDb").get<std::vector<double>>());
-    EXPECT_EQ(section.field.rangeM, m_reference.at("expected").at("rangeM").get<std::vector<double>>());
-    EXPECT_EQ(section.field.depthM, m_reference.at("expected").at("depthM").get<std::vector<double>>());
+    EXPECT_EQ(section.output.field.tlDb, m_reference.at("expected").at("tlDb").get<std::vector<double>>());
+    EXPECT_EQ(section.output.field.rangeM, m_reference.at("expected").at("rangeM").get<std::vector<double>>());
+    EXPECT_EQ(section.output.field.depthM, m_reference.at("expected").at("depthM").get<std::vector<double>>());
     EXPECT_FALSE(output.terminal.contains("result"));
 }
 TEST_F(AcousticTlEndToEndTest, PchipRequestsKeepPluginAliveForSubsequentOrdinaryCalculation)
@@ -308,7 +308,7 @@ TEST_F(AcousticTlEndToEndTest, PchipRequestsKeepPluginAliveForSubsequentOrdinary
         ASSERT_EQ(output.response.status, 200);
         const auto decoded = SectionCodec::DecodeResult(output.response.body);
         ASSERT_TRUE(std::holds_alternative<SectionResultMessage>(decoded));
-        const auto& field = std::get<SectionResultMessage>(decoded).field;
+        const auto& field = std::get<SectionResultMessage>(decoded).output.field;
         EXPECT_EQ(field.effectiveParameters.soundSpeedInterpolation, SoundSpeedInterpolation::kPchip);
         EXPECT_TRUE(std::all_of(field.tlDb.begin(), field.tlDb.end(), [](double value) { return std::isfinite(value); })
         );
@@ -350,7 +350,10 @@ TEST_F(AcousticTlEndToEndTest, MultipleActualPluginProcessesPreserveOutOfOrderSe
     ASSERT_TRUE(std::holds_alternative<SectionResultMessage>(decodedB));
     EXPECT_EQ(std::get<SectionResultMessage>(decodedA).identity.sectionIndex, 1U);
     EXPECT_EQ(std::get<SectionResultMessage>(decodedB).identity.sectionIndex, 2U);
-    EXPECT_EQ(std::get<SectionResultMessage>(decodedA).field.tlDb, std::get<SectionResultMessage>(decodedB).field.tlDb);
+    EXPECT_EQ(
+        std::get<SectionResultMessage>(decodedA).output.field.tlDb,
+        std::get<SectionResultMessage>(decodedB).output.field.tlDb
+    );
     EXPECT_NE(
         a.response.get_header_value("DCP-Plugin-Instance-Id"), b.response.get_header_value("DCP-Plugin-Instance-Id")
     );
@@ -360,17 +363,15 @@ TlRequest RealSdkRequest()
 {
     const std::filesystem::path root(DCP_ENVIRONMENT_DATA_DIRECTORY);
     TlRequest request;
-    request.longitudeDeg = 150.0;
-    request.latitudeDeg = 30.0;
-    request.frequencyHz = 500.0;
-    request.sourceDepthM = 100.0;
-    request.transmitDepthM = 100.0;
-    request.receiveDepthM = 150.0;
-    request.bearingsDeg = {90.0, 0.0, 90.0};
-    request.maxRangeM = 5000.0;
-    request.rangeStepM = 500.0;
-    request.depthStepM = 200.0;
-    request.solver.rayCount = 31;
+    request.calculation.longitudeDeg = 150.0;
+    request.calculation.latitudeDeg = 30.0;
+    request.calculation.frequencyHz = 500.0;
+    request.calculation.sources = dcp::acoustic::SingleSource{100.0};
+    request.calculation.bearingsDeg = {90.0, 0.0, 90.0};
+    request.calculation.maxRangeM = 5000.0;
+    request.calculation.rangeStepM = 500.0;
+    request.calculation.depthStepM = 200.0;
+    request.calculation.solver.rayCount = 31;
     request.environment.soundSpeed.path = (root / "sp_1.nc").string();
     request.environment.soundSpeed.datasetId = "direct-sp-1";
     request.environment.bathymetry.path = (root / "GEBCO_2026.nc").string();
@@ -387,12 +388,15 @@ TlRequest SyntheticSdkRequest(const dcp::test::AcousticEnvironmentFixture& envir
 SectionField LocalSection(const TlRequest& request, std::size_t index, double depth)
 {
     environment::EnvironmentReader reader;
-    AcousticEnvironmentPreparer preparer(reader);
-    auto planned = PlanTasks(request);
-    if (const auto* failure = std::get_if<CalculationError>(&planned)) {
+    auto planned = PlanCalculation(request.calculation);
+    if (const auto* failure = std::get_if<InputFailure>(&planned)) {
         throw std::runtime_error(failure->message);
     }
-    auto preparation = preparer.Prepare(request, index, std::get<TaskPlan>(planned));
+    auto created = AcousticEnvironmentPreparer::Create(reader, request.environment, std::get<CalculationPlan>(planned));
+    if (const auto* failure = std::get_if<PreparationFailure>(&created)) {
+        throw std::runtime_error(failure->message);
+    }
+    auto preparation = std::get<AcousticEnvironmentPreparer>(created).Prepare(request.calculation.bearingsDeg[index]);
     if (const auto* failure = std::get_if<PreparationFailure>(&preparation)) {
         throw std::runtime_error(failure->message);
     }
@@ -434,8 +438,9 @@ TEST_F(AcousticTlEndToEndTest, SdkUsesFormalJobsAndReturnsOwnedResultsInRequeste
     EXPECT_EQ(result.implementation.packageDigest, m_descriptor.packageDigest);
     ASSERT_EQ(result.sections.size(), 3U);
     for (std::size_t index = 0; index < result.sections.size(); ++index) {
-        const auto reference = LocalSection(request, index, request.sourceDepthM);
-        EXPECT_EQ(result.sections[index].bearingDeg, request.bearingsDeg[index]);
+        const auto reference =
+            LocalSection(request, index, std::get<SingleSource>(request.calculation.sources).sourceDepthM);
+        EXPECT_EQ(result.sections[index].bearingDeg, request.calculation.bearingsDeg[index]);
         EXPECT_EQ(result.sections[index].tlDb, reference.tlDb);
         EXPECT_EQ(result.sections[index].rangeM, reference.rangeM);
         EXPECT_EQ(result.sections[index].depthM, reference.depthM);
@@ -451,8 +456,8 @@ TEST_F(AcousticTlEndToEndTest, SdkSingleLeavesObservationUnusedAndReportsPrepara
 {
     dcp::test::AcousticEnvironmentFixture environment;
     auto request = SyntheticSdkRequest(environment);
-    request.bearingsDeg.resize(1);
-    const auto reference = LocalSection(request, 0, request.sourceDepthM);
+    request.calculation.bearingsDeg.resize(1);
+    const auto reference = LocalSection(request, 0, std::get<SingleSource>(request.calculation.sources).sourceDepthM);
     request.environment.observation = SoundSpeedObservation{{0.0, 100.0, 200.0}, {1480.0, 1490.0, 1500.0}, 3000.0, 0.7};
     // 单源不使用该观测；超过观测支持数量也不应触发复制、校验或修正。
     request.environment.observation->speedMps.assign(65537, 1480.0);
@@ -473,10 +478,10 @@ TEST_F(AcousticTlEndToEndTest, IndependentSdkObjectsCalculateConcurrentlyWithOwn
 {
     dcp::test::AcousticEnvironmentFixture environment;
     auto first = SyntheticSdkRequest(environment);
-    first.bearingsDeg.resize(1);
+    first.calculation.bearingsDeg.resize(1);
     auto second = first;
-    second.frequencyHz = 600.0;
-    second.sourceDepthM += 100.0;
+    second.calculation.frequencyHz = 600.0;
+    std::get<SingleSource>(second.calculation.sources).sourceDepthM += 100.0;
     ClientOptions options;
     options.endpoint = "http://127.0.0.1:" + std::to_string(m_httpPort);
     options.maxInFlight = 1;
@@ -507,10 +512,16 @@ TEST_F(AcousticTlEndToEndTest, IndependentSdkObjectsCalculateConcurrentlyWithOwn
     const auto& secondResult = std::get<TlResult>(secondOutput.first);
     ASSERT_EQ(firstResult.sections.size(), 1U);
     ASSERT_EQ(secondResult.sections.size(), 1U);
-    EXPECT_EQ(firstResult.sections.front().tlDb, LocalSection(first, 0, first.sourceDepthM).tlDb);
-    EXPECT_EQ(secondResult.sections.front().tlDb, LocalSection(second, 0, second.sourceDepthM).tlDb);
-    EXPECT_EQ(firstResult.sections.front().frequencyHz, first.frequencyHz);
-    EXPECT_EQ(secondResult.sections.front().frequencyHz, second.frequencyHz);
+    EXPECT_EQ(
+        firstResult.sections.front().tlDb,
+        LocalSection(first, 0, std::get<SingleSource>(first.calculation.sources).sourceDepthM).tlDb
+    );
+    EXPECT_EQ(
+        secondResult.sections.front().tlDb,
+        LocalSection(second, 0, std::get<SingleSource>(second.calculation.sources).sourceDepthM).tlDb
+    );
+    EXPECT_EQ(firstResult.sections.front().frequencyHz, first.calculation.frequencyHz);
+    EXPECT_EQ(secondResult.sections.front().frequencyHz, second.calculation.frequencyHz);
     EXPECT_NE(firstResult.calculationId, secondResult.calculationId);
 }
 
@@ -518,13 +529,13 @@ TEST_F(AcousticTlEndToEndTest, SdkActAndMixPreservePairingWithArrayAndObservatio
 {
     dcp::test::AcousticEnvironmentFixture environment;
     auto request = SyntheticSdkRequest(environment);
-    request.bearingsDeg = {90.0};
-    request.solver.verticalArray.enabled = true;
-    request.solver.verticalArray.elementCount = 5;
+    request.calculation.bearingsDeg = {90.0};
+    request.calculation.solver.verticalArray.enabled = true;
+    request.calculation.solver.verticalArray.elementCount = 5;
     request.environment.observation = SoundSpeedObservation{{0.0, 100.0, 200.0}, {1500.0, 1501.0, 1502.0}, 3000.0, 0.7};
-    request.mode = CalculationMode::kAct;
-    const auto transmit = LocalSection(request, 0, request.transmitDepthM);
-    const auto receive = LocalSection(request, 0, request.receiveDepthM);
+    request.calculation.sources = ActSources{100.0, 150.0};
+    const auto transmit = LocalSection(request, 0, std::get<ActSources>(request.calculation.sources).transmitDepthM);
+    const auto receive = LocalSection(request, 0, std::get<ActSources>(request.calculation.sources).receiveDepthM);
     std::vector<double> expected(transmit.tlDb.size());
     for (std::size_t index = 0; index < expected.size(); ++index) {
         expected[index] = (transmit.tlDb[index] + receive.tlDb[index]) / 2.0;
@@ -533,7 +544,11 @@ TEST_F(AcousticTlEndToEndTest, SdkActAndMixPreservePairingWithArrayAndObservatio
     options.endpoint = "http://127.0.0.1:" + std::to_string(m_httpPort);
     AcousticClient client(options);
     for (auto mode : {CalculationMode::kAct, CalculationMode::kMix}) {
-        request.mode = mode;
+        if (mode == CalculationMode::kAct) {
+            request.calculation.sources = ActSources{100.0, 150.0};
+        } else {
+            request.calculation.sources = MixSources{100.0, 150.0};
+        }
         const auto outcome = client.Calculate(request);
         ASSERT_TRUE(std::holds_alternative<TlResult>(outcome))
             << (std::get_if<CalculationError>(&outcome) ? std::get<CalculationError>(outcome).message : "");
@@ -568,7 +583,7 @@ TEST_F(AcousticTlEndToEndTest, SdkCallbackFailureStopsDispatchDrainsAndAllowsNex
         EXPECT_EQ(job.state, RemoteJobState::kSucceeded);
     }
     auto next = request;
-    next.bearingsDeg.resize(1);
+    next.calculation.bearingsDeg.resize(1);
     EXPECT_TRUE(std::holds_alternative<TlResult>(client.Calculate(next)));
 }
 TEST_F(AcousticTlEndToEndTest, SdkRejectsOutputBudgetAndInvalidOptionsBeforeSubmitting)
@@ -611,15 +626,13 @@ TEST_F(AcousticTlEndToEndTest, DISABLED_ReportsSdkWindowWithRealEnvironment)
         << "显式真实数据验收缺少地形文件";
     ASSERT_GT(std::filesystem::file_size(request.environment.soundSpeed.path), 0U);
     ASSERT_GT(std::filesystem::file_size(request.environment.bathymetry.path), 0U);
-    request.bearingsDeg = {30.0, 60.0, 90.0, 120.0, 150.0};
-    request.mode = CalculationMode::kAct;
-    request.transmitDepthM = 100.0;
-    request.receiveDepthM = 350.0;
-    request.maxRangeM = 20000.0;
-    request.rangeStepM = 20.0;
-    request.depthStepM = 20.0;
-    request.solver.rayCount = 31;
-    request.solver.stepM = 20.0;
+    request.calculation.bearingsDeg = {30.0, 60.0, 90.0, 120.0, 150.0};
+    request.calculation.sources = ActSources{100.0, 350.0};
+    request.calculation.maxRangeM = 20000.0;
+    request.calculation.rangeStepM = 20.0;
+    request.calculation.depthStepM = 20.0;
+    request.calculation.solver.rayCount = 31;
+    request.calculation.solver.stepM = 20.0;
     ClientOptions options;
     options.endpoint = "http://127.0.0.1:" + std::to_string(m_httpPort);
     options.maxInFlight = 4;
@@ -709,7 +722,7 @@ TEST_F(AcousticTlEndToEndTest, DISABLED_ReportsIndependentDeclaredCapacityProfil
         auto decoded = SectionCodec::DecodeResult(output.response.body);
         ASSERT_TRUE(std::holds_alternative<SectionResultMessage>(decoded));
         EXPECT_EQ(
-            std::get<SectionResultMessage>(decoded).field.tlDb.size(),
+            std::get<SectionResultMessage>(decoded).output.field.tlDb.size(),
             task.input.grid.rangeCount * task.input.grid.depthCount
         );
         const nlohmann::json report{

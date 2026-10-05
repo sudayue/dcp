@@ -34,7 +34,8 @@ class NetcdfFixture
 {
 public:
     explicit NetcdfFixture(
-        DatasetLayout layout, double shift = 0.0, bool descending = false, FixtureGrid grid = FixtureGrid::kGlobal
+        DatasetLayout layout, double shift = 0.0, bool descending = false, FixtureGrid grid = FixtureGrid::kGlobal,
+        std::size_t timeCount = 1
     )
         : m_path(std::filesystem::temp_directory_path() / ("dcp-env-" + dcp::GenerateUuidV4() + ".nc"))
         , m_layout(layout)
@@ -62,7 +63,7 @@ public:
             const auto longitudeVariable = Axis("lon", longitude.size());
             const auto latitudeVariable = Axis("lat", latitude.size());
             const auto depthVariable = Axis("depth", depth.size());
-            const auto timeVariable = Axis("time", 1);
+            const auto timeVariable = Axis("time", timeCount);
             std::vector<int> dimensions = {m_dimensions[0], m_dimensions[1]};
             std::string variable = "elevation";
             std::string units = "m";
@@ -93,13 +94,29 @@ public:
             NcCheck(nc_put_var_double(m_file, longitudeVariable, longitude.data()));
             NcCheck(nc_put_var_double(m_file, latitudeVariable, latitude.data()));
             NcCheck(nc_put_var_double(m_file, depthVariable, depth.data()));
-            const double time = 0.0;
-            NcCheck(nc_put_var_double(m_file, timeVariable, &time));
+            std::vector<double> times(timeCount);
+            for (std::size_t index = 0; index < timeCount; ++index) {
+                times[index] = static_cast<double>(index);
+            }
+            NcCheck(nc_put_var_double(m_file, timeVariable, times.data()));
             std::size_t count = longitude.size() * latitude.size();
             if (layout != DatasetLayout::kGebco) {
                 count *= depthCount;
             }
+            if (timed) {
+                count *= timeCount;
+            }
             std::vector<short> values(count, layout == DatasetLayout::kDirectSoundSpeed ? 1000 : 20);
+            if (timed) {
+                const auto columns = longitude.size() * latitude.size();
+                for (std::size_t depthIndex = 0; depthIndex < depthCount; ++depthIndex) {
+                    for (std::size_t timeIndex = 0; timeIndex < timeCount; ++timeIndex) {
+                        const auto begin = values.begin() +
+                                           static_cast<std::ptrdiff_t>((depthIndex * timeCount + timeIndex) * columns);
+                        std::fill_n(begin, columns, static_cast<short>(20 + 20 * timeIndex));
+                    }
+                }
+            }
             if (layout == DatasetLayout::kGebco) {
                 std::fill(values.begin(), values.end(), -2000);
             }
@@ -121,10 +138,9 @@ public:
     DatasetSpec Spec() const
     {
         DatasetSelection options;
-        options.layout = m_layout;
         options.path = m_path.string();
         options.datasetId = "合成环境";
-        return std::get<DatasetSpec>(MakeDatasetSpec(std::move(options)));
+        return std::get<DatasetSpec>(MakeDatasetSpec(m_layout, std::move(options)));
     }
     const std::filesystem::path& Path() const { return m_path; }
 

@@ -1,5 +1,5 @@
 add_library(dcp_environment STATIC DatasetSpec.cpp SectionSampling.cpp EnvironmentReader.cpp)
 target_include_directories(dcp_environment PUBLIC ${PROJECT_SOURCE_DIR}/src/modules)
-target_link_libraries(dcp_environment PRIVATE netCDF::netcdf dcp::warnings)
+target_link_libraries(dcp_environment PUBLIC dcp_environment_types PRIVATE netCDF::netcdf dcp::warnings)
 set_target_properties(dcp_environment PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(dcp::environment ALIAS dcp_environment)

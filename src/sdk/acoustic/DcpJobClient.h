@@ -37,8 +37,9 @@ public:
         const ImplementationInfo& implementation, const std::string& taskId, std::string payload,
         std::size_t maxResultBytes, CalculationDeadline deadline
     );
+    /** @brief 返回完整远端快照，不修改借用任务；成功但过期仍为 Succeeded，failure 记录过期。 */
     std::variant<JobSnapshot, CalculationError> Poll(
-        RemoteJobInfo& job, const ImplementationInfo& implementation, CalculationDeadline deadline
+        const RemoteJobInfo& job, const ImplementationInfo& implementation, CalculationDeadline deadline
     );
     std::variant<std::string, CalculationError> Download(
         const RemoteJobInfo& job, const ImplementationInfo& implementation, const JobSnapshot& snapshot,

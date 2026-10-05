@@ -1,14 +1,6 @@
-add_library(dcp_acoustic_preparation STATIC Preparation/AcousticEnvironmentPreparer.cpp
-    Preparation/EnvironmentSelection.cpp Preparation/SoundSpeedAssimilation.cpp)
-target_include_directories(dcp_acoustic_preparation PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
-    ${PROJECT_SOURCE_DIR}/src/platform/common)
-target_link_libraries(dcp_acoustic_preparation PUBLIC dcp_acoustic_contract dcp_environment PRIVATE dcp::warnings)
-set_target_properties(dcp_acoustic_preparation PROPERTIES POSITION_INDEPENDENT_CODE ON
-    CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
-
 find_package(Threads REQUIRED)
 
-add_library(dcp_acoustic_sdk_internal STATIC TaskPlanner.cpp ResultAssembler.cpp DcpJobClient.cpp)
+add_library(dcp_acoustic_sdk_internal STATIC ResultAssembler.cpp DcpJobClient.cpp)
 target_include_directories(dcp_acoustic_sdk_internal PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(dcp_acoustic_sdk_internal PUBLIC dcp_acoustic_codec PRIVATE dcp_identity httplib::httplib
     nlohmann_json::nlohmann_json dcp::warnings)
@@ -38,6 +30,8 @@ install(TARGETS dcp_acoustic_sdk EXPORT DcpAcousticTargets
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT acoustic_sdk)
 install(DIRECTORY ${PROJECT_SOURCE_DIR}/include/dcp/acoustic DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/dcp
     COMPONENT acoustic_sdk FILES_MATCHING PATTERN "*.h")
+install(FILES ${PROJECT_SOURCE_DIR}/include/dcp/environment/DatasetSelection.h
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/dcp/environment COMPONENT acoustic_sdk)
 configure_package_config_file(${PROJECT_SOURCE_DIR}/cmake/DcpAcousticConfig.cmake.in
     ${CMAKE_CURRENT_BINARY_DIR}/DcpAcousticConfig.cmake INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/DcpAcoustic)
 write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/DcpAcousticConfigVersion.cmake

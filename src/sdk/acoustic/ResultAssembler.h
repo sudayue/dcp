@@ -6,36 +6,24 @@
 #include <vector>
 
 #include "Protocol/Acoustic/SectionMessages.h"
-#include "TaskPlanner.h"
 #include "dcp/acoustic/CalculationError.h"
 #include "dcp/acoustic/TlResult.h"
 
 namespace dcp::acoustic {
-/** @brief 网络结果所需的关联与数值合同，省去已派发环境矩阵的保留。 */
+/** @brief 会话关联与纯物理合同；不保留已派发环境矩阵。 */
 struct ExpectedSection
 {
-    std::string calculationId;
-    std::string taskId;
-    std::size_t sectionIndex;
-    SourceRole sourceRole;
-    double bearingDeg;
-    double frequencyHz;
-    double sourceDepthM;
-    ReceiverGrid grid;
-    SolverParameters effectiveParameters;
-    std::vector<DataSourceRecord> provenance;
-    std::string preparationRule;
-    std::vector<std::string> warnings;
+    SectionIdentity identity;
+    SectionResultContract physical;
 };
-/** @brief 校验回执并接管到会话拥有的槽位；重复或不匹配时不覆盖原值。 */
+/** @brief 校验身份与物理合同，再接管槽位；失败和重复回执均不改变槽位。 */
 std::optional<CalculationError> AcceptSectionResult(
     SectionResultMessage result, const ExpectedSection& expected, std::optional<SectionResultMessage>& accepted
 );
-/** @brief 消费按计划索引的已接收槽位；缺失或配对差异返回失败。
- * @note 非空槽位已通过 DecodeResult 和 AcceptSectionResult，plan 来自成功的 PlanTasks。 */
+/** @brief 消费已校验槽位，检查完整性并按计划顺序调用业务合成。 */
 std::variant<TlResult, CalculationError> AssembleResults(
-    std::string calculationId, CalculationMode mode, ImplementationInfo implementation,
-    std::vector<std::optional<SectionResultMessage>> results, const TaskPlan& plan
+    std::string calculationId, ImplementationInfo implementation,
+    std::vector<std::optional<SectionResultMessage>> results, const CalculationPlan& plan
 );
 }  // namespace dcp::acoustic
 

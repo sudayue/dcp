@@ -205,7 +205,7 @@ Metadata LoadMetadata(int file, const DatasetSpec& spec, const std::string& fing
     result.info.fingerprint = fingerprint;
     auto longitude = ReadAxis(file, spec.selection.longitudeVariable, 2);
     auto latitude = ReadAxis(file, spec.selection.latitudeVariable, 2);
-    const auto layout = spec.selection.layout;
+    const auto layout = spec.layout;
     const bool elevation = layout == DatasetLayout::kGebco;
     const bool timed = layout == DatasetLayout::kWoaTemperature || layout == DatasetLayout::kWoaSalinity;
     int variable = -1;
@@ -346,7 +346,7 @@ std::vector<double> ReadValues(
     int file, const DatasetSpec& spec, const Metadata& metadata, const GeographicSamples& samples, std::size_t maxValues
 )
 {
-    const bool elevation = spec.selection.layout == DatasetLayout::kGebco;
+    const bool elevation = spec.layout == DatasetLayout::kGebco;
     const std::size_t depths = elevation ? 1 : metadata.info.depthM.size();
     if (samples.rangeM.size() > maxValues / depths) {
         throw ReadError(EnvironmentReadCode::kCapacity, "环境断面的数值数量超出预算");
@@ -364,8 +364,7 @@ std::vector<double> ReadValues(
     if (!elevation) {
         count[metadata.depthPosition] = depths;
     }
-    if (spec.selection.layout == DatasetLayout::kWoaTemperature ||
-        spec.selection.layout == DatasetLayout::kWoaSalinity) {
+    if (spec.layout == DatasetLayout::kWoaTemperature || spec.layout == DatasetLayout::kWoaSalinity) {
         start[metadata.timePosition] = spec.selection.timeIndex;
     }
     // 同一栅格列只读取和转换一次；索引引用本次结果，缓存受输出点数预算约束。
@@ -425,7 +424,7 @@ struct EnvironmentReader::Impl
         const auto& selection = spec.selection;
         const std::string key = selection.path + '\0' + spec.valueVariable + '\0' + selection.longitudeVariable + '\0' +
                                 selection.latitudeVariable + '\0' + selection.depthVariable + '\0' +
-                                selection.timeVariable + '\0' + std::to_string(static_cast<int>(selection.layout));
+                                selection.timeVariable + '\0' + std::to_string(static_cast<int>(spec.layout));
         auto found = cache.find(key);
         if (found != cache.end()) {
             if (found->second.metadata->info.fingerprint == fingerprint) {
@@ -485,7 +484,7 @@ public:
         auto values = ReadValues(m_file.Id(), m_spec, *m_metadata, samples, m_owner.options.maxValues);
         VerifyIdentity();
         EnvironmentField field;
-        switch (m_spec.selection.layout) {
+        switch (m_spec.layout) {
             case DatasetLayout::kGebco:
                 field = ElevationSection{std::move(samples.rangeM), std::move(values)};
                 break;

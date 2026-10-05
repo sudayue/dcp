@@ -1,4 +1,4 @@
-# acoustic — 内存 TL 求解
+# acoustic — 声学业务与内存 TL 求解
 
 本模块接收自有数值断面 `SectionInput`，通过唯一入口
 `TlSolver::Solve(std::move(input), control)` 返回 `SectionField` 或 `SolverFailure`。
@@ -23,8 +23,11 @@
 ## 依赖与消费者
 
 `dcp_acoustic_contract` 仅依赖标准库和现有公共值头；`dcp_acoustic_solver` 私有依赖 Eigen、Threads。
-消息身份、来源及 v1 编解码在 `src/platform/common/Protocol/Acoustic`；文件采样、观测和网格准备在
-`src/sdk/acoustic/Preparation`。SDK 不链接求解器，具体插件执行器直接调用 `Solve`。
+任务身份和 v1 编解码在 `src/platform/common/Protocol/Acoustic`；来源记录及物理输出属于本模块。
+`CalculationPlan` 从互斥源配置派生角色、深度和观测策略；`FieldComposition` 负责严格物理结果合同与合成。
+`Preparation/AcousticEnvironmentPreparer` 负责文件规格、采样后声学修正、网格和默认箱体，依赖 contract 与 environment；不依赖 SDK、codec 或 solver。
+准备对象借用 Reader、环境和稳定只读计划；每个输出拥有环境数组及 PreparationRecord，一次完整检查后缓存 InputContract。
+单源合成移动场数组；双源要求实际轴一致，复用发射缓冲逐点 dB 算术平均，不创建额外完整 TL 数组。SDK 不链接求解器，具体插件执行器直接调用 `Solve`。
 这些内部目标不单独安装，不新增公开 SDK。原核对照与重放工具位于 `test/acoustic/fixtures` 和 `test/acoustic/reference`。
 一维 PCHIP 已修正原零基端点越界和样条节点值初始化。独立系数性质与工作区污染诊断
 位于 `test/acoustic/diagnostics`；原核来源和适配说明在 `Internal/Engine/README.md`。

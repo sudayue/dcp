@@ -2,7 +2,10 @@
 
 ## 1. 交付与计算位置
 
-SDK 为 `libdcp_acoustic.so`、`include/dcp/acoustic/` 和 CMake 配置，加载到调用方进程。
+SDK 3.0 为 `libdcp_acoustic.so.3`（符号版本 `DCP_ACOUSTIC_3`）、`include/dcp/acoustic/`、
+共享 `include/dcp/environment/DatasetSelection.h` 和 CMake 配置，加载到调用方进程。
+旧平铺请求及独立 mode 已删除，不提供兼容适配；版本 2 的 CMake 消费者查找会被拒绝。
+HTTP v2、声学 protobuf v1 和线格式枚举值保持不变。
 调用方读取本地环境数据并准备断面，所有 TL 求解通过 DCP 插件完成；首期没有本地求解开关。
 默认实现标识 `dcp.acoustic_tl`，操作 `acoustic.tl.section`；Builtin/External 不改变调用协议。
 
@@ -15,7 +18,7 @@ aarch64 未实机验证，Windows 导出宏不构成 Windows 交付承诺。
 ```cmake
 cmake_minimum_required(VERSION 3.16)
 project(acoustic_consumer LANGUAGES CXX)
-find_package(DcpAcoustic 2 REQUIRED)
+find_package(DcpAcoustic 3 REQUIRED)
 add_executable(acoustic_example AcousticExample.cpp)
 target_link_libraries(acoustic_example PRIVATE dcp::acoustic)
 ```
@@ -40,14 +43,14 @@ ClientOptions options;
 options.endpoint = "http://127.0.0.1:8710";
 AcousticClient client(options);
 TlRequest request;
-request.longitudeDeg = 150.0;
-request.latitudeDeg = 30.0;
-request.frequencyHz = 500.0;
-request.sourceDepthM = 100.0;
-request.bearingsDeg = {90.0};
-request.maxRangeM = 5000.0;
-request.rangeStepM = 500.0;
-request.depthStepM = 200.0;
+request.calculation.longitudeDeg = 150.0;
+request.calculation.latitudeDeg = 30.0;
+request.calculation.frequencyHz = 500.0;
+request.calculation.sources = SingleSource{100.0};
+request.calculation.bearingsDeg = {90.0};
+request.calculation.maxRangeM = 5000.0;
+request.calculation.rangeStepM = 500.0;
+request.calculation.depthStepM = 200.0;
 request.environment.soundSpeed.path = "/path/to/sp_1.nc";
 request.environment.soundSpeed.datasetId = "selected-sound-speed";
 request.environment.bathymetry.path = "/path/to/GEBCO_2026.nc";
@@ -75,11 +78,14 @@ if (const auto* failure = std::get_if<CalculationError>(&outcome)) {
 | 输出 tlDb | dB，深度主序：depthIndex * rangeM.size() + rangeIndex |
 
 环境支持 GEBCO、直接声速、WOA 温度、WOA 盐度四类读取；TL 首期要求直接声速和 GEBCO。
+四种布局属于内部环境模块；公开 DatasetSelection 只含路径、标识、变量和时间选择，
+声学准备明确建立 DirectSoundSpeed 和 GEBCO 两份规格，不根据文件名推断布局。
 温盐可读取不表示已经提供温盐转声速公式。timeIndex 是实际记录索引，不自动推断月份。
 局部读取保留缺测，再由声学准备处理声速尾部；顶层缺测、陆地/浅于 10 m、覆盖不足和源在水体外均失败。
 数据 fingerprint 表示读取文件的稳定属性身份，不是全球文件内容的完整 SHA。
 
-单源 kSingle 使用 sourceDepthM；kAct/kMix 使用 transmitDepthM/receiveDepthM，
+数值配置位于 request.calculation；sources 是 SingleSource、ActSources、MixSources 的互斥 variant。
+SingleSource 使用 sourceDepthM；ActSources/MixSources 使用 transmitDepthM/receiveDepthM，
 每个方位两个角色求解，逐点对 dB 算术平均。保留重复方位，不反转方位。
 普通单源不应用声速观测；ACT/MIX 适用分支应用显式 observation，结果记录是否生效。
 历史观测 l 的有效调用范围为 l × 1000 m；新接口 rangeScaleM 直接填已换算的米值。
@@ -105,9 +111,10 @@ ClientOptions 默认 pluginId 为 dcp.acoustic_tl。需要固定发布时给出�
 | maxResultBytes | 256 MiB |
 
 接收网格最多 2097152 点/角色，方位最多 64 个。按所选声速覆盖深度保守估计单角色字节数 B，
-总结果预留为 (任务数 + 4) × B，覆盖全部已完成数组及顺序下载解码的临时副本。
+每角色增加 32 KiB 的来源、参数与告警预留后，总结果预留为 (任务数 + 4) × (B + 32 KiB)，覆盖全部已完成数组及顺序下载解码的临时副本。
 每个下载还受该任务实际网格预留限制；maxResultBytes 是分配预留预算，不是进程 RSS 硬上限。
 窗口并非单独的内存保证，准备、序列化、已下载和最终数组均需字节预算。
+输入保留六份暂存合同；准备完成后检查当前逻辑数组字节数及来源预留，不承诺准备阶段分配前硬限制。
 插件线程和阵元会扩大工作内存；独立的最大网格/最大射线/最大阵元通过不表示这些值可以同时组合。
 各层可能更严格，最终以兼容的在线容量配置和本次预算同时满足为准。
 
@@ -128,6 +135,8 @@ Calculate 阻塞调用；进度回调在调用线程串行执行，反映阶段/
 确定失败后停止新增派发，在剩余总期限内收敛已知在途；不返回部分 TL 成功。
 CalculationError 保存首个失败、任务索引、原错误码、诊断和已知 jobs。
 jobId 为空表示接纳回执未确认，requestId 仅用于关联，不提供幂等去重。
+已验证的远端 Succeeded 状态即使结果过期或下载失败也保留；这两种失败不表示算法还在执行。
+状态查询只发布完整有效快照，解析失败不会留下半更新状态。
 executionMayContinue 为 true 时，排队/算法可能仍在执行，不能当成已经取消。
 回调和同步文件 I/O 不能安全强制中断；网络等待仍受总期限和单请求期限约束。
 

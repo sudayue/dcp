@@ -29,7 +29,7 @@ struct InputContract
 
     /** @brief 检查物理值、枚举、维度及覆盖；不分配场数组，失败不返回部分合同。 */
     static std::variant<InputContract, InputFailure> Check(const SectionInput& input);
-    /** @brief 共享求解选项支持矩阵与标量检查；允许零箱体供 SDK 后续按环境补齐。 */
+    /** @brief 共享求解选项支持矩阵与标量检查；允许零箱体供声学准备后续按环境补齐。 */
     static std::optional<InputFailure> CheckParameters(const SolverParameters& parameters);
     /** @brief 垂直阵采用相干叠加；其他输入保持请求的声场模式。 */
     static FieldMode EffectiveFieldMode(const SolverParameters& parameters) noexcept;
@@ -41,11 +41,11 @@ struct InputContract
     static bool MatchesAxis(const std::vector<double>& axis, double start, double end, std::size_t count);
     /** @brief 将已确定的有效标量写入自有参数；不重新量化，不改变阵元等容器及其存储。 */
     void ApplyTo(SolverParameters& parameters) const noexcept;
-    /** @brief 检查一个角色及其阵元相对海面的深度；SDK 在派发任何角色前复用此规则。 */
+    /** @brief 检查一个角色及其阵元相对海面的深度；声学准备返回前复用此规则检查全部角色。 */
     static std::optional<InputFailure> CheckSource(
         double depthM, double waterDepthM, const VerticalArrayParameters& array
     );
-    /** @brief 半空间材料的有限值、单位范围检查；SDK 可在读取文件前拒绝无效材料。 */
+    /** @brief 半空间材料的有限值、单位范围检查；声学准备可在读取文件前拒绝无效材料。 */
     static bool IsValidMaterial(const BottomMaterial& material);
     /** @brief TL 和两条实际轴的最低字节数；零维度、规模超限或整数溢出返回缺失。 */
     static std::optional<std::size_t> ResultBytes(const ReceiverGrid& grid);

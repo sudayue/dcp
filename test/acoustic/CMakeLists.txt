@@ -41,7 +41,7 @@ add_dependencies(dcp_acoustic_tl_end_to_end_test dcp_acoustic_tl)
 dcp_add_gtest(dcp_acoustic_preparation_test
     SOURCES unit/AcousticPreparationTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/test
-    LIBS dcp_acoustic_preparation dcp_acoustic_sdk_internal dcp_acoustic_solver dcp_acoustic_codec dcp_identity nlohmann_json::nlohmann_json netCDF::netcdf
+    LIBS dcp_acoustic_preparation dcp_identity nlohmann_json::nlohmann_json netCDF::netcdf
 )
 target_compile_definitions(dcp_acoustic_preparation_test PRIVATE
     DCP_ACOUSTIC_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
@@ -88,3 +88,12 @@ foreach(target dcp_acoustic_contract_test dcp_acoustic_solver_test dcp_acoustic_
         -Wl,--wrap=malloc -Wl,--wrap=free -Wl,--wrap=calloc -Wl,--wrap=realloc
         -Wl,--wrap=posix_memalign -Wl,--wrap=aligned_alloc)
 endforeach()
+
+dcp_add_gtest(dcp_acoustic_calculation_plan_test
+    SOURCES unit/AcousticCalculationPlanTest.cpp LIBS dcp_acoustic_contract)
+dcp_add_gtest(dcp_acoustic_field_composition_test
+    SOURCES unit/AcousticFieldCompositionTest.cpp LIBS dcp_acoustic_contract)
+dcp_add_gtest(dcp_acoustic_preparation_integration_test
+    SOURCES integration/AcousticPreparationIntegrationTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/test
+    LIBS dcp_acoustic_preparation dcp_acoustic_solver dcp_acoustic_codec dcp_identity netCDF::netcdf)
