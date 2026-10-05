@@ -31,10 +31,11 @@ struct ExpectedSection
 std::optional<CalculationError> AcceptSectionResult(
     SectionResultMessage result, const ExpectedSection& expected, std::optional<SectionResultMessage>& accepted
 );
-/** @brief 按任务关联归位；配对只在相同实际网格与来源下逐点平均，缺失/重复返回失败。 */
+/** @brief 消费按计划索引的已接收槽位；缺失或配对差异返回失败。
+ * @note 非空槽位已通过 DecodeResult 和 AcceptSectionResult，plan 来自成功的 PlanTasks。 */
 std::variant<TlResult, CalculationError> AssembleResults(
     std::string calculationId, CalculationMode mode, ImplementationInfo implementation,
-    std::vector<SectionResultMessage> results, const TaskPlan& plan
+    std::vector<std::optional<SectionResultMessage>> results, const TaskPlan& plan
 );
 }  // namespace dcp::acoustic
 

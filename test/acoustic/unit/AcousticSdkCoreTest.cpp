@@ -53,6 +53,43 @@ TaskPlan Plan(CalculationMode mode = CalculationMode::kSingle, std::size_t secti
     request.bearingsDeg.resize(sections);
     return std::get<TaskPlan>(PlanTasks(request));
 }
+// 模拟正式接收入口；任务索引来自固定计划，网络到达顺序不改变槽位顺序。
+std::vector<std::optional<SectionResultMessage>> ReceiveSlots(
+    std::vector<SectionResultMessage> results, const TaskPlan& plan
+)
+{
+    std::vector<std::optional<SectionResultMessage>> slots(plan.TaskCount());
+    for (auto& result : results) {
+        const auto source = std::find_if(plan.sources.begin(), plan.sources.end(), [&](const auto& planned) {
+            return planned.sourceRole == result.identity.sourceRole;
+        });
+        EXPECT_NE(source, plan.sources.end());
+        if (source == plan.sources.end()) {
+            return slots;
+        }
+        const auto reference = Result(result.identity.sectionIndex, source->sourceRole, 0.0);
+        const ExpectedSection expected{
+            reference.identity.calculationId,
+            reference.identity.taskId,
+            reference.identity.sectionIndex,
+            reference.identity.sourceRole,
+            reference.identity.bearingDeg,
+            reference.frequencyHz,
+            source->sourceDepthM,
+            {result.field.rangeM.front(), result.field.rangeM.back(), result.field.rangeM.size(),
+             result.field.depthM.front(), result.field.depthM.back(), result.field.depthM.size()},
+            result.field.effectiveParameters,
+            result.preparation.provenance,
+            result.preparation.preparationRule,
+            result.preparation.warnings
+        };
+        const auto index =
+            expected.sectionIndex * plan.sources.size() + static_cast<std::size_t>(source - plan.sources.begin());
+        EXPECT_FALSE(AcceptSectionResult(std::move(result), expected, slots.at(index)));
+    }
+    return slots;
+}
+
 TEST(AcousticSdkCoreTest, PlannerPreservesInputOrderAndUsesTwoIndependentRolesForActAndMix)
 {
     auto request = Request();
@@ -134,8 +171,10 @@ TEST(AcousticSdkCoreTest, OutOfOrderPairingPreservesRepeatedBearingsAndOriginalD
         results.push_back(Result(section, SourceRole::kReceive, 20.0 + static_cast<double>(section)));
     }
     std::reverse(results.begin(), results.end());
-    const auto output =
-        AssembleResults("calculation", CalculationMode::kAct, {}, std::move(results), Plan(CalculationMode::kAct));
+    const auto output = AssembleResults(
+        "calculation", CalculationMode::kAct, {}, ReceiveSlots(std::move(results), Plan(CalculationMode::kAct)),
+        Plan(CalculationMode::kAct)
+    );
     ASSERT_TRUE(std::holds_alternative<TlResult>(output));
     const auto& result = std::get<TlResult>(output);
     ASSERT_EQ(result.sections.size(), 3U);
@@ -153,30 +192,54 @@ TEST(AcousticSdkCoreTest, AssemblerKeepsWarningsAndRejectsDifferentPairCorrectio
     transmit.preparation.warnings = {"声速尾部已填补"};
     auto receive = Result(0, SourceRole::kReceive, 20.0);
     receive.preparation.warnings = transmit.preparation.warnings;
-    const auto output =
-        AssembleResults("calculation", CalculationMode::kAct, {}, {transmit, receive}, Plan(CalculationMode::kAct, 1));
+    const auto output = AssembleResults(
+        "calculation", CalculationMode::kAct, {}, ReceiveSlots({transmit, receive}, Plan(CalculationMode::kAct, 1)),
+        Plan(CalculationMode::kAct, 1)
+    );
     ASSERT_TRUE(std::holds_alternative<TlResult>(output));
     EXPECT_EQ(std::get<TlResult>(output).sections.front().warnings, transmit.preparation.warnings);
     receive.preparation.warnings.clear();
+    EXPECT_TRUE(std::holds_alternative<CalculationError>(AssembleResults(
+        "calculation", CalculationMode::kAct, {}, ReceiveSlots({transmit, receive}, Plan(CalculationMode::kAct, 1)),
+        Plan(CalculationMode::kAct, 1)
+    )));
+}
+TEST(AcousticSdkCoreTest, AssemblerRejectsMissingSlotsAndPairCoordinates)
+{
+    const auto plan = Plan(CalculationMode::kMix, 1);
+    auto slots = ReceiveSlots({Result(0, SourceRole::kTransmit, 10.0)}, plan);
     EXPECT_TRUE(std::holds_alternative<CalculationError>(
-        AssembleResults("calculation", CalculationMode::kAct, {}, {transmit, receive}, Plan(CalculationMode::kAct, 1))
+        AssembleResults("calculation", CalculationMode::kMix, {}, std::move(slots), plan)
+    ));
+    EXPECT_TRUE(
+        std::holds_alternative<CalculationError>(AssembleResults("calculation", CalculationMode::kMix, {}, {}, plan))
+    );
+    auto receive = Result(0, SourceRole::kReceive, 20.0);
+    // 双方各自符合已固定的请求网格，但实际坐标不同，不能逐点配对。
+    receive.field.rangeM.back() += 1e-12;
+    slots = ReceiveSlots({Result(0, SourceRole::kTransmit, 10.0), receive}, plan);
+    ASSERT_TRUE(slots[0]);
+    ASSERT_TRUE(slots[1]);
+    EXPECT_TRUE(std::holds_alternative<CalculationError>(
+        AssembleResults("calculation", CalculationMode::kMix, {}, std::move(slots), plan)
     ));
 }
-TEST(AcousticSdkCoreTest, AssemblerRejectsDuplicateMissingAndMismatchedActualGrids)
+
+TEST(AcousticSdkCoreTest, SingleAssemblyMovesAcceptedPayloadWithoutAnotherArray)
 {
-    const auto reject = [](std::vector<SectionResultMessage> results) {
-        return std::holds_alternative<CalculationError>(AssembleResults(
-            "calculation", CalculationMode::kMix, {}, std::move(results), Plan(CalculationMode::kMix, 1)
-        ));
-    };
-    EXPECT_TRUE(reject({Result(0, SourceRole::kTransmit, 10.0)}));
-    EXPECT_TRUE(reject({Result(0, SourceRole::kTransmit, 10.0), Result(0, SourceRole::kTransmit, 20.0)}));
-    auto receive = Result(0, SourceRole::kReceive, 20.0);
-    receive.field.rangeM.back() = 1001.0;
-    EXPECT_TRUE(reject({Result(0, SourceRole::kTransmit, 10.0), receive}));
-    receive.field.tlDb.clear();
-    EXPECT_TRUE(reject({Result(0, SourceRole::kTransmit, 10.0), receive}));
+    const auto plan = Plan(CalculationMode::kSingle, 1);
+    auto slots = ReceiveSlots({Result(0, SourceRole::kSingle, 10.0)}, plan);
+    const auto& accepted = slots.front();
+    if (!accepted) {
+        FAIL() << "Single 回执接收失败";
+        return;
+    }
+    const auto* payload = accepted->field.tlDb.data();
+    auto output = AssembleResults("calculation", CalculationMode::kSingle, {}, std::move(slots), plan);
+    ASSERT_TRUE(std::holds_alternative<TlResult>(output));
+    EXPECT_EQ(std::get<TlResult>(output).sections.front().tlDb.data(), payload);
 }
+
 TEST(AcousticSdkCoreTest, RejectsTamperedIdentitySourceParametersAxesAndPreparation)
 {
     auto reference = Result(0, SourceRole::kSingle, 10.0);

@@ -394,20 +394,9 @@ private:
         if (!m_failure && std::chrono::steady_clock::now() >= m_deadline) {
             NoteFailure({CalculationErrorCode::kTimeout, "计算完成后总期限已到达"});
         }
-        std::vector<SectionResultMessage> results;
-        if (!m_failure) {
-            results.reserve(m_results.size());
-            for (auto& received : m_results) {
-                if (!received) {
-                    NoteFailure({CalculationErrorCode::kProtocol, "SDK 缺少已规划角色的成功回执"});
-                    break;
-                }
-                results.push_back(std::move(*received));
-            }
-        }
         if (!m_failure) {
             auto assembled =
-                AssembleResults(m_calculationId, m_request.mode, m_implementation, std::move(results), m_plan);
+                AssembleResults(m_calculationId, m_request.mode, m_implementation, std::move(m_results), m_plan);
             if (const auto* error = std::get_if<CalculationError>(&assembled)) {
                 NoteFailure(*error);
             } else {
