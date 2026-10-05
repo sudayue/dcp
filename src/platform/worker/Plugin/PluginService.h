@@ -70,14 +70,10 @@ public:
         worker::PluginTarget target, execution_contract::ExecutionInvocation invocation, worker::TimePoint deadline,
         execution_contract::ExecutionDone done
     );
-    std::optional<worker::PluginTarget> Select(
+    /** @brief 预留首次派发目标；调用者持有预留到回调与发起尾部结束。 */
+    std::optional<PluginReservation> ReserveTarget(
         const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
     );
-    /** @brief 预留首次派发目标；调用者通过 ReleaseTarget 在回调与发起尾部结束后归还。 */
-    std::optional<worker::PluginTarget> ReserveTarget(
-        const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
-    );
-    void ReleaseTarget(const worker::RuntimeToken& target);
 
     worker::PluginProjection CaptureProjection();
     std::optional<worker::PluginRemoved> Remove(

@@ -97,7 +97,9 @@ Master 按精确 plugin_id、version、package_digest、operation 和 schema 选
 MasterSession 的 Start/Stop 串行化，初始注册未完成时 Stop 可阻止后台线程发布；控制面重新登记不重放计算。
 
 WorkerApp 单独拥有准入及广告容量，MasterSessionPolicy 仅承载心跳/RPC 策略。runtime 构造拒绝无效数值，
-不静默修正配置。
+不静默修正配置。PluginCatalog 只有 Reserve 选择算法，PluginDirectory 将预留封装为 move-only
+PluginReservation；TaskService 在上游捕获和发起尾部退出后释放预留，再释放 Worker Permit。
+预留借用目录，因此应用必须先排空 TaskService 再销毁目录；旧实例迟到释放不会修改新实例。
 
 ## 4. 插件合同和身份
 

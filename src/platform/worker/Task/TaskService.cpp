@@ -56,12 +56,6 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
             , done(std::move(completion))
         {
         }
-        ~Call()
-        {
-            if (target && reservedFrom) {
-                reservedFrom->ReleaseTarget({target->rpcEndpoint, target->instanceId});
-            }
-        }
         void Complete(ExecutionOutcome result)
         {
             ExecutionDone completion;
@@ -78,10 +72,9 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
                 ERRLOG("TaskService 完成通知发生异常");
             }
         }
-        // 先清理上游捕获，再归还 Permit；局部发起者也持有 Call，覆盖内联完成后的发起尾部。
-        PluginService* reservedFrom = nullptr;
-        std::optional<worker::PluginTarget> target;
+        // 先清理上游捕获，再归还插件预留，最后归还 Permit；局部发起者也持有 Call，覆盖内联完成后的发起尾部。
         Permit permit;
+        std::optional<PluginReservation> reservation;
         ExecutionDone done;
         std::mutex mutex;
     };
@@ -121,16 +114,15 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
                 return;
             }
             const auto selection = execution_contract::MakePluginSelection(invocation);
-            auto target =
+            auto reservation =
                 plugins.ReserveTarget(selection, invocation.request.input.data.size(), invocation.maxResultBytes);
-            if (!target) {
+            if (!reservation) {
                 call->Complete(ExecutionOutcome::Failed(ExecutionCode::kNotFound, "没有符合精确发布、合同和容量的插件")
                 );
                 return;
             }
-            call->reservedFrom = &plugins;
-            const auto& reserved = call->target.emplace(std::move(*target));
-            plugins.ExecuteAsync(reserved, std::move(invocation), deadline, [call](ExecutionOutcome outcome) {
+            const auto& reserved = call->reservation.emplace(std::move(*reservation));
+            plugins.ExecuteAsync(reserved.Target(), std::move(invocation), deadline, [call](ExecutionOutcome outcome) {
                 call->Complete(std::move(outcome));
             });
         } catch (const std::exception& error) {

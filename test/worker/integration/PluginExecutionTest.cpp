@@ -319,7 +319,7 @@ TEST_F(PluginExecutionTest, ForgedSuccessfulActualInstanceIsRejected)
 
 TEST_F(PluginExecutionTest, OldFailureAndHeartbeatCannotAffectRestartedInstanceAtSameEndpoint)
 {
-    auto target = m_directory->Select(execution_contract::MakePluginSelection(Invocation("{}")), 2, 1024);
+    auto target = m_directory->Reserve(execution_contract::MakePluginSelection(Invocation("{}")), 2, 1024);
     ASSERT_TRUE(target);
     if (!target) {
         return;
@@ -341,7 +341,7 @@ TEST_F(PluginExecutionTest, OldFailureAndHeartbeatCannotAffectRestartedInstanceA
     auto promise = std::make_shared<std::promise<ExecutionOutcome>>();
     auto future = promise->get_future();
     m_plugins->ExecuteAsync(
-        *target, Invocation("{}"), worker::TimePoint::clock::now() + std::chrono::seconds(1),
+        target->Target(), Invocation("{}"), worker::TimePoint::clock::now() + std::chrono::seconds(1),
         [promise](ExecutionOutcome outcome) { promise->set_value(std::move(outcome)); }
     );
     ASSERT_EQ(future.wait_for(std::chrono::seconds(2)), std::future_status::ready);
@@ -352,7 +352,7 @@ TEST_F(PluginExecutionTest, OldFailureAndHeartbeatCannotAffectRestartedInstanceA
 
 TEST_F(PluginExecutionTest, ExpiredBeforeDispatchDoesNotReachAlgorithm)
 {
-    auto target = m_directory->Select(execution_contract::MakePluginSelection(Invocation("{}")), 2, 1024);
+    auto target = m_directory->Reserve(execution_contract::MakePluginSelection(Invocation("{}")), 2, 1024);
     ASSERT_TRUE(target);
     if (!target) {
         return;
@@ -360,7 +360,7 @@ TEST_F(PluginExecutionTest, ExpiredBeforeDispatchDoesNotReachAlgorithm)
     auto promise = std::make_shared<std::promise<ExecutionOutcome>>();
     auto future = promise->get_future();
     m_client->ExecuteAsync(
-        *target, Invocation("{}"), worker::TimePoint::clock::now(),
+        target->Target(), Invocation("{}"), worker::TimePoint::clock::now(),
         [promise](ExecutionOutcome outcome) { promise->set_value(std::move(outcome)); }
     );
     ASSERT_EQ(future.wait_for(std::chrono::seconds(1)), std::future_status::ready);

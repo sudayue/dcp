@@ -6,8 +6,10 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <future>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
@@ -283,6 +285,109 @@ TEST_F(TaskServiceTest, AsyncReturnKeepsPermitUntilCompletionTail)
     if (idle) {
         EXPECT_EQ(idle->activeInvocations, 0U);
     }
+}
+
+std::size_t ActiveInvocations(PluginDirectory& directory, const std::string& instanceId)
+{
+    const auto instance = directory.Find(instanceId);
+    if (!instance) {
+        ADD_FAILURE() << "未找到测试实例：" << instanceId;
+        return 0;
+    }
+    return instance->activeInvocations;
+}
+
+TEST(TaskServiceOwnershipTest, InlineCompletionAndThrowingCallbackKeepReservationUntilInitiatorReturns)
+{
+    PluginDirectory directory;
+    worker::RegisterPluginCommand command;
+    command.instanceId = "inline-instance";
+    command.instanceName = "内联测试实例";
+    command.rpcEndpoint = "127.0.0.1:9200";
+    command.descriptor = test::TestDescriptor();
+    ASSERT_TRUE(directory.ReplaceVerified(command).IsSuccess());
+    std::promise<void> entered;
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    PluginService plugins(
+        {}, directory,
+        [&](worker::PluginTarget, execution_contract::ExecutionInvocation, worker::TimePoint,
+            execution_contract::ExecutionDone done) {
+            done(execution_contract::ExecutionOutcome::Succeeded(
+                {"test.output", 1, execution_contract::PayloadEncoding::kJson, "{}"}
+            ));
+            entered.set_value();
+            released.wait();
+        }
+    );
+    TaskService tasks({1}, plugins);
+    ASSERT_TRUE(tasks.Start());
+    std::atomic<int> completions{0};
+    std::thread initiator([&] {
+        tasks.ExecuteAsync(test::TestInvocation(), Deadline(), [&](auto) {
+            ++completions;
+            throw std::runtime_error("模拟上游完成通知异常");
+        });
+    });
+    entered.get_future().wait();
+    EXPECT_EQ(completions.load(), 1);
+    EXPECT_EQ(tasks.ActiveTaskCount(), 1U);
+    EXPECT_EQ(ActiveInvocations(directory, "inline-instance"), 1U);
+    auto stopped = std::async(std::launch::async, [&] { tasks.Stop(); });
+    EXPECT_EQ(stopped.wait_for(std::chrono::milliseconds(20)), std::future_status::timeout);
+    release.set_value();
+    initiator.join();
+    stopped.get();
+    EXPECT_EQ(tasks.ActiveTaskCount(), 0U);
+    EXPECT_EQ(ActiveInvocations(directory, "inline-instance"), 0U);
+}
+
+TEST(TaskServiceOwnershipTest, DuplicateCompletionAndLaunchExceptionRestoreCapacityOnce)
+{
+    PluginDirectory directory;
+    worker::RegisterPluginCommand command;
+    command.instanceId = "duplicate-instance";
+    command.instanceName = "重复完成测试实例";
+    command.rpcEndpoint = "127.0.0.1:9200";
+    command.descriptor = test::TestDescriptor();
+    command.descriptor.limits.maxRunning = 1;
+    command.descriptor.limits.maxQueued = 0;
+    ASSERT_TRUE(directory.ReplaceVerified(command).IsSuccess());
+    bool failLaunch = false;
+    PluginService plugins(
+        {}, directory,
+        [&](worker::PluginTarget, execution_contract::ExecutionInvocation, worker::TimePoint,
+            execution_contract::ExecutionDone done) {
+            if (failLaunch) {
+                throw std::runtime_error("模拟发起异常");
+            }
+            const auto success = execution_contract::ExecutionOutcome::Succeeded(
+                {"test.output", 1, execution_contract::PayloadEncoding::kJson, "{}"}
+            );
+            done(success);
+            done(success);
+        }
+    );
+    TaskService tasks({1}, plugins);
+    ASSERT_TRUE(tasks.Start());
+    int completions = 0;
+    tasks.ExecuteAsync(test::TestInvocation(), Deadline(), [&](auto result) {
+        EXPECT_TRUE(result.IsSucceeded());
+        ++completions;
+    });
+    EXPECT_EQ(completions, 1);
+    EXPECT_EQ(ActiveInvocations(directory, "duplicate-instance"), 0U);
+    failLaunch = true;
+    tasks.ExecuteAsync(test::TestInvocation(), Deadline(), [&](auto result) {
+        EXPECT_EQ(result.Code(), execution_contract::ExecutionCode::kInternal);
+        ++completions;
+    });
+    EXPECT_EQ(completions, 2);
+    EXPECT_EQ(tasks.ActiveTaskCount(), 0U);
+    // 发起异常沿用既有驱逐语义；新实例的容量不受旧预留释放影响。
+    command.instanceId = "replacement-instance";
+    ASSERT_TRUE(directory.ReplaceVerified(command).IsSuccess());
+    EXPECT_EQ(ActiveInvocations(directory, "replacement-instance"), 0U);
 }
 
 }  // namespace

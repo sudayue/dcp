@@ -26,6 +26,7 @@ dcp::worker::RegisterPluginCommand MakeCommand(std::size_t instanceNumber, std::
     dcp::worker::RegisterPluginCommand command;
     command.descriptor = dcp::test::TestDescriptor("benchmark.model." + std::to_string(pluginId));
     command.instanceId = "instance-" + std::to_string(instanceNumber);
+    command.instanceName = "路由基准-" + std::to_string(instanceNumber);
     command.rpcEndpoint = "127.0.0.1:" + std::to_string(10000 + instanceNumber);
     return command;
 }
@@ -74,12 +75,13 @@ int main(int argc, char** argv)
         std::size_t checksum = 0;
         for (std::size_t iteration = 0; iteration < iterations; ++iteration) {
             const auto startedAt = Clock::now();
-            const auto selected = directory.Select(selection, 1, 1);
-            const auto finishedAt = Clock::now();
+            auto selected = directory.Reserve(selection, 1, 1);
             if (!selected.has_value()) {
                 throw std::runtime_error("性能基准未选中目标实例");
             }
-            checksum += selected->instanceId.size();
+            checksum += selected->Target().instanceId.size();
+            selected.reset();
+            const auto finishedAt = Clock::now();
             latencies.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(finishedAt - startedAt).count());
         }
 

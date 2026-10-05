@@ -186,24 +186,12 @@ void PluginService::ExecuteAsync(
     }
 }
 
-std::optional<worker::PluginTarget> PluginService::Select(
-    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
-)
-{
-    return m_directory.Select(selection, inputBytes, maxResultBytes);
-}
-
-std::optional<worker::PluginTarget> PluginService::ReserveTarget(
+std::optional<PluginReservation> PluginService::ReserveTarget(
     const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
 )
 {
     return m_directory.Reserve(selection, inputBytes, maxResultBytes);
 }
-void PluginService::ReleaseTarget(const worker::RuntimeToken& target)
-{
-    m_directory.Release(target);
-}
-
 worker::PluginProjection PluginService::CaptureProjection()
 {
     return m_directory.Capture();
@@ -241,7 +229,7 @@ void* PluginService::ExpiryRoutine(void* argument)
 
 void PluginService::RunExpiryLoop()
 {
-    // 过期收敛的唯一入口：公共 API（ReplaceVerified/Select/Touch 等）不做前置扫描，
+    // 过期收敛的唯一入口：公共 API（ReplaceVerified/ReserveTarget/Touch 等）不做前置扫描，
     // 死实例最迟一个清扫周期内被移除并触发 removedCallback；期间各查询按心跳截止时间过滤
     const auto interval = std::max(std::chrono::milliseconds(1), m_options.expirySweepInterval);
     while (m_state.load() == PluginServiceState::kRunning) {

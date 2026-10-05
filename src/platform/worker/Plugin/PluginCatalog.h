@@ -72,19 +72,12 @@ public:
         const worker::RuntimeToken& expected, worker::PluginRemovalReason reason
     );
 
-    /** @brief 按精确发布、操作、schema 和本次字节预算选择活实例。 */
-    std::optional<worker::PluginTarget> Select(
-        const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, worker::TimePoint now
-    );
-    /** @brief 原子预留首次派发容量；按在途数/运行容量选择，完成尾部须 Release。 */
+    /** @brief 按精确发布、合同与字节预算原子预留活实例；完成尾部须 Release。 */
     std::optional<worker::PluginTarget> Reserve(
         const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, worker::TimePoint now
     );
     /** @brief 准确实例的在途派发完成；已删除实例的迟到释放无效。 */
-    void Release(const worker::RuntimeToken& target);
-    std::optional<worker::PluginInstance> SelectInstance(
-        const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, worker::TimePoint now
-    );
+    void Release(const worker::PluginTarget& target) noexcept;
     /** @brief 不复制描述地核对完整实例令牌及实时租约。 */
     bool Contains(const worker::RuntimeToken& token, worker::TimePoint now) const;
     std::optional<worker::PluginInstance> Find(std::string_view instanceId, worker::TimePoint now) const;

@@ -47,7 +47,7 @@ TEST(PluginReleaseCatalog, DifferentInstanceCapacityAndDisplayNamesDoNotConflict
     ASSERT_TRUE(catalog.ReplaceVerified(first, now).IsSuccess());
     ASSERT_TRUE(catalog.ReplaceVerified(second, now).IsSuccess());
     EXPECT_EQ(catalog.Count(now), 2U);
-    const auto selected = catalog.Select(Selection(first), 1024, 4096, now);
+    const auto selected = catalog.Reserve(Selection(first), 1024, 4096, now);
     ASSERT_TRUE(selected);
     if (selected) {
         EXPECT_EQ(selected->instanceId, "first");
@@ -62,20 +62,24 @@ TEST(PluginReleaseCatalog, ExactVersionDigestOperationSchemaAndByteBudgetsAllPar
     const auto command = Command("first", "127.0.0.1:1");
     ASSERT_TRUE(catalog.ReplaceVerified(command, now).IsSuccess());
     auto selection = Selection(command);
-    EXPECT_TRUE(catalog.Select(selection, 1024, 4096, now));
-    EXPECT_FALSE(catalog.Select(selection, 1025, 4096, now));
-    EXPECT_FALSE(catalog.Select(selection, 1024, 4097, now));
+    const auto accepted = catalog.Reserve(selection, 1024, 4096, now);
+    ASSERT_TRUE(accepted);
+    if (accepted) {
+        catalog.Release(*accepted);
+    }
+    EXPECT_FALSE(catalog.Reserve(selection, 1025, 4096, now));
+    EXPECT_FALSE(catalog.Reserve(selection, 1024, 4097, now));
     selection.version = "2.0";
-    EXPECT_FALSE(catalog.Select(selection, 1, 1, now));
+    EXPECT_FALSE(catalog.Reserve(selection, 1, 1, now));
     selection = Selection(command);
     selection.packageDigest.assign(64, 'b');
-    EXPECT_FALSE(catalog.Select(selection, 1, 1, now));
+    EXPECT_FALSE(catalog.Reserve(selection, 1, 1, now));
     selection = Selection(command);
     selection.operation = "echo.other";
-    EXPECT_FALSE(catalog.Select(selection, 1, 1, now));
+    EXPECT_FALSE(catalog.Reserve(selection, 1, 1, now));
     selection = Selection(command);
     selection.input.version = 2;
-    EXPECT_FALSE(catalog.Select(selection, 1, 1, now));
+    EXPECT_FALSE(catalog.Reserve(selection, 1, 1, now));
 }
 
 TEST(PluginReleaseCatalog, SameVersionDifferentContentOrContractConflictsButOtherVersionCoexists)
@@ -94,7 +98,7 @@ TEST(PluginReleaseCatalog, SameVersionDifferentContentOrContractConflictsButOthe
     changed.descriptor.version = "2.0";
     changed.descriptor.packageDigest.assign(64, 'b');
     ASSERT_TRUE(catalog.ReplaceVerified(changed, now).IsSuccess());
-    const auto selected = catalog.Select(Selection(changed), 1, 1, now);
+    const auto selected = catalog.Reserve(Selection(changed), 1, 1, now);
     ASSERT_TRUE(selected);
     if (selected) {
         EXPECT_EQ(selected->instanceId, "second");
@@ -145,8 +149,8 @@ TEST(PluginReleaseCatalog, OnlyLiveEligibleInstancesParticipateInDeterministicRo
     const auto second = Command("second", "127.0.0.1:2");
     ASSERT_TRUE(catalog.ReplaceVerified(second, now).IsSuccess());
     ASSERT_TRUE(catalog.ReplaceVerified(first, now).IsSuccess());
-    const auto selectedFirst = catalog.Select(Selection(first), 1, 1, now);
-    const auto selectedSecond = catalog.Select(Selection(first), 1, 1, now);
+    const auto selectedFirst = catalog.Reserve(Selection(first), 1, 1, now);
+    const auto selectedSecond = catalog.Reserve(Selection(first), 1, 1, now);
     ASSERT_TRUE(selectedFirst);
     ASSERT_TRUE(selectedSecond);
     if (selectedFirst && selectedSecond) {
@@ -154,12 +158,12 @@ TEST(PluginReleaseCatalog, OnlyLiveEligibleInstancesParticipateInDeterministicRo
         EXPECT_EQ(selectedSecond->instanceId, "second");
     }
     const auto expired = now + std::chrono::milliseconds(20);
-    EXPECT_FALSE(catalog.Select(Selection(first), 1, 1, expired));
+    EXPECT_FALSE(catalog.Reserve(Selection(first), 1, 1, expired));
     EXPECT_EQ(catalog.Expire(expired).size(), 2U);
     EXPECT_TRUE(catalog.Capture(expired).plugins.empty());
     EXPECT_TRUE(catalog.ReplaceVerified(first, expired).IsSuccess());
     EXPECT_EQ(catalog.Clear(worker::PluginRemovalReason::kWorkerStopping).size(), 1U);
-    EXPECT_FALSE(catalog.Select(Selection(first), 1, 1, expired));
+    EXPECT_FALSE(catalog.Reserve(Selection(first), 1, 1, expired));
 }
 
 }  // namespace
@@ -185,7 +189,7 @@ TEST(PluginReleaseCatalog, ReservationsFollowHeterogeneousCapacityAndFenceLateRe
     }
     EXPECT_EQ(std::count_if(targets.begin(), targets.end(), [](const auto& t) { return t.instanceId == "first"; }), 1);
     EXPECT_FALSE(catalog.Reserve(Selection(first), 1, 1, now));
-    catalog.Release({first.rpcEndpoint, first.instanceId});
+    catalog.Release({first.instanceId, first.rpcEndpoint});
     const auto available = catalog.Reserve(Selection(first), 1, 1, now);
     ASSERT_TRUE(available);
     if (available) {
@@ -195,7 +199,7 @@ TEST(PluginReleaseCatalog, ReservationsFollowHeterogeneousCapacityAndFenceLateRe
     replacement.descriptor.limits = first.descriptor.limits;
     ASSERT_TRUE(catalog.ReplaceVerified(replacement, now).IsSuccess());
     ASSERT_TRUE(catalog.Reserve(Selection(first), 1, 1, now));
-    catalog.Release({first.rpcEndpoint, first.instanceId});
+    catalog.Release({first.instanceId, first.rpcEndpoint});
     EXPECT_FALSE(catalog.Reserve(Selection(first), 1, 1, now));
 }
 

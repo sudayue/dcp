@@ -28,6 +28,10 @@ Worker 产品代码和测试不依赖 `dcp_master_core`。
 
 首次派发在目录同步边界预留每实例在途计数，按在途数/运行容量选择同发布的低负载实例，并受运行+排队名额限制；请求对象在完成回调及发起尾部结束后归还准确实例预留。旧实例的迟到释放不影响新实例。不重试；在途计数只度量 Worker 可见调用，超时后的实际算法继续执行仍由 PluginRuntime 保留真实槽，不据此保证远端瞬时空闲。
 
+正式选择只有 Reserve 路径；runtime 返回 move-only PluginReservation，借用目录并拥有固定目标。
+TaskService 的请求先清理上游完成捕获，再析构插件预留，最后归还 Worker Permit。Directory 必须存活至
+TaskService 排空，预留移动不重复释放，析构释放不复制身份或调用业务回调。
+
 WorkerApp 的 maxConcurrency 是任务准入与控制面广告的唯一容量来源；masterSession 只配置心跳周期与
 RPC 超时，连接身份由应用装配。无效数值在 YAML 加载或直接构造时明确失败，不静默修正为 1；
 Probe 毫秒值必须可转换为 brpc 的 int。直接构造应用的 endpoint 仍在 Start 时检查。

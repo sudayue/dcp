@@ -22,6 +22,30 @@
 #include "common/Execution/ExecutionContract.h"
 
 namespace dcp {
+class PluginDirectory;
+
+/**
+ * @brief 一次准确实例容量预留，移动交付所有权，析构自动归还。
+ * @note 借用目录；持有者必须先排空全部预留再销毁目录。移动后的对象仅可析构或重新赋值。
+ */
+class PluginReservation
+{
+public:
+    PluginReservation(PluginReservation&& other) noexcept;
+    PluginReservation& operator=(PluginReservation&& other) noexcept;
+    ~PluginReservation() noexcept;
+    PluginReservation(const PluginReservation&) = delete;
+    PluginReservation& operator=(const PluginReservation&) = delete;
+    /** @brief 借用本次固定目标，引用不得越过预留对象生命周期。 */
+    const worker::PluginTarget& Target() const noexcept;
+
+private:
+    friend class PluginDirectory;
+    PluginReservation(PluginDirectory& directory, worker::PluginTarget target) noexcept;
+    void Release() noexcept;
+    PluginDirectory* m_directory;
+    worker::PluginTarget m_target;
+};
 
 struct PluginDirectoryOptions
 {
@@ -45,16 +69,8 @@ public:
         const worker::RuntimeToken& expected, worker::PluginRemovalReason reason
     );
 
-    std::optional<worker::PluginTarget> Select(
-        const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
-    );
-    /** @brief 原子预留首次派发容量；按在途数/运行容量选择，完成尾部须 Release。 */
-    std::optional<worker::PluginTarget> Reserve(
-        const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
-    );
-    /** @brief 准确实例的在途派发完成；已删除实例的迟到释放无效。 */
-    void Release(const worker::RuntimeToken& target);
-    std::optional<worker::PluginInstance> SelectInstance(
+    /** @brief 原子预留首次派发容量；按在途数/运行容量选择，预留覆盖完成与发起尾部。 */
+    std::optional<PluginReservation> Reserve(
         const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
     );
     /** @brief 不复制描述地核对完整实例令牌及实时租约。 */
@@ -69,6 +85,8 @@ public:
     std::size_t Count() const;
 
 private:
+    friend class PluginReservation;
+    void Release(const worker::PluginTarget& target) noexcept;
     worker::TimePoint Now() const;
     PluginDirectoryOptions m_options;
     mutable bthread::Mutex m_mutex;

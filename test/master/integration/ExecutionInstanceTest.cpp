@@ -143,12 +143,12 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
         )
             .Code()
     );
-    const auto selected = plugins.Select(selection, 2, 64 * 1024 * 1024);
+    const auto selected = plugins.ReserveTarget(selection, 2, 64 * 1024 * 1024);
     if (!selected) {
         FAIL() << "新实例未进入实时选择目录";
         return;
     }
-    EXPECT_EQ(test::kReplacementInstanceId, selected->instanceId);
+    EXPECT_EQ(test::kReplacementInstanceId, selected->Target().instanceId);
     EXPECT_EQ(0, observer->calls.load());
 
     oldWorkerServer->Stop(0);

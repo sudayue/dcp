@@ -103,17 +103,6 @@ std::optional<worker::PluginRemoved> PluginCatalog::Remove(
     return removed;
 }
 
-std::optional<worker::PluginTarget> PluginCatalog::Select(
-    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, worker::TimePoint now
-)
-{
-    const auto instance = SelectInstance(selection, inputBytes, maxResultBytes, now);
-    if (!instance) {
-        return std::nullopt;
-    }
-    return worker::PluginTarget{instance->instanceId, instance->rpcEndpoint, instance->descriptor};
-}
-
 std::optional<worker::PluginTarget> PluginCatalog::Reserve(
     const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, worker::TimePoint now
 )
@@ -151,49 +140,13 @@ std::optional<worker::PluginTarget> PluginCatalog::Reserve(
     ++selected->activeInvocations;
     return target;
 }
-void PluginCatalog::Release(const worker::RuntimeToken& target)
+void PluginCatalog::Release(const worker::PluginTarget& target) noexcept
 {
     const auto found = m_instances.find(target.instanceId);
-    if (found != m_instances.end() && MatchesToken(found->second, target) && found->second.activeInvocations > 0) {
+    if (found != m_instances.end() && found->second.rpcEndpoint == target.rpcEndpoint &&
+        found->second.activeInvocations > 0) {
         --found->second.activeInvocations;
     }
-}
-
-std::optional<worker::PluginInstance> PluginCatalog::SelectInstance(
-    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, worker::TimePoint now
-)
-{
-    const auto found = m_pluginsByRelease.find({selection.pluginId, selection.version});
-    if (found == m_pluginsByRelease.end() || maxResultBytes == 0) {
-        return std::nullopt;
-    }
-    auto& bucket = found->second;
-    const auto eligible = [this, now, &selection, inputBytes, maxResultBytes](const std::string& instanceId) {
-        const auto foundInstance = m_instances.find(instanceId);
-        if (foundInstance == m_instances.end()) {
-            return false;
-        }
-        const auto& instance = foundInstance->second;
-        return instance.heartbeatDeadline > now && MatchesPlugin(instance.descriptor, selection) &&
-               inputBytes <= instance.descriptor.limits.maxInputBytes &&
-               maxResultBytes <= instance.descriptor.limits.maxResultBytes;
-    };
-    const auto count =
-        static_cast<std::size_t>(std::count_if(bucket.instanceIds.begin(), bucket.instanceIds.end(), eligible));
-    if (count == 0) {
-        return std::nullopt;
-    }
-    auto index = bucket.roundRobinCursor++ % count;
-    for (const auto& instanceId : bucket.instanceIds) {
-        if (!eligible(instanceId)) {
-            continue;
-        }
-        if (index == 0) {
-            return m_instances.at(instanceId);
-        }
-        --index;
-    }
-    return std::nullopt;
 }
 
 bool PluginCatalog::Contains(const worker::RuntimeToken& token, worker::TimePoint now) const

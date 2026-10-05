@@ -67,7 +67,7 @@ TEST(PluginServiceTest, ExecutionKeepsDirectoryAndCallbacksAccessible)
         test::StartExecute(service, Target("instance-a", "127.0.0.1:9001"), test::TestInvocation(), Deadline());
     ASSERT_TRUE(pending);
     EXPECT_EQ(std::future_status::timeout, calculation.wait_for(std::chrono::milliseconds(0)));
-    EXPECT_TRUE(service.Select(test::TestSelection(), 1, 1));
+    EXPECT_TRUE(service.ReserveTarget(test::TestSelection(), 1, 1));
     EXPECT_TRUE(service.Touch({"127.0.0.1:9001", "instance-a"}));
     EXPECT_TRUE(service.Remove({"127.0.0.1:9001", "instance-a"}, worker::PluginRemovalReason::kRuntimeReplaced));
     pending(execution_contract::ExecutionOutcome::Succeeded("{}"));
@@ -109,12 +109,12 @@ TEST(PluginServiceTest, VerifiedRuntimeIsSelectableAndReported)
     );
     ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9001")).IsSuccess());
 
-    const auto target = service.Select(test::TestSelection(), 1, 1);
+    const auto target = service.ReserveTarget(test::TestSelection(), 1, 1);
     if (!target) {
         FAIL() << "已登记实例没有可执行目标";
         return;
     }
-    EXPECT_EQ("instance-a", target->instanceId);
+    EXPECT_EQ("instance-a", target->Target().instanceId);
     EXPECT_EQ(1U, service.CaptureProjection().plugins.size());
 }
 
@@ -163,7 +163,7 @@ TEST(PluginServiceTest, StaleTouchAndRemovalCannotAffectReplacement)
     EXPECT_FALSE(service
                      .Remove({"127.0.0.1:9001", "instance-old"}, worker::PluginRemovalReason::kCalculateTransportFailed)
                      .has_value());
-    EXPECT_TRUE(service.Select(test::TestSelection(), 1, 1).has_value());
+    EXPECT_TRUE(service.ReserveTarget(test::TestSelection(), 1, 1).has_value());
 }
 
 TEST(PluginServiceTest, CalculateTimeoutKeepsInstanceSelectable)
@@ -188,7 +188,7 @@ TEST(PluginServiceTest, CalculateTimeoutKeepsInstanceSelectable)
         test::Execute(service, Target(runtime.instanceId, runtime.Endpoint()), test::TestInvocation(), Deadline());
     EXPECT_EQ(ExecutionCode::kTimeout, result.Code());
     // 超时不应摘除实例：慢负载场景下实例保持可选，故障收敛交给心跳过期
-    EXPECT_TRUE(service.Select(test::TestSelection(), 1, 1).has_value());
+    EXPECT_TRUE(service.ReserveTarget(test::TestSelection(), 1, 1).has_value());
     EXPECT_EQ(1U, service.PluginCount());
     runtime.Stop();
 }
@@ -218,11 +218,11 @@ TEST(PluginServiceTest, RpcErrorClassificationPreservesHealthyDirectoryAndTaskSt
         runtime.rpcError = errorCode;
         const auto result = test::Execute(tasks, test::TestInvocation(), Deadline());
         EXPECT_EQ(expected, result.Code());
-        EXPECT_TRUE(service.Select(test::TestSelection(), 1, 1).has_value());
+        EXPECT_TRUE(service.ReserveTarget(test::TestSelection(), 1, 1).has_value());
     }
     runtime.rpcError = brpc::EEOF;
     EXPECT_EQ(ExecutionCode::kUnavailable, test::Execute(tasks, test::TestInvocation(), Deadline()).Code());
-    EXPECT_FALSE(service.Select(test::TestSelection(), 1, 1).has_value());
+    EXPECT_FALSE(service.ReserveTarget(test::TestSelection(), 1, 1).has_value());
     tasks.Stop();
     runtime.Stop();
 }

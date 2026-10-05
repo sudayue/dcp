@@ -7,6 +7,40 @@
 #include "Log/Log.h"
 
 namespace dcp {
+PluginReservation::PluginReservation(PluginDirectory& directory, worker::PluginTarget target) noexcept
+    : m_directory(&directory)
+    , m_target(std::move(target))
+{
+}
+PluginReservation::PluginReservation(PluginReservation&& other) noexcept
+    : m_directory(std::exchange(other.m_directory, nullptr))
+    , m_target(std::move(other.m_target))
+{
+}
+PluginReservation& PluginReservation::operator=(PluginReservation&& other) noexcept
+{
+    if (this != &other) {
+        Release();
+        m_directory = std::exchange(other.m_directory, nullptr);
+        m_target = std::move(other.m_target);
+    }
+    return *this;
+}
+PluginReservation::~PluginReservation() noexcept
+{
+    Release();
+}
+void PluginReservation::Release() noexcept
+{
+    if (auto* directory = std::exchange(m_directory, nullptr)) {
+        directory->Release(m_target);
+    }
+}
+const worker::PluginTarget& PluginReservation::Target() const noexcept
+{
+    return m_target;
+}
+
 PluginDirectory::PluginDirectory(PluginDirectoryOptions options)
     : m_options(std::move(options))
     , m_catalog(PluginCatalogOptions{m_options.heartbeatTimeout})
@@ -60,33 +94,21 @@ std::optional<worker::PluginRemoved> PluginDirectory::Remove(
     return m_catalog.Remove(expected, reason);
 }
 
-std::optional<worker::PluginTarget> PluginDirectory::Select(
+std::optional<PluginReservation> PluginDirectory::Reserve(
     const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
 )
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    return m_catalog.Select(selection, inputBytes, maxResultBytes, Now());
+    auto target = m_catalog.Reserve(selection, inputBytes, maxResultBytes, Now());
+    if (!target) {
+        return std::nullopt;
+    }
+    return PluginReservation(*this, std::move(*target));
 }
-
-std::optional<worker::PluginTarget> PluginDirectory::Reserve(
-    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
-)
-{
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    return m_catalog.Reserve(selection, inputBytes, maxResultBytes, Now());
-}
-void PluginDirectory::Release(const worker::RuntimeToken& target)
+void PluginDirectory::Release(const worker::PluginTarget& target) noexcept
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     m_catalog.Release(target);
-}
-
-std::optional<worker::PluginInstance> PluginDirectory::SelectInstance(
-    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
-)
-{
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    return m_catalog.SelectInstance(selection, inputBytes, maxResultBytes, Now());
 }
 
 bool PluginDirectory::Contains(const worker::RuntimeToken& token) const
