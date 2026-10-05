@@ -113,6 +113,7 @@ public:
         }
         master::v3::ReportPluginsRequest report;
         report.set_protocol_version(3);
+        report.set_report_sequence(++reportSequence);
         report.set_endpoint(Endpoint());
         report.set_instance_id(instanceId);
         protocol::WriteDescriptor(descriptor, report.add_plugins());
@@ -121,6 +122,7 @@ public:
         stub.ReportPlugins(&reportController, &report, &reportResponse, nullptr);
         return !reportController.Failed() && reportResponse.success();
     }
+    std::uint64_t reportSequence = 0;
     PluginDescriptor descriptor = test::MakeJobDescriptor();
     std::string instanceId = GenerateUuidV4();
     std::string pluginInstanceId = GenerateUuidV4();

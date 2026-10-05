@@ -255,6 +255,37 @@ std::optional<ExecutionInvocation> ParseSubmission(
     invocation.request.input.data = request.body;
     return invocation;
 }
+void WriteResponse(GatewayHttpResponse output, httplib::Response& response)
+{
+    response.status = output.status;
+    for (const auto& [name, value] : output.headers) {
+        response.set_header(name, value);
+    }
+    if (!output.result) {
+        response.set_content(std::move(output.body), output.contentType);
+        return;
+    }
+    auto lease = std::shared_ptr<JobResultLease>(std::move(output.result));
+    response.set_content_provider(
+        lease->Size(), output.contentType,
+        [lease](std::size_t offset, std::size_t length, httplib::DataSink& sink) {
+            std::array<char, kDownloadChunkBytes> buffer{};
+            std::size_t sent = 0;
+            while (sent < length) {
+                std::size_t read = 0;
+                std::string error;
+                if (!lease->Read(offset + sent, buffer.data(), std::min(buffer.size(), length - sent), read, error) ||
+                    read == 0 || !sink.write(buffer.data(), read)) {
+                    lease->MarkDownloadFailed();
+                    ERRLOG("结果下载未完成：%s", error.c_str());
+                    return false;
+                }
+                sent += read;
+            }
+            return true;
+        }
+    );
+}
 }  // namespace
 
 HttpGateway::HttpGateway(WorkerService& workers, JobService& jobs, JobResultStore& results)
@@ -265,6 +296,29 @@ HttpGateway::HttpGateway(WorkerService& workers, JobService& jobs, JobResultStor
 }
 void HttpGateway::RegisterRoutes(HttpServer& server)
 {
+    server.HandlePost(
+        R"(/api/dcp/v2/plugins/[^/]+/jobs)",
+        [this](const httplib::Request& request, httplib::Response& response, const HttpServer::BodyReader& reader) {
+            GatewayHttpRequest input;
+            input.receivedAt = JobTimePoint::clock::now();
+            input.headers.assign(request.headers.begin(), request.headers.end());
+            const auto prefix = kPluginsPath.size() + 1;
+            const auto pluginId = request.path.substr(prefix, request.path.size() - prefix - 5);
+            std::string error;
+            auto invocation = ParseSubmission(input, pluginId, error);
+            if (!invocation) {
+                WriteResponse(Error(400, "invalid_argument", error), response);
+                return;
+            }
+            // 头字段有效后才领取读取预算；最终 Job 准入仍复核读取期间可能变化的目录。
+            auto body = reader();
+            if (!body) {
+                return;
+            }
+            invocation->request.input.data = std::move(*body);
+            WriteResponse(SubmitInvocation(std::move(*invocation), input.receivedAt), response);
+        }
+    );
     server.HandleAllMethods(R"(/api/dcp/v2/.*)", [this](const httplib::Request& request, httplib::Response& response) {
         GatewayHttpRequest input;
         input.receivedAt = JobTimePoint::clock::now();
@@ -273,36 +327,7 @@ void HttpGateway::RegisterRoutes(HttpServer& server)
         input.body = request.body;
         input.headers.assign(request.headers.begin(), request.headers.end());
         auto output = Handle(input);
-        response.status = output.status;
-        for (const auto& [name, value] : output.headers) {
-            response.set_header(name, value);
-        }
-        if (!output.result) {
-            response.set_content(std::move(output.body), output.contentType);
-            return;
-        }
-        auto lease = std::shared_ptr<JobResultLease>(std::move(output.result));
-        response.set_content_provider(
-            lease->Size(), output.contentType,
-            [lease](std::size_t offset, std::size_t length, httplib::DataSink& sink) {
-                std::array<char, kDownloadChunkBytes> buffer{};
-                std::size_t sent = 0;
-                while (sent < length) {
-                    std::size_t read = 0;
-                    std::string error;
-                    if (!lease->Read(
-                            offset + sent, buffer.data(), std::min(buffer.size(), length - sent), read, error
-                        ) ||
-                        read == 0 || !sink.write(buffer.data(), read)) {
-                        lease->MarkDownloadFailed();
-                        ERRLOG("结果下载未完成：%s", error.c_str());
-                        return false;
-                    }
-                    sent += read;
-                }
-                return true;
-            }
-        );
+        WriteResponse(std::move(output), response);
     });
 }
 GatewayHttpResponse HttpGateway::Handle(const GatewayHttpRequest& request)
@@ -315,7 +340,10 @@ GatewayHttpResponse HttpGateway::Handle(const GatewayHttpRequest& request)
             }
             const auto storage = m_resultStore.Snapshot();
             return Reply(
-                200, {{"result_store",
+                200, {{"worker_projection",
+                       {{"available", m_workerService.IsProjectionAvailable()},
+                        {"converged", m_workerService.IsProjectionConverged()}}},
+                      {"result_store",
                        {{"used_bytes", storage.usedBytes},
                         {"reserved_bytes", storage.reservedBytes},
                         {"entries", storage.entries},
@@ -374,10 +402,17 @@ GatewayHttpResponse HttpGateway::SubmitJob(const GatewayHttpRequest& request, co
     if (!invocation) {
         return Error(400, "invalid_argument", error);
     }
-    const auto selected = execution_contract::MakePluginSelection(*invocation);
-    const auto requestId = invocation->request.requestId;
-    const auto deadline = request.receivedAt + std::chrono::milliseconds(invocation->remainingTimeoutMs);
-    const auto started = m_jobService.StartJob(std::move(*invocation), deadline);
+    return SubmitInvocation(std::move(*invocation), request.receivedAt);
+}
+
+GatewayHttpResponse HttpGateway::SubmitInvocation(
+    execution_contract::ExecutionInvocation invocation, std::chrono::steady_clock::time_point receivedAt
+)
+{
+    const auto selected = execution_contract::MakePluginSelection(invocation);
+    const auto requestId = invocation.request.requestId;
+    const auto deadline = receivedAt + std::chrono::milliseconds(invocation.remainingTimeoutMs);
+    const auto started = m_jobService.StartJob(std::move(invocation), deadline);
     if (started.code != JobStartCode::kOk) {
         switch (started.code) {
             case JobStartCode::kInvalidArgument:

@@ -1,12 +1,101 @@
 #include "WorkerService.h"
 
+#include <condition_variable>
+#include <exception>
 #include <mutex>
+#include <thread>
 #include <utility>
 
 #include "Log/Log.h"
 #include "WorkerDirectoryOwner.h"
 
 namespace dcp {
+/** @brief 一个合并标记和一个在途快照，SQLite 操作始终位于业务调用线程之外。 */
+struct WorkerService::Projection
+{
+    Projection(std::shared_ptr<WorkerDirectoryOwner> owner, RuntimeDb& database)
+        : m_owner(std::move(owner))
+        , m_database(database)
+    {
+        Start();
+    }
+    void Start()
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_thread.joinable()) {
+            return;
+        }
+        m_stopping = false;
+        m_dirty = true;
+        m_thread = std::thread([this] { Run(); });
+    }
+    void Stop()
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_stopping = true;
+            m_condition.notify_all();
+        }
+        if (m_thread.joinable()) {
+            m_thread.join();
+        }
+    }
+    ~Projection() { Stop(); }
+    void Changed()
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_dirty = true;
+        m_condition.notify_all();
+    }
+    bool Wait(std::chrono::milliseconds timeout) const
+    {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        return m_condition.wait_for(lock, timeout, [this] { return !m_dirty && !m_active; });
+    }
+    void Run()
+    {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        while (true) {
+            m_condition.wait_for(lock, std::chrono::seconds(1), [this] { return m_stopping || m_dirty; });
+            if (m_stopping) {
+                return;
+            }
+            m_dirty = false;
+            m_active = true;
+            lock.unlock();
+            bool succeeded = false;
+            try {
+                std::vector<WorkerProjection> snapshot;
+                {
+                    std::lock_guard<bthread::Mutex> directoryLock(m_owner->mutex);
+                    snapshot = m_owner->directory.CaptureProjection();
+                }
+                succeeded = m_database.ReconcileWorkers(snapshot);
+            } catch (const std::exception& error) {
+                WARNLOG("Worker 运维对账异常：%s", error.what());
+            } catch (...) {
+                WARNLOG("Worker 运维对账发生未知异常");
+            }
+            lock.lock();
+            m_active = false;
+            m_dirty = m_dirty || !succeeded;
+            m_condition.notify_all();
+            if (!succeeded) {
+                // 合并期间的新变化；停止可立即打断重试退避。
+                m_condition.wait_for(lock, std::chrono::milliseconds(100), [this] { return m_stopping; });
+            }
+        }
+    }
+    std::shared_ptr<WorkerDirectoryOwner> m_owner;
+    RuntimeDb& m_database;
+    mutable std::mutex m_mutex;
+    mutable std::condition_variable m_condition;
+    std::thread m_thread;
+    bool m_stopping = false;
+    bool m_dirty = false;
+    bool m_active = false;
+};
+
 WorkerService::WorkerService(WorkerServiceOptions options, RuntimeDb& runtimeDb)
     : m_options(std::move(options))
     , m_runtimeDb(runtimeDb)
@@ -15,6 +104,12 @@ WorkerService::WorkerService(WorkerServiceOptions options, RuntimeDb& runtimeDb)
     if (!m_options.clockNow) {
         m_options.clockNow = []() { return std::chrono::steady_clock::now(); };
     }
+    m_projection = std::make_unique<Projection>(m_owner, m_runtimeDb);
+}
+
+WorkerService::~WorkerService()
+{
+    Stop();
 }
 
 bool WorkerService::Start()
@@ -23,6 +118,7 @@ bool WorkerService::Start()
     if (m_sweepStarted) {
         return true;
     }
+    m_projection->Start();
     m_running.store(true, std::memory_order_release);
     if (bthread_start_background(&m_sweepBthread, nullptr, &WorkerService::ExpiryRoutine, this) != 0) {
         m_running.store(false, std::memory_order_release);
@@ -35,6 +131,7 @@ bool WorkerService::Start()
 void WorkerService::Stop()
 {
     std::lock_guard<bthread::Mutex> lifecycleLock(m_lifecycleMutex);
+    m_projection->Stop();
     if (!m_sweepStarted) {
         m_running.store(false, std::memory_order_release);
         return;
@@ -48,26 +145,31 @@ void WorkerService::Stop()
     m_sweepStarted = false;
 }
 
-void WorkerService::ProjectWorker(const WorkerSession& session, std::uint64_t sequence)
+bool WorkerService::IsProjectionAvailable() const
 {
-    WorkerRuntimeRow worker{session.endpoint, sequence, session.instanceId};
-    if (!m_runtimeDb.ProjectWorker(worker)) {
-        WARNLOG("Worker 注册投影失败：%s", session.endpoint.c_str());
-    }
+    return m_runtimeDb.IsAvailable();
 }
 
-void WorkerService::ProjectOffline(const WorkerSession& session, std::uint64_t sequence)
+bool WorkerService::IsProjectionConverged() const
 {
-    WorkerRuntimeRow worker{session.endpoint, sequence, session.instanceId};
-    if (!m_runtimeDb.ProjectOffline(worker)) {
-        WARNLOG("Worker 离线投影失败：%s", session.endpoint.c_str());
-    }
+    return WaitProjection(std::chrono::milliseconds::zero());
+}
+
+bool WorkerService::WaitProjection(std::chrono::milliseconds timeout) const
+{
+    return m_projection->Wait(timeout);
 }
 
 void WorkerService::NotifySessionRemoved(const WorkerSession& session) const
 {
     if (m_options.sessionRemovedCallback) {
-        m_options.sessionRemovedCallback(session);
+        try {
+            m_options.sessionRemovedCallback(session);
+        } catch (const std::exception& error) {
+            ERRLOG("Worker 会话移除通知异常：%s", error.what());
+        } catch (...) {
+            ERRLOG("Worker 会话移除通知发生未知异常");
+        }
     }
 }
 
@@ -75,7 +177,13 @@ void* WorkerService::ExpiryRoutine(void* argument)
 {
     auto* service = static_cast<WorkerService*>(argument);
     while (service->m_running.load(std::memory_order_acquire)) {
-        service->ExpireSessions();
+        try {
+            service->ExpireSessions();
+        } catch (const std::exception& error) {
+            ERRLOG("Worker 过期扫描异常：%s", error.what());
+        } catch (...) {
+            ERRLOG("Worker 过期扫描发生未知异常");
+        }
         std::unique_lock<bthread::Mutex> waitLock(service->m_waitMutex);
         if (!service->m_running.load(std::memory_order_acquire)) {
             break;
@@ -107,7 +215,7 @@ WorkerRegistrationChange WorkerService::CommitRegistration(
 void WorkerService::PublishRegistration(const WorkerRegistrationChange& change)
 {
     if (change.projection) {
-        ProjectWorker(change.projection->session, change.projection->sequence);
+        m_projection->Changed();
     }
     if (change.result.replacedSession) {
         NotifySessionRemoved(*change.result.replacedSession);
@@ -121,12 +229,8 @@ WorkerPluginReportResult WorkerService::ApplyReleaseReport(const WorkerPluginRep
         std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
         change = m_owner->directory.ApplyReleaseReport(report, m_options.clockNow());
     }
-    if (change.projection &&
-        !m_runtimeDb.ProjectDescriptors(
-            {change.projection->session.endpoint, change.projection->sequence, change.projection->session.instanceId},
-            change.projection->descriptors
-        )) {
-        WARNLOG("插件发布容量投影失败：%s", change.projection->session.endpoint.c_str());
+    if (change.projection) {
+        m_projection->Changed();
     }
     return change.result;
 }
@@ -143,6 +247,14 @@ ReserveResult WorkerService::ReserveWorker(
     return WorkerReservation(m_owner, std::get<WorkerLease>(std::move(result)));
 }
 
+WorkerAdmission WorkerService::CheckAdmission(
+    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
+) const
+{
+    std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
+    return m_owner->directory.CheckAdmission(selection, inputBytes, maxResultBytes, m_options.clockNow());
+}
+
 std::vector<PluginDescriptor> WorkerService::ListPluginDescriptors() const
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
@@ -157,7 +269,7 @@ bool WorkerService::InvalidateSession(const WorkerDispatchTarget& target)
         removed = m_owner->directory.InvalidateSession(target);
     }
     if (removed) {
-        ProjectOffline(removed->session, removed->sequence);
+        m_projection->Changed();
         NotifySessionRemoved(removed->session);
     }
     return removed.has_value();
@@ -171,7 +283,7 @@ std::size_t WorkerService::ExpireSessions()
         removed = m_owner->directory.ExpireSessions(m_options.clockNow());
     }
     for (const auto& entry : removed) {
-        ProjectOffline(entry.session, entry.sequence);
+        m_projection->Changed();
         NotifySessionRemoved(entry.session);
     }
     return removed.size();

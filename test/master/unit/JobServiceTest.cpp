@@ -98,7 +98,9 @@ protected:
     }
     void Report(std::vector<PluginDescriptor> descriptors)
     {
+        static std::atomic<std::uint64_t> sequence{0};
         WorkerPluginReport report;
+        report.reportSequence = ++sequence;
         report.session = m_session;
         report.descriptors = std::move(descriptors);
         ASSERT_TRUE(m_workers->ApplyReleaseReport(report).accepted);

@@ -98,7 +98,6 @@ struct StoredFile
     ~StoredFile()
     {
         // 物理文件先释放，容量后归还；最后一个下载结束前不释放磁盘额度。
-        reader = FileDescriptor{};
         bool released = true;
         if (temporaryCreated && unlinkat(resources->directory.Get(), temporaryName.c_str(), 0) != 0 &&
             errno != ENOENT) {
@@ -121,7 +120,8 @@ struct StoredFile
     std::shared_ptr<StorageResources> resources;
     std::string temporaryName;
     std::string publishedName;
-    FileDescriptor reader;
+    dev_t device = 0;
+    ino_t inode = 0;
     FilePhase phase = FilePhase::kReserved;
     std::size_t accountedBytes = 0;
     std::size_t unwrittenBytes = 0;
@@ -221,14 +221,14 @@ bool WriteFile(int directoryDescriptor, StoredFile& file, std::string_view bytes
         return false;
     }
     file.temporaryCreated = false;
-    file.reader =
-        FileDescriptor(openat(directoryDescriptor, file.publishedName.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
-    if (file.reader.Get() < 0 || fstat(file.reader.Get(), &status) != 0 || !S_ISREG(status.st_mode) ||
-        status.st_size < 0 || static_cast<std::uint64_t>(status.st_size) != bytes.size() ||
-        fsync(directoryDescriptor) != 0) {
+    FileDescriptor reader(openat(directoryDescriptor, file.publishedName.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+    if (reader.Get() < 0 || fstat(reader.Get(), &status) != 0 || !S_ISREG(status.st_mode) || status.st_size < 0 ||
+        static_cast<std::uint64_t>(status.st_size) != bytes.size() || fsync(directoryDescriptor) != 0) {
         error = StorageError("打开或同步已发布结果失败");
         return false;
     }
+    file.device = status.st_dev;
+    file.inode = status.st_ino;
     return true;
 }
 }  // namespace
@@ -241,12 +241,35 @@ struct JobResultLease::Impl
     }
     ~Impl()
     {
+        reader.Close();
         if (counted) {
             std::lock_guard<std::mutex> lock(file->resources->mutex);
             --file->resources->downloads;
         }
     }
+    bool Open(std::string& error)
+    {
+        std::lock_guard<std::mutex> lock(readerMutex);
+        if (reader.Get() >= 0) {
+            return true;
+        }
+        FileDescriptor candidate(
+            openat(file->resources->directory.Get(), file->publishedName.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        );
+        struct stat status
+        {
+        };
+        if (candidate.Get() < 0 || fstat(candidate.Get(), &status) != 0 || !S_ISREG(status.st_mode) ||
+            status.st_dev != file->device || status.st_ino != file->inode) {
+            error = "结果文件无法打开或已被外部替换";
+            return false;
+        }
+        reader = std::move(candidate);
+        return true;
+    }
     std::shared_ptr<StoredFile> file;
+    FileDescriptor reader;
+    std::mutex readerMutex;
     bool counted = false;
     bool downloadFailed = false;
 };
@@ -270,10 +293,14 @@ bool JobResultLease::Read(
         error = "结果读取参数无效";
         return false;
     }
+    if (!m_impl->Open(error)) {
+        MarkDownloadFailed();
+        return false;
+    }
     const auto expected = std::min(length, Size() - offset);
     while (bytesRead < expected) {
         const auto readBytes = pread(
-            m_impl->file->reader.Get(), buffer + bytesRead, std::min(kWriteChunkBytes, expected - bytesRead),
+            m_impl->reader.Get(), buffer + bytesRead, std::min(kWriteChunkBytes, expected - bytesRead),
             static_cast<off_t>(offset + bytesRead)
         );
         if (readBytes < 0 && errno == EINTR) {
@@ -356,6 +383,17 @@ std::optional<ResultStoreFailure> JobResultStore::Reserve(const std::string& job
     if (jobId.empty() || jobId.size() > 128 || maxResultBytes == 0 || maxResultBytes > m_impl->options.maxResultBytes) {
         return ResultStoreFailure{ResultStoreCode::kInvalidArgument, "结果预留标识或单次字节预算无效"};
     }
+    struct statvfs filesystem
+    {
+    };
+    if (fstatvfs(m_impl->resources->directory.Get(), &filesystem) != 0) {
+        return ResultStoreFailure{ResultStoreCode::kStorageError, StorageError("读取结果目录可用空间失败")};
+    }
+    const auto maxBytes = std::numeric_limits<std::uint64_t>::max();
+    const auto fragmentBytes = static_cast<std::uint64_t>(filesystem.f_frsize);
+    const auto freeBlocks = static_cast<std::uint64_t>(filesystem.f_bavail);
+    const auto availableBytes =
+        fragmentBytes != 0 && freeBlocks > maxBytes / fragmentBytes ? maxBytes : freeBlocks * fragmentBytes;
     auto file = std::make_shared<StoredFile>(m_impl->resources);
     std::lock_guard<std::mutex> lock(m_impl->resources->mutex);
     if (m_impl->files.count(jobId) != 0) {
@@ -368,17 +406,6 @@ std::optional<ResultStoreFailure> JobResultStore::Reserve(const std::string& job
     if (maxResultBytes > m_impl->options.maxTotalBytes - resources.usedBytes) {
         return ResultStoreFailure{ResultStoreCode::kCapacity, "结果存储总额度不足"};
     }
-    struct statvfs filesystem
-    {
-    };
-    if (fstatvfs(resources.directory.Get(), &filesystem) != 0) {
-        return ResultStoreFailure{ResultStoreCode::kStorageError, StorageError("读取结果目录可用空间失败")};
-    }
-    const auto maxBytes = std::numeric_limits<std::uint64_t>::max();
-    const auto fragmentBytes = static_cast<std::uint64_t>(filesystem.f_frsize);
-    const auto freeBlocks = static_cast<std::uint64_t>(filesystem.f_bavail);
-    const auto availableBytes =
-        fragmentBytes != 0 && freeBlocks > maxBytes / fragmentBytes ? maxBytes : freeBlocks * fragmentBytes;
     if (availableBytes < m_impl->options.minFreeBytes) {
         return ResultStoreFailure{ResultStoreCode::kCapacity, "结果目录可用空间低于安全水位"};
     }

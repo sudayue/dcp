@@ -10,6 +10,7 @@
 #ifndef DCP_MASTER_RUNTIME_RUNTIME_DB_H
 #define DCP_MASTER_RUNTIME_RUNTIME_DB_H
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -50,6 +51,8 @@ enum class RuntimeDbInitResult
  * ready=0 重建；调用方在全部核心服务启动后设置 ready=1，在开始停止时先
  * 设置 ready=0。写失败会将投影标记为不可用，但不会影响业务状态。
  */
+struct WorkerProjection;
+
 class RuntimeDb final
 {
 public:
@@ -76,6 +79,9 @@ public:
     /** @brief 将 Worker 标记 OFFLINE，并显式删除其全部 Plugin 逻辑行 */
     bool ProjectOffline(const WorkerRuntimeRow& worker);
 
+    /** @brief 单事务对账权威快照，缺失会话标记离线；失败可重试并修复 Schema。 */
+    bool ReconcileWorkers(const std::vector<WorkerProjection>& workers);
+
     /** @brief 关闭连接；可重复调用 */
     void Close();
 
@@ -83,6 +89,7 @@ public:
     bool IsAvailable() const;
 
 private:
+    bool WritePluginsLocked(const WorkerRuntimeRow& worker, const std::vector<PluginDescriptor>& descriptors);
     bool CreateSchemaLocked();
     bool ExecuteLocked(const char* sql);
     bool BeginLocked();
@@ -97,7 +104,9 @@ private:
     RuntimeDbOptions m_options;
     mutable bthread::Mutex m_mutex;
     sqlite3* m_db = nullptr;
-    bool m_available = false;
+    std::atomic<bool> m_available{false};
+    int m_ownerPid = 0;
+    bool m_requestedReady = false;
 };
 
 }  // namespace dcp

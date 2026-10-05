@@ -183,23 +183,10 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
         }
     }
     const auto selection = execution_contract::MakePluginSelection(invocation);
-    std::optional<PayloadSchema> outputSchema;
-    bool knownRelease = false;
-    for (const auto& descriptor : m_workerService.ListPluginDescriptors()) {
-        if (!MatchesPlugin(descriptor, selection)) {
-            continue;
-        }
-        knownRelease = true;
-        if (invocation.request.input.data.size() <= descriptor.limits.maxInputBytes && invocation.maxResultBytes > 0 &&
-            invocation.maxResultBytes <= descriptor.limits.maxResultBytes) {
-            const auto* operation = FindPluginOperation(descriptor, invocation.request.operation);
-            if (!operation) {
-                continue;
-            }
-            outputSchema = operation->output;
-            break;
-        }
-    }
+    const auto admission =
+        m_workerService.CheckAdmission(selection, invocation.request.input.data.size(), invocation.maxResultBytes);
+    const auto& outputSchema = admission.outputSchema;
+    const bool knownRelease = admission.knownRelease;
     if (!outputSchema) {
         return {
             knownRelease ? JobStartCode::kInvalidArgument : JobStartCode::kNotFound,

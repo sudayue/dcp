@@ -76,7 +76,6 @@ std::optional<JobRecord> JobTable::BeginCompletion(const std::string& jobId, Job
     auto record = found->second;
     found->second.state = JobState::kPublishing;
     found->second.updatedAt = wallNow;
-    m_deadlines.erase({found->second.deadline, jobId});
     return record;
 }
 void JobTable::CommitTerminal(
@@ -115,7 +114,7 @@ bool JobTable::CompleteJob(
 {
     const auto found = m_jobs.find(jobId);
     if (found == m_jobs.end() || found->second.state != JobState::kPublishing ||
-        outcome.IsSucceeded() != result.has_value()) {
+        outcome.IsSucceeded() != result.has_value() || (outcome.IsSucceeded() && now >= found->second.deadline)) {
         return false;
     }
     CommitTerminal(found->second, outcome, std::move(result), stage, now, wallNow);

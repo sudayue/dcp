@@ -84,6 +84,8 @@ public:
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             ++m_pluginReportCalls;
+            EXPECT_GT(request->report_sequence(), m_lastReportSequence);
+            m_lastReportSequence = request->report_sequence();
             m_reportTimes.push_back(std::chrono::steady_clock::now());
             m_lastPluginCount = request->plugins_size();
             m_lastProfiles.assign(request->plugins().begin(), request->plugins().end());
@@ -208,6 +210,7 @@ private:
     int m_registerCalls = 0;
     int m_heartbeatCalls = 0;
     int m_pluginReportCalls = 0;
+    std::uint64_t m_lastReportSequence = 0;
     std::vector<std::chrono::steady_clock::time_point> m_reportTimes;
     std::function<void()> m_onReport;
     int m_lastPluginCount = 0;

@@ -53,8 +53,10 @@ Standalone = 同进程 MasterApp + WorkerApp，组件之间仍走 localhost RPC
 5. WorkerClient 保持 Channel、Controller、response、输入及完成权到 RPC 真正收敛。
 6. 无透明计算重试、跨版本回退或失败请求重放。
 
+Job Registry 的磁盘水位检查与物理删除位于表锁外，时间在取得表锁后采样。单次准入通过精确发布索引返回输出合同，不构造全量能力目录。
+
 Job 状态为 Pending → Running → Publishing → Succeeded/Failed/TimedOut。
-Publishing 是内部结果写入状态，对外显示 running。未派发任务停止时进入失败终态。
+Publishing 是内部结果写入状态，对外显示 running，仍保留期限索引；超时扫描可先提交 TimedOut，写入者保留物理资源到退出，迟到写入不能覆盖终态。未派发任务停止时进入失败终态。
 领取完成权、期限竞争和终态提交使用同一 Registry 同步边界，回调不能改写已有终态。
 
 ### 状态和结果分离
@@ -71,7 +73,7 @@ Publishing 是内部结果写入状态，对外显示 running。未派发任务�
 容量不足拒绝新任务；有效成功结果不会为新任务提前淘汰。
 单调时钟控制执行和保留期限，系统时钟只用于对外 Unix 毫秒时间展示。
 
-下载租约持有文件和目录独占权。逻辑过期后，新获取返回 410；已有读取继续使用完整文件，
+保留结果只保存文件身份与有限元数据，不常驻 FD；下载租约首次读取时打开并验证设备/inode，FD 数由下载并发约束。下载租约持有文件和目录独占权。逻辑过期后，新获取返回 410；已有读取继续使用完整文件，
 物理文件及额度直到最后读取者退出才释放。墓碑期结束后查询返回 404。
 下载并发、结果总额、单次结果、队列条数、队列字节及元数据都有独立上限。
 物理清理失败保留占用并拒绝新增输出预留，修复权限并重启后由受管孤立文件清理恢复。
@@ -91,7 +93,7 @@ Master 按精确 plugin_id、version、package_digest、operation 和 schema 选
 
 执行边界按本跳剩余期限传递，Worker 本地排队使用原截止时间。
 算法错误不会使正常 Worker 离线；插件传输或实例失配只失效对应插件实例，并向上返回不可用事实。
-控制面拥有独立服务，不因计算容量满而无法续租或报告。
+控制面拥有独立服务，不因计算容量满而无法续租或报告。ReportPlugins 携带同进程实例单调递增的 report_sequence（重试也递增）；零值、重复和更早报告拒绝，实例替换后序号重新开始。旧无序号 Worker 须与 Master 同步升级。
 MasterSession 的 Start/Stop 串行化，初始注册未完成时 Stop 可阻止后台线程发布；控制面重新登记不重放计算。
 
 ## 4. 插件合同和身份
@@ -118,13 +120,15 @@ RPC/Job 超时只结束等待，不能证明算法停止；实际执行槽、请
 
 - plugin.db schema 6 保存静态实现/发布登记，PluginIdentityResolver 只读解析。
 - Worker/Master 实时目录在内存中拥有状态。plugin_runtime.db 仅为单向本机运维投影。
-- 运维投影故障不回滚注册、路由或计算。独占 owner 冲突须在写入前拒绝第二个 Master。
+- WorkerService 使用一个变化标记与一个在途权威快照进行后台 SQLite 对账，失败退避重试并每秒检查，缺失会话转为离线；控制/执行应答不等待 SQLite。连接可用与投影已收敛分别通过指标报告。运维投影故障不回滚注册、路由或计算。独占 owner 冲突须在写入前拒绝第二个 Master。
 - app 装配 runtime/rpc；runtime 管理同步与生命周期；rpc 转换协议；core 仅使用标准库。
 - core 不拥有锁、线程、后台任务，不依赖 brpc/bthread/butil、protobuf 或上层组件。
 - 所有 Proto 在 src/platform/common/Protocol 集中生成，protobuf 类型停留在 RPC 适配层。
 - Master、Worker 与插件宿主不互链实现；Standalone 和明确的消费者集成测试可以组合正式组件。
 
 ## 6. 生命周期
+
+HTTP /status 消费正式 ready 状态，未就绪返回 503；头校验先于请求体读取，HTTP 全局字节预算覆盖读取/适配尾部，合法主体直接移动进入 Job。监听启动采用可撤销握手，失败回收绑定端口。
 
 Master 启动：投影 → 存储/Registry → 目录/客户端 → Job/HTTP/控制适配 → 后台运行时 → 控制监听 → HTTP → ready。
 任一步失败执行同一逆序释放路径，重新启动创建全新的组件。

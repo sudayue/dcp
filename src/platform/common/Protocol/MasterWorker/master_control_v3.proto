@@ -34,6 +34,8 @@ message ReportPluginsRequest {
     string endpoint = 1;
     string instance_id = 2;
     repeated dcp.common.v3.PluginDescriptor plugins = 3;
+    // 同一进程实例每次发送递增，重试也使用新序号；零值无效。
+    uint64 report_sequence = 4;
     uint32 protocol_version = 10;
 }
 message ReportPluginsResponse {

@@ -81,6 +81,7 @@ struct MasterSession::Impl
     bthread_t m_reportThread{};
     bool m_reportDirty = true;
     std::uint64_t m_reportGeneration = 1;
+    std::uint64_t m_reportSequence = 0;
     std::string m_lastPluginFingerprint;
 };
 
@@ -408,7 +409,7 @@ bool MasterSession::Impl::ReportPluginsIfDirty()
         }
         generation = m_reportGeneration;
     }
-    const auto request = CapturePluginReport();
+    auto request = CapturePluginReport();
     const std::string fingerprint = request.SerializeAsString();
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
@@ -418,6 +419,10 @@ bool MasterSession::Impl::ReportPluginsIfDirty()
             }
             return true;
         }
+    }
+    {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        request.set_report_sequence(++m_reportSequence);
     }
     dcp::master::v3::ReportPluginsResponse response;
     CallReportPlugins(request, &response);

@@ -84,6 +84,14 @@ struct WorkerPluginReport
 {
     WorkerSession session;
     std::vector<PluginDescriptor> descriptors{};
+    std::uint64_t reportSequence = 0;
+};
+
+/** @brief 单个精确执行合同的容量准入结果。 */
+struct WorkerAdmission
+{
+    bool knownRelease = false;
+    std::optional<PayloadSchema> outputSchema;
 };
 
 /** @brief 完整逻辑 Plugin 集合应用结果 */

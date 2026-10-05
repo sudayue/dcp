@@ -1,4 +1,5 @@
 /** @brief 正式 Master、Worker 和统一插件宿主的二进制 HTTP v2 纵向合同。 */
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -11,9 +12,12 @@
 #include <thread>
 #include <utility>
 
+#include <arpa/inet.h>
 #include <gtest/gtest.h>
 #include <httplib.h>
 #include <nlohmann/json.hpp>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include "Identity/Uuid.h"
 #include "JobTestSupport.h"
@@ -66,6 +70,7 @@ protected:
         m_directory = std::filesystem::temp_directory_path() / ("dcp-http-v2-" + GenerateUuidV4());
         MasterAppOptions masterOptions;
         masterOptions.port = test::AllocateAvailablePort();
+        m_httpPort = masterOptions.port;
         masterOptions.workerControlPort = test::AllocateAvailablePort();
         masterOptions.masterConfig.runtimeDb.dbPath = m_directory / "runtime.db";
         masterOptions.masterConfig.resultStore.directory = m_directory / "results";
@@ -174,6 +179,7 @@ protected:
         }
         throw std::runtime_error("HTTP Job 未达到预期状态");
     }
+    int m_httpPort = 0;
     std::filesystem::path m_directory;
     PluginDescriptor m_descriptor;
     std::shared_ptr<EchoGate> m_gate = std::make_shared<EchoGate>();
@@ -182,12 +188,44 @@ protected:
     std::unique_ptr<plugin::PluginHostApp> m_plugin;
     std::unique_ptr<httplib::Client> m_client;
 };
+TEST_F(MasterHttpServiceTest, InvalidSubmissionHeadersAreRejectedBeforeBodyArrives)
+{
+    const int descriptor = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_GE(descriptor, 0);
+    const auto closeSocket = [](int* value) {
+        close(*value);
+        delete value;
+    };
+    const std::unique_ptr<int, decltype(closeSocket)> socketOwner(new int(descriptor), closeSocket);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(static_cast<std::uint16_t>(m_httpPort));
+    ASSERT_EQ(inet_pton(AF_INET, "127.0.0.1", &address.sin_addr), 1);
+    ASSERT_EQ(connect(descriptor, reinterpret_cast<const sockaddr*>(&address), sizeof(address)), 0);
+    timeval timeout{1, 0};
+    ASSERT_EQ(setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)), 0);
+    const std::string headers =
+        "POST /api/dcp/v2/plugins/test.binary/jobs HTTP/1.1\r\n"
+        "Host: localhost\r\nContent-Length: 1048576\r\n"
+        "Content-Type: application/x-protobuf\r\n\r\n";
+    ASSERT_EQ(send(descriptor, headers.data(), headers.size(), 0), static_cast<ssize_t>(headers.size()));
+    // 不发送任何 body；缺少 DCP 元数据仍须马上收到 400，不能等待一 MiB 数据。
+    std::array<char, 1024> buffer{};
+    const auto received = recv(descriptor, buffer.data(), buffer.size(), 0);
+    ASSERT_GT(received, 0);
+    EXPECT_NE(std::string(buffer.data(), static_cast<std::size_t>(received)).find("400"), std::string::npos);
+    EXPECT_EQ(m_gate->calls.load(), 0);
+}
+
 TEST_F(MasterHttpServiceTest, StorageMetricsObserveReservationsAndPublishedFilesWithoutChangingJobs)
 {
     auto response = m_client->Get("/api/dcp/v2/metrics");
     ASSERT_TRUE(response);
     ASSERT_EQ(response->status, 200);
     EXPECT_EQ(Json::parse(response->body).at("result_store").at("used_bytes"), 0);
+    const auto projection = Json::parse(response->body).at("worker_projection");
+    EXPECT_TRUE(projection.at("available").is_boolean());
+    EXPECT_TRUE(projection.at("converged").is_boolean());
     const auto accepted = Submit("block");
     const auto url = accepted.at("status_url").get<std::string>();
     WaitState(url, "running");

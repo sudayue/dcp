@@ -53,6 +53,9 @@ public:
      */
     WorkerService(WorkerServiceOptions options, RuntimeDb& runtimeDb);
 
+    /** @brief 销毁前停止后台任务，调用者须保持 RuntimeDb 存活。 */
+    ~WorkerService();
+
     WorkerService(const WorkerService&) = delete;
     WorkerService& operator=(const WorkerService&) = delete;
 
@@ -76,6 +79,9 @@ public:
     WorkerPluginReportResult ApplyReleaseReport(const WorkerPluginReport& report);
     /** @brief 预留支持完整合同及单个实际容量 profile 的 Worker；不拼接多个实例的字节上限。 */
     ReserveResult ReserveWorker(const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes);
+    /** @brief 只查询指定发布索引，返回单个实际容量 profile 的输出合同。 */
+    WorkerAdmission CheckAdmission(const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes)
+        const;
     /** @brief 聚合在线 Worker 的精确发布，按发布标识去重并稳定排序。 */
     std::vector<PluginDescriptor> ListPluginDescriptors() const;
 
@@ -96,6 +102,13 @@ public:
 
     // ==================== 查询 ====================
 
+    /** @brief 当前变化是否已成功投影；连接可用不代表投影已经收敛。 */
+    bool IsProjectionConverged() const;
+    /** @brief 不等待 SQLite 写锁，查询最近一次连接写入状态。 */
+    bool IsProjectionAvailable() const;
+    /** @brief 等待最近变化收敛，超时返回 false；不参与业务路由。 */
+    bool WaitProjection(std::chrono::milliseconds timeout) const;
+
     /** @brief 当前 Worker 会话数 */
     std::size_t WorkerCount() const;
 
@@ -108,8 +121,8 @@ private:
         const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity
     );
     void PublishRegistration(const WorkerRegistrationChange& change);
-    void ProjectWorker(const WorkerSession& session, std::uint64_t sequence);
-    void ProjectOffline(const WorkerSession& session, std::uint64_t sequence);
+    struct Projection;
+    std::unique_ptr<Projection> m_projection;
     /**
      * @brief 向装配层发出会话移除事件，使其清理客户端缓存
      * @note 必须在目录锁**外**调用；回调为空时不做任何事

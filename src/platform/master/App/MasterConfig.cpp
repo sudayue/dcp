@@ -22,6 +22,7 @@ MasterProcessConfig LoadMasterProcessConfig(const std::filesystem::path& path)
     reader.Fill("master.http.listen_address", app.http.listenAddress);
     reader.Fill("master.http.max_queued_requests", app.http.maxQueuedRequests);
     reader.Fill("master.http.payload_max_bytes", app.http.payloadMaxLength);
+    reader.Fill("master.http.max_buffered_payload_bytes", app.http.maxBufferedPayloadBytes);
     reader.Fill("master.channel.connect_timeout_ms", init.channel.connectTimeoutMs);
     reader.Fill("master.channel.timeout_ms", init.channel.timeoutMs);
     reader.Fill("master.channel.probe_timeout_ms", init.channel.probeTimeoutMs);

@@ -1,6 +1,7 @@
 /** @file WorkerReleaseDirectoryTest.cpp
  * @brief 精确发布和独立容量 profile 的 Master 核心调度验证。
  */
+#include <atomic>
 #include <chrono>
 #include <string>
 #include <variant>
@@ -26,7 +27,9 @@ PluginDescriptor Descriptor()
 
 WorkerPluginReport Report(const WorkerSession& session, const std::vector<PluginDescriptor>& descriptors)
 {
+    static std::atomic<std::uint64_t> sequence{0};
     WorkerPluginReport report;
+    report.reportSequence = ++sequence;
     report.session = session;
     report.descriptors = descriptors;
     return report;
@@ -184,6 +187,52 @@ TEST(WorkerReleaseDirectory, ExpiredWorkerDescriptorsAndRoutesAreUnavailableBefo
         ReserveFailure::kNotFound
     );
     EXPECT_EQ(directory.ExpireSessions(expired).size(), 1U);
+}
+
+TEST(WorkerReleaseDirectory, OlderSourceReportCannotRestoreRemovedRoutesOnSameInstance)
+{
+    WorkerDirectory directory(std::chrono::seconds(10));
+    const WorkerServiceTimePoint now{};
+    const WorkerSession session{"127.0.0.1:1", "worker-1"};
+    const auto descriptor = Descriptor();
+    ASSERT_TRUE(directory.RegisterWorker(session.endpoint, session.instanceId, 2, now).result.accepted);
+    auto oldReport = Report(session, {descriptor});
+    oldReport.reportSequence = 10;
+    ASSERT_TRUE(directory.ApplyReleaseReport(oldReport, now).result.accepted);
+    auto removed = Report(session, {});
+    removed.reportSequence = 11;
+    ASSERT_TRUE(directory.ApplyReleaseReport(removed, now).result.accepted);
+    EXPECT_FALSE(directory.ApplyReleaseReport(oldReport, now).result.accepted);
+    EXPECT_FALSE(directory.ApplyReleaseReport(removed, now).result.accepted);
+    oldReport.reportSequence = 0;
+    EXPECT_FALSE(directory.ApplyReleaseReport(oldReport, now).result.accepted);
+    EXPECT_TRUE(directory.ListPluginDescriptors(now).empty());
+    ASSERT_TRUE(directory.RegisterWorker(session.endpoint, "worker-2", 2, now).result.accepted);
+    oldReport.session.instanceId = "worker-2";
+    oldReport.reportSequence = 1;
+    EXPECT_TRUE(directory.ApplyReleaseReport(oldReport, now).result.accepted);
+}
+
+TEST(WorkerReleaseDirectory, NarrowAdmissionPreservesSeparateCapacityAndExpiredSessionRules)
+{
+    WorkerDirectory directory(std::chrono::milliseconds(10));
+    const WorkerServiceTimePoint now{};
+    const WorkerSession session{"127.0.0.1:1", "worker-1"};
+    auto first = Descriptor();
+    first.limits.maxInputBytes = 16;
+    auto second = Descriptor();
+    second.limits.maxResultBytes = 16;
+    ASSERT_TRUE(directory.RegisterWorker(session.endpoint, session.instanceId, 2, now).result.accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {first, second}), now).result.accepted);
+    const auto invalid = directory.CheckAdmission(Selection(first), 512, 512, now);
+    EXPECT_TRUE(invalid.knownRelease);
+    EXPECT_FALSE(invalid.outputSchema);
+    const auto valid = directory.CheckAdmission(Selection(first), 16, 4096, now);
+    ASSERT_TRUE(valid.outputSchema);
+    if (valid.outputSchema) {
+        EXPECT_EQ(valid.outputSchema->id, "echo.output");
+    }
+    EXPECT_FALSE(directory.CheckAdmission(Selection(first), 1, 1, now + std::chrono::milliseconds(11)).knownRelease);
 }
 
 }  // namespace

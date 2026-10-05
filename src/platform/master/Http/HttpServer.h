@@ -9,10 +9,13 @@
 #ifndef DCP_MASTER_HTTP_HTTP_SERVER_H
 #define DCP_MASTER_HTTP_HTTP_SERVER_H
 
+#include <chrono>
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+#include <thread>
 
 namespace httplib {
 struct Request;
@@ -42,6 +45,10 @@ struct HttpServerOptions
     std::size_t maxQueuedRequests = 256;
     /// 单请求体字节上限；必须大于 0（cpp-httplib 默认 100 MiB，不是本项目的内存预算）
     std::size_t payloadMaxLength = 16 * 1024 * 1024;
+    /// 监听线程就绪握手期限；失败后同步撤销绑定。
+    std::chrono::milliseconds listenReadyTimeout{5000};
+    /// 所有正在读取/适配的请求体共用的字节预算。
+    std::size_t maxBufferedPayloadBytes = 64 * 1024 * 1024;
 };
 
 /**
@@ -49,15 +56,19 @@ struct HttpServerOptions
  * @brief cpp-httplib 服务端生命周期封装
  *
  * 状态机：kNew → kRunning → kClosed。
- * - Start 仅允许从未启动的 kNew 状态调用一次，绑定失败返回 false；
+ * - Start 仅允许从未启动的 kNew 状态调用；端口绑定失败可重试，监听线程创建或握手失败进入 kClosed；
  * - Stop 后实例进入终态 kClosed，禁止再次 Start（不通过重建空 Server 恢复可启动状态）；
  * - 析构自动 Stop + Join。
  */
 class HttpServer
 {
 public:
-    /** @brief 请求处理器：读取请求、填写响应 */
+    /** @brief 请求体读取器，仅在当前同步处理器调用期间有效，不得保存或交给异步任务。 */
+    using BodyReader = std::function<std::optional<std::string>()>;
+    using StreamingHandler = std::function<void(const httplib::Request&, httplib::Response&, const BodyReader&)>;
     using Handler = std::function<void(const httplib::Request&, httplib::Response&)>;
+    /** @brief 及时返回执行例程恰好一次的可 join 线程；空值使用标准线程，供可控启动验证。 */
+    using ListenThreadFactory = std::function<std::thread(std::function<void()>)>;
 
     /**
      * @brief 构造北向 HTTP 服务（仅指定线程数，其余取默认上限）
@@ -68,9 +79,10 @@ public:
     /**
      * @brief 构造北向 HTTP 服务（完整配置）
      * @param options 线程数、监听地址与资源上限
+     * @param threadFactory 监听线程创建方式；须遵守 ListenThreadFactory 的完成及所有权合同
      * @throws std::invalid_argument 当线程数非正、监听地址为空或任一上限为 0 时
      */
-    explicit HttpServer(HttpServerOptions options);
+    explicit HttpServer(HttpServerOptions options, ListenThreadFactory threadFactory = {});
 
     ~HttpServer();
 
@@ -84,13 +96,18 @@ public:
      * @note 必须在 Start 之前调用；/status 探针先于业务路由注册，优先匹配
      */
     void HandleAllMethods(const std::string& pattern, Handler handler);
+    /** @brief 在读取请求体前同步处理元数据，BodyReader 仅能在本次调用中读取一次并受共享预算保护。 */
+    void HandlePost(const std::string& pattern, StreamingHandler handler);
 
     /**
      * @brief 绑定端口并启动监听线程
      * @param port 监听端口；绑定地址由构造时的 HttpServerOptions::listenAddress 决定
-     * @return 绑定成功返回 true；端口占用、重复 Start 或监听线程启动超时返回 false
+     * @return 绑定及监听握手成功返回 true；端口占用、非 kNew 状态、线程创建或握手失败返回 false
      */
     bool Start(int port);
+
+    /** @brief 发布正式组件就绪状态，/status 在未就绪时返回 503。 */
+    void SetReady(bool ready);
 
     /** @brief 停止接受新连接并退出监听循环；幂等，Stop 后实例不可再启动 */
     void Stop();
@@ -107,6 +124,7 @@ public:
     void Join();
 
 private:
+    void HandleBodyMethods(const std::string& pattern, StreamingHandler handler, bool postOnly);
     struct Impl;
     std::unique_ptr<Impl> m_impl;
 };

@@ -24,6 +24,7 @@ struct WorkerProjection
     WorkerSession session;
     std::uint64_t sequence = 0;
     std::vector<PluginDescriptor> descriptors{};
+    bool online = false;
 };
 struct WorkerRegistrationChange
 {
@@ -50,10 +51,15 @@ public:
     std::variant<WorkerLease, ReserveFailure> ReserveWorker(
         const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, WorkerServiceTimePoint now
     );
+    WorkerAdmission CheckAdmission(
+        const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, WorkerServiceTimePoint now
+    ) const;
     std::vector<PluginDescriptor> ListPluginDescriptors(WorkerServiceTimePoint now) const;
     void Release(const std::shared_ptr<WorkerSlot>& slot) noexcept;
     std::optional<WorkerProjection> InvalidateSession(const WorkerDispatchTarget& target);
     std::vector<WorkerProjection> ExpireSessions(WorkerServiceTimePoint now);
+    /** @brief 完整当前状态，用于后台运维对账；不含已移除会话。 */
+    std::vector<WorkerProjection> CaptureProjection() const;
     std::size_t WorkerCount() const;
     bool HasWorker(const std::string& endpoint) const;
 
@@ -64,6 +70,7 @@ private:
         std::vector<PluginDescriptor> reportedDescriptors;
         WorkerServiceTimePoint lastHeartbeatAt;
         bool hasPluginReport = false;
+        std::uint64_t reportSequence = 0;
         std::shared_ptr<WorkerSlot> slot;
     };
 

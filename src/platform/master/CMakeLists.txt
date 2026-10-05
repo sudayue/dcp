@@ -10,8 +10,8 @@ add_library(dcp_master_runtime STATIC
     Runtime/RuntimeDb.cpp Worker/WorkerService.cpp Worker/WorkerReservation.cpp Worker/WorkerRegistration.cpp)
 target_include_directories(dcp_master_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(dcp_master_runtime
-    PUBLIC dcp_master_core
-    PRIVATE dcp::brpc dcp::log dcp::identity SQLite::SQLite3 nlohmann_json::nlohmann_json)
+    PUBLIC dcp_master_core dcp::brpc
+    PRIVATE dcp::log dcp::identity SQLite::SQLite3 nlohmann_json::nlohmann_json)
 
 add_library(dcp_master_rpc STATIC
     Worker/WorkerClient.cpp Worker/WorkerProbeClient.cpp Worker/MasterControlRpc.cpp

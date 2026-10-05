@@ -91,6 +91,9 @@ WorkerReportChange WorkerDirectory::ApplyReleaseReport(const WorkerPluginReport&
     if (worker == m_workers.end() || worker->second.instanceId != report.session.instanceId) {
         return {{false, "Worker 实例未登记或已经替换"}, std::nullopt};
     }
+    if (report.reportSequence == 0 || report.reportSequence <= worker->second.reportSequence) {
+        return {{false, "插件报告源序号为零或已经过时"}, std::nullopt};
+    }
     constexpr std::size_t kMaxProfiles = 4096;
     if (report.descriptors.size() > kMaxProfiles) {
         return {{false, "Worker 发布容量描述过多"}, std::nullopt};
@@ -123,6 +126,7 @@ WorkerReportChange WorkerDirectory::ApplyReleaseReport(const WorkerPluginReport&
     RemoveWorkerRoutes(state);
     state.reportedDescriptors = std::move(descriptors);
     state.hasPluginReport = true;
+    state.reportSequence = report.reportSequence;
     AddWorkerRoutes(state);
     return {
         {true, "完整发布容量集合已应用"},
@@ -185,6 +189,38 @@ std::variant<WorkerLease, ReserveFailure> WorkerDirectory::ReserveWorker(
     return lease;
 }
 
+WorkerAdmission WorkerDirectory::CheckAdmission(
+    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, WorkerServiceTimePoint now
+) const
+{
+    WorkerAdmission result;
+    const auto found = m_workersByRelease.find({selection.pluginId, selection.version});
+    if (found == m_workersByRelease.end()) {
+        return result;
+    }
+    for (const auto& slot : found->second.workers) {
+        const auto worker = m_workers.find(slot->m_endpoint);
+        if (worker == m_workers.end() || worker->second.slot != slot || IsExpired(worker->second, now)) {
+            continue;
+        }
+        for (const auto& descriptor : worker->second.reportedDescriptors) {
+            if (!MatchesPlugin(descriptor, selection)) {
+                continue;
+            }
+            result.knownRelease = true;
+            if (inputBytes <= descriptor.limits.maxInputBytes && maxResultBytes > 0 &&
+                maxResultBytes <= descriptor.limits.maxResultBytes) {
+                const auto* operation = FindPluginOperation(descriptor, selection.operation);
+                if (operation) {
+                    result.outputSchema = operation->output;
+                    return result;
+                }
+            }
+        }
+    }
+    return result;
+}
+
 std::vector<PluginDescriptor> WorkerDirectory::ListPluginDescriptors(WorkerServiceTimePoint now) const
 {
     using ProfileKey = std::tuple<
@@ -225,6 +261,22 @@ std::optional<WorkerProjection> WorkerDirectory::InvalidateSession(const WorkerD
         m_workers.erase(workerIterator);
     }
     return removedWorker;
+}
+
+std::vector<WorkerProjection> WorkerDirectory::CaptureProjection() const
+{
+    std::vector<WorkerProjection> result;
+    result.reserve(m_workers.size());
+    for (const auto& [endpoint, state] : m_workers) {
+        const bool online = state.hasPluginReport;
+        result.push_back(
+            {{endpoint, state.instanceId},
+             m_projectionSequence,
+             online ? state.reportedDescriptors : std::vector<PluginDescriptor>{},
+             online}
+        );
+    }
+    return result;
 }
 
 std::size_t WorkerDirectory::WorkerCount() const

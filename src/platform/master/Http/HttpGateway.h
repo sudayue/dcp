@@ -5,10 +5,12 @@
 #include <chrono>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "Job/JobResultStore.h"
+#include "common/Execution/ExecutionContract.h"
 
 namespace dcp {
 class HttpServer;
@@ -19,7 +21,7 @@ struct GatewayHttpRequest
     std::string method;
     std::string path;
     std::string query;
-    std::string body;
+    std::string_view body;
     std::vector<std::pair<std::string, std::string>> headers;
     std::chrono::steady_clock::time_point receivedAt = std::chrono::steady_clock::now();
 };
@@ -42,6 +44,9 @@ public:
 
 private:
     GatewayHttpResponse SubmitJob(const GatewayHttpRequest& request, const std::string& pluginId);
+    GatewayHttpResponse SubmitInvocation(
+        execution_contract::ExecutionInvocation invocation, std::chrono::steady_clock::time_point receivedAt
+    );
     GatewayHttpResponse QueryJob(const std::string& jobId);
     GatewayHttpResponse ReadResult(const std::string& jobId);
     GatewayHttpResponse ListPlugins(const std::string& pluginId);

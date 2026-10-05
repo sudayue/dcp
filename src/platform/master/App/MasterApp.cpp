@@ -124,6 +124,7 @@ void MasterApp::Impl::BuildLocked()
     );
     m_httpGateway = std::make_unique<HttpGateway>(*m_workerService, *m_jobService, *m_resultStore);
     m_httpServer = std::make_unique<HttpServer>(m_opts.http);
+    m_httpServer->SetReady(false);
     m_httpGateway->RegisterRoutes(*m_httpServer);
     m_masterControlRpc = std::make_unique<MasterControlRpc>(*m_workerService, [this](const std::string& endpoint) {
         return m_probeClient->Probe(endpoint);
@@ -204,7 +205,10 @@ bool MasterApp::Impl::Start()
 
 bool MasterApp::Impl::SetReadyLocked(bool ready)
 {
-    if (!m_runtimeDb || !m_runtimeDb->IsAvailable()) {
+    if (m_httpServer) {
+        m_httpServer->SetReady(ready);
+    }
+    if (!m_runtimeDb) {
         return true;
     }
     return m_runtimeDb->SetReady(ready);
@@ -242,7 +246,7 @@ void MasterApp::Impl::CloseLocked()
     if (m_jobService) {
         m_jobService->Close();
     }
-    if (m_runtimeDb && m_runtimeDb->IsAvailable() && !SetReadyLocked(false)) {
+    if (!SetReadyLocked(false)) {
         WARNLOG("RuntimeDb ready=0 投影失败");
     }
     if (m_httpStarted && m_httpServer) {

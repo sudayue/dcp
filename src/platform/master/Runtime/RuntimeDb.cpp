@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include "Log/Log.h"
+#include "Worker/WorkerDirectory.h"
 
 namespace dcp {
 namespace {
@@ -160,6 +161,7 @@ RuntimeDb::~RuntimeDb()
 RuntimeDbInitResult RuntimeDb::Initialize(int ownerPid)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
+    const bool requestedReady = m_ownerPid == ownerPid && !m_available && m_requestedReady;
     CloseLocked();
 
     if (ownerPid <= 0 || m_options.dbPath.empty() || (m_options.mode != "master" && m_options.mode != "standalone")) {
@@ -182,6 +184,8 @@ RuntimeDbInitResult RuntimeDb::Initialize(int ownerPid)
         return RuntimeDbInitResult::kProjectionUnavailable;
     }
     m_options.dbPath = canonicalPath;
+    m_ownerPid = ownerPid;
+    m_requestedReady = requestedReady;
     if (!m_ownerLock) {
         auto ownerLock = std::make_unique<OwnerLock>(canonicalPath.string() + ".lock");
         if (ownerLock->descriptor < 0) {
@@ -215,7 +219,7 @@ RuntimeDbInitResult RuntimeDb::Initialize(int ownerPid)
         return RuntimeDbInitResult::kProjectionUnavailable;
     }
     // WAL 下写-写竞争仅可能来自本进程外；给外部操作留出合理等待窗口
-    sqlite3_busy_timeout(m_db, 5000);
+    sqlite3_busy_timeout(m_db, 100);
 
     if (!CreateSchemaLocked()) {
         CloseLocked();
@@ -241,6 +245,7 @@ RuntimeDbInitResult RuntimeDb::Initialize(int ownerPid)
 bool RuntimeDb::SetReady(bool ready)
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
+    m_requestedReady = ready;
     if (!m_available || m_db == nullptr) {
         return false;
     }
@@ -299,34 +304,6 @@ bool RuntimeDb::ProjectWorker(const WorkerRuntimeRow& worker)
 
 bool RuntimeDb::ProjectDescriptors(const WorkerRuntimeRow& worker, const std::vector<PluginDescriptor>& descriptors)
 {
-    struct ProjectedDescriptor
-    {
-        const PluginDescriptor* descriptor = nullptr;
-        std::string operations;
-    };
-    std::vector<ProjectedDescriptor> rows;
-    try {
-        rows.reserve(descriptors.size());
-        for (const auto& descriptor : descriptors) {
-            nlohmann::json operations = nlohmann::json::array();
-            const auto schema = [](const PayloadSchema& value) {
-                return nlohmann::json{
-                    {"id", value.id},
-                    {"version", value.version},
-                    {"encoding", value.encoding == execution_contract::PayloadEncoding::kJson ? "json" : "protobuf"}
-                };
-            };
-            for (const auto& operation : descriptor.operations) {
-                operations.push_back(
-                    {{"name", operation.name}, {"input", schema(operation.input)}, {"output", schema(operation.output)}}
-                );
-            }
-            rows.push_back({&descriptor, operations.dump()});
-        }
-    } catch (...) {
-        WARNLOG("无法准备插件描述运维投影");
-        return false;
-    }
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     if (!m_available || !m_db || worker.endpoint.empty() || worker.instanceId.empty() || worker.sequence == 0 ||
         !BeginLocked()) {
@@ -348,10 +325,32 @@ bool RuntimeDb::ProjectDescriptors(const WorkerRuntimeRow& worker, const std::ve
             return false;
         }
     }
+    if (!WritePluginsLocked(worker, descriptors)) {
+        RollbackLocked();
+        return false;
+    }
+    return CommitLocked();
+}
+
+bool RuntimeDb::WritePluginsLocked(const WorkerRuntimeRow& worker, const std::vector<PluginDescriptor>& descriptors)
+{
     constexpr const char* kInsertSql = "INSERT INTO plugin_runtime VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
     std::int64_t index = 0;
-    for (const auto& row : rows) {
-        const auto& descriptor = *row.descriptor;
+    for (const auto& descriptor : descriptors) {
+        nlohmann::json operations = nlohmann::json::array();
+        const auto schema = [](const PayloadSchema& value) {
+            return nlohmann::json{
+                {"id", value.id},
+                {"version", value.version},
+                {"encoding", value.encoding == execution_contract::PayloadEncoding::kJson ? "json" : "protobuf"}
+            };
+        };
+        for (const auto& operation : descriptor.operations) {
+            operations.push_back(
+                {{"name", operation.name}, {"input", schema(operation.input)}, {"output", schema(operation.output)}}
+            );
+        }
+        const auto operationsText = operations.dump();
         const auto& limits = descriptor.limits;
         auto insert = Prepare(m_db, kInsertSql);
         if (!insert || !BindText(insert.get(), 1, worker.endpoint) || !BindText(insert.get(), 2, descriptor.pluginId) ||
@@ -359,18 +358,18 @@ bool RuntimeDb::ProjectDescriptors(const WorkerRuntimeRow& worker, const std::ve
             sqlite3_bind_int64(insert.get(), 5, index++) != SQLITE_OK ||
             !BindText(insert.get(), 6, descriptor.displayName) ||
             !BindText(insert.get(), 7, std::string(PluginSourceName(descriptor.source))) ||
-            !BindText(insert.get(), 8, descriptor.adapter) || !BindText(insert.get(), 9, row.operations) ||
+            !BindText(insert.get(), 8, descriptor.adapter) || !BindText(insert.get(), 9, operationsText) ||
             sqlite3_bind_int64(insert.get(), 10, static_cast<sqlite3_int64>(limits.maxRunning)) != SQLITE_OK ||
             sqlite3_bind_int64(insert.get(), 11, static_cast<sqlite3_int64>(limits.maxQueued)) != SQLITE_OK ||
             sqlite3_bind_int64(insert.get(), 12, static_cast<sqlite3_int64>(limits.maxQueuedBytes)) != SQLITE_OK ||
             sqlite3_bind_int64(insert.get(), 13, static_cast<sqlite3_int64>(limits.maxInputBytes)) != SQLITE_OK ||
             sqlite3_bind_int64(insert.get(), 14, static_cast<sqlite3_int64>(limits.maxResultBytes)) != SQLITE_OK ||
             !StepDoneLocked(insert.get(), "写入插件发布容量描述")) {
-            RollbackLocked();
+            MarkUnavailableLocked();
             return false;
         }
     }
-    return CommitLocked();
+    return true;
 }
 
 bool RuntimeDb::ProjectOffline(const WorkerRuntimeRow& worker)
@@ -416,17 +415,72 @@ bool RuntimeDb::ProjectOffline(const WorkerRuntimeRow& worker)
     return CommitLocked();
 }
 
+bool RuntimeDb::ReconcileWorkers(const std::vector<WorkerProjection>& workers)
+{
+    int ownerPid = 0;
+    {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        if (!m_db) {
+            ownerPid = m_ownerPid;
+        }
+    }
+    if (ownerPid != 0 && Initialize(ownerPid) != RuntimeDbInitResult::kReady) {
+        return false;
+    }
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    if (!m_db || (!m_available && !CreateSchemaLocked()) || !BeginLocked()) {
+        return false;
+    }
+    auto ready = Prepare(m_db, "UPDATE runtime_meta SET ready=? WHERE singleton=1");
+    if (!ready || sqlite3_bind_int(ready.get(), 1, m_requestedReady ? 1 : 0) != SQLITE_OK ||
+        !StepDoneLocked(ready.get(), "对账就绪状态")) {
+        RollbackLocked();
+        MarkUnavailableLocked();
+        return false;
+    }
+    // 保留历史离线行，但插件投影只保留本次权威快照中的在线容量。
+    if (!ExecuteLocked("UPDATE worker_runtime SET status='OFFLINE'") || !ExecuteLocked("DELETE FROM plugin_runtime")) {
+        RollbackLocked();
+        MarkUnavailableLocked();
+        return false;
+    }
+    constexpr const char* kReplaceSql =
+        "INSERT INTO worker_runtime VALUES(?,?,?,?) ON CONFLICT(worker_endpoint) DO UPDATE SET "
+        "worker_instance_id=excluded.worker_instance_id, projection_sequence=excluded.projection_sequence, "
+        "status=excluded.status";
+    for (const auto& entry : workers) {
+        const WorkerRuntimeRow worker{entry.session.endpoint, entry.sequence, entry.session.instanceId};
+        auto statement = Prepare(m_db, kReplaceSql);
+        if (!statement || !BindText(statement.get(), 1, worker.endpoint) ||
+            !BindText(statement.get(), 2, worker.instanceId) ||
+            sqlite3_bind_int64(statement.get(), 3, static_cast<sqlite3_int64>(worker.sequence)) != SQLITE_OK ||
+            !BindText(statement.get(), 4, entry.online ? "ONLINE" : "OFFLINE") ||
+            !StepDoneLocked(statement.get(), "对账 Worker") ||
+            (entry.online && !WritePluginsLocked(worker, entry.descriptors))) {
+            RollbackLocked();
+            MarkUnavailableLocked();
+            return false;
+        }
+    }
+    if (!CommitLocked()) {
+        return false;
+    }
+    m_available = true;
+    return true;
+}
+
 void RuntimeDb::Close()
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     CloseLocked();
     m_ownerLock.reset();
+    m_ownerPid = 0;
+    m_requestedReady = false;
 }
 
 bool RuntimeDb::IsAvailable() const
 {
-    std::lock_guard<bthread::Mutex> lock(m_mutex);
-    return m_available;
+    return m_available.load(std::memory_order_acquire);
 }
 
 bool RuntimeDb::CreateSchemaLocked()

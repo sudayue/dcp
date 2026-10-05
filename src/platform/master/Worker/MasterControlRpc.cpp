@@ -82,13 +82,14 @@ void MasterControlRpc::ReportPlugins(
     response->set_success(false);
     std::string error;
     if (!ValidateSession(request.protocol_version(), request.endpoint(), request.instance_id(), error) ||
-        request.plugins_size() > kMaxReportedProfiles) {
-        response->set_message(error.empty() ? "插件容量报告超过 4096 条" : error);
+        request.plugins_size() > kMaxReportedProfiles || request.report_sequence() == 0) {
+        response->set_message(error.empty() ? "插件容量报告超过 4096 条或源序号为零" : error);
         return;
     }
     try {
         WorkerPluginReport report;
         report.session = {request.endpoint(), request.instance_id()};
+        report.reportSequence = request.report_sequence();
         report.descriptors.reserve(static_cast<std::size_t>(request.plugins_size()));
         for (const auto& source : request.plugins()) {
             auto descriptor = protocol::ReadDescriptor(source, error);

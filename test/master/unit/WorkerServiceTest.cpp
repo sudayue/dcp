@@ -34,7 +34,9 @@ WorkerPluginReport MakeReport(
     const std::string& name = "测试模型"
 )
 {
+    static std::atomic<std::uint64_t> sequence{0};
     WorkerPluginReport report;
+    report.reportSequence = ++sequence;
     report.session = {endpoint, instanceId};
     auto descriptor = test::TestDescriptor("test.model." + std::to_string(pluginId));
     descriptor.displayName = name;
@@ -88,7 +90,9 @@ TEST_F(WorkerServiceTest, ProjectionWriteFailureDoesNotChangeBusinessRouting)
     ASSERT_EQ(SQLITE_OK, sqlite3_close(external));
     WorkerService service({}, *m_runtimeDb);
     EXPECT_TRUE(service.RegisterWorker("worker-a", "instance-a", 2).accepted);
-    EXPECT_FALSE(m_runtimeDb->IsAvailable());
+    // Schema 故障将由后台对账修复；注册应答不等待 SQLite。
+    EXPECT_TRUE(service.WaitProjection(std::chrono::seconds(2)));
+    EXPECT_TRUE(m_runtimeDb->IsAvailable());
     EXPECT_TRUE(service.ApplyReleaseReport(MakeReport("worker-a", "instance-a")).accepted);
     EXPECT_TRUE(std::holds_alternative<WorkerReservation>(service.ReserveWorker(Route("model/7"), 1, 1)));
 }
@@ -207,8 +211,8 @@ TEST_F(WorkerServiceTest, PluginReportReplacementAndClearUpdateRouteIndex)
     EXPECT_EQ(ReserveFailure::kNotFound, std::get<ReserveFailure>(service.ReserveWorker(Route("model/7"), 1, 1)));
     ASSERT_TRUE(std::holds_alternative<WorkerReservation>(service.ReserveWorker(Route("model/8"), 1, 1)));
 
-    WorkerPluginReport emptyReport;
-    emptyReport.session = {"worker-a", "instance-a"};
+    auto emptyReport = MakeReport("worker-a", "instance-a");
+    emptyReport.descriptors.clear();
     ASSERT_TRUE(service.ApplyReleaseReport(emptyReport).accepted);
     EXPECT_EQ(ReserveFailure::kNotFound, std::get<ReserveFailure>(service.ReserveWorker(Route("model/8"), 1, 1)));
 }
@@ -461,6 +465,51 @@ TEST_F(WorkerServiceTest, MissingSessionRemovedCallbackIsSafe)
     EXPECT_TRUE(service.RegisterWorker("worker-a", "instance-b", 1).accepted);
     EXPECT_TRUE(service.InvalidateSession({"worker-a", "instance-b"}));
     EXPECT_EQ(0U, service.ExpireSessions());
+}
+
+TEST_F(WorkerServiceTest, LockedProjectionDoesNotDelayControlAndLatestRemovalEventuallyConverges)
+{
+    sqlite3* external = nullptr;
+    ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.c_str(), &external));
+    ASSERT_EQ(SQLITE_OK, sqlite3_exec(external, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr));
+    WorkerService service({}, *m_runtimeDb);
+    const auto started = std::chrono::steady_clock::now();
+    ASSERT_TRUE(service.RegisterWorker("worker-a", "instance-a", 2).accepted);
+    ASSERT_TRUE(service.ApplyReleaseReport(MakeReport("worker-a", "instance-a")).accepted);
+    ASSERT_TRUE(service.InvalidateSession({"worker-a", "instance-a"}));
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::milliseconds(100));
+    EXPECT_FALSE(service.WaitProjection(std::chrono::milliseconds(150)));
+    EXPECT_FALSE(service.IsProjectionConverged());
+    ASSERT_EQ(SQLITE_OK, sqlite3_exec(external, "ROLLBACK", nullptr, nullptr, nullptr));
+    ASSERT_TRUE(service.WaitProjection(std::chrono::seconds(3)));
+    EXPECT_TRUE(service.IsProjectionConverged());
+    sqlite3_stmt* query = nullptr;
+    ASSERT_EQ(SQLITE_OK, sqlite3_prepare_v2(external, "SELECT COUNT(*) FROM plugin_runtime", -1, &query, nullptr));
+    ASSERT_EQ(SQLITE_ROW, sqlite3_step(query));
+    EXPECT_EQ(sqlite3_column_int(query, 0), 0);
+    sqlite3_finalize(query);
+    sqlite3_close(external);
+    EXPECT_EQ(service.WorkerCount(), 0U);
+}
+
+TEST_F(WorkerServiceTest, ProjectionRetriesLatestFullSnapshotWithoutAnotherReport)
+{
+    sqlite3* external = nullptr;
+    ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.c_str(), &external));
+    ASSERT_EQ(SQLITE_OK, sqlite3_exec(external, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr));
+    WorkerService service({}, *m_runtimeDb);
+    ASSERT_TRUE(service.RegisterWorker("worker-a", "instance-a", 2).accepted);
+    ASSERT_TRUE(service.ApplyReleaseReport(MakeReport("worker-a", "instance-a", 7)).accepted);
+    ASSERT_TRUE(service.ApplyReleaseReport(MakeReport("worker-a", "instance-a", 8)).accepted);
+    EXPECT_FALSE(service.WaitProjection(std::chrono::milliseconds(150)));
+    ASSERT_EQ(SQLITE_OK, sqlite3_exec(external, "ROLLBACK", nullptr, nullptr, nullptr));
+    ASSERT_TRUE(service.WaitProjection(std::chrono::seconds(3)));
+    sqlite3_stmt* query = nullptr;
+    ASSERT_EQ(SQLITE_OK, sqlite3_prepare_v2(external, "SELECT plugin_id FROM plugin_runtime", -1, &query, nullptr));
+    ASSERT_EQ(SQLITE_ROW, sqlite3_step(query));
+    EXPECT_STREQ(reinterpret_cast<const char*>(sqlite3_column_text(query, 0)), "test.model.8");
+    sqlite3_finalize(query);
+    sqlite3_close(external);
 }
 
 }  // namespace

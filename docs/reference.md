@@ -121,7 +121,7 @@ POST /api/dcp/v2/plugins/{plugin_id}/jobs
 `status_url/result_url`。接纳前预留元数据和输出额度；队列满或容量不足回滚此次预留，
 返回 503，已有有效结果继续可用。输入非法为 400，无匹配在线发布为 404，内部错误为 500。
 错误响应为 `{"error":{"code":"...","message":"..."}}`。
-HTTP 读取体超限为 413。平台不会解析业务字节、转成 Base64 或自动重发计算。
+HTTP 读取体超限为 413，共享读取预算不足为 503；master.http.max_buffered_payload_bytes 默认 64 MiB，须不少于 payload_max_bytes。提交头在 body 到达前校验；请求体仅支持未压缩字节（identity），压缩编码返回 415。平台不会解析业务字节、转成 Base64 或自动重发计算。
 
 ### 4.3 查询状态
 
@@ -156,7 +156,7 @@ HEAD 可获取相同元数据，响应无主体。
 | 未知 Job、墓碑已清理、Master 重启后的旧 Job | 404 |
 
 成功保留期在接纳时固定，从发布完成计时；容量压力不会提前淘汰。
-过期后新获取拒绝，已有下载持有读取租约，文件与字节额度保留到下载结束。
+保留结果不常驻 FD，下载首次读取时按文件身份打开，FD 受下载并发限制。过期后新获取拒绝，已有下载持有读取租约，文件与字节额度保留到下载结束。
 物理清理失败保留额度并拒绝新增结果，修复权限并重启可清理受管孤立文件。
 Master 重启不恢复旧 Job；磁盘故障、人工破坏文件属于保留保证的明确边界。
 客户端不以超时推断算法已停止，也不自动重试执行不确定的请求。
@@ -203,7 +203,7 @@ cstr 输出必须可用 free 释放。外部模型可能没有协作停止检查
 
 静态 `db/plugin.db` 为 schema 6，只读身份解析；运行 `data/plugin_runtime.db` 为 schema 5 单向投影。
 Worker 内存 PluginDirectory 是活实例/租约权威，Master 根据活 Worker 报告选择精确发布。
-投影损坏或停止写入不改变调度。旧 schema 5 静态库只能用显式映射工具迁移，
+投影损坏或停止写入不改变调度。WorkerService 后台合并变化并单事务对账，失败重试；/api/dcp/v2/metrics 的 worker_projection.available 表示连接最近写入状态，converged 表示当前权威变化已成功投影，两者不能互相替代。旧 schema 5 静态库只能用显式映射工具迁移，
 生产库不会因为启动或安装而被自动整体替换。
 
 ## 6. 声场 SDK
@@ -308,3 +308,5 @@ SDK 窗口/ACT 真实数据专项是 `AcousticTlEndToEndTest.DISABLED_ReportsSdk
 Conan 版本固定于 `conan/CONAN_VERSION`（当前 2.29.1）；所有构建、源码缓存、CI coverage 和 Docker 入口先调用 `scripts/build/prepare_dependencies.sh`，登记 brpc/1.17.0、Eigen、HDF5 和 NetCDF 本地 recipes。缓存命名只读取并校验 VERSION，缓存保存使用 `*:*` 包含 recipe/源码及二进制；二进制仅在工具链与配置匹配时复用。`BUILD_TESTING=ON` 时缺少 Python/GTest 配置失败，不缩小测试集合。容器当前命令见 docker/README.md。
 
 Worker 的 `worker.max_input_bytes` 和 Standalone 的 `standalone.worker_max_input_bytes` 统一控制接收与发布广告上限（默认 16 MiB，范围 1 字节至 256 MiB）；实际每插件广告取本上限与插件上限较小值。Model 宣告成功前核对结果为 JSON object，错误文本不包装成成功的 model.json。Runtime 期限/停止通知在有界通知线程中执行，回调尾部保留真实槽位及队列额度，停止等待遵守 shutdown_timeout_ms。
+
+/status：Master/Standalone 正式组件未就绪返回 503，就绪返回 200；Standalone 完成本地 Worker 登记后才发布 ready。内部 v3 ReportPlugins 必须携带大于上次的非零 report_sequence；旧无序号节点须同步升级。

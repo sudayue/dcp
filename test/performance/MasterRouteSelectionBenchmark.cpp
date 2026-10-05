@@ -37,8 +37,9 @@ std::size_t ParsePositiveSize(const char* value, const char* name)
 
 int main(int argc, char** argv)
 {
-    if (argc != 4) {
-        std::cerr << "用法: dcp_master_route_index_benchmark <总 Worker 数> <目标候选数> <选择次数>\n";
+    if (argc != 4 && argc != 5) {
+        std::cerr << "用法: dcp_master_route_index_benchmark <总 Worker 数> <目标候选数> <选择次数> "
+                     "[reserve|admission|list]\n";
         return 2;
     }
 
@@ -46,6 +47,10 @@ int main(int argc, char** argv)
         const std::size_t totalWorkers = ParsePositiveSize(argv[1], "总 Worker 数");
         const std::size_t routeCandidates = ParsePositiveSize(argv[2], "目标候选数");
         const std::size_t iterations = ParsePositiveSize(argv[3], "选择次数");
+        const std::string operation = argc == 5 ? argv[4] : "reserve";
+        if (operation != "reserve" && operation != "admission" && operation != "list") {
+            throw std::invalid_argument("性能操作非法");
+        }
         if (routeCandidates > totalWorkers) {
             throw std::invalid_argument("目标候选数不能超过总 Worker 数");
         }
@@ -64,6 +69,7 @@ int main(int argc, char** argv)
             const std::int64_t pluginId =
                 workerNumber < routeCandidates ? 1 : static_cast<std::int64_t>(workerNumber - routeCandidates + 2);
             dcp::WorkerPluginReport report;
+            report.reportSequence = 1;
             report.session = {endpoint, instanceId};
             report.descriptors.push_back(dcp::test::TestDescriptor("benchmark.model." + std::to_string(pluginId)));
             if (!service.ApplyReleaseReport(report).accepted) {
@@ -77,12 +83,35 @@ int main(int argc, char** argv)
         std::size_t checksum = 0;
         for (std::size_t iteration = 0; iteration < iterations; ++iteration) {
             const auto startedAt = Clock::now();
-            auto selected = service.ReserveWorker(selection, 1, 1);
-            const auto finishedAt = Clock::now();
-            if (!std::holds_alternative<dcp::WorkerReservation>(selected)) {
-                throw std::runtime_error("性能基准未选中目标 Worker");
+            if (operation == "reserve") {
+                auto selected = service.ReserveWorker(selection, 1, 1);
+                if (!std::holds_alternative<dcp::WorkerReservation>(selected)) {
+                    throw std::runtime_error("性能基准未选中目标 Worker");
+                }
+                checksum += std::get<dcp::WorkerReservation>(selected).Target().endpoint.size();
+            } else if (operation == "admission") {
+                const auto admission = service.CheckAdmission(selection, 1, 1);
+                if (!admission.outputSchema) {
+                    throw std::runtime_error("性能基准合同准入失败");
+                }
+                checksum += admission.outputSchema->id.size();
+            } else {
+                bool found = false;
+                for (const auto& descriptor : service.ListPluginDescriptors()) {
+                    if (dcp::MatchesPlugin(descriptor, selection)) {
+                        const auto* schema = dcp::FindPluginOperation(descriptor, selection.operation);
+                        if (schema && descriptor.limits.maxInputBytes >= 1 && descriptor.limits.maxResultBytes >= 1) {
+                            checksum += schema->output.id.size();
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                if (!found) {
+                    throw std::runtime_error("性能基准全量目录准入失败");
+                }
             }
-            checksum += std::get<dcp::WorkerReservation>(selected).Target().endpoint.size();
+            const auto finishedAt = Clock::now();
             latencies.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(finishedAt - startedAt).count());
         }
 
@@ -90,7 +119,8 @@ int main(int argc, char** argv)
         const std::int64_t median = latencies[latencies.size() / 2];
         const std::int64_t p99 = latencies[(latencies.size() * 99) / 100];
         std::cout << "total=" << totalWorkers << " candidates=" << routeCandidates << " iterations=" << iterations
-                  << " median_ns=" << median << " p99_ns=" << p99 << " checksum=" << checksum << '\n';
+                  << " operation=" << operation << " median_ns=" << median << " p99_ns=" << p99
+                  << " checksum=" << checksum << '\n';
     } catch (const std::exception& error) {
         std::cerr << "性能基准失败: " << error.what() << '\n';
         return 1;

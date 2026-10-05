@@ -59,7 +59,8 @@ public:
     JobResultLease(const JobResultLease&) = delete;
     JobResultLease& operator=(const JobResultLease&) = delete;
     std::size_t Size() const noexcept;
-    /** @brief 按显式偏移读取不超过 length 字节；借用 buffer 仅持续到返回。
+    /** @brief 首次读取时打开且验证结果文件，租约结束关闭；保留结果不常驻 FD。
+     * 按显式偏移读取不超过 length 字节；借用 buffer 仅持续到返回。
      * @return 完整读取或到已知结果边界时为 true；存储故障返回 false，不报告截断成功。
      */
     bool Read(std::size_t offset, char* buffer, std::size_t length, std::size_t& bytesRead, std::string& error) const;

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -8,7 +9,9 @@
 #include <variant>
 
 #include <gtest/gtest.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "Identity/Uuid.h"
@@ -262,5 +265,47 @@ TEST_F(JobResultStoreTest, FailedPhysicalCleanupRetainsQuotaAndStopsNewAdmission
     EXPECT_FALSE(std::filesystem::exists(path));
     EXPECT_FALSE(m_store->Reserve("new", 1));
 }
+TEST_F(JobResultStoreTest, RetainedSmallResultsDoNotExhaustLowFileDescriptorLimit)
+{
+    const auto child = fork();
+    ASSERT_GE(child, 0);
+    if (child == 0) {
+        struct rlimit limit
+        {
+        };
+        if (getrlimit(RLIMIT_NOFILE, &limit) != 0) {
+            _exit(1);
+        }
+        limit.rlim_cur = std::min<rlim_t>(limit.rlim_max, 128);
+        if (setrlimit(RLIMIT_NOFILE, &limit) != 0) {
+            _exit(2);
+        }
+        try {
+            for (int index = 0; index < 512; ++index) {
+                if (!Publish("saved-" + std::to_string(index), "x", 1)) {
+                    _exit(3);
+                }
+            }
+            auto result = m_store->Acquire("saved-511");
+            if (!std::holds_alternative<JobResultLease>(result)) {
+                _exit(4);
+            }
+            char buffer = 0;
+            std::size_t read = 0;
+            std::string error;
+            if (!std::get<JobResultLease>(result).Read(0, &buffer, 1, read, error) || buffer != 'x' || read != 1) {
+                _exit(5);
+            }
+            _exit(0);
+        } catch (...) {
+            _exit(6);
+        }
+    }
+    int status = 0;
+    ASSERT_EQ(waitpid(child, &status, 0), child);
+    ASSERT_TRUE(WIFEXITED(status));
+    EXPECT_EQ(WEXITSTATUS(status), 0);
+}
+
 }  // namespace
 }  // namespace dcp

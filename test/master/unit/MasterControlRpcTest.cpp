@@ -63,6 +63,7 @@ protected:
     master::v3::ReportPluginsRequest MakeReport() const
     {
         master::v3::ReportPluginsRequest request;
+        request.set_report_sequence(++m_reportSequence);
         request.set_protocol_version(protocol::kExecutionProtocolVersion);
         request.set_endpoint("127.0.0.1:19001");
         request.set_instance_id(m_instanceId);
@@ -77,6 +78,7 @@ protected:
     std::string m_instanceId;
     PluginDescriptor m_descriptor;
     int m_probes = 0;
+    mutable std::uint64_t m_reportSequence = 0;
 };
 
 TEST_F(MasterControlRpcTest, InvalidVersionUuidAndEndpointAreRejectedBeforeProbe)
@@ -193,6 +195,25 @@ TEST_F(MasterControlRpcTest, UnavailableProjectionDoesNotPreventRegistrationOrRo
         m_descriptor.pluginId, m_descriptor.version, m_descriptor.packageDigest, "echo.copy", {"echo.input", 1}
     };
     EXPECT_TRUE(std::holds_alternative<WorkerReservation>(m_service.ReserveWorker(selection, 10, 10)));
+}
+
+TEST_F(MasterControlRpcTest, SourceSequenceFencesDelayedSameInstanceReport)
+{
+    ASSERT_TRUE(Register());
+    auto oldReport = MakeReport();
+    master::v3::ReportPluginsResponse response;
+    m_rpc.ReportPlugins(oldReport, &response);
+    ASSERT_TRUE(response.success());
+    auto latest = MakeReport();
+    latest.clear_plugins();
+    m_rpc.ReportPlugins(latest, &response);
+    ASSERT_TRUE(response.success());
+    m_rpc.ReportPlugins(oldReport, &response);
+    EXPECT_FALSE(response.success());
+    latest.set_report_sequence(0);
+    m_rpc.ReportPlugins(latest, &response);
+    EXPECT_FALSE(response.success());
+    EXPECT_TRUE(m_service.ListPluginDescriptors().empty());
 }
 
 class ProbeWorker final : public worker::v3::WorkerExecutionService

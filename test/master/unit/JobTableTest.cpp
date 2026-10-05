@@ -126,5 +126,19 @@ TEST(JobTableTest, DeploymentMustProvideFinitePositiveRetention)
     options.tombstoneRetention = 0ms;
     EXPECT_THROW(JobTable{options}, std::invalid_argument);
 }
+
+TEST(JobTableTest, PublishingRetainsDeadlineAndLateSuccessCannotCommit)
+{
+    JobTable table(Options());
+    const JobTimePoint now{};
+    const auto invocation = test::MakeJobInvocation();
+    ASSERT_TRUE(table.CreatePendingJob("a", invocation, kOutput, now + 5ms, now, {}));
+    ASSERT_TRUE(table.BeginCompletion("a", {}));
+    const JobResultMetadata result{kOutput, 6, {invocation.target, "binary.copy", "instance"}, now + 1s, {}};
+    EXPECT_FALSE(table.CompleteJob("a", test::MakeJobResult(), result, JobFailureStage::kNone, now + 5ms, {}));
+    EXPECT_EQ(table.Sweep(now + 5ms, {}).timedOutJobs, 1U);
+    EXPECT_EQ(Find(table, "a", now + 5ms).state, JobState::kTimedOut);
+}
+
 }  // namespace
 }  // namespace dcp

@@ -1,7 +1,10 @@
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
+#include <future>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -10,10 +13,77 @@
 
 #include <gtest/gtest.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
 
 #include "Identity/Uuid.h"
 #include "Job/JobRegistry.h"
 #include "JobTestSupport.h"
+
+namespace {
+enum class SlowOperation
+{
+    kNone,
+    kStat,
+    kUnlink,
+    kSync
+};
+struct StorageGate
+{
+    std::atomic<SlowOperation> operation{SlowOperation::kNone};
+    std::mutex mutex;
+    std::condition_variable condition;
+    bool blocked = false;
+    bool released = false;
+    void Arm(SlowOperation value)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        blocked = false;
+        released = false;
+        operation.store(value);
+    }
+    void Block(SlowOperation value)
+    {
+        if (!operation.compare_exchange_strong(value, SlowOperation::kNone)) {
+            return;
+        }
+        std::unique_lock<std::mutex> lock(mutex);
+        blocked = true;
+        condition.notify_all();
+        condition.wait(lock, [this] { return released; });
+    }
+    bool Wait()
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        return condition.wait_for(lock, std::chrono::seconds(2), [this] { return blocked; });
+    }
+    void Release()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        released = true;
+        operation.store(SlowOperation::kNone);
+        condition.notify_all();
+    }
+} storageGate;
+}  // namespace
+extern "C" int __real_fstatvfs(int, struct statvfs*);
+extern "C" int __wrap_fstatvfs(int descriptor, struct statvfs* status)
+{
+    storageGate.Block(SlowOperation::kStat);
+    return __real_fstatvfs(descriptor, status);
+}
+extern "C" int __real_unlinkat(int, const char*, int);
+extern "C" int __wrap_unlinkat(int descriptor, const char* name, int flags)
+{
+    storageGate.Block(SlowOperation::kUnlink);
+    return __real_unlinkat(descriptor, name, flags);
+}
+extern "C" int __real_fsync(int);
+extern "C" int __wrap_fsync(int descriptor)
+{
+    storageGate.Block(SlowOperation::kSync);
+    return __real_fsync(descriptor);
+}
 
 namespace dcp {
 namespace {
@@ -207,5 +277,62 @@ TEST_F(JobRegistryTest, ConcurrentDuplicateCompletionsPublishExactlyOnce)
     EXPECT_TRUE(bytes == "first" || bytes == "second");
     EXPECT_EQ(m_store->UsedBytes(), bytes.size());
 }
+TEST_F(JobRegistryTest, SlowDiskWatermarkDoesNotBlockQueriesAndAdmissionResamplesDeadline)
+{
+    ASSERT_TRUE(Create("a"));
+    storageGate.Arm(SlowOperation::kStat);
+    bool accepted = true;
+    std::thread admission([&] { accepted = Create("b", 32, JobTimePoint{} + 5ms); });
+    EXPECT_TRUE(storageGate.Wait());
+    auto query = std::async(std::launch::async, [&] { return m_jobs->FindJob("a"); });
+    EXPECT_EQ(query.wait_for(50ms), std::future_status::ready);
+    m_elapsed.store(10);
+    storageGate.Release();
+    admission.join();
+    EXPECT_FALSE(accepted);
+    EXPECT_TRUE(query.get());
+    EXPECT_EQ(m_jobs->JobCount(), 1U);
+}
+
+TEST_F(JobRegistryTest, SlowUnlinkDoesNotHoldJobTableLock)
+{
+    ASSERT_TRUE(Create("a"));
+    ASSERT_TRUE(m_jobs->CompleteJob("a", test::MakeJobResult("data")));
+    m_elapsed.store(21);
+    storageGate.Arm(SlowOperation::kUnlink);
+    std::thread cleanup([&] { m_jobs->CleanupTerminalJobs(); });
+    EXPECT_TRUE(storageGate.Wait());
+    auto query = std::async(std::launch::async, [&] { return m_jobs->FindJob("a"); });
+    EXPECT_EQ(query.wait_for(50ms), std::future_status::ready);
+    storageGate.Release();
+    cleanup.join();
+    const auto record = query.get();
+    ASSERT_TRUE(record);
+    if (record) {
+        EXPECT_TRUE(record->resultExpired);
+    }
+    EXPECT_EQ(m_store->UsedBytes(), 0U);
+}
+
+TEST_F(JobRegistryTest, PublishingDeadlineIsVisibleWhileFsyncRemainsBlocked)
+{
+    ASSERT_TRUE(Create("a", 32, JobTimePoint{} + 5ms));
+    ASSERT_TRUE(m_jobs->MarkRunning("a"));
+    storageGate.Arm(SlowOperation::kSync);
+    bool accepted = true;
+    std::thread completion([&] { accepted = m_jobs->CompleteJob("a", test::MakeJobResult("data")); });
+    EXPECT_TRUE(storageGate.Wait());
+    m_elapsed.store(10);
+    EXPECT_EQ(m_jobs->CleanupTerminalJobs().timedOutJobs, 1U);
+    EXPECT_EQ(Find("a").state, JobState::kTimedOut);
+    EXPECT_EQ(Find("a").failureStage, JobFailureStage::kDeadline);
+    EXPECT_EQ(m_store->UsedBytes(), 32U);
+    storageGate.Release();
+    completion.join();
+    EXPECT_FALSE(accepted);
+    EXPECT_EQ(Find("a").state, JobState::kTimedOut);
+    EXPECT_EQ(m_store->UsedBytes(), 0U);
+}
+
 }  // namespace
 }  // namespace dcp

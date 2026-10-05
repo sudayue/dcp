@@ -41,7 +41,7 @@ public:
     );
     bool RemovePendingJob(const std::string& jobId);
     bool MarkRunning(const std::string& jobId, JobTimePoint now, JobWallTimePoint wallNow);
-    /** @brief 领取唯一完成权并关闭期限竞争；返回有限记录副本，缺失或已终态返回空。 */
+    /** @brief 领取唯一完成权；发布期间仍受期限约束；返回有限记录副本，缺失或已终态返回空。 */
     std::optional<JobRecord> BeginCompletion(const std::string& jobId, JobWallTimePoint wallNow);
     /** @brief 发布完成后提交终态；只接纳已领取完成权的记录，不保留 outcome 的大载荷。 */
     bool CompleteJob(

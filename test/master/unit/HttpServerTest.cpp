@@ -7,6 +7,8 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -354,4 +356,104 @@ TEST(HttpServerTest, JoinIsBoundedByQueueLimit)
     // 上界：已在途/已排队的最多 2 份 × 100ms，再给调度与关闭开销留充裕余量。
     // 若队列无界，8 份慢请求会使其接近 800ms 以上
     EXPECT_LT(joinElapsed, std::chrono::milliseconds(600));
+}
+
+TEST(HttpServerTest, ReadyFollowsFormalComponentState)
+{
+    const int port = dcp::test::AllocateAvailablePort();
+    ASSERT_GT(port, 0);
+    dcp::HttpServer server(2);
+    server.SetReady(false);
+    ASSERT_TRUE(server.Start(port));
+    httplib::Client client("127.0.0.1", port);
+    auto response = client.Get("/status");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 503);
+    server.SetReady(true);
+    response = client.Get("/status");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 200);
+    server.SetReady(false);
+    response = client.Get("/status");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 503);
+}
+
+TEST(HttpServerTest, DelayedListenerAndThreadFailureReleaseBinding)
+{
+    for (const int mode : {1, 2}) {
+        const int port = dcp::test::AllocateAvailablePort();
+        ASSERT_GT(port, 0);
+        auto options = MakeOptions(2);
+        options.listenReadyTimeout = std::chrono::milliseconds(10);
+        dcp::HttpServer server(options, [mode](std::function<void()> routine) {
+            if (mode == 2) {
+                throw std::runtime_error("测试线程创建失败");
+            }
+            return std::thread([routine = std::move(routine)] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                routine();
+            });
+        });
+        const auto started = std::chrono::steady_clock::now();
+        EXPECT_FALSE(server.Start(port));
+        EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(1));
+        server.Stop();
+        server.Join();
+        dcp::HttpServer replacement(2);
+        EXPECT_TRUE(replacement.Start(port));
+    }
+}
+
+TEST(HttpServerTest, SharedBodyBudgetRejectsConcurrentInputAndReturnsAfterHandlerTail)
+{
+    const int port = dcp::test::AllocateAvailablePort();
+    ASSERT_GT(port, 0);
+    auto options = MakeOptions(3);
+    options.payloadMaxLength = 64;
+    options.maxBufferedPayloadBytes = 64;
+    dcp::HttpServer server(options);
+    std::promise<void> entered;
+    std::promise<void> released;
+    auto release = released.get_future().share();
+    std::atomic<int> calls{0};
+    server.HandlePost(
+        "/body",
+        [&](const httplib::Request&, httplib::Response& response, const dcp::HttpServer::BodyReader& reader) {
+            auto body = reader();
+            if (!body) {
+                return;
+            }
+            if (++calls == 1) {
+                entered.set_value();
+                release.wait();
+            }
+            response.set_content(*body, "text/plain");
+        }
+    );
+    ASSERT_TRUE(server.Start(port));
+    auto first = std::async(std::launch::async, [port] {
+        httplib::Client client("127.0.0.1", port);
+        return client.Post("/body", std::string(64, 'a'), "text/plain");
+    });
+    EXPECT_EQ(entered.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    httplib::Client client("127.0.0.1", port);
+    auto second = client.Post("/body", std::string(64, 'b'), "text/plain");
+    EXPECT_TRUE(second);
+    if (second) {
+        EXPECT_EQ(second->status, 503);
+    }
+    auto metadata = client.Get("/status");
+    EXPECT_TRUE(metadata);
+    if (metadata) {
+        EXPECT_EQ(metadata->status, 200);
+    }
+    released.set_value();
+    const auto completed = first.get();
+    ASSERT_TRUE(completed);
+    EXPECT_EQ(completed->status, 200);
+    second = client.Post("/body", std::string(64, 'b'), "text/plain");
+    ASSERT_TRUE(second);
+    EXPECT_EQ(second->status, 200);
+    EXPECT_EQ(calls.load(), 2);
 }

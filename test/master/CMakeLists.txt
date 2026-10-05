@@ -127,3 +127,13 @@ dcp_add_gtest(dcp_master_job_result_store_test
     LIBS dcp_master_runtime dcp::identity)
 
 set_tests_properties(dcp_master_worker_service_test PROPERTIES TIMEOUT 30)
+
+# 故意不添加 brpc 的使用要求，检验生产 runtime 公共头依赖的实际传播。
+dcp_add_gtest(dcp_master_runtime_consumer_test
+    SOURCES unit/RuntimeConsumerTest.cpp
+    LIBS dcp_master_runtime)
+
+
+# 故障只注入手写存储对象调用的 libc 边界，检验慢盘下元数据及期限行为。
+target_link_options(dcp_master_job_registry_test PRIVATE
+    -Wl,--wrap=fstatvfs -Wl,--wrap=unlinkat -Wl,--wrap=fsync)

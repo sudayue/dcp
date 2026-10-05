@@ -5,7 +5,10 @@
 
 #include "HttpServer.h"
 
+#include <atomic>
+#include <charconv>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <ctime>
 #include <mutex>
@@ -36,19 +39,44 @@ HttpServerOptions ValidateOptions(HttpServerOptions options)
     if (options.maxQueuedRequests == 0) {
         throw std::invalid_argument("北向 HTTP 待处理请求上限必须大于 0（0 在 cpp-httplib 中表示不限制）");
     }
+    if (options.maxBufferedPayloadBytes < options.payloadMaxLength) {
+        throw std::invalid_argument("北向 HTTP 总读取字节预算不得小于单请求上限");
+    }
     if (options.payloadMaxLength == 0) {
         throw std::invalid_argument("北向 HTTP 请求体上限必须大于 0");
+    }
+    if (options.listenReadyTimeout.count() <= 0) {
+        throw std::invalid_argument("北向 HTTP 监听就绪期限必须为正数");
     }
     return options;
 }
 
+/** @brief httplib 的 stop 只处理已运行状态；补足已绑定但线程未进入监听的资源合同。 */
+class BoundServer final : public httplib::Server
+{
+public:
+    ~BoundServer() override { CancelBinding(); }
+    void CancelBinding() noexcept
+    {
+        decommission();
+        const auto socket = svr_sock_.exchange(INVALID_SOCKET);
+        if (socket != INVALID_SOCKET) {
+            httplib::detail::shutdown_socket(socket);
+            httplib::detail::close_socket(socket);
+        }
+    }
+};
 }  // namespace
 
 struct HttpServer::Impl
 {
-    explicit Impl(HttpServerOptions options)
+    explicit Impl(HttpServerOptions options, ListenThreadFactory threadFactory)
         : m_options(ValidateOptions(std::move(options)))
+        , m_threadFactory(std::move(threadFactory))
     {
+        if (!m_threadFactory) {
+            m_threadFactory = [](std::function<void()> routine) { return std::thread(std::move(routine)); };
+        }
     }
 
     enum class State
@@ -61,17 +89,22 @@ struct HttpServer::Impl
     mutable std::mutex m_lifecycleMutex;
     State m_state = State::kNew;
     HttpServerOptions m_options;
-    httplib::Server m_server;
+    ListenThreadFactory m_threadFactory;
+    BoundServer m_server;
+    std::atomic<bool> m_ready{true};
+    std::mutex m_startMutex;
+    std::condition_variable m_startCondition;
+    bool m_listening = false;
+    bool m_cancelled = false;
     std::thread m_listenThread;
+    std::mutex m_bodyMutex;
+    std::size_t m_bufferedBytes = 0;
 };
 
 namespace {
 
 /** @brief 与原 brpc ServerOptions.idle_timeout_sec=60 等价的连接空闲/读写超时（秒） */
 constexpr time_t kIdleTimeoutSec = 60;
-
-/** @brief 等待监听线程进入 accept 循环的最长时间 */
-constexpr auto kListenReadyTimeout = std::chrono::seconds(5);
 
 }  // namespace
 
@@ -80,8 +113,8 @@ HttpServer::HttpServer(int workerThreads)
 {
 }
 
-HttpServer::HttpServer(HttpServerOptions options)
-    : m_impl(std::make_unique<Impl>(std::move(options)))
+HttpServer::HttpServer(HttpServerOptions options, ListenThreadFactory threadFactory)
+    : m_impl(std::make_unique<Impl>(std::move(options), std::move(threadFactory)))
 {
     // 元数据处理和结果下载共享有限线程池；显式配置容量，避免随硬件核心数隐式改变。
     const auto threadCount = static_cast<std::size_t>(m_impl->m_options.workerThreads);
@@ -107,10 +140,27 @@ HttpServer::HttpServer(HttpServerOptions options)
     m_impl->m_server.set_read_timeout(kIdleTimeoutSec, 0);
     m_impl->m_server.set_write_timeout(kIdleTimeoutSec, 0);
 
+    m_impl->m_server.set_pre_request_handler([](const httplib::Request& request, httplib::Response& response) {
+        if (request.method == "GET" || request.method == "HEAD" || request.method == "OPTIONS") {
+            std::size_t length = 0;
+            const auto text = request.get_header_value("Content-Length");
+            const auto parsed = std::from_chars(text.data(), text.data() + text.size(), length);
+            if (request.has_header("Transfer-Encoding") ||
+                (!text.empty() && (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || length != 0)
+                )) {
+                response.status = 400;
+                response.set_header("Connection", "close");
+                return httplib::Server::HandlerResponse::Handled;
+            }
+        }
+        return httplib::Server::HandlerResponse::Unhandled;
+    });
+
     // /status 就绪探针：替代原 brpc 内建页面，test/scripts 与 docker 部署脚本以 curl -f 轮询它
-    m_impl->m_server.Get("/status", [](const httplib::Request&, httplib::Response& response) {
-        response.status = 200;
-        response.set_content("ok", "text/plain");
+    m_impl->m_server.Get("/status", [this](const httplib::Request&, httplib::Response& response) {
+        const bool ready = m_impl->m_ready.load(std::memory_order_acquire);
+        response.status = ready ? 200 : 503;
+        response.set_content(ready ? "ok" : "未就绪", "text/plain");
     });
 }
 
@@ -120,14 +170,110 @@ HttpServer::~HttpServer()
     Join();
 }
 
+void HttpServer::HandlePost(const std::string& pattern, StreamingHandler handler)
+{
+    HandleBodyMethods(pattern, std::move(handler), true);
+}
+
+void HttpServer::HandleBodyMethods(const std::string& pattern, StreamingHandler handler, bool postOnly)
+{
+    const httplib::Server::HandlerWithContentReader stream = [this, handler = std::move(handler)](
+                                                                 const httplib::Request& request,
+                                                                 httplib::Response& response,
+                                                                 const httplib::ContentReader& contentReader
+                                                             ) {
+        struct Permit
+        {
+            Impl& owner;
+            std::size_t bytes = 0;
+            ~Permit()
+            {
+                std::lock_guard<std::mutex> lock(owner.m_bodyMutex);
+                owner.m_bufferedBytes -= bytes;
+            }
+        } permit{*m_impl};
+        bool consumed = false;
+        const BodyReader reader = [&]() -> std::optional<std::string> {
+            if (consumed) {
+                throw std::logic_error("HTTP 请求体只能读取一次");
+            }
+            consumed = true;
+            if (request.has_header("Content-Encoding") && request.get_header_value("Content-Encoding") != "identity") {
+                response.status = 415;
+                response.set_content("请求体不支持压缩编码", "text/plain");
+                return std::nullopt;
+            }
+            std::size_t bytes = m_impl->m_options.payloadMaxLength;
+            if (request.has_header("Content-Length")) {
+                const auto text = request.get_header_value("Content-Length");
+                const auto parsed = std::from_chars(text.data(), text.data() + text.size(), bytes);
+                if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) {
+                    response.status = 400;
+                    return std::nullopt;
+                }
+            } else if (!request.has_header("Transfer-Encoding")) {
+                bytes = 0;
+            }
+            if (bytes > m_impl->m_options.payloadMaxLength) {
+                response.status = 413;
+                return std::nullopt;
+            }
+            {
+                std::lock_guard<std::mutex> lock(m_impl->m_bodyMutex);
+                if (bytes > m_impl->m_options.maxBufferedPayloadBytes - m_impl->m_bufferedBytes) {
+                    response.status = 503;
+                    response.set_content("HTTP 请求体总字节预算已满", "text/plain");
+                    return std::nullopt;
+                }
+                m_impl->m_bufferedBytes += bytes;
+                permit.bytes = bytes;
+            }
+            std::string body;
+            body.reserve(bytes);
+            bool oversized = false;
+            if (!contentReader([&](const char* data, std::size_t length) {
+                    if (length > bytes - body.size()) {
+                        oversized = true;
+                        return false;
+                    }
+                    body.append(data, length);
+                    return true;
+                })) {
+                response.status = oversized ? 413 : (response.status == 413 ? 413 : 400);
+                return std::nullopt;
+            }
+            return body;
+        };
+        handler(request, response, reader);
+        // 前置拒绝或读取失败时关闭连接，不把未读 body 当作下一条 keep-alive 请求。
+        if (!consumed || response.status >= 400) {
+            response.set_header("Connection", "close");
+        }
+    };
+    m_impl->m_server.Post(pattern, stream);
+    if (!postOnly) {
+        m_impl->m_server.Put(pattern, stream);
+        m_impl->m_server.Delete(pattern, stream);
+        m_impl->m_server.Patch(pattern, stream);
+    }
+}
+
 void HttpServer::HandleAllMethods(const std::string& pattern, Handler handler)
 {
     m_impl->m_server.Get(pattern, handler);
-    m_impl->m_server.Post(pattern, handler);
-    m_impl->m_server.Put(pattern, handler);
-    m_impl->m_server.Delete(pattern, handler);
-    m_impl->m_server.Patch(pattern, handler);
     m_impl->m_server.Options(pattern, handler);
+    // 所有可携带请求体的方法共享流式读取预算；兼容现有只读 Request 处理器。
+    const auto buffered =
+        [handler](const httplib::Request& request, httplib::Response& response, const BodyReader& reader) {
+            auto body = reader();
+            if (!body) {
+                return;
+            }
+            auto input = request;
+            input.body = std::move(*body);
+            handler(input, response);
+        };
+    HandleBodyMethods(pattern, buffered, false);
 }
 
 bool HttpServer::Start(int port)
@@ -147,17 +293,35 @@ bool HttpServer::Start(int port)
         return false;
     }
 
-    m_impl->m_listenThread = std::thread([this]() { m_impl->m_server.listen_after_bind(); });
-    // 等待监听线程进入 accept 循环，保证之后 Stop 的 close 能唤醒 accept，Join 不会挂死
-    const auto deadline = std::chrono::steady_clock::now() + kListenReadyTimeout;
-    while (!m_impl->m_server.is_running() && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    try {
+        m_impl->m_listenThread = m_impl->m_threadFactory([this]() {
+            // 从进入监听到 start_handler 的短握手持同一把锁；迟到线程会看到取消标记。
+            std::unique_lock<std::mutex> startLock(m_impl->m_startMutex);
+            if (m_impl->m_cancelled) {
+                return;
+            }
+            m_impl->m_server.set_start_handler([this, &startLock] {
+                m_impl->m_listening = true;
+                startLock.unlock();
+                m_impl->m_startCondition.notify_all();
+            });
+            m_impl->m_server.listen_after_bind();
+        });
+    } catch (const std::exception& error) {
+        ERRLOG("北向 HTTP 监听线程创建失败：%s", error.what());
+        m_impl->m_server.CancelBinding();
+        m_impl->m_state = Impl::State::kClosed;
+        return false;
     }
-    if (!m_impl->m_server.is_running()) {
+    std::unique_lock<std::mutex> startLock(m_impl->m_startMutex);
+    if (!m_impl->m_startCondition.wait_for(startLock, m_impl->m_options.listenReadyTimeout, [this] {
+            return m_impl->m_listening;
+        })) {
         ERRLOG("北向 HTTP 监听线程启动超时");
-        if (m_impl->m_listenThread.joinable()) {
-            m_impl->m_listenThread.join();
-        }
+        m_impl->m_cancelled = true;
+        startLock.unlock();
+        m_impl->m_listenThread.join();
+        m_impl->m_server.CancelBinding();
         m_impl->m_state = Impl::State::kClosed;
         return false;
     }
@@ -166,11 +330,17 @@ bool HttpServer::Start(int port)
     return true;
 }
 
+void HttpServer::SetReady(bool ready)
+{
+    m_impl->m_ready.store(ready, std::memory_order_release);
+}
+
 void HttpServer::Stop()
 {
     std::lock_guard<std::mutex> lock(m_impl->m_lifecycleMutex);
+    m_impl->m_ready.store(false, std::memory_order_release);
     if (m_impl->m_state == Impl::State::kRunning) {
-        m_impl->m_server.stop();
+        m_impl->m_server.CancelBinding();
     }
     m_impl->m_state = Impl::State::kClosed;
 }
