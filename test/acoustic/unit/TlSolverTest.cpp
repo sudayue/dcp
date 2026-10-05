@@ -58,6 +58,25 @@ TEST_P(TlReferenceTest, MatchesOriginalSingleThreadCoordinatesAndAllTlValues)
     EXPECT_DOUBLE_EQ(result.minTlDb, expected.at("minTlDb").get<double>());
     EXPECT_DOUBLE_EQ(result.displayMinTlDb, expected.at("displayMinTlDb").get<double>());
 }
+TEST_P(TlReferenceTest, ParallelThreadCountsKeepFrozenReferenceWithinDeclaredError)
+{
+    const auto reference = ReadReference(GetParam());
+    const auto input = test_support::InputFromReference(reference.at("input"));
+    const auto expected = reference.at("expected").at("tlDb").get<std::vector<double>>();
+    double maximumError = 0.0;
+    for (const std::size_t threads : {1U, 2U, 4U, 8U}) {
+        SolverControl control;
+        control.maxThreads = threads;
+        const auto result = SolveTask(input, control);
+        ASSERT_EQ(result.tlDb.size(), expected.size());
+        for (std::size_t index = 0; index < expected.size(); ++index) {
+            maximumError = std::max(maximumError, std::abs(result.tlDb[index] - expected[index]));
+        }
+        EXPECT_LE(maximumError, 0.01) << "参考=" << GetParam() << " 线程=" << threads;
+    }
+    RecordProperty("maxThreadTlErrorDb", maximumError);
+}
+
 INSTANTIATE_TEST_SUITE_P(
     OriginalGlobal, TlReferenceTest,
     ::testing::Values(
@@ -619,6 +638,63 @@ TEST(TlSolverTest, MeasuredAllocationPeakFitsTheAcceptedBudgetAndAllStorageIsRel
                 EXPECT_LE(stats.peakBytes, minimum);
                 EXPECT_EQ(stats.currentBytes, 0U);
                 EXPECT_EQ(stats.currentAllocations, 0U);
+            }
+        }
+    }
+}
+TEST(TlSolverTest, ReportsNumericalFailureInsteadOfFabricating120DbForSubnormalRange)
+{
+    auto input = test_support::InputFromReference(ReadReference("Incoherent").at("input"));
+    input.grid = {0.0, 1e-310, 2, 0.0, 1000.0, 11};
+    input.solver.rayCount = 2;
+    const auto outcome = TlSolver::Solve(std::move(input));
+    ASSERT_TRUE(std::holds_alternative<SolverFailure>(outcome));
+    EXPECT_EQ(std::get<SolverFailure>(outcome).code, SolverFailureCode::kNumericalError);
+}
+TEST(TlSolverTest, ColocatedCoherentElementsMatchIndependentAmplitudeSuperposition)
+{
+    auto input = test_support::InputFromReference(ReadReference("Coherent").at("input"));
+    input.solver.rayCount = 64;
+    const auto single = SolveTask(input);
+    input.solver.verticalArray.enabled = true;
+    input.solver.verticalArray.elementDepthsM = {input.sourceDepthM, input.sourceDepthM};
+    // 同相同址阵元：振幅相加。功率归一化时增益 sqrt(2)，否则增益 2。
+    for (const bool normalize : {false, true}) {
+        input.solver.verticalArray.normalizePower = normalize;
+        const auto array = SolveTask(input);
+        const double gainDb = (normalize ? 10.0 : 20.0) * std::log10(2.0);
+        std::size_t compared = 0;
+        for (std::size_t index = 0; index < single.tlDb.size(); ++index) {
+            if (single.tlDb[index] < 150.0) {
+                EXPECT_NEAR(array.tlDb[index], single.tlDb[index] - gainDb, 0.0001);
+                ++compared;
+            }
+        }
+        EXPECT_GT(compared, 0U);
+    }
+}
+TEST(TlSolverTest, ConstantMediumRemainsInvariantAcrossInterpolationAndThreadCounts)
+{
+    auto input = test_support::InputFromReference(ReadReference("Coherent").at("input"));
+    input.solver.rayCount = 64;
+    input.medium.soundSpeed = {{}, {0.0, 250.0, 500.0, 1000.0}, {1500.0, 1500.0, 1500.0, 1500.0}};
+    const auto expected = SolveTask(input);
+    for (const auto interpolation :
+         {SoundSpeedInterpolation::kLinear, SoundSpeedInterpolation::kN2Linear, SoundSpeedInterpolation::kPchip,
+          SoundSpeedInterpolation::kCubic, SoundSpeedInterpolation::kQuadratic}) {
+        input.solver.soundSpeedInterpolation = interpolation;
+        if (interpolation == SoundSpeedInterpolation::kQuadratic) {
+            input.medium.soundSpeed.rangeM = {0.0, 7000.0};
+            input.medium.soundSpeed.speedMps.assign(8, 1500.0);
+        }
+        for (const std::size_t threads : {1U, 2U, 4U, 8U}) {
+            SolverControl control;
+            control.maxThreads = threads;
+            const auto result = SolveTask(input, control);
+            ASSERT_EQ(result.tlDb.size(), expected.tlDb.size());
+            for (std::size_t index = 0; index < expected.tlDb.size(); ++index) {
+                EXPECT_NEAR(result.tlDb[index], expected.tlDb[index], 0.01)
+                    << "插值=" << static_cast<int>(interpolation) << " 线程=" << threads;
             }
         }
     }

@@ -44,31 +44,8 @@ std::variant<TaskPlan, CalculationError> PlanTasks(const TlRequest& request)
         })) {
         return invalid("声源角色深度无效");
     }
-    const auto& solver = request.solver;
-    if (static_cast<unsigned>(solver.fieldMode) > 2 || static_cast<unsigned>(solver.beamType) > 6 ||
-        static_cast<unsigned>(solver.beamWidth) > 4 || static_cast<unsigned>(solver.beamCurvature) > 2 ||
-        static_cast<unsigned>(solver.soundSpeedInterpolation) > 4 ||
-        static_cast<unsigned>(solver.surfaceBoundary) > 1 || static_cast<unsigned>(solver.bottomBoundary) > 2 ||
-        static_cast<unsigned>(solver.absorptionModel) > 2 || solver.rayCount < 2 || solver.rayCount > 100000 ||
-        !std::isfinite(solver.minLaunchAngleDeg) || !std::isfinite(solver.maxLaunchAngleDeg) ||
-        solver.minLaunchAngleDeg < -180.0 || solver.maxLaunchAngleDeg > 180.0 ||
-        solver.minLaunchAngleDeg >= solver.maxLaunchAngleDeg || !std::isfinite(solver.stepM) || solver.stepM < 0.0 ||
-        !std::isfinite(solver.boxRangeM) || solver.boxRangeM < 0.0 || !std::isfinite(solver.boxDepthM) ||
-        solver.boxDepthM < 0.0) {
-        return invalid("求解枚举、射线、角度或传播箱体配置无效");
-    }
-    if (solver.beamType == BeamType::kCervenyRayCentered ||
-        (solver.beamType == BeamType::kCervenyCartesian &&
-         (solver.beamWidth == BeamWidth::kNone || solver.beamWidth == BeamWidth::kCerveny))) {
-        return invalid("原 TL 核心尚未实现所选 Cerveny 组合");
-    }
-    const auto& array = solver.verticalArray;
-    if (!std::isfinite(array.elementSpacingM) || array.elementSpacingM <= 0.0 ||
-        !std::isfinite(array.steeringAngleDeg) || (array.phaseSign != -1 && array.phaseSign != 1) ||
-        array.elementCount > 64 || array.elementDepthsM.size() > 64 ||
-        (array.enabled && array.elementCount == 0 && array.elementDepthsM.empty()) ||
-        !std::all_of(array.elementDepthsM.begin(), array.elementDepthsM.end(), validDepth)) {
-        return invalid("垂直阵配置无效");
+    if (const auto failure = InputContract::CheckParameters(request.solver)) {
+        return CalculationError{CalculationErrorCode::kInvalidArgument, failure->message};
     }
     return plan;
 }

@@ -141,4 +141,52 @@ TEST(InputContractTest, SuccessfulValidationAndApplicationAllocateNoStorage)
     EXPECT_EQ(stats.peakBytes, 0U);
     EXPECT_DOUBLE_EQ(parameters.stepM, 50.0);
 }
+TEST(InputContractTest, RejectsFloatOverflowCollapsedAnglesAndLostBoxCoverage)
+{
+    const auto base = ExampleInput();
+    auto input = base;
+    input.solver.stepM = std::numeric_limits<double>::max();
+    EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
+    input = base;
+    input.solver.minLaunchAngleDeg = 1.0;
+    input.solver.maxLaunchAngleDeg = std::nextafter(1.0, 2.0);
+    EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
+    input = base;
+    input.solver.boxRangeM = std::nextafter(input.grid.endRangeM, 1000.0);
+    EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
+    input = base;
+    input.solver.boxDepthM = std::nextafter(input.grid.endDepthM, 1000.0);
+    EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
+}
+TEST(InputContractTest, UsesInterpolatedWaterDepthAtSourceInsteadOfNegativeRangeStart)
+{
+    auto input = ExampleInput();
+    input.medium.bathymetry = {{-100.0, 100.0, 600.0}, {100.0, 600.0, 600.0}};
+    EXPECT_TRUE(std::holds_alternative<InputContract>(InputContract::Check(input)));
+    input.sourceDepthM = 400.0;
+    EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
+    input.medium.bathymetry = {{-100.0, 100.0, 600.0}, {600.0, 100.0, 600.0}};
+    EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
+}
+TEST(InputContractTest, SharesSupportedBeamMatrixAndCoherentArrayNormalization)
+{
+    auto input = ExampleInput();
+    input.solver.beamType = BeamType::kCervenyRayCentered;
+    EXPECT_TRUE(InputContract::CheckParameters(input.solver));
+    EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
+    input = ExampleInput();
+    input.solver.beamType = BeamType::kCervenyCartesian;
+    for (const auto width : {BeamWidth::kNone, BeamWidth::kCerveny}) {
+        input.solver.beamWidth = width;
+        EXPECT_TRUE(InputContract::CheckParameters(input.solver));
+    }
+    input = ExampleInput();
+    input.solver.verticalArray.enabled = true;
+    input.solver.verticalArray.elementCount = 2;
+    input.solver.fieldMode = FieldMode::kIncoherent;
+    const auto checked = InputContract::Check(input);
+    ASSERT_TRUE(std::holds_alternative<InputContract>(checked));
+    EXPECT_EQ(std::get<InputContract>(checked).fieldMode, FieldMode::kCoherent);
+    EXPECT_EQ(input.solver.fieldMode, FieldMode::kIncoherent);
+}
 }  // namespace

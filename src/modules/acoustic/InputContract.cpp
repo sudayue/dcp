@@ -49,14 +49,9 @@ void ValidateInput(const SectionInput& task)
         "接收网格坐标无效"
     );
     const auto& solver = task.solver;
-    Require(
-        static_cast<unsigned>(solver.fieldMode) < 3 && static_cast<unsigned>(solver.beamType) < 7 &&
-            static_cast<unsigned>(solver.beamWidth) < 5 && static_cast<unsigned>(solver.beamCurvature) < 3 &&
-            static_cast<unsigned>(solver.soundSpeedInterpolation) < 5 &&
-            static_cast<unsigned>(solver.surfaceBoundary) < 2 && static_cast<unsigned>(solver.absorptionModel) < 3 &&
-            static_cast<unsigned>(solver.bottomBoundary) < 3,
-        "声场选项枚举值无效"
-    );
+    if (const auto failure = InputContract::CheckParameters(solver)) {
+        throw std::invalid_argument(failure->message);
+    }
     Require(
         solver.rayCount >= 2 && solver.rayCount <= kMaxRays && std::isfinite(solver.minLaunchAngleDeg) &&
             std::isfinite(solver.maxLaunchAngleDeg) && solver.minLaunchAngleDeg >= -180.0 &&
@@ -118,8 +113,24 @@ void ValidateInput(const SectionInput& task)
     for (const auto& material : environment.bottomMaterials) {
         Require(InputContract::IsValidMaterial(material), "显式半空间底质参数无效");
     }
-    if (const auto failure =
-            InputContract::CheckSource(task.sourceDepthM, bathymetry.waterDepthM.front(), solver.verticalArray)) {
+    if (const auto failure = InputContract::CheckSource(
+            task.sourceDepthM,
+            [&]() {
+                if (bathymetry.rangeM.empty()) {
+                    return bathymetry.waterDepthM.front();
+                }
+                const auto found = std::lower_bound(bathymetry.rangeM.begin(), bathymetry.rangeM.end(), 0.0);
+                const auto index = static_cast<std::size_t>(found - bathymetry.rangeM.begin());
+                if (*found == 0.0) {
+                    return bathymetry.waterDepthM[index];
+                }
+                const double fraction =
+                    -bathymetry.rangeM[index - 1] / (bathymetry.rangeM[index] - bathymetry.rangeM[index - 1]);
+                return bathymetry.waterDepthM[index - 1] +
+                       fraction * (bathymetry.waterDepthM[index] - bathymetry.waterDepthM[index - 1]);
+            }(),
+            solver.verticalArray
+        )) {
         throw std::invalid_argument(failure->message);
     }
 }
@@ -152,6 +163,38 @@ double AxisValue(double start, double end, std::size_t count, std::size_t index)
 }
 }  // namespace
 
+FieldMode InputContract::EffectiveFieldMode(const SolverParameters& parameters) noexcept
+{
+    return parameters.verticalArray.enabled ? FieldMode::kCoherent : parameters.fieldMode;
+}
+std::optional<InputFailure> InputContract::CheckParameters(const SolverParameters& solver)
+{
+    const auto& array = solver.verticalArray;
+    if (static_cast<unsigned>(solver.fieldMode) > 2 || static_cast<unsigned>(solver.beamType) > 6 ||
+        static_cast<unsigned>(solver.beamWidth) > 4 || static_cast<unsigned>(solver.beamCurvature) > 2 ||
+        static_cast<unsigned>(solver.soundSpeedInterpolation) > 4 ||
+        static_cast<unsigned>(solver.surfaceBoundary) > 1 || static_cast<unsigned>(solver.bottomBoundary) > 2 ||
+        static_cast<unsigned>(solver.absorptionModel) > 2 || solver.rayCount < 2 || solver.rayCount > kMaxRays ||
+        !std::isfinite(solver.minLaunchAngleDeg) || !std::isfinite(solver.maxLaunchAngleDeg) ||
+        solver.minLaunchAngleDeg < -180.0 || solver.maxLaunchAngleDeg > 180.0 ||
+        solver.minLaunchAngleDeg >= solver.maxLaunchAngleDeg || !std::isfinite(solver.stepM) || solver.stepM < 0.0 ||
+        !std::isfinite(solver.boxRangeM) || solver.boxRangeM < 0.0 || !std::isfinite(solver.boxDepthM) ||
+        solver.boxDepthM < 0.0 || !std::isfinite(array.elementSpacingM) || array.elementSpacingM <= 0.0 ||
+        !std::isfinite(array.steeringAngleDeg) || (array.phaseSign != -1 && array.phaseSign != 1) ||
+        array.elementCount > kMaxElements || array.elementDepthsM.size() > kMaxElements ||
+        (array.enabled && array.elementCount == 0 && array.elementDepthsM.empty()) ||
+        !std::all_of(array.elementDepthsM.begin(), array.elementDepthsM.end(), [](double depth) {
+            return std::isfinite(depth) && depth > 0.0 && depth <= 100000.0;
+        })) {
+        return InputFailure{"求解枚举、射线、角度、箱体或垂直阵参数无效"};
+    }
+    if (solver.beamType == BeamType::kCervenyRayCentered ||
+        (solver.beamType == BeamType::kCervenyCartesian &&
+         (solver.beamWidth == BeamWidth::kNone || solver.beamWidth == BeamWidth::kCerveny))) {
+        return InputFailure{"原 TL 核心尚未实现所选 Cerveny 组合"};
+    }
+    return std::nullopt;
+}
 bool InputContract::IsValidMaterial(const BottomMaterial& material)
 {
     return std::isfinite(material.compressionalSpeedMps) && material.compressionalSpeedMps > 0.0 &&
@@ -223,6 +266,7 @@ namespace {
 InputContract NormalizeParameters(const SolverParameters& requested, const ReceiverGrid& grid, bool twoDimensionalSound)
 {
     InputContract effective;
+    effective.fieldMode = InputContract::EffectiveFieldMode(requested);
     effective.soundSpeedInterpolation = requested.soundSpeedInterpolation;
     effective.boxRangeM = static_cast<float>(requested.boxRangeM / 1000.0) * 1000.0;
     effective.boxDepthM = static_cast<float>(requested.boxDepthM);
@@ -238,12 +282,19 @@ InputContract NormalizeParameters(const SolverParameters& requested, const Recei
     if (twoDimensionalSound) {
         effective.soundSpeedInterpolation = SoundSpeedInterpolation::kQuadratic;
     }
+    Require(
+        std::isfinite(effective.stepM) && effective.stepM > 0.0 && std::isfinite(static_cast<float>(effective.stepM)) &&
+            effective.maxLaunchAngleDeg > effective.minLaunchAngleDeg && effective.boxRangeM > grid.endRangeM &&
+            effective.boxDepthM > grid.endDepthM,
+        "原核浮点量化后步长、发射角或传播箱体不再有效"
+    );
     return effective;
 }
 }  // namespace
 
 void InputContract::ApplyTo(SolverParameters& parameters) const noexcept
 {
+    parameters.fieldMode = fieldMode;
     parameters.boxRangeM = boxRangeM;
     parameters.boxDepthM = boxDepthM;
     parameters.stepM = stepM;

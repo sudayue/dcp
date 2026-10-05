@@ -51,9 +51,14 @@ class NcFile
 public:
     explicit NcFile(const std::string& path)
     {
+        const std::lock_guard<std::mutex> guard(NetcdfMutex());
         Check(nc_open(path.c_str(), NC_NOWRITE, &m_id), "无法打开所选环境文件", EnvironmentReadCode::kIoError);
     }
-    ~NcFile() { nc_close(m_id); }
+    ~NcFile()
+    {
+        const std::lock_guard<std::mutex> guard(NetcdfMutex());
+        nc_close(m_id);
+    }
     NcFile(const NcFile&) = delete;
     NcFile& operator=(const NcFile&) = delete;
     int Id() const noexcept { return m_id; }
@@ -164,7 +169,7 @@ struct Metadata
 std::size_t DimensionPosition(const std::vector<int>& dimensions, int dimension)
 {
     const auto found = std::find(dimensions.begin(), dimensions.end(), dimension);
-    if (found == dimensions.end()) {
+    if (found == dimensions.end() || std::count(dimensions.begin(), dimensions.end(), dimension) != 1) {
         throw ReadError(EnvironmentReadCode::kInvalidDataset, "业务变量未使用所选坐标维度");
     }
     return static_cast<std::size_t>(found - dimensions.begin());
@@ -253,6 +258,17 @@ Metadata LoadMetadata(int file, const DatasetSpec& spec, const std::string& fing
         result.timePosition = DimensionPosition(dimensions, time.dimension);
         result.info.timeCount = time.values.size();
     }
+    std::vector<std::size_t> positions{result.longitudePosition, result.latitudePosition};
+    if (!elevation) {
+        positions.push_back(result.depthPosition);
+    }
+    if (timed) {
+        positions.push_back(result.timePosition);
+    }
+    std::sort(positions.begin(), positions.end());
+    if (std::adjacent_find(positions.begin(), positions.end()) != positions.end()) {
+        throw ReadError(EnvironmentReadCode::kInvalidDataset, "坐标轴必须与业务变量维度一一对应");
+    }
     if (spec.selection.timeIndex >= result.info.timeCount) {
         throw ReadError(EnvironmentReadCode::kInvalidInput, "所选时间记录不存在");
     }
@@ -268,8 +284,6 @@ Metadata LoadMetadata(int file, const DatasetSpec& spec, const std::string& fing
         result.quantity += ".layout_convention";
     }
     result.missing = NumericAttribute(file, variable, "_FillValue");
-    const auto missing = NumericAttribute(file, variable, "missing_value");
-    result.missing.insert(result.missing.end(), missing.begin(), missing.end());
     if (result.missing.empty()) {
         switch (type) {
             case NC_BYTE:
@@ -281,6 +295,21 @@ Metadata LoadMetadata(int file, const DatasetSpec& spec, const std::string& fing
             case NC_INT:
                 result.missing.push_back(NC_FILL_INT);
                 break;
+            case NC_UBYTE:
+                result.missing.push_back(NC_FILL_UBYTE);
+                break;
+            case NC_USHORT:
+                result.missing.push_back(NC_FILL_USHORT);
+                break;
+            case NC_UINT:
+                result.missing.push_back(NC_FILL_UINT);
+                break;
+            case NC_INT64:
+                result.missing.push_back(static_cast<double>(NC_FILL_INT64));
+                break;
+            case NC_UINT64:
+                result.missing.push_back(static_cast<double>(NC_FILL_UINT64));
+                break;
             case NC_FLOAT:
                 result.missing.push_back(NC_FILL_FLOAT);
                 break;
@@ -291,6 +320,8 @@ Metadata LoadMetadata(int file, const DatasetSpec& spec, const std::string& fing
                 break;
         }
     }
+    const auto missing = NumericAttribute(file, variable, "missing_value");
+    result.missing.insert(result.missing.end(), missing.begin(), missing.end());
     const auto scale = NumericAttribute(file, variable, "scale_factor");
     const auto offset = NumericAttribute(file, variable, "add_offset");
     if (scale.size() > 1 || offset.size() > 1) {
@@ -324,7 +355,10 @@ std::vector<double> ReadValues(
     std::vector<double> result(depths * ranges);
     std::vector<double> column(depths);
     int variable = -1;
-    Check(nc_inq_varid(file, spec.valueVariable.c_str(), &variable), "读取业务变量编号失败");
+    {
+        const std::lock_guard<std::mutex> guard(NetcdfMutex());
+        Check(nc_inq_varid(file, spec.valueVariable.c_str(), &variable), "读取业务变量编号失败");
+    }
     std::vector<std::size_t> start(metadata.dimensions.size(), 0);
     std::vector<std::size_t> count(metadata.dimensions.size(), 1);
     if (!elevation) {
@@ -334,10 +368,23 @@ std::vector<double> ReadValues(
         spec.selection.layout == DatasetLayout::kWoaSalinity) {
         start[metadata.timePosition] = spec.selection.timeIndex;
     }
+    // 同一栅格列只读取和转换一次；索引引用本次结果，缓存受输出点数预算约束。
+    std::map<std::pair<std::size_t, std::size_t>, std::size_t> columns;
     for (std::size_t range = 0; range < ranges; ++range) {
+        const auto key = std::make_pair(samples.longitudeIndices[range], samples.latitudeIndices[range]);
+        const auto [found, inserted] = columns.emplace(key, range);
+        if (!inserted) {
+            for (std::size_t depth = 0; depth < depths; ++depth) {
+                result[depth * ranges + range] = result[depth * ranges + found->second];
+            }
+            continue;
+        }
         start[metadata.longitudePosition] = samples.longitudeIndices[range];
         start[metadata.latitudePosition] = samples.latitudeIndices[range];
-        Check(nc_get_vara_double(file, variable, start.data(), count.data(), column.data()), "读取局部剖面失败");
+        {
+            const std::lock_guard<std::mutex> guard(NetcdfMutex());
+            Check(nc_get_vara_double(file, variable, start.data(), count.data(), column.data()), "读取局部剖面失败");
+        }
         if (metadata.depthReversed) {
             std::reverse(column.begin(), column.end());
         }
@@ -374,6 +421,7 @@ struct EnvironmentReader::Impl
 
     std::shared_ptr<const Metadata> GetMetadata(int file, const DatasetSpec& spec, const std::string& fingerprint)
     {
+        const std::lock_guard<std::mutex> guard(NetcdfMutex());
         const auto& selection = spec.selection;
         const std::string key = selection.path + '\0' + spec.valueVariable + '\0' + selection.longitudeVariable + '\0' +
                                 selection.latitudeVariable + '\0' + selection.depthVariable + '\0' +
@@ -408,7 +456,7 @@ struct EnvironmentReader::Impl
     }
 };
 
-/** @brief 一次读取持有文件和只读元数据；调用者保持 NetcdfMutex 锁覆盖整个会话。 */
+/** @brief 一次读取持有文件和只读元数据；NetCDF API 与元数据缓存使用短同步边界，采样和数值转换在锁外。 */
 class EnvironmentReader::Impl::ReadSession
 {
 public:
@@ -481,7 +529,6 @@ EnvironmentReader::~EnvironmentReader() = default;
 
 std::variant<DatasetInfo, EnvironmentReadFailure> EnvironmentReader::Inspect(const DatasetSpec& spec)
 {
-    const std::lock_guard<std::mutex> guard(NetcdfMutex());
     try {
         return Impl::ReadSession(*m_impl, spec).Inspect();
     } catch (const ReadError& error) {
@@ -493,7 +540,6 @@ std::variant<EnvironmentReadResult, EnvironmentReadFailure> EnvironmentReader::R
     const DatasetSpec& spec, const GeographicSection& section, SamplingRule rule
 )
 {
-    const std::lock_guard<std::mutex> guard(NetcdfMutex());
     try {
         return Impl::ReadSession(*m_impl, spec).ReadSection(section, rule);
     } catch (const ReadError& error) {

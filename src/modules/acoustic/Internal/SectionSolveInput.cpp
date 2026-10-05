@@ -143,8 +143,7 @@ std::optional<SolverFailure> SectionSolve::PrepareInput()
             input.solver.beamShift ? engine::BeamOptions::BeamShiftKind::kShift
                                    : engine::BeamOptions::BeamShiftKind::kNone
         );
-        beam.runType =
-            MapEnum(input.solver.fieldMode, std::array{Run::kIncoherent, Run::kCoherent, Run::kSemiCoherent});
+        beam.runType = MapEnum(contract.fieldMode, std::array{Run::kIncoherent, Run::kCoherent, Run::kSemiCoherent});
         beam.sourceType = engine::SourceMode::kPoint;
         beam.gridType = engine::GridMode::kRectangular;
         // 原 JSON 入口 box/deltas 使用 float；保留这一有效参数量化。

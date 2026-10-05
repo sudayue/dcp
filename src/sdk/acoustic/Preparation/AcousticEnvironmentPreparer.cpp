@@ -216,7 +216,7 @@ std::variant<PreparedSection, PreparationFailure> AcousticEnvironmentPreparer::C
     }
     if (solver.verticalArray.enabled && solver.fieldMode != FieldMode::kCoherent) {
         result.preparation.warnings.emplace_back("垂直阵计算已采用相干声场");
-        solver.fieldMode = FieldMode::kCoherent;
+        solver.fieldMode = InputContract::EffectiveFieldMode(solver);
     }
     if (solver.soundSpeedInterpolation != SoundSpeedInterpolation::kQuadratic) {
         result.preparation.warnings.emplace_back("二维声速断面已采用原入口的二次插值");

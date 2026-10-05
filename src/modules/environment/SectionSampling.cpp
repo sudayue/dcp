@@ -34,11 +34,13 @@ double MeridianDistance(double latitudeDeg)
 std::pair<double, double> Destination(const GeographicSection& section, double rangeM)
 {
     const double latitude = section.latitudeDeg * kLegacyPi / 180.0;
-    const double angle = section.bearingDeg * kLegacyPi / 180.0;
+    const double angle = std::remainder(section.bearingDeg, 360.0) * kLegacyPi / 180.0;
     const double arc = rangeM / kEarthRadiusM;
     const double outputLatitude =
-        std::asin(std::sin(latitude) * std::cos(arc) + std::cos(latitude) * std::sin(arc) * std::cos(angle)) * 180.0 /
-        kLegacyPi;
+        std::asin(std::clamp(
+            std::sin(latitude) * std::cos(arc) + std::cos(latitude) * std::sin(arc) * std::cos(angle), -1.0, 1.0
+        )) *
+        180.0 / kLegacyPi;
     double outputLongitude = section.longitudeDeg;
     if (rangeM >= 0.1) {
         outputLongitude = (section.longitudeDeg * kLegacyPi / 180.0 +
@@ -54,6 +56,9 @@ std::pair<double, double> Destination(const GeographicSection& section, double r
 
 std::optional<std::size_t> FindIndex(const std::vector<double>& axis, double value, bool longitude, SamplingRule rule)
 {
+    if (!std::isfinite(value)) {
+        return std::nullopt;
+    }
     const bool ascending = axis.front() < axis.back();
     const double minimum = std::min(axis.front(), axis.back());
     const double maximum = std::max(axis.front(), axis.back());
@@ -72,7 +77,12 @@ std::optional<std::size_t> FindIndex(const std::vector<double>& axis, double val
         }
         const double resolution = (maximum - minimum) / static_cast<double>(axis.size());
         const double position = std::round(std::abs(value - minimum) / resolution);
-        const auto index = std::min(static_cast<std::size_t>(position), axis.size() - 1);
+        if (!std::isfinite(position) || position < 0.0) {
+            return std::nullopt;
+        }
+        const auto index = std::min(
+            static_cast<std::size_t>(std::min(position, static_cast<double>(axis.size() - 1))), axis.size() - 1
+        );
         return ascending ? index : axis.size() - 1 - index;
     }
     if (!cyclic && (value < minimum || value > maximum)) {
@@ -123,9 +133,8 @@ std::variant<GeographicSamples, EnvironmentReadFailure> SampleSection(
         const double resolution = span / static_cast<double>(info.latitudeDeg.size());
         labelStep = resolution * kLabelMetresPerDegree;
         geographicStep = resolution * MeridianDistance(section.latitudeDeg);
-        const double northLatitude =
-            Destination({section.longitudeDeg, section.latitudeDeg, 0.0, section.maxRangeM}, section.maxRangeM).second;
-        count = std::ceil((northLatitude - section.latitudeDeg) / resolution) + 1.0;
+        // 同时覆盖标注距离和实际正算距离；不借用北向终点估算任意方位点数。
+        count = std::ceil(section.maxRangeM / std::min(labelStep, geographicStep)) + 1.0;
     }
     if (!std::isfinite(count) || count < 1.0 || count > static_cast<double>(maxSamples) ||
         !std::isfinite(geographicStep) || geographicStep <= 0.0) {

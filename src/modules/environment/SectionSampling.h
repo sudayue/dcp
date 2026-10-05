@@ -35,7 +35,8 @@ struct GeographicSamples
     std::vector<std::size_t> longitudeIndices;
     std::vector<std::size_t> latitudeIndices;
 };
-/** @brief 纯数值采样；GlobalFast 保留旧 span/count 分辨率、圆球正算和 111120 m/度轴标注。
+/** @brief 纯数值采样；GlobalFast 保留旧 span/count 分辨率、圆球正算和 111120
+ * m/度轴标注；按实际/标注步长保证请求距离覆盖。
  * @param maxSamples 输出点数上限；超出覆盖或容量返回失败，不钳位到无关位置。
  */
 std::variant<GeographicSamples, EnvironmentReadFailure> SampleSection(

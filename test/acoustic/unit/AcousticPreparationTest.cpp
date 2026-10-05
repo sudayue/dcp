@@ -232,9 +232,15 @@ TEST(AcousticPreparationTest, GeographicSamplesMatchOriginalSourceOnTwoRealIndep
         ASSERT_TRUE(std::holds_alternative<dcp::environment::GeographicSamples>(result));
         const auto& actual = std::get<dcp::environment::GeographicSamples>(result);
         const auto& expected = sample.at("expected");
-        EXPECT_EQ(actual.rangeM, expected.at("rangeM").get<std::vector<double>>());
-        EXPECT_EQ(actual.latitudeIndices, expected.at("latitudeIndices").get<std::vector<std::size_t>>());
-        EXPECT_EQ(actual.longitudeIndices, expected.at("longitudeIndices").get<std::vector<std::size_t>>());
+        // 冻结旧索引和标注前缀；旧点数截短时追加覆盖点，不重录历史夹具。
+        const auto ranges = expected.at("rangeM").get<std::vector<double>>();
+        const auto latitudes = expected.at("latitudeIndices").get<std::vector<std::size_t>>();
+        const auto longitudes = expected.at("longitudeIndices").get<std::vector<std::size_t>>();
+        ASSERT_GE(actual.rangeM.size(), ranges.size());
+        EXPECT_TRUE(std::equal(ranges.begin(), ranges.end(), actual.rangeM.begin()));
+        EXPECT_TRUE(std::equal(latitudes.begin(), latitudes.end(), actual.latitudeIndices.begin()));
+        EXPECT_TRUE(std::equal(longitudes.begin(), longitudes.end(), actual.longitudeIndices.begin()));
+        EXPECT_GE(actual.rangeM.back(), sample.at("maxRangeM").get<double>());
     }
 }
 TEST(AcousticPreparationTest, EncodesBothRolesFromOneOwnedMediumAndRejectsSecondInvalidSource)

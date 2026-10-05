@@ -3,6 +3,7 @@ dcp_add_gtest(dcp_environment_reader_test
     INCLUDES ${PROJECT_SOURCE_DIR}/test
     LIBS dcp_environment dcp_identity netCDF::netcdf
 )
+target_link_options(dcp_environment_reader_test PRIVATE "-Wl,--wrap=nc_get_vara_double")
 target_compile_definitions(dcp_environment_reader_test PRIVATE
     DCP_ENVIRONMENT_DATA_DIRECTORY="${PROJECT_SOURCE_DIR}/data")
 

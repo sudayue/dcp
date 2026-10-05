@@ -1,7 +1,9 @@
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <filesystem>
 #include <future>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -12,6 +14,18 @@
 
 #include "environment/EnvironmentReader.h"
 #include "support/EnvironmentFixture.h"
+
+namespace {
+std::atomic<std::size_t> g_columnReads{0};
+}
+extern "C" int __real_nc_get_vara_double(int, int, const std::size_t*, const std::size_t*, double*);
+extern "C" int __wrap_nc_get_vara_double(
+    int file, int variable, const std::size_t* start, const std::size_t* count, double* values
+)
+{
+    ++g_columnReads;
+    return __real_nc_get_vara_double(file, variable, start, count, values);
+}
 
 namespace {
 using namespace dcp::environment;
@@ -199,5 +213,110 @@ TEST(EnvironmentReaderTest, InspectsAndReadsLocalWindowsFromFourRepositoryDatase
             EXPECT_EQ(std::get<DatasetInfo>(info).timeCount, 1U);
         }
     }
+}
+TEST(SectionSamplingTest, HugeFiniteBearingMatchesNormalizedAndPolarSectionsCoverRange)
+{
+    DatasetInfo info;
+    for (int index = -180; index <= 180; ++index) {
+        info.longitudeDeg.push_back(index);
+    }
+    for (int index = -90; index <= 90; ++index) {
+        info.latitudeDeg.push_back(index);
+    }
+    for (const auto rule : {SamplingRule::kNearest, SamplingRule::kGlobalFast}) {
+        const auto huge = SampleSection(info, {0.0, 0.0, 1e308, 10000.0}, rule);
+        const auto normalized = SampleSection(info, {0.0, 0.0, std::remainder(1e308, 360.0), 10000.0}, rule);
+        ASSERT_TRUE(std::holds_alternative<GeographicSamples>(huge));
+        ASSERT_TRUE(std::holds_alternative<GeographicSamples>(normalized));
+        EXPECT_EQ(
+            std::get<GeographicSamples>(huge).longitudeIndices, std::get<GeographicSamples>(normalized).longitudeIndices
+        );
+        EXPECT_EQ(
+            std::get<GeographicSamples>(huge).latitudeIndices, std::get<GeographicSamples>(normalized).latitudeIndices
+        );
+    }
+    for (const auto latitude : {-85.0, 85.0}) {
+        for (const auto bearing : {90.0, 180.0, 270.0}) {
+            const auto outcome = SampleSection(info, {0.0, latitude, bearing, 1000000.0}, SamplingRule::kGlobalFast);
+            ASSERT_TRUE(std::holds_alternative<GeographicSamples>(outcome));
+            EXPECT_GE(std::get<GeographicSamples>(outcome).rangeM.back(), 1000000.0);
+        }
+    }
+}
+void RewriteSoundFixture(const NetcdfFixture& fixture, nc_type type, bool sharedCoordinate)
+{
+    int file = -1;
+    dcp::test::NcCheck(nc_create(fixture.Path().c_str(), NC_NETCDF4 | NC_CLOBBER, &file));
+    try {
+        int dimensions[3]{};
+        int axes[3]{};
+        const char* names[] = {"lon", "lat", "depth"};
+        for (int index = 0; index < 3; ++index) {
+            dcp::test::NcCheck(nc_def_dim(file, names[index], 3, &dimensions[index]));
+            const auto dimension = sharedCoordinate && index == 1 ? dimensions[0] : dimensions[index];
+            dcp::test::NcCheck(nc_def_var(file, names[index], NC_DOUBLE, 1, &dimension, &axes[index]));
+        }
+        int variable = -1;
+        dcp::test::NcCheck(nc_def_var(file, "sp_array", type, 3, dimensions, &variable));
+        const double scale = 0.02;
+        const double offset = 1000.0;
+        const double missing = -999.0;
+        dcp::test::NcCheck(nc_put_att_double(file, variable, "scale_factor", NC_DOUBLE, 1, &scale));
+        dcp::test::NcCheck(nc_put_att_double(file, variable, "add_offset", NC_DOUBLE, 1, &offset));
+        dcp::test::NcCheck(nc_put_att_double(file, variable, "missing_value", NC_DOUBLE, 1, &missing));
+        dcp::test::NcCheck(nc_enddef(file));
+        const double horizontal[] = {-1.0, 0.0, 1.0};
+        const double depth[] = {0.0, 10.0, 20.0};
+        for (int index = 0; index < 3; ++index) {
+            dcp::test::NcCheck(nc_put_var_double(file, axes[index], index == 2 ? depth : horizontal));
+        }
+        dcp::test::NcCheck(nc_close(file));
+    } catch (...) {
+        nc_close(file);
+        throw;
+    }
+}
+TEST(EnvironmentReaderTest, RecognizesAllNumericDefaultFillTypesBeforeScalingEvenWithMissingAttribute)
+{
+    for (const auto type :
+         {NC_BYTE, NC_SHORT, NC_INT, NC_UBYTE, NC_USHORT, NC_UINT, NC_INT64, NC_UINT64, NC_FLOAT, NC_DOUBLE}) {
+        NetcdfFixture fixture(DatasetLayout::kDirectSoundSpeed);
+        RewriteSoundFixture(fixture, type, false);
+        EnvironmentReader reader;
+        const auto outcome = reader.ReadSection(fixture.Spec(), {0.0, 0.0, 0.0, 0.0});
+        ASSERT_TRUE(std::holds_alternative<EnvironmentReadResult>(outcome)) << "数值类型=" << type;
+        const auto& values = std::get<SoundSpeedSection>(std::get<EnvironmentReadResult>(outcome).field).speedMps;
+        EXPECT_TRUE(std::all_of(values.begin(), values.end(), [](double value) { return std::isnan(value); }));
+    }
+}
+TEST(EnvironmentReaderTest, RejectsSharedCoordinateDimensionAndUnusedDataDimension)
+{
+    NetcdfFixture fixture(DatasetLayout::kDirectSoundSpeed);
+    RewriteSoundFixture(fixture, NC_SHORT, true);
+    EnvironmentReader reader;
+    const auto outcome = reader.Inspect(fixture.Spec());
+    ASSERT_TRUE(std::holds_alternative<EnvironmentReadFailure>(outcome));
+    EXPECT_EQ(std::get<EnvironmentReadFailure>(outcome).code, EnvironmentReadCode::kInvalidDataset);
+}
+TEST(EnvironmentReaderTest, ReadsRepeatedGridColumnOnlyOnceAndAllowsSameReaderConcurrency)
+{
+    NetcdfFixture fixture(DatasetLayout::kDirectSoundSpeed);
+    EnvironmentReader reader;
+    g_columnReads = 0;
+    const auto outcome = reader.ReadSection(fixture.Spec(), {0.0, 0.0, 90.0, 1000.0});
+    ASSERT_TRUE(std::holds_alternative<EnvironmentReadResult>(outcome));
+    const auto& field = std::get<SoundSpeedSection>(std::get<EnvironmentReadResult>(outcome).field);
+    ASSERT_EQ(field.rangeM.size(), 2U);
+    EXPECT_EQ(g_columnReads.load(), 1U);
+    for (std::size_t depth = 0; depth < field.depthM.size(); ++depth) {
+        const auto first = field.speedMps[depth * 2];
+        const auto second = field.speedMps[depth * 2 + 1];
+        EXPECT_TRUE(first == second || (std::isnan(first) && std::isnan(second)));
+    }
+    auto first =
+        std::async(std::launch::async, [&] { return reader.ReadSection(fixture.Spec(), {0.0, 0.0, 90.0, 1000.0}); });
+    auto second = reader.ReadSection(fixture.Spec(), {0.0, 0.0, 90.0, 1000.0});
+    EXPECT_TRUE(std::holds_alternative<EnvironmentReadResult>(first.get()));
+    EXPECT_TRUE(std::holds_alternative<EnvironmentReadResult>(second));
 }
 }  // namespace

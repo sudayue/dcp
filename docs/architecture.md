@@ -227,3 +227,5 @@ SDK、合同、求解器和编解码分别构建，内部目标保持 PIC/隐藏
 - EnvironmentReader 私有会话统一文件及元数据借用；RayTrace 在原 Trace 模块集中单射线状态，不改变任务分配和数值归约顺序。
 
 上述改动不调整公开 SDK 导出、HTTP/RPC 字段、配置、Model ABI 或数据库 Schema。
+
+声学选项支持矩阵由 InputContract 提供给 SDK、Codec 与求解器；阵列有效模式统一采用相干叠加。量化后的标量仍须满足有限值、角度次序和箱体覆盖；源深边界按 range=0 地形水深校验。非有限声压/强度属于 NumericalError，有限零值沿用 TL 显示下限。环境读会话仅在 NetCDF C API/元数据缓存访问时串行，地理采样和转换在锁外，重复栅格列复用本次输出。

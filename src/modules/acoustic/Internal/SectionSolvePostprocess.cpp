@@ -134,7 +134,7 @@ void SectionSolve::ConvertTransmissionLoss()
     for (auto& value : result.tlDb) {
         float amplitude = static_cast<float>(std::sqrt(value));
         if (!std::isfinite(amplitude)) {
-            amplitude = 1e-6f;
+            throw std::runtime_error("声压或强度包含非有限值，无法形成有效 TL");
         } else if (amplitude < 1e-8f) {
             amplitude = 1e-8f;
         }

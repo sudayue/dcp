@@ -47,7 +47,13 @@ void N2Linear(const Vector2d& x, int& iSegz, SSPStructure& ssp, SSPOutput& sspOu
     w = (x(1) - ssp.z(iSegz)) / (ssp.z(iSegz + 1) - ssp.z(iSegz));
     sspOut.rho = (1.0 - w) * ssp.rho(iSegz) + w * ssp.rho(iSegz + 1);
 
-    std::complex<double> c = 1.0 / sqrt((1.0 - w) * ssp.n2(iSegz) + w * ssp.n2(iSegz + 1));
+    std::complex<double> c;
+    if (ssp.c(iSegz) == ssp.c(iSegz + 1)) {
+        // 常量段保持原值，避免平方/开方的舍入改变射线的分段边界选择。
+        c = ssp.c(iSegz);
+    } else {
+        c = 1.0 / sqrt((1.0 - w) * ssp.n2(iSegz) + w * ssp.n2(iSegz + 1));
+    }
     sspOut.c = c;
     sspOut.gradc(0) = 0.0;
     sspOut.gradc(1) = -0.5 * real(c) * real(c) * real(c) * std::real(ssp.n2z(iSegz));
@@ -178,7 +184,10 @@ void Quad(const Vector2d& x, int& iSegz, int& iSegr, SSPStructure& ssp, SSPOutpu
     s1 = std::min(s1, 1.0);
     s1 = std::max(s1, 0.0);
 
-    double c = (1.0 - s1) * c1 + s1 * c2;
+    double c = c1;
+    if (c1 != c2) {
+        c = (1.0 - s1) * c1 + s1 * c2;
+    }
 
     s2 = s2 / deltaZ;
     double cimag = imag((1.0 - s2) * ssp.c(iSegz) + s2 * ssp.c(iSegz + 1));

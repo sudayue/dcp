@@ -122,29 +122,9 @@ void WriteArray(
 }
 void CheckSolver(const SolverParameters& value)
 {
-    ReadEnum<FieldMode>(static_cast<std::uint32_t>(value.fieldMode), 3);
-    ReadEnum<BeamType>(static_cast<std::uint32_t>(value.beamType), 7);
-    ReadEnum<BeamWidth>(static_cast<std::uint32_t>(value.beamWidth), 5);
-    ReadEnum<BeamCurvature>(static_cast<std::uint32_t>(value.beamCurvature), 3);
-    ReadEnum<SoundSpeedInterpolation>(static_cast<std::uint32_t>(value.soundSpeedInterpolation), 5);
-    ReadEnum<SurfaceBoundary>(static_cast<std::uint32_t>(value.surfaceBoundary), 2);
-    ReadEnum<AbsorptionModel>(static_cast<std::uint32_t>(value.absorptionModel), 3);
-    ReadEnum<BottomBoundary>(static_cast<std::uint32_t>(value.bottomBoundary), 3);
-    if (value.rayCount < 2 || value.rayCount > 100000 || !std::isfinite(value.minLaunchAngleDeg) ||
-        !std::isfinite(value.maxLaunchAngleDeg) || value.minLaunchAngleDeg < -180.0 ||
-        value.maxLaunchAngleDeg > 180.0 || value.maxLaunchAngleDeg <= value.minLaunchAngleDeg ||
-        !std::isfinite(value.stepM) || value.stepM < 0.0 || !std::isfinite(value.boxRangeM) || value.boxRangeM < 0.0 ||
-        !std::isfinite(value.boxDepthM) || value.boxDepthM < 0.0) {
-        throw std::invalid_argument("求解参数含无效数量、坐标或角度");
+    if (const auto failure = InputContract::CheckParameters(value)) {
+        throw std::invalid_argument(failure->message);
     }
-    const auto& array = value.verticalArray;
-    if (!std::isfinite(array.elementSpacingM) || array.elementSpacingM <= 0.0 ||
-        !std::isfinite(array.steeringAngleDeg) || array.elementCount > 64 ||
-        (array.phaseSign != -1 && array.phaseSign != 1) ||
-        (array.enabled && array.elementDepthsM.empty() && array.elementCount == 0)) {
-        throw std::invalid_argument("垂直阵配置含无效标量");
-    }
-    CheckFinite(array.elementDepthsM, 64);
 }
 void WriteSolver(const SolverParameters& value, wire::SolverParameters* output)
 {
