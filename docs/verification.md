@@ -737,3 +737,30 @@ Linux x86_64，同一 GCC 15 Release 工具链；基线为 PCHIP 修复后 `6a59
 当前源码新增线格式预检及累计额度，v1 正常冻结帧保持兼容。Debug Codec/执行器/SDK 3/3、Release Codec 1/1、Debug 正式 E2E/安装 SDK/四进程 3/3 通过，改动 C++ 文件格式通过。约 1 MiB/524288 空底质消息探针 max RSS 为 13400 KiB；正式测试在描述初始化后断言解码请求分配峰值 <65536 字节。实际命令、退出码和日志保存在 `build/verification/project-remediation-20261004/s1-runs.json`；未以本阶段验证宣称其余 37 项完成。
 
 2026-10 全项目整改 S3 当前验收：Debug 声学/环境 13/13、Release 受影响 7/7、环境 TSan 11 用例；18 组冻结夹具的 1/2/4/8 线程矩阵最大 TL 差异 0.0000153 dB（门限 0.01 dB）。同址相干阵列独立叠加公式与五种插值恒定声速性质通过；重复列 C API 实测 2→1。证据与未覆盖范围见 [整改计划](remediation/project-remediation-2026-10.md)。
+
+## 2026-10-05 设计简化整改验证
+
+本轮实际运行 `./scripts/verify.sh full` 最终退出 0：Debug/Release 各 77/77 全量测试，含安装 SDK
+独立消费者及正式进程 E2E；两模式依赖隔离、全量手写文件格式和 Debug tidy 通过，包含隔离 PCHIP
+诊断。一次旧测试调用接口和一次 optional 守卫修复后重新完成入口，前次失败日志不计为通过。
+证据根为 `build/verification/design-simplification-20261005/`，最终日志 `full-verification-pass.log`。
+
+既有 ASan/UBSan 配置构建相关目标，启用 LSan 后 6/6：Worker TaskService、PluginDirectory、
+PluginService、PluginExecution、WorkerAppLifecycle 和 StandaloneAppLifecycle。仅沿用既有
+`test/sanitizers/BrpcLeak.supp`，未新增抑制；`asan-build.log`、`asan-tests.log` 保留实际结果。
+
+成本使用本轮 `before/` 和 `after-v3/` 隔离 Release；最终源码快照为 `after-v4/`，仅补齐正式路由
+性能消费者的展示名称，生产源码、产物及编译条件与主矩阵一致。该消费者格式、编译、Debug tidy
+定向复验通过；其余已通过的全量质量范围保持有效。公开头、Proto 和数据库 Schema 未变。
+
+四项固定 48 组合两轮交错矩阵共 5760 条完成：时间/分配/SDK 各 1728 条，默认容量 576 条。
+数值摘要一致，分配完整且余额零，默认容量每版本每轮 46 成功/2 拒绝；SDK 864 个进程正常退出。
+两次完整补充矩阵各 378 条，退化独立复现 468+288 条、追加 SDK 72 条；采样与构建/测试分时执行。
+工具门禁 12/12、采样等待 10/10、产物复用正反路径 2/2 通过，失败和原始慢样本均保留。
+
+**D6 成本未验收**：SDK 进程 VmHWM 出现显著新增峰值，部分复现反向，但所有新增峰值尚未完整归因；
+不能把部分反向结果当作通过。未证明 Solve/SDK 稳定整体提速，不宣称进程峰值改善。最大 4096 描述报告
+的分配次数与 payload 峰值重复减少约 20.0%/27.5%。完整逐组合原值、范围、MAD、配对、启动与进程峰值
+见 `build/verification/design-simplification-20261005/cost-report.md` 和 `final-evidence.json`。
+实际命令、接口迁移及剩余峰值归因工作见[设计简化整改记录](remediation/project-remediation-2026-10.md)。
+未覆盖 aarch64 实机或生产部署；后续按用户授权分阶段提交，未推送、部署或发布。
