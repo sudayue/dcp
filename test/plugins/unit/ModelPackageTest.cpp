@@ -91,6 +91,28 @@ TEST_F(ModelPackageTest, PreservesExternalNameAndNormalizesActualVersions)
     EXPECT_EQ(package->packageDigest.size(), 64U);
 }
 
+TEST_F(ModelPackageTest, ParsedMetadataOwnsNameVersionAndCapacity)
+{
+    m_metadata["name"] = "test_model";
+    m_metadata["max_payload_bytes"] = 16U * 1024U * 1024U;
+    m_metadata["max_result_bytes"] = 32U * 1024U * 1024U;
+    m_metadata["max_concurrency"] = 1;
+    m_metadata["max_queue_depth"] = 64;
+    WriteMetadata();
+    std::string error;
+    const auto package = ModelPackage::Read(m_directory, error);
+    if (!package) {
+        FAIL() << error;
+        return;
+    }
+    EXPECT_EQ(package->normalizedName, "test_model");
+    EXPECT_EQ(package->runtimeVersion, "1.1");
+    EXPECT_EQ(package->maxPayloadBytes, 16U * 1024U * 1024U);
+    EXPECT_EQ(package->maxResultBytes, 32U * 1024U * 1024U);
+    EXPECT_EQ(package->maxRunning, 1U);
+    EXPECT_EQ(package->maxQueued, 64U);
+}
+
 TEST_F(ModelPackageTest, DigestIncludesMetadataAndDependencyContent)
 {
     std::string error;

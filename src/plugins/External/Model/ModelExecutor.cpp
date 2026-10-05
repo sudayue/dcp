@@ -12,7 +12,8 @@ namespace dcp::plugin {
 
 struct ModelExecutor::Impl
 {
-    ModelPackage package;
+    std::size_t maxPayloadBytes;
+    std::size_t maxResultBytes;
     std::unique_ptr<ModelLibrary> library;
 };
 
@@ -30,7 +31,8 @@ std::unique_ptr<ModelExecutor> ModelExecutor::Load(ModelPackage package, std::st
         return nullptr;
     }
     auto impl = std::make_unique<Impl>();
-    impl->package = std::move(package);
+    impl->maxPayloadBytes = package.maxPayloadBytes;
+    impl->maxResultBytes = package.maxResultBytes;
     impl->library = std::move(library);
     return std::unique_ptr<ModelExecutor>(new ModelExecutor(std::move(impl)));
 }
@@ -45,7 +47,7 @@ execution_contract::ExecutionOutcome ModelExecutor::Execute(
         request.input.schemaVersion != 1 || request.input.encoding != execution_contract::PayloadEncoding::kJson) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "不支持的模型执行合同");
     }
-    if (request.input.data.size() > m_impl->package.maxPayloadBytes) {
+    if (request.input.data.size() > m_impl->maxPayloadBytes) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "请求载荷超过插件限制");
     }
     if (!common::IsJsonObjectText(request.input.data)) {
@@ -57,8 +59,7 @@ execution_contract::ExecutionOutcome ModelExecutor::Execute(
     if (context.stopRequested && context.stopRequested()) {
         return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "模型调用前已请求停止");
     }
-    auto result =
-        m_impl->library->Invoke(request.input.data, std::min(m_impl->package.maxResultBytes, context.maxResultBytes));
+    auto result = m_impl->library->Invoke(request.input.data, std::min(m_impl->maxResultBytes, context.maxResultBytes));
     if (!result.IsSucceeded()) {
         return result;
     }
@@ -72,36 +73,6 @@ execution_contract::ExecutionOutcome ModelExecutor::Execute(
         "model.json", 1, execution_contract::PayloadEncoding::kJson, std::move(result).TakeResultData()
     };
     return ExecutionOutcome::Succeeded(std::move(output), message);
-}
-
-const std::string& ModelExecutor::RuntimeVersion() const noexcept
-{
-    return m_impl->package.runtimeVersion;
-}
-
-const std::string& ModelExecutor::ModelName() const noexcept
-{
-    return m_impl->package.normalizedName;
-}
-
-std::size_t ModelExecutor::MaxPayloadBytes() const noexcept
-{
-    return m_impl->package.maxPayloadBytes;
-}
-
-std::size_t ModelExecutor::MaxResultBytes() const noexcept
-{
-    return m_impl->package.maxResultBytes;
-}
-
-std::size_t ModelExecutor::MaxConcurrency() const noexcept
-{
-    return m_impl->package.maxRunning;
-}
-
-std::size_t ModelExecutor::MaxQueueDepth() const noexcept
-{
-    return m_impl->package.maxQueued;
 }
 
 }  // namespace dcp::plugin

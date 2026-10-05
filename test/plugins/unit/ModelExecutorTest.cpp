@@ -92,8 +92,6 @@ TEST_F(ModelExecutorTest, LoadsValidatedPackageAndLibrary)
     auto executor = LoadExecutor(m_modelDir, error);
 
     ASSERT_NE(executor, nullptr) << error;
-    EXPECT_EQ(executor->ModelName(), "test_model");
-    EXPECT_EQ(executor->RuntimeVersion(), "1.1");
 }
 
 TEST_F(ModelExecutorTest, LoadFailsForLibraryPathEscape)
@@ -304,20 +302,6 @@ TEST_F(ModelExecutorTest, RejectsAlgorithmSuccessContainingNonJsonOutput)
     EXPECT_EQ(result.Code(), execution_contract::ExecutionCode::kExecutionFailed);
     EXPECT_TRUE(result.ResultData().empty());
     EXPECT_NE(result.Message().find("JSON object"), std::string::npos);
-}
-
-TEST_F(ModelExecutorTest, AccessorsReturnParsedValues)
-{
-    WriteModelInfo();
-    std::string error;
-    auto executor = LoadExecutor(m_modelDir, error);
-    ASSERT_NE(executor, nullptr) << error;
-
-    EXPECT_EQ(executor->RuntimeVersion(), "1.1");
-    EXPECT_EQ(executor->ModelName(), "test_model");
-    EXPECT_EQ(executor->MaxPayloadBytes(), 16U * 1024 * 1024);
-    EXPECT_EQ(executor->MaxConcurrency(), 1U);
-    EXPECT_EQ(executor->MaxQueueDepth(), 64U);
 }
 
 }  // namespace

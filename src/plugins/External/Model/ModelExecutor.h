@@ -6,10 +6,8 @@
 #ifndef DCP_MODEL_MODEL_EXECUTOR_H
 #define DCP_MODEL_MODEL_EXECUTOR_H
 
-#include <filesystem>
 #include <memory>
 #include <string>
-#include <string_view>
 
 #include "ModelPackage.h"
 #include "plugin/PluginExecutor.h"
@@ -40,19 +38,6 @@ public:
 
     execution_contract::ExecutionOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext& context)
         override;
-
-    /** @brief 获取模型运行时版本（model_info.json 的 version 字段，去 V 前缀） */
-    const std::string& RuntimeVersion() const noexcept;
-    /** @brief 获取规范化模型展示名 */
-    const std::string& ModelName() const noexcept;
-    /** @brief 获取单次请求载荷上限 */
-    std::size_t MaxPayloadBytes() const noexcept;
-    /** @brief 获取包声明的结果上限，装配 Runtime 时使用相同预算。 */
-    std::size_t MaxResultBytes() const noexcept;
-    /** @brief 获取最大并发执行数 */
-    std::size_t MaxConcurrency() const noexcept;
-    /** @brief 获取最大等待队列深度 */
-    std::size_t MaxQueueDepth() const noexcept;
 
 private:
     struct Impl;
