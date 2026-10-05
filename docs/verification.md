@@ -105,6 +105,51 @@ git diff --check
 - 交付报告写明实际命令、模式、测试范围、失败与未验证项。
   已有记录不能代替本次结果；未受后续改动影响的检查不重复执行。
 
+## 2026-10-05 全项目剩余问题整改验证
+
+本轮以 `cd012d24c3223d891ed22aa1ffc6682af138faf8` 为起点，覆盖原核对清单剩余 38 项；逐项实现、合同、兼容性与阶段证据见 [整改计划](remediation/project-remediation-2026-10.md)。下面更早日期的记录是历史证据，不代表本轮结果。
+
+环境：WSL Ubuntu 26.04 / Linux x86_64 / GCC 15.2.0 / CMake 4.2.3 / Ninja 1.13.2 / LLVM 18.1.8 / Conan 2.29.1。源码与实际选择范围保存在 `build/verification/project-remediation-20261004/` 的 `final-implementation-sources.json`、`s7-selection.json`。
+
+| 检查 | 实际命令及证据 | 结果与边界 |
+|---|---|---|
+| Debug 全量 | `./scripts/verify.sh full` 的正式构建和 `./scripts/run_tests.sh debug`；`s7-full.log` | 77/77，328.41 秒；五组件重新打包/组合安装、HTTP/四进程/Standalone/SDK 消费均通过；最后六文件调整后受影响 9/9 再验收 |
+| Release 全量 | 同一 full 入口的正式构建和 `./scripts/run_tests.sh release`；`s7-full.log` | 77/77，158.55 秒；包含五组件重新打包和安装消费，没有复用旧包；最后六文件调整后受影响 9/9 再验收 |
+| 全仓格式及静态分析 | 同一 full 入口，LLVM 18；`s7-full.log`、`s7-selection.json` | 266 个手写文件格式通过；147 个选定编译单元已完成：稳定输入全量记录 + 六文件/PCHIP 定向修复重验；最终 266 文件格式通过，包含新消费者 |
+| 架构依赖隔离 | full 内 `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` 与 `build/release` | 两模式生产禁链、纯核心源码/实际头依赖、独立测试链接及动态库检查通过 |
+| ASan/UBSan/LSan | 下述命令；`s7-asan-build.log`、`s7-asan.log` | 12/12，251.96 秒；最后调度引用调整后 ASan 再验 1/1，s7-asan-repair.log；泄漏检查开启，仅沿用 `BrpcLeak.supp` 的单一上游抑制，没有新增抑制 |
+| TSan | 下述命令；`s7-tsan-build.log`、`s7-tsan.log` | 4/4，2.90 秒；覆盖环境并发、PluginRuntime 通知及纯核心状态，不代表整个 brpc/bthread 链已被检查 |
+| 当前容器交付 | 两个正式 Dockerfile 使用独立 `dcp-remediation:s7-*` 标签；`s7-docker-standalone-final.log`、`s7-docker-plugin-final.log`、`docker-smoke-s7.py`、`s7-docker-smoke-final.log` | 实际身份登记与冻结 v1 请求经 HTTP/v3 RPC 成功，736 字节结果；插件和 Standalone SIGTERM 退出码均为 0；没有发布镜像 |
+| 部署/安装合同 | `python3 test/scripts/test_package_install.py`、`test_start_stop.py`、`test_dev_entrypoints.py`；`s6-*-contracts.log` | 分别 21/21、12/12、5/5；批量升级回滚、共锁、用户 `.pending`、停止期限及正式开发入口均覆盖 |
+
+首轮 `./scripts/verify.sh full` 在静态分析阶段退出 1；构建、两模式测试、架构门禁和格式已实际通过。分析期间补充 HTTP 头注释使长进程缓存的文件长度与内容不一致，完整诊断出现 `unterminated conditional directive`、类定义/注释截断；相同单元独立分析通过。冻结输入重跑 `./scripts/verify.sh tidy --all --mode debug` 后已无解析错误，仍有 8 处可选值访问告警。六文件修复后与隔离 PCHIP 一并定向重验通过，日志 s7-tidy-repair.log；最后两模式受影响各 9/9、ASan 调度 1/1、266 文件格式均通过。首次 full 与稳定输入 tidy 的非零退出均保留，最终结论由完整覆盖及受影响修复重验组成，没有将首轮 full 标记通过。
+
+静态分析保留 301 条用户代码提示，完整分类与位置在 final-summary.json。命名、复杂度、函数规模和参数按值涉及既有数值记号、GTest 宏及所有权；3 个整数扩宽提示的运算范围均为受控 -3～3；物理模式与边界分支的相同计算符合既有合同；optional 先检查后返回值的 4 条建议维持仓库返回约定。1 条声明/定义参数名不一致属于可读性提示。未将提示级诊断清零解释为任务目标，也未关闭规则；运行通知的一处访问用最窄 NOLINT 说明调用者在 Impl::mutex 下确认通知存在的不变量。
+
+ASan/UBSan 在独立 `build/asan` 中重建以下实际目标；Conan 依赖沿用 Debug 工具链。命令与本轮执行一致：
+
+```bash
+cmake --build build/asan -j 4 --target \
+  dcp_acoustic_section_codec_test dcp_acoustic_solver_test dcp_environment_reader_test \
+  dcp_plugin_runtime_test dcp_plugin_host_lifecycle_test dcp_master_job_registry_test \
+  dcp_master_job_result_store_test dcp_master_http_server_test dcp_master_worker_service_test \
+  dcp_master_runtime_consumer_test dcp_worker_plugin_client_test dcp_worker_task_service_test
+ASAN_OPTIONS=detect_leaks=1:strict_string_checks=1 \
+UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+LSAN_OPTIONS=suppressions=/home/ss/workspace/dcp/test/sanitizers/BrpcLeak.supp:print_suppressions=1 \
+ctest --test-dir build/asan --output-on-failure -R \
+'^(dcp_acoustic_(section_codec|solver)_test|dcp_environment_reader_test|dcp_plugin_(runtime|host_lifecycle)_test|dcp_master_(job_registry|job_result_store|http_server|worker_service|runtime_consumer)_test|dcp_worker_(plugin_client|task_service)_test)$'
+
+cmake --build build/tsan-acoustic -j 4 --target \
+  dcp_plugin_runtime_test dcp_environment_reader_test dcp_master_core_test dcp_worker_core_test
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir build/tsan-acoustic --output-on-failure -R \
+'^(dcp_plugin_runtime_test|dcp_environment_reader_test|dcp_master_core_test|dcp_worker_core_test)$'
+```
+
+新增 `report_sequence` 为内部控制合同：零值、重复、迟到报告拒绝，旧无序号 Worker 与 Master 必须同步升级。公网 HTTP v2、SDK ABI 与冻结正常 v1 帧保持原合同。systemd 模板仍采用 60 秒有限停止期限，CLI 本身不追加 SIGKILL；插件自身期限的退出码 2 与 systemd 最终 SIGKILL 是明确且不同的政策，长排空实例须同步调整配置和服务 drop-in。
+
+未覆盖：aarch64 实机、systemd 服务实际激活、生产部署/发布。容器基础工具层的全新 apt/pip 网络初始化受到下载超时限制；已从有效工具层在全新 Conan 缓存恢复源码并重建全部依赖，最终当前源码镜像的构建、计算与停止均已实际通过。用户 `data/` 与原离线归档保留。
+
 ## 2026-10-03 全仓代码整改验证
 
 当前整改起点为 `0b06b69144e9df0e8a4f9c2adf30a55d668119e4`；阶段、兼容性与两轴审查见
@@ -686,3 +731,9 @@ Linux x86_64，同一 GCC 15 Release 工具链；基线为 PCHIP 修复后 `6a59
 [完整成本报告](remediation/acoustic-cost-2026-10.md)及[便携 JSON](remediation/acoustic-cost-2026-10.json)包含实际完整命令、输入/编译/产物摘要、逐轮七样本、中位数/范围/MAD/配对、分配、每进程峰值、吞吐、冷启动及阶段事件。本次没有稳定整体提速证据；结构整改不等同提速，没有恢复此前未达门槛的微优化。阶段插桩只覆盖所选六项，独立算法正确性仍由原核夹具和重放证明；其他硬件/aarch64 实机未覆盖。
 
 文档及成本报告冻结后实际执行 `ctest --test-dir build/<mode> --output-on-failure -R '^dcp_scripts_component_packages_test$'`：Debug/Release 各明确选中并通过 1/1，分别 144.98/95.89 秒，冻结输入未变化。实际参数、输入摘要、结果和日志为本轮根目录的 `final-document-freeze.json`、`final-document-package-results.json` 与 `final-document-package-<mode>.log`。复验后仅补记本段结果及整改完成状态，未改生产实现或打包逻辑。
+
+## 2026-10-04 全项目整改：S1 Codec
+
+当前源码新增线格式预检及累计额度，v1 正常冻结帧保持兼容。Debug Codec/执行器/SDK 3/3、Release Codec 1/1、Debug 正式 E2E/安装 SDK/四进程 3/3 通过，改动 C++ 文件格式通过。约 1 MiB/524288 空底质消息探针 max RSS 为 13400 KiB；正式测试在描述初始化后断言解码请求分配峰值 <65536 字节。实际命令、退出码和日志保存在 `build/verification/project-remediation-20261004/s1-runs.json`；未以本阶段验证宣称其余 37 项完成。
+
+2026-10 全项目整改 S3 当前验收：Debug 声学/环境 13/13、Release 受影响 7/7、环境 TSan 11 用例；18 组冻结夹具的 1/2/4/8 线程矩阵最大 TL 差异 0.0000153 dB（门限 0.01 dB）。同址相干阵列独立叠加公式与五种插值恒定声速性质通过；重复列 C API 实测 2→1。证据与未覆盖范围见 [整改计划](remediation/project-remediation-2026-10.md)。
