@@ -9,6 +9,7 @@
 #include <functional>
 #include <future>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -233,8 +234,8 @@ protected:
         options.workerEndpoint = "127.0.0.1:8720";
         options.workerInstanceId = "11111111-1111-4111-8111-111111111111";
         options.maxConcurrency = 4;
-        options.heartbeatInterval = std::chrono::milliseconds(20);
-        options.rpcTimeoutMs = 200;
+        options.policy.heartbeatInterval = std::chrono::milliseconds(20);
+        options.policy.rpcTimeoutMs = 200;
         return options;
     }
 
@@ -300,7 +301,7 @@ TEST_F(MasterSessionTest, PluginChangeTriggersFullReport)
 TEST_F(MasterSessionTest, AddAndRemoveAreReportedWellBeforeLongHeartbeatDeadline)
 {
     auto options = Options();
-    options.heartbeatInterval = std::chrono::seconds(3);
+    options.policy.heartbeatInterval = std::chrono::seconds(3);
     MasterSession session(options);
     ASSERT_TRUE(session.Start(m_plugins));
     ASSERT_TRUE(WaitUntil([&] { return m_master.PluginReportCalls() == 1; }));
@@ -323,7 +324,7 @@ TEST_F(MasterSessionTest, AddAndRemoveAreReportedWellBeforeLongHeartbeatDeadline
 TEST_F(MasterSessionTest, ChangeDuringReportIsNotLost)
 {
     auto options = Options();
-    options.heartbeatInterval = std::chrono::seconds(3);
+    options.policy.heartbeatInterval = std::chrono::seconds(3);
     MasterSession session(options);
     m_master.OnNextReport([&] {
         AddPlugin();
@@ -337,7 +338,7 @@ TEST_F(MasterSessionTest, ChangeDuringReportIsNotLost)
 TEST_F(MasterSessionTest, ContinuousChangesDoNotPostponeHeartbeats)
 {
     auto options = Options();
-    options.heartbeatInterval = std::chrono::milliseconds(100);
+    options.policy.heartbeatInterval = std::chrono::milliseconds(100);
     MasterSession session(options);
     ASSERT_TRUE(session.Start(m_plugins));
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(350);
@@ -358,7 +359,7 @@ TEST_F(MasterSessionTest, ContinuousChangesDoNotPostponeHeartbeats)
 TEST_F(MasterSessionTest, DirtyNotificationsCannotInterruptBackoffButStopCan)
 {
     auto options = Options();
-    options.heartbeatInterval = std::chrono::milliseconds(50);
+    options.policy.heartbeatInterval = std::chrono::milliseconds(50);
     m_master.RejectReports(true);
     MasterSession session(options);
     ASSERT_TRUE(session.Start(m_plugins));
@@ -407,7 +408,7 @@ TEST_F(MasterSessionTest, SustainedRejectionDoesNotStormMaster)
 {
     // 退避失效时循环以 RPC 往返频率重试（数百次/窗口），退避生效时约 3~4 次
     MasterSessionOptions options = Options();
-    options.heartbeatInterval = std::chrono::milliseconds(50);
+    options.policy.heartbeatInterval = std::chrono::milliseconds(50);
     m_master.RejectReports(true);
     MasterSession session(options);
     ASSERT_TRUE(session.Start(m_plugins));
@@ -431,7 +432,7 @@ TEST_F(MasterSessionTest, RegistrationFailureAndStopAreDeterministic)
 TEST_F(MasterSessionTest, ConcurrentStopWaitsForInitialRegistrationAndPreventsBackgroundStart)
 {
     auto options = Options();
-    options.rpcTimeoutMs = 2000;
+    options.policy.rpcTimeoutMs = 2000;
     MasterSession session(options);
     m_master.BlockRegister();
     auto start = std::async(std::launch::async, [&] { return session.Start(m_plugins); });
@@ -477,6 +478,19 @@ TEST_F(MasterSessionTest, ReportsActualIndependentProfilesAndDeduplicatesOnlyIde
         );
     }
     session.Stop();
+}
+
+TEST(MasterSessionOptionsTest, RejectsInvalidCapacityAndPolicyBeforeStart)
+{
+    MasterSessionOptions options;
+    options.maxConcurrency = 0;
+    EXPECT_THROW({ MasterSession session(options); }, std::invalid_argument);
+    options = {};
+    options.policy.heartbeatInterval = std::chrono::milliseconds(0);
+    EXPECT_THROW({ MasterSession session(options); }, std::invalid_argument);
+    options = {};
+    options.policy.rpcTimeoutMs = -1;
+    EXPECT_THROW({ MasterSession session(options); }, std::invalid_argument);
 }
 
 }  // namespace

@@ -1,4 +1,6 @@
 /** @brief 任务准入、停止与排空规则 */
+#include <stdexcept>
+
 #include <gtest/gtest.h>
 
 #include "Task/TaskAdmission.h"
@@ -24,6 +26,10 @@ TEST(TaskAdmissionTest, CapacityAndStop)
     admission.FinishStop();
     EXPECT_EQ(TaskServiceState::kStopped, admission.State());
     EXPECT_FALSE(admission.Start());
+}
+TEST(TaskAdmissionTest, ZeroCapacityIsConfigurationError)
+{
+    EXPECT_THROW({ TaskAdmission admission(0); }, std::invalid_argument);
 }
 }  // namespace
 }  // namespace dcp

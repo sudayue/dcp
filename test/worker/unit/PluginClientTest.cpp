@@ -2,7 +2,9 @@
 #include <array>
 #include <chrono>
 #include <future>
+#include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
@@ -163,6 +165,19 @@ TEST_F(PluginClientTest, RetirementDuringChannelCreationCannotRepopulateCache)
     EXPECT_EQ(checks.load(), 2);
     EXPECT_EQ(client.ChannelCount(), 0U);
     EXPECT_EQ(m_server.calls.load(), 0);
+}
+
+TEST(PluginClientOptionsTest, RejectsNonPositiveAndOverflowTimeouts)
+{
+    PluginClientOptions options;
+    options.connectTimeoutMs = 0;
+    EXPECT_THROW({ PluginClient client(options); }, std::invalid_argument);
+    options = {};
+    options.rpcTimeoutMs = -1;
+    EXPECT_THROW({ PluginClient client(options); }, std::invalid_argument);
+    options = {};
+    options.probeTimeout = std::chrono::milliseconds(std::numeric_limits<int>::max()) + std::chrono::milliseconds(1);
+    EXPECT_THROW({ PluginClient client(options); }, std::invalid_argument);
 }
 
 }  // namespace dcp

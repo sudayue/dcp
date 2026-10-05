@@ -50,8 +50,9 @@ using execution_contract::ExecutionOutcome;
 WorkerClient::WorkerClient(WorkerClientOptions options)
     : m_impl(std::make_shared<Impl>(options))
 {
-    m_impl->m_options.connectTimeoutMs = std::max(1, m_impl->m_options.connectTimeoutMs);
-    m_impl->m_options.timeoutMs = std::max(1, m_impl->m_options.timeoutMs);
+    if (options.connectTimeoutMs <= 0 || options.timeoutMs <= 0) {
+        throw std::invalid_argument("WorkerClient 连接与执行超时必须大于零");
+    }
 }
 
 std::shared_ptr<WorkerClient::ChannelEntry> WorkerClient::GetChannel(const WorkerDispatchTarget& target)

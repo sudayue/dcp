@@ -96,6 +96,9 @@ Master 按精确 plugin_id、version、package_digest、operation 和 schema 选
 控制面拥有独立服务，不因计算容量满而无法续租或报告。ReportPlugins 携带同进程实例单调递增的 report_sequence（重试也递增）；零值、重复和更早报告拒绝，实例替换后序号重新开始。旧无序号 Worker 须与 Master 同步升级。
 MasterSession 的 Start/Stop 串行化，初始注册未完成时 Stop 可阻止后台线程发布；控制面重新登记不重放计算。
 
+WorkerApp 单独拥有准入及广告容量，MasterSessionPolicy 仅承载心跳/RPC 策略。runtime 构造拒绝无效数值，
+不静默修正配置。
+
 ## 4. 插件合同和身份
 
 | 字段 | 含义 |

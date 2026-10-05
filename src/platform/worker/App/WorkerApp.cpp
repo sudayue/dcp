@@ -110,17 +110,6 @@ bool ValidateEndpoints(const std::string& masterControlAddress, const std::strin
     }
 }
 
-TaskServiceOptions MakeTaskServiceOptions(const WorkerApp::Options& options)
-{
-    if (options.maxInputBytes == 0 || options.maxInputBytes > 256 * 1024 * 1024) {
-        throw std::invalid_argument("Worker 输入上限必须在 1 字节至 256 MiB 之间");
-    }
-    TaskServiceOptions serviceOptions = options.taskService;
-    serviceOptions.maxTasks =
-        static_cast<std::size_t>(options.maxConcurrency > 0 ? options.maxConcurrency : kDefaultWorkerMaxConcurrency);
-    return serviceOptions;
-}
-
 PluginClientOptions MakePluginClientOptions(const WorkerApp::Options& options, PluginDirectory& directory)
 {
     PluginClientOptions clientOptions;
@@ -133,13 +122,33 @@ PluginClientOptions MakePluginClientOptions(const WorkerApp::Options& options, P
 
 MasterSessionOptions MakeMasterSessionOptions(const WorkerApp::Options& options)
 {
-    MasterSessionOptions sessionOptions = options.masterSession;
+    MasterSessionOptions sessionOptions;
+    sessionOptions.policy = options.masterSession;
     sessionOptions.masterAddress = options.masterControlAddress;
-    sessionOptions.maxConcurrency = options.maxConcurrency > 0 ? options.maxConcurrency : kDefaultWorkerMaxConcurrency;
+    sessionOptions.maxConcurrency = options.maxConcurrency;
     return sessionOptions;
 }
 
 }  // namespace
+
+void ValidateWorkerAppOptions(const WorkerApp::Options& options)
+{
+    if (options.maxInputBytes == 0 || options.maxInputBytes > 256 * 1024 * 1024) {
+        throw std::invalid_argument("worker.max_input_bytes 必须在 1 字节至 256 MiB 之间");
+    }
+    if (options.maxConcurrency <= 0) {
+        throw std::invalid_argument("worker.max_concurrency 必须大于零");
+    }
+    if (options.pluginHeartbeatTimeoutMs <= 0) {
+        throw std::invalid_argument("worker.plugin_heartbeat_timeout_ms 必须大于零");
+    }
+    ValidateMasterSessionPolicy(options.masterSession);
+    PluginClientOptions client;
+    client.connectTimeoutMs = options.pluginChannel.connectTimeoutMs;
+    client.rpcTimeoutMs = options.pluginChannel.rpcTimeoutMs;
+    client.probeTimeout = options.pluginChannel.probeTimeout;
+    ValidatePluginClientOptions(client);
+}
 
 PluginServiceOptions WorkerApp::Impl::BuildPluginServiceOptions(const Options& options)
 {
@@ -185,7 +194,9 @@ WorkerApp::Impl::Impl(const Options& options)
     , m_registrationRpc(std::make_unique<PluginRegistrationRpc>(
           m_pluginService, [this](const std::string& endpoint) { return m_pluginClient.Probe(endpoint); }
       ))
-    , m_taskService(std::make_unique<TaskService>(MakeTaskServiceOptions(options), m_pluginService))
+    , m_taskService(std::make_unique<TaskService>(
+          TaskServiceOptions{static_cast<std::size_t>(options.maxConcurrency)}, m_pluginService
+      ))
     , m_rpcServer()
 {
 }
@@ -440,8 +451,9 @@ bool WorkerApp::Impl::IsStopRequested() const
 }
 
 WorkerApp::WorkerApp(const Options& options)
-    : m_impl(std::make_unique<Impl>(options))
 {
+    ValidateWorkerAppOptions(options);
+    m_impl = std::make_unique<Impl>(options);
 }
 WorkerApp::~WorkerApp() = default;
 bool WorkerApp::Start()

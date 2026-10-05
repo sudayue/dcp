@@ -50,6 +50,12 @@ Master/Worker/Standalone 使用 `--config=<dcp.yaml>`，各自读取对应段。
 成功结果的 `master.job_registry.result_retention_ms` 和 `master.result_store.directory` 必须显式指定。
 Standalone 使用这些同一 Master 合同，不另建一套队列或结果存储。
 
+Worker 数值配置与直接 C++ 构造复用相同规则：并发容量、心跳与 RPC 超时必须为正，输入上限为
+1 字节至 256 MiB，Probe 超时须为 int 范围内的正毫秒值。YAML 无效时报告具体字段的配置异常，
+直接构造无效数值抛出 std::invalid_argument，不静默改成 1 或默认容量。
+内部 WorkerApp::Options 不再提供 taskService 容量；maxConcurrency 同时用于任务准入和广告。
+masterSession 为 MasterSessionPolicy，仅含心跳周期与 RPC 超时，连接身份由应用装配。
+
 主要容量默认值：
 
 | 配置 | 默认 |

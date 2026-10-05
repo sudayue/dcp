@@ -29,6 +29,9 @@ struct PluginClientOptions
     std::function<bool(const worker::RuntimeToken&)> isCurrent{};
 };
 
+/** @brief 校验 RPC 超时及 Probe 毫秒范围；无效时抛出 std::invalid_argument。 */
+void ValidatePluginClientOptions(const PluginClientOptions& options);
+
 /** @brief 管理到 Plugin v3 进程的 Channel、Probe 与单次 Execute。 */
 class PluginClient
 {

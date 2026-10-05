@@ -12,6 +12,7 @@
 #include <exception>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -30,6 +31,16 @@
 #include "master_control_v3.pb.h"
 
 namespace dcp {
+void ValidateMasterSessionPolicy(const MasterSessionPolicy& policy)
+{
+    if (policy.heartbeatInterval.count() <= 0) {
+        throw std::invalid_argument("worker.master_session.heartbeat_interval_ms 必须大于零");
+    }
+    if (policy.rpcTimeoutMs <= 0) {
+        throw std::invalid_argument("worker.control_plane.rpc_timeout_ms 必须大于零");
+    }
+}
+
 struct MasterSession::Impl
 {
     Impl(MasterSessionOptions options);
@@ -97,9 +108,10 @@ MasterSession::Impl::Impl(MasterSessionOptions options)
     : m_options(std::move(options))
     , m_instanceId(m_options.workerInstanceId.empty() ? GenerateUuidV4() : m_options.workerInstanceId)
 {
-    m_options.maxConcurrency = std::max(1, m_options.maxConcurrency);
-    m_options.heartbeatInterval = std::max(std::chrono::milliseconds(1), m_options.heartbeatInterval);
-    m_options.rpcTimeoutMs = std::max(1, m_options.rpcTimeoutMs);
+    if (m_options.maxConcurrency <= 0) {
+        throw std::invalid_argument("MasterSession.maxConcurrency 必须大于零");
+    }
+    ValidateMasterSessionPolicy(m_options.policy);
 }
 
 MasterSession::Impl::~Impl()
@@ -210,7 +222,7 @@ bool MasterSession::Impl::InitChannel()
     }
     brpc::ChannelOptions options;
     options.protocol = kBrpcProtocol;
-    options.timeout_ms = m_options.rpcTimeoutMs;
+    options.timeout_ms = m_options.policy.rpcTimeoutMs;
     options.connect_timeout_ms = kConnectTimeoutMs;
     options.max_retry = 0;
     if (m_channel.Init(m_options.masterAddress.c_str(), &options) != 0) {
@@ -225,7 +237,7 @@ void MasterSession::Impl::CallRegisterWorker(
 )
 {
     brpc::Controller controller;
-    controller.set_timeout_ms(m_options.rpcTimeoutMs);
+    controller.set_timeout_ms(m_options.policy.rpcTimeoutMs);
     controller.set_max_retry(0);
     m_stub->RegisterWorker(&controller, &request, response, nullptr);
     if (controller.Failed() || response->protocol_version() != protocol::kExecutionProtocolVersion) {
@@ -239,7 +251,7 @@ void MasterSession::Impl::CallHeartbeat(
 )
 {
     brpc::Controller controller;
-    controller.set_timeout_ms(m_options.rpcTimeoutMs);
+    controller.set_timeout_ms(m_options.policy.rpcTimeoutMs);
     controller.set_max_retry(0);
     m_stub->WorkerHeartbeat(&controller, &request, response, nullptr);
     if (controller.Failed() || response->protocol_version() != protocol::kExecutionProtocolVersion) {
@@ -252,7 +264,7 @@ void MasterSession::Impl::CallReportPlugins(
 )
 {
     brpc::Controller controller;
-    controller.set_timeout_ms(m_options.rpcTimeoutMs);
+    controller.set_timeout_ms(m_options.policy.rpcTimeoutMs);
     controller.set_max_retry(0);
     m_stub->ReportPlugins(&controller, &request, response, nullptr);
     if (controller.Failed() || response->protocol_version() != protocol::kExecutionProtocolVersion) {
@@ -286,8 +298,8 @@ void* MasterSession::Impl::ReportRoutine(void* argument)
 
 void MasterSession::Impl::RunReportLoop()
 {
-    const auto maxBackoff = m_options.heartbeatInterval * kBackoffMultiplier;
-    auto backoff = m_options.heartbeatInterval;
+    const auto maxBackoff = m_options.policy.heartbeatInterval * kBackoffMultiplier;
+    auto backoff = m_options.policy.heartbeatInterval;
     auto heartbeatDeadline = std::chrono::steady_clock::now();
     while (true) {
         {
@@ -306,11 +318,11 @@ void MasterSession::Impl::RunReportLoop()
             CallHeartbeat(heartbeatRequest, &heartbeatResponse);
             succeeded = heartbeatResponse.registered() || RecoverRegistration();
             if (succeeded) {
-                heartbeatDeadline = std::chrono::steady_clock::now() + m_options.heartbeatInterval;
+                heartbeatDeadline = std::chrono::steady_clock::now() + m_options.policy.heartbeatInterval;
             }
         }
         if (succeeded && ReportPluginsIfDirty()) {
-            backoff = m_options.heartbeatInterval;
+            backoff = m_options.policy.heartbeatInterval;
             if (WaitForChangeOrHeartbeat(heartbeatDeadline)) {
                 return;
             }

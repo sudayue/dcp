@@ -1,5 +1,7 @@
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -143,6 +145,47 @@ TEST(WorkerConfigTest, RejectsDynamicMasterAndWorkerEndpoints)
         output << "worker:\n  master_control_address: 0.0.0.0:8711\n";
     }
     EXPECT_THROW(LoadWorkerProcessConfig(path), std::runtime_error);
+    std::filesystem::remove(path);
+}
+
+TEST(WorkerConfigTest, DirectConstructionRejectsEachInvalidNumericOption)
+{
+    const std::vector<std::function<void(WorkerApp::Options&)>> invalid{
+        [](auto& o) { o.maxConcurrency = 0; },
+        [](auto& o) { o.maxConcurrency = -1; },
+        [](auto& o) { o.maxInputBytes = 0; },
+        [](auto& o) { o.maxInputBytes = 256U * 1024U * 1024U + 1; },
+        [](auto& o) { o.pluginHeartbeatTimeoutMs = 0; },
+        [](auto& o) { o.masterSession.heartbeatInterval = std::chrono::milliseconds(-1); },
+        [](auto& o) { o.masterSession.rpcTimeoutMs = 0; },
+        [](auto& o) { o.pluginChannel.connectTimeoutMs = 0; },
+        [](auto& o) { o.pluginChannel.rpcTimeoutMs = -1; },
+        [](auto& o) { o.pluginChannel.probeTimeout = std::chrono::milliseconds(0); },
+        [](auto& o) {
+            o.pluginChannel.probeTimeout =
+                std::chrono::milliseconds(std::numeric_limits<int>::max()) + std::chrono::milliseconds(1);
+        }
+    };
+    for (const auto& corrupt : invalid) {
+        WorkerApp::Options options;
+        corrupt(options);
+        EXPECT_THROW({ WorkerApp app(options); }, std::invalid_argument);
+    }
+}
+
+TEST(WorkerConfigTest, YamlRejectsProbeOverflowWithFieldName)
+{
+    const auto path = std::filesystem::temp_directory_path() / "dcp_worker_probe_overflow.yaml";
+    {
+        std::ofstream output(path);
+        output << "worker:\n  plugin_rpc:\n    probe_timeout_ms: 2147483648\n";
+    }
+    try {
+        LoadWorkerProcessConfig(path);
+        FAIL() << "Probe 超时溢出未拒绝";
+    } catch (const std::runtime_error& error) {
+        EXPECT_NE(std::string(error.what()).find("worker.plugin_rpc.probe_timeout_ms"), std::string::npos);
+    }
     std::filesystem::remove(path);
 }
 

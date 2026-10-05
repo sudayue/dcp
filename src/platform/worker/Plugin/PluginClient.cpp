@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <exception>
+#include <limits>
 #include <map>
 #include <stdexcept>
 #include <utility>
@@ -50,12 +51,23 @@ struct PluginClient::ChannelEntry
     std::unique_ptr<dcp::plugin::v3::PluginRuntimeService_Stub> v3Stub;
 };
 
+void ValidatePluginClientOptions(const PluginClientOptions& options)
+{
+    if (options.connectTimeoutMs <= 0) {
+        throw std::invalid_argument("worker.plugin_rpc.connect_timeout_ms 必须大于零");
+    }
+    if (options.rpcTimeoutMs <= 0) {
+        throw std::invalid_argument("worker.plugin_rpc.timeout_ms 必须大于零");
+    }
+    if (options.probeTimeout.count() <= 0 || options.probeTimeout.count() > std::numeric_limits<int>::max()) {
+        throw std::invalid_argument("worker.plugin_rpc.probe_timeout_ms 必须为 int 范围内的正毫秒值");
+    }
+}
+
 PluginClient::PluginClient(PluginClientOptions options)
     : m_impl(std::make_shared<Impl>(std::move(options)))
 {
-    m_impl->m_options.connectTimeoutMs = std::max(1, m_impl->m_options.connectTimeoutMs);
-    m_impl->m_options.rpcTimeoutMs = std::max(1, m_impl->m_options.rpcTimeoutMs);
-    m_impl->m_options.probeTimeout = std::max(std::chrono::milliseconds(1), m_impl->m_options.probeTimeout);
+    ValidatePluginClientOptions(m_impl->m_options);
 }
 
 PluginClient::~PluginClient() = default;

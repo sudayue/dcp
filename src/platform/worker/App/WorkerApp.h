@@ -103,9 +103,8 @@ public:
         int maxConcurrency = kDefaultWorkerMaxConcurrency;    ///< 最大并发作业数
         std::vector<std::string> allowedPluginEndpointHosts;  ///< 允许反连的插件主机或 DNS 后缀
         std::int64_t pluginHeartbeatTimeoutMs = kDefaultPluginHeartbeatTimeoutMs;  ///< 插件心跳超时（ms）
-        MasterSessionOptions masterSession;                                        ///< Master 控制面会话策略
+        MasterSessionPolicy masterSession;                                         ///< Master 控制面会话策略
         PluginChannelPoolOptions pluginChannel;                                    ///< Plugin 执行 RPC Channel 策略
-        TaskServiceOptions taskService;                                            ///< Worker 异步容量策略
         std::function<bool(StartStage)> failStartStage;                            ///< 测试启动故障注入
 
         /**
@@ -195,6 +194,9 @@ private:
     struct Impl;
     std::unique_ptr<Impl> m_impl;
 };
+
+/** @brief 校验应用数值选项；endpoint 仍由 Start 校验，无效数值抛出 std::invalid_argument。 */
+void ValidateWorkerAppOptions(const WorkerApp::Options& options);
 
 }  // namespace dcp
 

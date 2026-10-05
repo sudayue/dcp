@@ -5,14 +5,23 @@
 #include <string>
 
 namespace dcp {
+/** @brief 控制面通信策略，不含由应用装配的身份与容量。 */
+struct MasterSessionPolicy
+{
+    std::chrono::milliseconds heartbeatInterval{5000};
+    int rpcTimeoutMs = 3000;
+};
+
+/** @brief 校验控制面通信数值；无效时抛出 std::invalid_argument。 */
+void ValidateMasterSessionPolicy(const MasterSessionPolicy& policy);
+
 struct MasterSessionOptions
 {
     std::string masterAddress;
     std::string workerEndpoint;
     std::string workerInstanceId;
     int maxConcurrency = 4;
-    std::chrono::milliseconds heartbeatInterval{5000};
-    int rpcTimeoutMs = 3000;
+    MasterSessionPolicy policy;
 };
 }  // namespace dcp
 #endif

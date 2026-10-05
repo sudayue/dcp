@@ -3,6 +3,7 @@
 #include <chrono>
 #include <future>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
@@ -177,5 +178,15 @@ TEST_F(WorkerClientTest, InvalidTargetAndExpiredDeadlineAreRejectedBeforeSending
     EXPECT_EQ(expired.get_future().get().Code(), ExecutionCode::kTimeout);
     EXPECT_EQ(m_server.calls.load(), 0);
 }
+TEST(WorkerClientOptionsTest, RejectsInvalidTimeoutsBeforeDispatch)
+{
+    WorkerClientOptions options;
+    options.connectTimeoutMs = 0;
+    EXPECT_THROW({ WorkerClient client(options); }, std::invalid_argument);
+    options = {};
+    options.timeoutMs = -1;
+    EXPECT_THROW({ WorkerClient client(options); }, std::invalid_argument);
+}
+
 }  // namespace
 }  // namespace dcp

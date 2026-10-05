@@ -45,12 +45,10 @@ WorkerProcessConfig LoadWorkerProcessConfig(const std::filesystem::path& path)
         throw std::runtime_error("Worker endpoint 配置无效: " + std::string(error.what()));
     }
 
-    if (appOptions.maxInputBytes == 0 || appOptions.maxInputBytes > 256 * 1024 * 1024 ||
-        appOptions.maxConcurrency <= 0 || appOptions.pluginHeartbeatTimeoutMs <= 0 ||
-        appOptions.masterSession.rpcTimeoutMs <= 0 || appOptions.masterSession.heartbeatInterval.count() <= 0 ||
-        appOptions.pluginChannel.connectTimeoutMs <= 0 || appOptions.pluginChannel.rpcTimeoutMs <= 0 ||
-        appOptions.pluginChannel.probeTimeout.count() <= 0) {
-        throw std::runtime_error("Worker 配置值无效");
+    try {
+        ValidateWorkerAppOptions(appOptions);
+    } catch (const std::invalid_argument& error) {
+        throw std::runtime_error("Worker 配置值无效：" + std::string(error.what()));
     }
     return config;
 }

@@ -1,11 +1,14 @@
 #include "TaskAdmission.h"
 
-#include <algorithm>
+#include <stdexcept>
 
 namespace dcp {
 TaskAdmission::TaskAdmission(std::size_t maxTasks)
-    : m_capacity(std::max<std::size_t>(1, maxTasks))
+    : m_capacity(maxTasks)
 {
+    if (maxTasks == 0) {
+        throw std::invalid_argument("Worker 任务容量必须大于零");
+    }
 }
 bool TaskAdmission::Start()
 {
