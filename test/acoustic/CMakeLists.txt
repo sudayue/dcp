@@ -14,7 +14,8 @@ target_compile_definitions(dcp_acoustic_solver_test PRIVATE
 # 拦截共享 libstdc++ 发起的 pthread_create；只作用于求解测试可执行文件。
 target_link_libraries(dcp_acoustic_solver_test PRIVATE ${CMAKE_DL_LIBS})
 dcp_add_gtest(dcp_acoustic_section_codec_test
-    SOURCES unit/SectionCodecTest.cpp
+    SOURCES unit/SectionCodecTest.cpp AllocationTracker.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/test
     LIBS dcp_acoustic_codec dcp_protocol_acoustic_v1
 )
 dcp_add_gtest(dcp_acoustic_tl_executor_test
@@ -82,7 +83,7 @@ target_compile_definitions(dcp_acoustic_section_codec_test PRIVATE
     DCP_ACOUSTIC_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 
 # 分配记录器同时覆盖标准容器和静态数值实现中的 Eigen C 分配。
-foreach(target dcp_acoustic_contract_test dcp_acoustic_solver_test)
+foreach(target dcp_acoustic_contract_test dcp_acoustic_solver_test dcp_acoustic_section_codec_test)
     target_link_options(${target} PRIVATE
         -Wl,--wrap=malloc -Wl,--wrap=free -Wl,--wrap=calloc -Wl,--wrap=realloc
         -Wl,--wrap=posix_memalign -Wl,--wrap=aligned_alloc)

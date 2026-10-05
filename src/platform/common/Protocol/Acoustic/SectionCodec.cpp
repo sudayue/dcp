@@ -1,6 +1,7 @@
 #include "SectionCodec.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -8,7 +9,9 @@
 #include <stdexcept>
 #include <utility>
 
+#include <google/protobuf/descriptor.h>
 #include <google/protobuf/io/coded_stream.h>
+#include <google/protobuf/wire_format_lite.h>
 
 #include "acoustic_section_v1.pb.h"
 
@@ -286,6 +289,136 @@ void CheckResult(const SectionField& result, const PreparationRecord& preparatio
     CheckText(preparation.preparationRule, 128);
     CheckWarnings(preparation.warnings);
 }
+// 只扫描线格式，不创建消息或字符串；同类字段跨 singular 消息分片共用额度。
+struct WireBudget
+{
+    std::array<std::array<std::size_t, 17>, 12> counts{};
+    std::size_t decodedBytes = 0;
+    std::size_t unknownBytes = 0;
+    std::size_t unknownFields = 0;
+
+    void Reserve(std::size_t count, std::size_t itemBytes)
+    {
+        constexpr std::size_t kMaxDecodedBytes = 128 * 1024 * 1024;
+        if (count > (kMaxDecodedBytes - decodedBytes) / itemBytes) {
+            throw std::invalid_argument("声场业务解码工作额度超限");
+        }
+        decodedBytes += count * itemBytes;
+    }
+    void Count(const google::protobuf::FieldDescriptor& field, std::size_t amount, std::size_t maximum)
+    {
+        const auto message = static_cast<std::size_t>(field.containing_type()->index());
+        const auto index = static_cast<std::size_t>(field.index());
+        if (message >= counts.size() || index >= counts.front().size()) {
+            throw std::invalid_argument("声场 v1 字段不在预检合同中");
+        }
+        auto& count = counts[message][index];
+        if (amount > maximum - count) {
+            throw std::invalid_argument("声场线格式重复字段超限");
+        }
+        count += amount;
+    }
+};
+std::size_t RepeatedLimit(const google::protobuf::FieldDescriptor& field)
+{
+    if (field.name() == "speed_mps" || field.name() == "tl_db") {
+        return kMaxSectionGridCells;
+    }
+    if (field.name() == "element_depths_m" || field.name() == "provenance") {
+        return kMaxProvenanceRecords;
+    }
+    if (field.name() == "warnings") {
+        return kMaxWarnings;
+    }
+    return kMaxAxisPoints;
+}
+void CheckWireMessage(
+    google::protobuf::io::CodedInputStream& input, const google::protobuf::Descriptor& descriptor, WireBudget& budget,
+    unsigned depth
+)
+{
+    using Field = google::protobuf::FieldDescriptor;
+    using Wire = google::protobuf::internal::WireFormatLite;
+    if (depth >= 32) {
+        throw std::invalid_argument("声场业务消息嵌套超限");
+    }
+    while (input.BytesUntilLimit() > 0) {
+        const auto before = input.CurrentPosition();
+        const auto tag = input.ReadTag();
+        if (tag == 0) {
+            throw std::invalid_argument("声场业务消息标签截断或无效");
+        }
+        const auto* field = descriptor.FindFieldByNumber(static_cast<int>(Wire::GetTagFieldNumber(tag)));
+        const auto type = Wire::GetTagWireType(tag);
+        const bool packed = field && field->is_repeated() && field->type() == Field::TYPE_DOUBLE &&
+                            type == Wire::WIRETYPE_LENGTH_DELIMITED;
+        if (!field || (!packed && type != Wire::WireTypeForFieldType(static_cast<Wire::FieldType>(field->type())))) {
+            input.SetRecursionLimit(static_cast<int>(32 - depth));
+            if (!Wire::SkipField(&input, tag)) {
+                throw std::invalid_argument("声场未知字段截断或线格式无效");
+            }
+            constexpr std::size_t kMaxUnknownBytes = 65536;
+            constexpr std::size_t kMaxUnknownFields = 1024;
+            const auto bytes = static_cast<std::size_t>(input.CurrentPosition() - before);
+            if (++budget.unknownFields > kMaxUnknownFields || bytes > kMaxUnknownBytes - budget.unknownBytes) {
+                throw std::invalid_argument("声场未知字段额度超限");
+            }
+            budget.unknownBytes += bytes;
+            budget.Reserve(bytes, 3);
+            continue;
+        }
+        if (type == Wire::WIRETYPE_LENGTH_DELIMITED) {
+            std::uint64_t length = 0;
+            if (!input.ReadVarint64(&length) || length > static_cast<std::uint64_t>(input.BytesUntilLimit())) {
+                throw std::invalid_argument("声场业务字段长度截断或超限");
+            }
+            if (field->type() == Field::TYPE_MESSAGE) {
+                if (field->is_repeated()) {
+                    budget.Count(*field, 1, RepeatedLimit(*field));
+                    budget.Reserve(1, 512);
+                }
+                const auto limit = input.PushLimit(static_cast<int>(length));
+                CheckWireMessage(input, *field->message_type(), budget, depth + 1);
+                input.PopLimit(limit);
+            } else {
+                if (packed) {
+                    if (length % sizeof(double) != 0) {
+                        throw std::invalid_argument("声场打包数组长度无效");
+                    }
+                    const auto count = length / sizeof(double);
+                    budget.Count(*field, count, RepeatedLimit(*field));
+                    // protobuf 扩容至多两份，加上返回的自有数组。
+                    budget.Reserve(count, 3 * sizeof(double));
+                } else {
+                    const auto& name = field->name();
+                    const std::size_t maximum = name == "calculation_id" || name == "task_id" ||
+                                                        name == "preparation_rule" || name == "quantity"
+                                                    ? 128
+                                                    : 256;
+                    if (length > maximum) {
+                        throw std::invalid_argument("声场线格式文本超限");
+                    }
+                    if (field->is_repeated()) {
+                        budget.Count(*field, 1, RepeatedLimit(*field));
+                        budget.Reserve(1, 64);
+                    }
+                    budget.Reserve(length, 2);
+                }
+                if (!input.Skip(static_cast<int>(length))) {
+                    throw std::invalid_argument("声场业务字段截断");
+                }
+            }
+        } else {
+            if (field->is_repeated()) {
+                budget.Count(*field, 1, RepeatedLimit(*field));
+                budget.Reserve(1, 3 * sizeof(double));
+            }
+            if (!Wire::SkipField(&input, tag)) {
+                throw std::invalid_argument("声场标量字段截断");
+            }
+        }
+    }
+}
 template <class TMessage>
 TMessage Parse(std::string_view bytes)
 {
@@ -295,10 +428,17 @@ TMessage Parse(std::string_view bytes)
     google::protobuf::io::CodedInputStream input(
         reinterpret_cast<const std::uint8_t*>(bytes.data()), static_cast<int>(bytes.size())
     );
-    input.SetTotalBytesLimit(static_cast<int>(kMaxSectionMessageBytes));
-    input.SetRecursionLimit(32);
+    WireBudget budget;
+    const auto limit = input.PushLimit(static_cast<int>(bytes.size()));
+    CheckWireMessage(input, *TMessage::descriptor(), budget, 0);
+    input.PopLimit(limit);
+    google::protobuf::io::CodedInputStream decoded(
+        reinterpret_cast<const std::uint8_t*>(bytes.data()), static_cast<int>(bytes.size())
+    );
+    decoded.SetTotalBytesLimit(static_cast<int>(kMaxSectionMessageBytes));
+    decoded.SetRecursionLimit(32);
     TMessage message;
-    if (!message.ParseFromCodedStream(&input) || !input.ConsumedEntireMessage() ||
+    if (!message.ParseFromCodedStream(&decoded) || !decoded.ConsumedEntireMessage() ||
         message.protocol_version() != kSectionProtocolVersion || !message.has_identity()) {
         throw std::invalid_argument("声场业务消息截断、版本不符或缺少断面关联");
     }

@@ -1,13 +1,16 @@
 #include <cmath>
+#include <cstdint>
 #include <fstream>
 #include <iterator>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <variant>
 
 #include <gtest/gtest.h>
 
 #include "Protocol/Acoustic/SectionCodec.h"
+#include "acoustic/AllocationTracker.h"
 #include "acoustic_section_v1.pb.h"
 
 namespace {
@@ -173,5 +176,88 @@ TEST(SectionCodecTest, RejectsExcessiveAndMalformedWarningsOnBothBusinessFrames)
     ASSERT_TRUE(wire.ParseFromString(std::get<std::string>(encoded)));
     wire.add_warnings("非法\n换行");
     EXPECT_TRUE(std::holds_alternative<SectionCodecFailure>(SectionCodec::DecodeResult(wire.SerializeAsString())));
+}
+void AppendVarint(std::string& output, std::uint64_t value)
+{
+    while (value >= 128) {
+        output.push_back(static_cast<char>((value & 127U) | 128U));
+        value >>= 7U;
+    }
+    output.push_back(static_cast<char>(value));
+}
+void AppendBytes(std::string& output, unsigned field, std::string_view value)
+{
+    AppendVarint(output, (field << 3U) | 2U);
+    AppendVarint(output, value.size());
+    output.append(value);
+}
+TEST(SectionCodecTest, RejectsRepeatedEmptyMessagesBeforeAllocatingProtobufObjects)
+{
+    // 先完成 protobuf 的固定描述初始化，计量只包含不可信帧的实际解码。
+    ASSERT_TRUE(
+        std::holds_alternative<SectionTaskMessage>(SectionCodec::DecodeTask(std::get<std::string>(EncodeExampleTask())))
+    );
+    std::string environment;
+    for (std::size_t index = 0; index < 524288; ++index) {
+        AppendBytes(environment, 4, {});
+    }
+    std::string bytes;
+    AppendBytes(bytes, 5, environment);
+    test_support::AllocationStats stats;
+    bool rejected = false;
+    {
+        const test_support::AllocationScope allocations;
+        const auto decoded = SectionCodec::DecodeTask(bytes);
+        rejected = std::holds_alternative<SectionCodecFailure>(decoded);
+        stats = allocations.Stats();
+    }
+    EXPECT_TRUE(rejected);
+    EXPECT_TRUE(stats.complete);
+    EXPECT_LT(stats.peakBytes, 65536U);
+}
+TEST(SectionCodecTest, AccumulatesLimitsAcrossMergedEnvironmentAndPackedOrUnpackedArrays)
+{
+    auto bytes = std::get<std::string>(EncodeExampleTask());
+    std::string environment;
+    for (std::size_t index = 0; index < 32768; ++index) {
+        AppendBytes(environment, 4, {});
+    }
+    AppendBytes(bytes, 5, environment);
+    AppendBytes(bytes, 5, environment);
+    auto decoded = SectionCodec::DecodeTask(bytes);
+    ASSERT_TRUE(std::holds_alternative<SectionCodecFailure>(decoded));
+    EXPECT_NE(std::get<SectionCodecFailure>(decoded).message.find("重复字段超限"), std::string::npos);
+
+    bytes = std::get<std::string>(SectionCodec::EncodeResult(ExampleResult()));
+    const std::string packed(65536 * sizeof(double), '\0');
+    AppendBytes(bytes, 3, packed);
+    AppendVarint(bytes, (3U << 3U) | 1U);
+    bytes.append(sizeof(double), '\0');
+    const auto result = SectionCodec::DecodeResult(bytes);
+    ASSERT_TRUE(std::holds_alternative<SectionCodecFailure>(result));
+    EXPECT_NE(std::get<SectionCodecFailure>(result).message.find("重复字段超限"), std::string::npos);
+}
+TEST(SectionCodecTest, BoundsUnknownFieldsAndTextButPreservesSmallExtensions)
+{
+    const auto normal = std::get<std::string>(SectionCodec::EncodeResult(ExampleResult()));
+    auto bytes = normal;
+    AppendBytes(bytes, 100, "未来字段");
+    EXPECT_TRUE(std::holds_alternative<SectionResultMessage>(SectionCodec::DecodeResult(bytes)));
+    bytes = normal;
+    AppendBytes(bytes, 100, std::string(65536, 'x'));
+    EXPECT_TRUE(std::holds_alternative<SectionCodecFailure>(SectionCodec::DecodeResult(bytes)));
+    bytes = normal;
+    for (std::size_t index = 0; index < 1025; ++index) {
+        AppendVarint(bytes, 100U << 3U);
+        AppendVarint(bytes, 1);
+    }
+    EXPECT_TRUE(std::holds_alternative<SectionCodecFailure>(SectionCodec::DecodeResult(bytes)));
+    bytes = normal;
+    AppendBytes(bytes, 10, std::string(129, 'x'));
+    EXPECT_TRUE(std::holds_alternative<SectionCodecFailure>(SectionCodec::DecodeResult(bytes)));
+    bytes = normal;
+    AppendVarint(bytes, (3U << 3U) | 2U);
+    AppendVarint(bytes, std::uint64_t{1} << 32U);
+    EXPECT_TRUE(std::holds_alternative<SectionCodecFailure>(SectionCodec::DecodeResult(bytes)));
 }
 }  // namespace
