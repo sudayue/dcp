@@ -397,7 +397,8 @@ bool TaskCoordinator::CancelRoot(const std::string& jobId, ExecutionCode reason)
         m_impl->ReclaimRoot(*root);
     }
     for (const auto& call : calls) {
-        call->Complete(ExecutionOutcome::Failed(reason, "根任务树已终止", {}, std::nullopt, true));
+        const bool executionMayContinue = true;
+        call->Complete(ExecutionOutcome::Failed(reason, "根任务树已终止", {}, std::nullopt, executionMayContinue));
     }
     for (const auto& [target, scope] : targets) {
         if (m_impl->cancel) {
@@ -438,7 +439,10 @@ bool TaskCoordinator::CancelChild(const TaskScope& caller, const std::string& re
         }
     }
     if (call) {
-        call->Complete(ExecutionOutcome::Failed(ExecutionCode::kCancelled, "子调用已取消", {}, std::nullopt, true));
+        const bool executionMayContinue = true;
+        call->Complete(
+            ExecutionOutcome::Failed(ExecutionCode::kCancelled, "子调用已取消", {}, std::nullopt, executionMayContinue)
+        );
     }
     if (target && m_impl->cancel) {
         m_impl->cancel(target->first, target->second, ExecutionCode::kCancelled);

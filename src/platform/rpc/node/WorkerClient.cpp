@@ -151,8 +151,8 @@ void WorkerClient::ExecuteAsync(
             auto outcome = protocol::v4::ReadOutcome(
                 std::move(response), request.request_id(), selection, outputSchema, maxResultBytes
             );
-            if (outcome.IsSucceeded() &&
-                (!outcome.Receipt() || outcome.Receipt()->pluginInstanceId != target.pluginInstanceId)) {
+            const auto& receipt = outcome.Receipt();
+            if (outcome.IsSucceeded() && (!receipt || receipt->pluginInstanceId != target.pluginInstanceId)) {
                 return ExecutionOutcome::Failed(
                     ExecutionCode::kInstanceMismatch, "节点返回的插件实例与固定目的实例不一致", {}, std::nullopt, true
                 );
@@ -202,26 +202,26 @@ void WorkerClient::ExecuteAsync(
         const auto selection = execution_contract::MakePluginSelection(invocation);
         const auto* operation = FindPluginOperation(target.descriptor, invocation.request.operation);
         if (!MatchesPlugin(target.descriptor, selection) || !operation) {
-            deliver(ExecutionOutcome::Failed(ExecutionCode::kNotFound, "目标Worker不支持本次精确发布与操作合同"));
+            deliver(ExecutionOutcome::Rejected(ExecutionCode::kNotFound, "目标Worker不支持本次精确发布与操作合同"));
             return;
         }
         if (!IsValidUuid(target.workerInstanceId) || !IsValidUuid(target.pluginInstanceId) ||
             invocation.request.input.data.size() > target.descriptor.limits.maxInputBytes ||
             invocation.maxResultBytes == 0 || invocation.maxResultBytes > target.descriptor.limits.maxResultBytes) {
-            deliver(ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "Worker请求实例、关联或字节预算无效"));
+            deliver(ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "Worker请求实例、关联或字节预算无效"));
             return;
         }
         call = std::make_shared<Call>();
         call->impl = m_impl;
         call->channel = GetChannel(target);
         if (!call->channel) {
-            deliver(ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, "无法初始化Worker通道"));
+            deliver(ExecutionOutcome::Rejected(ExecutionCode::kTransportFailure, "无法初始化Worker通道"));
             return;
         }
         const auto remaining =
             std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
         if (remaining.count() <= 0) {
-            deliver(ExecutionOutcome::Failed(ExecutionCode::kTimeout, "请求期限已到，尚未向Worker发送"));
+            deliver(ExecutionOutcome::Rejected(ExecutionCode::kTimeout, "请求期限已到，尚未向Worker发送"));
             return;
         }
         const auto budgetMs = std::min(remaining.count(), static_cast<std::int64_t>(m_impl->m_options.timeoutMs));
@@ -237,7 +237,8 @@ void WorkerClient::ExecuteAsync(
         completion = std::make_unique<Completion>(call);
         call->done = std::move(done);
     } catch (const std::exception& error) {
-        deliver(ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法发起Worker计算：" + std::string(error.what())));
+        deliver(ExecutionOutcome::Rejected(ExecutionCode::kInternal, "无法发起Worker计算：" + std::string(error.what()))
+        );
         return;
     }
     // 发起者与完成通知共享 Call，覆盖同步回调已经执行、CallMethod 尚未返回的尾部。

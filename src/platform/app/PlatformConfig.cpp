@@ -23,8 +23,8 @@ bool HasExecution(PlatformRole role)
 
 void ValidatePlatformOptions(const PlatformOptions& options)
 {
-    if (options.taskLimits.maxRootTrees == 0 || options.taskLimits.maxTaskRecords == 0 ||
-        options.taskLimits.maxComputeInvocations == 0) {
+    if (options.shutdownTimeout.count() <= 0 || options.taskLimits.maxRootTrees == 0 ||
+        options.taskLimits.maxTaskRecords == 0 || options.taskLimits.maxComputeInvocations == 0) {
         throw std::invalid_argument("任务树、全局记录与Compute信用必须为正数");
     }
     if (!HasControl(options.role) && !HasExecution(options.role)) {
@@ -172,6 +172,7 @@ PlatformOptions LoadPlatformOptions(const std::filesystem::path& path)
         duration = std::chrono::milliseconds(milliseconds);
     };
     fillMilliseconds("platform.plugin_heartbeat_timeout_ms", options.pluginHeartbeatTimeout);
+    fillMilliseconds("platform.shutdown_timeout_ms", options.shutdownTimeout);
     reader.Fill("platform.plugin_rpc.connect_timeout_ms", options.pluginRpc.connectTimeoutMs);
     reader.Fill("platform.plugin_rpc.timeout_ms", options.pluginRpc.rpcTimeoutMs);
     fillMilliseconds("platform.plugin_rpc.probe_timeout_ms", options.pluginRpc.probeTimeout);

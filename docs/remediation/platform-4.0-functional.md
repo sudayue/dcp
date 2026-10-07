@@ -286,3 +286,21 @@ Release专项6/6使用最新写法通过。
 
 当前尚未进行Release本轮专项、最终两轴审查、TSan或aarch64。④惰性Call与DataRef、
 ⑤完整声学、⑥完整进度/Probe/schema6投影、⑦新三包与旧SDK移除、⑧最终验收继续待实施。
+
+### ③审查边界修复
+
+首个生产取消单元为 `6be3077`。Standards/Spec只读审查发现的边界已补齐：
+所有可信未发送拒绝保留 `execution_not_started`，错误映射不丢失该证明；节点Stop串行化，
+每次重试有独立完成序号，未排空时立即撤销就绪；取消先于插件接纳时在状态轮询中重试，
+状态监视按最久未检查记录选取，65个慢查询不会饿死窗口外记录。
+
+执行节点提供只读的当前ExecutionState集合；投影/运维消费者不得用它替代授权。
+原错误传播fixture在同步服务Join后显式报告准确scope退出，保留生产端失联未知的语义。
+文档合同检查更新为现行TaskCoordinator，仍禁止真正已移除的名称。
+
+`./scripts/run_tests.sh debug --xml` 当前93项，首轮91/93；两项失败均已定位并修复，
+不是全量通过证据。修复后的脚本、错误传播、Platform生命周期、任务RPC、两种客户端及
+TaskService专项7/7，3.68秒。新回归包含Stop失败后的就绪/重启、监视公平性和取消接纳竞态。
+独立ASan/UBSan构建覆盖错误传播、Platform生命周期、任务RPC及Workflow，4/4，3.42秒；
+保留LSan和既有BrpcLeak.supp。37个改动编译单元tidy首轮3处阻断，Client的optional访问和
+测试的空catch已修复并通过；Workflow剩余访问随④-A修复。未推送、部署或发布。

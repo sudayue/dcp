@@ -241,26 +241,26 @@ void PluginClient::ExecuteAsync(
         const auto selection = execution_contract::MakePluginSelection(invocation);
         const auto* operation = FindPluginOperation(target.descriptor, invocation.request.operation);
         if (!MatchesPlugin(target.descriptor, selection) || !operation) {
-            deliver(ExecutionOutcome::Failed(ExecutionCode::kNotFound, "目标插件不支持本次精确发布与操作合同"));
+            deliver(ExecutionOutcome::Rejected(ExecutionCode::kNotFound, "目标插件不支持本次精确发布与操作合同"));
             return;
         }
         if (!IsValidUuid(target.instanceId) ||
             invocation.request.input.data.size() > target.descriptor.limits.maxInputBytes ||
             invocation.maxResultBytes == 0 || invocation.maxResultBytes > target.descriptor.limits.maxResultBytes) {
-            deliver(ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "插件请求实例、关联或字节预算无效"));
+            deliver(ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "插件请求实例、关联或字节预算无效"));
             return;
         }
         call = std::make_shared<Call>();
         call->impl = m_impl;
         call->channel = GetOrCreateChannel(target);
         if (!call->channel) {
-            deliver(ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, "无法初始化插件通道"));
+            deliver(ExecutionOutcome::Rejected(ExecutionCode::kTransportFailure, "无法初始化插件通道"));
             return;
         }
         const auto remaining =
             std::chrono::duration_cast<std::chrono::milliseconds>(deadline - worker::TimePoint::clock::now());
         if (remaining.count() <= 0) {
-            deliver(ExecutionOutcome::Failed(ExecutionCode::kTimeout, "请求期限已到，尚未向插件发送"));
+            deliver(ExecutionOutcome::Rejected(ExecutionCode::kTimeout, "请求期限已到，尚未向插件发送"));
             return;
         }
         const auto budgetMs = std::min(remaining.count(), static_cast<std::int64_t>(m_impl->m_options.rpcTimeoutMs));
@@ -275,7 +275,7 @@ void PluginClient::ExecuteAsync(
         completion = std::make_unique<Completion>(call);
         call->done = std::move(done);
     } catch (const std::exception& error) {
-        deliver(ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法发起插件计算：" + std::string(error.what())));
+        deliver(ExecutionOutcome::Rejected(ExecutionCode::kInternal, "无法发起插件计算：" + std::string(error.what())));
         return;
     }
     // 发起者与完成通知共享 Call，覆盖同步回调已经执行、CallMethod 尚未返回的尾部。

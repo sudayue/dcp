@@ -7,6 +7,7 @@
 #define DCP_PLATFORM_RUNTIME_TASK_TASK_SERVICE_H
 
 #include <memory>
+#include <vector>
 
 #include "common/Execution/ChildInvocation.h"
 #include "common/Execution/ExecutionState.h"
@@ -41,6 +42,8 @@ public:
     bool ReportExecutionState(execution_contract::ExecutionState state);
     std::optional<execution_contract::ExecutionState> QueryExecutionState(const execution_contract::TaskScope& scope
     ) const;
+    /** @brief 运维读取当前尚保留的执行事实；结果拥有全部字段，不参与授权或调度。 */
+    std::vector<execution_contract::ExecutionState> ExecutionStates() const;
     bool CancelExecution(const execution_contract::TaskScope& scope, execution_contract::ExecutionCode reason);
     std::optional<execution_contract::ExecutionOutcome> ValidateCaller(const execution_contract::TaskScope& caller
     ) const;
@@ -50,6 +53,9 @@ public:
     );
     /** @brief 关闭计算接纳，不等待已接纳计算 */
     void Close();
+    /** @brief 串行请求停止并等待真实执行/回调排空；false表示未排空，保留状态与资源并允许重试。
+     * PluginService、目录与状态端口的所有者必须持续到排空；不能在自身完成回调中等待本方法。
+     */
     bool Stop();
     /** @brief Permit 覆盖发起、完成通知及清理尾部；允许内联完成 */
     /** @brief 执行业务字节，不解释 JSON；deadline 为本跳到达时建立的单调时钟期限。 */

@@ -138,7 +138,7 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
         }
         auto permit = TryAcquire();
         if (!permit) {
-            done(ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Worker 未就绪或并发容量已满"));
+            done(ExecutionOutcome::Rejected(ExecutionCode::kUnavailable, "Worker 未就绪或并发容量已满"));
             return;
         }
         std::shared_ptr<Call> call;
@@ -278,6 +278,7 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
 
     bool Stop()
     {
+        std::lock_guard<std::mutex> stopLock(stopMutex);
         Close();
         std::unique_lock<std::mutex> lock(mutex);
         const bool clean = condition.wait_for(lock, limits.shutdownTimeout, [this] {
@@ -338,18 +339,32 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
         while (!monitorStopped) {
             std::vector<LocalScope> pending;
             const auto now = worker::TimePoint::clock::now();
+            std::vector<LocalScope*> candidates;
             for (auto& [id, record] : scopes) {
                 (void)id;
-                if (pending.size() >= 64) {
-                    break;
-                }
                 if (record.lastChecked + std::chrono::milliseconds(20) <= now) {
-                    record.lastChecked = now;
-                    pending.push_back(record);
+                    candidates.push_back(&record);
                 }
+            }
+            const auto count = std::min<std::size_t>(64, candidates.size());
+            std::partial_sort(
+                candidates.begin(), candidates.begin() + count, candidates.end(),
+                [](const auto* left, const auto* right) {
+                    if (left->lastChecked != right->lastChecked) {
+                        return left->lastChecked < right->lastChecked;
+                    }
+                    return left->scope.scopeId < right->scope.scopeId;
+                }
+            );
+            for (std::size_t index = 0; index < count; ++index) {
+                candidates[index]->lastChecked = now;
+                pending.push_back(*candidates[index]);
             }
             lock.unlock();
             for (auto& record : pending) {
+                if (record.stopReason && record.phase != execution_contract::ExecutionPhase::kDrained && cancel) {
+                    cancel(record.token, record.scope, *record.stopReason);
+                }
                 if (record.phase != execution_contract::ExecutionPhase::kDrained && query &&
                     plugins.IsCurrent(record.token)) {
                     const auto observed = query(record.token, record.scope);
@@ -414,6 +429,7 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
     ExecutionReportPort report;
     std::thread monitor;
     bool monitorStopped = false;
+    std::mutex stopMutex;
 };
 
 TaskService::TaskService(TaskServiceOptions options, PluginService& plugins)
@@ -586,6 +602,18 @@ std::optional<execution_contract::ExecutionState> TaskService::QueryExecutionSta
         return std::nullopt;
     }
     return found->second.State();
+}
+
+std::vector<execution_contract::ExecutionState> TaskService::ExecutionStates() const
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    std::vector<execution_contract::ExecutionState> states;
+    states.reserve(m_impl->scopes.size());
+    for (const auto& [id, record] : m_impl->scopes) {
+        (void)id;
+        states.push_back(record.State());
+    }
+    return states;
 }
 
 bool TaskService::CancelExecution(const execution_contract::TaskScope& scope, ExecutionCode reason)

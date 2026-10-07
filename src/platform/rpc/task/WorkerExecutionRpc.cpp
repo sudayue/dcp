@@ -60,7 +60,7 @@ void Fail(
     std::string_view requestId, ExecutionCode code, const std::string& message, execution::v4::ExecuteResponse* response
 )
 {
-    protocol::v4::WriteOutcome(requestId, {}, {}, {}, ExecutionOutcome::Failed(code, message), response);
+    protocol::v4::WriteOutcome(requestId, {}, {}, {}, ExecutionOutcome::Rejected(code, message), response);
 }
 }  // namespace
 

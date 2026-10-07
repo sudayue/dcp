@@ -22,6 +22,13 @@ bool ExecutionOutcome::WasNotStarted() const noexcept
     return m_notStarted;
 }
 
+ExecutionOutcome ExecutionOutcome::Rejected(ExecutionCode code, std::string message)
+{
+    auto failure = Failed(code, std::move(message));
+    failure.ConfirmNotStarted();
+    return failure;
+}
+
 ExecutionOutcome::ExecutionOutcome(
     ExecutionCode code, ExecutionPayload result, std::string message, std::optional<int> externalCode,
     bool executionMayContinue

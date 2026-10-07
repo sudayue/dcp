@@ -199,6 +199,7 @@ TEST_F(TaskServiceTest, CapacityGateRejectsConcurrentCalculate)
     const auto second = test::Execute(*m_taskService, Command("model/acoustic/12", "{}"), Deadline());
     EXPECT_EQ(execution_contract::ExecutionCode::kUnavailable, second.Code());
     EXPECT_EQ("Worker 未就绪或并发容量已满", second.Message());
+    EXPECT_TRUE(second.WasNotStarted());
     m_runtime.Release();
     caller.join();
     EXPECT_EQ(execution_contract::ExecutionCode::kSucceeded, first.Code());

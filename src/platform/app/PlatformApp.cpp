@@ -162,8 +162,13 @@ struct PlatformApp::Impl
                     );
                 }
             );
-            current.tasks =
-                std::make_unique<TaskService>(TaskServiceOptions{options.maxLiveSessions}, *current.pluginService);
+            current.tasks = std::make_unique<TaskService>(
+                TaskServiceOptions{
+                    options.maxLiveSessions, options.taskLimits.maxComputeInvocations,
+                    options.taskLimits.maxTaskRecords, options.shutdownTimeout
+                },
+                *current.pluginService
+            );
             current.tasks->ConfigureScopes(
                 current.instanceId,
                 [components, role = options.role] {
@@ -492,7 +497,8 @@ struct PlatformApp::Impl
     bool closePending = false;  ///< Close 锁外借用组件时，Stop 必须等待借用结束再排空/释放。
     std::uint64_t generation = 0;
     std::uint64_t drainedGeneration = 0;
-    std::uint64_t completedStopGeneration = 0;
+    std::uint64_t stopAttempt = 0;
+    std::uint64_t completedStopAttempt = 0;
     bool lastStopClean = true;
     std::unique_ptr<Components> components;
 };
@@ -592,19 +598,25 @@ bool PlatformApp::Stop()
 {
     std::unique_ptr<Impl::Components> components;
     std::uint64_t generation;
+    std::uint64_t attempt;
     {
         std::unique_lock<std::mutex> lock(m_impl->mutex);
         generation = m_impl->generation;
         if (m_impl->stopping) {
             // 等待这次 Stop 所见的旧代排空；重启抢先取得锁时也不能关闭新一代。
-            m_impl->condition.wait(lock, [this, generation] { return m_impl->completedStopGeneration >= generation; });
+            const auto currentAttempt = m_impl->stopAttempt;
+            m_impl->condition.wait(lock, [this, currentAttempt] {
+                return m_impl->completedStopAttempt >= currentAttempt;
+            });
             return m_impl->lastStopClean;
         }
         if (!m_impl->components) {
             return true;
         }
         m_impl->stopping = true;
+        attempt = ++m_impl->stopAttempt;
         m_impl->condition.wait(lock, [this] { return !m_impl->closePending; });
+        m_impl->components->admissionsClosed = true;
         components = std::move(m_impl->components);
     }
     if (m_impl->options.beforeStopDrain) {
@@ -625,7 +637,7 @@ bool PlatformApp::Stop()
     if (clean) {
         m_impl->drainedGeneration = generation;
     }
-    m_impl->completedStopGeneration = generation;
+    m_impl->completedStopAttempt = attempt;
     m_impl->lastStopClean = clean;
     m_impl->condition.notify_all();
     return clean;
@@ -675,6 +687,14 @@ std::size_t PlatformApp::PluginChannelCount() const
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     const auto& current = m_impl->components;
     return current && current->pluginClient ? current->pluginClient->ChannelCount() : 0;
+}
+
+std::vector<execution_contract::ExecutionState> PlatformApp::ExecutionStates() const
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    const auto& current = m_impl->components;
+    return current && current->tasks ? current->tasks->ExecutionStates()
+                                     : std::vector<execution_contract::ExecutionState>{};
 }
 
 }  // namespace dcp

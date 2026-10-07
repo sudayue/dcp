@@ -144,13 +144,17 @@ TEST_F(PluginClientTest, InvalidTargetAndExpiredDeadlineAreRejectedBeforeSending
     client.ExecuteAsync(target, invocation, std::chrono::steady_clock::now() + 1s, [&](ExecutionOutcome outcome) {
         result.set_value(std::move(outcome));
     });
-    EXPECT_EQ(result.get_future().get().Code(), ExecutionCode::kNotFound);
+    const auto refused = result.get_future().get();
+    EXPECT_EQ(refused.Code(), ExecutionCode::kNotFound);
+    EXPECT_TRUE(refused.WasNotStarted());
     EXPECT_EQ(m_server.calls.load(), 0);
     std::promise<ExecutionOutcome> expired;
     client.ExecuteAsync(Target(), invocation, std::chrono::steady_clock::now() - 1ms, [&](ExecutionOutcome outcome) {
         expired.set_value(std::move(outcome));
     });
-    EXPECT_EQ(expired.get_future().get().Code(), ExecutionCode::kTimeout);
+    const auto timeout = expired.get_future().get();
+    EXPECT_EQ(timeout.Code(), ExecutionCode::kTimeout);
+    EXPECT_TRUE(timeout.WasNotStarted());
     EXPECT_EQ(m_server.calls.load(), 0);
 }
 }  // namespace

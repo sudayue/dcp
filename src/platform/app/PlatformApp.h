@@ -85,6 +85,7 @@ struct PlatformOptions
     MasterSessionPolicy registration;
     std::vector<TaskDependencyPolicy> taskDependencies;
     TaskCoordinatorOptions taskLimits;
+    std::chrono::milliseconds shutdownTimeout{5000};
     RuntimeDbOptions projection = {"data/platform_runtime.db", "platform"};
     /// 排空前的生命周期观察点；锁外调用，不能等待本 App 的 Start/Stop。
     std::function<void()> beforeStopDrain;
@@ -122,6 +123,8 @@ public:
     std::uint64_t LocalDispatchCount() const;
     bool IsNodeRegistered(const std::string& endpoint) const;
     std::size_t PluginChannelCount() const;
+    /** @brief 执行节点仍保留的准确scope与实际退出事实，供运维读取。 */
+    std::vector<execution_contract::ExecutionState> ExecutionStates() const;
 
 private:
     struct Impl;

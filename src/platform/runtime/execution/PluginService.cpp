@@ -150,10 +150,14 @@ execution_contract::ExecutionDone PluginService::Completion(
                     HandleRemoval(*removed);
                     NotifyPluginsChanged();
                 }
+                const bool notStarted = result.WasNotStarted();
                 result = ExecutionOutcome::Failed(
                     ExecutionCode::kUnavailable, result.Message(), result.Diagnostics(), result.ExternalCode(),
                     result.ExecutionMayContinue()
                 );
+                if (notStarted) {
+                    result.ConfirmNotStarted();
+                }
             } else if (result.Code() == ExecutionCode::kTimeout) {
                 WARNLOG(
                     "插件调用超时：endpoint=%s instance_id=%s", target.rpcEndpoint.c_str(), target.instanceId.c_str()
@@ -176,7 +180,7 @@ void PluginService::ExecuteAsync(
 {
     auto complete = Completion(target, std::move(done));
     if (!m_invoke || GetState() == PluginServiceState::kStopping || GetState() == PluginServiceState::kStopped) {
-        complete(ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "插件执行入口尚未就绪或正在停止"));
+        complete(ExecutionOutcome::Rejected(ExecutionCode::kUnavailable, "插件执行入口尚未就绪或正在停止"));
         return;
     }
     try {

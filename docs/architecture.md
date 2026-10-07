@@ -195,8 +195,10 @@ Platform 按角色装配执行目录/客户端/任务和控制投影/存储/Job/
 combined 直接登记本地节点，execution 向 control 登记；控制角色最后启动 HTTP 并发布 ready。
 任一步失败走同一排空路径；已关闭准入的节点拒绝 Start，先 Stop 排空后才能启动新一代。
 
-停止先撤销投影和 HTTP ready、关闭 HTTP/Job/执行准入，停止 RPC 接收；随后排空 Job 写入和
-TaskService，等待 RPC 与 HTTP，停止远程或本地报告，再停止插件/节点目录，最后释放投影和组件。
+停止先撤销投影和HTTP ready、关闭HTTP/Job/执行准入并取消根树；先排空Job写入和TaskService，
+期间保留准确scope状态报告与查询监听，随后停止RPC并等待RPC/HTTP尾部，停止远程或本地报告，
+再停止插件/节点目录，最后释放投影和组件。Stop失败保留组件与状态监听并拒绝重启，
+允许实际执行退出后重试；并发Stop按本次尝试完成事实等待，不以旧失败结果证明新尝试结束。
 下载租约覆盖实际使用期；Stop 不能在等待自身排空的完成回调内调用。
 部分内部类型和控制方法保留 Master/Worker 历史命名，它们属于同一 Platform 内部能力。
 

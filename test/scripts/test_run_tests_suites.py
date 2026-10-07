@@ -19,7 +19,6 @@ FORBIDDEN_ACTIVE_NAMES = {
     "WorkerChannelPool",
     "PluginManager",
     "TaskCapacity",
-    "TaskCoordinator",
     "TaskExecutor",
     "PluginHostService",
     "ModelRegistry",
@@ -257,6 +256,14 @@ class SuiteContractTest(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             hits = sorted(name for name in FORBIDDEN_ACTIVE_NAMES if name in text)
             self.assertEqual(hits, [], f"{relative}: {hits}")
+
+    def test_current_task_coordinator_is_documented_and_built(self) -> None:
+        runtime = self.source_dir / "src/platform/runtime/task/TaskCoordinator.cpp"
+        self.assertTrue(runtime.is_file())
+        cmake = (self.source_dir / "src/platform/CMakeLists.txt").read_text(encoding="utf-8")
+        architecture = (self.source_dir / "docs/architecture.md").read_text(encoding="utf-8")
+        self.assertIn("runtime/task/TaskCoordinator.cpp", cmake)
+        self.assertIn("TaskCoordinator", architecture)
 
 
 ARGS = parse_args()

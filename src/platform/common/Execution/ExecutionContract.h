@@ -94,6 +94,8 @@ public:
      * @throws std::invalid_argument 当 code 为 kSucceeded 时
      */
     static ExecutionOutcome Failed(ExecutionCode code, std::string message);
+    /** @brief 可信适配层尚未发送执行时拒绝；保留失败码并附带未启动证明。 */
+    static ExecutionOutcome Rejected(ExecutionCode code, std::string message);
     /** @brief 可信适配层在尚未发送执行时确认；与逻辑失败码独立，不证明任何已发送执行退出。 */
     void ConfirmNotStarted();
     bool WasNotStarted() const noexcept;

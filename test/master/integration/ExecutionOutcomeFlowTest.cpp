@@ -20,6 +20,7 @@
 #include "JobTestSupport.h"
 #include "PortUtils.h"
 #include "app/PlatformApp.h"
+#include "common/Protocol/ExecutionControlClient.h"
 #include "common/Protocol/ExecutionV4Codec.h"
 #include "plugin/Rpc/PluginRegistrationClient.h"
 #include "plugin_runtime_v4.pb.h"
@@ -128,7 +129,14 @@ protected:
         m_pluginServer.Stop(0);
         m_pluginServer.Join();
         if (m_worker) {
-            m_worker->Stop();
+            // 模拟服务只有同步Execute，Join后没有执行或通知借用；准确报告这个事实。
+            // 生产端不能从逻辑失败或失联推导退出。
+            ExecutionControlClient lifecycle(m_workerEndpoint, ExecutionControlDestination::kLocalTask);
+            for (auto state : m_worker->ExecutionStates()) {
+                state.phase = execution_contract::ExecutionPhase::kDrained;
+                EXPECT_TRUE(lifecycle.Report(state));
+            }
+            EXPECT_TRUE(m_worker->Stop());
         }
         if (m_master) {
             m_master->Stop();

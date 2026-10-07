@@ -2,9 +2,13 @@
 #include <chrono>
 #include <future>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
+#include <vector>
 
 #include <brpc/controller.h>
 #include <brpc/server.h>
@@ -210,6 +214,97 @@ TEST_F(TaskInvocationRpcTest, ExecutionScopeCanBeClaimedOnlyOnce)
     EXPECT_FALSE(m_tasks.AuthorizeExecution(first, first.request.input.data.size()));
     auto duplicate = m_metadata;
     EXPECT_TRUE(m_tasks.AuthorizeExecution(duplicate, duplicate.request.input.data.size()));
+}
+
+TEST(TaskScopeMonitorTest, SlowQueriesVisitRecordsBeyondFirstBatchAndRetryStop)
+{
+    PluginDirectory directory;
+    const auto pluginId = GenerateUuidV4();
+    PluginDescriptor descriptor;
+    descriptor.pluginId = "test.monitor";
+    descriptor.displayName = "退出收敛测试";
+    descriptor.version = "1.0.0";
+    descriptor.packageDigest.assign(64, 'a');
+    descriptor.limits.maxQueued = 128;
+    descriptor.operations = {{"run", {"test.input", 1}, {"test.output", 1}, PluginOperationKind::kWorkflow}};
+    ASSERT_TRUE(directory.ReplaceVerified({pluginId, "127.0.0.1:9998", descriptor, "测试"}).IsSuccess());
+    std::vector<execution_contract::ExecutionDone> calls;
+    PluginService plugins(
+        {}, directory,
+        [&calls](
+            worker::PluginTarget, execution_contract::ExecutionInvocation, worker::TimePoint,
+            execution_contract::ExecutionDone done
+        ) { calls.push_back(std::move(done)); }
+    );
+    ASSERT_TRUE(plugins.Start());
+    TaskService tasks({128}, plugins);
+    const auto nodeId = GenerateUuidV4();
+    const auto controlId = GenerateUuidV4();
+    tasks.ConfigureScopes(
+        nodeId, [controlId] { return controlId; },
+        [](execution_contract::ExecutionInvocation&) -> std::optional<ExecutionOutcome> { return std::nullopt; }
+    );
+    std::atomic<bool> drain{false};
+    std::atomic<int> cancellations{0};
+    std::mutex mutex;
+    std::set<std::string> observed;
+    tasks.ConfigureLifecycle(
+        [&](const worker::RuntimeToken&, const execution_contract::TaskScope& scope) {
+            std::this_thread::sleep_for(2ms);
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                observed.insert(scope.scopeId);
+            }
+            return std::optional<execution_contract::ExecutionState>{
+                {scope,
+                 drain ? execution_contract::ExecutionPhase::kDrained : execution_contract::ExecutionPhase::kAccepted,
+                 {},
+                 {},
+                 {}}
+            };
+        },
+        [&](const worker::RuntimeToken&, const execution_contract::TaskScope&, ExecutionCode) {
+            return ++cancellations > 1;
+        },
+        [](const execution_contract::ExecutionState&) { return true; }
+    );
+    ASSERT_TRUE(tasks.Start());
+    for (std::size_t index = 0; index < 65; ++index) {
+        const auto rootId = GenerateUuidV4();
+        execution_contract::ExecutionInvocation invocation;
+        invocation.target = {descriptor.pluginId, descriptor.version, descriptor.packageDigest};
+        invocation.request = {
+            GenerateUuidV4(), "run", {"test.input", 1, execution_contract::PayloadEncoding::kJson, {}}
+        };
+        invocation.request.scope = execution_contract::TaskScope{
+            rootId, rootId, {}, GenerateUuidV4(), controlId, nodeId, pluginId, PluginOperationKind::kWorkflow, 0
+        };
+        invocation.expectedPluginInstanceId = pluginId;
+        tasks.ExecuteAsync(std::move(invocation), worker::TimePoint::clock::now() + 10s, [](ExecutionOutcome) {});
+    }
+    EXPECT_EQ(calls.size(), 65U);
+    tasks.Close();
+    const auto deadline = worker::TimePoint::clock::now() + 2s;
+    std::size_t visited = 0;
+    while (worker::TimePoint::clock::now() < deadline) {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            visited = observed.size();
+        }
+        if (visited == 65 && cancellations.load() > 65) {
+            break;
+        }
+        std::this_thread::sleep_for(5ms);
+    }
+    EXPECT_EQ(visited, 65U);
+    EXPECT_GT(cancellations.load(), 65);
+    for (auto& done : calls) {
+        done(ExecutionOutcome::Failed(ExecutionCode::kStopping, "测试执行已退出"));
+        done = {};
+    }
+    drain = true;
+    EXPECT_TRUE(tasks.Stop());
+    plugins.Stop();
 }
 
 }  // namespace

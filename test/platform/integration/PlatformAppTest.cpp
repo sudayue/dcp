@@ -31,6 +31,39 @@ public:
     }
 };
 
+struct BlockedCompute
+{
+    std::promise<void> entered;
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    bool hasReleased = false;
+    void Release()
+    {
+        if (!hasReleased) {
+            release.set_value();
+            hasReleased = true;
+        }
+    }
+};
+class NonCooperativeEcho final : public plugin::PluginExecutor
+{
+public:
+    explicit NonCooperativeEcho(std::shared_ptr<BlockedCompute> blocked)
+        : m_blocked(std::move(blocked))
+    {
+    }
+    execution_contract::ExecutionOutcome
+    Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&) override
+    {
+        m_blocked->entered.set_value();
+        m_blocked->released.wait();
+        return execution_contract::ExecutionOutcome::Succeeded(request.input.data);
+    }
+
+private:
+    std::shared_ptr<BlockedCompute> m_blocked;
+};
+
 class PlatformAppTest : public ::testing::Test
 {
 protected:
@@ -118,6 +151,72 @@ protected:
 
     std::filesystem::path m_directory;
 };
+
+TEST_F(PlatformAppTest, FailedStopKeepsClosedComponentsAndRejectsRestartUntilActualExit)
+{
+    auto options = Options();
+    options.shutdownTimeout = 50ms;
+    PlatformApp app(options);
+    std::string error;
+    ASSERT_TRUE(app.Start(error));
+    const auto firstInstance = app.InstanceId();
+    PluginDescriptor descriptor;
+    descriptor.pluginId = "test.blocked";
+    descriptor.displayName = "实际退出测试";
+    descriptor.version = "1.0.0";
+    descriptor.packageDigest.assign(64, 'a');
+    descriptor.operations = {{"run", {"test.input", 1}, {"test.output", 1}}};
+    plugin::PluginProcessOptions process;
+    process.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+    process.advertiseEndpoint = process.listenEndpoint;
+    process.workerEndpoint = options.rpcEndpoint;
+    process.heartbeatInterval = 100ms;
+    process.executionTimeout = 0ms;
+    auto blocked = std::make_shared<BlockedCompute>();
+    plugin::PluginHostApp host(process, [descriptor, blocked](std::string&) {
+        return std::optional<plugin::LoadedPlugin>{{descriptor, std::make_unique<NonCooperativeEcho>(blocked)}};
+    });
+    struct ReleaseGate
+    {
+        std::shared_ptr<BlockedCompute> state;
+        ~ReleaseGate() { state->Release(); }
+    } release{blocked};
+    ASSERT_TRUE(host.Start(error));
+    httplib::Client http("127.0.0.1", options.httpPort);
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    bool discovered = false;
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto response = http.Get("/api/dcp/v3/plugins/test.blocked");
+        if (response && response->status == 200) {
+            discovered = true;
+            break;
+        }
+        std::this_thread::sleep_for(5ms);
+    }
+    ASSERT_TRUE(discovered);
+    httplib::Headers headers{{"DCP-Plugin-Version", "1.0.0"},   {"DCP-Package-Digest", descriptor.packageDigest},
+                             {"DCP-Operation", "run"},          {"DCP-Input-Schema", "test.input"},
+                             {"DCP-Input-Schema-Version", "1"}, {"DCP-Request-Id", "stop-test"},
+                             {"DCP-Timeout-Ms", "2000"},        {"DCP-Max-Result-Bytes", "1024"}};
+    const auto submitted = http.Post("/api/dcp/v3/plugins/test.blocked/jobs", headers, "{}", "application/json");
+    ASSERT_TRUE(submitted);
+    ASSERT_EQ(submitted->status, 202);
+    ASSERT_EQ(blocked->entered.get_future().wait_for(1s), std::future_status::ready);
+    EXPECT_FALSE(app.Stop());
+    EXPECT_FALSE(app.IsRunning());
+    EXPECT_EQ(app.InstanceId(), firstInstance);
+    EXPECT_FALSE(app.Start(error));
+    blocked->Release();
+    bool stopped = false;
+    while (std::chrono::steady_clock::now() < deadline && !stopped) {
+        stopped = app.Stop();
+    }
+    EXPECT_TRUE(stopped);
+    EXPECT_TRUE(host.Stop());
+    ASSERT_TRUE(app.Start(error));
+    EXPECT_NE(app.InstanceId(), firstInstance);
+    EXPECT_TRUE(app.Stop());
+}
 
 TEST_F(PlatformAppTest, CombinedDispatchesLocallyAndRestartsWithNewIdentity)
 {
