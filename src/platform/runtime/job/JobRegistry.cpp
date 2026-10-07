@@ -89,6 +89,18 @@ bool JobRegistry::MarkRunning(const std::string& jobId)
     const auto wallNow = m_wallClockNow();
     return m_table.MarkRunning(jobId, now, wallNow);
 }
+
+bool JobRegistry::CancelJob(const std::string& jobId)
+{
+    {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        if (!m_table.CancelJob(jobId, m_clockNow(), m_wallClockNow())) {
+            return false;
+        }
+    }
+    m_store.Release(jobId);
+    return true;
+}
 bool JobRegistry::CompleteJob(const std::string& jobId, ExecutionOutcome outcome)
 {
     std::optional<JobRecord> record;
@@ -200,7 +212,8 @@ JobResultReadResult JobRegistry::AcquireResult(const std::string& jobId)
     if (!record) {
         return JobResultFailure{JobResultCode::kNotFound, "Job 不存在或服务重启后无法识别"};
     }
-    if (record->state == JobState::kFailed || record->state == JobState::kTimedOut) {
+    if (record->state == JobState::kFailed || record->state == JobState::kTimedOut ||
+        record->state == JobState::kCancelled) {
         return JobResultFailure{JobResultCode::kFailed, record->errorMessage};
     }
     if (record->state != JobState::kSucceeded) {

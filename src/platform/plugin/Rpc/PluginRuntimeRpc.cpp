@@ -15,6 +15,7 @@
 
 #include "Identity/Uuid.h"
 #include "common/Protocol/ExecutionV4Codec.h"
+#include "plugin/Runtime/ExecutionTracker.h"
 #include "plugin/Runtime/PluginRuntime.h"
 #include "plugin/Runtime/WorkflowRuntime.h"
 
@@ -65,9 +66,9 @@ void Reject(
     std::string message
 )
 {
-    protocol::v4::WriteOutcome(
-        request ? request->request_id() : "", {}, {}, {}, ExecutionOutcome::Failed(code, std::move(message)), response
-    );
+    auto failure = ExecutionOutcome::Failed(code, std::move(message));
+    failure.ConfirmNotStarted();
+    protocol::v4::WriteOutcome(request ? request->request_id() : "", {}, {}, {}, std::move(failure), response);
 }
 
 }  // namespace
@@ -88,7 +89,8 @@ PluginRuntimeRpc::PluginRuntimeRpc(
 
 PluginRuntimeRpc::PluginRuntimeRpc(
     PluginRuntime* compute, WorkflowRuntime* workflow, PluginDescriptor descriptor, std::string instanceId,
-    std::string instanceName, PluginInstancePolicy policy, execution_contract::TaskExecutionAuthorizer authorize
+    std::string instanceName, PluginInstancePolicy policy, execution_contract::TaskExecutionAuthorizer authorize,
+    std::shared_ptr<ExecutionTracker> executions
 )
     : m_runtime(compute)
     , m_workflow(workflow)
@@ -96,6 +98,7 @@ PluginRuntimeRpc::PluginRuntimeRpc(
     , m_instanceName(std::move(instanceName))
     , m_advertisement(MakePluginAdvertisement(std::move(descriptor), policy))
     , m_authorize(std::move(authorize))
+    , m_executions(executions ? std::move(executions) : std::make_shared<ExecutionTracker>())
 {
     if (const auto error = ValidatePluginAdvertisement(m_advertisement)) {
         throw std::invalid_argument(*error);
@@ -233,6 +236,14 @@ void PluginRuntimeRpc::Execute(
         PluginExecutionBudget budget;
         budget.deadline = receivedAt + std::chrono::milliseconds(invocation->remainingTimeoutMs);
         budget.maxResultBytes = invocation->maxResultBytes;
+        if (scope) {
+            budget.executionLease = m_executions->Admit(*scope);
+            if (!budget.executionLease) {
+                Reject(request, response, ExecutionCode::kNotDispatched, "执行记录容量不足或scope重复");
+                return;
+            }
+            budget.stopRequested = [lease = budget.executionLease] { return lease->StopRequested(); };
+        }
         reply = std::make_shared<Reply>();
         reply->controller = controller;
         reply->response = response;
@@ -242,7 +253,12 @@ void PluginRuntimeRpc::Execute(
         reply->instanceId = m_instanceId;
         reply->done = guard.release();
         ownsCompletion = true;
-        auto completion = [reply](ExecutionOutcome result) { reply->Complete(std::move(result)); };
+        auto completion = [reply, lease = budget.executionLease](ExecutionOutcome result) {
+            if (lease) {
+                lease->Complete(result.Code());
+            }
+            reply->Complete(std::move(result));
+        };
         if (operation->kind == PluginOperationKind::kWorkflow) {
             m_workflow->CalculateAsync(std::move(invocation->request), std::move(budget), std::move(completion));
         } else {
@@ -265,4 +281,40 @@ void PluginRuntimeRpc::Execute(
     }
 }
 
+void PluginRuntimeRpc::CancelExecution(
+    google::protobuf::RpcController*, const execution::v4::ExecutionControlRequest* request,
+    execution::v4::ExecutionControlResponse* response, google::protobuf::Closure* done
+)
+{
+    brpc::ClosureGuard guard(done);
+    response->set_protocol_version(4);
+    const auto scope = request ? protocol::v4::ReadScope(request->scope()) : std::nullopt;
+    const auto reason = request ? protocol::v4::ReadExecutionCode(request->reason()) : std::nullopt;
+    if (!scope || !reason || request->protocol_version() != 4 || request->expected_instance_id() != m_instanceId) {
+        return;
+    }
+    const bool accepted = m_executions->Cancel(*scope, *reason);
+    response->set_accepted(accepted);
+    if (accepted && m_runtime && scope->kind == PluginOperationKind::kCompute) {
+        m_runtime->Cancel(*scope, *reason);
+    }
+}
+
+void PluginRuntimeRpc::QueryExecutionState(
+    google::protobuf::RpcController*, const execution::v4::ExecutionControlRequest* request,
+    execution::v4::ExecutionStateResponse* response, google::protobuf::Closure* done
+)
+{
+    brpc::ClosureGuard guard(done);
+    response->set_protocol_version(4);
+    const auto scope = request ? protocol::v4::ReadScope(request->scope()) : std::nullopt;
+    if (!scope || request->protocol_version() != 4 || request->expected_instance_id() != m_instanceId) {
+        return;
+    }
+    const auto state = m_executions->Find(*scope);
+    response->set_known(state.has_value());
+    if (state) {
+        protocol::v4::WriteExecutionState(*state, response->mutable_state());
+    }
+}
 }  // namespace dcp::plugin

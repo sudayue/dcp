@@ -37,7 +37,7 @@ def request(base, path, data=None, headers=None):
         return response.code, response.headers, response.read()
 
 
-def run(platform, plugin, topology):
+def run(platform, plugin, topology, verify_cancellation=False, verify_nested=False):
     digest = hashlib.sha256(plugin.read_bytes()).hexdigest()
     processes = []
     logs = []
@@ -102,11 +102,14 @@ def run(platform, plugin, topology):
                 start("execution2", platform, platform_config("execution", node2))
 
             def plugin_config(identity, endpoint, node, operations):
+                if "split_sum" in operations:
+                    operations = [*operations, "nested_sum"]
                 return {"plugin_id": identity, "compute_plugin_id": compute_id,
                     "listen_endpoint": endpoint, "advertise_endpoint": endpoint, "worker_endpoint": node,
                     "instance_name": identity, "enabled_operations": operations,
                     "max_live_sessions": 64, "max_running": 1, "heartbeat_interval_ms": 100,
                     "gate_marker": str(gate_marker), "gate_release": str(gate_release),
+                    "gate_noncooperative": verify_cancellation,
                     "execution_timeout_ms": 0, "shutdown_timeout_ms": 5000}
 
             workflow = start("workflow", plugin, plugin_config("test.m1", f"127.0.0.1:{plugin1_port}", node1,
@@ -118,7 +121,7 @@ def run(platform, plugin, topology):
                 compute_processes.append(start("compute2", plugin, plugin_config(compute_id, f"127.0.0.1:{plugin3_port}", node1, ["double"])))
 
             discovery = wait(lambda: (reply := request(base, "/api/dcp/v3/plugins/test.m1"))[0] == 200 and json.loads(reply[2]))
-            assert [op["name"] for op in discovery["releases"][0]["operations"]] == ["split_sum"]
+            assert {op["name"] for op in discovery["releases"][0]["operations"]} == {"split_sum", "nested_sum"}
             assert request(base, "/api/dcp/v2/plugins")[0] == 404, "v2 正式入口仍存在"
             headers = {"Content-Type": "application/json", "DCP-Plugin-Version": "1.0.0",
                 "DCP-Package-Digest": digest, "DCP-Operation": "split_sum", "DCP-Input-Schema": "dcp.test.numbers",
@@ -201,10 +204,40 @@ def run(platform, plugin, topology):
             assert duplicate.returncode == 0, (duplicate.stdout, duplicate.stderr)
             rejected.update(json.loads(duplicate.stdout.strip().splitlines()[-1]))
             assert all(rejected.values()), rejected
-            gate_release.touch()
-            wait(lambda: json.loads(request(base, f"/api/dcp/v3/jobs/{held_job}")[2])["state"] == "succeeded")
-            status, _, body = request(base, f"/api/dcp/v3/jobs/{held_job}/result")
-            assert status == 200 and json.loads(body)["sum"] == 1800002, body
+            if verify_cancellation:
+                status, _, body = request(base, f"/api/dcp/v3/jobs/{held_job}/cancel", b"")
+                assert status == 200 and json.loads(body)["state"] == "cancelled", body
+                status, _, body = request(base, f"/api/dcp/v3/jobs/{held_job}/cancel", b"")
+                assert status == 200 and json.loads(body)["state"] == "cancelled", body
+                assert request(base, f"/api/dcp/v3/jobs/{held_job}/result")[0] == 409
+                held_metrics = json.loads(request(base, "/api/dcp/v3/metrics")[2])["tasks"]
+                assert held_metrics["compute_invocations"] >= 1 and held_metrics["records"] >= 2, held_metrics
+                gate_release.touch()
+                wait(lambda: json.loads(request(base, "/api/dcp/v3/metrics")[2])["tasks"]["compute_invocations"] == 0)
+                assert json.loads(request(base, f"/api/dcp/v3/jobs/{held_job}")[2])["state"] == "cancelled"
+            else:
+                gate_release.touch()
+                wait(lambda: json.loads(request(base, f"/api/dcp/v3/jobs/{held_job}")[2])["state"] == "succeeded")
+                status, _, body = request(base, f"/api/dcp/v3/jobs/{held_job}/result")
+                assert status == 200 and json.loads(body)["sum"] == 1800002, body
+            if verify_nested:
+                headers.update({"DCP-Operation": "nested_sum", "DCP-Input-Schema": "dcp.test.nested"})
+                for levels in (3, 8, 9):
+                    wait(lambda: json.loads(request(base, "/api/dcp/v3/metrics")[2])["tasks"]["compute_invocations"] == 0)
+                    status, _, body = request(base, "/api/dcp/v3/plugins/test.m1/jobs",
+                        json.dumps({"levels": levels, "numbers": [1, 2, 3]}).encode(), headers)
+                    assert status == 202, body
+                    nested_job = json.loads(body)["job_id"]
+                    terminal = wait(lambda: (state := json.loads(request(base, f"/api/dcp/v3/jobs/{nested_job}")[2]))
+                        and state["state"] in ("succeeded", "failed", "timed_out") and state)
+                    if levels == 9:
+                        assert terminal["state"] == "failed", terminal
+                    else:
+                        assert terminal["state"] == "succeeded", terminal
+                        status, _, body = request(base, f"/api/dcp/v3/jobs/{nested_job}/result")
+                        nested = json.loads(body)
+                        assert status == 200 and nested["sum"] == 12 and len(nested["ancestors"]) == levels - 1, nested
+                        assert all(child["trace"]["depth"] == levels for child in nested["children"]), nested
             headers.update({"DCP-Operation": "double", "DCP-Input-Schema": "dcp.test.number"})
             status, _, body = request(base, f"/api/dcp/v3/plugins/{compute_id}/jobs", b"1", headers)
             assert status in (400, 404), "内部操作被作为根 Job 接纳"
@@ -237,5 +270,7 @@ if __name__ == "__main__":
     parser.add_argument("--platform", type=Path, required=True)
     parser.add_argument("--plugin", type=Path, required=True)
     parser.add_argument("--topology", choices=("same_instance", "cross_plugin", "remote"), required=True)
+    parser.add_argument("--verify-cancellation", action="store_true")
+    parser.add_argument("--verify-nested", action="store_true")
     args = parser.parse_args()
-    run(args.platform.resolve(), args.plugin.resolve(), args.topology)
+    run(args.platform.resolve(), args.plugin.resolve(), args.topology, args.verify_cancellation, args.verify_nested)

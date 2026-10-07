@@ -7,8 +7,10 @@
 #include <chrono>
 #include <cstddef>
 #include <functional>
+#include <memory>
 
 namespace dcp::plugin {
+class ExecutionExitLease;
 
 /** @brief 实例上限；maxRunning 为正，maxQueued 为 0 表示不排队。 */
 struct PluginExecutionLimits
@@ -27,6 +29,8 @@ struct PluginExecutionBudget
     std::size_t maxResultBytes = 64 * 1024 * 1024;
     /// 本次作用域的取消事实；只采样状态，不结束实际执行的资源寿命。
     std::function<bool()> stopRequested = {};
+    /// 真实请求资源之后才析构的退出租约；没有scope的独立消费者正常缺失。
+    std::shared_ptr<ExecutionExitLease> executionLease{};
 };
 
 }  // namespace dcp::plugin

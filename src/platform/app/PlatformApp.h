@@ -84,6 +84,7 @@ struct PlatformOptions
     WorkerServiceOptions nodes;
     MasterSessionPolicy registration;
     std::vector<TaskDependencyPolicy> taskDependencies;
+    TaskCoordinatorOptions taskLimits;
     RuntimeDbOptions projection = {"data/platform_runtime.db", "platform"};
     /// 排空前的生命周期观察点；锁外调用，不能等待本 App 的 Start/Stop。
     std::function<void()> beforeStopDrain;
@@ -110,9 +111,11 @@ public:
      * Close 后 Start 返回失败；必须先 Stop 排空再启动新一代。
      */
     void Close();
-    /** @brief 关闭准入并等待真实排空；不得从本节点的完成回调或排空观察点内等待自身。 */
-    void Stop();
-    void RunUntilAskedToQuit();
+    /** @brief 关闭准入并等待真实排空；失败保留组件与状态监听并拒绝重启，可以稍后重试。
+     * 禁止从完成回调或排空观察点等待自身；析构前必须排空，无法排空时失败退出保障阻止提前销毁。
+     */
+    bool Stop();
+    bool RunUntilAskedToQuit();
     bool IsRunning() const;
     std::string InstanceId() const;
     /** @brief combined 本地执行不经过节点间 loopback RPC；返回实际本地派发数。 */

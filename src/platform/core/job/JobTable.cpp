@@ -92,6 +92,8 @@ void JobTable::CommitTerminal(
         record.state = JobState::kSucceeded;
     } else if (outcome.Code() == ExecutionCode::kTimeout) {
         record.state = JobState::kTimedOut;
+    } else if (outcome.Code() == ExecutionCode::kCancelled) {
+        record.state = JobState::kCancelled;
     }
     record.executionCode = outcome.Code();
     record.failureStage = stage;
@@ -132,6 +134,24 @@ bool JobTable::FailPendingJob(const std::string& jobId, JobTimePoint now, JobWal
     );
     return true;
 }
+
+bool JobTable::CancelJob(const std::string& jobId, JobTimePoint now, JobWallTimePoint wallNow)
+{
+    const auto found = m_jobs.find(jobId);
+    if (found == m_jobs.end() ||
+        (found->second.state != JobState::kPending && found->second.state != JobState::kRunning &&
+         found->second.state != JobState::kPublishing)) {
+        return false;
+    }
+    CommitTerminal(
+        found->second,
+        ExecutionOutcome::Failed(
+            ExecutionCode::kCancelled, "Job已取消", {}, std::nullopt, found->second.state != JobState::kPending
+        ),
+        std::nullopt, JobFailureStage::kCancellation, now, wallNow
+    );
+    return true;
+}
 std::optional<JobRecord> JobTable::FindJob(const std::string& jobId, JobTimePoint now) const
 {
     const auto found = m_jobs.find(jobId);
@@ -157,6 +177,7 @@ JobSweepChange JobTable::Sweep(JobTimePoint now, JobWallTimePoint wallNow)
         const auto jobId = m_deadlines.begin()->second;
         const auto& record = m_jobs.at(jobId);
         change.releaseResults.push_back(jobId);
+        change.timedOutJobIds.push_back(jobId);
         CommitTerminal(
             record,
             ExecutionOutcome::Failed(

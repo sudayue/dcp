@@ -72,6 +72,9 @@ enum class ExecutionCode
     kTransportFailure,
     kInstanceMismatch,
     kInternal,
+    kCancelled,
+    kStopping,
+    kNotDispatched,
 };
 
 /** @brief 保证成功载荷与失败状态互斥的执行结果 */
@@ -91,6 +94,9 @@ public:
      * @throws std::invalid_argument 当 code 为 kSucceeded 时
      */
     static ExecutionOutcome Failed(ExecutionCode code, std::string message);
+    /** @brief 可信适配层在尚未发送执行时确认；与逻辑失败码独立，不证明任何已发送执行退出。 */
+    void ConfirmNotStarted();
+    bool WasNotStarted() const noexcept;
 
     /**
      * @brief 构造失败结果并携带有限诊断；诊断与成功结果使用独立字段
@@ -144,6 +150,7 @@ private:
     std::optional<int> m_externalCode;
     std::string m_diagnostics;
     bool m_executionMayContinue = false;
+    bool m_notStarted = false;
 };
 
 /**

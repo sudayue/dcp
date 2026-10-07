@@ -7,6 +7,8 @@ option cc_generic_services = true;
 service NodeExecutionService {
     rpc WorkerProbe(WorkerProbeRequest) returns (WorkerProbeResponse);
     rpc Execute(dcp.execution.v4.ExecuteRequest) returns (dcp.execution.v4.ExecuteResponse);
+    rpc CancelExecution(dcp.execution.v4.ExecutionControlRequest) returns (dcp.execution.v4.ExecutionControlResponse);
+    rpc QueryExecutionState(dcp.execution.v4.ExecutionControlRequest) returns (dcp.execution.v4.ExecutionStateResponse);
 }
 message WorkerProbeRequest {
     uint32 protocol_version = 10;

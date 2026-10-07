@@ -94,6 +94,12 @@ std::string_view CodeName(ExecutionCode code)
             return "instance_mismatch";
         case ExecutionCode::kInternal:
             return "internal_error";
+        case ExecutionCode::kCancelled:
+            return "cancelled";
+        case ExecutionCode::kStopping:
+            return "stopping";
+        case ExecutionCode::kNotDispatched:
+            return "not_dispatched";
     }
     return "internal_error";
 }
@@ -111,6 +117,8 @@ std::string_view StateName(JobState state)
             return "failed";
         case JobState::kTimedOut:
             return "timed_out";
+        case JobState::kCancelled:
+            return "cancelled";
     }
     return "failed";
 }
@@ -127,6 +135,8 @@ std::string_view FailureStageName(JobFailureStage stage)
             return "storage";
         case JobFailureStage::kShutdown:
             return "shutdown";
+        case JobFailureStage::kCancellation:
+            return "cancellation";
     }
     return "execution";
 }
@@ -339,8 +349,14 @@ GatewayHttpResponse HttpGateway::Handle(const GatewayHttpRequest& request)
                 return MethodNotAllowed("GET, HEAD");
             }
             const auto storage = m_resultStore.Snapshot();
+            const auto tasks = m_jobService.TaskSnapshot();
             return Reply(
-                200, {{"worker_projection",
+                200, {{"tasks",
+                       {{"root_trees", tasks.rootTrees},
+                        {"records", tasks.taskRecords},
+                        {"active_calls", tasks.activeCalls},
+                        {"compute_invocations", tasks.computeInvocations}}},
+                      {"worker_projection",
                        {{"available", m_workerService.IsProjectionAvailable()},
                         {"converged", m_workerService.IsProjectionConverged()}}},
                       {"result_store",
@@ -373,6 +389,18 @@ GatewayHttpResponse HttpGateway::Handle(const GatewayHttpRequest& request)
         }
         if (path.substr(0, kJobsPrefix.size()) == kJobsPrefix) {
             auto jobId = std::string(path.substr(kJobsPrefix.size()));
+            constexpr std::string_view kCancelSuffix = "/cancel";
+            if (jobId.size() > kCancelSuffix.size() &&
+                std::string_view(jobId).substr(jobId.size() - kCancelSuffix.size()) == kCancelSuffix) {
+                jobId.resize(jobId.size() - kCancelSuffix.size());
+                if (IsValidUuid(jobId)) {
+                    if (request.method != "POST") {
+                        return MethodNotAllowed("POST");
+                    }
+                    const auto record = m_jobService.CancelJob(jobId);
+                    return record ? Reply(200, JobJson(*record)) : Error(404, "not_found", "Job不存在");
+                }
+            }
             bool result = false;
             constexpr std::string_view kResultSuffix = "/result";
             if (jobId.size() > kResultSuffix.size() &&

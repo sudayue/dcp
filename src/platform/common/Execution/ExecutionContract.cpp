@@ -10,6 +10,18 @@
 
 namespace dcp::execution_contract {
 
+void ExecutionOutcome::ConfirmNotStarted()
+{
+    if (IsSucceeded() || m_executionMayContinue) {
+        throw std::invalid_argument("未执行证明与结果事实冲突");
+    }
+    m_notStarted = true;
+}
+bool ExecutionOutcome::WasNotStarted() const noexcept
+{
+    return m_notStarted;
+}
+
 ExecutionOutcome::ExecutionOutcome(
     ExecutionCode code, ExecutionPayload result, std::string message, std::optional<int> externalCode,
     bool executionMayContinue

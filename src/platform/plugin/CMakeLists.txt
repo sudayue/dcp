@@ -21,6 +21,7 @@ target_link_libraries(dcp_plugin_identity_resolver
 add_library(dcp_plugin_runtime STATIC
     WorkflowContext.cpp
     Runtime/PluginRuntime.cpp
+    Runtime/ExecutionTracker.cpp
     Runtime/RegistrationSession.cpp
     Runtime/RuntimeActivity.cpp
     Runtime/RuntimeAdmission.cpp
@@ -41,5 +42,5 @@ add_library(dcp_plugin_app STATIC
 target_include_directories(dcp_plugin_app PUBLIC ${PROJECT_SOURCE_DIR}/src/platform)
 target_link_libraries(dcp_plugin_app
     PUBLIC dcp_plugin_runtime
-    PRIVATE dcp_plugin_rpc dcp_plugin_identity_resolver dcp_task_client dcp::brpc dcp::config dcp::identity dcp::net dcp::log
+    PRIVATE dcp_plugin_rpc dcp_plugin_identity_resolver dcp_task_client dcp_execution_control_client dcp::brpc dcp::config dcp::identity dcp::net dcp::log
             nlohmann_json::nlohmann_json)

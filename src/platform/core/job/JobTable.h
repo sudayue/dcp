@@ -29,6 +29,7 @@ struct JobSweepChange
     std::vector<std::string> releaseResults;
     std::size_t removedRecords = 0;
     std::size_t timedOutJobs = 0;
+    std::vector<std::string> timedOutJobIds;
 };
 class JobTable
 {
@@ -49,6 +50,8 @@ public:
         std::optional<JobResultMetadata> result, JobFailureStage stage, JobTimePoint now, JobWallTimePoint wallNow
     );
     bool FailPendingJob(const std::string& jobId, JobTimePoint now, JobWallTimePoint wallNow);
+    /** @brief 仅终止非终态；Publishing也受取消约束，既有成功/失败结果保持原样。 */
+    bool CancelJob(const std::string& jobId, JobTimePoint now, JobWallTimePoint wallNow);
     std::optional<JobRecord> FindJob(const std::string& jobId, JobTimePoint now) const;
     std::size_t JobCount() const;
     /** @brief 有界清理截止任务、成功结果与墓碑；返回应释放的存储引用，不执行文件操作。 */

@@ -14,6 +14,7 @@
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
 
+#include "ExecutionTracker.h"
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
 
@@ -139,11 +140,17 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             std::shared_ptr<Impl> runtime, ExecutionRequest input, PluginExecutionBudget limits, ExecutionDone done,
             std::shared_ptr<RuntimeAdmissionLease> admitted
         )
-            : admissionLease(std::move(admitted))
+            : executionLease(limits.executionLease)
+            , admissionLease(std::move(admitted))
             , owner(std::move(runtime))
             , request(std::move(input))
             , budget(std::move(limits))
-            , completion(std::move(done))
+            , completion([done = std::move(done), lease = executionLease](ExecutionOutcome outcome) {
+                if (lease) {
+                    lease->Complete(outcome.Code());
+                }
+                done(std::move(outcome));
+            })
         {
         }
         ~Session()
@@ -186,6 +193,8 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                 code = ExecutionCode::kExecutionFailed;
             } else if (Clock::now() >= budget.deadline) {
                 code = ExecutionCode::kTimeout;
+            } else if (executionLease && executionLease->StopRequested()) {
+                code = ExecutionCode::kCancelled;
             }
             throw WorkflowTerminated{code, childExecutionMayContinue};
         }
@@ -413,6 +422,9 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                         if (StopRequested()) {
                             Terminate();
                         }
+                        if (executionLease) {
+                            executionLease->Progress({progress.stage, progress.completed, progress.total});
+                        }
                         if (owner->options.progress) {
                             owner->options.progress(request.requestId, std::move(progress));
                         }
@@ -436,10 +448,14 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             } catch (...) {
                 result = ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "工作流发生未知异常");
             }
+            if (executionLease) {
+                executionLease->Returned();
+            }
             Deliver(std::move(completion), std::move(result));
         }
 
         // 最后析构，覆盖请求和所有完成/停止捕获清理。
+        std::shared_ptr<ExecutionExitLease> executionLease;
         std::shared_ptr<RuntimeAdmissionLease> admissionLease;
         std::shared_ptr<Impl> owner;
         ExecutionRequest request;

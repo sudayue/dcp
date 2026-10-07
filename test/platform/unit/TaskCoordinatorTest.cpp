@@ -91,6 +91,14 @@ protected:
         );
         ASSERT_EQ(m_issued.size(), 1U);
     }
+    execution_contract::TaskScope IssuedScope(std::size_t index) const
+    {
+        const auto& scope = m_issued.at(index).invocation.request.scope;
+        if (!scope) {
+            throw std::logic_error("测试执行没有产生绑定scope");
+        }
+        return *scope;
+    }
     struct Issued
     {
         ExecutionInvocation invocation;
@@ -155,9 +163,120 @@ TEST_F(TaskCoordinatorTest, ExpiredShortParentCannotCreateMoreChildren)
     m_tasks->InvokeChild(std::move(child), JobTimePoint::clock::now() + 120s, [&rejected](ChildOutcome result) {
         rejected = std::move(result);
     });
-    ASSERT_TRUE(rejected);
+    if (!rejected) {
+        FAIL() << "必须返回拒绝结果";
+        return;
+    }
     EXPECT_EQ(rejected->outcome.Code(), execution_contract::ExecutionCode::kTimeout);
     EXPECT_EQ(m_issued.size(), 2U);
+}
+
+TEST_F(TaskCoordinatorTest, RootCompletionRetainsRecordsUntilExecutionAndCallbackExit)
+{
+    StartRoot();
+    const auto scope = IssuedScope(0);
+    m_tasks->FinishRoot(scope.rootTaskId);
+    EXPECT_EQ(m_tasks->Snapshot().taskRecords, 1U);
+    m_issued[0].done(ExecutionOutcome::Succeeded("完成"));
+    EXPECT_EQ(m_tasks->Snapshot().taskRecords, 1U);
+    auto oldScope = scope;
+    oldScope.pluginInstanceId = GenerateUuidV4();
+    EXPECT_FALSE(m_tasks->ReportExecutionExited(oldScope));
+    EXPECT_TRUE(m_tasks->ReportExecutionExited(scope));
+    EXPECT_EQ(m_tasks->Snapshot().taskRecords, 1U);
+    m_issued[0].done = {};
+    EXPECT_EQ(m_tasks->Snapshot().rootTrees, 0U);
+    EXPECT_EQ(m_tasks->Snapshot().taskRecords, 0U);
+}
+
+TEST_F(TaskCoordinatorTest, UnknownExecutionKeepsGlobalRecordAdmissionClosed)
+{
+    JobExecutionPort port;
+    port.execute = [this](
+                       WorkerDispatchTarget, ExecutionInvocation invocation, JobTimePoint deadline,
+                       execution_contract::ExecutionDone done
+                   ) { m_issued.push_back({std::move(invocation), deadline, std::move(done)}); };
+    m_tasks = std::make_unique<TaskCoordinator>(
+        GenerateUuidV4(), *m_nodes, std::move(port), std::vector<TaskDependencyPolicy>{},
+        TaskCoordinatorOptions{1, 1, 4}
+    );
+    StartRoot();
+    const auto scope = IssuedScope(0);
+    m_tasks->FinishRoot(scope.rootTaskId);
+    auto completion = std::move(m_issued[0].done);
+    completion(
+        ExecutionOutcome::Failed(execution_contract::ExecutionCode::kTimeout, "执行尚未退出", {}, std::nullopt, true)
+    );
+    completion = {};
+    auto next = Invocation("workflow");
+    auto rejected = m_tasks->AdmitRoot(GenerateUuidV4(), next, JobTimePoint::clock::now() + 120s);
+    if (!rejected) {
+        FAIL() << "必须返回拒绝结果";
+        return;
+    }
+    EXPECT_EQ(rejected->Code(), execution_contract::ExecutionCode::kUnavailable);
+    EXPECT_TRUE(m_tasks->ReportExecutionExited(scope));
+    EXPECT_FALSE(m_tasks->AdmitRoot(GenerateUuidV4(), next, JobTimePoint::clock::now() + 120s));
+}
+
+TEST_F(TaskCoordinatorTest, LateNotStartedProofAfterCancellationReturnsCredit)
+{
+    StartRoot();
+    auto child = Invocation("compute");
+    child.callerScope = m_issued[0].invocation.request.scope;
+    m_tasks->InvokeChild(std::move(child), JobTimePoint::clock::now() + 120s, [](ChildOutcome) {});
+    ASSERT_EQ(m_issued.size(), 2U);
+    const auto scope = IssuedScope(1);
+    ASSERT_TRUE(m_tasks->CancelRoot(scope.rootTaskId, execution_contract::ExecutionCode::kCancelled));
+    EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 1U);
+    auto rejected = ExecutionOutcome::Failed(execution_contract::ExecutionCode::kInvalidArgument, "未发送执行");
+    rejected.ConfirmNotStarted();
+    auto late = std::move(m_issued[1].done);
+    late(std::move(rejected));
+    late = {};
+    EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 0U);
+}
+
+TEST_F(TaskCoordinatorTest, ComputeCreditRemainsUntilAccurateActualExit)
+{
+    JobExecutionPort port;
+    port.execute = [this](
+                       WorkerDispatchTarget, ExecutionInvocation invocation, JobTimePoint deadline,
+                       execution_contract::ExecutionDone done
+                   ) { m_issued.push_back({std::move(invocation), deadline, std::move(done)}); };
+    m_tasks = std::make_unique<TaskCoordinator>(
+        GenerateUuidV4(), *m_nodes, std::move(port), std::vector<TaskDependencyPolicy>{},
+        TaskCoordinatorOptions{2, 8, 1}
+    );
+    StartRoot();
+    auto child = Invocation("compute");
+    child.callerScope = m_issued[0].invocation.request.scope;
+    m_tasks->InvokeChild(std::move(child), JobTimePoint::clock::now() + 120s, [](ChildOutcome) {});
+    ASSERT_EQ(m_issued.size(), 2U);
+    const auto scope = IssuedScope(1);
+    auto completed = std::move(m_issued[1].done);
+    completed(
+        ExecutionOutcome::Failed(execution_contract::ExecutionCode::kTimeout, "执行尚未退出", {}, std::nullopt, true)
+    );
+    completed = {};
+    EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 1U);
+    std::optional<ChildOutcome> rejected;
+    auto second = Invocation("compute");
+    second.callerScope = m_issued[0].invocation.request.scope;
+    m_tasks->InvokeChild(std::move(second), JobTimePoint::clock::now() + 120s, [&rejected](ChildOutcome value) {
+        rejected = std::move(value);
+    });
+    if (!rejected) {
+        FAIL() << "必须返回拒绝结果";
+        return;
+    }
+    EXPECT_EQ(rejected->outcome.Code(), execution_contract::ExecutionCode::kUnavailable);
+    auto stale = scope;
+    stale.nodeInstanceId = GenerateUuidV4();
+    EXPECT_FALSE(m_tasks->ReportExecutionExited(stale));
+    EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 1U);
+    EXPECT_TRUE(m_tasks->ReportExecutionExited(scope));
+    EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 0U);
 }
 
 }  // namespace

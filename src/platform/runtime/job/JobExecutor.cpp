@@ -1,11 +1,13 @@
 /** @brief 有界业务队列和合并唤醒驱动的 Job 派发 */
 #include "JobExecutor.h"
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <exception>
 #include <mutex>
+#include <optional>
 #include <utility>
 
 #include <bthread/bthread.h>
@@ -35,6 +37,7 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
         ExecutionDone complete;
         std::function<void()> cancel;
         std::size_t payloadBytes;
+        std::string jobId{};
     };
     struct Flight
     {
@@ -137,6 +140,31 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
         }
         if (!scheduled) {
             Close(true);
+        }
+        return true;
+    }
+
+    bool Cancel(const std::string& jobId)
+    {
+        if (jobId.empty()) {
+            return false;
+        }
+        std::optional<Task> cancelled;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            const auto found =
+                std::find_if(queue.begin(), queue.end(), [&jobId](const Task& task) { return task.jobId == jobId; });
+            if (found == queue.end()) {
+                return false;
+            }
+            queuedBytes -= found->payloadBytes;
+            cancelled.emplace(std::move(*found));
+            queue.erase(found);
+        }
+        try {
+            cancelled->cancel();
+        } catch (...) {
+            ERRLOG("排队Job取消通知异常，输入仍会释放");
         }
         return true;
     }
@@ -293,10 +321,15 @@ bool JobExecutor::Start()
     return m_impl->Start();
 }
 bool JobExecutor::TrySubmit(
-    TaskStart start, ExecutionDone complete, std::function<void()> cancel, std::size_t payloadBytes
+    TaskStart start, ExecutionDone complete, std::function<void()> cancel, std::size_t payloadBytes, std::string jobId
 )
 {
-    return m_impl->TrySubmit({std::move(start), std::move(complete), std::move(cancel), payloadBytes});
+    return m_impl->TrySubmit({std::move(start), std::move(complete), std::move(cancel), payloadBytes, std::move(jobId)}
+    );
+}
+bool JobExecutor::Cancel(const std::string& jobId)
+{
+    return m_impl->Cancel(jobId);
 }
 void JobExecutor::Close()
 {

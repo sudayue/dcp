@@ -70,7 +70,9 @@ protected:
             auto complete = std::move(m_parentDone);
             complete(ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "结束测试父任务"));
         }
-        m_tasks.Stop();
+        // 假端口的完成闭包已销毁，此处显式交付真实退出，不能用逻辑失败冒充排空。
+        EXPECT_TRUE(m_tasks.ReportExecutionState({m_scope, execution_contract::ExecutionPhase::kDrained, {}, {}, {}}));
+        EXPECT_TRUE(m_tasks.Stop());
         m_plugins.Stop();
     }
     execution_contract::ExecutionInvocation Invocation()
@@ -141,6 +143,10 @@ TEST_F(TaskInvocationRpcTest, ComputeOrChangedScopeCannotReachChildPort)
     );
     for (const bool compute : {false, true}) {
         auto invocation = Invocation();
+        if (!invocation.callerScope) {
+            FAIL() << "测试调用缺少父scope";
+            return;
+        }
         if (compute) {
             invocation.callerScope->kind = PluginOperationKind::kCompute;
         } else {

@@ -40,6 +40,16 @@ foreach(topology same_instance cross_plugin remote)
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/system/test_m1_workflow.py
             --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_m1_plugin_fixture> --topology ${topology}
         BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture MODULE platform LAYER system TIMEOUT 60)
+    dcp_add_script_test(NAME dcp_platform_cancellation_${topology}_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/system/test_m1_workflow.py
+            --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_m1_plugin_fixture> --topology ${topology}
+            --verify-cancellation
+        BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture MODULE platform LAYER system TIMEOUT 60)
+    dcp_add_script_test(NAME dcp_platform_nested_${topology}_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/system/test_m1_workflow.py
+            --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_m1_plugin_fixture> --topology ${topology}
+            --verify-nested
+        BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture MODULE platform LAYER system TIMEOUT 60)
 endforeach()
 
 dcp_add_gtest(dcp_platform_combined_lifecycle_test

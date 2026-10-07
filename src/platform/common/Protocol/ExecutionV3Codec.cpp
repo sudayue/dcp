@@ -96,6 +96,9 @@ execution::v3::ExecutionError::Code ToCode(ExecutionCode code) noexcept
             return Error::INSTANCE_MISMATCH;
         case ExecutionCode::kSucceeded:
         case ExecutionCode::kInternal:
+        case ExecutionCode::kCancelled:
+        case ExecutionCode::kStopping:
+        case ExecutionCode::kNotDispatched:
             return Error::INTERNAL;
     }
     return Error::INTERNAL;

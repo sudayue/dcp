@@ -8,6 +8,8 @@ option cc_generic_services = true;
 service PluginRuntimeService {
     rpc Probe(ProbeRequest) returns (ProbeResponse);
     rpc Execute(dcp.execution.v4.ExecuteRequest) returns (dcp.execution.v4.ExecuteResponse);
+    rpc CancelExecution(dcp.execution.v4.ExecutionControlRequest) returns (dcp.execution.v4.ExecutionControlResponse);
+    rpc QueryExecutionState(dcp.execution.v4.ExecutionControlRequest) returns (dcp.execution.v4.ExecutionStateResponse);
 }
 message ProbeRequest {
     uint32 protocol_version = 10;

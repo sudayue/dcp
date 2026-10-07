@@ -1,0 +1,54 @@
+/** @brief 混合宿主共享的准确scope状态；退出租约独立于Runtime对象。 */
+#ifndef DCP_PLUGIN_RUNTIME_EXECUTION_TRACKER_H
+#define DCP_PLUGIN_RUNTIME_EXECUTION_TRACKER_H
+
+#include <functional>
+#include <memory>
+#include <optional>
+
+#include "common/Execution/ExecutionState.h"
+
+namespace dcp::plugin {
+
+class ExecutionTracker;
+
+/** @brief 放在请求资源之前声明、最后析构；不反向拥有Runtime或App。 */
+class ExecutionExitLease final
+{
+public:
+    ~ExecutionExitLease();
+    void Returned();
+    void Complete(execution_contract::ExecutionCode code);
+    bool StopRequested() const;
+    void Progress(execution_contract::ExecutionProgress progress);
+
+private:
+    friend class ExecutionTracker;
+    ExecutionExitLease(std::shared_ptr<ExecutionTracker> owner, execution_contract::TaskScope scope);
+    std::shared_ptr<ExecutionTracker> m_owner;
+    execution_contract::TaskScope m_scope;
+};
+
+class ExecutionTracker final : public std::enable_shared_from_this<ExecutionTracker>
+{
+public:
+    explicit ExecutionTracker(std::size_t capacity = 65536);
+    ~ExecutionTracker();
+    /** @brief 准入准确scope且只准入一次；容量满或重复返回空，不覆盖旧实例。 */
+    std::shared_ptr<ExecutionExitLease> Admit(execution_contract::TaskScope scope);
+    bool Cancel(const execution_contract::TaskScope& scope, execution_contract::ExecutionCode reason);
+    std::optional<execution_contract::ExecutionState> Find(const execution_contract::TaskScope& scope) const;
+    /** @brief 装配锁外的退出报告；失败仍保留可查询的事实，不能使析构抛异常。 */
+    void SetExitReporter(std::function<void(execution_contract::ExecutionState)> reporter);
+
+private:
+    friend class ExecutionExitLease;
+    void SetPhase(const execution_contract::TaskScope& scope, execution_contract::ExecutionPhase phase);
+    void Complete(const execution_contract::TaskScope& scope, execution_contract::ExecutionCode code);
+    void Progress(const execution_contract::TaskScope& scope, execution_contract::ExecutionProgress progress);
+    struct Impl;
+    std::unique_ptr<Impl> m_impl;
+};
+
+}  // namespace dcp::plugin
+#endif  // DCP_PLUGIN_RUNTIME_EXECUTION_TRACKER_H

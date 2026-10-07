@@ -17,6 +17,7 @@
 #include <thread>
 #include <utility>
 
+#include "ExecutionTracker.h"
 #include "Log/Log.h"
 
 namespace dcp::plugin {
@@ -71,8 +72,9 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
     class RunCleanup
     {
     public:
-        explicit RunCleanup(std::shared_ptr<RunTails> state)
+        explicit RunCleanup(std::shared_ptr<RunTails> state, std::shared_ptr<ExecutionExitLease> lease)
             : m_state(std::move(state))
+            , m_lease(std::move(lease))
         {
             std::lock_guard<std::mutex> lock(m_state->mutex);
             ++m_state->live;
@@ -88,6 +90,7 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
 
     private:
         std::shared_ptr<RunTails> m_state;
+        std::shared_ptr<ExecutionExitLease> m_lease;
     };
     /** @brief 单次执行状态；所有可变状态由 Runtime 的 mutex 保护，不拥有线程或锁。
      * 完成权可先于算法返回交付；running 仍持有对象，直到执行和回调尾部全部退出。
@@ -103,10 +106,15 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
         };
         Run(ExecutionRequest request, PluginExecutionBudget budget, ExecutionDone done,
             std::shared_ptr<RuntimeAdmissionLease> admissionLease, std::shared_ptr<RunTails> tails)
-            : m_cleanup(std::move(tails))
+            : m_cleanup(std::move(tails), budget.executionLease)
             , m_admissionLease(std::move(admissionLease))
             , m_request(std::move(request))
-            , m_done(std::move(done))
+            , m_done([completion = std::move(done), lease = budget.executionLease](ExecutionOutcome outcome) {
+                if (lease) {
+                    lease->Complete(outcome.Code());
+                }
+                completion(std::move(outcome));
+            })
             , m_budget(std::move(budget))
         {
         }
@@ -401,6 +409,9 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
             const auto deadlineState = run->EvaluateDeadline(now);
             fault = state == PluginRuntimeState::kRunning && deadlineState == Run::DeadlineState::kWatchdogExpired;
             run->MarkExecutionReturned();
+            if (run->Budget().executionLease) {
+                run->Budget().executionLease->Returned();
+            }
             if (fault) {
                 state = PluginRuntimeState::kFaulted;
                 result = ExecutionOutcome::Failed(ExecutionCode::kTimeout, "执行超时，Runtime 已进入故障状态");
@@ -621,6 +632,32 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
         }
     }
 
+    bool Cancel(const execution_contract::TaskScope& scope, ExecutionCode reason)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (auto iterator = pending.begin(); iterator != pending.end(); ++iterator) {
+            const auto& run = *iterator;
+            const auto& currentScope = run->Request().scope;
+            if (currentScope && *currentScope == scope) {
+                run->ScheduleNotification(ExecutionOutcome::Failed(reason, "排队计算已取消"));
+                completingQueued.splice(completingQueued.end(), pending, iterator);
+                condition.notify_all();
+                return true;
+            }
+        }
+        for (const auto& run : running) {
+            const auto& currentScope = run->Request().scope;
+            if (currentScope && *currentScope == scope) {
+                run->ScheduleNotification(
+                    ExecutionOutcome::Failed(reason, "计算已请求取消", {}, std::nullopt, run->IsExecuting())
+                );
+                condition.notify_all();
+                return true;
+            }
+        }
+        return false;
+    }
+
     bool WaitStopped()
     {
         std::lock_guard<std::mutex> stopLock(stopMutex);
@@ -721,6 +758,11 @@ void PluginRuntime::RequestStop()
 bool PluginRuntime::WaitStopped()
 {
     return m_impl->WaitStopped();
+}
+
+bool PluginRuntime::Cancel(const execution_contract::TaskScope& scope, ExecutionCode reason)
+{
+    return m_impl->Cancel(scope, reason);
 }
 
 PluginRuntimeSnapshot PluginRuntime::Snapshot() const

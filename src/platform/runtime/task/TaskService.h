@@ -9,6 +9,7 @@
 #include <memory>
 
 #include "common/Execution/ChildInvocation.h"
+#include "common/Execution/ExecutionState.h"
 #include "core/task/TaskTypes.h"
 #include "runtime/execution/PluginService.h"
 
@@ -30,6 +31,17 @@ public:
         std::string nodeInstanceId, std::function<std::string()> controlInstanceId,
         execution_contract::TaskExecutionAuthorizer authorize
     );
+    using ExecutionQueryPort = std::function<std::optional<
+        execution_contract::ExecutionState>(const worker::RuntimeToken&, const execution_contract::TaskScope&)>;
+    using ExecutionCancelPort = std::function<
+        bool(const worker::RuntimeToken&, const execution_contract::TaskScope&, execution_contract::ExecutionCode)>;
+    using ExecutionReportPort = std::function<bool(const execution_contract::ExecutionState&)>;
+    /** @brief 启动前装配纯值状态端口；所有阻塞RPC在账本锁外执行。 */
+    void ConfigureLifecycle(ExecutionQueryPort query, ExecutionCancelPort cancel, ExecutionReportPort report);
+    bool ReportExecutionState(execution_contract::ExecutionState state);
+    std::optional<execution_contract::ExecutionState> QueryExecutionState(const execution_contract::TaskScope& scope
+    ) const;
+    bool CancelExecution(const execution_contract::TaskScope& scope, execution_contract::ExecutionCode reason);
     std::optional<execution_contract::ExecutionOutcome> ValidateCaller(const execution_contract::TaskScope& caller
     ) const;
     /** @brief 核对本机绑定并领取一次执行权，拒绝同 scope 重送；成功时缩短剩余期限。 */
@@ -38,7 +50,7 @@ public:
     );
     /** @brief 关闭计算接纳，不等待已接纳计算 */
     void Close();
-    void Stop();
+    bool Stop();
     /** @brief Permit 覆盖发起、完成通知及清理尾部；允许内联完成 */
     /** @brief 执行业务字节，不解释 JSON；deadline 为本跳到达时建立的单调时钟期限。 */
     void ExecuteAsync(

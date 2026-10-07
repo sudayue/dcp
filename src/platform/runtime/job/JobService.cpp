@@ -166,6 +166,24 @@ JobService::~JobService()
 {
     Stop();
 }
+
+std::optional<JobRecord> JobService::CancelJob(const std::string& jobId)
+{
+    if (m_jobRegistry.CancelJob(jobId)) {
+        m_executor.Cancel(jobId);
+        if (m_executionPort.cancelRoot) {
+            m_executionPort.cancelRoot(jobId, ExecutionCode::kCancelled);
+        } else if (m_executionPort.finishRoot) {
+            m_executionPort.finishRoot(jobId);
+        }
+    }
+    return m_jobRegistry.FindJob(jobId);
+}
+
+TaskCoordinatorSnapshot JobService::TaskSnapshot() const
+{
+    return m_executionPort.taskSnapshot ? m_executionPort.taskSnapshot() : TaskCoordinatorSnapshot{};
+}
 JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint deadline)
 {
     if (invocation.request.input.data.size() > m_options.maxPayloadBytes || deadline <= JobTimePoint::clock::now()) {
@@ -262,12 +280,23 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
                     );
                 },
                 [this, jobId](ExecutionOutcome outcome) {
+                    if (m_executionPort.cancelRoot &&
+                        (outcome.Code() == ExecutionCode::kTimeout || outcome.Code() == ExecutionCode::kCancelled ||
+                         outcome.Code() == ExecutionCode::kStopping)) {
+                        m_executionPort.cancelRoot(jobId, outcome.Code());
+                    }
                     if (m_executionPort.finishRoot) {
                         m_executionPort.finishRoot(jobId);
                     }
                     m_jobRegistry.CompleteJob(jobId, std::move(outcome));
                 },
-                [this, jobId] { m_jobRegistry.FailPendingJob(jobId); }, inputBytes
+                [this, jobId] {
+                    m_jobRegistry.FailPendingJob(jobId);
+                    if (m_executionPort.finishRoot) {
+                        m_executionPort.finishRoot(jobId);
+                    }
+                },
+                inputBytes, jobId
             );
         } catch (...) {
             if (m_executionPort.finishRoot) {
@@ -462,7 +491,12 @@ void* JobService::SweepRoutine(void* argument)
     while (service.m_state == State::kRunning) {
         lock.unlock();
         try {
-            service.m_jobRegistry.CleanupTerminalJobs();
+            const auto expired = service.m_jobRegistry.CleanupTerminalJobs();
+            for (const auto& id : expired.timedOutJobIds) {
+                if (service.m_executionPort.cancelRoot) {
+                    service.m_executionPort.cancelRoot(id, ExecutionCode::kTimeout);
+                }
+            }
         } catch (...) {
             ERRLOG("Job 期限清理异常");
         }

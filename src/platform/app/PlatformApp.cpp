@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <exception>
 #include <mutex>
 #include <stdexcept>
@@ -16,6 +17,7 @@
 
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
+#include "common/Protocol/ExecutionControlClient.h"
 #include "common/Protocol/SubtaskClient.h"
 #include "rpc/http/HttpGateway.h"
 #include "rpc/node/MasterControlRpc.h"
@@ -180,6 +182,27 @@ struct PlatformApp::Impl
                     return components->childProxy->AuthorizeExecution(invocation);
                 }
             );
+            auto reports = options.role == PlatformRole::kExecution
+                               ? std::make_shared<ExecutionControlClient>(
+                                     options.controlEndpoint, ExecutionControlDestination::kControl
+                                 )
+                               : nullptr;
+            current.tasks->ConfigureLifecycle(
+                [](const worker::RuntimeToken& token, const execution_contract::TaskScope& scope) {
+                    return ExecutionControlClient(token.rpcEndpoint, ExecutionControlDestination::kPlugin).Query(scope);
+                },
+                [](const worker::RuntimeToken& token, const execution_contract::TaskScope& scope,
+                   execution_contract::ExecutionCode reason) {
+                    return ExecutionControlClient(token.rpcEndpoint, ExecutionControlDestination::kPlugin)
+                        .Cancel(scope, reason);
+                },
+                [components, reports](const execution_contract::ExecutionState& state) {
+                    if (components->coordinator) {
+                        return components->coordinator->ReportExecutionState(state);
+                    }
+                    return reports && reports->Report(state);
+                }
+            );
             current.registrationRpc = std::make_unique<PluginRegistrationRpc>(
                 *current.pluginService,
                 [components](const std::string& endpoint) { return components->pluginClient->Probe(endpoint); }
@@ -228,8 +251,20 @@ struct PlatformApp::Impl
                 }
             };
             current.coordinator = std::make_unique<TaskCoordinator>(
-                current.instanceId, *current.nodes, execution, options.taskDependencies
+                current.instanceId, *current.nodes, execution, options.taskDependencies, options.taskLimits
             );
+            current.coordinator->ConfigureLifecycle([components, endpoint](
+                                                        const WorkerDispatchTarget& target,
+                                                        const execution_contract::TaskScope& scope,
+                                                        execution_contract::ExecutionCode reason
+                                                    ) {
+                if (components->tasks && target.endpoint == endpoint &&
+                    scope.nodeInstanceId == components->instanceId) {
+                    return components->tasks->CancelExecution(scope, reason);
+                }
+                return ExecutionControlClient(target.endpoint, ExecutionControlDestination::kNode)
+                    .Cancel(scope, reason);
+            });
             JobExecutionPort rootExecution;
             rootExecution.execute = [components](
                                         WorkerDispatchTarget target, execution_contract::ExecutionInvocation invocation,
@@ -244,6 +279,10 @@ struct PlatformApp::Impl
                                           JobTimePoint deadline
                                       ) { return components->coordinator->AdmitRoot(id, invocation, deadline); };
             rootExecution.finishRoot = [components](const std::string& id) { components->coordinator->FinishRoot(id); };
+            rootExecution.cancelRoot = [components](const std::string& id, execution_contract::ExecutionCode reason) {
+                components->coordinator->CancelRoot(id, reason);
+            };
+            rootExecution.taskSnapshot = [components] { return components->coordinator->Snapshot(); };
             current.dispatcher =
                 std::make_unique<JobService>(*current.jobs, *current.nodes, std::move(rootExecution), options.dispatch);
             current.gateway = std::make_unique<HttpGateway>(*current.nodes, *current.dispatcher, *current.results);
@@ -291,7 +330,16 @@ struct PlatformApp::Impl
                 }
             };
             current.childRpc = std::make_unique<TaskInvocationRpc>(
-                *current.tasks, current.instanceId, std::move(invoke), options.maxInputBytes
+                *current.tasks, current.instanceId, std::move(invoke), options.maxInputBytes,
+                [components, control = options.controlEndpoint](
+                    const execution_contract::TaskScope& scope, const std::string& requestId
+                ) {
+                    if (components->coordinator) {
+                        return components->coordinator->CancelChild(scope, requestId);
+                    }
+                    return ExecutionControlClient(control, ExecutionControlDestination::kControl)
+                        .CancelChild(scope, requestId);
+                }
             );
             if (current.rpc->AddService(current.childRpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
                 throw std::runtime_error("Platform 本机子调用服务注册失败");
@@ -367,7 +415,7 @@ struct PlatformApp::Impl
         }
     }
 
-    static void Drain(Components& current)
+    static bool Drain(Components& current)
     {
         if (current.coordinator) {
             current.coordinator->Close();
@@ -391,14 +439,17 @@ struct PlatformApp::Impl
         if (current.tasks) {
             current.tasks->Close();
         }
-        if (current.rpcStarted) {
-            current.rpc->Stop(0);
-        }
         if (current.dispatcher) {
             current.dispatcher->Stop();
         }
         if (current.tasks) {
-            current.tasks->Stop();
+            if (!current.tasks->Stop()) {
+                ERRLOG("Platform实际执行未排空，保留状态监听与组件并拒绝重启");
+                return false;
+            }
+        }
+        if (current.rpcStarted) {
+            current.rpc->Stop(0);
         }
         if (current.rpcStarted) {
             current.rpc->Join();
@@ -431,6 +482,7 @@ struct PlatformApp::Impl
             current.projection->Close();
         }
         current.rpc.reset();
+        return true;
     }
 
     PlatformOptions options;
@@ -440,6 +492,8 @@ struct PlatformApp::Impl
     bool closePending = false;  ///< Close 锁外借用组件时，Stop 必须等待借用结束再排空/释放。
     std::uint64_t generation = 0;
     std::uint64_t drainedGeneration = 0;
+    std::uint64_t completedStopGeneration = 0;
+    bool lastStopClean = true;
     std::unique_ptr<Components> components;
 };
 
@@ -450,7 +504,10 @@ PlatformApp::PlatformApp(PlatformOptions options)
 
 PlatformApp::~PlatformApp()
 {
-    Stop();
+    if (!Stop()) {
+        ERRLOG("Platform析构时仍有借用资源，以失败退出保障阻止提前销毁");
+        std::_Exit(2);
+    }
 }
 
 bool PlatformApp::Start()
@@ -531,7 +588,7 @@ bool PlatformApp::Start(std::string& error)
     return false;
 }
 
-void PlatformApp::Stop()
+bool PlatformApp::Stop()
 {
     std::unique_ptr<Impl::Components> components;
     std::uint64_t generation;
@@ -540,11 +597,11 @@ void PlatformApp::Stop()
         generation = m_impl->generation;
         if (m_impl->stopping) {
             // 等待这次 Stop 所见的旧代排空；重启抢先取得锁时也不能关闭新一代。
-            m_impl->condition.wait(lock, [this, generation] { return m_impl->drainedGeneration >= generation; });
-            return;
+            m_impl->condition.wait(lock, [this, generation] { return m_impl->completedStopGeneration >= generation; });
+            return m_impl->lastStopClean;
         }
         if (!m_impl->components) {
-            return;
+            return true;
         }
         m_impl->stopping = true;
         m_impl->condition.wait(lock, [this] { return !m_impl->closePending; });
@@ -557,20 +614,29 @@ void PlatformApp::Stop()
             WARNLOG("Platform 生命周期观察点异常，继续排空");
         }
     }
-    Impl::Drain(*components);
-    components.reset();
+    const bool clean = Impl::Drain(*components);
     std::lock_guard<std::mutex> lock(m_impl->mutex);
+    if (clean) {
+        components.reset();
+    } else {
+        m_impl->components = std::move(components);
+    }
     m_impl->stopping = false;
-    m_impl->drainedGeneration = generation;
+    if (clean) {
+        m_impl->drainedGeneration = generation;
+    }
+    m_impl->completedStopGeneration = generation;
+    m_impl->lastStopClean = clean;
     m_impl->condition.notify_all();
+    return clean;
 }
 
-void PlatformApp::RunUntilAskedToQuit()
+bool PlatformApp::RunUntilAskedToQuit()
 {
     while (IsRunning() && !brpc::IsAskedToQuit()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
-    Stop();
+    return Stop();
 }
 
 bool PlatformApp::IsRunning() const

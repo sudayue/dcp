@@ -11,6 +11,7 @@
 
 #include "common/Execution/ExecutionContract.h"
 #include "core/node/WorkerTypes.h"
+#include "core/task/TaskTypes.h"
 
 namespace dcp {
 using JobTimePoint = std::chrono::steady_clock::time_point;
@@ -23,7 +24,8 @@ enum class JobState
     kPublishing,
     kSucceeded,
     kFailed,
-    kTimedOut
+    kTimedOut,
+    kCancelled
 };
 enum class JobFailureStage
 {
@@ -31,7 +33,8 @@ enum class JobFailureStage
     kExecution,
     kDeadline,
     kStorage,
-    kShutdown
+    kShutdown,
+    kCancellation
 };
 struct JobResultMetadata
 {
@@ -85,6 +88,8 @@ struct JobExecutionPort
     )>
         admitRoot{};
     std::function<void(const std::string&)> finishRoot{};
+    std::function<void(const std::string&, execution_contract::ExecutionCode)> cancelRoot{};
+    std::function<TaskCoordinatorSnapshot()> taskSnapshot{};
 };
 }  // namespace dcp
 

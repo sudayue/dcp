@@ -1,4 +1,5 @@
 #include <csignal>
+#include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <utility>
@@ -22,7 +23,10 @@ int main(int argc, char* argv[])
             return 1;
         }
         std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
-        app.RunUntilAskedToQuit();
+        if (!app.RunUntilAskedToQuit()) {
+            std::cerr << "Platform停止期限内仍未实际排空，进程以失败状态退出\n";
+            std::_Exit(2);
+        }
         dcp::log::Shutdown();
         return 0;
     } catch (const std::exception& error) {

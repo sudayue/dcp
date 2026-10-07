@@ -4,6 +4,7 @@
 #ifndef DCP_PLUGIN_RPC_PLUGIN_RUNTIME_RPC_H
 #define DCP_PLUGIN_RPC_PLUGIN_RUNTIME_RPC_H
 
+#include <memory>
 #include <string>
 
 #include "common/Execution/ChildInvocation.h"
@@ -14,6 +15,7 @@ namespace dcp::plugin {
 
 class PluginRuntime;
 class WorkflowRuntime;
+class ExecutionTracker;
 
 /** @brief 固定描述与实例只在装配时提供；业务解析由同步执行器负责。 */
 class PluginRuntimeRpc final : public v4::PluginRuntimeService
@@ -28,7 +30,7 @@ public:
     PluginRuntimeRpc(
         PluginRuntime* compute, WorkflowRuntime* workflow, PluginDescriptor descriptor, std::string instanceId,
         std::string instanceName, PluginInstancePolicy policy,
-        execution_contract::TaskExecutionAuthorizer authorize = {}
+        execution_contract::TaskExecutionAuthorizer authorize = {}, std::shared_ptr<ExecutionTracker> executions = {}
     );
 
     void Probe(
@@ -39,6 +41,12 @@ public:
         google::protobuf::RpcController* controller, const execution::v4::ExecuteRequest* request,
         execution::v4::ExecuteResponse* response, google::protobuf::Closure* done
     ) override;
+    void
+    CancelExecution(google::protobuf::RpcController*, const execution::v4::ExecutionControlRequest*, execution::v4::ExecutionControlResponse*, google::protobuf::Closure*)
+        override;
+    void
+    QueryExecutionState(google::protobuf::RpcController*, const execution::v4::ExecutionControlRequest*, execution::v4::ExecutionStateResponse*, google::protobuf::Closure*)
+        override;
 
 private:
     PluginRuntime* m_runtime;
@@ -47,6 +55,7 @@ private:
     std::string m_instanceName;
     PluginAdvertisement m_advertisement;
     execution_contract::TaskExecutionAuthorizer m_authorize;
+    std::shared_ptr<ExecutionTracker> m_executions;
 };
 
 }  // namespace dcp::plugin

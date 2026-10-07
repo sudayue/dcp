@@ -8,6 +8,7 @@
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 
@@ -57,8 +58,24 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
             , done(std::move(completion))
         {
         }
+        ~Call()
+        {
+            done = {};
+            reservation.reset();
+            if (scope) {
+                std::lock_guard<std::mutex> lock(owner->mutex);
+                const auto found = owner->scopes.find(scope->scopeId);
+                if (found != owner->scopes.end() && found->second.scope == *scope) {
+                    found->second.transportDrained = true;
+                    owner->condition.notify_all();
+                }
+            }
+        }
         void Complete(ExecutionOutcome result)
         {
+            if (!executionSent && !result.IsSucceeded() && !result.ExecutionMayContinue()) {
+                result.ConfirmNotStarted();
+            }
             ExecutionDone completion;
             {
                 std::lock_guard<std::mutex> lock(mutex);
@@ -71,7 +88,13 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
                 std::lock_guard<std::mutex> lock(owner->mutex);
                 const auto found = owner->scopes.find(scope->scopeId);
                 if (found != owner->scopes.end() && found->second.scope == *scope) {
-                    owner->scopes.erase(found);
+                    found->second.logicalClosed = true;
+                    if (!found->second.terminalCode) {
+                        found->second.terminalCode = result.Code();
+                    }
+                    if (result.WasNotStarted()) {
+                        found->second.phase = execution_contract::ExecutionPhase::kDrained;
+                    }
                 }
             }
             try {
@@ -84,14 +107,16 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
         Permit permit;
         std::shared_ptr<Impl> owner;
         std::optional<execution_contract::TaskScope> scope;
-        std::optional<PluginReservation> reservation;
+        std::shared_ptr<PluginReservation> reservation;
         ExecutionDone done;
         std::mutex mutex;
+        bool executionSent = false;
     };
 
     Impl(TaskServiceOptions options, PluginService& service)
         : plugins(service)
         , admission(options.maxTasks)
+        , limits(options)
     {
     }
 
@@ -134,7 +159,8 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
                 );
                 return;
             }
-            const auto& reserved = call->reservation.emplace(std::move(*reservation));
+            call->reservation = std::make_shared<PluginReservation>(std::move(*reservation));
+            const auto& reserved = *call->reservation;
             const auto* operation = FindPluginOperation(reserved.Target().descriptor, invocation.request.operation);
             if (!operation || invocation.callerScope) {
                 call->Complete(ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行操作或调用封装非法"));
@@ -179,7 +205,10 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
                 bool registered;
                 {
                     std::lock_guard<std::mutex> lock(mutex);
+                    const bool compute = scope.kind == PluginOperationKind::kCompute;
                     registered = admission.State() == TaskServiceState::kRunning &&
+                                 scopes.size() < limits.maxScopeRecords &&
+                                 (!compute || computeInvocations < limits.maxComputeTasks) &&
                                  scopes
                                      .emplace(
                                          scope.scopeId,
@@ -196,6 +225,12 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
                                      .second;
                     if (registered) {
                         call->scope = scope;
+                        auto& record = scopes.at(scope.scopeId);
+                        record.reservation = call->reservation;
+                        record.computeCredit = compute;
+                        if (compute) {
+                            ++computeInvocations;
+                        }
                     }
                 }
                 if (!registered) {
@@ -204,6 +239,7 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
                     return;
                 }
             }
+            call->executionSent = true;
             plugins.ExecuteAsync(reserved.Target(), std::move(invocation), deadline, [call](ExecutionOutcome outcome) {
                 call->Complete(std::move(outcome));
             });
@@ -220,16 +256,50 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
 
     void Close()
     {
-        std::lock_guard<std::mutex> lock(mutex);
-        admission.BeginStop();
+        std::vector<std::pair<worker::RuntimeToken, execution_contract::TaskScope>> cancelling;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            admission.BeginStop();
+            for (auto& [id, record] : scopes) {
+                (void)id;
+                record.logicalClosed = true;
+                if (record.phase != execution_contract::ExecutionPhase::kDrained) {
+                    record.stopReason = ExecutionCode::kStopping;
+                    cancelling.emplace_back(record.token, record.scope);
+                }
+            }
+        }
+        for (const auto& [token, scope] : cancelling) {
+            if (cancel) {
+                cancel(token, scope, ExecutionCode::kStopping);
+            }
+        }
     }
 
-    void Stop()
+    bool Stop()
     {
+        Close();
         std::unique_lock<std::mutex> lock(mutex);
-        admission.BeginStop();
-        condition.wait(lock, [this] { return admission.IsDrained(); });
-        admission.FinishStop();
+        const bool clean = condition.wait_for(lock, limits.shutdownTimeout, [this] {
+            return admission.IsDrained() && std::all_of(scopes.begin(), scopes.end(), [](const auto& entry) {
+                       return entry.second.phase == execution_contract::ExecutionPhase::kDrained &&
+                              entry.second.transportDrained;
+                   });
+        });
+        if (!clean) {
+            return false;
+        }
+        monitorStopped = true;
+        condition.notify_all();
+        lock.unlock();
+        if (monitor.joinable()) {
+            monitor.join();
+        }
+        if (clean) {
+            lock.lock();
+            admission.FinishStop();
+        }
+        return clean;
     }
 
     PluginService& plugins;
@@ -243,7 +313,93 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
         std::size_t inputBytes;
         std::size_t maxResultBytes;
         bool executionClaimed = false;
+        bool logicalClosed = false;
+        bool transportDrained = false;
+        bool computeCredit = false;
+        execution_contract::ExecutionPhase phase = execution_contract::ExecutionPhase::kAccepted;
+        std::optional<ExecutionCode> terminalCode = std::nullopt;
+        std::optional<ExecutionCode> stopReason = std::nullopt;
+        std::optional<execution_contract::ExecutionProgress> progress = std::nullopt;
+        std::shared_ptr<PluginReservation> reservation{};
+        worker::TimePoint lastChecked = worker::TimePoint::min();
+
+        execution_contract::ExecutionState State() const
+        {
+            auto visiblePhase = phase;
+            if (phase == execution_contract::ExecutionPhase::kDrained && !transportDrained) {
+                visiblePhase = execution_contract::ExecutionPhase::kReturned;
+            }
+            return {scope, visiblePhase, terminalCode, stopReason, progress};
+        }
     };
+    void Monitor()
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        while (!monitorStopped) {
+            std::vector<LocalScope> pending;
+            const auto now = worker::TimePoint::clock::now();
+            for (auto& [id, record] : scopes) {
+                (void)id;
+                if (pending.size() >= 64) {
+                    break;
+                }
+                if (record.lastChecked + std::chrono::milliseconds(20) <= now) {
+                    record.lastChecked = now;
+                    pending.push_back(record);
+                }
+            }
+            lock.unlock();
+            for (auto& record : pending) {
+                if (record.phase != execution_contract::ExecutionPhase::kDrained && query &&
+                    plugins.IsCurrent(record.token)) {
+                    const auto observed = query(record.token, record.scope);
+                    if (observed) {
+                        lock.lock();
+                        const auto current = scopes.find(record.scope.scopeId);
+                        if (current != scopes.end() && current->second.scope == observed->scope) {
+                            current->second.phase = std::max(current->second.phase, observed->phase);
+                            current->second.progress = observed->progress;
+                            if (!current->second.terminalCode) {
+                                current->second.terminalCode = observed->terminalCode;
+                            }
+                            record = current->second;
+                        }
+                        lock.unlock();
+                    }
+                }
+                auto state = record.State();
+                if (state.phase == execution_contract::ExecutionPhase::kDrained) {
+                    std::shared_ptr<PluginReservation> releasing;
+                    lock.lock();
+                    const auto current = scopes.find(state.scope.scopeId);
+                    if (current != scopes.end() && current->second.scope == state.scope &&
+                        current->second.transportDrained) {
+                        if (current->second.computeCredit) {
+                            --computeInvocations;
+                            current->second.computeCredit = false;
+                        }
+                        releasing = std::move(current->second.reservation);
+                    }
+                    lock.unlock();
+                }
+                const bool delivered = report && report(state);
+                if (delivered && state.phase == execution_contract::ExecutionPhase::kDrained) {
+                    std::shared_ptr<PluginReservation> releasing;
+                    lock.lock();
+                    const auto current = scopes.find(state.scope.scopeId);
+                    if (current != scopes.end() && current->second.scope == state.scope &&
+                        current->second.transportDrained) {
+                        releasing = std::move(current->second.reservation);
+                        scopes.erase(current);
+                        condition.notify_all();
+                    }
+                    lock.unlock();
+                }
+            }
+            lock.lock();
+            condition.wait_for(lock, std::chrono::milliseconds(10));
+        }
+    }
     std::string nodeInstanceId;
     std::function<std::string()> controlInstanceId;
     execution_contract::TaskExecutionAuthorizer authorize;
@@ -251,6 +407,13 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
     mutable std::mutex mutex;
     std::condition_variable condition;
     TaskAdmission admission;
+    TaskServiceOptions limits;
+    std::size_t computeInvocations = 0;
+    ExecutionQueryPort query;
+    ExecutionCancelPort cancel;
+    ExecutionReportPort report;
+    std::thread monitor;
+    bool monitorStopped = false;
 };
 
 TaskService::TaskService(TaskServiceOptions options, PluginService& plugins)
@@ -259,7 +422,16 @@ TaskService::TaskService(TaskServiceOptions options, PluginService& plugins)
 }
 TaskService::~TaskService()
 {
-    Stop();
+    if (!Stop()) {
+        {
+            std::lock_guard<std::mutex> lock(m_impl->mutex);
+            m_impl->monitorStopped = true;
+            m_impl->condition.notify_all();
+        }
+        if (m_impl->monitor.joinable()) {
+            m_impl->monitor.join();
+        }
+    }
 }
 
 void TaskService::ConfigureScopes(
@@ -283,7 +455,8 @@ std::optional<ExecutionOutcome> TaskService::ValidateCaller(const execution_cont
         std::lock_guard<std::mutex> lock(m_impl->mutex);
         const auto found = m_impl->scopes.find(caller.scopeId);
         if (m_impl->admission.State() != TaskServiceState::kRunning || found == m_impl->scopes.end() ||
-            !(found->second.scope == caller) || caller.kind != PluginOperationKind::kWorkflow) {
+            !(found->second.scope == caller) || found->second.logicalClosed || found->second.stopReason ||
+            caller.kind != PluginOperationKind::kWorkflow) {
             return ExecutionOutcome::Failed(
                 ExecutionCode::kInvalidArgument, "本机父 scope 未登记、已关闭或不是 Workflow"
             );
@@ -313,7 +486,7 @@ std::optional<ExecutionOutcome> TaskService::AuthorizeExecution(
         std::lock_guard<std::mutex> lock(m_impl->mutex);
         const auto found = m_impl->scopes.find(scope.scopeId);
         if (m_impl->admission.State() != TaskServiceState::kRunning || found == m_impl->scopes.end() ||
-            !(found->second.scope == scope)) {
+            !(found->second.scope == scope) || found->second.logicalClosed || found->second.stopReason) {
             return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "插件执行 scope 没有本机控制登记");
         }
         binding = found->second;
@@ -338,7 +511,8 @@ std::optional<ExecutionOutcome> TaskService::AuthorizeExecution(
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     const auto current = m_impl->scopes.find(scope.scopeId);
     if (m_impl->admission.State() != TaskServiceState::kRunning || current == m_impl->scopes.end() ||
-        !(current->second.scope == scope) || current->second.executionClaimed) {
+        !(current->second.scope == scope) || current->second.logicalClosed || current->second.stopReason ||
+        current->second.executionClaimed) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行 scope 已关闭或执行权已领取");
     }
     const auto remaining =
@@ -354,16 +528,102 @@ std::optional<ExecutionOutcome> TaskService::AuthorizeExecution(
 bool TaskService::Start()
 {
     std::lock_guard<std::mutex> lock(m_impl->mutex);
-    return m_impl->admission.Start();
+    if (!m_impl->admission.Start()) {
+        return false;
+    }
+    if (m_impl->report && !m_impl->monitor.joinable()) {
+        m_impl->monitorStopped = false;
+        m_impl->monitor = std::thread([impl = m_impl] { impl->Monitor(); });
+    }
+    return true;
+}
+
+void TaskService::ConfigureLifecycle(ExecutionQueryPort query, ExecutionCancelPort cancel, ExecutionReportPort report)
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    if (m_impl->admission.State() != TaskServiceState::kCreated) {
+        throw std::logic_error("执行状态端口必须在启动前装配");
+    }
+    m_impl->query = std::move(query);
+    m_impl->cancel = std::move(cancel);
+    m_impl->report = std::move(report);
+}
+
+bool TaskService::ReportExecutionState(execution_contract::ExecutionState state)
+{
+    std::shared_ptr<PluginReservation> releasing;
+    std::unique_lock<std::mutex> lock(m_impl->mutex);
+    const auto found = m_impl->scopes.find(state.scope.scopeId);
+    if (found == m_impl->scopes.end() || !(found->second.scope == state.scope)) {
+        return false;
+    }
+    auto& record = found->second;
+    record.phase = std::max(record.phase, state.phase);
+    if (!record.terminalCode) {
+        record.terminalCode = state.terminalCode;
+    }
+    record.progress = std::move(state.progress);
+    record.lastChecked = worker::TimePoint::min();
+    if (record.phase == execution_contract::ExecutionPhase::kDrained && record.transportDrained) {
+        if (record.computeCredit) {
+            --m_impl->computeInvocations;
+            record.computeCredit = false;
+        }
+        releasing = std::move(record.reservation);
+    }
+    m_impl->condition.notify_all();
+    lock.unlock();
+    return true;
+}
+
+std::optional<execution_contract::ExecutionState> TaskService::QueryExecutionState(
+    const execution_contract::TaskScope& scope
+) const
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    const auto found = m_impl->scopes.find(scope.scopeId);
+    if (found == m_impl->scopes.end() || !(found->second.scope == scope)) {
+        return std::nullopt;
+    }
+    return found->second.State();
+}
+
+bool TaskService::CancelExecution(const execution_contract::TaskScope& scope, ExecutionCode reason)
+{
+    if (reason != ExecutionCode::kCancelled && reason != ExecutionCode::kTimeout &&
+        reason != ExecutionCode::kStopping) {
+        return false;
+    }
+    worker::RuntimeToken token;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        const auto found = m_impl->scopes.find(scope.scopeId);
+        if (found == m_impl->scopes.end() || !(found->second.scope == scope)) {
+            return false;
+        }
+        auto& record = found->second;
+        if (record.phase == execution_contract::ExecutionPhase::kDrained) {
+            return true;
+        }
+        if (!record.stopReason) {
+            record.stopReason = reason;
+        }
+        record.logicalClosed = true;
+        token = record.token;
+    }
+    if (m_impl->cancel) {
+        m_impl->cancel(token, scope, reason);
+    }
+    return true;
 }
 
 void TaskService::Close()
 {
     m_impl->Close();
 }
-void TaskService::Stop()
+bool TaskService::Stop()
 {
-    m_impl->Stop();
+    return m_impl->Stop();
 }
 
 void TaskService::ExecuteAsync(

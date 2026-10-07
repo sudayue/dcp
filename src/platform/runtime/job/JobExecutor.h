@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <string>
 
 #include "JobOptions.h"
 #include "common/Execution/ExecutionContract.h"
@@ -26,8 +27,10 @@ public:
     /** @brief 接纳有界任务；失败不入队，接纳后的启动异常交付 complete */
     bool TrySubmit(
         TaskStart start, execution_contract::ExecutionDone complete, std::function<void()> cancel,
-        std::size_t payloadBytes
+        std::size_t payloadBytes, std::string jobId = {}
     );
+    /** @brief 撤销指定未派发Job并锁外释放输入；已经派发返回false，实际执行由任务树取消。 */
+    bool Cancel(const std::string& jobId);
     /** @brief 关闭准入及新派发，在锁外取消排队项，不等待在途 RPC */
     void Close();
     /** @brief 排空完成尾部和派发设施；不得在自身启动或完成函数中调用 */

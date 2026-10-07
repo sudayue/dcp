@@ -30,6 +30,6 @@ target_link_libraries(dcp_platform_rpc PUBLIC dcp_platform_core dcp_protocol_nod
 
 add_library(dcp_platform_app STATIC app/PlatformApp.cpp app/PlatformConfig.cpp)
 target_link_libraries(dcp_platform_app PUBLIC dcp_platform_core
-    PRIVATE dcp_platform_runtime dcp_platform_rpc dcp_task_client dcp::brpc dcp::config dcp::identity dcp::net dcp::log)
+    PRIVATE dcp_platform_runtime dcp_platform_rpc dcp_task_client dcp_execution_control_client dcp::brpc dcp::config dcp::identity dcp::net dcp::log)
 add_executable(dcp_platform app/PlatformMain.cpp)
 target_link_libraries(dcp_platform PRIVATE dcp_platform_app dcp::config dcp::log dcp::brpc)

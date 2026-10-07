@@ -15,9 +15,11 @@
 
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
+#include "common/Protocol/ExecutionControlClient.h"
 #include "common/Protocol/SubtaskClient.h"
 #include "plugin/Rpc/PluginRegistrationClient.h"
 #include "plugin/Rpc/PluginRuntimeRpc.h"
+#include "plugin/Runtime/ExecutionTracker.h"
 #include "plugin/Runtime/PluginRuntime.h"
 #include "plugin/Runtime/RegistrationSession.h"
 #include "plugin/Runtime/WorkflowRuntime.h"
@@ -73,6 +75,7 @@ struct PluginHostApp::Impl
         std::unique_ptr<PluginRuntime> runtime;
         std::unique_ptr<WorkflowRuntime> workflow;
         std::shared_ptr<SubtaskClient> subtasks;
+        std::shared_ptr<ExecutionTracker> executions;
         std::unique_ptr<PluginRuntimeRpc> rpc;
         std::unique_ptr<RegistrationSession> registration;
         std::unique_ptr<brpc::Server> server;
@@ -138,6 +141,15 @@ struct PluginHostApp::Impl
         if (!options.workerEndpoint.empty()) {
             built.subtasks = std::make_shared<SubtaskClient>(options.workerEndpoint, TaskRpcDestination::kLocalNode);
         }
+        built.executions = std::make_shared<ExecutionTracker>();
+        if (!options.workerEndpoint.empty()) {
+            auto reports = std::make_shared<ExecutionControlClient>(
+                options.workerEndpoint, ExecutionControlDestination::kLocalTask
+            );
+            built.executions->SetExitReporter([reports](execution_contract::ExecutionState state) {
+                reports->Report(state);
+            });
+        }
         if (loaded->executor) {
             built.runtime = std::make_unique<PluginRuntime>(std::move(loaded->executor), std::move(execution));
         }
@@ -179,7 +191,7 @@ struct PluginHostApp::Impl
         }
         built.rpc = std::make_unique<PluginRuntimeRpc>(
             built.runtime.get(), built.workflow.get(), status.descriptor, status.instanceId, status.instanceName,
-            status.policy, std::move(authorize)
+            status.policy, std::move(authorize), built.executions
         );
         built.server = std::make_unique<brpc::Server>();
         if (built.server->AddService(built.rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
@@ -223,9 +235,6 @@ struct PluginHostApp::Impl
     /** @brief 调用期间不持有 App 锁；Runtime 的完成回调可查询 App。 */
     static bool Close(Components& closing)
     {
-        if (closing.serverStarted) {
-            closing.server->Stop(0);
-        }
         if (closing.runtime) {
             closing.runtime->RequestStop();
         }
@@ -234,6 +243,17 @@ struct PluginHostApp::Impl
         }
         if (closing.subtasks) {
             closing.subtasks->Close();
+        }
+        bool clean = true;
+        if (closing.workflow) {
+            clean = closing.workflow->WaitStopped();
+        }
+        if (closing.runtime) {
+            clean = closing.runtime->WaitStopped() && clean;
+        }
+        // 状态/退出监听保留到真实排空检查之后；新的业务接纳已由Runtime关闭。
+        if (closing.serverStarted) {
+            closing.server->Stop(0);
         }
         if (closing.registration) {
             closing.registration->Stop();
@@ -245,13 +265,10 @@ struct PluginHostApp::Impl
         closing.serverStarted = false;
         closing.server.reset();
         closing.rpc.reset();
-        bool clean = true;
         if (closing.workflow) {
-            clean = closing.workflow->WaitStopped();
             closing.workflow.reset();
         }
         if (closing.runtime) {
-            clean = closing.runtime->WaitStopped() && clean;
             closing.runtime.reset();
         }
         if (closing.subtasks) {

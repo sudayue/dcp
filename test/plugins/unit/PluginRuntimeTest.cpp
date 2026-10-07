@@ -19,6 +19,7 @@
 
 #include "../../support/AsyncExecution.h"
 #include "../../support/PluginRequest.h"
+#include "plugin/Runtime/ExecutionTracker.h"
 #include "plugin/Runtime/PluginRuntime.h"
 
 namespace dcp::plugin {
@@ -105,6 +106,60 @@ std::future<ExecutionOutcome> StartCalculate(PluginRuntime& runtime, std::string
 ExecutionOutcome Calculate(PluginRuntime& runtime, std::string data)
 {
     return StartCalculate(runtime, std::move(data)).get();
+}
+
+TEST(PluginRuntimeTest, CancelledNonCooperatingExecutionRetainsSlotAndExitLease)
+{
+    auto executor = std::make_unique<FakeExecutor>();
+    auto* observer = executor.get();
+    observer->Block();
+    PluginRuntime runtime(std::move(executor), MakeOptions(1, 1, std::chrono::milliseconds::zero()));
+    auto tracker = std::make_shared<ExecutionTracker>();
+    const execution_contract::TaskScope scope{
+        "root", "root", {}, "scope", "control", "node", "plugin-instance", PluginOperationKind::kCompute, 0
+    };
+    auto request = test::MakePluginRequest("{}");
+    request.scope = scope;
+    PluginExecutionBudget budget;
+    budget.executionLease = tracker->Admit(scope);
+    budget.stopRequested = [tracker, scope] {
+        const auto state = tracker->Find(scope);
+        return !state || state->stopReason.has_value();
+    };
+    std::promise<ExecutionOutcome> completed;
+    auto future = completed.get_future();
+    runtime.CalculateAsync(std::move(request), std::move(budget), [&completed](ExecutionOutcome value) {
+        completed.set_value(std::move(value));
+    });
+    const bool entered = observer->WaitEntered();
+    if (!entered) {
+        observer->Release();
+    }
+    ASSERT_TRUE(entered);
+    EXPECT_TRUE(tracker->Cancel(scope, ExecutionCode::kCancelled));
+    EXPECT_TRUE(runtime.Cancel(scope, ExecutionCode::kCancelled));
+    const auto ready = future.wait_for(std::chrono::seconds(1));
+    if (ready != std::future_status::ready) {
+        observer->Release();
+    }
+    ASSERT_EQ(ready, std::future_status::ready);
+    EXPECT_EQ(future.get().Code(), ExecutionCode::kCancelled);
+    const auto held = tracker->Find(scope);
+    EXPECT_TRUE(held.has_value());
+    if (held) {
+        EXPECT_EQ(held->phase, execution_contract::ExecutionPhase::kAccepted);
+    }
+    EXPECT_EQ(runtime.Snapshot().running, 1U);
+    observer->Release();
+    runtime.RequestStop();
+    EXPECT_TRUE(runtime.WaitStopped());
+    const auto exited = tracker->Find(scope);
+    if (!exited) {
+        FAIL() << "缺少准确退出状态";
+        return;
+    }
+    EXPECT_EQ(exited->phase, execution_contract::ExecutionPhase::kDrained);
+    EXPECT_EQ(exited->terminalCode, ExecutionCode::kCancelled);
 }
 
 TEST(PluginRuntimeDeathTest, ThrowingStopQueryReturnsFailureWithoutTerminatingOrLeakingActivity)

@@ -65,6 +65,33 @@ TEST(JobExecutorTest, QueueFullRejectsAndStopCancelsQueuedTask)
     EXPECT_FALSE(executor.TrySubmit(Succeed(), IgnoreResult(), [] {}, 0));
 }
 
+TEST(JobExecutorTest, CancellingOneQueuedJobReleasesItsInputWithoutWaitingForRunningJob)
+{
+    JobExecutor executor({1, 4, 1000});
+    ASSERT_TRUE(executor.Start());
+    Pending running;
+    ASSERT_TRUE(executor.TrySubmit(running.Start(), IgnoreResult(), [] {}, 0, "running"));
+    auto done = running.Wait();
+    auto input = std::make_shared<int>(42);
+    const std::weak_ptr<int> retained = input;
+    std::atomic<int> cancelled{0};
+    ASSERT_TRUE(executor.TrySubmit(
+        [input](ExecutionDone) { ADD_FAILURE() << "取消项不得派发"; }, IgnoreResult(), [&cancelled] { ++cancelled; },
+        600, "cancelled"
+    ));
+    input.reset();
+    ASSERT_FALSE(retained.expired());
+    EXPECT_TRUE(executor.Cancel("cancelled"));
+    EXPECT_EQ(executor.QueuedPayloadBytes(), 0U);
+    EXPECT_EQ(executor.InflightTaskCount(), 1U);
+    EXPECT_EQ(cancelled.load(), 1);
+    EXPECT_TRUE(retained.expired());
+    EXPECT_FALSE(executor.Cancel("cancelled"));
+    EXPECT_FALSE(executor.Cancel("running"));
+    Finish(done);
+    executor.Stop();
+}
+
 TEST(JobExecutorTest, RejectsQueuedBytesWithoutOverflowAndReleasesOnDequeue)
 {
     JobExecutor executor({1, 8, 1000});

@@ -11,6 +11,7 @@
 #include <string_view>
 
 #include "common/Execution/ExecutionContract.h"
+#include "common/Execution/ExecutionState.h"
 #include "common/Plugin/PluginDescriptor.h"
 #include "common_v4.pb.h"
 #include "execution_v4.pb.h"
@@ -20,6 +21,13 @@ namespace dcp::protocol::v4 {
 constexpr std::uint32_t kExecutionProtocolVersion = 4;
 constexpr std::size_t kMaxDiagnosticBytes = 64 * 1024;
 constexpr std::size_t kMaxMessageBytes = 4096;
+
+void WriteScope(const execution_contract::TaskScope& scope, execution::v4::TaskScope* output);
+std::optional<execution_contract::TaskScope> ReadScope(const execution::v4::TaskScope& input);
+execution::v4::ExecutionError::Code WriteExecutionCode(execution_contract::ExecutionCode code);
+std::optional<execution_contract::ExecutionCode> ReadExecutionCode(execution::v4::ExecutionError::Code code);
+void WriteExecutionState(const execution_contract::ExecutionState& state, execution::v4::ExecutionState* output);
+std::optional<execution_contract::ExecutionState> ReadExecutionState(const execution::v4::ExecutionState& input);
 
 /** @brief 写入已校验的插件描述；调用方保有描述，生成消息拥有自己的字段。 */
 void WriteDescriptor(const PluginDescriptor& descriptor, common::v4::PluginDescriptor* output);

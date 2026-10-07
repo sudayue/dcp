@@ -164,11 +164,12 @@ void Authorize(
 
 TaskInvocationRpc::TaskInvocationRpc(
     TaskService& tasks, std::string nodeInstanceId, execution_contract::ChildInvokePort invoke,
-    std::size_t maxInputBytes
+    std::size_t maxInputBytes, std::function<bool(const execution_contract::TaskScope&, const std::string&)> cancelChild
 )
     : m_tasks(tasks)
     , m_nodeInstanceId(std::move(nodeInstanceId))
     , m_invoke(std::move(invoke))
+    , m_cancelChild(std::move(cancelChild))
     , m_maxInputBytes(maxInputBytes)
 {
 }
@@ -229,5 +230,61 @@ void TaskControlRpc::AuthorizeExecution(
             return m_tasks.AuthorizeExecution(metadata, inputBytes);
         }
     );
+}
+void TaskInvocationRpc::ReportExecutionState(
+    google::protobuf::RpcController*, const execution::v4::ExecutionStateReport* request,
+    execution::v4::ExecutionControlResponse* response, google::protobuf::Closure* done
+)
+{
+    brpc::ClosureGuard guard(done);
+    response->set_protocol_version(4);
+    const auto state = request ? protocol::v4::ReadExecutionState(request->state()) : std::nullopt;
+    if (!state || request->protocol_version() != 4 || request->expected_instance_id() != m_nodeInstanceId) {
+        return;
+    }
+    response->set_accepted(m_tasks.ReportExecutionState(*state));
+}
+
+void TaskControlRpc::ReportExecutionState(
+    google::protobuf::RpcController*, const execution::v4::ExecutionStateReport* request,
+    execution::v4::ExecutionControlResponse* response, google::protobuf::Closure* done
+)
+{
+    brpc::ClosureGuard guard(done);
+    response->set_protocol_version(4);
+    const auto state = request ? protocol::v4::ReadExecutionState(request->state()) : std::nullopt;
+    if (!state || request->protocol_version() != 4 || request->expected_instance_id() != m_controlInstanceId) {
+        return;
+    }
+    response->set_accepted(m_tasks.ReportExecutionState(*state));
+}
+
+void TaskInvocationRpc::CancelChild(
+    google::protobuf::RpcController*, const task::v4::CancelChildRequest* request,
+    execution::v4::ExecutionControlResponse* response, google::protobuf::Closure* done
+)
+{
+    brpc::ClosureGuard guard(done);
+    response->set_protocol_version(4);
+    const auto scope = request ? protocol::v4::ReadScope(request->caller_scope()) : std::nullopt;
+    if (!scope || request->protocol_version() != 4 || request->expected_instance_id() != m_nodeInstanceId ||
+        m_tasks.ValidateCaller(*scope) || !m_cancelChild) {
+        return;
+    }
+    response->set_accepted(m_cancelChild(*scope, request->child_request_id()));
+}
+
+void TaskControlRpc::CancelChild(
+    google::protobuf::RpcController*, const task::v4::CancelChildRequest* request,
+    execution::v4::ExecutionControlResponse* response, google::protobuf::Closure* done
+)
+{
+    brpc::ClosureGuard guard(done);
+    response->set_protocol_version(4);
+    const auto scope = request ? protocol::v4::ReadScope(request->caller_scope()) : std::nullopt;
+    if (!scope || request->protocol_version() != 4 || request->expected_instance_id() != m_controlInstanceId) {
+        return;
+    }
+    response->set_accepted(m_tasks.CancelChild(*scope, request->child_request_id()));
 }
 }  // namespace dcp

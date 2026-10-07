@@ -117,6 +117,10 @@ endif()
 add_library(dcp_task_client STATIC Protocol/SubtaskClient.cpp)
 target_link_libraries(dcp_task_client PUBLIC dcp::execution_contract
     PRIVATE dcp_protocol_task_v4 dcp_execution_v4_codec dcp::brpc dcp::identity dcp::net dcp::log)
+target_link_libraries(dcp_task_client PRIVATE dcp_execution_control_client)
+add_library(dcp_execution_control_client STATIC Protocol/ExecutionControlClient.cpp)
+target_link_libraries(dcp_execution_control_client PUBLIC dcp::execution_contract
+    PRIVATE dcp_protocol_task_v4 dcp_protocol_node_v4 dcp_protocol_plugin_v4 dcp_execution_v4_codec dcp::brpc dcp::net dcp::warnings)
 add_library(dcp_protocol_node_v4 STATIC ${DCP_node_control_v4_PROTO_SRCS} ${DCP_node_execution_v4_PROTO_SRCS}
     ${DCP_plugin_registration_v4_PROTO_SRCS})
 target_link_libraries(dcp_protocol_node_v4 PUBLIC dcp_protocol_common_v4)

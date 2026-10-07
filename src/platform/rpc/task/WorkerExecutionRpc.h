@@ -27,6 +27,12 @@ public:
         execution::v4::ExecuteResponse* response, google::protobuf::Closure* done
     ) override;
     void SetReady(bool ready) noexcept;
+    void
+    CancelExecution(google::protobuf::RpcController*, const execution::v4::ExecutionControlRequest*, execution::v4::ExecutionControlResponse*, google::protobuf::Closure*)
+        override;
+    void
+    QueryExecutionState(google::protobuf::RpcController*, const execution::v4::ExecutionControlRequest*, execution::v4::ExecutionStateResponse*, google::protobuf::Closure*)
+        override;
 
 private:
     TaskService& m_tasks;

@@ -144,4 +144,37 @@ void WorkerExecutionRpc::Execute(
         }
     }
 }
+void WorkerExecutionRpc::CancelExecution(
+    google::protobuf::RpcController*, const execution::v4::ExecutionControlRequest* request,
+    execution::v4::ExecutionControlResponse* response, google::protobuf::Closure* done
+)
+{
+    brpc::ClosureGuard guard(done);
+    response->set_protocol_version(4);
+    const auto scope = request ? protocol::v4::ReadScope(request->scope()) : std::nullopt;
+    const auto reason = request ? protocol::v4::ReadExecutionCode(request->reason()) : std::nullopt;
+    if (!scope || !reason || request->protocol_version() != 4 ||
+        request->expected_instance_id() != m_workerInstanceId) {
+        return;
+    }
+    response->set_accepted(m_tasks.CancelExecution(*scope, *reason));
+}
+
+void WorkerExecutionRpc::QueryExecutionState(
+    google::protobuf::RpcController*, const execution::v4::ExecutionControlRequest* request,
+    execution::v4::ExecutionStateResponse* response, google::protobuf::Closure* done
+)
+{
+    brpc::ClosureGuard guard(done);
+    response->set_protocol_version(4);
+    const auto scope = request ? protocol::v4::ReadScope(request->scope()) : std::nullopt;
+    if (!scope || request->protocol_version() != 4 || request->expected_instance_id() != m_workerInstanceId) {
+        return;
+    }
+    const auto state = m_tasks.QueryExecutionState(*scope);
+    response->set_known(state.has_value());
+    if (state) {
+        protocol::v4::WriteExecutionState(*state, response->mutable_state());
+    }
+}
 }  // namespace dcp

@@ -60,12 +60,17 @@ message ExecutionError {
         TRANSPORT_FAILURE = 6;
         INSTANCE_MISMATCH = 7;
         INTERNAL = 8;
+        CANCELLED = 9;
+        STOPPING = 10;
+        NOT_DISPATCHED = 11;
     }
     Code code = 1;
     string message = 2;
     bool execution_may_continue = 3;
     optional int32 external_code = 4;
     bytes diagnostics = 5;
+    // 仅可信适配层在未发送执行时设置，不能由未知查询或失联推导。
+    bool execution_not_started = 6;
 }
 
 message ExecuteResponse {
@@ -74,5 +79,42 @@ message ExecuteResponse {
         ExecutionResult result = 2;
         ExecutionError error = 3;
     }
+    uint32 protocol_version = 10;
+}
+
+// 生命周期消息只携带准确scope与有界事实，不重放执行任务。
+message ExecutionControlRequest {
+    TaskScope scope = 1;
+    string expected_instance_id = 2;
+    ExecutionError.Code reason = 3;
+    uint32 protocol_version = 10;
+}
+message ExecutionState {
+    enum Phase {
+        PHASE_UNSPECIFIED = 0;
+        ACCEPTED = 1;
+        RETURNED = 2;
+        DRAINED = 3;
+    }
+    TaskScope scope = 1;
+    Phase phase = 2;
+    optional ExecutionError.Code terminal_code = 3;
+    optional ExecutionError.Code stop_reason = 4;
+    string progress_stage = 5;
+    uint64 progress_completed = 6;
+    uint64 progress_total = 7;
+}
+message ExecutionStateResponse {
+    bool known = 1;
+    ExecutionState state = 2;
+    uint32 protocol_version = 10;
+}
+message ExecutionControlResponse {
+    bool accepted = 1;
+    uint32 protocol_version = 10;
+}
+message ExecutionStateReport {
+    ExecutionState state = 1;
+    string expected_instance_id = 2;
     uint32 protocol_version = 10;
 }

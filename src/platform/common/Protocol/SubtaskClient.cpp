@@ -10,6 +10,7 @@
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 
+#include "ExecutionControlClient.h"
 #include "ExecutionV4Codec.h"
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
@@ -157,6 +158,7 @@ struct SubtaskClient::State
 
     TaskRpcDestination destination;
     int timeoutMs;
+    std::string endpoint;
     brpc::Channel channel;
     std::mutex mutex;
     std::condition_variable condition;
@@ -169,6 +171,7 @@ struct SubtaskClient::State
 SubtaskClient::SubtaskClient(std::string endpoint, TaskRpcDestination destination, int timeoutMs)
     : m_state(std::make_shared<State>(endpoint, destination, timeoutMs))
 {
+    m_state->endpoint = std::move(endpoint);
 }
 
 SubtaskClient::~SubtaskClient()
@@ -246,10 +249,17 @@ std::function<void()> SubtaskClient::InvokeAsync(
         task::v4::TaskControlService_Stub stub(&m_state->channel);
         stub.InvokeChild(&call->controller, &call->request, &call->response, completion.release());
     }
-    return [weak = std::weak_ptr<State::Call>(call)] {
-        if (const auto current = weak.lock()) {
-            brpc::StartCancel(current->callId);
+    return [call, state = m_state] {
+        const auto scope = protocol::v4::ReadScope(call->request.caller_scope());
+        if (scope) {
+            ExecutionControlClient(
+                state->endpoint, state->destination == TaskRpcDestination::kControl
+                                     ? ExecutionControlDestination::kControl
+                                     : ExecutionControlDestination::kLocalTask
+            )
+                .CancelChild(*scope, call->request.request_id());
         }
+        brpc::StartCancel(call->callId);
     };
 }
 

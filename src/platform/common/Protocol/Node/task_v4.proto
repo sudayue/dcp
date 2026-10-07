@@ -9,10 +9,20 @@ option cc_generic_services = true;
 service TaskInvocationService {
     rpc InvokeChild(dcp.execution.v4.ExecuteRequest) returns (InvokeChildResponse);
     rpc AuthorizeExecution(AuthorizeExecutionRequest) returns (AuthorizeExecutionResponse);
+    rpc ReportExecutionState(dcp.execution.v4.ExecutionStateReport) returns (dcp.execution.v4.ExecutionControlResponse);
+    rpc CancelChild(CancelChildRequest) returns (dcp.execution.v4.ExecutionControlResponse);
 }
 service TaskControlService {
     rpc InvokeChild(dcp.execution.v4.ExecuteRequest) returns (InvokeChildResponse);
     rpc AuthorizeExecution(AuthorizeExecutionRequest) returns (AuthorizeExecutionResponse);
+    rpc ReportExecutionState(dcp.execution.v4.ExecutionStateReport) returns (dcp.execution.v4.ExecutionControlResponse);
+    rpc CancelChild(CancelChildRequest) returns (dcp.execution.v4.ExecutionControlResponse);
+}
+message CancelChildRequest {
+    dcp.execution.v4.TaskScope caller_scope = 1;
+    string child_request_id = 2;
+    string expected_instance_id = 3;
+    uint32 protocol_version = 10;
 }
 message InvokeChildResponse {
     dcp.execution.v4.ExecuteResponse execution = 1;

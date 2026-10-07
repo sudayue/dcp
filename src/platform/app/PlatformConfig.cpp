@@ -23,6 +23,10 @@ bool HasExecution(PlatformRole role)
 
 void ValidatePlatformOptions(const PlatformOptions& options)
 {
+    if (options.taskLimits.maxRootTrees == 0 || options.taskLimits.maxTaskRecords == 0 ||
+        options.taskLimits.maxComputeInvocations == 0) {
+        throw std::invalid_argument("任务树、全局记录与Compute信用必须为正数");
+    }
     if (!HasControl(options.role) && !HasExecution(options.role)) {
         throw std::invalid_argument("Platform 角色无效");
     }
@@ -133,6 +137,9 @@ PlatformOptions LoadPlatformOptions(const std::filesystem::path& path)
     reader.Fill("platform.http_port", options.httpPort);
     reader.Fill("platform.rpc_threads", options.rpcThreads);
     reader.Fill("platform.max_live_sessions", options.maxLiveSessions);
+    reader.Fill("platform.tasks.max_root_trees", options.taskLimits.maxRootTrees);
+    reader.Fill("platform.tasks.max_records", options.taskLimits.maxTaskRecords);
+    reader.Fill("platform.tasks.max_compute_inflight", options.taskLimits.maxComputeInvocations);
     reader.Fill("platform.max_input_bytes", options.maxInputBytes);
     reader.Fill("platform.allowed_plugin_endpoint_hosts", options.allowedPluginEndpointHosts);
     if (reader.Contains("platform.task_dependencies")) {

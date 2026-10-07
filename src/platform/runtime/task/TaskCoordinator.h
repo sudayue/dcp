@@ -2,13 +2,16 @@
 #ifndef DCP_PLATFORM_RUNTIME_TASK_TASK_COORDINATOR_H
 #define DCP_PLATFORM_RUNTIME_TASK_TASK_COORDINATOR_H
 
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "common/Execution/ChildInvocation.h"
+#include "common/Execution/ExecutionState.h"
 #include "core/job/JobTypes.h"
+#include "core/task/TaskTypes.h"
 
 namespace dcp {
 class WorkerService;
@@ -20,12 +23,20 @@ struct TaskDependencyPolicy
     std::vector<execution_contract::ExecutionTarget> dependencies;
 };
 
+/** @brief 所有根共享的记录与计算信用上限；记录包含根和已终态但尚未排空的任务。 */
+struct TaskCoordinatorOptions
+{
+    std::size_t maxRootTrees = 10000;
+    std::size_t maxTaskRecords = 65536;
+    std::size_t maxComputeInvocations = 4;
+};
+
 class TaskCoordinator final
 {
 public:
     TaskCoordinator(
         std::string controlInstanceId, WorkerService& nodes, JobExecutionPort execution,
-        std::vector<TaskDependencyPolicy> dependencies = {}
+        std::vector<TaskDependencyPolicy> dependencies = {}, TaskCoordinatorOptions options = {}
     );
     ~TaskCoordinator();
     /** @brief 根 Job 接纳时冻结发布、操作和期限；失败不保留树。 */
@@ -34,6 +45,15 @@ public:
     );
     /** @brief 由 Job 的唯一终态通知封口；不表示实际执行和 RPC 已退出。 */
     void FinishRoot(const std::string& jobId);
+    /** @brief 精确匹配已绑定代次后记录真实退出；关闭scope仍允许报告，未知或旧代次返回false。 */
+    bool ReportExecutionExited(const execution_contract::TaskScope& scope);
+    using ExecutionCancelPort = std::function<
+        bool(const WorkerDispatchTarget&, const execution_contract::TaskScope&, execution_contract::ExecutionCode)>;
+    void ConfigureLifecycle(ExecutionCancelPort cancel);
+    bool ReportExecutionState(const execution_contract::ExecutionState& state);
+    bool CancelRoot(const std::string& jobId, execution_contract::ExecutionCode reason);
+    bool CancelChild(const execution_contract::TaskScope& caller, const std::string& requestId);
+    TaskCoordinatorSnapshot Snapshot() const;
     /** @brief 执行节点只确认控制已绑定的精确 scope/合同/关联和预算，不复制业务输入。 */
     std::optional<execution_contract::ExecutionOutcome> AuthorizeExecution(
         execution_contract::ExecutionInvocation& metadata, std::size_t inputBytes

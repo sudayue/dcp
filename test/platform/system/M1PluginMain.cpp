@@ -79,9 +79,10 @@ Json ScopeJson(const dcp::execution_contract::ExecutionRequest& request)
 class Double final : public dcp::plugin::PluginExecutor
 {
 public:
-    Double(std::string marker, std::string release)
+    Double(std::string marker, std::string release, bool cooperative)
         : m_marker(std::move(marker))
         , m_release(std::move(release))
+        , m_cooperative(cooperative)
     {
     }
     ExecutionOutcome Execute(
@@ -105,7 +106,7 @@ public:
             }
             std::filesystem::rename(temporary, m_marker);
             while (!std::filesystem::exists(m_release)) {
-                if (context.stopRequested && context.stopRequested()) {
+                if (m_cooperative && context.stopRequested && context.stopRequested()) {
                     return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "测试挂起计算已停止");
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -119,20 +120,48 @@ public:
 private:
     std::string m_marker;
     std::string m_release;
+    bool m_cooperative;
 };
 
 class SplitSum final : public dcp::plugin::PluginWorkflowExecutor
 {
 public:
-    explicit SplitSum(dcp::execution_contract::ExecutionTarget target)
+    SplitSum(dcp::execution_contract::ExecutionTarget target, dcp::execution_contract::ExecutionTarget workflowTarget)
         : m_target(std::move(target))
+        , m_workflowTarget(std::move(workflowTarget))
     {
     }
     ExecutionOutcome ExecuteWorkflow(
         const dcp::execution_contract::ExecutionRequest& request, const dcp::plugin::WorkflowContext& context
     ) override
     {
-        const auto values = Json::parse(request.input.data).get<std::vector<int>>();
+        auto input = Json::parse(request.input.data);
+        if (request.operation == "nested_sum") {
+            const auto levels = input.at("levels").get<int>();
+            if (levels < 1 || levels > 16) {
+                return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "嵌套层数必须在1到16之间");
+            }
+            if (levels > 1) {
+                input["levels"] = levels - 1;
+                dcp::execution_contract::ExecutionInvocation child;
+                child.target = m_workflowTarget;
+                child.request.operation = "nested_sum";
+                child.request.input = {"dcp.test.nested", 1, PayloadEncoding::kJson, input.dump()};
+                child.maxResultBytes = 65536;
+                auto result = context.Call(std::move(child));
+                if (!result.IsSucceeded()) {
+                    return result;
+                }
+                auto summary = Json::parse(result.ResultData());
+                summary["ancestors"].push_back(summary["workflow"]);
+                summary["workflow"] = ScopeJson(request);
+                return ExecutionOutcome::Succeeded(
+                    ExecutionPayload{"dcp.test.sum", 1, PayloadEncoding::kJson, summary.dump()}
+                );
+            }
+            input = input.at("numbers");
+        }
+        const auto values = input.get<std::vector<int>>();
         std::vector<dcp::execution_contract::ExecutionInvocation> calls;
         for (const auto value : values) {
             dcp::execution_contract::ExecutionInvocation child;
@@ -151,7 +180,11 @@ public:
             }
             auto child = Json::parse(result.ResultData());
             sum += child.at("value").get<int>();
-            const auto& receipt = *result.Receipt();
+            const auto& actualReceipt = result.Receipt();
+            if (!actualReceipt) {
+                return ExecutionOutcome::Failed(ExecutionCode::kInternal, "子结果缺少实际回执");
+            }
+            const auto& receipt = *actualReceipt;
             child["receipt"] = {
                 {"plugin_id", receipt.target.pluginId},
                 {"version", receipt.target.version},
@@ -161,12 +194,18 @@ public:
             };
             children.push_back(std::move(child));
         }
-        Json result{{"sum", sum}, {"children", std::move(children)}, {"workflow", ScopeJson(request)}};
+        Json result{
+            {"sum", sum},
+            {"children", std::move(children)},
+            {"workflow", ScopeJson(request)},
+            {"ancestors", Json::array()}
+        };
         return ExecutionOutcome::Succeeded(ExecutionPayload{"dcp.test.sum", 1, PayloadEncoding::kJson, result.dump()});
     }
 
 private:
     dcp::execution_contract::ExecutionTarget m_target;
+    dcp::execution_contract::ExecutionTarget m_workflowTarget;
 };
 
 int VerifyRejection(const dcp::YamlReader& reader)
@@ -281,6 +320,11 @@ int main(int argc, char* argv[])
         descriptor.packageDigest = digest;
         descriptor.limits = {1, 64, 65536, 4096, 65536};
         descriptor.operations = {
+            {"nested_sum",
+             {"dcp.test.nested", 1, PayloadEncoding::kJson},
+             {"dcp.test.sum", 1, PayloadEncoding::kJson},
+             dcp::PluginOperationKind::kWorkflow,
+             dcp::PluginOperationVisibility::kPublic},
             {"split_sum",
              {"dcp.test.numbers", 1, PayloadEncoding::kJson},
              {"dcp.test.sum", 1, PayloadEncoding::kJson},
@@ -295,12 +339,19 @@ int main(int argc, char* argv[])
         const auto computeId = reader.GetOr<std::string>("compute_plugin_id", descriptor.pluginId);
         const auto marker = reader.GetOr<std::string>("gate_marker", {});
         const auto release = reader.GetOr<std::string>("gate_release", {});
-        dcp::plugin::PluginHostApp host(options, [descriptor, computeId, digest, marker, release](std::string&) {
-            return std::optional<dcp::plugin::LoadedPlugin>{
-                {descriptor, std::make_unique<Double>(marker, release),
-                 std::make_unique<SplitSum>(dcp::execution_contract::ExecutionTarget{computeId, "1.0.0", digest})}
-            };
-        });
+        const bool cooperative = !reader.GetOr<bool>("gate_noncooperative", false);
+        dcp::plugin::PluginHostApp host(
+            options,
+            [descriptor, computeId, digest, marker, release, cooperative](std::string&) {
+                return std::optional<dcp::plugin::LoadedPlugin>{
+                    {descriptor, std::make_unique<Double>(marker, release, cooperative),
+                     std::make_unique<SplitSum>(
+                         dcp::execution_contract::ExecutionTarget{computeId, "1.0.0", digest},
+                         dcp::execution_contract::ExecutionTarget{descriptor.pluginId, "1.0.0", digest}
+                     )}
+                };
+            }
+        );
         dcp::plugin::HostProcessExitGuard exitGuard(host.ShutdownSignal());
         std::string error;
         if (!host.Start(error)) {

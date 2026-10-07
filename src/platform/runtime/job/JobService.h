@@ -40,8 +40,11 @@ public:
     /** @brief 预留输出与元数据后接纳拥有输入的任务；不重试执行，requestId 不表示幂等。 */
     JobStartResult StartJob(execution_contract::ExecutionInvocation invocation, JobTimePoint deadline);
     std::optional<JobRecord> GetJob(const std::string& jobId);
+    /** @brief 幂等取消整树，保留已终态；未知Job返回空，实际执行退出另行收敛。 */
+    std::optional<JobRecord> CancelJob(const std::string& jobId);
     JobResultReadResult GetResult(const std::string& jobId);
     std::size_t JobCount() const;
+    TaskCoordinatorSnapshot TaskSnapshot() const;
     bool Start();
     /** @brief 停止新增派发，锁外取消排队项；已在途任务由完成通知收敛。 */
     void Close();

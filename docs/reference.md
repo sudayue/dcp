@@ -135,6 +135,12 @@ Model 实例以 `model_dir: models/<导入目录>` 替换声学专用 solver_thr
 
 ## 4. HTTP v3 接口
 
+`POST /api/dcp/v3/jobs/{job_id}/cancel`幂等终止根任务树，返回当前Job快照；
+未知Job返回404，已成功/失败终态保持原样。新增`cancelled`状态与`cancellation`失败阶段；
+取消后下载仍返回409，实际执行和资源排空另由v4准确scope状态收敛。
+`GET /api/dcp/v3/metrics`的tasks快照包含根树、保留记录、本地调用尾部与Compute信用，
+未知执行不能因逻辑取消或传输失败提前归还。
+
 ### 4.1 目录与精确发布
 
 ```text

@@ -95,6 +95,12 @@ execution::v4::ExecutionError::Code ToCode(ExecutionCode code) noexcept
             return Error::TRANSPORT_FAILURE;
         case ExecutionCode::kInstanceMismatch:
             return Error::INSTANCE_MISMATCH;
+        case ExecutionCode::kCancelled:
+            return Error::CANCELLED;
+        case ExecutionCode::kStopping:
+            return Error::STOPPING;
+        case ExecutionCode::kNotDispatched:
+            return Error::NOT_DISPATCHED;
         case ExecutionCode::kSucceeded:
         case ExecutionCode::kInternal:
             return Error::INTERNAL;
@@ -122,6 +128,12 @@ std::optional<ExecutionCode> ReadCode(execution::v4::ExecutionError::Code code) 
             return ExecutionCode::kInstanceMismatch;
         case Error::INTERNAL:
             return ExecutionCode::kInternal;
+        case Error::CANCELLED:
+            return ExecutionCode::kCancelled;
+        case Error::STOPPING:
+            return ExecutionCode::kStopping;
+        case Error::NOT_DISPATCHED:
+            return ExecutionCode::kNotDispatched;
         default:
             return std::nullopt;
     }
@@ -140,7 +152,6 @@ ExecutionOutcome InvalidResponse(std::string message)
 
 }  // namespace
 
-namespace {
 void WriteScope(const execution_contract::TaskScope& scope, execution::v4::TaskScope* output)
 {
     output->set_root_task_id(scope.rootTaskId);
@@ -189,7 +200,95 @@ std::optional<execution_contract::TaskScope> ReadScope(const execution::v4::Task
     }
     return scope;
 }
-}  // namespace
+
+execution::v4::ExecutionError::Code WriteExecutionCode(ExecutionCode code)
+{
+    return ToCode(code);
+}
+std::optional<ExecutionCode> ReadExecutionCode(execution::v4::ExecutionError::Code code)
+{
+    return ReadCode(code);
+}
+
+void WriteExecutionState(const execution_contract::ExecutionState& state, execution::v4::ExecutionState* output)
+{
+    output->Clear();
+    WriteScope(state.scope, output->mutable_scope());
+    switch (state.phase) {
+        case execution_contract::ExecutionPhase::kAccepted:
+            output->set_phase(execution::v4::ExecutionState::ACCEPTED);
+            break;
+        case execution_contract::ExecutionPhase::kReturned:
+            output->set_phase(execution::v4::ExecutionState::RETURNED);
+            break;
+        case execution_contract::ExecutionPhase::kDrained:
+            output->set_phase(execution::v4::ExecutionState::DRAINED);
+            break;
+    }
+    if (state.terminalCode) {
+        output->set_terminal_code(
+            *state.terminalCode == ExecutionCode::kSucceeded ? execution::v4::ExecutionError::CODE_UNSPECIFIED
+                                                             : ToCode(*state.terminalCode)
+        );
+    }
+    if (state.stopReason) {
+        output->set_stop_reason(ToCode(*state.stopReason));
+    }
+    if (state.progress) {
+        output->set_progress_stage(state.progress->stage);
+        output->set_progress_completed(state.progress->completed);
+        output->set_progress_total(state.progress->total);
+    }
+}
+
+std::optional<execution_contract::ExecutionState> ReadExecutionState(const execution::v4::ExecutionState& input)
+{
+    auto scope = ReadScope(input.scope());
+    if (!scope || input.progress_stage().size() > 128 ||
+        (input.progress_total() != 0 && input.progress_completed() > input.progress_total()) ||
+        input.progress_completed() > std::numeric_limits<std::size_t>::max() ||
+        input.progress_total() > std::numeric_limits<std::size_t>::max()) {
+        return std::nullopt;
+    }
+    execution_contract::ExecutionState state{*scope, execution_contract::ExecutionPhase::kAccepted, {}, {}, {}};
+    switch (input.phase()) {
+        case execution::v4::ExecutionState::ACCEPTED:
+            break;
+        case execution::v4::ExecutionState::RETURNED:
+            state.phase = execution_contract::ExecutionPhase::kReturned;
+            break;
+        case execution::v4::ExecutionState::DRAINED:
+            state.phase = execution_contract::ExecutionPhase::kDrained;
+            break;
+        default:
+            return std::nullopt;
+    }
+    if (input.has_terminal_code()) {
+        if (input.terminal_code() == execution::v4::ExecutionError::CODE_UNSPECIFIED) {
+            state.terminalCode = ExecutionCode::kSucceeded;
+        } else {
+            state.terminalCode = ReadCode(input.terminal_code());
+            if (!state.terminalCode) {
+                return std::nullopt;
+            }
+        }
+    }
+    if (input.has_stop_reason()) {
+        state.stopReason = ReadCode(input.stop_reason());
+        if (!state.stopReason ||
+            (*state.stopReason != ExecutionCode::kCancelled && *state.stopReason != ExecutionCode::kTimeout &&
+             *state.stopReason != ExecutionCode::kStopping)) {
+            return std::nullopt;
+        }
+    }
+    if (!input.progress_stage().empty()) {
+        state.progress = execution_contract::ExecutionProgress{
+            input.progress_stage(), static_cast<std::size_t>(input.progress_completed()),
+            static_cast<std::size_t>(input.progress_total())
+        };
+    }
+    return state;
+}
 
 void WriteDescriptor(const PluginDescriptor& descriptor, common::v4::PluginDescriptor* output)
 {
@@ -497,6 +596,7 @@ void WriteOutcome(
     error->set_code(ToCode(outcome.Code()));
     error->set_message(LimitMessage(outcome.Message()));
     error->set_execution_may_continue(outcome.ExecutionMayContinue());
+    error->set_execution_not_started(outcome.WasNotStarted());
     if (outcome.ExternalCode()) {
         error->set_external_code(outcome.ExternalCode().value_or(0));
     }
@@ -522,10 +622,17 @@ ExecutionOutcome ReadOutcome(
         if (error.has_external_code()) {
             externalCode = error.external_code();
         }
-        return ExecutionOutcome::Failed(
+        if (error.execution_not_started() && error.execution_may_continue()) {
+            return InvalidResponse("未执行证明与继续执行事实冲突");
+        }
+        auto failure = ExecutionOutcome::Failed(
             *code, error.message(), std::move(*input.mutable_error()->mutable_diagnostics()), externalCode,
             error.execution_may_continue()
         );
+        if (error.execution_not_started()) {
+            failure.ConfirmNotStarted();
+        }
+        return failure;
     }
     if (!input.has_result() || !MatchesTarget(input.result().target(), selected) ||
         !IsValidUuid(input.result().plugin_instance_id()) || input.result().output().data().size() > maxResultBytes ||

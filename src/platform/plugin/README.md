@@ -3,6 +3,10 @@
 本目录提供内部 PluginExecutor、PluginRuntime、注册/RPC、身份解析与 PluginHostApp。
 具体进程为 src/plugins/Builtin/acoustic_tl 和 src/plugins/External/Model。
 
+混合宿主共用ExecutionTracker维护逻辑结果、业务返回和资源排空三项独立事实。
+退出租约最后析构，覆盖输入、预算、完成捕获及准入尾部；取消仅请求结束并可先交付逻辑结果。
+退出按准确scope向本机节点报告，失败仍可查询，重复取消不覆盖既有终态。
+
 ~~~text
 PluginExecutor.h       同步 Execute 与 PluginExecutionContext
 Runtime/               有界队列、真实执行槽、完成权、注册维护与停止
