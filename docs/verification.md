@@ -909,3 +909,25 @@ Compute 的隔离子进程测试先复现停止查询异常造成 SIGABRT，再�
 Workflow 的输入预留排空不能证明零字节子调用与所有 RPC 尾部结束；正式客户端拥有者
 仍须独立排空。完整 4.0 生产接线、旧产物移除、数据引用、声学迁移和 Release 全量
 验收尚未完成；上述通过不能作为它们的完成证据。本轮仅本地提交，没有部署或发布。
+
+
+## 2026-10-07：M1正式Workflow→Compute链
+
+`./scripts/build.sh debug`通过；`./scripts/run_tests.sh debug --xml`87/87，363.04秒。
+当前三种M1独立进程拓扑均验证[1,2,3]→[2,4,6]→12及真实回执；同实例activity=1，
+跨插件和一个control+两个execution均经正式Call/RPC执行。还验证Public过滤、Internal根提交拒绝、
+伪造/关闭scope拒绝，以及Compute挂起时同scope重送被两层拒绝。
+
+ASan/UBSan专项8/8，7.36秒，覆盖Compute/Workflow/宿主、任务协调/任务RPC和M1三拓扑；
+只复用现有BrpcLeak.supp，没有新增抑制。当前60个改动源码format通过。
+所选生产编译单元tidy初次的唯一optional访问阻断已修复，该单元复验通过；其余选定单元通过，
+提示级复杂度/必要拥有型参数未作机械拆分。全改动GTest源码的较宽tidy探索不作为通过结论，
+包含现有及新增GTest宏展开的复杂度和历史命名提示；未修改全局-Werror或扩大到旧测试规范清理。
+Debug依赖守卫通过，证明平台不链接算法/SDK、核心不含RPC/同步，fixture不安装。
+
+边界：没有新链TSan、多机器实机或完整4.0最终Release/安装交付结论；VERSION仍为3.0.0，
+声学完整请求、DataRef、整树取消及最终旧产物删除仍是后续工作。详细行为和阶段提交见
+[实施记录](remediation/platform-4.0-functional.md)。
+
+Release新链专项6/6，2.12秒：M1三真实拓扑、任务协调、任务RPC及Workflow；
+不包含Release全量科学/最终4.0安装验收。

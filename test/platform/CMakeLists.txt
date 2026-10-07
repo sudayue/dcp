@@ -30,6 +30,18 @@ dcp_add_gtest(dcp_platform_execution_lifecycle_test
         dcp_protocol_node_v4 dcp::brpc)
 set_tests_properties(dcp_platform_execution_lifecycle_test PROPERTIES TIMEOUT 30)
 
+# 开发验收 fixture 不安装，也不能成为正式平台或算法产品的依赖。
+add_executable(dcp_m1_plugin_fixture system/M1PluginMain.cpp)
+target_link_libraries(dcp_m1_plugin_fixture PRIVATE dcp_plugin_app dcp::config dcp::brpc
+    OpenSSL::Crypto nlohmann_json::nlohmann_json dcp::warnings dcp::identity
+    dcp_task_client dcp_execution_v4_codec dcp_protocol_node_v4 dcp_protocol_plugin_v4)
+foreach(topology same_instance cross_plugin remote)
+    dcp_add_script_test(NAME dcp_platform_m1_${topology}_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/system/test_m1_workflow.py
+            --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_m1_plugin_fixture> --topology ${topology}
+        BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture MODULE platform LAYER system TIMEOUT 60)
+endforeach()
+
 dcp_add_gtest(dcp_platform_combined_lifecycle_test
     SOURCES integration/PlatformCombinedLifecycleTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/test/common/integration

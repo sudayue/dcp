@@ -1,12 +1,14 @@
 # DCP 4.0 功能架构实施记录
 
 本记录承接已确认的单 Platform 方案，用于跨阶段验证和交接。当前生产链为
-Platform 控制能力 → Platform 执行能力 → Plugin，combined 本地直接派发，使用 HTTP v2/RPC v4 Compute。
+HTTP v3 → Platform 根 Job → 独立 Workflow 插件 → context.Call → Platform → 独立 Compute 插件 → 汇总/下载。
+combined 本地直接派发，分离角色走 RPC v4；VERSION 仍为 3.0.0。
 未完成的阶段不能视为已交付的 4.0 行为。
 
 后续①—⑧阶段以[生产接线、声学迁移与旧产物移除执行计划](platform-4.0-production-plan.md)
 作为完整规范；该计划首页维护当前①—⑧进度及剩余提交顺序。本文件保留已实施事实和验证记录，
-下面旧P0—P7摘要不是完成比例或新的执行顺序。当前核对点d7c2016：①和②-A完成，M1未达到。
+下面旧P0—P7摘要不是当前完成比例或新的执行顺序。①与②-A/B/C已完成，M1已达到；
+最新验证及提交见本文件末尾，③—⑧仍有剩余工作。
 
 ## 目标与边界
 
@@ -204,3 +206,54 @@ WaitStopped 等待会话及非空输入预留；零字节调用捕获和完整 R
 - Runtime 与 Workflow 的 ASan/UBSan 两目标 2/2 通过，使用既有 BrpcLeak.supp，未新增抑制。
 - 本轮修改文件 format、所选编译单元 tidy、`git diff --check` 与 Debug 实际依赖守卫通过。
 - 本轮没有进行 4.0 包发布、部署、完整 Release 全量检查或真实 v4 子调用/新声学服务端验收。
+
+
+## 2026-10-07：②-B/②-C 正式链与 M1 验收
+
+本轮承接 `995b295`，完成根 Job/TaskTree、本机 scope ledger、InvokeChild、控制协调器、
+执行代理、拥有型 SubtaskClient、混合 PluginHostApp、统一 RuntimeAdmission、类型化集合 Call，
+以及最小 HTTP v3 提交/查询/下载与 Public 过滤。旧 v2 HTTP 路由退出，迁移期 SDK/科学消费者
+同步使用 v3；没有新增可安装业务 SDK，也没有迁移声学完整 calculate 或调整 VERSION。
+
+根发布和跨插件精确依赖在接纳时冻结。选择真实节点/插件后才能绑定 scope；节点确认控制绑定，
+插件再次确认本机登记并领取一次执行权。确认只发送合同/输入长度，返回剩余期限并扣除确认耗时。
+同 scope 重送、伪造 scope、Compute 派生和已关闭父调用被拒绝；request_id 仅用于关联。
+各任务保存自己的期限，孩子不能借根的较长期限延长寿命；根/子共用实际执行路径，子调用不进 HTTP 根队列。
+
+Compute/Workflow 共享实例逻辑会话、输入账本、activity 与停止事实。等待祖先归还 activity，
+仍占逻辑会话。输入/预算/通知捕获先销毁，Lease 最后释放；Compute 的 RunCleanup 另行等待
+本 Runtime 的析构尾部。SubtaskClient 独立计数零字节 RPC、内联完成后的发起及取消回调尾部。
+
+M1 fixture 为 `test/platform/system/M1PluginMain.cpp`，不安装、不成为正式平台/算法依赖。
+普通 Python HTTP 客户端启动真实进程并等待真实发布广告；[1,2,3]产生3个独立子任务，
+返回[2,4,6]并汇总12，验证新 request/task ID、PID、节点/插件 UUID、实际摘要与执行回执。
+三拓扑为 combined 同实例 activity=1、combined 跨插件、一个 control+两个 execution。
+还验证真实节点/插件拒绝伪造 Execute、已关闭 Workflow 拒绝迟到 Call，以及挂起 Compute
+期间节点/插件拒绝同 scope 重送；放行后原任务正常完成。
+
+审查修复用公开边界回归先复现：根拒绝回调异常导致重复通知、共享额度早于预算捕获析构释放、
+Stop 只看运行容器、scope 只读授权可重复执行、短父期限未冻结。修复后相关消费者与真实链通过。
+Standards/Spec 两轴只读复核没有剩余 P1/P2；审查不替代测试结果。
+
+| 实际命令/范围 | 当前结果与边界 |
+|---|---|
+| `./scripts/build.sh debug` | 通过，正式平台/插件/迁移期 SDK 全部构建 |
+| `./scripts/run_tests.sh debug --xml` | 87/87，363.04秒；含现有科学、安装消费及新M1；不是完整4.0最终交付验收 |
+| Release新链专项（M1三拓扑、任务协调/任务RPC、Workflow） | 6/6，2.12秒；非Release全量 |
+| M1 三真实拓扑专项 | 3/3，含真实回执、Internal根提交拒绝、伪造/迟到及挂起期间重复执行拒绝 |
+| ASan/UBSan：runtime/workflow/host、任务协调/任务RPC和M1三拓扑 | 8/8，7.36秒；复用现有BrpcLeak.supp，没有新增抑制 |
+| 当前改动源码格式 | 60个手写文件通过；未格式化用户其他文件 |
+| 生产编译单元 tidy | 首次仅TaskCoordinator的optional访问阻断；改用emplace返回引用后该单元复验通过；其余所选生产单元通过，复杂度/拥有型参数仍有提示级诊断 |
+| Debug 依赖守卫 | 生产禁链、纯核心、头依赖、独立测试链接及动态库检查通过 |
+
+仍未完成：③整树取消/全局记录与Compute信用/准确实际退出报告，④惰性准备消费/DataRef，
+⑤声学完整请求，⑥完整进度取消/Probe及schema6投影，⑦三组件与旧SDK移除，⑧最终4.0全量验收。
+没有部署、发布、推送或恢复HA；独立进程多节点在本机WSL网络验证，没有多机器实机验收。
+
+本轮提交单元：②-B主体包含必要HTTPv3消费者同步，以保持完整调用合同；②-C包含独立进程
+fixture、三拓扑验收与最新验证/进度记录。生产接线提交为 `a163010 feat(platform): 接通正式Workflow子调用与混合宿主`。
+本记录及独立进程验收共同保存于 `test(platform): 验收M1真实三拓扑并更新整改进度` 提交，
+其提交号以 Git 历史为准。
+
+静态检查的最后一次纯写法修复后，Debug协调器/M1三拓扑专项4/4重新通过，2.13秒；
+Release专项6/6使用最新写法通过。
