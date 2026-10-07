@@ -27,8 +27,8 @@
 
 #include "Identity/Uuid.h"
 #include "PortUtils.h"
+#include "app/PlatformApp.h"
 #include "common/Protocol/ExecutionV3Codec.h"
-#include "master/App/MasterApp.h"
 #include "plugin_runtime_v3.pb.h"
 #include "plugins/External/Model/ModelPackage.h"
 #include "rpc/node/MasterControlRpc.h"
@@ -40,7 +40,6 @@
 #include "runtime/node/WorkerService.h"
 #include "runtime/projection/RuntimeDb.h"
 #include "runtime/task/TaskService.h"
-#include "worker/App/WorkerApp.h"
 
 namespace dcp::plugin {
 namespace {
@@ -371,25 +370,26 @@ protected:
     void CheckHttpAbi(const std::string& function, const std::string& abi, bool expectedFailure = false)
     {
         ASSERT_NO_FATAL_FAILURE(Register(function, abi));
-        MasterAppOptions masterOptions;
-        masterOptions.port = test::AllocateAvailablePort();
-        masterOptions.workerControlPort = test::AllocateAvailablePort();
-        masterOptions.masterConfig.runtimeDb.dbPath = m_root / "http-runtime.db";
-        masterOptions.masterConfig.resultStore.directory = m_root / "results";
-        masterOptions.masterConfig.resultStore.minFreeBytes = 0;
-        masterOptions.masterConfig.jobRegistry.resultRetention = std::chrono::seconds(1);
-        MasterApp master(masterOptions);
+        PlatformOptions masterOptions;
+        masterOptions.role = PlatformRole::kControl;
+        masterOptions.httpPort = test::AllocateAvailablePort();
+        masterOptions.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+        masterOptions.projection.dbPath = m_root / "http-runtime.db";
+        masterOptions.results.directory = m_root / "results";
+        masterOptions.results.minFreeBytes = 0;
+        masterOptions.jobs.resultRetention = std::chrono::seconds(1);
+        PlatformApp master(masterOptions);
         ASSERT_TRUE(master.Start());
-        WorkerApp::Options workerOptions;
-        workerOptions.masterControlAddress = "127.0.0.1:" + std::to_string(masterOptions.workerControlPort);
-        workerOptions.workerEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
-        workerOptions.masterSession.heartbeatInterval = std::chrono::milliseconds(20);
-        WorkerApp worker(workerOptions);
+        PlatformOptions workerOptions;
+        workerOptions.role = PlatformRole::kExecution;
+        workerOptions.controlEndpoint = masterOptions.rpcEndpoint;
+        workerOptions.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+        workerOptions.registration.heartbeatInterval = std::chrono::milliseconds(20);
+        PlatformApp worker(workerOptions);
         ASSERT_TRUE(worker.Start());
-        ASSERT_NO_FATAL_FAILURE(
-            Start({"--worker_endpoint=" + workerOptions.workerEndpoint, "--heartbeat_interval_ms=20"})
+        ASSERT_NO_FATAL_FAILURE(Start({"--worker_endpoint=" + workerOptions.rpcEndpoint, "--heartbeat_interval_ms=20"})
         );
-        httplib::Client client("127.0.0.1", masterOptions.port);
+        httplib::Client client("127.0.0.1", masterOptions.httpPort);
         client.set_read_timeout(3, 0);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
         bool discovered = false;
@@ -620,13 +620,14 @@ TEST_F(ModelProcessTest, ExactReleaseAndActualPluginReceiptSurviveMasterAndForma
     ASSERT_NO_FATAL_FAILURE(Register("SolveTestStringRef", "string_ref"));
     ModelMaster master(m_root / "runtime.db");
     ASSERT_TRUE(master.Start());
-    WorkerApp::Options options;
-    options.masterControlAddress = master.Endpoint();
-    options.workerEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
-    options.masterSession.heartbeatInterval = std::chrono::milliseconds(20);
-    WorkerApp worker(options);
+    PlatformOptions options;
+    options.role = PlatformRole::kExecution;
+    options.controlEndpoint = master.Endpoint();
+    options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+    options.registration.heartbeatInterval = std::chrono::milliseconds(20);
+    PlatformApp worker(options);
     ASSERT_TRUE(worker.Start());
-    ASSERT_NO_FATAL_FAILURE(Start({"--worker_endpoint=" + options.workerEndpoint, "--heartbeat_interval_ms=20"}));
+    ASSERT_NO_FATAL_FAILURE(Start({"--worker_endpoint=" + options.rpcEndpoint, "--heartbeat_interval_ms=20"}));
     ASSERT_TRUE(master.WaitForPlugin());
     master.CloseProjection();
     const auto outcome = master.Execute(Invocation(R"({"value":23})"));
@@ -651,12 +652,13 @@ TEST_F(ModelProcessTest, ExternalErrorAndDiagnosticSurviveBothRpcHops)
     ASSERT_NO_FATAL_FAILURE(Register("SolveErrorCstr", "cstr"));
     ModelMaster master(m_root / "runtime.db");
     ASSERT_TRUE(master.Start());
-    WorkerApp::Options options;
-    options.masterControlAddress = master.Endpoint();
-    options.workerEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
-    WorkerApp worker(options);
+    PlatformOptions options;
+    options.role = PlatformRole::kExecution;
+    options.controlEndpoint = master.Endpoint();
+    options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+    PlatformApp worker(options);
     ASSERT_TRUE(worker.Start());
-    ASSERT_NO_FATAL_FAILURE(Start({"--worker_endpoint=" + options.workerEndpoint}));
+    ASSERT_NO_FATAL_FAILURE(Start({"--worker_endpoint=" + options.rpcEndpoint}));
     ASSERT_TRUE(master.WaitForPlugin());
     const auto outcome = master.Execute(Invocation("{}"));
     EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
@@ -672,13 +674,14 @@ TEST_F(ModelProcessTest, MasterTimeoutDoesNotReleasePluginActualRunningSlot)
     ASSERT_NO_FATAL_FAILURE(Register("SolveSleepStringRef", "string_ref"));
     ModelMaster master(m_root / "runtime.db");
     ASSERT_TRUE(master.Start());
-    WorkerApp::Options options;
-    options.masterControlAddress = master.Endpoint();
-    options.workerEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
-    WorkerApp worker(options);
+    PlatformOptions options;
+    options.role = PlatformRole::kExecution;
+    options.controlEndpoint = master.Endpoint();
+    options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+    PlatformApp worker(options);
     ASSERT_TRUE(worker.Start());
     ASSERT_NO_FATAL_FAILURE(
-        Start({"--worker_endpoint=" + options.workerEndpoint, "--max_queued=0", "--execution_timeout_ms=0"})
+        Start({"--worker_endpoint=" + options.rpcEndpoint, "--max_queued=0", "--execution_timeout_ms=0"})
     );
     ASSERT_TRUE(master.WaitForPlugin());
     auto invocation = Invocation(R"({"sleep_ms":250})");

@@ -3,8 +3,8 @@
  * @brief Worker 到 Master 的控制面会话
  */
 
-#ifndef DCP_PLATFORM_RPC_NODE__MASTER_SESSION_H
-#define DCP_PLATFORM_RPC_NODE__MASTER_SESSION_H
+#ifndef DCP_PLATFORM_RPC_NODE_MASTER_SESSION_H
+#define DCP_PLATFORM_RPC_NODE_MASTER_SESSION_H
 
 #include <memory>
 #include <string>
@@ -43,4 +43,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_PLATFORM_RPC_NODE__MASTER_SESSION_H
+#endif  // DCP_PLATFORM_RPC_NODE_MASTER_SESSION_H

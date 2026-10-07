@@ -1,6 +1,6 @@
 # 明确组件边界；共享运维文件的多个所有者由安装清单处理。
 include(GNUInstallDirs)
-set(DCP_INSTALL_COMPONENTS distributed standalone acoustic_tl model acoustic_sdk)
+set(DCP_INSTALL_COMPONENTS platform acoustic_tl model acoustic_sdk)
 configure_file("${PROJECT_SOURCE_DIR}/cmake/DcpBuildMetadata.json.in"
     "${CMAKE_BINARY_DIR}/dcp-build-metadata.json" @ONLY)
 configure_file("${PROJECT_SOURCE_DIR}/cmake/InstallComponentRuntime.cmake.in"
@@ -22,13 +22,11 @@ function(dcp_install_program target component binary_dir library_dir)
         COMPONENT ${component})
 endfunction()
 
-dcp_install_program(dcp_master distributed bin lib/distributed)
-dcp_install_program(dcp_worker distributed bin lib/distributed)
-dcp_install_program(dcp_standalone standalone bin lib/standalone)
+dcp_install_program(dcp_platform platform bin lib/platform)
 dcp_install_program(dcp_acoustic_tl acoustic_tl plugins/acoustic_tl/bin plugins/acoustic_tl/lib)
 dcp_install_program(dcp_model model plugins/model/bin plugins/model/lib)
 
-foreach(component distributed standalone acoustic_tl model)
+foreach(component platform acoustic_tl model)
     dcp_install_program(dcp_plugin_probe ${component} bin lib/tools)
 endforeach()
 
@@ -56,17 +54,14 @@ foreach(component IN LISTS DCP_INSTALL_COMPONENTS)
             DESTINATION share/dcp COMPONENT ${component})
     endif()
 endforeach()
-foreach(component distributed standalone)
-    install(FILES "${PROJECT_SOURCE_DIR}/config/dcp.yaml" DESTINATION conf COMPONENT ${component})
-    if(component STREQUAL "distributed")
-        install(FILES "${PROJECT_SOURCE_DIR}/scripts/deploy/systemd/dcp-master.service"
-            "${PROJECT_SOURCE_DIR}/scripts/deploy/systemd/dcp-worker.service"
-            DESTINATION systemd COMPONENT ${component})
-    else()
-        install(FILES "${PROJECT_SOURCE_DIR}/scripts/deploy/systemd/dcp-standalone.service"
-            DESTINATION systemd COMPONENT ${component})
-    endif()
-endforeach()
+install(FILES "${PROJECT_SOURCE_DIR}/config/platform.yaml" DESTINATION conf COMPONENT platform)
+install(FILES "${PROJECT_SOURCE_DIR}/config/platform.yaml"
+    DESTINATION conf/examples/platform RENAME combined.yaml COMPONENT platform)
+install(FILES "${PROJECT_SOURCE_DIR}/config/platform/control.yaml"
+    "${PROJECT_SOURCE_DIR}/config/platform/execution.yaml"
+    DESTINATION conf/examples/platform COMPONENT platform)
+install(FILES "${PROJECT_SOURCE_DIR}/scripts/deploy/systemd/dcp-platform.service"
+    DESTINATION systemd COMPONENT platform)
 foreach(component acoustic_tl model)
     install(FILES "${PROJECT_SOURCE_DIR}/config/plugins/${component}/example.yaml"
         DESTINATION conf/plugins/${component} COMPONENT ${component})

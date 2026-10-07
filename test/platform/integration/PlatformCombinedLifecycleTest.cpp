@@ -1,8 +1,8 @@
 /**
- * @file StandaloneAppLifecycleTest.cpp
- * @brief Standalone 组合根生命周期白盒测试
+ * @file PlatformCombinedLifecycleTest.cpp
+ * @brief combined 组合根生命周期回归
  *
- * 验证架构文档声明的启动顺序合同：Master 控制面先行 → 内嵌 Worker 注册 →
+ * 验证架构文档声明的启动顺序合同：控制/执行能力就绪 → 本地节点登记 →
  * ready 发布；以及故障注入下的逆序回滚与资源释放。
  */
 
@@ -16,73 +16,63 @@
 #include <gtest/gtest.h>
 #include <httplib.h>
 
-#include "App/StandaloneApp.h"
 #include "PortUtils.h"
+#include "app/PlatformApp.h"
 
 namespace dcp {
 namespace {
 
-class StandaloneAppLifecycleTest : public ::testing::Test
+class PlatformCombinedLifecycleTest : public ::testing::Test
 {
 protected:
-    StandaloneApp::Options MakeOptions()
+    PlatformOptions MakeOptions()
     {
         m_httpPort = dcp::test::AllocateAvailablePort();
-        m_controlPort = dcp::test::AllocateAvailablePort();
-        m_workerPort = dcp::test::AllocateAvailablePort();
+        m_rpcPort = dcp::test::AllocateAvailablePort();
 
-        StandaloneApp::Options options;
-        options.port = m_httpPort;
-        options.workerControlPort = m_controlPort;
-        // Worker endpoint 必须是 Master 可反连的固定地址；端口同样经独立分配取得，
-        // 不得由 workerControlPort + 1 推导：那个端口未经占用校验，并行测试下会被其他
-        // 测试进程持有，导致 Worker 绑定失败
-        options.workerEndpoint = "127.0.0.1:" + std::to_string(m_workerPort);
-        options.pluginRuntimeDatabasePath = "/tmp/dcp_standalone_lifecycle_" + std::to_string(::getpid()) + ".db";
-        options.masterConfig.jobRegistry.resultRetention = std::chrono::seconds(1);
-        options.masterConfig.resultStore.directory = options.pluginRuntimeDatabasePath + ".results";
-        m_resultDirectory = options.masterConfig.resultStore.directory;
+        PlatformOptions options;
+        options.httpPort = m_httpPort;
+        // 分别分配两端口，不能从 HTTP 端口推导一个未经占用检查的 RPC 端口。
+        options.rpcEndpoint = "127.0.0.1:" + std::to_string(m_rpcPort);
+        options.projection.dbPath = "/tmp/dcp_combined_lifecycle_" + std::to_string(::getpid()) + ".db";
+        options.jobs.resultRetention = std::chrono::seconds(1);
+        options.results.directory = options.projection.dbPath.string() + ".results";
+        m_resultDirectory = options.results.directory;
         return options;
     }
 
-    /** @brief 三个监听端口是否均分配成功 */
-    bool PortsAllocated() const { return m_httpPort > 0 && m_controlPort > 0 && m_workerPort > 0; }
+    bool PortsAllocated() const { return m_httpPort > 0 && m_rpcPort > 0; }
 
     void TearDown() override { std::filesystem::remove_all(m_resultDirectory); }
 
 private:
     std::filesystem::path m_resultDirectory;
     int m_httpPort = 0;
-    int m_controlPort = 0;
-    int m_workerPort = 0;
+    int m_rpcPort = 0;
 };
 
-TEST_F(StandaloneAppLifecycleTest, FailAfterMasterStartRollsBackAndFailsIdempotently)
+TEST_F(PlatformCombinedLifecycleTest, FailAfterMasterStartRollsBackAndFailsIdempotently)
 {
-    StandaloneApp::Options options = MakeOptions();
-    if (!PortsAllocated()) {
-        GTEST_SKIP() << "cannot allocate loopback port";
-    }
-    options.failAfterMasterStart = [] { return true; };
+    PlatformOptions options = MakeOptions();
+    ASSERT_TRUE(PortsAllocated());
+    options.failStartStage = [](PlatformStartStage stage) { return stage == PlatformStartStage::kReady; };
 
-    StandaloneApp app(options);
+    PlatformApp app(options);
     ASSERT_FALSE(app.Start());
     // 回滚后重复 Start 仍稳定失败（注入仍在），不崩溃、不泄漏装配状态
     EXPECT_FALSE(app.Start());
     app.Stop();
 }
 
-TEST_F(StandaloneAppLifecycleTest, SuccessfulStartServesStatusAndStopIsIdempotent)
+TEST_F(PlatformCombinedLifecycleTest, SuccessfulStartServesStatusAndStopIsIdempotent)
 {
-    StandaloneApp::Options options = MakeOptions();
-    if (!PortsAllocated()) {
-        GTEST_SKIP() << "cannot allocate loopback port";
-    }
+    PlatformOptions options = MakeOptions();
+    ASSERT_TRUE(PortsAllocated());
 
-    StandaloneApp app(options);
+    PlatformApp app(options);
     ASSERT_TRUE(app.Start());
 
-    httplib::Client client("127.0.0.1", options.port);
+    httplib::Client client("127.0.0.1", options.httpPort);
     const auto response = client.Get("/status");
     ASSERT_TRUE(response);
     EXPECT_EQ(200, response->status);
@@ -91,7 +81,7 @@ TEST_F(StandaloneAppLifecycleTest, SuccessfulStartServesStatusAndStopIsIdempoten
     app.Stop();  // Stop 幂等
 }
 
-TEST_F(StandaloneAppLifecycleTest, ConcurrentStopAndRestartWaitForTheSameDrain)
+TEST_F(PlatformCombinedLifecycleTest, ConcurrentStopAndRestartWaitForTheSameDrain)
 {
     using namespace std::chrono_literals;
     auto options = MakeOptions();
@@ -106,7 +96,7 @@ TEST_F(StandaloneAppLifecycleTest, ConcurrentStopAndRestartWaitForTheSameDrain)
             released.wait();
         }
     };
-    StandaloneApp app(options);
+    PlatformApp app(options);
     ASSERT_TRUE(app.Start());
     auto first = std::async(std::launch::async, [&] { app.Stop(); });
     const auto entered = draining.get_future().wait_for(3s);
@@ -127,20 +117,22 @@ TEST_F(StandaloneAppLifecycleTest, ConcurrentStopAndRestartWaitForTheSameDrain)
     first.get();
     second.get();
     EXPECT_TRUE(restart.get());
-    httplib::Client client("127.0.0.1", options.port);
+    httplib::Client client("127.0.0.1", options.httpPort);
     const auto response = client.Get("/status");
     ASSERT_TRUE(response);
     EXPECT_EQ(response->status, 200);
     app.Stop();
 }
 
-TEST_F(StandaloneAppLifecycleTest, FailedStartCanRestartAfterRollback)
+TEST_F(PlatformCombinedLifecycleTest, FailedStartCanRestartAfterRollback)
 {
     auto options = MakeOptions();
     ASSERT_TRUE(PortsAllocated());
     bool first = true;
-    options.failAfterMasterStart = [&] { return std::exchange(first, false); };
-    StandaloneApp app(options);
+    options.failStartStage = [&](PlatformStartStage stage) {
+        return stage == PlatformStartStage::kReady && std::exchange(first, false);
+    };
+    PlatformApp app(options);
     EXPECT_FALSE(app.Start());
     EXPECT_TRUE(app.Start());
     app.Stop();

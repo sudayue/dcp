@@ -1,6 +1,6 @@
 /** @brief Master 有界作业运行时配置。 */
-#ifndef DCP_PLATFORM_RUNTIME_JOB__JOB_OPTIONS_H
-#define DCP_PLATFORM_RUNTIME_JOB__JOB_OPTIONS_H
+#ifndef DCP_PLATFORM_RUNTIME_JOB_JOB_OPTIONS_H
+#define DCP_PLATFORM_RUNTIME_JOB_JOB_OPTIONS_H
 
 #include <chrono>
 #include <cstddef>
@@ -29,4 +29,4 @@ struct JobServiceOptions
 };
 }  // namespace dcp
 
-#endif  // DCP_PLATFORM_RUNTIME_JOB__JOB_OPTIONS_H
+#endif  // DCP_PLATFORM_RUNTIME_JOB_JOB_OPTIONS_H

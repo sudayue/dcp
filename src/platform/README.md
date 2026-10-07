@@ -21,4 +21,5 @@ combined 的节点报告直接调用目录并定期更新租约，不建立本�
 详见 `docs/remediation/platform-4.0-functional.md`，测试入口为 `--suite platform`。
 
 正式组件仅由 dcp_platform_core/runtime/rpc/app 编译；对应 core/runtime/rpc/app 目录。
-旧 App/配置及程序处于消费者迁移中，不再拥有独立组件实现。
+旧 App/配置装配及 master/worker/standalone 程序已移除。安装、打包和启停只使用 platform，
+配置为 conf/platform.yaml；插件/SDK 产物在后续声学迁移阶段切换。

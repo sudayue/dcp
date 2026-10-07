@@ -7,7 +7,7 @@
 | build.sh | `./scripts/build.sh debug|release|prod`；Conan 2.29.1、Ninja、当前本地 recipes |
 | run_tests.sh | `./scripts/run_tests.sh debug --suite master --xml`；动态 CTest 标签选择并构建消费者 |
 | verify.sh | format/tidy 选择文件或 --all，quick/full 组合验证；LLVM 18 |
-| build/package.sh | `distributed|standalone [debug|release]`、`plugin acoustic_tl|model [debug|release]`、`sdk acoustic [debug|release]` |
+| build/package.sh | `platform [debug|release]`、`plugin acoustic_tl|model [debug|release]`、`sdk acoustic [debug|release]` |
 | build/prepare_source_cache.sh | `[release|debug] [amd64|aarch64]`；VERSION 命名与完整 Conan 缓存 |
 
 组件包位于 `build/dist/dcp-<组件>-<VERSION>-linux-<架构>-<模式>.tar.gz`，确切名称以脚本输出为准。
@@ -15,7 +15,7 @@
 多个组件共享该根，须以同内容资产或批量事务协调升级。
 
 ~~~bash
-/opt/dcp/bin/dcpctl start standalone
+/opt/dcp/bin/dcpctl start platform
 /opt/dcp/bin/dcpctl start plugin acoustic_tl_node01
 /opt/dcp/bin/dcpctl status all --format=json
 /opt/dcp/bin/dcpctl stop plugin acoustic_tl_node01 --timeout 40
@@ -28,7 +28,7 @@
 ## 源码开发运行
 
 - `source scripts/dev/setup-host-env.sh [debug|release]`：设置构建运行库路径并进入 runtime/；只创建 logs/data/run，不扫描、复制或删除已有算法与配置。
-- `./scripts/dev/run-standalone.sh [debug|release] [dcp.yaml]`：正式 Standalone 前台执行，默认仓库 config/dcp.yaml；端口由显式 YAML 设置。
+- `./scripts/dev/run-platform.sh [debug|release] [platform.yaml]`：正式 Platform 前台执行，默认仓库 config/platform.yaml；端口由显式 YAML 设置。
 - `./scripts/dev/run-plugin.sh dcp_acoustic_tl|dcp_model <实例.yaml> [debug|release]`：具体插件前台执行，配置相对路径以 runtime/ 为基准。
 
 这些入口不登记或迁移静态库、不重启进程；运行前显式准备实例配置、Schema 6 plugin.db 和外部 Model 包。

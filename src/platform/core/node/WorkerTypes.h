@@ -3,8 +3,8 @@
  * @brief Master 进程内 Worker 会话与调度目标类型（无 Proto 依赖）
  */
 
-#ifndef DCP_PLATFORM_CORE_NODE__WORKER_TYPES_H
-#define DCP_PLATFORM_CORE_NODE__WORKER_TYPES_H
+#ifndef DCP_PLATFORM_CORE_NODE_WORKER_TYPES_H
+#define DCP_PLATFORM_CORE_NODE_WORKER_TYPES_H
 
 #include <cstddef>
 #include <cstdint>
@@ -103,4 +103,4 @@ struct WorkerPluginReportResult
 
 }  // namespace dcp
 
-#endif  // DCP_PLATFORM_CORE_NODE__WORKER_TYPES_H
+#endif  // DCP_PLATFORM_CORE_NODE_WORKER_TYPES_H

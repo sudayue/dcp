@@ -5,7 +5,6 @@
 #include <chrono>
 #include <condition_variable>
 #include <exception>
-#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -15,10 +14,8 @@
 #include <brpc/server.h>
 #include <unistd.h>
 
-#include "Config/YamlReader.h"
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
-#include "Net/Endpoint.h"
 #include "rpc/http/HttpGateway.h"
 #include "rpc/node/MasterControlRpc.h"
 #include "rpc/node/MasterSession.h"
@@ -48,70 +45,11 @@ bool HasExecution(PlatformRole role)
 }
 }  // namespace
 
-void ValidatePlatformOptions(const PlatformOptions& options)
-{
-    if (!HasControl(options.role) && !HasExecution(options.role)) {
-        throw std::invalid_argument("Platform 角色无效");
-    }
-    net::RequireFixed("Platform RPC endpoint", options.rpcEndpoint);
-    if (options.nodeName.empty() || options.nodeName.size() > 128 || options.rpcThreads < 4 ||
-        options.rpcThreads > 1024 || options.maxLiveSessions == 0 ||
-        options.maxLiveSessions > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
-        options.maxInputBytes == 0 || options.maxInputBytes > 256 * 1024 * 1024) {
-        throw std::invalid_argument("Platform 名称、线程、会话或输入容量无效");
-    }
-    if (HasControl(options.role) && (options.httpPort <= 0 || options.httpPort > 65535)) {
-        throw std::invalid_argument("Platform HTTP 端口无效");
-    }
-    if (options.role == PlatformRole::kExecution) {
-        net::RequireFixed("Platform control endpoint", options.controlEndpoint);
-        if (options.controlEndpoint == options.rpcEndpoint) {
-            throw std::invalid_argument("execution 节点的控制地址不能指向自身");
-        }
-    }
-    if (options.nodes.heartbeatTimeout <= std::chrono::seconds(1)) {
-        throw std::invalid_argument("节点租约须长于本地心跳间隔");
-    }
-    ValidateMasterSessionPolicy(options.registration);
-}
-
-PlatformOptions LoadPlatformOptions(const std::filesystem::path& path)
-{
-    YamlReader reader(path);
-    if (!reader.Contains("platform") || reader.Contains("master") || reader.Contains("worker") ||
-        reader.Contains("standalone")) {
-        throw std::invalid_argument("统一节点必须使用 platform 配置块，不能混用旧进程配置");
-    }
-    PlatformOptions options;
-    const auto role = reader.GetOr<std::string>("platform.role", "combined");
-    if (role == "control") {
-        options.role = PlatformRole::kControl;
-    } else if (role == "execution") {
-        options.role = PlatformRole::kExecution;
-    } else if (role != "combined") {
-        throw std::invalid_argument("platform.role 必须为 combined/control/execution");
-    }
-    reader.Fill("platform.rpc_endpoint", options.rpcEndpoint);
-    reader.Fill("platform.control_endpoint", options.controlEndpoint);
-    reader.Fill("platform.node_name", options.nodeName);
-    reader.Fill("platform.http_port", options.httpPort);
-    reader.Fill("platform.rpc_threads", options.rpcThreads);
-    reader.Fill("platform.max_live_sessions", options.maxLiveSessions);
-    reader.Fill("platform.max_input_bytes", options.maxInputBytes);
-    reader.Fill("platform.allowed_plugin_endpoint_hosts", options.allowedPluginEndpointHosts);
-    options.projection.dbPath = reader.GetOr<std::string>("platform.projection_path", "data/platform_runtime.db");
-    options.results.directory = reader.GetOr<std::string>("platform.result_directory", "data/job_results");
-    options.projection.mode = "platform";
-    options.dispatch.executor.maxInflight = reader.GetOr<std::size_t>("platform.root_dispatch_window", 1);
-    options.dispatch.maxPayloadBytes = options.maxInputBytes;
-    ValidatePlatformOptions(options);
-    return options;
-}
-
 struct PlatformApp::Impl
 {
     struct Components
     {
+        bool admissionsClosed = false;  ///< 生命周期锁下的独立准入事实；资源仍持有至 Stop。
         std::string instanceId = GenerateUuidV4();
         std::atomic<std::uint64_t> localDispatches{0};
         std::unique_ptr<brpc::Server> rpc;
@@ -189,9 +127,12 @@ struct PlatformApp::Impl
         current.rpc = std::make_unique<brpc::Server>();
         if (HasExecution(options.role)) {
             current.plugins = std::make_unique<PluginDirectory>(
-                PluginDirectoryOptions{std::chrono::milliseconds(10000), {}, options.maxInputBytes}
+                PluginDirectoryOptions{options.pluginHeartbeatTimeout, {}, options.maxInputBytes}
             );
             PluginClientOptions client;
+            client.connectTimeoutMs = options.pluginRpc.connectTimeoutMs;
+            client.rpcTimeoutMs = options.pluginRpc.rpcTimeoutMs;
+            client.probeTimeout = options.pluginRpc.probeTimeout;
             client.isCurrent = [components](const worker::RuntimeToken& token) {
                 return components->plugins->Contains(token);
             };
@@ -234,8 +175,12 @@ struct PlatformApp::Impl
             }
             current.results = std::make_unique<JobResultStore>(options.results);
             current.jobs = std::make_unique<JobRegistry>(options.jobs, *current.results);
-            current.nodeClient = std::make_unique<WorkerClient>(WorkerClientOptions{});
-            current.nodeProbe = std::make_unique<WorkerProbeClient>(WorkerProbeClientOptions{});
+            current.nodeClient = std::make_unique<WorkerClient>(
+                WorkerClientOptions{options.nodeRpc.connectTimeoutMs, options.nodeRpc.rpcTimeoutMs}
+            );
+            current.nodeProbe = std::make_unique<WorkerProbeClient>(WorkerProbeClientOptions{
+                options.nodeRpc.connectTimeoutMs, static_cast<int>(options.nodeRpc.probeTimeout.count())
+            });
             auto nodes = options.nodes;
             nodes.sessionRemovedCallback = [components](const WorkerSession& session) {
                 components->nodeClient->RemoveChannel({session.endpoint, session.instanceId});
@@ -283,13 +228,22 @@ struct PlatformApp::Impl
 
     void StartComponents(Components& current)
     {
-        if (current.pluginService && (!current.pluginService->Start() || !current.tasks->Start())) {
-            throw std::runtime_error("Platform 执行能力启动失败");
+        if (current.pluginService) {
+            CheckStartStage(PlatformStartStage::kPluginDirectory);
+            if (!current.pluginService->Start()) {
+                throw std::runtime_error("Platform 插件目录启动失败");
+            }
+            CheckStartStage(PlatformStartStage::kTaskService);
+            if (!current.tasks->Start()) {
+                throw std::runtime_error("Platform 执行能力启动失败");
+            }
         }
+        CheckStartStage(PlatformStartStage::kControl);
         if (current.nodes && (!current.nodes->Start() || !current.dispatcher->Start())) {
             throw std::runtime_error("Platform 控制能力启动失败");
         }
         brpc::ServerOptions rpcOptions;
+        CheckStartStage(PlatformStartStage::kRpc);
         rpcOptions.num_threads = static_cast<int>(options.rpcThreads);
         if (current.rpc->Start(options.rpcEndpoint.c_str(), &rpcOptions) != 0) {
             throw std::runtime_error("Platform RPC endpoint 监听失败");
@@ -298,6 +252,7 @@ struct PlatformApp::Impl
         if (current.executionRpc) {
             current.executionRpc->SetReady(true);
         }
+        CheckStartStage(PlatformStartStage::kRegistration);
         if (options.role == PlatformRole::kCombined) {
             if (!current.nodes
                      ->RegisterWorker(
@@ -321,17 +276,29 @@ struct PlatformApp::Impl
                 throw std::runtime_error("Platform 向控制节点登记失败");
             }
         }
+        CheckStartStage(PlatformStartStage::kHttp);
         if (current.http && !current.http->Start(options.httpPort)) {
             throw std::runtime_error("Platform HTTP 监听失败");
         }
+        CheckStartStage(PlatformStartStage::kReady);
         if (current.http) {
             current.http->SetReady(true);
             current.projection->SetReady(true);
         }
     }
 
+    void CheckStartStage(PlatformStartStage stage) const
+    {
+        if (options.failStartStage && options.failStartStage(stage)) {
+            throw std::runtime_error("Platform 启动阶段故障注入");
+        }
+    }
+
     static void Drain(Components& current)
     {
+        if (current.projection) {
+            current.projection->SetReady(false);
+        }
         if (current.http) {
             current.http->SetReady(false);
             current.http->Stop();
@@ -388,6 +355,7 @@ struct PlatformApp::Impl
     mutable std::mutex mutex;
     std::condition_variable condition;
     bool stopping = false;
+    bool closePending = false;  ///< Close 锁外借用组件时，Stop 必须等待借用结束再排空/释放。
     std::uint64_t generation = 0;
     std::uint64_t drainedGeneration = 0;
     std::unique_ptr<Components> components;
@@ -401,6 +369,48 @@ PlatformApp::PlatformApp(PlatformOptions options)
 PlatformApp::~PlatformApp()
 {
     Stop();
+}
+
+bool PlatformApp::Start()
+{
+    std::string error;
+    if (Start(error)) {
+        return true;
+    }
+    ERRLOG("Platform 启动失败：%s", error.c_str());
+    return false;
+}
+
+void PlatformApp::Close()
+{
+    Impl::Components* current;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        if (!m_impl->components || m_impl->components->admissionsClosed) {
+            return;
+        }
+        current = m_impl->components.get();
+        current->admissionsClosed = true;
+        m_impl->closePending = true;
+    }
+    try {
+        // Close 可以同步交付排队任务的完成通知；通知不能在 App 生命周期锁内执行。
+        if (current->http) {
+            current->http->SetReady(false);
+            current->http->Stop();
+            current->dispatcher->Close();
+            current->projection->SetReady(false);
+        }
+        if (current->executionRpc) {
+            current->executionRpc->SetReady(false);
+            current->tasks->Close();
+        }
+    } catch (...) {
+        ERRLOG("Platform 关闭准入异常，Stop 仍将排空已持有资源");
+    }
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    m_impl->closePending = false;
+    m_impl->condition.notify_all();
 }
 
 bool PlatformApp::Start(std::string& error)
@@ -417,6 +427,10 @@ bool PlatformApp::Start(std::string& error)
     m_impl->condition.wait(lock, [this] { return !m_impl->stopping; });
     error.clear();
     if (m_impl->components) {
+        if (m_impl->components->admissionsClosed) {
+            error = "Platform 准入已关闭，须先 Stop 排空再启动新一代";
+            return false;
+        }
         return true;
     }
     auto components = std::make_unique<Impl::Components>();
@@ -451,6 +465,7 @@ void PlatformApp::Stop()
             return;
         }
         m_impl->stopping = true;
+        m_impl->condition.wait(lock, [this] { return !m_impl->closePending; });
         components = std::move(m_impl->components);
     }
     if (m_impl->options.beforeStopDrain) {
@@ -479,7 +494,7 @@ void PlatformApp::RunUntilAskedToQuit()
 bool PlatformApp::IsRunning() const
 {
     std::lock_guard<std::mutex> lock(m_impl->mutex);
-    return bool(m_impl->components);
+    return m_impl->components && !m_impl->components->admissionsClosed;
 }
 
 std::string PlatformApp::InstanceId() const
@@ -498,6 +513,20 @@ std::uint64_t PlatformApp::LocalDispatchCount() const
         return m_impl->components->localDispatches.load();
     }
     return 0;
+}
+
+bool PlatformApp::IsNodeRegistered(const std::string& endpoint) const
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    const auto& current = m_impl->components;
+    return current && current->nodes && current->nodes->HasWorker(endpoint);
+}
+
+std::size_t PlatformApp::PluginChannelCount() const
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    const auto& current = m_impl->components;
+    return current && current->pluginClient ? current->pluginClient->ChannelCount() : 0;
 }
 
 }  // namespace dcp

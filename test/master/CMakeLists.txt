@@ -3,17 +3,11 @@
 
 set(DCP_MASTER_TEST_INCLUDES
     ${PROJECT_SOURCE_DIR}/src/platform/common
-    ${PROJECT_SOURCE_DIR}/src/platform/master
-    ${PROJECT_SOURCE_DIR}/src/platform/worker
+    ${PROJECT_SOURCE_DIR}/src/platform
+    ${PROJECT_SOURCE_DIR}/src/platform
     ${PROJECT_SOURCE_DIR}/test/common/integration
     ${PROJECT_SOURCE_DIR}/test/master
     ${PROJECT_SOURCE_DIR}/test/master/integration
-)
-
-dcp_add_gtest(dcp_master_config_test
-    SOURCES unit/MasterConfigTest.cpp
-    INCLUDES ${DCP_MASTER_TEST_INCLUDES}
-    LIBS dcp_master_app dcp::config
 )
 
 dcp_add_gtest(dcp_master_worker_client_test
@@ -57,7 +51,7 @@ dcp_add_gtest(dcp_master_runtime_db_test
 dcp_add_gtest(dcp_master_http_service_test
     SOURCES integration/MasterHttpServiceTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
-    LIBS dcp_master_app dcp_platform_rpc dcp_platform_runtime dcp_worker_app dcp_plugin_app dcp::identity dcp::httplib dcp::brpc nlohmann_json::nlohmann_json
+    LIBS dcp_platform_app dcp_platform_rpc dcp_platform_runtime dcp_plugin_app dcp::identity dcp::httplib dcp::brpc nlohmann_json::nlohmann_json
 )
 
 dcp_add_gtest(dcp_master_http_server_test
@@ -75,7 +69,7 @@ dcp_add_gtest(dcp_master_http_dependency_test
 dcp_add_gtest(dcp_master_end_to_end_test
     SOURCES system/MasterEndToEndTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
-    LIBS dcp_master_app dcp_platform_rpc dcp::identity dcp::execution_rpc_codec dcp_protocol_worker_v3 dcp::httplib dcp::brpc nlohmann_json::nlohmann_json SQLite::SQLite3
+    LIBS dcp_platform_app dcp_platform_rpc dcp::identity dcp::execution_rpc_codec dcp_protocol_worker_v3 dcp::httplib dcp::brpc nlohmann_json::nlohmann_json SQLite::SQLite3
 )
 
 add_custom_command(TARGET dcp_master_end_to_end_test POST_BUILD
@@ -96,24 +90,24 @@ dcp_add_gtest(dcp_master_worker_types_test
 dcp_add_gtest(dcp_master_execution_instance_test
     SOURCES integration/ExecutionInstanceTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
-    LIBS dcp_platform_rpc dcp_platform_rpc dcp_platform_runtime dcp_plugin_rpc dcp::brpc
+    LIBS dcp_platform_rpc dcp_platform_runtime dcp_plugin_rpc dcp::brpc
 )
 
 dcp_add_gtest(dcp_master_execution_outcome_flow_test
     SOURCES integration/ExecutionOutcomeFlowTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
-    LIBS dcp_master_app dcp_platform_rpc dcp_platform_runtime dcp_worker_app dcp_plugin_rpc dcp::identity dcp::httplib dcp::execution_rpc_codec dcp::brpc nlohmann_json::nlohmann_json
+    LIBS dcp_platform_app dcp_platform_rpc dcp_platform_runtime dcp_plugin_rpc dcp::identity dcp::httplib dcp::execution_rpc_codec dcp::brpc nlohmann_json::nlohmann_json
 )
 
 dcp_add_gtest(dcp_master_core_test
     SOURCES unit/JobTableTest.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform/master ${PROJECT_SOURCE_DIR}/test/master
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform ${PROJECT_SOURCE_DIR}/test/master
     LIBS dcp_platform_core
 )
 
 dcp_add_gtest(dcp_master_worker_release_directory_test
     SOURCES unit/WorkerReleaseDirectoryTest.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform/master ${PROJECT_SOURCE_DIR}/test/master
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform ${PROJECT_SOURCE_DIR}/test/master
     LIBS dcp_platform_core)
 
 dcp_add_gtest(dcp_master_control_rpc_test

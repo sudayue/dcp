@@ -1,8 +1,8 @@
 /** @file PluginRegistrationRpc.h
  * @brief v3 插件登记、反向探测和实例续租的 RPC 边界。
  */
-#ifndef DCP_PLATFORM_RPC_PLUGIN__PLUGIN_REGISTRATION_RPC_H
-#define DCP_PLATFORM_RPC_PLUGIN__PLUGIN_REGISTRATION_RPC_H
+#ifndef DCP_PLATFORM_RPC_PLUGIN_PLUGIN_REGISTRATION_RPC_H
+#define DCP_PLATFORM_RPC_PLUGIN_PLUGIN_REGISTRATION_RPC_H
 
 #include <memory>
 #include <optional>
@@ -42,4 +42,4 @@ private:
 };
 }  // namespace dcp
 
-#endif  // DCP_PLATFORM_RPC_PLUGIN__PLUGIN_REGISTRATION_RPC_H
+#endif  // DCP_PLATFORM_RPC_PLUGIN_PLUGIN_REGISTRATION_RPC_H

@@ -69,10 +69,7 @@ def stop_processes(processes, names):
 def run(build, data, root, mode):
     environment = dict(os.environ, LD_LIBRARY_PATH="", PYTHONDONTWRITEBYTECODE="1")
     required = [build / "bin/dcp_acoustic_tl"]
-    if mode == "standalone":
-        required.append(build / "src/platform/standalone/dcp_standalone")
-    else:
-        required.extend([build / "src/platform/master/dcp_master", build / "src/platform/worker/dcp_worker"])
+    required.append(build / "src/platform/dcp_platform")
     for path in required:
         if not path.is_file():
             raise RuntimeError(f"缺少正式进程文件：{path}")
@@ -125,23 +122,18 @@ def run(build, data, root, mode):
     checked(["python3", ROOT / "scripts/deploy/register-plugin.py", "--database", database,
              "--descriptor", path], root, environment)
     config = root / "dcp.yaml"
-    config.write_text(f'''master:
-  port: {http}
-  worker_control_port: {control}
-  runtime_db:
-    path: "{root}/runtime.db"
-  job_registry:
+    role = "combined" if mode == "combined" else "control"
+    node_endpoint = endpoint if role == "combined" else f"127.0.0.1:{control}"
+    config.write_text(f'''platform:
+  role: {role}
+  http_port: {http}
+  rpc_endpoint: "{node_endpoint}"
+  projection_path: "{root}/runtime.db"
+  jobs:
     result_retention_ms: 60000
-  result_store:
+  results:
     directory: "{root}/results"
     min_free_bytes: 0
-standalone:
-  port: {http}
-  worker_control_port: {control}
-  worker_endpoint: "{endpoint}"
-  worker_max_concurrency: 4
-  runtime_db:
-    path: "{root}/runtime.db"
 logging:
   console: false
 ''', encoding="utf-8")
@@ -173,16 +165,16 @@ logging:
     failure = None
     result = None
     try:
-        if mode == "standalone":
-            start("standalone", [build / "src/platform/standalone/dcp_standalone", f"--config={config}"])
+        if mode == "combined":
+            start("combined", [build / "src/platform/dcp_platform", f"--config={config}"])
         else:
-            start("master", [build / "src/platform/master/dcp_master", f"--config={config}"])
+            start("control", [build / "src/platform/dcp_platform", f"--config={config}"])
             wait_until(lambda: request(base, "/status")[0] == 200, time.monotonic() + 30, processes)
             worker_config = root / "worker.yaml"
-            worker_config.write_text(f'worker:\n  endpoint: "{endpoint}"\n'
-                                     f'  master_control_address: "127.0.0.1:{control}"\n'
-                                     '  max_concurrency: 4\n', encoding="utf-8")
-            start("worker", [build / "src/platform/worker/dcp_worker", f"--config={worker_config}"])
+            worker_config.write_text(f'platform:\n  role: execution\n  rpc_endpoint: "{endpoint}"\n'
+                                     f'  control_endpoint: "127.0.0.1:{control}"\n'
+                                     '  max_live_sessions: 4\n', encoding="utf-8")
+            start("execution", [build / "src/platform/dcp_platform", f"--config={worker_config}"])
         wait_until(worker_ready, time.monotonic() + 30, processes)
         start("acoustic", [acoustic, f"--plugin_db={database}", f"--listen_endpoint=127.0.0.1:{plugin}",
                            f"--advertise_endpoint=127.0.0.1:{plugin}", f"--worker_endpoint={endpoint}",
@@ -218,7 +210,7 @@ logging:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, required=True)
-    parser.add_argument("--mode", choices=("standalone", "distributed"), default="standalone")
+    parser.add_argument("--mode", choices=("combined", "separated"), default="combined")
     parser.add_argument("--data-dir", type=Path, help="可选真实数据目录；显式指定后文件缺失即失败，默认合成夹具")
     args = parser.parse_args()
     root = Path(tempfile.mkdtemp(prefix="dcp-installed-sdk-"))

@@ -1,25 +1,24 @@
 # DCP — Distributed Compute Platform
 
-DCP 是基于 brpc 的分布式计算调度平台，提供两种正式部署形态：
+DCP 是基于 brpc 的分布式计算调度平台，同一程序通过配置提供控制和执行能力：
 
 ```text
-Client -> Master -> Worker -> Plugin Process      # distributed
-Client -> Standalone -> Plugin Process            # standalone
+Client -> Platform(control) -> Platform(execution) -> Plugin Process
+Client -> Platform(combined) -> Plugin Process
 ```
 
-Standalone 在同一进程内组合正式 `MasterApp` 与 `WorkerApp`，仍通过 localhost RPC 执行任务，不维护单独的本地执行语义。
+combined 在同一进程装配正式控制与执行组件，本地直接派发；算法仍在独立进程。
+4.0 正在实施，目前计算链仍使用 HTTP v2/RPC v3，Workflow 生产接线与声学服务端迁移待完成。
 
 ## 进程
 
 | 进程 | 说明 |
 |---|---|
-| `dcp_master` | HTTP、Job 投影、Worker 路由与运行态投影 |
-| `dcp_worker` | Plugin 实例、租约与路由、异步任务转发 |
+| `dcp_platform` | combined/control/execution；HTTP、Job、节点和插件目录、异步转发 |
 | `dcp_model` | `model_info.json + lib/` 模型包与既有两种 ABI |
 | `dcp_acoustic_tl` | 内置声场 TL 插件进程 |
-| `dcp_standalone` | 单进程组合正式 Master 与 Worker |
 
-Plugin Process 由部署脚本、systemd 或外部编排系统管理，并主动注册；Worker 不扫描、解压或拉起插件。
+Plugin Process 由部署脚本、systemd 或外部编排系统管理，并主动注册；Platform 不扫描、解压或拉起插件。
 
 ## 构建
 
@@ -35,9 +34,7 @@ Debug/Release 默认只编译业务产物。`run_tests.sh` 会按所选测试增
 主要产物：
 
 ```text
-build/<mode>/src/platform/master/dcp_master
-build/<mode>/src/platform/worker/dcp_worker
-build/<mode>/src/platform/standalone/dcp_standalone
+build/<mode>/src/platform/dcp_platform
 build/<mode>/bin/dcp_model
 build/<mode>/bin/dcp_acoustic_tl
 ```
@@ -59,7 +56,7 @@ build/<mode>/bin/dcp_acoustic_tl
 ./scripts/run_tests.sh debug --suite system
 
 # suite 取并集，regex 进一步缩小
-./scripts/run_tests.sh debug --suite master --suite worker --regex config
+./scripts/run_tests.sh debug --suite platform --suite plugin --regex config
 
 # 仅列出
 ./scripts/run_tests.sh release --suite scripts --list
@@ -72,9 +69,7 @@ suite 从当前 CTest 标签和统一测试命名动态生成；空匹配会失�
 所有核心进程只接受一个配置参数：
 
 ```bash
-./build/debug/src/platform/master/dcp_master --config=config/dcp.yaml
-./build/debug/src/platform/worker/dcp_worker --config=config/dcp.yaml
-./build/debug/src/platform/standalone/dcp_standalone --config=config/dcp.yaml
+./build/debug/src/platform/dcp_platform --config=config/platform.yaml
 ```
 
 具体插件由实例 YAML 指定监听、发布地址、Worker 和 `plugin.db`；Model 还指定模型包：
@@ -87,8 +82,7 @@ suite 从当前 CTest 标签和统一测试命名动态生成；空匹配会失�
 ## 打包与安装
 
 ```bash
-./scripts/build/package.sh distributed release
-./scripts/build/package.sh standalone release
+./scripts/build/package.sh platform release
 ```
 
 在发布包目录中：
@@ -96,7 +90,7 @@ suite 从当前 CTest 标签和统一测试命名动态生成；空匹配会失�
 ```bash
 ./install.sh --prefix /opt/dcp
 /opt/dcp/bin/dcpctl status
-/opt/dcp/bin/dcpctl start standalone
+/opt/dcp/bin/dcpctl start platform
 /opt/dcp/bin/dcpctl start plugin model_node01
 ```
 
@@ -124,7 +118,5 @@ test/         unit/integration/system 与脚本测试
 - [代码实现整改记录](docs/code-remediation-plan.md)
 - [整改归档摘要](docs/remediation/README.md)
 - [部署合同](scripts/deploy/README.md)
-- [Master](src/platform/master/README.md)
-- [Worker](src/platform/worker/README.md)
+- [Platform](src/platform/README.md)
 - [Plugin](src/plugins/README.md)
-- [Standalone](src/platform/standalone/README.md)

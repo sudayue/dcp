@@ -1,0 +1,16 @@
+[Unit]
+Description=DCP Platform
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory="@PREFIX@"
+ExecStart="@PREFIX@/bin/dcpctl" start platform --foreground
+ExecStop="@PREFIX@/bin/dcpctl" stop platform
+TimeoutStopSec=60
+SendSIGKILL=yes
+Restart=no
+KillSignal=SIGTERM
+
+[Install]
+WantedBy=multi-user.target

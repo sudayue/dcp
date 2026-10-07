@@ -21,9 +21,10 @@
 
 #include "Identity/Uuid.h"
 #include "JobTestSupport.h"
+#include "Net/Endpoint.h"
 #include "PortUtils.h"
+#include "app/PlatformApp.h"
 #include "common/Protocol/ExecutionV3Codec.h"
-#include "master/App/MasterApp.h"
 #include "master_control_v3.pb.h"
 #include "worker_execution_v3.pb.h"
 
@@ -68,6 +69,7 @@ public:
     ) override
     {
         brpc::ClosureGuard guard(done);
+        std::this_thread::sleep_for(probeDelay);
         response->set_protocol_version(3);
         response->set_instance_id(instanceId);
         response->set_capacity(1);
@@ -123,6 +125,7 @@ public:
         return !reportController.Failed() && reportResponse.success();
     }
     std::uint64_t reportSequence = 0;
+    std::chrono::milliseconds probeDelay{0};
     PluginDescriptor descriptor = test::MakeJobDescriptor();
     std::string instanceId = GenerateUuidV4();
     std::string pluginInstanceId = GenerateUuidV4();
@@ -137,43 +140,44 @@ protected:
     {
         m_directory = std::filesystem::temp_directory_path() / ("dcp-master-system-" + GenerateUuidV4());
         std::filesystem::create_directories(m_directory);
-        m_options.port = test::AllocateAvailablePort();
-        m_options.workerControlPort = test::AllocateAvailablePort();
-        m_options.masterConfig.runtimeDb.dbPath = m_directory / "runtime.db";
-        m_options.masterConfig.resultStore.directory = m_directory / "results";
-        m_options.masterConfig.resultStore.minFreeBytes = 0;
-        m_options.masterConfig.jobRegistry.resultRetention = 1s;
-        m_master = std::make_unique<MasterApp>(m_options);
+        m_options.role = PlatformRole::kControl;
+        m_options.httpPort = test::AllocateAvailablePort();
+        m_options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+        m_options.projection.dbPath = m_directory / "runtime.db";
+        m_options.results.directory = m_directory / "results";
+        m_options.results.minFreeBytes = 0;
+        m_options.jobs.resultRetention = 1s;
+        m_master = std::make_unique<PlatformApp>(m_options);
     }
     void TearDown() override
     {
         m_master.reset();
         std::filesystem::remove_all(m_directory);
     }
-    MasterAppOptions m_options;
+    PlatformOptions m_options;
     std::filesystem::path m_directory;
-    std::unique_ptr<MasterApp> m_master;
+    std::unique_ptr<PlatformApp> m_master;
 };
 TEST_F(MasterEndToEndTest, RuntimeProjectionTracksExactReleaseAndRejectsSecondOwner)
 {
     ASSERT_TRUE(m_master->Start());
-    const auto db = m_options.masterConfig.runtimeDb.dbPath;
+    const auto db = m_options.projection.dbPath;
     EXPECT_EQ(Query(db, "SELECT ready FROM runtime_meta"), "1");
     EXPECT_EQ(Query(db, "SELECT owner_pid FROM runtime_meta"), std::to_string(getpid()));
     ProjectionWorker worker;
     ASSERT_TRUE(worker.Start());
-    ASSERT_TRUE(worker.Register(m_options.workerControlPort));
+    ASSERT_TRUE(worker.Register(net::ParseEndpoint("测试控制节点", m_options.rpcEndpoint).port));
     EXPECT_EQ(Query(db, "SELECT status FROM worker_runtime"), "ONLINE");
     EXPECT_EQ(Query(db, "SELECT worker_instance_id FROM worker_runtime"), worker.instanceId);
     EXPECT_EQ(Query(db, "SELECT plugin_id FROM plugin_runtime"), "test.binary");
     EXPECT_EQ(Query(db, "SELECT package_digest FROM plugin_runtime"), std::string(64, 'a'));
     auto other = m_options;
-    other.port = test::AllocateAvailablePort();
-    other.workerControlPort = test::AllocateAvailablePort();
-    MasterApp contender(other);
+    other.httpPort = test::AllocateAvailablePort();
+    other.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+    PlatformApp contender(other);
     EXPECT_FALSE(contender.Start());
     EXPECT_EQ(Query(db, "SELECT ready FROM runtime_meta"), "1");
-    httplib::Client client("127.0.0.1", m_options.port);
+    httplib::Client client("127.0.0.1", m_options.httpPort);
     const auto directory = client.Get("/api/dcp/v2/plugins");
     ASSERT_TRUE(directory);
     EXPECT_EQ(directory->status, 200);
@@ -184,17 +188,29 @@ TEST_F(MasterEndToEndTest, UnavailableOperationalProjectionStillAllowsMasterStar
 {
     const auto file = m_directory / "not-a-directory";
     std::ofstream(file) << "非目录";
-    m_options.masterConfig.runtimeDb.dbPath = file / "runtime.db";
-    m_master = std::make_unique<MasterApp>(m_options);
+    m_options.projection.dbPath = file / "runtime.db";
+    m_master = std::make_unique<PlatformApp>(m_options);
     EXPECT_TRUE(m_master->Start());
     m_master->Stop();
+}
+
+TEST_F(MasterEndToEndTest, ConfiguredNodeProbeTimeoutBoundsRegistration)
+{
+    m_options.nodeRpc.probeTimeout = 20ms;
+    m_master = std::make_unique<PlatformApp>(m_options);
+    ASSERT_TRUE(m_master->Start());
+    ProjectionWorker worker;
+    worker.probeDelay = 150ms;
+    ASSERT_TRUE(worker.Start());
+    EXPECT_FALSE(worker.Register(net::ParseEndpoint("测试控制节点", m_options.rpcEndpoint).port));
+    EXPECT_FALSE(m_master->IsNodeRegistered(worker.Endpoint()));
 }
 TEST_F(MasterEndToEndTest, ListenerFailureRollsBackReadyAndReleasesResultDirectory)
 {
     brpc::Server occupied;
-    ASSERT_EQ(occupied.Start(m_options.port, nullptr), 0);
+    ASSERT_EQ(occupied.Start(m_options.httpPort, nullptr), 0);
     EXPECT_FALSE(m_master->Start());
-    EXPECT_EQ(Query(m_options.masterConfig.runtimeDb.dbPath, "SELECT ready FROM runtime_meta"), "0");
+    EXPECT_EQ(Query(m_options.projection.dbPath, "SELECT ready FROM runtime_meta"), "0");
     occupied.Stop(0);
     occupied.Join();
     EXPECT_TRUE(m_master->Start());
@@ -205,8 +221,8 @@ TEST_F(MasterEndToEndTest, MasterRestartDoesNotPretendToRecoverOldJobMetadata)
     ASSERT_TRUE(m_master->Start());
     ProjectionWorker worker;
     ASSERT_TRUE(worker.Start());
-    ASSERT_TRUE(worker.Register(m_options.workerControlPort));
-    httplib::Client client("127.0.0.1", m_options.port);
+    ASSERT_TRUE(worker.Register(net::ParseEndpoint("测试控制节点", m_options.rpcEndpoint).port));
+    httplib::Client client("127.0.0.1", m_options.httpPort);
     const httplib::Headers headers{{"DCP-Plugin-Version", "1.0"},     {"DCP-Package-Digest", std::string(64, 'a')},
                                    {"DCP-Operation", "binary.copy"},  {"DCP-Input-Schema", "binary.input"},
                                    {"DCP-Input-Schema-Version", "1"}, {"DCP-Request-Id", "restart-request"},
@@ -238,7 +254,7 @@ TEST_F(MasterEndToEndTest, MasterRestartDoesNotPretendToRecoverOldJobMetadata)
     const auto oldResult = client.Get(admitted.at("result_url").get<std::string>());
     ASSERT_TRUE(oldResult);
     EXPECT_EQ(oldResult->status, 404);
-    EXPECT_TRUE(worker.Register(m_options.workerControlPort));
+    EXPECT_TRUE(worker.Register(net::ParseEndpoint("测试控制节点", m_options.rpcEndpoint).port));
 }
 }  // namespace
 }  // namespace dcp

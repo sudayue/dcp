@@ -1,6 +1,6 @@
 /** @brief Worker 目录的外围时钟、清理与移除通知配置 */
-#ifndef DCP_PLATFORM_RUNTIME_NODE__WORKER_OPTIONS_H
-#define DCP_PLATFORM_RUNTIME_NODE__WORKER_OPTIONS_H
+#ifndef DCP_PLATFORM_RUNTIME_NODE_WORKER_OPTIONS_H
+#define DCP_PLATFORM_RUNTIME_NODE_WORKER_OPTIONS_H
 #include <chrono>
 #include <functional>
 

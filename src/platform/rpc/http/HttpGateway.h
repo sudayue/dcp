@@ -1,6 +1,6 @@
 /** @brief 北向 v2 HTTP 适配；元数据使用头字段，业务字节保持原样。 */
-#ifndef DCP_PLATFORM_RPC_HTTP__HTTP_GATEWAY_H
-#define DCP_PLATFORM_RPC_HTTP__HTTP_GATEWAY_H
+#ifndef DCP_PLATFORM_RPC_HTTP_HTTP_GATEWAY_H
+#define DCP_PLATFORM_RPC_HTTP_HTTP_GATEWAY_H
 
 #include <chrono>
 #include <memory>
@@ -56,4 +56,4 @@ private:
 };
 }  // namespace dcp
 
-#endif  // DCP_PLATFORM_RPC_HTTP__HTTP_GATEWAY_H
+#endif  // DCP_PLATFORM_RPC_HTTP_HTTP_GATEWAY_H

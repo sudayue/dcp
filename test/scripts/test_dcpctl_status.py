@@ -22,7 +22,7 @@ class StatusContractTest(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="dcp-status-")
         self.addCleanup(self.temporary.cleanup)
         self.prefix = Path(self.temporary.name)
-        self.database = self.prefix / "data/plugin_runtime.db"
+        self.database = self.prefix / "data/platform_runtime.db"
 
     def create_projection(self):
         self.database.parent.mkdir()

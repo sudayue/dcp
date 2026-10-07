@@ -1,21 +1,29 @@
+#include <csignal>
 #include <exception>
 #include <iostream>
 #include <utility>
 
+#include <brpc/controller.h>
+
 #include "Config/YamlReader.h"
+#include "Log/LogConfig.h"
 #include "PlatformApp.h"
 
 int main(int argc, char* argv[])
 {
     try {
-        auto options = dcp::LoadPlatformOptions(dcp::ParseConfigPath(argc, argv, "config/platform.yaml"));
+        const auto path = dcp::ParseConfigPath(argc, argv, "config/platform.yaml");
+        auto options = dcp::LoadPlatformOptions(path);
+        dcp::log::Init(dcp::log::LoadLogConfig(dcp::YamlReader(path)), "./logs/platform.log");
         dcp::PlatformApp app(std::move(options));
         std::string error;
         if (!app.Start(error)) {
             std::cerr << "Platform 启动失败：" << error << '\n';
             return 1;
         }
+        std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
         app.RunUntilAskedToQuit();
+        dcp::log::Shutdown();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "Platform 配置失败：" << error.what() << '\n';

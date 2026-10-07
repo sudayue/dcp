@@ -3,8 +3,8 @@
  * @brief Master v3 Worker 注册、心跳与 Plugin 报告 RPC Adapter
  */
 
-#ifndef DCP_PLATFORM_RPC_NODE__MASTER_CONTROL_RPC_H
-#define DCP_PLATFORM_RPC_NODE__MASTER_CONTROL_RPC_H
+#ifndef DCP_PLATFORM_RPC_NODE_MASTER_CONTROL_RPC_H
+#define DCP_PLATFORM_RPC_NODE_MASTER_CONTROL_RPC_H
 
 #include <cstdint>
 #include <functional>
@@ -55,4 +55,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_PLATFORM_RPC_NODE__MASTER_CONTROL_RPC_H
+#endif  // DCP_PLATFORM_RPC_NODE_MASTER_CONTROL_RPC_H

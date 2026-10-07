@@ -3,9 +3,8 @@
 | 目录 | 职责 |
 |---|---|
 | platform/common | 通用执行合同、插件描述、协议、配置、日志、身份和网络工具 |
-| platform/master / worker | Job 编排和实例目录/异步转发 |
+| platform/core / runtime / rpc / app | Job、任务树、节点和执行能力；唯一 Platform 组合根 |
 | platform/plugin | 通用执行器、Runtime、RPC、身份解析和 PluginHostApp |
-| platform/standalone | 组合正式 MasterApp 与 WorkerApp，仍走 localhost RPC |
 | modules/environment | NetCDF 局部读取、显式布局、采样与文件身份 |
 | modules/acoustic | 断面有效输入合同、内存求解和数值后处理 |
 | plugins/Builtin/acoustic_tl | 框架自实现的 TL 插件进程 |

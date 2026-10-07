@@ -1,6 +1,6 @@
 /** @brief Job 生命周期、冻结执行条件和有限元数据；不存放业务结果字节。 */
-#ifndef DCP_PLATFORM_CORE_JOB__JOB_TYPES_H
-#define DCP_PLATFORM_CORE_JOB__JOB_TYPES_H
+#ifndef DCP_PLATFORM_CORE_JOB_JOB_TYPES_H
+#define DCP_PLATFORM_CORE_JOB_JOB_TYPES_H
 
 #include <chrono>
 #include <cstddef>
@@ -82,4 +82,4 @@ struct JobExecutionPort
 };
 }  // namespace dcp
 
-#endif  // DCP_PLATFORM_CORE_JOB__JOB_TYPES_H
+#endif  // DCP_PLATFORM_CORE_JOB_JOB_TYPES_H

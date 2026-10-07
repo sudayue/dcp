@@ -1,6 +1,8 @@
 # DCP Docker 交付
 
-镜像使用正式 CMake 组件安装清单。Standalone 同进程组合 MasterApp/WorkerApp；计算仍在独立的 `dcp_acoustic_tl` 或 `dcp_model` 容器中通过 localhost v3 RPC 完成。容器不扫描 ZIP、不拉起子插件，也不创建路由旁路。
+镜像使用正式 platform 组件安装清单。相同 `dcp_platform` 按配置启用 combined/control/execution，
+combined 本地直接派发；计算仍在独立的 `dcp_acoustic_tl` 或 `dcp_model` 容器中通过 v3 RPC 完成。
+容器不扫描 ZIP、不拉起子插件，也不创建路由旁路。
 
 ## 构建
 
@@ -8,7 +10,7 @@ Conan 版本以 `conan/CONAN_VERSION` 为准。构建、缓存准备、CI 和镜
 
 ```bash
 ./docker/scripts/build_base_image.sh
-./docker/scripts/build.sh --tag dcp-standalone:latest
+./docker/scripts/build.sh --tag dcp-platform:latest
 docker build --build-arg BUILD_BASE=dcp-build-base:20.04-amd64 \
   -f docker/Dockerfile.plugin-base -t dcp-plugin-base:latest .
 ```
@@ -17,16 +19,18 @@ aarch64 使用 `20.04-arm64` 基础镜像标签，在原生对应架构环境构
 
 ## 配置和身份
 
-平台配置安装于 `/opt/dcp/conf/dcp.yaml`，插件实例配置安装于 `/opt/dcp/conf/plugins/<组件>/`。示例需复制为实例 YAML，设置稳定的监听/公告/Worker 端点、唯一实例名、日志和停止期限。路径相对 `/opt/dcp`。所有容器使用 host 网络时须避免端口重复。
+平台配置安装于 `/opt/dcp/conf/platform.yaml`；三角色样例位于 `conf/examples/platform/`。
+插件实例配置安装于 `/opt/dcp/conf/plugins/<组件>/`。示例需复制为实例 YAML，设置稳定的监听/
+公告/节点端点、唯一实例名、日志和停止期限。路径相对 `/opt/dcp`。host 网络须避免端口重复。
 
 静态身份库必须由正式 `dcpctl`/`tools/register-plugin.py` 入口显式初始化、检查并登记实际产物；不能从 Model 名称或 ZIP 摘要推造 plugin_id。身份库挂载到 `/opt/dcp/db/plugin.db`。Builtin 摘要绑定镜像内实际程序，Model 包使用 `model_info.json + lib/`，按实际包摘要登记。登记流程见 [接口参考](../docs/reference.md)。
 
 ```bash
 # 先准备 docker/db/plugin.db 和 docker/instances/acoustic_tl.yaml，再校验配置
 # 此命令只校验 Compose，不启动服务。
-docker compose -f docker/docker-compose.standalone.yml config --quiet
+docker compose -f docker/docker-compose.platform.yml config --quiet
 # 用户部署时显式启动
-docker compose -f docker/docker-compose.standalone.yml up -d
+docker compose -f docker/docker-compose.platform.yml up -d
 ```
 
 独立插件镜像入口仅接收 `dcp_model|dcp_acoustic_tl` 和实例 YAML，通过 `exec` 转交信号。没有实例配置时明确失败。静态身份库与 Model 目录由调用者准备和挂载。
@@ -42,7 +46,7 @@ docker compose -f docker/docker-compose.standalone.yml up -d
 ## 归档与运维
 
 ```bash
-./docker/scripts/package.sh dcp-standalone:latest /path/to/image.tar.gz
+./docker/scripts/package.sh dcp-platform:latest /path/to/image.tar.gz
 ./docker/scripts/install.sh /path/to/image.tar.gz /path/to/compose.yaml
 # --start 才启动显式 Compose
 ./docker/scripts/install.sh /path/to/image.tar.gz /path/to/compose.yaml --start

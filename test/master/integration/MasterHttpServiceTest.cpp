@@ -22,9 +22,8 @@
 #include "Identity/Uuid.h"
 #include "JobTestSupport.h"
 #include "PortUtils.h"
-#include "master/App/MasterApp.h"
+#include "app/PlatformApp.h"
 #include "plugin/App/PluginHostApp.h"
-#include "worker/App/WorkerApp.h"
 
 namespace dcp {
 namespace {
@@ -68,36 +67,38 @@ protected:
     void SetUp() override
     {
         m_directory = std::filesystem::temp_directory_path() / ("dcp-http-v2-" + GenerateUuidV4());
-        MasterAppOptions masterOptions;
-        masterOptions.port = test::AllocateAvailablePort();
-        m_httpPort = masterOptions.port;
-        masterOptions.workerControlPort = test::AllocateAvailablePort();
-        masterOptions.masterConfig.runtimeDb.dbPath = m_directory / "runtime.db";
-        masterOptions.masterConfig.resultStore.directory = m_directory / "results";
-        masterOptions.masterConfig.resultStore.minFreeBytes = 0;
-        masterOptions.masterConfig.resultStore.maxResultBytes = 2 * 1024 * 1024;
-        masterOptions.masterConfig.resultStore.maxTotalBytes = 8 * 1024 * 1024;
-        masterOptions.masterConfig.jobRegistry.resultRetention = 500ms;
-        masterOptions.masterConfig.jobRegistry.tombstoneRetention = 1s;
-        masterOptions.masterConfig.jobService.sweepInterval = 10ms;
-        masterOptions.masterConfig.jobService.maxPayloadBytes = 2 * 1024 * 1024;
+        PlatformOptions masterOptions;
+        masterOptions.role = PlatformRole::kControl;
+        masterOptions.httpPort = test::AllocateAvailablePort();
+        m_httpPort = masterOptions.httpPort;
+        masterOptions.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+        masterOptions.projection.dbPath = m_directory / "runtime.db";
+        masterOptions.results.directory = m_directory / "results";
+        masterOptions.results.minFreeBytes = 0;
+        masterOptions.results.maxResultBytes = 2 * 1024 * 1024;
+        masterOptions.results.maxTotalBytes = 8 * 1024 * 1024;
+        masterOptions.jobs.resultRetention = 500ms;
+        masterOptions.jobs.tombstoneRetention = 1s;
+        masterOptions.dispatch.sweepInterval = 10ms;
+        masterOptions.dispatch.maxPayloadBytes = 2 * 1024 * 1024;
         masterOptions.http.payloadMaxLength = 2 * 1024 * 1024;
-        m_master = std::make_unique<MasterApp>(masterOptions);
+        m_master = std::make_unique<PlatformApp>(masterOptions);
         ASSERT_TRUE(m_master->Start());
-        WorkerApp::Options workerOptions;
-        workerOptions.masterControlAddress = "127.0.0.1:" + std::to_string(masterOptions.workerControlPort);
-        workerOptions.workerEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
-        workerOptions.masterSession.heartbeatInterval = 100ms;
-        m_worker = std::make_unique<WorkerApp>(workerOptions);
+        PlatformOptions workerOptions;
+        workerOptions.role = PlatformRole::kExecution;
+        workerOptions.controlEndpoint = masterOptions.rpcEndpoint;
+        workerOptions.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+        workerOptions.registration.heartbeatInterval = 100ms;
+        m_worker = std::make_unique<PlatformApp>(workerOptions);
         ASSERT_TRUE(m_worker->Start());
-        m_client = std::make_unique<httplib::Client>("127.0.0.1", masterOptions.port);
+        m_client = std::make_unique<httplib::Client>("127.0.0.1", masterOptions.httpPort);
         m_client->set_read_timeout(3, 0);
         m_descriptor = test::MakeJobDescriptor();
         m_descriptor.limits = {1, 0, 0, 2 * 1024 * 1024, 2 * 1024 * 1024};
         plugin::PluginProcessOptions pluginOptions;
         pluginOptions.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         pluginOptions.advertiseEndpoint = pluginOptions.listenEndpoint;
-        pluginOptions.workerEndpoint = workerOptions.workerEndpoint;
+        pluginOptions.workerEndpoint = workerOptions.rpcEndpoint;
         pluginOptions.heartbeatInterval = 100ms;
         pluginOptions.executionTimeout = 0ms;
         m_plugin = std::make_unique<plugin::PluginHostApp>(pluginOptions, [this](std::string&) {
@@ -183,8 +184,8 @@ protected:
     std::filesystem::path m_directory;
     PluginDescriptor m_descriptor;
     std::shared_ptr<EchoGate> m_gate = std::make_shared<EchoGate>();
-    std::unique_ptr<MasterApp> m_master;
-    std::unique_ptr<WorkerApp> m_worker;
+    std::unique_ptr<PlatformApp> m_master;
+    std::unique_ptr<PlatformApp> m_worker;
     std::unique_ptr<plugin::PluginHostApp> m_plugin;
     std::unique_ptr<httplib::Client> m_client;
 };

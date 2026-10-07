@@ -1,6 +1,6 @@
 /** @brief 通过有界异步 Job 执行精确发布；成功结果独立读取。 */
-#ifndef DCP_PLATFORM_RUNTIME_JOB__JOB_SERVICE_H
-#define DCP_PLATFORM_RUNTIME_JOB__JOB_SERVICE_H
+#ifndef DCP_PLATFORM_RUNTIME_JOB_JOB_SERVICE_H
+#define DCP_PLATFORM_RUNTIME_JOB_JOB_SERVICE_H
 
 #include <cstddef>
 #include <functional>
@@ -79,4 +79,4 @@ private:
 };
 }  // namespace dcp
 
-#endif  // DCP_PLATFORM_RUNTIME_JOB__JOB_SERVICE_H
+#endif  // DCP_PLATFORM_RUNTIME_JOB_JOB_SERVICE_H

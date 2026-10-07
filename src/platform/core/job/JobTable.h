@@ -1,6 +1,6 @@
 /** @brief 纯标准库 Job 状态及元数据保留；时钟、锁、文件和线程均由外围管理。 */
-#ifndef DCP_PLATFORM_CORE_JOB__JOB_TABLE_H
-#define DCP_PLATFORM_CORE_JOB__JOB_TABLE_H
+#ifndef DCP_PLATFORM_CORE_JOB_JOB_TABLE_H
+#define DCP_PLATFORM_CORE_JOB_JOB_TABLE_H
 
 #include <chrono>
 #include <cstddef>
@@ -67,4 +67,4 @@ private:
 };
 }  // namespace dcp
 
-#endif  // DCP_PLATFORM_CORE_JOB__JOB_TABLE_H
+#endif  // DCP_PLATFORM_CORE_JOB_JOB_TABLE_H

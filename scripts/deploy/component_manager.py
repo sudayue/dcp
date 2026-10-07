@@ -17,7 +17,7 @@ import tempfile
 from process_record import ProcessRecord
 from plugin_registry import RegistryError, register_release, validate_registry
 
-COMPONENTS = {"distributed", "standalone", "acoustic_tl", "model", "acoustic_sdk"}
+COMPONENTS = {"platform", "acoustic_tl", "model", "acoustic_sdk"}
 PROTECTED = {"conf", "db", "data", "models", "logs", "run"}
 
 

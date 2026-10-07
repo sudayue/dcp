@@ -3,8 +3,8 @@
  * @brief Worker 到 Plugin v3 进程的 RPC Client
  */
 
-#ifndef DCP_PLATFORM_RPC_PLUGIN__PLUGIN_CLIENT_H
-#define DCP_PLATFORM_RPC_PLUGIN__PLUGIN_CLIENT_H
+#ifndef DCP_PLATFORM_RPC_PLUGIN_PLUGIN_CLIENT_H
+#define DCP_PLATFORM_RPC_PLUGIN_PLUGIN_CLIENT_H
 
 #include <chrono>
 #include <cstddef>
@@ -68,4 +68,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_PLATFORM_RPC_PLUGIN__PLUGIN_CLIENT_H
+#endif  // DCP_PLATFORM_RPC_PLUGIN_PLUGIN_CLIENT_H

@@ -23,7 +23,7 @@ namespace dcp {
  * @param defaultPath 未提供参数时的默认路径
  * @return 配置文件路径
  */
-std::string ParseConfigPath(int argc, char* argv[], const std::string& defaultPath = "config/dcp.yaml");
+std::string ParseConfigPath(int argc, char* argv[], const std::string& defaultPath = "config/platform.yaml");
 
 /**
  * @class YamlReader

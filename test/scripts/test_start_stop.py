@@ -90,7 +90,7 @@ class ProcessControlTest(unittest.TestCase):
             with self.assertRaises(ValueError): control.plugin_config(self.prefix, "node")
 
     def test_pid_record_failure_reaps_new_child(self):
-        record = self.prefix / "run/master.pid"
+        record = self.prefix / "run/platform.pid"
         processes = []
         create_process = subprocess.Popen
         def create(*args, **kwargs):
@@ -99,11 +99,11 @@ class ProcessControlTest(unittest.TestCase):
             self.addCleanup(lambda: process.kill() if process.poll() is None else None)
             return process
         with mock.patch.object(control, "target", return_value=(Path('/bin/sleep'), ['/bin/sleep', '30'], record,
-                                                               {"instance_name": "master"})), \
+                                                               {"instance_name": "platform"})), \
              mock.patch.object(control.subprocess, "Popen", side_effect=create), \
              mock.patch.object(control, "write_json", side_effect=OSError("注入 PID 记录写入失败")):
             with self.assertRaisesRegex(OSError, "PID 记录"):
-                control.start(self.prefix, "master", None)
+                control.start(self.prefix, "platform", None)
         self.assertEqual(len(processes), 1)
         self.assertEqual(processes[0].returncode, -15)
         self.assertFalse(record.exists())
@@ -112,15 +112,15 @@ class ProcessControlTest(unittest.TestCase):
         process = mock.Mock(pid=123, returncode=None)
         process.poll.return_value = None
         process.wait.side_effect = [subprocess.TimeoutExpired("新建子进程", 10), 0]
-        record = self.prefix / "run/master.pid"
+        record = self.prefix / "run/platform.pid"
         with mock.patch.object(control, "target", return_value=(Path('/bin/sleep'), ['/bin/sleep', '30'], record,
-                                                               {"instance_name": "master"})), \
+                                                               {"instance_name": "platform"})), \
              mock.patch.object(control.subprocess, "Popen", return_value=process), \
              mock.patch.object(control, "write_json", side_effect=OSError("注入写入失败")), \
              mock.patch.object(control, "process_stat", return_value="0"), \
              mock.patch.object(control.time, "sleep"):
             with self.assertRaises(OSError):
-                control.start(self.prefix, "master", None)
+                control.start(self.prefix, "platform", None)
         process.terminate.assert_called_once()
         process.kill.assert_called_once()
         self.assertEqual(process.wait.call_count, 2)
@@ -130,7 +130,7 @@ class ProcessControlTest(unittest.TestCase):
         with mock.patch.object(control, "plugin_config", return_value=(None, None, description)):
             self.assertEqual(control.stop_timeout(self.prefix, "plugin", "node"), 40)
             self.assertEqual(control.stop_timeout(self.prefix, "plugin", "node", 90), 90)
-        self.assertEqual(control.stop_timeout(self.prefix, "master", None), 60)
+        self.assertEqual(control.stop_timeout(self.prefix, "platform", None), 60)
         for text in ("0", "-1", "nan", "inf"):
             with self.subTest(text=text), self.assertRaises(Exception): control.positive_seconds(text)
 

@@ -17,7 +17,7 @@ class DevEntryPointTest(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         (self.root / "scripts/dev").mkdir(parents=True)
-        for name in ("setup-host-env.sh", "run-standalone.sh", "run-plugin.sh"):
+        for name in ("setup-host-env.sh", "run-platform.sh", "run-plugin.sh"):
             shutil.copy2(ROOT / "scripts/dev" / name, self.root / "scripts/dev" / name)
         self.environment = dict(os.environ, LD_LIBRARY_PATH="/existing-library")
 
@@ -66,11 +66,11 @@ class DevEntryPointTest(unittest.TestCase):
         self.assertEqual(link.readlink(), user)
         self.assertFalse((runtime / "libexec").exists())
 
-    def test_explicit_standalone_config_and_plugin_execute_formal_programs(self):
+    def test_explicit_platform_config_and_plugin_execute_formal_programs(self):
         build, config = self.configure()
-        self.program(build / "src/platform/standalone/dcp_standalone")
+        self.program(build / "src/platform/dcp_platform")
         self.program(build / "bin/dcp_model")
-        commands = [(self.root / "scripts/dev/run-standalone.sh", "debug", config),
+        commands = [(self.root / "scripts/dev/run-platform.sh", "debug", config),
                     (self.root / "scripts/dev/run-plugin.sh", "dcp_model", config, "debug")]
         for arguments in commands:
             with self.subTest(script=arguments[0].name):

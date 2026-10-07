@@ -1,6 +1,6 @@
 /** @brief Worker 注册的锁外探测与票号提交协调 */
-#ifndef DCP_PLATFORM_RUNTIME_NODE__WORKER_REGISTRATION_H
-#define DCP_PLATFORM_RUNTIME_NODE__WORKER_REGISTRATION_H
+#ifndef DCP_PLATFORM_RUNTIME_NODE_WORKER_REGISTRATION_H
+#define DCP_PLATFORM_RUNTIME_NODE_WORKER_REGISTRATION_H
 #include <cstdint>
 #include <functional>
 #include <memory>

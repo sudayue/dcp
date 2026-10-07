@@ -6,8 +6,8 @@
  * 并内建 /status 就绪探针（替代原 brpc 内建页面，供部署脚本与 E2E 等待就绪）。
  */
 
-#ifndef DCP_PLATFORM_RPC_HTTP__HTTP_SERVER_H
-#define DCP_PLATFORM_RPC_HTTP__HTTP_SERVER_H
+#ifndef DCP_PLATFORM_RPC_HTTP_HTTP_SERVER_H
+#define DCP_PLATFORM_RPC_HTTP_HTTP_SERVER_H
 
 #include <chrono>
 #include <cstddef>
@@ -131,4 +131,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_PLATFORM_RPC_HTTP__HTTP_SERVER_H
+#endif  // DCP_PLATFORM_RPC_HTTP_HTTP_SERVER_H

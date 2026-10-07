@@ -3,8 +3,8 @@
  * @brief Worker 异步计算与本地容量门禁
  */
 
-#ifndef DCP_PLATFORM_RUNTIME_TASK__TASK_SERVICE_H
-#define DCP_PLATFORM_RUNTIME_TASK__TASK_SERVICE_H
+#ifndef DCP_PLATFORM_RUNTIME_TASK_TASK_SERVICE_H
+#define DCP_PLATFORM_RUNTIME_TASK_TASK_SERVICE_H
 
 #include <memory>
 
@@ -45,4 +45,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_PLATFORM_RUNTIME_TASK__TASK_SERVICE_H
+#endif  // DCP_PLATFORM_RUNTIME_TASK_TASK_SERVICE_H

@@ -3,8 +3,8 @@
  * @brief Master 到 Worker v3 异步执行客户端
  */
 
-#ifndef DCP_PLATFORM_RPC_NODE__WORKER_CLIENT_H
-#define DCP_PLATFORM_RPC_NODE__WORKER_CLIENT_H
+#ifndef DCP_PLATFORM_RPC_NODE_WORKER_CLIENT_H
+#define DCP_PLATFORM_RPC_NODE_WORKER_CLIENT_H
 
 #include <chrono>
 #include <cstddef>
@@ -85,4 +85,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_PLATFORM_RPC_NODE__WORKER_CLIENT_H
+#endif  // DCP_PLATFORM_RPC_NODE_WORKER_CLIENT_H

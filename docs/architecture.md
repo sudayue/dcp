@@ -4,7 +4,8 @@
 
 正式调用链为 HTTP v2、平台 RPC v3 和声场业务 protobuf v1。静态身份库 schema 6，
 运维投影 schema 5。旧数值身份、Host/IPlugin、RPC v2 和重复执行入口已移除。
-当前声场实现、环境读取、DCP 计算 SDK 和五组件安装均已有实际消费者。
+当前声场实现、环境读取和 DCP 计算 SDK 已有实际消费者。平台交付已收敛为 platform，
+声学、Model 与临时 SDK 组件在后续业务迁移阶段切换。
 最终 Debug/Release、静态检查和内存检查的结论以 [verification.md](verification.md) 的本次记录为准。
 
 原单断面的 18 组 TL、6 组采样和 21 个观测修正值有独立原源码对照。
@@ -21,10 +22,10 @@
 组合根直接装配 Job、节点目录、插件目录、TaskService 和 RPC/HTTP 适配器，
 不链接 MasterApp、WorkerApp 或 StandaloneApp。combined 的根任务通过本地 TaskService
 派发；分离角色仍通过节点 RPC 派发。两种形式、启动回滚和重启实例身份有实际集成测试。
-当前新入口仍承接 HTTP v2/RPC v3 计算合同，旧安装组件尚未切换。
+当前入口仍承接 HTTP v2/RPC v3 计算合同，安装、打包和启停入口已切换为 platform。
 
 正式组件已迁入 `core/runtime/rpc/app`，仅由 `dcp_platform_core/runtime/rpc/app` 编译。
-旧 MasterApp/WorkerApp/StandaloneApp 在调用者迁移期复用这些组件；它们不再拥有独立组件库。
+旧 MasterApp/WorkerApp/StandaloneApp 及三个程序入口已删除；正式调用者使用同一 PlatformApp。
 
 v4 值合同和 codec 独立生成，明确 Compute/Workflow、Public/Internal、完整发布与实例
 启用子集。TaskTree 维护一个根请求的冻结发布、完整作用域绑定、期限、深度和总任务上限；
@@ -45,8 +46,8 @@ WorkflowRuntime 的 maxRetainedInputBytes 同时约束根输入和集合输入�
 完整阶段与实际验证见 [实施记录](remediation/platform-4.0-functional.md)。
 
 ```text
-Client --HTTP v2--> Master --brpc v3--> Worker --brpc v3--> Plugin Process
-Standalone = 同进程 MasterApp + WorkerApp，组件之间仍走 localhost RPC
+Client --HTTP v2--> Platform(control) --brpc v3--> Platform(execution) --brpc v3--> Plugin Process
+combined = 同进程控制与执行组件，本地 TaskService 直接派发；算法仍为独立进程
 ```
 
 - Master 处理任务准入、单次选择、期限、终态和成功结果获取。
@@ -64,9 +65,7 @@ Standalone = 同进程 MasterApp + WorkerApp，组件之间仍走 localhost RPC
 | src/platform/runtime | 作业、节点、插件目录、转发与投影的同步和生命周期 |
 | src/platform/rpc | HTTP、节点、插件和任务协议适配 |
 | src/platform/app | 唯一 Platform 组合根 |
-| src/platform/master、worker | 尚未迁移的旧 App/配置消费者；不拥有正式组件 |
 | src/platform/plugin | 通用 PluginExecutor、Runtime、注册/RPC、身份与 PluginHostApp |
-| src/platform/standalone | 正式组件组合 |
 | src/plugins/External/Model | 外部包校验、库生命周期、业务 ABI 适配及 dcp_model 入口 |
 | src/modules/environment | NetCDF 局部读取、四类布局、坐标采样、元数据缓存和文件身份 |
 | src/modules/acoustic | 声学计划、准备、物理结果合同与合成、内存 TL 求解与私有引擎 |
@@ -128,7 +127,7 @@ Master 按精确 plugin_id、version、package_digest、operation 和 schema 选
 控制面拥有独立服务，不因计算容量满而无法续租或报告。ReportPlugins 携带同进程实例单调递增的 report_sequence（重试也递增）；零值、重复和更早报告拒绝，实例替换后序号重新开始。旧无序号 Worker 须与 Master 同步升级。
 MasterSession 的 Start/Stop 串行化，初始注册未完成时 Stop 可阻止后台线程发布；控制面重新登记不重放计算。
 
-WorkerApp 单独拥有准入及广告容量，MasterSessionPolicy 仅承载心跳/RPC 策略。runtime 构造拒绝无效数值，
+PlatformOptions 统一配置执行准入及广告容量，MasterSessionPolicy 仅承载心跳/RPC 策略。runtime 构造拒绝无效数值，
 不静默修正配置。PluginCatalog 只有 Reserve 选择算法，PluginDirectory 将预留封装为 move-only
 PluginReservation；TaskService 在上游捕获和发起尾部退出后释放预留，再释放 Worker Permit。
 预留借用目录，因此应用必须先排空 TaskService 再销毁目录；旧实例迟到释放不会修改新实例。
@@ -165,21 +164,20 @@ SDK 将经解码和接收校验的结果按计划槽位直接交给汇总器，�
 - app 装配 runtime/rpc；runtime 管理同步与生命周期；rpc 转换协议；core 仅使用标准库。
 - core 不拥有锁、线程、后台任务，不依赖 brpc/bthread/butil、protobuf 或上层组件。
 - 所有 Proto 在 src/platform/common/Protocol 集中生成，protobuf 类型停留在 RPC 适配层。
-- Master、Worker 与插件宿主不互链实现；Standalone 和明确的消费者集成测试可以组合正式组件。
+- Platform 库不链接插件宿主或算法；通用插件库不链接 Platform 实现。明确的消费者集成测试可组合正式组件。
 
 ## 6. 生命周期
 
 HTTP /status 消费正式 ready 状态，未就绪返回 503；头校验先于请求体读取，HTTP 全局字节预算覆盖读取/适配尾部，合法主体直接移动进入 Job。监听启动采用可撤销握手，失败回收绑定端口。
 
-Master 启动：投影 → 存储/Registry → 目录/客户端 → Job/HTTP/控制适配 → 后台运行时 → 控制监听 → HTTP → ready。
-任一步失败执行同一逆序释放路径，重新启动创建全新的组件。
+Platform 按角色装配执行目录/客户端/任务和控制投影/存储/Job/HTTP，启动运行时后监听节点 RPC，
+combined 直接登记本地节点，execution 向 control 登记；控制角色最后启动 HTTP 并发布 ready。
+任一步失败走同一排空路径；已关闭准入的节点拒绝 Start，先 Stop 排空后才能启动新一代。
 
-Master 停止：关闭 Job 准入和 HTTP 监听 → 取消排队任务 → 排空实际 RPC/结果写入 → 停止并等待控制与 HTTP →
-停止目录生产者 → 释放客户端、Registry、存储与投影。下载租约覆盖各自实际使用期。
-Stop 不能在等待自身排空的完成回调内调用。
-
-Standalone 先启动 ready=0 的 Master，再启动并登记 Worker，最后发布 ready。
-停止先关闭 Master 准入，随后停止 Worker，最后停止 Master；使用相同 HTTP/RPC 和失败语义。
+停止先撤销投影和 HTTP ready、关闭 HTTP/Job/执行准入，停止 RPC 接收；随后排空 Job 写入和
+TaskService，等待 RPC 与 HTTP，停止远程或本地报告，再停止插件/节点目录，最后释放投影和组件。
+下载租约覆盖实际使用期；Stop 不能在等待自身排空的完成回调内调用。
+当前 v3 协议及部分内部类型保留 Master/Worker 历史命名，它们属于同一 Platform 内部能力。
 
 ## 7. 声场计算与环境
 
@@ -271,8 +269,8 @@ SDK 安装合同为 DcpAcoustic 3、libdcp_acoustic.so.3 与 DCP_ACOUSTIC_3；�
 ## 实现状态与资源归属补充
 
 - SDK 一次阻塞调用由实现内 CalculationSession 完整组织，AcousticClient 保留跨调用缓存和并发准入。
-- Standalone 的停止状态覆盖组件实际排空；同代 Stop 等待完成，后续 Start 才创建新一代。
-- Worker 正常停止和失败启动共用按实际启动进度清理的路径：关闭任务准入、停止监听、排空任务、等待 RPC、停止 MasterSession、断开通知、停止插件目录服务、释放适配器。
+- Platform 的停止状态覆盖组件实际排空；同代 Stop 等待完成，后续 Start 才创建新一代。
+- 正常停止和失败启动共用第6节的组件排空路径，Close 的锁外组件借用结束后 Stop 才转移组件所有权。
 - JobService 接纳守卫持有 Pending 预留到队列接纳；私有 ResultWriter 队列直接拥有 outcome 与完成权，在拒绝和停止路径一次交付。
 - PluginRuntime 的私有 Run 执行对象统一显式时间点的期限判断。交付完成权与算法真实返回分开记录，同一 Runtime 锁维护状态，回调在锁外执行。实际执行与回调尾部结束后才归还槽位，动态库仍由执行器共享生命周期保活。
 - EnvironmentReader 私有会话统一文件及元数据借用；RayTrace 在原 Trace 模块集中单射线状态，不改变任务分配和数值归约顺序。

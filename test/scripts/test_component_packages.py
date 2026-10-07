@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""五组件实际打包、组合安装、Model 导入、运维与 SDK 消费验证。"""
+"""迁移期四组件实际打包、组合安装、Model 导入、运维与 SDK 消费验证。"""
 
 import argparse
 import ctypes
@@ -15,9 +15,9 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
-COMMANDS = {"distributed": ["distributed"], "standalone": ["standalone"], "acoustic_tl": ["plugin", "acoustic_tl"],
+COMMANDS = {"platform": ["platform"], "acoustic_tl": ["plugin", "acoustic_tl"],
             "model": ["plugin", "model"], "acoustic_sdk": ["sdk", "acoustic"]}
-LABELS = {"distributed": "dcp-distributed", "standalone": "dcp-standalone", "acoustic_tl": "dcp-plugin-acoustic-tl",
+LABELS = {"platform": "dcp-platform", "acoustic_tl": "dcp-plugin-acoustic-tl",
           "model": "dcp-plugin-model", "acoustic_sdk": "dcp-acoustic-sdk"}
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -129,26 +129,33 @@ def run(args, temporary):
         assert manifest["build"]["rpc_version"] == 3
         assert not any(entry["path"].startswith("data/") for entry in manifest["files"])
         execute(["bash", package / "install.sh", "--prefix", prefix], timeout=30)
-    assert len(list((prefix / "manifests").glob("*.json"))) == 5
-    for executable in [prefix / "bin/dcp_master", prefix / "bin/dcp_worker", prefix / "bin/dcp_standalone",
+    assert len(list((prefix / "manifests").glob("*.json"))) == 4
+    platform_manifest = json.loads((packages["platform"] / "package.json").read_text())
+    installed_paths = {entry["path"] for entry in platform_manifest["files"]}
+    assert "bin/dcp_platform" in installed_paths
+    assert not installed_paths & {"bin/dcp_master", "bin/dcp_worker", "bin/dcp_standalone"}
+    for role in ("combined", "control", "execution"):
+        assert f"conf/examples/platform/{role}.yaml" in installed_paths
+    execute(["python3", ROOT / "test/scripts/test_standalone_e2e.py", "--build-dir", build,
+             "--platform-bin", prefix / "bin/dcp_platform", "--model-bin", prefix / "plugins/model/bin/dcp_model",
+             "--mode", "separated", "--workers", "2"], timeout=40)
+    for executable in [prefix / "bin/dcp_platform",
                        prefix / "plugins/acoustic_tl/bin/dcp_acoustic_tl", prefix / "plugins/model/bin/dcp_model",
                        prefix / "lib/libdcp_acoustic.so"]:
         linkage = execute(["ldd", executable], timeout=5)
         assert "not found" not in linkage and str(ROOT) not in linkage, linkage
     http, control, worker, acoustic_port, model_port = ports(5)
-    config = prefix / "conf/dcp.yaml"
-    config.write_text(f"""master:
-  job_registry:
+    config = prefix / "conf/platform.yaml"
+    config.write_text(f"""platform:
+  role: combined
+  http_port: {http}
+  rpc_endpoint: 127.0.0.1:{worker}
+  projection_path: data/platform_runtime.db
+  jobs:
     result_retention_ms: 60000
-  result_store:
+  results:
     directory: data/job_results
     min_free_bytes: 0
-standalone:
-  port: {http}
-  worker_control_port: {control}
-  worker_endpoint: 127.0.0.1:{worker}
-  runtime_db:
-    path: data/plugin_runtime.db
 """)
     acoustic_config = prefix / "conf/plugins/acoustic_tl/native_node.yaml"
     acoustic_config.write_text(f"""instance_name: native_node
@@ -160,7 +167,7 @@ log_file: logs/plugins/native_node.log
 """)
     ctl = prefix / "bin/dcpctl"
     try:
-        execute([ctl, "start", "standalone"], timeout=10)
+        execute([ctl, "start", "platform"], timeout=10)
         base = f"http://127.0.0.1:{http}"
         wait(lambda: request(base + "/status")[0] == 200)
         execute([ctl, "start", "plugin", "native_node"], timeout=15)
@@ -209,9 +216,9 @@ log_file: logs/plugins/model_node.log
         assert model_status["status"] == "running", model_status
         assert acoustic_config.exists() and (prefix / "db/plugin.db").exists()
         execute([ctl, "stop", "plugin", "model_node"], timeout=15)
-        execute([ctl, "stop", "standalone"], timeout=15)
+        execute([ctl, "stop", "platform"], timeout=15)
         config_before = config.read_bytes()
-        execute(["bash", packages["standalone"] / "install.sh", "--prefix", prefix], timeout=30)
+        execute(["bash", packages["platform"] / "install.sh", "--prefix", prefix], timeout=30)
         assert config.read_bytes() == config_before and config.with_suffix(".yaml.new").exists()
     except Exception:
         for path in sorted((prefix / "logs").glob("*.console.log")):
@@ -220,7 +227,7 @@ log_file: logs/plugins/model_node.log
     finally:
         if ctl.exists():
             subprocess.run([str(ctl), "stop", "all"], timeout=45, capture_output=True)
-    print("五组件实际消费通过：组合安装、相对依赖、外部 Model 原格式导入、真实运维、SDK 计算和定向卸载")
+    print("迁移期四组件实际消费通过：组合安装、相对依赖、外部 Model 原格式导入、真实运维、SDK 计算和定向卸载")
 
 
 def main():

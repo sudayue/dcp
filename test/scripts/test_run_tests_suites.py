@@ -34,11 +34,8 @@ ACTIVE_DOCS = [
     "docs/architecture.md",
     "docs/reference.md",
     "src/README.md",
-    "src/platform/master/README.md",
-    "src/platform/worker/README.md",
-    "src/platform/worker/Task/README.md",
+    "src/platform/README.md",
     "src/platform/plugin/README.md",
-    "src/platform/standalone/README.md",
 ]
 
 
@@ -127,12 +124,12 @@ class SuiteContractTest(unittest.TestCase):
                 self.assertEqual(actual, expected)
 
     def test_repeated_suites_are_union_and_regex_is_intersection(self) -> None:
-        result = self.run_list("--suite", "master", "--suite", "worker", "--regex", "config")
+        result = self.run_list("--suite", "platform", "--suite", "plugin", "--regex", "config")
         self.assertEqual(result.returncode, 0, result.stderr)
         actual = {line for line in result.stdout.splitlines() if line}
         expected = {
             name
-            for suite in ("master", "worker")
+            for suite in ("platform", "plugin")
             for name in self.expected_for_suite(suite)
             if re.search("config", name)
         }
@@ -175,7 +172,7 @@ class SuiteContractTest(unittest.TestCase):
             build_targets("dcp_model_cli_test"), {"dcp_model", "dcp_test_algo"}
         )
         self.assertTrue(
-            {"dcp_master", "dcp_worker", "dcp_model", "dcp_test_algo"}
+            {"dcp_platform", "dcp_model", "dcp_test_algo"}
             <= build_targets("dcp_http_e2e_test")
         )
 
@@ -193,8 +190,8 @@ class SuiteContractTest(unittest.TestCase):
         warnings_cmake = (self.source_dir / "cmake/DcpWarnings.cmake").read_text(encoding="utf-8")
         test_cmake = (self.source_dir / "test/CMakeLists.txt").read_text(encoding="utf-8")
         common_cmake = (self.source_dir / "src/platform/common/CMakeLists.txt").read_text(encoding="utf-8")
-        worker_cmake = (self.source_dir / "src/platform/worker/CMakeLists.txt").read_text(encoding="utf-8")
-        standalone_cmake = (self.source_dir / "src/platform/standalone/CMakeLists.txt").read_text(encoding="utf-8")
+        worker_cmake = (self.source_dir / "src/platform/CMakeLists.txt").read_text(encoding="utf-8")
+        standalone_cmake = (self.source_dir / "src/platform/CMakeLists.txt").read_text(encoding="utf-8")
 
         self.assertIn("CMAKE_SYSTEM_PROCESSOR", root_cmake)
         self.assertNotIn("uname -m", root_cmake)
@@ -208,9 +205,9 @@ class SuiteContractTest(unittest.TestCase):
         self.assertIn("link_libraries(dcp::warnings)", test_cmake)
         for relative in (
             "src/platform/common/CMakeLists.txt",
-            "src/platform/master/CMakeLists.txt",
-            "src/platform/worker/CMakeLists.txt",
-            "src/platform/standalone/CMakeLists.txt",
+            "src/platform/CMakeLists.txt",
+            "src/platform/CMakeLists.txt",
+            "src/platform/CMakeLists.txt",
         ):
             self.assertIn(
                 "link_libraries(dcp::warnings)",
@@ -229,7 +226,7 @@ class SuiteContractTest(unittest.TestCase):
         self.assertNotIn("-Wno-error", standalone_cmake)
         self.assertIn("DCP_GENERATED_V3_PROTO_SOURCES", common_cmake)
         self.assertIn("-Wno-error", common_cmake)
-        master_cmake = (self.source_dir / "src/platform/master/CMakeLists.txt").read_text(encoding="utf-8")
+        master_cmake = (self.source_dir / "src/platform/CMakeLists.txt").read_text(encoding="utf-8")
         # R10：北向 HTTP 切换为 cpp-httplib，master 不再有 protoc 生成目标与局部 -Wno-error 豁免
         self.assertNotIn("dcp_master_http_protocol", master_cmake)
         self.assertNotIn("-Wno-error", master_cmake)

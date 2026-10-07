@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""通过正式进程验证 Standalone 的 HTTP Job、发布身份与原始结果下载。"""
+"""通过正式进程验证统一 Platform 的 HTTP Job、发布身份与原始结果下载。"""
 
 import argparse
 import json
@@ -121,12 +121,10 @@ def check_job(base, descriptor, expected_failure, deadline, processes):
 
 def run(args, root):
     build = args.build_dir.resolve()
-    standalone = build / "src/platform/standalone/dcp_standalone"
-    model = build / "bin/dcp_model"
+    platform = args.platform_bin.resolve() if args.platform_bin else build / "src/platform/dcp_platform"
+    model = args.model_bin.resolve() if args.model_bin else build / "bin/dcp_model"
     library = build / "test/plugins/libtest_algo.so"
-    master = build / "src/platform/master/dcp_master"
-    worker_program = build / "src/platform/worker/dcp_worker"
-    required = (standalone, model, library) if args.mode == "standalone" else (master, worker_program, model, library)
+    required = (platform, model, library)
     for path in required:
         if not path.is_file():
             raise RuntimeError(f"缺少正式进程测试文件：{path}")
@@ -142,23 +140,18 @@ def run(args, root):
                  ("test.cstr", "cstr", "SolveTestCstr"),
                  ("test.error", "cstr", "SolveErrorCstr")]]
     config = root / "dcp.yaml"
-    config.write_text(f'''master:
-  port: {http}
-  worker_control_port: {control}
-  runtime_db:
-    path: "{root}/runtime.db"
-  job_registry:
+    role = "combined" if args.mode == "combined" else "control"
+    node_endpoint = endpoint if role == "combined" else f"127.0.0.1:{control}"
+    config.write_text(f'''platform:
+  role: {role}
+  http_port: {http}
+  rpc_endpoint: "{node_endpoint}"
+  projection_path: "{root}/runtime.db"
+  jobs:
     result_retention_ms: 60000
-  result_store:
+  results:
     directory: "{root}/results"
     min_free_bytes: 0
-standalone:
-  port: {http}
-  worker_control_port: {control}
-  worker_endpoint: "{endpoint}"
-  worker_max_concurrency: 4
-  runtime_db:
-    path: "{root}/runtime.db"
 logging:
   level: "INFO"
   console: false
@@ -172,18 +165,18 @@ logging:
 
     try:
         worker_endpoints = [endpoint]
-        if args.mode == "standalone":
-            start("standalone", [str(standalone), "--config=" + str(config)])
+        if args.mode == "combined":
+            start("combined", [str(platform), "--config=" + str(config)])
         else:
-            start("master", [str(master), "--config=" + str(config)])
+            start("control", [str(platform), "--config=" + str(config)])
             wait_until(lambda: request(base, "/status")[0] == 200, time.monotonic() + args.timeout, processes)
             for index in range(args.workers):
                 port = worker if index == 0 else allocate_ports(1)[0]
                 current_endpoint = f"127.0.0.1:{port}"
                 if index: worker_endpoints.append(current_endpoint)
                 worker_config = root / f"worker{index}.yaml"
-                worker_config.write_text(f'worker:\n  endpoint: "{current_endpoint}"\n  master_control_address: "127.0.0.1:{control}"\n  max_concurrency: 4\n')
-                start(f"worker{index}", [str(worker_program), "--config=" + str(worker_config)])
+                worker_config.write_text(f'platform:\n  role: execution\n  rpc_endpoint: "{current_endpoint}"\n  control_endpoint: "127.0.0.1:{control}"\n  max_live_sessions: 4\n')
+                start(f"worker{index}", [str(platform), "--config=" + str(worker_config)])
         deadline = time.monotonic() + args.timeout
 
         def ready():
@@ -259,7 +252,9 @@ logging:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build/debug")
-    parser.add_argument("--mode", choices=("standalone", "distributed"), default="standalone")
+    parser.add_argument("--platform-bin", type=Path, help="验证安装后的唯一 Platform 程序")
+    parser.add_argument("--model-bin", type=Path, help="验证安装后的 Model 程序")
+    parser.add_argument("--mode", choices=("combined", "separated"), default="combined")
     parser.add_argument("--workers", type=int, choices=(1, 2), default=1)
     parser.add_argument("--port", type=int)
     parser.add_argument("--timeout", type=float, default=30)

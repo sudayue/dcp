@@ -3,8 +3,8 @@
  * @brief Worker 进程内插件管理类型
  */
 
-#ifndef DCP_PLATFORM_CORE_EXECUTION__PLUGIN_TYPES_H
-#define DCP_PLATFORM_CORE_EXECUTION__PLUGIN_TYPES_H
+#ifndef DCP_PLATFORM_CORE_EXECUTION_PLUGIN_TYPES_H
+#define DCP_PLATFORM_CORE_EXECUTION_PLUGIN_TYPES_H
 
 #include <chrono>
 #include <cstdint>
@@ -82,4 +82,4 @@ struct PluginProjection
 
 }  // namespace dcp::worker
 
-#endif  // DCP_PLATFORM_CORE_EXECUTION__PLUGIN_TYPES_H
+#endif  // DCP_PLATFORM_CORE_EXECUTION_PLUGIN_TYPES_H

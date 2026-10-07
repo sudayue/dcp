@@ -34,10 +34,9 @@
 #include "acoustic/MessageTestSupport.h"
 #include "acoustic/Preparation/AcousticEnvironmentPreparer.h"
 #include "acoustic/TlSolver.h"
+#include "app/PlatformApp.h"
 #include "dcp/acoustic/AcousticClient.h"
-#include "master/App/MasterApp.h"
 #include "plugins/Builtin/acoustic_tl/AcousticTlExecutor.h"
-#include "worker/App/WorkerApp.h"
 
 namespace {
 using namespace dcp;
@@ -139,22 +138,24 @@ protected:
             "INSERT INTO plugin_release VALUES('dcp.acoustic_tl','" +
             m_descriptor.version + "','" + m_descriptor.packageDigest + "',NULL,NULL,1);";
         ASSERT_EQ(sqlite3_exec(database.get(), sql.c_str(), nullptr, nullptr, nullptr), SQLITE_OK);
-        MasterAppOptions options;
-        options.port = test::AllocateAvailablePort();
-        options.workerControlPort = test::AllocateAvailablePort();
-        m_httpPort = options.port;
-        options.masterConfig.runtimeDb.dbPath = m_root / "runtime.db";
-        options.masterConfig.resultStore.directory = m_root / "results";
-        options.masterConfig.resultStore.minFreeBytes = 0;
-        options.masterConfig.jobRegistry.resultRetention = 60s;
-        m_master = std::make_unique<MasterApp>(options);
+        PlatformOptions options;
+        options.role = PlatformRole::kControl;
+        options.httpPort = test::AllocateAvailablePort();
+        options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+        m_httpPort = options.httpPort;
+        options.projection.dbPath = m_root / "runtime.db";
+        options.results.directory = m_root / "results";
+        options.results.minFreeBytes = 0;
+        options.jobs.resultRetention = 60s;
+        m_master = std::make_unique<PlatformApp>(options);
         ASSERT_TRUE(m_master->Start());
-        WorkerApp::Options workerOptions;
-        workerOptions.masterControlAddress = "127.0.0.1:" + std::to_string(options.workerControlPort);
-        workerOptions.workerEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
-        workerOptions.masterSession.heartbeatInterval = 10ms;
-        m_workerEndpoint = workerOptions.workerEndpoint;
-        m_worker = std::make_unique<WorkerApp>(workerOptions);
+        PlatformOptions workerOptions;
+        workerOptions.role = PlatformRole::kExecution;
+        workerOptions.controlEndpoint = options.rpcEndpoint;
+        workerOptions.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+        workerOptions.registration.heartbeatInterval = 10ms;
+        m_workerEndpoint = workerOptions.rpcEndpoint;
+        m_worker = std::make_unique<PlatformApp>(workerOptions);
         ASSERT_TRUE(m_worker->Start());
         std::ifstream fixture(std::string(DCP_ACOUSTIC_FIXTURE_DIRECTORY) + "/Incoherent.json");
         ASSERT_TRUE(fixture);
@@ -265,8 +266,8 @@ protected:
     std::filesystem::path m_root;
     std::filesystem::path m_database;
     PluginDescriptor m_descriptor;
-    std::unique_ptr<MasterApp> m_master;
-    std::unique_ptr<WorkerApp> m_worker;
+    std::unique_ptr<PlatformApp> m_master;
+    std::unique_ptr<PlatformApp> m_worker;
     std::vector<std::unique_ptr<PluginChild>> m_children;
     std::string m_workerEndpoint;
     int m_httpPort = 0;

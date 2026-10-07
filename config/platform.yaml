@@ -7,6 +7,8 @@ platform:
   rpc_threads: 4
   max_live_sessions: 64
   max_input_bytes: 16777216
-  root_dispatch_window: 1
+  dispatch:
+    max_inflight: 1
   projection_path: data/platform_runtime.db
-  result_directory: data/job_results
+  results:
+    directory: data/job_results

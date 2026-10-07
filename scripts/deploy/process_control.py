@@ -53,10 +53,10 @@ def target(prefix, kind, name=None):
         key = "plugin-" + name
         command = [str(program), "--config=" + str(config)]
     else:
-        if kind not in {"master", "worker", "standalone"}:
+        if kind != "platform":
             raise ValueError("服务目标非法")
         program = prefix / "bin" / ("dcp_" + kind)
-        command = [str(program), "--config=" + str(prefix / "conf/dcp.yaml")]
+        command = [str(program), "--config=" + str(prefix / "conf/platform.yaml")]
         description = {"instance_name": kind, "endpoint": "", "worker_endpoint": ""}
         key = kind
     if not program.is_file() or not os.access(program, os.X_OK):
@@ -197,7 +197,7 @@ def stop(prefix, kind, name, timeout=None):
 
 
 def runtime_rows(prefix, database):
-    path = database if database else prefix / "data/plugin_runtime.db"
+    path = database if database else prefix / "data/platform_runtime.db"
     if not path.is_file():
         return [], "missing"
     try:
@@ -213,8 +213,8 @@ def status(prefix, kind, name, database=None):
     rows, projection = runtime_rows(prefix, database)
     output = []
     requests = []
-    if kind in {"all", "master", "worker", "standalone"}:
-        requests.extend((key, None) for key in ("master", "worker", "standalone") if kind in {"all", key} and (prefix / "bin" / ("dcp_" + key)).is_file())
+    if kind in {"all", "platform"} and (prefix / "bin/dcp_platform").is_file():
+        requests.append(("platform", None))
     if kind in {"plugin", "plugins", "all"}:
         if name:
             requests.append(("plugin", name))
@@ -289,7 +289,7 @@ def main():
     commands = parser.add_subparsers(dest="action", required=True)
     for action in ("start", "stop", "restart", "status"):
         command = commands.add_parser(action)
-        command.add_argument("kind", choices=("master", "worker", "standalone", "plugin", "plugins", "all"), default="all", nargs="?")
+        command.add_argument("kind", choices=("platform", "plugin", "plugins", "all"), default="all", nargs="?")
         command.add_argument("name", nargs="?")
         if action in {"start", "restart"}:
             command.add_argument("--foreground", action="store_true")
@@ -325,7 +325,7 @@ def main():
                 if args.action != "stop": raise ValueError("只有 stop 支持 all；启动时需明确选择进程")
                 for record in sorted((prefix / "run").glob("plugin-*.pid")):
                     stop(prefix, "plugin", record.stem.removeprefix("plugin-"), args.timeout)
-                for kind in ("standalone", "worker", "master"): stop(prefix, kind, None, args.timeout)
+                stop(prefix, "platform", None, args.timeout)
             else:
                 if args.kind == "plugins" or (args.kind == "plugin" and not args.name): raise ValueError("插件启停必须指定一个实例名")
                 if args.action in {"stop", "restart"}: stop(prefix, args.kind, args.name, args.timeout)

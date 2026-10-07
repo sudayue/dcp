@@ -1,6 +1,6 @@
 /**
- * @file WorkerAppLifecycleTest.cpp
- * @brief WorkerApp v3 生命周期事务测试
+ * @file PlatformExecutionLifecycleTest.cpp
+ * @brief PlatformApp v3 生命周期事务测试
  */
 
 #include <atomic>
@@ -20,8 +20,8 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
-#include "App/WorkerApp.h"
 #include "Identity/Uuid.h"
+#include "app/PlatformApp.h"
 #include "common/Protocol/ExecutionV3Codec.h"
 #include "master_control_v3.pb.h"
 #include "plugin_registration_v3.pb.h"
@@ -177,7 +177,7 @@ private:
     std::string m_lastEndpoint;
 };
 
-class WorkerAppLifecycleTest : public ::testing::Test
+class PlatformExecutionLifecycleTest : public ::testing::Test
 {
 protected:
     void SetUp() override
@@ -197,25 +197,26 @@ protected:
         m_masterServer.Join();
     }
 
-    WorkerApp::Options Options(const std::string& endpoint = "", const std::string& masterAddress = "") const
+    PlatformOptions Options(const std::string& endpoint = "", const std::string& masterAddress = "") const
     {
-        WorkerApp::Options options;
-        options.masterControlAddress =
+        PlatformOptions options;
+        options.role = PlatformRole::kExecution;
+        options.controlEndpoint =
             masterAddress.empty() ? "127.0.0.1:" + std::to_string(m_masterServer.listen_address().port) : masterAddress;
-        options.workerEndpoint = endpoint.empty() ? FreeWorkerEndpoint() : endpoint;
-        options.masterSession.heartbeatInterval = std::chrono::milliseconds(20);
-        options.masterSession.rpcTimeoutMs = 200;
+        options.rpcEndpoint = endpoint.empty() ? FreeWorkerEndpoint() : endpoint;
+        options.registration.heartbeatInterval = std::chrono::milliseconds(20);
+        options.registration.rpcTimeoutMs = 200;
         return options;
     }
 
-    void ExpectStageRollback(WorkerApp::StartStage stage, bool registrationExpected)
+    void ExpectStageRollback(PlatformStartStage stage)
     {
         auto options = Options();
-        options.failStartStage = [stage](WorkerApp::StartStage current) { return current == stage; };
-        WorkerApp app(options);
+        options.failStartStage = [stage](PlatformStartStage current) { return current == stage; };
+        PlatformApp app(options);
         EXPECT_FALSE(app.Start());
-        EXPECT_EQ(WorkerApp::State::kFailed, app.GetState());
-        EXPECT_EQ(registrationExpected ? 1 : 0, m_master.m_registerCount.load());
+        EXPECT_FALSE(app.IsRunning());
+        EXPECT_EQ(0, m_master.m_registerCount.load());
         EXPECT_FALSE(app.Start());
     }
 
@@ -280,7 +281,7 @@ private:
     std::vector<google::protobuf::Closure*> m_pending;
 };
 
-TEST_F(WorkerAppLifecycleTest, FullComputeCapacityKeepsControlPlaneAliveBeyondPluginTtl)
+TEST_F(PlatformExecutionLifecycleTest, FullComputeCapacityKeepsControlPlaneAliveBeyondPluginTtl)
 {
     BlockingRuntime runtime;
     brpc::Server pluginServer;
@@ -288,16 +289,16 @@ TEST_F(WorkerAppLifecycleTest, FullComputeCapacityKeepsControlPlaneAliveBeyondPl
     ASSERT_EQ(0, pluginServer.Start("127.0.0.1:0", nullptr));
     const std::string pluginEndpoint = "127.0.0.1:" + std::to_string(pluginServer.listen_address().port);
     auto options = Options();
-    options.maxConcurrency = 1;
-    options.pluginHeartbeatTimeoutMs = 200;
-    options.pluginChannel.rpcTimeoutMs = 5000;
-    WorkerApp app(options);
+    options.maxLiveSessions = 1;
+    options.pluginHeartbeatTimeout = std::chrono::milliseconds(200);
+    options.pluginRpc.rpcTimeoutMs = 5000;
+    PlatformApp app(options);
     ASSERT_TRUE(app.Start());
     brpc::Channel channel;
     brpc::ChannelOptions channelOptions;
     channelOptions.timeout_ms = 3000;
     channelOptions.max_retry = 0;
-    ASSERT_EQ(0, channel.Init(options.workerEndpoint.c_str(), &channelOptions));
+    ASSERT_EQ(0, channel.Init(options.rpcEndpoint.c_str(), &channelOptions));
     dcp::worker::v3::PluginRegistrationService_Stub registration(&channel);
     dcp::worker::v3::WorkerExecutionService_Stub execution(&channel);
     dcp::worker::v3::RegisterPluginRequest registrationRequest;
@@ -368,7 +369,7 @@ TEST_F(WorkerAppLifecycleTest, FullComputeCapacityKeepsControlPlaneAliveBeyondPl
     pluginServer.Join();
 }
 
-TEST_F(WorkerAppLifecycleTest, WorkerReregistersAfterMasterRestartOnSameAddress)
+TEST_F(PlatformExecutionLifecycleTest, WorkerReregistersAfterMasterRestartOnSameAddress)
 {
     const int masterPort = []() {
         brpc::Server probe;
@@ -388,7 +389,7 @@ TEST_F(WorkerAppLifecycleTest, WorkerReregistersAfterMasterRestartOnSameAddress)
     );
     ASSERT_EQ(0, firstServer.Start(masterPort, nullptr));
 
-    WorkerApp app(Options("", "127.0.0.1:" + std::to_string(masterPort)));
+    PlatformApp app(Options("", "127.0.0.1:" + std::to_string(masterPort)));
     ASSERT_TRUE(app.Start());
     ASSERT_TRUE(WaitUntil([&firstMaster]() { return firstMaster.m_registerCount.load() >= 1; }));
 
@@ -408,54 +409,54 @@ TEST_F(WorkerAppLifecycleTest, WorkerReregistersAfterMasterRestartOnSameAddress)
     secondServer.Join();
 }
 
-TEST_F(WorkerAppLifecycleTest, RegistrationFailureRollsBackServer)
+TEST_F(PlatformExecutionLifecycleTest, RegistrationFailureRollsBackServer)
 {
     m_master.m_acceptRegister.store(false);
-    WorkerApp app(Options());
+    PlatformApp app(Options());
     EXPECT_FALSE(app.Start());
-    EXPECT_EQ(WorkerApp::State::kFailed, app.GetState());
+    EXPECT_FALSE(app.IsRunning());
 }
 
-TEST_F(WorkerAppLifecycleTest, OccupiedEndpointFailsBeforeRegistration)
+TEST_F(PlatformExecutionLifecycleTest, OccupiedEndpointFailsBeforeRegistration)
 {
     brpc::Server occupied;
     ASSERT_EQ(0, occupied.Start("127.0.0.1:0", nullptr));
-    WorkerApp app(Options("127.0.0.1:" + std::to_string(occupied.listen_address().port)));
+    PlatformApp app(Options("127.0.0.1:" + std::to_string(occupied.listen_address().port)));
     EXPECT_FALSE(app.Start());
     EXPECT_EQ(0, m_master.m_registerCount.load());
     occupied.Stop(0);
     occupied.Join();
 }
 
-TEST_F(WorkerAppLifecycleTest, StageFailuresRollbackCompletedWork)
+TEST_F(PlatformExecutionLifecycleTest, StageFailuresRollbackCompletedWork)
 {
-    ExpectStageRollback(WorkerApp::StartStage::kMasterSession, false);
+    ExpectStageRollback(PlatformStartStage::kRegistration);
 }
 
-TEST_F(WorkerAppLifecycleTest, PluginExpiryStageFailureRollsBackSession)
+TEST_F(PlatformExecutionLifecycleTest, PluginExpiryStageFailureRollsBackSession)
 {
-    ExpectStageRollback(WorkerApp::StartStage::kPluginExpiryMonitor, true);
+    ExpectStageRollback(PlatformStartStage::kPluginDirectory);
 }
 
-TEST_F(WorkerAppLifecycleTest, TaskServiceStageFailureRollsBackSession)
+TEST_F(PlatformExecutionLifecycleTest, TaskServiceStageFailureRollsBackSession)
 {
-    ExpectStageRollback(WorkerApp::StartStage::kTaskService, true);
+    ExpectStageRollback(PlatformStartStage::kTaskService);
 }
 
-TEST_F(WorkerAppLifecycleTest, StopIsIdempotentAndWakesRunLoop)
+TEST_F(PlatformExecutionLifecycleTest, StopIsIdempotentAndWakesRunLoop)
 {
-    WorkerApp app(Options());
+    PlatformApp app(Options());
     ASSERT_TRUE(app.Start());
     std::thread runner([&app]() { app.RunUntilAskedToQuit(); });
     app.Stop();
     app.Stop();
     runner.join();
-    EXPECT_EQ(WorkerApp::State::kStopped, app.GetState());
+    EXPECT_FALSE(app.IsRunning());
 }
 
-TEST_F(WorkerAppLifecycleTest, ConcurrentStopHasSingleLifecycleOwner)
+TEST_F(PlatformExecutionLifecycleTest, ConcurrentStopHasSingleLifecycleOwner)
 {
-    WorkerApp app(Options());
+    PlatformApp app(Options());
     ASSERT_TRUE(app.Start());
     std::vector<std::thread> threads;
     for (int index = 0; index < 8; ++index) {
@@ -464,13 +465,13 @@ TEST_F(WorkerAppLifecycleTest, ConcurrentStopHasSingleLifecycleOwner)
     for (auto& thread : threads) {
         thread.join();
     }
-    EXPECT_EQ(WorkerApp::State::kStopped, app.GetState());
+    EXPECT_FALSE(app.IsRunning());
 }
 
-TEST_F(WorkerAppLifecycleTest, StopDuringRegistrationRequestsRollback)
+TEST_F(PlatformExecutionLifecycleTest, StopWaitsForRegistrationBeforeDrain)
 {
     m_master.m_blockRegister = true;
-    WorkerApp app(Options());
+    PlatformApp app(Options());
     std::atomic<bool> startResult{true};
     std::thread starter([&]() { startResult.store(app.Start(), std::memory_order_release); });
     m_master.WaitForRegister();
@@ -478,25 +479,23 @@ TEST_F(WorkerAppLifecycleTest, StopDuringRegistrationRequestsRollback)
     m_master.ReleaseRegister();
     starter.join();
     stopper.join();
-    EXPECT_FALSE(startResult.load(std::memory_order_acquire));
-    EXPECT_EQ(WorkerApp::State::kStopped, app.GetState());
+    EXPECT_TRUE(startResult.load(std::memory_order_acquire));
+    EXPECT_FALSE(app.IsRunning());
 }
 
-TEST_F(WorkerAppLifecycleTest, RegistersConfiguredFixedEndpoint)
+TEST_F(PlatformExecutionLifecycleTest, RegistersConfiguredFixedEndpoint)
 {
     const std::string endpoint = FreeWorkerEndpoint();
-    WorkerApp app(Options(endpoint));
+    PlatformApp app(Options(endpoint));
     ASSERT_TRUE(app.Start());
     EXPECT_EQ(endpoint, m_master.LastEndpoint());
     app.Stop();
 }
 
-TEST_F(WorkerAppLifecycleTest, RejectsDynamicOrWildcardEndpoint)
+TEST_F(PlatformExecutionLifecycleTest, RejectsDynamicOrWildcardEndpoint)
 {
-    WorkerApp dynamic(Options("127.0.0.1:0"));
-    EXPECT_FALSE(dynamic.Start());
-    WorkerApp wildcard(Options("0.0.0.0:8720"));
-    EXPECT_FALSE(wildcard.Start());
+    EXPECT_THROW(PlatformApp dynamic(Options("127.0.0.1:0")), std::runtime_error);
+    EXPECT_THROW(PlatformApp wildcard(Options("0.0.0.0:8720")), std::runtime_error);
     EXPECT_EQ(0, m_master.m_registerCount.load());
 }
 
@@ -555,9 +554,9 @@ private:
     std::string m_instanceId = "00000000-0000-4000-8000-000000000000";
 };
 
-TEST_F(WorkerAppLifecycleTest, ChannelCacheConvergesAfterInstanceChurn)
+TEST_F(PlatformExecutionLifecycleTest, ChannelCacheConvergesAfterInstanceChurn)
 {
-    // DCP-05 回归：验证 WorkerApp **实际装配**的 removedCallback 使 Channel 缓存与目录收敛。
+    // DCP-05 回归：验证 PlatformApp **实际装配**的 removedCallback 使 Channel 缓存与目录收敛。
     // 漏接时心跳过期与实例替换不会清缓存，滚动重启会使条目数随轮次单调增长
     ReplaceableRuntime runtime;
     brpc::Server pluginServer;
@@ -566,8 +565,8 @@ TEST_F(WorkerAppLifecycleTest, ChannelCacheConvergesAfterInstanceChurn)
     const std::string pluginEndpoint = "127.0.0.1:" + std::to_string(pluginServer.listen_address().port);
 
     auto options = Options();
-    options.maxConcurrency = 1;
-    WorkerApp app(options);
+    options.maxLiveSessions = 1;
+    PlatformApp app(options);
     ASSERT_TRUE(app.Start());
     ASSERT_EQ(0U, app.PluginChannelCount());
 
@@ -575,7 +574,7 @@ TEST_F(WorkerAppLifecycleTest, ChannelCacheConvergesAfterInstanceChurn)
     brpc::ChannelOptions channelOptions;
     channelOptions.timeout_ms = 3000;
     channelOptions.max_retry = 0;
-    ASSERT_EQ(0, channel.Init(options.workerEndpoint.c_str(), &channelOptions));
+    ASSERT_EQ(0, channel.Init(options.rpcEndpoint.c_str(), &channelOptions));
     dcp::worker::v3::PluginRegistrationService_Stub registration(&channel);
     dcp::worker::v3::WorkerExecutionService_Stub execution(&channel);
 

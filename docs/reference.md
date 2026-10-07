@@ -18,7 +18,7 @@ git diff --check
 ```
 
 C++17、CMake 3.16+、Ninja、Conan 2；格式与静态分析为 LLVM 18。
-业务程序在 `build/<mode>/bin/`：dcp_master、dcp_worker、dcp_standalone、dcp_acoustic_tl、dcp_model、dcp_plugin_probe。
+平台程序为 `build/<mode>/src/platform/dcp_platform`；插件与 Probe 在 `build/<mode>/bin/`：dcp_acoustic_tl、dcp_model、dcp_plugin_probe。
 默认构建不编译测试；run_tests 按选中的 CTest 标签增量构建对应消费者。
 模块 suite 为 common/master/worker/plugin/standalone/platform/acoustic/environment/scripts，层级为 unit/integration/system。
 多 suite 取并集，再与 regex 取交集；未知选择和空命中报错，不算通过。
@@ -29,7 +29,7 @@ C++17、CMake 3.16+、Ninja、Conan 2；格式与静态分析为 LLVM 18。
 
 ```bash
 ./scripts/build.sh debug
-build/debug/src/platform/node/dcp_platform --config=config/platform.yaml
+build/debug/src/platform/dcp_platform --config=config/platform.yaml
 ./scripts/run_tests.sh debug --suite platform
 ```
 
@@ -41,8 +41,8 @@ build/debug/src/platform/node/dcp_platform --config=config/platform.yaml
 当前 HTTP 路径仍是 `/api/dcp/v2/`；v4 编码与工作流端口属于实施中的内部合同，不能当作已发布接口。
 
 ```text
-HTTP v2 -> Master -> RPC v3 Worker -> RPC v3 Plugin Process
-Standalone = MasterApp + WorkerApp，仍走正式 localhost RPC
+HTTP v2 -> Platform(control) -> RPC v3 Platform(execution) -> RPC v3 Plugin Process
+combined = 同进程控制与执行组件，本地 TaskService 直接派发
 ```
 
 ```text
@@ -60,28 +60,26 @@ Builtin/External 表示来源，二者使用同一 PluginExecutor 和协议。
 
 ## 3. 配置
 
-Master/Worker/Standalone 使用 `--config=<dcp.yaml>`，各自读取对应段。
-共享配置模板为 `config/dcp.yaml`，安装后位于 `conf/dcp.yaml`。
-成功结果的 `master.job_registry.result_retention_ms` 和 `master.result_store.directory` 必须显式指定。
-Standalone 使用这些同一 Master 合同，不另建一套队列或结果存储。
+三个角色使用同一 `dcp_platform --config=<platform.yaml>` 和 `platform` 配置块；旧角色块被拒绝，包括 null。
+模板为 `config/platform.yaml`，安装后位于 `conf/platform.yaml`。combined 使用两端口（HTTP、节点 RPC）；
+control 使用同样两端口；execution 只监听节点 RPC，并显式配置远端 control_endpoint。
+节点 RPC 地址须固定且可反连，控制角色的 HTTP 与 RPC 不能使用同一个端口。
 
-Worker 数值配置与直接 C++ 构造复用相同规则：并发容量、心跳与 RPC 超时必须为正，输入上限为
-1 字节至 256 MiB，Probe 超时须为 int 范围内的正毫秒值。YAML 无效时报告具体字段的配置异常，
-直接构造无效数值抛出 std::invalid_argument，不静默改成 1 或默认容量。
-内部 WorkerApp::Options 不再提供 taskService 容量；maxConcurrency 同时用于任务准入和广告。
-masterSession 为 MasterSessionPolicy，仅含心跳周期与 RPC 超时，连接身份由应用装配。
-
-主要容量默认值：
+`platform.jobs/results/dispatch/http` 分别控制作业保留、结果存储、根派发与北向请求容量；
+`platform.registration/plugin_rpc` 控制节点登记与插件通道，`platform.node_rpc` 控制控制到执行节点的
+连接、执行和 Probe 超时，`plugin_heartbeat_timeout_ms` 控制插件租约。
+期限和容量必须正且有界，队列字节不少于单请求输入，单结果不超过总结果预算，
+HTTP 读取预算不少于单请求上限。Probe 超时超过 int 毫秒范围时报告具体配置字段。
 
 | 配置 | 默认 |
 |---|---:|
-| master.http.payload_max_bytes / master.max_payload_bytes | 16 MiB |
-| master.http.worker_threads / max_queued_requests | 32 / 256 |
-| master.job_registry.max_admitted_jobs | 10000 |
-| master.result_store.max_total_bytes / max_result_bytes | 1 GiB / 128 MiB |
-| master.result_store.min_free_bytes / max_downloads | 256 MiB / 16 |
-| master.job_executor.max_inflight / queue_max_payload_bytes | 4 / 256 MiB |
-| worker.max_concurrency / standalone.worker_max_concurrency | 4 |
+| platform.max_input_bytes / http.payload_max_bytes | 16 MiB |
+| platform.http.worker_threads / max_queued_requests | 32 / 256 |
+| platform.jobs.max_admitted_jobs / result_retention_ms | 10000 / 一小时 |
+| platform.results.max_total_bytes / max_result_bytes | 1 GiB / 256 MiB |
+| platform.results.min_free_bytes / max_downloads | 256 MiB / 16 |
+| platform.dispatch.max_inflight / queue_max_payload_bytes | 1 / 256 MiB |
+| platform.max_live_sessions | 64 |
 
 插件实例使用独立的平坦 YAML；文件名必须与 instance_name 相同，在安装根内全局唯一。
 路径相对启动工作目录；dcpctl 与提供的 systemd 模板统一使用安装根。
@@ -142,7 +140,7 @@ POST /api/dcp/v2/plugins/{plugin_id}/jobs
 `status_url/result_url`。接纳前预留元数据和输出额度；队列满或容量不足回滚此次预留，
 返回 503，已有有效结果继续可用。输入非法为 400，无匹配在线发布为 404，内部错误为 500。
 错误响应为 `{"error":{"code":"...","message":"..."}}`。
-HTTP 读取体超限为 413，共享读取预算不足为 503；master.http.max_buffered_payload_bytes 默认 64 MiB，须不少于 payload_max_bytes。提交头在 body 到达前校验；请求体仅支持未压缩字节（identity），压缩编码返回 415。平台不会解析业务字节、转成 Base64 或自动重发计算。
+HTTP 读取体超限为 413，共享读取预算不足为 503；platform.http.max_buffered_payload_bytes 默认 64 MiB，须不少于 payload_max_bytes。提交头在 body 到达前校验；请求体仅支持未压缩字节（identity），压缩编码返回 415。平台不会解析业务字节、转成 Base64 或自动重发计算。
 
 ### 4.3 查询状态
 
@@ -184,12 +182,12 @@ Master 重启不恢复旧 Job；磁盘故障、人工破坏文件属于保留保
 
 ### 4.5 必需配置
 
-`master.job_registry.result_retention_ms` 和 `master.result_store.directory` 必须显式配置。
-默认发布样例为一小时保留、单结果 128 MiB、总结果 1 GiB、安全磁盘水位 256 MiB、下载并发 16。
+`platform.jobs.result_retention_ms` 和 `platform.results.directory` 可显式覆盖默认值。
+默认发布样例为一小时保留、单结果 256 MiB、总结果 1 GiB、安全磁盘水位 256 MiB、下载并发 16。
 这些是当前平台配置值；声学最大支持规模还需实测冻结，不能直接视为数值模块容量声明。
 `max_admitted_jobs` 包含所有未清理记录；未到期结果不会因数量满而提前删除。
 
-Standalone 读取同一 `master` 段的 Job、HTTP 和存储配置，端口及运维路径由 `standalone` 段覆盖。
+三个角色读取同一 platform 配置合同；combined 不建立另一套 Job 或结果存储。
 旧同步入口、数值路由入口及旧结果预算配置不再属于正式 HTTP 合同。
 
 ### 4.5 运维快照
@@ -250,15 +248,14 @@ v1 protobuf 的字段编号、含义、operation 和 schema 均保持不变。
 ## 7. 发布包、安装与控制
 
 ```bash
-./scripts/build/package.sh distributed release
-./scripts/build/package.sh standalone release
+./scripts/build/package.sh platform release
 ./scripts/build/package.sh plugin acoustic_tl release
 ./scripts/build/package.sh plugin model release
 ./scripts/build/package.sh sdk acoustic release
 ```
 
 产物位于 build/dist，形如 `dcp-plugin-acoustic-tl-3.0.0-linux-x86_64-release.tar.gz`，
-其他前缀为 dcp-distributed/dcp-standalone/dcp-plugin-model/dcp-acoustic-sdk。
+其他前缀为 dcp-platform/dcp-plugin-model/dcp-acoustic-sdk。
 包记录目标架构、C++ ABI、最低 glibc/GLIBCXX/CXXABI、文件摘要及相对链接；不携带用户环境数据。
 运行依赖闭包放在组件私有 lib 中，相对 RPATH 不要求配置全局 LD_LIBRARY_PATH。
 目标平台以 CMAKE_SYSTEM_PROCESSOR 为准；目前实际验收环境为 Linux x86_64/GCC 15.2。
@@ -267,7 +264,7 @@ v1 protobuf 的字段编号、含义、operation 和 schema 均保持不变。
 
 ```bash
 ./install.sh --prefix /opt/dcp
-/opt/dcp/bin/dcpctl start standalone
+/opt/dcp/bin/dcpctl start platform
 # 先复制 example.yaml 为 acoustic_tl_node01.yaml，核对名称和端点
 /opt/dcp/bin/dcpctl plugin verify acoustic_tl_node01
 /opt/dcp/bin/dcpctl start plugin acoustic_tl_node01
@@ -297,7 +294,8 @@ Probe 给出真实 running/queued/queued_input_bytes、超时后仍运行数、�
 dcpctl 停止超过期限报错并保留 PID 记录，仅发 SIGTERM；插件默认等待 runtime 停止期限加 10 秒，平台 60 秒，可用 --timeout 覆盖。插件宿主自身超期以退出码 2 失败退出；systemd 外层 60 秒期限后可发 SIGKILL，插件启动前校验期限与余量匹配。完整调整方法见 scripts/deploy/README.md；失败请求不重放。
 
 包内 systemd 模板仅供显式安装使用；不会写入 /etc、启用服务或部署生产环境。
-Master/Worker/Standalone 模板对应各服务；`dcp-plugin@<实例名>.service` 使用清单发现具体插件程序。
+`dcp-platform.service` 使用同一程序及 `conf/platform.yaml`，安装器按实际前缀渲染路径；
+`dcp-plugin@<实例名>.service` 使用清单发现具体插件程序。
 manual dcpctl 不提供自动监督或自动重启；需要监督时由进程管理器承担。
 
 ## 8. 网络与版本边界
@@ -316,8 +314,8 @@ manual dcpctl 不提供自动监督或自动重启；需要监督时由进程管
 ## 声场安装消费验收
 
 调用方包含 `<dcp/acoustic/AcousticClient.h>` 并链接 `dcp::acoustic`，无需源码树或第三方开发头。
-`python3 test/scripts/test_acoustic_sdk_install.py --build-dir build/release --mode standalone` 使用安装产物和合成数据；
-改为 `--mode distributed` 实际启动消费者、Master、Worker、独立插件四个进程。
+`python3 test/scripts/test_acoustic_sdk_install.py --build-dir build/release --mode combined` 使用安装产物和合成数据；
+改为 `--mode separated` 实际启动消费者、控制 Platform、执行 Platform、独立插件四个进程。
 默认 CTest 分别为 `dcp_acoustic_sdk_install_test` 和 `dcp_acoustic_sdk_distributed_test`。
 
 显式真实数据验收添加 `--data-dir data`，要求 `sp_1.nc` 和 `GEBCO_2026.nc` 存在且非空，缺失即失败。
@@ -329,6 +327,7 @@ SDK 窗口/ACT 真实数据专项是 `AcousticTlEndToEndTest.DISABLED_ReportsSdk
 
 Conan 版本固定于 `conan/CONAN_VERSION`（当前 2.29.1）；所有构建、源码缓存、CI coverage 和 Docker 入口先调用 `scripts/build/prepare_dependencies.sh`，登记 brpc/1.17.0、Eigen、HDF5 和 NetCDF 本地 recipes。缓存命名只读取并校验 VERSION，缓存保存使用 `*:*` 包含 recipe/源码及二进制；二进制仅在工具链与配置匹配时复用。`BUILD_TESTING=ON` 时缺少 Python/GTest 配置失败，不缩小测试集合。容器当前命令见 docker/README.md。
 
-Worker 的 `worker.max_input_bytes` 和 Standalone 的 `standalone.worker_max_input_bytes` 统一控制接收与发布广告上限（默认 16 MiB，范围 1 字节至 256 MiB）；实际每插件广告取本上限与插件上限较小值。Model 宣告成功前核对结果为 JSON object，错误文本不包装成成功的 model.json。Runtime 期限/停止通知在有界通知线程中执行，回调尾部保留真实槽位及队列额度，停止等待遵守 shutdown_timeout_ms。
+Platform 的 `platform.max_input_bytes` 统一控制接收与发布广告上限（默认 16 MiB，范围 1 字节至 256 MiB）；实际每插件广告取本上限与插件上限较小值。Model 宣告成功前核对结果为 JSON object，错误文本不包装成成功的 model.json。Runtime 期限/停止通知在有界通知线程中执行，回调尾部保留真实槽位及队列额度，停止等待遵守 shutdown_timeout_ms。
 
-/status：Master/Standalone 正式组件未就绪返回 503，就绪返回 200；Standalone 完成本地 Worker 登记后才发布 ready。内部 v3 ReportPlugins 必须携带大于上次的非零 report_sequence；旧无序号节点须同步升级。
+/status：控制能力未就绪返回 503，就绪返回 200；combined 完成本地节点登记后才发布 ready。
+内部 v3 ReportPlugins 必须携带大于上次的非零 report_sequence；旧无序号节点须同步升级。

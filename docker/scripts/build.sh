@@ -1,16 +1,16 @@
 #!/bin/bash
-# DCP Standalone Docker 统一构建脚本（自动适配 amd64 / arm64）
+# DCP Platform Docker 统一构建脚本（自动适配 amd64 / arm64）
 #
 # 用法:
 #   ./docker/build.sh [选项]
 #
 # 选项:
-#   --tag TAG       镜像标签（默认: dcp-standalone:latest）
+#   --tag TAG       镜像标签（默认: dcp-platform:latest）
 #   --no-cache      禁用构建缓存（完全重新构建）
 #
 # 示例:
 #   ./docker/build.sh                           # 默认构建
-#   ./docker/build.sh --tag dcp-standalone:v1   # 指定标签
+#   ./docker/build.sh --tag dcp-platform:v1   # 指定标签
 #   ./docker/build.sh --no-cache                # 全量重新构建
 #
 # 前置条件:
@@ -25,7 +25,7 @@ PROJECT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 # ---------------------------------------------------------------------------
 # 参数解析
 # ---------------------------------------------------------------------------
-TAG="dcp-standalone:latest"
+TAG="dcp-platform:latest"
 CACHE_ARG=""
 
 while [[ $# -gt 0 ]]; do
@@ -67,7 +67,7 @@ esac
 BASE_TARBALL="${PROJECT_DIR}/docker/images/ubuntu-20.04-${PKG_ARCH}.tar.gz"
 BUILD_BASE_TARBALL="${PROJECT_DIR}/docker/images/dcp-build-base-20.04-${PKG_ARCH}.tar.gz"
 
-echo "=== DCP Standalone Docker 构建 ==="
+echo "=== DCP Platform Docker 构建 ==="
 echo "  项目目录: ${PROJECT_DIR}"
 echo "  镜像标签: ${TAG}"
 echo "  目标平台: ${PLATFORM}"
@@ -117,10 +117,10 @@ echo ""
 # ---------------------------------------------------------------------------
 echo "--- 验证构建材料 ---"
 REQUIRED_FILES=(
-    "docker/Dockerfile.standalone"
+    "docker/Dockerfile.platform"
     "docker/Dockerfile.build-base"
     "conanfile.py"
-    "config/dcp.yaml"
+    "config/platform.yaml"
 )
 ALL_OK=true
 for f in "${REQUIRED_FILES[@]}"; do
@@ -147,7 +147,7 @@ docker build \
     --build-arg BUILD_BASE="${BUILD_BASE_IMAGE}" \
     ${CACHE_ARG} \
     -t "${TAG}" \
-    -f docker/Dockerfile.standalone \
+    -f docker/Dockerfile.platform \
     .
 
 echo ""

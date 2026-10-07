@@ -1,8 +1,8 @@
 /** @file WorkerExecutionRpc.h
  * @brief v3 Worker 探测与拥有业务字节的异步执行边界。
  */
-#ifndef DCP_PLATFORM_RPC_TASK__WORKER_EXECUTION_RPC_H
-#define DCP_PLATFORM_RPC_TASK__WORKER_EXECUTION_RPC_H
+#ifndef DCP_PLATFORM_RPC_TASK_WORKER_EXECUTION_RPC_H
+#define DCP_PLATFORM_RPC_TASK_WORKER_EXECUTION_RPC_H
 
 #include <atomic>
 #include <cstddef>
@@ -37,4 +37,4 @@ private:
 };
 }  // namespace dcp
 
-#endif  // DCP_PLATFORM_RPC_TASK__WORKER_EXECUTION_RPC_H
+#endif  // DCP_PLATFORM_RPC_TASK_WORKER_EXECUTION_RPC_H

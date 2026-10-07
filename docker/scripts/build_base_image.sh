@@ -2,7 +2,7 @@
 # 构建 DCP 构建基础镜像（Conan 版）并导出为 tar.gz
 #
 # 此镜像固化编译工具链 + Conan 2 预编译依赖缓存（/root/.conan2），
-# 作为 Dockerfile.standalone / Dockerfile.plugin-base 的 builder 阶段基础镜像。
+# 作为 Dockerfile.platform / Dockerfile.plugin-base 的 builder 阶段基础镜像。
 # 首次构建需联网（Conan 从 ConanCenter 拉取并编译依赖）；导出后离线环境 docker load 复用，
 # 后续 DCP 源码构建不再联网、不重新编译依赖。
 #

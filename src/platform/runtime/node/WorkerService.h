@@ -6,8 +6,8 @@
  * 是 Master 侧 Worker 运行状态的单一权威。
  */
 
-#ifndef DCP_PLATFORM_RUNTIME_NODE__WORKER_SERVICE_H
-#define DCP_PLATFORM_RUNTIME_NODE__WORKER_SERVICE_H
+#ifndef DCP_PLATFORM_RUNTIME_NODE_WORKER_SERVICE_H
+#define DCP_PLATFORM_RUNTIME_NODE_WORKER_SERVICE_H
 
 #include <atomic>
 #include <chrono>
@@ -144,4 +144,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_PLATFORM_RUNTIME_NODE__WORKER_SERVICE_H
+#endif  // DCP_PLATFORM_RUNTIME_NODE_WORKER_SERVICE_H

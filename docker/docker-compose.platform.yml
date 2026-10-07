@@ -1,10 +1,10 @@
 # 路径相对本文件；所有进程复用正式 YAML 与静态身份库。
 services:
-  dcp-standalone:
-    image: dcp-standalone:latest
+  dcp-platform:
+    image: dcp-platform:latest
     network_mode: host
     volumes:
-      - ../config/dcp.yaml:/opt/dcp/conf/dcp.yaml:ro
+      - ../config/platform.yaml:/opt/dcp/conf/platform.yaml:ro
       - dcp-state:/opt/dcp/data
       - dcp-logs:/opt/dcp/logs
     restart: unless-stopped

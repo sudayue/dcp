@@ -11,7 +11,7 @@
 
 ~~~bash
 ./install.sh --prefix /opt/dcp
-/opt/dcp/bin/dcpctl start standalone
+/opt/dcp/bin/dcpctl start platform
 /opt/dcp/bin/dcpctl start plugin acoustic_tl_node01
 /opt/dcp/bin/dcpctl status all --format=json
 /opt/dcp/bin/dcpctl stop plugin acoustic_tl_node01

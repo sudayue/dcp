@@ -108,7 +108,7 @@ if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(
         NAME dcp_scripts_dcpctl_status_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_dcpctl_status.py
-        BUILD_TARGETS dcp_master dcp_worker dcp_standalone dcp_model dcp_acoustic_tl
+        BUILD_TARGETS dcp_platform dcp_model dcp_acoustic_tl
         MODULE scripts LAYER integration TIMEOUT 30
     )
     dcp_add_script_test(
@@ -123,7 +123,7 @@ if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(
         NAME dcp_scripts_start_stop_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_start_stop.py
-        BUILD_TARGETS dcp_master dcp_worker dcp_standalone dcp_model dcp_acoustic_tl
+        BUILD_TARGETS dcp_platform dcp_model dcp_acoustic_tl
         MODULE scripts LAYER integration TIMEOUT 30
     )
     dcp_add_script_test(
@@ -134,7 +134,7 @@ if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(
         NAME dcp_scripts_component_packages_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_component_packages.py --build-dir ${PROJECT_BINARY_DIR}
-        BUILD_TARGETS dcp_master dcp_worker dcp_standalone dcp_acoustic_tl dcp_model dcp_plugin_probe dcp_acoustic_sdk dcp_test_algo
+        BUILD_TARGETS dcp_platform dcp_acoustic_tl dcp_model dcp_plugin_probe dcp_acoustic_sdk dcp_test_algo
         MODULE scripts LAYER system TIMEOUT 360 RUN_SERIAL
     )
 else()
@@ -170,7 +170,7 @@ if(GTest_FOUND)
     dcp_add_script_test(
         NAME dcp_http_e2e_test
         COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_http_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
-        BUILD_TARGETS dcp_master dcp_worker dcp_model dcp_test_algo
+        BUILD_TARGETS dcp_platform dcp_model dcp_test_algo
         MODULE master LAYER system TIMEOUT 90
     )
     set_tests_properties(dcp_http_e2e_test PROPERTIES LABELS "module:master;layer:system;suite:http-e2e")
@@ -178,7 +178,7 @@ if(GTest_FOUND)
     dcp_add_script_test(
         NAME dcp_multi_worker_e2e_test
         COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_multi_worker_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
-        BUILD_TARGETS dcp_master dcp_worker dcp_model dcp_test_algo
+        BUILD_TARGETS dcp_platform dcp_model dcp_test_algo
         MODULE master LAYER system TIMEOUT 120
     )
     set_tests_properties(dcp_multi_worker_e2e_test PROPERTIES LABELS "module:master;layer:system;suite:http-e2e")
@@ -186,7 +186,7 @@ if(GTest_FOUND)
     dcp_add_script_test(
         NAME dcp_standalone_e2e_test
         COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_standalone_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
-        BUILD_TARGETS dcp_standalone dcp_model dcp_test_algo
+        BUILD_TARGETS dcp_platform dcp_model dcp_test_algo
         MODULE standalone LAYER system TIMEOUT 60
     )
 
@@ -196,7 +196,6 @@ if(GTest_FOUND)
     add_subdirectory(master)
     add_subdirectory(worker)
     add_subdirectory(plugins)
-    add_subdirectory(standalone)
     add_subdirectory(platform)
 
     if(DCP_PYTHON3_EXECUTABLE)

@@ -3,14 +3,8 @@
 
 set(DCP_WORKER_TEST_INCLUDES
     ${PROJECT_SOURCE_DIR}/src/platform/common
-    ${PROJECT_SOURCE_DIR}/src/platform/worker
+    ${PROJECT_SOURCE_DIR}/src/platform
     ${PROJECT_SOURCE_DIR}/test/common/integration
-)
-
-dcp_add_gtest(dcp_worker_config_test
-    SOURCES unit/WorkerConfigTest.cpp
-    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp_worker_app dcp::config
 )
 
 dcp_add_gtest(dcp_worker_master_session_test
@@ -47,35 +41,15 @@ dcp_add_gtest(dcp_worker_plugin_service_test
     LIBS dcp_platform_runtime dcp_platform_rpc dcp_protocol_plugin_v3 dcp::execution_rpc_codec dcp::brpc
 )
 
-dcp_add_gtest(dcp_worker_app_lifecycle_test
-    SOURCES unit/WorkerAppLifecycleTest.cpp
-    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp::execution_rpc_codec dcp::identity dcp_worker_app dcp_platform_rpc dcp_protocol_master_v3 dcp::brpc
-)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 dcp_add_gtest(dcp_worker_core_test
     SOURCES unit/TaskAdmissionTest.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform/worker
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform
     LIBS dcp_platform_core
 )
 
 dcp_add_gtest(dcp_worker_plugin_release_catalog_test
     SOURCES unit/PluginReleaseCatalogTest.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform/worker
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform
     LIBS dcp_platform_core)
 
 dcp_add_gtest(dcp_worker_plugin_execution_test

@@ -14,7 +14,7 @@ import test_acoustic_sdk_install as install
 
 class InstallContractTest(unittest.TestCase):
     def test_explicit_missing_data_fails_in_both_modes_and_preserves_evidence(self):
-        for mode in ("standalone", "distributed"):
+        for mode in ("combined", "separated"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 evidence = root / "evidence"
@@ -30,7 +30,7 @@ class InstallContractTest(unittest.TestCase):
                 self.assertTrue((evidence / "failure.txt").is_file())
                 self.assertTrue(evidence.exists())
 
-    def test_default_mode_is_standalone_and_success_cleans_only_owned_directory(self):
+    def test_default_mode_is_combined_and_success_cleans_only_owned_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             data = Path(directory)
             for name in ("sp_1.nc", "GEBCO_2026.nc"):
@@ -38,7 +38,7 @@ class InstallContractTest(unittest.TestCase):
             with patch.object(sys, "argv", ["install", "--build-dir", directory, "--data-dir", directory]), \
                  patch.object(install, "run") as run, patch.object(sys, "stdout", io.StringIO()):
                 self.assertEqual(install.main(), 0)
-            self.assertEqual(run.call_args.args[3], "standalone")
+            self.assertEqual(run.call_args.args[3], "combined")
             self.assertFalse(run.call_args.args[2].exists())
             self.assertTrue((data / "sp_1.nc").exists())
 

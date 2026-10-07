@@ -19,11 +19,10 @@
 #include "Identity/Uuid.h"
 #include "JobTestSupport.h"
 #include "PortUtils.h"
+#include "app/PlatformApp.h"
 #include "common/Protocol/ExecutionV3Codec.h"
-#include "master/App/MasterApp.h"
 #include "plugin/Rpc/PluginRegistrationClient.h"
 #include "plugin_runtime_v3.pb.h"
-#include "worker/App/WorkerApp.h"
 
 namespace dcp {
 namespace {
@@ -91,29 +90,31 @@ protected:
     void SetUp() override
     {
         m_directory = std::filesystem::temp_directory_path() / ("dcp-outcome-flow-" + GenerateUuidV4());
-        MasterAppOptions master;
-        master.port = test::AllocateAvailablePort();
-        master.workerControlPort = test::AllocateAvailablePort();
-        master.masterConfig.runtimeDb.dbPath = m_directory / "runtime.db";
-        master.masterConfig.resultStore.directory = m_directory / "results";
-        master.masterConfig.resultStore.minFreeBytes = 0;
-        master.masterConfig.jobRegistry.resultRetention = 1s;
-        m_master = std::make_unique<MasterApp>(master);
+        PlatformOptions master;
+        master.role = PlatformRole::kControl;
+        master.httpPort = test::AllocateAvailablePort();
+        master.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+        master.projection.dbPath = m_directory / "runtime.db";
+        master.results.directory = m_directory / "results";
+        master.results.minFreeBytes = 0;
+        master.jobs.resultRetention = 1s;
+        m_master = std::make_unique<PlatformApp>(master);
         ASSERT_TRUE(m_master->Start());
-        WorkerApp::Options worker;
-        worker.masterControlAddress = "127.0.0.1:" + std::to_string(master.workerControlPort);
-        worker.workerEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
-        worker.masterSession.heartbeatInterval = 50ms;
-        m_workerEndpoint = worker.workerEndpoint;
-        m_worker = std::make_unique<WorkerApp>(worker);
+        PlatformOptions worker;
+        worker.role = PlatformRole::kExecution;
+        worker.controlEndpoint = master.rpcEndpoint;
+        worker.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+        worker.registration.heartbeatInterval = 50ms;
+        m_workerEndpoint = worker.rpcEndpoint;
+        m_worker = std::make_unique<PlatformApp>(worker);
         ASSERT_TRUE(m_worker->Start());
-        m_client = std::make_unique<httplib::Client>("127.0.0.1", master.port);
+        m_client = std::make_unique<httplib::Client>("127.0.0.1", master.httpPort);
         m_client->set_read_timeout(3, 0);
         m_plugin.scenario = GetParam();
         ASSERT_EQ(m_pluginServer.AddService(&m_plugin, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
         ASSERT_EQ(m_pluginServer.Start("127.0.0.1:0", nullptr), 0);
         const auto endpoint = "127.0.0.1:" + std::to_string(m_pluginServer.listen_address().port);
-        PluginRegistrationClient registration({worker.workerEndpoint, 1000});
+        PluginRegistrationClient registration({worker.rpcEndpoint, 1000});
         const auto registered =
             registration.RegisterPlugin(m_plugin.descriptor, endpoint, m_plugin.instanceId, "failure-test");
         ASSERT_TRUE(registered.accepted) << registered.message;
@@ -168,8 +169,8 @@ protected:
     std::string m_workerEndpoint;
     FailingPluginRpc m_plugin;
     brpc::Server m_pluginServer;
-    std::unique_ptr<MasterApp> m_master;
-    std::unique_ptr<WorkerApp> m_worker;
+    std::unique_ptr<PlatformApp> m_master;
+    std::unique_ptr<PlatformApp> m_worker;
     std::unique_ptr<httplib::Client> m_client;
 };
 TEST_P(ExecutionOutcomeFlowTest, FailureStatePreservesFactsAndOnlyInvalidatesFailedPluginInstance)
@@ -197,7 +198,7 @@ TEST_P(ExecutionOutcomeFlowTest, FailureStatePreservesFactsAndOnlyInvalidatesFai
     }
     EXPECT_FALSE(status.contains("result_bytes"));
     EXPECT_TRUE(WaitDirectory(scenario.removed ? 404 : 200));
-    EXPECT_TRUE(m_master->IsWorkerRegistered(m_workerEndpoint));
+    EXPECT_TRUE(m_master->IsNodeRegistered(m_workerEndpoint));
     EXPECT_EQ(m_plugin.calls.load(), scenario.stopBeforeExecution ? 0 : 1);
 }
 INSTANTIATE_TEST_SUITE_P(

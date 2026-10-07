@@ -1,6 +1,6 @@
 /** @brief Master Worker 目录、路由与容量业务规则 */
-#ifndef DCP_PLATFORM_CORE_NODE__WORKER_DIRECTORY_H
-#define DCP_PLATFORM_CORE_NODE__WORKER_DIRECTORY_H
+#ifndef DCP_PLATFORM_CORE_NODE_WORKER_DIRECTORY_H
+#define DCP_PLATFORM_CORE_NODE_WORKER_DIRECTORY_H
 #include <chrono>
 #include <map>
 #include <memory>

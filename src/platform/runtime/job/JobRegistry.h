@@ -1,6 +1,6 @@
 /** @brief Job 核心的同步与存储装配；发布完成后才提交成功元数据。 */
-#ifndef DCP_PLATFORM_RUNTIME_JOB__JOB_REGISTRY_H
-#define DCP_PLATFORM_RUNTIME_JOB__JOB_REGISTRY_H
+#ifndef DCP_PLATFORM_RUNTIME_JOB_JOB_REGISTRY_H
+#define DCP_PLATFORM_RUNTIME_JOB_JOB_REGISTRY_H
 
 #include <cstddef>
 #include <functional>
@@ -62,4 +62,4 @@ private:
 };
 }  // namespace dcp
 
-#endif  // DCP_PLATFORM_RUNTIME_JOB__JOB_REGISTRY_H
+#endif  // DCP_PLATFORM_RUNTIME_JOB_JOB_REGISTRY_H

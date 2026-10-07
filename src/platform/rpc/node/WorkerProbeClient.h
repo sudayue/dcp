@@ -3,8 +3,8 @@
  * @brief Master 反向探测 Worker v3 执行服务客户端
  */
 
-#ifndef DCP_PLATFORM_RPC_NODE__WORKER_PROBE_CLIENT_H
-#define DCP_PLATFORM_RPC_NODE__WORKER_PROBE_CLIENT_H
+#ifndef DCP_PLATFORM_RPC_NODE_WORKER_PROBE_CLIENT_H
+#define DCP_PLATFORM_RPC_NODE_WORKER_PROBE_CLIENT_H
 
 #include <cstdint>
 #include <string>
@@ -36,4 +36,4 @@ private:
 
 }  // namespace dcp
 
-#endif  // DCP_PLATFORM_RPC_NODE__WORKER_PROBE_CLIENT_H
+#endif  // DCP_PLATFORM_RPC_NODE_WORKER_PROBE_CLIENT_H

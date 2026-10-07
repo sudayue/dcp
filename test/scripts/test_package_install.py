@@ -59,6 +59,24 @@ class ComponentContractTest(unittest.TestCase):
         return {"plugin_id": "test.acoustic", "display_name": "声场测试", "source": "builtin", "adapter": "",
                 "version": "1.0", "package_digest": digest}
 
+    def test_platform_service_renders_nondefault_prefix_with_spaces(self):
+        package = self.package("platform")
+        name = "systemd/dcp-platform.service"
+        template = package / name
+        template.parent.mkdir()
+        shutil.copy2(ROOT / "scripts/deploy/systemd/dcp-platform.service", template)
+        manifest = json.loads((package / "package.json").read_text())
+        manifest["files"].append({"path": name, "sha256": manager.hash_file(template), "mode": 0o644})
+        (package / "package.json").write_text(json.dumps(manifest))
+        prefix = self.root / "custom installation"
+        manager.install(package, prefix)
+        rendered = (prefix / name).read_text()
+        self.assertIn(f'WorkingDirectory="{prefix}"', rendered)
+        self.assertIn(f'ExecStart="{prefix}/bin/dcpctl" start platform --foreground', rendered)
+        self.assertIn(f'ExecStop="{prefix}/bin/dcpctl" stop platform', rendered)
+        self.assertNotIn("@PREFIX@", rendered)
+        self.assertNotIn("/opt/dcp", rendered)
+
     def test_upgrade_preserves_config_and_uninstall_retains_other_component_assets(self):
         first = self.package(registration=self.registration())
         manager.install(first, self.prefix)
@@ -267,7 +285,7 @@ class ComponentContractTest(unittest.TestCase):
                              "--prefix", self.prefix],
                             [sys.executable, ROOT / "scripts/deploy/component_manager.py", "uninstall", "acoustic_tl",
                              "--prefix", self.prefix],
-                            [sys.executable, ROOT / "scripts/deploy/process_control.py", "--prefix", self.prefix, "start", "master"],
+                            [sys.executable, ROOT / "scripts/deploy/process_control.py", "--prefix", self.prefix, "start", "platform"],
                             [sys.executable, ROOT / "scripts/deploy/process_control.py", "--prefix", self.prefix, "stop", "all"]):
                 result = subprocess.run(list(map(str, command)), capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0)

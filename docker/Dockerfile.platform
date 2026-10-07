@@ -4,7 +4,7 @@ FROM ${BUILD_BASE} AS builder
 WORKDIR /workspace/dcp
 COPY . .
 RUN DCP_USE_OFFLINE_ENV=0 DCP_OFFLINE=1 ./scripts/build.sh prod \
-    && cmake --install build/release --prefix /opt/dcp --component standalone
+    && cmake --install build/release --prefix /opt/dcp --component platform
 FROM ubuntu:20.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates \
@@ -13,5 +13,5 @@ COPY --from=builder /opt/dcp /opt/dcp
 WORKDIR /opt/dcp
 EXPOSE 8710
 STOPSIGNAL SIGTERM
-ENTRYPOINT ["/opt/dcp/bin/dcp_standalone"]
-CMD ["--config=/opt/dcp/conf/dcp.yaml"]
+ENTRYPOINT ["/opt/dcp/bin/dcp_platform"]
+CMD ["--config=/opt/dcp/conf/platform.yaml"]

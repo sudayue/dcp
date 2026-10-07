@@ -1,0 +1,9 @@
+# 执行节点；更换 rpc_endpoint 即可增加节点，控制地址保持一致。
+platform:
+  role: execution
+  node_name: execution-1
+  rpc_endpoint: 127.0.0.1:8721
+  control_endpoint: 127.0.0.1:8720
+  rpc_threads: 4
+  max_live_sessions: 64
+  max_input_bytes: 16777216

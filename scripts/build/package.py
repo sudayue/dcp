@@ -14,7 +14,7 @@ import tempfile
 from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
-COMPONENTS = {"distributed", "standalone", "acoustic_tl", "model", "acoustic_sdk"}
+COMPONENTS = {"platform", "acoustic_tl", "model", "acoustic_sdk"}
 
 
 def digest(path):
@@ -62,7 +62,7 @@ def package(component, mode):
     metadata = json.loads((build / "dcp-build-metadata.json").read_text())
     if metadata["system"] != "Linux" or metadata["arch"] not in {"x86_64", "aarch64"}:
         raise ValueError("发布包只接受已配置的 Linux x86_64/aarch64 目标")
-    labels = {"distributed": "dcp-distributed", "standalone": "dcp-standalone",
+    labels = {"platform": "dcp-platform",
               "acoustic_tl": "dcp-plugin-acoustic-tl", "model": "dcp-plugin-model",
               "acoustic_sdk": "dcp-acoustic-sdk"}
     name = f"{labels[component]}-{metadata['version']}-linux-{metadata['arch']}-{mode}"

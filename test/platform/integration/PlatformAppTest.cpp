@@ -152,6 +152,25 @@ TEST_F(PlatformAppTest, ControlAndExecutionUseSameAppAndRemoteDispatch)
     control.Stop();
 }
 
+TEST_F(PlatformAppTest, CloseRejectsStartUntilStopDrainsAndChangesIdentity)
+{
+    PlatformApp app(Options());
+    std::string error;
+    ASSERT_TRUE(app.Start(error)) << error;
+    const auto first = app.InstanceId();
+    app.Close();
+    app.Close();
+    EXPECT_FALSE(app.IsRunning());
+    EXPECT_FALSE(app.Start(error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_EQ(app.InstanceId(), first);
+    app.Stop();
+    ASSERT_TRUE(app.Start(error)) << error;
+    EXPECT_TRUE(app.IsRunning());
+    EXPECT_NE(app.InstanceId(), first);
+    app.Stop();
+}
+
 TEST_F(PlatformAppTest, OccupiedRpcPortRollsBackAndCanRestart)
 {
     const auto options = Options();

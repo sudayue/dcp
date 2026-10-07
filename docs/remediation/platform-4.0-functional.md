@@ -1,7 +1,8 @@
 # DCP 4.0 功能架构实施记录
 
-本记录承接已确认的单 Platform 方案，用于跨阶段验证和交接。当前生产链仍为
-Master → Worker → Plugin；未完成的阶段不能视为已交付的 4.0 行为。
+本记录承接已确认的单 Platform 方案，用于跨阶段验证和交接。当前生产链为
+Platform 控制能力 → Platform 执行能力 → Plugin，combined 本地直接派发，仍使用 HTTP v2/RPC v3。
+未完成的阶段不能视为已交付的 4.0 行为。
 
 后续①—⑧阶段以[生产接线、声学迁移与旧产物移除执行计划](platform-4.0-production-plan.md)
 作为完整规范。本文件保留已实施事实和验证记录，下面旧 P0—P7 摘要不是完成比例或新的执行顺序。
@@ -20,7 +21,7 @@ Master → Worker → Plugin；未完成的阶段不能视为已交付的 4.0 �
 | 阶段 | 完整行为与验收 | 状态 |
 |---|---|---|
 | P0 | v4 操作定义/能力/执行作用域，严格协议转换及边界测试 | 值合同/TaskTree 已验证；服务协议及正式接线待做 |
-| P1 | Platform 三种角色、同进程本地派发、单控制多执行，启动回滚/停止测试 | 迁移入口已验证；当前仍使用旧协议和安装产物 |
+| P1 | Platform 三种角色、同进程本地派发、单控制多执行，启动回滚/停止测试 | 唯一程序/组件及真实安装消费已验证；协议升级见新②阶段 |
 | P2 | Workflow/Call，activity=1 同实例嵌套、内联完成、期限/停止排空 | 运行时已验证；宿主及真实子调用 RPC 待接线 |
 | P3 | Call 集合窗口、顺序、失败策略；引用传输及实际资源租约 | 完整输入列表的窗口工具已验证；惰性消费和数据引用待做 |
 | P4 | 完整声学请求、服务端数据配置、拆分汇总、数值回归 | 待实施 |
@@ -50,6 +51,37 @@ dcp_platform_core/runtime/rpc/app 编译。所有涉及的 include 和 CMake 消
 - Debug 正式产物编译通过。
 - `./scripts/run_tests.sh debug --suite platform --suite master --suite worker --xml`：33/33 通过。
 - 核心依然不链接 RPC、线程及 SQLite；插件库不能链接平台实现，守卫同步切换到实际新目标。
+
+### ①-B 唯一程序、消费者与安装入口（2026-10-07）
+
+- 删除旧 MasterApp/WorkerApp/StandaloneApp、配置装配、Main、目录和正式目标，保留同一
+  PlatformApp 的三角色能力。HTTP、Model、声学和所有生命周期消费者使用正式新 App。
+- 配置移入 PlatformConfig，完整保留 Job/HTTP/结果、节点和插件 RPC、登记与租约策略。
+  combined 使用两端口；Close 撤销准入且拒绝假成功 Start，Stop 等待 Close 的锁外借用后释放资源。
+- platform 是唯一平台安装组件；提供三个角色样例、Probe、systemd 和启停入口。
+  打包不再生成 distributed/standalone，安装清单没有旧三个程序；声学/SDK 仍为迁移期产物。
+- 平台模板按真实安装前缀渲染，覆盖带空格非默认前缀；SIGTERM 经正式停止路径退出。
+  开发、Dockerfile、根 Compose 和现行架构/参考同步切换，没有实际部署或发布镜像。
+- 旧配置三组测试的有效资源/异常合同合并到 PlatformConfig 消费者；旧两组生命周期行为迁入
+  combined/execution 测试。保留满载续租、注册重连、回滚、并发停止/重启和 Channel 收敛，未以 skip 代替。
+
+验证：
+
+- `./scripts/build.sh debug`：通过。
+- 第一次全量选择82项：76通过、6个迁移脚本失败；逐项修正旧路径/选择/停止模板合同。
+  组件包首次失败由验证过程中共享文档更新触发，未放宽安装器的共享资产检查。
+- 修正后的脚本/平台/投影18项通过，137.75秒；审查补全角色样例、node_rpc、Close 和安装前缀后，
+  `./scripts/run_tests.sh debug --suite platform --suite master --suite worker --suite scripts
+  --regex '^(dcp_platform_.*|dcp_master_.*|dcp_worker_.*|dcp_scripts_.*)$' --xml`：42/42通过，142.21秒。
+- 实际组件消费重新打包、组合安装，验证安装后的同一个 Platform 程序运行 combined 及
+  control+两个execution，覆盖两种 Model ABI、发布/回执、原始HTTP结果和原声学SDK安装消费。
+- 新 App/config/Main 及重点消费者6个编译单元 tidy通过；复杂度等提示级诊断未机械拆类。
+  新构建依赖守卫通过，格式及 `git diff --check` 通过。
+- ASan/UBSan 的 App、execution/combined 生命周期三个目标：3/3通过，4.09秒，使用已有
+  BrpcLeak.supp，未增加抑制。两路只读复审发现的具体问题已修正。
+
+①验收完成。当前 VERSION 仍为3.0.0，HTTPv2/RPCv3是明确的迁移中间态。
+②的正式v4 Compute/Workflow/子调用、③—⑧尚未完成；上述结果不能当作M1或4.0生产链验收。
 
 ### 已形成的可验证行为
 

@@ -1,8 +1,8 @@
 /** @file JobResultStore.h
  * @brief 有界结果磁盘存储；预留、发布与读取租约覆盖完整物理资源生命周期。
  */
-#ifndef DCP_PLATFORM_RUNTIME_JOB__JOB_RESULT_STORE_H
-#define DCP_PLATFORM_RUNTIME_JOB__JOB_RESULT_STORE_H
+#ifndef DCP_PLATFORM_RUNTIME_JOB_JOB_RESULT_STORE_H
+#define DCP_PLATFORM_RUNTIME_JOB_JOB_RESULT_STORE_H
 
 #include <cstddef>
 #include <filesystem>
@@ -106,4 +106,4 @@ private:
 };
 }  // namespace dcp
 
-#endif  // DCP_PLATFORM_RUNTIME_JOB__JOB_RESULT_STORE_H
+#endif  // DCP_PLATFORM_RUNTIME_JOB_JOB_RESULT_STORE_H

@@ -28,7 +28,7 @@ PREPARATION = {"dcp_acoustic_preparation", "dcp_acoustic_preparation_test"}
 ACOUSTIC = PURE_ACOUSTIC | PREPARATION | {"dcp_acoustic_solver", "dcp_acoustic_codec"}
 ENVIRONMENT = {"dcp_environment", "dcp_environment_reader_test", "dcp_environment_fixture_tool"}
 HEADER_TARGETS = ACOUSTIC | ENVIRONMENT | SDK | {"dcp_acoustic_tl", "dcp_acoustic_tl_executor"}
-REQUIRED = MASTER | WORKER | PLATFORM | PLUGIN | SDK | CORE_TESTS | ACOUSTIC | {"dcp_environment", "dcp_standalone", "dcp_standalone_core"}
+REQUIRED = PLATFORM | PLUGIN | SDK | CORE_TESTS | ACOUSTIC | {"dcp_environment"}
 NODE = re.compile(r'"([^"\n]+)"\s*\[\s*label\s*=\s*"((?:\\.|[^"\\])*)"')
 EDGE = re.compile(r'"([^"\n]+)"\s*->\s*"([^"\n]+)"')
 
@@ -124,7 +124,7 @@ def forbidden(source, target):
         return True
     if source in MASTER | WORKER | PLATFORM | GENERIC_PLUGIN and (target.startswith("dcp_acoustic_") or target.startswith("dcp_environment") or target == "dcp_protocol_acoustic_v1"):
         return True
-    if source in PLATFORM and target in {"dcp_master_app", "dcp_worker_app", "dcp_standalone_core", "dcp_standalone"}:
+    if source in PLATFORM and target in MASTER | WORKER | {"dcp_standalone_core", "dcp_standalone"}:
         return True
     if source in CORES | CORE_TESTS:
         if is_rpc(target) or is_sqlite(target) or target.endswith(("_runtime", "_rpc", "_app")):

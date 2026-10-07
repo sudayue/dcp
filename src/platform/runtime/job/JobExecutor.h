@@ -1,6 +1,6 @@
 /** @brief 有界异步 Job 派发与排空 */
-#ifndef DCP_PLATFORM_RUNTIME_JOB__JOB_EXECUTOR_H
-#define DCP_PLATFORM_RUNTIME_JOB__JOB_EXECUTOR_H
+#ifndef DCP_PLATFORM_RUNTIME_JOB_JOB_EXECUTOR_H
+#define DCP_PLATFORM_RUNTIME_JOB_JOB_EXECUTOR_H
 
 #include <cstddef>
 #include <functional>
@@ -41,4 +41,4 @@ private:
     std::shared_ptr<Impl> m_impl;
 };
 }  // namespace dcp
-#endif  // DCP_PLATFORM_RUNTIME_JOB__JOB_EXECUTOR_H
+#endif  // DCP_PLATFORM_RUNTIME_JOB_JOB_EXECUTOR_H

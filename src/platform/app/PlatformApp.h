@@ -29,6 +29,25 @@ enum class PlatformRole
     kExecution,
 };
 
+/** @brief 启动故障观察边界；仅用于验证每个已启动能力的逆序回滚。 */
+enum class PlatformStartStage
+{
+    kPluginDirectory,
+    kTaskService,
+    kControl,
+    kRpc,
+    kRegistration,
+    kHttp,
+    kReady,
+};
+
+struct PlatformRpcOptions
+{
+    int connectTimeoutMs = 3000;
+    int rpcTimeoutMs = 120000;
+    std::chrono::milliseconds probeTimeout{3000};
+};
+
 struct PlatformOptions
 {
     PlatformRole role = PlatformRole::kCombined;
@@ -40,6 +59,9 @@ struct PlatformOptions
     std::size_t maxLiveSessions = 64;
     std::size_t maxInputBytes = 16 * 1024 * 1024;
     std::vector<std::string> allowedPluginEndpointHosts;
+    std::chrono::milliseconds pluginHeartbeatTimeout{15000};
+    PlatformRpcOptions pluginRpc;
+    PlatformRpcOptions nodeRpc = {3000, 120000, std::chrono::milliseconds(1000)};
     HttpServerOptions http;
     JobRegistryOptions jobs = [] {
         JobRegistryOptions value;
@@ -63,6 +85,8 @@ struct PlatformOptions
     RuntimeDbOptions projection = {"data/platform_runtime.db", "platform"};
     /// 排空前的生命周期观察点；锁外调用，不能等待本 App 的 Start/Stop。
     std::function<void()> beforeStopDrain;
+    /// 启动边界注入；不能重入本 App 的查询、Start、Close 或 Stop。
+    std::function<bool(PlatformStartStage)> failStartStage;
 };
 
 /** @brief 校验角色及各角色真正使用的配置；失败抛出 std::invalid_argument。 */
@@ -78,6 +102,12 @@ public:
     PlatformApp(const PlatformApp&) = delete;
     PlatformApp& operator=(const PlatformApp&) = delete;
     bool Start(std::string& error);
+    /** @brief 启动失败记录诊断；需要处理具体原因时使用拥有 error 的重载。 */
+    bool Start();
+    /** @brief 撤销新任务准入及 HTTP 就绪，保留控制/注册 RPC 到 Stop 排空。
+     * Close 后 Start 返回失败；必须先 Stop 排空再启动新一代。
+     */
+    void Close();
     /** @brief 关闭准入并等待真实排空；不得从本节点的完成回调或排空观察点内等待自身。 */
     void Stop();
     void RunUntilAskedToQuit();
@@ -85,6 +115,8 @@ public:
     std::string InstanceId() const;
     /** @brief combined 本地执行不经过节点间 loopback RPC；返回实际本地派发数。 */
     std::uint64_t LocalDispatchCount() const;
+    bool IsNodeRegistered(const std::string& endpoint) const;
+    std::size_t PluginChannelCount() const;
 
 private:
     struct Impl;

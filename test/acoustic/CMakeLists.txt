@@ -28,7 +28,7 @@ target_compile_definitions(dcp_acoustic_tl_executor_test PRIVATE
 dcp_add_gtest(dcp_acoustic_tl_end_to_end_test
     SOURCES integration/AcousticTlEndToEndTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/test ${PROJECT_SOURCE_DIR}/test/common/integration
-    LIBS dcp_master_app dcp_worker_app dcp_acoustic_tl_executor dcp_acoustic_sdk dcp_acoustic_sdk_internal dcp_acoustic_preparation httplib::httplib
+    LIBS dcp_platform_app dcp_acoustic_tl_executor dcp_acoustic_sdk dcp_acoustic_sdk_internal dcp_acoustic_preparation httplib::httplib
          nlohmann_json::nlohmann_json OpenSSL::Crypto SQLite::SQLite3 netCDF::netcdf
 )
 target_compile_definitions(dcp_acoustic_tl_end_to_end_test PRIVATE
@@ -71,12 +71,12 @@ if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(NAME dcp_acoustic_sdk_install_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_acoustic_sdk_install.py
             --build-dir ${PROJECT_BINARY_DIR}
-        BUILD_TARGETS dcp_acoustic_sdk dcp_acoustic_tl dcp_standalone dcp_environment_fixture_tool
+        BUILD_TARGETS dcp_acoustic_sdk dcp_acoustic_tl dcp_platform dcp_environment_fixture_tool
         MODULE acoustic LAYER system TIMEOUT 120 RUN_SERIAL)
     dcp_add_script_test(NAME dcp_acoustic_sdk_distributed_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_acoustic_sdk_install.py
-            --build-dir ${PROJECT_BINARY_DIR} --mode distributed
-        BUILD_TARGETS dcp_acoustic_sdk dcp_acoustic_tl dcp_master dcp_worker dcp_environment_fixture_tool
+            --build-dir ${PROJECT_BINARY_DIR} --mode separated
+        BUILD_TARGETS dcp_acoustic_sdk dcp_acoustic_tl dcp_platform dcp_environment_fixture_tool
         MODULE acoustic LAYER system TIMEOUT 120 RUN_SERIAL)
 endif()
 target_compile_definitions(dcp_acoustic_section_codec_test PRIVATE

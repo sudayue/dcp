@@ -28,12 +28,8 @@ target_link_libraries(dcp_platform_rpc PUBLIC dcp_platform_core dcp_protocol_mas
     PRIVATE dcp_platform_runtime dcp_protocol_plugin_v3 dcp::execution_rpc_codec dcp::identity dcp::brpc
         dcp::httplib dcp::log dcp::net nlohmann_json::nlohmann_json)
 
-add_library(dcp_platform_app STATIC app/PlatformApp.cpp)
+add_library(dcp_platform_app STATIC app/PlatformApp.cpp app/PlatformConfig.cpp)
 target_link_libraries(dcp_platform_app PUBLIC dcp_platform_core
     PRIVATE dcp_platform_runtime dcp_platform_rpc dcp::brpc dcp::config dcp::identity dcp::net dcp::log)
 add_executable(dcp_platform app/PlatformMain.cpp)
-target_link_libraries(dcp_platform PRIVATE dcp_platform_app dcp::config)
-
-add_subdirectory(master)
-add_subdirectory(worker)
-add_subdirectory(standalone)
+target_link_libraries(dcp_platform PRIVATE dcp_platform_app dcp::config dcp::log dcp::brpc)
