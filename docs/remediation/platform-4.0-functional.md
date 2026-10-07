@@ -3,6 +3,9 @@
 本记录承接已确认的单 Platform 方案，用于跨阶段验证和交接。当前生产链仍为
 Master → Worker → Plugin；未完成的阶段不能视为已交付的 4.0 行为。
 
+后续①—⑧阶段以[生产接线、声学迁移与旧产物移除执行计划](platform-4.0-production-plan.md)
+作为完整规范。本文件保留已实施事实和验证记录，下面旧 P0—P7 摘要不是完成比例或新的执行顺序。
+
 ## 目标与边界
 
 - 一个 Platform 程序，支持 combined/control/execution，算法保持独立插件进程。
