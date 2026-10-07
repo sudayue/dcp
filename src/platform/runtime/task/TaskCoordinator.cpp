@@ -1,6 +1,7 @@
 #include "TaskCoordinator.h"
 
 #include <algorithm>
+#include <condition_variable>
 #include <mutex>
 #include <stdexcept>
 #include <unordered_map>
@@ -184,6 +185,7 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
         }
         taskRecords -= root.tree.CreatedTasks();
         roots.erase(root.rootTaskId);
+        condition.notify_all();
     }
 
     void ReleaseCompute(Root::Binding& binding)
@@ -224,6 +226,7 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
     std::vector<TaskDependencyPolicy> dependencies;
     TaskCoordinatorOptions options;
     std::mutex mutex;
+    std::condition_variable condition;
     std::unordered_map<std::string, std::shared_ptr<Root>> roots;
     std::size_t taskRecords = 0;
     std::size_t computeInvocations = 0;
@@ -250,7 +253,7 @@ std::optional<ExecutionOutcome> TaskCoordinator::AdmitRoot(
     const auto selection = execution_contract::MakePluginSelection(invocation);
     // Job 预留与任务树冻结之间目录可能变化，仍通过精确索引复核，不复制全目录。
     const auto admission =
-        m_impl->nodes.CheckAdmission(selection, invocation.request.input.data.size(), invocation.maxResultBytes);
+        m_impl->nodes.CheckAdmission(selection, invocation.request.input.ByteSize(), invocation.maxResultBytes);
     if (admission.operation) {
         const auto& operation = *admission.operation;
         if (operation.visibility != PluginOperationVisibility::kPublic || invocation.callerScope ||
@@ -327,6 +330,12 @@ TaskCoordinatorSnapshot TaskCoordinator::Snapshot() const
         result.activeCalls += root->activeCalls;
     }
     return result;
+}
+
+bool TaskCoordinator::WaitDrained(std::chrono::milliseconds timeout)
+{
+    std::unique_lock<std::mutex> lock(m_impl->mutex);
+    return m_impl->condition.wait_for(lock, timeout, [this] { return m_impl->roots.empty(); });
 }
 
 void TaskCoordinator::ConfigureLifecycle(ExecutionCancelPort cancel)
@@ -533,7 +542,7 @@ void TaskCoordinator::ExecuteRoot(
                     id,
                     Impl::Root::Binding{
                         call->target, invocation.request.requestId, operation->input,
-                        invocation.request.input.data.size(), invocation.maxResultBytes, deadline, call->scope, false,
+                        invocation.request.input.ByteSize(), invocation.maxResultBytes, deadline, call->scope, false,
                         false, operation->kind == PluginOperationKind::kCompute, call
                     }
                 );
@@ -616,7 +625,7 @@ void TaskCoordinator::InvokeChild(ExecutionInvocation invocation, JobTimePoint d
             return;
         }
         auto reserved = m_impl->nodes.ReserveWorker(
-            execution_contract::MakePluginSelection(invocation), invocation.request.input.data.size(),
+            execution_contract::MakePluginSelection(invocation), invocation.request.input.ByteSize(),
             invocation.maxResultBytes
         );
         if (auto* failure = std::get_if<ReserveFailure>(&reserved)) {
@@ -686,7 +695,7 @@ void TaskCoordinator::InvokeChild(ExecutionInvocation invocation, JobTimePoint d
                     child.taskId,
                     Impl::Root::Binding{
                         call->target, invocation.request.requestId, operation.input,
-                        invocation.request.input.data.size(), invocation.maxResultBytes, deadline, call->scope, false,
+                        invocation.request.input.ByteSize(), invocation.maxResultBytes, deadline, call->scope, false,
                         false, operation.kind == PluginOperationKind::kCompute, call
                     }
                 );

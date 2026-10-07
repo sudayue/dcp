@@ -175,7 +175,7 @@ TEST_F(TaskInvocationRpcTest, ZeroByteCallAndCancelledCompletionTailRemainTracke
         [&entered](
             execution_contract::ExecutionInvocation invocation, worker::TimePoint, execution_contract::ChildDone done
         ) {
-            EXPECT_TRUE(invocation.request.input.data.empty());
+            EXPECT_TRUE(invocation.request.input.InlineData().empty());
             entered.set_value(std::move(done));
         },
         4096
@@ -211,9 +211,9 @@ TEST_F(TaskInvocationRpcTest, ZeroByteCallAndCancelledCompletionTailRemainTracke
 TEST_F(TaskInvocationRpcTest, ExecutionScopeCanBeClaimedOnlyOnce)
 {
     auto first = m_metadata;
-    EXPECT_FALSE(m_tasks.AuthorizeExecution(first, first.request.input.data.size()));
+    EXPECT_FALSE(m_tasks.AuthorizeExecution(first, first.request.input.ByteSize()));
     auto duplicate = m_metadata;
-    EXPECT_TRUE(m_tasks.AuthorizeExecution(duplicate, duplicate.request.input.data.size()));
+    EXPECT_TRUE(m_tasks.AuthorizeExecution(duplicate, duplicate.request.input.ByteSize()));
 }
 
 TEST(TaskScopeMonitorTest, SlowQueriesVisitRecordsBeyondFirstBatchAndRetryStop)

@@ -49,7 +49,7 @@ public:
         m_condition.wait(lock, [this] { return !m_blocked; });
         if (wrongReceipt.load()) {
             return ExecutionOutcome::Succeeded(
-                {"test.output", 1, PayloadEncoding::kProtobuf, request.input.data}, {},
+                {"test.output", 1, PayloadEncoding::kProtobuf, request.input.InlineData()}, {},
                 execution_contract::ExecutionReceipt{
                     {m_descriptor.pluginId, m_descriptor.version, m_descriptor.packageDigest},
                     request.operation,
@@ -57,7 +57,7 @@ public:
                 }
             );
         }
-        return ExecutionOutcome::Succeeded(request.input.data);
+        return ExecutionOutcome::Succeeded(request.input.InlineData());
     }
 
     void Block()

@@ -34,7 +34,9 @@ void ValidatePlatformOptions(const PlatformOptions& options)
     if (options.nodeName.empty() || options.nodeName.size() > 128 || options.rpcThreads < 4 ||
         options.rpcThreads > 1024 || options.maxLiveSessions == 0 ||
         options.maxLiveSessions > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
-        options.maxInputBytes == 0 || options.maxInputBytes > 256 * 1024 * 1024) {
+        options.maxInputBytes == 0 || options.maxInputBytes > 256 * 1024 * 1024 ||
+        options.temporaryDataDirectory.empty() || options.maxTemporaryDataBytes < options.maxInputBytes ||
+        options.maxTemporaryDataBytes > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         throw std::invalid_argument("Platform 名称、线程、会话或输入容量无效");
     }
     if (HasControl(options.role) && (options.httpPort <= 0 || options.httpPort > 65535)) {
@@ -141,6 +143,10 @@ PlatformOptions LoadPlatformOptions(const std::filesystem::path& path)
     reader.Fill("platform.tasks.max_records", options.taskLimits.maxTaskRecords);
     reader.Fill("platform.tasks.max_compute_inflight", options.taskLimits.maxComputeInvocations);
     reader.Fill("platform.max_input_bytes", options.maxInputBytes);
+    std::string temporaryDirectory = options.temporaryDataDirectory.string();
+    reader.Fill("platform.temporary_data_directory", temporaryDirectory);
+    options.temporaryDataDirectory = std::move(temporaryDirectory);
+    reader.Fill("platform.max_temporary_data_bytes", options.maxTemporaryDataBytes);
     reader.Fill("platform.allowed_plugin_endpoint_hosts", options.allowedPluginEndpointHosts);
     if (reader.Contains("platform.task_dependencies")) {
         const auto entries = reader.Get<YAML::Node>("platform.task_dependencies");

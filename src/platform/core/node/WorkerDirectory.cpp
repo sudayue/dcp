@@ -281,6 +281,26 @@ WorkerAdmission WorkerDirectory::CheckAdmission(
     return result;
 }
 
+std::optional<std::string> WorkerDirectory::ResolveDataProducer(
+    const std::string& nodeInstanceId, const std::string& producerInstanceId, WorkerServiceTimePoint now
+) const
+{
+    for (const auto& [endpoint, node] : m_workers) {
+        if (node.instanceId != nodeInstanceId || IsExpired(node, now)) {
+            continue;
+        }
+        if (producerInstanceId == nodeInstanceId) {
+            return endpoint;
+        }
+        for (const auto& slot : node.reportedInstances) {
+            if (slot->m_instance.instanceId == producerInstanceId) {
+                return slot->m_instance.rpcEndpoint;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 std::vector<PluginDescriptor> WorkerDirectory::ListPluginDescriptors(WorkerServiceTimePoint now) const
 {
     return ListDescriptors(now, false);

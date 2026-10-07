@@ -45,6 +45,7 @@ public:
     JobResultReadResult GetResult(const std::string& jobId);
     std::size_t JobCount() const;
     TaskCoordinatorSnapshot TaskSnapshot() const;
+    data::DataStatistics DataSnapshot() const;
     bool Start();
     /** @brief 停止新增派发，锁外取消排队项；已在途任务由完成通知收敛。 */
     void Close();

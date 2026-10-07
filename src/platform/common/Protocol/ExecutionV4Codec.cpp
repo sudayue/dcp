@@ -152,6 +152,73 @@ ExecutionOutcome InvalidResponse(std::string message)
 
 }  // namespace
 
+void WriteDataReference(const data::DataReference& reference, execution::v4::DataReference* output)
+{
+    output->set_node_instance_id(reference.nodeInstanceId);
+    output->set_producer_instance_id(reference.producerInstanceId);
+    output->set_object_id(reference.objectId);
+    output->set_schema_id(reference.schemaId);
+    output->set_schema_version(reference.schemaVersion);
+    output->set_encoding(ToEncoding(reference.encoding));
+    output->set_length(reference.length);
+    output->set_sha256(reference.sha256);
+}
+std::optional<data::DataReference> ReadDataReference(const execution::v4::DataReference& input)
+{
+    const auto encoding = ReadEncoding(input.encoding());
+    if (!encoding) {
+        return std::nullopt;
+    }
+    data::DataReference reference{input.node_instance_id(), input.producer_instance_id(),
+                                  input.object_id(),        input.schema_id(),
+                                  input.schema_version(),   *encoding,
+                                  input.length(),           input.sha256()};
+    if (data::ValidateReference(reference)) {
+        return std::nullopt;
+    }
+    return reference;
+}
+void WritePayload(ExecutionPayload payload, execution::v4::ExecutionPayload* output)
+{
+    output->Clear();
+    output->set_schema_id(payload.schemaId);
+    output->set_schema_version(payload.schemaVersion);
+    output->set_encoding(ToEncoding(payload.encoding));
+    if (const auto* reference = payload.Reference()) {
+        WriteDataReference(*reference, output->mutable_data_ref());
+    } else {
+        output->set_data(std::move(payload).TakeInlineData());
+    }
+}
+std::optional<ExecutionPayload> ReadPayload(
+    const execution::v4::ExecutionPayload& input, std::size_t maxBytes, std::string& error
+)
+{
+    const auto schema = ReadSchema(input.schema_id(), input.schema_version(), input.encoding());
+    if (!schema) {
+        error = "载荷schema或编码未知";
+        return std::nullopt;
+    }
+    if (input.has_data()) {
+        if (input.data().size() > std::min(maxBytes, data::kInlineBytes)) {
+            error = "inline载荷超过64KiB或真实字节预算";
+            return std::nullopt;
+        }
+        return ExecutionPayload{schema->id, schema->version, schema->encoding, input.data()};
+    }
+    if (input.has_data_ref()) {
+        auto reference = ReadDataReference(input.data_ref());
+        if (!reference || reference->schemaId != schema->id || reference->schemaVersion != schema->version ||
+            reference->encoding != schema->encoding || reference->length > maxBytes) {
+            error = "DataRef无效、schema失配或真实长度超过预算";
+            return std::nullopt;
+        }
+        return ExecutionPayload{schema->id, schema->version, schema->encoding, std::move(*reference)};
+    }
+    error = "载荷缺少互斥inline/DataRef内容";
+    return std::nullopt;
+}
+
 void WriteScope(const execution_contract::TaskScope& scope, execution::v4::TaskScope* output)
 {
     output->set_root_task_id(scope.rootTaskId);
@@ -484,11 +551,7 @@ void WriteInvocation(
     if (invocation.callerScope) {
         WriteScope(*invocation.callerScope, output->mutable_caller_scope());
     }
-    auto* input = output->mutable_input();
-    input->set_schema_id(std::move(invocation.request.input.schemaId));
-    input->set_schema_version(invocation.request.input.schemaVersion);
-    input->set_encoding(ToEncoding(invocation.request.input.encoding));
-    input->set_data(std::move(invocation.request.input.data));
+    WritePayload(std::move(invocation.request.input), output->mutable_input());
 }
 
 std::optional<ExecutionInvocation> ReadInvocation(
@@ -506,21 +569,17 @@ std::optional<ExecutionInvocation> ReadInvocation(
     }
     constexpr auto kMaxWireBytes = static_cast<std::uint64_t>(std::numeric_limits<int>::max());
     if (input.remaining_timeout_ms() == 0 || input.remaining_timeout_ms() > kMaxWireBytes ||
-        input.max_result_bytes() == 0 || input.max_result_bytes() > kMaxWireBytes ||
-        input.input().data().size() > maxInputBytes) {
+        input.max_result_bytes() == 0 || input.max_result_bytes() > kMaxWireBytes) {
         error = "剩余期限、输入长度或结果预算非法";
         return std::nullopt;
     }
-    const auto schema = ReadSchema(input.input().schema_id(), input.input().schema_version(), input.input().encoding());
-    if (!schema) {
-        error = "执行输入 schema 或编码未知";
+    auto payload = ReadPayload(input.input(), maxInputBytes, error);
+    if (!payload) {
         return std::nullopt;
     }
     ExecutionInvocation invocation;
     invocation.target = {target.plugin_id(), target.exact_version(), target.package_digest()};
-    invocation.request = {
-        input.request_id(), target.operation(), {schema->id, schema->version, schema->encoding, input.input().data()}
-    };
+    invocation.request = {input.request_id(), target.operation(), std::move(*payload)};
     invocation.remainingTimeoutMs = input.remaining_timeout_ms();
     invocation.maxResultBytes = static_cast<std::size_t>(input.max_result_bytes());
     if (!input.expected_plugin_instance_id().empty() && !IsValidUuid(input.expected_plugin_instance_id())) {
@@ -584,11 +643,11 @@ void WriteOutcome(
             target->set_operation(selected.operation);
             result->set_plugin_instance_id(std::move(instanceId));
             result->set_message(LimitMessage(outcome.Message()));
-            auto* payload = result->mutable_output();
-            payload->set_schema_id(outputSchema.id);
-            payload->set_schema_version(outputSchema.version);
-            payload->set_encoding(ToEncoding(outputSchema.encoding));
-            payload->set_data(std::move(outcome).TakeResultData());
+            auto payload = std::move(outcome).TakeResult();
+            payload.schemaId = outputSchema.id;
+            payload.schemaVersion = outputSchema.version;
+            payload.encoding = outputSchema.encoding;
+            WritePayload(std::move(payload), result->mutable_output());
             return;
         }
     }
@@ -635,27 +694,24 @@ ExecutionOutcome ReadOutcome(
         return failure;
     }
     if (!input.has_result() || !MatchesTarget(input.result().target(), selected) ||
-        !IsValidUuid(input.result().plugin_instance_id()) || input.result().output().data().size() > maxResultBytes ||
-        input.result().message().size() > kMaxMessageBytes) {
+        !IsValidUuid(input.result().plugin_instance_id()) || input.result().message().size() > kMaxMessageBytes) {
         return InvalidResponse("RPC 成功响应缺少结果、实现/实例失配或超过预算");
     }
-    const auto schema = ReadSchema(
-        input.result().output().schema_id(), input.result().output().schema_version(),
-        input.result().output().encoding()
-    );
-    if (!schema || !(*schema == outputSchema)) {
+    std::string error;
+    auto payload = ReadPayload(input.result().output(), maxResultBytes, error);
+    if (!payload || !(PayloadSchema{payload->schemaId, payload->schemaVersion, payload->encoding} == outputSchema)) {
         return InvalidResponse("RPC 输出 schema 与固定合同不一致");
+    }
+    if (const auto* reference = payload->Reference();
+        reference && reference->producerInstanceId != input.result().plugin_instance_id()) {
+        return InvalidResponse("DataRef生产者与实际输出实例不一致");
     }
     ExecutionReceipt receipt{
         {selected.pluginId, selected.version, selected.packageDigest},
         selected.operation,
         input.result().plugin_instance_id()
     };
-    ExecutionPayload result{
-        schema->id, schema->version, schema->encoding,
-        std::move(*input.mutable_result()->mutable_output()->mutable_data())
-    };
-    return ExecutionOutcome::Succeeded(std::move(result), input.result().message(), std::move(receipt));
+    return ExecutionOutcome::Succeeded(std::move(*payload), input.result().message(), std::move(receipt));
 }
 
 }  // namespace dcp::protocol::v4

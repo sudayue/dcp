@@ -55,7 +55,7 @@ PluginSelection MakePluginSelection(const ExecutionInvocation& invocation)
 ExecutionOutcome ExecutionOutcome::Succeeded(std::string resultData, std::string message)
 {
     ExecutionPayload result;
-    result.data = std::move(resultData);
+    result.body = std::move(resultData);
     return ExecutionOutcome(ExecutionCode::kSucceeded, std::move(result), std::move(message));
 }
 
@@ -99,9 +99,9 @@ bool ExecutionOutcome::IsSucceeded() const noexcept
     return m_code == ExecutionCode::kSucceeded;
 }
 
-const std::string& ExecutionOutcome::ResultData() const noexcept
+const std::string& ExecutionOutcome::ResultData() const
 {
-    return m_result.data;
+    return m_result.InlineData();
 }
 
 const ExecutionPayload& ExecutionOutcome::Result() const noexcept
@@ -111,12 +111,14 @@ const ExecutionPayload& ExecutionOutcome::Result() const noexcept
 
 ExecutionPayload ExecutionOutcome::TakeResult() && noexcept
 {
-    return std::move(m_result);
+    auto result = std::move(m_result);
+    m_result.body = std::string{};
+    return result;
 }
 
-std::string ExecutionOutcome::TakeResultData() && noexcept
+std::string ExecutionOutcome::TakeResultData() &&
 {
-    return std::move(m_result.data);
+    return std::move(m_result).TakeInlineData();
 }
 
 const std::optional<ExecutionReceipt>& ExecutionOutcome::Receipt() const noexcept

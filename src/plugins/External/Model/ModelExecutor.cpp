@@ -47,10 +47,10 @@ execution_contract::ExecutionOutcome ModelExecutor::Execute(
         request.input.schemaVersion != 1 || request.input.encoding != execution_contract::PayloadEncoding::kJson) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "不支持的模型执行合同");
     }
-    if (request.input.data.size() > m_impl->maxPayloadBytes) {
+    if (request.input.ByteSize() > m_impl->maxPayloadBytes) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "请求载荷超过插件限制");
     }
-    if (!common::IsJsonObjectText(request.input.data)) {
+    if (!common::IsJsonObjectText(request.input.InlineData())) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "模型输入必须是 JSON object");
     }
     if (std::chrono::steady_clock::now() >= context.deadline) {
@@ -59,7 +59,8 @@ execution_contract::ExecutionOutcome ModelExecutor::Execute(
     if (context.stopRequested && context.stopRequested()) {
         return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "模型调用前已请求停止");
     }
-    auto result = m_impl->library->Invoke(request.input.data, std::min(m_impl->maxResultBytes, context.maxResultBytes));
+    auto result =
+        m_impl->library->Invoke(request.input.InlineData(), std::min(m_impl->maxResultBytes, context.maxResultBytes));
     if (!result.IsSucceeded()) {
         return result;
     }

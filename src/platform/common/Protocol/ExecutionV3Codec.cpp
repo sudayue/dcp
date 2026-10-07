@@ -242,7 +242,7 @@ void WriteInvocation(
     input->set_schema_id(std::move(invocation.request.input.schemaId));
     input->set_schema_version(invocation.request.input.schemaVersion);
     input->set_encoding(ToEncoding(invocation.request.input.encoding));
-    input->set_data(std::move(invocation.request.input.data));
+    input->set_data(std::move(invocation.request.input.InlineData()));
 }
 
 std::optional<ExecutionInvocation> ReadInvocation(

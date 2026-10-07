@@ -96,7 +96,7 @@ public:
                 m_gate->observeApp();
             }
         }
-        return ExecutionOutcome::Succeeded(request.input.data);
+        return ExecutionOutcome::Succeeded(request.input.InlineData());
     }
 
 private:

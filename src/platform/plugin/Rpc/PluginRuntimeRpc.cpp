@@ -17,6 +17,7 @@
 #include "common/Protocol/ExecutionV4Codec.h"
 #include "plugin/Runtime/ExecutionTracker.h"
 #include "plugin/Runtime/PluginRuntime.h"
+#include "plugin/Runtime/RuntimeAdmission.h"
 #include "plugin/Runtime/WorkflowRuntime.h"
 
 namespace dcp::plugin {
@@ -27,6 +28,12 @@ using execution_contract::ExecutionOutcome;
 /** @brief 完成回调持有响应借用和必要元数据，回包之后不再访问框架拥有的对象。 */
 struct Reply
 {
+    std::shared_ptr<ExecutionExitLease> executionLease;
+    std::shared_ptr<RuntimeAdmissionLease> wireInputLease;
+    std::shared_ptr<data::ProducerDataStore> dataStore;
+    std::string nodeInstanceId;
+    std::optional<execution_contract::TaskScope> origin;
+    std::chrono::steady_clock::time_point deadline;
     google::protobuf::RpcController* controller;
     execution::v4::ExecuteResponse* response;
     google::protobuf::Closure* done = nullptr;
@@ -52,6 +59,23 @@ struct Reply
         }
         brpc::ClosureGuard guard(completion);
         try {
+            if (dataStore && result.IsSucceeded()) {
+                const auto message = result.Message();
+                const auto receipt = result.Receipt();
+                auto payload = std::move(result).TakeResult();
+                payload.schemaId = outputSchema.id;
+                payload.schemaVersion = outputSchema.version;
+                payload.encoding = outputSchema.encoding;
+                if (auto failure = dataStore->Externalize(payload, nodeInstanceId, deadline, executionLease, origin)) {
+                    result =
+                        ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "输出数据发布失败：" + failure->message);
+                } else {
+                    result = ExecutionOutcome::Succeeded(std::move(payload), message, receipt);
+                }
+                if (origin && executionLease && executionLease->StopRequested()) {
+                    dataStore->CancelScope(*origin);
+                }
+            }
             protocol::v4::WriteOutcome(requestId, selected, outputSchema, instanceId, std::move(result), response);
         } catch (...) {
             if (controller) {
@@ -90,7 +114,8 @@ PluginRuntimeRpc::PluginRuntimeRpc(
 PluginRuntimeRpc::PluginRuntimeRpc(
     PluginRuntime* compute, WorkflowRuntime* workflow, PluginDescriptor descriptor, std::string instanceId,
     std::string instanceName, PluginInstancePolicy policy, execution_contract::TaskExecutionAuthorizer authorize,
-    std::shared_ptr<ExecutionTracker> executions
+    std::shared_ptr<ExecutionTracker> executions, std::shared_ptr<data::ProducerDataStore> dataStore,
+    std::shared_ptr<data::DataClient> dataClient, std::shared_ptr<RuntimeAdmission> admission
 )
     : m_runtime(compute)
     , m_workflow(workflow)
@@ -99,6 +124,9 @@ PluginRuntimeRpc::PluginRuntimeRpc(
     , m_advertisement(MakePluginAdvertisement(std::move(descriptor), policy))
     , m_authorize(std::move(authorize))
     , m_executions(executions ? std::move(executions) : std::make_shared<ExecutionTracker>())
+    , m_dataStore(std::move(dataStore))
+    , m_dataClient(std::move(dataClient))
+    , m_admission(std::move(admission))
 {
     if (const auto error = ValidatePluginAdvertisement(m_advertisement)) {
         throw std::invalid_argument(*error);
@@ -207,7 +235,7 @@ void PluginRuntimeRpc::Execute(
             return;
         }
         if (!MatchesPluginAdvertisement(
-                m_advertisement, selected, invocation->request.input.data.size(), invocation->maxResultBytes
+                m_advertisement, selected, invocation->request.input.ByteSize(), invocation->maxResultBytes
             )) {
             Reject(request, response, ExecutionCode::kUnavailable, "操作未启用或超过本实例实际字节预算");
             return;
@@ -245,6 +273,38 @@ void PluginRuntimeRpc::Execute(
             budget.stopRequested = [lease = budget.executionLease] { return lease->StopRequested(); };
         }
         reply = std::make_shared<Reply>();
+        reply->executionLease = budget.executionLease;
+        if (scope && m_dataStore) {
+            reply->dataStore = m_dataStore;
+            reply->nodeInstanceId = scope->nodeInstanceId;
+            reply->deadline = budget.deadline;
+            reply->origin = scope;
+        }
+        if (m_admission) {
+            // RPC拥有原inline消息，业务拥有独立副本；两份真实字节分别预留。
+            reply->wireInputLease = m_admission->AcquireInputs(request->input().data().size());
+            budget.preparedInputLease = m_admission->AcquireInputs(invocation->request.input.ByteSize());
+            if (!reply->wireInputLease || !budget.preparedInputLease) {
+                Reject(request, response, ExecutionCode::kUnavailable, "插件输入真实副本容量不足");
+                return;
+            }
+        }
+        if (!invocation->request.input.IsInline()) {
+            if (!scope || !m_dataClient || !budget.preparedInputLease) {
+                Reject(request, response, ExecutionCode::kUnavailable, "插件未装配DataRef直取或拥有数据预留");
+                return;
+            }
+            auto materialized = m_dataClient->Materialize(
+                std::move(invocation->request.input), scope->nodeInstanceId, budget.deadline, budget.stopRequested
+            );
+            if (auto* failure = std::get_if<data::DataFailure>(&materialized)) {
+                Reject(
+                    request, response, ExecutionCode::kExecutionFailed, "输入数据校验/获取失败：" + failure->message
+                );
+                return;
+            }
+            invocation->request.input = std::get<execution_contract::ExecutionPayload>(std::move(materialized));
+        }
         reply->controller = controller;
         reply->response = response;
         reply->requestId = invocation->request.requestId;
@@ -295,6 +355,9 @@ void PluginRuntimeRpc::CancelExecution(
     }
     const bool accepted = m_executions->Cancel(*scope, *reason);
     response->set_accepted(accepted);
+    if (accepted && m_dataStore) {
+        m_dataStore->CancelScope(*scope);
+    }
     if (accepted && m_runtime && scope->kind == PluginOperationKind::kCompute) {
         m_runtime->Cancel(*scope, *reason);
     }

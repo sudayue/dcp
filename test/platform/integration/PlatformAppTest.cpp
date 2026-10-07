@@ -27,7 +27,7 @@ public:
     execution_contract::ExecutionOutcome
     Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&) override
     {
-        return execution_contract::ExecutionOutcome::Succeeded(request.input.data);
+        return execution_contract::ExecutionOutcome::Succeeded(request.input.InlineData());
     }
 };
 
@@ -57,7 +57,7 @@ public:
     {
         m_blocked->entered.set_value();
         m_blocked->released.wait();
-        return execution_contract::ExecutionOutcome::Succeeded(request.input.data);
+        return execution_contract::ExecutionOutcome::Succeeded(request.input.InlineData());
     }
 
 private:

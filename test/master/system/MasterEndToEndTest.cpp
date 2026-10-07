@@ -24,6 +24,7 @@
 #include "Net/Endpoint.h"
 #include "PortUtils.h"
 #include "app/PlatformApp.h"
+#include "common/Protocol/ExecutionControlClient.h"
 #include "common/Protocol/ExecutionV4Codec.h"
 #include "node_control_v4.pb.h"
 #include "node_execution_v4.pb.h"
@@ -79,6 +80,18 @@ public:
         execution::v4::ExecuteResponse* response, google::protobuf::Closure* done
     ) override
     {
+        struct ExitReport
+        {
+            std::string endpoint;
+            std::optional<execution_contract::TaskScope> scope;
+            ~ExitReport()
+            {
+                if (scope) {
+                    ExecutionControlClient(endpoint, ExecutionControlDestination::kControl)
+                        .Report({*scope, execution_contract::ExecutionPhase::kDrained, {}, {}, {}});
+                }
+            }
+        } exited{m_controlEndpoint, std::nullopt};
         brpc::ClosureGuard guard(done);
         std::string error;
         auto invocation = protocol::v4::ReadInvocation(*request, 1024, error);
@@ -86,14 +99,16 @@ public:
             static_cast<brpc::Controller*>(controller)->SetFailed("测试输入无效");
             return;
         }
+        exited.scope = invocation->request.scope;
         protocol::v4::WriteOutcome(
             request->request_id(), execution_contract::MakePluginSelection(*invocation),
             descriptor.operations.front().output, pluginInstanceId,
-            execution_contract::ExecutionOutcome::Succeeded(invocation->request.input.data), response
+            execution_contract::ExecutionOutcome::Succeeded(invocation->request.input.InlineData()), response
         );
     }
     bool Register(int controlPort)
     {
+        m_controlEndpoint = "127.0.0.1:" + std::to_string(controlPort);
         brpc::Channel channel;
         brpc::ChannelOptions options;
         options.timeout_ms = 1000;
@@ -133,6 +148,7 @@ public:
     std::string pluginInstanceId = GenerateUuidV4();
 
 private:
+    std::string m_controlEndpoint;
     brpc::Server m_server;
 };
 class MasterEndToEndTest : public ::testing::Test

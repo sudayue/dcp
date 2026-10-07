@@ -1,0 +1,69 @@
+syntax = "proto3";
+package dcp.data.v4;
+import "execution_v4.proto";
+option cc_enable_arenas = true;
+option cc_generic_services = true;
+
+message DataObjectRequest {
+    dcp.execution.v4.DataReference reference = 1;
+    string expected_instance_id = 2;
+    uint32 protocol_version = 10;
+}
+message DataDescribeResponse {
+    bool ready = 1;
+    dcp.execution.v4.DataReference reference = 2;
+    string message = 3;
+    uint32 protocol_version = 10;
+}
+message DataAcquireRequest {
+    DataObjectRequest object = 1;
+    uint64 remaining_timeout_ms = 2;
+}
+message DataAcquireResponse {
+    bool acquired = 1;
+    string lease_id = 2;
+    string message = 3;
+    uint32 protocol_version = 10;
+}
+message DataChunkRequest {
+    DataObjectRequest object = 1;
+    string lease_id = 2;
+    uint64 offset = 3;
+    uint32 length = 4;
+}
+message DataChunkResponse {
+    bool succeeded = 1;
+    bytes data = 2;
+    string message = 3;
+    uint32 protocol_version = 10;
+}
+message DataReleaseRequest {
+    DataObjectRequest object = 1;
+    string lease_id = 2;
+    bool release_source = 3;
+}
+message DataReleaseResponse {
+    bool released = 1;
+    uint32 protocol_version = 10;
+}
+message DataResolveRequest {
+    dcp.execution.v4.DataReference reference = 1;
+    string expected_instance_id = 2;
+    uint32 protocol_version = 10;
+}
+message DataResolveResponse {
+    bool resolved = 1;
+    // 仅由已验证登记解析，不来自DataRef。
+    string endpoint = 2;
+    string message = 3;
+    uint32 protocol_version = 10;
+}
+service DataProducerService {
+    rpc Describe(DataObjectRequest) returns (DataDescribeResponse);
+    rpc Acquire(DataAcquireRequest) returns (DataAcquireResponse);
+    rpc Read(DataChunkRequest) returns (DataChunkResponse);
+    rpc Release(DataReleaseRequest) returns (DataReleaseResponse);
+}
+service DataResolverService {
+    rpc Resolve(DataResolveRequest) returns (DataResolveResponse);
+}

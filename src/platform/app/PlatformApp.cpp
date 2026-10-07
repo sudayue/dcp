@@ -17,6 +17,8 @@
 
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
+#include "common/Data/rpc/DataClient.h"
+#include "common/Data/rpc/DataRpc.h"
 #include "common/Protocol/ExecutionControlClient.h"
 #include "common/Protocol/SubtaskClient.h"
 #include "rpc/http/HttpGateway.h"
@@ -55,6 +57,10 @@ struct PlatformApp::Impl
     {
         bool admissionsClosed = false;  ///< 生命周期锁下的独立准入事实；资源仍持有至 Stop。
         std::string instanceId = GenerateUuidV4();
+        std::shared_ptr<data::ProducerDataStore> dataStore;
+        std::shared_ptr<data::DataClient> dataClient;
+        std::unique_ptr<data::DataProducerRpc> dataRpc;
+        std::unique_ptr<data::DataResolverRpc> dataResolver;
         std::atomic<std::uint64_t> localDispatches{0};
         std::unique_ptr<brpc::Server> rpc;
         bool rpcStarted = false;
@@ -133,6 +139,42 @@ struct PlatformApp::Impl
     {
         auto* components = &current;
         current.rpc = std::make_unique<brpc::Server>();
+        data::ProducerDataOptions dataOptions;
+        dataOptions.storage.directory = options.temporaryDataDirectory / current.instanceId;
+        dataOptions.storage.maxTotalBytes = options.maxTemporaryDataBytes;
+        dataOptions.storage.maxResultBytes = options.maxInputBytes;
+        dataOptions.storage.minFreeBytes = options.results.minFreeBytes;
+        current.dataStore = std::make_shared<data::ProducerDataStore>(current.instanceId, std::move(dataOptions));
+        current.dataClient = std::make_shared<data::DataClient>(options.rpcEndpoint);
+        current.dataRpc = std::make_unique<data::DataProducerRpc>(*current.dataStore, current.instanceId);
+        current.dataResolver = std::make_unique<data::DataResolverRpc>(
+            current.instanceId,
+            [components, endpoint = options.rpcEndpoint,
+             control = options.controlEndpoint](const data::DataReference& reference) -> std::optional<std::string> {
+                if (reference.nodeInstanceId == components->instanceId &&
+                    reference.producerInstanceId == components->instanceId) {
+                    return endpoint;
+                }
+                if (components->nodes) {
+                    return components->nodes->ResolveDataProducer(
+                        reference.nodeInstanceId, reference.producerInstanceId
+                    );
+                }
+                const auto* session = components->reportTarget.load(std::memory_order_acquire);
+                if (!session) {
+                    return std::nullopt;
+                }
+                std::string error;
+                return data::DataClient::ResolveProducer(
+                    control, session->ControlInstanceId(), reference,
+                    std::chrono::steady_clock::now() + std::chrono::milliseconds(500), error
+                );
+            }
+        );
+        if (current.rpc->AddService(current.dataRpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0 ||
+            current.rpc->AddService(current.dataResolver.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+            throw std::runtime_error("Platform通用数据服务注册失败");
+        }
         if (HasExecution(options.role)) {
             current.plugins = std::make_unique<PluginDirectory>(
                 PluginDirectoryOptions{options.pluginHeartbeatTimeout, {}, options.maxInputBytes}
@@ -181,7 +223,7 @@ struct PlatformApp::Impl
                 [components](execution_contract::ExecutionInvocation& invocation) {
                     if (components->coordinator) {
                         return components->coordinator->AuthorizeExecution(
-                            invocation, invocation.request.input.data.size()
+                            invocation, invocation.request.input.ByteSize()
                         );
                     }
                     return components->childProxy->AuthorizeExecution(invocation);
@@ -226,7 +268,36 @@ struct PlatformApp::Impl
                 throw std::runtime_error("Platform 投影目录已有活跃 owner");
             }
             current.results = std::make_unique<JobResultStore>(options.results);
-            current.jobs = std::make_unique<JobRegistry>(options.jobs, *current.results);
+            current.jobs = std::make_unique<JobRegistry>(
+                options.jobs, *current.results,
+                [components](
+                    const std::string& jobId, const execution_contract::ExecutionPayload& payload,
+                    JobTimePoint deadline, std::string& error
+                ) {
+                    if (payload.IsInline()) {
+                        return components->results->Publish(jobId, payload.InlineData(), error);
+                    }
+                    const auto stop = [components, jobId] {
+                        const auto currentJob = components->jobs->FindJob(jobId);
+                        return !currentJob || currentJob->state != JobState::kPublishing;
+                    };
+                    auto acquired =
+                        components->dataClient->Acquire(*payload.Reference(), components->instanceId, deadline, stop);
+                    if (auto* failure = std::get_if<data::DataFailure>(&acquired)) {
+                        error = failure->message;
+                        return false;
+                    }
+                    auto& lease = std::get<data::DataReadLease>(acquired);
+                    return components->results->Publish(
+                        jobId, payload.ByteSize(),
+                        [&lease](
+                            std::size_t offset, char* buffer, std::size_t length, std::size_t& read,
+                            std::string& message
+                        ) { return lease.Read(offset, buffer, length, read, message); },
+                        error, lease.Reference().sha256
+                    );
+                }
+            );
             current.nodeClient = std::make_unique<WorkerClient>(
                 WorkerClientOptions{options.nodeRpc.connectTimeoutMs, options.nodeRpc.rpcTimeoutMs}
             );
@@ -244,6 +315,18 @@ struct PlatformApp::Impl
                                     WorkerDispatchTarget target, execution_contract::ExecutionInvocation invocation,
                                     JobTimePoint deadline, execution_contract::ExecutionDone done
                                 ) {
+                if (invocation.request.input.IsInline() && invocation.request.input.ByteSize() > data::kInlineBytes) {
+                    auto lifetime = std::make_shared<execution_contract::ExecutionDone>(done);
+                    if (auto failure = components->dataStore->Externalize(
+                            invocation.request.input, components->instanceId, deadline, std::move(lifetime),
+                            invocation.request.scope
+                        )) {
+                        done(execution_contract::ExecutionOutcome::Rejected(
+                            execution_contract::ExecutionCode::kUnavailable, "根输入数据发布失败：" + failure->message
+                        ));
+                        return;
+                    }
+                }
                 if (components->tasks && target.endpoint == endpoint &&
                     target.workerInstanceId == components->instanceId) {
                     ++components->localDispatches;
@@ -285,9 +368,21 @@ struct PlatformApp::Impl
                                       ) { return components->coordinator->AdmitRoot(id, invocation, deadline); };
             rootExecution.finishRoot = [components](const std::string& id) { components->coordinator->FinishRoot(id); };
             rootExecution.cancelRoot = [components](const std::string& id, execution_contract::ExecutionCode reason) {
+                components->dataStore->CancelRoot(id);
                 components->coordinator->CancelRoot(id, reason);
             };
             rootExecution.taskSnapshot = [components] { return components->coordinator->Snapshot(); };
+            rootExecution.dataSnapshot = [components] {
+                auto snapshot = components->dataRpc->Snapshot();
+                const auto stored = components->dataStore->Snapshot();
+                const auto client = components->dataClient->Snapshot();
+                snapshot.storedBytes = stored.storage.usedBytes;
+                snapshot.objects = stored.objects;
+                snapshot.leases = stored.leases;
+                snapshot.clientTransfers = client.activeTransfers;
+                snapshot.bytesRead = client.bytesRead;
+                return snapshot;
+            };
             current.dispatcher =
                 std::make_unique<JobService>(*current.jobs, *current.nodes, std::move(rootExecution), options.dispatch);
             current.gateway = std::make_unique<HttpGateway>(*current.nodes, *current.dispatcher, *current.results);
@@ -425,6 +520,12 @@ struct PlatformApp::Impl
         if (current.coordinator) {
             current.coordinator->Close();
         }
+        if (current.dataClient) {
+            current.dataClient->Close();
+        }
+        if (current.dataStore) {
+            current.dataStore->Close();
+        }
         if (current.childProxy) {
             current.childProxy->Close();
         }
@@ -453,6 +554,10 @@ struct PlatformApp::Impl
                 return false;
             }
         }
+        if (current.coordinator && !current.coordinator->WaitDrained(std::chrono::seconds(5))) {
+            ERRLOG("Platform控制端仍有未知执行或传输借用，保留状态监听和真实信用");
+            return false;
+        }
         if (current.rpcStarted) {
             current.rpc->Stop(0);
         }
@@ -464,6 +569,10 @@ struct PlatformApp::Impl
         }
         if (current.http) {
             current.http->Join();
+        }
+        if (current.dataClient && !current.dataClient->WaitDrained(std::chrono::seconds(5))) {
+            ERRLOG("Platform数据传输尾部未排空");
+            return false;
         }
         if (current.remoteSession) {
             current.remoteSession->Stop();

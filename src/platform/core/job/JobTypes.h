@@ -90,6 +90,7 @@ struct JobExecutionPort
     std::function<void(const std::string&)> finishRoot{};
     std::function<void(const std::string&, execution_contract::ExecutionCode)> cancelRoot{};
     std::function<TaskCoordinatorSnapshot()> taskSnapshot{};
+    std::function<data::DataStatistics()> dataSnapshot{};
 };
 }  // namespace dcp
 

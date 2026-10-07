@@ -63,12 +63,7 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
             done = {};
             reservation.reset();
             if (scope) {
-                std::lock_guard<std::mutex> lock(owner->mutex);
-                const auto found = owner->scopes.find(scope->scopeId);
-                if (found != owner->scopes.end() && found->second.scope == *scope) {
-                    found->second.transportDrained = true;
-                    owner->condition.notify_all();
-                }
+                owner->DrainTransport(*scope);
             }
         }
         void Complete(ExecutionOutcome result)
@@ -151,7 +146,7 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
             }
             const auto selection = execution_contract::MakePluginSelection(invocation);
             auto reservation = plugins.ReserveTarget(
-                selection, invocation.request.input.data.size(), invocation.maxResultBytes,
+                selection, invocation.request.input.ByteSize(), invocation.maxResultBytes,
                 invocation.expectedPluginInstanceId
             );
             if (!reservation) {
@@ -218,7 +213,7 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
                                              deadline,
                                              execution_contract::MakePluginSelection(invocation),
                                              invocation.request.requestId,
-                                             invocation.request.input.data.size(),
+                                             invocation.request.input.ByteSize(),
                                              invocation.maxResultBytes
                                          }
                                      )
@@ -333,6 +328,54 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
             return {scope, visiblePhase, terminalCode, stopReason, progress};
         }
     };
+    void PublishState(const execution_contract::ExecutionState& state) noexcept
+    {
+        bool acknowledged = false;
+        try {
+            acknowledged = report && report(state);
+        } catch (...) {
+            WARNLOG("执行状态报告失败，保留准确事实等待重试");
+        }
+        if (acknowledged && state.phase == execution_contract::ExecutionPhase::kDrained) {
+            std::lock_guard<std::mutex> lock(mutex);
+            const auto current = scopes.find(state.scope.scopeId);
+            if (current != scopes.end() && current->second.scope == state.scope && current->second.transportDrained) {
+                scopes.erase(current);
+                condition.notify_all();
+            }
+        }
+    }
+    void DrainTransport(const execution_contract::TaskScope& scope) noexcept
+    {
+        try {
+            std::optional<execution_contract::ExecutionState> state;
+            std::shared_ptr<PluginReservation> releasing;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                const auto found = scopes.find(scope.scopeId);
+                if (found == scopes.end() || !(found->second.scope == scope)) {
+                    return;
+                }
+                auto& record = found->second;
+                record.transportDrained = true;
+                if (record.phase == execution_contract::ExecutionPhase::kDrained) {
+                    if (record.computeCredit) {
+                        --computeInvocations;
+                        record.computeCredit = false;
+                    }
+                    releasing = std::move(record.reservation);
+                }
+                state = record.State();
+                condition.notify_all();
+            }
+            releasing.reset();
+            if (state) {
+                PublishState(*state);
+            }
+        } catch (...) {
+            ERRLOG("传输尾部报告异常，实际排空事实留在账本供监视通道收敛");
+        }
+    }
     void Monitor()
     {
         std::unique_lock<std::mutex> lock(mutex);
@@ -587,8 +630,13 @@ bool TaskService::ReportExecutionState(execution_contract::ExecutionState state)
         }
         releasing = std::move(record.reservation);
     }
+    const auto visible = record.State();
     m_impl->condition.notify_all();
     lock.unlock();
+    // 数据来源释放的确认覆盖这次状态传播，下一集合窗口可使用已准确归还的控制信用。
+    // 失败仍保留本机事实，由监视通道重试；不在账本锁内调用控制RPC。
+    releasing.reset();
+    m_impl->PublishState(visible);
     return true;
 }
 

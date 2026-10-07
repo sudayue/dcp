@@ -36,6 +36,8 @@ public:
     ~ExecutionTracker();
     /** @brief 准入准确scope且只准入一次；容量满或重复返回空，不覆盖旧实例。 */
     std::shared_ptr<ExecutionExitLease> Admit(execution_contract::TaskScope scope);
+    /** @brief 数据发布延续准确scope的真实退出租约；已退出/错代次返回空。 */
+    std::shared_ptr<ExecutionExitLease> Retain(const execution_contract::TaskScope& scope) const;
     bool Cancel(const execution_contract::TaskScope& scope, execution_contract::ExecutionCode reason);
     std::optional<execution_contract::ExecutionState> Find(const execution_contract::TaskScope& scope) const;
     /** @brief 装配锁外的退出报告；失败仍保留可查询的事实，不能使析构抛异常。 */

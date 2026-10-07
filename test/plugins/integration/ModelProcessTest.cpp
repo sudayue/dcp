@@ -242,7 +242,7 @@ public:
     ExecutionOutcome Execute(ExecutionInvocation invocation)
     {
         auto reserved = m_workers.ReserveWorker(
-            execution_contract::MakePluginSelection(invocation), invocation.request.input.data.size(),
+            execution_contract::MakePluginSelection(invocation), invocation.request.input.ByteSize(),
             invocation.maxResultBytes
         );
         if (std::holds_alternative<ReserveFailure>(reserved)) {

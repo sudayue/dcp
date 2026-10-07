@@ -116,7 +116,7 @@ public:
     bool IsSucceeded() const noexcept;
 
     /** @brief 返回成功结果的业务字节；失败时恒为空。 */
-    const std::string& ResultData() const noexcept;
+    const std::string& ResultData() const;
     /** @brief 返回拥有的成功载荷及 schema；失败时载荷为空。 */
     const ExecutionPayload& Result() const noexcept;
     /** @brief 取走成功载荷，不进行字节重编码。 */
@@ -125,7 +125,7 @@ public:
     const std::optional<ExecutionReceipt>& Receipt() const noexcept;
 
     /** @brief 取走成功业务字节的所有权，移动后本对象结果字节为空。 */
-    std::string TakeResultData() && noexcept;
+    std::string TakeResultData() &&;
 
     /** @brief 返回有限大小的错误诊断；成功时恒为空，不作为成功结果解释。 */
     const std::string& Diagnostics() const noexcept;

@@ -27,6 +27,7 @@ struct ExecutionTracker::Impl
     std::size_t capacity;
     mutable std::mutex mutex;
     std::unordered_map<std::string, ExecutionState> records;
+    std::unordered_map<std::string, std::weak_ptr<ExecutionExitLease>> leases;
     std::function<void(ExecutionState)> reporter;
 };
 
@@ -45,6 +46,7 @@ std::shared_ptr<ExecutionExitLease> ExecutionTracker::Admit(TaskScope scope)
             return entry.second.phase == ExecutionPhase::kDrained;
         });
         if (drained != m_impl->records.end()) {
+            m_impl->leases.erase(drained->first);
             m_impl->records.erase(drained);
         }
     }
@@ -55,7 +57,19 @@ std::shared_ptr<ExecutionExitLease> ExecutionTracker::Admit(TaskScope scope)
     }
     const auto scopeId = scope.scopeId;
     m_impl->records.emplace(scopeId, ExecutionState{std::move(scope), ExecutionPhase::kAccepted, {}, {}, {}});
+    m_impl->leases.emplace(scopeId, lease);
     return lease;
+}
+
+std::shared_ptr<ExecutionExitLease> ExecutionTracker::Retain(const TaskScope& scope) const
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    const auto found = m_impl->records.find(scope.scopeId);
+    const auto lease = m_impl->leases.find(scope.scopeId);
+    if (found == m_impl->records.end() || !(found->second.scope == scope) || lease == m_impl->leases.end()) {
+        return {};
+    }
+    return lease->second.lock();
 }
 
 bool ExecutionTracker::Cancel(const TaskScope& scope, ExecutionCode reason)

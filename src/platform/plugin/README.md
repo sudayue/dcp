@@ -6,6 +6,9 @@
 混合宿主共用ExecutionTracker维护逻辑结果、业务返回和资源排空三项独立事实。
 退出租约最后析构，覆盖输入、预算、完成捕获及准入尾部；取消仅请求结束并可先交付逻辑结果。
 退出按准确scope向本机节点报告，失败仍可查询，重复取消不覆盖既有终态。
+通用 `dcp_data_core/runtime/rpc` 与Platform共用，宿主不链接Platform实现。
+超过64KiB的输入/结果发布为生产者托管DataRef，按真实长度计费；执行前直取并核对SHA-256，
+执行器只接收拥有inline数据。每份真实输入副本分别预留；临时目录按进程UUID隔离。
 
 ~~~text
 PluginExecutor.h       同步 Execute 与 PluginExecutionContext

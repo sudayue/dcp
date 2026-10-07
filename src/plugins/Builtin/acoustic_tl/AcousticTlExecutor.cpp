@@ -21,7 +21,7 @@ ExecutionOutcome AcousticTlExecutor::Execute(const ExecutionRequest& request, co
         request.input.encoding != PayloadEncoding::kProtobuf) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "TL 操作或业务 schema 不匹配");
     }
-    auto decoded = acoustic::SectionCodec::DecodeTask(request.input.data);
+    auto decoded = acoustic::SectionCodec::DecodeTask(request.input.InlineData());
     if (const auto* failure = std::get_if<acoustic::SectionCodecFailure>(&decoded)) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, failure->message);
     }

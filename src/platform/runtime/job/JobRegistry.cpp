@@ -14,7 +14,7 @@ std::optional<std::string> ValidateSuccessfulResult(const JobRecord& record, con
 {
     const auto& payload = outcome.Result();
     if (!(PayloadSchema{payload.schemaId, payload.schemaVersion, payload.encoding} == record.expectedOutput) ||
-        payload.data.size() > record.maxResultBytes) {
+        payload.ByteSize() > record.maxResultBytes) {
         return "成功结果合同或大小不符合接纳时的描述";
     }
     const auto& receipt = outcome.Receipt();
@@ -31,7 +31,7 @@ std::optional<std::string> ValidateSuccessfulResult(const JobRecord& record, con
 }
 }  // namespace
 
-JobRegistry::JobRegistry(JobRegistryOptions options, JobResultStore& store)
+JobRegistry::JobRegistry(JobRegistryOptions options, JobResultStore& store, ResultPublisher publish)
     : m_clockNow(options.clockNow ? std::move(options.clockNow) : [] { return JobTimePoint::clock::now(); })
     , m_wallClockNow(
           options.wallClockNow ? std::move(options.wallClockNow) : [] { return JobWallTimePoint::clock::now(); }
@@ -39,6 +39,7 @@ JobRegistry::JobRegistry(JobRegistryOptions options, JobResultStore& store)
     , m_resultRetention(options.resultRetention)
     , m_table(options)
     , m_store(store)
+    , m_publish(std::move(publish))
 {
 }
 std::optional<ResultStoreFailure> JobRegistry::CreatePendingJob(
@@ -126,7 +127,10 @@ bool JobRegistry::CompleteJob(const std::string& jobId, ExecutionOutcome outcome
     if (outcome.IsSucceeded()) {
         std::string error;
         try {
-            if (!m_store.Publish(jobId, outcome.ResultData(), error)) {
+            const bool published =
+                m_publish ? m_publish(jobId, outcome.Result(), record->deadline, error)
+                          : outcome.Result().IsInline() && m_store.Publish(jobId, outcome.ResultData(), error);
+            if (!published) {
                 stage = JobFailureStage::kStorage;
                 outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "结果存储发布失败：" + error);
             }
@@ -153,7 +157,7 @@ bool JobRegistry::CompleteJob(const std::string& jobId, ExecutionOutcome outcome
         if (receipt) {
             metadata = JobResultMetadata{
                 {payload.schemaId, payload.schemaVersion, payload.encoding},
-                payload.data.size(),
+                payload.ByteSize(),
                 *receipt,
                 now + record->resultRetention,
                 wallNow + record->resultRetention

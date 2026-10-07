@@ -15,6 +15,7 @@
 
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
+#include "common/Data/rpc/DataRpc.h"
 #include "common/Protocol/ExecutionControlClient.h"
 #include "common/Protocol/SubtaskClient.h"
 #include "plugin/Rpc/PluginRegistrationClient.h"
@@ -72,6 +73,9 @@ struct PluginHostApp::Impl
 
     struct Components
     {
+        std::shared_ptr<data::ProducerDataStore> dataStore;
+        std::shared_ptr<data::DataClient> dataClient;
+        std::unique_ptr<data::DataProducerRpc> dataRpc;
         std::unique_ptr<PluginRuntime> runtime;
         std::unique_ptr<WorkflowRuntime> workflow;
         std::shared_ptr<SubtaskClient> subtasks;
@@ -116,6 +120,14 @@ struct PluginHostApp::Impl
         auto admission =
             std::make_shared<RuntimeAdmission>(status.policy.maxLiveSessions, options.maxRetainedInputBytes);
         auto activity = std::make_shared<RuntimeActivity>(limits.maxRunning);
+        data::ProducerDataOptions dataOptions;
+        dataOptions.storage.directory = options.temporaryDataDirectory / status.instanceId;
+        dataOptions.storage.maxTotalBytes = options.maxTemporaryDataBytes;
+        dataOptions.storage.maxResultBytes = std::max(limits.maxInputBytes, limits.maxResultBytes);
+        built.dataStore = std::make_shared<data::ProducerDataStore>(status.instanceId, std::move(dataOptions));
+        if (!options.workerEndpoint.empty()) {
+            built.dataClient = std::make_shared<data::DataClient>(options.workerEndpoint);
+        }
         auto enabled = options.enabledOperations;
         if (enabled.empty()) {
             for (const auto& operation : status.descriptor.operations) {
@@ -168,14 +180,74 @@ struct PluginHostApp::Impl
             workflow.shutdownTimeout = options.shutdownTimeout;
             workflow.shutdown = signal;
             auto client = built.subtasks;
+            auto store = built.dataStore;
+            auto executions = built.executions;
+            auto dataClient = built.dataClient;
+            workflow.materializeResult = [dataClient, executions](
+                                             execution_contract::ExecutionOutcome outcome,
+                                             const execution_contract::TaskScope& scope,
+                                             std::chrono::steady_clock::time_point deadline
+                                         ) {
+                if (!outcome.IsSucceeded() || outcome.Result().IsInline()) {
+                    return outcome;
+                }
+                const auto receipt = outcome.Receipt();
+                const auto message = outcome.Message();
+                auto materialized = dataClient->Materialize(
+                    std::move(outcome).TakeResult(), scope.nodeInstanceId, deadline,
+                    [executions, scope] {
+                        const auto current = executions->Find(scope);
+                        return !current || current->stopReason.has_value() || current->terminalCode.has_value();
+                    }
+                );
+                if (auto* failure = std::get_if<data::DataFailure>(&materialized)) {
+                    return execution_contract::ExecutionOutcome::Failed(
+                        execution_contract::ExecutionCode::kExecutionFailed, "子结果获取/校验失败：" + failure->message
+                    );
+                }
+                return execution_contract::ExecutionOutcome::Succeeded(
+                    std::get<execution_contract::ExecutionPayload>(std::move(materialized)), message, receipt
+                );
+            };
             built.workflow = std::make_unique<WorkflowRuntime>(
                 std::move(loaded->workflow),
-                [client](execution_contract::ExecutionInvocation invocation, execution_contract::ExecutionDone done) {
+                [client, store, executions](
+                    execution_contract::ExecutionInvocation invocation, execution_contract::ExecutionDone done
+                ) {
                     const auto deadline =
                         std::chrono::steady_clock::now() + std::chrono::milliseconds(invocation.remainingTimeoutMs);
+                    if (!invocation.callerScope) {
+                        done(execution_contract::ExecutionOutcome::Rejected(
+                            execution_contract::ExecutionCode::kInvalidArgument, "工作流子数据缺少父scope"
+                        ));
+                        return WorkflowCancellation{};
+                    }
+                    if (auto failure = store->Externalize(
+                            invocation.request.input, invocation.callerScope->nodeInstanceId, deadline,
+                            executions->Retain(*invocation.callerScope), invocation.callerScope
+                        )) {
+                        done(execution_contract::ExecutionOutcome::Rejected(
+                            execution_contract::ExecutionCode::kUnavailable, "子输入数据发布失败：" + failure->message
+                        ));
+                        return WorkflowCancellation{};
+                    }
+                    const auto current = executions->Find(*invocation.callerScope);
+                    if (!current || current->stopReason || current->terminalCode) {
+                        store->CancelScope(*invocation.callerScope);
+                        done(execution_contract::ExecutionOutcome::Rejected(
+                            execution_contract::ExecutionCode::kCancelled, "子输入发布期间父scope已终止"
+                        ));
+                        return WorkflowCancellation{};
+                    }
+                    const auto source = invocation.request.input.Reference()
+                                            ? std::optional<data::DataReference>{*invocation.request.input.Reference()}
+                                            : std::nullopt;
                     return client->InvokeAsync(
                         std::move(invocation), deadline,
-                        [done = std::move(done)](execution_contract::ChildOutcome result) {
+                        [done = std::move(done), store, source](execution_contract::ChildOutcome result) {
+                            if (source) {
+                                store->ReleaseSource(*source);
+                            }
                             done(std::move(result.outcome));
                         }
                     );
@@ -191,10 +263,12 @@ struct PluginHostApp::Impl
         }
         built.rpc = std::make_unique<PluginRuntimeRpc>(
             built.runtime.get(), built.workflow.get(), status.descriptor, status.instanceId, status.instanceName,
-            status.policy, std::move(authorize), built.executions
+            status.policy, std::move(authorize), built.executions, built.dataStore, built.dataClient, admission
         );
+        built.dataRpc = std::make_unique<data::DataProducerRpc>(*built.dataStore, status.instanceId);
         built.server = std::make_unique<brpc::Server>();
-        if (built.server->AddService(built.rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+        if (built.server->AddService(built.rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0 ||
+            built.server->AddService(built.dataRpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
             error = "向插件 Server 添加 v4 执行服务失败";
             return false;
         }
@@ -244,6 +318,12 @@ struct PluginHostApp::Impl
         if (closing.subtasks) {
             closing.subtasks->Close();
         }
+        if (closing.dataClient) {
+            closing.dataClient->Close();
+        }
+        if (closing.dataStore) {
+            closing.dataStore->Close();
+        }
         bool clean = true;
         if (closing.workflow) {
             clean = closing.workflow->WaitStopped();
@@ -274,6 +354,9 @@ struct PluginHostApp::Impl
         if (closing.subtasks) {
             clean = closing.subtasks->WaitDrained(std::chrono::seconds(5)) && clean;
             closing.subtasks.reset();
+        }
+        if (closing.dataClient) {
+            clean = closing.dataClient->WaitDrained(std::chrono::seconds(5)) && clean;
         }
         return clean;
     }

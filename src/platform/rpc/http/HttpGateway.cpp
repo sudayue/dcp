@@ -262,7 +262,7 @@ std::optional<ExecutionInvocation> ParseSubmission(
         error = "提交 Content-Type 不支持";
         return std::nullopt;
     }
-    invocation.request.input.data = request.body;
+    invocation.request.input.InlineData() = request.body;
     return invocation;
 }
 void WriteResponse(GatewayHttpResponse output, httplib::Response& response)
@@ -325,7 +325,7 @@ void HttpGateway::RegisterRoutes(HttpServer& server)
             if (!body) {
                 return;
             }
-            invocation->request.input.data = std::move(*body);
+            invocation->request.input.InlineData() = std::move(*body);
             WriteResponse(SubmitInvocation(std::move(*invocation), input.receivedAt), response);
         }
     );
@@ -350,12 +350,21 @@ GatewayHttpResponse HttpGateway::Handle(const GatewayHttpRequest& request)
             }
             const auto storage = m_resultStore.Snapshot();
             const auto tasks = m_jobService.TaskSnapshot();
+            const auto data = m_jobService.DataSnapshot();
             return Reply(
                 200, {{"tasks",
                        {{"root_trees", tasks.rootTrees},
                         {"records", tasks.taskRecords},
                         {"active_calls", tasks.activeCalls},
                         {"compute_invocations", tasks.computeInvocations}}},
+                      {"data",
+                       {{"stored_bytes", data.storedBytes},
+                        {"objects", data.objects},
+                        {"leases", data.leases},
+                        {"client_transfers", data.clientTransfers},
+                        {"server_transfers", data.serverTransfers},
+                        {"bytes_read", data.bytesRead},
+                        {"bytes_served", data.bytesServed}}},
                       {"worker_projection",
                        {{"available", m_workerService.IsProjectionAvailable()},
                         {"converged", m_workerService.IsProjectionConverged()}}},

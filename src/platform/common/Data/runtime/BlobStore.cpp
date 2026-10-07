@@ -1,4 +1,4 @@
-#include "JobResultStore.h"
+#include "BlobStore.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -10,6 +10,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 #include <fcntl.h>
 #include <sys/file.h>
@@ -17,8 +18,10 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 
+#include "DataDigest.h"
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
+#include "common/Data/core/DataReference.h"
 
 namespace dcp {
 namespace {
@@ -126,6 +129,7 @@ struct StoredFile
     std::size_t accountedBytes = 0;
     std::size_t unwrittenBytes = 0;
     std::size_t size = 0;
+    std::string sha256;
     bool temporaryCreated = false;
     bool publishedCreated = false;
 };
@@ -177,7 +181,10 @@ void CleanupOrphans(int directoryDescriptor)
     }
 }
 
-bool WriteFile(int directoryDescriptor, StoredFile& file, std::string_view bytes, std::string& error)
+bool WriteFile(
+    int directoryDescriptor, StoredFile& file, std::size_t length, const BlobReadPort& read,
+    std::string_view expectedSha256, std::string& error
+)
 {
     FileDescriptor writer(openat(
         directoryDescriptor, file.temporaryName.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600
@@ -187,24 +194,43 @@ bool WriteFile(int directoryDescriptor, StoredFile& file, std::string_view bytes
         return false;
     }
     file.temporaryCreated = true;
+    std::vector<char> buffer(std::min(length, data::kChunkBytes));
+    data::DataDigest digest;
     std::size_t offset = 0;
-    while (offset < bytes.size()) {
-        const auto written =
-            write(writer.Get(), bytes.data() + offset, std::min(kWriteChunkBytes, bytes.size() - offset));
-        if (written < 0 && errno == EINTR) {
-            continue;
-        }
-        if (written <= 0) {
-            error = StorageError("写入结果失败");
+    while (offset < length) {
+        const auto requested = std::min(buffer.size(), length - offset);
+        std::size_t received = 0;
+        if (!read(offset, buffer.data(), requested, received, error) || received != requested) {
+            if (error.empty()) {
+                error = "流式数据读取长度不一致";
+            }
             return false;
         }
-        offset += static_cast<std::size_t>(written);
+        digest.Update(buffer.data(), received);
+        std::size_t consumed = 0;
+        while (consumed < received) {
+            const auto written = write(writer.Get(), buffer.data() + consumed, received - consumed);
+            if (written < 0 && errno == EINTR) {
+                continue;
+            }
+            if (written <= 0) {
+                error = StorageError("写入数据失败");
+                return false;
+            }
+            consumed += static_cast<std::size_t>(written);
+        }
+        offset += received;
+    }
+    file.sha256 = digest.Finish();
+    if (!expectedSha256.empty() && file.sha256 != expectedSha256) {
+        error = "流式数据SHA-256不一致";
+        return false;
     }
     struct stat status
     {
     };
     if (fstat(writer.Get(), &status) != 0 || status.st_size < 0 ||
-        static_cast<std::uint64_t>(status.st_size) != bytes.size() || fsync(writer.Get()) != 0) {
+        static_cast<std::uint64_t>(status.st_size) != length || fsync(writer.Get()) != 0) {
         error = StorageError("校验或同步结果失败");
         return false;
     }
@@ -223,7 +249,7 @@ bool WriteFile(int directoryDescriptor, StoredFile& file, std::string_view bytes
     file.temporaryCreated = false;
     FileDescriptor reader(openat(directoryDescriptor, file.publishedName.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
     if (reader.Get() < 0 || fstat(reader.Get(), &status) != 0 || !S_ISREG(status.st_mode) || status.st_size < 0 ||
-        static_cast<std::uint64_t>(status.st_size) != bytes.size() || fsync(directoryDescriptor) != 0) {
+        static_cast<std::uint64_t>(status.st_size) != length || fsync(directoryDescriptor) != 0) {
         error = StorageError("打开或同步已发布结果失败");
         return false;
     }
@@ -233,7 +259,7 @@ bool WriteFile(int directoryDescriptor, StoredFile& file, std::string_view bytes
 }
 }  // namespace
 
-struct JobResultLease::Impl
+struct BlobLease::Impl
 {
     explicit Impl(std::shared_ptr<StoredFile> file)
         : file(std::move(file))
@@ -273,20 +299,24 @@ struct JobResultLease::Impl
     bool counted = false;
     bool downloadFailed = false;
 };
-JobResultLease::JobResultLease(std::unique_ptr<Impl> impl)
+BlobLease::BlobLease(std::unique_ptr<Impl> impl)
     : m_impl(std::move(impl))
 {
 }
-JobResultLease::JobResultLease(JobResultLease&& other) noexcept = default;
-JobResultLease& JobResultLease::operator=(JobResultLease&& other) noexcept = default;
-JobResultLease::~JobResultLease() = default;
-std::size_t JobResultLease::Size() const noexcept
+BlobLease::BlobLease(BlobLease&& other) noexcept = default;
+BlobLease& BlobLease::operator=(BlobLease&& other) noexcept = default;
+BlobLease::~BlobLease() = default;
+std::size_t BlobLease::Size() const noexcept
 {
     return m_impl ? m_impl->file->size : 0;
 }
-bool JobResultLease::Read(
-    std::size_t offset, char* buffer, std::size_t length, std::size_t& bytesRead, std::string& error
-) const
+const std::string& BlobLease::Sha256() const noexcept
+{
+    static const std::string kEmpty;
+    return m_impl ? m_impl->file->sha256 : kEmpty;
+}
+bool BlobLease::Read(std::size_t offset, char* buffer, std::size_t length, std::size_t& bytesRead, std::string& error)
+    const
 {
     bytesRead = 0;
     if (!m_impl || offset > Size() || (length != 0 && !buffer)) {
@@ -316,7 +346,7 @@ bool JobResultLease::Read(
     return true;
 }
 
-void JobResultLease::MarkDownloadFailed() const
+void BlobLease::MarkDownloadFailed() const
 {
     if (!m_impl) {
         return;
@@ -328,9 +358,9 @@ void JobResultLease::MarkDownloadFailed() const
     }
 }
 
-struct JobResultStore::Impl
+struct BlobStore::Impl
 {
-    explicit Impl(JobResultStoreOptions options)
+    explicit Impl(BlobStoreOptions options)
         : options(std::move(options))
         , resources(std::make_shared<StorageResources>())
     {
@@ -354,12 +384,12 @@ struct JobResultStore::Impl
         }
         CleanupOrphans(resources->directory.Get());
     }
-    bool Erase(const std::string& jobId, const std::shared_ptr<StoredFile>& expected = {})
+    bool Erase(const std::string& objectId, const std::shared_ptr<StoredFile>& expected = {})
     {
         std::shared_ptr<StoredFile> removed;
         {
             std::lock_guard<std::mutex> lock(resources->mutex);
-            const auto found = files.find(jobId);
+            const auto found = files.find(objectId);
             if (found == files.end() || (expected && found->second != expected)) {
                 return false;
             }
@@ -368,26 +398,27 @@ struct JobResultStore::Impl
         }
         return true;
     }
-    JobResultStoreOptions options;
+    BlobStoreOptions options;
     std::shared_ptr<StorageResources> resources;
     std::map<std::string, std::shared_ptr<StoredFile>> files;
 };
 
-JobResultStore::JobResultStore(JobResultStoreOptions options)
+BlobStore::BlobStore(BlobStoreOptions options)
     : m_impl(std::make_unique<Impl>(std::move(options)))
 {
 }
-JobResultStore::~JobResultStore() = default;
-std::optional<ResultStoreFailure> JobResultStore::Reserve(const std::string& jobId, std::size_t maxResultBytes)
+BlobStore::~BlobStore() = default;
+std::optional<BlobFailure> BlobStore::Reserve(const std::string& objectId, std::size_t maxResultBytes)
 {
-    if (jobId.empty() || jobId.size() > 128 || maxResultBytes == 0 || maxResultBytes > m_impl->options.maxResultBytes) {
-        return ResultStoreFailure{ResultStoreCode::kInvalidArgument, "结果预留标识或单次字节预算无效"};
+    if (objectId.empty() || objectId.size() > 128 || maxResultBytes == 0 ||
+        maxResultBytes > m_impl->options.maxResultBytes) {
+        return BlobFailure{BlobCode::kInvalidArgument, "结果预留标识或单次字节预算无效"};
     }
     struct statvfs filesystem
     {
     };
     if (fstatvfs(m_impl->resources->directory.Get(), &filesystem) != 0) {
-        return ResultStoreFailure{ResultStoreCode::kStorageError, StorageError("读取结果目录可用空间失败")};
+        return BlobFailure{BlobCode::kStorageError, StorageError("读取结果目录可用空间失败")};
     }
     const auto maxBytes = std::numeric_limits<std::uint64_t>::max();
     const auto fragmentBytes = static_cast<std::uint64_t>(filesystem.f_frsize);
@@ -396,24 +427,24 @@ std::optional<ResultStoreFailure> JobResultStore::Reserve(const std::string& job
         fragmentBytes != 0 && freeBlocks > maxBytes / fragmentBytes ? maxBytes : freeBlocks * fragmentBytes;
     auto file = std::make_shared<StoredFile>(m_impl->resources);
     std::lock_guard<std::mutex> lock(m_impl->resources->mutex);
-    if (m_impl->files.count(jobId) != 0) {
-        return ResultStoreFailure{ResultStoreCode::kDuplicate, "结果预留标识重复"};
+    if (m_impl->files.count(objectId) != 0) {
+        return BlobFailure{BlobCode::kDuplicate, "结果预留标识重复"};
     }
     const auto& resources = *m_impl->resources;
     if (resources.cleanupFailed) {
-        return ResultStoreFailure{ResultStoreCode::kStorageError, "结果清理失败，需修复目录权限后重启恢复接纳"};
+        return BlobFailure{BlobCode::kStorageError, "结果清理失败，需修复目录权限后重启恢复接纳"};
     }
     if (maxResultBytes > m_impl->options.maxTotalBytes - resources.usedBytes) {
-        return ResultStoreFailure{ResultStoreCode::kCapacity, "结果存储总额度不足"};
+        return BlobFailure{BlobCode::kCapacity, "结果存储总额度不足"};
     }
     if (availableBytes < m_impl->options.minFreeBytes) {
-        return ResultStoreFailure{ResultStoreCode::kCapacity, "结果目录可用空间低于安全水位"};
+        return BlobFailure{BlobCode::kCapacity, "结果目录可用空间低于安全水位"};
     }
     const auto usableBytes = availableBytes - m_impl->options.minFreeBytes;
     if (resources.unwrittenBytes > usableBytes || maxResultBytes > usableBytes - resources.unwrittenBytes) {
-        return ResultStoreFailure{ResultStoreCode::kCapacity, "结果目录空间无法覆盖在途输出预留"};
+        return BlobFailure{BlobCode::kCapacity, "结果目录空间无法覆盖在途输出预留"};
     }
-    m_impl->files.emplace(jobId, file);
+    m_impl->files.emplace(objectId, file);
     file->accountedBytes = maxResultBytes;
     file->unwrittenBytes = maxResultBytes;
     m_impl->resources->usedBytes += maxResultBytes;
@@ -421,12 +452,28 @@ std::optional<ResultStoreFailure> JobResultStore::Reserve(const std::string& job
     return std::nullopt;
 }
 
-bool JobResultStore::Publish(const std::string& jobId, std::string_view bytes, std::string& error)
+bool BlobStore::Publish(const std::string& objectId, std::string_view bytes, std::string& error)
+{
+    return Publish(
+        objectId, bytes.size(),
+        [bytes](std::size_t offset, char* buffer, std::size_t length, std::size_t& read, std::string&) {
+            read = std::min(length, bytes.size() - offset);
+            std::copy_n(bytes.data() + offset, read, buffer);
+            return true;
+        },
+        error
+    );
+}
+
+bool BlobStore::Publish(
+    const std::string& objectId, std::size_t length, const BlobReadPort& read, std::string& error,
+    std::string_view expectedSha256
+)
 {
     std::shared_ptr<StoredFile> file;
     {
         std::lock_guard<std::mutex> lock(m_impl->resources->mutex);
-        const auto found = m_impl->files.find(jobId);
+        const auto found = m_impl->files.find(objectId);
         if (found == m_impl->files.end() || found->second->phase != FilePhase::kReserved) {
             error = "结果未预留、已经发布或正在写入";
             return false;
@@ -434,64 +481,72 @@ bool JobResultStore::Publish(const std::string& jobId, std::string_view bytes, s
         file = found->second;
         file->phase = FilePhase::kWriting;
     }
-    if (bytes.size() > file->accountedBytes) {
+    if (!read || length > file->accountedBytes) {
         error = "成功结果超过接纳时预留的字节额度";
-        m_impl->Erase(jobId, file);
+        m_impl->Erase(objectId, file);
         return false;
     }
-    if (!WriteFile(m_impl->resources->directory.Get(), *file, bytes, error)) {
-        m_impl->Erase(jobId, file);
+    bool written = false;
+    try {
+        written = WriteFile(m_impl->resources->directory.Get(), *file, length, read, expectedSha256, error);
+    } catch (const std::exception& exception) {
+        error = "流式数据写入异常：" + std::string(exception.what());
+    } catch (...) {
+        error = "流式数据写入发生未知异常";
+    }
+    if (!written) {
+        m_impl->Erase(objectId, file);
         return false;
     }
     std::lock_guard<std::mutex> lock(m_impl->resources->mutex);
-    const auto found = m_impl->files.find(jobId);
+    const auto found = m_impl->files.find(objectId);
     if (found == m_impl->files.end() || found->second != file) {
         error = "结果写入期间预留已经撤销";
         return false;
     }
-    m_impl->resources->usedBytes -= file->accountedBytes - bytes.size();
+    m_impl->resources->usedBytes -= file->accountedBytes - length;
     m_impl->resources->unwrittenBytes -= file->unwrittenBytes;
-    file->accountedBytes = bytes.size();
+    file->accountedBytes = length;
     file->unwrittenBytes = 0;
-    file->size = bytes.size();
+    file->size = length;
     file->phase = FilePhase::kReady;
     return true;
 }
 
-bool JobResultStore::Release(const std::string& jobId)
+bool BlobStore::Release(const std::string& objectId)
 {
-    return m_impl->Erase(jobId);
+    return m_impl->Erase(objectId);
 }
-ResultStoreReadResult JobResultStore::Acquire(const std::string& jobId)
+BlobReadResult BlobStore::Acquire(const std::string& objectId)
 {
-    std::unique_ptr<JobResultLease::Impl> lease;
+    std::unique_ptr<BlobLease::Impl> lease;
     std::lock_guard<std::mutex> lock(m_impl->resources->mutex);
-    const auto found = m_impl->files.find(jobId);
+    const auto found = m_impl->files.find(objectId);
     if (found == m_impl->files.end()) {
-        return ResultStoreFailure{ResultStoreCode::kNotFound, "结果未保存"};
+        return BlobFailure{BlobCode::kNotFound, "结果未保存"};
     }
     if (found->second->phase != FilePhase::kReady) {
-        return ResultStoreFailure{ResultStoreCode::kNotReady, "结果尚未发布"};
+        return BlobFailure{BlobCode::kNotReady, "结果尚未发布"};
     }
     if (m_impl->resources->downloads >= m_impl->options.maxDownloads) {
-        return ResultStoreFailure{ResultStoreCode::kCapacity, "结果下载并发已满"};
+        return BlobFailure{BlobCode::kCapacity, "结果下载并发已满"};
     }
-    lease = std::make_unique<JobResultLease::Impl>(found->second);
+    lease = std::make_unique<BlobLease::Impl>(found->second);
     ++m_impl->resources->downloads;
     lease->counted = true;
-    return JobResultLease(std::move(lease));
+    return BlobLease(std::move(lease));
 }
-std::size_t JobResultStore::UsedBytes() const
+std::size_t BlobStore::UsedBytes() const
 {
     std::lock_guard<std::mutex> lock(m_impl->resources->mutex);
     return m_impl->resources->usedBytes;
 }
-std::size_t JobResultStore::EntryCount() const
+std::size_t BlobStore::EntryCount() const
 {
     std::lock_guard<std::mutex> lock(m_impl->resources->mutex);
     return m_impl->files.size();
 }
-JobResultStoreSnapshot JobResultStore::Snapshot() const
+BlobStoreSnapshot BlobStore::Snapshot() const
 {
     std::lock_guard<std::mutex> lock(m_impl->resources->mutex);
     const auto& resources = *m_impl->resources;

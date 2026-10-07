@@ -12,6 +12,8 @@
 
 #include <gtest/gtest.h>
 
+#include "Identity/Uuid.h"
+#include "plugin/Runtime/ExecutionTracker.h"
 #include "plugin/Runtime/PluginRuntime.h"
 #include "plugin/Runtime/WorkflowRuntime.h"
 
@@ -108,7 +110,7 @@ dcp::plugin::OperationRef<int, int> IntegerOperation()
         };
     };
     operation.decode = [](dcp::execution_contract::ExecutionPayload payload) -> dcp::plugin::CallResult<int> {
-        return std::stoi(payload.data);
+        return std::stoi(payload.InlineData());
     };
     return operation;
 }
@@ -152,7 +154,7 @@ TEST(WorkflowRuntimeTest, LazyCallStopsPreparationAtFirstConsumptionFailure)
         [&](ExecutionInvocation invocation, ExecutionDone done) {
             EXPECT_EQ(gate->Active(), 0U);
             ++issued;
-            const int value = std::stoi(invocation.request.input.data);
+            const int value = std::stoi(invocation.request.input.InlineData());
             done(ExecutionOutcome::Succeeded(
                 {"test.integer", 1, dcp::execution_contract::PayloadEncoding::kJson, std::to_string(value * 2)}, {},
                 dcp::execution_contract::ExecutionReceipt{operation.target, "double", "actual-instance"}
@@ -248,7 +250,7 @@ TEST(WorkflowRuntimeTest, LazyCollectAllPreservesOutOfOrderReceiptsWithoutAccumu
         std::move(handler),
         [&](ExecutionInvocation invocation, ExecutionDone done) {
             EXPECT_EQ(gate->Active(), 0U);
-            const auto value = std::stoi(invocation.request.input.data);
+            const auto value = std::stoi(invocation.request.input.InlineData());
             ++issued;
             pending.emplace_back(value, std::move(done));
             if (pending.size() == 2 || value == 4) {
@@ -317,6 +319,77 @@ TEST(WorkflowRuntimeTest, LazyCallTerminationDoesNotLendStackCallbacksToLateRepl
     runtime.RequestStop();
     EXPECT_TRUE(runtime.WaitStopped());
     EXPECT_EQ(consumed.load(), 0);
+}
+
+TEST(WorkflowRuntimeTest, ResultTransportCompletesBeforeActivityResumeAndRetainsZeroByteScopeTail)
+{
+    auto activity = std::make_shared<RuntimeActivity>(1);
+    auto tracker = std::make_shared<dcp::plugin::ExecutionTracker>();
+    dcp::execution_contract::TaskScope scope;
+    scope.rootTaskId = dcp::GenerateUuidV4();
+    scope.taskId = scope.rootTaskId;
+    scope.scopeId = dcp::GenerateUuidV4();
+    scope.kind = dcp::PluginOperationKind::kWorkflow;
+    std::promise<void> entered;
+    auto transportEntered = entered.get_future();
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    std::promise<ExecutionDone> submitted;
+    auto callback = submitted.get_future();
+    dcp::plugin::WorkflowRuntimeOptions options;
+    options.materializeResult = [activity, &entered, released](
+                                    ExecutionOutcome result, const dcp::execution_contract::TaskScope&,
+                                    std::chrono::steady_clock::time_point
+                                ) {
+        EXPECT_EQ(activity->Active(), 0U);
+        entered.set_value();
+        released.wait();
+        return result;
+    };
+    WorkflowRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
+            return context.Call(Child("compute"));
+        }),
+        [&submitted](ExecutionInvocation, ExecutionDone done) {
+            submitted.set_value(std::move(done));
+            return dcp::plugin::WorkflowCancellation{};
+        },
+        activity, options
+    );
+    auto budget = Budget();
+    budget.deadline = std::chrono::steady_clock::now() + 100ms;
+    budget.executionLease = tracker->Admit(scope);
+    auto request = Request("root");
+    request.scope = scope;
+    std::promise<ExecutionOutcome> complete;
+    auto finished = complete.get_future();
+    runtime.CalculateAsync(std::move(request), std::move(budget), [&complete](ExecutionOutcome result) {
+        complete.set_value(std::move(result));
+    });
+    ASSERT_EQ(callback.wait_for(2s), std::future_status::ready);
+    auto receiver =
+        std::async(std::launch::async, [done = callback.get()] { done(ExecutionOutcome::Succeeded("data")); });
+    ASSERT_EQ(transportEntered.wait_for(2s), std::future_status::ready);
+    ASSERT_EQ(finished.wait_for(2s), std::future_status::ready);
+    EXPECT_EQ(finished.get().Code(), ExecutionCode::kTimeout);
+    const auto before = tracker->Find(scope);
+    ASSERT_TRUE(before);
+    if (!before) {
+        release.set_value();
+        receiver.get();
+        return;
+    }
+    EXPECT_EQ(before->phase, dcp::execution_contract::ExecutionPhase::kReturned);
+    release.set_value();
+    receiver.get();
+    const auto after = tracker->Find(scope);
+    ASSERT_TRUE(after);
+    if (!after) {
+        return;
+    }
+    EXPECT_EQ(after->phase, dcp::execution_contract::ExecutionPhase::kDrained);
+    runtime.RequestStop();
+    EXPECT_TRUE(runtime.WaitStopped());
 }
 
 TEST(WorkflowRuntimeTest, NestedSameInstanceWithOneActivity)
@@ -655,7 +728,7 @@ TEST(WorkflowRuntimeTest, TypedCallRunsCodecsWithActivityAndReturnsDecodeFailure
             return ExecutionOutcome::Succeeded("checked");
         }),
         [](ExecutionInvocation invocation, ExecutionDone done) {
-            EXPECT_EQ(invocation.request.input.data, "7");
+            EXPECT_EQ(invocation.request.input.InlineData(), "7");
             done(ExecutionOutcome::Succeeded("encoded-result"));
             return dcp::plugin::WorkflowCancellation{};
         },
@@ -715,7 +788,7 @@ TEST(WorkflowRuntimeTest, RejectsOversizedChildResultAndBatchInput)
             invocation.maxResultBytes = 2;
             EXPECT_EQ(context.Call(std::move(invocation)).Code(), ExecutionCode::kExecutionFailed);
             invocation = Child("large-input");
-            invocation.request.input.data = "1234";
+            invocation.request.input.InlineData() = "1234";
             EXPECT_THROW(context.Call(std::move(invocation)), std::invalid_argument);
             EXPECT_THROW(context.Call(std::vector<ExecutionInvocation>{}, CallOptions{0}), std::invalid_argument);
             return ExecutionOutcome::Succeeded("ok");
@@ -762,7 +835,7 @@ TEST(WorkflowRuntimeTest, RootAndChildInputsShareOneRetainedInputBudget)
     WorkflowRuntime runtime(
         std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
             auto child = Child("child");
-            child.request.input.data = "12345";
+            child.request.input.InlineData() = "12345";
             return context.Call(std::move(child));
         }),
         [invoked](ExecutionInvocation, ExecutionDone done) {
@@ -775,7 +848,7 @@ TEST(WorkflowRuntimeTest, RootAndChildInputsShareOneRetainedInputBudget)
     auto promise = std::make_shared<std::promise<ExecutionOutcome>>();
     auto result = promise->get_future();
     auto request = Request("root");
-    request.input.data = "rr";
+    request.input.InlineData() = "rr";
     runtime.CalculateAsync(std::move(request), Budget(), [promise](ExecutionOutcome outcome) {
         promise->set_value(std::move(outcome));
     });
@@ -797,7 +870,7 @@ TEST(WorkflowRuntimeTest, WaitingParentAndNewRootCannotEachSpendTheSameInputQuot
     WorkflowRuntime runtime(
         std::make_unique<Workflow>([](const ExecutionRequest& request, const WorkflowContext& context) {
             auto child = Child(request.operation);
-            child.request.input.data = "cc";
+            child.request.input.InlineData() = "cc";
             return context.Call(std::move(child));
         }),
         [callback, invoked](ExecutionInvocation invocation, ExecutionDone done) {
@@ -815,7 +888,7 @@ TEST(WorkflowRuntimeTest, WaitingParentAndNewRootCannotEachSpendTheSameInputQuot
         auto promise = std::make_shared<std::promise<ExecutionOutcome>>();
         auto result = promise->get_future();
         auto request = Request(std::move(operation));
-        request.input.data = "rr";
+        request.input.InlineData() = "rr";
         runtime.CalculateAsync(std::move(request), Budget(), [promise](ExecutionOutcome outcome) {
             promise->set_value(std::move(outcome));
         });
@@ -848,7 +921,7 @@ TEST(WorkflowRuntimeTest, ChildInputReservationSurvivesParentTimeoutUntilCallbac
     WorkflowRuntime runtime(
         std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
             auto child = Child("slow");
-            child.request.input.data = "cc";
+            child.request.input.InlineData() = "cc";
             return context.Call(std::move(child));
         }),
         [callback](ExecutionInvocation, ExecutionDone done) {
@@ -860,7 +933,7 @@ TEST(WorkflowRuntimeTest, ChildInputReservationSurvivesParentTimeoutUntilCallbac
     auto promise = std::make_shared<std::promise<ExecutionOutcome>>();
     auto result = promise->get_future();
     auto request = Request("root");
-    request.input.data = "r";
+    request.input.InlineData() = "r";
     auto budget = Budget();
     budget.deadline = std::chrono::steady_clock::now() + 100ms;
     runtime.CalculateAsync(std::move(request), budget, [promise](ExecutionOutcome outcome) {
@@ -985,7 +1058,7 @@ TEST(WorkflowRuntimeTest, ComputeAndWaitingWorkflowShareSessionsAndRetainedInput
     WorkflowRuntime workflow(
         std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
             auto invocation = Child("compute");
-            invocation.request.input.data = "abc";
+            invocation.request.input.InlineData() = "abc";
             return context.Call(std::move(invocation));
         }),
         [callback](ExecutionInvocation, ExecutionDone done) {
@@ -1004,7 +1077,7 @@ TEST(WorkflowRuntimeTest, ComputeAndWaitingWorkflowShareSessionsAndRetainedInput
     auto finished = std::make_shared<std::promise<ExecutionOutcome>>();
     auto result = finished->get_future();
     auto request = Request("root");
-    request.input.data = "root";
+    request.input.InlineData() = "root";
     workflow.CalculateAsync(std::move(request), Budget(), [finished](ExecutionOutcome outcome) {
         finished->set_value(std::move(outcome));
     });
@@ -1046,7 +1119,7 @@ TEST(WorkflowRuntimeTest, TypedCollectionPreservesIndicesWithInlineOutOfOrderCom
     };
     operation.decode = [activity](dcp::execution_contract::ExecutionPayload value) -> dcp::plugin::CallResult<int> {
         EXPECT_EQ(activity->Active(), 1U);
-        return std::stoi(value.data);
+        return std::stoi(value.InlineData());
     };
     std::vector<std::pair<std::string, ExecutionDone>> pending;
     WorkflowRuntime runtime(
@@ -1059,7 +1132,7 @@ TEST(WorkflowRuntimeTest, TypedCollectionPreservesIndicesWithInlineOutOfOrderCom
         }),
         [&](ExecutionInvocation invocation, ExecutionDone done) {
             EXPECT_EQ(activity->Active(), 0U);
-            pending.emplace_back(invocation.request.input.data, std::move(done));
+            pending.emplace_back(invocation.request.input.InlineData(), std::move(done));
             if (pending.size() == 3) {
                 for (const auto index : {2U, 0U, 1U}) {
                     pending[index].second(
@@ -1146,7 +1219,7 @@ TEST(WorkflowRuntimeTest, SharedAdmissionCoversBudgetCaptureDestruction)
     budget.stopRequested = [cleanup] { return false; };
     cleanup.reset();
     auto request = Request("compute");
-    request.input.data = "held";
+    request.input.InlineData() = "held";
     std::promise<ExecutionOutcome> complete;
     auto result = complete.get_future();
     runtime.CalculateAsync(std::move(request), std::move(budget), [&complete](ExecutionOutcome value) {

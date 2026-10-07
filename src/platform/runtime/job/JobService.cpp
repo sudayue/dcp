@@ -184,9 +184,13 @@ TaskCoordinatorSnapshot JobService::TaskSnapshot() const
 {
     return m_executionPort.taskSnapshot ? m_executionPort.taskSnapshot() : TaskCoordinatorSnapshot{};
 }
+data::DataStatistics JobService::DataSnapshot() const
+{
+    return m_executionPort.dataSnapshot ? m_executionPort.dataSnapshot() : data::DataStatistics{};
+}
 JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint deadline)
 {
-    if (invocation.request.input.data.size() > m_options.maxPayloadBytes || deadline <= JobTimePoint::clock::now()) {
+    if (invocation.request.input.ByteSize() > m_options.maxPayloadBytes || deadline <= JobTimePoint::clock::now()) {
         return {
             JobStartCode::kInvalidArgument,
             "输入超过平台大小上限，或接纳前执行期限已到",
@@ -202,7 +206,7 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
     }
     const auto selection = execution_contract::MakePluginSelection(invocation);
     const auto admission =
-        m_workerService.CheckAdmission(selection, invocation.request.input.data.size(), invocation.maxResultBytes);
+        m_workerService.CheckAdmission(selection, invocation.request.input.ByteSize(), invocation.maxResultBytes);
     const auto& outputSchema = admission.outputSchema;
     const bool knownRelease = admission.knownRelease;
     if (admission.operation && admission.operation->visibility != PluginOperationVisibility::kPublic) {
@@ -263,7 +267,7 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
                 return {JobStartCode::kInternalError, "无法冻结根任务树", {}, std::chrono::milliseconds::zero()};
             }
         }
-        const auto inputBytes = invocation.request.input.data.size();
+        const auto inputBytes = invocation.request.input.ByteSize();
         bool accepted = false;
         try {
             accepted = m_executor.TrySubmit(
@@ -364,7 +368,7 @@ void JobService::Dispatch(ExecutionInvocation invocation, JobTimePoint deadline,
     std::shared_ptr<DispatchCall> call;
     try {
         auto reserved = m_workerService.ReserveWorker(
-            execution_contract::MakePluginSelection(invocation), invocation.request.input.data.size(),
+            execution_contract::MakePluginSelection(invocation), invocation.request.input.ByteSize(),
             invocation.maxResultBytes
         );
         if (std::holds_alternative<ReserveFailure>(reserved)) {

@@ -36,6 +36,11 @@ target_link_libraries(dcp_m1_plugin_fixture PRIVATE dcp_plugin_app dcp::config d
     OpenSSL::Crypto nlohmann_json::nlohmann_json dcp::warnings dcp::identity
     dcp_task_client dcp_execution_v4_codec dcp_protocol_node_v4 dcp_protocol_plugin_v4)
 foreach(topology same_instance cross_plugin remote)
+    dcp_add_script_test(NAME dcp_platform_data_${topology}_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/system/test_m1_workflow.py
+            --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_m1_plugin_fixture> --topology ${topology}
+            --verify-data
+        BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture MODULE platform LAYER system TIMEOUT 60)
     dcp_add_script_test(NAME dcp_platform_m1_${topology}_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/system/test_m1_workflow.py
             --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_m1_plugin_fixture> --topology ${topology}

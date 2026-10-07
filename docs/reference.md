@@ -110,9 +110,18 @@ platform:
 ```
 
 插件作者使用 `context.Call(operation, input)` 或 `context.Call(operation, vector<Input>, options)`；
-原始异构集合仍为 Call 重载，没有 CallMany。完整列表工具用于有界小集合，惰性准备/消费及 DataRef 后续实施。
+原始异构集合仍为 Call 重载，没有 CallMany。完整列表用于有界小集合；大型集合使用
+`context.Call(operation, workItems, prepareInput, consumeResult, options)`，窗口默认4，
+惰性重载默认StopPending。准备/编解码/消费在父activity串行，消费取得类型化结果与实际回执，
+可返回业务失败；摘要保留原索引并区分成功、失败和未派发。
 内部调用使用本机任务 RPC，不能调用 HTTP 根队列；每个 Execute 的 scope 必须来自当前控制绑定，
 插件向本机领取一次执行权，重复 scope 不重试。各任务自己的剩余期限逐跳收紧。
+
+大于64KiB的内部载荷使用生产者DataRef，真实长度计入输入和结果预算；端点来自已验证登记，
+引用不含URL或路径。通用数据分块为1MiB，并发4，生产者退出后新获取明确失败。
+插件 `temporary_data_directory` 默认 `data/plugin_data`，平台 `platform.temporary_data_directory`
+默认 `data/platform_data`，每次进程代次使用UUID子目录；`max_temporary_data_bytes` 默认1GiB。
+控制最终结果使用独立的 `platform.results` 存储和下载租约，不与临时数据预算合并。
 
 ```yaml
 instance_name: acoustic_tl_node01

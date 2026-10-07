@@ -59,6 +59,8 @@ struct PlatformOptions
     std::size_t rpcThreads = 4;
     std::size_t maxLiveSessions = 64;
     std::size_t maxInputBytes = 16 * 1024 * 1024;
+    std::filesystem::path temporaryDataDirectory = "data/platform_data";
+    std::size_t maxTemporaryDataBytes = 1024 * 1024 * 1024;
     std::vector<std::string> allowedPluginEndpointHosts;
     std::chrono::milliseconds pluginHeartbeatTimeout{15000};
     PlatformRpcOptions pluginRpc;

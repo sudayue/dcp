@@ -62,8 +62,22 @@ InvokeChild 先经本机验证当前 scope 和插件 token；combined 直接协�
 Compute 的独立 RunCleanup 覆盖预算/输入的析构尾部，成功 Stop 不能只看运行容器已空。
 宿主还独立关闭并排空 SubtaskClient，包括零字节调用；没有可安装的业务客户端 SDK 新依赖。
 
-声学完整请求、按引用传输、HTTP v3 取消/进度、运维投影升级及新组件包尚未实现。
+惰性Call、生产者DataRef直取与最终流式发布已经接线，HTTP v3已支持整树取消。
+声学完整请求、完整进度/Probe、运维投影升级及新组件包继续实施。
 完整阶段与实际验证见 [实施记录](remediation/platform-4.0-functional.md)。
+
+临时数据由 `common/Data/core/runtime/rpc` 的独立目标提供。载荷以inline/DataRef互斥，
+超过64KiB即发布为引用；引用包含节点/生产者UUID、对象UUID、schema、真实长度及SHA-256，
+不携带端点或路径。端点只由当前已验证实例登记解析。节点/control只转发中间引用，
+消费插件按1MiB分块从生产者直取；业务执行器接收完整校验后的拥有字节。
+输入RPC原消息和业务拥有副本分别预留，引用的长度计入同一字节预算。
+
+集合结果到达后先预留真实结果字节，再在拥有型完成通道中获取/校验数据，不运行业务codec。
+这保证等待父activity期间结果已由本实例拥有；解码与消费仍在父activity串行执行。
+零字节出站调用也持有父退出租约，晚回调仅操作拥有型运行状态。
+临时数据来源与获取租约分别拥有；准确scope/根取消撤销未借用对象，在途Read保持物理资源到退出。
+控制最终结果先预留，流式写入并核对完整长度/摘要，再原子发布；发布完成后才提交Succeeded。
+临时存储与最终存储各有独立1GiB预算，传输4，下载16；既有最终下载不会被TTL截断。
 
 ```text
 Client --HTTP v3--> Platform(control) --brpc v4--> Platform(execution) --brpc v4--> Plugin Process
@@ -107,7 +121,7 @@ Workflow(context.Call) --本机 Task RPC--> Platform --本地/节点执行--> Co
 
 Job Registry 的磁盘水位检查与物理删除位于表锁外，时间在取得表锁后采样。单次准入通过精确发布索引返回输出合同，不构造全量能力目录。
 
-Job 状态为 Pending → Running → Publishing → Succeeded/Failed/TimedOut。
+Job 状态为 Pending → Running → Publishing → Succeeded/Failed/TimedOut/Cancelled。
 Publishing 是内部结果写入状态，对外显示 running，仍保留期限索引；超时扫描可先提交 TimedOut，写入者保留物理资源到退出，迟到写入不能覆盖终态。未派发任务停止时进入失败终态。
 领取完成权、期限竞争和终态提交使用同一 Registry 同步边界，回调不能改写已有终态。
 

@@ -37,7 +37,7 @@ public:
         if (wrongOutputSchema) {
             return ExecutionOutcome::Succeeded(request.input);
         }
-        return ExecutionOutcome::Succeeded(request.input.data);
+        return ExecutionOutcome::Succeeded(request.input.InlineData());
     }
 
     void Block()
@@ -187,7 +187,7 @@ TEST_F(PluginRuntimeRpcTest, OpaqueBinaryRoundTripReturnsActualImplementationRec
     const auto invocation = Invocation(std::string("A\0\xffZ", 4));
     const auto result = Decode(Call(Request(invocation, m_runtime->InstanceId())), invocation);
     ASSERT_TRUE(result.IsSucceeded()) << result.Message();
-    EXPECT_EQ(result.ResultData(), invocation.request.input.data);
+    EXPECT_EQ(result.ResultData(), invocation.request.input.InlineData());
     EXPECT_EQ(result.Result().schemaId, "test.output");
     const auto& receipt = result.Receipt();
     ASSERT_TRUE(receipt);

@@ -17,6 +17,12 @@
 #include "execution_v4.pb.h"
 
 namespace dcp::protocol::v4 {
+void WriteDataReference(const data::DataReference& reference, execution::v4::DataReference* output);
+std::optional<data::DataReference> ReadDataReference(const execution::v4::DataReference& input);
+void WritePayload(execution_contract::ExecutionPayload payload, execution::v4::ExecutionPayload* output);
+std::optional<execution_contract::ExecutionPayload> ReadPayload(
+    const execution::v4::ExecutionPayload& input, std::size_t maxBytes, std::string& error
+);
 
 constexpr std::uint32_t kExecutionProtocolVersion = 4;
 constexpr std::size_t kMaxDiagnosticBytes = 64 * 1024;

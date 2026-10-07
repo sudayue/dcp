@@ -89,7 +89,8 @@ public:
         const dcp::plugin::ExecutionRequest& request, const dcp::plugin::PluginExecutionContext& context
     ) override
     {
-        const auto input = Json::parse(request.input.data).get<int>();
+        const auto inputDocument = Json::parse(request.input.InlineData());
+        const auto input = inputDocument.is_object() ? inputDocument.at("value").get<int>() : inputDocument.get<int>();
         if (input < -1000000 || input > 1000000) {
             return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "测试整数超出范围");
         }
@@ -113,6 +114,9 @@ public:
             }
         }
         Json result{{"value", input * 2}, {"trace", ScopeJson(request)}};
+        if (inputDocument.is_object()) {
+            result["padding"] = inputDocument.at("padding");
+        }
         return ExecutionOutcome::Succeeded(ExecutionPayload{"dcp.test.double", 1, PayloadEncoding::kJson, result.dump()}
         );
     }
@@ -135,7 +139,12 @@ public:
         const dcp::execution_contract::ExecutionRequest& request, const dcp::plugin::WorkflowContext& context
     ) override
     {
-        auto input = Json::parse(request.input.data);
+        auto input = Json::parse(request.input.InlineData());
+        std::string padding;
+        if (request.operation == "data_roundtrip") {
+            padding = input.at("padding").get<std::string>();
+            input = input.at("numbers");
+        }
         if (request.operation == "nested_sum") {
             const auto levels = input.at("levels").get<int>();
             if (levels < 1 || levels > 16) {
@@ -167,8 +176,12 @@ public:
             dcp::execution_contract::ExecutionInvocation child;
             child.target = m_target;
             child.request.operation = "double";
-            child.request.input = {"dcp.test.number", 1, PayloadEncoding::kJson, Json(value).dump()};
-            child.maxResultBytes = 4096;
+            Json childInput = value;
+            if (!padding.empty()) {
+                childInput = {{"value", value}, {"padding", padding}};
+            }
+            child.request.input = {"dcp.test.number", 1, PayloadEncoding::kJson, childInput.dump()};
+            child.maxResultBytes = padding.empty() ? 4096 : padding.size() + 4096;
             calls.push_back(std::move(child));
         }
         const auto results = context.Call(std::move(calls), {4, dcp::plugin::CallFailurePolicy::kStopPending});
@@ -318,8 +331,13 @@ int main(int argc, char* argv[])
         descriptor.displayName = "M1 独立进程验收插件";
         descriptor.version = "1.0.0";
         descriptor.packageDigest = digest;
-        descriptor.limits = {1, 64, 65536, 4096, 65536};
+        descriptor.limits = {1, 64, 64 * 1024 * 1024, 16 * 1024 * 1024, 32 * 1024 * 1024};
         descriptor.operations = {
+            {"data_roundtrip",
+             {"dcp.test.data.input", 1, PayloadEncoding::kJson},
+             {"dcp.test.sum", 1, PayloadEncoding::kJson},
+             dcp::PluginOperationKind::kWorkflow,
+             dcp::PluginOperationVisibility::kPublic},
             {"nested_sum",
              {"dcp.test.nested", 1, PayloadEncoding::kJson},
              {"dcp.test.sum", 1, PayloadEncoding::kJson},

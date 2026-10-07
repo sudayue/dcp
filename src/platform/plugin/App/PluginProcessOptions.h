@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -34,6 +35,8 @@ struct PluginProcessOptions
     std::size_t maxRetainedInputBytes = 64 * 1024 * 1024;
     std::size_t maxCallInputBytes = 64 * 1024 * 1024;
     std::size_t maxCallWindow = 4;
+    std::filesystem::path temporaryDataDirectory = "data/plugin_data";
+    std::size_t maxTemporaryDataBytes = 1024 * 1024 * 1024;
     /// 空列表表示启用完整定义；非空列表须为发布的有效非重复子集。
     std::vector<std::string> enabledOperations;
     /// 缺失表示继承发布声明；显式值仅能降低容量，maxQueued=0 表示不排队。

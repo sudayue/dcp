@@ -78,7 +78,7 @@ TEST(ExecutionV3CodecTest, BinaryInputSurvivesSerializationWithRemainingDeadline
         ADD_FAILURE() << error;
         return;
     }
-    EXPECT_EQ(decoded->request.input.data, invocation.request.input.data);
+    EXPECT_EQ(decoded->request.input.InlineData(), invocation.request.input.InlineData());
     EXPECT_EQ(decoded->target.packageDigest, invocation.target.packageDigest);
     EXPECT_EQ(decoded->remainingTimeoutMs, 1000U);
     EXPECT_EQ(decoded->maxResultBytes, 1024U);
@@ -121,13 +121,13 @@ TEST(ExecutionV3CodecTest, SuccessPreservesTypedBytesAndActualInstanceReceipt)
     execution::v3::ExecuteResponse response;
     WriteOutcome(
         invocation.request.requestId, selection, output, kInstanceId,
-        ExecutionOutcome::Succeeded(invocation.request.input.data), &response
+        ExecutionOutcome::Succeeded(invocation.request.input.InlineData()), &response
     );
     EXPECT_EQ(response.outcome_case(), execution::v3::ExecuteResponse::kResult);
     EXPECT_FALSE(response.has_error());
     const auto outcome = ReadOutcome(std::move(response), invocation.request.requestId, selection, output, 1024);
     ASSERT_TRUE(outcome.IsSucceeded()) << outcome.Message();
-    EXPECT_EQ(outcome.ResultData(), invocation.request.input.data);
+    EXPECT_EQ(outcome.ResultData(), invocation.request.input.InlineData());
     EXPECT_EQ(outcome.Result().schemaId, output.id);
     EXPECT_EQ(outcome.Result().encoding, PayloadEncoding::kProtobuf);
     const auto receipt = outcome.Receipt();

@@ -206,7 +206,7 @@ void WorkerClient::ExecuteAsync(
             return;
         }
         if (!IsValidUuid(target.workerInstanceId) || !IsValidUuid(target.pluginInstanceId) ||
-            invocation.request.input.data.size() > target.descriptor.limits.maxInputBytes ||
+            invocation.request.input.ByteSize() > target.descriptor.limits.maxInputBytes ||
             invocation.maxResultBytes == 0 || invocation.maxResultBytes > target.descriptor.limits.maxResultBytes) {
             deliver(ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "Worker请求实例、关联或字节预算无效"));
             return;

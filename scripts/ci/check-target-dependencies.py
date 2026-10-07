@@ -20,7 +20,8 @@ PLUGIN = {"dcp_acoustic_tl", "dcp_acoustic_tl_executor", "dcp_model", *(f"dcp_pl
 SDK = {"dcp_acoustic_sdk", "dcp_acoustic_sdk_internal"}
 GENERIC_PLUGIN = {"dcp_plugin_runtime", "dcp_plugin_rpc", "dcp_plugin_app"}
 PLATFORM = {"dcp_platform", *(f"dcp_platform_{layer}" for layer in ("core", "runtime", "rpc", "app"))}
-CORES = {"dcp_platform_core"}
+DATA = {"dcp_data_core", "dcp_data_runtime", "dcp_data_rpc"}
+CORES = {"dcp_platform_core", "dcp_data_core"}
 CORE_TESTS = {"dcp_master_core_test", "dcp_worker_core_test", "dcp_platform_task_tree_test"}
 PURE_ACOUSTIC = {"dcp_acoustic_contract", "dcp_acoustic_contract_test",
                  "dcp_acoustic_calculation_plan_test", "dcp_acoustic_field_composition_test"}
@@ -28,7 +29,7 @@ PREPARATION = {"dcp_acoustic_preparation", "dcp_acoustic_preparation_test"}
 ACOUSTIC = PURE_ACOUSTIC | PREPARATION | {"dcp_acoustic_solver", "dcp_acoustic_codec"}
 ENVIRONMENT = {"dcp_environment", "dcp_environment_reader_test", "dcp_environment_fixture_tool"}
 HEADER_TARGETS = ACOUSTIC | ENVIRONMENT | SDK | {"dcp_acoustic_tl", "dcp_acoustic_tl_executor"}
-REQUIRED = PLATFORM | PLUGIN | SDK | CORE_TESTS | ACOUSTIC | {"dcp_environment"}
+REQUIRED = PLATFORM | PLUGIN | SDK | CORE_TESTS | ACOUSTIC | DATA | {"dcp_environment"}
 NODE = re.compile(r'"([^"\n]+)"\s*\[\s*label\s*=\s*"((?:\\.|[^"\\])*)"')
 EDGE = re.compile(r'"([^"\n]+)"\s*->\s*"([^"\n]+)"')
 
@@ -105,6 +106,8 @@ def is_acoustic_business(target):
 
 
 def forbidden(source, target):
+    if source in DATA and (target in PLATFORM | MASTER | WORKER | GENERIC_PLUGIN or is_acoustic_business(target)):
+        return True
     if source in ENVIRONMENT and is_acoustic_business(target):
         return True
     if source in PURE_ACOUSTIC:
@@ -144,7 +147,7 @@ def forbidden(source, target):
 def check_graph(graph):
     """按生产目标身份检查；Standalone 和跨模块测试组合本身不受禁链约束。"""
     errors = [f"缺少必需生产目标：{name}" for name in sorted(REQUIRED - graph.keys())]
-    for source in sorted((MASTER | WORKER | PLATFORM | PLUGIN | SDK | CORE_TESTS | ACOUSTIC | ENVIRONMENT | SDK | {"dcp_acoustic_tl", "dcp_acoustic_tl_executor"}) & graph.keys()):
+    for source in sorted((MASTER | WORKER | PLATFORM | PLUGIN | SDK | CORE_TESTS | ACOUSTIC | ENVIRONMENT | DATA | {"dcp_acoustic_tl", "dcp_acoustic_tl_executor"}) & graph.keys()):
         pending = deque([(source, [source])])
         visited = {source}
         while pending:

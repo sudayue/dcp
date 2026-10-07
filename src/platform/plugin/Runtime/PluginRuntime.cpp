@@ -41,7 +41,7 @@ void Deliver(ExecutionDone done, ExecutionOutcome result) noexcept
 
 ExecutionOutcome BoundResult(ExecutionOutcome result, std::size_t maxResultBytes)
 {
-    if (result.IsSucceeded() && result.ResultData().size() > maxResultBytes) {
+    if (result.IsSucceeded() && result.Result().ByteSize() > maxResultBytes) {
         return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "执行结果超过大小限制");
     }
     constexpr std::size_t kMaxDiagnosticBytes = 64 * 1024;
@@ -107,6 +107,7 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
         Run(ExecutionRequest request, PluginExecutionBudget budget, ExecutionDone done,
             std::shared_ptr<RuntimeAdmissionLease> admissionLease, std::shared_ptr<RunTails> tails)
             : m_cleanup(std::move(tails), budget.executionLease)
+            , m_preparedInputLease(budget.preparedInputLease)
             , m_admissionLease(std::move(admissionLease))
             , m_request(std::move(request))
             , m_done([completion = std::move(done), lease = budget.executionLease](ExecutionOutcome outcome) {
@@ -177,6 +178,7 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
 
     private:
         RunCleanup m_cleanup;
+        std::shared_ptr<RuntimeAdmissionLease> m_preparedInputLease;
         // 最后析构，预算/完成捕获及请求释放都包含在实例额度寿命内。
         std::shared_ptr<RuntimeAdmissionLease> m_admissionLease;
         ExecutionRequest m_request;
@@ -259,7 +261,8 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
         }
         std::shared_ptr<Run> run;
         try {
-            if (request.input.data.size() > options.maxPayloadBytes || budget.maxResultBytes == 0) {
+            if (!request.input.IsInline() || request.input.ByteSize() > options.maxPayloadBytes ||
+                budget.maxResultBytes == 0) {
                 {
                     std::lock_guard<std::mutex> lock(mutex);
                     ++rejectedInputs;
@@ -276,7 +279,8 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
                 return;
             }
             budget.maxResultBytes = std::min(options.maxResultBytes, budget.maxResultBytes);
-            auto admissionLease = options.admission->AcquireSession(request.input.data.size());
+            auto admissionLease =
+                options.admission->AcquireSession(budget.preparedInputLease ? 0 : request.input.ByteSize());
             if (!admissionLease) {
                 Deliver(
                     std::move(done),
@@ -297,9 +301,9 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
                         launch = true;
                         accepted = true;
                     } else if (pending.size() + completingQueued.size() < options.maxQueued &&
-                               run->Request().input.data.size() <= options.maxQueuedBytes - queuedBytes) {
+                               run->Request().input.ByteSize() <= options.maxQueuedBytes - queuedBytes) {
                         pending.push_back(run);
-                        queuedBytes += run->Request().input.data.size();
+                        queuedBytes += run->Request().input.ByteSize();
                         accepted = true;
                     }
                 }
@@ -384,7 +388,7 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
                 return Clock::now() >= deadline || stopRequested();
             };
             auto result = executor->Execute(run->Request(), context);
-            if (result.IsSucceeded() && result.ResultData().size() > run->Budget().maxResultBytes) {
+            if (result.IsSucceeded() && result.Result().ByteSize() > run->Budget().maxResultBytes) {
                 std::lock_guard<std::mutex> lock(mutex);
                 ++rejectedResults;
             }
@@ -458,7 +462,7 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
         std::shared_ptr<Run> next;
         if (state == PluginRuntimeState::kRunning && !pending.empty()) {
             next = pending.front();
-            queuedBytes -= next->Request().input.data.size();
+            queuedBytes -= next->Request().input.ByteSize();
             running.splice(running.end(), pending, pending.begin());
         }
         condition.notify_all();
@@ -521,7 +525,7 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
             notification->MarkCompletionReturned();
             std::shared_ptr<Run> next;
             if (queued) {
-                queuedBytes -= notification->Request().input.data.size();
+                queuedBytes -= notification->Request().input.ByteSize();
                 completingQueued.remove(notification);
             } else {
                 next = ReleaseRun(notification);

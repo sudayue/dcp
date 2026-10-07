@@ -137,8 +137,8 @@ void Authorize(
         auto metadata =
             request ? protocol::v4::ReadInvocation(request->metadata(), maxInputBytes, error) : std::nullopt;
         std::optional<ExecutionOutcome> failure;
-        if (!metadata || !metadata->request.scope || metadata->callerScope || !metadata->request.input.data.empty() ||
-            request->input_bytes() > maxInputBytes) {
+        if (!metadata || !metadata->request.scope || metadata->callerScope || !metadata->request.input.IsInline() ||
+            metadata->request.input.ByteSize() != 0 || request->input_bytes() > maxInputBytes) {
             failure = ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行确认元数据非法：" + error);
         } else if (request->metadata().expected_instance_id() != instanceId) {
             failure = ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "执行确认目的进程已更换");

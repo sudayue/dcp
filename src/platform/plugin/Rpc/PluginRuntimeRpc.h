@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 
+#include "common/Data/rpc/DataClient.h"
 #include "common/Execution/ChildInvocation.h"
 #include "common/Plugin/PluginDescriptor.h"
 #include "plugin_runtime_v4.pb.h"
@@ -16,6 +17,7 @@ namespace dcp::plugin {
 class PluginRuntime;
 class WorkflowRuntime;
 class ExecutionTracker;
+class RuntimeAdmission;
 
 /** @brief 固定描述与实例只在装配时提供；业务解析由同步执行器负责。 */
 class PluginRuntimeRpc final : public v4::PluginRuntimeService
@@ -30,7 +32,9 @@ public:
     PluginRuntimeRpc(
         PluginRuntime* compute, WorkflowRuntime* workflow, PluginDescriptor descriptor, std::string instanceId,
         std::string instanceName, PluginInstancePolicy policy,
-        execution_contract::TaskExecutionAuthorizer authorize = {}, std::shared_ptr<ExecutionTracker> executions = {}
+        execution_contract::TaskExecutionAuthorizer authorize = {}, std::shared_ptr<ExecutionTracker> executions = {},
+        std::shared_ptr<data::ProducerDataStore> dataStore = {}, std::shared_ptr<data::DataClient> dataClient = {},
+        std::shared_ptr<RuntimeAdmission> admission = {}
     );
 
     void Probe(
@@ -56,6 +60,9 @@ private:
     PluginAdvertisement m_advertisement;
     execution_contract::TaskExecutionAuthorizer m_authorize;
     std::shared_ptr<ExecutionTracker> m_executions;
+    std::shared_ptr<data::ProducerDataStore> m_dataStore;
+    std::shared_ptr<data::DataClient> m_dataClient;
+    std::shared_ptr<RuntimeAdmission> m_admission;
 };
 
 }  // namespace dcp::plugin

@@ -26,13 +26,19 @@ struct WorkflowRuntimeOptions
     /// 单次集合输入上限；仍须在 maxRetainedInputBytes 中取得实际预留。
     std::size_t maxCallInputBytes = 64 * 1024 * 1024;
     std::size_t maxResultBytes = 256 * 1024 * 1024;
-    /// 完整列表工具同时持有的结果上限；惰性消费另行实施，不能乘以子调用数放大。
+    /// 当前尚未消费的结果真实长度上限；不能因DataRef较小而按引用文本计费。
     std::size_t maxBatchResultBytes = 256 * 1024 * 1024;
     std::size_t maxBatchCalls = 1024;
     std::size_t maxCallWindow = 4;
     std::chrono::milliseconds shutdownTimeout{5000};
     std::shared_ptr<PluginShutdown> shutdown = std::make_shared<PluginShutdown>();
     std::function<void(const std::string&, WorkflowProgress)> progress;
+    /// 完成通道只做有界数据直取/校验，回调拥有运行状态；业务codec仍在父activity串行执行。
+    std::function<execution_contract::ExecutionOutcome(
+        execution_contract::ExecutionOutcome, const execution_contract::TaskScope&,
+        std::chrono::steady_clock::time_point
+    )>
+        materializeResult;
 };
 
 struct WorkflowRuntimeSnapshot

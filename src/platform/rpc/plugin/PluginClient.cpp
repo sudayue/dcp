@@ -245,7 +245,7 @@ void PluginClient::ExecuteAsync(
             return;
         }
         if (!IsValidUuid(target.instanceId) ||
-            invocation.request.input.data.size() > target.descriptor.limits.maxInputBytes ||
+            invocation.request.input.ByteSize() > target.descriptor.limits.maxInputBytes ||
             invocation.maxResultBytes == 0 || invocation.maxResultBytes > target.descriptor.limits.maxResultBytes) {
             deliver(ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "插件请求实例、关联或字节预算无效"));
             return;

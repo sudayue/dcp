@@ -162,7 +162,7 @@ TEST_F(JobServiceTest, ReservesOutputBeforeDispatchAndPreservesOpaqueOwnedInput)
     const auto accepted = Submit(bytes);
     ASSERT_EQ(accepted.code, JobStartCode::kOk);
     auto call = WaitCall();
-    EXPECT_EQ(call.invocation.request.input.data, bytes);
+    EXPECT_EQ(call.invocation.request.input.InlineData(), bytes);
     EXPECT_EQ(call.target.descriptor.packageDigest, std::string(64, 'a'));
     EXPECT_EQ(m_store->UsedBytes(), 32U);
     EXPECT_EQ(std::get<JobResultFailure>(m_service->GetResult(accepted.jobId)).code, JobResultCode::kNotReady);

@@ -48,14 +48,14 @@ public:
     ExecutionOutcome Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&) override
     {
         ++m_gate->calls;
-        if (request.input.data == "block") {
+        if (request.input.InlineData() == "block") {
             std::unique_lock<std::mutex> lock(m_gate->mutex);
             m_gate->condition.wait(lock, [this] { return m_gate->release; });
         }
-        if (request.input.data == "fail") {
+        if (request.input.InlineData() == "fail") {
             return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "模拟算法失败", "外部有限诊断", 17);
         }
-        return ExecutionOutcome::Succeeded(request.input.data);
+        return ExecutionOutcome::Succeeded(request.input.InlineData());
     }
 
 private:

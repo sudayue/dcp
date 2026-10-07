@@ -34,8 +34,10 @@ using JobResultReadResult = std::variant<JobResultLease, JobResultFailure>;
 class JobRegistry
 {
 public:
+    using ResultPublisher = std::function<
+        bool(const std::string&, const execution_contract::ExecutionPayload&, JobTimePoint, std::string&)>;
     /** @brief 借用 store，所有在途完成方法排空后方可销毁 Registry 与 store。 */
-    JobRegistry(JobRegistryOptions options, JobResultStore& store);
+    JobRegistry(JobRegistryOptions options, JobResultStore& store, ResultPublisher publish = {});
     /** @brief 接纳前原子预留元数据与输出容量；不解释业务字节，不保留完整输入。 */
     std::optional<ResultStoreFailure> CreatePendingJob(
         const std::string& jobId, const execution_contract::ExecutionInvocation& invocation,
@@ -60,6 +62,7 @@ private:
     std::chrono::milliseconds m_resultRetention;
     JobTable m_table;
     JobResultStore& m_store;
+    ResultPublisher m_publish;
 };
 }  // namespace dcp
 

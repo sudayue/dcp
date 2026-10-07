@@ -37,7 +37,7 @@ def request(base, path, data=None, headers=None):
         return response.code, response.headers, response.read()
 
 
-def run(platform, plugin, topology, verify_cancellation=False, verify_nested=False):
+def run(platform, plugin, topology, verify_cancellation=False, verify_nested=False, verify_data=False):
     digest = hashlib.sha256(plugin.read_bytes()).hexdigest()
     processes = []
     logs = []
@@ -103,7 +103,7 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
 
             def plugin_config(identity, endpoint, node, operations):
                 if "split_sum" in operations:
-                    operations = [*operations, "nested_sum"]
+                    operations = [*operations, "nested_sum", "data_roundtrip"]
                 return {"plugin_id": identity, "compute_plugin_id": compute_id,
                     "listen_endpoint": endpoint, "advertise_endpoint": endpoint, "worker_endpoint": node,
                     "instance_name": identity, "enabled_operations": operations,
@@ -121,7 +121,7 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
                 compute_processes.append(start("compute2", plugin, plugin_config(compute_id, f"127.0.0.1:{plugin3_port}", node1, ["double"])))
 
             discovery = wait(lambda: (reply := request(base, "/api/dcp/v3/plugins/test.m1"))[0] == 200 and json.loads(reply[2]))
-            assert {op["name"] for op in discovery["releases"][0]["operations"]} == {"split_sum", "nested_sum"}
+            assert {op["name"] for op in discovery["releases"][0]["operations"]} == {"split_sum", "nested_sum", "data_roundtrip"}
             assert request(base, "/api/dcp/v2/plugins")[0] == 404, "v2 正式入口仍存在"
             headers = {"Content-Type": "application/json", "DCP-Plugin-Version": "1.0.0",
                 "DCP-Package-Digest": digest, "DCP-Operation": "split_sum", "DCP-Input-Schema": "dcp.test.numbers",
@@ -238,6 +238,32 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
                         nested = json.loads(body)
                         assert status == 200 and nested["sum"] == 12 and len(nested["ancestors"]) == levels - 1, nested
                         assert all(child["trace"]["depth"] == levels for child in nested["children"]), nested
+            if verify_data:
+                padding = "数据引用" * (64 * 1024)
+                data_input = json.dumps({"numbers": [1, 2, 3, 4, 5, 6], "padding": padding}, ensure_ascii=False).encode()
+                headers.update({"DCP-Operation": "data_roundtrip", "DCP-Input-Schema": "dcp.test.data.input",
+                    "DCP-Max-Result-Bytes": str(16 * 1024 * 1024)})
+                before = json.loads(request(base, "/api/dcp/v3/metrics")[2])["data"]
+                status, _, body = request(base, "/api/dcp/v3/plugins/test.m1/jobs", data_input, headers)
+                assert status == 202, body
+                data_job = json.loads(body)["job_id"]
+                terminal = wait(lambda: (value := json.loads(request(base, f"/api/dcp/v3/jobs/{data_job}")[2]))
+                    and value["state"] in ("succeeded", "failed", "timed_out") and value)
+                assert terminal["state"] == "succeeded", terminal
+                status, _, body = request(base, f"/api/dcp/v3/jobs/{data_job}/result")
+                assert status == 200 and len(body) > 64 * 1024, (status, len(body))
+                data_result = json.loads(body)
+                assert data_result["sum"] == 42 and [child["value"] for child in data_result["children"]] == [2, 4, 6, 8, 10, 12]
+                assert all(child["padding"] == padding for child in data_result["children"])
+                assert terminal["result_bytes"] == len(body)
+                wait(lambda: (metrics := json.loads(request(base, "/api/dcp/v3/metrics")[2]))
+                    and metrics["tasks"]["compute_invocations"] == 0 and metrics["tasks"]["records"] == 0
+                    and metrics["data"]["stored_bytes"] == 0 and metrics["data"]["leases"] == 0)
+                after = json.loads(request(base, "/api/dcp/v3/metrics")[2])["data"]
+                # 控制端只读取最终结果；六份中间输入/输出直接在插件生产者与消费者之间传输。
+                assert after["bytes_read"] - before["bytes_read"] == len(body), (before, after, len(body))
+                assert after["bytes_served"] - before["bytes_served"] == len(data_input), (before, after, len(data_input))
+                assert after["client_transfers"] == after["server_transfers"] == 0
             headers.update({"DCP-Operation": "double", "DCP-Input-Schema": "dcp.test.number"})
             status, _, body = request(base, f"/api/dcp/v3/plugins/{compute_id}/jobs", b"1", headers)
             assert status in (400, 404), "内部操作被作为根 Job 接纳"
@@ -272,5 +298,6 @@ if __name__ == "__main__":
     parser.add_argument("--topology", choices=("same_instance", "cross_plugin", "remote"), required=True)
     parser.add_argument("--verify-cancellation", action="store_true")
     parser.add_argument("--verify-nested", action="store_true")
+    parser.add_argument("--verify-data", action="store_true")
     args = parser.parse_args()
-    run(args.platform.resolve(), args.plugin.resolve(), args.topology, args.verify_cancellation, args.verify_nested)
+    run(args.platform.resolve(), args.plugin.resolve(), args.topology, args.verify_cancellation, args.verify_nested, args.verify_data)

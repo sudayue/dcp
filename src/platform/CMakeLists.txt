@@ -13,11 +13,11 @@ target_link_libraries(dcp_platform_core PUBLIC dcp::execution_contract)
 
 add_library(dcp_platform_runtime STATIC
     runtime/job/JobService.cpp runtime/job/JobExecutor.cpp runtime/job/JobRegistry.cpp
-    runtime/job/JobResultStore.cpp runtime/projection/RuntimeDb.cpp
+    runtime/projection/RuntimeDb.cpp
     runtime/node/WorkerService.cpp runtime/node/WorkerReservation.cpp runtime/node/WorkerRegistration.cpp
     runtime/task/TaskService.cpp runtime/task/TaskCoordinator.cpp runtime/execution/PluginDirectory.cpp
     runtime/execution/PluginService.cpp runtime/execution/PluginRegistration.cpp)
-target_link_libraries(dcp_platform_runtime PUBLIC dcp_platform_core dcp::brpc
+target_link_libraries(dcp_platform_runtime PUBLIC dcp_platform_core dcp::brpc dcp_data_runtime
     PRIVATE dcp::log dcp::identity SQLite::SQLite3 nlohmann_json::nlohmann_json)
 
 add_library(dcp_platform_rpc STATIC
@@ -30,6 +30,6 @@ target_link_libraries(dcp_platform_rpc PUBLIC dcp_platform_core dcp_protocol_nod
 
 add_library(dcp_platform_app STATIC app/PlatformApp.cpp app/PlatformConfig.cpp)
 target_link_libraries(dcp_platform_app PUBLIC dcp_platform_core
-    PRIVATE dcp_platform_runtime dcp_platform_rpc dcp_task_client dcp_execution_control_client dcp::brpc dcp::config dcp::identity dcp::net dcp::log)
+    PRIVATE dcp_platform_runtime dcp_platform_rpc dcp_task_client dcp_execution_control_client dcp_data_rpc dcp::brpc dcp::config dcp::identity dcp::net dcp::log)
 add_executable(dcp_platform app/PlatformMain.cpp)
 target_link_libraries(dcp_platform PRIVATE dcp_platform_app dcp::config dcp::log dcp::brpc)

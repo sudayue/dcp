@@ -46,7 +46,7 @@ public:
         if (fail) {
             return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "模拟执行失败");
         }
-        return ExecutionOutcome::Succeeded(arrayResult ? "[]" : R"({"echo":)" + request.input.data + "}");
+        return ExecutionOutcome::Succeeded(arrayResult ? "[]" : R"({"echo":)" + request.input.InlineData() + "}");
     }
 
     void Block()

@@ -10,11 +10,24 @@ message ExecutionTarget {
     string operation = 4;
 }
 
+message DataReference {
+    string node_instance_id = 1;
+    string producer_instance_id = 2;
+    string object_id = 3;
+    string schema_id = 4;
+    uint32 schema_version = 5;
+    dcp.common.v4.PayloadEncoding encoding = 6;
+    uint64 length = 7;
+    string sha256 = 8;
+}
 message ExecutionPayload {
     string schema_id = 1;
     uint32 schema_version = 2;
     dcp.common.v4.PayloadEncoding encoding = 3;
-    bytes data = 4;
+    oneof body {
+        bytes data = 4;
+        DataReference data_ref = 5;
+    }
 }
 
 message TaskScope {

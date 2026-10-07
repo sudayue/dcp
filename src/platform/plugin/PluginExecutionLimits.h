@@ -11,6 +11,7 @@
 
 namespace dcp::plugin {
 class ExecutionExitLease;
+class RuntimeAdmissionLease;
 
 /** @brief 实例上限；maxRunning 为正，maxQueued 为 0 表示不排队。 */
 struct PluginExecutionLimits
@@ -31,6 +32,8 @@ struct PluginExecutionBudget
     std::function<bool()> stopRequested = {};
     /// 真实请求资源之后才析构的退出租约；没有scope的独立消费者正常缺失。
     std::shared_ptr<ExecutionExitLease> executionLease{};
+    /// RPC直取输入时先预留拥有字节，Runtime以零输入的会话准入接管，避免重复计费。
+    std::shared_ptr<RuntimeAdmissionLease> preparedInputLease{};
 };
 
 }  // namespace dcp::plugin

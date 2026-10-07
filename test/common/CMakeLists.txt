@@ -1,6 +1,14 @@
 # Common 模块测试构建配置
 # 测试通用模块：协议和 YAML 基础读取
 
+dcp_add_gtest(dcp_common_producer_data_store_test
+    SOURCES unit/ProducerDataStoreTest.cpp
+    LIBS dcp_data_runtime dcp::identity)
+
+dcp_add_gtest(dcp_common_data_rpc_test
+    SOURCES integration/DataRpcTest.cpp
+    LIBS dcp_data_rpc dcp::identity dcp::brpc)
+
 dcp_add_gtest(dcp_common_execution_v4_codec_test
     SOURCES unit/ExecutionV4CodecTest.cpp
     LIBS dcp_execution_v4_codec dcp::identity

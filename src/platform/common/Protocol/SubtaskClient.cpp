@@ -301,7 +301,7 @@ std::optional<ExecutionOutcome> SubtaskClient::AuthorizeExecution(ExecutionInvoc
         m_state->destination == TaskRpcDestination::kLocalNode ? scope.nodeInstanceId : scope.controlInstanceId;
     const auto call = std::make_shared<State::Authorization>();
     call->permit.state = m_state;
-    call->request.set_input_bytes(invocation.request.input.data.size());
+    call->request.set_input_bytes(invocation.request.input.ByteSize());
     protocol::v4::WriteInvocation(std::move(metadata), expected, call->request.mutable_metadata());
     call->controller.set_timeout_ms(
         static_cast<int>(std::min(invocation.remainingTimeoutMs, static_cast<std::uint64_t>(m_state->timeoutMs)))

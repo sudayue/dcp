@@ -187,6 +187,7 @@ TEST_F(TaskCoordinatorTest, RootCompletionRetainsRecordsUntilExecutionAndCallbac
     m_issued[0].done = {};
     EXPECT_EQ(m_tasks->Snapshot().rootTrees, 0U);
     EXPECT_EQ(m_tasks->Snapshot().taskRecords, 0U);
+    EXPECT_TRUE(m_tasks->WaitDrained(0ms));
 }
 
 TEST_F(TaskCoordinatorTest, UnknownExecutionKeepsGlobalRecordAdmissionClosed)
@@ -208,6 +209,7 @@ TEST_F(TaskCoordinatorTest, UnknownExecutionKeepsGlobalRecordAdmissionClosed)
         ExecutionOutcome::Failed(execution_contract::ExecutionCode::kTimeout, "执行尚未退出", {}, std::nullopt, true)
     );
     completion = {};
+    EXPECT_FALSE(m_tasks->WaitDrained(1ms));
     auto next = Invocation("workflow");
     auto rejected = m_tasks->AdmitRoot(GenerateUuidV4(), next, JobTimePoint::clock::now() + 120s);
     if (!rejected) {

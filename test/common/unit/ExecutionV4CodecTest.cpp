@@ -124,5 +124,49 @@ TEST(ExecutionV4CodecTest, ScopeRoundTripAndParentShapeValidation)
     EXPECT_FALSE(protocol::v4::ReadInvocation(encoded, 1024, error));
 }
 
+TEST(ExecutionV4CodecTest, DataReferenceChargesRealBytesAndIsMutuallyExclusiveWithInline)
+{
+    const data::DataReference reference{
+        GenerateUuidV4(),
+        GenerateUuidV4(),
+        GenerateUuidV4(),
+        "test.input",
+        1,
+        execution_contract::PayloadEncoding::kJson,
+        data::kInlineBytes + 7,
+        std::string(64, 'a')
+    };
+    const execution_contract::ExecutionPayload payload{
+        "test.input", 1, execution_contract::PayloadEncoding::kJson, reference
+    };
+    execution::v4::ExecutionPayload wire;
+    protocol::v4::WritePayload(payload, &wire);
+    EXPECT_TRUE(wire.has_data_ref());
+    EXPECT_FALSE(wire.has_data());
+    std::string error;
+    EXPECT_FALSE(protocol::v4::ReadPayload(wire, data::kInlineBytes, error));
+    const auto decoded = protocol::v4::ReadPayload(wire, reference.length, error);
+    ASSERT_TRUE(decoded) << error;
+    if (!decoded) {
+        return;
+    }
+    EXPECT_EQ(decoded->ByteSize(), reference.length);
+    EXPECT_FALSE(decoded->IsInline());
+    wire.mutable_data_ref()->set_schema_version(2);
+    EXPECT_FALSE(protocol::v4::ReadPayload(wire, reference.length, error));
+    protocol::v4::WritePayload(payload, &wire);
+    wire.mutable_data_ref()->set_sha256("不完整摘要");
+    EXPECT_FALSE(protocol::v4::ReadPayload(wire, reference.length, error));
+    wire.set_data("abc");
+    EXPECT_FALSE(wire.has_data_ref());
+    EXPECT_TRUE(wire.has_data());
+    const auto inlined = protocol::v4::ReadPayload(wire, 3, error);
+    ASSERT_TRUE(inlined);
+    if (!inlined) {
+        return;
+    }
+    EXPECT_EQ(inlined->InlineData(), "abc");
+}
+
 }  // namespace
 }  // namespace dcp

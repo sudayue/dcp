@@ -52,6 +52,10 @@ public:
     ) const;
     std::vector<PluginDescriptor> ListPluginDescriptors(WorkerServiceTimePoint now) const;
     std::vector<PluginDescriptor> ListPublicPluginDescriptors(WorkerServiceTimePoint now) const;
+    /** @brief 按节点与生产者UUID解析当前已验证报告，不预留执行容量。 */
+    std::optional<std::string> ResolveDataProducer(
+        const std::string& nodeInstanceId, const std::string& producerInstanceId, WorkerServiceTimePoint now
+    ) const;
     void Release(const WorkerLease& lease) noexcept;
     std::optional<WorkerSession> InvalidateSession(const WorkerDispatchTarget& target);
     std::vector<WorkerSession> ExpireSessions(WorkerServiceTimePoint now);

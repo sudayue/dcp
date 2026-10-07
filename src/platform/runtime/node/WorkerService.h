@@ -85,6 +85,9 @@ public:
     /** @brief 聚合在线 Worker 的精确发布，按发布标识去重并稳定排序。 */
     std::vector<PluginDescriptor> ListPluginDescriptors() const;
     std::vector<PluginDescriptor> ListPublicPluginDescriptors() const;
+    std::optional<std::string> ResolveDataProducer(
+        const std::string& nodeInstanceId, const std::string& producerInstanceId
+    ) const;
 
     // ==================== 会话失效 ====================
 

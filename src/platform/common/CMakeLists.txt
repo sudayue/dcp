@@ -13,6 +13,12 @@ add_library(dcp::execution_contract ALIAS dcp_plugin_identity)
 add_library(dcp::plugin_identity ALIAS dcp_plugin_identity)
 target_include_directories(dcp_plugin_identity PUBLIC ${PROJECT_SOURCE_DIR}/src/platform ${CMAKE_CURRENT_SOURCE_DIR})
 
+add_library(dcp_data_core STATIC Data/core/DataReference.cpp)
+target_link_libraries(dcp_data_core PUBLIC dcp::execution_contract PRIVATE dcp::identity)
+add_library(dcp_data_runtime STATIC Data/runtime/BlobStore.cpp Data/runtime/DataDigest.cpp
+    Data/runtime/ProducerDataStore.cpp)
+target_link_libraries(dcp_data_runtime PUBLIC dcp_data_core PRIVATE dcp::identity dcp::log OpenSSL::Crypto)
+
 # ========== Proto 编译模板 ==========
 #
 # dcp_compile_proto: 为单个 .proto 文件生成 .pb.cc/.pb.h 并设置变量供后续引用。
@@ -91,9 +97,21 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     set_source_files_properties(${DCP_common_v4_PROTO_SRCS} ${DCP_execution_v4_PROTO_SRCS}
         PROPERTIES COMPILE_OPTIONS "-Wno-error")
 endif()
+dcp_compile_proto(data_v4 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/data_v4.proto"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/execution_v4.proto")
+add_library(dcp_protocol_data_v4 STATIC ${DCP_data_v4_PROTO_SRCS})
+target_link_libraries(dcp_protocol_data_v4 PUBLIC dcp_protocol_common_v4)
+set_target_properties(dcp_protocol_data_v4 PROPERTIES CXX_CLANG_TIDY "")
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(${DCP_data_v4_PROTO_SRCS} PROPERTIES COMPILE_OPTIONS "-Wno-error")
+endif()
 add_library(dcp_execution_v4_codec STATIC Protocol/ExecutionV4Codec.cpp)
-target_link_libraries(dcp_execution_v4_codec PUBLIC dcp::execution_contract dcp_protocol_common_v4
+target_link_libraries(dcp_execution_v4_codec PUBLIC dcp::execution_contract dcp_protocol_common_v4 dcp_data_core
     PRIVATE dcp::identity dcp::net)
+
+add_library(dcp_data_rpc STATIC Data/rpc/DataRpc.cpp Data/rpc/DataClient.cpp)
+target_link_libraries(dcp_data_rpc PUBLIC dcp_data_runtime dcp_protocol_data_v4
+    PRIVATE dcp_execution_v4_codec dcp::brpc dcp::identity dcp::net dcp::log)
 
 # 生产节点与插件只注册 v4 服务；v3 codec 暂作为迁移对照消费者保留。
 dcp_compile_proto(node_control_v4 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Node/node_control_v4.proto"
