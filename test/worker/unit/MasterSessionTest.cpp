@@ -59,6 +59,7 @@ public:
         m_lastCapacity = request->capacity();
         response->set_protocol_version(m_responseVersion);
         response->set_success(m_acceptRegister);
+        response->set_control_instance_id("11111111-1111-4111-8111-111111111111");
         response->set_message(m_acceptRegister ? "ok" : "拒绝注册");
     }
 

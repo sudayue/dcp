@@ -32,9 +32,12 @@ bool ValidateSession(
 }
 }  // namespace
 
-MasterControlRpc::MasterControlRpc(WorkerService& workerService, WorkerProbeFunction probeWorker)
+MasterControlRpc::MasterControlRpc(
+    WorkerService& workerService, WorkerProbeFunction probeWorker, std::string controlInstanceId
+)
     : m_workerService(workerService)
     , m_registration(workerService, std::move(probeWorker))
+    , m_controlInstanceId(controlInstanceId.empty() ? GenerateUuidV4() : std::move(controlInstanceId))
 {
 }
 
@@ -44,6 +47,7 @@ void MasterControlRpc::RegisterWorker(
 {
     response->set_protocol_version(protocol::v4::kExecutionProtocolVersion);
     response->set_success(false);
+    response->set_control_instance_id(m_controlInstanceId);
     std::string error;
     if (!ValidateSession(request.protocol_version(), request.endpoint(), request.instance_id(), error) ||
         request.capacity() == 0) {

@@ -2,7 +2,7 @@
 
 ## 当前实现与验收边界
 
-正式 Compute 调用链为 HTTP v2、平台 RPC v4 和声场业务 protobuf v1。静态身份库 schema 6，
+正式 Compute/Workflow 调用链为 HTTP v3、平台 RPC v4 和声场业务 protobuf v1。静态身份库 schema 6，
 运维投影 schema 5。旧数值身份、Host/IPlugin、RPC v2 和重复执行入口已移除。
 当前声场实现、环境读取和 DCP 计算 SDK 已有实际消费者。平台交付已收敛为 platform，
 声学、Model 与临时 SDK 组件在后续业务迁移阶段切换。
@@ -22,14 +22,19 @@
 组合根直接装配 Job、节点目录、插件目录、TaskService 和 RPC/HTTP 适配器，
 不链接 MasterApp、WorkerApp 或 StandaloneApp。combined 的根任务通过本地 TaskService
 派发；分离角色仍通过节点 RPC 派发。两种形式、启动回滚和重启实例身份有实际集成测试。
-当前入口承接 HTTP v2/RPC v4 Compute 合同，安装、打包和启停入口已切换为 platform。
+当前入口承接 HTTP v3/RPC v4 Compute/Workflow 合同，v2 HTTP 路由已退出；安装、打包和启停入口已切换为 platform。
 
 正式组件已迁入 `core/runtime/rpc/app`，仅由 `dcp_platform_core/runtime/rpc/app` 编译。
 旧 MasterApp/WorkerApp/StandaloneApp 及三个程序入口已删除；正式调用者使用同一 PlatformApp。
 
 v4 值合同和 codec 独立生成，明确 Compute/Workflow、Public/Internal、完整发布与实例
 启用子集。TaskTree 维护一个根请求的冻结发布、完整作用域绑定、期限、深度和总任务上限；
-该核心不包含锁、线程或 protobuf。当前尚未接入正式网络派发，不能据此宣称任务树已端到端生效。
+该核心不包含锁、线程或 protobuf。Job 接纳时由 TaskCoordinator 冻结树；根/子共用执行端口，
+选择真实节点和插件后绑定 scope。Job 仍由唯一 Registry/Executor 管理，子调用绕过 HTTP 根队列。
+
+每个绑定保存自己的期限，孩子不得超过父绑定或根期限。根接纳时冻结本插件发布及控制配置中的
+精确跨插件依赖；未声明依赖、错误发布和不匹配 caller 被拒绝。HTTP 只发现已启用 Public，
+根提交也拒绝 Internal；Compute scope 不能派生孩子。
 
 正式注册、Probe 和节点报告已携带完整发布及实例启用子集，每个插件进程保留真实 UUID 与端点。
 控制目录在派发前预留准确节点和插件实例，Execute 固定目的插件 UUID；本地目录和响应回执
@@ -39,26 +44,38 @@ v4 值合同和 codec 独立生成，明确 Compute/Workflow、Public/Internal�
 Workflow 在 bthread 上执行，等待期间归还共享 activity，正常恢复前重新取得；Compute
 仍在 std::thread 执行，完成回调及捕获对象释放后才归还 activity。逻辑会话另有有界准入。
 根停止/期限在受控等待边界展开工作流栈，清理通道不依赖仍被非协作 Compute 占据的 activity。
-当前通过拥有型异步端口验证，并未接入正式 PluginHostApp 或插件间子任务 RPC。
+PluginHostApp 支持 Compute、Workflow 或混合处理器；注册前装配共享 admission/activity/停止事实
+及拥有型 SubtaskClient。普通 HTTP 客户端已贯通独立 Workflow/Compute 插件进程。
+
+节点发送 Execute 前登记本地 scope：combined 直接确认控制绑定，execution 经控制任务 RPC 确认。
+插件入口再向本机确认精确 scope/操作/request_id/schema/长度/预算，并领取一次执行权。
+scope 文本不是自证授权，同 scope 重送被拒绝。确认只传元数据和输入长度，不额外复制载荷；
+确认返回剩余期限并保守扣除往返耗时。控制、节点、插件 UUID 更换后旧授权不能复用。
+InvokeChild 先经本机验证当前 scope 和插件 token；combined 直接协调，execution 拥有代理到 control。
+业务 Execute/InvokeChild/执行确认均不重试、不发备用请求。
 
 集合 Call 使用 CallOptions 配置并发窗口和失败策略，与单次 Call 共用一个调用端口。
-WorkflowRuntime 的 maxRetainedInputBytes 同时约束根输入和集合输入，预留保持到集合及回调捕获
+混合实例只有一份 RuntimeAdmission，会话及 maxRetainedInputBytes 同时计入 Compute、Workflow 根输入和集合输入，预留保持到集合及回调捕获
 释放；单集合 maxCallInputBytes 不能替代全局预留。停止查询异常隔离；恢复排队时的根终止也须
 请求未收敛子调用取消并保留 executionMayContinue。输入排空不代表零字节子 RPC 的真实尾部已排空。
+类型化单次/集合 Call 的编解码在父 activity 内执行，结果保持原索引；集合解码失败可停止新派发。
+Compute 的独立 RunCleanup 覆盖预算/输入的析构尾部，成功 Stop 不能只看运行容器已空。
+宿主还独立关闭并排空 SubtaskClient，包括零字节调用；没有可安装的业务客户端 SDK 新依赖。
 
 声学完整请求、按引用传输、HTTP v3 取消/进度、运维投影升级及新组件包尚未实现。
 完整阶段与实际验证见 [实施记录](remediation/platform-4.0-functional.md)。
 
 ```text
-Client --HTTP v2--> Platform(control) --brpc v4--> Platform(execution) --brpc v4--> Plugin Process
+Client --HTTP v3--> Platform(control) --brpc v4--> Platform(execution) --brpc v4--> Plugin Process
 combined = 同进程控制与执行组件，本地 TaskService 直接派发；算法仍为独立进程
+Workflow(context.Call) --本机 Task RPC--> Platform --本地/节点执行--> Compute --> Workflow 汇总
 ```
 
-- Master 处理任务准入、单次选择、期限、终态和成功结果获取。
-- Worker 维护主动登记的插件实例，做反向 Probe、租约和有界异步转发。
-- 算法在独立 Plugin Process 中同步 Execute，Runtime 管理排队与真实执行生命周期。
+- Platform 控制能力处理根准入、任务树、选择、期限、终态和成功结果获取。
+- Platform 执行能力维护主动登记的插件实例，做反向 Probe、租约、scope 验证和有界转发。
+- 算法在独立 Plugin Process 中执行；Runtime 管理 Compute/Workflow 执行与真实资源寿命。
 - `dcp_model` 把既定外部 Model ABI 封装为统一执行器。来源字段不选择执行协议。
-- Worker 不扫描包、不解压包、不加载算法库，也不拉起插件进程。
+- Platform 不扫描包、不解压包、不加载算法库，也不拉起插件进程。
 
 ### 源码归属
 
@@ -256,7 +273,7 @@ Poll 只返回完整有效快照，由会话统一更新任务状态；成功后
 条数、字节、网格、射线、阵元与线程同时参与预算，多个独立极值不表示允许同时取最大。
 求解预算约束已列出的数值存储，不包括线程栈、分配器元数据及进程 RSS；SDK 的暂存、结果和协议额度各自独立。
 
-SDK 安装合同为 DcpAcoustic 3、libdcp_acoustic.so.3 与 DCP_ACOUSTIC_3；不兼容请求版本 2。HTTP v2 和声学 protobuf v1 不变。
+SDK 安装合同为 DcpAcoustic 3、libdcp_acoustic.so.3 与 DCP_ACOUSTIC_3；不兼容请求版本 2。HTTP v3 和声学 protobuf v1 不变。
 五类组件由 CMake install 定义：distributed、standalone、acoustic_tl、model、acoustic_sdk。
 具体插件保持不同程序名，共享运维入口按组件清单找到程序。
 安装以完整 prefix 为最终根，维护逐组件文件所有者；配置保留，更新模板写 `.new`。

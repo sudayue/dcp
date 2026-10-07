@@ -5,7 +5,7 @@
 SDK 3.0 为 `libdcp_acoustic.so.3`（符号版本 `DCP_ACOUSTIC_3`）、`include/dcp/acoustic/`、
 共享 `include/dcp/environment/DatasetSelection.h` 和 CMake 配置，加载到调用方进程。
 旧平铺请求及独立 mode 已删除，不提供兼容适配；版本 2 的 CMake 消费者查找会被拒绝。
-HTTP v2、声学 protobuf v1 和线格式枚举值保持不变。
+HTTP v3、声学 protobuf v1 和线格式枚举值保持不变。
 调用方读取本地环境数据并准备断面，所有 TL 求解通过 DCP 插件完成；首期没有本地求解开关。
 默认实现标识 `dcp.acoustic_tl`，操作 `acoustic.tl.section`；Builtin/External 不改变调用协议。
 
@@ -118,7 +118,7 @@ ClientOptions 默认 pluginId 为 dcp.acoustic_tl。需要固定发布时给出�
 插件线程和阵元会扩大工作内存；独立的最大网格/最大射线/最大阵元通过不表示这些值可以同时组合。
 各层可能更严格，最终以兼容的在线容量配置和本次预算同时满足为准。
 
-内部使用 HTTP v2 Job：提交返回 202，状态与业务结果分别获取。
+内部使用 HTTP v3 Job：提交返回 202，状态与业务结果分别获取。
 输出在接纳前预留，成功文件在完成发布后开始计算 TTL，容量不足拒绝新 Job，不提前淘汰有效成功结果。
 SDK 及时下载并返回自有内存，Calculate 返回成功后无需依赖远端 TTL。
 TlSection.warnings 返回本断面的实际修正，包括声速尾部填补、二维插值/阵列相干模式调整，

@@ -61,6 +61,34 @@ ExecutionOutcome CallExpired(bool executionMayContinue)
 
 struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
 {
+    /** @brief 本 Runtime 的请求析构尾部；独立于混合实例共享额度，不反向拥有 Runtime。 */
+    struct RunTails
+    {
+        std::mutex mutex;
+        std::condition_variable condition;
+        std::size_t live = 0;
+    };
+    class RunCleanup
+    {
+    public:
+        explicit RunCleanup(std::shared_ptr<RunTails> state)
+            : m_state(std::move(state))
+        {
+            std::lock_guard<std::mutex> lock(m_state->mutex);
+            ++m_state->live;
+        }
+        ~RunCleanup()
+        {
+            std::lock_guard<std::mutex> lock(m_state->mutex);
+            --m_state->live;
+            m_state->condition.notify_all();
+        }
+        RunCleanup(const RunCleanup&) = delete;
+        RunCleanup& operator=(const RunCleanup&) = delete;
+
+    private:
+        std::shared_ptr<RunTails> m_state;
+    };
     /** @brief 单次执行状态；所有可变状态由 Runtime 的 mutex 保护，不拥有线程或锁。
      * 完成权可先于算法返回交付；running 仍持有对象，直到执行和回调尾部全部退出。
      */
@@ -73,8 +101,11 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
             kCallExpired,
             kWatchdogExpired
         };
-        Run(ExecutionRequest request, PluginExecutionBudget budget, ExecutionDone done)
-            : m_request(std::move(request))
+        Run(ExecutionRequest request, PluginExecutionBudget budget, ExecutionDone done,
+            std::shared_ptr<RuntimeAdmissionLease> admissionLease, std::shared_ptr<RunTails> tails)
+            : m_cleanup(std::move(tails))
+            , m_admissionLease(std::move(admissionLease))
+            , m_request(std::move(request))
             , m_done(std::move(done))
             , m_budget(std::move(budget))
         {
@@ -137,6 +168,9 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
         }
 
     private:
+        RunCleanup m_cleanup;
+        // 最后析构，预算/完成捕获及请求释放都包含在实例额度寿命内。
+        std::shared_ptr<RuntimeAdmissionLease> m_admissionLease;
         ExecutionRequest m_request;
         ExecutionDone m_done;
         PluginExecutionBudget m_budget;
@@ -165,6 +199,12 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
         }
         if (!options.activity) {
             options.activity = std::make_shared<RuntimeActivity>(options.maxRunning);
+        }
+        if (!options.admission) {
+            options.admission = std::make_shared<RuntimeAdmission>(
+                options.maxRunning + options.maxQueued,
+                options.maxRunning * options.maxPayloadBytes + options.maxQueuedBytes
+            );
         }
     }
 
@@ -228,7 +268,17 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
                 return;
             }
             budget.maxResultBytes = std::min(options.maxResultBytes, budget.maxResultBytes);
-            run = std::make_shared<Run>(std::move(request), std::move(budget), std::move(done));
+            auto admissionLease = options.admission->AcquireSession(request.input.data.size());
+            if (!admissionLease) {
+                Deliver(
+                    std::move(done),
+                    ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "插件实例共享准入容量已满或已关闭")
+                );
+                return;
+            }
+            run = std::make_shared<Run>(
+                std::move(request), std::move(budget), std::move(done), std::move(admissionLease), runTails
+            );
             bool launch = false;
             bool accepted = false;
             {
@@ -551,6 +601,7 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
 
     void RequestStop()
     {
+        options.admission->Close();
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (state == PluginRuntimeState::kStopped || state == PluginRuntimeState::kStopping) {
@@ -588,6 +639,16 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
             })) {
             return false;
         }
+        lock.unlock();
+        {
+            std::unique_lock<std::mutex> tailLock(runTails->mutex);
+            if (!runTails->condition.wait_until(tailLock, options.shutdown->Deadline(), [this] {
+                    return runTails->live == 0;
+                })) {
+                return false;
+            }
+        }
+        lock.lock();
         state = PluginRuntimeState::kStopped;
         condition.notify_all();
         lock.unlock();
@@ -601,6 +662,7 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
     }
 
     std::unique_ptr<PluginExecutor> executor;
+    std::shared_ptr<RunTails> runTails = std::make_shared<RunTails>();
     PluginRuntimeOptions options;
     mutable std::mutex mutex;
     std::condition_variable condition;

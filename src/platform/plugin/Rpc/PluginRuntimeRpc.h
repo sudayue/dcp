@@ -6,12 +6,14 @@
 
 #include <string>
 
+#include "common/Execution/ChildInvocation.h"
 #include "common/Plugin/PluginDescriptor.h"
 #include "plugin_runtime_v4.pb.h"
 
 namespace dcp::plugin {
 
 class PluginRuntime;
+class WorkflowRuntime;
 
 /** @brief 固定描述与实例只在装配时提供；业务解析由同步执行器负责。 */
 class PluginRuntimeRpc final : public v4::PluginRuntimeService
@@ -21,6 +23,12 @@ public:
     PluginRuntimeRpc(
         PluginRuntime& runtime, PluginDescriptor descriptor, std::string instanceName,
         std::optional<PluginInstancePolicy> policy = std::nullopt
+    );
+    /** @brief 混合宿主共用实例身份和准入；两个 Runtime 的寿命均覆盖 RPC 尾部。 */
+    PluginRuntimeRpc(
+        PluginRuntime* compute, WorkflowRuntime* workflow, PluginDescriptor descriptor, std::string instanceId,
+        std::string instanceName, PluginInstancePolicy policy,
+        execution_contract::TaskExecutionAuthorizer authorize = {}
     );
 
     void Probe(
@@ -33,9 +41,12 @@ public:
     ) override;
 
 private:
-    PluginRuntime& m_runtime;
+    PluginRuntime* m_runtime;
+    WorkflowRuntime* m_workflow;
+    std::string m_instanceId;
     std::string m_instanceName;
     PluginAdvertisement m_advertisement;
+    execution_contract::TaskExecutionAuthorizer m_authorize;
 };
 
 }  // namespace dcp::plugin

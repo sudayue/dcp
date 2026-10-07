@@ -14,6 +14,7 @@
 
 #include "PluginShutdown.h"
 #include "RuntimeActivity.h"
+#include "RuntimeAdmission.h"
 #include "common/Execution/ExecutionContract.h"
 #include "plugin/PluginExecutionLimits.h"
 #include "plugin/PluginExecutor.h"
@@ -51,6 +52,7 @@ struct PluginRuntimeOptions : PluginExecutionLimits
     std::shared_ptr<PluginShutdown> shutdown = std::make_shared<PluginShutdown>();
     /// 与 Workflow 共用；未装配时创建本实例自己的 maxRunning 容量。
     std::shared_ptr<RuntimeActivity> activity;
+    std::shared_ptr<RuntimeAdmission> admission;
 };
 
 /** @brief 拥有排队输入、实际执行和完成责任；超时回包不释放真实执行槽 */

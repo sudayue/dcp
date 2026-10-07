@@ -1,0 +1,345 @@
+#include "SubtaskClient.h"
+
+#include <algorithm>
+#include <condition_variable>
+#include <map>
+#include <mutex>
+#include <stdexcept>
+#include <utility>
+
+#include <brpc/channel.h>
+#include <brpc/controller.h>
+
+#include "ExecutionV4Codec.h"
+#include "Identity/Uuid.h"
+#include "Log/Log.h"
+#include "Net/Endpoint.h"
+#include "task_v4.pb.h"
+
+namespace dcp {
+namespace {
+using execution_contract::ChildDone;
+using execution_contract::ChildOutcome;
+using execution_contract::ExecutionCode;
+using execution_contract::ExecutionInvocation;
+using execution_contract::ExecutionOutcome;
+
+void Deliver(ChildDone done, ChildOutcome outcome) noexcept
+{
+    try {
+        done(std::move(outcome));
+    } catch (...) {
+        ERRLOG("子调用 RPC 完成通知异常");
+    }
+}
+}  // namespace
+
+struct SubtaskClient::State
+{
+    struct Call;
+    struct Permit
+    {
+        std::shared_ptr<State> state;
+        std::uint64_t key = 0;
+        ~Permit()
+        {
+            if (key != 0) {
+                std::lock_guard<std::mutex> lock(state->mutex);
+                state->calls.erase(key);
+                state->condition.notify_all();
+            }
+        }
+    };
+
+    struct Call
+    {
+        // Permit 最后析构：请求、控制器、回调和响应释放后才证明传输尾部排空。
+        Permit permit;
+        execution::v4::ExecuteRequest request;
+        task::v4::InvokeChildResponse response;
+        brpc::Controller controller;
+        brpc::CallId callId{};
+        PluginSelection selection;
+        std::size_t maxResultBytes = 0;
+        ChildDone done;
+
+        void Complete() noexcept
+        {
+            try {
+                if (controller.Failed()) {
+                    Deliver(
+                        std::move(done), {ExecutionOutcome::Failed(
+                                             ExecutionCode::kTransportFailure,
+                                             "子调用 RPC 失败：" + controller.ErrorText(), {}, std::nullopt, true
+                                         )}
+                    );
+                    return;
+                }
+                PluginDescriptor descriptor;
+                PayloadSchema output;
+                std::string error;
+                if (response.execution().has_result()) {
+                    auto selected = protocol::v4::ReadDescriptor(response.selected_plugin(), error);
+                    if (!selected || !MatchesPlugin(*selected, selection) ||
+                        !IsValidUuid(response.selected_plugin_instance_id())) {
+                        Deliver(
+                            std::move(done), {ExecutionOutcome::Failed(
+                                                 ExecutionCode::kInstanceMismatch, "子调用返回无效固定合同：" + error,
+                                                 {}, std::nullopt, true
+                                             )}
+                        );
+                        return;
+                    }
+                    output = FindPluginOperation(*selected, selection.operation)->output;
+                    descriptor = std::move(*selected);
+                }
+                auto outcome = protocol::v4::ReadOutcome(
+                    std::move(*response.mutable_execution()), request.request_id(), selection, output, maxResultBytes
+                );
+                const auto instanceId = response.selected_plugin_instance_id();
+                const auto& receipt = outcome.Receipt();
+                if (outcome.IsSucceeded() && (!receipt || receipt->pluginInstanceId != instanceId)) {
+                    outcome = ExecutionOutcome::Failed(
+                        ExecutionCode::kInstanceMismatch, "子调用实际回执与固定实例不符", {}, std::nullopt, true
+                    );
+                }
+                Deliver(std::move(done), {std::move(outcome), std::move(descriptor), instanceId});
+            } catch (...) {
+                if (done) {
+                    Deliver(
+                        std::move(done), {ExecutionOutcome::Failed(
+                                             ExecutionCode::kInternal, "子调用响应转换异常", {}, std::nullopt, true
+                                         )}
+                    );
+                }
+            }
+        }
+    };
+
+    struct Authorization
+    {
+        Permit permit;
+        task::v4::AuthorizeExecutionRequest request;
+        task::v4::AuthorizeExecutionResponse response;
+        brpc::Controller controller;
+    };
+
+    bool Track(Permit& permit, brpc::CallId callId)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (closed) {
+            return false;
+        }
+        const auto key = ++sequence;
+        calls.emplace(key, callId);
+        permit.key = key;
+        return true;
+    }
+
+    State(const std::string& endpoint, TaskRpcDestination selectedDestination, int timeout)
+        : destination(selectedDestination)
+        , timeoutMs(timeout)
+    {
+        net::RequireFixed("子调用 endpoint", endpoint);
+        if (timeoutMs <= 0) {
+            throw std::invalid_argument("子调用超时必须大于零");
+        }
+        brpc::ChannelOptions options;
+        options.protocol = "baidu_std";
+        options.connect_timeout_ms = std::min(timeoutMs, 3000);
+        options.timeout_ms = timeoutMs;
+        options.max_retry = 0;
+        options.backup_request_ms = -1;
+        if (channel.Init(endpoint.c_str(), &options) != 0) {
+            throw std::runtime_error("无法初始化子调用 Channel");
+        }
+    }
+
+    TaskRpcDestination destination;
+    int timeoutMs;
+    brpc::Channel channel;
+    std::mutex mutex;
+    std::condition_variable condition;
+    // CallId 自带代次；Close 不借用 Controller，已退出旧调用的取消不会落到新调用。
+    std::map<std::uint64_t, brpc::CallId> calls;
+    std::uint64_t sequence = 0;
+    bool closed = false;
+};
+
+SubtaskClient::SubtaskClient(std::string endpoint, TaskRpcDestination destination, int timeoutMs)
+    : m_state(std::make_shared<State>(endpoint, destination, timeoutMs))
+{
+}
+
+SubtaskClient::~SubtaskClient()
+{
+    Close();
+}
+
+std::function<void()> SubtaskClient::InvokeAsync(
+    ExecutionInvocation invocation, std::chrono::steady_clock::time_point deadline, ChildDone done
+)
+{
+    if (!done) {
+        throw std::invalid_argument("子调用完成函数不得为空");
+    }
+    struct Completion final : google::protobuf::Closure
+    {
+        explicit Completion(std::shared_ptr<State::Call> value)
+            : call(std::move(value))
+        {
+        }
+        void Run() override
+        {
+            const std::unique_ptr<Completion> self(this);
+            call->Complete();
+        }
+        std::shared_ptr<State::Call> call;
+    };
+
+    std::shared_ptr<State::Call> call;
+    std::unique_ptr<Completion> completion;
+    try {
+        if (!invocation.callerScope || invocation.request.scope || !invocation.expectedPluginInstanceId.empty()) {
+            Deliver(
+                std::move(done), {ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "子调用缺少唯一父作用域")}
+            );
+            return {};
+        }
+        const auto remaining =
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+        if (remaining.count() <= 0) {
+            Deliver(std::move(done), {ExecutionOutcome::Failed(ExecutionCode::kTimeout, "子调用发起前期限已到")});
+            return {};
+        }
+        const auto timeout = std::min(remaining.count(), static_cast<std::int64_t>(m_state->timeoutMs));
+        const auto& scope = *invocation.callerScope;
+        const auto expected =
+            m_state->destination == TaskRpcDestination::kLocalNode ? scope.nodeInstanceId : scope.controlInstanceId;
+        call = std::make_shared<State::Call>();
+        call->permit.state = m_state;
+        call->selection = execution_contract::MakePluginSelection(invocation);
+        call->maxResultBytes = invocation.maxResultBytes;
+        invocation.remainingTimeoutMs = static_cast<std::uint64_t>(timeout);
+        protocol::v4::WriteInvocation(std::move(invocation), expected, &call->request);
+        call->controller.set_timeout_ms(static_cast<int>(timeout));
+        call->controller.set_max_retry(0);
+        call->callId = call->controller.call_id();
+        completion = std::make_unique<Completion>(call);
+        if (!m_state->Track(call->permit, call->callId)) {
+            Deliver(std::move(done), {ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "子调用客户端已关闭")});
+            return {};
+        }
+        call->done = std::move(done);
+    } catch (const std::exception& error) {
+        Deliver(
+            std::move(done),
+            {ExecutionOutcome::Failed(ExecutionCode::kInternal, "子调用发起准备失败：" + std::string(error.what()))}
+        );
+        return {};
+    }
+    // 局部 call 与完成闭包共同持有资源，覆盖内联回调后的发起尾部。
+    if (m_state->destination == TaskRpcDestination::kLocalNode) {
+        task::v4::TaskInvocationService_Stub stub(&m_state->channel);
+        stub.InvokeChild(&call->controller, &call->request, &call->response, completion.release());
+    } else {
+        task::v4::TaskControlService_Stub stub(&m_state->channel);
+        stub.InvokeChild(&call->controller, &call->request, &call->response, completion.release());
+    }
+    return [weak = std::weak_ptr<State::Call>(call)] {
+        if (const auto current = weak.lock()) {
+            brpc::StartCancel(current->callId);
+        }
+    };
+}
+
+void SubtaskClient::Close()
+{
+    std::vector<brpc::CallId> calls;
+    {
+        std::lock_guard<std::mutex> lock(m_state->mutex);
+        m_state->closed = true;
+        for (const auto& [id, callId] : m_state->calls) {
+            (void)id;
+            calls.push_back(callId);
+        }
+    }
+    for (const auto callId : calls) {
+        brpc::StartCancel(callId);
+    }
+}
+
+std::optional<ExecutionOutcome> SubtaskClient::AuthorizeExecution(ExecutionInvocation& invocation)
+{
+    const auto startedAt = std::chrono::steady_clock::now();
+    if (!invocation.request.scope || invocation.callerScope) {
+        return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行确认缺少唯一 scope");
+    }
+    const auto& scope = *invocation.request.scope;
+    ExecutionInvocation metadata;
+    metadata.target = invocation.target;
+    metadata.request.requestId = invocation.request.requestId;
+    metadata.request.operation = invocation.request.operation;
+    metadata.request.input = {
+        invocation.request.input.schemaId, invocation.request.input.schemaVersion, invocation.request.input.encoding, {}
+    };
+    metadata.request.scope = scope;
+    metadata.remainingTimeoutMs = invocation.remainingTimeoutMs;
+    metadata.maxResultBytes = invocation.maxResultBytes;
+    metadata.expectedPluginInstanceId = invocation.expectedPluginInstanceId;
+    const auto expected =
+        m_state->destination == TaskRpcDestination::kLocalNode ? scope.nodeInstanceId : scope.controlInstanceId;
+    const auto call = std::make_shared<State::Authorization>();
+    call->permit.state = m_state;
+    call->request.set_input_bytes(invocation.request.input.data.size());
+    protocol::v4::WriteInvocation(std::move(metadata), expected, call->request.mutable_metadata());
+    call->controller.set_timeout_ms(
+        static_cast<int>(std::min(invocation.remainingTimeoutMs, static_cast<std::uint64_t>(m_state->timeoutMs)))
+    );
+    call->controller.set_max_retry(0);
+    if (!m_state->Track(call->permit, call->controller.call_id())) {
+        return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "执行确认客户端已关闭");
+    }
+    if (m_state->destination == TaskRpcDestination::kLocalNode) {
+        task::v4::TaskInvocationService_Stub stub(&m_state->channel);
+        stub.AuthorizeExecution(&call->controller, &call->request, &call->response, nullptr);
+    } else {
+        task::v4::TaskControlService_Stub stub(&m_state->channel);
+        stub.AuthorizeExecution(&call->controller, &call->request, &call->response, nullptr);
+    }
+    if (call->controller.Failed()) {
+        return ExecutionOutcome::Failed(
+            ExecutionCode::kTransportFailure, "执行确认 RPC 失败：" + call->controller.ErrorText()
+        );
+    }
+    if (call->response.protocol_version() != protocol::v4::kExecutionProtocolVersion ||
+        call->response.authorized() == call->response.has_error()) {
+        return ExecutionOutcome::Failed(ExecutionCode::kInternal, "执行确认响应协议或互斥结果非法");
+    }
+    if (call->response.authorized()) {
+        const auto elapsed =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - startedAt).count();
+        const auto allowed = std::min(invocation.remainingTimeoutMs, call->response.remaining_timeout_ms());
+        if (allowed <= static_cast<std::uint64_t>(elapsed)) {
+            return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "执行确认返回前绑定期限已到");
+        }
+        // 无跨机器时钟假设；保守扣除本次确认往返，不能把返回的剩余值刷新为新期限。
+        invocation.remainingTimeoutMs = allowed - static_cast<std::uint64_t>(elapsed);
+        return std::nullopt;
+    }
+    execution::v4::ExecuteResponse failed;
+    failed.set_protocol_version(protocol::v4::kExecutionProtocolVersion);
+    failed.set_request_id(invocation.request.requestId);
+    *failed.mutable_error() = call->response.error();
+    return protocol::v4::ReadOutcome(
+        std::move(failed), invocation.request.requestId, execution_contract::MakePluginSelection(invocation), {},
+        invocation.maxResultBytes
+    );
+}
+
+bool SubtaskClient::WaitDrained(std::chrono::milliseconds timeout)
+{
+    std::unique_lock<std::mutex> lock(m_state->mutex);
+    return m_state->condition.wait_for(lock, timeout, [this] { return m_state->calls.empty(); });
+}
+}  // namespace dcp

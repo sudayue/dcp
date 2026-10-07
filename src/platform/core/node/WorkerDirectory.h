@@ -51,6 +51,7 @@ public:
         const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, WorkerServiceTimePoint now
     ) const;
     std::vector<PluginDescriptor> ListPluginDescriptors(WorkerServiceTimePoint now) const;
+    std::vector<PluginDescriptor> ListPublicPluginDescriptors(WorkerServiceTimePoint now) const;
     void Release(const WorkerLease& lease) noexcept;
     std::optional<WorkerSession> InvalidateSession(const WorkerDispatchTarget& target);
     std::vector<WorkerSession> ExpireSessions(WorkerServiceTimePoint now);
@@ -58,8 +59,10 @@ public:
     std::vector<WorkerProjection> CaptureProjection() const;
     std::size_t WorkerCount() const;
     bool HasWorker(const std::string& endpoint) const;
+    bool IsCurrent(const WorkerSession& session, WorkerServiceTimePoint now) const;
 
 private:
+    std::vector<PluginDescriptor> ListDescriptors(WorkerServiceTimePoint now, bool publicOnly) const;
     struct WorkerState
     {
         std::string instanceId;

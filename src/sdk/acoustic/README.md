@@ -1,6 +1,6 @@
 # acoustic SDK 实现
 
-SDK 3.0 只协调一次完整计算：公开请求适配、按业务计划展开任务、调用准备、提交 HTTP v2 Job、窗口与期限、回执槽位、失败收敛和公开结果装配。
+SDK 3.0 只协调一次完整计算：公开请求适配、按业务计划展开任务、调用准备、提交 HTTP v3 Job、窗口与期限、回执槽位、失败收敛和公开结果装配。
 公开消费者包含 `dcp/acoustic/AcousticClient.h`，使用 `find_package(DcpAcoustic 3 REQUIRED)` 和 `dcp::acoustic`。
 公开纯值头及共享 DatasetSelection 随 SDK 安装，Reader、协议和求解器内部头不安装。详见 [SDK 手册](../../../docs/acoustic-sdk.md)。
 

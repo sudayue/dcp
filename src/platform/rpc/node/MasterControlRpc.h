@@ -22,7 +22,7 @@ class WorkerService;
 class MasterControlRpc final : public dcp::node::v4::NodeControlService
 {
 public:
-    MasterControlRpc(WorkerService& workerService, WorkerProbeFunction probeWorker);
+    MasterControlRpc(WorkerService& workerService, WorkerProbeFunction probeWorker, std::string controlInstanceId = {});
 
     void RegisterWorker(
         google::protobuf::RpcController* controller, const dcp::node::v4::RegisterWorkerRequest* request,
@@ -51,6 +51,7 @@ public:
 private:
     WorkerService& m_workerService;
     WorkerRegistration m_registration;
+    std::string m_controlInstanceId;
 };
 
 }  // namespace dcp

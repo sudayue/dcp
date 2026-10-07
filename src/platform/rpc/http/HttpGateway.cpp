@@ -27,8 +27,8 @@ using Json = nlohmann::json;
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionInvocation;
 using execution_contract::PayloadEncoding;
-constexpr std::string_view kPluginsPath = "/api/dcp/v2/plugins";
-constexpr std::string_view kJobsPrefix = "/api/dcp/v2/jobs/";
+constexpr std::string_view kPluginsPath = "/api/dcp/v3/plugins";
+constexpr std::string_view kJobsPrefix = "/api/dcp/v3/jobs/";
 constexpr std::size_t kDownloadChunkBytes = 64 * 1024;
 
 std::string LowerAscii(std::string value)
@@ -297,7 +297,7 @@ HttpGateway::HttpGateway(WorkerService& workers, JobService& jobs, JobResultStor
 void HttpGateway::RegisterRoutes(HttpServer& server)
 {
     server.HandlePost(
-        R"(/api/dcp/v2/plugins/[^/]+/jobs)",
+        R"(/api/dcp/v3/plugins/[^/]+/jobs)",
         [this](const httplib::Request& request, httplib::Response& response, const HttpServer::BodyReader& reader) {
             GatewayHttpRequest input;
             input.receivedAt = JobTimePoint::clock::now();
@@ -319,7 +319,7 @@ void HttpGateway::RegisterRoutes(HttpServer& server)
             WriteResponse(SubmitInvocation(std::move(*invocation), input.receivedAt), response);
         }
     );
-    server.HandleAllMethods(R"(/api/dcp/v2/.*)", [this](const httplib::Request& request, httplib::Response& response) {
+    server.HandleAllMethods(R"(/api/dcp/v3/.*)", [this](const httplib::Request& request, httplib::Response& response) {
         GatewayHttpRequest input;
         input.receivedAt = JobTimePoint::clock::now();
         input.method = request.method;
@@ -334,7 +334,7 @@ GatewayHttpResponse HttpGateway::Handle(const GatewayHttpRequest& request)
 {
     try {
         const std::string_view path = request.path;
-        if (path == "/api/dcp/v2/metrics") {
+        if (path == "/api/dcp/v3/metrics") {
             if (request.method != "GET" && request.method != "HEAD") {
                 return MethodNotAllowed("GET, HEAD");
             }
@@ -389,7 +389,7 @@ GatewayHttpResponse HttpGateway::Handle(const GatewayHttpRequest& request)
         }
         return Error(404, "not_found", "接口路径不存在");
     } catch (const std::exception& error) {
-        ERRLOG("HTTP v2 适配异常：%s", error.what());
+        ERRLOG("HTTP v3 适配异常：%s", error.what());
         return Error(500, "internal_error", "HTTP 请求处理失败");
     } catch (...) {
         return Error(500, "internal_error", "HTTP 请求处理发生未知异常");
@@ -496,7 +496,7 @@ GatewayHttpResponse HttpGateway::ReadResult(const std::string& jobId)
 GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)
 {
     std::map<std::string, Json> plugins;
-    for (const auto& descriptor : m_workerService.ListPluginDescriptors()) {
+    for (const auto& descriptor : m_workerService.ListPublicPluginDescriptors()) {
         if (!pluginId.empty() && pluginId != descriptor.pluginId) {
             continue;
         }

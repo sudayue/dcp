@@ -31,6 +31,9 @@ struct PluginProcessOptions
     std::chrono::milliseconds executionTimeout{120000};
     std::chrono::milliseconds shutdownTimeout{5000};
     std::size_t maxLiveSessions = 64;
+    std::size_t maxRetainedInputBytes = 64 * 1024 * 1024;
+    std::size_t maxCallInputBytes = 64 * 1024 * 1024;
+    std::size_t maxCallWindow = 4;
     /// 空列表表示启用完整定义；非空列表须为发布的有效非重复子集。
     std::vector<std::string> enabledOperations;
     /// 缺失表示继承发布声明；显式值仅能降低容量，maxQueued=0 表示不排队。

@@ -23,9 +23,10 @@ add_library(dcp_plugin_runtime STATIC
     Runtime/PluginRuntime.cpp
     Runtime/RegistrationSession.cpp
     Runtime/RuntimeActivity.cpp
+    Runtime/RuntimeAdmission.cpp
     Runtime/WorkflowRuntime.cpp)
 target_include_directories(dcp_plugin_runtime PUBLIC ${PROJECT_SOURCE_DIR}/src/platform)
-target_link_libraries(dcp_plugin_runtime PUBLIC dcp::execution_contract PRIVATE dcp::log dcp::brpc)
+target_link_libraries(dcp_plugin_runtime PUBLIC dcp::execution_contract PRIVATE dcp::log dcp::brpc dcp::identity)
 
 add_library(dcp_plugin_rpc STATIC
     Rpc/PluginRegistrationClient.cpp
@@ -40,5 +41,5 @@ add_library(dcp_plugin_app STATIC
 target_include_directories(dcp_plugin_app PUBLIC ${PROJECT_SOURCE_DIR}/src/platform)
 target_link_libraries(dcp_plugin_app
     PUBLIC dcp_plugin_runtime
-    PRIVATE dcp_plugin_rpc dcp_plugin_identity_resolver dcp::brpc dcp::config dcp::identity dcp::net dcp::log
+    PRIVATE dcp_plugin_rpc dcp_plugin_identity_resolver dcp_task_client dcp::brpc dcp::config dcp::identity dcp::net dcp::log
             nlohmann_json::nlohmann_json)

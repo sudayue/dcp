@@ -19,6 +19,7 @@ message RegisterWorkerRequest {
 message RegisterWorkerResponse {
     bool success = 1;
     string message = 2;
+    string control_instance_id = 3;
     uint32 protocol_version = 10;
 }
 message WorkerHeartbeatRequest {

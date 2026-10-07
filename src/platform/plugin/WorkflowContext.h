@@ -4,7 +4,9 @@
 #ifndef DCP_PLUGIN_WORKFLOW_CONTEXT_H
 #define DCP_PLUGIN_WORKFLOW_CONTEXT_H
 
+#include <exception>
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <variant>
@@ -74,8 +76,10 @@ struct OperationRef
 class WorkflowContext final
 {
 public:
+    /** @brief Runtime 在父 activity 内消费已就绪结果；false 请求 StopPending 停止新派发。 */
+    using CallObserver = std::function<bool(std::size_t, execution_contract::ExecutionOutcome&)>;
     using CallPort = std::function<std::vector<execution_contract::ExecutionOutcome>(
-        std::vector<execution_contract::ExecutionInvocation>, CallOptions
+        std::vector<execution_contract::ExecutionInvocation>, CallOptions, CallObserver
     )>;
 
     /** @brief Runtime 装配入口，插件作者从 ExecuteWorkflow 参数取得上下文。 */
@@ -112,6 +116,86 @@ public:
         }
         return operation.decode(std::move(outcome).TakeResult());
     }
+    /** @brief 类型化集合仍复用单次 InvokeAsync；编解码在父 activity 内串行，返回保持索引。
+     * 完整输入列表用于有界小集合；惰性准备/消费另由后续阶段提供。
+     */
+    template <typename TInput, typename TOutput>
+    std::vector<CallResult<TOutput>> Call(
+        const OperationRef<TInput, TOutput>& operation, std::vector<TInput> inputs, CallOptions options = {}
+    ) const
+    {
+        std::vector<std::optional<CallResult<TOutput>>> decoded(inputs.size());
+        std::vector<execution_contract::ExecutionInvocation> invocations;
+        std::vector<std::size_t> indices;
+        bool encodingFailed = false;
+        for (std::size_t index = 0; index < inputs.size(); ++index) {
+            if (!operation.encode || !operation.decode) {
+                decoded[index] =
+                    CallFailure{execution_contract::ExecutionCode::kInvalidArgument, "操作 codec 不完整", {}};
+                encodingFailed = true;
+                continue;
+            }
+            if (encodingFailed && options.failurePolicy == CallFailurePolicy::kStopPending) {
+                continue;
+            }
+            try {
+                auto encoded = operation.encode(std::move(inputs[index]));
+                if (auto* failure = std::get_if<CallFailure>(&encoded)) {
+                    decoded[index] = std::move(*failure);
+                    encodingFailed = true;
+                    continue;
+                }
+                execution_contract::ExecutionInvocation invocation;
+                invocation.target = operation.target;
+                invocation.request.operation = operation.operation;
+                invocation.request.input = std::get<execution_contract::ExecutionPayload>(std::move(encoded));
+                invocation.maxResultBytes = operation.maxResultBytes;
+                invocations.push_back(std::move(invocation));
+                indices.push_back(index);
+            } catch (const std::exception& error) {
+                decoded[index] = CallFailure{execution_contract::ExecutionCode::kExecutionFailed, error.what(), {}};
+                encodingFailed = true;
+            }
+        }
+        if (encodingFailed && options.failurePolicy == CallFailurePolicy::kStopPending) {
+            invocations.clear();
+            indices.clear();
+        }
+        auto results = CallImpl(
+            std::move(invocations), options,
+            [&](std::size_t index, execution_contract::ExecutionOutcome& outcome) {
+                const auto original = indices[index];
+                if (!outcome.IsSucceeded()) {
+                    decoded[original] = Failure(outcome);
+                    return false;
+                }
+                try {
+                    decoded[original] = operation.decode(std::move(outcome).TakeResult());
+                } catch (const std::exception& error) {
+                    decoded[original] =
+                        CallFailure{execution_contract::ExecutionCode::kExecutionFailed, error.what(), {}};
+                }
+                return std::holds_alternative<TOutput>(*decoded[original]);
+            }
+        );
+        for (std::size_t index = 0; index < indices.size(); ++index) {
+            if (!decoded[indices[index]]) {
+                decoded[indices[index]] = Failure(results[index]);
+            }
+        }
+        std::vector<CallResult<TOutput>> output;
+        output.reserve(decoded.size());
+        for (auto& value : decoded) {
+            if (value) {
+                output.push_back(std::move(*value));
+            } else {
+                output.emplace_back(
+                    CallFailure{execution_contract::ExecutionCode::kUnavailable, "前序编码失败，未派发", {}}
+                );
+            }
+        }
+        return output;
+    }
     /** @brief 复用单次调用的集合重载，结果保持输入顺序；options.maxInFlight 必须为正。 */
     std::vector<execution_contract::ExecutionOutcome> Call(
         std::vector<execution_contract::ExecutionInvocation> invocations, CallOptions options = {}
@@ -121,6 +205,10 @@ public:
     void ReportProgress(WorkflowProgress progress) const;
 
 private:
+    static CallFailure Failure(const execution_contract::ExecutionOutcome& outcome);
+    std::vector<execution_contract::ExecutionOutcome> CallImpl(
+        std::vector<execution_contract::ExecutionInvocation> invocations, CallOptions options, CallObserver observer
+    ) const;
     CallPort m_call;
     std::function<bool()> m_stopRequested;
     std::function<void(WorkflowProgress)> m_progress;

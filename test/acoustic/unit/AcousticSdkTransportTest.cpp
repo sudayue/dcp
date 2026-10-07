@@ -26,7 +26,7 @@ class AcousticSdkTransportTest : public ::testing::Test
 protected:
     void SetUp() override
     {
-        m_server.Get("/api/dcp/v2/plugins/dcp.acoustic_tl", [this](const auto&, auto& response) {
+        m_server.Get("/api/dcp/v3/plugins/dcp.acoustic_tl", [this](const auto&, auto& response) {
             ++m_discoveries;
             std::this_thread::sleep_for(std::chrono::milliseconds(m_discoveryDelayMs.load()));
             auto release = Json{
@@ -49,7 +49,7 @@ protected:
                 Json{{"plugin_id", "dcp.acoustic_tl"}, {"releases", releases}}.dump(), "application/json"
             );
         });
-        m_server.Post("/api/dcp/v2/plugins/dcp.acoustic_tl/jobs", [this](const auto& request, auto& response) {
+        m_server.Post("/api/dcp/v3/plugins/dcp.acoustic_tl/jobs", [this](const auto& request, auto& response) {
             ++m_submissions;
             {
                 std::lock_guard<std::mutex> lock(m_mutex);
@@ -75,7 +75,7 @@ protected:
             response.status = 202;
             response.set_content(body.dump(), "application/json");
         });
-        m_server.Get("/api/dcp/v2/jobs/" + m_jobId, [this](const auto&, auto& response) {
+        m_server.Get("/api/dcp/v3/jobs/" + m_jobId, [this](const auto&, auto& response) {
             auto body = Identity();
             if (m_running) {
                 body["state"] = "running";
@@ -108,7 +108,7 @@ protected:
             }
             response.set_content(body.dump(), "application/json");
         });
-        m_server.Get("/api/dcp/v2/jobs/" + m_jobId + "/result", [this](const auto&, auto& response) {
+        m_server.Get("/api/dcp/v3/jobs/" + m_jobId + "/result", [this](const auto&, auto& response) {
             response.set_header("DCP-Plugin-Id", "dcp.acoustic_tl");
             response.set_header("DCP-Plugin-Version", "3.0.0");
             response.set_header("DCP-Package-Digest", std::string(64, 'a'));

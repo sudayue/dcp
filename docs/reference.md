@@ -38,10 +38,11 @@ build/debug/src/platform/dcp_platform --config=config/platform.yaml
 `platform.control_endpoint` 登记，提供插件登记和执行。`platform.rpc_endpoint` 是固定
 节点地址，必须可被控制节点及本机插件访问。execution 的控制地址不能指向自身。
 当前具体插件仍使用 `worker_endpoint` 配置连接该 RPC 地址，配置字段和安装包的最终切换待完成。
-当前 HTTP 路径仍是 `/api/dcp/v2/`；v4 编码与工作流端口属于实施中的内部合同，不能当作已发布接口。
+当前 HTTP 路径为 `/api/dcp/v3/`，旧 v2 路由返回 404。v4 Compute/Workflow 已接入正式宿主；
+VERSION 仍为 3.0.0，完整 4.0 发布、声学迁移和最终安装组件切换尚未完成。
 
 ```text
-HTTP v2 -> Platform(control) -> RPC v4 Platform(execution) -> RPC v4 Plugin Process
+HTTP v3 -> Platform(control) -> RPC v4 Platform(execution) -> RPC v4 Plugin Process
 combined = 同进程控制与执行组件，本地 TaskService 直接派发
 ```
 
@@ -88,6 +89,31 @@ HTTP 读取预算不少于单请求上限。Probe 超时超过 int 毫秒范围�
 `max_live_sessions` 默认64，Compute实例还受实际运行/排队总容量限制。启用子集和每操作预算
 不改变发布定义；Node可进一步限制实例输入。Probe显示真实实例策略，完整发布值保持原样。
 
+混合宿主的 Compute/Workflow 共用一次 max_live_sessions 和 max_retained_input_bytes（默认64 MiB），
+不能把两个 Runtime 的容量相加。max_call_input_bytes 默认64 MiB且不超过总额，max_call_window 默认4。
+max_running 限制实际 activity；Workflow 等待 Call 时让出它，但继续占逻辑会话。
+
+跨插件调用的依赖由控制配置显式声明，根接纳时冻结；每个插件 ID 只允许一个精确发布。
+同插件子调用只能使用根发布。声明示意（摘要应替换为实际包摘要）：
+
+```yaml
+platform:
+  task_dependencies:
+    - root:
+        plugin_id: example.workflow
+        version: "1.0.0"
+        package_digest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      dependencies:
+        - plugin_id: example.compute
+          version: "1.0.0"
+          package_digest: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+```
+
+插件作者使用 `context.Call(operation, input)` 或 `context.Call(operation, vector<Input>, options)`；
+原始异构集合仍为 Call 重载，没有 CallMany。完整列表工具用于有界小集合，惰性准备/消费及 DataRef 后续实施。
+内部调用使用本机任务 RPC，不能调用 HTTP 根队列；每个 Execute 的 scope 必须来自当前控制绑定，
+插件向本机领取一次执行权，重复 scope 不重试。各任务自己的剩余期限逐跳收紧。
+
 ```yaml
 instance_name: acoustic_tl_node01
 plugin_db: db/plugin.db
@@ -107,13 +133,13 @@ Model 实例以 `model_dir: models/<导入目录>` 替换声学专用 solver_thr
 使用 config 时禁止混入单独的公共启动参数，避免 CLI 覆盖被忽略；包路径、身份库和日志可显式指定。
 监听必须是固定端口；advertise/worker 端点须可反连，不能用通配地址。
 
-## 4. HTTP v2 接口
+## 4. HTTP v3 接口
 
 ### 4.1 目录与精确发布
 
 ```text
-GET /api/dcp/v2/plugins
-GET /api/dcp/v2/plugins/{plugin_id}
+GET /api/dcp/v3/plugins
+GET /api/dcp/v3/plugins/{plugin_id}
 ```
 
 目录来自 Master 实时 Worker 报告，列出稳定 `plugin_id`、精确 `version/package_digest`、
@@ -123,7 +149,7 @@ GET /api/dcp/v2/plugins/{plugin_id}
 ### 4.2 提交 Job
 
 ```text
-POST /api/dcp/v2/plugins/{plugin_id}/jobs
+POST /api/dcp/v3/plugins/{plugin_id}/jobs
 ```
 
 主体为原始业务字节，九个元数据头必须且只出现一次，头名不区分大小写：
@@ -149,7 +175,7 @@ HTTP 读取体超限为 413，共享读取预算不足为 503；platform.http.ma
 ### 4.3 查询状态
 
 ```text
-GET /api/dcp/v2/jobs/{job_id}
+GET /api/dcp/v3/jobs/{job_id}
 ```
 
 存在记录返回 200，状态为 `queued/running/succeeded/failed/timed_out`。
@@ -162,7 +188,7 @@ GET /api/dcp/v2/jobs/{job_id}
 ### 4.4 获取结果和保留边界
 
 ```text
-GET /api/dcp/v2/jobs/{job_id}/result
+GET /api/dcp/v3/jobs/{job_id}/result
 ```
 
 成功返回 200 和原始业务字节；`Content-Type` 与结果编码一致。
@@ -196,7 +222,7 @@ Master 重启不恢复旧 Job；磁盘故障、人工破坏文件属于保留保
 
 ### 4.5 运维快照
 
-`GET/HEAD /api/dcp/v2/metrics` 返回 result_store 的 used_bytes、reserved_bytes、entries、
+`GET/HEAD /api/dcp/v3/metrics` 返回 result_store 的 used_bytes、reserved_bytes、entries、
 active_downloads、cleanup_failures、download_failures 和 cleanup_failed。
 used_bytes 包含未完成输出预留以及下载持有的逻辑过期文件；reserved_bytes 是尚未发布的预留。
 清理失败保留占用并阻止新结果接纳；下载失败按租约计数一次。读取指标不改变任务或保留期。
@@ -226,13 +252,13 @@ cstr 输出必须可用 free 释放。外部模型可能没有协作停止检查
 
 静态 `db/plugin.db` 为 schema 6，只读身份解析；运行 `data/plugin_runtime.db` 为 schema 5 单向投影。
 Worker 内存 PluginDirectory 是活实例/租约权威，Master 根据活 Worker 报告选择精确发布。
-投影损坏或停止写入不改变调度。WorkerService 后台合并变化并单事务对账，失败重试；/api/dcp/v2/metrics 的 worker_projection.available 表示连接最近写入状态，converged 表示当前权威变化已成功投影，两者不能互相替代。旧 schema 5 静态库只能用显式映射工具迁移，
+投影损坏或停止写入不改变调度。WorkerService 后台合并变化并单事务对账，失败重试；/api/dcp/v3/metrics 的 worker_projection.available 表示连接最近写入状态，converged 表示当前权威变化已成功投影，两者不能互相替代。旧 schema 5 静态库只能用显式映射工具迁移，
 生产库不会因为启动或安装而被自动整体替换。
 
 ## 6. 声场 SDK
 
 使用 `find_package(DcpAcoustic 3 REQUIRED)`，安装 libdcp_acoustic.so.3 和 DCP_ACOUSTIC_3。
-请求使用互斥源 variant，不保留旧接口；HTTP v2 与声学 protobuf v1 保持。仅导出 C++17 `dcp::acoustic`；SDK 在调用方进程读取环境与汇总，所有 TL 求解通过 DCP。
+请求使用互斥源 variant，不保留旧接口；HTTP v3 与声学 protobuf v1 保持。仅导出 C++17 `dcp::acoustic`；SDK 在调用方进程读取环境与汇总，所有 TL 求解通过 DCP。
 公开头不含 protobuf、Eigen、NetCDF 或 brpc。详细请求、返回、并发、错误和预算见 [SDK 手册](acoustic-sdk.md)。
 内部 modules/environment 与 modules/acoustic 可以由明确消费者链接，首期没有独立环境或求解 SDK 安装承诺。
 
@@ -305,7 +331,7 @@ manual dcpctl 不提供自动监督或自动重启；需要监督时由进程管
 ## 8. 网络与版本边界
 
 平台没有调用者认证；实例 UUID 用于代际隔离，不是安全凭证。网络访问控制由部署环境提供。
-内部 RPC v4、HTTP v2 和静态 schema 6 要整套切换，不能与旧宿主/旧 RPC 混用。
+内部 RPC v4、HTTP v3 和静态 schema 6 要整套切换，不能与旧宿主/旧 RPC 混用。
 首期 Job 不持久恢复，Master 重启后旧 Job 返回 404；正常 TTL 保证不覆盖磁盘故障或人工破坏。
 日志不记录完整业务 payload，关联使用 job_id/request_id/plugin_id/version/package_digest/instance_id。
 

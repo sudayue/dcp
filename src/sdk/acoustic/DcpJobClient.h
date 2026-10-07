@@ -27,7 +27,7 @@ struct JobSnapshot
     std::string instanceId;
     std::size_t resultBytes = 0;
 };
-/** @brief SDK 私有 HTTP v2 客户端；每次调用有消息和时间预算，不重试提交或执行。 */
+/** @brief SDK 私有 HTTP v3 客户端；每次调用有消息和时间预算，不重试提交或执行。 */
 class DcpJobClient
 {
 public:

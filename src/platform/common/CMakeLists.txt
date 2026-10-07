@@ -105,6 +105,18 @@ dcp_compile_proto(plugin_registration_v4 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/N
 dcp_compile_proto(plugin_runtime_v4 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Plugin/plugin_runtime_v4.proto"
     "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/common_v4.proto"
     "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/execution_v4.proto")
+dcp_compile_proto(task_v4 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Node/task_v4.proto"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/common_v4.proto"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/execution_v4.proto")
+add_library(dcp_protocol_task_v4 STATIC ${DCP_task_v4_PROTO_SRCS})
+target_link_libraries(dcp_protocol_task_v4 PUBLIC dcp_protocol_common_v4)
+set_target_properties(dcp_protocol_task_v4 PROPERTIES CXX_CLANG_TIDY "")
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(${DCP_task_v4_PROTO_SRCS} PROPERTIES COMPILE_OPTIONS "-Wno-error")
+endif()
+add_library(dcp_task_client STATIC Protocol/SubtaskClient.cpp)
+target_link_libraries(dcp_task_client PUBLIC dcp::execution_contract
+    PRIVATE dcp_protocol_task_v4 dcp_execution_v4_codec dcp::brpc dcp::identity dcp::net dcp::log)
 add_library(dcp_protocol_node_v4 STATIC ${DCP_node_control_v4_PROTO_SRCS} ${DCP_node_execution_v4_PROTO_SRCS}
     ${DCP_plugin_registration_v4_PROTO_SRCS})
 target_link_libraries(dcp_protocol_node_v4 PUBLIC dcp_protocol_common_v4)

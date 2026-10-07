@@ -118,6 +118,7 @@ public:
         }
         response->set_protocol_version(4);
         response->set_success(m_acceptRegister.load(std::memory_order_acquire));
+        response->set_control_instance_id("11111111-1111-4111-8111-111111111111");
         response->set_message(response->success() ? "ok" : "注册失败");
         if (response->success()) {
             m_knownToMaster.store(true, std::memory_order_release);

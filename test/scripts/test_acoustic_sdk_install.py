@@ -179,7 +179,7 @@ logging:
         start("acoustic", [acoustic, f"--plugin_db={database}", f"--listen_endpoint=127.0.0.1:{plugin}",
                            f"--advertise_endpoint=127.0.0.1:{plugin}", f"--worker_endpoint={endpoint}",
                            "--instance_name=installed-sdk-test"])
-        wait_until(lambda: request(base, "/api/dcp/v2/plugins/dcp.acoustic_tl")[0] == 200,
+        wait_until(lambda: request(base, "/api/dcp/v3/plugins/dcp.acoustic_tl")[0] == 200,
                    time.monotonic() + 30, processes)
         result = checked([consumer / "acoustic_example", base, data / "sp_1.nc", data / "GEBCO_2026.nc"], root,
                          environment)

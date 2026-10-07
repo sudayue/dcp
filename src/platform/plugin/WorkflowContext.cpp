@@ -31,12 +31,26 @@ std::vector<execution_contract::ExecutionOutcome> WorkflowContext::Call(
     std::vector<execution_contract::ExecutionInvocation> invocations, CallOptions options
 ) const
 {
+    return CallImpl(std::move(invocations), options, {});
+}
+
+CallFailure WorkflowContext::Failure(const execution_contract::ExecutionOutcome& outcome)
+{
+    return {
+        outcome.Code(), outcome.Message(), outcome.Diagnostics(), outcome.ExternalCode(), outcome.ExecutionMayContinue()
+    };
+}
+
+std::vector<execution_contract::ExecutionOutcome> WorkflowContext::CallImpl(
+    std::vector<execution_contract::ExecutionInvocation> invocations, CallOptions options, CallObserver observer
+) const
+{
     if (options.maxInFlight == 0 || (options.failurePolicy != CallFailurePolicy::kCollectAll &&
                                      options.failurePolicy != CallFailurePolicy::kStopPending)) {
         throw std::invalid_argument("Call 集合窗口或失败策略非法");
     }
     const auto count = invocations.size();
-    auto results = m_call(std::move(invocations), options);
+    auto results = m_call(std::move(invocations), options, std::move(observer));
     if (results.size() != count) {
         results.clear();
         for (std::size_t index = 0; index < count; ++index) {

@@ -25,6 +25,9 @@ PluginProcessOptions ReadPluginProcessOptions(const YamlReader& reader)
     }
     reader.Fill("rpc_threads", options.rpcThreads);
     reader.Fill("max_live_sessions", options.maxLiveSessions);
+    reader.Fill("max_retained_input_bytes", options.maxRetainedInputBytes);
+    reader.Fill("max_call_input_bytes", options.maxCallInputBytes);
+    reader.Fill("max_call_window", options.maxCallWindow);
     if (reader.Contains("enabled_operations")) {
         options.enabledOperations = reader.Get<std::vector<std::string>>("enabled_operations");
         if (options.enabledOperations.empty()) {
@@ -75,7 +78,10 @@ void ValidatePluginProcessOptions(const PluginProcessOptions& options)
     }
     constexpr auto kMaxInteger = std::numeric_limits<int>::max();
     if (options.rpcThreads == 0 || options.rpcThreads > static_cast<std::size_t>(kMaxInteger) ||
-        options.allowedThreads == 0 || options.maxLiveSessions == 0 || options.maxLiveSessions > 65536) {
+        options.allowedThreads == 0 || options.maxLiveSessions == 0 || options.maxLiveSessions > 65536 ||
+        options.maxRetainedInputBytes == 0 || options.maxCallInputBytes == 0 ||
+        options.maxCallInputBytes > options.maxRetainedInputBytes || options.maxCallWindow == 0 ||
+        options.maxCallWindow > 1024) {
         throw std::invalid_argument("插件 RPC 线程数或算法线程预算无效");
     }
     for (const auto duration : {options.heartbeatInterval, options.registrationTimeout, options.shutdownTimeout}) {

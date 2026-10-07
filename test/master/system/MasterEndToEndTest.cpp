@@ -180,7 +180,7 @@ TEST_F(MasterEndToEndTest, RuntimeProjectionTracksExactReleaseAndRejectsSecondOw
     EXPECT_FALSE(contender.Start());
     EXPECT_EQ(Query(db, "SELECT ready FROM runtime_meta"), "1");
     httplib::Client client("127.0.0.1", m_options.httpPort);
-    const auto directory = client.Get("/api/dcp/v2/plugins");
+    const auto directory = client.Get("/api/dcp/v3/plugins");
     ASSERT_TRUE(directory);
     EXPECT_EQ(directory->status, 200);
     m_master->Stop();
@@ -229,7 +229,7 @@ TEST_F(MasterEndToEndTest, MasterRestartDoesNotPretendToRecoverOldJobMetadata)
                                    {"DCP-Operation", "binary.copy"},  {"DCP-Input-Schema", "binary.input"},
                                    {"DCP-Input-Schema-Version", "1"}, {"DCP-Request-Id", "restart-request"},
                                    {"DCP-Timeout-Ms", "2000"},        {"DCP-Max-Result-Bytes", "1024"}};
-    const auto submit = client.Post("/api/dcp/v2/plugins/test.binary/jobs", headers, "bytes", "application/x-protobuf");
+    const auto submit = client.Post("/api/dcp/v3/plugins/test.binary/jobs", headers, "bytes", "application/x-protobuf");
     ASSERT_TRUE(submit);
     ASSERT_EQ(submit->status, 202);
     const auto admitted = Json::parse(submit->body);

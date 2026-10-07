@@ -273,6 +273,7 @@ WorkerAdmission WorkerDirectory::CheckAdmission(
             if (MatchesPluginAdvertisement(advertisement, selection, inputBytes, maxResultBytes)) {
                 const auto* operation = FindPluginOperation(advertisement.definition, selection.operation);
                 result.outputSchema = operation->output;
+                result.operation = *operation;
                 return result;
             }
         }
@@ -281,6 +282,16 @@ WorkerAdmission WorkerDirectory::CheckAdmission(
 }
 
 std::vector<PluginDescriptor> WorkerDirectory::ListPluginDescriptors(WorkerServiceTimePoint now) const
+{
+    return ListDescriptors(now, false);
+}
+
+std::vector<PluginDescriptor> WorkerDirectory::ListPublicPluginDescriptors(WorkerServiceTimePoint now) const
+{
+    return ListDescriptors(now, true);
+}
+
+std::vector<PluginDescriptor> WorkerDirectory::ListDescriptors(WorkerServiceTimePoint now, bool publicOnly) const
 {
     using ProfileKey = std::tuple<
         std::string, std::string, std::string, std::size_t, std::size_t, std::size_t, std::size_t, std::size_t>;
@@ -295,7 +306,38 @@ std::vector<PluginDescriptor> WorkerDirectory::ListPluginDescriptors(WorkerServi
             const auto& limits = descriptor.limits;
             ProfileKey key{descriptor.pluginId, descriptor.version,    descriptor.packageDigest, limits.maxRunning,
                            limits.maxQueued,    limits.maxQueuedBytes, limits.maxInputBytes,     limits.maxResultBytes};
-            const auto [found, inserted] = profiles.emplace(std::move(key), descriptor);
+            auto published = descriptor;
+            const auto& enabled = plugin->m_instance.advertisement.enabledOperations;
+            if (publicOnly) {
+                published.operations.erase(
+                    std::remove_if(
+                        published.operations.begin(), published.operations.end(),
+                        [&](const auto& operation) {
+                            return operation.visibility != PluginOperationVisibility::kPublic ||
+                                   std::none_of(enabled.begin(), enabled.end(), [&](const auto& capability) {
+                                       return capability.operation == operation.name;
+                                   });
+                        }
+                    ),
+                    published.operations.end()
+                );
+                if (published.operations.empty()) {
+                    continue;
+                }
+            }
+            const auto [found, inserted] = profiles.emplace(std::move(key), std::move(published));
+            if (publicOnly && !inserted) {
+                for (const auto& operation : descriptor.operations) {
+                    if (operation.visibility == PluginOperationVisibility::kPublic &&
+                        std::any_of(
+                            enabled.begin(), enabled.end(),
+                            [&](const auto& capability) { return capability.operation == operation.name; }
+                        ) &&
+                        !FindPluginOperation(found->second, operation.name)) {
+                        found->second.operations.push_back(operation);
+                    }
+                }
+            }
             if (!inserted && descriptor.displayName < found->second.displayName) {
                 found->second.displayName = descriptor.displayName;
             }
@@ -350,6 +392,12 @@ std::size_t WorkerDirectory::WorkerCount() const
 bool WorkerDirectory::HasWorker(const std::string& endpoint) const
 {
     return m_workers.find(endpoint) != m_workers.end();
+}
+
+bool WorkerDirectory::IsCurrent(const WorkerSession& session, WorkerServiceTimePoint now) const
+{
+    const auto found = m_workers.find(session.endpoint);
+    return found != m_workers.end() && found->second.instanceId == session.instanceId && !IsExpired(found->second, now);
 }
 
 bool WorkerDirectory::IsExpired(const WorkerState& state, WorkerServiceTimePoint now) const

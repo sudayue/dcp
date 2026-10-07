@@ -16,6 +16,7 @@
 
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
+#include "common/Protocol/SubtaskClient.h"
 #include "rpc/http/HttpGateway.h"
 #include "rpc/node/MasterControlRpc.h"
 #include "rpc/node/MasterSession.h"
@@ -23,6 +24,7 @@
 #include "rpc/node/WorkerProbeClient.h"
 #include "rpc/plugin/PluginClient.h"
 #include "rpc/plugin/PluginRegistrationRpc.h"
+#include "rpc/task/TaskInvocationRpc.h"
 #include "rpc/task/WorkerExecutionRpc.h"
 #include "runtime/execution/PluginDirectory.h"
 #include "runtime/execution/PluginService.h"
@@ -68,6 +70,10 @@ struct PlatformApp::Impl
         std::unique_ptr<PluginClient> pluginClient;
         std::unique_ptr<PluginService> pluginService;
         std::unique_ptr<TaskService> tasks;
+        std::unique_ptr<TaskCoordinator> coordinator;
+        std::unique_ptr<SubtaskClient> childProxy;
+        std::unique_ptr<TaskInvocationRpc> childRpc;
+        std::unique_ptr<TaskControlRpc> childControlRpc;
         std::unique_ptr<PluginRegistrationRpc> registrationRpc;
         std::unique_ptr<WorkerExecutionRpc> executionRpc;
         std::unique_ptr<MasterSession> remoteSession;
@@ -156,6 +162,24 @@ struct PlatformApp::Impl
             );
             current.tasks =
                 std::make_unique<TaskService>(TaskServiceOptions{options.maxLiveSessions}, *current.pluginService);
+            current.tasks->ConfigureScopes(
+                current.instanceId,
+                [components, role = options.role] {
+                    if (role == PlatformRole::kCombined) {
+                        return components->instanceId;
+                    }
+                    const auto* session = components->reportTarget.load(std::memory_order_acquire);
+                    return session ? session->ControlInstanceId() : std::string{};
+                },
+                [components](execution_contract::ExecutionInvocation& invocation) {
+                    if (components->coordinator) {
+                        return components->coordinator->AuthorizeExecution(
+                            invocation, invocation.request.input.data.size()
+                        );
+                    }
+                    return components->childProxy->AuthorizeExecution(invocation);
+                }
+            );
             current.registrationRpc = std::make_unique<PluginRegistrationRpc>(
                 *current.pluginService,
                 [components](const std::string& endpoint) { return components->pluginClient->Probe(endpoint); }
@@ -203,14 +227,32 @@ struct PlatformApp::Impl
                     );
                 }
             };
+            current.coordinator = std::make_unique<TaskCoordinator>(
+                current.instanceId, *current.nodes, execution, options.taskDependencies
+            );
+            JobExecutionPort rootExecution;
+            rootExecution.execute = [components](
+                                        WorkerDispatchTarget target, execution_contract::ExecutionInvocation invocation,
+                                        JobTimePoint deadline, execution_contract::ExecutionDone done
+                                    ) {
+                components->coordinator->ExecuteRoot(
+                    std::move(target), std::move(invocation), deadline, std::move(done)
+                );
+            };
+            rootExecution.admitRoot = [components](
+                                          const std::string& id, execution_contract::ExecutionInvocation& invocation,
+                                          JobTimePoint deadline
+                                      ) { return components->coordinator->AdmitRoot(id, invocation, deadline); };
+            rootExecution.finishRoot = [components](const std::string& id) { components->coordinator->FinishRoot(id); };
             current.dispatcher =
-                std::make_unique<JobService>(*current.jobs, *current.nodes, std::move(execution), options.dispatch);
+                std::make_unique<JobService>(*current.jobs, *current.nodes, std::move(rootExecution), options.dispatch);
             current.gateway = std::make_unique<HttpGateway>(*current.nodes, *current.dispatcher, *current.results);
             current.http = std::make_unique<HttpServer>(options.http);
             current.http->SetReady(false);
             current.gateway->RegisterRoutes(*current.http);
-            current.controlRpc =
-                std::make_unique<MasterControlRpc>(*current.nodes, [components, endpoint](const std::string& target) {
+            current.controlRpc = std::make_unique<MasterControlRpc>(
+                *current.nodes,
+                [components, endpoint](const std::string& target) {
                     if (components->tasks && target == endpoint) {
                         return WorkerProbeResult{
                             true,
@@ -220,9 +262,39 @@ struct PlatformApp::Impl
                         };
                     }
                     return components->nodeProbe->Probe(target);
-                });
+                },
+                current.instanceId
+            );
+            current.childControlRpc =
+                std::make_unique<TaskControlRpc>(*current.coordinator, current.instanceId, options.maxInputBytes);
             if (current.rpc->AddService(current.controlRpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
                 throw std::runtime_error("Platform 控制服务注册失败");
+            }
+            if (current.rpc->AddService(current.childControlRpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+                throw std::runtime_error("Platform 子调用控制服务注册失败");
+            }
+        }
+        if (HasExecution(options.role)) {
+            if (options.role == PlatformRole::kExecution) {
+                current.childProxy = std::make_unique<SubtaskClient>(
+                    options.controlEndpoint, TaskRpcDestination::kControl, options.nodeRpc.rpcTimeoutMs
+                );
+            }
+            execution_contract::ChildInvokePort invoke = [components](
+                                                             execution_contract::ExecutionInvocation invocation,
+                                                             JobTimePoint deadline, execution_contract::ChildDone done
+                                                         ) {
+                if (components->coordinator) {
+                    components->coordinator->InvokeChild(std::move(invocation), deadline, std::move(done));
+                } else {
+                    components->childProxy->InvokeAsync(std::move(invocation), deadline, std::move(done));
+                }
+            };
+            current.childRpc = std::make_unique<TaskInvocationRpc>(
+                *current.tasks, current.instanceId, std::move(invoke), options.maxInputBytes
+            );
+            if (current.rpc->AddService(current.childRpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+                throw std::runtime_error("Platform 本机子调用服务注册失败");
             }
         }
     }
@@ -297,6 +369,12 @@ struct PlatformApp::Impl
 
     static void Drain(Components& current)
     {
+        if (current.coordinator) {
+            current.coordinator->Close();
+        }
+        if (current.childProxy) {
+            current.childProxy->Close();
+        }
         if (current.projection) {
             current.projection->SetReady(false);
         }
@@ -324,6 +402,9 @@ struct PlatformApp::Impl
         }
         if (current.rpcStarted) {
             current.rpc->Join();
+        }
+        if (current.childProxy && !current.childProxy->WaitDrained(std::chrono::seconds(5))) {
+            ERRLOG("Platform 子调用代理尾部未在停止期限内排空");
         }
         if (current.http) {
             current.http->Join();

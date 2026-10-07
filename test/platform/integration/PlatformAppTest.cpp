@@ -80,7 +80,7 @@ protected:
         const auto limit = std::chrono::steady_clock::now() + 3s;
         bool discovered = false;
         while (std::chrono::steady_clock::now() < limit) {
-            const auto response = http.Get("/api/dcp/v2/plugins/test.platform");
+            const auto response = http.Get("/api/dcp/v3/plugins/test.platform");
             if (response && response->status == 200) {
                 discovered = true;
                 break;
@@ -94,13 +94,13 @@ protected:
                                  {"DCP-Timeout-Ms", "3000"},        {"DCP-Max-Result-Bytes", "1024"}};
         const std::string payload("binary\0payload", 14);
         auto submitted =
-            http.Post("/api/dcp/v2/plugins/test.platform/jobs", headers, payload, "application/x-protobuf");
+            http.Post("/api/dcp/v3/plugins/test.platform/jobs", headers, payload, "application/x-protobuf");
         ASSERT_TRUE(submitted);
         ASSERT_EQ(submitted->status, 202) << submitted->body;
         const auto job = Json::parse(submitted->body).at("job_id").get<std::string>();
         bool succeeded = false;
         while (std::chrono::steady_clock::now() < limit) {
-            const auto response = http.Get("/api/dcp/v2/jobs/" + job);
+            const auto response = http.Get("/api/dcp/v3/jobs/" + job);
             if (response && Json::parse(response->body).at("state") == "succeeded") {
                 succeeded = true;
                 break;
@@ -108,7 +108,7 @@ protected:
             std::this_thread::sleep_for(10ms);
         }
         ASSERT_TRUE(succeeded);
-        const auto result = http.Get("/api/dcp/v2/jobs/" + job + "/result");
+        const auto result = http.Get("/api/dcp/v3/jobs/" + job + "/result");
         ASSERT_TRUE(result);
         EXPECT_EQ(result->status, 200);
         EXPECT_EQ(result->body, payload);

@@ -10,6 +10,7 @@
 
 #include "PluginShutdown.h"
 #include "RuntimeActivity.h"
+#include "RuntimeAdmission.h"
 #include "plugin/PluginExecutionLimits.h"
 #include "plugin/WorkflowContext.h"
 
@@ -18,6 +19,7 @@ namespace dcp::plugin {
 struct WorkflowRuntimeOptions
 {
     std::size_t maxLiveSessions = 64;
+    std::shared_ptr<RuntimeAdmission> admission;
     std::size_t maxInputBytes = 16 * 1024 * 1024;
     /// 全部根请求及集合调用仍持有的输入总额，包括尚未结束的调用捕获。
     std::size_t maxRetainedInputBytes = 64 * 1024 * 1024;

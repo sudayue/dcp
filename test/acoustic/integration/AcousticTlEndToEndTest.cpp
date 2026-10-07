@@ -199,7 +199,7 @@ protected:
         httplib::Client client("127.0.0.1", m_httpPort);
         const auto deadline = std::chrono::steady_clock::now() + 5s;
         while (std::chrono::steady_clock::now() < deadline) {
-            const auto response = client.Get("/api/dcp/v2/plugins/dcp.acoustic_tl");
+            const auto response = client.Get("/api/dcp/v3/plugins/dcp.acoustic_tl");
             if (response && response->status == 200) {
                 const auto descriptor = nlohmann::json::parse(response->body).at("releases").at(0);
                 EXPECT_EQ(descriptor.at("source"), "builtin");
@@ -239,7 +239,7 @@ protected:
             {"DCP-Max-Result-Bytes", std::to_string(budget)}
         };
         const auto response = client.Post(
-            "/api/dcp/v2/plugins/dcp.acoustic_tl/jobs", headers, std::get<std::string>(bytes), "application/x-protobuf"
+            "/api/dcp/v3/plugins/dcp.acoustic_tl/jobs", headers, std::get<std::string>(bytes), "application/x-protobuf"
         );
         if (!response || response->status != 202) {
             throw std::runtime_error("声场 Job 未接纳：" + (response ? response->body : "HTTP 连接失败"));
@@ -645,7 +645,7 @@ TEST_F(AcousticTlEndToEndTest, DISABLED_ReportsSdkWindowWithRealEnvironment)
     const auto before = HighWaterKiB(getpid());
     const auto start = std::chrono::steady_clock::now();
     const auto output = client.Calculate(request, [&](const Progress&) {
-        const auto response = metrics.Get("/api/dcp/v2/metrics");
+        const auto response = metrics.Get("/api/dcp/v3/metrics");
         if (!response || response->status != 200) {
             throw std::runtime_error("容量测量不能读取结果存储指标");
         }

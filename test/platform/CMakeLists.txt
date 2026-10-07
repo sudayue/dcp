@@ -10,6 +10,13 @@ dcp_add_gtest(dcp_platform_task_tree_test
     SOURCES unit/TaskTreeTest.cpp
     LIBS dcp_platform_core
 )
+dcp_add_gtest(dcp_platform_task_invocation_rpc_test
+    SOURCES unit/TaskInvocationRpcTest.cpp
+    LIBS dcp_platform_rpc dcp_platform_runtime dcp_execution_v4_codec dcp_task_client dcp::identity dcp::brpc)
+set_tests_properties(dcp_platform_task_invocation_rpc_test PROPERTIES TIMEOUT 30)
+dcp_add_gtest(dcp_platform_task_coordinator_test
+    SOURCES unit/TaskCoordinatorTest.cpp
+    LIBS dcp_platform_runtime dcp::identity)
 
 dcp_add_gtest(dcp_platform_config_test
     SOURCES unit/PlatformConfigTest.cpp

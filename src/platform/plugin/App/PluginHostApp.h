@@ -13,6 +13,7 @@
 #include "common/Plugin/PluginDescriptor.h"
 #include "plugin/PluginExecutor.h"
 #include "plugin/Runtime/PluginShutdown.h"
+#include "plugin/WorkflowContext.h"
 
 namespace dcp::plugin {
 
@@ -21,6 +22,7 @@ struct LoadedPlugin
 {
     PluginDescriptor descriptor;
     std::unique_ptr<PluginExecutor> executor;
+    std::unique_ptr<PluginWorkflowExecutor> workflow{};
 };
 
 /** @brief 当前已启动进程的发布及实例事实；不参与外部 Model ABI。 */

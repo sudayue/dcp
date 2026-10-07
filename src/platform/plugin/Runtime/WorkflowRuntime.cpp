@@ -14,6 +14,7 @@
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
 
+#include "Identity/Uuid.h"
 #include "Log/Log.h"
 
 namespace dcp::plugin {
@@ -105,6 +106,10 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             if (!runtime) {
                 return false;
             }
+            sharedLease = runtime->options.admission->AcquireInputs(bytes);
+            if (!sharedLease) {
+                return false;
+            }
             std::lock_guard<std::mutex> lock(runtime->mutex);
             if (runtime->snapshot.stopping ||
                 bytes > runtime->options.maxRetainedInputBytes - runtime->snapshot.inputBytes) {
@@ -118,6 +123,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
         std::weak_ptr<Impl> owner;
         std::size_t bytes;
         bool reserved = false;
+        std::shared_ptr<RuntimeAdmissionLease> sharedLease;
     };
 
     /** @brief 先销毁未派发输入，再释放预留；已派发输入的借用由回调捕获延续。 */
@@ -129,8 +135,12 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
 
     struct Session
     {
-        Session(std::shared_ptr<Impl> runtime, ExecutionRequest input, PluginExecutionBudget limits, ExecutionDone done)
-            : owner(std::move(runtime))
+        Session(
+            std::shared_ptr<Impl> runtime, ExecutionRequest input, PluginExecutionBudget limits, ExecutionDone done,
+            std::shared_ptr<RuntimeAdmissionLease> admitted
+        )
+            : admissionLease(std::move(admitted))
+            , owner(std::move(runtime))
             , request(std::move(input))
             , budget(std::move(limits))
             , completion(std::move(done))
@@ -210,7 +220,9 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             }
         }
 
-        std::vector<ExecutionOutcome> Call(std::vector<ExecutionInvocation> invocations, CallOptions options)
+        std::vector<ExecutionOutcome> Call(
+            std::vector<ExecutionInvocation> invocations, CallOptions options, WorkflowContext::CallObserver consume
+        )
         {
             if (StopRequested()) {
                 Terminate();
@@ -244,6 +256,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             auto& calls = inputs.invocations;
             auto batch = std::make_shared<BatchCompletion>(calls.size(), owner->options.maxBatchResultBytes);
             std::vector<WorkflowCancellation> cancellations(calls.size());
+            std::vector<bool> consumed(calls.size(), false);
             std::size_t submitted = 0;
             std::size_t observed = 0;
             bool stopPending = false;
@@ -272,6 +285,8 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                     // 子调用只能承接当前 Runtime 建立的父作用域，插件不能替其他任务指定父身份。
                     invocation.callerScope = request.scope;
                     invocation.request.scope.reset();
+                    invocation.request.requestId = GenerateUuidV4();
+                    invocation.expectedPluginInstanceId.clear();
                     const auto maxResultBytes = invocation.maxResultBytes;
                     try {
                         cancellations[index] = owner->invoke(
@@ -339,6 +354,36 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                     Cancel(cancellations);
                     throw WorkflowTerminated{terminal.code, executionMayContinue};
                 }
+                if (consume) {
+                    std::vector<std::size_t> ready;
+                    {
+                        std::lock_guard<bthread::Mutex> lock(batch->mutex);
+                        for (std::size_t index = 0; index < submitted; ++index) {
+                            if (!consumed[index] && batch->results[index]) {
+                                consumed[index] = true;
+                                ready.push_back(index);
+                            }
+                        }
+                    }
+                    try {
+                        for (const auto index : ready) {
+                            if (StopRequested()) {
+                                Cancel(cancellations);
+                                Terminate();
+                            }
+                            // 每个结果只写入一次，消费由父线程串行进行；不在 batch 锁内调用业务 codec。
+                            if (!consume(index, *batch->results[index]) && policy == CallFailurePolicy::kStopPending) {
+                                stopPending = true;
+                            }
+                        }
+                    } catch (...) {
+                        Cancel(cancellations);
+                        throw;
+                    }
+                    if (stopPending) {
+                        Cancel(cancellations);
+                    }
+                }
             }
             std::vector<ExecutionOutcome> results;
             results.reserve(calls.size());
@@ -359,9 +404,10 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             try {
                 EnterActivity(false);
                 WorkflowContext context(
-                    [this](std::vector<ExecutionInvocation> invocations, CallOptions options) {
-                        return Call(std::move(invocations), options);
-                    },
+                    [this](
+                        std::vector<ExecutionInvocation> invocations, CallOptions options,
+                        WorkflowContext::CallObserver consume
+                    ) { return Call(std::move(invocations), options, std::move(consume)); },
                     [this] { return StopRequested(); },
                     [this](WorkflowProgress progress) {
                         if (StopRequested()) {
@@ -393,6 +439,8 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             Deliver(std::move(completion), std::move(result));
         }
 
+        // 最后析构，覆盖请求和所有完成/停止捕获清理。
+        std::shared_ptr<RuntimeAdmissionLease> admissionLease;
         std::shared_ptr<Impl> owner;
         ExecutionRequest request;
         PluginExecutionBudget budget;
@@ -419,6 +467,10 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             options.maxBatchResultBytes == 0 || options.shutdownTimeout.count() <= 0) {
             throw std::invalid_argument("工作流执行器、调用端口与容量必须有效");
         }
+        if (!options.admission) {
+            options.admission =
+                std::make_shared<RuntimeAdmission>(options.maxLiveSessions, options.maxRetainedInputBytes);
+        }
     }
 
     void CalculateAsync(ExecutionRequest request, PluginExecutionBudget budget, ExecutionDone done)
@@ -435,8 +487,17 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             return;
         }
         budget.maxResultBytes = std::min(budget.maxResultBytes, options.maxResultBytes);
-        auto session =
-            std::make_unique<Session>(shared_from_this(), std::move(request), std::move(budget), std::move(done));
+        auto admissionLease = options.admission->AcquireSession(request.input.data.size());
+        if (!admissionLease) {
+            Deliver(
+                std::move(done),
+                ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "插件实例共享准入容量已满或已关闭")
+            );
+            return;
+        }
+        auto session = std::make_unique<Session>(
+            shared_from_this(), std::move(request), std::move(budget), std::move(done), std::move(admissionLease)
+        );
         bool accepted = false;
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -528,6 +589,7 @@ void WorkflowRuntime::CalculateAsync(ExecutionRequest request, PluginExecutionBu
 
 void WorkflowRuntime::RequestStop()
 {
+    m_impl->options.admission->Close();
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     m_impl->snapshot.stopping = true;
     m_impl->options.shutdown->Request(m_impl->options.shutdownTimeout);

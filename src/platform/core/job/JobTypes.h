@@ -79,6 +79,12 @@ struct JobExecutionPort
         WorkerDispatchTarget, execution_contract::ExecutionInvocation, JobTimePoint, execution_contract::ExecutionDone
     )>
         execute;
+    /** @brief 正式控制链在根接纳时建立任务树；缺失只用于独立 Job 消费者测试。 */
+    std::function<std::optional<execution_contract::ExecutionOutcome>(
+        const std::string&, execution_contract::ExecutionInvocation&, JobTimePoint
+    )>
+        admitRoot{};
+    std::function<void(const std::string&)> finishRoot{};
 };
 }  // namespace dcp
 

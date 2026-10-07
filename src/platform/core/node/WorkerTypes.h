@@ -94,6 +94,7 @@ struct WorkerAdmission
 {
     bool knownRelease = false;
     std::optional<PayloadSchema> outputSchema;
+    std::optional<PluginOperation> operation{};
 };
 
 /** @brief 完整逻辑 Plugin 集合应用结果 */

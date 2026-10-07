@@ -1,0 +1,34 @@
+syntax = "proto3";
+package dcp.task.v4;
+import "common_v4.proto";
+import "execution_v4.proto";
+option cc_enable_arenas = true;
+option cc_generic_services = true;
+
+// 插件只调用本机 InvokeChild；执行节点验证后使用控制服务，不能从 HTTP 创建子 Job。
+service TaskInvocationService {
+    rpc InvokeChild(dcp.execution.v4.ExecuteRequest) returns (InvokeChildResponse);
+    rpc AuthorizeExecution(AuthorizeExecutionRequest) returns (AuthorizeExecutionResponse);
+}
+service TaskControlService {
+    rpc InvokeChild(dcp.execution.v4.ExecuteRequest) returns (InvokeChildResponse);
+    rpc AuthorizeExecution(AuthorizeExecutionRequest) returns (AuthorizeExecutionResponse);
+}
+message InvokeChildResponse {
+    dcp.execution.v4.ExecuteResponse execution = 1;
+    dcp.common.v4.PluginDescriptor selected_plugin = 2;
+    string selected_plugin_instance_id = 3;
+}
+
+// 只传合同和实际输入长度，不再复制业务载荷；随机 scope 文本不能替代绑定确认。
+message AuthorizeExecutionRequest {
+    dcp.execution.v4.ExecuteRequest metadata = 1;
+    uint64 input_bytes = 2;
+}
+message AuthorizeExecutionResponse {
+    bool authorized = 1;
+    dcp.execution.v4.ExecutionError error = 2;
+    // 成功时为当前绑定期限内的剩余毫秒；本机节点的确认同时消费一次执行权，不得重试。
+    uint64 remaining_timeout_ms = 3;
+    uint32 protocol_version = 10;
+}

@@ -8,7 +8,7 @@
 
 #include <memory>
 
-#include "common/Execution/ExecutionContract.h"
+#include "common/Execution/ChildInvocation.h"
 #include "core/task/TaskTypes.h"
 #include "runtime/execution/PluginService.h"
 
@@ -25,6 +25,17 @@ public:
     TaskService& operator=(const TaskService&) = delete;
 
     bool Start();
+    /** @brief 启动前装配节点及当前控制代次；生产 scope 必须在本地登记后才能派生子调用。 */
+    void ConfigureScopes(
+        std::string nodeInstanceId, std::function<std::string()> controlInstanceId,
+        execution_contract::TaskExecutionAuthorizer authorize
+    );
+    std::optional<execution_contract::ExecutionOutcome> ValidateCaller(const execution_contract::TaskScope& caller
+    ) const;
+    /** @brief 核对本机绑定并领取一次执行权，拒绝同 scope 重送；成功时缩短剩余期限。 */
+    std::optional<execution_contract::ExecutionOutcome> AuthorizeExecution(
+        execution_contract::ExecutionInvocation& metadata, std::size_t inputBytes
+    );
     /** @brief 关闭计算接纳，不等待已接纳计算 */
     void Close();
     void Stop();

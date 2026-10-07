@@ -187,6 +187,14 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
         m_workerService.CheckAdmission(selection, invocation.request.input.data.size(), invocation.maxResultBytes);
     const auto& outputSchema = admission.outputSchema;
     const bool knownRelease = admission.knownRelease;
+    if (admission.operation && admission.operation->visibility != PluginOperationVisibility::kPublic) {
+        return {
+            JobStartCode::kInvalidArgument,
+            "内部操作只能由有效 Workflow scope 调用",
+            {},
+            std::chrono::milliseconds::zero()
+        };
+    }
     if (!outputSchema) {
         return {
             knownRelease ? JobStartCode::kInvalidArgument : JobStartCode::kNotFound,
@@ -219,6 +227,24 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
             return {code, failure->message, {}, std::chrono::milliseconds::zero()};
         }
         AdmissionGuard admission(m_jobRegistry, jobId);
+        if (m_executionPort.admitRoot) {
+            try {
+                if (auto failure = m_executionPort.admitRoot(jobId, invocation, deadline)) {
+                    return {
+                        failure->Code() == ExecutionCode::kUnavailable ? JobStartCode::kUnavailable
+                                                                       : JobStartCode::kInvalidArgument,
+                        failure->Message(),
+                        {},
+                        std::chrono::milliseconds::zero()
+                    };
+                }
+            } catch (...) {
+                if (m_executionPort.finishRoot) {
+                    m_executionPort.finishRoot(jobId);
+                }
+                return {JobStartCode::kInternalError, "无法冻结根任务树", {}, std::chrono::milliseconds::zero()};
+            }
+        }
         const auto inputBytes = invocation.request.input.data.size();
         bool accepted = false;
         try {
@@ -235,13 +261,24 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
                         }
                     );
                 },
-                [this, jobId](ExecutionOutcome outcome) { m_jobRegistry.CompleteJob(jobId, std::move(outcome)); },
+                [this, jobId](ExecutionOutcome outcome) {
+                    if (m_executionPort.finishRoot) {
+                        m_executionPort.finishRoot(jobId);
+                    }
+                    m_jobRegistry.CompleteJob(jobId, std::move(outcome));
+                },
                 [this, jobId] { m_jobRegistry.FailPendingJob(jobId); }, inputBytes
             );
         } catch (...) {
+            if (m_executionPort.finishRoot) {
+                m_executionPort.finishRoot(jobId);
+            }
             return {JobStartCode::kInternalError, "无法建立 Job 派发状态", {}, std::chrono::milliseconds::zero()};
         }
         if (!accepted) {
+            if (m_executionPort.finishRoot) {
+                m_executionPort.finishRoot(jobId);
+            }
             return {
                 JobStartCode::kUnavailable,
                 "Job 队列数量或字节容量已满，任务未接纳",

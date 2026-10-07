@@ -83,7 +83,7 @@ def check_job(base, descriptor, expected_failure, deadline, processes):
                "DCP-Input-Schema": "model.json", "DCP-Input-Schema-Version": "1",
                "DCP-Request-Id": str(uuid.uuid4()), "DCP-Timeout-Ms": "10000",
                "DCP-Max-Result-Bytes": "4096"}
-    status, _, body = request(base, "/api/dcp/v2/plugins/" + descriptor["plugin_id"] + "/jobs",
+    status, _, body = request(base, "/api/dcp/v3/plugins/" + descriptor["plugin_id"] + "/jobs",
                               b'{"value":9}', headers)
     assert status == 202, (status, body)
     submitted = json.loads(body)
@@ -201,7 +201,7 @@ logging:
             with sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True) as connection:
                 count = connection.execute("SELECT count(*) FROM plugin_runtime").fetchone()[0]
                 if count != len(fixtures) * len(worker_endpoints): return False
-            status, _, body = request(base, "/api/dcp/v2/plugins")
+            status, _, body = request(base, "/api/dcp/v3/plugins")
             assert status == 200, (status, body)
             rows = {item["plugin_id"]: item for item in json.loads(body)["plugins"]}
             for _, descriptor in fixtures:

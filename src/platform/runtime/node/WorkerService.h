@@ -84,6 +84,7 @@ public:
         const;
     /** @brief 聚合在线 Worker 的精确发布，按发布标识去重并稳定排序。 */
     std::vector<PluginDescriptor> ListPluginDescriptors() const;
+    std::vector<PluginDescriptor> ListPublicPluginDescriptors() const;
 
     // ==================== 会话失效 ====================
 
@@ -114,6 +115,8 @@ public:
 
     /** @brief 判断端点是否存在已登记的 Worker 会话 */
     bool HasWorker(const std::string& endpoint) const;
+    /** @brief 核对当前进程代次和实时租约，不能用投影或仅 endpoint 判断。 */
+    bool IsCurrent(const WorkerSession& session) const;
 
 private:
     friend class WorkerRegistration;

@@ -91,7 +91,7 @@ public:
 
     /**
      * @brief 注册对所有常见 HTTP 方法生效的正则路由
-     * @param pattern httplib 正则（如 R"(/api/dcp/v2/.*)"）；httplib 会将 HEAD 分发到 GET 路由
+     * @param pattern httplib 正则（如 R"(/api/dcp/v3/.*)"）；httplib 会将 HEAD 分发到 GET 路由
      * @param handler 请求处理器
      * @note 必须在 Start 之前调用；/status 探针先于业务路由注册，优先匹配
      */

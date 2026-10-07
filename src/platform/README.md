@@ -10,14 +10,18 @@
 | execution | 向 control_endpoint 登记，上报完整插件描述，承接插件登记与执行 |
 
 `core/task/TaskTree` 是纯值核心，按一个根请求维护任务作用域、冻结发布、子任务深度与数量。
-同步、UUID 颁发、节点选择与 RPC 接线在外围；TaskTree 当前尚未接入生产派发。
+TaskCoordinator 在根 Job 接纳时冻结发布及依赖，选择真实节点/插件后绑定任务树；
+根/子共用执行端口。同步、UUID、选择、各任务期限及生命周期仍由 runtime 管理。
 作用域关闭仅撤销创建子调用的权限，不表示远端算法或完成回调已经排空。
 
 生命周期串行化并支持重启，每次启动更换节点进程 UUID。启动失败逆序回滚；停止先关闭
 HTTP/Job 和执行准入，再排空任务与 RPC，停止本地/远程报告，最后停止目录和投影。
 combined 的节点报告直接调用目录并定期更新租约，不建立本机 Master→Worker 回环 RPC。
 
-目前使用 HTTP v2/RPC v4 Compute 链，正式工作流、子任务 RPC 和声学产物切换在继续实施。
+目前使用 HTTP v3/RPC v4 Compute/Workflow 链，v2 HTTP 路由已退出。
+InvokeChild 先验证本机 scope，再直接协调或代理到控制节点。Execute 先确认控制绑定，插件端
+再次确认本机登记并消费一次执行权；伪造 scope、同 scope 重送和已关闭 caller 被拒绝。
+每个任务冻结自己的期限，不能借根请求较长期限扩大孩子寿命。声学及最终产物迁移仍待实施。
 详见 `docs/remediation/platform-4.0-functional.md`，测试入口为 `--suite platform`。
 
 正式组件仅由 dcp_platform_core/runtime/rpc/app 编译；对应 core/runtime/rpc/app 目录。

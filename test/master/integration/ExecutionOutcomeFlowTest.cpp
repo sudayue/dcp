@@ -142,7 +142,7 @@ protected:
     {
         const auto limit = std::chrono::steady_clock::now() + 3s;
         while (std::chrono::steady_clock::now() < limit) {
-            const auto response = m_client->Get("/api/dcp/v2/plugins/test.binary");
+            const auto response = m_client->Get("/api/dcp/v3/plugins/test.binary");
             if (response && response->status == expected) {
                 return true;
             }
@@ -185,7 +185,7 @@ TEST_P(ExecutionOutcomeFlowTest, FailureStatePreservesFactsAndOnlyInvalidatesFai
                                    {"DCP-Input-Schema-Version", "1"}, {"DCP-Request-Id", "failure-request"},
                                    {"DCP-Timeout-Ms", "2000"},        {"DCP-Max-Result-Bytes", "1024"}};
     const auto response =
-        m_client->Post("/api/dcp/v2/plugins/test.binary/jobs", headers, "input", "application/x-protobuf");
+        m_client->Post("/api/dcp/v3/plugins/test.binary/jobs", headers, "input", "application/x-protobuf");
     ASSERT_TRUE(response);
     ASSERT_EQ(response->status, 202) << response->body;
     const auto admitted = Json::parse(response->body);

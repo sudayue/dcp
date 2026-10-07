@@ -7,6 +7,7 @@
 #include <chrono>
 #include <exception>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <utility>
 
@@ -15,6 +16,7 @@
 #include "Identity/Uuid.h"
 #include "common/Protocol/ExecutionV4Codec.h"
 #include "plugin/Runtime/PluginRuntime.h"
+#include "plugin/Runtime/WorkflowRuntime.h"
 
 namespace dcp::plugin {
 namespace {
@@ -31,12 +33,23 @@ struct Reply
     PluginSelection selected;
     PayloadSchema outputSchema;
     std::string instanceId;
+    std::mutex mutex;
+    bool completed = false;
 
     ~Reply() { brpc::ClosureGuard guard(done); }
 
     void Complete(ExecutionOutcome result)
     {
-        brpc::ClosureGuard guard(std::exchange(done, nullptr));
+        google::protobuf::Closure* completion;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (completed) {
+                return;
+            }
+            completed = true;
+            completion = std::exchange(done, nullptr);
+        }
+        brpc::ClosureGuard guard(completion);
         try {
             protocol::v4::WriteOutcome(requestId, selected, outputSchema, instanceId, std::move(result), response);
         } catch (...) {
@@ -63,9 +76,26 @@ PluginRuntimeRpc::PluginRuntimeRpc(
     PluginRuntime& runtime, PluginDescriptor descriptor, std::string instanceName,
     std::optional<PluginInstancePolicy> policy
 )
-    : m_runtime(runtime)
+    : PluginRuntimeRpc(
+          &runtime, nullptr, descriptor, runtime.InstanceId(), std::move(instanceName),
+          policy.value_or(PluginInstancePolicy{
+              MakePluginAdvertisement(descriptor).enabledOperations,
+              runtime.Limits().maxRunning + runtime.Limits().maxQueued
+          })
+      )
+{
+}
+
+PluginRuntimeRpc::PluginRuntimeRpc(
+    PluginRuntime* compute, WorkflowRuntime* workflow, PluginDescriptor descriptor, std::string instanceId,
+    std::string instanceName, PluginInstancePolicy policy, execution_contract::TaskExecutionAuthorizer authorize
+)
+    : m_runtime(compute)
+    , m_workflow(workflow)
+    , m_instanceId(std::move(instanceId))
     , m_instanceName(std::move(instanceName))
     , m_advertisement(MakePluginAdvertisement(std::move(descriptor), policy))
+    , m_authorize(std::move(authorize))
 {
     if (const auto error = ValidatePluginAdvertisement(m_advertisement)) {
         throw std::invalid_argument(*error);
@@ -73,21 +103,27 @@ PluginRuntimeRpc::PluginRuntimeRpc(
     for (const auto& capability : m_advertisement.enabledOperations) {
         const auto* declaredOperation = FindPluginOperation(m_advertisement.definition, capability.operation);
         const auto& operation = *declaredOperation;
-        if (operation.kind != PluginOperationKind::kCompute ||
-            operation.visibility != PluginOperationVisibility::kPublic) {
-            throw std::invalid_argument("当前 Compute 宿主只接纳公开 Compute，混合 Workflow 宿主接线尚未完成");
+        if ((operation.kind == PluginOperationKind::kCompute && !m_runtime) ||
+            (operation.kind == PluginOperationKind::kWorkflow && !m_workflow)) {
+            throw std::invalid_argument("已启用操作缺少对应执行器");
         }
     }
-    if (!IsValidUuid(m_runtime.InstanceId()) || m_instanceName.empty() || m_instanceName.size() > 128 ||
+    if (!IsValidUuid(m_instanceId) || m_instanceName.empty() || m_instanceName.size() > 128 ||
         m_instanceName.find('\0') != std::string::npos) {
         throw std::invalid_argument("插件进程实例身份或展示名非法");
     }
-    const auto& limits = m_runtime.Limits();
+    if (!m_runtime) {
+        return;
+    }
+    if (m_runtime->InstanceId() != m_instanceId) {
+        throw std::invalid_argument("Compute 与混合宿主实例身份不符");
+    }
+    const auto& limits = m_runtime->Limits();
     const auto& declared = m_advertisement.definition.limits;
     if (limits.maxRunning > declared.maxRunning || limits.maxQueued > declared.maxQueued ||
         limits.maxQueuedBytes > declared.maxQueuedBytes || limits.maxPayloadBytes > declared.maxInputBytes ||
         limits.maxResultBytes > declared.maxResultBytes ||
-        m_advertisement.maxLiveSessions > limits.maxRunning + limits.maxQueued ||
+        (!m_workflow && m_advertisement.maxLiveSessions > limits.maxRunning + limits.maxQueued) ||
         std::any_of(
             m_advertisement.enabledOperations.begin(), m_advertisement.enabledOperations.end(),
             [&](const auto& capability) {
@@ -106,7 +142,8 @@ void PluginRuntimeRpc::Probe(
 {
     brpc::ClosureGuard guard(done);
     if (!request || request->protocol_version() != protocol::v4::kExecutionProtocolVersion ||
-        m_runtime.State() != PluginRuntimeState::kRunning) {
+        (m_runtime && m_runtime->State() != PluginRuntimeState::kRunning) ||
+        (m_workflow && m_workflow->Snapshot().stopping)) {
         if (controller) {
             controller->SetFailed("插件 Probe 协议不兼容或 Runtime 不可用");
         }
@@ -114,10 +151,11 @@ void PluginRuntimeRpc::Probe(
     }
     response->Clear();
     protocol::v4::WriteAdvertisement(m_advertisement, response->mutable_plugin());
-    response->set_instance_id(m_runtime.InstanceId());
+    response->set_instance_id(m_instanceId);
     response->set_instance_name(m_instanceName);
     response->set_protocol_version(protocol::v4::kExecutionProtocolVersion);
-    const auto snapshot = m_runtime.Snapshot();
+    const auto snapshot =
+        m_runtime ? m_runtime->Snapshot() : PluginRuntimeSnapshot{PluginRuntimeState::kRunning, 0, 0, 0, 0, 0, 0, {}};
     response->set_running(snapshot.running);
     response->set_queued(snapshot.queued);
     response->set_queued_bytes(snapshot.queuedBytes);
@@ -139,6 +177,7 @@ void PluginRuntimeRpc::Execute(
         return;
     }
     std::shared_ptr<Reply> reply;
+    bool ownsCompletion = false;
     try {
         std::string error;
         auto invocation =
@@ -147,7 +186,7 @@ void PluginRuntimeRpc::Execute(
             Reject(request, response, ExecutionCode::kInvalidArgument, std::move(error));
             return;
         }
-        if (request->expected_instance_id() != m_runtime.InstanceId()) {
+        if (request->expected_instance_id() != m_instanceId) {
             Reject(request, response, ExecutionCode::kInstanceMismatch, "Plugin 执行实例失配");
             return;
         }
@@ -170,6 +209,27 @@ void PluginRuntimeRpc::Execute(
             Reject(request, response, ExecutionCode::kUnavailable, "操作未启用或超过本实例实际字节预算");
             return;
         }
+        const auto& scope = invocation->request.scope;
+        if ((operation->kind == PluginOperationKind::kWorkflow ||
+             operation->visibility == PluginOperationVisibility::kInternal) &&
+            !scope) {
+            Reject(request, response, ExecutionCode::kInvalidArgument, "Workflow 和内部操作缺少控制授权 scope");
+            return;
+        }
+        if (scope && (scope->pluginInstanceId != m_instanceId || scope->kind != operation->kind)) {
+            Reject(request, response, ExecutionCode::kInstanceMismatch, "插件执行 scope 的身份或类别不符");
+            return;
+        }
+        if (scope) {
+            if (!m_authorize) {
+                Reject(request, response, ExecutionCode::kInvalidArgument, "插件宿主未装配本机执行确认");
+                return;
+            }
+            if (auto failure = m_authorize(*invocation)) {
+                Reject(request, response, failure->Code(), failure->Message());
+                return;
+            }
+        }
         PluginExecutionBudget budget;
         budget.deadline = receivedAt + std::chrono::milliseconds(invocation->remainingTimeoutMs);
         budget.maxResultBytes = invocation->maxResultBytes;
@@ -179,21 +239,25 @@ void PluginRuntimeRpc::Execute(
         reply->requestId = invocation->request.requestId;
         reply->selected = selected;
         reply->outputSchema = operation->output;
-        reply->instanceId = m_runtime.InstanceId();
+        reply->instanceId = m_instanceId;
         reply->done = guard.release();
-        m_runtime.CalculateAsync(std::move(invocation->request), budget, [reply](ExecutionOutcome result) {
-            reply->Complete(std::move(result));
-        });
+        ownsCompletion = true;
+        auto completion = [reply](ExecutionOutcome result) { reply->Complete(std::move(result)); };
+        if (operation->kind == PluginOperationKind::kWorkflow) {
+            m_workflow->CalculateAsync(std::move(invocation->request), std::move(budget), std::move(completion));
+        } else {
+            m_runtime->CalculateAsync(std::move(invocation->request), std::move(budget), std::move(completion));
+        }
     } catch (const std::exception& error) {
         auto failure =
             ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法发起插件执行：" + std::string(error.what()));
-        if (reply) {
+        if (ownsCompletion) {
             reply->Complete(std::move(failure));
         } else {
             Reject(request, response, failure.Code(), failure.Message());
         }
     } catch (...) {
-        if (reply) {
+        if (ownsCompletion) {
             reply->Complete(ExecutionOutcome::Failed(ExecutionCode::kInternal, "插件执行边界发生未知异常"));
         } else {
             Reject(request, response, ExecutionCode::kInternal, "插件执行边界发生未知异常");

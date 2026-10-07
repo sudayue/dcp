@@ -16,8 +16,8 @@ namespace dcp::acoustic {
 namespace {
 using Json = nlohmann::json;
 constexpr std::size_t kMaxMetadataBytes = 64 * 1024;
-constexpr std::string_view kPluginsPath = "/api/dcp/v2/plugins/";
-constexpr std::string_view kJobsPath = "/api/dcp/v2/jobs/";
+constexpr std::string_view kPluginsPath = "/api/dcp/v3/plugins/";
+constexpr std::string_view kJobsPath = "/api/dcp/v3/jobs/";
 
 bool CompatibleSchema(const Json& schema, std::string_view id)
 {

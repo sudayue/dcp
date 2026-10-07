@@ -2,6 +2,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 
 #include "Config/YamlReader.h"
 #include "Net/Endpoint.h"
@@ -36,6 +37,23 @@ void ValidatePlatformOptions(const PlatformOptions& options)
         throw std::invalid_argument("Platform HTTP 端口无效");
     }
     if (HasControl(options.role)) {
+        std::unordered_set<std::string> dependencyRoots;
+        for (const auto& policy : options.taskDependencies) {
+            const auto validRelease = [](const execution_contract::ExecutionTarget& release) {
+                return IsValidPluginId(release.pluginId) && IsValidPluginVersion(release.version) &&
+                       IsValidPackageDigest(release.packageDigest);
+            };
+            const auto key = policy.root.pluginId + ":" + policy.root.version + ":" + policy.root.packageDigest;
+            if (!validRelease(policy.root) || !dependencyRoots.insert(key).second || policy.dependencies.size() > 128) {
+                throw std::invalid_argument("任务依赖的根发布重复、非法或依赖数量过多");
+            }
+            std::unordered_set<std::string> plugins{policy.root.pluginId};
+            for (const auto& dependency : policy.dependencies) {
+                if (!validRelease(dependency) || !plugins.insert(dependency.pluginId).second) {
+                    throw std::invalid_argument("任务依赖必须是不同插件的精确发布");
+                }
+            }
+        }
         const auto& channel = options.nodeRpc;
         if (channel.connectTimeoutMs <= 0 || channel.rpcTimeoutMs <= 0 || channel.probeTimeout.count() <= 0 ||
             channel.probeTimeout.count() > std::numeric_limits<int>::max()) {
@@ -117,6 +135,30 @@ PlatformOptions LoadPlatformOptions(const std::filesystem::path& path)
     reader.Fill("platform.max_live_sessions", options.maxLiveSessions);
     reader.Fill("platform.max_input_bytes", options.maxInputBytes);
     reader.Fill("platform.allowed_plugin_endpoint_hosts", options.allowedPluginEndpointHosts);
+    if (reader.Contains("platform.task_dependencies")) {
+        const auto entries = reader.Get<YAML::Node>("platform.task_dependencies");
+        if (!entries.IsSequence() || entries.size() > 128) {
+            throw std::invalid_argument("platform.task_dependencies 必须是最多128项的列表");
+        }
+        const auto readRelease = [](const YAML::Node& value) {
+            return execution_contract::ExecutionTarget{
+                value["plugin_id"].as<std::string>(), value["version"].as<std::string>(),
+                value["package_digest"].as<std::string>()
+            };
+        };
+        for (const auto& entry : entries) {
+            TaskDependencyPolicy policy;
+            policy.root = readRelease(entry["root"]);
+            const auto dependencies = entry["dependencies"];
+            if (!dependencies.IsSequence()) {
+                throw std::invalid_argument("任务依赖 dependencies 必须是列表");
+            }
+            for (const auto& dependency : dependencies) {
+                policy.dependencies.push_back(readRelease(dependency));
+            }
+            options.taskDependencies.push_back(std::move(policy));
+        }
+    }
     const auto fillMilliseconds = [&reader](const std::string& key, std::chrono::milliseconds& duration) {
         auto milliseconds = duration.count();
         reader.Fill(key, milliseconds);

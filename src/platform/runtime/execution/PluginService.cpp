@@ -16,6 +16,10 @@
 #include "Log/Log.h"
 
 namespace dcp {
+bool PluginService::IsCurrent(const worker::RuntimeToken& token) const
+{
+    return m_directory.Contains(token);
+}
 namespace {
 
 using execution_contract::ExecutionCode;

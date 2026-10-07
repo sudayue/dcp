@@ -27,5 +27,14 @@ struct TaskScope
     std::size_t depth = 0;
 };
 
+/** @brief 比较完整绑定；任何字段变化都不代表同一次执行授权。 */
+inline bool operator==(const TaskScope& left, const TaskScope& right) noexcept
+{
+    return left.rootTaskId == right.rootTaskId && left.taskId == right.taskId &&
+           left.parentTaskId == right.parentTaskId && left.scopeId == right.scopeId &&
+           left.controlInstanceId == right.controlInstanceId && left.nodeInstanceId == right.nodeInstanceId &&
+           left.pluginInstanceId == right.pluginInstanceId && left.kind == right.kind && left.depth == right.depth;
+}
+
 }  // namespace dcp::execution_contract
 #endif  // DCP_COMMON_EXECUTION_TASK_SCOPE_H

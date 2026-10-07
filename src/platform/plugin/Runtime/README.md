@@ -10,8 +10,14 @@ Compute 保持同步执行器与 std::thread。RuntimeActivity 是实例内实�
 通知过期与真实计算退出分别记录，不能因已返回超时就提前释放运行资源。
 
 PluginRuntimeTest 的隔离子进程回归验证停止查询抛异常后进程仍可接纳下一请求，
-并在 Stop 后回到零运行、零排队和零 activity。正式跨插件的工作流接线仍在实施。
+并在 Stop 后回到零运行、零排队和零 activity。正式跨插件工作流已经接入 PluginHostApp 与本机任务 RPC。
 
 Workflow 使用普通 Call 单次/集合重载。实例输入总额同时计入根输入与完整集合输入，
 集合预留由调用和完成捕获共同持有。停止查询故障成为黏性的终止事实，工作流在等待
 边界经清理通道展开，不能让普通异常返回业务后在没有 activity 的状态下继续执行。
+
+Compute/Workflow 共享一份 RuntimeAdmission，等待祖先仍占逻辑会话；Lease 置于请求/会话
+最先声明的独立成员，最后析构，覆盖输入及预算/通知捕获清理。Compute 另有自己的 RunCleanup
+尾部计数，WaitStopped 等待它归零；仅运行容器空了不能证明数据尾部已退出。
+类型化集合在父 activity 内消费就绪结果，保持输入索引并支持解码失败停止新派发。
+SubtaskClient 由宿主拥有，独立 Close/WaitDrained，字节额度为零不能替代 RPC 尾部排空。

@@ -94,6 +94,7 @@ struct MasterSession::Impl
     std::uint64_t m_reportGeneration = 1;
     std::uint64_t m_reportSequence = 0;
     std::string m_lastPluginFingerprint;
+    std::string m_controlInstanceId;
 };
 
 namespace {
@@ -376,11 +377,12 @@ bool MasterSession::Impl::RecoverRegistration()
     request.set_capacity(static_cast<std::uint32_t>(m_options.maxConcurrency));
     dcp::node::v4::RegisterWorkerResponse response;
     CallRegisterWorker(request, &response);
-    if (!response.success()) {
+    if (!response.success() || !IsValidUuid(response.control_instance_id())) {
         WARNLOG("Worker 控制面会话恢复失败：%s", response.message().c_str());
         return false;
     }
     std::lock_guard<bthread::Mutex> lock(m_mutex);
+    m_controlInstanceId = response.control_instance_id();
     m_reportDirty = true;
     ++m_reportGeneration;
     m_lastPluginFingerprint.clear();
@@ -466,5 +468,14 @@ const std::string& MasterSession::InstanceId() const noexcept
 void MasterSession::NotifyPluginsChanged()
 {
     m_impl->NotifyPluginsChanged();
+}
+
+std::string MasterSession::ControlInstanceId() const
+{
+    std::lock_guard<bthread::Mutex> lock(m_impl->m_mutex);
+    if (m_impl->m_phase != Impl::SessionPhase::kRunning && m_impl->m_phase != Impl::SessionPhase::kStarting) {
+        return {};
+    }
+    return m_impl->m_controlInstanceId;
 }
 }  // namespace dcp

@@ -15,10 +15,12 @@
 
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
+#include "common/Protocol/SubtaskClient.h"
 #include "plugin/Rpc/PluginRegistrationClient.h"
 #include "plugin/Rpc/PluginRuntimeRpc.h"
 #include "plugin/Runtime/PluginRuntime.h"
 #include "plugin/Runtime/RegistrationSession.h"
+#include "plugin/Runtime/WorkflowRuntime.h"
 
 namespace dcp::plugin {
 namespace {
@@ -69,6 +71,8 @@ struct PluginHostApp::Impl
     struct Components
     {
         std::unique_ptr<PluginRuntime> runtime;
+        std::unique_ptr<WorkflowRuntime> workflow;
+        std::shared_ptr<SubtaskClient> subtasks;
         std::unique_ptr<PluginRuntimeRpc> rpc;
         std::unique_ptr<RegistrationSession> registration;
         std::unique_ptr<brpc::Server> server;
@@ -91,7 +95,7 @@ struct PluginHostApp::Impl
     bool Build(Components& built, const std::shared_ptr<PluginShutdown>& signal, std::string& error)
     {
         auto loaded = loader(error);
-        if (!loaded || !loaded->executor) {
+        if (!loaded || (!loaded->executor && !loaded->workflow)) {
             if (error.empty()) {
                 error = "插件加载器未交付执行器";
             }
@@ -102,7 +106,13 @@ struct PluginHostApp::Impl
         status.instanceId = GenerateUuidV4();
         status.instanceName = options.instanceName.empty() ? status.descriptor.pluginId : options.instanceName;
         const auto limits = ConfigureLimits(status.descriptor, options);
-        status.policy.maxLiveSessions = std::min(options.maxLiveSessions, limits.maxRunning + limits.maxQueued);
+        const bool hasWorkflow = loaded->workflow != nullptr;
+        status.policy.maxLiveSessions = hasWorkflow
+                                            ? options.maxLiveSessions
+                                            : std::min(options.maxLiveSessions, limits.maxRunning + limits.maxQueued);
+        auto admission =
+            std::make_shared<RuntimeAdmission>(status.policy.maxLiveSessions, options.maxRetainedInputBytes);
+        auto activity = std::make_shared<RuntimeActivity>(limits.maxRunning);
         auto enabled = options.enabledOperations;
         if (enabled.empty()) {
             for (const auto& operation : status.descriptor.operations) {
@@ -123,12 +133,57 @@ struct PluginHostApp::Impl
         execution.executionTimeout = options.executionTimeout;
         execution.shutdownTimeout = options.shutdownTimeout;
         execution.shutdown = signal;
-        built.runtime = std::make_unique<PluginRuntime>(std::move(loaded->executor), std::move(execution));
-        built.rpc =
-            std::make_unique<PluginRuntimeRpc>(*built.runtime, status.descriptor, status.instanceName, status.policy);
+        execution.activity = activity;
+        execution.admission = admission;
+        if (!options.workerEndpoint.empty()) {
+            built.subtasks = std::make_shared<SubtaskClient>(options.workerEndpoint, TaskRpcDestination::kLocalNode);
+        }
+        if (loaded->executor) {
+            built.runtime = std::make_unique<PluginRuntime>(std::move(loaded->executor), std::move(execution));
+        }
+        if (hasWorkflow) {
+            if (options.workerEndpoint.empty()) {
+                throw std::invalid_argument("Workflow 宿主必须配置本机 Platform endpoint");
+            }
+            WorkflowRuntimeOptions workflow;
+            workflow.maxLiveSessions = status.policy.maxLiveSessions;
+            workflow.admission = admission;
+            workflow.maxInputBytes = limits.maxInputBytes;
+            workflow.maxResultBytes = limits.maxResultBytes;
+            workflow.maxRetainedInputBytes = options.maxRetainedInputBytes;
+            workflow.maxCallInputBytes = options.maxCallInputBytes;
+            workflow.maxCallWindow = options.maxCallWindow;
+            workflow.shutdownTimeout = options.shutdownTimeout;
+            workflow.shutdown = signal;
+            auto client = built.subtasks;
+            built.workflow = std::make_unique<WorkflowRuntime>(
+                std::move(loaded->workflow),
+                [client](execution_contract::ExecutionInvocation invocation, execution_contract::ExecutionDone done) {
+                    const auto deadline =
+                        std::chrono::steady_clock::now() + std::chrono::milliseconds(invocation.remainingTimeoutMs);
+                    return client->InvokeAsync(
+                        std::move(invocation), deadline,
+                        [done = std::move(done)](execution_contract::ChildOutcome result) {
+                            done(std::move(result.outcome));
+                        }
+                    );
+                },
+                activity, std::move(workflow)
+            );
+        }
+        execution_contract::TaskExecutionAuthorizer authorize;
+        if (built.subtasks) {
+            authorize = [client = built.subtasks](execution_contract::ExecutionInvocation& invocation) {
+                return client->AuthorizeExecution(invocation);
+            };
+        }
+        built.rpc = std::make_unique<PluginRuntimeRpc>(
+            built.runtime.get(), built.workflow.get(), status.descriptor, status.instanceId, status.instanceName,
+            status.policy, std::move(authorize)
+        );
         built.server = std::make_unique<brpc::Server>();
         if (built.server->AddService(built.rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-            error = "向插件 Server 添加 v4 Compute 服务失败";
+            error = "向插件 Server 添加 v4 执行服务失败";
             return false;
         }
         brpc::ServerOptions serverOptions;
@@ -174,6 +229,12 @@ struct PluginHostApp::Impl
         if (closing.runtime) {
             closing.runtime->RequestStop();
         }
+        if (closing.workflow) {
+            closing.workflow->RequestStop();
+        }
+        if (closing.subtasks) {
+            closing.subtasks->Close();
+        }
         if (closing.registration) {
             closing.registration->Stop();
             closing.registration.reset();
@@ -185,9 +246,17 @@ struct PluginHostApp::Impl
         closing.server.reset();
         closing.rpc.reset();
         bool clean = true;
+        if (closing.workflow) {
+            clean = closing.workflow->WaitStopped();
+            closing.workflow.reset();
+        }
         if (closing.runtime) {
-            clean = closing.runtime->WaitStopped();
+            clean = closing.runtime->WaitStopped() && clean;
             closing.runtime.reset();
+        }
+        if (closing.subtasks) {
+            clean = closing.subtasks->WaitDrained(std::chrono::seconds(5)) && clean;
+            closing.subtasks.reset();
         }
         return clean;
     }

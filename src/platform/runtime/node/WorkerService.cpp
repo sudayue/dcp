@@ -261,6 +261,12 @@ std::vector<PluginDescriptor> WorkerService::ListPluginDescriptors() const
     return m_owner->directory.ListPluginDescriptors(m_options.clockNow());
 }
 
+std::vector<PluginDescriptor> WorkerService::ListPublicPluginDescriptors() const
+{
+    std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
+    return m_owner->directory.ListPublicPluginDescriptors(m_options.clockNow());
+}
+
 bool WorkerService::InvalidateSession(const WorkerDispatchTarget& target)
 {
     std::optional<WorkerSession> removed;
@@ -307,6 +313,12 @@ bool WorkerService::HasWorker(const std::string& endpoint) const
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
     return m_owner->directory.HasWorker(endpoint);
+}
+
+bool WorkerService::IsCurrent(const WorkerSession& session) const
+{
+    std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
+    return m_owner->directory.IsCurrent(session, m_options.clockNow());
 }
 
 }  // namespace dcp

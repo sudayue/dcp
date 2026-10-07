@@ -35,6 +35,8 @@ public:
     void Stop();
     const std::string& InstanceId() const noexcept;
     void NotifyPluginsChanged();
+    /** @brief 最近一次成功登记的控制进程代次；未登记或停止时为空。 */
+    std::string ControlInstanceId() const;
 
 private:
     struct Impl;

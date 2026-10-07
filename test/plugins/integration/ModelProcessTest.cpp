@@ -400,7 +400,7 @@ protected:
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
         bool discovered = false;
         while (std::chrono::steady_clock::now() < deadline) {
-            const auto response = client.Get("/api/dcp/v2/plugins/test.model");
+            const auto response = client.Get("/api/dcp/v3/plugins/test.model");
             if (response && response->status == 200) {
                 const auto release = nlohmann::json::parse(response->body).at("releases").at(0);
                 EXPECT_EQ(release.at("source"), "external");
@@ -423,7 +423,7 @@ protected:
             {"DCP-Max-Result-Bytes", "1024"}
         };
         const auto submitted =
-            client.Post("/api/dcp/v2/plugins/test.model/jobs", headers, R"({"value":47})", "application/json");
+            client.Post("/api/dcp/v3/plugins/test.model/jobs", headers, R"({"value":47})", "application/json");
         ASSERT_TRUE(submitted);
         ASSERT_EQ(submitted->status, 202) << submitted->body;
         const auto admitted = nlohmann::json::parse(submitted->body);

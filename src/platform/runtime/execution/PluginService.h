@@ -81,6 +81,7 @@ public:
         const worker::RuntimeToken& expected, worker::PluginRemovalReason reason
     );
     PluginServiceState GetState() const;
+    bool IsCurrent(const worker::RuntimeToken& token) const;
     std::size_t PluginCount();
 
 private:

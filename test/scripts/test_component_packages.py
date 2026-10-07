@@ -171,7 +171,7 @@ log_file: logs/plugins/native_node.log
         base = f"http://127.0.0.1:{http}"
         wait(lambda: request(base + "/status")[0] == 200)
         execute([ctl, "start", "plugin", "native_node"], timeout=15)
-        wait(lambda: request(base + "/api/dcp/v2/plugins/dcp.acoustic_tl")[0] == 200)
+        wait(lambda: request(base + "/api/dcp/v3/plugins/dcp.acoustic_tl")[0] == 200)
         status = json.loads(execute([ctl, "status", "plugin", "native_node", "--format=json"], timeout=5))[0]
         assert status["status"] == "running" and status["program"] == "dcp_acoustic_tl", status
         assert status["runtime"]["plugin_id"] == "dcp.acoustic_tl", status
@@ -194,7 +194,7 @@ worker_endpoint: 127.0.0.1:{worker}
 log_file: logs/plugins/model_node.log
 """)
         execute([ctl, "start", "plugin", "model_node"], timeout=15)
-        wait(lambda: request(base + "/api/dcp/v2/plugins/test.imported")[0] == 200)
+        wait(lambda: request(base + "/api/dcp/v3/plugins/test.imported")[0] == 200)
         sdk_source = temporary / "consumer"
         shutil.copytree(prefix / "examples", sdk_source)
         consumer_build = temporary / "consumer-build"

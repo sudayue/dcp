@@ -4,25 +4,18 @@
 #include <utility>
 
 namespace dcp::platform {
-namespace {
-bool SameScope(const execution_contract::TaskScope& left, const execution_contract::TaskScope& right)
-{
-    return left.rootTaskId == right.rootTaskId && left.taskId == right.taskId &&
-           left.parentTaskId == right.parentTaskId && left.scopeId == right.scopeId &&
-           left.controlInstanceId == right.controlInstanceId && left.nodeInstanceId == right.nodeInstanceId &&
-           left.pluginInstanceId == right.pluginInstanceId && left.kind == right.kind && left.depth == right.depth;
-}
-}  // namespace
 
 TaskTree::TaskTree(
-    std::string rootTaskId, execution_contract::ExecutionTarget rootRelease,
+    std::string rootTaskId, execution_contract::ExecutionTarget rootRelease, TaskOperation rootOperation,
     std::vector<execution_contract::ExecutionTarget> dependencies, TaskTimePoint deadline, TaskTreeLimits limits
 )
     : m_rootTaskId(std::move(rootTaskId))
     , m_deadline(deadline)
     , m_limits(limits)
 {
-    if (m_rootTaskId.empty() || m_limits.maxDepth > 8 || m_limits.maxTasks == 0 || m_limits.maxTasks > 1024) {
+    if (m_rootTaskId.empty() || !IsValidPluginId(rootOperation.name) ||
+        (rootOperation.kind != PluginOperationKind::kCompute && rootOperation.kind != PluginOperationKind::kWorkflow) ||
+        m_limits.maxDepth > 8 || m_limits.maxTasks == 0 || m_limits.maxTasks > 1024) {
         throw std::invalid_argument("任务树根身份、深度或数量上限无效");
     }
     dependencies.push_back(rootRelease);
@@ -37,7 +30,21 @@ TaskTree::TaskTree(
             throw std::invalid_argument("任务树依赖存在同插件的发布冲突");
         }
     }
-    m_tasks.emplace(m_rootTaskId, Task{{}, std::move(rootRelease), 0, std::nullopt, false});
+    m_tasks.emplace(
+        m_rootTaskId, Task{{}, std::move(rootRelease), std::move(rootOperation), 0, std::nullopt, std::nullopt, false}
+    );
+}
+
+bool TaskTree::SelectDestination(const std::string& taskId, TaskDestination destination)
+{
+    const auto found = m_tasks.find(taskId);
+    if (m_closed || found == m_tasks.end() || found->second.closed || found->second.destination ||
+        destination.controlInstanceId.empty() || destination.nodeInstanceId.empty() ||
+        destination.pluginInstanceId.empty()) {
+        return false;
+    }
+    found->second.destination = std::move(destination);
+    return true;
 }
 
 bool TaskTree::BindScope(const execution_contract::TaskScope& scope)
@@ -49,6 +56,13 @@ bool TaskTree::BindScope(const execution_contract::TaskScope& scope)
         scope.nodeInstanceId.empty() || scope.pluginInstanceId.empty() ||
         m_scopeIds.find(scope.scopeId) != m_scopeIds.end() ||
         (scope.kind != PluginOperationKind::kCompute && scope.kind != PluginOperationKind::kWorkflow)) {
+        return false;
+    }
+    const auto& destination = found->second.destination;
+    if (!destination || scope.kind != found->second.operation.kind ||
+        scope.controlInstanceId != destination->controlInstanceId ||
+        scope.nodeInstanceId != destination->nodeInstanceId ||
+        scope.pluginInstanceId != destination->pluginInstanceId) {
         return false;
     }
     if (scope.depth != 0) {
@@ -72,7 +86,7 @@ bool TaskTree::CloseScope(const execution_contract::TaskScope& scope)
         return false;
     }
     auto& task = found->second;
-    if (task.closed || !task.scope || !SameScope(*task.scope, scope)) {
+    if (task.closed || !task.scope || !(*task.scope == scope)) {
         return false;
     }
     task.closed = true;
@@ -83,10 +97,8 @@ bool TaskTree::CloseScope(const execution_contract::TaskScope& scope)
     return true;
 }
 
-std::variant<ChildTaskAdmission, TaskScopeFailure> TaskTree::AdmitChild(
-    const execution_contract::TaskScope& caller, std::string taskId,
-    const execution_contract::ExecutionTarget& requestedRelease, TaskTimePoint now
-)
+std::optional<TaskScopeFailure> TaskTree::ValidateScope(const execution_contract::TaskScope& caller, TaskTimePoint now)
+    const
 {
     if (m_closed) {
         return TaskScopeFailure::kClosed;
@@ -99,11 +111,48 @@ std::variant<ChildTaskAdmission, TaskScopeFailure> TaskTree::AdmitChild(
         return TaskScopeFailure::kInvalidCaller;
     }
     const auto& task = parent->second;
-    if (task.closed || !task.scope || !SameScope(*task.scope, caller)) {
+    if (task.closed || !task.scope || !(*task.scope == caller)) {
         return TaskScopeFailure::kInvalidCaller;
+    }
+    return std::nullopt;
+}
+
+std::optional<TaskScopeFailure> TaskTree::ValidateCaller(const execution_contract::TaskScope& caller, TaskTimePoint now)
+    const
+{
+    if (auto failure = ValidateScope(caller, now)) {
+        return failure;
     }
     if (caller.kind != PluginOperationKind::kWorkflow) {
         return TaskScopeFailure::kComputeCannotInvoke;
+    }
+    return std::nullopt;
+}
+
+std::optional<TaskScopeFailure> TaskTree::ValidateExecution(
+    const execution_contract::TaskScope& scope, const execution_contract::ExecutionTarget& release,
+    const TaskOperation& operation, TaskTimePoint now
+) const
+{
+    if (auto failure = ValidateScope(scope, now)) {
+        return failure;
+    }
+    const auto& task = m_tasks.at(scope.taskId);
+    if (task.release.pluginId != release.pluginId || task.release.version != release.version ||
+        task.release.packageDigest != release.packageDigest || task.operation.name != operation.name ||
+        task.operation.kind != operation.kind) {
+        return TaskScopeFailure::kReleaseMismatch;
+    }
+    return std::nullopt;
+}
+
+std::variant<ChildTaskAdmission, TaskScopeFailure> TaskTree::AdmitChild(
+    const execution_contract::TaskScope& caller, std::string taskId,
+    const execution_contract::ExecutionTarget& requestedRelease, TaskOperation operation, TaskTimePoint now
+)
+{
+    if (auto failure = ValidateCaller(caller, now)) {
+        return *failure;
     }
     if (caller.depth >= m_limits.maxDepth) {
         return TaskScopeFailure::kDepth;
@@ -120,8 +169,15 @@ std::variant<ChildTaskAdmission, TaskScopeFailure> TaskTree::AdmitChild(
     if (taskId.empty() || m_tasks.find(taskId) != m_tasks.end()) {
         return TaskScopeFailure::kDuplicateTask;
     }
+    if (!IsValidPluginId(operation.name) ||
+        (operation.kind != PluginOperationKind::kCompute && operation.kind != PluginOperationKind::kWorkflow)) {
+        return TaskScopeFailure::kReleaseMismatch;
+    }
     ChildTaskAdmission admitted{taskId, caller.taskId, frozen->second, caller.depth + 1};
-    m_tasks.emplace(std::move(taskId), Task{caller.taskId, frozen->second, admitted.depth, std::nullopt, false});
+    m_tasks.emplace(
+        std::move(taskId),
+        Task{caller.taskId, frozen->second, std::move(operation), admitted.depth, std::nullopt, std::nullopt, false}
+    );
     return admitted;
 }
 

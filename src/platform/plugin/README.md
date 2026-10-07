@@ -6,7 +6,7 @@
 ~~~text
 PluginExecutor.h       同步 Execute 与 PluginExecutionContext
 Runtime/               有界队列、真实执行槽、完成权、注册维护与停止
-Rpc/                   v4 Compute Probe/Execute 与注册客户端；协议转换和请求所有权
+Rpc/                   v4 混合 Probe/Execute、注册与本机执行确认；协议转换和请求所有权
 Identity/              schema 6 静态发布只读解析
 App/                   已加载实现的生命周期组合、实例配置和失败回滚
 ~~~
@@ -24,6 +24,8 @@ PluginHostApp 在当前具体进程中启动监听/Runtime/登记，不拉起其
 新增 WorkflowContext 与独立 PluginWorkflowExecutor，插件作者在普通函数中使用
 `context.Call(operation, input)`，不维护 Await/state；OperationRef 的 codec 留在业务适配层。
 `Call(vector<ExecutionInvocation>, CallOptions)` 是集合重载，与单次 Call 共用一个调用端口。
+类型化 `Call(operation, vector<Input>, options)` 同样复用该端口；编解码留在父 activity，
+不会在 RPC 完成线程执行业务 codec，解码失败的 StopPending 会阻止后续新派发。
 CallOptions.maxInFlight 限制窗口，failurePolicy 支持 CollectAll/StopPending，结果保持输入顺序。
 当前只实现拥有完整输入列表的工具，惰性准备和串行消费接口尚未接入。
 
@@ -35,11 +37,18 @@ WorkflowRuntime 在 bthread 上保留普通 C++ 栈。它与 Compute PluginRunti
 
 工作流上下文不能跨线程共享，不能持有业务锁跨 Call，也不能依赖 OS 线程局部变量跨等待。
 异步调用端口拥有输入和完成责任，可内联完成；取消仅请求结束，不保证远端算法已退出。
-回调只保存结果和唤醒，不取得 activity 或继续执行业务。正式宿主和 RPC 子调用尚未接线，
-目前验证覆盖嵌套调用、窗口、停止/期限、容量、类型化 codec 和回调尾部。
+回调只保存结果和唤醒，不取得 activity 或继续执行业务。正式宿主在登记前注入拥有型
+SubtaskClient：Call 只调用本机 Platform，平台验证后协调/代理，内部调用不创建 HTTP 子 Job。
+HTTP v3 的三种独立进程拓扑已验证汇总及真实实例回执，验证详情见 docs/verification.md。
 
-maxRetainedInputBytes 是 WorkflowRuntime 内所有根请求与集合输入的共同预算；
+maxRetainedInputBytes 是混合实例内 Compute/Workflow 根请求与集合输入的共同预算；
 maxCallInputBytes 仅是一个集合的输入上限，不能替代总额预留。集合预留在调用前一次取得，
 不足时返回容量失败且不派发子调用；额度保守保持到整个集合及完成回调捕获均释放。
 父停止后仍持有非空子输入预留时 WaitStopped 返回未排空；不能把父会话退出当作输入已释放。
-正式宿主尚须把 Compute 与 Workflow 的总准入统一，并独立排空 SubtaskClient 的真实 RPC 尾部。
+正式宿主通过一份 RuntimeAdmission 统一逻辑会话和输入准入，并独立排空 SubtaskClient 的真实
+RPC 尾部（包含零字节及内联回调后的发起尾部）。Runtime 的 Lease 最后释放；Compute 的
+RunCleanup 另行证明自己的预算/输入析构尾部已退出，不能以共享账中的其他 Workflow 推断它的排空。
+
+LoadedPlugin 可以交付 executor、workflow 或两者；每个已启用操作必须有相应处理器。
+Workflow 宿主必须配置本机 worker_endpoint。插件执行先确认本机已登记的控制绑定并领取 scope
+一次执行权；同 scope 重送失败，request_id 仅关联。确认只发合同和长度，返回当前剩余期限。

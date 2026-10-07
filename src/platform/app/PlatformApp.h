@@ -19,6 +19,7 @@
 #include "runtime/job/JobResultStore.h"
 #include "runtime/node/WorkerOptions.h"
 #include "runtime/projection/RuntimeDbOptions.h"
+#include "runtime/task/TaskCoordinator.h"
 
 namespace dcp {
 
@@ -82,6 +83,7 @@ struct PlatformOptions
     }();
     WorkerServiceOptions nodes;
     MasterSessionPolicy registration;
+    std::vector<TaskDependencyPolicy> taskDependencies;
     RuntimeDbOptions projection = {"data/platform_runtime.db", "platform"};
     /// 排空前的生命周期观察点；锁外调用，不能等待本 App 的 Start/Stop。
     std::function<void()> beforeStopDrain;
