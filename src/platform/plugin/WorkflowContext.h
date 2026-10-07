@@ -1,0 +1,140 @@
+/** @file WorkflowContext.h
+ * @brief 插件普通函数编排入口；调用期间的等待与执行容量由 Runtime 管理。
+ */
+#ifndef DCP_PLUGIN_WORKFLOW_CONTEXT_H
+#define DCP_PLUGIN_WORKFLOW_CONTEXT_H
+
+#include <functional>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "common/Execution/ExecutionContract.h"
+
+namespace dcp::plugin {
+
+/** @brief 装配层注入的异步单次调用；拥有输入，完成可内联，完成责任只能交付一次。
+ * 返回的可选取消函数仅请求子调用结束，不能声称远端算法已经退出。
+ */
+using WorkflowCancellation = std::function<void()>;
+using WorkflowInvokePort =
+    std::function<WorkflowCancellation(execution_contract::ExecutionInvocation, execution_contract::ExecutionDone)>;
+
+/** @brief 有限进度快照，不携带业务载荷；total=0 表示当前阶段总量未知。 */
+struct WorkflowProgress
+{
+    std::string stage;
+    std::size_t completed = 0;
+    std::size_t total = 0;
+};
+
+enum class CallFailurePolicy
+{
+    kCollectAll,
+    kStopPending,
+};
+
+struct CallOptions
+{
+    std::size_t maxInFlight = 4;
+    CallFailurePolicy failurePolicy = CallFailurePolicy::kCollectAll;
+};
+
+struct CallFailure
+{
+    execution_contract::ExecutionCode code;
+    std::string message;
+    std::string diagnostics;
+    std::optional<int> externalCode = std::nullopt;
+    bool executionMayContinue = false;
+};
+
+template <typename TValue>
+using CallResult = std::variant<TValue, CallFailure>;
+
+/** @brief 业务适配层定义的精确操作与 codec；平台运行时只处理拥有载荷。
+ * codec 必须交付拥有的输入与结果值，不能返回指向临时载荷的 view 或借用引用。
+ */
+template <typename TInput, typename TOutput>
+struct OperationRef
+{
+    execution_contract::ExecutionTarget target;
+    std::string operation;
+    std::function<CallResult<execution_contract::ExecutionPayload>(TInput)> encode;
+    std::function<CallResult<TOutput>(execution_contract::ExecutionPayload)> decode;
+    std::size_t maxResultBytes = 64 * 1024 * 1024;
+};
+
+/** @brief 仅借用当前工作流会话；不得跨线程共享或越过 ExecuteWorkflow 返回。
+ * Call 等待期间让出 activity，普通结果（含子错误）恢复前重新获取。
+ * 根停止/期限在受控等待边界终止工作流；业务不得吞掉 Runtime 的内部终止信号。
+ * 不得持有业务锁调用 Call，也不得依赖跨等待保持 OS 线程局部状态。
+ */
+class WorkflowContext final
+{
+public:
+    using CallPort = std::function<std::vector<execution_contract::ExecutionOutcome>(
+        std::vector<execution_contract::ExecutionInvocation>, CallOptions
+    )>;
+
+    /** @brief Runtime 装配入口，插件作者从 ExecuteWorkflow 参数取得上下文。 */
+    WorkflowContext(CallPort call, std::function<bool()> stopRequested, std::function<void(WorkflowProgress)> progress);
+    WorkflowContext(const WorkflowContext&) = delete;
+    WorkflowContext& operator=(const WorkflowContext&) = delete;
+    WorkflowContext(WorkflowContext&&) = delete;
+    WorkflowContext& operator=(WorkflowContext&&) = delete;
+
+    /** @brief 发起一次精确发布调用；输入所有权转移，期限不得长于父调用剩余期限。 */
+    execution_contract::ExecutionOutcome Call(execution_contract::ExecutionInvocation invocation) const;
+    /** @brief 类型化单次调用；编解码在父 workflow 的 activity 内执行。 */
+    template <typename TInput, typename TOutput>
+    CallResult<TOutput> Call(const OperationRef<TInput, TOutput>& operation, TInput input) const
+    {
+        if (!operation.encode || !operation.decode) {
+            return CallFailure{execution_contract::ExecutionCode::kInvalidArgument, "操作 codec 不完整", {}};
+        }
+        auto encoded = operation.encode(std::move(input));
+        if (auto* error = std::get_if<CallFailure>(&encoded)) {
+            return std::move(*error);
+        }
+        execution_contract::ExecutionInvocation invocation;
+        invocation.target = operation.target;
+        invocation.request.operation = operation.operation;
+        invocation.request.input = std::get<execution_contract::ExecutionPayload>(std::move(encoded));
+        invocation.maxResultBytes = operation.maxResultBytes;
+        auto outcome = Call(std::move(invocation));
+        if (!outcome.IsSucceeded()) {
+            return CallFailure{
+                outcome.Code(), outcome.Message(), outcome.Diagnostics(), outcome.ExternalCode(),
+                outcome.ExecutionMayContinue()
+            };
+        }
+        return operation.decode(std::move(outcome).TakeResult());
+    }
+    /** @brief 复用单次调用的集合重载，结果保持输入顺序；options.maxInFlight 必须为正。 */
+    std::vector<execution_contract::ExecutionOutcome> Call(
+        std::vector<execution_contract::ExecutionInvocation> invocations, CallOptions options = {}
+    ) const;
+    bool StopRequested() const;
+    /** @brief 上报有界最新进度；不传递结果数据。 */
+    void ReportProgress(WorkflowProgress progress) const;
+
+private:
+    CallPort m_call;
+    std::function<bool()> m_stopRequested;
+    std::function<void(WorkflowProgress)> m_progress;
+};
+
+/** @brief Workflow 与同步计算分别表达，装配层以操作定义选择执行器。 */
+class PluginWorkflowExecutor
+{
+public:
+    virtual ~PluginWorkflowExecutor() = default;
+    virtual execution_contract::ExecutionOutcome ExecuteWorkflow(
+        const execution_contract::ExecutionRequest& request, const WorkflowContext& context
+    ) = 0;
+};
+
+}  // namespace dcp::plugin
+#endif  // DCP_PLUGIN_WORKFLOW_CONTEXT_H

@@ -49,6 +49,12 @@ dcp_add_gtest(dcp_plugin_runtime_test
 
 set_tests_properties(dcp_plugin_runtime_test PROPERTIES TIMEOUT 30)
 
+dcp_add_gtest(dcp_plugin_workflow_runtime_test
+    SOURCES unit/WorkflowRuntimeTest.cpp
+    LIBS dcp_plugin_runtime pthread
+)
+set_tests_properties(dcp_plugin_workflow_runtime_test PROPERTIES TIMEOUT 30)
+
 dcp_add_gtest(dcp_plugin_runtime_rpc_test
     SOURCES unit/PluginRuntimeRpcTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/platform

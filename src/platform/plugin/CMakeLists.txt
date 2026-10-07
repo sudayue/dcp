@@ -19,9 +19,11 @@ target_link_libraries(dcp_plugin_identity_resolver
 )
 
 add_library(dcp_plugin_runtime STATIC
+    WorkflowContext.cpp
     Runtime/PluginRuntime.cpp
     Runtime/RegistrationSession.cpp
-    Runtime/RuntimeActivity.cpp)
+    Runtime/RuntimeActivity.cpp
+    Runtime/WorkflowRuntime.cpp)
 target_include_directories(dcp_plugin_runtime PUBLIC ${PROJECT_SOURCE_DIR}/src/platform)
 target_link_libraries(dcp_plugin_runtime PUBLIC dcp::execution_contract PRIVATE dcp::log dcp::brpc)
 
