@@ -38,6 +38,7 @@ message ExecuteRequest {
     ExecutionPayload input = 6;
     TaskScope scope = 7;
     TaskScope caller_scope = 8;
+    string expected_plugin_instance_id = 9;
     uint32 protocol_version = 10;
 }
 

@@ -60,12 +60,13 @@ std::optional<worker::RegisterPluginCommand> PluginRegistrationRpc::Decode(
         error = "实例展示名称无效";
         return std::nullopt;
     }
-    auto descriptor = protocol::v4::ReadDescriptor(request.plugin(), error);
-    if (!descriptor) {
+    auto advertisement = protocol::v4::ReadAdvertisement(request.plugin(), error);
+    if (!advertisement) {
         return std::nullopt;
     }
     worker::RegisterPluginCommand command;
-    command.descriptor = std::move(*descriptor);
+    command.descriptor = std::move(advertisement->definition);
+    command.policy = PluginInstancePolicy{std::move(advertisement->enabledOperations), advertisement->maxLiveSessions};
     command.instanceId = request.instance_id();
     command.instanceName = name;
     command.rpcEndpoint = request.endpoint();

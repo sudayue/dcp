@@ -18,7 +18,10 @@ class PluginRuntimeRpc final : public v4::PluginRuntimeService
 {
 public:
     /** @brief 借用 Runtime；描述必须与实际容量一致，Runtime 寿命须覆盖所有 RPC。 */
-    PluginRuntimeRpc(PluginRuntime& runtime, PluginDescriptor descriptor, std::string instanceName);
+    PluginRuntimeRpc(
+        PluginRuntime& runtime, PluginDescriptor descriptor, std::string instanceName,
+        std::optional<PluginInstancePolicy> policy = std::nullopt
+    );
 
     void Probe(
         google::protobuf::RpcController* controller, const v4::ProbeRequest* request, v4::ProbeResponse* response,
@@ -31,8 +34,8 @@ public:
 
 private:
     PluginRuntime& m_runtime;
-    PluginDescriptor m_descriptor;
     std::string m_instanceName;
+    PluginAdvertisement m_advertisement;
 };
 
 }  // namespace dcp::plugin

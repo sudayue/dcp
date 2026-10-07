@@ -31,6 +31,10 @@ v4 值合同和 codec 独立生成，明确 Compute/Workflow、Public/Internal�
 启用子集。TaskTree 维护一个根请求的冻结发布、完整作用域绑定、期限、深度和总任务上限；
 该核心不包含锁、线程或 protobuf。当前尚未接入正式网络派发，不能据此宣称任务树已端到端生效。
 
+正式注册、Probe 和节点报告已携带完整发布及实例启用子集，每个插件进程保留真实 UUID 与端点。
+控制目录在派发前预留准确节点和插件实例，Execute 固定目的插件 UUID；本地目录和响应回执
+再次核对，失效选择返回失败且不换实例。暂时撤销后同 UUID 再登记复用未排空的槽位容量。
+
 通用插件层新增 WorkflowRuntime，WorkflowContext::Call 提供普通函数式单次和集合重载。
 Workflow 在 bthread 上执行，等待期间归还共享 activity，正常恢复前重新取得；Compute
 仍在 std::thread 执行，完成回调及捕获对象释放后才归还 activity。逻辑会话另有有界准入。

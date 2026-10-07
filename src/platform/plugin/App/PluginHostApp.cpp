@@ -3,6 +3,7 @@
  */
 #include "PluginHostApp.h"
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <exception>
@@ -32,17 +33,18 @@ void ApplyLimit(const std::optional<std::size_t>& overrideValue, std::size_t& de
     }
 }
 
-PluginDescriptor ConfigureDescriptor(PluginDescriptor descriptor, const PluginProcessOptions& options)
+PluginCapacity ConfigureLimits(const PluginDescriptor& descriptor, const PluginProcessOptions& options)
 {
-    ApplyLimit(options.maxRunning, descriptor.limits.maxRunning);
-    ApplyLimit(options.maxQueued, descriptor.limits.maxQueued);
-    ApplyLimit(options.maxQueuedBytes, descriptor.limits.maxQueuedBytes);
-    ApplyLimit(options.maxInputBytes, descriptor.limits.maxInputBytes);
-    ApplyLimit(options.maxResultBytes, descriptor.limits.maxResultBytes);
     if (const auto error = ValidatePluginDescriptor(descriptor)) {
         throw std::invalid_argument(*error);
     }
-    return descriptor;
+    auto limits = descriptor.limits;
+    ApplyLimit(options.maxRunning, limits.maxRunning);
+    ApplyLimit(options.maxQueued, limits.maxQueued);
+    ApplyLimit(options.maxQueuedBytes, limits.maxQueuedBytes);
+    ApplyLimit(options.maxInputBytes, limits.maxInputBytes);
+    ApplyLimit(options.maxResultBytes, limits.maxResultBytes);
+    return limits;
 }
 
 }  // namespace
@@ -96,10 +98,20 @@ struct PluginHostApp::Impl
             return false;
         }
         auto& status = built.status;
-        status.descriptor = ConfigureDescriptor(std::move(loaded->descriptor), options);
+        status.descriptor = std::move(loaded->descriptor);
         status.instanceId = GenerateUuidV4();
         status.instanceName = options.instanceName.empty() ? status.descriptor.pluginId : options.instanceName;
-        const auto& limits = status.descriptor.limits;
+        const auto limits = ConfigureLimits(status.descriptor, options);
+        status.policy.maxLiveSessions = std::min(options.maxLiveSessions, limits.maxRunning + limits.maxQueued);
+        auto enabled = options.enabledOperations;
+        if (enabled.empty()) {
+            for (const auto& operation : status.descriptor.operations) {
+                enabled.push_back(operation.name);
+            }
+        }
+        for (const auto& operation : enabled) {
+            status.policy.enabledOperations.push_back({operation, limits.maxInputBytes, limits.maxResultBytes});
+        }
         PluginRuntimeOptions execution;
         execution.instanceId = status.instanceId;
         execution.maxRunning = limits.maxRunning;
@@ -112,7 +124,8 @@ struct PluginHostApp::Impl
         execution.shutdownTimeout = options.shutdownTimeout;
         execution.shutdown = signal;
         built.runtime = std::make_unique<PluginRuntime>(std::move(loaded->executor), std::move(execution));
-        built.rpc = std::make_unique<PluginRuntimeRpc>(*built.runtime, status.descriptor, status.instanceName);
+        built.rpc =
+            std::make_unique<PluginRuntimeRpc>(*built.runtime, status.descriptor, status.instanceName, status.policy);
         built.server = std::make_unique<brpc::Server>();
         if (built.server->AddService(built.rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
             error = "向插件 Server 添加 v4 Compute 服务失败";
@@ -133,7 +146,9 @@ struct PluginHostApp::Impl
             RegistrationTransport transport;
             const auto endpoint = options.advertiseEndpoint;
             transport.registerPlugin = [client, endpoint, status] {
-                return client.RegisterPlugin(status.descriptor, endpoint, status.instanceId, status.instanceName);
+                return client.RegisterPlugin(
+                    status.descriptor, endpoint, status.instanceId, status.instanceName, status.policy
+                );
             };
             transport.heartbeat = [client, endpoint, instanceId = status.instanceId] {
                 return client.PluginHeartbeat(endpoint, instanceId);

@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include "../../support/ExecutionFixture.h"
+#include "../../support/PluginAdvertisementTestSupport.h"
 #include "runtime/node/WorkerService.h"
 #include "runtime/projection/RuntimeDb.h"
 
@@ -40,7 +41,7 @@ WorkerPluginReport MakeReport(
     report.session = {endpoint, instanceId};
     auto descriptor = test::TestDescriptor("test.model." + std::to_string(pluginId));
     descriptor.displayName = name;
-    report.descriptors.push_back(std::move(descriptor));
+    report.instances.push_back(test::AdvertisePlugin(std::move(descriptor), instanceId));
     return report;
 }
 
@@ -212,7 +213,7 @@ TEST_F(WorkerServiceTest, PluginReportReplacementAndClearUpdateRouteIndex)
     ASSERT_TRUE(std::holds_alternative<WorkerReservation>(service.ReserveWorker(Route("model/8"), 1, 1)));
 
     auto emptyReport = MakeReport("worker-a", "instance-a");
-    emptyReport.descriptors.clear();
+    emptyReport.instances.clear();
     ASSERT_TRUE(service.ApplyReleaseReport(emptyReport).accepted);
     EXPECT_EQ(ReserveFailure::kNotFound, std::get<ReserveFailure>(service.ReserveWorker(Route("model/8"), 1, 1)));
 }
@@ -286,7 +287,7 @@ TEST_F(WorkerServiceTest, ReleaseDiscoveryAndContractConflictUseCompleteIdentity
     ASSERT_TRUE(service.RegisterWorker("worker-b", "instance-b", 2).accepted);
     EXPECT_TRUE(service.ApplyReleaseReport(MakeReport("worker-b", "instance-b", 7, "模型B")).accepted);
     auto conflicting = MakeReport("worker-b", "instance-b", 7);
-    conflicting.descriptors.front().packageDigest.assign(64, 'b');
+    conflicting.instances.front().advertisement.definition.packageDigest.assign(64, 'b');
     EXPECT_FALSE(service.ApplyReleaseReport(conflicting).accepted);
     const auto plugins = service.ListPluginDescriptors();
     ASSERT_EQ(1U, plugins.size());

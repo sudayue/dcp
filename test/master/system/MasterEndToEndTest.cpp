@@ -118,7 +118,9 @@ public:
         report.set_report_sequence(++reportSequence);
         report.set_endpoint(Endpoint());
         report.set_instance_id(instanceId);
-        protocol::v4::WriteDescriptor(descriptor, report.add_plugins());
+        protocol::v4::WriteInstanceAdvertisement(
+            {pluginInstanceId, Endpoint(), "投影测试插件", MakePluginAdvertisement(descriptor)}, report.add_plugins()
+        );
         node::v4::ReportPluginsResponse reportResponse;
         brpc::Controller reportController;
         stub.ReportPlugins(&reportController, &report, &reportResponse, nullptr);

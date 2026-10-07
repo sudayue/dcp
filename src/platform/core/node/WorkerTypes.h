@@ -63,6 +63,8 @@ struct WorkerDispatchTarget
     std::string endpoint;
     std::string workerInstanceId;
     PluginDescriptor descriptor{};
+    std::string pluginInstanceId{};
+    std::string pluginEndpoint{};
 };
 
 /** @brief 精确发布的调度预留失败原因。 */
@@ -83,7 +85,7 @@ struct WorkerRegisterResult
 struct WorkerPluginReport
 {
     WorkerSession session;
-    std::vector<PluginDescriptor> descriptors{};
+    std::vector<PluginInstanceAdvertisement> instances{};
     std::uint64_t reportSequence = 0;
 };
 

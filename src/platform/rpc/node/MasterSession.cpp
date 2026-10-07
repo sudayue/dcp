@@ -390,23 +390,16 @@ bool MasterSession::Impl::RecoverRegistration()
 dcp::node::v4::ReportPluginsRequest MasterSession::Impl::CapturePluginReport() const
 {
     const worker::PluginProjection projection = m_plugins->CaptureProjection();
-    // 每个完整实际容量配置独立上报；序列化排序去重只合并完全相同的描述。
-    std::map<std::string, dcp::common::v4::PluginDescriptor> profiles;
-    for (const auto& instance : projection.plugins) {
-        if (instance.descriptor.pluginId.empty()) {
-            continue;
-        }
-        dcp::common::v4::PluginDescriptor profile;
-        protocol::v4::WriteDescriptor(instance.descriptor, &profile);
-        profiles.emplace(profile.SerializeAsString(), std::move(profile));
-    }
     dcp::node::v4::ReportPluginsRequest request;
     request.set_protocol_version(protocol::v4::kExecutionProtocolVersion);
     request.set_endpoint(m_options.workerEndpoint);
     request.set_instance_id(m_instanceId);
-    for (const auto& [fingerprint, profile] : profiles) {
-        (void)fingerprint;
-        *request.add_plugins() = profile;
+    for (const auto& instance : projection.plugins) {
+        protocol::v4::WriteInstanceAdvertisement(
+            {instance.instanceId, instance.rpcEndpoint, instance.instanceName,
+             MakePluginAdvertisement(instance.descriptor, instance.policy)},
+            request.add_plugins()
+        );
     }
     return request;
 }

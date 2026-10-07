@@ -90,14 +90,14 @@ void MasterControlRpc::ReportPlugins(
         WorkerPluginReport report;
         report.session = {request.endpoint(), request.instance_id()};
         report.reportSequence = request.report_sequence();
-        report.descriptors.reserve(static_cast<std::size_t>(request.plugins_size()));
+        report.instances.reserve(static_cast<std::size_t>(request.plugins_size()));
         for (const auto& source : request.plugins()) {
-            auto descriptor = protocol::v4::ReadDescriptor(source, error);
-            if (!descriptor) {
+            auto instance = protocol::v4::ReadInstanceAdvertisement(source, error);
+            if (!instance) {
                 response->set_message(error);
                 return;
             }
-            report.descriptors.push_back(std::move(*descriptor));
+            report.instances.push_back(std::move(*instance));
         }
         const auto result = m_workerService.ApplyReleaseReport(report);
         response->set_success(result.accepted);

@@ -28,7 +28,8 @@ PluginCatalog::PluginCatalog(PluginCatalogOptions options)
 
 RegisterResult PluginCatalog::ReplaceVerified(const worker::RegisterPluginCommand& command, worker::TimePoint now)
 {
-    if (const auto error = ValidatePluginDescriptor(command.descriptor)) {
+    const auto advertisement = MakePluginAdvertisement(command.descriptor, command.policy);
+    if (const auto error = ValidatePluginAdvertisement(advertisement)) {
         return {RegisterStatus::kInvalid, *error, {}};
     }
     if (command.instanceId.empty() || command.rpcEndpoint.empty() || command.instanceName.empty()) {
@@ -37,7 +38,9 @@ RegisterResult PluginCatalog::ReplaceVerified(const worker::RegisterPluginComman
     const auto existing = m_instances.find(command.instanceId);
     if (existing != m_instances.end()) {
         if (existing->second.rpcEndpoint != command.rpcEndpoint || existing->second.descriptor != command.descriptor ||
-            existing->second.instanceName != command.instanceName) {
+            existing->second.instanceName != command.instanceName ||
+            !(existing->second.policy ==
+              PluginInstancePolicy{advertisement.enabledOperations, advertisement.maxLiveSessions})) {
             return {RegisterStatus::kConflict, "同一实例不能更换发布描述、容量或端点", existing->second};
         }
         existing->second.heartbeatDeadline = now + m_options.heartbeatTimeout;
@@ -66,10 +69,21 @@ RegisterResult PluginCatalog::ReplaceVerified(const worker::RegisterPluginComman
     }
     worker::PluginInstance instance;
     instance.descriptor = command.descriptor;
+    instance.policy = {advertisement.enabledOperations, advertisement.maxLiveSessions};
     instance.instanceId = command.instanceId;
     instance.instanceName = command.instanceName;
     instance.rpcEndpoint = command.rpcEndpoint;
     instance.heartbeatDeadline = now + m_options.heartbeatTimeout;
+    const auto retired = m_retiredInstances.find(command.instanceId);
+    if (retired != m_retiredInstances.end()) {
+        const auto& previous = retired->second;
+        if (previous.rpcEndpoint != instance.rpcEndpoint || previous.instanceName != instance.instanceName ||
+            previous.descriptor != instance.descriptor || !(previous.policy == instance.policy)) {
+            return {RegisterStatus::kConflict, "未排空的同一进程不能更换冻结实例能力", previous};
+        }
+        instance.activeInvocations = previous.activeInvocations;
+        m_retiredInstances.erase(retired);
+    }
     m_instances.emplace(instance.instanceId, instance);
     auto& bucket = m_pluginsByRelease[{instance.descriptor.pluginId, instance.descriptor.version}];
     const auto insertion = std::lower_bound(bucket.instanceIds.begin(), bucket.instanceIds.end(), instance.instanceId);
@@ -104,7 +118,8 @@ std::optional<worker::PluginRemoved> PluginCatalog::Remove(
 }
 
 std::optional<worker::PluginTarget> PluginCatalog::Reserve(
-    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, worker::TimePoint now
+    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, worker::TimePoint now,
+    std::string_view expectedInstanceId
 )
 {
     const auto found = m_pluginsByRelease.find({selection.pluginId, selection.version});
@@ -121,13 +136,13 @@ std::optional<worker::PluginTarget> PluginCatalog::Reserve(
     const auto start = bucket.roundRobinCursor++ % count;
     for (std::size_t offset = 0; offset < count; ++offset) {
         auto& instance = m_instances.at(bucket.instanceIds[(start + offset) % count]);
-        const auto& limits = instance.descriptor.limits;
-        if (instance.heartbeatDeadline <= now || !MatchesPlugin(instance.descriptor, selection) ||
-            inputBytes > limits.maxInputBytes || maxResultBytes > limits.maxResultBytes ||
-            instance.activeInvocations >= static_cast<std::size_t>(limits.maxRunning) + limits.maxQueued) {
+        if ((!expectedInstanceId.empty() && instance.instanceId != expectedInstanceId) ||
+            instance.heartbeatDeadline <= now ||
+            !MatchesPluginAdvertisement(instance.descriptor, instance.policy, selection, inputBytes, maxResultBytes) ||
+            instance.activeInvocations >= instance.policy.maxLiveSessions) {
             continue;
         }
-        const auto load = static_cast<long double>(instance.activeInvocations) / limits.maxRunning;
+        const auto load = static_cast<long double>(instance.activeInvocations) / instance.policy.maxLiveSessions;
         if (load < lowestLoad) {
             lowestLoad = load;
             selected = &instance;
@@ -146,6 +161,15 @@ void PluginCatalog::Release(const worker::PluginTarget& target) noexcept
     if (found != m_instances.end() && found->second.rpcEndpoint == target.rpcEndpoint &&
         found->second.activeInvocations > 0) {
         --found->second.activeInvocations;
+        return;
+    }
+    const auto retired = m_retiredInstances.find(target.instanceId);
+    if (retired != m_retiredInstances.end() && retired->second.rpcEndpoint == target.rpcEndpoint &&
+        retired->second.activeInvocations > 0) {
+        --retired->second.activeInvocations;
+        if (retired->second.activeInvocations == 0) {
+            m_retiredInstances.erase(retired);
+        }
     }
 }
 
@@ -190,6 +214,9 @@ std::vector<worker::PluginRemoved> PluginCatalog::Clear(worker::PluginRemovalRea
     removed.reserve(m_instances.size());
     for (const auto& entry : m_instances) {
         removed.push_back({entry.second, reason});
+        if (entry.second.activeInvocations != 0) {
+            m_retiredInstances[entry.first] = entry.second;
+        }
     }
     m_instances.clear();
     m_pluginsByRelease.clear();
@@ -230,6 +257,9 @@ void PluginCatalog::RemoveInstance(const std::string& instanceId)
         return;
     }
     RemoveRouteMember(instance->second);
+    if (instance->second.activeInvocations != 0) {
+        m_retiredInstances[instanceId] = instance->second;
+    }
     m_instances.erase(instance);
 }
 

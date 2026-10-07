@@ -24,6 +24,13 @@ PluginProcessOptions ReadPluginProcessOptions(const YamlReader& reader)
         throw std::invalid_argument("实例 YAML 必须指定非空 instance_name");
     }
     reader.Fill("rpc_threads", options.rpcThreads);
+    reader.Fill("max_live_sessions", options.maxLiveSessions);
+    if (reader.Contains("enabled_operations")) {
+        options.enabledOperations = reader.Get<std::vector<std::string>>("enabled_operations");
+        if (options.enabledOperations.empty()) {
+            throw std::invalid_argument("enabled_operations 显式配置必须为非空操作子集");
+        }
+    }
     reader.Fill("solver_threads", options.allowedThreads);
     const auto readDuration = [&](const char* key, std::chrono::milliseconds& value) {
         if (reader.Contains(key)) {
@@ -68,7 +75,7 @@ void ValidatePluginProcessOptions(const PluginProcessOptions& options)
     }
     constexpr auto kMaxInteger = std::numeric_limits<int>::max();
     if (options.rpcThreads == 0 || options.rpcThreads > static_cast<std::size_t>(kMaxInteger) ||
-        options.allowedThreads == 0) {
+        options.allowedThreads == 0 || options.maxLiveSessions == 0 || options.maxLiveSessions > 65536) {
         throw std::invalid_argument("插件 RPC 线程数或算法线程预算无效");
     }
     for (const auto duration : {options.heartbeatInterval, options.registrationTimeout, options.shutdownTimeout}) {

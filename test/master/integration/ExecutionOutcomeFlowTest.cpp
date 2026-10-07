@@ -49,7 +49,7 @@ public:
     {
         brpc::ClosureGuard guard(done);
         response->set_protocol_version(4);
-        protocol::v4::WriteDescriptor(descriptor, response->mutable_plugin());
+        protocol::v4::WriteAdvertisement(MakePluginAdvertisement(descriptor), response->mutable_plugin());
         response->set_instance_id(instanceId);
         response->set_instance_name("failure-test");
     }

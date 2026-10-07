@@ -113,6 +113,10 @@ void WorkerExecutionRpc::Execute(
         Fail(request->request_id(), ExecutionCode::kInstanceMismatch, "Worker 执行实例失配", response);
         return;
     }
+    if (!IsValidUuid(invocation->expectedPluginInstanceId)) {
+        Fail(request->request_id(), ExecutionCode::kInvalidArgument, "节点执行必须固定有效的插件实例 UUID", response);
+        return;
+    }
     if (!m_ready.load(std::memory_order_acquire)) {
         Fail(request->request_id(), ExecutionCode::kUnavailable, "Worker 尚未就绪", response);
         return;

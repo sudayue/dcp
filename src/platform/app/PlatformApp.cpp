@@ -101,10 +101,10 @@ struct PlatformApp::Impl
                 report.session = session;
                 report.reportSequence = ++sequence;
                 for (auto& instance : pluginService->CaptureProjection().plugins) {
-                    if (std::find(report.descriptors.begin(), report.descriptors.end(), instance.descriptor) ==
-                        report.descriptors.end()) {
-                        report.descriptors.push_back(std::move(instance.descriptor));
-                    }
+                    report.instances.push_back(
+                        {instance.instanceId, instance.rpcEndpoint, instance.instanceName,
+                         MakePluginAdvertisement(std::move(instance.descriptor), instance.policy)}
+                    );
                 }
                 nodes->ApplyReleaseReport(report);
                 lock.lock();
@@ -195,6 +195,7 @@ struct PlatformApp::Impl
                 if (components->tasks && target.endpoint == endpoint &&
                     target.workerInstanceId == components->instanceId) {
                     ++components->localDispatches;
+                    invocation.expectedPluginInstanceId = target.pluginInstanceId;
                     components->tasks->ExecuteAsync(std::move(invocation), deadline, std::move(done));
                 } else {
                     components->nodeClient->ExecuteAsync(

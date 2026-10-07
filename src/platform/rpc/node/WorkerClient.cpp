@@ -151,6 +151,12 @@ void WorkerClient::ExecuteAsync(
             auto outcome = protocol::v4::ReadOutcome(
                 std::move(response), request.request_id(), selection, outputSchema, maxResultBytes
             );
+            if (outcome.IsSucceeded() &&
+                (!outcome.Receipt() || outcome.Receipt()->pluginInstanceId != target.pluginInstanceId)) {
+                return ExecutionOutcome::Failed(
+                    ExecutionCode::kInstanceMismatch, "节点返回的插件实例与固定目的实例不一致", {}, std::nullopt, true
+                );
+            }
             if (outcome.Code() == ExecutionCode::kInstanceMismatch) {
                 RemoveChannel();
             }
@@ -199,7 +205,7 @@ void WorkerClient::ExecuteAsync(
             deliver(ExecutionOutcome::Failed(ExecutionCode::kNotFound, "目标Worker不支持本次精确发布与操作合同"));
             return;
         }
-        if (!IsValidUuid(target.workerInstanceId) ||
+        if (!IsValidUuid(target.workerInstanceId) || !IsValidUuid(target.pluginInstanceId) ||
             invocation.request.input.data.size() > target.descriptor.limits.maxInputBytes ||
             invocation.maxResultBytes == 0 || invocation.maxResultBytes > target.descriptor.limits.maxResultBytes) {
             deliver(ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "Worker请求实例、关联或字节预算无效"));
@@ -220,6 +226,7 @@ void WorkerClient::ExecuteAsync(
         }
         const auto budgetMs = std::min(remaining.count(), static_cast<std::int64_t>(m_impl->m_options.timeoutMs));
         invocation.remainingTimeoutMs = static_cast<std::uint64_t>(budgetMs);
+        invocation.expectedPluginInstanceId = target.pluginInstanceId;
         call->selection = selection;
         call->outputSchema = operation->output;
         call->target = std::move(target);

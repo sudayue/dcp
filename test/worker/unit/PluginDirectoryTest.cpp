@@ -456,7 +456,8 @@ TEST(PluginDirectoryTest, AdvertisesAndSelectsOnlyInputsAcceptedByWorkerTranspor
     ASSERT_TRUE(directory.ReplaceVerified(command).IsSuccess());
     const auto projection = directory.Capture();
     ASSERT_EQ(projection.plugins.size(), 1U);
-    EXPECT_EQ(projection.plugins.front().descriptor.limits.maxInputBytes, options.maxInputBytes);
+    EXPECT_EQ(projection.plugins.front().descriptor.limits.maxInputBytes, 64U * 1024 * 1024);
+    EXPECT_EQ(projection.plugins.front().policy.enabledOperations.front().maxInputBytes, options.maxInputBytes);
     EXPECT_TRUE(directory.Reserve(Route("model/acoustic/12"), options.maxInputBytes, 1));
     EXPECT_FALSE(directory.Reserve(Route("model/acoustic/12"), options.maxInputBytes + 1, 1));
     EXPECT_EQ(directory.ReplaceVerified(command).status, RegisterStatus::kIdempotent);

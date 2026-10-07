@@ -175,7 +175,12 @@ public:
     ExecutionOutcome Execute(const ExecutionInvocation& invocation)
     {
         execution::v4::ExecuteRequest request;
-        protocol::v4::WriteInvocation(invocation, m_instanceId, &request);
+        auto pinned = invocation;
+        const auto projection = m_directory.Capture();
+        if (!projection.plugins.empty()) {
+            pinned.expectedPluginInstanceId = projection.plugins.front().instanceId;
+        }
+        protocol::v4::WriteInvocation(std::move(pinned), m_instanceId, &request);
         execution::v4::ExecuteResponse response;
         brpc::Controller controller;
         node::v4::NodeExecutionService_Stub stub(&m_channel);
@@ -353,12 +358,13 @@ protected:
             stub.Probe(&controller, &request, &response, nullptr);
             if (!controller.Failed() && response.protocol_version() == protocol::v4::kExecutionProtocolVersion) {
                 std::string error;
-                const auto descriptor = protocol::v4::ReadDescriptor(response.plugin(), error);
+                const auto descriptor = protocol::v4::ReadDescriptor(response.plugin().definition(), error);
                 ASSERT_TRUE(descriptor) << error;
                 if (descriptor) {
                     m_descriptor = *descriptor;
                 }
                 m_instanceId = response.instance_id();
+                m_maxLiveSessions = response.plugin().max_live_sessions();
                 ASSERT_TRUE(IsValidUuid(m_instanceId));
                 return;
             }
@@ -496,6 +502,7 @@ protected:
     std::filesystem::path m_database;
     std::string m_endpoint;
     std::string m_instanceId;
+    std::size_t m_maxLiveSessions = 0;
     PluginDescriptor m_descriptor;
     brpc::Channel m_channel;
     ModelProcess m_process;
@@ -524,7 +531,8 @@ TEST_F(ModelProcessTest, CstrExecutesThroughFormalBinary)
 {
     ASSERT_NO_FATAL_FAILURE(Register("SolveTestCstr", "cstr"));
     ASSERT_NO_FATAL_FAILURE(Start({"--max_queued=0"}));
-    EXPECT_EQ(m_descriptor.limits.maxQueued, 0U);
+    EXPECT_EQ(m_descriptor.limits.maxQueued, 64U);
+    EXPECT_EQ(m_maxLiveSessions, 1U);
     EXPECT_EQ(Execute(Invocation("{}"), m_instanceId).ResultData(), R"({"echo":{}})");
 }
 

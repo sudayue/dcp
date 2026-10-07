@@ -74,7 +74,8 @@ public:
 
     /** @brief 按精确发布、合同与字节预算原子预留活实例；完成尾部须 Release。 */
     std::optional<worker::PluginTarget> Reserve(
-        const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, worker::TimePoint now
+        const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, worker::TimePoint now,
+        std::string_view expectedInstanceId = {}
     );
     /** @brief 准确实例的在途派发完成；已删除实例的迟到释放无效。 */
     void Release(const worker::PluginTarget& target) noexcept;
@@ -101,6 +102,8 @@ private:
 
     PluginCatalogOptions m_options;
     std::unordered_map<std::string, worker::PluginInstance> m_instances;
+    /// 已撤销但尚有预留的同进程容量；不参与实时路由，同 UUID 重登记须继承计数。
+    std::unordered_map<std::string, worker::PluginInstance> m_retiredInstances;
     std::map<std::pair<std::string, std::string>, PluginRouteBucket> m_pluginsByRelease;
 };
 

@@ -93,8 +93,9 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
     EXPECT_EQ(
         execution_contract::ExecutionCode::kSucceeded,
         test::Execute(
-            workerClient, WorkerDispatchTarget{workerEndpoint, oldWorkerId, oldDescriptor}, test::TestInvocation(),
-            deadline()
+            workerClient,
+            WorkerDispatchTarget{workerEndpoint, oldWorkerId, oldDescriptor, registration.instanceId, pluginEndpoint},
+            test::TestInvocation(), deadline()
         )
             .Code()
     );
@@ -162,7 +163,8 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
     EXPECT_EQ(
         execution_contract::ExecutionCode::kInstanceMismatch,
         test::Execute(
-            workerClient, WorkerDispatchTarget{workerEndpoint, oldWorkerId, newDescriptor},
+            workerClient,
+            WorkerDispatchTarget{workerEndpoint, oldWorkerId, newDescriptor, registration.instanceId, pluginEndpoint},
             test::TestInvocation("{}", newDescriptor.pluginId), deadline()
         )
             .Code()
@@ -171,7 +173,8 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
     EXPECT_EQ(
         execution_contract::ExecutionCode::kSucceeded,
         test::Execute(
-            workerClient, WorkerDispatchTarget{workerEndpoint, newWorkerId, newDescriptor},
+            workerClient,
+            WorkerDispatchTarget{workerEndpoint, newWorkerId, newDescriptor, registration.instanceId, pluginEndpoint},
             test::TestInvocation("{}", newDescriptor.pluginId), deadline()
         )
             .Code()

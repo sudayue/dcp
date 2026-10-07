@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../../support/PluginAdvertisementTestSupport.h"
 #include "core/node/WorkerDirectory.h"
 
 namespace dcp {
@@ -31,7 +32,9 @@ WorkerPluginReport Report(const WorkerSession& session, const std::vector<Plugin
     WorkerPluginReport report;
     report.reportSequence = ++sequence;
     report.session = session;
-    report.descriptors = descriptors;
+    for (std::size_t index = 0; index < descriptors.size(); ++index) {
+        report.instances.push_back(test::AdvertisePlugin(descriptors[index], session.instanceId, index));
+    }
     return report;
 }
 
@@ -58,14 +61,36 @@ TEST(WorkerReleaseDirectory, SelectionDoesNotCombineByteMaximaFromDifferentInsta
     ASSERT_TRUE(std::holds_alternative<WorkerLease>(result));
     if (const auto* lease = std::get_if<WorkerLease>(&result)) {
         EXPECT_EQ(lease->Target().descriptor.limits, first.limits);
-        directory.Release(lease->slot);
+        directory.Release(*lease);
     }
     result = directory.ReserveWorker(Selection(second), 1024, 16, now);
     ASSERT_TRUE(std::holds_alternative<WorkerLease>(result));
     if (const auto* lease = std::get_if<WorkerLease>(&result)) {
         EXPECT_EQ(lease->Target().descriptor.limits, second.limits);
-        directory.Release(lease->slot);
+        directory.Release(*lease);
     }
+}
+
+TEST(WorkerReleaseDirectory, WithdrawalAndSameUuidReappearanceKeepTheOutstandingSlot)
+{
+    WorkerDirectory directory(std::chrono::seconds(10));
+    const WorkerServiceTimePoint now{};
+    const WorkerSession node{"127.0.0.1:1", "node-1"};
+    ASSERT_TRUE(directory.RegisterWorker(node.endpoint, node.instanceId, 2, now).result.accepted);
+    auto report = Report(node, {Descriptor()});
+    report.instances.front().advertisement.maxLiveSessions = 1;
+    ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
+    auto held = directory.ReserveWorker(Selection(Descriptor()), 1, 1, now);
+    ASSERT_TRUE(std::holds_alternative<WorkerLease>(held));
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(node, {}), now).accepted);
+    report.reportSequence += 10;
+    ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
+    EXPECT_EQ(
+        std::get<ReserveFailure>(directory.ReserveWorker(Selection(Descriptor()), 1, 1, now)),
+        ReserveFailure::kUnavailable
+    );
+    directory.Release(std::get<WorkerLease>(held));
+    EXPECT_TRUE(std::holds_alternative<WorkerLease>(directory.ReserveWorker(Selection(Descriptor()), 1, 1, now)));
 }
 
 TEST(WorkerReleaseDirectory, DefinitionConflictRejectsWholeReportAndPreservesExistingRoutes)
@@ -88,7 +113,7 @@ TEST(WorkerReleaseDirectory, DefinitionConflictRejectsWholeReportAndPreservesExi
     ASSERT_TRUE(std::holds_alternative<WorkerLease>(result));
     if (const auto* lease = std::get_if<WorkerLease>(&result)) {
         EXPECT_EQ(lease->Target().endpoint, first.endpoint);
-        directory.Release(lease->slot);
+        directory.Release(*lease);
     }
 }
 
@@ -117,7 +142,7 @@ TEST(WorkerReleaseDirectory, DifferentVersionsAndCapacityProfilesRemainVisibleWh
     if (const auto* lease = std::get_if<WorkerLease>(&result)) {
         EXPECT_EQ(lease->Target().endpoint, first.endpoint);
         EXPECT_EQ(lease->Target().descriptor.version, "2.0");
-        directory.Release(lease->slot);
+        directory.Release(*lease);
     }
 }
 
@@ -160,14 +185,14 @@ TEST(WorkerReleaseDirectory, ReservationsRespectCapacityAndReleaseTargetsOrigina
     ASSERT_TRUE(directory.ApplyReleaseReport(Report({session.endpoint, "worker-2"}, {descriptor}), now).accepted);
     auto current = directory.ReserveWorker(Selection(descriptor), 1, 1, now);
     ASSERT_TRUE(std::holds_alternative<WorkerLease>(current));
-    directory.Release(oldLease->slot);
+    directory.Release(*oldLease);
     EXPECT_EQ(
         std::get<ReserveFailure>(directory.ReserveWorker(Selection(descriptor), 1, 1, now)),
         ReserveFailure::kUnavailable
     );
     EXPECT_EQ(oldLease->Target().workerInstanceId, "worker-1");
     if (const auto* lease = std::get_if<WorkerLease>(&current)) {
-        directory.Release(lease->slot);
+        directory.Release(*lease);
     }
 }
 

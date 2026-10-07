@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#include "../../support/PluginAdvertisementTestSupport.h"
 #include "Identity/Uuid.h"
 #include "common/Protocol/ExecutionV4Codec.h"
 #include "node_execution_v4.pb.h"
@@ -67,7 +68,9 @@ protected:
         request.set_protocol_version(protocol::v4::kExecutionProtocolVersion);
         request.set_endpoint("127.0.0.1:19001");
         request.set_instance_id(m_instanceId);
-        protocol::v4::WriteDescriptor(m_descriptor, request.add_plugins());
+        protocol::v4::WriteInstanceAdvertisement(
+            test::AdvertisePlugin(m_descriptor, m_instanceId), request.add_plugins()
+        );
         return request;
     }
     std::string m_path;
@@ -121,11 +124,11 @@ TEST_F(MasterControlRpcTest, InvalidAndConflictingReportLeavePreviousFullSnapsho
     node::v4::ReportPluginsResponse response;
     m_rpc.ReportPlugins(request, &response);
     ASSERT_TRUE(response.success()) << response.message();
-    request.mutable_plugins(0)->set_package_digest(std::string(64, 'b'));
+    request.mutable_plugins(0)->mutable_plugin()->mutable_definition()->set_package_digest(std::string(64, 'b'));
     m_rpc.ReportPlugins(request, &response);
     EXPECT_FALSE(response.success());
     request = MakeReport();
-    request.mutable_plugins(0)->clear_operations();
+    request.mutable_plugins(0)->mutable_plugin()->mutable_definition()->clear_operations();
     m_rpc.ReportPlugins(request, &response);
     EXPECT_FALSE(response.success());
     const auto current = m_service.ListPluginDescriptors();
@@ -148,7 +151,7 @@ TEST_F(MasterControlRpcTest, CapacityProfilesAreNeverCombined)
     second.displayName = "另一展示名称";
     second.limits.maxInputBytes = 1024;
     second.limits.maxResultBytes = 16;
-    protocol::v4::WriteDescriptor(second, request.add_plugins());
+    protocol::v4::WriteInstanceAdvertisement(test::AdvertisePlugin(second, m_instanceId, 1), request.add_plugins());
     node::v4::ReportPluginsResponse response;
     m_rpc.ReportPlugins(request, &response);
     ASSERT_TRUE(response.success()) << response.message();

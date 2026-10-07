@@ -91,7 +91,7 @@ public:
             m_lastPluginCount = request->plugins_size();
             m_lastProfiles.assign(request->plugins().begin(), request->plugins().end());
             if (!request->plugins().empty()) {
-                m_lastPluginName = request->plugins(0).display_name();
+                m_lastPluginName = request->plugins(0).plugin().definition().display_name();
             }
             response->set_protocol_version(m_responseVersion);
             response->set_success(!m_rejectReports);
@@ -191,7 +191,7 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         m_responseVersion = version;
     }
-    std::vector<common::v4::PluginDescriptor> LastProfiles() const
+    std::vector<common::v4::PluginInstanceAdvertisement> LastProfiles() const
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         return m_lastProfiles;
@@ -205,7 +205,7 @@ private:
     std::condition_variable m_condition;
     bool m_blockRegister = false;
     std::uint32_t m_responseVersion = 4;
-    std::vector<common::v4::PluginDescriptor> m_lastProfiles;
+    std::vector<common::v4::PluginInstanceAdvertisement> m_lastProfiles;
     bool m_registered = true;
     bool m_rejectReports = false;
     int m_registerCalls = 0;
@@ -459,22 +459,24 @@ TEST_F(MasterSessionTest, WrongProtocolResponseFailsAndCanRetryAfterRollback)
     session.Stop();
 }
 
-TEST_F(MasterSessionTest, ReportsActualIndependentProfilesAndDeduplicatesOnlyIdenticalDescriptions)
+TEST_F(MasterSessionTest, ReportsAllActualInstancesEvenWithIdenticalDescriptions)
 {
     AddPlugin(16, 4096);
     AddPlugin(1024, 16, GenerateUuidV4(), "127.0.0.1:9201");
     AddPlugin(16, 4096, GenerateUuidV4(), "127.0.0.1:9202");
     MasterSession session(Options());
     ASSERT_TRUE(session.Start(m_plugins));
-    ASSERT_TRUE(WaitUntil([this] { return m_master.LastPluginCount() == 2; }));
+    ASSERT_TRUE(WaitUntil([this] { return m_master.LastPluginCount() == 3; }));
     const auto profiles = m_master.LastProfiles();
-    ASSERT_EQ(profiles.size(), 2U);
+    ASSERT_EQ(profiles.size(), 3U);
     for (const auto& profile : profiles) {
-        EXPECT_EQ(profile.plugin_id(), "test.model");
-        EXPECT_EQ(profile.operations_size(), 1);
+        EXPECT_EQ(profile.plugin().definition().plugin_id(), "test.model");
+        EXPECT_EQ(profile.plugin().definition().operations_size(), 1);
         EXPECT_TRUE(
-            (profile.limits().max_input_bytes() == 16 && profile.limits().max_result_bytes() == 4096) ||
-            (profile.limits().max_input_bytes() == 1024 && profile.limits().max_result_bytes() == 16)
+            (profile.plugin().enabled_operations(0).max_input_bytes() == 16 &&
+             profile.plugin().enabled_operations(0).max_result_bytes() == 4096) ||
+            (profile.plugin().enabled_operations(0).max_input_bytes() == 1024 &&
+             profile.plugin().enabled_operations(0).max_result_bytes() == 16)
         );
     }
     session.Stop();

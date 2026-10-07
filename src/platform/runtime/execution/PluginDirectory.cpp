@@ -58,8 +58,11 @@ worker::TimePoint PluginDirectory::Now() const
 RegisterResult PluginDirectory::ReplaceVerified(const worker::RegisterPluginCommand& command)
 {
     auto effective = command;
-    effective.descriptor.limits.maxInputBytes =
-        std::min(effective.descriptor.limits.maxInputBytes, m_options.maxInputBytes);
+    const auto advertisement = MakePluginAdvertisement(command.descriptor, command.policy);
+    effective.policy = PluginInstancePolicy{advertisement.enabledOperations, advertisement.maxLiveSessions};
+    for (auto& capability : effective.policy->enabledOperations) {
+        capability.maxInputBytes = std::min(capability.maxInputBytes, m_options.maxInputBytes);
+    }
     RegisterResult result;
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
@@ -95,11 +98,12 @@ std::optional<worker::PluginRemoved> PluginDirectory::Remove(
 }
 
 std::optional<PluginReservation> PluginDirectory::Reserve(
-    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
+    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes,
+    std::string_view expectedInstanceId
 )
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    auto target = m_catalog.Reserve(selection, inputBytes, maxResultBytes, Now());
+    auto target = m_catalog.Reserve(selection, inputBytes, maxResultBytes, Now(), expectedInstanceId);
     if (!target) {
         return std::nullopt;
     }

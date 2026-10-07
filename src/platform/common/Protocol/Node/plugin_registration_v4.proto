@@ -9,7 +9,7 @@ service PluginRegistrationService {
     rpc PluginHeartbeat(PluginHeartbeatRequest) returns (PluginHeartbeatResponse);
 }
 message RegisterPluginRequest {
-    dcp.common.v4.PluginDescriptor plugin = 1;
+    dcp.common.v4.PluginAdvertisement plugin = 1;
     string endpoint = 2;
     string instance_id = 3;
     string instance_name = 4;

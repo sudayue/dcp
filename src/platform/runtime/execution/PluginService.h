@@ -72,7 +72,8 @@ public:
     );
     /** @brief 预留首次派发目标；调用者持有预留到回调与发起尾部结束。 */
     std::optional<PluginReservation> ReserveTarget(
-        const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
+        const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes,
+        std::string_view expectedInstanceId = {}
     );
 
     worker::PluginProjection CaptureProjection();

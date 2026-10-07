@@ -114,8 +114,10 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
                 return;
             }
             const auto selection = execution_contract::MakePluginSelection(invocation);
-            auto reservation =
-                plugins.ReserveTarget(selection, invocation.request.input.data.size(), invocation.maxResultBytes);
+            auto reservation = plugins.ReserveTarget(
+                selection, invocation.request.input.data.size(), invocation.maxResultBytes,
+                invocation.expectedPluginInstanceId
+            );
             if (!reservation) {
                 call->Complete(ExecutionOutcome::Failed(ExecutionCode::kNotFound, "没有符合精确发布、合同和容量的插件")
                 );

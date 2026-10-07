@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "Identity/Uuid.h"
+#include "Net/Endpoint.h"
 
 namespace dcp::protocol::v4 {
 namespace {
@@ -299,6 +300,38 @@ void WriteAdvertisement(const PluginAdvertisement& advertisement, common::v4::Pl
     }
 }
 
+void WriteInstanceAdvertisement(
+    const PluginInstanceAdvertisement& instance, common::v4::PluginInstanceAdvertisement* output
+)
+{
+    output->Clear();
+    output->set_instance_id(instance.instanceId);
+    output->set_endpoint(instance.rpcEndpoint);
+    output->set_instance_name(instance.instanceName);
+    WriteAdvertisement(instance.advertisement, output->mutable_plugin());
+}
+
+std::optional<PluginInstanceAdvertisement> ReadInstanceAdvertisement(
+    const common::v4::PluginInstanceAdvertisement& input, std::string& error
+)
+{
+    auto advertisement = ReadAdvertisement(input.plugin(), error);
+    if (!advertisement) {
+        return std::nullopt;
+    }
+    if (!IsValidUuid(input.instance_id()) || !net::IsValidAdvertisedEndpoint(input.endpoint()) ||
+        input.instance_name().empty() || input.instance_name().size() > 128 ||
+        std::any_of(input.instance_name().begin(), input.instance_name().end(), [](unsigned char value) {
+            return value < 32 || value == 127;
+        })) {
+        error = "节点报告的插件实例身份、端点或展示名称无效";
+        return std::nullopt;
+    }
+    return PluginInstanceAdvertisement{
+        input.instance_id(), input.endpoint(), input.instance_name(), std::move(*advertisement)
+    };
+}
+
 std::optional<PluginAdvertisement> ReadAdvertisement(const common::v4::PluginAdvertisement& input, std::string& error)
 {
     if (!input.has_definition() || input.enabled_operations_size() > 64) {
@@ -338,6 +371,7 @@ void WriteInvocation(
     output->set_protocol_version(kExecutionProtocolVersion);
     output->set_request_id(std::move(invocation.request.requestId));
     output->set_expected_instance_id(std::string(expectedInstanceId));
+    output->set_expected_plugin_instance_id(std::move(invocation.expectedPluginInstanceId));
     auto* target = output->mutable_target();
     target->set_plugin_id(std::move(invocation.target.pluginId));
     target->set_exact_version(std::move(invocation.target.version));
@@ -390,6 +424,11 @@ std::optional<ExecutionInvocation> ReadInvocation(
     };
     invocation.remainingTimeoutMs = input.remaining_timeout_ms();
     invocation.maxResultBytes = static_cast<std::size_t>(input.max_result_bytes());
+    if (!input.expected_plugin_instance_id().empty() && !IsValidUuid(input.expected_plugin_instance_id())) {
+        error = "固定插件进程实例身份非法";
+        return std::nullopt;
+    }
+    invocation.expectedPluginInstanceId = input.expected_plugin_instance_id();
     if (input.has_scope()) {
         invocation.request.scope = ReadScope(input.scope());
         if (!invocation.request.scope) {

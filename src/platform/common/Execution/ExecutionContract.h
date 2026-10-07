@@ -45,6 +45,8 @@ struct ExecutionInvocation
     std::size_t maxResultBytes = 64 * 1024 * 1024;
     /// InvokeChild 使用；接收方必须验证当前绑定，不能只相信这些文本标识。
     std::optional<TaskScope> callerScope = std::nullopt;
+    /// 控制选择的准确插件实例；执行节点只能预留该实例，不得过时后换实例重派。
+    std::string expectedPluginInstanceId{};
 };
 
 /** @brief 成功执行的实际实现和进程实例回执。 */

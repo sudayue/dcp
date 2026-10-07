@@ -68,3 +68,10 @@ message PluginAdvertisement {
     repeated PluginOperationCapability enabled_operations = 2;
     uint32 max_live_sessions = 3;
 }
+
+message PluginInstanceAdvertisement {
+    string instance_id = 1;
+    string endpoint = 2;
+    string instance_name = 3;
+    PluginAdvertisement plugin = 4;
+}

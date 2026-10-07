@@ -12,10 +12,11 @@
 namespace dcp {
 using WorkerServiceTimePoint = std::chrono::steady_clock::time_point;
 class WorkerSlot;
+class WorkerPluginSlot;
 struct WorkerLease
 {
     std::shared_ptr<WorkerSlot> slot;
-    PluginDescriptor descriptor{};
+    std::shared_ptr<WorkerPluginSlot> pluginSlot;
     /** @brief 按需复制固定实例目标；目标字段在槽位创建后不再改变 */
     WorkerDispatchTarget Target() const;
 };
@@ -50,7 +51,7 @@ public:
         const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, WorkerServiceTimePoint now
     ) const;
     std::vector<PluginDescriptor> ListPluginDescriptors(WorkerServiceTimePoint now) const;
-    void Release(const std::shared_ptr<WorkerSlot>& slot) noexcept;
+    void Release(const WorkerLease& lease) noexcept;
     std::optional<WorkerSession> InvalidateSession(const WorkerDispatchTarget& target);
     std::vector<WorkerSession> ExpireSessions(WorkerServiceTimePoint now);
     /** @brief 完整当前状态，用于后台运维对账；不含已移除会话。 */
@@ -62,7 +63,7 @@ private:
     struct WorkerState
     {
         std::string instanceId;
-        std::vector<PluginDescriptor> reportedDescriptors;
+        std::vector<std::shared_ptr<WorkerPluginSlot>> reportedInstances;
         WorkerServiceTimePoint lastHeartbeatAt;
         bool hasPluginReport = false;
         std::uint64_t reportSequence = 0;
@@ -79,11 +80,13 @@ private:
     void RemoveWorkerRoutes(const WorkerState& state);
     bool IsExpired(const WorkerState& state, WorkerServiceTimePoint now) const;
     static bool HasElapsed(WorkerServiceTimePoint start, std::chrono::milliseconds timeout, WorkerServiceTimePoint now);
-    static std::shared_ptr<WorkerSlot> MakeWorkerSlot(
+    std::shared_ptr<WorkerSlot> MakeWorkerSlot(
         const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity
     );
     std::chrono::milliseconds m_heartbeatTimeout;
     std::unordered_map<std::string, WorkerState> m_workers;
+    std::map<std::pair<std::string, std::string>, std::weak_ptr<WorkerSlot>> m_nodeSlots;
+    std::unordered_map<std::string, std::weak_ptr<WorkerPluginSlot>> m_pluginSlots;
     std::map<std::pair<std::string, std::string>, WorkerRouteBucket> m_workersByRelease;
     std::uint64_t m_projectionSequence = 0;
 };

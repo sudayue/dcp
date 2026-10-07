@@ -34,16 +34,27 @@ int main(int argc, char** argv)
         request.set_protocol_version(dcp::protocol::v4::kExecutionProtocolVersion);
         stub.Probe(&controller, &request, &response, nullptr);
         std::string error;
-        const auto descriptor = dcp::protocol::v4::ReadDescriptor(response.plugin(), error);
+        const auto advertisement = dcp::protocol::v4::ReadAdvertisement(response.plugin(), error);
         if (controller.Failed() || response.protocol_version() != dcp::protocol::v4::kExecutionProtocolVersion ||
-            !descriptor || !dcp::IsValidUuid(response.instance_id())) {
+            !advertisement || !dcp::IsValidUuid(response.instance_id())) {
             throw std::runtime_error("插件探测失败：" + controller.ErrorText() + error);
         }
-        std::cout << nlohmann::json{{"plugin_id", descriptor->pluginId},
-                                    {"version", descriptor->version},
-                                    {"package_digest", descriptor->packageDigest},
+        const auto& descriptor = advertisement->definition;
+        nlohmann::json enabled = nlohmann::json::array();
+        for (const auto& capability : advertisement->enabledOperations) {
+            enabled.push_back(
+                {{"operation", capability.operation},
+                 {"max_input_bytes", capability.maxInputBytes},
+                 {"max_result_bytes", capability.maxResultBytes}}
+            );
+        }
+        std::cout << nlohmann::json{{"plugin_id", descriptor.pluginId},
+                                    {"version", descriptor.version},
+                                    {"package_digest", descriptor.packageDigest},
                                     {"source",
-                                     descriptor->source == dcp::PluginSource::kBuiltin ? "builtin" : "external"},
+                                     descriptor.source == dcp::PluginSource::kBuiltin ? "builtin" : "external"},
+                                    {"max_live_sessions", advertisement->maxLiveSessions},
+                                    {"enabled_operations", std::move(enabled)},
                                     {"instance_id", response.instance_id()},
                                     {"instance_name", response.instance_name()},
                                     {"running", response.running()},

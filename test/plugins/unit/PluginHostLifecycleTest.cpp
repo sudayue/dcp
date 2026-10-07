@@ -118,7 +118,7 @@ ExecutionOutcome Invoke(const PluginProcessOptions& options, const PluginHostSta
     execution_contract::ExecutionInvocation invocation;
     invocation.target = {status.descriptor.pluginId, status.descriptor.version, status.descriptor.packageDigest};
     invocation.request = {"host-request", "echo.copy", {"test.input", 1, PayloadEncoding::kProtobuf, "opaque"}};
-    invocation.maxResultBytes = 1024;
+    invocation.maxResultBytes = status.policy.enabledOperations.front().maxResultBytes;
     invocation.remainingTimeoutMs = 1000;
     execution::v4::ExecuteRequest request;
     protocol::v4::WriteInvocation(invocation, status.instanceId, &request);
@@ -227,9 +227,11 @@ TEST(PluginHostLifecycleTest, ExplicitZeroDisablesQueueAndCapacityCannotExceedRe
     if (!status) {
         return;
     }
-    EXPECT_EQ(status->descriptor.limits.maxQueued, 0);
-    EXPECT_EQ(status->descriptor.limits.maxQueuedBytes, 0);
-    EXPECT_EQ(status->descriptor.limits.maxResultBytes, 32);
+    EXPECT_EQ(status->descriptor.limits.maxQueued, 8);
+    EXPECT_EQ(status->descriptor.limits.maxQueuedBytes, 8192);
+    EXPECT_EQ(status->descriptor.limits.maxResultBytes, 1024);
+    EXPECT_EQ(status->policy.maxLiveSessions, 1U);
+    EXPECT_EQ(status->policy.enabledOperations.front().maxResultBytes, 32U);
     EXPECT_TRUE(Invoke(options, *status).IsSucceeded());
     EXPECT_TRUE(app.Stop());
     options.maxRunning = 2;

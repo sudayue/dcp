@@ -55,8 +55,9 @@ PluginRegistrationResult PluginRegistration::Impl::Register(const worker::Regist
         discardTicket();
         return result;
     }
-    const bool matches =
-        probeResult.descriptor == command.descriptor && probeResult.instanceName == command.instanceName;
+    const bool matches = MakePluginAdvertisement(probeResult.descriptor, probeResult.policy) ==
+                             MakePluginAdvertisement(command.descriptor, command.policy) &&
+                         probeResult.instanceName == command.instanceName;
     if (probeResult.instanceId != command.instanceId || !matches) {
         result.accepted = false;
         result.message = "Probe 返回身份与注册请求不一致";

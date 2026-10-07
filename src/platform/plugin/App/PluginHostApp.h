@@ -29,6 +29,7 @@ struct PluginHostStatus
     PluginDescriptor descriptor;
     std::string instanceId;
     std::string instanceName;
+    PluginInstancePolicy policy;
 };
 
 /** @brief 初始化资源的拥有型回调；失败填写 error，不得重入本 App 的 Start/Stop。 */

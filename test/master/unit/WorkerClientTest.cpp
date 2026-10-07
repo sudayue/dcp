@@ -40,7 +40,12 @@ class WorkerClientTest : public ::testing::Test
 protected:
     void SetUp() override { ASSERT_TRUE(m_server.Start()); }
     void TearDown() override { m_server.Stop(); }
-    WorkerDispatchTarget Target() const { return {m_server.Endpoint(), m_server.instanceId, m_server.descriptor}; }
+    WorkerDispatchTarget Target() const
+    {
+        return {
+            m_server.Endpoint(), m_server.instanceId, m_server.descriptor, m_server.instanceId, m_server.Endpoint()
+        };
+    }
     std::future<ExecutionOutcome> Start(WorkerClient& client, std::string data = "{}")
     {
         auto promise = std::make_shared<std::promise<ExecutionOutcome>>();
@@ -93,6 +98,23 @@ TEST_F(WorkerClientTest, BinaryInputAndStructuredAlgorithmFailureRemainSeparate)
     EXPECT_TRUE(failure.ResultData().empty());
     EXPECT_EQ(failure.Diagnostics(), "原算法诊断");
     EXPECT_EQ(failure.ExternalCode(), 17);
+}
+
+TEST_F(WorkerClientTest, AnotherValidPluginReceiptCannotSatisfyPinnedDestination)
+{
+    WorkerClient client;
+    auto target = Target();
+    target.pluginInstanceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    std::promise<ExecutionOutcome> completion;
+    auto result = completion.get_future();
+    client.ExecuteAsync(
+        target, test::TestInvocation(), std::chrono::steady_clock::now() + 2s,
+        [&completion](ExecutionOutcome outcome) { completion.set_value(std::move(outcome)); }
+    );
+    const auto outcome = result.get();
+    EXPECT_EQ(outcome.Code(), ExecutionCode::kInstanceMismatch);
+    EXPECT_TRUE(outcome.ExecutionMayContinue());
+    EXPECT_EQ(m_server.calls.load(), 1);
 }
 TEST_F(WorkerClientTest, EveryStructuredExecutionFailureIsPreserved)
 {

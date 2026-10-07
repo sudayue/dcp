@@ -208,7 +208,9 @@ protected:
     ExecutionOutcome Execute(const ExecutionInvocation& invocation, std::string workerId = {})
     {
         execution::v4::ExecuteRequest request;
-        protocol::v4::WriteInvocation(invocation, workerId.empty() ? m_workerId : workerId, &request);
+        auto pinned = invocation;
+        pinned.expectedPluginInstanceId = m_pluginId;
+        protocol::v4::WriteInvocation(std::move(pinned), workerId.empty() ? m_workerId : workerId, &request);
         execution::v4::ExecuteResponse response;
         brpc::Controller controller;
         node::v4::NodeExecutionService_Stub stub(&m_channel);

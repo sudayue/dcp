@@ -47,7 +47,7 @@ void WorkerReservation::Release() noexcept
 {
     if (m_lease.slot != nullptr) {
         std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
-        m_owner->directory.Release(m_lease.slot);
+        m_owner->directory.Release(m_lease);
         m_lease.slot.reset();
     }
 }

@@ -92,7 +92,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         PROPERTIES COMPILE_OPTIONS "-Wno-error")
 endif()
 add_library(dcp_execution_v4_codec STATIC Protocol/ExecutionV4Codec.cpp)
-target_link_libraries(dcp_execution_v4_codec PUBLIC dcp::execution_contract dcp_protocol_common_v4 PRIVATE dcp::identity)
+target_link_libraries(dcp_execution_v4_codec PUBLIC dcp::execution_contract dcp_protocol_common_v4
+    PRIVATE dcp::identity dcp::net)
 
 # 生产节点与插件只注册 v4 服务；v3 codec 暂作为迁移对照消费者保留。
 dcp_compile_proto(node_control_v4 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Node/node_control_v4.proto"

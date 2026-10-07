@@ -174,7 +174,7 @@ TEST_F(PluginRuntimeRpcTest, ProbeReportsExactDescriptorProcessInstanceAndProtoc
     EXPECT_EQ(response.instance_id(), m_runtime->InstanceId());
     EXPECT_EQ(response.instance_name(), "echo-test-1");
     std::string error;
-    const auto descriptor = protocol::v4::ReadDescriptor(response.plugin(), error);
+    const auto descriptor = protocol::v4::ReadDescriptor(response.plugin().definition(), error);
     ASSERT_TRUE(descriptor) << error;
     if (!descriptor) {
         return;

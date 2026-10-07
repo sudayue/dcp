@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -21,6 +22,7 @@ struct PluginProbeResult
     std::string message;
     PluginDescriptor descriptor{};
     std::string instanceName{};
+    std::optional<PluginInstancePolicy> policy = std::nullopt;
 };
 
 }  // namespace dcp
@@ -35,6 +37,8 @@ struct RegisterPluginCommand
     std::string rpcEndpoint;
     PluginDescriptor descriptor{};
     std::string instanceName{};
+    /// 缺失为完整定义；正式 RPC 总是交付明确实例策略。
+    std::optional<PluginInstancePolicy> policy = std::nullopt;
 };
 
 struct PluginInstance
@@ -45,6 +49,7 @@ struct PluginInstance
     PluginDescriptor descriptor{};
     std::string instanceName{};
     std::size_t activeInvocations = 0;
+    PluginInstancePolicy policy;
 };
 
 struct PluginTarget

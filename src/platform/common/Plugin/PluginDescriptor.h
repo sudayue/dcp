@@ -83,12 +83,28 @@ struct PluginOperationCapability
     std::size_t maxResultBytes = 64 * 1024 * 1024;
 };
 
+/** @brief 一次实例冻结的启用操作和逻辑会话容量；不改变完整发布定义。 */
+struct PluginInstancePolicy
+{
+    std::vector<PluginOperationCapability> enabledOperations;
+    std::size_t maxLiveSessions = 64;
+};
+
 /** @brief 发布定义与一次实例的启用子集分别表达，子集差异不改变发布身份。 */
 struct PluginAdvertisement
 {
     PluginDescriptor definition;
     std::vector<PluginOperationCapability> enabledOperations;
     std::size_t maxLiveSessions = 64;
+};
+
+/** @brief 节点报告的真实插件实例，不包含进程内时钟或运维投影。 */
+struct PluginInstanceAdvertisement
+{
+    std::string instanceId;
+    std::string rpcEndpoint;
+    std::string instanceName;
+    PluginAdvertisement advertisement;
 };
 
 /** @brief 一次调用冻结的实现与输入合同；不根据来源替换实现。 */
@@ -106,6 +122,13 @@ bool operator==(const PluginOperation& left, const PluginOperation& right) noexc
 bool operator==(const PluginCapacity& left, const PluginCapacity& right) noexcept;
 bool operator==(const PluginDescriptor& left, const PluginDescriptor& right) noexcept;
 bool operator!=(const PluginDescriptor& left, const PluginDescriptor& right) noexcept;
+bool operator==(const PluginOperationCapability& left, const PluginOperationCapability& right) noexcept;
+bool operator==(const PluginInstancePolicy& left, const PluginInstancePolicy& right) noexcept;
+bool operator==(const PluginAdvertisement& left, const PluginAdvertisement& right) noexcept;
+/** @brief 未配置实例策略时启用完整定义，容量沿用发布运行/排队总额；显式策略保持原值供边界校验。 */
+PluginAdvertisement MakePluginAdvertisement(
+    PluginDescriptor definition, const std::optional<PluginInstancePolicy>& policy = std::nullopt
+);
 
 /** @brief 检查 1～128 字节的小写标识，首字符必须为字母，不含路径或 URL 转义。 */
 bool IsValidPluginId(std::string_view value) noexcept;
@@ -126,6 +149,11 @@ std::optional<std::string> ValidatePluginAdvertisement(const PluginAdvertisement
 bool MatchesPluginAdvertisement(
     const PluginAdvertisement& advertisement, const PluginSelection& selection, std::size_t inputBytes,
     std::size_t maxResultBytes
+) noexcept;
+/** @brief 使用实例已冻结的完整定义与策略直接匹配，不在路由热路径复制发布描述。 */
+bool MatchesPluginAdvertisement(
+    const PluginDescriptor& definition, const PluginInstancePolicy& policy, const PluginSelection& selection,
+    std::size_t inputBytes, std::size_t maxResultBytes
 ) noexcept;
 /** @brief 判断精确标识、版本、内容摘要、操作和输入合同是否全部匹配。 */
 bool MatchesPlugin(const PluginDescriptor& descriptor, const PluginSelection& selection) noexcept;

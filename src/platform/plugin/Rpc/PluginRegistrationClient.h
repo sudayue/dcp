@@ -25,7 +25,7 @@ public:
 
     RegistrationAttempt RegisterPlugin(
         const PluginDescriptor& plugin, const std::string& endpoint, const std::string& instanceId,
-        const std::string& instanceName
+        const std::string& instanceName, const std::optional<PluginInstancePolicy>& policy = std::nullopt
     ) const;
     RegistrationAttempt PluginHeartbeat(const std::string& endpoint, const std::string& instanceId) const;
 

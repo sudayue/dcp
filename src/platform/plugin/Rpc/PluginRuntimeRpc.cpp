@@ -3,6 +3,7 @@
  */
 #include "PluginRuntimeRpc.h"
 
+#include <algorithm>
 #include <chrono>
 #include <exception>
 #include <memory>
@@ -58,15 +59,20 @@ void Reject(
 
 }  // namespace
 
-PluginRuntimeRpc::PluginRuntimeRpc(PluginRuntime& runtime, PluginDescriptor descriptor, std::string instanceName)
+PluginRuntimeRpc::PluginRuntimeRpc(
+    PluginRuntime& runtime, PluginDescriptor descriptor, std::string instanceName,
+    std::optional<PluginInstancePolicy> policy
+)
     : m_runtime(runtime)
-    , m_descriptor(std::move(descriptor))
     , m_instanceName(std::move(instanceName))
+    , m_advertisement(MakePluginAdvertisement(std::move(descriptor), policy))
 {
-    if (const auto error = ValidatePluginDescriptor(m_descriptor)) {
+    if (const auto error = ValidatePluginAdvertisement(m_advertisement)) {
         throw std::invalid_argument(*error);
     }
-    for (const auto& operation : m_descriptor.operations) {
+    for (const auto& capability : m_advertisement.enabledOperations) {
+        const auto* declaredOperation = FindPluginOperation(m_advertisement.definition, capability.operation);
+        const auto& operation = *declaredOperation;
         if (operation.kind != PluginOperationKind::kCompute ||
             operation.visibility != PluginOperationVisibility::kPublic) {
             throw std::invalid_argument("当前 Compute 宿主只接纳公开 Compute，混合 Workflow 宿主接线尚未完成");
@@ -77,10 +83,18 @@ PluginRuntimeRpc::PluginRuntimeRpc(PluginRuntime& runtime, PluginDescriptor desc
         throw std::invalid_argument("插件进程实例身份或展示名非法");
     }
     const auto& limits = m_runtime.Limits();
-    const auto& declared = m_descriptor.limits;
-    if (declared.maxRunning != limits.maxRunning || declared.maxQueued != limits.maxQueued ||
-        declared.maxQueuedBytes != limits.maxQueuedBytes || declared.maxInputBytes != limits.maxPayloadBytes ||
-        declared.maxResultBytes != limits.maxResultBytes) {
+    const auto& declared = m_advertisement.definition.limits;
+    if (limits.maxRunning > declared.maxRunning || limits.maxQueued > declared.maxQueued ||
+        limits.maxQueuedBytes > declared.maxQueuedBytes || limits.maxPayloadBytes > declared.maxInputBytes ||
+        limits.maxResultBytes > declared.maxResultBytes ||
+        m_advertisement.maxLiveSessions > limits.maxRunning + limits.maxQueued ||
+        std::any_of(
+            m_advertisement.enabledOperations.begin(), m_advertisement.enabledOperations.end(),
+            [&](const auto& capability) {
+                return capability.maxInputBytes > limits.maxPayloadBytes ||
+                       capability.maxResultBytes > limits.maxResultBytes;
+            }
+        )) {
         throw std::invalid_argument("插件注册描述与 Runtime 实际容量不一致");
     }
 }
@@ -99,7 +113,7 @@ void PluginRuntimeRpc::Probe(
         return;
     }
     response->Clear();
-    protocol::v4::WriteDescriptor(m_descriptor, response->mutable_plugin());
+    protocol::v4::WriteAdvertisement(m_advertisement, response->mutable_plugin());
     response->set_instance_id(m_runtime.InstanceId());
     response->set_instance_name(m_instanceName);
     response->set_protocol_version(protocol::v4::kExecutionProtocolVersion);
@@ -127,7 +141,8 @@ void PluginRuntimeRpc::Execute(
     std::shared_ptr<Reply> reply;
     try {
         std::string error;
-        auto invocation = protocol::v4::ReadInvocation(*request, m_descriptor.limits.maxInputBytes, error);
+        auto invocation =
+            protocol::v4::ReadInvocation(*request, m_advertisement.definition.limits.maxInputBytes, error);
         if (!invocation) {
             Reject(request, response, ExecutionCode::kInvalidArgument, std::move(error));
             return;
@@ -137,15 +152,22 @@ void PluginRuntimeRpc::Execute(
             return;
         }
         const auto& target = invocation->target;
-        if (target.pluginId != m_descriptor.pluginId || target.version != m_descriptor.version ||
-            target.packageDigest != m_descriptor.packageDigest) {
+        if (target.pluginId != m_advertisement.definition.pluginId ||
+            target.version != m_advertisement.definition.version ||
+            target.packageDigest != m_advertisement.definition.packageDigest) {
             Reject(request, response, ExecutionCode::kNotFound, "固定实现或发布与当前插件不一致");
             return;
         }
         const auto selected = execution_contract::MakePluginSelection(*invocation);
-        const auto* operation = FindPluginOperation(m_descriptor, selected.operation);
+        const auto* operation = FindPluginOperation(m_advertisement.definition, selected.operation);
         if (!operation || !(operation->input == selected.input)) {
             Reject(request, response, ExecutionCode::kInvalidArgument, "操作或输入 schema 与登记合同不一致");
+            return;
+        }
+        if (!MatchesPluginAdvertisement(
+                m_advertisement, selected, invocation->request.input.data.size(), invocation->maxResultBytes
+            )) {
+            Reject(request, response, ExecutionCode::kUnavailable, "操作未启用或超过本实例实际字节预算");
             return;
         }
         PluginExecutionBudget budget;

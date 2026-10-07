@@ -14,6 +14,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../../support/PluginAdvertisementTestSupport.h"
 #include "Identity/Uuid.h"
 #include "JobTestSupport.h"
 #include "runtime/job/JobService.h"
@@ -102,7 +103,10 @@ protected:
         WorkerPluginReport report;
         report.reportSequence = ++sequence;
         report.session = m_session;
-        report.descriptors = std::move(descriptors);
+        for (std::size_t index = 0; index < descriptors.size(); ++index) {
+            report.instances.push_back(test::AdvertisePlugin(std::move(descriptors[index]), m_session.instanceId, index)
+            );
+        }
         ASSERT_TRUE(m_workers->ApplyReleaseReport(report).accepted);
     }
     Call WaitCall()

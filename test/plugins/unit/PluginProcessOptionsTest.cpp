@@ -28,6 +28,15 @@ protected:
     }
     std::filesystem::path m_path;
 };
+
+TEST_F(PluginProcessOptionsTest, ExplicitEmptyOrNullEnabledOperationsFail)
+{
+    EXPECT_THROW(Read("enabled_operations: []\n"), std::invalid_argument);
+    EXPECT_THROW(Read("enabled_operations: null\n"), std::runtime_error);
+    const auto options = Read("enabled_operations: [echo.copy]\nmax_live_sessions: 3\n");
+    EXPECT_EQ(options.enabledOperations, (std::vector<std::string>{"echo.copy"}));
+    EXPECT_EQ(options.maxLiveSessions, 3U);
+}
 TEST_F(PluginProcessOptionsTest, LoadsLimitsAndCooperativeThreadBudget)
 {
     const auto value =

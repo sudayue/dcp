@@ -106,8 +106,8 @@ PluginProbeResult PluginClient::Probe(const std::string& endpoint)
         result.message = "插件探测返回协议版本、实例或描述无效";
         return result;
     }
-    auto descriptor = protocol::v4::ReadDescriptor(response.plugin(), result.message);
-    if (!descriptor) {
+    auto advertisement = protocol::v4::ReadAdvertisement(response.plugin(), result.message);
+    if (!advertisement) {
         return result;
     }
     const auto& name = response.instance_name();
@@ -116,7 +116,8 @@ PluginProbeResult PluginClient::Probe(const std::string& endpoint)
         result.message = "插件探测返回实例展示名称无效";
         return result;
     }
-    result.descriptor = std::move(*descriptor);
+    result.descriptor = std::move(advertisement->definition);
+    result.policy = PluginInstancePolicy{std::move(advertisement->enabledOperations), advertisement->maxLiveSessions};
     result.instanceId = response.instance_id();
     result.instanceName = name;
     return result;

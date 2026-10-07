@@ -84,6 +84,10 @@ HTTP 读取预算不少于单请求上限。Probe 超时超过 int 毫秒范围�
 插件实例使用独立的平坦 YAML；文件名必须与 instance_name 相同，在安装根内全局唯一。
 路径相对启动工作目录；dcpctl 与提供的 systemd 模板统一使用安装根。
 
+`enabled_operations` 缺失表示启用完整发布，显式配置须为非空、有效且无重复的操作子集。
+`max_live_sessions` 默认64，Compute实例还受实际运行/排队总容量限制。启用子集和每操作预算
+不改变发布定义；Node可进一步限制实例输入。Probe显示真实实例策略，完整发布值保持原样。
+
 ```yaml
 instance_name: acoustic_tl_node01
 plugin_db: db/plugin.db

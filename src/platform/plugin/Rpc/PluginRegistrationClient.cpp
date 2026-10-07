@@ -51,7 +51,7 @@ PluginRegistrationClient::PluginRegistrationClient(PluginRegistrationClientOptio
 
 RegistrationAttempt PluginRegistrationClient::RegisterPlugin(
     const PluginDescriptor& plugin, const std::string& endpoint, const std::string& instanceId,
-    const std::string& instanceName
+    const std::string& instanceName, const std::optional<PluginInstancePolicy>& policy
 ) const
 {
     if (ValidatePluginDescriptor(plugin) || !IsValidEndpoint(endpoint) || !IsValidUuid(instanceId) ||
@@ -63,7 +63,7 @@ RegistrationAttempt PluginRegistrationClient::RegisterPlugin(
         return {false, false, "初始化 Worker 注册 Channel 失败"};
     }
     node::v4::RegisterPluginRequest request;
-    protocol::v4::WriteDescriptor(plugin, request.mutable_plugin());
+    protocol::v4::WriteAdvertisement(MakePluginAdvertisement(plugin, policy), request.mutable_plugin());
     request.set_endpoint(endpoint);
     request.set_instance_id(instanceId);
     request.set_instance_name(instanceName);

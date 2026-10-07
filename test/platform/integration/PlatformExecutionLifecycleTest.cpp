@@ -68,7 +68,7 @@ PluginDescriptor MakeDescriptor(const std::string& displayName)
     return descriptor;
 }
 
-execution::v4::ExecuteRequest MakeRequest(const std::string& workerInstanceId)
+execution::v4::ExecuteRequest MakeRequest(const std::string& workerInstanceId, const std::string& pluginInstanceId)
 {
     execution_contract::ExecutionInvocation invocation;
     invocation.target = {"test.lifecycle", "1.0", std::string(64, 'a')};
@@ -77,6 +77,7 @@ execution::v4::ExecuteRequest MakeRequest(const std::string& workerInstanceId)
     };
     invocation.remainingTimeoutMs = 5000;
     invocation.maxResultBytes = 1024;
+    invocation.expectedPluginInstanceId = pluginInstanceId;
     execution::v4::ExecuteRequest request;
     protocol::v4::WriteInvocation(std::move(invocation), workerInstanceId, &request);
     return request;
@@ -234,7 +235,9 @@ public:
     ) override
     {
         brpc::ClosureGuard guard(done);
-        protocol::v4::WriteDescriptor(MakeDescriptor("满载测试插件"), response->mutable_plugin());
+        protocol::v4::WriteAdvertisement(
+            MakePluginAdvertisement(MakeDescriptor("满载测试插件")), response->mutable_plugin()
+        );
         response->set_protocol_version(4);
         response->set_instance_name("测试实例");
         response->set_instance_id(kInstanceId);
@@ -300,7 +303,9 @@ TEST_F(PlatformExecutionLifecycleTest, FullComputeCapacityKeepsControlPlaneAlive
     dcp::node::v4::PluginRegistrationService_Stub registration(&channel);
     dcp::node::v4::NodeExecutionService_Stub execution(&channel);
     dcp::node::v4::RegisterPluginRequest registrationRequest;
-    protocol::v4::WriteDescriptor(MakeDescriptor("满载测试插件"), registrationRequest.mutable_plugin());
+    protocol::v4::WriteAdvertisement(
+        MakePluginAdvertisement(MakeDescriptor("满载测试插件")), registrationRequest.mutable_plugin()
+    );
     registrationRequest.set_protocol_version(4);
     registrationRequest.set_instance_name("测试实例");
     registrationRequest.set_endpoint(pluginEndpoint);
@@ -321,7 +326,7 @@ TEST_F(PlatformExecutionLifecycleTest, FullComputeCapacityKeepsControlPlaneAlive
     ASSERT_FALSE(identityController.Failed());
     auto calculate = [&] {
         brpc::Controller controller;
-        auto request = MakeRequest(identityResponse.instance_id());
+        auto request = MakeRequest(identityResponse.instance_id(), BlockingRuntime::kInstanceId);
         execution::v4::ExecuteResponse response;
         execution.Execute(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed());
@@ -518,7 +523,9 @@ public:
     ) override
     {
         brpc::ClosureGuard guard(done);
-        protocol::v4::WriteDescriptor(MakeDescriptor("替换测试插件"), response->mutable_plugin());
+        protocol::v4::WriteAdvertisement(
+            MakePluginAdvertisement(MakeDescriptor("替换测试插件")), response->mutable_plugin()
+        );
         response->set_protocol_version(4);
         response->set_instance_name("测试实例");
         response->set_instance_id(InstanceId());
@@ -589,7 +596,9 @@ TEST_F(PlatformExecutionLifecycleTest, ChannelCacheConvergesAfterInstanceChurn)
         runtime.SetInstanceId(instanceId);
 
         dcp::node::v4::RegisterPluginRequest registrationRequest;
-        protocol::v4::WriteDescriptor(MakeDescriptor("替换测试插件"), registrationRequest.mutable_plugin());
+        protocol::v4::WriteAdvertisement(
+            MakePluginAdvertisement(MakeDescriptor("替换测试插件")), registrationRequest.mutable_plugin()
+        );
         registrationRequest.set_protocol_version(4);
         registrationRequest.set_instance_name("测试实例");
         registrationRequest.set_endpoint(pluginEndpoint);
@@ -602,7 +611,7 @@ TEST_F(PlatformExecutionLifecycleTest, ChannelCacheConvergesAfterInstanceChurn)
             << "第 " << round << " 轮注册被拒：" << registrationResponse.message();
 
         brpc::Controller calculateController;
-        auto calculateRequest = MakeRequest(identityResponse.instance_id());
+        auto calculateRequest = MakeRequest(identityResponse.instance_id(), instanceId);
         execution::v4::ExecuteResponse calculateResponse;
         execution.Execute(&calculateController, &calculateRequest, &calculateResponse, nullptr);
         ASSERT_FALSE(calculateController.Failed()) << "第 " << round << " 轮计算 RPC 失败";

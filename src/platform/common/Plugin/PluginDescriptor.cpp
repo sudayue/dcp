@@ -25,6 +25,20 @@ bool IsValidSchema(const PayloadSchema& schema) noexcept
     return IsValidPluginId(schema.id) && schema.version != 0 && knownEncoding;
 }
 
+bool MatchesCapabilities(
+    const PluginDescriptor& definition, const std::vector<PluginOperationCapability>& enabled,
+    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
+) noexcept
+{
+    if (!MatchesPlugin(definition, selection)) {
+        return false;
+    }
+    return std::any_of(enabled.begin(), enabled.end(), [&](const auto& capability) {
+        return capability.operation == selection.operation && inputBytes <= capability.maxInputBytes &&
+               maxResultBytes > 0 && maxResultBytes <= capability.maxResultBytes;
+    });
+}
+
 }  // namespace
 
 bool operator==(const PayloadSchema& left, const PayloadSchema& right) noexcept
@@ -190,21 +204,59 @@ std::optional<std::string> ValidatePluginAdvertisement(const PluginAdvertisement
     return std::nullopt;
 }
 
+bool operator==(const PluginOperationCapability& left, const PluginOperationCapability& right) noexcept
+{
+    return left.operation == right.operation && left.maxInputBytes == right.maxInputBytes &&
+           left.maxResultBytes == right.maxResultBytes;
+}
+
+bool operator==(const PluginInstancePolicy& left, const PluginInstancePolicy& right) noexcept
+{
+    return left.maxLiveSessions == right.maxLiveSessions && left.enabledOperations == right.enabledOperations;
+}
+
+bool operator==(const PluginAdvertisement& left, const PluginAdvertisement& right) noexcept
+{
+    return left.definition == right.definition && left.maxLiveSessions == right.maxLiveSessions &&
+           left.enabledOperations == right.enabledOperations;
+}
+
+PluginAdvertisement MakePluginAdvertisement(
+    PluginDescriptor definition, const std::optional<PluginInstancePolicy>& policy
+)
+{
+    PluginAdvertisement result;
+    if (policy) {
+        result.enabledOperations = policy->enabledOperations;
+        result.maxLiveSessions = policy->maxLiveSessions;
+    } else {
+        result.maxLiveSessions = definition.limits.maxRunning + definition.limits.maxQueued;
+        for (const auto& operation : definition.operations) {
+            result.enabledOperations.push_back(
+                {operation.name, definition.limits.maxInputBytes, definition.limits.maxResultBytes}
+            );
+        }
+    }
+    result.definition = std::move(definition);
+    return result;
+}
+
 bool MatchesPluginAdvertisement(
     const PluginAdvertisement& advertisement, const PluginSelection& selection, std::size_t inputBytes,
     std::size_t maxResultBytes
 ) noexcept
 {
-    if (!MatchesPlugin(advertisement.definition, selection)) {
-        return false;
-    }
-    return std::any_of(
-        advertisement.enabledOperations.begin(), advertisement.enabledOperations.end(),
-        [&](const PluginOperationCapability& capability) {
-            return capability.operation == selection.operation && inputBytes <= capability.maxInputBytes &&
-                   maxResultBytes > 0 && maxResultBytes <= capability.maxResultBytes;
-        }
+    return MatchesCapabilities(
+        advertisement.definition, advertisement.enabledOperations, selection, inputBytes, maxResultBytes
     );
+}
+
+bool MatchesPluginAdvertisement(
+    const PluginDescriptor& definition, const PluginInstancePolicy& policy, const PluginSelection& selection,
+    std::size_t inputBytes, std::size_t maxResultBytes
+) noexcept
+{
+    return MatchesCapabilities(definition, policy.enabledOperations, selection, inputBytes, maxResultBytes);
 }
 
 }  // namespace dcp

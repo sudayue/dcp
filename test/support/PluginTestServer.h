@@ -29,7 +29,7 @@ public:
         response->set_protocol_version(wrongVersion ? 99 : 4);
         response->set_instance_id(instanceId);
         response->set_instance_name("测试实例");
-        protocol::v4::WriteDescriptor(descriptor, response->mutable_plugin());
+        protocol::v4::WriteAdvertisement(MakePluginAdvertisement(descriptor), response->mutable_plugin());
     }
     void Execute(
         google::protobuf::RpcController* controller, const execution::v4::ExecuteRequest* request,

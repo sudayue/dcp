@@ -71,7 +71,8 @@ public:
 
     /** @brief 原子预留首次派发容量；按在途数/运行容量选择，预留覆盖完成与发起尾部。 */
     std::optional<PluginReservation> Reserve(
-        const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
+        const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes,
+        std::string_view expectedInstanceId = {}
     );
     /** @brief 不复制描述地核对完整实例令牌及实时租约。 */
     bool Contains(const worker::RuntimeToken& token) const;

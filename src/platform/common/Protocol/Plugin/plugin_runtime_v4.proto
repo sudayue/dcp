@@ -13,7 +13,7 @@ message ProbeRequest {
     uint32 protocol_version = 10;
 }
 message ProbeResponse {
-    dcp.common.v4.PluginDescriptor plugin = 1;
+    dcp.common.v4.PluginAdvertisement plugin = 1;
     string instance_id = 2;
     string instance_name = 3;
     uint64 running = 4;

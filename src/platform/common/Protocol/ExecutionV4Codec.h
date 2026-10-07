@@ -25,6 +25,12 @@ constexpr std::size_t kMaxMessageBytes = 4096;
 void WriteDescriptor(const PluginDescriptor& descriptor, common::v4::PluginDescriptor* output);
 void WriteAdvertisement(const PluginAdvertisement& advertisement, common::v4::PluginAdvertisement* output);
 std::optional<PluginAdvertisement> ReadAdvertisement(const common::v4::PluginAdvertisement& input, std::string& error);
+void WriteInstanceAdvertisement(
+    const PluginInstanceAdvertisement& instance, common::v4::PluginInstanceAdvertisement* output
+);
+std::optional<PluginInstanceAdvertisement> ReadInstanceAdvertisement(
+    const common::v4::PluginInstanceAdvertisement& input, std::string& error
+);
 /** @brief 将外部描述校验并转换为值；未知来源、编码或容量返回空及中文错误。 */
 std::optional<PluginDescriptor> ReadDescriptor(const common::v4::PluginDescriptor& input, std::string& error);
 /** @brief 移交业务字节并写入精确执行元数据；expectedInstanceId 是本跳目标实例。 */

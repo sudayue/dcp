@@ -187,10 +187,11 @@ void PluginService::ExecuteAsync(
 }
 
 std::optional<PluginReservation> PluginService::ReserveTarget(
-    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
+    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes,
+    std::string_view expectedInstanceId
 )
 {
-    return m_directory.Reserve(selection, inputBytes, maxResultBytes);
+    return m_directory.Reserve(selection, inputBytes, maxResultBytes, expectedInstanceId);
 }
 worker::PluginProjection PluginService::CaptureProjection()
 {

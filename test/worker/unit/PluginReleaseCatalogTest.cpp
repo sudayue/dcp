@@ -82,6 +82,41 @@ TEST(PluginReleaseCatalog, ExactVersionDigestOperationSchemaAndByteBudgetsAllPar
     EXPECT_FALSE(catalog.Reserve(selection, 1, 1, now));
 }
 
+TEST(PluginReleaseCatalog, EnabledSubsetsRouteWithoutChangingCompleteRelease)
+{
+    PluginCatalog catalog;
+    const worker::TimePoint now{};
+    auto first = Command("first", "127.0.0.1:1");
+    first.descriptor.operations.push_back({"echo.other", {"echo.input", 1}, {"echo.output", 1}});
+    first.policy = PluginInstancePolicy{{{"echo.copy", 16, 32}}, 1};
+    auto second = first;
+    second.instanceId = "second";
+    second.rpcEndpoint = "127.0.0.1:2";
+    second.policy = PluginInstancePolicy{{{"echo.other", 64, 128}}, 2};
+    ASSERT_TRUE(catalog.ReplaceVerified(first, now).IsSuccess());
+    ASSERT_TRUE(catalog.ReplaceVerified(second, now).IsSuccess());
+    EXPECT_FALSE(catalog.Reserve(Selection(first), 17, 32, now));
+    auto target = catalog.Reserve(Selection(first), 16, 32, now);
+    ASSERT_TRUE(target);
+    if (!target) {
+        return;
+    }
+    EXPECT_EQ(target->instanceId, "first");
+    EXPECT_EQ(target->descriptor.operations.size(), 2U);
+    EXPECT_FALSE(catalog.Reserve(Selection(first), 1, 1, now));
+    auto other = Selection(first);
+    other.operation = "echo.other";
+    auto otherTarget = catalog.Reserve(other, 64, 128, now);
+    ASSERT_TRUE(otherTarget);
+    if (!otherTarget) {
+        return;
+    }
+    EXPECT_EQ(otherTarget->instanceId, "second");
+    auto changed = first;
+    changed.policy->enabledOperations.front().maxInputBytes = 8;
+    EXPECT_EQ(catalog.ReplaceVerified(changed, now).status, RegisterStatus::kConflict);
+}
+
 TEST(PluginReleaseCatalog, SameVersionDifferentContentOrContractConflictsButOtherVersionCoexists)
 {
     PluginCatalog catalog;
@@ -103,6 +138,53 @@ TEST(PluginReleaseCatalog, SameVersionDifferentContentOrContractConflictsButOthe
     if (selected) {
         EXPECT_EQ(selected->instanceId, "second");
     }
+}
+
+TEST(PluginReleaseCatalog, PinnedOldInstanceDoesNotFallBackToAnotherLiveInstance)
+{
+    PluginCatalog catalog;
+    const worker::TimePoint now{};
+    const auto first = Command("first", "127.0.0.1:1");
+    const auto second = Command("second", "127.0.0.1:2");
+    ASSERT_TRUE(catalog.ReplaceVerified(first, now).IsSuccess());
+    ASSERT_TRUE(catalog.ReplaceVerified(second, now).IsSuccess());
+    const auto selected = catalog.Reserve(Selection(first), 1, 1, now, first.instanceId);
+    ASSERT_TRUE(selected);
+    if (!selected) {
+        return;
+    }
+    EXPECT_EQ(selected->instanceId, first.instanceId);
+    catalog.Release(*selected);
+    ASSERT_TRUE(catalog.Remove({first.rpcEndpoint, first.instanceId}, worker::PluginRemovalReason::kRuntimeReplaced));
+    EXPECT_FALSE(catalog.Reserve(Selection(first), 1, 1, now, first.instanceId));
+    EXPECT_TRUE(catalog.Reserve(Selection(first), 1, 1, now, second.instanceId));
+}
+
+TEST(PluginReleaseCatalog, SameProcessReregistrationKeepsOutstandingCapacity)
+{
+    PluginCatalog catalog;
+    const worker::TimePoint now{};
+    auto command = Command("first", "127.0.0.1:1");
+    command.policy = PluginInstancePolicy{{{"echo.copy", 1024, 4096}}, 1};
+    ASSERT_TRUE(catalog.ReplaceVerified(command, now).IsSuccess());
+    const auto held = catalog.Reserve(Selection(command), 1, 1, now);
+    ASSERT_TRUE(held);
+    if (!held) {
+        return;
+    }
+    ASSERT_TRUE(
+        catalog.Remove({command.rpcEndpoint, command.instanceId}, worker::PluginRemovalReason::kHeartbeatTimeout)
+    );
+    ASSERT_TRUE(catalog.ReplaceVerified(command, now).IsSuccess());
+    EXPECT_FALSE(catalog.Reserve(Selection(command), 1, 1, now));
+    catalog.Release(*held);
+    const auto fresh = catalog.Reserve(Selection(command), 1, 1, now);
+    ASSERT_TRUE(fresh);
+    if (!fresh) {
+        return;
+    }
+    EXPECT_FALSE(catalog.Reserve(Selection(command), 1, 1, now));
+    catalog.Release(*fresh);
 }
 
 TEST(PluginReleaseCatalog, SameEndpointRestartIsProtectedFromOldHeartbeatsAndRemoval)
