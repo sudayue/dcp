@@ -1,0 +1,12 @@
+# 功能迁移阶段的统一节点入口；数据及现有产物尚未切换为 4.0 发布。
+platform:
+  role: combined
+  node_name: platform
+  rpc_endpoint: 127.0.0.1:8720
+  http_port: 8710
+  rpc_threads: 4
+  max_live_sessions: 64
+  max_input_bytes: 16777216
+  root_dispatch_window: 1
+  projection_path: data/platform_runtime.db
+  result_directory: data/job_results

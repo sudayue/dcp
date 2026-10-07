@@ -1,0 +1,143 @@
+#include "TaskTree.h"
+
+#include <stdexcept>
+#include <utility>
+
+namespace dcp::platform {
+namespace {
+bool SameScope(const execution_contract::TaskScope& left, const execution_contract::TaskScope& right)
+{
+    return left.rootTaskId == right.rootTaskId && left.taskId == right.taskId &&
+           left.parentTaskId == right.parentTaskId && left.scopeId == right.scopeId &&
+           left.controlInstanceId == right.controlInstanceId && left.nodeInstanceId == right.nodeInstanceId &&
+           left.pluginInstanceId == right.pluginInstanceId && left.kind == right.kind && left.depth == right.depth;
+}
+}  // namespace
+
+TaskTree::TaskTree(
+    std::string rootTaskId, execution_contract::ExecutionTarget rootRelease,
+    std::vector<execution_contract::ExecutionTarget> dependencies, TaskTimePoint deadline, TaskTreeLimits limits
+)
+    : m_rootTaskId(std::move(rootTaskId))
+    , m_deadline(deadline)
+    , m_limits(limits)
+{
+    if (m_rootTaskId.empty() || m_limits.maxDepth > 8 || m_limits.maxTasks == 0 || m_limits.maxTasks > 1024) {
+        throw std::invalid_argument("任务树根身份、深度或数量上限无效");
+    }
+    dependencies.push_back(rootRelease);
+    for (auto& release : dependencies) {
+        if (!IsValidPluginId(release.pluginId) || !IsValidPluginVersion(release.version) ||
+            !IsValidPackageDigest(release.packageDigest)) {
+            throw std::invalid_argument("任务树冻结发布身份无效");
+        }
+        const auto [found, inserted] = m_releases.emplace(release.pluginId, release);
+        if (!inserted &&
+            (found->second.version != release.version || found->second.packageDigest != release.packageDigest)) {
+            throw std::invalid_argument("任务树依赖存在同插件的发布冲突");
+        }
+    }
+    m_tasks.emplace(m_rootTaskId, Task{{}, std::move(rootRelease), 0, std::nullopt, false});
+}
+
+bool TaskTree::BindScope(const execution_contract::TaskScope& scope)
+{
+    const auto found = m_tasks.find(scope.taskId);
+    if (m_closed || found == m_tasks.end() || found->second.scope || found->second.closed ||
+        scope.rootTaskId != m_rootTaskId || scope.parentTaskId != found->second.parentTaskId ||
+        scope.depth != found->second.depth || scope.scopeId.empty() || scope.controlInstanceId.empty() ||
+        scope.nodeInstanceId.empty() || scope.pluginInstanceId.empty() ||
+        m_scopeIds.find(scope.scopeId) != m_scopeIds.end() ||
+        (scope.kind != PluginOperationKind::kCompute && scope.kind != PluginOperationKind::kWorkflow)) {
+        return false;
+    }
+    if (scope.depth != 0) {
+        const auto& root = m_tasks.at(m_rootTaskId);
+        if (!root.scope || root.scope->controlInstanceId != scope.controlInstanceId) {
+            return false;
+        }
+    }
+    // 先准备可抛异常的副本与 nonce 索引，之后移动绑定和更新计数不会抛异常。
+    auto prepared = scope;
+    m_scopeIds.insert(scope.scopeId);
+    found->second.scope = std::move(prepared);
+    ++m_openScopes;
+    return true;
+}
+
+bool TaskTree::CloseScope(const execution_contract::TaskScope& scope)
+{
+    const auto found = m_tasks.find(scope.taskId);
+    if (found == m_tasks.end()) {
+        return false;
+    }
+    auto& task = found->second;
+    if (task.closed || !task.scope || !SameScope(*task.scope, scope)) {
+        return false;
+    }
+    task.closed = true;
+    --m_openScopes;
+    if (scope.taskId == m_rootTaskId) {
+        m_closed = true;
+    }
+    return true;
+}
+
+std::variant<ChildTaskAdmission, TaskScopeFailure> TaskTree::AdmitChild(
+    const execution_contract::TaskScope& caller, std::string taskId,
+    const execution_contract::ExecutionTarget& requestedRelease, TaskTimePoint now
+)
+{
+    if (m_closed) {
+        return TaskScopeFailure::kClosed;
+    }
+    if (now >= m_deadline) {
+        return TaskScopeFailure::kDeadline;
+    }
+    const auto parent = m_tasks.find(caller.taskId);
+    if (parent == m_tasks.end()) {
+        return TaskScopeFailure::kInvalidCaller;
+    }
+    const auto& task = parent->second;
+    if (task.closed || !task.scope || !SameScope(*task.scope, caller)) {
+        return TaskScopeFailure::kInvalidCaller;
+    }
+    if (caller.kind != PluginOperationKind::kWorkflow) {
+        return TaskScopeFailure::kComputeCannotInvoke;
+    }
+    if (caller.depth >= m_limits.maxDepth) {
+        return TaskScopeFailure::kDepth;
+    }
+    if (m_tasks.size() >= m_limits.maxTasks) {
+        return TaskScopeFailure::kCapacity;
+    }
+    const auto frozen = m_releases.find(requestedRelease.pluginId);
+    if (frozen == m_releases.end() ||
+        (!requestedRelease.version.empty() && requestedRelease.version != frozen->second.version) ||
+        (!requestedRelease.packageDigest.empty() && requestedRelease.packageDigest != frozen->second.packageDigest)) {
+        return TaskScopeFailure::kReleaseMismatch;
+    }
+    if (taskId.empty() || m_tasks.find(taskId) != m_tasks.end()) {
+        return TaskScopeFailure::kDuplicateTask;
+    }
+    ChildTaskAdmission admitted{taskId, caller.taskId, frozen->second, caller.depth + 1};
+    m_tasks.emplace(std::move(taskId), Task{caller.taskId, frozen->second, admitted.depth, std::nullopt, false});
+    return admitted;
+}
+
+void TaskTree::Close()
+{
+    m_closed = true;
+}
+
+std::size_t TaskTree::CreatedTasks() const noexcept
+{
+    return m_tasks.size();
+}
+
+std::size_t TaskTree::OpenScopes() const noexcept
+{
+    return m_openScopes;
+}
+
+}  // namespace dcp::platform

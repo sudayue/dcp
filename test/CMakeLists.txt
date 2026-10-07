@@ -8,12 +8,14 @@ if(NOT DCP_PYTHON3_EXECUTABLE OR NOT EXISTS "${DCP_PYTHON3_EXECUTABLE}")
     message(FATAL_ERROR "BUILD_TESTING=ON 必须提供可用的 python3，不能缩小测试集合")
 endif()
 
-set(DCP_TEST_MODULES common master worker plugin standalone scripts acoustic environment)
+set(DCP_TEST_MODULES common master worker plugin standalone platform scripts acoustic environment)
 set(DCP_TEST_LAYERS unit integration system)
 
 function(dcp_infer_test_module test_name out_var)
     if(test_name MATCHES "^dcp_common_")
         set(module common)
+    elseif(test_name MATCHES "^dcp_platform_")
+        set(module platform)
     elseif(test_name MATCHES "^dcp_master_")
         set(module master)
     elseif(test_name MATCHES "^dcp_worker_")
@@ -195,6 +197,7 @@ if(GTest_FOUND)
     add_subdirectory(worker)
     add_subdirectory(plugins)
     add_subdirectory(standalone)
+    add_subdirectory(platform)
 
     if(DCP_PYTHON3_EXECUTABLE)
         dcp_add_script_test(

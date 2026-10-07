@@ -20,10 +20,25 @@ git diff --check
 C++17、CMake 3.16+、Ninja、Conan 2；格式与静态分析为 LLVM 18。
 业务程序在 `build/<mode>/bin/`：dcp_master、dcp_worker、dcp_standalone、dcp_acoustic_tl、dcp_model、dcp_plugin_probe。
 默认构建不编译测试；run_tests 按选中的 CTest 标签增量构建对应消费者。
-模块 suite 为 common/master/worker/plugin/standalone/acoustic/environment/scripts，层级为 unit/integration/system。
+模块 suite 为 common/master/worker/plugin/standalone/platform/acoustic/environment/scripts，层级为 unit/integration/system。
 多 suite 取并集，再与 regex 取交集；未知选择和空命中报错，不算通过。
 
 ## 2. 运行与源码
+
+统一节点的迁移入口：
+
+```bash
+./scripts/build.sh debug
+build/debug/src/platform/node/dcp_platform --config=config/platform.yaml
+./scripts/run_tests.sh debug --suite platform
+```
+
+`platform.role` 选择 combined/control/execution。combined 同时提供 HTTP 和插件登记，
+本地节点派发直接调用 TaskService；control 提供 HTTP 和节点管理；execution 通过
+`platform.control_endpoint` 登记，提供插件登记和执行。`platform.rpc_endpoint` 是固定
+节点地址，必须可被控制节点及本机插件访问。execution 的控制地址不能指向自身。
+当前具体插件仍使用 `worker_endpoint` 配置连接该 RPC 地址，配置字段和安装包的最终切换待完成。
+当前 HTTP 路径仍是 `/api/dcp/v2/`；v4 编码与工作流端口属于实施中的内部合同，不能当作已发布接口。
 
 ```text
 HTTP v2 -> Master -> RPC v3 Worker -> RPC v3 Plugin Process

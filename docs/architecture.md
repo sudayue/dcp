@@ -15,6 +15,32 @@
 
 ## 1. 总体结构
 
+### 4.0 功能迁移的当前实现
+
+新增 `dcp_platform`（`src/platform/node`），支持 combined/control/execution 三种角色。
+组合根直接装配 Job、节点目录、插件目录、TaskService 和 RPC/HTTP 适配器，
+不链接 MasterApp、WorkerApp 或 StandaloneApp。combined 的根任务通过本地 TaskService
+派发；分离角色仍通过节点 RPC 派发。两种形式、启动回滚和重启实例身份有实际集成测试。
+当前新入口仍承接 HTTP v2/RPC v3 计算合同，旧安装组件尚未切换。
+
+v4 值合同和 codec 独立生成，明确 Compute/Workflow、Public/Internal、完整发布与实例
+启用子集。TaskTree 维护一个根请求的冻结发布、完整作用域绑定、期限、深度和总任务上限；
+该核心不包含锁、线程或 protobuf。当前尚未接入正式网络派发，不能据此宣称任务树已端到端生效。
+
+通用插件层新增 WorkflowRuntime，WorkflowContext::Call 提供普通函数式单次和集合重载。
+Workflow 在 bthread 上执行，等待期间归还共享 activity，正常恢复前重新取得；Compute
+仍在 std::thread 执行，完成回调及捕获对象释放后才归还 activity。逻辑会话另有有界准入。
+根停止/期限在受控等待边界展开工作流栈，清理通道不依赖仍被非协作 Compute 占据的 activity。
+当前通过拥有型异步端口验证，并未接入正式 PluginHostApp 或插件间子任务 RPC。
+
+集合 Call 使用 CallOptions 配置并发窗口和失败策略，与单次 Call 共用一个调用端口。
+WorkflowRuntime 的 maxRetainedInputBytes 同时约束根输入和集合输入，预留保持到集合及回调捕获
+释放；单集合 maxCallInputBytes 不能替代全局预留。停止查询异常隔离；恢复排队时的根终止也须
+请求未收敛子调用取消并保留 executionMayContinue。输入排空不代表零字节子 RPC 的真实尾部已排空。
+
+声学完整请求、按引用传输、HTTP v3 取消/进度、运维投影升级及新组件包尚未实现。
+完整阶段与实际验证见 [实施记录](remediation/platform-4.0-functional.md)。
+
 ```text
 Client --HTTP v2--> Master --brpc v3--> Worker --brpc v3--> Plugin Process
 Standalone = 同进程 MasterApp + WorkerApp，组件之间仍走 localhost RPC

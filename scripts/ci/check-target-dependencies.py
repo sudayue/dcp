@@ -18,15 +18,16 @@ WORKER = {"dcp_worker", *(f"dcp_worker_{layer}" for layer in ("core", "runtime",
 PLUGIN = {"dcp_acoustic_tl", "dcp_acoustic_tl_executor", "dcp_model", *(f"dcp_plugin_{layer}" for layer in ("runtime", "rpc", "app"))}
 SDK = {"dcp_acoustic_sdk", "dcp_acoustic_sdk_internal"}
 GENERIC_PLUGIN = {"dcp_plugin_runtime", "dcp_plugin_rpc", "dcp_plugin_app"}
-CORES = {"dcp_master_core", "dcp_worker_core"}
-CORE_TESTS = {target + "_test" for target in CORES}
+PLATFORM = {"dcp_platform", "dcp_platform_app", "dcp_platform_core"}
+CORES = {"dcp_master_core", "dcp_worker_core", "dcp_platform_core"}
+CORE_TESTS = {"dcp_master_core_test", "dcp_worker_core_test", "dcp_platform_task_tree_test"}
 PURE_ACOUSTIC = {"dcp_acoustic_contract", "dcp_acoustic_contract_test",
                  "dcp_acoustic_calculation_plan_test", "dcp_acoustic_field_composition_test"}
 PREPARATION = {"dcp_acoustic_preparation", "dcp_acoustic_preparation_test"}
 ACOUSTIC = PURE_ACOUSTIC | PREPARATION | {"dcp_acoustic_solver", "dcp_acoustic_codec"}
 ENVIRONMENT = {"dcp_environment", "dcp_environment_reader_test", "dcp_environment_fixture_tool"}
 HEADER_TARGETS = ACOUSTIC | ENVIRONMENT | SDK | {"dcp_acoustic_tl", "dcp_acoustic_tl_executor"}
-REQUIRED = MASTER | WORKER | PLUGIN | SDK | CORE_TESTS | ACOUSTIC | {"dcp_environment", "dcp_standalone", "dcp_standalone_core"}
+REQUIRED = MASTER | WORKER | PLATFORM | PLUGIN | SDK | CORE_TESTS | ACOUSTIC | {"dcp_environment", "dcp_standalone", "dcp_standalone_core"}
 NODE = re.compile(r'"([^"\n]+)"\s*\[\s*label\s*=\s*"((?:\\.|[^"\\])*)"')
 EDGE = re.compile(r'"([^"\n]+)"\s*->\s*"([^"\n]+)"')
 
@@ -120,7 +121,9 @@ def forbidden(source, target):
         return True
     if source in SDK and (target in MASTER | WORKER | GENERIC_PLUGIN or any(is_module_link(target, module) for module in ("acoustic_solver", "acoustic_engine"))):
         return True
-    if source in MASTER | WORKER | GENERIC_PLUGIN and (target.startswith("dcp_acoustic_") or target.startswith("dcp_environment") or target == "dcp_protocol_acoustic_v1"):
+    if source in MASTER | WORKER | PLATFORM | GENERIC_PLUGIN and (target.startswith("dcp_acoustic_") or target.startswith("dcp_environment") or target == "dcp_protocol_acoustic_v1"):
+        return True
+    if source in PLATFORM and target in {"dcp_master_app", "dcp_worker_app", "dcp_standalone_core", "dcp_standalone"}:
         return True
     if source in CORES | CORE_TESTS:
         if is_rpc(target) or target.endswith(("_runtime", "_rpc", "_app")):
@@ -133,14 +136,14 @@ def forbidden(source, target):
     if source in WORKER:
         return target in MASTER or is_sqlite(target)
     if source in PLUGIN:
-        return target in MASTER | WORKER
+        return target in MASTER | WORKER | PLATFORM
     return False
 
 
 def check_graph(graph):
     """按生产目标身份检查；Standalone 和跨模块测试组合本身不受禁链约束。"""
     errors = [f"缺少必需生产目标：{name}" for name in sorted(REQUIRED - graph.keys())]
-    for source in sorted((MASTER | WORKER | PLUGIN | SDK | CORE_TESTS | ACOUSTIC | ENVIRONMENT | SDK | {"dcp_acoustic_tl", "dcp_acoustic_tl_executor"}) & graph.keys()):
+    for source in sorted((MASTER | WORKER | PLATFORM | PLUGIN | SDK | CORE_TESTS | ACOUSTIC | ENVIRONMENT | SDK | {"dcp_acoustic_tl", "dcp_acoustic_tl_executor"}) & graph.keys()):
         pending = deque([(source, [source])])
         visited = {source}
         while pending:
@@ -281,7 +284,7 @@ def check_build(build_dir, configured_targets=()):
     errors = check_acoustic_headers(entries, build_dir, configured_targets)
     scanned = set()
     owners = {}
-    production = MASTER | WORKER | PLUGIN | {"dcp_standalone", "dcp_standalone_core"}
+    production = MASTER | WORKER | PLATFORM | PLUGIN | {"dcp_standalone", "dcp_standalone_core"}
     for entry in entries:
         match = re.search(r"CMakeFiles/([^/]+)\.dir/", entry.get("output", entry.get("command", "")))
         if match and match[1] in production:

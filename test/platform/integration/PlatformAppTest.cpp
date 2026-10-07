@@ -1,0 +1,244 @@
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <future>
+#include <optional>
+#include <string>
+#include <thread>
+
+#include <brpc/server.h>
+#include <gtest/gtest.h>
+#include <httplib.h>
+#include <nlohmann/json.hpp>
+
+#include "Identity/Uuid.h"
+#include "PortUtils.h"
+#include "node/App/PlatformApp.h"
+#include "plugin/App/PluginHostApp.h"
+
+namespace dcp {
+namespace {
+using namespace std::chrono_literals;
+using Json = nlohmann::json;
+
+class Echo final : public plugin::PluginExecutor
+{
+public:
+    execution_contract::ExecutionOutcome
+    Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&) override
+    {
+        return execution_contract::ExecutionOutcome::Succeeded(request.input.data);
+    }
+};
+
+class PlatformAppTest : public ::testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        m_directory = std::filesystem::temp_directory_path() / ("dcp-platform-" + GenerateUuidV4());
+    }
+    void TearDown() override { std::filesystem::remove_all(m_directory); }
+
+    PlatformOptions Options(PlatformRole role = PlatformRole::kCombined)
+    {
+        PlatformOptions options;
+        options.role = role;
+        options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+        options.httpPort = test::AllocateAvailablePort();
+        options.projection.dbPath = m_directory / "projection.db";
+        options.results.directory = m_directory / "results";
+        options.results.minFreeBytes = 0;
+        return options;
+    }
+
+    void Exercise(PlatformApp& control, const PlatformOptions& options, const std::string& executionEndpoint)
+    {
+        PluginDescriptor descriptor;
+        descriptor.pluginId = "test.platform";
+        descriptor.displayName = "平台行为测试";
+        descriptor.version = "1.0";
+        descriptor.packageDigest.assign(64, 'a');
+        descriptor.operations = {
+            {"echo",
+             {"test.input", 1, execution_contract::PayloadEncoding::kProtobuf},
+             {"test.output", 1, execution_contract::PayloadEncoding::kProtobuf}}
+        };
+        plugin::PluginProcessOptions pluginOptions;
+        pluginOptions.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+        pluginOptions.advertiseEndpoint = pluginOptions.listenEndpoint;
+        pluginOptions.workerEndpoint = executionEndpoint;
+        pluginOptions.heartbeatInterval = 100ms;
+        pluginOptions.executionTimeout = 0ms;
+        plugin::PluginHostApp host(pluginOptions, [descriptor](std::string&) {
+            return std::optional<plugin::LoadedPlugin>{{descriptor, std::make_unique<Echo>()}};
+        });
+        std::string error;
+        ASSERT_TRUE(host.Start(error)) << error;
+        httplib::Client http("127.0.0.1", options.httpPort);
+        http.set_read_timeout(3, 0);
+        const auto limit = std::chrono::steady_clock::now() + 3s;
+        bool discovered = false;
+        while (std::chrono::steady_clock::now() < limit) {
+            const auto response = http.Get("/api/dcp/v2/plugins/test.platform");
+            if (response && response->status == 200) {
+                discovered = true;
+                break;
+            }
+            std::this_thread::sleep_for(10ms);
+        }
+        ASSERT_TRUE(discovered);
+        httplib::Headers headers{{"DCP-Plugin-Version", "1.0"},     {"DCP-Package-Digest", descriptor.packageDigest},
+                                 {"DCP-Operation", "echo"},         {"DCP-Input-Schema", "test.input"},
+                                 {"DCP-Input-Schema-Version", "1"}, {"DCP-Request-Id", "platform-test"},
+                                 {"DCP-Timeout-Ms", "3000"},        {"DCP-Max-Result-Bytes", "1024"}};
+        const std::string payload("binary\0payload", 14);
+        auto submitted =
+            http.Post("/api/dcp/v2/plugins/test.platform/jobs", headers, payload, "application/x-protobuf");
+        ASSERT_TRUE(submitted);
+        ASSERT_EQ(submitted->status, 202) << submitted->body;
+        const auto job = Json::parse(submitted->body).at("job_id").get<std::string>();
+        bool succeeded = false;
+        while (std::chrono::steady_clock::now() < limit) {
+            const auto response = http.Get("/api/dcp/v2/jobs/" + job);
+            if (response && Json::parse(response->body).at("state") == "succeeded") {
+                succeeded = true;
+                break;
+            }
+            std::this_thread::sleep_for(10ms);
+        }
+        ASSERT_TRUE(succeeded);
+        const auto result = http.Get("/api/dcp/v2/jobs/" + job + "/result");
+        ASSERT_TRUE(result);
+        EXPECT_EQ(result->status, 200);
+        EXPECT_EQ(result->body, payload);
+        EXPECT_TRUE(control.IsRunning());
+        EXPECT_TRUE(host.Stop());
+    }
+
+    std::filesystem::path m_directory;
+};
+
+TEST_F(PlatformAppTest, CombinedDispatchesLocallyAndRestartsWithNewIdentity)
+{
+    const auto options = Options();
+    PlatformApp app(options);
+    std::string error;
+    ASSERT_TRUE(app.Start(error)) << error;
+    const auto first = app.InstanceId();
+    Exercise(app, options, options.rpcEndpoint);
+    EXPECT_EQ(app.LocalDispatchCount(), 1U);
+    app.Stop();
+    app.Stop();
+    EXPECT_FALSE(app.IsRunning());
+    ASSERT_TRUE(app.Start(error)) << error;
+    EXPECT_NE(app.InstanceId(), first);
+    app.Stop();
+}
+
+TEST_F(PlatformAppTest, ControlAndExecutionUseSameAppAndRemoteDispatch)
+{
+    const auto controlOptions = Options(PlatformRole::kControl);
+    auto executionOptions = Options(PlatformRole::kExecution);
+    executionOptions.controlEndpoint = controlOptions.rpcEndpoint;
+    PlatformApp control(controlOptions);
+    PlatformApp execution(executionOptions);
+    std::string error;
+    ASSERT_TRUE(control.Start(error)) << error;
+    ASSERT_TRUE(execution.Start(error)) << error;
+    Exercise(control, controlOptions, executionOptions.rpcEndpoint);
+    EXPECT_EQ(control.LocalDispatchCount(), 0U);
+    execution.Stop();
+    control.Stop();
+}
+
+TEST_F(PlatformAppTest, OccupiedRpcPortRollsBackAndCanRestart)
+{
+    const auto options = Options();
+    brpc::Server occupied;
+    ASSERT_EQ(occupied.Start(options.rpcEndpoint.c_str(), nullptr), 0);
+    PlatformApp app(options);
+    std::string error;
+    EXPECT_FALSE(app.Start(error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_FALSE(app.IsRunning());
+    occupied.Stop(0);
+    occupied.Join();
+    ASSERT_TRUE(app.Start(error)) << error;
+    app.Stop();
+}
+
+TEST_F(PlatformAppTest, RejectsExecutionPointingToItselfAndInsufficientRpcThreads)
+{
+    auto options = Options(PlatformRole::kExecution);
+    options.controlEndpoint = options.rpcEndpoint;
+    EXPECT_THROW(ValidatePlatformOptions(options), std::invalid_argument);
+    options = Options();
+    options.rpcThreads = 1;
+    EXPECT_THROW(ValidatePlatformOptions(options), std::invalid_argument);
+}
+
+TEST_F(PlatformAppTest, ConcurrentStopsWaitForOldGenerationWhileRestartKeepsNewInstance)
+{
+    auto options = Options();
+    std::promise<void> draining;
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    options.beforeStopDrain = [&draining, released] {
+        draining.set_value();
+        released.wait();
+    };
+    PlatformApp app(options);
+    std::string error;
+    ASSERT_TRUE(app.Start(error)) << error;
+    const auto firstId = app.InstanceId();
+    auto firstStop = std::async(std::launch::async, [&app] { app.Stop(); });
+    const auto entered = draining.get_future().wait_for(2s);
+    if (entered != std::future_status::ready) {
+        release.set_value();
+    }
+    ASSERT_EQ(entered, std::future_status::ready);
+    auto secondStop = std::async(std::launch::async, [&app] { app.Stop(); });
+    const auto stopWaiting = secondStop.wait_for(40ms);
+    auto restart = std::async(std::launch::async, [&app] {
+        std::string failure;
+        return app.Start(failure);
+    });
+    const auto startWaiting = restart.wait_for(40ms);
+    release.set_value();
+    firstStop.get();
+    secondStop.get();
+    EXPECT_EQ(stopWaiting, std::future_status::timeout);
+    EXPECT_EQ(startWaiting, std::future_status::timeout);
+    EXPECT_TRUE(restart.get());
+    EXPECT_TRUE(app.IsRunning());
+    EXPECT_NE(app.InstanceId(), firstId);
+    // 观察点第二次触发的 promise 已交付，App 隔离其异常后仍须完整排空。
+    app.Stop();
+}
+
+TEST_F(PlatformAppTest, ReadsPlatformConfigurationAndRejectsMixedLegacyRoles)
+{
+    std::filesystem::create_directories(m_directory);
+    const auto path = m_directory / "platform.yaml";
+    {
+        std::ofstream output(path);
+        output << "platform:\n  role: execution\n  rpc_endpoint: 127.0.0.1:8720\n"
+                  "  control_endpoint: 127.0.0.1:8721\n  max_live_sessions: 8\n";
+    }
+    const auto options = LoadPlatformOptions(path);
+    EXPECT_EQ(options.role, PlatformRole::kExecution);
+    EXPECT_EQ(options.controlEndpoint, "127.0.0.1:8721");
+    EXPECT_EQ(options.maxLiveSessions, 8U);
+    EXPECT_EQ(options.jobs.resultRetention, 1h);
+    EXPECT_EQ(options.dispatch.executor.maxInflight, 1U);
+    EXPECT_EQ(options.projection.mode, "platform");
+    {
+        std::ofstream output(path);
+        output << "platform:\n  role: combined\nworker:\n  endpoint: 127.0.0.1:8720\n";
+    }
+    EXPECT_THROW(LoadPlatformOptions(path), std::invalid_argument);
+}
+
+}  // namespace
+}  // namespace dcp

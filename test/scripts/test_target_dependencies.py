@@ -27,6 +27,18 @@ def graph_with_edges(edges=()):
 
 
 class TargetDependenciesTest(unittest.TestCase):
+    def test_platform_composes_components_and_rejects_old_apps_and_business(self):
+        for dependency in ("dcp_master_app", "dcp_worker_app", "dcp_standalone_core",
+                           "dcp_acoustic_solver", "dcp_environment", "dcp_acoustic_sdk"):
+            with self.subTest(dependency=dependency):
+                self.assertTrue(CHECKER.check_graph(graph_with_edges([
+                    ("dcp_platform_app", "bridge"), ("bridge", dependency)])))
+        self.assertEqual([], CHECKER.check_graph(graph_with_edges([
+            ("dcp_platform_app", "dcp_master_rpc"), ("dcp_platform_app", "dcp_worker_rpc"),
+            ("dcp_platform_core", "dcp::execution_contract")])))
+        self.assertTrue(CHECKER.check_graph(graph_with_edges([
+            ("dcp_platform_core", "dcp_platform_app")])))
+
     def test_every_direct_and_transitive_forbidden_link(self):
         pairs = [(source, target) for source in CHECKER.MASTER for target in CHECKER.WORKER]
         pairs += [(source, target) for source in CHECKER.WORKER for target in CHECKER.MASTER | {"SQLite::SQLite3"}]

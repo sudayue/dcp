@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
 
-MODULES = {"common", "master", "worker", "plugin", "standalone", "scripts", "acoustic", "environment"}
+MODULES = {"common", "master", "worker", "plugin", "standalone", "platform", "scripts", "acoustic", "environment"}
 LAYERS = {"unit", "integration", "system"}
 SUITES = ["all", *sorted(MODULES), "http-e2e", *sorted(LAYERS)]
 FORBIDDEN_ACTIVE_NAMES = {

@@ -35,7 +35,7 @@ PRAGMA journal_mode = WAL;
 CREATE TABLE IF NOT EXISTS runtime_meta (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     owner_pid INTEGER NOT NULL CHECK (owner_pid > 0),
-    mode TEXT NOT NULL CHECK (mode IN ('master', 'standalone')),
+    mode TEXT NOT NULL CHECK (mode IN ('master', 'standalone', 'platform')),
     ready INTEGER NOT NULL CHECK (ready IN (0, 1))
 );
 
@@ -149,7 +149,8 @@ RuntimeDbInitResult RuntimeDb::Initialize(int ownerPid)
     const bool requestedReady = m_ownerPid == ownerPid && !m_available && m_requestedReady;
     CloseLocked();
 
-    if (ownerPid <= 0 || m_options.dbPath.empty() || (m_options.mode != "master" && m_options.mode != "standalone")) {
+    if (ownerPid <= 0 || m_options.dbPath.empty() ||
+        (m_options.mode != "master" && m_options.mode != "standalone" && m_options.mode != "platform")) {
         WARNLOG("RuntimeDb 初始化参数无效");
         return RuntimeDbInitResult::kProjectionUnavailable;
     }

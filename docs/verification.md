@@ -858,3 +858,54 @@ build/debug/test/acoustic/dcp_acoustic_preparation_test \
 初轮构建、夹具和 tidy 的失败记录保留，不计为通过；本文依据修复后的完整选择及后续受影响复验。
 最终格式、两模式实际依赖门禁和 `git diff --check` 退出 0。用户原有文档、真实数据和离线缓存改动保留；
 实现验收后按授权分阶段提交接口与职责迁移、依赖与安装门禁及本验证记录；未推送、部署或发布。
+
+
+## 2026-10-07：Platform 4.0 功能迁移的基础行为验证
+
+本轮未完成完整 4.0 整改。新增统一节点入口仍使用 HTTP v2/RPC v3；v4 值合同与
+TaskTree、Workflow/Call 运行时已实现并验证，正式子调用 RPC/宿主、引用数据、声学
+整链和新交付组件仍待完成。阶段和具体待办见
+[实施记录](remediation/platform-4.0-functional.md)。此前完成记录不能作为新链完成证据。
+
+| 实际验证 | 结果与边界 |
+|---|---|
+| `./scripts/build.sh debug` | 通过，包含新增 dcp_platform；尚未执行 Release/新组件包验收 |
+| `./scripts/run_tests.sh debug --suite common --suite platform --suite plugin --xml` | 23/23；包含真实本地/远程根计算派发和工作流拥有端口测试，后者不是生产子调用 RPC |
+| `./scripts/run_tests.sh debug --suite acoustic --xml` | 15/15，114.15 秒；保留旧科学数值、分布式和 SDK 行为 |
+| Master/Worker/脚本相关扩展选择 | 初次 26/27；module 清单漏加 platform 已修复，失败目标单独复验通过 |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` | 通过；新增 Platform 禁用旧 App/业务实现、TaskTree 禁用 RPC/同步依赖 |
+| 守卫脚本回归 | `python3 test/scripts/test_target_dependencies.py` 23 个用例通过 |
+| format、tidy、`git diff --check` | 修改文件 format 通过；所选编译单元 tidy 初次的 optional 阻断修复后通过；复杂度及必要拥有型参数提示未扩大整改 |
+| ASan/UBSan | 新 v4 codec、TaskTree、Platform、Compute/Workflow 五目标 5/5；随后批量结果总预算新增，workflow 单目标重新验证通过 |
+
+内存检查复用现有 `build/asan` 的 address/undefined 配置及
+`test/sanitizers/BrpcLeak.supp`，没有新增抑制。最终工作流测试覆盖 activity=1 的嵌套、
+内联与乱序完成、类型化 codec、输入/单结果/结果总预算、会话耗尽、锁外停止查询、
+根停止/期限、真实计算继续标记、延迟回调和完成尾部。
+
+没有执行新链 TSan、完整 verify.sh full、4.0 安装产物端到端或新声学请求契约验收；
+也没有进行部署、发布或自动提交。
+
+## 2026-10-07：审查修复及阶段提交验证
+
+本轮将既有基础按公共合同、Compute、Workflow、统一节点四个阶段提交，原有用户的
+AGENTS.md、docs/README.md、数据、缓存和可理解性审查文件保留未提交。
+具体范围及前三个提交见 [实施记录](remediation/platform-4.0-functional.md)。
+
+Compute 的隔离子进程测试先复现停止查询异常造成 SIGABRT，再验证标准与非标准异常
+交付失败后仍能处理下一请求，Stop 后实际容量归零。Workflow 回归先复现根/集合输入
+分别校验导致超额，再验证统一预留、并发父会话、超时后回调捕获仍占预算。
+复审发现的恢复排队终止路径，也先复现取消未执行及 executionMayContinue=false，
+修复后验证其正确取消和未退出事实。公开接口统一为 Call 单次/集合重载及唯一 CallPort。
+
+| 实际命令/范围 | 结果 |
+|---|---|
+| `./scripts/run_tests.sh debug --xml` | 84/84，323.87 秒；含现有安装/分布式/数值链 |
+| Release common/plugin/platform 选择 | 初次旧 CTest 快照选中已有 19 个并通过；配置后补选 v4_codec/workflow_runtime/platform 四个新目标 4/4，共覆盖相关 23 个目标 |
+| ASan/UBSan runtime/workflow | 2/2，2.04 秒；复用已有 BrpcLeak.supp，未新增抑制 |
+| 所选文件 format/tidy、差异检查 | 通过；复杂度和必要拥有型参数仍有提示级诊断 |
+| Debug 实际依赖守卫 | 通过，包括新增 Platform 和 TaskTree |
+
+Workflow 的输入预留排空不能证明零字节子调用与所有 RPC 尾部结束；正式客户端拥有者
+仍须独立排空。完整 4.0 生产接线、旧产物移除、数据引用、声学迁移和 Release 全量
+验收尚未完成；上述通过不能作为它们的完成证据。本轮仅本地提交，没有部署或发布。
