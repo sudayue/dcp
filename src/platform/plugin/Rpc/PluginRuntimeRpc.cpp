@@ -1,5 +1,5 @@
 /** @file PluginRuntimeRpc.cpp
- * @brief v3 实例校验、调用预算转换与完成责任。
+ * @brief v4 实例校验、调用预算转换与完成责任。
  */
 #include "PluginRuntimeRpc.h"
 
@@ -12,7 +12,7 @@
 #include <brpc/closure_guard.h>
 
 #include "Identity/Uuid.h"
-#include "common/Protocol/ExecutionV3Codec.h"
+#include "common/Protocol/ExecutionV4Codec.h"
 #include "plugin/Runtime/PluginRuntime.h"
 
 namespace dcp::plugin {
@@ -24,7 +24,7 @@ using execution_contract::ExecutionOutcome;
 struct Reply
 {
     google::protobuf::RpcController* controller;
-    execution::v3::ExecuteResponse* response;
+    execution::v4::ExecuteResponse* response;
     google::protobuf::Closure* done = nullptr;
     std::string requestId;
     PluginSelection selected;
@@ -37,7 +37,7 @@ struct Reply
     {
         brpc::ClosureGuard guard(std::exchange(done, nullptr));
         try {
-            protocol::WriteOutcome(requestId, selected, outputSchema, instanceId, std::move(result), response);
+            protocol::v4::WriteOutcome(requestId, selected, outputSchema, instanceId, std::move(result), response);
         } catch (...) {
             if (controller) {
                 controller->SetFailed("无法写入插件执行响应");
@@ -47,11 +47,11 @@ struct Reply
 };
 
 void Reject(
-    const execution::v3::ExecuteRequest* request, execution::v3::ExecuteResponse* response, ExecutionCode code,
+    const execution::v4::ExecuteRequest* request, execution::v4::ExecuteResponse* response, ExecutionCode code,
     std::string message
 )
 {
-    protocol::WriteOutcome(
+    protocol::v4::WriteOutcome(
         request ? request->request_id() : "", {}, {}, {}, ExecutionOutcome::Failed(code, std::move(message)), response
     );
 }
@@ -69,7 +69,7 @@ PluginRuntimeRpc::PluginRuntimeRpc(PluginRuntime& runtime, PluginDescriptor desc
     for (const auto& operation : m_descriptor.operations) {
         if (operation.kind != PluginOperationKind::kCompute ||
             operation.visibility != PluginOperationVisibility::kPublic) {
-            throw std::invalid_argument("v3 插件宿主只接纳公开 Compute，Workflow 与内部操作必须使用 v4 宿主");
+            throw std::invalid_argument("当前 Compute 宿主只接纳公开 Compute，混合 Workflow 宿主接线尚未完成");
         }
     }
     if (!IsValidUuid(m_runtime.InstanceId()) || m_instanceName.empty() || m_instanceName.size() > 128 ||
@@ -86,12 +86,12 @@ PluginRuntimeRpc::PluginRuntimeRpc(PluginRuntime& runtime, PluginDescriptor desc
 }
 
 void PluginRuntimeRpc::Probe(
-    google::protobuf::RpcController* controller, const v3::ProbeRequest* request, v3::ProbeResponse* response,
+    google::protobuf::RpcController* controller, const v4::ProbeRequest* request, v4::ProbeResponse* response,
     google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    if (!request || request->protocol_version() != protocol::kExecutionProtocolVersion ||
+    if (!request || request->protocol_version() != protocol::v4::kExecutionProtocolVersion ||
         m_runtime.State() != PluginRuntimeState::kRunning) {
         if (controller) {
             controller->SetFailed("插件 Probe 协议不兼容或 Runtime 不可用");
@@ -99,10 +99,10 @@ void PluginRuntimeRpc::Probe(
         return;
     }
     response->Clear();
-    protocol::WriteDescriptor(m_descriptor, response->mutable_plugin());
+    protocol::v4::WriteDescriptor(m_descriptor, response->mutable_plugin());
     response->set_instance_id(m_runtime.InstanceId());
     response->set_instance_name(m_instanceName);
-    response->set_protocol_version(protocol::kExecutionProtocolVersion);
+    response->set_protocol_version(protocol::v4::kExecutionProtocolVersion);
     const auto snapshot = m_runtime.Snapshot();
     response->set_running(snapshot.running);
     response->set_queued(snapshot.queued);
@@ -114,8 +114,8 @@ void PluginRuntimeRpc::Probe(
 }
 
 void PluginRuntimeRpc::Execute(
-    google::protobuf::RpcController* controller, const execution::v3::ExecuteRequest* request,
-    execution::v3::ExecuteResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const execution::v4::ExecuteRequest* request,
+    execution::v4::ExecuteResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
@@ -127,7 +127,7 @@ void PluginRuntimeRpc::Execute(
     std::shared_ptr<Reply> reply;
     try {
         std::string error;
-        auto invocation = protocol::ReadInvocation(*request, m_descriptor.limits.maxInputBytes, error);
+        auto invocation = protocol::v4::ReadInvocation(*request, m_descriptor.limits.maxInputBytes, error);
         if (!invocation) {
             Reject(request, response, ExecutionCode::kInvalidArgument, std::move(error));
             return;

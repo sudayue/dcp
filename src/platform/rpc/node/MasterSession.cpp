@@ -26,8 +26,8 @@
 #include "Log/Log.h"
 #include "MasterSessionOptions.h"
 #include "Net/Endpoint.h"
-#include "common/Protocol/ExecutionV3Codec.h"
-#include "master_control_v3.pb.h"
+#include "common/Protocol/ExecutionV4Codec.h"
+#include "node_control_v4.pb.h"
 #include "runtime/execution/PluginService.h"
 
 namespace dcp {
@@ -62,13 +62,13 @@ struct MasterSession::Impl
 
     bool InitChannel();
     void CallRegisterWorker(
-        const dcp::master::v3::RegisterWorkerRequest& request, dcp::master::v3::RegisterWorkerResponse* response
+        const dcp::node::v4::RegisterWorkerRequest& request, dcp::node::v4::RegisterWorkerResponse* response
     );
     void CallHeartbeat(
-        const dcp::master::v3::WorkerHeartbeatRequest& request, dcp::master::v3::WorkerHeartbeatResponse* response
+        const dcp::node::v4::WorkerHeartbeatRequest& request, dcp::node::v4::WorkerHeartbeatResponse* response
     );
     void CallReportPlugins(
-        const dcp::master::v3::ReportPluginsRequest& request, dcp::master::v3::ReportPluginsResponse* response
+        const dcp::node::v4::ReportPluginsRequest& request, dcp::node::v4::ReportPluginsResponse* response
     );
 
     static void* ReportRoutine(void* argument);
@@ -77,12 +77,12 @@ struct MasterSession::Impl
     bool WaitForBackoff(std::chrono::milliseconds duration);
     bool RecoverRegistration();
     bool ReportPluginsIfDirty();
-    dcp::master::v3::ReportPluginsRequest CapturePluginReport() const;
+    dcp::node::v4::ReportPluginsRequest CapturePluginReport() const;
 
     MasterSessionOptions m_options;
     std::string m_instanceId;
     brpc::Channel m_channel;
-    std::unique_ptr<dcp::master::v3::MasterControlService_Stub> m_stub;
+    std::unique_ptr<dcp::node::v4::NodeControlService_Stub> m_stub;
     PluginService* m_plugins = nullptr;
 
     mutable bthread::Mutex m_mutex;
@@ -228,46 +228,46 @@ bool MasterSession::Impl::InitChannel()
     if (m_channel.Init(m_options.masterAddress.c_str(), &options) != 0) {
         return false;
     }
-    m_stub = std::make_unique<dcp::master::v3::MasterControlService_Stub>(&m_channel);
+    m_stub = std::make_unique<dcp::node::v4::NodeControlService_Stub>(&m_channel);
     return true;
 }
 
 void MasterSession::Impl::CallRegisterWorker(
-    const dcp::master::v3::RegisterWorkerRequest& request, dcp::master::v3::RegisterWorkerResponse* response
+    const dcp::node::v4::RegisterWorkerRequest& request, dcp::node::v4::RegisterWorkerResponse* response
 )
 {
     brpc::Controller controller;
     controller.set_timeout_ms(m_options.policy.rpcTimeoutMs);
     controller.set_max_retry(0);
     m_stub->RegisterWorker(&controller, &request, response, nullptr);
-    if (controller.Failed() || response->protocol_version() != protocol::kExecutionProtocolVersion) {
+    if (controller.Failed() || response->protocol_version() != protocol::v4::kExecutionProtocolVersion) {
         response->set_success(false);
         response->set_message("Worker 注册 RPC 失败：" + controller.ErrorText());
     }
 }
 
 void MasterSession::Impl::CallHeartbeat(
-    const dcp::master::v3::WorkerHeartbeatRequest& request, dcp::master::v3::WorkerHeartbeatResponse* response
+    const dcp::node::v4::WorkerHeartbeatRequest& request, dcp::node::v4::WorkerHeartbeatResponse* response
 )
 {
     brpc::Controller controller;
     controller.set_timeout_ms(m_options.policy.rpcTimeoutMs);
     controller.set_max_retry(0);
     m_stub->WorkerHeartbeat(&controller, &request, response, nullptr);
-    if (controller.Failed() || response->protocol_version() != protocol::kExecutionProtocolVersion) {
+    if (controller.Failed() || response->protocol_version() != protocol::v4::kExecutionProtocolVersion) {
         response->set_registered(false);
     }
 }
 
 void MasterSession::Impl::CallReportPlugins(
-    const dcp::master::v3::ReportPluginsRequest& request, dcp::master::v3::ReportPluginsResponse* response
+    const dcp::node::v4::ReportPluginsRequest& request, dcp::node::v4::ReportPluginsResponse* response
 )
 {
     brpc::Controller controller;
     controller.set_timeout_ms(m_options.policy.rpcTimeoutMs);
     controller.set_max_retry(0);
     m_stub->ReportPlugins(&controller, &request, response, nullptr);
-    if (controller.Failed() || response->protocol_version() != protocol::kExecutionProtocolVersion) {
+    if (controller.Failed() || response->protocol_version() != protocol::v4::kExecutionProtocolVersion) {
         response->set_success(false);
         response->set_message("Plugin 集合上报 RPC 失败：" + controller.ErrorText());
     }
@@ -310,11 +310,11 @@ void MasterSession::Impl::RunReportLoop()
         }
         bool succeeded = true;
         if (std::chrono::steady_clock::now() >= heartbeatDeadline) {
-            dcp::master::v3::WorkerHeartbeatRequest heartbeatRequest;
-            heartbeatRequest.set_protocol_version(protocol::kExecutionProtocolVersion);
+            dcp::node::v4::WorkerHeartbeatRequest heartbeatRequest;
+            heartbeatRequest.set_protocol_version(protocol::v4::kExecutionProtocolVersion);
             heartbeatRequest.set_endpoint(m_options.workerEndpoint);
             heartbeatRequest.set_instance_id(m_instanceId);
-            dcp::master::v3::WorkerHeartbeatResponse heartbeatResponse;
+            dcp::node::v4::WorkerHeartbeatResponse heartbeatResponse;
             CallHeartbeat(heartbeatRequest, &heartbeatResponse);
             succeeded = heartbeatResponse.registered() || RecoverRegistration();
             if (succeeded) {
@@ -369,12 +369,12 @@ bool MasterSession::Impl::WaitForBackoff(std::chrono::milliseconds duration)
 
 bool MasterSession::Impl::RecoverRegistration()
 {
-    dcp::master::v3::RegisterWorkerRequest request;
-    request.set_protocol_version(protocol::kExecutionProtocolVersion);
+    dcp::node::v4::RegisterWorkerRequest request;
+    request.set_protocol_version(protocol::v4::kExecutionProtocolVersion);
     request.set_endpoint(m_options.workerEndpoint);
     request.set_instance_id(m_instanceId);
     request.set_capacity(static_cast<std::uint32_t>(m_options.maxConcurrency));
-    dcp::master::v3::RegisterWorkerResponse response;
+    dcp::node::v4::RegisterWorkerResponse response;
     CallRegisterWorker(request, &response);
     if (!response.success()) {
         WARNLOG("Worker 控制面会话恢复失败：%s", response.message().c_str());
@@ -387,21 +387,21 @@ bool MasterSession::Impl::RecoverRegistration()
     return true;
 }
 
-dcp::master::v3::ReportPluginsRequest MasterSession::Impl::CapturePluginReport() const
+dcp::node::v4::ReportPluginsRequest MasterSession::Impl::CapturePluginReport() const
 {
     const worker::PluginProjection projection = m_plugins->CaptureProjection();
     // 每个完整实际容量配置独立上报；序列化排序去重只合并完全相同的描述。
-    std::map<std::string, dcp::common::v3::PluginDescriptor> profiles;
+    std::map<std::string, dcp::common::v4::PluginDescriptor> profiles;
     for (const auto& instance : projection.plugins) {
         if (instance.descriptor.pluginId.empty()) {
             continue;
         }
-        dcp::common::v3::PluginDescriptor profile;
-        protocol::WriteDescriptor(instance.descriptor, &profile);
+        dcp::common::v4::PluginDescriptor profile;
+        protocol::v4::WriteDescriptor(instance.descriptor, &profile);
         profiles.emplace(profile.SerializeAsString(), std::move(profile));
     }
-    dcp::master::v3::ReportPluginsRequest request;
-    request.set_protocol_version(protocol::kExecutionProtocolVersion);
+    dcp::node::v4::ReportPluginsRequest request;
+    request.set_protocol_version(protocol::v4::kExecutionProtocolVersion);
     request.set_endpoint(m_options.workerEndpoint);
     request.set_instance_id(m_instanceId);
     for (const auto& [fingerprint, profile] : profiles) {
@@ -436,7 +436,7 @@ bool MasterSession::Impl::ReportPluginsIfDirty()
         std::lock_guard<bthread::Mutex> lock(m_mutex);
         request.set_report_sequence(++m_reportSequence);
     }
-    dcp::master::v3::ReportPluginsResponse response;
+    dcp::node::v4::ReportPluginsResponse response;
     CallReportPlugins(request, &response);
     if (!response.success()) {
         WARNLOG("Plugin 集合上报失败：%s", response.message().c_str());

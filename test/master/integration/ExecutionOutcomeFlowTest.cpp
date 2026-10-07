@@ -20,9 +20,9 @@
 #include "JobTestSupport.h"
 #include "PortUtils.h"
 #include "app/PlatformApp.h"
-#include "common/Protocol/ExecutionV3Codec.h"
+#include "common/Protocol/ExecutionV4Codec.h"
 #include "plugin/Rpc/PluginRegistrationClient.h"
-#include "plugin_runtime_v3.pb.h"
+#include "plugin_runtime_v4.pb.h"
 
 namespace dcp {
 namespace {
@@ -39,23 +39,23 @@ struct ExecutionFlowScenario
     bool stopBeforeExecution = false;
     bool rpcFailure = false;
 };
-class FailingPluginRpc final : public plugin::v3::PluginRuntimeService
+class FailingPluginRpc final : public plugin::v4::PluginRuntimeService
 {
 public:
     void Probe(
-        google::protobuf::RpcController*, const plugin::v3::ProbeRequest*, plugin::v3::ProbeResponse* response,
+        google::protobuf::RpcController*, const plugin::v4::ProbeRequest*, plugin::v4::ProbeResponse* response,
         google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
-        response->set_protocol_version(3);
-        protocol::WriteDescriptor(descriptor, response->mutable_plugin());
+        response->set_protocol_version(4);
+        protocol::v4::WriteDescriptor(descriptor, response->mutable_plugin());
         response->set_instance_id(instanceId);
         response->set_instance_name("failure-test");
     }
     void Execute(
-        google::protobuf::RpcController* controller, const execution::v3::ExecuteRequest* request,
-        execution::v3::ExecuteResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const execution::v4::ExecuteRequest* request,
+        execution::v4::ExecuteResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -65,12 +65,12 @@ public:
             return;
         }
         std::string error;
-        const auto invocation = protocol::ReadInvocation(*request, 1024, error);
+        const auto invocation = protocol::v4::ReadInvocation(*request, 1024, error);
         if (!invocation) {
             static_cast<brpc::Controller*>(controller)->SetFailed("测试执行封装无效");
             return;
         }
-        protocol::WriteOutcome(
+        protocol::v4::WriteOutcome(
             request->request_id(), execution_contract::MakePluginSelection(*invocation),
             descriptor.operations.front().output, instanceId,
             execution_contract::ExecutionOutcome::Failed(

@@ -3,7 +3,7 @@ set(PROTOBUF_IMPORT_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/common/Protocol")
 add_subdirectory(common)
 add_subdirectory(plugin)
 
-# 唯一平台组件归属；旧应用仅在消费者迁移期间保留，不拥有第二份组件实现。
+# 唯一平台组件归属；控制与执行仅为同一程序内部能力。
 link_libraries(dcp::warnings)
 add_library(dcp_platform_core STATIC
     core/job/JobTable.cpp core/node/WorkerDirectory.cpp
@@ -24,8 +24,8 @@ add_library(dcp_platform_rpc STATIC
     rpc/node/WorkerClient.cpp rpc/node/WorkerProbeClient.cpp rpc/node/MasterControlRpc.cpp
     rpc/node/MasterSession.cpp rpc/http/HttpGateway.cpp rpc/http/HttpServer.cpp
     rpc/task/WorkerExecutionRpc.cpp rpc/plugin/PluginClient.cpp rpc/plugin/PluginRegistrationRpc.cpp)
-target_link_libraries(dcp_platform_rpc PUBLIC dcp_platform_core dcp_protocol_master_v3 dcp_protocol_worker_v3
-    PRIVATE dcp_platform_runtime dcp_protocol_plugin_v3 dcp::execution_rpc_codec dcp::identity dcp::brpc
+target_link_libraries(dcp_platform_rpc PUBLIC dcp_platform_core dcp_protocol_node_v4
+    PRIVATE dcp_platform_runtime dcp_protocol_plugin_v4 dcp_execution_v4_codec dcp::identity dcp::brpc
         dcp::httplib dcp::log dcp::net nlohmann_json::nlohmann_json)
 
 add_library(dcp_platform_app STATIC app/PlatformApp.cpp app/PlatformConfig.cpp)

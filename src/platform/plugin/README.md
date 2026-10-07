@@ -6,7 +6,7 @@
 ~~~text
 PluginExecutor.h       同步 Execute 与 PluginExecutionContext
 Runtime/               有界队列、真实执行槽、完成权、注册维护与停止
-Rpc/                   v3 Probe/Execute 与注册客户端；协议转换和请求所有权
+Rpc/                   v4 Compute Probe/Execute 与注册客户端；协议转换和请求所有权
 Identity/              schema 6 静态发布只读解析
 App/                   已加载实现的生命周期组合、实例配置和失败回滚
 ~~~

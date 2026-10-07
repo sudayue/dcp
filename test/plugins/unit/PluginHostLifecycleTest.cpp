@@ -16,9 +16,9 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
-#include "common/Protocol/ExecutionV3Codec.h"
+#include "common/Protocol/ExecutionV4Codec.h"
 #include "plugin/App/PluginHostApp.h"
-#include "plugin_runtime_v3.pb.h"
+#include "plugin_runtime_v4.pb.h"
 
 namespace dcp::plugin {
 namespace {
@@ -120,8 +120,8 @@ ExecutionOutcome Invoke(const PluginProcessOptions& options, const PluginHostSta
     invocation.request = {"host-request", "echo.copy", {"test.input", 1, PayloadEncoding::kProtobuf, "opaque"}};
     invocation.maxResultBytes = 1024;
     invocation.remainingTimeoutMs = 1000;
-    execution::v3::ExecuteRequest request;
-    protocol::WriteInvocation(invocation, status.instanceId, &request);
+    execution::v4::ExecuteRequest request;
+    protocol::v4::WriteInvocation(invocation, status.instanceId, &request);
     brpc::Channel channel;
     brpc::ChannelOptions settings;
     settings.protocol = "baidu_std";
@@ -130,16 +130,16 @@ ExecutionOutcome Invoke(const PluginProcessOptions& options, const PluginHostSta
     if (channel.Init(options.advertiseEndpoint.c_str(), &settings) != 0) {
         return ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, "测试 Channel 初始化失败");
     }
-    execution::v3::ExecuteResponse response;
+    execution::v4::ExecuteResponse response;
     brpc::Controller controller;
-    v3::PluginRuntimeService_Stub stub(&channel);
+    v4::PluginRuntimeService_Stub stub(&channel);
     stub.Execute(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
         return ExecutionOutcome::Failed(
             ExecutionCode::kTransportFailure, controller.ErrorText(), {}, std::nullopt, true
         );
     }
-    return protocol::ReadOutcome(
+    return protocol::v4::ReadOutcome(
         std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
         status.descriptor.operations.front().output, invocation.maxResultBytes
     );

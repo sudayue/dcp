@@ -41,7 +41,7 @@ build/debug/src/platform/dcp_platform --config=config/platform.yaml
 当前 HTTP 路径仍是 `/api/dcp/v2/`；v4 编码与工作流端口属于实施中的内部合同，不能当作已发布接口。
 
 ```text
-HTTP v2 -> Platform(control) -> RPC v3 Platform(execution) -> RPC v3 Plugin Process
+HTTP v2 -> Platform(control) -> RPC v4 Platform(execution) -> RPC v4 Plugin Process
 combined = 同进程控制与执行组件，本地 TaskService 直接派发
 ```
 
@@ -301,7 +301,7 @@ manual dcpctl 不提供自动监督或自动重启；需要监督时由进程管
 ## 8. 网络与版本边界
 
 平台没有调用者认证；实例 UUID 用于代际隔离，不是安全凭证。网络访问控制由部署环境提供。
-内部 RPC v3、HTTP v2 和静态 schema 6 要整套切换，不能与旧宿主/旧 RPC 混用。
+内部 RPC v4、HTTP v2 和静态 schema 6 要整套切换，不能与旧宿主/旧 RPC 混用。
 首期 Job 不持久恢复，Master 重启后旧 Job 返回 404；正常 TTL 保证不覆盖磁盘故障或人工破坏。
 日志不记录完整业务 payload，关联使用 job_id/request_id/plugin_id/version/package_digest/instance_id。
 
@@ -330,4 +330,4 @@ Conan 版本固定于 `conan/CONAN_VERSION`（当前 2.29.1）；所有构建、
 Platform 的 `platform.max_input_bytes` 统一控制接收与发布广告上限（默认 16 MiB，范围 1 字节至 256 MiB）；实际每插件广告取本上限与插件上限较小值。Model 宣告成功前核对结果为 JSON object，错误文本不包装成成功的 model.json。Runtime 期限/停止通知在有界通知线程中执行，回调尾部保留真实槽位及队列额度，停止等待遵守 shutdown_timeout_ms。
 
 /status：控制能力未就绪返回 503，就绪返回 200；combined 完成本地节点登记后才发布 ready。
-内部 v3 ReportPlugins 必须携带大于上次的非零 report_sequence；旧无序号节点须同步升级。
+内部 v4 ReportPlugins 必须携带大于上次的非零 report_sequence；旧协议节点须同步升级。

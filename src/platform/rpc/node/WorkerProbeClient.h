@@ -1,6 +1,6 @@
 /**
  * @file WorkerProbeClient.h
- * @brief Master 反向探测 Worker v3 执行服务客户端
+ * @brief 控制反向探测节点 v4 执行服务客户端
  */
 
 #ifndef DCP_PLATFORM_RPC_NODE_WORKER_PROBE_CLIENT_H
@@ -20,14 +20,14 @@ struct WorkerProbeClientOptions
     int timeoutMs = 1000;
 };
 
-/** @brief 对固定 Worker endpoint 发起一次无自动重试的 v3 Probe。 */
+/** @brief 对固定节点 endpoint 发起一次无自动重试的 v4 Probe。 */
 class WorkerProbeClient final
 {
 public:
     explicit WorkerProbeClient(WorkerProbeClientOptions options = {});
 
     /** @brief 探测 endpoint 当前实际 Worker instance 与 capacity */
-    /** @brief 校验 v3 版本、实际 UUID 与容量；每次探测禁用自动重试。 */
+    /** @brief 校验 v4 版本、实际 UUID 与容量；每次探测禁用自动重试。 */
     WorkerProbeResult Probe(const std::string& endpoint) const;
 
 private:

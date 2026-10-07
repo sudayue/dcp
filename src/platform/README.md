@@ -17,7 +17,7 @@
 HTTP/Job 和执行准入，再排空任务与 RPC，停止本地/远程报告，最后停止目录和投影。
 combined 的节点报告直接调用目录并定期更新租约，不建立本机 Master→Worker 回环 RPC。
 
-目前仍使用旧 HTTP v2/RPC v3 计算链，v4 工作流与子任务 RPC、配置/产物切换在继续实施。
+目前使用 HTTP v2/RPC v4 Compute 链，正式工作流、子任务 RPC 和声学产物切换在继续实施。
 详见 `docs/remediation/platform-4.0-functional.md`，测试入口为 `--suite platform`。
 
 正式组件仅由 dcp_platform_core/runtime/rpc/app 编译；对应 core/runtime/rpc/app 目录。

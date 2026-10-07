@@ -13,27 +13,27 @@
 #include <bthread/bthread.h>
 
 #include "ExecutionFixture.h"
-#include "common/Protocol/ExecutionV3Codec.h"
-#include "plugin_runtime_v3.pb.h"
+#include "common/Protocol/ExecutionV4Codec.h"
+#include "plugin_runtime_v4.pb.h"
 
 namespace dcp::test {
-class PluginTestServer final : public dcp::plugin::v3::PluginRuntimeService
+class PluginTestServer final : public dcp::plugin::v4::PluginRuntimeService
 {
 public:
     void Probe(
-        google::protobuf::RpcController*, const plugin::v3::ProbeRequest*, plugin::v3::ProbeResponse* response,
+        google::protobuf::RpcController*, const plugin::v4::ProbeRequest*, plugin::v4::ProbeResponse* response,
         google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
-        response->set_protocol_version(wrongVersion ? 99 : 3);
+        response->set_protocol_version(wrongVersion ? 99 : 4);
         response->set_instance_id(instanceId);
         response->set_instance_name("测试实例");
-        protocol::WriteDescriptor(descriptor, response->mutable_plugin());
+        protocol::v4::WriteDescriptor(descriptor, response->mutable_plugin());
     }
     void Execute(
-        google::protobuf::RpcController* controller, const execution::v3::ExecuteRequest* request,
-        execution::v3::ExecuteResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const execution::v4::ExecuteRequest* request,
+        execution::v4::ExecuteResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -57,7 +57,7 @@ public:
                            : execution_contract::ExecutionOutcome::Failed(
                                  code, "模拟算法错误", diagnostics, externalCode, mayContinue
                              );
-        protocol::WriteOutcome(
+        protocol::v4::WriteOutcome(
             request->request_id(), TestSelection(), descriptor.operations.front().output, instanceId,
             std::move(outcome), response
         );

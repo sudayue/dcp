@@ -7,7 +7,7 @@
 
 #include "Identity/Uuid.h"
 #include "Net/Endpoint.h"
-#include "common/Protocol/ExecutionV3Codec.h"
+#include "common/Protocol/ExecutionV4Codec.h"
 #include "runtime/node/WorkerService.h"
 
 namespace dcp {
@@ -18,7 +18,7 @@ bool ValidateSession(
     std::uint32_t protocolVersion, const std::string& endpoint, const std::string& instanceId, std::string& error
 )
 {
-    if (protocolVersion != protocol::kExecutionProtocolVersion || !IsValidUuid(instanceId)) {
+    if (protocolVersion != protocol::v4::kExecutionProtocolVersion || !IsValidUuid(instanceId)) {
         error = "Worker 控制协议版本或实例身份无效";
         return false;
     }
@@ -39,10 +39,10 @@ MasterControlRpc::MasterControlRpc(WorkerService& workerService, WorkerProbeFunc
 }
 
 void MasterControlRpc::RegisterWorker(
-    const master::v3::RegisterWorkerRequest& request, master::v3::RegisterWorkerResponse* response
+    const node::v4::RegisterWorkerRequest& request, node::v4::RegisterWorkerResponse* response
 )
 {
-    response->set_protocol_version(protocol::kExecutionProtocolVersion);
+    response->set_protocol_version(protocol::v4::kExecutionProtocolVersion);
     response->set_success(false);
     std::string error;
     if (!ValidateSession(request.protocol_version(), request.endpoint(), request.instance_id(), error) ||
@@ -62,10 +62,10 @@ void MasterControlRpc::RegisterWorker(
 }
 
 void MasterControlRpc::WorkerHeartbeat(
-    const master::v3::WorkerHeartbeatRequest& request, master::v3::WorkerHeartbeatResponse* response
+    const node::v4::WorkerHeartbeatRequest& request, node::v4::WorkerHeartbeatResponse* response
 )
 {
-    response->set_protocol_version(protocol::kExecutionProtocolVersion);
+    response->set_protocol_version(protocol::v4::kExecutionProtocolVersion);
     response->set_registered(false);
     std::string error;
     if (!ValidateSession(request.protocol_version(), request.endpoint(), request.instance_id(), error)) {
@@ -75,10 +75,10 @@ void MasterControlRpc::WorkerHeartbeat(
 }
 
 void MasterControlRpc::ReportPlugins(
-    const master::v3::ReportPluginsRequest& request, master::v3::ReportPluginsResponse* response
+    const node::v4::ReportPluginsRequest& request, node::v4::ReportPluginsResponse* response
 )
 {
-    response->set_protocol_version(protocol::kExecutionProtocolVersion);
+    response->set_protocol_version(protocol::v4::kExecutionProtocolVersion);
     response->set_success(false);
     std::string error;
     if (!ValidateSession(request.protocol_version(), request.endpoint(), request.instance_id(), error) ||
@@ -92,7 +92,7 @@ void MasterControlRpc::ReportPlugins(
         report.reportSequence = request.report_sequence();
         report.descriptors.reserve(static_cast<std::size_t>(request.plugins_size()));
         for (const auto& source : request.plugins()) {
-            auto descriptor = protocol::ReadDescriptor(source, error);
+            auto descriptor = protocol::v4::ReadDescriptor(source, error);
             if (!descriptor) {
                 response->set_message(error);
                 return;
@@ -110,8 +110,8 @@ void MasterControlRpc::ReportPlugins(
 }
 
 void MasterControlRpc::RegisterWorker(
-    google::protobuf::RpcController*, const master::v3::RegisterWorkerRequest* request,
-    master::v3::RegisterWorkerResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const node::v4::RegisterWorkerRequest* request,
+    node::v4::RegisterWorkerResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard doneGuard(done);
@@ -119,8 +119,8 @@ void MasterControlRpc::RegisterWorker(
 }
 
 void MasterControlRpc::WorkerHeartbeat(
-    google::protobuf::RpcController*, const master::v3::WorkerHeartbeatRequest* request,
-    master::v3::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const node::v4::WorkerHeartbeatRequest* request,
+    node::v4::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard doneGuard(done);
@@ -128,8 +128,8 @@ void MasterControlRpc::WorkerHeartbeat(
 }
 
 void MasterControlRpc::ReportPlugins(
-    google::protobuf::RpcController*, const master::v3::ReportPluginsRequest* request,
-    master::v3::ReportPluginsResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const node::v4::ReportPluginsRequest* request,
+    node::v4::ReportPluginsResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard doneGuard(done);

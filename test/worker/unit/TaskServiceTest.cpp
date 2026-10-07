@@ -19,8 +19,8 @@
 
 #include "../../support/AsyncExecution.h"
 #include "../../support/ExecutionFixture.h"
-#include "common/Protocol/ExecutionV3Codec.h"
-#include "plugin_runtime_v3.pb.h"
+#include "common/Protocol/ExecutionV4Codec.h"
+#include "plugin_runtime_v4.pb.h"
 #include "rpc/plugin/PluginClient.h"
 #include "runtime/execution/PluginDirectory.h"
 #include "runtime/execution/PluginService.h"
@@ -29,24 +29,24 @@
 namespace dcp {
 namespace {
 
-class FakePluginRuntime final : public dcp::plugin::v3::PluginRuntimeService
+class FakePluginRuntime final : public dcp::plugin::v4::PluginRuntimeService
 {
 public:
     void Probe(
-        google::protobuf::RpcController*, const dcp::plugin::v3::ProbeRequest*,
-        dcp::plugin::v3::ProbeResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::plugin::v4::ProbeRequest*,
+        dcp::plugin::v4::ProbeResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
-        response->set_protocol_version(3);
+        response->set_protocol_version(4);
         response->set_instance_id(test::kTestInstanceId);
         response->set_instance_name("测试实例");
-        protocol::WriteDescriptor(test::TestDescriptor(), response->mutable_plugin());
+        protocol::v4::WriteDescriptor(test::TestDescriptor(), response->mutable_plugin());
     }
 
     void Execute(
-        google::protobuf::RpcController*, const execution::v3::ExecuteRequest* request,
-        execution::v3::ExecuteResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const execution::v4::ExecuteRequest* request,
+        execution::v4::ExecuteResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -60,7 +60,7 @@ public:
                                  : execution_contract::ExecutionOutcome::Failed(
                                        execution_contract::ExecutionCode::kExecutionFailed, "插件拒绝"
                                    );
-        protocol::WriteOutcome(
+        protocol::v4::WriteOutcome(
             request->request_id(), test::TestSelection(),
             {"echo.output", 1, execution_contract::PayloadEncoding::kProtobuf}, test::kTestInstanceId,
             std::move(outcome), response

@@ -1,6 +1,6 @@
 /**
  * @file WorkerProbeClient.cpp
- * @brief Master 反向探测 Worker v3 执行服务客户端实现
+ * @brief 控制反向探测节点 v4 执行服务客户端实现
  */
 
 #include "WorkerProbeClient.h"
@@ -13,8 +13,8 @@
 
 #include "Identity/Uuid.h"
 #include "Net/Endpoint.h"
-#include "common/Protocol/ExecutionV3Codec.h"
-#include "worker_execution_v3.pb.h"
+#include "common/Protocol/ExecutionV4Codec.h"
+#include "node_execution_v4.pb.h"
 
 namespace dcp {
 
@@ -41,10 +41,10 @@ WorkerProbeResult WorkerProbeClient::Probe(const std::string& endpoint) const
     if (channel.Init(endpoint.c_str(), &options) != 0) {
         return {false, {}, 0, "Worker Probe 通道初始化失败"};
     }
-    worker::v3::WorkerExecutionService_Stub stub(&channel);
-    worker::v3::WorkerProbeRequest request;
-    request.set_protocol_version(protocol::kExecutionProtocolVersion);
-    worker::v3::WorkerProbeResponse response;
+    node::v4::NodeExecutionService_Stub stub(&channel);
+    node::v4::WorkerProbeRequest request;
+    request.set_protocol_version(protocol::v4::kExecutionProtocolVersion);
+    node::v4::WorkerProbeResponse response;
     brpc::Controller controller;
     controller.set_timeout_ms(m_options.timeoutMs);
     controller.set_max_retry(0);
@@ -52,8 +52,8 @@ WorkerProbeResult WorkerProbeClient::Probe(const std::string& endpoint) const
     if (controller.Failed()) {
         return {false, {}, 0, "Worker Probe RPC 失败：" + controller.ErrorText()};
     }
-    if (response.protocol_version() != protocol::kExecutionProtocolVersion || !IsValidUuid(response.instance_id()) ||
-        response.capacity() == 0) {
+    if (response.protocol_version() != protocol::v4::kExecutionProtocolVersion ||
+        !IsValidUuid(response.instance_id()) || response.capacity() == 0) {
         return {false, {}, 0, "Worker Probe 响应版本、实例或容量无效"};
     }
     return {true, response.instance_id(), response.capacity(), {}};

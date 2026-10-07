@@ -28,8 +28,8 @@
 #include "Identity/Uuid.h"
 #include "PortUtils.h"
 #include "app/PlatformApp.h"
-#include "common/Protocol/ExecutionV3Codec.h"
-#include "plugin_runtime_v3.pb.h"
+#include "common/Protocol/ExecutionV4Codec.h"
+#include "plugin_runtime_v4.pb.h"
 #include "plugins/External/Model/ModelPackage.h"
 #include "rpc/node/MasterControlRpc.h"
 #include "rpc/node/WorkerClient.h"
@@ -174,14 +174,14 @@ public:
 
     ExecutionOutcome Execute(const ExecutionInvocation& invocation)
     {
-        execution::v3::ExecuteRequest request;
-        protocol::WriteInvocation(invocation, m_instanceId, &request);
-        execution::v3::ExecuteResponse response;
+        execution::v4::ExecuteRequest request;
+        protocol::v4::WriteInvocation(invocation, m_instanceId, &request);
+        execution::v4::ExecuteResponse response;
         brpc::Controller controller;
-        worker::v3::WorkerExecutionService_Stub stub(&m_channel);
+        node::v4::NodeExecutionService_Stub stub(&m_channel);
         stub.Execute(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
-        return protocol::ReadOutcome(
+        return protocol::v4::ReadOutcome(
             std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
             {"model.json", 1}, invocation.maxResultBytes
         );
@@ -345,15 +345,15 @@ protected:
         ASSERT_TRUE(m_process.Start(std::move(arguments)));
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
         while (std::chrono::steady_clock::now() < deadline) {
-            v3::ProbeRequest request;
-            request.set_protocol_version(protocol::kExecutionProtocolVersion);
-            v3::ProbeResponse response;
+            v4::ProbeRequest request;
+            request.set_protocol_version(protocol::v4::kExecutionProtocolVersion);
+            v4::ProbeResponse response;
             brpc::Controller controller;
-            v3::PluginRuntimeService_Stub stub(&m_channel);
+            v4::PluginRuntimeService_Stub stub(&m_channel);
             stub.Probe(&controller, &request, &response, nullptr);
-            if (!controller.Failed() && response.protocol_version() == protocol::kExecutionProtocolVersion) {
+            if (!controller.Failed() && response.protocol_version() == protocol::v4::kExecutionProtocolVersion) {
                 std::string error;
-                const auto descriptor = protocol::ReadDescriptor(response.plugin(), error);
+                const auto descriptor = protocol::v4::ReadDescriptor(response.plugin(), error);
                 ASSERT_TRUE(descriptor) << error;
                 if (descriptor) {
                     m_descriptor = *descriptor;
@@ -477,15 +477,15 @@ protected:
 
     ExecutionOutcome Execute(const ExecutionInvocation& invocation, const std::string& instanceId)
     {
-        execution::v3::ExecuteRequest request;
-        protocol::WriteInvocation(invocation, instanceId, &request);
-        execution::v3::ExecuteResponse response;
+        execution::v4::ExecuteRequest request;
+        protocol::v4::WriteInvocation(invocation, instanceId, &request);
+        execution::v4::ExecuteResponse response;
         brpc::Controller controller;
         controller.set_timeout_ms(1500);
-        v3::PluginRuntimeService_Stub stub(&m_channel);
+        v4::PluginRuntimeService_Stub stub(&m_channel);
         stub.Execute(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
-        return protocol::ReadOutcome(
+        return protocol::v4::ReadOutcome(
             std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
             {"model.json", 1}, invocation.maxResultBytes
         );

@@ -24,9 +24,9 @@
 #include "Net/Endpoint.h"
 #include "PortUtils.h"
 #include "app/PlatformApp.h"
-#include "common/Protocol/ExecutionV3Codec.h"
-#include "master_control_v3.pb.h"
-#include "worker_execution_v3.pb.h"
+#include "common/Protocol/ExecutionV4Codec.h"
+#include "node_control_v4.pb.h"
+#include "node_execution_v4.pb.h"
 
 namespace dcp {
 namespace {
@@ -49,7 +49,7 @@ std::optional<std::string> Query(const std::filesystem::path& path, const std::s
     const auto* value = sqlite3_column_text(statement.get(), 0);
     return value ? std::optional<std::string>(reinterpret_cast<const char*>(value)) : std::nullopt;
 }
-class ProjectionWorker final : public worker::v3::WorkerExecutionService
+class ProjectionWorker final : public node::v4::NodeExecutionService
 {
 public:
     ~ProjectionWorker() override
@@ -64,29 +64,29 @@ public:
     }
     std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
     void WorkerProbe(
-        google::protobuf::RpcController*, const worker::v3::WorkerProbeRequest*,
-        worker::v3::WorkerProbeResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const node::v4::WorkerProbeRequest*, node::v4::WorkerProbeResponse* response,
+        google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         std::this_thread::sleep_for(probeDelay);
-        response->set_protocol_version(3);
+        response->set_protocol_version(4);
         response->set_instance_id(instanceId);
         response->set_capacity(1);
     }
     void Execute(
-        google::protobuf::RpcController* controller, const execution::v3::ExecuteRequest* request,
-        execution::v3::ExecuteResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const execution::v4::ExecuteRequest* request,
+        execution::v4::ExecuteResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         std::string error;
-        auto invocation = protocol::ReadInvocation(*request, 1024, error);
+        auto invocation = protocol::v4::ReadInvocation(*request, 1024, error);
         if (!invocation) {
             static_cast<brpc::Controller*>(controller)->SetFailed("测试输入无效");
             return;
         }
-        protocol::WriteOutcome(
+        protocol::v4::WriteOutcome(
             request->request_id(), execution_contract::MakePluginSelection(*invocation),
             descriptor.operations.front().output, pluginInstanceId,
             execution_contract::ExecutionOutcome::Succeeded(invocation->request.input.data), response
@@ -101,25 +101,25 @@ public:
         if (channel.Init(("127.0.0.1:" + std::to_string(controlPort)).c_str(), &options) != 0) {
             return false;
         }
-        master::v3::MasterControlService_Stub stub(&channel);
-        master::v3::RegisterWorkerRequest request;
-        request.set_protocol_version(3);
+        node::v4::NodeControlService_Stub stub(&channel);
+        node::v4::RegisterWorkerRequest request;
+        request.set_protocol_version(4);
         request.set_endpoint(Endpoint());
         request.set_instance_id(instanceId);
         request.set_capacity(1);
-        master::v3::RegisterWorkerResponse response;
+        node::v4::RegisterWorkerResponse response;
         brpc::Controller controller;
         stub.RegisterWorker(&controller, &request, &response, nullptr);
         if (controller.Failed() || !response.success()) {
             return false;
         }
-        master::v3::ReportPluginsRequest report;
-        report.set_protocol_version(3);
+        node::v4::ReportPluginsRequest report;
+        report.set_protocol_version(4);
         report.set_report_sequence(++reportSequence);
         report.set_endpoint(Endpoint());
         report.set_instance_id(instanceId);
-        protocol::WriteDescriptor(descriptor, report.add_plugins());
-        master::v3::ReportPluginsResponse reportResponse;
+        protocol::v4::WriteDescriptor(descriptor, report.add_plugins());
+        node::v4::ReportPluginsResponse reportResponse;
         brpc::Controller reportController;
         stub.ReportPlugins(&reportController, &report, &reportResponse, nullptr);
         return !reportController.Failed() && reportResponse.success();

@@ -1,5 +1,5 @@
 /** @file PluginRegistrationClient.h
- * @brief v3 插件注册和续租的窄客户端。
+ * @brief v4 插件注册和续租的窄客户端。
  */
 #ifndef DCP_PLUGIN_RPC_PLUGIN_REGISTRATION_CLIENT_H
 #define DCP_PLUGIN_RPC_PLUGIN_REGISTRATION_CLIENT_H

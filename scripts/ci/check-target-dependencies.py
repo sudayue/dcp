@@ -77,7 +77,7 @@ def is_rpc(target):
         or re.fullmatch(r"-l(?:brpc|bthread|butil|protobuf|protobuf-lite)", lowered) is not None
         or re.search(r"(^|/)lib(brpc|bthread|butil|protobuf|protobuf-lite)\.(a|so|dylib)(\.|$)", lowered) is not None
         or re.fullmatch(r"dcp_protocol_[a-z0-9_]+_v[0-9]+", lowered) is not None
-        or lowered in {"dcp_execution_rpc_codec", "dcp::execution_rpc_codec"}
+        or lowered in {"dcp_execution_rpc_codec", "dcp::execution_rpc_codec", "dcp_execution_v4_codec"}
     )
 
 

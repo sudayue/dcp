@@ -13,26 +13,26 @@
 #include <bthread/bthread.h>
 
 #include "ExecutionFixture.h"
-#include "common/Protocol/ExecutionV3Codec.h"
-#include "worker_execution_v3.pb.h"
+#include "common/Protocol/ExecutionV4Codec.h"
+#include "node_execution_v4.pb.h"
 
 namespace dcp::test {
-class WorkerTaskTestServer final : public dcp::worker::v3::WorkerExecutionService
+class WorkerTaskTestServer final : public dcp::node::v4::NodeExecutionService
 {
 public:
     void WorkerProbe(
-        google::protobuf::RpcController*, const worker::v3::WorkerProbeRequest*,
-        worker::v3::WorkerProbeResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const node::v4::WorkerProbeRequest*, node::v4::WorkerProbeResponse* response,
+        google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
-        response->set_protocol_version(wrongVersion ? 99 : 3);
+        response->set_protocol_version(wrongVersion ? 99 : 4);
         response->set_instance_id(instanceId);
         response->set_capacity(4);
     }
     void Execute(
-        google::protobuf::RpcController* controller, const execution::v3::ExecuteRequest* request,
-        execution::v3::ExecuteResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const execution::v4::ExecuteRequest* request,
+        execution::v4::ExecuteResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -56,7 +56,7 @@ public:
                            : execution_contract::ExecutionOutcome::Failed(
                                  code, "模拟算法错误", diagnostics, externalCode, mayContinue
                              );
-        protocol::WriteOutcome(
+        protocol::v4::WriteOutcome(
             request->request_id(), TestSelection(), descriptor.operations.front().output, instanceId,
             std::move(outcome), response
         );

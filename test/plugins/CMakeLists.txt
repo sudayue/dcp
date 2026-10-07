@@ -58,7 +58,7 @@ set_tests_properties(dcp_plugin_workflow_runtime_test PROPERTIES TIMEOUT 30)
 dcp_add_gtest(dcp_plugin_runtime_rpc_test
     SOURCES unit/PluginRuntimeRpcTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/platform
-    LIBS dcp_plugin_rpc dcp::execution_rpc_codec dcp::identity dcp::brpc pthread
+    LIBS dcp_plugin_rpc dcp_execution_v4_codec dcp::identity dcp::brpc pthread
 )
 set_tests_properties(dcp_plugin_runtime_rpc_test PROPERTIES TIMEOUT 30)
 
@@ -67,7 +67,7 @@ set_tests_properties(dcp_plugin_runtime_rpc_test PROPERTIES TIMEOUT 30)
 dcp_add_gtest(dcp_plugin_host_lifecycle_test
     SOURCES unit/PluginHostLifecycleTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/platform
-    LIBS dcp_plugin_app dcp_plugin_rpc dcp::execution_rpc_codec dcp::brpc pthread
+    LIBS dcp_plugin_app dcp_plugin_rpc dcp_execution_v4_codec dcp::brpc pthread
 )
 set_tests_properties(dcp_plugin_host_lifecycle_test PROPERTIES TIMEOUT 30)
 
@@ -95,14 +95,14 @@ set_tests_properties(dcp_plugin_host_lifecycle_test PROPERTIES TIMEOUT 30)
 dcp_add_gtest(dcp_plugin_registration_session_test
     SOURCES integration/RegistrationSessionTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/platform ${PROJECT_SOURCE_DIR}/src
-    LIBS dcp_plugin_rpc dcp_protocol_worker_v3 dcp::brpc
+    LIBS dcp_plugin_rpc dcp_protocol_node_v4 dcp::brpc
 )
 set_tests_properties(dcp_plugin_registration_session_test PROPERTIES TIMEOUT 30)
 
 dcp_add_gtest(dcp_plugin_registration_client_test
     SOURCES integration/PluginRegistrationClientTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/platform
-    LIBS dcp_plugin_rpc dcp_protocol_worker_v3 dcp::brpc pthread
+    LIBS dcp_plugin_rpc dcp_protocol_node_v4 dcp::brpc pthread
 )
 set_tests_properties(dcp_plugin_registration_client_test PROPERTIES TIMEOUT 30)
 
@@ -136,7 +136,7 @@ dcp_add_gtest(dcp_model_process_test
     SOURCES integration/ModelProcessTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/platform ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/test/common/integration ${PROJECT_SOURCE_DIR}/src/platform/worker
-    LIBS dcp_platform_app dcp_platform_rpc dcp_platform_runtime dcp_model_adapter dcp::execution_rpc_codec dcp_protocol_plugin_v3 dcp::brpc
+    LIBS dcp_platform_app dcp_platform_rpc dcp_platform_runtime dcp_model_adapter dcp_execution_v4_codec dcp_protocol_plugin_v4 dcp::brpc
          SQLite::SQLite3 dcp::identity dcp::httplib nlohmann_json::nlohmann_json pthread)
 add_dependencies(dcp_model_process_test dcp_model dcp_test_algo)
 target_compile_definitions(dcp_model_process_test PRIVATE

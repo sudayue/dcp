@@ -126,7 +126,7 @@ def run(args, temporary):
         manifest = json.loads((package / "package.json").read_text())
         assert manifest["build"]["arch"] == metadata["arch"]
         assert manifest["build"]["cxx_standard"] == 17
-        assert manifest["build"]["rpc_version"] == 3
+        assert manifest["build"]["rpc_version"] == 4
         assert not any(entry["path"].startswith("data/") for entry in manifest["files"])
         execute(["bash", package / "install.sh", "--prefix", prefix], timeout=30)
     assert len(list((prefix / "manifests").glob("*.json"))) == 4

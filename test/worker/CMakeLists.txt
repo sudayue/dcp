@@ -10,7 +10,7 @@ set(DCP_WORKER_TEST_INCLUDES
 dcp_add_gtest(dcp_worker_master_session_test
     SOURCES unit/MasterSessionTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp_platform_rpc dcp_platform_runtime dcp_protocol_master_v3 dcp::brpc
+    LIBS dcp_platform_rpc dcp_platform_runtime dcp_protocol_node_v4 dcp::brpc
 )
 
 
@@ -18,7 +18,7 @@ dcp_add_gtest(dcp_worker_master_session_test
 dcp_add_gtest(dcp_worker_task_service_test
     SOURCES unit/TaskServiceTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp_platform_runtime dcp_platform_rpc dcp_protocol_plugin_v3 dcp::execution_rpc_codec dcp::brpc dcp::identity
+    LIBS dcp_platform_runtime dcp_platform_rpc dcp_protocol_plugin_v4 dcp_execution_v4_codec dcp::brpc dcp::identity
 )
 
 dcp_add_gtest(dcp_worker_plugin_directory_test
@@ -32,13 +32,13 @@ dcp_add_gtest(dcp_worker_plugin_directory_test
 dcp_add_gtest(dcp_worker_plugin_client_test
     SOURCES unit/PluginClientTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp_platform_rpc dcp_protocol_plugin_v3 dcp::execution_rpc_codec dcp::brpc
+    LIBS dcp_platform_rpc dcp_protocol_plugin_v4 dcp_execution_v4_codec dcp::brpc
 )
 
 dcp_add_gtest(dcp_worker_plugin_service_test
     SOURCES unit/PluginServiceTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES}
-    LIBS dcp_platform_runtime dcp_platform_rpc dcp_protocol_plugin_v3 dcp::execution_rpc_codec dcp::brpc
+    LIBS dcp_platform_runtime dcp_platform_rpc dcp_protocol_plugin_v4 dcp_execution_v4_codec dcp::brpc
 )
 
 dcp_add_gtest(dcp_worker_core_test
@@ -55,7 +55,7 @@ dcp_add_gtest(dcp_worker_plugin_release_catalog_test
 dcp_add_gtest(dcp_worker_plugin_execution_test
     SOURCES integration/PluginExecutionTest.cpp
     INCLUDES ${DCP_WORKER_TEST_INCLUDES} ${PROJECT_SOURCE_DIR}/src/platform
-    LIBS dcp_platform_rpc dcp_platform_runtime dcp_plugin_app dcp_plugin_rpc dcp::execution_rpc_codec dcp::identity
+    LIBS dcp_platform_rpc dcp_platform_runtime dcp_plugin_app dcp_plugin_rpc dcp_execution_v4_codec dcp::identity
          dcp::brpc pthread)
 set_tests_properties(dcp_worker_plugin_execution_test PROPERTIES TIMEOUT 30)
 

@@ -1,0 +1,27 @@
+syntax = "proto3";
+package dcp.plugin.v4;
+import "common_v4.proto";
+import "execution_v4.proto";
+option cc_enable_arenas = true;
+option cc_generic_services = true;
+
+service PluginRuntimeService {
+    rpc Probe(ProbeRequest) returns (ProbeResponse);
+    rpc Execute(dcp.execution.v4.ExecuteRequest) returns (dcp.execution.v4.ExecuteResponse);
+}
+message ProbeRequest {
+    uint32 protocol_version = 10;
+}
+message ProbeResponse {
+    dcp.common.v4.PluginDescriptor plugin = 1;
+    string instance_id = 2;
+    string instance_name = 3;
+    uint64 running = 4;
+    uint64 queued = 5;
+    uint64 queued_bytes = 6;
+    uint64 rejected_inputs = 7;
+    uint64 rejected_results = 8;
+    uint64 timed_out_running = 9;
+    uint32 protocol_version = 10;
+    string recent_error = 11;
+}

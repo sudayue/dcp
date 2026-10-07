@@ -20,7 +20,7 @@
 #include <gtest/gtest.h>
 
 #include "Identity/Uuid.h"
-#include "master_control_v3.pb.h"
+#include "node_control_v4.pb.h"
 #include "rpc/node/MasterSession.h"
 #include "rpc/plugin/PluginClient.h"
 #include "runtime/execution/PluginDirectory.h"
@@ -41,12 +41,12 @@ bool WaitUntil(const std::function<bool()>& predicate, std::chrono::milliseconds
     return predicate();
 }
 
-class FakeMasterControl final : public dcp::master::v3::MasterControlService
+class FakeMasterControl final : public dcp::node::v4::NodeControlService
 {
 public:
     void RegisterWorker(
-        google::protobuf::RpcController*, const dcp::master::v3::RegisterWorkerRequest* request,
-        dcp::master::v3::RegisterWorkerResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::v4::RegisterWorkerRequest* request,
+        dcp::node::v4::RegisterWorkerResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -63,8 +63,8 @@ public:
     }
 
     void WorkerHeartbeat(
-        google::protobuf::RpcController*, const dcp::master::v3::WorkerHeartbeatRequest*,
-        dcp::master::v3::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::v4::WorkerHeartbeatRequest*,
+        dcp::node::v4::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -76,8 +76,8 @@ public:
     }
 
     void ReportPlugins(
-        google::protobuf::RpcController*, const dcp::master::v3::ReportPluginsRequest* request,
-        dcp::master::v3::ReportPluginsResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::v4::ReportPluginsRequest* request,
+        dcp::node::v4::ReportPluginsResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -107,7 +107,7 @@ public:
     {
         brpc::ServiceOptions options;
         options.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-        if (m_server.AddService(static_cast<dcp::master::v3::MasterControlService*>(this), options) != 0) {
+        if (m_server.AddService(static_cast<dcp::node::v4::NodeControlService*>(this), options) != 0) {
             return false;
         }
         return m_server.Start("127.0.0.1:0", nullptr) == 0;
@@ -191,7 +191,7 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         m_responseVersion = version;
     }
-    std::vector<common::v3::PluginDescriptor> LastProfiles() const
+    std::vector<common::v4::PluginDescriptor> LastProfiles() const
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         return m_lastProfiles;
@@ -204,8 +204,8 @@ private:
     brpc::Server m_server;
     std::condition_variable m_condition;
     bool m_blockRegister = false;
-    std::uint32_t m_responseVersion = 3;
-    std::vector<common::v3::PluginDescriptor> m_lastProfiles;
+    std::uint32_t m_responseVersion = 4;
+    std::vector<common::v4::PluginDescriptor> m_lastProfiles;
     bool m_registered = true;
     bool m_rejectReports = false;
     int m_registerCalls = 0;
@@ -453,7 +453,7 @@ TEST_F(MasterSessionTest, WrongProtocolResponseFailsAndCanRetryAfterRollback)
     MasterSession session(Options());
     m_master.SetProtocolVersion(2);
     EXPECT_FALSE(session.Start(m_plugins));
-    m_master.SetProtocolVersion(3);
+    m_master.SetProtocolVersion(4);
     EXPECT_TRUE(session.Start(m_plugins));
     EXPECT_TRUE(WaitUntil([this] { return m_master.PluginReportCalls() > 0; }));
     session.Stop();

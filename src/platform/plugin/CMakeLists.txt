@@ -32,8 +32,8 @@ add_library(dcp_plugin_rpc STATIC
     Rpc/PluginRuntimeRpc.cpp)
 target_include_directories(dcp_plugin_rpc PUBLIC ${PROJECT_SOURCE_DIR}/src/platform)
 target_link_libraries(dcp_plugin_rpc
-    PUBLIC dcp_plugin_runtime dcp_protocol_plugin_v3 dcp::execution_rpc_codec
-    PRIVATE dcp_protocol_worker_v3 dcp::brpc dcp::identity dcp::net dcp::log)
+    PUBLIC dcp_plugin_runtime dcp_protocol_plugin_v4 dcp_execution_v4_codec
+    PRIVATE dcp_protocol_node_v4 dcp::brpc dcp::identity dcp::net dcp::log)
 
 add_library(dcp_plugin_app STATIC
     App/PluginHostApp.cpp App/PluginProcessOptions.cpp)

@@ -115,7 +115,7 @@ struct PluginHostApp::Impl
         built.rpc = std::make_unique<PluginRuntimeRpc>(*built.runtime, status.descriptor, status.instanceName);
         built.server = std::make_unique<brpc::Server>();
         if (built.server->AddService(built.rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-            error = "向插件 Server 添加 v3 服务失败";
+            error = "向插件 Server 添加 v4 Compute 服务失败";
             return false;
         }
         brpc::ServerOptions serverOptions;

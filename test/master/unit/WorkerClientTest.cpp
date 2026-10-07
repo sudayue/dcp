@@ -65,10 +65,10 @@ TEST_F(WorkerClientTest, EvictionPreservesBorrowedChannelAndLateFailureCannotEvi
     ASSERT_NE(old, replacement);
     WorkerClientTestPeer::Evict(client, Target(), old);
     EXPECT_EQ(replacement, WorkerClientTestPeer::Acquire(client, Target()));
-    worker::v3::WorkerExecutionService_Stub stub(old->channel.get());
-    execution::v3::ExecuteRequest request;
-    protocol::WriteInvocation(test::TestInvocation(), m_server.instanceId, &request);
-    execution::v3::ExecuteResponse response;
+    node::v4::NodeExecutionService_Stub stub(old->channel.get());
+    execution::v4::ExecuteRequest request;
+    protocol::v4::WriteInvocation(test::TestInvocation(), m_server.instanceId, &request);
+    execution::v4::ExecuteResponse response;
     brpc::Controller controller;
     controller.set_max_retry(0);
     stub.Execute(&controller, &request, &response, nullptr);

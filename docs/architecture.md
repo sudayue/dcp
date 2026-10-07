@@ -2,7 +2,7 @@
 
 ## 当前实现与验收边界
 
-正式调用链为 HTTP v2、平台 RPC v3 和声场业务 protobuf v1。静态身份库 schema 6，
+正式 Compute 调用链为 HTTP v2、平台 RPC v4 和声场业务 protobuf v1。静态身份库 schema 6，
 运维投影 schema 5。旧数值身份、Host/IPlugin、RPC v2 和重复执行入口已移除。
 当前声场实现、环境读取和 DCP 计算 SDK 已有实际消费者。平台交付已收敛为 platform，
 声学、Model 与临时 SDK 组件在后续业务迁移阶段切换。
@@ -22,7 +22,7 @@
 组合根直接装配 Job、节点目录、插件目录、TaskService 和 RPC/HTTP 适配器，
 不链接 MasterApp、WorkerApp 或 StandaloneApp。combined 的根任务通过本地 TaskService
 派发；分离角色仍通过节点 RPC 派发。两种形式、启动回滚和重启实例身份有实际集成测试。
-当前入口仍承接 HTTP v2/RPC v3 计算合同，安装、打包和启停入口已切换为 platform。
+当前入口承接 HTTP v2/RPC v4 Compute 合同，安装、打包和启停入口已切换为 platform。
 
 正式组件已迁入 `core/runtime/rpc/app`，仅由 `dcp_platform_core/runtime/rpc/app` 编译。
 旧 MasterApp/WorkerApp/StandaloneApp 及三个程序入口已删除；正式调用者使用同一 PlatformApp。
@@ -46,7 +46,7 @@ WorkflowRuntime 的 maxRetainedInputBytes 同时约束根输入和集合输入�
 完整阶段与实际验证见 [实施记录](remediation/platform-4.0-functional.md)。
 
 ```text
-Client --HTTP v2--> Platform(control) --brpc v3--> Platform(execution) --brpc v3--> Plugin Process
+Client --HTTP v2--> Platform(control) --brpc v4--> Platform(execution) --brpc v4--> Plugin Process
 combined = 同进程控制与执行组件，本地 TaskService 直接派发；算法仍为独立进程
 ```
 
@@ -177,7 +177,7 @@ combined 直接登记本地节点，execution 向 control 登记；控制角色�
 停止先撤销投影和 HTTP ready、关闭 HTTP/Job/执行准入，停止 RPC 接收；随后排空 Job 写入和
 TaskService，等待 RPC 与 HTTP，停止远程或本地报告，再停止插件/节点目录，最后释放投影和组件。
 下载租约覆盖实际使用期；Stop 不能在等待自身排空的完成回调内调用。
-当前 v3 协议及部分内部类型保留 Master/Worker 历史命名，它们属于同一 Platform 内部能力。
+部分内部类型和控制方法保留 Master/Worker 历史命名，它们属于同一 Platform 内部能力。
 
 ## 7. 声场计算与环境
 

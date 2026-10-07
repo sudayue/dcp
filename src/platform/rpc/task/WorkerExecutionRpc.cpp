@@ -11,7 +11,7 @@
 #include <brpc/closure_guard.h>
 
 #include "Identity/Uuid.h"
-#include "common/Protocol/ExecutionV3Codec.h"
+#include "common/Protocol/ExecutionV4Codec.h"
 #include "runtime/task/TaskService.h"
 
 namespace dcp {
@@ -42,7 +42,7 @@ struct Reply
             }
             const auto& result = outcome.Result();
             const PayloadSchema schema{result.schemaId, result.schemaVersion, result.encoding};
-            protocol::WriteOutcome(requestId, selection, schema, {}, std::move(outcome), response);
+            protocol::v4::WriteOutcome(requestId, selection, schema, {}, std::move(outcome), response);
         } catch (...) {
             controller->SetFailed("无法写入 Worker 执行响应");
         }
@@ -50,17 +50,17 @@ struct Reply
 
     std::mutex mutex;
     google::protobuf::RpcController* controller = nullptr;
-    execution::v3::ExecuteResponse* response = nullptr;
+    execution::v4::ExecuteResponse* response = nullptr;
     google::protobuf::Closure* done = nullptr;
     std::string requestId;
     PluginSelection selection;
 };
 
 void Fail(
-    std::string_view requestId, ExecutionCode code, const std::string& message, execution::v3::ExecuteResponse* response
+    std::string_view requestId, ExecutionCode code, const std::string& message, execution::v4::ExecuteResponse* response
 )
 {
-    protocol::WriteOutcome(requestId, {}, {}, {}, ExecutionOutcome::Failed(code, message), response);
+    protocol::v4::WriteOutcome(requestId, {}, {}, {}, ExecutionOutcome::Failed(code, message), response);
 }
 }  // namespace
 
@@ -82,29 +82,29 @@ void WorkerExecutionRpc::SetReady(bool ready) noexcept
 }
 
 void WorkerExecutionRpc::WorkerProbe(
-    google::protobuf::RpcController* controller, const worker::v3::WorkerProbeRequest* request,
-    worker::v3::WorkerProbeResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const node::v4::WorkerProbeRequest* request,
+    node::v4::WorkerProbeResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    if (request->protocol_version() != protocol::kExecutionProtocolVersion) {
+    if (request->protocol_version() != protocol::v4::kExecutionProtocolVersion) {
         controller->SetFailed("Worker 探测协议版本不受支持");
         return;
     }
     response->set_instance_id(m_workerInstanceId);
     response->set_capacity(m_capacity);
-    response->set_protocol_version(protocol::kExecutionProtocolVersion);
+    response->set_protocol_version(protocol::v4::kExecutionProtocolVersion);
 }
 
 void WorkerExecutionRpc::Execute(
-    google::protobuf::RpcController* controller, const execution::v3::ExecuteRequest* request,
-    execution::v3::ExecuteResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const execution::v4::ExecuteRequest* request,
+    execution::v4::ExecuteResponse* response, google::protobuf::Closure* done
 )
 {
     const auto arrival = worker::TimePoint::clock::now();
     brpc::ClosureGuard guard(done);
     std::string error;
-    auto invocation = protocol::ReadInvocation(*request, m_maxInputBytes, error);
+    auto invocation = protocol::v4::ReadInvocation(*request, m_maxInputBytes, error);
     if (!invocation) {
         Fail(request->request_id(), ExecutionCode::kInvalidArgument, error, response);
         return;

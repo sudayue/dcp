@@ -1,7 +1,7 @@
 # DCP 4.0 功能架构实施记录
 
 本记录承接已确认的单 Platform 方案，用于跨阶段验证和交接。当前生产链为
-Platform 控制能力 → Platform 执行能力 → Plugin，combined 本地直接派发，仍使用 HTTP v2/RPC v3。
+Platform 控制能力 → Platform 执行能力 → Plugin，combined 本地直接派发，使用 HTTP v2/RPC v4 Compute。
 未完成的阶段不能视为已交付的 4.0 行为。
 
 后续①—⑧阶段以[生产接线、声学迁移与旧产物移除执行计划](platform-4.0-production-plan.md)
@@ -82,6 +82,24 @@ dcp_platform_core/runtime/rpc/app 编译。所有涉及的 include 和 CMake 消
 
 ①验收完成。当前 VERSION 仍为3.0.0，HTTPv2/RPCv3是明确的迁移中间态。
 ②的正式v4 Compute/Workflow/子调用、③—⑧尚未完成；上述结果不能当作M1或4.0生产链验收。
+
+### ②-A 初段：正式 v4 Compute 传输（2026-10-07）
+
+正式节点控制/执行、插件注册/Probe/Execute 和运维 Probe 全部使用 v4 服务和 codec；
+平台与插件生产目标不链接 v3 RPC，v3 codec/Proto 仅供迁移对照测试。输入输出、schema、精确
+发布、实例 UUID、原外部错误和执行继续事实经同一 v4 字段校验，禁止自动重发。
+构建元数据 rpc_version=4；HTTP 仍是v2，VERSION仍是3.0.0。
+
+- Debug 正式产物构建通过。
+- common v4 codec、平台、控制/执行、插件、Model 相关44项通过，包含实际 Model ABI 与正式宿主。
+- 单机、控制+一个/两个执行节点独立进程，以及声学原端到端链和依赖守卫5项通过，13.50秒。
+- 所选六个 RPC 编译单元 tidy通过；生产依赖守卫通过。
+- 重编后 PluginClient/RuntimeRpc、守卫及真实组件打包安装4项通过，111.31秒；
+  安装后的同一平台程序覆盖三种角色，Probe 与 Model/声学 Compute 使用v4，元数据也标记rpc_version=4。
+
+这只是②-A的传输段。完整实例广告/启用子集及具体插件实例的控制面选择还未接入；
+节点当前仍报告聚合描述。正式混合宿主、SubtaskClient、任务树授权与M1继续待做，
+不得将这次 Compute 协议切换记为整个②完成。
 
 ### 已形成的可验证行为
 

@@ -1,6 +1,6 @@
 /**
  * @file WorkerClient.h
- * @brief Master 到 Worker v3 异步执行客户端
+ * @brief 控制到执行节点的 v4 异步执行客户端
  */
 
 #ifndef DCP_PLATFORM_RPC_NODE_WORKER_CLIENT_H
@@ -20,14 +20,14 @@ class Channel;
 
 namespace dcp {
 
-/** @brief Worker v3 客户端配置。 */
+/** @brief 节点 v4 客户端配置。 */
 struct WorkerClientOptions
 {
     int connectTimeoutMs = 3000;
     int timeoutMs = 120000;
 };
 
-/** @brief 封装 Master 到固定 Worker endpoint 的单次 v3 Execute 调用。 */
+/** @brief 封装控制到固定执行节点 endpoint 的单次 v4 Execute 调用。 */
 class WorkerClient
 {
 public:

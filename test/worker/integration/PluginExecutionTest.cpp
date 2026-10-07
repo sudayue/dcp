@@ -18,7 +18,7 @@
 
 #include "Identity/Uuid.h"
 #include "PortUtils.h"
-#include "common/Protocol/ExecutionV3Codec.h"
+#include "common/Protocol/ExecutionV4Codec.h"
 #include "plugin/App/PluginHostApp.h"
 #include "plugin/Rpc/PluginRegistrationClient.h"
 #include "rpc/plugin/PluginClient.h"
@@ -207,14 +207,14 @@ protected:
 
     ExecutionOutcome Execute(const ExecutionInvocation& invocation, std::string workerId = {})
     {
-        execution::v3::ExecuteRequest request;
-        protocol::WriteInvocation(invocation, workerId.empty() ? m_workerId : workerId, &request);
-        execution::v3::ExecuteResponse response;
+        execution::v4::ExecuteRequest request;
+        protocol::v4::WriteInvocation(invocation, workerId.empty() ? m_workerId : workerId, &request);
+        execution::v4::ExecuteResponse response;
         brpc::Controller controller;
-        worker::v3::WorkerExecutionService_Stub stub(&m_channel);
+        node::v4::NodeExecutionService_Stub stub(&m_channel);
         stub.Execute(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
-        return protocol::ReadOutcome(
+        return protocol::v4::ReadOutcome(
             std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
             {"test.output", 1, PayloadEncoding::kProtobuf}, invocation.maxResultBytes
         );

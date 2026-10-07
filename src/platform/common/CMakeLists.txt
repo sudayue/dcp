@@ -94,6 +94,28 @@ endif()
 add_library(dcp_execution_v4_codec STATIC Protocol/ExecutionV4Codec.cpp)
 target_link_libraries(dcp_execution_v4_codec PUBLIC dcp::execution_contract dcp_protocol_common_v4 PRIVATE dcp::identity)
 
+# 生产节点与插件只注册 v4 服务；v3 codec 暂作为迁移对照消费者保留。
+dcp_compile_proto(node_control_v4 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Node/node_control_v4.proto"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/common_v4.proto")
+dcp_compile_proto(node_execution_v4 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Node/node_execution_v4.proto"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/execution_v4.proto")
+dcp_compile_proto(plugin_registration_v4 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Node/plugin_registration_v4.proto"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/common_v4.proto")
+dcp_compile_proto(plugin_runtime_v4 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Plugin/plugin_runtime_v4.proto"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/common_v4.proto"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/execution_v4.proto")
+add_library(dcp_protocol_node_v4 STATIC ${DCP_node_control_v4_PROTO_SRCS} ${DCP_node_execution_v4_PROTO_SRCS}
+    ${DCP_plugin_registration_v4_PROTO_SRCS})
+target_link_libraries(dcp_protocol_node_v4 PUBLIC dcp_protocol_common_v4)
+add_library(dcp_protocol_plugin_v4 STATIC ${DCP_plugin_runtime_v4_PROTO_SRCS})
+target_link_libraries(dcp_protocol_plugin_v4 PUBLIC dcp_protocol_common_v4)
+set_target_properties(dcp_protocol_node_v4 dcp_protocol_plugin_v4 PROPERTIES CXX_CLANG_TIDY "")
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(${DCP_node_control_v4_PROTO_SRCS} ${DCP_node_execution_v4_PROTO_SRCS}
+        ${DCP_plugin_registration_v4_PROTO_SRCS} ${DCP_plugin_runtime_v4_PROTO_SRCS}
+        PROPERTIES COMPILE_OPTIONS "-Wno-error")
+endif()
+
 add_library(dcp_execution_rpc_codec STATIC Protocol/ExecutionV3Codec.cpp)
 add_library(dcp::execution_rpc_codec ALIAS dcp_execution_rpc_codec)
 target_include_directories(dcp_execution_rpc_codec PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -153,7 +175,7 @@ target_link_libraries(dcp_identity PRIVATE stduuid::stduuid)
 
 # 运维只读工具通过同一 v3 Probe 获取真实实例和运行计数。
 add_executable(dcp_plugin_probe Protocol/PluginProbeMain.cpp)
-target_link_libraries(dcp_plugin_probe PRIVATE dcp::execution_rpc_codec dcp_protocol_plugin_v3
+target_link_libraries(dcp_plugin_probe PRIVATE dcp_execution_v4_codec dcp_protocol_plugin_v4
     dcp::brpc dcp::net dcp::identity nlohmann_json::nlohmann_json)
 
 # 声场业务消息与协议适配；数值合同目标由后续 modules 装配，不反向传播 protobuf。

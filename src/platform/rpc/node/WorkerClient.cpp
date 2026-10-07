@@ -1,6 +1,6 @@
 /**
  * @file WorkerClient.cpp
- * @brief Master 到 Worker v3 异步执行客户端实现
+ * @brief 控制到执行节点的 v4 异步执行客户端实现
  */
 
 #include "WorkerClient.h"
@@ -19,8 +19,8 @@
 
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
-#include "common/Protocol/ExecutionV3Codec.h"
-#include "worker_execution_v3.pb.h"
+#include "common/Protocol/ExecutionV4Codec.h"
+#include "node_execution_v4.pb.h"
 
 namespace dcp {
 struct WorkerClient::Impl
@@ -76,7 +76,7 @@ std::shared_ptr<WorkerClient::ChannelEntry> WorkerClient::GetChannel(const Worke
     options.timeout_ms = m_impl->m_options.timeoutMs;
     options.max_retry = 0;
     if (entry->channel->Init(target.endpoint.c_str(), &options) != 0) {
-        ERRLOG("无法初始化 Worker v3 Channel: endpoint=%s", target.endpoint.c_str());
+        ERRLOG("无法初始化节点 v4 Channel: endpoint=%s", target.endpoint.c_str());
         return nullptr;
     }
 
@@ -107,8 +107,8 @@ void WorkerClient::ExecuteAsync(
         std::shared_ptr<Impl> impl;
         std::shared_ptr<ChannelEntry> channel;
         WorkerDispatchTarget target;
-        execution::v3::ExecuteRequest request;
-        execution::v3::ExecuteResponse response;
+        execution::v4::ExecuteRequest request;
+        execution::v4::ExecuteResponse response;
         brpc::Controller controller;
         PluginSelection selection;
         PayloadSchema outputSchema;
@@ -148,7 +148,7 @@ void WorkerClient::ExecuteAsync(
                     ExecutionCode::kTransportFailure, controller.ErrorText(), {}, std::nullopt, true
                 );
             }
-            auto outcome = protocol::ReadOutcome(
+            auto outcome = protocol::v4::ReadOutcome(
                 std::move(response), request.request_id(), selection, outputSchema, maxResultBytes
             );
             if (outcome.Code() == ExecutionCode::kInstanceMismatch) {
@@ -224,7 +224,7 @@ void WorkerClient::ExecuteAsync(
         call->outputSchema = operation->output;
         call->target = std::move(target);
         call->maxResultBytes = invocation.maxResultBytes;
-        protocol::WriteInvocation(std::move(invocation), call->target.workerInstanceId, &call->request);
+        protocol::v4::WriteInvocation(std::move(invocation), call->target.workerInstanceId, &call->request);
         call->controller.set_timeout_ms(static_cast<int>(budgetMs));
         call->controller.set_max_retry(0);
         completion = std::make_unique<Completion>(call);
@@ -234,7 +234,7 @@ void WorkerClient::ExecuteAsync(
         return;
     }
     // 发起者与完成通知共享 Call，覆盖同步回调已经执行、CallMethod 尚未返回的尾部。
-    worker::v3::WorkerExecutionService_Stub stub(call->channel->channel.get());
+    node::v4::NodeExecutionService_Stub stub(call->channel->channel.get());
     stub.Execute(&call->controller, &call->request, &call->response, completion.release());
 }
 

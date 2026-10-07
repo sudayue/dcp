@@ -8,7 +8,7 @@ Client -> Platform(combined) -> Plugin Process
 ```
 
 combined 在同一进程装配正式控制与执行组件，本地直接派发；算法仍在独立进程。
-4.0 正在实施，目前计算链仍使用 HTTP v2/RPC v3，Workflow 生产接线与声学服务端迁移待完成。
+4.0 正在实施，目前 Compute 链使用 HTTP v2/RPC v4，Workflow 生产接线与声学服务端迁移待完成。
 
 ## 进程
 

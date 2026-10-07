@@ -9,8 +9,8 @@
 
 #include "Identity/Uuid.h"
 #include "Net/Endpoint.h"
-#include "Protocol/ExecutionV3Codec.h"
-#include "plugin_runtime_v3.pb.h"
+#include "Protocol/ExecutionV4Codec.h"
+#include "plugin_runtime_v4.pb.h"
 
 int main(int argc, char** argv)
 {
@@ -27,15 +27,15 @@ int main(int argc, char** argv)
         if (channel.Init(argv[1], &options) != 0) {
             throw std::runtime_error("插件探测 Channel 初始化失败");
         }
-        dcp::plugin::v3::PluginRuntimeService_Stub stub(&channel);
-        dcp::plugin::v3::ProbeRequest request;
-        dcp::plugin::v3::ProbeResponse response;
+        dcp::plugin::v4::PluginRuntimeService_Stub stub(&channel);
+        dcp::plugin::v4::ProbeRequest request;
+        dcp::plugin::v4::ProbeResponse response;
         brpc::Controller controller;
-        request.set_protocol_version(dcp::protocol::kExecutionProtocolVersion);
+        request.set_protocol_version(dcp::protocol::v4::kExecutionProtocolVersion);
         stub.Probe(&controller, &request, &response, nullptr);
         std::string error;
-        const auto descriptor = dcp::protocol::ReadDescriptor(response.plugin(), error);
-        if (controller.Failed() || response.protocol_version() != dcp::protocol::kExecutionProtocolVersion ||
+        const auto descriptor = dcp::protocol::v4::ReadDescriptor(response.plugin(), error);
+        if (controller.Failed() || response.protocol_version() != dcp::protocol::v4::kExecutionProtocolVersion ||
             !descriptor || !dcp::IsValidUuid(response.instance_id())) {
             throw std::runtime_error("插件探测失败：" + controller.ErrorText() + error);
         }

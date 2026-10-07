@@ -8,12 +8,12 @@
 #include <unistd.h>
 
 #include "Identity/Uuid.h"
-#include "common/Protocol/ExecutionV3Codec.h"
+#include "common/Protocol/ExecutionV4Codec.h"
+#include "node_execution_v4.pb.h"
 #include "rpc/node/MasterControlRpc.h"
 #include "rpc/node/WorkerProbeClient.h"
 #include "runtime/node/WorkerService.h"
 #include "runtime/projection/RuntimeDb.h"
-#include "worker_execution_v3.pb.h"
 
 namespace dcp {
 namespace {
@@ -45,10 +45,10 @@ protected:
         std::filesystem::remove(m_path + "-wal");
         std::filesystem::remove(m_path + "-shm");
     }
-    master::v3::RegisterWorkerRequest MakeRegister() const
+    node::v4::RegisterWorkerRequest MakeRegister() const
     {
-        master::v3::RegisterWorkerRequest request;
-        request.set_protocol_version(protocol::kExecutionProtocolVersion);
+        node::v4::RegisterWorkerRequest request;
+        request.set_protocol_version(protocol::v4::kExecutionProtocolVersion);
         request.set_endpoint("127.0.0.1:19001");
         request.set_instance_id(m_instanceId);
         request.set_capacity(4);
@@ -56,18 +56,18 @@ protected:
     }
     bool Register()
     {
-        master::v3::RegisterWorkerResponse response;
+        node::v4::RegisterWorkerResponse response;
         m_rpc.RegisterWorker(MakeRegister(), &response);
         return response.success();
     }
-    master::v3::ReportPluginsRequest MakeReport() const
+    node::v4::ReportPluginsRequest MakeReport() const
     {
-        master::v3::ReportPluginsRequest request;
+        node::v4::ReportPluginsRequest request;
         request.set_report_sequence(++m_reportSequence);
-        request.set_protocol_version(protocol::kExecutionProtocolVersion);
+        request.set_protocol_version(protocol::v4::kExecutionProtocolVersion);
         request.set_endpoint("127.0.0.1:19001");
         request.set_instance_id(m_instanceId);
-        protocol::WriteDescriptor(m_descriptor, request.add_plugins());
+        protocol::v4::WriteDescriptor(m_descriptor, request.add_plugins());
         return request;
     }
     std::string m_path;
@@ -84,11 +84,11 @@ protected:
 TEST_F(MasterControlRpcTest, InvalidVersionUuidAndEndpointAreRejectedBeforeProbe)
 {
     auto request = MakeRegister();
-    master::v3::RegisterWorkerResponse response;
+    node::v4::RegisterWorkerResponse response;
     request.set_protocol_version(2);
     m_rpc.RegisterWorker(request, &response);
     EXPECT_FALSE(response.success());
-    EXPECT_EQ(response.protocol_version(), 3U);
+    EXPECT_EQ(response.protocol_version(), 4U);
     request = MakeRegister();
     request.set_instance_id("worker-a");
     m_rpc.RegisterWorker(request, &response);
@@ -118,7 +118,7 @@ TEST_F(MasterControlRpcTest, InvalidAndConflictingReportLeavePreviousFullSnapsho
 {
     ASSERT_TRUE(Register());
     auto request = MakeReport();
-    master::v3::ReportPluginsResponse response;
+    node::v4::ReportPluginsResponse response;
     m_rpc.ReportPlugins(request, &response);
     ASSERT_TRUE(response.success()) << response.message();
     request.mutable_plugins(0)->set_package_digest(std::string(64, 'b'));
@@ -148,8 +148,8 @@ TEST_F(MasterControlRpcTest, CapacityProfilesAreNeverCombined)
     second.displayName = "另一展示名称";
     second.limits.maxInputBytes = 1024;
     second.limits.maxResultBytes = 16;
-    protocol::WriteDescriptor(second, request.add_plugins());
-    master::v3::ReportPluginsResponse response;
+    protocol::v4::WriteDescriptor(second, request.add_plugins());
+    node::v4::ReportPluginsResponse response;
     m_rpc.ReportPlugins(request, &response);
     ASSERT_TRUE(response.success()) << response.message();
     const PluginSelection selection{
@@ -171,14 +171,14 @@ TEST_F(MasterControlRpcTest, ReplacementRejectsOldHeartbeatAndFullReport)
     m_instanceId = GenerateUuidV4();
     m_probe.instanceId = m_instanceId;
     ASSERT_TRUE(Register());
-    master::v3::WorkerHeartbeatRequest request;
-    request.set_protocol_version(3);
+    node::v4::WorkerHeartbeatRequest request;
+    request.set_protocol_version(4);
     request.set_endpoint("127.0.0.1:19001");
     request.set_instance_id(oldInstance);
-    master::v3::WorkerHeartbeatResponse heartbeat;
+    node::v4::WorkerHeartbeatResponse heartbeat;
     m_rpc.WorkerHeartbeat(request, &heartbeat);
     EXPECT_FALSE(heartbeat.registered());
-    master::v3::ReportPluginsResponse response;
+    node::v4::ReportPluginsResponse response;
     m_rpc.ReportPlugins(oldReport, &response);
     EXPECT_FALSE(response.success());
     EXPECT_TRUE(m_service.ListPluginDescriptors().empty());
@@ -188,7 +188,7 @@ TEST_F(MasterControlRpcTest, UnavailableProjectionDoesNotPreventRegistrationOrRo
 {
     m_db.Close();
     ASSERT_TRUE(Register());
-    master::v3::ReportPluginsResponse response;
+    node::v4::ReportPluginsResponse response;
     m_rpc.ReportPlugins(MakeReport(), &response);
     ASSERT_TRUE(response.success()) << response.message();
     const PluginSelection selection{
@@ -201,7 +201,7 @@ TEST_F(MasterControlRpcTest, SourceSequenceFencesDelayedSameInstanceReport)
 {
     ASSERT_TRUE(Register());
     auto oldReport = MakeReport();
-    master::v3::ReportPluginsResponse response;
+    node::v4::ReportPluginsResponse response;
     m_rpc.ReportPlugins(oldReport, &response);
     ASSERT_TRUE(response.success());
     auto latest = MakeReport();
@@ -216,12 +216,12 @@ TEST_F(MasterControlRpcTest, SourceSequenceFencesDelayedSameInstanceReport)
     EXPECT_TRUE(m_service.ListPluginDescriptors().empty());
 }
 
-class ProbeWorker final : public worker::v3::WorkerExecutionService
+class ProbeWorker final : public node::v4::NodeExecutionService
 {
 public:
     void WorkerProbe(
-        google::protobuf::RpcController*, const worker::v3::WorkerProbeRequest* request,
-        worker::v3::WorkerProbeResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const node::v4::WorkerProbeRequest* request,
+        node::v4::WorkerProbeResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -229,16 +229,16 @@ public:
         response->set_protocol_version(version);
         response->set_instance_id(instanceId);
         response->set_capacity(capacity);
-        EXPECT_EQ(request->protocol_version(), 3U);
+        EXPECT_EQ(request->protocol_version(), 4U);
     }
     void Execute(
-        google::protobuf::RpcController*, const execution::v3::ExecuteRequest*, execution::v3::ExecuteResponse*,
+        google::protobuf::RpcController*, const execution::v4::ExecuteRequest*, execution::v4::ExecuteResponse*,
         google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
     }
-    std::uint32_t version = 3;
+    std::uint32_t version = 4;
     std::uint32_t capacity = 2;
     std::string instanceId = GenerateUuidV4();
     int calls = 0;
@@ -255,7 +255,7 @@ TEST(WorkerProbeTest, RejectsWrongProtocolAndMalformedIdentityWithoutRetries)
     EXPECT_TRUE(client.Probe(endpoint).succeeded);
     service.version = 2;
     EXPECT_FALSE(client.Probe(endpoint).succeeded);
-    service.version = 3;
+    service.version = 4;
     service.instanceId = "bad-instance";
     EXPECT_FALSE(client.Probe(endpoint).succeeded);
     EXPECT_EQ(service.calls, 3);

@@ -13,7 +13,7 @@ set(DCP_MASTER_TEST_INCLUDES
 dcp_add_gtest(dcp_master_worker_client_test
     SOURCES unit/WorkerClientTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
-    LIBS dcp_platform_rpc dcp_protocol_worker_v3 dcp::execution_rpc_codec dcp::brpc
+    LIBS dcp_platform_rpc dcp_protocol_node_v4 dcp_execution_v4_codec dcp::brpc
 )
 
 dcp_add_gtest(dcp_master_worker_service_test
@@ -69,7 +69,7 @@ dcp_add_gtest(dcp_master_http_dependency_test
 dcp_add_gtest(dcp_master_end_to_end_test
     SOURCES system/MasterEndToEndTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
-    LIBS dcp_platform_app dcp_platform_rpc dcp::identity dcp::execution_rpc_codec dcp_protocol_worker_v3 dcp::httplib dcp::brpc nlohmann_json::nlohmann_json SQLite::SQLite3
+    LIBS dcp_platform_app dcp_platform_rpc dcp::identity dcp_execution_v4_codec dcp_protocol_node_v4 dcp::httplib dcp::brpc nlohmann_json::nlohmann_json SQLite::SQLite3
 )
 
 add_custom_command(TARGET dcp_master_end_to_end_test POST_BUILD
@@ -96,7 +96,7 @@ dcp_add_gtest(dcp_master_execution_instance_test
 dcp_add_gtest(dcp_master_execution_outcome_flow_test
     SOURCES integration/ExecutionOutcomeFlowTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
-    LIBS dcp_platform_app dcp_platform_rpc dcp_platform_runtime dcp_plugin_rpc dcp::identity dcp::httplib dcp::execution_rpc_codec dcp::brpc nlohmann_json::nlohmann_json
+    LIBS dcp_platform_app dcp_platform_rpc dcp_platform_runtime dcp_plugin_rpc dcp::identity dcp::httplib dcp_execution_v4_codec dcp::brpc nlohmann_json::nlohmann_json
 )
 
 dcp_add_gtest(dcp_master_core_test
@@ -113,7 +113,7 @@ dcp_add_gtest(dcp_master_worker_release_directory_test
 dcp_add_gtest(dcp_master_control_rpc_test
     SOURCES unit/MasterControlRpcTest.cpp
     INCLUDES ${DCP_MASTER_TEST_INCLUDES}
-    LIBS dcp_platform_rpc dcp_platform_runtime dcp::execution_rpc_codec dcp_protocol_worker_v3 dcp::identity dcp::brpc)
+    LIBS dcp_platform_rpc dcp_platform_runtime dcp_execution_v4_codec dcp_protocol_node_v4 dcp::identity dcp::brpc)
 
 dcp_add_gtest(dcp_master_job_result_store_test
     SOURCES unit/JobResultStoreTest.cpp

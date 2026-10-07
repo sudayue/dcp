@@ -12,17 +12,17 @@
 #include <gtest/gtest.h>
 
 #include "plugin/Rpc/PluginRegistrationClient.h"
-#include "plugin_registration_v3.pb.h"
+#include "plugin_registration_v4.pb.h"
 
 namespace dcp {
 namespace {
 
-class RegistrationServiceFake final : public dcp::worker::v3::PluginRegistrationService
+class RegistrationServiceFake final : public dcp::node::v4::PluginRegistrationService
 {
 public:
     void RegisterPlugin(
-        google::protobuf::RpcController* /*controller*/, const dcp::worker::v3::RegisterPluginRequest* request,
-        dcp::worker::v3::RegisterPluginResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* /*controller*/, const dcp::node::v4::RegisterPluginRequest* request,
+        dcp::node::v4::RegisterPluginResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -34,8 +34,8 @@ public:
     }
 
     void PluginHeartbeat(
-        google::protobuf::RpcController* /*controller*/, const dcp::worker::v3::PluginHeartbeatRequest* request,
-        dcp::worker::v3::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* /*controller*/, const dcp::node::v4::PluginHeartbeatRequest* request,
+        dcp::node::v4::PluginHeartbeatResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -44,10 +44,10 @@ public:
         response->set_registered(heartbeatRegistered);
     }
 
-    dcp::worker::v3::RegisterPluginRequest lastRegisterRequest;
-    dcp::worker::v3::PluginHeartbeatRequest lastHeartbeatRequest;
+    dcp::node::v4::RegisterPluginRequest lastRegisterRequest;
+    dcp::node::v4::PluginHeartbeatRequest lastHeartbeatRequest;
     int registerCalls = 0;
-    std::uint32_t responseVersion = 3;
+    std::uint32_t responseVersion = 4;
     bool registerSuccess = true;
     std::string registerMessage = "注册成功";
     bool heartbeatRegistered = true;
@@ -109,7 +109,7 @@ TEST(PluginRegistrationClientTest, RegisterSendsExactReleaseOperationCapacityAnd
     ASSERT_TRUE(result.transportSucceeded);
     EXPECT_TRUE(result.accepted);
     EXPECT_EQ(result.message, "注册成功");
-    EXPECT_EQ(service.lastRegisterRequest.protocol_version(), 3);
+    EXPECT_EQ(service.lastRegisterRequest.protocol_version(), 4);
     EXPECT_EQ(service.lastRegisterRequest.plugin().plugin_id(), "model.bellhop");
     EXPECT_EQ(service.lastRegisterRequest.plugin().version(), "1.5");
     EXPECT_EQ(service.lastRegisterRequest.plugin().package_digest(), std::string(64, 'a'));
@@ -134,7 +134,7 @@ TEST(PluginRegistrationClientTest, HeartbeatReturnsRegisteredState)
 
     ASSERT_TRUE(result.transportSucceeded);
     EXPECT_FALSE(result.accepted);
-    EXPECT_EQ(service.lastHeartbeatRequest.protocol_version(), 3);
+    EXPECT_EQ(service.lastHeartbeatRequest.protocol_version(), 4);
     EXPECT_EQ(service.lastHeartbeatRequest.endpoint(), "127.0.0.1:9200");
     EXPECT_EQ(service.lastHeartbeatRequest.instance_id(), "123e4567-e89b-42d3-a456-426614174000");
 }
