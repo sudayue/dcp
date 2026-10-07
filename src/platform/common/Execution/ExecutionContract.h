@@ -14,6 +14,7 @@
 #include <string_view>
 
 #include "ExecutionPayload.h"
+#include "TaskScope.h"
 #include "common/Plugin/PluginDescriptor.h"
 
 namespace dcp::execution_contract {
@@ -24,6 +25,7 @@ struct ExecutionRequest
     std::string requestId;
     std::string operation;
     ExecutionPayload input;
+    std::optional<TaskScope> scope = std::nullopt;
 };
 
 /** @brief 精确的实现身份；操作与输入合同由 request 表达。 */
@@ -41,6 +43,8 @@ struct ExecutionInvocation
     ExecutionRequest request;
     std::uint64_t remainingTimeoutMs = 120000;
     std::size_t maxResultBytes = 64 * 1024 * 1024;
+    /// InvokeChild 使用；接收方必须验证当前绑定，不能只相信这些文本标识。
+    std::optional<TaskScope> callerScope = std::nullopt;
 };
 
 /** @brief 成功执行的实际实现和进程实例回执。 */

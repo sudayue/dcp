@@ -31,11 +31,25 @@ struct PayloadSchema
 };
 
 /** @brief 可被路由的业务操作及其输入输出合同。 */
+enum class PluginOperationKind
+{
+    kCompute,
+    kWorkflow,
+};
+
+enum class PluginOperationVisibility
+{
+    kPublic,
+    kInternal,
+};
+
 struct PluginOperation
 {
     std::string name;
     PayloadSchema input;
     PayloadSchema output;
+    PluginOperationKind kind = PluginOperationKind::kCompute;
+    PluginOperationVisibility visibility = PluginOperationVisibility::kPublic;
 };
 
 /** @brief 单个进程实例声明的容量；运行时同时约束数量和字节。 */
@@ -59,6 +73,22 @@ struct PluginDescriptor
     std::string packageDigest;
     std::vector<PluginOperation> operations;
     PluginCapacity limits;
+};
+
+/** @brief 已启用操作的实际输入输出上限；不能超出发布允许的实例上限。 */
+struct PluginOperationCapability
+{
+    std::string operation;
+    std::size_t maxInputBytes = 16 * 1024 * 1024;
+    std::size_t maxResultBytes = 64 * 1024 * 1024;
+};
+
+/** @brief 发布定义与一次实例的启用子集分别表达，子集差异不改变发布身份。 */
+struct PluginAdvertisement
+{
+    PluginDescriptor definition;
+    std::vector<PluginOperationCapability> enabledOperations;
+    std::size_t maxLiveSessions = 64;
 };
 
 /** @brief 一次调用冻结的实现与输入合同；不根据来源替换实现。 */
@@ -91,6 +121,12 @@ std::optional<std::string> ValidatePluginDescriptor(const PluginDescriptor& desc
 const PluginOperation* FindPluginOperation(const PluginDescriptor& descriptor, std::string_view operation) noexcept;
 /** @brief 比较同一发布的身份与业务合同；展示名和实例容量不参与比较。 */
 bool IsSamePluginDefinition(const PluginDescriptor& left, const PluginDescriptor& right) noexcept;
+std::optional<std::string> ValidatePluginAdvertisement(const PluginAdvertisement& advertisement);
+/** @brief 精确匹配发布、已启用操作、schema 和该操作的实际字节预算。 */
+bool MatchesPluginAdvertisement(
+    const PluginAdvertisement& advertisement, const PluginSelection& selection, std::size_t inputBytes,
+    std::size_t maxResultBytes
+) noexcept;
 /** @brief 判断精确标识、版本、内容摘要、操作和输入合同是否全部匹配。 */
 bool MatchesPlugin(const PluginDescriptor& descriptor, const PluginSelection& selection) noexcept;
 

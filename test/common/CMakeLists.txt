@@ -1,6 +1,11 @@
 # Common 模块测试构建配置
 # 测试通用模块：协议和 YAML 基础读取
 
+dcp_add_gtest(dcp_common_execution_v4_codec_test
+    SOURCES unit/ExecutionV4CodecTest.cpp
+    LIBS dcp_execution_v4_codec dcp::identity
+)
+
 set(DCP_COMMON_TEST_INCLUDES
     ${PROJECT_SOURCE_DIR}/src/platform/common
 )

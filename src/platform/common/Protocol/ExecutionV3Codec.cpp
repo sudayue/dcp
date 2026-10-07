@@ -141,6 +141,12 @@ ExecutionOutcome InvalidResponse(std::string message)
 
 void WriteDescriptor(const PluginDescriptor& descriptor, common::v3::PluginDescriptor* output)
 {
+    for (const auto& operation : descriptor.operations) {
+        if (operation.kind != PluginOperationKind::kCompute ||
+            operation.visibility != PluginOperationVisibility::kPublic) {
+            throw std::invalid_argument("v3 不能表达 Workflow 或内部操作，必须使用 v4 适配器");
+        }
+    }
     output->Clear();
     output->set_plugin_id(descriptor.pluginId);
     output->set_display_name(descriptor.displayName);

@@ -79,6 +79,21 @@ target_link_libraries(dcp_protocol_plugin_v3 PUBLIC dcp_protocol_common_v3)
 set_target_properties(dcp_protocol_common_v3 dcp_protocol_master_v3 dcp_protocol_worker_v3 dcp_protocol_plugin_v3
     PROPERTIES CXX_CLANG_TIDY "")
 
+# v4 迁移合同独立生成、验证；生产适配器切换前不混用 v3 与 v4 字段。
+dcp_compile_proto(common_v4 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/common_v4.proto")
+dcp_compile_proto(execution_v4 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/execution_v4.proto"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/common_v4.proto")
+add_library(dcp_protocol_common_v4 STATIC ${DCP_common_v4_PROTO_SRCS} ${DCP_execution_v4_PROTO_SRCS})
+target_include_directories(dcp_protocol_common_v4 PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
+target_link_libraries(dcp_protocol_common_v4 PUBLIC protobuf::libprotobuf)
+set_target_properties(dcp_protocol_common_v4 PROPERTIES CXX_CLANG_TIDY "")
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(${DCP_common_v4_PROTO_SRCS} ${DCP_execution_v4_PROTO_SRCS}
+        PROPERTIES COMPILE_OPTIONS "-Wno-error")
+endif()
+add_library(dcp_execution_v4_codec STATIC Protocol/ExecutionV4Codec.cpp)
+target_link_libraries(dcp_execution_v4_codec PUBLIC dcp::execution_contract dcp_protocol_common_v4 PRIVATE dcp::identity)
+
 add_library(dcp_execution_rpc_codec STATIC Protocol/ExecutionV3Codec.cpp)
 add_library(dcp::execution_rpc_codec ALIAS dcp_execution_rpc_codec)
 target_include_directories(dcp_execution_rpc_codec PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

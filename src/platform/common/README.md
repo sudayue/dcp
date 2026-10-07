@@ -27,3 +27,12 @@ Master Job 模型归 `src/platform/master/Job/`，Plugin 类型校验归 `src/pl
 - `dcp_plugin_identity`（别名 dcp::execution_contract）、`dcp_execution_rpc_codec`（别名 dcp::execution_rpc_codec）：有效发布合同、执行值和 RPC 适配。
 - `dcp::config`：基础 YAML Reader。
 - `dcp::log`：日志配置与初始化。
+
+## v4 功能迁移合同
+
+`PluginOperation` 明确 Compute/Workflow 与 Public/Internal；`PluginAdvertisement` 将完整发布
+和实例启用子集分开。发布一致性比较不受启用子集和实例容量变化影响。
+`Execution/TaskScope.h` 是纯值合同，标识根/父任务、控制节点、执行节点和插件进程绑定。
+`dcp_protocol_common_v4` 与 `dcp_execution_v4_codec` 独立验证这些字段、枚举、容量和父子关系。
+当前正式服务仍使用 v3；v3 编码器明确拒绝无法表达的 Workflow/Internal 元数据。
+这些值合同不代表正式注册、子调用或作用域授权已经接线，也不新增平台调度状态。

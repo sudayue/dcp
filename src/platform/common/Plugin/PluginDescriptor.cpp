@@ -34,7 +34,8 @@ bool operator==(const PayloadSchema& left, const PayloadSchema& right) noexcept
 
 bool operator==(const PluginOperation& left, const PluginOperation& right) noexcept
 {
-    return left.name == right.name && left.input == right.input && left.output == right.output;
+    return left.name == right.name && left.input == right.input && left.output == right.output &&
+           left.kind == right.kind && left.visibility == right.visibility;
 }
 
 bool operator==(const PluginCapacity& left, const PluginCapacity& right) noexcept
@@ -118,7 +119,10 @@ std::optional<std::string> ValidatePluginDescriptor(const PluginDescriptor& desc
     std::set<std::string_view> names;
     for (const auto& operation : descriptor.operations) {
         if (!IsValidPluginId(operation.name) || !IsValidSchema(operation.input) || !IsValidSchema(operation.output) ||
-            !names.insert(operation.name).second) {
+            !names.insert(operation.name).second ||
+            (operation.kind != PluginOperationKind::kCompute && operation.kind != PluginOperationKind::kWorkflow) ||
+            (operation.visibility != PluginOperationVisibility::kPublic &&
+             operation.visibility != PluginOperationVisibility::kInternal)) {
             return "插件操作或输入输出 schema 非法、重复";
         }
     }
@@ -160,6 +164,47 @@ bool MatchesPlugin(const PluginDescriptor& descriptor, const PluginSelection& se
     }
     const auto* operation = FindPluginOperation(descriptor, selection.operation);
     return operation != nullptr && operation->input == selection.input;
+}
+
+std::optional<std::string> ValidatePluginAdvertisement(const PluginAdvertisement& advertisement)
+{
+    if (const auto error = ValidatePluginDescriptor(advertisement.definition)) {
+        return error;
+    }
+    if (advertisement.maxLiveSessions == 0 ||
+        advertisement.maxLiveSessions > std::numeric_limits<std::uint32_t>::max() ||
+        advertisement.enabledOperations.empty() ||
+        advertisement.enabledOperations.size() > advertisement.definition.operations.size()) {
+        return "实例启用操作或逻辑会话容量非法";
+    }
+    std::set<std::string_view> names;
+    for (const auto& capability : advertisement.enabledOperations) {
+        if (!FindPluginOperation(advertisement.definition, capability.operation) ||
+            !names.insert(capability.operation).second || capability.maxInputBytes == 0 ||
+            capability.maxResultBytes == 0 ||
+            capability.maxInputBytes > advertisement.definition.limits.maxInputBytes ||
+            capability.maxResultBytes > advertisement.definition.limits.maxResultBytes) {
+            return "实例启用操作不是发布子集、重复或字节预算非法";
+        }
+    }
+    return std::nullopt;
+}
+
+bool MatchesPluginAdvertisement(
+    const PluginAdvertisement& advertisement, const PluginSelection& selection, std::size_t inputBytes,
+    std::size_t maxResultBytes
+) noexcept
+{
+    if (!MatchesPlugin(advertisement.definition, selection)) {
+        return false;
+    }
+    return std::any_of(
+        advertisement.enabledOperations.begin(), advertisement.enabledOperations.end(),
+        [&](const PluginOperationCapability& capability) {
+            return capability.operation == selection.operation && inputBytes <= capability.maxInputBytes &&
+                   maxResultBytes > 0 && maxResultBytes <= capability.maxResultBytes;
+        }
+    );
 }
 
 }  // namespace dcp

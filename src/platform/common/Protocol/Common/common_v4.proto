@@ -1,0 +1,70 @@
+syntax = "proto3";
+package dcp.common.v4;
+option cc_enable_arenas = true;
+
+// 平台识别数据合同和字节长度，不解析具体业务数据。
+enum PayloadEncoding {
+    PAYLOAD_ENCODING_UNSPECIFIED = 0;
+    JSON = 1;
+    PROTOBUF = 2;
+}
+
+message PayloadSchema {
+    string id = 1;
+    uint32 version = 2;
+    PayloadEncoding encoding = 3;
+}
+
+message PluginOperation {
+    enum Kind {
+        KIND_UNSPECIFIED = 0;
+        COMPUTE = 1;
+        WORKFLOW = 2;
+    }
+    enum Visibility {
+        VISIBILITY_UNSPECIFIED = 0;
+        PUBLIC = 1;
+        INTERNAL = 2;
+    }
+    string name = 1;
+    PayloadSchema input = 2;
+    PayloadSchema output = 3;
+    Kind kind = 4;
+    Visibility visibility = 5;
+}
+
+message PluginCapacity {
+    uint32 max_running = 1;
+    uint32 max_queued = 2;
+    uint64 max_queued_bytes = 3;
+    uint64 max_input_bytes = 4;
+    uint64 max_result_bytes = 5;
+}
+
+message PluginDescriptor {
+    enum Source {
+        SOURCE_UNSPECIFIED = 0;
+        BUILTIN = 1;
+        EXTERNAL = 2;
+    }
+    string plugin_id = 1;
+    string display_name = 2;
+    Source source = 3;
+    string adapter = 4;
+    string version = 5;
+    string package_digest = 6;
+    repeated PluginOperation operations = 7;
+    PluginCapacity limits = 8;
+}
+
+// 发布定义始终完整，启用子集只属于进程实例。
+message PluginOperationCapability {
+    string operation = 1;
+    uint64 max_input_bytes = 2;
+    uint64 max_result_bytes = 3;
+}
+message PluginAdvertisement {
+    PluginDescriptor definition = 1;
+    repeated PluginOperationCapability enabled_operations = 2;
+    uint32 max_live_sessions = 3;
+}
