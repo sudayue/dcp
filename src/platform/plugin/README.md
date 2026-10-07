@@ -31,7 +31,12 @@ PluginHostApp 在当前具体进程中启动监听/Runtime/登记，不拉起其
 类型化 `Call(operation, vector<Input>, options)` 同样复用该端口；编解码留在父 activity，
 不会在 RPC 完成线程执行业务 codec，解码失败的 StopPending 会阻止后续新派发。
 CallOptions.maxInFlight 限制窗口，failurePolicy 支持 CollectAll/StopPending，结果保持输入顺序。
-当前只实现拥有完整输入列表的工具，惰性准备和串行消费接口尚未接入。
+`Call(operation, workItems, prepareInput, consumeResult, options)` 按当前窗口惰性准备，
+每项编码后预留真实输入字节，再准备下一项；准备、解码和消费均在父 activity 内串行执行。
+窗口覆盖准备开始到消费完成，下一窗口在当前窗口消费结束后开始。消费得到类型化拥有结果
+及平台验证的实际回执，可返回业务校验失败。摘要区分成功回执、失败及未派发，保留原索引。
+该重载默认 StopPending；准备、解码、消费首错均阻止新准备/派发并请求取消在途项。
+异步回调仅捕获拥有型运行状态，不借用工作项、操作codec或用户栈闭包。
 
 WorkflowRuntime 在 bthread 上保留普通 C++ 栈。它与 Compute PluginRuntime 共用 RuntimeActivity；
 子调用等待归还 activity，普通恢复重新取得。会话、输入字节、等待和恢复排队分别计数。
@@ -46,8 +51,9 @@ SubtaskClient：Call 只调用本机 Platform，平台验证后协调/代理，�
 HTTP v3 的三种独立进程拓扑已验证汇总及真实实例回执，验证详情见 docs/verification.md。
 
 maxRetainedInputBytes 是混合实例内 Compute/Workflow 根请求与集合输入的共同预算；
-maxCallInputBytes 仅是一个集合的输入上限，不能替代总额预留。集合预留在调用前一次取得，
-不足时返回容量失败且不派发子调用；额度保守保持到整个集合及完成回调捕获均释放。
+maxCallInputBytes 是一个集合当前持有输入的上限，不能替代总额预留。完整列表预留在调用前
+一次取得；惰性窗口逐项取得，失败回滚当前窗口，额度保持到该窗口及完成回调捕获均释放。
+结果消费取走业务字节后归还相应保留额度，不把已消费字节继续计入之后的窗口。
 父停止后仍持有非空子输入预留时 WaitStopped 返回未排空；不能把父会话退出当作输入已释放。
 正式宿主通过一份 RuntimeAdmission 统一逻辑会话和输入准入，并独立排空 SubtaskClient 的真实
 RPC 尾部（包含零字节及内联回调后的发起尾部）。Runtime 的 Lease 最后释放；Compute 的

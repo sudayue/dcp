@@ -7,6 +7,7 @@
 #include <exception>
 #include <functional>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <variant>
@@ -55,6 +56,23 @@ struct CallFailure
 template <typename TValue>
 using CallResult = std::variant<TValue, CallFailure>;
 
+/** @brief 成功子调用的拥有业务结果和平台验证的实际回执。 */
+template <typename TValue>
+struct CompletedCall
+{
+    TValue value;
+    execution_contract::ExecutionReceipt receipt;
+};
+
+struct CallNotDispatched
+{
+};
+using CallItemSummary = std::variant<execution_contract::ExecutionReceipt, CallFailure, CallNotDispatched>;
+struct CallSummary
+{
+    std::vector<CallItemSummary> items;
+};
+
 /** @brief 业务适配层定义的精确操作与 codec；平台运行时只处理拥有载荷。
  * codec 必须交付拥有的输入与结果值，不能返回指向临时载荷的 view 或借用引用。
  */
@@ -81,9 +99,15 @@ public:
     using CallPort = std::function<std::vector<execution_contract::ExecutionOutcome>(
         std::vector<execution_contract::ExecutionInvocation>, CallOptions, CallObserver
     )>;
+    using InputPreparer = std::function<CallResult<execution_contract::ExecutionInvocation>(std::size_t)>;
+    using LazyCallPort = std::function<
+        std::vector<execution_contract::ExecutionOutcome>(std::size_t, InputPreparer, CallOptions, CallObserver)>;
 
     /** @brief Runtime 装配入口，插件作者从 ExecuteWorkflow 参数取得上下文。 */
-    WorkflowContext(CallPort call, std::function<bool()> stopRequested, std::function<void(WorkflowProgress)> progress);
+    WorkflowContext(
+        CallPort call, std::function<bool()> stopRequested, std::function<void(WorkflowProgress)> progress,
+        LazyCallPort lazyCall = {}
+    );
     WorkflowContext(const WorkflowContext&) = delete;
     WorkflowContext& operator=(const WorkflowContext&) = delete;
     WorkflowContext(WorkflowContext&&) = delete;
@@ -117,7 +141,7 @@ public:
         return operation.decode(std::move(outcome).TakeResult());
     }
     /** @brief 类型化集合仍复用单次 InvokeAsync；编解码在父 activity 内串行，返回保持索引。
-     * 完整输入列表用于有界小集合；惰性准备/消费另由后续阶段提供。
+     * 完整输入列表用于有界小集合；大型集合使用准备/消费重载。
      */
     template <typename TInput, typename TOutput>
     std::vector<CallResult<TOutput>> Call(
@@ -196,6 +220,95 @@ public:
         }
         return output;
     }
+    /** @brief 有界惰性集合；准备和消费都在父activity，回调不借用这些局部闭包。
+     * prepareInput(item)返回CallResult<Input>；consumeResult(index, CallResult<CompletedCall<Output>>)
+     * 返回optional<CallFailure>，正常缺失表示消费成功。摘要只保留原索引、失败或真实回执。
+     */
+    template <typename TInput, typename TOutput, typename TWorkItem, typename TPrepare, typename TConsume>
+    CallSummary Call(
+        const OperationRef<TInput, TOutput>& operation, const std::vector<TWorkItem>& workItems, TPrepare prepareInput,
+        TConsume consumeResult, CallOptions options = {4, CallFailurePolicy::kStopPending}
+    ) const
+    {
+        if (!m_lazyCall) {
+            throw std::logic_error("宿主尚未装配惰性Call");
+        }
+        CallSummary summary;
+        summary.items.assign(workItems.size(), CallNotDispatched{});
+        const auto prepare = [&](std::size_t index) -> CallResult<execution_contract::ExecutionInvocation> {
+            if (!operation.encode || !operation.decode) {
+                return CallFailure{execution_contract::ExecutionCode::kInvalidArgument, "操作codec不完整", {}};
+            }
+            auto input = prepareInput(workItems[index]);
+            if (auto* failure = std::get_if<CallFailure>(&input)) {
+                return std::move(*failure);
+            }
+            auto encoded = operation.encode(std::get<TInput>(std::move(input)));
+            if (auto* failure = std::get_if<CallFailure>(&encoded)) {
+                return std::move(*failure);
+            }
+            execution_contract::ExecutionInvocation invocation;
+            invocation.target = operation.target;
+            invocation.request.operation = operation.operation;
+            invocation.request.input = std::get<execution_contract::ExecutionPayload>(std::move(encoded));
+            invocation.maxResultBytes = operation.maxResultBytes;
+            return invocation;
+        };
+        const auto consume = [&](std::size_t index, execution_contract::ExecutionOutcome& outcome) {
+            auto result = [&]() -> CallResult<CompletedCall<TOutput>> {
+                if (!outcome.IsSucceeded()) {
+                    return Failure(outcome);
+                }
+                const auto& actualReceipt = outcome.Receipt();
+                if (!actualReceipt) {
+                    return CallFailure{execution_contract::ExecutionCode::kInternal, "子结果缺少实际回执", {}};
+                }
+                try {
+                    auto decoded = operation.decode(std::move(outcome).TakeResult());
+                    if (auto* failure = std::get_if<CallFailure>(&decoded)) {
+                        return std::move(*failure);
+                    }
+                    return CompletedCall<TOutput>{std::get<TOutput>(std::move(decoded)), *actualReceipt};
+                } catch (const std::exception& error) {
+                    return CallFailure{
+                        execution_contract::ExecutionCode::kExecutionFailed,
+                        "结果解码异常：" + std::string(error.what()),
+                        {}
+                    };
+                }
+            }();
+            if (auto* failure = std::get_if<CallFailure>(&result)) {
+                summary.items[index] = *failure;
+            } else {
+                summary.items[index] = std::get<CompletedCall<TOutput>>(result).receipt;
+            }
+            try {
+                auto failure = consumeResult(index, std::move(result));
+                if (failure) {
+                    summary.items[index] = std::move(*failure);
+                }
+            } catch (const std::exception& error) {
+                summary.items[index] = CallFailure{
+                    execution_contract::ExecutionCode::kExecutionFailed,
+                    "结果消费异常：" + std::string(error.what()),
+                    {}
+                };
+            }
+            return std::holds_alternative<execution_contract::ExecutionReceipt>(summary.items[index]);
+        };
+        auto outcomes = m_lazyCall(workItems.size(), prepare, options, consume);
+        if (outcomes.size() != summary.items.size()) {
+            throw std::logic_error("惰性Call返回数量与工作项不一致");
+        }
+        for (std::size_t index = 0; index < outcomes.size(); ++index) {
+            if (std::holds_alternative<CallNotDispatched>(summary.items[index]) &&
+                outcomes[index].Code() != execution_contract::ExecutionCode::kNotDispatched) {
+                summary.items[index] = Failure(outcomes[index]);
+            }
+        }
+        return summary;
+    }
+
     /** @brief 复用单次调用的集合重载，结果保持输入顺序；options.maxInFlight 必须为正。 */
     std::vector<execution_contract::ExecutionOutcome> Call(
         std::vector<execution_contract::ExecutionInvocation> invocations, CallOptions options = {}
@@ -210,6 +323,7 @@ private:
         std::vector<execution_contract::ExecutionInvocation> invocations, CallOptions options, CallObserver observer
     ) const;
     CallPort m_call;
+    LazyCallPort m_lazyCall;
     std::function<bool()> m_stopRequested;
     std::function<void(WorkflowProgress)> m_progress;
 };

@@ -304,3 +304,17 @@ TaskService专项7/7，3.68秒。新回归包含Stop失败后的就绪/重启、
 独立ASan/UBSan构建覆盖错误传播、Platform生命周期、任务RPC及Workflow，4/4，3.42秒；
 保留LSan和既有BrpcLeak.supp。37个改动编译单元tidy首轮3处阻断，Client的optional访问和
 测试的空catch已修复并通过；Workflow剩余访问随④-A修复。未推送、部署或发布。
+
+### ④-A：惰性准备与结果消费
+
+新增类型化准备/消费重载，轻量工作项保持原索引，消费得到真实ExecutionReceipt；
+返回CallSummary不保留大结果。窗口覆盖准备至消费，逐项同时预留集合输入和实例输入，
+准备、编解码和消费在父activity内串行，准备/解码/物理校验首错采用StopPending。
+所有单次、完整列表和原始异构重载继续共用既有InvokeAsync；不建立逐项阻塞调用引擎。
+
+新增回归覆盖输入预留前后边界与回滚、乱序回执、CollectAll、物理校验首错、结果保留
+不累计已消费字节，以及父期限退出后晚回调不借用户栈。Debug Workflow及M1三拓扑4/4，
+2.18秒；独立ASan/UBSan相关4目标4/4，3.42秒，包含新惰性用例。
+当前改动手写文件format通过；Workflow最后一处optional访问通过具名借用表达事实，
+该单元tidy修复复验通过，Debug Workflow1/1另行0.33秒通过。
+④-B生产者DataRef和④-C流式最终发布继续实施。

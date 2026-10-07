@@ -6,9 +6,11 @@
 namespace dcp::plugin {
 
 WorkflowContext::WorkflowContext(
-    CallPort call, std::function<bool()> stopRequested, std::function<void(WorkflowProgress)> progress
+    CallPort call, std::function<bool()> stopRequested, std::function<void(WorkflowProgress)> progress,
+    LazyCallPort lazyCall
 )
     : m_call(std::move(call))
+    , m_lazyCall(std::move(lazyCall))
     , m_stopRequested(std::move(stopRequested))
     , m_progress(std::move(progress))
 {

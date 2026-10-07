@@ -97,6 +97,228 @@ std::future<ExecutionOutcome> Submit(
     return result;
 }
 
+dcp::plugin::OperationRef<int, int> IntegerOperation()
+{
+    dcp::plugin::OperationRef<int, int> operation;
+    operation.target = {"test.integer", "1.0.0", std::string(64, 'a')};
+    operation.operation = "double";
+    operation.encode = [](int value) -> dcp::plugin::CallResult<dcp::execution_contract::ExecutionPayload> {
+        return dcp::execution_contract::ExecutionPayload{
+            "test.integer", 1, dcp::execution_contract::PayloadEncoding::kJson, std::to_string(value)
+        };
+    };
+    operation.decode = [](dcp::execution_contract::ExecutionPayload payload) -> dcp::plugin::CallResult<int> {
+        return std::stoi(payload.data);
+    };
+    return operation;
+}
+
+TEST(WorkflowRuntimeTest, LazyCallStopsPreparationAtFirstConsumptionFailure)
+{
+    auto gate = std::make_shared<RuntimeActivity>(1);
+    std::vector<int> prepared;
+    std::vector<std::size_t> consumed;
+    std::size_t issued = 0;
+    const auto operation = IntegerOperation();
+    auto handler = std::make_unique<Workflow>([&](const ExecutionRequest&, const WorkflowContext& context) {
+        const std::vector<int> workItems{1, 2, 3, 4, 5, 6};
+        const auto summary = context.Call(
+            operation, workItems,
+            [&](int value) -> dcp::plugin::CallResult<int> {
+                EXPECT_EQ(gate->Active(), 1U);
+                prepared.push_back(value);
+                return value;
+            },
+            [&](std::size_t index, dcp::plugin::CallResult<dcp::plugin::CompletedCall<int>> result
+            ) -> std::optional<dcp::plugin::CallFailure> {
+                EXPECT_EQ(gate->Active(), 1U);
+                consumed.push_back(index);
+                if (index == 1) {
+                    return dcp::plugin::CallFailure{ExecutionCode::kExecutionFailed, "物理校验失败", {}};
+                }
+                EXPECT_TRUE(std::holds_alternative<dcp::plugin::CompletedCall<int>>(result));
+                return std::nullopt;
+            },
+            CallOptions{2, CallFailurePolicy::kStopPending}
+        );
+        EXPECT_EQ(prepared, (std::vector<int>{1, 2}));
+        EXPECT_EQ(consumed, (std::vector<std::size_t>{0, 1}));
+        EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallFailure>(summary.items[1]));
+        EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary.items[2]));
+        return ExecutionOutcome::Succeeded("完成");
+    });
+    WorkflowRuntime runtime(
+        std::move(handler),
+        [&](ExecutionInvocation invocation, ExecutionDone done) {
+            EXPECT_EQ(gate->Active(), 0U);
+            ++issued;
+            const int value = std::stoi(invocation.request.input.data);
+            done(ExecutionOutcome::Succeeded(
+                {"test.integer", 1, dcp::execution_contract::PayloadEncoding::kJson, std::to_string(value * 2)}, {},
+                dcp::execution_contract::ExecutionReceipt{operation.target, "double", "actual-instance"}
+            ));
+            return dcp::plugin::WorkflowCancellation{};
+        },
+        gate
+    );
+    EXPECT_TRUE(Submit(runtime, "lazy").get().IsSucceeded());
+    EXPECT_EQ(issued, 2U);
+}
+
+TEST(WorkflowRuntimeTest, LazyPreparationReservesBytesBeforeNextItemAndRollsBackFirstFailure)
+{
+    auto gate = std::make_shared<RuntimeActivity>(1);
+    auto admission = std::make_shared<dcp::plugin::RuntimeAdmission>(16, 8);
+    auto operation = IntegerOperation();
+    operation.encode = [](int) -> dcp::plugin::CallResult<dcp::execution_contract::ExecutionPayload> {
+        return dcp::execution_contract::ExecutionPayload{
+            "test.integer", 1, dcp::execution_contract::PayloadEncoding::kJson, "123"
+        };
+    };
+    std::size_t prepared = 0;
+    std::size_t dispatched = 0;
+    dcp::plugin::WorkflowRuntimeOptions options;
+    options.admission = admission;
+    auto handler = std::make_unique<Workflow>([&](const ExecutionRequest&, const WorkflowContext& context) {
+        const auto summary = context.Call(
+            operation, std::vector<int>{0, 1, 2, 3},
+            [&](int value) -> dcp::plugin::CallResult<int> {
+                EXPECT_EQ(admission->Snapshot().inputBytes, prepared * 3);
+                ++prepared;
+                return value;
+            },
+            [](std::size_t, dcp::plugin::CallResult<dcp::plugin::CompletedCall<int>>)
+                -> std::optional<dcp::plugin::CallFailure> { return std::nullopt; }
+        );
+        EXPECT_EQ(prepared, 3U);
+        EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary.items[0]));
+        EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallFailure>(summary.items[2]));
+        EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary.items[3]));
+        EXPECT_EQ(admission->Snapshot().inputBytes, 0U);
+        return ExecutionOutcome::Succeeded("rollback");
+    });
+    WorkflowRuntime runtime(
+        std::move(handler),
+        [&](ExecutionInvocation, ExecutionDone) {
+            ++dispatched;
+            return dcp::plugin::WorkflowCancellation{};
+        },
+        gate, options
+    );
+    auto result = Submit(runtime, "lazy");
+    ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+    EXPECT_TRUE(result.get().IsSucceeded());
+    EXPECT_EQ(dispatched, 0U);
+}
+
+TEST(WorkflowRuntimeTest, LazyCollectAllPreservesOutOfOrderReceiptsWithoutAccumulatingResultBytes)
+{
+    auto gate = std::make_shared<RuntimeActivity>(1);
+    const auto operation = IntegerOperation();
+    std::vector<std::pair<int, ExecutionDone>> pending;
+    std::size_t issued = 0;
+    dcp::plugin::WorkflowRuntimeOptions options;
+    options.maxBatchResultBytes = 2;
+    auto handler = std::make_unique<Workflow>([&](const ExecutionRequest&, const WorkflowContext& context) {
+        std::vector<int> values(6, 0);
+        const auto summary = context.Call(
+            operation, std::vector<int>{1, 2, 3, 4, 5, 6},
+            [](int value) -> dcp::plugin::CallResult<int> {
+                if (value == 3) {
+                    return dcp::plugin::CallFailure{ExecutionCode::kInvalidArgument, "准备拒绝", {}};
+                }
+                return value;
+            },
+            [&](std::size_t index, dcp::plugin::CallResult<dcp::plugin::CompletedCall<int>> result
+            ) -> std::optional<dcp::plugin::CallFailure> {
+                EXPECT_EQ(gate->Active(), 1U);
+                const auto& completed = std::get<dcp::plugin::CompletedCall<int>>(result);
+                EXPECT_EQ(completed.receipt.pluginInstanceId, "actual-" + std::to_string(index + 1));
+                values[index] = completed.value;
+                return std::nullopt;
+            },
+            {2, CallFailurePolicy::kCollectAll}
+        );
+        EXPECT_EQ(values, (std::vector<int>{1, 2, 0, 4, 5, 6}));
+        EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallFailure>(summary.items[2]));
+        EXPECT_TRUE(std::holds_alternative<dcp::execution_contract::ExecutionReceipt>(summary.items[5]));
+        return ExecutionOutcome::Succeeded("ordered");
+    });
+    WorkflowRuntime runtime(
+        std::move(handler),
+        [&](ExecutionInvocation invocation, ExecutionDone done) {
+            EXPECT_EQ(gate->Active(), 0U);
+            const auto value = std::stoi(invocation.request.input.data);
+            ++issued;
+            pending.emplace_back(value, std::move(done));
+            if (pending.size() == 2 || value == 4) {
+                while (!pending.empty()) {
+                    auto item = std::move(pending.back());
+                    pending.pop_back();
+                    item.second(ExecutionOutcome::Succeeded(
+                        {"test.integer", 1, dcp::execution_contract::PayloadEncoding::kJson, std::to_string(item.first)
+                        },
+                        {},
+                        dcp::execution_contract::ExecutionReceipt{
+                            operation.target, "double", "actual-" + std::to_string(item.first)
+                        }
+                    ));
+                }
+            }
+            return dcp::plugin::WorkflowCancellation{};
+        },
+        gate, options
+    );
+    auto result = Submit(runtime, "lazy");
+    ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+    EXPECT_TRUE(result.get().IsSucceeded());
+    EXPECT_EQ(issued, 5U);
+}
+
+TEST(WorkflowRuntimeTest, LazyCallTerminationDoesNotLendStackCallbacksToLateReply)
+{
+    auto gate = std::make_shared<RuntimeActivity>(1);
+    auto callback = std::make_shared<std::promise<ExecutionDone>>();
+    auto pending = callback->get_future();
+    std::atomic<int> consumed{0};
+    std::atomic<int> cancelled{0};
+    auto handler = std::make_unique<Workflow>([&](const ExecutionRequest&, const WorkflowContext& context) {
+        const auto operation = IntegerOperation();
+        const std::vector<int> stackItems{1, 2};
+        context.Call(
+            operation, stackItems, [](int value) -> dcp::plugin::CallResult<int> { return value; },
+            [&](std::size_t,
+                dcp::plugin::CallResult<dcp::plugin::CompletedCall<int>>) -> std::optional<dcp::plugin::CallFailure> {
+                ++consumed;
+                return std::nullopt;
+            },
+            {1, CallFailurePolicy::kStopPending}
+        );
+        return ExecutionOutcome::Succeeded("unexpected");
+    });
+    WorkflowRuntime runtime(
+        std::move(handler),
+        [callback, &cancelled](ExecutionInvocation, ExecutionDone done) {
+            callback->set_value(std::move(done));
+            return dcp::plugin::WorkflowCancellation{[&cancelled] { ++cancelled; }};
+        },
+        gate
+    );
+    auto budget = Budget();
+    budget.deadline = std::chrono::steady_clock::now() + 50ms;
+    auto result = Submit(runtime, "lazy", budget);
+    ASSERT_EQ(pending.wait_for(2s), std::future_status::ready);
+    auto late = pending.get();
+    ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+    EXPECT_EQ(result.get().Code(), ExecutionCode::kTimeout);
+    EXPECT_EQ(cancelled.load(), 1);
+    late(ExecutionOutcome::Succeeded("late"));
+    late = {};
+    runtime.RequestStop();
+    EXPECT_TRUE(runtime.WaitStopped());
+    EXPECT_EQ(consumed.load(), 0);
+}
+
 TEST(WorkflowRuntimeTest, NestedSameInstanceWithOneActivity)
 {
     auto gate = std::make_shared<RuntimeActivity>(1);
