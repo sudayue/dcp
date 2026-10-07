@@ -13,7 +13,7 @@
 
 #include "Identity/Uuid.h"
 #include "PortUtils.h"
-#include "node/App/PlatformApp.h"
+#include "app/PlatformApp.h"
 #include "plugin/App/PluginHostApp.h"
 
 namespace dcp {

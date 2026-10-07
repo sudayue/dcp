@@ -18,8 +18,8 @@
 #include <unistd.h>
 
 #include "../../support/ExecutionFixture.h"
-#include "Runtime/RuntimeDb.h"
-#include "Worker/WorkerService.h"
+#include "runtime/node/WorkerService.h"
+#include "runtime/projection/RuntimeDb.h"
 
 namespace dcp {
 namespace {

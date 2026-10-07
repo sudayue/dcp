@@ -8,7 +8,7 @@
 
 #include <gtest/gtest.h>
 
-#include "Plugin/PluginCatalog.h"
+#include "core/execution/PluginCatalog.h"
 
 namespace dcp {
 namespace {

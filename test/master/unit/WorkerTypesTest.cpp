@@ -5,8 +5,8 @@
 
 #include <gtest/gtest.h>
 
-#include "Job/JobTypes.h"
-#include "Worker/WorkerTypes.h"
+#include "core/job/JobTypes.h"
+#include "core/node/WorkerTypes.h"
 
 namespace {
 

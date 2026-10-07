@@ -136,7 +136,7 @@ dcp_add_gtest(dcp_model_process_test
     SOURCES integration/ModelProcessTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/platform ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/test/common/integration ${PROJECT_SOURCE_DIR}/src/platform/worker
-    LIBS dcp_master_app dcp_master_rpc dcp_master_runtime dcp_worker_app dcp_model_adapter dcp_worker_rpc dcp_worker_runtime dcp::execution_rpc_codec dcp_protocol_plugin_v3 dcp::brpc
+    LIBS dcp_master_app dcp_platform_rpc dcp_platform_runtime dcp_worker_app dcp_model_adapter dcp_platform_rpc dcp_platform_runtime dcp::execution_rpc_codec dcp_protocol_plugin_v3 dcp::brpc
          SQLite::SQLite3 dcp::identity dcp::httplib nlohmann_json::nlohmann_json pthread)
 add_dependencies(dcp_model_process_test dcp_model dcp_test_algo)
 target_compile_definitions(dcp_model_process_test PRIVATE

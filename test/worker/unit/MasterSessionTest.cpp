@@ -20,11 +20,11 @@
 #include <gtest/gtest.h>
 
 #include "Identity/Uuid.h"
-#include "Master/MasterSession.h"
-#include "Plugin/PluginClient.h"
-#include "Plugin/PluginDirectory.h"
-#include "Plugin/PluginService.h"
 #include "master_control_v3.pb.h"
+#include "rpc/node/MasterSession.h"
+#include "rpc/plugin/PluginClient.h"
+#include "runtime/execution/PluginDirectory.h"
+#include "runtime/execution/PluginService.h"
 
 namespace dcp {
 namespace {

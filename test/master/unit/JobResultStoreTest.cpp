@@ -15,7 +15,7 @@
 #include <unistd.h>
 
 #include "Identity/Uuid.h"
-#include "Job/JobResultStore.h"
+#include "runtime/job/JobResultStore.h"
 
 namespace dcp {
 namespace {

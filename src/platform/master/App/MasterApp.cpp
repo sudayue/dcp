@@ -16,16 +16,16 @@
 #include <brpc/server.h>
 #include <unistd.h>
 
-#include "Http/HttpGateway.h"
-#include "Http/HttpServer.h"
-#include "Job/JobRegistry.h"
-#include "Job/JobService.h"
 #include "Log/Log.h"
-#include "Runtime/RuntimeDb.h"
-#include "Worker/MasterControlRpc.h"
-#include "Worker/WorkerClient.h"
-#include "Worker/WorkerProbeClient.h"
-#include "Worker/WorkerService.h"
+#include "rpc/http/HttpGateway.h"
+#include "rpc/http/HttpServer.h"
+#include "rpc/node/MasterControlRpc.h"
+#include "rpc/node/WorkerClient.h"
+#include "rpc/node/WorkerProbeClient.h"
+#include "runtime/job/JobRegistry.h"
+#include "runtime/job/JobService.h"
+#include "runtime/node/WorkerService.h"
+#include "runtime/projection/RuntimeDb.h"
 
 namespace dcp {
 struct MasterApp::Impl

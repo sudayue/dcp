@@ -25,8 +25,8 @@
 #include <unistd.h>
 
 #include "../../support/ExecutionFixture.h"
-#include "Runtime/RuntimeDb.h"
-#include "Worker/WorkerDirectory.h"
+#include "core/node/WorkerDirectory.h"
+#include "runtime/projection/RuntimeDb.h"
 
 namespace dcp {
 namespace {

@@ -19,8 +19,8 @@
 #include <gtest/gtest.h>
 #include <httplib.h>
 
-#include "Http/HttpServer.h"
 #include "PortUtils.h"
+#include "rpc/http/HttpServer.h"
 
 namespace {
 

@@ -13,13 +13,14 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-MASTER = {"dcp_master", *(f"dcp_master_{layer}" for layer in ("core", "runtime", "rpc", "app"))}
-WORKER = {"dcp_worker", *(f"dcp_worker_{layer}" for layer in ("core", "runtime", "rpc", "app"))}
+# 迁移期旧应用不再拥有组件库；正式库统一按 Platform 分层检查。
+MASTER = {"dcp_master", "dcp_master_app"}
+WORKER = {"dcp_worker", "dcp_worker_app"}
 PLUGIN = {"dcp_acoustic_tl", "dcp_acoustic_tl_executor", "dcp_model", *(f"dcp_plugin_{layer}" for layer in ("runtime", "rpc", "app"))}
 SDK = {"dcp_acoustic_sdk", "dcp_acoustic_sdk_internal"}
 GENERIC_PLUGIN = {"dcp_plugin_runtime", "dcp_plugin_rpc", "dcp_plugin_app"}
-PLATFORM = {"dcp_platform", "dcp_platform_app", "dcp_platform_core"}
-CORES = {"dcp_master_core", "dcp_worker_core", "dcp_platform_core"}
+PLATFORM = {"dcp_platform", *(f"dcp_platform_{layer}" for layer in ("core", "runtime", "rpc", "app"))}
+CORES = {"dcp_platform_core"}
 CORE_TESTS = {"dcp_master_core_test", "dcp_worker_core_test", "dcp_platform_task_tree_test"}
 PURE_ACOUSTIC = {"dcp_acoustic_contract", "dcp_acoustic_contract_test",
                  "dcp_acoustic_calculation_plan_test", "dcp_acoustic_field_composition_test"}
@@ -91,7 +92,7 @@ def is_module_link(target, module):
 
 def is_acoustic_io(target):
     """数值层禁止的文件、传输和准备依赖，覆盖别名、Conan 和直接库路径。"""
-    return (is_rpc(target) or target in MASTER | WORKER | GENERIC_PLUGIN
+    return (is_rpc(target) or target in MASTER | WORKER | PLATFORM | GENERIC_PLUGIN
             or any(is_module_link(target, module) for module in ("environment", "acoustic_codec", "acoustic_preparation", "acoustic_sdk"))
             or re.search(r"(netcdf|hdf5|httplib|http_client|curl|openssl|asio)", target, re.IGNORECASE) is not None)
 
@@ -126,7 +127,7 @@ def forbidden(source, target):
     if source in PLATFORM and target in {"dcp_master_app", "dcp_worker_app", "dcp_standalone_core", "dcp_standalone"}:
         return True
     if source in CORES | CORE_TESTS:
-        if is_rpc(target) or target.endswith(("_runtime", "_rpc", "_app")):
+        if is_rpc(target) or is_sqlite(target) or target.endswith(("_runtime", "_rpc", "_app")):
             return True
         if source in CORES and target.endswith("_test"):
             return True
@@ -134,7 +135,7 @@ def forbidden(source, target):
     if source in MASTER:
         return target in WORKER
     if source in WORKER:
-        return target in MASTER or is_sqlite(target)
+        return target in MASTER
     if source in PLUGIN:
         return target in MASTER | WORKER | PLATFORM
     return False

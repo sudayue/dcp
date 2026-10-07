@@ -14,7 +14,7 @@
 #include <gtest/gtest.h>
 
 #include "../../support/ExecutionFixture.h"
-#include "Plugin/PluginDirectory.h"
+#include "runtime/execution/PluginDirectory.h"
 
 namespace dcp {
 namespace {

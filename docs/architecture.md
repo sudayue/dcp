@@ -17,11 +17,14 @@
 
 ### 4.0 功能迁移的当前实现
 
-新增 `dcp_platform`（`src/platform/node`），支持 combined/control/execution 三种角色。
+`dcp_platform`（`src/platform/app`）支持 combined/control/execution 三种角色。
 组合根直接装配 Job、节点目录、插件目录、TaskService 和 RPC/HTTP 适配器，
 不链接 MasterApp、WorkerApp 或 StandaloneApp。combined 的根任务通过本地 TaskService
 派发；分离角色仍通过节点 RPC 派发。两种形式、启动回滚和重启实例身份有实际集成测试。
 当前新入口仍承接 HTTP v2/RPC v3 计算合同，旧安装组件尚未切换。
+
+正式组件已迁入 `core/runtime/rpc/app`，仅由 `dcp_platform_core/runtime/rpc/app` 编译。
+旧 MasterApp/WorkerApp/StandaloneApp 在调用者迁移期复用这些组件；它们不再拥有独立组件库。
 
 v4 值合同和 codec 独立生成，明确 Compute/Workflow、Public/Internal、完整发布与实例
 启用子集。TaskTree 维护一个根请求的冻结发布、完整作用域绑定、期限、深度和总任务上限；
@@ -57,8 +60,11 @@ Standalone = 同进程 MasterApp + WorkerApp，组件之间仍走 localhost RPC
 | 位置 | 职责 |
 |---|---|
 | src/platform/common | 值合同、配置、日志、身份、网络及统一 Proto 生成 |
-| src/platform/master | Master 领域、运行时、RPC/HTTP 和装配 |
-| src/platform/worker | Worker 领域、运行时、RPC 和装配 |
+| src/platform/core | Job、任务树、节点和执行目录的纯值状态 |
+| src/platform/runtime | 作业、节点、插件目录、转发与投影的同步和生命周期 |
+| src/platform/rpc | HTTP、节点、插件和任务协议适配 |
+| src/platform/app | 唯一 Platform 组合根 |
+| src/platform/master、worker | 尚未迁移的旧 App/配置消费者；不拥有正式组件 |
 | src/platform/plugin | 通用 PluginExecutor、Runtime、注册/RPC、身份与 PluginHostApp |
 | src/platform/standalone | 正式组件组合 |
 | src/plugins/External/Model | 外部包校验、库生命周期、业务 ABI 适配及 dcp_model 入口 |

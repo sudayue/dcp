@@ -34,11 +34,11 @@
 #include <memory>
 #include <string>
 
-#include "Http/HttpServer.h"
-#include "Job/JobOptions.h"
-#include "Job/JobResultStore.h"
-#include "Runtime/RuntimeDbOptions.h"
-#include "Worker/WorkerOptions.h"
+#include "rpc/http/HttpServer.h"
+#include "runtime/job/JobOptions.h"
+#include "runtime/job/JobResultStore.h"
+#include "runtime/node/WorkerOptions.h"
+#include "runtime/projection/RuntimeDbOptions.h"
 
 namespace dcp {
 

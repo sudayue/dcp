@@ -34,15 +34,15 @@
 
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
-#include "Master/MasterSession.h"
 #include "Net/Endpoint.h"
-#include "Plugin/PluginClient.h"
-#include "Plugin/PluginDirectory.h"
-#include "Plugin/PluginRegistrationRpc.h"
-#include "Plugin/PluginService.h"
-#include "Task/TaskService.h"
-#include "Task/WorkerExecutionRpc.h"
 #include "plugin/PluginConstants.h"
+#include "rpc/node/MasterSession.h"
+#include "rpc/plugin/PluginClient.h"
+#include "rpc/plugin/PluginRegistrationRpc.h"
+#include "rpc/task/WorkerExecutionRpc.h"
+#include "runtime/execution/PluginDirectory.h"
+#include "runtime/execution/PluginService.h"
+#include "runtime/task/TaskService.h"
 
 namespace dcp {
 struct WorkerApp::Impl

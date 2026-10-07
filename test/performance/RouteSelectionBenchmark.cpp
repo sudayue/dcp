@@ -15,7 +15,7 @@
 #include <spdlog/spdlog.h>
 
 #include "../support/ExecutionFixture.h"
-#include "Plugin/PluginDirectory.h"
+#include "runtime/execution/PluginDirectory.h"
 
 namespace {
 

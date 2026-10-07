@@ -11,14 +11,14 @@
 #include "../../support/AsyncExecution.h"
 #include "../../support/ExecutionFixture.h"
 #include "Identity/Uuid.h"
-#include "Plugin/PluginClient.h"
-#include "Plugin/PluginDirectory.h"
-#include "Plugin/PluginService.h"
-#include "Task/TaskService.h"
-#include "Task/WorkerExecutionRpc.h"
-#include "Worker/WorkerClient.h"
 #include "plugin/Rpc/PluginRuntimeRpc.h"
 #include "plugin/Runtime/PluginRuntime.h"
+#include "rpc/node/WorkerClient.h"
+#include "rpc/plugin/PluginClient.h"
+#include "rpc/task/WorkerExecutionRpc.h"
+#include "runtime/execution/PluginDirectory.h"
+#include "runtime/execution/PluginService.h"
+#include "runtime/task/TaskService.h"
 
 namespace dcp {
 namespace {

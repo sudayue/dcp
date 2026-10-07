@@ -1,0 +1,143 @@
+#include "WorkerExecutionRpc.h"
+
+#include <chrono>
+#include <exception>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <utility>
+
+#include <brpc/closure_guard.h>
+
+#include "Identity/Uuid.h"
+#include "common/Protocol/ExecutionV3Codec.h"
+#include "runtime/task/TaskService.h"
+
+namespace dcp {
+namespace {
+using execution_contract::ExecutionCode;
+using execution_contract::ExecutionOutcome;
+
+struct Reply
+{
+    ~Reply() { brpc::ClosureGuard guard(done); }
+
+    void Complete(ExecutionOutcome outcome)
+    {
+        google::protobuf::Closure* completion = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            completion = std::exchange(done, nullptr);
+        }
+        if (!completion) {
+            return;
+        }
+        brpc::ClosureGuard guard(completion);
+        try {
+            if (outcome.IsSucceeded() && !outcome.Receipt()) {
+                outcome = ExecutionOutcome::Failed(
+                    ExecutionCode::kInternal, "成功响应缺少实际插件回执", {}, std::nullopt, true
+                );
+            }
+            const auto& result = outcome.Result();
+            const PayloadSchema schema{result.schemaId, result.schemaVersion, result.encoding};
+            protocol::WriteOutcome(requestId, selection, schema, {}, std::move(outcome), response);
+        } catch (...) {
+            controller->SetFailed("无法写入 Worker 执行响应");
+        }
+    }
+
+    std::mutex mutex;
+    google::protobuf::RpcController* controller = nullptr;
+    execution::v3::ExecuteResponse* response = nullptr;
+    google::protobuf::Closure* done = nullptr;
+    std::string requestId;
+    PluginSelection selection;
+};
+
+void Fail(
+    std::string_view requestId, ExecutionCode code, const std::string& message, execution::v3::ExecuteResponse* response
+)
+{
+    protocol::WriteOutcome(requestId, {}, {}, {}, ExecutionOutcome::Failed(code, message), response);
+}
+}  // namespace
+
+WorkerExecutionRpc::WorkerExecutionRpc(TaskService& tasks, std::string workerInstanceId, std::size_t maxInputBytes)
+    : m_tasks(tasks)
+    , m_workerInstanceId(std::move(workerInstanceId))
+    , m_capacity(static_cast<std::uint32_t>(tasks.MaxTaskCount()))
+    , m_maxInputBytes(maxInputBytes)
+{
+    if (!IsValidUuid(m_workerInstanceId) || tasks.MaxTaskCount() > std::numeric_limits<std::uint32_t>::max() ||
+        maxInputBytes == 0 || maxInputBytes > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw std::invalid_argument("Worker 实例、计算容量或输入字节上限无效");
+    }
+}
+
+void WorkerExecutionRpc::SetReady(bool ready) noexcept
+{
+    m_ready.store(ready, std::memory_order_release);
+}
+
+void WorkerExecutionRpc::WorkerProbe(
+    google::protobuf::RpcController* controller, const worker::v3::WorkerProbeRequest* request,
+    worker::v3::WorkerProbeResponse* response, google::protobuf::Closure* done
+)
+{
+    brpc::ClosureGuard guard(done);
+    if (request->protocol_version() != protocol::kExecutionProtocolVersion) {
+        controller->SetFailed("Worker 探测协议版本不受支持");
+        return;
+    }
+    response->set_instance_id(m_workerInstanceId);
+    response->set_capacity(m_capacity);
+    response->set_protocol_version(protocol::kExecutionProtocolVersion);
+}
+
+void WorkerExecutionRpc::Execute(
+    google::protobuf::RpcController* controller, const execution::v3::ExecuteRequest* request,
+    execution::v3::ExecuteResponse* response, google::protobuf::Closure* done
+)
+{
+    const auto arrival = worker::TimePoint::clock::now();
+    brpc::ClosureGuard guard(done);
+    std::string error;
+    auto invocation = protocol::ReadInvocation(*request, m_maxInputBytes, error);
+    if (!invocation) {
+        Fail(request->request_id(), ExecutionCode::kInvalidArgument, error, response);
+        return;
+    }
+    if (request->expected_instance_id() != m_workerInstanceId) {
+        Fail(request->request_id(), ExecutionCode::kInstanceMismatch, "Worker 执行实例失配", response);
+        return;
+    }
+    if (!m_ready.load(std::memory_order_acquire)) {
+        Fail(request->request_id(), ExecutionCode::kUnavailable, "Worker 尚未就绪", response);
+        return;
+    }
+    std::shared_ptr<Reply> reply;
+    bool ownsCompletion = false;
+    try {
+        reply = std::make_shared<Reply>();
+        reply->requestId = invocation->request.requestId;
+        reply->selection = execution_contract::MakePluginSelection(*invocation);
+        reply->controller = controller;
+        reply->response = response;
+        reply->done = guard.release();
+        ownsCompletion = true;
+        const auto deadline = arrival + std::chrono::milliseconds(invocation->remainingTimeoutMs);
+        m_tasks.ExecuteAsync(std::move(*invocation), deadline, [reply](ExecutionOutcome outcome) {
+            reply->Complete(std::move(outcome));
+        });
+    } catch (const std::exception& error) {
+        const auto message = "无法发起 Worker 执行：" + std::string(error.what());
+        if (ownsCompletion) {
+            reply->Complete(ExecutionOutcome::Failed(ExecutionCode::kInternal, message));
+        } else {
+            Fail(request->request_id(), ExecutionCode::kInternal, message, response);
+        }
+    }
+}
+}  // namespace dcp

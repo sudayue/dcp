@@ -17,14 +17,14 @@
 #include <gtest/gtest.h>
 
 #include "Identity/Uuid.h"
-#include "Plugin/PluginClient.h"
-#include "Plugin/PluginRegistrationRpc.h"
 #include "PortUtils.h"
-#include "Task/TaskService.h"
-#include "Task/WorkerExecutionRpc.h"
 #include "common/Protocol/ExecutionV3Codec.h"
 #include "plugin/App/PluginHostApp.h"
 #include "plugin/Rpc/PluginRegistrationClient.h"
+#include "rpc/plugin/PluginClient.h"
+#include "rpc/plugin/PluginRegistrationRpc.h"
+#include "rpc/task/WorkerExecutionRpc.h"
+#include "runtime/task/TaskService.h"
 
 namespace dcp {
 namespace {

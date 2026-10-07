@@ -37,9 +37,9 @@
 #include <string>
 #include <vector>
 
-#include "Master/MasterSessionOptions.h"
-#include "Task/TaskTypes.h"
+#include "core/task/TaskTypes.h"
 #include "plugin/PluginConstants.h"
+#include "rpc/node/MasterSessionOptions.h"
 
 namespace dcp {
 

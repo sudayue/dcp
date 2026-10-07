@@ -17,8 +17,8 @@
 #include <unistd.h>
 
 #include "Identity/Uuid.h"
-#include "Job/JobRegistry.h"
 #include "JobTestSupport.h"
+#include "runtime/job/JobRegistry.h"
 
 namespace {
 enum class SlowOperation

@@ -12,7 +12,7 @@
 #include <gtest/gtest.h>
 
 #include "../../support/PluginTestServer.h"
-#include "Plugin/PluginClient.h"
+#include "rpc/plugin/PluginClient.h"
 
 namespace dcp {
 namespace {

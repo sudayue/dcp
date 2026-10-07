@@ -15,10 +15,10 @@
 #include <gtest/gtest.h>
 
 #include "Identity/Uuid.h"
-#include "Job/JobService.h"
 #include "JobTestSupport.h"
-#include "Runtime/RuntimeDb.h"
-#include "Worker/WorkerService.h"
+#include "runtime/job/JobService.h"
+#include "runtime/node/WorkerService.h"
+#include "runtime/projection/RuntimeDb.h"
 
 namespace dcp {
 namespace {

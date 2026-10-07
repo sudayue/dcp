@@ -19,12 +19,12 @@
 
 #include "../../support/AsyncExecution.h"
 #include "../../support/ExecutionFixture.h"
-#include "Plugin/PluginClient.h"
-#include "Plugin/PluginDirectory.h"
-#include "Plugin/PluginService.h"
-#include "Task/TaskService.h"
 #include "common/Protocol/ExecutionV3Codec.h"
 #include "plugin_runtime_v3.pb.h"
+#include "rpc/plugin/PluginClient.h"
+#include "runtime/execution/PluginDirectory.h"
+#include "runtime/execution/PluginService.h"
+#include "runtime/task/TaskService.h"
 
 namespace dcp {
 namespace {

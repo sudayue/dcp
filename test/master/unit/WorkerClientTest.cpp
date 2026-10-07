@@ -12,7 +12,7 @@
 #include <gtest/gtest.h>
 
 #include "../../support/WorkerTaskTestServer.h"
-#include "Worker/WorkerClient.h"
+#include "rpc/node/WorkerClient.h"
 
 namespace dcp {
 

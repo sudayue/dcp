@@ -8,7 +8,7 @@
 
 #include <gtest/gtest.h>
 
-#include "Worker/WorkerDirectory.h"
+#include "core/node/WorkerDirectory.h"
 
 namespace dcp {
 namespace {

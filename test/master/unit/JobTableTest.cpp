@@ -5,8 +5,8 @@
 
 #include <gtest/gtest.h>
 
-#include "Job/JobTable.h"
 #include "JobTestSupport.h"
+#include "core/job/JobTable.h"
 
 namespace dcp {
 namespace {

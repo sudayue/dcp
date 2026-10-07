@@ -8,11 +8,11 @@
 #include <unistd.h>
 
 #include "Identity/Uuid.h"
-#include "Runtime/RuntimeDb.h"
-#include "Worker/MasterControlRpc.h"
-#include "Worker/WorkerProbeClient.h"
-#include "Worker/WorkerService.h"
 #include "common/Protocol/ExecutionV3Codec.h"
+#include "rpc/node/MasterControlRpc.h"
+#include "rpc/node/WorkerProbeClient.h"
+#include "runtime/node/WorkerService.h"
+#include "runtime/projection/RuntimeDb.h"
 #include "worker_execution_v3.pb.h"
 
 namespace dcp {

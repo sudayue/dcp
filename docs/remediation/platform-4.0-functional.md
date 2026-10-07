@@ -41,6 +41,16 @@ Call 集合重载复用单次异步调用，不引入批量 RPC，不允许多�
 开始实施时已确认 WSL Linux 可运行，未修改已有 AGENTS.md、docs/README.md、数据与审查文件。
 测试结果在对应阶段实际执行后追加；历史检查结果不作为本次实现的完成证据。
 
+### ①-A 正式组件归属迁移（2026-10-07）
+
+64 个组件及组合根文件按执行计划迁入 core/runtime/rpc/app；实现只由统一的
+dcp_platform_core/runtime/rpc/app 编译。所有涉及的 include 和 CMake 消费者同步迁移。
+旧 App 与旧程序暂供尚未迁移的消费者使用，不把此中间态作为①完成或最终产物。
+
+- Debug 正式产物编译通过。
+- `./scripts/run_tests.sh debug --suite platform --suite master --suite worker --xml`：33/33 通过。
+- 核心依然不链接 RPC、线程及 SQLite；插件库不能链接平台实现，守卫同步切换到实际新目标。
+
 ### 已形成的可验证行为
 
 - `PlatformApp` 直接组装正式控制/执行组件，combined 根计算通过本地 TaskService 派发；
