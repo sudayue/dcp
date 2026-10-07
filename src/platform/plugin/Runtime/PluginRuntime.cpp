@@ -76,7 +76,7 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
         Run(ExecutionRequest request, PluginExecutionBudget budget, ExecutionDone done)
             : m_request(std::move(request))
             , m_done(std::move(done))
-            , m_budget(budget)
+            , m_budget(std::move(budget))
         {
         }
         const ExecutionRequest& Request() const { return m_request; }
@@ -86,6 +86,8 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
         bool IsDrained() const { return m_executionReturned && !m_callbackPending; }
         bool IsExecuting() const { return m_executing; }
         bool IsTimedOut() const { return m_timedOut; }
+        bool HasActivity() const { return m_hasActivity; }
+        void MarkActivityAcquired() { m_hasActivity = true; }
         Clock::time_point WatchdogDeadline() const { return m_watchdogDeadline; }
         void BeginExecution(Clock::time_point now, std::chrono::milliseconds timeout)
         {
@@ -143,6 +145,7 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
         bool m_timedOut = false;
         bool m_executionReturned = false;
         bool m_callbackPending = false;
+        bool m_hasActivity = false;
         std::optional<ExecutionOutcome> m_notification;
     };
 
@@ -159,6 +162,9 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
             options.shutdownTimeout.count() <= 0 || options.shutdownTimeout.count() > kMaxTimeoutMs ||
             !options.shutdown) {
             throw std::invalid_argument("Runtime 的看门狗或停止期限超出支持范围，或缺少停止通知对象");
+        }
+        if (!options.activity) {
+            options.activity = std::make_shared<RuntimeActivity>(options.maxRunning);
         }
     }
 
@@ -222,7 +228,7 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
                 return;
             }
             budget.maxResultBytes = std::min(options.maxResultBytes, budget.maxResultBytes);
-            run = std::make_shared<Run>(std::move(request), budget, std::move(done));
+            run = std::make_shared<Run>(std::move(request), std::move(budget), std::move(done));
             bool launch = false;
             bool accepted = false;
             {
@@ -291,25 +297,33 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
 
     ExecutionOutcome Execute(const std::shared_ptr<Run>& run)
     {
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            if (state != PluginRuntimeState::kRunning || !run->HasCompletion()) {
-                return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "执行启动前 Runtime 已停止接纳");
-            }
-            const auto now = Clock::now();
-            if (run->EvaluateDeadline(now) != Run::DeadlineState::kAvailable) {
-                return CallExpired(false);
-            }
-            run->BeginExecution(now, options.executionTimeout);
-            condition.notify_all();
-        }
         try {
+            const auto stopRequested = [shutdown = options.shutdown, budget = run->Budget()] {
+                return Clock::now() >= budget.deadline || shutdown->Deadline() != Clock::time_point::max() ||
+                       (budget.stopRequested && budget.stopRequested());
+            };
+            if (!options.activity->Enter(stopRequested)) {
+                return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "取得执行容量前调用已停止或过期");
+            }
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                run->MarkActivityAcquired();
+                if (state != PluginRuntimeState::kRunning || !run->HasCompletion()) {
+                    return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "执行启动前 Runtime 已停止接纳");
+                }
+                const auto now = Clock::now();
+                if (run->EvaluateDeadline(now) != Run::DeadlineState::kAvailable) {
+                    return CallExpired(false);
+                }
+                run->BeginExecution(now, options.executionTimeout);
+                condition.notify_all();
+            }
             PluginExecutionContext context;
             context.deadline = std::min(run->Budget().deadline, run->WatchdogDeadline());
             context.maxResultBytes = run->Budget().maxResultBytes;
             context.allowedThreads = options.allowedThreads;
-            context.stopRequested = [shutdown = options.shutdown, deadline = context.deadline] {
-                return Clock::now() >= deadline || shutdown->Deadline() != Clock::time_point::max();
+            context.stopRequested = [stopRequested, deadline = context.deadline] {
+                return Clock::now() >= deadline || stopRequested();
             };
             auto result = executor->Execute(run->Request(), context);
             if (result.IsSucceeded() && result.ResultData().size() > run->Budget().maxResultBytes) {
@@ -319,10 +333,10 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
             return BoundResult(std::move(result), run->Budget().maxResultBytes);
         } catch (const std::exception& error) {
             return ExecutionOutcome::Failed(
-                ExecutionCode::kExecutionFailed, "执行器异常：" + std::string(error.what())
+                ExecutionCode::kExecutionFailed, "执行过程异常：" + std::string(error.what())
             );
         } catch (...) {
-            return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "执行器发生未知异常");
+            return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "执行过程发生未知异常");
         }
     }
 
@@ -377,6 +391,9 @@ struct PluginRuntime::Impl : std::enable_shared_from_this<Impl>
             return nullptr;
         }
         running.erase(found);
+        if (run->HasActivity()) {
+            options.activity->Leave();
+        }
         std::shared_ptr<Run> next;
         if (state == PluginRuntimeState::kRunning && !pending.empty()) {
             next = pending.front();
@@ -617,7 +634,7 @@ void PluginRuntime::CalculateAsync(ExecutionRequest request, execution_contract:
     const auto impl = m_impl;
     PluginExecutionBudget budget;
     budget.maxResultBytes = impl->options.maxResultBytes;
-    impl->CalculateAsync(std::move(request), budget, std::move(done));
+    impl->CalculateAsync(std::move(request), std::move(budget), std::move(done));
 }
 
 void PluginRuntime::CalculateAsync(
@@ -625,7 +642,7 @@ void PluginRuntime::CalculateAsync(
 )
 {
     const auto impl = m_impl;
-    impl->CalculateAsync(std::move(request), budget, std::move(done));
+    impl->CalculateAsync(std::move(request), std::move(budget), std::move(done));
 }
 
 void PluginRuntime::Stop()

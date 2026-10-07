@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -104,6 +105,53 @@ std::future<ExecutionOutcome> StartCalculate(PluginRuntime& runtime, std::string
 ExecutionOutcome Calculate(PluginRuntime& runtime, std::string data)
 {
     return StartCalculate(runtime, std::move(data)).get();
+}
+
+TEST(PluginRuntimeDeathTest, ThrowingStopQueryReturnsFailureWithoutTerminatingOrLeakingActivity)
+{
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    ASSERT_EXIT(
+        {
+            auto gate = std::make_shared<RuntimeActivity>(1);
+            auto options = MakeOptions(1, 1, std::chrono::milliseconds::zero());
+            options.activity = gate;
+            auto executor = std::make_unique<FakeExecutor>();
+            auto* observer = executor.get();
+            PluginRuntime runtime(std::move(executor), options);
+            std::atomic<int> completions{0};
+            for (const bool standardError : {true, false}) {
+                auto promise = std::make_shared<std::promise<ExecutionOutcome>>();
+                auto result = promise->get_future();
+                PluginExecutionBudget budget;
+                budget.stopRequested = [standardError]() -> bool {
+                    if (standardError) {
+                        throw std::runtime_error("停止查询异常");
+                    }
+                    throw 17;
+                };
+                runtime.CalculateAsync(
+                    test::MakePluginRequest("{}"), budget,
+                    [promise, &completions](ExecutionOutcome outcome) {
+                        ++completions;
+                        promise->set_value(std::move(outcome));
+                    }
+                );
+                if (result.wait_for(std::chrono::seconds(2)) != std::future_status::ready ||
+                    result.get().Code() != ExecutionCode::kExecutionFailed) {
+                    std::_Exit(11);
+                }
+            }
+            if (!Calculate(runtime, "{}").IsSucceeded() || observer->calls != 1 || completions != 2) {
+                std::_Exit(12);
+            }
+            runtime.Stop();
+            if (gate->Active() != 0 || runtime.Snapshot().running != 0 || runtime.Snapshot().queued != 0) {
+                std::_Exit(13);
+            }
+            std::_Exit(0);
+        },
+        ::testing::ExitedWithCode(0), ""
+    );
 }
 
 TEST(PluginRuntimeTest, ExecutesValidJsonObject)

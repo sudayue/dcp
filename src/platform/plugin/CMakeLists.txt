@@ -18,9 +18,12 @@ target_link_libraries(dcp_plugin_identity_resolver
         SQLite::SQLite3
 )
 
-add_library(dcp_plugin_runtime STATIC Runtime/PluginRuntime.cpp Runtime/RegistrationSession.cpp)
+add_library(dcp_plugin_runtime STATIC
+    Runtime/PluginRuntime.cpp
+    Runtime/RegistrationSession.cpp
+    Runtime/RuntimeActivity.cpp)
 target_include_directories(dcp_plugin_runtime PUBLIC ${PROJECT_SOURCE_DIR}/src/platform)
-target_link_libraries(dcp_plugin_runtime PUBLIC dcp::execution_contract PRIVATE dcp::log)
+target_link_libraries(dcp_plugin_runtime PUBLIC dcp::execution_contract PRIVATE dcp::log dcp::brpc)
 
 add_library(dcp_plugin_rpc STATIC
     Rpc/PluginRegistrationClient.cpp

@@ -66,6 +66,12 @@ PluginRuntimeRpc::PluginRuntimeRpc(PluginRuntime& runtime, PluginDescriptor desc
     if (const auto error = ValidatePluginDescriptor(m_descriptor)) {
         throw std::invalid_argument(*error);
     }
+    for (const auto& operation : m_descriptor.operations) {
+        if (operation.kind != PluginOperationKind::kCompute ||
+            operation.visibility != PluginOperationVisibility::kPublic) {
+            throw std::invalid_argument("v3 插件宿主只接纳公开 Compute，Workflow 与内部操作必须使用 v4 宿主");
+        }
+    }
     if (!IsValidUuid(m_runtime.InstanceId()) || m_instanceName.empty() || m_instanceName.size() > 128 ||
         m_instanceName.find('\0') != std::string::npos) {
         throw std::invalid_argument("插件进程实例身份或展示名非法");

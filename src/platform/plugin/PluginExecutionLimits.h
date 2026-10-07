@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <functional>
 
 namespace dcp::plugin {
 
@@ -24,6 +25,8 @@ struct PluginExecutionBudget
 {
     std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max();
     std::size_t maxResultBytes = 64 * 1024 * 1024;
+    /// 本次作用域的取消事实；只采样状态，不结束实际执行的资源寿命。
+    std::function<bool()> stopRequested = {};
 };
 
 }  // namespace dcp::plugin
