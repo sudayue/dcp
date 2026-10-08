@@ -619,3 +619,34 @@ ASan/UBSan消费者7/7、4.81秒；10个生产编译单元tidy及Debug依赖门�
 日志s3-debug.log、s3-real-http.log、asan-s3-tests.log、s3-tidy.log、s3-dependencies.log，
 均在build/verification/consolidation，完整参数/退出码/耗时在commands.jsonl。
 A02/A04/A05阶段整改已通过；Release/full、最终安装与镜像证据在S5统一收口。
+
+### 架构收口S2/S4：当前镜像与入口文档（2026-10-08）
+
+S3本地提交c849ae2。AGENTS项目地图、根README和docs/README切换到唯一Platform、HTTPv3、
+内部RPCv4、acoustic/model进程及platform_endpoint；去掉已删除的SDK目录，历史声学计划明确
+标为2.x记录。保留仍有意义的Master/Worker内部类型名、SQL列和acoustic-sdk.md升级说明文件名。
+文档命令对应当前正式入口，不改用户其他协作规范。
+
+实际从两个正式Dockerfile构建dcp-remediation:consolidation-platform和consolidation-plugin，
+使用已有效的x86_64工具/依赖基础层dcp-remediation:s2-build-base，当前业务源码全部重新编译安装。
+平台镜像ID sha256:a683e8c7f1b4a5dec7e2d01e4b8a6120badbf5db78adbd3bec0f448974877798；
+插件镜像ID sha256:b22269ba84cc8b290a76df8a59a037cdcfbb1eec6f4d413b1fe90f2d37ed6d3e；
+镜像内声学程序SHA-256 d12ac26b3874779ce050ec40f61fef9cb22a2aec2a91ed6a3c33c016d0fc4761。
+未重新验证apt/pip全新网络初始化，也没有推送镜像或部署。
+
+test_calculation_http.py新增显式成对镜像参数，同一科学/关联/失败合同用于源码和镜像，
+不建立第二套声学编排。隔离配置和身份登记、当前用户容器、只读环境挂载；通过docker显式
+SIGTERM停止正式入口，所有容器退出0并只移除测试自己的临时容器。三拓扑各验证Single/ACT/MIX、
+重复方位、实际轴、dB平均、真实回执、135109字节结果、非法源失败及Internal根拒绝。
+镜像same_instance/separate_operations/remote退出0，4.40/4.88/5.97秒。
+日志docker-platform-build.log、docker-plugin-build.log及docker-三拓扑日志位于
+build/verification/consolidation；原生声学三拓扑含同一新增失败用例3/3通过。
+
+新增NodeSession纯std同步消费者两用例实际TSan通过，halt_on_error=1、无抑制，
+覆盖初始登记中Stop、并发Stop、报告尾部、dirty通知和停止后Start拒绝。
+日志tsan-node-final.log；不将它推广为WorkerService/brpc/bthread完整同步覆盖。
+
+最终full执行期间，另一路模块归属改动修改Job/Task时间与执行端口、DataReadLease及相关头。
+本轮full在Release编译遇到接口尚未配套的错误退出1，ASan节点重编译也退出1；两者均不算通过，
+日志final-full.log和asan-node-refresh-build.log保留。没有覆盖、回退或提交这批用户改动。
+最终验收必须选定稳定源码快照，不能把改动前/改动中的检查混作当前全量结论。

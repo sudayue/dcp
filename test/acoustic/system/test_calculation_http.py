@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import signal
 import socket
@@ -61,17 +62,67 @@ def input_request(mode="Single", depth=100.0, large=False):
                 "shear_attenuation_db_per_wavelength": 0.0, "density_g_per_cm3": 1.8}]}}
 
 
+class ContainerProcess:
+    """前台docker客户端与唯一测试容器；信号显式发送给容器内正式入口。"""
+    def __init__(self, image, command, root, work, log):
+        self.name = "dcp-consolidation-" + uuid.uuid4().hex
+        self.args = ["docker", "run", "--rm", "--name", self.name, "--network", "host",
+            "--user", f"{os.getuid()}:{os.getgid()}",
+            "--mount", f"type=bind,src={root},dst={root}",
+            "--mount", f"type=bind,src={root / 'environment'},dst={root / 'environment'},readonly",
+            "--workdir", str(work), image, *command]
+        self.process = subprocess.Popen(self.args, stdout=log, stderr=log)
+
+    @property
+    def pid(self):
+        return self.process.pid
+
+    @property
+    def returncode(self):
+        return self.process.returncode
+
+    def poll(self):
+        return self.process.poll()
+
+    def send_signal(self, value):
+        subprocess.run(["docker", "kill", "--signal", signal.Signals(value).name, self.name],
+                       check=True, stdout=subprocess.DEVNULL, timeout=10)
+
+    def wait(self, timeout):
+        return self.process.wait(timeout=timeout)
+
+    def kill(self):
+        subprocess.run(["docker", "kill", self.name], check=False, stdout=subprocess.DEVNULL, timeout=10)
+
+
 def run(args):
     platform, plugin, fixture, consumer = (getattr(args, name).resolve()
         for name in ("platform", "plugin", "fixture", "consumer"))
     processes, logs = [], []
     with tempfile.TemporaryDirectory(prefix=f"dcp-acoustic-m2-{args.topology}-") as directory:
         root = Path(directory)
+        platform_image = getattr(args, "platform_image", None)
+        plugin_image = getattr(args, "plugin_image", None)
+        image_ids = {}
+        if platform_image:
+            for image in (platform_image, plugin_image):
+                image_ids[image] = checked(["docker", "image", "inspect", image, "--format", "{{.Id}}"], root).strip()
+
+        def execute(arguments, work):
+            if plugin_image and arguments[0] == plugin:
+                arguments = ["docker", "run", "--rm", "--network", "host", "--mount",
+                    f"type=bind,src={root},dst={root}", "--workdir", work, "--entrypoint",
+                    "/opt/dcp/plugins/acoustic/bin/dcp_acoustic", plugin_image, *arguments[1:]]
+            return checked(arguments, work)
         http, control, node1_port, node2_port, plugin1_port, plugin2_port, plugin3_port = ports(7)
         control_endpoint = f"127.0.0.1:{control}"
         base = f"http://127.0.0.1:{http}"
-        descriptor = json.loads(checked([plugin, "--inspect"], root))
-        digest = hashlib.sha256(plugin.read_bytes()).hexdigest()
+        descriptor = json.loads(execute([plugin, "--inspect"], root))
+        if plugin_image:
+            digest = checked(["docker", "run", "--rm", "--entrypoint", "sha256sum", plugin_image,
+                              "/opt/dcp/plugins/acoustic/bin/dcp_acoustic"], root).split()[0]
+        else:
+            digest = hashlib.sha256(plugin.read_bytes()).hexdigest()
         assert descriptor["plugin_id"] == "dcp.acoustic" and descriptor["package_digest"] == digest
         assert {(op["name"], op["kind"], op["visibility"]) for op in descriptor["operations"]} == {
             ("calculate", "Workflow", "Public"), ("solve_section", "Compute", "Internal")}
@@ -82,7 +133,7 @@ def run(args):
         metadata.write_text(json.dumps(descriptor), encoding="utf-8")
         checked(["python3", ROOT / "scripts/deploy/register-plugin.py", "--database", database,
                  "--descriptor", metadata], root)
-        verified = json.loads(checked([plugin, "--verify", f"--plugin_db={database}"], root))
+        verified = json.loads(execute([plugin, "--verify", f"--plugin_db={database}"], root))
         assert verified["valid"] and verified["package_digest"] == digest
         dataset_directory = root / "environment"
         checked([fixture, dataset_directory], root)
@@ -93,11 +144,20 @@ def run(args):
             path = work / "config.json"
             path.write_text(json.dumps(config), encoding="utf-8")
             if executable == plugin:
-                description = json.loads(checked([plugin, f"--config={path}", "--describe_config"], work))
+                if plugin_image:
+                    config["temporary_data_directory"] = str(work / "temporary")
+                    config["log_file"] = str(work / "acoustic.log")
+                    path.write_text(json.dumps(config), encoding="utf-8")
+                description = json.loads(execute([plugin, f"--config={path}", "--describe_config"], work))
                 assert description["enabled_operations"] == config["enabled_operations"]
             log = (work / "process.log").open("w+")
             logs.append(log)
-            process = subprocess.Popen([str(executable), f"--config={path}"], cwd=work, stdout=log, stderr=log)
+            if platform_image:
+                image = plugin_image if executable == plugin else platform_image
+                command = ["dcp_acoustic", str(path)] if executable == plugin else [f"--config={path}"]
+                process = ContainerProcess(image, command, root, work, log)
+            else:
+                process = subprocess.Popen([str(executable), f"--config={path}"], cwd=work, stdout=log, stderr=log)
             processes.append(process)
             return process
 
@@ -231,9 +291,19 @@ def run(args):
                 "DCP-Input-Schema-Version": "1", "DCP-Request-Id": "internal-root", "DCP-Timeout-Ms": "1000",
                 "DCP-Max-Result-Bytes": "32768"}
             assert request(base, "/api/dcp/v3/plugins/dcp.acoustic/jobs", b"x", headers)[0] in (400, 404)
+            invalid = input_request()
+            invalid["sources"]["source_depth_m"] = -1
+            headers.update({"Content-Type": "application/json", "DCP-Operation": "calculate",
+                "DCP-Input-Schema": "acoustic.calculation.request", "DCP-Request-Id": "invalid-source"})
+            status, _, body = request(base, "/api/dcp/v3/plugins/dcp.acoustic/jobs", json.dumps(invalid).encode(), headers)
+            assert status == 202, (status, body)
+            failed = json.loads(body)
+            failure = wait(lambda: (state := json.loads(request(base, failed["status_url"])[2]))
+                           and state["state"] == "failed" and state)
+            assert request(base, failed["result_url"])[0] != 200, failure
             print(json.dumps({"topology": args.topology, "workflow_pid": workflow.pid, "threads": args.threads,
                               "modes": ["Single", "ACT", "MIX"], "large_result_bytes": large_bytes,
-                              "plugin_sha256": digest}, ensure_ascii=False))
+                              "plugin_sha256": digest, "images": image_ids}, ensure_ascii=False))
         except Exception:
             for log in logs:
                 log.flush()
@@ -266,4 +336,9 @@ if __name__ == "__main__":
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--topology", choices=("same_instance", "separate_operations", "remote"), required=True)
     parser.add_argument("--threads", type=int, default=1, choices=(1, 2, 4, 8))
-    run(parser.parse_args())
+    parser.add_argument("--platform-image")
+    parser.add_argument("--plugin-image")
+    arguments = parser.parse_args()
+    if bool(arguments.platform_image) != bool(arguments.plugin_image):
+        parser.error("容器验收须同时指定platform-image与plugin-image")
+    run(arguments)

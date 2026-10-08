@@ -1,6 +1,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <future>
 #include <memory>
 #include <optional>
 #include <thread>
@@ -37,8 +38,8 @@ protected:
         registration.descriptor = test::TestDescriptor();
         ASSERT_TRUE(m_directory.ReplaceVerified(registration).IsSuccess());
         NodeSessionPorts ports;
-        ports.registerNode = [this](const WorkerSession& identity, std::uint32_t capacity)
-            -> std::optional<std::string> {
+        ports.registerNode =
+            [this](const WorkerSession& identity, std::uint32_t capacity) -> std::optional<std::string> {
             ++m_registrations;
             if (!m_nodes->RegisterWorker(identity.endpoint, identity.instanceId, capacity).accepted) {
                 return std::nullopt;
@@ -65,7 +66,8 @@ protected:
         m_db.reset();
         std::filesystem::remove_all(m_path);
     }
-    template <typename TPredicate> bool WaitFor(TPredicate predicate)
+    template <typename TPredicate>
+    bool WaitFor(TPredicate predicate)
     {
         const auto deadline = std::chrono::steady_clock::now() + 2s;
         while (!predicate() && std::chrono::steady_clock::now() < deadline) {
@@ -101,7 +103,9 @@ TEST_F(NodeSessionTest, RecoveryKeepsSameIdentitySequenceAndBorrowedCapacityWith
     }));
     EXPECT_EQ(m_session->InstanceId(), m_identity.instanceId);
     EXPECT_EQ(m_session->ControlInstanceId(), m_controlId);
-    EXPECT_EQ(std::get<ReserveFailure>(m_nodes->ReserveWorker(test::TestSelection(), 0, 1024)), ReserveFailure::kUnavailable);
+    EXPECT_EQ(
+        std::get<ReserveFailure>(m_nodes->ReserveWorker(test::TestSelection(), 0, 1024)), ReserveFailure::kUnavailable
+    );
     EXPECT_FALSE(m_nodes->InvalidateSession({m_identity.endpoint, GenerateUuidV4()}));
     retained.reset();
     EXPECT_TRUE(std::holds_alternative<WorkerReservation>(m_nodes->ReserveWorker(test::TestSelection(), 0, 1024)));
@@ -124,6 +128,69 @@ TEST_F(NodeSessionTest, ReportRejectionRecoversRegistrationAndResendsCompleteIns
     ASSERT_TRUE(std::holds_alternative<WorkerReservation>(reserved));
     EXPECT_EQ(std::get<WorkerReservation>(reserved).Target().pluginInstanceId, test::kReplacementInstanceId);
     EXPECT_EQ(m_executions.load(), 0);
+}
+
+TEST(NodeSessionSynchronizationTest, ConcurrentStopDuringRegistrationPreventsBackgroundPublication)
+{
+    PluginDirectory directory;
+    PluginService plugins{{}, directory, [](auto, auto, auto, auto) {}};
+    std::promise<void> entered;
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    std::atomic<int> reports{0};
+    const auto controlId = GenerateUuidV4();
+    NodeSessionPorts ports;
+    ports.registerNode = [&](const auto&, auto) -> std::optional<std::string> {
+        entered.set_value();
+        released.wait();
+        return controlId;
+    };
+    ports.heartbeat = [](const auto&) { return true; };
+    ports.report = [&](const auto&) {
+        ++reports;
+        return true;
+    };
+    NodeSession session({{"127.0.0.1:9200", GenerateUuidV4()}, 1, 20ms}, std::move(ports));
+    auto starting = std::async(std::launch::async, [&] { return session.Start(plugins); });
+    EXPECT_EQ(entered.get_future().wait_for(1s), std::future_status::ready);
+    auto stopping = std::async(std::launch::async, [&] { session.Stop(); });
+    EXPECT_EQ(stopping.wait_for(20ms), std::future_status::timeout);
+    release.set_value();
+    EXPECT_FALSE(starting.get());
+    stopping.get();
+    EXPECT_EQ(reports.load(), 0);
+    EXPECT_FALSE(session.Start(plugins));
+}
+
+TEST(NodeSessionSynchronizationTest, ConcurrentStopsWaitForSameReportAndIgnoreDirtyNotifications)
+{
+    PluginDirectory directory;
+    PluginService plugins{{}, directory, [](auto, auto, auto, auto) {}};
+    std::promise<void> entered;
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    const auto controlId = GenerateUuidV4();
+    NodeSessionPorts ports;
+    ports.registerNode = [controlId](const auto&, auto) -> std::optional<std::string> { return controlId; };
+    ports.heartbeat = [](const auto&) { return true; };
+    ports.report = [&](const auto&) {
+        entered.set_value();
+        released.wait();
+        return true;
+    };
+    NodeSession session({{"127.0.0.1:9200", GenerateUuidV4()}, 1, 20ms}, std::move(ports));
+    ASSERT_TRUE(session.Start(plugins));
+    EXPECT_EQ(entered.get_future().wait_for(1s), std::future_status::ready);
+    auto first = std::async(std::launch::async, [&] { session.Stop(); });
+    EXPECT_EQ(first.wait_for(20ms), std::future_status::timeout);
+    auto second = std::async(std::launch::async, [&] { session.Stop(); });
+    session.NotifyPluginsChanged();
+    EXPECT_EQ(second.wait_for(20ms), std::future_status::timeout);
+    release.set_value();
+    first.get();
+    second.get();
+    EXPECT_TRUE(session.ControlInstanceId().empty());
+    EXPECT_FALSE(session.Start(plugins));
 }
 }  // namespace
 }  // namespace dcp

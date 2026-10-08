@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -27,6 +28,14 @@ class BuildDeliveryTest(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="dcp-build-delivery-")
         self.root = Path(self.temporary.name)
         self.addCleanup(self.temporary.cleanup)
+
+    def test_container_calculation_requires_both_explicit_images(self):
+        result = subprocess.run([sys.executable, str(ROOT / "test/acoustic/system/test_calculation_http.py"),
+            "--platform", "/unused/platform", "--plugin", "/unused/plugin", "--fixture", "/unused/fixture",
+            "--consumer", "/unused/consumer", "--topology", "same_instance", "--platform-image", "unused:image"],
+            capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("须同时指定platform-image与plugin-image", result.stderr)
 
     def test_arm_elf_check_rejects_host_and_truncated_artifacts(self):
         checker = load_module("dcp_arm_artifacts", ROOT / "scripts/ci/check-aarch64-artifacts.py")

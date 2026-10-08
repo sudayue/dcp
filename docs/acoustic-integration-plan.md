@@ -1,5 +1,9 @@
 # DCP 声场 SDK、内置插件与统一插件框架实施计划
 
+> 历史记录：以下P0—P9描述2.x阶段。4.0已移除客户端SDK与acoustic_tl；当前入口及合同见
+> [architecture.md](architecture.md)、[reference.md](reference.md)和[4.0实施记录](remediation/platform-4.0-functional.md)。
+> 以下“当前”均指该阶段快照，不作为4.0的构建、部署命令或完成证据。
+
 - 编制日期：2026-10-02。
 - 文档状态：P0—P9 源码实现和本机验证已完成；阶段证据见第 17 节，最终结果与边界见 verification.md。
 - 当前交付范围：完成 P0—P9 的源码、SDK、插件、协议、测试、打包和安装消费验证；生产部署与发布仍按明确授权的交付流程执行。

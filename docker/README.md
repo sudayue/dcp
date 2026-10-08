@@ -54,6 +54,24 @@ docker compose -f docker/docker-compose.platform.yml up -d
 
 独立插件镜像入口仅接收 `dcp_model|dcp_acoustic` 和实例 YAML，通过 `exec` 转交信号。没有实例配置时明确失败。静态身份库与 Model 目录由调用者准备和挂载。
 
+## 完整声学镜像验收
+
+同一test_calculation_http.py可消费源码进程或正式镜像；两个镜像参数须成对显式提供。
+容器使用隔离临时配置/身份库、当前用户和只读环境数据挂载，测试只管理自己生成的容器名。
+
+```bash
+python3 test/acoustic/system/test_calculation_http.py \
+  --platform build/debug/src/platform/dcp_platform --plugin build/debug/bin/dcp_acoustic \
+  --fixture build/debug/test/environment/dcp_environment_fixture_tool \
+  --consumer build/debug/test/acoustic/dcp_acoustic_result_consumer --topology remote \
+  --platform-image dcp-remediation:consolidation-platform --plugin-image dcp-remediation:consolidation-plugin
+```
+
+三个topology为same_instance、separate_operations和remote。2026-10-08当前整改业务快照
+实际构建两个正式Dockerfile，并通过三拓扑Single/ACT/MIX、真实回执、135109字节结果、
+非法源失败、Internal根拒绝及全部SIGTERM退出0。镜像摘要、插件实际摘要和命令见
+build/verification/consolidation/docker-*.log；镜像未发布，容器为本机隔离测试。
+
 ## Model 包镜像
 
 ```bash

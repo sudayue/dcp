@@ -8,7 +8,8 @@ Client -> Platform(combined) -> Plugin Process
 ```
 
 combined 在同一进程装配正式控制与执行组件，本地直接派发；算法仍在独立进程。
-4.0 正在实施，目前 Compute 链使用 HTTP v2/RPC v4，Workflow 生产接线与声学服务端迁移待完成。
+4.0使用HTTP v3/RPC v4；Compute/Workflow正式接线与声学完整计算已实现，三组件安装链已验收。
+架构收口进度及ARM真实环境待验范围见[实施记录](docs/remediation/platform-4.0-functional.md)。
 
 ## 进程
 
@@ -16,7 +17,7 @@ combined 在同一进程装配正式控制与执行组件，本地直接派发�
 |---|---|
 | `dcp_platform` | combined/control/execution；HTTP、Job、节点和插件目录、异步转发 |
 | `dcp_model` | `model_info.json + lib/` 模型包与既有两种 ABI |
-| `dcp_acoustic_tl` | 内置声场 TL 插件进程 |
+| `dcp_acoustic` | calculate（Workflow/Public）与solve_section（Compute/Internal），可启用操作子集 |
 
 Plugin Process 由部署脚本、systemd 或外部编排系统管理，并主动注册；Platform 不扫描、解压或拉起插件。
 
@@ -36,7 +37,7 @@ Debug/Release 默认只编译业务产物。`run_tests.sh` 会按所选测试增
 ```text
 build/<mode>/src/platform/dcp_platform
 build/<mode>/bin/dcp_model
-build/<mode>/bin/dcp_acoustic_tl
+build/<mode>/bin/dcp_acoustic
 ```
 
 ## 测试
@@ -72,17 +73,20 @@ suite 从当前 CTest 标签和统一测试命名动态生成；空匹配会失�
 ./build/debug/src/platform/dcp_platform --config=config/platform.yaml
 ```
 
-具体插件由实例 YAML 指定监听、发布地址、Worker 和 `plugin.db`；Model 还指定模型包：
+具体插件由实例YAML指定监听、发布地址、`platform_endpoint`和`plugin.db`；Model还指定模型包，
+启用calculate的声学实例配置服务器数据集；仅solve_section的实例无需环境文件：
 
 ```bash
 ./build/debug/bin/dcp_model --config=/path/to/model-instance.yaml
-./build/debug/bin/dcp_acoustic_tl --config=/path/to/acoustic-instance.yaml
+./build/debug/bin/dcp_acoustic --config=/path/to/acoustic-instance.yaml
 ```
 
 ## 打包与安装
 
 ```bash
 ./scripts/build/package.sh platform release
+./scripts/build/package.sh plugin acoustic release
+./scripts/build/package.sh plugin model release
 ```
 
 在发布包目录中：
@@ -103,10 +107,9 @@ config/       共享配置模板
 cmake/        CMake 模块
 conan/        Conan profile 与自建 recipe
 docs/         架构、参考、发布说明与整改归档
-include/dcp/  公开 SDK 头文件
 resources/    plugin.db Schema 与迁移 SQL
 scripts/      构建、测试、CI 与部署脚本
-src/          platform/modules/plugins/sdk
+src/          platform/core/runtime/rpc/app、modules、plugins
 test/         unit/integration/system 与脚本测试
 ```
 
