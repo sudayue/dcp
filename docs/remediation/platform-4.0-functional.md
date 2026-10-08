@@ -661,3 +661,33 @@ build/verification/consolidation；原生声学三拓扑含同一新增失败用
 不能建立该规则的控制流证明，已改为显式缺失分支及安全value访问；只复验受影响的Debug/Release、
 ASan测试目标和对应tidy单元，不再次运行未受影响的科学、安装与其余静态单元。
 原full日志保留为失败，不把该命令宣称为退出0；最终质量结论依据全范围执行与修复后的受影响复验。
+
+### 架构收口S5：稳定快照最终验收（2026-10-09）
+
+验收源码为独立快照`81f37ddacc3b54da9c08d90a27bd55faf53ba073`，源码摘要
+`a4a67848ad5192866c9f75e7845e54db31aedc1ff45c11dc40ea510bae01bdd1`；路径清单在
+`build/verification/consolidation/snapshot-source-final.json`。另一路未提交的模块归属改动未纳入此结论，
+保持在原工作区；不能把本结论用于该批改动后的任意工作区快照。ARM仿真仍停止，ARM真机、多机器、
+systemd实际激活及未插桩brpc/bthread同步不在本次覆盖内。
+
+| 实际检查 | 结果 | 本机证据（build/verification/consolidation） |
+|---|---|---|
+| 全范围检查及修复复验 | Debug/Release各101/101、格式与两配置依赖通过；full末尾4处测试静态阻断已修复，对应tidy和两模式/ASan目标复验退出0 | snapshot-isolated-full-final.log、snapshot-repair-*.log |
+| 科学回归 | 原18组×1/2/4/8线程、0.01 dB；插值/PCHIP/相干阵列0.0001 dB通过，未重录参考 | 同一full日志中的acoustic目标 |
+| ASan/UBSan | 27/27，57.60秒；真实RPC/嵌套/取消/DataRef/声学及新增生命周期消费者 | snapshot-asan-final-tests.log |
+| TSan NodeSession同步 | 独立std同步2/2，halt_on_error=1，无抑制 | snapshot-tsan-final-tests.log |
+| 最终Release三包安装消费 | 退出0；三拓扑Single/ACT/MIX、Model两ABI、配置/数据保留及定向卸载 | snapshot-final-installed-consumer.log |
+| 当前源码镜像 | 两个正式Dockerfile构建及声学三拓扑/失败/SIGTERM退出0 | docker-platform-build.log、docker-plugin-build.log、docker-三拓扑.log |
+| 三包摘要/旧产物核对 | SHA与sidecar一致，正式清单无旧程序、SDK及旧RPC v3 | snapshot-packages.json |
+
+Debug全量287.74秒、Release143.53秒；全量静态末尾的4处阻断已修复，所改单元复验退出0；原full命令退出1保留。最新三包由固定源码的正式组件测试重新
+生成并安装，随后显式安装消费者退出0、16.29秒。包与sidecar摘要、许可/依赖/构建清单及旧产物
+缺失核验通过；安装消费者只使用HTTP与protobuf，不链接SDK。具体命令和耗时在snapshot-commands.jsonl。
+
+Standards/Spec两轴由本Agent对b1242fd至81f37dd及报告11项复核：职责仍在core/runtime/rpc/app
+边界，独立退出、尾部及最终报告确认不合并；RPC政策、业务失败和物理/消息额度各有明确入口；
+三组件、当前文档、科学及失败消费者实际覆盖。独立检出发现的Conan版本声明缺失已修复并复验，
+未留下本轮阻断项。该复核没有新增独立评审线程，不用历史两轴意见充当本轮证据。
+最终文档补充不改变受验业务代码；11项关闭，无推送、部署、发布。独立验收目录和证据保留。
+三个已验收Release包及sidecar另保留在build/dist/architecture-consolidation-81f37dd，
+不覆盖原工作区另一批构建的build/dist资产；安装包业务代码来自1f98e85，81f37dd仅修复测试。

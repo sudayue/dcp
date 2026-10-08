@@ -1,6 +1,32 @@
 # DCP 验证约定
 
-> 当前4.0验收（2026-10-08）：实现、三组件安装链及x86_64完整质量已通过；ARM仿真已按用户要求停止，留待真实环境。
+## 2026-10-09：架构收口最终验收
+
+验收源码为独立快照`81f37ddacc3b54da9c08d90a27bd55faf53ba073`，源码摘要
+`a4a67848ad5192866c9f75e7845e54db31aedc1ff45c11dc40ea510bae01bdd1`；路径清单在
+`build/verification/consolidation/snapshot-source-final.json`。另一路未提交的模块归属改动未纳入此结论，
+保持在原工作区；不能把本结论用于该批改动后的任意工作区快照。ARM仿真仍停止，ARM真机、多机器、
+systemd实际激活及未插桩brpc/bthread同步不在本次覆盖内。
+
+| 实际检查 | 结果 | 本机证据（build/verification/consolidation） |
+|---|---|---|
+| 全范围检查及修复复验 | Debug/Release各101/101、格式与两配置依赖通过；full末尾4处测试静态阻断已修复，对应tidy和两模式/ASan目标复验退出0 | snapshot-isolated-full-final.log、snapshot-repair-*.log |
+| 科学回归 | 原18组×1/2/4/8线程、0.01 dB；插值/PCHIP/相干阵列0.0001 dB通过，未重录参考 | 同一full日志中的acoustic目标 |
+| ASan/UBSan | 27/27，57.60秒；真实RPC/嵌套/取消/DataRef/声学及新增生命周期消费者 | snapshot-asan-final-tests.log |
+| TSan NodeSession同步 | 独立std同步2/2，halt_on_error=1，无抑制 | snapshot-tsan-final-tests.log |
+| 最终Release三包安装消费 | 退出0；三拓扑Single/ACT/MIX、Model两ABI、配置/数据保留及定向卸载 | snapshot-final-installed-consumer.log |
+| 当前源码镜像 | 两个正式Dockerfile构建及声学三拓扑/失败/SIGTERM退出0 | docker-platform-build.log、docker-plugin-build.log、docker-三拓扑.log |
+| 三包摘要/旧产物核对 | SHA与sidecar一致，正式清单无旧程序、SDK及旧RPC v3 | snapshot-packages.json |
+
+全范围检查基于1f98e85；其后唯一受验代码变化为81f37dd中的测试optional检查，已完成相关复验。准确命令、选择范围、退出码和耗时在snapshot-commands.jsonl。Full选择的101项来自重新配置后的
+实际清单；本次full未请求GTest XML，依据CTest完整执行和日志，不冒称已生成XML。
+共享四份只读科学数据及既有离线依赖，构建/安装临时目录独立；没有部署、发布或删除用户资产。
+最初原工作区full/ASan因并行编辑接口不完整失败，独立快照首次因Conan版本声明未入库失败；
+这些失败日志保留，不计为通过。源码闭包修复后固定快照执行全范围；最后4处新增测试optional静态阻断在81f37dd修复，受影响目标复验通过。full单次命令退出1保留，不冒称退出0；未受影响的已通过项不重复。
+
+## 4.0迁移快照的既有验收记录
+
+> 4.0迁移快照验收（2026-10-08）：实现、三组件安装链及x86_64完整质量已通过；ARM仿真已按用户要求停止，留待真实环境。
 > 以下历史章节不作为本轮最终完成证据；本轮命令与日志见本节及实施记录。
 
 业务代码基点f03c0e8，随后修复性能消费者旧字段和缓存摘要可搬运性；用户文档清理提交a194f09不改变受验代码。

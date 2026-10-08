@@ -1,10 +1,10 @@
 # DCP 重构后实现审查与问题报告
 
-初审日期：2026-10-08；初审基线：`55b4e1d6bcdd88a481de0c80136d32bd6d17c6f9` 加当时工作区改动。状态复核日期：2026-10-08；整改起点：`b1242fd`；当前整改代码提交：`42691a2`、`c849ae2`，另含S2/S4工作区文档与消费者变更，`VERSION=4.0.0`。用户已授权按计划实施；S1/S3实现、S2当前镜像及S4文档已具备阶段证据；并行用户改动影响最终稳定快照，不能沿用混合运行结果。
+初审日期：2026-10-08；完成复核日期：2026-10-09。初审基线为55b4e1d加当时工作区；整改起点b1242fd。阶段提交42691a2、c849ae2、ec1486b，源码闭包修复1f98e85、测试静态修复81f37dd；VERSION=4.0.0。
 
 ## 结论
 
-当前实现与阶段整改已收敛，最终统一验收尚未完成：**11项中11项已完成各自实现与阶段证据，最终统一验收待收口**。三组件安装消费和旧生产路径退出已完成；S1生命周期及S3规则收拢已完成阶段验证；容器三拓扑与入口文档亦已补齐；剩最终稳定快照的统一验收。不能把4.0产品迁移及全量检查通过等同于本报告全部关闭。
+**本报告11项在整改源码快照81f37dd均已收敛，S0–S5本机验收完成。** 各项实现、消费者及失败/边界证据见下表与实施记录；原始审查保留用于追溯。结论不覆盖另一路模块归属工作区改动或尚待执行的ARM真机验收。
 
 初审确认11项：标准与职责轴5项，现行合同与交付轴6项；原等级为3项P1、8项P2。以下保留原等级用于追溯，不将已修复的原交付故障描述为当前故障。A01已完成阶段故障回归；B04当前镜像运行证据已补齐，原P1均完成对应阶段整改。
 
@@ -30,13 +30,22 @@
 
 已收敛项的执行证据见[4.0实施记录](../remediation/platform-4.0-functional.md)与
 [当前验证记录](../verification.md)的2026-10-08收口部分，对应`8590ec3`、`f03c0e8`、`f25b76e`。
-初次复核只读取源码与记录；用户随后授权实施，S1现已完成故障注入与修复。
-S1相对b1242fd的正式Debug受影响7/7、ASan/UBSan5/5通过；S3消费者8/8、真实HTTP三拓扑3/3、
-ASan/UBSan7/7通过，依赖守卫和生产tidy通过，
-证据见实施记录及build/verification/consolidation；当前镜像三拓扑也已通过。
-最终full和ASan重编译遇到另一路模块归属改动尚未配套的接口而失败，未计为通过。
-最终快照必须明确包含哪些改动；阶段关闭不等于当前并行编辑工作区已通过全量。
-ARM仿真已按用户要求停止，真实ARM环境验收待执行；多机器及未插桩brpc/bthread同步仍未覆盖。
+验收源码为独立快照`81f37ddacc3b54da9c08d90a27bd55faf53ba073`，源码摘要
+`a4a67848ad5192866c9f75e7845e54db31aedc1ff45c11dc40ea510bae01bdd1`；路径清单在
+`build/verification/consolidation/snapshot-source-final.json`。另一路未提交的模块归属改动未纳入此结论，
+保持在原工作区；不能把本结论用于该批改动后的任意工作区快照。ARM仿真仍停止，ARM真机、多机器、
+systemd实际激活及未插桩brpc/bthread同步不在本次覆盖内。
+
+| 实际检查 | 结果 | 本机证据（build/verification/consolidation） |
+|---|---|---|
+| 全范围检查及修复复验 | Debug/Release各101/101、格式与两配置依赖通过；full末尾4处测试静态阻断已修复，对应tidy和两模式/ASan目标复验退出0 | snapshot-isolated-full-final.log、snapshot-repair-*.log |
+| 科学回归 | 原18组×1/2/4/8线程、0.01 dB；插值/PCHIP/相干阵列0.0001 dB通过，未重录参考 | 同一full日志中的acoustic目标 |
+| ASan/UBSan | 27/27，57.60秒；真实RPC/嵌套/取消/DataRef/声学及新增生命周期消费者 | snapshot-asan-final-tests.log |
+| TSan NodeSession同步 | 独立std同步2/2，halt_on_error=1，无抑制 | snapshot-tsan-final-tests.log |
+| 最终Release三包安装消费 | 退出0；三拓扑Single/ACT/MIX、Model两ABI、配置/数据保留及定向卸载 | snapshot-final-installed-consumer.log |
+| 当前源码镜像 | 两个正式Dockerfile构建及声学三拓扑/失败/SIGTERM退出0 | docker-platform-build.log、docker-plugin-build.log、docker-三拓扑.log |
+| 三包摘要/旧产物核对 | SHA与sidecar一致，正式清单无旧程序、SDK及旧RPC v3 | snapshot-packages.json |
+
 
 以下原始证据、行号、实现地图和初审验证均对应初审快照，删除路径只用于追溯；当前状态以上表为准。
 
@@ -254,4 +263,4 @@ AcousticClient SDK -> 自己的 CalculationSession / HTTP Job 窗口
 
 未执行全量 Debug/Release、完整三包安装、Docker 构建运行、Sanitizer、aarch64 实机及科学参考重放；不沿用旧记录填补本次空白。A01/B01/B02 所列故障注入仍是整改阶段的必要工作。
 
-初审两轴分别统计：A轴5项、B轴6项。当前A轴5项、B轴6项均完成对应阶段整改；最终验收快照仍须固定。两类验收独立，测试通过不能抵销职责问题，职责收拢也不能代替实际安装运行。
+初审两轴分别统计：A轴5项、B轴6项。当前A轴5项、B轴6项均完成对应阶段整改；最终验收已固定在81f37dd，外部环境覆盖边界见上文。两类验收独立，测试通过不能抵销职责问题，职责收拢也不能代替实际安装运行。

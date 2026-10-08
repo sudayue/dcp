@@ -59,3 +59,22 @@ ctest --test-dir build/tsan --output-on-failure \
 
 原始6目标TSan尝试在stage8-tsan-tests.log，支持范围4目标在stage8-tsan-supported.log；
 ASan构建与23目标测试分别在stage8-asan-build.log和stage8-asan-tests.log，均位于build/verification。
+
+## 架构收口固定快照（2026-10-08）
+
+源码1f98e85在build/consolidation-validation独立配置address,undefined与thread，保持上述
+泄漏检测和错误即停，ASan仅沿用既有BrpcLeak.supp。ASan/UBSan27/27覆盖两跳RPC错误、
+声学预算/业务失败、TaskService端口异常与退出顺序、NodeSession、App真实尾部，以及M1、
+DataRef、嵌套/取消和完整声学三拓扑；日志snapshot-asan-final-tests.log。
+
+TSan只选择新NodeSession的标准线程同步消费者，两项实际用例均通过，halt_on_error=1，无抑制：
+
+```bash
+TSAN_OPTIONS=halt_on_error=1 \
+build/tsan/test/worker/dcp_worker_node_session_test --gtest_filter='NodeSessionSynchronizationTest.*'
+```
+
+该选择验证初始登记中Stop、并发Stop、报告尾部等待、dirty通知及停止后拒绝Start，
+不调用共享WorkerService目录来冒称未插桩bthread同步已受检。独立快照的完整配置、构建目标、
+选择和退出码保存在build/verification/consolidation/snapshot-commands.jsonl；TSan日志为
+snapshot-tsan-final-tests.log。原工作区并行修改导致的ASan重编译失败仍保留，不计为通过。
