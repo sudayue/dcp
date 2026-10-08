@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-#include "dcp/acoustic/Provenance.h"
+#include "acoustic/Contract/Provenance.h"
 
 namespace dcp::acoustic {
 /** @brief 声学准备的实际来源、规则和告警；不含传输与求解身份。 */

@@ -358,6 +358,13 @@ manual dcpctl 不提供自动监督或自动重启；需要监督时由进程管
 
 ## 声场安装消费验收
 
+完整计算合同迁移中：输入 schema 为 `acoustic.calculation.request` v1、JSON；输出为
+`acoustic.calculation.result` v1、protobuf（`acoustic_calculation_v1.proto`）。输入指定经纬度、频率、
+原序方位、互斥 Single/ACT/MIX 声源、距离/深度步长、求解参数及 environment。
+environment 通过 sound_speed/bathymetry 的 dataset_id/time_index 选择服务器数据，要求显式底质，
+可含观测；不接受客户端文件路径、变量名或布局。完整结果保存实际 double 轴、TL、有效参数、
+来源、告警和逐角色真实执行回执。当前仅合同与编码已验收，正式 calculate 链继续实施。
+
 调用方包含 `<dcp/acoustic/AcousticClient.h>` 并链接 `dcp::acoustic`，无需源码树或第三方开发头。
 `python3 test/scripts/test_acoustic_sdk_install.py --build-dir build/release --mode combined` 使用安装产物和合成数据；
 改为 `--mode separated` 实际启动消费者、控制 Platform、执行 Platform、独立插件四个进程。

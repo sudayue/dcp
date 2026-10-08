@@ -6,15 +6,9 @@
 #include <vector>
 
 #include "InputContract.h"
-#include "dcp/acoustic/CalculationParameters.h"
+#include "acoustic/Contract/CalculationParameters.h"
 
 namespace dcp::acoustic {
-enum class SourceRole
-{
-    kSingle = 0,
-    kTransmit = 1,
-    kReceive = 2
-};
 struct PlannedSource
 {
     SourceRole sourceRole;

@@ -7,7 +7,7 @@
 
 #include "PreparationTypes.h"
 #include "acoustic/CalculationPlan.h"
-#include "dcp/acoustic/EnvironmentOptions.h"
+#include "acoustic/Contract/EnvironmentOptions.h"
 #include "environment/EnvironmentReader.h"
 
 namespace dcp::acoustic {

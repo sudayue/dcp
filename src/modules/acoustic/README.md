@@ -22,11 +22,15 @@
 
 ## 依赖与消费者
 
-`dcp_acoustic_contract` 仅依赖标准库和现有公共值头；`dcp_acoustic_solver` 私有依赖 Eigen、Threads。
-任务身份和 v1 编解码在 `src/platform/common/Protocol/Acoustic`；来源记录及物理输出属于本模块。
+`dcp_acoustic_contract` 仅依赖标准库与本模块的 `Contract/` 值合同；`dcp_acoustic_solver` 私有依赖 Eigen、Threads。
+任务身份、来源、完整请求、结果槽位校验与合成属于业务合同；v1 编解码留在
+`src/platform/common/Protocol/Acoustic`。SDK 的原公开值头暂时转接这些合同，供迁移期回归使用。
 `CalculationPlan` 从互斥源配置派生角色、深度和观测策略；`FieldComposition` 负责严格物理结果合同与合成。
 `Preparation/AcousticEnvironmentPreparer` 负责文件规格、采样后声学修正、网格和默认箱体，依赖 contract 与 environment；不依赖 SDK、codec 或 solver。
 准备对象借用 Reader、环境和稳定只读计划；每个输出拥有环境数组及 PreparationRecord，一次完整检查后缓存 InputContract。
+`AcousticDataCatalog` 只保存服务器登记的只读数据规格，完整请求通过 ID/timeIndex 选择数据。
+`AcousticDataSnapshot` 在一次计算开始冻结两份文件身份，跨方位和最终汇总复核；文件变化使整次计算失败。
+身份指纹采用现行 Reader 的设备、inode、长度和修改/变化时间，不是文件内容 SHA-256。
 单源合成移动场数组；双源要求实际轴一致，复用发射缓冲逐点 dB 算术平均，不创建额外完整 TL 数组。SDK 不链接求解器，具体插件执行器直接调用 `Solve`。
 这些内部目标不单独安装，不新增公开 SDK。原核对照与重放工具位于 `test/acoustic/fixtures` 和 `test/acoustic/reference`。
 一维 PCHIP 已修正原零基端点越界和样条节点值初始化。独立系数性质与工作区污染诊断

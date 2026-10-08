@@ -96,7 +96,8 @@ def run(build, data, root, mode):
     else:
         raise RuntimeError("SDK 3 错误兼容了版本 2 消费者")
     headers = sorted((prefix / "include").rglob("*.h"))
-    allowed = {prefix / "include/dcp/environment/DatasetSelection.h"}
+    allowed = {prefix / "include/dcp/environment/DatasetSelection.h",
+               prefix / "include/environment/Contract/DatasetSelection.h"}
     if any("environment" in header.parts and header not in allowed for header in headers):
         raise RuntimeError("SDK 安装泄露了环境读取内部接口")
     for header in headers:

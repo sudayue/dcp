@@ -2,7 +2,7 @@
 #define DCP_ACOUSTIC_SECTION_INPUT_H
 
 #include "AcousticMedium.h"
-#include "dcp/acoustic/SolverParameters.h"
+#include "acoustic/Contract/SolverParameters.h"
 
 namespace dcp::acoustic {
 /** @brief 内存断面输入，持有请求参数与全部物理数组；不包含任务或来源信息。 */

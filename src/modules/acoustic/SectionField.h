@@ -3,7 +3,7 @@
 
 #include <vector>
 
-#include "dcp/acoustic/SolverParameters.h"
+#include "acoustic/Contract/SolverParameters.h"
 
 namespace dcp::acoustic {
 /** @brief 自有 TL 场；tlDb[depthIndex * rangeM.size() + rangeIndex]，结果独立于输入存活。 */

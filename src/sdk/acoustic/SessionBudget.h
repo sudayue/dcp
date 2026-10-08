@@ -5,7 +5,7 @@
 #include <limits>
 #include <optional>
 
-#include "dcp/acoustic/CalculationError.h"
+#include "acoustic/Contract/CalculationError.h"
 
 namespace dcp::acoustic {
 // 六份输入覆盖准备、编码与 HTTP 暂存；四份额外结果覆盖 HTTP、protobuf 扩容与转换。

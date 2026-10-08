@@ -97,3 +97,19 @@ dcp_add_gtest(dcp_acoustic_preparation_integration_test
     SOURCES integration/AcousticPreparationIntegrationTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/test
     LIBS dcp_acoustic_preparation dcp_acoustic_solver dcp_acoustic_codec dcp_identity netCDF::netcdf)
+dcp_add_gtest(dcp_acoustic_calculation_json_test
+    SOURCES unit/CalculationJsonTest.cpp
+    LIBS dcp_acoustic_request_codec nlohmann_json::nlohmann_json)
+
+dcp_add_gtest(dcp_acoustic_data_catalog_test
+    SOURCES unit/AcousticDataCatalogTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/test
+    LIBS dcp_acoustic_preparation netCDF::netcdf dcp::identity)
+
+dcp_add_gtest(dcp_acoustic_calculation_codec_test
+    SOURCES unit/CalculationCodecTest.cpp AllocationTracker.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/test
+    LIBS dcp_acoustic_result_codec dcp_protocol_acoustic_v1)
+target_link_options(dcp_acoustic_calculation_codec_test PRIVATE
+    -Wl,--wrap=malloc -Wl,--wrap=free -Wl,--wrap=calloc -Wl,--wrap=realloc
+    -Wl,--wrap=posix_memalign -Wl,--wrap=aligned_alloc)

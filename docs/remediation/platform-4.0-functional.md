@@ -353,3 +353,35 @@ tidy首轮仅新增codec测试的3处optional访问阻断，修复后该单元�
 提示级复杂度/参数拥有语义保留。修复后的codec/Workflow/守卫专项3/3，0.84秒。
 当前版本仍3.0.0。⑤完整声学、⑥完整运维、
 ⑦新三组件与旧产物移除、⑧最终Debug/Release/科学/安装/Sanitizer/aarch64收口仍待实施。
+
+④的实现提交为 `a7a0ccd`。随后 `./scripts/build.sh release` 通过，Release新数据/生命周期/
+三拓扑专项20/20，13.69秒；不是Release全量。开始⑤-A的业务值/结果校验归属迁移，
+SDK迁移期转接头只为保留已有回归，正式插件不依赖SDK。旧SDK安装检查在值头移动后首先
+发现宽泛安装目录暴露了内部合同，已收窄为原8个值头及DatasetSelection，安装消费者1/1，
+9.35秒重新通过；私有Reader/ResultAssembler/SectionMessages不进入SDK安装。
+
+### ⑤-A：完整业务合同与冻结数据身份
+
+可复用值迁入acoustic/Contract与environment/Contract；SDK旧公开头暂转接业务值，
+ResultAssembler移入纯业务目标，准备回归消除TlRequest/SDK依赖。新增完整JSON解析，
+覆盖全部求解选项、互斥声源、数据集ID/timeIndex、显式底质与观测；请求不接受服务器路径。
+AcousticDataCatalog解析服务器规格，AcousticDataSnapshot冻结初始两份文件属性身份；
+跨方位变化整次失败，不把Reader属性指纹误称为内容SHA-256。
+
+完整计算protobuf v1共享断面v1的参数/来源转换，保存原序方位、double实际轴、有效参数、
+来源、告警和逐角色实际执行回执。编码预先校验真实维度/字节，直接写一次最终缓冲，
+不建立第二份完整protobuf TL矩阵；1M网格分配计量确认额外峰值小于最终字节+128KiB。
+既有断面v1冻结帧不变。calculate正式编排与普通HTTP验收尚未完成，M2不标记通过。
+
+当前Debug阶段实际验证（2026-10-08）：
+
+- CMake专项目标增量编译：新codec/JSON/catalog及原SDK、准备、平台和依赖守卫所需消费者通过。
+  首次发现准备测试仍借用TlRequest头，转换为测试内纯业务输入后重新编译通过。
+- `ctest --test-dir build/debug -R 'dcp_acoustic_(calculation_codec|calculation_json|data_catalog|section_codec|preparation|calculation_plan|field_composition|sdk_core|sdk_install)_test' --output-on-failure`：
+  当前9/9，11.37秒；包括仓库外安装消费者，不是全量/科学矩阵证据。
+- `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug`：实际图/头/动态链接通过；
+  新请求/结果codec加入守卫。守卫脚本24/24用例通过。
+- LLVM18格式检查49个当前改动手写文件通过；不包含用户EnvironmentReader/BlobStore改动。
+  `scripts/verify.py tidy --mode debug`所选9个业务/codec/测试编译单元退出0，提示级诊断保留。
+
+本单元仍在3.0.0上验证；下一单元接通calculate→内部solve_section的正式工作流、预算与三拓扑。

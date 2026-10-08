@@ -8,7 +8,7 @@
 #include "PreparationRecord.h"
 #include "SectionField.h"
 #include "SectionInput.h"
-#include "dcp/acoustic/TlSection.h"
+#include "acoustic/Contract/TlSection.h"
 
 namespace dcp::acoustic {
 struct SectionOutput

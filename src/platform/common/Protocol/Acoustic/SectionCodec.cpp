@@ -13,6 +13,7 @@
 #include <google/protobuf/io/coded_stream.h>
 #include <google/protobuf/wire_format_lite.h>
 
+#include "SectionWireFields.h"
 #include "acoustic_section_v1.pb.h"
 
 namespace dcp::acoustic {
@@ -437,6 +438,27 @@ std::string Serialize(const TMessage& value)
     return bytes;
 }
 }  // namespace
+
+namespace wire_fields {
+void EncodeSolver(const SolverParameters& value, v1::SolverParameters* output)
+{
+    WriteSolver(value, output);
+}
+SolverParameters DecodeSolver(const v1::SolverParameters& value)
+{
+    return ReadSolver(value);
+}
+void EncodeProvenance(
+    const std::vector<DataSourceRecord>& value, google::protobuf::RepeatedPtrField<v1::DataSourceRecord>* output
+)
+{
+    WriteProvenance(value, output);
+}
+std::vector<DataSourceRecord> DecodeProvenance(const google::protobuf::RepeatedPtrField<v1::DataSourceRecord>& value)
+{
+    return ReadProvenance(value);
+}
+}  // namespace wire_fields
 
 std::variant<std::string, SectionCodecFailure> SectionCodec::EncodeTask(
     const SectionIdentity& identity, const PreparationRecord& preparation, const SectionInput& input

@@ -26,7 +26,8 @@ CORE_TESTS = {"dcp_master_core_test", "dcp_worker_core_test", "dcp_platform_task
 PURE_ACOUSTIC = {"dcp_acoustic_contract", "dcp_acoustic_contract_test",
                  "dcp_acoustic_calculation_plan_test", "dcp_acoustic_field_composition_test"}
 PREPARATION = {"dcp_acoustic_preparation", "dcp_acoustic_preparation_test"}
-ACOUSTIC = PURE_ACOUSTIC | PREPARATION | {"dcp_acoustic_solver", "dcp_acoustic_codec"}
+ACOUSTIC = PURE_ACOUSTIC | PREPARATION | {
+    "dcp_acoustic_solver", "dcp_acoustic_codec", "dcp_acoustic_request_codec", "dcp_acoustic_result_codec"}
 ENVIRONMENT = {"dcp_environment", "dcp_environment_reader_test", "dcp_environment_fixture_tool"}
 HEADER_TARGETS = ACOUSTIC | ENVIRONMENT | SDK | {"dcp_acoustic_tl", "dcp_acoustic_tl_executor"}
 REQUIRED = PLATFORM | PLUGIN | SDK | CORE_TESTS | ACOUSTIC | DATA | {"dcp_environment"}

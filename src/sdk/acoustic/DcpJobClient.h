@@ -9,9 +9,9 @@
 
 #include <httplib.h>
 
-#include "dcp/acoustic/CalculationError.h"
+#include "acoustic/Contract/CalculationError.h"
+#include "acoustic/Contract/TlResult.h"
 #include "dcp/acoustic/ClientOptions.h"
-#include "dcp/acoustic/TlResult.h"
 
 namespace dcp::acoustic {
 using CalculationDeadline = std::chrono::steady_clock::time_point;

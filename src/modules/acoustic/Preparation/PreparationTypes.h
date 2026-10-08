@@ -3,9 +3,9 @@
 
 #include <string>
 
+#include "acoustic/Contract/SolverParameters.h"
 #include "acoustic/InputContract.h"
 #include "acoustic/PreparationRecord.h"
-#include "dcp/acoustic/SolverParameters.h"
 
 namespace dcp::acoustic {
 enum class PreparationCode

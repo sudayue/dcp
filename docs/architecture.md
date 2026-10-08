@@ -63,7 +63,8 @@ Compute 的独立 RunCleanup 覆盖预算/输入的析构尾部，成功 Stop �
 宿主还独立关闭并排空 SubtaskClient，包括零字节调用；没有可安装的业务客户端 SDK 新依赖。
 
 惰性Call、生产者DataRef直取与最终流式发布已经接线，HTTP v3已支持整树取消。
-声学完整请求、完整进度/Probe、运维投影升级及新组件包继续实施。
+声学完整 JSON 请求及计算 protobuf v1 已新增，业务值与结果关联归入 acoustic/Contract。
+完整 calculate 编排、进度/Probe、运维投影升级及新组件包继续实施。
 完整阶段与实际验证见 [实施记录](remediation/platform-4.0-functional.md)。
 
 临时数据由 `common/Data/core/runtime/rpc` 的独立目标提供。载荷以inline/DataRef互斥，

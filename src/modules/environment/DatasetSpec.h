@@ -5,7 +5,7 @@
 #include <string>
 #include <variant>
 
-#include "dcp/environment/DatasetSelection.h"
+#include "environment/Contract/DatasetSelection.h"
 
 namespace dcp::environment {
 /** @brief 环境数据的显式布局，不依赖消费者的枚举类型或编号。 */

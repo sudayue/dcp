@@ -1,7 +1,7 @@
 find_package(Threads REQUIRED)
 
-add_library(dcp_acoustic_sdk_internal STATIC ResultAssembler.cpp DcpJobClient.cpp)
-target_include_directories(dcp_acoustic_sdk_internal PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+add_library(dcp_acoustic_sdk_internal STATIC DcpJobClient.cpp)
+target_include_directories(dcp_acoustic_sdk_internal PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(dcp_acoustic_sdk_internal PUBLIC dcp_acoustic_codec PRIVATE dcp_identity httplib::httplib
     nlohmann_json::nlohmann_json dcp::warnings)
 set_target_properties(dcp_acoustic_sdk_internal PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
@@ -32,6 +32,13 @@ install(DIRECTORY ${PROJECT_SOURCE_DIR}/include/dcp/acoustic DESTINATION ${CMAKE
     COMPONENT acoustic_sdk FILES_MATCHING PATTERN "*.h")
 install(FILES ${PROJECT_SOURCE_DIR}/include/dcp/environment/DatasetSelection.h
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/dcp/environment COMPONENT acoustic_sdk)
+# 迁移期SDK转接头复用业务值合同；完整编排迁入插件后随SDK组件一起退出安装。
+foreach(contract_header CalculationParameters SolverParameters MediumTypes Provenance TlSection TlResult EnvironmentOptions CalculationError)
+    install(FILES ${PROJECT_SOURCE_DIR}/src/modules/acoustic/Contract/${contract_header}.h
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/acoustic/Contract COMPONENT acoustic_sdk)
+endforeach()
+install(FILES ${PROJECT_SOURCE_DIR}/src/modules/environment/Contract/DatasetSelection.h
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/environment/Contract COMPONENT acoustic_sdk)
 configure_package_config_file(${PROJECT_SOURCE_DIR}/cmake/DcpAcousticConfig.cmake.in
     ${CMAKE_CURRENT_BINARY_DIR}/DcpAcousticConfig.cmake INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/DcpAcoustic)
 write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/DcpAcousticConfigVersion.cmake

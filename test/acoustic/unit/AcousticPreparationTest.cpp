@@ -15,13 +15,18 @@
 #include "acoustic/InputContract.h"
 #include "acoustic/Preparation/AcousticEnvironmentPreparer.h"
 #include "acoustic/Preparation/SoundSpeedAssimilation.h"
-#include "dcp/acoustic/TlRequest.h"
 
 namespace {
 using namespace dcp::acoustic;
 
+struct PreparationCase
+{
+    CalculationParameters calculation;
+    EnvironmentOptions environment;
+};
+
 std::variant<PreparedSection, PreparationFailure> Prepare(
-    dcp::environment::EnvironmentReader& reader, const TlRequest& request, std::size_t index = 0
+    dcp::environment::EnvironmentReader& reader, const PreparationCase& request, std::size_t index = 0
 )
 {
     auto planned = PlanCalculation(request.calculation);
@@ -70,7 +75,7 @@ TEST(AcousticPreparationTest, PreparesSyntheticAxesAndRejectsMissingBottomOrInva
     dcp::test::AcousticEnvironmentFixture environment;
     auto options = environment.Options();
     dcp::environment::EnvironmentReader reader;
-    TlRequest request;
+    PreparationCase request;
     request.calculation.longitudeDeg = 150.0;
     request.calculation.latitudeDeg = 30.0;
     request.calculation.bearingsDeg = {90.0};
@@ -151,7 +156,7 @@ TEST(AcousticPreparationTest, RejectsOversizedBottomBeforeReadingEnvironmentFile
     dcp::environment::EnvironmentReader reader;
     EnvironmentOptions options;
     options.bottomMaterials.assign(65537, BottomMaterial{1650.0, 0.5, 0.0, 0.0, 1.8});
-    TlRequest request;
+    PreparationCase request;
     request.environment = options;
     request.calculation.bearingsDeg = {90.0};
     request.calculation.frequencyHz = 500.0;
@@ -172,7 +177,7 @@ TEST(AcousticPreparationTest, AppliesObservationBeforeGuardColumnAndForcesArrayC
     solver.verticalArray.enabled = true;
     solver.verticalArray.elementCount = 5;
     options.observation = SoundSpeedObservation{{0.0, 100.0, 200.0}, {1500.0, 1501.0, 1502.0}, 3000.0, 0.7};
-    TlRequest request;
+    PreparationCase request;
     request.calculation.longitudeDeg = 150.0;
     request.calculation.latitudeDeg = 30.0;
     request.calculation.bearingsDeg = {90.0};

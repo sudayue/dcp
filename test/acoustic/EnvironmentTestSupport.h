@@ -1,7 +1,7 @@
 #ifndef DCP_TEST_ACOUSTIC_ENVIRONMENT_TEST_SUPPORT_H
 #define DCP_TEST_ACOUSTIC_ENVIRONMENT_TEST_SUPPORT_H
 
-#include "dcp/acoustic/EnvironmentOptions.h"
+#include "acoustic/Contract/EnvironmentOptions.h"
 #include "support/EnvironmentFixture.h"
 
 namespace dcp::test {
