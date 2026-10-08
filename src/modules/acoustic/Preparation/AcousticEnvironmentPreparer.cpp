@@ -135,6 +135,42 @@ std::variant<std::size_t, PreparationFailure> AcousticEnvironmentPreparer::Estim
     }
     return *bytes;
 }
+std::variant<std::size_t, PreparationFailure> AcousticEnvironmentPreparer::EstimateEnvironmentBytes()
+{
+    auto sound = m_reader.Inspect(m_soundSpec);
+    auto bottom = m_reader.Inspect(m_bathymetrySpec);
+    if (const auto* failure = std::get_if<environment::EnvironmentReadFailure>(&sound)) {
+        return ReadFailure(*failure);
+    }
+    if (const auto* failure = std::get_if<environment::EnvironmentReadFailure>(&bottom)) {
+        return ReadFailure(*failure);
+    }
+    const auto& request = m_plan.Parameters();
+    const auto boxRangeM = request.solver.boxRangeM == 0.0 ? request.maxRangeM + 1000.0 : request.solver.boxRangeM;
+    const environment::GeographicSection section{
+        request.longitudeDeg, request.latitudeDeg, request.bearingsDeg.front(), boxRangeM
+    };
+    const auto& soundInfo = std::get<environment::DatasetInfo>(sound);
+    auto soundSamples = environment::SampleSection(soundInfo, section, environment::SamplingRule::kGlobalFast);
+    auto bottomSamples = environment::SampleSection(
+        std::get<environment::DatasetInfo>(bottom), section, environment::SamplingRule::kGlobalFast
+    );
+    if (const auto* failure = std::get_if<environment::EnvironmentReadFailure>(&soundSamples)) {
+        return ReadFailure(*failure);
+    }
+    if (const auto* failure = std::get_if<environment::EnvironmentReadFailure>(&bottomSamples)) {
+        return ReadFailure(*failure);
+    }
+    const auto columns = std::get<environment::GeographicSamples>(soundSamples).rangeM.size() + 1;
+    const auto depths = soundInfo.depthM.size();
+    const auto bottomPoints = std::get<environment::GeographicSamples>(bottomSamples).rangeM.size();
+    if (depths == 0 || columns > kMaxCells / depths) {
+        return PreparationFailure{PreparationCode::kCapacity, "准备后的声速场超过网格预算"};
+    }
+    // 声速矩阵/轴，地形两数组、底质轴与五个double材料字段；同时包含原点外推列。
+    return sizeof(double) * (columns * depths + columns + depths + 3 * bottomPoints) +
+           sizeof(BottomMaterial) * bottomPoints;
+}
 std::variant<PreparedSection, PreparationFailure> AcousticEnvironmentPreparer::Prepare(double bearingDeg)
 {
     const auto& request = m_plan.Parameters();

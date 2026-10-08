@@ -2,3 +2,4 @@
 link_libraries(dcp::warnings)
 add_subdirectory(External/Model)
 add_subdirectory(Builtin/acoustic_tl)
+add_subdirectory(Builtin/acoustic)

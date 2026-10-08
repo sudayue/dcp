@@ -106,7 +106,7 @@ public:
     /** @brief Runtime 装配入口，插件作者从 ExecuteWorkflow 参数取得上下文。 */
     WorkflowContext(
         CallPort call, std::function<bool()> stopRequested, std::function<void(WorkflowProgress)> progress,
-        LazyCallPort lazyCall = {}
+        LazyCallPort lazyCall = {}, std::size_t maxResultBytes = 64 * 1024 * 1024
     );
     WorkflowContext(const WorkflowContext&) = delete;
     WorkflowContext& operator=(const WorkflowContext&) = delete;
@@ -314,6 +314,8 @@ public:
         std::vector<execution_contract::ExecutionInvocation> invocations, CallOptions options = {}
     ) const;
     bool StopRequested() const;
+    /** @brief 本次调用已接纳的最终结果上限，业务在分配/编码前据此预估；宿主仍复核实际结果。 */
+    std::size_t MaxResultBytes() const noexcept { return m_maxResultBytes; }
     /** @brief 上报有界最新进度；不传递结果数据。 */
     void ReportProgress(WorkflowProgress progress) const;
 
@@ -326,6 +328,7 @@ private:
     LazyCallPort m_lazyCall;
     std::function<bool()> m_stopRequested;
     std::function<void(WorkflowProgress)> m_progress;
+    std::size_t m_maxResultBytes;
 };
 
 /** @brief Workflow 与同步计算分别表达，装配层以操作定义选择执行器。 */

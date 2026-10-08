@@ -385,3 +385,40 @@ AcousticDataCatalog解析服务器规格，AcousticDataSnapshot冻结初始两�
   `scripts/verify.py tidy --mode debug`所选9个业务/codec/测试编译单元退出0，提示级诊断保留。
 
 本单元仍在3.0.0上验证；下一单元接通calculate→内部solve_section的正式工作流、预算与三拓扑。
+
+⑤-A实现提交为 `72b1ac9`；期间另有用户的Platform CMake格式提交 `5a33dae`，保持原样。
+
+### ⑤-B/⑤-C：正式完整声学与M2
+
+新增dcp_acoustic，一份dcp.acoustic发布的calculate为Workflow/Public、solve_section为
+Compute/Internal，支持启用操作子集。只有calculate加载服务器只读datasets目录；求解实例
+不要求环境文件。完整编排复用Plan/Preparer/SectionCodec/物理校验与Assembler，内部不创建
+HTTP子Job或轮询。每方位环境一次准备，两角色均校验、编码成功后才派发，惰性窗口4默认
+StopPending；原序重复方位、double实际轴、来源和逐角色真实实例回执保留，失败不交付部分成功。
+
+初始文件身份跨准备/接收/最终编码复核。准备前估算环境/扩列/编码/窗口/传输与原结果/合成/
+最终编码峰值，实际capacity、角色编码、网格与最终长度继续核对。默认输入64MiB、结果峰值
+256MiB；leaf32MiB、最终256MiB。WorkflowContext提供已接纳结果上限；通用宿主登记具体程序
+的逐操作资源合同并与实例覆盖取小值，完整发布不因启用子集或容量覆盖变化。
+
+M2当前源码验证（x86_64 WSL，2026-10-08，非最终安装包证据）：
+
+| 实际命令/范围 | 结果 |
+|---|---|
+| 新程序/协议消费者与宿主、准备增量编译 | 通过；首次Preparer含引用不可赋值，改用optional.emplace后通过 |
+| 三拓扑HTTP完整链 | 同实例activity1、同节点分离操作、control+两个execution，全部Single/ACT/MIX通过；正常退出 |
+| 正式测试入口（实际正则/命令见stage5b-tests.log） | 当前9/9，6.17秒；包含新三拓扑、六项业务边界与宿主资源合同 |
+| `ctest --test-dir build/debug -R '^dcp_acoustic_solver_test$' --output-on-failure` | 80.59秒，现有全部求解回归；18组冻结参考的1/2/4/8线程矩阵0.01dB门槛通过 |
+| 两个科学GTest过滤：ConstantMediumRemainsInvariantAcrossInterpolationAndThreadCounts、ColocatedCoherentElementsMatchIndependentAmplitudeSuperposition | 插值门槛由旧0.01收紧至计划要求0.0001dB，2/2，2.921秒；无参考重录 |
+| `ctest --test-dir build/debug -R '^dcp_acoustic_pchip_diagnostic_test$' --output-on-failure` | 独立PCHIP性质/污染诊断1/1，4.19秒 |
+| `scripts/verify.py tidy --mode debug`所选12个当前编译单元 | 退出0；提示级诊断保留。LLVM18格式18文件通过 |
+| Debug依赖守卫 | 实际图/头/动态链接通过；新声学程序/执行库加入禁链，禁止客户端SDK依赖 |
+
+HTTP回归同时检查inspect/verify/describe_config、Public过滤、最终schema/长度、每子任务回执、
+两节点实际使用、大于64KiB结果、任务/数据借用归零。结果消费者只链接生成protobuf，不链接
+声学业务或SDK。边界回归包含无效接收角色零派发、预算前拒绝、跨方位文件变化、物理首错
+StopPending和子执行仍未知事实；旧SDK/acoustic_tl暂留回归，⑦阶段转换消费者后删除。
+
+日志：build/verification/stage5b-tests.log、stage5b-tidy.log、stage5b-physics.xml，XML还在
+test_reports/debug。当前仍3.0.0，M2已达到；⑥公共进度/完整运维/新投影，⑦三组件与旧产物
+退出、⑧最终同快照全量/Sanitizer/aarch64/两轴审查继续实施，未宣称整体整改完成。

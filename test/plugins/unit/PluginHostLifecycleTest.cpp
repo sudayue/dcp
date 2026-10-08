@@ -10,6 +10,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include <brpc/channel.h>
 #include <brpc/controller.h>
@@ -240,6 +241,35 @@ TEST(PluginHostLifecycleTest, ExplicitZeroDisablesQueueAndCapacityCannotExceedRe
     EXPECT_FALSE(overCapacity.Status());
 }
 
+TEST(PluginHostLifecycleTest, OperationCapabilityUsesSmallerInstanceBudgetAndRejectsInvalidProfile)
+{
+    auto options = Options();
+    options.maxInputBytes = 128;
+    options.maxResultBytes = 768;
+    options.operationCapabilities = {{"echo.copy", 256, 512}};
+    std::atomic<int> loads{0};
+    PluginHostApp app(options, Loader(loads));
+    std::string error;
+    ASSERT_TRUE(app.Start(error)) << error;
+    const auto status = app.Status();
+    ASSERT_TRUE(status);
+    if (!status) {
+        return;
+    }
+    EXPECT_EQ(status->descriptor.limits.maxInputBytes, 1024U);
+    EXPECT_EQ(status->policy.enabledOperations.front().maxInputBytes, 128U);
+    EXPECT_EQ(status->policy.enabledOperations.front().maxResultBytes, 512U);
+    EXPECT_TRUE(Invoke(options, *status).IsSucceeded());
+    EXPECT_TRUE(app.Stop());
+    for (const auto& capabilities : std::vector<std::vector<PluginOperationCapability>>{
+             {{"unknown", 64, 64}}, {{"echo.copy", 1025, 64}}, {{"echo.copy", 64, 64}, {"echo.copy", 64, 64}}
+         }) {
+        options.operationCapabilities = capabilities;
+        PluginHostApp invalid(options, Loader(loads));
+        EXPECT_FALSE(invalid.Start(error));
+        EXPECT_FALSE(invalid.Status());
+    }
+}
 TEST(PluginHostLifecycleTest, LoadFailureIsReportedAndLeavesAppRestartable)
 {
     std::atomic<int> loads{0};

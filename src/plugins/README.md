@@ -3,6 +3,7 @@
 | 目录 | 程序 | 职责 |
 |---|---|---|
 | Builtin/acoustic_tl | dcp_acoustic_tl | 声场业务编解码与内存 TL 求解 |
+| Builtin/acoustic | dcp_acoustic | 完整calculate工作流与内部solve_section；只启用求解无需环境文件 |
 | External/Model | dcp_model | 原 model_info.json + lib/ 格式校验、动态库 ABI 调用 |
 
 每个插件有自己的 Main、执行器和 CMake 目标，统一使用 platform/plugin 的宿主与 Runtime。
@@ -19,6 +20,11 @@ Worker 不依赖这些目标，也不负责创建进程。
 Runtime 的真实执行槽仍保留到算法及完成回调尾部结束。
 
 ## 声场正式链路回归
+
+新完整声学链由普通HTTP客户端与仅链接生成protobuf的结果消费者覆盖，包含同实例activity=1、
+同节点分离操作和control+两个execution三拓扑。Single/ACT/MIX、原序重复方位、逐点dB平均、
+实际实例回执、64KiB以上最终结果、正常排空均有真实进程验证。calculate不调用内部HTTP提交/轮询。
+下面的旧SDK消费者暂作为迁移期回归保留，⑦阶段转换后删除。
 
 内置声场插件由已安装 SDK 的 Standalone 和 distributed 消费测试覆盖。
 后者实际运行消费者、Master、Worker 与独立插件；默认使用合成 NetCDF，不依赖全球数据。

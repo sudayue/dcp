@@ -693,7 +693,7 @@ TEST(TlSolverTest, ConstantMediumRemainsInvariantAcrossInterpolationAndThreadCou
             const auto result = SolveTask(input, control);
             ASSERT_EQ(result.tlDb.size(), expected.tlDb.size());
             for (std::size_t index = 0; index < expected.tlDb.size(); ++index) {
-                EXPECT_NEAR(result.tlDb[index], expected.tlDb[index], 0.01)
+                EXPECT_NEAR(result.tlDb[index], expected.tlDb[index], 0.0001)
                     << "插值=" << static_cast<int>(interpolation) << " 线程=" << threads;
             }
         }

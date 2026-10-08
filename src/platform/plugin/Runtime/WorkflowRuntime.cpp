@@ -627,7 +627,8 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                     [this](
                         std::size_t count, WorkflowContext::InputPreparer prepare, CallOptions options,
                         WorkflowContext::CallObserver consume
-                    ) { return CallLazy(count, std::move(prepare), options, std::move(consume)); }
+                    ) { return CallLazy(count, std::move(prepare), options, std::move(consume)); },
+                    budget.maxResultBytes
                 );
                 result = owner->executor->ExecuteWorkflow(request, context);
                 if (!result.IsSucceeded() && childExecutionMayContinue && !result.ExecutionMayContinue()) {

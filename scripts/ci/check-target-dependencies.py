@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[2]
 # 迁移期旧应用不再拥有组件库；正式库统一按 Platform 分层检查。
 MASTER = {"dcp_master", "dcp_master_app"}
 WORKER = {"dcp_worker", "dcp_worker_app"}
-PLUGIN = {"dcp_acoustic_tl", "dcp_acoustic_tl_executor", "dcp_model", *(f"dcp_plugin_{layer}" for layer in ("runtime", "rpc", "app"))}
+PLUGIN = {"dcp_acoustic_tl", "dcp_acoustic_tl_executor", "dcp_acoustic", "dcp_acoustic_execution", "dcp_model",
+          *(f"dcp_plugin_{layer}" for layer in ("runtime", "rpc", "app"))}
 SDK = {"dcp_acoustic_sdk", "dcp_acoustic_sdk_internal"}
 GENERIC_PLUGIN = {"dcp_plugin_runtime", "dcp_plugin_rpc", "dcp_plugin_app"}
 PLATFORM = {"dcp_platform", *(f"dcp_platform_{layer}" for layer in ("core", "runtime", "rpc", "app"))}
@@ -29,7 +30,7 @@ PREPARATION = {"dcp_acoustic_preparation", "dcp_acoustic_preparation_test"}
 ACOUSTIC = PURE_ACOUSTIC | PREPARATION | {
     "dcp_acoustic_solver", "dcp_acoustic_codec", "dcp_acoustic_request_codec", "dcp_acoustic_result_codec"}
 ENVIRONMENT = {"dcp_environment", "dcp_environment_reader_test", "dcp_environment_fixture_tool"}
-HEADER_TARGETS = ACOUSTIC | ENVIRONMENT | SDK | {"dcp_acoustic_tl", "dcp_acoustic_tl_executor"}
+HEADER_TARGETS = ACOUSTIC | ENVIRONMENT | SDK | {"dcp_acoustic_tl", "dcp_acoustic_tl_executor", "dcp_acoustic", "dcp_acoustic_execution"}
 REQUIRED = PLATFORM | PLUGIN | SDK | CORE_TESTS | ACOUSTIC | DATA | {"dcp_environment"}
 NODE = re.compile(r'"([^"\n]+)"\s*\[\s*label\s*=\s*"((?:\\.|[^"\\])*)"')
 EDGE = re.compile(r'"([^"\n]+)"\s*->\s*"([^"\n]+)"')
@@ -121,6 +122,8 @@ def forbidden(source, target):
     if source in {"dcp_acoustic_tl", "dcp_acoustic_tl_executor"} and (
             any(is_module_link(target, module) for module in ("environment", "acoustic_preparation", "acoustic_sdk")) or
             re.search(r"netcdf|hdf5", target, re.IGNORECASE)):
+        return True
+    if source in {"dcp_acoustic", "dcp_acoustic_execution"} and is_module_link(target, "acoustic_sdk"):
         return True
     if source == "dcp_acoustic_solver" and is_acoustic_io(target):
         return True

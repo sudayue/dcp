@@ -113,3 +113,23 @@ dcp_add_gtest(dcp_acoustic_calculation_codec_test
 target_link_options(dcp_acoustic_calculation_codec_test PRIVATE
     -Wl,--wrap=malloc -Wl,--wrap=free -Wl,--wrap=calloc -Wl,--wrap=realloc
     -Wl,--wrap=posix_memalign -Wl,--wrap=aligned_alloc)
+
+add_executable(dcp_acoustic_result_consumer EXCLUDE_FROM_ALL integration/CalculationConsumerMain.cpp)
+target_link_libraries(dcp_acoustic_result_consumer PRIVATE dcp_protocol_acoustic_v1
+    nlohmann_json::nlohmann_json dcp::warnings)
+
+dcp_add_gtest(dcp_acoustic_workflow_test
+    SOURCES unit/AcousticWorkflowTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/test
+    LIBS dcp_acoustic_execution dcp_protocol_acoustic_v1 dcp_acoustic_codec nlohmann_json::nlohmann_json
+    netCDF::netcdf dcp::identity)
+
+foreach(topology same_instance separate_operations remote)
+    dcp_add_script_test(NAME dcp_acoustic_calculation_${topology}_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/system/test_calculation_http.py
+            --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_acoustic>
+            --fixture $<TARGET_FILE:dcp_environment_fixture_tool> --consumer $<TARGET_FILE:dcp_acoustic_result_consumer>
+            --topology ${topology}
+        BUILD_TARGETS dcp_platform dcp_acoustic dcp_environment_fixture_tool dcp_acoustic_result_consumer
+        MODULE acoustic LAYER system TIMEOUT 120)
+endforeach()

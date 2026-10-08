@@ -7,6 +7,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <exception>
+#include <map>
 #include <mutex>
 #include <stdexcept>
 #include <utility>
@@ -134,8 +135,23 @@ struct PluginHostApp::Impl
                 enabled.push_back(operation.name);
             }
         }
+        std::map<std::string, PluginOperationCapability> capabilities;
+        for (const auto& capability : options.operationCapabilities) {
+            if (!FindPluginOperation(status.descriptor, capability.operation) || capability.maxInputBytes == 0 ||
+                capability.maxResultBytes == 0 || capability.maxInputBytes > status.descriptor.limits.maxInputBytes ||
+                capability.maxResultBytes > status.descriptor.limits.maxResultBytes ||
+                !capabilities.emplace(capability.operation, capability).second) {
+                throw std::invalid_argument("操作资源合同未知、重复或超过完整发布总额");
+            }
+        }
         for (const auto& operation : enabled) {
-            status.policy.enabledOperations.push_back({operation, limits.maxInputBytes, limits.maxResultBytes});
+            PluginOperationCapability capability{operation, limits.maxInputBytes, limits.maxResultBytes};
+            const auto declared = capabilities.find(operation);
+            if (declared != capabilities.end()) {
+                capability.maxInputBytes = std::min(capability.maxInputBytes, declared->second.maxInputBytes);
+                capability.maxResultBytes = std::min(capability.maxResultBytes, declared->second.maxResultBytes);
+            }
+            status.policy.enabledOperations.push_back(std::move(capability));
         }
         PluginRuntimeOptions execution;
         execution.instanceId = status.instanceId;

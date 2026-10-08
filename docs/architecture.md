@@ -4,14 +4,15 @@
 
 正式 Compute/Workflow 调用链为 HTTP v3、平台 RPC v4 和声场业务 protobuf v1。静态身份库 schema 6，
 运维投影 schema 5。旧数值身份、Host/IPlugin、RPC v2 和重复执行入口已移除。
-当前声场实现、环境读取和 DCP 计算 SDK 已有实际消费者。平台交付已收敛为 platform，
-声学、Model 与临时 SDK 组件在后续业务迁移阶段切换。
+`dcp_acoustic` 已通过普通 HTTP 客户端的完整 Single/ACT/MIX 计算，包含同实例 activity=1、
+同节点分离操作和 control+两个 execution 三拓扑。平台组件已收敛为 platform；
+声学新安装组件与旧 acoustic_tl/SDK 退出仍在交付阶段实施。
 最终 Debug/Release、静态检查和内存检查的结论以 [verification.md](verification.md) 的本次记录为准。
 
 原单断面的 18 组 TL、6 组采样和 21 个观测修正值有独立原源码对照。
 完整原 ScjsExeNew 的 TaskClient/底质自动查询部署流程没有执行；首期底质采用显式调用参数。
 一维 PCHIP 的端点越界与节点行初始化已修复，并由隔离插值性质及污染诊断覆盖；
-该缺陷修正不与旧未定义行为输出宣称等价。公开 SDK 的二维环境走原 Quad 分支。
+该缺陷修正不与旧未定义行为输出宣称等价。正式声学准备的二维环境走原 Quad 分支。
 温盐文件可读取，首期没有温盐生成声速公式。aarch64 仅有目标选择与 ELF 检查，未实机验收。
 
 ## 1. 总体结构
@@ -63,8 +64,8 @@ Compute 的独立 RunCleanup 覆盖预算/输入的析构尾部，成功 Stop �
 宿主还独立关闭并排空 SubtaskClient，包括零字节调用；没有可安装的业务客户端 SDK 新依赖。
 
 惰性Call、生产者DataRef直取与最终流式发布已经接线，HTTP v3已支持整树取消。
-声学完整 JSON 请求及计算 protobuf v1 已新增，业务值与结果关联归入 acoustic/Contract。
-完整 calculate 编排、进度/Probe、运维投影升级及新组件包继续实施。
+声学完整 JSON 请求及计算 protobuf v1 已接通，业务值与结果关联归入 acoustic/Contract。
+calculate通过惰性Call编排内部solve_section，完整进度/Probe、运维投影升级及新组件包继续实施。
 完整阶段与实际验证见 [实施记录](remediation/platform-4.0-functional.md)。
 
 临时数据由 `common/Data/core/runtime/rpc` 的独立目标提供。载荷以inline/DataRef互斥，
@@ -106,6 +107,7 @@ Workflow(context.Call) --本机 Task RPC--> Platform --本地/节点执行--> Co
 | src/modules/environment | NetCDF 局部读取、四类布局、坐标采样、元数据缓存和文件身份 |
 | src/modules/acoustic | 声学计划、准备、物理结果合同与合成、内存 TL 求解与私有引擎 |
 | src/plugins/Builtin/acoustic_tl | 内置 TL 执行器和独立 dcp_acoustic_tl 进程 |
+| src/plugins/Builtin/acoustic | 完整声学双操作和独立dcp_acoustic进程；三拓扑完整链已验证 |
 | src/sdk/acoustic | 阻塞 Calculate、任务窗口、HTTP Job 协调与汇总 |
 | include/dcp/acoustic | SDK 的公开 C++17 头；安装不暴露 Engine 或 protobuf |
 
@@ -220,25 +222,33 @@ combined 直接登记本地节点，execution 向 control 登记；控制角色�
 ## 7. 声场计算与环境
 
 ```text
-调用方进程
-  AcousticClient
-    -> CalculationSession -> PlanCalculation（声学业务计划）
+普通 HTTP 客户端
+  -> Platform根Job -> dcp_acoustic.calculate（Workflow/Public）
+    -> CalculationSession -> PlanCalculation
     -> AcousticEnvironmentPreparer -> EnvironmentReader
-    -> PrepareSubmission -> SectionCodec
-    -> HTTP Job 窗口 -> DCP -> AcousticTlExecutor -> TlSolver::Solve(input, control)
-    <- ResultAssembler -> CheckSectionResult + ComposeSection（声学业务）
+    -> 惰性Call -> SectionCodec -> 内部平台RPC
+    -> dcp_acoustic.solve_section（Compute/Internal）-> TlSolver::Solve(input, control)
+    <- SectionCodec -> CheckSectionResult -> ResultAssembler/ComposeSection
+    -> 完整计算protobuf v1 -> 生产者DataRef -> 控制最终存储原子发布 -> HTTP下载
 ```
 
-SDK 是调用方加载的动态库，不是独立服务进程。它在调用方读取环境、准备断面并进行汇总；
-TL 求解只在插件进程完成。SDK 不链接本地求解器；Master/Worker 和通用插件框架不链接声场或环境模块。
-模块是可复用业务源码，不等同于 SDK；首期仅导出 `dcp::acoustic`，环境和求解目标仍是内部构建目标。
+一个 `dcp.acoustic` 发布包含完整双操作；实例可以只启用calculate、只启用solve_section或两者。
+服务器数据目录只由calculate读取，客户端通过dataset_id/time_index选择，不提交路径或变量。
+求解实例无需环境配置。客户端仅需要HTTP及新增计算protobuf v1，平台和通用宿主不链接声学实现。
+旧acoustic_tl与客户端SDK暂留作迁移期回归，⑦阶段转移消费者后删除，不属于新完整链的依赖。
+
+一次计算冻结初始文件身份；每方位准备前后、接收结果和最终编码后复核，变化导致整体失败。
+准备前估算环境、原点扩列、双角色编码/窗口、原结果、合成、最终编码及分块传输峰值；
+准备后按真实capacity和编码长度复核。输入峰值默认64MiB，结果峰值默认256MiB，集合窗口默认4；
+叶结果上限32MiB、最终发布上限256MiB，实例降低的上限继续取更小值。
+完整编码直接写一次最终缓冲，不创建完整protobuf TL副本；实际回执按原角色顺序保存。
 
 CalculationSession 唯一拥有稳定只读的 CalculationPlan；业务模块从 SourceConfiguration variant 派生模式、角色、深度与观测策略，计划不含文件选择、任务身份或网络预算。
 公开请求将数值配置与环境选择分开，删除旧 mode 与平铺深度字段；TlResult.mode 来自计划。
 单源每方位一任务，ACT/MIX 按发射、接收顺序各一任务，逐点 dB 算术平均，不反转方位。
 声学准备按方位建立一份物理环境，先验证全部角色及阵元，各角色同步借用编码，最后一个角色编码后释放。
 准备对象借用 Reader、环境选择与计划，三者覆盖其生命周期；每个解码任务拥有自己的数值数组。
-插件不接收服务器文件路径、不读 NetCDF。Codec 在 protobuf 分配前扫描线格式，跨 singular 分片累计重复字段额度；
+solve_section不接收服务器文件路径、不读NetCDF。断面Codec在protobuf分配前扫描线格式，跨singular分片累计重复字段额度；
 未知字段最多 1024 项/64 KiB，文本、轴/网格和重复消息有独立额度，解码预留上限 128 MiB（非进程 RSS）。
 Codec 负责帧、版本、必需字段、枚举、数组长度及安全转换，
 完整物理不变量在准备中通过 InputContract 建立一次，有效标量供所有角色构造预期合同；插件 Solve 在独立信任入口重新完整检查。

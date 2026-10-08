@@ -1,7 +1,7 @@
 # 通用插件运行框架
 
 本目录提供内部 PluginExecutor、PluginRuntime、注册/RPC、身份解析与 PluginHostApp。
-具体进程为 src/plugins/Builtin/acoustic_tl 和 src/plugins/External/Model。
+新具体进程为src/plugins/Builtin/acoustic和src/plugins/External/Model；acoustic_tl暂用于迁移回归。
 
 混合宿主共用ExecutionTracker维护逻辑结果、业务返回和资源排空三项独立事实。
 退出租约最后析构，覆盖输入、预算、完成捕获及准入尾部；取消仅请求结束并可先交付逻辑结果。
@@ -63,5 +63,8 @@ RPC 尾部（包含零字节及内联回调后的发起尾部）。Runtime 的 L
 RunCleanup 另行证明自己的预算/输入析构尾部已退出，不能以共享账中的其他 Workflow 推断它的排空。
 
 LoadedPlugin 可以交付 executor、workflow 或两者；每个已启用操作必须有相应处理器。
+具体程序可指定每个操作的资源合同，宿主与实例覆盖取更小值，登记实际输入/结果能力；
+完整发布仍保留原定义。WorkflowContext::MaxResultBytes给出本次已接纳结果上限，业务在分配前估计，
+宿主继续在返回边界复核实际长度。
 Workflow 宿主必须配置本机 worker_endpoint。插件执行先确认本机已登记的控制绑定并领取 scope
 一次执行权；同 scope 重送失败，request_id 仅关联。确认只发合同和长度，返回当前剩余期限。

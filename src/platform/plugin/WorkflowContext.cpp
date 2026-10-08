@@ -7,14 +7,15 @@ namespace dcp::plugin {
 
 WorkflowContext::WorkflowContext(
     CallPort call, std::function<bool()> stopRequested, std::function<void(WorkflowProgress)> progress,
-    LazyCallPort lazyCall
+    LazyCallPort lazyCall, std::size_t maxResultBytes
 )
     : m_call(std::move(call))
     , m_lazyCall(std::move(lazyCall))
     , m_stopRequested(std::move(stopRequested))
     , m_progress(std::move(progress))
+    , m_maxResultBytes(maxResultBytes)
 {
-    if (!m_call || !m_stopRequested) {
+    if (!m_call || !m_stopRequested || m_maxResultBytes == 0) {
         throw std::invalid_argument("工作流调用与停止入口不得为空");
     }
 }

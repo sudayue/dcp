@@ -23,6 +23,10 @@ public:
     );
     /** @brief 按声速覆盖深度估计单角色物理结果字节数；不含 HTTP 和解码额外份数。 */
     std::variant<std::size_t, PreparationFailure> EstimateResultBytes();
+    /** @brief 读取冻结规格元数据与有界采样索引，估计准备后环境数组；在大场数组分配前调用。
+     * 点数取决于初始位置、传播箱体与数据轴，不取决于方位；实际准备仍核对覆盖和容量。
+     */
+    std::variant<std::size_t, PreparationFailure> EstimateEnvironmentBytes();
     /** @brief 准备一个方位的自有物理断面；检查全部角色及阵元后返回，不生成任务身份。 */
     std::variant<PreparedSection, PreparationFailure> Prepare(double bearingDeg);
 
