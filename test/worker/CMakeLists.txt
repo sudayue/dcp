@@ -13,6 +13,12 @@ dcp_add_gtest(dcp_worker_master_session_test
     LIBS dcp_platform_rpc dcp_platform_runtime dcp_protocol_node_v4 dcp::brpc
 )
 
+dcp_add_gtest(dcp_worker_node_session_test
+    SOURCES unit/NodeSessionTest.cpp
+    INCLUDES ${DCP_WORKER_TEST_INCLUDES}
+    LIBS dcp_platform_runtime dcp::identity
+)
+
 
 
 dcp_add_gtest(dcp_worker_task_service_test

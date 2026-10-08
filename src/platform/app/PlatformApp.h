@@ -22,6 +22,7 @@
 #include "runtime/task/TaskCoordinator.h"
 
 namespace dcp {
+class SubtaskClient;
 
 enum class PlatformRole
 {
@@ -129,6 +130,9 @@ public:
     std::vector<execution_contract::ExecutionState> ExecutionStates() const;
 
 private:
+    friend class PlatformAppTestPeer;
+    // 集成测试通过内部借用制造实际客户端尾部，不向正式配置增加任意注入端口。
+    SubtaskClient& ChildProxy();
     struct Impl;
     std::unique_ptr<Impl> m_impl;
 };

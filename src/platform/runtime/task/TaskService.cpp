@@ -265,9 +265,7 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
             }
         }
         for (const auto& [token, scope] : cancelling) {
-            if (cancel) {
-                cancel(token, scope, ExecutionCode::kStopping);
-            }
+            RequestCancellation(token, scope, ExecutionCode::kStopping);
         }
     }
 
@@ -277,7 +275,8 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
         Close();
         std::unique_lock<std::mutex> lock(mutex);
         const bool clean = condition.wait_for(lock, limits.shutdownTimeout, [this] {
-            return admission.IsDrained() && std::all_of(scopes.begin(), scopes.end(), [](const auto& entry) {
+            return admission.IsDrained() && (!report || scopes.empty()) &&
+                   std::all_of(scopes.begin(), scopes.end(), [](const auto& entry) {
                        return entry.second.phase == execution_contract::ExecutionPhase::kDrained &&
                               entry.second.transportDrained;
                    });
@@ -319,6 +318,19 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
         std::shared_ptr<PluginReservation> reservation{};
         worker::TimePoint lastChecked = worker::TimePoint::min();
 
+        void Observe(const execution_contract::ExecutionState& observed)
+        {
+            phase = std::max(phase, observed.phase);
+            if (!terminalCode) {
+                terminalCode = observed.terminalCode;
+            }
+            if (observed.progress && execution_contract::IsNewerExecutionProgress(*observed.progress, progress)) {
+                progress = observed.progress;
+            }
+        }
+
+        bool IsDrained() const { return phase == execution_contract::ExecutionPhase::kDrained && transportDrained; }
+
         execution_contract::ExecutionState State() const
         {
             auto visiblePhase = phase;
@@ -339,10 +351,56 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
         if (acknowledged && state.phase == execution_contract::ExecutionPhase::kDrained) {
             std::lock_guard<std::mutex> lock(mutex);
             const auto current = scopes.find(state.scope.scopeId);
-            if (current != scopes.end() && current->second.scope == state.scope && current->second.transportDrained) {
+            if (current != scopes.end() && current->second.scope == state.scope && current->second.IsDrained()) {
                 scopes.erase(current);
                 condition.notify_all();
             }
+        }
+    }
+    // 调用方持有账本锁；独立的执行和传输事实均确认后才领取资源，析构仍在锁外。
+    std::shared_ptr<PluginReservation> ReleaseDrainedResources(LocalScope& record)
+    {
+        if (!record.IsDrained()) {
+            return {};
+        }
+        if (record.computeCredit) {
+            --computeInvocations;
+            record.computeCredit = false;
+        }
+        return std::move(record.reservation);
+    }
+
+    bool ObserveExecution(const execution_contract::ExecutionState& observed)
+    {
+        std::shared_ptr<PluginReservation> releasing;
+        execution_contract::ExecutionState visible;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            const auto found = scopes.find(observed.scope.scopeId);
+            if (found == scopes.end() || !(found->second.scope == observed.scope)) {
+                return false;
+            }
+            auto& record = found->second;
+            record.Observe(observed);
+            releasing = ReleaseDrainedResources(record);
+            visible = record.State();
+            condition.notify_all();
+        }
+        releasing.reset();
+        PublishState(visible);
+        return true;
+    }
+
+    void RequestCancellation(
+        const worker::RuntimeToken& token, const execution_contract::TaskScope& scope, ExecutionCode reason
+    ) noexcept
+    {
+        try {
+            if (cancel) {
+                cancel(token, scope, reason);
+            }
+        } catch (...) {
+            WARNLOG("执行取消端口异常，保留停止原因等待重试");
         }
     }
     void DrainTransport(const execution_contract::TaskScope& scope) noexcept
@@ -358,13 +416,7 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
                 }
                 auto& record = found->second;
                 record.transportDrained = true;
-                if (record.phase == execution_contract::ExecutionPhase::kDrained) {
-                    if (record.computeCredit) {
-                        --computeInvocations;
-                        record.computeCredit = false;
-                    }
-                    releasing = std::move(record.reservation);
-                }
+                releasing = ReleaseDrainedResources(record);
                 state = record.State();
                 condition.notify_all();
             }
@@ -376,89 +428,78 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
             ERRLOG("传输尾部报告异常，实际排空事实留在账本供监视通道收敛");
         }
     }
-    void Monitor()
+    void PollExecution(const LocalScope& record)
     {
-        std::unique_lock<std::mutex> lock(mutex);
-        while (!monitorStopped) {
-            std::vector<LocalScope> pending;
-            const auto now = worker::TimePoint::clock::now();
-            std::vector<LocalScope*> candidates;
-            for (auto& [id, record] : scopes) {
-                (void)id;
-                if (record.lastChecked + std::chrono::milliseconds(20) <= now) {
-                    candidates.push_back(&record);
+        if (record.stopReason && record.phase != execution_contract::ExecutionPhase::kDrained) {
+            RequestCancellation(record.token, record.scope, *record.stopReason);
+        }
+        if (record.phase != execution_contract::ExecutionPhase::kDrained && query && plugins.IsCurrent(record.token)) {
+            try {
+                const auto observed = query(record.token, record.scope);
+                if (observed && observed->scope == record.scope && ObserveExecution(*observed)) {
+                    return;
                 }
+            } catch (...) {
+                WARNLOG("执行查询端口异常，保留未知退出事实等待重试");
             }
-            const auto count = std::min<std::size_t>(64, candidates.size());
-            std::partial_sort(
-                candidates.begin(), candidates.begin() + count, candidates.end(),
-                [](const auto* left, const auto* right) {
-                    if (left->lastChecked != right->lastChecked) {
-                        return left->lastChecked < right->lastChecked;
+        }
+        std::optional<execution_contract::ExecutionState> currentState;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            const auto found = scopes.find(record.scope.scopeId);
+            if (found != scopes.end() && found->second.scope == record.scope) {
+                currentState = found->second.State();
+            }
+        }
+        if (currentState) {
+            PublishState(*currentState);
+        }
+    }
+
+    void Monitor() noexcept
+    {
+        while (true) {
+            try {
+                std::vector<LocalScope> pending;
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    if (monitorStopped) {
+                        return;
                     }
-                    return left->scope.scopeId < right->scope.scopeId;
-                }
-            );
-            for (std::size_t index = 0; index < count; ++index) {
-                candidates[index]->lastChecked = now;
-                pending.push_back(*candidates[index]);
-            }
-            lock.unlock();
-            for (auto& record : pending) {
-                if (record.stopReason && record.phase != execution_contract::ExecutionPhase::kDrained && cancel) {
-                    cancel(record.token, record.scope, *record.stopReason);
-                }
-                if (record.phase != execution_contract::ExecutionPhase::kDrained && query &&
-                    plugins.IsCurrent(record.token)) {
-                    const auto observed = query(record.token, record.scope);
-                    if (observed) {
-                        lock.lock();
-                        const auto current = scopes.find(record.scope.scopeId);
-                        if (current != scopes.end() && current->second.scope == observed->scope) {
-                            current->second.phase = std::max(current->second.phase, observed->phase);
-                            if (observed->progress && execution_contract::IsNewerExecutionProgress(
-                                                          *observed->progress, current->second.progress
-                                                      )) {
-                                current->second.progress = observed->progress;
-                            }
-                            if (!current->second.terminalCode) {
-                                current->second.terminalCode = observed->terminalCode;
-                            }
-                            record = current->second;
+                    const auto now = worker::TimePoint::clock::now();
+                    std::vector<LocalScope*> candidates;
+                    for (auto& [id, record] : scopes) {
+                        (void)id;
+                        if (record.lastChecked + std::chrono::milliseconds(20) <= now) {
+                            candidates.push_back(&record);
                         }
-                        lock.unlock();
                     }
-                }
-                auto state = record.State();
-                if (state.phase == execution_contract::ExecutionPhase::kDrained) {
-                    std::shared_ptr<PluginReservation> releasing;
-                    lock.lock();
-                    const auto current = scopes.find(state.scope.scopeId);
-                    if (current != scopes.end() && current->second.scope == state.scope &&
-                        current->second.transportDrained) {
-                        if (current->second.computeCredit) {
-                            --computeInvocations;
-                            current->second.computeCredit = false;
+                    const auto count = std::min<std::size_t>(64, candidates.size());
+                    std::partial_sort(
+                        candidates.begin(), candidates.begin() + count, candidates.end(),
+                        [](const auto* left, const auto* right) {
+                            if (left->lastChecked != right->lastChecked) {
+                                return left->lastChecked < right->lastChecked;
+                            }
+                            return left->scope.scopeId < right->scope.scopeId;
                         }
-                        releasing = std::move(current->second.reservation);
+                    );
+                    for (std::size_t index = 0; index < count; ++index) {
+                        candidates[index]->lastChecked = now;
+                        pending.push_back(*candidates[index]);
+                        pending.back().reservation.reset();
                     }
-                    lock.unlock();
                 }
-                const bool delivered = report && report(state);
-                if (delivered && state.phase == execution_contract::ExecutionPhase::kDrained) {
-                    std::shared_ptr<PluginReservation> releasing;
-                    lock.lock();
-                    const auto current = scopes.find(state.scope.scopeId);
-                    if (current != scopes.end() && current->second.scope == state.scope &&
-                        current->second.transportDrained) {
-                        releasing = std::move(current->second.reservation);
-                        scopes.erase(current);
-                        condition.notify_all();
-                    }
-                    lock.unlock();
+                for (const auto& record : pending) {
+                    PollExecution(record);
                 }
+            } catch (...) {
+                ERRLOG("执行监视异常，保留账本并等待下一轮收敛");
             }
-            lock.lock();
+            std::unique_lock<std::mutex> lock(mutex);
+            if (monitorStopped) {
+                return;
+            }
             condition.wait_for(lock, std::chrono::milliseconds(10));
         }
     }
@@ -614,36 +655,7 @@ void TaskService::ConfigureLifecycle(ExecutionQueryPort query, ExecutionCancelPo
 
 bool TaskService::ReportExecutionState(execution_contract::ExecutionState state)
 {
-    std::shared_ptr<PluginReservation> releasing;
-    std::unique_lock<std::mutex> lock(m_impl->mutex);
-    const auto found = m_impl->scopes.find(state.scope.scopeId);
-    if (found == m_impl->scopes.end() || !(found->second.scope == state.scope)) {
-        return false;
-    }
-    auto& record = found->second;
-    record.phase = std::max(record.phase, state.phase);
-    if (!record.terminalCode) {
-        record.terminalCode = state.terminalCode;
-    }
-    if (state.progress && execution_contract::IsNewerExecutionProgress(*state.progress, record.progress)) {
-        record.progress = std::move(state.progress);
-    }
-    record.lastChecked = worker::TimePoint::min();
-    if (record.phase == execution_contract::ExecutionPhase::kDrained && record.transportDrained) {
-        if (record.computeCredit) {
-            --m_impl->computeInvocations;
-            record.computeCredit = false;
-        }
-        releasing = std::move(record.reservation);
-    }
-    const auto visible = record.State();
-    m_impl->condition.notify_all();
-    lock.unlock();
-    // 数据来源释放的确认覆盖这次状态传播，下一集合窗口可使用已准确归还的控制信用。
-    // 失败仍保留本机事实，由监视通道重试；不在账本锁内调用控制RPC。
-    releasing.reset();
-    m_impl->PublishState(visible);
-    return true;
+    return m_impl->ObserveExecution(state);
 }
 
 std::optional<execution_contract::ExecutionState> TaskService::QueryExecutionState(
@@ -693,9 +705,7 @@ bool TaskService::CancelExecution(const execution_contract::TaskScope& scope, Ex
         record.logicalClosed = true;
         token = record.token;
     }
-    if (m_impl->cancel) {
-        m_impl->cancel(token, scope, reason);
-    }
+    m_impl->RequestCancellation(token, scope, reason);
     return true;
 }
 

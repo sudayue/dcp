@@ -164,6 +164,9 @@ Master 按精确 plugin_id、version、package_digest、operation 和 schema 选
 算法错误不会使正常 Worker 离线；插件传输或实例失配只失效对应插件实例，并向上返回不可用事实。
 控制面拥有独立服务，不因计算容量满而无法续租或报告。ReportPlugins 携带同进程实例单调递增的 report_sequence（重试也递增）；零值、重复和更早报告拒绝，实例替换后序号重新开始。旧无序号 Worker 须与 Master 同步升级。
 MasterSession 的 Start/Stop 串行化，初始注册未完成时 Stop 可阻止后台线程发布；控制面重新登记不重放计算。
+本地会话和远端MasterSession共用runtime/node/NodeSession的后台生命周期、失租/报告拒绝恢复、
+完整实例报告、同代递增序号和失败退避。App只装配本地值端口，MasterSession只适配节点RPC；
+同UUID重登继续使用目录保留的容量槽，未排空计算不因失租恢复获得新信用。
 
 PlatformOptions 统一配置执行准入及广告容量，MasterSessionPolicy 仅承载心跳/RPC 策略。runtime 构造拒绝无效数值，
 不静默修正配置。PluginCatalog 只有 Reserve 选择算法，PluginDirectory 将预留封装为 move-only
@@ -216,6 +219,10 @@ combined 直接登记本地节点，execution 向 control 登记；控制角色�
 期间保留准确scope状态报告与查询监听，随后停止RPC并等待RPC/HTTP尾部，停止远程或本地报告，
 再停止插件/节点目录，最后释放投影和组件。Stop失败保留组件与状态监听并拒绝重启，
 允许实际执行退出后重试；并发Stop按本次尝试完成事实等待，不以旧失败结果证明新尝试结束。
+TaskService的主动报告、轮询及传输退出共用事实合并与资源领取判定；最终报告确认前保留记录。
+query/cancel/report端口异常在锁外隔离并重试；未知查询不能推导算法退出。
+子调用代理排空失败参与Stop结果；若RPC已Join，则保留组件和关闭的监听状态，后续Stop继续排空，
+不会通过重新监听绕过失败，也不会在尾部析构前启动新一代。
 下载租约覆盖实际使用期；Stop 不能在等待自身排空的完成回调内调用。
 部分内部类型和控制方法保留 Master/Worker 历史命名，它们属于同一 Platform 内部能力。
 

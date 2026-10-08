@@ -31,6 +31,7 @@ add_library(dcp_platform_runtime
     runtime/node/WorkerService.cpp
     runtime/node/WorkerReservation.cpp
     runtime/node/WorkerRegistration.cpp
+    runtime/node/NodeSession.cpp
     runtime/task/TaskService.cpp
     runtime/task/TaskCoordinator.cpp
     runtime/execution/PluginDirectory.cpp

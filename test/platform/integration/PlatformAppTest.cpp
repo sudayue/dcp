@@ -1,3 +1,4 @@
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -11,12 +12,19 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 
+#include "../../support/ExecutionFixture.h"
 #include "Identity/Uuid.h"
 #include "PortUtils.h"
 #include "app/PlatformApp.h"
+#include "common/Protocol/SubtaskClient.h"
 #include "plugin/App/PluginHostApp.h"
 
 namespace dcp {
+class PlatformAppTestPeer
+{
+public:
+    static SubtaskClient& ChildProxy(PlatformApp& app) { return app.ChildProxy(); }
+};
 namespace {
 using namespace std::chrono_literals;
 using Json = nlohmann::json;
@@ -233,6 +241,117 @@ TEST_F(PlatformAppTest, CombinedDispatchesLocallyAndRestartsWithNewIdentity)
     ASSERT_TRUE(app.Start(error)) << error;
     EXPECT_NE(app.InstanceId(), first);
     app.Stop();
+}
+
+TEST_F(PlatformAppTest, FailedChildProxyTailDrainRetainsComponentsUntilCaptureDestruction)
+{
+    auto controlOptions = Options(PlatformRole::kControl);
+    auto executionOptions = Options(PlatformRole::kExecution);
+    executionOptions.controlEndpoint = controlOptions.rpcEndpoint;
+    executionOptions.shutdownTimeout = 30ms;
+    PlatformApp control(controlOptions);
+    PlatformApp execution(executionOptions);
+    std::string error;
+    ASSERT_TRUE(control.Start(error)) << error;
+    ASSERT_TRUE(execution.Start(error)) << error;
+    const auto instance = execution.InstanceId();
+    auto& proxy = PlatformAppTestPeer::ChildProxy(execution);
+    std::promise<void> entered;
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    struct ReleaseOnExit
+    {
+        std::promise<void>& release;
+        bool completed = false;
+        void Complete()
+        {
+            if (!completed) {
+                release.set_value();
+                completed = true;
+            }
+        }
+        ~ReleaseOnExit() { Complete(); }
+    } releaseOnExit{release};
+    struct TailCapture
+    {
+        TailCapture(std::promise<void>& notification, std::shared_future<void> release)
+            : entered(notification)
+            , released(std::move(release))
+        {
+        }
+        std::promise<void>& entered;
+        std::shared_future<void> released;
+        ~TailCapture()
+        {
+            entered.set_value();
+            EXPECT_EQ(released.wait_for(3s), std::future_status::ready);
+        }
+    };
+    auto invocation = test::TestInvocation("");
+    execution_contract::TaskScope caller;
+    caller.rootTaskId = GenerateUuidV4();
+    caller.taskId = caller.rootTaskId;
+    caller.scopeId = GenerateUuidV4();
+    caller.controlInstanceId = control.InstanceId();
+    caller.nodeInstanceId = execution.InstanceId();
+    caller.pluginInstanceId = GenerateUuidV4();
+    caller.kind = PluginOperationKind::kWorkflow;
+    invocation.callerScope = caller;
+    proxy.InvokeAsync(
+        std::move(invocation), std::chrono::steady_clock::now() + 1s,
+        [capture = std::make_shared<TailCapture>(entered, released)](auto) {}
+    );
+    ASSERT_EQ(entered.get_future().wait_for(2s), std::future_status::ready);
+    EXPECT_EQ(proxy.ActiveCalls(), 1U);
+    EXPECT_FALSE(execution.Stop());
+    EXPECT_EQ(execution.InstanceId(), instance);
+    EXPECT_FALSE(execution.Start(error));
+    releaseOnExit.Complete();
+    EXPECT_TRUE(proxy.WaitDrained(2s));
+    EXPECT_TRUE(execution.Stop());
+    ASSERT_TRUE(execution.Start(error)) << error;
+    EXPECT_NE(execution.InstanceId(), instance);
+    EXPECT_TRUE(execution.Stop());
+    EXPECT_TRUE(control.Stop());
+}
+
+TEST_F(PlatformAppTest, CombinedRecoversExpiredLocalRegistrationWithoutChangingProcessIdentity)
+{
+    auto options = Options();
+    options.registration.heartbeatInterval = 500ms;
+    options.nodes.heartbeatTimeout = 2s;
+    options.nodes.expirySweepInterval = 1ms;
+    std::atomic<std::int64_t> clockOffset{0};
+    options.nodes.clockNow = [&] {
+        return std::chrono::steady_clock::now() + std::chrono::milliseconds(clockOffset.load());
+    };
+    PlatformApp app(options);
+    std::string error;
+    ASSERT_TRUE(app.Start(error)) << error;
+    const auto instance = app.InstanceId();
+    std::this_thread::sleep_for(20ms);
+    clockOffset = 10000;
+    const auto expiryDeadline = std::chrono::steady_clock::now() + 50ms;
+    while (app.IsNodeRegistered(options.rpcEndpoint) && std::chrono::steady_clock::now() < expiryDeadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    ASSERT_FALSE(app.IsNodeRegistered(options.rpcEndpoint));
+    // 时钟跳跃只制造一次失租；随后的新登记采用同一进程UUID，不重放业务。
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    bool recovered = false;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (app.IsNodeRegistered(options.rpcEndpoint)) {
+            recovered = true;
+            break;
+        }
+        std::this_thread::sleep_for(1ms);
+    }
+    EXPECT_TRUE(recovered);
+    EXPECT_EQ(app.InstanceId(), instance);
+    EXPECT_EQ(app.LocalDispatchCount(), 0U);
+    Exercise(app, options, options.rpcEndpoint);
+    EXPECT_EQ(app.LocalDispatchCount(), 1U);
+    EXPECT_TRUE(app.Stop());
 }
 
 TEST_F(PlatformAppTest, ControlAndExecutionUseSameAppAndRemoteDispatch)

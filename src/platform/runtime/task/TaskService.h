@@ -37,7 +37,9 @@ public:
     using ExecutionCancelPort = std::function<
         bool(const worker::RuntimeToken&, const execution_contract::TaskScope&, execution_contract::ExecutionCode)>;
     using ExecutionReportPort = std::function<bool(const execution_contract::ExecutionState&)>;
-    /** @brief 启动前装配纯值状态端口；所有阻塞RPC在账本锁外执行。 */
+    /** @brief 启动前装配纯值状态端口；所有阻塞RPC在账本锁外执行。
+     * 端口异常隔离并保留事实重试；Stop须等执行/传输排空与最终报告确认，失败可重试。
+     */
     void ConfigureLifecycle(ExecutionQueryPort query, ExecutionCancelPort cancel, ExecutionReportPort report);
     bool ReportExecutionState(execution_contract::ExecutionState state);
     std::optional<execution_contract::ExecutionState> QueryExecutionState(const execution_contract::TaskScope& scope

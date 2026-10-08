@@ -19,6 +19,7 @@
 
 #include "../../support/AsyncExecution.h"
 #include "../../support/ExecutionFixture.h"
+#include "Identity/Uuid.h"
 #include "common/Protocol/ExecutionV4Codec.h"
 #include "plugin_runtime_v4.pb.h"
 #include "rpc/plugin/PluginClient.h"
@@ -389,6 +390,184 @@ TEST(TaskServiceOwnershipTest, DuplicateCompletionAndLaunchExceptionRestoreCapac
     command.instanceId = "replacement-instance";
     ASSERT_TRUE(directory.ReplaceVerified(command).IsSuccess());
     EXPECT_EQ(ActiveInvocations(directory, "replacement-instance"), 0U);
+}
+
+class TaskServiceLifecycleTest : public ::testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        worker::RegisterPluginCommand registration;
+        registration.instanceId = test::kTestInstanceId;
+        registration.instanceName = "生命周期测试";
+        registration.rpcEndpoint = "127.0.0.1:9201";
+        registration.descriptor = test::TestDescriptor();
+        ASSERT_TRUE(m_directory.ReplaceVerified(registration).IsSuccess());
+        m_scope.scopeId = GenerateUuidV4();
+        m_scope.rootTaskId = GenerateUuidV4();
+        m_scope.taskId = m_scope.rootTaskId;
+        m_scope.nodeInstanceId = GenerateUuidV4();
+        m_scope.controlInstanceId = GenerateUuidV4();
+        m_scope.pluginInstanceId = test::kTestInstanceId;
+        m_scope.kind = PluginOperationKind::kCompute;
+        m_tasks.ConfigureScopes(
+            m_scope.nodeInstanceId, [this] { return m_scope.controlInstanceId; },
+            [](const auto&) -> std::optional<execution_contract::ExecutionOutcome> { return std::nullopt; }
+        );
+        m_tasks.ConfigureLifecycle(
+            [this](const auto&, const auto&) -> std::optional<execution_contract::ExecutionState> {
+                const auto attempt = ++m_queryAttempts;
+                if (m_throwQuery) {
+                    if (attempt == 1) {
+                        throw std::runtime_error("查询标准异常");
+                    }
+                    if (attempt == 2) {
+                        throw 1;
+                    }
+                }
+                if (m_queryDrained) {
+                    return State(execution_contract::ExecutionPhase::kDrained);
+                }
+                return std::nullopt;
+            },
+            [this](const auto&, const auto&, auto) {
+                const auto attempt = ++m_cancelAttempts;
+                if (m_throwCancel) {
+                    if (attempt == 1) {
+                        throw std::runtime_error("取消标准异常");
+                    }
+                    if (attempt == 2) {
+                        throw 2;
+                    }
+                }
+                return true;
+            },
+            [this](const auto&) {
+                const auto attempt = ++m_reportAttempts;
+                if (m_throwReport) {
+                    if (attempt == 1) {
+                        throw std::runtime_error("报告标准异常");
+                    }
+                    if (attempt == 2) {
+                        throw 3;
+                    }
+                }
+                return m_acknowledged.load();
+            }
+        );
+    }
+
+    void TearDown() override
+    {
+        m_acknowledged = true;
+        m_queryDrained = true;
+        m_tail = {};
+        m_tasks.ReportExecutionState(State(execution_contract::ExecutionPhase::kDrained));
+        EXPECT_TRUE(m_tasks.Stop());
+    }
+
+    void Launch()
+    {
+        ASSERT_TRUE(m_tasks.Start());
+        auto invocation = test::TestInvocation("");
+        invocation.request.scope = m_scope;
+        invocation.remainingTimeoutMs = 10000;
+        m_tasks.ExecuteAsync(
+            std::move(invocation), worker::TimePoint::clock::now() + std::chrono::seconds(10), [](auto) {}
+        );
+        ASSERT_TRUE(m_tail);
+    }
+
+    execution_contract::ExecutionState State(execution_contract::ExecutionPhase phase) const
+    {
+        return {m_scope, phase, execution_contract::ExecutionCode::kSucceeded, {}, {}};
+    }
+
+    template <typename TPredicate>
+    bool WaitFor(TPredicate predicate)
+    {
+        const auto deadline = worker::TimePoint::clock::now() + std::chrono::seconds(2);
+        while (!predicate() && worker::TimePoint::clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return predicate();
+    }
+
+    execution_contract::TaskScope m_scope;
+    execution_contract::ExecutionDone m_tail;
+    std::atomic<int> m_queryAttempts{0};
+    std::atomic<int> m_cancelAttempts{0};
+    std::atomic<int> m_reportAttempts{0};
+    std::atomic<bool> m_queryDrained{false};
+    std::atomic<bool> m_acknowledged{false};
+    bool m_throwQuery = false;
+    bool m_throwCancel = false;
+    bool m_throwReport = false;
+    PluginDirectory m_directory;
+    PluginService m_plugins{{}, m_directory, [this](auto, auto, auto, auto done) { m_tail = std::move(done); }};
+    TaskService m_tasks{{4, 1, 16, std::chrono::milliseconds(30)}, m_plugins};
+};
+
+TEST_F(TaskServiceLifecycleTest, PortExceptionsRetainFactsAndRetryUntilReportAcknowledged)
+{
+    m_throwQuery = true;
+    m_throwCancel = true;
+    m_throwReport = true;
+    Launch();
+    EXPECT_TRUE(m_tasks.CancelExecution(m_scope, execution_contract::ExecutionCode::kCancelled));
+    EXPECT_TRUE(m_tasks.CancelExecution(m_scope, execution_contract::ExecutionCode::kCancelled));
+    ASSERT_TRUE(WaitFor([this] { return m_queryAttempts >= 3 && m_reportAttempts >= 3 && m_cancelAttempts >= 3; }));
+    EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 1U);
+    m_tail = {};
+    m_queryDrained = true;
+    ASSERT_TRUE(WaitFor([this] { return ActiveInvocations(m_directory, test::kTestInstanceId) == 0; }));
+    EXPECT_FALSE(m_tasks.Stop());
+    ASSERT_TRUE(m_tasks.QueryExecutionState(m_scope));
+    m_acknowledged = true;
+    ASSERT_TRUE(WaitFor([this] { return !m_tasks.QueryExecutionState(m_scope); }));
+    EXPECT_TRUE(m_tasks.Stop());
+}
+
+TEST_F(TaskServiceLifecycleTest, AlgorithmExitBeforeTransportRetainsCreditAndMergesOutOfOrderState)
+{
+    Launch();
+    auto returned = State(execution_contract::ExecutionPhase::kReturned);
+    returned.progress = execution_contract::ExecutionProgress{"solve", 2, 2, 2};
+    ASSERT_TRUE(m_tasks.ReportExecutionState(returned));
+    ASSERT_TRUE(m_tasks.ReportExecutionState(State(execution_contract::ExecutionPhase::kDrained)));
+    auto old = State(execution_contract::ExecutionPhase::kAccepted);
+    old.terminalCode = execution_contract::ExecutionCode::kCancelled;
+    old.progress = execution_contract::ExecutionProgress{"prepare", 1, 2, 1};
+    ASSERT_TRUE(m_tasks.ReportExecutionState(old));
+    auto stale = old;
+    stale.scope.pluginInstanceId = test::kReplacementInstanceId;
+    EXPECT_FALSE(m_tasks.ReportExecutionState(stale));
+    const auto current = m_tasks.QueryExecutionState(m_scope);
+    ASSERT_TRUE(current);
+    EXPECT_EQ(current->phase, execution_contract::ExecutionPhase::kReturned);
+    EXPECT_EQ(current->terminalCode, execution_contract::ExecutionCode::kSucceeded);
+    ASSERT_TRUE(current->progress);
+    EXPECT_EQ(current->progress->revision, 2U);
+    EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 1U);
+    EXPECT_FALSE(m_tasks.Stop());
+    m_tail = {};
+    EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 0U);
+    m_acknowledged = true;
+    EXPECT_TRUE(m_tasks.Stop());
+}
+
+TEST_F(TaskServiceLifecycleTest, TransportExitDoesNotProveAlgorithmExitOrReturnCredit)
+{
+    Launch();
+    m_tail = {};
+    EXPECT_EQ(m_tasks.ActiveTaskCount(), 0U);
+    EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 1U);
+    EXPECT_FALSE(m_tasks.Stop());
+    ASSERT_TRUE(m_tasks.ReportExecutionState(State(execution_contract::ExecutionPhase::kDrained)));
+    ASSERT_TRUE(m_tasks.ReportExecutionState(State(execution_contract::ExecutionPhase::kDrained)));
+    EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 0U);
+    m_acknowledged = true;
+    EXPECT_TRUE(m_tasks.Stop());
 }
 
 }  // namespace

@@ -34,6 +34,7 @@
 #include "runtime/execution/PluginService.h"
 #include "runtime/job/JobRegistry.h"
 #include "runtime/job/JobService.h"
+#include "runtime/node/NodeSession.h"
 #include "runtime/node/WorkerService.h"
 #include "runtime/projection/RuntimeDb.h"
 #include "runtime/task/TaskService.h"
@@ -86,45 +87,17 @@ struct PlatformApp::Impl
         std::unique_ptr<WorkerExecutionRpc> executionRpc;
         std::unique_ptr<MasterSession> remoteSession;
         std::atomic<MasterSession*> reportTarget{nullptr};
-        std::mutex reportMutex;
-        std::condition_variable reportCondition;
-        bool reportStopped = false;
-        bool reportChanged = true;
-        std::thread localSession;
+        std::unique_ptr<NodeSession> localSession;
+        std::atomic<NodeSession*> localReportTarget{nullptr};
+        std::chrono::milliseconds shutdownTimeout{5000};
 
         void Notify()
         {
             if (auto* target = reportTarget.load(std::memory_order_acquire)) {
                 target->NotifyPluginsChanged();
             }
-            std::lock_guard<std::mutex> lock(reportMutex);
-            reportChanged = true;
-            reportCondition.notify_all();
-        }
-
-        void RunLocalSession(const std::string& endpoint)
-        {
-            const WorkerSession session{endpoint, instanceId};
-            std::uint64_t sequence = 0;
-            std::unique_lock<std::mutex> lock(reportMutex);
-            while (!reportStopped) {
-                reportChanged = false;
-                lock.unlock();
-                nodes->TouchWorker(session);
-                WorkerPluginReport report;
-                report.session = session;
-                report.reportSequence = ++sequence;
-                for (auto& instance : pluginService->CaptureProjection().plugins) {
-                    report.instances.push_back(
-                        {instance.instanceId, instance.rpcEndpoint, instance.instanceName,
-                         MakePluginAdvertisement(std::move(instance.descriptor), instance.policy)}
-                    );
-                }
-                nodes->ApplyReleaseReport(report);
-                lock.lock();
-                reportCondition.wait_for(lock, std::chrono::seconds(1), [this] {
-                    return reportStopped || reportChanged;
-                });
+            if (auto* target = localReportTarget.load(std::memory_order_acquire)) {
+                target->NotifyPluginsChanged();
             }
         }
     };
@@ -138,6 +111,7 @@ struct PlatformApp::Impl
     void Build(Components& current)
     {
         auto* components = &current;
+        current.shutdownTimeout = options.shutdownTimeout;
         current.rpc = std::make_unique<brpc::Server>();
         data::ProducerDataOptions dataOptions;
         dataOptions.storage.directory = options.temporaryDataDirectory / current.instanceId;
@@ -478,15 +452,29 @@ struct PlatformApp::Impl
         }
         CheckStartStage(PlatformStartStage::kRegistration);
         if (options.role == PlatformRole::kCombined) {
-            if (!current.nodes
-                     ->RegisterWorker(
-                         options.rpcEndpoint, current.instanceId, static_cast<std::uint32_t>(options.maxLiveSessions)
-                     )
-                     .accepted) {
-                throw std::runtime_error("Platform 本地节点登记失败");
+            NodeSessionOptions session;
+            session.session = {options.rpcEndpoint, current.instanceId};
+            session.capacity = static_cast<std::uint32_t>(options.maxLiveSessions);
+            session.heartbeatInterval = options.registration.heartbeatInterval;
+            NodeSessionPorts ports;
+            ports.registerNode =
+                [&current](const WorkerSession& identity, std::uint32_t capacity) -> std::optional<std::string> {
+                if (!current.nodes->RegisterWorker(identity.endpoint, identity.instanceId, capacity).accepted) {
+                    return std::nullopt;
+                }
+                return current.instanceId;
+            };
+            ports.heartbeat = [&current](const WorkerSession& identity) {
+                return current.nodes->TouchWorker(identity);
+            };
+            ports.report = [&current](const WorkerPluginReport& report) {
+                return current.nodes->ApplyReleaseReport(report).accepted;
+            };
+            current.localSession = std::make_unique<NodeSession>(std::move(session), std::move(ports));
+            current.localReportTarget.store(current.localSession.get(), std::memory_order_release);
+            if (!current.localSession->Start(*current.pluginService)) {
+                throw std::runtime_error("Platform本地节点会话启动失败");
             }
-            current.localSession =
-                std::thread([&current, endpoint = options.rpcEndpoint] { current.RunLocalSession(endpoint); });
         } else if (options.role == PlatformRole::kExecution) {
             MasterSessionOptions session;
             session.masterAddress = options.controlEndpoint;
@@ -567,8 +555,9 @@ struct PlatformApp::Impl
         if (current.rpcStarted) {
             current.rpc->Join();
         }
-        if (current.childProxy && !current.childProxy->WaitDrained(std::chrono::seconds(5))) {
-            ERRLOG("Platform 子调用代理尾部未在停止期限内排空");
+        if (current.childProxy && !current.childProxy->WaitDrained(current.shutdownTimeout)) {
+            ERRLOG("Platform 子调用代理尾部未在停止期限内排空，保留组件并拒绝重启");
+            return false;
         }
         if (current.http) {
             current.http->Join();
@@ -580,14 +569,10 @@ struct PlatformApp::Impl
         if (current.remoteSession) {
             current.remoteSession->Stop();
         }
-        {
-            std::lock_guard<std::mutex> lock(current.reportMutex);
-            current.reportStopped = true;
-            current.reportCondition.notify_all();
+        if (current.localSession) {
+            current.localSession->Stop();
         }
-        if (current.localSession.joinable()) {
-            current.localSession.join();
-        }
+        current.localReportTarget.store(nullptr, std::memory_order_release);
         current.reportTarget.store(nullptr, std::memory_order_release);
         if (current.pluginService) {
             current.pluginService->Stop();
@@ -636,6 +621,15 @@ bool PlatformApp::Start()
     }
     ERRLOG("Platform 启动失败：%s", error.c_str());
     return false;
+}
+
+SubtaskClient& PlatformApp::ChildProxy()
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    if (!m_impl->components || !m_impl->components->childProxy) {
+        throw std::logic_error("当前节点没有子调用代理");
+    }
+    return *m_impl->components->childProxy;
 }
 
 void PlatformApp::Close()
