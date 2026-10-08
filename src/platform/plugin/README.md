@@ -63,6 +63,10 @@ RPC 尾部（包含零字节及内联回调后的发起尾部）。Runtime 的 L
 RunCleanup 另行证明自己的预算/输入析构尾部已退出，不能以共享账中的其他 Workflow 推断它的排空。
 
 LoadedPlugin 可以交付 executor、workflow 或两者；每个已启用操作必须有相应处理器。
+Probe携带完整发布与启用子集、共用activity、会话/输入账本、waiting/resumeQueued、
+RPC尾部及数据借用。停止中仍可只读Probe，注册/路由消费者拒绝stopping实例。
+unknown_execution_exits表示逻辑结果已交付而业务返回未确认；Returned与Drained分开计数。
+这些账本分别采样，不是跨账本事务或整体排空证明，停止仍须实际等待各依赖尾部。
 具体程序可指定每个操作的资源合同，宿主与实例覆盖取更小值，登记实际输入/结果能力；
 完整发布仍保留原定义。WorkflowContext::MaxResultBytes给出本次已接纳结果上限，业务在分配前估计，
 宿主继续在返回边界复核实际长度。

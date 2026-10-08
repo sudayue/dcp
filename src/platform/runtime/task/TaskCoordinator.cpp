@@ -72,6 +72,8 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
             std::weak_ptr<Call> call{};
             std::optional<ExecutionCode> stopReason = std::nullopt;
             std::shared_ptr<WorkerReservation> reservation{};
+            std::optional<execution_contract::ExecutionProgress> progress = std::nullopt;
+            std::optional<execution_contract::ExecutionPhase> observedPhase = std::nullopt;
         };
         std::string rootTaskId;
         platform::TaskTree tree;
@@ -313,6 +315,7 @@ bool TaskCoordinator::ReportExecutionExited(const TaskScope& scope)
         return false;
     }
     binding->second.executionExited = true;
+    binding->second.observedPhase = execution_contract::ExecutionPhase::kDrained;
     m_impl->ReleaseCompute(binding->second);
     m_impl->ReclaimRoot(*root);
     return true;
@@ -328,6 +331,20 @@ TaskCoordinatorSnapshot TaskCoordinator::Snapshot() const
     for (const auto& [id, root] : m_impl->roots) {
         (void)id;
         result.activeCalls += root->activeCalls;
+        for (const auto& [taskId, binding] : root->destinations) {
+            static_cast<void>(taskId);
+            if (!binding.executionExited) {
+                ++result.awaitingExecutionExit;
+                if (!binding.observedPhase) {
+                    ++result.unknownExecutions;
+                } else if (binding.observedPhase == execution_contract::ExecutionPhase::kReturned) {
+                    ++result.returnedExecutions;
+                }
+                if (binding.stopReason) {
+                    ++result.cancellingExecutions;
+                }
+            }
+        }
     }
     return result;
 }
@@ -336,6 +353,20 @@ bool TaskCoordinator::WaitDrained(std::chrono::milliseconds timeout)
 {
     std::unique_lock<std::mutex> lock(m_impl->mutex);
     return m_impl->condition.wait_for(lock, timeout, [this] { return m_impl->roots.empty(); });
+}
+
+std::optional<execution_contract::ExecutionProgress> TaskCoordinator::RootProgress(const std::string& jobId) const
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    const auto found = m_impl->roots.find(jobId);
+    if (found == m_impl->roots.end()) {
+        return std::nullopt;
+    }
+    const auto binding = found->second->destinations.find(jobId);
+    if (binding == found->second->destinations.end()) {
+        return std::nullopt;
+    }
+    return binding->second.progress;
 }
 
 void TaskCoordinator::ConfigureLifecycle(ExecutionCancelPort cancel)
@@ -349,8 +380,8 @@ void TaskCoordinator::ConfigureLifecycle(ExecutionCancelPort cancel)
 
 bool TaskCoordinator::ReportExecutionState(const execution_contract::ExecutionState& state)
 {
-    if (state.phase == execution_contract::ExecutionPhase::kDrained) {
-        return ReportExecutionExited(state.scope);
+    if (state.progress && !execution_contract::IsValidExecutionProgress(*state.progress)) {
+        return false;
     }
     WorkerDispatchTarget target;
     std::optional<ExecutionCode> reason;
@@ -365,7 +396,19 @@ bool TaskCoordinator::ReportExecutionState(const execution_contract::ExecutionSt
             return false;
         }
         target = binding->second.target;
+        if (!binding->second.executionExited &&
+            (!binding->second.observedPhase ||
+             binding->second.observedPhase == execution_contract::ExecutionPhase::kAccepted ||
+             state.phase == execution_contract::ExecutionPhase::kDrained)) {
+            binding->second.observedPhase = state.phase;
+        }
+        if (state.progress && execution_contract::IsNewerExecutionProgress(*state.progress, binding->second.progress)) {
+            binding->second.progress = state.progress;
+        }
         reason = binding->second.stopReason;
+    }
+    if (state.phase == execution_contract::ExecutionPhase::kDrained) {
+        return ReportExecutionExited(state.scope);
     }
     // 取消可能早于节点登记到达；后续准确状态报告再次传播，不重放执行。
     if (reason && m_impl->cancel) {

@@ -11,6 +11,14 @@
 namespace dcp::plugin {
 
 class ExecutionTracker;
+struct ExecutionTrackerSnapshot
+{
+    std::size_t accepted = 0;
+    std::size_t returned = 0;
+    std::size_t drained = 0;
+    /// 逻辑结果已交付，但业务返回尚未确认。
+    std::size_t unknownExits = 0;
+};
 
 /** @brief 放在请求资源之前声明、最后析构；不反向拥有Runtime或App。 */
 class ExecutionExitLease final
@@ -40,6 +48,7 @@ public:
     std::shared_ptr<ExecutionExitLease> Retain(const execution_contract::TaskScope& scope) const;
     bool Cancel(const execution_contract::TaskScope& scope, execution_contract::ExecutionCode reason);
     std::optional<execution_contract::ExecutionState> Find(const execution_contract::TaskScope& scope) const;
+    ExecutionTrackerSnapshot Snapshot() const;
     /** @brief 装配锁外的退出报告；失败仍保留可查询的事实，不能使析构抛异常。 */
     void SetExitReporter(std::function<void(execution_contract::ExecutionState)> reporter);
 

@@ -372,6 +372,9 @@ struct PlatformApp::Impl
                 components->coordinator->CancelRoot(id, reason);
             };
             rootExecution.taskSnapshot = [components] { return components->coordinator->Snapshot(); };
+            rootExecution.rootProgress = [components](const std::string& jobId) {
+                return components->coordinator->RootProgress(jobId);
+            };
             rootExecution.dataSnapshot = [components] {
                 auto snapshot = components->dataRpc->Snapshot();
                 const auto stored = components->dataStore->Snapshot();

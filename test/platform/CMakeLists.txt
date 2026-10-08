@@ -38,23 +38,23 @@ target_link_libraries(dcp_m1_plugin_fixture PRIVATE dcp_plugin_app dcp::config d
 foreach(topology same_instance cross_plugin remote)
     dcp_add_script_test(NAME dcp_platform_data_${topology}_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/system/test_m1_workflow.py
-            --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_m1_plugin_fixture> --topology ${topology}
+            --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_m1_plugin_fixture> --probe $<TARGET_FILE:dcp_plugin_probe> --topology ${topology}
             --verify-data
-        BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture MODULE platform LAYER system TIMEOUT 60)
+        BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture dcp_plugin_probe MODULE platform LAYER system TIMEOUT 60)
     dcp_add_script_test(NAME dcp_platform_m1_${topology}_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/system/test_m1_workflow.py
-            --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_m1_plugin_fixture> --topology ${topology}
-        BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture MODULE platform LAYER system TIMEOUT 60)
+            --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_m1_plugin_fixture> --probe $<TARGET_FILE:dcp_plugin_probe> --topology ${topology}
+        BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture dcp_plugin_probe MODULE platform LAYER system TIMEOUT 60)
     dcp_add_script_test(NAME dcp_platform_cancellation_${topology}_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/system/test_m1_workflow.py
-            --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_m1_plugin_fixture> --topology ${topology}
+            --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_m1_plugin_fixture> --probe $<TARGET_FILE:dcp_plugin_probe> --topology ${topology}
             --verify-cancellation
-        BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture MODULE platform LAYER system TIMEOUT 60)
+        BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture dcp_plugin_probe MODULE platform LAYER system TIMEOUT 60)
     dcp_add_script_test(NAME dcp_platform_nested_${topology}_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/system/test_m1_workflow.py
-            --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_m1_plugin_fixture> --topology ${topology}
+            --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_m1_plugin_fixture> --probe $<TARGET_FILE:dcp_plugin_probe> --topology ${topology}
             --verify-nested
-        BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture MODULE platform LAYER system TIMEOUT 60)
+        BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture dcp_plugin_probe MODULE platform LAYER system TIMEOUT 60)
 endforeach()
 
 dcp_add_gtest(dcp_platform_combined_lifecycle_test

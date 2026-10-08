@@ -54,6 +54,8 @@ public:
     bool CancelRoot(const std::string& jobId, execution_contract::ExecutionCode reason);
     bool CancelChild(const execution_contract::TaskScope& caller, const std::string& requestId);
     TaskCoordinatorSnapshot Snapshot() const;
+    /** @brief 只读取准确绑定根执行的最新有界进度；叶任务不能覆盖根进度，缺失为正常尚未报告。 */
+    std::optional<execution_contract::ExecutionProgress> RootProgress(const std::string& jobId) const;
     /** @brief Close后等待全部根记录、准确执行与传输借用排空；未知退出不会满足等待条件。 */
     bool WaitDrained(std::chrono::milliseconds timeout);
     /** @brief 执行节点只确认控制已绑定的精确 scope/合同/关联和预算，不复制业务输入。 */

@@ -405,6 +405,11 @@ void JobService::Dispatch(ExecutionInvocation invocation, JobTimePoint deadline,
 }
 std::optional<JobRecord> JobService::GetJob(const std::string& jobId)
 {
+    if (m_executionPort.rootProgress) {
+        if (auto progress = m_executionPort.rootProgress(jobId)) {
+            m_jobRegistry.UpdateProgress(jobId, std::move(*progress));
+        }
+    }
     return m_jobRegistry.FindJob(jobId);
 }
 JobResultReadResult JobService::GetResult(const std::string& jobId)

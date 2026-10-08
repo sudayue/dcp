@@ -4,6 +4,7 @@
 #ifndef DCP_PLUGIN_RPC_PLUGIN_RUNTIME_RPC_H
 #define DCP_PLUGIN_RPC_PLUGIN_RUNTIME_RPC_H
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -18,6 +19,15 @@ class PluginRuntime;
 class WorkflowRuntime;
 class ExecutionTracker;
 class RuntimeAdmission;
+class RuntimeActivity;
+
+/** @brief 宿主只读观测端口，各自账本采样不代表整体排空；借用的RPC服务须覆盖监听及查询尾部。 */
+struct PluginRuntimeObservation
+{
+    std::shared_ptr<RuntimeActivity> activity;
+    std::function<std::size_t()> outboundRpcTails;
+    std::function<std::size_t()> dataServerTransfers;
+};
 
 /** @brief 固定描述与实例只在装配时提供；业务解析由同步执行器负责。 */
 class PluginRuntimeRpc final : public v4::PluginRuntimeService
@@ -37,6 +47,8 @@ public:
         std::shared_ptr<RuntimeAdmission> admission = {}
     );
 
+    /** @brief 监听启动前串行装配一次；正式宿主传入共用activity及真实RPC/数据尾部。 */
+    void ConfigureObservation(PluginRuntimeObservation observation);
     void Probe(
         google::protobuf::RpcController* controller, const v4::ProbeRequest* request, v4::ProbeResponse* response,
         google::protobuf::Closure* done
@@ -63,6 +75,7 @@ private:
     std::shared_ptr<data::ProducerDataStore> m_dataStore;
     std::shared_ptr<data::DataClient> m_dataClient;
     std::shared_ptr<RuntimeAdmission> m_admission;
+    std::optional<PluginRuntimeObservation> m_observation;
 };
 
 }  // namespace dcp::plugin

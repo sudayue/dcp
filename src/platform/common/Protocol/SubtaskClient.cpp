@@ -347,6 +347,11 @@ std::optional<ExecutionOutcome> SubtaskClient::AuthorizeExecution(ExecutionInvoc
     );
 }
 
+std::size_t SubtaskClient::ActiveCalls() const
+{
+    std::lock_guard<std::mutex> lock(m_state->mutex);
+    return m_state->calls.size();
+}
 bool SubtaskClient::WaitDrained(std::chrono::milliseconds timeout)
 {
     std::unique_lock<std::mutex> lock(m_state->mutex);

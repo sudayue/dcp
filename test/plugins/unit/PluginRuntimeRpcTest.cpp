@@ -180,6 +180,23 @@ TEST_F(PluginRuntimeRpcTest, ProbeReportsExactDescriptorProcessInstanceAndProtoc
         return;
     }
     EXPECT_EQ(*descriptor, m_descriptor);
+    EXPECT_FALSE(response.stopping());
+    EXPECT_EQ(response.activity(), 0U);
+    EXPECT_EQ(response.live_sessions(), 0U);
+}
+
+TEST_F(PluginRuntimeRpcTest, StoppingProbeRemainsReadableWithoutReopeningExecutionAdmission)
+{
+    m_runtime->RequestStop();
+    v4::ProbeRequest request;
+    request.set_protocol_version(4);
+    v4::ProbeResponse response;
+    brpc::Controller controller;
+    v4::PluginRuntimeService_Stub stub(&m_channel);
+    stub.Probe(&controller, &request, &response, nullptr);
+    ASSERT_FALSE(controller.Failed()) << controller.ErrorText();
+    EXPECT_TRUE(response.stopping());
+    EXPECT_EQ(response.instance_id(), m_runtime->InstanceId());
 }
 
 TEST_F(PluginRuntimeRpcTest, OpaqueBinaryRoundTripReturnsActualImplementationReceipt)

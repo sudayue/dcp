@@ -237,6 +237,13 @@ Master 重启不恢复旧 Job；磁盘故障、人工破坏文件属于保留保
 
 ### 4.5 运维快照
 
+HTTP Job状态包含 `progress={stage,completed,total}` 最新快照，阶段文本最多128字节；total=0
+表示总量未知。Publishing表示结果正在写入，Complete只在最终发布成功后出现。
+metrics的tasks还含awaiting_execution_exit、unknown_executions、returned_executions与
+cancelling_executions；真实Compute信用与逻辑状态分开，读指标不归还信用。
+`dcp_plugin_probe <endpoint>`显示完整操作定义/启用子集、activity、会话/输入、waiting/
+resumeQueued、RPC及数据尾部与执行阶段。停止中仍可探测，路由拒绝stopping；各账本独立采样。
+
 `GET/HEAD /api/dcp/v3/metrics` 返回 result_store 的 used_bytes、reserved_bytes、entries、
 active_downloads、cleanup_failures、download_failures 和 cleanup_failed。
 used_bytes 包含未完成输出预留以及下载持有的逻辑过期文件；reserved_bytes 是尚未发布的预留。

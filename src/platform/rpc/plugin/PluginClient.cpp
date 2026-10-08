@@ -101,6 +101,10 @@ PluginProbeResult PluginClient::Probe(const std::string& endpoint)
         return result;
     }
     result.transportSucceeded = true;
+    if (response.stopping()) {
+        result.message = "插件正在停止，Probe仍可查询资源事实但不再用于准入";
+        return result;
+    }
     if (response.protocol_version() != protocol::v4::kExecutionProtocolVersion || !response.has_plugin() ||
         !IsValidUuid(response.instance_id())) {
         result.message = "插件探测返回协议版本、实例或描述无效";

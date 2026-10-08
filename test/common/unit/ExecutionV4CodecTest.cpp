@@ -45,6 +45,30 @@ execution_contract::TaskScope Scope()
     return scope;
 }
 
+TEST(ExecutionV4CodecTest, ProgressKeepsScopeRevisionAndRejectsUnboundedOrMissingStage)
+{
+    execution_contract::ExecutionState state{
+        Scope(),
+        execution_contract::ExecutionPhase::kAccepted,
+        {},
+        {},
+        execution_contract::ExecutionProgress{"Calculating", 2, 3, 17}
+    };
+    execution::v4::ExecutionState wire;
+    protocol::v4::WriteExecutionState(state, &wire);
+    const auto decoded = protocol::v4::ReadExecutionState(wire);
+    ASSERT_TRUE(decoded);
+    if (!decoded || !decoded->progress) {
+        FAIL() << "进度快照未保留";
+        return;
+    }
+    EXPECT_EQ(decoded->progress->revision, 17U);
+    EXPECT_EQ(decoded->progress->completed, 2U);
+    wire.set_progress_stage("");
+    EXPECT_FALSE(protocol::v4::ReadExecutionState(wire));
+    wire.set_progress_stage(std::string(129, 'x'));
+    EXPECT_FALSE(protocol::v4::ReadExecutionState(wire));
+}
 TEST(ExecutionV4CodecTest, ReleaseDefinitionSurvivesDifferentEnabledSubsets)
 {
     auto first = Advertisement();

@@ -37,7 +37,7 @@ def request(base, path, data=None, headers=None):
         return response.code, response.headers, response.read()
 
 
-def run(platform, plugin, topology, verify_cancellation=False, verify_nested=False, verify_data=False):
+def run(platform, plugin, topology, verify_cancellation=False, verify_nested=False, verify_data=False, probe=None):
     digest = hashlib.sha256(plugin.read_bytes()).hexdigest()
     processes = []
     logs = []
@@ -195,6 +195,19 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
             assert status == 202, body
             held_job = json.loads(body)["job_id"]
             running = wait(lambda: gate_marker.exists() and json.loads(gate_marker.read_text(encoding="utf-8")))
+            progress = wait(lambda: (snapshot := json.loads(request(base, f"/api/dcp/v3/jobs/{held_job}")[2]))
+                and snapshot["progress"]["stage"] == "Calling" and snapshot["progress"])
+            assert progress["completed"] == 0 and progress["total"] == 1, progress
+            if probe is not None:
+                def plugin_snapshot(endpoint):
+                    observed = subprocess.run([str(probe), endpoint], capture_output=True, text=True, timeout=3, check=False)
+                    assert observed.returncode == 0, (observed.stdout, observed.stderr)
+                    return json.loads(observed.stdout)
+                workflow_snapshot = plugin_snapshot(plugin_locations[workflow.pid][0])
+                assert {operation["name"] for operation in workflow_snapshot["operations"]} >= {"split_sum", "double"}
+                assert workflow_snapshot["waiting"] == 1 and workflow_snapshot["outbound_rpc_tails"] >= 1, workflow_snapshot
+                compute_snapshot = plugin_snapshot(plugin_locations[running["pid"]][0])
+                assert compute_snapshot["activity"] == 1 and compute_snapshot["live_sessions"] >= 1, compute_snapshot
             duplicate_plugin, duplicate_node = plugin_locations[running["pid"]]
             duplicate_config = root / "verify_duplicate.json"
             duplicate_config.write_text(json.dumps({"verify_duplicate": True, "plugin_id": compute_id,
@@ -207,9 +220,14 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
             if verify_cancellation:
                 status, _, body = request(base, f"/api/dcp/v3/jobs/{held_job}/cancel", b"")
                 assert status == 200 and json.loads(body)["state"] == "cancelled", body
+                assert json.loads(body)["progress"]["stage"] == "Cancelled", body
                 status, _, body = request(base, f"/api/dcp/v3/jobs/{held_job}/cancel", b"")
                 assert status == 200 and json.loads(body)["state"] == "cancelled", body
                 assert request(base, f"/api/dcp/v3/jobs/{held_job}/result")[0] == 409
+                if probe is not None:
+                    unknown = wait(lambda: (snapshot := plugin_snapshot(plugin_locations[running["pid"]][0]))
+                        and snapshot["execution"]["unknown_exits"] > 0 and snapshot)
+                    assert unknown["activity"] == 1, unknown
                 held_metrics = json.loads(request(base, "/api/dcp/v3/metrics")[2])["tasks"]
                 assert held_metrics["compute_invocations"] >= 1 and held_metrics["records"] >= 2, held_metrics
                 gate_release.touch()
@@ -299,5 +317,7 @@ if __name__ == "__main__":
     parser.add_argument("--verify-cancellation", action="store_true")
     parser.add_argument("--verify-nested", action="store_true")
     parser.add_argument("--verify-data", action="store_true")
+    parser.add_argument("--probe", type=Path)
     args = parser.parse_args()
-    run(args.platform.resolve(), args.plugin.resolve(), args.topology, args.verify_cancellation, args.verify_nested, args.verify_data)
+    run(args.platform.resolve(), args.plugin.resolve(), args.topology, args.verify_cancellation, args.verify_nested, args.verify_data,
+        args.probe.resolve() if args.probe else None)

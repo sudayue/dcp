@@ -116,6 +116,7 @@ message ExecutionState {
     string progress_stage = 5;
     uint64 progress_completed = 6;
     uint64 progress_total = 7;
+    uint64 progress_revision = 8;
 }
 message ExecutionStateResponse {
     bool known = 1;

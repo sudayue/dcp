@@ -416,7 +416,11 @@ struct TaskService::Impl : std::enable_shared_from_this<Impl>
                         const auto current = scopes.find(record.scope.scopeId);
                         if (current != scopes.end() && current->second.scope == observed->scope) {
                             current->second.phase = std::max(current->second.phase, observed->phase);
-                            current->second.progress = observed->progress;
+                            if (observed->progress && execution_contract::IsNewerExecutionProgress(
+                                                          *observed->progress, current->second.progress
+                                                      )) {
+                                current->second.progress = observed->progress;
+                            }
                             if (!current->second.terminalCode) {
                                 current->second.terminalCode = observed->terminalCode;
                             }
@@ -621,7 +625,9 @@ bool TaskService::ReportExecutionState(execution_contract::ExecutionState state)
     if (!record.terminalCode) {
         record.terminalCode = state.terminalCode;
     }
-    record.progress = std::move(state.progress);
+    if (state.progress && execution_contract::IsNewerExecutionProgress(*state.progress, record.progress)) {
+        record.progress = std::move(state.progress);
+    }
     record.lastChecked = worker::TimePoint::min();
     if (record.phase == execution_contract::ExecutionPhase::kDrained && record.transportDrained) {
         if (record.computeCredit) {

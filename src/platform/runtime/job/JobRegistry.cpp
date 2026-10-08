@@ -236,6 +236,11 @@ JobResultReadResult JobRegistry::AcquireResult(const std::string& jobId)
         failure.message
     };
 }
+bool JobRegistry::UpdateProgress(const std::string& jobId, execution_contract::ExecutionProgress progress)
+{
+    std::lock_guard<bthread::Mutex> lock(m_mutex);
+    return m_table.UpdateProgress(jobId, std::move(progress), m_wallClockNow());
+}
 std::size_t JobRegistry::JobCount() const
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);

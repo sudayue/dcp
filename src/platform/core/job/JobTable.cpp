@@ -63,6 +63,29 @@ bool JobTable::MarkRunning(const std::string& jobId, JobTimePoint now, JobWallTi
         return false;
     }
     found->second.state = JobState::kRunning;
+    found->second.progress.stage = "Running";
+    found->second.updatedAt = wallNow;
+    return true;
+}
+bool JobTable::UpdateProgress(
+    const std::string& jobId, execution_contract::ExecutionProgress progress, JobWallTimePoint wallNow
+)
+{
+    const auto found = m_jobs.find(jobId);
+    if (found == m_jobs.end() ||
+        (found->second.state != JobState::kPending && found->second.state != JobState::kRunning) ||
+        !execution_contract::IsValidExecutionProgress(progress) || progress.stage == "Complete" ||
+        progress.stage == "Publishing" ||
+        !execution_contract::IsNewerExecutionProgress(progress, found->second.progress)) {
+        return false;
+    }
+    const auto& previous = found->second.progress;
+    const bool changed = progress.stage != previous.stage || progress.completed != previous.completed ||
+                         progress.total != previous.total;
+    found->second.progress = std::move(progress);
+    if (!changed) {
+        return true;
+    }
     found->second.updatedAt = wallNow;
     return true;
 }
@@ -75,6 +98,7 @@ std::optional<JobRecord> JobTable::BeginCompletion(const std::string& jobId, Job
     }
     auto record = found->second;
     found->second.state = JobState::kPublishing;
+    found->second.progress.stage = "Publishing";
     found->second.updatedAt = wallNow;
     return record;
 }
@@ -88,12 +112,20 @@ void JobTable::CommitTerminal(
         expiry = result->expiresAt;
     }
     record.state = JobState::kFailed;
+    record.progress.stage = "Failed";
     if (outcome.IsSucceeded()) {
         record.state = JobState::kSucceeded;
+        record.progress.stage = "Complete";
+        if (record.progress.total == 0) {
+            record.progress.total = 1;
+        }
+        record.progress.completed = record.progress.total;
     } else if (outcome.Code() == ExecutionCode::kTimeout) {
         record.state = JobState::kTimedOut;
+        record.progress.stage = "TimedOut";
     } else if (outcome.Code() == ExecutionCode::kCancelled) {
         record.state = JobState::kCancelled;
+        record.progress.stage = "Cancelled";
     }
     record.executionCode = outcome.Code();
     record.failureStage = stage;

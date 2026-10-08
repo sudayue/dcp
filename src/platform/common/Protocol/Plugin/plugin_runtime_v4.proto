@@ -26,4 +26,20 @@ message ProbeResponse {
     uint64 timed_out_running = 9;
     uint32 protocol_version = 10;
     string recent_error = 11;
+    bool stopping = 12;
+    uint64 activity = 13;
+    uint64 live_sessions = 14;
+    uint64 retained_input_bytes = 15;
+    uint64 waiting = 16;
+    uint64 resume_queued = 17;
+    uint64 outbound_rpc_tails = 18;
+    uint64 data_stored_bytes = 19;
+    uint64 data_objects = 20;
+    uint64 data_leases = 21;
+    uint64 data_client_transfers = 22;
+    uint64 data_server_transfers = 23;
+    uint64 execution_accepted = 24;
+    uint64 execution_returned = 25;
+    uint64 execution_drained = 26;
+    uint64 unknown_execution_exits = 27;
 }

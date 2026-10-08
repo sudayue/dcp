@@ -178,6 +178,8 @@ def run(args):
                     return value if value["state"] in ("succeeded", "failed", "timed_out", "cancelled") else None
                 state = wait(terminal)
                 assert state["state"] == "succeeded", state
+                assert state["progress"]["stage"] == "Complete", state
+                assert state["progress"]["completed"] == state["progress"]["total"] > 0
                 status, result_headers, body = request(base, submitted["result_url"])
                 assert status == 200, (status, body)
                 assert result_headers["DCP-Result-Schema"] == "acoustic.calculation.result"

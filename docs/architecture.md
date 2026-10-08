@@ -65,7 +65,7 @@ Compute 的独立 RunCleanup 覆盖预算/输入的析构尾部，成功 Stop �
 
 惰性Call、生产者DataRef直取与最终流式发布已经接线，HTTP v3已支持整树取消。
 声学完整 JSON 请求及计算 protobuf v1 已接通，业务值与结果关联归入 acoustic/Contract。
-calculate通过惰性Call编排内部solve_section，完整进度/Probe、运维投影升级及新组件包继续实施。
+calculate通过惰性Call编排内部solve_section。HTTP进度与完整Probe已接通，运维投影升级及新组件包继续实施。
 完整阶段与实际验证见 [实施记录](remediation/platform-4.0-functional.md)。
 
 临时数据由 `common/Data/core/runtime/rpc` 的独立目标提供。载荷以inline/DataRef互斥，

@@ -45,6 +45,7 @@ public:
     );
     bool RemovePendingJob(const std::string& jobId);
     bool MarkRunning(const std::string& jobId);
+    bool UpdateProgress(const std::string& jobId, execution_contract::ExecutionProgress progress);
     /** @brief 只领取一次完成权；文件操作在表锁外，方法返回前拥有 outcome 的结果字节。 */
     bool CompleteJob(const std::string& jobId, execution_contract::ExecutionOutcome outcome);
     bool FailPendingJob(const std::string& jobId);

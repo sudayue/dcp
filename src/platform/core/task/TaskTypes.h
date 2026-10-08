@@ -18,6 +18,10 @@ struct TaskCoordinatorSnapshot
     std::size_t taskRecords = 0;
     std::size_t activeCalls = 0;
     std::size_t computeInvocations = 0;
+    std::size_t awaitingExecutionExit = 0;
+    std::size_t unknownExecutions = 0;
+    std::size_t returnedExecutions = 0;
+    std::size_t cancellingExecutions = 0;
 };
 
 enum class TaskServiceState

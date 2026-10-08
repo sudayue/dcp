@@ -305,6 +305,7 @@ void WriteExecutionState(const execution_contract::ExecutionState& state, execut
         output->set_progress_stage(state.progress->stage);
         output->set_progress_completed(state.progress->completed);
         output->set_progress_total(state.progress->total);
+        output->set_progress_revision(state.progress->revision);
     }
 }
 
@@ -312,6 +313,8 @@ std::optional<execution_contract::ExecutionState> ReadExecutionState(const execu
 {
     auto scope = ReadScope(input.scope());
     if (!scope || input.progress_stage().size() > 128 ||
+        (input.progress_stage().empty() &&
+         (input.progress_completed() != 0 || input.progress_total() != 0 || input.progress_revision() != 0)) ||
         (input.progress_total() != 0 && input.progress_completed() > input.progress_total()) ||
         input.progress_completed() > std::numeric_limits<std::size_t>::max() ||
         input.progress_total() > std::numeric_limits<std::size_t>::max()) {
@@ -351,7 +354,7 @@ std::optional<execution_contract::ExecutionState> ReadExecutionState(const execu
     if (!input.progress_stage().empty()) {
         state.progress = execution_contract::ExecutionProgress{
             input.progress_stage(), static_cast<std::size_t>(input.progress_completed()),
-            static_cast<std::size_t>(input.progress_total())
+            static_cast<std::size_t>(input.progress_total()), input.progress_revision()
         };
     }
     return state;

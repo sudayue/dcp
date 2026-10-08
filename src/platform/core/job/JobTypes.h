@@ -10,6 +10,7 @@
 #include <string>
 
 #include "common/Execution/ExecutionContract.h"
+#include "common/Execution/ExecutionState.h"
 #include "core/node/WorkerTypes.h"
 #include "core/task/TaskTypes.h"
 
@@ -65,6 +66,7 @@ struct JobRecord
     std::string diagnostics;
     std::optional<int> externalCode;
     bool executionMayContinue = false;
+    execution_contract::ExecutionProgress progress{"Accepted", 0, 0};
 };
 enum class JobStartCode
 {
@@ -91,6 +93,7 @@ struct JobExecutionPort
     std::function<void(const std::string&, execution_contract::ExecutionCode)> cancelRoot{};
     std::function<TaskCoordinatorSnapshot()> taskSnapshot{};
     std::function<data::DataStatistics()> dataSnapshot{};
+    std::function<std::optional<execution_contract::ExecutionProgress>(const std::string&)> rootProgress{};
 };
 }  // namespace dcp
 

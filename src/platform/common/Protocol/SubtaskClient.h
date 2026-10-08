@@ -40,6 +40,8 @@ public:
     void Close();
     /** @brief 包含零字节请求及内联完成后的发起尾部；不得在自身回调内调用。 */
     bool WaitDrained(std::chrono::milliseconds timeout);
+    /** @brief 当前实际RPC及发起/完成尾部计数，包含零字节调用；不能替代排空等待。 */
+    std::size_t ActiveCalls() const;
 
 private:
     struct State;

@@ -184,6 +184,7 @@ public:
             child.maxResultBytes = padding.empty() ? 4096 : padding.size() + 4096;
             calls.push_back(std::move(child));
         }
+        context.ReportProgress({"Calling", 0, values.size()});
         const auto results = context.Call(std::move(calls), {4, dcp::plugin::CallFailurePolicy::kStopPending});
         int sum = 0;
         Json children = Json::array();

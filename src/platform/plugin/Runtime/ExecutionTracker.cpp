@@ -1,6 +1,7 @@
 #include "ExecutionTracker.h"
 
 #include <algorithm>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <unordered_map>
@@ -36,6 +37,30 @@ ExecutionTracker::ExecutionTracker(std::size_t capacity)
 {
 }
 ExecutionTracker::~ExecutionTracker() = default;
+
+ExecutionTrackerSnapshot ExecutionTracker::Snapshot() const
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    ExecutionTrackerSnapshot snapshot;
+    for (const auto& [id, state] : m_impl->records) {
+        static_cast<void>(id);
+        switch (state.phase) {
+            case ExecutionPhase::kAccepted:
+                ++snapshot.accepted;
+                if (state.terminalCode) {
+                    ++snapshot.unknownExits;
+                }
+                break;
+            case ExecutionPhase::kReturned:
+                ++snapshot.returned;
+                break;
+            case ExecutionPhase::kDrained:
+                ++snapshot.drained;
+                break;
+        }
+    }
+    return snapshot;
+}
 
 std::shared_ptr<ExecutionExitLease> ExecutionTracker::Admit(TaskScope scope)
 {
@@ -132,12 +157,21 @@ void ExecutionTracker::Complete(const TaskScope& scope, ExecutionCode code)
 
 void ExecutionTracker::Progress(const TaskScope& scope, ExecutionProgress progress)
 {
-    if (progress.stage.size() > 128 || (progress.total != 0 && progress.completed > progress.total)) {
+    if (!execution_contract::IsValidExecutionProgress(progress)) {
         throw std::invalid_argument("进度阶段或完成数超过有界合同");
     }
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     const auto found = m_impl->records.find(scope.scopeId);
     if (found != m_impl->records.end() && found->second.scope == scope && !found->second.terminalCode) {
+        std::uint64_t revision = 0;
+        const auto& previous = found->second.progress;
+        if (previous) {
+            revision = previous->revision;
+        }
+        if (revision == std::numeric_limits<std::uint64_t>::max()) {
+            throw std::overflow_error("执行进度版本已耗尽");
+        }
+        progress.revision = revision + 1;
         found->second.progress = std::move(progress);
     }
 }

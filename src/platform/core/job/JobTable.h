@@ -42,6 +42,10 @@ public:
     );
     bool RemovePendingJob(const std::string& jobId);
     bool MarkRunning(const std::string& jobId, JobTimePoint now, JobWallTimePoint wallNow);
+    /** @brief 保存一份有界业务进度；不接纳Publishing/终态，也不允许业务宣称最终发布完成。 */
+    bool UpdateProgress(
+        const std::string& jobId, execution_contract::ExecutionProgress progress, JobWallTimePoint wallNow
+    );
     /** @brief 领取唯一完成权；发布期间仍受期限约束；返回有限记录副本，缺失或已终态返回空。 */
     std::optional<JobRecord> BeginCompletion(const std::string& jobId, JobWallTimePoint wallNow);
     /** @brief 发布完成后提交终态；只接纳已领取完成权的记录，不保留 outcome 的大载荷。 */

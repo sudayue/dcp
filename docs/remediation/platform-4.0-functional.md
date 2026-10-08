@@ -422,3 +422,29 @@ StopPending和子执行仍未知事实；旧SDK/acoustic_tl暂留回归，⑦阶
 日志：build/verification/stage5b-tests.log、stage5b-tidy.log、stage5b-physics.xml，XML还在
 test_reports/debug。当前仍3.0.0，M2已达到；⑥公共进度/完整运维/新投影，⑦三组件与旧产物
 退出、⑧最终同快照全量/Sanitizer/aarch64/两轴审查继续实施，未宣称整体整改完成。
+
+⑤-B/⑤-C提交为 `5e96ec3`。提交权限审查曾超时一次，按工具允许核对暂存清单后重试，
+本地提交成功；未改动/提交用户的AGENTS、docs/README、EnvironmentReader和BlobStore。
+
+### ⑥-A/⑥-B：HTTP进度与真实运行观测
+
+HTTP Job保存一份有界最新进度，经准确根scope的状态报告接通；叶进度不覆盖根，旧实例被拒绝。
+宿主按scope生成进度revision，节点/控制过滤迟到快照。进度最多128字节阶段文本及固定标量，
+业务不能宣称Publishing/Complete；Publishing由存储开始产生，Complete仅由原子发布成功提交。
+Publishing/终态不被晚业务进度改写，取消与超时保留对应阶段，重复读相同进度不改变updated_at。
+
+Probe显示完整发布、操作种类/可见性/schema、启用子集和容量，真实共用activity、会话与输入账本、
+waiting/resumeQueued、含零字节的出站RPC尾部、临时存储/数据租约/传输和Accepted/Returned/Drained。
+unknown_execution_exits表示已有逻辑结果而业务返回未确认。停止中Probe仍可读，登记/路由消费者
+拒绝stopping实例。各账本分别采样，不能用零计数代替真实排空。HTTP metrics增加等待退出、
+状态未确认、业务已返回和取消未退出计数。
+
+当前Debug正式入口选择15项（实际正则见build/verification/stage6ab-tests.log）15/15，10.11秒，
+含新Job进度/Publishing取消与超时、准确scope/旧revision/叶隔离、v4帧、原存储竞争、宿主RPC、
+真实M1/取消与声学三拓扑。真实门控计算中通过正式probe确认waiting=1、RPC尾部非零；
+非协作取消后unknown_exits非零、activity仍1。Debug依赖守卫通过。
+
+LLVM18格式28文件通过；当前19个改动编译单元tidy首轮仅Tracker的optional条件表达式阻断，
+已改为具名借用/显式分支并专项复验。日志stage6ab-tidy.log及各GTest XML保留。
+⑥-C新受管schema6投影与管理消费者继续；现有schema5与旧用户库尚未改写。
+修复后宿主RPC与真实取消三拓扑专项4/4，2.39秒；没有扩大科学检查，数值实现未变。

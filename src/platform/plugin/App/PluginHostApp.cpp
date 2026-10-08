@@ -282,6 +282,10 @@ struct PluginHostApp::Impl
             status.policy, std::move(authorize), built.executions, built.dataStore, built.dataClient, admission
         );
         built.dataRpc = std::make_unique<data::DataProducerRpc>(*built.dataStore, status.instanceId);
+        built.rpc->ConfigureObservation(
+            {activity, [client = built.subtasks] { return client ? client->ActiveCalls() : 0; },
+             [service = built.dataRpc.get()] { return service->Snapshot().serverTransfers; }}
+        );
         built.server = std::make_unique<brpc::Server>();
         if (built.server->AddService(built.rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0 ||
             built.server->AddService(built.dataRpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {

@@ -166,15 +166,20 @@ PluginRuntimeRpc::PluginRuntimeRpc(
     }
 }
 
+void PluginRuntimeRpc::ConfigureObservation(PluginRuntimeObservation observation)
+{
+    if (m_observation) {
+        throw std::logic_error("插件观测端口只能在监听启动前装配一次");
+    }
+    m_observation = std::move(observation);
+}
 void PluginRuntimeRpc::Probe(
     google::protobuf::RpcController* controller, const v4::ProbeRequest* request, v4::ProbeResponse* response,
     google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    if (!request || request->protocol_version() != protocol::v4::kExecutionProtocolVersion ||
-        (m_runtime && m_runtime->State() != PluginRuntimeState::kRunning) ||
-        (m_workflow && m_workflow->Snapshot().stopping)) {
+    if (!request || request->protocol_version() != protocol::v4::kExecutionProtocolVersion) {
         if (controller) {
             controller->SetFailed("插件 Probe 协议不兼容或 Runtime 不可用");
         }
@@ -194,6 +199,42 @@ void PluginRuntimeRpc::Probe(
     response->set_rejected_results(snapshot.rejectedResults);
     response->set_timed_out_running(snapshot.timedOutRunning);
     response->set_recent_error(snapshot.recentError);
+    const auto workflow = m_workflow ? m_workflow->Snapshot() : WorkflowRuntimeSnapshot{};
+    const auto admission = m_admission ? m_admission->Snapshot() : RuntimeAdmissionSnapshot{};
+    response->set_stopping(
+        (m_runtime && snapshot.state != PluginRuntimeState::kRunning) || workflow.stopping || admission.stopping
+    );
+    response->set_activity(
+        m_observation && m_observation->activity ? m_observation->activity->Active() : snapshot.running
+    );
+    response->set_live_sessions(
+        m_admission ? admission.sessions : snapshot.running + snapshot.queued + workflow.liveSessions
+    );
+    response->set_retained_input_bytes(m_admission ? admission.inputBytes : snapshot.queuedBytes + workflow.inputBytes);
+    response->set_waiting(workflow.waiting);
+    response->set_resume_queued(workflow.resumeQueued);
+    if (m_observation) {
+        response->set_outbound_rpc_tails(m_observation->outboundRpcTails ? m_observation->outboundRpcTails() : 0);
+        response->set_data_server_transfers(
+            m_observation->dataServerTransfers ? m_observation->dataServerTransfers() : 0
+        );
+    }
+    if (m_dataStore) {
+        const auto data = m_dataStore->Snapshot();
+        response->set_data_stored_bytes(data.storage.usedBytes);
+        response->set_data_objects(data.objects);
+        response->set_data_leases(data.leases);
+    }
+    if (m_dataClient) {
+        response->set_data_client_transfers(m_dataClient->Snapshot().activeTransfers);
+    }
+    if (m_executions) {
+        const auto executions = m_executions->Snapshot();
+        response->set_execution_accepted(executions.accepted);
+        response->set_execution_returned(executions.returned);
+        response->set_execution_drained(executions.drained);
+        response->set_unknown_execution_exits(executions.unknownExits);
+    }
 }
 
 void PluginRuntimeRpc::Execute(

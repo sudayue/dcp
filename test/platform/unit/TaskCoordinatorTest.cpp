@@ -116,6 +116,50 @@ protected:
     std::vector<Issued> m_issued;
 };
 
+TEST_F(TaskCoordinatorTest, OnlyExactRootScopeCanUpdateLatestProgressAndLateVersionsAreIgnored)
+{
+    StartRoot();
+    const auto scope = IssuedScope(0);
+    execution_contract::ExecutionState state{
+        scope,
+        execution_contract::ExecutionPhase::kAccepted,
+        {},
+        {},
+        execution_contract::ExecutionProgress{"Calculating", 2, 3, 2}
+    };
+    EXPECT_TRUE(m_tasks->ReportExecutionState(state));
+    auto progress = m_tasks->RootProgress(scope.rootTaskId);
+    ASSERT_TRUE(progress);
+    if (!progress) {
+        return;
+    }
+    EXPECT_EQ(progress->completed, 2U);
+    state.progress = execution_contract::ExecutionProgress{"Preparing", 0, 3, 1};
+    EXPECT_TRUE(m_tasks->ReportExecutionState(state));
+    progress = m_tasks->RootProgress(scope.rootTaskId);
+    ASSERT_TRUE(progress);
+    if (!progress) {
+        return;
+    }
+    EXPECT_EQ(progress->stage, "Calculating");
+    auto old = state;
+    old.scope.pluginInstanceId = GenerateUuidV4();
+    old.progress = execution_contract::ExecutionProgress{"other", 0, 0, 9};
+    EXPECT_FALSE(m_tasks->ReportExecutionState(old));
+    auto child = Invocation("compute");
+    child.callerScope = scope;
+    m_tasks->InvokeChild(std::move(child), JobTimePoint::clock::now() + 1s, [](ChildOutcome) {});
+    ASSERT_EQ(m_issued.size(), 2U);
+    state.scope = IssuedScope(1);
+    state.progress = execution_contract::ExecutionProgress{"leaf", 1, 1, 10};
+    EXPECT_TRUE(m_tasks->ReportExecutionState(state));
+    progress = m_tasks->RootProgress(scope.rootTaskId);
+    ASSERT_TRUE(progress);
+    if (!progress) {
+        return;
+    }
+    EXPECT_EQ(progress->stage, "Calculating");
+}
 TEST_F(TaskCoordinatorTest, RejectionCallbackThrowingIsStillDeliveredOnce)
 {
     int calls = 0;
