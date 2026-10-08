@@ -28,7 +28,7 @@ InvokeChild 先验证本机 scope，再直接协调或代理到控制节点。Ex
 
 正式组件仅由 dcp_platform_core/runtime/rpc/app 编译；对应 core/runtime/rpc/app 目录。
 旧 App/配置装配及 master/worker/standalone 程序已移除。安装、打包和启停只使用 platform，
-配置为 conf/platform.yaml；插件/SDK 产物在后续声学迁移阶段切换。
+配置为 conf/platform.yaml；正式插件组件为 acoustic/model，客户端通过HTTP和公开protobuf接入。
 
 Stop返回真实排空结果；失败保留组件与状态监听，关闭业务准入、拒绝重启，
 允许实际执行退出后重试。析构前必须排空；正式进程不以成功状态退出未排空节点。

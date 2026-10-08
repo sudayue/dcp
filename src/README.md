@@ -7,9 +7,8 @@
 | platform/plugin | 通用执行器、Runtime、RPC、身份解析和 PluginHostApp |
 | modules/environment | NetCDF 局部读取、显式布局、采样与文件身份 |
 | modules/acoustic | 断面有效输入合同、内存求解和数值后处理 |
-| plugins/Builtin/acoustic_tl | 框架自实现的 TL 插件进程 |
+| plugins/Builtin/acoustic | 完整声学Workflow与内部断面Compute |
 | plugins/External/Model | 原 Model 包格式和动态库 ABI 的接入进程 |
-| sdk/acoustic | 面向调用方的阻塞 C++ SDK，环境准备、DCP Job 协调与汇总 |
 
-公开头位于 include/dcp/acoustic。SectionCodec 位于 platform/common/Protocol/Acoustic，声学环境准备位于 sdk/acoustic/Preparation。SDK 不链接求解器，平台和通用框架不链接声场/环境业务。
+业务纯值与准备分别位于 modules/acoustic/Contract 和 modules/acoustic/Preparation。业务codec位于 platform/common/Protocol/Acoustic；客户端通过HTTP与公开protobuf接入，平台和通用框架不链接声场/环境业务。
 源码层次和生命周期见 [系统架构](../docs/architecture.md)。

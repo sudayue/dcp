@@ -1,6 +1,6 @@
 # Sanitizer 范围与上游保留对象
 
-使用 ASan/UBSan 检查受影响求解、环境、SDK、结果存储及插件生命周期路径。
+使用 ASan/UBSan 检查受影响求解、环境、完整声学Workflow、结果存储及插件生命周期路径。
 默认保留 `detect_leaks=1` 和 `halt_on_error=1`。
 
 `BrpcLeak.supp` 只匹配 brpc 1.17.0 的 `brpc::Server::StartInternal`。
@@ -12,3 +12,50 @@
 仓库根目录执行时，将 `LSAN_OPTIONS` 的 `suppressions` 指向本文件旁的
 `BrpcLeak.supp` 绝对路径，并保留 `print_suppressions=1`；日志必须列出实际匹配数量。
 不能用宽泛的 `operator new`、整个依赖目录或 `detect_leaks=0` 替代。
+
+
+4.0专项在独立build/asan使用address,undefined，在build/tsan使用thread，二者不混用。
+ASan/UBSan覆盖实际HTTP/RPC三拓扑、嵌套/取消、生产者DataRef、最终下载与宿主退出尾部。
+TSan通过范围为生产者存储、最终结果存储、环境读会话与插件执行4个目标。
+最终结果存储的低FD用例需要多线程进程fork，TSan不支持该场景；该用例在普通和ASan运行中保留。
+Workflow和TaskCoordinator尝试运行后出现未插桩brpc/bthread同步报告，保留原始失败日志，
+不把这些目标计为TSan通过，不新增抑制。
+Conan依赖未插桩，bthread栈切换不属于TSan完整覆盖范围；不据此宣称整个RPC调度均已检查。
+
+
+## 本轮实际命令
+
+先由正式Debug构建生成Conan工具链；两个Sanitizer目录互相独立，依赖本身未重新插桩。
+
+```bash
+cmake -S . -B build/asan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_TOOLCHAIN_FILE="$PWD/build/debug/conan_toolchain.cmake" -DBUILD_TESTING=ON \
+  '-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer' \
+  -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined \
+  -DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address,undefined
+cmake --build build/asan -j4 --target dcp_platform dcp_acoustic dcp_plugin_probe \
+  dcp_m1_plugin_fixture dcp_environment_fixture_tool dcp_acoustic_result_consumer \
+  dcp_common_data_rpc_test dcp_master_job_result_store_test dcp_plugin_workflow_runtime_test \
+  dcp_plugin_runtime_rpc_test dcp_plugin_host_lifecycle_test dcp_platform_execution_lifecycle_test \
+  dcp_platform_task_coordinator_test dcp_acoustic_workflow_test
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:strict_string_checks=1 \
+UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+LSAN_OPTIONS="suppressions=$PWD/test/sanitizers/BrpcLeak.supp:print_suppressions=1" \
+ctest --test-dir build/asan --output-on-failure \
+  -R '^dcp_(common_data_rpc|master_job_result_store|plugin_workflow_runtime|plugin_runtime_rpc|plugin_host_lifecycle|platform_execution_lifecycle|platform_task_coordinator|acoustic_workflow|platform_(data|m1|cancellation|nested)_(same_instance|cross_plugin|remote)|acoustic_calculation_(same_instance|separate_operations|remote))_test$'
+
+cmake -S . -B build/tsan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_TOOLCHAIN_FILE="$PWD/build/debug/conan_toolchain.cmake" -DBUILD_TESTING=ON \
+  '-DCMAKE_CXX_FLAGS=-fsanitize=thread -fno-omit-frame-pointer' \
+  -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread -DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=thread
+cmake --build build/tsan -j4 --target dcp_environment_reader_test dcp_plugin_runtime_test \
+  dcp_plugin_workflow_runtime_test dcp_platform_task_coordinator_test \
+  dcp_common_producer_data_store_test dcp_master_job_result_store_test
+TSAN_OPTIONS=halt_on_error=1 \
+GTEST_FILTER=-JobResultStoreTest.RetainedSmallResultsDoNotExhaustLowFileDescriptorLimit \
+ctest --test-dir build/tsan --output-on-failure \
+  -R '^dcp_(environment_reader|plugin_runtime|common_producer_data_store|master_job_result_store)_test$'
+```
+
+原始6目标TSan尝试在stage8-tsan-tests.log，支持范围4目标在stage8-tsan-supported.log；
+ASan构建与23目标测试分别在stage8-asan-build.log和stage8-asan-tests.log，均位于build/verification。

@@ -71,7 +71,11 @@ int main(int argc, char** argv)
             dcp::WorkerPluginReport report;
             report.reportSequence = 1;
             report.session = {endpoint, instanceId};
-            report.descriptors.push_back(dcp::test::TestDescriptor("benchmark.model." + std::to_string(pluginId)));
+            report.instances.push_back(
+                {"plugin-" + std::to_string(workerNumber), "plugin-endpoint-" + std::to_string(workerNumber),
+                 "benchmark",
+                 dcp::MakePluginAdvertisement(dcp::test::TestDescriptor("benchmark.model." + std::to_string(pluginId)))}
+            );
             if (!service.ApplyReleaseReport(report).accepted) {
                 throw std::runtime_error("性能基准 Plugin 报告失败");
             }

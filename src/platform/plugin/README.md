@@ -1,7 +1,7 @@
 # 通用插件运行框架
 
 本目录提供内部 PluginExecutor、PluginRuntime、注册/RPC、身份解析与 PluginHostApp。
-新具体进程为src/plugins/Builtin/acoustic和src/plugins/External/Model；acoustic_tl暂用于迁移回归。
+具体进程为src/plugins/Builtin/acoustic和src/plugins/External/Model；旧acoustic_tl及客户端SDK已移除。
 
 混合宿主共用ExecutionTracker维护逻辑结果、业务返回和资源排空三项独立事实。
 退出租约最后析构，覆盖输入、预算、完成捕获及准入尾部；取消仅请求结束并可先交付逻辑结果。

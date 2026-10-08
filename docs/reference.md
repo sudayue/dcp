@@ -192,7 +192,7 @@ HTTP 读取体超限为 413，共享读取预算不足为 503；platform.http.ma
 GET /api/dcp/v3/jobs/{job_id}
 ```
 
-存在记录返回 200，状态为 `queued/running/succeeded/failed/timed_out`。
+存在记录返回 200，状态为 `queued/running/succeeded/failed/timed_out/cancelled`。
 `created_at/updated_at/completed_at/result_expires_at` 为 Unix 毫秒；内部期限使用单调时钟。
 成功状态包含结果 schema、长度、到期时间及实际 `execution_receipt`，状态体不包含大结果。
 失败状态包含稳定 `error.code`、来源 `stage`、有限消息/诊断、可选 `external_code` 和
@@ -234,7 +234,14 @@ Master 重启不恢复旧 Job；磁盘故障、人工破坏文件属于保留保
 三个角色读取同一 platform 配置合同；combined 不建立另一套 Job 或结果存储。
 旧同步入口、数值路由入口及旧结果预算配置不再属于正式 HTTP 合同。
 
-### 4.5 运维快照
+### 4.6 取消
+
+`POST /api/dcp/v3/jobs/{job_id}/cancel` 对存在的Job返回200和当前状态，未知Job返回404。
+取消关闭根任务树的新调用权限并请求终止所有后代；重复取消幂等，已有成功或失败终态不改写。
+Publishing期间取消可以阻止最终发布；Complete只在结果原子发布成功后产生。
+逻辑cancelled不证明算法已经退出，实际Compute信用、动态库及传输借用由准确退出事实释放。
+
+### 4.7 运维快照
 
 HTTP Job状态包含 `progress={stage,completed,total}` 最新快照，阶段文本最多128字节；total=0
 表示总量未知。Publishing表示结果正在写入，Complete只在最终发布成功后出现。
@@ -252,9 +259,9 @@ used_bytes 包含未完成输出预留以及下载持有的逻辑过期文件；
 
 | 字段 | 职责 |
 |---|---|
-| plugin_id | 稳定实现标识，内置 TL 为 dcp.acoustic |
+| plugin_id | 稳定实现标识，内置声学为 dcp.acoustic |
 | version/package_digest | 精确发布，摘要为 SHA-256，同版本不同内容拒绝登记 |
-| operation/schema | 操作及输入输出业务协议；TL 为 acoustic.tl.section |
+| operation/schema | 操作及输入输出业务协议；声学为 calculate/solve_section |
 | source/adapter | builtin/external 来源与外部 ABI 适配信息 |
 | instance_name | 本机运维选择的展示名 |
 | instance_id | 每次启动全新的 UUID，隔离旧响应/续租 |
@@ -375,16 +382,12 @@ manual dcpctl 不提供自动监督或自动重启；需要监督时由进程管
 原序方位、互斥 Single/ACT/MIX 声源、距离/深度步长、求解参数及 environment。
 environment 通过 sound_speed/bathymetry 的 dataset_id/time_index 选择服务器数据，要求显式底质，
 可含观测；不接受客户端文件路径、变量名或布局。完整结果保存实际 double 轴、TL、有效参数、
-来源、告警和逐角色真实执行回执。正式calculate链已通过普通HTTP三拓扑；新安装组件继续实施。
+来源、告警和逐角色真实执行回执。
 
-调用方包含 `<dcp/acoustic/AcousticClient.h>` 并链接 `dcp::acoustic`，无需源码树或第三方开发头。
-`python3 test/scripts/test_acoustic_sdk_install.py --build-dir build/release --mode combined` 使用安装产物和合成数据；
-改为 `--mode separated` 实际启动消费者、控制 Platform、执行 Platform、独立插件四个进程。
-默认 CTest 分别为 `dcp_acoustic_sdk_install_test` 和 `dcp_acoustic_sdk_distributed_test`。
-
-显式真实数据验收添加 `--data-dir data`，要求 `sp_1.nc` 和 `GEBCO_2026.nc` 存在且非空，缺失即失败。
-脚本仅使用自有临时数据库与目录；正常退出核对全部子进程，失败时保留日志路径。
-完整计算的三拓扑HTTP测试和安装包消费者覆盖窗口、ACT/MIX、真实实例回执和DataRef。
+`python3 test/scripts/test_component_packages.py --build-dir build/release` 从当前快照重新生成三个组件，
+安装到隔离前缀后执行完整声学三拓扑及Model两种ABI。普通HTTP消费者只使用包内protobuf定义，
+不链接声学SDK。声学环境由小型合成NetCDF夹具提供，覆盖窗口、Single/ACT/MIX、真实回执和DataRef；
+大规模真实海洋数据集的运行不包含在该安装测试内。
 完整命令和实际覆盖结果见 [验证记录](verification.md)。
 
 ## 构建依赖准备

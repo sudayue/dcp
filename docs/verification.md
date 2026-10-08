@@ -1,5 +1,32 @@
 # DCP 验证约定
 
+> 当前4.0验收（2026-10-08）：实现、三组件安装链及x86_64完整质量已通过；ARM仿真已按用户要求停止，留待真实环境。
+> 以下历史章节不作为本轮最终完成证据；本轮命令与日志见本节及实施记录。
+
+业务代码基点f03c0e8，随后修复性能消费者旧字段和缓存摘要可搬运性；用户文档清理提交a194f09不改变受验代码。
+源码摘要为331339118bdaf1ccf06d6155d9349cf5c1cdd8a3028c3d7bcbeb669bfc5f5316，
+选择范围保存在build/verification/stage8-source.json。普通检查均在x86_64 WSL运行。
+
+| 实际检查 | 结果 | 证据 |
+|---|---|---|
+| build.sh debug、run_tests.sh debug --xml | 退出0，100/100 | stage8-final-01/02.log |
+| build.sh release、run_tests.sh release --xml | 退出0，100/100 | stage8-final-03/04.log |
+| 两配置check-target-dependencies | 均退出0 | stage8-final-05/06.log |
+| Release platform/acoustic/model包 | 均退出0 | stage8-final-07/08/09.log |
+| 当前Release包安装消费者 | 退出0，三拓扑Single/ACT/MIX与Model两ABI | stage8-final-10.log |
+| 审查修复后ASan/UBSan | 23/23，51.87秒 | stage8-asan-tests.log |
+| TSan可观测子集 | 4/4 | stage8-tsan-supported.log |
+| 全仓verify.sh full | 初轮性能工具旧字段阻断已修复，最终退出0 | stage8-full.log、stage8-final-full.log |
+| 缓存脚本受影响复验 | Debug/Release正式测试入口各1/1，内含10项脚本用例 | stage8-cache-debug.log、stage8-cache-release.log |
+| aarch64目标/依赖闭包 | 用户要求停止仿真，真实环境待验；未产生七目标通过证据 | stage8-arm-qemu-current.log |
+
+上述日志位于build/verification。两个测试入口真实选择100项，脚本/system测试没有GTest XML
+时仍执行并记入CTest总数；科学检查使用原冻结参考，不重录。
+
+TSan不覆盖未插桩brpc/bthread的同步与栈切换；Workflow/TaskCoordinator尝试日志仍保留，
+不能计为通过。JobResultStore低FD用例需多线程fork，TSan明确不支持，普通及ASan仍覆盖。
+多机器和ARM实机未覆盖；aarch64仿真构建不替代ARM实机科学/性能验收。
+
 验证范围由改动影响决定。构建与测试复用 `scripts/build.sh`、`scripts/run_tests.sh`；
 `scripts/verify.sh` 统一格式和静态检查，并提供组合入口。所有命令在 Linux/WSL 中执行。
 

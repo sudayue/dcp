@@ -533,3 +533,44 @@ ASan/UBSan首轮23/23通过，覆盖真实RPC、取消/嵌套/DataRef三拓扑�
 该用例仍由普通及ASan覆盖。Workflow/TaskCoordinator的bthread同步因依赖未插桩不可观察，
 原报告保留为未覆盖范围，不添加宽泛抑制。aarch64仍待实际仿真构建完成及ELF/依赖核验，
 下载超时不计通过，多机器与ARM实机不在本次覆盖内。
+
+
+⑦-C及审查修复提交为f03c0e8。审查修复后ASan/UBSan23/23、51.87秒，退出0。
+最终正式Debug/Release构建与--xml全量各100/100，两个配置依赖守卫均通过；
+三个Release包重新生成退出0，随即安装消费三拓扑Single/ACT/MIX及Model两ABI通过。
+命令、耗时、退出码在build/verification/stage8-final-commands.json，安装日志stage8-final-10.log。
+第一次full唯一阻断为性能工具MasterRouteSelectionBenchmark仍写旧descriptors字段；
+已转换准确实例广告，Release编译与reserve/admission/list实际运行均退出0，专项tidy退出0。
+完整full正在同代码快照复验。ARM仿真使用真实aarch64环境，PyPI下载超时改用显式镜像参数；
+BuildKit内一次gflags构建异常后保留独立容器继续，同版本依赖按armv8重建，仍待目标ELF验收。
+
+
+### ⑧终审增量与ARM范围调整（2026-10-08）
+
+增量Standards轴发现缓存摘要路径问题；Spec轴还指出计划两处旧状态。已全部修复复审关闭。
+正式prepare_source_cache.sh现在复用CACHE_RELATIVE生成可搬运摘要与离线命令；
+回归生成缓存、搬到新目录并删除原文件后校验成功，篡改后拒绝。原失败复现在
+stage8-cache-red.log；完整脚本10/10通过，Debug/Release正式入口各1/1通过，
+日志stage8-cache-debug.log、stage8-cache-release.log（21.38/21.19秒）。
+
+用户随后明确要求“停止arm测试，arm在真实环境测试即可”。已停止本次ARM容器
+`dcp-arm-verify-4`，核对状态exited、Running=false；依赖进程因停止退出137，不能计为通过。
+保留容器、源码缓存与日志，未清理用户数据。本轮ARM只完成仿真环境准备及部分依赖编译，
+没有执行正式七目标ELF/动态依赖验收。ARM改在真实环境验收，不再继续仿真；
+跨架构总验收仍待该证据。本机⑦/M3及x86_64验收结论不受这项范围调整影响。
+
+### ⑧本机验收收口（2026-10-08）
+
+最终`./scripts/verify.sh full`退出0，日志为`build/verification/stage8-final-full.log`；
+包含Debug/Release各100/100、格式、两配置依赖守卫及静态分析。缓存脚本变更后的受影响
+Debug/Release正式入口复验均通过，未把初次失败或未支持的TSan选择算作成功。
+性能消费者改用准确实例广告，Release构建及reserve/admission/list运行通过。
+原冻结科学参考保持不变；ASan/UBSan23/23、TSan可观测子集4/4，具体限制见验证文档。
+
+本机受验业务基点为f03c0e8，用户后续a194f09仅删除文档中的模型信息样本，未修改受验代码。
+构建/源码/配置/测试路径摘要为`331339118bdaf1ccf06d6155d9349cf5c1cdd8a3028c3d7bcbeb669bfc5f5316`，
+精确选择保存在`build/verification/stage8-source.json`。最终文档固定后刷新三个Release包并重验
+安装消费者，命令与退出码记录在`build/verification/stage8-package-refresh-commands.json`；
+包摘要和旧产物缺失核验在`build/verification/stage8-packages.json`。
+本机⑦、⑧验收完成；ARM按用户新要求留待真实环境，多机器及未插桩bthread同步仍未覆盖。
+本轮只做本地提交，没有推送、部署或发布，用户改动、数据与离线缓存保留。

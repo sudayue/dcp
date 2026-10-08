@@ -17,6 +17,25 @@ docker build --build-arg BUILD_BASE=dcp-build-base:20.04-amd64 \
 
 aarch64 使用 `20.04-arm64` 基础镜像标签，在原生对应架构环境构建；不能用 amd64 库交付 arm64。基础缓存归档位于 `.cache/source/`，输入归档不在导出后删除。
 
+## aarch64构建验收
+
+`scripts/build/verify_aarch64.Dockerfile`验证目标必须为linux/arm64，并在镜像内再次核对uname。
+默认读取当前VERSION对应的`dcp_source_cache_v<VERSION>_aarch64_release.tgz`及其.sha256；
+首次准备允许显式`--build-arg CACHE_ARCH=amd64`只取其他架构的源码缓存，全部目标依赖按armv8构建。
+下载源可用PIP_INDEX_URL构建参数指定，默认官方PyPI。
+
+```bash
+docker build --platform linux/arm64 -f scripts/build/verify_aarch64.Dockerfile \
+  -t dcp-aarch64-verification .
+```
+
+x86_64宿主先准备支持arm64的binfmt/QEMU；本轮使用QEMU10.2.3，旧仿真器曾出现编译器随机崩溃。
+`arm_sources`阶段可单独构建为诊断环境，在保留容器内完成相同Conan/CMake命令，避免失败丢失编译现场。
+最终由check-aarch64-artifacts.py检查三个程序、Probe、协议消费者、环境夹具和Model测试库，
+逐个核对aarch64 ELF及全部动态依赖，输出build/release/verification/aarch64-artifacts.json。
+构建验收不代表ARM实机性能、科学或多机器运行验收。
+2026-10-08本轮仿真已按用户要求停止，未完成正式目标验收；保留工具供ARM真实环境执行。
+
 ## 配置和身份
 
 平台配置安装于 `/opt/dcp/conf/platform.yaml`；三角色样例位于 `conf/examples/platform/`。

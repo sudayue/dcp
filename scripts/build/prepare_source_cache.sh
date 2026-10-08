@@ -11,12 +11,12 @@
 # 用法：
 #   ./scripts/build/prepare_source_cache.sh                    # 默认 Release + amd64
 #   ./scripts/build/prepare_source_cache.sh debug amd64        # Debug + amd64
-#   ./scripts/build/prepare_source_cache.sh release aarch64   # Release + aarch64（需真机）
+#   ./scripts/build/prepare_source_cache.sh release aarch64   # Release + aarch64（原生或仿真环境）
 #
 # 环境要求：
 #   - Conan 2.x 已安装
 #   - Internet 可访问 ConanCenter
-#   - aarch64 模式需在真实 aarch64 机器上运行（QEMU 模拟产物 package_id 不匹配）
+#   - aarch64 模式需在 uname -m 为 aarch64 的原生或仿真环境运行；包匹配仍由工具链设置决定
 # =============================================================================
 
 set -euo pipefail
@@ -54,7 +54,8 @@ DCP_VERSION="$(python3 "${ROOT_DIR}/scripts/build/read_version.py")"
 
 CACHE_DIR="${ROOT_DIR}/.cache/source"
 mkdir -p "${CACHE_DIR}"
-CACHE_FILE="${CACHE_DIR}/dcp_source_cache_v${DCP_VERSION}_${DCP_ARCH}_${MODE}.tgz"
+CACHE_RELATIVE=".cache/source/dcp_source_cache_v${DCP_VERSION}_${DCP_ARCH}_${MODE}.tgz"
+CACHE_FILE="${ROOT_DIR}/${CACHE_RELATIVE}"
 BUILD_DIR="${ROOT_DIR}/build/cache-prep"
 
 echo "=== DCP Conan 源码缓存准备 ==="
@@ -101,7 +102,7 @@ ls -lh "${CACHE_FILE}"
 # ------------------------------------------------------------------
 echo ""
 echo "--- Step 4: 生成 sha256 ---"
-sha256sum "${CACHE_FILE}" > "${CACHE_FILE}.sha256"
+(cd "${ROOT_DIR}" && sha256sum "${CACHE_RELATIVE}") > "${CACHE_FILE}.sha256"
 cat "${CACHE_FILE}.sha256"
 
 # ------------------------------------------------------------------
@@ -119,6 +120,7 @@ echo "    ${CACHE_FILE}"
 echo "    ${CACHE_FILE}.sha256"
 echo ""
 echo "  离线机执行："
-echo "    sha256sum -c ${CACHE_FILE}.sha256"
-echo "    conan cache restore ${CACHE_FILE}"
+echo "    cd /path/to/dcp"
+echo "    sha256sum -c ${CACHE_RELATIVE}.sha256"
+echo "    conan cache restore ${CACHE_RELATIVE}"
 echo "    ./scripts/build.sh ${MODE}"

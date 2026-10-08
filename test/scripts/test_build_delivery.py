@@ -28,6 +28,22 @@ class BuildDeliveryTest(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.addCleanup(self.temporary.cleanup)
 
+    def test_arm_elf_check_rejects_host_and_truncated_artifacts(self):
+        checker = load_module("dcp_arm_artifacts", ROOT / "scripts/ci/check-aarch64-artifacts.py")
+        target = self.root / "target"
+        header = bytearray(20)
+        header[:6] = b"\x7fELF\x02\x01"
+        header[18:20] = (183).to_bytes(2, "little")
+        target.write_bytes(header)
+        checker.require_aarch64(target)
+        header[18:20] = (62).to_bytes(2, "little")
+        target.write_bytes(header)
+        with self.assertRaises(ValueError):
+            checker.require_aarch64(target)
+        target.write_bytes(header[:10])
+        with self.assertRaises(ValueError):
+            checker.require_aarch64(target)
+
     def prepare_bootstrap(self):
         for name in ["scripts/build/prepare_dependencies.sh", "conan/CONAN_VERSION"]:
             target = self.root / name
@@ -101,6 +117,17 @@ class BuildDeliveryTest(unittest.TestCase):
         archive = self.root / ".cache/source/dcp_source_cache_v2.2.0_amd64_release.tgz"
         self.assertEqual(archive.read_bytes(), b"fixture")
         self.assertTrue(archive.with_suffix(".tgz.sha256").exists())
+        relocated = self.root / "relocated"
+        shutil.copytree(self.root / ".cache", relocated / ".cache")
+        archive.unlink()
+        checksum = Path(".cache/source") / archive.with_suffix(".tgz.sha256").name
+        verified = subprocess.run(["sha256sum", "-c", str(checksum)], cwd=relocated,
+                                  capture_output=True, text=True)
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        (relocated / ".cache/source" / archive.name).write_bytes(b"corrupted")
+        rejected = subprocess.run(["sha256sum", "-c", str(checksum)], cwd=relocated,
+                                  capture_output=True, text=True)
+        self.assertNotEqual(rejected.returncode, 0)
 
     def test_version_uses_version_file_and_rejects_empty_or_expression(self):
         reader = load_module("dcp_read_version", ROOT / "scripts/build/read_version.py")
