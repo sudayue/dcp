@@ -12,6 +12,7 @@
 #include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
 
+#include "JobExecutionPort.h"
 #include "JobExecutor.h"
 #include "JobOptions.h"
 #include "JobRegistry.h"

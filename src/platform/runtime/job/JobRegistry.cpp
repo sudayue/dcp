@@ -31,7 +31,7 @@ std::optional<std::string> ValidateSuccessfulResult(const JobRecord& record, con
 }
 }  // namespace
 
-JobRegistry::JobRegistry(JobRegistryOptions options, JobResultStore& store, ResultPublisher publish)
+JobRegistry::JobRegistry(JobRegistryOptions options, JobResultStore& store, ResultReader readResult)
     : m_clockNow(options.clockNow ? std::move(options.clockNow) : [] { return JobTimePoint::clock::now(); })
     , m_wallClockNow(
           options.wallClockNow ? std::move(options.wallClockNow) : [] { return JobWallTimePoint::clock::now(); }
@@ -39,7 +39,7 @@ JobRegistry::JobRegistry(JobRegistryOptions options, JobResultStore& store, Resu
     , m_resultRetention(options.resultRetention)
     , m_table(options)
     , m_store(store)
-    , m_publish(std::move(publish))
+    , m_readResult(std::move(readResult))
 {
 }
 std::optional<ResultStoreFailure> JobRegistry::CreatePendingJob(
@@ -102,6 +102,41 @@ bool JobRegistry::CancelJob(const std::string& jobId)
     m_store.Release(jobId);
     return true;
 }
+bool JobRegistry::PublishResult(
+    const std::string& jobId, const execution_contract::ExecutionPayload& payload, JobTimePoint deadline,
+    std::string& error
+)
+{
+    if (payload.IsInline()) {
+        return m_store.Publish(jobId, payload.InlineData(), error);
+    }
+    if (!m_readResult) {
+        error = "Job 未装配引用结果读取端口";
+        return false;
+    }
+    const auto stop = [this, jobId] {
+        const auto currentJob = FindJob(jobId);
+        return !currentJob || currentJob->state != JobState::kPublishing;
+    };
+    auto acquired = m_readResult(*payload.Reference(), deadline, stop);
+    if (const auto* failure = std::get_if<data::DataFailure>(&acquired)) {
+        error = failure->message;
+        return false;
+    }
+    auto& lease = std::get<data::DataReadLease>(acquired);
+    if (!(lease.Reference() == *payload.Reference())) {
+        error = "Job 读取租约与成功结果的数据身份不符";
+        return false;
+    }
+    return m_store.Publish(
+        jobId, payload.ByteSize(),
+        [&lease](std::size_t offset, char* buffer, std::size_t length, std::size_t& read, std::string& message) {
+            return lease.Read(offset, buffer, length, read, message);
+        },
+        error, lease.Reference().sha256
+    );
+}
+
 bool JobRegistry::CompleteJob(const std::string& jobId, ExecutionOutcome outcome)
 {
     std::optional<JobRecord> record;
@@ -127,9 +162,7 @@ bool JobRegistry::CompleteJob(const std::string& jobId, ExecutionOutcome outcome
     if (outcome.IsSucceeded()) {
         std::string error;
         try {
-            const bool published =
-                m_publish ? m_publish(jobId, outcome.Result(), record->deadline, error)
-                          : outcome.Result().IsInline() && m_store.Publish(jobId, outcome.ResultData(), error);
+            const bool published = PublishResult(jobId, outcome.Result(), record->deadline, error);
             if (!published) {
                 stage = JobFailureStage::kStorage;
                 outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "结果存储发布失败：" + error);

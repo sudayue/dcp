@@ -21,6 +21,7 @@
 #include "../../support/PluginRequest.h"
 #include "plugin/Runtime/ExecutionTracker.h"
 #include "plugin/Runtime/PluginRuntime.h"
+#include "plugin/Runtime/RuntimeAdmission.h"
 
 namespace dcp::plugin {
 namespace {
@@ -601,6 +602,7 @@ TEST(PluginRuntimeTest, QueuedCallerDeadlineReleasesBytesWithoutInvokingAlgorith
     observer->Block();
     auto options = MakeOptions(1, 1, std::chrono::milliseconds::zero());
     options.maxQueuedBytes = 2;
+    options.admission = std::make_shared<RuntimeAdmission>(2, options.maxPayloadBytes + options.maxQueuedBytes);
     PluginRuntime runtime(std::move(executor), options);
     auto first = StartCalculate(runtime, "{}");
     const bool entered = observer->WaitEntered();
@@ -622,6 +624,12 @@ TEST(PluginRuntimeTest, QueuedCallerDeadlineReleasesBytesWithoutInvokingAlgorith
         EXPECT_EQ(snapshot.queued, 0);
         EXPECT_EQ(snapshot.queuedBytes, 0);
     }
+    // 完成通知与其捕获资源释放是独立事实；等待实际会话预留归还后再验证替代准入。
+    const auto releaseDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (options.admission->Snapshot().sessions != 1 && std::chrono::steady_clock::now() < releaseDeadline) {
+        std::this_thread::yield();
+    }
+    EXPECT_EQ(options.admission->Snapshot().sessions, 1U);
     auto replacement = StartCalculate(runtime, "{}");
     observer->Release();
     EXPECT_TRUE(first.get().IsSucceeded());

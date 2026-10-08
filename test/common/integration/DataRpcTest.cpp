@@ -180,6 +180,38 @@ TEST_F(DataRpcTest, ChunkCompletionRetainsTransferPermitAndStorageBorrow)
     EXPECT_EQ(m_store->Snapshot().storage.usedBytes, 0U);
 }
 
+TEST_F(DataRpcTest, ResolverBindsOwnProducerAndNeverReusesEndpointForForeignIdentity)
+{
+    const auto payload = Publish(std::string(kInlineBytes + 1, 'x'));
+    auto reference = *payload.Reference();
+    reference.producerInstanceId = m_nodeId;
+    bool queriedDirectory = false;
+    const std::string endpoint = "127.0.0.1:12345";
+    DataResolverRpc resolver(
+        m_nodeId,
+        [&](const DataReference&) -> std::optional<std::string> {
+            queriedDirectory = true;
+            return std::nullopt;
+        },
+        endpoint
+    );
+    v4::DataResolveRequest request;
+    request.set_protocol_version(4);
+    request.set_expected_instance_id(m_nodeId);
+    protocol::v4::WriteDataReference(reference, request.mutable_reference());
+    v4::DataResolveResponse own;
+    resolver.Resolve(nullptr, &request, &own, nullptr);
+    EXPECT_TRUE(own.resolved());
+    EXPECT_EQ(own.endpoint(), endpoint);
+    EXPECT_FALSE(queriedDirectory);
+    reference.producerInstanceId = GenerateUuidV4();
+    protocol::v4::WriteDataReference(reference, request.mutable_reference());
+    v4::DataResolveResponse foreign;
+    resolver.Resolve(nullptr, &request, &foreign, nullptr);
+    EXPECT_FALSE(foreign.resolved());
+    EXPECT_TRUE(queriedDirectory);
+}
+
 TEST_F(DataRpcTest, LargePayloadUsesDirectChunksAndReleasesSourceAfterVerifiedOwnedRead)
 {
     const std::string bytes(2 * kChunkBytes + 9, '\0');

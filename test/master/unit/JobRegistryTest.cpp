@@ -1,6 +1,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
 #include <filesystem>
 #include <future>
 #include <memory>
@@ -18,6 +19,7 @@
 
 #include "Identity/Uuid.h"
 #include "JobTestSupport.h"
+#include "common/Data/runtime/DataDigest.h"
 #include "runtime/job/JobRegistry.h"
 
 namespace {
@@ -146,6 +148,115 @@ protected:
     std::unique_ptr<JobResultStore> m_store;
     std::unique_ptr<JobRegistry> m_jobs;
 };
+
+data::DataReference ResultReference(const std::string& bytes)
+{
+    return {
+        GenerateUuidV4(),
+        GenerateUuidV4(),
+        GenerateUuidV4(),
+        "binary.result",
+        1,
+        execution_contract::PayloadEncoding::kProtobuf,
+        bytes.size(),
+        data::DataDigest::Sha256(bytes)
+    };
+}
+
+execution_contract::ExecutionOutcome ReferencedResult(const data::DataReference& reference)
+{
+    return execution_contract::ExecutionOutcome::Succeeded(
+        {reference.schemaId, reference.schemaVersion, reference.encoding, reference}, {},
+        test::MakeJobResult("").Receipt()
+    );
+}
+
+TEST_F(JobRegistryTest, PublishesReferencedResultAndReleasesOwnedReadLease)
+{
+    const std::string bytes("a\0bc", 4);
+    const auto reference = ResultReference(bytes);
+    std::weak_ptr<int> lifetime;
+    m_jobs = std::make_unique<JobRegistry>(
+        m_options, *m_store,
+        [&](const data::DataReference& requested, JobTimePoint, std::function<bool()> stop) -> data::DataReadResult {
+            EXPECT_TRUE(requested == reference);
+            EXPECT_FALSE(stop());
+            auto permit = std::make_shared<int>(1);
+            lifetime = permit;
+            return data::DataReadLease(
+                reference,
+                [permit, bytes](std::size_t offset, char* buffer, std::size_t length, std::size_t& read, std::string&) {
+                    std::memcpy(buffer, bytes.data() + offset, length);
+                    read = length;
+                    return true;
+                }
+            );
+        }
+    );
+    ASSERT_TRUE(Create("reference"));
+    ASSERT_TRUE(m_jobs->MarkRunning("reference"));
+    EXPECT_TRUE(m_jobs->CompleteJob("reference", ReferencedResult(reference)));
+    EXPECT_TRUE(lifetime.expired());
+    EXPECT_EQ(Find("reference").state, JobState::kSucceeded);
+    auto result = m_jobs->AcquireResult("reference");
+    ASSERT_TRUE(std::holds_alternative<JobResultLease>(result));
+    EXPECT_EQ(Read(std::get<JobResultLease>(result)), bytes);
+}
+
+TEST_F(JobRegistryTest, CancellationDuringReferencedReadKeepsTerminalStateAndReleasesCapacity)
+{
+    const auto reference = ResultReference("data");
+    bool observedStop = false;
+    m_jobs = std::make_unique<JobRegistry>(
+        m_options, *m_store,
+        [&](const data::DataReference&, JobTimePoint, std::function<bool()> stop) -> data::DataReadResult {
+            return data::DataReadLease(
+                reference,
+                [&, stop = std::move(stop)](std::size_t, char*, std::size_t, std::size_t&, std::string& error) {
+                    EXPECT_TRUE(m_jobs->CancelJob("cancel-reference"));
+                    observedStop = stop();
+                    error = "测试读取被取消";
+                    return false;
+                }
+            );
+        }
+    );
+    ASSERT_TRUE(Create("cancel-reference"));
+    ASSERT_TRUE(m_jobs->MarkRunning("cancel-reference"));
+    EXPECT_FALSE(m_jobs->CompleteJob("cancel-reference", ReferencedResult(reference)));
+    EXPECT_TRUE(observedStop);
+    EXPECT_EQ(Find("cancel-reference").state, JobState::kCancelled);
+    EXPECT_EQ(m_store->UsedBytes(), 0U);
+}
+
+TEST_F(JobRegistryTest, ReferencedReadFailureAndWrongLeaseNeverPublishSuccess)
+{
+    const auto reference = ResultReference("data");
+    for (const bool wrongIdentity : {false, true}) {
+        m_jobs = std::make_unique<JobRegistry>(
+            m_options, *m_store,
+            [reference,
+             wrongIdentity](const data::DataReference&, JobTimePoint, std::function<bool()>) -> data::DataReadResult {
+                if (!wrongIdentity) {
+                    return data::DataFailure{"测试生产者不可用"};
+                }
+                auto wrong = reference;
+                wrong.producerInstanceId = GenerateUuidV4();
+                return data::DataReadLease(wrong, [](std::size_t, char*, std::size_t, std::size_t&, std::string&) {
+                    ADD_FAILURE() << "不同生产者租约不能开始读取";
+                    return false;
+                });
+            }
+        );
+        const auto id = wrongIdentity ? "wrong-lease" : "read-failure";
+        ASSERT_TRUE(Create(id));
+        ASSERT_TRUE(m_jobs->MarkRunning(id));
+        EXPECT_TRUE(m_jobs->CompleteJob(id, ReferencedResult(reference)));
+        EXPECT_EQ(Find(id).state, JobState::kFailed);
+        EXPECT_EQ(Find(id).failureStage, JobFailureStage::kStorage);
+        EXPECT_EQ(m_store->UsedBytes(), 0U);
+    }
+}
 TEST_F(JobRegistryTest, BinaryResultIsSeparateFromStatusAndCarriesActualReceipt)
 {
     const std::string bytes(

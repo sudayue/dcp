@@ -5,14 +5,11 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <optional>
 #include <string>
 
 #include "common/Execution/ExecutionContract.h"
 #include "common/Execution/ExecutionState.h"
-#include "core/node/WorkerTypes.h"
-#include "core/task/TaskTypes.h"
 
 namespace dcp {
 using JobTimePoint = std::chrono::steady_clock::time_point;
@@ -76,24 +73,6 @@ enum class JobStartCode
     kUnavailable,
     kStorageError,
     kInternalError
-};
-/** @brief 运行时只派发一次；deadline 属于本地稳态时钟，完成通知允许同步执行。 */
-struct JobExecutionPort
-{
-    std::function<void(
-        WorkerDispatchTarget, execution_contract::ExecutionInvocation, JobTimePoint, execution_contract::ExecutionDone
-    )>
-        execute;
-    /** @brief 正式控制链在根接纳时建立任务树；缺失只用于独立 Job 消费者测试。 */
-    std::function<std::optional<execution_contract::ExecutionOutcome>(
-        const std::string&, execution_contract::ExecutionInvocation&, JobTimePoint
-    )>
-        admitRoot{};
-    std::function<void(const std::string&)> finishRoot{};
-    std::function<void(const std::string&, execution_contract::ExecutionCode)> cancelRoot{};
-    std::function<TaskCoordinatorSnapshot()> taskSnapshot{};
-    std::function<data::DataStatistics()> dataSnapshot{};
-    std::function<std::optional<execution_contract::ExecutionProgress>(const std::string&)> rootProgress{};
 };
 }  // namespace dcp
 

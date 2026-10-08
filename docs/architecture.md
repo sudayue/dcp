@@ -111,6 +111,28 @@ Workflow(context.Call) --本机 Task RPC--> Platform --本地/节点执行--> Co
 | src/plugins/Builtin/acoustic | 完整声学 Workflow 与内部断面 Compute，独立 dcp_acoustic 进程 |
 | src/modules/acoustic/Contract | 服务端业务纯值、计划与结果合成；客户端仅使用 HTTP 和公开 protobuf |
 
+### 职责模块与实现层
+
+平台职责由 Job、Task、Node、插件执行与 Data 各自维护，core/runtime/rpc/app 表达实现层。
+同一职责跨层的对应类型共同实现一条行为；对象拥有相关状态、不变量和失败处理，app 注入依赖并安排总生命周期。
+
+- JobTable 是作业纯值状态权威；JobRegistry 维护完成权、取消条件、引用结果读取、流式校验发布和终态提交。
+  读取端口返回 common/Data/runtime/DataReadLease，传输适配由 DataClient 提供；Job 运行时不引用 RPC 类型。
+- TaskTree 维护冻结发布、依赖和作用域；TaskCoordinator 在绑定后统一发布大输入，根/子取消分别撤销对应数据来源权。
+  数据发布保留完成闭包至使用尾部，取消不提前归还仍未确认退出的执行信用。
+- JobExecutionPort 属于 Job 运行时的根行为合同，TaskExecutionPort 只表达已绑定任务的单次执行。
+  节点客户端直接消费执行值合同和 WorkerDispatchTarget；停止等待策略由 TaskServiceOptions 在运行时维护。
+- NodeSession 维护本地/远端共用的登记、恢复、报告序号和退避；MasterSession 只提供其远程 RPC 适配。
+- DataReadLease 在数据运行时维护有界读取、完整拥有字节和 SHA-256；RPC 客户端只获取租约和读取数据块。
+  数据 RPC 持有本实例端点，其他生产者仅由已验证登记解析；存储/服务端/客户端指标由数据模块聚合。
+- 平台 RPC 不依赖插件宿主实现；插件 RPC 默认值在其客户端维护，旧无消费者的 v3 插件常量已退出。
+
+节点身份/生产者/授权和本地/远程交互端口在启动装配时固定，远端控制 UUID 仍由会话实时提供。
+实例 UUID、期限、发布和作用域的跨信任边界复核继续保留。各模块的线程、锁和资源停机由 runtime 管理，
+app 维护跨模块关闭/排空顺序；启动回滚未排空时也保留整代资源，不能销毁仍被借用的对象。
+层依赖守卫覆盖全平台手写源文件、实际运行时头闭包和直接/传递目标依赖。
+运行时允许 bthread/butil 同步设施；brpc 打包附带的 protobuf 链接不允许运行时代码引用协议类型或自有 RPC。
+
 ## 2. Master Job 与结果
 
 ### 准入和派发

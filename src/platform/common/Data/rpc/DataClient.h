@@ -9,31 +9,10 @@
 #include <string>
 #include <variant>
 
+#include "common/Data/runtime/DataReadLease.h"
 #include "common/Data/runtime/ProducerDataStore.h"
 
 namespace dcp::data {
-struct DataFailure
-{
-    std::string message;
-};
-class DataReadLease final
-{
-public:
-    DataReadLease(DataReadLease&&) noexcept;
-    DataReadLease& operator=(DataReadLease&&) noexcept;
-    ~DataReadLease();
-    DataReadLease(const DataReadLease&) = delete;
-    DataReadLease& operator=(const DataReadLease&) = delete;
-    const DataReference& Reference() const;
-    bool Read(std::size_t offset, char* buffer, std::size_t length, std::size_t& read, std::string& error) const;
-
-private:
-    friend class DataClient;
-    struct Impl;
-    explicit DataReadLease(std::unique_ptr<Impl> impl);
-    std::unique_ptr<Impl> m_impl;
-};
-using DataReadResult = std::variant<DataReadLease, DataFailure>;
 struct DataClientSnapshot
 {
     std::size_t activeTransfers = 0;
@@ -66,7 +45,7 @@ public:
     );
 
 private:
-    friend class DataReadLease;
+    struct ReadSession;
     struct State;
     std::shared_ptr<State> m_state;
 };

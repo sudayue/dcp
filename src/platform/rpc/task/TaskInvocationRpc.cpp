@@ -213,7 +213,7 @@ void TaskControlRpc::InvokeChild(
     Handle(
         controller, request, response, done, m_controlInstanceId, m_maxInputBytes, {},
         [this](
-            execution_contract::ExecutionInvocation invocation, JobTimePoint deadline,
+            execution_contract::ExecutionInvocation invocation, TaskTimePoint deadline,
             execution_contract::ChildDone completion
         ) { m_tasks.InvokeChild(std::move(invocation), deadline, std::move(completion)); }
     );

@@ -73,6 +73,11 @@ dcp_add_gtest(dcp_common_plugin_descriptor_test
     LIBS dcp::execution_contract
 )
 
+dcp_add_gtest(dcp_common_data_read_lease_test
+    SOURCES unit/DataReadLeaseTest.cpp
+    LIBS dcp_data_runtime dcp::identity
+)
+
 
 dcp_add_gtest(dcp_common_execution_wire_contract_test
     SOURCES unit/ExecutionWireContractTest.cpp

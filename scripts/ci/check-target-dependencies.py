@@ -108,6 +108,11 @@ def is_acoustic_business(target):
 
 
 def forbidden(source, target):
+    if source in {"dcp_platform_runtime", "dcp_plugin_runtime", "dcp_data_runtime"} and (
+            target.endswith(("_rpc", "_app")) or target.startswith("dcp_protocol_") or
+            target in {"dcp_task_client", "dcp_execution_control_client", "dcp_execution_v4_codec"} or
+            re.search(r"protobuf|protoc", target, re.IGNORECASE)):
+        return True
     if source in DATA and (target in PLATFORM | MASTER | WORKER | GENERIC_PLUGIN or is_acoustic_business(target)):
         return True
     if source in ENVIRONMENT and is_acoustic_business(target):
@@ -157,18 +162,28 @@ def check_graph(graph):
                   if name in legacy or re.fullmatch(r"dcp_protocol_.*_v3", name))
     for source in sorted((MASTER | WORKER | PLATFORM | PLUGIN | SDK | CORE_TESTS | ACOUSTIC | ENVIRONMENT | DATA | {"dcp_acoustic_tl", "dcp_acoustic_tl_executor"}) & graph.keys()):
         pending = deque([(source, [source])])
-        visited = {source}
+        visited = {(source, False)}
         while pending:
             current, path = pending.popleft()
             for target in sorted(graph[current]):
                 if target not in graph:
                     errors.append(f"依赖图缺少目标定义：{target}")
                     continue
-                if target in visited:
-                    continue
-                visited.add(target)
                 target_path = path + [target]
-                if forbidden(source, target):
+                uses_bthread_provider = source in {"dcp_platform_runtime", "dcp_plugin_runtime", "dcp_data_runtime"} and any(
+                    re.search(r"(?:^|::)brpc(?:$|::)", step) for step in target_path
+                )
+                visit_key = (target, uses_bthread_provider)
+                if visit_key in visited:
+                    continue
+                visited.add(visit_key)
+                # bthread 随上游 brpc 打包链接 protobuf；这不授权运行时代码引用协议类型或自有 RPC。
+                bundled_protobuf = uses_bthread_provider and (
+                    target.startswith(("protobuf::", "CONAN_LIB::protobuf_", "protobuf_")) or
+                    target in {"-lprotobuf", "-lprotobuf-lite"} or
+                    re.fullmatch(r"libprotobuf(?:-lite)?\.(?:a|so|dylib)(?:\..*)?", Path(target).name)
+                )
+                if forbidden(source, target) and not bundled_protobuf:
                     errors.append("禁止的依赖链：" + " -> ".join(target_path))
                 pending.append((target, target_path))
     return errors
@@ -198,6 +213,7 @@ def source_errors(path, source):
     errors = []
     for include in includes:
         if (is_rpc(include) or include.endswith(".pb.h") or include.startswith("google/protobuf/")
+                or re.search(r"(?:^|/)(?:runtime|rpc|app)/|^plugin/", include)
                 or include in {"mutex", "shared_mutex", "condition_variable", "thread", "atomic", "pthread.h"}):
             errors.append(f"核心禁止包含：{path}: {include}")
     code = re.sub(r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'", '""', without_comments)
@@ -207,6 +223,38 @@ def source_errors(path, source):
                r"\b(?:pthread_|bthread_)[a-zA-Z_]+\b")
     if re.search(pattern, code):
         errors.append(f"核心禁止自行同步、调度或引用 RPC 类型：{path}")
+    return errors
+
+
+def layer_source_errors(path, source):
+    """按实际实现层检查仓库源码；运行时可使用同步设施，但不能吸入传输或应用实现。"""
+    name = str(path).replace("\\", "/")
+    is_core = "/platform/core/" in name or "/Data/core/" in name
+    is_runtime = ("/platform/runtime/" in name or "/Data/runtime/" in name or
+                  "/platform/plugin/Runtime/" in name)
+    is_platform_rpc = "/platform/rpc/" in name
+    if is_core:
+        return source_errors(path, source)
+    if not is_runtime and not is_platform_rpc:
+        return []
+    without_comments = re.sub(r"/\*.*?\*/|//[^\n]*", "", source, flags=re.S)
+    includes = re.findall(r'^\s*#\s*include\s*[<"]([^>"\n]+)', without_comments, re.M)
+    errors = []
+    for include in includes:
+        if is_runtime and (include.endswith(".pb.h") or include.startswith(("brpc/", "google/protobuf/", "common/Protocol/")) or
+                           re.search(r"(?:^|/)(?:rpc|app|Rpc|App)/", include)):
+            errors.append(f"运行时禁止依赖协议或应用实现：{path}: {include}")
+        if is_platform_rpc and include.startswith("plugin/"):
+            errors.append(f"平台传输禁止依赖插件宿主实现：{path}: {include}")
+    return errors
+
+
+def check_layer_sources(root=ROOT):
+    """检查全部平台手写源码和头文件，覆盖未进入当前编译选择的实现。"""
+    errors = []
+    for path in sorted((root / "src/platform").rglob("*")):
+        if path.suffix in {".h", ".cpp"}:
+            errors.extend(layer_source_errors(path, path.read_text(encoding="utf-8")))
     return errors
 
 
@@ -289,11 +337,48 @@ def check_acoustic_headers(entries, build_dir, configured_targets=()):
     return errors
 
 
+def runtime_header_errors(target, headers):
+    """检查运行时实际头闭包，允许 bthread/butil 同步设施，拒绝传输类型和上层实现。"""
+    if target not in {"dcp_platform_runtime", "dcp_plugin_runtime", "dcp_data_runtime"}:
+        return []
+    errors = []
+    for header in headers:
+        name = str(header).replace("\\", "/")
+        if (name.endswith(".pb.h") or "/google/protobuf/" in name or "/brpc/" in name or
+                re.search(r"/src/platform/(?:rpc|app)/|/common/(?:Data/rpc|Protocol)/|/plugin/(?:Rpc|App)/", name)):
+            errors.append(f"运行时实际头闭包含协议或上层实现：{target} -> {name}")
+    return errors
+
+
+def check_runtime_headers(entries, build_dir):
+    """以已编译对象验证运行时，不能用空选择或只有源码规则证明分层。"""
+    errors = []
+    for entry in entries:
+        match = re.search(r"CMakeFiles/([^/]+)\.dir/", entry.get("output", entry.get("command", "")))
+        if not match or match[1] not in {"dcp_platform_runtime", "dcp_plugin_runtime", "dcp_data_runtime"}:
+            continue
+        arguments = shlex.split(entry["command"])
+        output = Path(entry.get("output") or arguments[arguments.index("-o") + 1])
+        if not output.is_absolute():
+            output = Path(entry["directory"]) / output
+        if not output.is_file():
+            errors.append(f"缺少运行时已编译对象：{output}")
+            continue
+        dependencies = run_tool(["ninja", "-t", "deps", str(output.relative_to(build_dir))], build_dir)
+        if "(VALID)" not in dependencies or "#deps 0," in dependencies:
+            errors.append(f"缺少运行时有效实际头依赖：{output}")
+            continue
+        headers = [Path(line.strip()) for line in dependencies.splitlines() if line.startswith("    ")]
+        errors.extend(runtime_header_errors(match[1], headers))
+    return errors
+
+
 def check_build(build_dir, configured_targets=()):
     """验证实际编译头依赖、独立测试链接命令和动态加载库；任何缺失均失败。"""
     build_dir = build_dir.resolve()
     entries = json.loads((build_dir / "compile_commands.json").read_text(encoding="utf-8"))
     errors = check_acoustic_headers(entries, build_dir, configured_targets)
+    errors.extend(check_runtime_headers(entries, build_dir))
     scanned = set()
     owners = {}
     production = MASTER | WORKER | PLATFORM | PLUGIN | {"dcp_standalone", "dcp_standalone_core"}
@@ -357,6 +442,7 @@ def main(argv=None):
     try:
         graph = load_configured_graph(arguments.build_dir)
         errors = check_graph(graph)
+        errors.extend(check_layer_sources())
         errors.extend(check_build(arguments.build_dir, graph))
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         errors = [str(error)]

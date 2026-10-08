@@ -10,6 +10,7 @@
 
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
+#include "common/Data/runtime/ProducerDataStore.h"
 #include "core/task/TaskTree.h"
 #include "runtime/node/WorkerService.h"
 
@@ -64,7 +65,7 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
             PayloadSchema inputSchema;
             std::size_t inputBytes;
             std::size_t maxResultBytes;
-            JobTimePoint deadline;
+            TaskTimePoint deadline;
             TaskScope scope{};
             bool executionExited = false;
             bool transportDrained = false;
@@ -77,7 +78,7 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
         };
         std::string rootTaskId;
         platform::TaskTree tree;
-        JobTimePoint deadline;
+        TaskTimePoint deadline;
         std::unordered_map<std::string, Binding> destinations;
         std::size_t activeCalls = 0;
         bool finished = false;
@@ -85,7 +86,7 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
 
         Root(
             const std::string& id, const ExecutionInvocation& invocation, const PluginOperation& operation,
-            std::vector<execution_contract::ExecutionTarget> dependencies, JobTimePoint expiry
+            std::vector<execution_contract::ExecutionTarget> dependencies, TaskTimePoint expiry
         )
             : rootTaskId(id)
             , tree(id, invocation.target, {operation.name, operation.kind}, std::move(dependencies), expiry)
@@ -93,7 +94,7 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
         {
         }
 
-        std::optional<ExecutionOutcome> ValidateParent(const TaskScope& caller, JobTimePoint now) const
+        std::optional<ExecutionOutcome> ValidateParent(const TaskScope& caller, TaskTimePoint now) const
         {
             if (auto failure = tree.ValidateCaller(caller, now)) {
                 return ScopeFailure(*failure);
@@ -162,12 +163,13 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
     };
 
     Impl(
-        std::string id, WorkerService& service, JobExecutionPort port, std::vector<TaskDependencyPolicy> policies,
-        TaskCoordinatorOptions limits
+        std::string id, WorkerService& service, TaskExecutionPort port, std::vector<TaskDependencyPolicy> policies,
+        TaskCoordinatorOptions limits, data::ProducerDataStore* inputStore
     )
         : controlInstanceId(std::move(id))
         , nodes(service)
         , execution(std::move(port))
+        , dataStore(inputStore)
         , dependencies(std::move(policies))
         , options(limits)
     {
@@ -175,6 +177,25 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
             options.maxTaskRecords == 0 || options.maxComputeInvocations == 0) {
             throw std::invalid_argument("任务控制实例、派发端口或容量无效");
         }
+    }
+
+    void ExecuteBound(
+        WorkerDispatchTarget target, ExecutionInvocation invocation, TaskTimePoint deadline, ExecutionDone done
+    )
+    {
+        if (dataStore && invocation.request.input.IsInline() &&
+            invocation.request.input.ByteSize() > data::kInlineBytes) {
+            auto lifetime = std::make_shared<ExecutionDone>(done);
+            if (auto failure = dataStore->Externalize(
+                    invocation.request.input, controlInstanceId, deadline, std::move(lifetime), invocation.request.scope
+                )) {
+                done(
+                    ExecutionOutcome::Rejected(ExecutionCode::kUnavailable, "任务输入数据发布失败：" + failure->message)
+                );
+                return;
+            }
+        }
+        execution.execute(std::move(target), std::move(invocation), deadline, std::move(done));
     }
 
     void ReclaimRoot(const Root& root)
@@ -224,7 +245,8 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
 
     std::string controlInstanceId;
     WorkerService& nodes;
-    JobExecutionPort execution;
+    TaskExecutionPort execution;
+    data::ProducerDataStore* dataStore;
     std::vector<TaskDependencyPolicy> dependencies;
     TaskCoordinatorOptions options;
     std::mutex mutex;
@@ -237,11 +259,11 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
 };
 
 TaskCoordinator::TaskCoordinator(
-    std::string controlInstanceId, WorkerService& nodes, JobExecutionPort execution,
-    std::vector<TaskDependencyPolicy> dependencies, TaskCoordinatorOptions options
+    std::string controlInstanceId, WorkerService& nodes, TaskExecutionPort execution,
+    std::vector<TaskDependencyPolicy> dependencies, TaskCoordinatorOptions options, data::ProducerDataStore* dataStore
 )
     : m_impl(std::make_shared<Impl>(
-          std::move(controlInstanceId), nodes, std::move(execution), std::move(dependencies), options
+          std::move(controlInstanceId), nodes, std::move(execution), std::move(dependencies), options, dataStore
       ))
 {
 }
@@ -249,7 +271,7 @@ TaskCoordinator::TaskCoordinator(
 TaskCoordinator::~TaskCoordinator() = default;
 
 std::optional<ExecutionOutcome> TaskCoordinator::AdmitRoot(
-    const std::string& jobId, ExecutionInvocation& invocation, JobTimePoint deadline
+    const std::string& jobId, ExecutionInvocation& invocation, TaskTimePoint deadline
 )
 {
     const auto selection = execution_contract::MakePluginSelection(invocation);
@@ -448,6 +470,9 @@ bool TaskCoordinator::CancelRoot(const std::string& jobId, ExecutionCode reason)
         }
         m_impl->ReclaimRoot(*root);
     }
+    if (m_impl->dataStore) {
+        m_impl->dataStore->CancelRoot(jobId);
+    }
     for (const auto& call : calls) {
         const bool executionMayContinue = true;
         call->Complete(ExecutionOutcome::Failed(reason, "根任务树已终止", {}, std::nullopt, executionMayContinue));
@@ -470,7 +495,7 @@ bool TaskCoordinator::CancelChild(const TaskScope& caller, const std::string& re
     {
         std::lock_guard<std::mutex> lock(m_impl->mutex);
         const auto found = m_impl->roots.find(caller.rootTaskId);
-        if (found == m_impl->roots.end() || found->second->ValidateParent(caller, JobTimePoint::clock::now())) {
+        if (found == m_impl->roots.end() || found->second->ValidateParent(caller, TaskTimePoint::clock::now())) {
             return false;
         }
         auto& root = *found->second;
@@ -513,6 +538,9 @@ bool TaskCoordinator::CancelChild(const TaskScope& caller, const std::string& re
         ));
     }
     for (const auto& [target, scope] : targets) {
+        if (m_impl->dataStore) {
+            m_impl->dataStore->CancelScope(scope);
+        }
         if (m_impl->cancel) {
             m_impl->cancel(target, scope, ExecutionCode::kCancelled);
         }
@@ -535,7 +563,7 @@ std::optional<ExecutionOutcome> TaskCoordinator::AuthorizeExecution(
     }
     auto& root = *found->second;
     if (auto failure = root.tree.ValidateExecution(
-            scope, metadata.target, {metadata.request.operation, scope.kind}, JobTimePoint::clock::now()
+            scope, metadata.target, {metadata.request.operation, scope.kind}, TaskTimePoint::clock::now()
         )) {
         return ScopeFailure(*failure);
     }
@@ -545,7 +573,7 @@ std::optional<ExecutionOutcome> TaskCoordinator::AuthorizeExecution(
     }
     const auto& binding = bound->second;
     const auto remaining =
-        std::chrono::duration_cast<std::chrono::milliseconds>(binding.deadline - JobTimePoint::clock::now());
+        std::chrono::duration_cast<std::chrono::milliseconds>(binding.deadline - TaskTimePoint::clock::now());
     if (remaining.count() <= 0) {
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "该任务的绑定期限已到");
     }
@@ -563,7 +591,7 @@ std::optional<ExecutionOutcome> TaskCoordinator::AuthorizeExecution(
 }
 
 void TaskCoordinator::ExecuteRoot(
-    WorkerDispatchTarget target, ExecutionInvocation invocation, JobTimePoint deadline, ExecutionDone done
+    WorkerDispatchTarget target, ExecutionInvocation invocation, TaskTimePoint deadline, ExecutionDone done
 )
 {
     std::shared_ptr<Impl::Call> call;
@@ -589,7 +617,7 @@ void TaskCoordinator::ExecuteRoot(
         {
             std::lock_guard<std::mutex> lock(m_impl->mutex);
             const auto root = m_impl->roots.find(id);
-            if (root == m_impl->roots.end() || m_impl->closed || deadline <= JobTimePoint::clock::now()) {
+            if (root == m_impl->roots.end() || m_impl->closed || deadline <= TaskTimePoint::clock::now()) {
                 throw std::runtime_error("根任务已关闭或期限已到");
             }
             call->root = root->second;
@@ -626,7 +654,7 @@ void TaskCoordinator::ExecuteRoot(
         invocation.expectedPluginInstanceId = call->target.pluginInstanceId;
         call->done = [done = std::move(done)](ChildOutcome result) { done(std::move(result.outcome)); };
         ownsCompletion = true;
-        m_impl->execution.execute(call->target, std::move(invocation), deadline, [call](ExecutionOutcome outcome) {
+        m_impl->ExecuteBound(call->target, std::move(invocation), deadline, [call](ExecutionOutcome outcome) {
             call->Complete(std::move(outcome));
         });
     } catch (const std::exception& error) {
@@ -640,7 +668,7 @@ void TaskCoordinator::ExecuteRoot(
     }
 }
 
-void TaskCoordinator::InvokeChild(ExecutionInvocation invocation, JobTimePoint deadline, ChildDone done)
+void TaskCoordinator::InvokeChild(ExecutionInvocation invocation, TaskTimePoint deadline, ChildDone done)
 {
     std::shared_ptr<Impl::Call> call;
     bool ownsCompletion = false;
@@ -663,7 +691,7 @@ void TaskCoordinator::InvokeChild(ExecutionInvocation invocation, JobTimePoint d
                 throw std::invalid_argument("根任务树已关闭");
             }
             root = found->second;
-            parentFailure = root->ValidateParent(caller, JobTimePoint::clock::now());
+            parentFailure = root->ValidateParent(caller, TaskTimePoint::clock::now());
             if (!parentFailure &&
                 root->cancelledChildren.count(caller.scopeId + ":" + invocation.request.requestId) != 0) {
                 parentFailure = ExecutionOutcome::Failed(ExecutionCode::kCancelled, "子调用在准入前已取消");
@@ -712,7 +740,7 @@ void TaskCoordinator::InvokeChild(ExecutionInvocation invocation, JobTimePoint d
         const auto& operation = *FindPluginOperation(call->target.descriptor, invocation.request.operation);
         {
             std::lock_guard<std::mutex> lock(m_impl->mutex);
-            parentFailure = root->ValidateParent(caller, JobTimePoint::clock::now());
+            parentFailure = root->ValidateParent(caller, TaskTimePoint::clock::now());
             if (!parentFailure && !m_impl->nodes.IsCurrent({parentTarget.endpoint, caller.nodeInstanceId})) {
                 parentFailure =
                     ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "子选择期间父节点代次已失效");
@@ -729,7 +757,7 @@ void TaskCoordinator::InvokeChild(ExecutionInvocation invocation, JobTimePoint d
             if (!parentFailure) {
                 auto admitted = root->tree.AdmitChild(
                     caller, GenerateUuidV4(), invocation.target, {operation.name, operation.kind},
-                    JobTimePoint::clock::now()
+                    TaskTimePoint::clock::now()
                 );
                 if (auto* failure = std::get_if<platform::TaskScopeFailure>(&admitted)) {
                     throw std::invalid_argument(ScopeFailure(*failure).Message());
@@ -785,7 +813,7 @@ void TaskCoordinator::InvokeChild(ExecutionInvocation invocation, JobTimePoint d
         invocation.expectedPluginInstanceId = call->target.pluginInstanceId;
         call->done = std::move(done);
         ownsCompletion = true;
-        m_impl->execution.execute(call->target, std::move(invocation), deadline, [call](ExecutionOutcome outcome) {
+        m_impl->ExecuteBound(call->target, std::move(invocation), deadline, [call](ExecutionOutcome outcome) {
             call->Complete(std::move(outcome));
         });
     } catch (const std::exception& error) {

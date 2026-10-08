@@ -1,5 +1,29 @@
 # DCP 验证约定
 
+## 2026-10-09：模块职责归位（当前工作区）
+
+本节验证当前工作区中的 Job/Task/Data 职责迁移、启动装配与回滚保活、模块依赖守卫。
+本轮修改按用户要求本地提交，其证据独立记录在[模块职责审查](reviews/module-ownership-2026-10-08.md)，
+下节独立快照的通过结果不能替代本节验证。既有修改、数据和离线缓存保留。
+
+| 实际检查 | 本轮结果 |
+|---|---|
+| `./scripts/build.sh debug`、`./scripts/build.sh release` | 退出 0；对应消费者通过测试入口增量构建 |
+| `./scripts/run_tests.sh debug --xml -- --parallel 3` | 102/102；含声学科学参考、安装包及真实进程链 |
+| `./scripts/run_tests.sh release --xml -- --parallel 3` | 102/102；同样覆盖完整安装与业务链 |
+| 最后测试 optional 缺失分支修正 | Debug/Release 各单独复验任务协调目标 1/1 |
+| `python3 test/scripts/test_target_dependencies.py` | 29/29；直接/传递禁链、上游打包边界、未编译头、实际头闭包与缺失对象失败 |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/<debug或release>` | 两配置退出 0，包含新增 runtime 实际头闭包 |
+| 本轮 27 个手写文件 LLVM 18 format | 通过；最后单文件格式复验通过 |
+| 所选 12 个编译单元 Debug tidy | 两条测试 optional 阻断已修复，该单元复验退出 0；其余未变单元无阻断，提示级诊断另记 |
+| ASan/UBSan 所有权与生产链专项 | 21/21，27.47 秒；数据租约/Job/Task/App/插件运行时及 M1、数据、取消、嵌套、声学三拓扑 |
+| `git diff --check` | 退出 0 |
+
+ASan 构建与测试使用现有独立 build/asan。测试保持 `detect_leaks=1`、`halt_on_error=1`，
+只沿用既有 BrpcLeak.supp；日志为 build/verification/module-ownership/asan.log。
+全量中既有插件测试的通知/实际会话释放时序问题已按 RuntimeAdmission 的所有权事实修正，未削弱生产合同。
+本轮不含新的 TSan、aarch64 实机、多机器或性能结论；共享依赖未重新插桩。
+
 ## 2026-10-09：架构收口最终验收
 
 验收源码为独立快照`81f37ddacc3b54da9c08d90a27bd55faf53ba073`，源码摘要

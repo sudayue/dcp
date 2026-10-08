@@ -1,6 +1,6 @@
 # 通用 Plugin Runtime、RPC、配置和生命周期，不构建具体插件。
 #
-# PluginConstants.h 是仓库内部共享常量；当前不安装、不导出公共插件接口目标。
+# 不安装或导出公共插件接口目标；具体 RPC 默认策略由对应客户端维护。
 # ZIP Model 由 ModelExecutor 按 model_info.json 中的动态函数名和签名加载。
 
 link_libraries(dcp::warnings)

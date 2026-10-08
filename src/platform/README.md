@@ -9,6 +9,21 @@
 | control | HTTP/Job/节点目录；通过 RPC 向执行节点派发 |
 | execution | 向 control_endpoint 登记，上报完整插件描述，承接插件登记与执行 |
 
+职责按 Job、Task、Node、插件执行与 Data 维护；core/runtime/rpc/app 是这些职责的实现层。
+
+| 职责 | 核心规则与运行时维护入口 | 适配与装配范围 |
+|---|---|---|
+| Job | JobTable 维护终态和保留规则；JobRegistry 领取完成权、读取引用结果并原子发布；JobService 管理队列与取消 | HTTP 只转换请求与状态；app 注入结果读取和根任务端口 |
+| Task | TaskTree 维护冻结依赖和作用域；TaskCoordinator 绑定目标、发布大输入、取消关联数据并维护真实信用；TaskService 维护本机执行账本 | 任务 RPC 转换纯值合同；本地协调和远程端口在启动前固定 |
+| Node | WorkerDirectory/WorkerService 是实例、租约和节点选择权威；NodeSession 维护登记、恢复和报告 | MasterSession 适配远程通信，本地会话直接消费目录端口 |
+| 插件执行 | PluginCatalog/PluginDirectory/PluginService 维护实例、预留、注册和失效 | PluginClient 拥有通道与协议资源；目录以准确实例事件通知缓存失效 |
+| Data | ProducerDataStore/BlobStore 维护容量与租约；DataReadLease 维护有界读取、完整长度和摘要校验 | DataClient 获取远程租约，DataRpc 适配本实例端点、已验证登记与传输统计 |
+
+JobExecutionPort 属于 runtime/job，TaskExecutionPort 与停止策略属于 runtime/task；纯值核心不承担运行时装配。
+数据读取端口返回拥有型租约，Job 模块不依赖 DataClient 或 protobuf；成功发布后才提交终态。
+任务树取消撤销根或准确子 scope 的数据来源权，已有读取借用与实际计算信用继续保留到退出。
+启动回滚未排空时与 Stop 失败一样保留本次资源、关闭准入并拒绝重启，可在真实退出后重试 Stop。
+
 `core/task/TaskTree` 是纯值核心，按一个根请求维护任务作用域、冻结发布、子任务深度与数量。
 TaskCoordinator 在根 Job 接纳时冻结发布及依赖，选择真实节点/插件后绑定任务树；
 根/子共用执行端口。同步、UUID、选择、各任务期限及生命周期仍由 runtime 管理。

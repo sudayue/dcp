@@ -12,7 +12,8 @@
 #include <string>
 #include <utility>
 
-#include "core/job/JobTypes.h"
+#include "common/Execution/ExecutionContract.h"
+#include "core/node/WorkerTypes.h"
 
 namespace brpc {
 class Channel;

@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "Identity/Uuid.h"
+#include "common/Data/runtime/ProducerDataStore.h"
 #include "runtime/node/WorkerService.h"
 #include "runtime/task/TaskCoordinator.h"
 
@@ -48,9 +49,9 @@ protected:
                              1}
                         )
                         .accepted);
-        JobExecutionPort port;
+        TaskExecutionPort port;
         port.execute = [this](
-                           WorkerDispatchTarget, ExecutionInvocation invocation, JobTimePoint deadline,
+                           WorkerDispatchTarget, ExecutionInvocation invocation, TaskTimePoint deadline,
                            execution_contract::ExecutionDone done
                        ) { m_issued.push_back({std::move(invocation), deadline, std::move(done)}); };
         m_tasks = std::make_unique<TaskCoordinator>(GenerateUuidV4(), *m_nodes, std::move(port));
@@ -66,6 +67,7 @@ protected:
         }
         m_issued.clear();
         m_tasks.reset();
+        m_inputs.reset();
         m_nodes->Stop();
         m_nodes.reset();
         m_projection.reset();
@@ -83,7 +85,7 @@ protected:
     void StartRoot()
     {
         auto invocation = Invocation("workflow");
-        const auto deadline = JobTimePoint::clock::now() + 120s;
+        const auto deadline = TaskTimePoint::clock::now() + 120s;
         ASSERT_FALSE(m_tasks->AdmitRoot(GenerateUuidV4(), invocation, deadline));
         m_tasks->ExecuteRoot(
             {m_endpoint, m_nodeId, m_descriptor, m_pluginId, "127.0.0.1:9501"}, std::move(invocation), deadline,
@@ -99,10 +101,29 @@ protected:
         }
         return *scope;
     }
+    void ConfigureInputStorage()
+    {
+        const auto controlId = GenerateUuidV4();
+        data::ProducerDataOptions options;
+        options.storage.directory = m_directory / "inputs";
+        options.storage.maxTotalBytes = 4 * data::kChunkBytes;
+        options.storage.maxResultBytes = 2 * data::kChunkBytes;
+        options.storage.minFreeBytes = 0;
+        m_inputs = std::make_unique<data::ProducerDataStore>(controlId, options);
+        TaskExecutionPort port;
+        port.execute = [this](
+                           WorkerDispatchTarget, ExecutionInvocation invocation, TaskTimePoint deadline,
+                           execution_contract::ExecutionDone done
+                       ) { m_issued.push_back({std::move(invocation), deadline, std::move(done)}); };
+        m_tasks = std::make_unique<TaskCoordinator>(
+            controlId, *m_nodes, std::move(port), std::vector<TaskDependencyPolicy>{}, TaskCoordinatorOptions{},
+            m_inputs.get()
+        );
+    }
     struct Issued
     {
         ExecutionInvocation invocation;
-        JobTimePoint deadline;
+        TaskTimePoint deadline;
         execution_contract::ExecutionDone done;
     };
     std::string m_endpoint = "127.0.0.1:9500";
@@ -112,9 +133,81 @@ protected:
     std::filesystem::path m_directory;
     std::unique_ptr<RuntimeDb> m_projection;
     std::unique_ptr<WorkerService> m_nodes;
+    std::unique_ptr<data::ProducerDataStore> m_inputs;
     std::unique_ptr<TaskCoordinator> m_tasks;
     std::vector<Issued> m_issued;
 };
+
+TEST_F(TaskCoordinatorTest, BoundRootPublishesInputAndCancellationRevokesItsSource)
+{
+    ConfigureInputStorage();
+    auto invocation = Invocation("workflow");
+    invocation.request.input = {
+        "test.payload", 1, execution_contract::PayloadEncoding::kJson, std::string(data::kInlineBytes + 1, 'x')
+    };
+    const auto id = GenerateUuidV4();
+    const auto deadline = TaskTimePoint::clock::now() + 120s;
+    ASSERT_FALSE(m_tasks->AdmitRoot(id, invocation, deadline));
+    m_tasks->ExecuteRoot(
+        {m_endpoint, m_nodeId, m_descriptor, m_pluginId, "127.0.0.1:9501"}, std::move(invocation), deadline,
+        [](ExecutionOutcome) {}
+    );
+    ASSERT_EQ(m_issued.size(), 1U);
+    const auto* reference = m_issued[0].invocation.request.input.Reference();
+    ASSERT_NE(reference, nullptr);
+    EXPECT_EQ(reference->length, data::kInlineBytes + 1);
+    EXPECT_EQ(m_inputs->Snapshot().objects, 1U);
+    EXPECT_TRUE(m_tasks->CancelRoot(id, execution_contract::ExecutionCode::kCancelled));
+    EXPECT_EQ(m_inputs->Snapshot().objects, 0U);
+    EXPECT_EQ(m_tasks->Snapshot().awaitingExecutionExit, 1U);
+}
+
+TEST_F(TaskCoordinatorTest, FailedInputPublicationRejectsBeforeDispatchAndReturnsCallCredit)
+{
+    ConfigureInputStorage();
+    m_inputs->Close();
+    auto invocation = Invocation("workflow");
+    invocation.request.input = {
+        "test.payload", 1, execution_contract::PayloadEncoding::kJson, std::string(data::kInlineBytes + 1, 'x')
+    };
+    const auto id = GenerateUuidV4();
+    const auto deadline = TaskTimePoint::clock::now() + 120s;
+    ASSERT_FALSE(m_tasks->AdmitRoot(id, invocation, deadline));
+    std::optional<ExecutionOutcome> result;
+    m_tasks->ExecuteRoot(
+        {m_endpoint, m_nodeId, m_descriptor, m_pluginId, "127.0.0.1:9501"}, std::move(invocation), deadline,
+        [&](ExecutionOutcome outcome) { result = std::move(outcome); }
+    );
+    if (!result) {
+        FAIL() << "输入发布失败必须交付拒绝结果";
+        return;
+    }
+    EXPECT_EQ(result->Code(), execution_contract::ExecutionCode::kUnavailable);
+    EXPECT_FALSE(result->ExecutionMayContinue());
+    EXPECT_TRUE(m_issued.empty());
+    EXPECT_EQ(m_tasks->Snapshot().activeCalls, 0U);
+    m_tasks->FinishRoot(id);
+    EXPECT_TRUE(m_tasks->WaitDrained(10ms));
+}
+
+TEST_F(TaskCoordinatorTest, CancelledChildRevokesOnlyItsPublishedInput)
+{
+    ConfigureInputStorage();
+    StartRoot();
+    auto child = Invocation("compute");
+    child.callerScope = IssuedScope(0);
+    child.request.input = {
+        "test.payload", 1, execution_contract::PayloadEncoding::kJson, std::string(data::kInlineBytes + 1, 'x')
+    };
+    const auto requestId = child.request.requestId;
+    m_tasks->InvokeChild(std::move(child), TaskTimePoint::clock::now() + 120s, [](ChildOutcome) {});
+    ASSERT_EQ(m_issued.size(), 2U);
+    EXPECT_NE(m_issued[1].invocation.request.input.Reference(), nullptr);
+    EXPECT_EQ(m_inputs->Snapshot().objects, 1U);
+    EXPECT_TRUE(m_tasks->CancelChild(IssuedScope(0), requestId));
+    EXPECT_EQ(m_inputs->Snapshot().objects, 0U);
+    EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 1U);
+}
 
 TEST_F(TaskCoordinatorTest, CancellingChildClosesDescendantsButPreservesRootAndSibling)
 {
@@ -132,21 +225,21 @@ TEST_F(TaskCoordinatorTest, CancellingChildClosesDescendantsButPreservesRootAndS
     auto parent = Invocation("workflow");
     const auto requestId = parent.request.requestId;
     parent.callerScope = root;
-    m_tasks->InvokeChild(std::move(parent), JobTimePoint::clock::now() + 120s, [&](ChildOutcome result) {
+    m_tasks->InvokeChild(std::move(parent), TaskTimePoint::clock::now() + 120s, [&](ChildOutcome result) {
         outcomes.push_back(result.outcome.Code());
     });
     ASSERT_EQ(m_issued.size(), 2U);
     const auto parentScope = IssuedScope(1);
     auto leaf = Invocation("compute");
     leaf.callerScope = parentScope;
-    m_tasks->InvokeChild(std::move(leaf), JobTimePoint::clock::now() + 120s, [&](ChildOutcome result) {
+    m_tasks->InvokeChild(std::move(leaf), TaskTimePoint::clock::now() + 120s, [&](ChildOutcome result) {
         outcomes.push_back(result.outcome.Code());
     });
     ASSERT_EQ(m_issued.size(), 3U);
     const auto leafScope = IssuedScope(2);
     auto sibling = Invocation("workflow");
     sibling.callerScope = root;
-    m_tasks->InvokeChild(std::move(sibling), JobTimePoint::clock::now() + 120s, [](ChildOutcome) {});
+    m_tasks->InvokeChild(std::move(sibling), TaskTimePoint::clock::now() + 120s, [](ChildOutcome) {});
     ASSERT_EQ(m_issued.size(), 4U);
     EXPECT_TRUE(m_tasks->CancelChild(root, requestId));
     EXPECT_EQ(cancelled->size(), 2U);
@@ -199,7 +292,7 @@ TEST_F(TaskCoordinatorTest, OnlyExactRootScopeCanUpdateLatestProgressAndLateVers
     EXPECT_FALSE(m_tasks->ReportExecutionState(old));
     auto child = Invocation("compute");
     child.callerScope = scope;
-    m_tasks->InvokeChild(std::move(child), JobTimePoint::clock::now() + 1s, [](ChildOutcome) {});
+    m_tasks->InvokeChild(std::move(child), TaskTimePoint::clock::now() + 1s, [](ChildOutcome) {});
     ASSERT_EQ(m_issued.size(), 2U);
     state.scope = IssuedScope(1);
     state.progress = execution_contract::ExecutionProgress{"leaf", 1, 1, 10};
@@ -215,7 +308,7 @@ TEST_F(TaskCoordinatorTest, RejectionCallbackThrowingIsStillDeliveredOnce)
 {
     int calls = 0;
     EXPECT_NO_THROW(m_tasks->ExecuteRoot(
-        {}, Invocation("workflow"), JobTimePoint::clock::now() + 1s,
+        {}, Invocation("workflow"), TaskTimePoint::clock::now() + 1s,
         [&calls](ExecutionOutcome) {
             ++calls;
             throw std::runtime_error("回调异常");
@@ -230,13 +323,13 @@ TEST_F(TaskCoordinatorTest, ChildCannotExtendShorterParentDeadline)
     auto parent = Invocation("workflow");
     parent.remainingTimeoutMs = 1000;
     parent.callerScope = m_issued[0].invocation.request.scope;
-    const auto parentDeadline = JobTimePoint::clock::now() + 1s;
+    const auto parentDeadline = TaskTimePoint::clock::now() + 1s;
     m_tasks->InvokeChild(std::move(parent), parentDeadline, [](ChildOutcome) {});
     ASSERT_EQ(m_issued.size(), 2U);
     auto child = Invocation("compute");
     child.remainingTimeoutMs = 120000;
     child.callerScope = m_issued[1].invocation.request.scope;
-    m_tasks->InvokeChild(std::move(child), JobTimePoint::clock::now() + 120s, [](ChildOutcome) {});
+    m_tasks->InvokeChild(std::move(child), TaskTimePoint::clock::now() + 120s, [](ChildOutcome) {});
     ASSERT_EQ(m_issued.size(), 3U);
     EXPECT_LE(m_issued[2].deadline, parentDeadline);
     auto metadata = m_issued[2].invocation;
@@ -249,13 +342,13 @@ TEST_F(TaskCoordinatorTest, ExpiredShortParentCannotCreateMoreChildren)
     StartRoot();
     auto parent = Invocation("workflow");
     parent.callerScope = m_issued[0].invocation.request.scope;
-    m_tasks->InvokeChild(std::move(parent), JobTimePoint::clock::now() + 20ms, [](ChildOutcome) {});
+    m_tasks->InvokeChild(std::move(parent), TaskTimePoint::clock::now() + 20ms, [](ChildOutcome) {});
     ASSERT_EQ(m_issued.size(), 2U);
     std::this_thread::sleep_for(30ms);
     auto child = Invocation("compute");
     child.callerScope = m_issued[1].invocation.request.scope;
     std::optional<ChildOutcome> rejected;
-    m_tasks->InvokeChild(std::move(child), JobTimePoint::clock::now() + 120s, [&rejected](ChildOutcome result) {
+    m_tasks->InvokeChild(std::move(child), TaskTimePoint::clock::now() + 120s, [&rejected](ChildOutcome result) {
         rejected = std::move(result);
     });
     if (!rejected) {
@@ -287,9 +380,9 @@ TEST_F(TaskCoordinatorTest, RootCompletionRetainsRecordsUntilExecutionAndCallbac
 
 TEST_F(TaskCoordinatorTest, UnknownExecutionKeepsGlobalRecordAdmissionClosed)
 {
-    JobExecutionPort port;
+    TaskExecutionPort port;
     port.execute = [this](
-                       WorkerDispatchTarget, ExecutionInvocation invocation, JobTimePoint deadline,
+                       WorkerDispatchTarget, ExecutionInvocation invocation, TaskTimePoint deadline,
                        execution_contract::ExecutionDone done
                    ) { m_issued.push_back({std::move(invocation), deadline, std::move(done)}); };
     m_tasks = std::make_unique<TaskCoordinator>(
@@ -306,14 +399,14 @@ TEST_F(TaskCoordinatorTest, UnknownExecutionKeepsGlobalRecordAdmissionClosed)
     completion = {};
     EXPECT_FALSE(m_tasks->WaitDrained(1ms));
     auto next = Invocation("workflow");
-    auto rejected = m_tasks->AdmitRoot(GenerateUuidV4(), next, JobTimePoint::clock::now() + 120s);
+    auto rejected = m_tasks->AdmitRoot(GenerateUuidV4(), next, TaskTimePoint::clock::now() + 120s);
     if (!rejected) {
         FAIL() << "必须返回拒绝结果";
         return;
     }
     EXPECT_EQ(rejected->Code(), execution_contract::ExecutionCode::kUnavailable);
     EXPECT_TRUE(m_tasks->ReportExecutionExited(scope));
-    EXPECT_FALSE(m_tasks->AdmitRoot(GenerateUuidV4(), next, JobTimePoint::clock::now() + 120s));
+    EXPECT_FALSE(m_tasks->AdmitRoot(GenerateUuidV4(), next, TaskTimePoint::clock::now() + 120s));
 }
 
 TEST_F(TaskCoordinatorTest, LateNotStartedProofAfterCancellationReturnsCredit)
@@ -321,7 +414,7 @@ TEST_F(TaskCoordinatorTest, LateNotStartedProofAfterCancellationReturnsCredit)
     StartRoot();
     auto child = Invocation("compute");
     child.callerScope = m_issued[0].invocation.request.scope;
-    m_tasks->InvokeChild(std::move(child), JobTimePoint::clock::now() + 120s, [](ChildOutcome) {});
+    m_tasks->InvokeChild(std::move(child), TaskTimePoint::clock::now() + 120s, [](ChildOutcome) {});
     ASSERT_EQ(m_issued.size(), 2U);
     const auto scope = IssuedScope(1);
     ASSERT_TRUE(m_tasks->CancelRoot(scope.rootTaskId, execution_contract::ExecutionCode::kCancelled));
@@ -336,9 +429,9 @@ TEST_F(TaskCoordinatorTest, LateNotStartedProofAfterCancellationReturnsCredit)
 
 TEST_F(TaskCoordinatorTest, ComputeCreditRemainsUntilAccurateActualExit)
 {
-    JobExecutionPort port;
+    TaskExecutionPort port;
     port.execute = [this](
-                       WorkerDispatchTarget, ExecutionInvocation invocation, JobTimePoint deadline,
+                       WorkerDispatchTarget, ExecutionInvocation invocation, TaskTimePoint deadline,
                        execution_contract::ExecutionDone done
                    ) { m_issued.push_back({std::move(invocation), deadline, std::move(done)}); };
     m_tasks = std::make_unique<TaskCoordinator>(
@@ -348,7 +441,7 @@ TEST_F(TaskCoordinatorTest, ComputeCreditRemainsUntilAccurateActualExit)
     StartRoot();
     auto child = Invocation("compute");
     child.callerScope = m_issued[0].invocation.request.scope;
-    m_tasks->InvokeChild(std::move(child), JobTimePoint::clock::now() + 120s, [](ChildOutcome) {});
+    m_tasks->InvokeChild(std::move(child), TaskTimePoint::clock::now() + 120s, [](ChildOutcome) {});
     ASSERT_EQ(m_issued.size(), 2U);
     const auto scope = IssuedScope(1);
     auto completed = std::move(m_issued[1].done);
@@ -360,7 +453,7 @@ TEST_F(TaskCoordinatorTest, ComputeCreditRemainsUntilAccurateActualExit)
     std::optional<ChildOutcome> rejected;
     auto second = Invocation("compute");
     second.callerScope = m_issued[0].invocation.request.scope;
-    m_tasks->InvokeChild(std::move(second), JobTimePoint::clock::now() + 120s, [&rejected](ChildOutcome value) {
+    m_tasks->InvokeChild(std::move(second), TaskTimePoint::clock::now() + 120s, [&rejected](ChildOutcome value) {
         rejected = std::move(value);
     });
     if (!rejected) {

@@ -6,17 +6,22 @@
 
 #include <brpc/closure_guard.h>
 
+#include "DataClient.h"
 #include "Identity/Uuid.h"
 #include "Net/Endpoint.h"
 #include "common/Protocol/ExecutionV4Codec.h"
 
 namespace dcp::data {
-DataResolverRpc::DataResolverRpc(std::string instanceId, DataResolverPort resolve)
+DataResolverRpc::DataResolverRpc(std::string instanceId, DataResolverPort resolve, std::string localEndpoint)
     : m_instanceId(std::move(instanceId))
     , m_resolve(std::move(resolve))
+    , m_localEndpoint(std::move(localEndpoint))
 {
     if (!IsValidUuid(m_instanceId) || !m_resolve) {
         throw std::invalid_argument("数据登记解析端口或实例非法");
+    }
+    if (!m_localEndpoint.empty()) {
+        net::RequireFixed("本实例数据端点", m_localEndpoint);
     }
 }
 void DataResolverRpc::Resolve(
@@ -32,7 +37,13 @@ void DataResolverRpc::Resolve(
             response->set_message("数据解析身份或目的实例非法");
             return;
         }
-        const auto endpoint = m_resolve(*reference);
+        std::optional<std::string> endpoint;
+        if (!m_localEndpoint.empty() && reference->nodeInstanceId == m_instanceId &&
+            reference->producerInstanceId == m_instanceId) {
+            endpoint = m_localEndpoint;
+        } else {
+            endpoint = m_resolve(*reference);
+        }
         if (!endpoint) {
             response->set_message("生产者没有当前已验证登记");
             return;
@@ -195,10 +206,24 @@ void DataProducerRpc::Release(
 }
 DataStatistics DataProducerRpc::Snapshot() const
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
     DataStatistics snapshot;
-    snapshot.serverTransfers = m_activeTransfers;
-    snapshot.bytesServed = m_bytesServed;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        snapshot.serverTransfers = m_activeTransfers;
+        snapshot.bytesServed = m_bytesServed;
+    }
+    const auto stored = m_store.Snapshot();
+    snapshot.storedBytes = stored.storage.usedBytes;
+    snapshot.objects = stored.objects;
+    snapshot.leases = stored.leases;
+    return snapshot;
+}
+DataStatistics DataProducerRpc::Snapshot(const DataClient& client) const
+{
+    auto snapshot = Snapshot();
+    const auto transfers = client.Snapshot();
+    snapshot.clientTransfers = transfers.activeTransfers;
+    snapshot.bytesRead = transfers.bytesRead;
     return snapshot;
 }
 }  // namespace dcp::data

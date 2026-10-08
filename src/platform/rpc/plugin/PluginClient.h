@@ -16,15 +16,14 @@
 
 #include "common/Execution/ExecutionContract.h"
 #include "core/execution/PluginTypes.h"
-#include "plugin/PluginConstants.h"
 
 namespace dcp {
 
 struct PluginClientOptions
 {
-    int connectTimeoutMs = dcp::kPluginConnectTimeoutMs;
-    int rpcTimeoutMs = static_cast<int>(dcp::kDefaultPluginCalculateTimeoutMs);
-    std::chrono::milliseconds probeTimeout{dcp::kPluginConnectTimeoutMs};
+    int connectTimeoutMs = 3000;
+    int rpcTimeoutMs = 120000;
+    std::chrono::milliseconds probeTimeout{3000};
     /// 发布缓存时校验实时目录；调用在客户端缓存锁内，目录移除回调必须在目录锁外。
     std::function<bool(const worker::RuntimeToken&)> isCurrent{};
 };

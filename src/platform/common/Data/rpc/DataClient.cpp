@@ -13,7 +13,6 @@
 #include "Identity/Uuid.h"
 #include "Log/Log.h"
 #include "Net/Endpoint.h"
-#include "common/Data/runtime/DataDigest.h"
 #include "common/Protocol/ExecutionV4Codec.h"
 #include "data_v4.pb.h"
 
@@ -54,7 +53,7 @@ struct DataClient::State
     std::condition_variable condition;
     DataClientSnapshot snapshot;
 };
-struct DataReadLease::Impl
+struct DataClient::ReadSession
 {
     // 客户端计数最后归还；覆盖Channel、分块响应及Release尾部。
     struct Permit
@@ -74,7 +73,7 @@ struct DataReadLease::Impl
     std::string leaseId;
     DataTimePoint deadline;
     std::function<bool()> stopRequested;
-    ~Impl()
+    ~ReadSession()
     {
         if (!channel || leaseId.empty()) {
             return;
@@ -94,6 +93,7 @@ struct DataReadLease::Impl
             WARNLOG("数据释放RPC异常，来源租约保留到生产者期限清理");
         }
     }
+    bool Read(std::size_t offset, char* buffer, std::size_t length, std::size_t& read, std::string& error) const;
     bool Stopped() const
     {
         {
@@ -105,60 +105,41 @@ struct DataReadLease::Impl
         return (stopRequested && stopRequested()) || DataTimePoint::clock::now() >= deadline;
     }
 };
-DataReadLease::DataReadLease(std::unique_ptr<Impl> impl)
-    : m_impl(std::move(impl))
+bool DataClient::ReadSession::Read(
+    std::size_t offset, char* buffer, std::size_t length, std::size_t& read, std::string& error
+) const
 {
-}
-DataReadLease::DataReadLease(DataReadLease&&) noexcept = default;
-DataReadLease& DataReadLease::operator=(DataReadLease&&) noexcept = default;
-DataReadLease::~DataReadLease() = default;
-const DataReference& DataReadLease::Reference() const
-{
-    return m_impl->reference;
-}
-bool DataReadLease::Read(std::size_t offset, char* buffer, std::size_t length, std::size_t& read, std::string& error)
-    const
-{
-    read = 0;
-    if (!m_impl || length > kChunkBytes || (length != 0 && !buffer) || offset > m_impl->reference.length ||
-        length > m_impl->reference.length - offset) {
-        error = "数据读取参数非法";
-        return false;
-    }
-    if (length == 0) {
-        return true;
-    }
     try {
-        if (m_impl->Stopped()) {
+        if (Stopped()) {
             error = "数据传输已取消或期限已到";
             return false;
         }
         v4::DataChunkRequest request;
-        WriteObject(m_impl->reference, request.mutable_object());
-        request.set_lease_id(m_impl->leaseId);
+        WriteObject(reference, request.mutable_object());
+        request.set_lease_id(leaseId);
         request.set_offset(offset);
         request.set_length(static_cast<std::uint32_t>(length));
         v4::DataChunkResponse response;
         brpc::Controller controller;
-        const auto timeout = Timeout(m_impl->deadline);
+        const auto timeout = Timeout(deadline);
         if (timeout == 0) {
             error = "数据分块发起前剩余期限不足";
             return false;
         }
         controller.set_timeout_ms(timeout);
         controller.set_max_retry(0);
-        v4::DataProducerService_Stub stub(m_impl->channel.get());
+        v4::DataProducerService_Stub stub(channel.get());
         stub.Read(&controller, &request, &response, nullptr);
         if (controller.Failed() || response.protocol_version() != 4 || !response.succeeded() ||
-            response.data().size() != length || m_impl->Stopped()) {
+            response.data().size() != length || Stopped()) {
             error = controller.Failed() ? "数据生产者读取RPC失败：" + controller.ErrorText()
                                         : "数据分块失败、长度失配或取消：" + response.message();
             return false;
         }
         std::memcpy(buffer, response.data().data(), length);
         read = length;
-        std::lock_guard<std::mutex> lock(m_impl->permit.state->mutex);
-        m_impl->permit.state->snapshot.bytesRead += length;
+        std::lock_guard<std::mutex> lock(permit.state->mutex);
+        permit.state->snapshot.bytesRead += length;
         return true;
     } catch (const std::exception& exception) {
         error = "数据读取异常：" + std::string(exception.what());
@@ -214,7 +195,7 @@ DataReadResult DataClient::Acquire(
     std::function<bool()> stopRequested
 )
 {
-    auto lease = std::make_unique<DataReadLease::Impl>();
+    auto lease = std::make_shared<ReadSession>();
     {
         std::lock_guard<std::mutex> lock(m_state->mutex);
         if (m_state->snapshot.closed || m_state->snapshot.activeTransfers >= m_state->maxTransfers) {
@@ -259,7 +240,11 @@ DataReadResult DataClient::Acquire(
         if (lease->Stopped()) {
             return DataFailure{"数据租约获取后期限已到或已取消"};
         }
-        return DataReadLease(std::move(lease));
+        return DataReadLease(
+            reference, [lease = std::move(lease)](
+                           std::size_t offset, char* buffer, std::size_t length, std::size_t& read, std::string& message
+                       ) { return lease->Read(offset, buffer, length, read, message); }
+        );
     } catch (const std::exception& error) {
         return DataFailure{"数据获取异常：" + std::string(error.what())};
     } catch (...) {
@@ -280,23 +265,11 @@ std::variant<execution_contract::ExecutionPayload, DataFailure> DataClient::Mate
         return std::move(*failure);
     }
     auto lease = std::get<DataReadLease>(std::move(acquired));
-    std::string bytes(payload.ByteSize(), '\0');
-    DataDigest digest;
-    std::size_t offset = 0;
-    std::string error;
-    while (offset < bytes.size()) {
-        std::size_t read = 0;
-        const auto length = std::min(kChunkBytes, bytes.size() - offset);
-        if (!lease.Read(offset, bytes.data() + offset, length, read, error) || read != length) {
-            return DataFailure{"数据获取未完成：" + error};
-        }
-        digest.Update(bytes.data() + offset, read);
-        offset += read;
+    auto owned = lease.ReadAll();
+    if (auto* failure = std::get_if<DataFailure>(&owned)) {
+        return std::move(*failure);
     }
-    if (digest.Finish() != lease.Reference().sha256) {
-        return DataFailure{"数据SHA-256校验失败"};
-    }
-    payload.body = std::move(bytes);
+    payload.body = std::get<std::string>(std::move(owned));
     return payload;
 }
 void DataClient::Close()

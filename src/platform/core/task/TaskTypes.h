@@ -6,7 +6,6 @@
 #ifndef DCP_PLATFORM_CORE_TASK_TASK_TYPES_H
 #define DCP_PLATFORM_CORE_TASK_TASK_TYPES_H
 
-#include <chrono>
 #include <cstddef>
 
 namespace dcp {
@@ -30,14 +29,6 @@ enum class TaskServiceState
     kRunning,
     kStopping,
     kStopped,
-};
-
-struct TaskServiceOptions
-{
-    std::size_t maxTasks = 4;
-    std::size_t maxComputeTasks = 4;
-    std::size_t maxScopeRecords = 65536;
-    std::chrono::milliseconds shutdownTimeout{5000};
 };
 
 }  // namespace dcp

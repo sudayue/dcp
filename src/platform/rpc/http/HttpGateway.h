@@ -1,4 +1,4 @@
-/** @brief 北向 v2 HTTP 适配；元数据使用头字段，业务字节保持原样。 */
+/** @brief 北向 v3 HTTP 适配；元数据使用头字段，业务字节保持原样。 */
 #ifndef DCP_PLATFORM_RPC_HTTP_HTTP_GATEWAY_H
 #define DCP_PLATFORM_RPC_HTTP_HTTP_GATEWAY_H
 
@@ -38,7 +38,7 @@ class HttpGateway final
 public:
     /** @brief 借用正式服务和存储；调用方在停止 HTTP/下载后才销毁它们。 */
     HttpGateway(WorkerService& workers, JobService& jobs, JobResultStore& results);
-    /** @brief 在 Server 启动前注册所有 v2 路由；下载持有读取租约。 */
+    /** @brief 在 Server 启动前注册所有 v3 路由；下载持有读取租约。 */
     void RegisterRoutes(HttpServer& server);
     GatewayHttpResponse Handle(const GatewayHttpRequest& request);
 

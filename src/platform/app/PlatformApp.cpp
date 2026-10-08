@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <exception>
+#include <functional>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -111,6 +112,16 @@ struct PlatformApp::Impl
     void Build(Components& current)
     {
         auto* components = &current;
+        if (options.role == PlatformRole::kExecution) {
+            MasterSessionOptions session;
+            session.masterAddress = options.controlEndpoint;
+            session.workerEndpoint = options.rpcEndpoint;
+            session.workerInstanceId = current.instanceId;
+            session.maxConcurrency = static_cast<int>(options.maxLiveSessions);
+            session.policy = options.registration;
+            current.remoteSession = std::make_unique<MasterSession>(session);
+            current.reportTarget.store(current.remoteSession.get(), std::memory_order_release);
+        }
         current.shutdownTimeout = options.shutdownTimeout;
         current.rpc = std::make_unique<brpc::Server>();
         data::ProducerDataOptions dataOptions;
@@ -121,32 +132,7 @@ struct PlatformApp::Impl
         current.dataStore = std::make_shared<data::ProducerDataStore>(current.instanceId, std::move(dataOptions));
         current.dataClient = std::make_shared<data::DataClient>(options.rpcEndpoint);
         current.dataRpc = std::make_unique<data::DataProducerRpc>(*current.dataStore, current.instanceId);
-        current.dataResolver = std::make_unique<data::DataResolverRpc>(
-            current.instanceId,
-            [components, endpoint = options.rpcEndpoint,
-             control = options.controlEndpoint](const data::DataReference& reference) -> std::optional<std::string> {
-                if (reference.nodeInstanceId == components->instanceId &&
-                    reference.producerInstanceId == components->instanceId) {
-                    return endpoint;
-                }
-                if (components->nodes) {
-                    return components->nodes->ResolveDataProducer(
-                        reference.nodeInstanceId, reference.producerInstanceId
-                    );
-                }
-                const auto* session = components->reportTarget.load(std::memory_order_acquire);
-                if (!session) {
-                    return std::nullopt;
-                }
-                std::string error;
-                return data::DataClient::ResolveProducer(
-                    control, session->ControlInstanceId(), reference,
-                    std::chrono::steady_clock::now() + std::chrono::milliseconds(500), error
-                );
-            }
-        );
-        if (current.rpc->AddService(current.dataRpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0 ||
-            current.rpc->AddService(current.dataResolver.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+        if (current.rpc->AddService(current.dataRpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
             throw std::runtime_error("Platform通用数据服务注册失败");
         }
         if (HasExecution(options.role)) {
@@ -185,45 +171,6 @@ struct PlatformApp::Impl
                 },
                 *current.pluginService
             );
-            current.tasks->ConfigureScopes(
-                current.instanceId,
-                [components, role = options.role] {
-                    if (role == PlatformRole::kCombined) {
-                        return components->instanceId;
-                    }
-                    const auto* session = components->reportTarget.load(std::memory_order_acquire);
-                    return session ? session->ControlInstanceId() : std::string{};
-                },
-                [components](execution_contract::ExecutionInvocation& invocation) {
-                    if (components->coordinator) {
-                        return components->coordinator->AuthorizeExecution(
-                            invocation, invocation.request.input.ByteSize()
-                        );
-                    }
-                    return components->childProxy->AuthorizeExecution(invocation);
-                }
-            );
-            auto reports = options.role == PlatformRole::kExecution
-                               ? std::make_shared<ExecutionControlClient>(
-                                     options.controlEndpoint, ExecutionControlDestination::kControl
-                                 )
-                               : nullptr;
-            current.tasks->ConfigureLifecycle(
-                [](const worker::RuntimeToken& token, const execution_contract::TaskScope& scope) {
-                    return ExecutionControlClient(token.rpcEndpoint, ExecutionControlDestination::kPlugin).Query(scope);
-                },
-                [](const worker::RuntimeToken& token, const execution_contract::TaskScope& scope,
-                   execution_contract::ExecutionCode reason) {
-                    return ExecutionControlClient(token.rpcEndpoint, ExecutionControlDestination::kPlugin)
-                        .Cancel(scope, reason);
-                },
-                [components, reports](const execution_contract::ExecutionState& state) {
-                    if (components->coordinator) {
-                        return components->coordinator->ReportExecutionState(state);
-                    }
-                    return reports && reports->Report(state);
-                }
-            );
             current.registrationRpc = std::make_unique<PluginRegistrationRpc>(
                 *current.pluginService,
                 [components](const std::string& endpoint) { return components->pluginClient->Probe(endpoint); }
@@ -244,33 +191,9 @@ struct PlatformApp::Impl
             current.results = std::make_unique<JobResultStore>(options.results);
             current.jobs = std::make_unique<JobRegistry>(
                 options.jobs, *current.results,
-                [components](
-                    const std::string& jobId, const execution_contract::ExecutionPayload& payload,
-                    JobTimePoint deadline, std::string& error
-                ) {
-                    if (payload.IsInline()) {
-                        return components->results->Publish(jobId, payload.InlineData(), error);
-                    }
-                    const auto stop = [components, jobId] {
-                        const auto currentJob = components->jobs->FindJob(jobId);
-                        return !currentJob || currentJob->state != JobState::kPublishing;
-                    };
-                    auto acquired =
-                        components->dataClient->Acquire(*payload.Reference(), components->instanceId, deadline, stop);
-                    if (auto* failure = std::get_if<data::DataFailure>(&acquired)) {
-                        error = failure->message;
-                        return false;
-                    }
-                    auto& lease = std::get<data::DataReadLease>(acquired);
-                    return components->results->Publish(
-                        jobId, payload.ByteSize(),
-                        [&lease](
-                            std::size_t offset, char* buffer, std::size_t length, std::size_t& read,
-                            std::string& message
-                        ) { return lease.Read(offset, buffer, length, read, message); },
-                        error, lease.Reference().sha256
-                    );
-                }
+                [client = current.dataClient, instanceId = current.instanceId](
+                    const data::DataReference& reference, JobTimePoint deadline, std::function<bool()> stop
+                ) { return client->Acquire(reference, instanceId, deadline, std::move(stop)); }
             );
             current.nodeClient = std::make_unique<WorkerClient>(
                 WorkerClientOptions{options.nodeRpc.connectTimeoutMs, options.nodeRpc.rpcTimeoutMs}
@@ -283,24 +206,12 @@ struct PlatformApp::Impl
                 components->nodeClient->RemoveChannel({session.endpoint, session.instanceId});
             };
             current.nodes = std::make_unique<WorkerService>(nodes, *current.projection);
-            JobExecutionPort execution;
+            TaskExecutionPort execution;
             const auto endpoint = options.rpcEndpoint;
             execution.execute = [components, endpoint](
                                     WorkerDispatchTarget target, execution_contract::ExecutionInvocation invocation,
                                     JobTimePoint deadline, execution_contract::ExecutionDone done
                                 ) {
-                if (invocation.request.input.IsInline() && invocation.request.input.ByteSize() > data::kInlineBytes) {
-                    auto lifetime = std::make_shared<execution_contract::ExecutionDone>(done);
-                    if (auto failure = components->dataStore->Externalize(
-                            invocation.request.input, components->instanceId, deadline, std::move(lifetime),
-                            invocation.request.scope
-                        )) {
-                        done(execution_contract::ExecutionOutcome::Rejected(
-                            execution_contract::ExecutionCode::kUnavailable, "根输入数据发布失败：" + failure->message
-                        ));
-                        return;
-                    }
-                }
                 if (components->tasks && target.endpoint == endpoint &&
                     target.workerInstanceId == components->instanceId) {
                     ++components->localDispatches;
@@ -313,7 +224,8 @@ struct PlatformApp::Impl
                 }
             };
             current.coordinator = std::make_unique<TaskCoordinator>(
-                current.instanceId, *current.nodes, execution, options.taskDependencies, options.taskLimits
+                current.instanceId, *current.nodes, execution, options.taskDependencies, options.taskLimits,
+                current.dataStore.get()
             );
             current.coordinator->ConfigureLifecycle([components, endpoint](
                                                         const WorkerDispatchTarget& target,
@@ -342,7 +254,6 @@ struct PlatformApp::Impl
                                       ) { return components->coordinator->AdmitRoot(id, invocation, deadline); };
             rootExecution.finishRoot = [components](const std::string& id) { components->coordinator->FinishRoot(id); };
             rootExecution.cancelRoot = [components](const std::string& id, execution_contract::ExecutionCode reason) {
-                components->dataStore->CancelRoot(id);
                 components->coordinator->CancelRoot(id, reason);
             };
             rootExecution.taskSnapshot = [components] { return components->coordinator->Snapshot(); };
@@ -350,15 +261,7 @@ struct PlatformApp::Impl
                 return components->coordinator->RootProgress(jobId);
             };
             rootExecution.dataSnapshot = [components] {
-                auto snapshot = components->dataRpc->Snapshot();
-                const auto stored = components->dataStore->Snapshot();
-                const auto client = components->dataClient->Snapshot();
-                snapshot.storedBytes = stored.storage.usedBytes;
-                snapshot.objects = stored.objects;
-                snapshot.leases = stored.leases;
-                snapshot.clientTransfers = client.activeTransfers;
-                snapshot.bytesRead = client.bytesRead;
-                return snapshot;
+                return components->dataRpc->Snapshot(*components->dataClient);
             };
             current.dispatcher =
                 std::make_unique<JobService>(*current.jobs, *current.nodes, std::move(rootExecution), options.dispatch);
@@ -396,31 +299,84 @@ struct PlatformApp::Impl
                     options.controlEndpoint, TaskRpcDestination::kControl, options.nodeRpc.rpcTimeoutMs
                 );
             }
-            execution_contract::ChildInvokePort invoke = [components](
-                                                             execution_contract::ExecutionInvocation invocation,
-                                                             JobTimePoint deadline, execution_contract::ChildDone done
-                                                         ) {
-                if (components->coordinator) {
-                    components->coordinator->InvokeChild(std::move(invocation), deadline, std::move(done));
-                } else {
-                    components->childProxy->InvokeAsync(std::move(invocation), deadline, std::move(done));
-                }
-            };
+            std::function<std::string()> controlIdentity;
+            execution_contract::TaskExecutionAuthorizer authorize;
+            TaskService::ExecutionReportPort report;
+            execution_contract::ChildInvokePort invoke;
+            std::function<bool(const execution_contract::TaskScope&, const std::string&)> cancelChild;
+            if (current.coordinator) {
+                auto* coordinator = current.coordinator.get();
+                controlIdentity = [instanceId = current.instanceId] { return instanceId; };
+                authorize = [coordinator](execution_contract::ExecutionInvocation& invocation) {
+                    return coordinator->AuthorizeExecution(invocation, invocation.request.input.ByteSize());
+                };
+                report = [coordinator](const execution_contract::ExecutionState& state) {
+                    return coordinator->ReportExecutionState(state);
+                };
+                invoke = [coordinator](
+                             execution_contract::ExecutionInvocation invocation, TaskTimePoint deadline,
+                             execution_contract::ChildDone done
+                         ) { coordinator->InvokeChild(std::move(invocation), deadline, std::move(done)); };
+                cancelChild = [coordinator](const execution_contract::TaskScope& scope, const std::string& requestId) {
+                    return coordinator->CancelChild(scope, requestId);
+                };
+            } else {
+                auto* session = current.remoteSession.get();
+                auto* proxy = current.childProxy.get();
+                auto control = std::make_shared<ExecutionControlClient>(
+                    options.controlEndpoint, ExecutionControlDestination::kControl
+                );
+                controlIdentity = [session] { return session->ControlInstanceId(); };
+                authorize = [proxy](execution_contract::ExecutionInvocation& invocation) {
+                    return proxy->AuthorizeExecution(invocation);
+                };
+                report = [control](const execution_contract::ExecutionState& state) { return control->Report(state); };
+                invoke = [proxy](
+                             execution_contract::ExecutionInvocation invocation, TaskTimePoint deadline,
+                             execution_contract::ChildDone done
+                         ) { proxy->InvokeAsync(std::move(invocation), deadline, std::move(done)); };
+                cancelChild = [control](const execution_contract::TaskScope& scope, const std::string& requestId) {
+                    return control->CancelChild(scope, requestId);
+                };
+            }
+            current.tasks->ConfigureScopes(current.instanceId, std::move(controlIdentity), std::move(authorize));
+            current.tasks->ConfigureLifecycle(
+                [](const worker::RuntimeToken& token, const execution_contract::TaskScope& scope) {
+                    return ExecutionControlClient(token.rpcEndpoint, ExecutionControlDestination::kPlugin).Query(scope);
+                },
+                [](const worker::RuntimeToken& token, const execution_contract::TaskScope& scope,
+                   execution_contract::ExecutionCode reason) {
+                    return ExecutionControlClient(token.rpcEndpoint, ExecutionControlDestination::kPlugin)
+                        .Cancel(scope, reason);
+                },
+                std::move(report)
+            );
             current.childRpc = std::make_unique<TaskInvocationRpc>(
-                *current.tasks, current.instanceId, std::move(invoke), options.maxInputBytes,
-                [components, control = options.controlEndpoint](
-                    const execution_contract::TaskScope& scope, const std::string& requestId
-                ) {
-                    if (components->coordinator) {
-                        return components->coordinator->CancelChild(scope, requestId);
-                    }
-                    return ExecutionControlClient(control, ExecutionControlDestination::kControl)
-                        .CancelChild(scope, requestId);
-                }
+                *current.tasks, current.instanceId, std::move(invoke), options.maxInputBytes, std::move(cancelChild)
             );
             if (current.rpc->AddService(current.childRpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
                 throw std::runtime_error("Platform 本机子调用服务注册失败");
             }
+        }
+        data::DataResolverPort resolve;
+        if (current.nodes) {
+            resolve = [nodes = current.nodes.get()](const data::DataReference& reference) {
+                return nodes->ResolveDataProducer(reference.nodeInstanceId, reference.producerInstanceId);
+            };
+        } else {
+            resolve = [session = current.remoteSession.get(),
+                       control = options.controlEndpoint](const data::DataReference& reference) {
+                std::string error;
+                return data::DataClient::ResolveProducer(
+                    control, session->ControlInstanceId(), reference,
+                    std::chrono::steady_clock::now() + std::chrono::milliseconds(500), error
+                );
+            };
+        }
+        current.dataResolver =
+            std::make_unique<data::DataResolverRpc>(current.instanceId, std::move(resolve), options.rpcEndpoint);
+        if (current.rpc->AddService(current.dataResolver.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+            throw std::runtime_error("Platform数据登记解析服务注册失败");
         }
     }
 
@@ -476,14 +432,6 @@ struct PlatformApp::Impl
                 throw std::runtime_error("Platform本地节点会话启动失败");
             }
         } else if (options.role == PlatformRole::kExecution) {
-            MasterSessionOptions session;
-            session.masterAddress = options.controlEndpoint;
-            session.workerEndpoint = options.rpcEndpoint;
-            session.workerInstanceId = current.instanceId;
-            session.maxConcurrency = static_cast<int>(options.maxLiveSessions);
-            session.policy = options.registration;
-            current.remoteSession = std::make_unique<MasterSession>(session);
-            current.reportTarget.store(current.remoteSession.get(), std::memory_order_release);
             if (!current.remoteSession->Start(*current.pluginService)) {
                 throw std::runtime_error("Platform 向控制节点登记失败");
             }
@@ -696,7 +644,12 @@ bool PlatformApp::Start(std::string& error)
     } catch (...) {
         error = "Platform 启动发生未知异常";
     }
-    Impl::Drain(*components);
+    if (!Impl::Drain(*components)) {
+        components->admissionsClosed = true;
+        m_impl->components = std::move(components);
+        ++m_impl->generation;
+        error += "；启动回滚未排空，保留本次资源并拒绝重启，请在实际执行退出后重试 Stop";
+    }
     return false;
 }
 

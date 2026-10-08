@@ -8,13 +8,16 @@
 #include <string>
 #include <vector>
 
+#include "TaskExecutionPort.h"
 #include "common/Execution/ChildInvocation.h"
 #include "common/Execution/ExecutionState.h"
-#include "core/job/JobTypes.h"
 #include "core/task/TaskTypes.h"
 
 namespace dcp {
 class WorkerService;
+namespace data {
+class ProducerDataStore;
+}
 
 /** @brief 控制配置声明的精确发布依赖；按根发布匹配，接纳时复制冻结。 */
 struct TaskDependencyPolicy
@@ -34,14 +37,16 @@ struct TaskCoordinatorOptions
 class TaskCoordinator final
 {
 public:
+    /** @brief 借用可选输入发布存储至真实排空；正式装配传入本节点存储，独立值消费者可省略。 */
     TaskCoordinator(
-        std::string controlInstanceId, WorkerService& nodes, JobExecutionPort execution,
-        std::vector<TaskDependencyPolicy> dependencies = {}, TaskCoordinatorOptions options = {}
+        std::string controlInstanceId, WorkerService& nodes, TaskExecutionPort execution,
+        std::vector<TaskDependencyPolicy> dependencies = {}, TaskCoordinatorOptions options = {},
+        data::ProducerDataStore* dataStore = nullptr
     );
     ~TaskCoordinator();
     /** @brief 根 Job 接纳时冻结发布、操作和期限；失败不保留树。 */
     std::optional<execution_contract::ExecutionOutcome> AdmitRoot(
-        const std::string& jobId, execution_contract::ExecutionInvocation& invocation, JobTimePoint deadline
+        const std::string& jobId, execution_contract::ExecutionInvocation& invocation, TaskTimePoint deadline
     );
     /** @brief 由 Job 的唯一终态通知封口；不表示实际执行和 RPC 已退出。 */
     void FinishRoot(const std::string& jobId);
@@ -64,12 +69,12 @@ public:
     ) const;
     /** @brief 具体实例选择后绑定根 scope，再调用与子任务相同的执行端口。 */
     void ExecuteRoot(
-        WorkerDispatchTarget target, execution_contract::ExecutionInvocation invocation, JobTimePoint deadline,
+        WorkerDispatchTarget target, execution_contract::ExecutionInvocation invocation, TaskTimePoint deadline,
         execution_contract::ExecutionDone done
     );
     /** @brief 两次核对父授权及当前节点代次，子调用绕过 HTTP 根队列，完成可内联。 */
     void InvokeChild(
-        execution_contract::ExecutionInvocation invocation, JobTimePoint deadline, execution_contract::ChildDone done
+        execution_contract::ExecutionInvocation invocation, TaskTimePoint deadline, execution_contract::ChildDone done
     );
     void Close();
 

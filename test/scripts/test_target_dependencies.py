@@ -27,6 +27,67 @@ def graph_with_edges(edges=()):
 
 
 class TargetDependenciesTest(unittest.TestCase):
+    def test_runtime_rejects_direct_and_transitive_transport_dependencies(self):
+        for source in ("dcp_platform_runtime", "dcp_data_runtime", "dcp_plugin_runtime"):
+            for target in ("dcp_data_rpc", "dcp_protocol_task_v4", "dcp_task_client", "dcp_execution_v4_codec",
+                           "protobuf::libprotobuf", "dcp_platform_app"):
+                with self.subTest(source=source, target=target):
+                    self.assertTrue(CHECKER.check_graph(graph_with_edges([
+                        (source, "bridge"), ("bridge", target)])))
+        self.assertEqual([], CHECKER.check_graph(graph_with_edges([
+            ("dcp_platform_runtime", "dcp_data_runtime"), ("dcp_platform_runtime", "dcp_platform_core"),
+            ("dcp_platform_rpc", "dcp_platform_runtime"), ("dcp_platform_runtime", "dcp::brpc")])))
+
+    def test_layer_sources_reject_ownership_inversions_and_allow_value_ports(self):
+        for path, include in (("src/platform/core/job/JobTypes.h", "runtime/job/JobExecutionPort.h"),
+                              ("src/platform/runtime/job/JobRegistry.h", "common/Data/rpc/DataClient.h"),
+                              ("src/platform/runtime/task/TaskService.cpp", "task_v4.pb.h"),
+                              ("src/platform/plugin/Runtime/PluginRuntime.h", "plugin/Rpc/PluginRuntimeRpc.h"),
+                              ("src/platform/rpc/plugin/PluginClient.h", "plugin/PluginConstants.h")):
+            with self.subTest(path=path, include=include):
+                self.assertTrue(CHECKER.layer_source_errors(ROOT / path, f'#include "{include}"'))
+        self.assertEqual([], CHECKER.layer_source_errors(ROOT / "src/platform/runtime/job/JobRegistry.h",
+                         '#include "common/Data/runtime/DataReadLease.h"\n#include <bthread/mutex.h>'))
+
+    def test_bthread_packaging_does_not_allow_owned_runtime_protocol_dependency(self):
+        edges = [("dcp_platform_runtime", "brpc::brpc"),
+                 ("brpc::brpc", "protobuf::libprotobuf")]
+        self.assertEqual([], CHECKER.check_graph(graph_with_edges(edges)))
+        self.assertTrue(CHECKER.check_graph(graph_with_edges(edges + [
+            ("dcp_platform_runtime", "own-helper"), ("own-helper", "protobuf::libprotobuf")])))
+        self.assertTrue(CHECKER.check_graph(graph_with_edges(edges + [
+            ("brpc::brpc", "dcp_data_rpc")])))
+        self.assertTrue(CHECKER.check_graph(graph_with_edges(edges + [
+            ("brpc::brpc", "dcp_protocol_task_v4")])))
+
+    def test_layer_scan_covers_uncompiled_headers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "src/platform/runtime/task/Hidden.h"
+            path.parent.mkdir(parents=True)
+            path.write_text('#include "common/Data/rpc/DataClient.h"', encoding="utf-8")
+            self.assertTrue(CHECKER.check_layer_sources(root))
+            path.write_text('#include "core/task/TaskTypes.h"', encoding="utf-8")
+            self.assertEqual([], CHECKER.check_layer_sources(root))
+
+    def test_runtime_actual_header_closure_rejects_protocol_bridge(self):
+        for target in ("dcp_platform_runtime", "dcp_plugin_runtime", "dcp_data_runtime"):
+            self.assertTrue(CHECKER.runtime_header_errors(target, [ROOT / "build/generated/task_v4.pb.h"]))
+            self.assertTrue(CHECKER.runtime_header_errors(target, [ROOT / "src/platform/common/Data/rpc/DataClient.h"]))
+            self.assertEqual([], CHECKER.runtime_header_errors(target, [
+                ROOT / "src/platform/common/Data/runtime/DataReadLease.h", Path("/usr/include/bthread/mutex.h")]))
+        with tempfile.TemporaryDirectory() as directory:
+            build_dir = Path(directory)
+            output = build_dir / "CMakeFiles/dcp_platform_runtime.dir/Job.cpp.o"
+            output.parent.mkdir(parents=True)
+            output.touch()
+            entry = {"directory": directory, "command": f"c++ -o {output} -c Job.cpp"}
+            dependencies = f"{output}: #deps 1, deps mtime 1 (VALID)\n    {ROOT}/build/generated/task_v4.pb.h\n"
+            with mock.patch.object(CHECKER, "run_tool", return_value=dependencies):
+                self.assertTrue(CHECKER.check_runtime_headers([entry], build_dir))
+            output.unlink()
+            self.assertTrue(CHECKER.check_runtime_headers([entry], build_dir))
+
     def test_shared_data_targets_are_narrow_and_never_link_platform_or_business(self):
         self.assertEqual([], CHECKER.check_graph(graph_with_edges([
             ("dcp_plugin_app", "dcp_data_rpc"), ("dcp_platform_app", "dcp_data_rpc"),

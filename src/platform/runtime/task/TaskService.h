@@ -6,6 +6,8 @@
 #ifndef DCP_PLATFORM_RUNTIME_TASK_TASK_SERVICE_H
 #define DCP_PLATFORM_RUNTIME_TASK_TASK_SERVICE_H
 
+#include <chrono>
+#include <cstddef>
 #include <memory>
 #include <vector>
 
@@ -15,6 +17,15 @@
 #include "runtime/execution/PluginService.h"
 
 namespace dcp {
+
+/** @brief 执行运行时的容量与停止等待策略；核心准入只消费实际任务容量。 */
+struct TaskServiceOptions
+{
+    std::size_t maxTasks = 4;
+    std::size_t maxComputeTasks = 4;
+    std::size_t maxScopeRecords = 65536;
+    std::chrono::milliseconds shutdownTimeout{5000};
+};
 
 /** @brief 以 RAII permit 约束 Worker 异步 Calculate 在途请求 */
 class TaskService

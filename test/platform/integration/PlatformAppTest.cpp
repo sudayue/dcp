@@ -226,6 +226,86 @@ TEST_F(PlatformAppTest, FailedStopKeepsClosedComponentsAndRejectsRestartUntilAct
     EXPECT_TRUE(app.Stop());
 }
 
+TEST_F(PlatformAppTest, FailedStartRetainsUnfinishedExecutionUntilRollbackCanDrain)
+{
+    const auto controlOptions = Options(PlatformRole::kControl);
+    PlatformApp control(controlOptions);
+    std::string error;
+    ASSERT_TRUE(control.Start(error)) << error;
+    auto executionOptions = Options(PlatformRole::kExecution);
+    executionOptions.controlEndpoint = controlOptions.rpcEndpoint;
+    executionOptions.shutdownTimeout = 50ms;
+    PluginDescriptor descriptor;
+    descriptor.pluginId = "test.start.rollback";
+    descriptor.displayName = "启动回滚实际退出测试";
+    descriptor.version = "1.0.0";
+    descriptor.packageDigest.assign(64, 'a');
+    descriptor.operations = {{"run", {"test.input", 1}, {"test.output", 1}}};
+    plugin::PluginProcessOptions process;
+    process.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+    process.advertiseEndpoint = process.listenEndpoint;
+    process.platformEndpoint = executionOptions.rpcEndpoint;
+    process.heartbeatInterval = 100ms;
+    process.executionTimeout = 0ms;
+    auto blocked = std::make_shared<BlockedCompute>();
+    plugin::PluginHostApp host(process, [descriptor, blocked](std::string&) {
+        return std::optional<plugin::LoadedPlugin>{{descriptor, std::make_unique<NonCooperativeEcho>(blocked)}};
+    });
+    bool entered = false;
+    executionOptions.failStartStage = [&](PlatformStartStage stage) {
+        if (stage != PlatformStartStage::kReady) {
+            return false;
+        }
+        std::string startError;
+        EXPECT_TRUE(host.Start(startError)) << startError;
+        httplib::Client http("127.0.0.1", controlOptions.httpPort);
+        const auto deadline = std::chrono::steady_clock::now() + 2s;
+        bool discovered = false;
+        while (std::chrono::steady_clock::now() < deadline) {
+            const auto response = http.Get("/api/dcp/v3/plugins/test.start.rollback");
+            if (response && response->status == 200) {
+                discovered = true;
+                break;
+            }
+            std::this_thread::sleep_for(5ms);
+        }
+        EXPECT_TRUE(discovered);
+        httplib::Headers headers{{"DCP-Plugin-Version", "1.0.0"},   {"DCP-Package-Digest", descriptor.packageDigest},
+                                 {"DCP-Operation", "run"},          {"DCP-Input-Schema", "test.input"},
+                                 {"DCP-Input-Schema-Version", "1"}, {"DCP-Request-Id", "rollback-test"},
+                                 {"DCP-Timeout-Ms", "2000"},        {"DCP-Max-Result-Bytes", "1024"}};
+        const auto submitted =
+            http.Post("/api/dcp/v3/plugins/test.start.rollback/jobs", headers, "{}", "application/json");
+        EXPECT_TRUE(submitted);
+        if (submitted) {
+            EXPECT_EQ(submitted->status, 202);
+        }
+        entered = blocked->entered.get_future().wait_for(1s) == std::future_status::ready;
+        EXPECT_TRUE(entered);
+        return true;
+    };
+    PlatformApp execution(executionOptions);
+    struct ReleaseGate
+    {
+        std::shared_ptr<BlockedCompute> state;
+        ~ReleaseGate() { state->Release(); }
+    } release{blocked};
+    EXPECT_FALSE(execution.Start(error));
+    EXPECT_TRUE(entered);
+    EXPECT_FALSE(execution.InstanceId().empty());
+    EXPECT_FALSE(execution.IsRunning());
+    EXPECT_FALSE(execution.Start(error));
+    blocked->Release();
+    bool clean = false;
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (!clean && std::chrono::steady_clock::now() < deadline) {
+        clean = execution.Stop();
+    }
+    EXPECT_TRUE(clean);
+    EXPECT_TRUE(host.Stop());
+    EXPECT_TRUE(control.Stop());
+}
+
 TEST_F(PlatformAppTest, CombinedDispatchesLocallyAndRestartsWithNewIdentity)
 {
     const auto options = Options();

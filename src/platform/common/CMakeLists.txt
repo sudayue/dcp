@@ -16,7 +16,7 @@ target_include_directories(dcp_plugin_identity PUBLIC ${PROJECT_SOURCE_DIR}/src/
 add_library(dcp_data_core STATIC Data/core/DataReference.cpp)
 target_link_libraries(dcp_data_core PUBLIC dcp::execution_contract PRIVATE dcp::identity)
 add_library(dcp_data_runtime STATIC Data/runtime/BlobStore.cpp Data/runtime/DataDigest.cpp
-    Data/runtime/ProducerDataStore.cpp)
+    Data/runtime/ProducerDataStore.cpp Data/runtime/DataReadLease.cpp)
 target_link_libraries(dcp_data_runtime PUBLIC dcp_data_core PRIVATE dcp::identity dcp::log OpenSSL::Crypto)
 
 # ========== Proto 编译模板 ==========
