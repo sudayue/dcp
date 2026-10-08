@@ -42,7 +42,7 @@ private:
 void Check(int status, const std::string& action, EnvironmentReadCode code = EnvironmentReadCode::kInvalidDataset)
 {
     if (status != NC_NOERR) {
-        throw ReadError(code, action + "：" + nc_strerror(status));
+        throw ReadError(code, action + ": " + nc_strerror(status));
     }
 }
 

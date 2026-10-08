@@ -30,7 +30,7 @@ constexpr std::string_view kResultPrefix = "Result-";
 
 std::string StorageError(std::string_view action)
 {
-    return std::string(action) + "：" + std::strerror(errno);
+    return std::string(action) + ": " + std::strerror(errno);
 }
 
 class FileDescriptor
