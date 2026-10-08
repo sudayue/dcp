@@ -6,6 +6,8 @@
 | [reference.md](reference.md) | 构建、HTTP v2、配置、插件、打包和运维 |
 | [acoustic-sdk.md](acoustic-sdk.md) | SDK 安装消费、参数、结果、线程和错误 |
 | [verification.md](verification.md) | 实际验证命令、结果与未覆盖范围 |
+| [readability.md](readability.md) | 日常代码可理解性、状态、资源与审查标准 |
+| [代码可理解性审查](reviews/readability-2026-10-05.md) | 2026-10-05 问题样例、跨模块关系、行为验收与未覆盖范围 |
 | [acoustic-integration-plan.md](acoustic-integration-plan.md) | 设计决策、实施阶段和交付检查表 |
 
 当前入口为 build/<mode>/bin/。先构建，再按配置启动 Master/Worker 或 Standalone，
