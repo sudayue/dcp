@@ -71,7 +71,7 @@ class TargetDependenciesTest(unittest.TestCase):
                                    ("dcp_plugin_app", "dcp_environment")]:
             with self.subTest(source=source, dependency=dependency):
                 self.assertTrue(CHECKER.check_graph(graph_with_edges([(source, "helper"), ("helper", dependency)])))
-        self.assertEqual([], CHECKER.check_graph(graph_with_edges([("dcp_acoustic_tl", "dcp_acoustic_solver")])))
+        self.assertEqual([], CHECKER.check_graph(graph_with_edges([("dcp_acoustic", "dcp_acoustic_solver")])))
 
     def test_acoustic_contract_solver_and_consumers_reject_transitive_dependencies(self):
         pairs = [(source, dependency)
@@ -89,8 +89,8 @@ class TargetDependenciesTest(unittest.TestCase):
         self.assertEqual([], CHECKER.check_graph(graph_with_edges([
             ("dcp_acoustic_solver", "dcp_acoustic_contract"), ("dcp_acoustic_solver", "Eigen3::Eigen"),
             ("dcp_acoustic_solver", "Threads::Threads"), ("dcp_acoustic_codec", "dcp_acoustic_contract"),
-            ("dcp_acoustic_codec", "dcp_protocol_acoustic_v1"), ("dcp_acoustic_sdk", "dcp_acoustic_codec"),
-            ("dcp_acoustic_sdk", "dcp_acoustic_preparation"), ("dcp_acoustic_preparation", "dcp_environment")
+            ("dcp_acoustic_codec", "dcp_protocol_acoustic_v1"), ("dcp_acoustic_execution", "dcp_acoustic_codec"),
+            ("dcp_acoustic_execution", "dcp_acoustic_preparation"), ("dcp_acoustic_preparation", "dcp_environment")
         ])))
 
     def test_preparation_sdk_plugin_seams_cover_paths_aliases_and_bridges(self):
@@ -110,8 +110,8 @@ class TargetDependenciesTest(unittest.TestCase):
             self.assertTrue(CHECKER.acoustic_header_errors(source, [Path(header)]))
         self.assertEqual([], CHECKER.check_graph(graph_with_edges([
             ("dcp_acoustic_preparation", "dcp_environment"), ("dcp_acoustic_preparation", "dcp_acoustic_contract"),
-            ("dcp_acoustic_sdk", "dcp_acoustic_preparation"), ("dcp_acoustic_sdk", "dcp_acoustic_codec"),
-            ("dcp_acoustic_tl_executor", "dcp_acoustic_solver"), ("dcp_acoustic_tl_executor", "dcp_acoustic_codec")
+            ("dcp_acoustic_execution", "dcp_acoustic_preparation"), ("dcp_acoustic_execution", "dcp_acoustic_codec"),
+            ("dcp_acoustic_execution", "dcp_acoustic_solver"), ("dcp_acoustic_execution", "dcp_acoustic_codec")
         ])))
 
     def test_acoustic_private_and_transitive_headers_have_one_owner(self):
@@ -152,7 +152,7 @@ class TargetDependenciesTest(unittest.TestCase):
             ("dcp_environment_reader_test", "dcp_environment"),
             ("dcp_environment_fixture_tool", "dcp_environment"),
             ("dcp_acoustic_preparation", "dcp_environment"),
-            ("dcp_acoustic_sdk", "dcp_acoustic_preparation"),
+            ("dcp_acoustic_execution", "dcp_acoustic_preparation"),
         ])))
 
     def test_environment_actual_header_closure_rejects_bridged_acoustic_dependencies(self):
@@ -216,7 +216,7 @@ class TargetDependenciesTest(unittest.TestCase):
 
     def test_standalone_and_cross_module_tests_are_allowed(self):
         graph = graph_with_edges([
-            ("dcp_standalone", "dcp_standalone_core"),
+            ("dcp_platform_integration_test", "dcp_standalone_core"),
             ("dcp_standalone_core", "dcp_platform_core"),
             ("dcp_cross_module_test", "dcp_platform_core"),
             ("dcp_cross_module_test", "dcp_plugin_runtime"),
@@ -304,8 +304,8 @@ class TargetDependenciesTest(unittest.TestCase):
                 CHECKER.check_build(Path(directory))
             (Path(directory) / "compile_commands.json").write_text("[]")
             errors = CHECKER.check_build(Path(directory))
-            self.assertEqual(len(CHECKER.CORES | CHECKER.CORE_TESTS | CHECKER.ACOUSTIC | CHECKER.SDK |
-                                 {"dcp_environment", "dcp_acoustic_tl", "dcp_acoustic_tl_executor"}), len(errors))
+            self.assertEqual(len(CHECKER.CORES | CHECKER.CORE_TESTS | CHECKER.ACOUSTIC |
+                                 {"dcp_environment", "dcp_acoustic", "dcp_acoustic_execution"}), len(errors))
 
     def test_acoustic_missing_object_or_valid_dependencies_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:

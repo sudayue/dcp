@@ -5,7 +5,7 @@
 输入转换、有限工作线程、工作内存预留和 TL 后处理均在本次调用内结束。
 
 - `AcousticMedium` 拥有声速场、水深和显式底质，不借用环境读取对象。空声速距离轴表示一维剖面；空地形/底质轴分别表示一个常量值。
-- `InputContract` 是纯标准库合同：物理输入、维度、轴覆盖、实际坐标、原核浮点量化、自动步长和容量检查。SDK、Codec 与求解器复用同一选项支持规则；原请求与有效参数分开保存。量化后重新检查步长有限、角度次序与箱体覆盖；声源边界取地形在 range=0 的线性插值。
+- `InputContract` 是纯标准库合同：物理输入、维度、轴覆盖、实际坐标、原核浮点量化、自动步长和容量检查。声学Workflow、Codec 与求解器复用同一选项支持规则；原请求与有效参数分开保存。量化后重新检查步长有限、角度次序与箱体覆盖；声源边界取地形在 range=0 的线性插值。
 - `SectionField` 拥有实际轴和深度主序 TL，索引为 `depthIndex * rangeM.size() + rangeIndex`。真实最小值与显示阈值分开返回。
 - `Internal/SectionSolve` 独占一次求解的输入、原核存储和线程声压，私有行为完成转换、累积和结果形成；对象不可复制或移动，原核只借用其内部稳定地址。
 - `Internal/` 只由求解目标使用，线程通过作用域守卫在异常时停止并加入，正常加入不触发取消；`Internal/Engine/SourceManifest.json` 保留原始版本和来源摘要。
@@ -15,7 +15,7 @@
 `SolverControl` 默认 1 个线程、256 MiB 工作预算，支持 1–8 个线程。
 预算由私有求解实现按接管输入的实际 capacity、Eigen 存储（含当前配置的额外对齐申请）、并行声压、C++ 线程启动数据及后处理同时存活量计算；每组数组分配前核对峰值。
 线程启动预留基于实际调用元组和当前 libstdc++ 的实测上界，启动前计入、全部 join 后释放；运行库升级须重新核对。
-共享输入合同只返回有效标量，成功路径不复制阵元；引擎转换公式不进入 SDK。TL 过滤数组先检查再分配，直方图按实际统计范围检查，不预留最大桶数。
+共享输入合同只返回有效标量，成功路径不复制阵元；引擎转换公式留在求解模块。TL 过滤数组先检查再分配，直方图按实际统计范围检查，不预留最大桶数。
 预算覆盖已列出的自有存储，不限制线程栈、运行库内部开销与分配器元数据，也不是进程 RSS 硬上限。
 `shouldStop` 可被多个线程调用，必须线程安全。求解器不采样时钟，停止或异常返回前所有工作线程均结束。
 `std::bad_alloc` 在全部线程结束后优先传播到运行时异常边界，包括同时取消或启动其他线程失败的情形；其他失败区分非法输入、输入转换容量、计算容量、取消和数值错误。
@@ -24,14 +24,14 @@
 
 `dcp_acoustic_contract` 仅依赖标准库与本模块的 `Contract/` 值合同；`dcp_acoustic_solver` 私有依赖 Eigen、Threads。
 任务身份、来源、完整请求、结果槽位校验与合成属于业务合同；v1 编解码留在
-`src/platform/common/Protocol/Acoustic`。SDK 的原公开值头暂时转接这些合同，供迁移期回归使用。
+`src/platform/common/Protocol/Acoustic`。旧 SDK 公开头已移除，正式业务消费者直接使用 Contract 值类型。
 `CalculationPlan` 从互斥源配置派生角色、深度和观测策略；`FieldComposition` 负责严格物理结果合同与合成。
 `Preparation/AcousticEnvironmentPreparer` 负责文件规格、采样后声学修正、网格和默认箱体，依赖 contract 与 environment；不依赖 SDK、codec 或 solver。
 准备对象借用 Reader、环境和稳定只读计划；每个输出拥有环境数组及 PreparationRecord，一次完整检查后缓存 InputContract。
 `AcousticDataCatalog` 只保存服务器登记的只读数据规格，完整请求通过 ID/timeIndex 选择数据。
 `AcousticDataSnapshot` 在一次计算开始冻结两份文件身份，跨方位和最终汇总复核；文件变化使整次计算失败。
 身份指纹采用现行 Reader 的设备、inode、长度和修改/变化时间，不是文件内容 SHA-256。
-单源合成移动场数组；双源要求实际轴一致，复用发射缓冲逐点 dB 算术平均，不创建额外完整 TL 数组。SDK 不链接求解器，具体插件执行器直接调用 `Solve`。
+单源合成移动场数组；双源要求实际轴一致，复用发射缓冲逐点 dB 算术平均，不创建额外完整 TL 数组。完整工作流通过子任务调用断面执行器，断面执行器直接调用 `Solve`。
 这些内部目标不单独安装，不新增公开 SDK。原核对照与重放工具位于 `test/acoustic/fixtures` 和 `test/acoustic/reference`。
 一维 PCHIP 已修正原零基端点越界和样条节点值初始化。独立系数性质与工作区污染诊断
 位于 `test/acoustic/diagnostics`；原核来源和适配说明在 `Internal/Engine/README.md`。

@@ -465,8 +465,8 @@ bool TaskCoordinator::CancelChild(const TaskScope& caller, const std::string& re
     if (requestId.empty() || requestId.size() > 128) {
         return false;
     }
-    std::optional<std::pair<WorkerDispatchTarget, TaskScope>> target;
-    std::shared_ptr<Impl::Call> call;
+    std::vector<std::pair<WorkerDispatchTarget, TaskScope>> targets;
+    std::vector<std::shared_ptr<Impl::Call>> calls;
     {
         std::lock_guard<std::mutex> lock(m_impl->mutex);
         const auto found = m_impl->roots.find(caller.rootTaskId);
@@ -474,30 +474,48 @@ bool TaskCoordinator::CancelChild(const TaskScope& caller, const std::string& re
             return false;
         }
         auto& root = *found->second;
-        if (root.cancelledChildren.size() >= 1024) {
+        const auto cancellationKey = caller.scopeId + ":" + requestId;
+        if (root.cancelledChildren.count(cancellationKey) == 0 && root.cancelledChildren.size() >= 1024) {
             return false;
         }
-        root.cancelledChildren.insert(caller.scopeId + ":" + requestId);
-        for (auto& [id, binding] : root.destinations) {
-            (void)id;
-            if (binding.scope.parentTaskId == caller.taskId && binding.requestId == requestId &&
-                !binding.executionExited) {
-                binding.stopReason = ExecutionCode::kCancelled;
-                root.tree.CloseScope(binding.scope);
-                target = std::make_pair(binding.target, binding.scope);
-                call = binding.call.lock();
-                break;
+        root.cancelledChildren.insert(cancellationKey);
+        // 父Workflow关闭后不能再发起取消；控制端必须在同一同步边界封口整个子树。
+        std::unordered_multimap<std::string, std::string> descendants;
+        std::vector<std::string> pending;
+        for (const auto& [id, binding] : root.destinations) {
+            descendants.emplace(binding.scope.parentTaskId, id);
+            if (binding.scope.parentTaskId == caller.taskId && binding.requestId == requestId) {
+                pending.push_back(id);
+            }
+        }
+        for (std::size_t index = 0; index < pending.size(); ++index) {
+            auto& binding = root.destinations.at(pending[index]);
+            const auto children = descendants.equal_range(pending[index]);
+            for (auto child = children.first; child != children.second; ++child) {
+                pending.push_back(child->second);
+            }
+            root.tree.CloseScope(binding.scope);
+            if (!binding.executionExited) {
+                if (!binding.stopReason) {
+                    binding.stopReason = ExecutionCode::kCancelled;
+                }
+                targets.emplace_back(binding.target, binding.scope);
+                if (auto call = binding.call.lock()) {
+                    calls.push_back(std::move(call));
+                }
             }
         }
     }
-    if (call) {
+    for (const auto& call : calls) {
         const bool executionMayContinue = true;
-        call->Complete(
-            ExecutionOutcome::Failed(ExecutionCode::kCancelled, "子调用已取消", {}, std::nullopt, executionMayContinue)
-        );
+        call->Complete(ExecutionOutcome::Failed(
+            ExecutionCode::kCancelled, "子调用树已取消", {}, std::nullopt, executionMayContinue
+        ));
     }
-    if (target && m_impl->cancel) {
-        m_impl->cancel(target->first, target->second, ExecutionCode::kCancelled);
+    for (const auto& [target, scope] : targets) {
+        if (m_impl->cancel) {
+            m_impl->cancel(target, scope, ExecutionCode::kCancelled);
+        }
     }
     return true;
 }
@@ -581,14 +599,18 @@ void TaskCoordinator::ExecuteRoot(
             } else {
                 deadline = std::min(deadline, call->root->deadline);
                 call->scope = m_impl->Bind(*call->root, id, {}, 0, call->target, *operation);
-                call->root->destinations.emplace(
-                    id,
-                    Impl::Root::Binding{
-                        call->target, invocation.request.requestId, operation->input,
-                        invocation.request.input.ByteSize(), invocation.maxResultBytes, deadline, call->scope, false,
-                        false, operation->kind == PluginOperationKind::kCompute, call
-                    }
-                );
+                Impl::Root::Binding binding{
+                    call->target,
+                    invocation.request.requestId,
+                    operation->input,
+                    invocation.request.input.ByteSize(),
+                    invocation.maxResultBytes,
+                    deadline
+                };
+                binding.scope = call->scope;
+                binding.computeCredit = operation->kind == PluginOperationKind::kCompute;
+                binding.call = call;
+                call->root->destinations.emplace(id, std::move(binding));
                 if (operation->kind == PluginOperationKind::kCompute) {
                     ++m_impl->computeInvocations;
                 }
@@ -734,14 +756,18 @@ void TaskCoordinator::InvokeChild(ExecutionInvocation invocation, JobTimePoint d
                     !root->tree.BindScope(call->scope)) {
                     throw std::runtime_error("无法绑定子任务目的地");
                 }
-                root->destinations.emplace(
-                    child.taskId,
-                    Impl::Root::Binding{
-                        call->target, invocation.request.requestId, operation.input,
-                        invocation.request.input.ByteSize(), invocation.maxResultBytes, deadline, call->scope, false,
-                        false, operation.kind == PluginOperationKind::kCompute, call
-                    }
-                );
+                Impl::Root::Binding binding{
+                    call->target,
+                    invocation.request.requestId,
+                    operation.input,
+                    invocation.request.input.ByteSize(),
+                    invocation.maxResultBytes,
+                    deadline
+                };
+                binding.scope = call->scope;
+                binding.computeCredit = operation.kind == PluginOperationKind::kCompute;
+                binding.call = call;
+                root->destinations.emplace(child.taskId, std::move(binding));
                 if (operation.kind == PluginOperationKind::kCompute) {
                     ++m_impl->computeInvocations;
                 }

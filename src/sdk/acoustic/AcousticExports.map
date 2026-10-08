@@ -1,4 +1,0 @@
-DCP_ACOUSTIC_3 {
-    global: _ZN3dcp8acoustic14AcousticClient*;
-    local: *;
-};

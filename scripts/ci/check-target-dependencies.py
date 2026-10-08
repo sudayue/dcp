@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # 迁移期旧应用不再拥有组件库；正式库统一按 Platform 分层检查。
 MASTER = {"dcp_master", "dcp_master_app"}
 WORKER = {"dcp_worker", "dcp_worker_app"}
-PLUGIN = {"dcp_acoustic_tl", "dcp_acoustic_tl_executor", "dcp_acoustic", "dcp_acoustic_execution", "dcp_model",
+PLUGIN = { "dcp_acoustic", "dcp_acoustic_execution", "dcp_model",
           *(f"dcp_plugin_{layer}" for layer in ("runtime", "rpc", "app"))}
 SDK = {"dcp_acoustic_sdk", "dcp_acoustic_sdk_internal"}
 GENERIC_PLUGIN = {"dcp_plugin_runtime", "dcp_plugin_rpc", "dcp_plugin_app"}
@@ -31,7 +31,7 @@ ACOUSTIC = PURE_ACOUSTIC | PREPARATION | {
     "dcp_acoustic_solver", "dcp_acoustic_codec", "dcp_acoustic_request_codec", "dcp_acoustic_result_codec"}
 ENVIRONMENT = {"dcp_environment", "dcp_environment_reader_test", "dcp_environment_fixture_tool"}
 HEADER_TARGETS = ACOUSTIC | ENVIRONMENT | SDK | {"dcp_acoustic_tl", "dcp_acoustic_tl_executor", "dcp_acoustic", "dcp_acoustic_execution"}
-REQUIRED = PLATFORM | PLUGIN | SDK | CORE_TESTS | ACOUSTIC | DATA | {"dcp_environment"}
+REQUIRED = PLATFORM | PLUGIN | CORE_TESTS | ACOUSTIC | DATA | {"dcp_environment"}
 NODE = re.compile(r'"([^"\n]+)"\s*\[\s*label\s*=\s*"((?:\\.|[^"\\])*)"')
 EDGE = re.compile(r'"([^"\n]+)"\s*->\s*"([^"\n]+)"')
 
@@ -151,6 +151,10 @@ def forbidden(source, target):
 def check_graph(graph):
     """按生产目标身份检查；Standalone 和跨模块测试组合本身不受禁链约束。"""
     errors = [f"缺少必需生产目标：{name}" for name in sorted(REQUIRED - graph.keys())]
+    legacy = {"dcp_acoustic_tl", "dcp_acoustic_tl_executor", "dcp_execution_rpc_codec",
+              "dcp_acoustic_sdk", "dcp_acoustic_sdk_internal", "dcp_master", "dcp_worker", "dcp_standalone"}
+    errors.extend(f"正式构建包含已移除目标：{name}" for name in sorted(graph)
+                  if name in legacy or re.fullmatch(r"dcp_protocol_.*_v3", name))
     for source in sorted((MASTER | WORKER | PLATFORM | PLUGIN | SDK | CORE_TESTS | ACOUSTIC | ENVIRONMENT | DATA | {"dcp_acoustic_tl", "dcp_acoustic_tl_executor"}) & graph.keys()):
         pending = deque([(source, [source])])
         visited = {source}
@@ -271,7 +275,7 @@ def check_acoustic_headers(entries, build_dir, configured_targets=()):
             domain = "环境" if target in ENVIRONMENT else "声学"
             errors.append(f"{domain}实际编译依赖未包含源文件：{entry['file']}")
         errors.extend(acoustic_header_errors(target, headers))
-    required = ACOUSTIC | SDK | {"dcp_acoustic_tl", "dcp_acoustic_tl_executor", "dcp_environment"} | (ENVIRONMENT & set(configured_targets))
+    required = ACOUSTIC | {"dcp_acoustic", "dcp_acoustic_execution", "dcp_environment"} | (ENVIRONMENT & set(configured_targets))
     for target in sorted(required - recorded):
         domain = "环境" if target in ENVIRONMENT else "声学"
         errors.append(f"缺少{domain}实际编译记录：{target}")

@@ -3,15 +3,20 @@
 #include <gtest/gtest.h>
 
 #include "Protocol/Acoustic/SectionCodec.h"
+#include "acoustic/Contract/CalculationParameters.h"
 #include "acoustic/EnvironmentTestSupport.h"
 #include "acoustic/Preparation/AcousticEnvironmentPreparer.h"
 #include "acoustic/TlSolver.h"
-#include "dcp/acoustic/TlRequest.h"
 
 namespace {
 using namespace dcp::acoustic;
+struct PreparationCase
+{
+    CalculationParameters calculation;
+    EnvironmentOptions environment;
+};
 std::variant<PreparedSection, PreparationFailure> Prepare(
-    dcp::environment::EnvironmentReader& reader, const TlRequest& request, std::size_t index = 0
+    dcp::environment::EnvironmentReader& reader, const PreparationCase& request, std::size_t index = 0
 )
 {
     auto planned = PlanCalculation(request.calculation);
@@ -30,7 +35,7 @@ TEST(AcousticPreparationIntegrationTest, EncodesBothRolesFromOneOwnedMediumAndRe
 {
     dcp::test::AcousticEnvironmentFixture environment;
     dcp::environment::EnvironmentReader reader;
-    TlRequest request;
+    PreparationCase request;
     request.calculation.longitudeDeg = 150.0;
     request.calculation.latitudeDeg = 30.0;
     request.calculation.bearingsDeg = {90.0};

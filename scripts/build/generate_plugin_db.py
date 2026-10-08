@@ -35,7 +35,7 @@ def validate_baseline(connection, schema_path):
         raise RegistryError("13 个受审 Model 的名称和版本转录不一致")
     if connection.execute("SELECT count(*) FROM plugin_release WHERE package_digest IS NOT NULL").fetchone()[0]:
         raise RegistryError("源码基线不能伪造已绑定包摘要")
-    native = connection.execute("SELECT source,adapter FROM plugin WHERE plugin_id='dcp.acoustic_tl'").fetchone()
+    native = connection.execute("SELECT source,adapter FROM plugin WHERE plugin_id='dcp.acoustic'").fetchone()
     if native != ("builtin", ""):
         raise RegistryError("内置声场插件的静态身份缺失")
 

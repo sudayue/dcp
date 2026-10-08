@@ -59,6 +59,28 @@ class ComponentContractTest(unittest.TestCase):
         return {"plugin_id": "test.acoustic", "display_name": "声场测试", "source": "builtin", "adapter": "",
                 "version": "1.0", "package_digest": digest}
 
+    def test_upgrade_retires_legacy_assets_and_preserves_user_state(self):
+        old = self.package("acoustic_tl")
+        manifest = json.loads((old / "package.json").read_text())
+        for entry in manifest["files"]:
+            target = self.prefix / entry["path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(old / entry["path"], target)
+        manager.write_json(self.prefix / "manifests/acoustic_tl.json", manifest)
+        config = self.prefix / "conf/plugins/acoustic_tl/example.yaml"
+        config.write_text("用户旧配置")
+        user_data = self.prefix / "data/environment.nc"
+        user_data.parent.mkdir()
+        user_data.write_bytes(b"user-data")
+        result = subprocess.run([sys.executable, ROOT / "scripts/deploy/component_manager.py", "uninstall",
+                                 "acoustic_tl", "--prefix", self.prefix], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.prefix / "plugins/acoustic_tl/bin/algorithm").exists())
+        manager.install(self.package("acoustic"), self.prefix)
+        self.assertTrue((self.prefix / "plugins/acoustic/bin/algorithm").exists())
+        self.assertEqual(config.read_text(), "用户旧配置")
+        self.assertEqual(user_data.read_bytes(), b"user-data")
+
     def test_platform_service_renders_nondefault_prefix_with_spaces(self):
         package = self.package("platform")
         name = "systemd/dcp-platform.service"

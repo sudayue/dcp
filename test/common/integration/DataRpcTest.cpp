@@ -1,6 +1,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -12,6 +13,7 @@
 #include "Identity/Uuid.h"
 #include "common/Data/rpc/DataClient.h"
 #include "common/Data/rpc/DataRpc.h"
+#include "common/Protocol/ExecutionV4Codec.h"
 
 namespace dcp::data {
 namespace {
@@ -133,6 +135,51 @@ protected:
     std::atomic<int> m_resolutions{0};
     std::chrono::milliseconds m_resolverDelay{0};
 };
+class CompletionProbe final : public google::protobuf::Closure
+{
+public:
+    explicit CompletionProbe(std::function<void()> probe)
+        : m_probe(std::move(probe))
+    {
+    }
+    void Run() override { m_probe(); }
+
+private:
+    std::function<void()> m_probe;
+};
+TEST_F(DataRpcTest, ChunkCompletionRetainsTransferPermitAndStorageBorrow)
+{
+    auto payload = Publish(std::string(kInlineBytes + 1, 'a'));
+    const auto reference = *payload.Reference();
+    auto acquired = m_store->Acquire(reference, DataTimePoint::clock::now() + 2s);
+    ASSERT_TRUE(std::holds_alternative<std::string>(acquired));
+    const auto leaseId = std::get<std::string>(acquired);
+    DataProducerRpc rpc(*m_store, m_producerId, 1);
+    v4::DataChunkRequest request;
+    request.mutable_object()->set_protocol_version(4);
+    request.mutable_object()->set_expected_instance_id(m_producerId);
+    protocol::v4::WriteDataReference(reference, request.mutable_object()->mutable_reference());
+    request.set_lease_id(leaseId);
+    request.set_length(1);
+    v4::DataChunkResponse response;
+    bool completed = false;
+    CompletionProbe done([&] {
+        completed = true;
+        EXPECT_TRUE(response.succeeded());
+        EXPECT_EQ(rpc.Snapshot().serverTransfers, 1U);
+        v4::DataChunkResponse concurrent;
+        rpc.Read(nullptr, &request, &concurrent, nullptr);
+        EXPECT_FALSE(concurrent.succeeded());
+        EXPECT_TRUE(m_store->ReleaseSource(reference));
+        EXPECT_TRUE(m_store->Release(reference, leaseId));
+        EXPECT_GT(m_store->Snapshot().storage.usedBytes, 0U);
+    });
+    rpc.Read(nullptr, &request, &response, &done);
+    EXPECT_TRUE(completed);
+    EXPECT_EQ(rpc.Snapshot().serverTransfers, 0U);
+    EXPECT_EQ(m_store->Snapshot().storage.usedBytes, 0U);
+}
+
 TEST_F(DataRpcTest, LargePayloadUsesDirectChunksAndReleasesSourceAfterVerifiedOwnedRead)
 {
     const std::string bytes(2 * kChunkBytes + 9, '\0');

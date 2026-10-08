@@ -232,7 +232,7 @@ protected:
     {
         MasterSessionOptions options;
         options.masterAddress = m_master.Address();
-        options.platformEndpoint = "127.0.0.1:8720";
+        options.workerEndpoint = "127.0.0.1:8720";
         options.workerInstanceId = "11111111-1111-4111-8111-111111111111";
         options.maxConcurrency = 4;
         options.policy.heartbeatInterval = std::chrono::milliseconds(20);

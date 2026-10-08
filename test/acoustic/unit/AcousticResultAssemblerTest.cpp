@@ -8,17 +8,16 @@
 
 #include <gtest/gtest.h>
 
-#include "ResultAssembler.h"
-#include "SessionBudget.h"
 #include "acoustic/CalculationPlan.h"
+#include "acoustic/Contract/CalculationRequest.h"
+#include "acoustic/Contract/ResultAssembler.h"
 #include "acoustic/InputContract.h"
-#include "dcp/acoustic/TlRequest.h"
 
 namespace {
 using namespace dcp::acoustic;
-TlRequest Request()
+CalculationRequest Request()
 {
-    TlRequest request;
+    CalculationRequest request;
     request.calculation.frequencyHz = 500.0;
     request.calculation.longitudeDeg = 150.0;
     request.calculation.latitudeDeg = 30.0;
@@ -88,19 +87,7 @@ std::vector<std::optional<SectionResultMessage>> ReceiveSlots(
     return slots;
 }
 
-TEST(AcousticSdkCoreTest, BudgetReservesInputAndDecodeCopiesWithoutOverflow)
-{
-    const std::size_t physical = 8 * (1024 * 1024 + 1024 + 1024);
-    const auto oneResult = physical + 32768;
-    EXPECT_TRUE(CheckResultBudget(physical, 1, 5 * oneResult - 1));
-    EXPECT_FALSE(CheckResultBudget(physical, 1, 5 * oneResult));
-    EXPECT_TRUE(CheckResultBudget(physical, 2, 6 * oneResult - 1));
-    EXPECT_FALSE(CheckResultBudget(physical, 2, 6 * oneResult));
-    EXPECT_TRUE(CheckResultBudget(std::numeric_limits<std::size_t>::max(), 1, oneResult));
-    EXPECT_TRUE(CheckResultBudget(physical, std::numeric_limits<std::size_t>::max(), oneResult));
-    EXPECT_EQ(kInputBufferCopies, 6U);
-}
-TEST(AcousticSdkCoreTest, OutOfOrderPairingPreservesRepeatedBearingsAndOriginalDbAverage)
+TEST(AcousticResultAssemblerTest, OutOfOrderPairingPreservesRepeatedBearingsAndOriginalDbAverage)
 {
     std::vector<SectionResultMessage> results;
     for (std::size_t section = 0; section < 3; ++section) {
@@ -122,7 +109,7 @@ TEST(AcousticSdkCoreTest, OutOfOrderPairingPreservesRepeatedBearingsAndOriginalD
     EXPECT_EQ(result.sections[2].displayMinTlDb, 17.5);
     EXPECT_EQ(result.sections[2].sourceDepthsM, (std::vector<double>{100.0, 150.0}));
 }
-TEST(AcousticSdkCoreTest, AssemblerKeepsWarningsAndRejectsDifferentPairCorrections)
+TEST(AcousticResultAssemblerTest, AssemblerKeepsWarningsAndRejectsDifferentPairCorrections)
 {
     auto transmit = Result(0, SourceRole::kTransmit, 10.0);
     transmit.output.preparation.warnings = {"声速尾部已填补"};
@@ -140,7 +127,7 @@ TEST(AcousticSdkCoreTest, AssemblerKeepsWarningsAndRejectsDifferentPairCorrectio
         Plan(CalculationMode::kAct, 1)
     )));
 }
-TEST(AcousticSdkCoreTest, AssemblerRejectsMissingSlotsAndPairCoordinates)
+TEST(AcousticResultAssemblerTest, AssemblerRejectsMissingSlotsAndPairCoordinates)
 {
     const auto plan = Plan(CalculationMode::kMix, 1);
     auto slots = ReceiveSlots({Result(0, SourceRole::kTransmit, 10.0)}, plan);
@@ -155,7 +142,7 @@ TEST(AcousticSdkCoreTest, AssemblerRejectsMissingSlotsAndPairCoordinates)
     EXPECT_TRUE(std::holds_alternative<CalculationError>(AssembleResults("calculation", {}, std::move(slots), plan)));
 }
 
-TEST(AcousticSdkCoreTest, SingleAssemblyMovesAcceptedPayloadWithoutAnotherArray)
+TEST(AcousticResultAssemblerTest, SingleAssemblyMovesAcceptedPayloadWithoutAnotherArray)
 {
     const auto plan = Plan(CalculationMode::kSingle, 1);
     auto slots = ReceiveSlots({Result(0, SourceRole::kSingle, 10.0)}, plan);
@@ -170,7 +157,7 @@ TEST(AcousticSdkCoreTest, SingleAssemblyMovesAcceptedPayloadWithoutAnotherArray)
     EXPECT_EQ(std::get<TlResult>(output).sections.front().tlDb.data(), payload);
 }
 
-TEST(AcousticSdkCoreTest, RejectsTamperedIdentitySourceParametersAxesAndPreparation)
+TEST(AcousticResultAssemblerTest, RejectsTamperedIdentitySourceParametersAxesAndPreparation)
 {
     auto reference = Result(0, SourceRole::kSingle, 10.0);
     reference.output.preparation.provenance = {{"dataset", "sound_speed", "digest", 0, false}};

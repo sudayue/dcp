@@ -1,7 +1,7 @@
 # DCP 参考手册
 
 适用于当前源码；版本以 VERSION 为准。架构见 [architecture.md](architecture.md)，
-SDK 使用见 [acoustic-sdk.md](acoustic-sdk.md)，验证结论见 [verification.md](verification.md)。
+完整计算使用包内 examples/acoustic/Request.json 和公开 protobuf，验证结论见 [verification.md](verification.md)。
 
 ## 1. 构建与检查
 
@@ -18,7 +18,7 @@ git diff --check
 ```
 
 C++17、CMake 3.16+、Ninja、Conan 2；格式与静态分析为 LLVM 18。
-平台程序为 `build/<mode>/src/platform/dcp_platform`；插件与 Probe 在 `build/<mode>/bin/`：dcp_acoustic_tl、dcp_model、dcp_plugin_probe。
+平台程序为 `build/<mode>/src/platform/dcp_platform`；插件与 Probe 在 `build/<mode>/bin/`：dcp_acoustic、dcp_model、dcp_plugin_probe。
 默认构建不编译测试；run_tests 按选中的 CTest 标签增量构建对应消费者。
 模块 suite 为 common/master/worker/plugin/standalone/platform/acoustic/environment/scripts，层级为 unit/integration/system。
 多 suite 取并集，再与 regex 取交集；未知选择和空命中报错，不算通过。
@@ -37,9 +37,9 @@ build/debug/src/platform/dcp_platform --config=config/platform.yaml
 本地节点派发直接调用 TaskService；control 提供 HTTP 和节点管理；execution 通过
 `platform.control_endpoint` 登记，提供插件登记和执行。`platform.rpc_endpoint` 是固定
 节点地址，必须可被控制节点及本机插件访问。execution 的控制地址不能指向自身。
-当前具体插件仍使用 `worker_endpoint` 配置连接该 RPC 地址，配置字段和安装包的最终切换待完成。
+具体插件使用 `platform_endpoint` 配置连接该 RPC 地址，旧 worker_endpoint 配置拒绝。
 当前 HTTP 路径为 `/api/dcp/v3/`，旧 v2 路由返回 404。v4 Compute/Workflow 已接入正式宿主；
-VERSION 仍为 3.0.0，完整 4.0 发布、声学迁移和最终安装组件切换尚未完成。
+VERSION 为 4.0.0；正式组件为 platform/acoustic/model，完整声学计算由 dcp_acoustic 承担。
 
 ```text
 HTTP v3 -> Platform(control) -> RPC v4 Platform(execution) -> RPC v4 Plugin Process
@@ -49,9 +49,8 @@ combined = 同进程控制与执行组件，本地 TaskService 直接派发
 ```text
 src/platform/  通用服务、执行合同、PluginHostApp 与 Runtime
 src/modules/   environment、acoustic 的业务实现
-src/plugins/   Builtin/acoustic_tl、External/Model 的具体进程
-src/sdk/       acoustic 的客户端与 Job 协调实现
-include/dcp/   对外 SDK 头
+src/plugins/   Builtin/acoustic、External/Model 的具体进程
+src/modules/acoustic/Contract/   业务纯值和结果合成
 ```
 
 `PluginHostApp` 在具体进程内组合 Runtime、监听和登记；它不创建其他插件进程。
@@ -124,16 +123,16 @@ platform:
 控制最终结果使用独立的 `platform.results` 存储和下载租约，不与临时数据预算合并。
 
 ```yaml
-instance_name: acoustic_tl_node01
+instance_name: acoustic_node01
 plugin_db: db/plugin.db
 listen_endpoint: 127.0.0.1:8730
 advertise_endpoint: 127.0.0.1:8730
-worker_endpoint: 127.0.0.1:8720
+platform_endpoint: 127.0.0.1:8720
 solver_threads: 1
 rpc_threads: 4
 execution_timeout_ms: 120000
 shutdown_timeout_ms: 5000
-log_file: logs/plugins/acoustic_tl_node01.log
+log_file: logs/plugins/acoustic_node01.log
 ```
 
 Model 实例以 `model_dir: models/<导入目录>` 替换声学专用 solver_threads。
@@ -253,7 +252,7 @@ used_bytes 包含未完成输出预留以及下载持有的逻辑过期文件；
 
 | 字段 | 职责 |
 |---|---|
-| plugin_id | 稳定实现标识，内置 TL 为 dcp.acoustic_tl |
+| plugin_id | 稳定实现标识，内置 TL 为 dcp.acoustic |
 | version/package_digest | 精确发布，摘要为 SHA-256，同版本不同内容拒绝登记 |
 | operation/schema | 操作及输入输出业务协议；TL 为 acoustic.tl.section |
 | source/adapter | builtin/external 来源与外部 ABI 适配信息 |
@@ -280,18 +279,22 @@ Worker 内存 PluginDirectory 是活实例/租约权威，Master 根据活 Worke
 投影损坏或停止写入不改变调度。WorkerService 后台合并变化并单事务对账，失败重试；/api/dcp/v3/metrics 的 worker_projection.available 表示连接最近写入状态，converged 表示当前权威变化已成功投影，两者不能互相替代。旧 schema 5 静态库只能用显式映射工具迁移，
 生产库不会因为启动或安装而被自动整体替换。
 
-## 6. 声场 SDK
+## 6. 完整声学 HTTP 接口
 
-使用 `find_package(DcpAcoustic 3 REQUIRED)`，安装 libdcp_acoustic.so.3 和 DCP_ACOUSTIC_3。
-请求使用互斥源 variant，不保留旧接口；HTTP v3 与声学 protobuf v1 保持。仅导出 C++17 `dcp::acoustic`；SDK 在调用方进程读取环境与汇总，所有 TL 求解通过 DCP。
-公开头不含 protobuf、Eigen、NetCDF 或 brpc。详细请求、返回、并发、错误和预算见 [SDK 手册](acoustic-sdk.md)。
-内部 modules/environment 与 modules/acoustic 可以由明确消费者链接，首期没有独立环境或求解 SDK 安装承诺。
+公开操作为 `dcp.acoustic/calculate`（Workflow/Public），输入 `acoustic.calculation.request` v1 JSON，
+输出 `acoustic.calculation.result` v1 protobuf。客户端不链接声学 SDK。
+`solve_section` 为 Compute/Internal，仅供任务树子调用，继续使用 acoustic.section.task/result v1。
+实例可以通过 enabled_operations 启用操作子集；只启用 solve_section 无需环境数据配置。
+完整实例的 datasets 声明 dataset_id、layout 和 path；请求只提交数据集ID/timeIndex，不能传服务器路径。
+示例见 examples/acoustic/Request.json；包内 share/dcp/protocol 包含生成消费者所需的两个proto。
+提交沿用第4节九项HTTP输入合同，轮询status_url获得有界最新进度，成功后下载result_url。
+Complete仅由最终结果原子发布成功产生；重复取消保持幂等，已成功/失败结果不被取消改写。
 
 内部内存求解入口为 `TlSolver::Solve(SectionInput, SolverControl)`，返回
 `std::variant<SectionField, SolverFailure>`。推荐移动输入；返回值拥有全部实际轴与深度主序 TL。
 控制默认 1 线程/256 MiB，最大 8 线程；shouldStop 必须线程安全，所有线程在返回前回收。
 `kInvalidInput` / `kInputCapacityExceeded` 映射插件 InvalidArgument；
-`kWorkCapacityExceeded` / `kNumericalError` 映射 ExecutionFailed；`kCanceled` 按外围期限映射 Timeout/Unavailable。
+`kWorkCapacityExceeded` / `kNumericalError` 映射 ExecutionFailed；`kCanceled` 按外围期限映射 Timeout/Cancelled。
 `std::bad_alloc` 仍由插件运行时异常边界处理。
 
 `dcp_acoustic_contract` 为纯数值值类型及共享输入规则，`dcp_acoustic_solver` 为私有引擎实现，
@@ -304,13 +307,12 @@ v1 protobuf 的字段编号、含义、operation 和 schema 均保持不变。
 
 ```bash
 ./scripts/build/package.sh platform release
-./scripts/build/package.sh plugin acoustic_tl release
+./scripts/build/package.sh plugin acoustic release
 ./scripts/build/package.sh plugin model release
-./scripts/build/package.sh sdk acoustic release
 ```
 
-产物位于 build/dist，形如 `dcp-plugin-acoustic-tl-3.0.0-linux-x86_64-release.tar.gz`，
-其他前缀为 dcp-platform/dcp-plugin-model/dcp-acoustic-sdk。
+产物位于 build/dist，形如 `dcp-plugin-acoustic-4.0.0-linux-x86_64-release.tar.gz`，
+其他前缀为 dcp-platform/dcp-plugin-model。
 包记录目标架构、C++ ABI、最低 glibc/GLIBCXX/CXXABI、文件摘要及相对链接；不携带用户环境数据。
 运行依赖闭包放在组件私有 lib 中，相对 RPATH 不要求配置全局 LD_LIBRARY_PATH。
 目标平台以 CMAKE_SYSTEM_PROCESSOR 为准；目前实际验收环境为 Linux x86_64/GCC 15.2。
@@ -320,12 +322,12 @@ v1 protobuf 的字段编号、含义、operation 和 schema 均保持不变。
 ```bash
 ./install.sh --prefix /opt/dcp
 /opt/dcp/bin/dcpctl start platform
-# 先复制 example.yaml 为 acoustic_tl_node01.yaml，核对名称和端点
-/opt/dcp/bin/dcpctl plugin verify acoustic_tl_node01
-/opt/dcp/bin/dcpctl start plugin acoustic_tl_node01
-/opt/dcp/bin/dcpctl status plugin acoustic_tl_node01 --format=json
-/opt/dcp/bin/dcpctl stop plugin acoustic_tl_node01
-/opt/dcp/uninstall.sh acoustic_tl
+# 先复制 example.yaml 为 acoustic_node01.yaml，核对名称和端点
+/opt/dcp/bin/dcpctl plugin verify acoustic_node01
+/opt/dcp/bin/dcpctl start plugin acoustic_node01
+/opt/dcp/bin/dcpctl status plugin acoustic_node01 --format=json
+/opt/dcp/bin/dcpctl stop plugin acoustic_node01
+/opt/dcp/uninstall.sh acoustic
 ```
 
 组件升级/卸载前停掉拥有该组件程序的本地进程；无关组件可以继续运行。
@@ -364,7 +366,7 @@ manual dcpctl 不提供自动监督或自动重启；需要监督时由进程管
 
 长声明、定义和调用采用 LLVM 18 BlockIndent，4 空格续行，长参数列表右括号独占一行。单次计算、文件读取、执行或安装事务的状态由所属模块内部对象集中维护；纯数值转换保留函数，避免为流程步骤新增接口层。
 
-关键 SDK 行为测试使用自清理的小型 NetCDF 夹具，全球数据测试用于专项对照。Debug CI 在构建和测试后运行全量 tidy，确保生成头和编译数据库已就绪。验证结果及性能候选取舍见 [代码实现整改记录](code-remediation-plan.md)。
+完整声学行为测试使用自清理的小型 NetCDF 夹具，全球数据测试用于专项对照。Debug CI 在构建和测试后运行全量 tidy，确保生成头和编译数据库已就绪。验证结果及性能候选取舍见 [代码实现整改记录](code-remediation-plan.md)。
 
 ## 声场安装消费验收
 
@@ -382,7 +384,7 @@ environment 通过 sound_speed/bathymetry 的 dataset_id/time_index 选择服务
 
 显式真实数据验收添加 `--data-dir data`，要求 `sp_1.nc` 和 `GEBCO_2026.nc` 存在且非空，缺失即失败。
 脚本仅使用自有临时数据库与目录；正常退出核对全部子进程，失败时保留日志路径。
-SDK 窗口/ACT 真实数据专项是 `AcousticTlEndToEndTest.DISABLED_ReportsSdkWindowWithRealEnvironment`，需显式启用。
+完整计算的三拓扑HTTP测试和安装包消费者覆盖窗口、ACT/MIX、真实实例回执和DataRef。
 完整命令和实际覆盖结果见 [验证记录](verification.md)。
 
 ## 构建依赖准备

@@ -48,44 +48,7 @@ macro(dcp_compile_proto _name _proto_file)
     )
 endmacro()
 
-# ========== V3 Proto：统一描述与有长度的业务字节 ==========
-
-dcp_compile_proto(common_v3 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/common_v3.proto")
-dcp_compile_proto(execution_v3 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/execution_v3.proto"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/common_v3.proto")
-dcp_compile_proto(master_control_v3 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/MasterWorker/master_control_v3.proto"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/common_v3.proto")
-dcp_compile_proto(worker_execution_v3 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/MasterWorker/worker_execution_v3.proto"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/execution_v3.proto")
-dcp_compile_proto(plugin_registration_v3 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/WorkerPlugin/plugin_registration_v3.proto"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/common_v3.proto")
-dcp_compile_proto(plugin_runtime_v3 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/WorkerPlugin/plugin_runtime_v3.proto"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/common_v3.proto"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/execution_v3.proto")
-
-set(DCP_GENERATED_V3_PROTO_SOURCES
-    ${DCP_common_v3_PROTO_SRCS} ${DCP_execution_v3_PROTO_SRCS} ${DCP_master_control_v3_PROTO_SRCS}
-    ${DCP_worker_execution_v3_PROTO_SRCS} ${DCP_plugin_registration_v3_PROTO_SRCS}
-    ${DCP_plugin_runtime_v3_PROTO_SRCS})
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    set_source_files_properties(${DCP_GENERATED_V3_PROTO_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wno-error")
-endif()
-add_library(dcp_protocol_common_v3 STATIC ${DCP_common_v3_PROTO_SRCS} ${DCP_execution_v3_PROTO_SRCS})
-target_include_directories(dcp_protocol_common_v3 PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(dcp_protocol_common_v3 PUBLIC protobuf::libprotobuf)
-add_library(dcp_protocol_master_v3 STATIC ${DCP_master_control_v3_PROTO_SRCS})
-target_include_directories(dcp_protocol_master_v3 PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(dcp_protocol_master_v3 PUBLIC dcp_protocol_common_v3)
-add_library(dcp_protocol_worker_v3 STATIC ${DCP_worker_execution_v3_PROTO_SRCS} ${DCP_plugin_registration_v3_PROTO_SRCS})
-target_include_directories(dcp_protocol_worker_v3 PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(dcp_protocol_worker_v3 PUBLIC dcp_protocol_common_v3)
-add_library(dcp_protocol_plugin_v3 STATIC ${DCP_plugin_runtime_v3_PROTO_SRCS})
-target_include_directories(dcp_protocol_plugin_v3 PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(dcp_protocol_plugin_v3 PUBLIC dcp_protocol_common_v3)
-set_target_properties(dcp_protocol_common_v3 dcp_protocol_master_v3 dcp_protocol_worker_v3 dcp_protocol_plugin_v3
-    PROPERTIES CXX_CLANG_TIDY "")
-
-# v4 迁移合同独立生成、验证；生产适配器切换前不混用 v3 与 v4 字段。
+# 正式平台协议仅生成 v4。
 dcp_compile_proto(common_v4 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/common_v4.proto")
 dcp_compile_proto(execution_v4 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/execution_v4.proto"
     "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/common_v4.proto")
@@ -113,7 +76,7 @@ add_library(dcp_data_rpc STATIC Data/rpc/DataRpc.cpp Data/rpc/DataClient.cpp)
 target_link_libraries(dcp_data_rpc PUBLIC dcp_data_runtime dcp_protocol_data_v4
     PRIVATE dcp_execution_v4_codec dcp::brpc dcp::identity dcp::net dcp::log)
 
-# 生产节点与插件只注册 v4 服务；v3 codec 暂作为迁移对照消费者保留。
+# 生产节点与插件使用同一 v4 执行消息。
 dcp_compile_proto(node_control_v4 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Node/node_control_v4.proto"
     "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Common/common_v4.proto")
 dcp_compile_proto(node_execution_v4 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Node/node_execution_v4.proto"
@@ -150,13 +113,6 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         ${DCP_plugin_registration_v4_PROTO_SRCS} ${DCP_plugin_runtime_v4_PROTO_SRCS}
         PROPERTIES COMPILE_OPTIONS "-Wno-error")
 endif()
-
-add_library(dcp_execution_rpc_codec STATIC Protocol/ExecutionV3Codec.cpp)
-add_library(dcp::execution_rpc_codec ALIAS dcp_execution_rpc_codec)
-target_include_directories(dcp_execution_rpc_codec PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(dcp_execution_rpc_codec
-    PUBLIC dcp::execution_contract dcp_protocol_common_v3
-    PRIVATE dcp::identity)
 
 # 声场业务消息在公共协议入口生成，平台转发目标不链接此业务目标。
 dcp_compile_proto(acoustic_section_v1 "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Acoustic/acoustic_section_v1.proto")
@@ -211,7 +167,7 @@ add_library(dcp::identity ALIAS dcp_identity)
 target_include_directories(dcp_identity PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(dcp_identity PRIVATE stduuid::stduuid)
 
-# 运维只读工具通过同一 v3 Probe 获取真实实例和运行计数。
+# 运维只读工具通过同一 v4 Probe 获取真实实例和运行计数。
 add_executable(dcp_plugin_probe Protocol/PluginProbeMain.cpp)
 target_link_libraries(dcp_plugin_probe PRIVATE dcp_execution_v4_codec dcp_protocol_plugin_v4
     dcp::brpc dcp::net dcp::identity nlohmann_json::nlohmann_json)

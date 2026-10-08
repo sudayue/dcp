@@ -505,7 +505,8 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                 if (result) {
                     results.push_back(std::move(*result));
                 } else {
-                    results.push_back(ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "前序子调用失败，未派发"));
+                    results.push_back(ExecutionOutcome::Failed(ExecutionCode::kNotDispatched, "前序子调用失败，未派发")
+                    );
                 }
             }
             return results;

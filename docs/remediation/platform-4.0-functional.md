@@ -507,3 +507,29 @@ Docker/Compose 改用 acoustic 组件并提供只读数据集挂载；systemd �
 三个包在本次运行前重新生成；首轮缺测试动态库，构建 dcp_test_algo 后发现旧测试SQL列被误改，
 恢复 worker_endpoint 列后完整通过。重用包仅为该次诊断，最终验收仍须重打当前快照的Release包。
 配置单测1/1、管理脚本5/5、部署入口9/9通过。⑦-C旧入口退出与⑧最终统一验收仍未完成。
+
+
+### ⑦-C：旧入口退出及消费者转换（2026-10-08）
+
+旧客户端声学SDK、公开SDK头、acoustic_tl进程/配置、平台v3 Proto及codec正式删除。
+保留业务纯值、算法、科学参考和必要运行依赖；原结果合成、断面执行、准备和协议回归
+已转换到Contract、AcousticSectionExecutor与v4消费者。依赖守卫明确禁止旧正式目标。
+历史组件只允许按已安装manifest卸载，安装入口仍仅接收三个新组件；回归确认旧包卸载
+保留用户配置和数据。部署脚本不再使用旧声学程序名。
+
+转换后的三个测试目标3/3通过；安装事务23/23、依赖守卫测试24/24通过。
+正式Debug/Release重新配置各100个CTest；最终全量与安装验证仍在⑧执行，未提前关闭M3。
+
+### ⑧审查修复与验证边界（进行中）
+
+基线2222dcdf的Standards/Spec双轴只读审查各发现2项，已修复并复审关闭：
+CancelChild在控制端同一锁内封口整个子树，保留根/兄弟及真实执行信用；惰性窗口内
+尚未派发项返回kNotDispatched；DataRpc完成闭包返回前保持传输额度与存储借用；
+Binding使用具名赋值表达独立生命周期。新增三个行为回归先复现失败，再3/3通过，
+日志build/verification/stage8-review-red.log与stage8-review-green.log（0.76秒）。
+
+ASan/UBSan首轮23/23通过，覆盖真实RPC、取消/嵌套/DataRef三拓扑、下载及宿主尾部，
+审查修复后重跑同范围。TSan可观测范围4/4通过；低FD测试的多线程fork不受TSan支持，
+该用例仍由普通及ASan覆盖。Workflow/TaskCoordinator的bthread同步因依赖未插桩不可观察，
+原报告保留为未覆盖范围，不添加宽泛抑制。aarch64仍待实际仿真构建完成及ELF/依赖核验，
+下载超时不计通过，多机器与ARM实机不在本次覆盖内。

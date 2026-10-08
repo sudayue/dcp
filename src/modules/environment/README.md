@@ -1,6 +1,6 @@
 # environment — 环境数据
 
-DatasetLayout 和 SourceRecord 是环境模块内部类型；DatasetSelection 是 include/dcp/environment 中的共享纯值选择，不含 layout。DatasetSpec 建立路径、布局、变量和时间选择的有效值；EnvironmentReader 隐藏 NetCDF 句柄、
+DatasetLayout 和 SourceRecord 是环境模块内部类型；DatasetSelection 是 modules/environment/Contract 中的共享纯值选择，不含 layout。DatasetSpec 建立路径、布局、变量和时间选择的有效值；EnvironmentReader 隐藏 NetCDF 句柄、
 维度/属性、局部读取、文件身份和有界元数据缓存。SectionSampling 负责纯数值地理采样。
 
 四种显式布局为 GEBCO elevation、直接声速 sp_array、WOA t_an 和 s_an。

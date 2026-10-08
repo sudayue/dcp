@@ -115,6 +115,35 @@ dcp::plugin::OperationRef<int, int> IntegerOperation()
     return operation;
 }
 
+TEST(WorkflowRuntimeTest, InlineFailureKeepsPreparedUnsentItemNotDispatched)
+{
+    auto gate = std::make_shared<RuntimeActivity>(1);
+    const auto operation = IntegerOperation();
+    std::size_t issued = 0;
+    auto handler = std::make_unique<Workflow>([&](const ExecutionRequest&, const WorkflowContext& context) {
+        const auto summary = context.Call(
+            operation, std::vector<int>{1, 2}, [](int value) -> dcp::plugin::CallResult<int> { return value; },
+            [](std::size_t, dcp::plugin::CallResult<dcp::plugin::CompletedCall<int>>)
+                -> std::optional<dcp::plugin::CallFailure> { return std::nullopt; },
+            CallOptions{2, CallFailurePolicy::kStopPending}
+        );
+        EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallFailure>(summary.items[0]));
+        EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary.items[1]));
+        return ExecutionOutcome::Succeeded("完成");
+    });
+    WorkflowRuntime runtime(
+        std::move(handler),
+        [&](ExecutionInvocation, ExecutionDone done) {
+            ++issued;
+            done(ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "首项失败"));
+            return dcp::plugin::WorkflowCancellation{};
+        },
+        gate
+    );
+    EXPECT_TRUE(Submit(runtime, "inline-failure").get().IsSucceeded());
+    EXPECT_EQ(issued, 1U);
+}
+
 TEST(WorkflowRuntimeTest, LazyCallStopsPreparationAtFirstConsumptionFailure)
 {
     auto gate = std::make_shared<RuntimeActivity>(1);
@@ -574,7 +603,7 @@ TEST(WorkflowRuntimeTest, StopPendingDoesNotSubmitAfterInlineFailure)
             auto results = context.Call(std::move(children), CallOptions{4, CallFailurePolicy::kStopPending});
             EXPECT_EQ(results.size(), 5U);
             EXPECT_EQ(results[0].Code(), ExecutionCode::kExecutionFailed);
-            EXPECT_EQ(results[1].Code(), ExecutionCode::kUnavailable);
+            EXPECT_EQ(results[1].Code(), ExecutionCode::kNotDispatched);
             return ExecutionOutcome::Succeeded("stopped");
         }),
         [calls](ExecutionInvocation, ExecutionDone done) {
@@ -1172,8 +1201,8 @@ TEST(WorkflowRuntimeTest, TypedDecodeFailureStopsFollowingDispatch)
             const auto values =
                 context.Call(operation, std::vector<int>{1, 2, 3}, {1, CallFailurePolicy::kStopPending});
             EXPECT_EQ(std::get<dcp::plugin::CallFailure>(values[0]).code, ExecutionCode::kExecutionFailed);
-            EXPECT_EQ(std::get<dcp::plugin::CallFailure>(values[1]).code, ExecutionCode::kUnavailable);
-            EXPECT_EQ(std::get<dcp::plugin::CallFailure>(values[2]).code, ExecutionCode::kUnavailable);
+            EXPECT_EQ(std::get<dcp::plugin::CallFailure>(values[1]).code, ExecutionCode::kNotDispatched);
+            EXPECT_EQ(std::get<dcp::plugin::CallFailure>(values[2]).code, ExecutionCode::kNotDispatched);
             return ExecutionOutcome::Succeeded("checked");
         }),
         [&dispatched](ExecutionInvocation, ExecutionDone done) {

@@ -5,15 +5,16 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include "Protocol/Acoustic/CalculationJson.h"
 #include "Protocol/Acoustic/SectionCodec.h"
 #include "acoustic/MessageTestSupport.h"
-#include "plugins/Builtin/acoustic_tl/AcousticTlExecutor.h"
+#include "plugins/Builtin/acoustic/AcousticExecutor.h"
 
 namespace {
 using namespace dcp;
 using namespace dcp::acoustic;
 using execution_contract::ExecutionCode;
-TEST(AcousticTlExecutorTest, ComputesExactReferenceAndReturnsBinaryBusinessSchema)
+TEST(AcousticSectionExecutorTest, ComputesExactReferenceAndReturnsBinaryBusinessSchema)
 {
     std::ifstream stream(std::string(DCP_ACOUSTIC_FIXTURE_DIRECTORY) + "/Incoherent.json");
     ASSERT_TRUE(stream);
@@ -22,10 +23,10 @@ TEST(AcousticTlExecutorTest, ComputesExactReferenceAndReturnsBinaryBusinessSchem
     const auto task = test_support::TaskFromReference(reference.at("input"));
     const auto bytes = SectionCodec::EncodeTask(task.identity, task.preparation, task.input);
     ASSERT_TRUE(std::holds_alternative<std::string>(bytes));
-    plugin::AcousticTlExecutor executor;
+    plugin::AcousticSectionExecutor executor;
     plugin::ExecutionRequest request{
         "request.1",
-        std::string(kTlOperation),
+        std::string(kSolveSectionOperation),
         {std::string(kSectionTaskSchema), 1, execution_contract::PayloadEncoding::kProtobuf,
          std::get<std::string>(bytes)}
     };
@@ -43,21 +44,21 @@ TEST(AcousticTlExecutorTest, ComputesExactReferenceAndReturnsBinaryBusinessSchem
     EXPECT_EQ(executor.Execute(request, limited).Code(), ExecutionCode::kInvalidArgument);
     limited = {};
     limited.stopRequested = [] { return true; };
-    EXPECT_EQ(executor.Execute(request, limited).Code(), ExecutionCode::kUnavailable);
+    EXPECT_EQ(executor.Execute(request, limited).Code(), ExecutionCode::kCancelled);
     request.input.encoding = execution_contract::PayloadEncoding::kJson;
     EXPECT_EQ(executor.Execute(request, {}).Code(), ExecutionCode::kInvalidArgument);
 }
-TEST(AcousticTlExecutorTest, KeepsInvalidInputWorkCapacityAndDeadlineFailureMappings)
+TEST(AcousticSectionExecutorTest, KeepsInvalidInputWorkCapacityAndDeadlineFailureMappings)
 {
     std::ifstream stream(std::string(DCP_ACOUSTIC_FIXTURE_DIRECTORY) + "/Incoherent.json");
     const auto reference = nlohmann::json::parse(stream);
     auto task = test_support::TaskFromReference(reference.at("input"));
-    plugin::AcousticTlExecutor executor;
+    plugin::AcousticSectionExecutor executor;
     const auto execute = [&](const plugin::PluginExecutionContext& context) {
         const auto bytes = SectionCodec::EncodeTask(task.identity, task.preparation, task.input);
         plugin::ExecutionRequest request{
             "failure-case",
-            std::string(kTlOperation),
+            std::string(kSolveSectionOperation),
             {std::string(kSectionTaskSchema), 1, execution_contract::PayloadEncoding::kProtobuf,
              std::get<std::string>(bytes)}
         };
@@ -77,15 +78,15 @@ TEST(AcousticTlExecutorTest, KeepsInvalidInputWorkCapacityAndDeadlineFailureMapp
     deadline.stopRequested = [] { return true; };
     EXPECT_EQ(execute(deadline), ExecutionCode::kTimeout);
 }
-TEST(AcousticTlExecutorTest, DescribesBuiltinSourceWithSamePlatformExecutionContract)
+TEST(AcousticSectionExecutorTest, DescribesBuiltinSourceWithSamePlatformExecutionContract)
 {
-    const auto descriptor = plugin::AcousticTlDescriptor(std::string(64, 'a'));
+    const auto descriptor = plugin::AcousticDescriptor(std::string(64, 'a'));
     EXPECT_FALSE(ValidatePluginDescriptor(descriptor).has_value());
-    EXPECT_EQ(descriptor.pluginId, "dcp.acoustic_tl");
+    EXPECT_EQ(descriptor.pluginId, "dcp.acoustic");
     EXPECT_EQ(descriptor.source, PluginSource::kBuiltin);
     EXPECT_TRUE(descriptor.adapter.empty());
-    ASSERT_EQ(descriptor.operations.size(), 1U);
-    EXPECT_EQ(descriptor.operations[0].name, kTlOperation);
-    EXPECT_EQ(descriptor.operations[0].input.encoding, execution_contract::PayloadEncoding::kProtobuf);
+    ASSERT_EQ(descriptor.operations.size(), 2U);
+    EXPECT_EQ(descriptor.operations[1].name, kSolveSectionOperation);
+    EXPECT_EQ(descriptor.operations[1].input.encoding, execution_contract::PayloadEncoding::kProtobuf);
 }
 }  // namespace

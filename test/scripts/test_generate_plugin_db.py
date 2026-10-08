@@ -341,7 +341,7 @@ class PluginRegistryTest(unittest.TestCase):
             with self.assertRaises(sqlite3.IntegrityError):
                 connection.execute("INSERT INTO plugin_release VALUES('absent','1.0',NULL,NULL,NULL,1)")
             with self.assertRaises(sqlite3.IntegrityError):
-                connection.execute("INSERT INTO plugin_release VALUES('dcp.acoustic_tl','1.0',NULL,'孤立名称',NULL,1)")
+                connection.execute("INSERT INTO plugin_release VALUES('dcp.acoustic','1.0',NULL,'孤立名称',NULL,1)")
 
     def test_current_check_is_read_only_and_registration_does_not_enable_disabled_release(self):
         self.generate()

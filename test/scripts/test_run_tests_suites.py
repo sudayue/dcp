@@ -223,7 +223,8 @@ class SuiteContractTest(unittest.TestCase):
         self.assertNotIn(removed_install_path, plugin_cmake)
         self.assertNotIn("-Wno-error", worker_cmake)
         self.assertNotIn("-Wno-error", standalone_cmake)
-        self.assertIn("DCP_GENERATED_V3_PROTO_SOURCES", common_cmake)
+        self.assertIn("DCP_common_v4_PROTO_SRCS", common_cmake)
+        self.assertNotIn("dcp_protocol_common_v3", common_cmake)
         self.assertIn("-Wno-error", common_cmake)
         master_cmake = (self.source_dir / "src/platform/CMakeLists.txt").read_text(encoding="utf-8")
         # R10：北向 HTTP 切换为 cpp-httplib，master 不再有 protoc 生成目标与局部 -Wno-error 豁免

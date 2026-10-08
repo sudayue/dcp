@@ -6,9 +6,9 @@
 运维投影schema6，默认新受管路径data/platform_runtime_v6.db。旧数值身份、Host/IPlugin、RPC v2和重复执行入口已移除。
 `dcp_acoustic` 已通过普通 HTTP 客户端的完整 Single/ACT/MIX 计算，包含同实例 activity=1、
 同节点分离操作和 control+两个 execution 三拓扑。平台组件已收敛为 platform；
-声学新安装组件与旧 acoustic_tl/SDK 退出仍在交付阶段实施。
-M2通过后VERSION为4.0.0，新组件清单为platform/acoustic/model；旧构建与消费者转换仍在实施，
-新Debug三包已生成，最终安装链及Release/ARM/Sanitizer收口未完成。
+声学安装组件为 acoustic，旧 acoustic_tl 和客户端 SDK 已从正式构建与安装移除。
+M2通过后VERSION为4.0.0，组件清单为platform/acoustic/model。Debug安装包三拓扑完整链通过；
+最终Release/ARM/Sanitizer收口仍以当前验证记录为准。
 最终 Debug/Release、静态检查和内存检查的结论以 [verification.md](verification.md) 的本次记录为准。
 
 原单断面的 18 组 TL、6 组采样和 21 个观测修正值有独立原源码对照。
@@ -108,10 +108,8 @@ Workflow(context.Call) --本机 Task RPC--> Platform --本地/节点执行--> Co
 | src/plugins/External/Model | 外部包校验、库生命周期、业务 ABI 适配及 dcp_model 入口 |
 | src/modules/environment | NetCDF 局部读取、四类布局、坐标采样、元数据缓存和文件身份 |
 | src/modules/acoustic | 声学计划、准备、物理结果合同与合成、内存 TL 求解与私有引擎 |
-| src/plugins/Builtin/acoustic_tl | 内置 TL 执行器和独立 dcp_acoustic_tl 进程 |
-| src/plugins/Builtin/acoustic | 完整声学双操作和独立dcp_acoustic进程；三拓扑完整链已验证 |
-| src/sdk/acoustic | 阻塞 Calculate、任务窗口、HTTP Job 协调与汇总 |
-| include/dcp/acoustic | SDK 的公开 C++17 头；安装不暴露 Engine 或 protobuf |
+| src/plugins/Builtin/acoustic | 完整声学 Workflow 与内部断面 Compute，独立 dcp_acoustic 进程 |
+| src/modules/acoustic/Contract | 服务端业务纯值、计划与结果合成；客户端仅使用 HTTP 和公开 protobuf |
 
 ## 2. Master Job 与结果
 
@@ -193,7 +191,7 @@ RPC/Job 超时只结束等待，不能证明算法停止；实际执行槽、请
 外部 Model 支持 string_ref/cstr，包的元数据与 lib 内容参与摘要，加载器校验架构和 ABI。
 
 ModelPackage 的元数据由具体入口构造发布描述；执行器只保存输入/结果限制和库所有者。
-SDK 将经解码和接收校验的结果按计划槽位直接交给汇总器，汇总不再次归位或重复校验单结果，
+声学工作流将经解码和接收校验的结果按计划槽位直接交给汇总器，汇总不再次归位或重复校验单结果，
 只检查槽位完整性并调用声学业务合成，保持原断面顺序；双源配对检查和逐点 dB 平均由业务模块维护。
 
 ## 5. 数据与依赖边界
@@ -237,7 +235,7 @@ combined 直接登记本地节点，execution 向 control 登记；控制角色�
 一个 `dcp.acoustic` 发布包含完整双操作；实例可以只启用calculate、只启用solve_section或两者。
 服务器数据目录只由calculate读取，客户端通过dataset_id/time_index选择，不提交路径或变量。
 求解实例无需环境配置。客户端仅需要HTTP及新增计算protobuf v1，平台和通用宿主不链接声学实现。
-旧acoustic_tl与客户端SDK暂留作迁移期回归，⑦阶段转移消费者后删除，不属于新完整链的依赖。
+旧acoustic_tl与客户端SDK已删除；结果合成、断面执行和协议边界回归迁入当前业务合同及v4目标。
 
 一次计算冻结初始文件身份；每方位准备前后、接收结果和最终编码后复核，变化导致整体失败。
 准备前估算环境、原点扩列、双角色编码/窗口、原结果、合成、最终编码及分块传输峰值；
@@ -255,7 +253,7 @@ solve_section不接收服务器文件路径、不读NetCDF。断面Codec在proto
 Codec 负责帧、版本、必需字段、枚举、数组长度及安全转换，
 完整物理不变量在准备中通过 InputContract 建立一次，有效标量供所有角色构造预期合同；插件 Solve 在独立信任入口重新完整检查。
 旧核的精度转换、累积顺序、垂直阵、TL 后处理和显示阈值保留；真实最小值与显示阈值分别返回。
-实际轴由共享 InputContract 按端点与点数生成，求解引擎和 SDK 回执检查消费同一规则。
+实际轴由共享 InputContract 按端点与点数生成，求解引擎和声学工作流回执检查消费同一规则。
 单点取起点；原核 float 量化、自动步长和二维声速有效插值只在原请求上规范一次。
 
 EnvironmentReader 按显式布局读取 GEBCO、直接声速、WOA 温度/盐度，维度顺序可调整。
@@ -264,50 +262,44 @@ NetCDF 句柄通过 RAII 管理；底层 NetCDF 调用串行化，多个对象�
 文件设备号、inode、大小和纳秒修改/变化时间参与读取身份与缓存失效。
 尾部缺测、原点外推列、网格点数、默认传播箱体、阵列相干设置和观测修正归声学业务准备层。
 二维声速的有效 Quad 插值、实际轴、量化与自动步长归纯数值输入合同。
-合同成功值只含有效标量，Check 成功路径与 ApplyTo 不分配；求解器及 SDK 只复制一次参数并应用已算字段。
+合同成功值只含有效标量，Check 成功路径与 ApplyTo 不分配；求解器及声学工作流只复制一次参数并应用已算字段。
 环境模块内部持有四类 DatasetLayout 和 SourceRecord；共享 DatasetSelection 不含布局，不依赖声学类型。
 声学准备通过 MakeDatasetSpec 明确固定 DirectSoundSpeed/GEBCO，移动来源与数组，记录实际观测处理。
 Reader 的元数据、维度、单位与 WOA 时间均按 DatasetSpec.layout 选择，缓存身份仍包含 layout。
 
 声场身份与 SectionCodec 位于 common/Protocol/Acoustic；SectionResultMessage 组合 SectionIdentity 与声学 SectionOutput。
-PreparationRecord 是声学纯值，不依赖协议。FieldComposition 严格比较物理合同与来源，并消费有效结果合成 TlSection；SDK 保留身份、重复接收和槽位管理。
+PreparationRecord 是声学纯值，不依赖协议。FieldComposition 严格比较物理合同与来源，并消费有效结果合成 TlSection；声学工作流保留身份、重复接收和槽位管理。
 SectionInput 按值交付 Solve；SectionField 自有实际轴、TL、统计和有效参数。
 一次求解由不可复制、不可移动的私有 SectionSolve 拥有输入、有效参数、原核存储、声压、线程状态和结果。
 引擎只借用其稳定内部地址，全部工作线程结束后才返回；Engine 继续是原核私有适配，没有新增算法后端。
 单个 maxWorkBytes 的公式留在实际分配者，按 input capacity、参数阵元副本、Eigen 转换临时量与对齐预留、
 线程启动数据、线程及合并声压、阵列、TL/平滑/坐标、filtered 和实际 histogram 的同时存活量逐次检查。
 C++ 线程启动数据按实际调用元组与当前 libstdc++ 的实测上界预留，join 后释放；运行库升级须重验证。
-filtered 和 histogram 在各自分配前检查，保留统计顺序及桶数上限；不与 SDK 暂存、总结果或协议预算混用。
+filtered 和 histogram 在各自分配前检查，保留统计顺序及桶数上限；不与声学工作流暂存、总结果或协议预算混用。
 求解器允许在本次调用内创建并回收线程，停止检查不读取墙上时钟。全部线程加入后，bad_alloc 优先于并发取消或线程启动异常传播到 Runtime。
-SDK、合同、求解器和编解码分别构建，内部目标保持 PIC/隐藏符号，仅既有 SDK 对外安装。
+声学工作流、合同、求解器和编解码分别构建，内部目标保持 PIC/隐藏符号，通过具体插件交付。
 
 0..360 经度的数据在经度 0 处规范化到首列；原函数曾映射到 360 再夹到末列。
 这项接缝修正与六组原采样对照分开说明，不声明所有边界与旧错误行为等价。
 
-## 8. SDK 生命周期、容量与交付
+## 8. 完整声学生命周期、容量与交付
 
-`Calculate` 在调用线程阻塞；进度回调也在调用线程串行执行，返回后没有迟到用户回调。
-同一个对象并发或回调重入返回 Busy，不同对象可以并发。活动调用期间不得销毁对象或修改输入。
-结果拥有数组，与客户端和远端文件保留期解耦。
-一次调用只选择一次精确发布；未指定版本时必须只有一个兼容在线发布，不自动选最新。
+calculate 在插件 Workflow activity 内准备、编解码和消费；等待子执行时释放 activity，恢复后串行继续。
+集合窗口覆盖准备开始至消费结束，首错停止新准备与派发，请求取消在途项，不返回部分成功。
+业务执行返回与逻辑终态、RPC通知尾部独立；未知退出不归还执行信用。
+完整结果通过有界流式写入、校验和原子发布产生 Complete，最终下载租约由 JobResultStore 独立维护。
 
-总期限包含本地准备、网络、汇总和用户回调。同步文件 I/O 与用户回调不能强制中断。
-确定失败后停止新增派发，并在剩余期限内收敛已知在途；不确定接纳保留 requestId 和可能执行事实。
-不自动重新提交，不返回部分 TL 成功。排队已接纳任务和外部算法可能继续执行。
-Poll 只返回完整有效快照，由会话统一更新任务状态；成功后结果过期或下载失败保留 Succeeded，解析失败不留下半更新状态。
+默认窗口4，实例持有输入与单集合输入各64MiB；每份真实副本预留。准备前估算环境、角色输入、
+窗口/传输副本、原结果、合成和编码峰值，实际边界再复核。leaf32MiB、最终256MiB，
+临时数据每生产者1GiB、控制结果1GiB，最终保留1小时、下载并发16；已有下载不被到期截断。
+具体求解器工作预算仍独立限制，不包含线程栈、分配器元数据及整个进程RSS。
 
-默认窗口 4、单输入 16 MiB、待准备/编码输入 64 MiB、最终输出 256 MiB。
-准备只提供单角色物理结果字节估计；SDK 一次加入任务数加四份结果、每份 32 KiB 和六份输入预留。
-输入检查在准备完成后进行，不是准备分配前硬限制。插件默认每次求解工作预算 256 MiB。
-条数、字节、网格、射线、阵元与线程同时参与预算，多个独立极值不表示允许同时取最大。
-求解预算约束已列出的数值存储，不包括线程栈、分配器元数据及进程 RSS；SDK 的暂存、结果和协议额度各自独立。
-
-SDK 安装合同为 DcpAcoustic 3、libdcp_acoustic.so.3 与 DCP_ACOUSTIC_3；不兼容请求版本 2。HTTP v3 和声学 protobuf v1 不变。
-五类组件由 CMake install 定义：distributed、standalone、acoustic_tl、model、acoustic_sdk。
-具体插件保持不同程序名，共享运维入口按组件清单找到程序。
-安装以完整 prefix 为最终根，维护逐组件文件所有者；配置保留，更新模板写 `.new`。
-静态登记采用事务，不整体覆盖数据库。卸载仅处理本组件未修改的自有文件，保留用户数据、Model 包和配置。
-包记录目标架构、工具链、ABI、最低运行库版本与摘要，运行依赖采用相对 RPATH。
+三个正式程序为 dcp_platform、dcp_acoustic、dcp_model，安装组件为 platform/acoustic/model。
+客户端使用HTTP v3、JSON请求和完整计算protobuf v1，无客户端声学SDK。
+包记录目标架构、工具链、ABI、最低运行库版本、许可与摘要；运行依赖使用相对RPATH。
+安装维护逐组件文件所有者，更新配置写.new；静态身份schema6只增量事务登记。
+升级先停止并按历史清单卸载旧组件；保留配置、静态登记、外部Model包和用户数据。
+新安装不会重新发布旧程序或SDK；旧运维库保留，新投影使用platform_runtime_v6.db。
 
 ## 9. 验证与收尾
 
@@ -318,15 +310,15 @@ SDK 安装合同为 DcpAcoustic 3、libdcp_acoustic.so.3 与 DCP_ACOUSTIC_3；�
 
 ## 实现状态与资源归属补充
 
-- SDK 一次阻塞调用由实现内 CalculationSession 完整组织，AcousticClient 保留跨调用缓存和并发准入。
+- 声学一次完整计算由插件内 CalculationSession 拥有计划、冻结文件身份、准备缓存、结果槽位和真实回执。
 - Platform 的停止状态覆盖组件实际排空；同代 Stop 等待完成，后续 Start 才创建新一代。
 - 正常停止和失败启动共用第6节的组件排空路径，Close 的锁外组件借用结束后 Stop 才转移组件所有权。
 - JobService 接纳守卫持有 Pending 预留到队列接纳；私有 ResultWriter 队列直接拥有 outcome 与完成权，在拒绝和停止路径一次交付。
 - PluginRuntime 的私有 Run 执行对象统一显式时间点的期限判断。交付完成权与算法真实返回分开记录，同一 Runtime 锁维护状态，回调在锁外执行。实际执行与回调尾部结束后才归还槽位，动态库仍由执行器共享生命周期保活。
 - EnvironmentReader 私有会话统一文件及元数据借用；RayTrace 在原 Trace 模块集中单射线状态，不改变任务分配和数值归约顺序。
 
-平台 HTTP/RPC 字段、配置、Model ABI 和数据库 Schema 保持；SDK 的 3.0 接口与安装合同见第 7、8 节。
+HTTP v3和Model ABI保持；平台RPC为v4，配置使用platform_endpoint，静态身份与新运维投影均为schema6。
 
-声学选项支持矩阵由 InputContract 提供给 SDK、Codec 与求解器；阵列有效模式统一采用相干叠加。量化后的标量仍须满足有限值、角度次序和箱体覆盖；源深边界按 range=0 地形水深校验。非有限声压/强度属于 NumericalError，有限零值沿用 TL 显示下限。环境读会话仅在 NetCDF C API/元数据缓存访问时串行，地理采样和转换在锁外，重复栅格列复用本次输出。
+声学选项支持矩阵由 InputContract 提供给声学工作流、Codec 与求解器；阵列有效模式统一采用相干叠加。量化后的标量仍须满足有限值、角度次序和箱体覆盖；源深边界按 range=0 地形水深校验。非有限声压/强度属于 NumericalError，有限零值沿用 TL 显示下限。环境读会话仅在 NetCDF C API/元数据缓存访问时串行，地理采样和转换在锁外，重复栅格列复用本次输出。
 
 PluginRuntime 的 Monitor 仅推进期限与故障状态，两个通知线程在锁外交付期限/停止回调；算法结束与回调尾部结束在同一 Run 状态中共同决定槽位释放。通知队列复用已接纳请求节点，阻塞通知仍消耗其原运行/排队名额与输入字节。Worker 首次派发在目录中预留每实例在途计数并按运行容量分配，调用尾部释放；该计数不证明超时后的远端算法空闲。Worker 发布输入广告和执行 RPC 共用接收上限；通道缓存发布/命中复核实时目录令牌，旧实例不能复活缓存。

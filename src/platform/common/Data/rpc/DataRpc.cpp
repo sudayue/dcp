@@ -114,6 +114,21 @@ void DataProducerRpc::Read(
     google::protobuf::Closure* done
 )
 {
+    struct TransferPermit
+    {
+        DataProducerRpc& owner;
+        bool acquired = false;
+        ~TransferPermit()
+        {
+            if (acquired) {
+                std::lock_guard<std::mutex> lock(owner.m_mutex);
+                --owner.m_activeTransfers;
+            }
+        }
+    };
+    // 声明顺序保证done返回后才释放分块借用和传输额度，包括同步重入。
+    TransferPermit permit{*this};
+    std::shared_ptr<DataObjectLease> lease;
     brpc::ClosureGuard guard(done);
     response->set_protocol_version(4);
     const auto reference = request ? Object(request->object()) : std::nullopt;
@@ -122,15 +137,6 @@ void DataProducerRpc::Read(
         response->set_message("数据分块参数非法或超过1MiB");
         return;
     }
-    struct TransferPermit
-    {
-        DataProducerRpc& owner;
-        ~TransferPermit()
-        {
-            std::lock_guard<std::mutex> lock(owner.m_mutex);
-            --owner.m_activeTransfers;
-        }
-    };
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_activeTransfers >= m_maxTransfers) {
@@ -139,9 +145,9 @@ void DataProducerRpc::Read(
         }
         ++m_activeTransfers;
     }
-    TransferPermit permit{*this};
+    permit.acquired = true;
     try {
-        auto lease = m_store.Borrow(*reference, request->lease_id());
+        lease = m_store.Borrow(*reference, request->lease_id());
         if (!lease) {
             response->set_message("数据获取租约不存在或已过期");
             return;

@@ -73,8 +73,8 @@ dcp_add_gtest(dcp_common_plugin_descriptor_test
     LIBS dcp::execution_contract
 )
 
-dcp_add_gtest(dcp_common_execution_v3_codec_test
-    SOURCES unit/ExecutionV3CodecTest.cpp
+
+dcp_add_gtest(dcp_common_execution_wire_contract_test
+    SOURCES unit/ExecutionWireContractTest.cpp
     INCLUDES ${DCP_COMMON_TEST_INCLUDES}
-    LIBS dcp::execution_rpc_codec dcp_protocol_master_v3 dcp_protocol_worker_v3 dcp_protocol_plugin_v3
-)
+    LIBS dcp_execution_v4_codec dcp_protocol_node_v4 dcp_protocol_plugin_v4)

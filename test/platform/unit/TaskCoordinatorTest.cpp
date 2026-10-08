@@ -116,6 +116,57 @@ protected:
     std::vector<Issued> m_issued;
 };
 
+TEST_F(TaskCoordinatorTest, CancellingChildClosesDescendantsButPreservesRootAndSibling)
+{
+    auto cancelled = std::make_shared<std::vector<std::string>>();
+    m_tasks->ConfigureLifecycle([cancelled](
+                                    const WorkerDispatchTarget&, const execution_contract::TaskScope& scope,
+                                    execution_contract::ExecutionCode
+                                ) {
+        cancelled->push_back(scope.taskId);
+        return true;
+    });
+    StartRoot();
+    const auto root = IssuedScope(0);
+    std::vector<execution_contract::ExecutionCode> outcomes;
+    auto parent = Invocation("workflow");
+    const auto requestId = parent.request.requestId;
+    parent.callerScope = root;
+    m_tasks->InvokeChild(std::move(parent), JobTimePoint::clock::now() + 120s, [&](ChildOutcome result) {
+        outcomes.push_back(result.outcome.Code());
+    });
+    ASSERT_EQ(m_issued.size(), 2U);
+    const auto parentScope = IssuedScope(1);
+    auto leaf = Invocation("compute");
+    leaf.callerScope = parentScope;
+    m_tasks->InvokeChild(std::move(leaf), JobTimePoint::clock::now() + 120s, [&](ChildOutcome result) {
+        outcomes.push_back(result.outcome.Code());
+    });
+    ASSERT_EQ(m_issued.size(), 3U);
+    const auto leafScope = IssuedScope(2);
+    auto sibling = Invocation("workflow");
+    sibling.callerScope = root;
+    m_tasks->InvokeChild(std::move(sibling), JobTimePoint::clock::now() + 120s, [](ChildOutcome) {});
+    ASSERT_EQ(m_issued.size(), 4U);
+    EXPECT_TRUE(m_tasks->CancelChild(root, requestId));
+    EXPECT_EQ(cancelled->size(), 2U);
+    EXPECT_EQ(
+        outcomes, (std::vector<execution_contract::ExecutionCode>(2, execution_contract::ExecutionCode::kCancelled))
+    );
+    auto rootMetadata = m_issued[0].invocation;
+    auto siblingMetadata = m_issued[3].invocation;
+    auto parentMetadata = m_issued[1].invocation;
+    auto leafMetadata = m_issued[2].invocation;
+    EXPECT_FALSE(m_tasks->AuthorizeExecution(rootMetadata, 0));
+    EXPECT_FALSE(m_tasks->AuthorizeExecution(siblingMetadata, 0));
+    EXPECT_TRUE(m_tasks->AuthorizeExecution(parentMetadata, 0));
+    EXPECT_TRUE(m_tasks->AuthorizeExecution(leafMetadata, 0));
+    EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 1U);
+    EXPECT_TRUE(m_tasks->ReportExecutionExited(leafScope));
+    m_issued[2].done = {};
+    EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 0U);
+}
+
 TEST_F(TaskCoordinatorTest, OnlyExactRootScopeCanUpdateLatestProgressAndLateVersionsAreIgnored)
 {
     StartRoot();

@@ -337,7 +337,7 @@ def main():
     target.add_argument("--source", type=Path, action="append", required=True, help="可重复指定，所有组件在同一事务升级")
     target.add_argument("--prefix", type=Path, required=True, help="组件共用的最终安装目录，不自动添加 dcp")
     target = commands.add_parser("uninstall")
-    target.add_argument("component", choices=sorted(COMPONENTS))
+    target.add_argument("component", help="已安装清单中的组件名，允许卸载历史组件以完成升级")
     target.add_argument("--prefix", type=Path, required=True)
     args = parser.parse_args()
     try:
