@@ -650,3 +650,8 @@ build/verification/consolidation；原生声学三拓扑含同一新增失败用
 本轮full在Release编译遇到接口尚未配套的错误退出1，ASan节点重编译也退出1；两者均不算通过，
 日志final-full.log和asan-node-refresh-build.log保留。没有覆盖、回退或提交这批用户改动。
 最终验收必须选定稳定源码快照，不能把改动前/改动中的检查混作当前全量结论。
+
+独立验收快照ec1486b建立于build/consolidation-validation，未复制另一路未提交代码。
+新快照暴露构建闭包缺口：conan/CONAN_VERSION被/conan/*忽略，未入Git，正式构建无法读取。
+已把现有2.29.1版本声明显式纳入源码；不改变工具版本或依赖。新快照保留自身跟踪的离线脚本，
+只链接既有Conan缓存/Python环境及四份只读科学数据，运行输出和构建目录独立。

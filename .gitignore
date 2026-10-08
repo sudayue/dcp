@@ -78,6 +78,7 @@ docker-compose.yml
 /conan/*
 !/conan/profiles/
 !/conan/recipes/
+!/conan/CONAN_VERSION
 /conan_imports_manifest.txt
 /conaninfo.txt
 /conanbuild.sh
