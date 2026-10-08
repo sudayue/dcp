@@ -39,7 +39,7 @@ enum class RuntimeDbInitResult
 /**
  * @brief 本机运行状态投影数据库
  *
- * 单个 SQLite 连接由内部互斥量串行使用。Initialize 每次删除旧投影并以
+ * 单个 SQLite 连接由内部互斥量串行使用。Initialize仅重建已核验schema6标记的受管投影并以
  * ready=0 重建；调用方在全部核心服务启动后设置 ready=1，在开始停止时先
  * 设置 ready=0。写失败会将投影标记为不可用，但不会影响业务状态。
  */
@@ -54,7 +54,7 @@ public:
     RuntimeDb(const RuntimeDb&) = delete;
     RuntimeDb& operator=(const RuntimeDb&) = delete;
 
-    /** @brief 删除旧投影并以 ready=0 初始化数据库 */
+    /** @brief 核验受管标记后重建并以ready=0初始化；旧schema或非受管文件保持原样并降级投影。 */
     RuntimeDbInitResult Initialize(int ownerPid);
 
     /** @brief 更新进程就绪状态 */
@@ -70,7 +70,8 @@ public:
     bool IsAvailable() const;
 
 private:
-    bool WritePluginsLocked(const std::string& endpoint, const std::vector<PluginDescriptor>& descriptors);
+    bool WritePluginsLocked(const std::string& endpoint, const std::vector<PluginInstanceAdvertisement>& instances);
+    bool WriteOperationsLocked(const PluginInstanceAdvertisement& instance);
     bool CreateSchemaLocked();
     bool ExecuteLocked(const char* sql);
     bool BeginLocked();

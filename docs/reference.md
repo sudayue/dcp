@@ -272,7 +272,10 @@ cstr 输出必须可用 free 释放。外部模型可能没有协作停止检查
 包元数据及所有普通文件参与摘要；校验架构、动态库及声明符号后再登记和执行。
 通用 Model 接入不自动把其他 JSON 算法认作声场 protobuf；业务语义转换须独立实现并数值验收。
 
-静态 `db/plugin.db` 为 schema 6，只读身份解析；运行 `data/plugin_runtime.db` 为 schema 5 单向投影。
+静态 `db/plugin.db`为schema6，只读身份解析；运行 `data/platform_runtime_v6.db`为schema6单向投影。
+worker_runtime保存准确节点身份，plugin_runtime保存插件UUID/端点/名称、完整发布与启用子集，
+operation_runtime保存逐操作kind/visibility/schema和实际启用能力。旧库保持原样；仅带受管标记的
+schema6投影允许重建。显式路径指向旧库时投影降级，路由继续使用内存权威。
 Worker 内存 PluginDirectory 是活实例/租约权威，Master 根据活 Worker 报告选择精确发布。
 投影损坏或停止写入不改变调度。WorkerService 后台合并变化并单事务对账，失败重试；/api/dcp/v3/metrics 的 worker_projection.available 表示连接最近写入状态，converged 表示当前权威变化已成功投影，两者不能互相替代。旧 schema 5 静态库只能用显式映射工具迁移，
 生产库不会因为启动或安装而被自动整体替换。

@@ -1,10 +1,11 @@
 /**
  * @file RuntimeDb.cpp
- * @brief Master/Standalone 本机只写运维投影实现（C09.1-03 schema v3）
+ * @brief schema6节点、插件实例与操作能力单向投影，不参与路由
  */
 
 #include "RuntimeDb.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <filesystem>
 #include <limits>
@@ -26,7 +27,7 @@ namespace dcp {
 namespace {
 
 constexpr const char* kSchemaSql = R"(
-PRAGMA user_version = 5;
+PRAGMA user_version = 6;
 PRAGMA foreign_keys = ON;
 -- WAL 模式：本进程单写 + dcpctl 等外部工具只读，读写不再互斥，
 -- 避免外部慢查询阻塞写入触发 BUSY 永久降级
@@ -36,7 +37,8 @@ CREATE TABLE IF NOT EXISTS runtime_meta (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     owner_pid INTEGER NOT NULL CHECK (owner_pid > 0),
     mode TEXT NOT NULL CHECK (mode IN ('master', 'standalone', 'platform')),
-    ready INTEGER NOT NULL CHECK (ready IN (0, 1))
+    ready INTEGER NOT NULL CHECK (ready IN (0, 1)),
+    projection_kind TEXT NOT NULL DEFAULT 'dcp.platform.runtime.v6' CHECK (projection_kind='dcp.platform.runtime.v6')
 );
 
 CREATE TABLE IF NOT EXISTS worker_runtime (
@@ -51,17 +53,38 @@ CREATE TABLE IF NOT EXISTS plugin_runtime (
     plugin_id TEXT NOT NULL,
     version TEXT NOT NULL,
     package_digest TEXT NOT NULL,
-    profile_index INTEGER NOT NULL CHECK (profile_index >= 0),
+    plugin_instance_id TEXT NOT NULL,
+    plugin_endpoint TEXT NOT NULL,
+    instance_name TEXT NOT NULL,
     display_name TEXT NOT NULL,
     source TEXT NOT NULL CHECK (source IN ('builtin', 'external')),
     adapter TEXT NOT NULL,
     operations_json TEXT NOT NULL,
+    enabled_operations_json TEXT NOT NULL,
+    max_live_sessions INTEGER NOT NULL CHECK (max_live_sessions > 0),
     max_running INTEGER NOT NULL CHECK (max_running > 0),
     max_queued INTEGER NOT NULL CHECK (max_queued >= 0),
     max_queued_bytes INTEGER NOT NULL CHECK (max_queued_bytes >= 0),
     max_input_bytes INTEGER NOT NULL CHECK (max_input_bytes > 0),
     max_result_bytes INTEGER NOT NULL CHECK (max_result_bytes > 0),
-    PRIMARY KEY(worker_endpoint, profile_index)
+    PRIMARY KEY(worker_endpoint, plugin_instance_id),
+    UNIQUE(plugin_instance_id)
+);
+CREATE TABLE IF NOT EXISTS operation_runtime (
+    plugin_instance_id TEXT NOT NULL REFERENCES plugin_runtime(plugin_instance_id) ON DELETE CASCADE,
+    operation TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('Workflow','Compute')),
+    visibility TEXT NOT NULL CHECK(visibility IN ('Public','Internal')),
+    input_schema TEXT NOT NULL,
+    input_version INTEGER NOT NULL,
+    input_encoding TEXT NOT NULL,
+    output_schema TEXT NOT NULL,
+    output_version INTEGER NOT NULL,
+    output_encoding TEXT NOT NULL,
+    enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+    max_input_bytes INTEGER NOT NULL CHECK(max_input_bytes >= 0),
+    max_result_bytes INTEGER NOT NULL CHECK(max_result_bytes >= 0),
+    PRIMARY KEY(plugin_instance_id, operation)
 );
 )";
 
@@ -111,6 +134,32 @@ bool RemoveProjectionFile(const std::filesystem::path& path)
         return false;
     }
     return true;
+}
+
+bool CanReplaceProjection(const std::filesystem::path& path)
+{
+    std::error_code error;
+    if (!std::filesystem::exists(path, error)) {
+        return !error;
+    }
+    sqlite3* database = nullptr;
+    if (sqlite3_open_v2(path.c_str(), &database, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nullptr) != SQLITE_OK) {
+        if (database) {
+            sqlite3_close(database);
+        }
+        return false;
+    }
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> owned(database, &sqlite3_close);
+    auto version = Prepare(database, "PRAGMA user_version");
+    if (!version || sqlite3_step(version.get()) != SQLITE_ROW || sqlite3_column_int(version.get(), 0) != 6) {
+        return false;
+    }
+    auto marker = Prepare(database, "SELECT projection_kind FROM runtime_meta WHERE singleton=1");
+    if (!marker || sqlite3_step(marker.get()) != SQLITE_ROW) {
+        return false;
+    }
+    const auto* text = sqlite3_column_text(marker.get(), 0);
+    return text && std::string(reinterpret_cast<const char*>(text)) == "dcp.platform.runtime.v6";
 }
 
 }  // namespace
@@ -190,7 +239,11 @@ RuntimeDbInitResult RuntimeDb::Initialize(int ownerPid)
         m_ownerLock = std::move(ownerLock);
     }
 
-    // 取得锁后才允许删除旧投影；后续任何失败均保留锁直到显式 Close。
+    if (!CanReplaceProjection(m_options.dbPath)) {
+        WARNLOG("保留旧库或非受管库，不重建投影：%s；请配置新的platform_runtime_v6.db路径", m_options.dbPath.c_str());
+        return RuntimeDbInitResult::kProjectionUnavailable;
+    }
+    // 取得锁并确认schema6受管标记后才重建；旧库及非投影文件不删除。
     if (!RemoveProjectionFile(m_options.dbPath) || !RemoveProjectionFile(m_options.dbPath.string() + "-wal") ||
         !RemoveProjectionFile(m_options.dbPath.string() + "-shm")) {
         return RuntimeDbInitResult::kProjectionUnavailable;
@@ -246,12 +299,52 @@ bool RuntimeDb::SetReady(bool ready)
     return true;
 }
 
-bool RuntimeDb::WritePluginsLocked(const std::string& endpoint, const std::vector<PluginDescriptor>& descriptors)
+bool RuntimeDb::WriteOperationsLocked(const PluginInstanceAdvertisement& instance)
 {
-    constexpr const char* kInsertSql = "INSERT INTO plugin_runtime VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
-    std::int64_t index = 0;
-    for (const auto& descriptor : descriptors) {
+    constexpr const char* kInsert = "INSERT INTO operation_runtime VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)";
+    const auto& advertisement = instance.advertisement;
+    for (const auto& operation : advertisement.definition.operations) {
+        const auto enabled = std::find_if(
+            advertisement.enabledOperations.begin(), advertisement.enabledOperations.end(),
+            [&](const auto& capability) { return capability.operation == operation.name; }
+        );
+        const bool isEnabled = enabled != advertisement.enabledOperations.end();
+        auto insert = Prepare(m_db, kInsert);
+        const auto encoding = [](execution_contract::PayloadEncoding value) {
+            return value == execution_contract::PayloadEncoding::kJson ? std::string("json") : std::string("protobuf");
+        };
+        if (!insert || !BindText(insert.get(), 1, instance.instanceId) || !BindText(insert.get(), 2, operation.name) ||
+            !BindText(insert.get(), 3, operation.kind == PluginOperationKind::kWorkflow ? "Workflow" : "Compute") ||
+            !BindText(
+                insert.get(), 4, operation.visibility == PluginOperationVisibility::kPublic ? "Public" : "Internal"
+            ) ||
+            !BindText(insert.get(), 5, operation.input.id) ||
+            sqlite3_bind_int64(insert.get(), 6, operation.input.version) != SQLITE_OK ||
+            !BindText(insert.get(), 7, encoding(operation.input.encoding)) ||
+            !BindText(insert.get(), 8, operation.output.id) ||
+            sqlite3_bind_int64(insert.get(), 9, operation.output.version) != SQLITE_OK ||
+            !BindText(insert.get(), 10, encoding(operation.output.encoding)) ||
+            sqlite3_bind_int(insert.get(), 11, isEnabled ? 1 : 0) != SQLITE_OK ||
+            sqlite3_bind_int64(insert.get(), 12, static_cast<sqlite3_int64>(isEnabled ? enabled->maxInputBytes : 0)) !=
+                SQLITE_OK ||
+            sqlite3_bind_int64(insert.get(), 13, static_cast<sqlite3_int64>(isEnabled ? enabled->maxResultBytes : 0)) !=
+                SQLITE_OK ||
+            !StepDoneLocked(insert.get(), "写入操作能力")) {
+            return false;
+        }
+    }
+    return true;
+}
+bool RuntimeDb::WritePluginsLocked(
+    const std::string& endpoint, const std::vector<PluginInstanceAdvertisement>& instances
+)
+{
+    constexpr const char* kInsertSql = "INSERT INTO plugin_runtime VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+    for (const auto& instance : instances) {
+        const auto& advertisement = instance.advertisement;
+        const auto& descriptor = advertisement.definition;
         nlohmann::json operations = nlohmann::json::array();
+        nlohmann::json enabled = nlohmann::json::array();
         const auto schema = [](const PayloadSchema& value) {
             return nlohmann::json{
                 {"id", value.id},
@@ -261,31 +354,44 @@ bool RuntimeDb::WritePluginsLocked(const std::string& endpoint, const std::vecto
         };
         for (const auto& operation : descriptor.operations) {
             operations.push_back(
-                {{"name", operation.name}, {"input", schema(operation.input)}, {"output", schema(operation.output)}}
+                {{"name", operation.name},
+                 {"input", schema(operation.input)},
+                 {"output", schema(operation.output)},
+                 {"kind", operation.kind == PluginOperationKind::kWorkflow ? "Workflow" : "Compute"},
+                 {"visibility", operation.visibility == PluginOperationVisibility::kPublic ? "Public" : "Internal"}}
+            );
+        }
+        for (const auto& capability : advertisement.enabledOperations) {
+            enabled.push_back(
+                {{"operation", capability.operation},
+                 {"max_input_bytes", capability.maxInputBytes},
+                 {"max_result_bytes", capability.maxResultBytes}}
             );
         }
         const auto operationsText = operations.dump();
+        const auto enabledText = enabled.dump();
         const auto& limits = descriptor.limits;
         auto insert = Prepare(m_db, kInsertSql);
         if (!insert || !BindText(insert.get(), 1, endpoint) || !BindText(insert.get(), 2, descriptor.pluginId) ||
             !BindText(insert.get(), 3, descriptor.version) || !BindText(insert.get(), 4, descriptor.packageDigest) ||
-            sqlite3_bind_int64(insert.get(), 5, index++) != SQLITE_OK ||
-            !BindText(insert.get(), 6, descriptor.displayName) ||
-            !BindText(insert.get(), 7, std::string(PluginSourceName(descriptor.source))) ||
-            !BindText(insert.get(), 8, descriptor.adapter) || !BindText(insert.get(), 9, operationsText) ||
-            sqlite3_bind_int64(insert.get(), 10, static_cast<sqlite3_int64>(limits.maxRunning)) != SQLITE_OK ||
-            sqlite3_bind_int64(insert.get(), 11, static_cast<sqlite3_int64>(limits.maxQueued)) != SQLITE_OK ||
-            sqlite3_bind_int64(insert.get(), 12, static_cast<sqlite3_int64>(limits.maxQueuedBytes)) != SQLITE_OK ||
-            sqlite3_bind_int64(insert.get(), 13, static_cast<sqlite3_int64>(limits.maxInputBytes)) != SQLITE_OK ||
-            sqlite3_bind_int64(insert.get(), 14, static_cast<sqlite3_int64>(limits.maxResultBytes)) != SQLITE_OK ||
-            !StepDoneLocked(insert.get(), "写入插件发布容量描述")) {
-            MarkUnavailableLocked();
+            !BindText(insert.get(), 5, instance.instanceId) || !BindText(insert.get(), 6, instance.rpcEndpoint) ||
+            !BindText(insert.get(), 7, instance.instanceName) || !BindText(insert.get(), 8, descriptor.displayName) ||
+            !BindText(insert.get(), 9, std::string(PluginSourceName(descriptor.source))) ||
+            !BindText(insert.get(), 10, descriptor.adapter) || !BindText(insert.get(), 11, operationsText) ||
+            !BindText(insert.get(), 12, enabledText) ||
+            sqlite3_bind_int64(insert.get(), 13, static_cast<sqlite3_int64>(advertisement.maxLiveSessions)) !=
+                SQLITE_OK ||
+            sqlite3_bind_int64(insert.get(), 14, static_cast<sqlite3_int64>(limits.maxRunning)) != SQLITE_OK ||
+            sqlite3_bind_int64(insert.get(), 15, static_cast<sqlite3_int64>(limits.maxQueued)) != SQLITE_OK ||
+            sqlite3_bind_int64(insert.get(), 16, static_cast<sqlite3_int64>(limits.maxQueuedBytes)) != SQLITE_OK ||
+            sqlite3_bind_int64(insert.get(), 17, static_cast<sqlite3_int64>(limits.maxInputBytes)) != SQLITE_OK ||
+            sqlite3_bind_int64(insert.get(), 18, static_cast<sqlite3_int64>(limits.maxResultBytes)) != SQLITE_OK ||
+            !StepDoneLocked(insert.get(), "写入插件实例") || !WriteOperationsLocked(instance)) {
             return false;
         }
     }
     return true;
 }
-
 bool RuntimeDb::ReconcileWorkers(const std::vector<WorkerProjection>& workers)
 {
     int ownerPid = 0;
@@ -326,7 +432,7 @@ bool RuntimeDb::ReconcileWorkers(const std::vector<WorkerProjection>& workers)
             sqlite3_bind_int64(statement.get(), 3, static_cast<sqlite3_int64>(entry.sequence)) != SQLITE_OK ||
             !BindText(statement.get(), 4, entry.online ? "ONLINE" : "OFFLINE") ||
             !StepDoneLocked(statement.get(), "对账 Worker") ||
-            (entry.online && !WritePluginsLocked(entry.session.endpoint, entry.descriptors))) {
+            (entry.online && !WritePluginsLocked(entry.session.endpoint, entry.instances))) {
             RollbackLocked();
             MarkUnavailableLocked();
             return false;
@@ -358,6 +464,16 @@ bool RuntimeDb::CreateSchemaLocked()
     if (!ExecuteLocked(kSchemaSql)) {
         WARNLOG("RuntimeDb 创建 Schema 失败：%s", m_db != nullptr ? sqlite3_errmsg(m_db) : "未知错误");
         return false;
+    }
+    if (m_ownerPid > 0) {
+        auto metadata =
+            Prepare(m_db, "INSERT OR IGNORE INTO runtime_meta(singleton,owner_pid,mode,ready) VALUES(1,?,?,?)");
+        if (!metadata || sqlite3_bind_int(metadata.get(), 1, m_ownerPid) != SQLITE_OK ||
+            !BindText(metadata.get(), 2, m_options.mode) ||
+            sqlite3_bind_int(metadata.get(), 3, m_requestedReady ? 1 : 0) != SQLITE_OK ||
+            !StepDoneLocked(metadata.get(), "恢复受管投影元数据")) {
+            return false;
+        }
     }
     return true;
 }

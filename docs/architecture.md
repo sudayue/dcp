@@ -3,7 +3,7 @@
 ## 当前实现与验收边界
 
 正式 Compute/Workflow 调用链为 HTTP v3、平台 RPC v4 和声场业务 protobuf v1。静态身份库 schema 6，
-运维投影 schema 5。旧数值身份、Host/IPlugin、RPC v2 和重复执行入口已移除。
+运维投影schema6，默认新受管路径data/platform_runtime_v6.db。旧数值身份、Host/IPlugin、RPC v2和重复执行入口已移除。
 `dcp_acoustic` 已通过普通 HTTP 客户端的完整 Single/ACT/MIX 计算，包含同实例 activity=1、
 同节点分离操作和 control+两个 execution 三拓扑。平台组件已收敛为 platform；
 声学新安装组件与旧 acoustic_tl/SDK 退出仍在交付阶段实施。
@@ -65,7 +65,7 @@ Compute 的独立 RunCleanup 覆盖预算/输入的析构尾部，成功 Stop �
 
 惰性Call、生产者DataRef直取与最终流式发布已经接线，HTTP v3已支持整树取消。
 声学完整 JSON 请求及计算 protobuf v1 已接通，业务值与结果关联归入 acoustic/Contract。
-calculate通过惰性Call编排内部solve_section。HTTP进度与完整Probe已接通，运维投影升级及新组件包继续实施。
+calculate通过惰性Call编排内部solve_section。HTTP进度、完整Probe及schema6实例/操作投影已接通，新组件包继续实施。
 完整阶段与实际验证见 [实施记录](remediation/platform-4.0-functional.md)。
 
 临时数据由 `common/Data/core/runtime/rpc` 的独立目标提供。载荷以inline/DataRef互斥，

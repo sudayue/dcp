@@ -5,7 +5,7 @@
 #include <string>
 
 namespace dcp {
-inline constexpr const char* kDefaultRuntimeDbPath = "data/plugin_runtime.db";
+inline constexpr const char* kDefaultRuntimeDbPath = "data/platform_runtime_v6.db";
 struct RuntimeDbOptions
 {
     std::filesystem::path dbPath = kDefaultRuntimeDbPath;

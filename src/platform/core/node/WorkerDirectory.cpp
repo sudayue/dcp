@@ -392,14 +392,13 @@ std::vector<WorkerProjection> WorkerDirectory::CaptureProjection() const
     result.reserve(m_workers.size());
     for (const auto& [endpoint, state] : m_workers) {
         const bool online = state.hasPluginReport;
-        std::vector<PluginDescriptor> descriptors;
+        std::vector<PluginInstanceAdvertisement> instances;
         if (online) {
             for (const auto& plugin : state.reportedInstances) {
-                auto descriptor = plugin->m_instance.advertisement.definition;
-                descriptors.push_back(std::move(descriptor));
+                instances.push_back(plugin->m_instance);
             }
         }
-        result.push_back({{endpoint, state.instanceId}, m_projectionSequence, std::move(descriptors), online});
+        result.push_back({{endpoint, state.instanceId}, m_projectionSequence, std::move(instances), online});
     }
     return result;
 }

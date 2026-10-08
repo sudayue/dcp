@@ -5,7 +5,7 @@ platform:
   rpc_endpoint: 127.0.0.1:8720
   http_port: 8710
   rpc_threads: 4
-  projection_path: data/platform_runtime.db
+  projection_path: data/platform_runtime_v6.db
   jobs:
     result_retention_ms: 3600000
   results:

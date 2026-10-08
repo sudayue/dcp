@@ -27,5 +27,6 @@ INSERT INTO plugin_release VALUES ('model.kraken_zhc', '1.5', NULL, 'Kraken_kyli
 INSERT INTO plugin VALUES ('model.bellhop_heu', 'Bellhop_kylin_lib_HEU', 'external', 'model', 1);
 INSERT INTO plugin_release VALUES ('model.bellhop_heu', '1.5', NULL, 'Bellhop_kylin_lib_HEU', '1.5', 1);
 INSERT INTO plugin VALUES ('dcp.acoustic_tl', 'DCP 内置声场 TL 计算', 'builtin', '', 1);
+INSERT INTO plugin VALUES ('dcp.acoustic', 'DCP 内置完整声学计算', 'builtin', '', 1);
 -- 内置版本与真实摘要由实际产物安装时登记，源码基线不提前绑定。
 COMMIT;

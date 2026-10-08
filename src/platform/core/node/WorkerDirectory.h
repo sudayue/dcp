@@ -24,7 +24,7 @@ struct WorkerProjection
 {
     WorkerSession session;
     std::uint64_t sequence = 0;
-    std::vector<PluginDescriptor> descriptors{};
+    std::vector<PluginInstanceAdvertisement> instances{};
     bool online = false;
 };
 struct WorkerRegistrationChange

@@ -25,6 +25,7 @@
 #include <unistd.h>
 
 #include "../../support/ExecutionFixture.h"
+#include "Identity/Uuid.h"
 #include "core/node/WorkerDirectory.h"
 #include "runtime/projection/RuntimeDb.h"
 
@@ -135,7 +136,14 @@ protected:
         bool online = false
     )
     {
-        return {{endpoint, "test-worker-instance"}, sequence, std::move(descriptors), online};
+        std::vector<PluginInstanceAdvertisement> instances;
+        for (std::size_t index = 0; index < descriptors.size(); ++index) {
+            instances.push_back(
+                {GenerateUuidV4(), "127.0.0.1:" + std::to_string(9000 + index), "实例" + std::to_string(index),
+                 MakePluginAdvertisement(std::move(descriptors[index]))}
+            );
+        }
+        return {{endpoint, "test-worker-instance"}, sequence, std::move(instances), online};
     }
 
     static PluginDescriptor MakePlugin(std::int64_t id)
@@ -148,7 +156,7 @@ protected:
     std::filesystem::path m_dbPath;
 };
 
-TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionFive)
+TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionSix)
 {
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
@@ -156,7 +164,7 @@ TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionFive)
 
     ReadOnlyDb reader(m_dbPath);
     ASSERT_TRUE(reader.IsOpen());
-    EXPECT_EQ(5, reader.Int64("PRAGMA user_version"));
+    EXPECT_EQ(6, reader.Int64("PRAGMA user_version"));
     EXPECT_EQ(getpid(), reader.Int64("SELECT owner_pid FROM runtime_meta WHERE singleton=1"));
     EXPECT_EQ("master", reader.Text("SELECT mode FROM runtime_meta WHERE singleton=1"));
     EXPECT_EQ(0, reader.Int64("SELECT ready FROM runtime_meta WHERE singleton=1"));
@@ -165,6 +173,48 @@ TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionFive)
     EXPECT_FALSE(db.IsAvailable());
 }
 
+TEST_F(RuntimeDbTest, PreservesOldSchemaAndNonProjectionFilesAtExplicitPath)
+{
+    sqlite3* raw = nullptr;
+    ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.c_str(), &raw));
+    ASSERT_EQ(
+        SQLITE_OK,
+        sqlite3_exec(
+            raw, "CREATE TABLE user_data(value TEXT);INSERT INTO user_data VALUES('保留数据');PRAGMA user_version=5;",
+            nullptr, nullptr, nullptr
+        )
+    );
+    sqlite3_close(raw);
+    RuntimeDb projection(MakeOptions());
+    EXPECT_EQ(projection.Initialize(getpid()), RuntimeDbInitResult::kProjectionUnavailable);
+    ReadOnlyDb reader(m_dbPath);
+    EXPECT_EQ(reader.Int64("PRAGMA user_version"), 5);
+    EXPECT_EQ(reader.Text("SELECT value FROM user_data"), "保留数据");
+}
+TEST_F(RuntimeDbTest, ProjectsFullOperationDefinitionAndEnabledSubsetForActualInstance)
+{
+    RuntimeDb db(MakeOptions());
+    ASSERT_EQ(db.Initialize(getpid()), RuntimeDbInitResult::kReady);
+    auto descriptor = MakePlugin(1);
+    descriptor.operations[0].kind = PluginOperationKind::kWorkflow;
+    auto internal = descriptor.operations[0];
+    internal.name = "solve";
+    internal.kind = PluginOperationKind::kCompute;
+    internal.visibility = PluginOperationVisibility::kInternal;
+    descriptor.operations.push_back(internal);
+    auto worker = MakeWorker("worker-a", 1, {descriptor}, true);
+    worker.instances[0].advertisement.enabledOperations = {{"solve", 1024, 2048}};
+    worker.instances[0].advertisement.maxLiveSessions = 64;
+    ASSERT_TRUE(db.ReconcileWorkers({worker}));
+    ReadOnlyDb reader(m_dbPath);
+    EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM operation_runtime"), 2);
+    EXPECT_EQ(reader.Int64("SELECT enabled FROM operation_runtime WHERE operation='solve'"), 1);
+    EXPECT_EQ(reader.Int64("SELECT max_result_bytes FROM operation_runtime WHERE operation='solve'"), 2048);
+    EXPECT_EQ(reader.Text("SELECT visibility FROM operation_runtime WHERE operation='solve'"), "Internal");
+    EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM operation_runtime WHERE enabled=0"), 1);
+    EXPECT_EQ(reader.Text("SELECT plugin_instance_id FROM plugin_runtime"), worker.instances[0].instanceId);
+    EXPECT_EQ(reader.Int64("SELECT max_live_sessions FROM plugin_runtime"), 64);
+}
 TEST_F(RuntimeDbTest, SchemaIncludesCompleteReleaseAndIndependentCapacityProfiles)
 {
     RuntimeDb db(MakeOptions());
@@ -179,9 +229,9 @@ TEST_F(RuntimeDbTest, SchemaIncludesCompleteReleaseAndIndependentCapacityProfile
     );
     EXPECT_EQ(
         (std::set<std::string>{
-            "worker_endpoint", "plugin_id", "version", "package_digest", "profile_index", "display_name", "source",
-            "adapter", "operations_json", "max_running", "max_queued", "max_queued_bytes", "max_input_bytes",
-            "max_result_bytes"
+            "worker_endpoint", "plugin_id", "version", "package_digest", "plugin_instance_id", "plugin_endpoint",
+            "instance_name", "display_name", "source", "adapter", "operations_json", "max_running", "max_queued",
+            "max_queued_bytes", "max_input_bytes", "max_result_bytes", "enabled_operations_json", "max_live_sessions"
         }),
         std::set(pluginColumns.begin(), pluginColumns.end())
     );
@@ -315,7 +365,8 @@ TEST_F(RuntimeDbTest, UnavailableProjectionRetainsOwnershipUntilClose)
     EXPECT_EQ(RuntimeDbInitResult::kOwnerConflict, contender.Initialize(getpid()));
     first.Close();
     EXPECT_TRUE(std::filesystem::exists(m_dbPath.string() + ".lock"));
-    EXPECT_EQ(RuntimeDbInitResult::kReady, contender.Initialize(getpid()));
+    EXPECT_EQ(RuntimeDbInitResult::kProjectionUnavailable, contender.Initialize(getpid()));
+    EXPECT_TRUE(std::filesystem::exists(m_dbPath));
 }
 
 TEST_F(RuntimeDbTest, InitializationFailureAfterLockKeepsOwnership)
@@ -498,16 +549,35 @@ TEST_F(RuntimeDbTest, DescriptorProfilesRemainIndependentAndRetainFullReleaseAnd
     auto second = first;
     second.limits.maxInputBytes = 1024;
     second.limits.maxResultBytes = 16;
-    ASSERT_TRUE(db.ReconcileWorkers({{{"worker-a", "worker-instance-a"}, 1, {first, second}, true}}));
+    auto snapshot = MakeWorker("worker-a", 1, {first, second}, true);
+    snapshot.session.instanceId = "worker-instance-a";
+    const auto firstInstance = snapshot.instances[0].instanceId;
+    const auto secondInstance = snapshot.instances[1].instanceId;
+    ASSERT_TRUE(db.ReconcileWorkers({snapshot}));
     ReadOnlyDb reader(m_dbPath);
     EXPECT_EQ(reader.Text("SELECT worker_instance_id FROM worker_runtime"), "worker-instance-a");
     EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM plugin_runtime"), 2);
-    EXPECT_EQ(reader.Text("SELECT plugin_id FROM plugin_runtime WHERE profile_index=0"), "test.echo");
-    EXPECT_EQ(reader.Text("SELECT version FROM plugin_runtime WHERE profile_index=0"), "1.0");
-    EXPECT_EQ(reader.Text("SELECT package_digest FROM plugin_runtime WHERE profile_index=0"), first.packageDigest);
-    EXPECT_EQ(reader.Text("SELECT source FROM plugin_runtime WHERE profile_index=0"), "builtin");
-    EXPECT_EQ(reader.Int64("SELECT max_input_bytes FROM plugin_runtime WHERE profile_index=0"), 16);
-    EXPECT_EQ(reader.Int64("SELECT max_result_bytes FROM plugin_runtime WHERE profile_index=1"), 16);
+    EXPECT_EQ(
+        reader.Text("SELECT plugin_id FROM plugin_runtime WHERE plugin_instance_id='" + firstInstance + "'"),
+        "test.echo"
+    );
+    EXPECT_EQ(
+        reader.Text("SELECT version FROM plugin_runtime WHERE plugin_instance_id='" + firstInstance + "'"), "1.0"
+    );
+    EXPECT_EQ(
+        reader.Text("SELECT package_digest FROM plugin_runtime WHERE plugin_instance_id='" + firstInstance + "'"),
+        first.packageDigest
+    );
+    EXPECT_EQ(
+        reader.Text("SELECT source FROM plugin_runtime WHERE plugin_instance_id='" + firstInstance + "'"), "builtin"
+    );
+    EXPECT_EQ(
+        reader.Int64("SELECT max_input_bytes FROM plugin_runtime WHERE plugin_instance_id='" + firstInstance + "'"), 16
+    );
+    EXPECT_EQ(
+        reader.Int64("SELECT max_result_bytes FROM plugin_runtime WHERE plugin_instance_id='" + secondInstance + "'"),
+        16
+    );
     EXPECT_EQ(
         reader.Text("SELECT json_extract(operations_json, '$[0].input.id') FROM plugin_runtime LIMIT 1"), "echo.input"
     );
@@ -527,7 +597,9 @@ TEST_F(RuntimeDbTest, FailedDescriptorWriteRollsBackWorkerAndEntireProfileSnapsh
     valid.version = "1.0";
     valid.packageDigest.assign(64, 'a');
     valid.operations = {{"echo.copy", {"echo.input", 1}, {"echo.output", 1}}};
-    ASSERT_TRUE(db.ReconcileWorkers({{{"worker-a", "original-instance"}, 1, {valid}, true}}));
+    auto original = MakeWorker("worker-a", 1, {valid}, true);
+    original.session.instanceId = "original-instance";
+    ASSERT_TRUE(db.ReconcileWorkers({original}));
     sqlite3* rawDatabase = nullptr;
     ASSERT_EQ(sqlite3_open(m_dbPath.c_str(), &rawDatabase), SQLITE_OK);
     const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> writer(rawDatabase, &sqlite3_close);
@@ -542,7 +614,9 @@ TEST_F(RuntimeDbTest, FailedDescriptorWriteRollsBackWorkerAndEntireProfileSnapsh
     );
     auto invalid = valid;
     invalid.displayName = "模拟写入失败";
-    EXPECT_FALSE(db.ReconcileWorkers({{{"worker-a", "replacement-instance"}, 2, {valid, invalid}, true}}));
+    auto replacement = MakeWorker("worker-a", 2, {valid, invalid}, true);
+    replacement.session.instanceId = "replacement-instance";
+    EXPECT_FALSE(db.ReconcileWorkers({replacement}));
     ReadOnlyDb reader(m_dbPath);
     EXPECT_EQ(reader.Int64("SELECT projection_sequence FROM worker_runtime"), 1);
     EXPECT_EQ(reader.Text("SELECT worker_instance_id FROM worker_runtime"), "original-instance");

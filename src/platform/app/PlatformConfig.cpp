@@ -189,7 +189,7 @@ PlatformOptions LoadPlatformOptions(const std::filesystem::path& path)
     fillMilliseconds("platform.registration.heartbeat_interval_ms", options.registration.heartbeatInterval);
     fillMilliseconds("platform.nodes.heartbeat_timeout_ms", options.nodes.heartbeatTimeout);
     fillMilliseconds("platform.nodes.sweep_interval_ms", options.nodes.expirySweepInterval);
-    options.projection.dbPath = reader.GetOr<std::string>("platform.projection_path", "data/platform_runtime.db");
+    options.projection.dbPath = reader.GetOr<std::string>("platform.projection_path", kDefaultRuntimeDbPath);
     options.projection.mode = "platform";
     reader.Fill("platform.dispatch.max_inflight", options.dispatch.executor.maxInflight);
     reader.Fill("platform.dispatch.queue_capacity", options.dispatch.executor.queueCapacity);
