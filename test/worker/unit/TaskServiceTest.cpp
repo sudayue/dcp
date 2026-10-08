@@ -543,11 +543,18 @@ TEST_F(TaskServiceLifecycleTest, AlgorithmExitBeforeTransportRetainsCreditAndMer
     stale.scope.pluginInstanceId = test::kReplacementInstanceId;
     EXPECT_FALSE(m_tasks.ReportExecutionState(stale));
     const auto current = m_tasks.QueryExecutionState(m_scope);
-    ASSERT_TRUE(current);
-    EXPECT_EQ(current->phase, execution_contract::ExecutionPhase::kReturned);
-    EXPECT_EQ(current->terminalCode, execution_contract::ExecutionCode::kSucceeded);
-    ASSERT_TRUE(current->progress);
-    EXPECT_EQ(current->progress->revision, 2U);
+    if (!current) {
+        FAIL() << "准确scope的执行事实缺失";
+        return;
+    }
+    const auto& state = current.value();
+    EXPECT_EQ(state.phase, execution_contract::ExecutionPhase::kReturned);
+    EXPECT_EQ(state.terminalCode, execution_contract::ExecutionCode::kSucceeded);
+    if (!state.progress) {
+        FAIL() << "已报告的有序进度缺失";
+        return;
+    }
+    EXPECT_EQ(state.progress.value().revision, 2U);
     EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 1U);
     EXPECT_FALSE(m_tasks.Stop());
     m_tail = {};
