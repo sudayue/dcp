@@ -470,3 +470,24 @@ Debug正式测试入口当前7/7，6.04秒，包括21个投影用例、WorkerSer
 tidy退出0。日志stage6c-tests.log、stage6c-tidy.log及test_reports/debug XML保存。
 当前M2达到、⑥已接通；⑦三组件/版本4.0/旧SDK和协议移除，以及⑧最终全量、安装、Sanitizer、
 aarch64与两轴审查继续实施，仍没有整体完成结论。
+
+⑥-C提交为 `954bb70`。
+
+### ⑦-A：4.0版本与三组件包（仍在交付迁移中）
+
+M2通过后VERSION切至4.0.0。组件打包/安装清单改为platform/acoustic/model，
+新声学包安装dcp_acoustic、服务器配置、完整protobuf v1与JSON示例，包含原有依赖闭包、
+许可和文件/ELF/ABI/摘要清单。正式新组件不安装acoustic_tl程序或客户端SDK，旧SDK的
+独立安装声明及旧构建/测试实现仍待⑦-C移除；当前不能标记M3或旧产物全面退出。
+
+`./scripts/build.sh debug`通过；4.0普通HTTP同实例声学回归1/1，1.78秒。
+`./scripts/build/package.sh plugin acoustic debug`、`platform debug`、`plugin model debug`
+均退出0，产物在build/dist，并带.sha256。移除新包中的过时SDK说明后声学包再次生成退出0。
+组件事务/共享资产/回滚/配置与外部登记保留测试转换到三组件后22/22通过，0.282秒；
+首轮失败来自旧测试仍选择acoustic_tl/acoustic_sdk，转换真实新组件后通过。
+Debug依赖守卫通过。尚未执行新安装包完整链、旧包升级、最终Release包或ARM/Sanitizer。
+
+剩余明确：⑦-B platform_endpoint、配置/运维/systemd/Docker/Compose及真实升级/卸载消费；
+⑦-C先转换旧SDK/旧TL/旧v3消费者，再删除旧构建、安装声明、公开导出、实现和别名；
+⑧同一最终源码快照Debug/Release全量、科学、质量/依赖、安装链、Sanitizer、实际aarch64目标
+及Standards/Spec两轴审查。三包存在不代替这些门槛，不宣称已完成全部重构整改。

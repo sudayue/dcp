@@ -7,6 +7,8 @@
 `dcp_acoustic` 已通过普通 HTTP 客户端的完整 Single/ACT/MIX 计算，包含同实例 activity=1、
 同节点分离操作和 control+两个 execution 三拓扑。平台组件已收敛为 platform；
 声学新安装组件与旧 acoustic_tl/SDK 退出仍在交付阶段实施。
+M2通过后VERSION为4.0.0，新组件清单为platform/acoustic/model；旧构建与消费者转换仍在实施，
+新Debug三包已生成，最终安装链及Release/ARM/Sanitizer收口未完成。
 最终 Debug/Release、静态检查和内存检查的结论以 [verification.md](verification.md) 的本次记录为准。
 
 原单断面的 18 组 TL、6 组采样和 21 个观测修正值有独立原源码对照。

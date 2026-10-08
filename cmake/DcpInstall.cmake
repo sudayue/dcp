@@ -1,6 +1,6 @@
 # 明确组件边界；共享运维文件的多个所有者由安装清单处理。
 include(GNUInstallDirs)
-set(DCP_INSTALL_COMPONENTS platform acoustic_tl model acoustic_sdk)
+set(DCP_INSTALL_COMPONENTS platform acoustic model)
 configure_file("${PROJECT_SOURCE_DIR}/cmake/DcpBuildMetadata.json.in"
     "${CMAKE_BINARY_DIR}/dcp-build-metadata.json" @ONLY)
 configure_file("${PROJECT_SOURCE_DIR}/cmake/InstallComponentRuntime.cmake.in"
@@ -23,10 +23,10 @@ function(dcp_install_program target component binary_dir library_dir)
 endfunction()
 
 dcp_install_program(dcp_platform platform bin lib/platform)
-dcp_install_program(dcp_acoustic_tl acoustic_tl plugins/acoustic_tl/bin plugins/acoustic_tl/lib)
+dcp_install_program(dcp_acoustic acoustic plugins/acoustic/bin plugins/acoustic/lib)
 dcp_install_program(dcp_model model plugins/model/bin plugins/model/lib)
 
-foreach(component platform acoustic_tl model)
+foreach(component platform acoustic model)
     dcp_install_program(dcp_plugin_probe ${component} bin lib/tools)
 endforeach()
 
@@ -42,17 +42,13 @@ foreach(component IN LISTS DCP_INSTALL_COMPONENTS)
         DESTINATION tools COMPONENT ${component})
     install(FILES "${PROJECT_SOURCE_DIR}/docs/acoustic-integration-plan.md"
         "${PROJECT_SOURCE_DIR}/docs/architecture.md" "${PROJECT_SOURCE_DIR}/docs/reference.md"
-        "${PROJECT_SOURCE_DIR}/docs/acoustic-sdk.md" "${PROJECT_SOURCE_DIR}/docs/verification.md"
+        "${PROJECT_SOURCE_DIR}/docs/verification.md"
         DESTINATION docs COMPONENT ${component})
-    if(NOT component STREQUAL "acoustic_sdk")
-        install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/deploy/dcpctl"
+    install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/deploy/dcpctl"
             "${PROJECT_SOURCE_DIR}/scripts/deploy/start.sh" "${PROJECT_SOURCE_DIR}/scripts/deploy/stop.sh"
             DESTINATION bin COMPONENT ${component})
-        install(FILES "${PROJECT_SOURCE_DIR}/scripts/deploy/process_control.py"
-            DESTINATION tools COMPONENT ${component})
-        install(FILES "${PROJECT_SOURCE_DIR}/resources/db/plugin_schema.sql"
-            DESTINATION share/dcp COMPONENT ${component})
-    endif()
+    install(FILES "${PROJECT_SOURCE_DIR}/scripts/deploy/process_control.py" DESTINATION tools COMPONENT ${component})
+    install(FILES "${PROJECT_SOURCE_DIR}/resources/db/plugin_schema.sql" DESTINATION share/dcp COMPONENT ${component})
 endforeach()
 install(FILES "${PROJECT_SOURCE_DIR}/config/platform.yaml" DESTINATION conf COMPONENT platform)
 install(FILES "${PROJECT_SOURCE_DIR}/config/platform.yaml"
@@ -62,7 +58,7 @@ install(FILES "${PROJECT_SOURCE_DIR}/config/platform/control.yaml"
     DESTINATION conf/examples/platform COMPONENT platform)
 install(FILES "${PROJECT_SOURCE_DIR}/scripts/deploy/systemd/dcp-platform.service"
     DESTINATION systemd COMPONENT platform)
-foreach(component acoustic_tl model)
+foreach(component acoustic model)
     install(FILES "${PROJECT_SOURCE_DIR}/config/plugins/${component}/example.yaml"
         DESTINATION conf/plugins/${component} COMPONENT ${component})
     install(FILES "${PROJECT_SOURCE_DIR}/scripts/deploy/systemd/dcp-plugin@.service"
@@ -74,4 +70,8 @@ get_filename_component(DCP_EIGEN_PACKAGE_DIR "${Eigen3_INCLUDE_DIR}" DIRECTORY)
 if(NOT IS_DIRECTORY "${DCP_EIGEN_PACKAGE_DIR}/licenses")
     message(FATAL_ERROR "无法定位求解器 Eigen 的许可目录")
 endif()
-install(DIRECTORY "${DCP_EIGEN_PACKAGE_DIR}/licenses/" DESTINATION share/licenses/eigen COMPONENT acoustic_tl)
+install(DIRECTORY "${DCP_EIGEN_PACKAGE_DIR}/licenses/" DESTINATION share/licenses/eigen COMPONENT acoustic)
+install(FILES "${PROJECT_SOURCE_DIR}/src/platform/common/Protocol/Acoustic/acoustic_section_v1.proto"
+    "${PROJECT_SOURCE_DIR}/src/platform/common/Protocol/Acoustic/acoustic_calculation_v1.proto"
+    DESTINATION share/dcp/protocol COMPONENT acoustic)
+install(FILES "${PROJECT_SOURCE_DIR}/examples/acoustic/Request.json" DESTINATION examples/acoustic COMPONENT acoustic)

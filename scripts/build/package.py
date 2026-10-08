@@ -14,7 +14,7 @@ import tempfile
 from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
-COMPONENTS = {"platform", "acoustic_tl", "model", "acoustic_sdk"}
+COMPONENTS = {"platform", "acoustic", "model"}
 
 
 def digest(path):
@@ -62,9 +62,7 @@ def package(component, mode):
     metadata = json.loads((build / "dcp-build-metadata.json").read_text())
     if metadata["system"] != "Linux" or metadata["arch"] not in {"x86_64", "aarch64"}:
         raise ValueError("发布包只接受已配置的 Linux x86_64/aarch64 目标")
-    labels = {"platform": "dcp-platform",
-              "acoustic_tl": "dcp-plugin-acoustic-tl", "model": "dcp-plugin-model",
-              "acoustic_sdk": "dcp-acoustic-sdk"}
+    labels = {"platform": "dcp-platform", "acoustic": "dcp-plugin-acoustic", "model": "dcp-plugin-model"}
     name = f"{labels[component]}-{metadata['version']}-linux-{metadata['arch']}-{mode}"
     output = ROOT / "build/dist"
     output.mkdir(parents=True, exist_ok=True)
@@ -73,10 +71,10 @@ def package(component, mode):
         subprocess.run(["cmake", "--install", str(build), "--prefix", str(stage),
                         "--component", component], check=True)
         manifest = {"format_version": 1, "component": component, "build": metadata, "files": []}
-        if component in {"acoustic_tl", "model"}:
+        if component in {"acoustic", "model"}:
             manifest["plugin_executable"] = f"plugins/{component}/bin/dcp_{component}"
             manifest["config_root"] = f"conf/plugins/{component}"
-        if component == "acoustic_tl":
+        if component == "acoustic":
             result = subprocess.run([str(stage / manifest["plugin_executable"]), "--inspect"],
                                     check=True, text=True, capture_output=True)
             manifest["registration"] = json.loads(result.stdout)

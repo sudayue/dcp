@@ -37,7 +37,7 @@ class ComponentContractTest(unittest.TestCase):
         self.prefix = self.root / "installed"
         self.prefix.mkdir()
 
-    def package(self, component="acoustic_tl", text="v1", registration=None):
+    def package(self, component="acoustic", text="v1", registration=None):
         root = self.root / (component + "-" + text)
         root.mkdir()
         assets = {f"plugins/{component}/bin/algorithm": text,
@@ -80,15 +80,15 @@ class ComponentContractTest(unittest.TestCase):
     def test_upgrade_preserves_config_and_uninstall_retains_other_component_assets(self):
         first = self.package(registration=self.registration())
         manager.install(first, self.prefix)
-        config = self.prefix / "conf/plugins/acoustic_tl/example.yaml"
+        config = self.prefix / "conf/plugins/acoustic/example.yaml"
         config.write_text("用户端点")
         manager.install(self.package("model"), self.prefix)
         manager.install(self.package(text="v2", registration=self.registration()), self.prefix)
         self.assertEqual(config.read_text(), "用户端点")
         self.assertEqual(config.with_suffix(".yaml.new").read_text(), "v2")
-        self.assertEqual((self.prefix / "plugins/acoustic_tl/bin/algorithm").read_text(), "v2")
-        manager.uninstall("acoustic_tl", self.prefix)
-        self.assertFalse((self.prefix / "plugins/acoustic_tl/bin/algorithm").exists())
+        self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v2")
+        manager.uninstall("acoustic", self.prefix)
+        self.assertFalse((self.prefix / "plugins/acoustic/bin/algorithm").exists())
         self.assertTrue((self.prefix / "plugins/model/bin/algorithm").exists())
         self.assertTrue((self.prefix / "tools/shared.txt").exists())
         self.assertTrue(config.exists())
@@ -102,17 +102,17 @@ class ComponentContractTest(unittest.TestCase):
             connection.execute("INSERT INTO plugin VALUES('test.other','其他','builtin','',1)")
         with self.assertRaises(manager.RegistryError):
             manager.install(self.package(text="v2", registration=self.registration("b" * 64)), self.prefix)
-        self.assertEqual((self.prefix / "plugins/acoustic_tl/bin/algorithm").read_text(), "v1")
-        self.assertFalse((self.prefix / "conf/plugins/acoustic_tl/example.yaml.new").exists())
+        self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v1")
+        self.assertFalse((self.prefix / "conf/plugins/acoustic/example.yaml.new").exists())
         with closing(sqlite3.connect(database)) as connection, connection:
             self.assertEqual(connection.execute("SELECT enabled FROM plugin WHERE plugin_id='test.acoustic'").fetchone(), (0,))
             self.assertEqual(connection.execute("SELECT count(*) FROM plugin WHERE plugin_id='test.other'").fetchone(), (1,))
-        manifest = manager.manifests(self.prefix)["acoustic_tl"]
+        manifest = manager.manifests(self.prefix)["acoustic"]
         self.assertEqual(manifest["registration"]["package_digest"], "a" * 64)
 
     def test_copy_failure_restores_replaced_assets_and_manifest(self):
         manager.install(self.package(), self.prefix)
-        original = (self.prefix / "manifests/acoustic_tl.json").read_bytes()
+        original = (self.prefix / "manifests/acoustic.json").read_bytes()
         package = self.package(text="v2")
         copy_file = shutil.copy2
         def injected(source, target, **kwargs):
@@ -122,28 +122,28 @@ class ComponentContractTest(unittest.TestCase):
             return copy_file(source, target, **kwargs)
         with mock.patch.object(manager.shutil, "copy2", side_effect=injected):
             with self.assertRaises(OSError): manager.install(package, self.prefix)
-        self.assertEqual((self.prefix / "plugins/acoustic_tl/bin/algorithm").read_text(), "v1")
-        self.assertEqual((self.prefix / "manifests/acoustic_tl.json").read_bytes(), original)
+        self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v1")
+        self.assertEqual((self.prefix / "manifests/acoustic.json").read_bytes(), original)
         self.assertEqual(list(self.prefix.rglob("*.pending")), [])
 
     def test_manifest_failure_restores_files_and_registration(self):
         manager.install(self.package(registration=self.registration()), self.prefix)
-        original = (self.prefix / "manifests/acoustic_tl.json").read_bytes()
+        original = (self.prefix / "manifests/acoustic.json").read_bytes()
         registration = self.registration()
         registration["version"] = "2.0"
         package = self.package(text="v2", registration=registration)
         with mock.patch.object(manager, "write_json", side_effect=OSError("注入清单写入失败")):
             with self.assertRaises(OSError):
                 manager.install(package, self.prefix)
-        self.assertEqual((self.prefix / "plugins/acoustic_tl/bin/algorithm").read_text(), "v1")
-        self.assertEqual((self.prefix / "manifests/acoustic_tl.json").read_bytes(), original)
+        self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v1")
+        self.assertEqual((self.prefix / "manifests/acoustic.json").read_bytes(), original)
         self.assertEqual(list(self.prefix.rglob("*.pending")), [])
         with closing(sqlite3.connect(self.prefix / "db/plugin.db")) as connection, connection:
             self.assertEqual(connection.execute("SELECT version FROM plugin_release").fetchall(), [("1.0",)])
 
     def test_commit_failure_restores_manifest_assets_and_database(self):
         manager.install(self.package(registration=self.registration()), self.prefix)
-        original = (self.prefix / "manifests/acoustic_tl.json").read_bytes()
+        original = (self.prefix / "manifests/acoustic.json").read_bytes()
         registration = self.registration()
         registration["version"] = "2.0"
         package = self.package(text="v2", registration=registration)
@@ -154,25 +154,25 @@ class ComponentContractTest(unittest.TestCase):
         with mock.patch.object(manager.sqlite3, "connect", side_effect=lambda *a, **kw: connect(*a, factory=FailingCommit, **kw)):
             with self.assertRaises(sqlite3.OperationalError):
                 manager.install(package, self.prefix)
-        self.assertEqual((self.prefix / "plugins/acoustic_tl/bin/algorithm").read_text(), "v1")
-        self.assertEqual((self.prefix / "manifests/acoustic_tl.json").read_bytes(), original)
-        self.assertFalse((self.prefix / "conf/plugins/acoustic_tl/example.yaml.new").exists())
+        self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v1")
+        self.assertEqual((self.prefix / "manifests/acoustic.json").read_bytes(), original)
+        self.assertFalse((self.prefix / "conf/plugins/acoustic/example.yaml.new").exists())
         with closing(connect(self.prefix / "db/plugin.db")) as connection, connection:
             self.assertEqual(connection.execute("SELECT version FROM plugin_release").fetchall(), [("1.0",)])
 
     def test_existing_staging_directory_is_preserved_and_does_not_block_upgrade(self):
         manager.install(self.package(), self.prefix)
-        original = (self.prefix / "manifests/acoustic_tl.json").read_bytes()
+        original = (self.prefix / "manifests/acoustic.json").read_bytes()
         staging = self.prefix / "tools/shared.txt.pending"
         staging.mkdir()
         manager.install(self.package(text="v2"), self.prefix)
-        self.assertEqual((self.prefix / "plugins/acoustic_tl/bin/algorithm").read_text(), "v2")
-        self.assertNotEqual((self.prefix / "manifests/acoustic_tl.json").read_bytes(), original)
+        self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v2")
+        self.assertNotEqual((self.prefix / "manifests/acoustic.json").read_bytes(), original)
         self.assertTrue(staging.is_dir())
 
     def test_staging_cleanup_failure_still_rolls_back_assets_and_registration(self):
         manager.install(self.package(registration=self.registration()), self.prefix)
-        original = (self.prefix / "manifests/acoustic_tl.json").read_bytes()
+        original = (self.prefix / "manifests/acoustic.json").read_bytes()
         registration = self.registration()
         registration["version"] = "2.0"
         package = self.package(text="v2", registration=registration)
@@ -191,8 +191,8 @@ class ComponentContractTest(unittest.TestCase):
              mock.patch.object(Path, "unlink", new=fail_cleanup):
             with self.assertRaises(OSError):
                 manager.install(package, self.prefix)
-        self.assertEqual((self.prefix / "plugins/acoustic_tl/bin/algorithm").read_text(), "v1")
-        self.assertEqual((self.prefix / "manifests/acoustic_tl.json").read_bytes(), original)
+        self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v1")
+        self.assertEqual((self.prefix / "manifests/acoustic.json").read_bytes(), original)
         with closing(sqlite3.connect(self.prefix / "db/plugin.db")) as connection:
             self.assertEqual(connection.execute("SELECT version FROM plugin_release").fetchall(), [("1.0",)])
 
@@ -222,9 +222,9 @@ class ComponentContractTest(unittest.TestCase):
                 else: self.assertEqual(pending.readlink(), outside)
 
     def test_shared_owners_upgrade_together_and_nonparticipants_remain_protected(self):
-        manager.install(self.package("acoustic_tl"), self.prefix)
+        manager.install(self.package("acoustic"), self.prefix)
         manager.install(self.package("model"), self.prefix)
-        first = self.package("acoustic_tl", "v2")
+        first = self.package("acoustic", "v2")
         second = self.package("model", "v2")
         self.change_shared(first, "新公共资产")
         self.change_shared(second, "新公共资产")
@@ -232,21 +232,21 @@ class ComponentContractTest(unittest.TestCase):
             manager.install(first, self.prefix)
         manager.install([first, second], self.prefix)
         self.assertEqual((self.prefix / "tools/shared.txt").read_text(), "新公共资产")
-        for component in ("acoustic_tl", "model"):
+        for component in ("acoustic", "model"):
             manifest = json.loads((self.prefix / "manifests" / (component + ".json")).read_text())
             entry = next(value for value in manifest["files"] if value["path"] == "tools/shared.txt")
             self.assertTrue(manager.matches(self.prefix / entry["path"], entry))
-        manager.uninstall("acoustic_tl", self.prefix)
+        manager.uninstall("acoustic", self.prefix)
         self.assertEqual((self.prefix / "tools/shared.txt").read_text(), "新公共资产")
 
     def test_batch_manifest_failure_rolls_back_all_owners_and_registration(self):
-        manager.install(self.package("acoustic_tl", registration=self.registration()), self.prefix)
+        manager.install(self.package("acoustic", registration=self.registration()), self.prefix)
         manager.install(self.package("model"), self.prefix)
         old = {component: (self.prefix / "manifests" / (component + ".json")).read_bytes()
-               for component in ("acoustic_tl", "model")}
+               for component in ("acoustic", "model")}
         registration = self.registration()
         registration["version"] = "2.0"
-        first = self.package("acoustic_tl", "v2", registration)
+        first = self.package("acoustic", "v2", registration)
         second = self.package("model", "v2")
         for package in (first, second): self.change_shared(package, "新公共资产")
         write = manager.write_json
@@ -263,27 +263,27 @@ class ComponentContractTest(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT version FROM plugin_release").fetchall(), [("1.0",)])
 
     def test_batch_disagreement_and_omitted_owner_fail_before_any_write(self):
-        manager.install(self.package("acoustic_tl"), self.prefix)
+        manager.install(self.package("acoustic"), self.prefix)
         manager.install(self.package("model"), self.prefix)
-        manager.install(self.package("acoustic_sdk"), self.prefix)
-        first = self.package("acoustic_tl", "v2")
+        manager.install(self.package("platform"), self.prefix)
+        first = self.package("acoustic", "v2")
         second = self.package("model", "v2")
         for package in (first, second): self.change_shared(package, "新公共资产")
         with self.assertRaisesRegex(ValueError, "未参与升级"):
             manager.install([first, second], self.prefix)
-        manager.uninstall("acoustic_sdk", self.prefix)
+        manager.uninstall("platform", self.prefix)
         self.change_shared(second, "另一公共资产")
         with self.assertRaisesRegex(ValueError, "批量包内"):
             manager.install([first, second], self.prefix)
         self.assertEqual((self.prefix / "tools/shared.txt").read_text(), "相同公共资产")
-        self.assertEqual((self.prefix / "plugins/acoustic_tl/bin/algorithm").read_text(), "v1")
+        self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v1")
 
     def test_install_control_and_uninstall_share_one_exclusive_lock(self):
         package = self.package()
         with manager.lifecycle_lock(self.prefix):
             for command in ([sys.executable, ROOT / "scripts/deploy/component_manager.py", "install", "--source", package,
                              "--prefix", self.prefix],
-                            [sys.executable, ROOT / "scripts/deploy/component_manager.py", "uninstall", "acoustic_tl",
+                            [sys.executable, ROOT / "scripts/deploy/component_manager.py", "uninstall", "acoustic",
                              "--prefix", self.prefix],
                             [sys.executable, ROOT / "scripts/deploy/process_control.py", "--prefix", self.prefix, "start", "platform"],
                             [sys.executable, ROOT / "scripts/deploy/process_control.py", "--prefix", self.prefix, "stop", "all"]):
@@ -320,9 +320,9 @@ class ComponentContractTest(unittest.TestCase):
 
     def test_uninstall_preserves_locally_modified_asset(self):
         manager.install(self.package(), self.prefix)
-        asset = self.prefix / "plugins/acoustic_tl/bin/algorithm"
+        asset = self.prefix / "plugins/acoustic/bin/algorithm"
         asset.write_text("用户替换")
-        manager.uninstall("acoustic_tl", self.prefix)
+        manager.uninstall("acoustic", self.prefix)
         self.assertEqual(asset.read_text(), "用户替换")
 
     def test_package_tampering_and_path_escape_fail_before_writes(self):
@@ -374,7 +374,7 @@ class ComponentContractTest(unittest.TestCase):
         outside.write_text("{}")
         folder = self.prefix / "manifests"
         folder.mkdir()
-        (folder / "acoustic_tl.json").symlink_to(outside)
+        (folder / "acoustic.json").symlink_to(outside)
         with self.assertRaises(ValueError):
             manager.install(self.package(), self.prefix)
         self.assertEqual(outside.read_text(), "{}")
@@ -402,11 +402,11 @@ class ComponentContractTest(unittest.TestCase):
     def test_live_process_blocks_install_and_uninstall(self):
         manager.install(self.package(), self.prefix)
         record = self.prefix / "run/current.pid"
-        executable = self.prefix / "plugins/acoustic_tl/bin/algorithm"
+        executable = self.prefix / "plugins/acoustic/bin/algorithm"
         manager.write_json(record, {"pid": os.getpid(), "start_ticks": control.process_stat(os.getpid()),
                                     "executable": str(executable)})
         with self.assertRaises(ValueError): manager.install(self.package(text="v2"), self.prefix)
-        with self.assertRaises(ValueError): manager.uninstall("acoustic_tl", self.prefix)
+        with self.assertRaises(ValueError): manager.uninstall("acoustic", self.prefix)
         manager.install(self.package("model"), self.prefix)
         manager.uninstall("model", self.prefix)
         self.assertIsNotNone(control.process_stat(os.getpid()))

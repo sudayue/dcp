@@ -17,7 +17,7 @@ import tempfile
 from process_record import ProcessRecord
 from plugin_registry import RegistryError, register_release, validate_registry
 
-COMPONENTS = {"platform", "acoustic_tl", "model", "acoustic_sdk"}
+COMPONENTS = {"platform", "acoustic", "model"}
 PROTECTED = {"conf", "db", "data", "models", "logs", "run"}
 
 
@@ -220,7 +220,7 @@ class ComponentInstallation:
         self._touched.append((path, saved if present else None))
 
     def _open_registry(self):
-        packages = [(source, manifest) for source, manifest in self._packages if manifest["component"] != "acoustic_sdk"]
+        packages = self._packages
         if not packages:
             return
         self._database.parent.mkdir(parents=True, exist_ok=True)
