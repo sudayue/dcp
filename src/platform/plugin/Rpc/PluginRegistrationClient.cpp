@@ -25,7 +25,7 @@ bool InitChannel(const PluginRegistrationClientOptions& options, brpc::Channel& 
     settings.connect_timeout_ms = options.timeoutMs;
     settings.timeout_ms = options.timeoutMs;
     settings.max_retry = 0;
-    return channel.Init(options.workerEndpoint.c_str(), &settings) == 0;
+    return channel.Init(options.platformEndpoint.c_str(), &settings) == 0;
 }
 
 bool IsValidEndpoint(const std::string& endpoint)
@@ -46,7 +46,7 @@ PluginRegistrationClient::PluginRegistrationClient(PluginRegistrationClientOptio
     if (m_options.timeoutMs <= 0) {
         throw std::invalid_argument("插件注册 RPC 期限必须为正");
     }
-    net::RequireFixed("Worker endpoint", m_options.workerEndpoint);
+    net::RequireFixed("Worker endpoint", m_options.platformEndpoint);
 }
 
 RegistrationAttempt PluginRegistrationClient::RegisterPlugin(

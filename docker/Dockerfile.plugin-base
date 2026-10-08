@@ -5,7 +5,7 @@ WORKDIR /workspace/dcp
 COPY . .
 RUN DCP_USE_OFFLINE_ENV=0 DCP_OFFLINE=1 ./scripts/build.sh prod \
     && cmake --install build/release --prefix /opt/dcp --component model \
-    && cmake --install build/release --prefix /opt/dcp --component acoustic_tl
+    && cmake --install build/release --prefix /opt/dcp --component acoustic
 FROM ubuntu:20.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates \

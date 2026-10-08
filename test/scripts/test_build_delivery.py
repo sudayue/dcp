@@ -116,7 +116,7 @@ class BuildDeliveryTest(unittest.TestCase):
         config = self.root / "instance.yaml"
         config.touch()
         output = self.root / "invocation.json"
-        for component, program in [("model", "dcp_model"), ("acoustic_tl", "dcp_acoustic_tl")]:
+        for component, program in [("model", "dcp_model"), ("acoustic", "dcp_acoustic")]:
             binary = self.root / "plugins" / component / "bin" / program
             binary.parent.mkdir(parents=True)
             binary.write_text('#!/usr/bin/env python3\nimport json, os, sys\n'

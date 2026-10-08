@@ -13,7 +13,7 @@ namespace dcp {
 
 struct PluginRegistrationClientOptions
 {
-    std::string workerEndpoint;
+    std::string platformEndpoint;
     int timeoutMs = 3000;
 };
 

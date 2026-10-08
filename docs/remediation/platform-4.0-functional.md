@@ -491,3 +491,19 @@ Debug依赖守卫通过。尚未执行新安装包完整链、旧包升级、最
 ⑦-C先转换旧SDK/旧TL/旧v3消费者，再删除旧构建、安装声明、公开导出、实现和别名；
 ⑧同一最终源码快照Debug/Release全量、科学、质量/依赖、安装链、Sanitizer、实际aarch64目标
 及Standards/Spec两轴审查。三包存在不代替这些门槛，不宣称已完成全部重构整改。
+
+
+### ⑦-B 进展（2026-10-08）
+
+插件配置、命令行与 describe_config 统一使用 platform_endpoint；旧 worker_endpoint 配置明确拒绝。
+运维投影 SQL 列保持原合同，dcpctl 按节点、插件端点、实例名及实时 UUID 选择本实例投影。
+Docker/Compose 改用 acoustic 组件并提供只读数据集挂载；systemd 继续使用正式前台入口及既有停止期限。
+
+安装消费者改为三组件，外部消费者从安装包内 protobuf v1 生成代码，仅链接 protobuf/JSON，
+通过普通 HTTP 执行同实例、同节点分离操作、control+两个 execution 的 Single/ACT/MIX。
+三拓扑各覆盖135115字节结果（DataRef）、真实回执和排空；安装后的 Model string_ref/cstr、
+错误17、不可变登记、导入原元数据、dcpctl启停、相对依赖、定向卸载和重装保留配置通过。
+实际命令：python3 test/scripts/test_component_packages.py --build-dir build/debug --reuse-packages，退出0。
+三个包在本次运行前重新生成；首轮缺测试动态库，构建 dcp_test_algo 后发现旧测试SQL列被误改，
+恢复 worker_endpoint 列后完整通过。重用包仅为该次诊断，最终验收仍须重打当前快照的Release包。
+配置单测1/1、管理脚本5/5、部署入口9/9通过。⑦-C旧入口退出与⑧最终统一验收仍未完成。

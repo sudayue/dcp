@@ -27,7 +27,7 @@ DEFINE_bool(inspect, false, "输出运行中可执行文件的实际摘要和登
 DEFINE_bool(verify, false, "核验固定发布与静态登记后退出");
 DEFINE_string(listen_endpoint, "", "本进程固定监听 endpoint");
 DEFINE_string(advertise_endpoint, "", "Worker 可以访问的实例 endpoint");
-DEFINE_string(worker_endpoint, "", "接收注册和续租的 Worker endpoint");
+DEFINE_string(platform_endpoint, "", "接收注册和续租的 Worker endpoint");
 DEFINE_string(instance_name, "", "运维实例展示名");
 DEFINE_uint64(solver_threads, 1, "单次求解线程预算，支持 1 至 8");
 DEFINE_int64(execution_timeout_ms, 120000, "算法故障看门狗期限，0 禁用");
@@ -89,7 +89,7 @@ int Run()
 {
     if (!FLAGS_config.empty()) {
         for (const auto* name :
-             {"listen_endpoint", "advertise_endpoint", "worker_endpoint", "instance_name", "execution_timeout_ms",
+             {"listen_endpoint", "advertise_endpoint", "platform_endpoint", "instance_name", "execution_timeout_ms",
               "shutdown_timeout_ms", "solver_threads"}) {
             if (!gflags::GetCommandLineFlagInfoOrDie(name).is_default) {
                 throw std::invalid_argument("config 与单独的公共启动参数不能混用；请在实例 YAML 中修改");
@@ -110,7 +110,7 @@ int Run()
         const auto options = dcp::plugin::ReadPluginProcessOptions(dcp::YamlReader(FLAGS_config));
         std::cout << nlohmann::json{{"instance_name", options.instanceName},
                                     {"endpoint", options.advertiseEndpoint},
-                                    {"worker_endpoint", options.workerEndpoint},
+                                    {"platform_endpoint", options.platformEndpoint},
                                     {"shutdown_timeout_ms", options.shutdownTimeout.count()},
                                     {"log_file", FLAGS_log_file}}
                          .dump()
@@ -168,7 +168,7 @@ int Run()
     } else {
         options.listenEndpoint = FLAGS_listen_endpoint;
         options.advertiseEndpoint = FLAGS_advertise_endpoint;
-        options.workerEndpoint = FLAGS_worker_endpoint;
+        options.platformEndpoint = FLAGS_platform_endpoint;
         options.instanceName = FLAGS_instance_name;
         options.allowedThreads = static_cast<std::size_t>(FLAGS_solver_threads);
         options.executionTimeout = std::chrono::milliseconds(FLAGS_execution_timeout_ms);

@@ -8,13 +8,14 @@ services:
       - dcp-state:/opt/dcp/data
       - dcp-logs:/opt/dcp/logs
     restart: unless-stopped
-  acoustic-tl:
+  acoustic:
     image: dcp-plugin-base:latest
     network_mode: host
-    command: ["dcp_acoustic_tl", "/opt/dcp/conf/plugins/acoustic_tl/instance.yaml"]
+    command: ["dcp_acoustic", "/opt/dcp/conf/plugins/acoustic/instance.yaml"]
     volumes:
-      - ./instances/acoustic_tl.yaml:/opt/dcp/conf/plugins/acoustic_tl/instance.yaml:ro
+      - ./instances/acoustic.yaml:/opt/dcp/conf/plugins/acoustic/instance.yaml:ro
       - ./db:/opt/dcp/db:ro
+      - ./datasets:/opt/dcp/datasets:ro
       - dcp-logs:/opt/dcp/logs
     restart: unless-stopped
 volumes:

@@ -178,7 +178,7 @@ logging:
             start("execution", [build / "src/platform/dcp_platform", f"--config={worker_config}"])
         wait_until(worker_ready, time.monotonic() + 30, processes)
         start("acoustic", [acoustic, f"--plugin_db={database}", f"--listen_endpoint=127.0.0.1:{plugin}",
-                           f"--advertise_endpoint=127.0.0.1:{plugin}", f"--worker_endpoint={endpoint}",
+                           f"--advertise_endpoint=127.0.0.1:{plugin}", f"--platform_endpoint={endpoint}",
                            "--instance_name=installed-sdk-test"])
         wait_until(lambda: request(base, "/api/dcp/v3/plugins/dcp.acoustic_tl")[0] == 200,
                    time.monotonic() + 30, processes)

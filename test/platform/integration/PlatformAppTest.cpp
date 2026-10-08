@@ -100,7 +100,7 @@ protected:
         plugin::PluginProcessOptions pluginOptions;
         pluginOptions.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         pluginOptions.advertiseEndpoint = pluginOptions.listenEndpoint;
-        pluginOptions.workerEndpoint = executionEndpoint;
+        pluginOptions.platformEndpoint = executionEndpoint;
         pluginOptions.heartbeatInterval = 100ms;
         pluginOptions.executionTimeout = 0ms;
         plugin::PluginHostApp host(pluginOptions, [descriptor](std::string&) {
@@ -169,7 +169,7 @@ TEST_F(PlatformAppTest, FailedStopKeepsClosedComponentsAndRejectsRestartUntilAct
     plugin::PluginProcessOptions process;
     process.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     process.advertiseEndpoint = process.listenEndpoint;
-    process.workerEndpoint = options.rpcEndpoint;
+    process.platformEndpoint = options.rpcEndpoint;
     process.heartbeatInterval = 100ms;
     process.executionTimeout = 0ms;
     auto blocked = std::make_shared<BlockedCompute>();

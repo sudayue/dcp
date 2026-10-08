@@ -57,7 +57,7 @@ def target(prefix, kind, name=None):
             raise ValueError("服务目标非法")
         program = prefix / "bin" / ("dcp_" + kind)
         command = [str(program), "--config=" + str(prefix / "conf/platform.yaml")]
-        description = {"instance_name": kind, "endpoint": "", "worker_endpoint": ""}
+        description = {"instance_name": kind, "endpoint": "", "platform_endpoint": ""}
         key = kind
     if not program.is_file() or not os.access(program, os.X_OK):
         raise ValueError(f"程序不可执行：{program}")
@@ -237,10 +237,13 @@ def status(prefix, kind, name, database=None):
             value = ManagedProcess(record).snapshot()
             item = {"instance_name": description["instance_name"], "program": program.name,
                     "status": "running" if value else "stopped", "pid": value["pid"] if value else None,
-                    "endpoint": description["endpoint"], "worker_endpoint": description["worker_endpoint"],
+                    "endpoint": description["endpoint"], "platform_endpoint": description["platform_endpoint"],
                     "projection": projection}
-            # 投影是 Worker 聚合的发布能力，不证明某个算法实例仍在运行。
-            item["releases"] = [row for row in rows if row["worker_endpoint"] == description["worker_endpoint"]] if key == "plugin" else []
+            # 运维投影按实例端点和名称展示；运行状态仍以进程与实时 Probe 为准。
+            item["releases"] = [row for row in rows if
+                row["worker_endpoint"] == description["platform_endpoint"] and
+                row["plugin_endpoint"] == description["endpoint"] and
+                row["instance_name"] == description["instance_name"]] if key == "plugin" else []
             if key == "plugin" and value:
                 try:
                     observed = json.loads(subprocess.check_output([str(prefix / "bin/dcp_plugin_probe"), description["endpoint"]],
@@ -248,6 +251,8 @@ def status(prefix, kind, name, database=None):
                     if observed["instance_name"] != description["instance_name"]:
                         raise ValueError("端点上的插件实例展示名与配置不符")
                     item["runtime"] = observed
+                    item["releases"] = [row for row in item["releases"]
+                        if row["plugin_instance_id"] == observed["instance_id"]]
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     item["runtime_error"] = str(error)
             output.append(item)

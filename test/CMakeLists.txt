@@ -108,7 +108,7 @@ if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(
         NAME dcp_scripts_dcpctl_status_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_dcpctl_status.py
-        BUILD_TARGETS dcp_platform dcp_model dcp_acoustic_tl
+        BUILD_TARGETS dcp_platform dcp_model dcp_acoustic
         MODULE scripts LAYER integration TIMEOUT 30
     )
     dcp_add_script_test(
@@ -123,7 +123,7 @@ if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(
         NAME dcp_scripts_start_stop_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_start_stop.py
-        BUILD_TARGETS dcp_platform dcp_model dcp_acoustic_tl
+        BUILD_TARGETS dcp_platform dcp_model dcp_acoustic
         MODULE scripts LAYER integration TIMEOUT 30
     )
     dcp_add_script_test(
@@ -134,7 +134,7 @@ if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(
         NAME dcp_scripts_component_packages_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_component_packages.py --build-dir ${PROJECT_BINARY_DIR}
-        BUILD_TARGETS dcp_platform dcp_acoustic_tl dcp_model dcp_plugin_probe dcp_acoustic_sdk dcp_test_algo
+        BUILD_TARGETS dcp_platform dcp_acoustic dcp_model dcp_plugin_probe dcp_environment_fixture_tool dcp_test_algo
         MODULE scripts LAYER system TIMEOUT 360 RUN_SERIAL
     )
 else()

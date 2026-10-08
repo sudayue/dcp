@@ -34,7 +34,7 @@ DEFINE_bool(inspect, false, "检查包元数据并输出实际摘要，供显式
 DEFINE_bool(verify, false, "验证已登记身份、发布摘要和动态库 ABI，随后退出");
 DEFINE_string(listen_endpoint, "", "本实例监听的固定 endpoint");
 DEFINE_string(advertise_endpoint, "", "Worker 可连接的本实例 endpoint");
-DEFINE_string(worker_endpoint, "", "接收登记和续租的 Worker endpoint");
+DEFINE_string(platform_endpoint, "", "接收登记和续租的 Worker endpoint");
 DEFINE_string(instance_name, "", "运维实例展示名，缺失时使用 plugin_id");
 DEFINE_uint64(rpc_threads, 4, "RPC 服务线程数");
 DEFINE_int64(max_running, -1, "执行槽上限，-1 继承包声明；只能降低");
@@ -126,7 +126,7 @@ dcp::plugin::PluginProcessOptions ProcessOptions()
     dcp::plugin::PluginProcessOptions options;
     options.listenEndpoint = FLAGS_listen_endpoint;
     options.advertiseEndpoint = FLAGS_advertise_endpoint;
-    options.workerEndpoint = FLAGS_worker_endpoint;
+    options.platformEndpoint = FLAGS_platform_endpoint;
     options.instanceName = FLAGS_instance_name;
     if (FLAGS_rpc_threads > std::numeric_limits<std::size_t>::max()) {
         throw std::invalid_argument("RPC 线程数超出本平台范围");
@@ -148,7 +148,7 @@ int Run()
 {
     if (!FLAGS_config.empty()) {
         for (const auto* name :
-             {"listen_endpoint", "advertise_endpoint", "worker_endpoint", "instance_name", "execution_timeout_ms",
+             {"listen_endpoint", "advertise_endpoint", "platform_endpoint", "instance_name", "execution_timeout_ms",
               "shutdown_timeout_ms", "rpc_threads", "max_running", "max_queued", "max_queued_bytes", "max_input_bytes",
               "max_result_bytes", "heartbeat_interval_ms", "registration_timeout_ms"}) {
             if (!gflags::GetCommandLineFlagInfoOrDie(name).is_default) {
@@ -173,7 +173,7 @@ int Run()
         const auto options = dcp::plugin::ReadPluginProcessOptions(dcp::YamlReader(FLAGS_config));
         std::cout << nlohmann::json{{"instance_name", options.instanceName},
                                     {"endpoint", options.advertiseEndpoint},
-                                    {"worker_endpoint", options.workerEndpoint},
+                                    {"platform_endpoint", options.platformEndpoint},
                                     {"shutdown_timeout_ms", options.shutdownTimeout.count()},
                                     {"log_file", FLAGS_log_file}}
                          .dump()

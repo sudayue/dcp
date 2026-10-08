@@ -137,18 +137,18 @@ protected:
         ASSERT_EQ(m_server.AddService(m_registration.get(), brpc::SERVER_DOESNT_OWN_SERVICE), 0);
         ASSERT_EQ(m_server.AddService(m_rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE), 0);
         ASSERT_EQ(m_server.Start("127.0.0.1:0", nullptr), 0);
-        m_workerEndpoint = "127.0.0.1:" + std::to_string(m_server.listen_address().port);
+        m_platformEndpoint = "127.0.0.1:" + std::to_string(m_server.listen_address().port);
         brpc::ChannelOptions channelOptions;
         channelOptions.max_retry = 0;
         channelOptions.timeout_ms = 1000;
-        ASSERT_EQ(m_channel.Init(m_workerEndpoint.c_str(), &channelOptions), 0);
+        ASSERT_EQ(m_channel.Init(m_platformEndpoint.c_str(), &channelOptions), 0);
         m_rpc->SetReady(true);
         const auto port = test::AllocateAvailablePort();
         ASSERT_GT(port, 0);
         plugin::PluginProcessOptions process;
         process.listenEndpoint = "127.0.0.1:" + std::to_string(port);
         process.advertiseEndpoint = process.listenEndpoint;
-        process.workerEndpoint = m_workerEndpoint;
+        process.platformEndpoint = m_platformEndpoint;
         process.instanceName = "echo-node";
         process.heartbeatInterval = std::chrono::milliseconds(15);
         process.executionTimeout = std::chrono::milliseconds::zero();
@@ -225,7 +225,7 @@ protected:
     PluginDescriptor m_descriptor;
     std::string m_workerId;
     std::string m_pluginId;
-    std::string m_workerEndpoint;
+    std::string m_platformEndpoint;
     std::string m_pluginEndpoint;
     std::unique_ptr<PluginDirectory> m_directory;
     std::unique_ptr<PluginClient> m_client;
@@ -264,7 +264,7 @@ TEST_F(PluginExecutionTest, RegistrationAndHeartbeatUseCompleteVerifiedDescripti
         EXPECT_EQ(instance->descriptor, m_descriptor);
         EXPECT_EQ(instance->instanceName, "echo-node");
     }
-    PluginRegistrationClient client({m_workerEndpoint, 500});
+    PluginRegistrationClient client({m_platformEndpoint, 500});
     auto forged = m_descriptor;
     forged.operations.front().output.version = 2;
     EXPECT_FALSE(client.RegisterPlugin(forged, m_pluginEndpoint, m_pluginId, "echo-node").accepted);
@@ -338,7 +338,7 @@ TEST_F(PluginExecutionTest, OldFailureAndHeartbeatCannotAffectRestartedInstanceA
     }
     m_pluginId = status->instanceId;
     EXPECT_NE(m_pluginId, oldInstance);
-    PluginRegistrationClient registration({m_workerEndpoint, 500});
+    PluginRegistrationClient registration({m_platformEndpoint, 500});
     EXPECT_FALSE(registration.PluginHeartbeat(m_pluginEndpoint, oldInstance).accepted);
     auto promise = std::make_shared<std::promise<ExecutionOutcome>>();
     auto future = promise->get_future();

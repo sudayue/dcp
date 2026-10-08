@@ -393,8 +393,8 @@ protected:
         workerOptions.registration.heartbeatInterval = std::chrono::milliseconds(20);
         PlatformApp worker(workerOptions);
         ASSERT_TRUE(worker.Start());
-        ASSERT_NO_FATAL_FAILURE(Start({"--worker_endpoint=" + workerOptions.rpcEndpoint, "--heartbeat_interval_ms=20"})
-        );
+        ASSERT_NO_FATAL_FAILURE(Start({"--platform_endpoint=" + workerOptions.rpcEndpoint, "--heartbeat_interval_ms=20"}
+        ));
         httplib::Client client("127.0.0.1", masterOptions.httpPort);
         client.set_read_timeout(3, 0);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
@@ -591,7 +591,7 @@ TEST_F(ModelProcessTest, FormalStringRefModelRegistersAndExecutesThroughRealWork
     ASSERT_NO_FATAL_FAILURE(Register("SolveTestStringRef", "string_ref"));
     ModelWorker worker;
     ASSERT_TRUE(worker.Start());
-    ASSERT_NO_FATAL_FAILURE(Start({"--worker_endpoint=" + worker.Endpoint(), "--heartbeat_interval_ms=20"}));
+    ASSERT_NO_FATAL_FAILURE(Start({"--platform_endpoint=" + worker.Endpoint(), "--heartbeat_interval_ms=20"}));
     ASSERT_TRUE(worker.WaitForPlugin());
     const auto outcome = worker.Execute(Invocation(R"({"value":9})"));
     ASSERT_TRUE(outcome.IsSucceeded()) << outcome.Message();
@@ -612,7 +612,7 @@ TEST_F(ModelProcessTest, FormalCstrModelRetainsExternalDiagnosticAcrossWorkerHop
     ASSERT_NO_FATAL_FAILURE(Register("SolveErrorCstr", "cstr"));
     ModelWorker worker;
     ASSERT_TRUE(worker.Start());
-    ASSERT_NO_FATAL_FAILURE(Start({"--worker_endpoint=" + worker.Endpoint()}));
+    ASSERT_NO_FATAL_FAILURE(Start({"--platform_endpoint=" + worker.Endpoint()}));
     ASSERT_TRUE(worker.WaitForPlugin());
     const auto outcome = worker.Execute(Invocation("{}"));
     EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
@@ -635,7 +635,7 @@ TEST_F(ModelProcessTest, ExactReleaseAndActualPluginReceiptSurviveMasterAndForma
     options.registration.heartbeatInterval = std::chrono::milliseconds(20);
     PlatformApp worker(options);
     ASSERT_TRUE(worker.Start());
-    ASSERT_NO_FATAL_FAILURE(Start({"--worker_endpoint=" + options.rpcEndpoint, "--heartbeat_interval_ms=20"}));
+    ASSERT_NO_FATAL_FAILURE(Start({"--platform_endpoint=" + options.rpcEndpoint, "--heartbeat_interval_ms=20"}));
     ASSERT_TRUE(master.WaitForPlugin());
     master.CloseProjection();
     const auto outcome = master.Execute(Invocation(R"({"value":23})"));
@@ -666,7 +666,7 @@ TEST_F(ModelProcessTest, ExternalErrorAndDiagnosticSurviveBothRpcHops)
     options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     PlatformApp worker(options);
     ASSERT_TRUE(worker.Start());
-    ASSERT_NO_FATAL_FAILURE(Start({"--worker_endpoint=" + options.rpcEndpoint}));
+    ASSERT_NO_FATAL_FAILURE(Start({"--platform_endpoint=" + options.rpcEndpoint}));
     ASSERT_TRUE(master.WaitForPlugin());
     const auto outcome = master.Execute(Invocation("{}"));
     EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
@@ -689,7 +689,7 @@ TEST_F(ModelProcessTest, MasterTimeoutDoesNotReleasePluginActualRunningSlot)
     PlatformApp worker(options);
     ASSERT_TRUE(worker.Start());
     ASSERT_NO_FATAL_FAILURE(
-        Start({"--worker_endpoint=" + options.rpcEndpoint, "--max_queued=0", "--execution_timeout_ms=0"})
+        Start({"--platform_endpoint=" + options.rpcEndpoint, "--max_queued=0", "--execution_timeout_ms=0"})
     );
     ASSERT_TRUE(master.WaitForPlugin());
     auto invocation = Invocation(R"({"sleep_ms":250})");

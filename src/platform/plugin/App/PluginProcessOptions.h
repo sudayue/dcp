@@ -24,7 +24,7 @@ struct PluginProcessOptions
 {
     std::string listenEndpoint;
     std::string advertiseEndpoint;
-    std::string workerEndpoint;
+    std::string platformEndpoint;
     std::string instanceName;
     std::size_t rpcThreads = 4;
     std::size_t allowedThreads = 1;

@@ -123,7 +123,7 @@ def run(args):
 
         def plugin_config(endpoint, node, operations):
             result = {"plugin_db": str(database), "listen_endpoint": endpoint, "advertise_endpoint": endpoint,
-                "worker_endpoint": node, "instance_name": "-".join(operations), "enabled_operations": operations,
+                "platform_endpoint": node, "instance_name": "-".join(operations), "enabled_operations": operations,
                 "max_running": 1, "max_live_sessions": 64, "heartbeat_interval_ms": 100,
                 "solver_threads": args.threads, "execution_timeout_ms": 0, "shutdown_timeout_ms": 5000}
             if "calculate" in operations:

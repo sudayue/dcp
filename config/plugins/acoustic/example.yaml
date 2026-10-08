@@ -3,7 +3,7 @@ instance_name: acoustic_node01
 plugin_db: db/plugin.db
 listen_endpoint: 127.0.0.1:8730
 advertise_endpoint: 127.0.0.1:8730
-worker_endpoint: 127.0.0.1:8720
+platform_endpoint: 127.0.0.1:8720
 enabled_operations: [calculate, solve_section]
 max_running: 1
 max_live_sessions: 64

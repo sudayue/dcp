@@ -164,7 +164,7 @@ logging:
         processes.append((process, stream))
 
     try:
-        worker_endpoints = [endpoint]
+        platform_endpoints = [endpoint]
         if args.mode == "combined":
             start("combined", [str(platform), "--config=" + str(config)])
         else:
@@ -173,7 +173,7 @@ logging:
             for index in range(args.workers):
                 port = worker if index == 0 else allocate_ports(1)[0]
                 current_endpoint = f"127.0.0.1:{port}"
-                if index: worker_endpoints.append(current_endpoint)
+                if index: platform_endpoints.append(current_endpoint)
                 worker_config = root / f"worker{index}.yaml"
                 worker_config.write_text(f'platform:\n  role: execution\n  rpc_endpoint: "{current_endpoint}"\n  control_endpoint: "127.0.0.1:{control}"\n  max_live_sessions: 4\n')
                 start(f"worker{index}", [str(platform), "--config=" + str(worker_config)])
@@ -187,20 +187,20 @@ logging:
                 worker_row = connection.execute("SELECT worker_endpoint FROM worker_runtime WHERE worker_endpoint=?",
                                                 (endpoint,)).fetchone()
                 ready_row = connection.execute("SELECT ready FROM runtime_meta WHERE singleton=1").fetchone()
-                return worker_row and ready_row and ready_row[0] == 1 and connection.execute("SELECT count(*) FROM worker_runtime").fetchone()[0] == len(worker_endpoints)
+                return worker_row and ready_row and ready_row[0] == 1 and connection.execute("SELECT count(*) FROM worker_runtime").fetchone()[0] == len(platform_endpoints)
 
         wait_until(ready, deadline, processes)
-        for index, current_endpoint in enumerate(worker_endpoints):
+        for index, current_endpoint in enumerate(platform_endpoints):
             ports = (first, second, error_port) if index == 0 else allocate_ports(3)
             for (package, descriptor), port in zip(fixtures, ports):
                 start(descriptor["plugin_id"] + str(index), [str(model), f"--model_dir={package}", f"--plugin_db={database}",
                       f"--listen_endpoint=127.0.0.1:{port}", f"--advertise_endpoint=127.0.0.1:{port}",
-                      f"--worker_endpoint={current_endpoint}", "--heartbeat_interval_ms=100"])
+                      f"--platform_endpoint={current_endpoint}", "--heartbeat_interval_ms=100"])
 
         def discovered():
             with sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True) as connection:
                 count = connection.execute("SELECT count(*) FROM plugin_runtime").fetchone()[0]
-                if count != len(fixtures) * len(worker_endpoints): return False
+                if count != len(fixtures) * len(platform_endpoints): return False
             status, _, body = request(base, "/api/dcp/v3/plugins")
             assert status == 200, (status, body)
             rows = {item["plugin_id"]: item for item in json.loads(body)["plugins"]}
@@ -222,17 +222,17 @@ logging:
         metadata_path.write_text(json.dumps(metadata))
         rejected = subprocess.run([str(model), f"--model_dir={unknown_package}", f"--plugin_db={database}",
                     f"--listen_endpoint=127.0.0.1:{unknown}", f"--advertise_endpoint=127.0.0.1:{unknown}",
-                    f"--worker_endpoint={endpoint}"], cwd=root, capture_output=True, timeout=5, check=False)
+                    f"--platform_endpoint={endpoint}"], cwd=root, capture_output=True, timeout=5, check=False)
         assert rejected.returncode != 0, "未知模型未在监听前拒绝"
         with socket.socket() as listener_probe:
             assert listener_probe.connect_ex(("127.0.0.1", unknown)) != 0
         for index, (_, descriptor) in enumerate(fixtures):
             check_job(base, descriptor, index == 2, deadline, processes)
-        if len(worker_endpoints) > 1:
+        if len(platform_endpoints) > 1:
             seen = {check_job(base, fixtures[0][1], False, deadline, processes) for _ in range(8)}
-            assert len(seen) == len(worker_endpoints), ("未分发到所有在线 Worker", seen)
+            assert len(seen) == len(platform_endpoints), ("未分发到所有在线 Worker", seen)
         assert request(base, "/status")[0] == 200
-        print(f"正式 {args.mode} 进程链路通过：{len(worker_endpoints)} 个 Worker、两种 Model ABI、错误 17、精确发布、Job 与原始下载")
+        print(f"正式 {args.mode} 进程链路通过：{len(platform_endpoints)} 个 Worker、两种 Model ABI、错误 17、精确发布、Job 与原始下载")
     except Exception:
         for path in sorted(root.glob("*.log")):
             print(f"进程日志 {path.name}:\n{path.read_text(errors='replace')[-5000:]}")

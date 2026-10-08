@@ -74,7 +74,7 @@ class ProcessControlTest(unittest.TestCase):
 
     def test_configuration_discovery_uses_manifest_and_rejects_ambiguity(self):
         self.manifest("custom_implementation")
-        description = {"instance_name": "node", "endpoint": "127.0.0.1:9000", "worker_endpoint": "127.0.0.1:8000"}
+        description = {"instance_name": "node", "endpoint": "127.0.0.1:9000", "platform_endpoint": "127.0.0.1:8000"}
         with mock.patch.object(control.subprocess, "check_output", return_value=json.dumps(description)):
             program, config, result = control.plugin_config(self.prefix, "node")
             self.assertEqual(program, self.prefix / "plugins/custom_implementation/bin/program")

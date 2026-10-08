@@ -70,5 +70,5 @@ unknown_execution_exits表示逻辑结果已交付而业务返回未确认；Ret
 具体程序可指定每个操作的资源合同，宿主与实例覆盖取更小值，登记实际输入/结果能力；
 完整发布仍保留原定义。WorkflowContext::MaxResultBytes给出本次已接纳结果上限，业务在分配前估计，
 宿主继续在返回边界复核实际长度。
-Workflow 宿主必须配置本机 worker_endpoint。插件执行先确认本机已登记的控制绑定并领取 scope
+Workflow 宿主必须配置本机 platform_endpoint。插件执行先确认本机已登记的控制绑定并领取 scope
 一次执行权；同 scope 重送失败，request_id 仅关联。确认只发合同和长度，返回当前剩余期限。

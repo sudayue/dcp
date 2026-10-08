@@ -1,7 +1,7 @@
 # DCP Docker 交付
 
 镜像使用正式 platform 组件安装清单。相同 `dcp_platform` 按配置启用 combined/control/execution，
-combined 本地直接派发；计算仍在独立的 `dcp_acoustic_tl` 或 `dcp_model` 容器中通过 v4 RPC 完成。
+combined 本地直接派发；计算仍在独立的 `dcp_acoustic` 或 `dcp_model` 容器中通过 v4 RPC 完成。
 容器不扫描 ZIP、不拉起子插件，也不创建路由旁路。
 
 ## 构建
@@ -26,14 +26,14 @@ aarch64 使用 `20.04-arm64` 基础镜像标签，在原生对应架构环境构
 静态身份库必须由正式 `dcpctl`/`tools/register-plugin.py` 入口显式初始化、检查并登记实际产物；不能从 Model 名称或 ZIP 摘要推造 plugin_id。身份库挂载到 `/opt/dcp/db/plugin.db`。Builtin 摘要绑定镜像内实际程序，Model 包使用 `model_info.json + lib/`，按实际包摘要登记。登记流程见 [接口参考](../docs/reference.md)。
 
 ```bash
-# 先准备 docker/db/plugin.db 和 docker/instances/acoustic_tl.yaml，再校验配置
+# 先准备 docker/db/plugin.db 和 docker/instances/acoustic.yaml，再校验配置
 # 此命令只校验 Compose，不启动服务。
 docker compose -f docker/docker-compose.platform.yml config --quiet
 # 用户部署时显式启动
 docker compose -f docker/docker-compose.platform.yml up -d
 ```
 
-独立插件镜像入口仅接收 `dcp_model|dcp_acoustic_tl` 和实例 YAML，通过 `exec` 转交信号。没有实例配置时明确失败。静态身份库与 Model 目录由调用者准备和挂载。
+独立插件镜像入口仅接收 `dcp_model|dcp_acoustic` 和实例 YAML，通过 `exec` 转交信号。没有实例配置时明确失败。静态身份库与 Model 目录由调用者准备和挂载。
 
 ## Model 包镜像
 

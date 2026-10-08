@@ -60,7 +60,7 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
             process = subprocess.Popen([str(executable), f"--config={path}"], cwd=work, stdout=log, stderr=log)
             processes.append(process)
             if executable == plugin:
-                plugin_locations[process.pid] = (config["advertise_endpoint"], config["worker_endpoint"])
+                plugin_locations[process.pid] = (config["advertise_endpoint"], config["platform_endpoint"])
             return process
 
         def wait(predicate, timeout=12):
@@ -105,7 +105,7 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
                 if "split_sum" in operations:
                     operations = [*operations, "nested_sum", "data_roundtrip"]
                 return {"plugin_id": identity, "compute_plugin_id": compute_id,
-                    "listen_endpoint": endpoint, "advertise_endpoint": endpoint, "worker_endpoint": node,
+                    "listen_endpoint": endpoint, "advertise_endpoint": endpoint, "platform_endpoint": node,
                     "instance_name": identity, "enabled_operations": operations,
                     "max_live_sessions": 64, "max_running": 1, "heartbeat_interval_ms": 100,
                     "gate_marker": str(gate_marker), "gate_release": str(gate_release),

@@ -126,8 +126,8 @@ struct PluginHostApp::Impl
         dataOptions.storage.maxTotalBytes = options.maxTemporaryDataBytes;
         dataOptions.storage.maxResultBytes = std::max(limits.maxInputBytes, limits.maxResultBytes);
         built.dataStore = std::make_shared<data::ProducerDataStore>(status.instanceId, std::move(dataOptions));
-        if (!options.workerEndpoint.empty()) {
-            built.dataClient = std::make_shared<data::DataClient>(options.workerEndpoint);
+        if (!options.platformEndpoint.empty()) {
+            built.dataClient = std::make_shared<data::DataClient>(options.platformEndpoint);
         }
         auto enabled = options.enabledOperations;
         if (enabled.empty()) {
@@ -166,13 +166,13 @@ struct PluginHostApp::Impl
         execution.shutdown = signal;
         execution.activity = activity;
         execution.admission = admission;
-        if (!options.workerEndpoint.empty()) {
-            built.subtasks = std::make_shared<SubtaskClient>(options.workerEndpoint, TaskRpcDestination::kLocalNode);
+        if (!options.platformEndpoint.empty()) {
+            built.subtasks = std::make_shared<SubtaskClient>(options.platformEndpoint, TaskRpcDestination::kLocalNode);
         }
         built.executions = std::make_shared<ExecutionTracker>();
-        if (!options.workerEndpoint.empty()) {
+        if (!options.platformEndpoint.empty()) {
             auto reports = std::make_shared<ExecutionControlClient>(
-                options.workerEndpoint, ExecutionControlDestination::kLocalTask
+                options.platformEndpoint, ExecutionControlDestination::kLocalTask
             );
             built.executions->SetExitReporter([reports](execution_contract::ExecutionState state) {
                 reports->Report(state);
@@ -182,7 +182,7 @@ struct PluginHostApp::Impl
             built.runtime = std::make_unique<PluginRuntime>(std::move(loaded->executor), std::move(execution));
         }
         if (hasWorkflow) {
-            if (options.workerEndpoint.empty()) {
+            if (options.platformEndpoint.empty()) {
                 throw std::invalid_argument("Workflow 宿主必须配置本机 Platform endpoint");
             }
             WorkflowRuntimeOptions workflow;
@@ -300,9 +300,9 @@ struct PluginHostApp::Impl
             return false;
         }
         built.serverStarted = true;
-        if (!options.workerEndpoint.empty()) {
+        if (!options.platformEndpoint.empty()) {
             const PluginRegistrationClient client(
-                {options.workerEndpoint, static_cast<int>(options.registrationTimeout.count())}
+                {options.platformEndpoint, static_cast<int>(options.registrationTimeout.count())}
             );
             RegistrationTransport transport;
             const auto endpoint = options.advertiseEndpoint;

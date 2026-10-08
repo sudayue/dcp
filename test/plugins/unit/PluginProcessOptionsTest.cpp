@@ -21,7 +21,7 @@ protected:
     {
         std::ofstream stream(m_path);
         stream << "instance_name: node01\nlisten_endpoint: 127.0.0.1:9000\nadvertise_endpoint: 127.0.0.1:9000\n"
-                  "worker_endpoint: 127.0.0.1:8000\n"
+                  "platform_endpoint: 127.0.0.1:8000\n"
                << extra;
         stream.close();
         return ReadPluginProcessOptions(YamlReader(m_path));
@@ -36,6 +36,11 @@ TEST_F(PluginProcessOptionsTest, ExplicitEmptyOrNullEnabledOperationsFail)
     const auto options = Read("enabled_operations: [echo.copy]\nmax_live_sessions: 3\n");
     EXPECT_EQ(options.enabledOperations, (std::vector<std::string>{"echo.copy"}));
     EXPECT_EQ(options.maxLiveSessions, 3U);
+}
+TEST_F(PluginProcessOptionsTest, RejectsLegacyWorkerEndpoint)
+{
+    EXPECT_THROW(Read("worker_endpoint: 127.0.0.1:8000\n"), std::invalid_argument);
+    EXPECT_EQ(Read().platformEndpoint, "127.0.0.1:8000");
 }
 TEST_F(PluginProcessOptionsTest, LoadsLimitsAndCooperativeThreadBudget)
 {

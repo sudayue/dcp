@@ -15,10 +15,13 @@ namespace dcp::plugin {
 
 PluginProcessOptions ReadPluginProcessOptions(const YamlReader& reader)
 {
+    if (reader.Contains("worker_endpoint")) {
+        throw std::invalid_argument("worker_endpoint已移除，请使用本机platform_endpoint");
+    }
     PluginProcessOptions options;
     options.listenEndpoint = reader.Get<std::string>("listen_endpoint");
     options.advertiseEndpoint = reader.Get<std::string>("advertise_endpoint");
-    reader.Fill("worker_endpoint", options.workerEndpoint);
+    reader.Fill("platform_endpoint", options.platformEndpoint);
     options.instanceName = reader.Get<std::string>("instance_name");
     if (options.instanceName.empty()) {
         throw std::invalid_argument("实例 YAML 必须指定非空 instance_name");
@@ -71,8 +74,8 @@ void ValidatePluginProcessOptions(const PluginProcessOptions& options)
 {
     net::RequireFixed("plugin.listen_endpoint", options.listenEndpoint, true);
     net::RequireFixed("plugin.advertise_endpoint", options.advertiseEndpoint);
-    if (!options.workerEndpoint.empty()) {
-        net::RequireFixed("plugin.worker_endpoint", options.workerEndpoint);
+    if (!options.platformEndpoint.empty()) {
+        net::RequireFixed("plugin.platform_endpoint", options.platformEndpoint);
     }
     if (options.instanceName.size() > 128 ||
         !std::all_of(options.instanceName.begin(), options.instanceName.end(), [](unsigned char value) {

@@ -12,10 +12,10 @@
 ~~~bash
 ./install.sh --prefix /opt/dcp
 /opt/dcp/bin/dcpctl start platform
-/opt/dcp/bin/dcpctl start plugin acoustic_tl_node01
+/opt/dcp/bin/dcpctl start plugin acoustic_node01
 /opt/dcp/bin/dcpctl status all --format=json
-/opt/dcp/bin/dcpctl stop plugin acoustic_tl_node01
-/opt/dcp/uninstall.sh acoustic_tl
+/opt/dcp/bin/dcpctl stop plugin acoustic_node01
+/opt/dcp/uninstall.sh acoustic
 ~~~
 
 插件类型由实际可执行程序可见；运维实例名在 conf/plugins 中全局唯一，不参与业务路由。
@@ -47,3 +47,5 @@ python3 /path/pkg-a/tools/component_manager.py install --source /path/pkg-a --so
 插件 Runtime 自身超出 shutdown_timeout_ms 时，由独立 HostProcessExitGuard 以退出码 2 强制失败退出；这与 dcpctl 超期报错不同。systemd 模板采用有限 TimeoutStopSec=60、SendSIGKILL=yes；超出外层期限由 systemd 对 control-group 强制终止，这是明确的故障收敛政策。
 
 插件前台启动校验 shutdown_timeout_ms/1000 + 10 小于 DCP_SYSTEMD_STOP_TIMEOUT_SEC（模板 60），不满足时拒绝启动。需要更长排空时同步调整实例 YAML、服务 drop-in 的 TimeoutStopSec 和 Environment=DCP_SYSTEMD_STOP_TIMEOUT_SEC；平台长下载/排空也须由管理员按容量与连接行为选择外层期限。模板仅分发，本任务不写入或启用系统服务。
+
+插件实例使用 `platform_endpoint` 连接节点，旧 `worker_endpoint` 配置明确拒绝。声学 `enabled_operations` 可选 calculate、solve_section；仅启用 calculate 的实例需要 datasets。数据集路径相对实例 YAML，其他公共路径相对安装根。

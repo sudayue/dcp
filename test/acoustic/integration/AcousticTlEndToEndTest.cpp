@@ -188,7 +188,7 @@ protected:
         const auto index = m_children.size();
         ASSERT_TRUE(child->Start(
             {DCP_ACOUSTIC_TL_PATH, "--plugin_db=" + m_database.string(), "--listen_endpoint=" + endpoint,
-             "--advertise_endpoint=" + endpoint, "--worker_endpoint=" + m_workerEndpoint,
+             "--advertise_endpoint=" + endpoint, "--platform_endpoint=" + m_workerEndpoint,
              "--instance_name=acoustic-" + std::to_string(index),
              "--log_file=" + (m_root / ("acoustic-" + std::to_string(index) + ".log")).string()}
         ));

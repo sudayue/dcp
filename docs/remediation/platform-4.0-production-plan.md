@@ -565,3 +565,19 @@ M1已达到。③生产取消、全局记录、独立Compute信用与准确实�
 ⑥HTTP进度/Probe/资源观测、schema6受管投影与管理读取已接通。继续⑦—⑧，
 新三组件安装包与旧入口退出尚未完成；当前没有HA或最终4.0
 交付完成结论。实际验证与剩余范围见实施记录。
+
+
+### ⑦-B 进展（2026-10-08）
+
+插件配置、命令行与 describe_config 统一使用 platform_endpoint；旧 worker_endpoint 配置明确拒绝。
+运维投影 SQL 列保持原合同，dcpctl 按节点、插件端点、实例名及实时 UUID 选择本实例投影。
+Docker/Compose 改用 acoustic 组件并提供只读数据集挂载；systemd 继续使用正式前台入口及既有停止期限。
+
+安装消费者改为三组件，外部消费者从安装包内 protobuf v1 生成代码，仅链接 protobuf/JSON，
+通过普通 HTTP 执行同实例、同节点分离操作、control+两个 execution 的 Single/ACT/MIX。
+三拓扑各覆盖135115字节结果（DataRef）、真实回执和排空；安装后的 Model string_ref/cstr、
+错误17、不可变登记、导入原元数据、dcpctl启停、相对依赖、定向卸载和重装保留配置通过。
+实际命令：python3 test/scripts/test_component_packages.py --build-dir build/debug --reuse-packages，退出0。
+三个包在本次运行前重新生成；首轮缺测试动态库，构建 dcp_test_algo 后发现旧测试SQL列被误改，
+恢复 worker_endpoint 列后完整通过。重用包仅为该次诊断，最终验收仍须重打当前快照的Release包。
+配置单测1/1、管理脚本5/5、部署入口9/9通过。⑦-C旧入口退出与⑧最终统一验收仍未完成。

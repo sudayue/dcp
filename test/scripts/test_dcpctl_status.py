@@ -28,9 +28,9 @@ class StatusContractTest(unittest.TestCase):
         self.database.parent.mkdir()
         with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute("PRAGMA user_version=6")
-            connection.execute("CREATE TABLE plugin_runtime(worker_endpoint TEXT,plugin_id TEXT,version TEXT,source TEXT,plugin_instance_id TEXT,enabled_operations_json TEXT)")
+            connection.execute("CREATE TABLE plugin_runtime(worker_endpoint TEXT,plugin_id TEXT,version TEXT,source TEXT,plugin_instance_id TEXT,enabled_operations_json TEXT,plugin_endpoint TEXT,instance_name TEXT)")
             connection.execute("CREATE TABLE operation_runtime(plugin_instance_id TEXT,operation TEXT,kind TEXT,visibility TEXT,enabled INTEGER)")
-            connection.execute("INSERT INTO plugin_runtime VALUES('127.0.0.1:8000','test.native','1.0','builtin','instance','[]')")
+            connection.execute("INSERT INTO plugin_runtime VALUES('127.0.0.1:8000','test.native','1.0','builtin','instance','[]','127.0.0.1:9000','node')")
 
     def test_missing_projection_does_not_create_database(self):
         self.assertEqual(control.runtime_rows(self.prefix, None), ([], "missing"))
@@ -63,6 +63,8 @@ class StatusContractTest(unittest.TestCase):
 
     def test_online_release_projection_does_not_claim_local_process_is_running(self):
         self.create_projection()
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.execute("INSERT INTO plugin_runtime VALUES('127.0.0.1:8000','test.other','1.0','builtin','other','[]','127.0.0.1:9001','other')")
         manager.write_json(self.prefix / "manifests/custom.json",
                            {"plugin_executable": "plugins/custom/bin/custom_program", "config_root": "conf/plugins/custom"})
         program = self.prefix / "plugins/custom/bin/custom_program"
@@ -72,12 +74,13 @@ class StatusContractTest(unittest.TestCase):
         config = self.prefix / "conf/plugins/custom/node.yaml"
         config.parent.mkdir(parents=True)
         config.write_text("配置")
-        description = {"instance_name": "node", "endpoint": "127.0.0.1:9000", "worker_endpoint": "127.0.0.1:8000"}
+        description = {"instance_name": "node", "endpoint": "127.0.0.1:9000", "platform_endpoint": "127.0.0.1:8000"}
         with mock.patch.object(control.subprocess, "check_output", return_value=json.dumps(description)):
             rows = control.status(self.prefix, "plugin", "node")
         self.assertEqual(rows[0]["program"], "custom_program")
         self.assertEqual(rows[0]["status"], "stopped")
         self.assertEqual(rows[0]["pid"], None)
+        self.assertEqual(len(rows[0]["releases"]), 1)
         self.assertEqual(rows[0]["releases"][0]["plugin_id"], "test.native")
 
 
