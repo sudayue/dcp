@@ -273,7 +273,7 @@ SoundSpeedObservation Observation(const Json& object)
 std::variant<CalculationRequest, InputFailure> DecodeCalculationRequest(std::string_view bytes)
 {
     try {
-        if (bytes.empty() || bytes.size() > 16 * 1024 * 1024) {
+        if (bytes.empty() || bytes.size() > kMaxCalculationRequestBytes) {
             return InputFailure{"完整声学JSON为空或超过16MiB"};
         }
         const auto root = Json::parse(bytes, [](int depth, Json::parse_event_t, Json&) {

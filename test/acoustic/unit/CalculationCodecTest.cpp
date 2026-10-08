@@ -56,6 +56,54 @@ TEST(CalculationCodecTest, OrdinaryProtobufConsumerKeepsRepeatedBearingsDoubleAx
     EXPECT_EQ(decoded.executions(1).task_id(), "child.1");
     EXPECT_EQ(decoded.executions(1).plugin_instance_id(), "instance.1");
 }
+
+TEST(CalculationCodecTest, AcceptsExactPhysicalCellLimitAndRejectsOneExtraRow)
+{
+    auto result = ExampleResult();
+    result.sections.resize(1);
+    result.executions.resize(1);
+    auto& section = result.sections.front();
+    section.rangeM.resize(4096);
+    section.depthM.resize(512);
+    for (std::size_t index = 0; index < section.rangeM.size(); ++index) {
+        section.rangeM[index] = static_cast<double>(index);
+    }
+    for (std::size_t index = 0; index < section.depthM.size(); ++index) {
+        section.depthM[index] = static_cast<double>(index);
+    }
+    section.tlDb.assign(2 * 1024 * 1024, 55.0);
+    EXPECT_TRUE(std::holds_alternative<std::string>(EncodeCalculationResult(result)));
+    section.depthM.push_back(512.0);
+    section.tlDb.resize(4096 * 513, 55.0);
+    EXPECT_TRUE(std::holds_alternative<CalculationCodecFailure>(EncodeCalculationResult(result)));
+}
+
+TEST(CalculationCodecTest, AcceptsExactSectionMetadataLimitAndRejectsOneExtraByte)
+{
+    auto result = ExampleResult();
+    auto encoded = EncodeCalculationResult(result);
+    ASSERT_TRUE(std::holds_alternative<std::string>(encoded));
+    v1::CalculationResult decoded;
+    ASSERT_TRUE(decoded.ParseFromString(std::get<std::string>(encoded)));
+    auto metadata = decoded.sections(0);
+    metadata.clear_range_m();
+    metadata.clear_depth_m();
+    metadata.clear_tl_db();
+    metadata.clear_warnings();
+    for (int index = 0; index < 32; ++index) {
+        metadata.add_warnings(std::string(1000, 'x'));
+    }
+    auto* padding = metadata.add_warnings();
+    while (metadata.ByteSizeLong() < 32768 && padding->size() < 1024) {
+        padding->push_back('x');
+    }
+    ASSERT_EQ(metadata.ByteSizeLong(), 32768U);
+    auto& warnings = result.sections.front().warnings;
+    warnings.assign(metadata.warnings().begin(), metadata.warnings().end());
+    EXPECT_TRUE(std::holds_alternative<std::string>(EncodeCalculationResult(result)));
+    warnings.back().push_back('x');
+    EXPECT_TRUE(std::holds_alternative<CalculationCodecFailure>(EncodeCalculationResult(result)));
+}
 TEST(CalculationCodecTest, RejectsMissingReceiptPhysicalShapeAndExactPublicationBudget)
 {
     auto result = ExampleResult();

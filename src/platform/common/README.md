@@ -37,3 +37,5 @@ Job模型归 `src/platform/core/job/`，实例路由归 `src/platform/core/execu
 正式服务使用v4，旧平台v3协议已删除；注册、子调用、准确作用域授权及执行退出报告均走正式链。
 `Data/core`、`Data/runtime`、`Data/rpc`分别承载数据引用、生产者临时存储/租约和分块直取，
 对应dcp_data_core/runtime/rpc窄目标。Plugin与Platform共用这些目标，通用插件不链接Platform实现。
+声学线上字节上限统一在Protocol/Acoustic/MessageLimits.h，物理网格上限引用InputContract；
+实例可以降低上限，不能扩大。内存峰值、窗口和存储额度由实际所有者维护，不能与消息上限混同。

@@ -52,6 +52,7 @@ target_link_libraries(dcp_platform_runtime
 
 add_library(dcp_platform_rpc
     STATIC
+    rpc/ExecutionTransportFailure.cpp
     rpc/node/WorkerClient.cpp
     rpc/node/WorkerProbeClient.cpp
     rpc/node/MasterControlRpc.cpp

@@ -13,13 +13,12 @@
 #include <google/protobuf/io/zero_copy_stream_impl_lite.h>
 
 #include "SectionWireFields.h"
+#include "acoustic/InputContract.h"
 #include "acoustic_calculation_v1.pb.h"
 
 namespace dcp::acoustic {
 namespace {
 constexpr std::size_t kMaxAxisPoints = 65536;
-constexpr std::size_t kMaxCells = 2097152;
-constexpr std::size_t kMaxSectionMetadataBytes = 32768;
 
 void CheckText(std::string_view value, std::size_t maximum, bool required = true)
 {
@@ -81,7 +80,7 @@ v1::CalculationSection SectionMetadata(const TlSection& input, std::size_t roles
 {
     CheckAxis(input.rangeM);
     CheckAxis(input.depthM);
-    if (input.depthM.size() > kMaxCells / input.rangeM.size() ||
+    if (input.depthM.size() > kMaxAcousticCells / input.rangeM.size() ||
         input.tlDb.size() != input.depthM.size() * input.rangeM.size() || input.sourceDepthsM.size() != roles ||
         input.effectiveParameters.size() != roles || !std::isfinite(input.bearingDeg) ||
         !std::isfinite(input.frequencyHz) || input.frequencyHz <= 0 || !std::isfinite(input.minTlDb) ||
@@ -106,7 +105,7 @@ v1::CalculationSection SectionMetadata(const TlSection& input, std::size_t roles
         CheckText(warning, 1024);
         output.add_warnings(warning);
     }
-    if (output.ByteSizeLong() > kMaxSectionMetadataBytes) {
+    if (output.ByteSizeLong() > kMaxCalculationSectionMetadataBytes) {
         throw std::invalid_argument("完整声学结果的断面元数据超限");
     }
     return output;

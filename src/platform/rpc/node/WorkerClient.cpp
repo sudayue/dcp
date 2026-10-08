@@ -21,6 +21,7 @@
 #include "Log/Log.h"
 #include "common/Protocol/ExecutionV4Codec.h"
 #include "node_execution_v4.pb.h"
+#include "rpc/ExecutionTransportFailure.h"
 
 namespace dcp {
 struct WorkerClient::Impl
@@ -127,26 +128,12 @@ void WorkerClient::ExecuteAsync(
         ExecutionOutcome Result()
         {
             if (controller.Failed()) {
-                if (controller.ErrorCode() == static_cast<int>(brpc::ERPCTIMEDOUT)) {
-                    return ExecutionOutcome::Failed(
-                        ExecutionCode::kTimeout, "Worker RPC 超时：" + controller.ErrorText(), {}, std::nullopt, true
-                    );
+                auto failure =
+                    ClassifyExecutionTransportFailure(controller.ErrorCode(), controller.ErrorText(), "Worker");
+                if (failure.retireChannel) {
+                    RemoveChannel();
                 }
-                if (controller.ErrorCode() == brpc::EINTERNAL) {
-                    return ExecutionOutcome::Failed(
-                        ExecutionCode::kInternal, "RPC 服务内部错误", {}, std::nullopt, true
-                    );
-                }
-                if (controller.ErrorCode() == brpc::EREQUEST) {
-                    return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "RPC 服务拒绝请求");
-                }
-                if (controller.ErrorCode() == brpc::ELIMIT || controller.ErrorCode() == brpc::EOVERCROWDED) {
-                    return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Worker RPC 容量已满");
-                }
-                RemoveChannel();
-                return ExecutionOutcome::Failed(
-                    ExecutionCode::kTransportFailure, controller.ErrorText(), {}, std::nullopt, true
-                );
+                return std::move(failure.outcome);
             }
             auto outcome = protocol::v4::ReadOutcome(
                 std::move(response), request.request_id(), selection, outputSchema, maxResultBytes

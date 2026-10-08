@@ -5,6 +5,7 @@
 #include <string_view>
 #include <variant>
 
+#include "MessageLimits.h"
 #include "acoustic/Contract/CalculationRequest.h"
 #include "acoustic/InputContract.h"
 

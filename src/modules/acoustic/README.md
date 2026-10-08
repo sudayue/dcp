@@ -26,6 +26,9 @@
 任务身份、来源、完整请求、结果槽位校验与合成属于业务合同；v1 编解码留在
 `src/platform/common/Protocol/Acoustic`。旧 SDK 公开头已移除，正式业务消费者直接使用 Contract 值类型。
 `CalculationPlan` 从互斥源配置派生角色、深度和观测策略；`FieldComposition` 负责严格物理结果合同与合成。
+结果关联和汇总复用ResultFailure，只表达纯业务失败；Contract不含HTTP远程Job状态或客户端任务列表。
+物理网格数量上限在InputContract.h维护。线上字节合同在Protocol/Acoustic/MessageLimits.h维护，
+准备、消息帧、操作结果和峰值账本保持各自含义；窗口及同时存活副本仍由实际分配者分别计费。
 `Preparation/AcousticEnvironmentPreparer` 负责文件规格、采样后声学修正、网格和默认箱体，依赖 contract 与 environment；不依赖 SDK、codec 或 solver。
 准备对象借用 Reader、环境和稳定只读计划；每个输出拥有环境数组及 PreparationRecord，一次完整检查后缓存 InputContract。
 `AcousticDataCatalog` 只保存服务器登记的只读数据规格，完整请求通过 ID/timeIndex 选择数据。

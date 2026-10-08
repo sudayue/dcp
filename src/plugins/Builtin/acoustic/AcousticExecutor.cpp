@@ -61,7 +61,7 @@ ExecutionOutcome AcousticSectionExecutor::Execute(
         return ExecutionOutcome::Failed(ExecutionCode::kInternal, failure->message);
     }
     auto bytes = std::move(std::get<std::string>(encoded));
-    if (bytes.size() > std::min<std::size_t>(context.maxResultBytes, 32 * 1024 * 1024)) {
+    if (bytes.size() > std::min<std::size_t>(context.maxResultBytes, acoustic::kMaxSectionResultBytes)) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "编码后的 TL 结果超过本次预算");
     }
     return ExecutionOutcome::Succeeded(ExecutionPayload{
@@ -89,7 +89,9 @@ PluginDescriptor AcousticDescriptor(std::string digest)
          PluginOperationKind::kCompute,
          PluginOperationVisibility::kInternal}
     };
-    descriptor.limits = {1, 63, 64 * 1024 * 1024, acoustic::kMaxSectionMessageBytes, 256 * 1024 * 1024};
+    descriptor.limits = {
+        1, 63, 64 * 1024 * 1024, acoustic::kMaxSectionMessageBytes, acoustic::kMaxCalculationResultBytes
+    };
     return descriptor;
 }
 }  // namespace dcp::plugin

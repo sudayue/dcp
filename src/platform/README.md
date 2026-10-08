@@ -23,6 +23,8 @@ combined 的节点报告直接调用目录并定期更新租约，不建立本�
 恢复只重新登记和上报完整实例，不重放计算；同UUID未排空容量仍由目录原槽维护。
 TaskService在同一账本锁中合并主动报告与查询事实，执行退出和传输退出均确认才领取资源；
 资源析构及报告在锁外执行。query/cancel/report异常保留事实重试，最终报告未确认时Stop失败。
+节点与插件两跳客户端共用rpc/ExecutionTransportFailure的错误和通道退休政策；
+具体通道缓存、实例回执及阻塞后复核仍留在各自客户端。
 
 目前使用 HTTP v3/RPC v4 Compute/Workflow 链，v2 HTTP 路由已退出。
 InvokeChild 先验证本机 scope，再直接协调或代理到控制节点。Execute 先确认控制绑定，插件端

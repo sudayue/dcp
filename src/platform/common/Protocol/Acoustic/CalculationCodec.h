@@ -5,10 +5,10 @@
 #include <string>
 #include <variant>
 
+#include "MessageLimits.h"
 #include "acoustic/Contract/TlResult.h"
 
 namespace dcp::acoustic {
-inline constexpr std::size_t kMaxCalculationResultBytes = 256 * 1024 * 1024;
 struct CalculationCodecFailure
 {
     std::string message;

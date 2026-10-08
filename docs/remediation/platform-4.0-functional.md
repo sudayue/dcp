@@ -600,3 +600,22 @@ Platform子调用代理排空失败现会返回Stop失败；RPC已关闭时保�
 asan-s1-tests.log、s1-dependencies.log、s1-tidy.log。首次配置时旧清单只选6项不算新增目标通过，
 重新读取清单后7项包含node_session目标。尚未执行本次最终Release/full/镜像验收；
 TSan的未插桩bthread边界仍未扩大结论。A01/B01/B02已完成阶段回归，余项继续按计划处理。
+
+### 架构收口S3：RPC政策、业务失败与额度归属（2026-10-08）
+
+S1本地提交42691a2。S3将两跳RPC失败分类归到rpc/ExecutionTransportFailure，显式返回领域失败
+与是否退休通道；两客户端仍维护各自缓存键、借用通道身份和实际实例回执复核。
+消费者补齐EINTERNAL/EREQUEST矩阵，保留容量、超时、单次发送、迟到失败与客户端销毁保活回归。
+ResultAssembler和正式Workflow复用ResultFailure；旧CalculationError及RemoteJob模型删除，
+不改变HTTP/平台错误映射，也不恢复SDK。原重复接收、身份不符、缺槽、物理及双源失败矩阵保留。
+
+准备与完整codec直接引用InputContract的物理网格上限。新增MessageLimits.h统一线上16MiB请求、
+64MiB断面帧、32MiB断面结果、256MiB最终结果与32768字节断面元数据；Main广告、执行器、
+Workflow及codec引用这些值。元数据预留关系写在合同及架构中，峰值/窗口/存储和算法预算不合并。
+新增独立期望的16MiB精确请求/超一字节、2M格点/超一行、32768元数据/超一字节回归。
+
+正式Debug消费者8/8、1.45秒；三拓扑实际HTTP链3/3、5.07秒，包含Single/ACT/MIX和非法源失败。
+ASan/UBSan消费者7/7、4.81秒；10个生产编译单元tidy及Debug依赖门禁通过，LLVM18格式通过。
+日志s3-debug.log、s3-real-http.log、asan-s3-tests.log、s3-tidy.log、s3-dependencies.log，
+均在build/verification/consolidation，完整参数/退出码/耗时在commands.jsonl。
+A02/A04/A05阶段整改已通过；Release/full、最终安装与镜像证据在S5统一收口。

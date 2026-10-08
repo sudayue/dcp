@@ -50,6 +50,15 @@ TEST(CalculationJsonTest, PreservesDuplicateOrderDatasetIndexAndExclusiveSourceR
         EXPECT_TRUE(std::holds_alternative<InputFailure>(DecodeCalculationRequest(json.dump())));
     }
 }
+
+TEST(CalculationJsonTest, AcceptsExactSixteenMiBRequestAndRejectsOneExtraByte)
+{
+    auto bytes = Request().dump();
+    bytes.resize(16 * 1024 * 1024, ' ');
+    EXPECT_TRUE(std::holds_alternative<CalculationRequest>(DecodeCalculationRequest(bytes)));
+    bytes.push_back(' ');
+    EXPECT_TRUE(std::holds_alternative<InputFailure>(DecodeCalculationRequest(bytes)));
+}
 TEST(CalculationJsonTest, ReadsAllSolverOptionsAndObservationWithoutChangingSupportMatrix)
 {
     auto json = Request();

@@ -20,8 +20,6 @@ namespace dcp::plugin {
 namespace {
 using namespace execution_contract;
 using acoustic::PreparationFailure;
-constexpr std::size_t kMetadataBytes = 32768;
-constexpr std::size_t kLeafLimit = 32 * 1024 * 1024;
 constexpr std::size_t kTransferBufferBytes = 4 * 1024 * 1024;
 
 CallFailure Failure(const PreparationFailure& failure)
@@ -46,7 +44,8 @@ std::size_t PreparedMemory(const acoustic::PreparedSection& prepared)
     return sizeof(double) * (medium.soundSpeed.speedMps.capacity() + medium.soundSpeed.rangeM.capacity() +
                              medium.soundSpeed.depthM.capacity() + medium.bathymetry.rangeM.capacity() +
                              medium.bathymetry.waterDepthM.capacity() + medium.bottomRangeM.capacity()) +
-           sizeof(acoustic::BottomMaterial) * medium.bottomMaterials.capacity() + kMetadataBytes;
+           sizeof(acoustic::BottomMaterial) * medium.bottomMaterials.capacity() +
+           acoustic::kMaxCalculationSectionMetadataBytes;
 }
 OperationRef<std::string, acoustic::SectionResultMessage> SectionOperation(
     const ExecutionTarget& target, std::size_t leafBudget
@@ -122,7 +121,7 @@ public:
         auto assembled = acoustic::AssembleResults(
             m_id, {m_target.pluginId, m_target.version, m_target.packageDigest}, std::move(m_results), m_plan
         );
-        if (const auto* failure = std::get_if<acoustic::CalculationError>(&assembled)) {
+        if (const auto* failure = std::get_if<acoustic::ResultFailure>(&assembled)) {
             return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, failure->message);
         }
         auto result = std::get<acoustic::TlResult>(std::move(assembled));
@@ -165,14 +164,15 @@ private:
         if (const auto* failure = std::get_if<PreparationFailure>(&environmentBytes)) {
             return Failure(*failure);
         }
-        m_leafBudget = std::get<std::size_t>(resultBytes) + kMetadataBytes;
-        if (m_leafBudget > kLeafLimit) {
+        m_leafBudget = std::get<std::size_t>(resultBytes) + acoustic::kMaxCalculationSectionMetadataBytes;
+        if (m_leafBudget > acoustic::kMaxSectionResultBytes) {
             return CallFailure{ExecutionCode::kUnavailable, "声学断面结果预留超过32MiB", {}};
         }
         // 准备/原点扩列/protobuf编码峰值四份；protobuf材料字段最多按两倍环境数组预留，
         // 窗口每项覆盖编码输入与实际传输副本。实际capacity及编码长度在派发前复核。
         const auto inputCopies = 4 + 4 * m_options.maxCallWindow;
-        const auto environmentBudget = std::get<std::size_t>(environmentBytes) + kMetadataBytes;
+        const auto environmentBudget =
+            std::get<std::size_t>(environmentBytes) + acoustic::kMaxCalculationSectionMetadataBytes;
         if (m_rootBytes > m_options.maxInputMemoryBytes / 2 ||
             environmentBudget > (m_options.maxInputMemoryBytes - 2 * m_rootBytes) / inputCopies) {
             return CallFailure{ExecutionCode::kUnavailable, "声学准备、角色编码与传输输入峰值超过预算", {}};
@@ -240,7 +240,7 @@ private:
                 return CallFailure{ExecutionCode::kUnavailable, "实际角色编码超出已预留输入峰值", {}};
             }
             const auto physicalBytes = acoustic::InputContract::ResultBytes(section.input.grid);
-            if (!physicalBytes || *physicalBytes + kMetadataBytes > m_leafBudget) {
+            if (!physicalBytes || *physicalBytes + acoustic::kMaxCalculationSectionMetadataBytes > m_leafBudget) {
                 return CallFailure{ExecutionCode::kUnavailable, "实际接收网格超过预留结果预算", {}};
             }
             auto effective = section.input.solver;

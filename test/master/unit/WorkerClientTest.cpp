@@ -135,12 +135,22 @@ TEST_F(WorkerClientTest, CapacityAndRpcFailuresUseSingleAttemptAndCorrectCachePo
         EXPECT_EQ(Start(client).get().Code(), ExecutionCode::kUnavailable);
         EXPECT_EQ(client.ChannelCount(), 1U);
     }
+    m_server.rpcError = brpc::EINTERNAL;
+    const auto internal = Start(client).get();
+    EXPECT_EQ(internal.Code(), ExecutionCode::kInternal);
+    EXPECT_TRUE(internal.ExecutionMayContinue());
+    EXPECT_EQ(client.ChannelCount(), 1U);
+    m_server.rpcError = brpc::EREQUEST;
+    const auto rejected = Start(client).get();
+    EXPECT_EQ(rejected.Code(), ExecutionCode::kInvalidArgument);
+    EXPECT_FALSE(rejected.ExecutionMayContinue());
+    EXPECT_EQ(client.ChannelCount(), 1U);
     m_server.rpcError = brpc::EEOF;
     const auto failure = Start(client).get();
     EXPECT_EQ(failure.Code(), ExecutionCode::kTransportFailure);
     EXPECT_TRUE(failure.ExecutionMayContinue());
     EXPECT_EQ(client.ChannelCount(), 0U);
-    EXPECT_EQ(m_server.calls.load(), 3);
+    EXPECT_EQ(m_server.calls.load(), 5);
 }
 TEST_F(WorkerClientTest, TimeoutKeepsChannelAndMarksAlgorithmUncertainty)
 {

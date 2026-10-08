@@ -122,7 +122,7 @@ TEST(AcousticResultAssemblerTest, AssemblerKeepsWarningsAndRejectsDifferentPairC
     ASSERT_TRUE(std::holds_alternative<TlResult>(output));
     EXPECT_EQ(std::get<TlResult>(output).sections.front().warnings, transmit.output.preparation.warnings);
     receive.output.preparation.warnings.clear();
-    EXPECT_TRUE(std::holds_alternative<CalculationError>(AssembleResults(
+    EXPECT_TRUE(std::holds_alternative<ResultFailure>(AssembleResults(
         "calculation", {}, ReceiveSlots({transmit, receive}, Plan(CalculationMode::kAct, 1)),
         Plan(CalculationMode::kAct, 1)
     )));
@@ -131,15 +131,15 @@ TEST(AcousticResultAssemblerTest, AssemblerRejectsMissingSlotsAndPairCoordinates
 {
     const auto plan = Plan(CalculationMode::kMix, 1);
     auto slots = ReceiveSlots({Result(0, SourceRole::kTransmit, 10.0)}, plan);
-    EXPECT_TRUE(std::holds_alternative<CalculationError>(AssembleResults("calculation", {}, std::move(slots), plan)));
-    EXPECT_TRUE(std::holds_alternative<CalculationError>(AssembleResults("calculation", {}, {}, plan)));
+    EXPECT_TRUE(std::holds_alternative<ResultFailure>(AssembleResults("calculation", {}, std::move(slots), plan)));
+    EXPECT_TRUE(std::holds_alternative<ResultFailure>(AssembleResults("calculation", {}, {}, plan)));
     auto receive = Result(0, SourceRole::kReceive, 20.0);
     // 双方各自符合已固定的请求网格，但实际坐标不同，不能逐点配对。
     receive.output.field.rangeM.back() += 1e-12;
     slots = ReceiveSlots({Result(0, SourceRole::kTransmit, 10.0), receive}, plan);
     ASSERT_TRUE(slots[0]);
     ASSERT_TRUE(slots[1]);
-    EXPECT_TRUE(std::holds_alternative<CalculationError>(AssembleResults("calculation", {}, std::move(slots), plan)));
+    EXPECT_TRUE(std::holds_alternative<ResultFailure>(AssembleResults("calculation", {}, std::move(slots), plan)));
 }
 
 TEST(AcousticResultAssemblerTest, SingleAssemblyMovesAcceptedPayloadWithoutAnotherArray)

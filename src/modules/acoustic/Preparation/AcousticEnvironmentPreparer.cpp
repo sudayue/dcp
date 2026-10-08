@@ -11,7 +11,6 @@
 
 namespace dcp::acoustic {
 namespace {
-constexpr std::size_t kMaxCells = 2 * 1024 * 1024;
 
 PreparationFailure ReadFailure(const environment::EnvironmentReadFailure& failure)
 {
@@ -164,7 +163,7 @@ std::variant<std::size_t, PreparationFailure> AcousticEnvironmentPreparer::Estim
     const auto columns = std::get<environment::GeographicSamples>(soundSamples).rangeM.size() + 1;
     const auto depths = soundInfo.depthM.size();
     const auto bottomPoints = std::get<environment::GeographicSamples>(bottomSamples).rangeM.size();
-    if (depths == 0 || columns > kMaxCells / depths) {
+    if (depths == 0 || columns > kMaxAcousticCells / depths) {
         return PreparationFailure{PreparationCode::kCapacity, "准备后的声速场超过网格预算"};
     }
     // 声速矩阵/轴，地形两数组、底质轴与五个double材料字段；同时包含原点外推列。
@@ -289,8 +288,8 @@ std::variant<PreparedSection, PreparationFailure> AcousticEnvironmentPreparer::C
     const double ranges = std::floor(section.maxRangeM / rangeStepM) + 1.0;
     const double depths = std::floor(sources.maximumDepth / depthStepM) + 1.0;
     if (!std::isfinite(ranges) || !std::isfinite(depths) || ranges > 65536.0 || depths > 65536.0 ||
-        ranges * depths > static_cast<double>(kMaxCells) ||
-        sources.sound.depthM.size() > kMaxCells / (sources.sound.rangeM.size() + 1)) {
+        ranges * depths > static_cast<double>(kMaxAcousticCells) ||
+        sources.sound.depthM.size() > kMaxAcousticCells / (sources.sound.rangeM.size() + 1)) {
         return PreparationFailure{PreparationCode::kCapacity, "接收或声速网格超出 2097152 点预算"};
     }
     PreparedSection result;

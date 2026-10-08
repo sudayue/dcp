@@ -276,6 +276,10 @@ Reader 的元数据、维度、单位与 WOA 时间均按 DatasetSpec.layout 选
 
 声场身份与 SectionCodec 位于 common/Protocol/Acoustic；SectionResultMessage 组合 SectionIdentity 与声学 SectionOutput。
 PreparationRecord 是声学纯值，不依赖协议。FieldComposition 严格比较物理合同与来源，并消费有效结果合成 TlSection；声学工作流保留身份、重复接收和槽位管理。
+ResultAssembler复用ResultFailure表示关联/物理/完整性失败，不承载远程HTTP Job或客户端会话。
+物理网格上限由InputContract维护；线上请求、断面帧、断面结果、最终结果和元数据上限由
+Protocol/Acoustic/MessageLimits.h维护，宿主广告和执行器引用同值。Workflow元数据预留覆盖
+该元数据上限，数组、窗口、同时存活副本和传输缓冲仍按原峰值公式独立计费。
 SectionInput 按值交付 Solve；SectionField 自有实际轴、TL、统计和有效参数。
 一次求解由不可复制、不可移动的私有 SectionSolve 拥有输入、有效参数、原核存储、声压、线程状态和结果。
 引擎只借用其稳定内部地址，全部工作线程结束后才返回；Engine 继续是原核私有适配，没有新增算法后端。

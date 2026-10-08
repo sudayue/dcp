@@ -229,7 +229,10 @@ int Run()
         throw std::invalid_argument("solver_threads 必须在 1 至 8 范围内");
     }
     options.operationCapabilities = {
-        {"calculate", 16 * 1024 * 1024, 256 * 1024 * 1024}, {"solve_section", 64 * 1024 * 1024, 32 * 1024 * 1024}
+        {std::string(dcp::acoustic::kCalculateOperation), dcp::acoustic::kMaxCalculationRequestBytes,
+         dcp::acoustic::kMaxCalculationResultBytes},
+        {std::string(dcp::acoustic::kSolveSectionOperation), dcp::acoustic::kMaxSectionMessageBytes,
+         dcp::acoustic::kMaxSectionResultBytes}
     };
     dcp::plugin::ValidatePluginProcessOptions(options);
     brpc::FLAGS_max_body_size = 512ULL * 1024 * 1024;
