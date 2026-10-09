@@ -8,6 +8,7 @@
 - `InputContract` 是纯标准库合同：物理输入、维度、轴覆盖、实际坐标、原核浮点量化、自动步长和容量检查。声学Workflow、Codec 与求解器复用同一选项支持规则；原请求与有效参数分开保存。量化后重新检查步长有限、角度次序与箱体覆盖；声源边界取地形在 range=0 的线性插值。
 - `SectionField` 拥有实际轴和深度主序 TL，索引为 `depthIndex * rangeM.size() + rangeIndex`。真实最小值与显示阈值分开返回。
 - `Internal/SectionSolve` 独占一次求解的输入、原核存储和线程声压，私有行为完成转换、累积和结果形成；对象不可复制或移动，原核只借用其内部稳定地址。
+- 业务选项与原核枚举通过 `SectionSolveInput.cpp` 的显式 `ToEngine` 转换对应，不依赖两个枚举的声明顺序或编号；声压累积只正常完成或抛出异常，失败在 `Run` 边界统一转换。
 - `Internal/` 只由求解目标使用，线程通过作用域守卫在异常时停止并加入，正常加入不触发取消；`Internal/Engine/SourceManifest.json` 保留原始版本和来源摘要。
 
 ## 执行与失败
@@ -26,11 +27,13 @@
 任务身份、来源、完整请求、结果槽位校验与合成属于业务合同；v1 编解码留在
 `src/modules/acoustic/codec`。旧 SDK 公开头已移除，正式业务消费者直接使用 Contract 值类型。
 `CalculationPlan` 从互斥源配置派生角色、深度和观测策略；`FieldComposition` 负责严格物理结果合同与合成。
+`SectionIdentity`、`DataSourceRecord`、`PreparationRecord`、`SolverParameters` 及其垂直阵配置按完整值提供 `==/!=`，结果接收与配对直接复用这些规则。方位不归一化，来源、告警和阵元顺序参与比较，未启用的阵元配置也须一致；浮点采用精确数值相等（正负零相等，NaN 不等），科学误差界与原核接近判定仍使用各自具名规则。
 结果关联和汇总复用ResultFailure，只表达纯业务失败；Contract不含HTTP远程Job状态或客户端任务列表。
 物理网格数量上限在InputContract.h维护。线上字节合同在Protocol/Acoustic/MessageLimits.h维护，
 准备、消息帧、操作结果和峰值账本保持各自含义；窗口及同时存活副本仍由实际分配者分别计费。
 `Preparation/AcousticEnvironmentPreparer` 负责文件规格、采样后声学修正、网格和默认箱体，依赖 contract 与 environment；不依赖 SDK、codec 或 solver。
 准备对象借用 Reader、环境和稳定只读计划；创建时冻结两份文件规格与身份、完成容量估算，成功后只保留指纹和预算，不保留元数据坐标轴副本。每个输出拥有环境数组及 PreparationRecord，一次完整检查后缓存 InputContract。
+`Prepare` 从配置、装配到最终校验维护同一个 `PreparedSection`；私有方法直接使用对象借用的只读计划和选项，全部校验成功后才交付结果。
 `AcousticDataCatalog` 只保存服务器登记的只读数据规格，完整请求通过 ID/timeIndex 选择数据。
 `AcousticEnvironmentPreparer` 在每个方位读取前后复核冻结身份；工作流在角色编码后、异步结果接收和最终汇总/编码边界调用其 `VerifyData`。文件变化使整次计算失败，调用方不再拼接独立快照与准备对象。
 身份指纹采用现行 Reader 的设备、inode、长度和修改/变化时间，不是文件内容 SHA-256。

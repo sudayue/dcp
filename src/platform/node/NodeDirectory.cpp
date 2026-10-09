@@ -157,9 +157,7 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(const NodePluginReport&
             const auto previous = existingSlot->second.lock();
             if (previous) {
                 const auto& old = previous->m_instance;
-                if (old.rpcEndpoint != instance.rpcEndpoint || old.instanceName != instance.instanceName ||
-                    !(old.advertisement == instance.advertisement) ||
-                    previous->m_nodeInstanceId != report.session.instanceId) {
+                if (old != instance || previous->m_nodeInstanceId != report.session.instanceId) {
                     return {false, "同一插件实例不能在线更换发布、能力或端点"};
                 }
                 slot = previous;

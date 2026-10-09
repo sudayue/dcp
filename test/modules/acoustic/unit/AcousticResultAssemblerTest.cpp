@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <limits>
 #include <optional>
@@ -182,6 +183,8 @@ TEST(AcousticResultAssemblerTest, RejectsTamperedIdentitySourceParametersAxesAnd
         [](auto& value) { ++value.identity.sectionIndex; },
         [](auto& value) { value.identity.sourceRole = SourceRole::kReceive; },
         [](auto& value) { value.identity.bearingDeg += 1.0; },
+        [](auto& value) { value.identity.bearingDeg += 360.0; },
+        [](auto& value) { value.identity.bearingDeg = std::nextafter(value.identity.bearingDeg, 180.0); },
         [](auto& value) { value.output.frequencyHz += 1.0; },
         [](auto& value) { value.output.sourceDepthM += 1.0; },
         [](auto& value) { value.output.field.rangeM.back() += 1.0; },

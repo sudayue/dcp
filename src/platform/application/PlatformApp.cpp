@@ -44,18 +44,6 @@
 #include "projection/RuntimeDb.h"
 
 namespace dcp {
-namespace {
-bool HasControl(PlatformRole role)
-{
-    return role == PlatformRole::kCombined || role == PlatformRole::kControl;
-}
-
-bool HasExecution(PlatformRole role)
-{
-    return role == PlatformRole::kCombined || role == PlatformRole::kExecution;
-}
-}  // namespace
-
 struct PlatformApp::Impl
 {
     struct Components

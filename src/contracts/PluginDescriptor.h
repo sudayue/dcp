@@ -118,6 +118,7 @@ struct PluginSelection
 };
 
 bool operator==(const PayloadSchema& left, const PayloadSchema& right) noexcept;
+bool operator!=(const PayloadSchema& left, const PayloadSchema& right) noexcept;
 bool operator==(const PluginOperation& left, const PluginOperation& right) noexcept;
 bool operator==(const PluginCapacity& left, const PluginCapacity& right) noexcept;
 bool operator==(const PluginDescriptor& left, const PluginDescriptor& right) noexcept;
@@ -125,6 +126,12 @@ bool operator!=(const PluginDescriptor& left, const PluginDescriptor& right) noe
 bool operator==(const PluginOperationCapability& left, const PluginOperationCapability& right) noexcept;
 bool operator==(const PluginInstancePolicy& left, const PluginInstancePolicy& right) noexcept;
 bool operator==(const PluginAdvertisement& left, const PluginAdvertisement& right) noexcept;
+/** @brief 比较完整实例广告，包括展示名、端点、发布定义及启用能力；向量顺序参与相等判断。 */
+bool operator==(const PluginInstanceAdvertisement& left, const PluginInstanceAdvertisement& right) noexcept;
+bool operator!=(const PluginInstanceAdvertisement& left, const PluginInstanceAdvertisement& right) noexcept;
+/** @brief 比较完整的冻结执行选择，包含发布、操作与输入 schema。 */
+bool operator==(const PluginSelection& left, const PluginSelection& right) noexcept;
+bool operator!=(const PluginSelection& left, const PluginSelection& right) noexcept;
 /** @brief 未配置实例策略时启用完整定义，容量沿用发布运行/排队总额；显式策略保持原值供边界校验。 */
 PluginAdvertisement MakePluginAdvertisement(
     PluginDescriptor definition, const std::optional<PluginInstancePolicy>& policy = std::nullopt

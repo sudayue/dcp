@@ -167,16 +167,30 @@ TEST(PluginReleaseCatalog, SameProcessReregistrationKeepsOutstandingCapacity)
     PluginCatalog catalog;
     const node_execution::TimePoint now{};
     auto command = Command("first", "127.0.0.1:1");
-    command.policy = PluginInstancePolicy{{{"echo.copy", 1024, 4096}}, 1};
+    const PluginInstancePolicy policy{{{"echo.copy", 1024, 4096}}, 1};
+    command.policy = policy;
     ASSERT_TRUE(catalog.ReplaceVerified(command, now).IsSuccess());
     const auto held = catalog.Reserve(Selection(command), 1, 1, now);
     ASSERT_TRUE(held);
     if (!held) {
         return;
     }
+    const auto renewed = catalog.ReplaceVerified(command, now + std::chrono::milliseconds(1));
+    EXPECT_EQ(renewed.status, RegisterStatus::kIdempotent);
+    EXPECT_EQ(renewed.instance.activeInvocations, 1U);
+    EXPECT_GT(renewed.instance.heartbeatDeadline, now + std::chrono::seconds(15));
+    EXPECT_FALSE(catalog.Reserve(Selection(command), 1, 1, now));
     ASSERT_TRUE(catalog.Remove(
         {command.rpcEndpoint, command.instanceId}, node_execution::PluginRemovalReason::kHeartbeatTimeout
     ));
+    auto changed = command;
+    changed.instanceName = "另一个展示名";
+    EXPECT_EQ(catalog.ReplaceVerified(changed, now).status, RegisterStatus::kConflict);
+    changed = command;
+    auto changedPolicy = policy;
+    changedPolicy.enabledOperations.front().maxInputBytes = 512;
+    changed.policy = std::move(changedPolicy);
+    EXPECT_EQ(catalog.ReplaceVerified(changed, now).status, RegisterStatus::kConflict);
     ASSERT_TRUE(catalog.ReplaceVerified(command, now).IsSuccess());
     EXPECT_FALSE(catalog.Reserve(Selection(command), 1, 1, now));
     catalog.Release(*held);

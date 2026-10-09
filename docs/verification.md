@@ -1,5 +1,98 @@
 # DCP 验证约定
 
+## 2026-10-09：成组赋值与局部代码结构收敛
+
+本节验证上一轮胶水整改后的局部修正：整体赋值/移动、准备结果原地补齐、去掉实参内长 lambda，
+收缩枚举转换样板，以及回复辅助类型和测试命名空间的职责范围。仅修改现有文件，未引入新抽象层。
+下节全量结果属于先前冻结版本，本次结果由以下受影响实现与消费者验证组成。
+日志目录：`build/verification/concise-review-20261009/`。
+
+| 实际检查 | 结果及日志 |
+|---|---|
+| `./scripts/build.sh debug`、`./scripts/build.sh release` | 正式程序成功；`debug-build.log`、`release-build.log` |
+| `./scripts/run_tests.sh <debug或release> --regex '<下列选择式>' -- --parallel 3` | 各 22/22；`debug-tests.log`（80.90 秒）、`release-tests.log`（2.36 秒） |
+| 最后 optional 直接返回与声明参数名对齐的 Debug 消费者复验 | 4/4；`debug-tail-recheck.log`，仅复验 contract/preparation/preparation_integration/workflow |
+| `./scripts/verify.sh format <本次19个手写文件>` | 通过；`format.log` |
+| `./scripts/verify.sh tidy --mode debug <本次16个编译单元>` | 无阻断；`contracts-infra-tidy.log`、`modules-tidy.log`、`modules-tidy-final.log`、`platform-tidy.log`、`plugins-tidy.log` |
+| 已有 ASan 配置专项目标构建和 CTest | 10/10；`asan-build.log`、`asan-tests.log`，覆盖赋值/移动及生命周期风险 |
+| 两配置 `python3 scripts/ci/check-target-dependencies.py --build-dir build/<mode>` | 通过；`debug-dependencies.log`、`release-dependencies.log` |
+| `git diff --check` | 通过 |
+
+22 个目标的实际选择式：
+
+```text
+^dcp_(contracts_plugin_descriptor|infra_(task_invocation_client|execution_v4_codec)|platform_(job_(executor|service)|execution_plugin_release_catalog|execution_invocation_rpc|application_combined_lifecycle)|plugin_(runtime|compute_runtime|runtime_rpc|workflow_runtime)|model_executor|acoustic_(contract|solver|preparation(_integration)?|section_codec|workflow|calculation_(same_instance|separate_operations|remote)))_test$
+```
+
+科学 solver 仍实际执行原 18 组参考的 1/2/4/8 线程矩阵，未删除用例或改变夹具。新增消费者验证
+整体清空的捕获释放顺序、关闭存储时内联阈值的完整成功结果，以及装配错误不交付半成品。
+ASan 使用 `cmake --build build/asan --parallel 4 --target <所选10目标>` 后运行 CTest；实际选择式为
+`^dcp_(infra_task_invocation_client|platform_(job_executor|execution_plugin_release_catalog)|plugin_(runtime|compute_runtime|runtime_rpc)|acoustic_(preparation|workflow|section_codec)|model_executor)_test$`。
+保持 detect_leaks/halt_on_error/strict_string_checks，UBSan halt_on_error/print_stacktrace；仅沿用
+`test/sanitizers/BrpcLeak.supp`，共享 Conan 依赖未重新插桩。
+静态提示级复杂度、必要拥有参数和原核初始化仍保留，没有为减少提示机械拆函数。
+
+本次未重跑全量 CTest/tidy、安装包、TSan、aarch64 实机、多机器或性能测量；未沿用旧结果冒称本次通过。
+工作区改动尚未提交，用户数据和离线缓存保持原状。
+
+## 2026-10-09：全模块胶水代码与值语义整改
+
+本节对应 `b9dbfbf7` 后的当前工作区。逐模块检查覆盖 247 个生产手写 C++ 文件，具体整改与保留理由见
+[审查记录](reviews/readability-2026-10-05.md#2026-10-09全模块胶水代码与值语义整改)。
+日志目录为 `build/verification/glue-review-20261009/`。协议、数据库 Schema、插件算法 ABI、固定科学
+及二进制夹具未改，不能用此前阶段结果替代本轮证据。
+
+| 实际命令与选择 | 结果及日志 |
+|---|---|
+| `./scripts/build.sh debug`、`./scripts/build.sh release` | 两配置正式程序均成功；`debug-build.log`、`release-build.log` |
+| `./scripts/run_tests.sh debug --xml -- --parallel 3` 最终冻结回归 | 105/105，200.20 秒；`debug-final-tests.log` |
+| `./scripts/run_tests.sh release --xml -- --parallel 3` 最终回归 | 105/105，105.77 秒；`release-final-tests.log` |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` | 生产图、实际头依赖和独立消费者通过；`debug-dependencies.log` |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/release` | 同样覆盖最终消费者并通过；`release-dependencies.log` |
+| `cmake --build build/debug --parallel 3 --target dcp_route_index_benchmark dcp_platform_node_route_index_benchmark` | 两个性能消费者编译通过；`benchmarks-build.log`，未进行性能测量 |
+| 相同两目标的 Release 编译 | 通过；`release-benchmarks-build.log` |
+| `./scripts/verify.sh format <改动手写 C++ 文件>` | 59 文件通过；`format.log`、`format-selection.json` |
+| `./scripts/verify.sh tidy --mode debug <所选编译单元>` | 45 个不同单元检查及必要修复复验无阻断；见下文日志 |
+| 已有 ASan 配置下的 21 个专项目标构建及 CTest | 21/21，3.45 秒；`asan-build.log`、`asan-tests.log`、`asan-selection.json` |
+| `git diff --check` | 通过 |
+
+Debug 首轮为 103/105（`debug-tests.log`），两个旧测试存在实际等待条件竞争：Compute 测试在首次停止
+期限耗尽后仅等 running 容器清空便宣称尾部排空；投影测试把目录登记 ACK 当成 SQLite 后台提交完成。
+前者现在等待真实 Returned 与排空，后者显式阻塞 SQLite 写入验证登记仍可成功，再等待完整投影行。
+没有放宽生产停止期限或让权威目录等待运维数据库。修复后的插件专项 3/3，原竞争用例连续 50 次通过
+（`plugin-repair-tests.log`）；投影完整目标连续 20 轮通过（`platform-projection-repeat.log`，12.51 秒）。
+两修复完成后重新运行完整 Debug，首轮失败日志保留，没有将 103/105 冒称通过。
+
+Release 初次测试构建在新增 Catalog 回归的 optional 内部 vector 访问处被 GCC 15 `-O3` 的
+`maybe-uninitialized` 阻断，没有启动 CTest（`release-tests.log`）。测试改为具名策略值再赋入 optional，
+保留冻结能力冲突断言，没有关闭 Werror。Debug/Release 该目标各 1/1 和定向静态检查通过
+（`release-catalog-repair.log`），随后完整 Release 105/105。
+该纯测试表达修正后的 ASan 单目标复验也通过（`asan-catalog-rebuild.log`、`asan-catalog-recheck.log`）；
+其余已通过检查的实现没有后续行为变化，不重复执行。Debug 证据由完整矩阵及该受影响单目标复验共同组成。
+
+静态分析分域选择：contracts/infra 10、Platform 17、plugins 9、modules 7 个单元；随后新增竞争测试
+ComputeRuntimeTest 和 PlatformEndToEndTest 各 1，共 45 个不同单元。
+日志为 `contracts-infra-tidy.log`、`platform-tidy.log`、`plugins-tidy.log`、`modules-tidy.log`。
+插件初次有 6 处 optional 访问阻断，修复终态读取及两个测试的访问保护后，4 单元复验通过
+（`plugins-tidy-repair.log`，包含新增 Compute 测试）。投影测试独立分析通过
+（`platform-projection-tidy.log`）；FieldComposition 声明参数名与实现对齐后复验通过
+（`modules-tidy-recheck.log`）。既有复杂度、拥有型参数、GTest 宏和原核初始化提示保留，未新增抑制。
+
+ASan 直接使用 `cmake --build build/asan --parallel 4 --target <21 个目标>` 和
+`ctest --test-dir build/asan --output-on-failure --parallel 3 -R <完整目标选择式>`。
+实际目标和完整参数在 `asan-selection.json`；选择与当前 CTest 注册表逐项核对，未接受空或缺失选择。
+环境保持 `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:strict_string_checks=1`、
+`UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`，LSan 仅沿用
+`test/sanitizers/BrpcLeak.supp`，没有新增抑制或重新插桩共享 Conan 依赖。
+
+行为覆盖包括完整发布/操作/schema、实例列表顺序、旧节点和旧 scope 拒绝、迟到 Channel 驱逐、冻结登记
+与实时计数分离、typed 失败诊断、Model 包销毁后的库/限额所有权、YAML 缺失/null/类型错误、声学来源
+顺序和数量、1 ULP 差异/NaN/正负零、未启用阵元字段和未归一方位。完整测试包含 18 组冻结科学参考的
+1/2/4/8 线程矩阵、独立 PCHIP、三拓扑及安装组件消费者。
+
+本轮未运行全仓 tidy、TSan、aarch64 实机、多机器或性能测量。当前为本地工作区改动，尚未提交；
+用户数据和三个离线缓存归档保持原状。本轮整改范围内没有剩余实现或阻断检查。
+
 ## 2026-10-09：准入、任务绑定、排空与声学准备简化
 
 本轮以 `6adf0551` 为基点，保持 HTTP v3、RPC v4、插件 ABI、部署角色和科学公式不变。

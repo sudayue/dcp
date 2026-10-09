@@ -92,7 +92,7 @@ std::shared_ptr<ExecutionExitLease> ExecutionTracker::Retain(const TaskScope& sc
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     const auto found = m_impl->records.find(scope.scopeId);
     const auto lease = m_impl->leases.find(scope.scopeId);
-    if (found == m_impl->records.end() || !(found->second.scope == scope) || lease == m_impl->leases.end()) {
+    if (found == m_impl->records.end() || found->second.scope != scope || lease == m_impl->leases.end()) {
         return {};
     }
     return lease->second.lock();
@@ -106,7 +106,7 @@ bool ExecutionTracker::Cancel(const TaskScope& scope, ExecutionCode reason)
     }
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     const auto found = m_impl->records.find(scope.scopeId);
-    if (found == m_impl->records.end() || !(found->second.scope == scope)) {
+    if (found == m_impl->records.end() || found->second.scope != scope) {
         return false;
     }
     if (found->second.phase != ExecutionPhase::kDrained && !found->second.stopReason) {
@@ -119,7 +119,7 @@ std::optional<ExecutionState> ExecutionTracker::Find(const TaskScope& scope) con
 {
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     const auto found = m_impl->records.find(scope.scopeId);
-    if (found == m_impl->records.end() || !(found->second.scope == scope)) {
+    if (found == m_impl->records.end() || found->second.scope != scope) {
         return std::nullopt;
     }
     return found->second;
@@ -129,7 +129,7 @@ void ExecutionTracker::SetPhase(const TaskScope& scope, ExecutionPhase phase)
 {
     std::unique_lock<std::mutex> lock(m_impl->mutex);
     const auto found = m_impl->records.find(scope.scopeId);
-    if (found == m_impl->records.end() || !(found->second.scope == scope) || found->second.phase >= phase) {
+    if (found == m_impl->records.end() || found->second.scope != scope || found->second.phase >= phase) {
         return;
     }
     found->second.phase = phase;
@@ -151,13 +151,13 @@ ExecutionCode ExecutionTracker::Complete(const TaskScope& scope, ExecutionCode c
 {
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     const auto found = m_impl->records.find(scope.scopeId);
-    if (found != m_impl->records.end() && found->second.scope == scope && !found->second.terminalCode) {
+    if (found == m_impl->records.end() || found->second.scope != scope) {
+        return code;
+    }
+    if (!found->second.terminalCode) {
         found->second.terminalCode = found->second.stopReason.value_or(code);
     }
-    if (found != m_impl->records.end() && found->second.scope == scope) {
-        return found->second.terminalCode.value_or(code);
-    }
-    return code;
+    return found->second.terminalCode.value_or(code);
 }
 
 void ExecutionTracker::Progress(const TaskScope& scope, ExecutionProgress progress)

@@ -39,11 +39,7 @@ SectionResultMessage ExampleResult()
 {
     const auto task = ExampleTask();
     SectionResultMessage result;
-    result.identity.calculationId = task.identity.calculationId;
-    result.identity.taskId = task.identity.taskId;
-    result.identity.sectionIndex = task.identity.sectionIndex;
-    result.identity.sourceRole = task.identity.sourceRole;
-    result.identity.bearingDeg = task.identity.bearingDeg;
+    result.identity = task.identity;
     result.output.frequencyHz = task.input.frequencyHz;
     result.output.sourceDepthM = task.input.sourceDepthM;
     result.output.field.rangeM = {0.0, 283.5, 567.0};
@@ -52,9 +48,7 @@ SectionResultMessage ExampleResult()
     result.output.field.minTlDb = 55.0;
     result.output.field.displayMinTlDb = 10.0;
     result.output.field.effectiveParameters = task.input.solver;
-    result.output.preparation.provenance = task.preparation.provenance;
-    result.output.preparation.preparationRule = task.preparation.preparationRule;
-    result.output.preparation.warnings = task.preparation.warnings;
+    result.output.preparation = task.preparation;
     return result;
 }
 std::variant<std::string, SectionCodecFailure> EncodeExampleTask()
@@ -88,17 +82,11 @@ TEST(SectionCodecTest, OwnsRoundTripIdentityParametersEnvironmentAndProvenance)
     ASSERT_TRUE(std::holds_alternative<SectionTaskMessage>(decoded));
     bytes.clear();
     const auto& output = std::get<SectionTaskMessage>(decoded);
-    EXPECT_EQ(output.identity.calculationId, task.identity.calculationId);
-    EXPECT_EQ(output.identity.taskId, task.identity.taskId);
-    EXPECT_EQ(output.identity.sectionIndex, task.identity.sectionIndex);
-    EXPECT_EQ(output.identity.sourceRole, task.identity.sourceRole);
+    EXPECT_EQ(output.identity, task.identity);
+    EXPECT_EQ(output.input.solver, task.input.solver);
     EXPECT_EQ(output.input.medium.soundSpeed.speedMps, task.input.medium.soundSpeed.speedMps);
     EXPECT_EQ(output.input.medium.bottomMaterials[0].densityGPerCm3, 1.8);
-    ASSERT_EQ(output.preparation.provenance.size(), 1U);
-    EXPECT_EQ(output.preparation.provenance[0].datasetId, "原始声速");
-    EXPECT_TRUE(output.preparation.provenance[0].observationsApplied);
-    EXPECT_EQ(output.preparation.warnings, task.preparation.warnings);
-    EXPECT_EQ(output.input.solver.verticalArray.phaseSign, -1);
+    EXPECT_EQ(output.preparation, task.preparation);
 }
 TEST(SectionCodecTest, KeepsAllDoubleValuesAndActualAxesWithoutJsonConversion)
 {
@@ -111,10 +99,11 @@ TEST(SectionCodecTest, KeepsAllDoubleValuesAndActualAxesWithoutJsonConversion)
     EXPECT_EQ(output.output.field.tlDb, result.output.field.tlDb);
     EXPECT_EQ(output.output.field.rangeM, result.output.field.rangeM);
     EXPECT_EQ(output.output.field.depthM, result.output.field.depthM);
-    EXPECT_EQ(output.identity.sourceRole, SourceRole::kTransmit);
+    EXPECT_EQ(output.identity, result.identity);
+    EXPECT_EQ(output.output.field.effectiveParameters, result.output.field.effectiveParameters);
     EXPECT_DOUBLE_EQ(output.output.field.minTlDb, result.output.field.minTlDb);
     EXPECT_DOUBLE_EQ(output.output.field.displayMinTlDb, result.output.field.displayMinTlDb);
-    EXPECT_EQ(output.output.preparation.warnings, result.output.preparation.warnings);
+    EXPECT_EQ(output.output.preparation, result.output.preparation);
 }
 TEST(SectionCodecTest, RejectsUnknownVersionTruncationMissingFieldsAndEnum)
 {

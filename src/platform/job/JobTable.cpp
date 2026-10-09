@@ -81,6 +81,7 @@ bool JobTable::UpdateProgress(
         return false;
     }
     const auto& previous = found->second.progress;
+    // revision 仅参与消息新旧判断；可见进度未变时不刷新 Job 的更新时间。
     const bool changed = progress.stage != previous.stage || progress.completed != previous.completed ||
                          progress.total != previous.total;
     found->second.progress = std::move(progress);

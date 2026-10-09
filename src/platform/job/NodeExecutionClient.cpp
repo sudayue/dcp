@@ -116,22 +116,13 @@ void NodeExecutionClient::ExecuteAsync(
         std::size_t maxResultBytes = 0;
         execution_contract::ExecutionDone done;
 
-        void RemoveChannel()
-        {
-            std::lock_guard<bthread::Mutex> lock(impl->m_mutex);
-            const auto found = impl->m_channels.find({target.endpoint, target.nodeInstanceId});
-            if (found != impl->m_channels.end() && found->second == channel) {
-                impl->m_channels.erase(found);
-            }
-        }
-
         ExecutionOutcome Result()
         {
             if (controller.Failed()) {
                 auto failure =
                     ClassifyExecutionTransportFailure(controller.ErrorCode(), controller.ErrorText(), "Worker");
                 if (failure.retireChannel) {
-                    RemoveChannel();
+                    NodeExecutionClient::RemoveChannel(impl, target, channel);
                 }
                 return std::move(failure.outcome);
             }
@@ -145,7 +136,7 @@ void NodeExecutionClient::ExecuteAsync(
                 );
             }
             if (outcome.Code() == ExecutionCode::kInstanceMismatch) {
-                RemoveChannel();
+                NodeExecutionClient::RemoveChannel(impl, target, channel);
             }
             return outcome;
         }

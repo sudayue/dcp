@@ -1,6 +1,7 @@
 # Platform — 统一平台节点
 
 一个 dcp_platform 程序支持 combined/control/execution；算法始终在独立插件进程中执行。
+PlatformOptions 的角色能力规则同时用于配置校验与 PlatformApp 装配。
 
 | 目录 | 维护入口与职责 |
 |---|---|
@@ -26,6 +27,9 @@ NodeSession 接收完整拥有型插件广告读取端口，远端 NodeControlCl
 目录平铺不合并构建角色：每个域按实际需要拥有 values、状态和 transport 目标；application 装配所有端口。
 
 公共执行/身份/载荷合同来自 contracts，通用协议和通信来自 infra/protocol；本目录不再保留 common/Protocol。
+完整发布、执行选择、scope 和实例广告直接按各自值合同比较；TaskTree 的操作名称与种类共同组成操作值。
+请求中的省略发布字段、回执与选择之间的匹配仍遵循各自规则，不替换为完整值相等。
+PluginCatalog 的同 UUID 重登记只比较冻结登记信息，心跳期限与在途计数独立维护。
 NodeSession 拥有节点身份、容量、心跳与恢复；NodeControlClient 只拥有控制端地址和通信期限。
 HTTP 结果统计使用只读端口，下载经 JobService 校验状态与保留期。NodeProjection 只依赖节点快照值，
 内部目录规则不暴露给投影；RuntimeDb 仍负责现有受管 Schema 的非权威对账。

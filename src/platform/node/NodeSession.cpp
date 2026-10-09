@@ -133,15 +133,7 @@ struct NodeSession::Impl
         report.instances = instances();
         {
             std::lock_guard<std::mutex> lock(mutex);
-            const bool unchanged =
-                lastReport && report.instances.size() == lastReport->size() &&
-                std::equal(
-                    report.instances.begin(), report.instances.end(), lastReport->begin(),
-                    [](const auto& left, const auto& right) {
-                        return left.instanceId == right.instanceId && left.rpcEndpoint == right.rpcEndpoint &&
-                               left.instanceName == right.instanceName && left.advertisement == right.advertisement;
-                    }
-                );
+            const bool unchanged = lastReport && report.instances == *lastReport;
             if (unchanged) {
                 if (generation == reportGeneration) {
                     reportDirty = false;

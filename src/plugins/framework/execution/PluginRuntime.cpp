@@ -63,22 +63,18 @@ struct PluginRuntime::Request
                 }
             }
             if (outcome.IsSucceeded()) {
-                const auto message = outcome.Message();
-                const auto receipt = outcome.Receipt();
-                auto payload = std::move(outcome).TakeResult();
-                if (payload.ByteSize() > maxResultBytes) {
+                const auto resultBytes = outcome.Result().ByteSize();
+                if (resultBytes > maxResultBytes) {
                     outcome = ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "执行结果超过大小限制");
-                } else {
-                    if (dataStore && scope) {
-                        if (auto failure = dataStore->Externalize(
-                                payload, scope->nodeInstanceId, deadline, executionLease, scope
-                            )) {
-                            outcome = ExecutionOutcome::Failed(
-                                ExecutionCode::kUnavailable, "输出数据发布失败：" + failure->message
-                            );
-                        } else {
-                            outcome = ExecutionOutcome::Succeeded(std::move(payload), message, receipt);
-                        }
+                } else if (dataStore && scope && resultBytes > data::kInlineBytes) {
+                    const auto message = outcome.Message();
+                    const auto receipt = outcome.Receipt();
+                    auto payload = std::move(outcome).TakeResult();
+                    if (auto failure =
+                            dataStore->Externalize(payload, scope->nodeInstanceId, deadline, executionLease, scope)) {
+                        outcome = ExecutionOutcome::Failed(
+                            ExecutionCode::kUnavailable, "输出数据发布失败：" + failure->message
+                        );
                     } else {
                         outcome = ExecutionOutcome::Succeeded(std::move(payload), message, receipt);
                     }
@@ -229,11 +225,11 @@ void PluginRuntime::Execute(
             request->Reject(ExecutionCode::kNotFound, "固定实现或发布与当前插件不一致");
             return;
         }
-        const auto selected = execution_contract::MakePluginSelection(invocation);
-        request->selected = selected;
+        request->selected = execution_contract::MakePluginSelection(invocation);
+        const auto& selected = request->selected;
         request->instanceId = m_options.instanceId;
         const auto* operation = FindPluginOperation(m_advertisement.definition, selected.operation);
-        if (!operation || !(operation->input == selected.input)) {
+        if (!operation || operation->input != selected.input) {
             request->Reject(ExecutionCode::kInvalidArgument, "操作或输入 schema 与登记合同不一致");
             return;
         }

@@ -3,6 +3,7 @@
 #include <chrono>
 #include <future>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -126,24 +127,29 @@ TEST(JobExecutorTest, WindowIsHeldUntilCompletionTailReturns)
     std::promise<void> entered;
     std::promise<void> release;
     auto released = release.get_future().share();
+    auto capture = std::make_shared<int>(42);
+    const std::weak_ptr<int> retained = capture;
     ASSERT_TRUE(executor.TrySubmit(
-        first.Start(),
-        [&](ExecutionOutcome) {
+        [start = first.Start(), capture](ExecutionDone done) { start(std::move(done)); },
+        [&, capture](ExecutionOutcome) {
             entered.set_value();
             released.wait();
         },
-        [] {}, 0
+        [capture] {}, 0
     ));
     auto done = first.Wait();
+    capture.reset();
     ASSERT_TRUE(executor.TrySubmit(second.Start(), IgnoreResult(), [] {}, 0));
     auto secondStarted = second.started.get_future();
     std::thread completing([&] { Finish(done); });
     entered.get_future().wait();
+    EXPECT_FALSE(retained.expired());
     EXPECT_EQ(1U, executor.InflightTaskCount());
     EXPECT_EQ(std::future_status::timeout, secondStarted.wait_for(20ms));
     release.set_value();
     completing.join();
     done = secondStarted.get();
+    EXPECT_TRUE(retained.expired());
     Finish(done);
     executor.Stop();
 }

@@ -30,7 +30,7 @@ struct InputContract
     /** @brief 检查物理值、枚举、维度及覆盖；不分配场数组，失败不返回部分合同。 */
     static std::variant<InputContract, InputFailure> Check(const SectionInput& input);
     /** @brief 共享求解选项支持矩阵与标量检查；允许零箱体供声学准备后续按环境补齐。 */
-    static std::optional<InputFailure> CheckParameters(const SolverParameters& parameters);
+    static std::optional<InputFailure> CheckParameters(const SolverParameters& solver);
     /** @brief 垂直阵采用相干叠加；其他输入保持请求的声场模式。 */
     static FieldMode EffectiveFieldMode(const SolverParameters& parameters) noexcept;
     /** @brief 按原核的运算顺序生成坐标；单点取起点，非单点强制最后一点为终点。

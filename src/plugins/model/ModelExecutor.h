@@ -30,11 +30,11 @@ public:
 
     /**
      * @brief 接收已校验包并加载动态库；身份登记由具体 Main 的装配层负责。
-     * @param package 由 ModelPackage::Read 建立的包及实际摘要，按值移交所有权。
+     * @param package 由 ModelPackage::Read 建立的包及实际摘要，只在本次加载期间借用。
      * @param error 加载失败时填写中文原因，成功时为空。
-     * @return 拥有实际动态库的执行器；失败返回空。
+     * @return 独立拥有动态库及容量上限的执行器，不保留 package 引用；失败返回空。
      */
-    static std::unique_ptr<ModelExecutor> Load(ModelPackage package, std::string& error);
+    static std::unique_ptr<ModelExecutor> Load(const ModelPackage& package, std::string& error);
 
     execution_contract::ExecutionOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext& context)
         override;

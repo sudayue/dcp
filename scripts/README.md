@@ -5,7 +5,7 @@
 | 入口 | 用法与职责 |
 |---|---|
 | build.sh | `./scripts/build.sh debug|release|prod`；Conan 2.29.1、Ninja、当前本地 recipes |
-| run_tests.sh | `./scripts/run_tests.sh debug --suite master --xml`；动态 CTest 标签选择并构建消费者 |
+| run_tests.sh | `./scripts/run_tests.sh debug --suite platform --xml`；动态 CTest 标签选择并构建消费者 |
 | verify.sh | format/tidy 选择文件或 --all，quick/full 组合验证；LLVM 18 |
 | build/package.sh | `platform [debug|release]`、`plugin acoustic|model [debug|release]` |
 | build/prepare_source_cache.sh | `[release|debug] [amd64|aarch64]`；VERSION 命名与完整 Conan 缓存 |

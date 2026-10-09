@@ -517,7 +517,6 @@ std::variant<SectionTaskMessage, SectionCodecFailure> SectionCodec::DecodeTask(s
         }
         SectionTaskMessage message;
         auto& task = message.input;
-        auto& preparation = message.preparation;
         ReadIdentity(input.identity(), message.identity, task.frequencyHz, task.sourceDepthM);
         const auto& grid = input.grid();
         task.grid = {grid.start_range_m(), grid.end_range_m(), ReadSize(grid.range_count(), kMaxAxisPoints),
@@ -542,9 +541,11 @@ std::variant<SectionTaskMessage, SectionCodecFailure> SectionCodec::DecodeTask(s
                  material.density_g_per_cm3()}
             );
         }
-        preparation.provenance = ReadProvenance(environment.provenance());
-        preparation.preparationRule = environment.preparation_rule();
-        preparation.warnings = ReadWarnings(environment.warnings());
+        auto& preparation = message.preparation;
+        preparation = {
+            ReadProvenance(environment.provenance()), environment.preparation_rule(),
+            ReadWarnings(environment.warnings())
+        };
         CheckTaskShape(task, preparation);
         return message;
     } catch (const std::bad_alloc&) {
@@ -590,18 +591,14 @@ std::variant<SectionResultMessage, SectionCodecFailure> SectionCodec::DecodeResu
             throw std::invalid_argument("声场结果缺少实际求解参数");
         }
         SectionResultMessage message;
-        auto& result = message.output.field;
-        auto& preparation = message.output.preparation;
         ReadIdentity(input.identity(), message.identity, message.output.frequencyHz, message.output.sourceDepthM);
-        result.rangeM = ReadArray(input.range_m());
-        result.depthM = ReadArray(input.depth_m());
-        result.tlDb = ReadArray(input.tl_db(), kMaxSectionGridCells);
-        result.minTlDb = input.min_tl_db();
-        result.displayMinTlDb = input.display_min_tl_db();
-        result.effectiveParameters = ReadSolver(input.effective_parameters());
-        preparation.provenance = ReadProvenance(input.provenance());
-        preparation.preparationRule = input.preparation_rule();
-        preparation.warnings = ReadWarnings(input.warnings());
+        auto& result = message.output.field;
+        result = {
+            ReadArray(input.range_m()), ReadArray(input.depth_m()), ReadArray(input.tl_db(), kMaxSectionGridCells),
+            input.min_tl_db(),          input.display_min_tl_db(),  ReadSolver(input.effective_parameters())
+        };
+        auto& preparation = message.output.preparation;
+        preparation = {ReadProvenance(input.provenance()), input.preparation_rule(), ReadWarnings(input.warnings())};
         CheckResult(result, preparation);
         return message;
     } catch (const std::bad_alloc&) {

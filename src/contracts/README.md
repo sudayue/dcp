@@ -4,6 +4,11 @@
 ExecutionPayload、DataReference、PayloadEncoding 和 PluginDescriptor 保持在同一纯值目标，避免循环依赖。
 Job 记录、节点目录、容量预留和投影快照继续归所属业务，不扩充为所有值类型的集合。
 
+ExecutionTarget、PluginSelection、TaskScope、DataReference 与 PluginInstanceAdvertisement 使用完整值的
+`==/!=`；实例广告包括展示名、端点、完整定义和启用能力，列表保持顺序语义。
+发布定义的兼容比较仍使用 IsSamePluginDefinition，容量/启用子集匹配仍使用 MatchesPluginAdvertisement；
+它们与完整值相等的含义不同。回执与选择跨类型复核保持显式，不构造临时字符串值来缩短比较。
+
 PrepareExecutionResult 在提交前校验候选结果并建立完整输出 schema 与实际实例回执；
 ValidateExecutionResult 为持有冻结合同的边界复核提供同一规则。二者不提交终态、不发布数据、不证明执行退出。
 业务服务仍分别决定取消、授权与真实资源释放。公共端口只是值接口，不拥有 RPC、线程或组件。

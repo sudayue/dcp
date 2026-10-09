@@ -14,7 +14,7 @@ using execution_contract::ExecutionOutcome;
 std::optional<std::string> ValidateSuccessfulResult(const JobRecord& record, const ExecutionOutcome& outcome)
 {
     const auto& payload = outcome.Result();
-    if (!(PayloadSchema{payload.schemaId, payload.schemaVersion, payload.encoding} == record.expectedOutput) ||
+    if (PayloadSchema{payload.schemaId, payload.schemaVersion, payload.encoding} != record.expectedOutput ||
         payload.ByteSize() > record.maxResultBytes) {
         return "成功结果合同或大小不符合接纳时的描述";
     }
@@ -125,7 +125,7 @@ bool JobRegistry::PublishResult(
         return false;
     }
     auto& lease = std::get<data::DataReadLease>(acquired);
-    if (!(lease.Reference() == *payload.Reference())) {
+    if (lease.Reference() != *payload.Reference()) {
         error = "Job 读取租约与成功结果的数据身份不符";
         return false;
     }

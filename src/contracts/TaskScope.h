@@ -36,5 +36,10 @@ inline bool operator==(const TaskScope& left, const TaskScope& right) noexcept
            left.pluginInstanceId == right.pluginInstanceId && left.kind == right.kind && left.depth == right.depth;
 }
 
+inline bool operator!=(const TaskScope& left, const TaskScope& right) noexcept
+{
+    return !(left == right);
+}
+
 }  // namespace dcp::execution_contract
 #endif  // DCP_CONTRACTS_TASK_SCOPE_H

@@ -141,6 +141,24 @@ TEST_F(PlatformConfigTest, DirectOptionsRejectEachInvalidNumericPolicy)
     }
 }
 
+TEST_F(PlatformConfigTest, ValidatesOnlyCapabilitiesEnabledByRole)
+{
+    PlatformOptions execution;
+    execution.role = PlatformRole::kExecution;
+    execution.controlEndpoint = "127.0.0.1:8721";
+    execution.httpPort = 0;
+    EXPECT_NO_THROW(ValidatePlatformOptions(execution));
+    execution.role = PlatformRole::kCombined;
+    EXPECT_THROW(ValidatePlatformOptions(execution), std::invalid_argument);
+
+    PlatformOptions control;
+    control.role = PlatformRole::kControl;
+    control.pluginRpc.connectTimeoutMs = 0;
+    EXPECT_NO_THROW(ValidatePlatformOptions(control));
+    control.role = PlatformRole::kCombined;
+    EXPECT_THROW(ValidatePlatformOptions(control), std::invalid_argument);
+}
+
 TEST_F(PlatformConfigTest, RejectsDynamicWildcardSelfAndMissingControlEndpoints)
 {
     for (const auto* endpoint : {"127.0.0.1:0", "0.0.0.0:8720"}) {

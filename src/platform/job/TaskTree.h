@@ -29,6 +29,10 @@ struct TaskOperation
 {
     std::string name;
     PluginOperationKind kind = PluginOperationKind::kCompute;
+
+    /** @brief 同一任务操作要求名称与执行种类均相同。 */
+    bool operator==(const TaskOperation& other) const noexcept { return name == other.name && kind == other.kind; }
+    bool operator!=(const TaskOperation& other) const noexcept { return !(*this == other); }
 };
 
 /** @brief 控制选择后冻结的真实执行目的地；节点和插件均使用不可复用进程身份。 */

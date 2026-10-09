@@ -50,9 +50,7 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
         ~Flight()
         {
             // 闭包可能引用 JobService；清理完毕后才允许 Stop 宣布窗口排空。
-            task.start = {};
-            task.complete = {};
-            task.cancel = {};
+            task = {};
             owner->Finish();
         }
         void Complete(ExecutionOutcome result)

@@ -31,7 +31,7 @@ std::unique_ptr<ModelExecutor> LoadExecutor(const fs::path& directory, std::stri
     if (!package) {
         return nullptr;
     }
-    return ModelExecutor::Load(std::move(*package), error);
+    return ModelExecutor::Load(*package, error);
 }
 
 #ifndef DCP_TEST_ALGO_SO_PATH
@@ -92,6 +92,28 @@ TEST_F(ModelExecutorTest, LoadsValidatedPackageAndLibrary)
     auto executor = LoadExecutor(m_modelDir, error);
 
     ASSERT_NE(executor, nullptr) << error;
+}
+
+TEST_F(ModelExecutorTest, LoadedExecutorOwnsLibraryAndFrozenLimitsBeyondPackageLifetime)
+{
+    WriteModelInfo("test_model", "V1.5", "SolveTestStringRef", "string_ref", true, 16, 24);
+    std::string error;
+    auto package = ModelPackage::Read(m_modelDir, error);
+    ASSERT_TRUE(package) << error;
+    if (!package) {
+        return;
+    }
+    auto executor = ModelExecutor::Load(*package, error);
+    ASSERT_NE(executor, nullptr) << error;
+    package->maxPayloadBytes = 1;
+    package->maxResultBytes = 1;
+    package.reset();
+
+    const auto result = Execute(*executor, "{}");
+    ASSERT_TRUE(result.IsSucceeded()) << result.Message();
+    EXPECT_EQ(result.ResultData(), R"({"echo":{}})");
+    EXPECT_EQ(Execute(*executor, R"({"value":1234567})").Message(), "请求载荷超过插件限制");
+    EXPECT_EQ(Execute(*executor, R"({"value":123456})").Message(), "模型结果超过大小限制");
 }
 
 TEST_F(ModelExecutorTest, LoadFailsForLibraryPathEscape)

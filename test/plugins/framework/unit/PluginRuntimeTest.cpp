@@ -142,6 +142,32 @@ protected:
     execution_contract::TaskScope m_scope;
 };
 
+TEST_P(PluginRuntimeTest, InlineBoundaryKeepsPreparedResultWithoutPublishingData)
+{
+    const std::string bytes(data::kInlineBytes, 'x');
+    Build([bytes] { return ExecutionOutcome::Succeeded(bytes, "内联结果消息"); });
+    m_options.dataStore->Close();
+    auto invocation = Invocation();
+    const auto target = invocation.target;
+    const auto result = Execute(std::move(invocation));
+    ASSERT_TRUE(result.IsSucceeded()) << result.Message();
+    EXPECT_TRUE(result.Result().IsInline());
+    EXPECT_EQ(result.ResultData(), bytes);
+    EXPECT_EQ(result.Message(), "内联结果消息");
+    EXPECT_EQ(result.Result().schemaId, "echo.output");
+    EXPECT_EQ(result.Result().schemaVersion, 1U);
+    EXPECT_EQ(result.Result().encoding, execution_contract::PayloadEncoding::kProtobuf);
+    if (const auto& receipt = result.Receipt()) {
+        EXPECT_EQ(receipt->target, target);
+        EXPECT_EQ(receipt->operation, "echo.copy");
+        EXPECT_EQ(receipt->pluginInstanceId, m_options.instanceId);
+    } else {
+        ADD_FAILURE() << "成功结果缺少实际执行回执";
+    }
+    EXPECT_EQ(m_options.dataStore->Snapshot().objects, 0U);
+    EXPECT_EQ(m_options.dataStore->Snapshot().storage.usedBytes, 0U);
+}
+
 TEST_P(PluginRuntimeTest, OutputPublicationFailureAndTrackerCommitTheSameFinalResult)
 {
     Build([] { return ExecutionOutcome::Succeeded(std::string(data::kInlineBytes + 1, 'x')); });
@@ -355,6 +381,36 @@ TEST_P(PluginRuntimeTest, RejectedRequestRetainsCompletionCaptureUntilItIsDestro
     EXPECT_EQ(m_options.executions->Snapshot().accepted, 0U);
 }
 INSTANTIATE_TEST_SUITE_P(ComputeAndWorkflow, PluginRuntimeTest, ::testing::Bool());
+
+TEST(ExecutionTrackerTest, StaleNodeCannotRetainCancelOrInspectCurrentScope)
+{
+    auto tracker = std::make_shared<ExecutionTracker>();
+    const execution_contract::TaskScope scope{
+        "root", "task", "root", "scope", "control", "current-node", "plugin", PluginOperationKind::kCompute, 1
+    };
+    auto lease = tracker->Admit(scope);
+    ASSERT_TRUE(lease);
+    auto stale = scope;
+    stale.nodeInstanceId = "previous-node";
+    EXPECT_FALSE(tracker->Retain(stale));
+    EXPECT_FALSE(tracker->Cancel(stale, ExecutionCode::kCancelled));
+    EXPECT_FALSE(tracker->Find(stale));
+    EXPECT_FALSE(lease->StopRequested());
+    EXPECT_EQ(tracker->Retain(scope), lease);
+
+    ASSERT_TRUE(tracker->Cancel(scope, ExecutionCode::kCancelled));
+    EXPECT_EQ(lease->Complete(ExecutionCode::kSucceeded), ExecutionCode::kCancelled);
+    EXPECT_EQ(lease->Complete(ExecutionCode::kExecutionFailed), ExecutionCode::kCancelled);
+    lease->Returned();
+    lease.reset();
+    const auto state = tracker->Find(scope);
+    ASSERT_TRUE(state);
+    if (!state) {
+        return;
+    }
+    EXPECT_EQ(state->phase, execution_contract::ExecutionPhase::kDrained);
+    EXPECT_EQ(state->terminalCode, ExecutionCode::kCancelled);
+}
 
 TEST(ChildCallGatewayTest, ZeroByteLogicalReplyRetainsParentUntilCommunicationCaptureExits)
 {

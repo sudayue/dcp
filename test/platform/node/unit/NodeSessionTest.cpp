@@ -3,9 +3,12 @@
 #include <filesystem>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <string>
 #include <thread>
 #include <variant>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <unistd.h>
@@ -16,6 +19,7 @@
 #include "node/NodeSession.h"
 #include "projection/RuntimeDb.h"
 #include "support/ExecutionFixture.h"
+#include "support/PluginAdvertisementTestSupport.h"
 
 namespace dcp {
 namespace {
@@ -128,6 +132,50 @@ TEST_F(NodeSessionTest, ReportRejectionRecoversRegistrationAndResendsCompleteIns
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(reserved));
     EXPECT_EQ(std::get<NodeReservation>(reserved).Target().pluginInstanceId, test::kReplacementInstanceId);
     EXPECT_EQ(m_executions.load(), 0);
+}
+
+TEST(NodeSessionSynchronizationTest, SuppressesEqualReportsButPublishesChangedInstanceMetadata)
+{
+    std::mutex snapshotMutex;
+    std::vector<PluginInstanceAdvertisement> snapshot{test::AdvertisePlugin(test::TestDescriptor(), "node")};
+    std::promise<void> firstReport;
+    std::promise<void> duplicateSnapshot;
+    std::promise<void> renamedReport;
+    std::atomic<int> reports{0};
+    int captures = 0;
+    const auto controlId = GenerateUuidV4();
+    NodeSessionPorts ports;
+    ports.registerNode = [controlId](const auto&, auto) -> std::optional<std::string> { return controlId; };
+    ports.heartbeat = [](const auto&) { return true; };
+    ports.report = [&](const NodePluginReport& report) {
+        if (++reports == 1) {
+            firstReport.set_value();
+        }
+        if (report.instances.front().instanceName == "更新展示名") {
+            renamedReport.set_value();
+        }
+        return true;
+    };
+    NodeSession session({{"127.0.0.1:9200", GenerateUuidV4()}, 1, 20ms}, std::move(ports));
+    ASSERT_TRUE(session.Start([&] {
+        std::lock_guard<std::mutex> lock(snapshotMutex);
+        auto captured = snapshot;
+        if (++captures == 2) {
+            duplicateSnapshot.set_value();
+        }
+        return captured;
+    }));
+    ASSERT_EQ(firstReport.get_future().wait_for(2s), std::future_status::ready);
+    session.NotifyPluginsChanged();
+    ASSERT_EQ(duplicateSnapshot.get_future().wait_for(2s), std::future_status::ready);
+    {
+        std::lock_guard<std::mutex> lock(snapshotMutex);
+        snapshot.front().instanceName = "更新展示名";
+    }
+    session.NotifyPluginsChanged();
+    EXPECT_EQ(renamedReport.get_future().wait_for(2s), std::future_status::ready);
+    session.Stop();
+    EXPECT_EQ(reports.load(), 2);
 }
 
 TEST(NodeSessionSynchronizationTest, ConcurrentStopDuringRegistrationPreventsBackgroundPublication)

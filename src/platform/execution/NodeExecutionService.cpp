@@ -379,7 +379,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         {
             std::lock_guard<std::mutex> lock(mutex);
             const auto found = scopes.find(observed.scope.scopeId);
-            if (found == scopes.end() || !(found->second.scope == observed.scope)) {
+            if (found == scopes.end() || found->second.scope != observed.scope) {
                 return false;
             }
             auto& record = found->second;
@@ -413,7 +413,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 const auto found = scopes.find(scope.scopeId);
-                if (found == scopes.end() || !(found->second.scope == scope)) {
+                if (found == scopes.end() || found->second.scope != scope) {
                     return;
                 }
                 auto& record = found->second;
@@ -561,7 +561,7 @@ std::optional<ExecutionOutcome> NodeExecutionService::ValidateCaller(const execu
         std::lock_guard<std::mutex> lock(m_impl->mutex);
         const auto found = m_impl->scopes.find(caller.scopeId);
         if (m_impl->admission.State() != NodeExecutionState::kRunning || found == m_impl->scopes.end() ||
-            !(found->second.scope == caller) || found->second.logicalClosed || found->second.stopReason ||
+            found->second.scope != caller || found->second.logicalClosed || found->second.stopReason ||
             caller.kind != PluginOperationKind::kWorkflow) {
             return ExecutionOutcome::Failed(
                 ExecutionCode::kInvalidArgument, "本机父 scope 未登记、已关闭或不是 Workflow"
@@ -592,17 +592,14 @@ std::optional<ExecutionOutcome> NodeExecutionService::AuthorizeExecution(
         std::lock_guard<std::mutex> lock(m_impl->mutex);
         const auto found = m_impl->scopes.find(scope.scopeId);
         if (m_impl->admission.State() != NodeExecutionState::kRunning || found == m_impl->scopes.end() ||
-            !(found->second.scope == scope) || found->second.logicalClosed || found->second.stopReason) {
+            found->second.scope != scope || found->second.logicalClosed || found->second.stopReason) {
             return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "插件执行 scope 没有本机控制登记");
         }
         binding = found->second;
     }
     const auto selected = execution_contract::MakePluginSelection(metadata);
-    if (selected.pluginId != binding.selection.pluginId || selected.version != binding.selection.version ||
-        selected.packageDigest != binding.selection.packageDigest ||
-        selected.operation != binding.selection.operation || !(selected.input == binding.selection.input) ||
-        metadata.request.requestId != binding.requestId || inputBytes != binding.inputBytes ||
-        metadata.maxResultBytes > binding.maxResultBytes ||
+    if (selected != binding.selection || metadata.request.requestId != binding.requestId ||
+        inputBytes != binding.inputBytes || metadata.maxResultBytes > binding.maxResultBytes ||
         metadata.expectedPluginInstanceId != scope.pluginInstanceId) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "插件执行合同、关联或预算与本机登记不符");
     }
@@ -617,7 +614,7 @@ std::optional<ExecutionOutcome> NodeExecutionService::AuthorizeExecution(
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     const auto current = m_impl->scopes.find(scope.scopeId);
     if (m_impl->admission.State() != NodeExecutionState::kRunning || current == m_impl->scopes.end() ||
-        !(current->second.scope == scope) || current->second.logicalClosed || current->second.stopReason ||
+        current->second.scope != scope || current->second.logicalClosed || current->second.stopReason ||
         current->second.executionClaimed) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行 scope 已关闭或执行权已领取");
     }
@@ -669,7 +666,7 @@ std::optional<execution_contract::ExecutionState> NodeExecutionService::QueryExe
 {
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     const auto found = m_impl->scopes.find(scope.scopeId);
-    if (found == m_impl->scopes.end() || !(found->second.scope == scope)) {
+    if (found == m_impl->scopes.end() || found->second.scope != scope) {
         return std::nullopt;
     }
     return found->second.State();
@@ -697,7 +694,7 @@ bool NodeExecutionService::CancelExecution(const execution_contract::TaskScope& 
     {
         std::lock_guard<std::mutex> lock(m_impl->mutex);
         const auto found = m_impl->scopes.find(scope.scopeId);
-        if (found == m_impl->scopes.end() || !(found->second.scope == scope)) {
+        if (found == m_impl->scopes.end() || found->second.scope != scope) {
             return false;
         }
         auto& record = found->second;

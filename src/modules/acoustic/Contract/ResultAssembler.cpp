@@ -11,15 +11,11 @@ std::optional<ResultFailure> AcceptSectionResult(
     if (accepted) {
         return ResultFailure{"声场结果重复到达已接收角色"};
     }
-    const auto& actual = result.identity;
-    const auto& identity = expected.identity;
-    if (actual.calculationId != identity.calculationId || actual.taskId != identity.taskId ||
-        actual.sectionIndex != identity.sectionIndex || actual.sourceRole != identity.sourceRole ||
-        actual.bearingDeg != identity.bearingDeg) {
+    if (result.identity != expected.identity) {
         return ResultFailure{"声场结果的任务或角色关联不一致"};
     }
     if (const auto failure = CheckSectionResult(result.output, expected.physical)) {
-        return ResultFailure{failure->message};
+        return failure;
     }
     accepted = std::move(result);
     return std::nullopt;
@@ -53,7 +49,7 @@ std::variant<TlResult, ResultFailure> AssembleResults(
             }
             auto composed = ComposeSection(bearing, std::move(first->output), std::move(second->output));
             if (const auto* failure = std::get_if<ResultFailure>(&composed)) {
-                return ResultFailure{failure->message};
+                return *failure;
             }
             output.sections.push_back(std::get<TlSection>(std::move(composed)));
         }

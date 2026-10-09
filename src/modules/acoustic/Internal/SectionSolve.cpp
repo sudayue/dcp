@@ -68,9 +68,7 @@ std::variant<SectionField, SolverFailure> SectionSolve::Run()
             return *failure;
         }
         m_capacityCode = SolverFailureCode::kWorkCapacityExceeded;
-        if (const auto failure = AccumulatePressure()) {
-            return *failure;
-        }
+        AccumulatePressure();
         return FinishField();
     } catch (const CapacityExceeded& failure) {
         if (failure.code == SolverFailureCode::kInputCapacityExceeded) {
@@ -88,7 +86,7 @@ std::variant<SectionField, SolverFailure> SectionSolve::Run()
     }
 }
 
-std::optional<SolverFailure> SectionSolve::AccumulatePressure()
+void SectionSolve::AccumulatePressure()
 {
     auto& state = *m_engine;
     auto& params = state.parameters;
@@ -162,7 +160,6 @@ std::optional<SolverFailure> SectionSolve::AccumulatePressure()
     if (m_failure) {
         std::rethrow_exception(m_failure);
     }
-    return std::nullopt;
 }
 
 SectionField SectionSolve::FinishField()

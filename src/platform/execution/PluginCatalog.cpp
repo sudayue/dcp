@@ -10,6 +10,17 @@
 #include <utility>
 
 namespace dcp {
+namespace {
+// 已由实例 UUID 索引定位；登记一致性只比较冻结信息，不包含心跳或在途数量。
+bool MatchesRegistration(
+    const node_execution::PluginInstance& instance, const node_execution::RegisterPluginCommand& command,
+    const PluginInstancePolicy& policy
+)
+{
+    return instance.rpcEndpoint == command.rpcEndpoint && instance.instanceName == command.instanceName &&
+           instance.descriptor == command.descriptor && instance.policy == policy;
+}
+}  // namespace
 
 bool RegisterResult::IsSuccess() const
 {
@@ -30,19 +41,17 @@ RegisterResult PluginCatalog::ReplaceVerified(
     const node_execution::RegisterPluginCommand& command, node_execution::TimePoint now
 )
 {
-    const auto advertisement = MakePluginAdvertisement(command.descriptor, command.policy);
+    auto advertisement = MakePluginAdvertisement(command.descriptor, command.policy);
     if (const auto error = ValidatePluginAdvertisement(advertisement)) {
         return {RegisterStatus::kInvalid, *error, {}};
     }
     if (command.instanceId.empty() || command.rpcEndpoint.empty() || command.instanceName.empty()) {
         return {RegisterStatus::kInvalid, "实例标识、端点或展示名称为空", {}};
     }
+    PluginInstancePolicy policy{std::move(advertisement.enabledOperations), advertisement.maxLiveSessions};
     const auto existing = m_instances.find(command.instanceId);
     if (existing != m_instances.end()) {
-        if (existing->second.rpcEndpoint != command.rpcEndpoint || existing->second.descriptor != command.descriptor ||
-            existing->second.instanceName != command.instanceName ||
-            !(existing->second.policy ==
-              PluginInstancePolicy{advertisement.enabledOperations, advertisement.maxLiveSessions})) {
+        if (!MatchesRegistration(existing->second, command, policy)) {
             return {RegisterStatus::kConflict, "同一实例不能更换发布描述、容量或端点", existing->second};
         }
         existing->second.heartbeatDeadline = now + m_options.heartbeatTimeout;
@@ -70,8 +79,8 @@ RegisterResult PluginCatalog::ReplaceVerified(
         RemoveInstance(replaced->instance.instanceId);
     }
     node_execution::PluginInstance instance;
-    instance.descriptor = command.descriptor;
-    instance.policy = {advertisement.enabledOperations, advertisement.maxLiveSessions};
+    instance.descriptor = std::move(advertisement.definition);
+    instance.policy = std::move(policy);
     instance.instanceId = command.instanceId;
     instance.instanceName = command.instanceName;
     instance.rpcEndpoint = command.rpcEndpoint;
@@ -79,8 +88,7 @@ RegisterResult PluginCatalog::ReplaceVerified(
     const auto retired = m_retiredInstances.find(command.instanceId);
     if (retired != m_retiredInstances.end()) {
         const auto& previous = retired->second;
-        if (previous.rpcEndpoint != instance.rpcEndpoint || previous.instanceName != instance.instanceName ||
-            previous.descriptor != instance.descriptor || !(previous.policy == instance.policy)) {
+        if (!MatchesRegistration(previous, command, instance.policy)) {
             return {RegisterStatus::kConflict, "未排空的同一进程不能更换冻结实例能力", previous};
         }
         instance.activeInvocations = previous.activeInvocations;

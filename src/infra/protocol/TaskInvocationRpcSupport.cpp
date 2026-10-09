@@ -9,11 +9,11 @@
 #include <brpc/closure_guard.h>
 
 #include "ExecutionV4Codec.h"
-namespace dcp {
-namespace task_rpc {
+namespace dcp::task_rpc {
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
 
+namespace {
 struct Reply
 {
     google::protobuf::RpcController* controller;
@@ -59,6 +59,7 @@ struct Reply
         }
     }
 };
+}  // namespace
 
 void HandleChild(
     google::protobuf::RpcController* controller, const execution::v4::ExecuteRequest* request,
@@ -115,9 +116,6 @@ void HandleChild(
         }
     }
 }
-}  // namespace task_rpc
-
-namespace task_rpc {
 void AuthorizeTask(
     google::protobuf::RpcController* controller, const task::v4::AuthorizeExecutionRequest* request,
     task::v4::AuthorizeExecutionResponse* response, google::protobuf::Closure* done, const std::string& instanceId,
@@ -157,6 +155,4 @@ void AuthorizeTask(
         }
     }
 }
-}  // namespace task_rpc
-
-}  // namespace dcp
+}  // namespace dcp::task_rpc

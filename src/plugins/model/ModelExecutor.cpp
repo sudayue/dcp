@@ -25,16 +25,13 @@ ModelExecutor::ModelExecutor(std::unique_ptr<Impl> impl)
 
 ModelExecutor::~ModelExecutor() = default;
 
-std::unique_ptr<ModelExecutor> ModelExecutor::Load(ModelPackage package, std::string& error)
+std::unique_ptr<ModelExecutor> ModelExecutor::Load(const ModelPackage& package, std::string& error)
 {
     auto library = ModelLibrary::Load(package, error);
     if (!library) {
         return nullptr;
     }
-    auto impl = std::make_unique<Impl>();
-    impl->maxPayloadBytes = package.maxPayloadBytes;
-    impl->maxResultBytes = package.maxResultBytes;
-    impl->library = std::move(library);
+    auto impl = std::make_unique<Impl>(Impl{package.maxPayloadBytes, package.maxResultBytes, std::move(library)});
     return std::unique_ptr<ModelExecutor>(new ModelExecutor(std::move(impl)));
 }
 

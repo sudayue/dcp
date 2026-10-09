@@ -3,10 +3,13 @@
  * @brief 内部执行合同测试
  */
 
+#include <algorithm>
 #include <array>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -16,6 +19,25 @@ namespace {
 
 using dcp::execution_contract::ExecutionCode;
 using dcp::execution_contract::ExecutionOutcome;
+
+TEST(ExecutionContract, FrozenTargetsSelectExactReleaseWithoutWildcardMatching)
+{
+    using dcp::execution_contract::ExecutionTarget;
+    const ExecutionTarget selected{"test.model", "2.0", std::string(64, 'b')};
+    const std::vector<ExecutionTarget> releases{
+        {"test.model", "1.0", std::string(64, 'a')},
+        {"test.model", "2.0", std::string(64, 'a')},
+        {"other.model", "2.0", std::string(64, 'b')},
+        selected
+    };
+    const auto found = std::find(releases.begin(), releases.end(), selected);
+    ASSERT_NE(found, releases.end());
+    EXPECT_EQ(std::distance(releases.begin(), found), 3);
+    EXPECT_FALSE(*found != selected);
+    EXPECT_TRUE(releases.front() != selected);
+    // 空字段只在显式依赖规则中有通配含义，完整值比较不能接受未冻结的发布。
+    EXPECT_EQ(std::find(releases.begin(), releases.end(), ExecutionTarget{"test.model", {}, {}}), releases.end());
+}
 
 TEST(ExecutionContract, PreparesActualReceiptAndChecksCandidateBeforeSubmission)
 {

@@ -3,8 +3,10 @@
  */
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <string>
 #include <variant>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -91,6 +93,41 @@ TEST(WorkerReleaseDirectory, WithdrawalAndSameUuidReappearanceKeepTheOutstanding
     );
     directory.Release(std::get<NodeLease>(held));
     EXPECT_TRUE(std::holds_alternative<NodeLease>(directory.ReserveNode(Selection(Descriptor()), 1, 1, now)));
+}
+
+TEST(WorkerReleaseDirectory, SameInstanceReportRequiresFrozenMetadataAndKeepsHeldCapacity)
+{
+    NodeDirectory directory(std::chrono::seconds(10));
+    const NodeServiceTimePoint now{};
+    const NodeSessionIdentity node{"127.0.0.1:1", "node-1"};
+    ASSERT_TRUE(directory.RegisterNode(node.endpoint, node.instanceId, 2, now).result.accepted);
+    auto report = Report(node, {Descriptor()});
+    report.instances.front().advertisement.maxLiveSessions = 1;
+    ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
+    auto held = directory.ReserveNode(Selection(Descriptor()), 1, 1, now);
+    ASSERT_TRUE(std::holds_alternative<NodeLease>(held));
+    ++report.reportSequence;
+    ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
+    EXPECT_EQ(
+        std::get<ReserveFailure>(directory.ReserveNode(Selection(Descriptor()), 1, 1, now)),
+        ReserveFailure::kUnavailable
+    );
+    const std::vector<std::function<void(PluginInstanceAdvertisement&)>> changes{
+        [](auto& instance) { instance.instanceName = "另一个展示名"; },
+        [](auto& instance) { instance.rpcEndpoint = "127.0.0.1:20001"; },
+        [](auto& instance) { instance.advertisement.enabledOperations.front().maxInputBytes = 512; },
+    };
+    for (const auto& change : changes) {
+        auto changed = report;
+        ++changed.reportSequence;
+        change(changed.instances.front());
+        EXPECT_FALSE(directory.ApplyReleaseReport(changed, now).accepted);
+    }
+    directory.Release(std::get<NodeLease>(held));
+    auto fresh = directory.ReserveNode(Selection(Descriptor()), 1, 1, now);
+    ASSERT_TRUE(std::holds_alternative<NodeLease>(fresh));
+    EXPECT_EQ(std::get<NodeLease>(fresh).Target().pluginEndpoint, report.instances.front().rpcEndpoint);
+    directory.Release(std::get<NodeLease>(fresh));
 }
 
 TEST(WorkerReleaseDirectory, DefinitionConflictRejectsWholeReportAndPreservesExistingRoutes)

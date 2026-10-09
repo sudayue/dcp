@@ -60,7 +60,7 @@ private:
     };
 
     std::optional<SolverFailure> PrepareInput();
-    std::optional<SolverFailure> AccumulatePressure();
+    void AccumulatePressure();
     SectionField FinishField();
     void ConvertTransmissionLoss();
     void SmoothIntensity();

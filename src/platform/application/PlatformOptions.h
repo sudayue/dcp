@@ -25,6 +25,18 @@ enum class PlatformRole
     kExecution,
 };
 
+/** @brief 角色包含控制能力时返回 true；配置校验与组件装配共用此规则。 */
+constexpr bool HasControl(PlatformRole role) noexcept
+{
+    return role == PlatformRole::kCombined || role == PlatformRole::kControl;
+}
+
+/** @brief 角色包含执行能力时返回 true；未知角色不获得任何能力。 */
+constexpr bool HasExecution(PlatformRole role) noexcept
+{
+    return role == PlatformRole::kCombined || role == PlatformRole::kExecution;
+}
+
 /** @brief 启动故障观察边界；仅用于验证每个已启动能力的逆序回滚。 */
 enum class PlatformStartStage
 {

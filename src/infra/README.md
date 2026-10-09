@@ -13,3 +13,6 @@ data 维护 BlobStore、ProducerDataStore、摘要、DataReadLease 和数据通�
 读取租约统一校验完整长度与 SHA-256；执行合同不反向依赖存储或传输。统计和运行参数归 data。
 
 config/log/identity/net/json 各自提供必要窄目标；配置文件路径及业务默认值由各进程入口明确提供。
+YamlReader 的 Get/GetOr/Fill 共用类型转换与错误约定，每次读取只查找一次路径；缺失或 null 仍由可选读取
+保留调用方默认值，存在但类型不符仍失败。数据引用与退出 scope 的完整比较复用 contracts 的值运算符，
+协议解码、实例/期限复核和资源排空继续由各自边界执行。

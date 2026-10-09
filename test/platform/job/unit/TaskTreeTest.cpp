@@ -91,6 +91,35 @@ TEST(TaskTreeTest, CompleteBindingPreventsForgedParentAndLateClose)
     EXPECT_EQ(tree.OpenScopes(), 0U);
 }
 
+TEST(TaskTreeTest, ExecutionAuthorizationRequiresExactReleaseAndOperation)
+{
+    const auto now = TaskTimePoint{};
+    const auto release = Release();
+    const TaskOperation operation{"workflow.run", PluginOperationKind::kWorkflow};
+    TaskTree tree("root", release, operation, {}, now + 1s);
+    const auto root = Root();
+    ASSERT_TRUE(
+        tree.SelectDestination(root.taskId, {root.controlInstanceId, root.nodeInstanceId, root.pluginInstanceId})
+    );
+    ASSERT_TRUE(tree.BindScope(root));
+    const auto copiedOperation = operation;
+    EXPECT_EQ(operation, copiedOperation);
+    EXPECT_FALSE(operation != copiedOperation);
+    EXPECT_FALSE(tree.ValidateExecution(root, release, copiedOperation, now));
+
+    for (const TaskOperation& changed :
+         {TaskOperation{"other.run", operation.kind}, TaskOperation{operation.name, PluginOperationKind::kCompute}}) {
+        EXPECT_NE(operation, changed);
+        EXPECT_FALSE(operation == changed);
+        EXPECT_EQ(tree.ValidateExecution(root, release, changed, now), TaskScopeFailure::kReleaseMismatch);
+    }
+    // 子任务准入可继承省略的发布字段；已绑定执行的授权必须提交完整冻结发布。
+    EXPECT_EQ(
+        tree.ValidateExecution(root, {release.pluginId, {}, {}}, operation, now), TaskScopeFailure::kReleaseMismatch
+    );
+    EXPECT_FALSE(tree.ValidateExecution(root, release, operation, now));
+}
+
 TEST(TaskTreeTest, FinishedTasksStillCountAndComputeCannotSpawnChildren)
 {
     const auto now = TaskTimePoint{};

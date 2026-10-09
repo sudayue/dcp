@@ -47,16 +47,9 @@ private:
     ) const;
     struct Sources;
     std::variant<Sources, PreparationFailure> ReadSources(const environment::GeographicSection& section);
-    static std::optional<PreparationFailure> CorrectSources(
-        Sources& sources, const EnvironmentOptions& options, bool applyObservation
-    );
-    static std::variant<PreparedSection, PreparationFailure> Configure(
-        const Sources& sources, const environment::GeographicSection& section, double rangeStepM, double depthStepM,
-        SolverParameters solver, const std::vector<PlannedSource>& sourcesToSolve
-    );
-    static std::variant<PreparedSection, PreparationFailure> Assemble(
-        Sources sources, const EnvironmentOptions& options, PreparedSection result
-    );
+    std::optional<PreparationFailure> CorrectSources(Sources& sources) const;
+    std::variant<PreparedSection, PreparationFailure> Configure(const Sources& sources, SolverParameters solver) const;
+    std::optional<PreparationFailure> Assemble(Sources& sources, PreparedSection& result) const;
     environment::EnvironmentReader& m_reader;
     const EnvironmentOptions& m_environment;
     const CalculationPlan& m_plan;

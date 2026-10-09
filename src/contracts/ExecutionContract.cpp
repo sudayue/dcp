@@ -12,6 +12,17 @@
 
 namespace dcp::execution_contract {
 
+bool operator==(const ExecutionTarget& left, const ExecutionTarget& right) noexcept
+{
+    return left.pluginId == right.pluginId && left.version == right.version &&
+           left.packageDigest == right.packageDigest;
+}
+
+bool operator!=(const ExecutionTarget& left, const ExecutionTarget& right) noexcept
+{
+    return !(left == right);
+}
+
 void ExecutionOutcome::ConfirmNotStarted()
 {
     if (IsSucceeded() || m_executionMayContinue) {
@@ -158,7 +169,7 @@ std::optional<ExecutionOutcome> ValidateExecutionResult(
     }
     const auto& payload = outcome.Result();
     if (!payload.schemaId.empty() &&
-        !(PayloadSchema{payload.schemaId, payload.schemaVersion, payload.encoding} == outputSchema)) {
+        PayloadSchema{payload.schemaId, payload.schemaVersion, payload.encoding} != outputSchema) {
         return ExecutionOutcome::Failed(ExecutionCode::kInternal, "执行器输出 schema 与登记合同不一致");
     }
     if (const auto& receipt = outcome.Receipt(); receipt) {

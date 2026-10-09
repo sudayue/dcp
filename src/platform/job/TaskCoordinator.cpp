@@ -323,7 +323,7 @@ std::optional<ExecutionOutcome> TaskCoordinator::AdmitRoot(
     const auto admission =
         m_impl->nodes.CheckAdmission(selection, invocation.request.input.ByteSize(), invocation.maxResultBytes);
     const auto* operation = std::get_if<PluginOperation>(&admission);
-    if (!operation || (expectedOutput && !(operation->output == *expectedOutput))) {
+    if (!operation || (expectedOutput && operation->output != *expectedOutput)) {
         return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "根任务容量或已预留的输出合同发生变化");
     }
     if (operation->visibility != PluginOperationVisibility::kPublic || invocation.callerScope ||
@@ -332,8 +332,7 @@ std::optional<ExecutionOutcome> TaskCoordinator::AdmitRoot(
     }
     std::vector<execution_contract::ExecutionTarget> dependencies;
     for (const auto& policy : m_impl->dependencies) {
-        if (policy.root.pluginId == invocation.target.pluginId && policy.root.version == invocation.target.version &&
-            policy.root.packageDigest == invocation.target.packageDigest) {
+        if (policy.root == invocation.target) {
             dependencies = policy.dependencies;
             break;
         }
@@ -376,7 +375,7 @@ bool TaskCoordinator::ReportExecutionExited(const TaskScope& scope)
     }
     const auto root = found->second;
     const auto binding = root->destinations.find(scope.taskId);
-    if (binding == root->destinations.end() || !(binding->second.scope == scope)) {
+    if (binding == root->destinations.end() || binding->second.scope != scope) {
         return false;
     }
     binding->second.executionExited = true;
@@ -457,7 +456,7 @@ bool TaskCoordinator::ReportExecutionState(const execution_contract::ExecutionSt
             return false;
         }
         const auto binding = root->second->destinations.find(state.scope.taskId);
-        if (binding == root->second->destinations.end() || !(binding->second.scope == state.scope)) {
+        if (binding == root->second->destinations.end() || binding->second.scope != state.scope) {
             return false;
         }
         target = binding->second.target;
@@ -621,7 +620,7 @@ std::optional<ExecutionOutcome> TaskCoordinator::AuthorizeExecution(
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "该任务的绑定期限已到");
     }
     const auto selection = execution_contract::MakePluginSelection(metadata);
-    if (binding.requestId != metadata.request.requestId || !(binding.inputSchema == selection.input) ||
+    if (binding.requestId != metadata.request.requestId || binding.inputSchema != selection.input ||
         inputBytes != binding.inputBytes || metadata.maxResultBytes > binding.maxResultBytes ||
         metadata.expectedPluginInstanceId != binding.target.pluginInstanceId ||
         !m_impl->nodes.IsCurrent({binding.target.endpoint, binding.target.nodeInstanceId})) {

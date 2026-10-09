@@ -74,6 +74,22 @@ TEST_F(YamlReaderTest, ReportsMissingAndInvalidValues)
     EXPECT_THROW(reader.Get<int>("worker.max_tasks"), std::runtime_error);
 }
 
+TEST_F(YamlReaderTest, FillPreservesDefaultsForMissingNullAndFailedConversion)
+{
+    const YamlReader reader(WriteYaml("worker:\n  max_tasks: 8\n  optional: null\n  invalid: text\n"));
+    int tasks = 4;
+    reader.Fill("worker.missing", tasks);
+    EXPECT_EQ(tasks, 4);
+    reader.Fill("worker.optional", tasks);
+    EXPECT_EQ(tasks, 4);
+    EXPECT_EQ(reader.GetOr<int>("worker.optional", tasks), 4);
+    EXPECT_THROW(reader.Fill("worker.invalid", tasks), std::runtime_error);
+    EXPECT_EQ(tasks, 4);
+    reader.Fill("worker.max_tasks", tasks);
+    EXPECT_EQ(tasks, 8);
+    EXPECT_EQ(reader.Get<int>("worker.max_tasks"), 8);
+}
+
 TEST_F(YamlReaderTest, RejectsMissingFileAndNonMapRoot)
 {
     EXPECT_THROW(YamlReader(m_directory / "missing.yaml"), std::runtime_error);

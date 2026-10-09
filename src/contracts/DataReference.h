@@ -24,6 +24,7 @@ struct DataReference
     std::string sha256;
 };
 bool operator==(const DataReference& left, const DataReference& right) noexcept;
+bool operator!=(const DataReference& left, const DataReference& right) noexcept;
 /** @brief 校验纯值身份与长度；无时钟、I/O或后台行为。 */
 std::optional<std::string> ValidateReference(const DataReference& reference);
 }  // namespace dcp::data

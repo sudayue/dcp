@@ -73,6 +73,16 @@ struct VerticalArrayParameters
     double steeringAngleDeg = 0.0;
     bool normalizePower = true;
     int phaseSign = -1;
+
+    /** @brief 逐值精确比较全部配置，包括未启用时的字段；浮点不使用容差。 */
+    bool operator==(const VerticalArrayParameters& other) const
+    {
+        return enabled == other.enabled && elementCount == other.elementCount &&
+               elementSpacingM == other.elementSpacingM && elementDepthsM == other.elementDepthsM &&
+               steeringAngleDeg == other.steeringAngleDeg && normalizePower == other.normalizePower &&
+               phaseSign == other.phaseSign;
+    }
+    bool operator!=(const VerticalArrayParameters& other) const { return !(*this == other); }
 };
 /** @brief 求解参数；角度为度，步长为米。零步长沿用原自动步长规则。 */
 struct SolverParameters
@@ -93,6 +103,19 @@ struct SolverParameters
     double boxRangeM = 0.0;
     double boxDepthM = 0.0;
     VerticalArrayParameters verticalArray;
+
+    /** @brief 逐值精确比较固定求解配置；不进行单位转换、参数归一化或浮点容差判断。 */
+    bool operator==(const SolverParameters& other) const
+    {
+        return fieldMode == other.fieldMode && beamType == other.beamType && beamWidth == other.beamWidth &&
+               beamCurvature == other.beamCurvature && beamShift == other.beamShift &&
+               soundSpeedInterpolation == other.soundSpeedInterpolation && surfaceBoundary == other.surfaceBoundary &&
+               bottomBoundary == other.bottomBoundary && absorptionModel == other.absorptionModel &&
+               rayCount == other.rayCount && minLaunchAngleDeg == other.minLaunchAngleDeg &&
+               maxLaunchAngleDeg == other.maxLaunchAngleDeg && stepM == other.stepM && boxRangeM == other.boxRangeM &&
+               boxDepthM == other.boxDepthM && verticalArray == other.verticalArray;
+    }
+    bool operator!=(const SolverParameters& other) const { return !(*this == other); }
 };
 /** @brief 请求矩形接收网格；实际坐标轴由求解器返回。 */
 struct ReceiverGrid

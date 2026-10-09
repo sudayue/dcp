@@ -18,6 +18,14 @@ struct SectionIdentity
     std::size_t sectionIndex = 0;
     SourceRole sourceRole = SourceRole::kSingle;
     double bearingDeg = 0.0;
+
+    /** @brief 比较完整业务关联；方位按原始数值精确比较，不归一化或使用容差。 */
+    bool operator==(const SectionIdentity& other) const
+    {
+        return calculationId == other.calculationId && taskId == other.taskId && sectionIndex == other.sectionIndex &&
+               sourceRole == other.sourceRole && bearingDeg == other.bearingDeg;
+    }
+    bool operator!=(const SectionIdentity& other) const { return !(*this == other); }
 };
 struct SectionTaskMessage
 {

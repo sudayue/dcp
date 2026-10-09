@@ -62,31 +62,28 @@ public:
         if (!node.IsDefined() || node.IsNull()) {
             throw std::runtime_error("缺少 YAML 配置项: " + std::string(path));
         }
-        try {
-            return node.as<TValue>();
-        } catch (const YAML::Exception& error) {
-            throw std::runtime_error("YAML 配置项类型错误: " + std::string(path) + ", " + error.what());
-        }
+        return Convert<TValue>(node, path);
     }
 
     /**
-     * @brief 读取指定路径，缺失时返回调用方提供的默认值
+     * @brief 读取指定路径，缺失或 null 时返回调用方提供的默认值
      * @param path 点分隔配置路径
-     * @param defaultValue 路径缺失时使用的默认值
+     * @param defaultValue 路径缺失或 null 时使用的默认值
      * @return 配置值或默认值
      * @throws std::runtime_error 路径存在但类型不匹配时抛出
      */
     template <typename TValue>
     TValue GetOr(std::string_view path, TValue defaultValue) const
     {
-        if (!Has(path)) {
+        const YAML::Node node = FindNode(path);
+        if (!node.IsDefined() || node.IsNull()) {
             return defaultValue;
         }
-        return Get<TValue>(path);
+        return Convert<TValue>(node, path);
     }
 
     /**
-     * @brief 读取指定路径并覆盖 target，缺失则保留 target 现有值
+     * @brief 读取指定路径并覆盖 target，缺失或 null 则保留 target 现有值
      * @param path 点分隔配置路径
      * @param target 待填充槽位；路径存在则覆盖，缺失则保留（通常已由 Options 默认初始化）
      * @throws std::runtime_error 路径存在但类型不匹配时抛出
@@ -95,12 +92,23 @@ public:
     template <typename TValue>
     void Fill(std::string_view path, TValue& target) const
     {
-        if (Has(path)) {
-            target = Get<TValue>(path);
+        const YAML::Node node = FindNode(path);
+        if (node.IsDefined() && !node.IsNull()) {
+            target = Convert<TValue>(node, path);
         }
     }
 
 private:
+    template <typename TValue>
+    static TValue Convert(const YAML::Node& node, std::string_view path)
+    {
+        try {
+            return node.as<TValue>();
+        } catch (const YAML::Exception& error) {
+            throw std::runtime_error("YAML 配置项类型错误: " + std::string(path) + ", " + error.what());
+        }
+    }
+
     YAML::Node FindNode(std::string_view path) const;
 
     YAML::Node m_root;

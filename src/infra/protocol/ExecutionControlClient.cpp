@@ -62,17 +62,15 @@ std::optional<execution_contract::ExecutionState> ExecutionControlClient::Query(
     if (m_impl->destination == ExecutionControlDestination::kPlugin) {
         plugin::v4::PluginRuntimeService_Stub stub(&m_impl->channel);
         stub.QueryExecutionState(&controller, &request, &response, nullptr);
-    } else if (m_impl->destination == ExecutionControlDestination::kNode) {
+    } else {
         node::v4::NodeExecutionService_Stub stub(&m_impl->channel);
         stub.QueryExecutionState(&controller, &request, &response, nullptr);
-    } else {
-        return std::nullopt;
     }
     if (controller.Failed() || response.protocol_version() != 4 || !response.known()) {
         return std::nullopt;
     }
     auto state = protocol::v4::ReadExecutionState(response.state());
-    if (!state || !(state->scope == scope)) {
+    if (!state || state->scope != scope) {
         return std::nullopt;
     }
     return state;
@@ -92,11 +90,9 @@ bool ExecutionControlClient::Cancel(
     if (m_impl->destination == ExecutionControlDestination::kPlugin) {
         plugin::v4::PluginRuntimeService_Stub stub(&m_impl->channel);
         stub.CancelExecution(&controller, &request, &response, nullptr);
-    } else if (m_impl->destination == ExecutionControlDestination::kNode) {
+    } else {
         node::v4::NodeExecutionService_Stub stub(&m_impl->channel);
         stub.CancelExecution(&controller, &request, &response, nullptr);
-    } else {
-        return false;
     }
     return !controller.Failed() && response.protocol_version() == 4 && response.accepted();
 }

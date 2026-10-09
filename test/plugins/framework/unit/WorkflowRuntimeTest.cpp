@@ -768,6 +768,39 @@ TEST(WorkflowRuntimeTest, TypedCallRunsCodecsWithActivityAndReturnsDecodeFailure
     EXPECT_TRUE(result.get().IsSucceeded());
 }
 
+TEST(WorkflowRuntimeTest, TypedCallPreservesChildFailureAndSkipsDecode)
+{
+    auto gate = std::make_shared<RuntimeActivity>(1);
+    auto operation = IntegerOperation();
+    bool decoded = false;
+    operation.decode = [&](dcp::execution_contract::ExecutionPayload) -> dcp::plugin::CallResult<int> {
+        decoded = true;
+        return 0;
+    };
+    WorkflowRuntime runtime(
+        std::make_unique<Workflow>([&](const ExecutionRequest&, const WorkflowContext& context) {
+            const auto result = context.Call(operation, 7);
+            const auto* failure = std::get_if<dcp::plugin::CallFailure>(&result);
+            EXPECT_NE(failure, nullptr);
+            if (failure) {
+                EXPECT_EQ(failure->code, ExecutionCode::kTimeout);
+                EXPECT_EQ(failure->message, "子执行尚未退出");
+                EXPECT_EQ(failure->diagnostics, "保留原始诊断");
+                EXPECT_EQ(failure->externalCode, 17);
+                EXPECT_TRUE(failure->executionMayContinue);
+            }
+            return ExecutionOutcome::Succeeded("已处理子失败");
+        }),
+        [](ExecutionInvocation, ExecutionDone done) {
+            done(ExecutionOutcome::Failed(ExecutionCode::kTimeout, "子执行尚未退出", "保留原始诊断", 17, true));
+            return dcp::plugin::WorkflowCancellation{};
+        },
+        gate
+    );
+    EXPECT_TRUE(Submit(runtime, "typed-failure").get().IsSucceeded());
+    EXPECT_FALSE(decoded);
+}
+
 TEST(WorkflowRuntimeTest, CompletionTailRetainsActivityAndLogicalSession)
 {
     auto gate = std::make_shared<RuntimeActivity>(1);

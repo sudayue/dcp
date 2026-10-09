@@ -4,23 +4,12 @@
 #include <string>
 #include <unordered_set>
 
-#include "PlatformApp.h"
+#include "PlatformOptions.h"
 #include "execution/PluginClient.h"
 #include "infra/config/YamlReader.h"
 #include "infra/net/Endpoint.h"
 
 namespace dcp {
-namespace {
-bool HasControl(PlatformRole role)
-{
-    return role == PlatformRole::kCombined || role == PlatformRole::kControl;
-}
-bool HasExecution(PlatformRole role)
-{
-    return role == PlatformRole::kCombined || role == PlatformRole::kExecution;
-}
-}  // namespace
-
 void ValidatePlatformOptions(const PlatformOptions& options)
 {
     if (options.shutdownTimeout.count() <= 0 || options.taskLimits.maxRootTrees == 0 ||

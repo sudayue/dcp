@@ -133,10 +133,7 @@ public:
         invocation.maxResultBytes = operation.maxResultBytes;
         auto outcome = Call(std::move(invocation));
         if (!outcome.IsSucceeded()) {
-            return CallFailure{
-                outcome.Code(), outcome.Message(), outcome.Diagnostics(), outcome.ExternalCode(),
-                outcome.ExecutionMayContinue()
-            };
+            return Failure(outcome);
         }
         return operation.decode(std::move(outcome).TakeResult());
     }

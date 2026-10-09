@@ -175,7 +175,7 @@ std::optional<DataReference> ProducerDataStore::Describe(const DataReference& re
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     const auto found = m_impl->objects.find(reference.objectId);
     if (m_impl->closed || found == m_impl->objects.end() || !found->second->ready ||
-        !(found->second->reference == reference)) {
+        found->second->reference != reference) {
         return std::nullopt;
     }
     return found->second->reference;
@@ -192,7 +192,7 @@ DataAcquireResult ProducerDataStore::Acquire(const DataReference& reference, Dat
         std::lock_guard<std::mutex> lock(m_impl->mutex);
         const auto found = m_impl->objects.find(reference.objectId);
         if (m_impl->closed || found == m_impl->objects.end() || !found->second->ready ||
-            !(found->second->reference == reference)) {
+            found->second->reference != reference) {
             return BlobFailure{BlobCode::kNotFound, "生产者对象未Ready、已失效或描述不匹配"};
         }
         if (m_impl->leases.size() >= m_impl->options.maxLeases) {
@@ -224,7 +224,7 @@ std::shared_ptr<DataObjectLease> ProducerDataStore::Borrow(const DataReference& 
     Sweep(DataTimePoint::clock::now());
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     const auto found = m_impl->leases.find(leaseId);
-    if (m_impl->closed || found == m_impl->leases.end() || !(found->second->Reference() == reference)) {
+    if (m_impl->closed || found == m_impl->leases.end() || found->second->Reference() != reference) {
         return {};
     }
     return found->second;
@@ -234,7 +234,7 @@ bool ProducerDataStore::Release(const DataReference& reference, const std::strin
     std::shared_ptr<DataObjectLease> removed;
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     const auto found = m_impl->leases.find(leaseId);
-    if (found == m_impl->leases.end() || !(found->second->Reference() == reference)) {
+    if (found == m_impl->leases.end() || found->second->Reference() != reference) {
         return false;
     }
     removed = std::move(found->second);
@@ -246,7 +246,7 @@ bool ProducerDataStore::ReleaseSource(const DataReference& reference)
     std::shared_ptr<PublishedObject> removed;
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     const auto found = m_impl->objects.find(reference.objectId);
-    if (found == m_impl->objects.end() || !found->second->ready || !(found->second->reference == reference)) {
+    if (found == m_impl->objects.end() || !found->second->ready || found->second->reference != reference) {
         return false;
     }
     removed = std::move(found->second);

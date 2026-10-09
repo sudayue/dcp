@@ -26,8 +26,7 @@ TaskTree::TaskTree(
             throw std::invalid_argument("任务树冻结发布身份无效");
         }
         const auto [found, inserted] = m_releases.emplace(release.pluginId, release);
-        if (!inserted &&
-            (found->second.version != release.version || found->second.packageDigest != release.packageDigest)) {
+        if (!inserted && found->second != release) {
             throw std::invalid_argument("任务树依赖存在同插件的发布冲突");
         }
     }
@@ -87,7 +86,7 @@ bool TaskTree::CloseScope(const execution_contract::TaskScope& scope)
         return false;
     }
     auto& task = found->second;
-    if (task.closed || !task.scope || !(*task.scope == scope)) {
+    if (task.closed || !task.scope || *task.scope != scope) {
         return false;
     }
     task.closed = true;
@@ -112,7 +111,7 @@ std::optional<TaskScopeFailure> TaskTree::ValidateScope(const execution_contract
         return TaskScopeFailure::kInvalidCaller;
     }
     const auto& task = parent->second;
-    if (task.closed || !task.scope || !(*task.scope == caller)) {
+    if (task.closed || !task.scope || *task.scope != caller) {
         return TaskScopeFailure::kInvalidCaller;
     }
     return std::nullopt;
@@ -139,9 +138,7 @@ std::optional<TaskScopeFailure> TaskTree::ValidateExecution(
         return failure;
     }
     const auto& task = m_tasks.at(scope.taskId);
-    if (task.release.pluginId != release.pluginId || task.release.version != release.version ||
-        task.release.packageDigest != release.packageDigest || task.operation.name != operation.name ||
-        task.operation.kind != operation.kind) {
+    if (task.release != release || task.operation != operation) {
         return TaskScopeFailure::kReleaseMismatch;
     }
     return std::nullopt;

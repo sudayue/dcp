@@ -208,50 +208,43 @@ std::variant<std::size_t, PreparationFailure> AcousticEnvironmentPreparer::Estim
 std::variant<PreparedSection, PreparationFailure> AcousticEnvironmentPreparer::Prepare(double bearingDeg)
 {
     const auto& request = m_plan.Parameters();
-    const environment::GeographicSection section{
-        request.longitudeDeg, request.latitudeDeg, bearingDeg, request.maxRangeM
-    };
-    const auto& options = m_environment;
-    const auto rangeStepM = request.rangeStepM;
-    const auto depthStepM = request.depthStepM;
     auto solver = request.solver;
     if (solver.boxRangeM == 0.0) {
-        solver.boxRangeM = section.maxRangeM + 1000.0;
+        solver.boxRangeM = request.maxRangeM + 1000.0;
     }
-    if (!std::isfinite(solver.boxRangeM) || solver.boxRangeM <= section.maxRangeM || solver.boxRangeM > 10000000.0) {
+    if (!std::isfinite(solver.boxRangeM) || solver.boxRangeM <= request.maxRangeM || solver.boxRangeM > 10000000.0) {
         return PreparationFailure{PreparationCode::kInvalidInput, "传播箱体范围必须大于接收范围"};
     }
-    auto sampledSection = section;
-    sampledSection.maxRangeM = solver.boxRangeM;
+    const environment::GeographicSection sampledSection{
+        request.longitudeDeg, request.latitudeDeg, bearingDeg, solver.boxRangeM
+    };
     auto sampled = ReadSources(sampledSection);
     if (const auto* failure = std::get_if<PreparationFailure>(&sampled)) {
         return *failure;
     }
     auto sources = std::get<Sources>(std::move(sampled));
-    if (const auto failure = CorrectSources(sources, options, m_plan.ApplyObservation())) {
+    if (const auto failure = CorrectSources(sources)) {
         return *failure;
     }
-    auto configured = Configure(sources, section, rangeStepM, depthStepM, std::move(solver), m_plan.Sources());
+    auto configured = Configure(sources, std::move(solver));
     if (const auto* failure = std::get_if<PreparationFailure>(&configured)) {
         return *failure;
     }
     auto& result = std::get<PreparedSection>(configured);
     result.input.frequencyHz = request.frequencyHz;
     result.input.sourceDepthM = m_plan.Sources().front().sourceDepthM;
-    if (!m_plan.ApplyObservation() && options.observation) {
+    if (!m_plan.ApplyObservation() && m_environment.observation) {
         result.preparation.warnings.emplace_back("单源模式未应用观测修正");
     }
-    auto assembled = Assemble(std::move(sources), options, std::move(result));
-    if (auto* failure = std::get_if<PreparationFailure>(&assembled)) {
+    if (const auto failure = Assemble(sources, result)) {
         return *failure;
     }
-    auto& prepared = std::get<PreparedSection>(assembled);
-    auto checked = InputContract::Check(prepared.input);
+    auto checked = InputContract::Check(result.input);
     if (const auto* failure = std::get_if<InputFailure>(&checked)) {
         return PreparationFailure{PreparationCode::kInvalidInput, failure->message};
     }
-    prepared.effective = std::get<InputContract>(checked);
-    return assembled;
+    result.effective = std::get<InputContract>(checked);
+    return configured;
 }
 
 std::variant<AcousticEnvironmentPreparer::Sources, PreparationFailure> AcousticEnvironmentPreparer::ReadSources(
@@ -285,16 +278,14 @@ std::variant<AcousticEnvironmentPreparer::Sources, PreparationFailure> AcousticE
         std::move(bathymetryResult.provenance)
     };
 }
-std::optional<PreparationFailure> AcousticEnvironmentPreparer::CorrectSources(
-    Sources& sources, const EnvironmentOptions& options, bool applyObservation
-)
+std::optional<PreparationFailure> AcousticEnvironmentPreparer::CorrectSources(Sources& sources) const
 {
     if (const auto failure = NormalizeSoundSpeed(sources.sound, sources.tailFilled)) {
-        return *failure;
+        return failure;
     }
-    if (applyObservation && options.observation) {
-        if (const auto failure = ApplySoundSpeedObservation(sources.sound, *options.observation)) {
-            return *failure;
+    if (m_plan.ApplyObservation() && m_environment.observation) {
+        if (const auto failure = ApplySoundSpeedObservation(sources.sound, *m_environment.observation)) {
+            return failure;
         }
         sources.observationsApplied = true;
     }
@@ -308,15 +299,15 @@ std::optional<PreparationFailure> AcousticEnvironmentPreparer::CorrectSources(
     return std::nullopt;
 }
 std::variant<PreparedSection, PreparationFailure> AcousticEnvironmentPreparer::Configure(
-    const Sources& sources, const environment::GeographicSection& section, double rangeStepM, double depthStepM,
-    SolverParameters solver, const std::vector<PlannedSource>& sourcesToSolve
-)
+    const Sources& sources, SolverParameters solver
+) const
 {
+    const auto& request = m_plan.Parameters();
     if (sources.sound.depthM.back() < sources.maximumDepth || sources.sound.rangeM.back() < solver.boxRangeM ||
-        sources.elevation.rangeM.size() < 2 || sources.elevation.rangeM.back() < section.maxRangeM) {
+        sources.elevation.rangeM.size() < 2 || sources.elevation.rangeM.back() < request.maxRangeM) {
         return PreparationFailure{PreparationCode::kDataError, "采样环境未覆盖传播箱体或海水边界"};
     }
-    for (const auto& source : sourcesToSolve) {
+    for (const auto& source : m_plan.Sources()) {
         if (const auto failure = InputContract::CheckSource(
                 source.sourceDepthM, sources.elevation.elevationM.front(), solver.verticalArray
             )) {
@@ -329,8 +320,8 @@ std::variant<PreparedSection, PreparationFailure> AcousticEnvironmentPreparer::C
     if (!std::isfinite(solver.boxDepthM) || solver.boxDepthM <= sources.maximumDepth || solver.boxDepthM > 100000.0) {
         return PreparationFailure{PreparationCode::kInvalidInput, "传播箱体深度不足或超出边界"};
     }
-    const double ranges = std::floor(section.maxRangeM / rangeStepM) + 1.0;
-    const double depths = std::floor(sources.maximumDepth / depthStepM) + 1.0;
+    const double ranges = std::floor(request.maxRangeM / request.rangeStepM) + 1.0;
+    const double depths = std::floor(sources.maximumDepth / request.depthStepM) + 1.0;
     if (!std::isfinite(ranges) || !std::isfinite(depths) || ranges > 65536.0 || depths > 65536.0 ||
         ranges * depths > static_cast<double>(kMaxAcousticCells) ||
         sources.sound.depthM.size() > kMaxAcousticCells / (sources.sound.rangeM.size() + 1)) {
@@ -346,15 +337,14 @@ std::variant<PreparedSection, PreparationFailure> AcousticEnvironmentPreparer::C
     if (solver.soundSpeedInterpolation != SoundSpeedInterpolation::kQuadratic) {
         result.preparation.warnings.emplace_back("二维声速断面已采用原入口的二次插值");
     }
-    result.input.grid = {0.0, section.maxRangeM,    static_cast<std::size_t>(ranges),
+    result.input.grid = {0.0, request.maxRangeM,    static_cast<std::size_t>(ranges),
                          0.0, sources.maximumDepth, static_cast<std::size_t>(depths)};
     result.input.solver = std::move(solver);
     return result;
 }
-std::variant<PreparedSection, PreparationFailure> AcousticEnvironmentPreparer::Assemble(
-    Sources sources, const EnvironmentOptions& options, PreparedSection result
-)
+std::optional<PreparationFailure> AcousticEnvironmentPreparer::Assemble(Sources& sources, PreparedSection& result) const
 {
+    const auto& options = m_environment;
     result.input.medium.bathymetry = {std::move(sources.elevation.rangeM), std::move(sources.elevation.elevationM)};
     result.input.medium.bottomRangeM = result.input.medium.bathymetry.rangeM;
     if (options.bottomRangeM.empty() && options.bottomMaterials.size() == 1) {
@@ -393,6 +383,6 @@ std::variant<PreparedSection, PreparationFailure> AcousticEnvironmentPreparer::A
     result.preparation.provenance.push_back(
         DataSourceRecord{"caller.bottom", "bottom.explicit.db_per_wavelength.g_per_cm3", "caller.supplied", 0, false}
     );
-    return result;
+    return std::nullopt;
 }
 }  // namespace dcp::acoustic

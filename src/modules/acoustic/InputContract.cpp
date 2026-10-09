@@ -114,24 +114,20 @@ void ValidateInput(const SectionInput& task)
     for (const auto& material : environment.bottomMaterials) {
         Require(InputContract::IsValidMaterial(material), "显式半空间底质参数无效");
     }
-    if (const auto failure = InputContract::CheckSource(
-            task.sourceDepthM,
-            [&]() {
-                if (bathymetry.rangeM.empty()) {
-                    return bathymetry.waterDepthM.front();
-                }
-                const auto found = std::lower_bound(bathymetry.rangeM.begin(), bathymetry.rangeM.end(), 0.0);
-                const auto index = static_cast<std::size_t>(found - bathymetry.rangeM.begin());
-                if (*found == 0.0) {
-                    return bathymetry.waterDepthM[index];
-                }
-                const double fraction =
-                    -bathymetry.rangeM[index - 1] / (bathymetry.rangeM[index] - bathymetry.rangeM[index - 1]);
-                return bathymetry.waterDepthM[index - 1] +
-                       fraction * (bathymetry.waterDepthM[index] - bathymetry.waterDepthM[index - 1]);
-            }(),
-            solver.verticalArray
-        )) {
+    double sourceWaterDepthM = bathymetry.waterDepthM.front();
+    if (!bathymetry.rangeM.empty()) {
+        const auto found = std::lower_bound(bathymetry.rangeM.begin(), bathymetry.rangeM.end(), 0.0);
+        const auto index = static_cast<std::size_t>(found - bathymetry.rangeM.begin());
+        if (*found == 0.0) {
+            sourceWaterDepthM = bathymetry.waterDepthM[index];
+        } else {
+            const double fraction =
+                -bathymetry.rangeM[index - 1] / (bathymetry.rangeM[index] - bathymetry.rangeM[index - 1]);
+            sourceWaterDepthM = bathymetry.waterDepthM[index - 1] +
+                                fraction * (bathymetry.waterDepthM[index] - bathymetry.waterDepthM[index - 1]);
+        }
+    }
+    if (const auto failure = InputContract::CheckSource(task.sourceDepthM, sourceWaterDepthM, solver.verticalArray)) {
         throw std::invalid_argument(failure->message);
     }
 }

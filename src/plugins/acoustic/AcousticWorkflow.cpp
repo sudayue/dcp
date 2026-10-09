@@ -272,9 +272,8 @@ private:
         }
         auto completed = std::get<CompletedCall<acoustic::SectionResultMessage>>(std::move(result));
         const auto& actual = completed.receipt;
-        if (actual.target.pluginId != m_target.pluginId || actual.target.version != m_target.version ||
-            actual.target.packageDigest != m_target.packageDigest ||
-            actual.operation != acoustic::kSolveSectionOperation || actual.pluginInstanceId.empty()) {
+        if (actual.target != m_target || actual.operation != acoustic::kSolveSectionOperation ||
+            actual.pluginInstanceId.empty()) {
             return CallFailure{ExecutionCode::kInstanceMismatch, "声学子结果的实际实现回执不匹配", {}};
         }
         if (const auto failure = Verify()) {

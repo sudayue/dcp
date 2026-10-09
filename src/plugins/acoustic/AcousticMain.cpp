@@ -239,11 +239,10 @@ int Run()
     dcp::log::Init({}, FLAGS_log_file);
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
     {
-        const auto loadingOptions = options;
-        dcp::plugin::PluginHostApp app(
-            std::move(options), [descriptor = std::move(descriptor), loadingOptions](std::string& failure
-                                ) { return Load(descriptor, loadingOptions, failure); }
-        );
+        auto loader = [descriptor = std::move(descriptor), loadingOptions = options](std::string& failure) {
+            return Load(descriptor, loadingOptions, failure);
+        };
+        dcp::plugin::PluginHostApp app(std::move(options), std::move(loader));
         dcp::plugin::HostProcessExitGuard exitGuard(app.ShutdownSignal());
         if (!app.Start(error)) {
             std::cerr << error << '\n';

@@ -1,5 +1,6 @@
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -217,6 +218,26 @@ TEST_F(PluginInvocationRpcTest, ExecutionScopeCanBeClaimedOnlyOnce)
     EXPECT_FALSE(m_tasks.AuthorizeExecution(first, first.request.input.ByteSize()));
     auto duplicate = m_metadata;
     EXPECT_TRUE(m_tasks.AuthorizeExecution(duplicate, duplicate.request.input.ByteSize()));
+}
+
+TEST_F(PluginInvocationRpcTest, ChangedSelectionCannotClaimExecutionScope)
+{
+    const std::vector<std::function<void(execution_contract::ExecutionInvocation&)>> changes{
+        [](auto& invocation) { invocation.target.pluginId = "test.other"; },
+        [](auto& invocation) { invocation.target.version = "2.0.0"; },
+        [](auto& invocation) { invocation.target.packageDigest.assign(64, 'b'); },
+        [](auto& invocation) { invocation.request.operation = "other"; },
+        [](auto& invocation) { invocation.request.input.schemaId = "test.other"; },
+        [](auto& invocation) { ++invocation.request.input.schemaVersion; },
+        [](auto& invocation) { invocation.request.input.encoding = execution_contract::PayloadEncoding::kProtobuf; },
+    };
+    for (const auto& change : changes) {
+        auto changed = m_metadata;
+        change(changed);
+        EXPECT_TRUE(m_tasks.AuthorizeExecution(changed, changed.request.input.ByteSize()));
+    }
+    auto unchanged = m_metadata;
+    EXPECT_FALSE(m_tasks.AuthorizeExecution(unchanged, unchanged.request.input.ByteSize()));
 }
 
 TEST(TaskScopeMonitorTest, SlowQueriesVisitRecordsBeyondFirstBatchAndRetryStop)

@@ -317,8 +317,7 @@ std::function<void()> TaskInvocationClient::InvokeAsync(
         }
         const auto timeout = std::min(remaining.count(), static_cast<std::int64_t>(m_state->timeoutMs));
         const auto& scope = *invocation.callerScope;
-        const auto expected =
-            m_state->destination == TaskRpcDestination::kLocalNode ? scope.nodeInstanceId : scope.controlInstanceId;
+        const std::string expected(m_state->Expected(scope));
         call = std::make_shared<State::Call>();
         call->permit.state = m_state;
         call->selection = execution_contract::MakePluginSelection(invocation);
@@ -391,17 +390,20 @@ std::optional<ExecutionOutcome> TaskInvocationClient::AuthorizeExecution(Executi
     const auto& scope = *invocation.request.scope;
     ExecutionInvocation metadata;
     metadata.target = invocation.target;
-    metadata.request.requestId = invocation.request.requestId;
-    metadata.request.operation = invocation.request.operation;
-    metadata.request.input = {
-        invocation.request.input.schemaId, invocation.request.input.schemaVersion, invocation.request.input.encoding, {}
+    // 只复制授权元数据，不复制或临时持有业务载荷。
+    metadata.request = {
+        invocation.request.requestId,
+        invocation.request.operation,
+        {invocation.request.input.schemaId,
+         invocation.request.input.schemaVersion,
+         invocation.request.input.encoding,
+         {}},
+        scope
     };
-    metadata.request.scope = scope;
     metadata.remainingTimeoutMs = invocation.remainingTimeoutMs;
     metadata.maxResultBytes = invocation.maxResultBytes;
     metadata.expectedPluginInstanceId = invocation.expectedPluginInstanceId;
-    const auto expected =
-        m_state->destination == TaskRpcDestination::kLocalNode ? scope.nodeInstanceId : scope.controlInstanceId;
+    const std::string expected(m_state->Expected(scope));
     const auto call = std::make_shared<State::Authorization>();
     call->permit.state = m_state;
     call->request.set_input_bytes(invocation.request.input.ByteSize());

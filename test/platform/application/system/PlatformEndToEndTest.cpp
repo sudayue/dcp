@@ -189,11 +189,33 @@ TEST_F(PlatformEndToEndTest, RuntimeProjectionTracksExactReleaseAndRejectsSecond
     EXPECT_EQ(Query(db, "SELECT owner_pid FROM runtime_meta"), std::to_string(getpid()));
     ProjectionWorker worker;
     ASSERT_TRUE(worker.Start());
-    ASSERT_TRUE(worker.Register(net::ParseEndpoint("测试控制节点", m_options.rpcEndpoint).port));
-    EXPECT_EQ(Query(db, "SELECT status FROM worker_runtime"), "ONLINE");
-    EXPECT_EQ(Query(db, "SELECT worker_instance_id FROM worker_runtime"), worker.instanceId);
-    EXPECT_EQ(Query(db, "SELECT plugin_id FROM plugin_runtime"), "test.binary");
-    EXPECT_EQ(Query(db, "SELECT package_digest FROM plugin_runtime"), std::string(64, 'a'));
+    {
+        // 显式阻塞后台投影；目录登记和完整实例报告的 ACK 不能依赖 SQLite 写入完成。
+        sqlite3* rawBlocker = nullptr;
+        const auto opened = sqlite3_open_v2(db.c_str(), &rawBlocker, SQLITE_OPEN_READWRITE, nullptr);
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> blocker(rawBlocker, &sqlite3_close);
+        ASSERT_EQ(opened, SQLITE_OK);
+        ASSERT_EQ(sqlite3_busy_timeout(blocker.get(), 1000), SQLITE_OK);
+        ASSERT_EQ(sqlite3_exec(blocker.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr), SQLITE_OK);
+        ASSERT_TRUE(worker.Register(net::ParseEndpoint("测试控制节点", m_options.rpcEndpoint).port));
+        EXPECT_TRUE(m_master->IsNodeRegistered(worker.Endpoint()));
+        EXPECT_EQ(Query(db, "SELECT COUNT(*) FROM plugin_runtime"), "0");
+        ASSERT_EQ(sqlite3_exec(blocker.get(), "COMMIT", nullptr, nullptr, nullptr), SQLITE_OK);
+    }
+    const std::string projectionSql =
+        "SELECT w.status || '|' || w.worker_instance_id || '|' || p.plugin_id || '|' || p.package_digest "
+        "FROM worker_runtime w JOIN plugin_runtime p ON p.worker_endpoint = w.worker_endpoint";
+    const auto expectedProjection = "ONLINE|" + worker.instanceId + "|test.binary|" + std::string(64, 'a');
+    std::optional<std::string> projected;
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    do {
+        projected = Query(db, projectionSql);
+        if (projected == expectedProjection) {
+            break;
+        }
+        std::this_thread::sleep_for(2ms);
+    } while (std::chrono::steady_clock::now() < deadline);
+    ASSERT_EQ(projected, expectedProjection);
     auto other = m_options;
     other.httpPort = test::AllocateAvailablePort();
     other.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());

@@ -820,7 +820,6 @@ TEST(ComputeRuntimeTest, PerCallResultBudgetAndInvalidCapacityAreEnforced)
     EXPECT_THROW(ComputeRuntime(std::make_unique<FakeExecutor>(), options), std::invalid_argument);
 }
 
-}  // namespace
 TEST(ComputeRuntimeTest, TimedOutCallbackTailKeepsSlotAfterAlgorithmReturns)
 {
     using namespace std::chrono_literals;
@@ -833,7 +832,15 @@ TEST(ComputeRuntimeTest, TimedOutCallbackTailKeepsSlotAfterAlgorithmReturns)
     std::promise<void> entered;
     std::promise<void> release;
     auto released = release.get_future().share();
-    runtime.CalculateAsync(test::MakePluginRequest("{}"), MakeBudget(30ms), [&](ExecutionOutcome outcome) {
+    auto tracker = std::make_shared<ExecutionTracker>();
+    const execution_contract::TaskScope scope{
+        "root", "root", {}, "scope", "control", "node", "plugin-instance", PluginOperationKind::kCompute, 0
+    };
+    auto request = test::MakePluginRequest("{}");
+    request.scope = scope;
+    auto budget = MakeBudget(30ms);
+    budget.executionLease = tracker->Admit(scope);
+    runtime.CalculateAsync(std::move(request), std::move(budget), [&](ExecutionOutcome outcome) {
         EXPECT_EQ(outcome.Code(), ExecutionCode::kTimeout);
         entered.set_value();
         released.wait();
@@ -842,17 +849,33 @@ TEST(ComputeRuntimeTest, TimedOutCallbackTailKeepsSlotAfterAlgorithmReturns)
     const auto notified = entered.get_future().wait_for(1s);
     EXPECT_EQ(notified, std::future_status::ready);
     observer->Release();
-    std::this_thread::sleep_for(20ms);
+    const auto returnedBy = std::chrono::steady_clock::now() + 1s;
+    bool returned = false;
+    do {
+        const auto state = tracker->Find(scope);
+        returned = state && state->phase == execution_contract::ExecutionPhase::kReturned;
+        if (!returned) {
+            std::this_thread::yield();
+        }
+    } while (!returned && std::chrono::steady_clock::now() < returnedBy);
+    EXPECT_TRUE(returned);
     EXPECT_EQ(runtime.Snapshot().running, 1U);
     EXPECT_EQ(Calculate(runtime, "{}").Code(), ExecutionCode::kUnavailable);
     runtime.RequestStop();
+    const auto firstDeadline = options.shutdown->Deadline();
     EXPECT_FALSE(runtime.WaitStopped());
     release.set_value();
-    const auto deadline = std::chrono::steady_clock::now() + 1s;
-    while (runtime.Snapshot().running && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::yield();
-    }
-    EXPECT_TRUE(runtime.WaitStopped());
+    // running 清空后，通知线程仍可持有 Run；排空成功须等其成员和退出报告一并释放。
+    const auto drainedBy = std::chrono::steady_clock::now() + 1s;
+    bool drained = false;
+    do {
+        drained = runtime.WaitStopped();
+        if (!drained) {
+            std::this_thread::yield();
+        }
+    } while (!drained && std::chrono::steady_clock::now() < drainedBy);
+    EXPECT_TRUE(drained);
+    EXPECT_EQ(options.shutdown->Deadline(), firstDeadline);
     EXPECT_EQ(observer->calls.load(), 1);
 }
 TEST(ComputeRuntimeTest, BlockedTimeoutNotificationDoesNotPauseOtherDeadlineOrWatchdog)
@@ -916,4 +939,5 @@ TEST(ComputeRuntimeTest, ExpiredQueuedCallbackStillConsumesQueueCountAndBytesUnt
     EXPECT_EQ(runtime.Snapshot().queuedBytes, 0U);
     EXPECT_EQ(observer->calls.load(), 1);
 }
+}  // namespace
 }  // namespace dcp::plugin

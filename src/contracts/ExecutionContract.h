@@ -36,6 +36,10 @@ struct ExecutionTarget
     std::string packageDigest;
 };
 
+/** @brief 比较精确发布身份，三个字段均参与；不支持空版本或摘要的通配。 */
+bool operator==(const ExecutionTarget& left, const ExecutionTarget& right) noexcept;
+bool operator!=(const ExecutionTarget& left, const ExecutionTarget& right) noexcept;
+
 /** @brief RPC 适配层建立的拥有输入的执行封装；期限表示本跳剩余毫秒。 */
 struct ExecutionInvocation
 {

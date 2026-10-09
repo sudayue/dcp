@@ -1,5 +1,5 @@
 /** @file ModelMain.cpp
- * @brief 外部 Model 包的正式 v3 插件进程入口。
+ * @brief 外部 Model 包的正式 v4 插件进程入口。
  */
 #include <chrono>
 #include <csignal>
@@ -33,8 +33,8 @@ DEFINE_string(plugin_db, "", "schema 6 插件静态身份目录文件");
 DEFINE_bool(inspect, false, "检查包元数据并输出实际摘要，供显式登记使用");
 DEFINE_bool(verify, false, "验证已登记身份、发布摘要和动态库 ABI，随后退出");
 DEFINE_string(listen_endpoint, "", "本实例监听的固定 endpoint");
-DEFINE_string(advertise_endpoint, "", "Worker 可连接的本实例 endpoint");
-DEFINE_string(platform_endpoint, "", "接收登记和续租的 Worker endpoint");
+DEFINE_string(advertise_endpoint, "", "Platform 执行节点可连接的本实例 endpoint");
+DEFINE_string(platform_endpoint, "", "接收登记和续租的 Platform 执行节点 endpoint");
 DEFINE_string(instance_name, "", "运维实例展示名，缺失时使用 plugin_id");
 DEFINE_uint64(rpc_threads, 4, "RPC 服务线程数");
 DEFINE_int64(max_running, -1, "执行槽上限，-1 继承包声明；只能降低");
@@ -111,7 +111,7 @@ std::optional<LoadedPlugin> LoadModel(
     descriptor.limits.maxQueued = package->maxQueued;
     descriptor.limits.maxInputBytes = package->maxPayloadBytes;
     descriptor.limits.maxResultBytes = package->maxResultBytes;
-    auto executor = dcp::plugin::ModelExecutor::Load(std::move(*package), error);
+    auto executor = dcp::plugin::ModelExecutor::Load(*package, error);
     if (!executor) {
         return std::nullopt;
     }
@@ -256,7 +256,7 @@ int Run()
 
 int main(int argc, char** argv)
 {
-    gflags::SetUsageMessage("外部 Model v3 插件：先 inspect 并登记实际摘要，再 verify 或启动服务。");
+    gflags::SetUsageMessage("外部 Model v4 插件：先 inspect 并登记实际摘要，再 verify 或启动服务。");
     gflags::ParseCommandLineFlags(&argc, &argv, true);
     try {
         return Run();

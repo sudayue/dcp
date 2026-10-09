@@ -18,6 +18,11 @@ bool operator==(const DataReference& left, const DataReference& right) noexcept
                right.encoding, right.length, right.sha256
            );
 }
+bool operator!=(const DataReference& left, const DataReference& right) noexcept
+{
+    return !(left == right);
+}
+
 std::optional<std::string> ValidateReference(const DataReference& reference)
 {
     if (!IsValidUuid(reference.nodeInstanceId) || !IsValidUuid(reference.producerInstanceId) ||

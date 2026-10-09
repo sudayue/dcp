@@ -1,4 +1,6 @@
+#include <cmath>
 #include <functional>
+#include <limits>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -109,5 +111,33 @@ TEST(AcousticFieldCompositionTest, PairRejectsDifferentAxesAndPreparationWithout
     receive = Output(150.0, 20.0);
     receive.preparation.warnings.clear();
     EXPECT_TRUE(std::holds_alternative<ResultFailure>(ComposeSection(90.0, transmit, receive)));
+    receive = Output(150.0, 20.0);
+    std::swap(receive.preparation.provenance[0], receive.preparation.provenance[1]);
+    EXPECT_TRUE(std::holds_alternative<ResultFailure>(ComposeSection(90.0, transmit, receive)));
+    receive = Output(150.0, 20.0);
+    receive.preparation.provenance.pop_back();
+    EXPECT_TRUE(std::holds_alternative<ResultFailure>(ComposeSection(90.0, transmit, receive)));
+}
+TEST(AcousticFieldCompositionTest, FixedParametersUseExactValuesWithoutToleranceOrNormalization)
+{
+    const auto reference = Output();
+    const SectionResultContract expected{
+        500.0, 100.0, {0.0, 1000.0, 2, 0.0, 100.0, 2}, reference.field.effectiveParameters, reference.preparation
+    };
+    auto changed = reference;
+    changed.field.effectiveParameters.stepM = -0.0;
+    EXPECT_FALSE(CheckSectionResult(changed, expected));
+    changed.field.effectiveParameters.verticalArray.elementSpacingM =
+        std::nextafter(expected.effectiveParameters.verticalArray.elementSpacingM, 3.0);
+    EXPECT_TRUE(CheckSectionResult(changed, expected));
+    changed = reference;
+    changed.field.effectiveParameters.maxLaunchAngleDeg =
+        std::nextafter(expected.effectiveParameters.maxLaunchAngleDeg, 90.0);
+    EXPECT_TRUE(CheckSectionResult(changed, expected));
+    changed = reference;
+    changed.field.effectiveParameters.boxDepthM = std::numeric_limits<double>::quiet_NaN();
+    auto invalidExpected = expected;
+    invalidExpected.effectiveParameters = changed.field.effectiveParameters;
+    EXPECT_TRUE(CheckSectionResult(changed, invalidExpected));
 }
 }  // namespace

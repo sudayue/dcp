@@ -47,6 +47,11 @@ bool operator==(const PayloadSchema& left, const PayloadSchema& right) noexcept
     return std::tie(left.id, left.version, left.encoding) == std::tie(right.id, right.version, right.encoding);
 }
 
+bool operator!=(const PayloadSchema& left, const PayloadSchema& right) noexcept
+{
+    return !(left == right);
+}
+
 bool operator==(const PluginOperation& left, const PluginOperation& right) noexcept
 {
     return left.name == right.name && left.input == right.input && left.output == right.output &&
@@ -220,6 +225,28 @@ bool operator==(const PluginAdvertisement& left, const PluginAdvertisement& righ
 {
     return left.definition == right.definition && left.maxLiveSessions == right.maxLiveSessions &&
            left.enabledOperations == right.enabledOperations;
+}
+
+bool operator==(const PluginInstanceAdvertisement& left, const PluginInstanceAdvertisement& right) noexcept
+{
+    return left.instanceId == right.instanceId && left.rpcEndpoint == right.rpcEndpoint &&
+           left.instanceName == right.instanceName && left.advertisement == right.advertisement;
+}
+
+bool operator!=(const PluginInstanceAdvertisement& left, const PluginInstanceAdvertisement& right) noexcept
+{
+    return !(left == right);
+}
+
+bool operator==(const PluginSelection& left, const PluginSelection& right) noexcept
+{
+    return left.pluginId == right.pluginId && left.version == right.version &&
+           left.packageDigest == right.packageDigest && left.operation == right.operation && left.input == right.input;
+}
+
+bool operator!=(const PluginSelection& left, const PluginSelection& right) noexcept
+{
+    return !(left == right);
 }
 
 PluginAdvertisement MakePluginAdvertisement(

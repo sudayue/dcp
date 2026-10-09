@@ -686,7 +686,7 @@ ExecutionOutcome ReadOutcome(
     }
     std::string error;
     auto payload = ReadPayload(input.result().output(), maxResultBytes, error);
-    if (!payload || !(PayloadSchema{payload->schemaId, payload->schemaVersion, payload->encoding} == outputSchema)) {
+    if (!payload || PayloadSchema{payload->schemaId, payload->schemaVersion, payload->encoding} != outputSchema) {
         return InvalidResponse("RPC 输出 schema 与固定合同不一致");
     }
     if (const auto* reference = payload->Reference();

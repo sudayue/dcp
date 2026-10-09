@@ -1,5 +1,6 @@
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -116,6 +117,65 @@ TEST(PluginDescriptorTest, ContentAndCapacityChangesAreObservableDuringRegistrat
     changed = descriptor;
     changed.packageDigest = std::string(64, 'b');
     EXPECT_NE(changed, descriptor);
+}
+
+TEST(PluginDescriptorTest, FullInstanceAdvertisementsIncludeMetadataAndOrderedCapabilities)
+{
+    auto definition = MakeDescriptor();
+    definition.operations.push_back({"model.other", {"other.input", 1}, {"other.output", 1}});
+    const PluginInstanceAdvertisement original{
+        "instance", "127.0.0.1:20000", "原实例", MakePluginAdvertisement(definition)
+    };
+    const std::vector<PluginInstanceAdvertisement> snapshot{original};
+    auto updated = snapshot;
+    EXPECT_EQ(updated, snapshot);
+    EXPECT_FALSE(updated.front() != original);
+    updated.front().instanceName = "更名实例";
+    EXPECT_NE(updated, snapshot);
+    EXPECT_TRUE(IsSamePluginDefinition(updated.front().advertisement.definition, definition));
+    updated = snapshot;
+    updated.front().rpcEndpoint = "127.0.0.1:20001";
+    EXPECT_NE(updated, snapshot);
+    updated = snapshot;
+    updated.front().instanceId = "replacement";
+    EXPECT_NE(updated, snapshot);
+    updated = snapshot;
+    auto& capabilities = updated.front().advertisement.enabledOperations;
+    std::swap(capabilities.front(), capabilities.back());
+    EXPECT_NE(updated, snapshot);
+    updated = snapshot;
+    ++updated.front().advertisement.maxLiveSessions;
+    EXPECT_NE(updated, snapshot);
+    updated = snapshot;
+    ++updated.front().advertisement.definition.operations.front().output.version;
+    EXPECT_NE(updated, snapshot);
+}
+
+TEST(PluginDescriptorTest, FrozenSelectionIncludesOperationAndEveryInputSchemaField)
+{
+    const PluginSelection selected{"test.model", "1.0", std::string(64, 'a'), "model.invoke", {"input.json", 1}};
+    auto changed = selected;
+    EXPECT_EQ(changed, selected);
+    changed.operation = "model.other";
+    EXPECT_NE(changed, selected);
+    changed = selected;
+    changed.input.id = "other.input";
+    EXPECT_NE(changed, selected);
+    changed = selected;
+    ++changed.input.version;
+    EXPECT_NE(changed, selected);
+    changed = selected;
+    changed.input.encoding = execution_contract::PayloadEncoding::kProtobuf;
+    EXPECT_NE(changed, selected);
+    changed = selected;
+    changed.version = "2.0";
+    EXPECT_NE(changed, selected);
+    changed = selected;
+    changed.packageDigest.assign(64, 'b');
+    EXPECT_NE(changed, selected);
+    changed = selected;
+    changed.pluginId = "other.model";
+    EXPECT_NE(changed, selected);
 }
 
 }  // namespace

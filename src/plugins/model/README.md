@@ -6,7 +6,8 @@
 - `ModelLibrary` 独占动态库，支持 `string_ref` 与 `cstr`；隔离异常并释放 `malloc/strdup` 输出。
 - `ModelExecutor` 将模型调用适配到平台执行合同。
 
-正式入口从已校验 ModelPackage 构造发布描述，再加载执行器。ModelExecutor 成功加载后只保留
+正式入口从已校验 ModelPackage 构造发布描述，再加载执行器。加载期间只借用包，返回后包可以销毁。
+ModelExecutor 成功加载后只保留
 执行需要的输入/结果上限与 ModelLibrary，不重复保存包元数据或提供转发式元数据 getter。
 名称、版本和容量的解析合同通过 ModelPackage 验证，执行器验证业务字节和结果合同。
 
@@ -14,7 +15,7 @@
 文件名、8 字节大端文件长度和原始文件内容。时间、权限和绝对安装路径不参与摘要。
 文件符号链接必须指向包内文件，目录符号链接需要在打包时展开。发布包在运行时保持只读。
 
-当前程序为 `dcp_model`，通过 PluginHostApp/PluginRuntime 与 v3 RPC 接入 Worker；静态身份由 PluginIdentityResolver 从 Schema 6 plugin.db 解析。实例 YAML 明确 model_dir、plugin_id、version、instance_name 和端点，instance_name 只用于展示。
+当前程序为 `dcp_model`，通过 PluginHostApp/PluginRuntime 与 v4 RPC 接入 Platform 执行节点；静态身份由 PluginIdentityResolver 从 Schema 6 plugin.db 解析。实例 YAML 明确 model_dir、plugin_id、version、instance_name 和端点，instance_name 只用于展示。
 
 输入和成功输出都必须是 JSON object，使用 model.json/1/kJson；外部函数宣告成功但返回非法 JSON 时映射为 execution_failed，不冒充成功。运行容量、期限和 Stop 由通用 Runtime 约束，ModelLibrary 的所有权覆盖实际执行尾部。
 

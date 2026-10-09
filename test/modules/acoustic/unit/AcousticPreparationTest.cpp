@@ -107,6 +107,12 @@ TEST(AcousticPreparationTest, PreparesSyntheticAxesAndRejectsMissingBottomOrInva
     ASSERT_TRUE(std::holds_alternative<PreparationFailure>(belowBottom));
     EXPECT_EQ(std::get<PreparationFailure>(belowBottom).code, PreparationCode::kInvalidInput);
     request.calculation.sources = SingleSource{100.0};
+    request.environment.bottomRangeM = {1.0};
+    const auto unmatchedBottom = Prepare(reader, request, 0);
+    ASSERT_TRUE(std::holds_alternative<PreparationFailure>(unmatchedBottom));
+    EXPECT_EQ(std::get<PreparationFailure>(unmatchedBottom).code, PreparationCode::kInvalidInput);
+    EXPECT_EQ(std::get<PreparationFailure>(unmatchedBottom).message, "底质剖面必须与实际地形采样轴一一对应");
+    request.environment.bottomRangeM.clear();
     request.environment.bottomMaterials.clear();
     EXPECT_TRUE(std::holds_alternative<PreparationFailure>(Prepare(reader, request, 0)));
 }

@@ -188,6 +188,37 @@ TEST(AcousticWorkflowTest, InvalidReceiveRoleRejectsBothInputsBeforeFirstDispatc
     EXPECT_EQ(driver.dispatched, 0U);
     EXPECT_TRUE(result.ResultData().empty());
 }
+
+TEST(AcousticWorkflowTest, RejectsChildReceiptFromDifferentReleaseOperationOrMissingInstance)
+{
+    test::AcousticEnvironmentFixture fixture;
+    const auto environment = fixture.Options();
+    const std::string instanceId = "f5062d40-b8fd-4c99-a86f-c0d20764c36e";
+    const std::vector<ExecutionReceipt> mismatches{
+        {{"other.acoustic", kTarget.version, kTarget.packageDigest}, "solve_section", instanceId},
+        {{kTarget.pluginId, "4.0.0", kTarget.packageDigest}, "solve_section", instanceId},
+        {{kTarget.pluginId, kTarget.version, std::string(64, 'b')}, "solve_section", instanceId},
+        {kTarget, "calculate", instanceId},
+        {kTarget, "solve_section", {}}
+    };
+    for (const auto& receipt : mismatches) {
+        SCOPED_TRACE(
+            receipt.target.pluginId + "/" + receipt.target.version + "/" + receipt.target.packageDigest + "/" +
+            receipt.operation + "/" + receipt.pluginInstanceId
+        );
+        CallDriver driver;
+        driver.beforeConsume = [&receipt](std::size_t, ExecutionOutcome& result) {
+            ASSERT_TRUE(result.IsSucceeded()) << result.Message();
+            result = ExecutionOutcome::Succeeded(std::move(result).TakeResult(), "", receipt);
+        };
+        AcousticWorkflowOptions options;
+        options.maxCallWindow = 1;
+        const auto result = Calculate(environment, Request(environment), driver, options);
+        EXPECT_EQ(result.Code(), ExecutionCode::kInstanceMismatch);
+        EXPECT_EQ(driver.dispatched, 1U);
+        EXPECT_TRUE(result.ResultData().empty());
+    }
+}
 TEST(AcousticWorkflowTest, RejectsInputAndFinalBudgetBeforePreparingOrDispatchingRoles)
 {
     test::AcousticEnvironmentFixture fixture;

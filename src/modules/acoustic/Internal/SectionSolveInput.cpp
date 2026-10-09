@@ -15,11 +15,63 @@
 
 namespace dcp::acoustic {
 namespace {
-template <class TEnum, class TValue, std::size_t Size>
-TValue MapEnum(TEnum value, const std::array<TValue, Size>& choices)
+// 业务枚举与原核枚举独立维护；配对表不依赖声明顺序或底层编号。
+constexpr std::array kAbsorptionModes{
+    std::pair{AbsorptionModel::kNone, engine::AttenuationMode::kDbPerWavelength},
+    std::pair{AbsorptionModel::kThorp, engine::AttenuationMode::kDbPerLambdaThorpe},
+    std::pair{AbsorptionModel::kFrancoisGarrison, engine::AttenuationMode::kDbPerLambdaFrancGarr}
+};
+constexpr std::array kBeamTypes{
+    std::pair{BeamType::kGeometricCartesian, engine::BeamOptions::BeamKind::kGeometricCartesian},
+    std::pair{BeamType::kGeometricRayCentered, engine::BeamOptions::BeamKind::kGeometricRayCentered},
+    std::pair{BeamType::kGaussianCartesian, engine::BeamOptions::BeamKind::kGaussianCartesian},
+    std::pair{BeamType::kGaussianRayCentered, engine::BeamOptions::BeamKind::kGaussianRayCentered},
+    std::pair{BeamType::kGaussianSimple, engine::BeamOptions::BeamKind::kGaussianSimple},
+    std::pair{BeamType::kCervenyCartesian, engine::BeamOptions::BeamKind::kCervenyCartesian},
+    std::pair{BeamType::kCervenyRayCentered, engine::BeamOptions::BeamKind::kCervenyRayCentered}
+};
+constexpr std::array kBeamWidths{
+    std::pair{BeamWidth::kMinimum, engine::BeamOptions::BeamWidthKind::kMinimum},
+    std::pair{BeamWidth::kSpaceFilling, engine::BeamOptions::BeamWidthKind::kSpaceFilling},
+    std::pair{BeamWidth::kWkb, engine::BeamOptions::BeamWidthKind::kWKB},
+    std::pair{BeamWidth::kCerveny, engine::BeamOptions::BeamWidthKind::kCerveny},
+    std::pair{BeamWidth::kNone, engine::BeamOptions::BeamWidthKind::kNone}
+};
+constexpr std::array kBeamCurvatures{
+    std::pair{BeamCurvature::kSingle, engine::BeamOptions::BeamCurvatureKind::kSingle},
+    std::pair{BeamCurvature::kDouble, engine::BeamOptions::BeamCurvatureKind::kDouble},
+    std::pair{BeamCurvature::kZero, engine::BeamOptions::BeamCurvatureKind::kZero}
+};
+constexpr std::array kFieldModes{
+    std::pair{FieldMode::kIncoherent, engine::RunMode::kIncoherent},
+    std::pair{FieldMode::kCoherent, engine::RunMode::kCoherent},
+    std::pair{FieldMode::kSemiCoherent, engine::RunMode::kSemiCoherent}
+};
+constexpr std::array kSoundSpeedInterpolations{
+    std::pair{SoundSpeedInterpolation::kLinear, engine::SspMode::kLinear},
+    std::pair{SoundSpeedInterpolation::kN2Linear, engine::SspMode::kN2Linear},
+    std::pair{SoundSpeedInterpolation::kPchip, engine::SspMode::kPchip},
+    std::pair{SoundSpeedInterpolation::kCubic, engine::SspMode::kCubic},
+    std::pair{SoundSpeedInterpolation::kQuadratic, engine::SspMode::kQuad}
+};
+constexpr std::array kBottomBoundaries{
+    std::pair{BottomBoundary::kHalfSpace, engine::BoundaryCondition::kHalfSpace},
+    std::pair{BottomBoundary::kVacuum, engine::BoundaryCondition::kVacuum},
+    std::pair{BottomBoundary::kRigid, engine::BoundaryCondition::kRigid}
+};
+constexpr std::array kSurfaceBoundaries{
+    std::pair{SurfaceBoundary::kVacuum, engine::BoundaryCondition::kVacuum},
+    std::pair{SurfaceBoundary::kRigid, engine::BoundaryCondition::kRigid}
+};
+template <class TSource, class TTarget, std::size_t Size>
+TTarget ToEngine(TSource value, const std::array<std::pair<TSource, TTarget>, Size>& choices)
 {
-    const auto index = static_cast<std::size_t>(value);
-    return choices[index];
+    for (const auto& [source, target] : choices) {
+        if (source == value) {
+            return target;
+        }
+    }
+    throw std::invalid_argument("声学选项没有对应的原核枚举");
 }
 engine::VectorXd ToEigen(const std::vector<double>& values)
 {
@@ -50,13 +102,7 @@ engine::HSInfo2 MaterialAt(const BottomMaterial& material, double depth, engine:
 }
 void SetBoundary(engine::EngineParameters& params, const AcousticMedium& environment, const SolverParameters& solver)
 {
-    params.attenUnit = MapEnum(
-        solver.absorptionModel,
-        std::array{
-            engine::AttenuationMode::kDbPerWavelength, engine::AttenuationMode::kDbPerLambdaThorpe,
-            engine::AttenuationMode::kDbPerLambdaFrancGarr
-        }
-    );
+    params.attenUnit = ToEngine(solver.absorptionModel, kAbsorptionModes);
     params.ft = 1000.0;
     params.bdry->top.hs.depth = 0.0;
     auto& bottom = params.bdry->bot.hs;
@@ -118,32 +164,16 @@ std::optional<SolverFailure> SectionSolve::PrepareInput()
         contract.ApplyTo(result.effectiveParameters);
         m_engine->frequency.freq = input.frequencyHz;
         m_engine->frequency.nfreq = 1;
-        using BeamKind = engine::BeamOptions::BeamKind;
-        using Width = engine::BeamOptions::BeamWidthKind;
-        using Curvature = engine::BeamOptions::BeamCurvatureKind;
-        using Run = engine::RunMode;
         using Ssp = engine::SspMode;
         auto& beam = m_engine->beam;
-        beam.beamType.SetBeamType(MapEnum(
-            input.solver.beamType,
-            std::array{
-                BeamKind::kGeometricCartesian, BeamKind::kGeometricRayCentered, BeamKind::kGaussianCartesian,
-                BeamKind::kGaussianRayCentered, BeamKind::kGaussianSimple, BeamKind::kCervenyCartesian,
-                BeamKind::kCervenyRayCentered
-            }
-        ));
-        beam.beamType.SetBeamWidthType(MapEnum(
-            input.solver.beamWidth,
-            std::array{Width::kMinimum, Width::kSpaceFilling, Width::kWKB, Width::kCerveny, Width::kNone}
-        ));
-        beam.beamType.SetBeamCurvatureType(
-            MapEnum(input.solver.beamCurvature, std::array{Curvature::kSingle, Curvature::kDouble, Curvature::kZero})
-        );
+        beam.beamType.SetBeamType(ToEngine(input.solver.beamType, kBeamTypes));
+        beam.beamType.SetBeamWidthType(ToEngine(input.solver.beamWidth, kBeamWidths));
+        beam.beamType.SetBeamCurvatureType(ToEngine(input.solver.beamCurvature, kBeamCurvatures));
         beam.beamType.SetBeamShiftType(
             input.solver.beamShift ? engine::BeamOptions::BeamShiftKind::kShift
                                    : engine::BeamOptions::BeamShiftKind::kNone
         );
-        beam.runType = MapEnum(contract.fieldMode, std::array{Run::kIncoherent, Run::kCoherent, Run::kSemiCoherent});
+        beam.runType = ToEngine(contract.fieldMode, kFieldModes);
         beam.sourceType = engine::SourceMode::kPoint;
         beam.gridType = engine::GridMode::kRectangular;
         // 原 JSON 入口 box/deltas 使用 float；保留这一有效参数量化。
@@ -219,17 +249,8 @@ std::optional<SolverFailure> SectionSolve::PrepareInput()
         sound.betaR = engine::VectorXd::Zero(sound.nPts);
         RequirePeak(EigenBytes(environmentSound.depthM.size(), sizeof(double)));
         sound.betaI = engine::VectorXd::Zero(sound.nPts);
-        sound.attenUnit = MapEnum(
-            input.solver.absorptionModel,
-            std::array{
-                engine::AttenuationMode::kDbPerWavelength, engine::AttenuationMode::kDbPerLambdaThorpe,
-                engine::AttenuationMode::kDbPerLambdaFrancGarr
-            }
-        );
-        sound.type = MapEnum(
-            result.effectiveParameters.soundSpeedInterpolation,
-            std::array{Ssp::kLinear, Ssp::kN2Linear, Ssp::kPchip, Ssp::kCubic, Ssp::kQuad}
-        );
+        sound.attenUnit = ToEngine(input.solver.absorptionModel, kAbsorptionModes);
+        sound.type = ToEngine(result.effectiveParameters.soundSpeedInterpolation, kSoundSpeedInterpolations);
         if (environmentSound.rangeM.empty()) {
             sound.nr = 1;
             RequirePeak(EigenBytes(environmentSound.speedMps.size(), sizeof(double)));
@@ -255,17 +276,8 @@ std::optional<SolverFailure> SectionSolve::PrepareInput()
         // 仅使用平面或线性边界，原核不创建曲线法向量临时数组。
         RequirePeak(AddBytes(EigenBytes(2, sizeof(engine::BdryPt)), EigenBytes(bottomPoints, sizeof(engine::BdryPt))));
         SetBoundary(params, input.medium, input.solver);
-        params.bdry->bot.hs.bc = MapEnum(
-            input.solver.bottomBoundary,
-            std::array{
-                engine::BoundaryCondition::kHalfSpace, engine::BoundaryCondition::kVacuum,
-                engine::BoundaryCondition::kRigid
-            }
-        );
-        params.bdry->top.hs.bc = MapEnum(
-            input.solver.surfaceBoundary,
-            std::array{engine::BoundaryCondition::kVacuum, engine::BoundaryCondition::kRigid}
-        );
+        params.bdry->bot.hs.bc = ToEngine(input.solver.bottomBoundary, kBottomBoundaries);
+        params.bdry->top.hs.bc = ToEngine(input.solver.surfaceBoundary, kSurfaceBoundaries);
         const auto depthCount = environmentSound.depthM.size();
         auto interpolationBytes = ArrayBytes(2, EigenBytes(depthCount, sizeof(std::complex<double>)));
         if (sound.type == Ssp::kN2Linear) {
