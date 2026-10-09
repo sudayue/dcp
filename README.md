@@ -47,9 +47,9 @@ build/<mode>/bin/dcp_acoustic
 ./scripts/run_tests.sh debug
 
 # 模块集合
-./scripts/run_tests.sh debug --suite master
-./scripts/run_tests.sh debug --suite worker
-./scripts/run_tests.sh debug --suite plugin
+./scripts/run_tests.sh debug --suite platform
+./scripts/run_tests.sh debug --suite platform
+./scripts/run_tests.sh debug --suite plugin_framework
 
 # 层级集合
 ./scripts/run_tests.sh debug --suite unit
@@ -57,7 +57,7 @@ build/<mode>/bin/dcp_acoustic
 ./scripts/run_tests.sh debug --suite system
 
 # suite 取并集，regex 进一步缩小
-./scripts/run_tests.sh debug --suite platform --suite plugin --regex config
+./scripts/run_tests.sh debug --suite platform --suite plugin_framework --regex config
 
 # 仅列出
 ./scripts/run_tests.sh release --suite scripts --list
@@ -70,7 +70,7 @@ suite 从当前 CTest 标签和统一测试命名动态生成；空匹配会失�
 所有核心进程只接受一个配置参数：
 
 ```bash
-./build/debug/src/platform/dcp_platform --config=config/platform.yaml
+./build/debug/bin/dcp_platform --config=config/platform.yaml
 ```
 
 具体插件由实例YAML指定监听、发布地址、`platform_endpoint`和`plugin.db`；Model还指定模型包，
@@ -109,7 +109,7 @@ conan/        Conan profile 与自建 recipe
 docs/         架构、参考、发布说明与整改归档
 resources/    plugin.db Schema 与迁移 SQL
 scripts/      构建、测试、CI 与部署脚本
-src/          platform/core/runtime/rpc/app、modules、plugins
+src/          platform、plugins、modules、infra；tools 为只读辅助程序
 test/         unit/integration/system 与脚本测试
 ```
 

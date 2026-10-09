@@ -29,12 +29,12 @@ C++17、CMake 3.16+、Ninja、Conan 2；格式与静态分析为 LLVM 18。
 
 ```bash
 ./scripts/build.sh debug
-build/debug/src/platform/dcp_platform --config=config/platform.yaml
+build/debug/bin/dcp_platform --config=config/platform.yaml
 ./scripts/run_tests.sh debug --suite platform
 ```
 
 `platform.role` 选择 combined/control/execution。combined 同时提供 HTTP 和插件登记，
-本地节点派发直接调用 TaskService；control 提供 HTTP 和节点管理；execution 通过
+本地节点派发直接调用 NodeExecutionService；control 提供 HTTP 和节点管理；execution 通过
 `platform.control_endpoint` 登记，提供插件登记和执行。`platform.rpc_endpoint` 是固定
 节点地址，必须可被控制节点及本机插件访问。execution 的控制地址不能指向自身。
 具体插件使用 `platform_endpoint` 配置连接该 RPC 地址，旧 worker_endpoint 配置拒绝。
@@ -43,13 +43,15 @@ VERSION 为 4.0.0；正式组件为 platform/acoustic/model，完整声学计算
 
 ```text
 HTTP v3 -> Platform(control) -> RPC v4 Platform(execution) -> RPC v4 Plugin Process
-combined = 同进程控制与执行组件，本地 TaskService 直接派发
+combined = 同进程控制与执行组件，本地 NodeExecutionService 直接派发
 ```
 
 ```text
-src/platform/  通用服务、执行合同、PluginHostApp 与 Runtime
-src/modules/   environment、acoustic 的业务实现
-src/plugins/   Builtin/acoustic、External/Model 的具体进程
+src/contracts/ 公共执行、发布、scope、结果与数据引用值合同
+src/infra/     协议通信、数据和技术基础能力
+src/platform/  application、job、node、execution、api、projection
+src/modules/   environment、acoustic 的领域实现
+src/plugins/   framework、acoustic、model 的独立进程装配及接入
 src/modules/acoustic/Contract/   业务纯值和结果合成
 ```
 
@@ -270,7 +272,7 @@ used_bytes 包含未完成输出预留以及下载持有的逻辑过期文件；
 Runtime 负责真实执行槽、队列、线程、期限和回调；RPC 层做协议转换。
 超时只结束等待，实际执行槽和动态库直到算法退出才释放。看门狗故障不自动恢复实例。
 
-External/Model 接收原 `model_info.json + lib/` 包，不要求改写外部元数据格式。
+plugins/model 接收原 `model_info.json + lib/` 包，不要求改写外部元数据格式。
 `name/model_version/version` 保留原名称、模型和运行格式版本；`dynamic_link_lib_name` 指定 lib 内的动态库，
 `calc_function_name` 指定实际导出符号，`calc_func_signature` 为 string_ref 或 cstr（缺省 string_ref）。
 签名 string_ref 为 `int(const std::string&, std::string&)`；cstr 为 `int(const char*, char**)`，
@@ -283,7 +285,7 @@ worker_runtime保存准确节点身份，plugin_runtime保存插件UUID/端点/�
 operation_runtime保存逐操作kind/visibility/schema和实际启用能力。旧库保持原样；仅带受管标记的
 schema6投影允许重建。显式路径指向旧库时投影降级，路由继续使用内存权威。
 Worker 内存 PluginDirectory 是活实例/租约权威，Master 根据活 Worker 报告选择精确发布。
-投影损坏或停止写入不改变调度。WorkerService 后台合并变化并单事务对账，失败重试；/api/dcp/v3/metrics 的 worker_projection.available 表示连接最近写入状态，converged 表示当前权威变化已成功投影，两者不能互相替代。旧 schema 5 静态库只能用显式映射工具迁移，
+投影损坏或停止写入不改变调度。NodeService 后台合并变化并单事务对账，失败重试；/api/dcp/v3/metrics 的 worker_projection.available 表示连接最近写入状态，converged 表示当前权威变化已成功投影，两者不能互相替代。旧 schema 5 静态库只能用显式映射工具迁移，
 生产库不会因为启动或安装而被自动整体替换。
 
 ## 6. 完整声学 HTTP 接口
@@ -305,7 +307,8 @@ Complete仅由最终结果原子发布成功产生；重复取消保持幂等，
 `std::bad_alloc` 仍由插件运行时异常边界处理。
 
 `dcp_acoustic_contract` 为纯数值值类型及共享输入规则，`dcp_acoustic_solver` 为私有引擎实现，
-`dcp_acoustic_codec` 为 common/Protocol/Acoustic 的业务消息编解码，`dcp_acoustic_preparation` 为声学业务准备，纯业务计划和合成属于 `dcp_acoustic_contract`。
+`dcp_acoustic_codec` 实现 modules/acoustic/codec 的业务消息编解码，消息定义属于 modules/acoustic/protocol；
+`dcp_acoustic_preparation` 为声学业务准备，纯业务计划和合成属于 `dcp_acoustic_contract`。
 任务频率/源深度在 C++ 中仅由 SectionInput 持有；结果消息保留相应请求标量与独立 SectionField。
 v1 protobuf 的字段编号、含义、operation 和 schema 均保持不变。
 
@@ -398,3 +401,13 @@ Platform 的 `platform.max_input_bytes` 统一控制接收与发布广告上限�
 
 /status：控制能力未就绪返回 503，就绪返回 200；combined 完成本地节点登记后才发布 ready。
 内部 v4 ReportPlugins 必须携带大于上次的非零 report_sequence；旧协议节点须同步升级。
+
+## 公共合同与协议开发
+
+contracts 只包含跨 Platform/插件的业务值合同；通用 Proto 和通信在 infra/protocol，声学 Proto 在
+modules/acoustic/protocol。两处复用 cmake/DcpProto.cmake，不重复生成；生成头、协议版本和安装路径保持兼容。
+合同测试使用 `./scripts/run_tests.sh debug --suite contracts`，通信/数据使用 `--suite infra`。
+
+NodeSession 的身份、容量和心跳独立于 NodeControlClient 的地址与 RPC 参数；现行 YAML 键保持兼容。
+TaskInvocationClient 的 CloseInvocations 保留最终报告，所有执行尾部退出后再 Close/WaitDrained；
+禁止在自身完成回调中等待排空。编码失败通过传输错误暴露，不改写已提交的业务结果。

@@ -30,14 +30,18 @@ Client --HTTP v3--> Platform(combined) --本地直接派发--> Plugin Process
 
 | 位置 | 职责与阅读入口 |
 |---|---|
-| `src/platform/common/` | 共享协议、配置、日志、身份、网络工具；Proto 在 `Protocol/` 统一生成 |
-| `src/platform/core/` | 纯值 Job/TaskTree、节点与插件目录规则，无同步或传输依赖 |
-| `src/platform/runtime/` | Job/Task 协调、实例/租约/容量、NodeSession及运维投影 |
-| `src/platform/rpc/` | HTTP v3、节点/插件/任务 RPC v4 适配与客户端 |
-| `src/platform/app/` | 唯一 PlatformApp 和 dcp_platform，装配 combined/control/execution |
-| `src/platform/plugin/` | 通用 PluginRuntime、身份解析、RPC 与生命周期合同 |
-| `src/plugins/` | `Builtin/acoustic` 与 `External/Model` 的具体插件进程 |
-| `src/modules/` | 环境/声学业务值、准备、合成与独立数值求解；客户端SDK已退出 |
+| `src/platform/application/` | 唯一 PlatformApp，装配 combined/control/execution |
+| `src/platform/job/` | Job、结果与任务树；统一根/子目标预留和执行协调 |
+| `src/platform/node/` | 节点目录、租约、登记会话及所属通信适配 |
+| `src/platform/execution/` | 本机准入、scope、插件目录、转发和真实退出 |
+| `src/platform/api/`、`projection/` | HTTP v3；非权威运维快照投影 |
+| `src/contracts/` | Platform 与插件共同遵循的业务值合同，不管理运行生命周期 |
+| `src/infra/protocol/` | 通用 v4 协议、codec、请求保活与通信客户端 |
+| `src/plugins/framework/` | 作者接口、统一执行、Compute/Workflow、登记与进程装配 |
+| `src/plugins/acoustic/`、`model/` | 两个正式独立插件进程及具体加载器 |
+| `src/infra/` | 协议通信、数据、配置、日志、身份、网络和 JSON 窄目标 |
+| `src/modules/` | 环境/声学合同、准备、codec、合成与独立数值求解 |
+| `src/tools/plugin_probe/` | 只读实例探针 |
 | `test/` | 模块级 unit/integration/system、脚本合同测试和性能探针 |
 | `resources/db/` | 静态身份库 Schema、基线数据和迁移 |
 | `scripts/` | 构建、测试、质量检查、打包与部署入口 |
@@ -49,11 +53,14 @@ Client --HTTP v3--> Platform(combined) --本地直接派发--> Plugin Process
 
 ## 架构与领域约束
 
-- 依赖方向为 app 装配 runtime/rpc，runtime 管理 core 的同步与生命周期，rpc 做协议适配。
-  core 不依赖 brpc/bthread/butil、protobuf、runtime/rpc/app，不拥有锁、线程或后台任务。
+- 目录按业务组织，application 装配值规则、有状态服务和协议适配。值目标不引用同步、传输或装配实现；
+  状态目标管理锁、线程和生命周期，协议类型留在 transport 目标。职责以 cmake/DcpModules.cmake 为准。
+- 公共业务值合同属于 `contracts`；只有跨 Platform 与插件共享的合同上移，业务内部状态仍由所属模块维护。
+  合同允许无状态基础校验，不依赖存储、协议通信或运行生命周期实现。
 - 公共能力通过 `dcp_protocol_*_v4`、声学protobuf v1、`dcp::config`、`dcp::log` 等窄目标传播。
-  不为修复编译错误给 core 重新引入传输层依赖。
-- 所有 Proto 在 `src/platform/common/Protocol/` 统一编译，protoc 来自 `protobuf::protoc`。
+  不为修复编译错误给值目标重新引入传输层依赖。
+- 通用 Proto 属于 `src/infra/protocol/`，声学 Proto 属于 `src/modules/acoustic/protocol/`；
+  共用 `cmake/DcpProto.cmake`，各文件仅生成一次，protoc 来自 `protobuf::protoc`。
   protobuf 类型停留在 RPC 适配层；北向 HTTP 使用 cpp-httplib + nlohmann/json。
 - Platform与Plugin宿主不互相链接实现；combined在同一PlatformApp装配正式控制/执行组件，本地直接派发。
   三角色共用任务状态、会话恢复与故障合同，明确的跨模块集成测试可以组合正式组件。
@@ -71,7 +78,7 @@ Client --HTTP v3--> Platform(combined) --本地直接派发--> Plugin Process
 
 - 默认按领域职责组织对象，将相关业务状态、行为和不变量集中封装，由职责明确的对象协作完成业务流程。
   对外方法表达业务意图，避免调用方反复传递内部状态或拼接本应由对象维护的操作顺序。
-  对象设计遵守既有分层，锁、线程和运行生命周期仍由 runtime/app 管理。
+  对象设计遵守既有分层，锁、线程和运行生命周期仍由有状态服务/application 管理。
 - 保持模块高内聚和结构完整，不按流程步骤机械拆分类或文件，不为缩短函数或满足指标增加间接层。
   同一职责内优先用对象的私有方法组织实现；具有独立职责、清晰接口和独立变化原因时再拆分。
 - 优先使用组合，仅在存在真实的行为替换需求时使用继承和运行时多态，不为套用设计模式建立抽象层级。
@@ -92,7 +99,7 @@ Client --HTTP v3--> Platform(combined) --本地直接派发--> Plugin Process
 - `Start/Stop` 串行化、幂等并支持失败回滚；按照依赖顺序启动、逆序释放。
   禁止在完成回调内调用等待自身排空的 Stop；具体 Close/Stop 顺序以架构文档为准。
 - 多字段不变量用同一个同步边界维护，不把多个 atomic 当作整体事务。
-  core 的时间判断接收显式时间点；时钟采样、锁和等待留在外围。
+  纯值规则的时间判断接收显式时间点；时钟采样、锁和等待留在外围。
 - 新依赖须提供 STL 无法合理替代的能力，优先轻量、可靠且活跃维护的库；通过 Conan 声明。
   不因采用其他项目的配置引入 C++20 要求或新运行时依赖。
 
