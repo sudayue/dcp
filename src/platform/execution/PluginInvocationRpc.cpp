@@ -6,17 +6,33 @@
 
 #include "NodeExecutionService.h"
 #include "infra/protocol/ExecutionV4Codec.h"
-#include "infra/protocol/TaskInvocationRpcSupport.h"
+
 namespace dcp {
+namespace {
+using execution_contract::ExecutionInvocation;
+
+task_rpc::TaskInvocationRpcSupport::Ports BindTaskInvocation(
+    NodeExecutionService& tasks, execution_contract::ChildInvokePort invoke
+)
+{
+    task_rpc::TaskInvocationRpcSupport::Ports ports;
+    ports.validateCaller = [&tasks](const execution_contract::TaskScope& scope) { return tasks.ValidateCaller(scope); };
+    ports.authorizeExecution = [&tasks](ExecutionInvocation& metadata, std::size_t inputBytes) {
+        return tasks.AuthorizeExecution(metadata, inputBytes);
+    };
+    ports.invokeChild = std::move(invoke);
+    return ports;
+}
+}  // namespace
+
 PluginInvocationRpc::PluginInvocationRpc(
     NodeExecutionService& tasks, std::string nodeInstanceId, execution_contract::ChildInvokePort invoke,
     std::size_t maxInputBytes, std::function<bool(const execution_contract::TaskScope&, const std::string&)> cancelChild
 )
     : m_tasks(tasks)
     , m_nodeInstanceId(std::move(nodeInstanceId))
-    , m_invoke(std::move(invoke))
+    , m_invocationRpc(m_nodeInstanceId, maxInputBytes, BindTaskInvocation(tasks, std::move(invoke)))
     , m_cancelChild(std::move(cancelChild))
-    , m_maxInputBytes(maxInputBytes)
 {
 }
 
@@ -25,10 +41,7 @@ void PluginInvocationRpc::InvokeChild(
     task::v4::InvokeChildResponse* response, google::protobuf::Closure* done
 )
 {
-    task_rpc::HandleChild(
-        controller, request, response, done, m_nodeInstanceId, m_maxInputBytes,
-        [this](const execution_contract::TaskScope& scope) { return m_tasks.ValidateCaller(scope); }, m_invoke
-    );
+    m_invocationRpc.InvokeChild(controller, request, response, done);
 }
 
 void PluginInvocationRpc::AuthorizeExecution(
@@ -36,12 +49,7 @@ void PluginInvocationRpc::AuthorizeExecution(
     task::v4::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
 )
 {
-    task_rpc::AuthorizeTask(
-        controller, request, response, done, m_nodeInstanceId, m_maxInputBytes,
-        [this](execution_contract::ExecutionInvocation& metadata, std::size_t inputBytes) {
-            return m_tasks.AuthorizeExecution(metadata, inputBytes);
-        }
-    );
+    m_invocationRpc.AuthorizeExecution(controller, request, response, done);
 }
 
 void PluginInvocationRpc::ReportExecutionState(

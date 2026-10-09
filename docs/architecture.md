@@ -413,7 +413,9 @@ ExecutionV4Codec::WriteOutcome 仅编码完整结果，非法内部值抛出编�
 ExecutionControlClient 只查询/取消 Node/Plugin 的实际执行；TaskInvocationClient 面向本机任务入口或控制端，
 组合子调用、执行确认、状态报告与子取消。所有请求包含同步控制和零字节调用的发起/返回尾部。
 CloseInvocations 关闭业务发起，保持报告/取消通道；执行和最终退出报告结束后 Close 并 WaitDrained。
-TaskInvocationRpcSupport 只维护共同协议格式、请求资源与一次回复，授权仍由 TaskCoordinator/NodeExecutionService 决定。
+TaskInvocationRpcSupport 构造时固定实例身份、输入限额及具名端口，单次方法只接收标准 RPC 参数，
+维护共同协议格式、请求关联与一次回复；授权仍由 TaskCoordinator/NodeExecutionService 决定。
+本机节点绑定父作用域校验，控制端由 TaskCoordinator 的子调用入口校验；异步回复不借用原请求或适配对象。
 
 NodeSession 拥有登记身份、容量、心跳及恢复；NodeControlClient 仅拥有控制地址和 RPC/connect 期限。
 配置 YAML 键仍保持不变，application 将旧 registration.rpc_timeout_ms 映射到通信配置。

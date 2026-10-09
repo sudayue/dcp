@@ -1,5 +1,49 @@
 # DCP 验证约定
 
+## 2026-10-10：任务 RPC 接口收敛
+
+TaskInvocationRpcSupport 由每次接收固定配置和匿名校验函数的自由函数，改为构造时绑定实例身份、
+输入限额及具名业务端口的协议适配对象。InvokeChild/AuthorizeExecution 仅接收四个标准 RPC 参数。
+本机父作用域复核与执行授权分开命名；授权保留业务服务缩短的期限，异步回复独立持有请求关联和完成权。
+两处 Platform 调用者同步迁移，公开头文件依赖按传输目标传播，contracts 未增加传输依赖。
+线协议和现有业务拒绝顺序保持不变；必需业务端口缺失时在构造阶段拒绝。
+
+日志为 `build/task-rpc-support-*.log`。
+
+| 实际检查 | 结果及日志 |
+|---|---|
+| `./scripts/build.sh debug`、`./scripts/build.sh release` | 正式程序成功；`debug-build.log`、`release-build.log`。Debug 最后两处绑定整理及公开依赖由下行最终消费者增量构建覆盖 |
+| `./scripts/run_tests.sh debug --regex '<下列 Debug 选择式>' -- --parallel 3` | 最终 10/10，2.61 秒；`debug-tests-final.log` |
+| `./scripts/run_tests.sh release --regex '<下列 Release 选择式>' -- --parallel 3` | 7/7，1.39 秒；`release-tests.log` |
+| `./scripts/verify.sh format <本次七个手写 C++ 文件>` | 通过；`format.log` |
+| `./scripts/verify.sh tidy --mode debug <本次四个编译单元>`，最后两处绑定复验 | 无阻断；`tidy.log`、`tidy-final.log`。既有头文件冗余初始化及测试拥有型回调参数提示保留 |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` | 生产禁链、实际头依赖、独立消费者及动态库检查通过；`dependencies.log` |
+| 已有 ASan/UBSan 配置专项目标构建与 CTest | 2/2，0.48 秒；`asan-build.log`、`asan-tests.log` |
+| `git diff --check` | 通过 |
+
+上表日志文件名均加 `task-rpc-support-` 前缀。Debug 最终选择式：
+
+```text
+^dcp_(infra_(task_invocation_(client|rpc_support)|execution_v4_codec)|platform_(execution_(invocation_rpc|outcome_flow)|job_task_coordinator|application_combined_lifecycle|m1_(same_instance|remote)|cancellation_remote))_test$
+```
+
+Release 选择式：
+
+```text
+^dcp_(infra_(task_invocation_(client|rpc_support)|execution_v4_codec)|platform_(execution_(invocation_rpc|outcome_flow)|job_task_coordinator|application_combined_lifecycle))_test$
+```
+
+新增七个协议边界用例覆盖必需端口缺失、授权期限和输入长度、非法元数据不进入业务端口、
+授权拒绝及异常的一次完成、适配对象和请求析构后的延迟回复，以及父作用域拒绝不派发。
+既有消费者覆盖内联完成后再次回调/抛异常、scope 一次授权、取消后的迟到完成和真实进程间派发。
+
+ASan 使用 `cmake --build build/asan --parallel 3 --target dcp_infra_task_invocation_rpc_support_test
+dcp_platform_execution_invocation_rpc_test`，随后 `ctest --test-dir build/asan --output-on-failure
+-R '^dcp_(infra_task_invocation_rpc_support|platform_execution_invocation_rpc)_test$'`。
+保持 `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:strict_string_checks=1`、
+`UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`，仅沿用 `test/sanitizers/BrpcLeak.supp`。
+未重跑全量 CTest、全仓 tidy、TSan、安装包、aarch64 实机或性能测试；本节为提交前验证结果，未部署或发布。
+
 ## 2026-10-09：成组赋值与局部代码结构收敛
 
 本节验证上一轮胶水整改后的局部修正：整体赋值/移动、准备结果原地补齐、去掉实参内长 lambda，

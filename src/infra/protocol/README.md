@@ -6,7 +6,11 @@ Common/Node/Plugin 保存跨进程 v4 协议；声学业务 Proto 位于 modules
 
 ExecutionV4Codec 转换公共合同与线协议；接收边界校验远程输入，发送边界只编码已确认的完整结果。
 无法编码时向 RPC Controller 报告传输失败，不补齐业务结果或改写已经提交的成功。
-TaskInvocationRpcSupport 拥有请求和一次回复资源，业务授权经注入端口调用所属服务。
+TaskInvocationRpcSupport 在构造时绑定本进程身份、输入限额和具名业务端口，单次方法只接收标准 RPC 参数。
+authorizeExecution 同步复核元数据及实际输入长度，成功时保留业务服务缩短的期限；
+validateCaller 仅用于本机派发前复核父作用域，控制端由 invokeChild 内的 TaskCoordinator 校验。
+必需端口缺失时构造失败。异步子回复独立保留请求关联和一次完成权，借用 controller/response 至 done 返回，
+不借用原请求或适配对象；业务授权仍由 TaskCoordinator/NodeExecutionService 决定。
 
 ExecutionControlClient 只查询/取消 Node 或 Plugin 的实际执行；TaskInvocationClient 面向本机任务入口或控制端，
 统一处理子调用、执行确认、退出报告及子取消。所有真实请求和尾部均计入同一通信账本，包括零字节与同步短 RPC。

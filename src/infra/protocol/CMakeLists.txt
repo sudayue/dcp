@@ -55,4 +55,4 @@ target_include_directories(dcp_execution_codec PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(dcp_execution_codec PUBLIC dcp_execution_contract dcp_protocol_common_v4 PRIVATE dcp::net dcp::identity dcp::warnings)
 
 add_library(dcp_execution_client STATIC TaskInvocationClient.cpp ExecutionControlClient.cpp ExecutionTransportFailure.cpp TaskInvocationRpcSupport.cpp)
-target_link_libraries(dcp_execution_client PUBLIC dcp_execution_contract PRIVATE dcp_execution_codec dcp_protocol_task_v4 dcp_protocol_node_v4 dcp_protocol_plugin_v4 dcp::brpc dcp::identity dcp::net dcp::log dcp::warnings)
+target_link_libraries(dcp_execution_client PUBLIC dcp_execution_contract dcp_protocol_task_v4 PRIVATE dcp_execution_codec dcp_protocol_node_v4 dcp_protocol_plugin_v4 dcp::brpc dcp::identity dcp::net dcp::log dcp::warnings)

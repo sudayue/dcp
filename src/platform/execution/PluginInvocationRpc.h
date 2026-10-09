@@ -2,13 +2,15 @@
 #ifndef DCP_PLATFORM_EXECUTION_PLUGIN_INVOCATION_RPC_H
 #define DCP_PLATFORM_EXECUTION_PLUGIN_INVOCATION_RPC_H
 
+#include <cstddef>
+#include <functional>
 #include <string>
 
 #include "contracts/ChildInvocation.h"
+#include "infra/protocol/TaskInvocationRpcSupport.h"
 #include "task_v4.pb.h"
 
 namespace dcp {
-class TaskCoordinator;
 class NodeExecutionService;
 
 class PluginInvocationRpc final : public task::v4::TaskInvocationService
@@ -29,17 +31,19 @@ public:
     ) override;
 
 private:
+    void ReportExecutionState(
+        google::protobuf::RpcController* controller, const execution::v4::ExecutionStateReport* request,
+        execution::v4::ExecutionControlResponse* response, google::protobuf::Closure* done
+    ) override;
+    void CancelChild(
+        google::protobuf::RpcController* controller, const task::v4::CancelChildRequest* request,
+        execution::v4::ExecutionControlResponse* response, google::protobuf::Closure* done
+    ) override;
+
     NodeExecutionService& m_tasks;
-    void
-    ReportExecutionState(google::protobuf::RpcController*, const execution::v4::ExecutionStateReport*, execution::v4::ExecutionControlResponse*, google::protobuf::Closure*)
-        override;
-    void
-    CancelChild(google::protobuf::RpcController*, const task::v4::CancelChildRequest*, execution::v4::ExecutionControlResponse*, google::protobuf::Closure*)
-        override;
     std::string m_nodeInstanceId;
-    execution_contract::ChildInvokePort m_invoke;
+    task_rpc::TaskInvocationRpcSupport m_invocationRpc;
     std::function<bool(const execution_contract::TaskScope&, const std::string&)> m_cancelChild;
-    std::size_t m_maxInputBytes;
 };
 
 }  // namespace dcp

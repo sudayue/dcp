@@ -9,6 +9,7 @@
 #include <brpc/closure_guard.h>
 
 #include "ExecutionV4Codec.h"
+
 namespace dcp::task_rpc {
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
@@ -61,13 +62,20 @@ struct Reply
 };
 }  // namespace
 
-void HandleChild(
+TaskInvocationRpcSupport::TaskInvocationRpcSupport(std::string instanceId, std::size_t maxInputBytes, Ports ports)
+    : m_instanceId(std::move(instanceId))
+    , m_maxInputBytes(maxInputBytes)
+    , m_ports(std::move(ports))
+{
+    if (!m_ports.authorizeExecution || !m_ports.invokeChild) {
+        throw std::invalid_argument("任务 RPC 必须提供执行授权和子调用端口");
+    }
+}
+
+void TaskInvocationRpcSupport::InvokeChild(
     google::protobuf::RpcController* controller, const execution::v4::ExecuteRequest* request,
-    task::v4::InvokeChildResponse* response, google::protobuf::Closure* done, const std::string& instanceId,
-    std::size_t maxInputBytes,
-    const std::function<std::optional<ExecutionOutcome>(const execution_contract::TaskScope&)>& validate,
-    const execution_contract::ChildInvokePort& invoke
-)
+    task::v4::InvokeChildResponse* response, google::protobuf::Closure* done
+) const
 {
     brpc::ClosureGuard guard(done);
     const auto arrival = std::chrono::steady_clock::now();
@@ -80,18 +88,18 @@ void HandleChild(
     bool ownsCompletion = false;
     try {
         std::string error;
-        auto invocation = request ? protocol::v4::ReadInvocation(*request, maxInputBytes, error) : std::nullopt;
+        auto invocation = request ? protocol::v4::ReadInvocation(*request, m_maxInputBytes, error) : std::nullopt;
         if (!invocation || !invocation->callerScope || invocation->request.scope ||
             !invocation->expectedPluginInstanceId.empty()) {
             reject(ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "子调用封装或父作用域无效：" + error));
             return;
         }
-        if (request->expected_instance_id() != instanceId) {
+        if (request->expected_instance_id() != m_instanceId) {
             reject(ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "子调用目的进程已更换"));
             return;
         }
-        if (validate) {
-            if (auto failure = validate(*invocation->callerScope)) {
+        if (m_ports.validateCaller) {
+            if (auto failure = m_ports.validateCaller(*invocation->callerScope)) {
                 reject(std::move(*failure));
                 return;
             }
@@ -104,7 +112,7 @@ void HandleChild(
         reply->selection = execution_contract::MakePluginSelection(*invocation);
         reply->done = guard.release();
         ownsCompletion = true;
-        invoke(std::move(*invocation), deadline, [reply](execution_contract::ChildOutcome result) {
+        m_ports.invokeChild(std::move(*invocation), deadline, [reply](execution_contract::ChildOutcome result) {
             reply->Complete(std::move(result));
         });
     } catch (...) {
@@ -116,13 +124,11 @@ void HandleChild(
         }
     }
 }
-void AuthorizeTask(
+
+void TaskInvocationRpcSupport::AuthorizeExecution(
     google::protobuf::RpcController* controller, const task::v4::AuthorizeExecutionRequest* request,
-    task::v4::AuthorizeExecutionResponse* response, google::protobuf::Closure* done, const std::string& instanceId,
-    std::size_t maxInputBytes,
-    const std::function<std::optional<ExecutionOutcome>(execution_contract::ExecutionInvocation&, std::size_t)>&
-        validate
-)
+    task::v4::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
+) const
 {
     brpc::ClosureGuard guard(done);
     response->Clear();
@@ -130,15 +136,15 @@ void AuthorizeTask(
     try {
         std::string error;
         auto metadata =
-            request ? protocol::v4::ReadInvocation(request->metadata(), maxInputBytes, error) : std::nullopt;
+            request ? protocol::v4::ReadInvocation(request->metadata(), m_maxInputBytes, error) : std::nullopt;
         std::optional<ExecutionOutcome> failure;
         if (!metadata || !metadata->request.scope || metadata->callerScope || !metadata->request.input.IsInline() ||
-            metadata->request.input.ByteSize() != 0 || request->input_bytes() > maxInputBytes) {
+            metadata->request.input.ByteSize() != 0 || request->input_bytes() > m_maxInputBytes) {
             failure = ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行确认元数据非法：" + error);
-        } else if (request->metadata().expected_instance_id() != instanceId) {
+        } else if (request->metadata().expected_instance_id() != m_instanceId) {
             failure = ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "执行确认目的进程已更换");
         } else {
-            failure = validate(*metadata, static_cast<std::size_t>(request->input_bytes()));
+            failure = m_ports.authorizeExecution(*metadata, static_cast<std::size_t>(request->input_bytes()));
         }
         response->set_authorized(!failure);
         if (!failure && metadata) {
