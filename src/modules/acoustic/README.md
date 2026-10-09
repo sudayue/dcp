@@ -30,9 +30,9 @@
 物理网格数量上限在InputContract.h维护。线上字节合同在Protocol/Acoustic/MessageLimits.h维护，
 准备、消息帧、操作结果和峰值账本保持各自含义；窗口及同时存活副本仍由实际分配者分别计费。
 `Preparation/AcousticEnvironmentPreparer` 负责文件规格、采样后声学修正、网格和默认箱体，依赖 contract 与 environment；不依赖 SDK、codec 或 solver。
-准备对象借用 Reader、环境和稳定只读计划；每个输出拥有环境数组及 PreparationRecord，一次完整检查后缓存 InputContract。
+准备对象借用 Reader、环境和稳定只读计划；创建时冻结两份文件规格与身份、完成容量估算，成功后只保留指纹和预算，不保留元数据坐标轴副本。每个输出拥有环境数组及 PreparationRecord，一次完整检查后缓存 InputContract。
 `AcousticDataCatalog` 只保存服务器登记的只读数据规格，完整请求通过 ID/timeIndex 选择数据。
-`AcousticDataSnapshot` 在一次计算开始冻结两份文件身份，跨方位和最终汇总复核；文件变化使整次计算失败。
+`AcousticEnvironmentPreparer` 在每个方位读取前后复核冻结身份；工作流在角色编码后、异步结果接收和最终汇总/编码边界调用其 `VerifyData`。文件变化使整次计算失败，调用方不再拼接独立快照与准备对象。
 身份指纹采用现行 Reader 的设备、inode、长度和修改/变化时间，不是文件内容 SHA-256。
 单源合成移动场数组；双源要求实际轴一致，复用发射缓冲逐点 dB 算术平均，不创建额外完整 TL 数组。完整工作流通过子任务调用断面执行器，断面执行器直接调用 `Solve`。
 这些内部目标不单独安装，不新增公开 SDK。原核对照与重放工具位于 `test/acoustic/fixtures` 和 `test/acoustic/reference`。

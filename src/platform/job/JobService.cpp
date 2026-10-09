@@ -12,6 +12,7 @@
 #include <thread>
 #include <type_traits>
 #include <utility>
+#include <variant>
 
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
@@ -192,9 +193,26 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
         }
     }
     const auto admission = m_coordinator.InspectRoot(invocation);
-    const auto& outputSchema = admission.outputSchema;
-    const bool knownRelease = admission.knownRelease;
-    if (admission.operation && admission.operation->visibility != PluginOperationVisibility::kPublic) {
+    if (const auto* failure = std::get_if<NodeAdmissionFailure>(&admission)) {
+        switch (*failure) {
+            case NodeAdmissionFailure::kContractNotFound:
+                return {
+                    JobStartCode::kNotFound,
+                    "没有匹配精确发布与操作合同的在线实现",
+                    {},
+                    std::chrono::milliseconds::zero()
+                };
+            case NodeAdmissionFailure::kCapacityUnsupported:
+                return {
+                    JobStartCode::kInvalidArgument,
+                    "没有单个插件容量配置支持本次输入与结果预算",
+                    {},
+                    std::chrono::milliseconds::zero()
+                };
+        }
+    }
+    const auto& operation = std::get<PluginOperation>(admission);
+    if (operation.visibility != PluginOperationVisibility::kPublic) {
         return {
             JobStartCode::kInvalidArgument,
             "内部操作只能由有效 Workflow scope 调用",
@@ -202,14 +220,7 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
             std::chrono::milliseconds::zero()
         };
     }
-    if (!outputSchema) {
-        return {
-            knownRelease ? JobStartCode::kInvalidArgument : JobStartCode::kNotFound,
-            knownRelease ? "没有单个插件容量配置支持本次输入与结果预算" : "没有匹配精确发布与操作合同的在线实现",
-            {},
-            std::chrono::milliseconds::zero()
-        };
-    }
+    const auto& outputSchema = operation.output;
     constexpr std::size_t kMaxIdAttempts = 3;
     for (std::size_t attempt = 0; attempt < kMaxIdAttempts; ++attempt) {
         const auto jobId = m_jobIdGenerator();
@@ -221,7 +232,7 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
                 std::chrono::milliseconds::zero()
             };
         }
-        if (auto failure = m_jobRegistry.CreatePendingJob(jobId, invocation, *outputSchema, deadline)) {
+        if (auto failure = m_jobRegistry.CreatePendingJob(jobId, invocation, outputSchema, deadline)) {
             if (failure->code == ResultStoreCode::kDuplicate) {
                 continue;
             }
@@ -233,10 +244,10 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
             }
             return {code, failure->message, {}, std::chrono::milliseconds::zero()};
         }
-        AdmissionGuard admission(m_jobRegistry, jobId);
+        AdmissionGuard pendingAdmission(m_jobRegistry, jobId);
         {
             try {
-                if (auto failure = m_coordinator.AdmitRoot(jobId, invocation, deadline, *outputSchema)) {
+                if (auto failure = m_coordinator.AdmitRoot(jobId, invocation, deadline, outputSchema)) {
                     return {
                         failure->Code() == ExecutionCode::kUnavailable ? JobStartCode::kUnavailable
                                                                        : JobStartCode::kInvalidArgument,
@@ -293,7 +304,7 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
                 std::chrono::milliseconds::zero()
             };
         }
-        admission.Commit();
+        pendingAdmission.Commit();
         return {JobStartCode::kOk, "Job 已接纳", jobId, m_jobRegistry.ResultRetention()};
     }
     return {JobStartCode::kInternalError, "无法生成唯一 Job 标识", {}, std::chrono::milliseconds::zero()};

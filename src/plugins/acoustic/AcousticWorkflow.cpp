@@ -146,26 +146,13 @@ public:
 private:
     std::optional<CallFailure> Initialize(std::size_t finalLimit)
     {
-        auto frozen = acoustic::AcousticDataSnapshot::Freeze(m_reader, m_environment);
-        if (const auto* failure = std::get_if<PreparationFailure>(&frozen)) {
-            return Failure(*failure);
-        }
-        m_snapshot = std::get<acoustic::AcousticDataSnapshot>(std::move(frozen));
         auto created = acoustic::AcousticEnvironmentPreparer::Create(m_reader, m_environment, m_plan);
         if (const auto* failure = std::get_if<PreparationFailure>(&created)) {
             return Failure(*failure);
         }
         m_preparer.emplace(std::get<acoustic::AcousticEnvironmentPreparer>(std::move(created)));
         auto& preparer = m_preparer.value();
-        auto resultBytes = preparer.EstimateResultBytes();
-        auto environmentBytes = preparer.EstimateEnvironmentBytes();
-        if (const auto* failure = std::get_if<PreparationFailure>(&resultBytes)) {
-            return Failure(*failure);
-        }
-        if (const auto* failure = std::get_if<PreparationFailure>(&environmentBytes)) {
-            return Failure(*failure);
-        }
-        m_leafBudget = std::get<std::size_t>(resultBytes) + acoustic::kMaxCalculationSectionMetadataBytes;
+        m_leafBudget = preparer.EstimateResultBytes() + acoustic::kMaxCalculationSectionMetadataBytes;
         if (m_leafBudget > acoustic::kMaxSectionResultBytes) {
             return CallFailure{ExecutionCode::kUnavailable, "声学断面结果预留超过32MiB", {}};
         }
@@ -173,7 +160,7 @@ private:
         // 窗口每项覆盖编码输入与实际传输副本。实际capacity及编码长度在派发前复核。
         const auto inputCopies = 4 + 4 * m_options.maxCallWindow;
         const auto environmentBudget =
-            std::get<std::size_t>(environmentBytes) + acoustic::kMaxCalculationSectionMetadataBytes;
+            preparer.EstimateEnvironmentBytes() + acoustic::kMaxCalculationSectionMetadataBytes;
         if (m_rootBytes > m_options.maxInputMemoryBytes / 2 ||
             environmentBudget > (m_options.maxInputMemoryBytes - 2 * m_rootBytes) / inputCopies) {
             return CallFailure{ExecutionCode::kUnavailable, "声学准备、角色编码与传输输入峰值超过预算", {}};
@@ -186,9 +173,6 @@ private:
             m_leafBudget > std::min(finalLimit, acoustic::kMaxCalculationResultBytes) / m_plan.SectionCount()) {
             return CallFailure{ExecutionCode::kUnavailable, "声学原结果、合成、最终编码与传输峰值超过预算", {}};
         }
-        if (const auto failure = Verify()) {
-            return failure;
-        }
         m_expected.resize(m_plan.TaskCount());
         m_results.resize(m_plan.TaskCount());
         m_receipts.resize(m_plan.TaskCount());
@@ -196,19 +180,16 @@ private:
     }
     std::optional<CallFailure> Verify()
     {
-        if (!m_snapshot) {
+        if (!m_preparer) {
             return CallFailure{ExecutionCode::kInternal, "计算数据身份尚未冻结", {}};
         }
-        if (const auto failure = m_snapshot->Verify(m_reader)) {
+        if (const auto failure = m_preparer->VerifyData()) {
             return Failure(*failure);
         }
         return std::nullopt;
     }
     std::optional<CallFailure> PrepareRoles(std::size_t sectionIndex)
     {
-        if (const auto failure = Verify()) {
-            return failure;
-        }
         if (!m_preparer) {
             return CallFailure{ExecutionCode::kInternal, "声学准备尚未初始化", {}};
         }
@@ -320,7 +301,6 @@ private:
     AcousticWorkflowOptions m_options;
     std::size_t m_rootBytes;
     environment::EnvironmentReader m_reader;
-    std::optional<acoustic::AcousticDataSnapshot> m_snapshot;
     std::optional<acoustic::AcousticEnvironmentPreparer> m_preparer;
     std::size_t m_leafBudget = 0;
     std::size_t m_environmentBudget = 0;

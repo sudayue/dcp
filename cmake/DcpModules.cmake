@@ -402,6 +402,7 @@ dcp_register_module(dcp_plugin_runtime plugins.framework state
         src/plugins/framework/execution/PluginRuntime.cpp
         src/plugins/framework/execution/RuntimeActivity.cpp
         src/plugins/framework/execution/RuntimeAdmission.cpp
+        src/plugins/framework/execution/RuntimeDrain.cpp
         src/plugins/framework/execution/WorkflowRuntime.cpp
     HEADERS
         src/plugins/framework/execution/ChildCallGateway.h
@@ -412,5 +413,6 @@ dcp_register_module(dcp_plugin_runtime plugins.framework state
         src/plugins/framework/execution/PluginShutdown.h
         src/plugins/framework/execution/RuntimeActivity.h
         src/plugins/framework/execution/RuntimeAdmission.h
+        src/plugins/framework/execution/RuntimeDrain.h
         src/plugins/framework/execution/WorkflowRuntime.h
 )

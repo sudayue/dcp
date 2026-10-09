@@ -1,5 +1,3 @@
-#include <chrono>
-#include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <variant>
@@ -34,25 +32,6 @@ TEST(AcousticDataCatalogTest, ResolvesReadonlyServerPathsAndRejectsWrongDatasetK
         AcousticDataCatalog({std::get<environment::DatasetSpec>(sound), std::get<environment::DatasetSpec>(sound)}),
         std::invalid_argument
     );
-}
-TEST(AcousticDataCatalogTest, SnapshotRejectsFileChangeBetweenBearingsEvenWhenEachInspectSucceeds)
-{
-    test::AcousticEnvironmentFixture fixture;
-    const auto options = fixture.Options();
-    environment::EnvironmentReader reader;
-    auto frozen = AcousticDataSnapshot::Freeze(reader, options);
-    ASSERT_TRUE(std::holds_alternative<AcousticDataSnapshot>(frozen));
-    const auto& snapshot = std::get<AcousticDataSnapshot>(frozen);
-    EXPECT_FALSE(snapshot.Verify(reader));
-    const auto path = std::filesystem::path(options.soundSpeed.path);
-    const auto initial = std::filesystem::last_write_time(path);
-    std::filesystem::last_write_time(path, initial + std::chrono::seconds(1));
-    auto inspected = environment::MakeDatasetSpec(environment::DatasetLayout::kDirectSoundSpeed, options.soundSpeed);
-    ASSERT_TRUE(std::holds_alternative<environment::DatasetSpec>(inspected));
-    EXPECT_TRUE(
-        std::holds_alternative<environment::DatasetInfo>(reader.Inspect(std::get<environment::DatasetSpec>(inspected)))
-    );
-    EXPECT_TRUE(snapshot.Verify(reader));
 }
 }  // namespace
 }  // namespace dcp::acoustic

@@ -39,6 +39,7 @@ public:
     std::variant<NodeLease, ReserveFailure> ReserveNode(
         const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, NodeServiceTimePoint now
     );
+    /** @brief 查询在线精确合同及单实例字节容量，返回完整操作或失败原因；不占用执行槽位。 */
     NodeAdmission CheckAdmission(
         const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, NodeServiceTimePoint now
     ) const;

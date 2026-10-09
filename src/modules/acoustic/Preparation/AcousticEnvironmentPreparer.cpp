@@ -104,18 +104,61 @@ std::variant<AcousticEnvironmentPreparer, PreparationFailure> AcousticEnvironmen
     if (const auto* failure = std::get_if<environment::EnvironmentReadFailure>(&bottomSpec)) {
         return ReadFailure(*failure);
     }
-    return AcousticEnvironmentPreparer(
+    AcousticEnvironmentPreparer preparer(
         reader, options, plan, std::get<environment::DatasetSpec>(std::move(soundSpec)),
         std::get<environment::DatasetSpec>(std::move(bottomSpec))
     );
-}
-std::variant<std::size_t, PreparationFailure> AcousticEnvironmentPreparer::EstimateResultBytes()
-{
-    auto inspected = m_reader.Inspect(m_soundSpec);
-    if (const auto* failure = std::get_if<environment::EnvironmentReadFailure>(&inspected)) {
-        return ReadFailure(*failure);
+    auto sound = reader.Inspect(preparer.m_soundSpec);
+    auto bathymetry = reader.Inspect(preparer.m_bathymetrySpec);
+    if (const auto* failure = std::get_if<environment::EnvironmentReadFailure>(&sound)) {
+        return PreparationFailure{PreparationCode::kDataError, failure->message};
     }
-    const auto& info = std::get<environment::DatasetInfo>(inspected);
+    if (const auto* failure = std::get_if<environment::EnvironmentReadFailure>(&bathymetry)) {
+        return PreparationFailure{PreparationCode::kDataError, failure->message};
+    }
+    const auto& soundInfo = std::get<environment::DatasetInfo>(sound);
+    const auto& bathymetryInfo = std::get<environment::DatasetInfo>(bathymetry);
+    preparer.m_soundFingerprint = soundInfo.fingerprint;
+    preparer.m_bathymetryFingerprint = bathymetryInfo.fingerprint;
+    auto resultBytes = preparer.EstimateResultBytes(soundInfo);
+    if (const auto* failure = std::get_if<PreparationFailure>(&resultBytes)) {
+        return *failure;
+    }
+    auto environmentBytes = preparer.EstimateEnvironmentBytes(soundInfo, bathymetryInfo);
+    if (const auto* failure = std::get_if<PreparationFailure>(&environmentBytes)) {
+        return *failure;
+    }
+    preparer.m_resultBytes = std::get<std::size_t>(resultBytes);
+    preparer.m_environmentBytes = std::get<std::size_t>(environmentBytes);
+    // 两份文件分别检查后仍可能变化，成功交付前复核共同冻结的身份。
+    if (const auto failure = preparer.VerifyData()) {
+        return *failure;
+    }
+    return preparer;
+}
+std::optional<PreparationFailure> AcousticEnvironmentPreparer::VerifyData() const
+{
+    const auto verify = [this](
+                            const environment::DatasetSpec& spec, const std::string& fingerprint
+                        ) -> std::optional<PreparationFailure> {
+        auto inspected = m_reader.Inspect(spec);
+        if (const auto* failure = std::get_if<environment::EnvironmentReadFailure>(&inspected)) {
+            return PreparationFailure{PreparationCode::kDataError, failure->message};
+        }
+        if (std::get<environment::DatasetInfo>(inspected).fingerprint != fingerprint) {
+            return PreparationFailure{PreparationCode::kDataError, "计算期间数据文件身份变化，整次声学计算失败"};
+        }
+        return std::nullopt;
+    };
+    if (const auto failure = verify(m_soundSpec, m_soundFingerprint)) {
+        return failure;
+    }
+    return verify(m_bathymetrySpec, m_bathymetryFingerprint);
+}
+std::variant<std::size_t, PreparationFailure> AcousticEnvironmentPreparer::EstimateResultBytes(
+    const environment::DatasetInfo& info
+) const
+{
     if (info.depthM.empty()) {
         return PreparationFailure{PreparationCode::kDataError, "所选声速数据没有深度轴"};
     }
@@ -135,26 +178,17 @@ std::variant<std::size_t, PreparationFailure> AcousticEnvironmentPreparer::Estim
     }
     return *bytes;
 }
-std::variant<std::size_t, PreparationFailure> AcousticEnvironmentPreparer::EstimateEnvironmentBytes()
+std::variant<std::size_t, PreparationFailure> AcousticEnvironmentPreparer::EstimateEnvironmentBytes(
+    const environment::DatasetInfo& soundInfo, const environment::DatasetInfo& bathymetryInfo
+) const
 {
-    auto sound = m_reader.Inspect(m_soundSpec);
-    auto bottom = m_reader.Inspect(m_bathymetrySpec);
-    if (const auto* failure = std::get_if<environment::EnvironmentReadFailure>(&sound)) {
-        return ReadFailure(*failure);
-    }
-    if (const auto* failure = std::get_if<environment::EnvironmentReadFailure>(&bottom)) {
-        return ReadFailure(*failure);
-    }
     const auto& request = m_plan.Parameters();
     const auto boxRangeM = request.solver.boxRangeM == 0.0 ? request.maxRangeM + 1000.0 : request.solver.boxRangeM;
     const environment::GeographicSection section{
         request.longitudeDeg, request.latitudeDeg, request.bearingsDeg.front(), boxRangeM
     };
-    const auto& soundInfo = std::get<environment::DatasetInfo>(sound);
     auto soundSamples = environment::SampleSection(soundInfo, section, environment::SamplingRule::kGlobalFast);
-    auto bottomSamples = environment::SampleSection(
-        std::get<environment::DatasetInfo>(bottom), section, environment::SamplingRule::kGlobalFast
-    );
+    auto bottomSamples = environment::SampleSection(bathymetryInfo, section, environment::SamplingRule::kGlobalFast);
     if (const auto* failure = std::get_if<environment::EnvironmentReadFailure>(&soundSamples)) {
         return ReadFailure(*failure);
     }
@@ -189,7 +223,7 @@ std::variant<PreparedSection, PreparationFailure> AcousticEnvironmentPreparer::P
     }
     auto sampledSection = section;
     sampledSection.maxRangeM = solver.boxRangeM;
-    auto sampled = ReadSources(sampledSection, m_soundSpec, m_bathymetrySpec);
+    auto sampled = ReadSources(sampledSection);
     if (const auto* failure = std::get_if<PreparationFailure>(&sampled)) {
         return *failure;
     }
@@ -221,20 +255,29 @@ std::variant<PreparedSection, PreparationFailure> AcousticEnvironmentPreparer::P
 }
 
 std::variant<AcousticEnvironmentPreparer::Sources, PreparationFailure> AcousticEnvironmentPreparer::ReadSources(
-    const environment::GeographicSection& section, const environment::DatasetSpec& soundSpec,
-    const environment::DatasetSpec& bathymetrySpec
+    const environment::GeographicSection& section
 )
 {
-    auto soundRead = m_reader.ReadSection(soundSpec, section, environment::SamplingRule::kGlobalFast);
+    if (const auto failure = VerifyData()) {
+        return *failure;
+    }
+    auto soundRead = m_reader.ReadSection(m_soundSpec, section, environment::SamplingRule::kGlobalFast);
     if (const auto* failure = std::get_if<environment::EnvironmentReadFailure>(&soundRead)) {
         return ReadFailure(*failure);
     }
-    auto bathymetryRead = m_reader.ReadSection(bathymetrySpec, section, environment::SamplingRule::kGlobalFast);
+    auto bathymetryRead = m_reader.ReadSection(m_bathymetrySpec, section, environment::SamplingRule::kGlobalFast);
     if (const auto* failure = std::get_if<environment::EnvironmentReadFailure>(&bathymetryRead)) {
         return ReadFailure(*failure);
     }
     auto soundResult = std::get<environment::EnvironmentReadResult>(std::move(soundRead));
     auto bathymetryResult = std::get<environment::EnvironmentReadResult>(std::move(bathymetryRead));
+    if (soundResult.provenance.fingerprint != m_soundFingerprint ||
+        bathymetryResult.provenance.fingerprint != m_bathymetryFingerprint) {
+        return PreparationFailure{PreparationCode::kDataError, "计算期间数据文件身份变化，整次声学计算失败"};
+    }
+    if (const auto failure = VerifyData()) {
+        return *failure;
+    }
     auto sound = std::get<environment::SoundSpeedSection>(std::move(soundResult.field));
     auto elevation = std::get<environment::ElevationSection>(std::move(bathymetryResult.field));
     return Sources{

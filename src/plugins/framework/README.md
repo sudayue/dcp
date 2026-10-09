@@ -15,6 +15,8 @@ PluginRuntimeRpc 只解码、编码并拥有请求/回复。线协议原输入�
 ComputeRuntime 保留有界队列、线程、期限通知和真实返回尾部；WorkflowRuntime 保留工作流栈和调用窗口，
 等待归还 RuntimeActivity，恢复前重新获取。RuntimeAdmission 维护共享会话和输入，ExecutionTracker
 分别记录取消、最终结果、Returned 与 Drained。超时和完成通知不证明实际资源已经退出。
+PluginRuntime 请求和 ComputeRuntime 调用各自使用 RuntimeDrain 租约等待真实尾部；成员逆序释放保证
+完成捕获、输入及执行退出报告先结束，最后归还排空租约。该租约不代替准入、活动信用或执行状态账本。
 
 Compute/Workflow 只提供候选结果，PluginRuntime 校验 schema/回执及输出预算，完成必要发布后提交唯一终态，
 再交付同一结果。发布期间取消与最终提交在账本同步边界内竞争，迟到成功不覆盖取消。

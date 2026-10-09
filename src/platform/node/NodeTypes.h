@@ -96,13 +96,15 @@ struct NodeSnapshot
     std::vector<PluginInstanceAdvertisement> instances{};
     bool online = false;
 };
-/** @brief 单个精确执行合同的容量准入结果。 */
-struct NodeAdmission
+/** @brief 精确合同查询失败；容量不足包含操作未启用，不表示当前执行槽位已满。 */
+enum class NodeAdmissionFailure
 {
-    bool knownRelease = false;
-    std::optional<PayloadSchema> outputSchema;
-    std::optional<PluginOperation> operation{};
+    kContractNotFound,
+    kCapacityUnsupported,
 };
+
+/** @brief 成功返回单个实例容量配置支持的完整操作合同；查询不预留执行槽位。 */
+using NodeAdmission = std::variant<NodeAdmissionFailure, PluginOperation>;
 
 /** @brief 完整逻辑 Plugin 集合应用结果 */
 struct NodePluginReportResult

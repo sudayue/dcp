@@ -253,10 +253,10 @@ NodeAdmission NodeDirectory::CheckAdmission(
     const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, NodeServiceTimePoint now
 ) const
 {
-    NodeAdmission result;
+    auto failure = NodeAdmissionFailure::kContractNotFound;
     const auto found = m_workersByRelease.find({selection.pluginId, selection.version});
     if (found == m_workersByRelease.end()) {
-        return result;
+        return failure;
     }
     for (const auto& slot : found->second.workers) {
         const auto worker = m_workers.find(slot->m_endpoint);
@@ -268,16 +268,14 @@ NodeAdmission NodeDirectory::CheckAdmission(
             if (!MatchesPlugin(advertisement.definition, selection)) {
                 continue;
             }
-            result.knownRelease = true;
+            failure = NodeAdmissionFailure::kCapacityUnsupported;
             if (MatchesPluginAdvertisement(advertisement, selection, inputBytes, maxResultBytes)) {
                 const auto* operation = FindPluginOperation(advertisement.definition, selection.operation);
-                result.outputSchema = operation->output;
-                result.operation = *operation;
-                return result;
+                return *operation;
             }
         }
     }
-    return result;
+    return failure;
 }
 
 std::optional<std::string> NodeDirectory::ResolveDataProducer(

@@ -93,10 +93,11 @@ int main(int argc, char** argv)
                 checksum += std::get<dcp::NodeReservation>(selected).Target().endpoint.size();
             } else if (operation == "admission") {
                 const auto admission = service.CheckAdmission(selection, 1, 1);
-                if (!admission.outputSchema) {
+                const auto* contract = std::get_if<dcp::PluginOperation>(&admission);
+                if (!contract) {
                     throw std::runtime_error("性能基准合同准入失败");
                 }
-                checksum += admission.outputSchema->id.size();
+                checksum += contract->output.id.size();
             } else {
                 bool found = false;
                 for (const auto& descriptor : service.ListPluginDescriptors()) {

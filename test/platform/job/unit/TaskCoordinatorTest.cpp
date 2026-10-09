@@ -5,6 +5,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -38,7 +39,8 @@ protected:
         const PayloadSchema schema{"test.payload", 1, execution_contract::PayloadEncoding::kJson};
         m_descriptor.operations = {
             {"workflow", schema, schema, PluginOperationKind::kWorkflow},
-            {"compute", schema, schema, PluginOperationKind::kCompute, PluginOperationVisibility::kInternal}
+            {"compute", schema, schema, PluginOperationKind::kCompute, PluginOperationVisibility::kInternal},
+            {"compute_public", schema, schema, PluginOperationKind::kCompute}
         };
         ASSERT_TRUE(m_nodes->RegisterNode(m_endpoint, m_nodeId, 64).accepted);
         ASSERT_TRUE(m_nodes
@@ -366,6 +368,83 @@ TEST_F(TaskCoordinatorTest, RootCompletionRetainsRecordsUntilExecutionAndCallbac
     EXPECT_EQ(m_tasks->Snapshot().rootTrees, 0U);
     EXPECT_EQ(m_tasks->Snapshot().taskRecords, 0U);
     EXPECT_TRUE(m_tasks->WaitDrained(0ms));
+}
+
+TEST_F(TaskCoordinatorTest, RootAndChildKeepOwnBindingAndRetainCapacityUntilBothExitFacts)
+{
+    ASSERT_TRUE(m_nodes->RegisterNode(m_endpoint, m_nodeId, 3).accepted);
+    StartRoot();
+    const auto workflowScope = IssuedScope(0);
+    auto child = Invocation("compute");
+    child.callerScope = workflowScope;
+    child.request.input.body = std::string("子");
+    child.maxResultBytes = 32;
+    int childCompletions = 0;
+    const auto deadline = TaskTimePoint::clock::now() + 120s;
+    m_tasks->InvokeChild(std::move(child), deadline, [&](ChildOutcome) { ++childCompletions; });
+
+    auto root = Invocation("compute_public");
+    root.request.input.body = std::string("root");
+    root.maxResultBytes = 64;
+    const auto rootId = GenerateUuidV4();
+    ASSERT_FALSE(m_tasks->AdmitRoot(rootId, root, deadline));
+    int rootCompletions = 0;
+    m_tasks->ExecuteRoot(std::move(root), deadline, [&](ExecutionOutcome) { ++rootCompletions; });
+    ASSERT_EQ(m_issued.size(), 3U);
+
+    const auto childScope = IssuedScope(1);
+    const auto rootScope = IssuedScope(2);
+    EXPECT_EQ(childScope.rootTaskId, workflowScope.rootTaskId);
+    EXPECT_EQ(childScope.parentTaskId, workflowScope.taskId);
+    EXPECT_EQ(childScope.depth, 1U);
+    EXPECT_EQ(rootScope.rootTaskId, rootId);
+    EXPECT_EQ(rootScope.taskId, rootId);
+    EXPECT_TRUE(rootScope.parentTaskId.empty());
+    EXPECT_EQ(rootScope.depth, 0U);
+    EXPECT_NE(rootScope.scopeId, childScope.scopeId);
+    for (const auto index : {1U, 2U}) {
+        const auto scope = IssuedScope(index);
+        EXPECT_EQ(scope.nodeInstanceId, m_nodeId);
+        EXPECT_EQ(scope.pluginInstanceId, m_pluginId);
+        auto metadata = m_issued[index].invocation;
+        const auto inputBytes = metadata.request.input.ByteSize();
+        EXPECT_FALSE(m_tasks->AuthorizeExecution(metadata, inputBytes));
+        EXPECT_TRUE(m_tasks->AuthorizeExecution(metadata, inputBytes + 1));
+        ++metadata.maxResultBytes;
+        EXPECT_TRUE(m_tasks->AuthorizeExecution(metadata, inputBytes));
+    }
+    EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 2U);
+    EXPECT_EQ(m_tasks->Snapshot().activeCalls, 3U);
+    const auto selection = execution_contract::MakePluginSelection(m_issued[2].invocation);
+    const auto hasNodeCapacity = [&] {
+        return std::holds_alternative<NodeReservation>(m_nodes->ReserveNode(selection, 0, 64));
+    };
+    EXPECT_FALSE(hasNodeCapacity());
+
+    // 根执行先退出；逻辑完成后仍保留调用闭包，不能提前归还节点预留或 Compute 信用。
+    m_tasks->FinishRoot(rootId);
+    EXPECT_TRUE(m_tasks->ReportExecutionExited(rootScope));
+    m_issued[2].done(ExecutionOutcome::Succeeded("完成"));
+    EXPECT_EQ(rootCompletions, 1);
+    EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 2U);
+    EXPECT_FALSE(hasNodeCapacity());
+    m_issued[2].done = {};
+    EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 1U);
+    EXPECT_EQ(m_tasks->Snapshot().rootTrees, 1U);
+    EXPECT_TRUE(hasNodeCapacity());
+    auto freeSlot = m_nodes->ReserveNode(selection, 0, 64);
+    ASSERT_TRUE(std::holds_alternative<NodeReservation>(freeSlot));
+
+    // 子调用先清理传输尾部；准确执行退出到来后才归还剩余 Compute 信用。
+    m_issued[1].done(ExecutionOutcome::Succeeded("完成"));
+    m_issued[1].done = {};
+    EXPECT_EQ(childCompletions, 1);
+    EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 1U);
+    EXPECT_FALSE(hasNodeCapacity());
+    EXPECT_TRUE(m_tasks->ReportExecutionExited(childScope));
+    EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 0U);
+    EXPECT_EQ(m_tasks->Snapshot().activeCalls, 1U);
+    EXPECT_TRUE(hasNodeCapacity());
 }
 
 TEST_F(TaskCoordinatorTest, UnknownExecutionKeepsGlobalRecordAdmissionClosed)

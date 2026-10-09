@@ -269,6 +269,91 @@ TEST_P(PluginRuntimeTest, DataReadFailureNeverEntersBusinessAndReleasesOwnedInpu
     EXPECT_EQ(state->terminalCode, result.Code());
     EXPECT_EQ(state->phase, execution_contract::ExecutionPhase::kDrained);
 }
+
+TEST_P(PluginRuntimeTest, StopWaitsForFinalExitReportAndKeepsFirstDeadline)
+{
+    std::promise<void> reportEntered;
+    auto entered = reportEntered.get_future();
+    std::promise<void> releaseReport;
+    auto release = releaseReport.get_future().share();
+    std::atomic<bool> reporterReturned{false};
+    m_options.executions->SetExitReporter([&](execution_contract::ExecutionState state) {
+        EXPECT_EQ(state.phase, execution_contract::ExecutionPhase::kDrained);
+        reportEntered.set_value();
+        release.wait();
+        reporterReturned = true;
+    });
+    Build([] { return ExecutionOutcome::Succeeded("{}"); });
+    EXPECT_TRUE(Execute(Invocation()).IsSucceeded());
+    const bool reportIsRunning = entered.wait_for(1s) == std::future_status::ready;
+    EXPECT_TRUE(reportIsRunning);
+    m_runtime->RequestStop();
+    const auto firstDeadline = m_options.shutdown->Deadline();
+    if (reportIsRunning) {
+        EXPECT_FALSE(m_runtime->WaitStopped());
+        EXPECT_FALSE(reporterReturned.load());
+    }
+    m_runtime->RequestStop();
+    EXPECT_EQ(m_options.shutdown->Deadline(), firstDeadline);
+    releaseReport.set_value();
+    const auto drainedBy = std::chrono::steady_clock::now() + 1s;
+    bool drained = false;
+    do {
+        drained = m_runtime->WaitStopped();
+        if (!drained) {
+            std::this_thread::sleep_for(1ms);
+        }
+    } while (!drained && std::chrono::steady_clock::now() < drainedBy);
+    EXPECT_TRUE(drained);
+    EXPECT_TRUE(reporterReturned.load());
+    // 报告入口捕获测试局部变量；排空后撤销它，避免越过本测试生命周期。
+    m_options.executions->SetExitReporter({});
+}
+
+TEST_P(PluginRuntimeTest, RejectedRequestRetainsCompletionCaptureUntilItIsDestroyed)
+{
+    struct CompletionCapture
+    {
+        std::promise<void> destroying;
+        std::shared_future<void> release;
+        ~CompletionCapture()
+        {
+            destroying.set_value();
+            release.wait();
+        }
+    };
+    std::atomic<int> calls{0};
+    Build([&] {
+        ++calls;
+        return ExecutionOutcome::Succeeded("{}");
+    });
+    auto capture = std::make_shared<CompletionCapture>();
+    auto destroying = capture->destroying.get_future();
+    std::promise<void> releaseCapture;
+    capture->release = releaseCapture.get_future().share();
+    std::promise<ExecutionOutcome> completed;
+    auto outcome = completed.get_future();
+    auto rejected =
+        std::async(std::launch::async, [&, capture = std::move(capture), invocation = Invocation()]() mutable {
+            m_runtime->Execute(
+                GenerateUuidV4(), std::move(invocation), std::chrono::steady_clock::now() + 1s,
+                [&, capture = std::move(capture)](ExecutionOutcome result) { completed.set_value(std::move(result)); }
+            );
+        });
+    const bool captureIsDestroying = destroying.wait_for(1s) == std::future_status::ready;
+    EXPECT_TRUE(captureIsDestroying);
+    m_runtime->RequestStop();
+    if (captureIsDestroying) {
+        EXPECT_FALSE(m_runtime->WaitStopped());
+    }
+    releaseCapture.set_value();
+    rejected.get();
+    EXPECT_EQ(outcome.get().Code(), ExecutionCode::kInstanceMismatch);
+    EXPECT_EQ(calls.load(), 0);
+    EXPECT_TRUE(m_runtime->WaitStopped());
+    EXPECT_EQ(m_options.admission->Snapshot().sessions, 0U);
+    EXPECT_EQ(m_options.executions->Snapshot().accepted, 0U);
+}
 INSTANTIATE_TEST_SUITE_P(ComputeAndWorkflow, PluginRuntimeTest, ::testing::Bool());
 
 TEST(ChildCallGatewayTest, ZeroByteLogicalReplyRetainsParentUntilCommunicationCaptureExits)

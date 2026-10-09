@@ -12,7 +12,9 @@
 | projection | NodeProjection 消费完整节点快照并重试 RuntimeDb 运维写入，数据库不参与调度 |
 
 Job 先查询根合同、预留结果空间，再冻结任务树并复核，最后入队。JobService 直接调用同域 TaskCoordinator。
-根/子节点预留都由任务 Binding 持有；准确执行退出与本地传输尾部均结束才释放，明确未启动证明可以收敛。
+合同查询明确返回完整操作、合同不存在或实例容量不支持；不预留槽位，也不把暂时忙碌解释为合同缺失。
+根/子任务共用目标绑定入口，统一建立 scope、节点预留及 Compute 信用，预留都由任务 Binding 持有；
+准确执行退出与本地传输尾部均结束才释放，明确未启动证明可以收敛。
 Job 完成捕获保持到真实调用尾部，结果写入另由 JobRegistry 原子发布后提交成功。
 
 combined 经 TaskExecutionPort 直接调用本机 NodeExecutionService；control 通过 NodeExecutionClient 发往节点。

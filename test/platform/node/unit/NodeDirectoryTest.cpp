@@ -246,14 +246,61 @@ TEST(WorkerReleaseDirectory, NarrowAdmissionPreservesSeparateCapacityAndExpiredS
     ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 2, now).result.accepted);
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {first, second}), now).accepted);
     const auto invalid = directory.CheckAdmission(Selection(first), 512, 512, now);
-    EXPECT_TRUE(invalid.knownRelease);
-    EXPECT_FALSE(invalid.outputSchema);
+    ASSERT_TRUE(std::holds_alternative<NodeAdmissionFailure>(invalid));
+    EXPECT_EQ(std::get<NodeAdmissionFailure>(invalid), NodeAdmissionFailure::kCapacityUnsupported);
     const auto valid = directory.CheckAdmission(Selection(first), 16, 4096, now);
-    ASSERT_TRUE(valid.outputSchema);
-    if (valid.outputSchema) {
-        EXPECT_EQ(valid.outputSchema->id, "echo.output");
-    }
-    EXPECT_FALSE(directory.CheckAdmission(Selection(first), 1, 1, now + std::chrono::milliseconds(11)).knownRelease);
+    ASSERT_TRUE(std::holds_alternative<PluginOperation>(valid));
+    EXPECT_EQ(std::get<PluginOperation>(valid), first.operations.front());
+    const auto expired = directory.CheckAdmission(Selection(first), 1, 1, now + std::chrono::milliseconds(11));
+    ASSERT_TRUE(std::holds_alternative<NodeAdmissionFailure>(expired));
+    EXPECT_EQ(std::get<NodeAdmissionFailure>(expired), NodeAdmissionFailure::kContractNotFound);
+}
+
+TEST(WorkerReleaseDirectory, AdmissionDistinguishesMissingContractFromDisabledOperation)
+{
+    NodeDirectory directory(std::chrono::seconds(10));
+    const NodeServiceTimePoint now{};
+    const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};
+    auto descriptor = Descriptor();
+    descriptor.operations.push_back({"echo.other", {"echo.other.input", 1}, {"echo.other.output", 1}});
+    auto report = Report(session, {descriptor});
+    report.instances.front().advertisement.enabledOperations.erase(
+        report.instances.front().advertisement.enabledOperations.begin()
+    );
+    ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
+    const auto disabled = directory.CheckAdmission(Selection(descriptor), 1, 1, now);
+    ASSERT_TRUE(std::holds_alternative<NodeAdmissionFailure>(disabled));
+    EXPECT_EQ(std::get<NodeAdmissionFailure>(disabled), NodeAdmissionFailure::kCapacityUnsupported);
+
+    auto selection = Selection(descriptor);
+    selection.input.version = 2;
+    const auto wrongSchema = directory.CheckAdmission(selection, 1, 1, now);
+    ASSERT_TRUE(std::holds_alternative<NodeAdmissionFailure>(wrongSchema));
+    EXPECT_EQ(std::get<NodeAdmissionFailure>(wrongSchema), NodeAdmissionFailure::kContractNotFound);
+    selection = Selection(descriptor);
+    selection.operation = "echo.missing";
+    const auto missingOperation = directory.CheckAdmission(selection, 1, 1, now);
+    ASSERT_TRUE(std::holds_alternative<NodeAdmissionFailure>(missingOperation));
+    EXPECT_EQ(std::get<NodeAdmissionFailure>(missingOperation), NodeAdmissionFailure::kContractNotFound);
+}
+
+TEST(WorkerReleaseDirectory, AdmissionReturnsContractWithoutReservingOrRequiringFreeSlots)
+{
+    NodeDirectory directory(std::chrono::seconds(10));
+    const NodeServiceTimePoint now{};
+    const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};
+    const auto descriptor = Descriptor();
+    ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {descriptor}), now).accepted);
+    EXPECT_TRUE(std::holds_alternative<PluginOperation>(directory.CheckAdmission(Selection(descriptor), 1, 1, now)));
+    const auto reserved = directory.ReserveNode(Selection(descriptor), 1, 1, now);
+    ASSERT_TRUE(std::holds_alternative<NodeLease>(reserved));
+    EXPECT_TRUE(std::holds_alternative<PluginOperation>(directory.CheckAdmission(Selection(descriptor), 1, 1, now)));
+    const auto exhausted = directory.ReserveNode(Selection(descriptor), 1, 1, now);
+    ASSERT_TRUE(std::holds_alternative<ReserveFailure>(exhausted));
+    EXPECT_EQ(std::get<ReserveFailure>(exhausted), ReserveFailure::kUnavailable);
+    directory.Release(std::get<NodeLease>(reserved));
 }
 
 TEST(WorkerReleaseDirectory, DataProducerResolutionUsesCurrentNodeAndVerifiedInstanceReport)

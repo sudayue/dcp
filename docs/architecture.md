@@ -62,7 +62,7 @@ InvokeChild 先经本机验证当前 scope 和插件 token；combined 直接协�
 释放；单集合 maxCallInputBytes 不能替代全局预留。停止查询异常隔离；恢复排队时的根终止也须
 请求未收敛子调用取消并保留 executionMayContinue。输入排空不代表零字节子 RPC 的真实尾部已排空。
 类型化单次/集合 Call 的编解码在父 activity 内执行，结果保持原索引；集合解码失败可停止新派发。
-Compute 的独立 RunCleanup 覆盖预算/输入的析构尾部，成功 Stop 不能只看运行容器已空。
+Compute 的 RuntimeDrain 租约覆盖预算、输入、完成捕获及退出报告的析构尾部，成功 Stop 不能只看运行容器已空。
 宿主还独立关闭并排空 TaskInvocationClient，包括零字节调用；没有可安装的业务客户端 SDK 新依赖。
 
 惰性Call、生产者DataRef直取与最终流式发布已经接线，HTTP v3已支持整树取消。
@@ -148,7 +148,10 @@ cmake/DcpModules.cmake 声明所有生产源文件及公开/私有头的唯一�
 5. NodeExecutionClient 保持 Channel、Controller、response、输入及完成权到 RPC 真正收敛。
 6. 无透明计算重试、跨版本回退或失败请求重放。
 
-Job Registry 的磁盘水位检查与物理删除位于表锁外，时间在取得表锁后采样。单次准入通过精确发布索引返回输出合同，不构造全量能力目录。
+Job Registry 的磁盘水位检查与物理删除位于表锁外，时间在取得表锁后采样。单次准入通过精确发布索引
+返回完整操作或明确失败（合同不存在、实例容量不支持），不构造全量能力目录，不预留执行槽位。
+根/子任务共用 TaskCoordinator 的绑定入口；在同一同步边界内安装 scope、节点预留及 Compute 信用，
+各入口仍独立完成授权和期限复核，真实执行退出与本地调用尾部共同决定资源归还。
 
 Job 状态为 Pending → Running → Publishing → Succeeded/Failed/TimedOut/Cancelled。
 Publishing 是内部结果写入状态，对外显示 running，仍保留期限索引；超时扫描可先提交 TimedOut，写入者保留物理资源到退出，迟到写入不能覆盖终态。未派发任务停止时进入失败终态。
@@ -217,6 +220,10 @@ PluginRuntimeRpc（拥有线协议原输入、Controller、response、done）
 执行不确定性政策。RuntimeAdmission 管理会话及真实输入副本，RuntimeActivity 管理实际计算槽，ExecutionTracker 管理准确 scope、
 取消、最终结果、Returned/Drained；三者不合并为一个计数或终态。输出发布失败与 tracker 记录同一个失败，
 RPC 编码/发送故障不改写业务结果。授权返回的较短期限保守生效，阻塞操作之后仍复核取消/期限。
+
+PluginRuntime 请求和 ComputeRuntime 调用分别拥有 RuntimeDrain 排空账本，共用租约实现；它不承担
+接纳、取消或业务状态。请求资源按成员逆序析构，完成捕获、输入和执行退出报告先释放，排空租约最后归还。
+因此最终报告仍在执行时，WaitStopped 不能宣告成功；每次等待继续使用首次停止的绝对期限。
 
 ChildCallGateway 协调子输入发布、来源保活、取消复核、调用与结果读取。业务 codec、惰性准备及消费继续
 在父工作流的 activity 内运行。零字节子调用也持有父退出租约，逻辑回包不能提前归还真实通信捕获。
@@ -297,7 +304,9 @@ query/cancel/report端口异常在锁外隔离并重试；未知查询不能推�
 求解实例无需环境配置。客户端仅需要HTTP及新增计算protobuf v1，平台和通用宿主不链接声学实现。
 旧acoustic_tl与客户端SDK已删除；结果合成、断面执行和协议边界回归迁入当前业务合同及v4目标。
 
-一次计算冻结初始文件身份；每方位准备前后、接收结果和最终编码后复核，变化导致整体失败。
+AcousticEnvironmentPreparer 成功创建时拥有本次计算的环境规格、初始文件身份和容量估计，
+不保留完整坐标轴副本；数据目录只解析静态登记。准备对象负责每方位读取前后的身份复核，
+工作流在接收结果和最终编码后调用同一对象复核，变化导致整体失败。
 准备前估算环境、原点扩列、双角色编码/窗口、原结果、合成、最终编码及分块传输峰值；
 准备后按真实capacity和编码长度复核。输入峰值默认64MiB，结果峰值默认256MiB，集合窗口默认4；
 叶结果上限32MiB、最终发布上限256MiB，实例降低的上限继续取更小值。

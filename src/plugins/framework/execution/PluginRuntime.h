@@ -9,6 +9,7 @@
 
 #include "ComputeRuntime.h"
 #include "ExecutionTracker.h"
+#include "RuntimeDrain.h"
 #include "WorkflowRuntime.h"
 #include "contracts/ChildInvocation.h"
 #include "infra/data/DataReadLease.h"
@@ -80,14 +81,13 @@ public:
     void Stop();
 
 private:
-    struct RequestTails;
     struct Request;
     void ValidateMechanisms() const;
     std::unique_ptr<ComputeRuntime> m_compute;
     std::unique_ptr<WorkflowRuntime> m_workflow;
     PluginRuntimeOptions m_options;
     PluginAdvertisement m_advertisement;
-    std::shared_ptr<RequestTails> m_tails;
+    RuntimeDrain m_drain;
 };
 }  // namespace dcp::plugin
 #endif

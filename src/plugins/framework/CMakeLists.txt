@@ -6,7 +6,7 @@ target_link_libraries(dcp_plugin_api PUBLIC dcp_execution_contract PRIVATE dcp::
 add_library(dcp_plugin_identity_resolver STATIC application/PluginIdentityResolver.cpp)
 target_link_libraries(dcp_plugin_identity_resolver PUBLIC dcp_execution_contract PRIVATE SQLite::SQLite3 dcp::warnings)
 
-add_library(dcp_plugin_runtime STATIC execution/PluginRuntime.cpp execution/ChildCallGateway.cpp execution/ComputeRuntime.cpp execution/WorkflowRuntime.cpp execution/ExecutionTracker.cpp execution/RuntimeActivity.cpp execution/RuntimeAdmission.cpp)
+add_library(dcp_plugin_runtime STATIC execution/PluginRuntime.cpp execution/ChildCallGateway.cpp execution/ComputeRuntime.cpp execution/WorkflowRuntime.cpp execution/ExecutionTracker.cpp execution/RuntimeActivity.cpp execution/RuntimeAdmission.cpp execution/RuntimeDrain.cpp)
 target_link_libraries(dcp_plugin_runtime PUBLIC dcp_plugin_api dcp_data_store PRIVATE dcp::log dcp::brpc dcp::identity dcp::warnings)
 
 add_library(dcp_plugin_registration STATIC registration/RegistrationSession.cpp)

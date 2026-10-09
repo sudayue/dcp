@@ -19,6 +19,7 @@
 #include <utility>
 
 #include "ExecutionTracker.h"
+#include "RuntimeDrain.h"
 #include "infra/log/Log.h"
 
 namespace dcp::plugin {
@@ -63,36 +64,6 @@ ExecutionOutcome CallExpired(bool executionMayContinue)
 
 struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
 {
-    /** @brief 本 Runtime 的请求析构尾部；独立于混合实例共享额度，不反向拥有 Runtime。 */
-    struct RunTails
-    {
-        std::mutex mutex;
-        std::condition_variable condition;
-        std::size_t live = 0;
-    };
-    class RunCleanup
-    {
-    public:
-        explicit RunCleanup(std::shared_ptr<RunTails> state, std::shared_ptr<ExecutionExitLease> lease)
-            : m_state(std::move(state))
-            , m_lease(std::move(lease))
-        {
-            std::lock_guard<std::mutex> lock(m_state->mutex);
-            ++m_state->live;
-        }
-        ~RunCleanup()
-        {
-            std::lock_guard<std::mutex> lock(m_state->mutex);
-            --m_state->live;
-            m_state->condition.notify_all();
-        }
-        RunCleanup(const RunCleanup&) = delete;
-        RunCleanup& operator=(const RunCleanup&) = delete;
-
-    private:
-        std::shared_ptr<RunTails> m_state;
-        std::shared_ptr<ExecutionExitLease> m_lease;
-    };
     /** @brief 单次执行状态；所有可变状态由 Runtime 的 mutex 保护，不拥有线程或锁。
      * 完成权可先于算法返回交付；running 仍持有对象，直到执行和回调尾部全部退出。
      */
@@ -106,8 +77,9 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             kWatchdogExpired
         };
         Run(ExecutionRequest request, PluginExecutionBudget budget, ExecutionDone done,
-            std::shared_ptr<RuntimeAdmissionLease> admissionLease, std::shared_ptr<RunTails> tails)
-            : m_cleanup(std::move(tails), budget.executionLease)
+            std::shared_ptr<RuntimeAdmissionLease> admissionLease, RuntimeDrain::Lease drainLease)
+            : m_drainLease(std::move(drainLease))
+            , m_executionLease(budget.executionLease)
             , m_preparedInputLease(budget.preparedInputLease)
             , m_admissionLease(std::move(admissionLease))
             , m_request(std::move(request))
@@ -173,9 +145,11 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         }
 
     private:
-        RunCleanup m_cleanup;
+        // 成员逆序析构：输入与捕获先退出，最终报告返回后才释放排空租约。
+        RuntimeDrain::Lease m_drainLease;
+        std::shared_ptr<ExecutionExitLease> m_executionLease;
         std::shared_ptr<RuntimeAdmissionLease> m_preparedInputLease;
-        // 最后析构，预算/完成捕获及请求释放都包含在实例额度寿命内。
+        // 预算、完成捕获及请求先释放，再归还实例准入额度；执行退出租约仍保留到最终报告。
         std::shared_ptr<RuntimeAdmissionLease> m_admissionLease;
         ExecutionRequest m_request;
         ExecutionDone m_done;
@@ -285,7 +259,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                 return;
             }
             run = std::make_shared<Run>(
-                std::move(request), std::move(budget), std::move(done), std::move(admissionLease), runTails
+                std::move(request), std::move(budget), std::move(done), std::move(admissionLease), drain.Acquire()
             );
             bool launch = false;
             bool accepted = false;
@@ -677,13 +651,8 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             return false;
         }
         lock.unlock();
-        {
-            std::unique_lock<std::mutex> tailLock(runTails->mutex);
-            if (!runTails->condition.wait_until(tailLock, options.shutdown->Deadline(), [this] {
-                    return runTails->live == 0;
-                })) {
-                return false;
-            }
+        if (!drain.WaitUntil(options.shutdown->Deadline())) {
+            return false;
         }
         lock.lock();
         state = ComputeRuntimeState::kStopped;
@@ -699,7 +668,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
     }
 
     std::unique_ptr<PluginExecutor> executor;
-    std::shared_ptr<RunTails> runTails = std::make_shared<RunTails>();
+    RuntimeDrain drain;
     ComputeRuntimeOptions options;
     mutable std::mutex mutex;
     std::condition_variable condition;

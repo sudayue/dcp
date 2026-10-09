@@ -1,5 +1,65 @@
 # DCP 验证约定
 
+## 2026-10-09：准入、任务绑定、排空与声学准备简化
+
+本轮以 `6adf0551` 为基点，保持 HTTP v3、RPC v4、插件 ABI、部署角色和科学公式不变。
+准入改为完整操作或明确失败；根/子任务统一安装绑定；PluginRuntime/ComputeRuntime 共用内部排空租约；
+声学准备对象统一管理文件身份和冻结预算，删除独立 AcousticDataSnapshot。
+保留独立的准入、活动信用、执行状态与尾部事实，没有将它们合并为一个状态。
+
+日志目录为 `build/verification/architecture-simplification/`，下表未另注明的日志均相对此目录。
+此前章节与上一轮只读审查的结果不能代替本轮证据。
+
+| 实际检查 | 本轮结果与证据 |
+|---|---|
+| `./scripts/build.sh debug` | 正式程序构建成功；`debug-build.log` |
+| `./scripts/run_tests.sh debug --suite plugin_framework -- --parallel 2` | 9/9；原始会话工具输出，未另存日志 |
+| `ctest --test-dir build/debug --output-on-failure -R dcp_platform_job_task_` | 配置环境中的 TaskTree/TaskCoordinator 专项 2/2；`task-tests.log` |
+| `./scripts/run_tests.sh debug --suite acoustic --regex '^dcp_acoustic_(preparation(_integration)?\|data_catalog\|workflow)_test$'` | 4/4；`acoustic-focused.log` |
+| 下列平台/声学集成选择 | 22/22；`integration.log`，包含 M1、嵌套、DataRef、取消及声学三拓扑 |
+| 下列补充消费者选择 | 4/4；`consumers.log`，包含最终 Preparation 测试访问保护的复验 |
+| `cmake --build build/debug --parallel 3 --target dcp_platform_node_route_index_benchmark` | 编译通过；`benchmark-build.log`，没有测量性能 |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` | 实际生产链接/头依赖和独立消费者检查通过；`dependencies.log` |
+| `python3 test/scripts/test_target_dependencies.py` | 31/31；`dependency-tests.log` |
+| LLVM 18 改动文件格式 | 24 个手写 C++ 文件通过；`format.log`、`format-selection.json`，包含新建 RuntimeDrain |
+| 15 个受影响编译单元定向 tidy | 无阻断；`node-tidy.log`、`task-tidy.log`、`acoustic-tidy.log`、`acoustic-tidy-recheck.log`及 `build/runtime-drain-tidy.log` |
+| 下列 ASan/UBSan 资源与生命周期选择 | 9/9；`asan-build.log`、`asan-tests.log` |
+| `git diff --check` | 通过 |
+
+平台与声学集成、补充消费者的实际命令：
+
+```bash
+./scripts/run_tests.sh debug --regex '^dcp_(platform_(job_service|node_directory|api_.*|application_combined_lifecycle|execution_(lifecycle|instance_integration)|(m1|nested|data|cancellation)_(same_instance|cross_plugin|remote))|acoustic_calculation_(same_instance|separate_operations|remote))_test$' -- --parallel 3
+./scripts/run_tests.sh debug --regex '^dcp_(acoustic_preparation|platform_(execution_instance|node_types|node_consumer))_test$' -- --parallel 3
+```
+
+第一条中的 `execution_instance_integration` 没有匹配项，正式实例集成目标 `execution_instance` 已在第二条
+实际执行；两条命令都按非空选择分别统计。Debug 合计覆盖 40 个不同 CTest 目标，不是全量回归。
+
+ASan 使用已有独立配置；因测试入口只提供 Debug/Release，专项目标直接使用 CMake/CTest：
+
+```bash
+cmake --build build/asan --parallel 4 --target \
+  dcp_plugin_runtime_test dcp_plugin_compute_runtime_test dcp_plugin_workflow_runtime_test \
+  dcp_plugin_host_lifecycle_test dcp_platform_job_task_coordinator_test \
+  dcp_platform_node_directory_test dcp_platform_job_service_test \
+  dcp_acoustic_workflow_test dcp_acoustic_preparation_test
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:strict_string_checks=1 \
+UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+LSAN_OPTIONS=suppressions=/home/ss/workspace/dcp/test/sanitizers/BrpcLeak.supp:print_suppressions=1 \
+ctest --test-dir build/asan --output-on-failure --parallel 3 \
+  -R '^dcp_(plugin_(runtime|compute_runtime|workflow_runtime|host_lifecycle)|platform_(job_task_coordinator|node_directory|job_service)|acoustic_(workflow|preparation))_test$'
+```
+
+新增行为验证涵盖：禁用操作与合同缺失的区分、满槽不影响合同查询、根/子两种退出顺序下的信用和预留、
+最终退出报告及完成捕获阻塞时不能提前排空、超时后迟到退出、文件变化后的方位准备和异步结果消费、
+全部子任务完成及最终编码后的身份变化。声学容量公式、真实 capacity 检查与初始预算稳定性保留。
+
+静态检查仍有既有复杂度、拥有型参数、冗余初始化和测试宏提示，未新增抑制或关闭告警。
+本轮未运行 Release、全量回归、TSan、aarch64 实机或多机器测试；共享 Conan 依赖未重新插桩。
+上一轮审查的 ACK 重复确认、旧实例临时文件、能力聚合和两个输入数值边界问题不在本轮简化范围。
+以上为本轮提交前的验证记录；用户数据与离线缓存保持原状。
+
 ## 2026-10-09：公共合同与协议边界整改完成验证
 
 本节对应 contracts、infra/protocol、声学领域 protocol，以及 Platform 六个业务目录的当前工作区。

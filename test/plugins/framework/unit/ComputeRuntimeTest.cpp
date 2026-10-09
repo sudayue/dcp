@@ -493,6 +493,67 @@ TEST(ComputeRuntimeTest, StopWaitsForCompletionTail)
     EXPECT_TRUE(stopped.get());
 }
 
+TEST(ComputeRuntimeTest, TimedOutExecutionRetainsFinalReportUntilDrainCompletes)
+{
+    using namespace std::chrono_literals;
+    auto executor = std::make_unique<FakeExecutor>();
+    auto* observer = executor.get();
+    observer->Block();
+    auto options = MakeOptions(1, 1, 0ms);
+    options.shutdownTimeout = 20ms;
+    ComputeRuntime runtime(std::move(executor), options);
+    auto tracker = std::make_shared<ExecutionTracker>();
+    std::promise<void> reportEntered;
+    auto entered = reportEntered.get_future();
+    std::promise<void> releaseReport;
+    auto release = releaseReport.get_future().share();
+    std::atomic<bool> reporterReturned{false};
+    tracker->SetExitReporter([&](execution_contract::ExecutionState state) {
+        EXPECT_EQ(state.phase, execution_contract::ExecutionPhase::kDrained);
+        reportEntered.set_value();
+        release.wait();
+        reporterReturned = true;
+    });
+    const execution_contract::TaskScope scope{
+        "root", "root", {}, "scope", "control", "node", "plugin-instance", PluginOperationKind::kCompute, 0
+    };
+    auto request = test::MakePluginRequest("{}");
+    request.scope = scope;
+    PluginExecutionBudget budget;
+    budget.deadline = std::chrono::steady_clock::now() + 50ms;
+    budget.executionLease = tracker->Admit(scope);
+    auto result = test::StartCalculate(runtime, std::move(request), std::move(budget));
+    const bool executionEntered = observer->WaitEntered();
+    EXPECT_TRUE(executionEntered);
+    const bool resultReady = result.wait_for(1s) == std::future_status::ready;
+    EXPECT_TRUE(resultReady);
+    if (resultReady) {
+        const auto timeout = result.get();
+        EXPECT_EQ(timeout.Code(), ExecutionCode::kTimeout);
+        EXPECT_EQ(timeout.ExecutionMayContinue(), executionEntered);
+    }
+    observer->Release();
+    const bool reportIsRunning = entered.wait_for(1s) == std::future_status::ready;
+    EXPECT_TRUE(reportIsRunning);
+    runtime.RequestStop();
+    if (reportIsRunning) {
+        EXPECT_FALSE(runtime.WaitStopped());
+        EXPECT_FALSE(reporterReturned.load());
+    }
+    releaseReport.set_value();
+    const auto drainedBy = std::chrono::steady_clock::now() + 1s;
+    bool drained = false;
+    do {
+        drained = runtime.WaitStopped();
+        if (!drained) {
+            std::this_thread::sleep_for(1ms);
+        }
+    } while (!drained && std::chrono::steady_clock::now() < drainedBy);
+    EXPECT_TRUE(drained);
+    EXPECT_TRUE(reporterReturned.load());
+    tracker->SetExitReporter({});
+}
+
 TEST(ComputeRuntimeTest, StopCallbackCanRequestStopAgainAndDrainWaitsForItsTail)
 {
     auto executor = std::make_unique<FakeExecutor>();

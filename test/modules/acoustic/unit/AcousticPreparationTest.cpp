@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -131,9 +132,7 @@ TEST(AcousticPreparationTest, EstimatesPhysicalBytesAndCachesContractWithoutNorm
     auto created = AcousticEnvironmentPreparer::Create(reader, options, plan);
     ASSERT_TRUE(std::holds_alternative<AcousticEnvironmentPreparer>(created));
     auto& preparer = std::get<AcousticEnvironmentPreparer>(created);
-    const auto estimated = preparer.EstimateResultBytes();
-    ASSERT_TRUE(std::holds_alternative<std::size_t>(estimated));
-    EXPECT_EQ(std::get<std::size_t>(estimated), 8U * (11U * 34U + 11U + 34U));
+    EXPECT_EQ(preparer.EstimateResultBytes(), 8U * (11U * 34U + 11U + 34U));
     auto outcome = preparer.Prepare(90.0);
     ASSERT_TRUE(std::holds_alternative<PreparedSection>(outcome));
     const auto& prepared = std::get<PreparedSection>(outcome);
@@ -167,6 +166,79 @@ TEST(AcousticPreparationTest, RejectsOversizedBottomBeforeReadingEnvironmentFile
     const auto outcome = Prepare(reader, request, 0);
     ASSERT_TRUE(std::holds_alternative<PreparationFailure>(outcome));
     EXPECT_EQ(std::get<PreparationFailure>(outcome).code, PreparationCode::kInvalidInput);
+}
+TEST(AcousticPreparationTest, OwnsFrozenIdentityAcrossBearingsAndKeepsInitialEstimates)
+{
+    CalculationParameters parameters;
+    parameters.longitudeDeg = 150.0;
+    parameters.latitudeDeg = 30.0;
+    parameters.frequencyHz = 500.0;
+    parameters.sources = SingleSource{100.0};
+    parameters.bearingsDeg = {90.0, 0.0};
+    parameters.maxRangeM = 5000.0;
+    parameters.rangeStepM = 500.0;
+    parameters.depthStepM = 200.0;
+    const auto plan = std::get<CalculationPlan>(PlanCalculation(parameters));
+    for (const bool changeSoundSpeed : {true, false}) {
+        SCOPED_TRACE(changeSoundSpeed ? "声速文件" : "地形文件");
+        dcp::test::AcousticEnvironmentFixture fixture;
+        const auto options = fixture.Options();
+        dcp::environment::EnvironmentReader reader;
+        auto created = AcousticEnvironmentPreparer::Create(reader, options, plan);
+        ASSERT_TRUE(std::holds_alternative<AcousticEnvironmentPreparer>(created));
+        auto& preparer = std::get<AcousticEnvironmentPreparer>(created);
+        const auto resultBytes = preparer.EstimateResultBytes();
+        const auto environmentBytes = preparer.EstimateEnvironmentBytes();
+        EXPECT_GT(resultBytes, 0U);
+        EXPECT_GT(environmentBytes, 0U);
+        EXPECT_FALSE(preparer.VerifyData());
+        ASSERT_TRUE(std::holds_alternative<PreparedSection>(preparer.Prepare(90.0)));
+
+        const auto& selection = changeSoundSpeed ? options.soundSpeed : options.bathymetry;
+        const auto layout = changeSoundSpeed ? dcp::environment::DatasetLayout::kDirectSoundSpeed
+                                             : dcp::environment::DatasetLayout::kGebco;
+        const auto spec = std::get<dcp::environment::DatasetSpec>(dcp::environment::MakeDatasetSpec(layout, selection));
+        const auto path = std::filesystem::path(selection.path);
+        std::filesystem::last_write_time(path, std::filesystem::last_write_time(path) + std::chrono::seconds(1));
+        // 文件仍是有效数据，但同一准备对象不能切换到新身份；调用者无需自行拼接冻结与准备顺序。
+        EXPECT_TRUE(std::holds_alternative<dcp::environment::DatasetInfo>(reader.Inspect(spec)));
+        const auto nextBearing = preparer.Prepare(0.0);
+        ASSERT_TRUE(std::holds_alternative<PreparationFailure>(nextBearing));
+        EXPECT_EQ(std::get<PreparationFailure>(nextBearing).code, PreparationCode::kDataError);
+        const auto failure = preparer.VerifyData();
+        ASSERT_TRUE(failure);
+        if (failure) {
+            EXPECT_EQ(failure->code, PreparationCode::kDataError);
+        }
+        EXPECT_EQ(preparer.EstimateResultBytes(), resultBytes);
+        EXPECT_EQ(preparer.EstimateEnvironmentBytes(), environmentBytes);
+    }
+}
+TEST(AcousticPreparationTest, CreationRejectsUnreadableDataAndUnboundedResultGrid)
+{
+    dcp::test::AcousticEnvironmentFixture fixture;
+    auto options = fixture.Options();
+    CalculationParameters parameters;
+    parameters.longitudeDeg = 150.0;
+    parameters.latitudeDeg = 30.0;
+    parameters.frequencyHz = 500.0;
+    parameters.sources = SingleSource{100.0};
+    parameters.bearingsDeg = {90.0};
+    parameters.maxRangeM = 5000.0;
+    parameters.rangeStepM = 1e-9;
+    parameters.depthStepM = 200.0;
+    auto plan = std::get<CalculationPlan>(PlanCalculation(parameters));
+    dcp::environment::EnvironmentReader reader;
+    auto created = AcousticEnvironmentPreparer::Create(reader, options, plan);
+    ASSERT_TRUE(std::holds_alternative<PreparationFailure>(created));
+    EXPECT_EQ(std::get<PreparationFailure>(created).code, PreparationCode::kCapacity);
+
+    parameters.rangeStepM = 500.0;
+    plan = std::get<CalculationPlan>(PlanCalculation(parameters));
+    options.soundSpeed.path += ".missing";
+    const auto missingData = AcousticEnvironmentPreparer::Create(reader, options, plan);
+    ASSERT_TRUE(std::holds_alternative<PreparationFailure>(missingData));
+    EXPECT_EQ(std::get<PreparationFailure>(missingData).code, PreparationCode::kDataError);
 }
 TEST(AcousticPreparationTest, AppliesObservationBeforeGuardColumnAndForcesArrayCoherence)
 {

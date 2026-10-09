@@ -63,6 +63,7 @@ struct CallDriver
     std::size_t dispatched = 0;
     std::function<void(std::size_t, ExecutionOutcome&)> beforeConsume;
     std::function<void(std::size_t)> afterConsume;
+    std::function<void(const WorkflowProgress&)> onProgress;
     std::vector<WorkflowProgress> progress;
 
     WorkflowContext Context(std::size_t resultLimit = 8 * 1024 * 1024)
@@ -71,7 +72,13 @@ struct CallDriver
             [](std::vector<ExecutionInvocation>, CallOptions, WorkflowContext::CallObserver) {
                 return std::vector<ExecutionOutcome>{};
             },
-            [] { return false; }, [this](WorkflowProgress update) { progress.push_back(std::move(update)); },
+            [] { return false; },
+            [this](WorkflowProgress update) {
+                if (onProgress) {
+                    onProgress(update);
+                }
+                progress.push_back(std::move(update));
+            },
             [this](
                 std::size_t count, WorkflowContext::InputPreparer prepare, CallOptions options,
                 WorkflowContext::CallObserver consume
@@ -214,6 +221,53 @@ TEST(AcousticWorkflowTest, FileChangeBetweenBearingsDiscardsEarlierSuccess)
     EXPECT_EQ(result.Code(), ExecutionCode::kExecutionFailed);
     EXPECT_EQ(driver.dispatched, 1U);
     EXPECT_TRUE(result.ResultData().empty());
+}
+TEST(AcousticWorkflowTest, FileChangeBeforeConsumingACompletedChildRejectsItsResult)
+{
+    test::AcousticEnvironmentFixture fixture;
+    const auto environment = fixture.Options();
+    CallDriver driver;
+    driver.beforeConsume = [&](std::size_t index, ExecutionOutcome& result) {
+        ASSERT_TRUE(result.IsSucceeded()) << result.Message();
+        if (index == 0) {
+            const auto path = std::filesystem::path(environment.bathymetry.path);
+            std::filesystem::last_write_time(path, std::filesystem::last_write_time(path) + std::chrono::seconds(1));
+        }
+    };
+    const auto result = Calculate(environment, Request(environment), driver);
+    EXPECT_EQ(result.Code(), ExecutionCode::kExecutionFailed);
+    EXPECT_EQ(driver.dispatched, 1U);
+    EXPECT_TRUE(result.ResultData().empty());
+}
+TEST(AcousticWorkflowTest, FileChangeAfterAllChildrenOrDuringFinalEncodingDiscardsCompleteField)
+{
+    for (const bool changeDuringEncoding : {false, true}) {
+        SCOPED_TRACE(changeDuringEncoding ? "最终编码" : "全部子结果完成");
+        test::AcousticEnvironmentFixture fixture;
+        const auto environment = fixture.Options();
+        CallDriver driver;
+        const auto changeFile = [&] {
+            const auto path = std::filesystem::path(environment.soundSpeed.path);
+            std::filesystem::last_write_time(path, std::filesystem::last_write_time(path) + std::chrono::seconds(1));
+        };
+        if (changeDuringEncoding) {
+            driver.onProgress = [&](const WorkflowProgress& progress) {
+                if (progress.stage == "Encoding") {
+                    changeFile();
+                }
+            };
+        } else {
+            driver.afterConsume = [&](std::size_t index) {
+                if (index == 2) {
+                    changeFile();
+                }
+            };
+        }
+        const auto result = Calculate(environment, Request(environment), driver);
+        EXPECT_EQ(result.Code(), ExecutionCode::kExecutionFailed);
+        EXPECT_EQ(driver.dispatched, 3U);
+        EXPECT_TRUE(result.ResultData().empty());
+    }
 }
 TEST(AcousticWorkflowTest, PhysicalFirstErrorStopsNewWindowAndDoesNotReturnPartialSuccess)
 {

@@ -2,7 +2,6 @@
 #include "PluginRuntime.h"
 
 #include <algorithm>
-#include <condition_variable>
 #include <exception>
 #include <mutex>
 #include <stdexcept>
@@ -18,19 +17,12 @@ using execution_contract::ExecutionOutcome;
 using Clock = std::chrono::steady_clock;
 }  // namespace
 
-struct PluginRuntime::RequestTails
-{
-    std::mutex mutex;
-    std::condition_variable condition;
-    std::size_t live = 0;
-};
-
-/** @brief 不反向拥有运行机制；完成通道及数据能力延续真实尾部，退出租约最后析构。 */
+/** @brief 不反向拥有运行机制；资源、退出报告、排空租约按成员逆序依次释放。 */
 struct PluginRuntime::Request
 {
+    RuntimeDrain::Lease drainLease;
     std::shared_ptr<ExecutionExitLease> executionLease;
     std::shared_ptr<RuntimeAdmissionLease> inputLease;
-    std::shared_ptr<RequestTails> tails;
     std::shared_ptr<ExecutionTracker> executions;
     std::shared_ptr<data::ProducerDataStore> dataStore;
     std::optional<execution_contract::TaskScope> scope;
@@ -43,23 +35,10 @@ struct PluginRuntime::Request
     std::mutex mutex;
     bool completed = false;
 
-    explicit Request(std::shared_ptr<RequestTails> state, execution_contract::ExecutionDone completion)
-        : tails(std::move(state))
+    explicit Request(RuntimeDrain::Lease lease, execution_contract::ExecutionDone completion)
+        : drainLease(std::move(lease))
         , done(std::move(completion))
     {
-        std::lock_guard<std::mutex> lock(tails->mutex);
-        ++tails->live;
-    }
-    ~Request()
-    {
-        // done 可能拥有整个 RPC Reply；先销毁完成捕获及输入，再报告请求尾部退出。
-        done = {};
-        inputLease.reset();
-        dataStore.reset();
-        executionLease.reset();
-        std::lock_guard<std::mutex> lock(tails->mutex);
-        --tails->live;
-        tails->condition.notify_all();
     }
     void Complete(ExecutionOutcome outcome)
     {
@@ -159,7 +138,6 @@ PluginRuntime::PluginRuntime(
     , m_workflow(std::move(workflow))
     , m_options(std::move(options))
     , m_advertisement(MakePluginAdvertisement(m_options.descriptor, m_options.policy))
-    , m_tails(std::make_shared<RequestTails>())
 {
     ValidateMechanisms();
 }
@@ -168,7 +146,6 @@ PluginRuntime::PluginRuntime(
     std::unique_ptr<PluginExecutor> executor, ComputeRuntimeOptions options, PluginDescriptor descriptor,
     std::string instanceName
 )
-    : m_tails(std::make_shared<RequestTails>())
 {
     m_options.descriptor = std::move(descriptor);
     m_options.instanceId = options.instanceId;
@@ -235,7 +212,7 @@ void PluginRuntime::Execute(
     execution_contract::ExecutionDone done
 )
 {
-    auto request = std::make_shared<Request>(m_tails, std::move(done));
+    auto request = std::make_shared<Request>(m_drain.Acquire(), std::move(done));
     request->deadline = deadline;
     request->executions = m_options.executions;
     request->dataStore = m_options.dataStore;
@@ -417,9 +394,7 @@ bool PluginRuntime::WaitStopped()
     if (m_compute) {
         clean = m_compute->WaitStopped() && clean;
     }
-    std::unique_lock<std::mutex> lock(m_tails->mutex);
-    return m_tails->condition.wait_until(lock, m_options.shutdown->Deadline(), [&] { return m_tails->live == 0; }) &&
-           clean;
+    return m_drain.WaitUntil(m_options.shutdown->Deadline()) && clean;
 }
 void PluginRuntime::Stop()
 {
