@@ -68,7 +68,7 @@ class DevEntryPointTest(unittest.TestCase):
 
     def test_explicit_platform_config_and_plugin_execute_formal_programs(self):
         build, config = self.configure()
-        self.program(build / "src/platform/dcp_platform")
+        self.program(build / "bin/dcp_platform")
         self.program(build / "bin/dcp_model")
         commands = [(self.root / "scripts/dev/run-platform.sh", "debug", config),
                     (self.root / "scripts/dev/run-plugin.sh", "dcp_model", config, "debug")]

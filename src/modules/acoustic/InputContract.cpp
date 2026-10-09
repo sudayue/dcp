@@ -1,3 +1,4 @@
+
 #include "InputContract.h"
 
 #include <algorithm>

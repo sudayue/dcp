@@ -117,7 +117,7 @@ def pchip_compilation_database(build_dir, source):
     """仅隔离 PCHIP 性质诊断使用 CTest 已执行的真实数据库；旧或不完整证据一律拒绝。"""
     result = run(["ctest", "--test-dir", build_dir, "--show-only=json-v1", "-R",
                   "^dcp_acoustic_pchip_diagnostic_test$"], stdout=subprocess.PIPE, text=True)
-    script = ROOT / "test/acoustic/diagnostics/RunPchipDiagnostics.py"
+    script = ROOT / "test/modules/acoustic/diagnostics/RunPchipDiagnostics.py"
     try:
         tests = json.loads(result.stdout)["tests"]
         if len(tests) != 1 or tests[0]["name"] != "dcp_acoustic_pchip_diagnostic_test":
@@ -231,7 +231,7 @@ def compiler_arguments(build_dir):
 
 def check_tidy(files, mode):
     """只分析显式编译单元；头文件诊断限定在当前仓库手写目录。"""
-    diagnostic = ROOT / "test/acoustic/diagnostics/PchipDiagnostics.cpp"
+    diagnostic = ROOT / "test/modules/acoustic/diagnostics/PchipDiagnostics.cpp"
     primary = [path for path in files if path != diagnostic]
     groups = []
     if primary:

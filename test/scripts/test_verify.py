@@ -41,8 +41,8 @@ class VerifyContractTest(unittest.TestCase):
         self.write("build/debug/compile_commands.json", json.dumps(list(entries)))
 
     def diagnostic_evidence(self):
-        source = self.write("test/acoustic/diagnostics/PchipDiagnostics.cpp", "int main() {}\n")
-        script = self.write("test/acoustic/diagnostics/RunPchipDiagnostics.py", "# diagnostic\n")
+        source = self.write("test/modules/acoustic/diagnostics/PchipDiagnostics.cpp", "int main() {}\n")
+        script = self.write("test/modules/acoustic/diagnostics/RunPchipDiagnostics.py", "# diagnostic\n")
         engine = self.root / "src/modules/acoustic/Internal/Engine"
         recorded = [source, script]
         for name in ("Pchip.cpp", "Spline.cpp", "Pchip.h", "Spline.h", "EngineParameters.h"):
@@ -184,7 +184,7 @@ class VerifyContractTest(unittest.TestCase):
         self.assertIn(path.parent, commands[1])
         self.assertNotIn("--primary-compiler-only", commands[1])
         self.assertEqual(primary.read_bytes(), before)
-        unknown = self.write("test/acoustic/diagnostics/OtherDiagnostics.cpp", "")
+        unknown = self.write("test/modules/acoustic/diagnostics/OtherDiagnostics.cpp", "")
         with self.assertRaises(VERIFY.VerificationError):
             VERIFY.check_tidy([unknown], "debug")
 
@@ -200,7 +200,7 @@ class VerifyContractTest(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(VERIFY.VerificationError):
                 VERIFY.source_file(path)
         outside_link = self.root / "src/Escape.cpp"
-        outside_link.symlink_to(ROOT / "src/platform/common/Net/Endpoint.cpp")
+        outside_link.symlink_to(ROOT / "src/infra/net/Endpoint.cpp")
         with self.assertRaises(VERIFY.VerificationError):
             VERIFY.source_file(outside_link)
 
@@ -298,13 +298,13 @@ class VerifyContractTest(unittest.TestCase):
 
 class PchipDiagnosticBuildContractTest(unittest.TestCase):
     def test_compilation_database_records_only_executed_per_unit_commands_and_compile_failure(self):
-        spec = importlib.util.spec_from_file_location("pchip_diagnostic", ROOT / "test/acoustic/diagnostics/RunPchipDiagnostics.py")
+        spec = importlib.util.spec_from_file_location("pchip_diagnostic", ROOT / "test/modules/acoustic/diagnostics/RunPchipDiagnostics.py")
         diagnostic = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(diagnostic)
         for fail_compile in (False, True):
             with self.subTest(fail_compile=fail_compile), tempfile.TemporaryDirectory(prefix="dcp_diagnostic_") as directory:
                 root = Path(directory)
-                source_dir = root / "test/acoustic/diagnostics"
+                source_dir = root / "test/modules/acoustic/diagnostics"
                 source_dir.mkdir(parents=True)
                 script = source_dir / "RunPchipDiagnostics.py"
                 script.write_text("# script\n", encoding="utf-8")

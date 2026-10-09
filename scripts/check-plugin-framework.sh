@@ -7,7 +7,7 @@ mode="${1:---quick}"
 if [[ "${mode}" == --full ]]; then
     ./scripts/run_tests.sh debug
 else
-    ./scripts/run_tests.sh debug --suite plugin --suite worker --suite master --suite standalone \
-        --regex 'plugin|model|execution|worker_(client|service|release_directory)|standalone'
+    ./scripts/run_tests.sh debug --suite plugin_framework --suite model --suite platform \
+        --regex 'plugin|model|execution|node_|task_|application|combined'
 fi
 python3 scripts/ci/check-target-dependencies.py --build-dir build/debug

@@ -1,3 +1,4 @@
+
 #include "ResultAssembler.h"
 
 #include <utility>

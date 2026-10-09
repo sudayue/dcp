@@ -24,7 +24,7 @@
 
 `dcp_acoustic_contract` 仅依赖标准库与本模块的 `Contract/` 值合同；`dcp_acoustic_solver` 私有依赖 Eigen、Threads。
 任务身份、来源、完整请求、结果槽位校验与合成属于业务合同；v1 编解码留在
-`src/platform/common/Protocol/Acoustic`。旧 SDK 公开头已移除，正式业务消费者直接使用 Contract 值类型。
+`src/modules/acoustic/codec`。旧 SDK 公开头已移除，正式业务消费者直接使用 Contract 值类型。
 `CalculationPlan` 从互斥源配置派生角色、深度和观测策略；`FieldComposition` 负责严格物理结果合同与合成。
 结果关联和汇总复用ResultFailure，只表达纯业务失败；Contract不含HTTP远程Job状态或客户端任务列表。
 物理网格数量上限在InputContract.h维护。线上字节合同在Protocol/Acoustic/MessageLimits.h维护，
@@ -37,7 +37,7 @@
 单源合成移动场数组；双源要求实际轴一致，复用发射缓冲逐点 dB 算术平均，不创建额外完整 TL 数组。完整工作流通过子任务调用断面执行器，断面执行器直接调用 `Solve`。
 这些内部目标不单独安装，不新增公开 SDK。原核对照与重放工具位于 `test/acoustic/fixtures` 和 `test/acoustic/reference`。
 一维 PCHIP 已修正原零基端点越界和样条节点值初始化。独立系数性质与工作区污染诊断
-位于 `test/acoustic/diagnostics`；原核来源和适配说明在 `Internal/Engine/README.md`。
+位于 `test/modules/acoustic/diagnostics`；原核来源和适配说明在 `Internal/Engine/README.md`。
 修复分支不与旧未定义行为宣称逐值等价，原 18 组冻结夹具保持不变。
 
 垂直阵有效模式统一为相干叠加；准备层给出采用相干模式的告警，直接求解器在 effectiveParameters 中记录相同策略。未实现的 CervenyRayCentered 及 CervenyCartesian 的 None/Cerveny 波宽组合在三层入口一致拒绝。非有限声压/强度返回 NumericalError，不再生成替代的 120 dB。有限的零/极小振幅仍沿用 160 dB 显示下限。

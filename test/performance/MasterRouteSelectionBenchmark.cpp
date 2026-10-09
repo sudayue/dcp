@@ -16,9 +16,8 @@
 
 #include <spdlog/spdlog.h>
 
-#include "../support/ExecutionFixture.h"
-#include "runtime/node/WorkerService.h"
-#include "runtime/projection/RuntimeDb.h"
+#include "node/NodeService.h"
+#include "support/ExecutionFixture.h"
 
 namespace {
 
@@ -56,19 +55,18 @@ int main(int argc, char** argv)
         }
 
         spdlog::set_level(spdlog::level::off);
-        dcp::RuntimeDb runtimeDb({"/tmp/dcp_master_route_benchmark_unused.db", "master"});
-        dcp::WorkerServiceOptions serviceOptions;
+        dcp::NodeServiceOptions serviceOptions;
         serviceOptions.heartbeatTimeout = std::chrono::milliseconds::max();
-        dcp::WorkerService service(serviceOptions, runtimeDb);
+        dcp::NodeService service(serviceOptions);
         for (std::size_t workerNumber = 0; workerNumber < totalWorkers; ++workerNumber) {
             const std::string endpoint = "worker-" + std::to_string(workerNumber);
             const std::string instanceId = "instance-" + std::to_string(workerNumber);
-            if (!service.RegisterWorker(endpoint, instanceId, std::numeric_limits<std::uint32_t>::max()).accepted) {
+            if (!service.RegisterNode(endpoint, instanceId, std::numeric_limits<std::uint32_t>::max()).accepted) {
                 throw std::runtime_error("性能基准 Worker 注册失败");
             }
             const std::int64_t pluginId =
                 workerNumber < routeCandidates ? 1 : static_cast<std::int64_t>(workerNumber - routeCandidates + 2);
-            dcp::WorkerPluginReport report;
+            dcp::NodePluginReport report;
             report.reportSequence = 1;
             report.session = {endpoint, instanceId};
             report.instances.push_back(
@@ -88,11 +86,11 @@ int main(int argc, char** argv)
         for (std::size_t iteration = 0; iteration < iterations; ++iteration) {
             const auto startedAt = Clock::now();
             if (operation == "reserve") {
-                auto selected = service.ReserveWorker(selection, 1, 1);
-                if (!std::holds_alternative<dcp::WorkerReservation>(selected)) {
+                auto selected = service.ReserveNode(selection, 1, 1);
+                if (!std::holds_alternative<dcp::NodeReservation>(selected)) {
                     throw std::runtime_error("性能基准未选中目标 Worker");
                 }
-                checksum += std::get<dcp::WorkerReservation>(selected).Target().endpoint.size();
+                checksum += std::get<dcp::NodeReservation>(selected).Target().endpoint.size();
             } else if (operation == "admission") {
                 const auto admission = service.CheckAdmission(selection, 1, 1);
                 if (!admission.outputSchema) {

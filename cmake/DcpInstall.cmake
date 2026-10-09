@@ -40,8 +40,7 @@ foreach(component IN LISTS DCP_INSTALL_COMPONENTS)
         "${PROJECT_SOURCE_DIR}/scripts/deploy/process_record.py"
         "${PROJECT_SOURCE_DIR}/scripts/deploy/register-plugin.py"
         DESTINATION tools COMPONENT ${component})
-    install(FILES "${PROJECT_SOURCE_DIR}/docs/acoustic-integration-plan.md"
-        "${PROJECT_SOURCE_DIR}/docs/architecture.md" "${PROJECT_SOURCE_DIR}/docs/reference.md"
+    install(FILES "${PROJECT_SOURCE_DIR}/docs/architecture.md" "${PROJECT_SOURCE_DIR}/docs/reference.md"
         "${PROJECT_SOURCE_DIR}/docs/verification.md"
         DESTINATION docs COMPONENT ${component})
     install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/deploy/dcpctl"
@@ -71,7 +70,7 @@ if(NOT IS_DIRECTORY "${DCP_EIGEN_PACKAGE_DIR}/licenses")
     message(FATAL_ERROR "无法定位求解器 Eigen 的许可目录")
 endif()
 install(DIRECTORY "${DCP_EIGEN_PACKAGE_DIR}/licenses/" DESTINATION share/licenses/eigen COMPONENT acoustic)
-install(FILES "${PROJECT_SOURCE_DIR}/src/platform/common/Protocol/Acoustic/acoustic_section_v1.proto"
-    "${PROJECT_SOURCE_DIR}/src/platform/common/Protocol/Acoustic/acoustic_calculation_v1.proto"
+install(FILES "${PROJECT_SOURCE_DIR}/src/modules/acoustic/protocol/acoustic_section_v1.proto"
+    "${PROJECT_SOURCE_DIR}/src/modules/acoustic/protocol/acoustic_calculation_v1.proto"
     DESTINATION share/dcp/protocol COMPONENT acoustic)
 install(FILES "${PROJECT_SOURCE_DIR}/examples/acoustic/Request.json" DESTINATION examples/acoustic COMPONENT acoustic)

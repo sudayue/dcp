@@ -1,0 +1,113 @@
+dcp_add_gtest(dcp_plugin_runtime_test
+    MODULE plugin_framework LAYER unit
+    SOURCES unit/PluginRuntimeTest.cpp
+    LIBS dcp_plugin_runtime dcp::identity)
+set_tests_properties(dcp_plugin_runtime_test PROPERTIES TIMEOUT 30)
+
+dcp_add_gtest(dcp_plugin_identity_resolver_test
+    MODULE plugin_framework LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/framework/unit/PluginIdentityResolverTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform ${PROJECT_SOURCE_DIR}/src
+    LIBS dcp_plugin_identity_resolver SQLite::SQLite3 dcp::identity
+)
+
+target_compile_definitions(dcp_plugin_identity_resolver_test PRIVATE
+    DCP_PLUGIN_SCHEMA_PATH="${PROJECT_SOURCE_DIR}/resources/db/plugin_schema.sql"
+)
+
+dcp_add_gtest(dcp_plugin_compute_runtime_test
+    MODULE plugin_framework LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/framework/unit/ComputeRuntimeTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform ${PROJECT_SOURCE_DIR}/src
+    LIBS dcp_plugin_runtime dcp_plugin_registration pthread
+)
+
+set_tests_properties(dcp_plugin_compute_runtime_test PROPERTIES TIMEOUT 30)
+
+dcp_add_gtest(dcp_plugin_workflow_runtime_test
+    MODULE plugin_framework LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/framework/unit/WorkflowRuntimeTest.cpp
+    LIBS dcp_plugin_runtime dcp_plugin_registration pthread
+)
+set_tests_properties(dcp_plugin_workflow_runtime_test PROPERTIES TIMEOUT 30)
+
+dcp_add_gtest(dcp_plugin_runtime_rpc_test
+    MODULE plugin_framework LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/framework/unit/PluginRuntimeRpcTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform
+    LIBS dcp_plugin_rpc dcp_plugin_registration_rpc dcp_execution_codec dcp::identity dcp::brpc pthread
+)
+set_tests_properties(dcp_plugin_runtime_rpc_test PROPERTIES TIMEOUT 30)
+
+
+
+dcp_add_gtest(dcp_plugin_host_lifecycle_test
+    MODULE plugin_framework LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/framework/unit/PluginHostLifecycleTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform
+    LIBS dcp_plugin_application dcp_plugin_rpc dcp_execution_codec dcp_protocol_node_v4 dcp::brpc pthread
+)
+set_tests_properties(dcp_plugin_host_lifecycle_test PROPERTIES TIMEOUT 30)
+
+
+
+
+
+
+
+
+
+
+
+
+
+# ===== 集成测试 =====
+
+
+
+
+
+
+
+
+dcp_add_gtest(dcp_plugin_registration_session_test
+    MODULE plugin_framework LAYER integration
+    SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/framework/integration/RegistrationSessionTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform ${PROJECT_SOURCE_DIR}/src
+    LIBS dcp_plugin_registration dcp_plugin_registration_rpc dcp_protocol_node_v4 dcp::brpc
+)
+set_tests_properties(dcp_plugin_registration_session_test PROPERTIES TIMEOUT 30)
+
+dcp_add_gtest(dcp_plugin_registration_client_test
+    MODULE plugin_framework LAYER integration
+    SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/framework/integration/PluginRegistrationClientTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform
+    LIBS dcp_plugin_rpc dcp_plugin_registration_rpc dcp_protocol_node_v4 dcp::brpc pthread
+)
+set_tests_properties(dcp_plugin_registration_client_test PROPERTIES TIMEOUT 30)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+dcp_add_gtest(dcp_plugin_process_options_test
+    MODULE plugin_framework LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/framework/unit/PluginProcessOptionsTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform
+    LIBS dcp_plugin_application dcp::config dcp::identity)

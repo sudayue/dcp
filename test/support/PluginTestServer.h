@@ -13,7 +13,7 @@
 #include <bthread/bthread.h>
 
 #include "ExecutionFixture.h"
-#include "common/Protocol/ExecutionV4Codec.h"
+#include "infra/protocol/ExecutionV4Codec.h"
 #include "plugin_runtime_v4.pb.h"
 
 namespace dcp::test {
@@ -57,6 +57,9 @@ public:
                            : execution_contract::ExecutionOutcome::Failed(
                                  code, "模拟算法错误", diagnostics, externalCode, mayContinue
                              );
+        outcome = execution_contract::PrepareExecutionResult(
+            std::move(outcome), TestSelection(), descriptor.operations.front().output, instanceId
+        );
         protocol::v4::WriteOutcome(
             request->request_id(), TestSelection(), descriptor.operations.front().output, instanceId,
             std::move(outcome), response

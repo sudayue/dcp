@@ -8,9 +8,9 @@ import re
 import struct
 import subprocess
 
-TARGETS = ("src/platform/dcp_platform", "bin/dcp_acoustic", "bin/dcp_model",
-           "src/platform/common/dcp_plugin_probe", "test/acoustic/dcp_acoustic_result_consumer",
-           "test/environment/dcp_environment_fixture_tool", "test/plugins/libtest_algo.so")
+TARGETS = ("bin/dcp_platform", "bin/dcp_acoustic", "bin/dcp_model",
+           "bin/dcp_plugin_probe", "test/modules/acoustic/dcp_acoustic_result_consumer",
+           "test/modules/environment/dcp_environment_fixture_tool", "test/plugins/model/libtest_algo.so")
 
 
 def require_aarch64(path):

@@ -14,16 +14,16 @@
 
 #include <spdlog/spdlog.h>
 
-#include "../support/ExecutionFixture.h"
-#include "runtime/execution/PluginDirectory.h"
+#include "execution/PluginDirectory.h"
+#include "support/ExecutionFixture.h"
 
 namespace {
 
 using Clock = std::chrono::steady_clock;
 
-dcp::worker::RegisterPluginCommand MakeCommand(std::size_t instanceNumber, std::int64_t pluginId)
+dcp::node_execution::RegisterPluginCommand MakeCommand(std::size_t instanceNumber, std::int64_t pluginId)
 {
-    dcp::worker::RegisterPluginCommand command;
+    dcp::node_execution::RegisterPluginCommand command;
     command.descriptor = dcp::test::TestDescriptor("benchmark.model." + std::to_string(pluginId));
     command.instanceId = "instance-" + std::to_string(instanceNumber);
     command.instanceName = "路由基准-" + std::to_string(instanceNumber);

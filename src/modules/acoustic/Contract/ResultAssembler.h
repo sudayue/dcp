@@ -5,8 +5,8 @@
 #include <variant>
 #include <vector>
 
-#include "acoustic/Contract/SectionMessages.h"
-#include "acoustic/Contract/TlResult.h"
+#include "SectionMessages.h"
+#include "TlResult.h"
 #include "acoustic/FieldComposition.h"
 
 namespace dcp::acoustic {

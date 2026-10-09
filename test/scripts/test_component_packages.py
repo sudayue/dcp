@@ -41,7 +41,7 @@ def build_consumer(prefix, build, temporary):
     """从包内公开协议构建外部消费者，不链接仓库业务目标。"""
     source = temporary / "consumer"
     source.mkdir()
-    shutil.copy2(ROOT / "test/acoustic/integration/CalculationConsumerMain.cpp", source / "Main.cpp")
+    shutil.copy2(ROOT / "test/modules/acoustic/integration/CalculationConsumerMain.cpp", source / "Main.cpp")
     for protocol in (prefix / "share/dcp/protocol").glob("*.proto"):
         shutil.copy2(protocol, source / protocol.name)
     (source / "CMakeLists.txt").write_text("""cmake_minimum_required(VERSION 3.16)
@@ -125,9 +125,9 @@ def run(args, temporary):
     assert not (prefix / "lib/libdcp_acoustic.so").exists()
     assert not (prefix / "include/dcp").exists()
     consumer = build_consumer(prefix, build, temporary)
-    fixture = build / "test/environment/dcp_environment_fixture_tool"
+    fixture = build / "test/modules/environment/dcp_environment_fixture_tool"
     for topology in ("same_instance", "separate_operations", "remote"):
-        print(execute(["python3", ROOT / "test/acoustic/system/test_calculation_http.py",
+        print(execute(["python3", ROOT / "test/plugins/acoustic/system/test_calculation_http.py",
             "--platform", prefix / "bin/dcp_platform", "--plugin", prefix / "plugins/acoustic/bin/dcp_acoustic",
             "--fixture", fixture, "--consumer", consumer, "--topology", topology], timeout=120).strip())
     environment = temporary / "environment"
@@ -173,7 +173,7 @@ datasets:
         assert status["runtime"]["running"] == 0 and status["runtime"]["queued"] == 0, status
         external = temporary / "original-model"
         (external / "lib").mkdir(parents=True)
-        shutil.copy2(build / "test/plugins/libtest_algo.so", external / "lib/libtest_algo.so")
+        shutil.copy2(build / "test/plugins/model/libtest_algo.so", external / "lib/libtest_algo.so")
         original = {"name": "安装验证模型", "model_version": "V1.5", "version": "V1.1",
                     "dynamic_link_lib_name": "libtest_algo.so", "calc_function_name": "SolveTestCstr", "calc_func_signature": "cstr"}
         (external / "model_info.json").write_text(json.dumps(original))

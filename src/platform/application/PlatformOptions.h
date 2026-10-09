@@ -1,0 +1,99 @@
+#ifndef DCP_PLATFORM_APPLICATION_PLATFORM_OPTIONS_H
+#define DCP_PLATFORM_APPLICATION_PLATFORM_OPTIONS_H
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "api/HttpServerOptions.h"
+#include "job/JobOptions.h"
+#include "job/JobResultStore.h"
+#include "job/TaskCoordinatorOptions.h"
+#include "node/NodeControlClientOptions.h"
+#include "node/NodeOptions.h"
+#include "projection/RuntimeDbOptions.h"
+
+namespace dcp {
+enum class PlatformRole
+{
+    kCombined,
+    kControl,
+    kExecution,
+};
+
+/** @brief 启动故障观察边界；仅用于验证每个已启动能力的逆序回滚。 */
+enum class PlatformStartStage
+{
+    kPluginDirectory,
+    kTaskService,
+    kControl,
+    kRpc,
+    kRegistration,
+    kHttp,
+    kReady,
+};
+
+struct PlatformRpcOptions
+{
+    int connectTimeoutMs = 3000;
+    int rpcTimeoutMs = 120000;
+    std::chrono::milliseconds probeTimeout{3000};
+};
+
+struct PlatformOptions
+{
+    PlatformRole role = PlatformRole::kCombined;
+    std::string rpcEndpoint = "127.0.0.1:8720";
+    std::string controlEndpoint;
+    std::string nodeName = "platform";
+    int httpPort = 8710;
+    std::size_t rpcThreads = 4;
+    std::size_t maxLiveSessions = 64;
+    std::size_t maxInputBytes = 16 * 1024 * 1024;
+    std::filesystem::path temporaryDataDirectory = "data/platform_data";
+    std::size_t maxTemporaryDataBytes = 1024 * 1024 * 1024;
+    std::vector<std::string> allowedPluginEndpointHosts;
+    std::chrono::milliseconds pluginHeartbeatTimeout{15000};
+    PlatformRpcOptions pluginRpc;
+    PlatformRpcOptions nodeRpc = {3000, 120000, std::chrono::milliseconds(1000)};
+    HttpServerOptions http;
+    JobRegistryOptions jobs = [] {
+        JobRegistryOptions value;
+        value.resultRetention = std::chrono::hours(1);
+        value.tombstoneRetention = std::chrono::minutes(10);
+        return value;
+    }();
+    JobResultStoreOptions results = [] {
+        JobResultStoreOptions value;
+        value.directory = "data/job_results";
+        value.maxResultBytes = 256 * 1024 * 1024;
+        return value;
+    }();
+    JobServiceOptions dispatch = [] {
+        JobServiceOptions value;
+        value.executor.maxInflight = 1;
+        return value;
+    }();
+    NodeServiceOptions nodes;
+    NodeSessionPolicy registration;
+    NodeControlClientOptions nodeControlRpc;
+    std::vector<TaskDependencyPolicy> taskDependencies;
+    TaskCoordinatorOptions taskLimits;
+    std::chrono::milliseconds shutdownTimeout{5000};
+    RuntimeDbOptions projection = {"data/platform_runtime.db", "platform"};
+    /// 排空前的生命周期观察点；锁外调用，不能等待本 App 的 Start/Stop。
+    std::function<void()> beforeStopDrain;
+    /// 启动边界注入；不能重入本 App 的查询、Start、Close 或 Stop。
+    std::function<bool(PlatformStartStage)> failStartStage;
+};
+
+/** @brief 校验角色及各角色真正使用的配置；失败抛出 std::invalid_argument。 */
+void ValidatePlatformOptions(const PlatformOptions& options);
+PlatformOptions LoadPlatformOptions(const std::filesystem::path& path);
+
+}  // namespace dcp
+#endif

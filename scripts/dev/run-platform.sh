@@ -6,7 +6,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 mode="${1:-debug}"
 config="${2:-${ROOT_DIR}/config/platform.yaml}"
 [[ "${mode}" == debug || "${mode}" == release ]] || exit 2
-binary="${ROOT_DIR}/build/${mode}/src/platform/dcp_platform"
+binary="${ROOT_DIR}/build/${mode}/bin/dcp_platform"
 [[ -x "${binary}" && -f "${config}" ]] || { echo "错误：缺少正式 Platform 程序或配置" >&2; exit 1; }
 config="$(realpath "${config}")"
 # shellcheck disable=SC1091

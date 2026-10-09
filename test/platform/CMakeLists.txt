@@ -1,63 +1,304 @@
-dcp_add_gtest(dcp_platform_app_test
-    SOURCES integration/PlatformAppTest.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/test/common/integration
-    LIBS dcp_platform_app dcp_plugin_app dcp::httplib dcp::identity dcp::brpc
+
+# Platform 业务域测试构建配置
+# 测试 Master 配置、Worker 状态权威、任务客户端、路由作业、HTTP 和高可用场景。
+
+set(DCP_PLATFORM_TEST_INCLUDES
+    ${PROJECT_SOURCE_DIR}/src
+    ${PROJECT_SOURCE_DIR}/src/platform
+    ${PROJECT_SOURCE_DIR}/src/platform
+    ${PROJECT_SOURCE_DIR}/test/support
+    ${PROJECT_SOURCE_DIR}/test/support
+)
+
+dcp_add_gtest(dcp_platform_job_node_execution_client_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/job/unit/NodeExecutionClientTest.cpp
+    INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
+    LIBS dcp_platform_job_transport dcp_protocol_node_v4 dcp_execution_codec dcp::brpc
+)
+
+dcp_add_gtest(dcp_platform_node_service_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/node/unit/NodeServiceTest.cpp
+    INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
+    LIBS dcp_platform_node dcp_platform_projection dcp::brpc SQLite::SQLite3
+)
+
+dcp_add_gtest(dcp_platform_job_registry_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/job/unit/JobRegistryTest.cpp
+    INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
+    LIBS dcp_platform_job dcp::identity
+)
+
+dcp_add_gtest(dcp_platform_job_executor_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/job/unit/JobExecutorTest.cpp
+    INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
+    LIBS dcp_platform_job
+)
+
+dcp_add_gtest(dcp_platform_job_service_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/job/unit/JobServiceTest.cpp
+    INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
+    LIBS dcp_platform_job dcp_platform_projection dcp::identity
+)
+
+dcp_add_gtest(dcp_platform_projection_runtime_db_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/projection/unit/RuntimeDbTest.cpp
+    INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
+    LIBS dcp_platform_projection dcp::brpc SQLite::SQLite3
+)
+
+
+
+dcp_add_gtest(dcp_platform_api_service_test
+    MODULE platform LAYER integration
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/api/integration/PlatformHttpServiceTest.cpp
+    INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
+    LIBS dcp_platform_application dcp_platform_node_transport dcp_platform_job_transport dcp_platform_execution_transport dcp_platform_api dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_plugin_application dcp::identity dcp::httplib dcp::brpc nlohmann_json::nlohmann_json
+)
+
+dcp_add_gtest(dcp_platform_api_server_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/api/unit/HttpServerTest.cpp
+    INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
+    LIBS dcp_platform_api dcp::httplib
+)
+
+dcp_add_gtest(dcp_platform_api_dependency_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/api/unit/HttpDependencyTest.cpp
+    INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
+    LIBS dcp::httplib
+)
+
+dcp_add_gtest(dcp_platform_application_end_to_end_test
+    MODULE platform LAYER system
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/application/system/PlatformEndToEndTest.cpp
+    INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
+    LIBS dcp_platform_application dcp_platform_node_transport dcp_platform_job_transport dcp_platform_execution_transport dcp_platform_api dcp::identity dcp_execution_codec dcp_protocol_node_v4 dcp::httplib dcp::brpc nlohmann_json::nlohmann_json SQLite::SQLite3
+)
+
+add_custom_command(TARGET dcp_platform_application_end_to_end_test POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+    ${PROJECT_SOURCE_DIR}/config
+    $<TARGET_FILE_DIR:dcp_platform_application_end_to_end_test>/config
+)
+
+
+
+dcp_add_gtest(dcp_platform_node_types_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/node/unit/NodeTypesTest.cpp
+    INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
+    LIBS dcp_platform_node_values
+)
+
+# 正式客户端和适配器的跨模块实例隔离合同。
+dcp_add_gtest(dcp_platform_execution_instance_test
+    MODULE platform LAYER integration
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/execution/integration/ExecutionInstanceTest.cpp
+    INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
+    LIBS dcp_platform_node_transport dcp_platform_job_transport dcp_platform_execution_transport dcp_platform_api dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_plugin_rpc dcp::brpc
+)
+
+dcp_add_gtest(dcp_platform_execution_outcome_flow_test
+    MODULE platform LAYER integration
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/execution/integration/ExecutionOutcomeFlowTest.cpp
+    INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
+    LIBS dcp_platform_application dcp_platform_node_transport dcp_platform_job_transport dcp_platform_execution_transport dcp_platform_api dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_plugin_rpc dcp_plugin_registration_rpc dcp::identity dcp::httplib dcp_execution_codec dcp::brpc nlohmann_json::nlohmann_json
+)
+
+dcp_add_gtest(dcp_platform_job_values_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/job/unit/JobTableTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform ${PROJECT_SOURCE_DIR}/test/support
+    LIBS dcp_platform_job_values
+)
+
+dcp_add_gtest(dcp_platform_node_directory_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/node/unit/NodeDirectoryTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform ${PROJECT_SOURCE_DIR}/test/support
+    LIBS dcp_platform_node_values
+)
+
+dcp_add_gtest(dcp_platform_node_control_rpc_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/node/unit/NodeControlRpcTest.cpp
+    INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
+    LIBS dcp_platform_node_transport dcp_platform_projection dcp::identity dcp::brpc
+)
+
+dcp_add_gtest(dcp_platform_job_result_store_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/job/unit/JobResultStoreTest.cpp
+    INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
+    LIBS dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp::identity)
+
+set_tests_properties(dcp_platform_node_service_test PROPERTIES TIMEOUT 30)
+
+# 故意不添加 brpc 的使用要求，检验生产 runtime 公共头依赖的实际传播。
+dcp_add_gtest(dcp_platform_node_consumer_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/node/unit/RuntimeConsumerTest.cpp
+    LIBS dcp_platform_node
+)
+
+
+# 故障只注入手写存储对象调用的 libc 边界，检验慢盘下元数据及期限行为。
+target_link_options(dcp_platform_job_registry_test PRIVATE
+    -Wl,--wrap=fstatvfs -Wl,--wrap=unlinkat -Wl,--wrap=fsync)
+
+# 本机执行与节点会话测试
+
+set(DCP_EXECUTION_TEST_INCLUDES
+    ${PROJECT_SOURCE_DIR}/src
+    ${PROJECT_SOURCE_DIR}/src/platform
+    ${PROJECT_SOURCE_DIR}/test/support
+)
+
+dcp_add_gtest(dcp_platform_node_control_client_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/node/unit/NodeControlClientTest.cpp
+    INCLUDES ${DCP_EXECUTION_TEST_INCLUDES}
+    LIBS dcp_platform_node_transport dcp_platform_execution_transport dcp::brpc
+)
+
+dcp_add_gtest(dcp_platform_node_session_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/node/unit/NodeSessionTest.cpp
+    INCLUDES ${DCP_EXECUTION_TEST_INCLUDES}
+    LIBS dcp_platform_node dcp_platform_execution dcp_platform_projection dcp::identity
+)
+
+
+
+dcp_add_gtest(dcp_platform_execution_service_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/execution/unit/NodeExecutionServiceTest.cpp
+    INCLUDES ${DCP_EXECUTION_TEST_INCLUDES}
+    LIBS dcp_platform_execution dcp_platform_execution_transport dcp_execution_codec dcp_protocol_plugin_v4 dcp::identity
+)
+
+dcp_add_gtest(dcp_platform_execution_plugin_directory_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/execution/unit/PluginDirectoryTest.cpp
+    INCLUDES ${DCP_EXECUTION_TEST_INCLUDES}
+    LIBS dcp_platform_execution
+)
+
+
+
+dcp_add_gtest(dcp_platform_execution_plugin_client_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/execution/unit/PluginClientTest.cpp
+    INCLUDES ${DCP_EXECUTION_TEST_INCLUDES}
+    LIBS dcp_platform_execution_transport dcp_protocol_plugin_v4 dcp_execution_codec dcp::brpc
+)
+
+dcp_add_gtest(dcp_platform_execution_plugin_service_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/execution/unit/PluginServiceTest.cpp
+    INCLUDES ${DCP_EXECUTION_TEST_INCLUDES}
+    LIBS dcp_platform_execution dcp_platform_execution_transport dcp_protocol_plugin_v4 dcp_execution_codec dcp::brpc
+)
+
+dcp_add_gtest(dcp_platform_execution_admission_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/execution/unit/ExecutionAdmissionTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform
+    LIBS dcp_platform_execution_values
+)
+
+dcp_add_gtest(dcp_platform_execution_plugin_release_catalog_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/execution/unit/PluginCatalogTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/platform
+    LIBS dcp_platform_execution_values
+)
+
+dcp_add_gtest(dcp_platform_execution_plugin_execution_test
+    MODULE platform LAYER integration
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/execution/integration/PluginExecutionTest.cpp
+    INCLUDES ${DCP_EXECUTION_TEST_INCLUDES} ${PROJECT_SOURCE_DIR}/src/platform
+    LIBS dcp_platform_node_transport dcp_platform_job_transport dcp_platform_execution_transport dcp_platform_api dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_plugin_application dcp_plugin_rpc dcp_execution_codec dcp::identity
+         dcp::brpc pthread)
+set_tests_properties(dcp_platform_execution_plugin_execution_test PROPERTIES TIMEOUT 30)
+
+set_tests_properties(dcp_platform_execution_plugin_service_test PROPERTIES TIMEOUT 30)
+
+dcp_add_gtest(dcp_platform_application_test
+    MODULE platform LAYER integration
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/application/integration/PlatformAppTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/test/support
+    LIBS dcp_platform_application dcp_plugin_application dcp::httplib dcp::identity dcp::brpc
         nlohmann_json::nlohmann_json pthread
 )
-set_tests_properties(dcp_platform_app_test PROPERTIES TIMEOUT 45)
+set_tests_properties(dcp_platform_application_test PROPERTIES TIMEOUT 45)
 
-dcp_add_gtest(dcp_platform_task_tree_test
-    SOURCES unit/TaskTreeTest.cpp
-    LIBS dcp_platform_core
+dcp_add_gtest(dcp_platform_job_task_tree_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/job/unit/TaskTreeTest.cpp
+    LIBS dcp_platform_job_values
 )
-dcp_add_gtest(dcp_platform_task_invocation_rpc_test
-    SOURCES unit/TaskInvocationRpcTest.cpp
-    LIBS dcp_platform_rpc dcp_platform_runtime dcp_execution_v4_codec dcp_task_client dcp::identity dcp::brpc)
-set_tests_properties(dcp_platform_task_invocation_rpc_test PROPERTIES TIMEOUT 30)
-dcp_add_gtest(dcp_platform_task_coordinator_test
-    SOURCES unit/TaskCoordinatorTest.cpp
-    LIBS dcp_platform_runtime dcp::identity)
+dcp_add_gtest(dcp_platform_execution_invocation_rpc_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/execution/unit/PluginInvocationRpcTest.cpp
+    LIBS dcp_platform_node_transport dcp_platform_job_transport dcp_platform_execution_transport dcp_platform_api dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_execution_codec dcp_execution_client dcp::identity dcp::brpc)
+set_tests_properties(dcp_platform_execution_invocation_rpc_test PROPERTIES TIMEOUT 30)
+dcp_add_gtest(dcp_platform_job_task_coordinator_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/job/unit/TaskCoordinatorTest.cpp
+    LIBS dcp_platform_job dcp::identity
+)
 
-dcp_add_gtest(dcp_platform_config_test
-    SOURCES unit/PlatformConfigTest.cpp
-    LIBS dcp_platform_app dcp::config dcp::identity)
+dcp_add_gtest(dcp_platform_application_config_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/application/unit/PlatformConfigTest.cpp
+    LIBS dcp_platform_application dcp::config dcp::identity)
 
 dcp_add_gtest(dcp_platform_execution_lifecycle_test
-    SOURCES integration/PlatformExecutionLifecycleTest.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/test/common/integration
-        ${PROJECT_SOURCE_DIR}/test/worker/unit
-    LIBS dcp_platform_app dcp_platform_rpc dcp_execution_v4_codec dcp::identity
+    MODULE platform LAYER integration
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/execution/integration/PlatformExecutionLifecycleTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/test/support
+        ${PROJECT_SOURCE_DIR}/test/support
+    LIBS dcp_platform_application dcp_platform_node_transport dcp_platform_job_transport dcp_platform_execution_transport dcp_platform_api dcp_execution_codec dcp::identity
         dcp_protocol_node_v4 dcp::brpc)
 set_tests_properties(dcp_platform_execution_lifecycle_test PROPERTIES TIMEOUT 30)
 
 # 开发验收 fixture 不安装，也不能成为正式平台或算法产品的依赖。
-add_executable(dcp_m1_plugin_fixture system/M1PluginMain.cpp)
-target_link_libraries(dcp_m1_plugin_fixture PRIVATE dcp_plugin_app dcp::config dcp::brpc
+add_executable(dcp_m1_plugin_fixture ${PROJECT_SOURCE_DIR}/test/platform/application/system/M1PluginMain.cpp)
+target_link_libraries(dcp_m1_plugin_fixture PRIVATE dcp_plugin_application dcp::config dcp::brpc
     OpenSSL::Crypto nlohmann_json::nlohmann_json dcp::warnings dcp::identity
-    dcp_task_client dcp_execution_v4_codec dcp_protocol_node_v4 dcp_protocol_plugin_v4)
+    dcp_execution_client dcp_execution_codec dcp_protocol_node_v4 dcp_protocol_plugin_v4)
 foreach(topology same_instance cross_plugin remote)
     dcp_add_script_test(NAME dcp_platform_data_${topology}_test
-        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/system/test_m1_workflow.py
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/platform/application/system/test_m1_workflow.py
             --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_m1_plugin_fixture> --probe $<TARGET_FILE:dcp_plugin_probe> --topology ${topology}
             --verify-data
         BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture dcp_plugin_probe MODULE platform LAYER system TIMEOUT 60)
     dcp_add_script_test(NAME dcp_platform_m1_${topology}_test
-        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/system/test_m1_workflow.py
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/platform/application/system/test_m1_workflow.py
             --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_m1_plugin_fixture> --probe $<TARGET_FILE:dcp_plugin_probe> --topology ${topology}
         BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture dcp_plugin_probe MODULE platform LAYER system TIMEOUT 60)
     dcp_add_script_test(NAME dcp_platform_cancellation_${topology}_test
-        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/system/test_m1_workflow.py
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/platform/application/system/test_m1_workflow.py
             --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_m1_plugin_fixture> --probe $<TARGET_FILE:dcp_plugin_probe> --topology ${topology}
             --verify-cancellation
         BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture dcp_plugin_probe MODULE platform LAYER system TIMEOUT 60)
     dcp_add_script_test(NAME dcp_platform_nested_${topology}_test
-        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/system/test_m1_workflow.py
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/platform/application/system/test_m1_workflow.py
             --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_m1_plugin_fixture> --probe $<TARGET_FILE:dcp_plugin_probe> --topology ${topology}
             --verify-nested
         BUILD_TARGETS dcp_platform dcp_m1_plugin_fixture dcp_plugin_probe MODULE platform LAYER system TIMEOUT 60)
 endforeach()
 
-dcp_add_gtest(dcp_platform_combined_lifecycle_test
-    SOURCES integration/PlatformCombinedLifecycleTest.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/test/common/integration
-    LIBS dcp_platform_app dcp::httplib)
+dcp_add_gtest(dcp_platform_application_combined_lifecycle_test
+    MODULE platform LAYER integration
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/application/integration/PlatformCombinedLifecycleTest.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/test/support
+    LIBS dcp_platform_application dcp::httplib)

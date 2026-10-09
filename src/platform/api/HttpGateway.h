@@ -1,0 +1,71 @@
+/** @brief 北向 v3 HTTP 适配；元数据使用头字段，业务字节保持原样。 */
+#ifndef DCP_PLATFORM_API_HTTP_GATEWAY_H
+#define DCP_PLATFORM_API_HTTP_GATEWAY_H
+
+#include <chrono>
+#include <functional>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "contracts/ExecutionContract.h"
+#include "infra/data/DataStatistics.h"
+#include "job/JobResultStore.h"
+#include "job/TaskTypes.h"
+
+namespace dcp {
+class HttpServer;
+class JobService;
+class NodeService;
+struct GatewayHttpRequest
+{
+    std::string method;
+    std::string path;
+    std::string query;
+    std::string_view body;
+    std::vector<std::pair<std::string, std::string>> headers;
+    std::chrono::steady_clock::time_point receivedAt = std::chrono::steady_clock::now();
+};
+struct GatewayHttpResponse
+{
+    int status = 200;
+    std::string contentType = "application/json";
+    std::string body;
+    std::vector<std::pair<std::string, std::string>> headers;
+    std::unique_ptr<JobResultLease> result;
+};
+/** @brief 各职责的只读查询能力，装配层保证借用覆盖 HTTP 排空。 */
+struct HttpGatewayQueries
+{
+    std::function<TaskCoordinatorSnapshot()> tasks;
+    std::function<data::DataStatistics()> data;
+    std::function<JobResultStoreSnapshot()> results;
+    std::function<bool()> projectionAvailable;
+    std::function<bool()> projectionConverged;
+};
+class HttpGateway final
+{
+public:
+    /** @brief 借用正式服务和只读端口；结果下载通过 JobService 校验状态与保留期。 */
+    HttpGateway(NodeService& nodes, JobService& jobs, HttpGatewayQueries queries = {});
+    /** @brief 在 Server 启动前注册所有 v3 路由；下载持有读取租约。 */
+    void RegisterRoutes(HttpServer& server);
+    GatewayHttpResponse Handle(const GatewayHttpRequest& request);
+
+private:
+    GatewayHttpResponse SubmitJob(const GatewayHttpRequest& request, const std::string& pluginId);
+    GatewayHttpResponse SubmitInvocation(
+        execution_contract::ExecutionInvocation invocation, std::chrono::steady_clock::time_point receivedAt
+    );
+    GatewayHttpResponse QueryJob(const std::string& jobId);
+    GatewayHttpResponse ReadResult(const std::string& jobId);
+    GatewayHttpResponse ListPlugins(const std::string& pluginId);
+    NodeService& m_nodeService;
+    JobService& m_jobService;
+    HttpGatewayQueries m_queries;
+};
+}  // namespace dcp
+
+#endif  // DCP_PLATFORM_API_HTTP_GATEWAY_H

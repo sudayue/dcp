@@ -1,0 +1,22 @@
+# 作者接口、执行、登记、静态身份与进程装配分别编译。
+add_library(dcp_plugin_api STATIC execution/WorkflowContext.cpp)
+target_include_directories(dcp_plugin_api PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(dcp_plugin_api PUBLIC dcp_execution_contract PRIVATE dcp::warnings)
+
+add_library(dcp_plugin_identity_resolver STATIC application/PluginIdentityResolver.cpp)
+target_link_libraries(dcp_plugin_identity_resolver PUBLIC dcp_execution_contract PRIVATE SQLite::SQLite3 dcp::warnings)
+
+add_library(dcp_plugin_runtime STATIC execution/PluginRuntime.cpp execution/ChildCallGateway.cpp execution/ComputeRuntime.cpp execution/WorkflowRuntime.cpp execution/ExecutionTracker.cpp execution/RuntimeActivity.cpp execution/RuntimeAdmission.cpp)
+target_link_libraries(dcp_plugin_runtime PUBLIC dcp_plugin_api dcp_data_store PRIVATE dcp::log dcp::brpc dcp::identity dcp::warnings)
+
+add_library(dcp_plugin_registration STATIC registration/RegistrationSession.cpp)
+target_link_libraries(dcp_plugin_registration PUBLIC dcp_execution_contract PRIVATE dcp::log dcp::warnings)
+
+add_library(dcp_plugin_registration_rpc STATIC registration/PluginRegistrationClient.cpp)
+target_link_libraries(dcp_plugin_registration_rpc PUBLIC dcp_execution_contract PRIVATE dcp_execution_codec dcp_protocol_node_v4 dcp::brpc dcp::net dcp::log dcp::warnings)
+
+add_library(dcp_plugin_rpc STATIC execution/PluginRuntimeRpc.cpp)
+target_link_libraries(dcp_plugin_rpc PUBLIC dcp_plugin_runtime dcp_protocol_plugin_v4 dcp_execution_codec dcp_data_transport PRIVATE dcp::brpc dcp::identity dcp::net dcp::log dcp::warnings)
+
+add_library(dcp_plugin_application STATIC application/PluginHostApp.cpp application/PluginProcessOptions.cpp)
+target_link_libraries(dcp_plugin_application PUBLIC dcp_plugin_runtime PRIVATE dcp_plugin_rpc dcp_plugin_registration dcp_plugin_registration_rpc dcp_plugin_identity_resolver dcp_execution_client dcp_data_transport dcp::brpc dcp::config dcp::identity dcp::net dcp::log nlohmann_json::nlohmann_json dcp::warnings)

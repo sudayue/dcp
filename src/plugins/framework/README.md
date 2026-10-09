@@ -1,0 +1,34 @@
+# 插件公共框架
+
+作者入口是 PluginExecutor、PluginExecutionContext 和 WorkflowContext；不暴露 RPC、数据库、账本或线程实现。
+作者接口独立编译 WorkflowContext 的普通函数实现，具体执行器不需要链接执行运行库。
+
+| 目录 | 职责 |
+|---|---|
+| application | PluginHostApp 装配加载器、数据/通信和整代生命周期；PluginIdentityResolver 独立窄目标读取静态身份 |
+| execution | PluginRuntime 统一授权、输入准备、分派、输出发布与最终结果；Compute/Workflow 维护不同运行机制 |
+| registration | RegistrationSession 维护登记/续租/失租恢复，PluginRegistrationClient 适配通信 |
+
+PluginRuntimeRpc 只解码、编码并拥有请求/回复。线协议原输入预留由运行时发放，RPC 持有到真实尾部；
+运行时另行预留业务拥有副本。DataRef 通过拥有型读取端口获取，DataReadLease 统一核对长度和摘要。
+
+ComputeRuntime 保留有界队列、线程、期限通知和真实返回尾部；WorkflowRuntime 保留工作流栈和调用窗口，
+等待归还 RuntimeActivity，恢复前重新获取。RuntimeAdmission 维护共享会话和输入，ExecutionTracker
+分别记录取消、最终结果、Returned 与 Drained。超时和完成通知不证明实际资源已经退出。
+
+Compute/Workflow 只提供候选结果，PluginRuntime 校验 schema/回执及输出预算，完成必要发布后提交唯一终态，
+再交付同一结果。发布期间取消与最终提交在账本同步边界内竞争，迟到成功不覆盖取消。
+ChildCallGateway 协调子输入发布、来源保活、取消复核与结果获取；codec、准备及消费仍在父工作流活动期间。
+零字节子调用同样持有父退出租约，完成通知之后的通信捕获仍参与排空。
+
+PluginHostApp 的私有 Generation 拥有所有组件。先关闭准入并请求取消，排空执行/数据/通信借用后逆序释放。
+失败保留整代、拒绝重启，重复停止不延长首次期限；析构未排空时在组件析构之前失败退出。
+状态、取消和真实退出能力保留到对应排空阶段结束，正式 Main 继续使用 HostProcessExitGuard。
+
+LoadedPlugin 支持 Compute、Workflow 和混合实例。登记使用冻结身份/能力描述，恢复不重放业务计算。
+WorkflowContext 的 Call 支持单次、集合和惰性准备窗口；输入所有权、结果索引、窗口额度及失败策略沿用原合同。
+上下文不能跨线程共享，不得持有业务锁跨 Call，也不得依赖等待期间保持 OS 线程局部状态。
+
+公共值合同来自 contracts；PluginRuntime 在提交前调用共同规则补齐完整输出 schema 和实际实例回执。
+RPC 编码失败作为传输事实报告，不改变已提交的业务结果。TaskInvocationClient 共享子调用与退出报告账本，
+停止先 CloseInvocations，保留报告通道直到执行尾部退出，再 Close 全部通信并确认排空。

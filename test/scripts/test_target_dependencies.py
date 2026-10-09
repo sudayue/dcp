@@ -27,36 +27,57 @@ def graph_with_edges(edges=()):
 
 
 class TargetDependenciesTest(unittest.TestCase):
+    def test_new_production_file_cannot_bypass_declared_module_roles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / "cmake/DcpModules.cmake"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text("dcp_register_module(sample platform.job values\n HEADERS src/platform/job/Value.h\n)\n")
+            value = root / "src/platform/job/Value.h"
+            value.parent.mkdir(parents=True)
+            value.write_text("struct Value {};\n")
+            self.assertEqual([], CHECKER.check_layer_sources(root))
+            hidden = value.with_name("Hidden.h")
+            hidden.write_text("struct Hidden {};\n")
+            errors = CHECKER.check_layer_sources(root)
+            self.assertTrue(any("未登记职责" in error and "Hidden.h" in error for error in errors))
+
+    def test_classified_build_requires_every_production_compilation_record(self):
+        errors = CHECKER.check_declared_build([], ROOT / "build/debug")
+        expected = sum(len(record["sources"]) for record in CHECKER.MODULE_ROLES.values())
+        self.assertEqual(len(errors), expected)
+        self.assertTrue(all("缺少生产实际编译记录" in error for error in errors))
+
     def test_runtime_rejects_direct_and_transitive_transport_dependencies(self):
-        for source in ("dcp_platform_runtime", "dcp_data_runtime", "dcp_plugin_runtime"):
-            for target in ("dcp_data_rpc", "dcp_protocol_task_v4", "dcp_task_client", "dcp_execution_v4_codec",
-                           "protobuf::libprotobuf", "dcp_platform_app"):
+        for source in ("dcp_platform_job", "dcp_data_store", "dcp_plugin_runtime"):
+            for target in ("dcp_data_transport", "dcp_protocol_task_v4", "dcp_execution_client", "dcp_execution_codec",
+                           "protobuf::libprotobuf", "dcp_platform_application"):
                 with self.subTest(source=source, target=target):
                     self.assertTrue(CHECKER.check_graph(graph_with_edges([
                         (source, "bridge"), ("bridge", target)])))
         self.assertEqual([], CHECKER.check_graph(graph_with_edges([
-            ("dcp_platform_runtime", "dcp_data_runtime"), ("dcp_platform_runtime", "dcp_platform_core"),
-            ("dcp_platform_rpc", "dcp_platform_runtime"), ("dcp_platform_runtime", "dcp::brpc")])))
+            ("dcp_platform_job", "dcp_data_store"), ("dcp_platform_job", "dcp_platform_job_values"),
+            ("dcp_platform_job_transport", "dcp_platform_job"), ("dcp_platform_job", "dcp::brpc")])))
 
     def test_layer_sources_reject_ownership_inversions_and_allow_value_ports(self):
-        for path, include in (("src/platform/core/job/JobTypes.h", "runtime/job/JobExecutionPort.h"),
-                              ("src/platform/runtime/job/JobRegistry.h", "common/Data/rpc/DataClient.h"),
-                              ("src/platform/runtime/task/TaskService.cpp", "task_v4.pb.h"),
-                              ("src/platform/plugin/Runtime/PluginRuntime.h", "plugin/Rpc/PluginRuntimeRpc.h"),
-                              ("src/platform/rpc/plugin/PluginClient.h", "plugin/PluginConstants.h")):
+        for path, include in (("src/platform/job/JobTypes.h", "job/JobService.h"),
+                              ("src/platform/job/JobRegistry.h", "infra/data/DataClient.h"),
+                              ("src/platform/execution/NodeExecutionService.cpp", "task_v4.pb.h"),
+                              ("src/plugins/framework/execution/ComputeRuntime.h", "plugins/framework/execution/PluginRuntimeRpc.h"),
+                              ("src/platform/execution/PluginClient.h", "plugins/framework/PluginExecutor.h")):
             with self.subTest(path=path, include=include):
                 self.assertTrue(CHECKER.layer_source_errors(ROOT / path, f'#include "{include}"'))
-        self.assertEqual([], CHECKER.layer_source_errors(ROOT / "src/platform/runtime/job/JobRegistry.h",
-                         '#include "common/Data/runtime/DataReadLease.h"\n#include <bthread/mutex.h>'))
+        self.assertEqual([], CHECKER.layer_source_errors(ROOT / "src/platform/job/JobRegistry.h",
+                         '#include "infra/data/DataReadLease.h"\n#include <bthread/mutex.h>'))
 
     def test_bthread_packaging_does_not_allow_owned_runtime_protocol_dependency(self):
-        edges = [("dcp_platform_runtime", "brpc::brpc"),
+        edges = [("dcp_platform_job", "brpc::brpc"),
                  ("brpc::brpc", "protobuf::libprotobuf")]
         self.assertEqual([], CHECKER.check_graph(graph_with_edges(edges)))
         self.assertTrue(CHECKER.check_graph(graph_with_edges(edges + [
-            ("dcp_platform_runtime", "own-helper"), ("own-helper", "protobuf::libprotobuf")])))
+            ("dcp_platform_job", "own-helper"), ("own-helper", "protobuf::libprotobuf")])))
         self.assertTrue(CHECKER.check_graph(graph_with_edges(edges + [
-            ("brpc::brpc", "dcp_data_rpc")])))
+            ("brpc::brpc", "dcp_data_transport")])))
         self.assertTrue(CHECKER.check_graph(graph_with_edges(edges + [
             ("brpc::brpc", "dcp_protocol_task_v4")])))
 
@@ -65,20 +86,20 @@ class TargetDependenciesTest(unittest.TestCase):
             root = Path(directory)
             path = root / "src/platform/runtime/task/Hidden.h"
             path.parent.mkdir(parents=True)
-            path.write_text('#include "common/Data/rpc/DataClient.h"', encoding="utf-8")
+            path.write_text('#include "infra/data/DataClient.h"', encoding="utf-8")
             self.assertTrue(CHECKER.check_layer_sources(root))
             path.write_text('#include "core/task/TaskTypes.h"', encoding="utf-8")
             self.assertEqual([], CHECKER.check_layer_sources(root))
 
     def test_runtime_actual_header_closure_rejects_protocol_bridge(self):
-        for target in ("dcp_platform_runtime", "dcp_plugin_runtime", "dcp_data_runtime"):
+        for target in ("dcp_platform_job", "dcp_plugin_runtime", "dcp_data_store"):
             self.assertTrue(CHECKER.runtime_header_errors(target, [ROOT / "build/generated/task_v4.pb.h"]))
-            self.assertTrue(CHECKER.runtime_header_errors(target, [ROOT / "src/platform/common/Data/rpc/DataClient.h"]))
+            self.assertTrue(CHECKER.runtime_header_errors(target, [ROOT / "src/infra/data/DataClient.h"]))
             self.assertEqual([], CHECKER.runtime_header_errors(target, [
-                ROOT / "src/platform/common/Data/runtime/DataReadLease.h", Path("/usr/include/bthread/mutex.h")]))
+                ROOT / "src/infra/data/DataReadLease.h", Path("/usr/include/bthread/mutex.h")]))
         with tempfile.TemporaryDirectory() as directory:
             build_dir = Path(directory)
-            output = build_dir / "CMakeFiles/dcp_platform_runtime.dir/Job.cpp.o"
+            output = build_dir / "CMakeFiles/dcp_platform_job.dir/Job.cpp.o"
             output.parent.mkdir(parents=True)
             output.touch()
             entry = {"directory": directory, "command": f"c++ -o {output} -c Job.cpp"}
@@ -90,12 +111,12 @@ class TargetDependenciesTest(unittest.TestCase):
 
     def test_shared_data_targets_are_narrow_and_never_link_platform_or_business(self):
         self.assertEqual([], CHECKER.check_graph(graph_with_edges([
-            ("dcp_plugin_app", "dcp_data_rpc"), ("dcp_platform_app", "dcp_data_rpc"),
-            ("dcp_data_rpc", "dcp_data_runtime"), ("dcp_data_runtime", "dcp_data_core")])))
-        for source, dependency in [("dcp_data_rpc", "dcp_platform_runtime"),
-                                   ("dcp_data_runtime", "dcp_plugin_runtime"),
-                                   ("dcp_data_core", "dcp_data_rpc"),
-                                   ("dcp_data_rpc", "dcp_acoustic_solver")]:
+            ("dcp_plugin_application", "dcp_data_transport"), ("dcp_platform_application", "dcp_data_transport"),
+            ("dcp_data_transport", "dcp_data_store"), ("dcp_data_store", "dcp_execution_contract")])))
+        for source, dependency in [("dcp_data_transport", "dcp_platform_job"),
+                                   ("dcp_data_store", "dcp_plugin_runtime"),
+                                   ("dcp_execution_contract", "dcp_data_transport"),
+                                   ("dcp_data_transport", "dcp_acoustic_solver")]:
             with self.subTest(source=source, dependency=dependency):
                 self.assertTrue(CHECKER.check_graph(graph_with_edges([
                     (source, "bridge"), ("bridge", dependency)])))
@@ -105,12 +126,12 @@ class TargetDependenciesTest(unittest.TestCase):
                            "dcp_acoustic_solver", "dcp_environment", "dcp_acoustic_sdk"):
             with self.subTest(dependency=dependency):
                 self.assertTrue(CHECKER.check_graph(graph_with_edges([
-                    ("dcp_platform_app", "bridge"), ("bridge", dependency)])))
+                    ("dcp_platform_application", "bridge"), ("bridge", dependency)])))
         self.assertEqual([], CHECKER.check_graph(graph_with_edges([
-            ("dcp_platform_app", "dcp_platform_rpc"), ("dcp_platform_app", "dcp_platform_runtime"),
-            ("dcp_platform_core", "dcp::execution_contract")])))
+            ("dcp_platform_application", "dcp_platform_job_transport"), ("dcp_platform_application", "dcp_platform_job"),
+            ("dcp_platform_job_values", "dcp::execution_contract")])))
         self.assertTrue(CHECKER.check_graph(graph_with_edges([
-            ("dcp_platform_core", "dcp_platform_app")])))
+            ("dcp_platform_job_values", "dcp_platform_application")])))
 
     def test_every_direct_and_transitive_forbidden_link(self):
         pairs = [(source, target) for source in CHECKER.MASTER for target in CHECKER.WORKER]
@@ -127,9 +148,9 @@ class TargetDependenciesTest(unittest.TestCase):
     def test_sdk_cannot_link_local_solver_and_platform_cannot_link_acoustic_business(self):
         for source, dependency in [("dcp_acoustic_sdk", "dcp_acoustic_solver"),
                                    ("dcp_acoustic_sdk_internal", "dcp_plugin_runtime"),
-                                   ("dcp_platform_rpc", "dcp_protocol_acoustic_v1"),
-                                   ("dcp_platform_runtime", "dcp_acoustic_contract"),
-                                   ("dcp_plugin_app", "dcp_environment")]:
+                                   ("dcp_platform_job_transport", "dcp_protocol_acoustic_v1"),
+                                   ("dcp_platform_job", "dcp_acoustic_contract"),
+                                   ("dcp_plugin_application", "dcp_environment")]:
             with self.subTest(source=source, dependency=dependency):
                 self.assertTrue(CHECKER.check_graph(graph_with_edges([(source, "helper"), ("helper", dependency)])))
         self.assertEqual([], CHECKER.check_graph(graph_with_edges([("dcp_acoustic", "dcp_acoustic_solver")])))
@@ -165,7 +186,7 @@ class TargetDependenciesTest(unittest.TestCase):
             with self.subTest(source=source, dependency=dependency):
                 errors = CHECKER.check_graph(graph_with_edges([(source, "bridge"), ("bridge", dependency)]))
                 self.assertTrue(errors)
-        for source, header in [("dcp_acoustic_preparation", "/repo/src/platform/common/Protocol/Acoustic/SectionMessages.h"),
+        for source, header in [("dcp_acoustic_preparation", "/repo/src/modules/acoustic/codec/SectionMessages.h"),
                                ("dcp_acoustic_sdk", "/repo/src/modules/acoustic/TlSolver.h"),
                                ("dcp_acoustic_tl_executor", "/repo/src/modules/environment/EnvironmentReader.h")]:
             self.assertTrue(CHECKER.acoustic_header_errors(source, [Path(header)]))
@@ -278,13 +299,13 @@ class TargetDependenciesTest(unittest.TestCase):
     def test_standalone_and_cross_module_tests_are_allowed(self):
         graph = graph_with_edges([
             ("dcp_platform_integration_test", "dcp_standalone_core"),
-            ("dcp_standalone_core", "dcp_platform_core"),
-            ("dcp_cross_module_test", "dcp_platform_core"),
+            ("dcp_standalone_core", "dcp_platform_job_values"),
+            ("dcp_cross_module_test", "dcp_platform_job_values"),
             ("dcp_cross_module_test", "dcp_plugin_runtime"),
-            ("dcp_platform_runtime", "SQLite::SQLite3"),
+            ("dcp_platform_job", "SQLite::SQLite3"),
         ])
         self.assertEqual([], CHECKER.check_graph(graph))
-        graph["dcp_platform_core"].add("dcp_cross_module_test")
+        graph["dcp_platform_job_values"].add("dcp_cross_module_test")
         self.assertTrue(CHECKER.check_graph(graph))
 
     def test_each_required_target_must_exist(self):
@@ -298,7 +319,7 @@ class TargetDependenciesTest(unittest.TestCase):
         for sqlite in ("SQLite::SQLite3", "sqlite3", "CONAN_LIB::sqlite3_SQLite_SQLite3_sqlite3_RELEASE",
                        "/opt/lib/libsqlite3.so.0", "libsqlite3.a"):
             with self.subTest(sqlite=sqlite):
-                self.assertTrue(CHECKER.check_graph(graph_with_edges([("dcp_platform_core", sqlite)])))
+                self.assertTrue(CHECKER.check_graph(graph_with_edges([("dcp_platform_job_values", sqlite)])))
         self.assertFalse(CHECKER.is_sqlite("dcp_sqlite_documentation_test"))
 
     def test_parses_actual_cmake_node_and_edge_shapes(self):
@@ -332,13 +353,13 @@ class TargetDependenciesTest(unittest.TestCase):
                                "/opt/lib/libbrpc.a", "/opt/lib/libprotobuf.so.32", "protobuf::libprotobuf",
                                "bthread", "butil", "-lbrpc", "-lprotobuf", "dcp_protocol_worker_v2", "dcp_protocol_common_v3", "dcp_protocol_plugin_v3",
                                 "dcp_execution_rpc_codec", "dcp_master_runtime",
-                               "dcp_worker_rpc", "dcp_plugin_app"):
+                               "dcp_worker_rpc", "dcp_plugin_application"):
                 with self.subTest(core=core, dependency=dependency):
                     graph = graph_with_edges([(core, "helper"), ("helper", dependency)])
                     self.assertTrue(CHECKER.check_graph(graph))
         graph = CHECKER.parse_graph(r'''digraph "dcp" {
             "a" [ label = "custom_library\n(dcp::brpc)" ];
-            "b" [ label = "dcp_platform_core" ];
+            "b" [ label = "dcp_platform_job_values" ];
             "b" -> "a";
         }''')
         graph.update({target: set() for target in CHECKER.REQUIRED - graph.keys()})
@@ -365,8 +386,10 @@ class TargetDependenciesTest(unittest.TestCase):
                 CHECKER.check_build(Path(directory))
             (Path(directory) / "compile_commands.json").write_text("[]")
             errors = CHECKER.check_build(Path(directory))
-            self.assertEqual(len(CHECKER.CORES | CHECKER.CORE_TESTS | CHECKER.ACOUSTIC |
-                                 {"dcp_environment", "dcp_acoustic", "dcp_acoustic_execution"}), len(errors))
+            prior = len(CHECKER.CORES | CHECKER.CORE_TESTS | CHECKER.ACOUSTIC |
+                        {"dcp_environment", "dcp_acoustic", "dcp_acoustic_execution"})
+            production = sum(len(record["sources"]) for record in CHECKER.MODULE_ROLES.values())
+            self.assertEqual(prior + production, len(errors))
 
     def test_acoustic_missing_object_or_valid_dependencies_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -389,7 +412,7 @@ class TargetDependenciesTest(unittest.TestCase):
                         "command": "c++ -o State.o -c State.cpp",
                         "directory": directory,
                         "output": str(Path(directory) / f"CMakeFiles/{target}.dir/State.o")}
-                       for target in ("dcp_platform_core", "dcp_platform_runtime")]
+                       for target in ("dcp_platform_job_values", "dcp_platform_job")]
             (Path(directory) / "compile_commands.json").write_text(json.dumps(entries))
             self.assertTrue(any("生产实现重复归属" in error for error in CHECKER.check_build(Path(directory))))
 

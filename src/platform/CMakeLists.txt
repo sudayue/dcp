@@ -1,114 +1,35 @@
-# 平台只提供通用执行链，不包含声学和环境业务。
-set(PROTOBUF_IMPORT_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/common/Protocol")
-add_subdirectory(common)
-add_subdirectory(plugin)
+# 按业务组织源文件，以目标职责隔离值规则、同步状态、协议和装配。
+function(dcp_platform_library name)
+    add_library(${name} STATIC ${ARGN})
+    target_include_directories(${name} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(${name} PRIVATE dcp::warnings)
+endfunction()
+dcp_platform_library(dcp_platform_job_values job/JobTable.cpp job/TaskTree.cpp)
+target_link_libraries(dcp_platform_job_values PUBLIC dcp_execution_contract)
+dcp_platform_library(dcp_platform_node_values node/NodeDirectory.cpp)
+target_link_libraries(dcp_platform_node_values PUBLIC dcp_execution_contract)
+dcp_platform_library(dcp_platform_execution_values execution/PluginCatalog.cpp execution/ExecutionAdmission.cpp)
+target_link_libraries(dcp_platform_execution_values PUBLIC dcp_execution_contract)
 
-# 唯一平台组件归属；控制与执行仅为同一程序内部能力。
-link_libraries(dcp::warnings)
-add_library(dcp_platform_core
-    STATIC
-    core/job/JobTable.cpp
-    core/node/WorkerDirectory.cpp
-    core/execution/PluginCatalog.cpp
-    core/task/TaskAdmission.cpp
-    core/task/TaskTree.cpp
-)
-target_include_directories(dcp_platform_core
-    PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}
-)
-target_link_libraries(dcp_platform_core
-    PUBLIC
-    dcp::execution_contract
-)
+dcp_platform_library(dcp_platform_projection projection/RuntimeDb.cpp projection/NodeProjection.cpp)
+target_link_libraries(dcp_platform_projection PUBLIC dcp_platform_node_values PRIVATE SQLite::SQLite3 dcp::log dcp::identity dcp::brpc nlohmann_json::nlohmann_json)
+dcp_platform_library(dcp_platform_node node/NodeService.cpp node/NodeRegistration.cpp node/NodeReservation.cpp node/NodeSession.cpp)
+target_link_libraries(dcp_platform_node PUBLIC dcp_platform_node_values dcp::brpc PRIVATE dcp::log dcp::identity)
+dcp_platform_library(dcp_platform_job job/JobService.cpp job/JobExecutor.cpp job/JobRegistry.cpp job/TaskCoordinator.cpp)
+target_link_libraries(dcp_platform_job PUBLIC dcp_platform_job_values dcp_platform_node dcp_data_store dcp::brpc PRIVATE dcp::log dcp::identity)
+dcp_platform_library(dcp_platform_execution execution/NodeExecutionService.cpp execution/PluginDirectory.cpp execution/PluginService.cpp execution/PluginRegistration.cpp)
+target_link_libraries(dcp_platform_execution PUBLIC dcp_platform_execution_values dcp::brpc PRIVATE dcp::log dcp::identity nlohmann_json::nlohmann_json)
 
-add_library(dcp_platform_runtime
-    STATIC
-    runtime/job/JobService.cpp
-    runtime/job/JobExecutor.cpp
-    runtime/job/JobRegistry.cpp
-    runtime/projection/RuntimeDb.cpp
-    runtime/node/WorkerService.cpp
-    runtime/node/WorkerReservation.cpp
-    runtime/node/WorkerRegistration.cpp
-    runtime/node/NodeSession.cpp
-    runtime/task/TaskService.cpp
-    runtime/task/TaskCoordinator.cpp
-    runtime/execution/PluginDirectory.cpp
-    runtime/execution/PluginService.cpp
-    runtime/execution/PluginRegistration.cpp
-)
-target_link_libraries(dcp_platform_runtime
-    PUBLIC
-    dcp_platform_core
-    dcp::brpc
-    dcp_data_runtime
-    PRIVATE
-    dcp::log
-    dcp::identity
-    SQLite::SQLite3
-    nlohmann_json::nlohmann_json
-)
-
-add_library(dcp_platform_rpc
-    STATIC
-    rpc/ExecutionTransportFailure.cpp
-    rpc/node/WorkerClient.cpp
-    rpc/node/WorkerProbeClient.cpp
-    rpc/node/MasterControlRpc.cpp
-    rpc/node/MasterSession.cpp
-    rpc/http/HttpGateway.cpp
-    rpc/http/HttpServer.cpp
-    rpc/task/WorkerExecutionRpc.cpp
-    rpc/task/TaskInvocationRpc.cpp
-    rpc/plugin/PluginClient.cpp
-    rpc/plugin/PluginRegistrationRpc.cpp
-)
-target_link_libraries(dcp_platform_rpc
-    PUBLIC
-    dcp_platform_core
-    dcp_protocol_node_v4
-    dcp_protocol_task_v4
-    PRIVATE
-    dcp_platform_runtime
-    dcp_protocol_plugin_v4
-    dcp_execution_v4_codec
-    dcp::identity
-    dcp::brpc
-    dcp::httplib
-    dcp::log
-    dcp::net
-    nlohmann_json::nlohmann_json
-)
-
-add_library(dcp_platform_app
-    STATIC
-    app/PlatformApp.cpp
-    app/PlatformConfig.cpp
-)
-target_link_libraries(dcp_platform_app
-    PUBLIC
-    dcp_platform_core
-    PRIVATE
-    dcp_platform_runtime
-    dcp_platform_rpc
-    dcp_task_client
-    dcp_execution_control_client
-    dcp_data_rpc
-    dcp::brpc
-    dcp::config
-    dcp::identity
-    dcp::net
-    dcp::log
-)
-
-add_executable(dcp_platform
-    app/PlatformMain.cpp
-)
-target_link_libraries(dcp_platform
-    PRIVATE
-    dcp_platform_app
-    dcp::config
-    dcp::log
-    dcp::brpc
-)
+dcp_platform_library(dcp_platform_node_transport node/NodeControlRpc.cpp node/NodeControlClient.cpp node/NodeProbeClient.cpp)
+target_link_libraries(dcp_platform_node_transport PUBLIC dcp_platform_node dcp_protocol_node_v4 PRIVATE dcp_execution_codec dcp::brpc dcp::net dcp::log dcp::identity)
+dcp_platform_library(dcp_platform_job_transport job/NodeExecutionClient.cpp job/TaskControlRpc.cpp)
+target_link_libraries(dcp_platform_job_transport PUBLIC dcp_platform_job dcp_protocol_node_v4 dcp_protocol_task_v4 PRIVATE dcp_execution_codec dcp_execution_client dcp::brpc dcp::net dcp::log dcp::identity)
+dcp_platform_library(dcp_platform_execution_transport execution/NodeExecutionRpc.cpp execution/PluginInvocationRpc.cpp execution/PluginRegistrationRpc.cpp execution/PluginClient.cpp)
+target_link_libraries(dcp_platform_execution_transport PUBLIC dcp_platform_execution dcp_protocol_node_v4 dcp_protocol_task_v4 PRIVATE dcp_execution_codec dcp_execution_client dcp_protocol_plugin_v4 dcp::brpc dcp::net dcp::log dcp::identity)
+dcp_platform_library(dcp_platform_api api/HttpServer.cpp api/HttpGateway.cpp)
+target_link_libraries(dcp_platform_api PUBLIC dcp_platform_job dcp_platform_node PRIVATE dcp::httplib dcp::net dcp::log nlohmann_json::nlohmann_json)
+dcp_platform_library(dcp_platform_application application/PlatformApp.cpp application/PlatformConfig.cpp)
+target_link_libraries(dcp_platform_application PUBLIC dcp_platform_job_values dcp_platform_node_values PRIVATE dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_platform_node_transport dcp_platform_job_transport dcp_platform_execution_transport dcp_platform_api dcp_execution_client dcp_data_transport dcp::brpc dcp::config dcp::identity dcp::net dcp::log)
+add_executable(dcp_platform application/PlatformMain.cpp)
+target_link_libraries(dcp_platform PRIVATE dcp_platform_application dcp::config dcp::log dcp::brpc dcp::warnings)
+set_target_properties(dcp_platform PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)

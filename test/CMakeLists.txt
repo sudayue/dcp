@@ -1,61 +1,14 @@
 # ------------------------
 # 测试注册与分类
 # ------------------------
-link_libraries(dcp::warnings)
 
 find_program(DCP_PYTHON3_EXECUTABLE NAMES python3)
 if(NOT DCP_PYTHON3_EXECUTABLE OR NOT EXISTS "${DCP_PYTHON3_EXECUTABLE}")
     message(FATAL_ERROR "BUILD_TESTING=ON 必须提供可用的 python3，不能缩小测试集合")
 endif()
 
-set(DCP_TEST_MODULES common master worker plugin standalone platform scripts acoustic environment)
+set(DCP_TEST_MODULES contracts infra platform plugin_framework model scripts acoustic environment tools)
 set(DCP_TEST_LAYERS unit integration system)
-
-function(dcp_infer_test_module test_name out_var)
-    if(test_name MATCHES "^dcp_common_")
-        set(module common)
-    elseif(test_name MATCHES "^dcp_platform_")
-        set(module platform)
-    elseif(test_name MATCHES "^dcp_master_")
-        set(module master)
-    elseif(test_name MATCHES "^dcp_worker_")
-        set(module worker)
-    elseif(test_name MATCHES "^dcp_acoustic_")
-        set(module acoustic)
-    elseif(test_name MATCHES "^dcp_environment_")
-        set(module environment)
-    elseif(test_name MATCHES "^dcp_standalone_")
-        set(module standalone)
-    elseif(test_name MATCHES "^dcp_(plugin_|plugins_|model_|host_)")
-        set(module plugin)
-    else()
-        message(FATAL_ERROR "Cannot infer test module from target name: ${test_name}")
-    endif()
-    set(${out_var} "${module}" PARENT_SCOPE)
-endfunction()
-
-function(dcp_infer_test_layer test_name sources out_var)
-    set(layer "")
-    foreach(source IN LISTS sources)
-        if(source MATCHES "(^|/)unit/")
-            set(candidate unit)
-        elseif(source MATCHES "(^|/)integration/")
-            set(candidate integration)
-        elseif(source MATCHES "(^|/)system/")
-            set(candidate system)
-        else()
-            continue()
-        endif()
-        if(layer AND NOT layer STREQUAL candidate)
-            message(FATAL_ERROR "Test ${test_name} mixes test layers: ${layer}, ${candidate}")
-        endif()
-        set(layer "${candidate}")
-    endforeach()
-    if(NOT layer)
-        message(FATAL_ERROR "Cannot infer test layer from sources of ${test_name}")
-    endif()
-    set(${out_var} "${layer}" PARENT_SCOPE)
-endfunction()
 
 function(dcp_label_test test_name module layer)
     list(FIND DCP_TEST_MODULES "${module}" module_index)
@@ -145,58 +98,59 @@ find_package(GTest REQUIRED)
 if(GTest_FOUND)
     # 人工 Release 性能证据：不注册到 CTest，避免共享 CI 使用易抖动的绝对耗时断言。
     add_executable(dcp_route_index_benchmark performance/RouteSelectionBenchmark.cpp)
-    target_include_directories(dcp_route_index_benchmark PRIVATE ${PROJECT_SOURCE_DIR}/src/platform/worker)
-    target_link_libraries(dcp_route_index_benchmark PRIVATE dcp_platform_runtime dcp::brpc dcp::spdlog)
+    target_include_directories(dcp_route_index_benchmark PRIVATE ${PROJECT_SOURCE_DIR}/src/platform ${PROJECT_SOURCE_DIR}/test)
+    target_link_libraries(dcp_route_index_benchmark PRIVATE dcp_platform_execution dcp::brpc dcp::spdlog dcp::warnings)
 
-    add_executable(dcp_master_route_index_benchmark performance/MasterRouteSelectionBenchmark.cpp)
-    target_include_directories(dcp_master_route_index_benchmark PRIVATE ${PROJECT_SOURCE_DIR}/src/platform/master)
-    target_link_libraries(dcp_master_route_index_benchmark PRIVATE dcp_platform_runtime dcp::brpc dcp::spdlog)
+    add_executable(dcp_platform_node_route_index_benchmark performance/MasterRouteSelectionBenchmark.cpp)
+    target_include_directories(dcp_platform_node_route_index_benchmark PRIVATE ${PROJECT_SOURCE_DIR}/src/platform ${PROJECT_SOURCE_DIR}/test)
+    target_link_libraries(dcp_platform_node_route_index_benchmark PRIVATE dcp_platform_node dcp::brpc dcp::spdlog dcp::warnings)
 
     function(dcp_add_gtest target_name)
-        cmake_parse_arguments(DCP_TEST "" "" "SOURCES;INCLUDES;LIBS" ${ARGN})
+        cmake_parse_arguments(DCP_TEST "" "MODULE;LAYER" "SOURCES;INCLUDES;LIBS" ${ARGN})
         add_executable(${target_name} ${DCP_TEST_SOURCES})
+        target_include_directories(${target_name} PRIVATE ${PROJECT_SOURCE_DIR}/test)
         if(DCP_TEST_INCLUDES)
             target_include_directories(${target_name} PRIVATE ${DCP_TEST_INCLUDES})
         endif()
-        target_link_libraries(${target_name} PRIVATE ${DCP_TEST_LIBS} GTest::gtest GTest::gtest_main)
+        target_link_libraries(${target_name} PRIVATE ${DCP_TEST_LIBS} GTest::gtest GTest::gtest_main dcp::warnings)
         add_test(NAME ${target_name} COMMAND ${target_name})
         set_tests_properties(${target_name} PROPERTIES DCP_BUILD_TARGETS ${target_name})
 
-        dcp_infer_test_module(${target_name} module)
-        dcp_infer_test_layer(${target_name} "${DCP_TEST_SOURCES}" layer)
-        dcp_label_test(${target_name} ${module} ${layer})
+        if(NOT DCP_TEST_MODULE OR NOT DCP_TEST_LAYER)
+            message(FATAL_ERROR "测试必须显式登记 MODULE 和 LAYER：${target_name}")
+        endif()
+        dcp_label_test(${target_name} ${DCP_TEST_MODULE} ${DCP_TEST_LAYER})
     endfunction()
 
     dcp_add_script_test(
         NAME dcp_http_e2e_test
         COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_http_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
         BUILD_TARGETS dcp_platform dcp_model dcp_test_algo
-        MODULE master LAYER system TIMEOUT 90
+        MODULE platform LAYER system TIMEOUT 90
     )
-    set_tests_properties(dcp_http_e2e_test PROPERTIES LABELS "module:master;layer:system;suite:http-e2e")
+    set_tests_properties(dcp_http_e2e_test PROPERTIES LABELS "module:platform;layer:system;suite:http-e2e")
 
     dcp_add_script_test(
-        NAME dcp_multi_worker_e2e_test
+        NAME dcp_platform_multi_node_e2e_test
         COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_multi_worker_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
         BUILD_TARGETS dcp_platform dcp_model dcp_test_algo
-        MODULE master LAYER system TIMEOUT 120
+        MODULE platform LAYER system TIMEOUT 120
     )
-    set_tests_properties(dcp_multi_worker_e2e_test PROPERTIES LABELS "module:master;layer:system;suite:http-e2e")
+    set_tests_properties(dcp_platform_multi_node_e2e_test PROPERTIES LABELS "module:platform;layer:system;suite:http-e2e")
 
     dcp_add_script_test(
-        NAME dcp_standalone_e2e_test
+        NAME dcp_platform_combined_e2e_test
         COMMAND bash ${PROJECT_SOURCE_DIR}/test/scripts/test_standalone_e2e.sh --build-dir ${PROJECT_BINARY_DIR}
         BUILD_TARGETS dcp_platform dcp_model dcp_test_algo
-        MODULE standalone LAYER system TIMEOUT 60
+        MODULE platform LAYER system TIMEOUT 60
     )
 
-    add_subdirectory(acoustic)
-    add_subdirectory(environment)
-    add_subdirectory(common)
-    add_subdirectory(master)
-    add_subdirectory(worker)
+    add_subdirectory(contracts)
+    add_subdirectory(infra)
+    add_subdirectory(modules)
     add_subdirectory(plugins)
     add_subdirectory(platform)
+    add_subdirectory(tools)
 
     if(DCP_PYTHON3_EXECUTABLE)
         dcp_add_script_test(

@@ -15,4 +15,4 @@ Engine 仅由内存求解实现使用，没有独立消费者接口。既有适�
 
 旧三点及更长一维输入会越界，不能把修正后结果与旧未定义行为逐值比较。
 旧 18 组数值夹具及冻结原实现重放模板保持；新分支通过公开 Solve 回归和
-`test/acoustic/diagnostics` 的隔离性质、工作区污染、ASan/UBSan 诊断验证。
+`test/modules/acoustic/diagnostics` 的隔离性质、工作区污染、ASan/UBSan 诊断验证。

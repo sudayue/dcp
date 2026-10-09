@@ -30,7 +30,7 @@ class BuildDeliveryTest(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
 
     def test_container_calculation_requires_both_explicit_images(self):
-        result = subprocess.run([sys.executable, str(ROOT / "test/acoustic/system/test_calculation_http.py"),
+        result = subprocess.run([sys.executable, str(ROOT / "test/plugins/acoustic/system/test_calculation_http.py"),
             "--platform", "/unused/platform", "--plugin", "/unused/plugin", "--fixture", "/unused/fixture",
             "--consumer", "/unused/consumer", "--topology", "same_instance", "--platform-image", "unused:image"],
             capture_output=True, text=True)

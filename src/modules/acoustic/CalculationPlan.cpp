@@ -1,3 +1,4 @@
+
 #include "CalculationPlan.h"
 
 #include <algorithm>

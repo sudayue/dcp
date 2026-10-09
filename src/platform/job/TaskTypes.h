@@ -1,0 +1,28 @@
+/**
+ * @file TaskTypes.h
+ * @brief Worker 同步计算内部类型
+ */
+
+#ifndef DCP_PLATFORM_JOB_TASK_TYPES_H
+#define DCP_PLATFORM_JOB_TASK_TYPES_H
+
+#include <cstddef>
+
+namespace dcp {
+
+/** @brief 控制端同一同步边界采样的任务记录与真实信用。 */
+struct TaskCoordinatorSnapshot
+{
+    std::size_t rootTrees = 0;
+    std::size_t taskRecords = 0;
+    std::size_t activeCalls = 0;
+    std::size_t computeInvocations = 0;
+    std::size_t awaitingExecutionExit = 0;
+    std::size_t unknownExecutions = 0;
+    std::size_t returnedExecutions = 0;
+    std::size_t cancellingExecutions = 0;
+};
+
+}  // namespace dcp
+
+#endif  // DCP_PLATFORM_JOB_TASK_TYPES_H

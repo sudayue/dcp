@@ -21,7 +21,7 @@ _dcp_prepare_environment() {
     libraryPath="$(bash -c 'source "$1" >/dev/null; printf "%s" "${LD_LIBRARY_PATH:-}"' bash "${buildDir}/conanrun.sh")"
     libraryPath="${buildDir}/lib:${libraryPath}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
     echo "开发运行目录：${runtimeDir}"
-    echo "Platform：${buildDir}/src/platform/dcp_platform"
+    echo "Platform：${buildDir}/bin/dcp_platform"
     echo "插件程序：${buildDir}/bin/dcp_acoustic、${buildDir}/bin/dcp_model"
     echo "实例配置和静态身份须显式准备；配置中的相对路径以运行目录为基准。"
     if [[ "${BASH_SOURCE[0]}" != "${0}" ]]; then

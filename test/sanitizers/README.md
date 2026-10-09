@@ -23,7 +23,7 @@ Workflow和TaskCoordinator尝试运行后出现未插桩brpc/bthread同步报告
 Conan依赖未插桩，bthread栈切换不属于TSan完整覆盖范围；不据此宣称整个RPC调度均已检查。
 
 
-## 本轮实际命令
+## 4.0 迁移阶段命令（历史）
 
 先由正式Debug构建生成Conan工具链；两个Sanitizer目录互相独立，依赖本身未重新插桩。
 
@@ -78,3 +78,13 @@ build/tsan/test/worker/dcp_worker_node_session_test --gtest_filter='NodeSessionS
 不调用共享WorkerService目录来冒称未插桩bthread同步已受检。独立快照的完整配置、构建目标、
 选择和退出码保存在build/verification/consolidation/snapshot-commands.jsonl；TSan日志为
 snapshot-tsan-final-tests.log。原工作区并行修改导致的ASan重编译失败仍保留，不计为通过。
+
+## 2026-10-09 全仓模块整改
+
+当前目标和目录按新模块分类，复用 build/asan 中已有 address,undefined 配置。
+`cmake --build build/asan -j2` 构建受影响的数据、Job/Task、插件及实际进程链目标；
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:strict_string_checks=1，UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1，
+LSAN_OPTIONS 使用现有 BrpcLeak.supp 的绝对路径并保持 print_suppressions=1。
+首轮选定 30 项全部通过（54.76 秒）；最终结果修复后的复验以 docs/verification.md 本轮记录为准。
+具体选择与原始日志为 build/full-module-asan-build.log、build/full-module-asan-tests.log。
+没有新增抑制，不把未插桩共享依赖或既有 TSan 历史结果计为本轮覆盖。

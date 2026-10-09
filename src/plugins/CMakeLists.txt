@@ -1,4 +1,4 @@
-# 具体插件程序；通用运行框架由 platform/plugin 提供。
-link_libraries(dcp::warnings)
-add_subdirectory(External/Model)
-add_subdirectory(Builtin/acoustic)
+# 通用框架与具体插件共同组成插件子系统。
+add_subdirectory(framework)
+add_subdirectory(model)
+add_subdirectory(acoustic)

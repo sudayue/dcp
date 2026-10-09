@@ -2,7 +2,7 @@
 #include <exception>
 #include <filesystem>
 
-#include "support/EnvironmentFixture.h"
+#include "EnvironmentFixture.h"
 
 /** @brief 为外部 SDK 消费者导出同一合成夹具，输出目录由调用测试的临时目录拥有。 */
 int main(int argc, char** argv)

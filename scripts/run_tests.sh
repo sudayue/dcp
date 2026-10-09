@@ -14,8 +14,8 @@ usage() {
     cat <<'USAGE'
 用法:
   ./scripts/run_tests.sh [debug|release]
-  ./scripts/run_tests.sh --mode debug --suite plugin
-  ./scripts/run_tests.sh debug --suite worker --regex 'task' --xml
+  ./scripts/run_tests.sh --mode debug --suite plugin_framework
+  ./scripts/run_tests.sh debug --suite platform --regex 'task' --xml
   ./scripts/run_tests.sh debug --list --suite unit
   ./scripts/run_tests.sh debug -- --repeat until-fail:3
 
@@ -28,7 +28,7 @@ usage() {
   --help                  显示帮助
 
 内置 suites:
-  all common master worker plugin standalone platform acoustic environment scripts http-e2e
+  all contracts infra platform plugin_framework model acoustic environment tools scripts http-e2e
   unit integration system
 
 suite 完全基于 CTest 的 module:/layer: 标签。
@@ -131,12 +131,14 @@ build_targets_path = Path(sys.argv[3])
 name_pattern = sys.argv[4]
 suites = sys.argv[5:]
 
-modules = {"common", "master", "worker", "plugin", "standalone", "platform", "scripts", "acoustic", "environment"}
+modules = {"contracts", "infra", "platform", "plugin_framework", "model", "scripts", "acoustic", "environment", "tools"}
 layers = {"unit", "integration", "system"}
 known_suites = {"all", "http-e2e", *modules, *layers}
 unknown = sorted(set(suites) - known_suites)
 if unknown:
-    raise SystemExit(f"Unknown suite: {', '.join(unknown)}")
+    replacements = {"common": "infra", "master": "platform", "worker": "platform", "standalone": "platform", "plugin": "plugin_framework 或 model"}
+    suggestions = [f"{name} 请改用 {replacements[name]}" for name in unknown if name in replacements]
+    raise SystemExit(f"Unknown suite: {', '.join(unknown)}" + ("；" + "；".join(suggestions) if suggestions else ""))
 
 try:
     compiled_name = re.compile(name_pattern) if name_pattern else None

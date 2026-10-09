@@ -1,3 +1,5 @@
+add_subdirectory(protocol)
+
 find_package(Threads REQUIRED)
 
 add_library(dcp_acoustic_solver
@@ -86,3 +88,20 @@ target_link_libraries(dcp_acoustic_preparation
 )
 set_target_properties(dcp_acoustic_preparation PROPERTIES POSITION_INDEPENDENT_CODE ON
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+
+# 声场业务消息与协议适配；数值合同目标由后续 modules 装配，不反向传播 protobuf。
+add_library(dcp_acoustic_codec STATIC codec/SectionCodec.cpp)
+target_include_directories(dcp_acoustic_codec PUBLIC ${PROJECT_SOURCE_DIR}/src/modules)
+target_link_libraries(dcp_acoustic_codec PUBLIC dcp_acoustic_contract PRIVATE dcp_protocol_acoustic_v1 dcp::warnings)
+set_target_properties(dcp_acoustic_codec PROPERTIES POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+
+add_library(dcp_acoustic_request_codec STATIC codec/CalculationJson.cpp)
+target_include_directories(dcp_acoustic_request_codec PUBLIC ${PROJECT_SOURCE_DIR}/src/modules)
+target_link_libraries(dcp_acoustic_request_codec PUBLIC dcp_acoustic_contract
+    PRIVATE nlohmann_json::nlohmann_json dcp::warnings)
+
+add_library(dcp_acoustic_result_codec STATIC codec/CalculationCodec.cpp)
+target_include_directories(dcp_acoustic_result_codec PUBLIC ${PROJECT_SOURCE_DIR}/src/modules)
+target_link_libraries(dcp_acoustic_result_codec PUBLIC dcp_acoustic_contract
+    PRIVATE dcp_acoustic_codec dcp_protocol_acoustic_v1 dcp::warnings)

@@ -7,7 +7,7 @@
 #include <sstream>
 #include <string>
 
-#include "common/Plugin/PluginDescriptor.h"
+#include "contracts/PluginDescriptor.h"
 
 namespace dcp::test {
 inline PluginInstanceAdvertisement AdvertisePlugin(

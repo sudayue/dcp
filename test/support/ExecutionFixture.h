@@ -5,7 +5,7 @@
 #include <string>
 #include <utility>
 
-#include "common/Execution/ExecutionContract.h"
+#include "contracts/ExecutionContract.h"
 
 namespace dcp::test {
 inline const std::string kTestInstanceId = "00000000-0000-4000-8000-000000000007";

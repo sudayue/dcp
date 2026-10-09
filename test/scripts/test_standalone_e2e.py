@@ -121,9 +121,9 @@ def check_job(base, descriptor, expected_failure, deadline, processes):
 
 def run(args, root):
     build = args.build_dir.resolve()
-    platform = args.platform_bin.resolve() if args.platform_bin else build / "src/platform/dcp_platform"
+    platform = args.platform_bin.resolve() if args.platform_bin else build / "bin/dcp_platform"
     model = args.model_bin.resolve() if args.model_bin else build / "bin/dcp_model"
-    library = build / "test/plugins/libtest_algo.so"
+    library = build / "test/plugins/model/libtest_algo.so"
     required = (platform, model, library)
     for path in required:
         if not path.is_file():

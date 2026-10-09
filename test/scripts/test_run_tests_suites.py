@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
 
-MODULES = {"common", "master", "worker", "plugin", "standalone", "platform", "scripts", "acoustic", "environment"}
+MODULES = {"contracts", "infra", "platform", "plugin_framework", "model", "tools", "scripts", "acoustic", "environment"}
 LAYERS = {"unit", "integration", "system"}
 SUITES = ["all", *sorted(MODULES), "http-e2e", *sorted(LAYERS)]
 FORBIDDEN_ACTIVE_NAMES = {
@@ -34,7 +34,7 @@ ACTIVE_DOCS = [
     "docs/reference.md",
     "src/README.md",
     "src/platform/README.md",
-    "src/platform/plugin/README.md",
+    "src/plugins/framework/README.md",
 ]
 
 
@@ -123,22 +123,22 @@ class SuiteContractTest(unittest.TestCase):
                 self.assertEqual(actual, expected)
 
     def test_repeated_suites_are_union_and_regex_is_intersection(self) -> None:
-        result = self.run_list("--suite", "platform", "--suite", "plugin", "--regex", "config")
+        result = self.run_list("--suite", "platform", "--suite", "plugin_framework", "--regex", "config")
         self.assertEqual(result.returncode, 0, result.stderr)
         actual = {line for line in result.stdout.splitlines() if line}
         expected = {
             name
-            for suite in ("platform", "plugin")
+            for suite in ("platform", "plugin_framework")
             for name in self.expected_for_suite(suite)
             if re.search("config", name)
         }
         self.assertEqual(actual, expected)
 
     def test_ctest_filters_apply_to_list_and_execution_selection(self) -> None:
-        result = self.run_list("--suite", "master", "--", "-L", "layer:unit")
+        result = self.run_list("--suite", "platform", "--", "-L", "layer:unit")
         self.assertEqual(result.returncode, 0, result.stderr)
         actual = {line for line in result.stdout.splitlines() if line}
-        expected = self.expected_for_suite("master") & self.expected_for_suite("unit")
+        expected = self.expected_for_suite("platform") & self.expected_for_suite("unit")
         self.assertEqual(actual, expected)
 
     def test_build_graph_defers_unselected_test_sources(self) -> None:
@@ -152,10 +152,10 @@ class SuiteContractTest(unittest.TestCase):
             )
             return result.stdout
 
-        self.assertNotIn("test/common/unit/EndpointTest.cpp", commands("all"))
-        endpoint_commands = commands("dcp_common_endpoint_test")
-        self.assertIn("test/common/unit/EndpointTest.cpp", endpoint_commands)
-        self.assertNotIn("test/common/unit/YamlReaderTest.cpp", endpoint_commands)
+        self.assertNotIn("test/infra/net/unit/EndpointTest.cpp", commands("all"))
+        endpoint_commands = commands("dcp_infra_endpoint_test")
+        self.assertIn("test/infra/net/unit/EndpointTest.cpp", endpoint_commands)
+        self.assertNotIn("test/infra/config/unit/YamlReaderTest.cpp", endpoint_commands)
 
     def test_ctest_catalog_declares_required_build_targets(self) -> None:
         tests_by_name = {test["name"]: test for test in self.tests}
@@ -166,7 +166,7 @@ class SuiteContractTest(unittest.TestCase):
                     return set(prop["value"].split(";"))
             return set()
 
-        self.assertEqual(build_targets("dcp_common_endpoint_test"), {"dcp_common_endpoint_test"})
+        self.assertEqual(build_targets("dcp_infra_endpoint_test"), {"dcp_infra_endpoint_test"})
         self.assertEqual(
             build_targets("dcp_model_cli_test"), {"dcp_model", "dcp_test_algo"}
         )
@@ -186,56 +186,29 @@ class SuiteContractTest(unittest.TestCase):
 
     def test_build_policy_uses_target_arch_and_target_scoped_warnings(self) -> None:
         root_cmake = (self.source_dir / "CMakeLists.txt").read_text(encoding="utf-8")
-        warnings_cmake = (self.source_dir / "cmake/DcpWarnings.cmake").read_text(encoding="utf-8")
-        test_cmake = (self.source_dir / "test/CMakeLists.txt").read_text(encoding="utf-8")
-        common_cmake = (self.source_dir / "src/platform/common/CMakeLists.txt").read_text(encoding="utf-8")
-        worker_cmake = (self.source_dir / "src/platform/CMakeLists.txt").read_text(encoding="utf-8")
-        standalone_cmake = (self.source_dir / "src/platform/CMakeLists.txt").read_text(encoding="utf-8")
-
+        protocol_cmake = (self.source_dir / "src/infra/protocol/CMakeLists.txt").read_text(encoding="utf-8")
+        plugin_cmake = (self.source_dir / "src/plugins/framework/CMakeLists.txt").read_text(encoding="utf-8")
         self.assertIn("CMAKE_SYSTEM_PROCESSOR", root_cmake)
         self.assertNotIn("uname -m", root_cmake)
-        self.assertNotIn("DCP_UNAME_ARCH", root_cmake)
-        self.assertIn("add_library(dcp_warnings INTERFACE)", warnings_cmake)
-        self.assertIn("add_library(dcp::warnings ALIAS dcp_warnings)", warnings_cmake)
-        self.assertIn("DCP_WARNINGS_AS_ERRORS", warnings_cmake)
         self.assertNotIn("link_libraries(dcp::warnings)", root_cmake)
-        self.assertNotIn("link_libraries(dcp::warnings)",
-                         (self.source_dir / "src/CMakeLists.txt").read_text(encoding="utf-8"))
-        self.assertIn("link_libraries(dcp::warnings)", test_cmake)
-        for relative in (
-            "src/platform/common/CMakeLists.txt",
-            "src/platform/CMakeLists.txt",
-            "src/platform/CMakeLists.txt",
-            "src/platform/CMakeLists.txt",
-        ):
-            self.assertIn(
-                "link_libraries(dcp::warnings)",
-                (self.source_dir / relative).read_text(encoding="utf-8"),
-                relative,
-            )
-        plugin_cmake = (self.source_dir / "src/platform/plugin/CMakeLists.txt").read_text(encoding="utf-8")
-        self.assertIn("link_libraries(dcp::warnings)", plugin_cmake)
-        self.assertIn("add_library(dcp_plugin_runtime STATIC", plugin_cmake)
-        removed_sdk_target = "dcp_" + "plugin_" + "sdk"
-        self.assertNotIn(removed_sdk_target, plugin_cmake)
+        self.assertIn("DCP_common_v4_PROTO_SRCS", protocol_cmake)
+        self.assertNotIn("dcp_protocol_common_v3", protocol_cmake)
+        self.assertIn("-Wno-error", protocol_cmake)
         self.assertNotIn("install(EXPORT", plugin_cmake)
-        removed_install_path = "DESTINATION include/" + "plugins"
-        self.assertNotIn(removed_install_path, plugin_cmake)
-        self.assertNotIn("-Wno-error", worker_cmake)
-        self.assertNotIn("-Wno-error", standalone_cmake)
-        self.assertIn("DCP_common_v4_PROTO_SRCS", common_cmake)
-        self.assertNotIn("dcp_protocol_common_v3", common_cmake)
-        self.assertIn("-Wno-error", common_cmake)
-        master_cmake = (self.source_dir / "src/platform/CMakeLists.txt").read_text(encoding="utf-8")
-        # R10：北向 HTTP 切换为 cpp-httplib，master 不再有 protoc 生成目标与局部 -Wno-error 豁免
-        self.assertNotIn("dcp_master_http_protocol", master_cmake)
-        self.assertNotIn("-Wno-error", master_cmake)
+        self.assertNotIn("DESTINATION include/plugins", plugin_cmake)
+        entries = json.loads((self.build_dir / "compile_commands.json").read_text())
+        hand_written = [entry for entry in entries if "/src/" in entry["file"] and not entry["file"].endswith(".pb.cc")]
+        self.assertTrue(hand_written)
+        for entry in hand_written:
+            with self.subTest(source=entry["file"]):
+                self.assertIn("-Werror", entry["command"])
+                self.assertNotIn("-Wno-error", entry["command"])
 
     def test_model_contract_has_no_public_sdk_or_function_table_abi(self) -> None:
-        model_directory = self.source_dir / "src/plugins/External/Model"
+        model_directory = self.source_dir / "src/plugins/model"
         model_executor = (model_directory / "ModelExecutor.cpp").read_text(encoding="utf-8")
         model_package = (model_directory / "ModelPackage.cpp").read_text(encoding="utf-8")
-        plugin_cmake = (self.source_dir / "src/platform/plugin/CMakeLists.txt").read_text(encoding="utf-8")
+        plugin_cmake = (self.source_dir / "src/plugins/framework/CMakeLists.txt").read_text(encoding="utf-8")
         reference = (self.source_dir / "docs/reference.md").read_text(encoding="utf-8")
 
         removed_header = self.source_dir / "src/plugins" / "sdk" / ("DcpModel" + "Api.h")
@@ -259,11 +232,11 @@ class SuiteContractTest(unittest.TestCase):
             self.assertEqual(hits, [], f"{relative}: {hits}")
 
     def test_current_task_coordinator_is_documented_and_built(self) -> None:
-        runtime = self.source_dir / "src/platform/runtime/task/TaskCoordinator.cpp"
+        runtime = self.source_dir / "src/platform/job/TaskCoordinator.cpp"
         self.assertTrue(runtime.is_file())
         cmake = (self.source_dir / "src/platform/CMakeLists.txt").read_text(encoding="utf-8")
         architecture = (self.source_dir / "docs/architecture.md").read_text(encoding="utf-8")
-        self.assertIn("runtime/task/TaskCoordinator.cpp", cmake)
+        self.assertIn("job/TaskCoordinator.cpp", cmake)
         self.assertIn("TaskCoordinator", architecture)
 
 

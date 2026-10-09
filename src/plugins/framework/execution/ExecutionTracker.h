@@ -1,0 +1,68 @@
+/** @brief 混合宿主共享的准确scope状态；退出租约独立于Runtime对象。 */
+#ifndef DCP_PLUGINS_FRAMEWORK_EXECUTION_EXECUTION_TRACKER_H
+#define DCP_PLUGINS_FRAMEWORK_EXECUTION_EXECUTION_TRACKER_H
+
+#include <functional>
+#include <memory>
+#include <optional>
+
+#include "contracts/ExecutionState.h"
+
+namespace dcp::plugin {
+
+class ExecutionTracker;
+struct ExecutionTrackerSnapshot
+{
+    std::size_t accepted = 0;
+    std::size_t returned = 0;
+    std::size_t drained = 0;
+    /// 逻辑结果已交付，但业务返回尚未确认。
+    std::size_t unknownExits = 0;
+};
+
+/** @brief 放在请求资源之前声明、最后析构；不反向拥有Runtime或App。 */
+class ExecutionExitLease final
+{
+public:
+    ~ExecutionExitLease();
+    void Returned();
+    /** @brief 唯一最终提交边界；已有取消事实在同一锁内胜出，返回实际提交的结果。 */
+    execution_contract::ExecutionCode Complete(execution_contract::ExecutionCode code);
+    bool StopRequested() const;
+    void Progress(execution_contract::ExecutionProgress progress);
+
+private:
+    friend class ExecutionTracker;
+    ExecutionExitLease(std::shared_ptr<ExecutionTracker> owner, execution_contract::TaskScope scope);
+    std::shared_ptr<ExecutionTracker> m_owner;
+    execution_contract::TaskScope m_scope;
+};
+
+class ExecutionTracker final : public std::enable_shared_from_this<ExecutionTracker>
+{
+public:
+    explicit ExecutionTracker(std::size_t capacity = 65536);
+    ~ExecutionTracker();
+    /** @brief 准入准确scope且只准入一次；容量满或重复返回空，不覆盖旧实例。 */
+    std::shared_ptr<ExecutionExitLease> Admit(execution_contract::TaskScope scope);
+    /** @brief 数据发布延续准确scope的真实退出租约；已退出/错代次返回空。 */
+    std::shared_ptr<ExecutionExitLease> Retain(const execution_contract::TaskScope& scope) const;
+    bool Cancel(const execution_contract::TaskScope& scope, execution_contract::ExecutionCode reason);
+    std::optional<execution_contract::ExecutionState> Find(const execution_contract::TaskScope& scope) const;
+    ExecutionTrackerSnapshot Snapshot() const;
+    /** @brief 装配锁外的退出报告；失败仍保留可查询的事实，不能使析构抛异常。 */
+    void SetExitReporter(std::function<void(execution_contract::ExecutionState)> reporter);
+
+private:
+    friend class ExecutionExitLease;
+    void SetPhase(const execution_contract::TaskScope& scope, execution_contract::ExecutionPhase phase);
+    execution_contract::ExecutionCode Complete(
+        const execution_contract::TaskScope& scope, execution_contract::ExecutionCode code
+    );
+    void Progress(const execution_contract::TaskScope& scope, execution_contract::ExecutionProgress progress);
+    struct Impl;
+    std::unique_ptr<Impl> m_impl;
+};
+
+}  // namespace dcp::plugin
+#endif  // DCP_PLUGINS_FRAMEWORK_EXECUTION_EXECUTION_TRACKER_H

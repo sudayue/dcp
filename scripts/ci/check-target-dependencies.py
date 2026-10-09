@@ -13,25 +13,52 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-# 迁移期旧应用不再拥有组件库；正式库统一按 Platform 分层检查。
+def load_module_roles(root=ROOT):
+    """读取 CMake 的显式生产职责声明，目录位置不替代文件归属。"""
+    content = (root / "cmake/DcpModules.cmake").read_text(encoding="utf-8")
+    records = {}
+    for target, module, role, body in re.findall(
+            r"dcp_register_module\((\w+)\s+([\w.]+)\s+(\w+)(.*?)\n\)", content, re.S):
+        record = {"module": module, "role": role, "sources": [], "headers": [], "private_headers": []}
+        kind = None
+        for token in body.split():
+            if token in {"SOURCES", "HEADERS", "PRIVATE_HEADERS"}:
+                kind = token.lower()
+            elif kind:
+                record[kind].append(token)
+        if target in records:
+            raise ValueError(f"重复目标职责声明：{target}")
+        records[target] = record
+    if not records:
+        raise ValueError("生产职责清单为空")
+    return records
+
+
+MODULE_ROLES = load_module_roles()
+FILE_OWNERS = {file: target for target, record in MODULE_ROLES.items()
+               for kind in ("sources", "headers", "private_headers") for file in record[kind]}
+STATE = {target for target, record in MODULE_ROLES.items() if record["role"] == "state"}
+TRANSPORT = {target for target, record in MODULE_ROLES.items() if record["role"] == "transport"}
+ASSEMBLY = {target for target, record in MODULE_ROLES.items() if record["role"] == "assembly"}
 MASTER = {"dcp_master", "dcp_master_app"}
 WORKER = {"dcp_worker", "dcp_worker_app"}
-PLUGIN = { "dcp_acoustic", "dcp_acoustic_execution", "dcp_model",
-          *(f"dcp_plugin_{layer}" for layer in ("runtime", "rpc", "app"))}
+PLATFORM = {target for target, record in MODULE_ROLES.items() if record["module"].startswith("platform.")}
+GENERIC_PLUGIN = {target for target, record in MODULE_ROLES.items() if record["module"] == "plugins.framework"}
+PLUGIN = GENERIC_PLUGIN | {"dcp_acoustic", "dcp_acoustic_execution", "dcp_model", "dcp_model_adapter"}
+DATA = {"dcp_data_store", "dcp_data_transport", "dcp_execution_contract", "dcp_execution_codec", "dcp_execution_client"}
+CORES = {"dcp_execution_contract", "dcp_platform_job_values", "dcp_platform_node_values", "dcp_platform_execution_values"}
+CORE_TESTS = {"dcp_contracts_execution_contract_test", "dcp_contracts_plugin_descriptor_test",
+              "dcp_platform_job_values_test", "dcp_platform_execution_admission_test", "dcp_platform_job_task_tree_test",
+              "dcp_platform_node_directory_test", "dcp_platform_node_types_test", "dcp_platform_execution_plugin_release_catalog_test"}
 SDK = {"dcp_acoustic_sdk", "dcp_acoustic_sdk_internal"}
-GENERIC_PLUGIN = {"dcp_plugin_runtime", "dcp_plugin_rpc", "dcp_plugin_app"}
-PLATFORM = {"dcp_platform", *(f"dcp_platform_{layer}" for layer in ("core", "runtime", "rpc", "app"))}
-DATA = {"dcp_data_core", "dcp_data_runtime", "dcp_data_rpc"}
-CORES = {"dcp_platform_core", "dcp_data_core"}
-CORE_TESTS = {"dcp_master_core_test", "dcp_worker_core_test", "dcp_platform_task_tree_test"}
 PURE_ACOUSTIC = {"dcp_acoustic_contract", "dcp_acoustic_contract_test",
                  "dcp_acoustic_calculation_plan_test", "dcp_acoustic_field_composition_test"}
 PREPARATION = {"dcp_acoustic_preparation", "dcp_acoustic_preparation_test"}
 ACOUSTIC = PURE_ACOUSTIC | PREPARATION | {
     "dcp_acoustic_solver", "dcp_acoustic_codec", "dcp_acoustic_request_codec", "dcp_acoustic_result_codec"}
 ENVIRONMENT = {"dcp_environment", "dcp_environment_reader_test", "dcp_environment_fixture_tool"}
-HEADER_TARGETS = ACOUSTIC | ENVIRONMENT | SDK | {"dcp_acoustic_tl", "dcp_acoustic_tl_executor", "dcp_acoustic", "dcp_acoustic_execution"}
-REQUIRED = PLATFORM | PLUGIN | CORE_TESTS | ACOUSTIC | DATA | {"dcp_environment"}
+HEADER_TARGETS = ACOUSTIC | ENVIRONMENT | SDK | {"dcp_acoustic", "dcp_acoustic_execution"}
+REQUIRED = set(MODULE_ROLES) | CORE_TESTS | ACOUSTIC
 NODE = re.compile(r'"([^"\n]+)"\s*\[\s*label\s*=\s*"((?:\\.|[^"\\])*)"')
 EDGE = re.compile(r'"([^"\n]+)"\s*->\s*"([^"\n]+)"')
 
@@ -80,7 +107,7 @@ def is_rpc(target):
         or re.fullmatch(r"-l(?:brpc|bthread|butil|protobuf|protobuf-lite)", lowered) is not None
         or re.search(r"(^|/)lib(brpc|bthread|butil|protobuf|protobuf-lite)\.(a|so|dylib)(\.|$)", lowered) is not None
         or re.fullmatch(r"dcp_protocol_[a-z0-9_]+_v[0-9]+", lowered) is not None
-        or lowered in {"dcp_execution_rpc_codec", "dcp::execution_rpc_codec", "dcp_execution_v4_codec"}
+        or lowered in {"dcp_execution_rpc_codec", "dcp::execution_rpc_codec", "dcp_execution_codec", "dcp_execution_v4_codec"}
     )
 
 
@@ -108,10 +135,18 @@ def is_acoustic_business(target):
 
 
 def forbidden(source, target):
-    if source in {"dcp_platform_runtime", "dcp_plugin_runtime", "dcp_data_runtime"} and (
-            target.endswith(("_rpc", "_app")) or target.startswith("dcp_protocol_") or
-            target in {"dcp_task_client", "dcp_execution_control_client", "dcp_execution_v4_codec"} or
+    if source in STATE and (
+            target in TRANSPORT | ASSEMBLY or target.startswith("dcp_protocol_") or
+            target in {"dcp_execution_client", "dcp_execution_codec", "dcp_plugin_identity_resolver"} or
             re.search(r"protobuf|protoc", target, re.IGNORECASE)):
+        return True
+    if source == "dcp_platform_node" and target in {"dcp_platform_execution", "dcp_platform_projection"}:
+        return True
+    if source == "dcp_platform_job" and target == "dcp_platform_execution":
+        return True
+    if source == "dcp_platform_projection" and target in {"dcp_platform_node", "dcp_platform_execution", "dcp_platform_job"}:
+        return True
+    if source in PLATFORM and target in GENERIC_PLUGIN:
         return True
     if source in DATA and (target in PLATFORM | MASTER | WORKER | GENERIC_PLUGIN or is_acoustic_business(target)):
         return True
@@ -139,7 +174,7 @@ def forbidden(source, target):
     if source in PLATFORM and target in MASTER | WORKER | {"dcp_standalone_core", "dcp_standalone"}:
         return True
     if source in CORES | CORE_TESTS:
-        if is_rpc(target) or is_sqlite(target) or target.endswith(("_runtime", "_rpc", "_app")):
+        if is_rpc(target) or is_sqlite(target) or target in STATE | TRANSPORT | ASSEMBLY or target.endswith(("_runtime", "_rpc", "_app")):
             return True
         if source in CORES and target.endswith("_test"):
             return True
@@ -157,7 +192,9 @@ def check_graph(graph):
     """按生产目标身份检查；Standalone 和跨模块测试组合本身不受禁链约束。"""
     errors = [f"缺少必需生产目标：{name}" for name in sorted(REQUIRED - graph.keys())]
     legacy = {"dcp_acoustic_tl", "dcp_acoustic_tl_executor", "dcp_execution_rpc_codec",
-              "dcp_acoustic_sdk", "dcp_acoustic_sdk_internal", "dcp_master", "dcp_worker", "dcp_standalone"}
+              "dcp_acoustic_sdk", "dcp_acoustic_sdk_internal", "dcp_master", "dcp_worker", "dcp_standalone",
+              "dcp_platform_core", "dcp_platform_runtime", "dcp_platform_rpc", "dcp_platform_app", "dcp_plugin_app",
+              "dcp_data_core", "dcp_data_runtime", "dcp_data_rpc"}
     errors.extend(f"正式构建包含已移除目标：{name}" for name in sorted(graph)
                   if name in legacy or re.fullmatch(r"dcp_protocol_.*_v3", name))
     for source in sorted((MASTER | WORKER | PLATFORM | PLUGIN | SDK | CORE_TESTS | ACOUSTIC | ENVIRONMENT | DATA | {"dcp_acoustic_tl", "dcp_acoustic_tl_executor"}) & graph.keys()):
@@ -170,7 +207,7 @@ def check_graph(graph):
                     errors.append(f"依赖图缺少目标定义：{target}")
                     continue
                 target_path = path + [target]
-                uses_bthread_provider = source in {"dcp_platform_runtime", "dcp_plugin_runtime", "dcp_data_runtime"} and any(
+                uses_bthread_provider = source in STATE and any(
                     re.search(r"(?:^|::)brpc(?:$|::)", step) for step in target_path
                 )
                 visit_key = (target, uses_bthread_provider)
@@ -226,36 +263,71 @@ def source_errors(path, source):
     return errors
 
 
+def header_owner(path):
+    try:
+        relative = Path(path).resolve().relative_to(ROOT).as_posix()
+    except ValueError:
+        return None
+    return FILE_OWNERS.get(relative)
+
+
 def layer_source_errors(path, source):
-    """按实际实现层检查仓库源码；运行时可使用同步设施，但不能吸入传输或应用实现。"""
+    """按声明职责检查所有手写文件，包括未编译头。"""
+    owner = header_owner(path)
+    role = MODULE_ROLES.get(owner, {}).get("role")
+    # 历史路径也保留失败检查，不能用重新引入旧目录规避职责声明。
     name = str(path).replace("\\", "/")
-    is_core = "/platform/core/" in name or "/Data/core/" in name
-    is_runtime = ("/platform/runtime/" in name or "/Data/runtime/" in name or
-                  "/platform/plugin/Runtime/" in name)
-    is_platform_rpc = "/platform/rpc/" in name
-    if is_core:
-        return source_errors(path, source)
-    if not is_runtime and not is_platform_rpc:
-        return []
+    if not role:
+        role = "values" if "/core/" in name else "state" if "/runtime/" in name else None
+    errors = source_errors(path, source) if role == "values" else []
     without_comments = re.sub(r"/\*.*?\*/|//[^\n]*", "", source, flags=re.S)
     includes = re.findall(r'^\s*#\s*include\s*[<"]([^>"\n]+)', without_comments, re.M)
-    errors = []
     for include in includes:
-        if is_runtime and (include.endswith(".pb.h") or include.startswith(("brpc/", "google/protobuf/", "common/Protocol/")) or
-                           re.search(r"(?:^|/)(?:rpc|app|Rpc|App)/", include)):
+        candidates = [Path(path).parent / include, ROOT / "src" / include,
+                      ROOT / "src/platform" / include, ROOT / "src/modules" / include]
+        dependency = next((header_owner(candidate) for candidate in candidates if header_owner(candidate)), None)
+        dep_role = MODULE_ROLES.get(dependency, {}).get("role")
+        if role == "values" and dep_role in {"state", "transport", "assembly"}:
+            errors.append(f"值规则禁止包含有状态或传输实现：{path}: {include}")
+        if role == "state" and (include.endswith(".pb.h") or include.startswith(("brpc/", "google/protobuf/")) or
+                                dep_role in {"transport", "assembly"} or re.search(r"(?:^|/)(?:rpc|app|Rpc|App)/", include)):
             errors.append(f"运行时禁止依赖协议或应用实现：{path}: {include}")
-        if is_platform_rpc and include.startswith("plugin/"):
-            errors.append(f"平台传输禁止依赖插件宿主实现：{path}: {include}")
+        if owner in PLATFORM and dependency in GENERIC_PLUGIN:
+            errors.append(f"平台禁止包含插件宿主实现：{path}: {include}")
     return errors
 
 
 def check_layer_sources(root=ROOT):
-    """检查全部平台手写源码和头文件，覆盖未进入当前编译选择的实现。"""
+    """全生产文件必须唯一登记；未编译头和新增文件不能静默退出检查范围。"""
+    records = load_module_roles(root) if (root / "cmake/DcpModules.cmake").exists() else None
+    owners = {}
     errors = []
-    for path in sorted((root / "src/platform").rglob("*")):
+    if records:
+        for target, record in records.items():
+            for kind in ("sources", "headers", "private_headers"):
+                for relative in record[kind]:
+                    if relative in owners:
+                        errors.append(f"生产文件重复职责声明：{relative}")
+                    owners[relative] = target
+                    if not (root / relative).is_file():
+                        errors.append(f"职责声明文件不存在：{relative}")
+    for path in sorted((root / "src").rglob("*")):
         if path.suffix in {".h", ".cpp"}:
+            relative = path.relative_to(root).as_posix()
+            if records and relative not in owners:
+                errors.append(f"生产文件未登记职责：{relative}")
             errors.extend(layer_source_errors(path, path.read_text(encoding="utf-8")))
     return errors
+
+
+def check_configured_roles(build_dir):
+    """配置清单必须与现行 CMake 声明一致，缺失或旧配置不能当作通过证据。"""
+    records = json.loads((build_dir / "dcp-module-roles.json").read_text(encoding="utf-8"))
+    configured = {record["target"]: {key: record[key] for key in ("module", "role", "sources", "headers", "private_headers")}
+                  for record in records}
+    if configured != MODULE_ROLES or len(configured) != len(records):
+        return ["构建职责清单与现行生产声明不一致"]
+    return []
 
 
 def run_tool(command, directory):
@@ -285,7 +357,7 @@ def acoustic_header_errors(target, headers):
             if invalid:
                 errors.append(f"声学数值目标包含外围依赖：{target} -> {path}")
         if target in PREPARATION and (is_rpc(path) or path.endswith(".pb.h") or
-                re.search(r"/sdk/|/Protocol/|/Eigen/|/eigen3/|/acoustic/(?:TlSolver|AcousticClient)\.h$|httplib", path)):
+                re.search(r"/sdk/|/Protocol/|/acoustic/codec/|/Eigen/|/eigen3/|/acoustic/(?:TlSolver|AcousticClient)\.h$|httplib", path)):
             errors.append(f"声学准备包含传输或求解依赖：{target} -> {path}")
         if target in SDK and re.search(r"/acoustic/(?:TlSolver\.h|Internal/)", path):
             errors.append(f"SDK 包含本地求解器：{target} -> {path}")
@@ -339,13 +411,14 @@ def check_acoustic_headers(entries, build_dir, configured_targets=()):
 
 def runtime_header_errors(target, headers):
     """检查运行时实际头闭包，允许 bthread/butil 同步设施，拒绝传输类型和上层实现。"""
-    if target not in {"dcp_platform_runtime", "dcp_plugin_runtime", "dcp_data_runtime"}:
+    if target not in STATE:
         return []
     errors = []
     for header in headers:
         name = str(header).replace("\\", "/")
         if (name.endswith(".pb.h") or "/google/protobuf/" in name or "/brpc/" in name or
-                re.search(r"/src/platform/(?:rpc|app)/|/common/(?:Data/rpc|Protocol)/|/plugin/(?:Rpc|App)/", name)):
+                re.search(r"/src/platform/(?:rpc|app)/|/common/(?:Data/rpc|Protocol)/|/plugin/(?:Rpc|App)/", name) or
+                header_owner(Path(header)) in TRANSPORT | ASSEMBLY):
             errors.append(f"运行时实际头闭包含协议或上层实现：{target} -> {name}")
     return errors
 
@@ -355,7 +428,7 @@ def check_runtime_headers(entries, build_dir):
     errors = []
     for entry in entries:
         match = re.search(r"CMakeFiles/([^/]+)\.dir/", entry.get("output", entry.get("command", "")))
-        if not match or match[1] not in {"dcp_platform_runtime", "dcp_plugin_runtime", "dcp_data_runtime"}:
+        if not match or match[1] not in STATE:
             continue
         arguments = shlex.split(entry["command"])
         output = Path(entry.get("output") or arguments[arguments.index("-o") + 1])
@@ -379,9 +452,10 @@ def check_build(build_dir, configured_targets=()):
     entries = json.loads((build_dir / "compile_commands.json").read_text(encoding="utf-8"))
     errors = check_acoustic_headers(entries, build_dir, configured_targets)
     errors.extend(check_runtime_headers(entries, build_dir))
+    errors.extend(check_declared_build(entries, build_dir))
     scanned = set()
     owners = {}
-    production = MASTER | WORKER | PLATFORM | PLUGIN | {"dcp_standalone", "dcp_standalone_core"}
+    production = set(MODULE_ROLES)
     for entry in entries:
         match = re.search(r"CMakeFiles/([^/]+)\.dir/", entry.get("output", entry.get("command", "")))
         if match and match[1] in production:
@@ -435,6 +509,55 @@ def check_build(build_dir, configured_targets=()):
             errors.append(f"核心测试动态加载依赖无效：{target}\n{loaded}")
     return errors
 
+
+def check_declared_build(entries, build_dir):
+    """所有生产编译单元都有真实对象和头闭包，私有头不能经转接跨目标传播。"""
+    errors = []
+    seen = set()
+    private = {file: target for target, record in MODULE_ROLES.items() for file in record["private_headers"]}
+    for entry in entries:
+        match = re.search(r"CMakeFiles/([^/]+)\.dir/", entry.get("output", entry.get("command", "")))
+        if not match or match[1] not in MODULE_ROLES:
+            continue
+        target = match[1]
+        source = Path(entry["file"]).resolve()
+        if not source.is_relative_to(ROOT):
+            errors.append(f"生产编译单元不在仓库内：{target} -> {source}")
+            continue
+        relative = source.relative_to(ROOT).as_posix()
+        if relative not in MODULE_ROLES[target]["sources"]:
+            errors.append(f"编译单元与声明归属不一致：{target} -> {relative}")
+        seen.add((target, relative))
+        arguments = shlex.split(entry["command"])
+        output = Path(entry.get("output") or arguments[arguments.index("-o") + 1])
+        if not output.is_absolute():
+            output = Path(entry["directory"]) / output
+        if not output.is_file():
+            errors.append(f"缺少生产已编译对象：{output}")
+            continue
+        dependencies = run_tool(["ninja", "-t", "deps", str(output.relative_to(build_dir))], build_dir)
+        headers = [Path(line.strip()) for line in dependencies.splitlines() if line.startswith("    ")]
+        if "(VALID)" not in dependencies or source not in {header.resolve() for header in headers}:
+            errors.append(f"缺少生产有效头闭包：{output}")
+            continue
+        for header in headers:
+            dependency = header_owner(header)
+            try:
+                relative_header = header.resolve().relative_to(ROOT).as_posix()
+            except ValueError:
+                relative_header = ""
+            if relative_header in private and private[relative_header] != target:
+                errors.append(f"生产目标包含另一目标私有头：{target} -> {relative_header}")
+            if MODULE_ROLES[target]["role"] == "values" and (
+                    is_rpc(str(header)) or header.name.endswith(".pb.h") or
+                    dependency in STATE | TRANSPORT | ASSEMBLY):
+                errors.append(f"值目标实际头闭包含同步或协议实现：{target} -> {header}")
+    for target, record in MODULE_ROLES.items():
+        for source in record["sources"]:
+            if (target, source) not in seen:
+                errors.append(f"缺少生产实际编译记录：{target} -> {source}")
+    return errors
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build" / "debug", help="已配置的 CMake 构建目录")
@@ -442,6 +565,7 @@ def main(argv=None):
     try:
         graph = load_configured_graph(arguments.build_dir)
         errors = check_graph(graph)
+        errors.extend(check_configured_roles(arguments.build_dir))
         errors.extend(check_layer_sources())
         errors.extend(check_build(arguments.build_dir, graph))
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:

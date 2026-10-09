@@ -1,14 +1,15 @@
-# src — 源码装配入口
+# src — DCP 源码装配入口
 
-| 目录 | 职责 |
+| 模块 | 职责 |
 |---|---|
-| platform/common | 通用执行合同、插件描述、协议、配置、日志、身份和网络工具 |
-| platform/core / runtime / rpc / app | Job、任务树、节点和执行能力；唯一 Platform 组合根 |
-| platform/plugin | 通用执行器、Runtime、RPC、身份解析和 PluginHostApp |
-| modules/environment | NetCDF 局部读取、显式布局、采样与文件身份 |
-| modules/acoustic | 断面有效输入合同、内存求解和数值后处理 |
-| plugins/Builtin/acoustic | 完整声学Workflow与内部断面Compute |
-| plugins/External/Model | 原 Model 包格式和动态库 ABI 的接入进程 |
+| contracts | 跨 Platform/插件的执行、发布、scope、结果与数据引用值合同 |
+| platform | Job/任务树、节点、本机执行、HTTP、运维投影及进程装配 |
+| plugins/framework | 作者接口、Compute/Workflow 执行、平台注册与插件进程装配 |
+| plugins/acoustic、plugins/model | 两个正式独立插件进程及具体实现接入 |
+| modules/environment、modules/acoustic | 环境读取、声学合同、准备、合成、编解码与数值求解 |
+| infra | 协议通信、数据存储/传输、配置、日志、身份、网络和 JSON 工具 |
+| tools/plugin_probe | 只读插件实例探针 |
 
-业务纯值与准备分别位于 modules/acoustic/Contract 和 modules/acoustic/Preparation。业务codec位于 platform/common/Protocol/Acoustic；客户端通过HTTP与公开protobuf接入，平台和通用框架不链接声场/环境业务。
-源码层次和生命周期见 [系统架构](../docs/architecture.md)。
+通用 Proto 属于 infra/protocol，声学 Proto 属于 modules/acoustic/protocol；共用生成规则，各文件只生成一次。
+配置顺序为 contracts、infra、modules、plugins、platform、tools。目录按业务组织；值规则、同步状态、
+协议和装配通过独立目标及显式文件职责清单隔离，详情见 [系统架构](../docs/architecture.md)。

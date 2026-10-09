@@ -85,6 +85,10 @@ message(STATUS "DCP_TARGET_ARCH=${DCP_TARGET_ARCH}")
 # 业务代码按模块拆分在 src 子目录下管理。
 add_subdirectory(src)
 
+include(DcpModuleRoles)
+include(DcpModules)
+dcp_finalize_module_roles()
+
 include(DcpInstall)
 
 # 提前定义 BUILD_TESTING，使测试构建可加入真实进程插件夹具。
