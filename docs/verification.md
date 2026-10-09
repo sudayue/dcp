@@ -1,5 +1,79 @@
 # DCP 验证约定
 
+## 2026-10-09：公共合同与协议边界整改完成验证
+
+本节对应 contracts、infra/protocol、声学领域 protocol，以及 Platform 六个业务目录的当前工作区。
+此前较早章节的结果只属于各自阶段，不能代替本次证据。保留全部已有改动、用户数据与离线缓存。
+
+| 实际检查 | 本次结果与日志（build/） |
+|---|---|
+| `./scripts/build.sh debug`、`./scripts/build.sh release` | 四个正式程序均成功；contract-protocol-stage2-build.log、contract-protocol-release-build.log |
+| 迁移后的公共合同/基础能力 | 12/12；contract-protocol-stage1-tests.log |
+| 行为与生命周期消费者专项 | 18/18；contract-protocol-stage2-tests.log |
+| `./scripts/run_tests.sh debug --xml -- --parallel 3` | 105/105，198.02 秒；contract-protocol-debug-final-tests.log |
+| `./scripts/run_tests.sh release --xml -- --parallel 3` | 105/105，105.49 秒；contract-protocol-release-tests.log |
+| `python3 test/scripts/test_target_dependencies.py` | 31/31；contract-protocol-guard-tests.log |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/<debug或release>` | 两配置生产图、头依赖、核心/独立消费者全部通过；contract-protocol-debug-final-guard.log、contract-protocol-release-guard.log |
+| `./scripts/verify.sh format --all` | 通过，仅格式化只读检查确认的本轮文件；contract-protocol-format.log |
+| `./scripts/verify.sh tidy --mode debug <15 个受影响编译单元>` | 通过，无阻断诊断；contract-protocol-tidy.log |
+| ASan/UBSan 核心及 M1/嵌套三拓扑 | 16/16，18.64 秒；contract-protocol-asan-tests.log |
+| ASan/UBSan DataRef/取消三拓扑 | 6/6，33.69 秒；contract-protocol-asan-data-cancel.log |
+| 10 个迁移 Proto 与 HEAD 内容逐字节比较 | 完全相同；只改变来源目录和生成配置，生成头/版本/安装合同保持 |
+| 三组件打包与安装消费者 | 两配置完整回归均实际执行；声学三拓扑、Model 两种 ABI、配置/数据保留及卸载合同通过 |
+| `git diff --check` | 通过 |
+
+新增 TaskInvocationClient 回归分别覆盖本机任务入口和控制端：关闭业务后仍能报告/取消、
+报告和取消真实阻塞时排空失败，以及最终关闭后拒绝新通信。共同结果规则验证 schema/回执与实例失配；
+编码失败保留业务成功，不重新生成失败终态。原有内联、异步、超时、scope 重送、来源撤销和尾部回归保留。
+
+首次 Debug 完整回归为 102/105，三个旧测试服务器仍把候选结果直接编码，触发完整值校验并中止。
+它们现在在自身业务提供者中准备完整值；协议损坏仍在编码后注入，故障覆盖保留。
+三个失败项独立复验 3/3（contract-protocol-fixture-repair.log），随后完整 Debug/Release 均重新通过。
+首次失败日志 contract-protocol-debug-tests.log 保留，不能冒称该次执行成功。
+
+ASan 保持 detect_leaks=1、halt_on_error=1、strict_string_checks=1；UBSan 保持 halt_on_error=1、print_stacktrace=1，
+LSan 仅使用既有 test/sanitizers/BrpcLeak.supp，没有新增抑制。配置来自已有 build/asan，共享 Conan 依赖未重新插桩。
+静态提示涉及既有复杂度、必要的拥有型参数和测试旧命名/复制；已复核，不为消除提示拆分职责或关闭告警。
+
+本次为 x86_64 WSL；未新增 aarch64 实机、多机器、TSan 或性能测量。未运行新的单次 verify full，
+实际执行完整两配置回归、全量格式、两配置依赖以及所选静态/内存检查。验证完成时尚未提交。
+
+用户随后要求分阶段提交：实现/对应测试/构建为 `e720bf95`，现行规范与架构为 `5ea1fd3f`，
+验证及实施记录单独作为第三阶段。提交前仅修正四个新 CMake 文件末尾空行，Debug 配置构建退出 0且无需重编译；
+暂存差异检查通过，文档/测试选择器合同复验 1/1。全部提交仅在本地；未推送、部署或发布，用户数据与离线缓存未纳入。
+
+## 2026-10-09：全仓模块与职责整改完成验证
+
+本节对应当前 platform/plugins/modules/infra 源码与目标布局；后续较早章节仅属于各自历史快照。
+生产文件由 cmake/DcpModules.cmake 唯一声明，44 个目标覆盖全部手写源文件及公开/私有头。
+没有修改 Proto 定义、Model ABI、数据库 Schema 或科学内核代码；正式程序开发产物统一到 build/<mode>/bin。
+
+| 实际命令与范围 | 最终结果与本机证据 |
+|---|---|
+| `./scripts/build.sh debug`、`./scripts/build.sh release` | 退出 0；full-module-close-build.log、full-module-final-release-build.log |
+| `./scripts/run_tests.sh debug --xml` | 104/104，266.29 秒；full-module-final-debug-complete.log |
+| `./scripts/run_tests.sh release --xml` | 104/104，141.78 秒；full-module-final-release.log |
+| `python3 test/scripts/test_target_dependencies.py` | 31/31；覆盖未分类新文件、缺失实际对象/头闭包及跨模块禁链 |
+| 两配置 `check-target-dependencies.py --build-dir build/<mode>` | 退出 0；full-module-final-guard-debug.log、full-module-final-guard-release.log |
+| `./scripts/verify.sh format --all` | 退出 0；full-module-final-format.log |
+| 完整 181 个编译单元静态检查及修复复验 | full 首轮完成全部选择，5 处 optional 阻断已修复；4 个受影响单元及最后实例政策/性能单元复验退出 0；full-module-full.log、full-module-final-tidy.log、full-module-instance-tidy.log、full-module-performance-tidy.log |
+| ASan/UBSan 生产链选择 | 30/30，54.76 秒；数据、Job/Task、插件及 M1/DataRef/取消/嵌套/声学三拓扑；full-module-asan-tests.log |
+| 最后输出/实例政策修复的 ASan/UBSan 复验 | 6/6，4.29 秒；Compute/Workflow/统一入口/RPC/宿主/实例集成；full-module-asan-final-tests.log |
+| Release 两个路由性能消费者构建 | 退出 0；full-module-performance-build.log；只验证构建，不产生性能测量结论 |
+| 三组件安装消费者 | 纳入两配置完整测试，覆盖声学三拓扑、Model 两种 ABI、配置/数据保留和定向卸载 |
+| `git diff --check` | 退出 0 |
+
+日志均在 build/。XML 仅来自 GTest；脚本和 system 测试实际执行并计入 104 项，未冒称它们有 GTest XML。
+ASan 保持 detect_leaks=1、halt_on_error=1；只沿用既有 BrpcLeak.supp，没有新增或扩大抑制。
+
+`./scripts/verify.sh full` 的原始单次退出码为 1：两模式全量、格式与依赖已通过，末尾静态出现 5 处阻断。
+修复后只复验受影响编译单元；最后输出身份校验调整完成两模式 104 项及相应内存/静态复验，
+不能把原始 full 单次日志改写成退出 0。提示级复杂度、必要拥有型参数和外部 ABI 命名诊断已复核，
+保留职责完整性，没有全局关闭 -Werror 或按指标机械拆分对象。
+
+本轮为 x86_64 WSL；未新增 TSan、aarch64 实机、多机器或性能结论，共享 Conan 依赖未重新插桩。
+用户数据及离线缓存保留；没有提交、部署或发布。任务范围内没有剩余迁移或阻断检查。
+
 ## 2026-10-09：模块职责归位（当前工作区）
 
 本节验证当前工作区中的 Job/Task/Data 职责迁移、启动装配与回滚保活、模块依赖守卫。
