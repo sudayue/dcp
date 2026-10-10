@@ -5,7 +5,7 @@ contracts 的 DataReference 只表达节点/生产者 UUID、对象 UUID、schem
 
 BlobStore 提供目录独占、容量/水位预留、同步流式写入、校验、原子发布和读取租约。
 JobResultStore 是平台最终结果语义的别名，JobRegistry 单独管理 TTL 与最终状态。
-ProducerDataStore 提供临时发布权、Ready 描述、获取租约和准确 scope/根来源撤销；20ms 清理到期持有。
+ProducerDataStore 提供临时发布权、Ready 描述、获取租约和准确任务绑定/根来源撤销；20ms 清理到期持有。
 撤销授权由业务服务确认，存储不决定任务终态或执行退出。
 已经借出的文件与在途 Read 保持真实容量到最后使用者退出。来源执行租约最后析构。
 

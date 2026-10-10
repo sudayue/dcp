@@ -606,13 +606,13 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         }
     }
 
-    bool Cancel(const execution_contract::TaskScope& scope, ExecutionCode reason)
+    bool Cancel(const std::string& taskId, ExecutionCode reason)
     {
         std::lock_guard<std::mutex> lock(mutex);
         for (auto iterator = pending.begin(); iterator != pending.end(); ++iterator) {
             const auto& run = *iterator;
-            const auto& currentScope = run->Request().scope;
-            if (currentScope && *currentScope == scope) {
+            const auto& currentTaskId = run->Request().taskId;
+            if (currentTaskId && *currentTaskId == taskId) {
                 run->ScheduleNotification(ExecutionOutcome::Failed(reason, "排队计算已取消"));
                 completingQueued.splice(completingQueued.end(), pending, iterator);
                 condition.notify_all();
@@ -620,8 +620,8 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             }
         }
         for (const auto& run : running) {
-            const auto& currentScope = run->Request().scope;
-            if (currentScope && *currentScope == scope) {
+            const auto& currentTaskId = run->Request().taskId;
+            if (currentTaskId && *currentTaskId == taskId) {
                 run->ScheduleNotification(
                     ExecutionOutcome::Failed(reason, "计算已请求取消", {}, std::nullopt, run->IsExecuting())
                 );
@@ -729,9 +729,9 @@ bool ComputeRuntime::WaitStopped()
     return m_impl->WaitStopped();
 }
 
-bool ComputeRuntime::Cancel(const execution_contract::TaskScope& scope, ExecutionCode reason)
+bool ComputeRuntime::Cancel(const std::string& taskId, ExecutionCode reason)
 {
-    return m_impl->Cancel(scope, reason);
+    return m_impl->Cancel(taskId, reason);
 }
 
 ComputeRuntimeSnapshot ComputeRuntime::Snapshot() const

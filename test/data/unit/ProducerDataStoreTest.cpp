@@ -122,27 +122,24 @@ TEST_F(ProducerDataStoreTest, CloseAndExpiryKeepPhysicalResourcesUntilBorrowEnds
 TEST_F(ProducerDataStoreTest, AcquiredLeaseSurvivesPublicationExpiryAndScopeCancellationIsExact)
 {
     ProducerDataStore store(GenerateUuidV4(), Options());
-    execution_contract::TaskScope scope;
-    scope.rootTaskId = GenerateUuidV4();
-    scope.taskId = scope.rootTaskId;
-    scope.scopeId = GenerateUuidV4();
-    scope.pluginInstanceId = GenerateUuidV4();
+    const DataOrigin origin{GenerateUuidV4(), GenerateUuidV4()};
+    const auto& taskId = origin.taskId;
     const auto publicationExpiry = DataTimePoint::clock::now() + 200ms;
-    auto published = store.Publish(Payload("queue"), GenerateUuidV4(), publicationExpiry, {}, scope);
+    auto published = store.Publish(Payload("queue"), GenerateUuidV4(), publicationExpiry, {}, origin);
     ASSERT_TRUE(std::holds_alternative<DataReference>(published));
     const auto reference = std::get<DataReference>(published);
     auto acquired = store.Acquire(reference, publicationExpiry + 1s);
     ASSERT_TRUE(std::holds_alternative<std::string>(acquired));
     const auto leaseId = std::get<std::string>(acquired);
-    auto old = scope;
-    old.pluginInstanceId = GenerateUuidV4();
-    store.CancelScope(old);
+    auto old = taskId;
+    old = GenerateUuidV4();
+    store.CancelTask(old);
     EXPECT_TRUE(store.Describe(reference));
     store.Sweep(publicationExpiry + 1ms);
     auto borrowed = store.Borrow(reference, leaseId);
     ASSERT_TRUE(borrowed);
     EXPECT_FALSE(store.Describe(reference));
-    store.CancelScope(scope);
+    store.CancelTask(taskId);
     EXPECT_FALSE(store.Borrow(reference, leaseId));
     EXPECT_EQ(store.Snapshot().storage.usedBytes, 5U);
     borrowed.reset();

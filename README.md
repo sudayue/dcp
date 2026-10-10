@@ -8,7 +8,7 @@ Client -> Platform(combined) -> Plugin Process
 ```
 
 combined 在同一进程装配正式控制与执行组件，本地直接派发；算法仍在独立进程。
-4.0使用HTTP v3/RPC v4；Compute/Workflow正式接线与声学完整计算已实现，三组件安装链已验收。
+4.0使用HTTP v3/RPC v5；Compute/Workflow正式接线与声学完整计算已实现，三组件安装链已验收。
 架构收口进度及ARM真实环境待验范围见[实施记录](docs/remediation/platform-4.0-functional.md)。
 
 ## 进程

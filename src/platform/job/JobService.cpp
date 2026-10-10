@@ -215,7 +215,7 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
     if (operation.visibility != PluginOperationVisibility::kPublic) {
         return {
             JobStartCode::kInvalidArgument,
-            "内部操作只能由有效 Workflow scope 调用",
+            "内部操作只能由有效 Workflow taskId 调用",
             {},
             std::chrono::milliseconds::zero()
         };
@@ -271,7 +271,7 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
                         return;
                     }
                     Dispatch(
-                        std::move(invocation), deadline,
+                        jobId, std::move(invocation), deadline,
                         [this, done = std::move(done)](ExecutionOutcome outcome) mutable {
                             m_resultWriter->Submit(std::move(outcome), std::move(done));
                         }
@@ -309,9 +309,11 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
     }
     return {JobStartCode::kInternalError, "无法生成唯一 Job 标识", {}, std::chrono::milliseconds::zero()};
 }
-void JobService::Dispatch(ExecutionInvocation invocation, JobTimePoint deadline, ExecutionDone done)
+void JobService::Dispatch(
+    const std::string& jobId, ExecutionInvocation invocation, JobTimePoint deadline, ExecutionDone done
+)
 {
-    m_coordinator.ExecuteRoot(std::move(invocation), deadline, std::move(done));
+    m_coordinator.ExecuteRoot(jobId, std::move(invocation), deadline, std::move(done));
 }
 std::optional<JobRecord> JobService::GetJob(const std::string& jobId)
 {

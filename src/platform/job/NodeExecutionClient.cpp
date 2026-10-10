@@ -1,6 +1,6 @@
 /**
  * @file NodeExecutionClient.cpp
- * @brief 控制到执行节点的 v4 异步执行客户端实现
+ * @brief 控制到执行节点的 v5 异步执行客户端实现
  */
 
 #include "NodeExecutionClient.h"
@@ -19,9 +19,9 @@
 
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
-#include "node_execution_v4.pb.h"
+#include "node_execution_v5.pb.h"
 #include "platform/execution/ExecutionTransportFailure.h"
-#include "transport/ExecutionV4Codec.h"
+#include "transport/ExecutionV5Codec.h"
 
 namespace dcp {
 struct NodeExecutionClient::Impl
@@ -77,7 +77,7 @@ std::shared_ptr<NodeExecutionClient::ChannelEntry> NodeExecutionClient::GetChann
     options.timeout_ms = m_impl->m_options.timeoutMs;
     options.max_retry = 0;
     if (entry->channel->Init(target.endpoint.c_str(), &options) != 0) {
-        ERRLOG("无法初始化节点 v4 Channel: endpoint=%s", target.endpoint.c_str());
+        ERRLOG("无法初始化节点 v5 Channel: endpoint=%s", target.endpoint.c_str());
         return nullptr;
     }
 
@@ -108,8 +108,8 @@ void NodeExecutionClient::ExecuteAsync(
         std::shared_ptr<Impl> impl;
         std::shared_ptr<ChannelEntry> channel;
         NodeDispatchTarget target;
-        execution::v4::ExecuteRequest request;
-        execution::v4::ExecuteResponse response;
+        execution::v5::ExecuteRequest request;
+        execution::v5::ExecuteResponse response;
         brpc::Controller controller;
         PluginSelection selection;
         PayloadSchema outputSchema;
@@ -126,7 +126,7 @@ void NodeExecutionClient::ExecuteAsync(
                 }
                 return std::move(failure.outcome);
             }
-            auto outcome = protocol::v4::ReadOutcome(
+            auto outcome = protocol::v5::ReadOutcome(
                 std::move(response), request.request_id(), selection, outputSchema, maxResultBytes
             );
             const auto& receipt = outcome.Receipt();
@@ -209,7 +209,7 @@ void NodeExecutionClient::ExecuteAsync(
         call->outputSchema = operation->output;
         call->target = std::move(target);
         call->maxResultBytes = invocation.maxResultBytes;
-        protocol::v4::WriteInvocation(std::move(invocation), call->target.nodeInstanceId, &call->request);
+        protocol::v5::WriteInvocation(std::move(invocation), call->target.nodeInstanceId, &call->request);
         call->controller.set_timeout_ms(static_cast<int>(budgetMs));
         call->controller.set_max_retry(0);
         completion = std::make_unique<Completion>(call);
@@ -220,7 +220,7 @@ void NodeExecutionClient::ExecuteAsync(
         return;
     }
     // 发起者与完成通知共享 Call，覆盖同步回调已经执行、CallMethod 尚未返回的尾部。
-    node::v4::NodeExecutionService_Stub stub(call->channel->channel.get());
+    node::v5::NodeExecutionService_Stub stub(call->channel->channel.get());
     stub.Execute(&call->controller, &call->request, &call->response, completion.release());
 }
 

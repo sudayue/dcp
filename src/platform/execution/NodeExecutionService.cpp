@@ -63,8 +63,8 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         {
             done = {};
             reservation.reset();
-            if (scope) {
-                owner->DrainTransport(*scope);
+            if (taskId) {
+                owner->DrainTransport(*taskId);
             }
         }
         void Complete(ExecutionOutcome result)
@@ -80,10 +80,10 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             if (!completion) {
                 return;
             }
-            if (scope) {
+            if (taskId) {
                 std::lock_guard<std::mutex> lock(owner->mutex);
-                const auto found = owner->scopes.find(scope->scopeId);
-                if (found != owner->scopes.end() && found->second.scope == *scope) {
+                const auto found = owner->tasks.find(*taskId);
+                if (found != owner->tasks.end() && found->second.taskId == *taskId) {
                     found->second.logicalClosed = true;
                     if (!found->second.terminalCode) {
                         found->second.terminalCode = result.Code();
@@ -102,7 +102,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         // 先清理上游捕获，再归还插件预留，最后归还 Permit；局部发起者也持有 Call，覆盖内联完成后的发起尾部。
         Permit permit;
         std::shared_ptr<Impl> owner;
-        std::optional<execution_contract::TaskScope> scope;
+        std::optional<std::string> taskId;
         std::shared_ptr<PluginReservation> reservation;
         ExecutionDone done;
         std::mutex mutex;
@@ -158,24 +158,24 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             call->reservation = std::make_shared<PluginReservation>(std::move(*reservation));
             const auto& reserved = *call->reservation;
             const auto* operation = FindPluginOperation(reserved.Target().descriptor, invocation.request.operation);
-            if (!operation || invocation.callerScope) {
+            if (!operation || invocation.callerTaskId) {
                 call->Complete(ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行操作或调用封装非法"));
                 return;
             }
-            if (!invocation.request.scope && (operation->kind == PluginOperationKind::kWorkflow ||
-                                              operation->visibility == PluginOperationVisibility::kInternal)) {
+            if (!invocation.request.taskId && (operation->kind == PluginOperationKind::kWorkflow ||
+                                               operation->visibility == PluginOperationVisibility::kInternal)) {
                 call->Complete(
                     ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "Workflow 或内部操作必须由控制节点授权")
                 );
                 return;
             }
-            if (invocation.request.scope) {
-                const auto& scope = *invocation.request.scope;
-                if (scope.nodeInstanceId != nodeInstanceId || scope.pluginInstanceId != reserved.Target().instanceId ||
-                    !controlInstanceId || scope.controlInstanceId != controlInstanceId() ||
-                    scope.kind != operation->kind) {
+            if (invocation.request.taskId) {
+                const auto& taskId = *invocation.request.taskId;
+                if (invocation.expectedNodeInstanceId != nodeInstanceId ||
+                    invocation.expectedPluginInstanceId != reserved.Target().instanceId || !controlInstanceId ||
+                    invocation.expectedControlInstanceId != controlInstanceId()) {
                     call->Complete(ExecutionOutcome::Failed(
-                        ExecutionCode::kInstanceMismatch, "执行 scope 与当前节点、插件或操作不符"
+                        ExecutionCode::kInstanceMismatch, "执行 taskId 与当前节点、插件或操作不符"
                     ));
                     return;
                 }
@@ -192,7 +192,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                     node_execution::TimePoint::clock::now() + std::chrono::milliseconds(invocation.remainingTimeoutMs)
                 );
                 // 控制确认是阻塞边界，随后再次核对当前代次和真实插件 token。
-                if (scope.controlInstanceId != controlInstanceId() ||
+                if (invocation.expectedControlInstanceId != controlInstanceId() ||
                     !plugins.IsCurrent({reserved.Target().rpcEndpoint, reserved.Target().instanceId})) {
                     call->Complete(
                         ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "确认期间控制或插件代次已更换")
@@ -202,15 +202,18 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                 bool registered;
                 {
                     std::lock_guard<std::mutex> lock(mutex);
-                    const bool compute = scope.kind == PluginOperationKind::kCompute;
+                    const bool compute = operation->kind == PluginOperationKind::kCompute;
                     registered = admission.State() == NodeExecutionState::kRunning &&
-                                 scopes.size() < limits.maxScopeRecords &&
+                                 tasks.size() < limits.maxTaskRecords &&
                                  (!compute || computeInvocations < limits.maxComputeTasks) &&
-                                 scopes
+                                 tasks
                                      .emplace(
-                                         scope.scopeId,
-                                         LocalScope{
-                                             scope,
+                                         taskId,
+                                         LocalTask{
+                                             taskId,
+                                             invocation.expectedControlInstanceId,
+                                             invocation.request.rootTaskId,
+                                             operation->kind,
                                              {reserved.Target().rpcEndpoint, reserved.Target().instanceId},
                                              deadline,
                                              execution_contract::MakePluginSelection(invocation),
@@ -221,8 +224,8 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                                      )
                                      .second;
                     if (registered) {
-                        call->scope = scope;
-                        auto& record = scopes.at(scope.scopeId);
+                        call->taskId = taskId;
+                        auto& record = tasks.at(taskId);
                         record.reservation = call->reservation;
                         record.computeCredit = compute;
                         if (compute) {
@@ -231,7 +234,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                     }
                 }
                 if (!registered) {
-                    call->Complete(ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "执行 scope 重复或节点已关闭")
+                    call->Complete(ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "执行 taskId 重复或节点已关闭")
                     );
                     return;
                 }
@@ -253,21 +256,21 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
 
     void Close()
     {
-        std::vector<std::pair<node_execution::RuntimeToken, execution_contract::TaskScope>> cancelling;
+        std::vector<std::pair<node_execution::RuntimeToken, std::string>> cancelling;
         {
             std::lock_guard<std::mutex> lock(mutex);
             admission.BeginStop();
-            for (auto& [id, record] : scopes) {
+            for (auto& [id, record] : tasks) {
                 (void)id;
                 record.logicalClosed = true;
                 if (record.phase != execution_contract::ExecutionPhase::kDrained) {
                     record.stopReason = ExecutionCode::kStopping;
-                    cancelling.emplace_back(record.token, record.scope);
+                    cancelling.emplace_back(record.token, record.taskId);
                 }
             }
         }
-        for (const auto& [token, scope] : cancelling) {
-            RequestCancellation(token, scope, ExecutionCode::kStopping);
+        for (const auto& [token, taskId] : cancelling) {
+            RequestCancellation(token, taskId, ExecutionCode::kStopping);
         }
     }
 
@@ -277,8 +280,8 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         Close();
         std::unique_lock<std::mutex> lock(mutex);
         const bool clean = condition.wait_for(lock, limits.shutdownTimeout, [this] {
-            return admission.IsDrained() && (!report || scopes.empty()) &&
-                   std::all_of(scopes.begin(), scopes.end(), [](const auto& entry) {
+            return admission.IsDrained() && (!report || tasks.empty()) &&
+                   std::all_of(tasks.begin(), tasks.end(), [](const auto& entry) {
                        return entry.second.phase == execution_contract::ExecutionPhase::kDrained &&
                               entry.second.transportDrained;
                    });
@@ -300,9 +303,12 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
     }
 
     PluginService& plugins;
-    struct LocalScope
+    struct LocalTask
     {
-        execution_contract::TaskScope scope;
+        std::string taskId;
+        std::string controlInstanceId;
+        std::string rootTaskId;
+        PluginOperationKind kind = PluginOperationKind::kCompute;
         node_execution::RuntimeToken token;
         node_execution::TimePoint deadline;
         PluginSelection selection;
@@ -339,28 +345,37 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             if (phase == execution_contract::ExecutionPhase::kDrained && !transportDrained) {
                 visiblePhase = execution_contract::ExecutionPhase::kReturned;
             }
-            return {scope, visiblePhase, terminalCode, stopReason, progress};
+            return {taskId, visiblePhase, terminalCode, stopReason, progress};
         }
     };
     void PublishState(const execution_contract::ExecutionState& state) noexcept
     {
+        std::string expectedControlInstanceId;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            const auto found = tasks.find(state.taskId);
+            if (found == tasks.end()) {
+                return;
+            }
+            expectedControlInstanceId = found->second.controlInstanceId;
+        }
         bool acknowledged = false;
         try {
-            acknowledged = report && report(state);
+            acknowledged = report && report(state, expectedControlInstanceId);
         } catch (...) {
             WARNLOG("执行状态报告失败，保留准确事实等待重试");
         }
         if (acknowledged && state.phase == execution_contract::ExecutionPhase::kDrained) {
             std::lock_guard<std::mutex> lock(mutex);
-            const auto current = scopes.find(state.scope.scopeId);
-            if (current != scopes.end() && current->second.scope == state.scope && current->second.IsDrained()) {
-                scopes.erase(current);
+            const auto current = tasks.find(state.taskId);
+            if (current != tasks.end() && current->second.taskId == state.taskId && current->second.IsDrained()) {
+                tasks.erase(current);
                 condition.notify_all();
             }
         }
     }
     // 调用方持有账本锁；独立的执行和传输事实均确认后才领取资源，析构仍在锁外。
-    std::shared_ptr<PluginReservation> ReleaseDrainedResources(LocalScope& record)
+    std::shared_ptr<PluginReservation> ReleaseDrainedResources(LocalTask& record)
     {
         if (!record.IsDrained()) {
             return {};
@@ -378,8 +393,8 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         execution_contract::ExecutionState visible;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            const auto found = scopes.find(observed.scope.scopeId);
-            if (found == scopes.end() || found->second.scope != observed.scope) {
+            const auto found = tasks.find(observed.taskId);
+            if (found == tasks.end() || found->second.taskId != observed.taskId) {
                 return false;
             }
             auto& record = found->second;
@@ -394,26 +409,26 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
     }
 
     void RequestCancellation(
-        const node_execution::RuntimeToken& token, const execution_contract::TaskScope& scope, ExecutionCode reason
+        const node_execution::RuntimeToken& token, const std::string& taskId, ExecutionCode reason
     ) noexcept
     {
         try {
             if (cancel) {
-                cancel(token, scope, reason);
+                cancel(token, taskId, reason);
             }
         } catch (...) {
             WARNLOG("执行取消端口异常，保留停止原因等待重试");
         }
     }
-    void DrainTransport(const execution_contract::TaskScope& scope) noexcept
+    void DrainTransport(const std::string& taskId) noexcept
     {
         try {
             std::optional<execution_contract::ExecutionState> state;
             std::shared_ptr<PluginReservation> releasing;
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                const auto found = scopes.find(scope.scopeId);
-                if (found == scopes.end() || found->second.scope != scope) {
+                const auto found = tasks.find(taskId);
+                if (found == tasks.end() || found->second.taskId != taskId) {
                     return;
                 }
                 auto& record = found->second;
@@ -430,15 +445,15 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             ERRLOG("传输尾部报告异常，实际排空事实留在账本供监视通道收敛");
         }
     }
-    void PollExecution(const LocalScope& record)
+    void PollExecution(const LocalTask& record)
     {
         if (record.stopReason && record.phase != execution_contract::ExecutionPhase::kDrained) {
-            RequestCancellation(record.token, record.scope, *record.stopReason);
+            RequestCancellation(record.token, record.taskId, *record.stopReason);
         }
         if (record.phase != execution_contract::ExecutionPhase::kDrained && query && plugins.IsCurrent(record.token)) {
             try {
-                const auto observed = query(record.token, record.scope);
-                if (observed && observed->scope == record.scope && ObserveExecution(*observed)) {
+                const auto observed = query(record.token, record.taskId);
+                if (observed && observed->taskId == record.taskId && ObserveExecution(*observed)) {
                     return;
                 }
             } catch (...) {
@@ -448,8 +463,8 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         std::optional<execution_contract::ExecutionState> currentState;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            const auto found = scopes.find(record.scope.scopeId);
-            if (found != scopes.end() && found->second.scope == record.scope) {
+            const auto found = tasks.find(record.taskId);
+            if (found != tasks.end() && found->second.taskId == record.taskId) {
                 currentState = found->second.State();
             }
         }
@@ -462,15 +477,15 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
     {
         while (true) {
             try {
-                std::vector<LocalScope> pending;
+                std::vector<LocalTask> pending;
                 {
                     std::lock_guard<std::mutex> lock(mutex);
                     if (monitorStopped) {
                         return;
                     }
                     const auto now = node_execution::TimePoint::clock::now();
-                    std::vector<LocalScope*> candidates;
-                    for (auto& [id, record] : scopes) {
+                    std::vector<LocalTask*> candidates;
+                    for (auto& [id, record] : tasks) {
                         (void)id;
                         if (record.lastChecked + std::chrono::milliseconds(20) <= now) {
                             candidates.push_back(&record);
@@ -483,7 +498,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                             if (left->lastChecked != right->lastChecked) {
                                 return left->lastChecked < right->lastChecked;
                             }
-                            return left->scope.scopeId < right->scope.scopeId;
+                            return left->taskId < right->taskId;
                         }
                     );
                     for (std::size_t index = 0; index < count; ++index) {
@@ -508,7 +523,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
     std::string nodeInstanceId;
     std::function<std::string()> controlInstanceId;
     execution_contract::TaskExecutionAuthorizer authorize;
-    std::unordered_map<std::string, LocalScope> scopes;
+    std::unordered_map<std::string, LocalTask> tasks;
     mutable std::mutex mutex;
     std::condition_variable condition;
     ExecutionAdmission admission;
@@ -540,42 +555,63 @@ NodeExecutionService::~NodeExecutionService()
     }
 }
 
-void NodeExecutionService::ConfigureScopes(
+void NodeExecutionService::ConfigureTasks(
     std::string nodeInstanceId, std::function<std::string()> controlInstanceId,
     execution_contract::TaskExecutionAuthorizer authorize
 )
 {
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     if (m_impl->admission.State() != NodeExecutionState::kCreated) {
-        throw std::logic_error("节点 scope 装配必须先于启动");
+        throw std::logic_error("节点 taskId 装配必须先于启动");
     }
     m_impl->nodeInstanceId = std::move(nodeInstanceId);
     m_impl->controlInstanceId = std::move(controlInstanceId);
     m_impl->authorize = std::move(authorize);
 }
 
-std::optional<ExecutionOutcome> NodeExecutionService::ValidateCaller(const execution_contract::TaskScope& caller) const
+std::optional<ExecutionOutcome> NodeExecutionService::ValidateCaller(
+    const std::string& taskId, const std::string& requesterInstanceId
+) const
 {
-    Impl::LocalScope binding;
+    Impl::LocalTask binding;
     {
         std::lock_guard<std::mutex> lock(m_impl->mutex);
-        const auto found = m_impl->scopes.find(caller.scopeId);
-        if (m_impl->admission.State() != NodeExecutionState::kRunning || found == m_impl->scopes.end() ||
-            found->second.scope != caller || found->second.logicalClosed || found->second.stopReason ||
-            caller.kind != PluginOperationKind::kWorkflow) {
-            return ExecutionOutcome::Failed(
-                ExecutionCode::kInvalidArgument, "本机父 scope 未登记、已关闭或不是 Workflow"
-            );
+        const auto found = m_impl->tasks.find(taskId);
+        if (m_impl->admission.State() != NodeExecutionState::kRunning || found == m_impl->tasks.end() ||
+            found->second.logicalClosed || found->second.stopReason ||
+            found->second.kind != PluginOperationKind::kWorkflow ||
+            (!requesterInstanceId.empty() && requesterInstanceId != found->second.token.instanceId)) {
+            return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "本机父任务未登记、已关闭或调用实例不符");
         }
         binding = found->second;
     }
     if (node_execution::TimePoint::clock::now() >= binding.deadline) {
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "本机父执行期限已到");
     }
-    if (!m_impl->controlInstanceId || caller.controlInstanceId != m_impl->controlInstanceId() ||
+    if (!m_impl->controlInstanceId || binding.controlInstanceId != m_impl->controlInstanceId() ||
         !m_impl->plugins.IsCurrent(binding.token)) {
         return ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "父插件或控制进程代次已失效");
     }
+    return std::nullopt;
+}
+std::optional<ExecutionOutcome> NodeExecutionService::PrepareChild(execution_contract::ExecutionInvocation& invocation
+) const
+{
+    if (!invocation.callerTaskId) {
+        return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "缺少父任务");
+    }
+    if (auto failure = ValidateCaller(*invocation.callerTaskId, invocation.requesterInstanceId)) {
+        return failure;
+    }
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    const auto found = m_impl->tasks.find(*invocation.callerTaskId);
+    if (found == m_impl->tasks.end() || found->second.logicalClosed || found->second.stopReason) {
+        return ExecutionOutcome::Failed(ExecutionCode::kCancelled, "父任务在准备转发期间关闭");
+    }
+    invocation.expectedControlInstanceId = found->second.controlInstanceId;
+    invocation.expectedNodeInstanceId = m_impl->nodeInstanceId;
+    invocation.callerPluginInstanceId = found->second.token.instanceId;
+    invocation.requesterInstanceId = m_impl->nodeInstanceId;
     return std::nullopt;
 }
 
@@ -583,40 +619,44 @@ std::optional<ExecutionOutcome> NodeExecutionService::AuthorizeExecution(
     execution_contract::ExecutionInvocation& metadata, std::size_t inputBytes
 )
 {
-    if (!metadata.request.scope || metadata.callerScope) {
-        return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "插件执行缺少唯一控制 scope");
+    if (!metadata.request.taskId || metadata.callerTaskId) {
+        return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "插件执行缺少唯一控制 taskId");
     }
-    const auto& scope = *metadata.request.scope;
-    Impl::LocalScope binding;
+    const auto& taskId = *metadata.request.taskId;
+    Impl::LocalTask binding;
     {
         std::lock_guard<std::mutex> lock(m_impl->mutex);
-        const auto found = m_impl->scopes.find(scope.scopeId);
-        if (m_impl->admission.State() != NodeExecutionState::kRunning || found == m_impl->scopes.end() ||
-            found->second.scope != scope || found->second.logicalClosed || found->second.stopReason) {
-            return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "插件执行 scope 没有本机控制登记");
+        const auto found = m_impl->tasks.find(taskId);
+        if (m_impl->admission.State() != NodeExecutionState::kRunning || found == m_impl->tasks.end() ||
+            found->second.taskId != taskId || found->second.logicalClosed || found->second.stopReason) {
+            return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "插件执行 taskId 没有本机控制登记");
         }
         binding = found->second;
     }
     const auto selected = execution_contract::MakePluginSelection(metadata);
     if (selected != binding.selection || metadata.request.requestId != binding.requestId ||
         inputBytes != binding.inputBytes || metadata.maxResultBytes > binding.maxResultBytes ||
-        metadata.expectedPluginInstanceId != scope.pluginInstanceId) {
+        metadata.request.rootTaskId != binding.rootTaskId ||
+        metadata.expectedNodeInstanceId != m_impl->nodeInstanceId ||
+        metadata.expectedControlInstanceId != binding.controlInstanceId ||
+        (!metadata.requesterInstanceId.empty() && metadata.requesterInstanceId != binding.token.instanceId) ||
+        metadata.expectedPluginInstanceId != binding.token.instanceId) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "插件执行合同、关联或预算与本机登记不符");
     }
     if (node_execution::TimePoint::clock::now() >= binding.deadline) {
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "本机执行期限已到");
     }
-    if (!m_impl->controlInstanceId || scope.controlInstanceId != m_impl->controlInstanceId() ||
+    if (!m_impl->controlInstanceId || binding.controlInstanceId != m_impl->controlInstanceId() ||
         !m_impl->plugins.IsCurrent(binding.token)) {
         return ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "执行所属控制或插件实例代次已失效");
     }
     // 当前实例检查在锁外进行；领取时再核对登记未关闭，保证竞争请求只能领取一次。
     std::lock_guard<std::mutex> lock(m_impl->mutex);
-    const auto current = m_impl->scopes.find(scope.scopeId);
-    if (m_impl->admission.State() != NodeExecutionState::kRunning || current == m_impl->scopes.end() ||
-        current->second.scope != scope || current->second.logicalClosed || current->second.stopReason ||
+    const auto current = m_impl->tasks.find(taskId);
+    if (m_impl->admission.State() != NodeExecutionState::kRunning || current == m_impl->tasks.end() ||
+        current->second.taskId != taskId || current->second.logicalClosed || current->second.stopReason ||
         current->second.executionClaimed) {
-        return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行 scope 已关闭或执行权已领取");
+        return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行 taskId 已关闭或执行权已领取");
     }
     const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
         binding.deadline - node_execution::TimePoint::clock::now()
@@ -655,18 +695,26 @@ void NodeExecutionService::ConfigureLifecycle(
     m_impl->report = std::move(report);
 }
 
-bool NodeExecutionService::ReportExecutionState(execution_contract::ExecutionState state)
+bool NodeExecutionService::ReportExecutionState(
+    execution_contract::ExecutionState state, const std::string& reporterInstanceId
+)
 {
+    if (!reporterInstanceId.empty()) {
+        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        const auto found = m_impl->tasks.find(state.taskId);
+        if (found == m_impl->tasks.end() || found->second.token.instanceId != reporterInstanceId) {
+            return false;
+        }
+    }
     return m_impl->ObserveExecution(state);
 }
 
-std::optional<execution_contract::ExecutionState> NodeExecutionService::QueryExecutionState(
-    const execution_contract::TaskScope& scope
+std::optional<execution_contract::ExecutionState> NodeExecutionService::QueryExecutionState(const std::string& taskId
 ) const
 {
     std::lock_guard<std::mutex> lock(m_impl->mutex);
-    const auto found = m_impl->scopes.find(scope.scopeId);
-    if (found == m_impl->scopes.end() || found->second.scope != scope) {
+    const auto found = m_impl->tasks.find(taskId);
+    if (found == m_impl->tasks.end() || found->second.taskId != taskId) {
         return std::nullopt;
     }
     return found->second.State();
@@ -676,15 +724,15 @@ std::vector<execution_contract::ExecutionState> NodeExecutionService::ExecutionS
 {
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     std::vector<execution_contract::ExecutionState> states;
-    states.reserve(m_impl->scopes.size());
-    for (const auto& [id, record] : m_impl->scopes) {
+    states.reserve(m_impl->tasks.size());
+    for (const auto& [id, record] : m_impl->tasks) {
         (void)id;
         states.push_back(record.State());
     }
     return states;
 }
 
-bool NodeExecutionService::CancelExecution(const execution_contract::TaskScope& scope, ExecutionCode reason)
+bool NodeExecutionService::CancelExecution(const std::string& taskId, ExecutionCode reason)
 {
     if (reason != ExecutionCode::kCancelled && reason != ExecutionCode::kTimeout &&
         reason != ExecutionCode::kStopping) {
@@ -693,8 +741,8 @@ bool NodeExecutionService::CancelExecution(const execution_contract::TaskScope& 
     node_execution::RuntimeToken token;
     {
         std::lock_guard<std::mutex> lock(m_impl->mutex);
-        const auto found = m_impl->scopes.find(scope.scopeId);
-        if (found == m_impl->scopes.end() || found->second.scope != scope) {
+        const auto found = m_impl->tasks.find(taskId);
+        if (found == m_impl->tasks.end() || found->second.taskId != taskId) {
             return false;
         }
         auto& record = found->second;
@@ -707,7 +755,7 @@ bool NodeExecutionService::CancelExecution(const execution_contract::TaskScope& 
         record.logicalClosed = true;
         token = record.token;
     }
-    m_impl->RequestCancellation(token, scope, reason);
+    m_impl->RequestCancellation(token, taskId, reason);
     return true;
 }
 

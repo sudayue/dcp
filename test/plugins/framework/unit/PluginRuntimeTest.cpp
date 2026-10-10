@@ -112,18 +112,12 @@ protected:
         auto value = test::TestInvocation("{}");
         value.maxResultBytes = 1024 * 1024;
         value.remainingTimeoutMs = 1000;
-        m_scope = execution_contract::TaskScope{
-            "root",
-            "root",
-            {},
-            GenerateUuidV4(),
-            GenerateUuidV4(),
-            GenerateUuidV4(),
-            m_options.instanceId,
-            m_options.descriptor.operations.front().kind,
-            0
-        };
-        value.request.scope = m_scope;
+        m_taskId = GenerateUuidV4();
+        value.request.taskId = m_taskId;
+        value.request.rootTaskId = m_taskId;
+        value.expectedPluginInstanceId = m_options.instanceId;
+        value.expectedNodeInstanceId = "11111111-1111-4111-8111-111111111111";
+        value.expectedControlInstanceId = "22222222-2222-4222-8222-222222222222";
         return value;
     }
     ExecutionOutcome Execute(execution_contract::ExecutionInvocation invocation)
@@ -139,7 +133,7 @@ protected:
     PluginRuntimeOptions m_options;
     std::unique_ptr<PluginRuntime> m_runtime;
     std::filesystem::path m_directory;
-    execution_contract::TaskScope m_scope;
+    std::string m_taskId;
 };
 
 TEST_P(PluginRuntimeTest, InlineBoundaryKeepsPreparedResultWithoutPublishingData)
@@ -173,10 +167,10 @@ TEST_P(PluginRuntimeTest, OutputPublicationFailureAndTrackerCommitTheSameFinalRe
     Build([] { return ExecutionOutcome::Succeeded(std::string(data::kInlineBytes + 1, 'x')); });
     m_options.dataStore->Close();
     auto invocation = Invocation();
-    const auto scope = m_scope;
+    const auto taskId = m_taskId;
     const auto result = Execute(std::move(invocation));
     EXPECT_EQ(result.Code(), ExecutionCode::kUnavailable);
-    const auto state = m_runtime->Find(scope);
+    const auto state = m_runtime->Find(taskId);
     ASSERT_TRUE(state);
     if (!state) {
         return;
@@ -195,11 +189,11 @@ TEST_P(PluginRuntimeTest, ForeignInstanceReceiptCannotBecomeSuccessfulBusinessRe
         );
     });
     auto invocation = Invocation();
-    const auto scope = m_scope;
+    const auto taskId = m_taskId;
     const auto result = Execute(std::move(invocation));
     EXPECT_EQ(result.Code(), ExecutionCode::kInstanceMismatch);
     EXPECT_TRUE(result.ExecutionMayContinue());
-    const auto state = m_runtime->Find(scope);
+    const auto state = m_runtime->Find(taskId);
     if (!state) {
         FAIL() << "缺少准确执行记录";
         return;
@@ -224,10 +218,10 @@ TEST_P(PluginRuntimeTest, ExecutorCannotBypassOwnedOutputPublicationWithDataRefe
         );
     });
     auto invocation = Invocation();
-    const auto scope = m_scope;
+    const auto taskId = m_taskId;
     const auto result = Execute(std::move(invocation));
     EXPECT_EQ(result.Code(), ExecutionCode::kInternal);
-    const auto state = m_runtime->Find(scope);
+    const auto state = m_runtime->Find(taskId);
     if (!state) {
         FAIL() << "缺少准确执行记录";
         return;
@@ -247,12 +241,12 @@ TEST_P(PluginRuntimeTest, AuthorizationShortenedDeadlineNeverEntersBusiness)
         return ExecutionOutcome::Succeeded("{}");
     });
     auto invocation = Invocation();
-    const auto scope = m_scope;
+    const auto taskId = m_taskId;
     const auto result = Execute(std::move(invocation));
     EXPECT_EQ(result.Code(), ExecutionCode::kTimeout);
     EXPECT_TRUE(result.WasNotStarted());
     EXPECT_EQ(calls.load(), 0);
-    const auto state = m_runtime->Find(scope);
+    const auto state = m_runtime->Find(taskId);
     ASSERT_TRUE(state);
     if (!state) {
         return;
@@ -272,7 +266,7 @@ TEST_P(PluginRuntimeTest, DataReadFailureNeverEntersBusinessAndReleasesOwnedInpu
     });
     auto invocation = Invocation();
     invocation.request.input.body = data::DataReference{
-        m_scope.nodeInstanceId,
+        "11111111-1111-4111-8111-111111111111",
         GenerateUuidV4(),
         GenerateUuidV4(),
         "echo.input",
@@ -281,13 +275,13 @@ TEST_P(PluginRuntimeTest, DataReadFailureNeverEntersBusinessAndReleasesOwnedInpu
         100,
         std::string(64, 'a')
     };
-    const auto scope = m_scope;
+    const auto taskId = m_taskId;
     const auto result = Execute(std::move(invocation));
     EXPECT_EQ(result.Code(), ExecutionCode::kExecutionFailed);
     EXPECT_TRUE(result.WasNotStarted());
     EXPECT_EQ(calls.load(), 0);
     EXPECT_EQ(m_options.admission->Snapshot().inputBytes, 0U);
-    const auto state = m_runtime->Find(scope);
+    const auto state = m_runtime->Find(taskId);
     ASSERT_TRUE(state);
     if (!state) {
         return;
@@ -303,7 +297,7 @@ TEST_P(PluginRuntimeTest, StopWaitsForFinalExitReportAndKeepsFirstDeadline)
     std::promise<void> releaseReport;
     auto release = releaseReport.get_future().share();
     std::atomic<bool> reporterReturned{false};
-    m_options.executions->SetExitReporter([&](execution_contract::ExecutionState state) {
+    m_options.executions->SetExitReporter([&](execution_contract::ExecutionState state, const std::string&) {
         EXPECT_EQ(state.phase, execution_contract::ExecutionPhase::kDrained);
         reportEntered.set_value();
         release.wait();
@@ -385,25 +379,23 @@ INSTANTIATE_TEST_SUITE_P(ComputeAndWorkflow, PluginRuntimeTest, ::testing::Bool(
 TEST(ExecutionTrackerTest, StaleNodeCannotRetainCancelOrInspectCurrentScope)
 {
     auto tracker = std::make_shared<ExecutionTracker>();
-    const execution_contract::TaskScope scope{
-        "root", "task", "root", "scope", "control", "current-node", "plugin", PluginOperationKind::kCompute, 1
-    };
-    auto lease = tracker->Admit(scope);
+    const std::string taskId{"task"};
+    auto lease = tracker->Admit(taskId);
     ASSERT_TRUE(lease);
-    auto stale = scope;
-    stale.nodeInstanceId = "previous-node";
+    auto stale = taskId;
+    stale = "unknown-task";
     EXPECT_FALSE(tracker->Retain(stale));
     EXPECT_FALSE(tracker->Cancel(stale, ExecutionCode::kCancelled));
     EXPECT_FALSE(tracker->Find(stale));
     EXPECT_FALSE(lease->StopRequested());
-    EXPECT_EQ(tracker->Retain(scope), lease);
+    EXPECT_EQ(tracker->Retain(taskId), lease);
 
-    ASSERT_TRUE(tracker->Cancel(scope, ExecutionCode::kCancelled));
+    ASSERT_TRUE(tracker->Cancel(taskId, ExecutionCode::kCancelled));
     EXPECT_EQ(lease->Complete(ExecutionCode::kSucceeded), ExecutionCode::kCancelled);
     EXPECT_EQ(lease->Complete(ExecutionCode::kExecutionFailed), ExecutionCode::kCancelled);
     lease->Returned();
     lease.reset();
-    const auto state = tracker->Find(scope);
+    const auto state = tracker->Find(taskId);
     ASSERT_TRUE(state);
     if (!state) {
         return;
@@ -415,9 +407,7 @@ TEST(ExecutionTrackerTest, StaleNodeCannotRetainCancelOrInspectCurrentScope)
 TEST(ChildCallGatewayTest, ZeroByteLogicalReplyRetainsParentUntilCommunicationCaptureExits)
 {
     auto tracker = std::make_shared<ExecutionTracker>();
-    const execution_contract::TaskScope parent{
-        "root", "root", {}, "parent", "control", "node", "plugin", PluginOperationKind::kWorkflow, 0
-    };
+    const std::string parent{"root"};
     auto parentLease = tracker->Admit(parent);
     data::ProducerDataOptions options;
     const auto directory = std::filesystem::temp_directory_path() / ("dcp-zero-child-" + GenerateUuidV4());
@@ -436,7 +426,7 @@ TEST(ChildCallGatewayTest, ZeroByteLogicalReplyRetainsParentUntilCommunicationCa
             {}, store, tracker
         );
         auto invocation = test::TestInvocation({});
-        invocation.callerScope = parent;
+        invocation.callerTaskId = parent;
         gateway.Invoke(std::move(invocation), [&delivered](ExecutionOutcome) { ++delivered; });
         parentLease.reset();
         communication(ExecutionOutcome::Succeeded("{}"));

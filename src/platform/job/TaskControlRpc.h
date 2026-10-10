@@ -5,31 +5,31 @@
 #include <string>
 
 #include "platform/job/TaskInvocationRpcSupport.h"
-#include "task_control_v4.pb.h"
+#include "task_control_v5.pb.h"
 
 namespace dcp {
 class TaskCoordinator;
-class TaskControlRpc final : public task::v4::TaskControlService
+class TaskControlRpc final : public task::v5::TaskControlService
 {
 public:
     TaskControlRpc(TaskCoordinator& tasks, std::string controlInstanceId, std::size_t maxInputBytes);
     void AuthorizeExecution(
-        google::protobuf::RpcController* controller, const task::v4::AuthorizeExecutionRequest* request,
-        task::v4::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v5::AuthorizeExecutionRequest* request,
+        task::v5::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
     ) override;
     void InvokeChild(
-        google::protobuf::RpcController* controller, const execution::v4::ExecuteRequest* request,
-        task::v4::InvokeChildResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v5::InvokeChildRequest* request,
+        task::v5::InvokeChildResponse* response, google::protobuf::Closure* done
     ) override;
 
 private:
     void ReportExecutionState(
-        google::protobuf::RpcController* controller, const execution::v4::ExecutionStateReport* request,
-        execution::v4::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const execution::v5::ExecutionStateReport* request,
+        execution::v5::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override;
     void CancelChild(
-        google::protobuf::RpcController* controller, const task::v4::CancelChildRequest* request,
-        execution::v4::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v5::CancelChildRequest* request,
+        execution::v5::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override;
 
     TaskCoordinator& m_tasks;

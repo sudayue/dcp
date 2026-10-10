@@ -73,10 +73,10 @@ TEST_F(NodeExecutionClientTest, EvictionPreservesBorrowedChannelAndLateFailureCa
     ASSERT_NE(old, replacement);
     NodeExecutionClientTestPeer::Evict(client, Target(), old);
     EXPECT_EQ(replacement, NodeExecutionClientTestPeer::Acquire(client, Target()));
-    node::v4::NodeExecutionService_Stub stub(old->channel.get());
-    execution::v4::ExecuteRequest request;
-    protocol::v4::WriteInvocation(test::TestInvocation(), m_server.instanceId, &request);
-    execution::v4::ExecuteResponse response;
+    node::v5::NodeExecutionService_Stub stub(old->channel.get());
+    execution::v5::ExecuteRequest request;
+    protocol::v5::WriteInvocation(test::TestInvocation(), m_server.instanceId, &request);
+    execution::v5::ExecuteResponse response;
     brpc::Controller controller;
     controller.set_max_retry(0);
     stub.Execute(&controller, &request, &response, nullptr);

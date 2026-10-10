@@ -13,27 +13,27 @@
 #include <bthread/bthread.h>
 
 #include "ExecutionFixture.h"
-#include "plugin_runtime_v4.pb.h"
-#include "transport/ExecutionV4Codec.h"
+#include "plugin_runtime_v5.pb.h"
+#include "transport/ExecutionV5Codec.h"
 
 namespace dcp::test {
-class PluginTestServer final : public dcp::plugin::v4::PluginRuntimeService
+class PluginTestServer final : public dcp::plugin::v5::PluginRuntimeService
 {
 public:
     void Probe(
-        google::protobuf::RpcController*, const plugin::v4::ProbeRequest*, plugin::v4::ProbeResponse* response,
+        google::protobuf::RpcController*, const plugin::v5::ProbeRequest*, plugin::v5::ProbeResponse* response,
         google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
-        response->set_protocol_version(wrongVersion ? 99 : 4);
+        response->set_protocol_version(wrongVersion ? 99 : 5);
         response->set_instance_id(instanceId);
         response->set_instance_name("测试实例");
-        protocol::v4::WriteAdvertisement(MakePluginAdvertisement(descriptor), response->mutable_plugin());
+        protocol::v5::WriteAdvertisement(MakePluginAdvertisement(descriptor), response->mutable_plugin());
     }
     void Execute(
-        google::protobuf::RpcController* controller, const execution::v4::ExecuteRequest* request,
-        execution::v4::ExecuteResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const execution::v5::ExecuteRequest* request,
+        execution::v5::ExecuteResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -60,7 +60,7 @@ public:
         outcome = execution_contract::PrepareExecutionResult(
             std::move(outcome), TestSelection(), descriptor.operations.front().output, instanceId
         );
-        protocol::v4::WriteOutcome(
+        protocol::v5::WriteOutcome(
             request->request_id(), TestSelection(), descriptor.operations.front().output, instanceId,
             std::move(outcome), response
         );

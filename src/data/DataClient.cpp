@@ -11,11 +11,11 @@
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 
-#include "data_v4.pb.h"
+#include "data_v5.pb.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "infra/net/Endpoint.h"
-#include "transport/ExecutionV4Codec.h"
+#include "transport/ExecutionV5Codec.h"
 
 namespace dcp::data {
 namespace {
@@ -39,11 +39,11 @@ std::shared_ptr<brpc::Channel> Channel(const std::string& endpoint)
     }
     return channel;
 }
-void WriteObject(const DataReference& reference, v4::DataObjectRequest* request)
+void WriteObject(const DataReference& reference, v5::DataObjectRequest* request)
 {
-    request->set_protocol_version(4);
+    request->set_protocol_version(5);
     request->set_expected_instance_id(reference.producerInstanceId);
-    protocol::v4::WriteDataReference(reference, request->mutable_reference());
+    protocol::v5::WriteDataReference(reference, request->mutable_reference());
 }
 }  // namespace
 struct DataClient::State
@@ -80,15 +80,15 @@ struct DataClient::ReadSession
             return;
         }
         try {
-            v4::DataReleaseRequest request;
+            v5::DataReleaseRequest request;
             WriteObject(reference, request.mutable_object());
             request.set_lease_id(leaseId);
             request.set_release_source(true);
-            v4::DataReleaseResponse response;
+            v5::DataReleaseResponse response;
             brpc::Controller controller;
             controller.set_timeout_ms(200);
             controller.set_max_retry(0);
-            v4::DataProducerService_Stub stub(channel.get());
+            v5::DataProducerService_Stub stub(channel.get());
             stub.Release(&controller, &request, &response, nullptr);
         } catch (...) {
             WARNLOG("数据释放RPC异常，来源租约保留到生产者期限清理");
@@ -115,12 +115,12 @@ bool DataClient::ReadSession::Read(
             error = "数据传输已取消或期限已到";
             return false;
         }
-        v4::DataChunkRequest request;
+        v5::DataChunkRequest request;
         WriteObject(reference, request.mutable_object());
         request.set_lease_id(leaseId);
         request.set_offset(offset);
         request.set_length(static_cast<std::uint32_t>(length));
-        v4::DataChunkResponse response;
+        v5::DataChunkResponse response;
         brpc::Controller controller;
         const auto timeout = Timeout(deadline);
         if (timeout == 0) {
@@ -129,9 +129,9 @@ bool DataClient::ReadSession::Read(
         }
         controller.set_timeout_ms(timeout);
         controller.set_max_retry(0);
-        v4::DataProducerService_Stub stub(channel.get());
+        v5::DataProducerService_Stub stub(channel.get());
         stub.Read(&controller, &request, &response, nullptr);
-        if (controller.Failed() || response.protocol_version() != 4 || !response.succeeded() ||
+        if (controller.Failed() || response.protocol_version() != 5 || !response.succeeded() ||
             response.data().size() != length || Stopped()) {
             error = controller.Failed() ? "数据生产者读取RPC失败：" + controller.ErrorText()
                                         : "数据分块失败、长度失配或取消：" + response.message();
@@ -174,17 +174,17 @@ std::optional<std::string> DataClient::ResolveProducer(
         return std::nullopt;
     }
     auto channel = Channel(resolverEndpoint);
-    v4::DataResolveRequest request;
-    request.set_protocol_version(4);
+    v5::DataResolveRequest request;
+    request.set_protocol_version(5);
     request.set_expected_instance_id(resolverInstanceId);
-    protocol::v4::WriteDataReference(reference, request.mutable_reference());
-    v4::DataResolveResponse response;
+    protocol::v5::WriteDataReference(reference, request.mutable_reference());
+    v5::DataResolveResponse response;
     brpc::Controller controller;
     controller.set_timeout_ms(Timeout(deadline));
     controller.set_max_retry(0);
-    v4::DataResolverService_Stub stub(channel.get());
+    v5::DataResolverService_Stub stub(channel.get());
     stub.Resolve(&controller, &request, &response, nullptr);
-    if (controller.Failed() || response.protocol_version() != 4 || !response.resolved()) {
+    if (controller.Failed() || response.protocol_version() != 5 || !response.resolved()) {
         error = controller.Failed() ? "数据登记解析RPC失败：" + controller.ErrorText() : response.message();
         return std::nullopt;
     }
@@ -219,7 +219,7 @@ DataReadResult DataClient::Acquire(
             return DataFailure{std::move(error)};
         }
         lease->channel = Channel(*endpoint);
-        v4::DataAcquireRequest request;
+        v5::DataAcquireRequest request;
         WriteObject(reference, request.mutable_object());
         const auto remaining =
             std::chrono::duration_cast<std::chrono::milliseconds>(deadline - DataTimePoint::clock::now());
@@ -227,13 +227,13 @@ DataReadResult DataClient::Acquire(
             return DataFailure{"数据登记解析后期限已到或已取消"};
         }
         request.set_remaining_timeout_ms(static_cast<std::uint64_t>(remaining.count()));
-        v4::DataAcquireResponse response;
+        v5::DataAcquireResponse response;
         brpc::Controller controller;
         controller.set_timeout_ms(Timeout(deadline));
         controller.set_max_retry(0);
-        v4::DataProducerService_Stub stub(lease->channel.get());
+        v5::DataProducerService_Stub stub(lease->channel.get());
         stub.Acquire(&controller, &request, &response, nullptr);
-        if (controller.Failed() || response.protocol_version() != 4 || !response.acquired() ||
+        if (controller.Failed() || response.protocol_version() != 5 || !response.acquired() ||
             !IsValidUuid(response.lease_id())) {
             return DataFailure{controller.Failed() ? "数据获取RPC失败：" + controller.ErrorText() : response.message()};
         }

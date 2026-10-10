@@ -8,7 +8,7 @@
 
 #include "DataOptions.h"
 #include "infra/identity/Uuid.h"
-#include "transport/ExecutionV4Codec.h"
+#include "transport/ExecutionV5Codec.h"
 
 namespace dcp::data {
 DataProducerRpc::DataProducerRpc(ProducerDataStore& store, std::string producerInstanceId, std::size_t maxTransfers)
@@ -20,22 +20,22 @@ DataProducerRpc::DataProducerRpc(ProducerDataStore& store, std::string producerI
         throw std::invalid_argument("数据生产者实例或传输上限非法");
     }
 }
-std::optional<DataReference> DataProducerRpc::Object(const v4::DataObjectRequest& request) const
+std::optional<DataReference> DataProducerRpc::Object(const v5::DataObjectRequest& request) const
 {
-    auto reference = protocol::v4::ReadDataReference(request.reference());
-    if (!reference || request.protocol_version() != 4 || request.expected_instance_id() != m_producerInstanceId ||
+    auto reference = protocol::v5::ReadDataReference(request.reference());
+    if (!reference || request.protocol_version() != 5 || request.expected_instance_id() != m_producerInstanceId ||
         reference->producerInstanceId != m_producerInstanceId) {
         return std::nullopt;
     }
     return reference;
 }
 void DataProducerRpc::Describe(
-    google::protobuf::RpcController*, const v4::DataObjectRequest* request, v4::DataDescribeResponse* response,
+    google::protobuf::RpcController*, const v5::DataObjectRequest* request, v5::DataDescribeResponse* response,
     google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(4);
+    response->set_protocol_version(5);
     const auto reference = request ? Object(*request) : std::nullopt;
     const auto described = reference ? m_store.Describe(*reference) : std::nullopt;
     if (!described) {
@@ -43,16 +43,16 @@ void DataProducerRpc::Describe(
         return;
     }
     response->set_ready(true);
-    protocol::v4::WriteDataReference(*described, response->mutable_reference());
+    protocol::v5::WriteDataReference(*described, response->mutable_reference());
 }
 void DataProducerRpc::Acquire(
-    google::protobuf::RpcController*, const v4::DataAcquireRequest* request, v4::DataAcquireResponse* response,
+    google::protobuf::RpcController*, const v5::DataAcquireRequest* request, v5::DataAcquireResponse* response,
     google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
     const auto arrival = DataTimePoint::clock::now();
-    response->set_protocol_version(4);
+    response->set_protocol_version(5);
     try {
         const auto reference = request ? Object(request->object()) : std::nullopt;
         if (!reference || request->remaining_timeout_ms() == 0 ||
@@ -75,7 +75,7 @@ void DataProducerRpc::Acquire(
     }
 }
 void DataProducerRpc::Read(
-    google::protobuf::RpcController*, const v4::DataChunkRequest* request, v4::DataChunkResponse* response,
+    google::protobuf::RpcController*, const v5::DataChunkRequest* request, v5::DataChunkResponse* response,
     google::protobuf::Closure* done
 )
 {
@@ -95,7 +95,7 @@ void DataProducerRpc::Read(
     TransferPermit permit{*this};
     std::shared_ptr<DataObjectLease> lease;
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(4);
+    response->set_protocol_version(5);
     const auto reference = request ? Object(request->object()) : std::nullopt;
     if (!reference || !IsValidUuid(request->lease_id()) || request->length() == 0 || request->length() > kChunkBytes ||
         request->offset() > reference->length || request->length() > reference->length - request->offset()) {
@@ -139,12 +139,12 @@ void DataProducerRpc::Read(
     }
 }
 void DataProducerRpc::Release(
-    google::protobuf::RpcController*, const v4::DataReleaseRequest* request, v4::DataReleaseResponse* response,
+    google::protobuf::RpcController*, const v5::DataReleaseRequest* request, v5::DataReleaseResponse* response,
     google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(4);
+    response->set_protocol_version(5);
     const auto reference = request ? Object(request->object()) : std::nullopt;
     if (!reference) {
         return;

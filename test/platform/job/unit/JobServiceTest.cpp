@@ -63,10 +63,10 @@ protected:
             [this](NodeDispatchTarget target, ExecutionInvocation invocation, JobTimePoint, ExecutionDone done) {
                 ++m_calls;
                 std::lock_guard<std::mutex> lock(m_mutex);
-                const auto scope = invocation.request.scope.value();
-                auto completion = [this, scope, done = std::move(done)](ExecutionOutcome outcome) mutable {
+                const auto taskId = invocation.request.taskId.value();
+                auto completion = [this, taskId, done = std::move(done)](ExecutionOutcome outcome) mutable {
                     done(std::move(outcome));
-                    m_coordinator->ReportExecutionExited(scope);
+                    m_coordinator->ReportExecutionExited(taskId);
                 };
                 m_pending.push_back({std::move(target), std::move(invocation), std::move(completion)});
                 m_condition.notify_all();

@@ -1,6 +1,6 @@
 /**
  * @file PluginClient.h
- * @brief 节点到 Plugin v4 进程的 RPC Client
+ * @brief 节点到 Plugin v5 进程的 RPC Client
  */
 
 #ifndef DCP_PLATFORM_EXECUTION_PLUGIN_CLIENT_H
@@ -31,7 +31,7 @@ struct PluginClientOptions
 /** @brief 校验 RPC 超时及 Probe 毫秒范围；无效时抛出 std::invalid_argument。 */
 void ValidatePluginClientOptions(const PluginClientOptions& options);
 
-/** @brief 管理到 Plugin v4 进程的 Channel、Probe 与单次 Execute。 */
+/** @brief 管理到 Plugin v5 进程的 Channel、Probe 与单次 Execute。 */
 class PluginClient
 {
 public:
@@ -41,7 +41,7 @@ public:
     PluginClient(const PluginClient&) = delete;
     PluginClient& operator=(const PluginClient&) = delete;
 
-    /** @brief 通过 v4 探测并校验完整描述、实际实例与运维名称。 */
+    /** @brief 通过 v5 探测并校验完整描述、实际实例与运维名称。 */
     PluginProbeResult Probe(const std::string& endpoint);
     /** @brief 转发业务字节；期限涵盖本跳发起，完成前及发起尾部拥有全部 RPC 资源，不重发。 */
     void ExecuteAsync(

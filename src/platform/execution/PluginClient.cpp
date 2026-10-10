@@ -1,6 +1,6 @@
 /**
  * @file PluginClient.cpp
- * @brief 节点到 Plugin v4 进程的 RPC Client 实现
+ * @brief 节点到 Plugin v5 进程的 RPC Client 实现
  */
 
 #include "PluginClient.h"
@@ -22,8 +22,8 @@
 #include "infra/log/Log.h"
 #include "infra/net/Endpoint.h"
 #include "platform/execution/ExecutionTransportFailure.h"
-#include "plugin_runtime_v4.pb.h"
-#include "transport/ExecutionV4Codec.h"
+#include "plugin_runtime_v5.pb.h"
+#include "transport/ExecutionV5Codec.h"
 
 namespace dcp {
 struct PluginClient::Impl
@@ -49,7 +49,7 @@ using execution_contract::ExecutionOutcome;
 struct PluginClient::ChannelEntry
 {
     brpc::Channel channel;
-    std::unique_ptr<dcp::plugin::v4::PluginRuntimeService_Stub> stub;
+    std::unique_ptr<dcp::plugin::v5::PluginRuntimeService_Stub> stub;
 };
 
 void ValidatePluginClientOptions(const PluginClientOptions& options)
@@ -90,10 +90,10 @@ PluginProbeResult PluginClient::Probe(const std::string& endpoint)
         result.message = "无法连接到插件端点：" + endpoint;
         return result;
     }
-    dcp::plugin::v4::PluginRuntimeService_Stub stub(&channel);
-    dcp::plugin::v4::ProbeRequest request;
-    request.set_protocol_version(protocol::v4::kExecutionProtocolVersion);
-    dcp::plugin::v4::ProbeResponse response;
+    dcp::plugin::v5::PluginRuntimeService_Stub stub(&channel);
+    dcp::plugin::v5::ProbeRequest request;
+    request.set_protocol_version(protocol::v5::kExecutionProtocolVersion);
+    dcp::plugin::v5::ProbeResponse response;
     brpc::Controller controller;
     controller.set_max_retry(0);
     stub.Probe(&controller, &request, &response, nullptr);
@@ -106,12 +106,12 @@ PluginProbeResult PluginClient::Probe(const std::string& endpoint)
         result.message = "插件正在停止，Probe仍可查询资源事实但不再用于准入";
         return result;
     }
-    if (response.protocol_version() != protocol::v4::kExecutionProtocolVersion || !response.has_plugin() ||
+    if (response.protocol_version() != protocol::v5::kExecutionProtocolVersion || !response.has_plugin() ||
         !IsValidUuid(response.instance_id())) {
         result.message = "插件探测返回协议版本、实例或描述无效";
         return result;
     }
-    auto advertisement = protocol::v4::ReadAdvertisement(response.plugin(), result.message);
+    auto advertisement = protocol::v5::ReadAdvertisement(response.plugin(), result.message);
     if (!advertisement) {
         return result;
     }
@@ -151,8 +151,8 @@ void PluginClient::ExecuteAsync(
         std::shared_ptr<Impl> impl;
         std::shared_ptr<ChannelEntry> channel;
         node_execution::PluginTarget target;
-        execution::v4::ExecuteRequest request;
-        execution::v4::ExecuteResponse response;
+        execution::v5::ExecuteRequest request;
+        execution::v5::ExecuteResponse response;
         brpc::Controller controller;
         PluginSelection selection;
         PayloadSchema outputSchema;
@@ -178,7 +178,7 @@ void PluginClient::ExecuteAsync(
                 }
                 return std::move(failure.outcome);
             }
-            auto outcome = protocol::v4::ReadOutcome(
+            auto outcome = protocol::v5::ReadOutcome(
                 std::move(response), request.request_id(), selection, outputSchema, maxResultBytes
             );
             const auto& receipt = outcome.Receipt();
@@ -260,7 +260,7 @@ void PluginClient::ExecuteAsync(
         call->outputSchema = operation->output;
         call->target = std::move(target);
         call->maxResultBytes = invocation.maxResultBytes;
-        protocol::v4::WriteInvocation(std::move(invocation), call->target.instanceId, &call->request);
+        protocol::v5::WriteInvocation(std::move(invocation), call->target.instanceId, &call->request);
         call->controller.set_timeout_ms(static_cast<int>(budgetMs));
         call->controller.set_max_retry(0);
         completion = std::make_unique<Completion>(call);
@@ -314,7 +314,7 @@ std::shared_ptr<PluginClient::ChannelEntry> PluginClient::GetOrCreateChannel(con
         ERRLOG("PluginClient 无法初始化 Channel: endpoint=%s", target.rpcEndpoint.c_str());
         return nullptr;
     }
-    entry->stub = std::make_unique<dcp::plugin::v4::PluginRuntimeService_Stub>(&entry->channel);
+    entry->stub = std::make_unique<dcp::plugin::v5::PluginRuntimeService_Stub>(&entry->channel);
     std::lock_guard<bthread::Mutex> lock(m_impl->m_mutex);
     if (m_impl->m_options.isCurrent && !m_impl->m_options.isCurrent({target.rpcEndpoint, target.instanceId})) {
         return nullptr;

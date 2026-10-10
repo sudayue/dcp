@@ -156,22 +156,20 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
             assert result["sum"] == 12 and [child["value"] for child in result["children"]] == [2, 4, 6], result
             root_trace = result["workflow"]
             assert root_trace["pid"] == workflow.pid and root_trace["task"] == root_trace["root"] == job
-            assert root_trace["parent"] == "" and root_trace["depth"] == 0
-            assert state["execution_receipt"]["plugin_instance_id"] == root_trace["plugin"]
+            root_trace["plugin"] = state["execution_receipt"]["plugin_instance_id"]
             child_ids, request_ids, nodes = set(), set(), set()
             for child in result["children"]:
                 trace, receipt = child["trace"], child["receipt"]
                 assert trace["pid"] in {process.pid for process in compute_processes}
-                assert trace["root"] == trace["parent"] == job and trace["depth"] == 1
-                assert trace["control"] == root_trace["control"]
-                assert receipt["plugin_instance_id"] == trace["plugin"]
+                assert trace["root"] == job and trace["task"] != job
+                trace["plugin"] = receipt["plugin_instance_id"]
                 assert receipt["plugin_id"] == compute_id and receipt["package_digest"] == digest
                 assert receipt["version"] == "1.0.0" and receipt["operation"] == "double"
                 assert trace["request_id"] != "m1-client"
                 uuid.UUID(trace["request_id"])
                 child_ids.add(trace["task"])
                 request_ids.add(trace["request_id"])
-                nodes.add(trace["node"])
+                nodes.add(plugin_locations[trace["pid"]][1])
             assert len(child_ids) == len(request_ids) == 3
             if topology == "same_instance":
                 assert all(child["trace"]["plugin"] == root_trace["plugin"] for child in result["children"])
@@ -255,7 +253,7 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
                         status, _, body = request(base, f"/api/dcp/v3/jobs/{nested_job}/result")
                         nested = json.loads(body)
                         assert status == 200 and nested["sum"] == 12 and len(nested["ancestors"]) == levels - 1, nested
-                        assert all(child["trace"]["depth"] == levels for child in nested["children"]), nested
+                        assert all(child["trace"]["root"] == nested_job for child in nested["children"]), nested
             if verify_data:
                 padding = "数据引用" * (64 * 1024)
                 data_input = json.dumps({"numbers": [1, 2, 3, 4, 5, 6], "padding": padding}, ensure_ascii=False).encode()

@@ -155,9 +155,9 @@ dcp_register_module(dcp_execution_client transport transport
 )
 dcp_register_module(dcp_execution_codec transport transport
     SOURCES
-        src/transport/ExecutionV4Codec.cpp
+        src/transport/ExecutionV5Codec.cpp
     HEADERS
-        src/transport/ExecutionV4Codec.h
+        src/transport/ExecutionV5Codec.h
 )
 dcp_register_module(dcp_execution_contract contracts values
     SOURCES
@@ -172,7 +172,6 @@ dcp_register_module(dcp_execution_contract contracts values
         src/contracts/ExecutionState.h
         src/contracts/PayloadEncoding.h
         src/contracts/PluginDescriptor.h
-        src/contracts/TaskScope.h
 )
 dcp_register_module(dcp_identity infra.identity utility
     SOURCES

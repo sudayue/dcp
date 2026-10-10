@@ -15,12 +15,12 @@
 #include "data/DataProducerRpc.h"
 #include "infra/identity/Uuid.h"
 #include "platform/node/DataResolverRpc.h"
-#include "transport/ExecutionV4Codec.h"
+#include "transport/ExecutionV5Codec.h"
 
 namespace dcp::data {
 namespace {
 using namespace std::chrono_literals;
-class AlteredDataRpc final : public v4::DataProducerService
+class AlteredDataRpc final : public v5::DataProducerService
 {
 public:
     explicit AlteredDataRpc(DataProducerRpc& source)
@@ -28,29 +28,29 @@ public:
     {
     }
     void Describe(
-        google::protobuf::RpcController* controller, const v4::DataObjectRequest* request,
-        v4::DataDescribeResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const v5::DataObjectRequest* request,
+        v5::DataDescribeResponse* response, google::protobuf::Closure* done
     ) override
     {
         m_source.Describe(controller, request, response, done);
     }
     void Acquire(
-        google::protobuf::RpcController* controller, const v4::DataAcquireRequest* request,
-        v4::DataAcquireResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const v5::DataAcquireRequest* request,
+        v5::DataAcquireResponse* response, google::protobuf::Closure* done
     ) override
     {
         m_source.Acquire(controller, request, response, done);
     }
     void Release(
-        google::protobuf::RpcController* controller, const v4::DataReleaseRequest* request,
-        v4::DataReleaseResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const v5::DataReleaseRequest* request,
+        v5::DataReleaseResponse* response, google::protobuf::Closure* done
     ) override
     {
         m_source.Release(controller, request, response, done);
     }
     void Read(
-        google::protobuf::RpcController* controller, const v4::DataChunkRequest* request,
-        v4::DataChunkResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const v5::DataChunkRequest* request,
+        v5::DataChunkResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -157,19 +157,19 @@ TEST_F(DataRpcTest, ChunkCompletionRetainsTransferPermitAndStorageBorrow)
     ASSERT_TRUE(std::holds_alternative<std::string>(acquired));
     const auto leaseId = std::get<std::string>(acquired);
     DataProducerRpc rpc(*m_store, m_producerId, 1);
-    v4::DataChunkRequest request;
-    request.mutable_object()->set_protocol_version(4);
+    v5::DataChunkRequest request;
+    request.mutable_object()->set_protocol_version(5);
     request.mutable_object()->set_expected_instance_id(m_producerId);
-    protocol::v4::WriteDataReference(reference, request.mutable_object()->mutable_reference());
+    protocol::v5::WriteDataReference(reference, request.mutable_object()->mutable_reference());
     request.set_lease_id(leaseId);
     request.set_length(1);
-    v4::DataChunkResponse response;
+    v5::DataChunkResponse response;
     bool completed = false;
     CompletionProbe done([&] {
         completed = true;
         EXPECT_TRUE(response.succeeded());
         EXPECT_EQ(rpc.Snapshot().serverTransfers, 1U);
-        v4::DataChunkResponse concurrent;
+        v5::DataChunkResponse concurrent;
         rpc.Read(nullptr, &request, &concurrent, nullptr);
         EXPECT_FALSE(concurrent.succeeded());
         EXPECT_TRUE(m_store->ReleaseSource(reference));
@@ -197,18 +197,18 @@ TEST_F(DataRpcTest, ResolverBindsOwnProducerAndNeverReusesEndpointForForeignIden
         },
         endpoint
     );
-    v4::DataResolveRequest request;
-    request.set_protocol_version(4);
+    v5::DataResolveRequest request;
+    request.set_protocol_version(5);
     request.set_expected_instance_id(m_nodeId);
-    protocol::v4::WriteDataReference(reference, request.mutable_reference());
-    v4::DataResolveResponse own;
+    protocol::v5::WriteDataReference(reference, request.mutable_reference());
+    v5::DataResolveResponse own;
     resolver.Resolve(nullptr, &request, &own, nullptr);
     EXPECT_TRUE(own.resolved());
     EXPECT_EQ(own.endpoint(), endpoint);
     EXPECT_FALSE(queriedDirectory);
     reference.producerInstanceId = GenerateUuidV4();
-    protocol::v4::WriteDataReference(reference, request.mutable_reference());
-    v4::DataResolveResponse foreign;
+    protocol::v5::WriteDataReference(reference, request.mutable_reference());
+    v5::DataResolveResponse foreign;
     resolver.Resolve(nullptr, &request, &foreign, nullptr);
     EXPECT_FALSE(foreign.resolved());
     EXPECT_TRUE(queriedDirectory);

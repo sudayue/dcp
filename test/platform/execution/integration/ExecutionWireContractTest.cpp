@@ -5,13 +5,13 @@
 
 #include <gtest/gtest.h>
 
-#include "node_control_v4.pb.h"
-#include "node_execution_v4.pb.h"
-#include "plugin_registration_v4.pb.h"
-#include "plugin_runtime_v4.pb.h"
-#include "transport/ExecutionV4Codec.h"
+#include "node_control_v5.pb.h"
+#include "node_execution_v5.pb.h"
+#include "plugin_registration_v5.pb.h"
+#include "plugin_runtime_v5.pb.h"
+#include "transport/ExecutionV5Codec.h"
 
-namespace dcp::protocol::v4 {
+namespace dcp::protocol::v5 {
 namespace {
 
 constexpr char kInstanceId[] = "00000000-0000-4000-8000-000000000001";
@@ -51,7 +51,7 @@ ExecutionInvocation MakeInvocation()
 TEST(ExecutionWireContractTest, DescriptorRoundTripValidatesFullOperationAndCapacity)
 {
     const auto descriptor = MakeDescriptor();
-    common::v4::PluginDescriptor encoded;
+    common::v5::PluginDescriptor encoded;
     WriteDescriptor(descriptor, &encoded);
     std::string error;
     const auto decoded = ReadDescriptor(encoded, error);
@@ -60,7 +60,7 @@ TEST(ExecutionWireContractTest, DescriptorRoundTripValidatesFullOperationAndCapa
         return;
     }
     EXPECT_EQ(*decoded, descriptor);
-    encoded.mutable_operations(0)->mutable_input()->set_encoding(common::v4::PAYLOAD_ENCODING_UNSPECIFIED);
+    encoded.mutable_operations(0)->mutable_input()->set_encoding(common::v5::PAYLOAD_ENCODING_UNSPECIFIED);
     EXPECT_FALSE(ReadDescriptor(encoded, error));
     EXPECT_FALSE(error.empty());
 }
@@ -68,10 +68,10 @@ TEST(ExecutionWireContractTest, DescriptorRoundTripValidatesFullOperationAndCapa
 TEST(ExecutionWireContractTest, BinaryInputSurvivesSerializationWithRemainingDeadlineAndBudget)
 {
     const auto invocation = MakeInvocation();
-    execution::v4::ExecuteRequest encoded;
+    execution::v5::ExecuteRequest encoded;
     WriteInvocation(invocation, kInstanceId, &encoded);
     const std::string bytes = encoded.SerializeAsString();
-    execution::v4::ExecuteRequest parsed;
+    execution::v5::ExecuteRequest parsed;
     ASSERT_TRUE(parsed.ParseFromString(bytes));
     std::string error;
     const auto decoded = ReadInvocation(parsed, 4, error);
@@ -88,7 +88,7 @@ TEST(ExecutionWireContractTest, BinaryInputSurvivesSerializationWithRemainingDea
 
 TEST(ExecutionWireContractTest, InvalidProtocolIdentitySchemaAndBudgetsAreRejected)
 {
-    execution::v4::ExecuteRequest request;
+    execution::v5::ExecuteRequest request;
     WriteInvocation(MakeInvocation(), kInstanceId, &request);
     const auto valid = request;
     std::string error;
@@ -119,7 +119,7 @@ TEST(ExecutionWireContractTest, SuccessPreservesTypedBytesAndActualInstanceRecei
     const auto invocation = MakeInvocation();
     const auto selection = execution_contract::MakePluginSelection(invocation);
     const PayloadSchema output{"test.echo.result", 1, PayloadEncoding::kProtobuf};
-    execution::v4::ExecuteResponse response;
+    execution::v5::ExecuteResponse response;
     WriteOutcome(
         invocation.request.requestId, selection, output, kInstanceId,
         execution_contract::PrepareExecutionResult(
@@ -127,7 +127,7 @@ TEST(ExecutionWireContractTest, SuccessPreservesTypedBytesAndActualInstanceRecei
         ),
         &response
     );
-    EXPECT_EQ(response.outcome_case(), execution::v4::ExecuteResponse::kResult);
+    EXPECT_EQ(response.outcome_case(), execution::v5::ExecuteResponse::kResult);
     EXPECT_FALSE(response.has_error());
     const auto outcome = ReadOutcome(std::move(response), invocation.request.requestId, selection, output, 1024);
     ASSERT_TRUE(outcome.IsSucceeded()) << outcome.Message();
@@ -149,12 +149,12 @@ TEST(ExecutionWireContractTest, ErrorHasNoResultAndPreservesExternalCodeUncertai
     const auto selection = execution_contract::MakePluginSelection(invocation);
     const PayloadSchema output{"test.echo.result", 1, PayloadEncoding::kProtobuf};
     const std::string diagnostics("\0\xff\x80", 3);
-    execution::v4::ExecuteResponse response;
+    execution::v5::ExecuteResponse response;
     WriteOutcome(
         invocation.request.requestId, selection, output, kInstanceId,
         ExecutionOutcome::Failed(ExecutionCode::kTimeout, "算法仍可能继续", diagnostics, 17, true), &response
     );
-    EXPECT_EQ(response.outcome_case(), execution::v4::ExecuteResponse::kError);
+    EXPECT_EQ(response.outcome_case(), execution::v5::ExecuteResponse::kError);
     EXPECT_FALSE(response.has_result());
     const auto outcome = ReadOutcome(std::move(response), invocation.request.requestId, selection, output, 1024);
     EXPECT_EQ(outcome.Code(), ExecutionCode::kTimeout);
@@ -169,7 +169,7 @@ TEST(ExecutionWireContractTest, ChangedReleaseWrongCorrelationMissingOutcomeAndO
     const auto invocation = MakeInvocation();
     const auto selection = execution_contract::MakePluginSelection(invocation);
     const PayloadSchema output{"test.echo.result", 1, PayloadEncoding::kProtobuf};
-    execution::v4::ExecuteResponse response;
+    execution::v5::ExecuteResponse response;
     WriteOutcome(
         invocation.request.requestId, selection, output, kInstanceId,
         execution_contract::PrepareExecutionResult(
@@ -194,7 +194,7 @@ TEST(ExecutionWireContractTest, WrongExecutorOutputSchemaCannotBecomeSuccessfulW
     const auto invocation = MakeInvocation();
     const auto selection = execution_contract::MakePluginSelection(invocation);
     const PayloadSchema output{"test.echo.result", 1, PayloadEncoding::kProtobuf};
-    execution::v4::ExecuteResponse response;
+    execution::v5::ExecuteResponse response;
     const auto outcome = ExecutionOutcome::Succeeded({"wrong.result", 1, PayloadEncoding::kProtobuf, "unexpected"});
     EXPECT_THROW(
         WriteOutcome(invocation.request.requestId, selection, output, kInstanceId, outcome, &response),
@@ -207,13 +207,13 @@ TEST(ExecutionWireContractTest, WrongExecutorOutputSchemaCannotBecomeSuccessfulW
 
 TEST(ExecutionWireContractTest, PluginAndWorkerUseTheSameExecutionMessages)
 {
-    const auto* pluginMethod = plugin::v4::PluginRuntimeService::descriptor()->FindMethodByName("Execute");
-    const auto* workerMethod = node::v4::NodeExecutionService::descriptor()->FindMethodByName("Execute");
+    const auto* pluginMethod = plugin::v5::PluginRuntimeService::descriptor()->FindMethodByName("Execute");
+    const auto* workerMethod = node::v5::NodeExecutionService::descriptor()->FindMethodByName("Execute");
     ASSERT_NE(pluginMethod, nullptr);
     ASSERT_NE(workerMethod, nullptr);
     EXPECT_EQ(pluginMethod->input_type(), workerMethod->input_type());
     EXPECT_EQ(pluginMethod->output_type(), workerMethod->output_type());
-    EXPECT_EQ(pluginMethod->input_type()->full_name(), "dcp.execution.v4.ExecuteRequest");
+    EXPECT_EQ(pluginMethod->input_type()->full_name(), "dcp.execution.v5.ExecuteRequest");
 }
 
 TEST(ExecutionWireContractTest, MissingReceiptIsEncodingFailureWithoutChangingBusinessResult)
@@ -222,7 +222,7 @@ TEST(ExecutionWireContractTest, MissingReceiptIsEncodingFailureWithoutChangingBu
     const auto selection = execution_contract::MakePluginSelection(invocation);
     const PayloadSchema output{"test.echo.result", 1, PayloadEncoding::kProtobuf};
     const auto outcome = ExecutionOutcome::Succeeded({output.id, output.version, output.encoding, "result"});
-    execution::v4::ExecuteResponse response;
+    execution::v5::ExecuteResponse response;
     EXPECT_THROW(
         WriteOutcome(invocation.request.requestId, selection, output, kInstanceId, outcome, &response),
         std::invalid_argument
@@ -234,4 +234,4 @@ TEST(ExecutionWireContractTest, MissingReceiptIsEncodingFailureWithoutChangingBu
 }
 
 }  // namespace
-}  // namespace dcp::protocol::v4
+}  // namespace dcp::protocol::v5

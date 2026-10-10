@@ -35,11 +35,11 @@
 #include "node/NodeControlRpc.h"
 #include "node/NodeProbeClient.h"
 #include "node/NodeService.h"
-#include "plugin_runtime_v4.pb.h"
+#include "plugin_runtime_v5.pb.h"
 #include "plugins/model/ModelPackage.h"
 #include "projection/RuntimeDb.h"
 #include "support/PortUtils.h"
-#include "transport/ExecutionV4Codec.h"
+#include "transport/ExecutionV5Codec.h"
 
 namespace dcp::plugin {
 namespace {
@@ -174,19 +174,19 @@ public:
 
     ExecutionOutcome Execute(const ExecutionInvocation& invocation)
     {
-        execution::v4::ExecuteRequest request;
+        execution::v5::ExecuteRequest request;
         auto pinned = invocation;
         const auto projection = m_directory.Capture();
         if (!projection.plugins.empty()) {
             pinned.expectedPluginInstanceId = projection.plugins.front().instanceId;
         }
-        protocol::v4::WriteInvocation(std::move(pinned), m_instanceId, &request);
-        execution::v4::ExecuteResponse response;
+        protocol::v5::WriteInvocation(std::move(pinned), m_instanceId, &request);
+        execution::v5::ExecuteResponse response;
         brpc::Controller controller;
-        node::v4::NodeExecutionService_Stub stub(&m_channel);
+        node::v5::NodeExecutionService_Stub stub(&m_channel);
         stub.Execute(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
-        return protocol::v4::ReadOutcome(
+        return protocol::v5::ReadOutcome(
             std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
             {"model.json", 1}, invocation.maxResultBytes
         );
@@ -354,15 +354,15 @@ protected:
         ASSERT_TRUE(m_process.Start(std::move(arguments)));
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
         while (std::chrono::steady_clock::now() < deadline) {
-            v4::ProbeRequest request;
-            request.set_protocol_version(protocol::v4::kExecutionProtocolVersion);
-            v4::ProbeResponse response;
+            v5::ProbeRequest request;
+            request.set_protocol_version(protocol::v5::kExecutionProtocolVersion);
+            v5::ProbeResponse response;
             brpc::Controller controller;
-            v4::PluginRuntimeService_Stub stub(&m_channel);
+            v5::PluginRuntimeService_Stub stub(&m_channel);
             stub.Probe(&controller, &request, &response, nullptr);
-            if (!controller.Failed() && response.protocol_version() == protocol::v4::kExecutionProtocolVersion) {
+            if (!controller.Failed() && response.protocol_version() == protocol::v5::kExecutionProtocolVersion) {
                 std::string error;
-                const auto descriptor = protocol::v4::ReadDescriptor(response.plugin().definition(), error);
+                const auto descriptor = protocol::v5::ReadDescriptor(response.plugin().definition(), error);
                 ASSERT_TRUE(descriptor) << error;
                 if (descriptor) {
                     m_descriptor = *descriptor;
@@ -487,15 +487,15 @@ protected:
 
     ExecutionOutcome Execute(const ExecutionInvocation& invocation, const std::string& instanceId)
     {
-        execution::v4::ExecuteRequest request;
-        protocol::v4::WriteInvocation(invocation, instanceId, &request);
-        execution::v4::ExecuteResponse response;
+        execution::v5::ExecuteRequest request;
+        protocol::v5::WriteInvocation(invocation, instanceId, &request);
+        execution::v5::ExecuteResponse response;
         brpc::Controller controller;
         controller.set_timeout_ms(1500);
-        v4::PluginRuntimeService_Stub stub(&m_channel);
+        v5::PluginRuntimeService_Stub stub(&m_channel);
         stub.Execute(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
-        return protocol::v4::ReadOutcome(
+        return protocol::v5::ReadOutcome(
             std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
             {"model.json", 1}, invocation.maxResultBytes
         );

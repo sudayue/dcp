@@ -62,7 +62,7 @@ private:
         kDraining
     };
     void Dispatch(
-        execution_contract::ExecutionInvocation invocation, JobTimePoint deadline,
+        const std::string& jobId, execution_contract::ExecutionInvocation invocation, JobTimePoint deadline,
         execution_contract::ExecutionDone done
     );
     static void* SweepRoutine(void* argument);

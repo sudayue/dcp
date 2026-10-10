@@ -2,19 +2,14 @@
 #ifndef DCP_TRANSPORT_TASK_RPC_BINDING_H
 #define DCP_TRANSPORT_TASK_RPC_BINDING_H
 
-#include <functional>
-#include <string>
-
-#include "contracts/TaskScope.h"
-
 namespace google::protobuf {
 class MethodDescriptor;
 }
 
 namespace dcp {
-/** @brief 方法必须来自进程生命周期稳定的生成协议；实例规则交付拥有字符串。
+/** @brief 方法必须来自进程生命周期稳定的生成协议。
  * 客户端构造时验证四个方法的名称、所属服务和请求/响应合同，不接管 descriptor。
- * expectedInstance 不得借用寿命短于客户端的对象；节点/控制角色由所属装配层绑定。
+ * 每次调用的接收方实例由所属业务记录提供，发送方实例固定在客户端。
  */
 struct TaskRpcBinding
 {
@@ -22,7 +17,6 @@ struct TaskRpcBinding
     const google::protobuf::MethodDescriptor* authorizeExecution = nullptr;
     const google::protobuf::MethodDescriptor* reportExecutionState = nullptr;
     const google::protobuf::MethodDescriptor* cancelChild = nullptr;
-    std::function<std::string(const execution_contract::TaskScope&)> expectedInstance;
 };
 }  // namespace dcp
 #endif  // DCP_TRANSPORT_TASK_RPC_BINDING_H

@@ -49,7 +49,7 @@ inline bool IsNewerExecutionProgress(
 
 struct ExecutionState
 {
-    TaskScope scope;
+    std::string taskId;
     ExecutionPhase phase = ExecutionPhase::kAccepted;
     /// 正常缺失表示尚未交付逻辑结果；后续真实退出不改写该结果。
     std::optional<ExecutionCode> terminalCode;

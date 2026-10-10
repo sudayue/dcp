@@ -9,8 +9,8 @@
 
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
-#include "plugin_runtime_v4.pb.h"
-#include "transport/ExecutionV4Codec.h"
+#include "plugin_runtime_v5.pb.h"
+#include "transport/ExecutionV5Codec.h"
 
 int main(int argc, char** argv)
 {
@@ -27,15 +27,15 @@ int main(int argc, char** argv)
         if (channel.Init(argv[1], &options) != 0) {
             throw std::runtime_error("插件探测 Channel 初始化失败");
         }
-        dcp::plugin::v4::PluginRuntimeService_Stub stub(&channel);
-        dcp::plugin::v4::ProbeRequest request;
-        dcp::plugin::v4::ProbeResponse response;
+        dcp::plugin::v5::PluginRuntimeService_Stub stub(&channel);
+        dcp::plugin::v5::ProbeRequest request;
+        dcp::plugin::v5::ProbeResponse response;
         brpc::Controller controller;
-        request.set_protocol_version(dcp::protocol::v4::kExecutionProtocolVersion);
+        request.set_protocol_version(dcp::protocol::v5::kExecutionProtocolVersion);
         stub.Probe(&controller, &request, &response, nullptr);
         std::string error;
-        const auto advertisement = dcp::protocol::v4::ReadAdvertisement(response.plugin(), error);
-        if (controller.Failed() || response.protocol_version() != dcp::protocol::v4::kExecutionProtocolVersion ||
+        const auto advertisement = dcp::protocol::v5::ReadAdvertisement(response.plugin(), error);
+        if (controller.Failed() || response.protocol_version() != dcp::protocol::v5::kExecutionProtocolVersion ||
             !advertisement || !dcp::IsValidUuid(response.instance_id())) {
             throw std::runtime_error("插件探测失败：" + controller.ErrorText() + error);
         }

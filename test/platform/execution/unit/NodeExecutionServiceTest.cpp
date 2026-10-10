@@ -22,32 +22,32 @@
 #include "execution/PluginDirectory.h"
 #include "execution/PluginService.h"
 #include "infra/identity/Uuid.h"
-#include "plugin_runtime_v4.pb.h"
+#include "plugin_runtime_v5.pb.h"
 #include "support/AsyncExecution.h"
 #include "support/ExecutionFixture.h"
-#include "transport/ExecutionV4Codec.h"
+#include "transport/ExecutionV5Codec.h"
 
 namespace dcp {
 namespace {
 
-class FakePluginRuntime final : public dcp::plugin::v4::PluginRuntimeService
+class FakePluginRuntime final : public dcp::plugin::v5::PluginRuntimeService
 {
 public:
     void Probe(
-        google::protobuf::RpcController*, const dcp::plugin::v4::ProbeRequest*,
-        dcp::plugin::v4::ProbeResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::plugin::v5::ProbeRequest*,
+        dcp::plugin::v5::ProbeResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
-        response->set_protocol_version(4);
+        response->set_protocol_version(5);
         response->set_instance_id(test::kTestInstanceId);
         response->set_instance_name("测试实例");
-        protocol::v4::WriteAdvertisement(MakePluginAdvertisement(test::TestDescriptor()), response->mutable_plugin());
+        protocol::v5::WriteAdvertisement(MakePluginAdvertisement(test::TestDescriptor()), response->mutable_plugin());
     }
 
     void Execute(
-        google::protobuf::RpcController*, const execution::v4::ExecuteRequest* request,
-        execution::v4::ExecuteResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const execution::v5::ExecuteRequest* request,
+        execution::v5::ExecuteResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -65,7 +65,7 @@ public:
             std::move(outcome), test::TestSelection(),
             {"echo.output", 1, execution_contract::PayloadEncoding::kProtobuf}, test::kTestInstanceId
         );
-        protocol::v4::WriteOutcome(
+        protocol::v5::WriteOutcome(
             request->request_id(), test::TestSelection(),
             {"echo.output", 1, execution_contract::PayloadEncoding::kProtobuf}, test::kTestInstanceId,
             std::move(outcome), response
@@ -407,15 +407,11 @@ protected:
         registration.rpcEndpoint = "127.0.0.1:9201";
         registration.descriptor = test::TestDescriptor();
         ASSERT_TRUE(m_directory.ReplaceVerified(registration).IsSuccess());
-        m_scope.scopeId = GenerateUuidV4();
-        m_scope.rootTaskId = GenerateUuidV4();
-        m_scope.taskId = m_scope.rootTaskId;
-        m_scope.nodeInstanceId = GenerateUuidV4();
-        m_scope.controlInstanceId = GenerateUuidV4();
-        m_scope.pluginInstanceId = test::kTestInstanceId;
-        m_scope.kind = PluginOperationKind::kCompute;
-        m_tasks.ConfigureScopes(
-            m_scope.nodeInstanceId, [this] { return m_scope.controlInstanceId; },
+        m_taskId = GenerateUuidV4();
+        m_nodeId = GenerateUuidV4();
+        m_controlId = GenerateUuidV4();
+        m_tasks.ConfigureTasks(
+            m_nodeId, [this] { return m_controlId; },
             [](const auto&) -> std::optional<execution_contract::ExecutionOutcome> { return std::nullopt; }
         );
         m_tasks.ConfigureLifecycle(
@@ -446,7 +442,7 @@ protected:
                 }
                 return true;
             },
-            [this](const auto&) {
+            [this](const auto&, const std::string&) {
                 const auto attempt = ++m_reportAttempts;
                 if (m_throwReport) {
                     if (attempt == 1) {
@@ -474,7 +470,11 @@ protected:
     {
         ASSERT_TRUE(m_tasks.Start());
         auto invocation = test::TestInvocation("");
-        invocation.request.scope = m_scope;
+        invocation.request.taskId = m_taskId;
+        invocation.request.rootTaskId = m_taskId;
+        invocation.expectedPluginInstanceId = test::kTestInstanceId;
+        invocation.expectedNodeInstanceId = m_nodeId;
+        invocation.expectedControlInstanceId = m_controlId;
         invocation.remainingTimeoutMs = 10000;
         m_tasks.ExecuteAsync(
             std::move(invocation), node_execution::TimePoint::clock::now() + std::chrono::seconds(10), [](auto) {}
@@ -484,7 +484,7 @@ protected:
 
     execution_contract::ExecutionState State(execution_contract::ExecutionPhase phase) const
     {
-        return {m_scope, phase, execution_contract::ExecutionCode::kSucceeded, {}, {}};
+        return {m_taskId, phase, execution_contract::ExecutionCode::kSucceeded, {}, {}};
     }
 
     template <typename TPredicate>
@@ -497,7 +497,9 @@ protected:
         return predicate();
     }
 
-    execution_contract::TaskScope m_scope;
+    std::string m_taskId;
+    std::string m_nodeId;
+    std::string m_controlId;
     execution_contract::ExecutionDone m_tail;
     std::atomic<int> m_queryAttempts{0};
     std::atomic<int> m_cancelAttempts{0};
@@ -518,17 +520,17 @@ TEST_F(TaskServiceLifecycleTest, PortExceptionsRetainFactsAndRetryUntilReportAck
     m_throwCancel = true;
     m_throwReport = true;
     Launch();
-    EXPECT_TRUE(m_tasks.CancelExecution(m_scope, execution_contract::ExecutionCode::kCancelled));
-    EXPECT_TRUE(m_tasks.CancelExecution(m_scope, execution_contract::ExecutionCode::kCancelled));
+    EXPECT_TRUE(m_tasks.CancelExecution(m_taskId, execution_contract::ExecutionCode::kCancelled));
+    EXPECT_TRUE(m_tasks.CancelExecution(m_taskId, execution_contract::ExecutionCode::kCancelled));
     ASSERT_TRUE(WaitFor([this] { return m_queryAttempts >= 3 && m_reportAttempts >= 3 && m_cancelAttempts >= 3; }));
     EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 1U);
     m_tail = {};
     m_queryDrained = true;
     ASSERT_TRUE(WaitFor([this] { return ActiveInvocations(m_directory, test::kTestInstanceId) == 0; }));
     EXPECT_FALSE(m_tasks.Stop());
-    ASSERT_TRUE(m_tasks.QueryExecutionState(m_scope));
+    ASSERT_TRUE(m_tasks.QueryExecutionState(m_taskId));
     m_acknowledged = true;
-    ASSERT_TRUE(WaitFor([this] { return !m_tasks.QueryExecutionState(m_scope); }));
+    ASSERT_TRUE(WaitFor([this] { return !m_tasks.QueryExecutionState(m_taskId); }));
     EXPECT_TRUE(m_tasks.Stop());
 }
 
@@ -544,9 +546,9 @@ TEST_F(TaskServiceLifecycleTest, AlgorithmExitBeforeTransportRetainsCreditAndMer
     old.progress = execution_contract::ExecutionProgress{"prepare", 1, 2, 1};
     ASSERT_TRUE(m_tasks.ReportExecutionState(old));
     auto stale = old;
-    stale.scope.pluginInstanceId = test::kReplacementInstanceId;
+    stale.taskId = GenerateUuidV4();
     EXPECT_FALSE(m_tasks.ReportExecutionState(stale));
-    const auto current = m_tasks.QueryExecutionState(m_scope);
+    const auto current = m_tasks.QueryExecutionState(m_taskId);
     if (!current) {
         FAIL() << "准确scope的执行事实缺失";
         return;

@@ -1,5 +1,5 @@
 /** @file ModelMain.cpp
- * @brief 外部 Model 包的正式 v4 插件进程入口。
+ * @brief 外部 Model 包的正式 v5 插件进程入口。
  */
 #include <chrono>
 #include <csignal>
@@ -256,7 +256,7 @@ int Run()
 
 int main(int argc, char** argv)
 {
-    gflags::SetUsageMessage("外部 Model v4 插件：先 inspect 并登记实际摘要，再 verify 或启动服务。");
+    gflags::SetUsageMessage("外部 Model v5 插件：先 inspect 并登记实际摘要，再 verify 或启动服务。");
     gflags::ParseCommandLineFlags(&argc, &argv, true);
     try {
         return Run();

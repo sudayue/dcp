@@ -60,27 +60,28 @@ WorkflowCancellation ChildCallGateway::Invoke(
     auto request = std::make_shared<ChildRequest>();
     request->done = std::move(done);
     request->store = m_store;
-    if (!invocation.callerScope) {
+    if (!invocation.callerTaskId) {
         request->Complete(ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "工作流子数据缺少父scope"));
         return {};
     }
-    request->parentLease = m_executions->Retain(*invocation.callerScope);
+    request->parentLease = m_executions->Retain(*invocation.callerTaskId);
     if (!request->parentLease) {
         request->Complete(ExecutionOutcome::Rejected(ExecutionCode::kCancelled, "父scope已退出"));
         return {};
     }
+    invocation.expectedNodeInstanceId = request->parentLease->NodeInstanceId();
     if (auto failure = m_store->Externalize(
-            invocation.request.input, invocation.callerScope->nodeInstanceId, deadline, request->parentLease,
-            invocation.callerScope
+            invocation.request.input, request->parentLease->NodeInstanceId(), deadline, request->parentLease,
+            data::DataOrigin{request->parentLease->RootTaskId(), *invocation.callerTaskId}
         )) {
         request->Complete(
             ExecutionOutcome::Rejected(ExecutionCode::kUnavailable, "子输入数据发布失败：" + failure->message)
         );
         return {};
     }
-    const auto current = m_executions->Find(*invocation.callerScope);
+    const auto current = m_executions->Find(*invocation.callerTaskId);
     if (!current || current->stopReason || current->terminalCode) {
-        m_store->CancelScope(*invocation.callerScope);
+        m_store->CancelTask(*invocation.callerTaskId);
         request->Complete(ExecutionOutcome::Rejected(ExecutionCode::kCancelled, "子输入发布期间父scope已终止"));
         return {};
     }
@@ -97,7 +98,7 @@ WorkflowCancellation ChildCallGateway::Invoke(
     }
 }
 ExecutionOutcome ChildCallGateway::MaterializeResult(
-    ExecutionOutcome outcome, const execution_contract::TaskScope& parent, data::DataTimePoint deadline
+    ExecutionOutcome outcome, const std::string& parent, data::DataTimePoint deadline
 ) const
 {
     if (!outcome.IsSucceeded() || outcome.Result().IsInline()) {
@@ -106,11 +107,15 @@ ExecutionOutcome ChildCallGateway::MaterializeResult(
     if (!m_readData) {
         return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "子结果缺少数据读取端口");
     }
+    const auto parentLease = m_executions->Retain(parent);
+    if (!parentLease) {
+        return ExecutionOutcome::Failed(ExecutionCode::kCancelled, "父任务已退出");
+    }
     auto stop = [executions = m_executions, parent] {
         const auto current = executions->Find(parent);
         return !current || current->stopReason.has_value() || current->terminalCode.has_value();
     };
-    auto acquired = m_readData(*outcome.Result().Reference(), parent.nodeInstanceId, deadline, std::move(stop));
+    auto acquired = m_readData(*outcome.Result().Reference(), parentLease->NodeInstanceId(), deadline, std::move(stop));
     if (auto* failure = std::get_if<data::DataFailure>(&acquired)) {
         return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "子结果获取失败：" + failure->message);
     }

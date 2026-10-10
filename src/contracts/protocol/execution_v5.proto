@@ -1,6 +1,6 @@
 syntax = "proto3";
-package dcp.execution.v4;
-import "common_v4.proto";
+package dcp.execution.v5;
+import "common_v5.proto";
 option cc_enable_arenas = true;
 
 message ExecutionTarget {
@@ -16,31 +16,20 @@ message DataReference {
     string object_id = 3;
     string schema_id = 4;
     uint32 schema_version = 5;
-    dcp.common.v4.PayloadEncoding encoding = 6;
+    dcp.common.v5.PayloadEncoding encoding = 6;
     uint64 length = 7;
     string sha256 = 8;
 }
 message ExecutionPayload {
     string schema_id = 1;
     uint32 schema_version = 2;
-    dcp.common.v4.PayloadEncoding encoding = 3;
+    dcp.common.v5.PayloadEncoding encoding = 3;
     oneof body {
         bytes data = 4;
         DataReference data_ref = 5;
     }
 }
 
-message TaskScope {
-    string root_task_id = 1;
-    string task_id = 2;
-    string parent_task_id = 3;
-    string scope_id = 4;
-    string control_instance_id = 5;
-    string node_instance_id = 6;
-    string plugin_instance_id = 7;
-    dcp.common.v4.PluginOperation.Kind kind = 8;
-    uint32 depth = 9;
-}
 
 message ExecuteRequest {
     string request_id = 1;
@@ -49,9 +38,13 @@ message ExecuteRequest {
     uint64 remaining_timeout_ms = 4;
     uint64 max_result_bytes = 5;
     ExecutionPayload input = 6;
-    TaskScope scope = 7;
-    TaskScope caller_scope = 8;
+    reserved 7, 8;
+    reserved "scope", "caller_scope";
     string expected_plugin_instance_id = 9;
+    string task_id = 11;
+    string root_task_id = 12;
+    string expected_control_instance_id = 13;
+    string expected_node_instance_id = 14;
     uint32 protocol_version = 10;
 }
 
@@ -95,9 +88,11 @@ message ExecuteResponse {
     uint32 protocol_version = 10;
 }
 
-// 生命周期消息只携带准确scope与有界事实，不重放执行任务。
+// 生命周期消息只携带准确任务与有界事实，不重放执行任务。
 message ExecutionControlRequest {
-    TaskScope scope = 1;
+    reserved 1;
+    reserved "scope";
+    string task_id = 11;
     string expected_instance_id = 2;
     ExecutionError.Code reason = 3;
     uint32 protocol_version = 10;
@@ -109,7 +104,9 @@ message ExecutionState {
         RETURNED = 2;
         DRAINED = 3;
     }
-    TaskScope scope = 1;
+    reserved 1;
+    reserved "scope";
+    string task_id = 11;
     Phase phase = 2;
     optional ExecutionError.Code terminal_code = 3;
     optional ExecutionError.Code stop_reason = 4;
@@ -130,5 +127,6 @@ message ExecutionControlResponse {
 message ExecutionStateReport {
     ExecutionState state = 1;
     string expected_instance_id = 2;
+    string reporter_instance_id = 3;
     uint32 protocol_version = 10;
 }

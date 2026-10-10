@@ -1,5 +1,44 @@
 # DCP 验证约定
 
+## 2026-10-10：taskId、任务树与 RPC v5
+
+删除公共 TaskScope 和独立 scopeId，TaskTree 独占 list 节点并以迭代器维护父子关系；
+按 taskId 贯通准入、绑定、子取消、数据归属和退出跟踪。Platform、插件及探针同步使用 RPC v5，
+不兼容旧 v4 进程；HTTP v3、声学 protobuf v1、算法 ABI 和数据库 Schema 保持。
+
+本轮日志位于 `build/verification/task-id-v5/`；以下为提交前验证结果，未部署或发布。
+
+| 实际检查 | 结果及日志 |
+|---|---|
+| `./scripts/build.sh debug`、`./scripts/build.sh release` | 正式程序及探针成功；debug-build.log、release-build.log |
+| `./scripts/run_tests.sh debug -- --parallel 1` | 106/106，264.60 秒；debug-final-tests.log |
+| `./scripts/run_tests.sh release -- --parallel 1` | 106/106，142.88 秒；release-final-tests.log |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug`、build/release | 生产禁链、真实头闭包及独立消费者；debug-final-dependencies.log、release-final-dependencies.log |
+| `./scripts/verify.sh format <98 个改动手写文件>` | 通过；format.log、format-files.txt |
+| `./scripts/verify.sh tidy --mode debug <13 个关键单元>` | 无最终阻断；tidy.log、tidy-recheck.log、tidy-boundaries.log |
+| 已有 ASan/UBSan 配置下的 12 个核心消费者 | 12/12，7.17 秒；asan-final-build.log、asan-tests.log |
+| `git diff --check` | 通过 |
+
+Sanitizer 选择式为：
+
+```text
+^dcp_(platform_(job_task_(tree|coordinator|rpc_support)|execution_(invocation_rpc|lifecycle)|node_task_rpc_binding)|plugin_(runtime|workflow_runtime|compute_runtime|host_lifecycle)|transport_execution_v5_codec|data_producer_store)_test$
+```
+
+ASan/UBSan 使用 address,undefined、detect_leaks=1、halt_on_error=1 和 strict_string_checks=1；
+LSan 仅沿用 `test/sanitizers/BrpcLeak.supp`，没有新增抑制或重新插桩 Conan 共享依赖。
+新增回归覆盖稳定迭代器、一次绑定、继承期限、子树取消及准入前取消、请求方实例失配不领取执行权，
+以及其他插件不能修改已知任务状态。完整矩阵包含正式进程三拓扑、嵌套深度、DataRef 和安装组件。
+
+初轮沙箱拒绝本机 socket，相关失败未计为通过；之后在允许本机监听的环境中完整复验。
+首轮两配置各有五个失败目标：旧夹具仍返回 v4、生命周期夹具遗漏固定插件身份，以及版本替换误改
+Schema v4 辅助函数。数据库迁移脚本与其测试已恢复原样，夹具修正后的完整矩阵均通过；
+debug-all-tests.log、release-all-tests.log 保留失败证据。tidy 初轮三个 optional 访问阻断已修复后复验，
+既有复杂度及拥有型参数提示未通过机械拆分或新增抑制消除。
+
+未执行全仓 tidy、TSan、ARM 实机、多机器或性能测量；用户数据和离线归档保持。
+
+
 ## 2026-10-10 infra 职责拆分验收
 
 用户确认的方案已实施：infra 只保留 config/log/identity/net，未恢复已删除的 json。

@@ -8,13 +8,13 @@ PlatformOptions 的角色能力规则同时用于配置校验与 PlatformApp 装
 | application | PlatformApp、PlatformOptions 与配置；拥有整代组件并装配角色端口 |
 | job | JobTable/Registry/Service/Executor 与结果存储；TaskTree/Coordinator 统一根/子目标选择和退出跟踪 |
 | node | NodeDirectory 的纯值规则，NodeService 的同步/租约，NodeSession 的登记恢复和完整报告 |
-| execution | NodeExecutionService 的 scope 准入与真实退出；PluginDirectory/Service 管理本机插件实例 |
+| execution | NodeExecutionService 的 任务绑定 准入与真实退出；PluginDirectory/Service 管理本机插件实例 |
 | api | HttpServer/HttpGateway 处理 HTTP v3，直接读取各职责的只读快照 |
 | projection | NodeProjection 消费完整节点快照并重试 RuntimeDb 运维写入，数据库不参与调度 |
 
 Job 先查询根合同、预留结果空间，再冻结任务树并复核，最后入队。JobService 直接调用同域 TaskCoordinator。
 合同查询明确返回完整操作、合同不存在或实例容量不支持；不预留槽位，也不把暂时忙碌解释为合同缺失。
-根/子任务共用目标绑定入口，统一建立 scope、节点预留及 Compute 信用，预留都由任务 Binding 持有；
+根/子任务共用目标绑定入口，统一建立 任务绑定、节点预留及 Compute 信用，预留都由任务 Binding 持有；
 准确执行退出与本地传输尾部均结束才释放，明确未启动证明可以收敛。
 Job 完成捕获保持到真实调用尾部，结果写入另由 JobRegistry 原子发布后提交成功。
 
@@ -23,11 +23,11 @@ NodeSession 接收完整拥有型插件广告读取端口，远端 NodeControlCl
 节点变更通知 NodeProjection 重新取得最新快照；投影失败、阻塞和重试不回滚登记或占用目录锁。
 
 启动/停止串行，失败回滚保留未排空整代，关闭新准入并拒绝重启；停止中保留取消、状态与退出报告接口。
-节点与插件替换按 endpoint+UUID 隔离，重新登记不重放计算。协议仍为 HTTP v3/RPC v4。
+节点与插件替换按 endpoint+UUID 隔离，重新登记不重放计算。协议仍为 HTTP v3/RPC v5。
 目录平铺不合并构建角色：每个域按实际需要拥有 values、状态和 transport 目标；application 装配所有端口。
 
 公共执行/身份/载荷合同来自 contracts，公共线上合同来自 contracts/protocol，共同通信来自 transport；本目录不再保留 common/Protocol。
-完整发布、执行选择、scope 和实例广告直接按各自值合同比较；TaskTree 的操作名称与种类共同组成操作值。
+完整发布、执行选择和实例广告按各自值合同比较；任务权限按 taskId 查询绑定记录，操作名称与种类共同组成操作值。
 请求中的省略发布字段、回执与选择之间的匹配仍遵循各自规则，不替换为完整值相等。
 PluginCatalog 的同 UUID 重登记只比较冻结登记信息，心跳期限与在途计数独立维护。
 NodeSession 拥有节点身份、容量、心跳与恢复；NodeControlClient 只拥有控制端地址和通信期限。

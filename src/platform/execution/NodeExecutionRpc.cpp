@@ -13,7 +13,7 @@
 
 #include "NodeExecutionService.h"
 #include "infra/identity/Uuid.h"
-#include "transport/ExecutionV4Codec.h"
+#include "transport/ExecutionV5Codec.h"
 
 namespace dcp {
 namespace {
@@ -43,7 +43,7 @@ struct Reply
             }
             const auto& result = outcome.Result();
             const PayloadSchema schema{result.schemaId, result.schemaVersion, result.encoding};
-            protocol::v4::WriteOutcome(requestId, selection, schema, {}, std::move(outcome), response);
+            protocol::v5::WriteOutcome(requestId, selection, schema, {}, std::move(outcome), response);
         } catch (...) {
             controller->SetFailed("无法写入 Worker 执行响应");
         }
@@ -51,17 +51,17 @@ struct Reply
 
     std::mutex mutex;
     google::protobuf::RpcController* controller = nullptr;
-    execution::v4::ExecuteResponse* response = nullptr;
+    execution::v5::ExecuteResponse* response = nullptr;
     google::protobuf::Closure* done = nullptr;
     std::string requestId;
     PluginSelection selection;
 };
 
 void Fail(
-    std::string_view requestId, ExecutionCode code, const std::string& message, execution::v4::ExecuteResponse* response
+    std::string_view requestId, ExecutionCode code, const std::string& message, execution::v5::ExecuteResponse* response
 )
 {
-    protocol::v4::WriteOutcome(requestId, {}, {}, {}, ExecutionOutcome::Rejected(code, message), response);
+    protocol::v5::WriteOutcome(requestId, {}, {}, {}, ExecutionOutcome::Rejected(code, message), response);
 }
 }  // namespace
 
@@ -85,29 +85,29 @@ void NodeExecutionRpc::SetReady(bool ready) noexcept
 }
 
 void NodeExecutionRpc::WorkerProbe(
-    google::protobuf::RpcController* controller, const node::v4::WorkerProbeRequest* request,
-    node::v4::WorkerProbeResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const node::v5::WorkerProbeRequest* request,
+    node::v5::WorkerProbeResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    if (request->protocol_version() != protocol::v4::kExecutionProtocolVersion) {
+    if (request->protocol_version() != protocol::v5::kExecutionProtocolVersion) {
         controller->SetFailed("Worker 探测协议版本不受支持");
         return;
     }
     response->set_instance_id(m_nodeInstanceId);
     response->set_capacity(m_capacity);
-    response->set_protocol_version(protocol::v4::kExecutionProtocolVersion);
+    response->set_protocol_version(protocol::v5::kExecutionProtocolVersion);
 }
 
 void NodeExecutionRpc::Execute(
-    google::protobuf::RpcController* controller, const execution::v4::ExecuteRequest* request,
-    execution::v4::ExecuteResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const execution::v5::ExecuteRequest* request,
+    execution::v5::ExecuteResponse* response, google::protobuf::Closure* done
 )
 {
     const auto arrival = node_execution::TimePoint::clock::now();
     brpc::ClosureGuard guard(done);
     std::string error;
-    auto invocation = protocol::v4::ReadInvocation(*request, m_maxInputBytes, error);
+    auto invocation = protocol::v5::ReadInvocation(*request, m_maxInputBytes, error);
     if (!invocation) {
         Fail(request->request_id(), ExecutionCode::kInvalidArgument, error, response);
         return;
@@ -148,35 +148,37 @@ void NodeExecutionRpc::Execute(
     }
 }
 void NodeExecutionRpc::CancelExecution(
-    google::protobuf::RpcController*, const execution::v4::ExecutionControlRequest* request,
-    execution::v4::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const execution::v5::ExecutionControlRequest* request,
+    execution::v5::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(4);
-    const auto scope = request ? protocol::v4::ReadScope(request->scope()) : std::nullopt;
-    const auto reason = request ? protocol::v4::ReadExecutionCode(request->reason()) : std::nullopt;
-    if (!scope || !reason || request->protocol_version() != 4 || request->expected_instance_id() != m_nodeInstanceId) {
+    response->set_protocol_version(5);
+    const auto taskId =
+        request && IsValidUuid(request->task_id()) ? std::optional<std::string>(request->task_id()) : std::nullopt;
+    const auto reason = request ? protocol::v5::ReadExecutionCode(request->reason()) : std::nullopt;
+    if (!taskId || !reason || request->protocol_version() != 5 || request->expected_instance_id() != m_nodeInstanceId) {
         return;
     }
-    response->set_accepted(m_tasks.CancelExecution(*scope, *reason));
+    response->set_accepted(m_tasks.CancelExecution(*taskId, *reason));
 }
 
 void NodeExecutionRpc::QueryExecutionState(
-    google::protobuf::RpcController*, const execution::v4::ExecutionControlRequest* request,
-    execution::v4::ExecutionStateResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const execution::v5::ExecutionControlRequest* request,
+    execution::v5::ExecutionStateResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(4);
-    const auto scope = request ? protocol::v4::ReadScope(request->scope()) : std::nullopt;
-    if (!scope || request->protocol_version() != 4 || request->expected_instance_id() != m_nodeInstanceId) {
+    response->set_protocol_version(5);
+    const auto taskId =
+        request && IsValidUuid(request->task_id()) ? std::optional<std::string>(request->task_id()) : std::nullopt;
+    if (!taskId || request->protocol_version() != 5 || request->expected_instance_id() != m_nodeInstanceId) {
         return;
     }
-    const auto state = m_tasks.QueryExecutionState(*scope);
+    const auto state = m_tasks.QueryExecutionState(*taskId);
     response->set_known(state.has_value());
     if (state) {
-        protocol::v4::WriteExecutionState(*state, response->mutable_state());
+        protocol::v5::WriteExecutionState(*state, response->mutable_state());
     }
 }
 }  // namespace dcp

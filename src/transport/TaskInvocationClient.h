@@ -1,4 +1,4 @@
-/** @brief 本机子调用及节点代理共用的拥有型 v4 客户端，关闭与字节数无关。 */
+/** @brief 本机子调用及节点代理共用的拥有型 v5 客户端，关闭与字节数无关。 */
 #ifndef DCP_TRANSPORT_TASK_INVOCATION_CLIENT_H
 #define DCP_TRANSPORT_TASK_INVOCATION_CLIENT_H
 
@@ -16,7 +16,9 @@ class TaskInvocationClient final
 {
 public:
     /** @brief 拥有角色绑定；非法方法/消息合同或空实例规则在构造时拒绝。 */
-    TaskInvocationClient(std::string endpoint, TaskRpcBinding binding, int timeoutMs = 120000);
+    TaskInvocationClient(
+        std::string endpoint, TaskRpcBinding binding, std::string callerInstanceId, int timeoutMs = 120000
+    );
     ~TaskInvocationClient();
     TaskInvocationClient(const TaskInvocationClient&) = delete;
     TaskInvocationClient& operator=(const TaskInvocationClient&) = delete;
@@ -25,18 +27,21 @@ public:
      */
     std::function<void()> InvokeAsync(
         execution_contract::ExecutionInvocation invocation, std::chrono::steady_clock::time_point deadline,
-        execution_contract::ChildDone done
+        execution_contract::ChildDone done, const std::string& expectedInstanceId
     );
     /** @brief 确认控制/本机已有绑定；只发送输入长度及合同，不复制载荷。
      * 同步 RPC 使用拥有状态并计入 Close/WaitDrained，调用方须在自身锁外调用。
      */
     std::optional<execution_contract::ExecutionOutcome> AuthorizeExecution(
-        execution_contract::ExecutionInvocation& invocation
+        execution_contract::ExecutionInvocation& invocation, const std::string& expectedInstanceId
     );
     /** @brief 报告准确执行事实；短 RPC 和通信尾部计入排空，不重试或重放执行。 */
-    bool Report(const execution_contract::ExecutionState& state) const;
+    bool Report(const execution_contract::ExecutionState& state, const std::string& expectedInstanceId) const;
     /** @brief 请求取消准确父作用域的子调用；成功不证明子执行已退出。 */
-    bool CancelChild(const execution_contract::TaskScope& caller, const std::string& requestId) const;
+    bool CancelChild(
+        const std::string& caller, const std::string& requestId, const std::string& expectedInstanceId,
+        const std::string& callerPluginInstanceId = {}
+    ) const;
     /** @brief 停止子调用/执行确认并取消其在途 RPC，保留报告和子取消通道供退出收敛。 */
     void CloseInvocations();
     /** @brief 关闭全部通信准入并取消在途本跳；须在最终退出报告结束后使用。 */

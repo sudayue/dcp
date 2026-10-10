@@ -42,9 +42,9 @@ TRANSPORT = {target for target, record in MODULE_ROLES.items() if record["role"]
 ASSEMBLY = {target for target, record in MODULE_ROLES.items() if record["role"] == "assembly"}
 MASTER = {"dcp_master", "dcp_master_app"}
 WORKER = {"dcp_worker", "dcp_worker_app"}
-PLATFORM_PROTOCOL = {"dcp_protocol_node_control_v4", "dcp_protocol_node_execution_v4", "dcp_protocol_task_control_v4"}
-SHARED_PROTOCOL = {"dcp_protocol_common_v4", "dcp_protocol_data_v4", "dcp_protocol_task_v4",
-                   "dcp_protocol_plugin_v4", "dcp_protocol_plugin_registration_v4"}
+PLATFORM_PROTOCOL = {"dcp_protocol_node_control_v5", "dcp_protocol_node_execution_v5", "dcp_protocol_task_control_v5"}
+SHARED_PROTOCOL = {"dcp_protocol_common_v5", "dcp_protocol_data_v5", "dcp_protocol_task_v5",
+                   "dcp_protocol_plugin_v5", "dcp_protocol_plugin_registration_v5"}
 PLATFORM = PLATFORM_PROTOCOL | {target for target, record in MODULE_ROLES.items() if record["module"].startswith("platform.")}
 GENERIC_PLUGIN = {target for target, record in MODULE_ROLES.items() if record["module"] == "plugins.framework"}
 PLUGIN = GENERIC_PLUGIN | {"dcp_acoustic", "dcp_acoustic_execution", "dcp_model", "dcp_model_adapter"}
@@ -110,7 +110,7 @@ def is_rpc(target):
         or re.fullmatch(r"-l(?:brpc|bthread|butil|protobuf|protobuf-lite)", lowered) is not None
         or re.search(r"(^|/)lib(brpc|bthread|butil|protobuf|protobuf-lite)\.(a|so|dylib)(\.|$)", lowered) is not None
         or re.fullmatch(r"dcp_protocol_[a-z0-9_]+_v[0-9]+", lowered) is not None
-        or lowered in {"dcp_execution_rpc_codec", "dcp::execution_rpc_codec", "dcp_execution_codec", "dcp_execution_v4_codec"}
+        or lowered in {"dcp_execution_rpc_codec", "dcp::execution_rpc_codec", "dcp_execution_codec", "dcp_execution_v5_codec"}
     )
 
 
@@ -199,7 +199,7 @@ def check_graph(graph):
               "dcp_platform_core", "dcp_platform_runtime", "dcp_platform_rpc", "dcp_platform_app", "dcp_plugin_app",
               "dcp_data_core", "dcp_data_runtime", "dcp_data_rpc", "dcp_protocol_node_v4"}
     errors.extend(f"正式构建包含已移除目标：{name}" for name in sorted(graph)
-                  if name in legacy or re.fullmatch(r"dcp_protocol_.*_v3", name))
+                  if name in legacy or re.fullmatch(r"dcp_protocol_.*_v[34]", name))
     for source in sorted((MASTER | WORKER | PLATFORM | PLUGIN | SDK | CORE_TESTS | ACOUSTIC | ENVIRONMENT | DATA | SHARED_PROTOCOL | {"dcp_acoustic_tl", "dcp_acoustic_tl_executor"}) & graph.keys()):
         pending = deque([(source, [source])])
         visited = {(source, False)}
@@ -296,7 +296,7 @@ def layer_source_errors(path, source):
                                 dep_role in {"transport", "assembly"} or re.search(r"(?:^|/)(?:rpc|app|Rpc|App)/", include)):
             errors.append(f"运行时禁止依赖协议或应用实现：{path}: {include}")
         if owner in DATA | GENERIC_PLUGIN and (dependency in PLATFORM or
-                Path(include).name in {"node_control_v4.pb.h", "node_execution_v4.pb.h", "task_control_v4.pb.h"}):
+                Path(include).name in {"node_control_v5.pb.h", "node_execution_v5.pb.h", "task_control_v5.pb.h"}):
             errors.append(f"公共能力/插件禁止包含平台内部实现或协议：{path}: {include}")
         if owner in PLATFORM and dependency in GENERIC_PLUGIN:
             errors.append(f"平台禁止包含插件宿主实现：{path}: {include}")

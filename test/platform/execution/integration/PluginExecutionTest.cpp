@@ -24,7 +24,7 @@
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/PortUtils.h"
-#include "transport/ExecutionV4Codec.h"
+#include "transport/ExecutionV5Codec.h"
 
 namespace dcp {
 namespace {
@@ -207,16 +207,16 @@ protected:
 
     ExecutionOutcome Execute(const ExecutionInvocation& invocation, std::string workerId = {})
     {
-        execution::v4::ExecuteRequest request;
+        execution::v5::ExecuteRequest request;
         auto pinned = invocation;
         pinned.expectedPluginInstanceId = m_pluginId;
-        protocol::v4::WriteInvocation(std::move(pinned), workerId.empty() ? m_workerId : workerId, &request);
-        execution::v4::ExecuteResponse response;
+        protocol::v5::WriteInvocation(std::move(pinned), workerId.empty() ? m_workerId : workerId, &request);
+        execution::v5::ExecuteResponse response;
         brpc::Controller controller;
-        node::v4::NodeExecutionService_Stub stub(&m_channel);
+        node::v5::NodeExecutionService_Stub stub(&m_channel);
         stub.Execute(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
-        return protocol::v4::ReadOutcome(
+        return protocol::v5::ReadOutcome(
             std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
             {"test.output", 1, PayloadEncoding::kProtobuf}, invocation.maxResultBytes
         );

@@ -1,0 +1,20 @@
+syntax = "proto3";
+package dcp.node.v5;
+import "execution_v5.proto";
+option cc_enable_arenas = true;
+option cc_generic_services = true;
+
+service NodeExecutionService {
+    rpc WorkerProbe(WorkerProbeRequest) returns (WorkerProbeResponse);
+    rpc Execute(dcp.execution.v5.ExecuteRequest) returns (dcp.execution.v5.ExecuteResponse);
+    rpc CancelExecution(dcp.execution.v5.ExecutionControlRequest) returns (dcp.execution.v5.ExecutionControlResponse);
+    rpc QueryExecutionState(dcp.execution.v5.ExecutionControlRequest) returns (dcp.execution.v5.ExecutionStateResponse);
+}
+message WorkerProbeRequest {
+    uint32 protocol_version = 10;
+}
+message WorkerProbeResponse {
+    string instance_id = 1;
+    uint32 capacity = 2;
+    uint32 protocol_version = 10;
+}

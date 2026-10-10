@@ -345,7 +345,7 @@ ExecutionOutcome AcousticWorkflow::ExecuteWorkflow(const ExecutionRequest& reque
         return Failed(Failure(*failure));
     }
     CalculationSession session(
-        request.scope ? request.scope->rootTaskId : request.requestId,
+        request.taskId ? request.rootTaskId : request.requestId,
         std::get<acoustic::CalculationPlan>(std::move(planned)),
         std::get<acoustic::EnvironmentOptions>(std::move(resolved)), m_target, m_options, request.input.ByteSize()
     );

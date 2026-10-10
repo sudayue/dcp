@@ -354,11 +354,7 @@ TEST(WorkflowRuntimeTest, ResultTransportCompletesBeforeActivityResumeAndRetains
 {
     auto activity = std::make_shared<RuntimeActivity>(1);
     auto tracker = std::make_shared<dcp::plugin::ExecutionTracker>();
-    dcp::execution_contract::TaskScope scope;
-    scope.rootTaskId = dcp::GenerateUuidV4();
-    scope.taskId = scope.rootTaskId;
-    scope.scopeId = dcp::GenerateUuidV4();
-    scope.kind = dcp::PluginOperationKind::kWorkflow;
+    const std::string taskId = dcp::GenerateUuidV4();
     std::promise<void> entered;
     auto transportEntered = entered.get_future();
     std::promise<void> release;
@@ -367,8 +363,7 @@ TEST(WorkflowRuntimeTest, ResultTransportCompletesBeforeActivityResumeAndRetains
     auto callback = submitted.get_future();
     dcp::plugin::WorkflowRuntimeOptions options;
     options.materializeResult = [activity, &entered, released](
-                                    ExecutionOutcome result, const dcp::execution_contract::TaskScope&,
-                                    std::chrono::steady_clock::time_point
+                                    ExecutionOutcome result, const std::string&, std::chrono::steady_clock::time_point
                                 ) {
         EXPECT_EQ(activity->Active(), 0U);
         entered.set_value();
@@ -387,9 +382,9 @@ TEST(WorkflowRuntimeTest, ResultTransportCompletesBeforeActivityResumeAndRetains
     );
     auto budget = Budget();
     budget.deadline = std::chrono::steady_clock::now() + 100ms;
-    budget.executionLease = tracker->Admit(scope);
+    budget.executionLease = tracker->Admit(taskId);
     auto request = Request("root");
-    request.scope = scope;
+    request.taskId = taskId;
     std::promise<ExecutionOutcome> complete;
     auto finished = complete.get_future();
     runtime.CalculateAsync(std::move(request), std::move(budget), [&complete](ExecutionOutcome result) {
@@ -401,7 +396,7 @@ TEST(WorkflowRuntimeTest, ResultTransportCompletesBeforeActivityResumeAndRetains
     ASSERT_EQ(transportEntered.wait_for(2s), std::future_status::ready);
     ASSERT_EQ(finished.wait_for(2s), std::future_status::ready);
     EXPECT_EQ(finished.get().Code(), ExecutionCode::kTimeout);
-    const auto before = tracker->Find(scope);
+    const auto before = tracker->Find(taskId);
     ASSERT_TRUE(before);
     if (!before) {
         release.set_value();
@@ -411,7 +406,7 @@ TEST(WorkflowRuntimeTest, ResultTransportCompletesBeforeActivityResumeAndRetains
     EXPECT_EQ(before->phase, dcp::execution_contract::ExecutionPhase::kReturned);
     release.set_value();
     receiver.get();
-    const auto after = tracker->Find(scope);
+    const auto after = tracker->Find(taskId);
     ASSERT_TRUE(after);
     if (!after) {
         return;
@@ -489,25 +484,21 @@ TEST(WorkflowRuntimeTest, ActivityStopQueryRunsOutsideGateLock)
 
 TEST(WorkflowRuntimeTest, ChildCallerBindingComesFromCurrentSession)
 {
-    dcp::execution_contract::TaskScope scope;
-    scope.rootTaskId = "root-task";
-    scope.taskId = scope.rootTaskId;
-    scope.scopeId = "current-scope";
-    scope.kind = dcp::PluginOperationKind::kWorkflow;
+    const std::string taskId = "current-taskId";
     auto seen = std::make_shared<std::promise<std::string>>();
     auto actualCaller = seen->get_future();
     WorkflowRuntime runtime(
         std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
             auto invocation = Child("child");
-            invocation.callerScope = dcp::execution_contract::TaskScope{};
-            invocation.callerScope->scopeId = "forged-scope";
-            invocation.request.scope = invocation.callerScope;
+            invocation.callerTaskId = std::string{};
+            *invocation.callerTaskId = "forged-taskId";
+            invocation.request.taskId = invocation.callerTaskId;
             return context.Call(std::move(invocation));
         }),
         [seen](ExecutionInvocation invocation, ExecutionDone done) {
-            EXPECT_FALSE(invocation.request.scope);
-            if (invocation.callerScope) {
-                seen->set_value(invocation.callerScope->scopeId);
+            EXPECT_FALSE(invocation.request.taskId);
+            if (invocation.callerTaskId) {
+                seen->set_value(*invocation.callerTaskId);
             } else {
                 seen->set_value("missing");
             }
@@ -519,24 +510,14 @@ TEST(WorkflowRuntimeTest, ChildCallerBindingComesFromCurrentSession)
     auto promise = std::make_shared<std::promise<ExecutionOutcome>>();
     auto result = promise->get_future();
     auto request = Request("root");
-    request.scope = scope;
+    request.taskId = taskId;
     runtime.CalculateAsync(std::move(request), Budget(), [promise](ExecutionOutcome outcome) {
         promise->set_value(std::move(outcome));
     });
     ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
     EXPECT_TRUE(result.get().IsSucceeded());
     ASSERT_EQ(actualCaller.wait_for(2s), std::future_status::ready);
-    EXPECT_EQ(actualCaller.get(), "current-scope");
-    scope.kind = dcp::PluginOperationKind::kCompute;
-    request = Request("compute-scope");
-    request.scope = scope;
-    auto rejected = std::make_shared<std::promise<ExecutionOutcome>>();
-    auto rejection = rejected->get_future();
-    runtime.CalculateAsync(std::move(request), Budget(), [rejected](ExecutionOutcome outcome) {
-        rejected->set_value(std::move(outcome));
-    });
-    ASSERT_EQ(rejection.wait_for(2s), std::future_status::ready);
-    EXPECT_EQ(rejection.get().Code(), ExecutionCode::kInvalidArgument);
+    EXPECT_EQ(actualCaller.get(), "current-taskId");
 }
 
 TEST(WorkflowRuntimeTest, InlineCompletionAndChildFailureAreOrdinaryResults)
@@ -669,7 +650,7 @@ TEST(WorkflowRuntimeTest, StopUnwindsParentWhileNonCooperativeComputeKeepsActivi
             {
                 std::shared_ptr<std::atomic<bool>> unwound;
                 ~Scope() { unwound->store(true); }
-            } scope{unwound};
+            } taskId{unwound};
             auto result = context.Call(Child("compute"));
             ADD_FAILURE() << "根停止后不得恢复普通业务代码";
             return result;

@@ -228,16 +228,15 @@ struct PlatformApp::Impl
                 current.dataStore.get()
             );
             current.coordinator->ConfigureLifecycle([components, endpoint](
-                                                        const NodeDispatchTarget& target,
-                                                        const execution_contract::TaskScope& scope,
+                                                        const NodeDispatchTarget& target, const std::string& taskId,
                                                         execution_contract::ExecutionCode reason
                                                     ) {
                 if (components->tasks && target.endpoint == endpoint &&
-                    scope.nodeInstanceId == components->instanceId) {
-                    return components->tasks->CancelExecution(scope, reason);
+                    target.nodeInstanceId == components->instanceId) {
+                    return components->tasks->CancelExecution(taskId, reason);
                 }
                 return ExecutionControlClient(target.endpoint, ExecutionControlDestination::kNode)
-                    .Cancel(scope, reason);
+                    .Cancel(taskId, reason, target.nodeInstanceId);
             });
             current.dispatcher = std::make_unique<JobService>(*current.jobs, *current.coordinator, options.dispatch);
             HttpGatewayQueries queries;
@@ -284,55 +283,69 @@ struct PlatformApp::Impl
         if (HasExecution(options.role)) {
             if (options.role == PlatformRole::kExecution) {
                 current.childProxy = std::make_unique<TaskInvocationClient>(
-                    options.controlEndpoint, BindTaskControlRpc(), options.nodeRpc.rpcTimeoutMs
+                    options.controlEndpoint, BindTaskControlRpc(), current.instanceId, options.nodeRpc.rpcTimeoutMs
                 );
             }
             std::function<std::string()> controlIdentity;
             execution_contract::TaskExecutionAuthorizer authorize;
             NodeExecutionService::ExecutionReportPort report;
             execution_contract::ChildInvokePort invoke;
-            std::function<bool(const execution_contract::TaskScope&, const std::string&)> cancelChild;
+            std::function<bool(const std::string&, const std::string&)> cancelChild;
             if (current.coordinator) {
                 auto* coordinator = current.coordinator.get();
                 controlIdentity = [instanceId = current.instanceId] { return instanceId; };
                 authorize = [coordinator](execution_contract::ExecutionInvocation& invocation) {
                     return coordinator->AuthorizeExecution(invocation, invocation.request.input.ByteSize());
                 };
-                report = [coordinator](const execution_contract::ExecutionState& state) {
+                report = [coordinator](const execution_contract::ExecutionState& state, const std::string&) {
                     return coordinator->ReportExecutionState(state);
                 };
                 invoke = [coordinator](
                              execution_contract::ExecutionInvocation invocation, TaskTimePoint deadline,
                              execution_contract::ChildDone done
                          ) { coordinator->InvokeChild(std::move(invocation), deadline, std::move(done)); };
-                cancelChild = [coordinator](const execution_contract::TaskScope& scope, const std::string& requestId) {
-                    return coordinator->CancelChild(scope, requestId);
+                cancelChild = [coordinator](const std::string& taskId, const std::string& requestId) {
+                    return coordinator->CancelChild(taskId, requestId);
                 };
             } else {
                 auto* session = current.nodeSession.get();
                 auto* proxy = current.childProxy.get();
                 controlIdentity = [session] { return session->ControlInstanceId(); };
                 authorize = [proxy](execution_contract::ExecutionInvocation& invocation) {
-                    return proxy->AuthorizeExecution(invocation);
+                    return proxy->AuthorizeExecution(invocation, invocation.expectedControlInstanceId);
                 };
-                report = [proxy](const execution_contract::ExecutionState& state) { return proxy->Report(state); };
+                report = [proxy](const execution_contract::ExecutionState& state, const std::string& controlId) {
+                    return proxy->Report(state, controlId);
+                };
                 invoke = [proxy](
                              execution_contract::ExecutionInvocation invocation, TaskTimePoint deadline,
                              execution_contract::ChildDone done
-                         ) { proxy->InvokeAsync(std::move(invocation), deadline, std::move(done)); };
-                cancelChild = [proxy](const execution_contract::TaskScope& scope, const std::string& requestId) {
-                    return proxy->CancelChild(scope, requestId);
+                         ) {
+                    const auto controlId = invocation.expectedControlInstanceId;
+                    proxy->InvokeAsync(std::move(invocation), deadline, std::move(done), controlId);
+                };
+                cancelChild = [proxy,
+                               tasks = current.tasks.get()](const std::string& taskId, const std::string& requestId) {
+                    execution_contract::ExecutionInvocation caller;
+                    caller.callerTaskId = taskId;
+                    if (tasks->PrepareChild(caller)) {
+                        return false;
+                    }
+                    return proxy->CancelChild(
+                        taskId, requestId, caller.expectedControlInstanceId, caller.callerPluginInstanceId
+                    );
                 };
             }
-            current.tasks->ConfigureScopes(current.instanceId, std::move(controlIdentity), std::move(authorize));
+            current.tasks->ConfigureTasks(current.instanceId, std::move(controlIdentity), std::move(authorize));
             current.tasks->ConfigureLifecycle(
-                [](const node_execution::RuntimeToken& token, const execution_contract::TaskScope& scope) {
-                    return ExecutionControlClient(token.rpcEndpoint, ExecutionControlDestination::kPlugin).Query(scope);
+                [](const node_execution::RuntimeToken& token, const std::string& taskId) {
+                    return ExecutionControlClient(token.rpcEndpoint, ExecutionControlDestination::kPlugin)
+                        .Query(taskId, token.instanceId);
                 },
-                [](const node_execution::RuntimeToken& token, const execution_contract::TaskScope& scope,
+                [](const node_execution::RuntimeToken& token, const std::string& taskId,
                    execution_contract::ExecutionCode reason) {
                     return ExecutionControlClient(token.rpcEndpoint, ExecutionControlDestination::kPlugin)
-                        .Cancel(scope, reason);
+                        .Cancel(taskId, reason, token.instanceId);
                 },
                 std::move(report)
             );

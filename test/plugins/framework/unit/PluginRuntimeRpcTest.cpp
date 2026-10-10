@@ -17,7 +17,7 @@
 #include "infra/identity/Uuid.h"
 #include "plugins/framework/execution/PluginRuntime.h"
 #include "plugins/framework/execution/PluginRuntimeRpc.h"
-#include "transport/ExecutionV4Codec.h"
+#include "transport/ExecutionV5Codec.h"
 
 namespace dcp::plugin {
 namespace {
@@ -128,26 +128,26 @@ protected:
         return invocation;
     }
 
-    execution::v4::ExecuteRequest Request(const ExecutionInvocation& invocation, const std::string& instanceId) const
+    execution::v5::ExecuteRequest Request(const ExecutionInvocation& invocation, const std::string& instanceId) const
     {
-        execution::v4::ExecuteRequest request;
-        protocol::v4::WriteInvocation(invocation, instanceId, &request);
+        execution::v5::ExecuteRequest request;
+        protocol::v5::WriteInvocation(invocation, instanceId, &request);
         return request;
     }
 
-    execution::v4::ExecuteResponse Call(const execution::v4::ExecuteRequest& request)
+    execution::v5::ExecuteResponse Call(const execution::v5::ExecuteRequest& request)
     {
-        execution::v4::ExecuteResponse response;
+        execution::v5::ExecuteResponse response;
         brpc::Controller controller;
-        v4::PluginRuntimeService_Stub stub(&m_channel);
+        v5::PluginRuntimeService_Stub stub(&m_channel);
         stub.Execute(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
         return response;
     }
 
-    ExecutionOutcome Decode(execution::v4::ExecuteResponse response, const ExecutionInvocation& invocation) const
+    ExecutionOutcome Decode(execution::v5::ExecuteResponse response, const ExecutionInvocation& invocation) const
     {
-        return protocol::v4::ReadOutcome(
+        return protocol::v5::ReadOutcome(
             std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
             m_descriptor.operations.front().output, invocation.maxResultBytes
         );
@@ -163,18 +163,18 @@ protected:
 
 TEST_F(PluginRuntimeRpcTest, ProbeReportsExactDescriptorProcessInstanceAndProtocol)
 {
-    v4::ProbeRequest request;
-    request.set_protocol_version(4);
-    v4::ProbeResponse response;
+    v5::ProbeRequest request;
+    request.set_protocol_version(5);
+    v5::ProbeResponse response;
     brpc::Controller controller;
-    v4::PluginRuntimeService_Stub stub(&m_channel);
+    v5::PluginRuntimeService_Stub stub(&m_channel);
     stub.Probe(&controller, &request, &response, nullptr);
     ASSERT_FALSE(controller.Failed()) << controller.ErrorText();
-    EXPECT_EQ(response.protocol_version(), 4);
+    EXPECT_EQ(response.protocol_version(), 5);
     EXPECT_EQ(response.instance_id(), m_runtime->InstanceId());
     EXPECT_EQ(response.instance_name(), "echo-test-1");
     std::string error;
-    const auto descriptor = protocol::v4::ReadDescriptor(response.plugin().definition(), error);
+    const auto descriptor = protocol::v5::ReadDescriptor(response.plugin().definition(), error);
     ASSERT_TRUE(descriptor) << error;
     if (!descriptor) {
         return;
@@ -188,11 +188,11 @@ TEST_F(PluginRuntimeRpcTest, ProbeReportsExactDescriptorProcessInstanceAndProtoc
 TEST_F(PluginRuntimeRpcTest, StoppingProbeRemainsReadableWithoutReopeningExecutionAdmission)
 {
     m_runtime->RequestStop();
-    v4::ProbeRequest request;
-    request.set_protocol_version(4);
-    v4::ProbeResponse response;
+    v5::ProbeRequest request;
+    request.set_protocol_version(5);
+    v5::ProbeResponse response;
     brpc::Controller controller;
-    v4::PluginRuntimeService_Stub stub(&m_channel);
+    v5::PluginRuntimeService_Stub stub(&m_channel);
     stub.Probe(&controller, &request, &response, nullptr);
     ASSERT_FALSE(controller.Failed()) << controller.ErrorText();
     EXPECT_TRUE(response.stopping());
@@ -269,11 +269,11 @@ TEST_F(PluginRuntimeRpcTest, CallerDeadlineReportsUncertaintyAndKeepsActualExecu
     EXPECT_EQ(result.Code(), ExecutionCode::kTimeout);
     EXPECT_TRUE(result.ExecutionMayContinue());
     EXPECT_EQ(m_runtime->Snapshot().compute.running, 1);
-    v4::ProbeRequest probeRequest;
-    probeRequest.set_protocol_version(4);
-    v4::ProbeResponse probeResponse;
+    v5::ProbeRequest probeRequest;
+    probeRequest.set_protocol_version(5);
+    v5::ProbeResponse probeResponse;
     brpc::Controller probeController;
-    v4::PluginRuntimeService_Stub probeStub(&m_channel);
+    v5::PluginRuntimeService_Stub probeStub(&m_channel);
     probeStub.Probe(&probeController, &probeRequest, &probeResponse, nullptr);
     ASSERT_FALSE(probeController.Failed());
     EXPECT_EQ(probeResponse.running(), 1U);

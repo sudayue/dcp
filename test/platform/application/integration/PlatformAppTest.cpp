@@ -368,18 +368,11 @@ TEST_F(PlatformAppTest, FailedChildProxyTailDrainRetainsComponentsUntilCaptureDe
         }
     };
     auto invocation = test::TestInvocation("");
-    execution_contract::TaskScope caller;
-    caller.rootTaskId = GenerateUuidV4();
-    caller.taskId = caller.rootTaskId;
-    caller.scopeId = GenerateUuidV4();
-    caller.controlInstanceId = control.InstanceId();
-    caller.nodeInstanceId = execution.InstanceId();
-    caller.pluginInstanceId = GenerateUuidV4();
-    caller.kind = PluginOperationKind::kWorkflow;
-    invocation.callerScope = caller;
+    const auto caller = GenerateUuidV4();
+    invocation.callerTaskId = caller;
     proxy.InvokeAsync(
         std::move(invocation), std::chrono::steady_clock::now() + 1s,
-        [capture = std::make_shared<TailCapture>(entered, released)](auto) {}
+        [capture = std::make_shared<TailCapture>(entered, released)](auto) {}, control.InstanceId()
     );
     ASSERT_EQ(entered.get_future().wait_for(2s), std::future_status::ready);
     EXPECT_EQ(proxy.ActiveCalls(), 1U);

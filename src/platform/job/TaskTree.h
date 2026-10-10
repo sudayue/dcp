@@ -1,49 +1,43 @@
 /** @file TaskTree.h
- * @brief 单个根请求的作用域、发布冻结和子任务准入，无同步或传输依赖。
+ * @brief 根请求的任务节点、冻结发布和逻辑调用权限；同步及运行资源由外围管理。
  */
 #ifndef DCP_PLATFORM_JOB_TASK_TREE_H
 #define DCP_PLATFORM_JOB_TASK_TREE_H
 
 #include <chrono>
 #include <cstddef>
+#include <list>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <variant>
 #include <vector>
 
 #include "contracts/ExecutionContract.h"
 
 namespace dcp::platform {
-
 using TaskTimePoint = std::chrono::steady_clock::time_point;
-
 struct TaskTreeLimits
 {
     std::size_t maxDepth = 8;
     std::size_t maxTasks = 1024;
 };
-
 struct TaskOperation
 {
     std::string name;
     PluginOperationKind kind = PluginOperationKind::kCompute;
-
-    /** @brief 同一任务操作要求名称与执行种类均相同。 */
     bool operator==(const TaskOperation& other) const noexcept { return name == other.name && kind == other.kind; }
     bool operator!=(const TaskOperation& other) const noexcept { return !(*this == other); }
 };
-
-/** @brief 控制选择后冻结的真实执行目的地；节点和插件均使用不可复用进程身份。 */
+/** @brief 控制选择后冻结的执行目的地；进程身份不能跨重启复用。 */
 struct TaskDestination
 {
     std::string controlInstanceId;
     std::string nodeInstanceId;
     std::string pluginInstanceId;
 };
-
-enum class TaskScopeFailure
+enum class TaskAdmissionFailure
 {
     kClosed,
     kInvalidCaller,
@@ -53,73 +47,95 @@ enum class TaskScopeFailure
     kCapacity,
     kReleaseMismatch,
     kDuplicateTask,
+    kCancelled
 };
-
 struct ChildTaskAdmission
 {
     std::string taskId;
-    std::string parentTaskId;
     execution_contract::ExecutionTarget target;
-    std::size_t depth = 0;
 };
-
-/** @brief 外围持有一个同步边界；记录终态任务仍计入总任务数，不因完成而扩大树。
- * BindScope/CloseScope 是逻辑调用权限，不表示算法或 RPC 尾部已真实排空。
+/** @brief 节点保留至整树回收；关闭逻辑调用权限不证明算法和传输已排空。
+ * 所有操作由外围同一个锁串行化；迭代器仅在树存活及该同步边界内借用。
  */
 class TaskTree final
 {
 public:
+    struct TaskNode;
+
+private:
+    using Nodes = std::list<TaskNode>;
+    using Iterator = Nodes::iterator;
+
+public:
+    using ConstIterator = Nodes::const_iterator;
+    struct TaskNode
+    {
+        std::string taskId;
+        std::string requestId;
+        execution_contract::ExecutionTarget release;
+        TaskOperation operation;
+        TaskTimePoint deadline;
+        std::optional<TaskDestination> destination = std::nullopt;
+        bool callsClosed = false;
+
+    private:
+        friend class TaskTree;
+        std::optional<Iterator> m_parent = std::nullopt;
+        std::vector<Iterator> m_children;
+    };
     TaskTree(
         std::string rootTaskId, execution_contract::ExecutionTarget rootRelease, TaskOperation rootOperation,
         std::vector<execution_contract::ExecutionTarget> dependencies, TaskTimePoint deadline,
         TaskTreeLimits limits = {}
     );
-    /** @brief 只为已准入未派发的任务选择一次目的地；后续 scope 无权更改选择。 */
-    bool SelectDestination(const std::string& taskId, TaskDestination destination);
-    /** @brief 只绑定已准入且未绑定的任务；节点、插件、scope 身份由可信装配层提供。 */
-    bool BindScope(const execution_contract::TaskScope& scope);
-    /** @brief 完整匹配当前 scope 后关闭调用权限；旧 scope 的迟到关闭不影响新绑定。 */
-    bool CloseScope(const execution_contract::TaskScope& scope);
-    /** @brief 验证完整调用权限，外围在阻塞/目标选择后须再次验证。 */
-    std::optional<TaskScopeFailure> ValidateCaller(const execution_contract::TaskScope& caller, TaskTimePoint now)
-        const;
-    /** @brief 确认执行 scope 及合同已由本树绑定；不授予派生子任务权限。 */
-    std::optional<TaskScopeFailure> ValidateExecution(
-        const execution_contract::TaskScope& scope, const execution_contract::ExecutionTarget& release,
-        const TaskOperation& operation, TaskTimePoint now
+    TaskTree(const TaskTree&) = delete;
+    TaskTree& operator=(const TaskTree&) = delete;
+    TaskTree(TaskTree&&) = delete;
+    TaskTree& operator=(TaskTree&&) = delete;
+    /** @brief 查询只读节点；未知 ID 返回 End，不改变授权状态。 */
+    ConstIterator Find(const std::string& taskId) const;
+    ConstIterator End() const noexcept;
+    /** @brief 返回树所属根任务身份，借用至树销毁。 */
+    const std::string& RootTaskId() const noexcept;
+    /** @brief 只为已准入、未关闭且未绑定的任务绑定一次目的地。 */
+    bool BindExecution(const std::string& taskId, TaskDestination destination);
+    /** @brief 关闭已绑定任务的调用权限；根关闭同时封口整树，记录仍保留。 */
+    bool CloseTask(const std::string& taskId);
+    /** @brief 从记录校验已绑定的 Workflow；阻塞边界后必须再次验证。 */
+    std::optional<TaskAdmissionFailure> ValidateCaller(const std::string& taskId, TaskTimePoint now) const;
+    std::optional<TaskAdmissionFailure> ValidateChildCall(
+        const std::string& taskId, const std::string& requestId, TaskTimePoint now
     ) const;
-    /** @brief 验证当前父作用域、期限、深度及冻结发布，成功后原子计入子任务。 */
-    std::variant<ChildTaskAdmission, TaskScopeFailure> AdmitChild(
-        const execution_contract::TaskScope& caller, std::string taskId,
-        const execution_contract::ExecutionTarget& requestedRelease, TaskOperation operation, TaskTimePoint now
+    /** @brief 核对当前逻辑执行权限和冻结发布、操作。 */
+    std::optional<TaskAdmissionFailure> ValidateExecution(
+        const std::string& taskId, const execution_contract::ExecutionTarget& release, const TaskOperation& operation,
+        TaskTimePoint now
+    ) const;
+    /** @brief 校验父权限、取消记录、期限、深度和总量后原子建立孩子。 */
+    std::variant<ChildTaskAdmission, TaskAdmissionFailure> AdmitChild(
+        const std::string& callerTaskId, std::string taskId, std::string requestId,
+        const execution_contract::ExecutionTarget& requestedRelease, TaskOperation operation, TaskTimePoint deadline,
+        TaskTimePoint now
     );
-    /** @brief 根取消、停止或根完成后的统一封口；不删除仍被借用的任务资源。 */
+    /** @brief 关闭匹配请求的孩子及后代；同时阻止该父请求随后准入，返回全部绑定 ID。
+     * 已逻辑关闭但尚未真实退出的绑定也返回，供外围继续传播取消。
+     */
+    std::variant<std::vector<std::string>, TaskAdmissionFailure> CancelChildCalls(
+        const std::string& callerTaskId, const std::string& requestId, TaskTimePoint now
+    );
+    std::vector<std::string> Subtree(const std::string& taskId) const;
     void Close();
     std::size_t CreatedTasks() const noexcept;
-    std::size_t OpenScopes() const noexcept;
+    std::size_t OpenTasks() const noexcept;
 
 private:
-    std::optional<TaskScopeFailure> ValidateScope(const execution_contract::TaskScope& scope, TaskTimePoint now) const;
-    struct Task
-    {
-        std::string parentTaskId;
-        execution_contract::ExecutionTarget release;
-        TaskOperation operation;
-        std::size_t depth = 0;
-        std::optional<execution_contract::TaskScope> scope;
-        std::optional<TaskDestination> destination;
-        bool closed = false;
-    };
-
-    std::string m_rootTaskId;
-    TaskTimePoint m_deadline;
-    TaskTreeLimits m_limits;
+    std::optional<TaskAdmissionFailure> ValidateTask(const std::string& taskId, TaskTimePoint now) const;
+    Nodes m_nodes;
+    std::unordered_map<std::string, Iterator> m_tasks;
     std::unordered_map<std::string, execution_contract::ExecutionTarget> m_releases;
-    std::unordered_map<std::string, Task> m_tasks;
-    std::unordered_set<std::string> m_scopeIds;
-    std::size_t m_openScopes = 0;
+    std::set<std::pair<std::string, std::string>> m_cancelledCalls;
+    TaskTreeLimits m_limits;
     bool m_closed = false;
 };
-
 }  // namespace dcp::platform
-#endif  // DCP_PLATFORM_JOB_TASK_TREE_H
+#endif

@@ -19,7 +19,7 @@
 #include "execution/PluginInvocationRpc.h"
 #include "infra/identity/Uuid.h"
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
-#include "transport/ExecutionV4Codec.h"
+#include "transport/ExecutionV5Codec.h"
 #include "transport/TaskInvocationClient.h"
 
 namespace dcp {
@@ -45,26 +45,20 @@ protected:
         };
         ASSERT_TRUE(m_plugins.Start());
         ASSERT_TRUE(m_directory.ReplaceVerified({m_pluginId, "127.0.0.1:9999", m_descriptor, "测试"}).IsSuccess());
-        m_tasks.ConfigureScopes(
+        m_tasks.ConfigureTasks(
             m_nodeId, [this] { return m_controlId; },
             [](const execution_contract::ExecutionInvocation&) -> std::optional<ExecutionOutcome> {
                 return std::nullopt;
             }
         );
         ASSERT_TRUE(m_tasks.Start());
-        m_scope = {GenerateUuidV4(),
-                   {},
-                   {},
-                   GenerateUuidV4(),
-                   m_controlId,
-                   m_nodeId,
-                   m_pluginId,
-                   PluginOperationKind::kWorkflow,
-                   0};
-        m_scope.taskId = m_scope.rootTaskId;
+        m_taskId = GenerateUuidV4();
         auto invocation = Invocation();
-        invocation.callerScope.reset();
-        invocation.request.scope = m_scope;
+        invocation.callerTaskId.reset();
+        invocation.request.taskId = m_taskId;
+        invocation.request.rootTaskId = m_taskId;
+        invocation.expectedNodeInstanceId = m_nodeId;
+        invocation.expectedControlInstanceId = m_controlId;
         invocation.expectedPluginInstanceId = m_pluginId;
         m_metadata = invocation;
         m_tasks.ExecuteAsync(std::move(invocation), std::chrono::steady_clock::now() + 10s, [](ExecutionOutcome) {});
@@ -77,7 +71,7 @@ protected:
             complete(ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "结束测试父任务"));
         }
         // 假端口的完成闭包已销毁，此处显式交付真实退出，不能用逻辑失败冒充排空。
-        EXPECT_TRUE(m_tasks.ReportExecutionState({m_scope, execution_contract::ExecutionPhase::kDrained, {}, {}, {}}));
+        EXPECT_TRUE(m_tasks.ReportExecutionState({m_taskId, execution_contract::ExecutionPhase::kDrained, {}, {}, {}}));
         EXPECT_TRUE(m_tasks.Stop());
         m_plugins.Stop();
     }
@@ -88,7 +82,8 @@ protected:
         invocation.request.requestId = GenerateUuidV4();
         invocation.request.operation = "run";
         invocation.request.input = {"test.input", 1, execution_contract::PayloadEncoding::kJson, {}};
-        invocation.callerScope = m_scope;
+        invocation.callerTaskId = m_taskId;
+        invocation.requesterInstanceId = m_pluginId;
         invocation.remainingTimeoutMs = 2000;
         return invocation;
     }
@@ -96,7 +91,7 @@ protected:
     std::string m_nodeId = GenerateUuidV4();
     std::string m_controlId = GenerateUuidV4();
     std::string m_pluginId = GenerateUuidV4();
-    execution_contract::TaskScope m_scope;
+    std::string m_taskId;
     execution_contract::ExecutionInvocation m_metadata;
     execution_contract::ExecutionDone m_parentDone;
     PluginDirectory m_directory;
@@ -127,9 +122,9 @@ TEST_F(PluginInvocationRpcTest, InlineCompletionThenThrowCannotWriteReplyAgain)
         int calls = 0;
         void Run() override { ++calls; }
     } complete;
-    execution::v4::ExecuteRequest request;
-    protocol::v4::WriteInvocation(Invocation(), m_nodeId, &request);
-    task::v4::InvokeChildResponse response;
+    task::v5::InvokeChildRequest request;
+    protocol::v5::WriteChildInvocation(Invocation(), m_nodeId, &request);
+    task::v5::InvokeChildResponse response;
     brpc::Controller controller;
     rpc.InvokeChild(&controller, &request, &response, &complete);
     EXPECT_EQ(complete.calls, 1);
@@ -137,7 +132,7 @@ TEST_F(PluginInvocationRpcTest, InlineCompletionThenThrowCannotWriteReplyAgain)
     EXPECT_FALSE(controller.Failed());
 }
 
-TEST_F(PluginInvocationRpcTest, ComputeOrChangedScopeCannotReachChildPort)
+TEST_F(PluginInvocationRpcTest, WrongCallerInstanceOrTaskCannotReachChildPort)
 {
     std::atomic<int> calls{0};
     PluginInvocationRpc rpc(
@@ -149,18 +144,18 @@ TEST_F(PluginInvocationRpcTest, ComputeOrChangedScopeCannotReachChildPort)
     );
     for (const bool compute : {false, true}) {
         auto invocation = Invocation();
-        if (!invocation.callerScope) {
+        if (!invocation.callerTaskId) {
             FAIL() << "测试调用缺少父scope";
             return;
         }
         if (compute) {
-            invocation.callerScope->kind = PluginOperationKind::kCompute;
+            invocation.requesterInstanceId = GenerateUuidV4();
         } else {
-            invocation.callerScope->scopeId = GenerateUuidV4();
+            *invocation.callerTaskId = GenerateUuidV4();
         }
-        execution::v4::ExecuteRequest request;
-        protocol::v4::WriteInvocation(std::move(invocation), m_nodeId, &request);
-        task::v4::InvokeChildResponse response;
+        task::v5::InvokeChildRequest request;
+        protocol::v5::WriteChildInvocation(std::move(invocation), m_nodeId, &request);
+        task::v5::InvokeChildResponse response;
         brpc::Controller controller;
         rpc.InvokeChild(&controller, &request, &response, nullptr);
         EXPECT_TRUE(response.execution().has_error());
@@ -187,7 +182,7 @@ TEST_F(PluginInvocationRpcTest, ZeroByteCallAndCancelledCompletionTailRemainTrac
     ASSERT_EQ(server.AddService(&rpc, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
     ASSERT_EQ(server.Start("127.0.0.1:0", nullptr), 0);
     TaskInvocationClient client(
-        "127.0.0.1:" + std::to_string(server.listen_address().port), plugin::BindPluginTaskRpc()
+        "127.0.0.1:" + std::to_string(server.listen_address().port), plugin::BindPluginTaskRpc(), m_pluginId
     );
     std::promise<void> completionEntered;
     auto completionPending = completionEntered.get_future();
@@ -198,7 +193,8 @@ TEST_F(PluginInvocationRpcTest, ZeroByteCallAndCancelledCompletionTailRemainTrac
         [&completionEntered, released](execution_contract::ChildOutcome) {
             completionEntered.set_value();
             released.wait();
-        }
+        },
+        m_nodeId
     );
     ASSERT_EQ(pending.wait_for(2s), std::future_status::ready);
     auto late = pending.get();
@@ -221,9 +217,14 @@ TEST_F(PluginInvocationRpcTest, ExecutionScopeCanBeClaimedOnlyOnce)
     EXPECT_TRUE(m_tasks.AuthorizeExecution(duplicate, duplicate.request.input.ByteSize()));
 }
 
-TEST_F(PluginInvocationRpcTest, ChangedSelectionCannotClaimExecutionScope)
+TEST_F(PluginInvocationRpcTest, ChangedSelectionCannotClaimExecution)
 {
     const std::vector<std::function<void(execution_contract::ExecutionInvocation&)>> changes{
+        [](auto& invocation) { invocation.requesterInstanceId = GenerateUuidV4(); },
+        [](auto& invocation) { invocation.expectedNodeInstanceId = GenerateUuidV4(); },
+        [](auto& invocation) { invocation.expectedControlInstanceId = GenerateUuidV4(); },
+        [](auto& invocation) { invocation.expectedPluginInstanceId = GenerateUuidV4(); },
+        [](auto& invocation) { invocation.request.rootTaskId = GenerateUuidV4(); },
         [](auto& invocation) { invocation.target.pluginId = "test.other"; },
         [](auto& invocation) { invocation.target.version = "2.0.0"; },
         [](auto& invocation) { invocation.target.packageDigest.assign(64, 'b'); },
@@ -241,7 +242,20 @@ TEST_F(PluginInvocationRpcTest, ChangedSelectionCannotClaimExecutionScope)
     EXPECT_FALSE(m_tasks.AuthorizeExecution(unchanged, unchanged.request.input.ByteSize()));
 }
 
-TEST(TaskScopeMonitorTest, SlowQueriesVisitRecordsBeyondFirstBatchAndRetryStop)
+TEST_F(PluginInvocationRpcTest, ReportFromAnotherPluginCannotChangeKnownTask)
+{
+    const execution_contract::ExecutionState state{m_taskId, execution_contract::ExecutionPhase::kReturned, {}, {}, {}};
+    EXPECT_FALSE(m_tasks.ReportExecutionState(state, GenerateUuidV4()));
+    const auto unchanged = m_tasks.QueryExecutionState(m_taskId);
+    ASSERT_TRUE(unchanged);
+    if (!unchanged) {
+        return;
+    }
+    EXPECT_EQ(unchanged->phase, execution_contract::ExecutionPhase::kAccepted);
+    EXPECT_TRUE(m_tasks.ReportExecutionState(state, m_pluginId));
+}
+
+TEST(TaskMonitorTest, SlowQueriesVisitRecordsBeyondFirstBatchAndRetryStop)
 {
     PluginDirectory directory;
     const auto pluginId = GenerateUuidV4();
@@ -265,7 +279,7 @@ TEST(TaskScopeMonitorTest, SlowQueriesVisitRecordsBeyondFirstBatchAndRetryStop)
     NodeExecutionService tasks({128}, plugins);
     const auto nodeId = GenerateUuidV4();
     const auto controlId = GenerateUuidV4();
-    tasks.ConfigureScopes(
+    tasks.ConfigureTasks(
         nodeId, [controlId] { return controlId; },
         [](execution_contract::ExecutionInvocation&) -> std::optional<ExecutionOutcome> { return std::nullopt; }
     );
@@ -274,24 +288,22 @@ TEST(TaskScopeMonitorTest, SlowQueriesVisitRecordsBeyondFirstBatchAndRetryStop)
     std::mutex mutex;
     std::set<std::string> observed;
     tasks.ConfigureLifecycle(
-        [&](const node_execution::RuntimeToken&, const execution_contract::TaskScope& scope) {
+        [&](const node_execution::RuntimeToken&, const std::string& taskId) {
             std::this_thread::sleep_for(2ms);
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                observed.insert(scope.scopeId);
+                observed.insert(taskId);
             }
             return std::optional<execution_contract::ExecutionState>{
-                {scope,
+                {taskId,
                  drain ? execution_contract::ExecutionPhase::kDrained : execution_contract::ExecutionPhase::kAccepted,
                  {},
                  {},
                  {}}
             };
         },
-        [&](const node_execution::RuntimeToken&, const execution_contract::TaskScope&, ExecutionCode) {
-            return ++cancellations > 1;
-        },
-        [](const execution_contract::ExecutionState&) { return true; }
+        [&](const node_execution::RuntimeToken&, const std::string&, ExecutionCode) { return ++cancellations > 1; },
+        [](const execution_contract::ExecutionState&, const std::string&) { return true; }
     );
     ASSERT_TRUE(tasks.Start());
     for (std::size_t index = 0; index < 65; ++index) {
@@ -301,10 +313,11 @@ TEST(TaskScopeMonitorTest, SlowQueriesVisitRecordsBeyondFirstBatchAndRetryStop)
         invocation.request = {
             GenerateUuidV4(), "run", {"test.input", 1, execution_contract::PayloadEncoding::kJson, {}}
         };
-        invocation.request.scope = execution_contract::TaskScope{
-            rootId, rootId, {}, GenerateUuidV4(), controlId, nodeId, pluginId, PluginOperationKind::kWorkflow, 0
-        };
+        invocation.request.taskId = std::string{rootId};
         invocation.expectedPluginInstanceId = pluginId;
+        invocation.request.rootTaskId = rootId;
+        invocation.expectedControlInstanceId = controlId;
+        invocation.expectedNodeInstanceId = nodeId;
         tasks.ExecuteAsync(std::move(invocation), node_execution::TimePoint::clock::now() + 10s, [](ExecutionOutcome) {
         });
     }

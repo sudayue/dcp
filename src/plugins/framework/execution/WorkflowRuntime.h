@@ -35,8 +35,7 @@ struct WorkflowRuntimeOptions
     std::function<void(const std::string&, WorkflowProgress)> progress;
     /// 完成通道只做有界数据直取/校验，回调拥有运行状态；业务codec仍在父activity串行执行。
     std::function<execution_contract::ExecutionOutcome(
-        execution_contract::ExecutionOutcome, const execution_contract::TaskScope&,
-        std::chrono::steady_clock::time_point
+        execution_contract::ExecutionOutcome, const std::string&, std::chrono::steady_clock::time_point
     )>
         materializeResult;
 };

@@ -1,5 +1,5 @@
 syntax = "proto3";
-package dcp.common.v4;
+package dcp.common.v5;
 option cc_enable_arenas = true;
 
 // 平台识别数据合同和字节长度，不解析具体业务数据。

@@ -11,7 +11,7 @@
 
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
-#include "transport/ExecutionV4Codec.h"
+#include "transport/ExecutionV5Codec.h"
 
 namespace dcp {
 struct PluginRegistrationRpc::EndpointPolicy
@@ -43,10 +43,10 @@ std::shared_ptr<const std::vector<std::string>> PluginRegistrationRpc::AllowedHo
 }
 
 std::optional<node_execution::RegisterPluginCommand> PluginRegistrationRpc::Decode(
-    const node::v4::RegisterPluginRequest& request, std::string& error
+    const node::v5::RegisterPluginRequest& request, std::string& error
 ) const
 {
-    if (request.protocol_version() != protocol::v4::kExecutionProtocolVersion || !request.has_plugin()) {
+    if (request.protocol_version() != protocol::v5::kExecutionProtocolVersion || !request.has_plugin()) {
         error = "登记协议版本不受支持或缺少插件描述";
         return std::nullopt;
     }
@@ -61,7 +61,7 @@ std::optional<node_execution::RegisterPluginCommand> PluginRegistrationRpc::Deco
         error = "实例展示名称无效";
         return std::nullopt;
     }
-    auto advertisement = protocol::v4::ReadAdvertisement(request.plugin(), error);
+    auto advertisement = protocol::v5::ReadAdvertisement(request.plugin(), error);
     if (!advertisement) {
         return std::nullopt;
     }
@@ -75,12 +75,12 @@ std::optional<node_execution::RegisterPluginCommand> PluginRegistrationRpc::Deco
 }
 
 void PluginRegistrationRpc::RegisterPlugin(
-    google::protobuf::RpcController*, const node::v4::RegisterPluginRequest* request,
-    node::v4::RegisterPluginResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const node::v5::RegisterPluginRequest* request,
+    node::v5::RegisterPluginResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(protocol::v4::kExecutionProtocolVersion);
+    response->set_protocol_version(protocol::v5::kExecutionProtocolVersion);
     try {
         const auto state = m_service.GetState();
         if (state == PluginServiceState::kStopping || state == PluginServiceState::kStopped) {
@@ -95,7 +95,7 @@ void PluginRegistrationRpc::RegisterPlugin(
         }
         const auto result = m_registration.Register(*command);
         response->set_success(result.accepted);
-        response->set_message(result.message.substr(0, protocol::v4::kMaxMessageBytes));
+        response->set_message(result.message.substr(0, protocol::v5::kMaxMessageBytes));
     } catch (const std::exception& error) {
         response->set_message(std::string("插件登记异常：") + error.what());
     } catch (...) {
@@ -104,13 +104,13 @@ void PluginRegistrationRpc::RegisterPlugin(
 }
 
 void PluginRegistrationRpc::PluginHeartbeat(
-    google::protobuf::RpcController*, const node::v4::PluginHeartbeatRequest* request,
-    node::v4::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const node::v5::PluginHeartbeatRequest* request,
+    node::v5::PluginHeartbeatResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(protocol::v4::kExecutionProtocolVersion);
-    if (request->protocol_version() != protocol::v4::kExecutionProtocolVersion ||
+    response->set_protocol_version(protocol::v5::kExecutionProtocolVersion);
+    if (request->protocol_version() != protocol::v5::kExecutionProtocolVersion ||
         !IsValidUuid(request->instance_id()) || !net::IsValidAdvertisedEndpoint(request->endpoint()) ||
         !net::IsAdvertisedEndpointAllowed(request->endpoint(), *AllowedHosts())) {
         return;

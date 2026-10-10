@@ -7,7 +7,7 @@
 
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
-#include "transport/ExecutionV4Codec.h"
+#include "transport/ExecutionV5Codec.h"
 
 namespace dcp::data {
 DataResolverRpc::DataResolverRpc(std::string instanceId, DataResolverPort resolve, std::string localEndpoint)
@@ -23,15 +23,15 @@ DataResolverRpc::DataResolverRpc(std::string instanceId, DataResolverPort resolv
     }
 }
 void DataResolverRpc::Resolve(
-    google::protobuf::RpcController*, const v4::DataResolveRequest* request, v4::DataResolveResponse* response,
+    google::protobuf::RpcController*, const v5::DataResolveRequest* request, v5::DataResolveResponse* response,
     google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(4);
+    response->set_protocol_version(5);
     try {
-        const auto reference = request ? protocol::v4::ReadDataReference(request->reference()) : std::nullopt;
-        if (!reference || request->protocol_version() != 4 || request->expected_instance_id() != m_instanceId) {
+        const auto reference = request ? protocol::v5::ReadDataReference(request->reference()) : std::nullopt;
+        if (!reference || request->protocol_version() != 5 || request->expected_instance_id() != m_instanceId) {
             response->set_message("数据解析身份或目的实例非法");
             return;
         }

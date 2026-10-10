@@ -18,10 +18,10 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
-#include "plugin_registration_v4.pb.h"
-#include "plugin_runtime_v4.pb.h"
+#include "plugin_registration_v5.pb.h"
+#include "plugin_runtime_v5.pb.h"
 #include "plugins/framework/application/PluginHostApp.h"
-#include "transport/ExecutionV4Codec.h"
+#include "transport/ExecutionV5Codec.h"
 
 namespace dcp::plugin {
 namespace {
@@ -123,8 +123,8 @@ ExecutionOutcome Invoke(const PluginProcessOptions& options, const PluginHostSta
     invocation.request = {"host-request", "echo.copy", {"test.input", 1, PayloadEncoding::kProtobuf, "opaque"}};
     invocation.maxResultBytes = status.policy.enabledOperations.front().maxResultBytes;
     invocation.remainingTimeoutMs = 1000;
-    execution::v4::ExecuteRequest request;
-    protocol::v4::WriteInvocation(invocation, status.instanceId, &request);
+    execution::v5::ExecuteRequest request;
+    protocol::v5::WriteInvocation(invocation, status.instanceId, &request);
     brpc::Channel channel;
     brpc::ChannelOptions settings;
     settings.protocol = "baidu_std";
@@ -133,16 +133,16 @@ ExecutionOutcome Invoke(const PluginProcessOptions& options, const PluginHostSta
     if (channel.Init(options.advertiseEndpoint.c_str(), &settings) != 0) {
         return ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, "测试 Channel 初始化失败");
     }
-    execution::v4::ExecuteResponse response;
+    execution::v5::ExecuteResponse response;
     brpc::Controller controller;
-    v4::PluginRuntimeService_Stub stub(&channel);
+    v5::PluginRuntimeService_Stub stub(&channel);
     stub.Execute(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
         return ExecutionOutcome::Failed(
             ExecutionCode::kTransportFailure, controller.ErrorText(), {}, std::nullopt, true
         );
     }
-    return protocol::v4::ReadOutcome(
+    return protocol::v5::ReadOutcome(
         std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
         status.descriptor.operations.front().output, invocation.maxResultBytes
     );
@@ -381,27 +381,27 @@ TEST(PluginHostLifecycleTest, ConcurrentStartSharesOneLoadAndStopIsIdempotent)
 
 TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsListeningGeneration)
 {
-    class RegistrationGate final : public node::v4::PluginRegistrationService
+    class RegistrationGate final : public node::v5::PluginRegistrationService
     {
     public:
         void RegisterPlugin(
-            google::protobuf::RpcController*, const node::v4::RegisterPluginRequest*,
-            node::v4::RegisterPluginResponse* response, google::protobuf::Closure* done
+            google::protobuf::RpcController*, const node::v5::RegisterPluginRequest*,
+            node::v5::RegisterPluginResponse* response, google::protobuf::Closure* done
         ) override
         {
             brpc::ClosureGuard guard(done);
-            response->set_protocol_version(4);
+            response->set_protocol_version(5);
             response->set_success(true);
         }
         void PluginHeartbeat(
-            google::protobuf::RpcController*, const node::v4::PluginHeartbeatRequest*,
-            node::v4::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+            google::protobuf::RpcController*, const node::v5::PluginHeartbeatRequest*,
+            node::v5::PluginHeartbeatResponse* response, google::protobuf::Closure* done
         ) override
         {
             brpc::ClosureGuard guard(done);
             entered.set_value();
             release.wait();
-            response->set_protocol_version(4);
+            response->set_protocol_version(5);
             response->set_registered(true);
         }
         std::promise<void> entered;
@@ -435,10 +435,10 @@ TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsLi
             EXPECT_EQ(channel.Init(options.listenEndpoint.c_str(), nullptr), 0);
             brpc::Controller controller;
             controller.set_timeout_ms(500);
-            v4::PluginRuntimeService_Stub stub(&channel);
-            v4::ProbeRequest request;
-            v4::ProbeResponse response;
-            request.set_protocol_version(4);
+            v5::PluginRuntimeService_Stub stub(&channel);
+            v5::ProbeRequest request;
+            v5::ProbeResponse response;
+            request.set_protocol_version(5);
             stub.Probe(&controller, &request, &response, nullptr);
             EXPECT_FALSE(controller.Failed());
             EXPECT_TRUE(response.stopping());

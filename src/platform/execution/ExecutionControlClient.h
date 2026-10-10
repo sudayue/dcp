@@ -21,8 +21,12 @@ class ExecutionControlClient final
 public:
     ExecutionControlClient(std::string endpoint, ExecutionControlDestination destination, int timeoutMs = 200);
     ~ExecutionControlClient();
-    std::optional<execution_contract::ExecutionState> Query(const execution_contract::TaskScope& scope) const;
-    bool Cancel(const execution_contract::TaskScope& scope, execution_contract::ExecutionCode reason) const;
+    std::optional<execution_contract::ExecutionState> Query(
+        const std::string& taskId, const std::string& expectedInstanceId
+    ) const;
+    bool Cancel(
+        const std::string& taskId, execution_contract::ExecutionCode reason, const std::string& expectedInstanceId
+    ) const;
 
 private:
     struct Impl;

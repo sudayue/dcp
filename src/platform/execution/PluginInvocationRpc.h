@@ -8,42 +8,41 @@
 
 #include "contracts/ChildInvocation.h"
 #include "platform/job/TaskInvocationRpcSupport.h"
-#include "task_v4.pb.h"
+#include "task_v5.pb.h"
 
 namespace dcp {
 class NodeExecutionService;
 
-class PluginInvocationRpc final : public task::v4::TaskInvocationService
+class PluginInvocationRpc final : public task::v5::TaskInvocationService
 {
 public:
     PluginInvocationRpc(
         NodeExecutionService& tasks, std::string nodeInstanceId, execution_contract::ChildInvokePort invoke,
-        std::size_t maxInputBytes,
-        std::function<bool(const execution_contract::TaskScope&, const std::string&)> cancelChild = {}
+        std::size_t maxInputBytes, std::function<bool(const std::string&, const std::string&)> cancelChild = {}
     );
     void AuthorizeExecution(
-        google::protobuf::RpcController* controller, const task::v4::AuthorizeExecutionRequest* request,
-        task::v4::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v5::AuthorizeExecutionRequest* request,
+        task::v5::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
     ) override;
     void InvokeChild(
-        google::protobuf::RpcController* controller, const execution::v4::ExecuteRequest* request,
-        task::v4::InvokeChildResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v5::InvokeChildRequest* request,
+        task::v5::InvokeChildResponse* response, google::protobuf::Closure* done
     ) override;
 
 private:
     void ReportExecutionState(
-        google::protobuf::RpcController* controller, const execution::v4::ExecutionStateReport* request,
-        execution::v4::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const execution::v5::ExecutionStateReport* request,
+        execution::v5::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override;
     void CancelChild(
-        google::protobuf::RpcController* controller, const task::v4::CancelChildRequest* request,
-        execution::v4::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v5::CancelChildRequest* request,
+        execution::v5::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override;
 
     NodeExecutionService& m_tasks;
     std::string m_nodeInstanceId;
     task_rpc::TaskInvocationRpcSupport m_invocationRpc;
-    std::function<bool(const execution_contract::TaskScope&, const std::string&)> m_cancelChild;
+    std::function<bool(const std::string&, const std::string&)> m_cancelChild;
 };
 
 }  // namespace dcp

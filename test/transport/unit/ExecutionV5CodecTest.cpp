@@ -3,7 +3,7 @@
 #include <gtest/gtest.h>
 
 #include "infra/identity/Uuid.h"
-#include "transport/ExecutionV4Codec.h"
+#include "transport/ExecutionV5Codec.h"
 
 namespace dcp {
 namespace {
@@ -32,20 +32,12 @@ PluginAdvertisement Advertisement()
     return advertisement;
 }
 
-execution_contract::TaskScope Scope()
+std::string Scope()
 {
-    execution_contract::TaskScope scope;
-    scope.rootTaskId = GenerateUuidV4();
-    scope.taskId = scope.rootTaskId;
-    scope.scopeId = GenerateUuidV4();
-    scope.controlInstanceId = GenerateUuidV4();
-    scope.nodeInstanceId = GenerateUuidV4();
-    scope.pluginInstanceId = GenerateUuidV4();
-    scope.kind = PluginOperationKind::kWorkflow;
-    return scope;
+    return GenerateUuidV4();
 }
 
-TEST(ExecutionV4CodecTest, ProgressKeepsScopeRevisionAndRejectsUnboundedOrMissingStage)
+TEST(ExecutionV5CodecTest, ProgressKeepsScopeRevisionAndRejectsUnboundedOrMissingStage)
 {
     execution_contract::ExecutionState state{
         Scope(),
@@ -54,9 +46,9 @@ TEST(ExecutionV4CodecTest, ProgressKeepsScopeRevisionAndRejectsUnboundedOrMissin
         {},
         execution_contract::ExecutionProgress{"Calculating", 2, 3, 17}
     };
-    execution::v4::ExecutionState wire;
-    protocol::v4::WriteExecutionState(state, &wire);
-    const auto decoded = protocol::v4::ReadExecutionState(wire);
+    execution::v5::ExecutionState wire;
+    protocol::v5::WriteExecutionState(state, &wire);
+    const auto decoded = protocol::v5::ReadExecutionState(wire);
     ASSERT_TRUE(decoded);
     if (!decoded || !decoded->progress) {
         FAIL() << "进度快照未保留";
@@ -65,20 +57,20 @@ TEST(ExecutionV4CodecTest, ProgressKeepsScopeRevisionAndRejectsUnboundedOrMissin
     EXPECT_EQ(decoded->progress->revision, 17U);
     EXPECT_EQ(decoded->progress->completed, 2U);
     wire.set_progress_stage("");
-    EXPECT_FALSE(protocol::v4::ReadExecutionState(wire));
+    EXPECT_FALSE(protocol::v5::ReadExecutionState(wire));
     wire.set_progress_stage(std::string(129, 'x'));
-    EXPECT_FALSE(protocol::v4::ReadExecutionState(wire));
+    EXPECT_FALSE(protocol::v5::ReadExecutionState(wire));
 }
-TEST(ExecutionV4CodecTest, ReleaseDefinitionSurvivesDifferentEnabledSubsets)
+TEST(ExecutionV5CodecTest, ReleaseDefinitionSurvivesDifferentEnabledSubsets)
 {
     auto first = Advertisement();
     auto second = first;
     second.enabledOperations = {{"solve", 2048, 4096}};
     EXPECT_TRUE(IsSamePluginDefinition(first.definition, second.definition));
     std::string error;
-    common::v4::PluginAdvertisement encoded;
-    protocol::v4::WriteAdvertisement(second, &encoded);
-    const auto decoded = protocol::v4::ReadAdvertisement(encoded, error);
+    common::v5::PluginAdvertisement encoded;
+    protocol::v5::WriteAdvertisement(second, &encoded);
+    const auto decoded = protocol::v5::ReadAdvertisement(encoded, error);
     ASSERT_TRUE(decoded) << error;
     if (!decoded) {
         return;
@@ -95,60 +87,63 @@ TEST(ExecutionV4CodecTest, ReleaseDefinitionSurvivesDifferentEnabledSubsets)
     EXPECT_FALSE(MatchesPluginAdvertisement(first, selected, 1025, 2048));
 }
 
-TEST(ExecutionV4CodecTest, RejectsUnknownMetadataAndInvalidInstanceSubset)
+TEST(ExecutionV5CodecTest, RejectsUnknownMetadataAndInvalidInstanceSubset)
 {
     auto advertisement = Advertisement();
-    common::v4::PluginAdvertisement encoded;
-    protocol::v4::WriteAdvertisement(advertisement, &encoded);
+    common::v5::PluginAdvertisement encoded;
+    protocol::v5::WriteAdvertisement(advertisement, &encoded);
     std::string error;
-    encoded.mutable_definition()->mutable_operations(0)->set_kind(common::v4::PluginOperation::KIND_UNSPECIFIED);
-    EXPECT_FALSE(protocol::v4::ReadAdvertisement(encoded, error));
-    protocol::v4::WriteAdvertisement(advertisement, &encoded);
+    encoded.mutable_definition()->mutable_operations(0)->set_kind(common::v5::PluginOperation::KIND_UNSPECIFIED);
+    EXPECT_FALSE(protocol::v5::ReadAdvertisement(encoded, error));
+    protocol::v5::WriteAdvertisement(advertisement, &encoded);
     encoded.mutable_enabled_operations(0)->set_operation("unknown");
-    EXPECT_FALSE(protocol::v4::ReadAdvertisement(encoded, error));
-    protocol::v4::WriteAdvertisement(advertisement, &encoded);
+    EXPECT_FALSE(protocol::v5::ReadAdvertisement(encoded, error));
+    protocol::v5::WriteAdvertisement(advertisement, &encoded);
     *encoded.add_enabled_operations() = encoded.enabled_operations(0);
-    EXPECT_FALSE(protocol::v4::ReadAdvertisement(encoded, error));
-    protocol::v4::WriteAdvertisement(advertisement, &encoded);
+    EXPECT_FALSE(protocol::v5::ReadAdvertisement(encoded, error));
+    protocol::v5::WriteAdvertisement(advertisement, &encoded);
     encoded.mutable_enabled_operations(0)->set_max_input_bytes(0);
-    EXPECT_FALSE(protocol::v4::ReadAdvertisement(encoded, error));
+    EXPECT_FALSE(protocol::v5::ReadAdvertisement(encoded, error));
 }
 
-TEST(ExecutionV4CodecTest, ScopeRoundTripAndParentShapeValidation)
+TEST(ExecutionV5CodecTest, TaskAndChildIdentityRoundTripRejectsPartialBinding)
 {
-    const auto advertisement = Advertisement();
-    const auto& definition = advertisement.definition;
+    const auto definition = Advertisement().definition;
     execution_contract::ExecutionInvocation invocation;
     invocation.target = {definition.pluginId, definition.version, definition.packageDigest};
     invocation.request = {"request", "calculate", {"test.input", 1, execution_contract::PayloadEncoding::kJson, "{}"}};
-    invocation.request.scope = Scope();
-    invocation.callerScope = invocation.request.scope;
-    execution::v4::ExecuteRequest encoded;
-    protocol::v4::WriteInvocation(invocation, invocation.request.scope->pluginInstanceId, &encoded);
+    invocation.request.taskId = Scope();
+    invocation.request.rootTaskId = Scope();
+    invocation.expectedPluginInstanceId = Scope();
+    invocation.expectedControlInstanceId = Scope();
+    invocation.expectedNodeInstanceId = Scope();
+    execution::v5::ExecuteRequest encoded;
+    protocol::v5::WriteInvocation(invocation, invocation.expectedNodeInstanceId, &encoded);
     std::string error;
-    const auto decoded = protocol::v4::ReadInvocation(encoded, 1024, error);
+    const auto decoded = protocol::v5::ReadInvocation(encoded, 1024, error);
     ASSERT_TRUE(decoded) << error;
-    if (!decoded) {
-        return;
-    }
-    ASSERT_TRUE(decoded->request.scope);
-    ASSERT_TRUE(decoded->callerScope);
-    if (!decoded->request.scope || !decoded->callerScope) {
-        return;
-    }
-    EXPECT_EQ(decoded->request.scope->scopeId, invocation.request.scope->scopeId);
-    EXPECT_EQ(decoded->callerScope->pluginInstanceId, invocation.callerScope->pluginInstanceId);
-    encoded.mutable_scope()->set_parent_task_id(GenerateUuidV4());
-    EXPECT_FALSE(protocol::v4::ReadInvocation(encoded, 1024, error));
-    protocol::v4::WriteInvocation(invocation, invocation.request.scope->pluginInstanceId, &encoded);
-    encoded.mutable_caller_scope()->set_kind(common::v4::PluginOperation::COMPUTE);
-    EXPECT_FALSE(protocol::v4::ReadInvocation(encoded, 1024, error));
-    protocol::v4::WriteInvocation(invocation, invocation.request.scope->pluginInstanceId, &encoded);
-    encoded.set_protocol_version(3);
-    EXPECT_FALSE(protocol::v4::ReadInvocation(encoded, 1024, error));
+    EXPECT_EQ(decoded->request.taskId, invocation.request.taskId);
+    EXPECT_EQ(decoded->request.rootTaskId, invocation.request.rootTaskId);
+    EXPECT_EQ(decoded->expectedControlInstanceId, invocation.expectedControlInstanceId);
+    encoded.clear_expected_node_instance_id();
+    EXPECT_FALSE(protocol::v5::ReadInvocation(encoded, 1024, error));
+    protocol::v5::WriteInvocation(invocation, invocation.expectedNodeInstanceId, &encoded);
+    encoded.set_protocol_version(4);
+    EXPECT_FALSE(protocol::v5::ReadInvocation(encoded, 1024, error));
+    invocation.request.taskId.reset();
+    invocation.callerTaskId = Scope();
+    invocation.requesterInstanceId = Scope();
+    task::v5::InvokeChildRequest child;
+    protocol::v5::WriteChildInvocation(invocation, invocation.expectedNodeInstanceId, &child);
+    const auto decodedChild = protocol::v5::ReadChildInvocation(child, 1024, error);
+    ASSERT_TRUE(decodedChild) << error;
+    EXPECT_EQ(decodedChild->callerTaskId, invocation.callerTaskId);
+    EXPECT_FALSE(decodedChild->request.taskId);
+    child.set_caller_task_id("invalid");
+    EXPECT_FALSE(protocol::v5::ReadChildInvocation(child, 1024, error));
 }
 
-TEST(ExecutionV4CodecTest, DataReferenceChargesRealBytesAndIsMutuallyExclusiveWithInline)
+TEST(ExecutionV5CodecTest, DataReferenceChargesRealBytesAndIsMutuallyExclusiveWithInline)
 {
     const data::DataReference reference{
         GenerateUuidV4(),
@@ -163,13 +158,13 @@ TEST(ExecutionV4CodecTest, DataReferenceChargesRealBytesAndIsMutuallyExclusiveWi
     const execution_contract::ExecutionPayload payload{
         "test.input", 1, execution_contract::PayloadEncoding::kJson, reference
     };
-    execution::v4::ExecutionPayload wire;
-    protocol::v4::WritePayload(payload, &wire);
+    execution::v5::ExecutionPayload wire;
+    protocol::v5::WritePayload(payload, &wire);
     EXPECT_TRUE(wire.has_data_ref());
     EXPECT_FALSE(wire.has_data());
     std::string error;
-    EXPECT_FALSE(protocol::v4::ReadPayload(wire, data::kInlineBytes, error));
-    const auto decoded = protocol::v4::ReadPayload(wire, reference.length, error);
+    EXPECT_FALSE(protocol::v5::ReadPayload(wire, data::kInlineBytes, error));
+    const auto decoded = protocol::v5::ReadPayload(wire, reference.length, error);
     ASSERT_TRUE(decoded) << error;
     if (!decoded) {
         return;
@@ -177,14 +172,14 @@ TEST(ExecutionV4CodecTest, DataReferenceChargesRealBytesAndIsMutuallyExclusiveWi
     EXPECT_EQ(decoded->ByteSize(), reference.length);
     EXPECT_FALSE(decoded->IsInline());
     wire.mutable_data_ref()->set_schema_version(2);
-    EXPECT_FALSE(protocol::v4::ReadPayload(wire, reference.length, error));
-    protocol::v4::WritePayload(payload, &wire);
+    EXPECT_FALSE(protocol::v5::ReadPayload(wire, reference.length, error));
+    protocol::v5::WritePayload(payload, &wire);
     wire.mutable_data_ref()->set_sha256("不完整摘要");
-    EXPECT_FALSE(protocol::v4::ReadPayload(wire, reference.length, error));
+    EXPECT_FALSE(protocol::v5::ReadPayload(wire, reference.length, error));
     wire.set_data("abc");
     EXPECT_FALSE(wire.has_data_ref());
     EXPECT_TRUE(wire.has_data());
-    const auto inlined = protocol::v4::ReadPayload(wire, 3, error);
+    const auto inlined = protocol::v5::ReadPayload(wire, 3, error);
     ASSERT_TRUE(inlined);
     if (!inlined) {
         return;

@@ -30,30 +30,32 @@ public:
     NodeExecutionService& operator=(const NodeExecutionService&) = delete;
 
     bool Start();
-    /** @brief 启动前装配节点及当前控制代次；生产 scope 必须在本地登记后才能派生子调用。 */
-    void ConfigureScopes(
+    /** @brief 启动前装配节点及当前控制代次；生产 taskId 必须在本地登记后才能派生子调用。 */
+    void ConfigureTasks(
         std::string nodeInstanceId, std::function<std::string()> controlInstanceId,
         execution_contract::TaskExecutionAuthorizer authorize
     );
-    using ExecutionQueryPort = std::function<std::optional<
-        execution_contract::ExecutionState>(const node_execution::RuntimeToken&, const execution_contract::TaskScope&)>;
-    using ExecutionCancelPort = std::function<bool(
-        const node_execution::RuntimeToken&, const execution_contract::TaskScope&, execution_contract::ExecutionCode
-    )>;
-    using ExecutionReportPort = std::function<bool(const execution_contract::ExecutionState&)>;
+    using ExecutionQueryPort = std::function<
+        std::optional<execution_contract::ExecutionState>(const node_execution::RuntimeToken&, const std::string&)>;
+    using ExecutionCancelPort =
+        std::function<bool(const node_execution::RuntimeToken&, const std::string&, execution_contract::ExecutionCode)>;
+    using ExecutionReportPort = std::function<bool(const execution_contract::ExecutionState&, const std::string&)>;
     /** @brief 启动前装配纯值状态端口；所有阻塞RPC在账本锁外执行。
      * 端口异常隔离并保留事实重试；Stop须等执行/传输排空与最终报告确认，失败可重试。
      */
     void ConfigureLifecycle(ExecutionQueryPort query, ExecutionCancelPort cancel, ExecutionReportPort report);
-    bool ReportExecutionState(execution_contract::ExecutionState state);
-    std::optional<execution_contract::ExecutionState> QueryExecutionState(const execution_contract::TaskScope& scope
-    ) const;
+    bool ReportExecutionState(execution_contract::ExecutionState state, const std::string& reporterInstanceId = {});
+    std::optional<execution_contract::ExecutionState> QueryExecutionState(const std::string& taskId) const;
     /** @brief 运维读取当前尚保留的执行事实；结果拥有全部字段，不参与授权或调度。 */
     std::vector<execution_contract::ExecutionState> ExecutionStates() const;
-    bool CancelExecution(const execution_contract::TaskScope& scope, execution_contract::ExecutionCode reason);
-    std::optional<execution_contract::ExecutionOutcome> ValidateCaller(const execution_contract::TaskScope& caller
+    bool CancelExecution(const std::string& taskId, execution_contract::ExecutionCode reason);
+    std::optional<execution_contract::ExecutionOutcome> ValidateCaller(
+        const std::string& taskId, const std::string& requesterInstanceId = {}
     ) const;
-    /** @brief 核对本机绑定并领取一次执行权，拒绝同 scope 重送；成功时缩短剩余期限。 */
+    /** @brief 校验真实父实例后填写本跳及控制转发身份，阻塞边界后仍须复核。 */
+    std::optional<execution_contract::ExecutionOutcome> PrepareChild(execution_contract::ExecutionInvocation& invocation
+    ) const;
+    /** @brief 核对本机绑定并领取一次执行权，拒绝同 taskId 重送；成功时缩短剩余期限。 */
     std::optional<execution_contract::ExecutionOutcome> AuthorizeExecution(
         execution_contract::ExecutionInvocation& metadata, std::size_t inputBytes
     );

@@ -11,7 +11,7 @@ struct NodeExecutionOptions
 {
     std::size_t maxTasks = 4;
     std::size_t maxComputeTasks = 4;
-    std::size_t maxScopeRecords = 65536;
+    std::size_t maxTaskRecords = 65536;
     std::chrono::milliseconds shutdownTimeout{5000};
 };
 

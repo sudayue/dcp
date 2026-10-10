@@ -1,17 +1,17 @@
 syntax = "proto3";
-package dcp.data.v4;
-import "execution_v4.proto";
+package dcp.data.v5;
+import "execution_v5.proto";
 option cc_enable_arenas = true;
 option cc_generic_services = true;
 
 message DataObjectRequest {
-    dcp.execution.v4.DataReference reference = 1;
+    dcp.execution.v5.DataReference reference = 1;
     string expected_instance_id = 2;
     uint32 protocol_version = 10;
 }
 message DataDescribeResponse {
     bool ready = 1;
-    dcp.execution.v4.DataReference reference = 2;
+    dcp.execution.v5.DataReference reference = 2;
     string message = 3;
     uint32 protocol_version = 10;
 }
@@ -47,7 +47,7 @@ message DataReleaseResponse {
     uint32 protocol_version = 10;
 }
 message DataResolveRequest {
-    dcp.execution.v4.DataReference reference = 1;
+    dcp.execution.v5.DataReference reference = 1;
     string expected_instance_id = 2;
     uint32 protocol_version = 10;
 }

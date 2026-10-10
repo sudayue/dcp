@@ -22,11 +22,11 @@
 
 #include "application/PlatformApp.h"
 #include "infra/identity/Uuid.h"
-#include "node_control_v4.pb.h"
-#include "node_execution_v4.pb.h"
-#include "plugin_registration_v4.pb.h"
-#include "plugin_runtime_v4.pb.h"
-#include "transport/ExecutionV4Codec.h"
+#include "node_control_v5.pb.h"
+#include "node_execution_v5.pb.h"
+#include "plugin_registration_v5.pb.h"
+#include "plugin_runtime_v5.pb.h"
+#include "transport/ExecutionV5Codec.h"
 
 namespace dcp {
 namespace {
@@ -68,7 +68,7 @@ PluginDescriptor MakeDescriptor(const std::string& displayName)
     return descriptor;
 }
 
-execution::v4::ExecuteRequest MakeRequest(const std::string& nodeInstanceId, const std::string& pluginInstanceId)
+execution::v5::ExecuteRequest MakeRequest(const std::string& nodeInstanceId, const std::string& pluginInstanceId)
 {
     execution_contract::ExecutionInvocation invocation;
     invocation.target = {"test.lifecycle", "1.0", std::string(64, 'a')};
@@ -78,21 +78,21 @@ execution::v4::ExecuteRequest MakeRequest(const std::string& nodeInstanceId, con
     invocation.remainingTimeoutMs = 5000;
     invocation.maxResultBytes = 1024;
     invocation.expectedPluginInstanceId = pluginInstanceId;
-    execution::v4::ExecuteRequest request;
-    protocol::v4::WriteInvocation(std::move(invocation), nodeInstanceId, &request);
+    execution::v5::ExecuteRequest request;
+    protocol::v5::WriteInvocation(std::move(invocation), nodeInstanceId, &request);
     return request;
 }
 
 void WriteSuccess(
-    const execution::v4::ExecuteRequest& request, const std::string& instanceId,
-    execution::v4::ExecuteResponse* response
+    const execution::v5::ExecuteRequest& request, const std::string& instanceId,
+    execution::v5::ExecuteResponse* response
 )
 {
     std::string error;
-    const auto invocation = protocol::v4::ReadInvocation(request, 1024, error);
+    const auto invocation = protocol::v5::ReadInvocation(request, 1024, error);
     ASSERT_TRUE(invocation) << error;
     if (invocation) {
-        protocol::v4::WriteOutcome(
+        protocol::v5::WriteOutcome(
             request.request_id(), execution_contract::MakePluginSelection(*invocation), {"test.output", 1}, instanceId,
             execution_contract::PrepareExecutionResult(
                 execution_contract::ExecutionOutcome::Succeeded("{}"),
@@ -103,12 +103,12 @@ void WriteSuccess(
     }
 }
 
-class FakeMasterControl final : public dcp::node::v4::NodeControlService
+class FakeMasterControl final : public dcp::node::v5::NodeControlService
 {
 public:
     void RegisterWorker(
-        google::protobuf::RpcController*, const dcp::node::v4::RegisterWorkerRequest* request,
-        dcp::node::v4::RegisterWorkerResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::v5::RegisterWorkerRequest* request,
+        dcp::node::v5::RegisterWorkerResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -120,7 +120,7 @@ public:
             m_condition.notify_all();
             m_condition.wait(lock, [this]() { return !m_blockRegister || m_releaseRegister; });
         }
-        response->set_protocol_version(4);
+        response->set_protocol_version(5);
         response->set_success(m_acceptRegister.load(std::memory_order_acquire));
         response->set_control_instance_id("11111111-1111-4111-8111-111111111111");
         response->set_message(response->success() ? "ok" : "注册失败");
@@ -130,22 +130,22 @@ public:
     }
 
     void WorkerHeartbeat(
-        google::protobuf::RpcController*, const dcp::node::v4::WorkerHeartbeatRequest*,
-        dcp::node::v4::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::v5::WorkerHeartbeatRequest*,
+        dcp::node::v5::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
-        response->set_protocol_version(4);
+        response->set_protocol_version(5);
         response->set_registered(m_knownToMaster.load(std::memory_order_acquire));
     }
 
     void ReportPlugins(
-        google::protobuf::RpcController*, const dcp::node::v4::ReportPluginsRequest*,
-        dcp::node::v4::ReportPluginsResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::v5::ReportPluginsRequest*,
+        dcp::node::v5::ReportPluginsResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
-        response->set_protocol_version(4);
+        response->set_protocol_version(5);
         response->set_success(true);
     }
 
@@ -190,7 +190,7 @@ protected:
     {
         brpc::ServiceOptions options;
         options.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-        ASSERT_EQ(0, m_masterServer.AddService(static_cast<dcp::node::v4::NodeControlService*>(&m_master), options));
+        ASSERT_EQ(0, m_masterServer.AddService(static_cast<dcp::node::v5::NodeControlService*>(&m_master), options));
         ASSERT_EQ(0, m_masterServer.Start("127.0.0.1:0", nullptr));
     }
 
@@ -230,28 +230,28 @@ protected:
 };
 
 /** @brief 保留异步响应形成确定的满载屏障，释放后才完成计算 */
-class BlockingRuntime final : public dcp::plugin::v4::PluginRuntimeService
+class BlockingRuntime final : public dcp::plugin::v5::PluginRuntimeService
 {
 public:
     ~BlockingRuntime() override { Release(); }
 
     void Probe(
-        google::protobuf::RpcController*, const dcp::plugin::v4::ProbeRequest*,
-        dcp::plugin::v4::ProbeResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::plugin::v5::ProbeRequest*,
+        dcp::plugin::v5::ProbeResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
-        protocol::v4::WriteAdvertisement(
+        protocol::v5::WriteAdvertisement(
             MakePluginAdvertisement(MakeDescriptor("满载测试插件")), response->mutable_plugin()
         );
-        response->set_protocol_version(4);
+        response->set_protocol_version(5);
         response->set_instance_name("测试实例");
         response->set_instance_id(kInstanceId);
     }
 
     void Execute(
-        google::protobuf::RpcController*, const execution::v4::ExecuteRequest* request,
-        execution::v4::ExecuteResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const execution::v5::ExecuteRequest* request,
+        execution::v5::ExecuteResponse* response, google::protobuf::Closure* done
     ) override
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -306,34 +306,34 @@ TEST_F(PlatformExecutionLifecycleTest, FullComputeCapacityKeepsControlPlaneAlive
     channelOptions.timeout_ms = 3000;
     channelOptions.max_retry = 0;
     ASSERT_EQ(0, channel.Init(options.rpcEndpoint.c_str(), &channelOptions));
-    dcp::node::v4::PluginRegistrationService_Stub registration(&channel);
-    dcp::node::v4::NodeExecutionService_Stub execution(&channel);
-    dcp::node::v4::RegisterPluginRequest registrationRequest;
-    protocol::v4::WriteAdvertisement(
+    dcp::node::v5::PluginRegistrationService_Stub registration(&channel);
+    dcp::node::v5::NodeExecutionService_Stub execution(&channel);
+    dcp::node::v5::RegisterPluginRequest registrationRequest;
+    protocol::v5::WriteAdvertisement(
         MakePluginAdvertisement(MakeDescriptor("满载测试插件")), registrationRequest.mutable_plugin()
     );
-    registrationRequest.set_protocol_version(4);
+    registrationRequest.set_protocol_version(5);
     registrationRequest.set_instance_name("测试实例");
     registrationRequest.set_endpoint(pluginEndpoint);
     registrationRequest.set_instance_id(BlockingRuntime::kInstanceId);
     const auto registerPlugin = [&] {
         brpc::Controller controller;
-        dcp::node::v4::RegisterPluginResponse response;
+        dcp::node::v5::RegisterPluginResponse response;
         registration.RegisterPlugin(&controller, &registrationRequest, &response, nullptr);
         EXPECT_FALSE(controller.Failed());
         EXPECT_TRUE(response.success());
     };
     registerPlugin();
     brpc::Controller identityController;
-    dcp::node::v4::WorkerProbeRequest identityRequest;
-    identityRequest.set_protocol_version(4);
-    dcp::node::v4::WorkerProbeResponse identityResponse;
+    dcp::node::v5::WorkerProbeRequest identityRequest;
+    identityRequest.set_protocol_version(5);
+    dcp::node::v5::WorkerProbeResponse identityResponse;
     execution.WorkerProbe(&identityController, &identityRequest, &identityResponse, nullptr);
     ASSERT_FALSE(identityController.Failed());
     auto calculate = [&] {
         brpc::Controller controller;
         auto request = MakeRequest(identityResponse.instance_id(), BlockingRuntime::kInstanceId);
-        execution::v4::ExecuteResponse response;
+        execution::v5::ExecuteResponse response;
         execution.Execute(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed());
         return response.has_result();
@@ -347,19 +347,19 @@ TEST_F(PlatformExecutionLifecycleTest, FullComputeCapacityKeepsControlPlaneAlive
         do {
             brpc::Controller heartbeatController;
             heartbeatController.set_timeout_ms(100);
-            dcp::node::v4::PluginHeartbeatRequest heartbeatRequest;
-            heartbeatRequest.set_protocol_version(4);
+            dcp::node::v5::PluginHeartbeatRequest heartbeatRequest;
+            heartbeatRequest.set_protocol_version(5);
             heartbeatRequest.set_endpoint(pluginEndpoint);
             heartbeatRequest.set_instance_id(BlockingRuntime::kInstanceId);
-            dcp::node::v4::PluginHeartbeatResponse heartbeatResponse;
+            dcp::node::v5::PluginHeartbeatResponse heartbeatResponse;
             registration.PluginHeartbeat(&heartbeatController, &heartbeatRequest, &heartbeatResponse, nullptr);
             EXPECT_FALSE(heartbeatController.Failed());
             EXPECT_TRUE(heartbeatResponse.registered());
             brpc::Controller probeController;
             probeController.set_timeout_ms(100);
-            dcp::node::v4::WorkerProbeRequest probeRequest;
-            probeRequest.set_protocol_version(4);
-            dcp::node::v4::WorkerProbeResponse probeResponse;
+            dcp::node::v5::WorkerProbeRequest probeRequest;
+            probeRequest.set_protocol_version(5);
+            dcp::node::v5::WorkerProbeResponse probeResponse;
             execution.WorkerProbe(&probeController, &probeRequest, &probeResponse, nullptr);
             EXPECT_FALSE(probeController.Failed());
             EXPECT_EQ(1U, probeResponse.capacity());
@@ -393,7 +393,7 @@ TEST_F(PlatformExecutionLifecycleTest, WorkerReregistersAfterMasterRestartOnSame
     brpc::Server firstServer;
     brpc::ServiceOptions serviceOptions;
     serviceOptions.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-    ASSERT_EQ(0, firstServer.AddService(static_cast<dcp::node::v4::NodeControlService*>(&firstMaster), serviceOptions));
+    ASSERT_EQ(0, firstServer.AddService(static_cast<dcp::node::v5::NodeControlService*>(&firstMaster), serviceOptions));
     ASSERT_EQ(0, firstServer.Start(masterPort, nullptr));
 
     PlatformApp app(Options("", "127.0.0.1:" + std::to_string(masterPort)));
@@ -406,7 +406,7 @@ TEST_F(PlatformExecutionLifecycleTest, WorkerReregistersAfterMasterRestartOnSame
     FakeMasterControl secondMaster;
     brpc::Server secondServer;
     ASSERT_EQ(
-        0, secondServer.AddService(static_cast<dcp::node::v4::NodeControlService*>(&secondMaster), serviceOptions)
+        0, secondServer.AddService(static_cast<dcp::node::v5::NodeControlService*>(&secondMaster), serviceOptions)
     );
     ASSERT_EQ(0, secondServer.Start(masterPort, nullptr));
 
@@ -520,26 +520,26 @@ std::string MakeChurnInstanceId(int round)
 }
 
 /** @brief Probe 返回可变 instance_id 的假插件运行时，用于驱动实例替换 */
-class ReplaceableRuntime final : public dcp::plugin::v4::PluginRuntimeService
+class ReplaceableRuntime final : public dcp::plugin::v5::PluginRuntimeService
 {
 public:
     void Probe(
-        google::protobuf::RpcController*, const dcp::plugin::v4::ProbeRequest*,
-        dcp::plugin::v4::ProbeResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::plugin::v5::ProbeRequest*,
+        dcp::plugin::v5::ProbeResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
-        protocol::v4::WriteAdvertisement(
+        protocol::v5::WriteAdvertisement(
             MakePluginAdvertisement(MakeDescriptor("替换测试插件")), response->mutable_plugin()
         );
-        response->set_protocol_version(4);
+        response->set_protocol_version(5);
         response->set_instance_name("测试实例");
         response->set_instance_id(InstanceId());
     }
 
     void Execute(
-        google::protobuf::RpcController*, const execution::v4::ExecuteRequest* request,
-        execution::v4::ExecuteResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const execution::v5::ExecuteRequest* request,
+        execution::v5::ExecuteResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -584,13 +584,13 @@ TEST_F(PlatformExecutionLifecycleTest, ChannelCacheConvergesAfterInstanceChurn)
     channelOptions.timeout_ms = 3000;
     channelOptions.max_retry = 0;
     ASSERT_EQ(0, channel.Init(options.rpcEndpoint.c_str(), &channelOptions));
-    dcp::node::v4::PluginRegistrationService_Stub registration(&channel);
-    dcp::node::v4::NodeExecutionService_Stub execution(&channel);
+    dcp::node::v5::PluginRegistrationService_Stub registration(&channel);
+    dcp::node::v5::NodeExecutionService_Stub execution(&channel);
 
     brpc::Controller identityController;
-    dcp::node::v4::WorkerProbeRequest identityRequest;
-    identityRequest.set_protocol_version(4);
-    dcp::node::v4::WorkerProbeResponse identityResponse;
+    dcp::node::v5::WorkerProbeRequest identityRequest;
+    identityRequest.set_protocol_version(5);
+    dcp::node::v5::WorkerProbeResponse identityResponse;
     execution.WorkerProbe(&identityController, &identityRequest, &identityResponse, nullptr);
     ASSERT_FALSE(identityController.Failed());
 
@@ -601,16 +601,16 @@ TEST_F(PlatformExecutionLifecycleTest, ChannelCacheConvergesAfterInstanceChurn)
         const std::string instanceId = MakeChurnInstanceId(round);
         runtime.SetInstanceId(instanceId);
 
-        dcp::node::v4::RegisterPluginRequest registrationRequest;
-        protocol::v4::WriteAdvertisement(
+        dcp::node::v5::RegisterPluginRequest registrationRequest;
+        protocol::v5::WriteAdvertisement(
             MakePluginAdvertisement(MakeDescriptor("替换测试插件")), registrationRequest.mutable_plugin()
         );
-        registrationRequest.set_protocol_version(4);
+        registrationRequest.set_protocol_version(5);
         registrationRequest.set_instance_name("测试实例");
         registrationRequest.set_endpoint(pluginEndpoint);
         registrationRequest.set_instance_id(instanceId);
         brpc::Controller registrationController;
-        dcp::node::v4::RegisterPluginResponse registrationResponse;
+        dcp::node::v5::RegisterPluginResponse registrationResponse;
         registration.RegisterPlugin(&registrationController, &registrationRequest, &registrationResponse, nullptr);
         ASSERT_FALSE(registrationController.Failed()) << "第 " << round << " 轮注册 RPC 失败";
         ASSERT_TRUE(registrationResponse.success())
@@ -618,7 +618,7 @@ TEST_F(PlatformExecutionLifecycleTest, ChannelCacheConvergesAfterInstanceChurn)
 
         brpc::Controller calculateController;
         auto calculateRequest = MakeRequest(identityResponse.instance_id(), instanceId);
-        execution::v4::ExecuteResponse calculateResponse;
+        execution::v5::ExecuteResponse calculateResponse;
         execution.Execute(&calculateController, &calculateRequest, &calculateResponse, nullptr);
         ASSERT_FALSE(calculateController.Failed()) << "第 " << round << " 轮计算 RPC 失败";
         EXPECT_TRUE(calculateResponse.has_result())

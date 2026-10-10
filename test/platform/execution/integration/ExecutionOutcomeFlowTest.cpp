@@ -18,12 +18,12 @@
 
 #include "application/PlatformApp.h"
 #include "infra/identity/Uuid.h"
-#include "plugin_runtime_v4.pb.h"
+#include "plugin_runtime_v5.pb.h"
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/JobTestSupport.h"
 #include "support/PortUtils.h"
-#include "transport/ExecutionV4Codec.h"
+#include "transport/ExecutionV5Codec.h"
 #include "transport/TaskInvocationClient.h"
 
 namespace dcp {
@@ -41,23 +41,23 @@ struct ExecutionFlowScenario
     bool stopBeforeExecution = false;
     bool rpcFailure = false;
 };
-class FailingPluginRpc final : public plugin::v4::PluginRuntimeService
+class FailingPluginRpc final : public plugin::v5::PluginRuntimeService
 {
 public:
     void Probe(
-        google::protobuf::RpcController*, const plugin::v4::ProbeRequest*, plugin::v4::ProbeResponse* response,
+        google::protobuf::RpcController*, const plugin::v5::ProbeRequest*, plugin::v5::ProbeResponse* response,
         google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
-        response->set_protocol_version(4);
-        protocol::v4::WriteAdvertisement(MakePluginAdvertisement(descriptor), response->mutable_plugin());
+        response->set_protocol_version(5);
+        protocol::v5::WriteAdvertisement(MakePluginAdvertisement(descriptor), response->mutable_plugin());
         response->set_instance_id(instanceId);
         response->set_instance_name("failure-test");
     }
     void Execute(
-        google::protobuf::RpcController* controller, const execution::v4::ExecuteRequest* request,
-        execution::v4::ExecuteResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const execution::v5::ExecuteRequest* request,
+        execution::v5::ExecuteResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -67,12 +67,12 @@ public:
             return;
         }
         std::string error;
-        const auto invocation = protocol::v4::ReadInvocation(*request, 1024, error);
+        const auto invocation = protocol::v5::ReadInvocation(*request, 1024, error);
         if (!invocation) {
             static_cast<brpc::Controller*>(controller)->SetFailed("测试执行封装无效");
             return;
         }
-        protocol::v4::WriteOutcome(
+        protocol::v5::WriteOutcome(
             request->request_id(), execution_contract::MakePluginSelection(*invocation),
             descriptor.operations.front().output, instanceId,
             execution_contract::ExecutionOutcome::Failed(
@@ -132,10 +132,10 @@ protected:
         if (m_worker) {
             // 模拟服务只有同步Execute，Join后没有执行或通知借用；准确报告这个事实。
             // 生产端不能从逻辑失败或失联推导退出。
-            TaskInvocationClient lifecycle(m_workerEndpoint, plugin::BindPluginTaskRpc());
+            TaskInvocationClient lifecycle(m_workerEndpoint, plugin::BindPluginTaskRpc(), m_plugin.instanceId);
             for (auto state : m_worker->ExecutionStates()) {
                 state.phase = execution_contract::ExecutionPhase::kDrained;
-                EXPECT_TRUE(lifecycle.Report(state));
+                EXPECT_TRUE(lifecycle.Report(state, m_worker->InstanceId()));
             }
             EXPECT_TRUE(m_worker->Stop());
         }

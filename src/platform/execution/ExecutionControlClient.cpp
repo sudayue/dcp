@@ -8,22 +8,15 @@
 #include <brpc/controller.h>
 
 #include "infra/net/Endpoint.h"
-#include "node_execution_v4.pb.h"
-#include "plugin_runtime_v4.pb.h"
-#include "transport/ExecutionV4Codec.h"
+#include "node_execution_v5.pb.h"
+#include "plugin_runtime_v5.pb.h"
+#include "transport/ExecutionV5Codec.h"
 
 namespace dcp {
 struct ExecutionControlClient::Impl
 {
     brpc::Channel channel;
     ExecutionControlDestination destination;
-    std::string Expected(const execution_contract::TaskScope& scope) const
-    {
-        if (destination == ExecutionControlDestination::kPlugin) {
-            return scope.pluginInstanceId;
-        }
-        return scope.nodeInstanceId;
-    }
 };
 ExecutionControlClient::ExecutionControlClient(
     std::string endpoint, ExecutionControlDestination destination, int timeoutMs
@@ -50,51 +43,51 @@ ExecutionControlClient::ExecutionControlClient(
 ExecutionControlClient::~ExecutionControlClient() = default;
 
 std::optional<execution_contract::ExecutionState> ExecutionControlClient::Query(
-    const execution_contract::TaskScope& scope
+    const std::string& taskId, const std::string& expectedInstanceId
 ) const
 {
-    execution::v4::ExecutionControlRequest request;
-    protocol::v4::WriteScope(scope, request.mutable_scope());
-    request.set_protocol_version(4);
-    request.set_expected_instance_id(m_impl->Expected(scope));
-    execution::v4::ExecutionStateResponse response;
+    execution::v5::ExecutionControlRequest request;
+    request.set_task_id(taskId);
+    request.set_protocol_version(5);
+    request.set_expected_instance_id(expectedInstanceId);
+    execution::v5::ExecutionStateResponse response;
     brpc::Controller controller;
     if (m_impl->destination == ExecutionControlDestination::kPlugin) {
-        plugin::v4::PluginRuntimeService_Stub stub(&m_impl->channel);
+        plugin::v5::PluginRuntimeService_Stub stub(&m_impl->channel);
         stub.QueryExecutionState(&controller, &request, &response, nullptr);
     } else {
-        node::v4::NodeExecutionService_Stub stub(&m_impl->channel);
+        node::v5::NodeExecutionService_Stub stub(&m_impl->channel);
         stub.QueryExecutionState(&controller, &request, &response, nullptr);
     }
-    if (controller.Failed() || response.protocol_version() != 4 || !response.known()) {
+    if (controller.Failed() || response.protocol_version() != 5 || !response.known()) {
         return std::nullopt;
     }
-    auto state = protocol::v4::ReadExecutionState(response.state());
-    if (!state || state->scope != scope) {
+    auto state = protocol::v5::ReadExecutionState(response.state());
+    if (!state || state->taskId != taskId) {
         return std::nullopt;
     }
     return state;
 }
 
 bool ExecutionControlClient::Cancel(
-    const execution_contract::TaskScope& scope, execution_contract::ExecutionCode reason
+    const std::string& taskId, execution_contract::ExecutionCode reason, const std::string& expectedInstanceId
 ) const
 {
-    execution::v4::ExecutionControlRequest request;
-    protocol::v4::WriteScope(scope, request.mutable_scope());
-    request.set_protocol_version(4);
-    request.set_expected_instance_id(m_impl->Expected(scope));
-    request.set_reason(protocol::v4::WriteExecutionCode(reason));
-    execution::v4::ExecutionControlResponse response;
+    execution::v5::ExecutionControlRequest request;
+    request.set_task_id(taskId);
+    request.set_protocol_version(5);
+    request.set_expected_instance_id(expectedInstanceId);
+    request.set_reason(protocol::v5::WriteExecutionCode(reason));
+    execution::v5::ExecutionControlResponse response;
     brpc::Controller controller;
     if (m_impl->destination == ExecutionControlDestination::kPlugin) {
-        plugin::v4::PluginRuntimeService_Stub stub(&m_impl->channel);
+        plugin::v5::PluginRuntimeService_Stub stub(&m_impl->channel);
         stub.CancelExecution(&controller, &request, &response, nullptr);
     } else {
-        node::v4::NodeExecutionService_Stub stub(&m_impl->channel);
+        node::v5::NodeExecutionService_Stub stub(&m_impl->channel);
         stub.CancelExecution(&controller, &request, &response, nullptr);
     }
-    return !controller.Failed() && response.protocol_version() == 4 && response.accepted();
+    return !controller.Failed() && response.protocol_version() == 5 && response.accepted();
 }
 
 }  // namespace dcp

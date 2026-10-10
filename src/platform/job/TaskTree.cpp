@@ -1,26 +1,24 @@
-
 #include "TaskTree.h"
 
+#include <algorithm>
+#include <iterator>
 #include <stdexcept>
 #include <utility>
 
 namespace dcp::platform {
-
 TaskTree::TaskTree(
     std::string rootTaskId, execution_contract::ExecutionTarget rootRelease, TaskOperation rootOperation,
     std::vector<execution_contract::ExecutionTarget> dependencies, TaskTimePoint deadline, TaskTreeLimits limits
 )
-    : m_rootTaskId(std::move(rootTaskId))
-    , m_deadline(deadline)
-    , m_limits(limits)
+    : m_limits(limits)
 {
-    if (m_rootTaskId.empty() || !IsValidPluginId(rootOperation.name) ||
+    if (rootTaskId.empty() || !IsValidPluginId(rootOperation.name) ||
         (rootOperation.kind != PluginOperationKind::kCompute && rootOperation.kind != PluginOperationKind::kWorkflow) ||
         m_limits.maxDepth > 8 || m_limits.maxTasks == 0 || m_limits.maxTasks > 1024) {
         throw std::invalid_argument("任务树根身份、深度或数量上限无效");
     }
     dependencies.push_back(rootRelease);
-    for (auto& release : dependencies) {
+    for (const auto& release : dependencies) {
         if (!IsValidPluginId(release.pluginId) || !IsValidPluginVersion(release.version) ||
             !IsValidPackageDigest(release.packageDigest)) {
             throw std::invalid_argument("任务树冻结发布身份无效");
@@ -30,168 +28,226 @@ TaskTree::TaskTree(
             throw std::invalid_argument("任务树依赖存在同插件的发布冲突");
         }
     }
-    m_tasks.emplace(
-        m_rootTaskId, Task{{}, std::move(rootRelease), std::move(rootOperation), 0, std::nullopt, std::nullopt, false}
-    );
+    TaskNode root;
+    root.taskId = std::move(rootTaskId);
+    root.release = std::move(rootRelease);
+    root.operation = std::move(rootOperation);
+    root.deadline = deadline;
+    m_nodes.push_back(std::move(root));
+    m_tasks.emplace(m_nodes.front().taskId, m_nodes.begin());
 }
-
-bool TaskTree::SelectDestination(const std::string& taskId, TaskDestination destination)
+TaskTree::ConstIterator TaskTree::Find(const std::string& taskId) const
 {
     const auto found = m_tasks.find(taskId);
-    if (m_closed || found == m_tasks.end() || found->second.closed || found->second.destination ||
+    return found == m_tasks.end() ? m_nodes.end() : ConstIterator(found->second);
+}
+TaskTree::ConstIterator TaskTree::End() const noexcept
+{
+    return m_nodes.end();
+}
+const std::string& TaskTree::RootTaskId() const noexcept
+{
+    return m_nodes.front().taskId;
+}
+bool TaskTree::BindExecution(const std::string& taskId, TaskDestination destination)
+{
+    const auto found = m_tasks.find(taskId);
+    if (m_closed || found == m_tasks.end() || found->second->callsClosed || found->second->destination ||
         destination.controlInstanceId.empty() || destination.nodeInstanceId.empty() ||
         destination.pluginInstanceId.empty()) {
         return false;
     }
-    found->second.destination = std::move(destination);
+    const auto& root = m_nodes.front();
+    if (found->second != m_nodes.begin() &&
+        (!root.destination || root.destination->controlInstanceId != destination.controlInstanceId)) {
+        return false;
+    }
+    found->second->destination = std::move(destination);
     return true;
 }
-
-bool TaskTree::BindScope(const execution_contract::TaskScope& scope)
+bool TaskTree::CloseTask(const std::string& taskId)
 {
-    const auto found = m_tasks.find(scope.taskId);
-    if (m_closed || found == m_tasks.end() || found->second.scope || found->second.closed ||
-        scope.rootTaskId != m_rootTaskId || scope.parentTaskId != found->second.parentTaskId ||
-        scope.depth != found->second.depth || scope.scopeId.empty() || scope.controlInstanceId.empty() ||
-        scope.nodeInstanceId.empty() || scope.pluginInstanceId.empty() ||
-        m_scopeIds.find(scope.scopeId) != m_scopeIds.end() ||
-        (scope.kind != PluginOperationKind::kCompute && scope.kind != PluginOperationKind::kWorkflow)) {
+    const auto found = m_tasks.find(taskId);
+    if (found == m_tasks.end() || found->second->callsClosed || !found->second->destination) {
         return false;
     }
-    const auto& destination = found->second.destination;
-    if (!destination || scope.kind != found->second.operation.kind ||
-        scope.controlInstanceId != destination->controlInstanceId ||
-        scope.nodeInstanceId != destination->nodeInstanceId ||
-        scope.pluginInstanceId != destination->pluginInstanceId) {
-        return false;
-    }
-    if (scope.depth != 0) {
-        const auto& root = m_tasks.at(m_rootTaskId);
-        if (!root.scope || root.scope->controlInstanceId != scope.controlInstanceId) {
-            return false;
-        }
-    }
-    // 先准备可抛异常的副本与 nonce 索引，之后移动绑定和更新计数不会抛异常。
-    auto prepared = scope;
-    m_scopeIds.insert(scope.scopeId);
-    found->second.scope = std::move(prepared);
-    ++m_openScopes;
-    return true;
-}
-
-bool TaskTree::CloseScope(const execution_contract::TaskScope& scope)
-{
-    const auto found = m_tasks.find(scope.taskId);
-    if (found == m_tasks.end()) {
-        return false;
-    }
-    auto& task = found->second;
-    if (task.closed || !task.scope || *task.scope != scope) {
-        return false;
-    }
-    task.closed = true;
-    --m_openScopes;
-    if (scope.taskId == m_rootTaskId) {
+    found->second->callsClosed = true;
+    if (found->second == m_nodes.begin()) {
         m_closed = true;
     }
     return true;
 }
-
-std::optional<TaskScopeFailure> TaskTree::ValidateScope(const execution_contract::TaskScope& caller, TaskTimePoint now)
-    const
+std::optional<TaskAdmissionFailure> TaskTree::ValidateTask(const std::string& taskId, TaskTimePoint now) const
 {
     if (m_closed) {
-        return TaskScopeFailure::kClosed;
+        return TaskAdmissionFailure::kClosed;
     }
-    if (now >= m_deadline) {
-        return TaskScopeFailure::kDeadline;
+    if (now >= m_nodes.front().deadline) {
+        return TaskAdmissionFailure::kDeadline;
     }
-    const auto parent = m_tasks.find(caller.taskId);
-    if (parent == m_tasks.end()) {
-        return TaskScopeFailure::kInvalidCaller;
+    const auto node = Find(taskId);
+    if (node == End() || node->callsClosed || !node->destination) {
+        return TaskAdmissionFailure::kInvalidCaller;
     }
-    const auto& task = parent->second;
-    if (task.closed || !task.scope || *task.scope != caller) {
-        return TaskScopeFailure::kInvalidCaller;
+    if (now >= node->deadline) {
+        return TaskAdmissionFailure::kDeadline;
     }
     return std::nullopt;
 }
-
-std::optional<TaskScopeFailure> TaskTree::ValidateCaller(const execution_contract::TaskScope& caller, TaskTimePoint now)
-    const
+std::optional<TaskAdmissionFailure> TaskTree::ValidateCaller(const std::string& taskId, TaskTimePoint now) const
 {
-    if (auto failure = ValidateScope(caller, now)) {
+    if (const auto failure = ValidateTask(taskId, now)) {
         return failure;
     }
-    if (caller.kind != PluginOperationKind::kWorkflow) {
-        return TaskScopeFailure::kComputeCannotInvoke;
+    if (Find(taskId)->operation.kind != PluginOperationKind::kWorkflow) {
+        return TaskAdmissionFailure::kComputeCannotInvoke;
     }
     return std::nullopt;
 }
-
-std::optional<TaskScopeFailure> TaskTree::ValidateExecution(
-    const execution_contract::TaskScope& scope, const execution_contract::ExecutionTarget& release,
-    const TaskOperation& operation, TaskTimePoint now
+std::optional<TaskAdmissionFailure> TaskTree::ValidateChildCall(
+    const std::string& taskId, const std::string& requestId, TaskTimePoint now
 ) const
 {
-    if (auto failure = ValidateScope(scope, now)) {
+    if (const auto failure = ValidateCaller(taskId, now)) {
         return failure;
     }
-    const auto& task = m_tasks.at(scope.taskId);
-    if (task.release != release || task.operation != operation) {
-        return TaskScopeFailure::kReleaseMismatch;
+    if (m_cancelledCalls.count({taskId, requestId}) != 0) {
+        return TaskAdmissionFailure::kCancelled;
     }
     return std::nullopt;
 }
-
-std::variant<ChildTaskAdmission, TaskScopeFailure> TaskTree::AdmitChild(
-    const execution_contract::TaskScope& caller, std::string taskId,
-    const execution_contract::ExecutionTarget& requestedRelease, TaskOperation operation, TaskTimePoint now
+std::optional<TaskAdmissionFailure> TaskTree::ValidateExecution(
+    const std::string& taskId, const execution_contract::ExecutionTarget& release, const TaskOperation& operation,
+    TaskTimePoint now
+) const
+{
+    if (const auto failure = ValidateTask(taskId, now)) {
+        return failure;
+    }
+    const auto node = Find(taskId);
+    if (node->release != release || node->operation != operation) {
+        return TaskAdmissionFailure::kReleaseMismatch;
+    }
+    return std::nullopt;
+}
+std::variant<ChildTaskAdmission, TaskAdmissionFailure> TaskTree::AdmitChild(
+    const std::string& callerTaskId, std::string taskId, std::string requestId,
+    const execution_contract::ExecutionTarget& requestedRelease, TaskOperation operation, TaskTimePoint deadline,
+    TaskTimePoint now
 )
 {
-    if (auto failure = ValidateCaller(caller, now)) {
+    if (const auto failure = ValidateChildCall(callerTaskId, requestId, now)) {
         return *failure;
     }
-    if (caller.depth >= m_limits.maxDepth) {
-        return TaskScopeFailure::kDepth;
+    const auto parent = m_tasks.at(callerTaskId);
+    std::size_t depth = 1;
+    auto ancestor = parent->m_parent;
+    while (ancestor) {
+        ++depth;
+        ancestor = (*ancestor)->m_parent;
     }
-    if (m_tasks.size() >= m_limits.maxTasks) {
-        return TaskScopeFailure::kCapacity;
+    if (depth > m_limits.maxDepth) {
+        return TaskAdmissionFailure::kDepth;
+    }
+    if (m_nodes.size() >= m_limits.maxTasks) {
+        return TaskAdmissionFailure::kCapacity;
     }
     const auto frozen = m_releases.find(requestedRelease.pluginId);
     if (frozen == m_releases.end() ||
         (!requestedRelease.version.empty() && requestedRelease.version != frozen->second.version) ||
-        (!requestedRelease.packageDigest.empty() && requestedRelease.packageDigest != frozen->second.packageDigest)) {
-        return TaskScopeFailure::kReleaseMismatch;
-    }
-    if (taskId.empty() || m_tasks.find(taskId) != m_tasks.end()) {
-        return TaskScopeFailure::kDuplicateTask;
-    }
-    if (!IsValidPluginId(operation.name) ||
+        (!requestedRelease.packageDigest.empty() && requestedRelease.packageDigest != frozen->second.packageDigest) ||
+        !IsValidPluginId(operation.name) ||
         (operation.kind != PluginOperationKind::kCompute && operation.kind != PluginOperationKind::kWorkflow)) {
-        return TaskScopeFailure::kReleaseMismatch;
+        return TaskAdmissionFailure::kReleaseMismatch;
     }
-    ChildTaskAdmission admitted{taskId, caller.taskId, frozen->second, caller.depth + 1};
-    m_tasks.emplace(
-        std::move(taskId),
-        Task{caller.taskId, frozen->second, std::move(operation), admitted.depth, std::nullopt, std::nullopt, false}
-    );
+    if (taskId.empty() || m_tasks.count(taskId) != 0) {
+        return TaskAdmissionFailure::kDuplicateTask;
+    }
+    deadline = std::min(deadline, parent->deadline);
+    if (deadline <= now) {
+        return TaskAdmissionFailure::kDeadline;
+    }
+    ChildTaskAdmission admitted{taskId, frozen->second};
+    TaskNode node;
+    node.taskId = std::move(taskId);
+    node.requestId = std::move(requestId);
+    node.release = frozen->second;
+    node.operation = std::move(operation);
+    node.deadline = deadline;
+    node.m_parent = parent;
+    parent->m_children.reserve(parent->m_children.size() + 1);
+    m_nodes.push_back(std::move(node));
+    const auto child = std::prev(m_nodes.end());
+    try {
+        m_tasks.emplace(child->taskId, child);
+    } catch (...) {
+        m_nodes.erase(child);
+        throw;
+    }
+    parent->m_children.push_back(child);
     return admitted;
 }
-
+std::vector<std::string> TaskTree::Subtree(const std::string& taskId) const
+{
+    const auto found = m_tasks.find(taskId);
+    if (found == m_tasks.end()) {
+        return {};
+    }
+    std::vector<Iterator> pending{found->second};
+    std::vector<std::string> result;
+    for (std::size_t index = 0; index < pending.size(); ++index) {
+        const auto node = pending[index];
+        result.push_back(node->taskId);
+        pending.insert(pending.end(), node->m_children.begin(), node->m_children.end());
+    }
+    return result;
+}
+std::variant<std::vector<std::string>, TaskAdmissionFailure> TaskTree::CancelChildCalls(
+    const std::string& callerTaskId, const std::string& requestId, TaskTimePoint now
+)
+{
+    if (const auto failure = ValidateCaller(callerTaskId, now)) {
+        return *failure;
+    }
+    if (requestId.empty() || requestId.size() > 128) {
+        return TaskAdmissionFailure::kInvalidCaller;
+    }
+    const auto key = std::make_pair(callerTaskId, requestId);
+    if (m_cancelledCalls.count(key) == 0 && m_cancelledCalls.size() >= 1024) {
+        return TaskAdmissionFailure::kCapacity;
+    }
+    std::vector<std::string> pending;
+    for (const auto child : m_tasks.at(callerTaskId)->m_children) {
+        if (child->requestId == requestId) {
+            auto descendants = Subtree(child->taskId);
+            pending.insert(pending.end(), descendants.begin(), descendants.end());
+        }
+    }
+    std::vector<std::string> bound;
+    bound.reserve(pending.size());
+    for (const auto& id : pending) {
+        if (m_tasks.at(id)->destination) {
+            bound.push_back(id);
+        }
+    }
+    m_cancelledCalls.insert(key);
+    for (const auto& id : pending) {
+        m_tasks.at(id)->callsClosed = true;
+    }
+    return bound;
+}
 void TaskTree::Close()
 {
     m_closed = true;
 }
-
 std::size_t TaskTree::CreatedTasks() const noexcept
 {
-    return m_tasks.size();
+    return m_nodes.size();
 }
-
-std::size_t TaskTree::OpenScopes() const noexcept
+std::size_t TaskTree::OpenTasks() const noexcept
 {
-    return m_openScopes;
+    return static_cast<std::size_t>(std::count_if(m_nodes.begin(), m_nodes.end(), [](const TaskNode& node) {
+        return node.destination && !node.callsClosed;
+    }));
 }
-
 }  // namespace dcp::platform

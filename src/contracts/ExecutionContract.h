@@ -1,6 +1,6 @@
 /**
  * @file ExecutionContract.h
- * @brief 跨 Master、Worker 与 Plugin 的统一内部执行合同
+ * @brief Platform 与 Plugin 的共同执行值合同
  */
 
 #ifndef DCP_CONTRACTS_EXECUTION_CONTRACT_H
@@ -15,7 +15,6 @@
 
 #include "ExecutionPayload.h"
 #include "PluginDescriptor.h"
-#include "TaskScope.h"
 
 namespace dcp::execution_contract {
 
@@ -25,7 +24,10 @@ struct ExecutionRequest
     std::string requestId;
     std::string operation;
     ExecutionPayload input;
-    std::optional<TaskScope> scope = std::nullopt;
+    /// 尚未派发或独立计算消费者正常缺失；正式任务由 Platform 绑定一次后填写。
+    std::optional<std::string> taskId = std::nullopt;
+    /// 根归属用于业务溯源与数据撤销，不授予调用权限。
+    std::string rootTaskId{};
 };
 
 /** @brief 精确的实现身份；操作与输入合同由 request 表达。 */
@@ -48,9 +50,14 @@ struct ExecutionInvocation
     std::uint64_t remainingTimeoutMs = 120000;
     std::size_t maxResultBytes = 64 * 1024 * 1024;
     /// InvokeChild 使用；接收方必须验证当前绑定，不能只相信这些文本标识。
-    std::optional<TaskScope> callerScope = std::nullopt;
+    std::optional<std::string> callerTaskId = std::nullopt;
     /// 控制选择的准确插件实例；执行节点只能预留该实例，不得过时后换实例重派。
     std::string expectedPluginInstanceId{};
+    std::string expectedNodeInstanceId{};
+    std::string expectedControlInstanceId{};
+    /// RPC 适配层填写本跳请求方；业务调用者不能自行建立实例绑定。
+    std::string requesterInstanceId{};
+    std::string callerPluginInstanceId{};
 };
 
 /** @brief 成功执行的实际实现和进程实例回执。 */

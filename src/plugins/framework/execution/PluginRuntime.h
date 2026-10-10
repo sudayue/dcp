@@ -70,8 +70,8 @@ public:
     );
     /** @brief RPC 原消息的独立预留，调用方持有到真实回复尾部。 */
     std::shared_ptr<RuntimeAdmissionLease> AcquireWireInput(std::size_t bytes);
-    bool Cancel(const execution_contract::TaskScope& scope, execution_contract::ExecutionCode reason);
-    std::optional<execution_contract::ExecutionState> Find(const execution_contract::TaskScope& scope) const;
+    bool Cancel(const std::string& taskId, execution_contract::ExecutionCode reason);
+    std::optional<execution_contract::ExecutionState> Find(const std::string& taskId) const;
     const PluginAdvertisement& Advertisement() const noexcept;
     const std::string& InstanceId() const noexcept;
     const std::string& InstanceName() const noexcept;

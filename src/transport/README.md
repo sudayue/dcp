@@ -1,11 +1,11 @@
 # transport — 共同执行通信
 
-ExecutionV4Codec 负责 contracts 普通值与公共 RPC v4 线上合同之间的字段转换、限额和边界校验。
+ExecutionV5Codec 负责 contracts 普通值与公共 RPC v5 线上合同之间的字段转换、限额和边界校验。
 成功发送只编码已经提交的完整结果，编码错误作为传输失败报告，不补齐回执或改写业务终态。
 
 TaskInvocationClient 拥有 Channel、请求、Controller、响应、一次完成权及通信尾部；不选择节点/控制角色。
-TaskRpcBinding 只绑定四种固定任务方法和本跳实例规则，构造验证方法名、请求/响应类型及同一服务约束。
-descriptor 来自进程生命周期稳定的生成协议；实例规则交付拥有字符串，其捕获覆盖客户端寿命。
+TaskRpcBinding 只绑定四种固定任务方法，构造验证方法名、请求/响应类型及同一服务约束。
+descriptor 来自进程生命周期稳定的生成协议；客户端固定发送方 UUID，每次调用显式提供绑定的接收方 UUID。
 
 插件的 PluginTaskRpcBinding 使用公共 TaskInvocationService 和节点 UUID；Platform 的 TaskControlRpcBinding
 使用内部 TaskControlService 和控制 UUID。公共实现不包含平台内部协议或角色专用实现。

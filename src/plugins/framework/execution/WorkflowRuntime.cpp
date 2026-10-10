@@ -358,8 +358,13 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                         std::min(invocation.remainingTimeoutMs, static_cast<std::uint64_t>(remaining.count()));
                     invocation.maxResultBytes = std::min(invocation.maxResultBytes, budget.maxResultBytes);
                     // 子调用只能承接当前 Runtime 建立的父作用域，插件不能替其他任务指定父身份。
-                    invocation.callerScope = request.scope;
-                    invocation.request.scope.reset();
+                    invocation.callerTaskId = request.taskId;
+                    invocation.request.taskId.reset();
+                    invocation.request.rootTaskId.clear();
+                    invocation.expectedNodeInstanceId.clear();
+                    invocation.expectedControlInstanceId.clear();
+                    invocation.requesterInstanceId.clear();
+                    invocation.callerPluginInstanceId.clear();
                     invocation.request.requestId = GenerateUuidV4();
                     invocation.expectedPluginInstanceId.clear();
                     const auto maxResultBytes = invocation.maxResultBytes;
@@ -370,7 +375,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                         cancellations[index] = owner->invoke(
                             std::move(invocation),
                             [batch, index, maxResultBytes, prepareResult = owner->options.materializeResult,
-                             parentScope = request.scope, parentDeadline = callDeadline,
+                             parentTaskId = request.taskId, parentDeadline = callDeadline,
                              inputReservation = inputs.reservation](ExecutionOutcome result) {
                                 if (result.IsSucceeded() && result.Result().ByteSize() > maxResultBytes) {
                                     result = ExecutionOutcome::Failed(
@@ -386,9 +391,9 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                                     result = ExecutionOutcome::Failed(
                                         ExecutionCode::kUnavailable, "Call结果真实字节容量已满"
                                     );
-                                } else if (result.IsSucceeded() && prepareResult && parentScope) {
+                                } else if (result.IsSucceeded() && prepareResult && parentTaskId) {
                                     try {
-                                        result = prepareResult(std::move(result), *parentScope, parentDeadline);
+                                        result = prepareResult(std::move(result), *parentTaskId, parentDeadline);
                                     } catch (const std::exception& error) {
                                         result = ExecutionOutcome::Failed(
                                             ExecutionCode::kExecutionFailed,
@@ -699,7 +704,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             throw std::invalid_argument("工作流完成函数不得为空");
         }
         if (!request.input.IsInline() || request.input.ByteSize() > options.maxInputBytes ||
-            budget.maxResultBytes == 0 || (request.scope && request.scope->kind != PluginOperationKind::kWorkflow)) {
+            budget.maxResultBytes == 0) {
             Deliver(
                 std::move(done),
                 ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "工作流输入、结果预算或作用域类别非法")

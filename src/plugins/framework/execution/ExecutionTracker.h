@@ -26,6 +26,8 @@ class ExecutionExitLease final
 public:
     ~ExecutionExitLease();
     void Returned();
+    const std::string& RootTaskId() const noexcept { return m_rootTaskId; }
+    const std::string& NodeInstanceId() const noexcept { return m_nodeInstanceId; }
     /** @brief 唯一最终提交边界；已有取消事实在同一锁内胜出，返回实际提交的结果。 */
     execution_contract::ExecutionCode Complete(execution_contract::ExecutionCode code);
     bool StopRequested() const;
@@ -33,9 +35,13 @@ public:
 
 private:
     friend class ExecutionTracker;
-    ExecutionExitLease(std::shared_ptr<ExecutionTracker> owner, execution_contract::TaskScope scope);
+    ExecutionExitLease(
+        std::shared_ptr<ExecutionTracker> owner, std::string taskId, std::string rootTaskId, std::string nodeInstanceId
+    );
     std::shared_ptr<ExecutionTracker> m_owner;
-    execution_contract::TaskScope m_scope;
+    std::string m_taskId;
+    std::string m_rootTaskId;
+    std::string m_nodeInstanceId;
 };
 
 class ExecutionTracker final : public std::enable_shared_from_this<ExecutionTracker>
@@ -44,22 +50,24 @@ public:
     explicit ExecutionTracker(std::size_t capacity = 65536);
     ~ExecutionTracker();
     /** @brief 准入准确scope且只准入一次；容量满或重复返回空，不覆盖旧实例。 */
-    std::shared_ptr<ExecutionExitLease> Admit(execution_contract::TaskScope scope);
+    std::shared_ptr<ExecutionExitLease> Admit(
+        std::string taskId, std::string rootTaskId = {}, std::string nodeInstanceId = {}
+    );
     /** @brief 数据发布延续准确scope的真实退出租约；已退出/错代次返回空。 */
-    std::shared_ptr<ExecutionExitLease> Retain(const execution_contract::TaskScope& scope) const;
-    bool Cancel(const execution_contract::TaskScope& scope, execution_contract::ExecutionCode reason);
-    std::optional<execution_contract::ExecutionState> Find(const execution_contract::TaskScope& scope) const;
+    std::shared_ptr<ExecutionExitLease> Retain(const std::string& taskId) const;
+    bool Cancel(const std::string& taskId, execution_contract::ExecutionCode reason);
+    std::optional<execution_contract::ExecutionState> Find(const std::string& taskId) const;
     ExecutionTrackerSnapshot Snapshot() const;
     /** @brief 装配锁外的退出报告；失败仍保留可查询的事实，不能使析构抛异常。 */
-    void SetExitReporter(std::function<void(execution_contract::ExecutionState)> reporter);
+    void SetExitReporter(std::function<void(execution_contract::ExecutionState, const std::string&)> reporter);
 
 private:
     friend class ExecutionExitLease;
-    void SetPhase(const execution_contract::TaskScope& scope, execution_contract::ExecutionPhase phase);
-    execution_contract::ExecutionCode Complete(
-        const execution_contract::TaskScope& scope, execution_contract::ExecutionCode code
+    void SetPhase(
+        const std::string& taskId, execution_contract::ExecutionPhase phase, const std::string& nodeInstanceId = {}
     );
-    void Progress(const execution_contract::TaskScope& scope, execution_contract::ExecutionProgress progress);
+    execution_contract::ExecutionCode Complete(const std::string& taskId, execution_contract::ExecutionCode code);
+    void Progress(const std::string& taskId, execution_contract::ExecutionProgress progress);
     struct Impl;
     std::unique_ptr<Impl> m_impl;
 };

@@ -200,14 +200,17 @@ struct PluginHostApp::Impl
         execution.activity = activity;
         execution.admission = admission;
         if (!options.platformEndpoint.empty()) {
-            built.subtasks =
-                std::make_shared<TaskInvocationClient>(options.platformEndpoint, plugin::BindPluginTaskRpc());
+            built.subtasks = std::make_shared<TaskInvocationClient>(
+                options.platformEndpoint, plugin::BindPluginTaskRpc(), status.instanceId
+            );
         }
         built.executions = std::make_shared<ExecutionTracker>();
         if (!options.platformEndpoint.empty()) {
-            built.executions->SetExitReporter([client = built.subtasks](execution_contract::ExecutionState state) {
-                client->Report(state);
-            });
+            built.executions->SetExitReporter(
+                [client = built.subtasks](execution_contract::ExecutionState state, const std::string& nodeInstanceId) {
+                    client->Report(state, nodeInstanceId);
+                }
+            );
         }
         std::unique_ptr<ComputeRuntime> compute;
         std::unique_ptr<WorkflowRuntime> workflowRuntime;
@@ -241,18 +244,20 @@ struct PluginHostApp::Impl
                 ) {
                     const auto deadline =
                         std::chrono::steady_clock::now() + std::chrono::milliseconds(invocation.remainingTimeoutMs);
+                    const auto nodeInstanceId = invocation.expectedNodeInstanceId;
                     return client->InvokeAsync(
                         std::move(invocation), deadline,
                         [done = std::move(done)](execution_contract::ChildOutcome outcome) {
                             done(std::move(outcome.outcome));
-                        }
+                        },
+                        nodeInstanceId
                     );
                 },
                 readData, built.dataStore, built.executions
             );
             workflow.materializeResult = [gateway](
-                                             execution_contract::ExecutionOutcome outcome,
-                                             const execution_contract::TaskScope& parent, data::DataTimePoint deadline
+                                             execution_contract::ExecutionOutcome outcome, const std::string& parent,
+                                             data::DataTimePoint deadline
                                          ) { return gateway->MaterializeResult(std::move(outcome), parent, deadline); };
             workflowRuntime = std::make_unique<WorkflowRuntime>(
                 std::move(loaded->workflow),
@@ -265,7 +270,7 @@ struct PluginHostApp::Impl
         execution_contract::TaskExecutionAuthorizer authorize;
         if (built.subtasks) {
             authorize = [client = built.subtasks](execution_contract::ExecutionInvocation& invocation) {
-                return client->AuthorizeExecution(invocation);
+                return client->AuthorizeExecution(invocation, invocation.expectedNodeInstanceId);
             };
         }
         PluginRuntimeOptions runtimeOptions;
@@ -292,7 +297,7 @@ struct PluginHostApp::Impl
         built.server = std::make_unique<brpc::Server>();
         if (built.server->AddService(built.rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0 ||
             built.server->AddService(built.dataRpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-            error = "向插件 Server 添加 v4 执行服务失败";
+            error = "向插件 Server 添加 v5 执行服务失败";
             return false;
         }
         brpc::ServerOptions serverOptions;

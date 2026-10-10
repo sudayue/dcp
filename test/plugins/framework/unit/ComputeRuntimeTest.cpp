@@ -116,15 +116,13 @@ TEST(ComputeRuntimeTest, CancelledNonCooperatingExecutionRetainsSlotAndExitLease
     observer->Block();
     ComputeRuntime runtime(std::move(executor), MakeOptions(1, 1, std::chrono::milliseconds::zero()));
     auto tracker = std::make_shared<ExecutionTracker>();
-    const execution_contract::TaskScope scope{
-        "root", "root", {}, "scope", "control", "node", "plugin-instance", PluginOperationKind::kCompute, 0
-    };
+    const std::string taskId{"root"};
     auto request = test::MakePluginRequest("{}");
-    request.scope = scope;
+    request.taskId = taskId;
     PluginExecutionBudget budget;
-    budget.executionLease = tracker->Admit(scope);
-    budget.stopRequested = [tracker, scope] {
-        const auto state = tracker->Find(scope);
+    budget.executionLease = tracker->Admit(taskId);
+    budget.stopRequested = [tracker, taskId] {
+        const auto state = tracker->Find(taskId);
         return !state || state->stopReason.has_value();
     };
     std::promise<ExecutionOutcome> completed;
@@ -137,15 +135,15 @@ TEST(ComputeRuntimeTest, CancelledNonCooperatingExecutionRetainsSlotAndExitLease
         observer->Release();
     }
     ASSERT_TRUE(entered);
-    EXPECT_TRUE(tracker->Cancel(scope, ExecutionCode::kCancelled));
-    EXPECT_TRUE(runtime.Cancel(scope, ExecutionCode::kCancelled));
+    EXPECT_TRUE(tracker->Cancel(taskId, ExecutionCode::kCancelled));
+    EXPECT_TRUE(runtime.Cancel(taskId, ExecutionCode::kCancelled));
     const auto ready = future.wait_for(std::chrono::seconds(1));
     if (ready != std::future_status::ready) {
         observer->Release();
     }
     ASSERT_EQ(ready, std::future_status::ready);
     EXPECT_EQ(future.get().Code(), ExecutionCode::kCancelled);
-    const auto held = tracker->Find(scope);
+    const auto held = tracker->Find(taskId);
     EXPECT_TRUE(held.has_value());
     if (held) {
         EXPECT_EQ(held->phase, execution_contract::ExecutionPhase::kAccepted);
@@ -154,7 +152,7 @@ TEST(ComputeRuntimeTest, CancelledNonCooperatingExecutionRetainsSlotAndExitLease
     observer->Release();
     runtime.RequestStop();
     EXPECT_TRUE(runtime.WaitStopped());
-    const auto exited = tracker->Find(scope);
+    const auto exited = tracker->Find(taskId);
     if (!exited) {
         FAIL() << "缺少准确退出状态";
         return;
@@ -508,20 +506,18 @@ TEST(ComputeRuntimeTest, TimedOutExecutionRetainsFinalReportUntilDrainCompletes)
     std::promise<void> releaseReport;
     auto release = releaseReport.get_future().share();
     std::atomic<bool> reporterReturned{false};
-    tracker->SetExitReporter([&](execution_contract::ExecutionState state) {
+    tracker->SetExitReporter([&](execution_contract::ExecutionState state, const std::string&) {
         EXPECT_EQ(state.phase, execution_contract::ExecutionPhase::kDrained);
         reportEntered.set_value();
         release.wait();
         reporterReturned = true;
     });
-    const execution_contract::TaskScope scope{
-        "root", "root", {}, "scope", "control", "node", "plugin-instance", PluginOperationKind::kCompute, 0
-    };
+    const std::string taskId{"root"};
     auto request = test::MakePluginRequest("{}");
-    request.scope = scope;
+    request.taskId = taskId;
     PluginExecutionBudget budget;
     budget.deadline = std::chrono::steady_clock::now() + 50ms;
-    budget.executionLease = tracker->Admit(scope);
+    budget.executionLease = tracker->Admit(taskId);
     auto result = test::StartCalculate(runtime, std::move(request), std::move(budget));
     const bool executionEntered = observer->WaitEntered();
     EXPECT_TRUE(executionEntered);
@@ -833,13 +829,11 @@ TEST(ComputeRuntimeTest, TimedOutCallbackTailKeepsSlotAfterAlgorithmReturns)
     std::promise<void> release;
     auto released = release.get_future().share();
     auto tracker = std::make_shared<ExecutionTracker>();
-    const execution_contract::TaskScope scope{
-        "root", "root", {}, "scope", "control", "node", "plugin-instance", PluginOperationKind::kCompute, 0
-    };
+    const std::string taskId{"root"};
     auto request = test::MakePluginRequest("{}");
-    request.scope = scope;
+    request.taskId = taskId;
     auto budget = MakeBudget(30ms);
-    budget.executionLease = tracker->Admit(scope);
+    budget.executionLease = tracker->Admit(taskId);
     runtime.CalculateAsync(std::move(request), std::move(budget), [&](ExecutionOutcome outcome) {
         EXPECT_EQ(outcome.Code(), ExecutionCode::kTimeout);
         entered.set_value();
@@ -852,7 +846,7 @@ TEST(ComputeRuntimeTest, TimedOutCallbackTailKeepsSlotAfterAlgorithmReturns)
     const auto returnedBy = std::chrono::steady_clock::now() + 1s;
     bool returned = false;
     do {
-        const auto state = tracker->Find(scope);
+        const auto state = tracker->Find(taskId);
         returned = state && state->phase == execution_contract::ExecutionPhase::kReturned;
         if (!returned) {
             std::this_thread::yield();

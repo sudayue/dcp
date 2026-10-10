@@ -1,21 +1,21 @@
 syntax = "proto3";
-package dcp.plugin.v4;
-import "common_v4.proto";
-import "execution_v4.proto";
+package dcp.plugin.v5;
+import "common_v5.proto";
+import "execution_v5.proto";
 option cc_enable_arenas = true;
 option cc_generic_services = true;
 
 service PluginRuntimeService {
     rpc Probe(ProbeRequest) returns (ProbeResponse);
-    rpc Execute(dcp.execution.v4.ExecuteRequest) returns (dcp.execution.v4.ExecuteResponse);
-    rpc CancelExecution(dcp.execution.v4.ExecutionControlRequest) returns (dcp.execution.v4.ExecutionControlResponse);
-    rpc QueryExecutionState(dcp.execution.v4.ExecutionControlRequest) returns (dcp.execution.v4.ExecutionStateResponse);
+    rpc Execute(dcp.execution.v5.ExecuteRequest) returns (dcp.execution.v5.ExecuteResponse);
+    rpc CancelExecution(dcp.execution.v5.ExecutionControlRequest) returns (dcp.execution.v5.ExecutionControlResponse);
+    rpc QueryExecutionState(dcp.execution.v5.ExecutionControlRequest) returns (dcp.execution.v5.ExecutionStateResponse);
 }
 message ProbeRequest {
     uint32 protocol_version = 10;
 }
 message ProbeResponse {
-    dcp.common.v4.PluginAdvertisement plugin = 1;
+    dcp.common.v5.PluginAdvertisement plugin = 1;
     string instance_id = 2;
     string instance_name = 3;
     uint64 running = 4;

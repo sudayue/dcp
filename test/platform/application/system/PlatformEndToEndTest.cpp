@@ -22,12 +22,12 @@
 #include "application/PlatformApp.h"
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
-#include "node_control_v4.pb.h"
-#include "node_execution_v4.pb.h"
+#include "node_control_v5.pb.h"
+#include "node_execution_v5.pb.h"
 #include "platform/node/TaskControlRpcBinding.h"
 #include "support/JobTestSupport.h"
 #include "support/PortUtils.h"
-#include "transport/ExecutionV4Codec.h"
+#include "transport/ExecutionV5Codec.h"
 #include "transport/TaskInvocationClient.h"
 
 namespace dcp {
@@ -51,7 +51,7 @@ std::optional<std::string> Query(const std::filesystem::path& path, const std::s
     const auto* value = sqlite3_column_text(statement.get(), 0);
     return value ? std::optional<std::string>(reinterpret_cast<const char*>(value)) : std::nullopt;
 }
-class ProjectionWorker final : public node::v4::NodeExecutionService
+class ProjectionWorker final : public node::v5::NodeExecutionService
 {
 public:
     ~ProjectionWorker() override
@@ -66,42 +66,46 @@ public:
     }
     std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
     void WorkerProbe(
-        google::protobuf::RpcController*, const node::v4::WorkerProbeRequest*, node::v4::WorkerProbeResponse* response,
+        google::protobuf::RpcController*, const node::v5::WorkerProbeRequest*, node::v5::WorkerProbeResponse* response,
         google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         std::this_thread::sleep_for(probeDelay);
-        response->set_protocol_version(4);
+        response->set_protocol_version(5);
         response->set_instance_id(instanceId);
         response->set_capacity(1);
     }
     void Execute(
-        google::protobuf::RpcController* controller, const execution::v4::ExecuteRequest* request,
-        execution::v4::ExecuteResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const execution::v5::ExecuteRequest* request,
+        execution::v5::ExecuteResponse* response, google::protobuf::Closure* done
     ) override
     {
         struct ExitReport
         {
             std::string endpoint;
-            std::optional<execution_contract::TaskScope> scope;
+            std::optional<std::string> taskId;
+            std::string controlId;
+            std::string nodeId;
             ~ExitReport()
             {
-                if (scope) {
-                    TaskInvocationClient(endpoint, BindTaskControlRpc())
-                        .Report({*scope, execution_contract::ExecutionPhase::kDrained, {}, {}, {}});
+                if (taskId) {
+                    TaskInvocationClient(endpoint, BindTaskControlRpc(), nodeId)
+                        .Report({*taskId, execution_contract::ExecutionPhase::kDrained, {}, {}, {}}, controlId);
                 }
             }
-        } exited{m_controlEndpoint, std::nullopt};
+        } exited{m_controlEndpoint, std::nullopt, {}, {}};
         brpc::ClosureGuard guard(done);
         std::string error;
-        auto invocation = protocol::v4::ReadInvocation(*request, 1024, error);
+        auto invocation = protocol::v5::ReadInvocation(*request, 1024, error);
         if (!invocation) {
             static_cast<brpc::Controller*>(controller)->SetFailed("测试输入无效");
             return;
         }
-        exited.scope = invocation->request.scope;
-        protocol::v4::WriteOutcome(
+        exited.taskId = invocation->request.taskId;
+        exited.controlId = invocation->expectedControlInstanceId;
+        exited.nodeId = instanceId;
+        protocol::v5::WriteOutcome(
             request->request_id(), execution_contract::MakePluginSelection(*invocation),
             descriptor.operations.front().output, pluginInstanceId,
             execution_contract::PrepareExecutionResult(
@@ -122,27 +126,27 @@ public:
         if (channel.Init(("127.0.0.1:" + std::to_string(controlPort)).c_str(), &options) != 0) {
             return false;
         }
-        node::v4::NodeControlService_Stub stub(&channel);
-        node::v4::RegisterWorkerRequest request;
-        request.set_protocol_version(4);
+        node::v5::NodeControlService_Stub stub(&channel);
+        node::v5::RegisterWorkerRequest request;
+        request.set_protocol_version(5);
         request.set_endpoint(Endpoint());
         request.set_instance_id(instanceId);
         request.set_capacity(1);
-        node::v4::RegisterWorkerResponse response;
+        node::v5::RegisterWorkerResponse response;
         brpc::Controller controller;
         stub.RegisterWorker(&controller, &request, &response, nullptr);
         if (controller.Failed() || !response.success()) {
             return false;
         }
-        node::v4::ReportPluginsRequest report;
-        report.set_protocol_version(4);
+        node::v5::ReportPluginsRequest report;
+        report.set_protocol_version(5);
         report.set_report_sequence(++reportSequence);
         report.set_endpoint(Endpoint());
         report.set_instance_id(instanceId);
-        protocol::v4::WriteInstanceAdvertisement(
+        protocol::v5::WriteInstanceAdvertisement(
             {pluginInstanceId, Endpoint(), "投影测试插件", MakePluginAdvertisement(descriptor)}, report.add_plugins()
         );
-        node::v4::ReportPluginsResponse reportResponse;
+        node::v5::ReportPluginsResponse reportResponse;
         brpc::Controller reportController;
         stub.ReportPlugins(&reportController, &report, &reportResponse, nullptr);
         return !reportController.Failed() && reportResponse.success();

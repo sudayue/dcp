@@ -22,8 +22,7 @@ public:
         execution_contract::ExecutionInvocation invocation, execution_contract::ExecutionDone done
     ) const;
     execution_contract::ExecutionOutcome MaterializeResult(
-        execution_contract::ExecutionOutcome outcome, const execution_contract::TaskScope& parent,
-        data::DataTimePoint deadline
+        execution_contract::ExecutionOutcome outcome, const std::string& parent, data::DataTimePoint deadline
     ) const;
 
 private:

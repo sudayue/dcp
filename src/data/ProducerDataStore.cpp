@@ -21,7 +21,7 @@ struct PublishedObject
     DataReference reference;
     DataTimePoint expiresAt;
     bool ready = false;
-    std::optional<execution_contract::TaskScope> origin;
+    std::optional<DataOrigin> origin;
     ~PublishedObject() { storage->Release(reference.objectId); }
 };
 }  // namespace
@@ -91,7 +91,7 @@ ProducerDataStore::~ProducerDataStore()
 }
 DataPublishResult ProducerDataStore::Publish(
     const execution_contract::ExecutionPayload& payload, std::string nodeInstanceId, DataTimePoint expiresAt,
-    std::shared_ptr<void> keepAlive, std::optional<execution_contract::TaskScope> origin
+    std::shared_ptr<void> keepAlive, std::optional<DataOrigin> origin
 )
 {
     const auto now = DataTimePoint::clock::now();
@@ -148,7 +148,7 @@ DataPublishResult ProducerDataStore::Publish(
 }
 std::optional<BlobFailure> ProducerDataStore::Externalize(
     execution_contract::ExecutionPayload& payload, std::string nodeInstanceId, DataTimePoint expiresAt,
-    std::shared_ptr<void> keepAlive, std::optional<execution_contract::TaskScope> origin
+    std::shared_ptr<void> keepAlive, std::optional<DataOrigin> origin
 )
 {
     if (const auto* reference = payload.Reference()) {
@@ -253,7 +253,7 @@ bool ProducerDataStore::ReleaseSource(const DataReference& reference)
     m_impl->objects.erase(found);
     return true;
 }
-void ProducerDataStore::Cancel(const std::function<bool(const execution_contract::TaskScope&)>& matches)
+void ProducerDataStore::Cancel(const std::function<bool(const DataOrigin&)>& matches)
 {
     std::vector<std::shared_ptr<PublishedObject>> objects;
     std::vector<std::shared_ptr<DataObjectLease>> leases;
@@ -277,9 +277,9 @@ void ProducerDataStore::Cancel(const std::function<bool(const execution_contract
         }
     }
 }
-void ProducerDataStore::CancelScope(const execution_contract::TaskScope& scope)
+void ProducerDataStore::CancelTask(const std::string& taskId)
 {
-    Cancel([&scope](const auto& origin) { return origin == scope; });
+    Cancel([&taskId](const auto& origin) { return origin.taskId == taskId; });
 }
 void ProducerDataStore::CancelRoot(const std::string& rootTaskId)
 {
