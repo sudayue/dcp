@@ -38,6 +38,14 @@ struct BlobFailure
     std::string message;
 };
 
+/** @brief 已原子发布的文件元数据；不借读取租约、不消耗下载容量。 */
+struct BlobPublication
+{
+    std::size_t length;
+    std::string sha256;
+};
+using BlobPublishResult = std::variant<BlobPublication, BlobFailure>;
+
 /** @brief 同一同步边界采样的存储运维值；usedBytes 包含预留和下载持有的逻辑过期文件。 */
 struct BlobStoreSnapshot
 {
@@ -93,13 +101,12 @@ public:
     /** @brief 接纳前同时预留逻辑字节和磁盘水位；objectId 仅作 map 键，不形成路径。 */
     std::optional<BlobFailure> Reserve(const std::string& objectId, std::size_t maxResultBytes);
     /** @brief 同步写入、长度核对与原子发布；失败释放本次预留，不覆盖新的同名登记。 */
-    bool Publish(const std::string& objectId, std::string_view bytes, std::string& error);
+    BlobPublishResult Publish(const std::string& objectId, std::string_view bytes);
     /** @brief 有界流式写入；完整长度与可选SHA-256核对通过后原子发布。
      * 输入读取/校验失败或撤销预留时不发布；读函数不得重入本对象的发布方法。
      */
-    bool Publish(
-        const std::string& objectId, std::size_t length, const BlobReadPort& read, std::string& error,
-        std::string_view expectedSha256 = {}
+    BlobPublishResult Publish(
+        const std::string& objectId, std::size_t length, const BlobReadPort& read, std::string_view expectedSha256 = {}
     );
     /** @brief 删除逻辑引用；正在写入或下载的文件占用保留到最后使用者退出。 */
     bool Release(const std::string& objectId);

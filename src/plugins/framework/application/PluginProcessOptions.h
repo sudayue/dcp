@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-#include "contracts/PluginDescriptor.h"
+#include "contracts/PluginContract.h"
 
 namespace dcp {
 class YamlReader;

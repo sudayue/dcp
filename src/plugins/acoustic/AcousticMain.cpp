@@ -20,6 +20,7 @@
 #include "acoustic/codec/CalculationJson.h"
 #include "infra/config/YamlReader.h"
 #include "infra/log/LogConfig.h"
+#include "plugins/framework/PluginDefinition.h"
 #include "plugins/framework/application/HostProcessExitGuard.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/application/PluginIdentityResolver.h"
@@ -74,10 +75,11 @@ std::string ExecutableDigest()
     }
     return output;
 }
-bool VerifyIdentity(dcp::PluginDescriptor& descriptor, std::string& error)
+bool VerifyIdentity(dcp::plugin::PluginDefinition& descriptor, std::string& error)
 {
     const dcp::plugin::PluginIdentityResolver resolver(FLAGS_plugin_db);
-    const auto identity = resolver.Resolve(descriptor.pluginId, descriptor.version, descriptor.packageDigest);
+    const auto identity =
+        resolver.Resolve(descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest);
     if (identity.status != dcp::plugin::IdentityResolveStatus::kFound || !identity.release) {
         error = "内置声学发布身份校验失败：" + identity.message;
         return false;
@@ -86,11 +88,11 @@ bool VerifyIdentity(dcp::PluginDescriptor& descriptor, std::string& error)
         error = "内置声学的静态来源或适配器不匹配";
         return false;
     }
-    descriptor.displayName = identity.release->displayName;
+    descriptor.metadata.displayName = identity.release->displayName;
     return true;
 }
 std::optional<dcp::plugin::LoadedPlugin> Load(
-    dcp::PluginDescriptor descriptor, const dcp::plugin::PluginProcessOptions& options, std::string& error
+    dcp::plugin::PluginDefinition descriptor, const dcp::plugin::PluginProcessOptions& options, std::string& error
 )
 {
     if (!VerifyIdentity(descriptor, error)) {
@@ -110,7 +112,9 @@ std::optional<dcp::plugin::LoadedPlugin> Load(
         const dcp::YamlReader reader(FLAGS_config);
         reader.Fill("calculation_result_memory_bytes", workflowOptions.maxResultMemoryBytes);
         workflow = std::make_unique<dcp::plugin::AcousticWorkflow>(
-            dcp::execution_contract::ExecutionTarget{descriptor.pluginId, descriptor.version, descriptor.packageDigest},
+            dcp::PluginRelease{
+                descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest
+            },
             std::move(catalog), workflowOptions
         );
     }
@@ -174,12 +178,12 @@ int Run()
                  {"output_schema", operation.output.id}}
             );
         }
-        std::cout << nlohmann::json{{"plugin_id", descriptor.pluginId},
-                                    {"display_name", descriptor.displayName},
+        std::cout << nlohmann::json{{"plugin_id", descriptor.release.pluginId},
+                                    {"display_name", descriptor.metadata.displayName},
                                     {"source", "builtin"},
                                     {"adapter", ""},
-                                    {"version", descriptor.version},
-                                    {"package_digest", descriptor.packageDigest},
+                                    {"version", descriptor.release.version},
+                                    {"package_digest", descriptor.release.packageDigest},
                                     {"operations", std::move(operations)},
                                     {"limits",
                                      {{"max_running", limits.maxRunning},
@@ -202,9 +206,9 @@ int Run()
         }
         const auto& release = descriptor;
         std::cout << nlohmann::json{{"valid", true},
-                                    {"plugin_id", release.pluginId},
-                                    {"version", release.version},
-                                    {"package_digest", release.packageDigest},
+                                    {"plugin_id", release.release.pluginId},
+                                    {"version", release.release.version},
+                                    {"package_digest", release.release.packageDigest},
                                     {"source", "builtin"}}
                          .dump()
                   << '\n';

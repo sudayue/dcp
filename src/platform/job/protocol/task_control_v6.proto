@@ -1,7 +1,7 @@
 syntax = "proto3";
-package dcp.task.v5;
-import "execution_v5.proto";
-import "task_v5.proto";
+package dcp.task.v6;
+import "execution_v6.proto";
+import "task_v6.proto";
 option cc_enable_arenas = true;
 option cc_generic_services = true;
 
@@ -9,6 +9,6 @@ option cc_generic_services = true;
 service TaskControlService {
     rpc InvokeChild(InvokeChildRequest) returns (InvokeChildResponse);
     rpc AuthorizeExecution(AuthorizeExecutionRequest) returns (AuthorizeExecutionResponse);
-    rpc ReportExecutionState(dcp.execution.v5.ExecutionStateReport) returns (dcp.execution.v5.ExecutionControlResponse);
-    rpc CancelChild(CancelChildRequest) returns (dcp.execution.v5.ExecutionControlResponse);
+    rpc ReportExecutionState(dcp.execution.v6.ExecutionStateReport) returns (dcp.execution.v6.ExecutionControlResponse);
+    rpc CancelChild(CancelChildRequest) returns (dcp.execution.v6.ExecutionControlResponse);
 }

@@ -14,9 +14,8 @@ using TaskTimePoint = std::chrono::steady_clock::time_point;
 /** @brief 完成可内联；端口及其借用目标必须覆盖任务协调器的实际排空。 */
 struct TaskExecutionPort
 {
-    std::function<void(
-        NodeDispatchTarget, execution_contract::ExecutionInvocation, TaskTimePoint, execution_contract::ExecutionDone
-    )>
+    std::function<
+        void(NodeDispatchTarget, execution_contract::BoundExecution, TaskTimePoint, execution_contract::ExecutionDone)>
         execute;
 };
 }  // namespace dcp

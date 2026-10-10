@@ -12,17 +12,6 @@
 
 namespace dcp::execution_contract {
 
-bool operator==(const ExecutionTarget& left, const ExecutionTarget& right) noexcept
-{
-    return left.pluginId == right.pluginId && left.version == right.version &&
-           left.packageDigest == right.packageDigest;
-}
-
-bool operator!=(const ExecutionTarget& left, const ExecutionTarget& right) noexcept
-{
-    return !(left == right);
-}
-
 void ExecutionOutcome::ConfirmNotStarted()
 {
     auto* failure = std::get_if<ExecutionFailure>(&value);
@@ -47,21 +36,13 @@ ExecutionOutcome ExecutionOutcome::Rejected(ExecutionCode code, std::string mess
     failure.ConfirmNotStarted();
     return failure;
 }
-PluginSelection MakePluginSelection(const ExecutionInvocation& invocation)
+ExecutionOutcome ExecutionOutcome::Succeeded(ExecutionPayload result, std::string message, ExecutionReceipt receipt)
 {
-    return {
-        invocation.target.pluginId, invocation.target.version, invocation.target.packageDigest,
-        invocation.request.operation, invocation.request.input.Schema()
-    };
-}
-ExecutionOutcome ExecutionOutcome::Succeeded(std::string resultData, std::string message)
-{
-    return Succeeded(ExecutionPayload(PayloadSchema{}, std::move(resultData)), std::move(message));
-}
-ExecutionOutcome ExecutionOutcome::Succeeded(
-    ExecutionPayload result, std::string message, std::optional<ExecutionReceipt> receipt
-)
-{
+    if (ValidatePayloadSchema(result.Schema()) || ValidatePluginRelease(receipt.target) ||
+        !IsValidPluginId(receipt.operation) || !IsValidUuid(receipt.pluginInstanceId) ||
+        (result.Reference() && data::ValidateReference(*result.Reference()))) {
+        throw std::invalid_argument("正式成功结果必须具有有效输出合同、实际发布和进程回执");
+    }
     return {ExecutionSuccess{std::move(result), std::move(receipt)}, std::move(message)};
 }
 ExecutionOutcome ExecutionOutcome::Failed(ExecutionCode code, std::string message)
@@ -106,66 +87,6 @@ ExecutionPayload ExecutionOutcome::TakeResult() && noexcept
 std::string ExecutionOutcome::TakeResultData() &&
 {
     return std::move(*this).TakeResult().TakeInlineData();
-}
-
-std::optional<ExecutionOutcome> ValidateExecutionResult(
-    const ExecutionOutcome& outcome, const PluginSelection& selected, const PayloadSchema& outputSchema,
-    std::string_view expectedInstanceId
-)
-{
-    if (!outcome.IsSucceeded()) {
-        const auto* failure = std::get_if<ExecutionFailure>(&outcome.value);
-        if (!failure) {
-            return ExecutionOutcome::Failed(ExecutionCode::kInternal, "执行结果没有有效值分支");
-        }
-        if (failure->code == ExecutionCode::kSucceeded) {
-            return ExecutionOutcome::Failed(ExecutionCode::kInternal, "失败结果不能使用成功状态码");
-        }
-        return std::nullopt;
-    }
-    const auto& success = std::get<ExecutionSuccess>(outcome.value);
-    const auto& payload = success.result;
-    if (!payload.SchemaId().empty() && payload.Schema() != outputSchema) {
-        return ExecutionOutcome::Failed(ExecutionCode::kInternal, "执行器输出 schema 与登记合同不一致");
-    }
-    if (const auto& receipt = success.receipt; receipt) {
-        if (receipt->target.pluginId != selected.pluginId || receipt->target.version != selected.version ||
-            receipt->target.packageDigest != selected.packageDigest || receipt->operation != selected.operation ||
-            !IsValidUuid(receipt->pluginInstanceId)) {
-            return ExecutionOutcome::Failed(ExecutionCode::kInternal, "成功回执与固定实现不一致");
-        }
-        if (!expectedInstanceId.empty() && receipt->pluginInstanceId != expectedInstanceId) {
-            return ExecutionOutcome::Failed(
-                ExecutionCode::kInstanceMismatch, "成功回执的实际实例与本进程不符", {}, std::nullopt, true
-            );
-        }
-    }
-    return std::nullopt;
-}
-
-ExecutionOutcome PrepareExecutionResult(
-    ExecutionOutcome outcome, const PluginSelection& selected, const PayloadSchema& outputSchema,
-    std::string_view instanceId
-)
-{
-    if (auto failure = ValidateExecutionResult(outcome, selected, outputSchema, instanceId)) {
-        return std::move(*failure);
-    }
-    if (!outcome.IsSucceeded()) {
-        return outcome;
-    }
-    if (!IsValidUuid(instanceId)) {
-        return ExecutionOutcome::Failed(ExecutionCode::kInternal, "成功回执缺少有效的算法进程实例");
-    }
-    const auto message = outcome.message;
-    auto payload = std::move(outcome).TakeResult();
-    if (payload.IsInline()) {
-        payload.SetInlineSchema(outputSchema);
-    }
-    ExecutionReceipt receipt{
-        {selected.pluginId, selected.version, selected.packageDigest}, selected.operation, std::string(instanceId)
-    };
-    return ExecutionOutcome::Succeeded(std::move(payload), message, std::move(receipt));
 }
 
 }  // namespace dcp::execution_contract

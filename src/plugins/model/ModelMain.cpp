@@ -1,5 +1,5 @@
 /** @file ModelMain.cpp
- * @brief 外部 Model 包的正式 v5 插件进程入口。
+ * @brief 外部 Model 包的正式 v6 插件进程入口。
  */
 #include <chrono>
 #include <csignal>
@@ -22,6 +22,7 @@
 #include "infra/config/YamlReader.h"
 #include "infra/log/Log.h"
 #include "infra/log/LogConfig.h"
+#include "plugins/framework/PluginDefinition.h"
 #include "plugins/framework/application/HostProcessExitGuard.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/application/PluginIdentityResolver.h"
@@ -99,13 +100,13 @@ std::optional<LoadedPlugin> LoadModel(
         return std::nullopt;
     }
     auto& release = *identity.release;
-    dcp::PluginDescriptor descriptor;
-    descriptor.pluginId = std::move(release.pluginId);
-    descriptor.displayName = std::move(release.displayName);
-    descriptor.source = release.source;
-    descriptor.adapter = std::move(release.adapter);
-    descriptor.version = std::move(release.version);
-    descriptor.packageDigest = std::move(release.packageDigest);
+    dcp::plugin::PluginDefinition descriptor;
+    descriptor.release.pluginId = std::move(release.pluginId);
+    descriptor.metadata.displayName = std::move(release.displayName);
+    descriptor.metadata.source = release.source;
+    descriptor.metadata.adapter = std::move(release.adapter);
+    descriptor.release.version = std::move(release.version);
+    descriptor.release.packageDigest = std::move(release.packageDigest);
     descriptor.operations = {{"model.invoke", {"model.json", 1}, {"model.json", 1}}};
     descriptor.limits.maxRunning = package->maxRunning;
     descriptor.limits.maxQueued = package->maxQueued;
@@ -208,10 +209,10 @@ int Run()
         }
         const auto& descriptor = loaded->descriptor;
         std::cout << json{{"valid", true},
-                          {"plugin_id", descriptor.pluginId},
-                          {"version", descriptor.version},
-                          {"package_digest", descriptor.packageDigest},
-                          {"adapter", descriptor.adapter}}
+                          {"plugin_id", descriptor.release.pluginId},
+                          {"version", descriptor.release.version},
+                          {"package_digest", descriptor.release.packageDigest},
+                          {"adapter", descriptor.metadata.adapter}}
                          .dump()
                   << '\n';
         return 0;
@@ -236,8 +237,8 @@ int Run()
         const auto status = app.Status();
         if (status) {
             INFOLOG(
-                "Model 插件已启动：plugin_id=%s version=%s instance_id=%s", status->descriptor.pluginId.c_str(),
-                status->descriptor.version.c_str(), status->instanceId.c_str()
+                "Model 插件已启动：plugin_id=%s version=%s instance_id=%s", status->descriptor.release.pluginId.c_str(),
+                status->descriptor.release.version.c_str(), status->instanceId.c_str()
             );
         }
         const bool healthy = app.RunUntilAskedToQuit();
@@ -256,7 +257,7 @@ int Run()
 
 int main(int argc, char** argv)
 {
-    gflags::SetUsageMessage("外部 Model v5 插件：先 inspect 并登记实际摘要，再 verify 或启动服务。");
+    gflags::SetUsageMessage("外部 Model v6 插件：先 inspect 并登记实际摘要，再 verify 或启动服务。");
     gflags::ParseCommandLineFlags(&argc, &argv, true);
     try {
         return Run();

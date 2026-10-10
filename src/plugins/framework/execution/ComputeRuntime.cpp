@@ -24,15 +24,14 @@
 
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionFailure;
-using dcp::execution_contract::ExecutionSuccess;
+
 namespace {
 using execution_contract::ExecutionCode;
-using execution_contract::ExecutionDone;
-using execution_contract::ExecutionOutcome;
+
 using Clock = std::chrono::steady_clock;
 
 /** @brief 完成权已转移，通知异常不能触发第二次交付。 */
-void Deliver(ExecutionDone done, ExecutionOutcome result) noexcept
+void Deliver(ExecutorDone done, ExecutorOutcome result) noexcept
 {
     try {
         done(std::move(result));
@@ -43,11 +42,11 @@ void Deliver(ExecutionDone done, ExecutionOutcome result) noexcept
     }
 }
 
-ExecutionOutcome BoundResult(ExecutionOutcome result, std::size_t maxResultBytes)
+ExecutorOutcome BoundResult(ExecutorOutcome result, std::size_t maxResultBytes)
 {
-    if (const auto* success = std::get_if<ExecutionSuccess>(&result.value)) {
-        if (success->result.ByteSize() > maxResultBytes) {
-            return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "执行结果超过大小限制");
+    if (const auto* success = std::get_if<ExecutorSuccess>(&result.value)) {
+        if (success->result.bytes.size() > maxResultBytes) {
+            return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "执行结果超过大小限制");
         }
     } else {
         auto& failure = std::get<ExecutionFailure>(result.value);
@@ -63,9 +62,9 @@ ExecutionOutcome BoundResult(ExecutionOutcome result, std::size_t maxResultBytes
     return result;
 }
 
-ExecutionOutcome CallExpired(bool executionMayContinue)
+ExecutorOutcome CallExpired(bool executionMayContinue)
 {
-    return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "调用期限已过", {}, std::nullopt, executionMayContinue);
+    return ExecutorOutcome::Failed(ExecutionCode::kTimeout, "调用期限已过", {}, std::nullopt, executionMayContinue);
 }
 
 }  // namespace
@@ -84,7 +83,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             kCallExpired,
             kWatchdogExpired
         };
-        Run(ExecutionRequest request, PluginExecutionBudget budget, ExecutionDone done,
+        Run(ExecutionRequest request, PluginExecutionBudget budget, ExecutorDone done,
             std::shared_ptr<RuntimeAdmissionLease> admissionLease, RuntimeDrain::Lease drainLease)
             : m_drainLease(std::move(drainLease))
             , m_executionLease(budget.executionLease)
@@ -122,21 +121,21 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             }
             return DeadlineState::kAvailable;
         }
-        ExecutionDone TakeCompletion()
+        ExecutorDone TakeCompletion()
         {
             if (m_done) {
                 m_callbackPending = true;
             }
             return std::exchange(m_done, {});
         }
-        void ScheduleNotification(ExecutionOutcome result)
+        void ScheduleNotification(ExecutorOutcome result)
         {
             if (HasCompletion()) {
                 m_notification = std::move(result);
                 m_callbackPending = true;
             }
         }
-        ExecutionOutcome TakeNotification()
+        ExecutorOutcome TakeNotification()
         {
             // 调用者持有 Impl::mutex，并已确认 HasNotification；期间不会撤销或覆盖通知。
             // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
@@ -160,7 +159,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         // 预算、完成捕获及请求先释放，再归还实例准入额度；执行退出租约仍保留到最终报告。
         std::shared_ptr<RuntimeAdmissionLease> m_admissionLease;
         ExecutionRequest m_request;
-        ExecutionDone m_done;
+        ExecutorDone m_done;
         PluginExecutionBudget m_budget;
         Clock::time_point m_watchdogDeadline = Clock::time_point::max();
         bool m_executing = false;
@@ -168,7 +167,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         bool m_executionReturned = false;
         bool m_callbackPending = false;
         bool m_hasActivity = false;
-        std::optional<ExecutionOutcome> m_notification;
+        std::optional<ExecutorOutcome> m_notification;
     };
 
     Impl(std::unique_ptr<PluginExecutor> runtimeExecutor, ComputeRuntimeOptions runtimeOptions)
@@ -232,7 +231,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         }
     }
 
-    void CalculateAsync(ExecutionRequest request, PluginExecutionBudget budget, ExecutionDone done)
+    void CalculateAsync(ExecutionRequest request, PluginExecutionBudget budget, ExecutorDone done)
     {
         if (!done) {
             throw std::invalid_argument("计算完成函数不得为空");
@@ -248,7 +247,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                 }
                 Deliver(
                     std::move(done),
-                    ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "输入载荷或结果预算超过 Runtime 限制")
+                    ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "输入载荷或结果预算超过 Runtime 限制")
                 );
                 return;
             }
@@ -262,7 +261,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             if (!admissionLease) {
                 Deliver(
                     std::move(done),
-                    ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "插件实例共享准入容量已满或已关闭")
+                    ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "插件实例共享准入容量已满或已关闭")
                 );
                 return;
             }
@@ -292,11 +291,11 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             } else if (!accepted) {
                 Deliver(
                     run->TakeCompletion(),
-                    ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Runtime 不可用或执行队列容量已满")
+                    ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "Runtime 不可用或执行队列容量已满")
                 );
             }
         } catch (const std::exception& error) {
-            ExecutionDone completion;
+            ExecutorDone completion;
             if (run) {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (run->HasCompletion()) {
@@ -308,7 +307,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             if (completion) {
                 Deliver(
                     std::move(completion),
-                    ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法接纳计算：" + std::string(error.what()))
+                    ExecutorOutcome::Failed(ExecutionCode::kInternal, "无法接纳计算：" + std::string(error.what()))
                 );
             }
         }
@@ -329,13 +328,13 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             } catch (const std::exception& error) {
                 run = Finish(
                     run,
-                    ExecutionOutcome::Failed(ExecutionCode::kInternal, "无法启动执行线程：" + std::string(error.what()))
+                    ExecutorOutcome::Failed(ExecutionCode::kInternal, "无法启动执行线程：" + std::string(error.what()))
                 );
             }
         }
     }
 
-    ExecutionOutcome Execute(const std::shared_ptr<Run>& run)
+    ExecutorOutcome Execute(const std::shared_ptr<Run>& run)
     {
         try {
             const auto stopRequested = [shutdown = options.shutdown, budget = run->Budget()] {
@@ -343,13 +342,13 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                        (budget.stopRequested && budget.stopRequested());
             };
             if (!options.activity->Enter(stopRequested)) {
-                return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "取得执行容量前调用已停止或过期");
+                return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "取得执行容量前调用已停止或过期");
             }
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 run->MarkActivityAcquired();
                 if (state != ComputeRuntimeState::kRunning || !run->HasCompletion()) {
-                    return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "执行启动前 Runtime 已停止接纳");
+                    return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "执行启动前 Runtime 已停止接纳");
                 }
                 const auto now = Clock::now();
                 if (run->EvaluateDeadline(now) != Run::DeadlineState::kAvailable) {
@@ -359,6 +358,10 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                 condition.notify_all();
             }
             PluginExecutionContext context;
+            if (run->Budget().binding) {
+                context.taskId = run->Budget().binding->taskId;
+                context.rootTaskId = run->Budget().binding->rootTaskId;
+            }
             context.deadline = std::min(run->Budget().deadline, run->WatchdogDeadline());
             context.maxResultBytes = run->Budget().maxResultBytes;
             context.allowedThreads = options.allowedThreads;
@@ -367,24 +370,24 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             };
             auto result = executor->Execute(run->Request(), context);
             if (result.IsSucceeded() &&
-                std::get<ExecutionSuccess>(result.value).result.ByteSize() > run->Budget().maxResultBytes) {
+                std::get<ExecutorSuccess>(result.value).result.bytes.size() > run->Budget().maxResultBytes) {
                 std::lock_guard<std::mutex> lock(mutex);
                 ++rejectedResults;
             }
             return BoundResult(std::move(result), run->Budget().maxResultBytes);
         } catch (const std::exception& error) {
-            return ExecutionOutcome::Failed(
+            return ExecutorOutcome::Failed(
                 ExecutionCode::kExecutionFailed, "执行过程异常：" + std::string(error.what())
             );
         } catch (...) {
-            return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "执行过程发生未知异常");
+            return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "执行过程发生未知异常");
         }
     }
 
     /** @brief 完成回调及其捕获对象清理后归还实际槽位；排队转移不刷新调用期限。 */
-    std::shared_ptr<Run> Finish(const std::shared_ptr<Run>& run, ExecutionOutcome result)
+    std::shared_ptr<Run> Finish(const std::shared_ptr<Run>& run, ExecutorOutcome result)
     {
-        ExecutionDone completion;
+        ExecutorDone completion;
         bool fault = false;
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -397,7 +400,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             }
             if (fault) {
                 state = ComputeRuntimeState::kFaulted;
-                result = ExecutionOutcome::Failed(ExecutionCode::kTimeout, "执行超时，Runtime 已进入故障状态");
+                result = ExecutorOutcome::Failed(ExecutionCode::kTimeout, "执行超时，Runtime 已进入故障状态");
             } else if (deadlineState != Run::DeadlineState::kAvailable) {
                 // 停止已接管 Runtime 时仍须交付过期结果，不能让看门狗分类掩盖调用超时。
                 result = CallExpired(false);
@@ -453,12 +456,11 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
     {
         std::lock_guard<std::mutex> lock(mutex);
         for (const auto& run : pending) {
-            run->ScheduleNotification(ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Runtime 已故障或正在停止")
-            );
+            run->ScheduleNotification(ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "Runtime 已故障或正在停止"));
         }
         completingQueued.splice(completingQueued.end(), pending);
         for (const auto& run : running) {
-            run->ScheduleNotification(ExecutionOutcome::Failed(
+            run->ScheduleNotification(ExecutorOutcome::Failed(
                 ExecutionCode::kUnavailable, "Runtime 已故障或正在停止", {}, std::nullopt, run->IsExecuting()
             ));
         }
@@ -573,7 +575,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             if (hasCompletion) {
                 auto result = CallExpired(executionMayContinue);
                 if (fault) {
-                    result = ExecutionOutcome::Failed(
+                    result = ExecutorOutcome::Failed(
                         ExecutionCode::kTimeout, "执行超时，Runtime 已进入故障状态", {}, std::nullopt, true
                     );
                 }
@@ -620,19 +622,19 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         std::lock_guard<std::mutex> lock(mutex);
         for (auto iterator = pending.begin(); iterator != pending.end(); ++iterator) {
             const auto& run = *iterator;
-            const auto& currentTaskId = run->Request().taskId;
-            if (currentTaskId && *currentTaskId == taskId) {
-                run->ScheduleNotification(ExecutionOutcome::Failed(reason, "排队计算已取消"));
+            const auto& executionLease = run->Budget().executionLease;
+            if (executionLease && executionLease->TaskId() == taskId) {
+                run->ScheduleNotification(ExecutorOutcome::Failed(reason, "排队计算已取消"));
                 completingQueued.splice(completingQueued.end(), pending, iterator);
                 condition.notify_all();
                 return true;
             }
         }
         for (const auto& run : running) {
-            const auto& currentTaskId = run->Request().taskId;
-            if (currentTaskId && *currentTaskId == taskId) {
+            const auto& executionLease = run->Budget().executionLease;
+            if (executionLease && executionLease->TaskId() == taskId) {
                 run->ScheduleNotification(
-                    ExecutionOutcome::Failed(reason, "计算已请求取消", {}, std::nullopt, run->IsExecuting())
+                    ExecutorOutcome::Failed(reason, "计算已请求取消", {}, std::nullopt, run->IsExecuting())
                 );
                 condition.notify_all();
                 return true;
@@ -706,7 +708,7 @@ ComputeRuntime::~ComputeRuntime()
     Stop();
 }
 
-void ComputeRuntime::CalculateAsync(ExecutionRequest request, execution_contract::ExecutionDone done)
+void ComputeRuntime::CalculateAsync(ExecutionRequest request, ExecutorDone done)
 {
     const auto impl = m_impl;
     PluginExecutionBudget budget;
@@ -714,9 +716,7 @@ void ComputeRuntime::CalculateAsync(ExecutionRequest request, execution_contract
     impl->CalculateAsync(std::move(request), std::move(budget), std::move(done));
 }
 
-void ComputeRuntime::CalculateAsync(
-    ExecutionRequest request, PluginExecutionBudget budget, execution_contract::ExecutionDone done
-)
+void ComputeRuntime::CalculateAsync(ExecutionRequest request, PluginExecutionBudget budget, ExecutorDone done)
 {
     const auto impl = m_impl;
     impl->CalculateAsync(std::move(request), std::move(budget), std::move(done));

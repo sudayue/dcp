@@ -133,12 +133,12 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(const NodePluginReport&
             ++current;
         }
     }
-    std::map<std::pair<std::string, std::string>, PluginDescriptor> definitions;
+    std::map<std::pair<std::string, std::string>, PluginPublication> definitions;
     std::unordered_set<std::string> instanceIds;
     std::unordered_set<std::string> endpoints;
     std::vector<std::shared_ptr<NodePluginSlot>> prepared;
     for (const auto& instance : report.instances) {
-        if (const auto error = ValidatePluginAdvertisement(instance.advertisement)) {
+        if (const auto error = instance.advertisement.Validate()) {
             return {false, *error};
         }
         if (instance.instanceId.empty() || instance.rpcEndpoint.empty() || instance.instanceName.empty() ||
@@ -147,8 +147,8 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(const NodePluginReport&
         }
         const auto& definition = instance.advertisement.definition;
         const auto [found, inserted] =
-            definitions.emplace(std::make_pair(definition.pluginId, definition.version), definition);
-        if (!inserted && !IsSamePluginDefinition(found->second, definition)) {
+            definitions.emplace(std::make_pair(definition.release.pluginId, definition.release.version), definition);
+        if (!inserted && !found->second.HasSameDefinition(definition)) {
             return {false, "同一发布的摘要或业务合同不一致"};
         }
         std::shared_ptr<NodePluginSlot> slot;
@@ -180,8 +180,8 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(const NodePluginReport&
                 return {false, "同一插件进程不能同时归属两个节点"};
             }
             const auto& definition = instance.advertisement.definition;
-            const auto incoming = definitions.find({definition.pluginId, definition.version});
-            if (incoming != definitions.end() && !IsSamePluginDefinition(incoming->second, definition)) {
+            const auto incoming = definitions.find({definition.release.pluginId, definition.release.version});
+            if (incoming != definitions.end() && !incoming->second.HasSameDefinition(definition)) {
                 return {false, "在线节点的相同插件版本摘要或业务合同不一致"};
             }
         }
@@ -203,7 +203,7 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
     const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, NodeServiceTimePoint now
 )
 {
-    const auto found = m_workersByRelease.find({selection.pluginId, selection.version});
+    const auto found = m_workersByRelease.find({selection.release.pluginId, selection.release.version});
     if (found == m_workersByRelease.end() || maxResultBytes == 0) {
         return ReserveFailure::kNotFound;
     }
@@ -217,7 +217,7 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
         }
         for (const auto& plugin : worker->second.reportedInstances) {
             const auto& advertisement = plugin->m_instance.advertisement;
-            if (!MatchesPluginAdvertisement(advertisement, selection, inputBytes, maxResultBytes)) {
+            if (!advertisement.Supports(selection, inputBytes, maxResultBytes)) {
                 continue;
             }
             eligible = true;
@@ -252,7 +252,7 @@ NodeAdmission NodeDirectory::CheckAdmission(
 ) const
 {
     auto failure = NodeAdmissionFailure::kContractNotFound;
-    const auto found = m_workersByRelease.find({selection.pluginId, selection.version});
+    const auto found = m_workersByRelease.find({selection.release.pluginId, selection.release.version});
     if (found == m_workersByRelease.end()) {
         return failure;
     }
@@ -263,13 +263,21 @@ NodeAdmission NodeDirectory::CheckAdmission(
         }
         for (const auto& plugin : worker->second.reportedInstances) {
             const auto& advertisement = plugin->m_instance.advertisement;
-            if (!MatchesPlugin(advertisement.definition, selection)) {
-                continue;
+            auto matched = advertisement.definition.CheckCapabilities(
+                advertisement.enabledOperations, selection, inputBytes, maxResultBytes
+            );
+            if (const auto* operation = std::get_if<const PluginOperation*>(&matched)) {
+                return **operation;
             }
-            failure = NodeAdmissionFailure::kCapacityUnsupported;
-            if (MatchesPluginAdvertisement(advertisement, selection, inputBytes, maxResultBytes)) {
-                const auto* operation = FindPluginOperation(advertisement.definition, selection.operation);
-                return *operation;
+            switch (std::get<PluginCapabilityFailure>(matched)) {
+                case PluginCapabilityFailure::kContractNotFound:
+                    break;
+                case PluginCapabilityFailure::kOperationDisabled:
+                    failure = NodeAdmissionFailure::kOperationDisabled;
+                    break;
+                case PluginCapabilityFailure::kBudgetUnsupported:
+                    failure = NodeAdmissionFailure::kBudgetUnsupported;
+                    break;
             }
         }
     }
@@ -296,21 +304,21 @@ std::optional<std::string> NodeDirectory::ResolveDataProducer(
     return std::nullopt;
 }
 
-std::vector<PluginDescriptor> NodeDirectory::ListPluginDescriptors(NodeServiceTimePoint now) const
+std::vector<PluginPublication> NodeDirectory::ListPluginPublications(NodeServiceTimePoint now) const
 {
     return ListDescriptors(now, false);
 }
 
-std::vector<PluginDescriptor> NodeDirectory::ListPublicPluginDescriptors(NodeServiceTimePoint now) const
+std::vector<PluginPublication> NodeDirectory::ListPublicPluginPublications(NodeServiceTimePoint now) const
 {
     return ListDescriptors(now, true);
 }
 
-std::vector<PluginDescriptor> NodeDirectory::ListDescriptors(NodeServiceTimePoint now, bool publicOnly) const
+std::vector<PluginPublication> NodeDirectory::ListDescriptors(NodeServiceTimePoint now, bool publicOnly) const
 {
     using ProfileKey = std::tuple<
         std::string, std::string, std::string, std::size_t, std::size_t, std::size_t, std::size_t, std::size_t>;
-    std::map<ProfileKey, PluginDescriptor> profiles;
+    std::map<ProfileKey, PluginPublication> profiles;
     for (const auto& [endpoint, state] : m_workers) {
         (void)endpoint;
         if (!state.hasPluginReport || IsExpired(state, now)) {
@@ -319,8 +327,9 @@ std::vector<PluginDescriptor> NodeDirectory::ListDescriptors(NodeServiceTimePoin
         for (const auto& plugin : state.reportedInstances) {
             const auto& descriptor = plugin->m_instance.advertisement.definition;
             const auto& limits = descriptor.limits;
-            ProfileKey key{descriptor.pluginId, descriptor.version,    descriptor.packageDigest, limits.maxRunning,
-                           limits.maxQueued,    limits.maxQueuedBytes, limits.maxInputBytes,     limits.maxResultBytes};
+            ProfileKey key{descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest,
+                           limits.maxRunning,           limits.maxQueued,           limits.maxQueuedBytes,
+                           limits.maxInputBytes,        limits.maxResultBytes};
             auto published = descriptor;
             const auto& enabled = plugin->m_instance.advertisement.enabledOperations;
             if (publicOnly) {
@@ -348,17 +357,17 @@ std::vector<PluginDescriptor> NodeDirectory::ListDescriptors(NodeServiceTimePoin
                             enabled.begin(), enabled.end(),
                             [&](const auto& capability) { return capability.operation == operation.name; }
                         ) &&
-                        !FindPluginOperation(found->second, operation.name)) {
+                        !FindPluginOperation(found->second.operations, operation.name)) {
                         found->second.operations.push_back(operation);
                     }
                 }
             }
-            if (!inserted && descriptor.displayName < found->second.displayName) {
-                found->second.displayName = descriptor.displayName;
+            if (!inserted && descriptor.metadata.displayName < found->second.metadata.displayName) {
+                found->second.metadata.displayName = descriptor.metadata.displayName;
             }
         }
     }
-    std::vector<PluginDescriptor> result;
+    std::vector<PluginPublication> result;
     result.reserve(profiles.size());
     for (auto& [key, descriptor] : profiles) {
         (void)key;
@@ -460,7 +469,7 @@ void NodeDirectory::AddWorkerRoutes(const WorkerState& state)
 
     for (const auto& plugin : state.reportedInstances) {
         const auto& descriptor = plugin->m_instance.advertisement.definition;
-        auto& workers = m_workersByRelease[{descriptor.pluginId, descriptor.version}].workers;
+        auto& workers = m_workersByRelease[{descriptor.release.pluginId, descriptor.release.version}].workers;
         if (std::find(workers.begin(), workers.end(), state.slot) != workers.end()) {
             continue;
         }
@@ -482,7 +491,7 @@ void NodeDirectory::RemoveWorkerRoutes(const WorkerState& state)
 
     for (const auto& plugin : state.reportedInstances) {
         const auto& descriptor = plugin->m_instance.advertisement.definition;
-        const auto found = m_workersByRelease.find({descriptor.pluginId, descriptor.version});
+        const auto found = m_workersByRelease.find({descriptor.release.pluginId, descriptor.release.version});
         if (found == m_workersByRelease.end()) {
             continue;
         }

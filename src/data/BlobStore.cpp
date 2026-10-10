@@ -367,7 +367,7 @@ struct BlobStore::Impl
     {
         if (this->options.directory.empty() || this->options.maxTotalBytes == 0 || this->options.maxResultBytes == 0 ||
             this->options.maxResultBytes > this->options.maxTotalBytes ||
-            this->options.maxResultBytes > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+            this->options.maxResultBytes > static_cast<std::size_t>(std::numeric_limits<off_t>::max()) ||
             this->options.maxDownloads == 0) {
             throw std::invalid_argument("结果存储目录、字节额度或下载容量无效");
         }
@@ -453,7 +453,7 @@ std::optional<BlobFailure> BlobStore::Reserve(const std::string& objectId, std::
     return std::nullopt;
 }
 
-bool BlobStore::Publish(const std::string& objectId, std::string_view bytes, std::string& error)
+BlobPublishResult BlobStore::Publish(const std::string& objectId, std::string_view bytes)
 {
     return Publish(
         objectId, bytes.size(),
@@ -461,23 +461,22 @@ bool BlobStore::Publish(const std::string& objectId, std::string_view bytes, std
             read = std::min(length, bytes.size() - offset);
             std::copy_n(bytes.data() + offset, read, buffer);
             return true;
-        },
-        error
+        }
     );
 }
 
-bool BlobStore::Publish(
-    const std::string& objectId, std::size_t length, const BlobReadPort& read, std::string& error,
-    std::string_view expectedSha256
+BlobPublishResult BlobStore::Publish(
+    const std::string& objectId, std::size_t length, const BlobReadPort& read, std::string_view expectedSha256
 )
 {
+    std::string error;
     std::shared_ptr<StoredFile> file;
     {
         std::lock_guard<std::mutex> lock(m_impl->resources->mutex);
         const auto found = m_impl->files.find(objectId);
         if (found == m_impl->files.end() || found->second->phase != FilePhase::kReserved) {
             error = "结果未预留、已经发布或正在写入";
-            return false;
+            return BlobFailure{BlobCode::kNotReady, std::move(error)};
         }
         file = found->second;
         file->phase = FilePhase::kWriting;
@@ -485,7 +484,7 @@ bool BlobStore::Publish(
     if (!read || length > file->accountedBytes) {
         error = "成功结果超过接纳时预留的字节额度";
         m_impl->Erase(objectId, file);
-        return false;
+        return BlobFailure{BlobCode::kInvalidArgument, std::move(error)};
     }
     bool written = false;
     try {
@@ -497,13 +496,13 @@ bool BlobStore::Publish(
     }
     if (!written) {
         m_impl->Erase(objectId, file);
-        return false;
+        return BlobFailure{BlobCode::kStorageError, std::move(error)};
     }
     std::lock_guard<std::mutex> lock(m_impl->resources->mutex);
     const auto found = m_impl->files.find(objectId);
     if (found == m_impl->files.end() || found->second != file) {
         error = "结果写入期间预留已经撤销";
-        return false;
+        return BlobFailure{BlobCode::kNotReady, std::move(error)};
     }
     m_impl->resources->usedBytes -= file->accountedBytes - length;
     m_impl->resources->unwrittenBytes -= file->unwrittenBytes;
@@ -511,7 +510,7 @@ bool BlobStore::Publish(
     file->unwrittenBytes = 0;
     file->size = length;
     file->phase = FilePhase::kReady;
-    return true;
+    return BlobPublication{length, file->sha256};
 }
 
 bool BlobStore::Release(const std::string& objectId)

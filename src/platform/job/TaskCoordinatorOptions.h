@@ -9,8 +9,8 @@ namespace dcp {
 /** @brief 控制配置声明的精确发布依赖；按根发布匹配，接纳时复制冻结。 */
 struct TaskDependencyPolicy
 {
-    execution_contract::ExecutionTarget root;
-    std::vector<execution_contract::ExecutionTarget> dependencies;
+    dcp::PluginRelease root;
+    std::vector<dcp::PluginRelease> dependencies;
 };
 
 /** @brief 所有根共享的记录与计算信用上限；记录包含根和已终态但尚未排空的任务。 */

@@ -1398,3 +1398,40 @@ Debug依赖守卫通过，证明平台不链接算法/SDK、核心不含RPC/同�
 
 Release新链专项6/6，2.12秒：M1三真实拓扑、任务协调、任务RPC及Workflow；
 不包含Release全量科学/最终4.0安装验收。
+
+
+## 2026-10-10：contracts/data 职责整改与 RPC v6
+
+当前代码删除公共 PluginDescriptor，将插件定义/启用规则归插件框架，将发布记录/目录准入归 Platform。
+公共合同只维护共享值及基础校验；ExecutionRequest 不包含任务身份，调用申请、子来源、绑定执行和授权元数据
+分别表达。执行器返回 ExecutorOutcome 候选，由 PluginRuntime 建立正式输出与回执。
+惰性结果消费返回回执/失败摘要，避免伪造空载荷成功结果。
+
+数据发布直接返回长度与摘要，不借读取额度。普通读取仅归还租约；消费权通过随机凭证显式移动，
+输入/子结果完整校验及最终文件原子发布后才确认撤销发布权，既有读取租约继续存活。
+确认失败不改写已成立的成功，数据客户端记录 consumptionFailures，期限负责最终回收。
+公共/内部 RPC、探针与打包元数据同步为 v6，HTTP v3、声学 protobuf v1、Model ABI 和数据库 Schema 保持。
+
+证据目录：`build/verification/contracts-data-v6/`。所有网络/进程测试在允许本地监听的环境执行；
+沙箱 EPERM、空选择、初次构建失败和旧二进制结果不计为通过。
+
+| 命令与范围 | 实际结果及证据 |
+|---|---|
+| `./scripts/build.sh debug`、`./scripts/build.sh release` | 生产程序及消费者编译通过；`debug-build.log`、`release-build.log` |
+| `./scripts/run_tests.sh debug -- --parallel 4` | 全量 107 项，105 通过；Model 与生命周期旧夹具修正后通过 2/2 专项复验；`debug-final.log`、`debug-recheck.log` |
+| `./scripts/run_tests.sh release -- --parallel 4` | 全量 107 项，106 通过；精确合同缺失的控制夹具修正后，Model 与生命周期通过 2/2 专项复验；`release-tests.log`、`release-recheck.log` |
+| 两模式 `run_tests.sh <mode> --regex` 精确选择 Model 与节点生命周期 | 真实 Model 进程、一次执行权、准确绑定、实例替换、控制面满载、停止与响应尾部复验；Model 测试使用 RUN_SERIAL 约束独立进程验证资源竞争 |
+| 消费确认失败新增回归 | Debug/Release/ASan 的数据 RPC 目标分别 1/1 通过（目标内 9 个行为用例），确认失败保留成功字节、发布权与期限回收；`consumption-<mode>-tests.log` |
+| 两模式 `python3 scripts/ci/check-target-dependencies.py --build-dir build/<mode>` | 禁链、实际头闭包、独立纯值消费者链接通过；`debug-dependencies.log`、`release-dependencies.log` |
+| LLVM 18 格式及 `git diff --check` | 本次修改的 187 个手写文件通过，清单为 `formatted-files.txt` |
+| `python3 scripts/verify.py tidy` 显式选择 14 个实现单元 | 冻结源码后复验通过；范围为 contracts、data、codec、Runtime/子数据、工作流、任务协调与节点目录；`tidy-final.log`。提示级复杂度/必要拥有参数保留，未添加抑制 |
+| ASan/UBSan 19 项专项 | 19/19 通过，18.78 秒；数据存储/读取、Compute/Workflow/PluginRuntime、任务协调、数据 RPC、PlatformApp，以及三种 M1/数据/取消/嵌套独立进程拓扑；`asan-build.log`、`asan-probe-build.log`、`asan-final.log` |
+
+ASan/UBSan 复用 `build/asan` 的 `-fsanitize=address,undefined -fno-omit-frame-pointer`，
+保留 `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:strict_string_checks=1`、
+`UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`，仅使用既有 `test/sanitizers/BrpcLeak.supp`。
+初轮 12 个进程拓扑调用到了未重建的旧探针，不能作为内存检查结论；重建 v6 探针后同一 19 项复验全部通过。
+初轮 tidy 的阻断输出保留，最终使用 `verify.py` 的实际 GCC 标准库定位参数并在源码冻结后复验，未修改全局告警规则。
+
+边界：两种模式均执行完整回归并对失败项修正复验，未宣称某一次全量运行直接达到 107/107。
+未覆盖全仓 tidy、完整 TSan、ARM 实机、多机器和新容器重建。组件安装仅在测试临时目录进行；没有部署或发布。

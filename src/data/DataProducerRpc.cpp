@@ -7,10 +7,19 @@
 #include <brpc/closure_guard.h>
 
 #include "DataOptions.h"
+#include "DataRpcCodec.h"
 #include "infra/identity/Uuid.h"
-#include "transport/ExecutionV5Codec.h"
+#include "transport/ExecutionV6Codec.h"
 
 namespace dcp::data {
+namespace {
+template <typename RpcResponse>
+void SetFailure(RpcResponse* response, DataCode code, std::string message)
+{
+    WriteFailure({code, std::move(message)}, response->mutable_error());
+}
+}  // namespace
+
 DataProducerRpc::DataProducerRpc(ProducerDataStore& store, std::string producerInstanceId, std::size_t maxTransfers)
     : m_store(store)
     , m_producerInstanceId(std::move(producerInstanceId))
@@ -20,62 +29,62 @@ DataProducerRpc::DataProducerRpc(ProducerDataStore& store, std::string producerI
         throw std::invalid_argument("数据生产者实例或传输上限非法");
     }
 }
-std::optional<DataReference> DataProducerRpc::Object(const v5::DataObjectRequest& request) const
+std::optional<DataReference> DataProducerRpc::Object(const v6::DataObjectRequest& request) const
 {
-    auto reference = protocol::v5::ReadDataReference(request.reference());
-    if (!reference || request.protocol_version() != 5 || request.expected_instance_id() != m_producerInstanceId ||
+    auto reference = protocol::v6::ReadDataReference(request.reference());
+    if (!reference || request.protocol_version() != 6 || request.expected_instance_id() != m_producerInstanceId ||
         reference->producerInstanceId != m_producerInstanceId) {
         return std::nullopt;
     }
     return reference;
 }
 void DataProducerRpc::Describe(
-    google::protobuf::RpcController*, const v5::DataObjectRequest* request, v5::DataDescribeResponse* response,
+    google::protobuf::RpcController*, const v6::DataObjectRequest* request, v6::DataDescribeResponse* response,
     google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(5);
+    response->set_protocol_version(6);
     const auto reference = request ? Object(*request) : std::nullopt;
     const auto described = reference ? m_store.Describe(*reference) : std::nullopt;
     if (!described) {
-        response->set_message("数据对象未Ready或身份/内容不匹配");
+        SetFailure(response, DataCode::kNotFound, "数据对象未Ready或身份/内容不匹配");
         return;
     }
     response->set_ready(true);
-    protocol::v5::WriteDataReference(*described, response->mutable_reference());
+    protocol::v6::WriteDataReference(*described, response->mutable_reference());
 }
 void DataProducerRpc::Acquire(
-    google::protobuf::RpcController*, const v5::DataAcquireRequest* request, v5::DataAcquireResponse* response,
+    google::protobuf::RpcController*, const v6::DataAcquireRequest* request, v6::DataAcquireResponse* response,
     google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
     const auto arrival = DataTimePoint::clock::now();
-    response->set_protocol_version(5);
+    response->set_protocol_version(6);
     try {
         const auto reference = request ? Object(request->object()) : std::nullopt;
         if (!reference || request->remaining_timeout_ms() == 0 ||
             request->remaining_timeout_ms() > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
-            response->set_message("数据获取身份或期限非法");
+            SetFailure(response, DataCode::kInvalidArgument, "数据获取身份或期限非法");
             return;
         }
         auto acquired =
             m_store.Acquire(*reference, arrival + std::chrono::milliseconds(request->remaining_timeout_ms()));
-        if (auto* failure = std::get_if<BlobFailure>(&acquired)) {
-            response->set_message(failure->message);
+        if (auto* failure = std::get_if<DataFailure>(&acquired)) {
+            WriteFailure(*failure, response->mutable_error());
             return;
         }
         response->set_acquired(true);
         response->set_lease_id(std::get<std::string>(std::move(acquired)));
     } catch (const std::exception& error) {
-        response->set_message("获取数据失败：" + std::string(error.what()));
+        SetFailure(response, DataCode::kStorageFailure, "获取数据失败：" + std::string(error.what()));
     } catch (...) {
-        response->set_message("获取数据发生未知异常");
+        SetFailure(response, DataCode::kStorageFailure, "获取数据发生未知异常");
     }
 }
 void DataProducerRpc::Read(
-    google::protobuf::RpcController*, const v5::DataChunkRequest* request, v5::DataChunkResponse* response,
+    google::protobuf::RpcController*, const v6::DataChunkRequest* request, v6::DataChunkResponse* response,
     google::protobuf::Closure* done
 )
 {
@@ -95,17 +104,17 @@ void DataProducerRpc::Read(
     TransferPermit permit{*this};
     std::shared_ptr<DataObjectLease> lease;
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(5);
+    response->set_protocol_version(6);
     const auto reference = request ? Object(request->object()) : std::nullopt;
     if (!reference || !IsValidUuid(request->lease_id()) || request->length() == 0 || request->length() > kChunkBytes ||
         request->offset() > reference->length || request->length() > reference->length - request->offset()) {
-        response->set_message("数据分块参数非法或超过1MiB");
+        SetFailure(response, DataCode::kInvalidArgument, "数据分块参数非法或超过1MiB");
         return;
     }
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_activeTransfers >= m_maxTransfers) {
-            response->set_message("数据并发传输容量已满");
+            SetFailure(response, DataCode::kCapacity, "数据并发传输容量已满");
             return;
         }
         ++m_activeTransfers;
@@ -114,7 +123,7 @@ void DataProducerRpc::Read(
     try {
         lease = m_store.Borrow(*reference, request->lease_id());
         if (!lease) {
-            response->set_message("数据获取租约不存在或已过期");
+            SetFailure(response, DataCode::kNotFound, "数据获取租约不存在或已过期");
             return;
         }
         auto& bytes = *response->mutable_data();
@@ -124,7 +133,7 @@ void DataProducerRpc::Read(
         if (!lease->Read(static_cast<std::size_t>(request->offset()), bytes.data(), bytes.size(), read, error) ||
             read != bytes.size()) {
             response->clear_data();
-            response->set_message("数据分块读取失败：" + error);
+            SetFailure(response, DataCode::kStorageFailure, "数据分块读取失败：" + error);
             return;
         }
         response->set_succeeded(true);
@@ -132,31 +141,56 @@ void DataProducerRpc::Read(
         m_bytesServed += read;
     } catch (const std::exception& error) {
         response->clear_data();
-        response->set_message("数据读取异常：" + std::string(error.what()));
+        SetFailure(response, DataCode::kStorageFailure, "数据读取异常：" + std::string(error.what()));
     } catch (...) {
         response->clear_data();
-        response->set_message("数据读取发生未知异常");
+        SetFailure(response, DataCode::kStorageFailure, "数据读取发生未知异常");
     }
 }
-void DataProducerRpc::Release(
-    google::protobuf::RpcController*, const v5::DataReleaseRequest* request, v5::DataReleaseResponse* response,
+void DataProducerRpc::ReleaseLease(
+    google::protobuf::RpcController*, const v6::DataReleaseRequest* request, v6::DataReleaseResponse* response,
     google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(5);
-    const auto reference = request ? Object(request->object()) : std::nullopt;
-    if (!reference) {
-        return;
+    response->set_protocol_version(6);
+    try {
+        const auto reference = request ? Object(request->object()) : std::nullopt;
+        if (!reference || !IsValidUuid(request->lease_id())) {
+            SetFailure(response, DataCode::kInvalidArgument, "读取租约释放身份非法");
+            return;
+        }
+        response->set_released(m_store.Release(*reference, request->lease_id()));
+    } catch (...) {
+        SetFailure(response, DataCode::kStorageFailure, "读取租约释放异常");
     }
-    bool released = false;
-    if (!request->lease_id().empty()) {
-        released = m_store.Release(*reference, request->lease_id());
+}
+void DataProducerRpc::ConsumePublication(
+    google::protobuf::RpcController*, const v6::DataConsumeRequest* request, v6::DataConsumeResponse* response,
+    google::protobuf::Closure* done
+)
+{
+    brpc::ClosureGuard guard(done);
+    response->set_protocol_version(6);
+    try {
+        const auto reference = request ? Object(request->object()) : std::nullopt;
+        if (!reference) {
+            SetFailure(response, DataCode::kUnauthorized, "消费确认对象或生产者身份非法");
+            return;
+        }
+        auto consumed = m_store.Consume({*reference, request->consumption_token()});
+        if (const auto* failure = std::get_if<DataFailure>(&consumed)) {
+            WriteFailure(*failure, response->mutable_error());
+            return;
+        }
+        if (std::get<DataConsumeResult>(consumed) == DataConsumeResult::kConsumed) {
+            response->set_disposition(v6::DataConsumeResponse::CONSUMED);
+        } else {
+            response->set_disposition(v6::DataConsumeResponse::ALREADY_ABSENT);
+        }
+    } catch (...) {
+        SetFailure(response, DataCode::kStorageFailure, "数据消费确认异常");
     }
-    if (request->release_source()) {
-        released = m_store.ReleaseSource(*reference) || released;
-    }
-    response->set_released(released);
 }
 DataProducerRpcSnapshot DataProducerRpc::Snapshot() const
 {

@@ -1,6 +1,6 @@
 syntax = "proto3";
-package dcp.execution.v5;
-import "common_v5.proto";
+package dcp.execution.v6;
+import "common_v6.proto";
 option cc_enable_arenas = true;
 
 message ExecutionTarget {
@@ -16,21 +16,34 @@ message DataReference {
     string object_id = 3;
     string schema_id = 4;
     uint32 schema_version = 5;
-    dcp.common.v5.PayloadEncoding encoding = 6;
+    dcp.common.v6.PayloadEncoding encoding = 6;
     uint64 length = 7;
     string sha256 = 8;
 }
+message InlinePayload {
+    dcp.common.v6.PayloadSchema schema = 1;
+    bytes data = 2;
+}
+message ReferencePayload {
+    DataReference reference = 1;
+    optional string consumption_token = 2;
+}
 message ExecutionPayload {
-    string schema_id = 1;
-    uint32 schema_version = 2;
-    dcp.common.v5.PayloadEncoding encoding = 3;
     oneof body {
-        bytes data = 4;
-        DataReference data_ref = 5;
+        InlinePayload inline_payload = 1;
+        ReferencePayload referenced_payload = 2;
     }
 }
 
 
+
+message ExecutionBinding {
+    string task_id = 1;
+    string root_task_id = 2;
+    string control_instance_id = 3;
+    string node_instance_id = 4;
+    string plugin_instance_id = 5;
+}
 message ExecuteRequest {
     string request_id = 1;
     string expected_instance_id = 2;
@@ -38,13 +51,7 @@ message ExecuteRequest {
     uint64 remaining_timeout_ms = 4;
     uint64 max_result_bytes = 5;
     ExecutionPayload input = 6;
-    reserved 7, 8;
-    reserved "scope", "caller_scope";
-    string expected_plugin_instance_id = 9;
-    string task_id = 11;
-    string root_task_id = 12;
-    string expected_control_instance_id = 13;
-    string expected_node_instance_id = 14;
+    ExecutionBinding binding = 7;
     uint32 protocol_version = 10;
 }
 

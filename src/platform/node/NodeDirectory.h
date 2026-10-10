@@ -8,6 +8,7 @@
 
 #include "NodeTypes.h"
 #include "contracts/ExecutionContract.h"
+#include "platform/node/PluginPublication.h"
 
 namespace dcp {
 using NodeServiceTimePoint = std::chrono::steady_clock::time_point;
@@ -43,8 +44,8 @@ public:
     NodeAdmission CheckAdmission(
         const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, NodeServiceTimePoint now
     ) const;
-    std::vector<PluginDescriptor> ListPluginDescriptors(NodeServiceTimePoint now) const;
-    std::vector<PluginDescriptor> ListPublicPluginDescriptors(NodeServiceTimePoint now) const;
+    std::vector<PluginPublication> ListPluginPublications(NodeServiceTimePoint now) const;
+    std::vector<PluginPublication> ListPublicPluginPublications(NodeServiceTimePoint now) const;
     /** @brief 按节点与生产者UUID解析当前已验证报告，不预留执行容量。 */
     std::optional<std::string> ResolveDataProducer(
         const std::string& nodeInstanceId, const std::string& producerInstanceId, NodeServiceTimePoint now
@@ -59,7 +60,7 @@ public:
     bool IsCurrent(const NodeSessionIdentity& session, NodeServiceTimePoint now) const;
 
 private:
-    std::vector<PluginDescriptor> ListDescriptors(NodeServiceTimePoint now, bool publicOnly) const;
+    std::vector<PluginPublication> ListDescriptors(NodeServiceTimePoint now, bool publicOnly) const;
     struct WorkerState
     {
         std::string instanceId;

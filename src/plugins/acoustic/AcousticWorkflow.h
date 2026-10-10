@@ -20,15 +20,13 @@ class AcousticWorkflow final : public PluginWorkflowExecutor
 {
 public:
     AcousticWorkflow(
-        execution_contract::ExecutionTarget target, acoustic::AcousticDataCatalog catalog,
-        AcousticWorkflowOptions options = {}
+        dcp::PluginRelease target, acoustic::AcousticDataCatalog catalog, AcousticWorkflowOptions options = {}
     );
-    execution_contract::ExecutionOutcome ExecuteWorkflow(
-        const execution_contract::ExecutionRequest& request, const WorkflowContext& context
-    ) override;
+    ExecutorOutcome ExecuteWorkflow(const execution_contract::ExecutionRequest& request, const WorkflowContext& context)
+        override;
 
 private:
-    execution_contract::ExecutionTarget m_target;
+    dcp::PluginRelease m_target;
     acoustic::AcousticDataCatalog m_catalog;
     AcousticWorkflowOptions m_options;
 };

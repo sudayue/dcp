@@ -5,6 +5,7 @@
 #ifndef DCP_PLUGINS_FRAMEWORK_PLUGIN_EXECUTOR_H
 #define DCP_PLUGINS_FRAMEWORK_PLUGIN_EXECUTOR_H
 
+#include "ExecutorOutcome.h"
 #include "PluginExecutionContext.h"
 #include "contracts/ExecutionContract.h"
 
@@ -24,9 +25,7 @@ public:
      * @return 拥有成功业务字节或错误的统一结果；数据引用由统一运行时发布，业务不支持时返回明确失败。
      * @note 不保存参数引用；异常由 Runtime 边界隔离。注册描述由装配层另行持有。
      */
-    virtual execution_contract::ExecutionOutcome Execute(
-        const ExecutionRequest& request, const PluginExecutionContext& context
-    ) = 0;
+    virtual ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext& context) = 0;
 };
 
 }  // namespace dcp::plugin

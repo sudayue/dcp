@@ -26,6 +26,8 @@ class ExecutionExitLease final
 public:
     ~ExecutionExitLease();
     void Returned();
+    /** @brief 借用本租约已经固定的准确任务身份。 */
+    const std::string& TaskId() const noexcept { return m_taskId; }
     const std::string& RootTaskId() const noexcept { return m_rootTaskId; }
     const std::string& NodeInstanceId() const noexcept { return m_nodeInstanceId; }
     /** @brief 唯一最终提交边界；已有取消事实在同一锁内胜出，返回实际提交的结果。 */

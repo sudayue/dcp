@@ -10,7 +10,8 @@
 #include <string>
 
 #include "PluginProcessOptions.h"
-#include "contracts/PluginDescriptor.h"
+#include "contracts/PluginContract.h"
+#include "plugins/framework/PluginDefinition.h"
 #include "plugins/framework/PluginExecutor.h"
 #include "plugins/framework/WorkflowContext.h"
 #include "plugins/framework/execution/PluginShutdown.h"
@@ -20,7 +21,7 @@ namespace dcp::plugin {
 /** @brief 具体加载器交付的有效实现描述与独占执行器。 */
 struct LoadedPlugin
 {
-    PluginDescriptor descriptor;
+    PluginDefinition descriptor;
     std::unique_ptr<PluginExecutor> executor;
     std::unique_ptr<PluginWorkflowExecutor> workflow{};
 };
@@ -28,10 +29,10 @@ struct LoadedPlugin
 /** @brief 当前已启动进程的发布及实例事实；不参与外部 Model ABI。 */
 struct PluginHostStatus
 {
-    PluginDescriptor descriptor;
+    PluginDefinition descriptor;
     std::string instanceId;
     std::string instanceName;
-    PluginInstancePolicy policy;
+    PluginCapabilities policy;
 };
 
 /** @brief 初始化资源的拥有型回调；失败填写 error，不得重入本 App 的 Start/Stop。 */

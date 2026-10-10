@@ -152,16 +152,9 @@ protected:
 
 data::DataReference ResultReference(const std::string& bytes)
 {
-    return {
-        GenerateUuidV4(),
-        GenerateUuidV4(),
-        GenerateUuidV4(),
-        "binary.result",
-        1,
-        execution_contract::PayloadEncoding::kProtobuf,
-        bytes.size(),
-        data::DataDigest::Sha256(bytes)
-    };
+    return {GenerateUuidV4(), GenerateUuidV4(),
+            GenerateUuidV4(), {"binary.result", 1, execution_contract::PayloadEncoding::kProtobuf},
+            bytes.size(),     data::DataDigest::Sha256(bytes)};
 }
 
 execution_contract::ExecutionOutcome ReferencedResult(const data::DataReference& reference)
@@ -186,10 +179,12 @@ TEST_F(JobRegistryTest, PublishesReferencedResultAndReleasesOwnedReadLease)
             lifetime = permit;
             return data::DataReadLease(
                 reference,
-                [permit, bytes](std::size_t offset, char* buffer, std::size_t length, std::size_t& read, std::string&) {
+                [permit, bytes](
+                    std::size_t offset, char* buffer, std::size_t length, std::size_t& read
+                ) -> std::optional<data::DataFailure> {
                     std::memcpy(buffer, bytes.data() + offset, length);
                     read = length;
-                    return true;
+                    return std::nullopt;
                 }
             );
         }
@@ -213,11 +208,11 @@ TEST_F(JobRegistryTest, CancellationDuringReferencedReadKeepsTerminalStateAndRel
         [&](const data::DataReference&, JobTimePoint, std::function<bool()> stop) -> data::DataReadResult {
             return data::DataReadLease(
                 reference,
-                [&, stop = std::move(stop)](std::size_t, char*, std::size_t, std::size_t&, std::string& error) {
+                [&, stop = std::move(stop
+                    )](std::size_t, char*, std::size_t, std::size_t&) -> std::optional<data::DataFailure> {
                     EXPECT_TRUE(m_jobs->CancelJob("cancel-reference"));
                     observedStop = stop();
-                    error = "测试读取被取消";
-                    return false;
+                    return data::DataFailure{data::DataCode::kCancelled, "测试读取被取消"};
                 }
             );
         }
@@ -239,14 +234,17 @@ TEST_F(JobRegistryTest, ReferencedReadFailureAndWrongLeaseNeverPublishSuccess)
             [reference,
              wrongIdentity](const data::DataReference&, JobTimePoint, std::function<bool()>) -> data::DataReadResult {
                 if (!wrongIdentity) {
-                    return data::DataFailure{"测试生产者不可用"};
+                    return data::DataFailure{dcp::data::DataCode::kStorageFailure, "测试生产者不可用"};
                 }
                 auto wrong = reference;
                 wrong.producerInstanceId = GenerateUuidV4();
-                return data::DataReadLease(wrong, [](std::size_t, char*, std::size_t, std::size_t&, std::string&) {
-                    ADD_FAILURE() << "不同生产者租约不能开始读取";
-                    return false;
-                });
+                return data::DataReadLease(
+                    wrong,
+                    [](std::size_t, char*, std::size_t, std::size_t&) -> std::optional<data::DataFailure> {
+                        ADD_FAILURE() << "不同生产者租约不能开始读取";
+                        return data::DataFailure{data::DataCode::kStorageFailure, "测试不应读取"};
+                    }
+                );
             }
         );
         const auto id = wrongIdentity ? "wrong-lease" : "read-failure";
@@ -340,9 +338,12 @@ TEST_F(JobRegistryTest, WrongSchemaOrReceiptAndOversizedSuccessBecomeFailures)
                 }
             );
         } else if (index == 1) {
-            outcome = execution_contract::ExecutionOutcome::Succeeded(
-                {"binary.result", 1, execution_contract::PayloadEncoding::kProtobuf, "ok"}
-            );
+            outcome = {
+                execution_contract::ExecutionSuccess{
+                    {"binary.result", 1, execution_contract::PayloadEncoding::kProtobuf, "ok"}, {}
+                },
+                {}
+            };
         }
         EXPECT_TRUE(m_jobs->CompleteJob(id, std::move(outcome)));
         EXPECT_EQ(Find(id).state, JobState::kFailed);

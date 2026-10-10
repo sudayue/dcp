@@ -22,8 +22,8 @@ JobTable::JobTable(JobTableOptions options)
     }
 }
 bool JobTable::CreatePendingJob(
-    const std::string& jobId, const execution_contract::ExecutionInvocation& invocation,
-    const PayloadSchema& expectedOutput, JobTimePoint deadline, JobTimePoint now, JobWallTimePoint wallNow
+    const std::string& jobId, const execution_contract::ExecutionCall& invocation, const PayloadSchema& expectedOutput,
+    JobTimePoint deadline, JobTimePoint now, JobWallTimePoint wallNow
 )
 {
     if (jobId.empty() || m_jobs.count(jobId) != 0 || m_jobs.size() >= m_options.maxAdmittedJobs || deadline <= now) {
@@ -78,7 +78,7 @@ bool JobTable::UpdateProgress(
         (found->second.state != JobState::kPending && found->second.state != JobState::kRunning) ||
         !execution_contract::IsValidExecutionProgress(progress) || progress.stage == "Complete" ||
         progress.stage == "Publishing" ||
-        !execution_contract::IsNewerExecutionProgress(progress, found->second.progress)) {
+        !execution_contract::IsNewerProgressRevision(progress, found->second.progress)) {
         return false;
     }
     const auto& previous = found->second.progress;

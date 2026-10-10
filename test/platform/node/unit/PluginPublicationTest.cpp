@@ -5,20 +5,22 @@
 
 #include <gtest/gtest.h>
 
-#include "contracts/PluginDescriptor.h"
+#include "contracts/PluginContract.h"
+#include "plugins/framework/PluginDefinition.h"
+#include "support/PluginAdvertisementTestSupport.h"
 
 namespace dcp {
 namespace {
 
-PluginDescriptor MakeDescriptor()
+PluginPublication MakeDescriptor()
 {
-    PluginDescriptor descriptor;
-    descriptor.pluginId = "model.fast_tl";
-    descriptor.displayName = "外部声场模型";
-    descriptor.source = PluginSource::kExternal;
-    descriptor.adapter = "model";
-    descriptor.version = "1.5";
-    descriptor.packageDigest = std::string(64, 'a');
+    PluginPublication descriptor;
+    descriptor.release.pluginId = "model.fast_tl";
+    descriptor.metadata.displayName = "外部声场模型";
+    descriptor.metadata.source = PluginSource::kExternal;
+    descriptor.metadata.adapter = "model";
+    descriptor.release.version = "1.5";
+    descriptor.release.packageDigest = std::string(64, 'a');
     descriptor.operations = {
         {"model.invoke",
          {"model.json", 1, execution_contract::PayloadEncoding::kJson},
@@ -27,7 +29,7 @@ PluginDescriptor MakeDescriptor()
     return descriptor;
 }
 
-TEST(PluginDescriptorTest, PluginIdRejectsPathAmbiguityAndInvalidBytes)
+TEST(PluginPublicationTest, PluginIdRejectsPathAmbiguityAndInvalidBytes)
 {
     for (const std::string& id :
          {std::string("dcp.acoustic_tl"), std::string("a"), std::string(128, 'a'), std::string("model.fast-tl_2")}) {
@@ -41,7 +43,7 @@ TEST(PluginDescriptorTest, PluginIdRejectsPathAmbiguityAndInvalidBytes)
     }
 }
 
-TEST(PluginDescriptorTest, DigestHasOneCanonicalSha256Representation)
+TEST(PluginPublicationTest, DigestHasOneCanonicalSha256Representation)
 {
     EXPECT_TRUE(IsValidPackageDigest(std::string(64, 'a')));
     EXPECT_TRUE(IsValidPackageDigest(std::string(64, '0')));
@@ -51,60 +53,58 @@ TEST(PluginDescriptorTest, DigestHasOneCanonicalSha256Representation)
     }
 }
 
-TEST(PluginDescriptorTest, ValidatesSourceContractsAndCapacityAtTheBoundary)
+TEST(PluginPublicationTest, ValidatesSourceContractsAndCapacityAtTheBoundary)
 {
     auto descriptor = MakeDescriptor();
-    EXPECT_FALSE(ValidatePluginDescriptor(descriptor).has_value());
+    EXPECT_FALSE(descriptor.Validate().has_value());
     descriptor.limits.maxQueued = 0;
-    EXPECT_FALSE(ValidatePluginDescriptor(descriptor).has_value());
+    EXPECT_FALSE(descriptor.Validate().has_value());
     descriptor.operations.push_back(descriptor.operations.front());
-    EXPECT_TRUE(ValidatePluginDescriptor(descriptor).has_value());
+    EXPECT_TRUE(descriptor.Validate().has_value());
     descriptor.operations.pop_back();
     descriptor.operations.front().input.version = 0;
-    EXPECT_TRUE(ValidatePluginDescriptor(descriptor).has_value());
+    EXPECT_TRUE(descriptor.Validate().has_value());
     descriptor.operations.front().input.version = 1;
     // scoped enum 的固定 int 底层允许此转换；仅构造未知输入验证边界拒绝。
     // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
     descriptor.operations.front().output.encoding = static_cast<execution_contract::PayloadEncoding>(77);
-    EXPECT_TRUE(ValidatePluginDescriptor(descriptor).has_value());
+    EXPECT_TRUE(descriptor.Validate().has_value());
     descriptor.operations.front().output.encoding = execution_contract::PayloadEncoding::kJson;
     descriptor.limits.maxRunning = 0;
-    EXPECT_TRUE(ValidatePluginDescriptor(descriptor).has_value());
+    EXPECT_TRUE(descriptor.Validate().has_value());
     descriptor.limits.maxRunning = 1;
     // 同上，此值不会作为有效发布身份进入执行路径。
     // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
-    descriptor.source = static_cast<PluginSource>(77);
-    EXPECT_TRUE(ValidatePluginDescriptor(descriptor).has_value());
+    descriptor.metadata.source = static_cast<PluginSource>(77);
+    EXPECT_TRUE(descriptor.Validate().has_value());
 }
 
-TEST(PluginDescriptorTest, SelectsOnlyExactReleaseAndSupportedSchema)
+TEST(PluginPublicationTest, SelectsOnlyExactReleaseAndSupportedSchema)
 {
     const auto descriptor = MakeDescriptor();
     PluginSelection selection{
-        descriptor.pluginId,
-        descriptor.version,
-        descriptor.packageDigest,
+        {descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest},
         "model.invoke",
         {"model.json", 1, execution_contract::PayloadEncoding::kJson}
     };
-    EXPECT_TRUE(MatchesPlugin(descriptor, selection));
-    selection.version = "2.0";
-    EXPECT_FALSE(MatchesPlugin(descriptor, selection));
-    selection.version = descriptor.version;
-    selection.packageDigest = std::string(64, 'b');
-    EXPECT_FALSE(MatchesPlugin(descriptor, selection));
-    selection.packageDigest = descriptor.packageDigest;
+    EXPECT_TRUE(descriptor.Matches(selection));
+    selection.release.version = "2.0";
+    EXPECT_FALSE(descriptor.Matches(selection));
+    selection.release.version = descriptor.release.version;
+    selection.release.packageDigest = std::string(64, 'b');
+    EXPECT_FALSE(descriptor.Matches(selection));
+    selection.release.packageDigest = descriptor.release.packageDigest;
     selection.operation = "acoustic.tl.section";
-    EXPECT_FALSE(MatchesPlugin(descriptor, selection));
+    EXPECT_FALSE(descriptor.Matches(selection));
     selection.operation = "model.invoke";
     selection.input.encoding = execution_contract::PayloadEncoding::kProtobuf;
-    EXPECT_FALSE(MatchesPlugin(descriptor, selection));
+    EXPECT_FALSE(descriptor.Matches(selection));
     selection.input.encoding = execution_contract::PayloadEncoding::kJson;
     selection.input.version = 2;
-    EXPECT_FALSE(MatchesPlugin(descriptor, selection));
+    EXPECT_FALSE(descriptor.Matches(selection));
 }
 
-TEST(PluginDescriptorTest, ContentAndCapacityChangesAreObservableDuringRegistration)
+TEST(PluginPublicationTest, ContentAndCapacityChangesAreObservableDuringRegistration)
 {
     const auto descriptor = MakeDescriptor();
     auto changed = descriptor;
@@ -115,16 +115,16 @@ TEST(PluginDescriptorTest, ContentAndCapacityChangesAreObservableDuringRegistrat
     changed.operations.front().output.id = "different.result";
     EXPECT_NE(changed, descriptor);
     changed = descriptor;
-    changed.packageDigest = std::string(64, 'b');
+    changed.release.packageDigest = std::string(64, 'b');
     EXPECT_NE(changed, descriptor);
 }
 
-TEST(PluginDescriptorTest, FullInstanceAdvertisementsIncludeMetadataAndOrderedCapabilities)
+TEST(PluginPublicationTest, FullInstanceAdvertisementsIncludeMetadataAndOrderedCapabilities)
 {
     auto definition = MakeDescriptor();
     definition.operations.push_back({"model.other", {"other.input", 1}, {"other.output", 1}});
     const PluginInstanceAdvertisement original{
-        "instance", "127.0.0.1:20000", "原实例", MakePluginAdvertisement(definition)
+        "instance", "127.0.0.1:20000", "原实例", dcp::test::AdvertisePublication(definition)
     };
     const std::vector<PluginInstanceAdvertisement> snapshot{original};
     auto updated = snapshot;
@@ -132,7 +132,7 @@ TEST(PluginDescriptorTest, FullInstanceAdvertisementsIncludeMetadataAndOrderedCa
     EXPECT_FALSE(updated.front() != original);
     updated.front().instanceName = "更名实例";
     EXPECT_NE(updated, snapshot);
-    EXPECT_TRUE(IsSamePluginDefinition(updated.front().advertisement.definition, definition));
+    EXPECT_TRUE(updated.front().advertisement.definition.HasSameDefinition(definition));
     updated = snapshot;
     updated.front().rpcEndpoint = "127.0.0.1:20001";
     EXPECT_NE(updated, snapshot);
@@ -151,9 +151,9 @@ TEST(PluginDescriptorTest, FullInstanceAdvertisementsIncludeMetadataAndOrderedCa
     EXPECT_NE(updated, snapshot);
 }
 
-TEST(PluginDescriptorTest, FrozenSelectionIncludesOperationAndEveryInputSchemaField)
+TEST(PluginPublicationTest, FrozenSelectionIncludesOperationAndEveryInputSchemaField)
 {
-    const PluginSelection selected{"test.model", "1.0", std::string(64, 'a'), "model.invoke", {"input.json", 1}};
+    const PluginSelection selected{{"test.model", "1.0", std::string(64, 'a')}, "model.invoke", {"input.json", 1}};
     auto changed = selected;
     EXPECT_EQ(changed, selected);
     changed.operation = "model.other";
@@ -168,13 +168,13 @@ TEST(PluginDescriptorTest, FrozenSelectionIncludesOperationAndEveryInputSchemaFi
     changed.input.encoding = execution_contract::PayloadEncoding::kProtobuf;
     EXPECT_NE(changed, selected);
     changed = selected;
-    changed.version = "2.0";
+    changed.release.version = "2.0";
     EXPECT_NE(changed, selected);
     changed = selected;
-    changed.packageDigest.assign(64, 'b');
+    changed.release.packageDigest.assign(64, 'b');
     EXPECT_NE(changed, selected);
     changed = selected;
-    changed.pluginId = "other.model";
+    changed.release.pluginId = "other.model";
     EXPECT_NE(changed, selected);
 }
 

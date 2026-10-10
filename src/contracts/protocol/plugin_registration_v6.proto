@@ -1,6 +1,6 @@
 syntax = "proto3";
-package dcp.node.v5;
-import "common_v5.proto";
+package dcp.node.v6;
+import "common_v6.proto";
 option cc_enable_arenas = true;
 option cc_generic_services = true;
 
@@ -9,7 +9,7 @@ service PluginRegistrationService {
     rpc PluginHeartbeat(PluginHeartbeatRequest) returns (PluginHeartbeatResponse);
 }
 message RegisterPluginRequest {
-    dcp.common.v5.PluginAdvertisement plugin = 1;
+    dcp.common.v6.PluginAdvertisement plugin = 1;
     string endpoint = 2;
     string instance_id = 3;
     string instance_name = 4;

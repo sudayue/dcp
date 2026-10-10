@@ -8,6 +8,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <exception>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <stdexcept>
@@ -21,6 +22,7 @@
 #include "data/DataProducerRpc.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
+#include "plugins/framework/PluginDefinition.h"
 #include "plugins/framework/execution/ChildCallGateway.h"
 #include "plugins/framework/execution/ExecutionTracker.h"
 #include "plugins/framework/execution/PluginRuntime.h"
@@ -44,9 +46,9 @@ void ApplyLimit(const std::optional<std::size_t>& overrideValue, std::size_t& de
     }
 }
 
-PluginCapacity ConfigureLimits(const PluginDescriptor& descriptor, const PluginProcessOptions& options)
+PluginCapacity ConfigureLimits(const PluginDefinition& descriptor, const PluginProcessOptions& options)
 {
-    if (const auto error = ValidatePluginDescriptor(descriptor)) {
+    if (const auto error = descriptor.Validate()) {
         throw std::invalid_argument(*error);
     }
     auto limits = descriptor.limits;
@@ -145,9 +147,12 @@ struct PluginHostApp::Impl
         auto& status = built.status;
         status.descriptor = std::move(loaded->descriptor);
         status.instanceId = GenerateUuidV4();
-        status.instanceName = options.instanceName.empty() ? status.descriptor.pluginId : options.instanceName;
+        status.instanceName = options.instanceName.empty() ? status.descriptor.release.pluginId : options.instanceName;
         const auto limits = ConfigureLimits(status.descriptor, options);
         const bool hasWorkflow = loaded->workflow != nullptr;
+        if (limits.maxRunning > std::numeric_limits<std::size_t>::max() - limits.maxQueued) {
+            throw std::invalid_argument("运行数与排队数之和超出实例支持范围");
+        }
         status.policy.maxLiveSessions = hasWorkflow
                                             ? options.maxLiveSessions
                                             : std::min(options.maxLiveSessions, limits.maxRunning + limits.maxQueued);
@@ -170,8 +175,9 @@ struct PluginHostApp::Impl
         }
         std::map<std::string, PluginOperationCapability> capabilities;
         for (const auto& capability : options.operationCapabilities) {
-            if (!FindPluginOperation(status.descriptor, capability.operation) || capability.maxInputBytes == 0 ||
-                capability.maxResultBytes == 0 || capability.maxInputBytes > status.descriptor.limits.maxInputBytes ||
+            if (!FindPluginOperation(status.descriptor.operations, capability.operation) ||
+                capability.maxInputBytes == 0 || capability.maxResultBytes == 0 ||
+                capability.maxInputBytes > status.descriptor.limits.maxInputBytes ||
                 capability.maxResultBytes > status.descriptor.limits.maxResultBytes ||
                 !capabilities.emplace(capability.operation, capability).second) {
                 throw std::invalid_argument("操作资源合同未知、重复或超过完整发布总额");
@@ -240,15 +246,15 @@ struct PluginHostApp::Impl
             workflow.shutdown = signal;
             auto gateway = std::make_shared<ChildCallGateway>(
                 [client = built.subtasks](
-                    execution_contract::ExecutionInvocation invocation, execution_contract::ExecutionDone done
+                    execution_contract::ChildInvocation invocation, execution_contract::ExecutionDone done
                 ) {
                     const auto deadline =
                         std::chrono::steady_clock::now() + std::chrono::milliseconds(invocation.remainingTimeoutMs);
                     const auto nodeInstanceId = invocation.expectedNodeInstanceId;
                     return client->InvokeAsync(
                         std::move(invocation), deadline,
-                        [done = std::move(done)](execution_contract::ChildOutcome outcome) {
-                            done(std::move(outcome.outcome));
+                        [done = std::move(done)](execution_contract::ExecutionOutcome outcome) {
+                            done(std::move(outcome));
                         },
                         nodeInstanceId
                     );
@@ -261,7 +267,7 @@ struct PluginHostApp::Impl
                                          ) { return gateway->MaterializeResult(std::move(outcome), parent, deadline); };
             workflowRuntime = std::make_unique<WorkflowRuntime>(
                 std::move(loaded->workflow),
-                [gateway](execution_contract::ExecutionInvocation invocation, execution_contract::ExecutionDone done) {
+                [gateway](execution_contract::ChildInvocation invocation, execution_contract::ExecutionDone done) {
                     return gateway->Invoke(std::move(invocation), std::move(done));
                 },
                 activity, std::move(workflow)
@@ -269,8 +275,8 @@ struct PluginHostApp::Impl
         }
         execution_contract::TaskExecutionAuthorizer authorize;
         if (built.subtasks) {
-            authorize = [client = built.subtasks](execution_contract::ExecutionInvocation& invocation) {
-                return client->AuthorizeExecution(invocation, invocation.expectedNodeInstanceId);
+            authorize = [client = built.subtasks](execution_contract::ExecutionAuthorization& invocation) {
+                return client->AuthorizeExecution(invocation, invocation.binding.nodeInstanceId);
             };
         }
         PluginRuntimeOptions runtimeOptions;
@@ -297,7 +303,7 @@ struct PluginHostApp::Impl
         built.server = std::make_unique<brpc::Server>();
         if (built.server->AddService(built.rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0 ||
             built.server->AddService(built.dataRpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-            error = "向插件 Server 添加 v5 执行服务失败";
+            error = "向插件 Server 添加 v6 执行服务失败";
             return false;
         }
         brpc::ServerOptions serverOptions;

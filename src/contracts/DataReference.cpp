@@ -3,19 +3,18 @@
 
 #include <tuple>
 
-#include "PluginDescriptor.h"
+#include "PayloadSchema.h"
+#include "ValueFormat.h"
 #include "infra/identity/Uuid.h"
 
 namespace dcp::data {
 bool operator==(const DataReference& left, const DataReference& right) noexcept
 {
     return std::tie(
-               left.nodeInstanceId, left.producerInstanceId, left.objectId, left.schemaId, left.schemaVersion,
-               left.encoding, left.length, left.sha256
+               left.nodeInstanceId, left.producerInstanceId, left.objectId, left.schema, left.length, left.sha256
            ) ==
            std::tie(
-               right.nodeInstanceId, right.producerInstanceId, right.objectId, right.schemaId, right.schemaVersion,
-               right.encoding, right.length, right.sha256
+               right.nodeInstanceId, right.producerInstanceId, right.objectId, right.schema, right.length, right.sha256
            );
 }
 bool operator!=(const DataReference& left, const DataReference& right) noexcept
@@ -26,10 +25,13 @@ bool operator!=(const DataReference& left, const DataReference& right) noexcept
 std::optional<std::string> ValidateReference(const DataReference& reference)
 {
     if (!IsValidUuid(reference.nodeInstanceId) || !IsValidUuid(reference.producerInstanceId) ||
-        !IsValidUuid(reference.objectId) || !IsValidPluginId(reference.schemaId) || reference.schemaVersion == 0 ||
-        (reference.encoding != execution_contract::PayloadEncoding::kJson &&
-         reference.encoding != execution_contract::PayloadEncoding::kProtobuf) ||
-        reference.length == 0 || reference.length > 1024ULL * 1024 * 1024 || !IsValidPackageDigest(reference.sha256)) {
+        !IsValidUuid(reference.objectId)) {
+        return "DataRef 的节点、生产者和对象必须为有效 UUID";
+    }
+    if (auto error = ValidatePayloadSchema(reference.schema)) {
+        return error;
+    }
+    if (reference.length == 0 || !IsCanonicalSha256(reference.sha256)) {
         return "DataRef的节点、生产者、对象、schema、长度或SHA-256非法";
     }
     return std::nullopt;

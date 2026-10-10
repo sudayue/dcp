@@ -32,10 +32,10 @@ public:
     );
     ~TaskCoordinator();
     /** @brief 查询根合同及单个实际实例预算，不预留节点或任务树。 */
-    NodeAdmission InspectRoot(const execution_contract::ExecutionInvocation& invocation) const;
+    NodeAdmission InspectRoot(const execution_contract::ExecutionCall& invocation) const;
     /** @brief 根 Job 接纳时冻结发布、操作和期限；复核结果空间已预留的输出合同。 */
     std::optional<execution_contract::ExecutionOutcome> AdmitRoot(
-        const std::string& jobId, execution_contract::ExecutionInvocation& invocation, TaskTimePoint deadline,
+        const std::string& jobId, execution_contract::ExecutionCall& invocation, TaskTimePoint deadline,
         std::optional<PayloadSchema> expectedOutput = std::nullopt
     );
     /** @brief 由 Job 的唯一终态通知封口；不表示实际执行和 RPC 已退出。 */
@@ -60,16 +60,16 @@ public:
     bool WaitDrained(std::chrono::milliseconds timeout);
     /** @brief 执行节点只确认控制已绑定的精确 taskId/合同/关联和预算，不复制业务输入。 */
     std::optional<execution_contract::ExecutionOutcome> AuthorizeExecution(
-        execution_contract::ExecutionInvocation& metadata, std::size_t inputBytes
+        execution_contract::ExecutionAuthorization& metadata
     ) const;
     /** @brief 具体实例选择后绑定根 taskId，再调用与子任务相同的执行端口。 */
     void ExecuteRoot(
-        const std::string& jobId, execution_contract::ExecutionInvocation invocation, TaskTimePoint deadline,
+        const std::string& jobId, execution_contract::ExecutionCall invocation, TaskTimePoint deadline,
         execution_contract::ExecutionDone done
     );
     /** @brief 两次核对父授权及当前节点代次，子调用绕过 HTTP 根队列，完成可内联。 */
     void InvokeChild(
-        execution_contract::ExecutionInvocation invocation, TaskTimePoint deadline, execution_contract::ChildDone done
+        execution_contract::ChildInvocation invocation, TaskTimePoint deadline, execution_contract::ExecutionDone done
     );
     void Close();
 

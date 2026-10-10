@@ -3,12 +3,15 @@
 
 #include <algorithm>
 #include <exception>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <utility>
 
+#include "DataExecutionFailure.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
+#include "plugins/framework/PluginDefinition.h"
 
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionSuccess;
@@ -43,7 +46,7 @@ struct PluginRuntime::Request
         , done(std::move(completion))
     {
     }
-    void Complete(ExecutionOutcome outcome)
+    void Complete(ExecutorOutcome candidate)
     {
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -52,15 +55,31 @@ struct PluginRuntime::Request
             }
             completed = true;
         }
+        auto outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "尚未建立正式执行结果");
         try {
-            const auto* success = std::get_if<ExecutionSuccess>(&outcome.value);
-            if (success && !success->result.IsInline()) {
-                outcome = ExecutionOutcome::Failed(
-                    ExecutionCode::kInternal, "执行器必须交付拥有的业务字节，数据引用由运行时发布"
-                );
+            if (const auto* failure = std::get_if<execution_contract::ExecutionFailure>(&candidate.value)) {
+                if (failure->code == ExecutionCode::kSucceeded) {
+                    outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "执行器失败分支使用成功状态码");
+                } else {
+                    outcome = {*failure, std::move(candidate.message)};
+                }
             } else {
-                outcome =
-                    execution_contract::PrepareExecutionResult(std::move(outcome), selected, outputSchema, instanceId);
+                auto& result = std::get<ExecutorSuccess>(candidate.value).result;
+                if (!result.schema.id.empty() && result.schema != outputSchema) {
+                    outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "执行器输出 schema 与冻结合同不一致");
+                } else if (!IsValidUuid(instanceId)) {
+                    outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "执行结果缺少本进程实际身份");
+                } else {
+                    execution_contract::ExecutionReceipt receipt{
+                        {selected.release.pluginId, selected.release.version, selected.release.packageDigest},
+                        selected.operation,
+                        instanceId
+                    };
+                    outcome = ExecutionOutcome::Succeeded(
+                        execution_contract::ExecutionPayload(outputSchema, std::move(result.bytes)),
+                        std::move(candidate.message), std::move(receipt)
+                    );
+                }
             }
             if (outcome.IsSucceeded()) {
                 const auto resultBytes = std::get<ExecutionSuccess>(outcome.value).result.ByteSize();
@@ -71,7 +90,8 @@ struct PluginRuntime::Request
                     const auto receipt = std::get<ExecutionSuccess>(outcome.value).receipt;
                     auto payload = std::move(outcome).TakeResult();
                     if (auto failure = dataStore->Externalize(
-                            payload, nodeInstanceId, deadline, executionLease, data::DataOrigin{rootTaskId, *taskId}
+                            payload, nodeInstanceId, deadline, executionLease, data::DataOrigin{rootTaskId, *taskId},
+                            data::DataPublishMode::kDelegateConsumption
                         )) {
                         outcome = ExecutionOutcome::Failed(
                             ExecutionCode::kUnavailable, "输出数据发布失败：" + failure->message
@@ -120,7 +140,7 @@ struct PluginRuntime::Request
     }
     void Reject(ExecutionCode code, std::string message)
     {
-        auto outcome = ExecutionOutcome::Rejected(code, std::move(message));
+        auto outcome = ExecutorOutcome::Rejected(code, std::move(message));
         if (executionLease) {
             executionLease->Returned();
         }
@@ -134,22 +154,27 @@ PluginRuntime::PluginRuntime(
     : m_compute(std::move(compute))
     , m_workflow(std::move(workflow))
     , m_options(std::move(options))
-    , m_advertisement(MakePluginAdvertisement(m_options.descriptor, m_options.policy))
+    , m_advertisement{m_options.descriptor, m_options.policy.enabledOperations, m_options.policy.maxLiveSessions}
 {
     ValidateMechanisms();
 }
 
 PluginRuntime::PluginRuntime(
-    std::unique_ptr<PluginExecutor> executor, ComputeRuntimeOptions options, PluginDescriptor descriptor,
-    std::string instanceName
+    std::unique_ptr<PluginExecutor> executor, ComputeRuntimeOptions options, PluginDefinition descriptor,
+    std::string instanceName, execution_contract::TaskExecutionAuthorizer authorize
 )
 {
     m_options.descriptor = std::move(descriptor);
     m_options.instanceId = options.instanceId;
     m_options.instanceName = std::move(instanceName);
-    m_options.policy = {
-        MakePluginAdvertisement(m_options.descriptor).enabledOperations, options.maxRunning + options.maxQueued
-    };
+    m_options.authorize = std::move(authorize);
+    if (options.maxRunning > std::numeric_limits<std::size_t>::max() - options.maxQueued) {
+        throw std::invalid_argument("实例运行与排队会话容量相加越界");
+    }
+    m_options.policy.maxLiveSessions = options.maxRunning + options.maxQueued;
+    for (const auto& operation : m_options.descriptor.operations) {
+        m_options.policy.enabledOperations.push_back({operation.name, options.maxPayloadBytes, options.maxResultBytes});
+    }
     m_options.admission = options.admission ? options.admission
                                             : std::make_shared<RuntimeAdmission>(
                                                   m_options.policy.maxLiveSessions,
@@ -161,7 +186,7 @@ PluginRuntime::PluginRuntime(
     options.admission = m_options.admission;
     options.activity = m_options.activity;
     m_compute = std::make_unique<ComputeRuntime>(std::move(executor), std::move(options));
-    m_advertisement = MakePluginAdvertisement(m_options.descriptor, m_options.policy);
+    m_advertisement = {m_options.descriptor, m_options.policy.enabledOperations, m_options.policy.maxLiveSessions};
     ValidateMechanisms();
 }
 
@@ -169,7 +194,7 @@ PluginRuntime::~PluginRuntime() = default;
 
 void PluginRuntime::ValidateMechanisms() const
 {
-    if (const auto error = ValidatePluginAdvertisement(m_advertisement)) {
+    if (const auto error = m_advertisement.Validate()) {
         throw std::invalid_argument(*error);
     }
     if (!IsValidUuid(m_options.instanceId) || m_options.instanceName.empty() || m_options.instanceName.size() > 128 ||
@@ -178,7 +203,7 @@ void PluginRuntime::ValidateMechanisms() const
         throw std::invalid_argument("插件实例身份、账本或停止信号非法");
     }
     for (const auto& capability : m_advertisement.enabledOperations) {
-        const auto* operation = FindPluginOperation(m_advertisement.definition, capability.operation);
+        const auto* operation = FindPluginOperation(m_advertisement.definition.operations, capability.operation);
         if ((operation->kind == PluginOperationKind::kCompute && !m_compute) ||
             (operation->kind == PluginOperationKind::kWorkflow && !m_workflow)) {
             throw std::invalid_argument("已启用操作缺少对应执行器");
@@ -205,7 +230,7 @@ void PluginRuntime::ValidateMechanisms() const
 }
 
 void PluginRuntime::Execute(
-    std::string expectedInstanceId, execution_contract::ExecutionInvocation invocation, data::DataTimePoint deadline,
+    std::string expectedInstanceId, execution_contract::BoundExecution invocation, data::DataTimePoint deadline,
     execution_contract::ExecutionDone done
 )
 {
@@ -220,30 +245,30 @@ void PluginRuntime::Execute(
             return;
         }
         const auto& target = invocation.target;
-        if (target.pluginId != m_advertisement.definition.pluginId ||
-            target.version != m_advertisement.definition.version ||
-            target.packageDigest != m_advertisement.definition.packageDigest) {
+        if (target.pluginId != m_advertisement.definition.release.pluginId ||
+            target.version != m_advertisement.definition.release.version ||
+            target.packageDigest != m_advertisement.definition.release.packageDigest) {
             request->Reject(ExecutionCode::kNotFound, "固定实现或发布与当前插件不一致");
             return;
         }
         request->selected = execution_contract::MakePluginSelection(invocation);
         const auto& selected = request->selected;
         request->instanceId = m_options.instanceId;
-        const auto* operation = FindPluginOperation(m_advertisement.definition, selected.operation);
+        const auto* operation = FindPluginOperation(m_advertisement.definition.operations, selected.operation);
         if (!operation || operation->input != selected.input) {
             request->Reject(ExecutionCode::kInvalidArgument, "操作或输入 schema 与登记合同不一致");
             return;
         }
-        if (!MatchesPluginAdvertisement(
-                m_advertisement, selected, invocation.request.input.ByteSize(), invocation.maxResultBytes
+        if (!m_advertisement.AllowsOperation(
+                selected.operation, invocation.request.input.ByteSize(), invocation.maxResultBytes
             )) {
             request->Reject(ExecutionCode::kUnavailable, "操作未启用或超过本实例实际字节预算");
             return;
         }
         request->outputSchema = operation->output;
-        request->taskId = invocation.request.taskId;
-        request->rootTaskId = invocation.request.rootTaskId;
-        request->nodeInstanceId = invocation.expectedNodeInstanceId;
+        request->taskId = invocation.binding.taskId;
+        request->rootTaskId = invocation.binding.rootTaskId;
+        request->nodeInstanceId = invocation.binding.nodeInstanceId;
         const auto& taskId = request->taskId;
         if ((operation->kind == PluginOperationKind::kWorkflow ||
              operation->visibility == PluginOperationVisibility::kInternal) &&
@@ -251,7 +276,7 @@ void PluginRuntime::Execute(
             request->Reject(ExecutionCode::kInvalidArgument, "Workflow 和内部操作缺少控制授权 taskId");
             return;
         }
-        if (taskId && (invocation.expectedPluginInstanceId != m_options.instanceId)) {
+        if (taskId && (invocation.binding.pluginInstanceId != m_options.instanceId)) {
             request->Reject(ExecutionCode::kInstanceMismatch, "插件执行 taskId 的身份或类别不符");
             return;
         }
@@ -261,13 +286,22 @@ void PluginRuntime::Execute(
                 return;
             }
             const auto authorizationStarted = Clock::now();
-            if (auto failure = m_options.authorize(invocation)) {
+            execution_contract::ExecutionAuthorization authorization{
+                selected,
+                invocation.binding,
+                invocation.request.requestId,
+                invocation.remainingTimeoutMs,
+                invocation.maxResultBytes,
+                invocation.request.input.ByteSize(),
+                {}
+            };
+            if (auto failure = m_options.authorize(authorization)) {
                 request->Reject(failure->Code(), failure->message);
                 return;
             }
             // 确认端口可缩短父绑定预算；不能恢复为调用者最初提交的较长期限。
             deadline =
-                std::min(deadline, authorizationStarted + std::chrono::milliseconds(invocation.remainingTimeoutMs));
+                std::min(deadline, authorizationStarted + std::chrono::milliseconds(authorization.remainingTimeoutMs));
             request->deadline = deadline;
             request->executionLease =
                 m_options.executions->Admit(*taskId, request->rootTaskId, request->nodeInstanceId);
@@ -284,6 +318,7 @@ void PluginRuntime::Execute(
         PluginExecutionBudget budget;
         budget.deadline = deadline;
         budget.maxResultBytes = invocation.maxResultBytes;
+        budget.binding = invocation.binding;
         budget.executionLease = request->executionLease;
         budget.preparedInputLease = request->inputLease;
         budget.stopRequested = [lease = request->executionLease, shutdown = m_options.shutdown] {
@@ -298,22 +333,27 @@ void PluginRuntime::Execute(
                 *invocation.request.input.Reference(), request->nodeInstanceId, deadline, budget.stopRequested
             );
             if (auto* failure = std::get_if<data::DataFailure>(&acquired)) {
-                request->Reject(ExecutionCode::kExecutionFailed, "输入数据获取失败：" + failure->message);
+                request->Reject(ClassifyDataFailure(failure->code), "输入数据获取失败：" + failure->message);
                 return;
             }
-            auto bytes = std::get<data::DataReadLease>(acquired).ReadAll();
+            auto& dataLease = std::get<data::DataReadLease>(acquired);
+            auto bytes = dataLease.ReadAll();
             if (auto* failure = std::get_if<data::DataFailure>(&bytes)) {
-                request->Reject(ExecutionCode::kExecutionFailed, "输入数据校验失败：" + failure->message);
+                request->Reject(ClassifyDataFailure(failure->code), "输入数据校验失败：" + failure->message);
                 return;
             }
+            auto consumption = invocation.request.input.TakeConsumption();
             invocation.request.input.Materialize(std::get<std::string>(std::move(bytes)));
+            if (consumption && dataLease.ConfirmConsumption(std::move(*consumption))) {
+                WARNLOG("输入拥有字节后的消费确认失败，由发布期限回收兜底");
+            }
         }
         if (Clock::now() >= deadline || budget.stopRequested()) {
             const auto code = Clock::now() >= deadline ? ExecutionCode::kTimeout : ExecutionCode::kCancelled;
             request->Reject(code, "输入准备期间已请求结束");
             return;
         }
-        auto completion = [request](ExecutionOutcome result) { request->Complete(std::move(result)); };
+        auto completion = [request](ExecutorOutcome result) { request->Complete(std::move(result)); };
         if (operation->kind == PluginOperationKind::kWorkflow) {
             m_workflow->CalculateAsync(std::move(invocation.request), std::move(budget), std::move(completion));
         } else {
@@ -345,7 +385,7 @@ std::optional<execution_contract::ExecutionState> PluginRuntime::Find(const std:
 {
     return m_options.executions->Find(taskId);
 }
-const PluginAdvertisement& PluginRuntime::Advertisement() const noexcept
+const PluginHostAdvertisement& PluginRuntime::Advertisement() const noexcept
 {
     return m_advertisement;
 }

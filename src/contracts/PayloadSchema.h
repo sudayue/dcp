@@ -3,6 +3,7 @@
 #define DCP_CONTRACTS_PAYLOAD_SCHEMA_H
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 #include "PayloadEncoding.h"
@@ -17,5 +18,7 @@ struct PayloadSchema
 };
 bool operator==(const PayloadSchema& left, const PayloadSchema& right) noexcept;
 bool operator!=(const PayloadSchema& left, const PayloadSchema& right) noexcept;
+/** @brief 校验完整数据合同；候选结果暂缺 schema 时由执行器提交边界补齐后再校验。 */
+std::optional<std::string> ValidatePayloadSchema(const PayloadSchema& schema);
 }  // namespace dcp
 #endif

@@ -147,7 +147,7 @@ struct PlatformApp::Impl
             current.pluginService = std::make_unique<PluginService>(
                 service, *current.plugins,
                 [components](
-                    node_execution::PluginTarget target, execution_contract::ExecutionInvocation invocation,
+                    node_execution::PluginTarget target, execution_contract::BoundExecution invocation,
                     node_execution::TimePoint deadline, execution_contract::ExecutionDone done
                 ) {
                     components->pluginClient->ExecuteAsync(
@@ -209,13 +209,13 @@ struct PlatformApp::Impl
             TaskExecutionPort execution;
             const auto endpoint = options.rpcEndpoint;
             execution.execute = [components, endpoint](
-                                    NodeDispatchTarget target, execution_contract::ExecutionInvocation invocation,
+                                    NodeDispatchTarget target, execution_contract::BoundExecution invocation,
                                     JobTimePoint deadline, execution_contract::ExecutionDone done
                                 ) {
                 if (components->tasks && target.endpoint == endpoint &&
                     target.nodeInstanceId == components->instanceId) {
                     ++components->localDispatches;
-                    invocation.expectedPluginInstanceId = target.pluginInstanceId;
+                    invocation.binding.pluginInstanceId = target.pluginInstanceId;
                     components->tasks->ExecuteAsync(std::move(invocation), deadline, std::move(done));
                 } else {
                     components->nodeClient->ExecuteAsync(
@@ -294,15 +294,15 @@ struct PlatformApp::Impl
             if (current.coordinator) {
                 auto* coordinator = current.coordinator.get();
                 controlIdentity = [instanceId = current.instanceId] { return instanceId; };
-                authorize = [coordinator](execution_contract::ExecutionInvocation& invocation) {
-                    return coordinator->AuthorizeExecution(invocation, invocation.request.input.ByteSize());
+                authorize = [coordinator](execution_contract::ExecutionAuthorization& invocation) {
+                    return coordinator->AuthorizeExecution(invocation);
                 };
                 report = [coordinator](const execution_contract::ExecutionState& state, const std::string&) {
                     return coordinator->ReportExecutionState(state);
                 };
                 invoke = [coordinator](
-                             execution_contract::ExecutionInvocation invocation, TaskTimePoint deadline,
-                             execution_contract::ChildDone done
+                             execution_contract::ChildInvocation invocation, TaskTimePoint deadline,
+                             execution_contract::ExecutionDone done
                          ) { coordinator->InvokeChild(std::move(invocation), deadline, std::move(done)); };
                 cancelChild = [coordinator](const std::string& taskId, const std::string& requestId) {
                     return coordinator->CancelChild(taskId, requestId);
@@ -311,22 +311,22 @@ struct PlatformApp::Impl
                 auto* session = current.nodeSession.get();
                 auto* proxy = current.childProxy.get();
                 controlIdentity = [session] { return session->ControlInstanceId(); };
-                authorize = [proxy](execution_contract::ExecutionInvocation& invocation) {
-                    return proxy->AuthorizeExecution(invocation, invocation.expectedControlInstanceId);
+                authorize = [proxy](execution_contract::ExecutionAuthorization& invocation) {
+                    return proxy->AuthorizeExecution(invocation, invocation.binding.controlInstanceId);
                 };
                 report = [proxy](const execution_contract::ExecutionState& state, const std::string& controlId) {
                     return proxy->Report(state, controlId);
                 };
                 invoke = [proxy](
-                             execution_contract::ExecutionInvocation invocation, TaskTimePoint deadline,
-                             execution_contract::ChildDone done
+                             execution_contract::ChildInvocation invocation, TaskTimePoint deadline,
+                             execution_contract::ExecutionDone done
                          ) {
                     const auto controlId = invocation.expectedControlInstanceId;
                     proxy->InvokeAsync(std::move(invocation), deadline, std::move(done), controlId);
                 };
                 cancelChild = [proxy,
                                tasks = current.tasks.get()](const std::string& taskId, const std::string& requestId) {
-                    execution_contract::ExecutionInvocation caller;
+                    execution_contract::ChildInvocation caller;
                     caller.callerTaskId = taskId;
                     if (tasks->PrepareChild(caller)) {
                         return false;
@@ -363,12 +363,16 @@ struct PlatformApp::Impl
             };
         } else {
             resolve = [session = current.nodeSession.get(),
-                       control = options.controlEndpoint](const data::DataReference& reference) {
-                std::string error;
-                return data::DataClient::ResolveProducer(
+                       control = options.controlEndpoint](const data::DataReference& reference
+                      ) -> std::optional<std::string> {
+                auto resolved = data::DataClient::ResolveProducer(
                     control, session->ControlInstanceId(), reference,
-                    std::chrono::steady_clock::now() + std::chrono::milliseconds(500), error
+                    std::chrono::steady_clock::now() + std::chrono::milliseconds(500)
                 );
+                if (auto* endpoint = std::get_if<std::string>(&resolved)) {
+                    return std::move(*endpoint);
+                }
+                return std::nullopt;
             };
         }
         current.dataResolver =

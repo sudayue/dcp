@@ -5,7 +5,9 @@ contracts 的 DataReference 只表达节点/生产者 UUID、对象 UUID、schem
 schema 只由当前分支维护；发布仅接受非空 inline，误传引用返回明确失败。
 
 BlobStore 提供目录独占、容量/水位预留、同步流式写入、校验、原子发布和读取租约。
+发布直接返回真实长度与 SHA-256，不借下载/读取额度获取元数据。
 JobResultStore 是平台最终结果语义的别名，JobRegistry 单独管理 TTL 与最终状态。
+Publish 返回只读引用；消费权只通过 Externalize 的显式委托随载荷移交。
 ProducerDataStore 提供临时发布权、Ready 描述、获取租约和准确任务绑定/根来源撤销。
 写入后的完整引用与 Ready 在 Store 锁内一次提交，Ready 后描述不再修改。
 访问在取得锁后直接核对目标期限，获取底层文件租约后复核发布期限与请求期限；读取租约可晚于发布期限。
@@ -21,7 +23,13 @@ DataRef 不提供端点；解析只返回平台已验证登记的固定端点，
 
 DataReadLease 属于数据读取能力，持有读取端口及其实际租约；有界读取和 ReadAll 的完整长度/SHA-256
 规则只在数据运行时维护。DataClient 返回这一拥有型合同，RPC Channel、Release 和传输许可归还
-仍由其捕获的 ReadSession 管理，最后一次读取使用退出后才释放。Job 通过纯读取端口流式发布，
+仍由其捕获的 ReadSession 管理，最后一次读取使用退出后才释放。
+ReleaseLease 仅归还读取租约；ConsumePublication 必须携带显式委托的随机消费凭证。
+发布者核对引用和凭证后撤销发布权，已经借出的读取租约仍保持可用；不存在的对象确认幂等。
+DataReadLease::ConfirmConsumption 是独立动作，普通 Read/ReadAll 和析构不确认消费。
+算法输入在完整校验后、工作流子结果在拥有数据后、Job 在最终文件原子发布后确认。
+确认失败记录指标并由 TTL 回收兜底，不改写已成立的业务成功。
+DataFailure/DataCode 表达存储与通信错误，映射到执行错误由业务边界承担。Job 通过纯读取端口流式发布，
 无需依赖数据 RPC。存储、服务端和客户端各自提供独立快照，Platform 装配层形成运维聚合，
 插件 Probe 直接消费自身通信指标；指标不代替实际排空。
 

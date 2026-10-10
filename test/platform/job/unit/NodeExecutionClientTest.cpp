@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 
 #include "job/NodeExecutionClient.h"
+#include "support/InvocationTestSupport.h"
 #include "support/WorkerTaskTestServer.h"
 
 namespace dcp {
@@ -75,10 +76,10 @@ TEST_F(NodeExecutionClientTest, EvictionPreservesBorrowedChannelAndLateFailureCa
     ASSERT_NE(old, replacement);
     NodeExecutionClientTestPeer::Evict(client, Target(), old);
     EXPECT_EQ(replacement, NodeExecutionClientTestPeer::Acquire(client, Target()));
-    node::v5::NodeExecutionService_Stub stub(old->channel.get());
-    execution::v5::ExecuteRequest request;
-    protocol::v5::WriteInvocation(test::TestInvocation(), m_server.instanceId, &request);
-    execution::v5::ExecuteResponse response;
+    node::v6::NodeExecutionService_Stub stub(old->channel.get());
+    execution::v6::ExecuteRequest request;
+    protocol::v6::WriteInvocation(test::TestInvocation(), m_server.instanceId, &request);
+    execution::v6::ExecuteResponse response;
     brpc::Controller controller;
     controller.set_max_retry(0);
     stub.Execute(&controller, &request, &response, nullptr);
@@ -94,7 +95,7 @@ TEST_F(NodeExecutionClientTest, BinaryInputAndStructuredAlgorithmFailureRemainSe
     const auto success = Start(client, bytes).get();
     EXPECT_TRUE(success.IsSucceeded());
     EXPECT_EQ(std::get<ExecutionSuccess>(success.value).result.InlineData(), bytes);
-    EXPECT_EQ(std::get<ExecutionSuccess>(success.value).result.SchemaId(), "echo.output");
+    EXPECT_EQ(std::get<ExecutionSuccess>(success.value).result.Schema().id, "echo.output");
     m_server.code = ExecutionCode::kExecutionFailed;
     m_server.diagnostics = "原算法诊断";
     m_server.externalCode = 17;
@@ -201,19 +202,21 @@ TEST_F(NodeExecutionClientTest, InvalidTargetAndExpiredDeadlineAreRejectedBefore
     NodeExecutionClient client;
     auto invocation = test::TestInvocation();
     auto target = Target();
-    target.descriptor.packageDigest.assign(64, 'b');
+    target.descriptor.release.packageDigest.assign(64, 'b');
     std::promise<ExecutionOutcome> result;
-    client.ExecuteAsync(target, invocation, std::chrono::steady_clock::now() + 1s, [&](ExecutionOutcome outcome) {
-        result.set_value(std::move(outcome));
-    });
+    client.ExecuteAsync(
+        target, dcp::test::CloneInvocation(invocation), std::chrono::steady_clock::now() + 1s,
+        [&](ExecutionOutcome outcome) { result.set_value(std::move(outcome)); }
+    );
     const auto refused = result.get_future().get();
     EXPECT_EQ(refused.Code(), ExecutionCode::kNotFound);
     EXPECT_TRUE(refused.WasNotStarted());
     EXPECT_EQ(m_server.calls.load(), 0);
     std::promise<ExecutionOutcome> expired;
-    client.ExecuteAsync(Target(), invocation, std::chrono::steady_clock::now() - 1ms, [&](ExecutionOutcome outcome) {
-        expired.set_value(std::move(outcome));
-    });
+    client.ExecuteAsync(
+        Target(), dcp::test::CloneInvocation(invocation), std::chrono::steady_clock::now() - 1ms,
+        [&](ExecutionOutcome outcome) { expired.set_value(std::move(outcome)); }
+    );
     const auto timeout = expired.get_future().get();
     EXPECT_EQ(timeout.Code(), ExecutionCode::kTimeout);
     EXPECT_TRUE(timeout.WasNotStarted());

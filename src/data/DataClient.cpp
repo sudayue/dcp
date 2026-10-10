@@ -11,11 +11,12 @@
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 
-#include "data_v5.pb.h"
+#include "DataRpcCodec.h"
+#include "data_v6.pb.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "infra/net/Endpoint.h"
-#include "transport/ExecutionV5Codec.h"
+#include "transport/ExecutionV6Codec.h"
 
 namespace dcp::data {
 namespace {
@@ -39,11 +40,11 @@ std::shared_ptr<brpc::Channel> Channel(const std::string& endpoint)
     }
     return channel;
 }
-void WriteObject(const DataReference& reference, v5::DataObjectRequest* request)
+void WriteObject(const DataReference& reference, v6::DataObjectRequest* request)
 {
-    request->set_protocol_version(5);
+    request->set_protocol_version(6);
     request->set_expected_instance_id(reference.producerInstanceId);
-    protocol::v5::WriteDataReference(reference, request->mutable_reference());
+    protocol::v6::WriteDataReference(reference, request->mutable_reference());
 }
 }  // namespace
 struct DataClient::State
@@ -80,75 +81,115 @@ struct DataClient::ReadSession
             return;
         }
         try {
-            v5::DataReleaseRequest request;
+            v6::DataReleaseRequest request;
             WriteObject(reference, request.mutable_object());
             request.set_lease_id(leaseId);
-            request.set_release_source(true);
-            v5::DataReleaseResponse response;
+            v6::DataReleaseResponse response;
             brpc::Controller controller;
             controller.set_timeout_ms(200);
             controller.set_max_retry(0);
-            v5::DataProducerService_Stub stub(channel.get());
-            stub.Release(&controller, &request, &response, nullptr);
+            v6::DataProducerService_Stub stub(channel.get());
+            stub.ReleaseLease(&controller, &request, &response, nullptr);
         } catch (...) {
             WARNLOG("数据释放RPC异常，来源租约保留到生产者期限清理");
         }
     }
-    bool Read(std::size_t offset, char* buffer, std::size_t length, std::size_t& read, std::string& error) const;
-    bool Stopped() const
+    std::optional<DataFailure> Read(std::size_t offset, char* buffer, std::size_t length, std::size_t& read) const;
+    std::optional<DataFailure> Consume(DataConsumption consumption) const;
+    std::optional<DataFailure> StopFailure() const
     {
         {
             std::lock_guard<std::mutex> lock(permit.state->mutex);
             if (permit.state->snapshot.closed) {
-                return true;
+                return DataFailure{DataCode::kClosed, "数据客户端已关闭"};
             }
         }
-        return (stopRequested && stopRequested()) || DataTimePoint::clock::now() >= deadline;
+        if (stopRequested && stopRequested()) {
+            return DataFailure{DataCode::kCancelled, "数据传输已取消"};
+        }
+        if (DataTimePoint::clock::now() >= deadline) {
+            return DataFailure{DataCode::kTimeout, "数据传输期限已到"};
+        }
+        return std::nullopt;
     }
 };
-bool DataClient::ReadSession::Read(
-    std::size_t offset, char* buffer, std::size_t length, std::size_t& read, std::string& error
+std::optional<DataFailure> DataClient::ReadSession::Read(
+    std::size_t offset, char* buffer, std::size_t length, std::size_t& read
 ) const
 {
     try {
-        if (Stopped()) {
-            error = "数据传输已取消或期限已到";
-            return false;
+        if (auto failure = StopFailure()) {
+            return failure;
         }
-        v5::DataChunkRequest request;
+        v6::DataChunkRequest request;
         WriteObject(reference, request.mutable_object());
         request.set_lease_id(leaseId);
         request.set_offset(offset);
         request.set_length(static_cast<std::uint32_t>(length));
-        v5::DataChunkResponse response;
+        v6::DataChunkResponse response;
         brpc::Controller controller;
         const auto timeout = Timeout(deadline);
         if (timeout == 0) {
-            error = "数据分块发起前剩余期限不足";
-            return false;
+            return DataFailure{DataCode::kTimeout, "数据分块发起前剩余期限不足"};
         }
         controller.set_timeout_ms(timeout);
         controller.set_max_retry(0);
-        v5::DataProducerService_Stub stub(channel.get());
+        v6::DataProducerService_Stub stub(channel.get());
         stub.Read(&controller, &request, &response, nullptr);
-        if (controller.Failed() || response.protocol_version() != 5 || !response.succeeded() ||
-            response.data().size() != length || Stopped()) {
-            error = controller.Failed() ? "数据生产者读取RPC失败：" + controller.ErrorText()
-                                        : "数据分块失败、长度失配或取消：" + response.message();
-            return false;
+        if (auto failure = StopFailure()) {
+            return failure;
+        }
+        if (controller.Failed()) {
+            return DataFailure{DataCode::kTransportFailure, "数据生产者读取 RPC 失败：" + controller.ErrorText()};
+        }
+        if (response.protocol_version() != 6) {
+            return DataFailure{DataCode::kTransportFailure, "数据分块响应协议版本失配"};
+        }
+        if (response.has_error()) {
+            return ReadFailure(response.error());
+        }
+        if (!response.succeeded() || response.data().size() != length) {
+            return DataFailure{DataCode::kIntegrityFailure, "数据分块长度失配"};
         }
         std::memcpy(buffer, response.data().data(), length);
         read = length;
         std::lock_guard<std::mutex> lock(permit.state->mutex);
         permit.state->snapshot.bytesRead += length;
-        return true;
+        return std::nullopt;
     } catch (const std::exception& exception) {
-        error = "数据读取异常：" + std::string(exception.what());
-        return false;
+        return DataFailure{DataCode::kTransportFailure, "数据读取异常：" + std::string(exception.what())};
     } catch (...) {
-        error = "数据读取发生未知异常";
-        return false;
+        return DataFailure{DataCode::kTransportFailure, "数据读取发生未知异常"};
     }
+}
+std::optional<DataFailure> DataClient::ReadSession::Consume(DataConsumption consumption) const
+{
+    // 同一 ReadSession 的许可覆盖确认 RPC 及其返回尾部；清理不重试、不重放执行。
+    v6::DataConsumeRequest request;
+    WriteObject(consumption.reference, request.mutable_object());
+    request.set_consumption_token(std::move(consumption.token));
+    v6::DataConsumeResponse response;
+    brpc::Controller controller;
+    controller.set_timeout_ms(200);
+    controller.set_max_retry(0);
+    v6::DataProducerService_Stub stub(channel.get());
+    stub.ConsumePublication(&controller, &request, &response, nullptr);
+    std::optional<DataFailure> failure;
+    if (controller.Failed()) {
+        failure = DataFailure{DataCode::kTransportFailure, "数据消费确认 RPC 失败"};
+    } else if (response.protocol_version() != 6) {
+        failure = DataFailure{DataCode::kTransportFailure, "数据消费确认协议版本失配"};
+    } else if (response.has_error()) {
+        failure = ReadFailure(response.error());
+    } else if (response.disposition() != v6::DataConsumeResponse::CONSUMED &&
+               response.disposition() != v6::DataConsumeResponse::ALREADY_ABSENT) {
+        failure = DataFailure{DataCode::kTransportFailure, "数据消费确认结果未知"};
+    }
+    if (failure) {
+        std::lock_guard<std::mutex> lock(permit.state->mutex);
+        ++permit.state->snapshot.consumptionFailures;
+    }
+    return failure;
 }
 DataClient::DataClient(std::string resolverEndpoint, std::size_t maxTransfers)
     : m_state(std::make_shared<State>())
@@ -164,29 +205,36 @@ DataClient::~DataClient()
 {
     Close();
 }
-std::optional<std::string> DataClient::ResolveProducer(
+std::variant<std::string, DataFailure> DataClient::ResolveProducer(
     const std::string& resolverEndpoint, const std::string& resolverInstanceId, const DataReference& reference,
-    DataTimePoint deadline, std::string& error
+    DataTimePoint deadline
 )
 {
     if (ValidateReference(reference) || !IsValidUuid(resolverInstanceId) || Timeout(deadline) == 0) {
-        error = "数据引用、登记代次或剩余期限非法";
-        return std::nullopt;
+        return DataFailure{DataCode::kInvalidArgument, "数据引用、登记代次或剩余期限非法"};
     }
     auto channel = Channel(resolverEndpoint);
-    v5::DataResolveRequest request;
-    request.set_protocol_version(5);
+    v6::DataResolveRequest request;
+    request.set_protocol_version(6);
     request.set_expected_instance_id(resolverInstanceId);
-    protocol::v5::WriteDataReference(reference, request.mutable_reference());
-    v5::DataResolveResponse response;
+    protocol::v6::WriteDataReference(reference, request.mutable_reference());
+    v6::DataResolveResponse response;
     brpc::Controller controller;
     controller.set_timeout_ms(Timeout(deadline));
     controller.set_max_retry(0);
-    v5::DataResolverService_Stub stub(channel.get());
+    v6::DataResolverService_Stub stub(channel.get());
     stub.Resolve(&controller, &request, &response, nullptr);
-    if (controller.Failed() || response.protocol_version() != 5 || !response.resolved()) {
-        error = controller.Failed() ? "数据登记解析RPC失败：" + controller.ErrorText() : response.message();
-        return std::nullopt;
+    if (controller.Failed()) {
+        return DataFailure{DataCode::kTransportFailure, "数据登记解析 RPC 失败：" + controller.ErrorText()};
+    }
+    if (response.protocol_version() != 6) {
+        return DataFailure{DataCode::kInstanceMismatch, "数据登记解析协议版本失配"};
+    }
+    if (response.has_error()) {
+        return ReadFailure(response.error());
+    }
+    if (!response.resolved()) {
+        return DataFailure{DataCode::kNotFound, response.message()};
     }
     net::RequireFixed("已登记生产者", response.endpoint());
     return response.endpoint();
@@ -196,60 +244,77 @@ DataReadResult DataClient::Acquire(
     std::function<bool()> stopRequested
 )
 {
-    auto lease = std::make_shared<ReadSession>();
+    if (ValidateReference(reference) || !IsValidUuid(resolverInstanceId)) {
+        return DataFailure{DataCode::kInvalidArgument, "数据引用或登记身份非法"};
+    }
+    auto session = std::make_shared<ReadSession>();
     {
         std::lock_guard<std::mutex> lock(m_state->mutex);
-        if (m_state->snapshot.closed || m_state->snapshot.activeTransfers >= m_state->maxTransfers) {
-            return DataFailure{"数据客户端已关闭或并发传输容量已满"};
+        if (m_state->snapshot.closed) {
+            return DataFailure{DataCode::kClosed, "数据客户端已关闭"};
+        }
+        if (m_state->snapshot.activeTransfers >= m_state->maxTransfers) {
+            return DataFailure{DataCode::kCapacity, "数据客户端并发读取租约容量已满"};
         }
         ++m_state->snapshot.activeTransfers;
-        lease->permit.state = m_state;
+        session->permit.state = m_state;
     }
-    lease->reference = reference;
-    lease->deadline = deadline;
-    lease->stopRequested = std::move(stopRequested);
+    session->reference = reference;
+    session->deadline = deadline;
+    session->stopRequested = std::move(stopRequested);
     try {
-        if (lease->Stopped()) {
-            return DataFailure{"获取数据前已经取消或期限已到"};
+        if (auto failure = session->StopFailure()) {
+            return std::move(*failure);
         }
-        std::string error;
-        const auto endpoint =
-            ResolveProducer(m_state->resolverEndpoint, resolverInstanceId, reference, deadline, error);
-        if (!endpoint) {
-            return DataFailure{std::move(error)};
+        auto resolved = ResolveProducer(m_state->resolverEndpoint, resolverInstanceId, reference, deadline);
+        if (auto* failure = std::get_if<DataFailure>(&resolved)) {
+            return std::move(*failure);
         }
-        lease->channel = Channel(*endpoint);
-        v5::DataAcquireRequest request;
+        session->channel = Channel(std::get<std::string>(resolved));
+        v6::DataAcquireRequest request;
         WriteObject(reference, request.mutable_object());
         const auto remaining =
             std::chrono::duration_cast<std::chrono::milliseconds>(deadline - DataTimePoint::clock::now());
-        if (remaining.count() <= 0 || lease->Stopped()) {
-            return DataFailure{"数据登记解析后期限已到或已取消"};
+        if (auto failure = session->StopFailure()) {
+            return std::move(*failure);
+        }
+        if (remaining.count() <= 0) {
+            return DataFailure{DataCode::kTimeout, "数据登记解析后剩余期限不足"};
         }
         request.set_remaining_timeout_ms(static_cast<std::uint64_t>(remaining.count()));
-        v5::DataAcquireResponse response;
+        v6::DataAcquireResponse response;
         brpc::Controller controller;
         controller.set_timeout_ms(Timeout(deadline));
         controller.set_max_retry(0);
-        v5::DataProducerService_Stub stub(lease->channel.get());
+        v6::DataProducerService_Stub stub(session->channel.get());
         stub.Acquire(&controller, &request, &response, nullptr);
-        if (controller.Failed() || response.protocol_version() != 5 || !response.acquired() ||
-            !IsValidUuid(response.lease_id())) {
-            return DataFailure{controller.Failed() ? "数据获取RPC失败：" + controller.ErrorText() : response.message()};
+        if (controller.Failed()) {
+            return DataFailure{DataCode::kTransportFailure, "数据获取 RPC 失败：" + controller.ErrorText()};
         }
-        lease->leaseId = response.lease_id();
-        if (lease->Stopped()) {
-            return DataFailure{"数据租约获取后期限已到或已取消"};
+        if (response.protocol_version() != 6) {
+            return DataFailure{DataCode::kInstanceMismatch, "数据获取协议版本失配"};
+        }
+        if (response.has_error()) {
+            return ReadFailure(response.error());
+        }
+        if (!response.acquired() || !IsValidUuid(response.lease_id())) {
+            return DataFailure{DataCode::kIntegrityFailure, "数据获取响应缺少有效租约"};
+        }
+        session->leaseId = response.lease_id();
+        if (auto failure = session->StopFailure()) {
+            return std::move(*failure);
         }
         return DataReadLease(
-            reference, [lease = std::move(lease)](
-                           std::size_t offset, char* buffer, std::size_t length, std::size_t& read, std::string& message
-                       ) { return lease->Read(offset, buffer, length, read, message); }
+            reference,
+            [session](std::size_t offset, char* buffer, std::size_t length, std::size_t& read) {
+                return session->Read(offset, buffer, length, read);
+            },
+            [session](DataConsumption consumption) { return session->Consume(std::move(consumption)); }
         );
     } catch (const std::exception& error) {
-        return DataFailure{"数据获取异常：" + std::string(error.what())};
+        return DataFailure{DataCode::kTransportFailure, "数据获取异常：" + std::string(error.what())};
     } catch (...) {
-        return DataFailure{"数据获取发生未知异常"};
+        return DataFailure{DataCode::kTransportFailure, "数据获取发生未知异常"};
     }
 }
 std::variant<execution_contract::ExecutionPayload, DataFailure> DataClient::Materialize(
@@ -270,7 +335,13 @@ std::variant<execution_contract::ExecutionPayload, DataFailure> DataClient::Mate
     if (auto* failure = std::get_if<DataFailure>(&owned)) {
         return std::move(*failure);
     }
+    auto consumption = payload.TakeConsumption();
     payload.Materialize(std::get<std::string>(std::move(owned)));
+    if (consumption) {
+        if (lease.ConfirmConsumption(std::move(*consumption))) {
+            WARNLOG("拥有数据后的消费确认失败，由发布期限回收兜底");
+        }
+    }
     return payload;
 }
 void DataClient::Close()

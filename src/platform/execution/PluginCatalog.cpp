@@ -14,7 +14,7 @@ namespace {
 // 已由实例 UUID 索引定位；登记一致性只比较冻结信息，不包含心跳或在途数量。
 bool MatchesRegistration(
     const node_execution::PluginInstance& instance, const node_execution::RegisterPluginCommand& command,
-    const PluginInstancePolicy& policy
+    const PluginCapabilities& policy
 )
 {
     return instance.rpcEndpoint == command.rpcEndpoint && instance.instanceName == command.instanceName &&
@@ -41,14 +41,19 @@ RegisterResult PluginCatalog::ReplaceVerified(
     const node_execution::RegisterPluginCommand& command, node_execution::TimePoint now
 )
 {
-    auto advertisement = MakePluginAdvertisement(command.descriptor, command.policy);
-    if (const auto error = ValidatePluginAdvertisement(advertisement)) {
+    if (!command.policy) {
+        return {RegisterStatus::kInvalid, "登记必须交付明确实例能力", {}};
+    }
+    PluginAdvertisement advertisement{
+        command.descriptor, command.policy->enabledOperations, command.policy->maxLiveSessions
+    };
+    if (const auto error = advertisement.Validate()) {
         return {RegisterStatus::kInvalid, *error, {}};
     }
     if (command.instanceId.empty() || command.rpcEndpoint.empty() || command.instanceName.empty()) {
         return {RegisterStatus::kInvalid, "实例标识、端点或展示名称为空", {}};
     }
-    PluginInstancePolicy policy{std::move(advertisement.enabledOperations), advertisement.maxLiveSessions};
+    PluginCapabilities policy{std::move(advertisement.enabledOperations), advertisement.maxLiveSessions};
     const auto existing = m_instances.find(command.instanceId);
     if (existing != m_instances.end()) {
         if (!MatchesRegistration(existing->second, command, policy)) {
@@ -64,12 +69,13 @@ RegisterResult PluginCatalog::ReplaceVerified(
             continue;
         }
         const auto& descriptor = instance.descriptor;
-        if (descriptor.pluginId == command.descriptor.pluginId && descriptor.version == command.descriptor.version &&
-            !IsSamePluginDefinition(descriptor, command.descriptor)) {
+        if (descriptor.release.pluginId == command.descriptor.release.pluginId &&
+            descriptor.release.version == command.descriptor.release.version &&
+            !descriptor.HasSameDefinition(command.descriptor)) {
             return {RegisterStatus::kConflict, "相同插件版本的内容摘要或业务合同不一致", {}};
         }
         if (instance.rpcEndpoint == command.rpcEndpoint) {
-            if (descriptor.pluginId != command.descriptor.pluginId) {
+            if (descriptor.release.pluginId != command.descriptor.release.pluginId) {
                 return {RegisterStatus::kConflict, "端点已由其他插件占用", {}};
             }
             replaced = node_execution::PluginRemoved{instance, node_execution::PluginRemovalReason::kRuntimeReplaced};
@@ -95,7 +101,7 @@ RegisterResult PluginCatalog::ReplaceVerified(
         m_retiredInstances.erase(retired);
     }
     m_instances.emplace(instance.instanceId, instance);
-    auto& bucket = m_pluginsByRelease[{instance.descriptor.pluginId, instance.descriptor.version}];
+    auto& bucket = m_pluginsByRelease[{instance.descriptor.release.pluginId, instance.descriptor.release.version}];
     const auto insertion = std::lower_bound(bucket.instanceIds.begin(), bucket.instanceIds.end(), instance.instanceId);
     bucket.instanceIds.insert(insertion, instance.instanceId);
     return {RegisterStatus::kRegistered, "注册成功", std::move(instance), std::move(replaced)};
@@ -132,7 +138,7 @@ std::optional<node_execution::PluginTarget> PluginCatalog::Reserve(
     std::string_view expectedInstanceId
 )
 {
-    const auto found = m_pluginsByRelease.find({selection.pluginId, selection.version});
+    const auto found = m_pluginsByRelease.find({selection.release.pluginId, selection.release.version});
     if (found == m_pluginsByRelease.end() || maxResultBytes == 0) {
         return std::nullopt;
     }
@@ -148,7 +154,7 @@ std::optional<node_execution::PluginTarget> PluginCatalog::Reserve(
         auto& instance = m_instances.at(bucket.instanceIds[(start + offset) % count]);
         if ((!expectedInstanceId.empty() && instance.instanceId != expectedInstanceId) ||
             instance.heartbeatDeadline <= now ||
-            !MatchesPluginAdvertisement(instance.descriptor, instance.policy, selection, inputBytes, maxResultBytes) ||
+            !instance.descriptor.Supports(instance.policy, selection, inputBytes, maxResultBytes) ||
             instance.activeInvocations >= instance.policy.maxLiveSessions) {
             continue;
         }
@@ -277,7 +283,8 @@ void PluginCatalog::RemoveInstance(const std::string& instanceId)
 
 void PluginCatalog::RemoveRouteMember(const node_execution::PluginInstance& instance)
 {
-    const auto found = m_pluginsByRelease.find({instance.descriptor.pluginId, instance.descriptor.version});
+    const auto found =
+        m_pluginsByRelease.find({instance.descriptor.release.pluginId, instance.descriptor.release.version});
     if (found == m_pluginsByRelease.end()) {
         return;
     }

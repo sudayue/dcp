@@ -17,7 +17,8 @@
 #include <variant>
 #include <vector>
 
-#include "contracts/PluginDescriptor.h"
+#include "contracts/PluginContract.h"
+#include "platform/node/PluginPublication.h"
 
 namespace dcp {
 
@@ -62,7 +63,7 @@ struct NodeDispatchTarget
 {
     std::string endpoint;
     std::string nodeInstanceId;
-    PluginDescriptor descriptor{};
+    PluginPublication descriptor{};
     std::string pluginInstanceId{};
     std::string pluginEndpoint{};
 };
@@ -96,11 +97,13 @@ struct NodeSnapshot
     std::vector<PluginInstanceAdvertisement> instances{};
     bool online = false;
 };
-/** @brief 精确合同查询失败；容量不足包含操作未启用，不表示当前执行槽位已满。 */
+/** @brief 精确合同查询失败；操作未启用与预算不支持分别表达，不表示当前执行槽位已满。 */
 enum class NodeAdmissionFailure
 {
     kContractNotFound,
     kCapacityUnsupported,
+    kOperationDisabled,
+    kBudgetUnsupported,
 };
 
 /** @brief 成功返回单个实例容量配置支持的完整操作合同；查询不预留执行槽位。 */

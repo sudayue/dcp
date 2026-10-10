@@ -25,8 +25,8 @@
 namespace dcp {
 namespace {
 using Json = nlohmann::json;
+using execution_contract::ExecutionCall;
 using execution_contract::ExecutionCode;
-using execution_contract::ExecutionInvocation;
 using execution_contract::PayloadEncoding;
 constexpr std::string_view kPluginsPath = "/api/dcp/v3/plugins";
 constexpr std::string_view kJobsPrefix = "/api/dcp/v3/jobs/";
@@ -154,9 +154,9 @@ Json JobJson(const JobRecord& record)
         {"progress",
          {{"stage", record.progress.stage}, {"completed", record.progress.completed}, {"total", record.progress.total}}
         },
-        {"plugin_id", record.selection.pluginId},
-        {"version", record.selection.version},
-        {"package_digest", record.selection.packageDigest},
+        {"plugin_id", record.selection.release.pluginId},
+        {"version", record.selection.release.version},
+        {"package_digest", record.selection.release.packageDigest},
         {"operation", record.selection.operation},
         {"result_retention_ms", record.resultRetention.count()},
         {"created_at", EpochMs(record.createdAt)},
@@ -203,7 +203,7 @@ bool ParseUnsigned(std::string_view text, std::uint64_t maximum, std::uint64_t& 
     return !text.empty() && parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() && value > 0 &&
            value <= maximum;
 }
-std::optional<ExecutionInvocation> ParseSubmission(
+std::optional<ExecutionCall> ParseSubmission(
     const GatewayHttpRequest& request, const std::string& pluginId, std::string& error
 )
 {
@@ -229,7 +229,7 @@ std::optional<ExecutionInvocation> ParseSubmission(
             return std::nullopt;
         }
     }
-    ExecutionInvocation invocation;
+    ExecutionCall invocation;
     invocation.target = {pluginId, fields.at("dcp-plugin-version"), fields.at("dcp-package-digest")};
     invocation.request.requestId = fields.at("dcp-request-id");
     invocation.request.operation = fields.at("dcp-operation");
@@ -452,7 +452,7 @@ GatewayHttpResponse HttpGateway::SubmitJob(const GatewayHttpRequest& request, co
 }
 
 GatewayHttpResponse HttpGateway::SubmitInvocation(
-    execution_contract::ExecutionInvocation invocation, std::chrono::steady_clock::time_point receivedAt
+    execution_contract::ExecutionCall invocation, std::chrono::steady_clock::time_point receivedAt
 )
 {
     const auto selected = execution_contract::MakePluginSelection(invocation);
@@ -480,9 +480,9 @@ GatewayHttpResponse HttpGateway::SubmitInvocation(
         202, {{"job_id", started.jobId},
               {"request_id", requestId},
               {"state", "queued"},
-              {"plugin_id", selected.pluginId},
-              {"version", selected.version},
-              {"package_digest", selected.packageDigest},
+              {"plugin_id", selected.release.pluginId},
+              {"version", selected.release.version},
+              {"package_digest", selected.release.packageDigest},
               {"operation", selected.operation},
               {"result_retention_ms", started.resultRetention.count()},
               {"status_url", statusUrl},
@@ -526,9 +526,9 @@ GatewayHttpResponse HttpGateway::ReadResult(const std::string& jobId)
     GatewayHttpResponse response;
     response.contentType = ContentType(result.schema.encoding);
     response.headers = {
-        {"DCP-Plugin-Id", record->selection.pluginId},
-        {"DCP-Plugin-Version", record->selection.version},
-        {"DCP-Package-Digest", record->selection.packageDigest},
+        {"DCP-Plugin-Id", record->selection.release.pluginId},
+        {"DCP-Plugin-Version", record->selection.release.version},
+        {"DCP-Package-Digest", record->selection.release.packageDigest},
         {"DCP-Operation", record->selection.operation},
         {"DCP-Request-Id", record->requestId},
         {"DCP-Result-Schema", result.schema.id},
@@ -542,22 +542,23 @@ GatewayHttpResponse HttpGateway::ReadResult(const std::string& jobId)
 GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)
 {
     std::map<std::string, Json> plugins;
-    for (const auto& descriptor : m_nodeService.ListPublicPluginDescriptors()) {
-        if (!pluginId.empty() && pluginId != descriptor.pluginId) {
+    for (const auto& descriptor : m_nodeService.ListPublicPluginPublications()) {
+        if (!pluginId.empty() && pluginId != descriptor.release.pluginId) {
             continue;
         }
         auto [found, inserted] = plugins.emplace(
-            descriptor.pluginId,
+            descriptor.release.pluginId,
             Json{
-                {"plugin_id", descriptor.pluginId},
-                {"display_name", descriptor.displayName},
+                {"plugin_id", descriptor.release.pluginId},
+                {"display_name", descriptor.metadata.displayName},
                 {"releases", Json::array()}
             }
         );
         (void)inserted;
         auto& releases = found->second["releases"];
         auto release = std::find_if(releases.begin(), releases.end(), [&](const Json& item) {
-            return item["version"] == descriptor.version && item["package_digest"] == descriptor.packageDigest;
+            return item["version"] == descriptor.release.version &&
+                   item["package_digest"] == descriptor.release.packageDigest;
         });
         if (release == releases.end()) {
             Json operations = Json::array();
@@ -569,10 +570,10 @@ GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)
                 );
             }
             releases.push_back(
-                {{"version", descriptor.version},
-                 {"package_digest", descriptor.packageDigest},
-                 {"source", PluginSourceName(descriptor.source)},
-                 {"adapter", descriptor.adapter},
+                {{"version", descriptor.release.version},
+                 {"package_digest", descriptor.release.packageDigest},
+                 {"source", PluginSourceName(descriptor.metadata.source)},
+                 {"adapter", descriptor.metadata.adapter},
                  {"operations", std::move(operations)},
                  {"capacity_profiles", Json::array()}}
             );

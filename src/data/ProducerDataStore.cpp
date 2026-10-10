@@ -1,5 +1,6 @@
 #include "ProducerDataStore.h"
 
+#include <array>
 #include <condition_variable>
 #include <map>
 #include <mutex>
@@ -9,6 +10,11 @@
 #include <utility>
 #include <vector>
 
+#include <openssl/crypto.h>
+#include <openssl/rand.h>
+
+#include "contracts/PayloadSchema.h"
+#include "contracts/ValueFormat.h"
 #include "infra/identity/Uuid.h"
 
 namespace dcp::data {
@@ -22,6 +28,7 @@ struct PublishedObject
     DataReference reference;
     DataTimePoint expiresAt;
     std::optional<DataOrigin> origin;
+    std::string consumptionToken;
     bool ready = false;
     ~PublishedObject() { storage->Release(reference.objectId); }
     bool CanAcquire(const DataReference& expected, DataTimePoint now) const noexcept
@@ -172,8 +179,8 @@ ProducerDataStore::ProducerDataStore(std::string producerInstanceId, ProducerDat
         options.maxLeases == 0 || options.maxLeases > 65536) {
         throw std::invalid_argument("临时数据生产者与对象/租约上限无效");
     }
-    // 正式获取租约之外，发布者短暂借用一个文件租约取得已校验摘要。
-    options.storage.maxDownloads = options.maxLeases + 1;
+    // 正式读取和在途借用共用底层文件租约容量，发布不消耗该容量。
+    options.storage.maxDownloads = options.maxLeases;
     m_impl->producerInstanceId = std::move(producerInstanceId);
     m_impl->options = options;
     m_impl->storage = std::make_shared<BlobStore>(std::move(options.storage));
@@ -196,24 +203,48 @@ DataPublishResult ProducerDataStore::Publish(
     std::shared_ptr<void> keepAlive, std::optional<DataOrigin> origin
 )
 {
+    return PublishObject(
+        payload, std::move(nodeInstanceId), expiresAt, std::move(keepAlive), std::move(origin),
+        DataPublishMode::kReadOnly
+    );
+}
+
+DataPublishResult ProducerDataStore::PublishObject(
+    const execution_contract::ExecutionPayload& payload, std::string nodeInstanceId, DataTimePoint expiresAt,
+    std::shared_ptr<void> keepAlive, std::optional<DataOrigin> origin, DataPublishMode mode
+)
+{
     const auto* inlinePayload = payload.Inline();
     if (!inlinePayload) {
         return BlobFailure{BlobCode::kInvalidArgument, "临时数据发布必须提供 inline 字节"};
+    }
+    if (auto invalid = ValidatePayloadSchema(inlinePayload->schema)) {
+        return BlobFailure{BlobCode::kInvalidArgument, std::move(*invalid)};
     }
     Sweep(DataTimePoint::clock::now());
     if (!IsValidUuid(nodeInstanceId) || inlinePayload->bytes.empty()) {
         return BlobFailure{BlobCode::kInvalidArgument, "临时数据发布身份、期限或内容非法"};
     }
-    DataReference reference{std::move(nodeInstanceId), m_impl->producerInstanceId,
-                            GenerateUuidV4(),          payload.SchemaId(),
-                            payload.SchemaVersion(),   payload.Encoding(),
-                            payload.ByteSize(),        {}};
+    DataReference reference{std::move(nodeInstanceId), m_impl->producerInstanceId, GenerateUuidV4(),
+                            inlinePayload->schema,     payload.ByteSize(),         {}};
     auto object = std::make_shared<PublishedObject>();
     object->keepAlive = std::move(keepAlive);
     object->storage = m_impl->storage;
     object->reference = reference;
     object->expiresAt = expiresAt;
     object->origin = std::move(origin);
+    if (mode == DataPublishMode::kDelegateConsumption) {
+        std::array<unsigned char, 32> random{};
+        if (RAND_bytes(random.data(), static_cast<int>(random.size())) != 1) {
+            return BlobFailure{BlobCode::kStorageError, "无法生成数据消费凭证"};
+        }
+        constexpr std::string_view kHex = "0123456789abcdef";
+        object->consumptionToken.reserve(64);
+        for (const auto value : random) {
+            object->consumptionToken.push_back(kHex[value >> 4]);
+            object->consumptionToken.push_back(kHex[value & 15]);
+        }
+    }
     const auto& id = object->reference.objectId;
     {
         std::lock_guard<std::mutex> lock(m_impl->mutex);
@@ -229,16 +260,12 @@ DataPublishResult ProducerDataStore::Publish(
     }
     try {
         auto failure = m_impl->storage->Reserve(id, payload.ByteSize());
-        std::string error;
-        if (!failure && !m_impl->storage->Publish(id, payload.InlineData(), error)) {
-            failure = BlobFailure{BlobCode::kStorageError, std::move(error)};
-        }
         if (!failure) {
-            auto borrowed = m_impl->storage->Acquire(id);
-            if (auto* lease = std::get_if<BlobLease>(&borrowed)) {
-                reference.sha256 = lease->Sha256();
+            auto publication = m_impl->storage->Publish(id, payload.InlineData());
+            if (auto* metadata = std::get_if<BlobPublication>(&publication)) {
+                reference.sha256 = std::move(metadata->sha256);
             } else {
-                failure = std::get<BlobFailure>(std::move(borrowed));
+                failure = std::get<BlobFailure>(std::move(publication));
             }
         }
         if (!failure) {
@@ -272,7 +299,7 @@ DataPublishResult ProducerDataStore::Publish(
 }
 std::optional<BlobFailure> ProducerDataStore::Externalize(
     execution_contract::ExecutionPayload& payload, std::string nodeInstanceId, DataTimePoint expiresAt,
-    std::shared_ptr<void> keepAlive, std::optional<DataOrigin> origin
+    std::shared_ptr<void> keepAlive, std::optional<DataOrigin> origin, DataPublishMode mode
 )
 {
     if (const auto* reference = payload.Reference()) {
@@ -284,11 +311,23 @@ std::optional<BlobFailure> ProducerDataStore::Externalize(
     if (payload.ByteSize() <= kInlineBytes) {
         return std::nullopt;
     }
-    auto published = Publish(payload, std::move(nodeInstanceId), expiresAt, std::move(keepAlive), std::move(origin));
+    auto published =
+        PublishObject(payload, std::move(nodeInstanceId), expiresAt, std::move(keepAlive), std::move(origin), mode);
     if (auto* failure = std::get_if<BlobFailure>(&published)) {
         return std::move(*failure);
     }
-    payload.Externalize(std::get<DataReference>(std::move(published)));
+    auto reference = std::get<DataReference>(std::move(published));
+    if (mode == DataPublishMode::kDelegateConsumption) {
+        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        const auto found = m_impl->objects.find(reference.objectId);
+        if (found == m_impl->objects.end() ||
+            !found->second.object->CanAcquire(reference, DataTimePoint::clock::now())) {
+            return BlobFailure{BlobCode::kNotReady, "转交消费权前发布已撤销或到期"};
+        }
+        payload.Externalize(DataConsumption{std::move(reference), found->second.object->consumptionToken});
+    } else {
+        payload.Externalize(std::move(reference));
+    }
     return std::nullopt;
 }
 std::optional<DataReference> ProducerDataStore::Describe(const DataReference& reference)
@@ -310,20 +349,35 @@ DataAcquireResult ProducerDataStore::Acquire(const DataReference& reference, Dat
         std::lock_guard<std::mutex> lock(m_impl->mutex);
         const auto now = DataTimePoint::clock::now();
         if (expiresAt <= now) {
-            return BlobFailure{BlobCode::kNotFound, "获取数据前期限已到"};
+            return DataFailure{DataCode::kTimeout, "获取数据前期限已到"};
         }
         const auto found = m_impl->objects.find(reference.objectId);
-        if (m_impl->closed || found == m_impl->objects.end() || !found->second.object->CanAcquire(reference, now)) {
-            return BlobFailure{BlobCode::kNotFound, "生产者对象未Ready、已失效或描述不匹配"};
+        if (m_impl->closed) {
+            return DataFailure{DataCode::kClosed, "数据生产者已关闭"};
+        }
+        if (found == m_impl->objects.end() || !found->second.object->CanAcquire(reference, now)) {
+            return DataFailure{DataCode::kNotFound, "生产者对象未Ready、已失效或描述不匹配"};
         }
         if (m_impl->leases.size() >= m_impl->options.maxLeases) {
-            return BlobFailure{BlobCode::kCapacity, "临时数据租约容量已满"};
+            return DataFailure{DataCode::kCapacity, "临时数据租约容量已满"};
         }
         object = found->second.object;
     }
     auto borrowed = m_impl->storage->Acquire(reference.objectId);
     if (auto* failure = std::get_if<BlobFailure>(&borrowed)) {
-        return std::move(*failure);
+        switch (failure->code) {
+            case BlobCode::kCapacity:
+                return DataFailure{DataCode::kCapacity, failure->message};
+            case BlobCode::kNotFound:
+                return DataFailure{DataCode::kNotFound, failure->message};
+            case BlobCode::kNotReady:
+                return DataFailure{DataCode::kNotReady, failure->message};
+            case BlobCode::kInvalidArgument:
+            case BlobCode::kDuplicate:
+                return DataFailure{DataCode::kInvalidArgument, failure->message};
+            case BlobCode::kStorageError:
+                return DataFailure{DataCode::kStorageFailure, failure->message};
+        }
     }
     auto lease = std::shared_ptr<DataObjectLease>(new DataObjectLease(
         std::make_unique<DataObjectLease::Impl>(object, std::get<BlobLease>(std::move(borrowed)), expiresAt)
@@ -339,10 +393,10 @@ DataAcquireResult ProducerDataStore::Acquire(const DataReference& reference, Dat
         if (m_impl->closed || found == m_impl->objects.end() || found->second.object != object ||
             !object->CanAcquire(reference, now) || expiresAt <= now ||
             m_impl->leases.size() >= m_impl->options.maxLeases) {
-            return BlobFailure{BlobCode::kNotReady, "获取期间发布已撤销、期限已到或租约容量已满"};
+            return DataFailure{DataCode::kNotReady, "获取期间发布已撤销、期限已到或租约容量已满"};
         }
         if (!m_impl->RegisterLease(leaseId, lease)) {
-            return BlobFailure{BlobCode::kDuplicate, "临时数据租约身份重复"};
+            return DataFailure{DataCode::kInvalidArgument, "临时数据租约身份重复"};
         }
     }
     return acquired;
@@ -373,6 +427,28 @@ bool ProducerDataStore::Release(const DataReference& reference, const std::strin
     removed = found->second.lease;
     m_impl->UnregisterLease(found);
     return true;
+}
+std::variant<DataConsumeResult, DataFailure> ProducerDataStore::Consume(DataConsumption consumption)
+{
+    if (ValidateReference(consumption.reference) || !IsCanonicalSha256(consumption.token) ||
+        consumption.reference.producerInstanceId != m_impl->producerInstanceId) {
+        return DataFailure{DataCode::kUnauthorized, "数据消费对象或凭证非法"};
+    }
+    std::shared_ptr<PublishedObject> removed;
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    const auto found = m_impl->objects.find(consumption.reference.objectId);
+    if (found == m_impl->objects.end()) {
+        return DataConsumeResult::kAlreadyAbsent;
+    }
+    const auto& object = found->second.object;
+    if (!object->ready || object->reference != consumption.reference ||
+        object->consumptionToken.size() != consumption.token.size() ||
+        CRYPTO_memcmp(object->consumptionToken.data(), consumption.token.data(), consumption.token.size()) != 0) {
+        return DataFailure{DataCode::kUnauthorized, "数据消费凭证与发布对象不匹配"};
+    }
+    removed = object;
+    m_impl->UnregisterObject(found);
+    return DataConsumeResult::kConsumed;
 }
 bool ProducerDataStore::ReleaseSource(const DataReference& reference)
 {

@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include "job/JobTable.h"
+#include "support/InvocationTestSupport.h"
 #include "support/JobTestSupport.h"
 
 namespace dcp {
@@ -34,7 +35,7 @@ TEST(JobTableTest, BoundedProgressCannotClaimPublishingOrCompleteBeforeAtomicPub
     JobTable table(Options());
     const JobTimePoint now{};
     const auto invocation = test::MakeJobInvocation();
-    ASSERT_TRUE(table.CreatePendingJob("progress", invocation, kOutput, now + 1s, now, {}));
+    ASSERT_TRUE(table.CreatePendingJob("progress", dcp::test::CloneInvocation(invocation), kOutput, now + 1s, now, {}));
     EXPECT_TRUE(table.UpdateProgress("progress", {"Preparing", 1, 3, 2}, {}));
     EXPECT_FALSE(table.UpdateProgress("progress", {"Preparing", 0, 3, 1}, {}));
     EXPECT_FALSE(table.UpdateProgress("progress", {std::string(129, 'x'), 0, 0}, {}));
@@ -74,22 +75,22 @@ TEST(JobTableTest, AdmissionReservesMetadataAndNeverEvictsUnexpiredResult)
     const JobTimePoint now{};
     const JobWallTimePoint wall{};
     const auto invocation = test::MakeJobInvocation();
-    ASSERT_TRUE(table.CreatePendingJob("a", invocation, kOutput, now + 1s, now, wall));
+    ASSERT_TRUE(table.CreatePendingJob("a", dcp::test::CloneInvocation(invocation), kOutput, now + 1s, now, wall));
     ASSERT_TRUE(table.BeginCompletion("a", wall));
     const JobResultMetadata result{kOutput, 6, {invocation.target, "binary.copy", "instance"}, now + 20ms, wall + 20ms};
     ASSERT_TRUE(table.CompleteJob("a", test::MakeJobResult(), result, JobFailureStage::kNone, now, wall));
-    ASSERT_TRUE(table.CreatePendingJob("b", invocation, kOutput, now + 1s, now, wall));
-    EXPECT_FALSE(table.CreatePendingJob("c", invocation, kOutput, now + 1s, now, wall));
+    ASSERT_TRUE(table.CreatePendingJob("b", dcp::test::CloneInvocation(invocation), kOutput, now + 1s, now, wall));
+    EXPECT_FALSE(table.CreatePendingJob("c", dcp::test::CloneInvocation(invocation), kOutput, now + 1s, now, wall));
     EXPECT_EQ(Find(table, "a", now).state, JobState::kSucceeded);
     EXPECT_TRUE(table.RemovePendingJob("b"));
-    EXPECT_TRUE(table.CreatePendingJob("c", invocation, kOutput, now + 1s, now, wall));
+    EXPECT_TRUE(table.CreatePendingJob("c", dcp::test::CloneInvocation(invocation), kOutput, now + 1s, now, wall));
 }
 TEST(JobTableTest, CompletionClaimIsUniqueAndIgnoresLateCallbacks)
 {
     JobTable table(Options());
     const JobTimePoint now{};
     const auto invocation = test::MakeJobInvocation();
-    ASSERT_TRUE(table.CreatePendingJob("a", invocation, kOutput, now + 1s, now, {}));
+    ASSERT_TRUE(table.CreatePendingJob("a", dcp::test::CloneInvocation(invocation), kOutput, now + 1s, now, {}));
     EXPECT_FALSE(table.CompleteJob("a", test::MakeJobResult(), std::nullopt, JobFailureStage::kNone, now, {}));
     ASSERT_TRUE(table.MarkRunning("a", now, {}));
     ASSERT_TRUE(table.BeginCompletion("a", {}));
@@ -121,7 +122,7 @@ TEST(JobTableTest, LogicalExpiryIsVisibleBeforeSweepAndTombstoneEndsAfterPromise
     JobTable table(Options());
     const JobTimePoint now{};
     const auto invocation = test::MakeJobInvocation();
-    ASSERT_TRUE(table.CreatePendingJob("a", invocation, kOutput, now + 1s, now, {}));
+    ASSERT_TRUE(table.CreatePendingJob("a", dcp::test::CloneInvocation(invocation), kOutput, now + 1s, now, {}));
     ASSERT_TRUE(table.BeginCompletion("a", {}));
     const JobResultMetadata result{kOutput, 6, {invocation.target, "binary.copy", "instance"}, now + 20ms, {}};
     ASSERT_TRUE(table.CompleteJob("a", test::MakeJobResult(), result, JobFailureStage::kNone, now, {}));
@@ -171,7 +172,7 @@ TEST(JobTableTest, PublishingRetainsDeadlineAndLateSuccessCannotCommit)
     JobTable table(Options());
     const JobTimePoint now{};
     const auto invocation = test::MakeJobInvocation();
-    ASSERT_TRUE(table.CreatePendingJob("a", invocation, kOutput, now + 5ms, now, {}));
+    ASSERT_TRUE(table.CreatePendingJob("a", dcp::test::CloneInvocation(invocation), kOutput, now + 5ms, now, {}));
     ASSERT_TRUE(table.BeginCompletion("a", {}));
     const JobResultMetadata result{kOutput, 6, {invocation.target, "binary.copy", "instance"}, now + 1s, {}};
     EXPECT_FALSE(table.CompleteJob("a", test::MakeJobResult(), result, JobFailureStage::kNone, now + 5ms, {}));

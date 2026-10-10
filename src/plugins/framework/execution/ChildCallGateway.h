@@ -18,9 +18,8 @@ public:
         WorkflowInvokePort invoke, data::DataReadPort readData, std::shared_ptr<data::ProducerDataStore> store,
         std::shared_ptr<ExecutionTracker> executions
     );
-    WorkflowCancellation Invoke(
-        execution_contract::ExecutionInvocation invocation, execution_contract::ExecutionDone done
-    ) const;
+    WorkflowCancellation Invoke(execution_contract::ChildInvocation invocation, execution_contract::ExecutionDone done)
+        const;
     execution_contract::ExecutionOutcome MaterializeResult(
         execution_contract::ExecutionOutcome outcome, const std::string& parent, data::DataTimePoint deadline
     ) const;

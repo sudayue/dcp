@@ -18,7 +18,7 @@ ComputeRuntime 保留有界队列、线程、期限通知和真实返回尾部�
 PluginRuntime 请求和 ComputeRuntime 调用各自使用 RuntimeDrain 租约等待真实尾部；成员逆序释放保证
 完成捕获、输入及执行退出报告先结束，最后归还排空租约。该租约不代替准入、活动信用或执行状态账本。
 
-Compute/Workflow 只提供候选结果，PluginRuntime 校验 schema/回执及输出预算，完成必要发布后提交唯一终态，
+Compute/Workflow 只提供候选结果，PluginRuntime 校验候选 schema 与输出预算、建立实际回执，完成必要发布后提交唯一终态，
 再交付同一结果。发布期间取消与最终提交在账本同步边界内竞争，迟到成功不覆盖取消。
 ChildCallGateway 协调子输入发布、来源保活、取消复核与结果获取；codec、准备及消费仍在父工作流活动期间。
 零字节子调用同样持有父退出租约，完成通知之后的通信捕获仍参与排空。
@@ -29,9 +29,11 @@ PluginHostApp 的私有 Generation 拥有所有组件。先关闭准入并请求
 
 LoadedPlugin 支持 Compute、Workflow 和混合实例。登记使用冻结身份/能力描述，恢复不重放业务计算。
 WorkflowContext 的 Call 支持单次、集合和惰性准备窗口；输入所有权、结果索引、窗口额度及失败策略沿用原合同。
+上下文提供 Runtime 赋予的 taskId/rootTaskId，只用于业务溯源；算法输入不包含任务授权身份。
+惰性消费使用 CallItemSummary 保存回执或失败，不保留已消费的字节。
 上下文不能跨线程共享，不得持有业务锁跨 Call，也不得依赖等待期间保持 OS 线程局部状态。
 
-公共值合同来自 contracts；PluginRuntime 在提交前调用共同规则补齐完整输出 schema 和实际实例回执。
+公共值合同来自 contracts；PluginRuntime 根据自身冻结定义补齐完整输出 schema 并建立实际实例回执。
 RPC 编码失败作为传输事实报告，不改变已提交的业务结果。TaskInvocationClient 共享子调用与退出报告账本，
 停止先 CloseInvocations，保留报告通道直到执行尾部退出，再 Close 全部通信并确认排空。
 

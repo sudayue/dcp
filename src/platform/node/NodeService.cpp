@@ -9,6 +9,7 @@
 
 #include "NodeDirectoryOwner.h"
 #include "infra/log/Log.h"
+#include "platform/node/PluginPublication.h"
 
 namespace dcp {
 NodeService::NodeService(NodeServiceOptions options)
@@ -175,16 +176,16 @@ std::optional<std::string> NodeService::ResolveDataProducer(
     return m_owner->directory.ResolveDataProducer(nodeInstanceId, producerInstanceId, m_options.clockNow());
 }
 
-std::vector<PluginDescriptor> NodeService::ListPluginDescriptors() const
+std::vector<PluginPublication> NodeService::ListPluginPublications() const
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
-    return m_owner->directory.ListPluginDescriptors(m_options.clockNow());
+    return m_owner->directory.ListPluginPublications(m_options.clockNow());
 }
 
-std::vector<PluginDescriptor> NodeService::ListPublicPluginDescriptors() const
+std::vector<PluginPublication> NodeService::ListPublicPluginPublications() const
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
-    return m_owner->directory.ListPublicPluginDescriptors(m_options.clockNow());
+    return m_owner->directory.ListPublicPluginPublications(m_options.clockNow());
 }
 
 bool NodeService::InvalidateSession(const NodeDispatchTarget& target)

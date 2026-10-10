@@ -14,8 +14,9 @@
 #include "infra/identity/Uuid.h"
 #include "platform/node/TaskControlRpcBinding.h"
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
-#include "task_control_v5.pb.h"
-#include "task_v5.pb.h"
+#include "support/InvocationTestSupport.h"
+#include "task_control_v6.pb.h"
+#include "task_v6.pb.h"
 #include "transport/TaskInvocationClient.h"
 
 namespace dcp {
@@ -80,49 +81,49 @@ public:
     {
     }
     void InvokeChild(
-        google::protobuf::RpcController*, const task::v5::InvokeChildRequest* request,
-        task::v5::InvokeChildResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const task::v6::InvokeChildRequest* request,
+        task::v6::InvokeChildResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         m_state.Receive(ControlState::BlockedMethod::kInvoke, request->expected_instance_id());
         auto* execution = response->mutable_execution();
-        execution->set_protocol_version(5);
+        execution->set_protocol_version(6);
         execution->set_request_id(request->request_id());
-        execution->mutable_error()->set_code(execution::v5::ExecutionError::INVALID_ARGUMENT);
+        execution->mutable_error()->set_code(execution::v6::ExecutionError::INVALID_ARGUMENT);
         execution->mutable_error()->set_execution_not_started(true);
     }
     void AuthorizeExecution(
-        google::protobuf::RpcController*, const task::v5::AuthorizeExecutionRequest* request,
-        task::v5::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const task::v6::AuthorizeExecutionRequest* request,
+        task::v6::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
-        m_state.Receive(ControlState::BlockedMethod::kAuthorize, request->metadata().expected_instance_id());
-        response->set_protocol_version(5);
+        m_state.Receive(ControlState::BlockedMethod::kAuthorize, request->expected_instance_id());
+        response->set_protocol_version(6);
         response->set_authorized(true);
-        response->set_remaining_timeout_ms(request->metadata().remaining_timeout_ms() / 2);
+        response->set_remaining_timeout_ms(request->remaining_timeout_ms() / 2);
     }
     void ReportExecutionState(
-        google::protobuf::RpcController*, const execution::v5::ExecutionStateReport* request,
-        execution::v5::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const execution::v6::ExecutionStateReport* request,
+        execution::v6::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         m_state.Receive(ControlState::BlockedMethod::kReport, request->expected_instance_id());
-        response->set_protocol_version(5);
+        response->set_protocol_version(6);
         response->set_accepted(true);
     }
     void CancelChild(
-        google::protobuf::RpcController*, const task::v5::CancelChildRequest* request,
-        execution::v5::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const task::v6::CancelChildRequest* request,
+        execution::v6::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         m_state.Receive(
             ControlState::BlockedMethod::kCancel, request->expected_instance_id(), request->child_request_id()
         );
-        response->set_protocol_version(5);
+        response->set_protocol_version(6);
         response->set_accepted(true);
     }
 
@@ -136,9 +137,9 @@ protected:
     void SetUp() override
     {
         if (GetParam() == TaskBindingRole::kControl) {
-            m_service = std::make_unique<TaskService<task::v5::TaskControlService>>(m_state);
+            m_service = std::make_unique<TaskService<task::v6::TaskControlService>>(m_state);
         } else {
-            m_service = std::make_unique<TaskService<task::v5::TaskInvocationService>>(m_state);
+            m_service = std::make_unique<TaskService<task::v6::TaskInvocationService>>(m_state);
         }
         ASSERT_EQ(m_server.AddService(m_service.get(), brpc::SERVER_DOESNT_OWN_SERVICE), 0);
         ASSERT_EQ(m_server.Start("127.0.0.1:0", nullptr), 0);
@@ -185,15 +186,16 @@ TEST_P(TaskInvocationClientTest, KeepsFinalReportsAndCancellationAfterClosingInv
     EXPECT_EQ(m_state.requests, 2U);
     EXPECT_EQ(m_state.expectedChildId, "child");
     EXPECT_EQ(m_state.expectedInstanceId, m_expectedId);
-    execution_contract::ExecutionInvocation invocation;
+    execution_contract::BoundExecution invocation;
     invocation.target = {"test.model", "1.0", std::string(64, 'a')};
     invocation.request = {"request", "solve", {"test.input", 1, execution_contract::PayloadEncoding::kJson, "{}"}};
-    invocation.request.taskId = m_taskId;
-    invocation.request.rootTaskId = m_taskId;
-    invocation.expectedNodeInstanceId = m_expectedId;
-    invocation.expectedControlInstanceId = m_expectedId;
-    invocation.expectedPluginInstanceId = m_senderId;
-    const auto failure = m_client->AuthorizeExecution(invocation, m_expectedId);
+    invocation.binding.taskId = m_taskId;
+    invocation.binding.rootTaskId = m_taskId;
+    invocation.binding.nodeInstanceId = m_expectedId;
+    invocation.binding.controlInstanceId = m_expectedId;
+    invocation.binding.pluginInstanceId = m_senderId;
+    auto metadata = test::Authorization(invocation);
+    const auto failure = m_client->AuthorizeExecution(metadata, m_expectedId);
     EXPECT_TRUE(failure);
     if (failure) {
         EXPECT_EQ(failure->Code(), execution_contract::ExecutionCode::kUnavailable);
@@ -242,31 +244,32 @@ TEST_P(TaskInvocationClientTest, WaitsForBlockedCancellationTail)
 
 TEST_P(TaskInvocationClientTest, DispatchesInvocationAndAuthorizationWithExactRoleIdentity)
 {
-    execution_contract::ExecutionInvocation invocation;
+    execution_contract::BoundExecution invocation;
     invocation.target = {"test.model", "1.0", std::string(64, 'a')};
     invocation.request = {"request", "solve", {"test.input", 1, execution_contract::PayloadEncoding::kJson, "{}"}};
-    invocation.callerTaskId = m_taskId;
+    auto child = test::Child(test::CloneInvocation(invocation));
+    child.callerTaskId = m_taskId;
     auto completion = std::make_shared<std::promise<execution_contract::ExecutionOutcome>>();
     auto result = completion->get_future();
     m_client->InvokeAsync(
-        invocation, std::chrono::steady_clock::now() + 5s,
-        [completion](execution_contract::ChildOutcome outcome) { completion->set_value(std::move(outcome.outcome)); },
+        std::move(child), std::chrono::steady_clock::now() + 5s,
+        [completion](execution_contract::ExecutionOutcome outcome) { completion->set_value(std::move(outcome)); },
         m_expectedId
     );
     ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
     const auto outcome = result.get();
     EXPECT_EQ(outcome.Code(), execution_contract::ExecutionCode::kInvalidArgument);
     EXPECT_TRUE(outcome.WasNotStarted());
-    invocation.callerTaskId.reset();
-    invocation.request.taskId = m_taskId;
-    invocation.request.rootTaskId = m_taskId;
-    invocation.expectedNodeInstanceId = m_expectedId;
-    invocation.expectedControlInstanceId = m_expectedId;
-    invocation.expectedPluginInstanceId = m_senderId;
+    invocation.binding.taskId = m_taskId;
+    invocation.binding.rootTaskId = m_taskId;
+    invocation.binding.nodeInstanceId = m_expectedId;
+    invocation.binding.controlInstanceId = m_expectedId;
+    invocation.binding.pluginInstanceId = m_senderId;
     invocation.remainingTimeoutMs = 5000;
-    EXPECT_FALSE(m_client->AuthorizeExecution(invocation, m_expectedId));
-    EXPECT_GT(invocation.remainingTimeoutMs, 0U);
-    EXPECT_LE(invocation.remainingTimeoutMs, 2500U);
+    auto metadata = test::Authorization(invocation);
+    EXPECT_FALSE(m_client->AuthorizeExecution(metadata, m_expectedId));
+    EXPECT_GT(metadata.remainingTimeoutMs, 0U);
+    EXPECT_LE(metadata.remainingTimeoutMs, 2500U);
     EXPECT_EQ(m_state.requests, 2U);
     EXPECT_EQ(m_state.expectedInstanceId, m_expectedId);
 }

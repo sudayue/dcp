@@ -59,6 +59,8 @@ struct ComputeRuntimeOptions : PluginExecutionLimits
 class ComputeRuntime final
 {
 public:
+    using Outcome = ExecutorOutcome;
+
     ComputeRuntime(std::unique_ptr<PluginExecutor> executor, ComputeRuntimeOptions options);
     ~ComputeRuntime();
 
@@ -66,13 +68,13 @@ public:
     ComputeRuntime& operator=(const ComputeRuntime&) = delete;
 
     /** @brief 接纳或立即拒绝计算，不等待执行槽及算法结果 */
-    void CalculateAsync(ExecutionRequest request, execution_contract::ExecutionDone done);
+    void CalculateAsync(ExecutionRequest request, ExecutorDone done);
 
     /**
      * @brief 按单次预算接纳计算；排队过期不调用算法，运行过期只取走完成权。
      * @note 完成函数在锁外执行，允许立即执行；不得等待自身回调排空或销毁当前 Runtime。
      */
-    void CalculateAsync(ExecutionRequest request, PluginExecutionBudget budget, execution_contract::ExecutionDone done);
+    void CalculateAsync(ExecutionRequest request, PluginExecutionBudget budget, ExecutorDone done);
     ComputeRuntimeSnapshot Snapshot() const;
     const PluginExecutionLimits& Limits() const noexcept;
     void RequestStop();

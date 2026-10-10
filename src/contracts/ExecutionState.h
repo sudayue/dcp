@@ -33,8 +33,8 @@ inline bool IsValidExecutionProgress(const ExecutionProgress& progress) noexcept
     return !progress.stage.empty() && progress.stage.size() <= 128 &&
            (progress.total == 0 || progress.completed <= progress.total);
 }
-/** @brief 过滤同scope迟到快照；未赋版本的独立消费者仍可正常更新，不能覆盖已有宿主版本。 */
-inline bool IsNewerExecutionProgress(
+/** @brief 仅比较共享版本合同；零版本本地值不能覆盖已赋版本值，不应用或修改任何状态。 */
+inline bool IsNewerProgressRevision(
     const ExecutionProgress& incoming, const std::optional<ExecutionProgress>& current
 ) noexcept
 {
@@ -46,7 +46,6 @@ inline bool IsNewerExecutionProgress(
     }
     return incoming.revision > current->revision;
 }
-
 struct ExecutionState
 {
     std::string taskId;

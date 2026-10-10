@@ -7,8 +7,8 @@
 
 namespace dcp::platform {
 TaskTree::TaskTree(
-    std::string rootTaskId, execution_contract::ExecutionTarget rootRelease, TaskOperation rootOperation,
-    std::vector<execution_contract::ExecutionTarget> dependencies, TaskTimePoint deadline, TaskTreeLimits limits
+    std::string rootTaskId, dcp::PluginRelease rootRelease, TaskOperation rootOperation,
+    std::vector<dcp::PluginRelease> dependencies, TaskTimePoint deadline, TaskTreeLimits limits
 )
     : m_limits(limits)
 {
@@ -117,8 +117,7 @@ std::optional<TaskAdmissionFailure> TaskTree::ValidateChildCall(
     return std::nullopt;
 }
 std::optional<TaskAdmissionFailure> TaskTree::ValidateExecution(
-    const std::string& taskId, const execution_contract::ExecutionTarget& release, const TaskOperation& operation,
-    TaskTimePoint now
+    const std::string& taskId, const dcp::PluginRelease& release, const TaskOperation& operation, TaskTimePoint now
 ) const
 {
     if (const auto failure = ValidateTask(taskId, now)) {
@@ -132,8 +131,7 @@ std::optional<TaskAdmissionFailure> TaskTree::ValidateExecution(
 }
 std::variant<ChildTaskAdmission, TaskAdmissionFailure> TaskTree::AdmitChild(
     const std::string& callerTaskId, std::string taskId, std::string requestId,
-    const execution_contract::ExecutionTarget& requestedRelease, TaskOperation operation, TaskTimePoint deadline,
-    TaskTimePoint now
+    const dcp::PluginRelease& requestedRelease, TaskOperation operation, TaskTimePoint deadline, TaskTimePoint now
 )
 {
     if (const auto failure = ValidateChildCall(callerTaskId, requestId, now)) {

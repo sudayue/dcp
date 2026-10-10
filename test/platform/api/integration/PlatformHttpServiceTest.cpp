@@ -21,6 +21,7 @@
 
 #include "application/PlatformApp.h"
 #include "infra/identity/Uuid.h"
+#include "platform/node/PluginPublication.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "support/JobTestSupport.h"
 #include "support/PortUtils.h"
@@ -45,7 +46,8 @@ public:
         : m_gate(std::move(gate))
     {
     }
-    ExecutionOutcome Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&) override
+    dcp::plugin::ExecutorOutcome Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&)
+        override
     {
         ++m_gate->calls;
         if (request.input.InlineData() == "block") {
@@ -53,9 +55,11 @@ public:
             m_gate->condition.wait(lock, [this] { return m_gate->release; });
         }
         if (request.input.InlineData() == "fail") {
-            return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "模拟算法失败", "外部有限诊断", 17);
+            return dcp::plugin::ExecutorOutcome::Failed(
+                ExecutionCode::kExecutionFailed, "模拟算法失败", "外部有限诊断", 17
+            );
         }
-        return ExecutionOutcome::Succeeded(request.input.InlineData());
+        return dcp::plugin::ExecutorOutcome::Succeeded(request.input.InlineData());
     }
 
 private:
@@ -102,7 +106,10 @@ protected:
         pluginOptions.heartbeatInterval = 100ms;
         pluginOptions.executionTimeout = 0ms;
         m_plugin = std::make_unique<plugin::PluginHostApp>(pluginOptions, [this](std::string&) {
-            return std::optional<plugin::LoadedPlugin>{{m_descriptor, std::make_unique<HttpEchoExecutor>(m_gate)}};
+            return std::optional<plugin::LoadedPlugin>{
+                {{m_descriptor.release, m_descriptor.metadata, m_descriptor.operations, m_descriptor.limits},
+                 std::make_unique<HttpEchoExecutor>(m_gate)}
+            };
         });
         std::string error;
         ASSERT_TRUE(m_plugin->Start(error)) << error;
@@ -146,8 +153,8 @@ protected:
     httplib::Headers Headers(const std::string& timeout = "3000") const
     {
         return {
-            {"DCP-Plugin-Version", m_descriptor.version},
-            {"DCP-Package-Digest", m_descriptor.packageDigest},
+            {"DCP-Plugin-Version", m_descriptor.release.version},
+            {"DCP-Package-Digest", m_descriptor.release.packageDigest},
             {"DCP-Operation", "binary.copy"},
             {"DCP-Input-Schema", "binary.input"},
             {"DCP-Input-Schema-Version", "1"},
@@ -182,7 +189,7 @@ protected:
     }
     int m_httpPort = 0;
     std::filesystem::path m_directory;
-    PluginDescriptor m_descriptor;
+    PluginPublication m_descriptor;
     std::shared_ptr<EchoGate> m_gate = std::make_shared<EchoGate>();
     std::unique_ptr<PlatformApp> m_master;
     std::unique_ptr<PlatformApp> m_worker;
@@ -263,7 +270,7 @@ TEST_F(PlatformHttpServiceTest, BinaryBodyCrossesBothFormalRpcHopsAndDownloadsWi
     }
     const auto accepted = Submit(bytes);
     EXPECT_EQ(accepted.at("result_retention_ms"), 500);
-    EXPECT_EQ(accepted.at("package_digest"), m_descriptor.packageDigest);
+    EXPECT_EQ(accepted.at("package_digest"), m_descriptor.release.packageDigest);
     const auto status = WaitState(accepted.at("status_url").get<std::string>(), "succeeded");
     EXPECT_FALSE(status.contains("result"));
     EXPECT_FALSE(status.contains("result_data"));
@@ -300,7 +307,7 @@ TEST_F(PlatformHttpServiceTest, DiscoveryExposesExplicitSchemasAndWholeCapacityP
 TEST_F(PlatformHttpServiceTest, InvalidDuplicateAndUnknownReleaseRequestsNeverReachAlgorithm)
 {
     auto duplicate = Headers();
-    duplicate.emplace("dcp-plugin-version", m_descriptor.version);
+    duplicate.emplace("dcp-plugin-version", m_descriptor.release.version);
     auto response =
         m_client->Post("/api/dcp/v3/plugins/test.binary/jobs", duplicate, "input", "application/x-protobuf");
     ASSERT_TRUE(response);

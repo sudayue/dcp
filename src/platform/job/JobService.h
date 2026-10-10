@@ -37,7 +37,7 @@ public:
     JobService(const JobService&) = delete;
     JobService& operator=(const JobService&) = delete;
     /** @brief 预留输出与元数据后接纳拥有输入的任务；不重试执行，requestId 不表示幂等。 */
-    JobStartResult StartJob(execution_contract::ExecutionInvocation invocation, JobTimePoint deadline);
+    JobStartResult StartJob(execution_contract::ExecutionCall invocation, JobTimePoint deadline);
     std::optional<JobRecord> GetJob(const std::string& jobId);
     /** @brief 幂等取消整树，保留已终态；未知Job返回空，实际执行退出另行收敛。 */
     std::optional<JobRecord> CancelJob(const std::string& jobId);
@@ -62,7 +62,7 @@ private:
         kDraining
     };
     void Dispatch(
-        const std::string& jobId, execution_contract::ExecutionInvocation invocation, JobTimePoint deadline,
+        const std::string& jobId, execution_contract::ExecutionCall invocation, JobTimePoint deadline,
         execution_contract::ExecutionDone done
     );
     static void* SweepRoutine(void* argument);

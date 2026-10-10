@@ -56,8 +56,7 @@ PluginRegistrationResult PluginRegistration::Impl::Register(const node_execution
         discardTicket();
         return result;
     }
-    const bool matches = MakePluginAdvertisement(probeResult.descriptor, probeResult.policy) ==
-                             MakePluginAdvertisement(command.descriptor, command.policy) &&
+    const bool matches = probeResult.descriptor == command.descriptor && probeResult.policy == command.policy &&
                          probeResult.instanceName == command.instanceName;
     if (probeResult.instanceId != command.instanceId || !matches) {
         result.accepted = false;

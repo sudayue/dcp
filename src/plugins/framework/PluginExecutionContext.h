@@ -8,12 +8,16 @@
 #include <cstddef>
 #include <functional>
 #include <limits>
+#include <string>
 
 namespace dcp::plugin {
 
 /** @brief 单调时钟仅在本进程使用；停止查询不得保存调用期间借用的对象。 */
 struct PluginExecutionContext
 {
+    /// Runtime 提供的任务溯源身份，不授予执行或取消权限。
+    std::string taskId{};
+    std::string rootTaskId{};
     std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max();
     std::function<bool()> stopRequested;
     std::size_t allowedThreads = 1;

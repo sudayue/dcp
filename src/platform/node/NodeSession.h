@@ -8,6 +8,7 @@
 #include <string>
 
 #include "NodeTypes.h"
+#include "platform/node/PluginPublication.h"
 
 namespace dcp {
 

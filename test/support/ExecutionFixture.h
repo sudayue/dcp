@@ -6,17 +6,18 @@
 #include <utility>
 
 #include "contracts/ExecutionContract.h"
+#include "platform/node/PluginPublication.h"
 
 namespace dcp::test {
 inline const std::string kTestInstanceId = "00000000-0000-4000-8000-000000000007";
 inline const std::string kReplacementInstanceId = "00000000-0000-4000-8000-000000000008";
-inline PluginDescriptor TestDescriptor(std::string pluginId = "test.echo")
+inline PluginPublication TestDescriptor(std::string pluginId = "test.echo")
 {
-    PluginDescriptor descriptor;
-    descriptor.pluginId = std::move(pluginId);
-    descriptor.displayName = "测试计算";
-    descriptor.version = "1.0";
-    descriptor.packageDigest.assign(64, 'a');
+    PluginPublication descriptor;
+    descriptor.release.pluginId = std::move(pluginId);
+    descriptor.metadata.displayName = "测试计算";
+    descriptor.release.version = "1.0";
+    descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {
         {"echo.copy",
          {"echo.input", 1, execution_contract::PayloadEncoding::kProtobuf},
@@ -24,13 +25,11 @@ inline PluginDescriptor TestDescriptor(std::string pluginId = "test.echo")
     };
     return descriptor;
 }
-inline execution_contract::ExecutionInvocation TestInvocation(
-    std::string data = "{}", std::string pluginId = "test.echo"
-)
+inline execution_contract::BoundExecution TestInvocation(std::string data = "{}", std::string pluginId = "test.echo")
 {
     const auto descriptor = TestDescriptor(std::move(pluginId));
-    execution_contract::ExecutionInvocation invocation;
-    invocation.target = {descriptor.pluginId, descriptor.version, descriptor.packageDigest};
+    execution_contract::BoundExecution invocation;
+    invocation.target = {descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest};
     invocation.request = {
         "test-request", "echo.copy", {"echo.input", 1, execution_contract::PayloadEncoding::kProtobuf, std::move(data)}
     };

@@ -1,5 +1,5 @@
 syntax = "proto3";
-package dcp.common.v5;
+package dcp.common.v6;
 option cc_enable_arenas = true;
 
 // 平台识别数据合同和字节长度，不解析具体业务数据。
@@ -34,14 +34,14 @@ message PluginOperation {
 }
 
 message PluginCapacity {
-    uint32 max_running = 1;
-    uint32 max_queued = 2;
+    uint64 max_running = 1;
+    uint64 max_queued = 2;
     uint64 max_queued_bytes = 3;
     uint64 max_input_bytes = 4;
     uint64 max_result_bytes = 5;
 }
 
-message PluginDescriptor {
+message PluginPublication {
     enum Source {
         SOURCE_UNSPECIFIED = 0;
         BUILTIN = 1;
@@ -64,9 +64,9 @@ message PluginOperationCapability {
     uint64 max_result_bytes = 3;
 }
 message PluginAdvertisement {
-    PluginDescriptor definition = 1;
+    PluginPublication definition = 1;
     repeated PluginOperationCapability enabled_operations = 2;
-    uint32 max_live_sessions = 3;
+    uint64 max_live_sessions = 3;
 }
 
 message PluginInstanceAdvertisement {

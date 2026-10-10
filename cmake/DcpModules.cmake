@@ -120,6 +120,7 @@ dcp_register_module(dcp_data_store data state
         src/data/BlobStore.h
         src/data/DataDigest.h
         src/data/DataOptions.h
+        src/data/DataFailure.h
         src/data/DataReadLease.h
         src/data/ProducerDataStore.h
 )
@@ -127,8 +128,10 @@ dcp_register_module(dcp_data_transport data transport
     SOURCES
         src/data/DataClient.cpp
         src/data/DataProducerRpc.cpp
+        src/data/DataRpcCodec.cpp
     HEADERS
         src/data/DataClient.h
+        src/data/DataRpcCodec.h
         src/data/DataProducerRpc.h
 )
 dcp_register_module(dcp_environment modules.environment domain
@@ -155,24 +158,28 @@ dcp_register_module(dcp_execution_client transport transport
 )
 dcp_register_module(dcp_execution_codec transport transport
     SOURCES
-        src/transport/ExecutionV5Codec.cpp
+        src/transport/ExecutionV6Codec.cpp
     HEADERS
-        src/transport/ExecutionV5Codec.h
+        src/transport/ExecutionV6Codec.h
 )
 dcp_register_module(dcp_execution_contract contracts values
     SOURCES
         src/contracts/DataReference.cpp
         src/contracts/ExecutionContract.cpp
-        src/contracts/PluginDescriptor.cpp
+        src/contracts/PayloadSchema.cpp
+        src/contracts/PluginContract.cpp
+        src/contracts/ValueFormat.cpp
     HEADERS
         src/contracts/ChildInvocation.h
         src/contracts/DataReference.h
+        src/contracts/DataConsumption.h
         src/contracts/ExecutionContract.h
         src/contracts/ExecutionPayload.h
         src/contracts/ExecutionState.h
         src/contracts/PayloadEncoding.h
         src/contracts/PayloadSchema.h
-        src/contracts/PluginDescriptor.h
+        src/contracts/PluginContract.h
+        src/contracts/ValueFormat.h
 )
 dcp_register_module(dcp_identity infra.identity utility
     SOURCES
@@ -332,6 +339,7 @@ dcp_register_module(dcp_platform_node_values platform.node values
     HEADERS
         src/platform/node/NodeControlClientOptions.h
         src/platform/node/NodeDirectory.h
+        src/platform/node/PluginPublication.h
         src/platform/node/NodeOptions.h
         src/platform/node/NodeTypes.h
 )
@@ -350,6 +358,8 @@ dcp_register_module(dcp_plugin_api plugins.framework values
     HEADERS
         src/plugins/framework/PluginExecutionContext.h
         src/plugins/framework/PluginExecutor.h
+        src/plugins/framework/PluginDefinition.h
+        src/plugins/framework/ExecutorOutcome.h
         src/plugins/framework/WorkflowContext.h
 )
 dcp_register_module(dcp_plugin_application plugins.framework assembly
@@ -406,6 +416,7 @@ dcp_register_module(dcp_plugin_runtime plugins.framework state
         src/plugins/framework/execution/ComputeRuntime.h
         src/plugins/framework/execution/ExecutionTracker.h
         src/plugins/framework/execution/PluginExecutionLimits.h
+        src/plugins/framework/execution/DataExecutionFailure.h
         src/plugins/framework/execution/PluginRuntime.h
         src/plugins/framework/execution/PluginShutdown.h
         src/plugins/framework/execution/RuntimeActivity.h

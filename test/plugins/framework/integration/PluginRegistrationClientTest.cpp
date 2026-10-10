@@ -1,3 +1,4 @@
+#include "support/PluginCapabilitiesTestSupport.h"
 /**
  * @file PluginRegistrationClientTest.cpp
  * @brief Plugin v3 注册与 Heartbeat 客户端集成测试
@@ -11,18 +12,19 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
-#include "plugin_registration_v5.pb.h"
+#include "plugin_registration_v6.pb.h"
+#include "plugins/framework/PluginDefinition.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 
 namespace dcp {
 namespace {
 
-class RegistrationServiceFake final : public dcp::node::v5::PluginRegistrationService
+class RegistrationServiceFake final : public dcp::node::v6::PluginRegistrationService
 {
 public:
     void RegisterPlugin(
-        google::protobuf::RpcController* /*controller*/, const dcp::node::v5::RegisterPluginRequest* request,
-        dcp::node::v5::RegisterPluginResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* /*controller*/, const dcp::node::v6::RegisterPluginRequest* request,
+        dcp::node::v6::RegisterPluginResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -34,8 +36,8 @@ public:
     }
 
     void PluginHeartbeat(
-        google::protobuf::RpcController* /*controller*/, const dcp::node::v5::PluginHeartbeatRequest* request,
-        dcp::node::v5::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* /*controller*/, const dcp::node::v6::PluginHeartbeatRequest* request,
+        dcp::node::v6::PluginHeartbeatResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -44,10 +46,10 @@ public:
         response->set_registered(heartbeatRegistered);
     }
 
-    dcp::node::v5::RegisterPluginRequest lastRegisterRequest;
-    dcp::node::v5::PluginHeartbeatRequest lastHeartbeatRequest;
+    dcp::node::v6::RegisterPluginRequest lastRegisterRequest;
+    dcp::node::v6::PluginHeartbeatRequest lastHeartbeatRequest;
     int registerCalls = 0;
-    std::uint32_t responseVersion = 5;
+    std::uint32_t responseVersion = 6;
     bool registerSuccess = true;
     std::string registerMessage = "注册成功";
     bool heartbeatRegistered = true;
@@ -82,15 +84,15 @@ private:
     brpc::Server m_server;
 };
 
-PluginDescriptor MakePluginDescriptor()
+plugin::PluginDefinition MakePluginDefinition()
 {
-    PluginDescriptor descriptor;
-    descriptor.pluginId = "model.bellhop";
-    descriptor.displayName = "Bellhop 声场模型";
-    descriptor.source = PluginSource::kExternal;
-    descriptor.adapter = "model";
-    descriptor.version = "1.5";
-    descriptor.packageDigest.assign(64, 'a');
+    plugin::PluginDefinition descriptor;
+    descriptor.release.pluginId = "model.bellhop";
+    descriptor.metadata.displayName = "Bellhop 声场模型";
+    descriptor.metadata.source = PluginSource::kExternal;
+    descriptor.metadata.adapter = "model";
+    descriptor.release.version = "1.5";
+    descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {{"model.invoke", {"model.json", 1}, {"model.json", 1}}};
     return descriptor;
 }
@@ -103,13 +105,14 @@ TEST(PluginRegistrationClientTest, RegisterSendsExactReleaseOperationCapacityAnd
     PluginRegistrationClient client({server.Endpoint(), 1000});
 
     const auto result = client.RegisterPlugin(
-        MakePluginDescriptor(), "127.0.0.1:9200", "123e4567-e89b-42d3-a456-426614174000", "bellhop-1"
+        MakePluginDefinition(), "127.0.0.1:9200", "123e4567-e89b-42d3-a456-426614174000", "bellhop-1",
+        dcp::test::EnabledCapabilities(MakePluginDefinition())
     );
 
     ASSERT_TRUE(result.transportSucceeded);
     EXPECT_TRUE(result.accepted);
     EXPECT_EQ(result.message, "注册成功");
-    EXPECT_EQ(service.lastRegisterRequest.protocol_version(), 5);
+    EXPECT_EQ(service.lastRegisterRequest.protocol_version(), 6);
     EXPECT_EQ(service.lastRegisterRequest.plugin().definition().plugin_id(), "model.bellhop");
     EXPECT_EQ(service.lastRegisterRequest.plugin().definition().version(), "1.5");
     EXPECT_EQ(service.lastRegisterRequest.plugin().definition().package_digest(), std::string(64, 'a'));
@@ -135,7 +138,7 @@ TEST(PluginRegistrationClientTest, HeartbeatReturnsRegisteredState)
 
     ASSERT_TRUE(result.transportSucceeded);
     EXPECT_FALSE(result.accepted);
-    EXPECT_EQ(service.lastHeartbeatRequest.protocol_version(), 5);
+    EXPECT_EQ(service.lastHeartbeatRequest.protocol_version(), 6);
     EXPECT_EQ(service.lastHeartbeatRequest.endpoint(), "127.0.0.1:9200");
     EXPECT_EQ(service.lastHeartbeatRequest.instance_id(), "123e4567-e89b-42d3-a456-426614174000");
 }
@@ -150,7 +153,8 @@ TEST(PluginRegistrationClientTest, PeerRejectionKeepsTransportSuccess)
     PluginRegistrationClient client({server.Endpoint(), 1000});
 
     const auto result = client.RegisterPlugin(
-        MakePluginDescriptor(), "127.0.0.1:9200", "123e4567-e89b-42d3-a456-426614174000", "bellhop-1"
+        MakePluginDefinition(), "127.0.0.1:9200", "123e4567-e89b-42d3-a456-426614174000", "bellhop-1",
+        dcp::test::EnabledCapabilities(MakePluginDefinition())
     );
 
     EXPECT_TRUE(result.transportSucceeded);
@@ -163,7 +167,8 @@ TEST(PluginRegistrationClientTest, TransportFailureIsDistinctFromPeerRejection)
     PluginRegistrationClient client({"127.0.0.1:1", 10});
 
     const auto result = client.RegisterPlugin(
-        MakePluginDescriptor(), "127.0.0.1:9200", "123e4567-e89b-42d3-a456-426614174000", "bellhop-1"
+        MakePluginDefinition(), "127.0.0.1:9200", "123e4567-e89b-42d3-a456-426614174000", "bellhop-1",
+        dcp::test::EnabledCapabilities(MakePluginDefinition())
     );
 
     EXPECT_FALSE(result.transportSucceeded);
@@ -179,7 +184,8 @@ TEST(PluginRegistrationClientTest, VersionMismatchCannotEstablishRegistration)
     ASSERT_TRUE(server.Start(&service));
     PluginRegistrationClient client({server.Endpoint(), 1000});
     const auto registration = client.RegisterPlugin(
-        MakePluginDescriptor(), "127.0.0.1:9200", "123e4567-e89b-42d3-a456-426614174000", "bellhop-1"
+        MakePluginDefinition(), "127.0.0.1:9200", "123e4567-e89b-42d3-a456-426614174000", "bellhop-1",
+        dcp::test::EnabledCapabilities(MakePluginDefinition())
     );
     EXPECT_TRUE(registration.transportSucceeded);
     EXPECT_FALSE(registration.accepted);
@@ -195,16 +201,20 @@ TEST(PluginRegistrationClientTest, InvalidInputDoesNotDispatchControlRequests)
     RegistrationServer server;
     ASSERT_TRUE(server.Start(&service));
     PluginRegistrationClient client({server.Endpoint(), 1000});
-    auto descriptor = MakePluginDescriptor();
-    descriptor.packageDigest = "unbound";
+    auto descriptor = MakePluginDefinition();
+    descriptor.release.packageDigest = "unbound";
     EXPECT_FALSE(client
-                     .RegisterPlugin(descriptor, "127.0.0.1:9200", "123e4567-e89b-42d3-a456-426614174000", "bellhop-1")
+                     .RegisterPlugin(
+                         descriptor, "127.0.0.1:9200", "123e4567-e89b-42d3-a456-426614174000", "bellhop-1",
+                         dcp::test::EnabledCapabilities(descriptor)
+                     )
                      .transportSucceeded);
-    EXPECT_FALSE(
-        client
-            .RegisterPlugin(MakePluginDescriptor(), "127.0.0.1:0", "123e4567-e89b-42d3-a456-426614174000", "bellhop-1")
-            .transportSucceeded
-    );
+    EXPECT_FALSE(client
+                     .RegisterPlugin(
+                         MakePluginDefinition(), "127.0.0.1:0", "123e4567-e89b-42d3-a456-426614174000", "bellhop-1",
+                         dcp::test::EnabledCapabilities(MakePluginDefinition())
+                     )
+                     .transportSucceeded);
     EXPECT_FALSE(client.PluginHeartbeat("127.0.0.1:9200", "wrong-instance").transportSucceeded);
     EXPECT_EQ(service.registerCalls, 0);
     EXPECT_THROW(

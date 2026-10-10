@@ -1,3 +1,4 @@
+#include "support/PluginCapabilitiesTestSupport.h"
 /** @brief 两级真实端口复用时的执行实例隔离测试 */
 #include <atomic>
 #include <chrono>
@@ -26,11 +27,11 @@ namespace {
 class CountingExecutor final : public plugin::PluginExecutor
 {
 public:
-    execution_contract::ExecutionOutcome Execute(const plugin::ExecutionRequest&, const plugin::PluginExecutionContext&)
+    dcp::plugin::ExecutorOutcome Execute(const plugin::ExecutionRequest&, const plugin::PluginExecutionContext&)
         override
     {
         ++calls;
-        return execution_contract::ExecutionOutcome::Succeeded("{}");
+        return dcp::plugin::ExecutorOutcome::Succeeded("{}");
     }
     std::atomic<int> calls{0};
 };
@@ -55,13 +56,19 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
 {
     const auto oldWorkerId = GenerateUuidV4();
     const auto newWorkerId = GenerateUuidV4();
+    auto currentNodeId = oldWorkerId;
+    const auto controlId = GenerateUuidV4();
     const auto oldDescriptor = test::TestDescriptor();
     const auto newDescriptor = test::TestDescriptor(GetParam() ? "test.echo" : "test.other");
     const auto deadline = [] { return node_execution::TimePoint::clock::now() + std::chrono::seconds(2); };
     auto oldExecutor = std::make_unique<CountingExecutor>();
     plugin::PluginRuntime oldRuntime(
-        std::move(oldExecutor), RuntimeOptions(test::kTestInstanceId), oldDescriptor, "old"
+        std::move(oldExecutor), RuntimeOptions(test::kTestInstanceId), test::Definition(oldDescriptor), "old",
+        [](execution_contract::ExecutionAuthorization&) -> std::optional<execution_contract::ExecutionOutcome> {
+            return std::nullopt;
+        }
     );
+    auto* currentRuntime = &oldRuntime;
     plugin::PluginRuntimeRpc oldPluginRpc(oldRuntime);
     auto oldPluginServer = std::make_unique<brpc::Server>();
     ASSERT_EQ(0, oldPluginServer->AddService(&oldPluginRpc, brpc::SERVER_DOESNT_OWN_SERVICE));
@@ -72,7 +79,7 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
     PluginClient pluginClient;
     PluginService plugins(
         {}, directory,
-        [&](node_execution::PluginTarget target, execution_contract::ExecutionInvocation invocation,
+        [&](node_execution::PluginTarget target, execution_contract::BoundExecution invocation,
             node_execution::TimePoint limit, execution_contract::ExecutionDone done) {
             pluginClient.ExecuteAsync(std::move(target), std::move(invocation), limit, std::move(done));
         }
@@ -82,9 +89,32 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
     registration.instanceName = "old";
     registration.instanceId = oldRuntime.InstanceId();
     registration.rpcEndpoint = pluginEndpoint;
-    ASSERT_TRUE(plugins.ReplaceVerified(registration).IsSuccess());
+    ASSERT_TRUE(plugins.ReplaceVerified(test::EnabledRegistration(registration)).IsSuccess());
     NodeExecutionService tasks({}, plugins);
+    tasks.ConfigureTasks(
+        oldWorkerId, [controlId] { return controlId; },
+        [](execution_contract::ExecutionAuthorization&) -> std::optional<execution_contract::ExecutionOutcome> {
+            return std::nullopt;
+        }
+    );
+    tasks.ConfigureLifecycle(
+        [&currentRuntime](
+            const node_execution::RuntimeToken& token, const std::string& taskId
+        ) -> std::optional<execution_contract::ExecutionState> {
+            if (token.instanceId == currentRuntime->InstanceId()) {
+                return currentRuntime->Find(taskId);
+            }
+            return std::nullopt;
+        },
+        {}, [](const execution_contract::ExecutionState&, const std::string&) { return true; }
+    );
     ASSERT_TRUE(tasks.Start());
+    const auto bound = [&](std::string pluginId = "test.echo") {
+        auto value = test::TestInvocation("{}", std::move(pluginId));
+        const auto root = GenerateUuidV4();
+        value.binding = {root, root, controlId, currentNodeId, currentRuntime->InstanceId()};
+        return value;
+    };
     NodeExecutionRpc oldWorkerRpc(tasks, oldWorkerId);
     oldWorkerRpc.SetReady(true);
     auto oldWorkerServer = std::make_unique<brpc::Server>();
@@ -97,7 +127,7 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
         test::Execute(
             workerClient,
             NodeDispatchTarget{nodeEndpoint, oldWorkerId, oldDescriptor, registration.instanceId, pluginEndpoint},
-            test::TestInvocation(), deadline()
+            bound(), deadline()
         )
             .Code()
     );
@@ -106,11 +136,20 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
     oldPluginServer->Join();
     oldPluginServer.reset();
     oldRuntime.Stop();
+    const auto drainedDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (tasks.ActiveTaskCount() != 0 && std::chrono::steady_clock::now() < drainedDeadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     auto newExecutor = std::make_unique<CountingExecutor>();
     auto* observer = newExecutor.get();
     plugin::PluginRuntime newRuntime(
-        std::move(newExecutor), RuntimeOptions(test::kReplacementInstanceId), newDescriptor, "new"
+        std::move(newExecutor), RuntimeOptions(test::kReplacementInstanceId), test::Definition(newDescriptor), "new",
+        [](execution_contract::ExecutionAuthorization&) -> std::optional<execution_contract::ExecutionOutcome> {
+            return std::nullopt;
+        }
     );
+    currentRuntime = &newRuntime;
+    currentNodeId = newWorkerId;
     plugin::PluginRuntimeRpc newPluginRpc(newRuntime);
     brpc::Server newPluginServer;
     ASSERT_EQ(0, newPluginServer.AddService(&newPluginRpc, brpc::SERVER_DOESNT_OWN_SERVICE));
@@ -130,21 +169,21 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
     EXPECT_EQ(
         execution_contract::ExecutionCode::kUnavailable,
         test::Execute(
-            plugins, node_execution::PluginTarget{test::kTestInstanceId, pluginEndpoint, oldDescriptor},
-            test::TestInvocation(), deadline()
+            plugins, node_execution::PluginTarget{test::kTestInstanceId, pluginEndpoint, oldDescriptor}, bound(),
+            deadline()
         )
             .Code()
     );
     registration.descriptor = newDescriptor;
     registration.instanceId = newRuntime.InstanceId();
-    ASSERT_TRUE(plugins.ReplaceVerified(registration).IsSuccess());
-    const auto selection = test::TestSelection(newDescriptor.pluginId);
+    ASSERT_TRUE(plugins.ReplaceVerified(test::EnabledRegistration(registration)).IsSuccess());
+    const auto selection = test::TestSelection(newDescriptor.release.pluginId);
 
     EXPECT_EQ(
         execution_contract::ExecutionCode::kUnavailable,
         test::Execute(
-            plugins, node_execution::PluginTarget{test::kTestInstanceId, pluginEndpoint, oldDescriptor},
-            test::TestInvocation(), deadline()
+            plugins, node_execution::PluginTarget{test::kTestInstanceId, pluginEndpoint, oldDescriptor}, bound(),
+            deadline()
         )
             .Code()
     );
@@ -159,7 +198,22 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
     oldWorkerServer->Stop(0);
     oldWorkerServer->Join();
     oldWorkerServer.reset();
-    NodeExecutionRpc newWorkerRpc(tasks, newWorkerId);
+    ASSERT_TRUE(tasks.Stop());
+    NodeExecutionService newTasks({}, plugins);
+    newTasks.ConfigureTasks(
+        newWorkerId, [controlId] { return controlId; },
+        [](execution_contract::ExecutionAuthorization&) -> std::optional<execution_contract::ExecutionOutcome> {
+            return std::nullopt;
+        }
+    );
+    newTasks.ConfigureLifecycle(
+        [&newRuntime](const node_execution::RuntimeToken& token, const std::string& taskId) {
+            return token.instanceId == newRuntime.InstanceId() ? newRuntime.Find(taskId) : std::nullopt;
+        },
+        {}, [](const execution_contract::ExecutionState&, const std::string&) { return true; }
+    );
+    ASSERT_TRUE(newTasks.Start());
+    NodeExecutionRpc newWorkerRpc(newTasks, newWorkerId);
     newWorkerRpc.SetReady(true);
     brpc::Server newWorkerServer;
     ASSERT_EQ(0, newWorkerServer.AddService(&newWorkerRpc, brpc::SERVER_DOESNT_OWN_SERVICE));
@@ -169,7 +223,7 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
         test::Execute(
             workerClient,
             NodeDispatchTarget{nodeEndpoint, oldWorkerId, newDescriptor, registration.instanceId, pluginEndpoint},
-            test::TestInvocation("{}", newDescriptor.pluginId), deadline()
+            bound(newDescriptor.release.pluginId), deadline()
         )
             .Code()
     );
@@ -179,14 +233,14 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
         test::Execute(
             workerClient,
             NodeDispatchTarget{nodeEndpoint, newWorkerId, newDescriptor, registration.instanceId, pluginEndpoint},
-            test::TestInvocation("{}", newDescriptor.pluginId), deadline()
+            bound(newDescriptor.release.pluginId), deadline()
         )
             .Code()
     );
     EXPECT_EQ(1, observer->calls.load());
     newWorkerServer.Stop(0);
     newWorkerServer.Join();
-    tasks.Stop();
+    newTasks.Stop();
     newPluginServer.Stop(0);
     newPluginServer.Join();
 }

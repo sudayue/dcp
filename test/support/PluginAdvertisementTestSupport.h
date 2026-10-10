@@ -7,15 +7,31 @@
 #include <sstream>
 #include <string>
 
-#include "contracts/PluginDescriptor.h"
+#include "PluginCapabilitiesTestSupport.h"
+#include "contracts/PluginContract.h"
+#include "platform/node/PluginPublication.h"
 
 namespace dcp::test {
-inline PluginInstanceAdvertisement AdvertisePlugin(
-    PluginDescriptor descriptor, const std::string& identity, std::size_t index = 0
+template <typename TDefinition>
+PluginAdvertisement AdvertisePublication(
+    TDefinition definition, const std::optional<PluginCapabilities>& configured = std::nullopt
 )
 {
-    const auto processIdentity = identity + ":" + std::to_string(index) + ":" + descriptor.pluginId + ":" +
-                                 descriptor.version + ":" + descriptor.packageDigest + ":" +
+    auto capabilities = configured ? *configured : EnabledCapabilities(definition);
+    return {
+        {std::move(definition.release), std::move(definition.metadata), std::move(definition.operations),
+         definition.limits},
+        std::move(capabilities.enabledOperations),
+        capabilities.maxLiveSessions
+    };
+}
+
+inline PluginInstanceAdvertisement AdvertisePlugin(
+    PluginPublication descriptor, const std::string& identity, std::size_t index = 0
+)
+{
+    const auto processIdentity = identity + ":" + std::to_string(index) + ":" + descriptor.release.pluginId + ":" +
+                                 descriptor.release.version + ":" + descriptor.release.packageDigest + ":" +
                                  std::to_string(descriptor.limits.maxInputBytes) + ":" +
                                  std::to_string(descriptor.limits.maxResultBytes);
     const auto hash = std::hash<std::string>{}(processIdentity);
@@ -24,7 +40,7 @@ inline PluginInstanceAdvertisement AdvertisePlugin(
          << std::setw(12) << (hash & 0xffffffffffffULL);
     return {
         uuid.str(), "127.0.0.1:" + std::to_string(20000 + index), "测试插件实例",
-        MakePluginAdvertisement(std::move(descriptor))
+        AdvertisePublication(std::move(descriptor))
     };
 }
 }  // namespace dcp::test

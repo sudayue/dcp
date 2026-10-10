@@ -1,3 +1,4 @@
+#include "support/PluginCapabilitiesTestSupport.h"
 /** @brief Plugin 错误经正式 Worker、Master Job 到 HTTP 状态的纵向合同。 */
 #include <atomic>
 #include <chrono>
@@ -18,12 +19,14 @@
 
 #include "application/PlatformApp.h"
 #include "infra/identity/Uuid.h"
-#include "plugin_runtime_v5.pb.h"
+#include "platform/node/PluginPublication.h"
+#include "plugin_runtime_v6.pb.h"
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/JobTestSupport.h"
+#include "support/PluginAdvertisementTestSupport.h"
 #include "support/PortUtils.h"
-#include "transport/ExecutionV5Codec.h"
+#include "transport/ExecutionV6Codec.h"
 #include "transport/TaskInvocationClient.h"
 
 namespace dcp {
@@ -41,23 +44,23 @@ struct ExecutionFlowScenario
     bool stopBeforeExecution = false;
     bool rpcFailure = false;
 };
-class FailingPluginRpc final : public plugin::v5::PluginRuntimeService
+class FailingPluginRpc final : public plugin::v6::PluginRuntimeService
 {
 public:
     void Probe(
-        google::protobuf::RpcController*, const plugin::v5::ProbeRequest*, plugin::v5::ProbeResponse* response,
+        google::protobuf::RpcController*, const plugin::v6::ProbeRequest*, plugin::v6::ProbeResponse* response,
         google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
-        response->set_protocol_version(5);
-        protocol::v5::WriteAdvertisement(MakePluginAdvertisement(descriptor), response->mutable_plugin());
+        response->set_protocol_version(6);
+        protocol::v6::WriteAdvertisement(dcp::test::AdvertisePublication(descriptor), response->mutable_plugin());
         response->set_instance_id(instanceId);
         response->set_instance_name("failure-test");
     }
     void Execute(
-        google::protobuf::RpcController* controller, const execution::v5::ExecuteRequest* request,
-        execution::v5::ExecuteResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const execution::v6::ExecuteRequest* request,
+        execution::v6::ExecuteResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -67,12 +70,12 @@ public:
             return;
         }
         std::string error;
-        const auto invocation = protocol::v5::ReadInvocation(*request, 1024, error);
+        const auto invocation = protocol::v6::ReadInvocation(*request, 1024, error);
         if (!invocation) {
             static_cast<brpc::Controller*>(controller)->SetFailed("测试执行封装无效");
             return;
         }
-        protocol::v5::WriteOutcome(
+        protocol::v6::WriteOutcome(
             request->request_id(), execution_contract::MakePluginSelection(*invocation),
             descriptor.operations.front().output, instanceId,
             execution_contract::ExecutionOutcome::Failed(
@@ -81,7 +84,7 @@ public:
             response
         );
     }
-    PluginDescriptor descriptor = test::MakeJobDescriptor();
+    PluginPublication descriptor = test::MakeJobDescriptor();
     std::string instanceId = GenerateUuidV4();
     ExecutionFlowScenario scenario{"ExecutionFailed", ExecutionCode::kExecutionFailed, "execution_failed"};
     std::atomic<int> calls{0};
@@ -117,8 +120,10 @@ protected:
         ASSERT_EQ(m_pluginServer.Start("127.0.0.1:0", nullptr), 0);
         const auto endpoint = "127.0.0.1:" + std::to_string(m_pluginServer.listen_address().port);
         PluginRegistrationClient registration({worker.rpcEndpoint, 1000});
-        const auto registered =
-            registration.RegisterPlugin(m_plugin.descriptor, endpoint, m_plugin.instanceId, "failure-test");
+        const auto registered = registration.RegisterPlugin(
+            test::Definition(m_plugin.descriptor), endpoint, m_plugin.instanceId, "failure-test",
+            dcp::test::EnabledCapabilities(m_plugin.descriptor)
+        );
         ASSERT_TRUE(registered.accepted) << registered.message;
         ASSERT_TRUE(WaitDirectory(200));
     }

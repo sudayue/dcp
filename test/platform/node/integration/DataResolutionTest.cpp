@@ -15,12 +15,12 @@
 #include "data/DataProducerRpc.h"
 #include "infra/identity/Uuid.h"
 #include "platform/node/DataResolverRpc.h"
-#include "transport/ExecutionV5Codec.h"
+#include "transport/ExecutionV6Codec.h"
 
 namespace dcp::data {
 namespace {
 using namespace std::chrono_literals;
-class AlteredDataRpc final : public v5::DataProducerService
+class AlteredDataRpc final : public v6::DataProducerService
 {
 public:
     explicit AlteredDataRpc(DataProducerRpc& source)
@@ -28,29 +28,36 @@ public:
     {
     }
     void Describe(
-        google::protobuf::RpcController* controller, const v5::DataObjectRequest* request,
-        v5::DataDescribeResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const v6::DataObjectRequest* request,
+        v6::DataDescribeResponse* response, google::protobuf::Closure* done
     ) override
     {
         m_source.Describe(controller, request, response, done);
     }
     void Acquire(
-        google::protobuf::RpcController* controller, const v5::DataAcquireRequest* request,
-        v5::DataAcquireResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const v6::DataAcquireRequest* request,
+        v6::DataAcquireResponse* response, google::protobuf::Closure* done
     ) override
     {
         m_source.Acquire(controller, request, response, done);
     }
-    void Release(
-        google::protobuf::RpcController* controller, const v5::DataReleaseRequest* request,
-        v5::DataReleaseResponse* response, google::protobuf::Closure* done
+    void ReleaseLease(
+        google::protobuf::RpcController* controller, const v6::DataReleaseRequest* request,
+        v6::DataReleaseResponse* response, google::protobuf::Closure* done
     ) override
     {
-        m_source.Release(controller, request, response, done);
+        m_source.ReleaseLease(controller, request, response, done);
+    }
+    void ConsumePublication(
+        google::protobuf::RpcController* controller, const v6::DataConsumeRequest* request,
+        v6::DataConsumeResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        m_source.ConsumePublication(controller, request, response, done);
     }
     void Read(
-        google::protobuf::RpcController* controller, const v5::DataChunkRequest* request,
-        v5::DataChunkResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const v6::DataChunkRequest* request,
+        v6::DataChunkResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -118,7 +125,9 @@ protected:
         execution_contract::ExecutionPayload payload{
             "test.data", 1, execution_contract::PayloadEncoding::kProtobuf, std::move(bytes)
         };
-        const auto failure = m_store->Externalize(payload, m_nodeId, DataTimePoint::clock::now() + 2s);
+        const auto failure = m_store->Externalize(
+            payload, m_nodeId, DataTimePoint::clock::now() + 2s, {}, std::nullopt, DataPublishMode::kDelegateConsumption
+        );
         EXPECT_FALSE(failure);
         EXPECT_FALSE(payload.IsInline());
         return payload;
@@ -157,19 +166,19 @@ TEST_F(DataRpcTest, ChunkCompletionRetainsTransferPermitAndStorageBorrow)
     ASSERT_TRUE(std::holds_alternative<std::string>(acquired));
     const auto leaseId = std::get<std::string>(acquired);
     DataProducerRpc rpc(*m_store, m_producerId, 1);
-    v5::DataChunkRequest request;
-    request.mutable_object()->set_protocol_version(5);
+    v6::DataChunkRequest request;
+    request.mutable_object()->set_protocol_version(6);
     request.mutable_object()->set_expected_instance_id(m_producerId);
-    protocol::v5::WriteDataReference(reference, request.mutable_object()->mutable_reference());
+    protocol::v6::WriteDataReference(reference, request.mutable_object()->mutable_reference());
     request.set_lease_id(leaseId);
     request.set_length(1);
-    v5::DataChunkResponse response;
+    v6::DataChunkResponse response;
     bool completed = false;
     CompletionProbe done([&] {
         completed = true;
         EXPECT_TRUE(response.succeeded());
         EXPECT_EQ(rpc.Snapshot().serverTransfers, 1U);
-        v5::DataChunkResponse concurrent;
+        v6::DataChunkResponse concurrent;
         rpc.Read(nullptr, &request, &concurrent, nullptr);
         EXPECT_FALSE(concurrent.succeeded());
         EXPECT_TRUE(m_store->ReleaseSource(reference));
@@ -197,18 +206,18 @@ TEST_F(DataRpcTest, ResolverBindsOwnProducerAndNeverReusesEndpointForForeignIden
         },
         endpoint
     );
-    v5::DataResolveRequest request;
-    request.set_protocol_version(5);
+    v6::DataResolveRequest request;
+    request.set_protocol_version(6);
     request.set_expected_instance_id(m_nodeId);
-    protocol::v5::WriteDataReference(reference, request.mutable_reference());
-    v5::DataResolveResponse own;
+    protocol::v6::WriteDataReference(reference, request.mutable_reference());
+    v6::DataResolveResponse own;
     resolver.Resolve(nullptr, &request, &own, nullptr);
     EXPECT_TRUE(own.resolved());
     EXPECT_EQ(own.endpoint(), endpoint);
     EXPECT_FALSE(queriedDirectory);
     reference.producerInstanceId = GenerateUuidV4();
-    protocol::v5::WriteDataReference(reference, request.mutable_reference());
-    v5::DataResolveResponse foreign;
+    protocol::v6::WriteDataReference(reference, request.mutable_reference());
+    v6::DataResolveResponse foreign;
     resolver.Resolve(nullptr, &request, &foreign, nullptr);
     EXPECT_FALSE(foreign.resolved());
     EXPECT_TRUE(queriedDirectory);
@@ -229,6 +238,76 @@ TEST_F(DataRpcTest, LargePayloadUsesDirectChunksAndReleasesSourceAfterVerifiedOw
     EXPECT_EQ(m_store->Snapshot().objects, 0U);
     EXPECT_EQ(m_store->Snapshot().storage.usedBytes, 0U);
 }
+TEST_F(DataRpcTest, OrdinaryReadReleaseKeepsPublicationAndAllowsAnotherReader)
+{
+    auto payload = Publish(std::string(kInlineBytes + 1, 'x'));
+    const auto reference = *payload.Reference();
+    {
+        auto first = m_client->Acquire(reference, m_nodeId, DataTimePoint::clock::now() + 1s);
+        ASSERT_TRUE(std::holds_alternative<DataReadLease>(first));
+    }
+    EXPECT_TRUE(m_store->Describe(reference));
+    auto second = m_client->Acquire(reference, m_nodeId, DataTimePoint::clock::now() + 1s);
+    ASSERT_TRUE(std::holds_alternative<DataReadLease>(second));
+    auto& lease = std::get<DataReadLease>(second);
+    ASSERT_TRUE(std::holds_alternative<std::string>(lease.ReadAll()));
+    EXPECT_TRUE(m_store->Describe(reference));
+    auto consumption = payload.TakeConsumption();
+    ASSERT_TRUE(consumption);
+    EXPECT_FALSE(lease.ConfirmConsumption(std::move(*consumption)));
+    EXPECT_FALSE(m_store->Describe(reference));
+    EXPECT_TRUE(std::holds_alternative<std::string>(lease.ReadAll()));
+}
+TEST_F(DataRpcTest, FailedConsumptionConfirmationKeepsVerifiedBytesAndPublicationUntilExpiry)
+{
+    const std::string bytes(kInlineBytes + 1, 'x');
+    auto payload = Publish(bytes);
+    const auto reference = *payload.Reference();
+    auto consumption = payload.TakeConsumption();
+    ASSERT_TRUE(consumption);
+    consumption->token.assign(64, '0');
+    auto result = m_client->Materialize(
+        execution_contract::ExecutionPayload(std::move(*consumption)), m_nodeId, DataTimePoint::clock::now() + 1s
+    );
+    ASSERT_TRUE(std::holds_alternative<execution_contract::ExecutionPayload>(result));
+    EXPECT_EQ(std::get<execution_contract::ExecutionPayload>(result).InlineData(), bytes);
+    EXPECT_EQ(m_client->Snapshot().consumptionFailures, 1U);
+    EXPECT_EQ(m_client->Snapshot().activeTransfers, 0U);
+    EXPECT_TRUE(m_store->Describe(reference));
+    EXPECT_EQ(m_store->Snapshot().leases, 0U);
+    m_store->Sweep(DataTimePoint::clock::now() + 3s);
+    EXPECT_EQ(m_store->Snapshot().storage.usedBytes, 0U);
+}
+
+TEST_F(DataRpcTest, ConsumptionRequiresMatchingExplicitTokenAndDoesNotReleaseReadLease)
+{
+    auto payload = Publish(std::string(kInlineBytes + 1, 'x'));
+    const auto reference = *payload.Reference();
+    auto acquired = m_client->Acquire(reference, m_nodeId, DataTimePoint::clock::now() + 1s);
+    ASSERT_TRUE(std::holds_alternative<DataReadLease>(acquired));
+    v6::DataConsumeRequest request;
+    request.mutable_object()->set_protocol_version(6);
+    request.mutable_object()->set_expected_instance_id(m_producerId);
+    protocol::v6::WriteDataReference(reference, request.mutable_object()->mutable_reference());
+    v6::DataConsumeResponse rejected;
+    m_dataRpc->ConsumePublication(nullptr, &request, &rejected, nullptr);
+    ASSERT_TRUE(rejected.has_error());
+    EXPECT_EQ(rejected.error().code(), v6::DataError::UNAUTHORIZED);
+    EXPECT_TRUE(m_store->Describe(reference));
+    request.set_consumption_token(std::string(64, '0'));
+    m_dataRpc->ConsumePublication(nullptr, &request, &rejected, nullptr);
+    EXPECT_EQ(rejected.error().code(), v6::DataError::UNAUTHORIZED);
+    EXPECT_TRUE(m_store->Describe(reference));
+    request.set_consumption_token(*payload.ConsumptionToken());
+    v6::DataConsumeResponse accepted;
+    m_dataRpc->ConsumePublication(nullptr, &request, &accepted, nullptr);
+    EXPECT_EQ(accepted.disposition(), v6::DataConsumeResponse::CONSUMED);
+    EXPECT_EQ(m_store->Snapshot().leases, 1U);
+    EXPECT_TRUE(std::holds_alternative<std::string>(std::get<DataReadLease>(acquired).ReadAll()));
+    v6::DataConsumeResponse repeated;
+    m_dataRpc->ConsumePublication(nullptr, &request, &repeated, nullptr);
+    EXPECT_EQ(repeated.disposition(), v6::DataConsumeResponse::ALREADY_ABSENT);
+}
 TEST_F(DataRpcTest, DigestAndLengthFailuresReleaseActualStorageAndTransferPermits)
 {
     m_altered->corrupt = true;
@@ -236,14 +315,14 @@ TEST_F(DataRpcTest, DigestAndLengthFailuresReleaseActualStorageAndTransferPermit
         m_client->Materialize(Publish(std::string(kInlineBytes + 1, 'a')), m_nodeId, DataTimePoint::clock::now() + 1s);
     ASSERT_TRUE(std::holds_alternative<DataFailure>(result));
     EXPECT_NE(std::get<DataFailure>(result).message.find("SHA-256"), std::string::npos);
-    EXPECT_EQ(m_store->Snapshot().storage.usedBytes, 0U);
+    EXPECT_EQ(m_store->Snapshot().storage.usedBytes, kInlineBytes + 1);
     m_altered->corrupt = false;
     m_altered->truncate = true;
     result =
         m_client->Materialize(Publish(std::string(kInlineBytes + 1, 'b')), m_nodeId, DataTimePoint::clock::now() + 1s);
     EXPECT_TRUE(std::holds_alternative<DataFailure>(result));
     EXPECT_EQ(m_client->Snapshot().activeTransfers, 0U);
-    EXPECT_EQ(m_store->Snapshot().storage.usedBytes, 0U);
+    EXPECT_EQ(m_store->Snapshot().storage.usedBytes, 2 * (kInlineBytes + 1));
 }
 TEST_F(DataRpcTest, CapacityAndProducerDeathNeverBecomeEmptySuccessfulData)
 {
@@ -257,31 +336,31 @@ TEST_F(DataRpcTest, CapacityAndProducerDeathNeverBecomeEmptySuccessfulData)
         std::holds_alternative<DataFailure>(m_client->Acquire(reference, m_nodeId, DataTimePoint::clock::now() + 1s))
     );
     EXPECT_EQ(m_client->Snapshot().activeTransfers, 2U);
-    first = DataFailure{"释放第一个租约"};
-    second = DataFailure{"释放第二个租约"};
+    first = DataFailure{dcp::data::DataCode::kStorageFailure, "释放第一个租约"};
+    second = DataFailure{dcp::data::DataCode::kStorageFailure, "释放第二个租约"};
     EXPECT_EQ(m_client->Snapshot().activeTransfers, 0U);
     const auto dead = Publish(std::string(kInlineBytes + 1, 'd'));
     m_producer.Stop(0);
     m_producer.Join();
-    auto result = m_client->Materialize(dead, m_nodeId, DataTimePoint::clock::now() + 100ms);
+    auto result = m_client->Materialize(dead.MakeReadOnlyReference(), m_nodeId, DataTimePoint::clock::now() + 100ms);
     EXPECT_TRUE(std::holds_alternative<DataFailure>(result));
     EXPECT_EQ(m_client->Snapshot().activeTransfers, 0U);
 }
 TEST_F(DataRpcTest, ResolutionAndFetchShareRemainingDeadlineAndFenceOldProcess)
 {
     const auto payload = Publish(std::string(kInlineBytes + 1, 'x'));
-    auto wrong = payload;
+    auto wrong = payload.MakeReadOnlyReference();
     auto foreignReference = *wrong.Reference();
     foreignReference.producerInstanceId = GenerateUuidV4();
     wrong = execution_contract::ExecutionPayload(std::move(foreignReference));
-    EXPECT_TRUE(
-        std::holds_alternative<DataFailure>(m_client->Materialize(wrong, m_nodeId, DataTimePoint::clock::now() + 1s))
-    );
     EXPECT_TRUE(std::holds_alternative<DataFailure>(
-        m_client->Materialize(payload, GenerateUuidV4(), DataTimePoint::clock::now() + 1s)
+        m_client->Materialize(std::move(wrong), m_nodeId, DataTimePoint::clock::now() + 1s)
+    ));
+    EXPECT_TRUE(std::holds_alternative<DataFailure>(
+        m_client->Materialize(payload.MakeReadOnlyReference(), GenerateUuidV4(), DataTimePoint::clock::now() + 1s)
     ));
     m_resolverDelay = 40ms;
-    auto result = m_client->Materialize(payload, m_nodeId, DataTimePoint::clock::now() + 10ms);
+    auto result = m_client->Materialize(payload.MakeReadOnlyReference(), m_nodeId, DataTimePoint::clock::now() + 10ms);
     EXPECT_TRUE(std::holds_alternative<DataFailure>(result));
     EXPECT_EQ(m_store->Snapshot().leases, 0U);
     EXPECT_EQ(m_client->Snapshot().activeTransfers, 0U);

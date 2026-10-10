@@ -13,6 +13,7 @@
 #include <variant>
 #include <vector>
 
+#include "ExecutorOutcome.h"
 #include "contracts/ExecutionContract.h"
 
 namespace dcp::plugin {
@@ -23,7 +24,7 @@ using dcp::execution_contract::ExecutionSuccess;
  */
 using WorkflowCancellation = std::function<void()>;
 using WorkflowInvokePort =
-    std::function<WorkflowCancellation(execution_contract::ExecutionInvocation, execution_contract::ExecutionDone)>;
+    std::function<WorkflowCancellation(execution_contract::ChildInvocation, execution_contract::ExecutionDone)>;
 
 /** @brief 有限进度快照，不携带业务载荷；total=0 表示当前阶段总量未知。 */
 struct WorkflowProgress
@@ -80,7 +81,7 @@ struct CallSummary
 template <typename TInput, typename TOutput>
 struct OperationRef
 {
-    execution_contract::ExecutionTarget target;
+    dcp::PluginRelease target;
     std::string operation;
     std::function<CallResult<execution_contract::ExecutionPayload>(TInput)> encode;
     std::function<CallResult<TOutput>(execution_contract::ExecutionPayload)> decode;
@@ -98,16 +99,17 @@ public:
     /** @brief Runtime 在父 activity 内消费已就绪结果；false 请求 StopPending 停止新派发。 */
     using CallObserver = std::function<bool(std::size_t, execution_contract::ExecutionOutcome&)>;
     using CallPort = std::function<std::vector<execution_contract::ExecutionOutcome>(
-        std::vector<execution_contract::ExecutionInvocation>, CallOptions, CallObserver
+        std::vector<execution_contract::ExecutionCall>, CallOptions, CallObserver
     )>;
-    using InputPreparer = std::function<CallResult<execution_contract::ExecutionInvocation>(std::size_t)>;
-    using LazyCallPort = std::function<
-        std::vector<execution_contract::ExecutionOutcome>(std::size_t, InputPreparer, CallOptions, CallObserver)>;
+    using InputPreparer = std::function<CallResult<execution_contract::ExecutionCall>(std::size_t)>;
+    using LazyCallPort =
+        std::function<std::vector<CallItemSummary>(std::size_t, InputPreparer, CallOptions, CallObserver)>;
 
     /** @brief Runtime 装配入口，插件作者从 ExecuteWorkflow 参数取得上下文。 */
     WorkflowContext(
         CallPort call, std::function<bool()> stopRequested, std::function<void(WorkflowProgress)> progress,
-        LazyCallPort lazyCall = {}, std::size_t maxResultBytes = 64 * 1024 * 1024
+        LazyCallPort lazyCall = {}, std::size_t maxResultBytes = 64 * 1024 * 1024, std::string rootTaskId = {},
+        std::string taskId = {}
     );
     WorkflowContext(const WorkflowContext&) = delete;
     WorkflowContext& operator=(const WorkflowContext&) = delete;
@@ -115,7 +117,7 @@ public:
     WorkflowContext& operator=(WorkflowContext&&) = delete;
 
     /** @brief 发起一次精确发布调用；输入所有权转移，期限不得长于父调用剩余期限。 */
-    execution_contract::ExecutionOutcome Call(execution_contract::ExecutionInvocation invocation) const;
+    execution_contract::ExecutionOutcome Call(execution_contract::ExecutionCall invocation) const;
     /** @brief 类型化单次调用；编解码在父 workflow 的 activity 内执行。 */
     template <typename TInput, typename TOutput>
     CallResult<TOutput> Call(const OperationRef<TInput, TOutput>& operation, TInput input) const
@@ -127,7 +129,7 @@ public:
         if (auto* error = std::get_if<CallFailure>(&encoded)) {
             return std::move(*error);
         }
-        execution_contract::ExecutionInvocation invocation;
+        execution_contract::ExecutionCall invocation;
         invocation.target = operation.target;
         invocation.request.operation = operation.operation;
         invocation.request.input = std::get<execution_contract::ExecutionPayload>(std::move(encoded));
@@ -147,7 +149,7 @@ public:
     ) const
     {
         std::vector<std::optional<CallResult<TOutput>>> decoded(inputs.size());
-        std::vector<execution_contract::ExecutionInvocation> invocations;
+        std::vector<execution_contract::ExecutionCall> invocations;
         std::vector<std::size_t> indices;
         bool encodingFailed = false;
         for (std::size_t index = 0; index < inputs.size(); ++index) {
@@ -167,7 +169,7 @@ public:
                     encodingFailed = true;
                     continue;
                 }
-                execution_contract::ExecutionInvocation invocation;
+                execution_contract::ExecutionCall invocation;
                 invocation.target = operation.target;
                 invocation.request.operation = operation.operation;
                 invocation.request.input = std::get<execution_contract::ExecutionPayload>(std::move(encoded));
@@ -233,7 +235,7 @@ public:
         }
         CallSummary summary;
         summary.items.assign(workItems.size(), CallNotDispatched{});
-        const auto prepare = [&](std::size_t index) -> CallResult<execution_contract::ExecutionInvocation> {
+        const auto prepare = [&](std::size_t index) -> CallResult<execution_contract::ExecutionCall> {
             if (!operation.encode || !operation.decode) {
                 return CallFailure{execution_contract::ExecutionCode::kInvalidArgument, "操作codec不完整", {}};
             }
@@ -245,7 +247,7 @@ public:
             if (auto* failure = std::get_if<CallFailure>(&encoded)) {
                 return std::move(*failure);
             }
-            execution_contract::ExecutionInvocation invocation;
+            execution_contract::ExecutionCall invocation;
             invocation.target = operation.target;
             invocation.request.operation = operation.operation;
             invocation.request.input = std::get<execution_contract::ExecutionPayload>(std::move(encoded));
@@ -258,15 +260,12 @@ public:
                     return Failure(outcome);
                 }
                 const auto& actualReceipt = std::get<ExecutionSuccess>(outcome.value).receipt;
-                if (!actualReceipt) {
-                    return CallFailure{execution_contract::ExecutionCode::kInternal, "子结果缺少实际回执", {}};
-                }
                 try {
                     auto decoded = operation.decode(std::move(outcome).TakeResult());
                     if (auto* failure = std::get_if<CallFailure>(&decoded)) {
                         return std::move(*failure);
                     }
-                    return CompletedCall<TOutput>{std::get<TOutput>(std::move(decoded)), *actualReceipt};
+                    return CompletedCall<TOutput>{std::get<TOutput>(std::move(decoded)), actualReceipt};
                 } catch (const std::exception& error) {
                     return CallFailure{
                         execution_contract::ExecutionCode::kExecutionFailed,
@@ -300,8 +299,8 @@ public:
         }
         for (std::size_t index = 0; index < outcomes.size(); ++index) {
             if (std::holds_alternative<CallNotDispatched>(summary.items[index]) &&
-                outcomes[index].Code() != execution_contract::ExecutionCode::kNotDispatched) {
-                summary.items[index] = Failure(outcomes[index]);
+                !std::holds_alternative<CallNotDispatched>(outcomes[index])) {
+                summary.items[index] = std::move(outcomes[index]);
             }
         }
         return summary;
@@ -309,8 +308,12 @@ public:
 
     /** @brief 复用单次调用的集合重载，结果保持输入顺序；options.maxInFlight 必须为正。 */
     std::vector<execution_contract::ExecutionOutcome> Call(
-        std::vector<execution_contract::ExecutionInvocation> invocations, CallOptions options = {}
+        std::vector<execution_contract::ExecutionCall> invocations, CallOptions options = {}
     ) const;
+    /** @brief Runtime 固定的根归属，只用于业务溯源，不授予执行权限。 */
+    const std::string& RootTaskId() const noexcept { return m_rootTaskId; }
+    /** @brief 当前调用的准确任务身份，只用于业务溯源。 */
+    const std::string& TaskId() const noexcept { return m_taskId; }
     bool StopRequested() const;
     /** @brief 本次调用已接纳的最终结果上限，业务在分配/编码前据此预估；宿主仍复核实际结果。 */
     std::size_t MaxResultBytes() const noexcept { return m_maxResultBytes; }
@@ -320,8 +323,10 @@ public:
 private:
     static CallFailure Failure(const execution_contract::ExecutionOutcome& outcome);
     std::vector<execution_contract::ExecutionOutcome> CallImpl(
-        std::vector<execution_contract::ExecutionInvocation> invocations, CallOptions options, CallObserver observer
+        std::vector<execution_contract::ExecutionCall> invocations, CallOptions options, CallObserver observer
     ) const;
+    std::string m_rootTaskId;
+    std::string m_taskId;
     CallPort m_call;
     LazyCallPort m_lazyCall;
     std::function<bool()> m_stopRequested;
@@ -334,7 +339,7 @@ class PluginWorkflowExecutor
 {
 public:
     virtual ~PluginWorkflowExecutor() = default;
-    virtual execution_contract::ExecutionOutcome ExecuteWorkflow(
+    virtual ExecutorOutcome ExecuteWorkflow(
         const execution_contract::ExecutionRequest& request, const WorkflowContext& context
     ) = 0;
 };

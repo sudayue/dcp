@@ -17,16 +17,18 @@
 #include "infra/identity/Uuid.h"
 #include "job/JobService.h"
 #include "node/NodeService.h"
+#include "platform/node/PluginPublication.h"
 #include "projection/RuntimeDb.h"
+#include "support/InvocationTestSupport.h"
 #include "support/JobTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
 
 namespace dcp {
 namespace {
 using namespace std::chrono_literals;
+using execution_contract::BoundExecution;
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionDone;
-using execution_contract::ExecutionInvocation;
 using execution_contract::ExecutionOutcome;
 class JobServiceTest : public ::testing::Test
 {
@@ -34,7 +36,7 @@ protected:
     struct Call
     {
         NodeDispatchTarget target;
-        ExecutionInvocation invocation;
+        BoundExecution invocation;
         ExecutionDone done;
     };
     void SetUp() override
@@ -59,18 +61,17 @@ protected:
         ASSERT_TRUE(m_workers->RegisterNode(m_session.endpoint, m_session.instanceId, 4).accepted);
         Report({test::MakeJobDescriptor()});
         TaskExecutionPort port;
-        port.execute =
-            [this](NodeDispatchTarget target, ExecutionInvocation invocation, JobTimePoint, ExecutionDone done) {
-                ++m_calls;
-                std::lock_guard<std::mutex> lock(m_mutex);
-                const auto taskId = invocation.request.taskId.value();
-                auto completion = [this, taskId, done = std::move(done)](ExecutionOutcome outcome) mutable {
-                    done(std::move(outcome));
-                    m_coordinator->ReportExecutionExited(taskId);
-                };
-                m_pending.push_back({std::move(target), std::move(invocation), std::move(completion)});
-                m_condition.notify_all();
+        port.execute = [this](NodeDispatchTarget target, BoundExecution invocation, JobTimePoint, ExecutionDone done) {
+            ++m_calls;
+            std::lock_guard<std::mutex> lock(m_mutex);
+            const auto taskId = invocation.binding.taskId;
+            auto completion = [this, taskId, done = std::move(done)](ExecutionOutcome outcome) mutable {
+                done(std::move(outcome));
+                m_coordinator->ReportExecutionExited(taskId);
             };
+            m_pending.push_back({std::move(target), std::move(invocation), std::move(completion)});
+            m_condition.notify_all();
+        };
         JobServiceOptions options;
         options.executor = {1, 1, 64};
         options.maxPayloadBytes = 64;
@@ -104,7 +105,7 @@ protected:
         m_store.reset();
         std::filesystem::remove_all(m_directory);
     }
-    void Report(std::vector<PluginDescriptor> descriptors)
+    void Report(std::vector<PluginPublication> descriptors)
     {
         static std::atomic<std::uint64_t> sequence{0};
         NodePluginReport report;
@@ -171,7 +172,7 @@ TEST_F(JobServiceTest, ReservesOutputBeforeDispatchAndPreservesOpaqueOwnedInput)
     ASSERT_EQ(accepted.code, JobStartCode::kOk);
     auto call = WaitCall();
     EXPECT_EQ(call.invocation.request.input.InlineData(), bytes);
-    EXPECT_EQ(call.target.descriptor.packageDigest, std::string(64, 'a'));
+    EXPECT_EQ(call.target.descriptor.release.packageDigest, std::string(64, 'a'));
     EXPECT_EQ(m_store->UsedBytes(), 32U);
     EXPECT_EQ(std::get<JobResultFailure>(m_service->GetResult(accepted.jobId)).code, JobResultCode::kNotReady);
     Finish(call, test::MakeJobResult(bytes));
@@ -262,7 +263,10 @@ TEST_F(JobServiceTest, InvalidOrExpiredSubmissionDoesNotReserveOrExecute)
     EXPECT_EQ(Submit("input", 0ms).code, JobStartCode::kInvalidArgument);
     auto invocation = test::MakeJobInvocation();
     invocation.target.packageDigest.assign(64, 'b');
-    EXPECT_EQ(m_service->StartJob(invocation, JobTimePoint::clock::now() + 1s).code, JobStartCode::kNotFound);
+    EXPECT_EQ(
+        m_service->StartJob(dcp::test::CloneInvocation(invocation), JobTimePoint::clock::now() + 1s).code,
+        JobStartCode::kNotFound
+    );
     EXPECT_EQ(m_calls.load(), 0);
     EXPECT_EQ(m_store->UsedBytes(), 0U);
 }

@@ -1,3 +1,4 @@
+#include "support/ExecutionResultTestSupport.h"
 /** @brief 有界异步派发、预算与停机行为测试 */
 #include <atomic>
 #include <chrono>
@@ -35,12 +36,12 @@ auto IgnoreResult()
 }
 auto Succeed()
 {
-    return [](ExecutionDone done) { done(ExecutionOutcome::Succeeded("{}", "完成")); };
+    return [](ExecutionDone done) { done(test::Succeeded("{}", "完成")); };
 }
 void Finish(ExecutionDone& done)
 {
     auto completion = std::exchange(done, {});
-    completion(ExecutionOutcome::Succeeded("{}", "完成"));
+    completion(test::Succeeded("{}", "完成"));
 }
 
 TEST(JobExecutorTest, QueueFullRejectsAndStopCancelsQueuedTask)
@@ -223,8 +224,8 @@ TEST(JobExecutorTest, ConcurrentDuplicateCallbacksDeliverCompletionOnce)
     std::atomic<int> count{0};
     ASSERT_TRUE(executor.TrySubmit(pending.Start(), [&](ExecutionOutcome) { ++count; }, [] {}, 0));
     auto done = pending.Wait();
-    std::thread first([done] { done(ExecutionOutcome::Succeeded("first")); });
-    std::thread second([done] { done(ExecutionOutcome::Succeeded("second")); });
+    std::thread first([done] { done(test::Succeeded("first")); });
+    std::thread second([done] { done(test::Succeeded("second")); });
     first.join();
     second.join();
     done = {};
@@ -240,7 +241,7 @@ TEST(JobExecutorTest, ExceptionAfterInlineCompletionDoesNotDeliverSecondCompleti
     std::promise<void> completed;
     ASSERT_TRUE(executor.TrySubmit(
         [](ExecutionDone done) {
-            done(ExecutionOutcome::Succeeded("bytes"));
+            done(test::Succeeded("bytes"));
             throw std::runtime_error("完成后发起函数异常");
         },
         [&](ExecutionOutcome) {

@@ -41,7 +41,7 @@ NodePluginReport MakeReport(
     report.reportSequence = ++sequence;
     report.session = {endpoint, instanceId};
     auto descriptor = test::TestDescriptor("test.model." + std::to_string(pluginId));
-    descriptor.displayName = name;
+    descriptor.metadata.displayName = name;
     report.instances.push_back(test::AdvertisePlugin(std::move(descriptor), instanceId));
     return report;
 }
@@ -289,7 +289,7 @@ TEST_F(NodeServiceTest, StalePluginReportCannotOverwriteNewInstance)
 
     const auto stale = service.ApplyReleaseReport(MakeReport("worker-a", "instance-old"));
     EXPECT_FALSE(stale.accepted);
-    EXPECT_TRUE(service.ListPluginDescriptors().empty());
+    EXPECT_TRUE(service.ListPluginPublications().empty());
 }
 
 TEST_F(NodeServiceTest, ReleaseDiscoveryAndContractConflictUseCompleteIdentity)
@@ -301,12 +301,12 @@ TEST_F(NodeServiceTest, ReleaseDiscoveryAndContractConflictUseCompleteIdentity)
     ASSERT_TRUE(service.RegisterNode("worker-b", "instance-b", 2).accepted);
     EXPECT_TRUE(service.ApplyReleaseReport(MakeReport("worker-b", "instance-b", 7, "模型B")).accepted);
     auto conflicting = MakeReport("worker-b", "instance-b", 7);
-    conflicting.instances.front().advertisement.definition.packageDigest.assign(64, 'b');
+    conflicting.instances.front().advertisement.definition.release.packageDigest.assign(64, 'b');
     EXPECT_FALSE(service.ApplyReleaseReport(conflicting).accepted);
-    const auto plugins = service.ListPluginDescriptors();
+    const auto plugins = service.ListPluginPublications();
     ASSERT_EQ(1U, plugins.size());
-    EXPECT_EQ("test.model.7", plugins.front().pluginId);
-    EXPECT_EQ(std::string(64, 'a'), plugins.front().packageDigest);
+    EXPECT_EQ("test.model.7", plugins.front().release.pluginId);
+    EXPECT_EQ(std::string(64, 'a'), plugins.front().release.packageDigest);
 }
 
 TEST_F(NodeServiceTest, ConditionalInvalidationPreservesReplacement)

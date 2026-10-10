@@ -12,7 +12,7 @@
 #include <string_view>
 #include <vector>
 
-#include "contracts/PluginDescriptor.h"
+#include "contracts/PluginContract.h"
 
 namespace dcp::plugin {
 

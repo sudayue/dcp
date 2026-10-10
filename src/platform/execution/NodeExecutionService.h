@@ -53,11 +53,11 @@ public:
         const std::string& taskId, const std::string& requesterInstanceId = {}
     ) const;
     /** @brief 校验真实父实例后填写本跳及控制转发身份，阻塞边界后仍须复核。 */
-    std::optional<execution_contract::ExecutionOutcome> PrepareChild(execution_contract::ExecutionInvocation& invocation
+    std::optional<execution_contract::ExecutionOutcome> PrepareChild(execution_contract::ChildInvocation& invocation
     ) const;
     /** @brief 核对本机绑定并领取一次执行权，拒绝同 taskId 重送；成功时缩短剩余期限。 */
     std::optional<execution_contract::ExecutionOutcome> AuthorizeExecution(
-        execution_contract::ExecutionInvocation& metadata, std::size_t inputBytes
+        execution_contract::ExecutionAuthorization& metadata
     );
     /** @brief 关闭计算接纳，不等待已接纳计算 */
     void Close();
@@ -68,7 +68,7 @@ public:
     /** @brief Permit 覆盖发起、完成通知及清理尾部；允许内联完成 */
     /** @brief 执行业务字节，不解释 JSON；deadline 为本跳到达时建立的单调时钟期限。 */
     void ExecuteAsync(
-        execution_contract::ExecutionInvocation invocation, node_execution::TimePoint deadline,
+        execution_contract::BoundExecution invocation, node_execution::TimePoint deadline,
         execution_contract::ExecutionDone done
     );
     NodeExecutionState GetState() const;

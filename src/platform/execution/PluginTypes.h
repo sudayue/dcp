@@ -12,7 +12,8 @@
 #include <string>
 #include <vector>
 
-#include "contracts/PluginDescriptor.h"
+#include "contracts/PluginContract.h"
+#include "platform/node/PluginPublication.h"
 
 namespace dcp {
 struct PluginProbeResult
@@ -20,9 +21,9 @@ struct PluginProbeResult
     bool transportSucceeded = false;
     std::string instanceId;
     std::string message;
-    PluginDescriptor descriptor{};
+    PluginPublication descriptor{};
     std::string instanceName{};
-    std::optional<PluginInstancePolicy> policy = std::nullopt;
+    std::optional<PluginCapabilities> policy = std::nullopt;
 };
 
 }  // namespace dcp
@@ -35,10 +36,10 @@ struct RegisterPluginCommand
 {
     std::string instanceId;
     std::string rpcEndpoint;
-    PluginDescriptor descriptor{};
+    PluginPublication descriptor{};
     std::string instanceName{};
-    /// 缺失为完整定义；正式 RPC 总是交付明确实例策略。
-    std::optional<PluginInstancePolicy> policy = std::nullopt;
+    /// 登记必须携带明确实例能力；缺失时拒绝，不隐式启用完整定义。
+    std::optional<PluginCapabilities> policy = std::nullopt;
 };
 
 struct PluginInstance
@@ -46,17 +47,17 @@ struct PluginInstance
     std::string instanceId;
     std::string rpcEndpoint;
     TimePoint heartbeatDeadline;
-    PluginDescriptor descriptor{};
+    PluginPublication descriptor{};
     std::string instanceName{};
     std::size_t activeInvocations = 0;
-    PluginInstancePolicy policy;
+    PluginCapabilities policy;
 };
 
 struct PluginTarget
 {
     std::string instanceId;
     std::string rpcEndpoint;
-    PluginDescriptor descriptor{};
+    PluginPublication descriptor{};
 };
 
 struct RuntimeToken

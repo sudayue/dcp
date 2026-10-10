@@ -17,7 +17,7 @@
 
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionFailure;
-using dcp::execution_contract::ExecutionSuccess;
+using ExecutionSuccess = dcp::plugin::ExecutorSuccess;
 namespace {
 
 namespace fs = std::filesystem;
@@ -204,7 +204,7 @@ TEST_F(ModelPackageTest, CallsBothActualAbis)
         ASSERT_NE(library, nullptr);
         const auto result = library->Invoke(R"({"value":42})", 1024);
         ASSERT_TRUE(result.IsSucceeded()) << result.message;
-        EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.InlineData(), R"({"echo":{"value":42}})");
+        EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.bytes, R"({"echo":{"value":42}})");
     }
 }
 

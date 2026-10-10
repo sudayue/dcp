@@ -8,9 +8,11 @@ using dcp::execution_contract::ExecutionFailure;
 
 WorkflowContext::WorkflowContext(
     CallPort call, std::function<bool()> stopRequested, std::function<void(WorkflowProgress)> progress,
-    LazyCallPort lazyCall, std::size_t maxResultBytes
+    LazyCallPort lazyCall, std::size_t maxResultBytes, std::string rootTaskId, std::string taskId
 )
-    : m_call(std::move(call))
+    : m_rootTaskId(std::move(rootTaskId))
+    , m_taskId(std::move(taskId))
+    , m_call(std::move(call))
     , m_lazyCall(std::move(lazyCall))
     , m_stopRequested(std::move(stopRequested))
     , m_progress(std::move(progress))
@@ -21,9 +23,9 @@ WorkflowContext::WorkflowContext(
     }
 }
 
-execution_contract::ExecutionOutcome WorkflowContext::Call(execution_contract::ExecutionInvocation invocation) const
+execution_contract::ExecutionOutcome WorkflowContext::Call(execution_contract::ExecutionCall invocation) const
 {
-    std::vector<execution_contract::ExecutionInvocation> invocations;
+    std::vector<execution_contract::ExecutionCall> invocations;
     invocations.push_back(std::move(invocation));
     CallOptions options;
     options.maxInFlight = 1;
@@ -32,7 +34,7 @@ execution_contract::ExecutionOutcome WorkflowContext::Call(execution_contract::E
 }
 
 std::vector<execution_contract::ExecutionOutcome> WorkflowContext::Call(
-    std::vector<execution_contract::ExecutionInvocation> invocations, CallOptions options
+    std::vector<execution_contract::ExecutionCall> invocations, CallOptions options
 ) const
 {
     return CallImpl(std::move(invocations), options, {});
@@ -45,7 +47,7 @@ CallFailure WorkflowContext::Failure(const execution_contract::ExecutionOutcome&
 }
 
 std::vector<execution_contract::ExecutionOutcome> WorkflowContext::CallImpl(
-    std::vector<execution_contract::ExecutionInvocation> invocations, CallOptions options, CallObserver observer
+    std::vector<execution_contract::ExecutionCall> invocations, CallOptions options, CallObserver observer
 ) const
 {
     if (options.maxInFlight == 0 || (options.failurePolicy != CallFailurePolicy::kCollectAll &&

@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "infra/identity/Uuid.h"
+#include "infra/log/Log.h"
 
 namespace dcp {
 using dcp::execution_contract::ExecutionSuccess;
@@ -20,13 +21,13 @@ std::optional<std::string> ValidateSuccessfulResult(const JobRecord& record, con
         return "成功结果合同或大小不符合接纳时的描述";
     }
     const auto& receipt = success.receipt;
-    if (!receipt) {
+    if (!IsValidUuid(receipt.pluginInstanceId)) {
         return "成功结果缺少实际执行回执";
     }
     const auto& selected = record.selection;
-    if (receipt->target.pluginId != selected.pluginId || receipt->target.version != selected.version ||
-        receipt->target.packageDigest != selected.packageDigest || receipt->operation != selected.operation ||
-        !IsValidUuid(receipt->pluginInstanceId)) {
+    if (receipt.target.pluginId != selected.release.pluginId || receipt.target.version != selected.release.version ||
+        receipt.target.packageDigest != selected.release.packageDigest || receipt.operation != selected.operation ||
+        !IsValidUuid(receipt.pluginInstanceId)) {
         return "成功结果实际发布、操作或实例身份不匹配";
     }
     return std::nullopt;
@@ -45,8 +46,8 @@ JobRegistry::JobRegistry(JobRegistryOptions options, JobResultStore& store, Resu
 {
 }
 std::optional<ResultStoreFailure> JobRegistry::CreatePendingJob(
-    const std::string& jobId, const execution_contract::ExecutionInvocation& invocation,
-    const PayloadSchema& expectedOutput, JobTimePoint deadline
+    const std::string& jobId, const execution_contract::ExecutionCall& invocation, const PayloadSchema& expectedOutput,
+    JobTimePoint deadline
 )
 {
     if (auto failure = m_store.Reserve(jobId, invocation.maxResultBytes)) {
@@ -105,12 +106,16 @@ bool JobRegistry::CancelJob(const std::string& jobId)
     return true;
 }
 bool JobRegistry::PublishResult(
-    const std::string& jobId, const execution_contract::ExecutionPayload& payload, JobTimePoint deadline,
-    std::string& error
+    const std::string& jobId, execution_contract::ExecutionPayload& payload, JobTimePoint deadline, std::string& error
 )
 {
     if (payload.IsInline()) {
-        return m_store.Publish(jobId, payload.InlineData(), error);
+        auto publication = m_store.Publish(jobId, payload.InlineData());
+        if (const auto* failure = std::get_if<BlobFailure>(&publication)) {
+            error = failure->message;
+            return false;
+        }
+        return true;
     }
     if (!m_readResult) {
         error = "Job 未装配引用结果读取端口";
@@ -130,13 +135,27 @@ bool JobRegistry::PublishResult(
         error = "Job 读取租约与成功结果的数据身份不符";
         return false;
     }
-    return m_store.Publish(
+    auto publication = m_store.Publish(
         jobId, payload.ByteSize(),
         [&lease](std::size_t offset, char* buffer, std::size_t length, std::size_t& read, std::string& message) {
-            return lease.Read(offset, buffer, length, read, message);
+            if (auto failure = lease.Read(offset, buffer, length, read)) {
+                message = failure->message;
+                return false;
+            }
+            return true;
         },
-        error, lease.Reference().sha256
+        lease.Reference().sha256
     );
+    if (const auto* failure = std::get_if<BlobFailure>(&publication)) {
+        error = failure->message;
+        return false;
+    }
+    if (auto consumption = payload.TakeConsumption()) {
+        if (lease.ConfirmConsumption(std::move(*consumption))) {
+            WARNLOG("最终文件发布后的数据消费确认失败，由发布期限回收兜底");
+        }
+    }
+    return true;
 }
 
 bool JobRegistry::CompleteJob(const std::string& jobId, ExecutionOutcome outcome)
@@ -191,9 +210,9 @@ bool JobRegistry::CompleteJob(const std::string& jobId, ExecutionOutcome outcome
         const auto& success = std::get<ExecutionSuccess>(outcome.value);
         const auto& payload = success.result;
         const auto& receipt = success.receipt;
-        if (receipt) {
+        {
             metadata = JobResultMetadata{
-                payload.Schema(), payload.ByteSize(), *receipt, now + record->resultRetention,
+                payload.Schema(), payload.ByteSize(), receipt, now + record->resultRetention,
                 wallNow + record->resultRetention
             };
             stage = JobFailureStage::kNone;

@@ -57,7 +57,7 @@ public:
 private:
     GatewayHttpResponse SubmitJob(const GatewayHttpRequest& request, const std::string& pluginId);
     GatewayHttpResponse SubmitInvocation(
-        execution_contract::ExecutionInvocation invocation, std::chrono::steady_clock::time_point receivedAt
+        execution_contract::ExecutionCall invocation, std::chrono::steady_clock::time_point receivedAt
     );
     GatewayHttpResponse QueryJob(const std::string& jobId);
     GatewayHttpResponse ReadResult(const std::string& jobId);

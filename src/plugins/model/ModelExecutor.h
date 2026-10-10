@@ -36,8 +36,7 @@ public:
      */
     static std::unique_ptr<ModelExecutor> Load(const ModelPackage& package, std::string& error);
 
-    execution_contract::ExecutionOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext& context)
-        override;
+    ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext& context) override;
 
 private:
     struct Impl;

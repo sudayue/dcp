@@ -22,6 +22,7 @@
 
 #include "infra/log/Log.h"
 #include "node/NodeDirectory.h"
+#include "platform/node/PluginPublication.h"
 
 namespace dcp {
 namespace {
@@ -372,12 +373,15 @@ bool RuntimeDb::WritePluginsLocked(
         const auto enabledText = enabled.dump();
         const auto& limits = descriptor.limits;
         auto insert = Prepare(m_db, kInsertSql);
-        if (!insert || !BindText(insert.get(), 1, endpoint) || !BindText(insert.get(), 2, descriptor.pluginId) ||
-            !BindText(insert.get(), 3, descriptor.version) || !BindText(insert.get(), 4, descriptor.packageDigest) ||
+        if (!insert || !BindText(insert.get(), 1, endpoint) ||
+            !BindText(insert.get(), 2, descriptor.release.pluginId) ||
+            !BindText(insert.get(), 3, descriptor.release.version) ||
+            !BindText(insert.get(), 4, descriptor.release.packageDigest) ||
             !BindText(insert.get(), 5, instance.instanceId) || !BindText(insert.get(), 6, instance.rpcEndpoint) ||
-            !BindText(insert.get(), 7, instance.instanceName) || !BindText(insert.get(), 8, descriptor.displayName) ||
-            !BindText(insert.get(), 9, std::string(PluginSourceName(descriptor.source))) ||
-            !BindText(insert.get(), 10, descriptor.adapter) || !BindText(insert.get(), 11, operationsText) ||
+            !BindText(insert.get(), 7, instance.instanceName) ||
+            !BindText(insert.get(), 8, descriptor.metadata.displayName) ||
+            !BindText(insert.get(), 9, std::string(PluginSourceName(descriptor.metadata.source))) ||
+            !BindText(insert.get(), 10, descriptor.metadata.adapter) || !BindText(insert.get(), 11, operationsText) ||
             !BindText(insert.get(), 12, enabledText) ||
             sqlite3_bind_int64(insert.get(), 13, static_cast<sqlite3_int64>(advertisement.maxLiveSessions)) !=
                 SQLITE_OK ||

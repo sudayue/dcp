@@ -11,7 +11,7 @@
 
 #include "PluginRuntime.h"
 #include "infra/identity/Uuid.h"
-#include "transport/ExecutionV5Codec.h"
+#include "transport/ExecutionV6Codec.h"
 
 namespace dcp::plugin {
 namespace {
@@ -23,7 +23,7 @@ struct Reply
 {
     std::shared_ptr<RuntimeAdmissionLease> wireInputLease;
     google::protobuf::RpcController* controller = nullptr;
-    execution::v5::ExecuteResponse* response = nullptr;
+    execution::v6::ExecuteResponse* response = nullptr;
     google::protobuf::Closure* done = nullptr;
     std::string requestId;
     PluginSelection selected;
@@ -46,7 +46,7 @@ struct Reply
         }
         brpc::ClosureGuard guard(completion);
         try {
-            protocol::v5::WriteOutcome(requestId, selected, outputSchema, instanceId, std::move(outcome), response);
+            protocol::v6::WriteOutcome(requestId, selected, outputSchema, instanceId, std::move(outcome), response);
         } catch (...) {
             if (controller) {
                 controller->SetFailed("无法写入插件执行响应");
@@ -55,11 +55,11 @@ struct Reply
     }
 };
 void Reject(
-    const execution::v5::ExecuteRequest* request, execution::v5::ExecuteResponse* response, ExecutionCode code,
+    const execution::v6::ExecuteRequest* request, execution::v6::ExecuteResponse* response, ExecutionCode code,
     std::string message
 )
 {
-    protocol::v5::WriteOutcome(
+    protocol::v6::WriteOutcome(
         request ? request->request_id() : "", {}, {}, {}, ExecutionOutcome::Rejected(code, std::move(message)), response
     );
 }
@@ -77,22 +77,22 @@ void PluginRuntimeRpc::ConfigureObservation(PluginRuntimeObservation observation
     m_observation = std::move(observation);
 }
 void PluginRuntimeRpc::Probe(
-    google::protobuf::RpcController* controller, const v5::ProbeRequest* request, v5::ProbeResponse* response,
+    google::protobuf::RpcController* controller, const v6::ProbeRequest* request, v6::ProbeResponse* response,
     google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    if (!request || request->protocol_version() != protocol::v5::kExecutionProtocolVersion) {
+    if (!request || request->protocol_version() != protocol::v6::kExecutionProtocolVersion) {
         if (controller) {
             controller->SetFailed("插件 Probe 协议不兼容或 Runtime 不可用");
         }
         return;
     }
     response->Clear();
-    protocol::v5::WriteAdvertisement(m_runtime.Advertisement(), response->mutable_plugin());
+    protocol::v6::WriteAdvertisement(m_runtime.Advertisement(), response->mutable_plugin());
     response->set_instance_id(m_runtime.InstanceId());
     response->set_instance_name(m_runtime.InstanceName());
-    response->set_protocol_version(protocol::v5::kExecutionProtocolVersion);
+    response->set_protocol_version(protocol::v6::kExecutionProtocolVersion);
     const auto snapshot = m_runtime.Snapshot();
     response->set_running(snapshot.compute.running);
     response->set_queued(snapshot.compute.queued);
@@ -127,8 +127,8 @@ void PluginRuntimeRpc::Probe(
     }
 }
 void PluginRuntimeRpc::Execute(
-    google::protobuf::RpcController* controller, const execution::v5::ExecuteRequest* request,
-    execution::v5::ExecuteResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const execution::v6::ExecuteRequest* request,
+    execution::v6::ExecuteResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
@@ -140,14 +140,14 @@ void PluginRuntimeRpc::Execute(
     auto reply = std::make_shared<Reply>();
     try {
         // 原线协议输入与解码后的拥有副本分别预留；本预留覆盖 RPC 捕获的完整尾部。
-        reply->wireInputLease = m_runtime.AcquireWireInput(request->input().data().size());
+        reply->wireInputLease = m_runtime.AcquireWireInput(request->input().inline_payload().data().size());
         if (!reply->wireInputLease) {
             Reject(request, response, ExecutionCode::kUnavailable, "插件线协议输入容量不足或正在停止");
             return;
         }
         std::string error;
         auto invocation =
-            protocol::v5::ReadInvocation(*request, m_runtime.Advertisement().definition.limits.maxInputBytes, error);
+            protocol::v6::ReadInvocation(*request, m_runtime.Advertisement().definition.limits.maxInputBytes, error);
         if (!invocation) {
             Reject(request, response, ExecutionCode::kInvalidArgument, std::move(error));
             return;
@@ -156,7 +156,8 @@ void PluginRuntimeRpc::Execute(
         reply->response = response;
         reply->requestId = invocation->request.requestId;
         reply->selected = execution_contract::MakePluginSelection(*invocation);
-        const auto* operation = FindPluginOperation(m_runtime.Advertisement().definition, reply->selected.operation);
+        const auto* operation =
+            FindPluginOperation(m_runtime.Advertisement().definition.operations, reply->selected.operation);
         if (operation) {
             reply->outputSchema = operation->output;
         }
@@ -176,37 +177,37 @@ void PluginRuntimeRpc::Execute(
     }
 }
 void PluginRuntimeRpc::CancelExecution(
-    google::protobuf::RpcController*, const execution::v5::ExecutionControlRequest* request,
-    execution::v5::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const execution::v6::ExecutionControlRequest* request,
+    execution::v6::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(5);
+    response->set_protocol_version(6);
     const auto taskId =
         request && IsValidUuid(request->task_id()) ? std::optional<std::string>(request->task_id()) : std::nullopt;
-    const auto reason = request ? protocol::v5::ReadExecutionCode(request->reason()) : std::nullopt;
-    if (!taskId || !reason || request->protocol_version() != 5 ||
+    const auto reason = request ? protocol::v6::ReadExecutionCode(request->reason()) : std::nullopt;
+    if (!taskId || !reason || request->protocol_version() != 6 ||
         request->expected_instance_id() != m_runtime.InstanceId()) {
         return;
     }
     response->set_accepted(m_runtime.Cancel(*taskId, *reason));
 }
 void PluginRuntimeRpc::QueryExecutionState(
-    google::protobuf::RpcController*, const execution::v5::ExecutionControlRequest* request,
-    execution::v5::ExecutionStateResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const execution::v6::ExecutionControlRequest* request,
+    execution::v6::ExecutionStateResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(5);
+    response->set_protocol_version(6);
     const auto taskId =
         request && IsValidUuid(request->task_id()) ? std::optional<std::string>(request->task_id()) : std::nullopt;
-    if (!taskId || request->protocol_version() != 5 || request->expected_instance_id() != m_runtime.InstanceId()) {
+    if (!taskId || request->protocol_version() != 6 || request->expected_instance_id() != m_runtime.InstanceId()) {
         return;
     }
     const auto state = m_runtime.Find(*taskId);
     response->set_known(state.has_value());
     if (state) {
-        protocol::v5::WriteExecutionState(*state, response->mutable_state());
+        protocol::v6::WriteExecutionState(*state, response->mutable_state());
     }
 }
 }  // namespace dcp::plugin

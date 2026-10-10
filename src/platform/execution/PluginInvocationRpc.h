@@ -8,12 +8,12 @@
 
 #include "contracts/ChildInvocation.h"
 #include "platform/job/TaskInvocationRpcSupport.h"
-#include "task_v5.pb.h"
+#include "task_v6.pb.h"
 
 namespace dcp {
 class NodeExecutionService;
 
-class PluginInvocationRpc final : public task::v5::TaskInvocationService
+class PluginInvocationRpc final : public task::v6::TaskInvocationService
 {
 public:
     PluginInvocationRpc(
@@ -21,22 +21,22 @@ public:
         std::size_t maxInputBytes, std::function<bool(const std::string&, const std::string&)> cancelChild = {}
     );
     void AuthorizeExecution(
-        google::protobuf::RpcController* controller, const task::v5::AuthorizeExecutionRequest* request,
-        task::v5::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v6::AuthorizeExecutionRequest* request,
+        task::v6::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
     ) override;
     void InvokeChild(
-        google::protobuf::RpcController* controller, const task::v5::InvokeChildRequest* request,
-        task::v5::InvokeChildResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v6::InvokeChildRequest* request,
+        task::v6::InvokeChildResponse* response, google::protobuf::Closure* done
     ) override;
 
 private:
     void ReportExecutionState(
-        google::protobuf::RpcController* controller, const execution::v5::ExecutionStateReport* request,
-        execution::v5::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const execution::v6::ExecutionStateReport* request,
+        execution::v6::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override;
     void CancelChild(
-        google::protobuf::RpcController* controller, const task::v5::CancelChildRequest* request,
-        execution::v5::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v6::CancelChildRequest* request,
+        execution::v6::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override;
 
     NodeExecutionService& m_tasks;

@@ -25,16 +25,16 @@
 
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionFailure;
-using dcp::execution_contract::ExecutionSuccess;
+using ExecutionSuccess = dcp::plugin::ExecutorSuccess;
 namespace {
 
 using execution_contract::ExecutionCode;
-using execution_contract::ExecutionOutcome;
+using ExecutionOutcome = dcp::plugin::ExecutorOutcome;
 
 class FakeExecutor final : public PluginExecutor
 {
 public:
-    ExecutionOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext&) override
+    dcp::plugin::ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext&) override
     {
         ++calls;
         {
@@ -47,9 +47,11 @@ public:
             throw std::runtime_error("模拟执行异常");
         }
         if (fail) {
-            return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "模拟执行失败");
+            return dcp::plugin::ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "模拟执行失败");
         }
-        return ExecutionOutcome::Succeeded(arrayResult ? "[]" : R"({"echo":)" + request.input.InlineData() + "}");
+        return dcp::plugin::ExecutorOutcome::Succeeded(
+            arrayResult ? "[]" : R"({"echo":)" + request.input.InlineData() + "}"
+        );
     }
 
     void Block()
@@ -120,7 +122,6 @@ TEST(ComputeRuntimeTest, CancelledNonCooperatingExecutionRetainsSlotAndExitLease
     auto tracker = std::make_shared<ExecutionTracker>();
     const std::string taskId{"root"};
     auto request = test::MakePluginRequest("{}");
-    request.taskId = taskId;
     PluginExecutionBudget budget;
     budget.executionLease = tracker->Admit(taskId);
     budget.stopRequested = [tracker, taskId] {
@@ -219,7 +220,7 @@ TEST(ComputeRuntimeTest, ExecutesValidJsonObject)
 
     const auto result = Calculate(runtime, R"({"input":1})");
     EXPECT_EQ(ExecutionCode::kSucceeded, result.Code());
-    EXPECT_EQ(R"({"echo":{"input":1}})", std::get<ExecutionSuccess>(result.value).result.InlineData());
+    EXPECT_EQ(R"({"echo":{"input":1}})", std::get<ExecutionSuccess>(result.value).result.bytes);
     EXPECT_EQ(1, observer->calls.load());
     EXPECT_EQ("plugin-instance", runtime.InstanceId());
 }
@@ -242,7 +243,7 @@ TEST(ComputeRuntimeTest, ExecutionKeepsInputAfterCallerChangesBuffer)
 
     ASSERT_TRUE(entered);
     EXPECT_EQ(ExecutionCode::kSucceeded, result.Code());
-    EXPECT_EQ(R"({"echo":{"value":"original"}})", std::get<ExecutionSuccess>(result.value).result.InlineData());
+    EXPECT_EQ(R"({"echo":{"value":"original"}})", std::get<ExecutionSuccess>(result.value).result.bytes);
 }
 
 TEST(ComputeRuntimeTest, ForwardsOpaqueInputAndRejectsOversizedInput)
@@ -251,9 +252,7 @@ TEST(ComputeRuntimeTest, ForwardsOpaqueInputAndRejectsOversizedInput)
     EXPECT_EQ(ExecutionCode::kSucceeded, Calculate(runtime, "[]").Code());
     EXPECT_EQ(ExecutionCode::kSucceeded, Calculate(runtime, "invalid").Code());
     const std::string binary("A\0\xffZ", 4);
-    EXPECT_EQ(
-        R"({"echo":)" + binary + "}", std::get<ExecutionSuccess>(Calculate(runtime, binary).value).result.InlineData()
-    );
+    EXPECT_EQ(R"({"echo":)" + binary + "}", std::get<ExecutionSuccess>(Calculate(runtime, binary).value).result.bytes);
     EXPECT_EQ(ExecutionCode::kInvalidArgument, Calculate(runtime, std::string(65, 'x')).Code());
 }
 
@@ -271,7 +270,7 @@ TEST(ComputeRuntimeTest, MapsExecutorFailureExceptionAndForwardsSuccessResult)
     observer->arrayResult = true;
     const auto forwarded = Calculate(runtime, "{}");
     EXPECT_EQ(ExecutionCode::kSucceeded, forwarded.Code());
-    EXPECT_EQ("[]", std::get<ExecutionSuccess>(forwarded.value).result.InlineData());
+    EXPECT_EQ("[]", std::get<ExecutionSuccess>(forwarded.value).result.bytes);
 }
 
 TEST(ComputeRuntimeTest, CapacityRejectsWhenNoQueueSlotRemains)
@@ -518,7 +517,6 @@ TEST(ComputeRuntimeTest, TimedOutExecutionRetainsFinalReportUntilDrainCompletes)
     });
     const std::string taskId{"root"};
     auto request = test::MakePluginRequest("{}");
-    request.taskId = taskId;
     PluginExecutionBudget budget;
     budget.deadline = std::chrono::steady_clock::now() + 50ms;
     budget.executionLease = tracker->Admit(taskId);
@@ -601,7 +599,10 @@ TEST(ComputeRuntimeTest, RejectsZeroRunningLimit)
 class ResultExecutor final : public PluginExecutor
 {
 public:
-    ExecutionOutcome Execute(const ExecutionRequest&, const PluginExecutionContext&) override { return result; }
+    dcp::plugin::ExecutorOutcome Execute(const ExecutionRequest&, const PluginExecutionContext&) override
+    {
+        return result;
+    }
     ExecutionOutcome result = ExecutionOutcome::Failed(ExecutionCode::kInternal, "尚未配置结果");
 
 private:
@@ -616,7 +617,7 @@ TEST(ComputeRuntimeTest, PreservesResultLimitsAndFailureDiagnostics)
     ComputeRuntime runtime(std::move(executor), options);
     for (const auto& result : {std::string("{}"), std::string("[]"), std::string(""), std::string("x")}) {
         observer->result = ExecutionOutcome::Succeeded(result);
-        EXPECT_EQ(result, std::get<ExecutionSuccess>(Calculate(runtime, "{}").value).result.InlineData());
+        EXPECT_EQ(result, std::get<ExecutionSuccess>(Calculate(runtime, "{}").value).result.bytes);
     }
     observer->result = ExecutionOutcome::Succeeded(std::string(65, 'x'));
     EXPECT_EQ(ExecutionCode::kExecutionFailed, Calculate(runtime, "{}").Code());
@@ -636,7 +637,10 @@ TEST(ComputeRuntimeTest, PreservesResultLimitsAndFailureDiagnostics)
 
 PluginExecutionBudget MakeBudget(std::chrono::milliseconds remaining, std::size_t maxResultBytes = 128)
 {
-    return {std::chrono::steady_clock::now() + remaining, maxResultBytes};
+    PluginExecutionBudget budget;
+    budget.deadline = std::chrono::steady_clock::now() + remaining;
+    budget.maxResultBytes = maxResultBytes;
+    return budget;
 }
 
 std::future<ExecutionOutcome> StartWithBudget(ComputeRuntime& runtime, std::string data, PluginExecutionBudget budget)
@@ -835,7 +839,6 @@ TEST(ComputeRuntimeTest, TimedOutCallbackTailKeepsSlotAfterAlgorithmReturns)
     auto tracker = std::make_shared<ExecutionTracker>();
     const std::string taskId{"root"};
     auto request = test::MakePluginRequest("{}");
-    request.taskId = taskId;
     auto budget = MakeBudget(30ms);
     budget.executionLease = tracker->Admit(taskId);
     runtime.CalculateAsync(std::move(request), std::move(budget), [&](ExecutionOutcome outcome) {

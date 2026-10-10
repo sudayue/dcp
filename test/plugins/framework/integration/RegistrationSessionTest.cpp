@@ -1,3 +1,4 @@
+#include "support/PluginCapabilitiesTestSupport.h"
 /**
  * @file RegistrationSessionTest.cpp
  * @brief Plugin v3 注册与心跳会话集成测试
@@ -17,19 +18,20 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
-#include "plugin_registration_v5.pb.h"
+#include "plugin_registration_v6.pb.h"
+#include "plugins/framework/PluginDefinition.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "plugins/framework/registration/RegistrationSession.h"
 
 namespace dcp {
 namespace {
 
-class FakeRegistry final : public dcp::node::v5::PluginRegistrationService
+class FakeRegistry final : public dcp::node::v6::PluginRegistrationService
 {
 public:
     void RegisterPlugin(
-        google::protobuf::RpcController*, const dcp::node::v5::RegisterPluginRequest*,
-        dcp::node::v5::RegisterPluginResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::v6::RegisterPluginRequest*,
+        dcp::node::v6::RegisterPluginResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -43,25 +45,25 @@ public:
         int failures = m_failuresRemaining.load(std::memory_order_relaxed);
         if (failures > 0) {
             m_failuresRemaining.fetch_sub(1, std::memory_order_relaxed);
-            response->set_protocol_version(5);
+            response->set_protocol_version(6);
             response->set_success(false);
             response->set_message("模拟注册失败");
             return;
         }
         m_registered.store(true, std::memory_order_release);
-        response->set_protocol_version(5);
+        response->set_protocol_version(6);
         response->set_success(true);
         response->set_message("ok");
     }
 
     void PluginHeartbeat(
-        google::protobuf::RpcController*, const dcp::node::v5::PluginHeartbeatRequest*,
-        dcp::node::v5::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::v6::PluginHeartbeatRequest*,
+        dcp::node::v6::PluginHeartbeatResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
         m_heartbeatCount.fetch_add(1, std::memory_order_relaxed);
-        response->set_protocol_version(5);
+        response->set_protocol_version(6);
         response->set_registered(m_registered.exchange(true, std::memory_order_acq_rel));
     }
 
@@ -108,7 +110,7 @@ public:
     {
         brpc::ServiceOptions options;
         options.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-        return m_server.AddService(static_cast<dcp::node::v5::PluginRegistrationService*>(&m_service), options) == 0 &&
+        return m_server.AddService(static_cast<dcp::node::v6::PluginRegistrationService*>(&m_service), options) == 0 &&
                m_server.Start("127.0.0.1:0", nullptr) == 0;
     }
 
@@ -136,18 +138,19 @@ RegistrationSessionOptions MakeOptions()
 RegistrationTransport MakeTransport(const std::string& nodeEndpoint)
 {
     const PluginRegistrationClient client({nodeEndpoint, 1000});
-    PluginDescriptor descriptor;
-    descriptor.pluginId = "model.bellhop";
-    descriptor.displayName = "Bellhop 声场模型";
-    descriptor.source = PluginSource::kExternal;
-    descriptor.adapter = "model";
-    descriptor.version = "1.5";
-    descriptor.packageDigest.assign(64, 'a');
+    plugin::PluginDefinition descriptor;
+    descriptor.release.pluginId = "model.bellhop";
+    descriptor.metadata.displayName = "Bellhop 声场模型";
+    descriptor.metadata.source = PluginSource::kExternal;
+    descriptor.metadata.adapter = "model";
+    descriptor.release.version = "1.5";
+    descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {{"model.invoke", {"model.json", 1}, {"model.json", 1}}};
     RegistrationTransport transport;
     transport.registerPlugin = [client, descriptor] {
         return client.RegisterPlugin(
-            descriptor, "127.0.0.1:9001", "123e4567-e89b-42d3-a456-426614174000", "bellhop-test"
+            descriptor, "127.0.0.1:9001", "123e4567-e89b-42d3-a456-426614174000", "bellhop-test",
+            dcp::test::EnabledCapabilities(descriptor)
         );
     };
     transport.heartbeat = [client] {

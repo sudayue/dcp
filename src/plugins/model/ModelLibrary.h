@@ -10,7 +10,7 @@
 #include <string>
 
 #include "ModelPackage.h"
-#include "contracts/ExecutionContract.h"
+#include "plugins/framework/ExecutorOutcome.h"
 
 namespace dcp::plugin {
 
@@ -36,7 +36,7 @@ public:
      * @return 成功载荷或统一错误；非零算法返回码及输出保留为有限诊断。
      * @note cstr 输入不允许嵌入 NUL；异常路径也负责 free 已交付的输出。
      */
-    execution_contract::ExecutionOutcome Invoke(const std::string& input, std::size_t maxResultBytes) const;
+    ExecutorOutcome Invoke(const std::string& input, std::size_t maxResultBytes) const;
 
 private:
     struct Impl;

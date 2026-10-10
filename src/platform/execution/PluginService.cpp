@@ -14,6 +14,7 @@
 #include <bthread/bthread.h>
 
 #include "infra/log/Log.h"
+#include "platform/node/PluginPublication.h"
 
 namespace dcp {
 using dcp::execution_contract::ExecutionFailure;
@@ -168,7 +169,7 @@ execution_contract::ExecutionDone PluginService::Completion(
 }
 
 void PluginService::ExecuteAsync(
-    node_execution::PluginTarget target, execution_contract::ExecutionInvocation invocation,
+    node_execution::PluginTarget target, execution_contract::BoundExecution invocation,
     node_execution::TimePoint deadline, execution_contract::ExecutionDone done
 )
 {
@@ -230,7 +231,9 @@ std::vector<PluginInstanceAdvertisement> PluginService::InstanceAdvertisements()
     for (auto& instance : CaptureProjection().plugins) {
         result.push_back(
             {instance.instanceId, instance.rpcEndpoint, instance.instanceName,
-             MakePluginAdvertisement(std::move(instance.descriptor), instance.policy)}
+             PluginAdvertisement{
+                 std::move(instance.descriptor), instance.policy.enabledOperations, instance.policy.maxLiveSessions
+             }}
         );
     }
     return result;

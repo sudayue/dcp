@@ -13,31 +13,33 @@
 #include <bthread/bthread.h>
 
 #include "ExecutionFixture.h"
-#include "node_execution_v5.pb.h"
-#include "transport/ExecutionV5Codec.h"
+#include "node_execution_v6.pb.h"
+#include "platform/node/PluginPublication.h"
+#include "support/ExecutionResultTestSupport.h"
+#include "transport/ExecutionV6Codec.h"
 
 namespace dcp::test {
-class WorkerTaskTestServer final : public dcp::node::v5::NodeExecutionService
+class WorkerTaskTestServer final : public dcp::node::v6::NodeExecutionService
 {
 public:
     void WorkerProbe(
-        google::protobuf::RpcController*, const node::v5::WorkerProbeRequest*, node::v5::WorkerProbeResponse* response,
+        google::protobuf::RpcController*, const node::v6::WorkerProbeRequest*, node::v6::WorkerProbeResponse* response,
         google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
-        response->set_protocol_version(wrongVersion ? 99 : 5);
+        response->set_protocol_version(wrongVersion ? 99 : 6);
         response->set_instance_id(instanceId);
         response->set_capacity(4);
     }
     void Execute(
-        google::protobuf::RpcController* controller, const execution::v5::ExecuteRequest* request,
-        execution::v5::ExecuteResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const execution::v6::ExecuteRequest* request,
+        execution::v6::ExecuteResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         ++calls;
-        lastInput = request->input().data();
+        lastInput = request->input().inline_payload().data();
         lastOperation = request->target().operation();
         lastRequestId = request->request_id();
         if (release.valid()) {
@@ -51,17 +53,16 @@ public:
             static_cast<brpc::Controller*>(controller)->SetFailed(rpcError, "模拟 RPC 失败");
             return;
         }
-        auto outcome = code == execution_contract::ExecutionCode::kSucceeded
-                           ? execution_contract::ExecutionOutcome::Succeeded(request->input().data(), "计算完成")
-                           : execution_contract::ExecutionOutcome::Failed(
-                                 code, "模拟算法错误", diagnostics, externalCode, mayContinue
-                             );
-        outcome = execution_contract::PrepareExecutionResult(
+        auto outcome =
+            code == execution_contract::ExecutionCode::kSucceeded
+                ? dcp::plugin::ExecutorOutcome::Succeeded(request->input().inline_payload().data(), "计算完成")
+                : dcp::plugin::ExecutorOutcome::Failed(code, "模拟算法错误", diagnostics, externalCode, mayContinue);
+        auto reply = dcp::test::CompleteExecutorResult(
             std::move(outcome), TestSelection(), descriptor.operations.front().output, instanceId
         );
-        protocol::v5::WriteOutcome(
-            request->request_id(), TestSelection(), descriptor.operations.front().output, instanceId,
-            std::move(outcome), response
+        protocol::v6::WriteOutcome(
+            request->request_id(), TestSelection(), descriptor.operations.front().output, instanceId, std::move(reply),
+            response
         );
         if (wrongRequestId) {
             response->set_request_id("other-request");
@@ -82,7 +83,7 @@ public:
     }
     std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
 
-    PluginDescriptor descriptor = TestDescriptor();
+    PluginPublication descriptor = TestDescriptor();
     std::string instanceId = kTestInstanceId;
     std::atomic<int> calls{0};
     int rpcError = 0;

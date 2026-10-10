@@ -17,9 +17,11 @@
 #include "infra/identity/Uuid.h"
 #include "node/NodeService.h"
 #include "node/NodeSession.h"
+#include "platform/node/PluginPublication.h"
 #include "projection/RuntimeDb.h"
 #include "support/ExecutionFixture.h"
 #include "support/PluginAdvertisementTestSupport.h"
+#include "support/PluginCapabilitiesTestSupport.h"
 
 namespace dcp {
 namespace {
@@ -40,7 +42,7 @@ protected:
         registration.instanceName = "会话恢复测试";
         registration.rpcEndpoint = "127.0.0.1:9201";
         registration.descriptor = test::TestDescriptor();
-        ASSERT_TRUE(m_directory.ReplaceVerified(registration).IsSuccess());
+        ASSERT_TRUE(m_directory.ReplaceVerified(test::EnabledRegistration(registration)).IsSuccess());
         NodeSessionPorts ports;
         ports.registerNode =
             [this](const NodeSessionIdentity& identity, std::uint32_t capacity) -> std::optional<std::string> {
@@ -61,7 +63,7 @@ protected:
         };
         m_session = std::make_unique<NodeSession>(NodeSessionOptions{m_identity, 1, 20ms}, std::move(ports));
         ASSERT_TRUE(m_session->Start([this] { return m_plugins.InstanceAdvertisements(); }));
-        ASSERT_TRUE(WaitFor([this] { return !m_nodes->ListPluginDescriptors().empty(); }));
+        ASSERT_TRUE(WaitFor([this] { return !m_nodes->ListPluginPublications().empty(); }));
     }
     void TearDown() override
     {
@@ -103,7 +105,7 @@ TEST_F(NodeSessionTest, RecoveryKeepsSameIdentitySequenceAndBorrowedCapacityWith
     ASSERT_TRUE(m_nodes->InvalidateSession(retained->Target()));
     ASSERT_TRUE(WaitFor([&] {
         return m_registrations > firstRegistrations && m_lastSequence > firstSequence &&
-               !m_nodes->ListPluginDescriptors().empty();
+               !m_nodes->ListPluginPublications().empty();
     }));
     EXPECT_EQ(m_session->InstanceId(), m_identity.instanceId);
     EXPECT_EQ(m_session->ControlInstanceId(), m_controlId);
@@ -124,10 +126,10 @@ TEST_F(NodeSessionTest, ReportRejectionRecoversRegistrationAndResendsCompleteIns
     replacement.instanceName = "替换实例";
     replacement.rpcEndpoint = "127.0.0.1:9201";
     replacement.descriptor = test::TestDescriptor();
-    ASSERT_TRUE(m_directory.ReplaceVerified(replacement).IsSuccess());
+    ASSERT_TRUE(m_directory.ReplaceVerified(test::EnabledRegistration(replacement)).IsSuccess());
     m_dropOnReport = true;
     m_session->NotifyPluginsChanged();
-    ASSERT_TRUE(WaitFor([&] { return m_registrations > registrations && !m_nodes->ListPluginDescriptors().empty(); }));
+    ASSERT_TRUE(WaitFor([&] { return m_registrations > registrations && !m_nodes->ListPluginPublications().empty(); }));
     auto reserved = m_nodes->ReserveNode(test::TestSelection(), 0, 1024);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(reserved));
     EXPECT_EQ(std::get<NodeReservation>(reserved).Target().pluginInstanceId, test::kReplacementInstanceId);

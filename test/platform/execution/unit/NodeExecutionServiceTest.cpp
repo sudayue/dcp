@@ -1,3 +1,4 @@
+#include "support/PluginCapabilitiesTestSupport.h"
 /**
  * @file NodeExecutionServiceTest.cpp
  * @brief Worker 同步计算与容量门禁测试
@@ -22,33 +23,37 @@
 #include "execution/PluginDirectory.h"
 #include "execution/PluginService.h"
 #include "infra/identity/Uuid.h"
-#include "plugin_runtime_v5.pb.h"
+#include "plugin_runtime_v6.pb.h"
 #include "support/AsyncExecution.h"
 #include "support/ExecutionFixture.h"
-#include "transport/ExecutionV5Codec.h"
+#include "support/ExecutionResultTestSupport.h"
+#include "support/PluginAdvertisementTestSupport.h"
+#include "transport/ExecutionV6Codec.h"
 
 namespace dcp {
 using dcp::execution_contract::ExecutionSuccess;
 namespace {
 
-class FakePluginRuntime final : public dcp::plugin::v5::PluginRuntimeService
+class FakePluginRuntime final : public dcp::plugin::v6::PluginRuntimeService
 {
 public:
     void Probe(
-        google::protobuf::RpcController*, const dcp::plugin::v5::ProbeRequest*,
-        dcp::plugin::v5::ProbeResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::plugin::v6::ProbeRequest*,
+        dcp::plugin::v6::ProbeResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
-        response->set_protocol_version(5);
+        response->set_protocol_version(6);
         response->set_instance_id(test::kTestInstanceId);
         response->set_instance_name("测试实例");
-        protocol::v5::WriteAdvertisement(MakePluginAdvertisement(test::TestDescriptor()), response->mutable_plugin());
+        protocol::v6::WriteAdvertisement(
+            dcp::test::AdvertisePublication(test::TestDescriptor()), response->mutable_plugin()
+        );
     }
 
     void Execute(
-        google::protobuf::RpcController*, const execution::v5::ExecuteRequest* request,
-        execution::v5::ExecuteResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const execution::v6::ExecuteRequest* request,
+        execution::v6::ExecuteResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -58,18 +63,18 @@ public:
             m_condition.notify_all();
             m_condition.wait(lock, [this]() { return !m_blocked; });
         }
-        auto outcome = m_success ? execution_contract::ExecutionOutcome::Succeeded(request->input().data())
-                                 : execution_contract::ExecutionOutcome::Failed(
-                                       execution_contract::ExecutionCode::kExecutionFailed, "插件拒绝"
-                                   );
-        outcome = execution_contract::PrepareExecutionResult(
+        auto outcome =
+            m_success
+                ? dcp::plugin::ExecutorOutcome::Succeeded(request->input().inline_payload().data())
+                : dcp::plugin::ExecutorOutcome::Failed(execution_contract::ExecutionCode::kExecutionFailed, "插件拒绝");
+        auto reply = dcp::test::CompleteExecutorResult(
             std::move(outcome), test::TestSelection(),
             {"echo.output", 1, execution_contract::PayloadEncoding::kProtobuf}, test::kTestInstanceId
         );
-        protocol::v5::WriteOutcome(
+        protocol::v6::WriteOutcome(
             request->request_id(), test::TestSelection(),
-            {"echo.output", 1, execution_contract::PayloadEncoding::kProtobuf}, test::kTestInstanceId,
-            std::move(outcome), response
+            {"echo.output", 1, execution_contract::PayloadEncoding::kProtobuf}, test::kTestInstanceId, std::move(reply),
+            response
         );
     }
 
@@ -133,7 +138,7 @@ protected:
         command.instanceName = "测试实例";
         command.instanceId = test::kTestInstanceId;
         command.rpcEndpoint = m_runtime.Endpoint();
-        ASSERT_TRUE(m_directory.ReplaceVerified(command).IsSuccess());
+        ASSERT_TRUE(m_directory.ReplaceVerified(test::EnabledRegistration(command)).IsSuccess());
         m_taskService = std::make_unique<NodeExecutionService>(NodeExecutionOptions{1}, m_pluginService);
         ASSERT_TRUE(m_taskService->Start());
     }
@@ -151,7 +156,7 @@ protected:
     PluginService m_pluginService{
         {},
         m_directory,
-        [&](node_execution::PluginTarget target, execution_contract::ExecutionInvocation invocation,
+        [&](node_execution::PluginTarget target, execution_contract::BoundExecution invocation,
             node_execution::TimePoint deadline, execution_contract::ExecutionDone done) {
             m_client.ExecuteAsync(std::move(target), std::move(invocation), deadline, std::move(done));
         }
@@ -159,7 +164,7 @@ protected:
     std::unique_ptr<NodeExecutionService> m_taskService;
 };
 
-execution_contract::ExecutionInvocation Command(std::string_view routeKey, std::string payload)
+execution_contract::BoundExecution Command(std::string_view routeKey, std::string payload)
 {
     return test::TestInvocation(std::move(payload), routeKey == "model/acoustic/12" ? "test.echo" : "test.missing");
 }
@@ -312,17 +317,15 @@ TEST(TaskServiceOwnershipTest, InlineCompletionAndThrowingCallbackKeepReservatio
     command.instanceName = "内联测试实例";
     command.rpcEndpoint = "127.0.0.1:9200";
     command.descriptor = test::TestDescriptor();
-    ASSERT_TRUE(directory.ReplaceVerified(command).IsSuccess());
+    ASSERT_TRUE(directory.ReplaceVerified(test::EnabledRegistration(command)).IsSuccess());
     std::promise<void> entered;
     std::promise<void> release;
     auto released = release.get_future().share();
     PluginService plugins(
         {}, directory,
-        [&](node_execution::PluginTarget, execution_contract::ExecutionInvocation, node_execution::TimePoint,
+        [&](node_execution::PluginTarget, execution_contract::BoundExecution, node_execution::TimePoint,
             execution_contract::ExecutionDone done) {
-            done(execution_contract::ExecutionOutcome::Succeeded(
-                {"test.output", 1, execution_contract::PayloadEncoding::kJson, "{}"}
-            ));
+            done(test::Succeeded("{}"));
             entered.set_value();
             released.wait();
         }
@@ -359,20 +362,17 @@ TEST(TaskServiceOwnershipTest, DuplicateCompletionAndLaunchExceptionRestoreCapac
     command.descriptor = test::TestDescriptor();
     command.descriptor.limits.maxRunning = 1;
     command.descriptor.limits.maxQueued = 0;
-    ASSERT_TRUE(directory.ReplaceVerified(command).IsSuccess());
+    ASSERT_TRUE(directory.ReplaceVerified(test::EnabledRegistration(command)).IsSuccess());
     bool failLaunch = false;
     PluginService plugins(
         {}, directory,
-        [&](node_execution::PluginTarget, execution_contract::ExecutionInvocation, node_execution::TimePoint,
+        [&](node_execution::PluginTarget, execution_contract::BoundExecution, node_execution::TimePoint,
             execution_contract::ExecutionDone done) {
             if (failLaunch) {
                 throw std::runtime_error("模拟发起异常");
             }
-            const auto success = execution_contract::ExecutionOutcome::Succeeded(
-                {"test.output", 1, execution_contract::PayloadEncoding::kJson, "{}"}
-            );
-            done(success);
-            done(success);
+            done(test::Succeeded("{}"));
+            done(test::Succeeded("{}"));
         }
     );
     NodeExecutionService tasks({1}, plugins);
@@ -393,7 +393,7 @@ TEST(TaskServiceOwnershipTest, DuplicateCompletionAndLaunchExceptionRestoreCapac
     EXPECT_EQ(tasks.ActiveTaskCount(), 0U);
     // 发起异常沿用既有驱逐语义；新实例的容量不受旧预留释放影响。
     command.instanceId = "replacement-instance";
-    ASSERT_TRUE(directory.ReplaceVerified(command).IsSuccess());
+    ASSERT_TRUE(directory.ReplaceVerified(test::EnabledRegistration(command)).IsSuccess());
     EXPECT_EQ(ActiveInvocations(directory, "replacement-instance"), 0U);
 }
 
@@ -407,7 +407,7 @@ protected:
         registration.instanceName = "生命周期测试";
         registration.rpcEndpoint = "127.0.0.1:9201";
         registration.descriptor = test::TestDescriptor();
-        ASSERT_TRUE(m_directory.ReplaceVerified(registration).IsSuccess());
+        ASSERT_TRUE(m_directory.ReplaceVerified(test::EnabledRegistration(registration)).IsSuccess());
         m_taskId = GenerateUuidV4();
         m_nodeId = GenerateUuidV4();
         m_controlId = GenerateUuidV4();
@@ -471,11 +471,11 @@ protected:
     {
         ASSERT_TRUE(m_tasks.Start());
         auto invocation = test::TestInvocation("");
-        invocation.request.taskId = m_taskId;
-        invocation.request.rootTaskId = m_taskId;
-        invocation.expectedPluginInstanceId = test::kTestInstanceId;
-        invocation.expectedNodeInstanceId = m_nodeId;
-        invocation.expectedControlInstanceId = m_controlId;
+        invocation.binding.taskId = m_taskId;
+        invocation.binding.rootTaskId = m_taskId;
+        invocation.binding.pluginInstanceId = test::kTestInstanceId;
+        invocation.binding.nodeInstanceId = m_nodeId;
+        invocation.binding.controlInstanceId = m_controlId;
         invocation.remainingTimeoutMs = 10000;
         m_tasks.ExecuteAsync(
             std::move(invocation), node_execution::TimePoint::clock::now() + std::chrono::seconds(10), [](auto) {}

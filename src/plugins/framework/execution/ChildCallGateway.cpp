@@ -6,6 +6,9 @@
 #include <stdexcept>
 #include <utility>
 
+#include "DataExecutionFailure.h"
+#include "infra/log/Log.h"
+
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionSuccess;
 namespace {
@@ -54,18 +57,18 @@ ChildCallGateway::ChildCallGateway(
     }
 }
 WorkflowCancellation ChildCallGateway::Invoke(
-    execution_contract::ExecutionInvocation invocation, execution_contract::ExecutionDone done
+    execution_contract::ChildInvocation invocation, execution_contract::ExecutionDone done
 ) const
 {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(invocation.remainingTimeoutMs);
     auto request = std::make_shared<ChildRequest>();
     request->done = std::move(done);
     request->store = m_store;
-    if (!invocation.callerTaskId) {
+    if (invocation.callerTaskId.empty()) {
         request->Complete(ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "工作流子数据缺少父scope"));
         return {};
     }
-    request->parentLease = m_executions->Retain(*invocation.callerTaskId);
+    request->parentLease = m_executions->Retain(invocation.callerTaskId);
     if (!request->parentLease) {
         request->Complete(ExecutionOutcome::Rejected(ExecutionCode::kCancelled, "父scope已退出"));
         return {};
@@ -73,16 +76,17 @@ WorkflowCancellation ChildCallGateway::Invoke(
     invocation.expectedNodeInstanceId = request->parentLease->NodeInstanceId();
     if (auto failure = m_store->Externalize(
             invocation.request.input, request->parentLease->NodeInstanceId(), deadline, request->parentLease,
-            data::DataOrigin{request->parentLease->RootTaskId(), *invocation.callerTaskId}
+            data::DataOrigin{request->parentLease->RootTaskId(), invocation.callerTaskId},
+            data::DataPublishMode::kDelegateConsumption
         )) {
         request->Complete(
             ExecutionOutcome::Rejected(ExecutionCode::kUnavailable, "子输入数据发布失败：" + failure->message)
         );
         return {};
     }
-    const auto current = m_executions->Find(*invocation.callerTaskId);
+    const auto current = m_executions->Find(invocation.callerTaskId);
     if (!current || current->stopReason || current->terminalCode) {
-        m_store->CancelTask(*invocation.callerTaskId);
+        m_store->CancelTask(invocation.callerTaskId);
         request->Complete(ExecutionOutcome::Rejected(ExecutionCode::kCancelled, "子输入发布期间父scope已终止"));
         return {};
     }
@@ -121,16 +125,21 @@ ExecutionOutcome ChildCallGateway::MaterializeResult(
         std::move(stop)
     );
     if (auto* failure = std::get_if<data::DataFailure>(&acquired)) {
-        return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "子结果获取失败：" + failure->message);
+        return ExecutionOutcome::Failed(ClassifyDataFailure(failure->code), "子结果获取失败：" + failure->message);
     }
-    auto bytes = std::get<data::DataReadLease>(acquired).ReadAll();
+    auto& dataLease = std::get<data::DataReadLease>(acquired);
+    auto bytes = dataLease.ReadAll();
     if (auto* failure = std::get_if<data::DataFailure>(&bytes)) {
-        return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "子结果校验失败：" + failure->message);
+        return ExecutionOutcome::Failed(ClassifyDataFailure(failure->code), "子结果校验失败：" + failure->message);
     }
     const auto message = outcome.message;
     const auto receipt = std::get<ExecutionSuccess>(outcome.value).receipt;
     auto payload = std::move(outcome).TakeResult();
+    auto consumption = payload.TakeConsumption();
     payload.Materialize(std::get<std::string>(std::move(bytes)));
+    if (consumption && dataLease.ConfirmConsumption(std::move(*consumption))) {
+        WARNLOG("子结果拥有字节后的消费确认失败，由发布期限回收兜底");
+    }
     return ExecutionOutcome::Succeeded(std::move(payload), message, receipt);
 }
 }  // namespace dcp::plugin

@@ -7,23 +7,22 @@
 #include <string>
 
 #include "contracts/ChildInvocation.h"
-#include "task_v5.pb.h"
+#include "task_v6.pb.h"
 
 namespace dcp::task_rpc {
 
-/** @brief 绑定本进程身份、输入限额和业务端口，共用子调用与执行授权的 v5 协议边界。 */
+/** @brief 绑定本进程身份、输入限额和业务端口，共用子调用与执行授权的 v6 协议边界。 */
 class TaskInvocationRpcSupport final
 {
 public:
     /** @brief 同步核对父任务并准备转发实例元数据；返回空表示通过，否则返回拒绝原因。 */
     using CallerValidator =
-        std::function<std::optional<execution_contract::ExecutionOutcome>(execution_contract::ExecutionInvocation&)>;
+        std::function<std::optional<execution_contract::ExecutionOutcome>(execution_contract::ChildInvocation&)>;
     /** @brief 同步复核执行元数据及实际输入字节数；返回 std::nullopt 表示授权通过。
      * 成功时可缩短 metadata.remainingTimeoutMs，响应保留该期限；失败时返回拒绝原因。
      */
-    using ExecutionAuthorizer = std::function<std::optional<execution_contract::ExecutionOutcome>(
-        execution_contract::ExecutionInvocation& metadata, std::size_t inputBytes
-    )>;
+    using ExecutionAuthorizer = std::function<
+        std::optional<execution_contract::ExecutionOutcome>(execution_contract::ExecutionAuthorization& metadata)>;
 
     struct Ports
     {
@@ -46,16 +45,16 @@ public:
      * 异步回复独立保留请求关联和完成权，不借用本适配对象；编码异常通过 controller 报告。
      */
     void InvokeChild(
-        google::protobuf::RpcController* controller, const task::v5::InvokeChildRequest* request,
-        task::v5::InvokeChildResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v6::InvokeChildRequest* request,
+        task::v6::InvokeChildResponse* response, google::protobuf::Closure* done
     ) const;
 
     /** @brief 同步复核执行授权元数据，回复授权结果及业务端口缩短的期限；返回前运行 done。
      * request/response/controller 仅在本方法及 done 中借用；协议或业务异常通过 controller 报告。
      */
     void AuthorizeExecution(
-        google::protobuf::RpcController* controller, const task::v5::AuthorizeExecutionRequest* request,
-        task::v5::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v6::AuthorizeExecutionRequest* request,
+        task::v6::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
     ) const;
 
 private:

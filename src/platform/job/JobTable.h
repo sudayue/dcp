@@ -37,7 +37,7 @@ public:
     explicit JobTable(JobTableOptions options);
     /** @brief 原子预留元数据名额；容量不足时不淘汰尚在保留期内的终态。 */
     bool CreatePendingJob(
-        const std::string& jobId, const execution_contract::ExecutionInvocation& invocation,
+        const std::string& jobId, const execution_contract::ExecutionCall& invocation,
         const PayloadSchema& expectedOutput, JobTimePoint deadline, JobTimePoint now, JobWallTimePoint wallNow
     );
     bool RemovePendingJob(const std::string& jobId);

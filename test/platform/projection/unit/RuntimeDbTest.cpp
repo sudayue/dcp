@@ -26,8 +26,10 @@
 
 #include "infra/identity/Uuid.h"
 #include "node/NodeDirectory.h"
+#include "platform/node/PluginPublication.h"
 #include "projection/RuntimeDb.h"
 #include "support/ExecutionFixture.h"
+#include "support/PluginAdvertisementTestSupport.h"
 
 namespace dcp {
 namespace {
@@ -132,7 +134,7 @@ protected:
     }
 
     static NodeSnapshot MakeWorker(
-        const std::string& endpoint, std::uint64_t sequence, std::vector<PluginDescriptor> descriptors = {},
+        const std::string& endpoint, std::uint64_t sequence, std::vector<PluginPublication> descriptors = {},
         bool online = false
     )
     {
@@ -140,16 +142,16 @@ protected:
         for (std::size_t index = 0; index < descriptors.size(); ++index) {
             instances.push_back(
                 {GenerateUuidV4(), "127.0.0.1:" + std::to_string(9000 + index), "实例" + std::to_string(index),
-                 MakePluginAdvertisement(std::move(descriptors[index]))}
+                 dcp::test::AdvertisePublication(std::move(descriptors[index]))}
             );
         }
         return {{endpoint, "test-worker-instance"}, sequence, std::move(instances), online};
     }
 
-    static PluginDescriptor MakePlugin(std::int64_t id)
+    static PluginPublication MakePlugin(std::int64_t id)
     {
         auto plugin = test::TestDescriptor("test.model." + std::to_string(id));
-        plugin.displayName = "模型" + std::to_string(id);
+        plugin.metadata.displayName = "模型" + std::to_string(id);
         return plugin;
     }
 
@@ -320,8 +322,8 @@ TEST_F(RuntimeDbTest, SourceIndicatesOriginAndAdapterOnly)
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
     auto external = MakePlugin(7);
-    external.source = PluginSource::kExternal;
-    external.adapter = "model";
+    external.metadata.source = PluginSource::kExternal;
+    external.metadata.adapter = "model";
     ASSERT_TRUE(db.ReconcileNodes({MakeWorker("worker-a", 1, {MakePlugin(1), external}, true)}));
     ReadOnlyDb reader(m_dbPath);
     EXPECT_EQ("builtin", reader.Text("SELECT source FROM plugin_runtime WHERE plugin_id='test.model.1'"));
@@ -538,11 +540,11 @@ TEST_F(RuntimeDbTest, DescriptorProfilesRemainIndependentAndRetainFullReleaseAnd
 {
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(db.Initialize(getpid()), RuntimeDbInitResult::kReady);
-    PluginDescriptor first;
-    first.pluginId = "test.echo";
-    first.displayName = "字节计算";
-    first.version = "1.0";
-    first.packageDigest.assign(64, 'a');
+    PluginPublication first;
+    first.release.pluginId = "test.echo";
+    first.metadata.displayName = "字节计算";
+    first.release.version = "1.0";
+    first.release.packageDigest.assign(64, 'a');
     first.operations = {{"echo.copy", {"echo.input", 1}, {"echo.output", 1}}};
     first.limits.maxInputBytes = 16;
     first.limits.maxResultBytes = 4096;
@@ -566,7 +568,7 @@ TEST_F(RuntimeDbTest, DescriptorProfilesRemainIndependentAndRetainFullReleaseAnd
     );
     EXPECT_EQ(
         reader.Text("SELECT package_digest FROM plugin_runtime WHERE plugin_instance_id='" + firstInstance + "'"),
-        first.packageDigest
+        first.release.packageDigest
     );
     EXPECT_EQ(
         reader.Text("SELECT source FROM plugin_runtime WHERE plugin_instance_id='" + firstInstance + "'"), "builtin"
@@ -591,11 +593,11 @@ TEST_F(RuntimeDbTest, FailedDescriptorWriteRollsBackWorkerAndEntireProfileSnapsh
 {
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(db.Initialize(getpid()), RuntimeDbInitResult::kReady);
-    PluginDescriptor valid;
-    valid.pluginId = "test.echo";
-    valid.displayName = "原数据";
-    valid.version = "1.0";
-    valid.packageDigest.assign(64, 'a');
+    PluginPublication valid;
+    valid.release.pluginId = "test.echo";
+    valid.metadata.displayName = "原数据";
+    valid.release.version = "1.0";
+    valid.release.packageDigest.assign(64, 'a');
     valid.operations = {{"echo.copy", {"echo.input", 1}, {"echo.output", 1}}};
     auto original = MakeWorker("worker-a", 1, {valid}, true);
     original.session.instanceId = "original-instance";
@@ -613,7 +615,7 @@ TEST_F(RuntimeDbTest, FailedDescriptorWriteRollsBackWorkerAndEntireProfileSnapsh
         SQLITE_OK
     );
     auto invalid = valid;
-    invalid.displayName = "模拟写入失败";
+    invalid.metadata.displayName = "模拟写入失败";
     auto replacement = MakeWorker("worker-a", 2, {valid, invalid}, true);
     replacement.session.instanceId = "replacement-instance";
     EXPECT_FALSE(db.ReconcileNodes({replacement}));

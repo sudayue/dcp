@@ -33,9 +33,9 @@ CallFailure Failure(const PreparationFailure& failure)
     }
     return {code, failure.message, {}};
 }
-ExecutionOutcome Failed(const CallFailure& failure)
+ExecutorOutcome Failed(const CallFailure& failure)
 {
-    return ExecutionOutcome::Failed(
+    return ExecutorOutcome::Failed(
         failure.code, failure.message, failure.diagnostics, failure.externalCode, failure.executionMayContinue
     );
 }
@@ -49,7 +49,7 @@ std::size_t PreparedMemory(const acoustic::PreparedSection& prepared)
            acoustic::kMaxCalculationSectionMetadataBytes;
 }
 OperationRef<std::string, acoustic::SectionResultMessage> SectionOperation(
-    const ExecutionTarget& target, std::size_t leafBudget
+    const PluginRelease& target, std::size_t leafBudget
 )
 {
     OperationRef<std::string, acoustic::SectionResultMessage> operation;
@@ -62,8 +62,9 @@ OperationRef<std::string, acoustic::SectionResultMessage> SectionOperation(
         };
     };
     operation.decode = [](ExecutionPayload payload) -> CallResult<acoustic::SectionResultMessage> {
-        if (!payload.IsInline() || payload.SchemaId() != acoustic::kSectionResultSchema ||
-            payload.SchemaVersion() != 1 || payload.Encoding() != PayloadEncoding::kProtobuf) {
+        const auto& schema = payload.Schema();
+        if (!payload.IsInline() || schema.id != acoustic::kSectionResultSchema || schema.version != 1 ||
+            schema.encoding != PayloadEncoding::kProtobuf) {
             return CallFailure{ExecutionCode::kExecutionFailed, "内部声学结果schema不匹配", {}};
         }
         auto decoded = acoustic::SectionCodec::DecodeResult(payload.InlineData());
@@ -80,8 +81,8 @@ class CalculationSession final
 {
 public:
     CalculationSession(
-        std::string id, acoustic::CalculationPlan plan, acoustic::EnvironmentOptions environment,
-        ExecutionTarget target, AcousticWorkflowOptions options, std::size_t rootBytes
+        std::string id, acoustic::CalculationPlan plan, acoustic::EnvironmentOptions environment, PluginRelease target,
+        AcousticWorkflowOptions options, std::size_t rootBytes
     )
         : m_id(std::move(id))
         , m_plan(std::move(plan))
@@ -91,7 +92,7 @@ public:
         , m_rootBytes(rootBytes)
     {
     }
-    ExecutionOutcome Run(const WorkflowContext& context)
+    ExecutorOutcome Run(const WorkflowContext& context)
     {
         context.ReportProgress({"Preparing", 0, m_plan.TaskCount()});
         if (const auto failure = Initialize(context.MaxResultBytes())) {
@@ -112,7 +113,7 @@ public:
                 return Failed(*failure);
             }
             if (std::holds_alternative<CallNotDispatched>(item)) {
-                return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "声学集合未完成全部必需派发");
+                return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "声学集合未完成全部必需派发");
             }
         }
         if (const auto failure = Verify()) {
@@ -123,7 +124,7 @@ public:
             m_id, {m_target.pluginId, m_target.version, m_target.packageDigest}, std::move(m_results), m_plan
         );
         if (const auto* failure = std::get_if<acoustic::ResultFailure>(&assembled)) {
-            return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, failure->message);
+            return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, failure->message);
         }
         auto result = std::get<acoustic::TlResult>(std::move(assembled));
         result.executions = std::move(m_receipts);
@@ -131,13 +132,13 @@ public:
         const auto maximum = std::min(context.MaxResultBytes(), acoustic::kMaxCalculationResultBytes);
         auto encoded = acoustic::EncodeCalculationResult(result, maximum);
         if (const auto* failure = std::get_if<acoustic::CalculationCodecFailure>(&encoded)) {
-            return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, failure->message);
+            return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, failure->message);
         }
         if (const auto failure = Verify()) {
             return Failed(*failure);
         }
         // Complete由平台最终存储原子发布产生；这里仅交付拥有结果。
-        return ExecutionOutcome::Succeeded(ExecutionPayload{
+        return ExecutorOutcome::Succeeded(ExecutionPayload{
             std::string(acoustic::kCalculationResultSchema), 1, PayloadEncoding::kProtobuf,
             std::get<std::string>(std::move(encoded))
         });
@@ -296,7 +297,7 @@ private:
     std::string m_id;
     acoustic::CalculationPlan m_plan;
     acoustic::EnvironmentOptions m_environment;
-    ExecutionTarget m_target;
+    PluginRelease m_target;
     AcousticWorkflowOptions m_options;
     std::size_t m_rootBytes;
     environment::EnvironmentReader m_reader;
@@ -313,7 +314,7 @@ private:
 }  // namespace
 
 AcousticWorkflow::AcousticWorkflow(
-    ExecutionTarget target, acoustic::AcousticDataCatalog catalog, AcousticWorkflowOptions options
+    PluginRelease target, acoustic::AcousticDataCatalog catalog, AcousticWorkflowOptions options
 )
     : m_target(std::move(target))
     , m_catalog(std::move(catalog))
@@ -324,28 +325,29 @@ AcousticWorkflow::AcousticWorkflow(
         throw std::invalid_argument("完整声学窗口或内存预算无效");
     }
 }
-ExecutionOutcome AcousticWorkflow::ExecuteWorkflow(const ExecutionRequest& request, const WorkflowContext& context)
+ExecutorOutcome AcousticWorkflow::ExecuteWorkflow(const ExecutionRequest& request, const WorkflowContext& context)
 {
+    const auto& schema = request.input.Schema();
     if (request.operation != acoustic::kCalculateOperation || !request.input.IsInline() ||
-        request.input.SchemaId() != acoustic::kCalculationRequestSchema || request.input.SchemaVersion() != 1 ||
-        request.input.Encoding() != PayloadEncoding::kJson) {
-        return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "完整声学操作或JSON schema不匹配");
+        schema.id != acoustic::kCalculationRequestSchema || schema.version != 1 ||
+        schema.encoding != PayloadEncoding::kJson) {
+        return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "完整声学操作或JSON schema不匹配");
     }
     auto decoded = acoustic::DecodeCalculationRequest(request.input.InlineData());
     if (const auto* failure = std::get_if<acoustic::InputFailure>(&decoded)) {
-        return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, failure->message);
+        return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, failure->message);
     }
     auto input = std::get<acoustic::CalculationRequest>(std::move(decoded));
     auto planned = acoustic::PlanCalculation(std::move(input.calculation));
     if (const auto* failure = std::get_if<acoustic::InputFailure>(&planned)) {
-        return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, failure->message);
+        return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, failure->message);
     }
     auto resolved = m_catalog.Resolve(input);
     if (const auto* failure = std::get_if<PreparationFailure>(&resolved)) {
         return Failed(Failure(*failure));
     }
     CalculationSession session(
-        request.taskId ? request.rootTaskId : request.requestId,
+        context.RootTaskId().empty() ? request.requestId : context.RootTaskId(),
         std::get<acoustic::CalculationPlan>(std::move(planned)),
         std::get<acoustic::EnvironmentOptions>(std::move(resolved)), m_target, m_options, request.input.ByteSize()
     );

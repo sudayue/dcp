@@ -52,7 +52,7 @@ enum class TaskAdmissionFailure
 struct ChildTaskAdmission
 {
     std::string taskId;
-    execution_contract::ExecutionTarget target;
+    dcp::PluginRelease target;
 };
 /** @brief 节点保留至整树回收；关闭逻辑调用权限不证明算法和传输已排空。
  * 所有操作由外围同一个锁串行化；迭代器仅在树存活及该同步边界内借用。
@@ -72,7 +72,7 @@ public:
     {
         std::string taskId;
         std::string requestId;
-        execution_contract::ExecutionTarget release;
+        dcp::PluginRelease release;
         TaskOperation operation;
         TaskTimePoint deadline;
         std::optional<TaskDestination> destination = std::nullopt;
@@ -84,9 +84,8 @@ public:
         std::vector<Iterator> m_children;
     };
     TaskTree(
-        std::string rootTaskId, execution_contract::ExecutionTarget rootRelease, TaskOperation rootOperation,
-        std::vector<execution_contract::ExecutionTarget> dependencies, TaskTimePoint deadline,
-        TaskTreeLimits limits = {}
+        std::string rootTaskId, dcp::PluginRelease rootRelease, TaskOperation rootOperation,
+        std::vector<dcp::PluginRelease> dependencies, TaskTimePoint deadline, TaskTreeLimits limits = {}
     );
     TaskTree(const TaskTree&) = delete;
     TaskTree& operator=(const TaskTree&) = delete;
@@ -108,14 +107,12 @@ public:
     ) const;
     /** @brief 核对当前逻辑执行权限和冻结发布、操作。 */
     std::optional<TaskAdmissionFailure> ValidateExecution(
-        const std::string& taskId, const execution_contract::ExecutionTarget& release, const TaskOperation& operation,
-        TaskTimePoint now
+        const std::string& taskId, const dcp::PluginRelease& release, const TaskOperation& operation, TaskTimePoint now
     ) const;
     /** @brief 校验父权限、取消记录、期限、深度和总量后原子建立孩子。 */
     std::variant<ChildTaskAdmission, TaskAdmissionFailure> AdmitChild(
         const std::string& callerTaskId, std::string taskId, std::string requestId,
-        const execution_contract::ExecutionTarget& requestedRelease, TaskOperation operation, TaskTimePoint deadline,
-        TaskTimePoint now
+        const dcp::PluginRelease& requestedRelease, TaskOperation operation, TaskTimePoint deadline, TaskTimePoint now
     );
     /** @brief 关闭匹配请求的孩子及后代；同时阻止该父请求随后准入，返回全部绑定 ID。
      * 已逻辑关闭但尚未真实退出的绑定也返回，供外围继续传播取消。
@@ -132,7 +129,7 @@ private:
     std::optional<TaskAdmissionFailure> ValidateTask(const std::string& taskId, TaskTimePoint now) const;
     Nodes m_nodes;
     std::unordered_map<std::string, Iterator> m_tasks;
-    std::unordered_map<std::string, execution_contract::ExecutionTarget> m_releases;
+    std::unordered_map<std::string, dcp::PluginRelease> m_releases;
     std::set<std::pair<std::string, std::string>> m_cancelledCalls;
     TaskTreeLimits m_limits;
     bool m_closed = false;

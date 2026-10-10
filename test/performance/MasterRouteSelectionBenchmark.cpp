@@ -18,6 +18,7 @@
 
 #include "node/NodeService.h"
 #include "support/ExecutionFixture.h"
+#include "support/PluginAdvertisementTestSupport.h"
 
 namespace {
 
@@ -72,7 +73,9 @@ int main(int argc, char** argv)
             report.instances.push_back(
                 {"plugin-" + std::to_string(workerNumber), "plugin-endpoint-" + std::to_string(workerNumber),
                  "benchmark",
-                 dcp::MakePluginAdvertisement(dcp::test::TestDescriptor("benchmark.model." + std::to_string(pluginId)))}
+                 dcp::test::AdvertisePublication(
+                     dcp::test::TestDescriptor("benchmark.model." + std::to_string(pluginId))
+                 )}
             );
             if (!service.ApplyReleaseReport(report).accepted) {
                 throw std::runtime_error("性能基准 Plugin 报告失败");
@@ -100,9 +103,9 @@ int main(int argc, char** argv)
                 checksum += contract->output.id.size();
             } else {
                 bool found = false;
-                for (const auto& descriptor : service.ListPluginDescriptors()) {
-                    if (dcp::MatchesPlugin(descriptor, selection)) {
-                        const auto* schema = dcp::FindPluginOperation(descriptor, selection.operation);
+                for (const auto& descriptor : service.ListPluginPublications()) {
+                    if (dcp::descriptor.Matches(selection)) {
+                        const auto* schema = dcp::FindPluginOperation(descriptor.operations, selection.operation);
                         if (schema && descriptor.limits.maxInputBytes >= 1 && descriptor.limits.maxResultBytes >= 1) {
                             checksum += schema->output.id.size();
                             found = true;

@@ -7,8 +7,8 @@ dcp_add_gtest(dcp_contracts_execution_contract_test
     LIBS dcp::execution_contract
 )
 
-dcp_add_gtest(dcp_contracts_plugin_descriptor_test
+dcp_add_gtest(dcp_contracts_plugin_contract_test
     MODULE contracts LAYER unit
-    SOURCES ${PROJECT_SOURCE_DIR}/test/contracts/unit/PluginDescriptorTest.cpp
+    SOURCES ${PROJECT_SOURCE_DIR}/test/contracts/unit/PluginContractTest.cpp
     LIBS dcp::execution_contract
 )

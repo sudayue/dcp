@@ -6,16 +6,17 @@
 #include <utility>
 
 #include "contracts/ExecutionContract.h"
-#include "contracts/PluginDescriptor.h"
+#include "contracts/PluginContract.h"
+#include "platform/node/PluginPublication.h"
 
 namespace dcp::test {
-inline PluginDescriptor MakeJobDescriptor()
+inline PluginPublication MakeJobDescriptor()
 {
-    PluginDescriptor descriptor;
-    descriptor.pluginId = "test.binary";
-    descriptor.displayName = "二进制作业验证";
-    descriptor.version = "1.0";
-    descriptor.packageDigest.assign(64, 'a');
+    PluginPublication descriptor;
+    descriptor.release.pluginId = "test.binary";
+    descriptor.metadata.displayName = "二进制作业验证";
+    descriptor.release.version = "1.0";
+    descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {
         {"binary.copy",
          {"binary.input", 1, execution_contract::PayloadEncoding::kProtobuf},
@@ -25,11 +26,11 @@ inline PluginDescriptor MakeJobDescriptor()
     descriptor.limits.maxResultBytes = 1024;
     return descriptor;
 }
-inline execution_contract::ExecutionInvocation MakeJobInvocation(std::string bytes = "input", std::size_t budget = 32)
+inline execution_contract::ExecutionCall MakeJobInvocation(std::string bytes = "input", std::size_t budget = 32)
 {
     const auto descriptor = MakeJobDescriptor();
-    execution_contract::ExecutionInvocation value;
-    value.target = {descriptor.pluginId, descriptor.version, descriptor.packageDigest};
+    execution_contract::ExecutionCall value;
+    value.target = {descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest};
     value.request = {
         "request-1",
         "binary.copy",

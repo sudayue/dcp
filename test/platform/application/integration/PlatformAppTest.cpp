@@ -14,8 +14,11 @@
 
 #include "application/PlatformApp.h"
 #include "infra/identity/Uuid.h"
+#include "platform/node/PluginPublication.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "support/ExecutionFixture.h"
+#include "support/InvocationTestSupport.h"
+#include "support/PluginCapabilitiesTestSupport.h"
 #include "support/PortUtils.h"
 #include "transport/TaskInvocationClient.h"
 
@@ -32,10 +35,10 @@ using Json = nlohmann::json;
 class Echo final : public plugin::PluginExecutor
 {
 public:
-    execution_contract::ExecutionOutcome
-    Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&) override
+    dcp::plugin::ExecutorOutcome Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&)
+        override
     {
-        return execution_contract::ExecutionOutcome::Succeeded(request.input.InlineData());
+        return dcp::plugin::ExecutorOutcome::Succeeded(request.input.InlineData());
     }
 };
 
@@ -60,12 +63,12 @@ public:
         : m_blocked(std::move(blocked))
     {
     }
-    execution_contract::ExecutionOutcome
-    Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&) override
+    dcp::plugin::ExecutorOutcome Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&)
+        override
     {
         m_blocked->entered.set_value();
         m_blocked->released.wait();
-        return execution_contract::ExecutionOutcome::Succeeded(request.input.InlineData());
+        return dcp::plugin::ExecutorOutcome::Succeeded(request.input.InlineData());
     }
 
 private:
@@ -95,11 +98,11 @@ protected:
 
     void Exercise(PlatformApp& control, const PlatformOptions& options, const std::string& executionEndpoint)
     {
-        PluginDescriptor descriptor;
-        descriptor.pluginId = "test.platform";
-        descriptor.displayName = "平台行为测试";
-        descriptor.version = "1.0";
-        descriptor.packageDigest.assign(64, 'a');
+        PluginPublication descriptor;
+        descriptor.release.pluginId = "test.platform";
+        descriptor.metadata.displayName = "平台行为测试";
+        descriptor.release.version = "1.0";
+        descriptor.release.packageDigest.assign(64, 'a');
         descriptor.operations = {
             {"echo",
              {"test.input", 1, execution_contract::PayloadEncoding::kProtobuf},
@@ -112,7 +115,7 @@ protected:
         pluginOptions.heartbeatInterval = 100ms;
         pluginOptions.executionTimeout = 0ms;
         plugin::PluginHostApp host(pluginOptions, [descriptor](std::string&) {
-            return std::optional<plugin::LoadedPlugin>{{descriptor, std::make_unique<Echo>()}};
+            return std::optional<plugin::LoadedPlugin>{{test::Definition(descriptor), std::make_unique<Echo>()}};
         });
         std::string error;
         ASSERT_TRUE(host.Start(error)) << error;
@@ -129,10 +132,12 @@ protected:
             std::this_thread::sleep_for(10ms);
         }
         ASSERT_TRUE(discovered);
-        httplib::Headers headers{{"DCP-Plugin-Version", "1.0"},     {"DCP-Package-Digest", descriptor.packageDigest},
-                                 {"DCP-Operation", "echo"},         {"DCP-Input-Schema", "test.input"},
-                                 {"DCP-Input-Schema-Version", "1"}, {"DCP-Request-Id", "platform-test"},
-                                 {"DCP-Timeout-Ms", "3000"},        {"DCP-Max-Result-Bytes", "1024"}};
+        httplib::Headers headers{
+            {"DCP-Plugin-Version", "1.0"},     {"DCP-Package-Digest", descriptor.release.packageDigest},
+            {"DCP-Operation", "echo"},         {"DCP-Input-Schema", "test.input"},
+            {"DCP-Input-Schema-Version", "1"}, {"DCP-Request-Id", "platform-test"},
+            {"DCP-Timeout-Ms", "3000"},        {"DCP-Max-Result-Bytes", "1024"}
+        };
         const std::string payload("binary\0payload", 14);
         auto submitted =
             http.Post("/api/dcp/v3/plugins/test.platform/jobs", headers, payload, "application/x-protobuf");
@@ -168,11 +173,11 @@ TEST_F(PlatformAppTest, FailedStopKeepsClosedComponentsAndRejectsRestartUntilAct
     std::string error;
     ASSERT_TRUE(app.Start(error));
     const auto firstInstance = app.InstanceId();
-    PluginDescriptor descriptor;
-    descriptor.pluginId = "test.blocked";
-    descriptor.displayName = "实际退出测试";
-    descriptor.version = "1.0.0";
-    descriptor.packageDigest.assign(64, 'a');
+    PluginPublication descriptor;
+    descriptor.release.pluginId = "test.blocked";
+    descriptor.metadata.displayName = "实际退出测试";
+    descriptor.release.version = "1.0.0";
+    descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {{"run", {"test.input", 1}, {"test.output", 1}}};
     plugin::PluginProcessOptions process;
     process.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
@@ -182,7 +187,9 @@ TEST_F(PlatformAppTest, FailedStopKeepsClosedComponentsAndRejectsRestartUntilAct
     process.executionTimeout = 0ms;
     auto blocked = std::make_shared<BlockedCompute>();
     plugin::PluginHostApp host(process, [descriptor, blocked](std::string&) {
-        return std::optional<plugin::LoadedPlugin>{{descriptor, std::make_unique<NonCooperativeEcho>(blocked)}};
+        return std::optional<plugin::LoadedPlugin>{
+            {test::Definition(descriptor), std::make_unique<NonCooperativeEcho>(blocked)}
+        };
     });
     struct ReleaseGate
     {
@@ -202,10 +209,12 @@ TEST_F(PlatformAppTest, FailedStopKeepsClosedComponentsAndRejectsRestartUntilAct
         std::this_thread::sleep_for(5ms);
     }
     ASSERT_TRUE(discovered);
-    httplib::Headers headers{{"DCP-Plugin-Version", "1.0.0"},   {"DCP-Package-Digest", descriptor.packageDigest},
-                             {"DCP-Operation", "run"},          {"DCP-Input-Schema", "test.input"},
-                             {"DCP-Input-Schema-Version", "1"}, {"DCP-Request-Id", "stop-test"},
-                             {"DCP-Timeout-Ms", "2000"},        {"DCP-Max-Result-Bytes", "1024"}};
+    httplib::Headers headers{
+        {"DCP-Plugin-Version", "1.0.0"},   {"DCP-Package-Digest", descriptor.release.packageDigest},
+        {"DCP-Operation", "run"},          {"DCP-Input-Schema", "test.input"},
+        {"DCP-Input-Schema-Version", "1"}, {"DCP-Request-Id", "stop-test"},
+        {"DCP-Timeout-Ms", "2000"},        {"DCP-Max-Result-Bytes", "1024"}
+    };
     const auto submitted = http.Post("/api/dcp/v3/plugins/test.blocked/jobs", headers, "{}", "application/json");
     ASSERT_TRUE(submitted);
     ASSERT_EQ(submitted->status, 202);
@@ -235,11 +244,11 @@ TEST_F(PlatformAppTest, FailedStartRetainsUnfinishedExecutionUntilRollbackCanDra
     auto executionOptions = Options(PlatformRole::kExecution);
     executionOptions.controlEndpoint = controlOptions.rpcEndpoint;
     executionOptions.shutdownTimeout = 50ms;
-    PluginDescriptor descriptor;
-    descriptor.pluginId = "test.start.rollback";
-    descriptor.displayName = "启动回滚实际退出测试";
-    descriptor.version = "1.0.0";
-    descriptor.packageDigest.assign(64, 'a');
+    PluginPublication descriptor;
+    descriptor.release.pluginId = "test.start.rollback";
+    descriptor.metadata.displayName = "启动回滚实际退出测试";
+    descriptor.release.version = "1.0.0";
+    descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {{"run", {"test.input", 1}, {"test.output", 1}}};
     plugin::PluginProcessOptions process;
     process.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
@@ -249,7 +258,9 @@ TEST_F(PlatformAppTest, FailedStartRetainsUnfinishedExecutionUntilRollbackCanDra
     process.executionTimeout = 0ms;
     auto blocked = std::make_shared<BlockedCompute>();
     plugin::PluginHostApp host(process, [descriptor, blocked](std::string&) {
-        return std::optional<plugin::LoadedPlugin>{{descriptor, std::make_unique<NonCooperativeEcho>(blocked)}};
+        return std::optional<plugin::LoadedPlugin>{
+            {test::Definition(descriptor), std::make_unique<NonCooperativeEcho>(blocked)}
+        };
     });
     bool entered = false;
     executionOptions.failStartStage = [&](PlatformStartStage stage) {
@@ -270,10 +281,12 @@ TEST_F(PlatformAppTest, FailedStartRetainsUnfinishedExecutionUntilRollbackCanDra
             std::this_thread::sleep_for(5ms);
         }
         EXPECT_TRUE(discovered);
-        httplib::Headers headers{{"DCP-Plugin-Version", "1.0.0"},   {"DCP-Package-Digest", descriptor.packageDigest},
-                                 {"DCP-Operation", "run"},          {"DCP-Input-Schema", "test.input"},
-                                 {"DCP-Input-Schema-Version", "1"}, {"DCP-Request-Id", "rollback-test"},
-                                 {"DCP-Timeout-Ms", "2000"},        {"DCP-Max-Result-Bytes", "1024"}};
+        httplib::Headers headers{
+            {"DCP-Plugin-Version", "1.0.0"},   {"DCP-Package-Digest", descriptor.release.packageDigest},
+            {"DCP-Operation", "run"},          {"DCP-Input-Schema", "test.input"},
+            {"DCP-Input-Schema-Version", "1"}, {"DCP-Request-Id", "rollback-test"},
+            {"DCP-Timeout-Ms", "2000"},        {"DCP-Max-Result-Bytes", "1024"}
+        };
         const auto submitted =
             http.Post("/api/dcp/v3/plugins/test.start.rollback/jobs", headers, "{}", "application/json");
         EXPECT_TRUE(submitted);
@@ -367,7 +380,7 @@ TEST_F(PlatformAppTest, FailedChildProxyTailDrainRetainsComponentsUntilCaptureDe
             EXPECT_EQ(released.wait_for(3s), std::future_status::ready);
         }
     };
-    auto invocation = test::TestInvocation("");
+    auto invocation = test::Child(test::TestInvocation(""));
     const auto caller = GenerateUuidV4();
     invocation.callerTaskId = caller;
     proxy.InvokeAsync(

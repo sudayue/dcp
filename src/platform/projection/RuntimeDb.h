@@ -19,7 +19,8 @@
 
 #include <bthread/mutex.h>
 
-#include "contracts/PluginDescriptor.h"
+#include "contracts/PluginContract.h"
+#include "platform/node/PluginPublication.h"
 
 struct sqlite3;
 struct sqlite3_stmt;

@@ -59,8 +59,13 @@ node_execution::TimePoint PluginDirectory::Now() const
 RegisterResult PluginDirectory::ReplaceVerified(const node_execution::RegisterPluginCommand& command)
 {
     auto effective = command;
-    const auto advertisement = MakePluginAdvertisement(command.descriptor, command.policy);
-    effective.policy = PluginInstancePolicy{advertisement.enabledOperations, advertisement.maxLiveSessions};
+    if (!command.policy) {
+        return {RegisterStatus::kInvalid, "登记必须提供明确实例能力", {}};
+    }
+    const PluginAdvertisement advertisement{
+        command.descriptor, command.policy->enabledOperations, command.policy->maxLiveSessions
+    };
+    effective.policy = PluginCapabilities{advertisement.enabledOperations, advertisement.maxLiveSessions};
     for (auto& capability : effective.policy->enabledOperations) {
         capability.maxInputBytes = std::min(capability.maxInputBytes, m_options.maxInputBytes);
     }
@@ -72,7 +77,7 @@ RegisterResult PluginDirectory::ReplaceVerified(const node_execution::RegisterPl
     if (result.IsChanged()) {
         INFOLOG(
             "插件实例已注册：plugin_id=%s version=%s instance_id=%s endpoint=%s",
-            result.instance.descriptor.pluginId.c_str(), result.instance.descriptor.version.c_str(),
+            result.instance.descriptor.release.pluginId.c_str(), result.instance.descriptor.release.version.c_str(),
             result.instance.instanceId.c_str(), result.instance.rpcEndpoint.c_str()
         );
     }

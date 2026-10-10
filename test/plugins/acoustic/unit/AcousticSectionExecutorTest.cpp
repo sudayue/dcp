@@ -11,7 +11,7 @@
 #include "support/acoustic/MessageTestSupport.h"
 
 namespace {
-using dcp::execution_contract::ExecutionSuccess;
+using ExecutionSuccess = dcp::plugin::ExecutorSuccess;
 using namespace dcp;
 using namespace dcp::acoustic;
 using execution_contract::ExecutionCode;
@@ -33,11 +33,11 @@ TEST(AcousticSectionExecutorTest, ComputesExactReferenceAndReturnsBinaryBusiness
     };
     const auto result = executor.Execute(request, {});
     ASSERT_EQ(result.Code(), ExecutionCode::kSucceeded) << result.message;
-    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.SchemaId(), kSectionResultSchema);
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.schema.id, kSectionResultSchema);
     EXPECT_EQ(
-        std::get<ExecutionSuccess>(result.value).result.Encoding(), execution_contract::PayloadEncoding::kProtobuf
+        std::get<ExecutionSuccess>(result.value).result.schema.encoding, execution_contract::PayloadEncoding::kProtobuf
     );
-    const auto decoded = SectionCodec::DecodeResult(std::get<ExecutionSuccess>(result.value).result.InlineData());
+    const auto decoded = SectionCodec::DecodeResult(std::get<ExecutionSuccess>(result.value).result.bytes);
     ASSERT_TRUE(std::holds_alternative<SectionResultMessage>(decoded));
     const auto& output = std::get<SectionResultMessage>(decoded);
     EXPECT_EQ(output.output.field.tlDb, reference.at("expected").at("tlDb").get<std::vector<double>>());
@@ -49,7 +49,7 @@ TEST(AcousticSectionExecutorTest, ComputesExactReferenceAndReturnsBinaryBusiness
     limited.stopRequested = [] { return true; };
     EXPECT_EQ(executor.Execute(request, limited).Code(), ExecutionCode::kCancelled);
     request.input.SetInlineSchema(
-        {request.input.SchemaId(), request.input.SchemaVersion(), execution_contract::PayloadEncoding::kJson}
+        {request.input.Schema().id, request.input.Schema().version, execution_contract::PayloadEncoding::kJson}
     );
     EXPECT_EQ(executor.Execute(request, {}).Code(), ExecutionCode::kInvalidArgument);
 }
@@ -86,10 +86,10 @@ TEST(AcousticSectionExecutorTest, KeepsInvalidInputWorkCapacityAndDeadlineFailur
 TEST(AcousticSectionExecutorTest, DescribesBuiltinSourceWithSamePlatformExecutionContract)
 {
     const auto descriptor = plugin::AcousticDescriptor(std::string(64, 'a'));
-    EXPECT_FALSE(ValidatePluginDescriptor(descriptor).has_value());
-    EXPECT_EQ(descriptor.pluginId, "dcp.acoustic");
-    EXPECT_EQ(descriptor.source, PluginSource::kBuiltin);
-    EXPECT_TRUE(descriptor.adapter.empty());
+    EXPECT_FALSE(descriptor.Validate().has_value());
+    EXPECT_EQ(descriptor.release.pluginId, "dcp.acoustic");
+    EXPECT_EQ(descriptor.metadata.source, PluginSource::kBuiltin);
+    EXPECT_TRUE(descriptor.metadata.adapter.empty());
     ASSERT_EQ(descriptor.operations.size(), 2U);
     EXPECT_EQ(descriptor.operations[1].name, kSolveSectionOperation);
     EXPECT_EQ(descriptor.operations[1].input.encoding, execution_contract::PayloadEncoding::kProtobuf);

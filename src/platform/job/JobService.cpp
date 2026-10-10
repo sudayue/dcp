@@ -18,9 +18,9 @@
 #include "infra/log/Log.h"
 
 namespace dcp {
+using execution_contract::ExecutionCall;
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionDone;
-using execution_contract::ExecutionInvocation;
 using execution_contract::ExecutionOutcome;
 
 class JobService::ResultWriter
@@ -176,7 +176,7 @@ std::optional<JobRecord> JobService::CancelJob(const std::string& jobId)
     return m_jobRegistry.FindJob(jobId);
 }
 
-JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint deadline)
+JobStartResult JobService::StartJob(ExecutionCall invocation, JobTimePoint deadline)
 {
     if (invocation.request.input.ByteSize() > m_options.maxPayloadBytes || deadline <= JobTimePoint::clock::now()) {
         return {
@@ -202,6 +202,11 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
                     {},
                     std::chrono::milliseconds::zero()
                 };
+            case NodeAdmissionFailure::kOperationDisabled:
+                return {
+                    JobStartCode::kInvalidArgument, "当前没有实例启用所请求操作", {}, std::chrono::milliseconds::zero()
+                };
+            case NodeAdmissionFailure::kBudgetUnsupported:
             case NodeAdmissionFailure::kCapacityUnsupported:
                 return {
                     JobStartCode::kInvalidArgument,
@@ -265,13 +270,14 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
         bool accepted = false;
         try {
             accepted = m_executor.TrySubmit(
-                [this, jobId, deadline, invocation = std::move(invocation)](ExecutionDone done) mutable {
+                [this, jobId, deadline,
+                 pending = std::make_shared<ExecutionCall>(std::move(invocation))](ExecutionDone done) mutable {
                     if (!m_jobRegistry.MarkRunning(jobId)) {
                         done(ExecutionOutcome::Failed(ExecutionCode::kTimeout, "排队期间 Job 执行期限已到"));
                         return;
                     }
                     Dispatch(
-                        jobId, std::move(invocation), deadline,
+                        jobId, std::move(*pending), deadline,
                         [this, done = std::move(done)](ExecutionOutcome outcome) mutable {
                             m_resultWriter->Submit(std::move(outcome), std::move(done));
                         }
@@ -309,9 +315,7 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
     }
     return {JobStartCode::kInternalError, "无法生成唯一 Job 标识", {}, std::chrono::milliseconds::zero()};
 }
-void JobService::Dispatch(
-    const std::string& jobId, ExecutionInvocation invocation, JobTimePoint deadline, ExecutionDone done
-)
+void JobService::Dispatch(const std::string& jobId, ExecutionCall invocation, JobTimePoint deadline, ExecutionDone done)
 {
     m_coordinator.ExecuteRoot(jobId, std::move(invocation), deadline, std::move(done));
 }

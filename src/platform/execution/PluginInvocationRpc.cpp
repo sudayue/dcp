@@ -6,20 +6,22 @@
 
 #include "NodeExecutionService.h"
 #include "infra/identity/Uuid.h"
-#include "transport/ExecutionV5Codec.h"
+#include "transport/ExecutionV6Codec.h"
 
 namespace dcp {
 namespace {
-using execution_contract::ExecutionInvocation;
+using execution_contract::BoundExecution;
 
 task_rpc::TaskInvocationRpcSupport::Ports BindTaskInvocation(
     NodeExecutionService& tasks, execution_contract::ChildInvokePort invoke
 )
 {
     task_rpc::TaskInvocationRpcSupport::Ports ports;
-    ports.validateCaller = [&tasks](ExecutionInvocation& invocation) { return tasks.PrepareChild(invocation); };
-    ports.authorizeExecution = [&tasks](ExecutionInvocation& metadata, std::size_t inputBytes) {
-        return tasks.AuthorizeExecution(metadata, inputBytes);
+    ports.validateCaller = [&tasks](execution_contract::ChildInvocation& invocation) {
+        return tasks.PrepareChild(invocation);
+    };
+    ports.authorizeExecution = [&tasks](execution_contract::ExecutionAuthorization& metadata) {
+        return tasks.AuthorizeExecution(metadata);
     };
     ports.invokeChild = std::move(invoke);
     return ports;
@@ -38,30 +40,30 @@ PluginInvocationRpc::PluginInvocationRpc(
 }
 
 void PluginInvocationRpc::InvokeChild(
-    google::protobuf::RpcController* controller, const task::v5::InvokeChildRequest* request,
-    task::v5::InvokeChildResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const task::v6::InvokeChildRequest* request,
+    task::v6::InvokeChildResponse* response, google::protobuf::Closure* done
 )
 {
     m_invocationRpc.InvokeChild(controller, request, response, done);
 }
 
 void PluginInvocationRpc::AuthorizeExecution(
-    google::protobuf::RpcController* controller, const task::v5::AuthorizeExecutionRequest* request,
-    task::v5::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const task::v6::AuthorizeExecutionRequest* request,
+    task::v6::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
 )
 {
     m_invocationRpc.AuthorizeExecution(controller, request, response, done);
 }
 
 void PluginInvocationRpc::ReportExecutionState(
-    google::protobuf::RpcController*, const execution::v5::ExecutionStateReport* request,
-    execution::v5::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const execution::v6::ExecutionStateReport* request,
+    execution::v6::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(5);
-    const auto state = request ? protocol::v5::ReadExecutionState(request->state()) : std::nullopt;
-    if (!state || !IsValidUuid(request->reporter_instance_id()) || request->protocol_version() != 5 ||
+    response->set_protocol_version(6);
+    const auto state = request ? protocol::v6::ReadExecutionState(request->state()) : std::nullopt;
+    if (!state || !IsValidUuid(request->reporter_instance_id()) || request->protocol_version() != 6 ||
         request->expected_instance_id() != m_nodeInstanceId) {
         return;
     }
@@ -69,16 +71,16 @@ void PluginInvocationRpc::ReportExecutionState(
 }
 
 void PluginInvocationRpc::CancelChild(
-    google::protobuf::RpcController*, const task::v5::CancelChildRequest* request,
-    execution::v5::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const task::v6::CancelChildRequest* request,
+    execution::v6::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(5);
+    response->set_protocol_version(6);
     const auto taskId = request && IsValidUuid(request->caller_task_id())
                             ? std::optional<std::string>(request->caller_task_id())
                             : std::nullopt;
-    if (!taskId || !IsValidUuid(request->requester_instance_id()) || request->protocol_version() != 5 ||
+    if (!taskId || !IsValidUuid(request->requester_instance_id()) || request->protocol_version() != 6 ||
         request->expected_instance_id() != m_nodeInstanceId ||
         m_tasks.ValidateCaller(*taskId, request->requester_instance_id()) || !m_cancelChild) {
         return;

@@ -11,24 +11,25 @@
 #include <gtest/gtest.h>
 
 #include "node/NodeDirectory.h"
+#include "platform/node/PluginPublication.h"
 #include "support/PluginAdvertisementTestSupport.h"
 
 namespace dcp {
 namespace {
-PluginDescriptor Descriptor()
+PluginPublication Descriptor()
 {
-    PluginDescriptor descriptor;
-    descriptor.pluginId = "test.echo";
-    descriptor.displayName = "测试能力";
-    descriptor.version = "1.0";
-    descriptor.packageDigest.assign(64, 'a');
+    PluginPublication descriptor;
+    descriptor.release.pluginId = "test.echo";
+    descriptor.metadata.displayName = "测试能力";
+    descriptor.release.version = "1.0";
+    descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {{"echo.copy", {"echo.input", 1}, {"echo.output", 1}}};
     descriptor.limits.maxInputBytes = 1024;
     descriptor.limits.maxResultBytes = 4096;
     return descriptor;
 }
 
-NodePluginReport Report(const NodeSessionIdentity& session, const std::vector<PluginDescriptor>& descriptors)
+NodePluginReport Report(const NodeSessionIdentity& session, const std::vector<PluginPublication>& descriptors)
 {
     static std::atomic<std::uint64_t> sequence{0};
     NodePluginReport report;
@@ -40,9 +41,13 @@ NodePluginReport Report(const NodeSessionIdentity& session, const std::vector<Pl
     return report;
 }
 
-PluginSelection Selection(const PluginDescriptor& descriptor)
+PluginSelection Selection(const PluginPublication& descriptor)
 {
-    return {descriptor.pluginId, descriptor.version, descriptor.packageDigest, "echo.copy", {"echo.input", 1}};
+    return {
+        {descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest},
+        "echo.copy",
+        {"echo.input", 1}
+    };
 }
 
 TEST(WorkerReleaseDirectory, SelectionDoesNotCombineByteMaximaFromDifferentInstanceProfiles)
@@ -141,7 +146,7 @@ TEST(WorkerReleaseDirectory, DefinitionConflictRejectsWholeReportAndPreservesExi
     auto descriptor = Descriptor();
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(first, {descriptor}), now).accepted);
     auto changed = descriptor;
-    changed.packageDigest.assign(64, 'b');
+    changed.release.packageDigest.assign(64, 'b');
     EXPECT_FALSE(directory.ApplyReleaseReport(Report(second, {changed}), now).accepted);
     changed = descriptor;
     changed.operations.front().output.version = 2;
@@ -163,22 +168,22 @@ TEST(WorkerReleaseDirectory, DifferentVersionsAndCapacityProfilesRemainVisibleWh
     ASSERT_TRUE(directory.RegisterNode(first.endpoint, first.instanceId, 2, now).result.accepted);
     ASSERT_TRUE(directory.RegisterNode(second.endpoint, second.instanceId, 2, now).result.accepted);
     auto original = Descriptor();
-    original.displayName = "Zulu";
+    original.metadata.displayName = "Zulu";
     auto renamed = original;
-    renamed.displayName = "Alpha";
+    renamed.metadata.displayName = "Alpha";
     auto anotherVersion = original;
-    anotherVersion.version = "2.0";
-    anotherVersion.packageDigest.assign(64, 'b');
+    anotherVersion.release.version = "2.0";
+    anotherVersion.release.packageDigest.assign(64, 'b');
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(first, {original, anotherVersion}), now).accepted);
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(second, {renamed}), now).accepted);
-    const auto available = directory.ListPluginDescriptors(now);
+    const auto available = directory.ListPluginPublications(now);
     ASSERT_EQ(available.size(), 2U);
-    EXPECT_EQ(available.front().displayName, "Alpha");
+    EXPECT_EQ(available.front().metadata.displayName, "Alpha");
     auto result = directory.ReserveNode(Selection(anotherVersion), 1, 1, now);
     ASSERT_TRUE(std::holds_alternative<NodeLease>(result));
     if (const auto* lease = std::get_if<NodeLease>(&result)) {
         EXPECT_EQ(lease->Target().endpoint, first.endpoint);
-        EXPECT_EQ(lease->Target().descriptor.version, "2.0");
+        EXPECT_EQ(lease->Target().descriptor.release.version, "2.0");
         directory.Release(*lease);
     }
 }
@@ -197,7 +202,7 @@ TEST(WorkerReleaseDirectory, EmptyReportRemovesRoutesAndStaleWorkerCannotReplace
     );
     ASSERT_TRUE(directory.RegisterNode(session.endpoint, "worker-2", 2, now).result.accepted);
     EXPECT_FALSE(directory.ApplyReleaseReport(Report(session, {descriptor}), now).accepted);
-    EXPECT_TRUE(directory.ListPluginDescriptors(now).empty());
+    EXPECT_TRUE(directory.ListPluginPublications(now).empty());
 }
 
 TEST(WorkerReleaseDirectory, ReservationsRespectCapacityAndReleaseTargetsOriginalWorkerAfterReplacement)
@@ -240,7 +245,7 @@ TEST(WorkerReleaseDirectory, ExpiredWorkerDescriptorsAndRoutesAreUnavailableBefo
     ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {descriptor}), now).accepted);
     const auto expired = now + std::chrono::milliseconds(11);
-    EXPECT_TRUE(directory.ListPluginDescriptors(expired).empty());
+    EXPECT_TRUE(directory.ListPluginPublications(expired).empty());
     EXPECT_EQ(
         std::get<ReserveFailure>(directory.ReserveNode(Selection(descriptor), 1, 1, expired)), ReserveFailure::kNotFound
     );
@@ -264,7 +269,7 @@ TEST(WorkerReleaseDirectory, OlderSourceReportCannotRestoreRemovedRoutesOnSameIn
     EXPECT_FALSE(directory.ApplyReleaseReport(removed, now).accepted);
     oldReport.reportSequence = 0;
     EXPECT_FALSE(directory.ApplyReleaseReport(oldReport, now).accepted);
-    EXPECT_TRUE(directory.ListPluginDescriptors(now).empty());
+    EXPECT_TRUE(directory.ListPluginPublications(now).empty());
     ASSERT_TRUE(directory.RegisterNode(session.endpoint, "worker-2", 2, now).result.accepted);
     oldReport.session.instanceId = "worker-2";
     oldReport.reportSequence = 1;
@@ -284,7 +289,7 @@ TEST(WorkerReleaseDirectory, NarrowAdmissionPreservesSeparateCapacityAndExpiredS
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {first, second}), now).accepted);
     const auto invalid = directory.CheckAdmission(Selection(first), 512, 512, now);
     ASSERT_TRUE(std::holds_alternative<NodeAdmissionFailure>(invalid));
-    EXPECT_EQ(std::get<NodeAdmissionFailure>(invalid), NodeAdmissionFailure::kCapacityUnsupported);
+    EXPECT_EQ(std::get<NodeAdmissionFailure>(invalid), NodeAdmissionFailure::kBudgetUnsupported);
     const auto valid = directory.CheckAdmission(Selection(first), 16, 4096, now);
     ASSERT_TRUE(std::holds_alternative<PluginOperation>(valid));
     EXPECT_EQ(std::get<PluginOperation>(valid), first.operations.front());
@@ -308,7 +313,7 @@ TEST(WorkerReleaseDirectory, AdmissionDistinguishesMissingContractFromDisabledOp
     ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
     const auto disabled = directory.CheckAdmission(Selection(descriptor), 1, 1, now);
     ASSERT_TRUE(std::holds_alternative<NodeAdmissionFailure>(disabled));
-    EXPECT_EQ(std::get<NodeAdmissionFailure>(disabled), NodeAdmissionFailure::kCapacityUnsupported);
+    EXPECT_EQ(std::get<NodeAdmissionFailure>(disabled), NodeAdmissionFailure::kOperationDisabled);
 
     auto selection = Selection(descriptor);
     selection.input.version = 2;

@@ -1,5 +1,5 @@
 /** @file PluginRegistrationClient.cpp
- * @brief v5 控制面字段和响应版本校验。
+ * @brief v6 控制面字段和响应版本校验。
  */
 
 #include "PluginRegistrationClient.h"
@@ -13,8 +13,9 @@
 
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
-#include "plugin_registration_v5.pb.h"
-#include "transport/ExecutionV5Codec.h"
+#include "plugin_registration_v6.pb.h"
+#include "plugins/framework/PluginDefinition.h"
+#include "transport/ExecutionV6Codec.h"
 
 namespace dcp {
 namespace {
@@ -51,36 +52,39 @@ PluginRegistrationClient::PluginRegistrationClient(PluginRegistrationClientOptio
 }
 
 RegistrationAttempt PluginRegistrationClient::RegisterPlugin(
-    const PluginDescriptor& plugin, const std::string& endpoint, const std::string& instanceId,
-    const std::string& instanceName, const std::optional<PluginInstancePolicy>& policy
+    const plugin::PluginDefinition& plugin, const std::string& endpoint, const std::string& instanceId,
+    const std::string& instanceName, const PluginCapabilities& policy
 ) const
 {
-    if (ValidatePluginDescriptor(plugin) || !IsValidEndpoint(endpoint) || !IsValidUuid(instanceId) ||
-        instanceName.empty() || instanceName.size() > 128 || instanceName.find('\0') != std::string::npos) {
+    if (plugin.Validate() || !IsValidEndpoint(endpoint) || !IsValidUuid(instanceId) || instanceName.empty() ||
+        instanceName.size() > 128 || instanceName.find('\0') != std::string::npos) {
         return {false, false, "Plugin 注册请求字段非法"};
     }
     brpc::Channel channel;
     if (!InitChannel(m_options, channel)) {
         return {false, false, "初始化 Worker 注册 Channel 失败"};
     }
-    node::v5::RegisterPluginRequest request;
-    protocol::v5::WriteAdvertisement(MakePluginAdvertisement(plugin, policy), request.mutable_plugin());
+    node::v6::RegisterPluginRequest request;
+    protocol::v6::WriteAdvertisement(
+        plugin::PluginHostAdvertisement{plugin, policy.enabledOperations, policy.maxLiveSessions},
+        request.mutable_plugin()
+    );
     request.set_endpoint(endpoint);
     request.set_instance_id(instanceId);
     request.set_instance_name(instanceName);
-    request.set_protocol_version(protocol::v5::kExecutionProtocolVersion);
-    node::v5::RegisterPluginResponse response;
+    request.set_protocol_version(protocol::v6::kExecutionProtocolVersion);
+    node::v6::RegisterPluginResponse response;
     brpc::Controller controller;
     controller.set_timeout_ms(m_options.timeoutMs);
-    node::v5::PluginRegistrationService_Stub stub(&channel);
+    node::v6::PluginRegistrationService_Stub stub(&channel);
     stub.RegisterPlugin(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
         return {false, false, controller.ErrorText()};
     }
-    if (response.protocol_version() != protocol::v5::kExecutionProtocolVersion) {
+    if (response.protocol_version() != protocol::v6::kExecutionProtocolVersion) {
         return {true, false, "Worker 注册响应协议版本不兼容"};
     }
-    return {true, response.success(), response.message().substr(0, protocol::v5::kMaxMessageBytes)};
+    return {true, response.success(), response.message().substr(0, protocol::v6::kMaxMessageBytes)};
 }
 
 RegistrationAttempt PluginRegistrationClient::PluginHeartbeat(
@@ -94,19 +98,19 @@ RegistrationAttempt PluginRegistrationClient::PluginHeartbeat(
     if (!InitChannel(m_options, channel)) {
         return {false, false, "初始化 Worker 续租 Channel 失败"};
     }
-    node::v5::PluginHeartbeatRequest request;
+    node::v6::PluginHeartbeatRequest request;
     request.set_endpoint(endpoint);
     request.set_instance_id(instanceId);
-    request.set_protocol_version(protocol::v5::kExecutionProtocolVersion);
-    node::v5::PluginHeartbeatResponse response;
+    request.set_protocol_version(protocol::v6::kExecutionProtocolVersion);
+    node::v6::PluginHeartbeatResponse response;
     brpc::Controller controller;
     controller.set_timeout_ms(m_options.timeoutMs);
-    node::v5::PluginRegistrationService_Stub stub(&channel);
+    node::v6::PluginRegistrationService_Stub stub(&channel);
     stub.PluginHeartbeat(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
         return {false, false, controller.ErrorText()};
     }
-    if (response.protocol_version() != protocol::v5::kExecutionProtocolVersion) {
+    if (response.protocol_version() != protocol::v6::kExecutionProtocolVersion) {
         return {true, false, "Worker 续租响应协议版本不兼容"};
     }
     return {true, response.registered(), {}};

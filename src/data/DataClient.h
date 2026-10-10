@@ -19,6 +19,7 @@ struct DataClientSnapshot
     std::size_t activeTransfers = 0;
     std::uint64_t bytesRead = 0;
     bool closed = false;
+    std::size_t consumptionFailures = 0;
 };
 class DataClient final
 {
@@ -40,9 +41,9 @@ public:
     bool WaitDrained(std::chrono::milliseconds timeout);
     DataClientSnapshot Snapshot() const;
     /** @brief 执行节点向控制登记代理；只返回登记解析结果，调用不传任何对象字节。 */
-    static std::optional<std::string> ResolveProducer(
+    static std::variant<std::string, DataFailure> ResolveProducer(
         const std::string& resolverEndpoint, const std::string& resolverInstanceId, const DataReference& reference,
-        DataTimePoint deadline, std::string& error
+        DataTimePoint deadline
     );
 
 private:

@@ -17,11 +17,10 @@
 
 namespace dcp {
 namespace {
-using execution_contract::ChildDone;
-using execution_contract::ChildOutcome;
+
+using execution_contract::BoundExecution;
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionDone;
-using execution_contract::ExecutionInvocation;
 using execution_contract::ExecutionOutcome;
 
 ExecutionOutcome AdmissionFailure(platform::TaskAdmissionFailure reason)
@@ -38,7 +37,7 @@ ExecutionOutcome AdmissionFailure(platform::TaskAdmissionFailure reason)
     return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "父作用域已关闭、绑定不符或发布不在冻结依赖内");
 }
 
-void Deliver(ChildDone done, ChildOutcome result) noexcept
+void Deliver(ExecutionDone done, ExecutionOutcome result) noexcept
 {
     try {
         done(std::move(result));
@@ -87,8 +86,8 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
         bool finished = false;
 
         Root(
-            const std::string& id, const ExecutionInvocation& invocation, const PluginOperation& operation,
-            std::vector<execution_contract::ExecutionTarget> dependencies, TaskTimePoint expiry
+            const std::string& id, const execution_contract::ExecutionCall& invocation,
+            const PluginOperation& operation, std::vector<dcp::PluginRelease> dependencies, TaskTimePoint expiry
         )
             : rootTaskId(id)
             , tree(id, invocation.target, {operation.name, operation.kind}, std::move(dependencies), expiry)
@@ -120,7 +119,7 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
         NodeDispatchTarget target;
         std::shared_ptr<NodeReservation> reservation;
         std::mutex mutex;
-        ChildDone done;
+        ExecutionDone done;
         bool ownsCall = false;
         bool notified = false;
 
@@ -143,7 +142,7 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
 
         void Complete(ExecutionOutcome result)
         {
-            ChildDone completion;
+            ExecutionDone completion;
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (!notified) {
@@ -173,7 +172,7 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
                     ERRLOG("节点失效通知异常，继续交付任务结果");
                 }
             }
-            Deliver(std::move(completion), {std::move(result), target.descriptor, target.pluginInstanceId});
+            Deliver(std::move(completion), std::move(result));
         }
     };
 
@@ -194,11 +193,9 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
         }
     }
 
-    void ExecuteBound(
-        NodeDispatchTarget target, ExecutionInvocation invocation, TaskTimePoint deadline, ExecutionDone done
-    )
+    void ExecuteBound(NodeDispatchTarget target, BoundExecution invocation, TaskTimePoint deadline, ExecutionDone done)
     {
-        if (!invocation.request.taskId) {
+        if (invocation.binding.taskId.empty()) {
             done(ExecutionOutcome::Rejected(ExecutionCode::kInternal, "任务派发缺少已绑定身份"));
             return;
         }
@@ -207,7 +204,8 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
             auto lifetime = std::make_shared<ExecutionDone>(done);
             if (auto failure = dataStore->Externalize(
                     invocation.request.input, controlInstanceId, deadline, std::move(lifetime),
-                    data::DataOrigin{invocation.request.rootTaskId, *invocation.request.taskId}
+                    data::DataOrigin{invocation.binding.rootTaskId, invocation.binding.taskId},
+                    data::DataPublishMode::kDelegateConsumption
                 )) {
                 done(
                     ExecutionOutcome::Rejected(ExecutionCode::kUnavailable, "任务输入数据发布失败：" + failure->message)
@@ -247,8 +245,9 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
 
     // 调用方持有账本锁并完成各自准入；子任务身份来自已接纳结果，缺失时绑定根任务。
     // taskId、预留和计数作为同一次接管安装，之后由 Call 的真实尾部与退出报告共同归还。
+    template <typename TInvocation>
     void BindCall(
-        const std::shared_ptr<Call>& call, const ExecutionInvocation& invocation, const PluginOperation& operation,
+        const std::shared_ptr<Call>& call, const TInvocation& invocation, const PluginOperation& operation,
         TaskTimePoint deadline, const platform::ChildTaskAdmission* child = nullptr
     )
     {
@@ -256,8 +255,9 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
         const auto& target = call->target;
         const std::string taskId = child ? child->taskId : root.rootTaskId;
         const auto task = root.tree.Find(taskId);
-        const execution_contract::ExecutionTarget selectedRelease{
-            target.descriptor.pluginId, target.descriptor.version, target.descriptor.packageDigest
+        const dcp::PluginRelease selectedRelease{
+            target.descriptor.release.pluginId, target.descriptor.release.version,
+            target.descriptor.release.packageDigest
         };
         if (task == root.tree.End() || task->release != selectedRelease ||
             task->operation != platform::TaskOperation{operation.name, operation.kind}) {
@@ -321,7 +321,7 @@ TaskCoordinator::TaskCoordinator(
 
 TaskCoordinator::~TaskCoordinator() = default;
 
-NodeAdmission TaskCoordinator::InspectRoot(const ExecutionInvocation& invocation) const
+NodeAdmission TaskCoordinator::InspectRoot(const execution_contract::ExecutionCall& invocation) const
 {
     return m_impl->nodes.CheckAdmission(
         execution_contract::MakePluginSelection(invocation), invocation.request.input.ByteSize(),
@@ -330,7 +330,7 @@ NodeAdmission TaskCoordinator::InspectRoot(const ExecutionInvocation& invocation
 }
 
 std::optional<ExecutionOutcome> TaskCoordinator::AdmitRoot(
-    const std::string& jobId, ExecutionInvocation& invocation, TaskTimePoint deadline,
+    const std::string& jobId, execution_contract::ExecutionCall& invocation, TaskTimePoint deadline,
     std::optional<PayloadSchema> expectedOutput
 )
 {
@@ -342,11 +342,10 @@ std::optional<ExecutionOutcome> TaskCoordinator::AdmitRoot(
     if (!operation || (expectedOutput && operation->output != *expectedOutput)) {
         return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "根任务容量或已预留的输出合同发生变化");
     }
-    if (operation->visibility != PluginOperationVisibility::kPublic || invocation.callerTaskId ||
-        invocation.request.taskId) {
+    if (operation->visibility != PluginOperationVisibility::kPublic) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "根任务只允许公开操作且不能携带作用域");
     }
-    std::vector<execution_contract::ExecutionTarget> dependencies;
+    std::vector<dcp::PluginRelease> dependencies;
     for (const auto& policy : m_impl->dependencies) {
         if (policy.root == invocation.target) {
             dependencies = policy.dependencies;
@@ -486,7 +485,7 @@ bool TaskCoordinator::ReportExecutionState(
              state.phase == execution_contract::ExecutionPhase::kDrained)) {
             binding->second.observedPhase = state.phase;
         }
-        if (state.progress && execution_contract::IsNewerExecutionProgress(*state.progress, binding->second.progress)) {
+        if (state.progress && execution_contract::IsNewerProgressRevision(*state.progress, binding->second.progress)) {
             binding->second.progress = state.progress;
         }
         reason = binding->second.stopReason;
@@ -609,23 +608,22 @@ bool TaskCoordinator::CancelChild(
     return true;
 }
 
-std::optional<ExecutionOutcome> TaskCoordinator::AuthorizeExecution(
-    ExecutionInvocation& metadata, std::size_t inputBytes
+std::optional<ExecutionOutcome> TaskCoordinator::AuthorizeExecution(execution_contract::ExecutionAuthorization& metadata
 ) const
 {
-    if (!metadata.request.taskId || metadata.callerTaskId) {
+    if (metadata.binding.taskId.empty()) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行确认缺少唯一 taskId");
     }
-    const auto& taskId = *metadata.request.taskId;
+    const auto& taskId = metadata.binding.taskId;
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     const auto found = m_impl->taskRoots.find(taskId);
     if (m_impl->closed || found == m_impl->taskRoots.end() ||
-        metadata.expectedControlInstanceId != m_impl->controlInstanceId) {
+        metadata.binding.controlInstanceId != m_impl->controlInstanceId) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行 taskId 未由当前控制任务树绑定");
     }
     auto& root = *found->second.lock();
     if (auto failure = root.tree.ValidateExecution(
-            taskId, metadata.target, {metadata.request.operation, root.tree.Find(taskId)->operation.kind},
+            taskId, metadata.selection.release, {metadata.selection.operation, root.tree.Find(taskId)->operation.kind},
             TaskTimePoint::clock::now()
         )) {
         return AdmissionFailure(*failure);
@@ -640,13 +638,13 @@ std::optional<ExecutionOutcome> TaskCoordinator::AuthorizeExecution(
     if (remaining.count() <= 0) {
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "该任务的绑定期限已到");
     }
-    const auto selection = execution_contract::MakePluginSelection(metadata);
-    if (binding.requestId != metadata.request.requestId || binding.inputSchema != selection.input ||
-        inputBytes != binding.inputBytes || metadata.maxResultBytes > binding.maxResultBytes ||
-        metadata.request.rootTaskId != root.rootTaskId ||
-        metadata.expectedNodeInstanceId != binding.target.nodeInstanceId ||
+    const auto selection = metadata.selection;
+    if (binding.requestId != metadata.requestId || binding.inputSchema != selection.input ||
+        metadata.inputBytes != binding.inputBytes || metadata.maxResultBytes > binding.maxResultBytes ||
+        metadata.binding.rootTaskId != root.rootTaskId ||
+        metadata.binding.nodeInstanceId != binding.target.nodeInstanceId ||
         (!metadata.requesterInstanceId.empty() && metadata.requesterInstanceId != binding.target.nodeInstanceId) ||
-        metadata.expectedPluginInstanceId != binding.target.pluginInstanceId ||
+        metadata.binding.pluginInstanceId != binding.target.pluginInstanceId ||
         !m_impl->nodes.IsCurrent({binding.target.endpoint, binding.target.nodeInstanceId})) {
         return ExecutionOutcome::Failed(
             ExecutionCode::kInstanceMismatch, "执行关联、输入长度、预算或节点代次与控制绑定不符"
@@ -657,14 +655,14 @@ std::optional<ExecutionOutcome> TaskCoordinator::AuthorizeExecution(
 }
 
 void TaskCoordinator::ExecuteRoot(
-    const std::string& jobId, ExecutionInvocation invocation, TaskTimePoint deadline, ExecutionDone done
+    const std::string& jobId, execution_contract::ExecutionCall invocation, TaskTimePoint deadline, ExecutionDone done
 )
 {
     std::shared_ptr<Impl::Call> call;
     bool ownsCompletion = false;
     std::optional<ExecutionOutcome> capacityFailure;
     try {
-        if (jobId.empty() || invocation.request.taskId || invocation.callerTaskId) {
+        if (jobId.empty()) {
             DeliverRoot(
                 std::move(done), ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "根任务缺少控制准入")
             );
@@ -689,9 +687,8 @@ void TaskCoordinator::ExecuteRoot(
         call->reservation = std::make_shared<NodeReservation>(std::get<NodeReservation>(std::move(reserved)));
         call->target = call->reservation->Target();
         const auto& id = jobId;
-        const auto* operation = FindPluginOperation(call->target.descriptor, invocation.request.operation);
-        if (!operation ||
-            !MatchesPlugin(call->target.descriptor, execution_contract::MakePluginSelection(invocation))) {
+        const auto* operation = FindPluginOperation(call->target.descriptor.operations, invocation.request.operation);
+        if (!operation || !call->target.descriptor.Matches(execution_contract::MakePluginSelection(invocation))) {
             DeliverRoot(std::move(done), ExecutionOutcome::Failed(ExecutionCode::kNotFound, "根任务派发合同不符"));
             return;
         }
@@ -714,14 +711,18 @@ void TaskCoordinator::ExecuteRoot(
             DeliverRoot(std::move(done), std::move(*capacityFailure));
             return;
         }
-        invocation.request.taskId = call->taskId;
-        invocation.request.rootTaskId = call->root->rootTaskId;
-        invocation.expectedControlInstanceId = m_impl->controlInstanceId;
-        invocation.expectedNodeInstanceId = call->target.nodeInstanceId;
-        invocation.expectedPluginInstanceId = call->target.pluginInstanceId;
-        call->done = [done = std::move(done)](ChildOutcome result) { done(std::move(result.outcome)); };
+        BoundExecution execution{
+            std::move(invocation.target),
+            std::move(invocation.request),
+            invocation.remainingTimeoutMs,
+            invocation.maxResultBytes,
+            {call->taskId, call->root->rootTaskId, m_impl->controlInstanceId, call->target.nodeInstanceId,
+             call->target.pluginInstanceId},
+            {}
+        };
+        call->done = [done = std::move(done)](ExecutionOutcome result) { done(std::move(result)); };
         ownsCompletion = true;
-        m_impl->ExecuteBound(call->target, std::move(invocation), deadline, [call](ExecutionOutcome outcome) {
+        m_impl->ExecuteBound(call->target, std::move(execution), deadline, [call](ExecutionOutcome outcome) {
             call->Complete(std::move(outcome));
         });
     } catch (const std::exception& error) {
@@ -735,19 +736,21 @@ void TaskCoordinator::ExecuteRoot(
     }
 }
 
-void TaskCoordinator::InvokeChild(ExecutionInvocation invocation, TaskTimePoint deadline, ChildDone done)
+void TaskCoordinator::InvokeChild(
+    execution_contract::ChildInvocation invocation, TaskTimePoint deadline, ExecutionDone done
+)
 {
     std::shared_ptr<Impl::Call> call;
     bool ownsCompletion = false;
     try {
         const auto& callerTaskId = invocation.callerTaskId;
-        if (!callerTaskId || invocation.request.taskId || !invocation.expectedPluginInstanceId.empty()) {
+        if (callerTaskId.empty()) {
             Deliver(
                 std::move(done), {ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "子调用必须只携带父作用域")}
             );
             return;
         }
-        const auto caller = callerTaskId.value();
+        const auto caller = callerTaskId;
         std::shared_ptr<Impl::Root> root;
         NodeDispatchTarget parentTarget;
         std::optional<ExecutionOutcome> parentFailure;
@@ -812,7 +815,7 @@ void TaskCoordinator::InvokeChild(ExecutionInvocation invocation, TaskTimePoint 
         call->reservation = std::make_shared<NodeReservation>(std::get<NodeReservation>(std::move(reserved)));
         const auto& selectedReservation = *call->reservation;
         call->target = selectedReservation.Target();
-        const auto& operation = *FindPluginOperation(call->target.descriptor, invocation.request.operation);
+        const auto& operation = *FindPluginOperation(call->target.descriptor.operations, invocation.request.operation);
         {
             std::lock_guard<std::mutex> lock(m_impl->mutex);
             parentFailure = root->ValidateParent(caller, TaskTimePoint::clock::now());
@@ -860,15 +863,18 @@ void TaskCoordinator::InvokeChild(ExecutionInvocation invocation, TaskTimePoint 
             Deliver(std::move(done), {std::move(*parentFailure)});
             return;
         }
-        invocation.request.taskId = call->taskId;
-        invocation.callerTaskId.reset();
-        invocation.request.rootTaskId = call->root->rootTaskId;
-        invocation.expectedControlInstanceId = m_impl->controlInstanceId;
-        invocation.expectedNodeInstanceId = call->target.nodeInstanceId;
-        invocation.expectedPluginInstanceId = call->target.pluginInstanceId;
+        BoundExecution execution{
+            std::move(invocation.target),
+            std::move(invocation.request),
+            invocation.remainingTimeoutMs,
+            invocation.maxResultBytes,
+            {call->taskId, call->root->rootTaskId, m_impl->controlInstanceId, call->target.nodeInstanceId,
+             call->target.pluginInstanceId},
+            {}
+        };
         call->done = std::move(done);
         ownsCompletion = true;
-        m_impl->ExecuteBound(call->target, std::move(invocation), deadline, [call](ExecutionOutcome outcome) {
+        m_impl->ExecuteBound(call->target, std::move(execution), deadline, [call](ExecutionOutcome outcome) {
             call->Complete(std::move(outcome));
         });
     } catch (const std::exception& error) {

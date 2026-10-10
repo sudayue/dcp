@@ -105,7 +105,7 @@ TEST_F(ProducerDataStoreTest, StreamsChecksDigestAndKeepsExistingBorrowAfterSour
     ASSERT_TRUE(borrowed);
     EXPECT_TRUE(store.ReleaseSource(reference));
     EXPECT_FALSE(store.Describe(reference));
-    EXPECT_TRUE(std::holds_alternative<BlobFailure>(store.Acquire(reference, DataTimePoint::clock::now() + 1s)));
+    EXPECT_TRUE(std::holds_alternative<DataFailure>(store.Acquire(reference, DataTimePoint::clock::now() + 1s)));
     std::string actual(bytes.size(), 'x');
     std::size_t read = 0;
     std::string error;
@@ -116,6 +116,26 @@ TEST_F(ProducerDataStoreTest, StreamsChecksDigestAndKeepsExistingBorrowAfterSour
     EXPECT_EQ(store.Snapshot().storage.usedBytes, bytes.size());
     borrowed.reset();
     EXPECT_EQ(store.Snapshot().storage.usedBytes, 0U);
+}
+TEST_F(ProducerDataStoreTest, PublicationDoesNotBorrowReadCapacityForDigest)
+{
+    auto options = Options();
+    options.maxLeases = 1;
+    ProducerDataStore store(GenerateUuidV4(), options);
+    const auto deadline = DataTimePoint::clock::now() + 2s;
+    const auto published = store.Publish(Payload("first"), GenerateUuidV4(), deadline);
+    ASSERT_TRUE(std::holds_alternative<DataReference>(published));
+    const auto reference = std::get<DataReference>(published);
+    const auto acquired = store.Acquire(reference, deadline);
+    ASSERT_TRUE(std::holds_alternative<std::string>(acquired));
+    auto borrowed = store.Borrow(reference, std::get<std::string>(acquired));
+    ASSERT_TRUE(borrowed);
+    ASSERT_TRUE(store.Release(reference, std::get<std::string>(acquired)));
+    EXPECT_EQ(store.Snapshot().leases, 0U);
+    EXPECT_EQ(store.Snapshot().storage.activeDownloads, 1U);
+    const auto next = store.Publish(Payload("second"), GenerateUuidV4(), deadline);
+    ASSERT_TRUE(std::holds_alternative<DataReference>(next));
+    EXPECT_EQ(std::get<DataReference>(next).sha256, DataDigest::Sha256("second"));
 }
 TEST_F(ProducerDataStoreTest, RejectsChangedLengthDigestSchemaAndProcess)
 {
@@ -130,11 +150,11 @@ TEST_F(ProducerDataStoreTest, RejectsChangedLengthDigestSchemaAndProcess)
     altered.sha256.assign(64, 'a');
     EXPECT_FALSE(store.Describe(altered));
     altered = reference;
-    altered.schemaVersion = 2;
+    altered.schema.version = 2;
     EXPECT_FALSE(store.Describe(altered));
     altered = reference;
     altered.producerInstanceId = GenerateUuidV4();
-    EXPECT_TRUE(std::holds_alternative<BlobFailure>(store.Acquire(altered, DataTimePoint::clock::now() + 1s)));
+    EXPECT_TRUE(std::holds_alternative<DataFailure>(store.Acquire(altered, DataTimePoint::clock::now() + 1s)));
     altered = reference;
     altered.nodeInstanceId = GenerateUuidV4();
     EXPECT_FALSE(store.Describe(altered));
@@ -159,7 +179,7 @@ TEST_F(ProducerDataStoreTest, CloseAndExpiryKeepPhysicalResourcesUntilBorrowEnds
     EXPECT_EQ(store->Snapshot().storage.usedBytes, 5U);
     EXPECT_FALSE(lifetime.expired());
     store->Close();
-    EXPECT_TRUE(std::holds_alternative<BlobFailure>(store->Acquire(reference, deadline + 1s)));
+    EXPECT_TRUE(std::holds_alternative<DataFailure>(store->Acquire(reference, deadline + 1s)));
     store.reset();
     std::string actual(5, '\0');
     std::size_t read = 0;
@@ -202,27 +222,25 @@ TEST_F(ProducerDataStoreTest, StreamFailureAndWrongDigestNeverPublishAndReturnRe
     BlobStore store(options);
     const auto failure = store.Reserve("truncated", 8);
     ASSERT_FALSE(failure);
-    std::string error;
-    EXPECT_FALSE(store.Publish(
+    EXPECT_TRUE(std::holds_alternative<BlobFailure>(store.Publish(
         "truncated", 8,
         [](std::size_t, char*, std::size_t, std::size_t& read, std::string&) {
             read = 0;
             return true;
-        },
-        error
-    ));
+        }
+    )));
     EXPECT_EQ(store.UsedBytes(), 0U);
     EXPECT_TRUE(std::holds_alternative<BlobFailure>(store.Acquire("truncated")));
     ASSERT_FALSE(store.Reserve("digest", 8));
-    EXPECT_FALSE(store.Publish(
+    EXPECT_TRUE(std::holds_alternative<BlobFailure>(store.Publish(
         "digest", 8,
         [](std::size_t, char* buffer, std::size_t length, std::size_t& read, std::string&) {
             std::fill_n(buffer, length, 'a');
             read = length;
             return true;
         },
-        error, std::string(64, 'a')
-    ));
+        std::string(64, 'a')
+    )));
     EXPECT_EQ(store.UsedBytes(), 0U);
     EXPECT_EQ(store.EntryCount(), 0U);
 }
@@ -252,7 +270,7 @@ TEST_F(ProducerDataStoreTest, ReferenceInputAndFailedPublicationLeaveNoRegistrat
     EXPECT_EQ(std::get<BlobFailure>(rejected).code, BlobCode::kInvalidArgument);
     auto acquired = store.Acquire(reference, now + 2h);
     ASSERT_TRUE(std::holds_alternative<std::string>(acquired));
-    EXPECT_TRUE(std::holds_alternative<BlobFailure>(store.Acquire(reference, now + 2h)));
+    EXPECT_TRUE(std::holds_alternative<DataFailure>(store.Acquire(reference, now + 2h)));
     EXPECT_TRUE(store.Release(reference, std::get<std::string>(acquired)));
     acquired = store.Acquire(reference, now + 2h);
     ASSERT_TRUE(std::holds_alternative<std::string>(acquired));
@@ -354,7 +372,7 @@ TEST_F(ProducerDataStoreTest, LogicalExpiryRejectsAccessWhileBackgroundCleanupIs
     EXPECT_FALSE(store.Borrow(reference, leaseId));
     EXPECT_EQ(store.Snapshot().leases, 0U);
     EXPECT_EQ(store.Snapshot().objects, 1U);
-    EXPECT_TRUE(std::holds_alternative<BlobFailure>(store.Acquire(reference, leaseExpiry + 1s)));
+    EXPECT_TRUE(std::holds_alternative<DataFailure>(store.Acquire(reference, leaseExpiry + 1s)));
     EXPECT_EQ(store.Snapshot().objects, 0U);
     std::string bytes(reference.length, '\0');
     std::size_t read = 0;

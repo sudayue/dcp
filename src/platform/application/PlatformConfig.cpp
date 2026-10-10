@@ -34,7 +34,7 @@ void ValidatePlatformOptions(const PlatformOptions& options)
     if (HasControl(options.role)) {
         std::unordered_set<std::string> dependencyRoots;
         for (const auto& policy : options.taskDependencies) {
-            const auto validRelease = [](const execution_contract::ExecutionTarget& release) {
+            const auto validRelease = [](const dcp::PluginRelease& release) {
                 return IsValidPluginId(release.pluginId) && IsValidPluginVersion(release.version) &&
                        IsValidPackageDigest(release.packageDigest);
             };
@@ -146,7 +146,7 @@ PlatformOptions LoadPlatformOptions(const std::filesystem::path& path)
             throw std::invalid_argument("platform.task_dependencies 必须是最多128项的列表");
         }
         const auto readRelease = [](const YAML::Node& value) {
-            return execution_contract::ExecutionTarget{
+            return dcp::PluginRelease{
                 value["plugin_id"].as<std::string>(), value["version"].as<std::string>(),
                 value["package_digest"].as<std::string>()
             };

@@ -16,12 +16,15 @@
 #include "infra/identity/Uuid.h"
 #include "job/TaskCoordinator.h"
 #include "node/NodeService.h"
+#include "platform/node/PluginPublication.h"
+#include "support/ExecutionResultTestSupport.h"
+#include "support/InvocationTestSupport.h"
+#include "support/PluginAdvertisementTestSupport.h"
 
 namespace dcp {
 namespace {
 using namespace std::chrono_literals;
-using execution_contract::ChildOutcome;
-using execution_contract::ExecutionInvocation;
+using execution_contract::BoundExecution;
 using execution_contract::ExecutionOutcome;
 
 class TaskCoordinatorTest : public ::testing::Test
@@ -32,10 +35,10 @@ protected:
         m_directory = std::filesystem::temp_directory_path() / ("dcp-task-coordinator-" + GenerateUuidV4());
         m_nodes = std::make_unique<NodeService>(NodeServiceOptions{});
         ASSERT_TRUE(m_nodes->Start());
-        m_descriptor.pluginId = "test.task";
-        m_descriptor.displayName = "任务授权测试";
-        m_descriptor.version = "1.0.0";
-        m_descriptor.packageDigest.assign(64, 'a');
+        m_descriptor.release.pluginId = "test.task";
+        m_descriptor.metadata.displayName = "任务授权测试";
+        m_descriptor.release.version = "1.0.0";
+        m_descriptor.release.packageDigest.assign(64, 'a');
         const PayloadSchema schema{"test.payload", 1, execution_contract::PayloadEncoding::kJson};
         m_descriptor.operations = {
             {"workflow", schema, schema, PluginOperationKind::kWorkflow},
@@ -46,13 +49,14 @@ protected:
         ASSERT_TRUE(m_nodes
                         ->ApplyReleaseReport(
                             {{m_endpoint, m_nodeId},
-                             {{m_pluginId, "127.0.0.1:9501", "任务测试", MakePluginAdvertisement(m_descriptor)}},
+                             {{m_pluginId, "127.0.0.1:9501", "任务测试", dcp::test::AdvertisePublication(m_descriptor)}
+                             },
                              1}
                         )
                         .accepted);
         TaskExecutionPort port;
         port.execute = [this](
-                           NodeDispatchTarget, ExecutionInvocation invocation, TaskTimePoint deadline,
+                           NodeDispatchTarget, BoundExecution invocation, TaskTimePoint deadline,
                            execution_contract::ExecutionDone done
                        ) { m_issued.push_back({std::move(invocation), deadline, std::move(done)}); };
         m_tasks = std::make_unique<TaskCoordinator>(GenerateUuidV4(), *m_nodes, std::move(port));
@@ -73,10 +77,12 @@ protected:
         m_nodes.reset();
         std::filesystem::remove_all(m_directory);
     }
-    ExecutionInvocation Invocation(const std::string& operation)
+    execution_contract::ExecutionCall Invocation(const std::string& operation)
     {
-        ExecutionInvocation value;
-        value.target = {m_descriptor.pluginId, m_descriptor.version, m_descriptor.packageDigest};
+        execution_contract::ExecutionCall value;
+        value.target = {
+            m_descriptor.release.pluginId, m_descriptor.release.version, m_descriptor.release.packageDigest
+        };
         value.request.requestId = GenerateUuidV4();
         value.request.operation = operation;
         value.request.input = {"test.payload", 1, execution_contract::PayloadEncoding::kJson, {}};
@@ -93,11 +99,11 @@ protected:
     }
     std::string IssuedScope(std::size_t index) const
     {
-        const auto& taskId = m_issued.at(index).invocation.request.taskId;
-        if (!taskId) {
+        const auto& taskId = m_issued.at(index).invocation.binding.taskId;
+        if (taskId.empty()) {
             throw std::logic_error("测试执行没有产生绑定scope");
         }
-        return *taskId;
+        return taskId;
     }
     void ConfigureInputStorage()
     {
@@ -110,7 +116,7 @@ protected:
         m_inputs = std::make_unique<data::ProducerDataStore>(controlId, options);
         TaskExecutionPort port;
         port.execute = [this](
-                           NodeDispatchTarget, ExecutionInvocation invocation, TaskTimePoint deadline,
+                           NodeDispatchTarget, BoundExecution invocation, TaskTimePoint deadline,
                            execution_contract::ExecutionDone done
                        ) { m_issued.push_back({std::move(invocation), deadline, std::move(done)}); };
         m_tasks = std::make_unique<TaskCoordinator>(
@@ -120,14 +126,14 @@ protected:
     }
     struct Issued
     {
-        ExecutionInvocation invocation;
+        BoundExecution invocation;
         TaskTimePoint deadline;
         execution_contract::ExecutionDone done;
     };
     std::string m_endpoint = "127.0.0.1:9500";
     std::string m_nodeId = GenerateUuidV4();
     std::string m_pluginId = GenerateUuidV4();
-    PluginDescriptor m_descriptor;
+    PluginPublication m_descriptor;
     std::filesystem::path m_directory;
     std::unique_ptr<NodeService> m_nodes;
     std::unique_ptr<data::ProducerDataStore> m_inputs;
@@ -187,13 +193,13 @@ TEST_F(TaskCoordinatorTest, CancelledChildRevokesOnlyItsPublishedInput)
 {
     ConfigureInputStorage();
     StartRoot();
-    auto child = Invocation("compute");
+    auto child = test::Child(Invocation("compute"));
     child.callerTaskId = IssuedScope(0);
     child.request.input = {
         "test.payload", 1, execution_contract::PayloadEncoding::kJson, std::string(data::kInlineBytes + 1, 'x')
     };
     const auto requestId = child.request.requestId;
-    m_tasks->InvokeChild(std::move(child), TaskTimePoint::clock::now() + 120s, [](ChildOutcome) {});
+    m_tasks->InvokeChild(std::move(child), TaskTimePoint::clock::now() + 120s, [](ExecutionOutcome) {});
     ASSERT_EQ(m_issued.size(), 2U);
     EXPECT_NE(m_issued[1].invocation.request.input.Reference(), nullptr);
     EXPECT_EQ(m_inputs->Snapshot().objects, 1U);
@@ -214,38 +220,38 @@ TEST_F(TaskCoordinatorTest, CancellingChildClosesDescendantsButPreservesRootAndS
     StartRoot();
     const auto root = IssuedScope(0);
     std::vector<execution_contract::ExecutionCode> outcomes;
-    auto parent = Invocation("workflow");
+    auto parent = test::Child(Invocation("workflow"));
     const auto requestId = parent.request.requestId;
     parent.callerTaskId = root;
-    m_tasks->InvokeChild(std::move(parent), TaskTimePoint::clock::now() + 120s, [&](ChildOutcome result) {
-        outcomes.push_back(result.outcome.Code());
+    m_tasks->InvokeChild(std::move(parent), TaskTimePoint::clock::now() + 120s, [&](ExecutionOutcome result) {
+        outcomes.push_back(result.Code());
     });
     ASSERT_EQ(m_issued.size(), 2U);
     const auto parentTaskId = IssuedScope(1);
-    auto leaf = Invocation("compute");
+    auto leaf = test::Child(Invocation("compute"));
     leaf.callerTaskId = parentTaskId;
-    m_tasks->InvokeChild(std::move(leaf), TaskTimePoint::clock::now() + 120s, [&](ChildOutcome result) {
-        outcomes.push_back(result.outcome.Code());
+    m_tasks->InvokeChild(std::move(leaf), TaskTimePoint::clock::now() + 120s, [&](ExecutionOutcome result) {
+        outcomes.push_back(result.Code());
     });
     ASSERT_EQ(m_issued.size(), 3U);
     const auto leafScope = IssuedScope(2);
-    auto sibling = Invocation("workflow");
+    auto sibling = test::Child(Invocation("workflow"));
     sibling.callerTaskId = root;
-    m_tasks->InvokeChild(std::move(sibling), TaskTimePoint::clock::now() + 120s, [](ChildOutcome) {});
+    m_tasks->InvokeChild(std::move(sibling), TaskTimePoint::clock::now() + 120s, [](ExecutionOutcome) {});
     ASSERT_EQ(m_issued.size(), 4U);
     EXPECT_TRUE(m_tasks->CancelChild(root, requestId));
     EXPECT_EQ(cancelled->size(), 2U);
     EXPECT_EQ(
         outcomes, (std::vector<execution_contract::ExecutionCode>(2, execution_contract::ExecutionCode::kCancelled))
     );
-    auto rootMetadata = m_issued[0].invocation;
-    auto siblingMetadata = m_issued[3].invocation;
-    auto parentMetadata = m_issued[1].invocation;
-    auto leafMetadata = m_issued[2].invocation;
-    EXPECT_FALSE(m_tasks->AuthorizeExecution(rootMetadata, 0));
-    EXPECT_FALSE(m_tasks->AuthorizeExecution(siblingMetadata, 0));
-    EXPECT_TRUE(m_tasks->AuthorizeExecution(parentMetadata, 0));
-    EXPECT_TRUE(m_tasks->AuthorizeExecution(leafMetadata, 0));
+    auto rootMetadata = test::Authorization(m_issued[0].invocation);
+    auto siblingMetadata = test::Authorization(m_issued[3].invocation);
+    auto parentMetadata = test::Authorization(m_issued[1].invocation);
+    auto leafMetadata = test::Authorization(m_issued[2].invocation);
+    EXPECT_FALSE(test::Authorize(*m_tasks, rootMetadata, 0));
+    EXPECT_FALSE(test::Authorize(*m_tasks, siblingMetadata, 0));
+    EXPECT_TRUE(test::Authorize(*m_tasks, parentMetadata, 0));
+    EXPECT_TRUE(test::Authorize(*m_tasks, leafMetadata, 0));
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 1U);
     EXPECT_TRUE(m_tasks->ReportExecutionExited(leafScope));
     m_issued[2].done = {};
@@ -264,7 +270,7 @@ TEST_F(TaskCoordinatorTest, OnlyExactRootScopeCanUpdateLatestProgressAndLateVers
         execution_contract::ExecutionProgress{"Calculating", 2, 3, 2}
     };
     EXPECT_TRUE(m_tasks->ReportExecutionState(state));
-    auto progress = m_tasks->RootProgress(m_issued[0].invocation.request.rootTaskId);
+    auto progress = m_tasks->RootProgress(m_issued[0].invocation.binding.rootTaskId);
     ASSERT_TRUE(progress);
     if (!progress) {
         return;
@@ -272,7 +278,7 @@ TEST_F(TaskCoordinatorTest, OnlyExactRootScopeCanUpdateLatestProgressAndLateVers
     EXPECT_EQ(progress->completed, 2U);
     state.progress = execution_contract::ExecutionProgress{"Preparing", 0, 3, 1};
     EXPECT_TRUE(m_tasks->ReportExecutionState(state));
-    progress = m_tasks->RootProgress(m_issued[0].invocation.request.rootTaskId);
+    progress = m_tasks->RootProgress(m_issued[0].invocation.binding.rootTaskId);
     ASSERT_TRUE(progress);
     if (!progress) {
         return;
@@ -282,14 +288,14 @@ TEST_F(TaskCoordinatorTest, OnlyExactRootScopeCanUpdateLatestProgressAndLateVers
     old.taskId = GenerateUuidV4();
     old.progress = execution_contract::ExecutionProgress{"other", 0, 0, 9};
     EXPECT_FALSE(m_tasks->ReportExecutionState(old));
-    auto child = Invocation("compute");
+    auto child = test::Child(Invocation("compute"));
     child.callerTaskId = taskId;
-    m_tasks->InvokeChild(std::move(child), TaskTimePoint::clock::now() + 1s, [](ChildOutcome) {});
+    m_tasks->InvokeChild(std::move(child), TaskTimePoint::clock::now() + 1s, [](ExecutionOutcome) {});
     ASSERT_EQ(m_issued.size(), 2U);
     state.taskId = IssuedScope(1);
     state.progress = execution_contract::ExecutionProgress{"leaf", 1, 1, 10};
     EXPECT_TRUE(m_tasks->ReportExecutionState(state));
-    progress = m_tasks->RootProgress(m_issued[0].invocation.request.rootTaskId);
+    progress = m_tasks->RootProgress(m_issued[0].invocation.binding.rootTaskId);
     ASSERT_TRUE(progress);
     if (!progress) {
         return;
@@ -312,42 +318,42 @@ TEST_F(TaskCoordinatorTest, RejectionCallbackThrowingIsStillDeliveredOnce)
 TEST_F(TaskCoordinatorTest, ChildCannotExtendShorterParentDeadline)
 {
     StartRoot();
-    auto parent = Invocation("workflow");
+    auto parent = test::Child(Invocation("workflow"));
     parent.remainingTimeoutMs = 1000;
-    parent.callerTaskId = m_issued[0].invocation.request.taskId;
+    parent.callerTaskId = m_issued[0].invocation.binding.taskId;
     const auto parentDeadline = TaskTimePoint::clock::now() + 1s;
-    m_tasks->InvokeChild(std::move(parent), parentDeadline, [](ChildOutcome) {});
+    m_tasks->InvokeChild(std::move(parent), parentDeadline, [](ExecutionOutcome) {});
     ASSERT_EQ(m_issued.size(), 2U);
-    auto child = Invocation("compute");
+    auto child = test::Child(Invocation("compute"));
     child.remainingTimeoutMs = 120000;
-    child.callerTaskId = m_issued[1].invocation.request.taskId;
-    m_tasks->InvokeChild(std::move(child), TaskTimePoint::clock::now() + 120s, [](ChildOutcome) {});
+    child.callerTaskId = m_issued[1].invocation.binding.taskId;
+    m_tasks->InvokeChild(std::move(child), TaskTimePoint::clock::now() + 120s, [](ExecutionOutcome) {});
     ASSERT_EQ(m_issued.size(), 3U);
     EXPECT_LE(m_issued[2].deadline, parentDeadline);
-    auto metadata = m_issued[2].invocation;
+    auto metadata = test::Authorization(m_issued[2].invocation);
     metadata.remainingTimeoutMs = 120000;
-    EXPECT_FALSE(m_tasks->AuthorizeExecution(metadata, 0));
+    EXPECT_FALSE(test::Authorize(*m_tasks, metadata, 0));
     EXPECT_LE(metadata.remainingTimeoutMs, 1000U);
 }
 TEST_F(TaskCoordinatorTest, ExpiredShortParentCannotCreateMoreChildren)
 {
     StartRoot();
-    auto parent = Invocation("workflow");
-    parent.callerTaskId = m_issued[0].invocation.request.taskId;
-    m_tasks->InvokeChild(std::move(parent), TaskTimePoint::clock::now() + 20ms, [](ChildOutcome) {});
+    auto parent = test::Child(Invocation("workflow"));
+    parent.callerTaskId = m_issued[0].invocation.binding.taskId;
+    m_tasks->InvokeChild(std::move(parent), TaskTimePoint::clock::now() + 20ms, [](ExecutionOutcome) {});
     ASSERT_EQ(m_issued.size(), 2U);
     std::this_thread::sleep_for(30ms);
-    auto child = Invocation("compute");
-    child.callerTaskId = m_issued[1].invocation.request.taskId;
-    std::optional<ChildOutcome> rejected;
-    m_tasks->InvokeChild(std::move(child), TaskTimePoint::clock::now() + 120s, [&rejected](ChildOutcome result) {
+    auto child = test::Child(Invocation("compute"));
+    child.callerTaskId = m_issued[1].invocation.binding.taskId;
+    std::optional<ExecutionOutcome> rejected;
+    m_tasks->InvokeChild(std::move(child), TaskTimePoint::clock::now() + 120s, [&rejected](ExecutionOutcome result) {
         rejected = std::move(result);
     });
     if (!rejected) {
         FAIL() << "必须返回拒绝结果";
         return;
     }
-    EXPECT_EQ(rejected->outcome.Code(), execution_contract::ExecutionCode::kTimeout);
+    EXPECT_EQ(rejected->Code(), execution_contract::ExecutionCode::kTimeout);
     EXPECT_EQ(m_issued.size(), 2U);
 }
 
@@ -355,9 +361,9 @@ TEST_F(TaskCoordinatorTest, RootCompletionRetainsRecordsUntilExecutionAndCallbac
 {
     StartRoot();
     const auto taskId = IssuedScope(0);
-    m_tasks->FinishRoot(m_issued[0].invocation.request.rootTaskId);
+    m_tasks->FinishRoot(m_issued[0].invocation.binding.rootTaskId);
     EXPECT_EQ(m_tasks->Snapshot().taskRecords, 1U);
-    m_issued[0].done(ExecutionOutcome::Succeeded("完成"));
+    m_issued[0].done(test::Succeeded("完成"));
     EXPECT_EQ(m_tasks->Snapshot().taskRecords, 1U);
     auto oldScope = taskId;
     oldScope = GenerateUuidV4();
@@ -375,13 +381,13 @@ TEST_F(TaskCoordinatorTest, RootAndChildKeepOwnBindingAndRetainCapacityUntilBoth
     ASSERT_TRUE(m_nodes->RegisterNode(m_endpoint, m_nodeId, 3).accepted);
     StartRoot();
     const auto workflowScope = IssuedScope(0);
-    auto child = Invocation("compute");
+    auto child = test::Child(Invocation("compute"));
     child.callerTaskId = workflowScope;
     child.request.input.InlineData() = "子";
     child.maxResultBytes = 32;
     int childCompletions = 0;
     const auto deadline = TaskTimePoint::clock::now() + 120s;
-    m_tasks->InvokeChild(std::move(child), deadline, [&](ChildOutcome) { ++childCompletions; });
+    m_tasks->InvokeChild(std::move(child), deadline, [&](ExecutionOutcome) { ++childCompletions; });
 
     auto root = Invocation("compute_public");
     root.request.input.InlineData() = "root";
@@ -394,19 +400,19 @@ TEST_F(TaskCoordinatorTest, RootAndChildKeepOwnBindingAndRetainCapacityUntilBoth
 
     const auto childScope = IssuedScope(1);
     const auto rootScope = IssuedScope(2);
-    EXPECT_EQ(m_issued[1].invocation.request.rootTaskId, m_issued[0].invocation.request.rootTaskId);
-    EXPECT_EQ(m_issued[2].invocation.request.rootTaskId, rootId);
+    EXPECT_EQ(m_issued[1].invocation.binding.rootTaskId, m_issued[0].invocation.binding.rootTaskId);
+    EXPECT_EQ(m_issued[2].invocation.binding.rootTaskId, rootId);
     EXPECT_EQ(rootScope, rootId);
     EXPECT_NE(rootScope, childScope);
     for (const auto index : {1U, 2U}) {
-        EXPECT_EQ(m_issued[index].invocation.expectedNodeInstanceId, m_nodeId);
-        EXPECT_EQ(m_issued[index].invocation.expectedPluginInstanceId, m_pluginId);
-        auto metadata = m_issued[index].invocation;
-        const auto inputBytes = metadata.request.input.ByteSize();
-        EXPECT_FALSE(m_tasks->AuthorizeExecution(metadata, inputBytes));
-        EXPECT_TRUE(m_tasks->AuthorizeExecution(metadata, inputBytes + 1));
+        EXPECT_EQ(m_issued[index].invocation.binding.nodeInstanceId, m_nodeId);
+        EXPECT_EQ(m_issued[index].invocation.binding.pluginInstanceId, m_pluginId);
+        auto metadata = test::Authorization(m_issued[index].invocation);
+        const auto inputBytes = metadata.inputBytes;
+        EXPECT_FALSE(test::Authorize(*m_tasks, metadata, inputBytes));
+        EXPECT_TRUE(test::Authorize(*m_tasks, metadata, inputBytes + 1));
         ++metadata.maxResultBytes;
-        EXPECT_TRUE(m_tasks->AuthorizeExecution(metadata, inputBytes));
+        EXPECT_TRUE(test::Authorize(*m_tasks, metadata, inputBytes));
     }
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 2U);
     EXPECT_EQ(m_tasks->Snapshot().activeCalls, 3U);
@@ -419,7 +425,7 @@ TEST_F(TaskCoordinatorTest, RootAndChildKeepOwnBindingAndRetainCapacityUntilBoth
     // 根执行先退出；逻辑完成后仍保留调用闭包，不能提前归还节点预留或 Compute 信用。
     m_tasks->FinishRoot(rootId);
     EXPECT_TRUE(m_tasks->ReportExecutionExited(rootScope));
-    m_issued[2].done(ExecutionOutcome::Succeeded("完成"));
+    m_issued[2].done(test::Succeeded("完成"));
     EXPECT_EQ(rootCompletions, 1);
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 2U);
     EXPECT_FALSE(hasNodeCapacity());
@@ -431,7 +437,7 @@ TEST_F(TaskCoordinatorTest, RootAndChildKeepOwnBindingAndRetainCapacityUntilBoth
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(freeSlot));
 
     // 子调用先清理传输尾部；准确执行退出到来后才归还剩余 Compute 信用。
-    m_issued[1].done(ExecutionOutcome::Succeeded("完成"));
+    m_issued[1].done(test::Succeeded("完成"));
     m_issued[1].done = {};
     EXPECT_EQ(childCompletions, 1);
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 1U);
@@ -446,7 +452,7 @@ TEST_F(TaskCoordinatorTest, UnknownExecutionKeepsGlobalRecordAdmissionClosed)
 {
     TaskExecutionPort port;
     port.execute = [this](
-                       NodeDispatchTarget, ExecutionInvocation invocation, TaskTimePoint deadline,
+                       NodeDispatchTarget, BoundExecution invocation, TaskTimePoint deadline,
                        execution_contract::ExecutionDone done
                    ) { m_issued.push_back({std::move(invocation), deadline, std::move(done)}); };
     m_tasks = std::make_unique<TaskCoordinator>(
@@ -455,7 +461,7 @@ TEST_F(TaskCoordinatorTest, UnknownExecutionKeepsGlobalRecordAdmissionClosed)
     );
     StartRoot();
     const auto taskId = IssuedScope(0);
-    m_tasks->FinishRoot(m_issued[0].invocation.request.rootTaskId);
+    m_tasks->FinishRoot(m_issued[0].invocation.binding.rootTaskId);
     auto completion = std::move(m_issued[0].done);
     completion(
         ExecutionOutcome::Failed(execution_contract::ExecutionCode::kTimeout, "执行尚未退出", {}, std::nullopt, true)
@@ -476,13 +482,13 @@ TEST_F(TaskCoordinatorTest, UnknownExecutionKeepsGlobalRecordAdmissionClosed)
 TEST_F(TaskCoordinatorTest, LateNotStartedProofAfterCancellationReturnsCredit)
 {
     StartRoot();
-    auto child = Invocation("compute");
-    child.callerTaskId = m_issued[0].invocation.request.taskId;
-    m_tasks->InvokeChild(std::move(child), TaskTimePoint::clock::now() + 120s, [](ChildOutcome) {});
+    auto child = test::Child(Invocation("compute"));
+    child.callerTaskId = m_issued[0].invocation.binding.taskId;
+    m_tasks->InvokeChild(std::move(child), TaskTimePoint::clock::now() + 120s, [](ExecutionOutcome) {});
     ASSERT_EQ(m_issued.size(), 2U);
     const auto taskId = IssuedScope(1);
     ASSERT_TRUE(
-        m_tasks->CancelRoot(m_issued[0].invocation.request.rootTaskId, execution_contract::ExecutionCode::kCancelled)
+        m_tasks->CancelRoot(m_issued[0].invocation.binding.rootTaskId, execution_contract::ExecutionCode::kCancelled)
     );
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 1U);
     auto rejected = ExecutionOutcome::Failed(execution_contract::ExecutionCode::kInvalidArgument, "未发送执行");
@@ -497,7 +503,7 @@ TEST_F(TaskCoordinatorTest, ComputeCreditRemainsUntilAccurateActualExit)
 {
     TaskExecutionPort port;
     port.execute = [this](
-                       NodeDispatchTarget, ExecutionInvocation invocation, TaskTimePoint deadline,
+                       NodeDispatchTarget, BoundExecution invocation, TaskTimePoint deadline,
                        execution_contract::ExecutionDone done
                    ) { m_issued.push_back({std::move(invocation), deadline, std::move(done)}); };
     m_tasks = std::make_unique<TaskCoordinator>(
@@ -505,9 +511,9 @@ TEST_F(TaskCoordinatorTest, ComputeCreditRemainsUntilAccurateActualExit)
         TaskCoordinatorOptions{2, 8, 1}
     );
     StartRoot();
-    auto child = Invocation("compute");
-    child.callerTaskId = m_issued[0].invocation.request.taskId;
-    m_tasks->InvokeChild(std::move(child), TaskTimePoint::clock::now() + 120s, [](ChildOutcome) {});
+    auto child = test::Child(Invocation("compute"));
+    child.callerTaskId = m_issued[0].invocation.binding.taskId;
+    m_tasks->InvokeChild(std::move(child), TaskTimePoint::clock::now() + 120s, [](ExecutionOutcome) {});
     ASSERT_EQ(m_issued.size(), 2U);
     const auto taskId = IssuedScope(1);
     auto completed = std::move(m_issued[1].done);
@@ -516,17 +522,17 @@ TEST_F(TaskCoordinatorTest, ComputeCreditRemainsUntilAccurateActualExit)
     );
     completed = {};
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 1U);
-    std::optional<ChildOutcome> rejected;
-    auto second = Invocation("compute");
-    second.callerTaskId = m_issued[0].invocation.request.taskId;
-    m_tasks->InvokeChild(std::move(second), TaskTimePoint::clock::now() + 120s, [&rejected](ChildOutcome value) {
+    std::optional<ExecutionOutcome> rejected;
+    auto second = test::Child(Invocation("compute"));
+    second.callerTaskId = m_issued[0].invocation.binding.taskId;
+    m_tasks->InvokeChild(std::move(second), TaskTimePoint::clock::now() + 120s, [&rejected](ExecutionOutcome value) {
         rejected = std::move(value);
     });
     if (!rejected) {
         FAIL() << "必须返回拒绝结果";
         return;
     }
-    EXPECT_EQ(rejected->outcome.Code(), execution_contract::ExecutionCode::kUnavailable);
+    EXPECT_EQ(rejected->Code(), execution_contract::ExecutionCode::kUnavailable);
     auto stale = taskId;
     stale = GenerateUuidV4();
     EXPECT_FALSE(m_tasks->ReportExecutionExited(stale));

@@ -14,6 +14,7 @@
 #include "acoustic_calculation_v1.pb.h"
 #include "plugins/acoustic/AcousticExecutor.h"
 #include "plugins/acoustic/AcousticWorkflow.h"
+#include "support/ExecutionResultTestSupport.h"
 #include "support/acoustic/EnvironmentTestSupport.h"
 
 namespace dcp::plugin {
@@ -22,7 +23,7 @@ using dcp::execution_contract::ExecutionSuccess;
 namespace {
 using namespace execution_contract;
 using Json = nlohmann::json;
-const ExecutionTarget kTarget{"dcp.acoustic", "3.0.0", std::string(64, 'a')};
+const PluginRelease kTarget{"dcp.acoustic", "3.0.0", std::string(64, 'a')};
 Json Request(const acoustic::EnvironmentOptions& options)
 {
     return {
@@ -71,7 +72,7 @@ struct CallDriver
     WorkflowContext Context(std::size_t resultLimit = 8 * 1024 * 1024)
     {
         return WorkflowContext(
-            [](std::vector<ExecutionInvocation>, CallOptions, WorkflowContext::CallObserver) {
+            [](std::vector<ExecutionCall>, CallOptions, WorkflowContext::CallObserver) {
                 return std::vector<ExecutionOutcome>{};
             },
             [] { return false; },
@@ -85,25 +86,25 @@ struct CallDriver
                 std::size_t count, WorkflowContext::InputPreparer prepare, CallOptions options,
                 WorkflowContext::CallObserver consume
             ) {
-                std::vector<ExecutionOutcome> outcomes;
+                std::vector<CallItemSummary> outcomes;
                 outcomes.reserve(count);
                 for (std::size_t index = 0; index < count; ++index) {
-                    outcomes.push_back(ExecutionOutcome::Failed(ExecutionCode::kNotDispatched, "尚未派发"));
+                    outcomes.emplace_back(CallNotDispatched{});
                 }
                 std::size_t next = 0;
                 bool stopped = false;
                 while (next < count && !stopped) {
                     const auto begin = next;
-                    std::vector<ExecutionInvocation> inputs;
+                    std::vector<ExecutionCall> inputs;
                     for (; next < std::min(count, begin + options.maxInFlight); ++next) {
                         ++prepared;
                         auto value = prepare(next);
                         if (auto* failure = std::get_if<CallFailure>(&value)) {
-                            outcomes[next] = ExecutionOutcome::Failed(failure->code, failure->message);
+                            outcomes[next] = *failure;
                             stopped = true;
                             break;
                         }
-                        inputs.push_back(std::get<ExecutionInvocation>(std::move(value)));
+                        inputs.push_back(std::get<ExecutionCall>(std::move(value)));
                     }
                     if (stopped) {
                         break;
@@ -114,22 +115,23 @@ struct CallDriver
                         ++dispatched;
                         PluginExecutionContext budget;
                         budget.maxResultBytes = inputs[index].maxResultBytes;
-                        auto result = solver.Execute(inputs[index].request, budget);
-                        if (result.IsSucceeded()) {
-                            result = ExecutionOutcome::Succeeded(
-                                std::move(result).TakeResult(), "",
-                                ExecutionReceipt{kTarget, "solve_section", "f5062d40-b8fd-4c99-a86f-c0d20764c36e"}
-                            );
-                        }
+                        auto result = test::CompleteExecutorResult(
+                            solver.Execute(inputs[index].request, budget),
+                            {kTarget, "solve_section", inputs[index].request.input.Schema()},
+                            {"acoustic.section.result", 1, PayloadEncoding::kProtobuf},
+                            "f5062d40-b8fd-4c99-a86f-c0d20764c36e"
+                        );
                         if (beforeConsume) {
                             beforeConsume(original, result);
                         }
                         const auto code = result.Code();
                         const auto message = result.message;
                         const bool accepted = consume(original, result);
-                        outcomes[original] = ExecutionOutcome::Failed(
-                            code == ExecutionCode::kSucceeded ? ExecutionCode::kNotDispatched : code, message
-                        );
+                        if (result.IsSucceeded()) {
+                            outcomes[original] = std::get<ExecutionSuccess>(result.value).receipt;
+                        } else {
+                            outcomes[original] = CallFailure{code, message, {}};
+                        }
                         if (afterConsume) {
                             afterConsume(original);
                         }
@@ -145,7 +147,7 @@ struct CallDriver
         );
     }
 };
-ExecutionOutcome Calculate(
+ExecutorOutcome Calculate(
     const acoustic::EnvironmentOptions& environment, const Json& json, CallDriver& driver,
     AcousticWorkflowOptions options = {}, std::size_t resultLimit = 8 * 1024 * 1024
 )
@@ -165,7 +167,7 @@ TEST(AcousticWorkflowTest, KeepsRepeatedOriginalSlotsAndEachActualChildReceipt)
     ASSERT_TRUE(result.IsSucceeded()) << result.message;
     EXPECT_EQ(driver.dispatched, 3U);
     acoustic::v1::CalculationResult decoded;
-    ASSERT_TRUE(decoded.ParseFromString(std::get<ExecutionSuccess>(result.value).result.InlineData()));
+    ASSERT_TRUE(decoded.ParseFromString(std::get<ExecutorSuccess>(result.value).result.bytes));
     ASSERT_EQ(decoded.sections_size(), 3);
     ASSERT_EQ(decoded.executions_size(), 3);
     EXPECT_EQ(decoded.sections(0).bearing_deg(), 90.0);
@@ -211,7 +213,7 @@ TEST(AcousticWorkflowTest, RejectsChildReceiptFromDifferentReleaseOperationOrMis
         CallDriver driver;
         driver.beforeConsume = [&receipt](std::size_t, ExecutionOutcome& result) {
             ASSERT_TRUE(result.IsSucceeded()) << result.message;
-            result = ExecutionOutcome::Succeeded(std::move(result).TakeResult(), "", receipt);
+            std::get<ExecutionSuccess>(result.value).receipt = receipt;
         };
         AcousticWorkflowOptions options;
         options.maxCallWindow = 1;

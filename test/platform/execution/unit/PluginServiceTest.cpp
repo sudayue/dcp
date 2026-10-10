@@ -1,3 +1,5 @@
+#include "support/ExecutionResultTestSupport.h"
+#include "support/PluginCapabilitiesTestSupport.h"
 /**
  * @file PluginServiceTest.cpp
  * @brief Plugin 目录业务入口测试
@@ -59,10 +61,12 @@ TEST(PluginServiceTest, ExecutionKeepsDirectoryAndCallbacksAccessible)
     };
     PluginService service(
         options, directory,
-        [&](node_execution::PluginTarget, execution_contract::ExecutionInvocation, node_execution::TimePoint,
+        [&](node_execution::PluginTarget, execution_contract::BoundExecution, node_execution::TimePoint,
             execution_contract::ExecutionDone done) { pending = std::move(done); }
     );
-    ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9001")).IsSuccess());
+    ASSERT_TRUE(
+        service.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9001"))).IsSuccess()
+    );
     auto calculation =
         test::StartExecute(service, Target("instance-a", "127.0.0.1:9001"), test::TestInvocation(), Deadline());
     ASSERT_TRUE(pending);
@@ -71,8 +75,8 @@ TEST(PluginServiceTest, ExecutionKeepsDirectoryAndCallbacksAccessible)
     EXPECT_TRUE(service.Touch({"127.0.0.1:9001", "instance-a"}));
     EXPECT_TRUE(service.Remove({"127.0.0.1:9001", "instance-a"}, node_execution::PluginRemovalReason::kRuntimeReplaced)
     );
-    pending(execution_contract::ExecutionOutcome::Succeeded("{}"));
-    pending(execution_contract::ExecutionOutcome::Succeeded("重复通知"));
+    pending(test::Succeeded("{}"));
+    pending(test::Succeeded("重复通知"));
     pending = {};
     EXPECT_TRUE(calculation.get().IsSucceeded());
     EXPECT_EQ(1U, callbackCount);
@@ -84,7 +88,7 @@ TEST(PluginServiceTest, LifecycleIsIdempotent)
     PluginClient client;
     PluginService service(
         {}, directory,
-        [&](node_execution::PluginTarget target, execution_contract::ExecutionInvocation invocation,
+        [&](node_execution::PluginTarget target, execution_contract::BoundExecution invocation,
             node_execution::TimePoint deadline, execution_contract::ExecutionDone done) {
             client.ExecuteAsync(std::move(target), std::move(invocation), deadline, std::move(done));
         }
@@ -103,12 +107,14 @@ TEST(PluginServiceTest, VerifiedRuntimeIsSelectableAndReported)
     PluginClient client;
     PluginService service(
         {}, directory,
-        [&](node_execution::PluginTarget target, execution_contract::ExecutionInvocation invocation,
+        [&](node_execution::PluginTarget target, execution_contract::BoundExecution invocation,
             node_execution::TimePoint deadline, execution_contract::ExecutionDone done) {
             client.ExecuteAsync(std::move(target), std::move(invocation), deadline, std::move(done));
         }
     );
-    ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9001")).IsSuccess());
+    ASSERT_TRUE(
+        service.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9001"))).IsSuccess()
+    );
 
     const auto target = service.ReserveTarget(test::TestSelection(), 1, 1);
     if (!target) {
@@ -130,13 +136,17 @@ TEST(PluginServiceTest, ReplaceAndRemoveEmitChangeCallbacks)
     options.pluginsChangedCallback = [&changed]() { ++changed; };
     PluginService service(
         options, directory,
-        [&](node_execution::PluginTarget target, execution_contract::ExecutionInvocation invocation,
+        [&](node_execution::PluginTarget target, execution_contract::BoundExecution invocation,
             node_execution::TimePoint deadline, execution_contract::ExecutionDone done) {
             client.ExecuteAsync(std::move(target), std::move(invocation), deadline, std::move(done));
         }
     );
-    ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-old", "127.0.0.1:9001")).IsSuccess());
-    ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-new", "127.0.0.1:9001")).IsSuccess());
+    ASSERT_TRUE(
+        service.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-old", "127.0.0.1:9001"))).IsSuccess()
+    );
+    ASSERT_TRUE(
+        service.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-new", "127.0.0.1:9001"))).IsSuccess()
+    );
     ASSERT_TRUE(service
                     .Remove({"127.0.0.1:9001", "instance-new"}, node_execution::PluginRemovalReason::kRuntimeReplaced)
                     .has_value());
@@ -152,13 +162,17 @@ TEST(PluginServiceTest, StaleTouchAndRemovalCannotAffectReplacement)
     PluginClient client;
     PluginService service(
         {}, directory,
-        [&](node_execution::PluginTarget target, execution_contract::ExecutionInvocation invocation,
+        [&](node_execution::PluginTarget target, execution_contract::BoundExecution invocation,
             node_execution::TimePoint deadline, execution_contract::ExecutionDone done) {
             client.ExecuteAsync(std::move(target), std::move(invocation), deadline, std::move(done));
         }
     );
-    ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-old", "127.0.0.1:9001")).IsSuccess());
-    ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-new", "127.0.0.1:9001")).IsSuccess());
+    ASSERT_TRUE(
+        service.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-old", "127.0.0.1:9001"))).IsSuccess()
+    );
+    ASSERT_TRUE(
+        service.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-new", "127.0.0.1:9001"))).IsSuccess()
+    );
 
     EXPECT_FALSE(service.Touch({"127.0.0.1:9001", "instance-old"}));
     EXPECT_FALSE(
@@ -177,7 +191,7 @@ TEST(PluginServiceTest, CalculateTimeoutKeepsInstanceSelectable)
     PluginClient client(clientOptions);
     PluginService service(
         {}, directory,
-        [&](node_execution::PluginTarget target, execution_contract::ExecutionInvocation invocation,
+        [&](node_execution::PluginTarget target, execution_contract::BoundExecution invocation,
             node_execution::TimePoint deadline, execution_contract::ExecutionDone done) {
             client.ExecuteAsync(std::move(target), std::move(invocation), deadline, std::move(done));
         }
@@ -185,7 +199,8 @@ TEST(PluginServiceTest, CalculateTimeoutKeepsInstanceSelectable)
     test::PluginTestServer runtime;
     runtime.delayMs = 300;
     ASSERT_TRUE(runtime.Start());
-    ASSERT_TRUE(service.ReplaceVerified(MakeCommand(runtime.instanceId, runtime.Endpoint())).IsSuccess());
+    ASSERT_TRUE(service.ReplaceVerified(test::EnabledRegistration(MakeCommand(runtime.instanceId, runtime.Endpoint())))
+                    .IsSuccess());
 
     const auto result =
         test::Execute(service, Target(runtime.instanceId, runtime.Endpoint()), test::TestInvocation(), Deadline());
@@ -204,14 +219,15 @@ TEST(PluginServiceTest, RpcErrorClassificationPreservesHealthyDirectoryAndTaskSt
     PluginClient client;
     PluginService service(
         {}, directory,
-        [&](node_execution::PluginTarget target, execution_contract::ExecutionInvocation invocation,
+        [&](node_execution::PluginTarget target, execution_contract::BoundExecution invocation,
             node_execution::TimePoint deadline, execution_contract::ExecutionDone done) {
             client.ExecuteAsync(std::move(target), std::move(invocation), deadline, std::move(done));
         }
     );
     NodeExecutionService tasks({}, service);
     ASSERT_TRUE(tasks.Start());
-    ASSERT_TRUE(service.ReplaceVerified(MakeCommand(runtime.instanceId, runtime.Endpoint())).IsSuccess());
+    ASSERT_TRUE(service.ReplaceVerified(test::EnabledRegistration(MakeCommand(runtime.instanceId, runtime.Endpoint())))
+                    .IsSuccess());
     for (const auto& [errorCode, expected] : std::vector<std::pair<int, ExecutionCode>>{
              {brpc::ELIMIT, ExecutionCode::kUnavailable},
              {brpc::EOVERCROWDED, ExecutionCode::kUnavailable},
@@ -246,12 +262,14 @@ TEST(PluginServiceTest, HeartbeatExpiryLoopRemovesAndNotifies)
     };
     PluginService service(
         options, directory,
-        [&](node_execution::PluginTarget target, execution_contract::ExecutionInvocation invocation,
+        [&](node_execution::PluginTarget target, execution_contract::BoundExecution invocation,
             node_execution::TimePoint deadline, execution_contract::ExecutionDone done) {
             client.ExecuteAsync(std::move(target), std::move(invocation), deadline, std::move(done));
         }
     );
-    ASSERT_TRUE(service.ReplaceVerified(MakeCommand("instance-a", "127.0.0.1:9001")).IsSuccess());
+    ASSERT_TRUE(
+        service.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9001"))).IsSuccess()
+    );
     ASSERT_TRUE(service.Start());
     for (int attempt = 0; attempt < 100 && removed.load(std::memory_order_relaxed) == 0; ++attempt) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));

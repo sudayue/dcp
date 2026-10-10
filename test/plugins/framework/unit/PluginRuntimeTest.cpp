@@ -11,6 +11,7 @@
 #include "plugins/framework/execution/ChildCallGateway.h"
 #include "plugins/framework/execution/PluginRuntime.h"
 #include "support/ExecutionFixture.h"
+#include "support/PluginCapabilitiesTestSupport.h"
 
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionSuccess;
@@ -22,26 +23,32 @@ using execution_contract::ExecutionOutcome;
 class Compute final : public PluginExecutor
 {
 public:
-    explicit Compute(std::function<ExecutionOutcome()> run)
+    explicit Compute(std::function<ExecutorOutcome()> run)
         : m_run(std::move(run))
     {
     }
-    ExecutionOutcome Execute(const ExecutionRequest&, const PluginExecutionContext&) override { return m_run(); }
+    dcp::plugin::ExecutorOutcome Execute(const ExecutionRequest&, const PluginExecutionContext&) override
+    {
+        return m_run();
+    }
 
 private:
-    std::function<ExecutionOutcome()> m_run;
+    std::function<ExecutorOutcome()> m_run;
 };
 class Workflow final : public PluginWorkflowExecutor
 {
 public:
-    explicit Workflow(std::function<ExecutionOutcome()> run)
+    explicit Workflow(std::function<ExecutorOutcome()> run)
         : m_run(std::move(run))
     {
     }
-    ExecutionOutcome ExecuteWorkflow(const ExecutionRequest&, const WorkflowContext&) override { return m_run(); }
+    dcp::plugin::ExecutorOutcome ExecuteWorkflow(const ExecutionRequest&, const WorkflowContext&) override
+    {
+        return m_run();
+    }
 
 private:
-    std::function<ExecutionOutcome()> m_run;
+    std::function<ExecutorOutcome()> m_run;
 };
 
 class PluginRuntimeTest : public ::testing::TestWithParam<bool>
@@ -49,12 +56,13 @@ class PluginRuntimeTest : public ::testing::TestWithParam<bool>
 protected:
     void SetUp() override
     {
-        m_options.descriptor = test::TestDescriptor();
+        const auto publication = test::TestDescriptor();
+        m_options.descriptor = {publication.release, publication.metadata, publication.operations, publication.limits};
         m_options.descriptor.operations.front().kind =
             GetParam() ? PluginOperationKind::kWorkflow : PluginOperationKind::kCompute;
         m_options.instanceId = GenerateUuidV4();
         m_options.instanceName = "统一入口测试";
-        m_options.policy = {MakePluginAdvertisement(m_options.descriptor).enabledOperations, 64};
+        m_options.policy = {dcp::test::EnabledCapabilities(m_options.descriptor).enabledOperations, 64};
         m_options.executions = std::make_shared<ExecutionTracker>();
         m_options.admission = std::make_shared<RuntimeAdmission>(64, 2 * 1024 * 1024);
         m_options.activity = std::make_shared<RuntimeActivity>(1);
@@ -79,7 +87,7 @@ protected:
         m_options.dataStore.reset();
         std::filesystem::remove_all(m_directory);
     }
-    void Build(std::function<ExecutionOutcome()> run)
+    void Build(std::function<ExecutorOutcome()> run)
     {
         ComputeRuntimeOptions compute;
         compute.instanceId = m_options.instanceId;
@@ -108,20 +116,20 @@ protected:
         }
         m_runtime = std::make_unique<PluginRuntime>(std::move(computeRuntime), std::move(workflowRuntime), m_options);
     }
-    execution_contract::ExecutionInvocation Invocation()
+    execution_contract::BoundExecution Invocation()
     {
         auto value = test::TestInvocation("{}");
         value.maxResultBytes = 1024 * 1024;
         value.remainingTimeoutMs = 1000;
         m_taskId = GenerateUuidV4();
-        value.request.taskId = m_taskId;
-        value.request.rootTaskId = m_taskId;
-        value.expectedPluginInstanceId = m_options.instanceId;
-        value.expectedNodeInstanceId = "11111111-1111-4111-8111-111111111111";
-        value.expectedControlInstanceId = "22222222-2222-4222-8222-222222222222";
+        value.binding.taskId = m_taskId;
+        value.binding.rootTaskId = m_taskId;
+        value.binding.pluginInstanceId = m_options.instanceId;
+        value.binding.nodeInstanceId = "11111111-1111-4111-8111-111111111111";
+        value.binding.controlInstanceId = "22222222-2222-4222-8222-222222222222";
         return value;
     }
-    ExecutionOutcome Execute(execution_contract::ExecutionInvocation invocation)
+    ExecutionOutcome Execute(execution_contract::BoundExecution invocation)
     {
         std::promise<ExecutionOutcome> result;
         auto future = result.get_future();
@@ -140,7 +148,7 @@ protected:
 TEST_P(PluginRuntimeTest, InlineBoundaryKeepsPreparedResultWithoutPublishingData)
 {
     const std::string bytes(data::kInlineBytes, 'x');
-    Build([bytes] { return ExecutionOutcome::Succeeded(bytes, "内联结果消息"); });
+    Build([bytes] { return ExecutorOutcome::Succeeded(bytes, "内联结果消息"); });
     m_options.dataStore->Close();
     auto invocation = Invocation();
     const auto target = invocation.target;
@@ -149,15 +157,16 @@ TEST_P(PluginRuntimeTest, InlineBoundaryKeepsPreparedResultWithoutPublishingData
     EXPECT_TRUE(std::get<ExecutionSuccess>(result.value).result.IsInline());
     EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.InlineData(), bytes);
     EXPECT_EQ(result.message, "内联结果消息");
-    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.SchemaId(), "echo.output");
-    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.SchemaVersion(), 1U);
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.Schema().id, "echo.output");
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.Schema().version, 1U);
     EXPECT_EQ(
-        std::get<ExecutionSuccess>(result.value).result.Encoding(), execution_contract::PayloadEncoding::kProtobuf
+        std::get<ExecutionSuccess>(result.value).result.Schema().encoding,
+        execution_contract::PayloadEncoding::kProtobuf
     );
-    if (const auto& receipt = std::get<ExecutionSuccess>(result.value).receipt) {
-        EXPECT_EQ(receipt->target, target);
-        EXPECT_EQ(receipt->operation, "echo.copy");
-        EXPECT_EQ(receipt->pluginInstanceId, m_options.instanceId);
+    if (const auto& receipt = std::get<ExecutionSuccess>(result.value).receipt; !receipt.pluginInstanceId.empty()) {
+        EXPECT_EQ(receipt.target, target);
+        EXPECT_EQ(receipt.operation, "echo.copy");
+        EXPECT_EQ(receipt.pluginInstanceId, m_options.instanceId);
     } else {
         ADD_FAILURE() << "成功结果缺少实际执行回执";
     }
@@ -167,7 +176,7 @@ TEST_P(PluginRuntimeTest, InlineBoundaryKeepsPreparedResultWithoutPublishingData
 
 TEST_P(PluginRuntimeTest, OutputPublicationFailureAndTrackerCommitTheSameFinalResult)
 {
-    Build([] { return ExecutionOutcome::Succeeded(std::string(data::kInlineBytes + 1, 'x')); });
+    Build([] { return ExecutorOutcome::Succeeded(std::string(data::kInlineBytes + 1, 'x')); });
     m_options.dataStore->Close();
     auto invocation = Invocation();
     const auto taskId = m_taskId;
@@ -182,26 +191,15 @@ TEST_P(PluginRuntimeTest, OutputPublicationFailureAndTrackerCommitTheSameFinalRe
     EXPECT_EQ(m_options.dataStore->Snapshot().storage.usedBytes, 0U);
 }
 
-TEST_P(PluginRuntimeTest, ForeignInstanceReceiptCannotBecomeSuccessfulBusinessResult)
+TEST_P(PluginRuntimeTest, CandidateSchemaMismatchCannotBecomeSuccessfulBusinessResult)
 {
-    const auto target = test::TestInvocation().target;
-    Build([target] {
-        return ExecutionOutcome::Succeeded(
-            {"echo.output", 1, execution_contract::PayloadEncoding::kProtobuf, "{}"}, {},
-            execution_contract::ExecutionReceipt{target, "echo.copy", GenerateUuidV4()}
-        );
+    Build([] {
+        return ExecutorOutcome::Succeeded({"wrong.output", 1, execution_contract::PayloadEncoding::kProtobuf, "{}"});
     });
-    auto invocation = Invocation();
-    const auto taskId = m_taskId;
-    const auto result = Execute(std::move(invocation));
-    EXPECT_EQ(result.Code(), ExecutionCode::kInstanceMismatch);
-    EXPECT_TRUE(result.ExecutionMayContinue());
-    const auto state = m_runtime->Find(taskId);
-    if (!state) {
-        FAIL() << "缺少准确执行记录";
-        return;
-    }
-    EXPECT_EQ(state->terminalCode, result.Code());
+    const auto result = Execute(Invocation());
+    EXPECT_EQ(result.Code(), ExecutionCode::kInternal);
+    EXPECT_FALSE(result.IsSucceeded());
+    EXPECT_EQ(m_options.dataStore->Snapshot().objects, 0U);
 }
 
 TEST_P(PluginRuntimeTest, ExecutorCannotBypassOwnedOutputPublicationWithDataReference)
@@ -210,17 +208,15 @@ TEST_P(PluginRuntimeTest, ExecutorCannotBypassOwnedOutputPublicationWithDataRefe
         GenerateUuidV4(),
         GenerateUuidV4(),
         GenerateUuidV4(),
-        "echo.output",
-        1,
-        execution_contract::PayloadEncoding::kProtobuf,
+        {"echo.output", 1, execution_contract::PayloadEncoding::kProtobuf},
         100,
         std::string(64, 'a')
     };
-    Build([reference] { return ExecutionOutcome::Succeeded(execution_contract::ExecutionPayload(reference)); });
+    Build([reference] { return ExecutorOutcome::Succeeded(execution_contract::ExecutionPayload(reference)); });
     auto invocation = Invocation();
     const auto taskId = m_taskId;
     const auto result = Execute(std::move(invocation));
-    EXPECT_EQ(result.Code(), ExecutionCode::kInternal);
+    EXPECT_EQ(result.Code(), ExecutionCode::kExecutionFailed);
     const auto state = m_runtime->Find(taskId);
     if (!state) {
         FAIL() << "缺少准确执行记录";
@@ -238,7 +234,7 @@ TEST_P(PluginRuntimeTest, AuthorizationShortenedDeadlineNeverEntersBusiness)
     };
     Build([&calls] {
         ++calls;
-        return ExecutionOutcome::Succeeded("{}");
+        return ExecutorOutcome::Succeeded("{}");
     });
     auto invocation = Invocation();
     const auto taskId = m_taskId;
@@ -258,20 +254,24 @@ TEST_P(PluginRuntimeTest, DataReadFailureNeverEntersBusinessAndReleasesOwnedInpu
 {
     std::atomic<int> calls{0};
     m_options.readData = [](const auto&, const auto&, auto, auto) -> data::DataReadResult {
-        return data::DataFailure{"测试数据直取失败"};
+        return data::DataFailure{dcp::data::DataCode::kStorageFailure, "测试数据直取失败"};
     };
     Build([&calls] {
         ++calls;
-        return ExecutionOutcome::Succeeded("{}");
+        return ExecutorOutcome::Succeeded("{}");
     });
     auto invocation = Invocation();
     invocation.request.input = execution_contract::ExecutionPayload(data::DataReference{
-        "11111111-1111-4111-8111-111111111111", GenerateUuidV4(), GenerateUuidV4(), "echo.input", 1,
-        execution_contract::PayloadEncoding::kProtobuf, 100, std::string(64, 'a')
+        "11111111-1111-4111-8111-111111111111",
+        GenerateUuidV4(),
+        GenerateUuidV4(),
+        {"echo.input", 1, execution_contract::PayloadEncoding::kProtobuf},
+        100,
+        std::string(64, 'a')
     });
     const auto taskId = m_taskId;
     const auto result = Execute(std::move(invocation));
-    EXPECT_EQ(result.Code(), ExecutionCode::kExecutionFailed);
+    EXPECT_EQ(result.Code(), ExecutionCode::kUnavailable);
     EXPECT_TRUE(result.WasNotStarted());
     EXPECT_EQ(calls.load(), 0);
     EXPECT_EQ(m_options.admission->Snapshot().inputBytes, 0U);
@@ -297,7 +297,7 @@ TEST_P(PluginRuntimeTest, StopWaitsForFinalExitReportAndKeepsFirstDeadline)
         release.wait();
         reporterReturned = true;
     });
-    Build([] { return ExecutionOutcome::Succeeded("{}"); });
+    Build([] { return ExecutorOutcome::Succeeded("{}"); });
     EXPECT_TRUE(Execute(Invocation()).IsSucceeded());
     const bool reportIsRunning = entered.wait_for(1s) == std::future_status::ready;
     EXPECT_TRUE(reportIsRunning);
@@ -339,7 +339,7 @@ TEST_P(PluginRuntimeTest, RejectedRequestRetainsCompletionCaptureUntilItIsDestro
     std::atomic<int> calls{0};
     Build([&] {
         ++calls;
-        return ExecutionOutcome::Succeeded("{}");
+        return ExecutorOutcome::Succeeded("{}");
     });
     auto capture = std::make_shared<CompletionCapture>();
     auto destroying = capture->destroying.get_future();
@@ -419,11 +419,15 @@ TEST(ChildCallGatewayTest, ZeroByteLogicalReplyRetainsParentUntilCommunicationCa
             },
             {}, store, tracker
         );
-        auto invocation = test::TestInvocation({});
+        execution_contract::ChildInvocation invocation;
+        invocation.request.input = {"echo.input", 1, execution_contract::PayloadEncoding::kProtobuf, ""};
         invocation.callerTaskId = parent;
         gateway.Invoke(std::move(invocation), [&delivered](ExecutionOutcome) { ++delivered; });
         parentLease.reset();
-        communication(ExecutionOutcome::Succeeded("{}"));
+        communication(execution_contract::ExecutionOutcome::Succeeded(
+            {"echo.output", 1, execution_contract::PayloadEncoding::kProtobuf, "{}"}, {},
+            {test::TestInvocation().target, "echo.copy", GenerateUuidV4()}
+        ));
         EXPECT_EQ(delivered, 1);
         EXPECT_EQ(tracker->Snapshot().drained, 0U);
     }

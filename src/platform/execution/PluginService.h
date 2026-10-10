@@ -18,11 +18,12 @@
 #include <bthread/types.h>
 
 #include "PluginDirectory.h"
+#include "platform/node/PluginPublication.h"
 
 namespace dcp {
 
 using PluginInvocationPort = std::function<void(
-    node_execution::PluginTarget, execution_contract::ExecutionInvocation, node_execution::TimePoint,
+    node_execution::PluginTarget, execution_contract::BoundExecution, node_execution::TimePoint,
     execution_contract::ExecutionDone
 )>;
 
@@ -68,7 +69,7 @@ public:
     /** @brief 异步计算并在完成路径收敛失效实例；由 NodeExecutionService 保证排空期间存活 */
     /** @brief 转发已建立业务合同的拥有输入；deadline 为本 Worker 接纳时的本地期限。 */
     void ExecuteAsync(
-        node_execution::PluginTarget target, execution_contract::ExecutionInvocation invocation,
+        node_execution::PluginTarget target, execution_contract::BoundExecution invocation,
         node_execution::TimePoint deadline, execution_contract::ExecutionDone done
     );
     /** @brief 预留首次派发目标；调用者持有预留到回调与发起尾部结束。 */

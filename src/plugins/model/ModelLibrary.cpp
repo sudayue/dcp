@@ -17,7 +17,6 @@ namespace dcp::plugin {
 namespace {
 
 using execution_contract::ExecutionCode;
-using execution_contract::ExecutionOutcome;
 
 bool CheckArchitecture(const std::filesystem::path& library, std::string& error)
 {
@@ -97,17 +96,17 @@ std::unique_ptr<ModelLibrary> ModelLibrary::Load(const ModelPackage& package, st
     return std::unique_ptr<ModelLibrary>(new ModelLibrary(std::move(impl)));
 }
 
-ExecutionOutcome ModelLibrary::Invoke(const std::string& input, std::size_t maxResultBytes) const
+ExecutorOutcome ModelLibrary::Invoke(const std::string& input, std::size_t maxResultBytes) const
 {
     if (maxResultBytes == 0 || maxResultBytes == std::numeric_limits<std::size_t>::max()) {
-        return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "模型结果上限无效");
+        return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "模型结果上限无效");
     }
     std::string output;
     int returnCode = 0;
     try {
         if (m_impl->abi == ModelAbi::kCstr) {
             if (input.find('\0') != std::string::npos) {
-                return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "cstr 模型输入不能包含 NUL");
+                return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "cstr 模型输入不能包含 NUL");
             }
             std::unique_ptr<char, decltype(&std::free)> outputOwner(nullptr, &std::free);
             char* deliveredOutput = nullptr;
@@ -123,7 +122,7 @@ ExecutionOutcome ModelLibrary::Invoke(const std::string& input, std::size_t maxR
             if (outputOwner) {
                 const auto length = ::strnlen(outputOwner.get(), maxResultBytes + 1);
                 if (length > maxResultBytes) {
-                    return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "模型结果超过大小限制");
+                    return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "模型结果超过大小限制");
                 }
                 output.assign(outputOwner.get(), length);
             }
@@ -131,23 +130,23 @@ ExecutionOutcome ModelLibrary::Invoke(const std::string& input, std::size_t maxR
             returnCode = reinterpret_cast<int (*)(const std::string&, std::string&)>(m_impl->function)(input, output);
         }
         if (output.size() > maxResultBytes) {
-            return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "模型结果超过大小限制");
+            return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "模型结果超过大小限制");
         }
     } catch (const std::exception&) {
-        return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "模型执行异常");
+        return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "模型执行异常");
     } catch (...) {
-        return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "模型执行发生未知异常");
+        return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "模型执行发生未知异常");
     }
     if (returnCode != 0) {
-        return ExecutionOutcome::Failed(
+        return ExecutorOutcome::Failed(
             ExecutionCode::kExecutionFailed, "算法返回错误码 " + std::to_string(returnCode), std::move(output),
             returnCode
         );
     }
     if (output.empty()) {
-        return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "模型返回空结果");
+        return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "模型返回空结果");
     }
-    return ExecutionOutcome::Succeeded(std::move(output));
+    return ExecutorOutcome::Succeeded(std::move(output));
 }
 
 }  // namespace dcp::plugin

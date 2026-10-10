@@ -7,7 +7,7 @@
 #include <optional>
 #include <string>
 
-#include "PayloadEncoding.h"
+#include "PayloadSchema.h"
 
 namespace dcp::data {
 inline constexpr std::size_t kInlineBytes = 64 * 1024;
@@ -17,9 +17,7 @@ struct DataReference
     std::string nodeInstanceId;
     std::string producerInstanceId;
     std::string objectId;
-    std::string schemaId;
-    std::uint32_t schemaVersion = 1;
-    execution_contract::PayloadEncoding encoding = execution_contract::PayloadEncoding::kJson;
+    PayloadSchema schema;
     std::uint64_t length = 0;
     std::string sha256;
 };

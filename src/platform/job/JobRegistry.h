@@ -41,7 +41,7 @@ public:
     JobRegistry(JobRegistryOptions options, JobResultStore& store, ResultReader readResult = {});
     /** @brief 接纳前原子预留元数据与输出容量；不解释业务字节，不保留完整输入。 */
     std::optional<ResultStoreFailure> CreatePendingJob(
-        const std::string& jobId, const execution_contract::ExecutionInvocation& invocation,
+        const std::string& jobId, const execution_contract::ExecutionCall& invocation,
         const PayloadSchema& expectedOutput, JobTimePoint deadline
     );
     bool RemovePendingJob(const std::string& jobId);
@@ -59,7 +59,7 @@ public:
 
 private:
     bool PublishResult(
-        const std::string& jobId, const execution_contract::ExecutionPayload& payload, JobTimePoint deadline,
+        const std::string& jobId, execution_contract::ExecutionPayload& payload, JobTimePoint deadline,
         std::string& error
     );
     mutable bthread::Mutex m_mutex;

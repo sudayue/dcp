@@ -15,30 +15,32 @@
 #include <gtest/gtest.h>
 
 #include "infra/identity/Uuid.h"
+#include "plugins/framework/PluginDefinition.h"
 #include "plugins/framework/execution/PluginRuntime.h"
 #include "plugins/framework/execution/PluginRuntimeRpc.h"
-#include "transport/ExecutionV5Codec.h"
+#include "support/InvocationTestSupport.h"
+#include "transport/ExecutionV6Codec.h"
 
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionSuccess;
 namespace {
+using execution_contract::BoundExecution;
 using execution_contract::ExecutionCode;
-using execution_contract::ExecutionInvocation;
 using execution_contract::ExecutionOutcome;
 using execution_contract::PayloadEncoding;
 
 class RpcEchoExecutor final : public PluginExecutor
 {
 public:
-    ExecutionOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext&) override
+    dcp::plugin::ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext&) override
     {
         ++calls;
         std::unique_lock<std::mutex> lock(m_mutex);
         m_condition.wait(lock, [this] { return !m_blocked; });
         if (wrongOutputSchema) {
-            return ExecutionOutcome::Succeeded(request.input);
+            return dcp::plugin::ExecutorOutcome::Succeeded(test::ClonePayload(request.input));
         }
-        return ExecutionOutcome::Succeeded(request.input.InlineData());
+        return dcp::plugin::ExecutorOutcome::Succeeded(request.input.InlineData());
     }
 
     void Block()
@@ -68,10 +70,10 @@ class PluginRuntimeRpcTest : public ::testing::Test
 protected:
     void SetUp() override
     {
-        m_descriptor.pluginId = "test.echo";
-        m_descriptor.displayName = "字节回显测试插件";
-        m_descriptor.version = "1.0";
-        m_descriptor.packageDigest.assign(64, 'a');
+        m_descriptor.release.pluginId = "test.echo";
+        m_descriptor.metadata.displayName = "字节回显测试插件";
+        m_descriptor.release.version = "1.0";
+        m_descriptor.release.packageDigest.assign(64, 'a');
         m_descriptor.operations = {
             {"echo.copy", {"test.input", 1, PayloadEncoding::kProtobuf}, {"test.output", 1, PayloadEncoding::kProtobuf}}
         };
@@ -90,7 +92,10 @@ protected:
         options.executionTimeout = std::chrono::milliseconds::zero();
         auto executor = std::make_unique<RpcEchoExecutor>();
         m_observer = executor.get();
-        m_runtime = std::make_unique<PluginRuntime>(std::move(executor), options, m_descriptor, "echo-test-1");
+        m_runtime = std::make_unique<PluginRuntime>(
+            std::move(executor), options, m_descriptor, "echo-test-1",
+            [](execution_contract::ExecutionAuthorization&) -> std::optional<ExecutionOutcome> { return std::nullopt; }
+        );
         m_rpc = std::make_unique<PluginRuntimeRpc>(*m_runtime);
         ASSERT_EQ(m_server.AddService(m_rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE), 0);
         ASSERT_EQ(m_server.Start("127.0.0.1:0", nullptr), 0);
@@ -117,44 +122,48 @@ protected:
         }
     }
 
-    ExecutionInvocation Invocation(std::string bytes) const
+    BoundExecution Invocation(std::string bytes) const
     {
-        ExecutionInvocation invocation;
-        invocation.target = {m_descriptor.pluginId, m_descriptor.version, m_descriptor.packageDigest};
+        BoundExecution invocation;
+        invocation.target = {
+            m_descriptor.release.pluginId, m_descriptor.release.version, m_descriptor.release.packageDigest
+        };
         invocation.request = {
             GenerateUuidV4(), "echo.copy", {"test.input", 1, PayloadEncoding::kProtobuf, std::move(bytes)}
         };
+        const auto rootId = GenerateUuidV4();
+        invocation.binding = {rootId, rootId, GenerateUuidV4(), GenerateUuidV4(), m_runtime->InstanceId()};
         invocation.remainingTimeoutMs = 1000;
         invocation.maxResultBytes = 1024;
         return invocation;
     }
 
-    execution::v5::ExecuteRequest Request(const ExecutionInvocation& invocation, const std::string& instanceId) const
+    execution::v6::ExecuteRequest Request(const BoundExecution& invocation, const std::string& instanceId) const
     {
-        execution::v5::ExecuteRequest request;
-        protocol::v5::WriteInvocation(invocation, instanceId, &request);
+        execution::v6::ExecuteRequest request;
+        protocol::v6::WriteInvocation(dcp::test::CloneInvocation(invocation), instanceId, &request);
         return request;
     }
 
-    execution::v5::ExecuteResponse Call(const execution::v5::ExecuteRequest& request)
+    execution::v6::ExecuteResponse Call(const execution::v6::ExecuteRequest& request)
     {
-        execution::v5::ExecuteResponse response;
+        execution::v6::ExecuteResponse response;
         brpc::Controller controller;
-        v5::PluginRuntimeService_Stub stub(&m_channel);
+        v6::PluginRuntimeService_Stub stub(&m_channel);
         stub.Execute(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
         return response;
     }
 
-    ExecutionOutcome Decode(execution::v5::ExecuteResponse response, const ExecutionInvocation& invocation) const
+    ExecutionOutcome Decode(execution::v6::ExecuteResponse response, const BoundExecution& invocation) const
     {
-        return protocol::v5::ReadOutcome(
+        return protocol::v6::ReadOutcome(
             std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
             m_descriptor.operations.front().output, invocation.maxResultBytes
         );
     }
 
-    PluginDescriptor m_descriptor;
+    PluginDefinition m_descriptor;
     std::unique_ptr<PluginRuntime> m_runtime;
     std::unique_ptr<PluginRuntimeRpc> m_rpc;
     RpcEchoExecutor* m_observer = nullptr;
@@ -164,23 +173,24 @@ protected:
 
 TEST_F(PluginRuntimeRpcTest, ProbeReportsExactDescriptorProcessInstanceAndProtocol)
 {
-    v5::ProbeRequest request;
-    request.set_protocol_version(5);
-    v5::ProbeResponse response;
+    v6::ProbeRequest request;
+    request.set_protocol_version(6);
+    v6::ProbeResponse response;
     brpc::Controller controller;
-    v5::PluginRuntimeService_Stub stub(&m_channel);
+    v6::PluginRuntimeService_Stub stub(&m_channel);
     stub.Probe(&controller, &request, &response, nullptr);
     ASSERT_FALSE(controller.Failed()) << controller.ErrorText();
-    EXPECT_EQ(response.protocol_version(), 5);
+    EXPECT_EQ(response.protocol_version(), 6);
     EXPECT_EQ(response.instance_id(), m_runtime->InstanceId());
     EXPECT_EQ(response.instance_name(), "echo-test-1");
     std::string error;
-    const auto descriptor = protocol::v5::ReadDescriptor(response.plugin().definition(), error);
+    const auto descriptor = protocol::v6::ReadPublication(response.plugin().definition(), error);
     ASSERT_TRUE(descriptor) << error;
     if (!descriptor) {
         return;
     }
-    EXPECT_EQ(*descriptor, m_descriptor);
+    EXPECT_EQ(descriptor->release, m_descriptor.release);
+    EXPECT_EQ(descriptor->operations, m_descriptor.operations);
     EXPECT_FALSE(response.stopping());
     EXPECT_EQ(response.activity(), 0U);
     EXPECT_EQ(response.live_sessions(), 0U);
@@ -189,11 +199,11 @@ TEST_F(PluginRuntimeRpcTest, ProbeReportsExactDescriptorProcessInstanceAndProtoc
 TEST_F(PluginRuntimeRpcTest, StoppingProbeRemainsReadableWithoutReopeningExecutionAdmission)
 {
     m_runtime->RequestStop();
-    v5::ProbeRequest request;
-    request.set_protocol_version(5);
-    v5::ProbeResponse response;
+    v6::ProbeRequest request;
+    request.set_protocol_version(6);
+    v6::ProbeResponse response;
     brpc::Controller controller;
-    v5::PluginRuntimeService_Stub stub(&m_channel);
+    v6::PluginRuntimeService_Stub stub(&m_channel);
     stub.Probe(&controller, &request, &response, nullptr);
     ASSERT_FALSE(controller.Failed()) << controller.ErrorText();
     EXPECT_TRUE(response.stopping());
@@ -206,15 +216,15 @@ TEST_F(PluginRuntimeRpcTest, OpaqueBinaryRoundTripReturnsActualImplementationRec
     const auto result = Decode(Call(Request(invocation, m_runtime->InstanceId())), invocation);
     ASSERT_TRUE(result.IsSucceeded()) << result.message;
     EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.InlineData(), invocation.request.input.InlineData());
-    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.SchemaId(), "test.output");
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.Schema().id, "test.output");
     const auto& receipt = std::get<ExecutionSuccess>(result.value).receipt;
-    ASSERT_TRUE(receipt);
-    if (!receipt) {
+    ASSERT_FALSE(receipt.pluginInstanceId.empty());
+    if (receipt.pluginInstanceId.empty()) {
         return;
     }
-    EXPECT_EQ(receipt->target.pluginId, m_descriptor.pluginId);
-    EXPECT_EQ(receipt->target.packageDigest, m_descriptor.packageDigest);
-    EXPECT_EQ(receipt->pluginInstanceId, m_runtime->InstanceId());
+    EXPECT_EQ(receipt.target.pluginId, m_descriptor.release.pluginId);
+    EXPECT_EQ(receipt.target.packageDigest, m_descriptor.release.packageDigest);
+    EXPECT_EQ(receipt.pluginInstanceId, m_runtime->InstanceId());
     EXPECT_EQ(m_observer->calls.load(), 1);
 }
 
@@ -238,7 +248,7 @@ TEST_F(PluginRuntimeRpcTest, RejectsUnsupportedOperationSchemaAndProtocol)
     );
     invocation = Invocation("opaque");
     invocation.request.input.SetInlineSchema(
-        {invocation.request.input.SchemaId(), 2, invocation.request.input.Encoding()}
+        {invocation.request.input.Schema().id, 2, invocation.request.input.Schema().encoding}
     );
     EXPECT_EQ(
         Decode(Call(Request(invocation, m_runtime->InstanceId())), invocation).Code(), ExecutionCode::kInvalidArgument
@@ -256,7 +266,7 @@ TEST_F(PluginRuntimeRpcTest, EnforcesRequestedResultBudgetAndDeclaredOutputSchem
     const auto oversized = Decode(Call(Request(invocation, m_runtime->InstanceId())), invocation);
     EXPECT_EQ(oversized.Code(), ExecutionCode::kExecutionFailed);
     EXPECT_FALSE(oversized.IsSucceeded());
-    invocation.maxResultBytes = 1024;
+    invocation = Invocation("123456");
     m_observer->wrongOutputSchema = true;
     const auto wrong = Decode(Call(Request(invocation, m_runtime->InstanceId())), invocation);
     EXPECT_EQ(wrong.Code(), ExecutionCode::kInternal);
@@ -272,11 +282,11 @@ TEST_F(PluginRuntimeRpcTest, CallerDeadlineReportsUncertaintyAndKeepsActualExecu
     EXPECT_EQ(result.Code(), ExecutionCode::kTimeout);
     EXPECT_TRUE(result.ExecutionMayContinue());
     EXPECT_EQ(m_runtime->Snapshot().compute.running, 1);
-    v5::ProbeRequest probeRequest;
-    probeRequest.set_protocol_version(5);
-    v5::ProbeResponse probeResponse;
+    v6::ProbeRequest probeRequest;
+    probeRequest.set_protocol_version(6);
+    v6::ProbeResponse probeResponse;
     brpc::Controller probeController;
-    v5::PluginRuntimeService_Stub probeStub(&m_channel);
+    v6::PluginRuntimeService_Stub probeStub(&m_channel);
     probeStub.Probe(&probeController, &probeRequest, &probeResponse, nullptr);
     ASSERT_FALSE(probeController.Failed());
     EXPECT_EQ(probeResponse.running(), 1U);

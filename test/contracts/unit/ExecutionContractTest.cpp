@@ -8,6 +8,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -21,6 +22,13 @@ using dcp::execution_contract::ExecutionSuccess;
 
 using dcp::execution_contract::ExecutionCode;
 using dcp::execution_contract::ExecutionOutcome;
+ExecutionOutcome Success(std::string bytes, std::string message = {})
+{
+    return ExecutionOutcome::Succeeded(
+        {"test.output", 1, dcp::execution_contract::PayloadEncoding::kJson, std::move(bytes)}, std::move(message),
+        {{"test.model", "1.0", std::string(64, 'a')}, "solve", "11111111-1111-4111-8111-111111111111"}
+    );
+}
 
 TEST(ExecutionContract, PayloadTransitionsKeepOneSchemaAndRejectMismatchedReferenceOrBytes)
 {
@@ -32,14 +40,12 @@ TEST(ExecutionContract, PayloadTransitionsKeepOneSchemaAndRejectMismatchedRefere
         "11111111-1111-4111-8111-111111111111",
         "22222222-2222-4222-8222-222222222222",
         "33333333-3333-4333-8333-333333333333",
-        schema.id,
-        schema.version,
-        schema.encoding,
+        schema,
         3,
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     };
     auto mismatched = reference;
-    ++mismatched.schemaVersion;
+    ++mismatched.schema.version;
     EXPECT_THROW(payload.Externalize(mismatched), std::invalid_argument);
     EXPECT_EQ(payload.InlineData(), "abc");
     mismatched = reference;
@@ -63,11 +69,78 @@ TEST(ExecutionContract, PayloadTransitionsKeepOneSchemaAndRejectMismatchedRefere
     EXPECT_EQ(inlinePayload->schema, schema);
 }
 
+TEST(ExecutionContract, ConsumptionTransferPreservesReferenceAndRequiresExplicitMaterialization)
+{
+    using dcp::execution_contract::ExecutionPayload;
+    using dcp::execution_contract::PayloadEncoding;
+    static_assert(!std::is_copy_constructible_v<ExecutionPayload>);
+    static_assert(!std::is_copy_assignable_v<ExecutionPayload>);
+    const dcp::PayloadSchema schema{"test.data", 2, PayloadEncoding::kProtobuf};
+    const dcp::data::DataReference reference{
+        "11111111-1111-4111-8111-111111111111",
+        "22222222-2222-4222-8222-222222222222",
+        "33333333-3333-4333-8333-333333333333",
+        schema,
+        3,
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    };
+    const std::string token(64, 'b');
+    ExecutionPayload payload(schema, "abc");
+    EXPECT_EQ(payload.Reference(), nullptr);
+    EXPECT_EQ(payload.ConsumptionToken(), nullptr);
+    EXPECT_FALSE(payload.TakeConsumption());
+    EXPECT_THROW(payload.MakeReadOnlyReference(), std::invalid_argument);
+    EXPECT_THROW(payload.Materialize("abc"), std::bad_variant_access);
+
+    const std::array<dcp::PayloadSchema, 3> mismatchedSchemas{
+        dcp::PayloadSchema{"other.data", 2, PayloadEncoding::kProtobuf},
+        dcp::PayloadSchema{"test.data", 3, PayloadEncoding::kProtobuf},
+        dcp::PayloadSchema{"test.data", 2, PayloadEncoding::kJson}
+    };
+    for (const auto& mismatchedSchema : mismatchedSchemas) {
+        auto mismatched = reference;
+        mismatched.schema = mismatchedSchema;
+        EXPECT_THROW(payload.Externalize(dcp::data::DataConsumption{mismatched, token}), std::invalid_argument);
+        EXPECT_EQ(payload.Schema(), schema);
+        EXPECT_EQ(payload.InlineData(), "abc");
+    }
+    auto wrongLength = reference;
+    ++wrongLength.length;
+    EXPECT_THROW(payload.Externalize(dcp::data::DataConsumption{wrongLength, token}), std::invalid_argument);
+    EXPECT_TRUE(payload.IsInline());
+
+    payload.Externalize(dcp::data::DataConsumption{reference, token});
+    ExecutionPayload moved(std::move(payload));
+    ASSERT_NE(moved.Reference(), nullptr);
+    EXPECT_EQ(&moved.Schema(), &moved.Reference()->schema);
+    EXPECT_EQ(moved.ByteSize(), 3U);
+    ASSERT_NE(moved.ConsumptionToken(), nullptr);
+    EXPECT_EQ(*moved.ConsumptionToken(), token);
+    EXPECT_THROW(moved.Materialize("abc"), std::invalid_argument);
+    auto readonly = moved.MakeReadOnlyReference();
+    EXPECT_EQ(*readonly.Reference(), reference);
+    EXPECT_EQ(readonly.ConsumptionToken(), nullptr);
+
+    auto consumption = moved.TakeConsumption();
+    ASSERT_TRUE(consumption);
+    EXPECT_EQ(consumption->reference, reference);
+    EXPECT_EQ(consumption->token, token);
+    EXPECT_EQ(*moved.Reference(), reference);
+    EXPECT_EQ(moved.Schema(), schema);
+    EXPECT_EQ(moved.ConsumptionToken(), nullptr);
+    EXPECT_FALSE(moved.TakeConsumption());
+    moved.Materialize("abc");
+    ASSERT_NE(moved.Inline(), nullptr);
+    EXPECT_EQ(&moved.Schema(), &moved.Inline()->schema);
+    EXPECT_EQ(moved.InlineData(), "abc");
+    EXPECT_EQ(moved.Reference(), nullptr);
+}
+
 TEST(ExecutionContract, FrozenTargetsSelectExactReleaseWithoutWildcardMatching)
 {
-    using dcp::execution_contract::ExecutionTarget;
-    const ExecutionTarget selected{"test.model", "2.0", std::string(64, 'b')};
-    const std::vector<ExecutionTarget> releases{
+    using dcp::PluginRelease;
+    const PluginRelease selected{"test.model", "2.0", std::string(64, 'b')};
+    const std::vector<PluginRelease> releases{
         {"test.model", "1.0", std::string(64, 'a')},
         {"test.model", "2.0", std::string(64, 'a')},
         {"other.model", "2.0", std::string(64, 'b')},
@@ -79,46 +152,12 @@ TEST(ExecutionContract, FrozenTargetsSelectExactReleaseWithoutWildcardMatching)
     EXPECT_FALSE(*found != selected);
     EXPECT_TRUE(releases.front() != selected);
     // 空字段只在显式依赖规则中有通配含义，完整值比较不能接受未冻结的发布。
-    EXPECT_EQ(std::find(releases.begin(), releases.end(), ExecutionTarget{"test.model", {}, {}}), releases.end());
-}
-
-TEST(ExecutionContract, PreparesActualReceiptAndChecksCandidateBeforeSubmission)
-{
-    const dcp::PluginSelection selected{"test.model", "1.0", std::string(64, 'a'), "solve", {"test.input", 1}};
-    const dcp::PayloadSchema output{"test.output", 1};
-    const std::string instanceId = "11111111-1111-4111-8111-111111111111";
-    const auto prepared = dcp::execution_contract::PrepareExecutionResult(
-        ExecutionOutcome::Succeeded("{}"), selected, output, instanceId
-    );
-    EXPECT_TRUE(prepared.IsSucceeded());
-    EXPECT_EQ(std::get<ExecutionSuccess>(prepared.value).result.SchemaId(), output.id);
-    EXPECT_EQ(std::get<ExecutionSuccess>(prepared.value).result.InlineData(), "{}");
-    const auto& receipt = std::get<ExecutionSuccess>(prepared.value).receipt;
-    ASSERT_TRUE(receipt);
-    if (!receipt) {
-        return;
-    }
-    EXPECT_EQ(receipt->pluginInstanceId, instanceId);
-    EXPECT_EQ(receipt->target.packageDigest, selected.packageDigest);
-    const auto foreign = dcp::execution_contract::PrepareExecutionResult(
-        prepared, selected, output, "22222222-2222-4222-8222-222222222222"
-    );
-    EXPECT_EQ(foreign.Code(), ExecutionCode::kInstanceMismatch);
-    EXPECT_TRUE(foreign.ExecutionMayContinue());
-    const auto invalid = dcp::execution_contract::PrepareExecutionResult(
-        ExecutionOutcome::Succeeded({"wrong.output", 1, dcp::execution_contract::PayloadEncoding::kJson, "{}"}),
-        selected, output, instanceId
-    );
-    EXPECT_EQ(invalid.Code(), ExecutionCode::kInternal);
-    const auto rejected = dcp::execution_contract::PrepareExecutionResult(
-        ExecutionOutcome::Rejected(ExecutionCode::kUnavailable, "未派发"), selected, output, instanceId
-    );
-    EXPECT_TRUE(rejected.WasNotStarted());
+    EXPECT_EQ(std::find(releases.begin(), releases.end(), PluginRelease{"test.model", {}, {}}), releases.end());
 }
 
 TEST(ExecutionContract, SuccessfulOutcomeOwnsOnlySuccessfulResult)
 {
-    const ExecutionOutcome outcome = ExecutionOutcome::Succeeded(R"({"result":1})", "完成");
+    const ExecutionOutcome outcome = Success(R"({"result":1})", "完成");
 
     EXPECT_TRUE(outcome.IsSucceeded());
     EXPECT_EQ(outcome.Code(), ExecutionCode::kSucceeded);
@@ -153,14 +192,14 @@ TEST(ExecutionContract, FailureDiagnosticsCannotBecomeSuccessfulResult)
     EXPECT_EQ(std::get<ExecutionFailure>(outcome.value).externalCode, 17);
     EXPECT_TRUE(outcome.ExecutionMayContinue());
     EXPECT_TRUE(std::move(outcome).TakeResultData().empty());
-    const auto succeeded = ExecutionOutcome::Succeeded("{}");
+    const auto succeeded = Success("{}");
     EXPECT_FALSE(succeeded.ExecutionMayContinue());
 }
 
 TEST(ExecutionContract, NotStartedProofCannotCoexistWithSuccessOrPossibleContinuation)
 {
     using dcp::execution_contract::ExecutionFact;
-    auto success = ExecutionOutcome::Succeeded("{}");
+    auto success = Success("{}");
     EXPECT_THROW(success.ConfirmNotStarted(), std::invalid_argument);
     auto running = ExecutionOutcome::Failed(ExecutionCode::kTimeout, "超时", {}, std::nullopt, true);
     EXPECT_THROW(running.ConfirmNotStarted(), std::invalid_argument);
@@ -169,19 +208,6 @@ TEST(ExecutionContract, NotStartedProofCannotCoexistWithSuccessOrPossibleContinu
     EXPECT_TRUE(rejected.WasNotStarted());
     EXPECT_FALSE(rejected.ExecutionMayContinue());
     EXPECT_FALSE(running.WasNotStarted());
-}
-
-TEST(ExecutionContract, MalformedFailureCodeIsRejectedBeforeCandidateSubmission)
-{
-    const dcp::PluginSelection selected{"test.model", "1.0", std::string(64, 'a'), "solve", {"test.input", 1}};
-    const dcp::PayloadSchema output{"test.output", 1};
-    auto outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "非法失败值");
-    std::get<ExecutionFailure>(outcome.value).code = ExecutionCode::kSucceeded;
-    const auto prepared = dcp::execution_contract::PrepareExecutionResult(
-        std::move(outcome), selected, output, "11111111-1111-4111-8111-111111111111"
-    );
-    EXPECT_EQ(prepared.Code(), ExecutionCode::kInternal);
-    EXPECT_FALSE(prepared.IsSucceeded());
 }
 
 }  // namespace

@@ -1,3 +1,6 @@
+#include "infra/identity/Uuid.h"
+#include "support/PluginAuthorizationTestNode.h"
+#include "support/PluginCapabilitiesTestSupport.h"
 /** @file PluginHostLifecycleTest.cpp
  * @brief 组合宿主的真实 RPC、容量覆盖、失败回滚与停止重入验证。
  */
@@ -18,10 +21,12 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
-#include "plugin_registration_v5.pb.h"
-#include "plugin_runtime_v5.pb.h"
+#include "plugin_registration_v6.pb.h"
+#include "plugin_runtime_v6.pb.h"
+#include "plugins/framework/PluginDefinition.h"
 #include "plugins/framework/application/PluginHostApp.h"
-#include "transport/ExecutionV5Codec.h"
+#include "support/InvocationTestSupport.h"
+#include "transport/ExecutionV6Codec.h"
 
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionSuccess;
@@ -42,7 +47,9 @@ std::string FreeEndpoint()
 
 PluginProcessOptions Options()
 {
+    static test::PluginAuthorizationTestNode node;
     PluginProcessOptions options;
+    options.platformEndpoint = node.Endpoint();
     options.listenEndpoint = FreeEndpoint();
     options.advertiseEndpoint = options.listenEndpoint;
     options.executionTimeout = std::chrono::milliseconds::zero();
@@ -50,17 +57,17 @@ PluginProcessOptions Options()
     return options;
 }
 
-PluginDescriptor Descriptor(PluginSource source = PluginSource::kBuiltin)
+PluginDefinition Descriptor(PluginSource source = PluginSource::kBuiltin)
 {
-    PluginDescriptor descriptor;
-    descriptor.pluginId = "test.echo";
-    descriptor.displayName = "回显插件";
-    descriptor.source = source;
+    PluginDefinition descriptor;
+    descriptor.release.pluginId = "test.echo";
+    descriptor.metadata.displayName = "回显插件";
+    descriptor.metadata.source = source;
     if (source == PluginSource::kExternal) {
-        descriptor.adapter = "test";
+        descriptor.metadata.adapter = "test";
     }
-    descriptor.version = "1.0";
-    descriptor.packageDigest.assign(64, 'a');
+    descriptor.release.version = "1.0";
+    descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {
         {"echo.copy", {"test.input", 1, PayloadEncoding::kProtobuf}, {"test.output", 1, PayloadEncoding::kProtobuf}}
     };
@@ -91,7 +98,7 @@ public:
         }
     }
 
-    ExecutionOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext&) override
+    dcp::plugin::ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext&) override
     {
         if (m_gate) {
             m_gate->entered.set_value();
@@ -100,7 +107,7 @@ public:
                 m_gate->observeApp();
             }
         }
-        return ExecutionOutcome::Succeeded(request.input.InlineData());
+        return dcp::plugin::ExecutorOutcome::Succeeded(request.input.InlineData());
     }
 
 private:
@@ -108,7 +115,7 @@ private:
 };
 
 PluginLoader Loader(
-    std::atomic<int>& loads, PluginDescriptor descriptor = Descriptor(), std::shared_ptr<ExecutionGate> gate = {}
+    std::atomic<int>& loads, PluginDefinition descriptor = Descriptor(), std::shared_ptr<ExecutionGate> gate = {}
 )
 {
     return [&loads, descriptor = std::move(descriptor), gate = std::move(gate)](std::string&) {
@@ -119,13 +126,17 @@ PluginLoader Loader(
 
 ExecutionOutcome Invoke(const PluginProcessOptions& options, const PluginHostStatus& status)
 {
-    execution_contract::ExecutionInvocation invocation;
-    invocation.target = {status.descriptor.pluginId, status.descriptor.version, status.descriptor.packageDigest};
+    execution_contract::BoundExecution invocation;
+    invocation.target = {
+        status.descriptor.release.pluginId, status.descriptor.release.version, status.descriptor.release.packageDigest
+    };
     invocation.request = {"host-request", "echo.copy", {"test.input", 1, PayloadEncoding::kProtobuf, "opaque"}};
     invocation.maxResultBytes = status.policy.enabledOperations.front().maxResultBytes;
     invocation.remainingTimeoutMs = 1000;
-    execution::v5::ExecuteRequest request;
-    protocol::v5::WriteInvocation(invocation, status.instanceId, &request);
+    const auto rootId = GenerateUuidV4();
+    invocation.binding = {rootId, rootId, GenerateUuidV4(), test::kAuthorizationNodeId, status.instanceId};
+    execution::v6::ExecuteRequest request;
+    protocol::v6::WriteInvocation(dcp::test::CloneInvocation(invocation), status.instanceId, &request);
     brpc::Channel channel;
     brpc::ChannelOptions settings;
     settings.protocol = "baidu_std";
@@ -134,16 +145,16 @@ ExecutionOutcome Invoke(const PluginProcessOptions& options, const PluginHostSta
     if (channel.Init(options.advertiseEndpoint.c_str(), &settings) != 0) {
         return ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, "测试 Channel 初始化失败");
     }
-    execution::v5::ExecuteResponse response;
+    execution::v6::ExecuteResponse response;
     brpc::Controller controller;
-    v5::PluginRuntimeService_Stub stub(&channel);
+    v6::PluginRuntimeService_Stub stub(&channel);
     stub.Execute(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
         return ExecutionOutcome::Failed(
             ExecutionCode::kTransportFailure, controller.ErrorText(), {}, std::nullopt, true
         );
     }
-    return protocol::v5::ReadOutcome(
+    return protocol::v6::ReadOutcome(
         std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
         status.descriptor.operations.front().output, invocation.maxResultBytes
     );
@@ -173,7 +184,7 @@ TEST(PluginHostLifecycleTest, BothSourcesUseSameRuntimeRpcAndCreateNewInstanceOn
         if (!first) {
             return;
         }
-        EXPECT_EQ(first->descriptor.source, source);
+        EXPECT_EQ(first->descriptor.metadata.source, source);
         EXPECT_EQ(first->instanceName, options.instanceName);
         const auto result = Invoke(options, *first);
         EXPECT_TRUE(result.IsSucceeded()) << result.message;
@@ -382,27 +393,27 @@ TEST(PluginHostLifecycleTest, ConcurrentStartSharesOneLoadAndStopIsIdempotent)
 
 TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsListeningGeneration)
 {
-    class RegistrationGate final : public node::v5::PluginRegistrationService
+    class RegistrationGate final : public node::v6::PluginRegistrationService
     {
     public:
         void RegisterPlugin(
-            google::protobuf::RpcController*, const node::v5::RegisterPluginRequest*,
-            node::v5::RegisterPluginResponse* response, google::protobuf::Closure* done
+            google::protobuf::RpcController*, const node::v6::RegisterPluginRequest*,
+            node::v6::RegisterPluginResponse* response, google::protobuf::Closure* done
         ) override
         {
             brpc::ClosureGuard guard(done);
-            response->set_protocol_version(5);
+            response->set_protocol_version(6);
             response->set_success(true);
         }
         void PluginHeartbeat(
-            google::protobuf::RpcController*, const node::v5::PluginHeartbeatRequest*,
-            node::v5::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+            google::protobuf::RpcController*, const node::v6::PluginHeartbeatRequest*,
+            node::v6::PluginHeartbeatResponse* response, google::protobuf::Closure* done
         ) override
         {
             brpc::ClosureGuard guard(done);
             entered.set_value();
             release.wait();
-            response->set_protocol_version(5);
+            response->set_protocol_version(6);
             response->set_registered(true);
         }
         std::promise<void> entered;
@@ -436,10 +447,10 @@ TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsLi
             EXPECT_EQ(channel.Init(options.listenEndpoint.c_str(), nullptr), 0);
             brpc::Controller controller;
             controller.set_timeout_ms(500);
-            v5::PluginRuntimeService_Stub stub(&channel);
-            v5::ProbeRequest request;
-            v5::ProbeResponse response;
-            request.set_protocol_version(5);
+            v6::PluginRuntimeService_Stub stub(&channel);
+            v6::ProbeRequest request;
+            v6::ProbeResponse response;
+            request.set_protocol_version(6);
             stub.Probe(&controller, &request, &response, nullptr);
             EXPECT_FALSE(controller.Failed());
             EXPECT_TRUE(response.stopping());

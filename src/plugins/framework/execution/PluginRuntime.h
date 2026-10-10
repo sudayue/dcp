@@ -14,6 +14,7 @@
 #include "contracts/ChildInvocation.h"
 #include "data/DataReadLease.h"
 #include "data/ProducerDataStore.h"
+#include "plugins/framework/PluginDefinition.h"
 
 namespace dcp::plugin {
 /** @brief 返回拥有型读取租约；捕获通信所有者，不借用装配对象。 */
@@ -21,10 +22,10 @@ using PluginDataReader = data::DataReadPort;
 
 struct PluginRuntimeOptions
 {
-    PluginDescriptor descriptor;
+    PluginDefinition descriptor;
     std::string instanceId;
     std::string instanceName;
-    PluginInstancePolicy policy;
+    PluginCapabilities policy;
     execution_contract::TaskExecutionAuthorizer authorize;
     std::shared_ptr<ExecutionTracker> executions;
     std::shared_ptr<RuntimeAdmission> admission;
@@ -54,8 +55,8 @@ public:
     );
     /** @brief 独立 Compute 消费者入口，创建并共享本实例准入与计算账本。 */
     PluginRuntime(
-        std::unique_ptr<PluginExecutor> executor, ComputeRuntimeOptions options, PluginDescriptor descriptor,
-        std::string instanceName
+        std::unique_ptr<PluginExecutor> executor, ComputeRuntimeOptions options, PluginDefinition descriptor,
+        std::string instanceName, execution_contract::TaskExecutionAuthorizer authorize
     );
     ~PluginRuntime();
     PluginRuntime(const PluginRuntime&) = delete;
@@ -65,14 +66,14 @@ public:
      * 完成回调不能调用等待自身排空的 Stop/WaitStopped 或销毁运行时。
      */
     void Execute(
-        std::string expectedInstanceId, execution_contract::ExecutionInvocation invocation,
-        data::DataTimePoint deadline, execution_contract::ExecutionDone done
+        std::string expectedInstanceId, execution_contract::BoundExecution invocation, data::DataTimePoint deadline,
+        execution_contract::ExecutionDone done
     );
     /** @brief RPC 原消息的独立预留，调用方持有到真实回复尾部。 */
     std::shared_ptr<RuntimeAdmissionLease> AcquireWireInput(std::size_t bytes);
     bool Cancel(const std::string& taskId, execution_contract::ExecutionCode reason);
     std::optional<execution_contract::ExecutionState> Find(const std::string& taskId) const;
-    const PluginAdvertisement& Advertisement() const noexcept;
+    const PluginHostAdvertisement& Advertisement() const noexcept;
     const std::string& InstanceId() const noexcept;
     const std::string& InstanceName() const noexcept;
     PluginRuntimeSnapshot Snapshot() const;
@@ -86,7 +87,7 @@ private:
     std::unique_ptr<ComputeRuntime> m_compute;
     std::unique_ptr<WorkflowRuntime> m_workflow;
     PluginRuntimeOptions m_options;
-    PluginAdvertisement m_advertisement;
+    PluginHostAdvertisement m_advertisement;
     RuntimeDrain m_drain;
 };
 }  // namespace dcp::plugin

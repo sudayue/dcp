@@ -9,7 +9,7 @@
 #include <brpc/closure_guard.h>
 
 #include "infra/identity/Uuid.h"
-#include "transport/ExecutionV5Codec.h"
+#include "transport/ExecutionV6Codec.h"
 
 namespace dcp::task_rpc {
 using execution_contract::ExecutionCode;
@@ -19,7 +19,7 @@ namespace {
 struct Reply
 {
     google::protobuf::RpcController* controller;
-    task::v5::InvokeChildResponse* response;
+    task::v6::InvokeChildResponse* response;
     google::protobuf::Closure* done = nullptr;
     std::string requestId;
     PluginSelection selection;
@@ -27,7 +27,7 @@ struct Reply
     bool completed = false;
     ~Reply() { brpc::ClosureGuard guard(done); }
 
-    void Complete(execution_contract::ChildOutcome result)
+    void Complete(execution_contract::ExecutionOutcome result)
     {
         google::protobuf::Closure* completion;
         {
@@ -41,18 +41,17 @@ struct Reply
         brpc::ClosureGuard guard(completion);
         try {
             PayloadSchema output;
-            if (result.outcome.IsSucceeded()) {
-                const auto* operation = FindPluginOperation(result.descriptor, selection.operation);
-                if (!operation || !MatchesPlugin(result.descriptor, selection)) {
-                    throw std::invalid_argument("子调用回复缺少固定的输出合同");
+            std::string instanceId;
+            if (const auto* success = std::get_if<execution_contract::ExecutionSuccess>(&result.value)) {
+                if (!IsValidUuid(success->receipt.pluginInstanceId)) {
+                    throw std::invalid_argument("正式子调用回复缺少实际回执");
                 }
-                output = operation->output;
-                protocol::v5::WriteDescriptor(result.descriptor, response->mutable_selected_plugin());
-                response->set_selected_plugin_instance_id(result.pluginInstanceId);
+                output = success->result.Schema();
+                instanceId = success->receipt.pluginInstanceId;
+                protocol::v6::WritePayloadSchema(output, response->mutable_selected_output_schema());
             }
-            protocol::v5::WriteOutcome(
-                requestId, selection, output, result.pluginInstanceId, std::move(result.outcome),
-                response->mutable_execution()
+            protocol::v6::WriteOutcome(
+                requestId, selection, output, instanceId, std::move(result), response->mutable_execution()
             );
         } catch (...) {
             if (controller) {
@@ -74,14 +73,14 @@ TaskInvocationRpcSupport::TaskInvocationRpcSupport(std::string instanceId, std::
 }
 
 void TaskInvocationRpcSupport::InvokeChild(
-    google::protobuf::RpcController* controller, const task::v5::InvokeChildRequest* request,
-    task::v5::InvokeChildResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const task::v6::InvokeChildRequest* request,
+    task::v6::InvokeChildResponse* response, google::protobuf::Closure* done
 ) const
 {
     brpc::ClosureGuard guard(done);
     const auto arrival = std::chrono::steady_clock::now();
     const auto reject = [&](ExecutionOutcome failure) {
-        protocol::v5::WriteOutcome(
+        protocol::v6::WriteOutcome(
             request ? request->request_id() : "", {}, {}, {}, std::move(failure), response->mutable_execution()
         );
     };
@@ -89,9 +88,8 @@ void TaskInvocationRpcSupport::InvokeChild(
     bool ownsCompletion = false;
     try {
         std::string error;
-        auto invocation = request ? protocol::v5::ReadChildInvocation(*request, m_maxInputBytes, error) : std::nullopt;
-        if (!invocation || !invocation->callerTaskId || invocation->request.taskId ||
-            !invocation->expectedPluginInstanceId.empty()) {
+        auto invocation = request ? protocol::v6::ReadChildInvocation(*request, m_maxInputBytes, error) : std::nullopt;
+        if (!invocation || invocation->callerTaskId.empty()) {
             reject(ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "子调用封装或父作用域无效：" + error));
             return;
         }
@@ -113,7 +111,7 @@ void TaskInvocationRpcSupport::InvokeChild(
         reply->selection = execution_contract::MakePluginSelection(*invocation);
         reply->done = guard.release();
         ownsCompletion = true;
-        m_ports.invokeChild(std::move(*invocation), deadline, [reply](execution_contract::ChildOutcome result) {
+        m_ports.invokeChild(std::move(*invocation), deadline, [reply](execution_contract::ExecutionOutcome result) {
             reply->Complete(std::move(result));
         });
     } catch (...) {
@@ -127,37 +125,31 @@ void TaskInvocationRpcSupport::InvokeChild(
 }
 
 void TaskInvocationRpcSupport::AuthorizeExecution(
-    google::protobuf::RpcController* controller, const task::v5::AuthorizeExecutionRequest* request,
-    task::v5::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const task::v6::AuthorizeExecutionRequest* request,
+    task::v6::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
 ) const
 {
     brpc::ClosureGuard guard(done);
     response->Clear();
-    response->set_protocol_version(protocol::v5::kExecutionProtocolVersion);
+    response->set_protocol_version(protocol::v6::kExecutionProtocolVersion);
     try {
         std::string error;
-        auto metadata =
-            request ? protocol::v5::ReadInvocation(request->metadata(), m_maxInputBytes, error) : std::nullopt;
+        auto metadata = request ? protocol::v6::ReadAuthorization(*request, m_maxInputBytes, error) : std::nullopt;
         std::optional<ExecutionOutcome> failure;
-        if (!metadata || !metadata->request.taskId || metadata->callerTaskId || !metadata->request.input.IsInline() ||
-            metadata->request.input.ByteSize() != 0 || request->input_bytes() > m_maxInputBytes) {
+        if (!metadata) {
             failure = ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行确认元数据非法：" + error);
-        } else if (request->metadata().expected_instance_id() != m_instanceId) {
+        } else if (request->expected_instance_id() != m_instanceId) {
             failure = ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "执行确认目的进程已更换");
         } else {
-            metadata->requesterInstanceId = request->requester_instance_id();
-            if (!IsValidUuid(metadata->requesterInstanceId)) {
-                throw std::invalid_argument("执行确认请求方 UUID 非法");
-            }
-            failure = m_ports.authorizeExecution(*metadata, static_cast<std::size_t>(request->input_bytes()));
+            failure = m_ports.authorizeExecution(*metadata);
         }
         response->set_authorized(!failure);
         if (!failure && metadata) {
             response->set_remaining_timeout_ms(metadata->remainingTimeoutMs);
         }
         if (failure) {
-            execution::v5::ExecuteResponse failed;
-            protocol::v5::WriteOutcome({}, {}, {}, {}, std::move(*failure), &failed);
+            execution::v6::ExecuteResponse failed;
+            protocol::v6::WriteOutcome({}, {}, {}, {}, std::move(*failure), &failed);
             *response->mutable_error() = failed.error();
         }
     } catch (...) {

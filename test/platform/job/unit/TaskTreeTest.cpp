@@ -10,7 +10,7 @@
 namespace dcp::platform {
 namespace {
 using namespace std::chrono_literals;
-execution_contract::ExecutionTarget Release(std::string pluginId = "test.workflow")
+dcp::PluginRelease Release(std::string pluginId = "test.workflow")
 {
     return {std::move(pluginId), "4.0.0", std::string(64, 'a')};
 }

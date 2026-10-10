@@ -9,8 +9,8 @@
 
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
-#include "plugin_runtime_v5.pb.h"
-#include "transport/ExecutionV5Codec.h"
+#include "plugin_runtime_v6.pb.h"
+#include "transport/ExecutionV6Codec.h"
 
 int main(int argc, char** argv)
 {
@@ -27,15 +27,15 @@ int main(int argc, char** argv)
         if (channel.Init(argv[1], &options) != 0) {
             throw std::runtime_error("插件探测 Channel 初始化失败");
         }
-        dcp::plugin::v5::PluginRuntimeService_Stub stub(&channel);
-        dcp::plugin::v5::ProbeRequest request;
-        dcp::plugin::v5::ProbeResponse response;
+        dcp::plugin::v6::PluginRuntimeService_Stub stub(&channel);
+        dcp::plugin::v6::ProbeRequest request;
+        dcp::plugin::v6::ProbeResponse response;
         brpc::Controller controller;
-        request.set_protocol_version(dcp::protocol::v5::kExecutionProtocolVersion);
+        request.set_protocol_version(dcp::protocol::v6::kExecutionProtocolVersion);
         stub.Probe(&controller, &request, &response, nullptr);
         std::string error;
-        const auto advertisement = dcp::protocol::v5::ReadAdvertisement(response.plugin(), error);
-        if (controller.Failed() || response.protocol_version() != dcp::protocol::v5::kExecutionProtocolVersion ||
+        const auto advertisement = dcp::protocol::v6::ReadAdvertisement(response.plugin(), error);
+        if (controller.Failed() || response.protocol_version() != dcp::protocol::v6::kExecutionProtocolVersion ||
             !advertisement || !dcp::IsValidUuid(response.instance_id())) {
             throw std::runtime_error("插件探测失败：" + controller.ErrorText() + error);
         }
@@ -66,11 +66,11 @@ int main(int argc, char** argv)
                  {"max_result_bytes", capability.maxResultBytes}}
             );
         }
-        std::cout << nlohmann::json{{"plugin_id", descriptor.pluginId},
-                                    {"version", descriptor.version},
-                                    {"package_digest", descriptor.packageDigest},
+        std::cout << nlohmann::json{{"plugin_id", descriptor.release.pluginId},
+                                    {"version", descriptor.release.version},
+                                    {"package_digest", descriptor.release.packageDigest},
                                     {"source",
-                                     descriptor.source == dcp::PluginSource::kBuiltin ? "builtin" : "external"},
+                                     descriptor.metadata.source == dcp::PluginSource::kBuiltin ? "builtin" : "external"},
                                     {"max_live_sessions", advertisement->maxLiveSessions},
                                     {"operations", std::move(operations)},
                                     {"enabled_operations", std::move(enabled)},

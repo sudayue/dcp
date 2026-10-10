@@ -52,6 +52,8 @@ struct WorkflowRuntimeSnapshot
 class WorkflowRuntime final
 {
 public:
+    using Outcome = ExecutorOutcome;
+
     /** @brief app 在注册前注入调用端口；activity 与同步 Compute Runtime 共享。 */
     WorkflowRuntime(
         std::unique_ptr<PluginWorkflowExecutor> executor, WorkflowInvokePort invoke,
@@ -62,10 +64,7 @@ public:
     WorkflowRuntime& operator=(const WorkflowRuntime&) = delete;
 
     /** @brief 接纳后在 bthread 执行；回调在锁外，实际退出与回调尾部排空后释放会话。 */
-    void CalculateAsync(
-        execution_contract::ExecutionRequest request, PluginExecutionBudget budget,
-        execution_contract::ExecutionDone done
-    );
+    void CalculateAsync(execution_contract::ExecutionRequest request, PluginExecutionBudget budget, ExecutorDone done);
     void RequestStop();
     /** @brief 只在 RequestStop 后等待本运行时会话与非空输入预留排空；超时返回 false。
      * 零字节调用捕获及完整 RPC 尾部由调用端口的拥有者独立排空，不能由字节数推断其已退出。
