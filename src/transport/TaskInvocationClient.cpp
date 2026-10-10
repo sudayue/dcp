@@ -2,6 +2,7 @@
 #include "TaskInvocationClient.h"
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <map>
 #include <mutex>
@@ -12,11 +13,11 @@
 #include <brpc/controller.h>
 #include <google/protobuf/descriptor.h>
 
-#include "ExecutionV6Codec.h"
+#include "ExecutionV7Codec.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "infra/net/Endpoint.h"
-#include "task_v6.pb.h"
+#include "task_v7.pb.h"
 
 namespace dcp {
 using dcp::execution_contract::ExecutionSuccess;
@@ -34,20 +35,20 @@ void ValidateTaskRpcBinding(const TaskRpcBinding& binding)
         return method && method->name() == name && method->input_type() == input && method->output_type() == output;
     };
     if (!check(
-            binding.invokeChild, "InvokeChild", task::v6::InvokeChildRequest::descriptor(),
-            task::v6::InvokeChildResponse::descriptor()
+            binding.invokeChild, "InvokeChild", task::v7::InvokeChildRequest::descriptor(),
+            task::v7::InvokeChildResponse::descriptor()
         ) ||
         !check(
-            binding.authorizeExecution, "AuthorizeExecution", task::v6::AuthorizeExecutionRequest::descriptor(),
-            task::v6::AuthorizeExecutionResponse::descriptor()
+            binding.authorizeExecution, "AuthorizeExecution", task::v7::AuthorizeExecutionRequest::descriptor(),
+            task::v7::AuthorizeExecutionResponse::descriptor()
         ) ||
         !check(
-            binding.reportExecutionState, "ReportExecutionState", execution::v6::ExecutionStateReport::descriptor(),
-            execution::v6::ExecutionControlResponse::descriptor()
+            binding.reportExecutionState, "ReportExecutionState", execution::v7::ExecutionStateReport::descriptor(),
+            execution::v7::ExecutionControlResponse::descriptor()
         ) ||
         !check(
-            binding.cancelChild, "CancelChild", task::v6::CancelChildRequest::descriptor(),
-            execution::v6::ExecutionControlResponse::descriptor()
+            binding.cancelChild, "CancelChild", task::v7::CancelChildRequest::descriptor(),
+            execution::v7::ExecutionControlResponse::descriptor()
         )) {
         throw std::invalid_argument("任务 RPC 绑定缺少方法、实例规则或消息合同不匹配");
     }
@@ -105,8 +106,8 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
     {
         // Permit 最后析构：请求、控制器、回调和响应释放后才证明传输尾部排空。
         Permit permit;
-        task::v6::InvokeChildRequest request;
-        task::v6::InvokeChildResponse response;
+        task::v7::InvokeChildRequest request;
+        task::v7::InvokeChildResponse response;
         brpc::Controller controller;
         brpc::CallId callId{};
         PluginSelection selection;
@@ -127,7 +128,7 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
                 }
                 PayloadSchema output;
                 if (response.execution().has_result()) {
-                    auto selected = protocol::v6::ReadPayloadSchema(response.selected_output_schema());
+                    auto selected = protocol::v7::ReadPayloadSchema(response.selected_output_schema());
                     if (!selected) {
                         Deliver(
                             std::move(done),
@@ -139,7 +140,7 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
                     }
                     output = std::move(*selected);
                 }
-                auto outcome = protocol::v6::ReadOutcome(
+                auto outcome = protocol::v7::ReadOutcome(
                     std::move(*response.mutable_execution()), request.request_id(), selection, output, maxResultBytes
                 );
                 Deliver(std::move(done), std::move(outcome));
@@ -157,8 +158,8 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
     struct Authorization
     {
         Permit permit;
-        task::v6::AuthorizeExecutionRequest request;
-        task::v6::AuthorizeExecutionResponse response;
+        task::v7::AuthorizeExecutionRequest request;
+        task::v7::AuthorizeExecutionResponse response;
         brpc::Controller controller;
     };
 
@@ -168,7 +169,7 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
         // 同步控制 RPC 也拥有完整请求与尾部；Permit 最后归还。
         Permit permit;
         Request request;
-        execution::v6::ExecutionControlResponse response;
+        execution::v7::ExecutionControlResponse response;
         brpc::Controller controller;
     };
 
@@ -207,11 +208,11 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
 
     bool Report(const execution_contract::ExecutionState& state, const std::string& expectedInstanceId)
     {
-        ControlCall<execution::v6::ExecutionStateReport> call;
+        ControlCall<execution::v7::ExecutionStateReport> call;
         call.permit.state = shared_from_this();
-        protocol::v6::WriteExecutionState(state, call.request.mutable_state());
+        protocol::v7::WriteExecutionState(state, call.request.mutable_state());
         call.request.set_reporter_instance_id(callerInstanceId);
-        call.request.set_protocol_version(protocol::v6::kExecutionProtocolVersion);
+        call.request.set_protocol_version(protocol::v7::kExecutionProtocolVersion);
         call.request.set_expected_instance_id(expectedInstanceId);
         // 沿用退出控制的短期限，不能继承业务执行的长超时。
         call.controller.set_timeout_ms(std::min(timeoutMs, kControlTimeoutMs));
@@ -220,7 +221,7 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
         }
         channel.CallMethod(binding.reportExecutionState, &call.controller, &call.request, &call.response, nullptr);
         return !call.controller.Failed() &&
-               call.response.protocol_version() == protocol::v6::kExecutionProtocolVersion && call.response.accepted();
+               call.response.protocol_version() == protocol::v7::kExecutionProtocolVersion && call.response.accepted();
     }
 
     bool CancelChild(
@@ -228,21 +229,21 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
         const std::string& callerPluginInstanceId
     )
     {
-        ControlCall<task::v6::CancelChildRequest> call;
+        ControlCall<task::v7::CancelChildRequest> call;
         call.permit.state = shared_from_this();
         call.request.set_caller_task_id(caller);
         call.request.set_requester_instance_id(callerInstanceId);
         call.request.set_caller_plugin_instance_id(callerPluginInstanceId);
         call.request.set_child_request_id(requestId);
         call.request.set_expected_instance_id(expectedInstanceId);
-        call.request.set_protocol_version(protocol::v6::kExecutionProtocolVersion);
+        call.request.set_protocol_version(protocol::v7::kExecutionProtocolVersion);
         call.controller.set_timeout_ms(std::min(timeoutMs, kControlTimeoutMs));
         if (!Track(call.permit, call.controller.call_id(), CallKind::kControl)) {
             return false;
         }
         channel.CallMethod(binding.cancelChild, &call.controller, &call.request, &call.response, nullptr);
         return !call.controller.Failed() &&
-               call.response.protocol_version() == protocol::v6::kExecutionProtocolVersion && call.response.accepted();
+               call.response.protocol_version() == protocol::v7::kExecutionProtocolVersion && call.response.accepted();
     }
 
     void Close(AdmissionPhase requestedPhase)
@@ -338,7 +339,7 @@ std::function<void()> TaskInvocationClient::InvokeAsync(
         call->selection = execution_contract::MakePluginSelection(invocation);
         call->maxResultBytes = invocation.maxResultBytes;
         invocation.remainingTimeoutMs = static_cast<std::uint64_t>(timeout);
-        protocol::v6::WriteChildInvocation(std::move(invocation), expected, &call->request);
+        protocol::v7::WriteChildInvocation(std::move(invocation), expected, &call->request);
         call->controller.set_timeout_ms(static_cast<int>(timeout));
         call->controller.set_max_retry(0);
         call->callId = call->controller.call_id();
@@ -409,7 +410,7 @@ std::optional<ExecutionOutcome> TaskInvocationClient::AuthorizeExecution(
     const auto call = std::make_shared<State::Authorization>();
     call->permit.state = m_state;
     invocation.requesterInstanceId = m_state->callerInstanceId;
-    protocol::v6::WriteAuthorization(invocation, expectedInstanceId, &call->request);
+    protocol::v7::WriteAuthorization(invocation, expectedInstanceId, &call->request);
     call->controller.set_timeout_ms(
         static_cast<int>(std::min(invocation.remainingTimeoutMs, static_cast<std::uint64_t>(m_state->timeoutMs)))
     );
@@ -425,7 +426,7 @@ std::optional<ExecutionOutcome> TaskInvocationClient::AuthorizeExecution(
             ExecutionCode::kTransportFailure, "执行确认 RPC 失败：" + call->controller.ErrorText()
         );
     }
-    if (call->response.protocol_version() != protocol::v6::kExecutionProtocolVersion ||
+    if (call->response.protocol_version() != protocol::v7::kExecutionProtocolVersion ||
         call->response.authorized() == call->response.has_error()) {
         return ExecutionOutcome::Failed(ExecutionCode::kInternal, "执行确认响应协议或互斥结果非法");
     }
@@ -440,11 +441,11 @@ std::optional<ExecutionOutcome> TaskInvocationClient::AuthorizeExecution(
         invocation.remainingTimeoutMs = allowed - static_cast<std::uint64_t>(elapsed);
         return std::nullopt;
     }
-    execution::v6::ExecuteResponse failed;
-    failed.set_protocol_version(protocol::v6::kExecutionProtocolVersion);
+    execution::v7::ExecuteResponse failed;
+    failed.set_protocol_version(protocol::v7::kExecutionProtocolVersion);
     failed.set_request_id(invocation.requestId);
     *failed.mutable_error() = call->response.error();
-    return protocol::v6::ReadOutcome(
+    return protocol::v7::ReadOutcome(
         std::move(failed), invocation.requestId, invocation.selection, {}, invocation.maxResultBytes
     );
 }

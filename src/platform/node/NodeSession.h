@@ -8,7 +8,7 @@
 #include <string>
 
 #include "NodeTypes.h"
-#include "platform/node/PluginPublication.h"
+#include "contracts/PluginContract.h"
 
 namespace dcp {
 

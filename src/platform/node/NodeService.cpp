@@ -1,6 +1,7 @@
 
 #include "NodeService.h"
 
+#include <chrono>
 #include <condition_variable>
 #include <exception>
 #include <mutex>
@@ -8,8 +9,8 @@
 #include <utility>
 
 #include "NodeDirectoryOwner.h"
+#include "contracts/PluginContract.h"
 #include "infra/log/Log.h"
-#include "platform/node/PluginPublication.h"
 
 namespace dcp {
 NodeService::NodeService(NodeServiceOptions options)
@@ -176,13 +177,13 @@ std::optional<std::string> NodeService::ResolveDataProducer(
     return m_owner->directory.ResolveDataProducer(nodeInstanceId, producerInstanceId, m_options.clockNow());
 }
 
-std::vector<PluginPublication> NodeService::ListPluginPublications() const
+std::vector<PluginDefinition> NodeService::ListPluginPublications() const
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
     return m_owner->directory.ListPluginPublications(m_options.clockNow());
 }
 
-std::vector<PluginPublication> NodeService::ListPublicPluginPublications() const
+std::vector<PluginDefinition> NodeService::ListPublicPluginPublications() const
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
     return m_owner->directory.ListPublicPluginPublications(m_options.clockNow());

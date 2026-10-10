@@ -1,5 +1,5 @@
 /** @file PluginRegistrationClient.h
- * @brief v6 插件注册和续租的窄客户端。
+ * @brief v7 插件注册和续租的窄客户端。
  */
 #ifndef DCP_PLUGINS_FRAMEWORK_REGISTRATION_PLUGIN_REGISTRATION_CLIENT_H
 #define DCP_PLUGINS_FRAMEWORK_REGISTRATION_PLUGIN_REGISTRATION_CLIENT_H
@@ -8,7 +8,6 @@
 
 #include "RegistrationSession.h"
 #include "contracts/PluginContract.h"
-#include "plugins/framework/PluginDefinition.h"
 
 namespace dcp {
 
@@ -25,7 +24,7 @@ public:
     explicit PluginRegistrationClient(PluginRegistrationClientOptions options);
 
     RegistrationAttempt RegisterPlugin(
-        const plugin::PluginDefinition& plugin, const std::string& endpoint, const std::string& instanceId,
+        const PluginDefinition& plugin, const std::string& endpoint, const std::string& instanceId,
         const std::string& instanceName, const PluginCapabilities& policy
     ) const;
     RegistrationAttempt PluginHeartbeat(const std::string& endpoint, const std::string& instanceId) const;

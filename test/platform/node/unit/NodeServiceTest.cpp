@@ -41,7 +41,7 @@ NodePluginReport MakeReport(
     report.reportSequence = ++sequence;
     report.session = {endpoint, instanceId};
     auto descriptor = test::TestDescriptor("test.model." + std::to_string(pluginId));
-    descriptor.metadata.displayName = name;
+    descriptor.displayName = name;
     report.instances.push_back(test::AdvertisePlugin(std::move(descriptor), instanceId));
     return report;
 }

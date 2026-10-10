@@ -6,12 +6,12 @@
 #include <optional>
 #include <string>
 
-#include "contracts/ChildInvocation.h"
-#include "task_v6.pb.h"
+#include "contracts/ExecutionContract.h"
+#include "task_v7.pb.h"
 
 namespace dcp::task_rpc {
 
-/** @brief 绑定本进程身份、输入限额和业务端口，共用子调用与执行授权的 v6 协议边界。 */
+/** @brief 绑定本进程身份、输入限额和业务端口，共用子调用与执行授权的 v7 协议边界。 */
 class TaskInvocationRpcSupport final
 {
 public:
@@ -45,16 +45,16 @@ public:
      * 异步回复独立保留请求关联和完成权，不借用本适配对象；编码异常通过 controller 报告。
      */
     void InvokeChild(
-        google::protobuf::RpcController* controller, const task::v6::InvokeChildRequest* request,
-        task::v6::InvokeChildResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v7::InvokeChildRequest* request,
+        task::v7::InvokeChildResponse* response, google::protobuf::Closure* done
     ) const;
 
     /** @brief 同步复核执行授权元数据，回复授权结果及业务端口缩短的期限；返回前运行 done。
      * request/response/controller 仅在本方法及 done 中借用；协议或业务异常通过 controller 报告。
      */
     void AuthorizeExecution(
-        google::protobuf::RpcController* controller, const task::v6::AuthorizeExecutionRequest* request,
-        task::v6::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v7::AuthorizeExecutionRequest* request,
+        task::v7::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
     ) const;
 
 private:

@@ -124,7 +124,7 @@ class ModelCliTest(unittest.TestCase):
         self.database.unlink()
         with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.executescript((ROOT / "resources/db/plugin_schema.sql").read_text())
-            connection.execute("INSERT INTO plugin VALUES('test.model','测试','external','model',1)")
+            connection.execute("INSERT INTO plugin VALUES('test.model','测试','model',1)")
             connection.execute("INSERT INTO plugin_release VALUES('test.model','release.2',NULL,?, '1.5',1)",
                                (self.metadata["name"],))
         result = self.verify()

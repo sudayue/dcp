@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <exception>
 #include <iterator>
@@ -17,6 +18,7 @@
 #include <nlohmann/json.hpp>
 
 #include "HttpServer.h"
+#include "contracts/ValueFormat.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "job/JobService.h"
@@ -240,9 +242,9 @@ std::optional<ExecutionCall> ParseSubmission(
                                 std::all_of(requestId.begin(), requestId.end(), [](unsigned char character) {
                                     return character >= 33 && character <= 126;
                                 });
-    if (!IsValidPluginId(pluginId) || !IsValidPluginVersion(invocation.target.version) ||
-        !IsValidPackageDigest(invocation.target.packageDigest) || !IsValidPluginId(invocation.request.operation) ||
-        !IsValidPluginId(inputSchema.id) || !validRequestId) {
+    if (!IsValidIdentifier(pluginId) || !IsValidPluginVersion(invocation.target.version) ||
+        !IsCanonicalSha256(invocation.target.packageDigest) || !IsValidIdentifier(invocation.request.operation) ||
+        !IsValidIdentifier(inputSchema.id) || !validRequestId) {
         error = "提交的插件标识、精确发布或业务关联字段无效";
         return std::nullopt;
     }
@@ -400,7 +402,7 @@ GatewayHttpResponse HttpGateway::Handle(const GatewayHttpRequest& request)
                 pluginId.resize(pluginId.size() - kSubmitSuffix.size());
                 return request.method == "POST" ? SubmitJob(request, pluginId) : MethodNotAllowed("POST");
             }
-            if (IsValidPluginId(pluginId)) {
+            if (IsValidIdentifier(pluginId)) {
                 return request.method == "GET" || request.method == "HEAD" ? ListPlugins(pluginId)
                                                                            : MethodNotAllowed("GET, HEAD");
             }
@@ -550,7 +552,7 @@ GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)
             descriptor.release.pluginId,
             Json{
                 {"plugin_id", descriptor.release.pluginId},
-                {"display_name", descriptor.metadata.displayName},
+                {"display_name", descriptor.displayName},
                 {"releases", Json::array()}
             }
         );
@@ -572,8 +574,6 @@ GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)
             releases.push_back(
                 {{"version", descriptor.release.version},
                  {"package_digest", descriptor.release.packageDigest},
-                 {"source", PluginSourceName(descriptor.metadata.source)},
-                 {"adapter", descriptor.metadata.adapter},
                  {"operations", std::move(operations)},
                  {"capacity_profiles", Json::array()}}
             );

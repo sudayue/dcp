@@ -6,7 +6,7 @@
 #include <optional>
 #include <string>
 
-#include "contracts/ExecutionState.h"
+#include "contracts/ExecutionContract.h"
 
 namespace dcp {
 enum class ExecutionControlDestination

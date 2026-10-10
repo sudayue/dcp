@@ -1,4 +1,4 @@
--- DCP 静态插件登记 Schema v6；运行目录和执行状态不存放在此库。
+-- DCP 静态插件登记 Schema v7；运行目录和执行状态不存放在此库。
 -- 未知包内容的旧登记保留 NULL 摘要，必须经显式登记绑定后才允许启动。
 PRAGMA foreign_keys = ON;
 BEGIN IMMEDIATE;
@@ -12,12 +12,10 @@ CREATE TABLE plugin (
         CHECK (length(display_name) BETWEEN 1 AND 512 AND display_name = trim(display_name)
             AND instr(display_name, char(0)) = 0 AND instr(display_name, char(10)) = 0
             AND instr(display_name, char(13)) = 0),
-    source TEXT NOT NULL CHECK (source IN ('builtin', 'external')),
     adapter TEXT NOT NULL
-        CHECK ((source = 'builtin' AND adapter = '')
-            OR (source = 'external' AND length(adapter) BETWEEN 1 AND 128
-                AND substr(adapter, 1, 1) GLOB '[a-z]' AND adapter NOT GLOB '*[^a-z0-9._-]*'
-                AND instr(adapter, char(0)) = 0)),
+        CHECK (adapter = '' OR (length(adapter) BETWEEN 1 AND 128
+            AND substr(adapter, 1, 1) GLOB '[a-z]' AND adapter NOT GLOB '*[^a-z0-9._-]*'
+            AND instr(adapter, char(0)) = 0)),
     enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
 );
 
@@ -48,5 +46,5 @@ BEGIN
     SELECT RAISE(ABORT, '同一插件版本的包摘要不能覆盖');
 END;
 
-PRAGMA user_version = 6;
+PRAGMA user_version = 7;
 COMMIT;

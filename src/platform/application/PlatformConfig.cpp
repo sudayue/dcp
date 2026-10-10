@@ -5,6 +5,7 @@
 #include <unordered_set>
 
 #include "PlatformOptions.h"
+#include "contracts/ValueFormat.h"
 #include "execution/PluginClient.h"
 #include "infra/config/YamlReader.h"
 #include "infra/net/Endpoint.h"
@@ -35,8 +36,8 @@ void ValidatePlatformOptions(const PlatformOptions& options)
         std::unordered_set<std::string> dependencyRoots;
         for (const auto& policy : options.taskDependencies) {
             const auto validRelease = [](const dcp::PluginRelease& release) {
-                return IsValidPluginId(release.pluginId) && IsValidPluginVersion(release.version) &&
-                       IsValidPackageDigest(release.packageDigest);
+                return IsValidIdentifier(release.pluginId) && IsValidPluginVersion(release.version) &&
+                       IsCanonicalSha256(release.packageDigest);
             };
             const auto key = policy.root.pluginId + ":" + policy.root.version + ":" + policy.root.packageDigest;
             if (!validRelease(policy.root) || !dependencyRoots.insert(key).second || policy.dependencies.size() > 128) {

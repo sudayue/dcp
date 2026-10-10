@@ -6,7 +6,7 @@
 
 #include "TaskCoordinator.h"
 #include "infra/identity/Uuid.h"
-#include "transport/ExecutionV6Codec.h"
+#include "transport/ExecutionV7Codec.h"
 
 namespace dcp {
 namespace {
@@ -34,30 +34,30 @@ TaskControlRpc::TaskControlRpc(TaskCoordinator& tasks, std::string controlInstan
 }
 
 void TaskControlRpc::InvokeChild(
-    google::protobuf::RpcController* controller, const task::v6::InvokeChildRequest* request,
-    task::v6::InvokeChildResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const task::v7::InvokeChildRequest* request,
+    task::v7::InvokeChildResponse* response, google::protobuf::Closure* done
 )
 {
     m_invocationRpc.InvokeChild(controller, request, response, done);
 }
 
 void TaskControlRpc::AuthorizeExecution(
-    google::protobuf::RpcController* controller, const task::v6::AuthorizeExecutionRequest* request,
-    task::v6::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const task::v7::AuthorizeExecutionRequest* request,
+    task::v7::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
 )
 {
     m_invocationRpc.AuthorizeExecution(controller, request, response, done);
 }
 
 void TaskControlRpc::ReportExecutionState(
-    google::protobuf::RpcController*, const execution::v6::ExecutionStateReport* request,
-    execution::v6::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const execution::v7::ExecutionStateReport* request,
+    execution::v7::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(6);
-    const auto state = request ? protocol::v6::ReadExecutionState(request->state()) : std::nullopt;
-    if (!state || !IsValidUuid(request->reporter_instance_id()) || request->protocol_version() != 6 ||
+    response->set_protocol_version(7);
+    const auto state = request ? protocol::v7::ReadExecutionState(request->state()) : std::nullopt;
+    if (!state || !IsValidUuid(request->reporter_instance_id()) || request->protocol_version() != 7 ||
         request->expected_instance_id() != m_controlInstanceId) {
         return;
     }
@@ -65,16 +65,16 @@ void TaskControlRpc::ReportExecutionState(
 }
 
 void TaskControlRpc::CancelChild(
-    google::protobuf::RpcController*, const task::v6::CancelChildRequest* request,
-    execution::v6::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const task::v7::CancelChildRequest* request,
+    execution::v7::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(6);
+    response->set_protocol_version(7);
     const auto taskId = request && IsValidUuid(request->caller_task_id())
                             ? std::optional<std::string>(request->caller_task_id())
                             : std::nullopt;
-    if (!taskId || !IsValidUuid(request->requester_instance_id()) || request->protocol_version() != 6 ||
+    if (!taskId || !IsValidUuid(request->requester_instance_id()) || request->protocol_version() != 7 ||
         request->expected_instance_id() != m_controlInstanceId) {
         return;
     }

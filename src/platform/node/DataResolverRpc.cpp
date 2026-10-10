@@ -7,7 +7,7 @@
 
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
-#include "transport/ExecutionV6Codec.h"
+#include "transport/ExecutionV7Codec.h"
 
 namespace dcp::data {
 DataResolverRpc::DataResolverRpc(std::string instanceId, DataResolverPort resolve, std::string localEndpoint)
@@ -23,21 +23,21 @@ DataResolverRpc::DataResolverRpc(std::string instanceId, DataResolverPort resolv
     }
 }
 void DataResolverRpc::Resolve(
-    google::protobuf::RpcController*, const v6::DataResolveRequest* request, v6::DataResolveResponse* response,
+    google::protobuf::RpcController*, const v7::DataResolveRequest* request, v7::DataResolveResponse* response,
     google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(6);
+    response->set_protocol_version(7);
     try {
-        const auto reference = request ? protocol::v6::ReadDataReference(request->reference()) : std::nullopt;
-        if (!reference || request->protocol_version() != 6) {
-            response->mutable_error()->set_code(v6::DataError::INVALID_ARGUMENT);
+        const auto reference = request ? protocol::v7::ReadDataReference(request->reference()) : std::nullopt;
+        if (!reference || request->protocol_version() != 7) {
+            response->mutable_error()->set_code(v7::DataError::INVALID_ARGUMENT);
             response->mutable_error()->set_message("数据解析引用或协议版本非法");
             return;
         }
         if (request->expected_instance_id() != m_instanceId) {
-            response->mutable_error()->set_code(v6::DataError::INSTANCE_MISMATCH);
+            response->mutable_error()->set_code(v7::DataError::INSTANCE_MISMATCH);
             response->mutable_error()->set_message("数据解析目的实例已更换");
             return;
         }
@@ -49,7 +49,7 @@ void DataResolverRpc::Resolve(
             endpoint = m_resolve(*reference);
         }
         if (!endpoint) {
-            response->mutable_error()->set_code(v6::DataError::NOT_FOUND);
+            response->mutable_error()->set_code(v7::DataError::NOT_FOUND);
             response->mutable_error()->set_message("生产者没有当前已验证登记");
             return;
         }
@@ -57,10 +57,10 @@ void DataResolverRpc::Resolve(
         response->set_resolved(true);
         response->set_endpoint(*endpoint);
     } catch (const std::exception& error) {
-        response->mutable_error()->set_code(v6::DataError::TRANSPORT_FAILURE);
+        response->mutable_error()->set_code(v7::DataError::TRANSPORT_FAILURE);
         response->mutable_error()->set_message("数据解析失败：" + std::string(error.what()));
     } catch (...) {
-        response->mutable_error()->set_code(v6::DataError::TRANSPORT_FAILURE);
+        response->mutable_error()->set_code(v7::DataError::TRANSPORT_FAILURE);
         response->mutable_error()->set_message("数据解析发生未知异常");
     }
 }

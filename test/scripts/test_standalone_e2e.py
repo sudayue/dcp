@@ -209,7 +209,7 @@ logging:
                 if not row:
                     return False
                 release = row["releases"][0]
-                assert release["source"] == "external" and release["adapter"] == "model", release
+                assert "source" not in release and "adapter" not in release, release
                 assert release["package_digest"] == descriptor["package_digest"], release
             return True
 

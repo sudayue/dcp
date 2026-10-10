@@ -1,8 +1,6 @@
-/** @file ExecutionPayload.h
- * @brief 平台只传递 schema 与有长度的业务字节，不解释算法数据。
- */
-#ifndef DCP_CONTRACTS_EXECUTION_PAYLOAD_H
-#define DCP_CONTRACTS_EXECUTION_PAYLOAD_H
+/** @brief 共享数据格式、拥有载荷、引用及一次消费权；不管理存储或运行生命周期。 */
+#ifndef DCP_CONTRACTS_PAYLOAD_CONTRACT_H
+#define DCP_CONTRACTS_PAYLOAD_CONTRACT_H
 
 #include <cstddef>
 #include <cstdint>
@@ -12,9 +10,62 @@
 #include <utility>
 #include <variant>
 
-#include "DataConsumption.h"
-#include "PayloadSchema.h"
+namespace dcp::execution_contract {
+/** @brief 业务字节编码；引用描述与inline载荷使用同一编码合同。 */
+enum class PayloadEncoding
+{
+    kJson,
+    kProtobuf,
+};
+}  // namespace dcp::execution_contract
+namespace dcp {
+/** @brief 一个操作的输入或输出数据合同；候选结果允许 id 暂缺。 */
+struct PayloadSchema
+{
+    std::string id;
+    std::uint32_t version = 1;
+    execution_contract::PayloadEncoding encoding = execution_contract::PayloadEncoding::kJson;
+};
+bool operator==(const PayloadSchema& left, const PayloadSchema& right) noexcept;
+bool operator!=(const PayloadSchema& left, const PayloadSchema& right) noexcept;
+/** @brief 校验完整数据合同；候选结果暂缺 schema 时由执行器提交边界补齐后再校验。 */
+std::optional<std::string> ValidatePayloadSchema(const PayloadSchema& schema);
+}  // namespace dcp
+namespace dcp::data {
+inline constexpr std::size_t kInlineBytes = 64 * 1024;
 
+struct DataReference
+{
+    std::string nodeInstanceId;
+    std::string producerInstanceId;
+    std::string objectId;
+    PayloadSchema schema;
+    std::uint64_t length = 0;
+    std::string sha256;
+};
+bool operator==(const DataReference& left, const DataReference& right) noexcept;
+bool operator!=(const DataReference& left, const DataReference& right) noexcept;
+/** @brief 校验纯值身份与长度；无时钟、I/O或后台行为。 */
+std::optional<std::string> ValidateReference(const DataReference& reference);
+}  // namespace dcp::data
+namespace dcp::data {
+/** @brief 凭证只随明确的业务转交移动；不得写入日志、HTTP 或引用摘要。 */
+struct DataConsumption
+{
+    DataReference reference;
+    std::string token;
+
+    DataConsumption(DataReference reference, std::string token)
+        : reference(std::move(reference))
+        , token(std::move(token))
+    {
+    }
+    DataConsumption(DataConsumption&&) noexcept = default;
+    DataConsumption& operator=(DataConsumption&&) noexcept = default;
+    DataConsumption(const DataConsumption&) = delete;
+    DataConsumption& operator=(const DataConsumption&) = delete;
+};
+}  // namespace dcp::data
 namespace dcp::execution_contract {
 
 /** @brief 拥有业务字节及其唯一 schema；候选结果允许 schema 暂缺。 */
@@ -166,4 +217,4 @@ private:
 
 }  // namespace dcp::execution_contract
 
-#endif  // DCP_CONTRACTS_EXECUTION_PAYLOAD_H
+#endif  // DCP_CONTRACTS_PAYLOAD_CONTRACT_H

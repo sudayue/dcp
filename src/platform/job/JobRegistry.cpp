@@ -1,6 +1,7 @@
 
 #include "JobRegistry.h"
 
+#include <chrono>
 #include <mutex>
 #include <utility>
 

@@ -2,6 +2,7 @@
 #include "NodeDirectory.h"
 
 #include <algorithm>
+#include <chrono>
 #include <tuple>
 #include <utility>
 
@@ -133,7 +134,7 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(const NodePluginReport&
             ++current;
         }
     }
-    std::map<std::pair<std::string, std::string>, PluginPublication> definitions;
+    std::map<std::pair<std::string, std::string>, PluginDefinition> definitions;
     std::unordered_set<std::string> instanceIds;
     std::unordered_set<std::string> endpoints;
     std::vector<std::shared_ptr<NodePluginSlot>> prepared;
@@ -221,7 +222,7 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
                 continue;
             }
             eligible = true;
-            if (node->m_active >= node->m_capacity || plugin->m_active >= advertisement.maxLiveSessions) {
+            if (node->m_active >= node->m_capacity || plugin->m_active >= advertisement.capabilities.maxLiveSessions) {
                 continue;
             }
             if (!candidates.empty()) {
@@ -264,7 +265,7 @@ NodeAdmission NodeDirectory::CheckAdmission(
         for (const auto& plugin : worker->second.reportedInstances) {
             const auto& advertisement = plugin->m_instance.advertisement;
             auto matched = advertisement.definition.CheckCapabilities(
-                advertisement.enabledOperations, selection, inputBytes, maxResultBytes
+                advertisement.capabilities.enabledOperations, selection, inputBytes, maxResultBytes
             );
             if (const auto* operation = std::get_if<const PluginOperation*>(&matched)) {
                 return **operation;
@@ -304,21 +305,21 @@ std::optional<std::string> NodeDirectory::ResolveDataProducer(
     return std::nullopt;
 }
 
-std::vector<PluginPublication> NodeDirectory::ListPluginPublications(NodeServiceTimePoint now) const
+std::vector<PluginDefinition> NodeDirectory::ListPluginPublications(NodeServiceTimePoint now) const
 {
     return ListDescriptors(now, false);
 }
 
-std::vector<PluginPublication> NodeDirectory::ListPublicPluginPublications(NodeServiceTimePoint now) const
+std::vector<PluginDefinition> NodeDirectory::ListPublicPluginPublications(NodeServiceTimePoint now) const
 {
     return ListDescriptors(now, true);
 }
 
-std::vector<PluginPublication> NodeDirectory::ListDescriptors(NodeServiceTimePoint now, bool publicOnly) const
+std::vector<PluginDefinition> NodeDirectory::ListDescriptors(NodeServiceTimePoint now, bool publicOnly) const
 {
     using ProfileKey = std::tuple<
         std::string, std::string, std::string, std::size_t, std::size_t, std::size_t, std::size_t, std::size_t>;
-    std::map<ProfileKey, PluginPublication> profiles;
+    std::map<ProfileKey, PluginDefinition> profiles;
     for (const auto& [endpoint, state] : m_workers) {
         (void)endpoint;
         if (!state.hasPluginReport || IsExpired(state, now)) {
@@ -331,7 +332,7 @@ std::vector<PluginPublication> NodeDirectory::ListDescriptors(NodeServiceTimePoi
                            limits.maxRunning,           limits.maxQueued,           limits.maxQueuedBytes,
                            limits.maxInputBytes,        limits.maxResultBytes};
             auto published = descriptor;
-            const auto& enabled = plugin->m_instance.advertisement.enabledOperations;
+            const auto& enabled = plugin->m_instance.advertisement.capabilities.enabledOperations;
             if (publicOnly) {
                 published.operations.erase(
                     std::remove_if(
@@ -362,12 +363,12 @@ std::vector<PluginPublication> NodeDirectory::ListDescriptors(NodeServiceTimePoi
                     }
                 }
             }
-            if (!inserted && descriptor.metadata.displayName < found->second.metadata.displayName) {
-                found->second.metadata.displayName = descriptor.metadata.displayName;
+            if (!inserted && descriptor.displayName < found->second.displayName) {
+                found->second.displayName = descriptor.displayName;
             }
         }
     }
-    std::vector<PluginPublication> result;
+    std::vector<PluginDefinition> result;
     result.reserve(profiles.size());
     for (auto& [key, descriptor] : profiles) {
         (void)key;

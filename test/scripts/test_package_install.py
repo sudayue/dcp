@@ -56,7 +56,7 @@ class ComponentContractTest(unittest.TestCase):
         return root
 
     def registration(self, digest="a" * 64):
-        return {"plugin_id": "test.acoustic", "display_name": "声场测试", "source": "builtin", "adapter": "",
+        return {"plugin_id": "test.acoustic", "display_name": "声场测试", "adapter": "",
                 "version": "1.0", "package_digest": digest}
 
     def test_upgrade_retires_legacy_assets_and_preserves_user_state(self):
@@ -121,7 +121,7 @@ class ComponentContractTest(unittest.TestCase):
         database = self.prefix / "db/plugin.db"
         with closing(sqlite3.connect(database)) as connection, connection:
             connection.execute("UPDATE plugin SET enabled=0 WHERE plugin_id='test.acoustic'")
-            connection.execute("INSERT INTO plugin VALUES('test.other','其他','builtin','',1)")
+            connection.execute("INSERT INTO plugin VALUES('test.other','其他','',1)")
         with self.assertRaises(manager.RegistryError):
             manager.install(self.package(text="v2", registration=self.registration("b" * 64)), self.prefix)
         self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v1")

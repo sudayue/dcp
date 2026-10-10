@@ -1,5 +1,6 @@
 #include "DataProducerRpc.h"
 
+#include <chrono>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -9,7 +10,7 @@
 #include "DataOptions.h"
 #include "DataRpcCodec.h"
 #include "infra/identity/Uuid.h"
-#include "transport/ExecutionV6Codec.h"
+#include "transport/ExecutionV7Codec.h"
 
 namespace dcp::data {
 namespace {
@@ -29,22 +30,22 @@ DataProducerRpc::DataProducerRpc(ProducerDataStore& store, std::string producerI
         throw std::invalid_argument("数据生产者实例或传输上限非法");
     }
 }
-std::optional<DataReference> DataProducerRpc::Object(const v6::DataObjectRequest& request) const
+std::optional<DataReference> DataProducerRpc::Object(const v7::DataObjectRequest& request) const
 {
-    auto reference = protocol::v6::ReadDataReference(request.reference());
-    if (!reference || request.protocol_version() != 6 || request.expected_instance_id() != m_producerInstanceId ||
+    auto reference = protocol::v7::ReadDataReference(request.reference());
+    if (!reference || request.protocol_version() != 7 || request.expected_instance_id() != m_producerInstanceId ||
         reference->producerInstanceId != m_producerInstanceId) {
         return std::nullopt;
     }
     return reference;
 }
 void DataProducerRpc::Describe(
-    google::protobuf::RpcController*, const v6::DataObjectRequest* request, v6::DataDescribeResponse* response,
+    google::protobuf::RpcController*, const v7::DataObjectRequest* request, v7::DataDescribeResponse* response,
     google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(6);
+    response->set_protocol_version(7);
     const auto reference = request ? Object(*request) : std::nullopt;
     const auto described = reference ? m_store.Describe(*reference) : std::nullopt;
     if (!described) {
@@ -52,16 +53,16 @@ void DataProducerRpc::Describe(
         return;
     }
     response->set_ready(true);
-    protocol::v6::WriteDataReference(*described, response->mutable_reference());
+    protocol::v7::WriteDataReference(*described, response->mutable_reference());
 }
 void DataProducerRpc::Acquire(
-    google::protobuf::RpcController*, const v6::DataAcquireRequest* request, v6::DataAcquireResponse* response,
+    google::protobuf::RpcController*, const v7::DataAcquireRequest* request, v7::DataAcquireResponse* response,
     google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    const auto arrival = DataTimePoint::clock::now();
-    response->set_protocol_version(6);
+    const auto arrival = std::chrono::steady_clock::now();
+    response->set_protocol_version(7);
     try {
         const auto reference = request ? Object(request->object()) : std::nullopt;
         if (!reference || request->remaining_timeout_ms() == 0 ||
@@ -84,7 +85,7 @@ void DataProducerRpc::Acquire(
     }
 }
 void DataProducerRpc::Read(
-    google::protobuf::RpcController*, const v6::DataChunkRequest* request, v6::DataChunkResponse* response,
+    google::protobuf::RpcController*, const v7::DataChunkRequest* request, v7::DataChunkResponse* response,
     google::protobuf::Closure* done
 )
 {
@@ -104,7 +105,7 @@ void DataProducerRpc::Read(
     TransferPermit permit{*this};
     std::shared_ptr<DataObjectLease> lease;
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(6);
+    response->set_protocol_version(7);
     const auto reference = request ? Object(request->object()) : std::nullopt;
     if (!reference || !IsValidUuid(request->lease_id()) || request->length() == 0 || request->length() > kChunkBytes ||
         request->offset() > reference->length || request->length() > reference->length - request->offset()) {
@@ -148,12 +149,12 @@ void DataProducerRpc::Read(
     }
 }
 void DataProducerRpc::ReleaseLease(
-    google::protobuf::RpcController*, const v6::DataReleaseRequest* request, v6::DataReleaseResponse* response,
+    google::protobuf::RpcController*, const v7::DataReleaseRequest* request, v7::DataReleaseResponse* response,
     google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(6);
+    response->set_protocol_version(7);
     try {
         const auto reference = request ? Object(request->object()) : std::nullopt;
         if (!reference || !IsValidUuid(request->lease_id())) {
@@ -166,12 +167,12 @@ void DataProducerRpc::ReleaseLease(
     }
 }
 void DataProducerRpc::ConsumePublication(
-    google::protobuf::RpcController*, const v6::DataConsumeRequest* request, v6::DataConsumeResponse* response,
+    google::protobuf::RpcController*, const v7::DataConsumeRequest* request, v7::DataConsumeResponse* response,
     google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(6);
+    response->set_protocol_version(7);
     try {
         const auto reference = request ? Object(request->object()) : std::nullopt;
         if (!reference) {
@@ -184,9 +185,9 @@ void DataProducerRpc::ConsumePublication(
             return;
         }
         if (std::get<DataConsumeResult>(consumed) == DataConsumeResult::kConsumed) {
-            response->set_disposition(v6::DataConsumeResponse::CONSUMED);
+            response->set_disposition(v7::DataConsumeResponse::CONSUMED);
         } else {
-            response->set_disposition(v6::DataConsumeResponse::ALREADY_ABSENT);
+            response->set_disposition(v7::DataConsumeResponse::ALREADY_ABSENT);
         }
     } catch (...) {
         SetFailure(response, DataCode::kStorageFailure, "数据消费确认异常");

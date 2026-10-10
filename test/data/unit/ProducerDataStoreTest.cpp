@@ -92,20 +92,20 @@ TEST_F(ProducerDataStoreTest, StreamsChecksDigestAndKeepsExistingBorrowAfterSour
 {
     ProducerDataStore store(GenerateUuidV4(), Options());
     const std::string bytes(2 * kChunkBytes + 13, '\0');
-    auto published = store.Publish(Payload(bytes), GenerateUuidV4(), DataTimePoint::clock::now() + 2s);
+    auto published = store.Publish(Payload(bytes), GenerateUuidV4(), std::chrono::steady_clock::now() + 2s);
     ASSERT_TRUE(std::holds_alternative<DataReference>(published));
     const auto reference = std::get<DataReference>(published);
     EXPECT_EQ(reference.length, bytes.size());
     EXPECT_EQ(reference.sha256, DataDigest::Sha256(bytes));
     EXPECT_TRUE(store.Describe(reference));
-    const auto acquired = store.Acquire(reference, DataTimePoint::clock::now() + 1s);
+    const auto acquired = store.Acquire(reference, std::chrono::steady_clock::now() + 1s);
     ASSERT_TRUE(std::holds_alternative<std::string>(acquired));
     const auto id = std::get<std::string>(acquired);
     auto borrowed = store.Borrow(reference, id);
     ASSERT_TRUE(borrowed);
     EXPECT_TRUE(store.ReleaseSource(reference));
     EXPECT_FALSE(store.Describe(reference));
-    EXPECT_TRUE(std::holds_alternative<DataFailure>(store.Acquire(reference, DataTimePoint::clock::now() + 1s)));
+    EXPECT_TRUE(std::holds_alternative<DataFailure>(store.Acquire(reference, std::chrono::steady_clock::now() + 1s)));
     std::string actual(bytes.size(), 'x');
     std::size_t read = 0;
     std::string error;
@@ -122,7 +122,7 @@ TEST_F(ProducerDataStoreTest, PublicationDoesNotBorrowReadCapacityForDigest)
     auto options = Options();
     options.maxLeases = 1;
     ProducerDataStore store(GenerateUuidV4(), options);
-    const auto deadline = DataTimePoint::clock::now() + 2s;
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
     const auto published = store.Publish(Payload("first"), GenerateUuidV4(), deadline);
     ASSERT_TRUE(std::holds_alternative<DataReference>(published));
     const auto reference = std::get<DataReference>(published);
@@ -140,7 +140,7 @@ TEST_F(ProducerDataStoreTest, PublicationDoesNotBorrowReadCapacityForDigest)
 TEST_F(ProducerDataStoreTest, RejectsChangedLengthDigestSchemaAndProcess)
 {
     ProducerDataStore store(GenerateUuidV4(), Options());
-    const auto published = store.Publish(Payload("abc"), GenerateUuidV4(), DataTimePoint::clock::now() + 2s);
+    const auto published = store.Publish(Payload("abc"), GenerateUuidV4(), std::chrono::steady_clock::now() + 2s);
     ASSERT_TRUE(std::holds_alternative<DataReference>(published));
     const auto reference = std::get<DataReference>(published);
     auto altered = reference;
@@ -154,7 +154,7 @@ TEST_F(ProducerDataStoreTest, RejectsChangedLengthDigestSchemaAndProcess)
     EXPECT_FALSE(store.Describe(altered));
     altered = reference;
     altered.producerInstanceId = GenerateUuidV4();
-    EXPECT_TRUE(std::holds_alternative<DataFailure>(store.Acquire(altered, DataTimePoint::clock::now() + 1s)));
+    EXPECT_TRUE(std::holds_alternative<DataFailure>(store.Acquire(altered, std::chrono::steady_clock::now() + 1s)));
     altered = reference;
     altered.nodeInstanceId = GenerateUuidV4();
     EXPECT_FALSE(store.Describe(altered));
@@ -163,7 +163,7 @@ TEST_F(ProducerDataStoreTest, RejectsChangedLengthDigestSchemaAndProcess)
 TEST_F(ProducerDataStoreTest, CloseAndExpiryKeepPhysicalResourcesUntilBorrowEnds)
 {
     auto store = std::make_unique<ProducerDataStore>(GenerateUuidV4(), Options());
-    const auto deadline = DataTimePoint::clock::now() + 1s;
+    const auto deadline = std::chrono::steady_clock::now() + 1s;
     auto retained = std::make_shared<int>(7);
     const std::weak_ptr<int> lifetime = retained;
     const auto published = store->Publish(Payload("lease"), GenerateUuidV4(), deadline, retained);
@@ -194,7 +194,7 @@ TEST_F(ProducerDataStoreTest, AcquiredLeaseSurvivesPublicationExpiryAndScopeCanc
     ProducerDataStore store(GenerateUuidV4(), Options());
     const DataOrigin origin{GenerateUuidV4(), GenerateUuidV4()};
     const auto& taskId = origin.taskId;
-    const auto publicationExpiry = DataTimePoint::clock::now() + 200ms;
+    const auto publicationExpiry = std::chrono::steady_clock::now() + 200ms;
     auto published = store.Publish(Payload("queue"), GenerateUuidV4(), publicationExpiry, {}, origin);
     ASSERT_TRUE(std::holds_alternative<DataReference>(published));
     const auto reference = std::get<DataReference>(published);
@@ -252,7 +252,7 @@ TEST_F(ProducerDataStoreTest, ReferenceInputAndFailedPublicationLeaveNoRegistrat
     options.maxObjects = 1;
     options.maxLeases = 1;
     ProducerDataStore store(GenerateUuidV4(), options);
-    const auto now = DataTimePoint::clock::now();
+    const auto now = std::chrono::steady_clock::now();
     const DataOrigin origin{GenerateUuidV4(), GenerateUuidV4()};
     for (int attempt = 0; attempt < 8; ++attempt) {
         const auto failure = store.Publish(Payload("long"), GenerateUuidV4(), now + 1h, {}, origin);
@@ -284,16 +284,15 @@ TEST_F(ProducerDataStoreTest, ReferenceInputAndFailedPublicationLeaveNoRegistrat
 TEST_F(ProducerDataStoreTest, TaskIndexRetainsLeasesAfterSourceExpiryAndRootCancellationIsIsolated)
 {
     ProducerDataStore store(GenerateUuidV4(), Options());
-    const auto now = DataTimePoint::clock::now();
+    const auto now = std::chrono::steady_clock::now();
     const auto node = GenerateUuidV4();
     const DataOrigin first{GenerateUuidV4(), GenerateUuidV4()};
     const DataOrigin sibling{first.rootTaskId, GenerateUuidV4()};
     const DataOrigin foreign{GenerateUuidV4(), GenerateUuidV4()};
     auto lifetime = std::make_shared<int>(1);
     const std::weak_ptr<int> retained = lifetime;
-    auto publish = [&](const std::string& bytes, const DataOrigin& origin, DataTimePoint expiry) {
-        return store.Publish(Payload(bytes), node, expiry, lifetime, origin);
-    };
+    auto publish = [&](const std::string& bytes, const DataOrigin& origin, std::chrono::steady_clock::time_point expiry
+                   ) { return store.Publish(Payload(bytes), node, expiry, lifetime, origin); };
     const auto firstResult = publish("first", first, now + 1h);
     const auto secondResult = publish("second", first, now + 1h);
     const auto siblingResult = publish("sibling", sibling, now + 3h);
@@ -351,7 +350,7 @@ TEST_F(ProducerDataStoreTest, LogicalExpiryRejectsAccessWhileBackgroundCleanupIs
 {
     ProducerDataStore store(GenerateUuidV4(), Options());
     CleanupGate gate;
-    const auto now = DataTimePoint::clock::now();
+    const auto now = std::chrono::steady_clock::now();
     const auto publicationExpiry = now + 250ms;
     const auto leaseExpiry = now + 400ms;
     const auto blocker = store.Publish(Payload("block"), GenerateUuidV4(), now + 100ms, gate.KeepAlive());

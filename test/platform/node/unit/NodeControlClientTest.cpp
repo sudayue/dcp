@@ -20,13 +20,13 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
+#include "contracts/PluginContract.h"
 #include "execution/PluginClient.h"
 #include "execution/PluginDirectory.h"
 #include "execution/PluginService.h"
 #include "infra/identity/Uuid.h"
 #include "node/NodeControlClient.h"
-#include "node_control_v6.pb.h"
-#include "platform/node/PluginPublication.h"
+#include "node_control_v7.pb.h"
 
 namespace dcp {
 namespace {
@@ -43,12 +43,12 @@ bool WaitUntil(const std::function<bool()>& predicate, std::chrono::milliseconds
     return predicate();
 }
 
-class FakeMasterControl final : public dcp::node::v6::NodeControlService
+class FakeMasterControl final : public dcp::node::v7::NodeControlService
 {
 public:
     void RegisterWorker(
-        google::protobuf::RpcController*, const dcp::node::v6::RegisterWorkerRequest* request,
-        dcp::node::v6::RegisterWorkerResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::v7::RegisterWorkerRequest* request,
+        dcp::node::v7::RegisterWorkerResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -66,8 +66,8 @@ public:
     }
 
     void WorkerHeartbeat(
-        google::protobuf::RpcController*, const dcp::node::v6::WorkerHeartbeatRequest*,
-        dcp::node::v6::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::v7::WorkerHeartbeatRequest*,
+        dcp::node::v7::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -79,8 +79,8 @@ public:
     }
 
     void ReportPlugins(
-        google::protobuf::RpcController*, const dcp::node::v6::ReportPluginsRequest* request,
-        dcp::node::v6::ReportPluginsResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::v7::ReportPluginsRequest* request,
+        dcp::node::v7::ReportPluginsResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -110,7 +110,7 @@ public:
     {
         brpc::ServiceOptions options;
         options.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-        if (m_server.AddService(static_cast<dcp::node::v6::NodeControlService*>(this), options) != 0) {
+        if (m_server.AddService(static_cast<dcp::node::v7::NodeControlService*>(this), options) != 0) {
             return false;
         }
         return m_server.Start("127.0.0.1:0", nullptr) == 0;
@@ -194,7 +194,7 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         m_responseVersion = version;
     }
-    std::vector<common::v6::PluginInstanceAdvertisement> LastProfiles() const
+    std::vector<common::v7::PluginInstanceAdvertisement> LastProfiles() const
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         return m_lastProfiles;
@@ -207,8 +207,8 @@ private:
     brpc::Server m_server;
     std::condition_variable m_condition;
     bool m_blockRegister = false;
-    std::uint32_t m_responseVersion = 6;
-    std::vector<common::v6::PluginInstanceAdvertisement> m_lastProfiles;
+    std::uint32_t m_responseVersion = 7;
+    std::vector<common::v7::PluginInstanceAdvertisement> m_lastProfiles;
     bool m_registered = true;
     bool m_rejectReports = false;
     int m_registerCalls = 0;
@@ -245,7 +245,7 @@ protected:
     {
         node_execution::RegisterPluginCommand command;
         command.descriptor.release.pluginId = "test.model";
-        command.descriptor.metadata.displayName = "Bellhop 声场模型";
+        command.descriptor.displayName = "Bellhop 声场模型";
         command.descriptor.release.version = "1.0";
         command.descriptor.release.packageDigest.assign(64, 'a');
         command.descriptor.operations = {{"model.calculate", {"model.json", 1}, {"model.json", 1}}};
@@ -490,7 +490,7 @@ TEST_F(NodeControlClientTest, WrongProtocolResponseFailsAndCanRetryAfterRollback
     NodeSession session(sessionOptions, client.Ports());
     m_master.SetProtocolVersion(2);
     EXPECT_FALSE(session.Start([this] { return m_plugins.InstanceAdvertisements(); }));
-    m_master.SetProtocolVersion(6);
+    m_master.SetProtocolVersion(7);
     EXPECT_TRUE(session.Start([this] { return m_plugins.InstanceAdvertisements(); }));
     EXPECT_TRUE(WaitUntil([this] { return m_master.PluginReportCalls() > 0; }));
     session.Stop();

@@ -2,6 +2,7 @@
 #include "PluginDirectory.h"
 
 #include <algorithm>
+#include <chrono>
 #include <mutex>
 #include <utility>
 
@@ -62,10 +63,8 @@ RegisterResult PluginDirectory::ReplaceVerified(const node_execution::RegisterPl
     if (!command.policy) {
         return {RegisterStatus::kInvalid, "登记必须提供明确实例能力", {}};
     }
-    const PluginAdvertisement advertisement{
-        command.descriptor, command.policy->enabledOperations, command.policy->maxLiveSessions
-    };
-    effective.policy = PluginCapabilities{advertisement.enabledOperations, advertisement.maxLiveSessions};
+    const PluginAdvertisement advertisement{command.descriptor, *command.policy};
+    effective.policy = advertisement.capabilities;
     for (auto& capability : effective.policy->enabledOperations) {
         capability.maxInputBytes = std::min(capability.maxInputBytes, m_options.maxInputBytes);
     }

@@ -1,5 +1,6 @@
 /** @brief 仅用于 M1 验收的独立插件进程；复用正式宿主、Call 和执行运行时。 */
 #include <array>
+#include <chrono>
 #include <csignal>
 #include <filesystem>
 #include <fstream>
@@ -19,15 +20,15 @@
 #include <openssl/evp.h>
 #include <unistd.h>
 
+#include "contracts/PluginContract.h"
 #include "infra/config/YamlReader.h"
 #include "infra/identity/Uuid.h"
-#include "node_execution_v6.pb.h"
-#include "plugin_runtime_v6.pb.h"
-#include "plugins/framework/PluginDefinition.h"
+#include "node_execution_v7.pb.h"
+#include "plugin_runtime_v7.pb.h"
 #include "plugins/framework/application/HostProcessExitGuard.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
-#include "transport/ExecutionV6Codec.h"
+#include "transport/ExecutionV7Codec.h"
 #include "transport/TaskInvocationClient.h"
 
 namespace {
@@ -237,10 +238,10 @@ int VerifyRejection(const dcp::YamlReader& reader)
         if (channel.Init(endpoint.c_str(), nullptr) != 0) {
             throw std::runtime_error("节点探测通道失败");
         }
-        dcp::node::v6::NodeExecutionService_Stub stub(&channel);
-        dcp::node::v6::WorkerProbeRequest request;
-        request.set_protocol_version(6);
-        dcp::node::v6::WorkerProbeResponse response;
+        dcp::node::v7::NodeExecutionService_Stub stub(&channel);
+        dcp::node::v7::WorkerProbeRequest request;
+        request.set_protocol_version(7);
+        dcp::node::v7::WorkerProbeResponse response;
         brpc::Controller controller;
         stub.WorkerProbe(&controller, &request, &response, nullptr);
         if (controller.Failed()) {
@@ -253,10 +254,10 @@ int VerifyRejection(const dcp::YamlReader& reader)
         if (channel.Init(endpoint.c_str(), nullptr) != 0) {
             throw std::runtime_error("插件探测通道失败");
         }
-        dcp::plugin::v6::PluginRuntimeService_Stub stub(&channel);
-        dcp::plugin::v6::ProbeRequest request;
-        request.set_protocol_version(6);
-        dcp::plugin::v6::ProbeResponse response;
+        dcp::plugin::v7::PluginRuntimeService_Stub stub(&channel);
+        dcp::plugin::v7::ProbeRequest request;
+        request.set_protocol_version(7);
+        dcp::plugin::v7::ProbeResponse response;
         brpc::Controller controller;
         stub.Probe(&controller, &request, &response, nullptr);
         if (controller.Failed()) {
@@ -282,8 +283,8 @@ int VerifyRejection(const dcp::YamlReader& reader)
     options.protocol = "baidu_std";
     options.timeout_ms = 2000;
     options.max_retry = 0;
-    dcp::execution::v6::ExecuteRequest encoded;
-    dcp::protocol::v6::WriteInvocation(std::move(invocation), "", &encoded);
+    dcp::execution::v7::ExecuteRequest encoded;
+    dcp::protocol::v7::WriteInvocation(std::move(invocation), "", &encoded);
     const auto execute = [&](const std::string& endpoint, bool node) {
         brpc::Channel channel;
         if (channel.Init(endpoint.c_str(), &options) != 0) {
@@ -293,20 +294,20 @@ int VerifyRejection(const dcp::YamlReader& reader)
         request.set_expected_instance_id(
             node ? encoded.binding().node_instance_id() : encoded.binding().plugin_instance_id()
         );
-        dcp::execution::v6::ExecuteResponse response;
+        dcp::execution::v7::ExecuteResponse response;
         brpc::Controller controller;
         controller.set_max_retry(0);
         if (node) {
-            dcp::node::v6::NodeExecutionService_Stub stub(&channel);
+            dcp::node::v7::NodeExecutionService_Stub stub(&channel);
             stub.Execute(&controller, &request, &response, nullptr);
         } else {
-            dcp::plugin::v6::PluginRuntimeService_Stub stub(&channel);
+            dcp::plugin::v7::PluginRuntimeService_Stub stub(&channel);
             stub.Execute(&controller, &request, &response, nullptr);
         }
         return !controller.Failed() && response.has_error() &&
-               (response.error().code() == dcp::execution::v6::ExecutionError::INVALID_ARGUMENT ||
-                response.error().code() == dcp::execution::v6::ExecutionError::INSTANCE_MISMATCH ||
-                response.error().code() == dcp::execution::v6::ExecutionError::UNAVAILABLE);
+               (response.error().code() == dcp::execution::v7::ExecutionError::INVALID_ARGUMENT ||
+                response.error().code() == dcp::execution::v7::ExecutionError::INSTANCE_MISMATCH ||
+                response.error().code() == dcp::execution::v7::ExecutionError::UNAVAILABLE);
     };
     const bool nodeRejected = execute(reader.Get<std::string>("node_endpoint"), true);
     const bool pluginRejected = execute(reader.Get<std::string>("plugin_endpoint"), false);
@@ -357,9 +358,9 @@ int main(int argc, char* argv[])
         }
         auto options = dcp::plugin::ReadPluginProcessOptions(reader);
         const auto digest = Digest();
-        dcp::plugin::PluginDefinition descriptor;
+        dcp::PluginDefinition descriptor;
         descriptor.release.pluginId = reader.Get<std::string>("plugin_id");
-        descriptor.metadata.displayName = "M1 独立进程验收插件";
+        descriptor.displayName = "M1 独立进程验收插件";
         descriptor.release.version = "1.0.0";
         descriptor.release.packageDigest = digest;
         descriptor.limits = {1, 64, 64 * 1024 * 1024, 16 * 1024 * 1024, 32 * 1024 * 1024};

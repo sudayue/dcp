@@ -18,16 +18,16 @@
 #include "AcousticExecutor.h"
 #include "AcousticWorkflow.h"
 #include "acoustic/codec/CalculationJson.h"
+#include "contracts/PluginContract.h"
 #include "infra/config/YamlReader.h"
 #include "infra/log/LogConfig.h"
-#include "plugins/framework/PluginDefinition.h"
 #include "plugins/framework/application/HostProcessExitGuard.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/application/PluginIdentityResolver.h"
 
 DEFINE_string(config, "", "实例 YAML 文件；公共启动参数从此文件读取，路径相对启动工作目录");
 DEFINE_bool(describe_config, false, "校验实例配置并输出运维字段，随后退出");
-DEFINE_string(plugin_db, "", "schema 6 静态身份库文件");
+DEFINE_string(plugin_db, "", "schema 7 静态身份库文件");
 DEFINE_bool(inspect, false, "输出运行中可执行文件的实际摘要和登记描述");
 DEFINE_bool(verify, false, "核验固定发布与静态登记后退出");
 DEFINE_string(listen_endpoint, "", "本进程固定监听 endpoint");
@@ -38,6 +38,8 @@ DEFINE_uint64(solver_threads, 1, "单次求解线程预算，支持 1 至 8");
 DEFINE_int64(execution_timeout_ms, 120000, "算法故障看门狗期限，0 禁用");
 DEFINE_int64(shutdown_timeout_ms, 5000, "实际执行排空期限");
 DEFINE_string(log_file, "./logs/acoustic.log", "实例日志文件");
+
+#include <chrono>
 
 namespace {
 std::string ExecutableDigest()
@@ -75,7 +77,7 @@ std::string ExecutableDigest()
     }
     return output;
 }
-bool VerifyIdentity(dcp::plugin::PluginDefinition& descriptor, std::string& error)
+bool VerifyIdentity(dcp::PluginDefinition& descriptor, std::string& error)
 {
     const dcp::plugin::PluginIdentityResolver resolver(FLAGS_plugin_db);
     const auto identity =
@@ -84,15 +86,15 @@ bool VerifyIdentity(dcp::plugin::PluginDefinition& descriptor, std::string& erro
         error = "内置声学发布身份校验失败：" + identity.message;
         return false;
     }
-    if (identity.release->source != dcp::PluginSource::kBuiltin || !identity.release->adapter.empty()) {
-        error = "内置声学的静态来源或适配器不匹配";
+    if (!identity.release->adapter.empty()) {
+        error = "内置声学的加载适配器不匹配";
         return false;
     }
-    descriptor.metadata.displayName = identity.release->displayName;
+    descriptor.displayName = identity.release->displayName;
     return true;
 }
 std::optional<dcp::plugin::LoadedPlugin> Load(
-    dcp::plugin::PluginDefinition descriptor, const dcp::plugin::PluginProcessOptions& options, std::string& error
+    dcp::PluginDefinition descriptor, const dcp::plugin::PluginProcessOptions& options, std::string& error
 )
 {
     if (!VerifyIdentity(descriptor, error)) {
@@ -179,8 +181,7 @@ int Run()
             );
         }
         std::cout << nlohmann::json{{"plugin_id", descriptor.release.pluginId},
-                                    {"display_name", descriptor.metadata.displayName},
-                                    {"source", "builtin"},
+                                    {"display_name", descriptor.displayName},
                                     {"adapter", ""},
                                     {"version", descriptor.release.version},
                                     {"package_digest", descriptor.release.packageDigest},
@@ -196,7 +197,7 @@ int Run()
         return 0;
     }
     if (FLAGS_plugin_db.empty()) {
-        throw std::invalid_argument("必须指定 schema 6 的 plugin_db");
+        throw std::invalid_argument("必须指定 schema 7 的 plugin_db");
     }
     std::string error;
     if (FLAGS_verify) {
@@ -208,8 +209,7 @@ int Run()
         std::cout << nlohmann::json{{"valid", true},
                                     {"plugin_id", release.release.pluginId},
                                     {"version", release.release.version},
-                                    {"package_digest", release.release.packageDigest},
-                                    {"source", "builtin"}}
+                                    {"package_digest", release.release.packageDigest}}
                          .dump()
                   << '\n';
         return 0;

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""安全迁移 DCP plugin.db 到 Schema v6。
+"""安全迁移 DCP plugin.db 到 Schema v7。
 
-使用 v2 -> v3 -> v4 -> v5 -> v6 的明确迁移链；v5 身份通过审核映射转录。
+使用 v2 -> v3 -> v4 -> v5 -> v6 -> v7 的明确迁移链；v5 身份通过审核映射转录。
 未知登记要求显式映射，禁止生成包摘要；迁移前应停止修改静态库的进程。
 """
 
@@ -14,15 +14,17 @@ import sqlite3
 import sys
 import tempfile
 
-from plugin_registry import RegistryError, validate_registry, validate_plugin
+from plugin_registry import RegistryError, validate_registry, valid_id, valid_text, valid_version, valid_digest
+import uuid
 
 
-CURRENT_SCHEMA_VERSION = 6
+CURRENT_SCHEMA_VERSION = 7
 MIGRATION_FILES = {
     2: "002_to_003.sql",
     3: "003_to_004.sql",
     4: "004_to_005.sql",
     5: "005_to_006.sql",
+    6: "006_to_007.sql",
 }
 
 
@@ -31,12 +33,12 @@ class MigrationError(RuntimeError):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="迁移已有 plugin.db 到 Schema v6")
+    parser = argparse.ArgumentParser(description="迁移已有 plugin.db 到 Schema v7")
     parser.add_argument("--database", required=True, help="待迁移 plugin.db 路径")
     parser.add_argument(
         "--migrations",
         required=True,
-        help="包含 v2 到 v6 的 SQL 及 005_to_006.json 审核映射的目录",
+        help="包含 v2 到 v7 的 SQL 及 005_to_006.json 审核映射的目录",
     )
     parser.add_argument(
         "--check-only",
@@ -46,7 +48,7 @@ def parse_args():
     parser.add_argument(
         "--require-current",
         action="store_true",
-        help="要求数据库已经是严格合法的 Schema v6，不执行迁移",
+        help="要求数据库已经是严格合法的 Schema v7，不执行迁移",
     )
     parser.add_argument("--identity-map", help="站点旧身份到新 plugin_id 的显式 JSON 映射")
     return parser.parse_args()
@@ -335,7 +337,7 @@ def read_mapping(path):
         key = (row["type"], row["subtype"], row["id"], row["name"])
         if key in result:
             raise MigrationError("存在重复的旧身份映射")
-        validate_plugin((row["plugin_id"], row.get("display_name", row["name"]), row["source"], row["adapter"], 1))
+        validate_v6_plugin((row["plugin_id"], row.get("display_name", row["name"]), row["source"], row["adapter"], 1))
         result[key] = row
     return result
 
@@ -387,6 +389,102 @@ def fsync_directory(path):
         os.close(descriptor)
 
 
+# 历史来源字段只在迁移入口校验，不进入现行静态身份合同。
+def validate_v6_plugin(row):
+    plugin_id, display_name, source, adapter, enabled = row
+    if not valid_id(plugin_id) or not valid_text(display_name) or enabled not in (0, 1):
+        raise RegistryError("插件标识、展示名或启用状态非法")
+    if source not in ("builtin", "external") or (source == "builtin" and adapter != "") or (source == "external" and not valid_id(adapter)):
+        raise RegistryError("插件来源或适配器非法")
+
+
+def validate_v6_release(row):
+    plugin_id, version, digest, external_name, external_version, enabled = row
+    if not valid_id(plugin_id) or not valid_version(version) or enabled not in (0, 1):
+        raise RegistryError("插件版本登记非法")
+    if digest is not None and not valid_digest(digest):
+        raise RegistryError("包摘要必须为 SHA-256 的 64 个小写十六进制字符")
+    if (external_name is None) != (external_version is None):
+        raise RegistryError("外部模型名称和版本必须同时给出")
+    if external_name is not None and (not valid_text(external_name) or not valid_version(external_version)):
+        raise RegistryError("外部模型映射非法")
+
+
+def expect_v6_constraint_failure(connection, sql, parameters):
+    connection.execute("SAVEPOINT registry_constraint_probe")
+    try:
+        try:
+            connection.execute(sql, parameters)
+        except sqlite3.IntegrityError:
+            return
+        raise RegistryError("Schema v6 数据约束未生效")
+    finally:
+        connection.execute("ROLLBACK TO registry_constraint_probe")
+        connection.execute("RELEASE registry_constraint_probe")
+
+
+def validate_v6_constraints(connection):
+    probe_id = "dcp.constraint_probe_" + uuid.uuid4().hex
+    insert_plugin = "INSERT INTO plugin VALUES(?,?,?,?,?)"
+    for row in [("../invalid", "模型", "builtin", "", 1), ("Upper", "模型", "builtin", "", 1),
+                (probe_id, "", "builtin", "", 1), (probe_id, "模型", "other", "", 1),
+                (probe_id, "模型", "builtin", "model", 1), (probe_id, "模型", "external", "", 1),
+                (probe_id, "模型", "builtin", "", 2)]:
+        expect_v6_constraint_failure(connection, insert_plugin, row)
+    connection.execute("SAVEPOINT registry_release_probe")
+    try:
+        connection.execute(insert_plugin, (probe_id, "验证用插件", "builtin", "", 1))
+        insert_release = "INSERT INTO plugin_release VALUES(?,?,?,?,?,?)"
+        for row in [(probe_id, "", None, None, None, 1), (probe_id, "1.0", "A" * 64, None, None, 1),
+                    (probe_id, "1.0", "a" * 63, None, None, 1), (probe_id, "1.0", None, "模型", None, 1),
+                    (probe_id, "1.0", None, None, None, 2), (probe_id + "_absent", "1.0", None, None, None, 1)]:
+            expect_v6_constraint_failure(connection, insert_release, row)
+        connection.execute(insert_release, (probe_id, "1.0", "a" * 64, None, None, 1))
+        expect_v6_constraint_failure(connection, insert_release, (probe_id, "1.0", "a" * 64, None, None, 1))
+        expect_v6_constraint_failure(connection, "UPDATE plugin_release SET package_digest=? WHERE plugin_id=?", ("b" * 64, probe_id))
+        connection.execute("DELETE FROM plugin WHERE plugin_id=?", (probe_id,))
+        if connection.execute("SELECT count(*) FROM plugin_release WHERE plugin_id=?", (probe_id,)).fetchone()[0] != 0:
+            raise RegistryError("版本登记的外键级联约束未生效")
+    finally:
+        connection.execute("ROLLBACK TO registry_release_probe")
+        connection.execute("RELEASE registry_release_probe")
+
+
+def validate_v6_registry(connection):
+    connection.execute("PRAGMA foreign_keys=ON")
+    version = connection.execute("PRAGMA user_version").fetchone()[0]
+    if version != 6:
+        raise RegistryError(f"user_version={version}，期望 {6}")
+    tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+    if tables != {"plugin", "plugin_release"}:
+        raise RegistryError(f"表集合为 {sorted(tables)}，期望 plugin/plugin_release")
+    expected = {
+        "plugin": (("plugin_id", "TEXT", 1, 1), ("display_name", "TEXT", 1, 0), ("source", "TEXT", 1, 0),
+                   ("adapter", "TEXT", 1, 0), ("enabled", "INTEGER", 1, 0)),
+        "plugin_release": (("plugin_id", "TEXT", 1, 1), ("version", "TEXT", 1, 2), ("package_digest", "TEXT", 0, 0),
+                           ("external_name", "TEXT", 0, 0), ("external_version", "TEXT", 0, 0), ("enabled", "INTEGER", 1, 0)),
+    }
+    for table, columns in expected.items():
+        actual = tuple((row[1], row[2].upper(), row[3], row[5]) for row in connection.execute(f"PRAGMA table_info({table})"))
+        if actual != columns:
+            raise RegistryError(f"Schema v6 {table} 列合同不匹配")
+    if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+        raise RegistryError("静态登记完整性检查失败")
+    if connection.execute("PRAGMA foreign_key_check").fetchall():
+        raise RegistryError("静态登记存在外键违规记录")
+    for row in connection.execute("SELECT * FROM plugin"):
+        validate_v6_plugin(row)
+    for row in connection.execute("SELECT * FROM plugin_release"):
+        validate_v6_release(row)
+    for source, adapter, name, version in connection.execute("SELECT p.source,p.adapter,r.external_name,r.external_version FROM plugin p JOIN plugin_release r USING(plugin_id)"):
+        if source == "builtin" and (name is not None or version is not None):
+            raise RegistryError("内置实现不能冒用外部包映射")
+        if adapter == "model" and (name is None or version is None):
+            raise RegistryError("Model 版本必须登记外部包名称和版本")
+    validate_v6_constraints(connection)
+
+
+
 def validate_source(connection, version):
     if version in (2, 3):
         validate_legacy_schema(connection, version)
@@ -394,25 +492,37 @@ def validate_source(connection, version):
         validate_v4_schema(connection)
     elif version == 5:
         validate_v5_schema(connection)
+    elif version == 6:
+        validate_v6_registry(connection)
     else:
-        raise MigrationError(f"不支持从 Schema v{version} 迁移到 v6")
+        raise MigrationError(f"不支持从 Schema v{version} 迁移到 v7")
 
 
 def migrate_copy(database_path, migration_directory, explicit_mapping=None):
     with sqlite3.connect(database_path) as connection:
         source_version = schema_version(connection)
-        if source_version == 6:
+        if source_version == 7:
             validate_registry(connection)
             return source_version, False
         validate_source(connection, source_version)
-        original_identities = identity_set(connection, source_version)
-    mappings = read_mapping(Path(migration_directory) / "005_to_006.json")
+        original_identities = identity_set(connection, source_version) if source_version < 6 else set()
+    mappings = read_mapping(Path(migration_directory) / "005_to_006.json") if source_version < 6 else {}
     if explicit_mapping:
         mappings.update(read_mapping(explicit_mapping))
-    for current_version in range(source_version, 6):
+    for current_version in range(source_version, 7):
         with sqlite3.connect(database_path) as connection:
             connection.execute("PRAGMA foreign_keys=ON")
+            preserved = None
+            if current_version == 6:
+                validate_v6_registry(connection)
+                preserved = (list(connection.execute("SELECT plugin_id,display_name,adapter,enabled FROM plugin ORDER BY plugin_id")),
+                             list(connection.execute("SELECT * FROM plugin_release ORDER BY plugin_id,version")))
             connection.executescript(read_migration(migration_directory, current_version))
+            if preserved is not None:
+                actual = (list(connection.execute("SELECT * FROM plugin ORDER BY plugin_id")),
+                          list(connection.execute("SELECT * FROM plugin_release ORDER BY plugin_id,version")))
+                if actual != preserved:
+                    raise MigrationError("schema 7 迁移未完整保留静态身份和发布信息")
             if schema_version(connection) != current_version + 1:
                 raise MigrationError("迁移 SQL 没有正确递增版本")
             if current_version == 4:
@@ -484,19 +594,19 @@ def main():
     try:
         if args.require_current:
             validate_current_database(args.database)
-            print(f"plugin.db Schema v6 严格校验通过: {Path(args.database).absolute()}")
+            print(f"plugin.db Schema v7 严格校验通过: {Path(args.database).absolute()}")
             return 0
         source_version, migrated, backup_path = migrate_database(args.database, args.migrations, args.check_only, args.identity_map)
     except (OSError, sqlite3.Error, MigrationError, RegistryError, ValueError, KeyError, TypeError) as error:
         print(f"错误: plugin.db 迁移失败: {error}", file=sys.stderr)
         return 1
     if args.check_only:
-        print(f"plugin.db v{source_version}->v6 迁移预检通过" if migrated else "plugin.db Schema v6 校验通过")
+        print(f"plugin.db v{source_version}->v7 迁移预检通过" if migrated else "plugin.db Schema v7 校验通过")
     elif migrated:
-        print(f"plugin.db 已从 v{source_version} 迁移到 v6: {Path(args.database).absolute()}")
+        print(f"plugin.db 已从 v{source_version} 迁移到 v7: {Path(args.database).absolute()}")
         print(f"迁移前备份: {backup_path}")
     else:
-        print("plugin.db 已是 Schema v6，校验通过")
+        print("plugin.db 已是 Schema v7，校验通过")
     return 0
 
 

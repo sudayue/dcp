@@ -6,18 +6,18 @@
 #include <optional>
 #include <string>
 
-#include "contracts/DataReference.h"
-#include "data_v6.pb.h"
+#include "contracts/PayloadContract.h"
+#include "data_v7.pb.h"
 
 namespace dcp::data {
 using DataResolverPort = std::function<std::optional<std::string>(const DataReference&)>;
-class DataResolverRpc final : public v6::DataResolverService
+class DataResolverRpc final : public v7::DataResolverService
 {
 public:
     /** @brief 本实例生产者由显式 localEndpoint 解析，其余身份只查询已验证登记端口。 */
     DataResolverRpc(std::string instanceId, DataResolverPort resolve, std::string localEndpoint = {});
     void
-    Resolve(google::protobuf::RpcController*, const v6::DataResolveRequest*, v6::DataResolveResponse*, google::protobuf::Closure*)
+    Resolve(google::protobuf::RpcController*, const v7::DataResolveRequest*, v7::DataResolveResponse*, google::protobuf::Closure*)
         override;
 
 private:

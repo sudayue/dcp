@@ -13,7 +13,7 @@
 
 #include "NodeExecutionService.h"
 #include "infra/identity/Uuid.h"
-#include "transport/ExecutionV6Codec.h"
+#include "transport/ExecutionV7Codec.h"
 
 namespace dcp {
 using dcp::execution_contract::ExecutionSuccess;
@@ -47,7 +47,7 @@ struct Reply
                     schema = success->result.Schema();
                 }
             }
-            protocol::v6::WriteOutcome(requestId, selection, schema, {}, std::move(outcome), response);
+            protocol::v7::WriteOutcome(requestId, selection, schema, {}, std::move(outcome), response);
         } catch (...) {
             controller->SetFailed("无法写入 Worker 执行响应");
         }
@@ -55,17 +55,17 @@ struct Reply
 
     std::mutex mutex;
     google::protobuf::RpcController* controller = nullptr;
-    execution::v6::ExecuteResponse* response = nullptr;
+    execution::v7::ExecuteResponse* response = nullptr;
     google::protobuf::Closure* done = nullptr;
     std::string requestId;
     PluginSelection selection;
 };
 
 void Fail(
-    std::string_view requestId, ExecutionCode code, const std::string& message, execution::v6::ExecuteResponse* response
+    std::string_view requestId, ExecutionCode code, const std::string& message, execution::v7::ExecuteResponse* response
 )
 {
-    protocol::v6::WriteOutcome(requestId, {}, {}, {}, ExecutionOutcome::Rejected(code, message), response);
+    protocol::v7::WriteOutcome(requestId, {}, {}, {}, ExecutionOutcome::Rejected(code, message), response);
 }
 }  // namespace
 
@@ -89,29 +89,29 @@ void NodeExecutionRpc::SetReady(bool ready) noexcept
 }
 
 void NodeExecutionRpc::WorkerProbe(
-    google::protobuf::RpcController* controller, const node::v6::WorkerProbeRequest* request,
-    node::v6::WorkerProbeResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const node::v7::WorkerProbeRequest* request,
+    node::v7::WorkerProbeResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    if (request->protocol_version() != protocol::v6::kExecutionProtocolVersion) {
+    if (request->protocol_version() != protocol::v7::kExecutionProtocolVersion) {
         controller->SetFailed("Worker 探测协议版本不受支持");
         return;
     }
     response->set_instance_id(m_nodeInstanceId);
     response->set_capacity(m_capacity);
-    response->set_protocol_version(protocol::v6::kExecutionProtocolVersion);
+    response->set_protocol_version(protocol::v7::kExecutionProtocolVersion);
 }
 
 void NodeExecutionRpc::Execute(
-    google::protobuf::RpcController* controller, const execution::v6::ExecuteRequest* request,
-    execution::v6::ExecuteResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const execution::v7::ExecuteRequest* request,
+    execution::v7::ExecuteResponse* response, google::protobuf::Closure* done
 )
 {
     const auto arrival = node_execution::TimePoint::clock::now();
     brpc::ClosureGuard guard(done);
     std::string error;
-    auto invocation = protocol::v6::ReadInvocation(*request, m_maxInputBytes, error);
+    auto invocation = protocol::v7::ReadInvocation(*request, m_maxInputBytes, error);
     if (!invocation) {
         Fail(request->request_id(), ExecutionCode::kInvalidArgument, error, response);
         return;
@@ -152,37 +152,37 @@ void NodeExecutionRpc::Execute(
     }
 }
 void NodeExecutionRpc::CancelExecution(
-    google::protobuf::RpcController*, const execution::v6::ExecutionControlRequest* request,
-    execution::v6::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const execution::v7::ExecutionControlRequest* request,
+    execution::v7::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(6);
+    response->set_protocol_version(7);
     const auto taskId =
         request && IsValidUuid(request->task_id()) ? std::optional<std::string>(request->task_id()) : std::nullopt;
-    const auto reason = request ? protocol::v6::ReadExecutionCode(request->reason()) : std::nullopt;
-    if (!taskId || !reason || request->protocol_version() != 6 || request->expected_instance_id() != m_nodeInstanceId) {
+    const auto reason = request ? protocol::v7::ReadExecutionCode(request->reason()) : std::nullopt;
+    if (!taskId || !reason || request->protocol_version() != 7 || request->expected_instance_id() != m_nodeInstanceId) {
         return;
     }
     response->set_accepted(m_tasks.CancelExecution(*taskId, *reason));
 }
 
 void NodeExecutionRpc::QueryExecutionState(
-    google::protobuf::RpcController*, const execution::v6::ExecutionControlRequest* request,
-    execution::v6::ExecutionStateResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const execution::v7::ExecutionControlRequest* request,
+    execution::v7::ExecutionStateResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(6);
+    response->set_protocol_version(7);
     const auto taskId =
         request && IsValidUuid(request->task_id()) ? std::optional<std::string>(request->task_id()) : std::nullopt;
-    if (!taskId || request->protocol_version() != 6 || request->expected_instance_id() != m_nodeInstanceId) {
+    if (!taskId || request->protocol_version() != 7 || request->expected_instance_id() != m_nodeInstanceId) {
         return;
     }
     const auto state = m_tasks.QueryExecutionState(*taskId);
     response->set_known(state.has_value());
     if (state) {
-        protocol::v6::WriteExecutionState(*state, response->mutable_state());
+        protocol::v7::WriteExecutionState(*state, response->mutable_state());
     }
 }
 }  // namespace dcp

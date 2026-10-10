@@ -39,7 +39,7 @@ dcp_add_gtest(dcp_model_process_test
     SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/model/integration/ModelProcessTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/platform ${PROJECT_SOURCE_DIR}/src
              ${PROJECT_SOURCE_DIR}/test/support ${PROJECT_SOURCE_DIR}/src/platform/worker
-    LIBS dcp_platform_application dcp_platform_node_transport dcp_platform_job_transport dcp_platform_execution_transport dcp_platform_api dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_model_adapter dcp_plugin_registration_rpc dcp_execution_codec dcp_protocol_plugin_v6 dcp::brpc
+    LIBS dcp_platform_application dcp_platform_node_transport dcp_platform_job_transport dcp_platform_execution_transport dcp_platform_api dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_model_adapter dcp_plugin_registration_rpc dcp_execution_codec dcp_protocol_plugin_v7 dcp::brpc
          SQLite::SQLite3 dcp::identity dcp::httplib nlohmann_json::nlohmann_json pthread)
 add_dependencies(dcp_model_process_test dcp_model dcp_test_algo)
 target_compile_definitions(dcp_model_process_test PRIVATE

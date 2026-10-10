@@ -2,6 +2,7 @@
 #ifndef DCP_PLATFORM_JOB_JOB_SERVICE_H
 #define DCP_PLATFORM_JOB_JOB_SERVICE_H
 
+#include <chrono>
 #include <cstddef>
 #include <functional>
 #include <memory>

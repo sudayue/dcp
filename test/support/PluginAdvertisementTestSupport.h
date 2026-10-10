@@ -9,25 +9,18 @@
 
 #include "PluginCapabilitiesTestSupport.h"
 #include "contracts/PluginContract.h"
-#include "platform/node/PluginPublication.h"
 
 namespace dcp::test {
-template <typename TDefinition>
 PluginAdvertisement AdvertisePublication(
-    TDefinition definition, const std::optional<PluginCapabilities>& configured = std::nullopt
+    PluginDefinition definition, const std::optional<PluginCapabilities>& configured = std::nullopt
 )
 {
     auto capabilities = configured ? *configured : EnabledCapabilities(definition);
-    return {
-        {std::move(definition.release), std::move(definition.metadata), std::move(definition.operations),
-         definition.limits},
-        std::move(capabilities.enabledOperations),
-        capabilities.maxLiveSessions
-    };
+    return {std::move(definition), std::move(capabilities)};
 }
 
 inline PluginInstanceAdvertisement AdvertisePlugin(
-    PluginPublication descriptor, const std::string& identity, std::size_t index = 0
+    PluginDefinition descriptor, const std::string& identity, std::size_t index = 0
 )
 {
     const auto processIdentity = identity + ":" + std::to_string(index) + ":" + descriptor.release.pluginId + ":" +

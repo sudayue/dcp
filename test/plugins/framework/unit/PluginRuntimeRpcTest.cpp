@@ -14,12 +14,12 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
+#include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
-#include "plugins/framework/PluginDefinition.h"
 #include "plugins/framework/execution/PluginRuntime.h"
 #include "plugins/framework/execution/PluginRuntimeRpc.h"
 #include "support/InvocationTestSupport.h"
-#include "transport/ExecutionV6Codec.h"
+#include "transport/ExecutionV7Codec.h"
 
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionSuccess;
@@ -71,7 +71,7 @@ protected:
     void SetUp() override
     {
         m_descriptor.release.pluginId = "test.echo";
-        m_descriptor.metadata.displayName = "字节回显测试插件";
+        m_descriptor.displayName = "字节回显测试插件";
         m_descriptor.release.version = "1.0";
         m_descriptor.release.packageDigest.assign(64, 'a');
         m_descriptor.operations = {
@@ -138,26 +138,26 @@ protected:
         return invocation;
     }
 
-    execution::v6::ExecuteRequest Request(const BoundExecution& invocation, const std::string& instanceId) const
+    execution::v7::ExecuteRequest Request(const BoundExecution& invocation, const std::string& instanceId) const
     {
-        execution::v6::ExecuteRequest request;
-        protocol::v6::WriteInvocation(dcp::test::CloneInvocation(invocation), instanceId, &request);
+        execution::v7::ExecuteRequest request;
+        protocol::v7::WriteInvocation(dcp::test::CloneInvocation(invocation), instanceId, &request);
         return request;
     }
 
-    execution::v6::ExecuteResponse Call(const execution::v6::ExecuteRequest& request)
+    execution::v7::ExecuteResponse Call(const execution::v7::ExecuteRequest& request)
     {
-        execution::v6::ExecuteResponse response;
+        execution::v7::ExecuteResponse response;
         brpc::Controller controller;
-        v6::PluginRuntimeService_Stub stub(&m_channel);
+        v7::PluginRuntimeService_Stub stub(&m_channel);
         stub.Execute(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
         return response;
     }
 
-    ExecutionOutcome Decode(execution::v6::ExecuteResponse response, const BoundExecution& invocation) const
+    ExecutionOutcome Decode(execution::v7::ExecuteResponse response, const BoundExecution& invocation) const
     {
-        return protocol::v6::ReadOutcome(
+        return protocol::v7::ReadOutcome(
             std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
             m_descriptor.operations.front().output, invocation.maxResultBytes
         );
@@ -173,18 +173,18 @@ protected:
 
 TEST_F(PluginRuntimeRpcTest, ProbeReportsExactDescriptorProcessInstanceAndProtocol)
 {
-    v6::ProbeRequest request;
-    request.set_protocol_version(6);
-    v6::ProbeResponse response;
+    v7::ProbeRequest request;
+    request.set_protocol_version(7);
+    v7::ProbeResponse response;
     brpc::Controller controller;
-    v6::PluginRuntimeService_Stub stub(&m_channel);
+    v7::PluginRuntimeService_Stub stub(&m_channel);
     stub.Probe(&controller, &request, &response, nullptr);
     ASSERT_FALSE(controller.Failed()) << controller.ErrorText();
-    EXPECT_EQ(response.protocol_version(), 6);
+    EXPECT_EQ(response.protocol_version(), 7);
     EXPECT_EQ(response.instance_id(), m_runtime->InstanceId());
     EXPECT_EQ(response.instance_name(), "echo-test-1");
     std::string error;
-    const auto descriptor = protocol::v6::ReadPublication(response.plugin().definition(), error);
+    const auto descriptor = protocol::v7::ReadPublication(response.plugin().definition(), error);
     ASSERT_TRUE(descriptor) << error;
     if (!descriptor) {
         return;
@@ -199,11 +199,11 @@ TEST_F(PluginRuntimeRpcTest, ProbeReportsExactDescriptorProcessInstanceAndProtoc
 TEST_F(PluginRuntimeRpcTest, StoppingProbeRemainsReadableWithoutReopeningExecutionAdmission)
 {
     m_runtime->RequestStop();
-    v6::ProbeRequest request;
-    request.set_protocol_version(6);
-    v6::ProbeResponse response;
+    v7::ProbeRequest request;
+    request.set_protocol_version(7);
+    v7::ProbeResponse response;
     brpc::Controller controller;
-    v6::PluginRuntimeService_Stub stub(&m_channel);
+    v7::PluginRuntimeService_Stub stub(&m_channel);
     stub.Probe(&controller, &request, &response, nullptr);
     ASSERT_FALSE(controller.Failed()) << controller.ErrorText();
     EXPECT_TRUE(response.stopping());
@@ -282,11 +282,11 @@ TEST_F(PluginRuntimeRpcTest, CallerDeadlineReportsUncertaintyAndKeepsActualExecu
     EXPECT_EQ(result.Code(), ExecutionCode::kTimeout);
     EXPECT_TRUE(result.ExecutionMayContinue());
     EXPECT_EQ(m_runtime->Snapshot().compute.running, 1);
-    v6::ProbeRequest probeRequest;
-    probeRequest.set_protocol_version(6);
-    v6::ProbeResponse probeResponse;
+    v7::ProbeRequest probeRequest;
+    probeRequest.set_protocol_version(7);
+    v7::ProbeResponse probeResponse;
     brpc::Controller probeController;
-    v6::PluginRuntimeService_Stub probeStub(&m_channel);
+    v7::PluginRuntimeService_Stub probeStub(&m_channel);
     probeStub.Probe(&probeController, &probeRequest, &probeResponse, nullptr);
     ASSERT_FALSE(probeController.Failed());
     EXPECT_EQ(probeResponse.running(), 1U);

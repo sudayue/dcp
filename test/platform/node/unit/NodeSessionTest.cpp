@@ -13,11 +13,11 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#include "contracts/PluginContract.h"
 #include "execution/PluginService.h"
 #include "infra/identity/Uuid.h"
 #include "node/NodeService.h"
 #include "node/NodeSession.h"
-#include "platform/node/PluginPublication.h"
 #include "projection/RuntimeDb.h"
 #include "support/ExecutionFixture.h"
 #include "support/PluginAdvertisementTestSupport.h"

@@ -5,6 +5,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "contracts/ValueFormat.h"
+
 namespace dcp::platform {
 TaskTree::TaskTree(
     std::string rootTaskId, dcp::PluginRelease rootRelease, TaskOperation rootOperation,
@@ -12,15 +14,15 @@ TaskTree::TaskTree(
 )
     : m_limits(limits)
 {
-    if (rootTaskId.empty() || !IsValidPluginId(rootOperation.name) ||
+    if (rootTaskId.empty() || !IsValidIdentifier(rootOperation.name) ||
         (rootOperation.kind != PluginOperationKind::kCompute && rootOperation.kind != PluginOperationKind::kWorkflow) ||
         m_limits.maxDepth > 8 || m_limits.maxTasks == 0 || m_limits.maxTasks > 1024) {
         throw std::invalid_argument("任务树根身份、深度或数量上限无效");
     }
     dependencies.push_back(rootRelease);
     for (const auto& release : dependencies) {
-        if (!IsValidPluginId(release.pluginId) || !IsValidPluginVersion(release.version) ||
-            !IsValidPackageDigest(release.packageDigest)) {
+        if (!IsValidIdentifier(release.pluginId) || !IsValidPluginVersion(release.version) ||
+            !IsCanonicalSha256(release.packageDigest)) {
             throw std::invalid_argument("任务树冻结发布身份无效");
         }
         const auto [found, inserted] = m_releases.emplace(release.pluginId, release);
@@ -154,7 +156,7 @@ std::variant<ChildTaskAdmission, TaskAdmissionFailure> TaskTree::AdmitChild(
     if (frozen == m_releases.end() ||
         (!requestedRelease.version.empty() && requestedRelease.version != frozen->second.version) ||
         (!requestedRelease.packageDigest.empty() && requestedRelease.packageDigest != frozen->second.packageDigest) ||
-        !IsValidPluginId(operation.name) ||
+        !IsValidIdentifier(operation.name) ||
         (operation.kind != PluginOperationKind::kCompute && operation.kind != PluginOperationKind::kWorkflow)) {
         return TaskAdmissionFailure::kReleaseMismatch;
     }

@@ -5,7 +5,7 @@
 #include <functional>
 #include <optional>
 
-#include "plugin_runtime_v6.pb.h"
+#include "plugin_runtime_v7.pb.h"
 
 namespace dcp::plugin {
 class PluginRuntime;
@@ -17,23 +17,23 @@ struct PluginRuntimeObservation
     std::function<std::size_t()> dataClientTransfers;
 };
 
-class PluginRuntimeRpc final : public v6::PluginRuntimeService
+class PluginRuntimeRpc final : public v7::PluginRuntimeService
 {
 public:
     /** @brief 借用统一入口到所有 RPC 尾部结束；不拥有运行机制。 */
     explicit PluginRuntimeRpc(PluginRuntime& runtime);
     void ConfigureObservation(PluginRuntimeObservation observation);
     void
-    Probe(google::protobuf::RpcController*, const v6::ProbeRequest*, v6::ProbeResponse*, google::protobuf::Closure*)
+    Probe(google::protobuf::RpcController*, const v7::ProbeRequest*, v7::ProbeResponse*, google::protobuf::Closure*)
         override;
     void
-    Execute(google::protobuf::RpcController*, const execution::v6::ExecuteRequest*, execution::v6::ExecuteResponse*, google::protobuf::Closure*)
+    Execute(google::protobuf::RpcController*, const execution::v7::ExecuteRequest*, execution::v7::ExecuteResponse*, google::protobuf::Closure*)
         override;
     void
-    CancelExecution(google::protobuf::RpcController*, const execution::v6::ExecutionControlRequest*, execution::v6::ExecutionControlResponse*, google::protobuf::Closure*)
+    CancelExecution(google::protobuf::RpcController*, const execution::v7::ExecutionControlRequest*, execution::v7::ExecutionControlResponse*, google::protobuf::Closure*)
         override;
     void
-    QueryExecutionState(google::protobuf::RpcController*, const execution::v6::ExecutionControlRequest*, execution::v6::ExecutionStateResponse*, google::protobuf::Closure*)
+    QueryExecutionState(google::protobuf::RpcController*, const execution::v7::ExecutionControlRequest*, execution::v7::ExecutionStateResponse*, google::protobuf::Closure*)
         override;
 
 private:

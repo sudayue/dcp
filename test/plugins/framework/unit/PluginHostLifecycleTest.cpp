@@ -21,12 +21,12 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
-#include "plugin_registration_v6.pb.h"
-#include "plugin_runtime_v6.pb.h"
-#include "plugins/framework/PluginDefinition.h"
+#include "contracts/PluginContract.h"
+#include "plugin_registration_v7.pb.h"
+#include "plugin_runtime_v7.pb.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "support/InvocationTestSupport.h"
-#include "transport/ExecutionV6Codec.h"
+#include "transport/ExecutionV7Codec.h"
 
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionSuccess;
@@ -57,15 +57,12 @@ PluginProcessOptions Options()
     return options;
 }
 
-PluginDefinition Descriptor(PluginSource source = PluginSource::kBuiltin)
+PluginDefinition Descriptor()
 {
     PluginDefinition descriptor;
     descriptor.release.pluginId = "test.echo";
-    descriptor.metadata.displayName = "回显插件";
-    descriptor.metadata.source = source;
-    if (source == PluginSource::kExternal) {
-        descriptor.metadata.adapter = "test";
-    }
+    descriptor.displayName = "回显插件";
+
     descriptor.release.version = "1.0";
     descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {
@@ -135,8 +132,8 @@ ExecutionOutcome Invoke(const PluginProcessOptions& options, const PluginHostSta
     invocation.remainingTimeoutMs = 1000;
     const auto rootId = GenerateUuidV4();
     invocation.binding = {rootId, rootId, GenerateUuidV4(), test::kAuthorizationNodeId, status.instanceId};
-    execution::v6::ExecuteRequest request;
-    protocol::v6::WriteInvocation(dcp::test::CloneInvocation(invocation), status.instanceId, &request);
+    execution::v7::ExecuteRequest request;
+    protocol::v7::WriteInvocation(dcp::test::CloneInvocation(invocation), status.instanceId, &request);
     brpc::Channel channel;
     brpc::ChannelOptions settings;
     settings.protocol = "baidu_std";
@@ -145,16 +142,16 @@ ExecutionOutcome Invoke(const PluginProcessOptions& options, const PluginHostSta
     if (channel.Init(options.advertiseEndpoint.c_str(), &settings) != 0) {
         return ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, "测试 Channel 初始化失败");
     }
-    execution::v6::ExecuteResponse response;
+    execution::v7::ExecuteResponse response;
     brpc::Controller controller;
-    v6::PluginRuntimeService_Stub stub(&channel);
+    v7::PluginRuntimeService_Stub stub(&channel);
     stub.Execute(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
         return ExecutionOutcome::Failed(
             ExecutionCode::kTransportFailure, controller.ErrorText(), {}, std::nullopt, true
         );
     }
-    return protocol::v6::ReadOutcome(
+    return protocol::v7::ReadOutcome(
         std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
         status.descriptor.operations.front().output, invocation.maxResultBytes
     );
@@ -169,41 +166,38 @@ bool WaitUntil(const std::function<bool()>& predicate)
     return predicate();
 }
 
-TEST(PluginHostLifecycleTest, BothSourcesUseSameRuntimeRpcAndCreateNewInstanceOnRestart)
+TEST(PluginHostLifecycleTest, RuntimeRpcCreatesNewInstanceOnRestart)
 {
-    for (const auto source : {PluginSource::kBuiltin, PluginSource::kExternal}) {
-        auto options = Options();
-        std::atomic<int> loads{0};
-        PluginHostApp app(options, Loader(loads, Descriptor(source)));
-        EXPECT_TRUE(app.Stop());
-        std::string error = "旧错误";
-        ASSERT_TRUE(app.Start(error)) << error;
-        EXPECT_TRUE(error.empty());
-        const auto first = app.Status();
-        ASSERT_TRUE(first);
-        if (!first) {
-            return;
-        }
-        EXPECT_EQ(first->descriptor.metadata.source, source);
-        EXPECT_EQ(first->instanceName, options.instanceName);
-        const auto result = Invoke(options, *first);
-        EXPECT_TRUE(result.IsSucceeded()) << result.message;
-        EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.InlineData(), "opaque");
-        EXPECT_TRUE(app.Start(error));
-        EXPECT_EQ(loads.load(), 1);
-        EXPECT_TRUE(app.Stop());
-        EXPECT_FALSE(app.Status());
-        ASSERT_TRUE(app.Start(error)) << error;
-        const auto second = app.Status();
-        ASSERT_TRUE(second);
-        if (!second) {
-            return;
-        }
-        EXPECT_EQ(second->descriptor, first->descriptor);
-        EXPECT_NE(second->instanceId, first->instanceId);
-        EXPECT_EQ(loads.load(), 2);
-        EXPECT_TRUE(app.Stop());
+    auto options = Options();
+    std::atomic<int> loads{0};
+    PluginHostApp app(options, Loader(loads, Descriptor()));
+    EXPECT_TRUE(app.Stop());
+    std::string error = "旧错误";
+    ASSERT_TRUE(app.Start(error)) << error;
+    EXPECT_TRUE(error.empty());
+    const auto first = app.Status();
+    ASSERT_TRUE(first);
+    if (!first) {
+        return;
     }
+    EXPECT_EQ(first->instanceName, options.instanceName);
+    const auto result = Invoke(options, *first);
+    EXPECT_TRUE(result.IsSucceeded()) << result.message;
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.InlineData(), "opaque");
+    EXPECT_TRUE(app.Start(error));
+    EXPECT_EQ(loads.load(), 1);
+    EXPECT_TRUE(app.Stop());
+    EXPECT_FALSE(app.Status());
+    ASSERT_TRUE(app.Start(error)) << error;
+    const auto second = app.Status();
+    ASSERT_TRUE(second);
+    if (!second) {
+        return;
+    }
+    EXPECT_EQ(second->descriptor, first->descriptor);
+    EXPECT_NE(second->instanceId, first->instanceId);
+    EXPECT_EQ(loads.load(), 2);
+    EXPECT_TRUE(app.Stop());
 }
 
 TEST(PluginHostLifecycleTest, ListenerFailureRollsBackLoadedExecutorAndCanRetry)
@@ -393,27 +387,27 @@ TEST(PluginHostLifecycleTest, ConcurrentStartSharesOneLoadAndStopIsIdempotent)
 
 TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsListeningGeneration)
 {
-    class RegistrationGate final : public node::v6::PluginRegistrationService
+    class RegistrationGate final : public node::v7::PluginRegistrationService
     {
     public:
         void RegisterPlugin(
-            google::protobuf::RpcController*, const node::v6::RegisterPluginRequest*,
-            node::v6::RegisterPluginResponse* response, google::protobuf::Closure* done
+            google::protobuf::RpcController*, const node::v7::RegisterPluginRequest*,
+            node::v7::RegisterPluginResponse* response, google::protobuf::Closure* done
         ) override
         {
             brpc::ClosureGuard guard(done);
-            response->set_protocol_version(6);
+            response->set_protocol_version(7);
             response->set_success(true);
         }
         void PluginHeartbeat(
-            google::protobuf::RpcController*, const node::v6::PluginHeartbeatRequest*,
-            node::v6::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+            google::protobuf::RpcController*, const node::v7::PluginHeartbeatRequest*,
+            node::v7::PluginHeartbeatResponse* response, google::protobuf::Closure* done
         ) override
         {
             brpc::ClosureGuard guard(done);
             entered.set_value();
             release.wait();
-            response->set_protocol_version(6);
+            response->set_protocol_version(7);
             response->set_registered(true);
         }
         std::promise<void> entered;
@@ -447,10 +441,10 @@ TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsLi
             EXPECT_EQ(channel.Init(options.listenEndpoint.c_str(), nullptr), 0);
             brpc::Controller controller;
             controller.set_timeout_ms(500);
-            v6::PluginRuntimeService_Stub stub(&channel);
-            v6::ProbeRequest request;
-            v6::ProbeResponse response;
-            request.set_protocol_version(6);
+            v7::PluginRuntimeService_Stub stub(&channel);
+            v7::ProbeRequest request;
+            v7::ProbeResponse response;
+            request.set_protocol_version(7);
             stub.Probe(&controller, &request, &response, nullptr);
             EXPECT_FALSE(controller.Failed());
             EXPECT_TRUE(response.stopping());

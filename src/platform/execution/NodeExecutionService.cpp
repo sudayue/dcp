@@ -3,6 +3,7 @@
  */
 #include "NodeExecutionService.h"
 
+#include <chrono>
 #include <condition_variable>
 #include <exception>
 #include <mutex>

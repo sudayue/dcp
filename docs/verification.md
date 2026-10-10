@@ -1,5 +1,18 @@
 # DCP 验证约定
 
+## 2026-10-10：contracts/data 功能收敛及 RPC v7
+
+当前公共合同按插件、载荷、执行收拢；来源分类及公共adapter删除，静态加载adapter保留。
+公共与平台内部RPC均为v7，静态身份和受管投影均为schema7；HTTP路径保持v3，声学protobuf v1和Model ABI保持。
+data错误映射位于存储目标，直接使用steady_clock，内部清理故障从饱和计数推导。
+
+本轮实际Debug/Release正式构建通过。Release全量107/107；Debug全量105/107后，两个旧协议版本夹具修正
+并精确复验2/2，最终107项均已覆盖通过。两模式实际依赖门禁通过；LLVM18格式143文件通过。
+22个关键tidy单元的测试optional阻断修正后复验通过；ASan/UBSan及LSan专项首轮15/15。
+原失败输出保留，不称失败批次全量通过。命令、日志、最终输入复验与未覆盖范围见
+[本轮实施记录](remediation/contracts-data-convergence-2026-10-10.md)。
+文档冻结后只复验受影响组件包，不重复已经有效的行为选择。未执行TSan、性能矩阵或aarch64实机，未部署或发布。
+
 ## 2026-10-10：载荷不变量、临时数据索引与执行结果值
 
 ExecutionPayload 以 InlinePayload/DataReference 私有互斥分支维护唯一 schema，PayloadSchema 移至独立窄头。

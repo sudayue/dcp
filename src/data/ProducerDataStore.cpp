@@ -1,6 +1,7 @@
 #include "ProducerDataStore.h"
 
 #include <array>
+#include <chrono>
 #include <condition_variable>
 #include <map>
 #include <mutex>
@@ -13,7 +14,7 @@
 #include <openssl/crypto.h>
 #include <openssl/rand.h>
 
-#include "contracts/PayloadSchema.h"
+#include "contracts/PayloadContract.h"
 #include "contracts/ValueFormat.h"
 #include "infra/identity/Uuid.h"
 
@@ -26,12 +27,12 @@ struct PublishedObject
     std::shared_ptr<void> keepAlive;
     std::shared_ptr<BlobStore> storage;
     DataReference reference;
-    DataTimePoint expiresAt;
+    std::chrono::steady_clock::time_point expiresAt;
     std::optional<DataOrigin> origin;
     std::string consumptionToken;
     bool ready = false;
     ~PublishedObject() { storage->Release(reference.objectId); }
-    bool CanAcquire(const DataReference& expected, DataTimePoint now) const noexcept
+    bool CanAcquire(const DataReference& expected, std::chrono::steady_clock::time_point now) const noexcept
     {
         return ready && reference == expected && now < expiresAt;
     }
@@ -42,8 +43,8 @@ struct DataObjectLease::Impl
 {
     std::shared_ptr<PublishedObject> object;
     BlobLease file;
-    DataTimePoint expiresAt;
-    Impl(std::shared_ptr<PublishedObject> source, BlobLease borrowed, DataTimePoint expires)
+    std::chrono::steady_clock::time_point expiresAt;
+    Impl(std::shared_ptr<PublishedObject> source, BlobLease borrowed, std::chrono::steady_clock::time_point expires)
         : object(std::move(source))
         , file(std::move(borrowed))
         , expiresAt(expires)
@@ -67,7 +68,7 @@ bool DataObjectLease::Read(std::size_t offset, char* buffer, std::size_t length,
 
 struct ProducerDataStore::Impl
 {
-    using Expiries = std::set<std::pair<DataTimePoint, std::string>>;
+    using Expiries = std::set<std::pair<std::chrono::steady_clock::time_point, std::string>>;
     struct ObjectRecord
     {
         std::shared_ptr<PublishedObject> object;
@@ -189,7 +190,7 @@ ProducerDataStore::ProducerDataStore(std::string producerInstanceId, ProducerDat
         while (!m_impl->closed) {
             m_impl->condition.wait_for(lock, std::chrono::milliseconds(20));
             lock.unlock();
-            Sweep(DataTimePoint::clock::now());
+            Sweep(std::chrono::steady_clock::now());
             lock.lock();
         }
     });
@@ -199,8 +200,8 @@ ProducerDataStore::~ProducerDataStore()
     Close();
 }
 DataPublishResult ProducerDataStore::Publish(
-    const execution_contract::ExecutionPayload& payload, std::string nodeInstanceId, DataTimePoint expiresAt,
-    std::shared_ptr<void> keepAlive, std::optional<DataOrigin> origin
+    const execution_contract::ExecutionPayload& payload, std::string nodeInstanceId,
+    std::chrono::steady_clock::time_point expiresAt, std::shared_ptr<void> keepAlive, std::optional<DataOrigin> origin
 )
 {
     return PublishObject(
@@ -210,8 +211,9 @@ DataPublishResult ProducerDataStore::Publish(
 }
 
 DataPublishResult ProducerDataStore::PublishObject(
-    const execution_contract::ExecutionPayload& payload, std::string nodeInstanceId, DataTimePoint expiresAt,
-    std::shared_ptr<void> keepAlive, std::optional<DataOrigin> origin, DataPublishMode mode
+    const execution_contract::ExecutionPayload& payload, std::string nodeInstanceId,
+    std::chrono::steady_clock::time_point expiresAt, std::shared_ptr<void> keepAlive, std::optional<DataOrigin> origin,
+    DataPublishMode mode
 )
 {
     const auto* inlinePayload = payload.Inline();
@@ -221,7 +223,7 @@ DataPublishResult ProducerDataStore::PublishObject(
     if (auto invalid = ValidatePayloadSchema(inlinePayload->schema)) {
         return BlobFailure{BlobCode::kInvalidArgument, std::move(*invalid)};
     }
-    Sweep(DataTimePoint::clock::now());
+    Sweep(std::chrono::steady_clock::now());
     if (!IsValidUuid(nodeInstanceId) || inlinePayload->bytes.empty()) {
         return BlobFailure{BlobCode::kInvalidArgument, "临时数据发布身份、期限或内容非法"};
     }
@@ -248,7 +250,7 @@ DataPublishResult ProducerDataStore::PublishObject(
     const auto& id = object->reference.objectId;
     {
         std::lock_guard<std::mutex> lock(m_impl->mutex);
-        if (expiresAt <= DataTimePoint::clock::now()) {
+        if (expiresAt <= std::chrono::steady_clock::now()) {
             return BlobFailure{BlobCode::kInvalidArgument, "临时数据发布身份、期限或内容非法"};
         }
         if (m_impl->closed || m_impl->objects.size() >= m_impl->options.maxObjects) {
@@ -277,7 +279,7 @@ DataPublishResult ProducerDataStore::PublishObject(
             std::lock_guard<std::mutex> lock(m_impl->mutex);
             const auto found = m_impl->objects.find(id);
             if (failure || m_impl->closed || found == m_impl->objects.end() || found->second.object != object ||
-                DataTimePoint::clock::now() >= expiresAt) {
+                std::chrono::steady_clock::now() >= expiresAt) {
                 if (found != m_impl->objects.end() && found->second.object == object) {
                     m_impl->UnregisterObject(found);
                 }
@@ -298,8 +300,9 @@ DataPublishResult ProducerDataStore::PublishObject(
     }
 }
 std::optional<BlobFailure> ProducerDataStore::Externalize(
-    execution_contract::ExecutionPayload& payload, std::string nodeInstanceId, DataTimePoint expiresAt,
-    std::shared_ptr<void> keepAlive, std::optional<DataOrigin> origin, DataPublishMode mode
+    execution_contract::ExecutionPayload& payload, std::string nodeInstanceId,
+    std::chrono::steady_clock::time_point expiresAt, std::shared_ptr<void> keepAlive, std::optional<DataOrigin> origin,
+    DataPublishMode mode
 )
 {
     if (const auto* reference = payload.Reference()) {
@@ -321,7 +324,7 @@ std::optional<BlobFailure> ProducerDataStore::Externalize(
         std::lock_guard<std::mutex> lock(m_impl->mutex);
         const auto found = m_impl->objects.find(reference.objectId);
         if (found == m_impl->objects.end() ||
-            !found->second.object->CanAcquire(reference, DataTimePoint::clock::now())) {
+            !found->second.object->CanAcquire(reference, std::chrono::steady_clock::now())) {
             return BlobFailure{BlobCode::kNotReady, "转交消费权前发布已撤销或到期"};
         }
         payload.Externalize(DataConsumption{std::move(reference), found->second.object->consumptionToken});
@@ -335,19 +338,21 @@ std::optional<DataReference> ProducerDataStore::Describe(const DataReference& re
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     const auto found = m_impl->objects.find(reference.objectId);
     if (m_impl->closed || found == m_impl->objects.end() ||
-        !found->second.object->CanAcquire(reference, DataTimePoint::clock::now())) {
+        !found->second.object->CanAcquire(reference, std::chrono::steady_clock::now())) {
         return std::nullopt;
     }
     return found->second.object->reference;
 }
-DataAcquireResult ProducerDataStore::Acquire(const DataReference& reference, DataTimePoint expiresAt)
+DataAcquireResult ProducerDataStore::Acquire(
+    const DataReference& reference, std::chrono::steady_clock::time_point expiresAt
+)
 {
     // 准入前回收到期登记；访问正确性仍由每次取得锁后的目标期限判断保证。
-    Sweep(DataTimePoint::clock::now());
+    Sweep(std::chrono::steady_clock::now());
     std::shared_ptr<PublishedObject> object;
     {
         std::lock_guard<std::mutex> lock(m_impl->mutex);
-        const auto now = DataTimePoint::clock::now();
+        const auto now = std::chrono::steady_clock::now();
         if (expiresAt <= now) {
             return DataFailure{DataCode::kTimeout, "获取数据前期限已到"};
         }
@@ -365,19 +370,7 @@ DataAcquireResult ProducerDataStore::Acquire(const DataReference& reference, Dat
     }
     auto borrowed = m_impl->storage->Acquire(reference.objectId);
     if (auto* failure = std::get_if<BlobFailure>(&borrowed)) {
-        switch (failure->code) {
-            case BlobCode::kCapacity:
-                return DataFailure{DataCode::kCapacity, failure->message};
-            case BlobCode::kNotFound:
-                return DataFailure{DataCode::kNotFound, failure->message};
-            case BlobCode::kNotReady:
-                return DataFailure{DataCode::kNotReady, failure->message};
-            case BlobCode::kInvalidArgument:
-            case BlobCode::kDuplicate:
-                return DataFailure{DataCode::kInvalidArgument, failure->message};
-            case BlobCode::kStorageError:
-                return DataFailure{DataCode::kStorageFailure, failure->message};
-        }
+        return ToDataFailure(*failure);
     }
     auto lease = std::shared_ptr<DataObjectLease>(new DataObjectLease(
         std::make_unique<DataObjectLease::Impl>(object, std::get<BlobLease>(std::move(borrowed)), expiresAt)
@@ -387,7 +380,7 @@ DataAcquireResult ProducerDataStore::Acquire(const DataReference& reference, Dat
     const auto& leaseId = std::get<std::string>(acquired);
     {
         std::lock_guard<std::mutex> lock(m_impl->mutex);
-        const auto now = DataTimePoint::clock::now();
+        const auto now = std::chrono::steady_clock::now();
         const auto found = m_impl->objects.find(reference.objectId);
         // 底层存储同步边界之后，重新核对发布权及两个期限；租约允许晚于发布期限。
         if (m_impl->closed || found == m_impl->objects.end() || found->second.object != object ||
@@ -409,7 +402,7 @@ std::shared_ptr<DataObjectLease> ProducerDataStore::Borrow(const DataReference& 
     if (m_impl->closed || found == m_impl->leases.end() || found->second.lease->Reference() != reference) {
         return {};
     }
-    if (found->second.lease->m_impl->expiresAt <= DataTimePoint::clock::now()) {
+    if (found->second.lease->m_impl->expiresAt <= std::chrono::steady_clock::now()) {
         removed = found->second.lease;
         m_impl->UnregisterLease(found);
         return {};
@@ -512,7 +505,7 @@ void ProducerDataStore::CancelRoot(const std::string& rootTaskId)
 {
     Cancel([&rootTaskId](const auto& origin) { return origin.rootTaskId == rootTaskId; });
 }
-void ProducerDataStore::Sweep(DataTimePoint now)
+void ProducerDataStore::Sweep(std::chrono::steady_clock::time_point now)
 {
     std::vector<std::shared_ptr<DataObjectLease>> leases;
     std::vector<std::shared_ptr<PublishedObject>> objects;

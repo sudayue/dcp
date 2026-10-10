@@ -29,7 +29,7 @@
 #include "NodeReservation.h"
 #include "NodeTypes.h"
 #include "contracts/ExecutionContract.h"
-#include "platform/node/PluginPublication.h"
+#include "contracts/PluginContract.h"
 
 namespace dcp {
 
@@ -39,7 +39,7 @@ namespace dcp {
  * @brief Master 侧 Worker 状态权威
  *
  * 收敛 Worker 目录（instance_id fencing、心跳 TTL、路由索引）、路由选择策略和实例失效。
- * 维护精确发布的实时可用性与负载，并聚合完整 PluginPublication 供发现和选择。
+ * 维护精确发布的实时可用性与负载，并聚合完整 PluginDefinition 供发现和选择。
  */
 class NodeService final
 {
@@ -80,8 +80,8 @@ public:
     NodeAdmission CheckAdmission(const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes)
         const;
     /** @brief 聚合在线 Worker 的精确发布，按发布标识去重并稳定排序。 */
-    std::vector<PluginPublication> ListPluginPublications() const;
-    std::vector<PluginPublication> ListPublicPluginPublications() const;
+    std::vector<PluginDefinition> ListPluginPublications() const;
+    std::vector<PluginDefinition> ListPublicPluginPublications() const;
     std::optional<std::string> ResolveDataProducer(
         const std::string& nodeInstanceId, const std::string& producerInstanceId
     ) const;

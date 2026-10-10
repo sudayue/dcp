@@ -1,12 +1,13 @@
 /**
  * @file PluginClient.cpp
- * @brief 节点到 Plugin v6 进程的 RPC Client 实现
+ * @brief 节点到 Plugin v7 进程的 RPC Client 实现
  */
 
 #include "PluginClient.h"
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <exception>
 #include <limits>
 #include <map>
@@ -22,8 +23,8 @@
 #include "infra/log/Log.h"
 #include "infra/net/Endpoint.h"
 #include "platform/execution/ExecutionTransportFailure.h"
-#include "plugin_runtime_v6.pb.h"
-#include "transport/ExecutionV6Codec.h"
+#include "plugin_runtime_v7.pb.h"
+#include "transport/ExecutionV7Codec.h"
 
 namespace dcp {
 using dcp::execution_contract::ExecutionSuccess;
@@ -50,7 +51,7 @@ using execution_contract::ExecutionOutcome;
 struct PluginClient::ChannelEntry
 {
     brpc::Channel channel;
-    std::unique_ptr<dcp::plugin::v6::PluginRuntimeService_Stub> stub;
+    std::unique_ptr<dcp::plugin::v7::PluginRuntimeService_Stub> stub;
 };
 
 void ValidatePluginClientOptions(const PluginClientOptions& options)
@@ -91,10 +92,10 @@ PluginProbeResult PluginClient::Probe(const std::string& endpoint)
         result.message = "无法连接到插件端点：" + endpoint;
         return result;
     }
-    dcp::plugin::v6::PluginRuntimeService_Stub stub(&channel);
-    dcp::plugin::v6::ProbeRequest request;
-    request.set_protocol_version(protocol::v6::kExecutionProtocolVersion);
-    dcp::plugin::v6::ProbeResponse response;
+    dcp::plugin::v7::PluginRuntimeService_Stub stub(&channel);
+    dcp::plugin::v7::ProbeRequest request;
+    request.set_protocol_version(protocol::v7::kExecutionProtocolVersion);
+    dcp::plugin::v7::ProbeResponse response;
     brpc::Controller controller;
     controller.set_max_retry(0);
     stub.Probe(&controller, &request, &response, nullptr);
@@ -107,12 +108,12 @@ PluginProbeResult PluginClient::Probe(const std::string& endpoint)
         result.message = "插件正在停止，Probe仍可查询资源事实但不再用于准入";
         return result;
     }
-    if (response.protocol_version() != protocol::v6::kExecutionProtocolVersion || !response.has_plugin() ||
+    if (response.protocol_version() != protocol::v7::kExecutionProtocolVersion || !response.has_plugin() ||
         !IsValidUuid(response.instance_id())) {
         result.message = "插件探测返回协议版本、实例或描述无效";
         return result;
     }
-    auto advertisement = protocol::v6::ReadAdvertisement(response.plugin(), result.message);
+    auto advertisement = protocol::v7::ReadAdvertisement(response.plugin(), result.message);
     if (!advertisement) {
         return result;
     }
@@ -122,11 +123,8 @@ PluginProbeResult PluginClient::Probe(const std::string& endpoint)
         result.message = "插件探测返回实例展示名称无效";
         return result;
     }
-    result.descriptor = {
-        std::move(advertisement->definition.release), std::move(advertisement->definition.metadata),
-        std::move(advertisement->definition.operations), advertisement->definition.limits
-    };
-    result.policy = PluginCapabilities{std::move(advertisement->enabledOperations), advertisement->maxLiveSessions};
+    result.descriptor = std::move(advertisement->definition);
+    result.policy = std::move(advertisement->capabilities);
     result.instanceId = response.instance_id();
     result.instanceName = name;
     return result;
@@ -155,8 +153,8 @@ void PluginClient::ExecuteAsync(
         std::shared_ptr<Impl> impl;
         std::shared_ptr<ChannelEntry> channel;
         node_execution::PluginTarget target;
-        execution::v6::ExecuteRequest request;
-        execution::v6::ExecuteResponse response;
+        execution::v7::ExecuteRequest request;
+        execution::v7::ExecuteResponse response;
         brpc::Controller controller;
         PluginSelection selection;
         PayloadSchema outputSchema;
@@ -182,7 +180,7 @@ void PluginClient::ExecuteAsync(
                 }
                 return std::move(failure.outcome);
             }
-            auto outcome = protocol::v6::ReadOutcome(
+            auto outcome = protocol::v7::ReadOutcome(
                 std::move(response), request.request_id(), selection, outputSchema, maxResultBytes
             );
             if (const auto* success = std::get_if<ExecutionSuccess>(&outcome.value)) {
@@ -266,7 +264,7 @@ void PluginClient::ExecuteAsync(
         call->outputSchema = operation->output;
         call->target = std::move(target);
         call->maxResultBytes = invocation.maxResultBytes;
-        protocol::v6::WriteInvocation(std::move(invocation), call->target.instanceId, &call->request);
+        protocol::v7::WriteInvocation(std::move(invocation), call->target.instanceId, &call->request);
         call->controller.set_timeout_ms(static_cast<int>(budgetMs));
         call->controller.set_max_retry(0);
         completion = std::make_unique<Completion>(call);
@@ -320,7 +318,7 @@ std::shared_ptr<PluginClient::ChannelEntry> PluginClient::GetOrCreateChannel(con
         ERRLOG("PluginClient 无法初始化 Channel: endpoint=%s", target.rpcEndpoint.c_str());
         return nullptr;
     }
-    entry->stub = std::make_unique<dcp::plugin::v6::PluginRuntimeService_Stub>(&entry->channel);
+    entry->stub = std::make_unique<dcp::plugin::v7::PluginRuntimeService_Stub>(&entry->channel);
     std::lock_guard<bthread::Mutex> lock(m_impl->m_mutex);
     if (m_impl->m_options.isCurrent && !m_impl->m_options.isCurrent({target.rpcEndpoint, target.instanceId})) {
         return nullptr;

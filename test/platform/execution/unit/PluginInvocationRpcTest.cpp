@@ -15,14 +15,14 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
+#include "contracts/PluginContract.h"
 #include "execution/NodeExecutionService.h"
 #include "execution/PluginInvocationRpc.h"
 #include "infra/identity/Uuid.h"
-#include "platform/node/PluginPublication.h"
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
 #include "support/InvocationTestSupport.h"
 #include "support/PluginCapabilitiesTestSupport.h"
-#include "transport/ExecutionV6Codec.h"
+#include "transport/ExecutionV7Codec.h"
 #include "transport/TaskInvocationClient.h"
 
 namespace dcp {
@@ -37,7 +37,7 @@ protected:
     void SetUp() override
     {
         m_descriptor.release.pluginId = "test.workflow";
-        m_descriptor.metadata.displayName = "子调用边界测试";
+        m_descriptor.displayName = "子调用边界测试";
         m_descriptor.release.version = "1.0.0";
         m_descriptor.release.packageDigest.assign(64, 'a');
         m_descriptor.operations = {
@@ -98,7 +98,7 @@ protected:
         invocation.remainingTimeoutMs = 2000;
         return invocation;
     }
-    PluginPublication m_descriptor;
+    PluginDefinition m_descriptor;
     std::string m_nodeId = GenerateUuidV4();
     std::string m_controlId = GenerateUuidV4();
     std::string m_pluginId = GenerateUuidV4();
@@ -133,9 +133,9 @@ TEST_F(PluginInvocationRpcTest, InlineCompletionThenThrowCannotWriteReplyAgain)
         int calls = 0;
         void Run() override { ++calls; }
     } complete;
-    task::v6::InvokeChildRequest request;
-    protocol::v6::WriteChildInvocation(Invocation(), m_nodeId, &request);
-    task::v6::InvokeChildResponse response;
+    task::v7::InvokeChildRequest request;
+    protocol::v7::WriteChildInvocation(Invocation(), m_nodeId, &request);
+    task::v7::InvokeChildResponse response;
     brpc::Controller controller;
     rpc.InvokeChild(&controller, &request, &response, &complete);
     EXPECT_EQ(complete.calls, 1);
@@ -164,9 +164,9 @@ TEST_F(PluginInvocationRpcTest, WrongCallerInstanceOrTaskCannotReachChildPort)
         } else {
             invocation.callerTaskId = GenerateUuidV4();
         }
-        task::v6::InvokeChildRequest request;
-        protocol::v6::WriteChildInvocation(std::move(invocation), m_nodeId, &request);
-        task::v6::InvokeChildResponse response;
+        task::v7::InvokeChildRequest request;
+        protocol::v7::WriteChildInvocation(std::move(invocation), m_nodeId, &request);
+        task::v7::InvokeChildResponse response;
         brpc::Controller controller;
         rpc.InvokeChild(&controller, &request, &response, nullptr);
         EXPECT_TRUE(response.execution().has_error());
@@ -284,9 +284,9 @@ TEST(TaskMonitorTest, SlowQueriesVisitRecordsBeyondFirstBatchAndRetryStop)
 {
     PluginDirectory directory;
     const auto pluginId = GenerateUuidV4();
-    PluginPublication descriptor;
+    PluginDefinition descriptor;
     descriptor.release.pluginId = "test.monitor";
-    descriptor.metadata.displayName = "退出收敛测试";
+    descriptor.displayName = "退出收敛测试";
     descriptor.release.version = "1.0.0";
     descriptor.release.packageDigest.assign(64, 'a');
     descriptor.limits.maxQueued = 128;

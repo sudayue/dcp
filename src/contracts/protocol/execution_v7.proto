@@ -1,6 +1,6 @@
 syntax = "proto3";
-package dcp.execution.v6;
-import "common_v6.proto";
+package dcp.execution.v7;
+import "common_v7.proto";
 option cc_enable_arenas = true;
 
 message ExecutionTarget {
@@ -16,12 +16,12 @@ message DataReference {
     string object_id = 3;
     string schema_id = 4;
     uint32 schema_version = 5;
-    dcp.common.v6.PayloadEncoding encoding = 6;
+    dcp.common.v7.PayloadEncoding encoding = 6;
     uint64 length = 7;
     string sha256 = 8;
 }
 message InlinePayload {
-    dcp.common.v6.PayloadSchema schema = 1;
+    dcp.common.v7.PayloadSchema schema = 1;
     bytes data = 2;
 }
 message ReferencePayload {

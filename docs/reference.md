@@ -38,11 +38,11 @@ build/debug/bin/dcp_platform --config=config/platform.yaml
 `platform.control_endpoint` 登记，提供插件登记和执行。`platform.rpc_endpoint` 是固定
 节点地址，必须可被控制节点及本机插件访问。execution 的控制地址不能指向自身。
 具体插件使用 `platform_endpoint` 配置连接该 RPC 地址，旧 worker_endpoint 配置拒绝。
-当前 HTTP 路径为 `/api/dcp/v3/`，旧 v2 路由返回 404。v6 Compute/Workflow 已接入正式宿主；
+当前 HTTP 路径为 `/api/dcp/v3/`，旧 v2 路由返回 404。v7 Compute/Workflow 已接入正式宿主；
 VERSION 为 4.0.0；正式组件为 platform/acoustic/model，完整声学计算由 dcp_acoustic 承担。
 
 ```text
-HTTP v3 -> Platform(control) -> RPC v6 Platform(execution) -> RPC v6 Plugin Process
+HTTP v3 -> Platform(control) -> RPC v7 Platform(execution) -> RPC v7 Plugin Process
 combined = 同进程控制与执行组件，本地 NodeExecutionService 直接派发
 ```
 
@@ -59,7 +59,7 @@ src/modules/acoustic/Contract/   业务纯值和结果合成
 
 `PluginHostApp` 在具体进程内组合 Runtime、监听和登记；它不创建其他插件进程。
 算法进程通过 dcpctl、systemd 或人工显式启动。Worker 不扫描、加载或启动算法。
-Builtin/External 表示来源，二者使用同一 PluginExecutor 和协议。
+具体加载器统一接入 PluginExecutor 和 RPC v7，公共定义不携带来源分类。
 首期不提供通用可安装 Plugin SDK；后续 SDK 接入插件仍需明确业务适配和生命周期。
 
 ## 3. 配置
@@ -161,7 +161,7 @@ GET /api/dcp/v3/plugins/{plugin_id}
 ```
 
 目录来自 Master 实时 Worker 报告，列出稳定 `plugin_id`、精确 `version/package_digest`、
-`source/adapter`、操作的输入/输出 schema，以及完整独立 `capacity_profiles`。
+操作的输入/输出 schema，以及完整独立 `capacity_profiles`。
 容量配置不拼接不同实例的最大输入/输出值。HEAD 支持同一查询合同。
 
 ### 4.2 提交 Job
@@ -266,7 +266,7 @@ used_bytes 包含未完成输出预留以及下载持有的逻辑过期文件；
 | plugin_id | 稳定实现标识，内置声学为 dcp.acoustic |
 | version/package_digest | 精确发布，摘要为 SHA-256，同版本不同内容拒绝登记 |
 | operation/schema | 操作及输入输出业务协议；声学为 calculate/solve_section |
-| source/adapter | builtin/external 来源与外部 ABI 适配信息 |
+| adapter（仅静态登记） | 具体加载适配信息，不进入公共定义和运维发现 |
 | instance_name | 本机运维选择的展示名 |
 | instance_id | 每次启动全新的 UUID，隔离旧响应/续租 |
 
@@ -282,10 +282,10 @@ cstr 输出必须可用 free 释放。外部模型可能没有协作停止检查
 包元数据及所有普通文件参与摘要；校验架构、动态库及声明符号后再登记和执行。
 通用 Model 接入不自动把其他 JSON 算法认作声场 protobuf；业务语义转换须独立实现并数值验收。
 
-静态 `db/plugin.db`为schema6，只读身份解析；运行 `data/platform_runtime_v6.db`为schema6单向投影。
+静态 `db/plugin.db`为schema7，只读身份解析；运行 `data/platform_runtime_v7.db`为schema7单向投影。
 worker_runtime保存准确节点身份，plugin_runtime保存插件UUID/端点/名称、完整发布与启用子集，
 operation_runtime保存逐操作kind/visibility/schema和实际启用能力。旧库保持原样；仅带受管标记的
-schema6投影允许重建。显式路径指向旧库时投影降级，路由继续使用内存权威。
+schema7投影允许重建。显式路径指向旧库时投影降级，路由继续使用内存权威。
 Worker 内存 PluginDirectory 是活实例/租约权威，Master 根据活 Worker 报告选择精确发布。
 投影损坏或停止写入不改变调度。NodeService 后台合并变化并单事务对账，失败重试；/api/dcp/v3/metrics 的 worker_projection.available 表示连接最近写入状态，converged 表示当前权威变化已成功投影，两者不能互相替代。旧 schema 5 静态库只能用显式映射工具迁移，
 生产库不会因为启动或安装而被自动整体替换。
@@ -370,7 +370,7 @@ manual dcpctl 不提供自动监督或自动重启；需要监督时由进程管
 ## 8. 网络与版本边界
 
 平台没有调用者认证；实例 UUID 用于代际隔离，不是安全凭证。网络访问控制由部署环境提供。
-内部 RPC v6、HTTP v3 和静态 schema 6 要整套切换，不能与旧宿主/旧 RPC 混用。
+内部 RPC v7、HTTP v3 和静态 schema 7 要整套切换，不能与旧宿主/旧 RPC 混用。
 首期 Job 不持久恢复，Master 重启后旧 Job 返回 404；正常 TTL 保证不覆盖磁盘故障或人工破坏。
 日志不记录完整业务 payload，关联使用 job_id/request_id/plugin_id/version/package_digest/instance_id。
 
@@ -402,7 +402,7 @@ Conan 版本固定于 `conan/CONAN_VERSION`（当前 2.29.1）；所有构建、
 Platform 的 `platform.max_input_bytes` 统一控制接收与发布广告上限（默认 16 MiB，范围 1 字节至 256 MiB）；实际每插件广告取本上限与插件上限较小值。Model 输入和成功结果允许任意合法 JSON 值，宣告成功前核对结果为合法 JSON，错误文本不包装成成功的 model.json。Runtime 期限/停止通知在有界通知线程中执行，回调尾部保留真实槽位及队列额度，停止等待遵守 shutdown_timeout_ms。
 
 /status：控制能力未就绪返回 503，就绪返回 200；combined 完成本地节点登记后才发布 ready。
-内部 v6 ReportPlugins 必须携带大于上次的非零 report_sequence；旧协议节点须同步升级。
+内部 v7 ReportPlugins 必须携带大于上次的非零 report_sequence；旧协议节点须同步升级。
 
 ## 公共合同与协议开发
 
@@ -421,9 +421,22 @@ TaskInvocationClient 的 CloseInvocations 保留最终报告，所有执行尾�
 Platform 内部协议及 RPC 支持归所属业务，插件绑定归 framework/execution。
 测试入口增加 data、transport suite；生成入口必须显式声明 IMPORT_DIRS/DEPENDS，重复文件或生成名配置失败。
 
-### RPC v6 切换
+### RPC v7 切换
 
-Platform、Plugin Process 和 plugin_probe 使用同一 RPC v6；不支持与 v5 进程混跑。
+Platform、Plugin Process 和 plugin_probe 使用同一 RPC v7；不支持与 v5 进程混跑。
 切换时先停止根接纳，按现有取消/排空流程结束旧任务，再停止旧插件与平台，按依赖顺序启动新组件。
 不恢复或重放旧执行。HTTP 仍为 /api/dcp/v3/，声学 protobuf v1、算法 ABI 和数据库 Schema 不变。
 所有任务 RPC 通过 taskId 定位权威记录，删除了 TaskScope 消息及独立 scopeId。
+
+### contracts/data v7 切换与回退
+
+Platform、插件进程、探针和运维脚本必须整套使用 RPC v7。HTTP 继续使用 /api/dcp/v3，
+插件发现/Probe/运维投影不再返回 source 或 adapter；静态包检查仍输出加载登记所需的 adapter。
+新登记 JSON 拒绝 source 字段。声学请求 protobuf v1 和 Model 算法 ABI 保持。
+
+停止修改静态库的进程后，先对 plugin.db 执行 migrate-plugin-db.py --check-only，
+再执行显式迁移并保存自动创建的备份；v2～v6 按既有审核链接续至 schema 7。
+6→7 保留显示、适配器、启用状态、外部名称/版本、NULL 或已绑定摘要和摘要不可覆盖触发器。
+回退必须恢复旧整套程序及对应静态库备份，不能让旧程序读写 schema 7。
+运维投影默认改为 data/platform_runtime_v7.db；显式旧路径诊断降级且不删除旧文件。
+新版本只自动重建同版本、具有受管标记的投影，不以投影参与路由或授权。

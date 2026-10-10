@@ -21,7 +21,7 @@ node_execution::RegisterPluginCommand Command(const std::string& instanceId, con
     command.instanceName = "节点测试";
     auto& descriptor = command.descriptor;
     descriptor.release.pluginId = "test.echo";
-    descriptor.metadata.displayName = "测试能力";
+    descriptor.displayName = "测试能力";
     descriptor.release.version = "1.0";
     descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {{"echo.copy", {"echo.input", 1}, {"echo.output", 1}}};
@@ -48,7 +48,7 @@ TEST(PluginReleaseCatalog, DifferentInstanceCapacityAndDisplayNamesDoNotConflict
     auto second = Command("second", "127.0.0.1:2");
     second.descriptor.limits.maxRunning = 2;
     second.descriptor.limits.maxInputBytes = 16;
-    second.descriptor.metadata.displayName = "可变展示名";
+    second.descriptor.displayName = "可变展示名";
     ASSERT_TRUE(catalog.ReplaceVerified(test::EnabledRegistration(first), now).IsSuccess());
     ASSERT_TRUE(catalog.ReplaceVerified(test::EnabledRegistration(second), now).IsSuccess());
     EXPECT_EQ(catalog.Count(now), 2U);

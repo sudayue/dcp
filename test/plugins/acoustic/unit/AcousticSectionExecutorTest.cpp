@@ -1,3 +1,4 @@
+#include <chrono>
 #include <fstream>
 #include <string>
 #include <variant>
@@ -88,8 +89,6 @@ TEST(AcousticSectionExecutorTest, DescribesBuiltinSourceWithSamePlatformExecutio
     const auto descriptor = plugin::AcousticDescriptor(std::string(64, 'a'));
     EXPECT_FALSE(descriptor.Validate().has_value());
     EXPECT_EQ(descriptor.release.pluginId, "dcp.acoustic");
-    EXPECT_EQ(descriptor.metadata.source, PluginSource::kBuiltin);
-    EXPECT_TRUE(descriptor.metadata.adapter.empty());
     ASSERT_EQ(descriptor.operations.size(), 2U);
     EXPECT_EQ(descriptor.operations[1].name, kSolveSectionOperation);
     EXPECT_EQ(descriptor.operations[1].input.encoding, execution_contract::PayloadEncoding::kProtobuf);

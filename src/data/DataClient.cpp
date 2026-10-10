@@ -2,6 +2,7 @@
 #include "DataClient.h"
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
@@ -12,18 +13,18 @@
 #include <brpc/controller.h>
 
 #include "DataRpcCodec.h"
-#include "data_v6.pb.h"
+#include "data_v7.pb.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "infra/net/Endpoint.h"
-#include "transport/ExecutionV6Codec.h"
+#include "transport/ExecutionV7Codec.h"
 
 namespace dcp::data {
 namespace {
-int Timeout(DataTimePoint deadline)
+int Timeout(std::chrono::steady_clock::time_point deadline)
 {
     const auto remaining =
-        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - DataTimePoint::clock::now());
+        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
     return static_cast<int>(std::clamp<std::int64_t>(remaining.count(), 0, 1000));
 }
 std::shared_ptr<brpc::Channel> Channel(const std::string& endpoint)
@@ -40,11 +41,11 @@ std::shared_ptr<brpc::Channel> Channel(const std::string& endpoint)
     }
     return channel;
 }
-void WriteObject(const DataReference& reference, v6::DataObjectRequest* request)
+void WriteObject(const DataReference& reference, v7::DataObjectRequest* request)
 {
-    request->set_protocol_version(6);
+    request->set_protocol_version(7);
     request->set_expected_instance_id(reference.producerInstanceId);
-    protocol::v6::WriteDataReference(reference, request->mutable_reference());
+    protocol::v7::WriteDataReference(reference, request->mutable_reference());
 }
 }  // namespace
 struct DataClient::State
@@ -73,7 +74,7 @@ struct DataClient::ReadSession
     std::shared_ptr<brpc::Channel> channel;
     DataReference reference;
     std::string leaseId;
-    DataTimePoint deadline;
+    std::chrono::steady_clock::time_point deadline;
     std::function<bool()> stopRequested;
     ~ReadSession()
     {
@@ -81,14 +82,14 @@ struct DataClient::ReadSession
             return;
         }
         try {
-            v6::DataReleaseRequest request;
+            v7::DataReleaseRequest request;
             WriteObject(reference, request.mutable_object());
             request.set_lease_id(leaseId);
-            v6::DataReleaseResponse response;
+            v7::DataReleaseResponse response;
             brpc::Controller controller;
             controller.set_timeout_ms(200);
             controller.set_max_retry(0);
-            v6::DataProducerService_Stub stub(channel.get());
+            v7::DataProducerService_Stub stub(channel.get());
             stub.ReleaseLease(&controller, &request, &response, nullptr);
         } catch (...) {
             WARNLOG("数据释放RPC异常，来源租约保留到生产者期限清理");
@@ -107,7 +108,7 @@ struct DataClient::ReadSession
         if (stopRequested && stopRequested()) {
             return DataFailure{DataCode::kCancelled, "数据传输已取消"};
         }
-        if (DataTimePoint::clock::now() >= deadline) {
+        if (std::chrono::steady_clock::now() >= deadline) {
             return DataFailure{DataCode::kTimeout, "数据传输期限已到"};
         }
         return std::nullopt;
@@ -121,12 +122,12 @@ std::optional<DataFailure> DataClient::ReadSession::Read(
         if (auto failure = StopFailure()) {
             return failure;
         }
-        v6::DataChunkRequest request;
+        v7::DataChunkRequest request;
         WriteObject(reference, request.mutable_object());
         request.set_lease_id(leaseId);
         request.set_offset(offset);
         request.set_length(static_cast<std::uint32_t>(length));
-        v6::DataChunkResponse response;
+        v7::DataChunkResponse response;
         brpc::Controller controller;
         const auto timeout = Timeout(deadline);
         if (timeout == 0) {
@@ -134,7 +135,7 @@ std::optional<DataFailure> DataClient::ReadSession::Read(
         }
         controller.set_timeout_ms(timeout);
         controller.set_max_retry(0);
-        v6::DataProducerService_Stub stub(channel.get());
+        v7::DataProducerService_Stub stub(channel.get());
         stub.Read(&controller, &request, &response, nullptr);
         if (auto failure = StopFailure()) {
             return failure;
@@ -142,7 +143,7 @@ std::optional<DataFailure> DataClient::ReadSession::Read(
         if (controller.Failed()) {
             return DataFailure{DataCode::kTransportFailure, "数据生产者读取 RPC 失败：" + controller.ErrorText()};
         }
-        if (response.protocol_version() != 6) {
+        if (response.protocol_version() != 7) {
             return DataFailure{DataCode::kTransportFailure, "数据分块响应协议版本失配"};
         }
         if (response.has_error()) {
@@ -165,24 +166,24 @@ std::optional<DataFailure> DataClient::ReadSession::Read(
 std::optional<DataFailure> DataClient::ReadSession::Consume(DataConsumption consumption) const
 {
     // 同一 ReadSession 的许可覆盖确认 RPC 及其返回尾部；清理不重试、不重放执行。
-    v6::DataConsumeRequest request;
+    v7::DataConsumeRequest request;
     WriteObject(consumption.reference, request.mutable_object());
     request.set_consumption_token(std::move(consumption.token));
-    v6::DataConsumeResponse response;
+    v7::DataConsumeResponse response;
     brpc::Controller controller;
     controller.set_timeout_ms(200);
     controller.set_max_retry(0);
-    v6::DataProducerService_Stub stub(channel.get());
+    v7::DataProducerService_Stub stub(channel.get());
     stub.ConsumePublication(&controller, &request, &response, nullptr);
     std::optional<DataFailure> failure;
     if (controller.Failed()) {
         failure = DataFailure{DataCode::kTransportFailure, "数据消费确认 RPC 失败"};
-    } else if (response.protocol_version() != 6) {
+    } else if (response.protocol_version() != 7) {
         failure = DataFailure{DataCode::kTransportFailure, "数据消费确认协议版本失配"};
     } else if (response.has_error()) {
         failure = ReadFailure(response.error());
-    } else if (response.disposition() != v6::DataConsumeResponse::CONSUMED &&
-               response.disposition() != v6::DataConsumeResponse::ALREADY_ABSENT) {
+    } else if (response.disposition() != v7::DataConsumeResponse::CONSUMED &&
+               response.disposition() != v7::DataConsumeResponse::ALREADY_ABSENT) {
         failure = DataFailure{DataCode::kTransportFailure, "数据消费确认结果未知"};
     }
     if (failure) {
@@ -207,27 +208,27 @@ DataClient::~DataClient()
 }
 std::variant<std::string, DataFailure> DataClient::ResolveProducer(
     const std::string& resolverEndpoint, const std::string& resolverInstanceId, const DataReference& reference,
-    DataTimePoint deadline
+    std::chrono::steady_clock::time_point deadline
 )
 {
     if (ValidateReference(reference) || !IsValidUuid(resolverInstanceId) || Timeout(deadline) == 0) {
         return DataFailure{DataCode::kInvalidArgument, "数据引用、登记代次或剩余期限非法"};
     }
     auto channel = Channel(resolverEndpoint);
-    v6::DataResolveRequest request;
-    request.set_protocol_version(6);
+    v7::DataResolveRequest request;
+    request.set_protocol_version(7);
     request.set_expected_instance_id(resolverInstanceId);
-    protocol::v6::WriteDataReference(reference, request.mutable_reference());
-    v6::DataResolveResponse response;
+    protocol::v7::WriteDataReference(reference, request.mutable_reference());
+    v7::DataResolveResponse response;
     brpc::Controller controller;
     controller.set_timeout_ms(Timeout(deadline));
     controller.set_max_retry(0);
-    v6::DataResolverService_Stub stub(channel.get());
+    v7::DataResolverService_Stub stub(channel.get());
     stub.Resolve(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
         return DataFailure{DataCode::kTransportFailure, "数据登记解析 RPC 失败：" + controller.ErrorText()};
     }
-    if (response.protocol_version() != 6) {
+    if (response.protocol_version() != 7) {
         return DataFailure{DataCode::kInstanceMismatch, "数据登记解析协议版本失配"};
     }
     if (response.has_error()) {
@@ -240,8 +241,8 @@ std::variant<std::string, DataFailure> DataClient::ResolveProducer(
     return response.endpoint();
 }
 DataReadResult DataClient::Acquire(
-    const DataReference& reference, const std::string& resolverInstanceId, DataTimePoint deadline,
-    std::function<bool()> stopRequested
+    const DataReference& reference, const std::string& resolverInstanceId,
+    std::chrono::steady_clock::time_point deadline, std::function<bool()> stopRequested
 )
 {
     if (ValidateReference(reference) || !IsValidUuid(resolverInstanceId)) {
@@ -271,10 +272,10 @@ DataReadResult DataClient::Acquire(
             return std::move(*failure);
         }
         session->channel = Channel(std::get<std::string>(resolved));
-        v6::DataAcquireRequest request;
+        v7::DataAcquireRequest request;
         WriteObject(reference, request.mutable_object());
         const auto remaining =
-            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - DataTimePoint::clock::now());
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
         if (auto failure = session->StopFailure()) {
             return std::move(*failure);
         }
@@ -282,16 +283,16 @@ DataReadResult DataClient::Acquire(
             return DataFailure{DataCode::kTimeout, "数据登记解析后剩余期限不足"};
         }
         request.set_remaining_timeout_ms(static_cast<std::uint64_t>(remaining.count()));
-        v6::DataAcquireResponse response;
+        v7::DataAcquireResponse response;
         brpc::Controller controller;
         controller.set_timeout_ms(Timeout(deadline));
         controller.set_max_retry(0);
-        v6::DataProducerService_Stub stub(session->channel.get());
+        v7::DataProducerService_Stub stub(session->channel.get());
         stub.Acquire(&controller, &request, &response, nullptr);
         if (controller.Failed()) {
             return DataFailure{DataCode::kTransportFailure, "数据获取 RPC 失败：" + controller.ErrorText()};
         }
-        if (response.protocol_version() != 6) {
+        if (response.protocol_version() != 7) {
             return DataFailure{DataCode::kInstanceMismatch, "数据获取协议版本失配"};
         }
         if (response.has_error()) {
@@ -318,8 +319,8 @@ DataReadResult DataClient::Acquire(
     }
 }
 std::variant<execution_contract::ExecutionPayload, DataFailure> DataClient::Materialize(
-    execution_contract::ExecutionPayload payload, const std::string& resolverInstanceId, DataTimePoint deadline,
-    std::function<bool()> stopRequested
+    execution_contract::ExecutionPayload payload, const std::string& resolverInstanceId,
+    std::chrono::steady_clock::time_point deadline, std::function<bool()> stopRequested
 )
 {
     const auto* reference = payload.Reference();

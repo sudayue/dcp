@@ -197,14 +197,14 @@ def stop(prefix, kind, name, timeout=None):
 
 
 def runtime_rows(prefix, database):
-    path = database if database else prefix / "data/platform_runtime_v6.db"
+    path = database if database else prefix / "data/platform_runtime_v7.db"
     if not path.is_file():
         return [], "missing"
     try:
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)) as connection:
             connection.row_factory = sqlite3.Row
-            if connection.execute("PRAGMA user_version").fetchone()[0] != 6:
-                return [], "unavailable: 运维投影schema必须为6，旧库保持原样"
+            if connection.execute("PRAGMA user_version").fetchone()[0] != 7:
+                return [], "unavailable: 运维投影schema必须为7，旧库保持原样"
             rows = [dict(row) for row in connection.execute("SELECT * FROM plugin_runtime ORDER BY plugin_id,version,worker_endpoint")]
             for row in rows:
                 row["enabled_operations"] = json.loads(row.pop("enabled_operations_json"))

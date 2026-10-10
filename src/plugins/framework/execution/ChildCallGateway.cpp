@@ -103,7 +103,7 @@ WorkflowCancellation ChildCallGateway::Invoke(
     }
 }
 ExecutionOutcome ChildCallGateway::MaterializeResult(
-    ExecutionOutcome outcome, const std::string& parent, data::DataTimePoint deadline
+    ExecutionOutcome outcome, const std::string& parent, std::chrono::steady_clock::time_point deadline
 ) const
 {
     if (!outcome.IsSucceeded() || std::get<ExecutionSuccess>(outcome.value).result.IsInline()) {

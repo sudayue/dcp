@@ -13,7 +13,6 @@
 #include <vector>
 
 #include "contracts/PluginContract.h"
-#include "platform/node/PluginPublication.h"
 
 namespace dcp {
 struct PluginProbeResult
@@ -21,7 +20,7 @@ struct PluginProbeResult
     bool transportSucceeded = false;
     std::string instanceId;
     std::string message;
-    PluginPublication descriptor{};
+    PluginDefinition descriptor{};
     std::string instanceName{};
     std::optional<PluginCapabilities> policy = std::nullopt;
 };
@@ -36,7 +35,7 @@ struct RegisterPluginCommand
 {
     std::string instanceId;
     std::string rpcEndpoint;
-    PluginPublication descriptor{};
+    PluginDefinition descriptor{};
     std::string instanceName{};
     /// 登记必须携带明确实例能力；缺失时拒绝，不隐式启用完整定义。
     std::optional<PluginCapabilities> policy = std::nullopt;
@@ -47,7 +46,7 @@ struct PluginInstance
     std::string instanceId;
     std::string rpcEndpoint;
     TimePoint heartbeatDeadline;
-    PluginPublication descriptor{};
+    PluginDefinition descriptor{};
     std::string instanceName{};
     std::size_t activeInvocations = 0;
     PluginCapabilities policy;
@@ -57,7 +56,7 @@ struct PluginTarget
 {
     std::string instanceId;
     std::string rpcEndpoint;
-    PluginPublication descriptor{};
+    PluginDefinition descriptor{};
 };
 
 struct RuntimeToken

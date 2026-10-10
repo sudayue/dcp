@@ -1,5 +1,5 @@
 
-#include "ExecutionV6Codec.h"
+#include "ExecutionV7Codec.h"
 
 #include <algorithm>
 #include <limits>
@@ -10,7 +10,7 @@
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
 
-namespace dcp::protocol::v6 {
+namespace dcp::protocol::v7 {
 using dcp::execution_contract::ExecutionFailure;
 using dcp::execution_contract::ExecutionSuccess;
 namespace {
@@ -22,23 +22,23 @@ using execution_contract::ExecutionPayload;
 using execution_contract::ExecutionReceipt;
 using execution_contract::PayloadEncoding;
 
-common::v6::PayloadEncoding ToEncoding(PayloadEncoding encoding) noexcept
+common::v7::PayloadEncoding ToEncoding(PayloadEncoding encoding) noexcept
 {
     switch (encoding) {
         case PayloadEncoding::kJson:
-            return common::v6::JSON;
+            return common::v7::JSON;
         case PayloadEncoding::kProtobuf:
-            return common::v6::PROTOBUF;
+            return common::v7::PROTOBUF;
     }
-    return common::v6::PAYLOAD_ENCODING_UNSPECIFIED;
+    return common::v7::PAYLOAD_ENCODING_UNSPECIFIED;
 }
 
-std::optional<PayloadEncoding> ReadEncoding(common::v6::PayloadEncoding encoding) noexcept
+std::optional<PayloadEncoding> ReadEncoding(common::v7::PayloadEncoding encoding) noexcept
 {
     switch (encoding) {
-        case common::v6::JSON:
+        case common::v7::JSON:
             return PayloadEncoding::kJson;
-        case common::v6::PROTOBUF:
+        case common::v7::PROTOBUF:
             return PayloadEncoding::kProtobuf;
         default:
             return std::nullopt;
@@ -46,17 +46,17 @@ std::optional<PayloadEncoding> ReadEncoding(common::v6::PayloadEncoding encoding
 }
 
 std::optional<PayloadSchema> ReadSchema(
-    std::string_view id, std::uint32_t version, common::v6::PayloadEncoding encoding
+    std::string_view id, std::uint32_t version, common::v7::PayloadEncoding encoding
 )
 {
     const auto decoded = ReadEncoding(encoding);
-    if (!IsValidPluginId(id) || version == 0 || !decoded) {
+    if (!IsValidIdentifier(id) || version == 0 || !decoded) {
         return std::nullopt;
     }
     return PayloadSchema{std::string(id), version, *decoded};
 }
 
-void WriteSchema(const PayloadSchema& schema, common::v6::PayloadSchema* output)
+void WriteSchema(const PayloadSchema& schema, common::v7::PayloadSchema* output)
 {
     output->set_id(schema.id);
     output->set_version(schema.version);
@@ -82,9 +82,9 @@ std::string LimitMessage(std::string message)
     return message;
 }
 
-execution::v6::ExecutionError::Code ToCode(ExecutionCode code) noexcept
+execution::v7::ExecutionError::Code ToCode(ExecutionCode code) noexcept
 {
-    using Error = execution::v6::ExecutionError;
+    using Error = execution::v7::ExecutionError;
     switch (code) {
         case ExecutionCode::kInvalidArgument:
             return Error::INVALID_ARGUMENT;
@@ -113,9 +113,9 @@ execution::v6::ExecutionError::Code ToCode(ExecutionCode code) noexcept
     return Error::INTERNAL;
 }
 
-std::optional<ExecutionCode> ReadCode(execution::v6::ExecutionError::Code code) noexcept
+std::optional<ExecutionCode> ReadCode(execution::v7::ExecutionError::Code code) noexcept
 {
-    using Error = execution::v6::ExecutionError;
+    using Error = execution::v7::ExecutionError;
     switch (code) {
         case Error::INVALID_ARGUMENT:
             return ExecutionCode::kInvalidArgument;
@@ -144,7 +144,7 @@ std::optional<ExecutionCode> ReadCode(execution::v6::ExecutionError::Code code) 
     }
 }
 
-bool MatchesTarget(const execution::v6::ExecutionTarget& target, const PluginSelection& selection) noexcept
+bool MatchesTarget(const execution::v7::ExecutionTarget& target, const PluginSelection& selection) noexcept
 {
     return target.plugin_id() == selection.release.pluginId && target.exact_version() == selection.release.version &&
            target.package_digest() == selection.release.packageDigest && target.operation() == selection.operation;
@@ -157,15 +157,15 @@ ExecutionOutcome InvalidResponse(std::string message)
 
 }  // namespace
 
-void WritePayloadSchema(const PayloadSchema& schema, common::v6::PayloadSchema* output)
+void WritePayloadSchema(const PayloadSchema& schema, common::v7::PayloadSchema* output)
 {
     WriteSchema(schema, output);
 }
-std::optional<PayloadSchema> ReadPayloadSchema(const common::v6::PayloadSchema& input)
+std::optional<PayloadSchema> ReadPayloadSchema(const common::v7::PayloadSchema& input)
 {
     return ReadSchema(input.id(), input.version(), input.encoding());
 }
-void WriteDataReference(const data::DataReference& reference, execution::v6::DataReference* output)
+void WriteDataReference(const data::DataReference& reference, execution::v7::DataReference* output)
 {
     output->set_node_instance_id(reference.nodeInstanceId);
     output->set_producer_instance_id(reference.producerInstanceId);
@@ -176,7 +176,7 @@ void WriteDataReference(const data::DataReference& reference, execution::v6::Dat
     output->set_length(reference.length);
     output->set_sha256(reference.sha256);
 }
-std::optional<data::DataReference> ReadDataReference(const execution::v6::DataReference& input)
+std::optional<data::DataReference> ReadDataReference(const execution::v7::DataReference& input)
 {
     const auto encoding = ReadEncoding(input.encoding());
     if (!encoding) {
@@ -190,7 +190,7 @@ std::optional<data::DataReference> ReadDataReference(const execution::v6::DataRe
     }
     return reference;
 }
-void WritePayload(ExecutionPayload payload, execution::v6::ExecutionPayload* output)
+void WritePayload(ExecutionPayload payload, execution::v7::ExecutionPayload* output)
 {
     output->Clear();
     if (const auto* reference = payload.Reference()) {
@@ -206,7 +206,7 @@ void WritePayload(ExecutionPayload payload, execution::v6::ExecutionPayload* out
     }
 }
 std::optional<ExecutionPayload> ReadPayload(
-    const execution::v6::ExecutionPayload& input, std::size_t maxBytes, std::string& error
+    const execution::v7::ExecutionPayload& input, std::size_t maxBytes, std::string& error
 )
 {
     if (input.has_inline_payload()) {
@@ -239,33 +239,33 @@ std::optional<ExecutionPayload> ReadPayload(
     return std::nullopt;
 }
 
-execution::v6::ExecutionError::Code WriteExecutionCode(ExecutionCode code)
+execution::v7::ExecutionError::Code WriteExecutionCode(ExecutionCode code)
 {
     return ToCode(code);
 }
-std::optional<ExecutionCode> ReadExecutionCode(execution::v6::ExecutionError::Code code)
+std::optional<ExecutionCode> ReadExecutionCode(execution::v7::ExecutionError::Code code)
 {
     return ReadCode(code);
 }
 
-void WriteExecutionState(const execution_contract::ExecutionState& state, execution::v6::ExecutionState* output)
+void WriteExecutionState(const execution_contract::ExecutionState& state, execution::v7::ExecutionState* output)
 {
     output->Clear();
     output->set_task_id(state.taskId);
     switch (state.phase) {
         case execution_contract::ExecutionPhase::kAccepted:
-            output->set_phase(execution::v6::ExecutionState::ACCEPTED);
+            output->set_phase(execution::v7::ExecutionState::ACCEPTED);
             break;
         case execution_contract::ExecutionPhase::kReturned:
-            output->set_phase(execution::v6::ExecutionState::RETURNED);
+            output->set_phase(execution::v7::ExecutionState::RETURNED);
             break;
         case execution_contract::ExecutionPhase::kDrained:
-            output->set_phase(execution::v6::ExecutionState::DRAINED);
+            output->set_phase(execution::v7::ExecutionState::DRAINED);
             break;
     }
     if (state.terminalCode) {
         output->set_terminal_code(
-            *state.terminalCode == ExecutionCode::kSucceeded ? execution::v6::ExecutionError::CODE_UNSPECIFIED
+            *state.terminalCode == ExecutionCode::kSucceeded ? execution::v7::ExecutionError::CODE_UNSPECIFIED
                                                              : ToCode(*state.terminalCode)
         );
     }
@@ -280,7 +280,7 @@ void WriteExecutionState(const execution_contract::ExecutionState& state, execut
     }
 }
 
-std::optional<execution_contract::ExecutionState> ReadExecutionState(const execution::v6::ExecutionState& input)
+std::optional<execution_contract::ExecutionState> ReadExecutionState(const execution::v7::ExecutionState& input)
 {
     const auto taskId = input.task_id();
     if (!IsValidUuid(taskId) || input.progress_stage().size() > 128 ||
@@ -293,19 +293,19 @@ std::optional<execution_contract::ExecutionState> ReadExecutionState(const execu
     }
     execution_contract::ExecutionState state{taskId, execution_contract::ExecutionPhase::kAccepted, {}, {}, {}};
     switch (input.phase()) {
-        case execution::v6::ExecutionState::ACCEPTED:
+        case execution::v7::ExecutionState::ACCEPTED:
             break;
-        case execution::v6::ExecutionState::RETURNED:
+        case execution::v7::ExecutionState::RETURNED:
             state.phase = execution_contract::ExecutionPhase::kReturned;
             break;
-        case execution::v6::ExecutionState::DRAINED:
+        case execution::v7::ExecutionState::DRAINED:
             state.phase = execution_contract::ExecutionPhase::kDrained;
             break;
         default:
             return std::nullopt;
     }
     if (input.has_terminal_code()) {
-        if (input.terminal_code() == execution::v6::ExecutionError::CODE_UNSPECIFIED) {
+        if (input.terminal_code() == execution::v7::ExecutionError::CODE_UNSPECIFIED) {
             state.terminalCode = ExecutionCode::kSucceeded;
         } else {
             state.terminalCode = ReadCode(input.terminal_code());
@@ -331,19 +331,16 @@ std::optional<execution_contract::ExecutionState> ReadExecutionState(const execu
     return state;
 }
 
-void WritePublicationFields(
-    const PluginRelease& release, const PluginMetadata& metadata, const std::vector<PluginOperation>& operations,
-    const PluginCapacity& capacity, common::v6::PluginPublication* output
-)
+void WritePublication(const PluginDefinition& publication, common::v7::PluginPublication* output)
 {
+    const auto& release = publication.release;
+
+    const auto& operations = publication.operations;
+    const auto& capacity = publication.limits;
+
     output->Clear();
     output->set_plugin_id(release.pluginId);
-    output->set_display_name(metadata.displayName);
-    output->set_source(
-        metadata.source == PluginSource::kBuiltin ? common::v6::PluginPublication::BUILTIN
-                                                  : common::v6::PluginPublication::EXTERNAL
-    );
-    output->set_adapter(metadata.adapter);
+    output->set_display_name(publication.displayName);
     output->set_version(release.version);
     output->set_package_digest(release.packageDigest);
     for (const auto& operation : operations) {
@@ -352,12 +349,12 @@ void WritePublicationFields(
         WriteSchema(operation.input, encoded->mutable_input());
         WriteSchema(operation.output, encoded->mutable_output());
         encoded->set_kind(
-            operation.kind == PluginOperationKind::kWorkflow ? common::v6::PluginOperation::WORKFLOW
-                                                             : common::v6::PluginOperation::COMPUTE
+            operation.kind == PluginOperationKind::kWorkflow ? common::v7::PluginOperation::WORKFLOW
+                                                             : common::v7::PluginOperation::COMPUTE
         );
         encoded->set_visibility(
-            operation.visibility == PluginOperationVisibility::kInternal ? common::v6::PluginOperation::INTERNAL
-                                                                         : common::v6::PluginOperation::PUBLIC
+            operation.visibility == PluginOperationVisibility::kInternal ? common::v7::PluginOperation::INTERNAL
+                                                                         : common::v7::PluginOperation::PUBLIC
         );
     }
     auto* limits = output->mutable_limits();
@@ -368,7 +365,7 @@ void WritePublicationFields(
     limits->set_max_result_bytes(capacity.maxResultBytes);
 }
 
-std::optional<PluginWirePublication> ReadPublication(const common::v6::PluginPublication& input, std::string& error)
+std::optional<PluginDefinition> ReadPublication(const common::v7::PluginPublication& input, std::string& error)
 {
     error.clear();
     if (!input.has_limits() || input.operations_size() > 64 ||
@@ -378,18 +375,9 @@ std::optional<PluginWirePublication> ReadPublication(const common::v6::PluginPub
         error = "插件描述缺少容量或容量超出本平台范围";
         return std::nullopt;
     }
-    PluginWirePublication descriptor;
-    if (input.source() == common::v6::PluginPublication::BUILTIN) {
-        descriptor.metadata.source = PluginSource::kBuiltin;
-    } else if (input.source() == common::v6::PluginPublication::EXTERNAL) {
-        descriptor.metadata.source = PluginSource::kExternal;
-    } else {
-        error = "插件来源枚举未知";
-        return std::nullopt;
-    }
+    PluginDefinition descriptor;
     descriptor.release.pluginId = input.plugin_id();
-    descriptor.metadata.displayName = input.display_name();
-    descriptor.metadata.adapter = input.adapter();
+    descriptor.displayName = input.display_name();
     descriptor.release.version = input.version();
     descriptor.release.packageDigest = input.package_digest();
     descriptor.limits = {
@@ -409,37 +397,34 @@ std::optional<PluginWirePublication> ReadPublication(const common::v6::PluginPub
             return std::nullopt;
         }
         PluginOperation decoded{operation.name(), *inputSchema, *outputSchema};
-        if (operation.kind() == common::v6::PluginOperation::WORKFLOW) {
+        if (operation.kind() == common::v7::PluginOperation::WORKFLOW) {
             decoded.kind = PluginOperationKind::kWorkflow;
-        } else if (operation.kind() != common::v6::PluginOperation::COMPUTE) {
+        } else if (operation.kind() != common::v7::PluginOperation::COMPUTE) {
             error = "插件操作执行类别未知";
             return std::nullopt;
         }
-        if (operation.visibility() == common::v6::PluginOperation::INTERNAL) {
+        if (operation.visibility() == common::v7::PluginOperation::INTERNAL) {
             decoded.visibility = PluginOperationVisibility::kInternal;
-        } else if (operation.visibility() != common::v6::PluginOperation::PUBLIC) {
+        } else if (operation.visibility() != common::v7::PluginOperation::PUBLIC) {
             error = "插件操作可见性未知";
             return std::nullopt;
         }
         descriptor.operations.push_back(std::move(decoded));
     }
-    if (const auto validation = ValidatePluginRelease(descriptor.release)) {
+    if (const auto validation = descriptor.Validate()) {
         error = *validation;
-        return std::nullopt;
-    }
-    if (descriptor.metadata.displayName.empty() || descriptor.metadata.displayName.size() > 512 ||
-        descriptor.metadata.adapter.size() > 128 || descriptor.operations.empty()) {
-        error = "插件发布的元数据或操作集合字段无效";
         return std::nullopt;
     }
     return descriptor;
 }
 
-void WriteAdvertisementFields(
-    const std::vector<PluginOperationCapability>& operations, std::size_t maxLiveSessions,
-    common::v6::PluginAdvertisement* output
-)
+void WriteAdvertisement(const PluginAdvertisement& advertisement, common::v7::PluginAdvertisement* output)
 {
+    output->Clear();
+    WritePublication(advertisement.definition, output->mutable_definition());
+    const auto& operations = advertisement.capabilities.enabledOperations;
+    const auto maxLiveSessions = advertisement.capabilities.maxLiveSessions;
+
     output->set_max_live_sessions(maxLiveSessions);
     for (const auto& capability : operations) {
         auto* encoded = output->add_enabled_operations();
@@ -448,8 +433,19 @@ void WriteAdvertisementFields(
         encoded->set_max_result_bytes(capability.maxResultBytes);
     }
 }
-std::optional<PluginWireInstance> ReadInstanceAdvertisement(
-    const common::v6::PluginInstanceAdvertisement& input, std::string& error
+void WriteInstanceAdvertisement(
+    const PluginInstanceAdvertisement& instance, common::v7::PluginInstanceAdvertisement* output
+)
+{
+    output->Clear();
+    output->set_instance_id(instance.instanceId);
+    output->set_endpoint(instance.rpcEndpoint);
+    output->set_instance_name(instance.instanceName);
+    WriteAdvertisement(instance.advertisement, output->mutable_plugin());
+}
+
+std::optional<PluginInstanceAdvertisement> ReadInstanceAdvertisement(
+    const common::v7::PluginInstanceAdvertisement& input, std::string& error
 )
 {
     auto advertisement = ReadAdvertisement(input.plugin(), error);
@@ -464,12 +460,12 @@ std::optional<PluginWireInstance> ReadInstanceAdvertisement(
         error = "节点报告的插件实例身份、端点或展示名称无效";
         return std::nullopt;
     }
-    return PluginWireInstance{input.instance_id(), input.endpoint(), input.instance_name(), std::move(*advertisement)};
+    return PluginInstanceAdvertisement{
+        input.instance_id(), input.endpoint(), input.instance_name(), std::move(*advertisement)
+    };
 }
 
-std::optional<PluginWireAdvertisement> ReadAdvertisement(
-    const common::v6::PluginAdvertisement& input, std::string& error
-)
+std::optional<PluginAdvertisement> ReadAdvertisement(const common::v7::PluginAdvertisement& input, std::string& error)
 {
     if (!input.has_definition() || input.enabled_operations_size() > 64) {
         error = "实例广告缺少发布定义或启用操作过多";
@@ -479,29 +475,29 @@ std::optional<PluginWireAdvertisement> ReadAdvertisement(
     if (!definition) {
         return std::nullopt;
     }
-    PluginWireAdvertisement advertisement;
+    PluginAdvertisement advertisement;
     advertisement.definition = std::move(*definition);
-    advertisement.maxLiveSessions = input.max_live_sessions();
+    advertisement.capabilities.maxLiveSessions = input.max_live_sessions();
     for (const auto& capability : input.enabled_operations()) {
         if (capability.max_input_bytes() > std::numeric_limits<std::size_t>::max() ||
             capability.max_result_bytes() > std::numeric_limits<std::size_t>::max()) {
             error = "实例操作容量超出本平台范围";
             return std::nullopt;
         }
-        advertisement.enabledOperations.push_back(
+        advertisement.capabilities.enabledOperations.push_back(
             {capability.operation(), static_cast<std::size_t>(capability.max_input_bytes()),
              static_cast<std::size_t>(capability.max_result_bytes())}
         );
     }
-    if (advertisement.maxLiveSessions == 0 || advertisement.enabledOperations.empty()) {
-        error = "实例能力缺少逻辑会话容量或启用操作";
+    if (const auto validation = advertisement.Validate()) {
+        error = *validation;
         return std::nullopt;
     }
     return advertisement;
 }
 
 namespace {
-void WriteBinding(const execution_contract::ExecutionBinding& binding, execution::v6::ExecutionBinding* output)
+void WriteBinding(const execution_contract::ExecutionBinding& binding, execution::v7::ExecutionBinding* output)
 {
     output->set_task_id(binding.taskId);
     output->set_root_task_id(binding.rootTaskId);
@@ -509,7 +505,7 @@ void WriteBinding(const execution_contract::ExecutionBinding& binding, execution
     output->set_node_instance_id(binding.nodeInstanceId);
     output->set_plugin_instance_id(binding.pluginInstanceId);
 }
-std::optional<execution_contract::ExecutionBinding> ReadBinding(const execution::v6::ExecutionBinding& input)
+std::optional<execution_contract::ExecutionBinding> ReadBinding(const execution::v7::ExecutionBinding& input)
 {
     if (!IsValidUuid(input.task_id()) || !IsValidUuid(input.root_task_id()) ||
         !IsValidUuid(input.control_instance_id()) || !IsValidUuid(input.node_instance_id()) ||
@@ -541,9 +537,9 @@ std::optional<TInvocation> ReadCallFields(const RpcInput& input, std::size_t max
 {
     const auto& target = input.target();
     if (input.protocol_version() != kExecutionProtocolVersion || !IsValidUuid(input.expected_instance_id()) ||
-        !IsValidRequestId(input.request_id()) || !IsValidPluginId(target.plugin_id()) ||
-        !IsValidPluginVersion(target.exact_version()) || !IsValidPackageDigest(target.package_digest()) ||
-        !IsValidPluginId(target.operation()) || input.remaining_timeout_ms() == 0 ||
+        !IsValidRequestId(input.request_id()) || !IsValidIdentifier(target.plugin_id()) ||
+        !IsValidPluginVersion(target.exact_version()) || !IsCanonicalSha256(target.package_digest()) ||
+        !IsValidIdentifier(target.operation()) || input.remaining_timeout_ms() == 0 ||
         input.remaining_timeout_ms() > static_cast<std::uint64_t>(std::numeric_limits<int>::max()) ||
         input.max_result_bytes() == 0 || input.max_result_bytes() > std::numeric_limits<std::size_t>::max()) {
         error = "调用协议、关联、目标或期限/预算字段非法";
@@ -561,14 +557,14 @@ std::optional<TInvocation> ReadCallFields(const RpcInput& input, std::size_t max
     return invocation;
 }
 }  // namespace
-void WriteInvocation(BoundExecution invocation, std::string_view receiver, execution::v6::ExecuteRequest* output)
+void WriteInvocation(BoundExecution invocation, std::string_view receiver, execution::v7::ExecuteRequest* output)
 {
     output->Clear();
     WriteBinding(invocation.binding, output->mutable_binding());
     WriteCallFields(std::move(invocation), receiver, output);
 }
 std::optional<BoundExecution> ReadInvocation(
-    const execution::v6::ExecuteRequest& input, std::size_t maxBytes, std::string& error
+    const execution::v7::ExecuteRequest& input, std::size_t maxBytes, std::string& error
 )
 {
     auto invocation = ReadCallFields<BoundExecution>(input, maxBytes, error);
@@ -584,7 +580,7 @@ std::optional<BoundExecution> ReadInvocation(
     return invocation;
 }
 void WriteChildInvocation(
-    execution_contract::ChildInvocation invocation, std::string_view receiver, task::v6::InvokeChildRequest* output
+    execution_contract::ChildInvocation invocation, std::string_view receiver, task::v7::InvokeChildRequest* output
 )
 {
     output->Clear();
@@ -594,7 +590,7 @@ void WriteChildInvocation(
     WriteCallFields(std::move(invocation), receiver, output);
 }
 std::optional<execution_contract::ChildInvocation> ReadChildInvocation(
-    const task::v6::InvokeChildRequest& input, std::size_t maxBytes, std::string& error
+    const task::v7::InvokeChildRequest& input, std::size_t maxBytes, std::string& error
 )
 {
     if (!IsValidUuid(input.caller_task_id()) || !IsValidUuid(input.requester_instance_id()) ||
@@ -613,7 +609,7 @@ std::optional<execution_contract::ChildInvocation> ReadChildInvocation(
 }
 void WriteAuthorization(
     const execution_contract::ExecutionAuthorization& authorization, std::string_view receiver,
-    task::v6::AuthorizeExecutionRequest* output
+    task::v7::AuthorizeExecutionRequest* output
 )
 {
     output->Clear();
@@ -633,13 +629,13 @@ void WriteAuthorization(
     WritePayloadSchema(authorization.selection.input, output->mutable_input_schema());
 }
 std::optional<execution_contract::ExecutionAuthorization> ReadAuthorization(
-    const task::v6::AuthorizeExecutionRequest& input, std::size_t maxBytes, std::string& error
+    const task::v7::AuthorizeExecutionRequest& input, std::size_t maxBytes, std::string& error
 )
 {
     auto binding = ReadBinding(input.binding());
     auto schema = ReadPayloadSchema(input.input_schema());
     PluginRelease release{input.target().plugin_id(), input.target().exact_version(), input.target().package_digest()};
-    if (!binding || !schema || ValidatePluginRelease(release) || !IsValidPluginId(input.target().operation()) ||
+    if (!binding || !schema || ValidatePluginRelease(release) || !IsValidIdentifier(input.target().operation()) ||
         !IsValidRequestId(input.request_id()) || !IsValidUuid(input.requester_instance_id()) ||
         !IsValidUuid(input.expected_instance_id()) || input.protocol_version() != kExecutionProtocolVersion ||
         input.input_bytes() > maxBytes || input.max_result_bytes() == 0 ||
@@ -661,7 +657,7 @@ std::optional<execution_contract::ExecutionAuthorization> ReadAuthorization(
 
 void WriteOutcome(
     std::string_view requestId, const PluginSelection& selected, const PayloadSchema& outputSchema,
-    std::string_view localPluginInstanceId, ExecutionOutcome&& outcome, execution::v6::ExecuteResponse* output
+    std::string_view localPluginInstanceId, ExecutionOutcome&& outcome, execution::v7::ExecuteResponse* output
 )
 {
     output->Clear();
@@ -704,7 +700,7 @@ void WriteOutcome(
 }
 
 ExecutionOutcome ReadOutcome(
-    execution::v6::ExecuteResponse input, std::string_view requestId, const PluginSelection& selected,
+    execution::v7::ExecuteResponse input, std::string_view requestId, const PluginSelection& selected,
     const PayloadSchema& outputSchema, std::size_t maxResultBytes
 )
 {
@@ -754,4 +750,4 @@ ExecutionOutcome ReadOutcome(
     return ExecutionOutcome::Succeeded(std::move(*payload), input.result().message(), std::move(receipt));
 }
 
-}  // namespace dcp::protocol::v6
+}  // namespace dcp::protocol::v7

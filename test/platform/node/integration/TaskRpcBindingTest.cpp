@@ -15,8 +15,8 @@
 #include "platform/node/TaskControlRpcBinding.h"
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
 #include "support/InvocationTestSupport.h"
-#include "task_control_v6.pb.h"
-#include "task_v6.pb.h"
+#include "task_control_v7.pb.h"
+#include "task_v7.pb.h"
 #include "transport/TaskInvocationClient.h"
 
 namespace dcp {
@@ -81,49 +81,49 @@ public:
     {
     }
     void InvokeChild(
-        google::protobuf::RpcController*, const task::v6::InvokeChildRequest* request,
-        task::v6::InvokeChildResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const task::v7::InvokeChildRequest* request,
+        task::v7::InvokeChildResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         m_state.Receive(ControlState::BlockedMethod::kInvoke, request->expected_instance_id());
         auto* execution = response->mutable_execution();
-        execution->set_protocol_version(6);
+        execution->set_protocol_version(7);
         execution->set_request_id(request->request_id());
-        execution->mutable_error()->set_code(execution::v6::ExecutionError::INVALID_ARGUMENT);
+        execution->mutable_error()->set_code(execution::v7::ExecutionError::INVALID_ARGUMENT);
         execution->mutable_error()->set_execution_not_started(true);
     }
     void AuthorizeExecution(
-        google::protobuf::RpcController*, const task::v6::AuthorizeExecutionRequest* request,
-        task::v6::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const task::v7::AuthorizeExecutionRequest* request,
+        task::v7::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         m_state.Receive(ControlState::BlockedMethod::kAuthorize, request->expected_instance_id());
-        response->set_protocol_version(6);
+        response->set_protocol_version(7);
         response->set_authorized(true);
         response->set_remaining_timeout_ms(request->remaining_timeout_ms() / 2);
     }
     void ReportExecutionState(
-        google::protobuf::RpcController*, const execution::v6::ExecutionStateReport* request,
-        execution::v6::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const execution::v7::ExecutionStateReport* request,
+        execution::v7::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         m_state.Receive(ControlState::BlockedMethod::kReport, request->expected_instance_id());
-        response->set_protocol_version(6);
+        response->set_protocol_version(7);
         response->set_accepted(true);
     }
     void CancelChild(
-        google::protobuf::RpcController*, const task::v6::CancelChildRequest* request,
-        execution::v6::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const task::v7::CancelChildRequest* request,
+        execution::v7::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         m_state.Receive(
             ControlState::BlockedMethod::kCancel, request->expected_instance_id(), request->child_request_id()
         );
-        response->set_protocol_version(6);
+        response->set_protocol_version(7);
         response->set_accepted(true);
     }
 
@@ -137,9 +137,9 @@ protected:
     void SetUp() override
     {
         if (GetParam() == TaskBindingRole::kControl) {
-            m_service = std::make_unique<TaskService<task::v6::TaskControlService>>(m_state);
+            m_service = std::make_unique<TaskService<task::v7::TaskControlService>>(m_state);
         } else {
-            m_service = std::make_unique<TaskService<task::v6::TaskInvocationService>>(m_state);
+            m_service = std::make_unique<TaskService<task::v7::TaskInvocationService>>(m_state);
         }
         ASSERT_EQ(m_server.AddService(m_service.get(), brpc::SERVER_DOESNT_OWN_SERVICE), 0);
         ASSERT_EQ(m_server.Start("127.0.0.1:0", nullptr), 0);

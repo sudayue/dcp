@@ -1,5 +1,5 @@
 syntax = "proto3";
-package dcp.common.v6;
+package dcp.common.v7;
 option cc_enable_arenas = true;
 
 // 平台识别数据合同和字节长度，不解析具体业务数据。
@@ -42,15 +42,10 @@ message PluginCapacity {
 }
 
 message PluginPublication {
-    enum Source {
-        SOURCE_UNSPECIFIED = 0;
-        BUILTIN = 1;
-        EXTERNAL = 2;
-    }
     string plugin_id = 1;
     string display_name = 2;
-    Source source = 3;
-    string adapter = 4;
+    reserved 3, 4;
+    reserved "source", "adapter";
     string version = 5;
     string package_digest = 6;
     repeated PluginOperation operations = 7;

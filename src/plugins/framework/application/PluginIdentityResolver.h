@@ -32,7 +32,6 @@ struct PluginReleaseIdentity
 {
     std::string pluginId;
     std::string displayName;
-    PluginSource source;
     std::string adapter;
     std::string version;
     std::string packageDigest;
@@ -57,7 +56,7 @@ public:
     explicit PluginIdentityResolver(std::filesystem::path databasePath);
 
     /**
-     * @brief 按逻辑身份和确切版本验证实际包摘要，静态目录只读且要求 schema 6。
+     * @brief 按逻辑身份和确切版本验证实际包摘要，静态目录只读且要求 schema 7。
      * @param pluginId 稳定插件标识。
      * @param version DCP 登记的确切实现版本。
      * @param packageDigest 当前实际实现的 SHA-256 摘要。

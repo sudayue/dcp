@@ -23,37 +23,37 @@
 #include "execution/PluginDirectory.h"
 #include "execution/PluginService.h"
 #include "infra/identity/Uuid.h"
-#include "plugin_runtime_v6.pb.h"
+#include "plugin_runtime_v7.pb.h"
 #include "support/AsyncExecution.h"
 #include "support/ExecutionFixture.h"
 #include "support/ExecutionResultTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
-#include "transport/ExecutionV6Codec.h"
+#include "transport/ExecutionV7Codec.h"
 
 namespace dcp {
 using dcp::execution_contract::ExecutionSuccess;
 namespace {
 
-class FakePluginRuntime final : public dcp::plugin::v6::PluginRuntimeService
+class FakePluginRuntime final : public dcp::plugin::v7::PluginRuntimeService
 {
 public:
     void Probe(
-        google::protobuf::RpcController*, const dcp::plugin::v6::ProbeRequest*,
-        dcp::plugin::v6::ProbeResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::plugin::v7::ProbeRequest*,
+        dcp::plugin::v7::ProbeResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
-        response->set_protocol_version(6);
+        response->set_protocol_version(7);
         response->set_instance_id(test::kTestInstanceId);
         response->set_instance_name("测试实例");
-        protocol::v6::WriteAdvertisement(
+        protocol::v7::WriteAdvertisement(
             dcp::test::AdvertisePublication(test::TestDescriptor()), response->mutable_plugin()
         );
     }
 
     void Execute(
-        google::protobuf::RpcController*, const execution::v6::ExecuteRequest* request,
-        execution::v6::ExecuteResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const execution::v7::ExecuteRequest* request,
+        execution::v7::ExecuteResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -71,7 +71,7 @@ public:
             std::move(outcome), test::TestSelection(),
             {"echo.output", 1, execution_contract::PayloadEncoding::kProtobuf}, test::kTestInstanceId
         );
-        protocol::v6::WriteOutcome(
+        protocol::v7::WriteOutcome(
             request->request_id(), test::TestSelection(),
             {"echo.output", 1, execution_contract::PayloadEncoding::kProtobuf}, test::kTestInstanceId, std::move(reply),
             response

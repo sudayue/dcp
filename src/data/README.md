@@ -29,7 +29,8 @@ ReleaseLease 仅归还读取租约；ConsumePublication 必须携带显式委托
 DataReadLease::ConfirmConsumption 是独立动作，普通 Read/ReadAll 和析构不确认消费。
 算法输入在完整校验后、工作流子结果在拥有数据后、Job 在最终文件原子发布后确认。
 确认失败记录指标并由 TTL 回收兜底，不改写已成立的业务成功。
-DataFailure/DataCode 表达存储与通信错误，映射到执行错误由业务边界承担。Job 通过纯读取端口流式发布，
+DataFailure 集中维护 BlobCode/BlobFailure 与 DataCode/DataFailure；ToDataFailure 在存储目标唯一维护文件失败到数据失败的映射。
+DataRpcCodec 只适配数据错误与 Proto，映射到执行错误由业务边界承担。Job 通过纯读取端口流式发布，
 无需依赖数据 RPC。存储、服务端和客户端各自提供独立快照，Platform 装配层形成运维聚合，
 插件 Probe 直接消费自身通信指标；指标不代替实际排空。
 
@@ -42,3 +43,10 @@ Workflow 的拥有型完成通道先预留结果真实字节再直取，不运�
 
 状态目标 dcp_data_store 与协议目标 dcp_data_transport 独立；仅依赖 contracts、transport 及基础工具。
 模块不反向依赖 Platform、插件框架和具体业务。BlobStore 与摘要随实际共同消费者保留，不新增存储包装层。
+
+## 功能与依赖收敛
+
+文件存储、临时对象、协议无关读取和通信保持独立资源职责；原有三种租约及物理释放时机保持。
+所有期限直接使用 std::chrono::steady_clock；DataClient 的公共头不引入 ProducerDataStore。
+内部清理故障只记录饱和失败计数，准入与快照从该计数推导故障锁定，HTTP cleanup_failed 保持。
+PayloadContract 提供完整载荷值，数据运行时不复制其格式规则。RPC 使用 v7，状态目标不依赖生成协议。

@@ -11,7 +11,7 @@
 
 #include "DataOptions.h"
 #include "DataReadLease.h"
-#include "ProducerDataStore.h"
+#include "contracts/PayloadContract.h"
 
 namespace dcp::data {
 struct DataClientSnapshot
@@ -29,13 +29,13 @@ public:
     DataClient(const DataClient&) = delete;
     DataClient& operator=(const DataClient&) = delete;
     DataReadResult Acquire(
-        const DataReference& reference, const std::string& resolverInstanceId, DataTimePoint deadline,
-        std::function<bool()> stopRequested = {}
+        const DataReference& reference, const std::string& resolverInstanceId,
+        std::chrono::steady_clock::time_point deadline, std::function<bool()> stopRequested = {}
     );
     /** @brief 在同一剩余期限内获取全部拥有数据并核对长度和摘要；失败归还真实租约。 */
     std::variant<execution_contract::ExecutionPayload, DataFailure> Materialize(
-        execution_contract::ExecutionPayload payload, const std::string& resolverInstanceId, DataTimePoint deadline,
-        std::function<bool()> stopRequested = {}
+        execution_contract::ExecutionPayload payload, const std::string& resolverInstanceId,
+        std::chrono::steady_clock::time_point deadline, std::function<bool()> stopRequested = {}
     );
     void Close();
     bool WaitDrained(std::chrono::milliseconds timeout);
@@ -43,7 +43,7 @@ public:
     /** @brief 执行节点向控制登记代理；只返回登记解析结果，调用不传任何对象字节。 */
     static std::variant<std::string, DataFailure> ResolveProducer(
         const std::string& resolverEndpoint, const std::string& resolverInstanceId, const DataReference& reference,
-        DataTimePoint deadline
+        std::chrono::steady_clock::time_point deadline
     );
 
 private:

@@ -13,8 +13,8 @@
 #include <nlohmann/json.hpp>
 
 #include "application/PlatformApp.h"
+#include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
-#include "platform/node/PluginPublication.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "support/ExecutionFixture.h"
 #include "support/InvocationTestSupport.h"
@@ -98,9 +98,9 @@ protected:
 
     void Exercise(PlatformApp& control, const PlatformOptions& options, const std::string& executionEndpoint)
     {
-        PluginPublication descriptor;
+        PluginDefinition descriptor;
         descriptor.release.pluginId = "test.platform";
-        descriptor.metadata.displayName = "平台行为测试";
+        descriptor.displayName = "平台行为测试";
         descriptor.release.version = "1.0";
         descriptor.release.packageDigest.assign(64, 'a');
         descriptor.operations = {
@@ -173,9 +173,9 @@ TEST_F(PlatformAppTest, FailedStopKeepsClosedComponentsAndRejectsRestartUntilAct
     std::string error;
     ASSERT_TRUE(app.Start(error));
     const auto firstInstance = app.InstanceId();
-    PluginPublication descriptor;
+    PluginDefinition descriptor;
     descriptor.release.pluginId = "test.blocked";
-    descriptor.metadata.displayName = "实际退出测试";
+    descriptor.displayName = "实际退出测试";
     descriptor.release.version = "1.0.0";
     descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {{"run", {"test.input", 1}, {"test.output", 1}}};
@@ -244,9 +244,9 @@ TEST_F(PlatformAppTest, FailedStartRetainsUnfinishedExecutionUntilRollbackCanDra
     auto executionOptions = Options(PlatformRole::kExecution);
     executionOptions.controlEndpoint = controlOptions.rpcEndpoint;
     executionOptions.shutdownTimeout = 50ms;
-    PluginPublication descriptor;
+    PluginDefinition descriptor;
     descriptor.release.pluginId = "test.start.rollback";
-    descriptor.metadata.displayName = "启动回滚实际退出测试";
+    descriptor.displayName = "启动回滚实际退出测试";
     descriptor.release.version = "1.0.0";
     descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {{"run", {"test.input", 1}, {"test.output", 1}}};

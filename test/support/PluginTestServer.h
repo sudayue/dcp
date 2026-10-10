@@ -14,29 +14,29 @@
 #include <bthread/bthread.h>
 
 #include "ExecutionFixture.h"
-#include "platform/node/PluginPublication.h"
-#include "plugin_runtime_v6.pb.h"
+#include "contracts/PluginContract.h"
+#include "plugin_runtime_v7.pb.h"
 #include "support/ExecutionResultTestSupport.h"
-#include "transport/ExecutionV6Codec.h"
+#include "transport/ExecutionV7Codec.h"
 
 namespace dcp::test {
-class PluginTestServer final : public dcp::plugin::v6::PluginRuntimeService
+class PluginTestServer final : public dcp::plugin::v7::PluginRuntimeService
 {
 public:
     void Probe(
-        google::protobuf::RpcController*, const plugin::v6::ProbeRequest*, plugin::v6::ProbeResponse* response,
+        google::protobuf::RpcController*, const plugin::v7::ProbeRequest*, plugin::v7::ProbeResponse* response,
         google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
-        response->set_protocol_version(wrongVersion ? 99 : 6);
+        response->set_protocol_version(wrongVersion ? 99 : 7);
         response->set_instance_id(instanceId);
         response->set_instance_name("测试实例");
-        protocol::v6::WriteAdvertisement(dcp::test::AdvertisePublication(descriptor), response->mutable_plugin());
+        protocol::v7::WriteAdvertisement(dcp::test::AdvertisePublication(descriptor), response->mutable_plugin());
     }
     void Execute(
-        google::protobuf::RpcController* controller, const execution::v6::ExecuteRequest* request,
-        execution::v6::ExecuteResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const execution::v7::ExecuteRequest* request,
+        execution::v7::ExecuteResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -62,7 +62,7 @@ public:
         auto reply = dcp::test::CompleteExecutorResult(
             std::move(outcome), TestSelection(), descriptor.operations.front().output, instanceId
         );
-        protocol::v6::WriteOutcome(
+        protocol::v7::WriteOutcome(
             request->request_id(), TestSelection(), descriptor.operations.front().output, instanceId, std::move(reply),
             response
         );
@@ -85,7 +85,7 @@ public:
     }
     std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
 
-    PluginPublication descriptor = TestDescriptor();
+    PluginDefinition descriptor = TestDescriptor();
     std::string instanceId = kTestInstanceId;
     std::atomic<int> calls{0};
     int rpcError = 0;

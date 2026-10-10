@@ -7,14 +7,13 @@
 
 #include "contracts/ExecutionContract.h"
 #include "contracts/PluginContract.h"
-#include "platform/node/PluginPublication.h"
 
 namespace dcp::test {
-inline PluginPublication MakeJobDescriptor()
+inline PluginDefinition MakeJobDescriptor()
 {
-    PluginPublication descriptor;
+    PluginDefinition descriptor;
     descriptor.release.pluginId = "test.binary";
-    descriptor.metadata.displayName = "二进制作业验证";
+    descriptor.displayName = "二进制作业验证";
     descriptor.release.version = "1.0";
     descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {

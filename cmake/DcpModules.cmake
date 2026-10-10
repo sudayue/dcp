@@ -114,6 +114,7 @@ dcp_register_module(dcp_data_store data state
     SOURCES
         src/data/BlobStore.cpp
         src/data/DataDigest.cpp
+        src/data/DataFailure.cpp
         src/data/DataReadLease.cpp
         src/data/ProducerDataStore.cpp
     HEADERS
@@ -158,26 +159,19 @@ dcp_register_module(dcp_execution_client transport transport
 )
 dcp_register_module(dcp_execution_codec transport transport
     SOURCES
-        src/transport/ExecutionV6Codec.cpp
+        src/transport/ExecutionV7Codec.cpp
     HEADERS
-        src/transport/ExecutionV6Codec.h
+        src/transport/ExecutionV7Codec.h
 )
 dcp_register_module(dcp_execution_contract contracts values
     SOURCES
-        src/contracts/DataReference.cpp
         src/contracts/ExecutionContract.cpp
-        src/contracts/PayloadSchema.cpp
+        src/contracts/PayloadContract.cpp
         src/contracts/PluginContract.cpp
         src/contracts/ValueFormat.cpp
     HEADERS
-        src/contracts/ChildInvocation.h
-        src/contracts/DataReference.h
-        src/contracts/DataConsumption.h
         src/contracts/ExecutionContract.h
-        src/contracts/ExecutionPayload.h
-        src/contracts/ExecutionState.h
-        src/contracts/PayloadEncoding.h
-        src/contracts/PayloadSchema.h
+        src/contracts/PayloadContract.h
         src/contracts/PluginContract.h
         src/contracts/ValueFormat.h
 )
@@ -339,7 +333,6 @@ dcp_register_module(dcp_platform_node_values platform.node values
     HEADERS
         src/platform/node/NodeControlClientOptions.h
         src/platform/node/NodeDirectory.h
-        src/platform/node/PluginPublication.h
         src/platform/node/NodeOptions.h
         src/platform/node/NodeTypes.h
 )
@@ -358,7 +351,6 @@ dcp_register_module(dcp_plugin_api plugins.framework values
     HEADERS
         src/plugins/framework/PluginExecutionContext.h
         src/plugins/framework/PluginExecutor.h
-        src/plugins/framework/PluginDefinition.h
         src/plugins/framework/ExecutorOutcome.h
         src/plugins/framework/WorkflowContext.h
 )

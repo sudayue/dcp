@@ -9,6 +9,6 @@ platform:
   max_input_bytes: 16777216
   dispatch:
     max_inflight: 1
-  projection_path: data/platform_runtime_v6.db
+  projection_path: data/platform_runtime_v7.db
   results:
     directory: data/job_results

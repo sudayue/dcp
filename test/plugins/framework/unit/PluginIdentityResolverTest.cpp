@@ -34,8 +34,8 @@ protected:
         const std::string schema((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
         WriteSql(schema);
         WriteSql(
-            "INSERT INTO plugin VALUES('dcp.acoustic_tl','内置声场','builtin','',1);"
-            "INSERT INTO plugin VALUES('model.bellhop','外部声场','external','model',1);"
+            "INSERT INTO plugin VALUES('dcp.acoustic_tl','内置声场','',1);"
+            "INSERT INTO plugin VALUES('model.bellhop','外部声场','model',1);"
             "INSERT INTO plugin_release VALUES('dcp.acoustic_tl','2.3.0','" +
             m_digest +
             "',NULL,NULL,1);"
@@ -78,7 +78,6 @@ TEST_F(PluginReleaseResolverTest, ResolvesExactBuiltinReleaseAndOriginalModelMet
     }
     EXPECT_EQ(native.release->pluginId, "dcp.acoustic_tl");
     EXPECT_EQ(native.release->displayName, "内置声场");
-    EXPECT_EQ(native.release->source, PluginSource::kBuiltin);
     EXPECT_TRUE(native.release->adapter.empty());
     EXPECT_EQ(native.release->version, "2.3.0");
     EXPECT_EQ(native.release->packageDigest, m_digest);
@@ -89,7 +88,6 @@ TEST_F(PluginReleaseResolverTest, ResolvesExactBuiltinReleaseAndOriginalModelMet
         return;
     }
     EXPECT_EQ(model.release->pluginId, "model.bellhop");
-    EXPECT_EQ(model.release->source, PluginSource::kExternal);
     EXPECT_EQ(model.release->adapter, "model");
     EXPECT_EQ(model.release->version, "2026.10");
 }
@@ -125,7 +123,7 @@ TEST_F(PluginReleaseResolverTest, DistinguishesDisabledUnboundAndMismatchedDiges
 TEST_F(PluginReleaseResolverTest, AmbiguousExternalMappingFailsClosed)
 {
     WriteSql(
-        "INSERT INTO plugin VALUES('model.other','重复外部模型','external','model',1);"
+        "INSERT INTO plugin VALUES('model.other','重复外部模型','model',1);"
         "INSERT INTO plugin_release VALUES('model.other','1.0','" +
         m_digest + "','外部模型 Bellhop','1.5',1);"
     );
@@ -168,8 +166,8 @@ TEST_F(PluginReleaseResolverTest, DoesNotAcceptOlderSchemaOrMalformedStoredIdent
     WriteSql("PRAGMA user_version=5;");
     EXPECT_EQ(resolver.Resolve("dcp.acoustic_tl", "2.3.0", m_digest).status, IdentityResolveStatus::kDatabaseError);
     WriteSql(
-        "PRAGMA user_version=6;PRAGMA ignore_check_constraints=ON;"
-        "UPDATE plugin SET source='unknown' WHERE plugin_id='dcp.acoustic_tl';"
+        "PRAGMA user_version=7;PRAGMA ignore_check_constraints=ON;"
+        "UPDATE plugin SET adapter='Invalid' WHERE plugin_id='dcp.acoustic_tl';"
     );
     const auto result = resolver.Resolve("dcp.acoustic_tl", "2.3.0", m_digest);
     EXPECT_EQ(result.status, IdentityResolveStatus::kDatabaseError);

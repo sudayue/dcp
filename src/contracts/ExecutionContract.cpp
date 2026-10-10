@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "ValueFormat.h"
 #include "infra/identity/Uuid.h"
 
 namespace dcp::execution_contract {
@@ -39,7 +40,7 @@ ExecutionOutcome ExecutionOutcome::Rejected(ExecutionCode code, std::string mess
 ExecutionOutcome ExecutionOutcome::Succeeded(ExecutionPayload result, std::string message, ExecutionReceipt receipt)
 {
     if (ValidatePayloadSchema(result.Schema()) || ValidatePluginRelease(receipt.target) ||
-        !IsValidPluginId(receipt.operation) || !IsValidUuid(receipt.pluginInstanceId) ||
+        !IsValidIdentifier(receipt.operation) || !IsValidUuid(receipt.pluginInstanceId) ||
         (result.Reference() && data::ValidateReference(*result.Reference()))) {
         throw std::invalid_argument("正式成功结果必须具有有效输出合同、实际发布和进程回执");
     }

@@ -11,7 +11,6 @@
 
 #include "PluginProcessOptions.h"
 #include "contracts/PluginContract.h"
-#include "plugins/framework/PluginDefinition.h"
 #include "plugins/framework/PluginExecutor.h"
 #include "plugins/framework/WorkflowContext.h"
 #include "plugins/framework/execution/PluginShutdown.h"

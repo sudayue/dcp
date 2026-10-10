@@ -1,5 +1,5 @@
 /** @file ModelMain.cpp
- * @brief 外部 Model 包的正式 v6 插件进程入口。
+ * @brief 外部 Model 包的正式 v7 插件进程入口。
  */
 #include <chrono>
 #include <csignal>
@@ -19,10 +19,10 @@
 
 #include "ModelExecutor.h"
 #include "ModelPackage.h"
+#include "contracts/PluginContract.h"
 #include "infra/config/YamlReader.h"
 #include "infra/log/Log.h"
 #include "infra/log/LogConfig.h"
-#include "plugins/framework/PluginDefinition.h"
 #include "plugins/framework/application/HostProcessExitGuard.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/application/PluginIdentityResolver.h"
@@ -30,7 +30,7 @@
 DEFINE_string(model_dir, "", "外部模型包目录，含 model_info.json 和 lib/");
 DEFINE_string(config, "", "实例 YAML 文件；公共启动参数从此文件读取，路径相对启动工作目录");
 DEFINE_bool(describe_config, false, "校验实例配置并输出运维字段，随后退出");
-DEFINE_string(plugin_db, "", "schema 6 插件静态身份目录文件");
+DEFINE_string(plugin_db, "", "schema 7 插件静态身份目录文件");
 DEFINE_bool(inspect, false, "检查包元数据并输出实际摘要，供显式登记使用");
 DEFINE_bool(verify, false, "验证已登记身份、发布摘要和动态库 ABI，随后退出");
 DEFINE_string(listen_endpoint, "", "本实例监听的固定 endpoint");
@@ -68,7 +68,6 @@ std::optional<std::size_t> ReadLimit(std::int64_t value)
 json PackageDescription(const ModelPackage& package)
 {
     return {
-        {"source", "external"},
         {"adapter", "model"},
         {"external_name", package.externalName},
         {"external_version", package.externalVersion},
@@ -100,11 +99,9 @@ std::optional<LoadedPlugin> LoadModel(
         return std::nullopt;
     }
     auto& release = *identity.release;
-    dcp::plugin::PluginDefinition descriptor;
+    dcp::PluginDefinition descriptor;
     descriptor.release.pluginId = std::move(release.pluginId);
-    descriptor.metadata.displayName = std::move(release.displayName);
-    descriptor.metadata.source = release.source;
-    descriptor.metadata.adapter = std::move(release.adapter);
+    descriptor.displayName = std::move(release.displayName);
     descriptor.release.version = std::move(release.version);
     descriptor.release.packageDigest = std::move(release.packageDigest);
     descriptor.operations = {{"model.invoke", {"model.json", 1}, {"model.json", 1}}};
@@ -197,7 +194,7 @@ int Run()
         return 0;
     }
     if (FLAGS_plugin_db.empty()) {
-        std::cerr << "服务或 verify 模式必须指定 schema 6 的 plugin_db\n";
+        std::cerr << "服务或 verify 模式必须指定 schema 7 的 plugin_db\n";
         return 1;
     }
     const std::filesystem::path database(FLAGS_plugin_db);
@@ -212,7 +209,7 @@ int Run()
                           {"plugin_id", descriptor.release.pluginId},
                           {"version", descriptor.release.version},
                           {"package_digest", descriptor.release.packageDigest},
-                          {"adapter", descriptor.metadata.adapter}}
+                          {"adapter", "model"}}
                          .dump()
                   << '\n';
         return 0;
@@ -257,7 +254,7 @@ int Run()
 
 int main(int argc, char** argv)
 {
-    gflags::SetUsageMessage("外部 Model v6 插件：先 inspect 并登记实际摘要，再 verify 或启动服务。");
+    gflags::SetUsageMessage("外部 Model v7 插件：先 inspect 并登记实际摘要，再 verify 或启动服务。");
     gflags::ParseCommandLineFlags(&argc, &argv, true);
     try {
         return Run();

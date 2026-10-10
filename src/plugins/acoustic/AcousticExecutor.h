@@ -3,7 +3,7 @@
 
 #include <string>
 
-#include "plugins/framework/PluginDefinition.h"
+#include "contracts/PluginContract.h"
 #include "plugins/framework/PluginExecutor.h"
 
 namespace dcp::plugin {

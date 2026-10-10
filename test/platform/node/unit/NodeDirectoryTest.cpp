@@ -10,17 +10,17 @@
 
 #include <gtest/gtest.h>
 
+#include "contracts/PluginContract.h"
 #include "node/NodeDirectory.h"
-#include "platform/node/PluginPublication.h"
 #include "support/PluginAdvertisementTestSupport.h"
 
 namespace dcp {
 namespace {
-PluginPublication Descriptor()
+PluginDefinition Descriptor()
 {
-    PluginPublication descriptor;
+    PluginDefinition descriptor;
     descriptor.release.pluginId = "test.echo";
-    descriptor.metadata.displayName = "测试能力";
+    descriptor.displayName = "测试能力";
     descriptor.release.version = "1.0";
     descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {{"echo.copy", {"echo.input", 1}, {"echo.output", 1}}};
@@ -29,7 +29,7 @@ PluginPublication Descriptor()
     return descriptor;
 }
 
-NodePluginReport Report(const NodeSessionIdentity& session, const std::vector<PluginPublication>& descriptors)
+NodePluginReport Report(const NodeSessionIdentity& session, const std::vector<PluginDefinition>& descriptors)
 {
     static std::atomic<std::uint64_t> sequence{0};
     NodePluginReport report;
@@ -41,7 +41,7 @@ NodePluginReport Report(const NodeSessionIdentity& session, const std::vector<Pl
     return report;
 }
 
-PluginSelection Selection(const PluginPublication& descriptor)
+PluginSelection Selection(const PluginDefinition& descriptor)
 {
     return {
         {descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest},
@@ -85,7 +85,7 @@ TEST(WorkerReleaseDirectory, WithdrawalAndSameUuidReappearanceKeepTheOutstanding
     const NodeSessionIdentity node{"127.0.0.1:1", "node-1"};
     ASSERT_TRUE(directory.RegisterNode(node.endpoint, node.instanceId, 2, now).result.accepted);
     auto report = Report(node, {Descriptor()});
-    report.instances.front().advertisement.maxLiveSessions = 1;
+    report.instances.front().advertisement.capabilities.maxLiveSessions = 1;
     ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
     auto held = directory.ReserveNode(Selection(Descriptor()), 1, 1, now);
     ASSERT_TRUE(std::holds_alternative<NodeLease>(held));
@@ -107,7 +107,7 @@ TEST(WorkerReleaseDirectory, SameInstanceReportRequiresFrozenMetadataAndKeepsHel
     const NodeSessionIdentity node{"127.0.0.1:1", "node-1"};
     ASSERT_TRUE(directory.RegisterNode(node.endpoint, node.instanceId, 2, now).result.accepted);
     auto report = Report(node, {Descriptor()});
-    report.instances.front().advertisement.maxLiveSessions = 1;
+    report.instances.front().advertisement.capabilities.maxLiveSessions = 1;
     ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
     auto held = directory.ReserveNode(Selection(Descriptor()), 1, 1, now);
     ASSERT_TRUE(std::holds_alternative<NodeLease>(held));
@@ -120,7 +120,7 @@ TEST(WorkerReleaseDirectory, SameInstanceReportRequiresFrozenMetadataAndKeepsHel
     const std::vector<std::function<void(PluginInstanceAdvertisement&)>> changes{
         [](auto& instance) { instance.instanceName = "另一个展示名"; },
         [](auto& instance) { instance.rpcEndpoint = "127.0.0.1:20001"; },
-        [](auto& instance) { instance.advertisement.enabledOperations.front().maxInputBytes = 512; },
+        [](auto& instance) { instance.advertisement.capabilities.enabledOperations.front().maxInputBytes = 512; },
     };
     for (const auto& change : changes) {
         auto changed = report;
@@ -168,9 +168,9 @@ TEST(WorkerReleaseDirectory, DifferentVersionsAndCapacityProfilesRemainVisibleWh
     ASSERT_TRUE(directory.RegisterNode(first.endpoint, first.instanceId, 2, now).result.accepted);
     ASSERT_TRUE(directory.RegisterNode(second.endpoint, second.instanceId, 2, now).result.accepted);
     auto original = Descriptor();
-    original.metadata.displayName = "Zulu";
+    original.displayName = "Zulu";
     auto renamed = original;
-    renamed.metadata.displayName = "Alpha";
+    renamed.displayName = "Alpha";
     auto anotherVersion = original;
     anotherVersion.release.version = "2.0";
     anotherVersion.release.packageDigest.assign(64, 'b');
@@ -178,7 +178,7 @@ TEST(WorkerReleaseDirectory, DifferentVersionsAndCapacityProfilesRemainVisibleWh
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(second, {renamed}), now).accepted);
     const auto available = directory.ListPluginPublications(now);
     ASSERT_EQ(available.size(), 2U);
-    EXPECT_EQ(available.front().metadata.displayName, "Alpha");
+    EXPECT_EQ(available.front().displayName, "Alpha");
     auto result = directory.ReserveNode(Selection(anotherVersion), 1, 1, now);
     ASSERT_TRUE(std::holds_alternative<NodeLease>(result));
     if (const auto* lease = std::get_if<NodeLease>(&result)) {
@@ -306,8 +306,8 @@ TEST(WorkerReleaseDirectory, AdmissionDistinguishesMissingContractFromDisabledOp
     auto descriptor = Descriptor();
     descriptor.operations.push_back({"echo.other", {"echo.other.input", 1}, {"echo.other.output", 1}});
     auto report = Report(session, {descriptor});
-    report.instances.front().advertisement.enabledOperations.erase(
-        report.instances.front().advertisement.enabledOperations.begin()
+    report.instances.front().advertisement.capabilities.enabledOperations.erase(
+        report.instances.front().advertisement.capabilities.enabledOperations.begin()
     );
     ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
     ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);

@@ -2,6 +2,7 @@
 #ifndef DCP_PLATFORM_JOB_TASK_COORDINATOR_H
 #define DCP_PLATFORM_JOB_TASK_COORDINATOR_H
 
+#include <chrono>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -11,8 +12,7 @@
 #include "TaskCoordinatorOptions.h"
 #include "TaskExecutionPort.h"
 #include "TaskTypes.h"
-#include "contracts/ChildInvocation.h"
-#include "contracts/ExecutionState.h"
+#include "contracts/ExecutionContract.h"
 #include "node/NodeTypes.h"
 
 namespace dcp {

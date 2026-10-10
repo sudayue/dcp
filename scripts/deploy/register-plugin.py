@@ -12,7 +12,7 @@ from plugin_registry import RegistryError, register_release, validate_registry
 
 
 def main():
-    parser = argparse.ArgumentParser(description="显式登记插件包到 Schema v6 静态目录")
+    parser = argparse.ArgumentParser(description="显式登记插件包到 Schema v7 静态目录")
     parser.add_argument("--database", required=True)
     parser.add_argument("--descriptor", required=True, help="实际包检查输出的 JSON 描述")
     args = parser.parse_args()

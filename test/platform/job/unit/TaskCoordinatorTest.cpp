@@ -11,12 +11,12 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#include "contracts/PluginContract.h"
 #include "data/DataOptions.h"
 #include "data/ProducerDataStore.h"
 #include "infra/identity/Uuid.h"
 #include "job/TaskCoordinator.h"
 #include "node/NodeService.h"
-#include "platform/node/PluginPublication.h"
 #include "support/ExecutionResultTestSupport.h"
 #include "support/InvocationTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
@@ -36,7 +36,7 @@ protected:
         m_nodes = std::make_unique<NodeService>(NodeServiceOptions{});
         ASSERT_TRUE(m_nodes->Start());
         m_descriptor.release.pluginId = "test.task";
-        m_descriptor.metadata.displayName = "任务授权测试";
+        m_descriptor.displayName = "任务授权测试";
         m_descriptor.release.version = "1.0.0";
         m_descriptor.release.packageDigest.assign(64, 'a');
         const PayloadSchema schema{"test.payload", 1, execution_contract::PayloadEncoding::kJson};
@@ -133,7 +133,7 @@ protected:
     std::string m_endpoint = "127.0.0.1:9500";
     std::string m_nodeId = GenerateUuidV4();
     std::string m_pluginId = GenerateUuidV4();
-    PluginPublication m_descriptor;
+    PluginDefinition m_descriptor;
     std::filesystem::path m_directory;
     std::unique_ptr<NodeService> m_nodes;
     std::unique_ptr<data::ProducerDataStore> m_inputs;

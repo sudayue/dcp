@@ -6,16 +6,16 @@
 #include <utility>
 
 #include "contracts/ExecutionContract.h"
-#include "platform/node/PluginPublication.h"
+#include "contracts/PluginContract.h"
 
 namespace dcp::test {
 inline const std::string kTestInstanceId = "00000000-0000-4000-8000-000000000007";
 inline const std::string kReplacementInstanceId = "00000000-0000-4000-8000-000000000008";
-inline PluginPublication TestDescriptor(std::string pluginId = "test.echo")
+inline PluginDefinition TestDescriptor(std::string pluginId = "test.echo")
 {
-    PluginPublication descriptor;
+    PluginDefinition descriptor;
     descriptor.release.pluginId = std::move(pluginId);
-    descriptor.metadata.displayName = "测试计算";
+    descriptor.displayName = "测试计算";
     descriptor.release.version = "1.0";
     descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {

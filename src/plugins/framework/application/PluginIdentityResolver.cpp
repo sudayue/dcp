@@ -13,6 +13,8 @@
 
 #include <sqlite3.h>
 
+#include "contracts/ValueFormat.h"
+
 namespace dcp::plugin {
 PluginIdentityResolver::PluginIdentityResolver(std::filesystem::path databasePath)
     : m_databasePath(std::move(databasePath))
@@ -33,9 +35,9 @@ struct StatementFinalizer
 
 using DatabaseOwner = std::unique_ptr<sqlite3, DatabaseCloser>;
 using StatementOwner = std::unique_ptr<sqlite3_stmt, StatementFinalizer>;
-constexpr int kReleaseSchemaVersion = 6;
+constexpr int kReleaseSchemaVersion = 7;
 constexpr std::string_view kReleaseColumns =
-    "SELECT p.plugin_id,p.display_name,p.source,p.adapter,r.version,r.package_digest,"
+    "SELECT p.plugin_id,p.display_name,p.adapter,r.version,r.package_digest,"
     "r.external_name,r.external_version,p.enabled,r.enabled "
     "FROM plugin p JOIN plugin_release r ON r.plugin_id=p.plugin_id ";
 
@@ -81,35 +83,24 @@ bool ReadText(sqlite3_stmt* statement, int column, std::size_t maxBytes, std::st
 
 bool ReadRelease(sqlite3_stmt* statement, PluginReleaseIdentity& release, bool& enabled, std::string& error)
 {
-    std::string source;
     if (!ReadText(statement, 0, 128, release.pluginId, error) ||
-        !ReadText(statement, 1, 512, release.displayName, error) || !ReadText(statement, 2, 16, source, error) ||
-        !ReadText(statement, 3, 128, release.adapter, error) || !ReadText(statement, 4, 128, release.version, error)) {
+        !ReadText(statement, 1, 512, release.displayName, error) ||
+        !ReadText(statement, 2, 128, release.adapter, error) || !ReadText(statement, 3, 128, release.version, error)) {
         return false;
     }
-    if (source == "builtin") {
-        release.source = PluginSource::kBuiltin;
-    } else if (source == "external") {
-        release.source = PluginSource::kExternal;
-    } else {
-        error = "插件静态目录来源字段非法";
-        return false;
-    }
-    if (!IsValidPluginId(release.pluginId) || !IsValidRegistryText(release.displayName, 512) ||
-        !IsValidPluginVersion(release.version) ||
-        (release.source == PluginSource::kBuiltin && !release.adapter.empty()) ||
-        (release.source == PluginSource::kExternal && !IsValidPluginId(release.adapter))) {
+    if (!IsValidIdentifier(release.pluginId) || !IsValidRegistryText(release.displayName, 512) ||
+        !IsValidPluginVersion(release.version) || (!release.adapter.empty() && !IsValidIdentifier(release.adapter))) {
         error = "插件静态目录身份字段非法";
         return false;
     }
-    if (sqlite3_column_type(statement, 5) != SQLITE_NULL &&
-        (!ReadText(statement, 5, 64, release.packageDigest, error) || !IsValidPackageDigest(release.packageDigest))) {
+    if (sqlite3_column_type(statement, 4) != SQLITE_NULL &&
+        (!ReadText(statement, 4, 64, release.packageDigest, error) || !IsCanonicalSha256(release.packageDigest))) {
         error = "插件静态目录包摘要非法";
         return false;
     }
-    const bool hasExternalName = sqlite3_column_type(statement, 6) != SQLITE_NULL;
-    const bool hasExternalVersion = sqlite3_column_type(statement, 7) != SQLITE_NULL;
-    if (hasExternalName != hasExternalVersion || (release.source == PluginSource::kBuiltin && hasExternalName) ||
+    const bool hasExternalName = sqlite3_column_type(statement, 5) != SQLITE_NULL;
+    const bool hasExternalVersion = sqlite3_column_type(statement, 6) != SQLITE_NULL;
+    if (hasExternalName != hasExternalVersion || (release.adapter.empty() && hasExternalName) ||
         (release.adapter == "model" && !hasExternalName)) {
         error = "插件静态目录外部模型映射不完整";
         return false;
@@ -117,20 +108,20 @@ bool ReadRelease(sqlite3_stmt* statement, PluginReleaseIdentity& release, bool& 
     if (hasExternalName) {
         std::string name;
         std::string version;
-        if (!ReadText(statement, 6, 512, name, error) || !ReadText(statement, 7, 128, version, error) ||
+        if (!ReadText(statement, 5, 512, name, error) || !ReadText(statement, 6, 128, version, error) ||
             !IsValidRegistryText(name, 512) || !IsValidPluginVersion(version)) {
             error = "插件静态目录外部模型映射非法";
             return false;
         }
     }
-    for (int column : {8, 9}) {
+    for (int column : {7, 8}) {
         const int flag = sqlite3_column_int(statement, column);
         if (sqlite3_column_type(statement, column) != SQLITE_INTEGER || (flag != 0 && flag != 1)) {
             error = "插件静态目录启用字段非法";
             return false;
         }
     }
-    enabled = sqlite3_column_int(statement, 8) == 1 && sqlite3_column_int(statement, 9) == 1;
+    enabled = sqlite3_column_int(statement, 7) == 1 && sqlite3_column_int(statement, 8) == 1;
     return true;
 }
 
@@ -151,14 +142,13 @@ PluginReleaseResolveResult QueryRelease(
     auto version = PrepareStatement(database.get(), "PRAGMA user_version;", result.message);
     if (!version || sqlite3_step(version.get()) != SQLITE_ROW ||
         sqlite3_column_int(version.get(), 0) != kReleaseSchemaVersion) {
-        result.message = "插件静态目录 Schema 版本不兼容，期望 6";
+        result.message = "插件静态目录 Schema 版本不兼容，期望 7";
         return result;
     }
     version.reset();
     std::string sql(kReleaseColumns);
-    sql += modelMapping
-               ? "WHERE p.source='external' AND p.adapter='model' AND r.external_name=? AND r.external_version=?;"
-               : "WHERE p.plugin_id=? AND r.version=?;";
+    sql += modelMapping ? "WHERE p.adapter='model' AND r.external_name=? AND r.external_version=?;"
+                        : "WHERE p.plugin_id=? AND r.version=?;";
     auto statement = PrepareStatement(database.get(), sql.c_str(), result.message);
     if (!statement) {
         return result;
@@ -218,7 +208,7 @@ PluginReleaseResolveResult PluginIdentityResolver::Resolve(
     std::string_view pluginId, std::string_view version, std::string_view packageDigest
 ) const
 {
-    if (!IsValidPluginId(pluginId) || !IsValidPluginVersion(version) || !IsValidPackageDigest(packageDigest)) {
+    if (!IsValidIdentifier(pluginId) || !IsValidPluginVersion(version) || !IsCanonicalSha256(packageDigest)) {
         return {IdentityResolveStatus::kInvalidArgument, std::nullopt, "插件标识、版本或包摘要非法"};
     }
     return QueryRelease(m_databasePath, false, pluginId, version, packageDigest);
@@ -229,7 +219,7 @@ PluginReleaseResolveResult PluginIdentityResolver::ResolveModel(
 ) const
 {
     if (!IsValidRegistryText(externalName, 512) || !IsValidPluginVersion(externalVersion) ||
-        !IsValidPackageDigest(packageDigest)) {
+        !IsCanonicalSha256(packageDigest)) {
         return {IdentityResolveStatus::kInvalidArgument, std::nullopt, "外部 Model 名称、版本或包摘要非法"};
     }
     return QueryRelease(m_databasePath, true, externalName, externalVersion, packageDigest);

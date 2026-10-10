@@ -13,7 +13,7 @@
 #include "infra/identity/Uuid.h"
 #include "platform/job/TaskInvocationRpcSupport.h"
 #include "support/InvocationTestSupport.h"
-#include "transport/ExecutionV6Codec.h"
+#include "transport/ExecutionV7Codec.h"
 
 namespace dcp::task_rpc {
 namespace {
@@ -48,10 +48,10 @@ protected:
         return invocation;
     }
 
-    task::v6::AuthorizeExecutionRequest AuthorizationRequest() const
+    task::v7::AuthorizeExecutionRequest AuthorizationRequest() const
     {
-        task::v6::AuthorizeExecutionRequest request;
-        protocol::v6::WriteAuthorization(test::Authorization(Invocation()), m_instanceId, &request);
+        task::v7::AuthorizeExecutionRequest request;
+        protocol::v7::WriteAuthorization(test::Authorization(Invocation()), m_instanceId, &request);
         request.set_input_bytes(17);
         request.set_requester_instance_id(GenerateUuidV4());
         return request;
@@ -103,13 +103,13 @@ TEST_F(TaskInvocationRpcSupportTest, AuthorizationPreservesShortenedDeadlineAndI
     };
     TaskInvocationRpcSupport rpc(m_instanceId, 64, std::move(ports));
     const auto request = AuthorizationRequest();
-    task::v6::AuthorizeExecutionResponse response;
+    task::v7::AuthorizeExecutionResponse response;
     brpc::Controller controller;
     Completion completion;
     rpc.AuthorizeExecution(&controller, &request, &response, &completion);
     EXPECT_TRUE(response.authorized());
     EXPECT_EQ(response.remaining_timeout_ms(), 37U);
-    EXPECT_EQ(response.protocol_version(), 6U);
+    EXPECT_EQ(response.protocol_version(), 7U);
     EXPECT_EQ(m_authorizations, 1);
     EXPECT_EQ(completion.calls, 1);
     EXPECT_FALSE(controller.Failed());
@@ -118,7 +118,7 @@ TEST_F(TaskInvocationRpcSupportTest, AuthorizationPreservesShortenedDeadlineAndI
 TEST_F(TaskInvocationRpcSupportTest, InvalidAuthorizationCannotReachBusinessPort)
 {
     TaskInvocationRpcSupport rpc(m_instanceId, 64, Ports());
-    const std::vector<std::function<void(task::v6::AuthorizeExecutionRequest&)>> changes{
+    const std::vector<std::function<void(task::v7::AuthorizeExecutionRequest&)>> changes{
         [](auto& request) { request.mutable_binding()->clear_task_id(); },
         [](auto& request) { request.mutable_binding()->set_root_task_id("invalid"); },
         [](auto& request) { request.set_input_bytes(65); },
@@ -127,7 +127,7 @@ TEST_F(TaskInvocationRpcSupportTest, InvalidAuthorizationCannotReachBusinessPort
     for (const auto& change : changes) {
         auto request = AuthorizationRequest();
         change(request);
-        task::v6::AuthorizeExecutionResponse response;
+        task::v7::AuthorizeExecutionResponse response;
         brpc::Controller controller;
         Completion completion;
         rpc.AuthorizeExecution(&controller, &request, &response, &completion);
@@ -148,7 +148,7 @@ TEST_F(TaskInvocationRpcSupportTest, AuthorizationFailurePreservesBusinessReason
     };
     TaskInvocationRpcSupport rpc(m_instanceId, 64, std::move(ports));
     const auto request = AuthorizationRequest();
-    task::v6::AuthorizeExecutionResponse response;
+    task::v7::AuthorizeExecutionResponse response;
     Completion completion;
     rpc.AuthorizeExecution(nullptr, &request, &response, &completion);
     EXPECT_FALSE(response.authorized());
@@ -165,7 +165,7 @@ TEST_F(TaskInvocationRpcSupportTest, AuthorizationExceptionFailsControllerAndCom
     };
     TaskInvocationRpcSupport rpc(m_instanceId, 64, std::move(ports));
     const auto request = AuthorizationRequest();
-    task::v6::AuthorizeExecutionResponse response;
+    task::v7::AuthorizeExecutionResponse response;
     brpc::Controller controller;
     Completion completion;
     rpc.AuthorizeExecution(&controller, &request, &response, &completion);
@@ -177,7 +177,7 @@ TEST_F(TaskInvocationRpcSupportTest, AuthorizationExceptionFailsControllerAndCom
 TEST_F(TaskInvocationRpcSupportTest, DelayedChildReplyDoesNotBorrowAdapterOrRequest)
 {
     execution_contract::ExecutionDone pending;
-    task::v6::InvokeChildResponse response;
+    task::v7::InvokeChildResponse response;
     brpc::Controller controller;
     Completion completion;
     std::string requestId;
@@ -190,8 +190,8 @@ TEST_F(TaskInvocationRpcSupportTest, DelayedChildReplyDoesNotBorrowAdapterOrRequ
         TaskInvocationRpcSupport rpc(m_instanceId, 64, std::move(ports));
         auto invocation = test::Child(Invocation());
         requestId = invocation.request.requestId;
-        task::v6::InvokeChildRequest request;
-        protocol::v6::WriteChildInvocation(std::move(invocation), m_instanceId, &request);
+        task::v7::InvokeChildRequest request;
+        protocol::v7::WriteChildInvocation(std::move(invocation), m_instanceId, &request);
         rpc.InvokeChild(&controller, &request, &response, &completion);
         ASSERT_TRUE(pending);
         EXPECT_EQ(completion.calls, 0);
@@ -213,9 +213,9 @@ TEST_F(TaskInvocationRpcSupportTest, CallerRejectionCannotReachChildPort)
     };
     TaskInvocationRpcSupport rpc(m_instanceId, 64, std::move(ports));
     auto invocation = test::Child(Invocation());
-    task::v6::InvokeChildRequest request;
-    protocol::v6::WriteChildInvocation(std::move(invocation), m_instanceId, &request);
-    task::v6::InvokeChildResponse response;
+    task::v7::InvokeChildRequest request;
+    protocol::v7::WriteChildInvocation(std::move(invocation), m_instanceId, &request);
+    task::v7::InvokeChildResponse response;
     Completion completion;
     rpc.InvokeChild(nullptr, &request, &response, &completion);
     EXPECT_EQ(response.execution().error().message(), "父作用域已关闭");

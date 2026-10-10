@@ -14,10 +14,10 @@
 
 #include <gtest/gtest.h>
 
+#include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
 #include "job/JobService.h"
 #include "node/NodeService.h"
-#include "platform/node/PluginPublication.h"
 #include "projection/RuntimeDb.h"
 #include "support/InvocationTestSupport.h"
 #include "support/JobTestSupport.h"
@@ -105,7 +105,7 @@ protected:
         m_store.reset();
         std::filesystem::remove_all(m_directory);
     }
-    void Report(std::vector<PluginPublication> descriptors)
+    void Report(std::vector<PluginDefinition> descriptors)
     {
         static std::atomic<std::uint64_t> sequence{0};
         NodePluginReport report;

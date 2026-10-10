@@ -20,7 +20,7 @@
 
 #include "DataDigest.h"
 #include "DataOptions.h"
-#include "contracts/DataReference.h"
+#include "contracts/PayloadContract.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 
@@ -79,7 +79,6 @@ struct StorageResources
     std::size_t usedBytes = 0;
     std::size_t unwrittenBytes = 0;
     std::size_t downloads = 0;
-    bool cleanupFailed = false;
     std::size_t cleanupFailures = 0;
     std::size_t downloadFailures = 0;
 };
@@ -116,8 +115,9 @@ struct StoredFile
             resources->usedBytes -= accountedBytes;
             resources->unwrittenBytes -= unwrittenBytes;
         } else {
-            resources->cleanupFailed = true;
-            ++resources->cleanupFailures;
+            if (resources->cleanupFailures != std::numeric_limits<std::size_t>::max()) {
+                ++resources->cleanupFailures;
+            }
             ERRLOG("结果文件清理失败，保留占用额度并停止接纳新结果");
         }
     }
@@ -432,7 +432,7 @@ std::optional<BlobFailure> BlobStore::Reserve(const std::string& objectId, std::
         return BlobFailure{BlobCode::kDuplicate, "结果预留标识重复"};
     }
     const auto& resources = *m_impl->resources;
-    if (resources.cleanupFailed) {
+    if (resources.cleanupFailures > 0) {
         return BlobFailure{BlobCode::kStorageError, "结果清理失败，需修复目录权限后重启恢复接纳"};
     }
     if (maxResultBytes > m_impl->options.maxTotalBytes - resources.usedBytes) {
@@ -550,7 +550,7 @@ BlobStoreSnapshot BlobStore::Snapshot() const
 {
     std::lock_guard<std::mutex> lock(m_impl->resources->mutex);
     const auto& resources = *m_impl->resources;
-    return {resources.usedBytes,       resources.unwrittenBytes,   m_impl->files.size(),   resources.downloads,
-            resources.cleanupFailures, resources.downloadFailures, resources.cleanupFailed};
+    return {resources.usedBytes,       resources.unwrittenBytes,   m_impl->files.size(),         resources.downloads,
+            resources.cleanupFailures, resources.downloadFailures, resources.cleanupFailures > 0};
 }
 }  // namespace dcp

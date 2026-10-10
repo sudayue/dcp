@@ -11,7 +11,7 @@
 
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
-#include "transport/ExecutionV6Codec.h"
+#include "transport/ExecutionV7Codec.h"
 
 namespace dcp {
 struct PluginRegistrationRpc::EndpointPolicy
@@ -43,10 +43,10 @@ std::shared_ptr<const std::vector<std::string>> PluginRegistrationRpc::AllowedHo
 }
 
 std::optional<node_execution::RegisterPluginCommand> PluginRegistrationRpc::Decode(
-    const node::v6::RegisterPluginRequest& request, std::string& error
+    const node::v7::RegisterPluginRequest& request, std::string& error
 ) const
 {
-    if (request.protocol_version() != protocol::v6::kExecutionProtocolVersion || !request.has_plugin()) {
+    if (request.protocol_version() != protocol::v7::kExecutionProtocolVersion || !request.has_plugin()) {
         error = "登记协议版本不受支持或缺少插件描述";
         return std::nullopt;
     }
@@ -61,16 +61,13 @@ std::optional<node_execution::RegisterPluginCommand> PluginRegistrationRpc::Deco
         error = "实例展示名称无效";
         return std::nullopt;
     }
-    auto advertisement = protocol::v6::ReadAdvertisement(request.plugin(), error);
+    auto advertisement = protocol::v7::ReadAdvertisement(request.plugin(), error);
     if (!advertisement) {
         return std::nullopt;
     }
     node_execution::RegisterPluginCommand command;
-    command.descriptor = {
-        std::move(advertisement->definition.release), std::move(advertisement->definition.metadata),
-        std::move(advertisement->definition.operations), advertisement->definition.limits
-    };
-    command.policy = PluginCapabilities{std::move(advertisement->enabledOperations), advertisement->maxLiveSessions};
+    command.descriptor = std::move(advertisement->definition);
+    command.policy = std::move(advertisement->capabilities);
     command.instanceId = request.instance_id();
     command.instanceName = name;
     command.rpcEndpoint = request.endpoint();
@@ -78,12 +75,12 @@ std::optional<node_execution::RegisterPluginCommand> PluginRegistrationRpc::Deco
 }
 
 void PluginRegistrationRpc::RegisterPlugin(
-    google::protobuf::RpcController*, const node::v6::RegisterPluginRequest* request,
-    node::v6::RegisterPluginResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const node::v7::RegisterPluginRequest* request,
+    node::v7::RegisterPluginResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(protocol::v6::kExecutionProtocolVersion);
+    response->set_protocol_version(protocol::v7::kExecutionProtocolVersion);
     try {
         const auto state = m_service.GetState();
         if (state == PluginServiceState::kStopping || state == PluginServiceState::kStopped) {
@@ -98,7 +95,7 @@ void PluginRegistrationRpc::RegisterPlugin(
         }
         const auto result = m_registration.Register(*command);
         response->set_success(result.accepted);
-        response->set_message(result.message.substr(0, protocol::v6::kMaxMessageBytes));
+        response->set_message(result.message.substr(0, protocol::v7::kMaxMessageBytes));
     } catch (const std::exception& error) {
         response->set_message(std::string("插件登记异常：") + error.what());
     } catch (...) {
@@ -107,13 +104,13 @@ void PluginRegistrationRpc::RegisterPlugin(
 }
 
 void PluginRegistrationRpc::PluginHeartbeat(
-    google::protobuf::RpcController*, const node::v6::PluginHeartbeatRequest* request,
-    node::v6::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const node::v7::PluginHeartbeatRequest* request,
+    node::v7::PluginHeartbeatResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(protocol::v6::kExecutionProtocolVersion);
-    if (request->protocol_version() != protocol::v6::kExecutionProtocolVersion ||
+    response->set_protocol_version(protocol::v7::kExecutionProtocolVersion);
+    if (request->protocol_version() != protocol::v7::kExecutionProtocolVersion ||
         !IsValidUuid(request->instance_id()) || !net::IsValidAdvertisedEndpoint(request->endpoint()) ||
         !net::IsAdvertisedEndpointAllowed(request->endpoint(), *AllowedHosts())) {
         return;

@@ -6,6 +6,7 @@
 #ifndef DCP_CONTRACTS_EXECUTION_CONTRACT_H
 #define DCP_CONTRACTS_EXECUTION_CONTRACT_H
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -14,7 +15,7 @@
 #include <string_view>
 #include <variant>
 
-#include "ExecutionPayload.h"
+#include "PayloadContract.h"
 #include "PluginContract.h"
 
 namespace dcp::execution_contract {
@@ -166,6 +167,56 @@ struct ExecutionOutcome
  *       完成函数不得抛异常，也不得同步等待自身所在服务停止。
  */
 using ExecutionDone = std::function<void(ExecutionOutcome)>;
+
+/** @brief Returned只证明业务返回，Drained另证明请求和完成捕获已销毁。 */
+enum class ExecutionPhase
+{
+    kAccepted,
+    kReturned,
+    kDrained,
+};
+
+struct ExecutionProgress
+{
+    std::string stage;
+    std::size_t completed = 0;
+    std::size_t total = 0;
+    /// 宿主按准确scope生成；0为尚未赋予版本的独立业务值，插件不能指定宿主版本。
+    std::uint64_t revision = 0;
+};
+/** @brief 单份最新快照的共同边界；不接纳空阶段，total=0表示总量尚未知。 */
+inline bool IsValidExecutionProgress(const ExecutionProgress& progress) noexcept
+{
+    return !progress.stage.empty() && progress.stage.size() <= 128 &&
+           (progress.total == 0 || progress.completed <= progress.total);
+}
+/** @brief 仅比较共享版本合同；零版本本地值不能覆盖已赋版本值，不应用或修改任何状态。 */
+inline bool IsNewerProgressRevision(
+    const ExecutionProgress& incoming, const std::optional<ExecutionProgress>& current
+) noexcept
+{
+    if (!current) {
+        return true;
+    }
+    if (incoming.revision == 0) {
+        return current->revision == 0;
+    }
+    return incoming.revision > current->revision;
+}
+struct ExecutionState
+{
+    std::string taskId;
+    ExecutionPhase phase = ExecutionPhase::kAccepted;
+    /// 正常缺失表示尚未交付逻辑结果；后续真实退出不改写该结果。
+    std::optional<ExecutionCode> terminalCode;
+    /// 与业务返回独立；请求取消不表示已退出。
+    std::optional<ExecutionCode> stopReason;
+    std::optional<ExecutionProgress> progress;
+};
+
+/** @brief 成功时缩短本跳剩余期限；本机插件端同时领取 scope 的一次执行权。 */
+using TaskExecutionAuthorizer = std::function<std::optional<ExecutionOutcome>(ExecutionAuthorization&)>;
+using ChildInvokePort = std::function<void(ChildInvocation, std::chrono::steady_clock::time_point, ExecutionDone)>;
 
 }  // namespace dcp::execution_contract
 

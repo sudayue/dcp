@@ -12,19 +12,19 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
-#include "plugin_registration_v6.pb.h"
-#include "plugins/framework/PluginDefinition.h"
+#include "contracts/PluginContract.h"
+#include "plugin_registration_v7.pb.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 
 namespace dcp {
 namespace {
 
-class RegistrationServiceFake final : public dcp::node::v6::PluginRegistrationService
+class RegistrationServiceFake final : public dcp::node::v7::PluginRegistrationService
 {
 public:
     void RegisterPlugin(
-        google::protobuf::RpcController* /*controller*/, const dcp::node::v6::RegisterPluginRequest* request,
-        dcp::node::v6::RegisterPluginResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* /*controller*/, const dcp::node::v7::RegisterPluginRequest* request,
+        dcp::node::v7::RegisterPluginResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -36,8 +36,8 @@ public:
     }
 
     void PluginHeartbeat(
-        google::protobuf::RpcController* /*controller*/, const dcp::node::v6::PluginHeartbeatRequest* request,
-        dcp::node::v6::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* /*controller*/, const dcp::node::v7::PluginHeartbeatRequest* request,
+        dcp::node::v7::PluginHeartbeatResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -46,10 +46,10 @@ public:
         response->set_registered(heartbeatRegistered);
     }
 
-    dcp::node::v6::RegisterPluginRequest lastRegisterRequest;
-    dcp::node::v6::PluginHeartbeatRequest lastHeartbeatRequest;
+    dcp::node::v7::RegisterPluginRequest lastRegisterRequest;
+    dcp::node::v7::PluginHeartbeatRequest lastHeartbeatRequest;
     int registerCalls = 0;
-    std::uint32_t responseVersion = 6;
+    std::uint32_t responseVersion = 7;
     bool registerSuccess = true;
     std::string registerMessage = "注册成功";
     bool heartbeatRegistered = true;
@@ -84,13 +84,11 @@ private:
     brpc::Server m_server;
 };
 
-plugin::PluginDefinition MakePluginDefinition()
+PluginDefinition MakePluginDefinition()
 {
-    plugin::PluginDefinition descriptor;
+    PluginDefinition descriptor;
     descriptor.release.pluginId = "model.bellhop";
-    descriptor.metadata.displayName = "Bellhop 声场模型";
-    descriptor.metadata.source = PluginSource::kExternal;
-    descriptor.metadata.adapter = "model";
+    descriptor.displayName = "Bellhop 声场模型";
     descriptor.release.version = "1.5";
     descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {{"model.invoke", {"model.json", 1}, {"model.json", 1}}};
@@ -112,7 +110,7 @@ TEST(PluginRegistrationClientTest, RegisterSendsExactReleaseOperationCapacityAnd
     ASSERT_TRUE(result.transportSucceeded);
     EXPECT_TRUE(result.accepted);
     EXPECT_EQ(result.message, "注册成功");
-    EXPECT_EQ(service.lastRegisterRequest.protocol_version(), 6);
+    EXPECT_EQ(service.lastRegisterRequest.protocol_version(), 7);
     EXPECT_EQ(service.lastRegisterRequest.plugin().definition().plugin_id(), "model.bellhop");
     EXPECT_EQ(service.lastRegisterRequest.plugin().definition().version(), "1.5");
     EXPECT_EQ(service.lastRegisterRequest.plugin().definition().package_digest(), std::string(64, 'a'));
@@ -138,7 +136,7 @@ TEST(PluginRegistrationClientTest, HeartbeatReturnsRegisteredState)
 
     ASSERT_TRUE(result.transportSucceeded);
     EXPECT_FALSE(result.accepted);
-    EXPECT_EQ(service.lastHeartbeatRequest.protocol_version(), 6);
+    EXPECT_EQ(service.lastHeartbeatRequest.protocol_version(), 7);
     EXPECT_EQ(service.lastHeartbeatRequest.endpoint(), "127.0.0.1:9200");
     EXPECT_EQ(service.lastHeartbeatRequest.instance_id(), "123e4567-e89b-42d3-a456-426614174000");
 }

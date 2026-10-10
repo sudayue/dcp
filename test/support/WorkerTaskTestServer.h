@@ -13,28 +13,28 @@
 #include <bthread/bthread.h>
 
 #include "ExecutionFixture.h"
-#include "node_execution_v6.pb.h"
-#include "platform/node/PluginPublication.h"
+#include "contracts/PluginContract.h"
+#include "node_execution_v7.pb.h"
 #include "support/ExecutionResultTestSupport.h"
-#include "transport/ExecutionV6Codec.h"
+#include "transport/ExecutionV7Codec.h"
 
 namespace dcp::test {
-class WorkerTaskTestServer final : public dcp::node::v6::NodeExecutionService
+class WorkerTaskTestServer final : public dcp::node::v7::NodeExecutionService
 {
 public:
     void WorkerProbe(
-        google::protobuf::RpcController*, const node::v6::WorkerProbeRequest*, node::v6::WorkerProbeResponse* response,
+        google::protobuf::RpcController*, const node::v7::WorkerProbeRequest*, node::v7::WorkerProbeResponse* response,
         google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
-        response->set_protocol_version(wrongVersion ? 99 : 6);
+        response->set_protocol_version(wrongVersion ? 99 : 7);
         response->set_instance_id(instanceId);
         response->set_capacity(4);
     }
     void Execute(
-        google::protobuf::RpcController* controller, const execution::v6::ExecuteRequest* request,
-        execution::v6::ExecuteResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const execution::v7::ExecuteRequest* request,
+        execution::v7::ExecuteResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -60,7 +60,7 @@ public:
         auto reply = dcp::test::CompleteExecutorResult(
             std::move(outcome), TestSelection(), descriptor.operations.front().output, instanceId
         );
-        protocol::v6::WriteOutcome(
+        protocol::v7::WriteOutcome(
             request->request_id(), TestSelection(), descriptor.operations.front().output, instanceId, std::move(reply),
             response
         );
@@ -83,7 +83,7 @@ public:
     }
     std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
 
-    PluginPublication descriptor = TestDescriptor();
+    PluginDefinition descriptor = TestDescriptor();
     std::string instanceId = kTestInstanceId;
     std::atomic<int> calls{0};
     int rpcError = 0;

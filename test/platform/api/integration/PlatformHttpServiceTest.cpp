@@ -20,8 +20,8 @@
 #include <unistd.h>
 
 #include "application/PlatformApp.h"
+#include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
-#include "platform/node/PluginPublication.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "support/JobTestSupport.h"
 #include "support/PortUtils.h"
@@ -107,7 +107,7 @@ protected:
         pluginOptions.executionTimeout = 0ms;
         m_plugin = std::make_unique<plugin::PluginHostApp>(pluginOptions, [this](std::string&) {
             return std::optional<plugin::LoadedPlugin>{
-                {{m_descriptor.release, m_descriptor.metadata, m_descriptor.operations, m_descriptor.limits},
+                {{m_descriptor.release, m_descriptor.displayName, m_descriptor.operations, m_descriptor.limits},
                  std::make_unique<HttpEchoExecutor>(m_gate)}
             };
         });
@@ -189,7 +189,7 @@ protected:
     }
     int m_httpPort = 0;
     std::filesystem::path m_directory;
-    PluginPublication m_descriptor;
+    PluginDefinition m_descriptor;
     std::shared_ptr<EchoGate> m_gate = std::make_shared<EchoGate>();
     std::unique_ptr<PlatformApp> m_master;
     std::unique_ptr<PlatformApp> m_worker;
@@ -298,7 +298,8 @@ TEST_F(PlatformHttpServiceTest, DiscoveryExposesExplicitSchemasAndWholeCapacityP
     const auto directory = Json::parse(response->body);
     ASSERT_EQ(directory.at("plugins").size(), 1U);
     const auto& release = directory.at("plugins").at(0).at("releases").at(0);
-    EXPECT_EQ(release.at("source"), "builtin");
+    EXPECT_FALSE(release.contains("source"));
+    EXPECT_FALSE(release.contains("adapter"));
     EXPECT_EQ(release.at("operations").at(0).at("input").at("encoding"), "protobuf");
     EXPECT_EQ(release.at("capacity_profiles").size(), 1U);
     EXPECT_EQ(release.at("capacity_profiles").at(0).at("max_running"), 1);

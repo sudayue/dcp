@@ -1,6 +1,6 @@
 /**
  * @file NodeExecutionClient.h
- * @brief 控制到执行节点的 v6 异步执行客户端
+ * @brief 控制到执行节点的 v7 异步执行客户端
  */
 
 #ifndef DCP_PLATFORM_JOB_NODE_EXECUTION_CLIENT_H
@@ -21,14 +21,14 @@ class Channel;
 
 namespace dcp {
 
-/** @brief 节点 v6 客户端配置。 */
+/** @brief 节点 v7 客户端配置。 */
 struct NodeExecutionClientOptions
 {
     int connectTimeoutMs = 3000;
     int timeoutMs = 120000;
 };
 
-/** @brief 封装控制到固定执行节点 endpoint 的单次 v6 Execute 调用。 */
+/** @brief 封装控制到固定执行节点 endpoint 的单次 v7 Execute 调用。 */
 class NodeExecutionClient
 {
 public:

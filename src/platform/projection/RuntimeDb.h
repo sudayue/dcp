@@ -20,7 +20,6 @@
 #include <bthread/mutex.h>
 
 #include "contracts/PluginContract.h"
-#include "platform/node/PluginPublication.h"
 
 struct sqlite3;
 struct sqlite3_stmt;
@@ -40,7 +39,7 @@ enum class RuntimeDbInitResult
 /**
  * @brief 本机运行状态投影数据库
  *
- * 单个 SQLite 连接由内部互斥量串行使用。Initialize仅重建已核验schema6标记的受管投影并以
+ * 单个 SQLite 连接由内部互斥量串行使用。Initialize仅重建已核验schema7标记的受管投影并以
  * ready=0 重建；调用方在全部核心服务启动后设置 ready=1，在开始停止时先
  * 设置 ready=0。写失败会将投影标记为不可用，但不会影响业务状态。
  */

@@ -19,17 +19,17 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
+#include "contracts/PluginContract.h"
 #include "execution/NodeExecutionRpc.h"
 #include "execution/NodeExecutionService.h"
 #include "execution/PluginClient.h"
 #include "execution/PluginRegistrationRpc.h"
 #include "infra/identity/Uuid.h"
-#include "platform/node/PluginPublication.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/InvocationTestSupport.h"
 #include "support/PortUtils.h"
-#include "transport/ExecutionV6Codec.h"
+#include "transport/ExecutionV7Codec.h"
 
 namespace dcp {
 using dcp::execution_contract::ExecutionSuccess;
@@ -42,7 +42,7 @@ using execution_contract::PayloadEncoding;
 class ByteExecutor final : public plugin::PluginExecutor
 {
 public:
-    explicit ByteExecutor(PluginPublication descriptor)
+    explicit ByteExecutor(PluginDefinition descriptor)
         : m_descriptor(std::move(descriptor))
     {
     }
@@ -78,7 +78,7 @@ public:
     std::atomic<bool> wrongOutputSchema{false};
 
 private:
-    PluginPublication m_descriptor;
+    PluginDefinition m_descriptor;
     std::mutex m_mutex;
     std::condition_variable m_condition;
     bool m_blocked = false;
@@ -103,7 +103,7 @@ protected:
     void SetUp() override
     {
         m_descriptor.release.pluginId = "test.echo";
-        m_descriptor.metadata.displayName = "字节测试插件";
+        m_descriptor.displayName = "字节测试插件";
         m_descriptor.release.version = "1.0";
         m_descriptor.release.packageDigest.assign(64, 'a');
         m_descriptor.operations = {
@@ -235,22 +235,22 @@ protected:
 
     ExecutionOutcome Execute(const BoundExecution& invocation, std::string workerId = {})
     {
-        execution::v6::ExecuteRequest request;
+        execution::v7::ExecuteRequest request;
         auto pinned = dcp::test::CloneInvocation(invocation);
         pinned.binding.pluginInstanceId = m_pluginId;
-        protocol::v6::WriteInvocation(std::move(pinned), workerId.empty() ? m_workerId : workerId, &request);
-        execution::v6::ExecuteResponse response;
+        protocol::v7::WriteInvocation(std::move(pinned), workerId.empty() ? m_workerId : workerId, &request);
+        execution::v7::ExecuteResponse response;
         brpc::Controller controller;
-        node::v6::NodeExecutionService_Stub stub(&m_channel);
+        node::v7::NodeExecutionService_Stub stub(&m_channel);
         stub.Execute(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
-        return protocol::v6::ReadOutcome(
+        return protocol::v7::ReadOutcome(
             std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
             {"test.output", 1, PayloadEncoding::kProtobuf}, invocation.maxResultBytes
         );
     }
 
-    PluginPublication m_descriptor;
+    PluginDefinition m_descriptor;
     std::string m_controlId = GenerateUuidV4();
     std::string m_workerId;
     std::string m_pluginId;

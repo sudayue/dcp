@@ -9,7 +9,7 @@
 #include "acoustic/TlSolver.h"
 #include "acoustic/codec/CalculationJson.h"
 #include "acoustic/codec/SectionCodec.h"
-#include "plugins/framework/PluginDefinition.h"
+#include "contracts/PluginContract.h"
 
 namespace dcp::plugin {
 using execution_contract::ExecutionCode;
@@ -72,8 +72,7 @@ PluginDefinition AcousticDescriptor(std::string digest)
 {
     PluginDefinition descriptor;
     descriptor.release.pluginId = "dcp.acoustic";
-    descriptor.metadata.displayName = "内置完整声学";
-    descriptor.metadata.source = PluginSource::kBuiltin;
+    descriptor.displayName = "内置完整声学";
     descriptor.release.version = DCP_ACOUSTIC_PLUGIN_VERSION;
     descriptor.release.packageDigest = std::move(digest);
     descriptor.operations = {

@@ -6,6 +6,7 @@
 #include "PluginService.h"
 
 #include <algorithm>
+#include <chrono>
 #include <exception>
 #include <stdexcept>
 #include <type_traits>
@@ -13,8 +14,8 @@
 
 #include <bthread/bthread.h>
 
+#include "contracts/PluginContract.h"
 #include "infra/log/Log.h"
-#include "platform/node/PluginPublication.h"
 
 namespace dcp {
 using dcp::execution_contract::ExecutionFailure;
@@ -231,9 +232,7 @@ std::vector<PluginInstanceAdvertisement> PluginService::InstanceAdvertisements()
     for (auto& instance : CaptureProjection().plugins) {
         result.push_back(
             {instance.instanceId, instance.rpcEndpoint, instance.instanceName,
-             PluginAdvertisement{
-                 std::move(instance.descriptor), instance.policy.enabledOperations, instance.policy.maxLiveSessions
-             }}
+             PluginAdvertisement{std::move(instance.descriptor), std::move(instance.policy)}}
         );
     }
     return result;

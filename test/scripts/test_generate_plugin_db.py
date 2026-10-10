@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Schema v6 静态目录、包摘要绑定及无损迁移行为测试。"""
+"""Schema v7 静态目录、包摘要绑定及无损迁移行为测试。"""
 
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -173,7 +174,7 @@ class PluginRegistryTest(unittest.TestCase):
         return run_tool(MIGRATOR, "--database", self.database, "--migrations", ROOT / "resources/db/migrations", *args)
 
     def release(self, digest="a" * 64, **changes):
-        descriptor = {"plugin_id": "model.bellhop_ioa", "display_name": "审核过的声场模型", "source": "external",
+        descriptor = {"plugin_id": "model.bellhop_ioa", "display_name": "审核过的声场模型",
                       "adapter": "model", "version": "1.5", "package_digest": digest,
                       "external_name": "am_bellhop_kylin_lib_IOA", "external_version": "1.5"}
         descriptor.update(changes)
@@ -184,7 +185,7 @@ class PluginRegistryTest(unittest.TestCase):
     def test_baseline_keeps_thirteen_model_mappings_without_fabricated_digest(self):
         self.generate()
         with sqlite3.connect(self.database) as connection:
-            self.assertEqual(6, connection.execute("PRAGMA user_version").fetchone()[0])
+            self.assertEqual(7, connection.execute("PRAGMA user_version").fetchone()[0])
             self.assertEqual(13, connection.execute("SELECT count(*) FROM plugin WHERE adapter='model'").fetchone()[0])
             rows = connection.execute("SELECT package_digest, external_name, external_version, enabled "
                                       "FROM plugin_release WHERE external_name IS NOT NULL").fetchall()
@@ -262,7 +263,7 @@ class PluginRegistryTest(unittest.TestCase):
         result = self.migrate()
         self.assertEqual(0, result.returncode, result.stderr)
         with sqlite3.connect(self.database) as connection:
-            self.assertEqual(("external", "legacy_iplugin", 1), connection.execute("SELECT source, adapter, enabled FROM plugin").fetchone())
+            self.assertEqual(("legacy_iplugin", 1), connection.execute("SELECT adapter, enabled FROM plugin").fetchone())
             self.assertEqual((None, "demo_model", "1.0", 1), connection.execute("SELECT package_digest, external_name, external_version, enabled FROM plugin_release").fetchone())
 
     def test_preflight_migration_does_not_modify_source_or_create_a_backup(self):
@@ -311,7 +312,7 @@ class PluginRegistryTest(unittest.TestCase):
                 result = self.migrate(*extra)
                 self.assertEqual(0, result.returncode, result.stderr)
                 with sqlite3.connect(self.database) as connection:
-                    self.assertEqual(6, connection.execute("PRAGMA user_version").fetchone()[0])
+                    self.assertEqual(7, connection.execute("PRAGMA user_version").fetchone()[0])
                     self.assertEqual(("am_bellhop_kylin_lib_IOA", "1.5", None), connection.execute(
                         "SELECT external_name,external_version,package_digest FROM plugin_release WHERE plugin_id='model.bellhop_ioa'").fetchone())
 
@@ -337,7 +338,7 @@ class PluginRegistryTest(unittest.TestCase):
             connection.execute("PRAGMA foreign_keys=ON")
             for plugin_id in ["Upper", "../path", "bad id", "a" * 129, "a\0b"]:
                 with self.assertRaises(sqlite3.IntegrityError):
-                    connection.execute("INSERT INTO plugin VALUES(?, '无效', 'builtin', '', 1)", (plugin_id,))
+                    connection.execute("INSERT INTO plugin VALUES(?, '无效', '', 1)", (plugin_id,))
             with self.assertRaises(sqlite3.IntegrityError):
                 connection.execute("INSERT INTO plugin_release VALUES('absent','1.0',NULL,NULL,NULL,1)")
             with self.assertRaises(sqlite3.IntegrityError):
@@ -354,6 +355,72 @@ class PluginRegistryTest(unittest.TestCase):
         self.assertEqual(0, self.release().returncode)
         with sqlite3.connect(self.database) as connection:
             self.assertEqual(0, connection.execute("SELECT enabled FROM plugin_release WHERE plugin_id='model.bellhop_ioa'").fetchone()[0])
+
+    def create_v6(self):
+        with sqlite3.connect(self.database) as connection:
+            connection.executescript((ROOT / "test/fixtures/model/LegacyPluginSchemaV6.sql").read_text())
+            connection.execute("INSERT INTO plugin VALUES('test.native','直接实现','builtin','',0)")
+            connection.execute("INSERT INTO plugin VALUES('test.model','模型实现','external','model',1)")
+            connection.execute("INSERT INTO plugin_release VALUES('test.native','1.0',?,NULL,NULL,0)", ("a" * 64,))
+            connection.execute("INSERT INTO plugin_release VALUES('test.model','2.0',?,'模型原名称','9.0',1)", ("b" * 64,))
+            connection.execute("INSERT INTO plugin_release VALUES('test.model','3.0',NULL,'模型原名称','10.0',0)")
+
+    def test_v6_migration_preserves_bound_unbound_disabled_and_external_identity(self):
+        self.create_v6()
+        with sqlite3.connect(self.database) as connection:
+            plugins = connection.execute("SELECT plugin_id,display_name,adapter,enabled FROM plugin ORDER BY plugin_id").fetchall()
+            releases = connection.execute("SELECT * FROM plugin_release ORDER BY plugin_id,version").fetchall()
+        result = self.migrate()
+        self.assertEqual(0, result.returncode, result.stderr)
+        with sqlite3.connect(self.database) as connection:
+            self.assertEqual(7, connection.execute("PRAGMA user_version").fetchone()[0])
+            self.assertEqual(plugins, connection.execute("SELECT * FROM plugin ORDER BY plugin_id").fetchall())
+            self.assertEqual(releases, connection.execute("SELECT * FROM plugin_release ORDER BY plugin_id,version").fetchall())
+            self.assertNotIn("source", [row[1] for row in connection.execute("PRAGMA table_info(plugin)")])
+            self.assertEqual([], connection.execute("PRAGMA foreign_key_check").fetchall())
+            with self.assertRaises(sqlite3.IntegrityError):
+                connection.execute("UPDATE plugin_release SET package_digest=? WHERE plugin_id='test.native'", ("c" * 64,))
+        before = self.database.read_bytes()
+        self.assertEqual(0, self.migrate().returncode)
+        self.assertEqual(before, self.database.read_bytes())
+        self.assertEqual(1, len(list(self.directory.glob("plugin.db.v6.*.bak"))))
+
+    def test_v6_preflight_does_not_change_database_or_create_backup(self):
+        self.create_v6()
+        before = self.database.read_bytes()
+        result = self.migrate("--check-only")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(before, self.database.read_bytes())
+        self.assertEqual([], list(self.directory.glob("*.bak")))
+
+    def test_v6_migration_failure_preserves_original_database(self):
+        self.create_v6()
+        before = self.database.read_bytes()
+        migrations = self.directory / "broken-migrations"
+        shutil.copytree(MIGRATIONS, migrations)
+        step = migrations / "006_to_007.sql"
+        step.write_text(step.read_text().replace("DROP TABLE plugin;", "DROP TABLE plugin;\nINVALID SQL;"))
+        result = run_tool(MIGRATOR, "--database", self.database, "--migrations", migrations)
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual(before, self.database.read_bytes())
+        self.assertEqual([], list(self.directory.glob("*.bak")))
+
+    def test_v6_invalid_source_is_rejected_only_at_legacy_migration_boundary(self):
+        self.create_v6()
+        with sqlite3.connect(self.database) as connection:
+            connection.execute("PRAGMA ignore_check_constraints=ON")
+            connection.execute("UPDATE plugin SET source='unknown' WHERE plugin_id='test.native'")
+        before = self.database.read_bytes()
+        self.assertNotEqual(0, self.migrate().returncode)
+        self.assertEqual(before, self.database.read_bytes())
+
+    def test_new_registration_rejects_retired_source_field_without_writing(self):
+        self.generate()
+        before = self.database.read_bytes()
+        result = self.release(source="external")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("source", result.stderr)
+        self.assertEqual(before, self.database.read_bytes())
 
     def test_repeated_migration_does_not_overwrite_a_previous_backup(self):
         self.create_legacy([("model", "", 1, "am_bellhop_kylin_lib_IOA", "1.5", 1)])

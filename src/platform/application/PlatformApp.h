@@ -9,7 +9,7 @@
 #include <vector>
 
 #include "PlatformOptions.h"
-#include "contracts/ExecutionState.h"
+#include "contracts/ExecutionContract.h"
 
 namespace dcp {
 class TaskInvocationClient;

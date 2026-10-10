@@ -22,15 +22,15 @@ class StatusContractTest(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="dcp-status-")
         self.addCleanup(self.temporary.cleanup)
         self.prefix = Path(self.temporary.name)
-        self.database = self.prefix / "data/platform_runtime_v6.db"
+        self.database = self.prefix / "data/platform_runtime_v7.db"
 
     def create_projection(self):
         self.database.parent.mkdir()
         with closing(sqlite3.connect(self.database)) as connection, connection:
-            connection.execute("PRAGMA user_version=6")
-            connection.execute("CREATE TABLE plugin_runtime(worker_endpoint TEXT,plugin_id TEXT,version TEXT,source TEXT,plugin_instance_id TEXT,enabled_operations_json TEXT,plugin_endpoint TEXT,instance_name TEXT)")
+            connection.execute("PRAGMA user_version=7")
+            connection.execute("CREATE TABLE plugin_runtime(worker_endpoint TEXT,plugin_id TEXT,version TEXT,plugin_instance_id TEXT,enabled_operations_json TEXT,plugin_endpoint TEXT,instance_name TEXT)")
             connection.execute("CREATE TABLE operation_runtime(plugin_instance_id TEXT,operation TEXT,kind TEXT,visibility TEXT,enabled INTEGER)")
-            connection.execute("INSERT INTO plugin_runtime VALUES('127.0.0.1:8000','test.native','1.0','builtin','instance','[]','127.0.0.1:9000','node')")
+            connection.execute("INSERT INTO plugin_runtime VALUES('127.0.0.1:8000','test.native','1.0','instance','[]','127.0.0.1:9000','node')")
 
     def test_missing_projection_does_not_create_database(self):
         self.assertEqual(control.runtime_rows(self.prefix, None), ([], "missing"))
@@ -64,7 +64,7 @@ class StatusContractTest(unittest.TestCase):
     def test_online_release_projection_does_not_claim_local_process_is_running(self):
         self.create_projection()
         with closing(sqlite3.connect(self.database)) as connection, connection:
-            connection.execute("INSERT INTO plugin_runtime VALUES('127.0.0.1:8000','test.other','1.0','builtin','other','[]','127.0.0.1:9001','other')")
+            connection.execute("INSERT INTO plugin_runtime VALUES('127.0.0.1:8000','test.other','1.0','other','[]','127.0.0.1:9001','other')")
         manager.write_json(self.prefix / "manifests/custom.json",
                            {"plugin_executable": "plugins/custom/bin/custom_program", "config_root": "conf/plugins/custom"})
         program = self.prefix / "plugins/custom/bin/custom_program"

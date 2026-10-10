@@ -2,6 +2,7 @@
 #include "NodeSession.h"
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
@@ -10,9 +11,9 @@
 #include <utility>
 #include <vector>
 
+#include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
-#include "platform/node/PluginPublication.h"
 
 namespace dcp {
 struct NodeSession::Impl

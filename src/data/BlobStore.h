@@ -13,6 +13,8 @@
 #include <string_view>
 #include <variant>
 
+#include "DataFailure.h"
+
 namespace dcp {
 struct BlobStoreOptions
 {
@@ -21,21 +23,6 @@ struct BlobStoreOptions
     std::size_t maxResultBytes = 128 * 1024 * 1024;
     std::size_t minFreeBytes = 256 * 1024 * 1024;
     std::size_t maxDownloads = 16;
-};
-
-enum class BlobCode
-{
-    kNotFound,
-    kNotReady,
-    kCapacity,
-    kDuplicate,
-    kStorageError,
-    kInvalidArgument
-};
-struct BlobFailure
-{
-    BlobCode code = BlobCode::kStorageError;
-    std::string message;
 };
 
 /** @brief 已原子发布的文件元数据；不借读取租约、不消耗下载容量。 */

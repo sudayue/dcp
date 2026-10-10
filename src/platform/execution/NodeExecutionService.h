@@ -14,8 +14,7 @@
 #include "ExecutionTypes.h"
 #include "NodeExecutionOptions.h"
 #include "PluginService.h"
-#include "contracts/ChildInvocation.h"
-#include "contracts/ExecutionState.h"
+#include "contracts/ExecutionContract.h"
 
 namespace dcp {
 

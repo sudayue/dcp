@@ -18,11 +18,11 @@
 #include <brpc/server.h>
 
 #include "HostProcessExitGuard.h"
+#include "contracts/PluginContract.h"
 #include "data/DataClient.h"
 #include "data/DataProducerRpc.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
-#include "plugins/framework/PluginDefinition.h"
 #include "plugins/framework/execution/ChildCallGateway.h"
 #include "plugins/framework/execution/ExecutionTracker.h"
 #include "plugins/framework/execution/PluginRuntime.h"
@@ -227,7 +227,7 @@ struct PluginHostApp::Impl
         if (built.dataClient) {
             readData = [client = built.dataClient](
                            const data::DataReference& reference, const std::string& nodeId,
-                           data::DataTimePoint deadline, std::function<bool()> stop
+                           std::chrono::steady_clock::time_point deadline, std::function<bool()> stop
                        ) { return client->Acquire(reference, nodeId, deadline, std::move(stop)); };
         }
         if (hasWorkflow) {
@@ -263,7 +263,7 @@ struct PluginHostApp::Impl
             );
             workflow.materializeResult = [gateway](
                                              execution_contract::ExecutionOutcome outcome, const std::string& parent,
-                                             data::DataTimePoint deadline
+                                             std::chrono::steady_clock::time_point deadline
                                          ) { return gateway->MaterializeResult(std::move(outcome), parent, deadline); };
             workflowRuntime = std::make_unique<WorkflowRuntime>(
                 std::move(loaded->workflow),
@@ -303,7 +303,7 @@ struct PluginHostApp::Impl
         built.server = std::make_unique<brpc::Server>();
         if (built.server->AddService(built.rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0 ||
             built.server->AddService(built.dataRpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-            error = "向插件 Server 添加 v6 执行服务失败";
+            error = "向插件 Server 添加 v7 执行服务失败";
             return false;
         }
         brpc::ServerOptions serverOptions;

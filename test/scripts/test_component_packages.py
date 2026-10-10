@@ -105,7 +105,7 @@ def run(args, temporary):
         manifest = json.loads((package / "package.json").read_text())
         assert manifest["build"]["arch"] == metadata["arch"]
         assert manifest["build"]["cxx_standard"] == 17
-        assert manifest["build"]["rpc_version"] == 6
+        assert manifest["build"]["rpc_version"] == 7
         assert not any(entry["path"].startswith("data/") for entry in manifest["files"])
         execute(["bash", package / "install.sh", "--prefix", prefix], timeout=30)
     assert len(list((prefix / "manifests").glob("*.json"))) == 3
@@ -138,7 +138,7 @@ def run(args, temporary):
   role: combined
   http_port: {http}
   rpc_endpoint: 127.0.0.1:{worker}
-  projection_path: data/platform_runtime_v6.db
+  projection_path: data/platform_runtime_v7.db
   jobs:
     result_retention_ms: 60000
   results:

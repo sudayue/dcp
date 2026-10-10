@@ -1,10 +1,10 @@
-"""Schema v6 静态登记的统一值校验与事务规则，仅使用 Python 标准库。"""
+"""Schema v7 静态登记的统一值校验与事务规则，仅使用 Python 标准库。"""
 
 import re
 import sqlite3
 import uuid
 
-CURRENT_SCHEMA_VERSION = 6
+CURRENT_SCHEMA_VERSION = 7
 
 
 class RegistryError(RuntimeError):
@@ -30,11 +30,11 @@ def valid_digest(value):
 
 
 def validate_plugin(row):
-    plugin_id, display_name, source, adapter, enabled = row
+    plugin_id, display_name, adapter, enabled = row
     if not valid_id(plugin_id) or not valid_text(display_name) or enabled not in (0, 1):
         raise RegistryError("插件标识、展示名或启用状态非法")
-    if source not in ("builtin", "external") or (source == "builtin" and adapter != "") or (source == "external" and not valid_id(adapter)):
-        raise RegistryError("插件来源或适配器非法")
+    if adapter != "" and not valid_id(adapter):
+        raise RegistryError("加载适配器非法")
 
 
 def validate_release(row):
@@ -56,7 +56,7 @@ def expect_constraint_failure(connection, sql, parameters):
             connection.execute(sql, parameters)
         except sqlite3.IntegrityError:
             return
-        raise RegistryError("Schema v6 数据约束未生效")
+        raise RegistryError("Schema v7 数据约束未生效")
     finally:
         connection.execute("ROLLBACK TO registry_constraint_probe")
         connection.execute("RELEASE registry_constraint_probe")
@@ -64,15 +64,14 @@ def expect_constraint_failure(connection, sql, parameters):
 
 def validate_constraints(connection):
     probe_id = "dcp.constraint_probe_" + uuid.uuid4().hex
-    insert_plugin = "INSERT INTO plugin VALUES(?,?,?,?,?)"
-    for row in [("../invalid", "模型", "builtin", "", 1), ("Upper", "模型", "builtin", "", 1),
-                (probe_id, "", "builtin", "", 1), (probe_id, "模型", "other", "", 1),
-                (probe_id, "模型", "builtin", "model", 1), (probe_id, "模型", "external", "", 1),
-                (probe_id, "模型", "builtin", "", 2)]:
+    insert_plugin = "INSERT INTO plugin VALUES(?,?,?,?)"
+    for row in [("../invalid", "模型", "", 1), ("Upper", "模型", "", 1),
+                (probe_id, "", "", 1), (probe_id, "模型", "Invalid", 1),
+                (probe_id, "模型", "", 2)]:
         expect_constraint_failure(connection, insert_plugin, row)
     connection.execute("SAVEPOINT registry_release_probe")
     try:
-        connection.execute(insert_plugin, (probe_id, "验证用插件", "builtin", "", 1))
+        connection.execute(insert_plugin, (probe_id, "验证用插件", "", 1))
         insert_release = "INSERT INTO plugin_release VALUES(?,?,?,?,?,?)"
         for row in [(probe_id, "", None, None, None, 1), (probe_id, "1.0", "A" * 64, None, None, 1),
                     (probe_id, "1.0", "a" * 63, None, None, 1), (probe_id, "1.0", None, "模型", None, 1),
@@ -98,7 +97,7 @@ def validate_registry(connection):
     if tables != {"plugin", "plugin_release"}:
         raise RegistryError(f"表集合为 {sorted(tables)}，期望 plugin/plugin_release")
     expected = {
-        "plugin": (("plugin_id", "TEXT", 1, 1), ("display_name", "TEXT", 1, 0), ("source", "TEXT", 1, 0),
+        "plugin": (("plugin_id", "TEXT", 1, 1), ("display_name", "TEXT", 1, 0),
                    ("adapter", "TEXT", 1, 0), ("enabled", "INTEGER", 1, 0)),
         "plugin_release": (("plugin_id", "TEXT", 1, 1), ("version", "TEXT", 1, 2), ("package_digest", "TEXT", 0, 0),
                            ("external_name", "TEXT", 0, 0), ("external_version", "TEXT", 0, 0), ("enabled", "INTEGER", 1, 0)),
@@ -106,7 +105,7 @@ def validate_registry(connection):
     for table, columns in expected.items():
         actual = tuple((row[1], row[2].upper(), row[3], row[5]) for row in connection.execute(f"PRAGMA table_info({table})"))
         if actual != columns:
-            raise RegistryError(f"Schema v6 {table} 列合同不匹配")
+            raise RegistryError(f"Schema v7 {table} 列合同不匹配")
     if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
         raise RegistryError("静态登记完整性检查失败")
     if connection.execute("PRAGMA foreign_key_check").fetchall():
@@ -115,9 +114,9 @@ def validate_registry(connection):
         validate_plugin(row)
     for row in connection.execute("SELECT * FROM plugin_release"):
         validate_release(row)
-    for source, adapter, name, version in connection.execute("SELECT p.source,p.adapter,r.external_name,r.external_version FROM plugin p JOIN plugin_release r USING(plugin_id)"):
-        if source == "builtin" and (name is not None or version is not None):
-            raise RegistryError("内置实现不能冒用外部包映射")
+    for adapter, name, version in connection.execute("SELECT p.adapter,r.external_name,r.external_version FROM plugin p JOIN plugin_release r USING(plugin_id)"):
+        if adapter == "" and (name is not None or version is not None):
+            raise RegistryError("直接加载实现不能冒用外部包映射")
         if adapter == "model" and (name is None or version is None):
             raise RegistryError("Model 版本必须登记外部包名称和版本")
     validate_constraints(connection)
@@ -126,25 +125,27 @@ def validate_registry(connection):
 def register_release(connection, descriptor):
     if not isinstance(descriptor, dict):
         raise RegistryError("登记描述必须为 JSON object")
-    required = {"plugin_id", "display_name", "source", "adapter", "version", "package_digest"}
+    if "source" in descriptor:
+        raise RegistryError("新登记描述不接受来源分类字段 source")
+    required = {"plugin_id", "display_name", "adapter", "version", "package_digest"}
     if not required <= descriptor.keys():
         raise RegistryError("登记描述缺少身份、版本或摘要字段")
-    plugin = tuple(descriptor[field] for field in ("plugin_id", "display_name", "source", "adapter")) + (1,)
+    plugin = tuple(descriptor[field] for field in ("plugin_id", "display_name", "adapter")) + (1,)
     release = (descriptor["plugin_id"], descriptor["version"], descriptor["package_digest"],
                descriptor.get("external_name"), descriptor.get("external_version"), 1)
     validate_plugin(plugin)
     validate_release(release)
     if release[2] is None:
         raise RegistryError("显式包登记必须给出真实摘要")
-    if (plugin[2] == "builtin" and release[3] is not None) or (plugin[3] == "model" and release[3] is None):
-        raise RegistryError("插件来源与外部模型映射不一致")
+    if (plugin[2] == "" and release[3] is not None) or (plugin[2] == "model" and release[3] is None):
+        raise RegistryError("加载适配器与外部模型映射不一致")
     existing = connection.execute("SELECT * FROM plugin WHERE plugin_id=?", (plugin[0],)).fetchone()
     changed = False
     if existing is None:
-        connection.execute("INSERT INTO plugin VALUES(?,?,?,?,?)", plugin)
+        connection.execute("INSERT INTO plugin VALUES(?,?,?,?)", plugin)
         changed = True
-    elif existing[2:4] != plugin[2:4]:
-        raise RegistryError("已有插件的来源或适配器不能由包登记覆盖")
+    elif existing[2] != plugin[2]:
+        raise RegistryError("已有插件的加载适配器不能由包登记覆盖")
     previous = connection.execute("SELECT * FROM plugin_release WHERE plugin_id=? AND version=?", release[:2]).fetchone()
     if previous is None:
         connection.execute("INSERT INTO plugin_release VALUES(?,?,?,?,?,?)", release)

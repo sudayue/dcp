@@ -1,6 +1,6 @@
 # transport — 共同执行通信
 
-ExecutionV6Codec 负责 contracts 普通值与公共 RPC v6 线上合同之间的字段转换、限额和边界校验。
+ExecutionV7Codec 负责 contracts 普通值与公共 RPC v7 线上合同之间的字段转换、限额和边界校验。
 成功发送只编码已经提交的完整结果，编码错误作为传输失败报告，不补齐回执或改写业务终态。
 
 TaskInvocationClient 拥有 Channel、请求、Controller、响应、一次完成权及通信尾部；不选择节点/控制角色。

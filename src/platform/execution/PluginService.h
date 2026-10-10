@@ -18,7 +18,7 @@
 #include <bthread/types.h>
 
 #include "PluginDirectory.h"
-#include "platform/node/PluginPublication.h"
+#include "contracts/PluginContract.h"
 
 namespace dcp {
 

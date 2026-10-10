@@ -5,6 +5,7 @@
 #include "PluginProcessOptions.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>

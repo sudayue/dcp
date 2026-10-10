@@ -57,7 +57,9 @@ protected:
     void SetUp() override
     {
         const auto publication = test::TestDescriptor();
-        m_options.descriptor = {publication.release, publication.metadata, publication.operations, publication.limits};
+        m_options.descriptor = {
+            publication.release, publication.displayName, publication.operations, publication.limits
+        };
         m_options.descriptor.operations.front().kind =
             GetParam() ? PluginOperationKind::kWorkflow : PluginOperationKind::kCompute;
         m_options.instanceId = GenerateUuidV4();

@@ -44,16 +44,14 @@ RegisterResult PluginCatalog::ReplaceVerified(
     if (!command.policy) {
         return {RegisterStatus::kInvalid, "登记必须交付明确实例能力", {}};
     }
-    PluginAdvertisement advertisement{
-        command.descriptor, command.policy->enabledOperations, command.policy->maxLiveSessions
-    };
+    PluginAdvertisement advertisement{command.descriptor, *command.policy};
     if (const auto error = advertisement.Validate()) {
         return {RegisterStatus::kInvalid, *error, {}};
     }
     if (command.instanceId.empty() || command.rpcEndpoint.empty() || command.instanceName.empty()) {
         return {RegisterStatus::kInvalid, "实例标识、端点或展示名称为空", {}};
     }
-    PluginCapabilities policy{std::move(advertisement.enabledOperations), advertisement.maxLiveSessions};
+    auto policy = std::move(advertisement.capabilities);
     const auto existing = m_instances.find(command.instanceId);
     if (existing != m_instances.end()) {
         if (!MatchesRegistration(existing->second, command, policy)) {

@@ -50,7 +50,7 @@ class TargetDependenciesTest(unittest.TestCase):
 
     def test_runtime_rejects_direct_and_transitive_transport_dependencies(self):
         for source in ("dcp_platform_job", "dcp_data_store", "dcp_plugin_runtime"):
-            for target in ("dcp_data_transport", "dcp_protocol_task_v6", "dcp_execution_client", "dcp_execution_codec",
+            for target in ("dcp_data_transport", "dcp_protocol_task_v7", "dcp_execution_client", "dcp_execution_codec",
                            "protobuf::libprotobuf", "dcp_platform_application"):
                 with self.subTest(source=source, target=target):
                     self.assertTrue(CHECKER.check_graph(graph_with_edges([
@@ -62,7 +62,7 @@ class TargetDependenciesTest(unittest.TestCase):
     def test_layer_sources_reject_ownership_inversions_and_allow_value_ports(self):
         for path, include in (("src/platform/job/JobTypes.h", "job/JobService.h"),
                               ("src/platform/job/JobRegistry.h", "data/DataClient.h"),
-                              ("src/platform/execution/NodeExecutionService.cpp", "task_v6.pb.h"),
+                              ("src/platform/execution/NodeExecutionService.cpp", "task_v7.pb.h"),
                               ("src/plugins/framework/execution/ComputeRuntime.h", "plugins/framework/execution/PluginRuntimeRpc.h"),
                               ("src/platform/execution/PluginClient.h", "plugins/framework/PluginExecutor.h")):
             with self.subTest(path=path, include=include):
@@ -79,7 +79,7 @@ class TargetDependenciesTest(unittest.TestCase):
         self.assertTrue(CHECKER.check_graph(graph_with_edges(edges + [
             ("brpc::brpc", "dcp_data_transport")])))
         self.assertTrue(CHECKER.check_graph(graph_with_edges(edges + [
-            ("brpc::brpc", "dcp_protocol_task_v6")])))
+            ("brpc::brpc", "dcp_protocol_task_v7")])))
 
     def test_layer_scan_covers_uncompiled_headers(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -93,7 +93,7 @@ class TargetDependenciesTest(unittest.TestCase):
 
     def test_runtime_actual_header_closure_rejects_protocol_bridge(self):
         for target in ("dcp_platform_job", "dcp_plugin_runtime", "dcp_data_store"):
-            self.assertTrue(CHECKER.runtime_header_errors(target, [ROOT / "build/generated/task_v6.pb.h"]))
+            self.assertTrue(CHECKER.runtime_header_errors(target, [ROOT / "build/generated/task_v7.pb.h"]))
             self.assertTrue(CHECKER.runtime_header_errors(target, [ROOT / "src/data/DataClient.h"]))
             self.assertEqual([], CHECKER.runtime_header_errors(target, [
                 ROOT / "src/data/DataReadLease.h", Path("/usr/include/bthread/mutex.h")]))
@@ -103,7 +103,7 @@ class TargetDependenciesTest(unittest.TestCase):
             output.parent.mkdir(parents=True)
             output.touch()
             entry = {"directory": directory, "command": f"c++ -o {output} -c Job.cpp"}
-            dependencies = f"{output}: #deps 1, deps mtime 1 (VALID)\n    {ROOT}/build/generated/task_v6.pb.h\n"
+            dependencies = f"{output}: #deps 1, deps mtime 1 (VALID)\n    {ROOT}/build/generated/task_v7.pb.h\n"
             with mock.patch.object(CHECKER, "run_tool", return_value=dependencies):
                 self.assertTrue(CHECKER.check_runtime_headers([entry], build_dir))
             output.unlink()
@@ -130,13 +130,13 @@ class TargetDependenciesTest(unittest.TestCase):
                     self.assertTrue(errors)
         for source in ("src/transport/TaskInvocationClient.cpp", "src/data/DataClient.cpp",
                        "src/plugins/framework/execution/PluginRuntimeRpc.cpp"):
-            for header in ("node_control_v6.pb.h", "node_execution_v6.pb.h", "task_control_v6.pb.h"):
+            for header in ("node_control_v7.pb.h", "node_execution_v7.pb.h", "task_control_v7.pb.h"):
                 with self.subTest(source=source, header=header):
                     self.assertTrue(CHECKER.layer_source_errors(ROOT / source, f'#include "{header}"'))
         self.assertEqual([], CHECKER.check_graph(graph_with_edges([
-            ("dcp_execution_client", "dcp_protocol_task_v6"),
-            ("dcp_plugin_rpc", "dcp_protocol_task_v6"),
-            ("dcp_platform_node_transport", "dcp_protocol_task_control_v6")
+            ("dcp_execution_client", "dcp_protocol_task_v7"),
+            ("dcp_plugin_rpc", "dcp_protocol_task_v7"),
+            ("dcp_platform_node_transport", "dcp_protocol_task_control_v7")
         ])))
 
     def test_platform_composes_components_and_rejects_old_apps_and_business(self):

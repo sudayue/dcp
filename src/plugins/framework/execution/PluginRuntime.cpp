@@ -2,6 +2,7 @@
 #include "PluginRuntime.h"
 
 #include <algorithm>
+#include <chrono>
 #include <exception>
 #include <limits>
 #include <mutex>
@@ -9,9 +10,9 @@
 #include <utility>
 
 #include "DataExecutionFailure.h"
+#include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
-#include "plugins/framework/PluginDefinition.h"
 
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionSuccess;
@@ -35,7 +36,7 @@ struct PluginRuntime::Request
     PayloadSchema outputSchema;
     PluginSelection selected;
     std::string instanceId;
-    data::DataTimePoint deadline;
+    std::chrono::steady_clock::time_point deadline;
     std::size_t maxResultBytes = 0;
     execution_contract::ExecutionDone done;
     std::mutex mutex;
@@ -154,7 +155,7 @@ PluginRuntime::PluginRuntime(
     : m_compute(std::move(compute))
     , m_workflow(std::move(workflow))
     , m_options(std::move(options))
-    , m_advertisement{m_options.descriptor, m_options.policy.enabledOperations, m_options.policy.maxLiveSessions}
+    , m_advertisement{m_options.descriptor, m_options.policy}
 {
     ValidateMechanisms();
 }
@@ -186,7 +187,7 @@ PluginRuntime::PluginRuntime(
     options.admission = m_options.admission;
     options.activity = m_options.activity;
     m_compute = std::make_unique<ComputeRuntime>(std::move(executor), std::move(options));
-    m_advertisement = {m_options.descriptor, m_options.policy.enabledOperations, m_options.policy.maxLiveSessions};
+    m_advertisement = {m_options.descriptor, m_options.policy};
     ValidateMechanisms();
 }
 
@@ -202,7 +203,7 @@ void PluginRuntime::ValidateMechanisms() const
         !m_options.activity || !m_options.shutdown) {
         throw std::invalid_argument("插件实例身份、账本或停止信号非法");
     }
-    for (const auto& capability : m_advertisement.enabledOperations) {
+    for (const auto& capability : m_advertisement.capabilities.enabledOperations) {
         const auto* operation = FindPluginOperation(m_advertisement.definition.operations, capability.operation);
         if ((operation->kind == PluginOperationKind::kCompute && !m_compute) ||
             (operation->kind == PluginOperationKind::kWorkflow && !m_workflow)) {
@@ -217,9 +218,10 @@ void PluginRuntime::ValidateMechanisms() const
     if (m_compute->InstanceId() != m_options.instanceId || limits.maxRunning > declared.maxRunning ||
         limits.maxQueued > declared.maxQueued || limits.maxQueuedBytes > declared.maxQueuedBytes ||
         limits.maxPayloadBytes > declared.maxInputBytes || limits.maxResultBytes > declared.maxResultBytes ||
-        (!m_workflow && m_advertisement.maxLiveSessions > limits.maxRunning + limits.maxQueued) ||
+        (!m_workflow && m_advertisement.capabilities.maxLiveSessions > limits.maxRunning + limits.maxQueued) ||
         std::any_of(
-            m_advertisement.enabledOperations.begin(), m_advertisement.enabledOperations.end(),
+            m_advertisement.capabilities.enabledOperations.begin(),
+            m_advertisement.capabilities.enabledOperations.end(),
             [&](const auto& capability) {
                 return capability.maxInputBytes > limits.maxPayloadBytes ||
                        capability.maxResultBytes > limits.maxResultBytes;
@@ -230,8 +232,8 @@ void PluginRuntime::ValidateMechanisms() const
 }
 
 void PluginRuntime::Execute(
-    std::string expectedInstanceId, execution_contract::BoundExecution invocation, data::DataTimePoint deadline,
-    execution_contract::ExecutionDone done
+    std::string expectedInstanceId, execution_contract::BoundExecution invocation,
+    std::chrono::steady_clock::time_point deadline, execution_contract::ExecutionDone done
 )
 {
     auto request = std::make_shared<Request>(m_drain.Acquire(), std::move(done));
@@ -385,7 +387,7 @@ std::optional<execution_contract::ExecutionState> PluginRuntime::Find(const std:
 {
     return m_options.executions->Find(taskId);
 }
-const PluginHostAdvertisement& PluginRuntime::Advertisement() const noexcept
+const PluginAdvertisement& PluginRuntime::Advertisement() const noexcept
 {
     return m_advertisement;
 }

@@ -6,7 +6,7 @@
 #include <memory>
 #include <optional>
 
-#include "contracts/ExecutionState.h"
+#include "contracts/ExecutionContract.h"
 
 namespace dcp::plugin {
 

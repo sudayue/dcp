@@ -1,27 +1,28 @@
 # contracts — 公共业务值合同
 
-维护 Platform 与插件共享的发布身份、operation/schema、业务载荷、执行绑定、正式结果、退出事实和数据引用。
-PluginRelease、PluginMetadata、PluginOperation、PluginCapacity 与 PluginCapabilities 表达独立共享值。
-完整插件定义及宿主启用规则属于 plugins/framework/PluginDefinition；平台发布记录及目录准入属于
-platform/node/PluginPublication。contracts 不维护完整描述中心、实例策略或目录准入。
+Platform、插件、通信适配共享同一份业务值，按完整功能集中维护：
 
-PayloadSchema 的基础校验独立于插件定义；DataReference 使用同一 schema 值，并校验身份、长度与摘要格式。
-数据容量、读取、完整性校验、发布与撤销由 data 管理，不在引用合同中限定存储容量。
-ExecutionPayload 私有 variant 区分内联与引用；Schema() 借用当前分支的唯一 schema，替换分支后借用失效。
-引用分支保存一份 DataReference 与可选消费凭证。载荷不可复制，TakeConsumption() 只转交一次消费权并
-保留只读引用，MakeReadOnlyReference() 不复制凭证。普通读取不撤销发布权。
+| 入口 | 职责 |
+|---|---|
+| PluginContract | 发布身份、operation、完整定义、实际能力、广告和共同匹配规则 |
+| PayloadContract | schema、编码、拥有字节、数据引用和一次消费权 |
+| ExecutionContract | 调用、绑定、子调用、授权、正式结果、回执、进度和退出事实 |
 
-ExecutionRequest 只包含 requestId、operation 与算法输入。ExecutionCall 表达未绑定调用申请；
-ChildInvocation 表达父任务来源与路由约束；BoundExecution 表达经过选择的完整执行绑定。
-ExecutionAuthorization 只携带合同、身份、期限、预算与真实输入长度，不拥有输入字节。
-任务树、容量预留、授权状态、取消和实例生命周期由 Platform 与插件运行时管理。
+PluginDefinition 由 release、displayName、operations、limits 组成；PluginAdvertisement 组合定义与
+PluginCapabilities。宿主、平台及 Codec 直接使用这些值，不另建同形描述或字段快照。
+共同 Validate、完整相等和能力匹配只在这里维护；完整相等包含展示与容量，HasSameDefinition
+只比较发布身份和有序操作合同。目录租约、路由、负载、授权及冲突处理由业务服务维护。
+来源分类已删除；adapter 仅用于静态身份和具体加载，不进入公共合同、RPC、HTTP 或运维投影。
 
-插件执行器返回 framework/ExecutorOutcome 候选结果；候选不包含实际实例回执。
-PluginRuntime 按自身冻结合同补齐输出 schema、核对结果并建立正式 ExecutionOutcome。
-正式成功分支拥有完整载荷与必需回执；失败分支拥有错误码、诊断与执行事实。
-ExecutionFact 表达未说明、未启动或可能继续，不代表真实排空。
-公共值仅校验自身基础约束，不负责结果提交、数据发布或运行生命周期。
-IsNewerProgressRevision 仅比较修订号；身份、终态及状态更新规则由所属有状态模块维护。
+PayloadContract 保持私有互斥载荷、唯一 schema 和不可复制的消费权。转换检查 schema 与真实长度；
+TakeConsumption 只转交一次消费权并留下只读引用。普通读取及析构不确认消费，格式校验不限定存储容量。
+ValueFormat 维护标识和 SHA-256 的共享文本格式；版本文本使用独立规则。
 
-公共 Proto 位于 protocol，使用独立 dcp_protocol_*_v6 生成目标；ExecutionV6Codec 位于 transport。
-协议类型和生成头不进入纯值目标或插件作者接口。模块不依赖 data、transport、Platform 或插件宿主实现。
+ExecutionRequest 只含 requestId、operation 和算法输入；未绑定调用、父来源申请和完整绑定分别表达。
+执行授权只带身份、合同、预算和真实长度，不伪造零字节载荷。正式成功拥有有效载荷与实际实例回执，
+失败拥有错误码、诊断和执行事实；候选结果留在插件 framework。返回、取消和真正排空分别表达。
+任务树、状态更新、线程和生命周期不进入公共合同。
+
+所有值仍属于单一 dcp_execution_contract 目标，不依赖 data、transport 或宿主实现。
+公共 Proto 在 protocol 独立生成 RPC v7；Codec 属于 transport，生成头不传播到插件作者接口。
+不新增可安装 C++ SDK，不保留旧头文件或兼容别名。

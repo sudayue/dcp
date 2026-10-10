@@ -9,7 +9,7 @@
 #include <variant>
 
 #include "DataFailure.h"
-#include "contracts/DataConsumption.h"
+#include "contracts/PayloadContract.h"
 
 namespace dcp::data {
 /** @brief 读取端口捕获实际租约所有者，覆盖分块读取、释放及客户端许可归还的整个尾部。 */
@@ -25,7 +25,7 @@ public:
     DataReadLease(const DataReadLease&) = delete;
     DataReadLease& operator=(const DataReadLease&) = delete;
     const DataReference& Reference() const;
-    /** @brief 有界读取；输入非法、端口失败或异常返回 false 并填充 error，零长度无需发起读取。 */
+    /** @brief 有界读取；失败返回 DataFailure，成功返回 nullopt，零长度无需发起读取。 */
     std::optional<DataFailure> Read(std::size_t offset, char* buffer, std::size_t length, std::size_t& read) const;
     /** @brief 仅供完整读取或最终发布成功的业务入口显式调用；不从普通引用推导消费权。 */
     std::optional<DataFailure> ConfirmConsumption(DataConsumption consumption) const;

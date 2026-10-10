@@ -27,6 +27,7 @@
 #include <unistd.h>
 
 #include "application/PlatformApp.h"
+#include "contracts/PluginContract.h"
 #include "execution/ExecutionControlClient.h"
 #include "execution/NodeExecutionRpc.h"
 #include "execution/NodeExecutionService.h"
@@ -39,15 +40,14 @@
 #include "node/NodeControlRpc.h"
 #include "node/NodeProbeClient.h"
 #include "node/NodeService.h"
-#include "plugin_runtime_v6.pb.h"
-#include "plugins/framework/PluginDefinition.h"
+#include "plugin_runtime_v7.pb.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "plugins/model/ModelPackage.h"
 #include "projection/RuntimeDb.h"
 #include "support/InvocationTestSupport.h"
 #include "support/PluginCapabilitiesTestSupport.h"
 #include "support/PortUtils.h"
-#include "transport/ExecutionV6Codec.h"
+#include "transport/ExecutionV7Codec.h"
 
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionFailure;
@@ -382,8 +382,8 @@ protected:
         ASSERT_EQ(sqlite3_exec(database.get(), schema.c_str(), nullptr, nullptr, nullptr), SQLITE_OK);
         ASSERT_EQ(
             sqlite3_exec(
-                database.get(), "INSERT INTO plugin VALUES('test.model','进程测试','external','model',1);", nullptr,
-                nullptr, nullptr
+                database.get(), "INSERT INTO plugin VALUES('test.model','进程测试','model',1);", nullptr, nullptr,
+                nullptr
             ),
             SQLITE_OK
         );
@@ -418,32 +418,32 @@ protected:
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
         std::string probeDiagnostic;
         while (std::chrono::steady_clock::now() < deadline) {
-            v6::ProbeRequest request;
-            request.set_protocol_version(protocol::v6::kExecutionProtocolVersion);
-            v6::ProbeResponse response;
+            v7::ProbeRequest request;
+            request.set_protocol_version(protocol::v7::kExecutionProtocolVersion);
+            v7::ProbeResponse response;
             brpc::Controller controller;
-            v6::PluginRuntimeService_Stub stub(&m_channel);
+            v7::PluginRuntimeService_Stub stub(&m_channel);
             stub.Probe(&controller, &request, &response, nullptr);
             probeDiagnostic = controller.Failed() ? controller.ErrorText()
                                                   : "protocol_version=" + std::to_string(response.protocol_version());
-            if (!controller.Failed() && response.protocol_version() == protocol::v6::kExecutionProtocolVersion) {
+            if (!controller.Failed() && response.protocol_version() == protocol::v7::kExecutionProtocolVersion) {
                 std::string error;
-                const auto descriptor = protocol::v6::ReadPublication(response.plugin().definition(), error);
+                const auto descriptor = protocol::v7::ReadPublication(response.plugin().definition(), error);
                 ASSERT_TRUE(descriptor) << error;
                 if (descriptor) {
                     m_descriptor = {
-                        descriptor->release, descriptor->metadata, descriptor->operations, descriptor->limits
+                        descriptor->release, descriptor->displayName, descriptor->operations, descriptor->limits
                     };
                 }
                 m_instanceId = response.instance_id();
                 m_maxLiveSessions = response.plugin().max_live_sessions();
                 ASSERT_TRUE(IsValidUuid(m_instanceId));
                 if (m_ownedWorker) {
-                    const auto advertisement = protocol::v6::ReadAdvertisement(response.plugin(), error);
+                    const auto advertisement = protocol::v7::ReadAdvertisement(response.plugin(), error);
                     ASSERT_TRUE(advertisement) << error;
                     ASSERT_TRUE(m_ownedWorker->Register(
                         m_descriptor, m_endpoint, m_instanceId, response.instance_name(),
-                        {advertisement->enabledOperations, advertisement->maxLiveSessions}
+                        {advertisement->capabilities.enabledOperations, advertisement->capabilities.maxLiveSessions}
                     ));
                     ASSERT_TRUE(m_ownedWorker->WaitForPlugin());
                 }
@@ -451,7 +451,7 @@ protected:
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
-        FAIL() << "Model 进程未在限定时间内提供 v6 服务：" << probeDiagnostic;
+        FAIL() << "Model 进程未在限定时间内提供 v7 服务：" << probeDiagnostic;
     }
 
     void CheckHttpAbi(const std::string& function, const std::string& abi, bool expectedFailure = false)
@@ -484,8 +484,8 @@ protected:
             const auto response = client.Get("/api/dcp/v3/plugins/test.model");
             if (response && response->status == 200) {
                 const auto release = nlohmann::json::parse(response->body).at("releases").at(0);
-                EXPECT_EQ(release.at("source"), "external");
-                EXPECT_EQ(release.at("adapter"), "model");
+                EXPECT_FALSE(release.contains("source"));
+                EXPECT_FALSE(release.contains("adapter"));
                 EXPECT_EQ(release.at("package_digest"), m_descriptor.release.packageDigest);
                 discovered = true;
                 break;
@@ -569,18 +569,18 @@ protected:
         if (m_ownedWorker && instanceId == m_instanceId) {
             return m_ownedWorker->Execute(invocation);
         }
-        execution::v6::ExecuteRequest request;
+        execution::v7::ExecuteRequest request;
         auto stale = test::CloneInvocation(invocation);
         const auto root = GenerateUuidV4();
         stale.binding = {root, root, GenerateUuidV4(), GenerateUuidV4(), instanceId};
-        protocol::v6::WriteInvocation(std::move(stale), instanceId, &request);
-        execution::v6::ExecuteResponse response;
+        protocol::v7::WriteInvocation(std::move(stale), instanceId, &request);
+        execution::v7::ExecuteResponse response;
         brpc::Controller controller;
         controller.set_timeout_ms(1500);
-        v6::PluginRuntimeService_Stub stub(&m_channel);
+        v7::PluginRuntimeService_Stub stub(&m_channel);
         stub.Execute(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
-        return protocol::v6::ReadOutcome(
+        return protocol::v7::ReadOutcome(
             std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
             {"model.json", 1}, invocation.maxResultBytes
         );
@@ -604,8 +604,6 @@ TEST_F(ModelProcessTest, StringRefExecutesThroughFormalBinaryWithExactReleaseRec
     ASSERT_NO_FATAL_FAILURE(Start());
     EXPECT_EQ(m_descriptor.release.pluginId, "test.model");
     EXPECT_EQ(m_descriptor.release.version, "release.2");
-    EXPECT_EQ(m_descriptor.metadata.source, PluginSource::kExternal);
-    EXPECT_EQ(m_descriptor.metadata.adapter, "model");
     const auto result = Execute(Invocation(R"({"value":7})"), m_instanceId);
     ASSERT_TRUE(result.IsSucceeded()) << result.message;
     EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.InlineData(), R"({"echo":{"value":7}})");

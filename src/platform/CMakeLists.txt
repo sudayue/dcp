@@ -1,20 +1,20 @@
-dcp_compile_proto(node_control_v6 "${CMAKE_CURRENT_SOURCE_DIR}/node/protocol/node_control_v6.proto"
+dcp_compile_proto(node_control_v7 "${CMAKE_CURRENT_SOURCE_DIR}/node/protocol/node_control_v7.proto"
     IMPORT_DIRS "${PROJECT_SOURCE_DIR}/src/contracts/protocol"
-    DEPENDS "${PROJECT_SOURCE_DIR}/src/contracts/protocol/common_v6.proto")
-dcp_add_protocol_library(dcp_protocol_node_control_v6 SOURCES ${DCP_node_control_v6_PROTO_SRCS}
-    DEPENDENCIES dcp_protocol_common_v6)
+    DEPENDS "${PROJECT_SOURCE_DIR}/src/contracts/protocol/common_v7.proto")
+dcp_add_protocol_library(dcp_protocol_node_control_v7 SOURCES ${DCP_node_control_v7_PROTO_SRCS}
+    DEPENDENCIES dcp_protocol_common_v7)
 
-dcp_compile_proto(node_execution_v6 "${CMAKE_CURRENT_SOURCE_DIR}/execution/protocol/node_execution_v6.proto"
+dcp_compile_proto(node_execution_v7 "${CMAKE_CURRENT_SOURCE_DIR}/execution/protocol/node_execution_v7.proto"
     IMPORT_DIRS "${PROJECT_SOURCE_DIR}/src/contracts/protocol"
-    DEPENDS "${PROJECT_SOURCE_DIR}/src/contracts/protocol/execution_v6.proto" "${PROJECT_SOURCE_DIR}/src/contracts/protocol/common_v6.proto")
-dcp_add_protocol_library(dcp_protocol_node_execution_v6 SOURCES ${DCP_node_execution_v6_PROTO_SRCS}
-    DEPENDENCIES dcp_protocol_common_v6)
+    DEPENDS "${PROJECT_SOURCE_DIR}/src/contracts/protocol/execution_v7.proto" "${PROJECT_SOURCE_DIR}/src/contracts/protocol/common_v7.proto")
+dcp_add_protocol_library(dcp_protocol_node_execution_v7 SOURCES ${DCP_node_execution_v7_PROTO_SRCS}
+    DEPENDENCIES dcp_protocol_common_v7)
 
-dcp_compile_proto(task_control_v6 "${CMAKE_CURRENT_SOURCE_DIR}/job/protocol/task_control_v6.proto"
+dcp_compile_proto(task_control_v7 "${CMAKE_CURRENT_SOURCE_DIR}/job/protocol/task_control_v7.proto"
     IMPORT_DIRS "${PROJECT_SOURCE_DIR}/src/contracts/protocol"
-    DEPENDS "${PROJECT_SOURCE_DIR}/src/contracts/protocol/task_v6.proto" "${PROJECT_SOURCE_DIR}/src/contracts/protocol/execution_v6.proto" "${PROJECT_SOURCE_DIR}/src/contracts/protocol/common_v6.proto")
-dcp_add_protocol_library(dcp_protocol_task_control_v6 SOURCES ${DCP_task_control_v6_PROTO_SRCS}
-    DEPENDENCIES dcp_protocol_task_v6)
+    DEPENDS "${PROJECT_SOURCE_DIR}/src/contracts/protocol/task_v7.proto" "${PROJECT_SOURCE_DIR}/src/contracts/protocol/execution_v7.proto" "${PROJECT_SOURCE_DIR}/src/contracts/protocol/common_v7.proto")
+dcp_add_protocol_library(dcp_protocol_task_control_v7 SOURCES ${DCP_task_control_v7_PROTO_SRCS}
+    DEPENDENCIES dcp_protocol_task_v7)
 
 # 按业务组织源文件，以目标职责隔离值规则、同步状态、协议和装配。
 function(dcp_platform_library name)
@@ -40,16 +40,16 @@ target_link_libraries(dcp_platform_execution PUBLIC dcp_platform_execution_value
 
 # Platform 内部的跨域 RPC 支持；不链接任何平台状态服务。
 dcp_platform_library(dcp_platform_execution_rpc_support execution/ExecutionControlClient.cpp execution/ExecutionTransportFailure.cpp)
-target_link_libraries(dcp_platform_execution_rpc_support PUBLIC dcp_execution_contract PRIVATE dcp_execution_codec dcp_protocol_node_execution_v6 dcp_protocol_plugin_v6 dcp::brpc dcp::net dcp::warnings)
+target_link_libraries(dcp_platform_execution_rpc_support PUBLIC dcp_execution_contract PRIVATE dcp_execution_codec dcp_protocol_node_execution_v7 dcp_protocol_plugin_v7 dcp::brpc dcp::net dcp::warnings)
 dcp_platform_library(dcp_platform_task_rpc_support job/TaskInvocationRpcSupport.cpp)
-target_link_libraries(dcp_platform_task_rpc_support PUBLIC dcp_execution_contract dcp_protocol_task_v6 PRIVATE dcp_execution_codec dcp::brpc dcp::log dcp::warnings)
+target_link_libraries(dcp_platform_task_rpc_support PUBLIC dcp_execution_contract dcp_protocol_task_v7 PRIVATE dcp_execution_codec dcp::brpc dcp::log dcp::warnings)
 
 dcp_platform_library(dcp_platform_node_transport node/NodeControlRpc.cpp node/NodeControlClient.cpp node/NodeProbeClient.cpp node/DataResolverRpc.cpp node/TaskControlRpcBinding.cpp)
-target_link_libraries(dcp_platform_node_transport PUBLIC dcp_platform_node dcp_protocol_node_control_v6 dcp_protocol_node_execution_v6 dcp_protocol_data_v6 dcp_protocol_task_control_v6 PRIVATE dcp_execution_codec dcp::brpc dcp::net dcp::log dcp::identity)
+target_link_libraries(dcp_platform_node_transport PUBLIC dcp_platform_node dcp_protocol_node_control_v7 dcp_protocol_node_execution_v7 dcp_protocol_data_v7 dcp_protocol_task_control_v7 PRIVATE dcp_execution_codec dcp::brpc dcp::net dcp::log dcp::identity)
 dcp_platform_library(dcp_platform_job_transport job/NodeExecutionClient.cpp job/TaskControlRpc.cpp)
-target_link_libraries(dcp_platform_job_transport PUBLIC dcp_platform_job dcp_protocol_node_execution_v6 dcp_protocol_task_v6 dcp_protocol_task_control_v6 dcp_execution_client dcp_platform_task_rpc_support dcp_platform_execution_rpc_support PRIVATE dcp_execution_codec dcp::brpc dcp::net dcp::log dcp::identity)
+target_link_libraries(dcp_platform_job_transport PUBLIC dcp_platform_job dcp_protocol_node_execution_v7 dcp_protocol_task_v7 dcp_protocol_task_control_v7 dcp_execution_client dcp_platform_task_rpc_support dcp_platform_execution_rpc_support PRIVATE dcp_execution_codec dcp::brpc dcp::net dcp::log dcp::identity)
 dcp_platform_library(dcp_platform_execution_transport execution/NodeExecutionRpc.cpp execution/PluginInvocationRpc.cpp execution/PluginRegistrationRpc.cpp execution/PluginClient.cpp)
-target_link_libraries(dcp_platform_execution_transport PUBLIC dcp_platform_execution dcp_protocol_node_execution_v6 dcp_protocol_plugin_registration_v6 dcp_protocol_task_v6 dcp_execution_client dcp_platform_task_rpc_support dcp_platform_execution_rpc_support PRIVATE dcp_execution_codec dcp_protocol_plugin_v6 dcp::brpc dcp::net dcp::log dcp::identity)
+target_link_libraries(dcp_platform_execution_transport PUBLIC dcp_platform_execution dcp_protocol_node_execution_v7 dcp_protocol_plugin_registration_v7 dcp_protocol_task_v7 dcp_execution_client dcp_platform_task_rpc_support dcp_platform_execution_rpc_support PRIVATE dcp_execution_codec dcp_protocol_plugin_v7 dcp::brpc dcp::net dcp::log dcp::identity)
 dcp_platform_library(dcp_platform_api api/HttpServer.cpp api/HttpGateway.cpp)
 target_link_libraries(dcp_platform_api PUBLIC dcp_platform_job dcp_platform_node PRIVATE dcp::httplib dcp::net dcp::log nlohmann_json::nlohmann_json)
 dcp_platform_library(dcp_platform_application application/PlatformApp.cpp application/PlatformConfig.cpp)

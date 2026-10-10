@@ -2,6 +2,7 @@
 #ifndef DCP_PLUGIN_EXECUTION_CHILD_CALL_GATEWAY_H
 #define DCP_PLUGIN_EXECUTION_CHILD_CALL_GATEWAY_H
 
+#include <chrono>
 #include <memory>
 
 #include "ExecutionTracker.h"
@@ -21,7 +22,8 @@ public:
     WorkflowCancellation Invoke(execution_contract::ChildInvocation invocation, execution_contract::ExecutionDone done)
         const;
     execution_contract::ExecutionOutcome MaterializeResult(
-        execution_contract::ExecutionOutcome outcome, const std::string& parent, data::DataTimePoint deadline
+        execution_contract::ExecutionOutcome outcome, const std::string& parent,
+        std::chrono::steady_clock::time_point deadline
     ) const;
 
 private:

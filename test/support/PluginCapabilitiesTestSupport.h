@@ -5,17 +5,14 @@
 #include <stdexcept>
 
 #include "contracts/PluginContract.h"
-#include "plugins/framework/PluginDefinition.h"
 
 namespace dcp::test {
-template <typename TDefinition>
-plugin::PluginDefinition Definition(const TDefinition& value)
+inline PluginDefinition Definition(const PluginDefinition& value)
 {
-    return {value.release, value.metadata, value.operations, value.limits};
+    return value;
 }
 
-template <typename TDefinition>
-PluginCapabilities EnabledCapabilities(const TDefinition& definition)
+inline PluginCapabilities EnabledCapabilities(const PluginDefinition& definition)
 {
     PluginCapabilities capabilities;
     if (definition.limits.maxRunning > std::numeric_limits<std::size_t>::max() - definition.limits.maxQueued) {

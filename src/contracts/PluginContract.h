@@ -9,18 +9,13 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <variant>
 #include <vector>
 
-#include "PayloadSchema.h"
+#include "PayloadContract.h"
 
 namespace dcp {
-
-/** @brief 插件实现来源，不参与操作或执行方式的分派。 */
-enum class PluginSource
-{
-    kBuiltin,
-    kExternal,
-};
 
 /** @brief 可被路由的业务操作及其输入输出合同。 */
 enum class PluginOperationKind
@@ -61,13 +56,6 @@ struct PluginRelease
     std::string version;
     std::string packageDigest;
 };
-/** @brief 展示与来源声明，不参与执行选择。 */
-struct PluginMetadata
-{
-    std::string displayName;
-    PluginSource source = PluginSource::kBuiltin;
-    std::string adapter;
-};
 
 /** @brief 已启用操作的实际输入输出上限；不能超出发布允许的实例上限。 */
 struct PluginOperationCapability
@@ -84,7 +72,7 @@ struct PluginCapabilities
     std::size_t maxLiveSessions = 64;
 };
 
-/** @brief 一次调用冻结的实现与输入合同；不根据来源替换实现。 */
+/** @brief 一次调用冻结的精确发布、操作与输入合同。 */
 struct PluginSelection
 {
     PluginRelease release;
@@ -94,17 +82,13 @@ struct PluginSelection
 
 bool operator==(const PluginRelease& left, const PluginRelease& right) noexcept;
 bool operator!=(const PluginRelease& left, const PluginRelease& right) noexcept;
-bool operator==(const PluginMetadata& left, const PluginMetadata& right) noexcept;
 bool operator==(const PluginOperation& left, const PluginOperation& right) noexcept;
 bool operator==(const PluginCapacity& left, const PluginCapacity& right) noexcept;
 bool operator==(const PluginOperationCapability& left, const PluginOperationCapability& right) noexcept;
 bool operator==(const PluginCapabilities& left, const PluginCapabilities& right) noexcept;
 bool operator==(const PluginSelection& left, const PluginSelection& right) noexcept;
 bool operator!=(const PluginSelection& left, const PluginSelection& right) noexcept;
-bool IsValidPluginId(std::string_view value) noexcept;
 bool IsValidPluginVersion(std::string_view value) noexcept;
-bool IsValidPackageDigest(std::string_view value) noexcept;
-std::string_view PluginSourceName(PluginSource source) noexcept;
 /** @brief 基础发布字段校验；不检查目录冲突、实例配置或路由。 */
 std::optional<std::string> ValidatePluginRelease(const PluginRelease& release);
 /** @brief 单个操作的基础合同；操作集合和实例启用关系由所属模块维护。 */
@@ -113,5 +97,70 @@ std::optional<std::string> ValidatePluginOperation(const PluginOperation& operat
 const PluginOperation* FindPluginOperation(
     const std::vector<PluginOperation>& operations, std::string_view name
 ) noexcept;
+enum class PluginCapabilityFailure
+{
+    kContractNotFound,
+    kOperationDisabled,
+    kBudgetUnsupported
+};
+using PluginCapabilityMatch = std::variant<const PluginOperation*, PluginCapabilityFailure>;
+struct PluginDefinition
+{
+    PluginRelease release;
+    std::string displayName;
+    std::vector<PluginOperation> operations;
+    PluginCapacity limits;
+    /** @brief 装配或登记边界建立有效定义，诊断包含出错字段；不持有运行生命周期。 */
+    std::optional<std::string> Validate() const;
+    /** @brief 精确的发布、操作和输入合同一致；实例启用与实际容量由调用场景另行判断。 */
+    bool Matches(const PluginSelection& selection) const noexcept;
+    /** @brief 目录根据已冻结实际能力解析一次操作，成功指针只借用当前发布记录。 */
+    PluginCapabilityMatch CheckCapabilities(
+        const std::vector<PluginOperationCapability>& enabled, const PluginSelection& selection, std::size_t inputBytes,
+        std::size_t resultBytes
+    ) const noexcept;
+    /** @brief 核对操作合同、启用状态和字节预算；不判断目录租约或实时负载。 */
+    bool Supports(
+        const PluginCapabilities& capabilities, const PluginSelection& selection, std::size_t inputBytes,
+        std::size_t resultBytes
+    ) const noexcept;
+    /** @brief 同发布业务合同一致；展示名与实例配置上限允许不同。 */
+    bool HasSameDefinition(const PluginDefinition& other) const noexcept;
+};
+struct PluginAdvertisement
+{
+    PluginDefinition definition;
+    PluginCapabilities capabilities;
+    /** @brief 尚未建立广告时不隐式赋予逻辑会话容量。 */
+    PluginAdvertisement() { capabilities.maxLiveSessions = 0; }
+    /** @brief 从完整定义和明确的实际能力建立广告，字段约束由 Validate 检查。 */
+    PluginAdvertisement(PluginDefinition definition, PluginCapabilities capabilities)
+        : definition(std::move(definition))
+        , capabilities(std::move(capabilities))
+    {
+    }
+
+    /** @brief 验证发布与本实例启用子集、实际字节上限，默认值不会隐式启用操作。 */
+    std::optional<std::string> Validate() const;
+    /** @brief 核对操作合同、启用状态和字节预算；不判断目录租约或实时负载。 */
+    bool Supports(const PluginSelection& selection, std::size_t inputBytes, std::size_t resultBytes) const noexcept;
+    /** @brief Runtime 已核对发布与 schema 后，只检查本实例的启用操作及真实字节预算。 */
+    bool AllowsOperation(std::string_view name, std::size_t inputBytes, std::size_t resultBytes) const noexcept;
+};
+/** @brief 节点目录报告的真实实例，身份与冻结发布、能力分别持有。 */
+struct PluginInstanceAdvertisement
+{
+    std::string instanceId;
+    std::string rpcEndpoint;
+    std::string instanceName;
+    PluginAdvertisement advertisement;
+};
+
+bool operator==(const PluginDefinition& left, const PluginDefinition& right) noexcept;
+bool operator!=(const PluginDefinition& left, const PluginDefinition& right) noexcept;
+bool operator==(const PluginAdvertisement& left, const PluginAdvertisement& right) noexcept;
+bool operator==(const PluginInstanceAdvertisement& left, const PluginInstanceAdvertisement& right) noexcept;
+bool operator!=(const PluginInstanceAdvertisement& left, const PluginInstanceAdvertisement& right) noexcept;
+
 }  // namespace dcp
 #endif  // DCP_CONTRACTS_PLUGIN_CONTRACT_H

@@ -36,7 +36,7 @@ node_execution::RegisterPluginCommand MakeCommand(
     command.descriptor = test::TestDescriptor(
         "test.model." + (subtype.empty() ? std::string("default") : subtype) + "." + std::to_string(id)
     );
-    command.descriptor.metadata.displayName = "Bellhop 声场模型";
+    command.descriptor.displayName = "Bellhop 声场模型";
     command.instanceName = "测试实例";
     command.instanceId = instanceId;
     command.rpcEndpoint = endpoint;
@@ -210,11 +210,11 @@ TEST(PluginDirectoryTest, IncompleteIdentityIsRejected)
 {
     PluginDirectory directory;
     auto command = MakeCommand("instance-a", "127.0.0.1:9200");
-    command.descriptor.metadata.displayName.clear();
+    command.descriptor.displayName.clear();
     EXPECT_EQ(RegisterStatus::kInvalid, directory.ReplaceVerified(test::EnabledRegistration(command)).status);
     EXPECT_FALSE(directory.Find("instance-a").has_value());
 
-    command.descriptor.metadata.displayName = "Bellhop 声场模型";
+    command.descriptor.displayName = "Bellhop 声场模型";
     ASSERT_TRUE(directory.ReplaceVerified(test::EnabledRegistration(command)).IsSuccess());
 }
 
@@ -411,7 +411,7 @@ TEST(PluginDirectoryTest, SameReleaseDifferentDigestIsRejectedWithoutMutation)
         FAIL() << "摘要冲突错误地删除了原实例";
         return;
     }
-    EXPECT_EQ("Bellhop 声场模型", instance->descriptor.metadata.displayName);
+    EXPECT_EQ("Bellhop 声场模型", instance->descriptor.displayName);
     EXPECT_FALSE(directory.Find("instance-b").has_value());
 }
 

@@ -18,7 +18,6 @@
 #include <vector>
 
 #include "contracts/PluginContract.h"
-#include "platform/node/PluginPublication.h"
 
 namespace dcp {
 
@@ -63,7 +62,7 @@ struct NodeDispatchTarget
 {
     std::string endpoint;
     std::string nodeInstanceId;
-    PluginPublication descriptor{};
+    PluginDefinition descriptor{};
     std::string pluginInstanceId{};
     std::string pluginEndpoint{};
 };
