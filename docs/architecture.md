@@ -290,6 +290,15 @@ Platform 按角色装配执行目录/客户端/任务和控制投影/存储/Job/
 combined 直接登记本地节点，execution 向 control 登记；控制角色最后启动 HTTP 并发布 ready。
 任一步失败走同一排空路径；已关闭准入的节点拒绝 Start，先 Stop 排空后才能启动新一代。
 
+PlatformApp 只维护整代所有权、准入事实及并发 Start/Close/Stop 协调；PlatformGeneration 维护公共数据资源、
+RPC server 与跨能力绑定及排空顺序。ControlRuntime 完整拥有控制侧节点、任务协调、Job/结果、HTTP 和投影；
+ExecutionRuntime 完整拥有插件目录/客户端、本机执行及节点会话，execution 角色另拥有远端控制客户端和子调用代理。
+能力对象留在 application 装配目标，内部必要组件直接拥有；整项能力缺失表示角色不包含该能力。
+所有本地/远端控制端口和登记会话均在节点/插件扫描、报告线程及监听启动前绑定，投影线程由控制能力显式启动。
+回调只借用具体服务或所属能力，稳定会话持续到插件通知源退出，不使用晚绑定 reportTarget。
+RPC server 在整代成员中晚声明，成功排空后先析构 Server，再释放被其借用的 RPC 服务对象。
+Close 撤销北向及本机执行准入；Drain 追加任务树、数据和代理准入关闭，不提前关闭最终退出报告通道。
+
 停止先撤销投影和HTTP ready、关闭HTTP/Job/执行准入并取消根树；先排空Job写入和NodeExecutionService，
 期间保留准确任务绑定状态报告与查询监听，随后停止RPC并等待RPC/HTTP尾部，停止远程或本地报告，
 再停止插件/节点目录，最后释放投影和组件。Stop失败保留组件与状态监听并拒绝重启，

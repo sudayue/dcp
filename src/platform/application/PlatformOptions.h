@@ -40,6 +40,7 @@ constexpr bool HasExecution(PlatformRole role) noexcept
 /** @brief 启动故障观察边界；仅用于验证每个已启动能力的逆序回滚。 */
 enum class PlatformStartStage
 {
+    kBindings,
     kPluginDirectory,
     kTaskService,
     kControl,

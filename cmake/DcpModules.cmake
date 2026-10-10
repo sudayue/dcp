@@ -224,11 +224,18 @@ dcp_register_module(dcp_platform_api platform.api transport
 )
 dcp_register_module(dcp_platform_application platform.application assembly
     SOURCES
+        src/platform/application/ControlRuntime.cpp
+        src/platform/application/ExecutionRuntime.cpp
         src/platform/application/PlatformApp.cpp
         src/platform/application/PlatformConfig.cpp
+        src/platform/application/PlatformGeneration.cpp
     HEADERS
         src/platform/application/PlatformApp.h
         src/platform/application/PlatformOptions.h
+    PRIVATE_HEADERS
+        src/platform/application/ControlRuntime.h
+        src/platform/application/ExecutionRuntime.h
+        src/platform/application/PlatformGeneration.h
 )
 dcp_register_module(dcp_platform_execution platform.execution state
     SOURCES

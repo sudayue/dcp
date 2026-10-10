@@ -52,7 +52,9 @@ dcp_platform_library(dcp_platform_execution_transport execution/NodeExecutionRpc
 target_link_libraries(dcp_platform_execution_transport PUBLIC dcp_platform_execution dcp_protocol_node_execution_v7 dcp_protocol_plugin_registration_v7 dcp_protocol_task_v7 dcp_execution_client dcp_platform_task_rpc_support dcp_platform_execution_rpc_support PRIVATE dcp_execution_codec dcp_protocol_plugin_v7 dcp::brpc dcp::net dcp::log dcp::identity)
 dcp_platform_library(dcp_platform_api api/HttpServer.cpp api/HttpGateway.cpp)
 target_link_libraries(dcp_platform_api PUBLIC dcp_platform_job dcp_platform_node PRIVATE dcp::httplib dcp::net dcp::log nlohmann_json::nlohmann_json)
-dcp_platform_library(dcp_platform_application application/PlatformApp.cpp application/PlatformConfig.cpp)
+dcp_platform_library(dcp_platform_application
+    application/ControlRuntime.cpp application/ExecutionRuntime.cpp
+    application/PlatformApp.cpp application/PlatformConfig.cpp application/PlatformGeneration.cpp)
 target_link_libraries(dcp_platform_application PUBLIC dcp_platform_job_values dcp_platform_node_values PRIVATE dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_platform_node_transport dcp_platform_job_transport dcp_platform_execution_transport dcp_platform_api dcp_execution_client dcp_data_transport dcp_platform_execution_rpc_support dcp::brpc dcp::config dcp::identity dcp::net dcp::log)
 add_executable(dcp_platform application/PlatformMain.cpp)
 target_link_libraries(dcp_platform PRIVATE dcp_platform_application dcp::config dcp::log dcp::brpc dcp::warnings)

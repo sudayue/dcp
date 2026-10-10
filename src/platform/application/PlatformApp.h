@@ -14,7 +14,9 @@
 namespace dcp {
 class TaskInvocationClient;
 
-/** @brief 串行生命周期和失败回滚；关闭入口后先排空借用，再逆序释放组件。 */
+/** @brief 串行生命周期和失败回滚；整代资源及跨能力排空由内部 PlatformGeneration 维护。
+ * 关闭入口后先排空借用，再逆序释放组件；停止失败时继续持有同一代资源。
+ */
 class PlatformApp final
 {
 public:

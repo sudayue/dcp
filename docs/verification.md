@@ -1,5 +1,40 @@
 # DCP 验证约定
 
+## 2026-10-11：Platform 整代所有权与能力装配
+
+PlatformApp 的 Components 清单已移除。App 维护生命周期锁、准入及并发停止尝试，PlatformGeneration
+维护整代公共数据、RPC 监听、跨能力绑定和排空顺序；ControlRuntime/ExecutionRuntime 在 application
+目标内完整拥有各自能力，远端控制绑定整体拥有通信目标及客户端。节点会话和控制端口在角色服务启动前
+建立，投影线程移至显式启动，插件变化不再经过晚绑定 reportTarget。
+Close 的北向/执行准入关闭与 Drain 的任务树、数据、代理关闭分别表达；实际退出报告确认前保留控制通道。
+停止或启动回滚未排空时保留整代并拒绝重启。公共业务接口、HTTP v3/RPC v7、Model ABI 和数据库 Schema 保持；
+既有启动故障观察点新增 kBindings 边界，不新增 YAML 配置或生产注入端口。
+
+| 实际命令与范围 | 结果 | 日志，位于 build/ |
+|---|---|---|
+| `./scripts/build.sh debug`，最终测试选择增量重建正式程序和消费者 | 通过 | platform-generation-debug-build.log、platform-generation-debug-platform-final.log |
+| `./scripts/run_tests.sh debug --suite platform -- --parallel 1` | 最终 53/53，31.10 秒；包括本地/跨插件/远端真实进程的数据、M1、取消和嵌套任务 | platform-generation-debug-platform-final.log |
+| 既有 ASan/UBSan 配置重建并运行三个生命周期消费者，见下文 | 最终 3/3，7.62 秒 | platform-generation-asan-final-build.log、platform-generation-asan-final-tests.log |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` | 生产禁链、文件归属、实际头闭包和独立消费者通过 | platform-generation-dependencies.log |
+| `./scripts/verify.sh format` 显式选择本次十个手写 C++ 文件；`git diff --check` | 通过 | 实际工具输出 |
+| `./scripts/verify.sh tidy --mode debug` 选择 PlatformApp、PlatformGeneration、ControlRuntime、ExecutionRuntime 及 PlatformAppTest | 首次唯一布局阻断修正，两个受影响单元复验通过；其余单元无阻断 | platform-generation-tidy.log、platform-generation-tidy-recheck.log |
+
+新增回归逐一覆盖三角色的适用启动边界：绑定、插件目录、任务服务、控制能力、RPC、登记、HTTP 和 ready。
+每次故障都检查回滚后同端口重新启动、可用状态和下一代身份；另以结果目录被普通文件占用，验证控制能力
+部分构造失败后投影 owner、公共数据资源及端口能够释放并重新建立。原有真实执行未退出、启动回滚未排空、
+子调用代理捕获析构阻塞、Close/Stop 和并发重启场景继续由正式集成测试验证。
+
+ASan 构建命令为 `cmake --build build/asan --parallel 3 --target dcp_platform_application_test
+dcp_platform_application_combined_lifecycle_test dcp_platform_execution_lifecycle_test`；CTest 使用
+`--test-dir build/asan --output-on-failure --parallel 1 -R '^dcp_platform_(application(_combined_lifecycle)?|execution_lifecycle)_test$'`。
+沿用 `-fsanitize=address,undefined -fno-omit-frame-pointer`、
+`ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:strict_string_checks=1`、
+`UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`，LSan 只使用既有 `test/sanitizers/BrpcLeak.supp`。
+
+首次 tidy 指出内嵌 brpc::Server 强对齐造成整代对象过量填充，已改为独占持有，并保持 Server 先于 RPC 服务析构。
+提示级 const 成员命名仍遵守仓库成员命名规则，必要构造参数和 GTest 宏复杂度提示保留；没有新增抑制或降低告警。
+未执行全仓全部测试、Release、TSan、性能测量、多机或 ARM 实机；未部署或发布。本节为提交前验证记录，用户已有数据及离线缓存保留。
+
 ## 2026-10-10：contracts/data 功能收敛及 RPC v7
 
 当前公共合同按插件、载荷、执行收拢；来源分类及公共adapter删除，静态加载adapter保留。

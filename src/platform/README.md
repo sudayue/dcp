@@ -5,7 +5,7 @@ PlatformOptions 的角色能力规则同时用于配置校验与 PlatformApp 装
 
 | 目录 | 维护入口与职责 |
 |---|---|
-| application | PlatformApp、PlatformOptions 与配置；拥有整代组件并装配角色端口 |
+| application | PlatformApp 串行生命周期；PlatformGeneration 拥有整代资源，ControlRuntime/ExecutionRuntime 封装角色能力 |
 | job | JobTable/Registry/Service/Executor 与结果存储；TaskTree/Coordinator 统一根/子目标选择和退出跟踪 |
 | node | NodeDirectory 的纯值规则，NodeService 的同步/租约，NodeSession 的登记恢复和完整报告 |
 | execution | NodeExecutionService 的 任务绑定 准入与真实退出；PluginDirectory/Service 管理本机插件实例 |
@@ -19,6 +19,13 @@ Job 先查询根合同、预留结果空间，再冻结任务树并复核，最�
 Job 完成捕获保持到真实调用尾部，结果写入另由 JobRegistry 原子发布后提交成功。
 
 combined 经 TaskExecutionPort 直接调用本机 NodeExecutionService；control 通过 NodeExecutionClient 发往节点。
+ControlRuntime 拥有节点、任务协调、Job/结果、HTTP 和投影，ExecutionRuntime 拥有插件、本机执行和节点会话。
+能力内部组件在构造时完整建立，跨能力端口由 PlatformGeneration 在启动线程和监听前绑定；
+控制/执行角色的缺失由整项能力的缺失表示；远端控制绑定整体拥有通信目标及客户端，
+回调借用具体服务或所属能力，不持有整代组件清单。
+combined 的本地会话也在启动前建立，插件变化通知直接使用同代稳定会话，不再晚绑定原子指针。
+PlatformGeneration 统一关闭准入并按依赖排空 Job、真实执行、RPC/HTTP 和客户端尾部，随后停止会话、目录和投影。
+Close 只关闭北向及本机执行准入；Stop 另行关闭任务树、数据和代理准入，退出报告在实际执行排空前保持可用。
 NodeSession 接收完整拥有型插件广告读取端口，远端 NodeControlClient 只适配通信，不再维护另一套会话。
 节点变更通知 NodeProjection 重新取得最新快照；投影失败、阻塞和重试不回滚登记或占用目录锁。
 

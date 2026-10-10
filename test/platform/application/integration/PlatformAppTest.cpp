@@ -3,9 +3,11 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <memory>
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <brpc/server.h>
 #include <gtest/gtest.h>
@@ -92,6 +94,7 @@ protected:
         options.httpPort = test::AllocateAvailablePort();
         options.projection.dbPath = m_directory / "projection.db";
         options.results.directory = m_directory / "results";
+        options.temporaryDataDirectory = m_directory / "temporary";
         options.results.minFreeBytes = 0;
         return options;
     }
@@ -489,6 +492,100 @@ TEST_F(PlatformAppTest, OccupiedRpcPortRollsBackAndCanRestart)
     occupied.Join();
     ASSERT_TRUE(app.Start(error)) << error;
     app.Stop();
+}
+
+TEST_F(PlatformAppTest, EveryRoleRollsBackAtEachStartupBoundaryAndReusesItsPorts)
+{
+    const std::vector<PlatformStartStage> stages{PlatformStartStage::kBindings,    PlatformStartStage::kPluginDirectory,
+                                                 PlatformStartStage::kTaskService, PlatformStartStage::kControl,
+                                                 PlatformStartStage::kRpc,         PlatformStartStage::kRegistration,
+                                                 PlatformStartStage::kHttp,        PlatformStartStage::kReady};
+    for (const auto role : {PlatformRole::kCombined, PlatformRole::kControl, PlatformRole::kExecution}) {
+        SCOPED_TRACE(static_cast<int>(role));
+        std::unique_ptr<PlatformApp> remoteControl;
+        auto controlOptions = Options(PlatformRole::kControl);
+        if (role == PlatformRole::kExecution) {
+            controlOptions.projection.dbPath = m_directory / "remote-control.db";
+            controlOptions.results.directory = m_directory / "remote-control-results";
+            remoteControl = std::make_unique<PlatformApp>(controlOptions);
+            std::string error;
+            ASSERT_TRUE(remoteControl->Start(error)) << error;
+        }
+        for (const auto failedStage : stages) {
+            if (!HasExecution(role) && (failedStage == PlatformStartStage::kPluginDirectory ||
+                                        failedStage == PlatformStartStage::kTaskService)) {
+                continue;
+            }
+            SCOPED_TRACE(static_cast<int>(failedStage));
+            auto options = Options(role);
+            if (role == PlatformRole::kExecution) {
+                options.controlEndpoint = controlOptions.rpcEndpoint;
+            }
+            bool injected = false;
+            options.failStartStage = [failedStage, &injected](PlatformStartStage stage) {
+                if (stage == failedStage && !injected) {
+                    injected = true;
+                    return true;
+                }
+                return false;
+            };
+            PlatformApp app(options);
+            std::string error;
+            EXPECT_FALSE(app.Start(error));
+            EXPECT_TRUE(injected);
+            EXPECT_FALSE(error.empty());
+            EXPECT_FALSE(app.IsRunning());
+            EXPECT_TRUE(app.InstanceId().empty());
+            EXPECT_TRUE(app.Stop());
+            ASSERT_TRUE(app.Start(error)) << error;
+            EXPECT_TRUE(app.IsRunning());
+            const auto instance = app.InstanceId();
+            EXPECT_FALSE(instance.empty());
+            if (HasControl(role)) {
+                httplib::Client http("127.0.0.1", options.httpPort);
+                const auto status = http.Get("/status");
+                ASSERT_TRUE(status);
+                EXPECT_EQ(status->status, 200);
+            } else {
+                EXPECT_TRUE(remoteControl->IsNodeRegistered(options.rpcEndpoint));
+            }
+            EXPECT_TRUE(app.Stop());
+            EXPECT_TRUE(app.InstanceId().empty());
+            ASSERT_TRUE(app.Start(error)) << error;
+            EXPECT_NE(app.InstanceId(), instance);
+            EXPECT_TRUE(app.Stop());
+        }
+        if (remoteControl) {
+            EXPECT_TRUE(remoteControl->Stop());
+        }
+    }
+}
+
+TEST_F(PlatformAppTest, FailedCapabilityConstructionReleasesPartialResourcesBeforeRestart)
+{
+    const auto options = Options();
+    std::filesystem::create_directories(m_directory);
+    {
+        // 投影已初始化、节点与投影对象已构造，结果存储因路径被普通文件占用而构造失败。
+        std::ofstream blocker(options.results.directory);
+        ASSERT_TRUE(blocker);
+        blocker << "阻断结果目录建立";
+    }
+    PlatformApp app(options);
+    std::string error;
+    EXPECT_FALSE(app.Start(error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_TRUE(app.InstanceId().empty());
+    EXPECT_TRUE(app.Stop());
+    ASSERT_TRUE(std::filesystem::remove(options.results.directory));
+    // 同一投影和端口能够重新建立，证明失败的能力构造没有留下活跃 owner 或监听。
+    ASSERT_TRUE(app.Start(error)) << error;
+    EXPECT_TRUE(app.IsNodeRegistered(options.rpcEndpoint));
+    httplib::Client http("127.0.0.1", options.httpPort);
+    const auto status = http.Get("/status");
+    ASSERT_TRUE(status);
+    EXPECT_EQ(status->status, 200);
+    EXPECT_TRUE(app.Stop());
 }
 
 TEST_F(PlatformAppTest, RejectsExecutionPointingToItselfAndInsufficientRpcThreads)
