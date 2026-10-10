@@ -5,6 +5,7 @@
 #include <utility>
 
 namespace dcp {
+using dcp::execution_contract::ExecutionFailure;
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
 
@@ -131,10 +132,15 @@ void JobTable::CommitTerminal(
     }
     record.executionCode = outcome.Code();
     record.failureStage = stage;
-    record.errorMessage =
-        outcome.IsSucceeded() ? std::string{} : outcome.Message().substr(0, m_options.maxErrorMessageBytes);
-    record.diagnostics = outcome.Diagnostics().substr(0, m_options.maxDiagnosticBytes);
-    record.externalCode = outcome.ExternalCode();
+    if (const auto* failure = std::get_if<ExecutionFailure>(&outcome.value)) {
+        record.errorMessage = outcome.message.substr(0, m_options.maxErrorMessageBytes);
+        record.diagnostics = failure->diagnostics.substr(0, m_options.maxDiagnosticBytes);
+        record.externalCode = failure->externalCode;
+    } else {
+        record.errorMessage.clear();
+        record.diagnostics.clear();
+        record.externalCode = std::nullopt;
+    }
     record.executionMayContinue = outcome.ExecutionMayContinue();
     record.updatedAt = wallNow;
     record.finishedAt = wallNow;

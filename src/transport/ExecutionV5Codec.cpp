@@ -10,6 +10,8 @@
 #include "infra/net/Endpoint.h"
 
 namespace dcp::protocol::v5 {
+using dcp::execution_contract::ExecutionFailure;
+using dcp::execution_contract::ExecutionSuccess;
 namespace {
 
 using execution_contract::ExecutionCode;
@@ -183,9 +185,9 @@ std::optional<data::DataReference> ReadDataReference(const execution::v5::DataRe
 void WritePayload(ExecutionPayload payload, execution::v5::ExecutionPayload* output)
 {
     output->Clear();
-    output->set_schema_id(payload.schemaId);
-    output->set_schema_version(payload.schemaVersion);
-    output->set_encoding(ToEncoding(payload.encoding));
+    output->set_schema_id(payload.SchemaId());
+    output->set_schema_version(payload.SchemaVersion());
+    output->set_encoding(ToEncoding(payload.Encoding()));
     if (const auto* reference = payload.Reference()) {
         WriteDataReference(*reference, output->mutable_data_ref());
     } else {
@@ -215,7 +217,7 @@ std::optional<ExecutionPayload> ReadPayload(
             error = "DataRef无效、schema失配或真实长度超过预算";
             return std::nullopt;
         }
-        return ExecutionPayload{schema->id, schema->version, schema->encoding, std::move(*reference)};
+        return ExecutionPayload(std::move(*reference));
     }
     error = "载荷缺少互斥inline/DataRef内容";
     return std::nullopt;
@@ -623,13 +625,14 @@ void WriteOutcome(
     output->Clear();
     output->set_protocol_version(kExecutionProtocolVersion);
     output->set_request_id(std::string(requestId));
+    if (const auto failure =
+            execution_contract::ValidateExecutionResult(outcome, selected, outputSchema, localPluginInstanceId)) {
+        throw std::invalid_argument(failure->message);
+    }
     if (outcome.IsSucceeded()) {
-        if (const auto failure =
-                execution_contract::ValidateExecutionResult(outcome, selected, outputSchema, localPluginInstanceId)) {
-            throw std::invalid_argument(failure->Message());
-        }
-        const auto& storedReceipt = outcome.Receipt();
-        if (outcome.Result().schemaId.empty() || !storedReceipt) {
+        const auto& success = std::get<ExecutionSuccess>(outcome.value);
+        const auto& storedReceipt = success.receipt;
+        if (success.result.SchemaId().empty() || !storedReceipt) {
             throw std::invalid_argument("RPC 成功值必须已具有完整输出 schema 和实际实例回执");
         }
         const auto& receipt = *storedReceipt;
@@ -640,20 +643,21 @@ void WriteOutcome(
         target->set_package_digest(receipt.target.packageDigest);
         target->set_operation(receipt.operation);
         result->set_plugin_instance_id(receipt.pluginInstanceId);
-        result->set_message(LimitMessage(outcome.Message()));
+        result->set_message(LimitMessage(outcome.message));
         WritePayload(std::move(outcome).TakeResult(), result->mutable_output());
         return;
     }
+    const auto& failure = std::get<ExecutionFailure>(outcome.value);
     auto* error = output->mutable_error();
     error->set_code(ToCode(outcome.Code()));
-    error->set_message(LimitMessage(outcome.Message()));
+    error->set_message(LimitMessage(outcome.message));
     error->set_execution_may_continue(outcome.ExecutionMayContinue());
     error->set_execution_not_started(outcome.WasNotStarted());
-    if (outcome.ExternalCode()) {
-        error->set_external_code(outcome.ExternalCode().value_or(0));
+    if (failure.externalCode) {
+        error->set_external_code(*failure.externalCode);
     }
-    const auto bytes = std::min(kMaxDiagnosticBytes, outcome.Diagnostics().size());
-    error->set_diagnostics(outcome.Diagnostics().data(), bytes);
+    const auto bytes = std::min(kMaxDiagnosticBytes, failure.diagnostics.size());
+    error->set_diagnostics(failure.diagnostics.data(), bytes);
 }
 
 ExecutionOutcome ReadOutcome(
@@ -692,7 +696,7 @@ ExecutionOutcome ReadOutcome(
     }
     std::string error;
     auto payload = ReadPayload(input.result().output(), maxResultBytes, error);
-    if (!payload || PayloadSchema{payload->schemaId, payload->schemaVersion, payload->encoding} != outputSchema) {
+    if (!payload || payload->Schema() != outputSchema) {
         return InvalidResponse("RPC 输出 schema 与固定合同不一致");
     }
     if (const auto* reference = payload->Reference();

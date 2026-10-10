@@ -16,6 +16,8 @@
 #include "plugins/model/ModelPackage.h"
 
 namespace dcp::plugin {
+using dcp::execution_contract::ExecutionFailure;
+using dcp::execution_contract::ExecutionSuccess;
 namespace {
 
 namespace fs = std::filesystem;
@@ -201,8 +203,8 @@ TEST_F(ModelPackageTest, CallsBothActualAbis)
         auto library = LoadLibrary(function, abi);
         ASSERT_NE(library, nullptr);
         const auto result = library->Invoke(R"({"value":42})", 1024);
-        ASSERT_TRUE(result.IsSucceeded()) << result.Message();
-        EXPECT_EQ(result.ResultData(), R"({"echo":{"value":42}})");
+        ASSERT_TRUE(result.IsSucceeded()) << result.message;
+        EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.InlineData(), R"({"echo":{"value":42}})");
     }
 }
 
@@ -220,9 +222,9 @@ TEST_F(ModelPackageTest, PreservesAlgorithmReturnCodeAndDiagnostic)
     ASSERT_NE(library, nullptr);
     const auto result = library->Invoke("{}", 1024);
     EXPECT_FALSE(result.IsSucceeded());
-    EXPECT_EQ(result.ExternalCode(), 17);
-    EXPECT_TRUE(result.ResultData().empty());
-    EXPECT_EQ(result.Diagnostics(), R"({"diagnostic":"test"})");
+    EXPECT_EQ(std::get<ExecutionFailure>(result.value).externalCode, 17);
+    EXPECT_FALSE(result.IsSucceeded());
+    EXPECT_EQ(std::get<ExecutionFailure>(result.value).diagnostics, R"({"diagnostic":"test"})");
 }
 
 TEST_F(ModelPackageTest, RejectsEmptySuccessfulOutput)
@@ -231,7 +233,7 @@ TEST_F(ModelPackageTest, RejectsEmptySuccessfulOutput)
     ASSERT_NE(library, nullptr);
     const auto result = library->Invoke("{}", 1024);
     EXPECT_EQ(result.Code(), ExecutionCode::kExecutionFailed);
-    EXPECT_NE(result.Message().find("空结果"), std::string::npos);
+    EXPECT_NE(result.message.find("空结果"), std::string::npos);
 }
 
 TEST_F(ModelPackageTest, CstrOutputBoundaryAndExceededSize)
@@ -250,7 +252,7 @@ TEST_F(ModelPackageTest, IsolatesExceptionAfterCstrOutputAllocation)
     for (int call = 0; call < 3; ++call) {
         const auto result = library->Invoke("{}", 1024);
         EXPECT_EQ(result.Code(), ExecutionCode::kExecutionFailed);
-        EXPECT_EQ(result.Message(), "模型执行异常");
+        EXPECT_EQ(result.message, "模型执行异常");
     }
 }
 

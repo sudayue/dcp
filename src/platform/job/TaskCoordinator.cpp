@@ -844,7 +844,7 @@ void TaskCoordinator::InvokeChild(ExecutionInvocation invocation, TaskTimePoint 
                         {operation.name, operation.kind}, deadline, TaskTimePoint::clock::now()
                     );
                     if (auto* failure = std::get_if<platform::TaskAdmissionFailure>(&admitted)) {
-                        throw std::invalid_argument(AdmissionFailure(*failure).Message());
+                        throw std::invalid_argument(AdmissionFailure(*failure).message);
                     }
                 } catch (...) {
                     m_impl->taskRoots.erase(childId);

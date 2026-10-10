@@ -42,6 +42,8 @@
 #include "transport/ExecutionV5Codec.h"
 
 namespace dcp::plugin {
+using dcp::execution_contract::ExecutionFailure;
+using dcp::execution_contract::ExecutionSuccess;
 namespace {
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionInvocation;
@@ -521,9 +523,9 @@ TEST_F(ModelProcessTest, StringRefExecutesThroughFormalBinaryWithExactReleaseRec
     EXPECT_EQ(m_descriptor.source, PluginSource::kExternal);
     EXPECT_EQ(m_descriptor.adapter, "model");
     const auto result = Execute(Invocation(R"({"value":7})"), m_instanceId);
-    ASSERT_TRUE(result.IsSucceeded()) << result.Message();
-    EXPECT_EQ(result.ResultData(), R"({"echo":{"value":7}})");
-    const auto& receipt = result.Receipt();
+    ASSERT_TRUE(result.IsSucceeded()) << result.message;
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.InlineData(), R"({"echo":{"value":7}})");
+    const auto& receipt = std::get<ExecutionSuccess>(result.value).receipt;
     ASSERT_TRUE(receipt);
     if (receipt) {
         EXPECT_EQ(receipt->pluginInstanceId, m_instanceId);
@@ -537,7 +539,9 @@ TEST_F(ModelProcessTest, CstrExecutesThroughFormalBinary)
     ASSERT_NO_FATAL_FAILURE(Start({"--max_queued=0"}));
     EXPECT_EQ(m_descriptor.limits.maxQueued, 64U);
     EXPECT_EQ(m_maxLiveSessions, 1U);
-    EXPECT_EQ(Execute(Invocation("{}"), m_instanceId).ResultData(), R"({"echo":{}})");
+    EXPECT_EQ(
+        std::get<ExecutionSuccess>(Execute(Invocation("{}"), m_instanceId).value).result.InlineData(), R"({"echo":{}})"
+    );
 }
 
 TEST_F(ModelProcessTest, ExternalErrorRetainsCodeAndDiagnosticsOutsideSuccessfulResult)
@@ -546,9 +550,9 @@ TEST_F(ModelProcessTest, ExternalErrorRetainsCodeAndDiagnosticsOutsideSuccessful
     ASSERT_NO_FATAL_FAILURE(Start());
     const auto outcome = Execute(Invocation("{}"), m_instanceId);
     EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
-    EXPECT_EQ(outcome.ExternalCode(), 17);
-    EXPECT_EQ(outcome.Diagnostics(), R"({"diagnostic":"test"})");
-    EXPECT_TRUE(outcome.ResultData().empty());
+    EXPECT_EQ(std::get<ExecutionFailure>(outcome.value).externalCode, 17);
+    EXPECT_EQ(std::get<ExecutionFailure>(outcome.value).diagnostics, R"({"diagnostic":"test"})");
+    EXPECT_FALSE(outcome.IsSucceeded());
 }
 
 TEST_F(ModelProcessTest, SuccessfulRestartChangesInstanceAndRejectsOldInstance)
@@ -587,7 +591,7 @@ TEST_F(ModelProcessTest, ExcessiveResultIsRejectedByRealAdapter)
     ASSERT_NO_FATAL_FAILURE(Start());
     const auto outcome = Execute(Invocation("{}"), m_instanceId);
     EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
-    EXPECT_TRUE(outcome.ResultData().empty());
+    EXPECT_FALSE(outcome.IsSucceeded());
 }
 
 TEST_F(ModelProcessTest, FormalStringRefModelRegistersAndExecutesThroughRealWorker)
@@ -598,9 +602,9 @@ TEST_F(ModelProcessTest, FormalStringRefModelRegistersAndExecutesThroughRealWork
     ASSERT_NO_FATAL_FAILURE(Start({"--platform_endpoint=" + worker.Endpoint(), "--heartbeat_interval_ms=20"}));
     ASSERT_TRUE(worker.WaitForPlugin());
     const auto outcome = worker.Execute(Invocation(R"({"value":9})"));
-    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.Message();
-    EXPECT_EQ(outcome.ResultData(), R"({"echo":{"value":9}})");
-    const auto& receipt = outcome.Receipt();
+    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
+    EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).result.InlineData(), R"({"echo":{"value":9}})");
+    const auto& receipt = std::get<ExecutionSuccess>(outcome.value).receipt;
     ASSERT_TRUE(receipt);
     if (receipt) {
         EXPECT_EQ(receipt->pluginInstanceId, m_instanceId);
@@ -620,9 +624,9 @@ TEST_F(ModelProcessTest, FormalCstrModelRetainsExternalDiagnosticAcrossWorkerHop
     ASSERT_TRUE(worker.WaitForPlugin());
     const auto outcome = worker.Execute(Invocation("{}"));
     EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
-    EXPECT_EQ(outcome.ExternalCode(), 17);
-    EXPECT_EQ(outcome.Diagnostics(), R"({"diagnostic":"test"})");
-    EXPECT_TRUE(outcome.ResultData().empty());
+    EXPECT_EQ(std::get<ExecutionFailure>(outcome.value).externalCode, 17);
+    EXPECT_EQ(std::get<ExecutionFailure>(outcome.value).diagnostics, R"({"diagnostic":"test"})");
+    EXPECT_FALSE(outcome.IsSucceeded());
     m_process.SignalStop();
     EXPECT_EQ(m_process.Wait(std::chrono::seconds(3)), 0);
 }
@@ -643,9 +647,9 @@ TEST_F(ModelProcessTest, ExactReleaseAndActualPluginReceiptSurviveMasterAndForma
     ASSERT_TRUE(master.WaitForPlugin());
     master.CloseProjection();
     const auto outcome = master.Execute(Invocation(R"({"value":23})"));
-    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.Message();
-    EXPECT_EQ(outcome.ResultData(), R"({"echo":{"value":23}})");
-    const auto& receipt = outcome.Receipt();
+    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
+    EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).result.InlineData(), R"({"echo":{"value":23}})");
+    const auto& receipt = std::get<ExecutionSuccess>(outcome.value).receipt;
     ASSERT_TRUE(receipt);
     if (receipt) {
         EXPECT_EQ(receipt->target.packageDigest, m_descriptor.packageDigest);
@@ -674,9 +678,9 @@ TEST_F(ModelProcessTest, ExternalErrorAndDiagnosticSurviveBothRpcHops)
     ASSERT_TRUE(master.WaitForPlugin());
     const auto outcome = master.Execute(Invocation("{}"));
     EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
-    EXPECT_EQ(outcome.ExternalCode(), 17);
-    EXPECT_EQ(outcome.Diagnostics(), R"({"diagnostic":"test"})");
-    EXPECT_TRUE(outcome.ResultData().empty());
+    EXPECT_EQ(std::get<ExecutionFailure>(outcome.value).externalCode, 17);
+    EXPECT_EQ(std::get<ExecutionFailure>(outcome.value).diagnostics, R"({"diagnostic":"test"})");
+    EXPECT_FALSE(outcome.IsSucceeded());
     m_process.Stop();
     worker.Stop();
 }

@@ -70,7 +70,11 @@ Compute 的 RuntimeDrain 租约覆盖预算、输入、完成捕获及退出报�
 calculate通过惰性Call编排内部solve_section。HTTP进度、完整Probe及schema6实例/操作投影已接通，新组件包继续实施。
 完整阶段与实际验证见 [实施记录](remediation/platform-4.0-functional.md)。
 
-临时数据由 data 的独立存储与通信目标提供；DataReference 属于 contracts 的纯值合同。载荷以inline/DataRef互斥，
+临时数据由 data 的独立存储与通信目标提供；DataReference 属于 contracts 的纯值合同。
+ExecutionPayload 的私有 variant 以 InlinePayload/DataRef 互斥，每个分支维护唯一 schema；
+RPC v5 的外层及引用字段继续在解码边界核对，候选 inline 结果仍允许提交前补齐 schema。
+ExecutionOutcome 用公开成功/失败值分支表达结果，字段按分支直接读取；ExecutionFact 独立报告未启动或可能继续，
+不替代真实退出。RPC v5 保持原成功/错误格式及执行事实布尔字段，非法组合继续由解码边界拒绝。
 超过64KiB即发布为引用；引用包含节点/生产者UUID、对象UUID、schema、真实长度及SHA-256，
 不携带端点或路径。端点只由当前已验证实例登记解析。节点/control只转发中间引用，
 消费插件按1MiB分块从生产者直取；业务执行器接收完整校验后的拥有字节。
@@ -80,6 +84,9 @@ calculate通过惰性Call编排内部solve_section。HTTP进度、完整Probe及
 这保证等待父activity期间结果已由本实例拥有；解码与消费仍在父activity串行执行。
 零字节出站调用也持有父退出租约，晚回调仅操作拥有型运行状态。
 临时数据来源与获取租约分别拥有；准确任务绑定/根取消撤销未借用对象，在途Read保持物理资源到退出。
+ProducerDataStore 在同一锁内提交完整描述和 Ready，直接复核目标期限，底层获取后再次检查发布和请求期限。
+发布期限与读取租约期限独立。两组有序到期索引回收到期前缀，任务归属索引覆盖发布权及仍登记的租约；
+根取消保留一次扫描。登记和索引同步建立/撤销、分配失败回滚，移除后的资源在锁外释放。
 控制最终结果先预留，流式写入并核对完整长度/摘要，再原子发布；发布完成后才提交Succeeded。
 临时存储与最终存储各有独立1GiB预算，传输4，下载16；既有最终下载不会被TTL截断。
 

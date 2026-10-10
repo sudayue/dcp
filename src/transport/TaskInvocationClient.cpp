@@ -19,6 +19,7 @@
 #include "task_v5.pb.h"
 
 namespace dcp {
+using dcp::execution_contract::ExecutionSuccess;
 namespace {
 using execution_contract::ChildDone;
 using execution_contract::ChildOutcome;
@@ -147,11 +148,13 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
                     std::move(*response.mutable_execution()), request.request_id(), selection, output, maxResultBytes
                 );
                 const auto instanceId = response.selected_plugin_instance_id();
-                const auto& receipt = outcome.Receipt();
-                if (outcome.IsSucceeded() && (!receipt || receipt->pluginInstanceId != instanceId)) {
-                    outcome = ExecutionOutcome::Failed(
-                        ExecutionCode::kInstanceMismatch, "子调用实际回执与固定实例不符", {}, std::nullopt, true
-                    );
+                if (const auto* success = std::get_if<ExecutionSuccess>(&outcome.value)) {
+                    const auto& receipt = success->receipt;
+                    if (!receipt || receipt->pluginInstanceId != instanceId) {
+                        outcome = ExecutionOutcome::Failed(
+                            ExecutionCode::kInstanceMismatch, "子调用实际回执与固定实例不符", {}, std::nullopt, true
+                        );
+                    }
                 }
                 Deliver(std::move(done), {std::move(outcome), std::move(descriptor), instanceId});
             } catch (...) {
@@ -425,9 +428,9 @@ std::optional<ExecutionOutcome> TaskInvocationClient::AuthorizeExecution(
     metadata.request = {
         invocation.request.requestId,
         invocation.request.operation,
-        {invocation.request.input.schemaId,
-         invocation.request.input.schemaVersion,
-         invocation.request.input.encoding,
+        {invocation.request.input.SchemaId(),
+         invocation.request.input.SchemaVersion(),
+         invocation.request.input.Encoding(),
          {}},
         taskId
     };

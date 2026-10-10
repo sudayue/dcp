@@ -24,6 +24,7 @@
 #include "transport/ExecutionV5Codec.h"
 
 namespace dcp::plugin {
+using dcp::execution_contract::ExecutionSuccess;
 namespace {
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
@@ -175,8 +176,8 @@ TEST(PluginHostLifecycleTest, BothSourcesUseSameRuntimeRpcAndCreateNewInstanceOn
         EXPECT_EQ(first->descriptor.source, source);
         EXPECT_EQ(first->instanceName, options.instanceName);
         const auto result = Invoke(options, *first);
-        EXPECT_TRUE(result.IsSucceeded()) << result.Message();
-        EXPECT_EQ(result.ResultData(), "opaque");
+        EXPECT_TRUE(result.IsSucceeded()) << result.message;
+        EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.InlineData(), "opaque");
         EXPECT_TRUE(app.Start(error));
         EXPECT_EQ(loads.load(), 1);
         EXPECT_TRUE(app.Stop());

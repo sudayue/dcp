@@ -233,7 +233,8 @@ std::optional<ExecutionInvocation> ParseSubmission(
     invocation.target = {pluginId, fields.at("dcp-plugin-version"), fields.at("dcp-package-digest")};
     invocation.request.requestId = fields.at("dcp-request-id");
     invocation.request.operation = fields.at("dcp-operation");
-    invocation.request.input.schemaId = fields.at("dcp-input-schema");
+    PayloadSchema inputSchema;
+    inputSchema.id = fields.at("dcp-input-schema");
     const auto& requestId = invocation.request.requestId;
     const bool validRequestId = !requestId.empty() && requestId.size() <= 128 &&
                                 std::all_of(requestId.begin(), requestId.end(), [](unsigned char character) {
@@ -241,7 +242,7 @@ std::optional<ExecutionInvocation> ParseSubmission(
                                 });
     if (!IsValidPluginId(pluginId) || !IsValidPluginVersion(invocation.target.version) ||
         !IsValidPackageDigest(invocation.target.packageDigest) || !IsValidPluginId(invocation.request.operation) ||
-        !IsValidPluginId(invocation.request.input.schemaId) || !validRequestId) {
+        !IsValidPluginId(inputSchema.id) || !validRequestId) {
         error = "提交的插件标识、精确发布或业务关联字段无效";
         return std::nullopt;
     }
@@ -255,18 +256,18 @@ std::optional<ExecutionInvocation> ParseSubmission(
         error = "提交的 schema 版本、期限或结果字节预算无效";
         return std::nullopt;
     }
-    invocation.request.input.schemaVersion = static_cast<std::uint32_t>(schemaVersion);
+    inputSchema.version = static_cast<std::uint32_t>(schemaVersion);
     invocation.maxResultBytes = static_cast<std::size_t>(resultBytes);
     const auto contentType = LowerAscii(fields.at("content-type"));
     if (contentType == "application/x-protobuf") {
-        invocation.request.input.encoding = PayloadEncoding::kProtobuf;
+        inputSchema.encoding = PayloadEncoding::kProtobuf;
     } else if (contentType == "application/json" || contentType == "application/json; charset=utf-8") {
-        invocation.request.input.encoding = PayloadEncoding::kJson;
+        inputSchema.encoding = PayloadEncoding::kJson;
     } else {
         error = "提交 Content-Type 不支持";
         return std::nullopt;
     }
-    invocation.request.input.InlineData() = request.body;
+    invocation.request.input = execution_contract::ExecutionPayload(std::move(inputSchema), std::string(request.body));
     return invocation;
 }
 void WriteResponse(GatewayHttpResponse output, httplib::Response& response)

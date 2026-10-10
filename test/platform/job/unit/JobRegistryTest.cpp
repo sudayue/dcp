@@ -23,6 +23,7 @@
 #include "support/JobTestSupport.h"
 
 namespace {
+using dcp::execution_contract::ExecutionSuccess;
 enum class SlowOperation
 {
     kNone,
@@ -166,8 +167,8 @@ data::DataReference ResultReference(const std::string& bytes)
 execution_contract::ExecutionOutcome ReferencedResult(const data::DataReference& reference)
 {
     return execution_contract::ExecutionOutcome::Succeeded(
-        {reference.schemaId, reference.schemaVersion, reference.encoding, reference}, {},
-        test::MakeJobResult("").Receipt()
+        execution_contract::ExecutionPayload(reference), {},
+        std::get<ExecutionSuccess>(test::MakeJobResult("").value).receipt
     );
 }
 

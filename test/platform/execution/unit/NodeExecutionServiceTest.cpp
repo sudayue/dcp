@@ -28,6 +28,7 @@
 #include "transport/ExecutionV5Codec.h"
 
 namespace dcp {
+using dcp::execution_contract::ExecutionSuccess;
 namespace {
 
 class FakePluginRuntime final : public dcp::plugin::v5::PluginRuntimeService
@@ -171,7 +172,7 @@ TEST_F(NodeExecutionServiceTest, CalculatesThroughSelectedPlugin)
 {
     const auto result = test::Execute(*m_taskService, Command("model/acoustic/12", R"({"input":1})"), Deadline());
     EXPECT_EQ(execution_contract::ExecutionCode::kSucceeded, result.Code());
-    EXPECT_EQ(R"({"input":1})", result.ResultData());
+    EXPECT_EQ(R"({"input":1})", std::get<ExecutionSuccess>(result.value).result.InlineData());
 }
 
 TEST_F(NodeExecutionServiceTest, ForwardsOpaqueInputAndRejectsMissingImplementation)
@@ -203,7 +204,7 @@ TEST_F(NodeExecutionServiceTest, CapacityGateRejectsConcurrentCalculate)
 
     const auto second = test::Execute(*m_taskService, Command("model/acoustic/12", "{}"), Deadline());
     EXPECT_EQ(execution_contract::ExecutionCode::kUnavailable, second.Code());
-    EXPECT_EQ("Worker 未就绪或并发容量已满", second.Message());
+    EXPECT_EQ("Worker 未就绪或并发容量已满", second.message);
     EXPECT_TRUE(second.WasNotStarted());
     m_runtime.Release();
     caller.join();
@@ -224,7 +225,7 @@ TEST_F(NodeExecutionServiceTest, AcquiresPermitBeforeDispatchAndInputBufferForwa
     const auto rejected =
         test::Execute(*m_taskService, Command("model/acoustic/12", oversizedInvalidPayload), Deadline());
     EXPECT_EQ(execution_contract::ExecutionCode::kUnavailable, rejected.Code());
-    EXPECT_EQ("Worker 未就绪或并发容量已满", rejected.Message());
+    EXPECT_EQ("Worker 未就绪或并发容量已满", rejected.message);
 
     m_runtime.Release();
     caller.join();

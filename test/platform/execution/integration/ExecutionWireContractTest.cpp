@@ -12,6 +12,8 @@
 #include "transport/ExecutionV5Codec.h"
 
 namespace dcp::protocol::v5 {
+using dcp::execution_contract::ExecutionFailure;
+using dcp::execution_contract::ExecutionSuccess;
 namespace {
 
 constexpr char kInstanceId[] = "00000000-0000-4000-8000-000000000001";
@@ -130,11 +132,11 @@ TEST(ExecutionWireContractTest, SuccessPreservesTypedBytesAndActualInstanceRecei
     EXPECT_EQ(response.outcome_case(), execution::v5::ExecuteResponse::kResult);
     EXPECT_FALSE(response.has_error());
     const auto outcome = ReadOutcome(std::move(response), invocation.request.requestId, selection, output, 1024);
-    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.Message();
-    EXPECT_EQ(outcome.ResultData(), invocation.request.input.InlineData());
-    EXPECT_EQ(outcome.Result().schemaId, output.id);
-    EXPECT_EQ(outcome.Result().encoding, PayloadEncoding::kProtobuf);
-    const auto receipt = outcome.Receipt();
+    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
+    EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).result.InlineData(), invocation.request.input.InlineData());
+    EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).result.SchemaId(), output.id);
+    EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).result.Encoding(), PayloadEncoding::kProtobuf);
+    const auto receipt = std::get<ExecutionSuccess>(outcome.value).receipt;
     if (!receipt) {
         ADD_FAILURE() << "成功 RPC 丢失实际实例回执";
         return;
@@ -158,10 +160,10 @@ TEST(ExecutionWireContractTest, ErrorHasNoResultAndPreservesExternalCodeUncertai
     EXPECT_FALSE(response.has_result());
     const auto outcome = ReadOutcome(std::move(response), invocation.request.requestId, selection, output, 1024);
     EXPECT_EQ(outcome.Code(), ExecutionCode::kTimeout);
-    EXPECT_EQ(outcome.ExternalCode(), 17);
-    EXPECT_EQ(outcome.Diagnostics(), diagnostics);
+    EXPECT_EQ(std::get<ExecutionFailure>(outcome.value).externalCode, 17);
+    EXPECT_EQ(std::get<ExecutionFailure>(outcome.value).diagnostics, diagnostics);
     EXPECT_TRUE(outcome.ExecutionMayContinue());
-    EXPECT_TRUE(outcome.ResultData().empty());
+    EXPECT_FALSE(outcome.IsSucceeded());
 }
 
 TEST(ExecutionWireContractTest, ChangedReleaseWrongCorrelationMissingOutcomeAndOversizedSuccessAreFailures)
@@ -228,7 +230,7 @@ TEST(ExecutionWireContractTest, MissingReceiptIsEncodingFailureWithoutChangingBu
         std::invalid_argument
     );
     EXPECT_EQ(outcome.Code(), ExecutionCode::kSucceeded);
-    EXPECT_EQ(outcome.ResultData(), "result");
+    EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).result.InlineData(), "result");
     EXPECT_FALSE(response.has_error());
     EXPECT_FALSE(response.has_result());
 }

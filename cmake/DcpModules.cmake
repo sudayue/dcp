@@ -171,6 +171,7 @@ dcp_register_module(dcp_execution_contract contracts values
         src/contracts/ExecutionPayload.h
         src/contracts/ExecutionState.h
         src/contracts/PayloadEncoding.h
+        src/contracts/PayloadSchema.h
         src/contracts/PluginDescriptor.h
 )
 dcp_register_module(dcp_identity infra.identity utility

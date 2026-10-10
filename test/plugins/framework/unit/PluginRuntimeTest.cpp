@@ -13,6 +13,7 @@
 #include "support/ExecutionFixture.h"
 
 namespace dcp::plugin {
+using dcp::execution_contract::ExecutionSuccess;
 namespace {
 using namespace std::chrono_literals;
 using execution_contract::ExecutionCode;
@@ -144,14 +145,16 @@ TEST_P(PluginRuntimeTest, InlineBoundaryKeepsPreparedResultWithoutPublishingData
     auto invocation = Invocation();
     const auto target = invocation.target;
     const auto result = Execute(std::move(invocation));
-    ASSERT_TRUE(result.IsSucceeded()) << result.Message();
-    EXPECT_TRUE(result.Result().IsInline());
-    EXPECT_EQ(result.ResultData(), bytes);
-    EXPECT_EQ(result.Message(), "内联结果消息");
-    EXPECT_EQ(result.Result().schemaId, "echo.output");
-    EXPECT_EQ(result.Result().schemaVersion, 1U);
-    EXPECT_EQ(result.Result().encoding, execution_contract::PayloadEncoding::kProtobuf);
-    if (const auto& receipt = result.Receipt()) {
+    ASSERT_TRUE(result.IsSucceeded()) << result.message;
+    EXPECT_TRUE(std::get<ExecutionSuccess>(result.value).result.IsInline());
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.InlineData(), bytes);
+    EXPECT_EQ(result.message, "内联结果消息");
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.SchemaId(), "echo.output");
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.SchemaVersion(), 1U);
+    EXPECT_EQ(
+        std::get<ExecutionSuccess>(result.value).result.Encoding(), execution_contract::PayloadEncoding::kProtobuf
+    );
+    if (const auto& receipt = std::get<ExecutionSuccess>(result.value).receipt) {
         EXPECT_EQ(receipt->target, target);
         EXPECT_EQ(receipt->operation, "echo.copy");
         EXPECT_EQ(receipt->pluginInstanceId, m_options.instanceId);
@@ -213,10 +216,7 @@ TEST_P(PluginRuntimeTest, ExecutorCannotBypassOwnedOutputPublicationWithDataRefe
         100,
         std::string(64, 'a')
     };
-    Build([reference] {
-        return ExecutionOutcome::Succeeded({"echo.output", 1, execution_contract::PayloadEncoding::kProtobuf, reference}
-        );
-    });
+    Build([reference] { return ExecutionOutcome::Succeeded(execution_contract::ExecutionPayload(reference)); });
     auto invocation = Invocation();
     const auto taskId = m_taskId;
     const auto result = Execute(std::move(invocation));
@@ -265,16 +265,10 @@ TEST_P(PluginRuntimeTest, DataReadFailureNeverEntersBusinessAndReleasesOwnedInpu
         return ExecutionOutcome::Succeeded("{}");
     });
     auto invocation = Invocation();
-    invocation.request.input.body = data::DataReference{
-        "11111111-1111-4111-8111-111111111111",
-        GenerateUuidV4(),
-        GenerateUuidV4(),
-        "echo.input",
-        1,
-        execution_contract::PayloadEncoding::kProtobuf,
-        100,
-        std::string(64, 'a')
-    };
+    invocation.request.input = execution_contract::ExecutionPayload(data::DataReference{
+        "11111111-1111-4111-8111-111111111111", GenerateUuidV4(), GenerateUuidV4(), "echo.input", 1,
+        execution_contract::PayloadEncoding::kProtobuf, 100, std::string(64, 'a')
+    });
     const auto taskId = m_taskId;
     const auto result = Execute(std::move(invocation));
     EXPECT_EQ(result.Code(), ExecutionCode::kExecutionFailed);

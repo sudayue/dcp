@@ -1,11 +1,17 @@
 # 通用临时数据与有界存储
 
 contracts 的 DataReference 只表达节点/生产者 UUID、对象 UUID、schema、真实长度与 SHA-256，
-不拥有锁、线程、文件或协议类型。ExecutionPayload 用 variant 保证 inline/DataRef 互斥。
+不拥有锁、线程、文件或协议类型。ExecutionPayload 用私有 variant 保证 inline/DataRef 互斥，
+schema 只由当前分支维护；发布仅接受非空 inline，误传引用返回明确失败。
 
 BlobStore 提供目录独占、容量/水位预留、同步流式写入、校验、原子发布和读取租约。
 JobResultStore 是平台最终结果语义的别名，JobRegistry 单独管理 TTL 与最终状态。
-ProducerDataStore 提供临时发布权、Ready 描述、获取租约和准确任务绑定/根来源撤销；20ms 清理到期持有。
+ProducerDataStore 提供临时发布权、Ready 描述、获取租约和准确任务绑定/根来源撤销。
+写入后的完整引用与 Ready 在 Store 锁内一次提交，Ready 后描述不再修改。
+访问在取得锁后直接核对目标期限，获取底层文件租约后复核发布期限与请求期限；读取租约可晚于发布期限。
+对象/租约分别使用有序期限索引，每 20ms 只回收到期前缀；容量准入前也清理到期登记。
+taskId 索引独立定位发布权和租约，发布权退出不删掉仍存在的租约项；根取消保留单次扫描。
+登记及索引在同一锁内建立/移除，分配异常回滚；索引只保存 ID，资源在锁外析构。
 撤销授权由业务服务确认，存储不决定任务终态或执行退出。
 已经借出的文件与在途 Read 保持真实容量到最后使用者退出。来源执行租约最后析构。
 

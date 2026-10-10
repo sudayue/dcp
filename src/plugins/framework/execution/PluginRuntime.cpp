@@ -11,6 +11,7 @@
 #include "infra/log/Log.h"
 
 namespace dcp::plugin {
+using dcp::execution_contract::ExecutionSuccess;
 namespace {
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
@@ -52,25 +53,22 @@ struct PluginRuntime::Request
             completed = true;
         }
         try {
-            if (outcome.IsSucceeded()) {
-                const auto& payload = outcome.Result();
-                if (!payload.IsInline()) {
-                    outcome = ExecutionOutcome::Failed(
-                        ExecutionCode::kInternal, "执行器必须交付拥有的业务字节，数据引用由运行时发布"
-                    );
-                } else {
-                    outcome = execution_contract::PrepareExecutionResult(
-                        std::move(outcome), selected, outputSchema, instanceId
-                    );
-                }
+            const auto* success = std::get_if<ExecutionSuccess>(&outcome.value);
+            if (success && !success->result.IsInline()) {
+                outcome = ExecutionOutcome::Failed(
+                    ExecutionCode::kInternal, "执行器必须交付拥有的业务字节，数据引用由运行时发布"
+                );
+            } else {
+                outcome =
+                    execution_contract::PrepareExecutionResult(std::move(outcome), selected, outputSchema, instanceId);
             }
             if (outcome.IsSucceeded()) {
-                const auto resultBytes = outcome.Result().ByteSize();
+                const auto resultBytes = std::get<ExecutionSuccess>(outcome.value).result.ByteSize();
                 if (resultBytes > maxResultBytes) {
                     outcome = ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "执行结果超过大小限制");
                 } else if (dataStore && taskId && resultBytes > data::kInlineBytes) {
-                    const auto message = outcome.Message();
-                    const auto receipt = outcome.Receipt();
+                    const auto message = outcome.message;
+                    const auto receipt = std::get<ExecutionSuccess>(outcome.value).receipt;
                     auto payload = std::move(outcome).TakeResult();
                     if (auto failure = dataStore->Externalize(
                             payload, nodeInstanceId, deadline, executionLease, data::DataOrigin{rootTaskId, *taskId}
@@ -264,7 +262,7 @@ void PluginRuntime::Execute(
             }
             const auto authorizationStarted = Clock::now();
             if (auto failure = m_options.authorize(invocation)) {
-                request->Reject(failure->Code(), failure->Message());
+                request->Reject(failure->Code(), failure->message);
                 return;
             }
             // 确认端口可缩短父绑定预算；不能恢复为调用者最初提交的较长期限。
@@ -308,7 +306,7 @@ void PluginRuntime::Execute(
                 request->Reject(ExecutionCode::kExecutionFailed, "输入数据校验失败：" + failure->message);
                 return;
             }
-            invocation.request.input.body = std::get<std::string>(std::move(bytes));
+            invocation.request.input.Materialize(std::get<std::string>(std::move(bytes)));
         }
         if (Clock::now() >= deadline || budget.stopRequested()) {
             const auto code = Clock::now() >= deadline ? ExecutionCode::kTimeout : ExecutionCode::kCancelled;

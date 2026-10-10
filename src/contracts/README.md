@@ -1,7 +1,15 @@
 # contracts — 公共业务值合同
 
 维护 Platform 与插件共同遵循的精确实现、operation/schema、执行载荷、任务绑定、结果、退出事实和数据引用。
-ExecutionPayload、DataReference、PayloadEncoding 和 PluginDescriptor 保持在同一纯值目标，避免循环依赖。
+ExecutionPayload、DataReference、PayloadSchema、PayloadEncoding 和 PluginDescriptor 保持在同一纯值目标，避免循环依赖。
+PayloadSchema 使用独立窄头文件。ExecutionPayload 私有 variant 区分 InlinePayload 与 DataReference，
+每个分支只维护一份 schema；引用转拥有字节及 inline 发布使用明确的转换方法，保持 schema 和真实长度。
+候选 inline 结果仍可暂缺 schema，由 PrepareExecutionResult 在提交前补齐；字段有效性由信任边界校验。
+RPC v5 保留现有外层/引用 schema 字段，解码继续核对二者一致，编码从同一 C++ 分支生成它们。
+ExecutionOutcome 是公开值结构，以 ExecutionSuccess/ExecutionFailure 互斥分支表达结果；共同 message
+及分支字段直接读取，不再通过逐字段访问器转发。成功分支拥有载荷与回执，失败分支拥有诊断和外部错误码。
+ExecutionFact 表达未说明、未启动或可能继续，不能组合成互相冲突的两个 bool，也不代表真实排空。
+构造入口拒绝失败分支的成功码；计算消费者及提交边界复核公开输入。状态码从分支推导，移动结果只转移所有权。
 Job 记录、节点目录、容量预留和投影快照继续归所属业务，不扩充为所有值类型的集合。
 
 ExecutionTarget、PluginSelection、DataReference 与 PluginInstanceAdvertisement 使用完整值的

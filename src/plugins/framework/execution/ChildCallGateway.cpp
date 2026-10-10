@@ -7,6 +7,7 @@
 #include <utility>
 
 namespace dcp::plugin {
+using dcp::execution_contract::ExecutionSuccess;
 namespace {
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
@@ -101,7 +102,7 @@ ExecutionOutcome ChildCallGateway::MaterializeResult(
     ExecutionOutcome outcome, const std::string& parent, data::DataTimePoint deadline
 ) const
 {
-    if (!outcome.IsSucceeded() || outcome.Result().IsInline()) {
+    if (!outcome.IsSucceeded() || std::get<ExecutionSuccess>(outcome.value).result.IsInline()) {
         return outcome;
     }
     if (!m_readData) {
@@ -115,7 +116,10 @@ ExecutionOutcome ChildCallGateway::MaterializeResult(
         const auto current = executions->Find(parent);
         return !current || current->stopReason.has_value() || current->terminalCode.has_value();
     };
-    auto acquired = m_readData(*outcome.Result().Reference(), parentLease->NodeInstanceId(), deadline, std::move(stop));
+    auto acquired = m_readData(
+        *std::get<ExecutionSuccess>(outcome.value).result.Reference(), parentLease->NodeInstanceId(), deadline,
+        std::move(stop)
+    );
     if (auto* failure = std::get_if<data::DataFailure>(&acquired)) {
         return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "子结果获取失败：" + failure->message);
     }
@@ -123,10 +127,10 @@ ExecutionOutcome ChildCallGateway::MaterializeResult(
     if (auto* failure = std::get_if<data::DataFailure>(&bytes)) {
         return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "子结果校验失败：" + failure->message);
     }
-    const auto message = outcome.Message();
-    const auto receipt = outcome.Receipt();
+    const auto message = outcome.message;
+    const auto receipt = std::get<ExecutionSuccess>(outcome.value).receipt;
     auto payload = std::move(outcome).TakeResult();
-    payload.body = std::get<std::string>(std::move(bytes));
+    payload.Materialize(std::get<std::string>(std::move(bytes)));
     return ExecutionOutcome::Succeeded(std::move(payload), message, receipt);
 }
 }  // namespace dcp::plugin

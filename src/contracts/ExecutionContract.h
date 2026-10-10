@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <variant>
 
 #include "ExecutionPayload.h"
 #include "PluginDescriptor.h"
@@ -88,85 +89,62 @@ enum class ExecutionCode
     kNotDispatched,
 };
 
-/** @brief 保证成功载荷与失败状态互斥的执行结果 */
-class ExecutionOutcome final
+/** @brief 失败响应携带的执行事实；不代表执行排空状态。 */
+enum class ExecutionFact
 {
-public:
-    /** @brief 构造成功结果 */
-    static ExecutionOutcome Succeeded(std::string resultData, std::string message = {});
+    kUnspecified,
+    kNotStarted,
+    kMayContinue,
+};
+/** @brief 成功结果只拥有业务载荷及可正常缺失的实际回执。 */
+struct ExecutionSuccess
+{
+    ExecutionPayload result;
+    std::optional<ExecutionReceipt> receipt = std::nullopt;
+};
+/** @brief 失败结果不拥有成功载荷；code 必须为失败码，输入由构造入口或信任边界校验。 */
+struct ExecutionFailure
+{
+    ExecutionCode code = ExecutionCode::kInternal;
+    std::string diagnostics;
+    std::optional<int> externalCode = std::nullopt;
+    ExecutionFact fact = ExecutionFact::kUnspecified;
+};
+/** @brief 成功/失败由互斥值分支表达；共同说明及对应分支字段直接读取。 */
+struct ExecutionOutcome
+{
+    std::variant<ExecutionSuccess, ExecutionFailure> value;
+    std::string message;
 
-    /** @brief 构造带业务 schema 的成功结果，跨 RPC 时同时保留实际实例回执。 */
+    /** @brief 建立拥有 inline 字节的候选成功值，schema 和回执由提交边界补齐。 */
+    static ExecutionOutcome Succeeded(std::string resultData, std::string message = {});
+    /** @brief 建立带载荷的成功分支；回执在执行器候选阶段允许正常缺失。 */
     static ExecutionOutcome Succeeded(
         ExecutionPayload result, std::string message = {}, std::optional<ExecutionReceipt> receipt = std::nullopt
     );
-
-    /**
-     * @brief 构造失败结果
-     * @throws std::invalid_argument 当 code 为 kSucceeded 时
-     */
+    /** @brief 建立失败值；code 为 kSucceeded 时抛出 std::invalid_argument。 */
     static ExecutionOutcome Failed(ExecutionCode code, std::string message);
-    /** @brief 可信适配层尚未发送执行时拒绝；保留失败码并附带未启动证明。 */
-    static ExecutionOutcome Rejected(ExecutionCode code, std::string message);
-    /** @brief 可信适配层在尚未发送执行时确认；与逻辑失败码独立，不证明任何已发送执行退出。 */
-    void ConfirmNotStarted();
-    bool WasNotStarted() const noexcept;
-
-    /**
-     * @brief 构造失败结果并携带有限诊断；诊断与成功结果使用独立字段
-     * @throws std::invalid_argument 当 code 为 kSucceeded 时
-     */
+    /** @brief 建立带诊断与外部码的失败值；可能继续只报告事实，不证明真实退出。 */
     static ExecutionOutcome Failed(
         ExecutionCode code, std::string message, std::string diagnostics,
         std::optional<int> externalCode = std::nullopt, bool executionMayContinue = false
     );
-
-    /** @brief 返回执行结果码 */
-    ExecutionCode Code() const noexcept;
-
-    /** @brief 判断执行是否成功 */
-    bool IsSucceeded() const noexcept;
-
-    /** @brief 返回成功结果的业务字节；失败时恒为空。 */
-    const std::string& ResultData() const;
-    /** @brief 返回拥有的成功载荷及 schema；失败时载荷为空。 */
-    const ExecutionPayload& Result() const noexcept;
-    /** @brief 取走成功载荷，不进行字节重编码。 */
-    ExecutionPayload TakeResult() && noexcept;
-    /** @brief 返回实际实现回执；执行器内部尚未进入 RPC 边界时允许正常缺失。 */
-    const std::optional<ExecutionReceipt>& Receipt() const noexcept;
-
-    /** @brief 取走成功业务字节的所有权，移动后本对象结果字节为空。 */
-    std::string TakeResultData() &&;
-
-    /** @brief 返回有限大小的错误诊断；成功时恒为空，不作为成功结果解释。 */
-    const std::string& Diagnostics() const noexcept;
-
-    /** @brief 返回错误响应之后算法仍可能运行的事实。 */
+    /** @brief 可信适配层尚未发送执行时拒绝；保留失败码及未启动证明。 */
+    static ExecutionOutcome Rejected(ExecutionCode code, std::string message);
+    /** @brief 确认尚未启动；成功或可能继续的结果抛出 std::invalid_argument。 */
+    void ConfirmNotStarted();
+    bool WasNotStarted() const noexcept;
     bool ExecutionMayContinue() const noexcept;
-
-    /** @brief 返回外部算法原始错误码；平台自身错误没有此值。 */
-    std::optional<int> ExternalCode() const noexcept;
-
-    /** @brief 返回执行结果说明 */
-    const std::string& Message() const noexcept;
-
-private:
-    ExecutionOutcome(
-        ExecutionCode code, ExecutionPayload result, std::string message,
-        std::optional<int> externalCode = std::nullopt, bool executionMayContinue = false
-    );
-
-    ExecutionCode m_code;
-    ExecutionPayload m_result;
-    std::optional<ExecutionReceipt> m_receipt;
-    std::string m_message;
-    std::optional<int> m_externalCode;
-    std::string m_diagnostics;
-    bool m_executionMayContinue = false;
-    bool m_notStarted = false;
+    /** @brief 从结果分支推导状态码，不另存可分离的成功标志。 */
+    ExecutionCode Code() const noexcept;
+    bool IsSucceeded() const noexcept;
+    /** @brief 移出成功载荷并清空原载荷；失败返回空 inline，不进行字节重编码。 */
+    ExecutionPayload TakeResult() && noexcept;
+    /** @brief 移出成功 inline 字节；引用分支误用抛出 std::bad_variant_access。 */
+    std::string TakeResultData() &&;
 };
 
-/** @brief 校验成功结果与冻结的输出合同及实现回执；失败结果原样有效。
+/** @brief 校验成功结果与冻结的输出合同及实现回执，并拒绝失败分支中的成功码。
  * 缺失 schema 或回执允许作为执行器候选结果，通信适配层须另外要求字段完整。
  * expectedInstanceId 非空时复核实际实例；实例失配保留执行可能继续的事实。
  */

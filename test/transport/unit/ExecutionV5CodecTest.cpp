@@ -155,9 +155,7 @@ TEST(ExecutionV5CodecTest, DataReferenceChargesRealBytesAndIsMutuallyExclusiveWi
         data::kInlineBytes + 7,
         std::string(64, 'a')
     };
-    const execution_contract::ExecutionPayload payload{
-        "test.input", 1, execution_contract::PayloadEncoding::kJson, reference
-    };
+    const execution_contract::ExecutionPayload payload(reference);
     execution::v5::ExecutionPayload wire;
     protocol::v5::WritePayload(payload, &wire);
     EXPECT_TRUE(wire.has_data_ref());

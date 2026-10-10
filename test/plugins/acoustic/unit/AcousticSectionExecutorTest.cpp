@@ -11,6 +11,7 @@
 #include "support/acoustic/MessageTestSupport.h"
 
 namespace {
+using dcp::execution_contract::ExecutionSuccess;
 using namespace dcp;
 using namespace dcp::acoustic;
 using execution_contract::ExecutionCode;
@@ -31,10 +32,12 @@ TEST(AcousticSectionExecutorTest, ComputesExactReferenceAndReturnsBinaryBusiness
          std::get<std::string>(bytes)}
     };
     const auto result = executor.Execute(request, {});
-    ASSERT_EQ(result.Code(), ExecutionCode::kSucceeded) << result.Message();
-    EXPECT_EQ(result.Result().schemaId, kSectionResultSchema);
-    EXPECT_EQ(result.Result().encoding, execution_contract::PayloadEncoding::kProtobuf);
-    const auto decoded = SectionCodec::DecodeResult(result.ResultData());
+    ASSERT_EQ(result.Code(), ExecutionCode::kSucceeded) << result.message;
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.SchemaId(), kSectionResultSchema);
+    EXPECT_EQ(
+        std::get<ExecutionSuccess>(result.value).result.Encoding(), execution_contract::PayloadEncoding::kProtobuf
+    );
+    const auto decoded = SectionCodec::DecodeResult(std::get<ExecutionSuccess>(result.value).result.InlineData());
     ASSERT_TRUE(std::holds_alternative<SectionResultMessage>(decoded));
     const auto& output = std::get<SectionResultMessage>(decoded);
     EXPECT_EQ(output.output.field.tlDb, reference.at("expected").at("tlDb").get<std::vector<double>>());
@@ -45,7 +48,9 @@ TEST(AcousticSectionExecutorTest, ComputesExactReferenceAndReturnsBinaryBusiness
     limited = {};
     limited.stopRequested = [] { return true; };
     EXPECT_EQ(executor.Execute(request, limited).Code(), ExecutionCode::kCancelled);
-    request.input.encoding = execution_contract::PayloadEncoding::kJson;
+    request.input.SetInlineSchema(
+        {request.input.SchemaId(), request.input.SchemaVersion(), execution_contract::PayloadEncoding::kJson}
+    );
     EXPECT_EQ(executor.Execute(request, {}).Code(), ExecutionCode::kInvalidArgument);
 }
 TEST(AcousticSectionExecutorTest, KeepsInvalidInputWorkCapacityAndDeadlineFailureMappings)

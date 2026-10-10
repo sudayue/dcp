@@ -15,6 +15,8 @@
 #include "support/WorkerTaskTestServer.h"
 
 namespace dcp {
+using dcp::execution_contract::ExecutionFailure;
+using dcp::execution_contract::ExecutionSuccess;
 
 /** @brief 在缓存边界控制交错，不向生产调用暴露淘汰接口 */
 class NodeExecutionClientTestPeer
@@ -91,16 +93,16 @@ TEST_F(NodeExecutionClientTest, BinaryInputAndStructuredAlgorithmFailureRemainSe
     const std::string bytes("a\0z", 3);
     const auto success = Start(client, bytes).get();
     EXPECT_TRUE(success.IsSucceeded());
-    EXPECT_EQ(success.ResultData(), bytes);
-    EXPECT_EQ(success.Result().schemaId, "echo.output");
+    EXPECT_EQ(std::get<ExecutionSuccess>(success.value).result.InlineData(), bytes);
+    EXPECT_EQ(std::get<ExecutionSuccess>(success.value).result.SchemaId(), "echo.output");
     m_server.code = ExecutionCode::kExecutionFailed;
     m_server.diagnostics = "原算法诊断";
     m_server.externalCode = 17;
     const auto failure = Start(client).get();
     EXPECT_EQ(failure.Code(), ExecutionCode::kExecutionFailed);
-    EXPECT_TRUE(failure.ResultData().empty());
-    EXPECT_EQ(failure.Diagnostics(), "原算法诊断");
-    EXPECT_EQ(failure.ExternalCode(), 17);
+    EXPECT_FALSE(failure.IsSucceeded());
+    EXPECT_EQ(std::get<ExecutionFailure>(failure.value).diagnostics, "原算法诊断");
+    EXPECT_EQ(std::get<ExecutionFailure>(failure.value).externalCode, 17);
 }
 
 TEST_F(NodeExecutionClientTest, AnotherValidPluginReceiptCannotSatisfyPinnedDestination)
@@ -191,7 +193,7 @@ TEST_F(NodeExecutionClientTest, RequestAndChannelSurviveClientDestructionAndRetu
     ASSERT_EQ(entered.wait_for(1s), std::future_status::ready);
     client.reset();
     release.set_value();
-    EXPECT_EQ(result.get().ResultData(), std::string("owned\0input", 11));
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.get().value).result.InlineData(), std::string("owned\0input", 11));
     EXPECT_EQ(m_server.calls.load(), 1);
 }
 TEST_F(NodeExecutionClientTest, InvalidTargetAndExpiredDeadlineAreRejectedBeforeSending)

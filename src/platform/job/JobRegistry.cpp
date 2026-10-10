@@ -7,18 +7,19 @@
 #include "infra/identity/Uuid.h"
 
 namespace dcp {
+using dcp::execution_contract::ExecutionSuccess;
 namespace {
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
 
 std::optional<std::string> ValidateSuccessfulResult(const JobRecord& record, const ExecutionOutcome& outcome)
 {
-    const auto& payload = outcome.Result();
-    if (PayloadSchema{payload.schemaId, payload.schemaVersion, payload.encoding} != record.expectedOutput ||
-        payload.ByteSize() > record.maxResultBytes) {
+    const auto& success = std::get<ExecutionSuccess>(outcome.value);
+    const auto& payload = success.result;
+    if (payload.Schema() != record.expectedOutput || payload.ByteSize() > record.maxResultBytes) {
         return "成功结果合同或大小不符合接纳时的描述";
     }
-    const auto& receipt = outcome.Receipt();
+    const auto& receipt = success.receipt;
     if (!receipt) {
         return "成功结果缺少实际执行回执";
     }
@@ -163,7 +164,8 @@ bool JobRegistry::CompleteJob(const std::string& jobId, ExecutionOutcome outcome
     if (outcome.IsSucceeded()) {
         std::string error;
         try {
-            const bool published = PublishResult(jobId, outcome.Result(), record->deadline, error);
+            const bool published =
+                PublishResult(jobId, std::get<ExecutionSuccess>(outcome.value).result, record->deadline, error);
             if (!published) {
                 stage = JobFailureStage::kStorage;
                 outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "结果存储发布失败：" + error);
@@ -186,14 +188,12 @@ bool JobRegistry::CompleteJob(const std::string& jobId, ExecutionOutcome outcome
     }
     std::optional<JobResultMetadata> metadata;
     if (outcome.IsSucceeded()) {
-        const auto& payload = outcome.Result();
-        const auto& receipt = outcome.Receipt();
+        const auto& success = std::get<ExecutionSuccess>(outcome.value);
+        const auto& payload = success.result;
+        const auto& receipt = success.receipt;
         if (receipt) {
             metadata = JobResultMetadata{
-                {payload.schemaId, payload.schemaVersion, payload.encoding},
-                payload.ByteSize(),
-                *receipt,
-                now + record->resultRetention,
+                payload.Schema(), payload.ByteSize(), *receipt, now + record->resultRetention,
                 wallNow + record->resultRetention
             };
             stage = JobFailureStage::kNone;

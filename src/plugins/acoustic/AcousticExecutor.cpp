@@ -21,9 +21,9 @@ ExecutionOutcome AcousticSectionExecutor::Execute(
 )
 {
     if (request.operation != acoustic::kSolveSectionOperation ||
-        request.input.schemaId != acoustic::kSectionTaskSchema ||
-        request.input.schemaVersion != acoustic::kSectionProtocolVersion ||
-        request.input.encoding != PayloadEncoding::kProtobuf) {
+        request.input.SchemaId() != acoustic::kSectionTaskSchema ||
+        request.input.SchemaVersion() != acoustic::kSectionProtocolVersion ||
+        request.input.Encoding() != PayloadEncoding::kProtobuf) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "TL 操作或业务 schema 不匹配");
     }
     auto decoded = acoustic::SectionCodec::DecodeTask(request.input.InlineData());

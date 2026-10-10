@@ -30,6 +30,7 @@
 #include "transport/TaskInvocationClient.h"
 
 namespace {
+using dcp::execution_contract::ExecutionSuccess;
 using Json = nlohmann::json;
 using dcp::execution_contract::ExecutionCode;
 using dcp::execution_contract::ExecutionOutcome;
@@ -159,7 +160,7 @@ public:
                 if (!result.IsSucceeded()) {
                     return result;
                 }
-                auto summary = Json::parse(result.ResultData());
+                auto summary = Json::parse(std::get<ExecutionSuccess>(result.value).result.InlineData());
                 summary["ancestors"].push_back(summary["workflow"]);
                 summary["workflow"] = TaskJson(request);
                 return ExecutionOutcome::Succeeded(
@@ -188,11 +189,11 @@ public:
         Json children = Json::array();
         for (const auto& result : results) {
             if (!result.IsSucceeded()) {
-                return ExecutionOutcome::Failed(result.Code(), result.Message());
+                return ExecutionOutcome::Failed(result.Code(), result.message);
             }
-            auto child = Json::parse(result.ResultData());
+            auto child = Json::parse(std::get<ExecutionSuccess>(result.value).result.InlineData());
             sum += child.at("value").get<int>();
-            const auto& actualReceipt = result.Receipt();
+            const auto& actualReceipt = std::get<ExecutionSuccess>(result.value).receipt;
             if (!actualReceipt) {
                 return ExecutionOutcome::Failed(ExecutionCode::kInternal, "子结果缺少实际回执");
             }

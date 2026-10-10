@@ -27,6 +27,7 @@
 #include "transport/ExecutionV5Codec.h"
 
 namespace dcp {
+using dcp::execution_contract::ExecutionSuccess;
 namespace {
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionInvocation;
@@ -243,9 +244,9 @@ TEST_F(PluginExecutionTest, OpaqueBinarySurvivesBothRpcHopsAndReportsActualAlgor
 {
     const auto bytes = std::string("A\0\xffZ", 4);
     const auto outcome = Execute(Invocation(bytes));
-    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.Message();
-    EXPECT_EQ(outcome.ResultData(), bytes);
-    const auto& receipt = outcome.Receipt();
+    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
+    EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).result.InlineData(), bytes);
+    const auto& receipt = std::get<ExecutionSuccess>(outcome.value).receipt;
     ASSERT_TRUE(receipt);
     if (receipt) {
         EXPECT_EQ(receipt->pluginInstanceId, m_pluginId);
@@ -280,7 +281,9 @@ TEST_F(PluginExecutionTest, ExactTargetAndInputBudgetsRejectBeforeAlgorithmExecu
     invocation.request.operation = "echo.other";
     EXPECT_EQ(Execute(invocation).Code(), ExecutionCode::kNotFound);
     invocation = Invocation("{}");
-    invocation.request.input.schemaVersion = 2;
+    invocation.request.input.SetInlineSchema(
+        {invocation.request.input.SchemaId(), 2, invocation.request.input.Encoding()}
+    );
     EXPECT_EQ(Execute(invocation).Code(), ExecutionCode::kNotFound);
     invocation = Invocation(std::string(1025, 'x'));
     EXPECT_EQ(Execute(invocation).Code(), ExecutionCode::kNotFound);
@@ -315,7 +318,7 @@ TEST_F(PluginExecutionTest, ForgedSuccessfulActualInstanceIsRejected)
     const auto outcome = Execute(Invocation("{}"));
     EXPECT_EQ(outcome.Code(), ExecutionCode::kUnavailable);
     EXPECT_TRUE(outcome.ExecutionMayContinue());
-    EXPECT_TRUE(outcome.ResultData().empty());
+    EXPECT_FALSE(outcome.IsSucceeded());
     EXPECT_EQ(m_observer->calls.load(), 1);
 }
 

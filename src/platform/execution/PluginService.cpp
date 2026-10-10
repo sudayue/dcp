@@ -16,6 +16,7 @@
 #include "infra/log/Log.h"
 
 namespace dcp {
+using dcp::execution_contract::ExecutionFailure;
 bool PluginService::IsCurrent(const node_execution::RuntimeToken& token) const
 {
     return m_directory.Contains(token);
@@ -150,14 +151,7 @@ execution_contract::ExecutionDone PluginService::Completion(
                     HandleRemoval(*removed);
                     NotifyPluginsChanged();
                 }
-                const bool notStarted = result.WasNotStarted();
-                result = ExecutionOutcome::Failed(
-                    ExecutionCode::kUnavailable, result.Message(), result.Diagnostics(), result.ExternalCode(),
-                    result.ExecutionMayContinue()
-                );
-                if (notStarted) {
-                    result.ConfirmNotStarted();
-                }
+                std::get<ExecutionFailure>(result.value).code = ExecutionCode::kUnavailable;
             } else if (result.Code() == ExecutionCode::kTimeout) {
                 WARNLOG(
                     "插件调用超时：endpoint=%s instance_id=%s", target.rpcEndpoint.c_str(), target.instanceId.c_str()

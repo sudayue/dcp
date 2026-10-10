@@ -20,6 +20,8 @@
 #include "infra/log/Log.h"
 
 namespace dcp::plugin {
+using dcp::execution_contract::ExecutionFailure;
+using dcp::execution_contract::ExecutionSuccess;
 namespace {
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionDone;
@@ -95,10 +97,10 @@ struct BatchCompletion
             resultBytes -= retainedBytes[index];
             retainedBytes[index] = 0;
             if (result.IsSucceeded()) {
-                if (result.Result().ByteSize() > maxResultBytes - resultBytes) {
+                if (std::get<ExecutionSuccess>(result.value).result.ByteSize() > maxResultBytes - resultBytes) {
                     result = ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Call 集合结果保留容量已满");
                 } else {
-                    retainedBytes[index] = result.Result().ByteSize();
+                    retainedBytes[index] = std::get<ExecutionSuccess>(result.value).result.ByteSize();
                     resultBytes += retainedBytes[index];
                 }
             }
@@ -128,7 +130,10 @@ struct BatchCompletion
             throw std::logic_error("尚未完成的Call结果不能消费");
         }
         resultBytes -= retainedBytes[index];
-        retainedBytes[index] = result->Result().ByteSize();
+        retainedBytes[index] = 0;
+        if (const auto* success = std::get_if<ExecutionSuccess>(&result->value)) {
+            retainedBytes[index] = success->result.ByteSize();
+        }
         resultBytes += retainedBytes[index];
     }
 };
@@ -377,13 +382,17 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                             [batch, index, maxResultBytes, prepareResult = owner->options.materializeResult,
                              parentTaskId = request.taskId, parentDeadline = callDeadline,
                              inputReservation = inputs.reservation](ExecutionOutcome result) {
-                                if (result.IsSucceeded() && result.Result().ByteSize() > maxResultBytes) {
+                                if (result.IsSucceeded() &&
+                                    std::get<ExecutionSuccess>(result.value).result.ByteSize() > maxResultBytes) {
                                     result = ExecutionOutcome::Failed(
                                         ExecutionCode::kExecutionFailed, "子调用结果超过请求预算"
                                     );
                                 }
-                                const auto admitted =
-                                    batch->AdmitResult(index, result.IsSucceeded() ? result.Result().ByteSize() : 0);
+                                const auto admitted = batch->AdmitResult(
+                                    index, result.IsSucceeded()
+                                               ? std::get<ExecutionSuccess>(result.value).result.ByteSize()
+                                               : 0
+                                );
                                 if (admitted == BatchCompletion::Admission::kDuplicate) {
                                     return;
                                 }
@@ -588,11 +597,11 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                                           options.failurePolicy == CallFailurePolicy::kStopPending);
                     // 业务载荷已经消费，摘要只保留错误/实际回执，不累积全部结果字节。
                     if (outcomes[index].IsSucceeded()) {
-                        const auto receipt = outcomes[index].Receipt();
-                        const auto& payload = outcomes[index].Result();
+                        const auto receipt = std::get<ExecutionSuccess>(outcomes[index].value).receipt;
+                        const auto& payload = std::get<ExecutionSuccess>(outcomes[index].value).result;
                         results[indices[index]] = ExecutionOutcome::Succeeded(
                             execution_contract::ExecutionPayload{
-                                payload.schemaId, payload.schemaVersion, payload.encoding, {}
+                                payload.SchemaId(), payload.SchemaVersion(), payload.Encoding(), {}
                             },
                             {}, receipt
                         );
@@ -633,16 +642,15 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                     budget.maxResultBytes
                 );
                 result = owner->executor->ExecuteWorkflow(request, context);
-                if (!result.IsSucceeded() && childExecutionMayContinue && !result.ExecutionMayContinue()) {
-                    result = ExecutionOutcome::Failed(
-                        result.Code(), result.Message(), result.Diagnostics(), result.ExternalCode(),
-                        childExecutionMayContinue
-                    );
+                if (auto* failure = std::get_if<ExecutionFailure>(&result.value);
+                    failure && childExecutionMayContinue) {
+                    failure->fact = execution_contract::ExecutionFact::kMayContinue;
                 }
                 if (StopRequested()) {
                     Terminate();
                 }
-                if (result.IsSucceeded() && result.Result().ByteSize() > budget.maxResultBytes) {
+                if (result.IsSucceeded() &&
+                    std::get<ExecutionSuccess>(result.value).result.ByteSize() > budget.maxResultBytes) {
                     result = ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "工作流结果超过大小限制");
                 }
             } catch (const WorkflowTerminated& terminal) {

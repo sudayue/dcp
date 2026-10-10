@@ -251,7 +251,7 @@ JobStartResult JobService::StartJob(ExecutionInvocation invocation, JobTimePoint
                     return {
                         failure->Code() == ExecutionCode::kUnavailable ? JobStartCode::kUnavailable
                                                                        : JobStartCode::kInvalidArgument,
-                        failure->Message(),
+                        failure->message,
                         {},
                         std::chrono::milliseconds::zero()
                     };

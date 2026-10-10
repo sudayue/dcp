@@ -23,6 +23,8 @@
 #include "infra/log/Log.h"
 
 namespace dcp::plugin {
+using dcp::execution_contract::ExecutionFailure;
+using dcp::execution_contract::ExecutionSuccess;
 namespace {
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionDone;
@@ -43,14 +45,20 @@ void Deliver(ExecutionDone done, ExecutionOutcome result) noexcept
 
 ExecutionOutcome BoundResult(ExecutionOutcome result, std::size_t maxResultBytes)
 {
-    if (result.IsSucceeded() && result.Result().ByteSize() > maxResultBytes) {
-        return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "执行结果超过大小限制");
-    }
-    constexpr std::size_t kMaxDiagnosticBytes = 64 * 1024;
-    if (result.Diagnostics().size() > std::min(maxResultBytes, kMaxDiagnosticBytes)) {
-        return ExecutionOutcome::Failed(
-            result.Code(), result.Message(), {}, result.ExternalCode(), result.ExecutionMayContinue()
-        );
+    if (const auto* success = std::get_if<ExecutionSuccess>(&result.value)) {
+        if (success->result.ByteSize() > maxResultBytes) {
+            return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "执行结果超过大小限制");
+        }
+    } else {
+        auto& failure = std::get<ExecutionFailure>(result.value);
+        if (failure.code == ExecutionCode::kSucceeded) {
+            failure.code = ExecutionCode::kInternal;
+            result.message = "失败结果不能使用成功状态码";
+        }
+        constexpr std::size_t kMaxDiagnosticBytes = 64 * 1024;
+        if (failure.diagnostics.size() > std::min(maxResultBytes, kMaxDiagnosticBytes)) {
+            failure.diagnostics.clear();
+        }
     }
     return result;
 }
@@ -358,7 +366,8 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                 return Clock::now() >= deadline || stopRequested();
             };
             auto result = executor->Execute(run->Request(), context);
-            if (result.IsSucceeded() && result.Result().ByteSize() > run->Budget().maxResultBytes) {
+            if (result.IsSucceeded() &&
+                std::get<ExecutionSuccess>(result.value).result.ByteSize() > run->Budget().maxResultBytes) {
                 std::lock_guard<std::mutex> lock(mutex);
                 ++rejectedResults;
             }
@@ -394,7 +403,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                 result = CallExpired(false);
             }
             if (!result.IsSucceeded()) {
-                recentError = result.Message().substr(0, 4096);
+                recentError = result.message.substr(0, 4096);
             }
             if (run->HasCompletion()) {
                 completion = run->TakeCompletion();

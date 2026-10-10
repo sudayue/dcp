@@ -1,8 +1,11 @@
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -15,6 +18,53 @@
 namespace dcp::data {
 namespace {
 using namespace std::chrono_literals;
+class CleanupGate
+{
+    struct State
+    {
+        std::mutex mutex;
+        std::condition_variable condition;
+        bool entered = false;
+        bool released = false;
+    };
+    struct Source
+    {
+        std::shared_ptr<State> state;
+        explicit Source(std::shared_ptr<State> sharedState)
+            : state(std::move(sharedState))
+        {
+        }
+        ~Source()
+        {
+            std::unique_lock<std::mutex> lock(state->mutex);
+            state->entered = true;
+            state->condition.notify_all();
+            state->condition.wait(lock, [this] { return state->released; });
+        }
+    };
+
+public:
+    CleanupGate()
+        : m_state(std::make_shared<State>())
+    {
+    }
+    ~CleanupGate() { Release(); }
+    std::shared_ptr<void> KeepAlive() { return std::make_shared<Source>(m_state); }
+    bool WaitEntered()
+    {
+        std::unique_lock<std::mutex> lock(m_state->mutex);
+        return m_state->condition.wait_for(lock, 2s, [this] { return m_state->entered; });
+    }
+    void Release()
+    {
+        std::lock_guard<std::mutex> lock(m_state->mutex);
+        m_state->released = true;
+        m_state->condition.notify_all();
+    }
+
+private:
+    std::shared_ptr<State> m_state;
+};
 class ProducerDataStoreTest : public ::testing::Test
 {
 protected:
@@ -175,6 +225,144 @@ TEST_F(ProducerDataStoreTest, StreamFailureAndWrongDigestNeverPublishAndReturnRe
     ));
     EXPECT_EQ(store.UsedBytes(), 0U);
     EXPECT_EQ(store.EntryCount(), 0U);
+}
+
+TEST_F(ProducerDataStoreTest, ReferenceInputAndFailedPublicationLeaveNoRegistrationOrIndex)
+{
+    auto options = Options();
+    options.storage.maxResultBytes = 3;
+    options.maxObjects = 1;
+    options.maxLeases = 1;
+    ProducerDataStore store(GenerateUuidV4(), options);
+    const auto now = DataTimePoint::clock::now();
+    const DataOrigin origin{GenerateUuidV4(), GenerateUuidV4()};
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const auto failure = store.Publish(Payload("long"), GenerateUuidV4(), now + 1h, {}, origin);
+        ASSERT_TRUE(std::holds_alternative<BlobFailure>(failure));
+        EXPECT_EQ(store.Snapshot().objects, 0U);
+        EXPECT_EQ(store.Snapshot().storage.usedBytes, 0U);
+        store.CancelTask(origin.taskId);
+        store.Sweep(now + 2h);
+    }
+    const auto published = store.Publish(Payload("abc"), GenerateUuidV4(), now + 1h, {}, origin);
+    ASSERT_TRUE(std::holds_alternative<DataReference>(published));
+    const auto reference = std::get<DataReference>(published);
+    const auto rejected = store.Publish(execution_contract::ExecutionPayload(reference), GenerateUuidV4(), now + 1h);
+    ASSERT_TRUE(std::holds_alternative<BlobFailure>(rejected));
+    EXPECT_EQ(std::get<BlobFailure>(rejected).code, BlobCode::kInvalidArgument);
+    auto acquired = store.Acquire(reference, now + 2h);
+    ASSERT_TRUE(std::holds_alternative<std::string>(acquired));
+    EXPECT_TRUE(std::holds_alternative<BlobFailure>(store.Acquire(reference, now + 2h)));
+    EXPECT_TRUE(store.Release(reference, std::get<std::string>(acquired)));
+    acquired = store.Acquire(reference, now + 2h);
+    ASSERT_TRUE(std::holds_alternative<std::string>(acquired));
+    store.CancelTask(origin.taskId);
+    store.Sweep(now + 3h);
+    EXPECT_EQ(store.Snapshot().objects, 0U);
+    EXPECT_EQ(store.Snapshot().leases, 0U);
+    EXPECT_EQ(store.Snapshot().storage.usedBytes, 0U);
+}
+
+TEST_F(ProducerDataStoreTest, TaskIndexRetainsLeasesAfterSourceExpiryAndRootCancellationIsIsolated)
+{
+    ProducerDataStore store(GenerateUuidV4(), Options());
+    const auto now = DataTimePoint::clock::now();
+    const auto node = GenerateUuidV4();
+    const DataOrigin first{GenerateUuidV4(), GenerateUuidV4()};
+    const DataOrigin sibling{first.rootTaskId, GenerateUuidV4()};
+    const DataOrigin foreign{GenerateUuidV4(), GenerateUuidV4()};
+    auto lifetime = std::make_shared<int>(1);
+    const std::weak_ptr<int> retained = lifetime;
+    auto publish = [&](const std::string& bytes, const DataOrigin& origin, DataTimePoint expiry) {
+        return store.Publish(Payload(bytes), node, expiry, lifetime, origin);
+    };
+    const auto firstResult = publish("first", first, now + 1h);
+    const auto secondResult = publish("second", first, now + 1h);
+    const auto siblingResult = publish("sibling", sibling, now + 3h);
+    const auto foreignResult = publish("foreign", foreign, now + 3h);
+    lifetime.reset();
+    ASSERT_TRUE(std::holds_alternative<DataReference>(firstResult));
+    ASSERT_TRUE(std::holds_alternative<DataReference>(secondResult));
+    ASSERT_TRUE(std::holds_alternative<DataReference>(siblingResult));
+    ASSERT_TRUE(std::holds_alternative<DataReference>(foreignResult));
+    const auto firstReference = std::get<DataReference>(firstResult);
+    const auto secondReference = std::get<DataReference>(secondResult);
+    const auto siblingReference = std::get<DataReference>(siblingResult);
+    const auto foreignReference = std::get<DataReference>(foreignResult);
+    const auto firstLease = store.Acquire(firstReference, now + 2h);
+    const auto repeatedLease = store.Acquire(firstReference, now + 2h);
+    const auto secondLease = store.Acquire(secondReference, now + 2h);
+    const auto siblingLease = store.Acquire(siblingReference, now + 4h);
+    const auto foreignLease = store.Acquire(foreignReference, now + 4h);
+    ASSERT_TRUE(std::holds_alternative<std::string>(firstLease));
+    ASSERT_TRUE(std::holds_alternative<std::string>(repeatedLease));
+    ASSERT_TRUE(std::holds_alternative<std::string>(secondLease));
+    ASSERT_TRUE(std::holds_alternative<std::string>(siblingLease));
+    ASSERT_TRUE(std::holds_alternative<std::string>(foreignLease));
+    auto borrowed = store.Borrow(firstReference, std::get<std::string>(firstLease));
+    ASSERT_TRUE(borrowed);
+    EXPECT_TRUE(store.ReleaseSource(firstReference));
+    store.Sweep(now + 1h);
+    EXPECT_EQ(store.Snapshot().objects, 2U);
+    EXPECT_EQ(store.Snapshot().leases, 5U);
+    store.CancelTask(first.taskId);
+    EXPECT_EQ(store.Snapshot().leases, 2U);
+    EXPECT_FALSE(store.Borrow(firstReference, std::get<std::string>(repeatedLease)));
+    EXPECT_FALSE(store.Borrow(secondReference, std::get<std::string>(secondLease)));
+    store.CancelRoot(first.rootTaskId);
+    EXPECT_FALSE(store.Describe(siblingReference));
+    EXPECT_FALSE(store.Borrow(siblingReference, std::get<std::string>(siblingLease)));
+    EXPECT_TRUE(store.Describe(foreignReference));
+    EXPECT_TRUE(store.Borrow(foreignReference, std::get<std::string>(foreignLease)));
+    store.CancelRoot(foreign.rootTaskId);
+    store.CancelTask(first.taskId);
+    store.Sweep(now + 5h);
+    EXPECT_EQ(store.Snapshot().storage.usedBytes, firstReference.length);
+    EXPECT_FALSE(retained.expired());
+    std::string bytes(firstReference.length, '\0');
+    std::size_t read = 0;
+    std::string error;
+    EXPECT_TRUE(borrowed->Read(0, bytes.data(), bytes.size(), read, error)) << error;
+    EXPECT_EQ(bytes, "first");
+    borrowed.reset();
+    EXPECT_TRUE(retained.expired());
+    EXPECT_EQ(store.Snapshot().storage.usedBytes, 0U);
+}
+
+TEST_F(ProducerDataStoreTest, LogicalExpiryRejectsAccessWhileBackgroundCleanupIsBlocked)
+{
+    ProducerDataStore store(GenerateUuidV4(), Options());
+    CleanupGate gate;
+    const auto now = DataTimePoint::clock::now();
+    const auto publicationExpiry = now + 250ms;
+    const auto leaseExpiry = now + 400ms;
+    const auto blocker = store.Publish(Payload("block"), GenerateUuidV4(), now + 100ms, gate.KeepAlive());
+    ASSERT_TRUE(std::holds_alternative<DataReference>(blocker));
+    const auto published = store.Publish(Payload("target"), GenerateUuidV4(), publicationExpiry);
+    ASSERT_TRUE(std::holds_alternative<DataReference>(published));
+    const auto reference = std::get<DataReference>(published);
+    const auto acquired = store.Acquire(reference, leaseExpiry);
+    ASSERT_TRUE(std::holds_alternative<std::string>(acquired));
+    const auto leaseId = std::get<std::string>(acquired);
+    ASSERT_TRUE(gate.WaitEntered());
+    std::this_thread::sleep_until(publicationExpiry + 10ms);
+    EXPECT_FALSE(store.Describe(reference));
+    EXPECT_EQ(store.Snapshot().objects, 1U);
+    auto borrowed = store.Borrow(reference, leaseId);
+    ASSERT_TRUE(borrowed);
+    std::this_thread::sleep_until(leaseExpiry + 10ms);
+    EXPECT_FALSE(store.Borrow(reference, leaseId));
+    EXPECT_EQ(store.Snapshot().leases, 0U);
+    EXPECT_EQ(store.Snapshot().objects, 1U);
+    EXPECT_TRUE(std::holds_alternative<BlobFailure>(store.Acquire(reference, leaseExpiry + 1s)));
+    EXPECT_EQ(store.Snapshot().objects, 0U);
+    std::string bytes(reference.length, '\0');
+    std::size_t read = 0;
+    std::string error;
+    EXPECT_TRUE(borrowed->Read(0, bytes.data(), bytes.size(), read, error)) << error;
+    EXPECT_EQ(bytes, "target");
+    borrowed.reset();
+    gate.Release();
 }
 }  // namespace
 }  // namespace dcp::data

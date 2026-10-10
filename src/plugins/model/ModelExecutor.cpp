@@ -11,6 +11,7 @@
 #include "ModelPackage.h"
 
 namespace dcp::plugin {
+using dcp::execution_contract::ExecutionSuccess;
 
 struct ModelExecutor::Impl
 {
@@ -42,8 +43,8 @@ execution_contract::ExecutionOutcome ModelExecutor::Execute(
 {
     using execution_contract::ExecutionCode;
     using execution_contract::ExecutionOutcome;
-    if (request.operation != "model.invoke" || request.input.schemaId != "model.json" ||
-        request.input.schemaVersion != 1 || request.input.encoding != execution_contract::PayloadEncoding::kJson) {
+    if (request.operation != "model.invoke" || request.input.SchemaId() != "model.json" ||
+        request.input.SchemaVersion() != 1 || request.input.Encoding() != execution_contract::PayloadEncoding::kJson) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "不支持的模型执行合同");
     }
     if (request.input.ByteSize() > m_impl->maxPayloadBytes) {
@@ -63,12 +64,12 @@ execution_contract::ExecutionOutcome ModelExecutor::Execute(
     if (!result.IsSucceeded()) {
         return result;
     }
-    if (!nlohmann::json::accept(result.ResultData())) {
+    if (!nlohmann::json::accept(std::get<ExecutionSuccess>(result.value).result.InlineData())) {
         return ExecutionOutcome::Failed(
             ExecutionCode::kExecutionFailed, "模型成功结果不符合 model.json 合法 JSON 合同"
         );
     }
-    const auto message = result.Message();
+    const auto message = result.message;
     execution_contract::ExecutionPayload output{
         "model.json", 1, execution_contract::PayloadEncoding::kJson, std::move(result).TakeResultData()
     };

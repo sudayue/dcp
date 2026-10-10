@@ -271,7 +271,9 @@ TEST_F(DataRpcTest, ResolutionAndFetchShareRemainingDeadlineAndFenceOldProcess)
 {
     const auto payload = Publish(std::string(kInlineBytes + 1, 'x'));
     auto wrong = payload;
-    std::get<DataReference>(wrong.body).producerInstanceId = GenerateUuidV4();
+    auto foreignReference = *wrong.Reference();
+    foreignReference.producerInstanceId = GenerateUuidV4();
+    wrong = execution_contract::ExecutionPayload(std::move(foreignReference));
     EXPECT_TRUE(
         std::holds_alternative<DataFailure>(m_client->Materialize(wrong, m_nodeId, DataTimePoint::clock::now() + 1s))
     );

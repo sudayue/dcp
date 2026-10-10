@@ -16,6 +16,8 @@
 #include "support/PluginRequest.h"
 
 namespace dcp::plugin {
+using dcp::execution_contract::ExecutionFailure;
+using dcp::execution_contract::ExecutionSuccess;
 namespace {
 
 execution_contract::ExecutionOutcome Execute(ModelExecutor& executor, std::string payload)
@@ -110,10 +112,10 @@ TEST_F(ModelExecutorTest, LoadedExecutorOwnsLibraryAndFrozenLimitsBeyondPackageL
     package.reset();
 
     const auto result = Execute(*executor, "{}");
-    ASSERT_TRUE(result.IsSucceeded()) << result.Message();
-    EXPECT_EQ(result.ResultData(), R"({"echo":{}})");
-    EXPECT_EQ(Execute(*executor, R"({"value":1234567})").Message(), "请求载荷超过插件限制");
-    EXPECT_EQ(Execute(*executor, R"({"value":123456})").Message(), "模型结果超过大小限制");
+    ASSERT_TRUE(result.IsSucceeded()) << result.message;
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.InlineData(), R"({"echo":{}})");
+    EXPECT_EQ(Execute(*executor, R"({"value":1234567})").message, "请求载荷超过插件限制");
+    EXPECT_EQ(Execute(*executor, R"({"value":123456})").message, "模型结果超过大小限制");
 }
 
 TEST_F(ModelExecutorTest, LoadFailsForLibraryPathEscape)
@@ -158,11 +160,11 @@ TEST_F(ModelExecutorTest, ExecuteWithStringRef)
     ASSERT_NE(executor, nullptr) << error;
 
     const auto result = Execute(*executor, R"({"value":42})");
-    ASSERT_TRUE(result.IsSucceeded()) << result.Message();
-    EXPECT_EQ(result.ResultData(), R"({"echo":{"value":42}})");
-    EXPECT_EQ(result.Result().schemaId, "model.json");
-    EXPECT_EQ(result.Result().schemaVersion, 1);
-    EXPECT_EQ(result.Result().encoding, execution_contract::PayloadEncoding::kJson);
+    ASSERT_TRUE(result.IsSucceeded()) << result.message;
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.InlineData(), R"({"echo":{"value":42}})");
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.SchemaId(), "model.json");
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.SchemaVersion(), 1);
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.Encoding(), execution_contract::PayloadEncoding::kJson);
 }
 
 TEST_F(ModelExecutorTest, ExecuteWithCstr)
@@ -173,11 +175,11 @@ TEST_F(ModelExecutorTest, ExecuteWithCstr)
     ASSERT_NE(executor, nullptr) << error;
 
     const auto result = Execute(*executor, R"({"value":42})");
-    ASSERT_TRUE(result.IsSucceeded()) << result.Message();
-    EXPECT_EQ(result.ResultData(), R"({"echo":{"value":42}})");
-    EXPECT_EQ(result.Result().schemaId, "model.json");
-    EXPECT_EQ(result.Result().schemaVersion, 1);
-    EXPECT_EQ(result.Result().encoding, execution_contract::PayloadEncoding::kJson);
+    ASSERT_TRUE(result.IsSucceeded()) << result.message;
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.InlineData(), R"({"echo":{"value":42}})");
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.SchemaId(), "model.json");
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.SchemaVersion(), 1);
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.Encoding(), execution_contract::PayloadEncoding::kJson);
 }
 
 TEST_F(ModelExecutorTest, MissingSignatureDefaultsToStringRef)
@@ -198,8 +200,8 @@ TEST_F(ModelExecutorTest, FunctionNameIsResolvedFromModelInfo)
     ASSERT_NE(executor, nullptr) << error;
 
     const auto result = Execute(*executor, R"({"value":1})");
-    ASSERT_TRUE(result.IsSucceeded()) << result.Message();
-    EXPECT_EQ(result.ResultData(), R"({"alternate":{"value":1}})");
+    ASSERT_TRUE(result.IsSucceeded()) << result.message;
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.InlineData(), R"({"alternate":{"value":1}})");
 }
 
 TEST_F(ModelExecutorTest, LoadFailsForUnknownFunction)
@@ -231,7 +233,7 @@ TEST_F(ModelExecutorTest, ExecuteRejectsOversizedPayload)
 
     const auto result = Execute(*executor, R"({"value":42})");
     EXPECT_FALSE(result.IsSucceeded());
-    EXPECT_EQ(result.Message(), "请求载荷超过插件限制");
+    EXPECT_EQ(result.message, "请求载荷超过插件限制");
 }
 
 TEST_F(ModelExecutorTest, ExecuteRejectsOversizedResult)
@@ -243,7 +245,7 @@ TEST_F(ModelExecutorTest, ExecuteRejectsOversizedResult)
 
     const auto result = Execute(*executor, "{}");
     EXPECT_FALSE(result.IsSucceeded());
-    EXPECT_EQ(result.Message(), "模型结果超过大小限制");
+    EXPECT_EQ(result.message, "模型结果超过大小限制");
 }
 
 TEST_F(ModelExecutorTest, ExecuteReturnsAlgorithmError)
@@ -255,9 +257,9 @@ TEST_F(ModelExecutorTest, ExecuteReturnsAlgorithmError)
 
     const auto result = Execute(*executor, "{}");
     EXPECT_FALSE(result.IsSucceeded());
-    EXPECT_EQ(result.Message(), "算法返回错误码 17");
-    EXPECT_EQ(result.ExternalCode(), 17);
-    EXPECT_TRUE(result.ResultData().empty());
+    EXPECT_EQ(result.message, "算法返回错误码 17");
+    EXPECT_EQ(std::get<ExecutionFailure>(result.value).externalCode, 17);
+    EXPECT_FALSE(result.IsSucceeded());
 }
 
 TEST_F(ModelExecutorTest, ExecuteContainsAlgorithmException)
@@ -269,7 +271,7 @@ TEST_F(ModelExecutorTest, ExecuteContainsAlgorithmException)
 
     const auto result = Execute(*executor, "{}");
     EXPECT_FALSE(result.IsSucceeded());
-    EXPECT_EQ(result.Message(), "模型执行异常");
+    EXPECT_EQ(result.message, "模型执行异常");
 }
 
 TEST_F(ModelExecutorTest, RejectsUnsupportedOperationSchemaAndEncoding)
@@ -282,10 +284,12 @@ TEST_F(ModelExecutorTest, RejectsUnsupportedOperationSchemaAndEncoding)
     request.operation = "acoustic.tl.section";
     EXPECT_EQ(executor->Execute(request, {}).Code(), execution_contract::ExecutionCode::kInvalidArgument);
     request.operation = "model.invoke";
-    request.input.schemaVersion = 2;
+    request.input.SetInlineSchema({request.input.SchemaId(), 2, request.input.Encoding()});
     EXPECT_EQ(executor->Execute(request, {}).Code(), execution_contract::ExecutionCode::kInvalidArgument);
-    request.input.schemaVersion = 1;
-    request.input.encoding = execution_contract::PayloadEncoding::kProtobuf;
+    request.input.SetInlineSchema({request.input.SchemaId(), 1, request.input.Encoding()});
+    request.input.SetInlineSchema(
+        {request.input.SchemaId(), request.input.SchemaVersion(), execution_contract::PayloadEncoding::kProtobuf}
+    );
     EXPECT_EQ(executor->Execute(request, {}).Code(), execution_contract::ExecutionCode::kInvalidArgument);
 }
 
@@ -323,9 +327,9 @@ TEST_F(ModelExecutorTest, AcceptsAnyValidJsonInputAndSuccessfulOutput)
     ASSERT_NE(executor, nullptr) << error;
     for (const auto* payload : {"{}", "[]", "[1,2,3]", "42", "\"str\"", "true", "false", "null", "  [1]\r\n"}) {
         const auto result = Execute(*executor, payload);
-        ASSERT_TRUE(result.IsSucceeded()) << payload << ": " << result.Message();
-        EXPECT_EQ(result.ResultData(), payload);
-        EXPECT_EQ(result.Result().schemaId, "model.json");
+        ASSERT_TRUE(result.IsSucceeded()) << payload << ": " << result.message;
+        EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.InlineData(), payload);
+        EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.SchemaId(), "model.json");
     }
 }
 
@@ -337,8 +341,8 @@ TEST_F(ModelExecutorTest, RejectsAlgorithmSuccessContainingNonJsonOutput)
     ASSERT_NE(executor, nullptr) << error;
     const auto result = Execute(*executor, "{}");
     EXPECT_EQ(result.Code(), execution_contract::ExecutionCode::kExecutionFailed);
-    EXPECT_TRUE(result.ResultData().empty());
-    EXPECT_NE(result.Message().find("合法 JSON"), std::string::npos);
+    EXPECT_FALSE(result.IsSucceeded());
+    EXPECT_NE(result.message.find("合法 JSON"), std::string::npos);
 }
 
 }  // namespace

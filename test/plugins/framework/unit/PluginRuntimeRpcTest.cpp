@@ -20,6 +20,7 @@
 #include "transport/ExecutionV5Codec.h"
 
 namespace dcp::plugin {
+using dcp::execution_contract::ExecutionSuccess;
 namespace {
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionInvocation;
@@ -203,10 +204,10 @@ TEST_F(PluginRuntimeRpcTest, OpaqueBinaryRoundTripReturnsActualImplementationRec
 {
     const auto invocation = Invocation(std::string("A\0\xffZ", 4));
     const auto result = Decode(Call(Request(invocation, m_runtime->InstanceId())), invocation);
-    ASSERT_TRUE(result.IsSucceeded()) << result.Message();
-    EXPECT_EQ(result.ResultData(), invocation.request.input.InlineData());
-    EXPECT_EQ(result.Result().schemaId, "test.output");
-    const auto& receipt = result.Receipt();
+    ASSERT_TRUE(result.IsSucceeded()) << result.message;
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.InlineData(), invocation.request.input.InlineData());
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.SchemaId(), "test.output");
+    const auto& receipt = std::get<ExecutionSuccess>(result.value).receipt;
     ASSERT_TRUE(receipt);
     if (!receipt) {
         return;
@@ -236,7 +237,9 @@ TEST_F(PluginRuntimeRpcTest, RejectsUnsupportedOperationSchemaAndProtocol)
         Decode(Call(Request(invocation, m_runtime->InstanceId())), invocation).Code(), ExecutionCode::kInvalidArgument
     );
     invocation = Invocation("opaque");
-    invocation.request.input.schemaVersion = 2;
+    invocation.request.input.SetInlineSchema(
+        {invocation.request.input.SchemaId(), 2, invocation.request.input.Encoding()}
+    );
     EXPECT_EQ(
         Decode(Call(Request(invocation, m_runtime->InstanceId())), invocation).Code(), ExecutionCode::kInvalidArgument
     );
@@ -252,12 +255,12 @@ TEST_F(PluginRuntimeRpcTest, EnforcesRequestedResultBudgetAndDeclaredOutputSchem
     invocation.maxResultBytes = 5;
     const auto oversized = Decode(Call(Request(invocation, m_runtime->InstanceId())), invocation);
     EXPECT_EQ(oversized.Code(), ExecutionCode::kExecutionFailed);
-    EXPECT_TRUE(oversized.ResultData().empty());
+    EXPECT_FALSE(oversized.IsSucceeded());
     invocation.maxResultBytes = 1024;
     m_observer->wrongOutputSchema = true;
     const auto wrong = Decode(Call(Request(invocation, m_runtime->InstanceId())), invocation);
     EXPECT_EQ(wrong.Code(), ExecutionCode::kInternal);
-    EXPECT_TRUE(wrong.ResultData().empty());
+    EXPECT_FALSE(wrong.IsSucceeded());
 }
 
 TEST_F(PluginRuntimeRpcTest, CallerDeadlineReportsUncertaintyAndKeepsActualExecutionAlive)

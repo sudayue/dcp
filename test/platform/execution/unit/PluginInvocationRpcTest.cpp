@@ -229,9 +229,23 @@ TEST_F(PluginInvocationRpcTest, ChangedSelectionCannotClaimExecution)
         [](auto& invocation) { invocation.target.version = "2.0.0"; },
         [](auto& invocation) { invocation.target.packageDigest.assign(64, 'b'); },
         [](auto& invocation) { invocation.request.operation = "other"; },
-        [](auto& invocation) { invocation.request.input.schemaId = "test.other"; },
-        [](auto& invocation) { ++invocation.request.input.schemaVersion; },
-        [](auto& invocation) { invocation.request.input.encoding = execution_contract::PayloadEncoding::kProtobuf; },
+        [](auto& invocation) {
+            invocation.request.input.SetInlineSchema(
+                {"test.other", invocation.request.input.SchemaVersion(), invocation.request.input.Encoding()}
+            );
+        },
+        [](auto& invocation) {
+            invocation.request.input.SetInlineSchema(
+                {invocation.request.input.SchemaId(), invocation.request.input.SchemaVersion() + 1,
+                 invocation.request.input.Encoding()}
+            );
+        },
+        [](auto& invocation) {
+            invocation.request.input.SetInlineSchema(
+                {invocation.request.input.SchemaId(), invocation.request.input.SchemaVersion(),
+                 execution_contract::PayloadEncoding::kProtobuf}
+            );
+        },
     };
     for (const auto& change : changes) {
         auto changed = m_metadata;

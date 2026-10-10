@@ -270,7 +270,7 @@ std::variant<execution_contract::ExecutionPayload, DataFailure> DataClient::Mate
     if (auto* failure = std::get_if<DataFailure>(&owned)) {
         return std::move(*failure);
     }
-    payload.body = std::get<std::string>(std::move(owned));
+    payload.Materialize(std::get<std::string>(std::move(owned)));
     return payload;
 }
 void DataClient::Close()

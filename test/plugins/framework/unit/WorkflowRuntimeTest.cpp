@@ -18,6 +18,7 @@
 #include "plugins/framework/execution/WorkflowRuntime.h"
 
 namespace {
+using dcp::execution_contract::ExecutionSuccess;
 using namespace std::chrono_literals;
 using dcp::execution_contract::ExecutionCode;
 using dcp::execution_contract::ExecutionDone;
@@ -458,7 +459,7 @@ TEST(WorkflowRuntimeTest, NestedSameInstanceWithOneActivity)
     current = &runtime;
     auto result = Submit(runtime, "root");
     ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
-    EXPECT_EQ(result.get().ResultData(), "leaf");
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.get().value).result.InlineData(), "leaf");
     runtime.RequestStop();
     EXPECT_TRUE(runtime.WaitStopped());
     compute.Stop();
@@ -538,7 +539,7 @@ TEST(WorkflowRuntimeTest, InlineCompletionAndChildFailureAreOrdinaryResults)
     );
     auto result = Submit(runtime, "root");
     ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
-    EXPECT_EQ(result.get().ResultData(), "handled");
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.get().value).result.InlineData(), "handled");
 }
 
 TEST(WorkflowRuntimeTest, CollectionCallUsesSingleInvokeAndPreservesInputOrder)
@@ -553,9 +554,9 @@ TEST(WorkflowRuntimeTest, CollectionCallUsesSingleInvokeAndPreservesInputOrder)
             }
             auto results = context.Call(std::move(children), CallOptions{3, CallFailurePolicy::kCollectAll});
             EXPECT_EQ(results.size(), 3U);
-            EXPECT_EQ(results[0].ResultData(), "0");
-            EXPECT_EQ(results[1].ResultData(), "1");
-            EXPECT_EQ(results[2].ResultData(), "2");
+            EXPECT_EQ(std::get<ExecutionSuccess>(results[0].value).result.InlineData(), "0");
+            EXPECT_EQ(std::get<ExecutionSuccess>(results[1].value).result.InlineData(), "1");
+            EXPECT_EQ(std::get<ExecutionSuccess>(results[2].value).result.InlineData(), "2");
             return ExecutionOutcome::Succeeded("ordered");
         }),
         [completions, gate](ExecutionInvocation, ExecutionDone done) {
@@ -572,7 +573,7 @@ TEST(WorkflowRuntimeTest, CollectionCallUsesSingleInvokeAndPreservesInputOrder)
     );
     auto result = Submit(runtime, "root");
     ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
-    EXPECT_EQ(result.get().ResultData(), "ordered");
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.get().value).result.InlineData(), "ordered");
 }
 
 TEST(WorkflowRuntimeTest, StopPendingDoesNotSubmitAfterInlineFailure)
@@ -855,7 +856,7 @@ TEST(WorkflowRuntimeTest, BoundsAllRetainedBatchResultsTogether)
         std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
             std::vector<ExecutionInvocation> children(2, Child("child"));
             auto results = context.Call(std::move(children), CallOptions{2});
-            EXPECT_EQ(results[0].ResultData(), "12");
+            EXPECT_EQ(std::get<ExecutionSuccess>(results[0].value).result.InlineData(), "12");
             EXPECT_EQ(results[1].Code(), ExecutionCode::kUnavailable);
             return ExecutionOutcome::Succeeded("bounded");
         }),

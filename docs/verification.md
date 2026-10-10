@@ -1,5 +1,53 @@
 # DCP 验证约定
 
+## 2026-10-10：载荷不变量、临时数据索引与执行结果值
+
+ExecutionPayload 以 InlinePayload/DataReference 私有互斥分支维护唯一 schema，PayloadSchema 移至独立窄头。
+ExecutionOutcome 改为公开成功/失败值分支，移除逐字段访问器；ExecutionFact 表达未说明、未启动或可能继续。
+调用者先选择分支再读取字段，错误码映射、有限诊断清空及执行事实更新直接维护原失败值。
+PublishedObject 保持紧凑结构，完整引用和 Ready 在 Store 同一锁内提交，不增加字段私有化及访问器转发。
+
+ProducerDataStore 按目标直接判断期限，并在底层文件租约获取后复核发布和请求期限。
+对象/租约分别维护有序到期索引，taskId 索引覆盖发布权及仍存活的获取租约；根取消保留单次扫描。
+登记及索引在同一锁内建立/移除，分配异常回滚，最后资源使用者在锁外归还文件、容量和来源保活。
+本轮迁移公共 C++ 值接口并重编 Platform/Plugin 消费者；RPC v5、HTTP v3、声学 protobuf v1、Model 算法 ABI 和数据库 Schema 保持。
+
+| 实际命令/范围 | 结果与日志（相对 build/） |
+|---|---|
+| `./scripts/build.sh debug`、`./scripts/build.sh release` | 两配置正式程序通过；data-outcome-debug-production.log、data-outcome-release-production.log |
+| `./scripts/run_tests.sh debug --suite contracts --suite data --suite transport --suite platform --suite plugin_framework --suite model -- --parallel 1` | 71/71；data-outcome-debug-accepted.log |
+| 同一消费者选择的 Release，`--parallel 2` | 71/71；data-outcome-release-final.log；最后仅测试采样顺序修正，受影响的 ComputeRuntime 下行独立复验 |
+| `./scripts/run_tests.sh debug --suite acoustic --regex '^dcp_acoustic_(workflow\|section_executor\|section_codec\|calculation_json)_test$' -- --parallel 2` | 4/4；data-outcome-acoustic-final.log |
+| `./scripts/run_tests.sh {debug,release} --suite plugin_framework --regex '^dcp_plugin_compute_runtime_test$' -- --parallel 1 --repeat until-fail:{20,10}` | Debug 连续 20 次、Release 连续 10 次通过；data-outcome-compute-debug-repeat.log、data-outcome-compute-release-repeat.log |
+| 既有 ASan/UBSan 配置，构建并运行 13 个合同/数据/通信、Job/Task、节点数据解析及插件运行时消费者 | 13/13；data-outcome-asan-accepted.log；实际目标及参数见下文 |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/{debug,release}` | 生产禁链、实际头闭包、独立消费者及动态库检查通过；data-outcome-debug-dependencies.log、data-outcome-release-dependencies.log |
+| `./scripts/verify.sh format` 本轮 51 个手写文件 | LLVM 18 通过；data-structure-format-files.txt、data-structure-format.log |
+| `./scripts/verify.sh tidy --mode debug` 关键生产及测试单元 | 13 个不同编译单元无阻断；data-outcome-tidy-final.log、data-outcome-callers-tidy.log、data-outcome-compute-tidy.log；既有复杂度、冗余初始化等提示保留，不按指标拆分 |
+| `git diff --check` | 通过 |
+
+ASan/UBSan 使用 `cmake --build build/asan --parallel 3 --target` 构建以下目标，再以精确同名正则运行 CTest：
+`dcp_contracts_execution_contract_test`、`dcp_data_producer_store_test`、`dcp_data_read_lease_test`、
+`dcp_transport_execution_v5_codec_test`、`dcp_platform_node_data_resolution_test`、`dcp_platform_job_registry_test`、
+`dcp_platform_job_result_store_test`、`dcp_platform_job_task_coordinator_test`、`dcp_platform_job_task_tree_test`、
+`dcp_plugin_compute_runtime_test`、`dcp_plugin_runtime_test`、`dcp_plugin_workflow_runtime_test`、`dcp_plugin_runtime_rpc_test`。
+CTest 参数为 `--test-dir build/asan --output-on-failure --parallel 2 -R '^(上述目标名的精确或表达式)$'`；
+`ASAN_OPTIONS=detect_leaks=1:halt_on_error=1`、`UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`，
+LSan 仅使用既有 `test/sanitizers/BrpcLeak.supp`，没有新增抑制。
+
+回归覆盖引用误传发布入口、schema/长度转换拒绝、候选 schema/回执补齐、非法失败码及互斥执行事实，
+以及发布失败回滚、相同对象多租约、发布权退出后的任务取消、根归属隔离、后台清理阻塞时的逻辑期限、
+取消/到期/Close 后既有借用存活，最后借用退出才归还真实容量。通知尾部仍占用原排队字节及会话信用。
+
+初轮迁移编译及分支处理漏项、测试屏障临时对象析构阻塞等记录保留，不计为通过。
+并行配置测试曾竞争临时端口：Model 探针读取了另一测试的 test.blocked 实例，随后 Model 绑定失败；
+独立复验通过，最终网络测试按配置分开执行。端口预留机制属于测试设施的后续改进范围。
+最终串行批次另暴露 future 就绪早于通知尾部退出的测试竞争；快照断言已移至现有资源归还等待之后，
+不改变生产生命周期，修正后重复及最终消费者选择均通过。
+
+未执行全仓全部测试、TSan、aarch64 实机、安装包或生产部署；未测量索引性能或进程 RSS。
+索引分配异常回滚经源码路径核对，未注入 bad_alloc；发布/容量失败回滚及资源尾部已实际回归。
+本节为提交前验证记录；用户数据与原离线缓存保留，未推送、部署或发布。
+
 ## 2026-10-10：taskId、任务树与 RPC v5
 
 删除公共 TaskScope 和独立 scopeId，TaskTree 独占 list 节点并以迭代器维护父子关系；

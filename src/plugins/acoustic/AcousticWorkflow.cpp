@@ -62,8 +62,8 @@ OperationRef<std::string, acoustic::SectionResultMessage> SectionOperation(
         };
     };
     operation.decode = [](ExecutionPayload payload) -> CallResult<acoustic::SectionResultMessage> {
-        if (!payload.IsInline() || payload.schemaId != acoustic::kSectionResultSchema || payload.schemaVersion != 1 ||
-            payload.encoding != PayloadEncoding::kProtobuf) {
+        if (!payload.IsInline() || payload.SchemaId() != acoustic::kSectionResultSchema ||
+            payload.SchemaVersion() != 1 || payload.Encoding() != PayloadEncoding::kProtobuf) {
             return CallFailure{ExecutionCode::kExecutionFailed, "内部声学结果schema不匹配", {}};
         }
         auto decoded = acoustic::SectionCodec::DecodeResult(payload.InlineData());
@@ -327,8 +327,8 @@ AcousticWorkflow::AcousticWorkflow(
 ExecutionOutcome AcousticWorkflow::ExecuteWorkflow(const ExecutionRequest& request, const WorkflowContext& context)
 {
     if (request.operation != acoustic::kCalculateOperation || !request.input.IsInline() ||
-        request.input.schemaId != acoustic::kCalculationRequestSchema || request.input.schemaVersion != 1 ||
-        request.input.encoding != PayloadEncoding::kJson) {
+        request.input.SchemaId() != acoustic::kCalculationRequestSchema || request.input.SchemaVersion() != 1 ||
+        request.input.Encoding() != PayloadEncoding::kJson) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "完整声学操作或JSON schema不匹配");
     }
     auto decoded = acoustic::DecodeCalculationRequest(request.input.InlineData());

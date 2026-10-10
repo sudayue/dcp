@@ -17,6 +17,8 @@
 #include "support/acoustic/EnvironmentTestSupport.h"
 
 namespace dcp::plugin {
+using dcp::execution_contract::ExecutionFailure;
+using dcp::execution_contract::ExecutionSuccess;
 namespace {
 using namespace execution_contract;
 using Json = nlohmann::json;
@@ -123,7 +125,7 @@ struct CallDriver
                             beforeConsume(original, result);
                         }
                         const auto code = result.Code();
-                        const auto message = result.Message();
+                        const auto message = result.message;
                         const bool accepted = consume(original, result);
                         outcomes[original] = ExecutionOutcome::Failed(
                             code == ExecutionCode::kSucceeded ? ExecutionCode::kNotDispatched : code, message
@@ -160,10 +162,10 @@ TEST(AcousticWorkflowTest, KeepsRepeatedOriginalSlotsAndEachActualChildReceipt)
     const auto environment = fixture.Options();
     CallDriver driver;
     const auto result = Calculate(environment, Request(environment), driver);
-    ASSERT_TRUE(result.IsSucceeded()) << result.Message();
+    ASSERT_TRUE(result.IsSucceeded()) << result.message;
     EXPECT_EQ(driver.dispatched, 3U);
     acoustic::v1::CalculationResult decoded;
-    ASSERT_TRUE(decoded.ParseFromString(result.ResultData()));
+    ASSERT_TRUE(decoded.ParseFromString(std::get<ExecutionSuccess>(result.value).result.InlineData()));
     ASSERT_EQ(decoded.sections_size(), 3);
     ASSERT_EQ(decoded.executions_size(), 3);
     EXPECT_EQ(decoded.sections(0).bearing_deg(), 90.0);
@@ -186,7 +188,7 @@ TEST(AcousticWorkflowTest, InvalidReceiveRoleRejectsBothInputsBeforeFirstDispatc
     const auto result = Calculate(environment, request, driver);
     EXPECT_EQ(result.Code(), ExecutionCode::kInvalidArgument);
     EXPECT_EQ(driver.dispatched, 0U);
-    EXPECT_TRUE(result.ResultData().empty());
+    EXPECT_FALSE(result.IsSucceeded());
 }
 
 TEST(AcousticWorkflowTest, RejectsChildReceiptFromDifferentReleaseOperationOrMissingInstance)
@@ -208,7 +210,7 @@ TEST(AcousticWorkflowTest, RejectsChildReceiptFromDifferentReleaseOperationOrMis
         );
         CallDriver driver;
         driver.beforeConsume = [&receipt](std::size_t, ExecutionOutcome& result) {
-            ASSERT_TRUE(result.IsSucceeded()) << result.Message();
+            ASSERT_TRUE(result.IsSucceeded()) << result.message;
             result = ExecutionOutcome::Succeeded(std::move(result).TakeResult(), "", receipt);
         };
         AcousticWorkflowOptions options;
@@ -216,7 +218,7 @@ TEST(AcousticWorkflowTest, RejectsChildReceiptFromDifferentReleaseOperationOrMis
         const auto result = Calculate(environment, Request(environment), driver, options);
         EXPECT_EQ(result.Code(), ExecutionCode::kInstanceMismatch);
         EXPECT_EQ(driver.dispatched, 1U);
-        EXPECT_TRUE(result.ResultData().empty());
+        EXPECT_FALSE(result.IsSucceeded());
     }
 }
 TEST(AcousticWorkflowTest, RejectsInputAndFinalBudgetBeforePreparingOrDispatchingRoles)
@@ -251,7 +253,7 @@ TEST(AcousticWorkflowTest, FileChangeBetweenBearingsDiscardsEarlierSuccess)
     const auto result = Calculate(environment, Request(environment), driver, options);
     EXPECT_EQ(result.Code(), ExecutionCode::kExecutionFailed);
     EXPECT_EQ(driver.dispatched, 1U);
-    EXPECT_TRUE(result.ResultData().empty());
+    EXPECT_FALSE(result.IsSucceeded());
 }
 TEST(AcousticWorkflowTest, FileChangeBeforeConsumingACompletedChildRejectsItsResult)
 {
@@ -259,7 +261,7 @@ TEST(AcousticWorkflowTest, FileChangeBeforeConsumingACompletedChildRejectsItsRes
     const auto environment = fixture.Options();
     CallDriver driver;
     driver.beforeConsume = [&](std::size_t index, ExecutionOutcome& result) {
-        ASSERT_TRUE(result.IsSucceeded()) << result.Message();
+        ASSERT_TRUE(result.IsSucceeded()) << result.message;
         if (index == 0) {
             const auto path = std::filesystem::path(environment.bathymetry.path);
             std::filesystem::last_write_time(path, std::filesystem::last_write_time(path) + std::chrono::seconds(1));
@@ -268,7 +270,7 @@ TEST(AcousticWorkflowTest, FileChangeBeforeConsumingACompletedChildRejectsItsRes
     const auto result = Calculate(environment, Request(environment), driver);
     EXPECT_EQ(result.Code(), ExecutionCode::kExecutionFailed);
     EXPECT_EQ(driver.dispatched, 1U);
-    EXPECT_TRUE(result.ResultData().empty());
+    EXPECT_FALSE(result.IsSucceeded());
 }
 TEST(AcousticWorkflowTest, FileChangeAfterAllChildrenOrDuringFinalEncodingDiscardsCompleteField)
 {
@@ -297,7 +299,7 @@ TEST(AcousticWorkflowTest, FileChangeAfterAllChildrenOrDuringFinalEncodingDiscar
         const auto result = Calculate(environment, Request(environment), driver);
         EXPECT_EQ(result.Code(), ExecutionCode::kExecutionFailed);
         EXPECT_EQ(driver.dispatched, 3U);
-        EXPECT_TRUE(result.ResultData().empty());
+        EXPECT_FALSE(result.IsSucceeded());
     }
 }
 TEST(AcousticWorkflowTest, PhysicalFirstErrorStopsNewWindowAndDoesNotReturnPartialSuccess)
@@ -309,8 +311,9 @@ TEST(AcousticWorkflowTest, PhysicalFirstErrorStopsNewWindowAndDoesNotReturnParti
     CallDriver driver;
     driver.beforeConsume = [](std::size_t index, ExecutionOutcome& outcome) {
         if (index == 0 && outcome.IsSucceeded()) {
-            auto result =
-                std::get<acoustic::SectionResultMessage>(acoustic::SectionCodec::DecodeResult(outcome.ResultData()));
+            auto result = std::get<acoustic::SectionResultMessage>(
+                acoustic::SectionCodec::DecodeResult(std::get<ExecutionSuccess>(outcome.value).result.InlineData())
+            );
             result.output.frequencyHz += 1.0;
             auto encoded = std::get<std::string>(acoustic::SectionCodec::EncodeResult(result));
             outcome = ExecutionOutcome::Succeeded(
@@ -322,7 +325,7 @@ TEST(AcousticWorkflowTest, PhysicalFirstErrorStopsNewWindowAndDoesNotReturnParti
     const auto result = Calculate(environment, request, driver);
     EXPECT_EQ(result.Code(), ExecutionCode::kExecutionFailed);
     EXPECT_EQ(driver.prepared, 4U);
-    EXPECT_TRUE(result.ResultData().empty());
+    EXPECT_FALSE(result.IsSucceeded());
 }
 TEST(AcousticWorkflowTest, PreservesChildFailureDiagnosticsAndUnknownExecutionFact)
 {
@@ -334,10 +337,10 @@ TEST(AcousticWorkflowTest, PreservesChildFailureDiagnosticsAndUnknownExecutionFa
     };
     const auto result = Calculate(environment, Request(environment), driver);
     EXPECT_EQ(result.Code(), ExecutionCode::kTimeout);
-    EXPECT_EQ(result.Diagnostics(), "准确尾部事实");
-    EXPECT_EQ(result.ExternalCode(), 17);
+    EXPECT_EQ(std::get<ExecutionFailure>(result.value).diagnostics, "准确尾部事实");
+    EXPECT_EQ(std::get<ExecutionFailure>(result.value).externalCode, 17);
     EXPECT_TRUE(result.ExecutionMayContinue());
-    EXPECT_TRUE(result.ResultData().empty());
+    EXPECT_FALSE(result.IsSucceeded());
 }
 }  // namespace
 }  // namespace dcp::plugin

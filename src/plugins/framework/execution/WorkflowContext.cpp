@@ -4,6 +4,7 @@
 #include <utility>
 
 namespace dcp::plugin {
+using dcp::execution_contract::ExecutionFailure;
 
 WorkflowContext::WorkflowContext(
     CallPort call, std::function<bool()> stopRequested, std::function<void(WorkflowProgress)> progress,
@@ -39,9 +40,8 @@ std::vector<execution_contract::ExecutionOutcome> WorkflowContext::Call(
 
 CallFailure WorkflowContext::Failure(const execution_contract::ExecutionOutcome& outcome)
 {
-    return {
-        outcome.Code(), outcome.Message(), outcome.Diagnostics(), outcome.ExternalCode(), outcome.ExecutionMayContinue()
-    };
+    const auto& failure = std::get<ExecutionFailure>(outcome.value);
+    return {failure.code, outcome.message, failure.diagnostics, failure.externalCode, outcome.ExecutionMayContinue()};
 }
 
 std::vector<execution_contract::ExecutionOutcome> WorkflowContext::CallImpl(

@@ -26,6 +26,7 @@
 #include "transport/ExecutionV5Codec.h"
 
 namespace dcp {
+using dcp::execution_contract::ExecutionSuccess;
 struct PluginClient::Impl
 {
     explicit Impl(PluginClientOptions options)
@@ -181,11 +182,13 @@ void PluginClient::ExecuteAsync(
             auto outcome = protocol::v5::ReadOutcome(
                 std::move(response), request.request_id(), selection, outputSchema, maxResultBytes
             );
-            const auto& receipt = outcome.Receipt();
-            if (outcome.IsSucceeded() && receipt && receipt->pluginInstanceId != target.instanceId) {
-                outcome = ExecutionOutcome::Failed(
-                    ExecutionCode::kInstanceMismatch, "实际插件回执的实例不匹配", {}, std::nullopt, true
-                );
+            if (const auto* success = std::get_if<ExecutionSuccess>(&outcome.value)) {
+                const auto& receipt = success->receipt;
+                if (receipt && receipt->pluginInstanceId != target.instanceId) {
+                    outcome = ExecutionOutcome::Failed(
+                        ExecutionCode::kInstanceMismatch, "实际插件回执的实例不匹配", {}, std::nullopt, true
+                    );
+                }
             }
             if (outcome.Code() == ExecutionCode::kInstanceMismatch) {
                 RemoveChannel();

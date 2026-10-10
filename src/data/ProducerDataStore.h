@@ -3,6 +3,8 @@
 #define DCP_DATA_PRODUCER_DATA_STORE_H
 
 #include <chrono>
+#include <cstddef>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -56,7 +58,9 @@ public:
     ~ProducerDataStore();
     ProducerDataStore(const ProducerDataStore&) = delete;
     ProducerDataStore& operator=(const ProducerDataStore&) = delete;
-    /** @brief 输入在返回前写入并校验；keepAlive覆盖来源任务真实退出，最后一个借用退出后才销毁。 */
+    /** @brief 仅发布非空 inline 字节，引用输入返回 kInvalidArgument；写入并校验后一次提交 Ready。
+     * keepAlive 覆盖来源任务真实退出，最后一个借用退出后才销毁；异常撤销本次登记及索引。
+     */
     DataPublishResult Publish(
         const execution_contract::ExecutionPayload& payload, std::string nodeInstanceId, DataTimePoint expiresAt,
         std::shared_ptr<void> keepAlive = {}, std::optional<DataOrigin> origin = std::nullopt
@@ -66,16 +70,20 @@ public:
         execution_contract::ExecutionPayload& payload, std::string nodeInstanceId, DataTimePoint expiresAt,
         std::shared_ptr<void> keepAlive = {}, std::optional<DataOrigin> origin = std::nullopt
     );
+    /** @brief 只描述未到发布期限的 Ready 对象；不依赖后台清理是否已完成。 */
     std::optional<DataReference> Describe(const DataReference& reference);
+    /** @brief 获取前及底层存储借用后复核两个期限；租约期限允许晚于发布期限。 */
     DataAcquireResult Acquire(const DataReference& reference, DataTimePoint expiresAt);
     /** @brief 返回拥有的借用；释放/到期不截断已经开始的分块读取。 */
     std::shared_ptr<DataObjectLease> Borrow(const DataReference& reference, const std::string& leaseId);
     bool Release(const DataReference& reference, const std::string& leaseId);
     /** @brief 删除发布者持有权；已获取租约仍可读，新获取明确失败。 */
     bool ReleaseSource(const DataReference& reference);
-    /** @brief 已验证取消入口撤销该准确scope/根拥有的对象及空闲租约；在途Read借用正常结束。 */
+    /** @brief 已验证取消入口按任务索引撤销发布权及获取租约；在途 Read 借用正常结束。 */
     void CancelTask(const std::string& taskId);
+    /** @brief 单次扫描撤销根归属；不决定任务权限，也不记录取消后的准入墓碑。 */
     void CancelRoot(const std::string& rootTaskId);
+    /** @brief 根据对象/租约各自的有序期限索引回收，到期不截断已经借出的读取。 */
     void Sweep(DataTimePoint now);
     /** @brief 关闭新获取并撤销发布权；在途Read拥有的借用可以结束，所有回调在锁外销毁。 */
     void Close();

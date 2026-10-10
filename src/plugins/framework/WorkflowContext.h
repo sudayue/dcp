@@ -16,6 +16,7 @@
 #include "contracts/ExecutionContract.h"
 
 namespace dcp::plugin {
+using dcp::execution_contract::ExecutionSuccess;
 
 /** @brief 装配层注入的异步单次调用；拥有输入，完成可内联，完成责任只能交付一次。
  * 返回的可选取消函数仅请求子调用结束，不能声称远端算法已经退出。
@@ -256,7 +257,7 @@ public:
                 if (!outcome.IsSucceeded()) {
                     return Failure(outcome);
                 }
-                const auto& actualReceipt = outcome.Receipt();
+                const auto& actualReceipt = std::get<ExecutionSuccess>(outcome.value).receipt;
                 if (!actualReceipt) {
                     return CallFailure{execution_contract::ExecutionCode::kInternal, "子结果缺少实际回执", {}};
                 }

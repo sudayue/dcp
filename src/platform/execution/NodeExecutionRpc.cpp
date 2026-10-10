@@ -16,6 +16,7 @@
 #include "transport/ExecutionV5Codec.h"
 
 namespace dcp {
+using dcp::execution_contract::ExecutionSuccess;
 namespace {
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
@@ -36,13 +37,16 @@ struct Reply
         }
         brpc::ClosureGuard guard(completion);
         try {
-            if (outcome.IsSucceeded() && !outcome.Receipt()) {
-                outcome = ExecutionOutcome::Failed(
-                    ExecutionCode::kInternal, "成功响应缺少实际插件回执", {}, std::nullopt, true
-                );
+            PayloadSchema schema;
+            if (const auto* success = std::get_if<ExecutionSuccess>(&outcome.value)) {
+                if (!success->receipt) {
+                    outcome = ExecutionOutcome::Failed(
+                        ExecutionCode::kInternal, "成功响应缺少实际插件回执", {}, std::nullopt, true
+                    );
+                } else {
+                    schema = success->result.Schema();
+                }
             }
-            const auto& result = outcome.Result();
-            const PayloadSchema schema{result.schemaId, result.schemaVersion, result.encoding};
             protocol::v5::WriteOutcome(requestId, selection, schema, {}, std::move(outcome), response);
         } catch (...) {
             controller->SetFailed("无法写入 Worker 执行响应");

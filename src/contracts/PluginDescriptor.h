@@ -11,7 +11,7 @@
 #include <string_view>
 #include <vector>
 
-#include "PayloadEncoding.h"
+#include "PayloadSchema.h"
 
 namespace dcp {
 
@@ -20,14 +20,6 @@ enum class PluginSource
 {
     kBuiltin,
     kExternal,
-};
-
-/** @brief 一个操作的输入或输出数据合同。 */
-struct PayloadSchema
-{
-    std::string id;
-    std::uint32_t version = 1;
-    execution_contract::PayloadEncoding encoding = execution_contract::PayloadEncoding::kJson;
 };
 
 /** @brief 可被路由的业务操作及其输入输出合同。 */
@@ -117,8 +109,6 @@ struct PluginSelection
     PayloadSchema input;
 };
 
-bool operator==(const PayloadSchema& left, const PayloadSchema& right) noexcept;
-bool operator!=(const PayloadSchema& left, const PayloadSchema& right) noexcept;
 bool operator==(const PluginOperation& left, const PluginOperation& right) noexcept;
 bool operator==(const PluginCapacity& left, const PluginCapacity& right) noexcept;
 bool operator==(const PluginDescriptor& left, const PluginDescriptor& right) noexcept;

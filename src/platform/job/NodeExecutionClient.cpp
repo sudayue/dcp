@@ -24,6 +24,7 @@
 #include "transport/ExecutionV5Codec.h"
 
 namespace dcp {
+using dcp::execution_contract::ExecutionSuccess;
 struct NodeExecutionClient::Impl
 {
     explicit Impl(NodeExecutionClientOptions options)
@@ -129,11 +130,14 @@ void NodeExecutionClient::ExecuteAsync(
             auto outcome = protocol::v5::ReadOutcome(
                 std::move(response), request.request_id(), selection, outputSchema, maxResultBytes
             );
-            const auto& receipt = outcome.Receipt();
-            if (outcome.IsSucceeded() && (!receipt || receipt->pluginInstanceId != target.pluginInstanceId)) {
-                return ExecutionOutcome::Failed(
-                    ExecutionCode::kInstanceMismatch, "节点返回的插件实例与固定目的实例不一致", {}, std::nullopt, true
-                );
+            if (const auto* success = std::get_if<ExecutionSuccess>(&outcome.value)) {
+                const auto& receipt = success->receipt;
+                if (!receipt || receipt->pluginInstanceId != target.pluginInstanceId) {
+                    return ExecutionOutcome::Failed(
+                        ExecutionCode::kInstanceMismatch, "节点返回的插件实例与固定目的实例不一致", {}, std::nullopt,
+                        true
+                    );
+                }
             }
             if (outcome.Code() == ExecutionCode::kInstanceMismatch) {
                 NodeExecutionClient::RemoveChannel(impl, target, channel);

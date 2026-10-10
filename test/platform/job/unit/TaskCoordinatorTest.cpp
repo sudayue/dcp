@@ -377,14 +377,14 @@ TEST_F(TaskCoordinatorTest, RootAndChildKeepOwnBindingAndRetainCapacityUntilBoth
     const auto workflowScope = IssuedScope(0);
     auto child = Invocation("compute");
     child.callerTaskId = workflowScope;
-    child.request.input.body = std::string("子");
+    child.request.input.InlineData() = "子";
     child.maxResultBytes = 32;
     int childCompletions = 0;
     const auto deadline = TaskTimePoint::clock::now() + 120s;
     m_tasks->InvokeChild(std::move(child), deadline, [&](ChildOutcome) { ++childCompletions; });
 
     auto root = Invocation("compute_public");
-    root.request.input.body = std::string("root");
+    root.request.input.InlineData() = "root";
     root.maxResultBytes = 64;
     const auto rootId = GenerateUuidV4();
     ASSERT_FALSE(m_tasks->AdmitRoot(rootId, root, deadline));

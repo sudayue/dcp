@@ -24,6 +24,8 @@
 #include "support/PluginRequest.h"
 
 namespace dcp::plugin {
+using dcp::execution_contract::ExecutionFailure;
+using dcp::execution_contract::ExecutionSuccess;
 namespace {
 
 using execution_contract::ExecutionCode;
@@ -217,7 +219,7 @@ TEST(ComputeRuntimeTest, ExecutesValidJsonObject)
 
     const auto result = Calculate(runtime, R"({"input":1})");
     EXPECT_EQ(ExecutionCode::kSucceeded, result.Code());
-    EXPECT_EQ(R"({"echo":{"input":1}})", result.ResultData());
+    EXPECT_EQ(R"({"echo":{"input":1}})", std::get<ExecutionSuccess>(result.value).result.InlineData());
     EXPECT_EQ(1, observer->calls.load());
     EXPECT_EQ("plugin-instance", runtime.InstanceId());
 }
@@ -240,7 +242,7 @@ TEST(ComputeRuntimeTest, ExecutionKeepsInputAfterCallerChangesBuffer)
 
     ASSERT_TRUE(entered);
     EXPECT_EQ(ExecutionCode::kSucceeded, result.Code());
-    EXPECT_EQ(R"({"echo":{"value":"original"}})", result.ResultData());
+    EXPECT_EQ(R"({"echo":{"value":"original"}})", std::get<ExecutionSuccess>(result.value).result.InlineData());
 }
 
 TEST(ComputeRuntimeTest, ForwardsOpaqueInputAndRejectsOversizedInput)
@@ -249,7 +251,9 @@ TEST(ComputeRuntimeTest, ForwardsOpaqueInputAndRejectsOversizedInput)
     EXPECT_EQ(ExecutionCode::kSucceeded, Calculate(runtime, "[]").Code());
     EXPECT_EQ(ExecutionCode::kSucceeded, Calculate(runtime, "invalid").Code());
     const std::string binary("A\0\xffZ", 4);
-    EXPECT_EQ(R"({"echo":)" + binary + "}", Calculate(runtime, binary).ResultData());
+    EXPECT_EQ(
+        R"({"echo":)" + binary + "}", std::get<ExecutionSuccess>(Calculate(runtime, binary).value).result.InlineData()
+    );
     EXPECT_EQ(ExecutionCode::kInvalidArgument, Calculate(runtime, std::string(65, 'x')).Code());
 }
 
@@ -267,7 +271,7 @@ TEST(ComputeRuntimeTest, MapsExecutorFailureExceptionAndForwardsSuccessResult)
     observer->arrayResult = true;
     const auto forwarded = Calculate(runtime, "{}");
     EXPECT_EQ(ExecutionCode::kSucceeded, forwarded.Code());
-    EXPECT_EQ("[]", forwarded.ResultData());
+    EXPECT_EQ("[]", std::get<ExecutionSuccess>(forwarded.value).result.InlineData());
 }
 
 TEST(ComputeRuntimeTest, CapacityRejectsWhenNoQueueSlotRemains)
@@ -369,7 +373,7 @@ TEST(ComputeRuntimeTest, ExecutionTimeoutFaultsPermanentlyWithoutReleasingActual
     caller.join();
     EXPECT_EQ(ExecutionCode::kTimeout, first.Code());
     EXPECT_TRUE(first.ExecutionMayContinue());
-    EXPECT_NE(first.Message().find("执行超时"), std::string::npos);
+    EXPECT_NE(first.message.find("执行超时"), std::string::npos);
 
     // 旧算法尚未结束时拒绝后续计算，实际槽位不得被复用。
     const auto second = Calculate(runtime, "{}");
@@ -612,21 +616,21 @@ TEST(ComputeRuntimeTest, PreservesResultLimitsAndFailureDiagnostics)
     ComputeRuntime runtime(std::move(executor), options);
     for (const auto& result : {std::string("{}"), std::string("[]"), std::string(""), std::string("x")}) {
         observer->result = ExecutionOutcome::Succeeded(result);
-        EXPECT_EQ(result, Calculate(runtime, "{}").ResultData());
+        EXPECT_EQ(result, std::get<ExecutionSuccess>(Calculate(runtime, "{}").value).result.InlineData());
     }
     observer->result = ExecutionOutcome::Succeeded(std::string(65, 'x'));
     EXPECT_EQ(ExecutionCode::kExecutionFailed, Calculate(runtime, "{}").Code());
     observer->result = ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "计算失败", R"({"converged":false})");
-    EXPECT_EQ(R"({"converged":false})", Calculate(runtime, "{}").Diagnostics());
+    EXPECT_EQ(R"({"converged":false})", std::get<ExecutionFailure>(Calculate(runtime, "{}").value).diagnostics);
     for (const auto& result : {std::string("not-json"), std::string(65, 'x')}) {
         observer->result = ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "计算失败", result);
         const auto outcome = Calculate(runtime, "{}");
         if (result.size() <= options.maxResultBytes) {
-            EXPECT_EQ(result, outcome.Diagnostics());
+            EXPECT_EQ(result, std::get<ExecutionFailure>(outcome.value).diagnostics);
         } else {
-            EXPECT_TRUE(outcome.Diagnostics().empty());
+            EXPECT_TRUE(std::get<ExecutionFailure>(outcome.value).diagnostics.empty());
         }
-        EXPECT_EQ("计算失败", outcome.Message());
+        EXPECT_EQ("计算失败", outcome.message);
     }
 }
 
@@ -677,17 +681,17 @@ TEST(ComputeRuntimeTest, QueuedCallerDeadlineReleasesBytesWithoutInvokingAlgorit
         EXPECT_EQ(result.Code(), ExecutionCode::kTimeout);
         EXPECT_FALSE(result.ExecutionMayContinue());
         EXPECT_EQ(observer->calls.load(), 1);
-        const auto snapshot = runtime.Snapshot();
-        EXPECT_EQ(snapshot.state, ComputeRuntimeState::kRunning);
-        EXPECT_EQ(snapshot.queued, 0);
-        EXPECT_EQ(snapshot.queuedBytes, 0);
     }
-    // 完成通知与其捕获资源释放是独立事实；等待实际会话预留归还后再验证替代准入。
+    // future 就绪不证明通知尾部已退出；先等待实际会话预留归还，再核对排队字节与替代准入。
     const auto releaseDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
     while (options.admission->Snapshot().sessions != 1 && std::chrono::steady_clock::now() < releaseDeadline) {
         std::this_thread::yield();
     }
     EXPECT_EQ(options.admission->Snapshot().sessions, 1U);
+    const auto snapshot = runtime.Snapshot();
+    EXPECT_EQ(snapshot.state, ComputeRuntimeState::kRunning);
+    EXPECT_EQ(snapshot.queued, 0);
+    EXPECT_EQ(snapshot.queuedBytes, 0);
     auto replacement = StartCalculate(runtime, "{}");
     observer->Release();
     EXPECT_TRUE(first.get().IsSucceeded());
@@ -802,7 +806,7 @@ TEST(ComputeRuntimeTest, PerCallResultBudgetAndInvalidCapacityAreEnforced)
     observer->result = ExecutionOutcome::Succeeded(std::string(6, 'x'));
     const auto oversized = StartWithBudget(runtime, "{}", MakeBudget(std::chrono::seconds(1), 5)).get();
     EXPECT_EQ(oversized.Code(), ExecutionCode::kExecutionFailed);
-    EXPECT_TRUE(oversized.ResultData().empty());
+    EXPECT_FALSE(oversized.IsSucceeded());
     EXPECT_TRUE(StartWithBudget(runtime, "{}", MakeBudget(std::chrono::seconds(1), 6)).get().IsSucceeded());
     EXPECT_EQ(
         StartWithBudget(runtime, "{}", MakeBudget(std::chrono::seconds(1), 0)).get().Code(),
