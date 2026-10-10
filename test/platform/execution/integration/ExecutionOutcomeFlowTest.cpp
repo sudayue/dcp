@@ -18,12 +18,13 @@
 
 #include "application/PlatformApp.h"
 #include "infra/identity/Uuid.h"
-#include "infra/protocol/ExecutionV4Codec.h"
-#include "infra/protocol/TaskInvocationClient.h"
 #include "plugin_runtime_v4.pb.h"
+#include "plugins/framework/execution/PluginTaskRpcBinding.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/JobTestSupport.h"
 #include "support/PortUtils.h"
+#include "transport/ExecutionV4Codec.h"
+#include "transport/TaskInvocationClient.h"
 
 namespace dcp {
 namespace {
@@ -131,7 +132,7 @@ protected:
         if (m_worker) {
             // 模拟服务只有同步Execute，Join后没有执行或通知借用；准确报告这个事实。
             // 生产端不能从逻辑失败或失联推导退出。
-            TaskInvocationClient lifecycle(m_workerEndpoint, TaskRpcDestination::kLocalNode);
+            TaskInvocationClient lifecycle(m_workerEndpoint, plugin::BindPluginTaskRpc());
             for (auto state : m_worker->ExecutionStates()) {
                 state.phase = execution_contract::ExecutionPhase::kDrained;
                 EXPECT_TRUE(lifecycle.Report(state));

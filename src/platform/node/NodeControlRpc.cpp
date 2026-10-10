@@ -9,7 +9,7 @@
 #include "NodeService.h"
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
-#include "infra/protocol/ExecutionV4Codec.h"
+#include "transport/ExecutionV4Codec.h"
 
 namespace dcp {
 namespace {

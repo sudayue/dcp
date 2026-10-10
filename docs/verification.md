@@ -1,5 +1,37 @@
 # DCP 验证约定
 
+## 2026-10-10 infra 职责拆分验收
+
+用户确认的方案已实施：infra 只保留 config/log/identity/net，未恢复已删除的 json。
+公共 C++ 值合同与独立公共线上合同位于 contracts；共同数据和通信分别位于 data、transport。
+平台专用客户端、任务支持、生产者解析和统计聚合归 Platform；节点/控制任务服务由各自角色绑定。
+所有任务通信仍使用唯一请求/取消/排空账本，线上协议与业务执行政策保持。
+
+| 实际命令与范围 | 结果 | 证据 |
+|---|---|---|
+| ./scripts/build.sh debug；./scripts/build.sh release | 三个正式程序及探针均成功 | infra-split-final-debug-build.log、infra-split-release-build.log |
+| ./scripts/run_tests.sh debug --xml -- --parallel 1 | 最终 106/106，264.15 秒；包含三组件隔离安装、Model 两种 ABI、科学回归和三拓扑 | infra-split-debug-verified-tests.log |
+| ./scripts/run_tests.sh release --suite contracts --suite data --suite transport --suite platform --suite plugin_framework --suite acoustic --suite model --xml -- --parallel 3 | 88/88，21.33 秒 | infra-split-release-tests.log |
+| 修正后的 Model/任务绑定消费者，两配置分别专项重跑 | 各 2/2；其他 Release 消费者未受测试夹具修正影响 | infra-split-consumer-recheck.log、infra-split-release-consumer-recheck.log |
+| python3 scripts/ci/check-target-dependencies.py --build-dir build/debug；build/release | 两配置生产图、文件职责、真实头闭包、独立值消费者与动态依赖通过 | infra-split-debug-dependencies.log、infra-split-release-dependencies.log |
+| python3 test/scripts/test_target_dependencies.py；test_proto_generation.py；test_run_tests_suites.py --source-dir . --build-dir build/debug | 32/32、3/3、11/11；最终 CTest 再次覆盖 | 实际工具输出及完整 Debug 日志 |
+| ./scripts/verify.sh format 本轮文件 | 77 个不同手写文件通过，末次两测试修正复验通过 | infra-split-format-paths.txt、infra-split-format.log、infra-split-test-format-recheck.log |
+| ./scripts/verify.sh tidy --mode debug 所选生产与测试单元 | 12 个不同编译单元通过；两测试最终修正复验通过 | infra-split-tidy.log、infra-split-test-tidy-recheck.log |
+| 起点 c7c5a78b 与当前 Proto descriptor_set 对照 | 57 个消息/枚举/服务定义逐字节相同，排除源文件归属 | infra-split-wire-check.py、infra-split-wire-before/before.pb、infra-split-wire-after.pb |
+
+以上日志位于 build/。原失败记录保留：首次 Debug 为 104/106，打包期间文档更新造成共享资产摘要不一致；
+冻结文档后的第二次为 105/106，安装已通过，但 Model 测试夹具将 ReserveFailure::kUnavailable 误映射为 NotFound。
+完成通知可早于通信尾部释放预留，夹具现按明确预留结果分类，不改变生产容量政策。新增异步测试的 promise
+由完成闭包共享保活，失败路径也不借用已返回的测试栈。第三次为 105/106，Model 已通过，但多节点脚本的
+未知模型监听探测断言失败；隔离复验 1/1 通过。最终采用串行全量，完整失败日志保留为
+infra-split-debug-tests.log、infra-split-debug-final-tests.log、infra-split-debug-complete-tests.log。
+最终全量及两配置相关消费者全部复验通过。
+
+静态分析仍有既有冗余初始化、按值参数和复杂度提示，以及 GTest 宏展开的提示；没有阻断诊断或新增抑制。
+本轮未执行全仓 tidy、Sanitizer、ARM 实机、多机器、容器重建或部署/发布。已执行本机正式安装消费者。
+本轮按用户后续指令提交；用户数据与离线归档保持。
+
+
 ## 2026-10-10：任务 RPC 接口收敛
 
 TaskInvocationRpcSupport 由每次接收固定配置和匿名校验函数的自由函数，改为构造时绑定实例身份、

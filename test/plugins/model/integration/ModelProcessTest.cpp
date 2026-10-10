@@ -31,7 +31,6 @@
 #include "execution/PluginClient.h"
 #include "execution/PluginRegistrationRpc.h"
 #include "infra/identity/Uuid.h"
-#include "infra/protocol/ExecutionV4Codec.h"
 #include "job/NodeExecutionClient.h"
 #include "node/NodeControlRpc.h"
 #include "node/NodeProbeClient.h"
@@ -40,6 +39,7 @@
 #include "plugins/model/ModelPackage.h"
 #include "projection/RuntimeDb.h"
 #include "support/PortUtils.h"
+#include "transport/ExecutionV4Codec.h"
 
 namespace dcp::plugin {
 namespace {
@@ -245,7 +245,11 @@ public:
             execution_contract::MakePluginSelection(invocation), invocation.request.input.ByteSize(),
             invocation.maxResultBytes
         );
-        if (std::holds_alternative<ReserveFailure>(reserved)) {
+        if (const auto* failure = std::get_if<ReserveFailure>(&reserved)) {
+            // 完成通知可能早于通信尾部释放预留；容量拒绝仍是 Unavailable，不能冒充合同缺失。
+            if (*failure == ReserveFailure::kUnavailable) {
+                return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "测试 Master 调度容量仍被占用");
+            }
             return ExecutionOutcome::Failed(ExecutionCode::kNotFound, "测试 Master 没有满足合同的 Worker");
         }
         auto reservation = std::make_shared<NodeReservation>(std::get<NodeReservation>(std::move(reserved)));

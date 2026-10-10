@@ -48,7 +48,9 @@ combined = 同进程控制与执行组件，本地 NodeExecutionService 直接�
 
 ```text
 src/contracts/ 公共执行、发布、scope、结果与数据引用值合同
-src/infra/     协议通信、数据和技术基础能力
+src/infra/     配置、日志、身份和网络基础工具
+src/data/      共同数据存储、发布、租约和传输
+src/transport/ 共同执行 codec 与任务通信
 src/platform/  application、job、node、execution、api、projection
 src/modules/   environment、acoustic 的领域实现
 src/plugins/   framework、acoustic、model 的独立进程装配及接入
@@ -404,10 +406,17 @@ Platform 的 `platform.max_input_bytes` 统一控制接收与发布广告上限�
 
 ## 公共合同与协议开发
 
-contracts 只包含跨 Platform/插件的业务值合同；通用 Proto 和通信在 infra/protocol，声学 Proto 在
+contracts 的纯 C++ 目标包含跨 Platform/插件的业务值合同，公共 Proto 独立位于 contracts/protocol；
+共同通信在 transport，平台内部 Proto 归所属业务，声学 Proto 在
 modules/acoustic/protocol。两处复用 cmake/DcpProto.cmake，不重复生成；生成头、协议版本和安装路径保持兼容。
 合同测试使用 `./scripts/run_tests.sh debug --suite contracts`，通信/数据使用 `--suite infra`。
 
 NodeSession 的身份、容量和心跳独立于 NodeControlClient 的地址与 RPC 参数；现行 YAML 键保持兼容。
 TaskInvocationClient 的 CloseInvocations 保留最终报告，所有执行尾部退出后再 Close/WaitDrained；
 禁止在自身完成回调中等待排空。编码失败通过传输错误暴露，不改写已提交的业务结果。
+
+## 数据与协议开发归属
+
+公共 C++ 值合同及独立公共 Proto 位于 contracts；共同运行实现位于 data、transport。
+Platform 内部协议及 RPC 支持归所属业务，插件绑定归 framework/execution。
+测试入口增加 data、transport suite；生成入口必须显式声明 IMPORT_DIRS/DEPENDS，重复文件或生成名配置失败。

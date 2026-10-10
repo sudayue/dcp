@@ -22,11 +22,11 @@
 
 #include "application/PlatformApp.h"
 #include "infra/identity/Uuid.h"
-#include "infra/protocol/ExecutionV4Codec.h"
 #include "node_control_v4.pb.h"
 #include "node_execution_v4.pb.h"
 #include "plugin_registration_v4.pb.h"
 #include "plugin_runtime_v4.pb.h"
+#include "transport/ExecutionV4Codec.h"
 
 namespace dcp {
 namespace {

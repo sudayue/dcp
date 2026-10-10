@@ -4,8 +4,8 @@
 #include <cstddef>
 #include <string>
 
-#include "infra/protocol/TaskInvocationRpcSupport.h"
-#include "task_v4.pb.h"
+#include "platform/job/TaskInvocationRpcSupport.h"
+#include "task_control_v4.pb.h"
 
 namespace dcp {
 class TaskCoordinator;

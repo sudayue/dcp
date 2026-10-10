@@ -10,6 +10,7 @@
 | [代码可理解性审查](reviews/readability-2026-10-05.md) | 2026-10-05 问题样例、跨模块关系、行为验收与未覆盖范围 |
 | [4.0生产计划](remediation/platform-4.0-production-plan.md) | 当前产品迁移、验收合同与边界 |
 | [4.0实施记录](remediation/platform-4.0-functional.md) | 实际代码、命令、结果与剩余范围 |
+| [infra 职责拆分实施记录](remediation/infra-boundary-split-2026-10-10.md) | 公共合同、共同运行机制与专用适配的拆分及本轮验证 |
 | [架构收口计划](remediation/architecture-consolidation-2026-10-08.md) | 生命周期、规则归属、容器与文档整改 |
 | [acoustic-integration-plan.md](acoustic-integration-plan.md) | 2.x声学SDK接入的历史阶段记录 |
 

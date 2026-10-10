@@ -10,7 +10,7 @@
 #include <utility>
 
 #include "TaskTree.h"
-#include "infra/data/ProducerDataStore.h"
+#include "data/ProducerDataStore.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "node/NodeService.h"

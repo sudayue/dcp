@@ -17,7 +17,7 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 
-#include "infra/data/DataDigest.h"
+#include "data/DataDigest.h"
 #include "infra/identity/Uuid.h"
 #include "job/JobRegistry.h"
 #include "support/JobTestSupport.h"

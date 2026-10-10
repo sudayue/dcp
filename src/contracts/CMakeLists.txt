@@ -3,3 +3,5 @@ add_library(dcp_execution_contract STATIC ExecutionContract.cpp PluginDescriptor
 add_library(dcp::execution_contract ALIAS dcp_execution_contract)
 target_include_directories(dcp_execution_contract PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(dcp_execution_contract PRIVATE dcp::identity dcp::warnings)
+
+add_subdirectory(protocol)

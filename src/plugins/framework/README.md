@@ -34,3 +34,6 @@ WorkflowContext 的 Call 支持单次、集合和惰性准备窗口；输入所�
 公共值合同来自 contracts；PluginRuntime 在提交前调用共同规则补齐完整输出 schema 和实际实例回执。
 RPC 编码失败作为传输事实报告，不改变已提交的业务结果。TaskInvocationClient 共享子调用与退出报告账本，
 停止先 CloseInvocations，保留报告通道直到执行尾部退出，再 Close 全部通信并确认排空。
+
+PluginTaskRpcBinding 只依赖公共任务合同，绑定本机节点服务与节点 UUID。共同通信账本归 transport，
+生产者与读取运行能力归 data；插件不包含/链接 Platform 内部协议或 RPC 支持。

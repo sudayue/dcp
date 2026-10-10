@@ -354,7 +354,7 @@ GatewayHttpResponse HttpGateway::Handle(const GatewayHttpRequest& request)
             }
             const auto storage = (m_queries.results ? m_queries.results() : JobResultStoreSnapshot{});
             const auto tasks = (m_queries.tasks ? m_queries.tasks() : TaskCoordinatorSnapshot{});
-            const auto data = (m_queries.data ? m_queries.data() : data::DataStatistics{});
+            const auto data = (m_queries.data ? m_queries.data() : PlatformDataStatistics{});
             return Reply(
                 200, {{"tasks",
                        {{"root_trees", tasks.rootTrees},

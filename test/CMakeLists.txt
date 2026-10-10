@@ -7,7 +7,7 @@ if(NOT DCP_PYTHON3_EXECUTABLE OR NOT EXISTS "${DCP_PYTHON3_EXECUTABLE}")
     message(FATAL_ERROR "BUILD_TESTING=ON 必须提供可用的 python3，不能缩小测试集合")
 endif()
 
-set(DCP_TEST_MODULES contracts infra platform plugin_framework model scripts acoustic environment tools)
+set(DCP_TEST_MODULES contracts infra data transport platform plugin_framework model scripts acoustic environment tools)
 set(DCP_TEST_LAYERS unit integration system)
 
 function(dcp_label_test test_name module layer)
@@ -38,6 +38,11 @@ function(dcp_add_script_test)
 endfunction()
 
 if(DCP_PYTHON3_EXECUTABLE)
+    dcp_add_script_test(
+        NAME dcp_scripts_proto_generation_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_proto_generation.py
+        MODULE scripts LAYER unit TIMEOUT 90
+    )
     dcp_add_script_test(
         NAME dcp_scripts_build_delivery_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_build_delivery.py
@@ -147,6 +152,8 @@ if(GTest_FOUND)
 
     add_subdirectory(contracts)
     add_subdirectory(infra)
+    add_subdirectory(data)
+    add_subdirectory(transport)
     add_subdirectory(modules)
     add_subdirectory(plugins)
     add_subdirectory(platform)

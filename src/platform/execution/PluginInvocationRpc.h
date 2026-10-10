@@ -7,7 +7,7 @@
 #include <string>
 
 #include "contracts/ChildInvocation.h"
-#include "infra/protocol/TaskInvocationRpcSupport.h"
+#include "platform/job/TaskInvocationRpcSupport.h"
 #include "task_v4.pb.h"
 
 namespace dcp {

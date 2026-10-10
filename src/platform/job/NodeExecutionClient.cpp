@@ -19,9 +19,9 @@
 
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
-#include "infra/protocol/ExecutionTransportFailure.h"
-#include "infra/protocol/ExecutionV4Codec.h"
 #include "node_execution_v4.pb.h"
+#include "platform/execution/ExecutionTransportFailure.h"
+#include "transport/ExecutionV4Codec.h"
 
 namespace dcp {
 struct NodeExecutionClient::Impl

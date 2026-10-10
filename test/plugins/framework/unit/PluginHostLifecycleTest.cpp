@@ -18,10 +18,10 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
-#include "infra/protocol/ExecutionV4Codec.h"
 #include "plugin_registration_v4.pb.h"
 #include "plugin_runtime_v4.pb.h"
 #include "plugins/framework/application/PluginHostApp.h"
+#include "transport/ExecutionV4Codec.h"
 
 namespace dcp::plugin {
 namespace {

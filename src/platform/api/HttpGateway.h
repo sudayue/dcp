@@ -10,8 +10,8 @@
 #include <utility>
 #include <vector>
 
+#include "DataStatistics.h"
 #include "contracts/ExecutionContract.h"
-#include "infra/data/DataStatistics.h"
 #include "job/JobResultStore.h"
 #include "job/TaskTypes.h"
 
@@ -40,7 +40,7 @@ struct GatewayHttpResponse
 struct HttpGatewayQueries
 {
     std::function<TaskCoordinatorSnapshot()> tasks;
-    std::function<data::DataStatistics()> data;
+    std::function<PlatformDataStatistics()> data;
     std::function<JobResultStoreSnapshot()> results;
     std::function<bool()> projectionAvailable;
     std::function<bool()> projectionConverged;

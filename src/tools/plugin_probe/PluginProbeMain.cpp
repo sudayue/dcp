@@ -9,8 +9,8 @@
 
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
-#include "infra/protocol/ExecutionV4Codec.h"
 #include "plugin_runtime_v4.pb.h"
+#include "transport/ExecutionV4Codec.h"
 
 int main(int argc, char** argv)
 {

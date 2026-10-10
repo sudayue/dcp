@@ -18,8 +18,9 @@
 #include "execution/NodeExecutionService.h"
 #include "execution/PluginInvocationRpc.h"
 #include "infra/identity/Uuid.h"
-#include "infra/protocol/ExecutionV4Codec.h"
-#include "infra/protocol/TaskInvocationClient.h"
+#include "plugins/framework/execution/PluginTaskRpcBinding.h"
+#include "transport/ExecutionV4Codec.h"
+#include "transport/TaskInvocationClient.h"
 
 namespace dcp {
 namespace {
@@ -186,7 +187,7 @@ TEST_F(PluginInvocationRpcTest, ZeroByteCallAndCancelledCompletionTailRemainTrac
     ASSERT_EQ(server.AddService(&rpc, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
     ASSERT_EQ(server.Start("127.0.0.1:0", nullptr), 0);
     TaskInvocationClient client(
-        "127.0.0.1:" + std::to_string(server.listen_address().port), TaskRpcDestination::kLocalNode
+        "127.0.0.1:" + std::to_string(server.listen_address().port), plugin::BindPluginTaskRpc()
     );
     std::promise<void> completionEntered;
     auto completionPending = completionEntered.get_future();

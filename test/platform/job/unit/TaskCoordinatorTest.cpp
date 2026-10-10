@@ -11,8 +11,8 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
-#include "infra/data/DataOptions.h"
-#include "infra/data/ProducerDataStore.h"
+#include "data/DataOptions.h"
+#include "data/ProducerDataStore.h"
 #include "infra/identity/Uuid.h"
 #include "job/TaskCoordinator.h"
 #include "node/NodeService.h"

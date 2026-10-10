@@ -61,14 +61,14 @@ class TargetDependenciesTest(unittest.TestCase):
 
     def test_layer_sources_reject_ownership_inversions_and_allow_value_ports(self):
         for path, include in (("src/platform/job/JobTypes.h", "job/JobService.h"),
-                              ("src/platform/job/JobRegistry.h", "infra/data/DataClient.h"),
+                              ("src/platform/job/JobRegistry.h", "data/DataClient.h"),
                               ("src/platform/execution/NodeExecutionService.cpp", "task_v4.pb.h"),
                               ("src/plugins/framework/execution/ComputeRuntime.h", "plugins/framework/execution/PluginRuntimeRpc.h"),
                               ("src/platform/execution/PluginClient.h", "plugins/framework/PluginExecutor.h")):
             with self.subTest(path=path, include=include):
                 self.assertTrue(CHECKER.layer_source_errors(ROOT / path, f'#include "{include}"'))
         self.assertEqual([], CHECKER.layer_source_errors(ROOT / "src/platform/job/JobRegistry.h",
-                         '#include "infra/data/DataReadLease.h"\n#include <bthread/mutex.h>'))
+                         '#include "data/DataReadLease.h"\n#include <bthread/mutex.h>'))
 
     def test_bthread_packaging_does_not_allow_owned_runtime_protocol_dependency(self):
         edges = [("dcp_platform_job", "brpc::brpc"),
@@ -86,7 +86,7 @@ class TargetDependenciesTest(unittest.TestCase):
             root = Path(directory)
             path = root / "src/platform/runtime/task/Hidden.h"
             path.parent.mkdir(parents=True)
-            path.write_text('#include "infra/data/DataClient.h"', encoding="utf-8")
+            path.write_text('#include "data/DataClient.h"', encoding="utf-8")
             self.assertTrue(CHECKER.check_layer_sources(root))
             path.write_text('#include "core/task/TaskTypes.h"', encoding="utf-8")
             self.assertEqual([], CHECKER.check_layer_sources(root))
@@ -94,9 +94,9 @@ class TargetDependenciesTest(unittest.TestCase):
     def test_runtime_actual_header_closure_rejects_protocol_bridge(self):
         for target in ("dcp_platform_job", "dcp_plugin_runtime", "dcp_data_store"):
             self.assertTrue(CHECKER.runtime_header_errors(target, [ROOT / "build/generated/task_v4.pb.h"]))
-            self.assertTrue(CHECKER.runtime_header_errors(target, [ROOT / "src/infra/data/DataClient.h"]))
+            self.assertTrue(CHECKER.runtime_header_errors(target, [ROOT / "src/data/DataClient.h"]))
             self.assertEqual([], CHECKER.runtime_header_errors(target, [
-                ROOT / "src/infra/data/DataReadLease.h", Path("/usr/include/bthread/mutex.h")]))
+                ROOT / "src/data/DataReadLease.h", Path("/usr/include/bthread/mutex.h")]))
         with tempfile.TemporaryDirectory() as directory:
             build_dir = Path(directory)
             output = build_dir / "CMakeFiles/dcp_platform_job.dir/Job.cpp.o"
@@ -120,6 +120,24 @@ class TargetDependenciesTest(unittest.TestCase):
             with self.subTest(source=source, dependency=dependency):
                 self.assertTrue(CHECKER.check_graph(graph_with_edges([
                     (source, "bridge"), ("bridge", dependency)])))
+
+    def test_shared_protocol_and_plugin_cannot_import_platform_internal_protocols(self):
+        for source in CHECKER.SHARED_PROTOCOL | CHECKER.DATA | CHECKER.GENERIC_PLUGIN:
+            for dependency in CHECKER.PLATFORM_PROTOCOL:
+                with self.subTest(source=source, dependency=dependency):
+                    errors = CHECKER.check_graph(graph_with_edges([
+                        (source, "bridge"), ("bridge", dependency)]))
+                    self.assertTrue(errors)
+        for source in ("src/transport/TaskInvocationClient.cpp", "src/data/DataClient.cpp",
+                       "src/plugins/framework/execution/PluginRuntimeRpc.cpp"):
+            for header in ("node_control_v4.pb.h", "node_execution_v4.pb.h", "task_control_v4.pb.h"):
+                with self.subTest(source=source, header=header):
+                    self.assertTrue(CHECKER.layer_source_errors(ROOT / source, f'#include "{header}"'))
+        self.assertEqual([], CHECKER.check_graph(graph_with_edges([
+            ("dcp_execution_client", "dcp_protocol_task_v4"),
+            ("dcp_plugin_rpc", "dcp_protocol_task_v4"),
+            ("dcp_platform_node_transport", "dcp_protocol_task_control_v4")
+        ])))
 
     def test_platform_composes_components_and_rejects_old_apps_and_business(self):
         for dependency in ("dcp_master_app", "dcp_worker_app", "dcp_standalone_core",

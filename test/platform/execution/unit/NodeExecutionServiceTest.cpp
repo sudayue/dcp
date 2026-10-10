@@ -22,10 +22,10 @@
 #include "execution/PluginDirectory.h"
 #include "execution/PluginService.h"
 #include "infra/identity/Uuid.h"
-#include "infra/protocol/ExecutionV4Codec.h"
 #include "plugin_runtime_v4.pb.h"
 #include "support/AsyncExecution.h"
 #include "support/ExecutionFixture.h"
+#include "transport/ExecutionV4Codec.h"
 
 namespace dcp {
 namespace {

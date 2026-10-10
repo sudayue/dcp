@@ -2,7 +2,7 @@
 #ifndef DCP_PLATFORM_JOB_JOB_RESULT_STORE_H
 #define DCP_PLATFORM_JOB_JOB_RESULT_STORE_H
 
-#include "infra/data/BlobStore.h"
+#include "data/BlobStore.h"
 
 namespace dcp {
 using JobResultStoreOptions = BlobStoreOptions;

@@ -21,9 +21,9 @@
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "infra/net/Endpoint.h"
-#include "infra/protocol/ExecutionTransportFailure.h"
-#include "infra/protocol/ExecutionV4Codec.h"
+#include "platform/execution/ExecutionTransportFailure.h"
 #include "plugin_runtime_v4.pb.h"
+#include "transport/ExecutionV4Codec.h"
 
 namespace dcp {
 struct PluginClient::Impl

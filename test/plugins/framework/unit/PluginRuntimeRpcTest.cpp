@@ -15,9 +15,9 @@
 #include <gtest/gtest.h>
 
 #include "infra/identity/Uuid.h"
-#include "infra/protocol/ExecutionV4Codec.h"
 #include "plugins/framework/execution/PluginRuntime.h"
 #include "plugins/framework/execution/PluginRuntimeRpc.h"
+#include "transport/ExecutionV4Codec.h"
 
 namespace dcp::plugin {
 namespace {

@@ -17,18 +17,19 @@
 #include <brpc/server.h>
 
 #include "HostProcessExitGuard.h"
-#include "infra/data/DataClient.h"
-#include "infra/data/DataRpc.h"
+#include "data/DataClient.h"
+#include "data/DataProducerRpc.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
-#include "infra/protocol/TaskInvocationClient.h"
 #include "plugins/framework/execution/ChildCallGateway.h"
 #include "plugins/framework/execution/ExecutionTracker.h"
 #include "plugins/framework/execution/PluginRuntime.h"
 #include "plugins/framework/execution/PluginRuntimeRpc.h"
+#include "plugins/framework/execution/PluginTaskRpcBinding.h"
 #include "plugins/framework/execution/WorkflowRuntime.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "plugins/framework/registration/RegistrationSession.h"
+#include "transport/TaskInvocationClient.h"
 
 namespace dcp::plugin {
 namespace {
@@ -200,7 +201,7 @@ struct PluginHostApp::Impl
         execution.admission = admission;
         if (!options.platformEndpoint.empty()) {
             built.subtasks =
-                std::make_shared<TaskInvocationClient>(options.platformEndpoint, TaskRpcDestination::kLocalNode);
+                std::make_shared<TaskInvocationClient>(options.platformEndpoint, plugin::BindPluginTaskRpc());
         }
         built.executions = std::make_shared<ExecutionTracker>();
         if (!options.platformEndpoint.empty()) {

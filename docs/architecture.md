@@ -70,7 +70,7 @@ Compute 的 RuntimeDrain 租约覆盖预算、输入、完成捕获及退出报�
 calculate通过惰性Call编排内部solve_section。HTTP进度、完整Probe及schema6实例/操作投影已接通，新组件包继续实施。
 完整阶段与实际验证见 [实施记录](remediation/platform-4.0-functional.md)。
 
-临时数据由 infra/data 的独立存储与通信目标提供；DataReference 属于 contracts 的纯值合同。载荷以inline/DataRef互斥，
+临时数据由 data 的独立存储与通信目标提供；DataReference 属于 contracts 的纯值合同。载荷以inline/DataRef互斥，
 超过64KiB即发布为引用；引用包含节点/生产者UUID、对象UUID、schema、真实长度及SHA-256，
 不携带端点或路径。端点只由当前已验证实例登记解析。节点/control只转发中间引用，
 消费插件按1MiB分块从生产者直取；业务执行器接收完整校验后的拥有字节。
@@ -105,13 +105,15 @@ Workflow(context.Call) --本机 Task RPC--> Platform --本地/节点执行--> Co
 | src/platform/execution | 本机 scope、准入、插件实例、转发与真实退出 |
 | src/platform/api | HTTP v3 适配与按职责直接查询 |
 | src/platform/projection | 消费完整快照的独立非权威数据库投影 |
+| src/data | 共同数据存储、发布与读取租约、生产者通信 |
+| src/transport | 公共执行 codec、任务通信与请求保活 |
 | src/contracts | 跨 Platform/插件的公共业务值合同 |
-| src/infra/protocol | 通用 v4 Proto、codec、请求保活和通信客户端 |
+| src/contracts/protocol | 跨 Platform/插件的公共 v4 线上合同（独立生成目标） |
 | src/modules/acoustic/protocol | 声学输入/结果 protobuf v1 |
 | src/plugins/framework | 作者接口、统一执行、Compute/Workflow、登记及进程装配 |
 | src/plugins/acoustic、src/plugins/model | 正式声学进程与 Model 包/ABI 接入进程 |
 | src/modules/environment、src/modules/acoustic | 环境读取、声学合同/准备/合成/codec 与私有数值引擎 |
-| src/infra | 协议通信、数据能力、配置、日志、身份、网络工具 |
+| src/infra | 配置、日志、身份和网络基础工具 |
 | src/tools/plugin_probe | 只读实例探测程序 |
 
 ### 职责模块与实现层
@@ -120,14 +122,14 @@ Workflow(context.Call) --本机 Task RPC--> Platform --本地/节点执行--> Co
 目标职责清单隔离，不重复建立技术层目录；application 注入跨模块端口并拥有总生命周期。
 
 - JobTable 是作业纯值状态权威；JobRegistry 维护完成权、取消条件、引用结果读取、流式校验发布和终态提交。
-  读取端口返回 infra/data/DataReadLease，传输适配由 DataClient 提供；Job 运行时不引用 RPC 类型。
+  读取端口返回 data/DataReadLease，传输适配由 DataClient 提供；Job 运行时不引用 RPC 类型。
 - TaskTree 维护冻结发布、依赖和作用域；TaskCoordinator 在绑定后统一发布大输入，根/子取消分别撤销对应数据来源权。
   数据发布保留完成闭包至使用尾部，取消不提前归还仍未确认退出的执行信用。
 - JobService 直接查询和调用同域 TaskCoordinator，先预留结果空间再冻结根合同；移除同域转接端口。
   TaskCoordinator 统一根/子选择及预留，TaskExecutionPort 装配本地或远端执行；停止策略归 NodeExecutionOptions。
 - NodeSession 维护本地/远端共用的登记、恢复、报告序号和退避；NodeControlClient 只提供其远程 RPC 适配。
 - DataReadLease 在数据运行时维护有界读取、完整拥有字节和 SHA-256；RPC 客户端只获取租约和读取数据块。
-  数据 RPC 持有本实例端点，其他生产者仅由已验证登记解析；存储/服务端/客户端指标由数据模块聚合。
+  Platform 的生产者解析 RPC 持有本实例端点，其他生产者仅由已验证登记解析；存储/服务端/客户端指标由 Platform 装配层聚合；插件 Probe 消费自身快照。
 - 平台 RPC 不依赖插件宿主实现；插件 RPC 默认值在其客户端维护，旧无消费者的 v3 插件常量已退出。
 
 节点身份/生产者/授权和本地/远程交互端口在启动装配时固定，远端控制 UUID 仍由会话实时提供。
@@ -264,7 +266,7 @@ ModelPackage 的元数据由具体入口构造发布描述；执行器只保存�
 - NodeProjection 消费 NodeService 的完整拥有型快照；使用变化合并、后台 SQLite 对账及每秒检查，失败退避重试，缺失会话转为离线。NodeService 不引用数据库或投影实现，控制/执行应答不等待 SQLite。连接可用与投影已收敛分别通过指标报告。运维投影故障不回滚注册、路由或计算。独占 owner 冲突须在写入前拒绝第二个 Master。
 - application 装配业务服务与通信；状态目标管理同步和生命周期，协议目标负责边界转换，值目标保持无状态。
 - 公共合同和业务值目标不拥有锁、线程、后台任务，不依赖 brpc/bthread/butil、protobuf 或上层组件。
-- 通用 Proto 归 infra/protocol，声学 Proto 归 modules/acoustic/protocol，使用同一 DcpProto.cmake 规则且每个文件只生成一次；protobuf 类型停留在协议适配层。
+- 公共 Proto 归 contracts/protocol，平台内部 Proto 归所属业务，声学 Proto 归 modules/acoustic/protocol，使用同一 DcpProto.cmake 规则且每个文件只生成一次；protobuf 类型停留在协议适配层。
 - Platform 库不链接插件宿主或算法；通用插件库不链接 Platform 实现。明确的消费者集成测试可组合正式组件。
 
 ## 6. 生命周期
@@ -402,7 +404,7 @@ contracts 保持完整的业务值合同；JobRecord、节点目录内部状态�
 完整发布身份、执行选择、实例广告、scope 与数据引用的相等规则由对应值类型维护，消费者直接使用
 `==/!=` 或容器比较。发布定义兼容、实例启用容量和依赖通配仍是明确的匹配规则，不能替代完整值相等。
 声学来源、准备记录、求解配置和任务关联也按完整值精确比较；物理轴容差与原核近似规则另行维护。
-合同可以使用 UUID 格式等无状态基础校验，不依赖 infra/data、infra/protocol 或业务运行实现。
+合同可以使用 UUID 格式等无状态基础校验，不依赖 data、transport 或业务运行实现。
 infra 的存储/通信目标依赖合同，目标图按职责检查，不能以整个 infra 为合同依赖。
 
 PrepareExecutionResult 在业务提交前共同校验输出及回执，补齐冻结 schema 与实际插件实例；
@@ -420,3 +422,15 @@ TaskInvocationRpcSupport 构造时固定实例身份、输入限额及具名端�
 NodeSession 拥有登记身份、容量、心跳及恢复；NodeControlClient 仅拥有控制地址和 RPC/connect 期限。
 配置 YAML 键仍保持不变，application 将旧 registration.rpc_timeout_ms 映射到通信配置。
 HTTP 的任务、数据、结果存储和投影健康通过所属对象只读端口获取，最终下载仍由 JobService/Registry 校验。
+
+## 共同运行能力与专用通信边界
+
+infra 仅维护 config/log/identity/net；infra/json 已删除。data 拥有共同数据对象/租约/传输，transport
+拥有公共执行 codec 和唯一任务通信账本。contracts/protocol 独立生成公共线上合同，纯 C++ 合同目标不传播 protobuf。
+平台内部 node_control/node_execution/task_control 分别归 node/execution/job；共享 task_v4 仅声明插件到节点的任务服务。
+PluginTaskRpcBinding 和 TaskControlRpcBinding 分别选择本跳服务 descriptor 及节点/控制 UUID，公共客户端
+在构造验证方法名、输入/输出类型和同服务约束后使用 CallMethod。生成 descriptor 覆盖进程寿命，实例规则返回拥有字符串。
+各 RPC 的请求/响应、Controller、Channel、完成权及零字节尾部仍由一个账本管理；关闭/排空和不重试政策不变。
+ExecutionControlClient、ExecutionTransportFailure、TaskInvocationRpcSupport 属于 Platform 专用窄通信目标；
+DataResolverRpc 属于 Platform/node。共同模块及插件不能包含或传递链接平台内部协议。
+数据各组件提供自身快照，application 组合 HTTP 运维视图；运维采样不参与授权、调度或排空判断。

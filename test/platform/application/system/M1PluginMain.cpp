@@ -21,12 +21,13 @@
 
 #include "infra/config/YamlReader.h"
 #include "infra/identity/Uuid.h"
-#include "infra/protocol/ExecutionV4Codec.h"
-#include "infra/protocol/TaskInvocationClient.h"
 #include "node_execution_v4.pb.h"
 #include "plugin_runtime_v4.pb.h"
 #include "plugins/framework/application/HostProcessExitGuard.h"
 #include "plugins/framework/application/PluginHostApp.h"
+#include "plugins/framework/execution/PluginTaskRpcBinding.h"
+#include "transport/ExecutionV4Codec.h"
+#include "transport/TaskInvocationClient.h"
 
 namespace {
 using Json = nlohmann::json;
@@ -297,7 +298,7 @@ int VerifyRejection(const dcp::YamlReader& reader)
         0
     };
     dcp::TaskInvocationClient client(
-        reader.Get<std::string>("workflow_node_endpoint"), dcp::TaskRpcDestination::kLocalNode
+        reader.Get<std::string>("workflow_node_endpoint"), dcp::plugin::BindPluginTaskRpc()
     );
     auto complete = std::make_shared<std::promise<dcp::execution_contract::ChildOutcome>>();
     auto result = complete->get_future();

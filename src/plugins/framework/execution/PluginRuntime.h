@@ -12,8 +12,8 @@
 #include "RuntimeDrain.h"
 #include "WorkflowRuntime.h"
 #include "contracts/ChildInvocation.h"
-#include "infra/data/DataReadLease.h"
-#include "infra/data/ProducerDataStore.h"
+#include "data/DataReadLease.h"
+#include "data/ProducerDataStore.h"
 
 namespace dcp::plugin {
 /** @brief 返回拥有型读取租约；捕获通信所有者，不借用装配对象。 */

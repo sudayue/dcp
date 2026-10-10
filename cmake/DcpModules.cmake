@@ -110,27 +110,26 @@ dcp_register_module(dcp_config infra.config utility
     HEADERS
         src/infra/config/YamlReader.h
 )
-dcp_register_module(dcp_data_store infra.data state
+dcp_register_module(dcp_data_store data state
     SOURCES
-        src/infra/data/BlobStore.cpp
-        src/infra/data/DataDigest.cpp
-        src/infra/data/DataReadLease.cpp
-        src/infra/data/ProducerDataStore.cpp
+        src/data/BlobStore.cpp
+        src/data/DataDigest.cpp
+        src/data/DataReadLease.cpp
+        src/data/ProducerDataStore.cpp
     HEADERS
-        src/infra/data/BlobStore.h
-        src/infra/data/DataDigest.h
-        src/infra/data/DataOptions.h
-        src/infra/data/DataReadLease.h
-        src/infra/data/DataStatistics.h
-        src/infra/data/ProducerDataStore.h
+        src/data/BlobStore.h
+        src/data/DataDigest.h
+        src/data/DataOptions.h
+        src/data/DataReadLease.h
+        src/data/ProducerDataStore.h
 )
-dcp_register_module(dcp_data_transport infra.data transport
+dcp_register_module(dcp_data_transport data transport
     SOURCES
-        src/infra/data/DataClient.cpp
-        src/infra/data/DataRpc.cpp
+        src/data/DataClient.cpp
+        src/data/DataProducerRpc.cpp
     HEADERS
-        src/infra/data/DataClient.h
-        src/infra/data/DataRpc.h
+        src/data/DataClient.h
+        src/data/DataProducerRpc.h
 )
 dcp_register_module(dcp_environment modules.environment domain
     SOURCES
@@ -147,23 +146,18 @@ dcp_register_module(dcp_environment_types modules.environment values
         src/modules/environment/DatasetSpec.h
         src/modules/environment/EnvironmentTypes.h
 )
-dcp_register_module(dcp_execution_client infra.protocol transport
+dcp_register_module(dcp_execution_client transport transport
     SOURCES
-        src/infra/protocol/ExecutionControlClient.cpp
-        src/infra/protocol/ExecutionTransportFailure.cpp
-        src/infra/protocol/TaskInvocationClient.cpp
-        src/infra/protocol/TaskInvocationRpcSupport.cpp
+        src/transport/TaskInvocationClient.cpp
     HEADERS
-        src/infra/protocol/ExecutionControlClient.h
-        src/infra/protocol/ExecutionTransportFailure.h
-        src/infra/protocol/TaskInvocationClient.h
-        src/infra/protocol/TaskInvocationRpcSupport.h
+        src/transport/TaskInvocationClient.h
+        src/transport/TaskRpcBinding.h
 )
-dcp_register_module(dcp_execution_codec infra.protocol transport
+dcp_register_module(dcp_execution_codec transport transport
     SOURCES
-        src/infra/protocol/ExecutionV4Codec.cpp
+        src/transport/ExecutionV4Codec.cpp
     HEADERS
-        src/infra/protocol/ExecutionV4Codec.h
+        src/transport/ExecutionV4Codec.h
 )
 dcp_register_module(dcp_execution_contract contracts values
     SOURCES
@@ -223,6 +217,7 @@ dcp_register_module(dcp_platform_api platform.api transport
         src/platform/api/HttpServer.cpp
     HEADERS
         src/platform/api/HttpGateway.h
+        src/platform/api/DataStatistics.h
         src/platform/api/HttpServer.h
         src/platform/api/HttpServerOptions.h
 )
@@ -319,13 +314,17 @@ dcp_register_module(dcp_platform_node platform.node state
 )
 dcp_register_module(dcp_platform_node_transport platform.node transport
     SOURCES
+        src/platform/node/DataResolverRpc.cpp
         src/platform/node/NodeControlClient.cpp
         src/platform/node/NodeControlRpc.cpp
         src/platform/node/NodeProbeClient.cpp
+        src/platform/node/TaskControlRpcBinding.cpp
     HEADERS
         src/platform/node/NodeControlClient.h
         src/platform/node/NodeControlRpc.h
         src/platform/node/NodeProbeClient.h
+        src/platform/node/DataResolverRpc.h
+        src/platform/node/TaskControlRpcBinding.h
 )
 dcp_register_module(dcp_platform_node_values platform.node values
     SOURCES
@@ -387,8 +386,10 @@ dcp_register_module(dcp_plugin_registration_rpc plugins.framework transport
 dcp_register_module(dcp_plugin_rpc plugins.framework transport
     SOURCES
         src/plugins/framework/execution/PluginRuntimeRpc.cpp
+        src/plugins/framework/execution/PluginTaskRpcBinding.cpp
     HEADERS
         src/plugins/framework/execution/PluginRuntimeRpc.h
+        src/plugins/framework/execution/PluginTaskRpcBinding.h
 )
 dcp_register_module(dcp_plugin_runtime plugins.framework state
     SOURCES
@@ -411,4 +412,13 @@ dcp_register_module(dcp_plugin_runtime plugins.framework state
         src/plugins/framework/execution/RuntimeAdmission.h
         src/plugins/framework/execution/RuntimeDrain.h
         src/plugins/framework/execution/WorkflowRuntime.h
+)
+
+dcp_register_module(dcp_platform_execution_rpc_support platform.execution transport
+    SOURCES src/platform/execution/ExecutionControlClient.cpp src/platform/execution/ExecutionTransportFailure.cpp
+    HEADERS src/platform/execution/ExecutionControlClient.h src/platform/execution/ExecutionTransportFailure.h
+)
+dcp_register_module(dcp_platform_task_rpc_support platform.job transport
+    SOURCES src/platform/job/TaskInvocationRpcSupport.cpp
+    HEADERS src/platform/job/TaskInvocationRpcSupport.h
 )

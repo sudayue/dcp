@@ -13,8 +13,8 @@
 #include <bthread/bthread.h>
 
 #include "ExecutionFixture.h"
-#include "infra/protocol/ExecutionV4Codec.h"
 #include "plugin_runtime_v4.pb.h"
+#include "transport/ExecutionV4Codec.h"
 
 namespace dcp::test {
 class PluginTestServer final : public dcp::plugin::v4::PluginRuntimeService

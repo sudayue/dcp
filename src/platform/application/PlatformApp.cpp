@@ -18,6 +18,8 @@
 
 #include "api/HttpGateway.h"
 #include "api/HttpServer.h"
+#include "data/DataClient.h"
+#include "data/DataProducerRpc.h"
 #include "execution/NodeExecutionRpc.h"
 #include "execution/NodeExecutionService.h"
 #include "execution/PluginClient.h"
@@ -25,23 +27,23 @@
 #include "execution/PluginInvocationRpc.h"
 #include "execution/PluginRegistrationRpc.h"
 #include "execution/PluginService.h"
-#include "infra/data/DataClient.h"
-#include "infra/data/DataRpc.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
-#include "infra/protocol/ExecutionControlClient.h"
-#include "infra/protocol/TaskInvocationClient.h"
 #include "job/JobRegistry.h"
 #include "job/JobService.h"
 #include "job/NodeExecutionClient.h"
 #include "job/TaskControlRpc.h"
+#include "node/DataResolverRpc.h"
 #include "node/NodeControlClient.h"
 #include "node/NodeControlRpc.h"
 #include "node/NodeProbeClient.h"
 #include "node/NodeService.h"
 #include "node/NodeSession.h"
+#include "platform/execution/ExecutionControlClient.h"
+#include "platform/node/TaskControlRpcBinding.h"
 #include "projection/NodeProjection.h"
 #include "projection/RuntimeDb.h"
+#include "transport/TaskInvocationClient.h"
 
 namespace dcp {
 struct PlatformApp::Impl
@@ -241,7 +243,14 @@ struct PlatformApp::Impl
             HttpGatewayQueries queries;
             queries.tasks = [components] { return components->coordinator->Snapshot(); };
             queries.results = [components] { return components->results->Snapshot(); };
-            queries.data = [components] { return components->dataRpc->Snapshot(*components->dataClient); };
+            queries.data = [components] {
+                const auto stored = components->dataStore->Snapshot();
+                const auto served = components->dataRpc->Snapshot();
+                const auto fetched = components->dataClient->Snapshot();
+                return PlatformDataStatistics{stored.storage.usedBytes, stored.objects,         stored.leases,
+                                              fetched.activeTransfers,  served.serverTransfers, fetched.bytesRead,
+                                              served.bytesServed};
+            };
             queries.projectionAvailable = [components] { return components->nodeProjection->IsAvailable(); };
             queries.projectionConverged = [components] { return components->nodeProjection->IsConverged(); };
             current.gateway = std::make_unique<HttpGateway>(*current.nodes, *current.dispatcher, std::move(queries));
@@ -275,7 +284,7 @@ struct PlatformApp::Impl
         if (HasExecution(options.role)) {
             if (options.role == PlatformRole::kExecution) {
                 current.childProxy = std::make_unique<TaskInvocationClient>(
-                    options.controlEndpoint, TaskRpcDestination::kControl, options.nodeRpc.rpcTimeoutMs
+                    options.controlEndpoint, BindTaskControlRpc(), options.nodeRpc.rpcTimeoutMs
                 );
             }
             std::function<std::string()> controlIdentity;

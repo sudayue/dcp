@@ -14,10 +14,10 @@
 
 #include "application/PlatformApp.h"
 #include "infra/identity/Uuid.h"
-#include "infra/protocol/TaskInvocationClient.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "support/ExecutionFixture.h"
 #include "support/PortUtils.h"
+#include "transport/TaskInvocationClient.h"
 
 namespace dcp {
 class PlatformAppTestPeer

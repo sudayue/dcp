@@ -1,4 +1,4 @@
-# 跨进程公共能力：执行合同、数据与基础工具。
+# 与业务无关的配置、日志、身份和端点基础工具。
 add_library(dcp_config STATIC config/YamlReader.cpp)
 add_library(dcp::config ALIAS dcp_config)
 target_include_directories(dcp_config PUBLIC ${PROJECT_SOURCE_DIR}/src)
@@ -19,11 +19,3 @@ add_library(dcp::identity ALIAS dcp_identity)
 target_include_directories(dcp_identity PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(dcp_identity PRIVATE stduuid::stduuid dcp::warnings)
 set_target_properties(dcp_identity PROPERTIES POSITION_INDEPENDENT_CODE ON)
-
-add_subdirectory(protocol)
-
-add_library(dcp_data_store STATIC data/BlobStore.cpp data/DataDigest.cpp data/ProducerDataStore.cpp data/DataReadLease.cpp)
-target_link_libraries(dcp_data_store PUBLIC dcp_execution_contract PRIVATE dcp::identity dcp::log OpenSSL::Crypto dcp::warnings)
-
-add_library(dcp_data_transport STATIC data/DataRpc.cpp data/DataClient.cpp)
-target_link_libraries(dcp_data_transport PUBLIC dcp_data_store dcp_protocol_data_v4 PRIVATE dcp_execution_codec dcp::brpc dcp::identity dcp::net dcp::log dcp::warnings)

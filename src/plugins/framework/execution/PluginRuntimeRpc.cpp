@@ -10,7 +10,7 @@
 #include <brpc/closure_guard.h>
 
 #include "PluginRuntime.h"
-#include "infra/protocol/ExecutionV4Codec.h"
+#include "transport/ExecutionV4Codec.h"
 
 namespace dcp::plugin {
 namespace {

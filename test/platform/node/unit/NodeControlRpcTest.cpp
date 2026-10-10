@@ -8,13 +8,13 @@
 #include <unistd.h>
 
 #include "infra/identity/Uuid.h"
-#include "infra/protocol/ExecutionV4Codec.h"
 #include "node/NodeControlRpc.h"
 #include "node/NodeProbeClient.h"
 #include "node/NodeService.h"
 #include "node_execution_v4.pb.h"
 #include "projection/RuntimeDb.h"
 #include "support/PluginAdvertisementTestSupport.h"
+#include "transport/ExecutionV4Codec.h"
 
 namespace dcp {
 namespace {

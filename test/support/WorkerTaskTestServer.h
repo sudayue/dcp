@@ -13,8 +13,8 @@
 #include <bthread/bthread.h>
 
 #include "ExecutionFixture.h"
-#include "infra/protocol/ExecutionV4Codec.h"
 #include "node_execution_v4.pb.h"
+#include "transport/ExecutionV4Codec.h"
 
 namespace dcp::test {
 class WorkerTaskTestServer final : public dcp::node::v4::NodeExecutionService

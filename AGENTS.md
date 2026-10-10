@@ -35,11 +35,13 @@ Client --HTTP v3--> Platform(combined) --本地直接派发--> Plugin Process
 | `src/platform/node/` | 节点目录、租约、登记会话及所属通信适配 |
 | `src/platform/execution/` | 本机准入、scope、插件目录、转发和真实退出 |
 | `src/platform/api/`、`projection/` | HTTP v3；非权威运维快照投影 |
+| `src/data/` | 共同数据存储、发布与读取租约、生产者通信 |
+| `src/transport/` | 公共执行 codec、任务通信与请求保活 |
 | `src/contracts/` | Platform 与插件共同遵循的业务值合同，不管理运行生命周期 |
-| `src/infra/protocol/` | 通用 v4 协议、codec、请求保活与通信客户端 |
+| `src/contracts/protocol/` | 跨 Platform/插件的公共 v4 线上合同（独立生成目标） |
 | `src/plugins/framework/` | 作者接口、统一执行、Compute/Workflow、登记与进程装配 |
 | `src/plugins/acoustic/`、`model/` | 两个正式独立插件进程及具体加载器 |
-| `src/infra/` | 协议通信、数据、配置、日志、身份、网络窄目标 |
+| `src/infra/` | 配置、日志、身份和网络基础工具 |
 | `src/modules/` | 环境/声学合同、准备、codec、合成与独立数值求解 |
 | `src/tools/plugin_probe/` | 只读实例探针 |
 | `test/` | 模块级 unit/integration/system、脚本合同测试和性能探针 |
@@ -55,11 +57,12 @@ Client --HTTP v3--> Platform(combined) --本地直接派发--> Plugin Process
 
 - 目录按业务组织，application 装配值规则、有状态服务和协议适配。值目标不引用同步、传输或装配实现；
   状态目标管理锁、线程和生命周期，协议类型留在 transport 目标。职责以 cmake/DcpModules.cmake 为准。
-- 公共业务值合同属于 `contracts`；只有跨 Platform 与插件共享的合同上移，业务内部状态仍由所属模块维护。
+- 公共 C++ 业务值合同属于 `contracts`；只有跨 Platform 与插件共享的合同上移，业务内部状态仍由所属模块维护。
   合同允许无状态基础校验，不依赖存储、协议通信或运行生命周期实现。
 - 公共能力通过 `dcp_protocol_*_v4`、声学protobuf v1、`dcp::config`、`dcp::log` 等窄目标传播。
   不为修复编译错误给值目标重新引入传输层依赖。
-- 通用 Proto 属于 `src/infra/protocol/`，声学 Proto 属于 `src/modules/acoustic/protocol/`；
+- 公共 Proto 属于 `src/contracts/protocol/`，平台内部 Proto 归 node/execution/job 的 protocol 子目录；
+  声学 Proto 属于 `src/modules/acoustic/protocol/`；
   共用 `cmake/DcpProto.cmake`，各文件仅生成一次，protoc 来自 `protobuf::protoc`。
   protobuf 类型停留在 RPC 适配层；北向 HTTP 使用 cpp-httplib + nlohmann/json。
 - Platform与Plugin宿主不互相链接实现；combined在同一PlatformApp装配正式控制/执行组件，本地直接派发。

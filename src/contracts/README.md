@@ -13,5 +13,8 @@ PrepareExecutionResult 在提交前校验候选结果并建立完整输出 schem
 ValidateExecutionResult 为持有冻结合同的边界复核提供同一规则。二者不提交终态、不发布数据、不证明执行退出。
 业务服务仍分别决定取消、授权与真实资源释放。公共端口只是值接口，不拥有 RPC、线程或组件。
 
-目标允许无状态基础校验，不依赖 infra/data、infra/protocol、Platform 或插件宿主实现。
+目标允许无状态基础校验，不依赖 data、transport、Platform 或插件宿主实现。
 协议类型和生成头不进入作者接口。该目录不新增可安装 SDK。
+
+protocol 子目录保存公共线上合同并使用独立生成目标；dcp_execution_contract 仍为纯 C++ 值目标。
+公共 Proto 的生成头只供通信适配，不能通过值目标向插件作者接口传播。

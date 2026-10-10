@@ -5,8 +5,8 @@
 #include <memory>
 
 #include "ExecutionTracker.h"
-#include "infra/data/DataReadLease.h"
-#include "infra/data/ProducerDataStore.h"
+#include "data/DataReadLease.h"
+#include "data/ProducerDataStore.h"
 #include "plugins/framework/WorkflowContext.h"
 
 namespace dcp::plugin {

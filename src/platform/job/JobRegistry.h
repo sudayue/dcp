@@ -13,7 +13,7 @@
 #include "JobOptions.h"
 #include "JobResultStore.h"
 #include "JobTable.h"
-#include "infra/data/DataReadLease.h"
+#include "data/DataReadLease.h"
 
 namespace dcp {
 enum class JobResultCode
