@@ -63,12 +63,6 @@ dcp_add_gtest(dcp_infra_log_config_test
 
 
 
-dcp_add_gtest(dcp_infra_json_object_text_test
-    MODULE infra LAYER unit
-    SOURCES ${PROJECT_SOURCE_DIR}/test/infra/json/unit/JsonObjectTextTest.cpp
-    INCLUDES ${DCP_COMMON_TEST_INCLUDES}
-    LIBS dcp_json
-)
 
 
 

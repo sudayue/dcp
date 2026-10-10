@@ -186,10 +186,6 @@ dcp_register_module(dcp_identity infra.identity utility
     HEADERS
         src/infra/identity/Uuid.h
 )
-dcp_register_module(dcp_json infra.json utility
-    HEADERS
-        src/infra/json/JsonObjectText.h
-)
 dcp_register_module(dcp_log infra.log utility
     SOURCES
         src/infra/log/LogConfig.cpp

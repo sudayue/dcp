@@ -19,6 +19,13 @@ extern "C" int SolveTestStringRef(const std::string& input, std::string& output)
     return 0;
 }
 
+/// 原样返回载荷，验证模型边界允许任意合法 JSON 输入和成功输出。
+extern "C" int SolvePassthroughStringRef(const std::string& input, std::string& output)
+{
+    output = input;
+    return 0;
+}
+
 /// string_ref：按输入 JSON 中的 sleep_ms 字段休眠后回显，供容量打满等故障 E2E 占用 Worker 并发槽位。
 extern "C" int SolveSleepStringRef(const std::string& input, std::string& output)
 {

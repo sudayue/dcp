@@ -39,7 +39,7 @@ Client --HTTP v3--> Platform(combined) --本地直接派发--> Plugin Process
 | `src/infra/protocol/` | 通用 v4 协议、codec、请求保活与通信客户端 |
 | `src/plugins/framework/` | 作者接口、统一执行、Compute/Workflow、登记与进程装配 |
 | `src/plugins/acoustic/`、`model/` | 两个正式独立插件进程及具体加载器 |
-| `src/infra/` | 协议通信、数据、配置、日志、身份、网络和 JSON 窄目标 |
+| `src/infra/` | 协议通信、数据、配置、日志、身份、网络窄目标 |
 | `src/modules/` | 环境/声学合同、准备、codec、合成与独立数值求解 |
 | `src/tools/plugin_probe/` | 只读实例探针 |
 | `test/` | 模块级 unit/integration/system、脚本合同测试和性能探针 |

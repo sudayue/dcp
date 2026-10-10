@@ -111,7 +111,7 @@ Workflow(context.Call) --本机 Task RPC--> Platform --本地/节点执行--> Co
 | src/plugins/framework | 作者接口、统一执行、Compute/Workflow、登记及进程装配 |
 | src/plugins/acoustic、src/plugins/model | 正式声学进程与 Model 包/ABI 接入进程 |
 | src/modules/environment、src/modules/acoustic | 环境读取、声学合同/准备/合成/codec 与私有数值引擎 |
-| src/infra | 协议通信、数据能力、配置、日志、身份、网络与 JSON 工具 |
+| src/infra | 协议通信、数据能力、配置、日志、身份、网络工具 |
 | src/tools/plugin_probe | 只读实例探测程序 |
 
 ### 职责模块与实现层

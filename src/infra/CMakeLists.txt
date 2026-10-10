@@ -20,10 +20,6 @@ target_include_directories(dcp_identity PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(dcp_identity PRIVATE stduuid::stduuid dcp::warnings)
 set_target_properties(dcp_identity PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-add_library(dcp_json INTERFACE)
-target_include_directories(dcp_json INTERFACE ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(dcp_json INTERFACE nlohmann_json::nlohmann_json dcp::warnings)
-
 add_subdirectory(protocol)
 
 add_library(dcp_data_store STATIC data/BlobStore.cpp data/DataDigest.cpp data/ProducerDataStore.cpp data/DataReadLease.cpp)

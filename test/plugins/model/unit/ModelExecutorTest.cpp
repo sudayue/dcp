@@ -310,8 +310,23 @@ TEST_F(ModelExecutorTest, ValidatesJsonInModelBoundary)
     std::string error;
     auto executor = LoadExecutor(m_modelDir, error);
     ASSERT_NE(executor, nullptr) << error;
-    EXPECT_EQ(Execute(*executor, "[]").Code(), execution_contract::ExecutionCode::kInvalidArgument);
-    EXPECT_EQ(Execute(*executor, "invalid").Code(), execution_contract::ExecutionCode::kInvalidArgument);
+    for (const auto* payload : {"", "   ", "invalid", "{\"a\":}", "{}extra", "{}{}", "[1,]"}) {
+        EXPECT_EQ(Execute(*executor, payload).Code(), execution_contract::ExecutionCode::kInvalidArgument) << payload;
+    }
+}
+
+TEST_F(ModelExecutorTest, AcceptsAnyValidJsonInputAndSuccessfulOutput)
+{
+    WriteModelInfo("test_model", "V1.5", "SolvePassthroughStringRef");
+    std::string error;
+    auto executor = LoadExecutor(m_modelDir, error);
+    ASSERT_NE(executor, nullptr) << error;
+    for (const auto* payload : {"{}", "[]", "[1,2,3]", "42", "\"str\"", "true", "false", "null", "  [1]\r\n"}) {
+        const auto result = Execute(*executor, payload);
+        ASSERT_TRUE(result.IsSucceeded()) << payload << ": " << result.Message();
+        EXPECT_EQ(result.ResultData(), payload);
+        EXPECT_EQ(result.Result().schemaId, "model.json");
+    }
 }
 
 TEST_F(ModelExecutorTest, RejectsAlgorithmSuccessContainingNonJsonOutput)
@@ -323,7 +338,7 @@ TEST_F(ModelExecutorTest, RejectsAlgorithmSuccessContainingNonJsonOutput)
     const auto result = Execute(*executor, "{}");
     EXPECT_EQ(result.Code(), execution_contract::ExecutionCode::kExecutionFailed);
     EXPECT_TRUE(result.ResultData().empty());
-    EXPECT_NE(result.Message().find("JSON object"), std::string::npos);
+    EXPECT_NE(result.Message().find("合法 JSON"), std::string::npos);
 }
 
 }  // namespace

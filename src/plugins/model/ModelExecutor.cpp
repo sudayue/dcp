@@ -5,9 +5,10 @@
 #include <chrono>
 #include <utility>
 
+#include <nlohmann/json.hpp>
+
 #include "ModelLibrary.h"
 #include "ModelPackage.h"
-#include "infra/json/JsonObjectText.h"
 
 namespace dcp::plugin {
 
@@ -48,8 +49,8 @@ execution_contract::ExecutionOutcome ModelExecutor::Execute(
     if (request.input.ByteSize() > m_impl->maxPayloadBytes) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "请求载荷超过插件限制");
     }
-    if (!common::IsJsonObjectText(request.input.InlineData())) {
-        return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "模型输入必须是 JSON object");
+    if (!nlohmann::json::accept(request.input.InlineData())) {
+        return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "模型输入必须是合法 JSON");
     }
     if (std::chrono::steady_clock::now() >= context.deadline) {
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "模型调用前期限已耗尽");
@@ -62,9 +63,9 @@ execution_contract::ExecutionOutcome ModelExecutor::Execute(
     if (!result.IsSucceeded()) {
         return result;
     }
-    if (!common::IsJsonObjectText(result.ResultData())) {
+    if (!nlohmann::json::accept(result.ResultData())) {
         return ExecutionOutcome::Failed(
-            ExecutionCode::kExecutionFailed, "模型成功结果不符合 model.json JSON object 合同"
+            ExecutionCode::kExecutionFailed, "模型成功结果不符合 model.json 合法 JSON 合同"
         );
     }
     const auto message = result.Message();
