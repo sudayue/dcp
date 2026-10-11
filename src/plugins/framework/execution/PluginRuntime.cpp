@@ -436,7 +436,9 @@ bool PluginRuntime::WaitStopped()
     if (m_compute) {
         clean = m_compute->WaitStopped() && clean;
     }
-    return m_drain.WaitUntil(m_options.shutdown->Deadline()) && clean;
+    const auto deadline = m_options.shutdown->Deadline();
+    clean = m_drain.WaitUntil(deadline) && clean;
+    return m_options.executions->WaitReportsDrained(deadline) && clean;
 }
 void PluginRuntime::Stop()
 {

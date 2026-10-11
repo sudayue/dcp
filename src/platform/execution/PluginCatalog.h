@@ -65,6 +65,7 @@ class PluginCatalog
 public:
     explicit PluginCatalog(PluginCatalogOptions options = {});
 
+    /** @brief 校验完整冻结登记后提交实例及路由；拒绝或准备失败保留原目录和在途信用。 */
     RegisterResult ReplaceVerified(const node_execution::RegisterPluginCommand& command, node_execution::TimePoint now);
     bool Touch(const node_execution::RuntimeToken& expected, node_execution::TimePoint now);
 
@@ -98,6 +99,9 @@ private:
     };
 
     void RemoveRouteMember(const node_execution::PluginInstance& instance);
+    RegisterResult CommitRegistration(
+        node_execution::PluginInstance instance, std::optional<node_execution::PluginRemoved> replaced
+    );
     void RemoveInstance(const std::string& instanceId);
     bool MatchesToken(const node_execution::PluginInstance& instance, const node_execution::RuntimeToken& token) const;
 

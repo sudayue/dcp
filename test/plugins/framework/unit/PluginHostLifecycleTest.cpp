@@ -458,3 +458,80 @@ TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsLi
 
 }  // namespace
 }  // namespace dcp::plugin
+
+namespace dcp::plugin {
+namespace {
+struct DestructionGate
+{
+    std::promise<void> entered;
+    std::shared_future<void> release;
+};
+
+class TailBlockingExecutor final : public PluginExecutor
+{
+public:
+    TailBlockingExecutor(std::shared_ptr<ExecutionGate> execution, std::shared_ptr<DestructionGate> destruction)
+        : m_execution(std::move(execution))
+        , m_destruction(std::move(destruction))
+    {
+    }
+    ~TailBlockingExecutor() override
+    {
+        m_destruction->entered.set_value();
+        m_destruction->release.wait();
+    }
+    ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext&) override
+    {
+        m_execution->entered.set_value();
+        m_execution->release.wait();
+        return ExecutorOutcome::Succeeded(request.input.InlineData());
+    }
+
+private:
+    std::shared_ptr<ExecutionGate> m_execution;
+    std::shared_ptr<DestructionGate> m_destruction;
+};
+
+TEST(PluginHostLifecycleTest, ConcurrentStopWaitsForCurrentRetryAfterUncleanAttempt)
+{
+    auto execution = std::make_shared<ExecutionGate>();
+    std::promise<void> releaseExecution;
+    execution->release = releaseExecution.get_future().share();
+    auto destruction = std::make_shared<DestructionGate>();
+    std::promise<void> releaseDestruction;
+    destruction->release = releaseDestruction.get_future().share();
+    auto options = Options();
+    options.shutdownTimeout = std::chrono::milliseconds(30);
+    PluginHostApp app(options, [execution, destruction](std::string&) {
+        return std::optional<LoadedPlugin>(
+            LoadedPlugin{Descriptor(), std::make_unique<TailBlockingExecutor>(execution, destruction)}
+        );
+    });
+    std::string error;
+    ASSERT_TRUE(app.Start(error)) << error;
+    auto result = std::async(std::launch::async, [&] { return Invoke(options, *app.Status()); });
+    EXPECT_EQ(execution->entered.get_future().wait_for(std::chrono::seconds(1)), std::future_status::ready);
+    EXPECT_FALSE(app.Stop());
+    releaseExecution.set_value();
+    result.get();
+    auto retry = std::async(std::launch::async, [&] {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (app.Stop()) {
+                return true;
+            }
+            std::this_thread::yield();
+        }
+        return false;
+    });
+    // 准确进入本次整代析构，测试不依赖休眠推断 Stop 的先后顺序。
+    EXPECT_EQ(destruction->entered.get_future().wait_for(std::chrono::seconds(1)), std::future_status::ready);
+    auto concurrent = std::async(std::launch::async, [&] { return app.Stop(); });
+    EXPECT_EQ(concurrent.wait_for(std::chrono::milliseconds(100)), std::future_status::timeout)
+        << "本次整代析构尚未完成，并发 Stop 不得返回旧结果";
+    releaseDestruction.set_value();
+    EXPECT_TRUE(retry.get());
+    EXPECT_TRUE(concurrent.get());
+}
+}  // namespace
+}  // namespace dcp::plugin

@@ -214,7 +214,7 @@ struct PluginHostApp::Impl
         if (!options.platformEndpoint.empty()) {
             built.executions->SetExitReporter(
                 [client = built.subtasks](execution_contract::ExecutionState state, const std::string& nodeInstanceId) {
-                    client->Report(state, nodeInstanceId);
+                    return client->Report(state, nodeInstanceId);
                 }
             );
         }
@@ -502,6 +502,13 @@ struct PluginHostApp::Impl
                 stopping = transition;
                 condition.wait(lock, [&stopping] { return stopping->completed; });
                 return stopping->succeeded;
+            }
+            if (stopTransition->completed) {
+                try {
+                    stopTransition = std::make_shared<Transition>();
+                } catch (...) {
+                    return false;
+                }
             }
             stopping = stopTransition;
             transition = stopping;

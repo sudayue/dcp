@@ -488,3 +488,9 @@ data 保留文件、临时对象、读取能力和通信四个职责；文件与
 公共与平台内部 RPC 一并切至 v7，不与 v6 运行组件混用。HTTP v3 插件运维响应删除 source/adapter；
 声学 protobuf v1、Model ABI 与项目 VERSION 4.0.0 保持。静态 plugin.db schema 7 删除 source、
 保留加载侧 adapter 和实际发布信息；schema 7 运维投影删除 source/adapter，默认使用新受管路径。
+
+## 本轮整改的当前维护边界
+
+ExecutionTracker 分别维护本机 Drained 和上游接管，未确认事实不可淘汰，失败后台重试不重执行业务。
+节点保留查询取得的退出事实，直到插件主动报告和上游接管均完成，才删除记录。
+PluginCatalog 在任何目录修改前拒绝旧 UUID 冲突；HostApp 每次重试拥有独立停止尝试结果。

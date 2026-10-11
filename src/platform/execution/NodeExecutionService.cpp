@@ -327,6 +327,8 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         std::size_t inputBytes;
         std::size_t maxResultBytes;
         bool executionClaimed = false;
+        bool pluginReportedExit = false;
+        bool reportAcknowledged = false;
         bool logicalClosed = false;
         bool transportDrained = false;
         bool computeCredit = false;
@@ -347,6 +349,14 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                 progress = observed.progress;
             }
         }
+
+        void RecordPluginReport() { pluginReportedExit = true; }
+        void RecordReportAcknowledged() { reportAcknowledged = true; }
+        bool CanDiscard() const
+        {
+            return IsDrained() && reportAcknowledged && (!executionClaimed || pluginReportedExit);
+        }
+        bool NeedsObservation() const { return !IsDrained() || !reportAcknowledged; }
 
         bool IsDrained() const { return phase == execution_contract::ExecutionPhase::kDrained && transportDrained; }
 
@@ -376,12 +386,18 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         } catch (...) {
             WARNLOG("执行状态报告失败，保留准确事实等待重试");
         }
-        if (acknowledged && state.phase == execution_contract::ExecutionPhase::kDrained) {
+        if (state.phase == execution_contract::ExecutionPhase::kDrained) {
             std::lock_guard<std::mutex> lock(mutex);
             const auto current = tasks.find(state.taskId);
             if (current != tasks.end() && current->second.taskId == state.taskId && current->second.IsDrained()) {
-                tasks.erase(current);
-                condition.notify_all();
+                if (acknowledged) {
+                    current->second.RecordReportAcknowledged();
+                }
+                // 查询可能先于插件主动报告取得 Drained；保留已接管事实，确认迟到的报告后再删除。
+                if (current->second.CanDiscard()) {
+                    tasks.erase(current);
+                    condition.notify_all();
+                }
             }
         }
     }
@@ -398,7 +414,9 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         return std::move(record.reservation);
     }
 
-    bool ObserveExecution(const execution_contract::ExecutionState& observed)
+    bool ObserveExecution(
+        const execution_contract::ExecutionState& observed, const std::string* reporterInstanceId = nullptr
+    )
     {
         std::shared_ptr<PluginReservation> releasing;
         execution_contract::ExecutionState visible;
@@ -409,6 +427,14 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                 return false;
             }
             auto& record = found->second;
+            if (reporterInstanceId) {
+                if (!reporterInstanceId->empty() && record.token.instanceId != *reporterInstanceId) {
+                    return false;
+                }
+                if (observed.phase == execution_contract::ExecutionPhase::kDrained) {
+                    record.RecordPluginReport();
+                }
+            }
             record.Observe(observed);
             releasing = ReleaseDrainedResources(record);
             visible = record.State();
@@ -498,7 +524,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                     std::vector<LocalTask*> candidates;
                     for (auto& [id, record] : tasks) {
                         (void)id;
-                        if (record.lastChecked + std::chrono::milliseconds(20) <= now) {
+                        if (record.NeedsObservation() && record.lastChecked + std::chrono::milliseconds(20) <= now) {
                             candidates.push_back(&record);
                         }
                     }
@@ -710,14 +736,7 @@ bool NodeExecutionService::ReportExecutionState(
     execution_contract::ExecutionState state, const std::string& reporterInstanceId
 )
 {
-    if (!reporterInstanceId.empty()) {
-        std::lock_guard<std::mutex> lock(m_impl->mutex);
-        const auto found = m_impl->tasks.find(state.taskId);
-        if (found == m_impl->tasks.end() || found->second.token.instanceId != reporterInstanceId) {
-            return false;
-        }
-    }
-    return m_impl->ObserveExecution(state);
+    return m_impl->ObserveExecution(state, &reporterInstanceId);
 }
 
 std::optional<execution_contract::ExecutionState> NodeExecutionService::QueryExecutionState(const std::string& taskId

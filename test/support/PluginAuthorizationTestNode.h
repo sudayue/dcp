@@ -27,7 +27,7 @@ public:
             throw std::runtime_error("测试授权节点启动失败");
         }
     }
-    ~PluginAuthorizationTestNode()
+    ~PluginAuthorizationTestNode() override
     {
         m_server.Stop(0);
         m_server.Join();

@@ -79,9 +79,6 @@ RegisterResult PluginCatalog::ReplaceVerified(
             replaced = node_execution::PluginRemoved{instance, node_execution::PluginRemovalReason::kRuntimeReplaced};
         }
     }
-    if (replaced) {
-        RemoveInstance(replaced->instance.instanceId);
-    }
     node_execution::PluginInstance instance;
     instance.descriptor = std::move(advertisement.definition);
     instance.policy = std::move(policy);
@@ -96,13 +93,64 @@ RegisterResult PluginCatalog::ReplaceVerified(
             return {RegisterStatus::kConflict, "未排空的同一进程不能更换冻结实例能力", previous};
         }
         instance.activeInvocations = previous.activeInvocations;
-        m_retiredInstances.erase(retired);
     }
-    m_instances.emplace(instance.instanceId, instance);
-    auto& bucket = m_pluginsByRelease[{instance.descriptor.release.pluginId, instance.descriptor.release.version}];
-    const auto insertion = std::lower_bound(bucket.instanceIds.begin(), bucket.instanceIds.end(), instance.instanceId);
-    bucket.instanceIds.insert(insertion, instance.instanceId);
-    return {RegisterStatus::kRegistered, "注册成功", std::move(instance), std::move(replaced)};
+    return CommitRegistration(std::move(instance), std::move(replaced));
+}
+
+RegisterResult PluginCatalog::CommitRegistration(
+    node_execution::PluginInstance instance, std::optional<node_execution::PluginRemoved> replaced
+)
+{
+    // 只准备本次涉及的至多两个发布桶；容器节点和返回值均在修改权威目录之前建立。
+    decltype(m_pluginsByRelease) preparedRoutes;
+    const auto prepareRoute = [&](const node_execution::PluginInstance& target) -> PluginRouteBucket& {
+        const auto key = std::make_pair(target.descriptor.release.pluginId, target.descriptor.release.version);
+        const auto current = m_pluginsByRelease.find(key);
+        return preparedRoutes.emplace(key, current == m_pluginsByRelease.end() ? PluginRouteBucket{} : current->second)
+            .first->second;
+    };
+    if (replaced) {
+        auto& ids = prepareRoute(replaced->instance).instanceIds;
+        const auto member = std::lower_bound(ids.begin(), ids.end(), replaced->instance.instanceId);
+        if (member != ids.end() && *member == replaced->instance.instanceId) {
+            ids.erase(member);
+        }
+    }
+    auto& ids = prepareRoute(instance).instanceIds;
+    ids.insert(std::lower_bound(ids.begin(), ids.end(), instance.instanceId), instance.instanceId);
+    decltype(m_instances) preparedInstances;
+    preparedInstances.emplace(instance.instanceId, instance);
+    decltype(m_retiredInstances) preparedRetired;
+    if (replaced && replaced->instance.activeInvocations != 0) {
+        preparedRetired.emplace(replaced->instance.instanceId, replaced->instance);
+    }
+    RegisterResult result{RegisterStatus::kRegistered, "注册成功", std::move(instance), std::move(replaced)};
+    m_instances.reserve(m_instances.size() + 1);
+    m_retiredInstances.reserve(m_retiredInstances.size() + preparedRetired.size());
+
+    // 默认字符串散列及比较不抛异常；容量已准备，节点转移和 vector::swap 不再分配。
+    m_retiredInstances.erase(result.instance.instanceId);
+    if (result.replaced) {
+        m_instances.erase(result.replaced->instance.instanceId);
+    }
+    m_instances.insert(preparedInstances.extract(result.instance.instanceId));
+    if (!preparedRetired.empty()) {
+        m_retiredInstances.insert(preparedRetired.extract(preparedRetired.begin()));
+    }
+    while (!preparedRoutes.empty()) {
+        auto prepared = preparedRoutes.begin();
+        const auto current = m_pluginsByRelease.find(prepared->first);
+        if (prepared->second.instanceIds.empty()) {
+            m_pluginsByRelease.erase(prepared->first);
+            preparedRoutes.erase(prepared);
+        } else if (current != m_pluginsByRelease.end()) {
+            current->second.instanceIds.swap(prepared->second.instanceIds);
+            preparedRoutes.erase(prepared);
+        } else {
+            m_pluginsByRelease.insert(preparedRoutes.extract(prepared));
+        }
+    }
+    return result;
 }
 
 bool PluginCatalog::Touch(const node_execution::RuntimeToken& expected, node_execution::TimePoint now)

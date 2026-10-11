@@ -514,6 +514,7 @@ TEST(ComputeRuntimeTest, TimedOutExecutionRetainsFinalReportUntilDrainCompletes)
         reportEntered.set_value();
         release.wait();
         reporterReturned = true;
+        return true;
     });
     const std::string taskId{"root"};
     auto request = test::MakePluginRequest("{}");

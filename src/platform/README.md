@@ -44,3 +44,5 @@ HTTP 结果统计使用只读端口，下载经 JobService 校验状态与保留
 Platform 的内部节点/执行/TaskControl 协议各归所属业务；RPC 支持窄目标不链接状态服务。
 node/DataResolverRpc 解析已验证生产者，node/TaskControlRpcBinding 绑定控制服务与控制 UUID。
 HTTP 数据视图由 application 组合三个独立快照；公共数据服务不依赖 Platform 运维类型。
+
+目录修改前拒绝旧 UUID 冲突；查询先取得的退出事实保留到插件主动报告和上游接管均完成。

@@ -1,4 +1,3 @@
-#include "support/PluginCapabilitiesTestSupport.h"
 /**
  * @file NodeExecutionServiceTest.cpp
  * @brief Worker 同步计算与容量门禁测试
@@ -13,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <brpc/closure_guard.h>
 #include <brpc/server.h>
@@ -27,7 +27,9 @@
 #include "support/AsyncExecution.h"
 #include "support/ExecutionFixture.h"
 #include "support/ExecutionResultTestSupport.h"
+#include "support/InvocationTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
+#include "support/PluginCapabilitiesTestSupport.h"
 #include "transport/ExecutionV7Codec.h"
 
 namespace dcp {
@@ -477,6 +479,7 @@ protected:
         invocation.binding.nodeInstanceId = m_nodeId;
         invocation.binding.controlInstanceId = m_controlId;
         invocation.remainingTimeoutMs = 10000;
+        m_authorization = test::Authorization(invocation);
         m_tasks.ExecuteAsync(
             std::move(invocation), node_execution::TimePoint::clock::now() + std::chrono::seconds(10), [](auto) {}
         );
@@ -501,6 +504,7 @@ protected:
     std::string m_taskId;
     std::string m_nodeId;
     std::string m_controlId;
+    execution_contract::ExecutionAuthorization m_authorization;
     execution_contract::ExecutionDone m_tail;
     std::atomic<int> m_queryAttempts{0};
     std::atomic<int> m_cancelAttempts{0};
@@ -514,6 +518,25 @@ protected:
     PluginService m_plugins{{}, m_directory, [this](auto, auto, auto, auto done) { m_tail = std::move(done); }};
     NodeExecutionService m_tasks{{4, 1, 16, std::chrono::milliseconds(30)}, m_plugins};
 };
+
+TEST_F(TaskServiceLifecycleTest, QueriedExitRetainsReceiptUntilDelayedPluginReport)
+{
+    Launch();
+    EXPECT_FALSE(m_tasks.AuthorizeExecution(m_authorization));
+    m_acknowledged = true;
+    m_tail = {};
+    m_queryDrained = true;
+    ASSERT_TRUE(WaitFor([this] { return ActiveInvocations(m_directory, test::kTestInstanceId) == 0; }));
+    EXPECT_FALSE(m_tasks.Stop());
+    EXPECT_TRUE(m_tasks.QueryExecutionState(m_taskId));
+    EXPECT_FALSE(m_tasks.ReportExecutionState(State(execution_contract::ExecutionPhase::kDrained), GenerateUuidV4()));
+    // 上游已接管后可拒绝重复报告，不能丢掉插件尚未取得的确认。
+    m_acknowledged = false;
+    EXPECT_TRUE(m_tasks.ReportExecutionState(State(execution_contract::ExecutionPhase::kDrained), test::kTestInstanceId)
+    );
+    EXPECT_FALSE(m_tasks.QueryExecutionState(m_taskId));
+    EXPECT_TRUE(WaitFor([this] { return m_tasks.Stop(); }));
+}
 
 TEST_F(TaskServiceLifecycleTest, PortExceptionsRetainFactsAndRetryUntilReportAcknowledged)
 {
@@ -567,7 +590,7 @@ TEST_F(TaskServiceLifecycleTest, AlgorithmExitBeforeTransportRetainsCreditAndMer
     m_tail = {};
     EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 0U);
     m_acknowledged = true;
-    EXPECT_TRUE(m_tasks.Stop());
+    EXPECT_TRUE(WaitFor([this] { return m_tasks.Stop(); }));
 }
 
 TEST_F(TaskServiceLifecycleTest, TransportExitDoesNotProveAlgorithmExitOrReturnCredit)
@@ -581,7 +604,7 @@ TEST_F(TaskServiceLifecycleTest, TransportExitDoesNotProveAlgorithmExitOrReturnC
     ASSERT_TRUE(m_tasks.ReportExecutionState(State(execution_contract::ExecutionPhase::kDrained)));
     EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 0U);
     m_acknowledged = true;
-    EXPECT_TRUE(m_tasks.Stop());
+    EXPECT_TRUE(WaitFor([this] { return m_tasks.Stop(); }));
 }
 
 }  // namespace

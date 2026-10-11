@@ -2,6 +2,7 @@
 #ifndef DCP_PLUGINS_FRAMEWORK_EXECUTION_EXECUTION_TRACKER_H
 #define DCP_PLUGINS_FRAMEWORK_EXECUTION_EXECUTION_TRACKER_H
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -18,6 +19,8 @@ struct ExecutionTrackerSnapshot
     std::size_t drained = 0;
     /// 逻辑结果已交付，但业务返回尚未确认。
     std::size_t unknownExits = 0;
+    /// 本机已排空、上游尚未接管的退出事实。
+    std::size_t pendingReports = 0;
 };
 
 /** @brief 放在请求资源之前声明、最后析构；不反向拥有Runtime或App。 */
@@ -60,14 +63,18 @@ public:
     bool Cancel(const std::string& taskId, execution_contract::ExecutionCode reason);
     std::optional<execution_contract::ExecutionState> Find(const std::string& taskId) const;
     ExecutionTrackerSnapshot Snapshot() const;
-    /** @brief 装配锁外的退出报告；失败仍保留可查询的事实，不能使析构抛异常。 */
-    void SetExitReporter(std::function<void(execution_contract::ExecutionState, const std::string&)> reporter);
+    /** @brief 准入前装配锁外的退出报告；true 表示上游接管事实，失败由账本保留并后台重试。
+     * 排空后可撤销端口；端口及其借用必须覆盖 WaitReportsDrained 成功返回。
+     */
+    void SetExitReporter(std::function<bool(execution_contract::ExecutionState, const std::string&)> reporter);
+    /** @brief 在整代绝对期限内等待全部执行真实退出且事实被上游接管；Returned 或未知均不满足等待。 */
+    bool WaitReportsDrained(std::chrono::steady_clock::time_point deadline) const;
 
 private:
     friend class ExecutionExitLease;
-    void SetPhase(
-        const std::string& taskId, execution_contract::ExecutionPhase phase, const std::string& nodeInstanceId = {}
-    );
+    void SetPhase(const std::string& taskId, execution_contract::ExecutionPhase phase);
+    void ReportExit(const std::string& taskId) noexcept;
+    void RetryReports() noexcept;
     execution_contract::ExecutionCode Complete(const std::string& taskId, execution_contract::ExecutionCode code);
     void Progress(const std::string& taskId, execution_contract::ExecutionProgress progress);
     struct Impl;

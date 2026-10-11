@@ -3,6 +3,8 @@
 #include <filesystem>
 #include <future>
 #include <memory>
+#include <stdexcept>
+#include <string>
 #include <thread>
 
 #include <gtest/gtest.h>
@@ -204,6 +206,17 @@ TEST_P(PluginRuntimeTest, CandidateSchemaMismatchCannotBecomeSuccessfulBusinessR
     EXPECT_EQ(m_options.dataStore->Snapshot().objects, 0U);
 }
 
+TEST(ExecutionTrackerTest, ReturnedLeaseDoesNotAllowClosingTheReportChannel)
+{
+    auto tracker = std::make_shared<ExecutionTracker>();
+    auto lease = tracker->Admit("tail", "root", "node");
+    lease->Complete(ExecutionCode::kSucceeded);
+    lease->Returned();
+    EXPECT_FALSE(tracker->WaitReportsDrained(std::chrono::steady_clock::now()));
+    lease.reset();
+    EXPECT_TRUE(tracker->WaitReportsDrained(std::chrono::steady_clock::now()));
+}
+
 TEST_P(PluginRuntimeTest, ExecutorCannotBypassOwnedOutputPublicationWithDataReference)
 {
     const data::DataReference reference{
@@ -298,6 +311,7 @@ TEST_P(PluginRuntimeTest, StopWaitsForFinalExitReportAndKeepsFirstDeadline)
         reportEntered.set_value();
         release.wait();
         reporterReturned = true;
+        return true;
     });
     Build([] { return ExecutorOutcome::Succeeded("{}"); });
     EXPECT_TRUE(Execute(Invocation()).IsSucceeded());
@@ -437,6 +451,72 @@ TEST(ChildCallGatewayTest, ZeroByteLogicalReplyRetainsParentUntilCommunicationCa
     EXPECT_EQ(tracker->Snapshot().drained, 1U);
     store.reset();
     std::filesystem::remove_all(directory);
+}
+TEST(ExecutionTrackerTest, LiveExecutionRetainsReporterAndNotifiesDrainWaiter)
+{
+    auto tracker = std::make_shared<ExecutionTracker>();
+    auto lease = tracker->Admit("tail");
+    ASSERT_TRUE(lease);
+    EXPECT_THROW(tracker->SetExitReporter({}), std::logic_error);
+    lease->Returned();
+    EXPECT_THROW(tracker->SetExitReporter({}), std::logic_error);
+    auto drained = std::async(std::launch::async, [tracker] {
+        return tracker->WaitReportsDrained(std::chrono::steady_clock::now() + 1s);
+    });
+    lease.reset();
+    EXPECT_EQ(drained.wait_for(200ms), std::future_status::ready);
+    EXPECT_TRUE(drained.get());
+    EXPECT_NO_THROW(tracker->SetExitReporter({}));
+}
+
+TEST(ExecutionTrackerTest, FailedExitReportRetainsCapacityUntilAcknowledged)
+{
+    std::atomic<bool> acknowledge{false};
+    std::atomic<int> reports{0};
+    auto tracker = std::make_shared<ExecutionTracker>(1);
+    tracker->SetExitReporter([&](execution_contract::ExecutionState state, const std::string& node) {
+        EXPECT_EQ(state.taskId, "first");
+        EXPECT_EQ(node, "node");
+        ++reports;
+        return acknowledge.load();
+    });
+    auto lease = tracker->Admit("first", "root", "node");
+    ASSERT_TRUE(lease);
+    lease->Complete(ExecutionCode::kCancelled);
+    lease->Returned();
+    lease.reset();
+    EXPECT_TRUE(tracker->Find("first"));
+    EXPECT_EQ(tracker->Snapshot().pendingReports, 1U);
+    EXPECT_FALSE(tracker->Admit("second"));
+    EXPECT_FALSE(tracker->WaitReportsDrained(std::chrono::steady_clock::now()));
+    acknowledge = true;
+    EXPECT_TRUE(tracker->WaitReportsDrained(std::chrono::steady_clock::now() + 1s));
+    EXPECT_GE(reports.load(), 2);
+    tracker->SetExitReporter({});
+    EXPECT_TRUE(tracker->Admit("second"));
+}
+
+TEST_P(PluginRuntimeTest, FailedFinalReportRetriesWithoutReexecutingBusiness)
+{
+    std::atomic<bool> acknowledge{false};
+    std::atomic<int> executions{0};
+    m_options.executions->SetExitReporter([&](execution_contract::ExecutionState, const std::string&) {
+        return acknowledge.load();
+    });
+    Build([&] {
+        ++executions;
+        return ExecutorOutcome::Succeeded("{}");
+    });
+    EXPECT_TRUE(Execute(Invocation()).IsSucceeded());
+    m_runtime->RequestStop();
+    EXPECT_FALSE(m_runtime->WaitStopped());
+    const auto deadline = m_options.shutdown->Deadline();
+    acknowledge = true;
+    EXPECT_TRUE(m_options.executions->WaitReportsDrained(std::chrono::steady_clock::now() + 1s));
+    EXPECT_TRUE(m_runtime->WaitStopped());
+    EXPECT_EQ(m_options.shutdown->Deadline(), deadline);
+    EXPECT_EQ(executions.load(), 1);
+    m_options.executions->SetExitReporter({});
 }
 }  // namespace
 }  // namespace dcp::plugin

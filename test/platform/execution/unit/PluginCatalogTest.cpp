@@ -307,4 +307,30 @@ TEST(PluginReleaseCatalog, ReservationsFollowHeterogeneousCapacityAndFenceLateRe
     EXPECT_FALSE(catalog.Reserve(Selection(first), 1, 1, now));
 }
 
+TEST(PluginReleaseCatalog, RejectedRetiredIdentityPreservesCurrentEndpoint)
+{
+    PluginCatalog catalog;
+    const node_execution::TimePoint now{};
+    auto first = Command("old", "127.0.0.1:1");
+    ASSERT_TRUE(catalog.ReplaceVerified(test::EnabledRegistration(first), now).IsSuccess());
+    const auto held = catalog.Reserve(Selection(first), 1, 1, now, first.instanceId);
+    if (!held) {
+        FAIL() << "旧实例预留失败";
+        return;
+    }
+    const auto second = Command("new", first.rpcEndpoint);
+    ASSERT_TRUE(catalog.ReplaceVerified(test::EnabledRegistration(second), now).IsSuccess());
+    first.instanceName = "冲突的旧实例展示名";
+    EXPECT_EQ(catalog.ReplaceVerified(test::EnabledRegistration(first), now).status, RegisterStatus::kConflict);
+    EXPECT_TRUE(catalog.Contains({second.rpcEndpoint, second.instanceId}, now));
+    EXPECT_EQ(catalog.Count(now), 1U);
+    auto selected = catalog.Reserve(Selection(second), 1, 1, now, second.instanceId);
+    EXPECT_TRUE(selected);
+    catalog.Release(*held);
+    EXPECT_TRUE(catalog.Contains({second.rpcEndpoint, second.instanceId}, now));
+    if (selected) {
+        catalog.Release(*selected);
+    }
+}
+
 }  // namespace dcp
