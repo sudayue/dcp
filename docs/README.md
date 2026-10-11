@@ -8,6 +8,7 @@
 | [verification.md](verification.md) | 实际验证命令、结果与未覆盖范围 |
 | [readability.md](readability.md) | 日常代码可理解性、状态、资源与审查标准 |
 | [代码可理解性审查](reviews/readability-2026-10-05.md) | 2026-10-05 问题样例、跨模块关系、行为验收与未覆盖范围 |
+| [Platform 与 Plugins 架构审查](reviews/platform-plugins-architecture-2026-10-11.md) | 当前代码证据、三项缺陷复现、分阶段重构方案与验收条件 |
 | [4.0生产计划](remediation/platform-4.0-production-plan.md) | 当前产品迁移、验收合同与边界 |
 | [4.0实施记录](remediation/platform-4.0-functional.md) | 实际代码、命令、结果与剩余范围 |
 | [infra 职责拆分实施记录](remediation/infra-boundary-split-2026-10-10.md) | 公共合同、共同运行机制与专用适配的拆分及本轮验证 |

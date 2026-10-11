@@ -1,5 +1,97 @@
 # DCP 验证约定
 
+## 2026-10-11：Platform / Plugins 架构整改
+
+实现及行为对应关系见 [本轮审查与实施记录](reviews/platform-plugins-architecture-2026-10-11.md#整改实施记录)。
+本轮覆盖退出报告确认、登记拒绝、独立停止尝试、整代期限和保活、根/子绑定事务、工作流结果槽位、
+共同候选结果/进度规则、有界事实收敛、控制通道及两种正式进程的公共政策。
+HTTP v3、RPC v7 字段、数据库 schema 7、声学 protobuf v1、Model ABI 和 C++17 保持。
+作者进度阶段收紧到已有合同的非空/128 字节；内部 reporter 返回 bool，停止接口补充显式绝对期限。
+
+以下日志均位于 `build/reviews/platform-plugins-2026-10-11/`，属于忽略的本机构建工件。
+
+| 实际命令及选择 | 最终结果 | 日志 |
+|---|---|---|
+| `./scripts/build.sh debug`、`./scripts/build.sh release` | 两模式正式程序通过，后续测试入口重建最终消费者 | final-debug-build.log、final-release-build.log |
+| `./scripts/run_tests.sh debug -- --parallel 4` | 最终全量 107/107，215.88 秒 | accepted-debug-tests-recheck.log |
+| `./scripts/run_tests.sh release -- --parallel 4` | 全量 107/107，111.91 秒 | accepted-release-tests.log |
+| `./scripts/run_tests.sh release --suite platform --suite plugin_framework --suite model --suite acoustic -- --parallel 4` | 后续静态检查修正的全部受影响模块 83/83，30.35 秒 | accepted-release-consumers.log |
+| Debug 精确选择 JobService、TaskCoordinator、NodeExecutionService，`--repeat until-fail:10 --parallel 1` | 三目标各连续 10 轮通过 | final-tail-repeat-debug.log |
+| 既有 ASan/UBSan 配置重建并运行下列 13 个消费者 | 最终 13/13，19.12 秒 | accepted-asan-recheck.log |
+| 最后仅 TaskTree optional 借用表达及准备失败测试夹具调整，Debug/Release/ASan 精确重建两个 Job 目标并测试 | 三配置分别 2/2 | final-debug-last.log、final-release-last.log、final-asan-last.log |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/{debug,release}` | 两模式生产禁链、源码归属、实际头闭包、独立消费者及动态库检查通过 | final-debug-dependencies.log、final-release-dependencies.log |
+| `./scripts/verify.sh format` 显式选择全部改动手写 C++ 文件；`git diff --check` | 通过，含新增源码和两个消费者辅助头 | final-format.log |
+| `./scripts/verify.sh tidy --mode debug` 选择 31 个改动编译单元，阻断修复后复验受影响单元 | 初次 8 项阻断；修正完成准备、optional 借用、辅助头 move/override 后，受影响及补回归的 9 个单元最终复验通过 | final-tidy.log、accepted-tidy.log |
+| 既有 TSan 配置，七目标专项及三个核心目标精确复验 | Runtime、ComputeRuntime、TaskTree 3/3；其余四目标报告竞争，不能宣告全链通过 | final-tsan.log、tsan-core-recheck.log、tsan-native-lifecycle.log |
+
+首次 Debug 与 Release 全量均为 105/107：两模式的 JobService 捕获尾部用例失败，另分别为正式声学远端
+和同实例嵌套进程的停止未排空。修复前输出保留于 `final-{debug,release}-tests.log`，没有将失败批次当作通过。
+完成通知允许移出自己的捕获，TaskCoordinator 现在先准备保活副本再接管完成权，取消之后仍覆盖真实通信尾部；
+捕获准备失败时交付一次失败且不领取预留。NodeExecutionService 分别维护插件主动退出报告和上游接管，
+轮询先获得 Drained 不会丢掉插件尚未取得的确认；同时等待旧查询尾部，避免 Stop 越过期限执行阻塞 Join。
+正式回归覆盖这三种竞争，最终全量及消费者验证均包含真实 Model 动态库、声学三拓扑、嵌套/取消/数据流程。
+
+静态检查首次指出接管参数在构造失败路径可能已被移走、optional 在多次函数调用/迭代器别名间难以证明有效，
+以及两个现有测试辅助头的 move/override 问题。保活副本改为先准备后移动接管，增加实际失败回归；
+optional 使用明确稳定借用，辅助头先领取消息再移动候选值并标明 override。
+新失败回归第一次错误地断言 void 返回，已修正并在三配置执行；原失败日志保留。
+提示级命名、必要参数和 GTest 宏复杂度保留，没有新增抑制或降低 `-Werror`。
+
+ASan/UBSan 构建选择 `dcp_plugin_{runtime,compute_runtime,workflow_runtime,host_lifecycle}_test`、
+`dcp_platform_{application,application_combined_lifecycle,execution_lifecycle,execution_service,
+job_task_coordinator,job_task_tree,execution_plugin_release_catalog,execution_outcome_flow}_test` 和
+`dcp_acoustic_workflow_test`。实际构建以 `cmake --build build/asan --parallel 3 --target` 显式传入上述 13 个目标；
+测试命令如下，环境参数见后文：
+
+```bash
+ctest --test-dir build/asan --output-on-failure --parallel 1 --timeout 90 \
+  -R '^(dcp_plugin_(runtime|compute_runtime|workflow_runtime|host_lifecycle)_test|dcp_platform_(application|application_combined_lifecycle|execution_lifecycle|execution_service|job_task_coordinator|job_task_tree|execution_plugin_release_catalog|execution_outcome_flow)_test|dcp_acoustic_workflow_test)$'
+```
+
+沿用 `-fsanitize=address,undefined -fno-omit-frame-pointer`、
+`ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:strict_string_checks=1`、
+`UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`，LSan 只使用既有 `test/sanitizers/BrpcLeak.supp`。
+
+TSan 沿用 `-fsanitize=thread -fno-omit-frame-pointer` 和 `TSAN_OPTIONS=halt_on_error=1`。
+当前 Conan brpc/bthread 库未完整插桩，四个目标的诊断涉及依赖内的任务队列，以及受 bthread::Mutex 保护的
+NodeDirectory/PluginCatalog 访问；独立筛选节点生命周期仍出现后者诊断。
+已核对相关生产读写使用同一目录同步边界，但当前配置无法区分同步不可见与真实竞争，不判定为无竞争，
+也未加抑制。完整 bthread 并发验证需要后续配置匹配的插桩依赖，属于本轮验收的明确限制。
+未执行 aarch64 实机、多机实网、生产规模吞吐/故障矩阵或额外科学参考重放；本轮按 S1–S6 分阶段提交，未推送、部署或发布。
+
+### 分阶段提交的追加验证
+
+各阶段从整改起点及当前阶段内容组成独立源码快照，使用正式依赖和目标验证，主工作区源码不切换。
+目录为 `build/reviews/platform-plugins-2026-10-11/commit-stages/validation/{source,build}`，实际配置命令为：
+
+```bash
+cmake -S build/reviews/platform-plugins-2026-10-11/commit-stages/validation/source \
+  -B build/reviews/platform-plugins-2026-10-11/commit-stages/validation/build -G Ninja \
+  -DCMAKE_BUILD_TYPE=Debug -DCMAKE_TOOLCHAIN_FILE=/home/ss/workspace/dcp/build/debug/conan_toolchain.cmake \
+  -DDCP_USE_CONAN=ON -DBUILD_TESTING=ON
+```
+
+构建以 `cmake --build <上述 build 目录> --parallel 3 --target` 传入下表所列目标；
+CTest 使用 `--test-dir <上述 build 目录> --output-on-failure --parallel 1 -R '^(<对应测试完整名称的或关系>)$'`。
+实际编排命令是本地 `python3 build/reviews/platform-plugins-2026-10-11/validate_stage_commit.py <阶段号>`，
+脚本和快照只保存在忽略目录；历史提交本身保存已验证源码，不依赖这些临时文件。
+
+| 阶段 | 正式目标选择 | 结果 |
+|---|---|---|
+| S1 | PluginRuntime、ComputeRuntime、HostLifecycle、PluginCatalog、NodeExecutionService | 5/5，3.19 秒 |
+| S2 | HostLifecycle、PlatformApp、CombinedLifecycle、PlatformExecutionLifecycle、NodeExecutionService、TaskCoordinator | 6/6，7.75 秒 |
+| S3 | TaskCoordinator、TaskTree、JobService、NodeExecutionService、ExecutionOutcomeFlow | 5/5，1.50 秒 |
+| S4 | PluginRuntime、ComputeRuntime、WorkflowRuntime、HostLifecycle、RuntimeRpc、AcousticWorkflow | 6/6，4.06 秒 |
+| S5 | ModelProcess、PluginProcessOptions、NodeExecutionService、PlatformApp、NestedSameInstance、AcousticCalculation 三拓扑 | 最终 8/8，21.97 秒 |
+
+测试目标为现有 `dcp_*_test`。S5 同时重建 `dcp_platform`、`dcp_model`、`dcp_acoustic`、`dcp_plugin_probe`、
+`dcp_m1_plugin_fixture` 及测试声明的 `dcp_environment_fixture_tool`、`dcp_acoustic_result_consumer`。
+首次遗漏环境夹具、第二次遗漏结果消费者，两批声学三拓扑均未通过；补齐正式辅助目标后完整选择 8/8。
+这些失败属于独立验证目录的构建选择错误，没有修改生产行为，失败日志一并保留。
+所有日志为 `commit-s1-validation.log` 至 `commit-s4-validation.log`、`commit-s5-validation-final.log`；
+前两批 S5 输出为 `commit-s5-validation.log`、`commit-s5-validation-recheck.log`。
+此追加验证证明中间提交可独立编译和运行所选行为，不扩大为每个中间提交的全仓或 Sanitizer 验证。
+
 ## 2026-10-11：Platform 整代所有权与能力装配
 
 PlatformApp 的 Components 清单已移除。App 维护生命周期锁、准入及并发停止尝试，PlatformGeneration
