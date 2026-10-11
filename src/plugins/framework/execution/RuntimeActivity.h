@@ -23,6 +23,8 @@ public:
     bool Enter(const std::function<bool()>& stopRequested);
     void Leave();
     std::size_t Active() const;
+    /** @brief 冻结的实际执行容量，供运行机制装配核对。 */
+    std::size_t Capacity() const noexcept;
 
 private:
     struct Impl;

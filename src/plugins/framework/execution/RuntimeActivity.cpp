@@ -62,5 +62,9 @@ std::size_t RuntimeActivity::Active() const
     std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
     return m_impl->active;
 }
+std::size_t RuntimeActivity::Capacity() const noexcept
+{
+    return m_impl->capacity;
+}
 
 }  // namespace dcp::plugin

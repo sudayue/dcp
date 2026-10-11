@@ -58,6 +58,10 @@ RuntimeAdmissionSnapshot RuntimeAdmission::Snapshot() const
     std::lock_guard<std::mutex> lock(m_state->mutex);
     return m_state->snapshot;
 }
+std::size_t RuntimeAdmission::MaxSessions() const noexcept
+{
+    return m_state->maxSessions;
+}
 RuntimeAdmissionLease::RuntimeAdmissionLease(
     std::shared_ptr<RuntimeAdmission::State> state, std::size_t bytes, bool session
 )

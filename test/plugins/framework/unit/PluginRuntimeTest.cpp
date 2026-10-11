@@ -91,7 +91,7 @@ protected:
         m_options.dataStore.reset();
         std::filesystem::remove_all(m_directory);
     }
-    void Build(std::function<ExecutorOutcome()> run)
+    void Build(std::function<ExecutorOutcome()> run, const PluginRuntimeOptions* supplied = nullptr)
     {
         ComputeRuntimeOptions compute;
         compute.instanceId = m_options.instanceId;
@@ -118,7 +118,9 @@ protected:
         } else {
             computeRuntime = std::make_unique<ComputeRuntime>(std::make_unique<Compute>(std::move(run)), compute);
         }
-        m_runtime = std::make_unique<PluginRuntime>(std::move(computeRuntime), std::move(workflowRuntime), m_options);
+        m_runtime = std::make_unique<PluginRuntime>(
+            std::move(computeRuntime), std::move(workflowRuntime), supplied ? *supplied : m_options
+        );
     }
     execution_contract::BoundExecution Invocation()
     {
@@ -204,6 +206,56 @@ TEST_P(PluginRuntimeTest, CandidateSchemaMismatchCannotBecomeSuccessfulBusinessR
     EXPECT_EQ(result.Code(), ExecutionCode::kInternal);
     EXPECT_FALSE(result.IsSucceeded());
     EXPECT_EQ(m_options.dataStore->Snapshot().objects, 0U);
+}
+
+TEST_P(PluginRuntimeTest, CandidateFailureRetentionIsSharedByBothMechanisms)
+{
+    Build([] {
+        return ExecutorOutcome::Failed(
+            ExecutionCode::kExecutionFailed, std::string(5000, 'm'), std::string(65537, 'd')
+        );
+    });
+    const auto outcome = Execute(Invocation());
+    EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
+    EXPECT_EQ(outcome.message.size(), 4096U);
+    EXPECT_TRUE(std::get<execution_contract::ExecutionFailure>(outcome.value).diagnostics.empty());
+}
+
+TEST_P(PluginRuntimeTest, IndependentMechanismAdmissionIsRejectedBeforeBusiness)
+{
+    auto supplied = m_options;
+    supplied.admission = std::make_shared<RuntimeAdmission>(64, 2 * 1024 * 1024);
+    EXPECT_THROW(Build([] { return ExecutorOutcome::Succeeded("{}"); }, &supplied), std::invalid_argument);
+}
+
+TEST_P(PluginRuntimeTest, EmptyMandatoryBindingNeverEntersBusiness)
+{
+    std::atomic<int> executions{0};
+    Build([&] {
+        ++executions;
+        return ExecutorOutcome::Succeeded("{}");
+    });
+    auto invocation = Invocation();
+    invocation.binding = {};
+    const auto outcome = Execute(std::move(invocation));
+    EXPECT_EQ(outcome.Code(), ExecutionCode::kInvalidArgument);
+    EXPECT_TRUE(outcome.WasNotStarted());
+    EXPECT_EQ(executions.load(), 0);
+}
+
+TEST(WorkflowContextTest, ProgressUsesTheSameBoundedContractAsTheTracker)
+{
+    std::size_t delivered = 0;
+    WorkflowContext context(
+        [](auto, auto, auto) { return std::vector<ExecutionOutcome>{}; }, [] { return false; },
+        [&](WorkflowProgress) { ++delivered; }
+    );
+    EXPECT_NO_THROW(context.ReportProgress({std::string(128, 's'), 1, 1}));
+    EXPECT_NO_THROW(context.ReportProgress({"unknown-total", 2, 0}));
+    EXPECT_THROW(context.ReportProgress({"", 0, 0}), std::invalid_argument);
+    EXPECT_THROW(context.ReportProgress({std::string(129, 's'), 1, 1}), std::invalid_argument);
+    EXPECT_THROW(context.ReportProgress({"step", 2, 1}), std::invalid_argument);
+    EXPECT_EQ(delivered, 2U);
 }
 
 TEST(ExecutionTrackerTest, ReturnedLeaseDoesNotAllowClosingTheReportChannel)

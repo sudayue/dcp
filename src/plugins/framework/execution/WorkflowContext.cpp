@@ -74,7 +74,7 @@ bool WorkflowContext::StopRequested() const
 
 void WorkflowContext::ReportProgress(WorkflowProgress progress) const
 {
-    if (progress.stage.size() > 256 || (progress.total != 0 && progress.completed > progress.total)) {
+    if (!execution_contract::IsValidExecutionProgress(progress.stage, progress.completed, progress.total)) {
         throw std::invalid_argument("工作流进度超出长度或数量范围");
     }
     if (m_progress) {

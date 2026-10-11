@@ -72,6 +72,10 @@ public:
      */
     bool WaitStopped();
     WorkflowRuntimeSnapshot Snapshot() const;
+    /** @brief 核对同一实例共享状态及本机制实际支持的 Workflow 广告容量；装配期间不运行业务。 */
+    bool SharesState(const RuntimeAdmission& admission, const RuntimeActivity& activity, const PluginShutdown& shutdown)
+        const noexcept;
+    bool Supports(const PluginDefinition& definition, const PluginCapabilities& capabilities) const;
 
 private:
     struct Impl;

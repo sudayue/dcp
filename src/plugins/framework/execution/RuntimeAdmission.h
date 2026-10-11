@@ -21,6 +21,8 @@ public:
     std::shared_ptr<RuntimeAdmissionLease> AcquireInputs(std::size_t bytes);
     void Close();
     RuntimeAdmissionSnapshot Snapshot() const;
+    /** @brief 冻结的会话容量，供正式运行机制与广告一致性校验。 */
+    std::size_t MaxSessions() const noexcept;
 
 private:
     friend class RuntimeAdmissionLease;

@@ -498,3 +498,6 @@ PlatformGeneration 拥有整代收尾线程和首次绝对期限，Job、任务�
 超期保留借用资源并拒绝重启，启动和析构在 App 生命周期锁外执行。PluginHostGeneration 拥有宿主装配和通信收尾。
 Binding/LocalTask 维护迁移和资源领取，真实执行与传输均结束后锁外归还预留。
 完成捕获先准备再接管，独立保活覆盖可变回调移出捕获；未绑定叶节点失败可回滚，派发边界异常保留未知执行。
+CallBatch 每槽保存阶段、结果和字节，父会话独占取消闭包，异步回复只保活 Replies，消费在锁外。
+统一入口核对共享 admission/activity/shutdown 和实际容量，只接受完整绑定；ExecutorResultPolicy 统一候选字节、诊断和消息。
+作者进度和账本复用非空、128 字节阶段合同，版本由账本产生。

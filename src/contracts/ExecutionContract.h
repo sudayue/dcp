@@ -185,10 +185,13 @@ struct ExecutionProgress
     std::uint64_t revision = 0;
 };
 /** @brief 单份最新快照的共同边界；不接纳空阶段，total=0表示总量尚未知。 */
+inline bool IsValidExecutionProgress(std::string_view stage, std::size_t completed, std::size_t total) noexcept
+{
+    return !stage.empty() && stage.size() <= 128 && (total == 0 || completed <= total);
+}
 inline bool IsValidExecutionProgress(const ExecutionProgress& progress) noexcept
 {
-    return !progress.stage.empty() && progress.stage.size() <= 128 &&
-           (progress.total == 0 || progress.completed <= progress.total);
+    return IsValidExecutionProgress(progress.stage, progress.completed, progress.total);
 }
 /** @brief 仅比较共享版本合同；零版本本地值不能覆盖已赋版本值，不应用或修改任何状态。 */
 inline bool IsNewerProgressRevision(

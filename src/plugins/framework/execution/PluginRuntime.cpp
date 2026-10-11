@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "DataExecutionFailure.h"
+#include "ExecutorResultPolicy.h"
 #include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
@@ -30,7 +31,7 @@ struct PluginRuntime::Request
     std::shared_ptr<RuntimeAdmissionLease> inputLease;
     std::shared_ptr<ExecutionTracker> executions;
     std::shared_ptr<data::ProducerDataStore> dataStore;
-    std::optional<std::string> taskId;
+    std::string taskId;
     std::string rootTaskId;
     std::string nodeInstanceId;
     PayloadSchema outputSchema;
@@ -58,6 +59,7 @@ struct PluginRuntime::Request
         }
         auto outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "尚未建立正式执行结果");
         try {
+            candidate = BoundCandidateResult(std::move(candidate), maxResultBytes);
             if (const auto* failure = std::get_if<execution_contract::ExecutionFailure>(&candidate.value)) {
                 if (failure->code == ExecutionCode::kSucceeded) {
                     outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "执行器失败分支使用成功状态码");
@@ -86,12 +88,12 @@ struct PluginRuntime::Request
                 const auto resultBytes = std::get<ExecutionSuccess>(outcome.value).result.ByteSize();
                 if (resultBytes > maxResultBytes) {
                     outcome = ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "执行结果超过大小限制");
-                } else if (dataStore && taskId && resultBytes > data::kInlineBytes) {
+                } else if (dataStore && !taskId.empty() && resultBytes > data::kInlineBytes) {
                     const auto message = outcome.message;
                     const auto receipt = std::get<ExecutionSuccess>(outcome.value).receipt;
                     auto payload = std::move(outcome).TakeResult();
                     if (auto failure = dataStore->Externalize(
-                            payload, nodeInstanceId, deadline, executionLease, data::DataOrigin{rootTaskId, *taskId},
+                            payload, nodeInstanceId, deadline, executionLease, data::DataOrigin{rootTaskId, taskId},
                             data::DataPublishMode::kDelegateConsumption
                         )) {
                         outcome = ExecutionOutcome::Failed(
@@ -108,25 +110,25 @@ struct PluginRuntime::Request
             outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "输出处理发生未知异常");
         }
         if (outcome.IsSucceeded() && Clock::now() >= deadline) {
-            if (taskId) {
-                executions->Cancel(*taskId, ExecutionCode::kTimeout);
+            if (!taskId.empty()) {
+                executions->Cancel(taskId, ExecutionCode::kTimeout);
             }
             outcome = ExecutionOutcome::Failed(ExecutionCode::kTimeout, "结果发布期间调用期限已过");
         }
-        if (executionLease && taskId) {
+        if (executionLease) {
             const bool wasNotStarted = outcome.WasNotStarted();
             const auto finalCode = executionLease->Complete(outcome.Code());
             if (finalCode != outcome.Code()) {
-                const auto current = executions->Find(*taskId);
+                const auto current = executions->Find(taskId);
                 const bool mayContinue = current && current->phase < execution_contract::ExecutionPhase::kReturned;
                 outcome = ExecutionOutcome::Failed(finalCode, "执行完成前已请求结束", {}, std::nullopt, mayContinue);
                 if (wasNotStarted) {
                     outcome.ConfirmNotStarted();
                 }
             }
-            if (taskId && dataStore && executionLease->StopRequested()) {
+            if (dataStore && executionLease->StopRequested()) {
                 try {
-                    dataStore->CancelTask(*taskId);
+                    dataStore->CancelTask(taskId);
                 } catch (...) {
                     ERRLOG("结果终止后的数据撤销异常，仍交付已提交结果");
                 }
@@ -210,21 +212,32 @@ void PluginRuntime::ValidateMechanisms() const
             throw std::invalid_argument("已启用操作缺少对应执行器");
         }
     }
+    if (m_advertisement.capabilities.maxLiveSessions > m_options.admission->MaxSessions() ||
+        m_options.activity->Capacity() > m_advertisement.definition.limits.maxRunning ||
+        (m_compute && !m_compute->SharesState(*m_options.admission, *m_options.activity, *m_options.shutdown)) ||
+        (m_workflow && (!m_workflow->SharesState(*m_options.admission, *m_options.activity, *m_options.shutdown) ||
+                        !m_workflow->Supports(m_advertisement.definition, m_advertisement.capabilities)))) {
+        throw std::invalid_argument("运行机制未共享实例状态或实际会话及操作容量与广告不符");
+    }
     if (!m_compute) {
         return;
     }
     const auto& limits = m_compute->Limits();
     const auto& declared = m_advertisement.definition.limits;
-    if (m_compute->InstanceId() != m_options.instanceId || limits.maxRunning > declared.maxRunning ||
-        limits.maxQueued > declared.maxQueued || limits.maxQueuedBytes > declared.maxQueuedBytes ||
-        limits.maxPayloadBytes > declared.maxInputBytes || limits.maxResultBytes > declared.maxResultBytes ||
+    if (m_compute->InstanceId() != m_options.instanceId || limits.maxRunning != m_options.activity->Capacity() ||
+        limits.maxRunning > declared.maxRunning || limits.maxQueued > declared.maxQueued ||
+        limits.maxQueuedBytes > declared.maxQueuedBytes || limits.maxPayloadBytes > declared.maxInputBytes ||
+        limits.maxResultBytes > declared.maxResultBytes ||
         (!m_workflow && m_advertisement.capabilities.maxLiveSessions > limits.maxRunning + limits.maxQueued) ||
         std::any_of(
             m_advertisement.capabilities.enabledOperations.begin(),
             m_advertisement.capabilities.enabledOperations.end(),
             [&](const auto& capability) {
-                return capability.maxInputBytes > limits.maxPayloadBytes ||
-                       capability.maxResultBytes > limits.maxResultBytes;
+                const auto* operation =
+                    FindPluginOperation(m_advertisement.definition.operations, capability.operation);
+                return operation->kind == PluginOperationKind::kCompute &&
+                       (capability.maxInputBytes > limits.maxPayloadBytes ||
+                        capability.maxResultBytes > limits.maxResultBytes);
             }
         )) {
         throw std::invalid_argument("插件登记与运行机制实际容量不一致");
@@ -272,17 +285,16 @@ void PluginRuntime::Execute(
         request->rootTaskId = invocation.binding.rootTaskId;
         request->nodeInstanceId = invocation.binding.nodeInstanceId;
         const auto& taskId = request->taskId;
-        if ((operation->kind == PluginOperationKind::kWorkflow ||
-             operation->visibility == PluginOperationVisibility::kInternal) &&
-            !taskId) {
-            request->Reject(ExecutionCode::kInvalidArgument, "Workflow 和内部操作缺少控制授权 taskId");
+        if (taskId.empty() || request->rootTaskId.empty() || request->nodeInstanceId.empty() ||
+            invocation.binding.controlInstanceId.empty()) {
+            request->Reject(ExecutionCode::kInvalidArgument, "统一执行入口缺少完整控制任务绑定");
             return;
         }
-        if (taskId && (invocation.binding.pluginInstanceId != m_options.instanceId)) {
+        if (invocation.binding.pluginInstanceId != m_options.instanceId) {
             request->Reject(ExecutionCode::kInstanceMismatch, "插件执行 taskId 的身份或类别不符");
             return;
         }
-        if (taskId) {
+        {
             if (!m_options.authorize) {
                 request->Reject(ExecutionCode::kInvalidArgument, "插件宿主未装配本机执行确认");
                 return;
@@ -305,8 +317,7 @@ void PluginRuntime::Execute(
             deadline =
                 std::min(deadline, authorizationStarted + std::chrono::milliseconds(authorization.remainingTimeoutMs));
             request->deadline = deadline;
-            request->executionLease =
-                m_options.executions->Admit(*taskId, request->rootTaskId, request->nodeInstanceId);
+            request->executionLease = m_options.executions->Admit(taskId, request->rootTaskId, request->nodeInstanceId);
             if (!request->executionLease) {
                 request->Reject(ExecutionCode::kNotDispatched, "执行记录容量不足或scope重复");
                 return;
@@ -327,7 +338,7 @@ void PluginRuntime::Execute(
             return (lease && lease->StopRequested()) || shutdown->Deadline() != Clock::time_point::max();
         };
         if (!invocation.request.input.IsInline()) {
-            if (!taskId || !m_options.readData) {
+            if (!m_options.readData) {
                 request->Reject(ExecutionCode::kUnavailable, "插件未装配DataRef直取");
                 return;
             }

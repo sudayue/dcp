@@ -408,6 +408,7 @@ dcp_register_module(dcp_plugin_runtime plugins.framework state
         src/plugins/framework/execution/ChildCallGateway.cpp
         src/plugins/framework/execution/ComputeRuntime.cpp
         src/plugins/framework/execution/ExecutionTracker.cpp
+        src/plugins/framework/execution/ExecutorResultPolicy.cpp
         src/plugins/framework/execution/PluginRuntime.cpp
         src/plugins/framework/execution/RuntimeActivity.cpp
         src/plugins/framework/execution/RuntimeAdmission.cpp
@@ -425,6 +426,8 @@ dcp_register_module(dcp_plugin_runtime plugins.framework state
         src/plugins/framework/execution/RuntimeAdmission.h
         src/plugins/framework/execution/RuntimeDrain.h
         src/plugins/framework/execution/WorkflowRuntime.h
+    PRIVATE_HEADERS
+        src/plugins/framework/execution/ExecutorResultPolicy.h
 )
 
 dcp_register_module(dcp_platform_execution_rpc_support platform.execution transport

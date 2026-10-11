@@ -77,6 +77,9 @@ public:
     void CalculateAsync(ExecutionRequest request, PluginExecutionBudget budget, ExecutorDone done);
     ComputeRuntimeSnapshot Snapshot() const;
     const PluginExecutionLimits& Limits() const noexcept;
+    /** @brief 核对机制与统一入口借用同一实例的准入、活动与停止对象。 */
+    bool SharesState(const RuntimeAdmission& admission, const RuntimeActivity& activity, const PluginShutdown& shutdown)
+        const noexcept;
     void RequestStop();
     /** @brief 只请求准确scope结束；可先交付取消结果，算法/回调尾部仍持有实际槽。 */
     bool Cancel(const std::string& taskId, execution_contract::ExecutionCode reason);

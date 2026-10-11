@@ -19,6 +19,7 @@
 #include <utility>
 
 #include "ExecutionTracker.h"
+#include "ExecutorResultPolicy.h"
 #include "RuntimeDrain.h"
 #include "infra/log/Log.h"
 
@@ -40,26 +41,6 @@ void Deliver(ExecutorDone done, ExecutorOutcome result) noexcept
     } catch (...) {
         ERRLOG("Runtime 完成通知发生未知异常");
     }
-}
-
-ExecutorOutcome BoundResult(ExecutorOutcome result, std::size_t maxResultBytes)
-{
-    if (const auto* success = std::get_if<ExecutorSuccess>(&result.value)) {
-        if (success->result.bytes.size() > maxResultBytes) {
-            return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "执行结果超过大小限制");
-        }
-    } else {
-        auto& failure = std::get<ExecutionFailure>(result.value);
-        if (failure.code == ExecutionCode::kSucceeded) {
-            failure.code = ExecutionCode::kInternal;
-            result.message = "失败结果不能使用成功状态码";
-        }
-        constexpr std::size_t kMaxDiagnosticBytes = 64 * 1024;
-        if (failure.diagnostics.size() > std::min(maxResultBytes, kMaxDiagnosticBytes)) {
-            failure.diagnostics.clear();
-        }
-    }
-    return result;
 }
 
 ExecutorOutcome CallExpired(bool executionMayContinue)
@@ -358,9 +339,10 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                 condition.notify_all();
             }
             PluginExecutionContext context;
-            if (run->Budget().binding) {
-                context.taskId = run->Budget().binding->taskId;
-                context.rootTaskId = run->Budget().binding->rootTaskId;
+            const auto& binding = run->Budget().binding;
+            if (binding) {
+                context.taskId = binding->taskId;
+                context.rootTaskId = binding->rootTaskId;
             }
             context.deadline = std::min(run->Budget().deadline, run->WatchdogDeadline());
             context.maxResultBytes = run->Budget().maxResultBytes;
@@ -374,7 +356,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                 std::lock_guard<std::mutex> lock(mutex);
                 ++rejectedResults;
             }
-            return BoundResult(std::move(result), run->Budget().maxResultBytes);
+            return BoundCandidateResult(std::move(result), run->Budget().maxResultBytes);
         } catch (const std::exception& error) {
             return ExecutorOutcome::Failed(
                 ExecutionCode::kExecutionFailed, "执行过程异常：" + std::string(error.what())
@@ -387,6 +369,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
     /** @brief 完成回调及其捕获对象清理后归还实际槽位；排队转移不刷新调用期限。 */
     std::shared_ptr<Run> Finish(const std::shared_ptr<Run>& run, ExecutorOutcome result)
     {
+        result = BoundCandidateResult(std::move(result), run->Budget().maxResultBytes);
         ExecutorDone completion;
         bool fault = false;
         {
@@ -764,6 +747,13 @@ ComputeRuntimeSnapshot ComputeRuntime::Snapshot() const
 const PluginExecutionLimits& ComputeRuntime::Limits() const noexcept
 {
     return m_impl->options;
+}
+bool ComputeRuntime::SharesState(
+    const RuntimeAdmission& admission, const RuntimeActivity& activity, const PluginShutdown& shutdown
+) const noexcept
+{
+    return m_impl->options.admission.get() == &admission && m_impl->options.activity.get() == &activity &&
+           m_impl->options.shutdown.get() == &shutdown;
 }
 
 ComputeRuntimeState ComputeRuntime::State() const
