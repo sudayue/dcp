@@ -7,6 +7,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "ModelContract.h"
 #include "ModelLibrary.h"
 #include "ModelPackage.h"
 
@@ -41,7 +42,7 @@ ExecutorOutcome ModelExecutor::Execute(const ExecutionRequest& request, const Pl
     using execution_contract::ExecutionCode;
 
     const auto& schema = request.input.Schema();
-    if (request.operation != "model.invoke" || schema.id != "model.json" || schema.version != 1 ||
+    if (request.operation != kModelOperation || schema.id != kModelSchema || schema.version != kModelSchemaVersion ||
         schema.encoding != execution_contract::PayloadEncoding::kJson) {
         return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "不支持的模型执行合同");
     }
@@ -66,9 +67,7 @@ ExecutorOutcome ModelExecutor::Execute(const ExecutionRequest& request, const Pl
         return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "模型成功结果不符合 model.json 合法 JSON 合同");
     }
     const auto message = result.message;
-    execution_contract::ExecutionPayload output{
-        "model.json", 1, execution_contract::PayloadEncoding::kJson, std::move(result).TakeResultData()
-    };
+    execution_contract::ExecutionPayload output{ModelPayloadSchema(), std::move(result).TakeResultData()};
     return ExecutorOutcome::Succeeded(std::move(output), message);
 }
 

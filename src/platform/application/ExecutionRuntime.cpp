@@ -83,8 +83,9 @@ PluginClientOptions ExecutionRuntime::MakeClientOptions(const PlatformOptions& o
 PluginServiceOptions ExecutionRuntime::MakeServiceOptions()
 {
     PluginServiceOptions service;
-    service.removedCallback = [client = &m_pluginClient](const node_execution::PluginRemoved& removed) {
+    service.removedCallback = [this, client = &m_pluginClient](const node_execution::PluginRemoved& removed) {
         client->RemoveChannel({removed.instance.instanceId, removed.instance.rpcEndpoint});
+        m_controlChannels.Retire(removed.instance.rpcEndpoint, removed.instance.instanceId);
     };
     // 服务在控制绑定完成后才启动；会话地址固定，并持续到插件服务及其通知尾部结束。
     service.pluginsChangedCallback = [this] { m_nodeSession->NotifyPluginsChanged(); };
@@ -140,14 +141,20 @@ void ExecutionRuntime::ConfigureControl(ExecutionControlPorts ports)
 {
     m_tasks.ConfigureTasks(m_instanceId, std::move(ports.controlIdentity), std::move(ports.authorize));
     m_tasks.ConfigureLifecycle(
-        [](const node_execution::RuntimeToken& token, const std::string& taskId) {
-            return ExecutionControlClient(token.rpcEndpoint, ExecutionControlDestination::kPlugin)
-                .Query(taskId, token.instanceId);
+        [this](const node_execution::RuntimeToken& token, const std::string& taskId) {
+            auto client = m_controlChannels.Acquire(token.rpcEndpoint, token.instanceId, [this, &token] {
+                return m_plugins.Contains(token);
+            });
+            return client->Query(taskId, token.instanceId);
         },
-        [](const node_execution::RuntimeToken& token, const std::string& taskId,
-           execution_contract::ExecutionCode reason) {
-            return ExecutionControlClient(token.rpcEndpoint, ExecutionControlDestination::kPlugin)
-                .Cancel(taskId, reason, token.instanceId);
+        [this](
+            const node_execution::RuntimeToken& token, const std::string& taskId,
+            execution_contract::ExecutionCode reason
+        ) {
+            auto client = m_controlChannels.Acquire(token.rpcEndpoint, token.instanceId, [this, &token] {
+                return m_plugins.Contains(token);
+            });
+            return client->Cancel(taskId, reason, token.instanceId);
         },
         std::move(ports.report)
     );

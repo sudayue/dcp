@@ -68,6 +68,7 @@ private:
     NodeExecutionService* const m_localExecution;
     std::atomic<std::uint64_t> m_localDispatches{0};
     std::unique_ptr<RuntimeDb> m_projection;
+    ExecutionControlChannels m_controlChannels{ExecutionControlDestination::kNode};
     NodeExecutionClient m_nodeClient;
     NodeProbeClient m_nodeProbe;
     NodeService m_nodes;

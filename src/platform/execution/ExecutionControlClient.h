@@ -2,6 +2,7 @@
 #ifndef DCP_PLATFORM_EXECUTION_EXECUTION_CONTROL_CLIENT_H
 #define DCP_PLATFORM_EXECUTION_EXECUTION_CONTROL_CLIENT_H
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -27,6 +28,24 @@ public:
     bool Cancel(
         const std::string& taskId, execution_contract::ExecutionCode reason, const std::string& expectedInstanceId
     ) const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> m_impl;
+};
+
+/** @brief 当前实例的控制通道所有者；淘汰不影响仍在途调用的共享通道。
+ * current 只读取当前实例事实，缓存锁内调用，不得重入本对象；RPC 始终在缓存锁外发起。
+ */
+class ExecutionControlChannels final
+{
+public:
+    explicit ExecutionControlChannels(ExecutionControlDestination destination);
+    ~ExecutionControlChannels();
+    std::shared_ptr<ExecutionControlClient> Acquire(
+        const std::string& endpoint, const std::string& instanceId, const std::function<bool()>& current
+    );
+    void Retire(const std::string& endpoint, const std::string& instanceId);
 
 private:
     struct Impl;

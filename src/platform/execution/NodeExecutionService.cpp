@@ -3,14 +3,17 @@
  */
 #include "NodeExecutionService.h"
 
+#include <array>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <exception>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include <nlohmann/json.hpp>
@@ -279,7 +282,8 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         Close();
         std::unique_lock<std::mutex> lock(mutex);
         const bool clean = condition.wait_until(lock, deadline, [this] {
-            return admission.IsDrained() && (!report || tasks.empty()) &&
+            // 已确认任务也可能有较早查询仍借用端口，Join 前必须等工作线程的真实尾部。
+            return admission.IsDrained() && observingPlugins.empty() && (!report || tasks.empty()) &&
                    std::all_of(tasks.begin(), tasks.end(), [](const auto& entry) { return entry.second.IsDrained(); });
         });
         if (!clean) {
@@ -291,6 +295,8 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         JoinObservers();
         if (clean) {
             lock.lock();
+            observations.clear();
+            observingPlugins.clear();
             admission.FinishStop();
         }
         return clean;
@@ -577,27 +583,68 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         if (monitor.joinable()) {
             monitor.join();
         }
+        for (auto& worker : observationWorkers) {
+            if (worker.joinable()) {
+                worker.join();
+            }
+        }
+    }
+
+    void ObserveQueued() noexcept
+    {
+        while (true) {
+            ExecutionObservation observation;
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                condition.wait(lock, [this] { return monitorStopped || !observations.empty(); });
+                if (monitorStopped) {
+                    return;
+                }
+                observation = std::move(observations.front());
+                observations.pop_front();
+            }
+            try {
+                PollExecution(observation);
+            } catch (...) {
+                WARNLOG("执行事实收敛端口异常，保留记录等待重试");
+            }
+            std::lock_guard<std::mutex> lock(mutex);
+            observingPlugins.erase(observation.token.instanceId);
+            condition.notify_all();
+        }
     }
 
     void Monitor() noexcept
     {
         while (true) {
             try {
-                std::vector<ExecutionObservation> pending;
                 {
                     std::lock_guard<std::mutex> lock(mutex);
                     if (monitorStopped) {
                         return;
                     }
                     const auto now = node_execution::TimePoint::clock::now();
-                    std::vector<LocalTask*> candidates;
+                    std::unordered_map<std::string, LocalTask*> perPlugin;
                     for (auto& [id, record] : tasks) {
                         (void)id;
-                        if (record.NeedsObservation() && record.lastChecked + std::chrono::milliseconds(20) <= now) {
-                            candidates.push_back(&record);
+                        if (!record.NeedsObservation() || (!report && record.IsDrained()) ||
+                            observingPlugins.count(record.token.instanceId) != 0 ||
+                            record.lastChecked + std::chrono::milliseconds(20) > now) {
+                            continue;
+                        }
+                        const auto candidate = perPlugin.emplace(record.token.instanceId, &record);
+                        auto& earliest = candidate.first->second;
+                        if (record.lastChecked < earliest->lastChecked ||
+                            (record.lastChecked == earliest->lastChecked && record.taskId < earliest->taskId)) {
+                            earliest = &record;
                         }
                     }
-                    const auto count = std::min<std::size_t>(64, candidates.size());
+                    std::vector<LocalTask*> candidates;
+                    for (const auto& [pluginId, record] : perPlugin) {
+                        static_cast<void>(pluginId);
+                        candidates.push_back(record);
+                    }
+                    const auto count = std::min(kMaxQueuedObservations - observations.size(), candidates.size());
                     std::partial_sort(
                         candidates.begin(), candidates.begin() + count, candidates.end(),
                         [](const auto* left, const auto* right) {
@@ -608,12 +655,17 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                         }
                     );
                     for (std::size_t index = 0; index < count; ++index) {
+                        auto observation = candidates[index]->Observation();
+                        observingPlugins.insert(observation.token.instanceId);
+                        try {
+                            observations.push_back(std::move(observation));
+                        } catch (...) {
+                            observingPlugins.erase(candidates[index]->token.instanceId);
+                            throw;
+                        }
                         candidates[index]->lastChecked = now;
-                        pending.push_back(candidates[index]->Observation());
                     }
-                }
-                for (const auto& record : pending) {
-                    PollExecution(record);
+                    condition.notify_all();
                 }
             } catch (...) {
                 ERRLOG("执行监视异常，保留账本并等待下一轮收敛");
@@ -637,7 +689,12 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
     ExecutionQueryPort query;
     ExecutionCancelPort cancel;
     ExecutionReportPort report;
+    static constexpr std::size_t kObservationWorkers = 4;
+    static constexpr std::size_t kMaxQueuedObservations = 8;
     std::thread monitor;
+    std::array<std::thread, kObservationWorkers> observationWorkers;
+    std::deque<ExecutionObservation> observations;
+    std::unordered_set<std::string> observingPlugins;
     bool monitorStopped = false;
     std::mutex stopMutex;
     std::optional<node_execution::TimePoint> stopDeadline;
@@ -784,6 +841,9 @@ bool NodeExecutionService::Start()
     if ((m_impl->query || m_impl->cancel || m_impl->report) && !m_impl->monitor.joinable()) {
         m_impl->monitorStopped = false;
         try {
+            for (auto& worker : m_impl->observationWorkers) {
+                worker = std::thread([impl = m_impl] { impl->ObserveQueued(); });
+            }
             m_impl->monitor = std::thread([impl = m_impl] { impl->Monitor(); });
         } catch (...) {
             m_impl->admission.BeginStop();

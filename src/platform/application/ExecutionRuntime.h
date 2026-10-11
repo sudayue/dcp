@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "PlatformOptions.h"
+#include "execution/ExecutionControlClient.h"
 #include "execution/NodeExecutionRpc.h"
 #include "execution/NodeExecutionService.h"
 #include "execution/PluginClient.h"
@@ -79,6 +80,7 @@ private:
     const NodeSessionOptions m_sessionOptions;
     const std::size_t m_maxInputBytes;
     bool m_controlBound = false;
+    ExecutionControlChannels m_controlChannels{ExecutionControlDestination::kPlugin};
     PluginDirectory m_plugins;
     PluginClient m_pluginClient;
     // 会话及代理先于其借用者声明，析构时晚于插件服务和任务服务释放。

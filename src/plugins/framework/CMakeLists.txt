@@ -18,5 +18,5 @@ target_link_libraries(dcp_plugin_registration_rpc PUBLIC dcp_execution_contract 
 add_library(dcp_plugin_rpc STATIC execution/PluginRuntimeRpc.cpp execution/PluginTaskRpcBinding.cpp)
 target_link_libraries(dcp_plugin_rpc PUBLIC dcp_plugin_runtime dcp_protocol_plugin_v7 dcp_protocol_task_v7 dcp_execution_codec dcp_data_transport PRIVATE dcp::brpc dcp::identity dcp::net dcp::log dcp::warnings)
 
-add_library(dcp_plugin_application STATIC application/PluginHostApp.cpp application/PluginHostGeneration.cpp application/PluginProcessOptions.cpp)
+add_library(dcp_plugin_application STATIC application/PluginHostApp.cpp application/PluginHostGeneration.cpp application/PluginProcessMain.cpp application/PluginProcessOptions.cpp)
 target_link_libraries(dcp_plugin_application PUBLIC dcp_plugin_runtime PRIVATE dcp_plugin_rpc dcp_plugin_registration dcp_plugin_registration_rpc dcp_plugin_identity_resolver dcp_execution_client dcp_data_transport dcp::brpc dcp::config dcp::identity dcp::net dcp::log nlohmann_json::nlohmann_json dcp::warnings)

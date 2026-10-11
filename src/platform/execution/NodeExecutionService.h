@@ -41,6 +41,7 @@ public:
     using ExecutionReportPort = std::function<bool(const execution_contract::ExecutionState&, const std::string&)>;
     /** @brief 启动前装配纯值状态端口；所有阻塞RPC在账本锁外执行。
      * 端口异常隔离并保留事实重试；Stop须等执行/传输排空与最终报告确认，失败可重试。
+     * 状态端口不得等待当前服务排空；查询/重试由服务拥有的有界工作线程执行。
      */
     void ConfigureLifecycle(ExecutionQueryPort query, ExecutionCancelPort cancel, ExecutionReportPort report);
     bool ReportExecutionState(execution_contract::ExecutionState state, const std::string& reporterInstanceId = {});

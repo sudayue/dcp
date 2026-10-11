@@ -181,7 +181,7 @@ dcp_add_gtest(dcp_platform_execution_service_test
     MODULE platform LAYER unit
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/execution/unit/NodeExecutionServiceTest.cpp
     INCLUDES ${DCP_EXECUTION_TEST_INCLUDES}
-    LIBS dcp_platform_execution dcp_platform_execution_transport dcp_execution_codec dcp_protocol_plugin_v7 dcp::identity
+    LIBS dcp_platform_execution dcp_platform_execution_transport dcp_platform_execution_rpc_support dcp_execution_codec dcp_protocol_plugin_v7 dcp::identity
 )
 
 dcp_add_gtest(dcp_platform_execution_plugin_directory_test

@@ -1,6 +1,6 @@
 #include <algorithm>
 #include <array>
-#include <csignal>
+#include <chrono>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -9,7 +9,6 @@
 #include <string>
 #include <utility>
 
-#include <brpc/server.h>
 #include <gflags/gflags.h>
 #include <nlohmann/json.hpp>
 #include <openssl/evp.h>
@@ -21,9 +20,9 @@
 #include "contracts/PluginContract.h"
 #include "infra/config/YamlReader.h"
 #include "infra/log/LogConfig.h"
-#include "plugins/framework/application/HostProcessExitGuard.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/application/PluginIdentityResolver.h"
+#include "plugins/framework/application/PluginProcessMain.h"
 
 DEFINE_string(config, "", "实例 YAML 文件；公共启动参数从此文件读取，路径相对启动工作目录");
 DEFINE_bool(describe_config, false, "校验实例配置并输出运维字段，随后退出");
@@ -38,8 +37,6 @@ DEFINE_uint64(solver_threads, 1, "单次求解线程预算，支持 1 至 8");
 DEFINE_int64(execution_timeout_ms, 120000, "算法故障看门狗期限，0 禁用");
 DEFINE_int64(shutdown_timeout_ms, 5000, "实际执行排空期限");
 DEFINE_string(log_file, "./logs/acoustic.log", "实例日志文件");
-
-#include <chrono>
 
 namespace {
 std::string ExecutableDigest()
@@ -127,20 +124,12 @@ std::optional<dcp::plugin::LoadedPlugin> Load(
 int Run()
 {
     if (!FLAGS_config.empty()) {
-        for (const auto* name :
-             {"listen_endpoint", "advertise_endpoint", "platform_endpoint", "instance_name", "execution_timeout_ms",
-              "shutdown_timeout_ms", "solver_threads"}) {
-            if (!gflags::GetCommandLineFlagInfoOrDie(name).is_default) {
-                throw std::invalid_argument("config 与单独的公共启动参数不能混用；请在实例 YAML 中修改");
-            }
-        }
-        const dcp::YamlReader reader(FLAGS_config);
-        if (gflags::GetCommandLineFlagInfoOrDie("plugin_db").is_default) {
-            reader.Fill("plugin_db", FLAGS_plugin_db);
-        }
-        if (gflags::GetCommandLineFlagInfoOrDie("log_file").is_default) {
-            reader.Fill("log_file", FLAGS_log_file);
-        }
+        dcp::plugin::ApplyPluginProcessConfig(
+            FLAGS_config,
+            {"listen_endpoint", "advertise_endpoint", "platform_endpoint", "instance_name", "execution_timeout_ms",
+             "shutdown_timeout_ms", "solver_threads"},
+            FLAGS_plugin_db, FLAGS_log_file
+        );
     }
     if (FLAGS_describe_config) {
         if (FLAGS_config.empty()) {
@@ -239,29 +228,10 @@ int Run()
          dcp::acoustic::kMaxSectionResultBytes}
     };
     dcp::plugin::ValidatePluginProcessOptions(options);
-    brpc::FLAGS_max_body_size = 512ULL * 1024 * 1024;
-    dcp::log::Init({}, FLAGS_log_file);
-    std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
-    {
-        auto loader = [descriptor = std::move(descriptor), loadingOptions = options](std::string& failure) {
-            return Load(descriptor, loadingOptions, failure);
-        };
-        dcp::plugin::PluginHostApp app(std::move(options), std::move(loader));
-        dcp::plugin::HostProcessExitGuard exitGuard(app.ShutdownSignal());
-        if (!app.Start(error)) {
-            std::cerr << error << '\n';
-            return 1;
-        }
-        const bool healthy = app.RunUntilAskedToQuit();
-        if (!app.Stop()) {
-            dcp::plugin::HostProcessExitGuard::Fail();
-        }
-        if (!healthy) {
-            return 2;
-        }
-    }
-    dcp::log::Shutdown();
-    return 0;
+    auto loader = [descriptor = std::move(descriptor), loadingOptions = options](std::string& failure) {
+        return Load(descriptor, loadingOptions, failure);
+    };
+    return dcp::plugin::RunPluginProcess(std::move(options), std::move(loader), FLAGS_log_file);
 }
 }  // namespace
 int main(int argc, char** argv)

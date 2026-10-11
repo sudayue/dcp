@@ -201,6 +201,7 @@ dcp_register_module(dcp_model_adapter plugins.model domain
         src/plugins/model/ModelExecutor.h
         src/plugins/model/ModelLibrary.h
         src/plugins/model/ModelPackage.h
+        src/plugins/model/ModelContract.h
 )
 dcp_register_module(dcp_net infra.net utility
     SOURCES
@@ -365,11 +366,13 @@ dcp_register_module(dcp_plugin_application plugins.framework assembly
     SOURCES
         src/plugins/framework/application/PluginHostApp.cpp
         src/plugins/framework/application/PluginHostGeneration.cpp
+        src/plugins/framework/application/PluginProcessMain.cpp
         src/plugins/framework/application/PluginProcessOptions.cpp
     HEADERS
         src/plugins/framework/application/HostProcessExitGuard.h
         src/plugins/framework/application/PluginHostApp.h
         src/plugins/framework/application/PluginProcessOptions.h
+        src/plugins/framework/application/PluginProcessMain.h
     PRIVATE_HEADERS
         src/plugins/framework/application/PluginHostGeneration.h
 )

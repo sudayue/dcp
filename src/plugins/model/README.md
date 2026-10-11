@@ -15,7 +15,8 @@ ModelExecutor 成功加载后只保留
 文件名、8 字节大端文件长度和原始文件内容。时间、权限和绝对安装路径不参与摘要。
 文件符号链接必须指向包内文件，目录符号链接需要在打包时展开。发布包在运行时保持只读。
 
-当前程序为 `dcp_model`，通过 PluginHostApp/PluginRuntime 与 v6 RPC 接入 Platform 执行节点；静态身份由 PluginIdentityResolver 从 Schema 6 plugin.db 解析。实例 YAML 明确 model_dir、plugin_id、version、instance_name 和端点，instance_name 只用于展示。
+当前程序为 `dcp_model`，通过 PluginHostApp/PluginRuntime 与 v7 RPC 接入 Platform 执行节点；静态身份由 PluginIdentityResolver 从 Schema 7 plugin.db 解析。实例 YAML 明确 model_dir、plugin_id、version、instance_name 和端点，instance_name 只用于展示。
+model.invoke 与 model.json/1 的描述及执行校验共用 ModelContract；包格式和 string_ref/cstr ABI 保持。
 
 输入和成功输出都允许任意合法 JSON 值（对象、数组、字符串、数字、布尔值或 null），使用 model.json/1/kJson；外部函数宣告成功但返回非法 JSON 时映射为 execution_failed，不冒充成功。运行容量、期限和 Stop 由通用 Runtime 约束，ModelLibrary 的所有权覆盖实际执行尾部。
 

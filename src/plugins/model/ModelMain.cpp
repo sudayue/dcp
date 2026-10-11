@@ -2,7 +2,6 @@
  * @brief 外部 Model 包的正式 v7 插件进程入口。
  */
 #include <chrono>
-#include <csignal>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -13,19 +12,19 @@
 #include <string>
 #include <utility>
 
-#include <brpc/server.h>
 #include <gflags/gflags.h>
 #include <nlohmann/json.hpp>
 
+#include "ModelContract.h"
 #include "ModelExecutor.h"
 #include "ModelPackage.h"
 #include "contracts/PluginContract.h"
 #include "infra/config/YamlReader.h"
 #include "infra/log/Log.h"
 #include "infra/log/LogConfig.h"
-#include "plugins/framework/application/HostProcessExitGuard.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/application/PluginIdentityResolver.h"
+#include "plugins/framework/application/PluginProcessMain.h"
 
 DEFINE_string(model_dir, "", "外部模型包目录，含 model_info.json 和 lib/");
 DEFINE_string(config, "", "实例 YAML 文件；公共启动参数从此文件读取，路径相对启动工作目录");
@@ -104,7 +103,10 @@ std::optional<LoadedPlugin> LoadModel(
     descriptor.displayName = std::move(release.displayName);
     descriptor.release.version = std::move(release.version);
     descriptor.release.packageDigest = std::move(release.packageDigest);
-    descriptor.operations = {{"model.invoke", {"model.json", 1}, {"model.json", 1}}};
+    descriptor.operations = {
+        {std::string(dcp::plugin::kModelOperation), dcp::plugin::ModelPayloadSchema(), dcp::plugin::ModelPayloadSchema()
+        }
+    };
     descriptor.limits.maxRunning = package->maxRunning;
     descriptor.limits.maxQueued = package->maxQueued;
     descriptor.limits.maxInputBytes = package->maxPayloadBytes;
@@ -145,21 +147,14 @@ dcp::plugin::PluginProcessOptions ProcessOptions()
 int Run()
 {
     if (!FLAGS_config.empty()) {
-        for (const auto* name :
-             {"listen_endpoint", "advertise_endpoint", "platform_endpoint", "instance_name", "execution_timeout_ms",
-              "shutdown_timeout_ms", "rpc_threads", "max_running", "max_queued", "max_queued_bytes", "max_input_bytes",
-              "max_result_bytes", "heartbeat_interval_ms", "registration_timeout_ms"}) {
-            if (!gflags::GetCommandLineFlagInfoOrDie(name).is_default) {
-                throw std::invalid_argument("config 与单独的公共启动参数不能混用；请在实例 YAML 中修改");
-            }
-        }
+        dcp::plugin::ApplyPluginProcessConfig(
+            FLAGS_config,
+            {"listen_endpoint", "advertise_endpoint", "platform_endpoint", "instance_name", "execution_timeout_ms",
+             "shutdown_timeout_ms", "rpc_threads", "max_running", "max_queued", "max_queued_bytes", "max_input_bytes",
+             "max_result_bytes", "heartbeat_interval_ms", "registration_timeout_ms"},
+            FLAGS_plugin_db, FLAGS_log_file
+        );
         const dcp::YamlReader reader(FLAGS_config);
-        if (gflags::GetCommandLineFlagInfoOrDie("plugin_db").is_default) {
-            reader.Fill("plugin_db", FLAGS_plugin_db);
-        }
-        if (gflags::GetCommandLineFlagInfoOrDie("log_file").is_default) {
-            reader.Fill("log_file", FLAGS_log_file);
-        }
         if (gflags::GetCommandLineFlagInfoOrDie("model_dir").is_default) {
             reader.Fill("model_dir", FLAGS_model_dir);
         }
@@ -216,38 +211,10 @@ int Run()
     }
     auto options = ProcessOptions();
     dcp::plugin::ValidatePluginProcessOptions(options);
-    // 启动监听前固定本进程传输预算；具体请求仍受实例和调用的字节上限约束。
-    constexpr std::uint64_t kRpcMaxBodyBytes = 512ULL * 1024 * 1024;
-    brpc::FLAGS_max_body_size = kRpcMaxBodyBytes;
-    dcp::log::Init({}, FLAGS_log_file);
-    std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
-    {
-        dcp::plugin::PluginHostApp app(std::move(options), [directory, database](std::string& failure) {
-            return LoadModel(directory, database, failure);
-        });
-        // 首次启动的回滚也可能需要排空实际调用，因此在 Start 之前挂接退出保障。
-        dcp::plugin::HostProcessExitGuard exitGuard(app.ShutdownSignal());
-        if (!app.Start(error)) {
-            ERRLOG("Model 插件启动失败：%s", error.c_str());
-            return 1;
-        }
-        const auto status = app.Status();
-        if (status) {
-            INFOLOG(
-                "Model 插件已启动：plugin_id=%s version=%s instance_id=%s", status->descriptor.release.pluginId.c_str(),
-                status->descriptor.release.version.c_str(), status->instanceId.c_str()
-            );
-        }
-        const bool healthy = app.RunUntilAskedToQuit();
-        if (!app.Stop()) {
-            dcp::plugin::HostProcessExitGuard::Fail();
-        }
-        if (!healthy) {
-            return 2;
-        }
-    }
-    dcp::log::Shutdown();
-    return 0;
+    return dcp::plugin::RunPluginProcess(
+        std::move(options),
+        [directory, database](std::string& failure) { return LoadModel(directory, database, failure); }, FLAGS_log_file
+    );
 }
 
 }  // namespace

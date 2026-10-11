@@ -67,8 +67,9 @@ ControlRuntime::~ControlRuntime()
 
 NodeServiceOptions ControlRuntime::MakeNodeOptions(NodeServiceOptions options)
 {
-    options.sessionRemovedCallback = [client = &m_nodeClient](const NodeSessionIdentity& session) {
+    options.sessionRemovedCallback = [this, client = &m_nodeClient](const NodeSessionIdentity& session) {
         client->RemoveChannel({session.endpoint, session.instanceId});
+        m_controlChannels.Retire(session.endpoint, session.instanceId);
     };
     // NodeService 构造不调用通知；完整控制能力建立后才启动扫描及登记入口。
     options.directoryChangedCallback = [this] { m_nodeProjection.Changed(); };
@@ -105,8 +106,10 @@ bool ControlRuntime::CancelExecution(
     if (MatchesLocalTarget(target)) {
         return m_localExecution->CancelExecution(taskId, reason);
     }
-    return ExecutionControlClient(target.endpoint, ExecutionControlDestination::kNode)
-        .Cancel(taskId, reason, target.nodeInstanceId);
+    auto client = m_controlChannels.Acquire(target.endpoint, target.nodeInstanceId, [this, &target] {
+        return m_nodes.IsCurrent({target.endpoint, target.nodeInstanceId});
+    });
+    return client->Cancel(taskId, reason, target.nodeInstanceId);
 }
 
 NodeProbeFunction ControlRuntime::MakeProbePort()

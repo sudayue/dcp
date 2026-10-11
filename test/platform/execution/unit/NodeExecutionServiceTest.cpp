@@ -18,6 +18,7 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
+#include "execution/ExecutionControlClient.h"
 #include "execution/NodeExecutionService.h"
 #include "execution/PluginClient.h"
 #include "execution/PluginDirectory.h"
@@ -605,6 +606,126 @@ TEST_F(TaskServiceLifecycleTest, TransportExitDoesNotProveAlgorithmExitOrReturnC
     EXPECT_EQ(ActiveInvocations(m_directory, test::kTestInstanceId), 0U);
     m_acknowledged = true;
     EXPECT_TRUE(WaitFor([this] { return m_tasks.Stop(); }));
+}
+
+TEST(ExecutionObservationTest, OneBlockedPluginDoesNotOccupyAllObservationWorkers)
+{
+    PluginDirectory directory;
+    const auto slowId = GenerateUuidV4();
+    const auto fastId = GenerateUuidV4();
+    auto command = node_execution::RegisterPluginCommand{};
+    command.descriptor = test::TestDescriptor();
+    command.instanceId = slowId;
+    command.instanceName = "慢实例";
+    command.rpcEndpoint = "127.0.0.1:9201";
+    ASSERT_TRUE(directory.ReplaceVerified(test::EnabledRegistration(command)).IsSuccess());
+    command.instanceId = fastId;
+    command.instanceName = "快实例";
+    command.rpcEndpoint = "127.0.0.1:9202";
+    ASSERT_TRUE(directory.ReplaceVerified(test::EnabledRegistration(command)).IsSuccess());
+    std::vector<execution_contract::ExecutionDone> tails;
+    PluginService plugins({}, directory, [&](auto, auto, auto, auto done) { tails.push_back(std::move(done)); });
+    ASSERT_TRUE(plugins.Start());
+    NodeExecutionService tasks({8, 8, 16, std::chrono::milliseconds(200)}, plugins);
+    const auto nodeId = GenerateUuidV4();
+    const auto controlId = GenerateUuidV4();
+    tasks.ConfigureTasks(
+        nodeId, [controlId] { return controlId; },
+        [](auto&) { return std::optional<execution_contract::ExecutionOutcome>{}; }
+    );
+    std::promise<void> slowEntered;
+    auto slowReady = slowEntered.get_future();
+    std::promise<void> fastEntered;
+    auto fastReady = fastEntered.get_future();
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    std::atomic<bool> slowSeen{false};
+    std::atomic<bool> fastSeen{false};
+    tasks.ConfigureLifecycle(
+        [&](const node_execution::RuntimeToken& token, const std::string& id) {
+            if (token.instanceId == slowId) {
+                if (!slowSeen.exchange(true)) {
+                    slowEntered.set_value();
+                }
+                released.wait();
+            } else if (!fastSeen.exchange(true)) {
+                fastEntered.set_value();
+            }
+            return std::optional<execution_contract::ExecutionState>{
+                {id, execution_contract::ExecutionPhase::kDrained, execution_contract::ExecutionCode::kSucceeded, {}, {}
+                }
+            };
+        },
+        {}, [](auto, auto) { return true; }
+    );
+    ASSERT_TRUE(tasks.Start());
+    const auto launch = [&](const std::string& pluginId) {
+        auto invocation = test::TestInvocation("");
+        const auto id = GenerateUuidV4();
+        invocation.binding = {id, id, controlId, nodeId, pluginId};
+        tasks.ExecuteAsync(
+            std::move(invocation), node_execution::TimePoint::clock::now() + std::chrono::seconds(2), [](auto) {}
+        );
+        return id;
+    };
+    std::vector<std::string> ids;
+    ids.push_back(launch(slowId));
+    EXPECT_EQ(slowReady.wait_for(std::chrono::seconds(1)), std::future_status::ready);
+    ids.push_back(launch(slowId));
+    ids.push_back(launch(slowId));
+    ids.push_back(launch(slowId));
+    ids.push_back(launch(fastId));
+    EXPECT_EQ(fastReady.wait_for(std::chrono::milliseconds(500)), std::future_status::ready);
+    tails.clear();
+    // 快实例已由自己的查询完成并删除；这里只主动确认仍被阻塞查询覆盖的慢实例。
+    for (std::size_t index = 0; index + 1 < ids.size(); ++index) {
+        EXPECT_TRUE(tasks.ReportExecutionState(
+            {ids[index],
+             execution_contract::ExecutionPhase::kDrained,
+             execution_contract::ExecutionCode::kSucceeded,
+             {},
+             {}}
+        ));
+    }
+    // 主动报告可先确认退出，较早的查询仍借用端口；Stop 不得越过期限等待 Join。
+    auto firstStop = std::async(std::launch::async, [&tasks] {
+        return tasks.StopUntil(node_execution::TimePoint::clock::now() + std::chrono::milliseconds(30));
+    });
+    EXPECT_EQ(firstStop.wait_for(std::chrono::milliseconds(200)), std::future_status::ready);
+    release.set_value();
+    EXPECT_FALSE(firstStop.get());
+    const auto deadline = node_execution::TimePoint::clock::now() + std::chrono::seconds(2);
+    bool stopped = false;
+    do {
+        stopped = tasks.Stop();
+        if (!stopped) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    } while (!stopped && node_execution::TimePoint::clock::now() < deadline);
+    EXPECT_TRUE(stopped);
+    EXPECT_EQ(tasks.ActiveTaskCount(), 0U);
+    plugins.Stop();
+}
+
+TEST(ExecutionControlChannelsTest, CurrentInstanceReuseAndRetirementPreserveBorrowedOwnership)
+{
+    ExecutionControlChannels channels(ExecutionControlDestination::kPlugin);
+    const std::string endpoint = "127.0.0.1:9201";
+    const auto id = GenerateUuidV4();
+    auto first = channels.Acquire(endpoint, id, [] { return true; });
+    auto reused = channels.Acquire(endpoint, id, [] { return true; });
+    EXPECT_EQ(first, reused);
+    const auto borrowed = std::weak_ptr<ExecutionControlClient>(first);
+    channels.Retire(endpoint, id);
+    auto replacement = channels.Acquire(endpoint, GenerateUuidV4(), [] { return true; });
+    EXPECT_NE(first, replacement);
+    EXPECT_FALSE(borrowed.expired());
+    first.reset();
+    reused.reset();
+    EXPECT_TRUE(borrowed.expired());
+    auto stale = channels.Acquire(endpoint, id, [] { return false; });
+    auto anotherStale = channels.Acquire(endpoint, id, [] { return false; });
+    EXPECT_NE(stale, anotherStale);
 }
 
 }  // namespace

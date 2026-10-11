@@ -1,6 +1,8 @@
 
 #include "ExecutionControlClient.h"
 
+#include <map>
+#include <mutex>
 #include <stdexcept>
 #include <utility>
 
@@ -41,6 +43,45 @@ ExecutionControlClient::ExecutionControlClient(
     }
 }
 ExecutionControlClient::~ExecutionControlClient() = default;
+
+struct ExecutionControlChannels::Impl
+{
+    explicit Impl(ExecutionControlDestination target)
+        : destination(target)
+    {
+    }
+    const ExecutionControlDestination destination;
+    std::mutex mutex;
+    std::map<std::pair<std::string, std::string>, std::shared_ptr<ExecutionControlClient>> clients;
+};
+ExecutionControlChannels::ExecutionControlChannels(ExecutionControlDestination destination)
+    : m_impl(std::make_unique<Impl>(destination))
+{
+}
+ExecutionControlChannels::~ExecutionControlChannels() = default;
+std::shared_ptr<ExecutionControlClient> ExecutionControlChannels::Acquire(
+    const std::string& endpoint, const std::string& instanceId, const std::function<bool()>& current
+)
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    const auto key = std::make_pair(endpoint, instanceId);
+    if (!current()) {
+        m_impl->clients.erase(key);
+        return std::make_shared<ExecutionControlClient>(endpoint, m_impl->destination);
+    }
+    const auto found = m_impl->clients.find(key);
+    if (found != m_impl->clients.end()) {
+        return found->second;
+    }
+    auto client = std::make_shared<ExecutionControlClient>(endpoint, m_impl->destination);
+    m_impl->clients.emplace(key, client);
+    return client;
+}
+void ExecutionControlChannels::Retire(const std::string& endpoint, const std::string& instanceId)
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    m_impl->clients.erase({endpoint, instanceId});
+}
 
 std::optional<execution_contract::ExecutionState> ExecutionControlClient::Query(
     const std::string& taskId, const std::string& expectedInstanceId
