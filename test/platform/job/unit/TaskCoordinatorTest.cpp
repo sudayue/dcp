@@ -499,6 +499,74 @@ TEST_F(TaskCoordinatorTest, LateNotStartedProofAfterCancellationReturnsCredit)
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 0U);
 }
 
+TEST_F(TaskCoordinatorTest, CompletionCapturePreparationFailurePreservesDeliveryAndReservation)
+{
+    struct Completion
+    {
+        std::shared_ptr<bool> rejectCopy;
+        int& notifications;
+        Completion(std::shared_ptr<bool> reject, int& count)
+            : rejectCopy(std::move(reject))
+            , notifications(count)
+        {
+        }
+        Completion(const Completion& source)
+            : rejectCopy(source.rejectCopy)
+            , notifications(source.notifications)
+        {
+            if (*rejectCopy) {
+                throw std::runtime_error("测试完成捕获准备失败");
+            }
+        }
+        void operator()(ExecutionOutcome outcome) const
+        {
+            ++notifications;
+            EXPECT_EQ(outcome.Code(), execution_contract::ExecutionCode::kInternal);
+            EXPECT_FALSE(outcome.ExecutionMayContinue());
+        }
+    };
+    auto invocation = Invocation("compute_public");
+    const auto deadline = TaskTimePoint::clock::now() + 1s;
+    const auto id = GenerateUuidV4();
+    ASSERT_FALSE(m_tasks->AdmitRoot(id, invocation, deadline));
+    auto rejectCopy = std::make_shared<bool>(false);
+    int notifications = 0;
+    execution_contract::ExecutionDone done = Completion(rejectCopy, notifications);
+    *rejectCopy = true;
+    m_tasks->ExecuteRoot(id, std::move(invocation), deadline, std::move(done));
+    EXPECT_EQ(notifications, 1);
+    EXPECT_TRUE(m_issued.empty());
+    EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 0U);
+    m_tasks->FinishRoot(id);
+    EXPECT_TRUE(m_tasks->WaitDrained(0ms));
+}
+
+TEST_F(TaskCoordinatorTest, DispatchBoundaryExceptionKeepsUnknownExecutionUntilAccurateExit)
+{
+    TaskExecutionPort port;
+    port.execute = [](NodeDispatchTarget, BoundExecution, TaskTimePoint, execution_contract::ExecutionDone) {
+        throw std::runtime_error("交付边界异常，无法证明执行是否开始");
+    };
+    m_tasks = std::make_unique<TaskCoordinator>(GenerateUuidV4(), *m_nodes, std::move(port));
+    auto invocation = Invocation("compute_public");
+    const auto deadline = TaskTimePoint::clock::now() + 1s;
+    const auto id = GenerateUuidV4();
+    ASSERT_FALSE(m_tasks->AdmitRoot(id, invocation, deadline));
+    bool delivered = false;
+    m_tasks->ExecuteRoot(id, std::move(invocation), deadline, [&](ExecutionOutcome outcome) {
+        delivered = true;
+        EXPECT_TRUE(outcome.ExecutionMayContinue());
+        EXPECT_FALSE(outcome.WasNotStarted());
+        m_tasks->FinishRoot(id);
+    });
+    EXPECT_TRUE(delivered);
+    EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 1U);
+    EXPECT_FALSE(m_tasks->WaitDrained(0ms));
+    EXPECT_TRUE(m_tasks->ReportExecutionExited(id));
+    EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 0U);
+    EXPECT_TRUE(m_tasks->WaitDrained(0ms));
+}
+
 TEST_F(TaskCoordinatorTest, ComputeCreditRemainsUntilAccurateActualExit)
 {
     TaskExecutionPort port;

@@ -85,13 +85,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                 std::lock_guard<std::mutex> lock(owner->mutex);
                 const auto found = owner->tasks.find(*taskId);
                 if (found != owner->tasks.end() && found->second.taskId == *taskId) {
-                    found->second.logicalClosed = true;
-                    if (!found->second.terminalCode) {
-                        found->second.terminalCode = result.Code();
-                    }
-                    if (result.WasNotStarted()) {
-                        found->second.phase = execution_contract::ExecutionPhase::kDrained;
-                    }
+                    found->second.Complete(result);
                 }
             }
             try {
@@ -237,8 +231,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                     if (registered) {
                         call->taskId = taskId;
                         auto& record = tasks.at(taskId);
-                        record.reservation = call->reservation;
-                        record.computeCredit = compute;
+                        record.RetainReservation(call->reservation, compute);
                         if (compute) {
                             ++computeInvocations;
                         }
@@ -267,22 +260,13 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
 
     void Close()
     {
-        std::vector<std::pair<node_execution::RuntimeToken, std::string>> cancelling;
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            admission.BeginStop();
-            for (auto& [id, record] : tasks) {
-                (void)id;
-                record.logicalClosed = true;
-                if (record.phase != execution_contract::ExecutionPhase::kDrained) {
-                    record.stopReason = ExecutionCode::kStopping;
-                    cancelling.emplace_back(record.token, record.taskId);
-                }
-            }
+        std::lock_guard<std::mutex> lock(mutex);
+        admission.BeginStop();
+        for (auto& [id, record] : tasks) {
+            static_cast<void>(id);
+            record.RequestCancel(ExecutionCode::kStopping);
         }
-        for (const auto& [token, taskId] : cancelling) {
-            RequestCancellation(token, taskId, ExecutionCode::kStopping);
-        }
+        condition.notify_all();
     }
 
     bool Stop(node_execution::TimePoint deadline)
@@ -295,7 +279,6 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         Close();
         std::unique_lock<std::mutex> lock(mutex);
         const bool clean = condition.wait_until(lock, deadline, [this] {
-            // 已确认任务也可能有较早查询仍借用端口，Join 前必须等工作线程的真实尾部。
             return admission.IsDrained() && (!report || tasks.empty()) &&
                    std::all_of(tasks.begin(), tasks.end(), [](const auto& entry) { return entry.second.IsDrained(); });
         });
@@ -305,9 +288,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         monitorStopped = true;
         condition.notify_all();
         lock.unlock();
-        if (monitor.joinable()) {
-            monitor.join();
-        }
+        JoinObservers();
         if (clean) {
             lock.lock();
             admission.FinishStop();
@@ -316,8 +297,111 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
     }
 
     PluginService& plugins;
+    struct ExecutionObservation
+    {
+        std::string taskId;
+        node_execution::RuntimeToken token;
+        execution_contract::ExecutionPhase phase;
+        std::optional<ExecutionCode> stopReason;
+    };
     struct LocalTask
     {
+        LocalTask() = default;
+        LocalTask(
+            std::string id, std::string control, std::string root, PluginOperationKind operationKind,
+            node_execution::RuntimeToken plugin, node_execution::TimePoint expiry, PluginSelection selected,
+            std::string request, std::size_t bytes, std::size_t resultBytes
+        )
+            : taskId(std::move(id))
+            , controlInstanceId(std::move(control))
+            , rootTaskId(std::move(root))
+            , kind(operationKind)
+            , token(std::move(plugin))
+            , deadline(expiry)
+            , selection(std::move(selected))
+            , requestId(std::move(request))
+            , inputBytes(bytes)
+            , maxResultBytes(resultBytes)
+        {
+        }
+        void RetainReservation(std::shared_ptr<PluginReservation> reservation, bool compute)
+        {
+            m_reservation = std::move(reservation);
+            m_computeCredit = compute;
+        }
+        void Complete(const ExecutionOutcome& result)
+        {
+            m_logicalClosed = true;
+            if (!m_terminalCode) {
+                m_terminalCode = result.Code();
+            }
+            if (result.WasNotStarted()) {
+                m_phase = execution_contract::ExecutionPhase::kDrained;
+            }
+        }
+        void RequestCancel(ExecutionCode reason)
+        {
+            m_logicalClosed = true;
+            if (m_phase != execution_contract::ExecutionPhase::kDrained && !m_stopReason) {
+                m_stopReason = reason;
+            }
+        }
+        bool ClaimExecution()
+        {
+            if (m_executionClaimed || m_logicalClosed || m_stopReason) {
+                return false;
+            }
+            m_executionClaimed = true;
+            return true;
+        }
+        bool IsClosed() const { return m_logicalClosed || m_stopReason.has_value(); }
+        bool ExecutionClaimed() const { return m_executionClaimed; }
+        void RecordPluginReport() { m_pluginReportedExit = true; }
+        void RecordReportAcknowledged() { m_reportAcknowledged = true; }
+        bool CanDiscard() const
+        {
+            return IsDrained() && m_reportAcknowledged && (!m_executionClaimed || m_pluginReportedExit);
+        }
+        bool NeedsObservation() const { return !IsDrained() || !m_reportAcknowledged; }
+        execution_contract::ExecutionPhase Phase() const { return m_phase; }
+        const std::optional<ExecutionCode>& StopReason() const { return m_stopReason; }
+        void RecordTransportDrain() { m_transportDrained = true; }
+        void Observe(const execution_contract::ExecutionState& observed)
+        {
+            m_phase = std::max(m_phase, observed.phase);
+            if (!m_terminalCode) {
+                m_terminalCode = observed.terminalCode;
+            }
+            if (observed.progress && execution_contract::IsNewerProgressRevision(*observed.progress, m_progress)) {
+                m_progress = observed.progress;
+            }
+        }
+        bool IsDrained() const { return m_phase == execution_contract::ExecutionPhase::kDrained && m_transportDrained; }
+        bool ReleaseComputeCredit()
+        {
+            if (IsDrained() && m_computeCredit) {
+                m_computeCredit = false;
+                return true;
+            }
+            return false;
+        }
+        std::shared_ptr<PluginReservation> TakeReleasedReservation()
+        {
+            if (IsDrained()) {
+                return std::move(m_reservation);
+            }
+            return {};
+        }
+        execution_contract::ExecutionState State() const
+        {
+            auto visiblePhase = m_phase;
+            if (m_phase == execution_contract::ExecutionPhase::kDrained && !m_transportDrained) {
+                visiblePhase = execution_contract::ExecutionPhase::kReturned;
+            }
+            return {taskId, visiblePhase, m_terminalCode, m_stopReason, m_progress};
+        }
+        ExecutionObservation Observation() const { return {taskId, token, m_phase, m_stopReason}; }
+
         std::string taskId;
         std::string controlInstanceId;
         std::string rootTaskId;
@@ -326,50 +410,22 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         node_execution::TimePoint deadline;
         PluginSelection selection;
         std::string requestId;
-        std::size_t inputBytes;
-        std::size_t maxResultBytes;
-        bool executionClaimed = false;
-        bool pluginReportedExit = false;
-        bool reportAcknowledged = false;
-        bool logicalClosed = false;
-        bool transportDrained = false;
-        bool computeCredit = false;
-        execution_contract::ExecutionPhase phase = execution_contract::ExecutionPhase::kAccepted;
-        std::optional<ExecutionCode> terminalCode = std::nullopt;
-        std::optional<ExecutionCode> stopReason = std::nullopt;
-        std::optional<execution_contract::ExecutionProgress> progress = std::nullopt;
-        std::shared_ptr<PluginReservation> reservation{};
+        std::size_t inputBytes = 0;
+        std::size_t maxResultBytes = 0;
         node_execution::TimePoint lastChecked = node_execution::TimePoint::min();
 
-        void Observe(const execution_contract::ExecutionState& observed)
-        {
-            phase = std::max(phase, observed.phase);
-            if (!terminalCode) {
-                terminalCode = observed.terminalCode;
-            }
-            if (observed.progress && execution_contract::IsNewerProgressRevision(*observed.progress, progress)) {
-                progress = observed.progress;
-            }
-        }
-
-        void RecordPluginReport() { pluginReportedExit = true; }
-        void RecordReportAcknowledged() { reportAcknowledged = true; }
-        bool CanDiscard() const
-        {
-            return IsDrained() && reportAcknowledged && (!executionClaimed || pluginReportedExit);
-        }
-        bool NeedsObservation() const { return !IsDrained() || !reportAcknowledged; }
-
-        bool IsDrained() const { return phase == execution_contract::ExecutionPhase::kDrained && transportDrained; }
-
-        execution_contract::ExecutionState State() const
-        {
-            auto visiblePhase = phase;
-            if (phase == execution_contract::ExecutionPhase::kDrained && !transportDrained) {
-                visiblePhase = execution_contract::ExecutionPhase::kReturned;
-            }
-            return {taskId, visiblePhase, terminalCode, stopReason, progress};
-        }
+    private:
+        bool m_executionClaimed = false;
+        bool m_pluginReportedExit = false;
+        bool m_reportAcknowledged = false;
+        bool m_logicalClosed = false;
+        bool m_transportDrained = false;
+        bool m_computeCredit = false;
+        execution_contract::ExecutionPhase m_phase = execution_contract::ExecutionPhase::kAccepted;
+        std::optional<ExecutionCode> m_terminalCode;
+        std::optional<ExecutionCode> m_stopReason;
+        std::optional<execution_contract::ExecutionProgress> m_progress;
+        std::shared_ptr<PluginReservation> m_reservation;
     };
     void PublishState(const execution_contract::ExecutionState& state) noexcept
     {
@@ -406,14 +462,10 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
     // 调用方持有账本锁；独立的执行和传输事实均确认后才领取资源，析构仍在锁外。
     std::shared_ptr<PluginReservation> ReleaseDrainedResources(LocalTask& record)
     {
-        if (!record.IsDrained()) {
-            return {};
-        }
-        if (record.computeCredit) {
+        if (record.ReleaseComputeCredit()) {
             --computeInvocations;
-            record.computeCredit = false;
         }
-        return std::move(record.reservation);
+        return record.TakeReleasedReservation();
     }
 
     bool ObserveExecution(
@@ -471,7 +523,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                     return;
                 }
                 auto& record = found->second;
-                record.transportDrained = true;
+                record.RecordTransportDrain();
                 releasing = ReleaseDrainedResources(record);
                 state = record.State();
                 condition.notify_all();
@@ -484,8 +536,16 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             ERRLOG("传输尾部报告异常，实际排空事实留在账本供监视通道收敛");
         }
     }
-    void PollExecution(const LocalTask& record)
+    void PollExecution(const ExecutionObservation& record)
     {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            const auto current = tasks.find(record.taskId);
+            if (monitorStopped || current == tasks.end() ||
+                current->second.token.instanceId != record.token.instanceId) {
+                return;
+            }
+        }
         if (record.stopReason && record.phase != execution_contract::ExecutionPhase::kDrained) {
             RequestCancellation(record.token, record.taskId, *record.stopReason);
         }
@@ -512,11 +572,18 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         }
     }
 
+    void JoinObservers()
+    {
+        if (monitor.joinable()) {
+            monitor.join();
+        }
+    }
+
     void Monitor() noexcept
     {
         while (true) {
             try {
-                std::vector<LocalTask> pending;
+                std::vector<ExecutionObservation> pending;
                 {
                     std::lock_guard<std::mutex> lock(mutex);
                     if (monitorStopped) {
@@ -542,8 +609,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                     );
                     for (std::size_t index = 0; index < count; ++index) {
                         candidates[index]->lastChecked = now;
-                        pending.push_back(*candidates[index]);
-                        pending.back().reservation.reset();
+                        pending.push_back(candidates[index]->Observation());
                     }
                 }
                 for (const auto& record : pending) {
@@ -589,9 +655,7 @@ NodeExecutionService::~NodeExecutionService()
             m_impl->monitorStopped = true;
             m_impl->condition.notify_all();
         }
-        if (m_impl->monitor.joinable()) {
-            m_impl->monitor.join();
-        }
+        m_impl->JoinObservers();
     }
 }
 
@@ -618,8 +682,7 @@ std::optional<ExecutionOutcome> NodeExecutionService::ValidateCaller(
         std::lock_guard<std::mutex> lock(m_impl->mutex);
         const auto found = m_impl->tasks.find(taskId);
         if (m_impl->admission.State() != NodeExecutionState::kRunning || found == m_impl->tasks.end() ||
-            found->second.logicalClosed || found->second.stopReason ||
-            found->second.kind != PluginOperationKind::kWorkflow ||
+            found->second.IsClosed() || found->second.kind != PluginOperationKind::kWorkflow ||
             (!requesterInstanceId.empty() && requesterInstanceId != found->second.token.instanceId)) {
             return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "本机父任务未登记、已关闭或调用实例不符");
         }
@@ -645,7 +708,7 @@ std::optional<ExecutionOutcome> NodeExecutionService::PrepareChild(execution_con
     }
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     const auto found = m_impl->tasks.find(invocation.callerTaskId);
-    if (found == m_impl->tasks.end() || found->second.logicalClosed || found->second.stopReason) {
+    if (found == m_impl->tasks.end() || found->second.IsClosed()) {
         return ExecutionOutcome::Failed(ExecutionCode::kCancelled, "父任务在准备转发期间关闭");
     }
     invocation.expectedControlInstanceId = found->second.controlInstanceId;
@@ -668,7 +731,7 @@ std::optional<ExecutionOutcome> NodeExecutionService::AuthorizeExecution(
         std::lock_guard<std::mutex> lock(m_impl->mutex);
         const auto found = m_impl->tasks.find(taskId);
         if (m_impl->admission.State() != NodeExecutionState::kRunning || found == m_impl->tasks.end() ||
-            found->second.taskId != taskId || found->second.logicalClosed || found->second.stopReason) {
+            found->second.taskId != taskId || found->second.IsClosed()) {
             return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "插件执行 taskId 没有本机控制登记");
         }
         binding = found->second;
@@ -694,8 +757,7 @@ std::optional<ExecutionOutcome> NodeExecutionService::AuthorizeExecution(
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     const auto current = m_impl->tasks.find(taskId);
     if (m_impl->admission.State() != NodeExecutionState::kRunning || current == m_impl->tasks.end() ||
-        current->second.taskId != taskId || current->second.logicalClosed || current->second.stopReason ||
-        current->second.executionClaimed) {
+        current->second.taskId != taskId || current->second.IsClosed() || current->second.ExecutionClaimed()) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行 taskId 已关闭或执行权已领取");
     }
     const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -705,7 +767,9 @@ std::optional<ExecutionOutcome> NodeExecutionService::AuthorizeExecution(
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "领取执行权前绑定期限已到");
     }
     metadata.remainingTimeoutMs = std::min(metadata.remainingTimeoutMs, static_cast<std::uint64_t>(remaining.count()));
-    current->second.executionClaimed = true;
+    if (!current->second.ClaimExecution()) {
+        return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行权已经被领取或作用域已关闭");
+    }
     return std::nullopt;
 }
 
@@ -726,9 +790,7 @@ bool NodeExecutionService::Start()
             m_impl->monitorStopped = true;
             m_impl->condition.notify_all();
             lock.unlock();
-            if (m_impl->monitor.joinable()) {
-                m_impl->monitor.join();
-            }
+            m_impl->JoinObservers();
             return false;
         }
     }
@@ -792,13 +854,10 @@ bool NodeExecutionService::CancelExecution(const std::string& taskId, ExecutionC
             return false;
         }
         auto& record = found->second;
-        if (record.phase == execution_contract::ExecutionPhase::kDrained) {
+        if (record.Phase() == execution_contract::ExecutionPhase::kDrained) {
             return true;
         }
-        if (!record.stopReason) {
-            record.stopReason = reason;
-        }
-        record.logicalClosed = true;
+        record.RequestCancel(reason);
         token = record.token;
     }
     m_impl->RequestCancellation(token, taskId, reason);

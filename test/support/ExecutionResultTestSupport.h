@@ -11,12 +11,13 @@ inline execution_contract::ExecutionOutcome CompleteExecutorResult(
     if (const auto* failure = std::get_if<execution_contract::ExecutionFailure>(&candidate.value)) {
         return {*failure, std::move(candidate.message)};
     }
+    auto message = std::move(candidate.message);
     auto payload = std::move(candidate).TakeResult();
     if (payload.Schema().id.empty()) {
         payload.SetInlineSchema(output);
     }
     return execution_contract::ExecutionOutcome::Succeeded(
-        std::move(payload), std::move(candidate.message), {selected.release, selected.operation, instanceId}
+        std::move(payload), std::move(message), {selected.release, selected.operation, instanceId}
     );
 }
 inline execution_contract::ExecutionOutcome Succeeded(std::string bytes, std::string message = {})

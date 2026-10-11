@@ -496,3 +496,5 @@ ExecutionTracker 分别维护本机 Drained 和上游接管，未确认事实不
 PluginCatalog 在任何目录修改前拒绝旧 UUID 冲突；HostApp 每次重试拥有独立停止尝试结果。
 PlatformGeneration 拥有整代收尾线程和首次绝对期限，Job、任务、数据、代理及通信共用剩余预算。
 超期保留借用资源并拒绝重启，启动和析构在 App 生命周期锁外执行。PluginHostGeneration 拥有宿主装配和通信收尾。
+Binding/LocalTask 维护迁移和资源领取，真实执行与传输均结束后锁外归还预留。
+完成捕获先准备再接管，独立保活覆盖可变回调移出捕获；未绑定叶节点失败可回滚，派发边界异常保留未知执行。

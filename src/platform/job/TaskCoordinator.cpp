@@ -38,7 +38,7 @@ ExecutionOutcome AdmissionFailure(platform::TaskAdmissionFailure reason)
     return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "父作用域已关闭、绑定不符或发布不在冻结依赖内");
 }
 
-void Deliver(ExecutionDone done, ExecutionOutcome result) noexcept
+void Deliver(const ExecutionDone& done, ExecutionOutcome result) noexcept
 {
     try {
         done(std::move(result));
@@ -63,21 +63,88 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
     {
         struct Binding
         {
+            Binding(
+                NodeDispatchTarget selected, std::string request, PayloadSchema schema, std::size_t bytes,
+                std::size_t resultBytes, TaskTimePoint expiry
+            )
+                : target(std::move(selected))
+                , requestId(std::move(request))
+                , inputSchema(std::move(schema))
+                , inputBytes(bytes)
+                , maxResultBytes(resultBytes)
+                , deadline(expiry)
+            {
+            }
+            void RetainCall(
+                const std::shared_ptr<Call>& call, std::shared_ptr<NodeReservation> reservation, bool compute
+            )
+            {
+                m_call = call;
+                m_reservation = std::move(reservation);
+                m_computeCredit = compute;
+            }
+            void RecordExecutionExit()
+            {
+                m_executionExited = true;
+                m_observedPhase = execution_contract::ExecutionPhase::kDrained;
+            }
+            void RecordTransportDrain() { m_transportDrained = true; }
+            void RequestCancel(ExecutionCode reason)
+            {
+                if (!m_stopReason) {
+                    m_stopReason = reason;
+                }
+            }
+            void Observe(const execution_contract::ExecutionState& state)
+            {
+                if (!m_executionExited &&
+                    (!m_observedPhase || m_observedPhase == execution_contract::ExecutionPhase::kAccepted ||
+                     state.phase == execution_contract::ExecutionPhase::kDrained)) {
+                    m_observedPhase = state.phase;
+                }
+                if (state.progress && execution_contract::IsNewerProgressRevision(*state.progress, m_progress)) {
+                    m_progress = state.progress;
+                }
+            }
+            bool ExecutionExited() const { return m_executionExited; }
+            std::optional<execution_contract::ExecutionPhase> ObservedPhase() const { return m_observedPhase; }
+            std::optional<ExecutionCode> StopReason() const { return m_stopReason; }
+            const std::optional<execution_contract::ExecutionProgress>& Progress() const { return m_progress; }
+            std::shared_ptr<Call> BorrowCall() const { return m_call.lock(); }
+            bool ReleaseComputeCredit()
+            {
+                if (IsDrained() && m_computeCredit) {
+                    m_computeCredit = false;
+                    return true;
+                }
+                return false;
+            }
+            std::shared_ptr<NodeReservation> TakeReleasedReservation()
+            {
+                if (IsDrained()) {
+                    return std::move(m_reservation);
+                }
+                return {};
+            }
+
             NodeDispatchTarget target;
             std::string requestId;
             PayloadSchema inputSchema;
             std::size_t inputBytes;
             std::size_t maxResultBytes;
             TaskTimePoint deadline;
-            std::string taskId{};
-            bool executionExited = false;
-            bool transportDrained = false;
-            bool computeCredit = false;
-            std::weak_ptr<Call> call{};
-            std::optional<ExecutionCode> stopReason = std::nullopt;
-            std::shared_ptr<NodeReservation> reservation{};
-            std::optional<execution_contract::ExecutionProgress> progress = std::nullopt;
-            std::optional<execution_contract::ExecutionPhase> observedPhase = std::nullopt;
+            std::string taskId;
+
+        private:
+            bool IsDrained() const { return m_executionExited && m_transportDrained; }
+            bool m_executionExited = false;
+            bool m_transportDrained = false;
+            bool m_computeCredit = false;
+            std::weak_ptr<Call> m_call;
+            std::optional<ExecutionCode> m_stopReason;
+            std::shared_ptr<NodeReservation> m_reservation;
+            std::optional<execution_contract::ExecutionProgress> m_progress;
+            std::optional<execution_contract::ExecutionPhase> m_observedPhase;
         };
         std::string rootTaskId;
         platform::TaskTree tree;
@@ -121,59 +188,96 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
         std::shared_ptr<NodeReservation> reservation;
         std::mutex mutex;
         ExecutionDone done;
+        // 完成函数可以移出自己的捕获；副本在接管前建立，独立覆盖真实传输尾部。
+        ExecutionDone completionLifetime;
         bool ownsCall = false;
         bool notified = false;
+        bool forwarded = false;
 
+        // 捕获副本准备失败时调用者仍拥有完成权；之后的移动接管不分配。
+        Call(std::shared_ptr<Impl> service, ExecutionDone& completion)
+            : owner(std::move(service))
+            , done(completion)
+            , completionLifetime(std::move(completion))
+        {
+        }
         ~Call()
         {
+            done = {};
+            completionLifetime = {};
+            reservation.reset();
+            std::shared_ptr<NodeReservation> releasing;
             if (ownsCall) {
-                // 先销毁完成闭包和预留，再归还调用尾部；根封口不能越过这些借用。
-                done = {};
-                reservation.reset();
-                std::lock_guard<std::mutex> lock(owner->mutex);
-                --root->activeCalls;
-                const auto binding = root->destinations.find(taskId);
-                if (binding != root->destinations.end()) {
-                    binding->second.transportDrained = true;
-                    owner->ReleaseCompute(binding->second);
+                {
+                    std::lock_guard<std::mutex> lock(owner->mutex);
+                    --root->activeCalls;
+                    const auto binding = root->destinations.find(taskId);
+                    if (binding != root->destinations.end()) {
+                        if (!forwarded) {
+                            binding->second.RecordExecutionExit();
+                        }
+                        binding->second.RecordTransportDrain();
+                        releasing = owner->ReleaseCompute(binding->second);
+                    }
+                    owner->ReclaimRoot(*root);
                 }
-                owner->ReclaimRoot(*root);
+                releasing.reset();
             }
+        }
+        void MarkForwarded()
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            forwarded = true;
+        }
+        bool WasForwarded()
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            return forwarded;
         }
 
         void Complete(ExecutionOutcome result)
         {
-            ExecutionDone completion;
+            const ExecutionDone* completion = nullptr;
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                if (!notified) {
-                    completion = done;
+                if (!forwarded && !result.IsSucceeded() && !result.ExecutionMayContinue()) {
+                    result.ConfirmNotStarted();
+                }
+                if (!notified && done) {
+                    completion = &done;
                     notified = true;
                 }
             }
-            {
+            if (ownsCall) {
                 std::lock_guard<std::mutex> lock(owner->mutex);
                 root->tree.CloseTask(taskId);
                 if (result.WasNotStarted()) {
                     const auto binding = root->destinations.find(taskId);
                     if (binding != root->destinations.end()) {
-                        binding->second.executionExited = true;
+                        binding->second.RecordExecutionExit();
                     }
+                }
+            }
+            if (result.WasNotStarted() && owner->dataStore && !taskId.empty()) {
+                try {
+                    owner->dataStore->CancelTask(taskId);
+                } catch (...) {
+                    ERRLOG("未派发输入撤销异常，仍交付结果并由数据期限回收");
                 }
             }
             if (!completion) {
                 return;
             }
             // 完成捕获仍由 Call 保留到真实传输尾部；迟到的未启动证明只更新退出事实。
-            if (result.Code() == ExecutionCode::kTransportFailure ||
-                result.Code() == ExecutionCode::kInstanceMismatch) {
+            if (ownsCall && (result.Code() == ExecutionCode::kTransportFailure ||
+                             result.Code() == ExecutionCode::kInstanceMismatch)) {
                 try {
                     owner->nodes.InvalidateSession(target);
                 } catch (...) {
                     ERRLOG("节点失效通知异常，继续交付任务结果");
                 }
             }
-            Deliver(std::move(completion), std::move(result));
+            Deliver(*completion, std::move(result));
         }
     };
 
@@ -194,54 +298,55 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
         }
     }
 
-    void ExecuteBound(NodeDispatchTarget target, BoundExecution invocation, TaskTimePoint deadline, ExecutionDone done)
+    void ExecuteBound(const std::shared_ptr<Call>& call, BoundExecution invocation, TaskTimePoint deadline)
     {
         if (invocation.binding.taskId.empty()) {
-            done(ExecutionOutcome::Rejected(ExecutionCode::kInternal, "任务派发缺少已绑定身份"));
+            call->Complete(ExecutionOutcome::Rejected(ExecutionCode::kInternal, "任务派发缺少已绑定身份"));
             return;
         }
+        ExecutionDone completion = [call](ExecutionOutcome outcome) { call->Complete(std::move(outcome)); };
         if (dataStore && invocation.request.input.IsInline() &&
             invocation.request.input.ByteSize() > data::kInlineBytes) {
-            auto lifetime = std::make_shared<ExecutionDone>(done);
+            auto lifetime = std::make_shared<ExecutionDone>(completion);
             if (auto failure = dataStore->Externalize(
                     invocation.request.input, controlInstanceId, deadline, std::move(lifetime),
                     data::DataOrigin{invocation.binding.rootTaskId, invocation.binding.taskId},
                     data::DataPublishMode::kDelegateConsumption
                 )) {
-                done(
+                call->Complete(
                     ExecutionOutcome::Rejected(ExecutionCode::kUnavailable, "任务输入数据发布失败：" + failure->message)
                 );
                 return;
             }
         }
-        execution.execute(std::move(target), std::move(invocation), deadline, std::move(done));
+        // 目的地拥有副本和闭包在交付前建立；交付后异常只能保留未知执行，不能伪造未启动证明。
+        auto target = call->target;
+        call->MarkForwarded();
+        execution.execute(std::move(target), std::move(invocation), deadline, std::move(completion));
     }
 
     void ReclaimRoot(const Root& root)
     {
         if (!root.finished || root.activeCalls != 0 ||
             std::any_of(root.destinations.begin(), root.destinations.end(), [](const auto& entry) {
-                return !entry.second.executionExited;
+                return !entry.second.ExecutionExited();
             })) {
             return;
         }
         taskRecords -= root.tree.CreatedTasks();
-        for (const auto& id : root.tree.Subtree(root.rootTaskId)) {
-            taskRoots.erase(id);
+        for (auto task = root.tree.Begin(); task != root.tree.End(); ++task) {
+            taskRoots.erase(task->taskId);
         }
         roots.erase(root.rootTaskId);
         condition.notify_all();
     }
 
-    void ReleaseCompute(Root::Binding& binding)
+    std::shared_ptr<NodeReservation> ReleaseCompute(Root::Binding& binding)
     {
-        if (binding.executionExited && binding.transportDrained) {
-            binding.reservation.reset();
-        }
-        if (binding.computeCredit && binding.executionExited && binding.transportDrained) {
-            binding.computeCredit = false;
+        if (binding.ReleaseComputeCredit()) {
             --computeInvocations;
         }
+        return binding.TakeReleasedReservation();
     }
 
     // 调用方持有账本锁并完成各自准入；子任务身份来自已接纳结果，缺失时绑定根任务。
@@ -272,9 +377,7 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
                               invocation.maxResultBytes,
                               deadline};
         binding.taskId = call->taskId;
-        binding.computeCredit = operation.kind == PluginOperationKind::kCompute;
-        binding.call = call;
-        binding.reservation = call->reservation;
+        binding.RetainCall(call, call->reservation, operation.kind == PluginOperationKind::kCompute);
         const auto [installed, inserted] = root.destinations.emplace(call->taskId, std::move(binding));
         if (!inserted) {
             throw std::runtime_error("任务已经持有执行资源");
@@ -385,20 +488,23 @@ void TaskCoordinator::FinishRoot(const std::string& jobId)
 
 bool TaskCoordinator::ReportExecutionExited(const std::string& taskId)
 {
-    std::lock_guard<std::mutex> lock(m_impl->mutex);
-    const auto found = m_impl->taskRoots.find(taskId);
-    if (found == m_impl->taskRoots.end()) {
-        return false;
+    std::shared_ptr<NodeReservation> releasing;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        const auto found = m_impl->taskRoots.find(taskId);
+        if (found == m_impl->taskRoots.end()) {
+            return false;
+        }
+        const auto root = found->second.lock();
+        const auto binding = root->destinations.find(taskId);
+        if (binding == root->destinations.end()) {
+            return false;
+        }
+        binding->second.RecordExecutionExit();
+        releasing = m_impl->ReleaseCompute(binding->second);
+        m_impl->ReclaimRoot(*root);
     }
-    const auto root = found->second.lock();
-    const auto binding = root->destinations.find(taskId);
-    if (binding == root->destinations.end() || binding->second.taskId != taskId) {
-        return false;
-    }
-    binding->second.executionExited = true;
-    binding->second.observedPhase = execution_contract::ExecutionPhase::kDrained;
-    m_impl->ReleaseCompute(binding->second);
-    m_impl->ReclaimRoot(*root);
+    releasing.reset();
     return true;
 }
 
@@ -414,14 +520,14 @@ TaskCoordinatorSnapshot TaskCoordinator::Snapshot() const
         result.activeCalls += root->activeCalls;
         for (const auto& [taskId, binding] : root->destinations) {
             static_cast<void>(taskId);
-            if (!binding.executionExited) {
+            if (!binding.ExecutionExited()) {
                 ++result.awaitingExecutionExit;
-                if (!binding.observedPhase) {
+                if (!binding.ObservedPhase()) {
                     ++result.unknownExecutions;
-                } else if (binding.observedPhase == execution_contract::ExecutionPhase::kReturned) {
+                } else if (binding.ObservedPhase() == execution_contract::ExecutionPhase::kReturned) {
                     ++result.returnedExecutions;
                 }
-                if (binding.stopReason) {
+                if (binding.StopReason()) {
                     ++result.cancellingExecutions;
                 }
             }
@@ -452,7 +558,7 @@ std::optional<execution_contract::ExecutionProgress> TaskCoordinator::RootProgre
     if (binding == found->second->destinations.end()) {
         return std::nullopt;
     }
-    return binding->second.progress;
+    return binding->second.Progress();
 }
 
 void TaskCoordinator::ConfigureLifecycle(ExecutionCancelPort cancel)
@@ -485,16 +591,8 @@ bool TaskCoordinator::ReportExecutionState(
             return false;
         }
         target = binding->second.target;
-        if (!binding->second.executionExited &&
-            (!binding->second.observedPhase ||
-             binding->second.observedPhase == execution_contract::ExecutionPhase::kAccepted ||
-             state.phase == execution_contract::ExecutionPhase::kDrained)) {
-            binding->second.observedPhase = state.phase;
-        }
-        if (state.progress && execution_contract::IsNewerProgressRevision(*state.progress, binding->second.progress)) {
-            binding->second.progress = state.progress;
-        }
-        reason = binding->second.stopReason;
+        binding->second.Observe(state);
+        reason = binding->second.StopReason();
     }
     if (state.phase == execution_contract::ExecutionPhase::kDrained) {
         return ReportExecutionExited(state.taskId);
@@ -525,12 +623,10 @@ bool TaskCoordinator::CancelRoot(const std::string& jobId, ExecutionCode reason)
         root->finished = true;
         for (auto& [id, binding] : root->destinations) {
             (void)id;
-            if (!binding.executionExited) {
-                if (!binding.stopReason) {
-                    binding.stopReason = reason;
-                }
+            if (!binding.ExecutionExited()) {
+                binding.RequestCancel(reason);
                 targets.emplace_back(binding.target, binding.taskId);
-                if (auto call = binding.call.lock()) {
+                if (auto call = binding.BorrowCall()) {
                     calls.push_back(std::move(call));
                 }
             }
@@ -586,12 +682,10 @@ bool TaskCoordinator::CancelChild(
                 continue;
             }
             auto& binding = foundBinding->second;
-            if (!binding.executionExited) {
-                if (!binding.stopReason) {
-                    binding.stopReason = ExecutionCode::kCancelled;
-                }
+            if (!binding.ExecutionExited()) {
+                binding.RequestCancel(ExecutionCode::kCancelled);
                 targets.emplace_back(binding.target, binding.taskId);
-                if (auto call = binding.call.lock()) {
+                if (auto call = binding.BorrowCall()) {
                     calls.push_back(std::move(call));
                 }
             }
@@ -665,7 +759,6 @@ void TaskCoordinator::ExecuteRoot(
 )
 {
     std::shared_ptr<Impl::Call> call;
-    bool ownsCompletion = false;
     std::optional<ExecutionOutcome> capacityFailure;
     try {
         if (jobId.empty()) {
@@ -674,20 +767,16 @@ void TaskCoordinator::ExecuteRoot(
             );
             return;
         }
-        call = std::make_shared<Impl::Call>();
-        call->owner = m_impl;
+        call = std::make_shared<Impl::Call>(m_impl, done);
         auto reserved = m_impl->nodes.ReserveNode(
             execution_contract::MakePluginSelection(invocation), invocation.request.input.ByteSize(),
             invocation.maxResultBytes
         );
         if (const auto* failure = std::get_if<ReserveFailure>(&reserved)) {
-            DeliverRoot(
-                std::move(done),
-                ExecutionOutcome::Rejected(
-                    *failure == ReserveFailure::kNotFound ? ExecutionCode::kNotFound : ExecutionCode::kUnavailable,
-                    "根任务的精确发布不可用或逻辑会话已满"
-                )
-            );
+            call->Complete(ExecutionOutcome::Rejected(
+                *failure == ReserveFailure::kNotFound ? ExecutionCode::kNotFound : ExecutionCode::kUnavailable,
+                "根任务的精确发布不可用或逻辑会话已满"
+            ));
             return;
         }
         call->reservation = std::make_shared<NodeReservation>(std::get<NodeReservation>(std::move(reserved)));
@@ -695,7 +784,7 @@ void TaskCoordinator::ExecuteRoot(
         const auto& id = jobId;
         const auto* operation = FindPluginOperation(call->target.descriptor.operations, invocation.request.operation);
         if (!operation || !call->target.descriptor.Matches(execution_contract::MakePluginSelection(invocation))) {
-            DeliverRoot(std::move(done), ExecutionOutcome::Failed(ExecutionCode::kNotFound, "根任务派发合同不符"));
+            call->Complete(ExecutionOutcome::Rejected(ExecutionCode::kNotFound, "根任务派发合同不符"));
             return;
         }
         {
@@ -714,7 +803,7 @@ void TaskCoordinator::ExecuteRoot(
             }
         }
         if (capacityFailure) {
-            DeliverRoot(std::move(done), std::move(*capacityFailure));
+            call->Complete(std::move(*capacityFailure));
             return;
         }
         BoundExecution execution{
@@ -726,15 +815,13 @@ void TaskCoordinator::ExecuteRoot(
              call->target.pluginInstanceId},
             {}
         };
-        call->done = [done = std::move(done)](ExecutionOutcome result) { done(std::move(result)); };
-        ownsCompletion = true;
-        m_impl->ExecuteBound(call->target, std::move(execution), deadline, [call](ExecutionOutcome outcome) {
-            call->Complete(std::move(outcome));
-        });
+        m_impl->ExecuteBound(call, std::move(execution), deadline);
     } catch (const std::exception& error) {
-        auto failure =
-            ExecutionOutcome::Failed(ExecutionCode::kInternal, "根任务绑定或派发异常：" + std::string(error.what()));
-        if (ownsCompletion) {
+        auto failure = ExecutionOutcome::Failed(
+            ExecutionCode::kInternal, "根任务绑定或派发异常：" + std::string(error.what()), {}, std::nullopt,
+            call && call->WasForwarded()
+        );
+        if (call) {
             call->Complete(std::move(failure));
         } else {
             DeliverRoot(std::move(done), std::move(failure));
@@ -747,7 +834,6 @@ void TaskCoordinator::InvokeChild(
 )
 {
     std::shared_ptr<Impl::Call> call;
-    bool ownsCompletion = false;
     try {
         const auto& callerTaskId = invocation.callerTaskId;
         if (callerTaskId.empty()) {
@@ -815,8 +901,7 @@ void TaskCoordinator::InvokeChild(
             );
             return;
         }
-        call = std::make_shared<Impl::Call>();
-        call->owner = m_impl;
+        call = std::make_shared<Impl::Call>(m_impl, done);
         call->root = root;
         call->reservation = std::make_shared<NodeReservation>(std::get<NodeReservation>(std::move(reserved)));
         const auto& selectedReservation = *call->reservation;
@@ -862,11 +947,18 @@ void TaskCoordinator::InvokeChild(
                 const auto& child = std::get<platform::ChildTaskAdmission>(admitted);
                 ++m_impl->taskRecords;
                 deadline = std::min(deadline, root->deadline);
-                m_impl->BindCall(call, invocation, operation, deadline, &child);
+                try {
+                    m_impl->BindCall(call, invocation, operation, deadline, &child);
+                } catch (...) {
+                    root->tree.DiscardUnboundTask(childId);
+                    m_impl->taskRoots.erase(childId);
+                    --m_impl->taskRecords;
+                    throw;
+                }
             }
         }
         if (parentFailure) {
-            Deliver(std::move(done), {std::move(*parentFailure)});
+            call->Complete(std::move(*parentFailure));
             return;
         }
         BoundExecution execution{
@@ -878,16 +970,13 @@ void TaskCoordinator::InvokeChild(
              call->target.pluginInstanceId},
             {}
         };
-        call->done = std::move(done);
-        ownsCompletion = true;
-        m_impl->ExecuteBound(call->target, std::move(execution), deadline, [call](ExecutionOutcome outcome) {
-            call->Complete(std::move(outcome));
-        });
+        m_impl->ExecuteBound(call, std::move(execution), deadline);
     } catch (const std::exception& error) {
         auto failure = ExecutionOutcome::Failed(
-            ExecutionCode::kInvalidArgument, "子调用授权或派发失败：" + std::string(error.what())
+            ExecutionCode::kInvalidArgument, "子调用授权或派发失败：" + std::string(error.what()), {}, std::nullopt,
+            call && call->WasForwarded()
         );
-        if (ownsCompletion) {
+        if (call) {
             call->Complete(std::move(failure));
         } else {
             Deliver(std::move(done), {std::move(failure)});

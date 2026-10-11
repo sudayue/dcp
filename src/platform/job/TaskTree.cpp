@@ -47,6 +47,10 @@ TaskTree::ConstIterator TaskTree::End() const noexcept
 {
     return m_nodes.end();
 }
+TaskTree::ConstIterator TaskTree::Begin() const noexcept
+{
+    return m_nodes.begin();
+}
 const std::string& TaskTree::RootTaskId() const noexcept
 {
     return m_nodes.front().taskId;
@@ -77,6 +81,24 @@ bool TaskTree::CloseTask(const std::string& taskId)
     if (found->second == m_nodes.begin()) {
         m_closed = true;
     }
+    return true;
+}
+bool TaskTree::DiscardUnboundTask(const std::string& taskId)
+{
+    const auto found = m_tasks.find(taskId);
+    if (found == m_tasks.end() || found->second == m_nodes.begin() || found->second->destination ||
+        !found->second->m_children.empty()) {
+        return false;
+    }
+    const auto task = found->second;
+    const auto& parent = task->m_parent;
+    if (!parent) {
+        return false;
+    }
+    auto& siblings = (*parent)->m_children;
+    siblings.erase(std::find(siblings.begin(), siblings.end(), task));
+    m_tasks.erase(found);
+    m_nodes.erase(task);
     return true;
 }
 std::optional<TaskAdmissionFailure> TaskTree::ValidateTask(const std::string& taskId, TaskTimePoint now) const

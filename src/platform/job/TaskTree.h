@@ -93,11 +93,15 @@ public:
     TaskTree& operator=(TaskTree&&) = delete;
     /** @brief 查询只读节点；未知 ID 返回 End，不改变授权状态。 */
     ConstIterator Find(const std::string& taskId) const;
+    /** @brief 遍历稳定只读节点，不分配 ID 副本；借用范围仍由外围同步边界保证。 */
+    ConstIterator Begin() const noexcept;
     ConstIterator End() const noexcept;
     /** @brief 返回树所属根任务身份，借用至树销毁。 */
     const std::string& RootTaskId() const noexcept;
     /** @brief 只为已准入、未关闭且未绑定的任务绑定一次目的地。 */
     bool BindExecution(const std::string& taskId, TaskDestination destination);
+    /** @brief 回滚未绑定的非根叶节点；已交付执行、具有孩子或未知身份返回 false。 */
+    bool DiscardUnboundTask(const std::string& taskId);
     /** @brief 关闭已绑定任务的调用权限；根关闭同时封口整树，记录仍保留。 */
     bool CloseTask(const std::string& taskId);
     /** @brief 从记录校验已绑定的 Workflow；阻塞边界后必须再次验证。 */

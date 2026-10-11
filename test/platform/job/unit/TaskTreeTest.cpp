@@ -84,6 +84,25 @@ TEST(TaskTreeTest, OneBindingAndExactExecutionContract)
     EXPECT_EQ(tree.OpenTasks(), 0U);
     EXPECT_NE(tree.Find("root"), tree.End());
 }
+
+TEST(TaskTreeTest, DiscardUnboundLeafRestoresCapacityWithoutRemovingBoundTasks)
+{
+    TaskTree tree("root", Release(), {"workflow.run", PluginOperationKind::kWorkflow}, {}, kNow + 1s, {8, 2});
+    ASSERT_TRUE(tree.BindExecution("root", Destination()));
+    ASSERT_TRUE(std::holds_alternative<ChildTaskAdmission>(tree.AdmitChild(
+        "root", "pending", "request", Release(), {"compute.run", PluginOperationKind::kCompute}, kNow + 1s, kNow
+    )));
+    EXPECT_FALSE(tree.DiscardUnboundTask("root"));
+    EXPECT_TRUE(tree.DiscardUnboundTask("pending"));
+    EXPECT_EQ(tree.CreatedTasks(), 1U);
+    EXPECT_EQ(tree.Find("pending"), tree.End());
+    ASSERT_TRUE(std::holds_alternative<ChildTaskAdmission>(tree.AdmitChild(
+        "root", "bound", "request", Release(), {"compute.run", PluginOperationKind::kCompute}, kNow + 1s, kNow
+    )));
+    ASSERT_TRUE(tree.BindExecution("bound", Destination()));
+    EXPECT_FALSE(tree.DiscardUnboundTask("bound"));
+    EXPECT_EQ(tree.Subtree("root").size(), 2U);
+}
 TEST(TaskTreeTest, FinishedNodesStillCountAndComputeCannotSpawn)
 {
     TaskTree tree("root", Release(), {"workflow.run", PluginOperationKind::kWorkflow}, {}, kNow + 1s, {8, 2});
