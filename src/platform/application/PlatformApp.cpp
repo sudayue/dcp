@@ -18,6 +18,17 @@
 namespace dcp {
 struct PlatformApp::Impl
 {
+    struct StartAttempt
+    {
+        bool completed = false;
+        bool started = false;
+        std::string error;
+    };
+    struct StopAttempt
+    {
+        bool completed = false;
+        bool clean = false;
+    };
     explicit Impl(PlatformOptions value)
         : options(std::move(value))
     {
@@ -28,11 +39,11 @@ struct PlatformApp::Impl
     mutable std::mutex mutex;
     std::condition_variable condition;
     bool stopping = false;
+    bool starting = false;
     bool admissionsClosed = false;  ///< 生命周期锁下的独立准入事实，关闭不代表整代已经排空。
     bool closePending = false;      ///< Close 的锁外借用结束前，Stop 不得转移整代所有权。
-    std::uint64_t stopAttempt = 0;
-    std::uint64_t completedStopAttempt = 0;
-    bool lastStopClean = true;
+    std::shared_ptr<StartAttempt> startAttempt;
+    std::shared_ptr<StopAttempt> stopAttempt;
     std::unique_ptr<PlatformGeneration> runtime;
 };
 
@@ -72,7 +83,8 @@ void PlatformApp::Close()
 {
     PlatformGeneration* current;
     {
-        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        std::unique_lock<std::mutex> lock(m_impl->mutex);
+        m_impl->condition.wait(lock, [this] { return !m_impl->starting; });
         if (!m_impl->runtime || m_impl->admissionsClosed) {
             return;
         }
@@ -100,54 +112,80 @@ bool PlatformApp::Start(std::string& error)
             brpc::FLAGS_max_body_size = kMaxBodyBytes;
         }
     });
-    std::unique_lock<std::mutex> lock(m_impl->mutex);
-    m_impl->condition.wait(lock, [this] { return !m_impl->stopping; });
-    error.clear();
-    if (m_impl->runtime) {
-        if (m_impl->admissionsClosed) {
-            error = "Platform 准入已关闭，须先 Stop 排空再启动新一代";
-            return false;
+    std::shared_ptr<Impl::StartAttempt> attempt;
+    {
+        std::unique_lock<std::mutex> lock(m_impl->mutex);
+        m_impl->condition.wait(lock, [this] { return !m_impl->stopping; });
+        error.clear();
+        if (m_impl->starting) {
+            attempt = m_impl->startAttempt;
+            m_impl->condition.wait(lock, [&attempt] { return attempt->completed; });
+            error = attempt->error;
+            return attempt->started;
         }
-        return true;
+        if (m_impl->runtime) {
+            if (m_impl->admissionsClosed) {
+                error = "Platform 准入已关闭，须先 Stop 排空再启动新一代";
+                return false;
+            }
+            return true;
+        }
+        attempt = std::make_shared<Impl::StartAttempt>();
+        m_impl->startAttempt = attempt;
+        m_impl->starting = true;
     }
-    auto runtime = std::make_unique<PlatformGeneration>(m_impl->options);
+    std::unique_ptr<PlatformGeneration> runtime;
+    bool started = false;
     try {
+        runtime = std::make_unique<PlatformGeneration>(m_impl->options);
         runtime->Start();
-        m_impl->runtime = std::move(runtime);
-        m_impl->admissionsClosed = false;
-        return true;
+        started = true;
     } catch (const std::exception& failure) {
         error = failure.what();
     } catch (...) {
         error = "Platform 启动发生未知异常";
     }
-    if (!runtime->Drain()) {
-        m_impl->admissionsClosed = true;
-        m_impl->runtime = std::move(runtime);
-        error += "；启动回滚未排空，保留本次资源并拒绝重启，请在实际执行退出后重试 Stop";
+    if (!started && runtime) {
+        if (runtime->Drain()) {
+            runtime.reset();
+        } else {
+            error += "；启动回滚未排空，保留本次资源并拒绝重启，请在实际执行退出后重试 Stop";
+        }
     }
-    return false;
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    m_impl->runtime = std::move(runtime);
+    m_impl->admissionsClosed = !started && static_cast<bool>(m_impl->runtime);
+    m_impl->starting = false;
+    attempt->started = started;
+    attempt->error = error;
+    attempt->completed = true;
+    m_impl->condition.notify_all();
+    return started;
 }
 
 bool PlatformApp::Stop()
 {
     std::unique_ptr<PlatformGeneration> runtime;
-    std::uint64_t attempt;
+    std::shared_ptr<Impl::StopAttempt> attempt;
     {
         std::unique_lock<std::mutex> lock(m_impl->mutex);
+        m_impl->condition.wait(lock, [this] { return !m_impl->starting; });
         if (m_impl->stopping) {
             // 等待这次 Stop 所见的旧代尝试完成；重启抢先取得锁时也不能关闭新一代。
-            const auto currentAttempt = m_impl->stopAttempt;
-            m_impl->condition.wait(lock, [this, currentAttempt] {
-                return m_impl->completedStopAttempt >= currentAttempt;
-            });
-            return m_impl->lastStopClean;
+            attempt = m_impl->stopAttempt;
+            m_impl->condition.wait(lock, [&attempt] { return attempt->completed; });
+            return attempt->clean;
         }
         if (!m_impl->runtime) {
             return true;
         }
+        try {
+            attempt = std::make_shared<Impl::StopAttempt>();
+        } catch (...) {
+            return false;
+        }
+        m_impl->stopAttempt = attempt;
         m_impl->stopping = true;
-        attempt = ++m_impl->stopAttempt;
         m_impl->condition.wait(lock, [this] { return !m_impl->closePending; });
         m_impl->admissionsClosed = true;
         runtime = std::move(m_impl->runtime);
@@ -160,15 +198,17 @@ bool PlatformApp::Stop()
         }
     }
     const bool clean = runtime->Drain();
-    std::lock_guard<std::mutex> lock(m_impl->mutex);
     if (clean) {
+        // 能力析构也可能触发查询或通知，必须在 App 生命周期锁外完成。
         runtime.reset();
-    } else {
+    }
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    if (!clean) {
         m_impl->runtime = std::move(runtime);
     }
     m_impl->stopping = false;
-    m_impl->completedStopAttempt = attempt;
-    m_impl->lastStopClean = clean;
+    attempt->clean = clean;
+    attempt->completed = true;
     m_impl->condition.notify_all();
     return clean;
 }

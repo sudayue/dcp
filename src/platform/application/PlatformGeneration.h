@@ -1,9 +1,14 @@
 #ifndef DCP_PLATFORM_APPLICATION_PLATFORM_GENERATION_H
 #define DCP_PLATFORM_APPLICATION_PLATFORM_GENERATION_H
 
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "PlatformOptions.h"
@@ -39,7 +44,7 @@ public:
     void Start();
     /** @brief 关闭北向及本机执行准入，保留报告、查询、取消和既有数据借用。 */
     void CloseAdmissions();
-    /** @brief 关闭任务树及数据准入，依次排空业务、监听和通信尾部；失败保留整代。 */
+    /** @brief 在首次停止期限内等待整代拥有的收尾操作；超期保留线程、监听和借用对象供重试。 */
     bool Drain();
     const std::string& InstanceId() const noexcept;
     std::uint64_t LocalDispatchCount() const;
@@ -51,6 +56,14 @@ public:
 private:
     void Prepare();
     void CheckStartStage(PlatformStartStage stage) const;
+    bool DrainUntil(std::chrono::steady_clock::time_point deadline);
+    enum class DrainState
+    {
+        kIdle,
+        kPending,
+        kIncomplete,
+        kComplete
+    };
 
     const PlatformOptions& m_options;
     const std::string m_instanceId;
@@ -64,6 +77,12 @@ private:
     // Server 借用以上 RPC 适配对象，必须先于它们析构；只在 Start 成功后需要 Stop/Join。
     std::unique_ptr<brpc::Server> m_rpc;
     bool m_rpcStarted = false;
+    // 收尾线程必须在其借用的能力及监听析构之前结束；重复停止不刷新首次期限。
+    std::mutex m_drainMutex;
+    std::condition_variable m_drainCondition;
+    std::optional<std::chrono::steady_clock::time_point> m_stopDeadline;
+    DrainState m_drainState = DrainState::kIdle;
+    std::thread m_drainThread;
 };
 
 }  // namespace dcp

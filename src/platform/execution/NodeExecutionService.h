@@ -64,6 +64,8 @@ public:
      * PluginService、目录与状态端口的所有者必须持续到排空；不能在自身完成回调中等待本方法。
      */
     bool Stop();
+    /** @brief 使用整代首次停止的期限；超期保留执行/报告资源，可在退出后重试。 */
+    bool StopUntil(node_execution::TimePoint deadline);
     /** @brief Permit 覆盖发起、完成通知及清理尾部；允许内联完成 */
     /** @brief 执行业务字节，不解释 JSON；deadline 为本跳到达时建立的单调时钟期限。 */
     void ExecuteAsync(

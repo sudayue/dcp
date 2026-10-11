@@ -364,11 +364,14 @@ dcp_register_module(dcp_plugin_api plugins.framework values
 dcp_register_module(dcp_plugin_application plugins.framework assembly
     SOURCES
         src/plugins/framework/application/PluginHostApp.cpp
+        src/plugins/framework/application/PluginHostGeneration.cpp
         src/plugins/framework/application/PluginProcessOptions.cpp
     HEADERS
         src/plugins/framework/application/HostProcessExitGuard.h
         src/plugins/framework/application/PluginHostApp.h
         src/plugins/framework/application/PluginProcessOptions.h
+    PRIVATE_HEADERS
+        src/plugins/framework/application/PluginHostGeneration.h
 )
 dcp_register_module(dcp_plugin_identity_resolver plugins.framework domain
     SOURCES

@@ -1,5 +1,6 @@
 #include "ExecutionRuntime.h"
 
+#include <algorithm>
 #include <chrono>
 #include <stdexcept>
 #include <utility>
@@ -41,7 +42,6 @@ ExecutionRuntime::ExecutionRuntime(const PlatformOptions& options, const std::st
           options.registration.heartbeatInterval
       }
     , m_maxInputBytes(options.maxInputBytes)
-    , m_shutdownTimeout(options.shutdownTimeout)
     , m_plugins(PluginDirectoryOptions{options.pluginHeartbeatTimeout, {}, options.maxInputBytes})
     , m_pluginClient(MakeClientOptions(options))
     , m_pluginService(
@@ -218,18 +218,20 @@ void ExecutionRuntime::CloseInvocations()
     }
 }
 
-bool ExecutionRuntime::DrainTasks()
+bool ExecutionRuntime::DrainTasks(node_execution::TimePoint deadline)
 {
-    return m_tasks.Stop();
+    return m_tasks.StopUntil(deadline);
 }
 
-bool ExecutionRuntime::DrainControlProxy()
+bool ExecutionRuntime::DrainControlProxy(node_execution::TimePoint deadline)
 {
     if (!m_remoteControl) {
         return true;
     }
     m_remoteControl->tasks.Close();
-    return m_remoteControl->tasks.WaitDrained(m_shutdownTimeout);
+    const auto remaining =
+        std::max(deadline - std::chrono::steady_clock::now(), node_execution::TimePoint::duration::zero());
+    return m_remoteControl->tasks.WaitDrained(std::chrono::duration_cast<std::chrono::milliseconds>(remaining));
 }
 
 void ExecutionRuntime::StopServices()

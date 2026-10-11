@@ -285,17 +285,19 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         }
     }
 
-    bool Stop()
+    bool Stop(node_execution::TimePoint deadline)
     {
         std::lock_guard<std::mutex> stopLock(stopMutex);
+        if (!stopDeadline) {
+            stopDeadline = deadline;
+        }
+        deadline = std::min(deadline, *stopDeadline);
         Close();
         std::unique_lock<std::mutex> lock(mutex);
-        const bool clean = condition.wait_for(lock, limits.shutdownTimeout, [this] {
+        const bool clean = condition.wait_until(lock, deadline, [this] {
+            // 已确认任务也可能有较早查询仍借用端口，Join 前必须等工作线程的真实尾部。
             return admission.IsDrained() && (!report || tasks.empty()) &&
-                   std::all_of(tasks.begin(), tasks.end(), [](const auto& entry) {
-                       return entry.second.phase == execution_contract::ExecutionPhase::kDrained &&
-                              entry.second.transportDrained;
-                   });
+                   std::all_of(tasks.begin(), tasks.end(), [](const auto& entry) { return entry.second.IsDrained(); });
         });
         if (!clean) {
             return false;
@@ -572,6 +574,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
     std::thread monitor;
     bool monitorStopped = false;
     std::mutex stopMutex;
+    std::optional<node_execution::TimePoint> stopDeadline;
 };
 
 NodeExecutionService::NodeExecutionService(NodeExecutionOptions options, PluginService& plugins)
@@ -708,13 +711,26 @@ std::optional<ExecutionOutcome> NodeExecutionService::AuthorizeExecution(
 
 bool NodeExecutionService::Start()
 {
-    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    std::lock_guard<std::mutex> stopLock(m_impl->stopMutex);
+    std::unique_lock<std::mutex> lock(m_impl->mutex);
     if (!m_impl->admission.Start()) {
         return false;
     }
-    if (m_impl->report && !m_impl->monitor.joinable()) {
+    m_impl->stopDeadline.reset();
+    if ((m_impl->query || m_impl->cancel || m_impl->report) && !m_impl->monitor.joinable()) {
         m_impl->monitorStopped = false;
-        m_impl->monitor = std::thread([impl = m_impl] { impl->Monitor(); });
+        try {
+            m_impl->monitor = std::thread([impl = m_impl] { impl->Monitor(); });
+        } catch (...) {
+            m_impl->admission.BeginStop();
+            m_impl->monitorStopped = true;
+            m_impl->condition.notify_all();
+            lock.unlock();
+            if (m_impl->monitor.joinable()) {
+                m_impl->monitor.join();
+            }
+            return false;
+        }
     }
     return true;
 }
@@ -795,7 +811,11 @@ void NodeExecutionService::Close()
 }
 bool NodeExecutionService::Stop()
 {
-    return m_impl->Stop();
+    return StopUntil(node_execution::TimePoint::clock::now() + m_impl->limits.shutdownTimeout);
+}
+bool NodeExecutionService::StopUntil(node_execution::TimePoint deadline)
+{
+    return m_impl->Stop(deadline);
 }
 
 void NodeExecutionService::ExecuteAsync(

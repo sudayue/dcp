@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 
+#include <brpc/closure_guard.h>
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 #include <httplib.h>
@@ -17,11 +18,14 @@
 #include "application/PlatformApp.h"
 #include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
+#include "plugin_runtime_v7.pb.h"
 #include "plugins/framework/application/PluginHostApp.h"
+#include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/ExecutionFixture.h"
 #include "support/InvocationTestSupport.h"
 #include "support/PluginCapabilitiesTestSupport.h"
 #include "support/PortUtils.h"
+#include "transport/ExecutionV7Codec.h"
 #include "transport/TaskInvocationClient.h"
 
 namespace dcp {
@@ -166,6 +170,17 @@ protected:
     }
 
     std::filesystem::path m_directory;
+    bool WaitStopped(PlatformApp& app)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + 2s;
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (app.Stop()) {
+                return true;
+            }
+            std::this_thread::sleep_for(1ms);
+        }
+        return false;
+    }
 };
 
 TEST_F(PlatformAppTest, FailedStopKeepsClosedComponentsAndRejectsRestartUntilActualExit)
@@ -397,11 +412,72 @@ TEST_F(PlatformAppTest, FailedChildProxyTailDrainRetainsComponentsUntilCaptureDe
     EXPECT_FALSE(execution.Start(error));
     releaseOnExit.Complete();
     EXPECT_TRUE(proxy.WaitDrained(2s));
-    EXPECT_TRUE(execution.Stop());
+    EXPECT_TRUE(WaitStopped(execution));
     ASSERT_TRUE(execution.Start(error)) << error;
     EXPECT_NE(execution.InstanceId(), instance);
     EXPECT_TRUE(execution.Stop());
     EXPECT_TRUE(control.Stop());
+}
+
+TEST_F(PlatformAppTest, StopDeadlineRetainsRpcJoinUntilBlockedProbeReturns)
+{
+    struct ProbeGate final : public plugin::v7::PluginRuntimeService
+    {
+        void Probe(
+            google::protobuf::RpcController*, const plugin::v7::ProbeRequest*, plugin::v7::ProbeResponse* response,
+            google::protobuf::Closure* done
+        ) override
+        {
+            brpc::ClosureGuard guard(done);
+            entered.set_value();
+            released.wait();
+            response->set_protocol_version(7);
+            response->set_instance_id(instanceId);
+            response->set_instance_name("阻塞探测");
+            protocol::v7::WriteAdvertisement(advertisement, response->mutable_plugin());
+        }
+        std::promise<void> entered;
+        std::shared_future<void> released;
+        std::string instanceId = GenerateUuidV4();
+        PluginAdvertisement advertisement;
+    } probe;
+    std::promise<void> release;
+    probe.released = release.get_future().share();
+    auto& definition = probe.advertisement.definition;
+    definition.release = {"test.probe", "1.0", std::string(64, 'a')};
+    definition.displayName = "探测尾部";
+    definition.operations = {{"echo", {"test.input", 1}, {"test.output", 1}}};
+    probe.advertisement.capabilities = {{{"echo", 1024, 1024}}, 1};
+    brpc::Server server;
+    ASSERT_EQ(server.AddService(&probe, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+    ASSERT_EQ(server.Start("127.0.0.1:0", nullptr), 0);
+    const auto endpoint = "127.0.0.1:" + std::to_string(server.listen_address().port);
+    auto options = Options();
+    options.pluginRpc.probeTimeout = 2s;
+    options.shutdownTimeout = 30ms;
+    PlatformApp app(options);
+    std::string error;
+    ASSERT_TRUE(app.Start(error)) << error;
+    const auto instanceId = app.InstanceId();
+    auto registered = std::async(std::launch::async, [&] {
+        return PluginRegistrationClient({options.rpcEndpoint, 2000})
+            .RegisterPlugin(definition, endpoint, probe.instanceId, "阻塞探测", probe.advertisement.capabilities);
+    });
+    EXPECT_EQ(probe.entered.get_future().wait_for(1s), std::future_status::ready);
+    const auto stoppedAt = std::chrono::steady_clock::now();
+    EXPECT_FALSE(app.Stop());
+    EXPECT_LT(std::chrono::steady_clock::now() - stoppedAt, 500ms);
+    EXPECT_EQ(app.InstanceId(), instanceId);
+    EXPECT_FALSE(app.IsRunning());
+    EXPECT_FALSE(app.Start(error));
+    release.set_value();
+    registered.get();
+    EXPECT_TRUE(WaitStopped(app));
+    ASSERT_TRUE(app.Start(error)) << error;
+    EXPECT_NE(app.InstanceId(), instanceId);
+    EXPECT_TRUE(app.Stop());
+    server.Stop(0);
+    server.Join();
 }
 
 TEST_F(PlatformAppTest, CombinedRecoversExpiredLocalRegistrationWithoutChangingProcessIdentity)

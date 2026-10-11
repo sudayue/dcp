@@ -432,8 +432,13 @@ TaskCoordinatorSnapshot TaskCoordinator::Snapshot() const
 
 bool TaskCoordinator::WaitDrained(std::chrono::milliseconds timeout)
 {
+    return WaitDrainedUntil(TaskTimePoint::clock::now() + timeout);
+}
+
+bool TaskCoordinator::WaitDrainedUntil(TaskTimePoint deadline)
+{
     std::unique_lock<std::mutex> lock(m_impl->mutex);
-    return m_impl->condition.wait_for(lock, timeout, [this] { return m_impl->roots.empty(); });
+    return m_impl->condition.wait_until(lock, deadline, [this] { return m_impl->roots.empty(); });
 }
 
 std::optional<execution_contract::ExecutionProgress> TaskCoordinator::RootProgress(const std::string& jobId) const

@@ -55,9 +55,9 @@ public:
     /** @brief 关闭执行准入；查询、取消及真实退出报告继续可用。 */
     void CloseAdmissions();
     void CloseInvocations();
-    bool DrainTasks();
+    bool DrainTasks(node_execution::TimePoint deadline);
     /** @brief 最终退出报告结束后关闭代理全部准入，等待实际 RPC 和回调尾部。 */
-    bool DrainControlProxy();
+    bool DrainControlProxy(node_execution::TimePoint deadline);
     /** @brief 监听及任务借用排空后停止报告和插件目录；会话仍存活至本对象析构。 */
     void StopServices();
     /** @brief 装配借用；调用方不得在绑定完成及启动前执行任务。 */
@@ -78,7 +78,6 @@ private:
     const std::string m_instanceId;
     const NodeSessionOptions m_sessionOptions;
     const std::size_t m_maxInputBytes;
-    const std::chrono::milliseconds m_shutdownTimeout;
     bool m_controlBound = false;
     PluginDirectory m_plugins;
     PluginClient m_pluginClient;

@@ -44,7 +44,7 @@ public:
     /** @brief 停止新任务树和请求根树取消；与 Close 的北向准入关闭分别表达。 */
     void CloseTasks();
     void DrainJobs();
-    bool WaitTasksDrained();
+    bool WaitTasksDrained(TaskTimePoint deadline);
     void JoinHttp();
     /** @brief 报告会话与监听排空后，停止节点目录及投影。 */
     void StopServices();

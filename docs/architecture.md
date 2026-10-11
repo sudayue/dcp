@@ -494,3 +494,5 @@ data 保留文件、临时对象、读取能力和通信四个职责；文件与
 ExecutionTracker 分别维护本机 Drained 和上游接管，未确认事实不可淘汰，失败后台重试不重执行业务。
 节点保留查询取得的退出事实，直到插件主动报告和上游接管均完成，才删除记录。
 PluginCatalog 在任何目录修改前拒绝旧 UUID 冲突；HostApp 每次重试拥有独立停止尝试结果。
+PlatformGeneration 拥有整代收尾线程和首次绝对期限，Job、任务、数据、代理及通信共用剩余预算。
+超期保留借用资源并拒绝重启，启动和析构在 App 生命周期锁外执行。PluginHostGeneration 拥有宿主装配和通信收尾。

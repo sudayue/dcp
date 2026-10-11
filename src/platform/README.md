@@ -46,3 +46,4 @@ node/DataResolverRpc 解析已验证生产者，node/TaskControlRpcBinding 绑�
 HTTP 数据视图由 application 组合三个独立快照；公共数据服务不依赖 Platform 运维类型。
 
 目录修改前拒绝旧 UUID 冲突；查询先取得的退出事实保留到插件主动报告和上游接管均完成。
+首次停止建立绝对期限；整代拥有阻塞收尾线程，超期保留线程和组件，不刷新预算。

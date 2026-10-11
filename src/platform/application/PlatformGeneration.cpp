@@ -1,6 +1,8 @@
 #include "PlatformGeneration.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <stdexcept>
 #include <utility>
 
@@ -22,7 +24,16 @@ PlatformGeneration::PlatformGeneration(const PlatformOptions& options)
 {
 }
 
-PlatformGeneration::~PlatformGeneration() = default;
+PlatformGeneration::~PlatformGeneration()
+{
+    if (m_drainThread.joinable()) {
+        if (m_drainState != DrainState::kComplete) {
+            ERRLOG("Platform 整代析构前收尾未完成，阻止销毁仍被借用的组件");
+            std::_Exit(2);
+        }
+        m_drainThread.join();
+    }
+}
 
 void PlatformGeneration::Prepare()
 {
@@ -137,6 +148,44 @@ void PlatformGeneration::CloseAdmissions()
 
 bool PlatformGeneration::Drain()
 {
+    std::unique_lock<std::mutex> lock(m_drainMutex);
+    if (!m_stopDeadline) {
+        m_stopDeadline = std::chrono::steady_clock::now() + m_options.shutdownTimeout;
+    }
+    if (m_drainState == DrainState::kComplete) {
+        return true;
+    }
+    if (m_drainState == DrainState::kIncomplete) {
+        lock.unlock();
+        m_drainThread.join();
+        lock.lock();
+        m_drainState = DrainState::kIdle;
+    }
+    if (m_drainState == DrainState::kIdle) {
+        m_drainState = DrainState::kPending;
+        try {
+            m_drainThread = std::thread([this, deadline = *m_stopDeadline] {
+                bool clean = false;
+                try {
+                    clean = DrainUntil(deadline);
+                } catch (...) {
+                    ERRLOG("Platform 整代收尾异常，保留资源供重试");
+                }
+                std::lock_guard<std::mutex> completedLock(m_drainMutex);
+                m_drainState = clean ? DrainState::kComplete : DrainState::kIncomplete;
+                m_drainCondition.notify_all();
+            });
+        } catch (...) {
+            m_drainState = DrainState::kIdle;
+            return false;
+        }
+    }
+    m_drainCondition.wait_until(lock, *m_stopDeadline, [this] { return m_drainState != DrainState::kPending; });
+    return m_drainState == DrainState::kComplete;
+}
+
+bool PlatformGeneration::DrainUntil(std::chrono::steady_clock::time_point deadline)
+{
     // 本路径也处理准备和启动失败；只有整项能力构造完整后才会进入本对象。
     if (m_control) {
         m_control->CloseTasks();
@@ -154,11 +203,11 @@ bool PlatformGeneration::Drain()
     if (m_control) {
         m_control->DrainJobs();
     }
-    if (m_execution && !m_execution->DrainTasks()) {
+    if (m_execution && !m_execution->DrainTasks(deadline)) {
         ERRLOG("Platform实际执行未排空，保留状态监听与组件并拒绝重启");
         return false;
     }
-    if (m_control && !m_control->WaitTasksDrained()) {
+    if (m_control && !m_control->WaitTasksDrained(deadline)) {
         ERRLOG("Platform控制端仍有未知执行或传输借用，保留状态监听和真实信用");
         return false;
     }
@@ -168,14 +217,16 @@ bool PlatformGeneration::Drain()
         m_rpc->Join();
         m_rpcStarted = false;
     }
-    if (m_execution && !m_execution->DrainControlProxy()) {
+    if (m_execution && !m_execution->DrainControlProxy(deadline)) {
         ERRLOG("Platform 子调用代理尾部未在停止期限内排空，保留组件并拒绝重启");
         return false;
     }
     if (m_control) {
         m_control->JoinHttp();
     }
-    if (m_dataClient && !m_dataClient->WaitDrained(std::chrono::seconds(5))) {
+    const auto remaining =
+        std::max(deadline - std::chrono::steady_clock::now(), std::chrono::steady_clock::duration::zero());
+    if (m_dataClient && !m_dataClient->WaitDrained(std::chrono::duration_cast<std::chrono::milliseconds>(remaining))) {
         ERRLOG("Platform数据传输尾部未排空");
         return false;
     }

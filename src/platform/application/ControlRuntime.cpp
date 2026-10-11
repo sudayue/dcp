@@ -178,9 +178,9 @@ void ControlRuntime::DrainJobs()
     m_dispatcher.Stop();
 }
 
-bool ControlRuntime::WaitTasksDrained()
+bool ControlRuntime::WaitTasksDrained(TaskTimePoint deadline)
 {
-    return m_coordinator.WaitDrained(std::chrono::seconds(5));
+    return m_coordinator.WaitDrainedUntil(deadline);
 }
 
 void ControlRuntime::JoinHttp()

@@ -58,6 +58,8 @@ public:
     std::optional<execution_contract::ExecutionProgress> RootProgress(const std::string& jobId) const;
     /** @brief Close后等待全部根记录、准确执行与传输借用排空；未知退出不会满足等待条件。 */
     bool WaitDrained(std::chrono::milliseconds timeout);
+    /** @brief 按整代绝对期限等待；期限已过仍复核当前排空事实。 */
+    bool WaitDrainedUntil(TaskTimePoint deadline);
     /** @brief 执行节点只确认控制已绑定的精确 taskId/合同/关联和预算，不复制业务输入。 */
     std::optional<execution_contract::ExecutionOutcome> AuthorizeExecution(
         execution_contract::ExecutionAuthorization& metadata

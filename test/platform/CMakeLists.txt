@@ -236,7 +236,7 @@ dcp_add_gtest(dcp_platform_application_test
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/application/integration/PlatformAppTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/test/support
     LIBS dcp_platform_application dcp_plugin_application dcp::httplib dcp::identity dcp::brpc
-        nlohmann_json::nlohmann_json pthread
+        dcp_plugin_registration_rpc dcp_protocol_plugin_v7 dcp_execution_codec nlohmann_json::nlohmann_json pthread
 )
 set_tests_properties(dcp_platform_application_test PROPERTIES TIMEOUT 45)
 
