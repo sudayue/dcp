@@ -23,15 +23,16 @@
 #include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
-#include "node_control_v7.pb.h"
-#include "node_execution_v7.pb.h"
+#include "node_control_v8.pb.h"
+#include "node_execution_v8.pb.h"
 #include "platform/node/TaskControlRpcBinding.h"
 #include "support/ExecutionResultTestSupport.h"
 #include "support/JobTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
 #include "support/PortUtils.h"
-#include "transport/ExecutionV7Codec.h"
+#include "transport/ExecutionCodec.h"
 #include "transport/TaskInvocationClient.h"
+#include "transport/TaskStream.h"
 
 namespace dcp {
 namespace {
@@ -54,13 +55,25 @@ std::optional<std::string> Query(const std::filesystem::path& path, const std::s
     const auto* value = sqlite3_column_text(statement.get(), 0);
     return value ? std::optional<std::string>(reinterpret_cast<const char*>(value)) : std::nullopt;
 }
-class ProjectionWorker final : public node::v7::NodeExecutionService
+class ProjectionWorker final : public node::v8::NodeExecutionService
 {
 public:
+    ProjectionWorker()
+    {
+        m_directory = std::filesystem::temp_directory_path() / ("dcp-projection-stream-" + GenerateUuidV4());
+        payload::FileStoreOptions storage;
+        storage.directory = m_directory;
+        storage.minFreeBytes = 0;
+        m_streams = std::make_unique<TaskStream>(TaskStreamOptions{std::make_shared<payload::FileStore>(storage)});
+    }
     ~ProjectionWorker() override
     {
+        m_streams->Close();
+        EXPECT_TRUE(m_streams->WaitDrained(1s));
         m_server.Stop(0);
         m_server.Join();
+        m_streams.reset();
+        std::filesystem::remove_all(m_directory);
     }
     bool Start()
     {
@@ -69,19 +82,19 @@ public:
     }
     std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
     void WorkerProbe(
-        google::protobuf::RpcController*, const node::v7::WorkerProbeRequest*, node::v7::WorkerProbeResponse* response,
+        google::protobuf::RpcController*, const node::v8::WorkerProbeRequest*, node::v8::WorkerProbeResponse* response,
         google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         std::this_thread::sleep_for(probeDelay);
-        response->set_protocol_version(7);
+        response->set_protocol_version(8);
         response->set_instance_id(instanceId);
         response->set_capacity(1);
     }
     void Execute(
-        google::protobuf::RpcController* controller, const execution::v7::ExecuteRequest* request,
-        execution::v7::ExecuteResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const execution::v8::ExecuteRequest* request,
+        execution::v8::ExecuteResponse* response, google::protobuf::Closure* done
     ) override
     {
         struct ExitReport
@@ -100,7 +113,7 @@ public:
         } exited{m_controlEndpoint, std::nullopt, {}, {}};
         brpc::ClosureGuard guard(done);
         std::string error;
-        auto invocation = protocol::v7::ReadInvocation(*request, 1024, error);
+        auto invocation = protocol::v8::ReadInvocation(*request, 1024, error);
         if (!invocation) {
             static_cast<brpc::Controller*>(controller)->SetFailed("测试输入无效");
             return;
@@ -108,16 +121,62 @@ public:
         exited.taskId = invocation->binding.taskId;
         exited.controlId = invocation->binding.controlInstanceId;
         exited.nodeId = instanceId;
-        protocol::v7::WriteOutcome(
+        protocol::v8::WriteOutcome(
             request->request_id(), execution_contract::MakePluginSelection(*invocation),
             descriptor.operations.front().output, pluginInstanceId,
             dcp::test::CompleteExecutorResult(
-                dcp::plugin::ExecutorOutcome::Succeeded(invocation->request.input.InlineData()),
+                dcp::plugin::ExecutorOutcome::Succeeded(invocation->request.input.Bytes()),
                 execution_contract::MakePluginSelection(*invocation), descriptor.operations.front().output,
                 pluginInstanceId
             ),
             response
         );
+    }
+    void ExecuteStream(
+        google::protobuf::RpcController* raw, const task_stream::v8::TaskStreamOpenRequest* request,
+        task_stream::v8::TaskStreamOpenResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        brpc::ClosureGuard guard(done);
+        std::string error;
+        const auto metadata = protocol::v8::ReadStreamAuthorization(request->invocation(), 1024, error);
+        if (!metadata) {
+            raw->SetFailed("投影测试流输入无效");
+            return;
+        }
+        TaskStreamContext context;
+        context.requestId = metadata->requestId;
+        context.selection = metadata->selection;
+        context.outputSchema = descriptor.operations.front().output;
+        context.pluginInstanceId = pluginInstanceId;
+        context.inputBytes = metadata->inputBytes;
+        context.maxInputBytes = 1024;
+        context.maxResultBytes = metadata->maxResultBytes;
+        context.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(metadata->remainingTimeoutMs);
+        const auto receipt = execution_contract::ExecutionReceipt{
+            context.selection.release, context.selection.operation, pluginInstanceId
+        };
+        const auto outputSchema = context.outputSchema;
+        const auto session = m_streams->Accept(
+            *static_cast<brpc::Controller*>(raw), std::move(context),
+            [this, metadata = *metadata, receipt, outputSchema](TaskRequest input, TaskDone finished) {
+                auto bytes = std::move(input.input).TakeBytes(1024);
+                if (auto* failure = std::get_if<payload::FileFailure>(&bytes)) {
+                    finished(TaskOutcome::Failed(execution_contract::ExecutionCode::kInternal, failure->message));
+                } else {
+                    finished(TaskOutcome::Succeeded(
+                        payload::Payload(outputSchema, std::get<std::string>(std::move(bytes))), {}, receipt
+                    ));
+                }
+                TaskInvocationClient(m_controlEndpoint, BindTaskControlRpc(), instanceId)
+                    .Report(
+                        {metadata.binding.taskId, execution_contract::ExecutionPhase::kDrained, {}, {}, {}},
+                        metadata.binding.controlInstanceId
+                    );
+            }
+        );
+        response->set_protocol_version(8);
+        response->set_accepted(bool(session));
     }
     bool Register(int controlPort)
     {
@@ -129,30 +188,30 @@ public:
         if (channel.Init(("127.0.0.1:" + std::to_string(controlPort)).c_str(), &options) != 0) {
             return false;
         }
-        node::v7::NodeControlService_Stub stub(&channel);
-        node::v7::RegisterWorkerRequest request;
-        request.set_protocol_version(7);
+        node::v8::NodeControlService_Stub stub(&channel);
+        node::v8::RegisterWorkerRequest request;
+        request.set_protocol_version(8);
         request.set_endpoint(Endpoint());
         request.set_instance_id(instanceId);
         request.set_capacity(1);
-        node::v7::RegisterWorkerResponse response;
+        node::v8::RegisterWorkerResponse response;
         brpc::Controller controller;
         stub.RegisterWorker(&controller, &request, &response, nullptr);
         if (controller.Failed() || !response.success()) {
             return false;
         }
-        node::v7::ReportPluginsRequest report;
-        report.set_protocol_version(7);
+        node::v8::ReportPluginsRequest report;
+        report.set_protocol_version(8);
         report.set_report_sequence(++reportSequence);
         report.set_endpoint(Endpoint());
         report.set_instance_id(instanceId);
-        protocol::v7::WriteInstanceAdvertisement(
+        protocol::v8::WriteInstanceAdvertisement(
             PluginInstanceAdvertisement{
                 pluginInstanceId, Endpoint(), "投影测试插件", dcp::test::AdvertisePublication(descriptor)
             },
             report.add_plugins()
         );
-        node::v7::ReportPluginsResponse reportResponse;
+        node::v8::ReportPluginsResponse reportResponse;
         brpc::Controller reportController;
         stub.ReportPlugins(&reportController, &report, &reportResponse, nullptr);
         return !reportController.Failed() && reportResponse.success();
@@ -164,6 +223,8 @@ public:
     std::string pluginInstanceId = GenerateUuidV4();
 
 private:
+    std::filesystem::path m_directory;
+    std::unique_ptr<TaskStream> m_streams;
     std::string m_controlEndpoint;
     brpc::Server m_server;
 };

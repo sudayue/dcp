@@ -10,7 +10,6 @@
 #include <utility>
 #include <vector>
 
-#include "DataStatistics.h"
 #include "contracts/ExecutionContract.h"
 #include "job/JobResultStore.h"
 #include "job/TaskTypes.h"
@@ -36,11 +35,19 @@ struct GatewayHttpResponse
     std::vector<std::pair<std::string, std::string>> headers;
     std::unique_ptr<JobResultLease> result;
 };
+/** @brief 本地任务载荷缓存的运维值，不参与任务准入或路由。 */
+struct PlatformPayloadStatistics
+{
+    std::size_t cachedBytes = 0;
+    std::size_t reservedBytes = 0;
+    std::size_t registeredFiles = 0;
+    std::size_t activeReads = 0;
+};
 /** @brief 各职责的只读查询能力，装配层保证借用覆盖 HTTP 排空。 */
 struct HttpGatewayQueries
 {
     std::function<TaskCoordinatorSnapshot()> tasks;
-    std::function<PlatformDataStatistics()> data;
+    std::function<PlatformPayloadStatistics()> payload;
     std::function<JobResultStoreSnapshot()> results;
     std::function<bool()> projectionAvailable;
     std::function<bool()> projectionConverged;

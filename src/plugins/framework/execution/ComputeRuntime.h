@@ -18,6 +18,7 @@
 #include "RuntimeAdmission.h"
 #include "contracts/ExecutionContract.h"
 #include "plugins/framework/PluginExecutor.h"
+#include "transport/TaskExecution.h"
 
 namespace dcp::plugin {
 
@@ -75,6 +76,10 @@ public:
      * @note 完成函数在锁外执行，允许立即执行；不得等待自身回调排空或销毁当前 Runtime。
      */
     void CalculateAsync(ExecutionRequest request, PluginExecutionBudget budget, ExecutorDone done);
+    /** @brief 接纳已完整拥有的内存或文件输入；文件在取得执行槽后按预算读取。
+     * 排队按真实长度计费；任务记录持有文件至执行及通知尾部退出。
+     */
+    void CalculateTaskAsync(TaskRequest request, PluginExecutionBudget budget, ExecutorDone done);
     ComputeRuntimeSnapshot Snapshot() const;
     const PluginExecutionLimits& Limits() const noexcept;
     /** @brief 核对机制与统一入口借用同一实例的准入、活动与停止对象。 */

@@ -45,7 +45,7 @@ protected:
         if (m_store->Reserve(jobId, budget)) {
             return false;
         }
-        return std::holds_alternative<BlobPublication>(m_store->Publish(jobId, data));
+        return std::holds_alternative<payload::FilePublication>(m_store->Publish(jobId, data));
     }
     std::string Read(JobResultLease& lease)
     {
@@ -145,14 +145,14 @@ TEST_F(JobResultStoreTest, DownloadsAreBoundedAndReleaseTheirPermit)
 TEST_F(JobResultStoreTest, OversizedOrFailedWriteReleasesReservationWithoutSuccessfulResult)
 {
     ASSERT_FALSE(m_store->Reserve("large", 3));
-    EXPECT_TRUE(std::holds_alternative<BlobFailure>(m_store->Publish("large", "four")));
+    EXPECT_TRUE(std::holds_alternative<ResultStoreFailure>(m_store->Publish("large", "four")));
     EXPECT_EQ(m_store->UsedBytes(), 0U);
     EXPECT_EQ(m_store->EntryCount(), 0U);
     ASSERT_FALSE(m_store->Reserve("denied", 20));
     ASSERT_EQ(chmod(m_directory.c_str(), 0500), 0);
     const auto published = m_store->Publish("denied", "bytes");
     EXPECT_EQ(chmod(m_directory.c_str(), 0700), 0);
-    EXPECT_TRUE(std::holds_alternative<BlobFailure>(published));
+    EXPECT_TRUE(std::holds_alternative<ResultStoreFailure>(published));
     EXPECT_EQ(m_store->UsedBytes(), 0U);
     EXPECT_FALSE(std::holds_alternative<JobResultLease>(m_store->Acquire("denied")));
 }
@@ -174,7 +174,7 @@ TEST_F(JobResultStoreTest, EmptySuccessfulResultAndNotReadyAreDistinct)
     const auto before = m_store->Acquire("empty");
     ASSERT_TRUE(std::holds_alternative<ResultStoreFailure>(before));
     EXPECT_EQ(std::get<ResultStoreFailure>(before).code, ResultStoreCode::kNotReady);
-    ASSERT_TRUE(std::holds_alternative<BlobPublication>(m_store->Publish("empty", "")));
+    ASSERT_TRUE(std::holds_alternative<payload::FilePublication>(m_store->Publish("empty", "")));
     auto result = m_store->Acquire("empty");
     ASSERT_TRUE(std::holds_alternative<JobResultLease>(result));
     EXPECT_EQ(Read(std::get<JobResultLease>(result)), "");

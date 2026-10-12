@@ -1,5 +1,6 @@
 #include "ControlRuntime.h"
 
+#include <algorithm>
 #include <chrono>
 #include <stdexcept>
 #include <utility>
@@ -10,6 +11,7 @@
 #include "execution/ExecutionControlClient.h"
 
 namespace dcp {
+using execution_contract::ExecutionCode;
 namespace {
 std::unique_ptr<RuntimeDb> OpenProjection(const RuntimeDbOptions& options)
 {
@@ -22,12 +24,14 @@ std::unique_ptr<RuntimeDb> OpenProjection(const RuntimeDbOptions& options)
 }  // namespace
 
 ControlRuntime::ControlRuntime(
-    const PlatformOptions& options, const std::string& instanceId, data::ProducerDataStore& dataStore,
-    std::shared_ptr<data::DataClient> dataClient, HttpGatewayQueries queries, NodeExecutionService* localExecution
+    const PlatformOptions& options, const std::string& instanceId, std::shared_ptr<payload::FileStore> files,
+    HttpGatewayQueries queries, NodeExecutionService* localExecution, PluginClient* localClient
 )
     : m_instanceId(instanceId)
     , m_endpoint(options.rpcEndpoint)
     , m_localExecution(localExecution)
+    , m_localClient(localClient)
+    , m_streams(TaskStreamOptions{std::move(files), options.maxLiveSessions, 4, options.maxTemporaryDataBytes})
     , m_projection(OpenProjection(options.projection))
     , m_nodeClient(NodeExecutionClientOptions{options.nodeRpc.connectTimeoutMs, options.nodeRpc.rpcTimeoutMs})
     , m_nodeProbe(NodeProbeClientOptions{
@@ -36,18 +40,13 @@ ControlRuntime::ControlRuntime(
     , m_nodes(MakeNodeOptions(options.nodes))
     , m_nodeProjection([nodes = &m_nodes] { return nodes->CaptureSnapshot(); }, *m_projection)
     , m_results(options.results)
-    , m_jobs(
-          options.jobs, m_results,
-          [client = std::move(dataClient), instanceId](
-              const data::DataReference& reference, JobTimePoint deadline, std::function<bool()> stop
-          ) { return client->Acquire(reference, instanceId, deadline, std::move(stop)); }
-      )
-    , m_coordinator(instanceId, m_nodes, MakeExecutionPort(), options.taskDependencies, options.taskLimits, &dataStore)
+    , m_jobs(options.jobs, m_results)
+    , m_coordinator(instanceId, m_nodes, MakeExecutionPort(), options.taskDependencies, options.taskLimits)
     , m_dispatcher(m_jobs, m_coordinator, options.dispatch)
     , m_gateway(m_nodes, m_dispatcher, MakeQueries(std::move(queries)))
     , m_http(options.http)
     , m_controlRpc(m_nodes, MakeProbePort(), instanceId)
-    , m_childControlRpc(m_coordinator, instanceId, options.maxInputBytes)
+    , m_childControlRpc(m_coordinator, instanceId, options.maxInputBytes, MakeChildDispatch())
 {
     m_coordinator.ConfigureLifecycle(
         [this](const NodeDispatchTarget& target, const std::string& taskId, execution_contract::ExecutionCode reason) {
@@ -96,7 +95,109 @@ TaskExecutionPort ControlRuntime::MakeExecutionPort()
             m_nodeClient.ExecuteAsync(std::move(target), std::move(invocation), deadline, std::move(done));
         }
     };
+    execution.executeTask = [this](
+                                NodeDispatchTarget target, execution_contract::BoundExecution invocation,
+                                JobTimePoint deadline, TaskPayloadReceiverFactory receiveResult, TaskDone done
+                            ) {
+        execution_contract::ExecutionAuthorization metadata{
+            execution_contract::MakePluginSelection(invocation),
+            invocation.binding,
+            invocation.request.requestId,
+            invocation.remainingTimeoutMs,
+            invocation.maxResultBytes,
+            invocation.request.input.ByteSize(),
+            {}
+        };
+        auto schema = invocation.request.input.Schema();
+        payload::Payload input(schema, std::move(invocation.request.input).TakeBytes());
+        if (MatchesLocalTarget(target)) {
+            ++m_localDispatches;
+            auto prepared = m_localExecution->PrepareTask(metadata, deadline);
+            if (auto* failure = std::get_if<TaskReport>(&prepared)) {
+                done(
+                    {std::get<execution_contract::ExecutionFailure>(std::move(failure->value)),
+                     std::move(failure->message)}
+                );
+                return;
+            }
+            auto task = std::get<std::shared_ptr<NodeExecutionService::Task>>(std::move(prepared));
+            if (!m_localClient || !task->Begin()) {
+                auto failure = TaskOutcome::Failed(
+                    ExecutionCode::kUnavailable, "本地任务流端口不可用或已经派发",
+                    execution_contract::ExecutionFact::kNotStarted
+                );
+                task->Complete({std::get<execution_contract::ExecutionFailure>(failure.value), failure.message});
+                done(std::move(failure));
+                return;
+            }
+            m_localClient->ExecuteTaskAsync(
+                task->Target(), task->Metadata(), std::move(input), task->Deadline(), m_streams,
+                std::move(receiveResult),
+                [task, done = std::move(done)](TaskOutcome result) mutable {
+                    if (const auto* success = std::get_if<TaskSuccess>(&result.value)) {
+                        task->Complete(
+                            {TaskDelivered{success->result.Schema(), success->result.ByteSize(), success->receipt},
+                             result.message}
+                        );
+                    } else {
+                        auto report = task->ClassifyFailure(
+                            {std::get<execution_contract::ExecutionFailure>(result.value), result.message}
+                        );
+                        result.value = std::get<execution_contract::ExecutionFailure>(report.value);
+                        result.message = report.message;
+                        task->Complete(std::move(report));
+                    }
+                    done(std::move(result));
+                }
+            );
+        } else {
+            m_nodeClient.ExecuteTaskAsync(
+                target, std::move(metadata), std::move(input), deadline, m_streams, std::move(receiveResult),
+                std::move(done)
+            );
+        }
+    };
     return execution;
+}
+
+TaskControlRpc::PrepareDispatch ControlRuntime::MakeChildDispatch()
+{
+    return [this](
+               const NodeDispatchTarget& target, execution_contract::ExecutionAuthorization metadata,
+               TaskTimePoint deadline
+           ) -> std::variant<TaskControlRpc::Dispatch, TaskReport> {
+        TaskControlRpc::Dispatch dispatch;
+        if (MatchesLocalTarget(target)) {
+            auto prepared = m_localExecution->PrepareTask(metadata, deadline);
+            if (auto* rejected = std::get_if<TaskReport>(&prepared)) {
+                return std::move(*rejected);
+            }
+            auto task = std::get<std::shared_ptr<NodeExecutionService::Task>>(std::move(prepared));
+            dispatch.open = [this, task](TaskRelay::Session& relay, TaskStreamContext&) -> std::optional<TaskReport> {
+                if (!m_localClient || !task->Begin()) {
+                    return TaskReport{
+                        execution_contract::ExecutionFailure{
+                            ExecutionCode::kUnavailable,
+                            {},
+                            std::nullopt,
+                            execution_contract::ExecutionFact::kNotStarted
+                        },
+                        "本地子任务流不可用或已经派发"
+                    };
+                }
+                ++m_localDispatches;
+                return m_localClient->OpenStream(task->Target(), task->Metadata(), task->Deadline(), relay);
+            };
+            dispatch.complete = [task](TaskReport report) { task->Complete(std::move(report)); };
+            dispatch.classifyFailure = [task](TaskReport report) { return task->ClassifyFailure(std::move(report)); };
+        } else {
+            dispatch.open = [this, target, metadata = std::move(metadata),
+                             deadline](TaskRelay::Session& relay, TaskStreamContext&) {
+                return m_nodeClient.OpenStream(target, metadata, deadline, relay);
+            };
+        }
+        return dispatch;
+    };
 }
 
 bool ControlRuntime::CancelExecution(
@@ -174,6 +275,8 @@ void ControlRuntime::CloseAdmissions()
 void ControlRuntime::CloseTasks()
 {
     m_coordinator.Close();
+    m_streams.Close();
+    m_childControlRpc.CloseStreams();
 }
 
 void ControlRuntime::DrainJobs()
@@ -183,7 +286,15 @@ void ControlRuntime::DrainJobs()
 
 bool ControlRuntime::WaitTasksDrained(TaskTimePoint deadline)
 {
-    return m_coordinator.WaitDrainedUntil(deadline);
+    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::max(deadline - TaskTimePoint::clock::now(), TaskTimePoint::duration::zero())
+    );
+    const bool streamsDrained = m_streams.WaitDrained(remaining);
+    const auto childRemaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::max(deadline - TaskTimePoint::clock::now(), TaskTimePoint::duration::zero())
+    );
+    const bool childrenDrained = m_childControlRpc.WaitStreamsDrained(childRemaining);
+    return m_coordinator.WaitDrainedUntil(deadline) && streamsDrained && childrenDrained;
 }
 
 void ControlRuntime::JoinHttp()
@@ -226,17 +337,13 @@ ExecutionControlPorts ControlRuntime::ExecutionPorts()
                        execution_contract::ChildInvocation invocation, TaskTimePoint deadline,
                        execution_contract::ExecutionDone done
                    ) { coordinator->InvokeChild(std::move(invocation), deadline, std::move(done)); };
+    ports.prepareChildStream = [rpc = &m_childControlRpc](
+                                   execution_contract::ChildCallMetadata metadata, TaskStreamContext& context
+                               ) { return rpc->PrepareChildStream(std::move(metadata), context); };
     ports.cancelChild = [coordinator](const std::string& taskId, const std::string& requestId) {
         return coordinator->CancelChild(taskId, requestId);
     };
     return ports;
-}
-
-data::DataResolverPort ControlRuntime::DataResolver()
-{
-    return [nodes = &m_nodes](const data::DataReference& reference) {
-        return nodes->ResolveDataProducer(reference.nodeInstanceId, reference.producerInstanceId);
-    };
 }
 
 bool ControlRuntime::IsNodeRegistered(const std::string& endpoint) const

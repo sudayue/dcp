@@ -64,7 +64,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             kCallExpired,
             kWatchdogExpired
         };
-        Run(ExecutionRequest request, PluginExecutionBudget budget, ExecutorDone done,
+        Run(TaskRequest request, PluginExecutionBudget budget, ExecutorDone done,
             std::shared_ptr<RuntimeAdmissionLease> admissionLease, RuntimeDrain::Lease drainLease)
             : m_drainLease(std::move(drainLease))
             , m_executionLease(budget.executionLease)
@@ -75,7 +75,11 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             , m_budget(std::move(budget))
         {
         }
-        const ExecutionRequest& Request() const { return m_request; }
+        const TaskRequest& Request() const { return m_request; }
+        std::variant<std::string, payload::FileFailure> TakeInput(std::size_t maxBytes)
+        {
+            return std::move(m_request.input).TakeBytes(maxBytes);
+        }
         const PluginExecutionBudget& Budget() const { return m_budget; }
         bool HasCompletion() const { return bool(m_done) && !m_callbackPending; }
         bool HasNotification() const { return m_notification.has_value(); }
@@ -139,7 +143,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         std::shared_ptr<RuntimeAdmissionLease> m_preparedInputLease;
         // 预算、完成捕获及请求先释放，再归还实例准入额度；执行退出租约仍保留到最终报告。
         std::shared_ptr<RuntimeAdmissionLease> m_admissionLease;
-        ExecutionRequest m_request;
+        TaskRequest m_request;
         ExecutorDone m_done;
         PluginExecutionBudget m_budget;
         Clock::time_point m_watchdogDeadline = Clock::time_point::max();
@@ -217,10 +221,32 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         if (!done) {
             throw std::invalid_argument("计算完成函数不得为空");
         }
+        try {
+            auto schema = request.input.Schema();
+            TaskRequest task{
+                std::move(request.requestId), std::move(request.operation),
+                payload::Payload(std::move(schema), std::move(request.input).TakeBytes())
+            };
+            CalculateTaskAsync(std::move(task), std::move(budget), std::move(done));
+        } catch (const std::exception& error) {
+            if (done) {
+                Deliver(
+                    std::move(done), ExecutorOutcome::Failed(
+                                         ExecutionCode::kInternal, "准备本地任务输入异常：" + std::string(error.what())
+                                     )
+                );
+            }
+        }
+    }
+
+    void CalculateTaskAsync(TaskRequest request, PluginExecutionBudget budget, ExecutorDone done)
+    {
+        if (!done) {
+            throw std::invalid_argument("计算完成函数不得为空");
+        }
         std::shared_ptr<Run> run;
         try {
-            if (!request.input.IsInline() || request.input.ByteSize() > options.maxPayloadBytes ||
-                budget.maxResultBytes == 0) {
+            if (request.input.ByteSize() > options.maxPayloadBytes || budget.maxResultBytes == 0) {
                 {
                     std::lock_guard<std::mutex> lock(mutex);
                     ++rejectedInputs;
@@ -238,7 +264,9 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             }
             budget.maxResultBytes = std::min(options.maxResultBytes, budget.maxResultBytes);
             auto admissionLease =
-                options.admission->AcquireSession(budget.preparedInputLease ? 0 : request.input.ByteSize());
+                budget.preparedSessionLease
+                    ? budget.preparedSessionLease
+                    : options.admission->AcquireSession(budget.preparedInputLease ? 0 : request.input.ByteSize());
             if (!admissionLease) {
                 Deliver(
                     std::move(done),
@@ -350,7 +378,29 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             context.stopRequested = [stopRequested, deadline = context.deadline] {
                 return Clock::now() >= deadline || stopRequested();
             };
-            auto result = executor->Execute(run->Request(), context);
+            // 文件及其内存副本分别计费；预算租约先建立，算法输入先于该租约析构。
+            std::shared_ptr<RuntimeAdmissionLease> memoryLease;
+            if (!run->Request().input.IsMemory()) {
+                memoryLease = options.admission->AcquireInputs(run->Request().input.ByteSize());
+                if (!memoryLease) {
+                    return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "文件输入转为算法字节的容量不足");
+                }
+            }
+            auto schema = run->Request().input.Schema();
+            auto input = run->TakeInput(options.maxPayloadBytes);
+            if (const auto* failure = std::get_if<payload::FileFailure>(&input)) {
+                return ExecutorOutcome::Failed(
+                    ExecutionCode::kExecutionFailed, "读取任务输入失败：" + failure->message
+                );
+            }
+            if (context.stopRequested()) {
+                return ExecutorOutcome::Failed(ExecutionCode::kCancelled, "读取任务输入后已请求结束");
+            }
+            ExecutionRequest algorithmRequest{
+                run->Request().requestId, run->Request().operation,
+                execution_contract::ExecutionPayload(std::move(schema), std::get<std::string>(std::move(input)))
+            };
+            auto result = executor->Execute(algorithmRequest, context);
             if (result.IsSucceeded() &&
                 std::get<ExecutorSuccess>(result.value).result.bytes.size() > run->Budget().maxResultBytes) {
                 std::lock_guard<std::mutex> lock(mutex);
@@ -703,6 +753,12 @@ void ComputeRuntime::CalculateAsync(ExecutionRequest request, PluginExecutionBud
 {
     const auto impl = m_impl;
     impl->CalculateAsync(std::move(request), std::move(budget), std::move(done));
+}
+
+void ComputeRuntime::CalculateTaskAsync(TaskRequest request, PluginExecutionBudget budget, ExecutorDone done)
+{
+    const auto impl = m_impl;
+    impl->CalculateTaskAsync(std::move(request), std::move(budget), std::move(done));
 }
 
 void ComputeRuntime::Stop()

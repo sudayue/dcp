@@ -28,7 +28,7 @@ usage() {
   --help                  显示帮助
 
 内置 suites:
-  all contracts infra data payload transport platform plugin_framework model acoustic environment tools scripts http-e2e
+  all contracts infra payload transport platform plugin_framework model acoustic environment tools scripts http-e2e
   unit integration system
 
 suite 完全基于 CTest 的 module:/layer: 标签。
@@ -131,7 +131,7 @@ build_targets_path = Path(sys.argv[3])
 name_pattern = sys.argv[4]
 suites = sys.argv[5:]
 
-modules = {"contracts", "infra", "data", "payload", "transport", "platform", "plugin_framework", "model", "scripts", "acoustic", "environment", "tools"}
+modules = {"contracts", "infra", "payload", "transport", "platform", "plugin_framework", "model", "scripts", "acoustic", "environment", "tools"}
 layers = {"unit", "integration", "system"}
 known_suites = {"all", "http-e2e", *modules, *layers}
 unknown = sorted(set(suites) - known_suites)

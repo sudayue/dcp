@@ -345,25 +345,5 @@ TEST(WorkerReleaseDirectory, AdmissionReturnsContractWithoutReservingOrRequiring
     directory.Release(std::get<NodeLease>(reserved));
 }
 
-TEST(WorkerReleaseDirectory, DataProducerResolutionUsesCurrentNodeAndVerifiedInstanceReport)
-{
-    NodeDirectory directory(std::chrono::milliseconds(10));
-    const NodeServiceTimePoint now{};
-    const NodeSessionIdentity node{"127.0.0.1:1", "node-1"};
-    ASSERT_TRUE(directory.RegisterNode(node.endpoint, node.instanceId, 2, now).result.accepted);
-    const auto report = Report(node, {Descriptor()});
-    ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
-    const auto& producer = report.instances.front();
-    EXPECT_EQ(directory.ResolveDataProducer(node.instanceId, producer.instanceId, now), producer.rpcEndpoint);
-    EXPECT_EQ(directory.ResolveDataProducer(node.instanceId, node.instanceId, now), node.endpoint);
-    EXPECT_FALSE(directory.ResolveDataProducer("node-old", producer.instanceId, now));
-    EXPECT_FALSE(directory.ResolveDataProducer(node.instanceId, "producer-old", now));
-    EXPECT_FALSE(
-        directory.ResolveDataProducer(node.instanceId, producer.instanceId, now + std::chrono::milliseconds(11))
-    );
-    ASSERT_TRUE(directory.RegisterNode(node.endpoint, "node-2", 2, now).result.accepted);
-    EXPECT_FALSE(directory.ResolveDataProducer(node.instanceId, producer.instanceId, now));
-}
-
 }  // namespace
 }  // namespace dcp

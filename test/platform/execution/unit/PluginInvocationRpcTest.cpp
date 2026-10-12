@@ -22,7 +22,7 @@
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
 #include "support/InvocationTestSupport.h"
 #include "support/PluginCapabilitiesTestSupport.h"
-#include "transport/ExecutionV7Codec.h"
+#include "transport/ExecutionCodec.h"
 #include "transport/TaskInvocationClient.h"
 
 namespace dcp {
@@ -133,9 +133,9 @@ TEST_F(PluginInvocationRpcTest, InlineCompletionThenThrowCannotWriteReplyAgain)
         int calls = 0;
         void Run() override { ++calls; }
     } complete;
-    task::v7::InvokeChildRequest request;
-    protocol::v7::WriteChildInvocation(Invocation(), m_nodeId, &request);
-    task::v7::InvokeChildResponse response;
+    task::v8::InvokeChildRequest request;
+    protocol::v8::WriteChildInvocation(Invocation(), m_nodeId, &request);
+    task::v8::InvokeChildResponse response;
     brpc::Controller controller;
     rpc.InvokeChild(&controller, &request, &response, &complete);
     EXPECT_EQ(complete.calls, 1);
@@ -164,9 +164,9 @@ TEST_F(PluginInvocationRpcTest, WrongCallerInstanceOrTaskCannotReachChildPort)
         } else {
             invocation.callerTaskId = GenerateUuidV4();
         }
-        task::v7::InvokeChildRequest request;
-        protocol::v7::WriteChildInvocation(std::move(invocation), m_nodeId, &request);
-        task::v7::InvokeChildResponse response;
+        task::v8::InvokeChildRequest request;
+        protocol::v8::WriteChildInvocation(std::move(invocation), m_nodeId, &request);
+        task::v8::InvokeChildResponse response;
         brpc::Controller controller;
         rpc.InvokeChild(&controller, &request, &response, nullptr);
         EXPECT_TRUE(response.execution().has_error());
@@ -184,7 +184,7 @@ TEST_F(PluginInvocationRpcTest, ZeroByteCallAndCancelledCompletionTailRemainTrac
             execution_contract::ChildInvocation invocation, node_execution::TimePoint,
             execution_contract::ExecutionDone done
         ) {
-            EXPECT_TRUE(invocation.request.input.InlineData().empty());
+            EXPECT_TRUE(invocation.request.input.Bytes().empty());
             entered.set_value(std::move(done));
         },
         4096

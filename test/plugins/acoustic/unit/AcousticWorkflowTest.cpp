@@ -314,7 +314,7 @@ TEST(AcousticWorkflowTest, PhysicalFirstErrorStopsNewWindowAndDoesNotReturnParti
     driver.beforeConsume = [](std::size_t index, ExecutionOutcome& outcome) {
         if (index == 0 && outcome.IsSucceeded()) {
             auto result = std::get<acoustic::SectionResultMessage>(
-                acoustic::SectionCodec::DecodeResult(std::get<ExecutionSuccess>(outcome.value).result.InlineData())
+                acoustic::SectionCodec::DecodeResult(std::get<ExecutionSuccess>(outcome.value).result.Bytes())
             );
             result.output.frequencyHz += 1.0;
             auto encoded = std::get<std::string>(acoustic::SectionCodec::EncodeResult(result));

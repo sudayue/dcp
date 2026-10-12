@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -79,6 +80,26 @@ struct ExecutionAuthorization
     std::string requesterInstanceId;
 };
 
+/** @brief 调用的冻结合同、关联及正文长度，不包含输入或执行实例。 */
+struct CallMetadata
+{
+    PluginSelection selection;
+    std::string requestId;
+    std::size_t inputBytes = 0;
+    std::uint64_t remainingTimeoutMs = 0;
+    std::size_t maxResultBytes = 0;
+};
+/** @brief 子任务申请的父来源；具体执行绑定由控制端选择后建立。 */
+struct ChildCallMetadata
+{
+    CallMetadata call;
+    std::string callerTaskId;
+    std::string expectedNodeInstanceId;
+    std::string requesterInstanceId;
+    std::string callerPluginInstanceId;
+    std::string expectedControlInstanceId;
+};
+
 /** @brief 成功执行的实际实现和进程实例回执。 */
 struct ExecutionReceipt
 {
@@ -86,6 +107,8 @@ struct ExecutionReceipt
     std::string operation;
     std::string pluginInstanceId;
 };
+/** @brief 校验实际发布、操作及进程回执，不构造载荷或管理运行生命周期。 */
+std::optional<std::string> ValidateExecutionReceipt(const ExecutionReceipt& receipt);
 
 /** @brief 提取各阶段已经校验的发布、操作与输入合同，不复制业务字节或消费权。 */
 template <typename TInvocation>
@@ -222,5 +245,57 @@ using TaskExecutionAuthorizer = std::function<std::optional<ExecutionOutcome>(Ex
 using ChildInvokePort = std::function<void(ChildInvocation, std::chrono::steady_clock::time_point, ExecutionDone)>;
 
 }  // namespace dcp::execution_contract
+
+namespace dcp {
+/** @brief 中转端观察的交付事实；正文由最终调用方拥有，此值不冒充拥有型成功结果。 */
+struct TaskDelivered
+{
+    PayloadSchema schema;
+    std::size_t bytes;
+    execution_contract::ExecutionReceipt receipt;
+};
+struct TaskReport
+{
+    static TaskReport Failed(
+        execution_contract::ExecutionCode code, std::string message, std::string diagnostics = {},
+        std::optional<int> externalCode = std::nullopt, bool executionMayContinue = false
+    )
+    {
+        auto checked = execution_contract::ExecutionOutcome::Failed(
+            code, std::move(message), std::move(diagnostics), externalCode, executionMayContinue
+        );
+        return {std::get<execution_contract::ExecutionFailure>(std::move(checked.value)), std::move(checked.message)};
+    }
+    void ConfirmNotStarted()
+    {
+        auto* failure = std::get_if<execution_contract::ExecutionFailure>(&value);
+        if (!failure || ExecutionMayContinue()) {
+            throw std::invalid_argument("已交付或可能继续的任务不能证明未启动");
+        }
+        failure->fact = execution_contract::ExecutionFact::kNotStarted;
+    }
+    std::variant<TaskDelivered, execution_contract::ExecutionFailure> value = execution_contract::ExecutionFailure{};
+    std::string message;
+    bool IsSucceeded() const noexcept { return std::holds_alternative<TaskDelivered>(value); }
+    execution_contract::ExecutionCode Code() const noexcept
+    {
+        if (const auto* failure = std::get_if<execution_contract::ExecutionFailure>(&value)) {
+            return failure->code;
+        }
+        return execution_contract::ExecutionCode::kSucceeded;
+    }
+    bool WasNotStarted() const noexcept
+    {
+        const auto* failure = std::get_if<execution_contract::ExecutionFailure>(&value);
+        return failure && failure->fact == execution_contract::ExecutionFact::kNotStarted;
+    }
+    bool ExecutionMayContinue() const noexcept
+    {
+        const auto* failure = std::get_if<execution_contract::ExecutionFailure>(&value);
+        return failure && failure->fact == execution_contract::ExecutionFact::kMayContinue;
+    }
+};
+using TaskReportDone = std::function<void(TaskReport)>;
+}  // namespace dcp
 
 #endif  // DCP_CONTRACTS_EXECUTION_CONTRACT_H

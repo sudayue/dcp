@@ -9,8 +9,8 @@
 
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
-#include "plugin_runtime_v7.pb.h"
-#include "transport/ExecutionV7Codec.h"
+#include "plugin_runtime_v8.pb.h"
+#include "transport/ExecutionCodec.h"
 
 int main(int argc, char** argv)
 {
@@ -27,15 +27,15 @@ int main(int argc, char** argv)
         if (channel.Init(argv[1], &options) != 0) {
             throw std::runtime_error("插件探测 Channel 初始化失败");
         }
-        dcp::plugin::v7::PluginRuntimeService_Stub stub(&channel);
-        dcp::plugin::v7::ProbeRequest request;
-        dcp::plugin::v7::ProbeResponse response;
+        dcp::plugin::v8::PluginRuntimeService_Stub stub(&channel);
+        dcp::plugin::v8::ProbeRequest request;
+        dcp::plugin::v8::ProbeResponse response;
         brpc::Controller controller;
-        request.set_protocol_version(dcp::protocol::v7::kExecutionProtocolVersion);
+        request.set_protocol_version(dcp::protocol::v8::kExecutionProtocolVersion);
         stub.Probe(&controller, &request, &response, nullptr);
         std::string error;
-        const auto advertisement = dcp::protocol::v7::ReadAdvertisement(response.plugin(), error);
-        if (controller.Failed() || response.protocol_version() != dcp::protocol::v7::kExecutionProtocolVersion ||
+        const auto advertisement = dcp::protocol::v8::ReadAdvertisement(response.plugin(), error);
+        if (controller.Failed() || response.protocol_version() != dcp::protocol::v8::kExecutionProtocolVersion ||
             !advertisement || !dcp::IsValidUuid(response.instance_id())) {
             throw std::runtime_error("插件探测失败：" + controller.ErrorText() + error);
         }
@@ -88,9 +88,11 @@ int main(int argc, char** argv)
                                     {"waiting", response.waiting()},
                                     {"resume_queued", response.resume_queued()},
                                     {"outbound_rpc_tails", response.outbound_rpc_tails()},
-                                    {"data", {{"stored_bytes", response.data_stored_bytes()}, {"objects", response.data_objects()},
-                                        {"leases", response.data_leases()}, {"client_transfers", response.data_client_transfers()},
-                                        {"server_transfers", response.data_server_transfers()}}},
+                                    {"payload", {{"cached_bytes", response.payload_cached_bytes()},
+                                        {"reserved_bytes", response.payload_reserved_bytes()},
+                                        {"registered_files", response.payload_registered_files()},
+                                        {"active_reads", response.payload_active_reads()}}},
+                                    {"task_transfers", response.task_transfers()},
                                     {"execution", {{"accepted", response.execution_accepted()}, {"returned", response.execution_returned()},
                                         {"drained", response.execution_drained()}, {"unknown_exits", response.unknown_execution_exits()}}},
                                     {"limits", {{"max_running", descriptor.limits.maxRunning}, {"max_queued", descriptor.limits.maxQueued},

@@ -28,7 +28,7 @@ struct ExecutorOutcome
     static ExecutorOutcome Succeeded(execution_contract::ExecutionPayload payload, std::string message = {})
     {
         auto schema = payload.Schema();
-        return {ExecutorSuccess{{std::move(schema), std::move(payload).TakeInlineData()}}, std::move(message)};
+        return {ExecutorSuccess{{std::move(schema), std::move(payload).TakeBytes()}}, std::move(message)};
     }
     static ExecutorOutcome Failed(execution_contract::ExecutionCode code, std::string message)
     {

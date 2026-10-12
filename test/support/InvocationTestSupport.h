@@ -9,10 +9,7 @@
 namespace dcp::test {
 inline execution_contract::ExecutionPayload ClonePayload(const execution_contract::ExecutionPayload& payload)
 {
-    if (payload.Reference()) {
-        return payload.MakeReadOnlyReference();
-    }
-    return {payload.Schema(), payload.InlineData()};
+    return {payload.Schema(), payload.Bytes()};
 }
 template <typename TInvocation>
 TInvocation CloneInvocation(const TInvocation& value)

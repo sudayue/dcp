@@ -107,7 +107,7 @@ std::optional<JobRecord> JobTable::BeginCompletion(const std::string& jobId, Job
     return record;
 }
 void JobTable::CommitTerminal(
-    JobRecord record, const ExecutionOutcome& outcome, std::optional<JobResultMetadata> result, JobFailureStage stage,
+    JobRecord record, const TaskReport& outcome, std::optional<JobResultMetadata> result, JobFailureStage stage,
     JobTimePoint now, JobWallTimePoint wallNow
 )
 {
@@ -155,6 +155,21 @@ bool JobTable::CompleteJob(
     JobFailureStage stage, JobTimePoint now, JobWallTimePoint wallNow
 )
 {
+    TaskReport report;
+    if (const auto* success = std::get_if<execution_contract::ExecutionSuccess>(&outcome.value)) {
+        report = {
+            TaskDelivered{success->result.Schema(), success->result.ByteSize(), success->receipt}, outcome.message
+        };
+    } else {
+        report = {std::get<ExecutionFailure>(outcome.value), outcome.message};
+    }
+    return CompleteJob(jobId, report, std::move(result), stage, now, wallNow);
+}
+bool JobTable::CompleteJob(
+    const std::string& jobId, const TaskReport& outcome, std::optional<JobResultMetadata> result, JobFailureStage stage,
+    JobTimePoint now, JobWallTimePoint wallNow
+)
+{
     const auto found = m_jobs.find(jobId);
     if (found == m_jobs.end() || found->second.state != JobState::kPublishing ||
         outcome.IsSucceeded() != result.has_value() || (outcome.IsSucceeded() && now >= found->second.deadline)) {
@@ -170,7 +185,7 @@ bool JobTable::FailPendingJob(const std::string& jobId, JobTimePoint now, JobWal
         return false;
     }
     CommitTerminal(
-        found->second, ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "Master 停止，任务未派发"), std::nullopt,
+        found->second, TaskReport::Failed(ExecutionCode::kUnavailable, "Master 停止，任务未派发"), std::nullopt,
         JobFailureStage::kShutdown, now, wallNow
     );
     return true;
@@ -186,7 +201,7 @@ bool JobTable::CancelJob(const std::string& jobId, JobTimePoint now, JobWallTime
     }
     CommitTerminal(
         found->second,
-        ExecutionOutcome::Failed(
+        TaskReport::Failed(
             ExecutionCode::kCancelled, "Job已取消", {}, std::nullopt, found->second.state != JobState::kPending
         ),
         std::nullopt, JobFailureStage::kCancellation, now, wallNow
@@ -221,7 +236,7 @@ JobSweepChange JobTable::Sweep(JobTimePoint now, JobWallTimePoint wallNow)
         change.timedOutJobIds.push_back(jobId);
         CommitTerminal(
             record,
-            ExecutionOutcome::Failed(
+            TaskReport::Failed(
                 ExecutionCode::kTimeout, "Job 已超过接纳时的执行期限", {}, std::nullopt,
                 record.state == JobState::kRunning
             ),

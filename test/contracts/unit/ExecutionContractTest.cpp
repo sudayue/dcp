@@ -55,7 +55,7 @@ TEST(ExecutionContract, SuccessfulOutcomeOwnsOnlySuccessfulResult)
 
     EXPECT_TRUE(outcome.IsSucceeded());
     EXPECT_EQ(outcome.Code(), ExecutionCode::kSucceeded);
-    EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).result.InlineData(), R"({"result":1})");
+    EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).result.Bytes(), R"({"result":1})");
     EXPECT_EQ(outcome.message, "完成");
 }
 

@@ -50,16 +50,16 @@ public:
         override
     {
         ++m_gate->calls;
-        if (request.input.InlineData() == "block") {
+        if (request.input.Bytes() == "block") {
             std::unique_lock<std::mutex> lock(m_gate->mutex);
             m_gate->condition.wait(lock, [this] { return m_gate->release; });
         }
-        if (request.input.InlineData() == "fail") {
+        if (request.input.Bytes() == "fail") {
             return dcp::plugin::ExecutorOutcome::Failed(
                 ExecutionCode::kExecutionFailed, "模拟算法失败", "外部有限诊断", 17
             );
         }
-        return dcp::plugin::ExecutorOutcome::Succeeded(request.input.InlineData());
+        return dcp::plugin::ExecutorOutcome::Succeeded(request.input.Bytes());
     }
 
 private:
@@ -174,18 +174,20 @@ protected:
     }
     Json WaitState(const std::string& statusUrl, const std::string& state)
     {
+        std::string lastStatus = "尚未取得状态";
         const auto deadline = std::chrono::steady_clock::now() + 3s;
         while (std::chrono::steady_clock::now() < deadline) {
             const auto response = m_client->Get(statusUrl);
             if (response && response->status == 200) {
                 const auto status = Json::parse(response->body);
+                lastStatus = status.dump();
                 if (status.at("state") == state) {
                     return status;
                 }
             }
             std::this_thread::sleep_for(2ms);
         }
-        throw std::runtime_error("HTTP Job 未达到预期状态");
+        throw std::runtime_error("HTTP Job 未达到预期状态：" + lastStatus);
     }
     int m_httpPort = 0;
     std::filesystem::path m_directory;

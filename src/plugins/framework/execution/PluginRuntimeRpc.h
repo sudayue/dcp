@@ -5,7 +5,8 @@
 #include <functional>
 #include <optional>
 
-#include "plugin_runtime_v7.pb.h"
+#include "plugin_runtime_v8.pb.h"
+#include "transport/TaskStream.h"
 
 namespace dcp::plugin {
 class PluginRuntime;
@@ -13,31 +14,40 @@ class PluginRuntime;
 struct PluginRuntimeObservation
 {
     std::function<std::size_t()> outboundRpcTails;
-    std::function<std::size_t()> dataServerTransfers;
-    std::function<std::size_t()> dataClientTransfers;
 };
 
-class PluginRuntimeRpc final : public v7::PluginRuntimeService
+class PluginRuntimeRpc final : public v8::PluginRuntimeService
 {
 public:
     /** @brief 借用统一入口到所有 RPC 尾部结束；不拥有运行机制。 */
     explicit PluginRuntimeRpc(PluginRuntime& runtime);
+    PluginRuntimeRpc(PluginRuntime& runtime, TaskStreamOptions options);
+    /** @brief 宿主与调用端共用同一流容量及本地缓存，停止和排空仍由整代协调。 */
+    PluginRuntimeRpc(PluginRuntime& runtime, std::shared_ptr<TaskStream> streams);
+    /** @brief 停止新握手并关闭现有流；必须在等待 Runtime 排空之前发起。 */
+    void CloseStreams();
+    bool WaitStreamsDrained(std::chrono::milliseconds timeout);
+    void
+    ExecuteStream(google::protobuf::RpcController*, const task_stream::v8::TaskStreamOpenRequest*, task_stream::v8::TaskStreamOpenResponse*, google::protobuf::Closure*)
+        override;
     void ConfigureObservation(PluginRuntimeObservation observation);
     void
-    Probe(google::protobuf::RpcController*, const v7::ProbeRequest*, v7::ProbeResponse*, google::protobuf::Closure*)
+    Probe(google::protobuf::RpcController*, const v8::ProbeRequest*, v8::ProbeResponse*, google::protobuf::Closure*)
         override;
     void
-    Execute(google::protobuf::RpcController*, const execution::v7::ExecuteRequest*, execution::v7::ExecuteResponse*, google::protobuf::Closure*)
+    Execute(google::protobuf::RpcController*, const execution::v8::ExecuteRequest*, execution::v8::ExecuteResponse*, google::protobuf::Closure*)
         override;
     void
-    CancelExecution(google::protobuf::RpcController*, const execution::v7::ExecutionControlRequest*, execution::v7::ExecutionControlResponse*, google::protobuf::Closure*)
+    CancelExecution(google::protobuf::RpcController*, const execution::v8::ExecutionControlRequest*, execution::v8::ExecutionControlResponse*, google::protobuf::Closure*)
         override;
     void
-    QueryExecutionState(google::protobuf::RpcController*, const execution::v7::ExecutionControlRequest*, execution::v7::ExecutionStateResponse*, google::protobuf::Closure*)
+    QueryExecutionState(google::protobuf::RpcController*, const execution::v8::ExecutionControlRequest*, execution::v8::ExecutionStateResponse*, google::protobuf::Closure*)
         override;
 
 private:
     PluginRuntime& m_runtime;
+    std::shared_ptr<TaskStream> m_stream;
+    TaskRelay m_rejectedStreams;
     std::optional<PluginRuntimeObservation> m_observation;
 };
 }  // namespace dcp::plugin

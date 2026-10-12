@@ -25,25 +25,6 @@ TEST(PluginContractTest, ReleaseAndSelectionUseCanonicalIdentity)
     changed.input.version = 2;
     EXPECT_NE(changed, selected);
 }
-TEST(PluginContractTest, ReferenceFormatDoesNotImposeStorageQuota)
-{
-    data::DataReference reference{
-        "11111111-1111-4111-8111-111111111111",
-        "22222222-2222-4222-8222-222222222222",
-        "33333333-3333-4333-8333-333333333333",
-        {"test.data", 1, execution_contract::PayloadEncoding::kProtobuf},
-        1024ULL * 1024 * 1024 + 1,
-        std::string(64, 'a')
-    };
-    EXPECT_FALSE(data::ValidateReference(reference));
-    reference.schema.version = 0;
-    EXPECT_TRUE(data::ValidateReference(reference));
-}
-}  // namespace
-}  // namespace dcp
-
-namespace dcp {
-namespace {
 
 PluginDefinition MakeDescriptor()
 {

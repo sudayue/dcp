@@ -40,14 +40,14 @@
 #include "node/NodeControlRpc.h"
 #include "node/NodeProbeClient.h"
 #include "node/NodeService.h"
-#include "plugin_runtime_v7.pb.h"
+#include "plugin_runtime_v8.pb.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "plugins/model/ModelPackage.h"
 #include "projection/RuntimeDb.h"
 #include "support/InvocationTestSupport.h"
 #include "support/PluginCapabilitiesTestSupport.h"
 #include "support/PortUtils.h"
-#include "transport/ExecutionV7Codec.h"
+#include "transport/ExecutionCodec.h"
 
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionFailure;
@@ -182,8 +182,8 @@ public:
             {"DCP-Max-Result-Bytes", std::to_string(invocation.maxResultBytes)}
         };
         const auto submitted = client.Post(
-            "/api/dcp/v3/plugins/" + invocation.target.pluginId + "/jobs", headers,
-            invocation.request.input.InlineData(), "application/json"
+            "/api/dcp/v3/plugins/" + invocation.target.pluginId + "/jobs", headers, invocation.request.input.Bytes(),
+            "application/json"
         );
         if (!submitted || submitted->status != 202) {
             return ExecutionOutcome::Failed(ExecutionCode::kNotFound, "正式 HTTP 接纳失败");
@@ -418,17 +418,17 @@ protected:
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
         std::string probeDiagnostic;
         while (std::chrono::steady_clock::now() < deadline) {
-            v7::ProbeRequest request;
-            request.set_protocol_version(protocol::v7::kExecutionProtocolVersion);
-            v7::ProbeResponse response;
+            v8::ProbeRequest request;
+            request.set_protocol_version(protocol::v8::kExecutionProtocolVersion);
+            v8::ProbeResponse response;
             brpc::Controller controller;
-            v7::PluginRuntimeService_Stub stub(&m_channel);
+            v8::PluginRuntimeService_Stub stub(&m_channel);
             stub.Probe(&controller, &request, &response, nullptr);
             probeDiagnostic = controller.Failed() ? controller.ErrorText()
                                                   : "protocol_version=" + std::to_string(response.protocol_version());
-            if (!controller.Failed() && response.protocol_version() == protocol::v7::kExecutionProtocolVersion) {
+            if (!controller.Failed() && response.protocol_version() == protocol::v8::kExecutionProtocolVersion) {
                 std::string error;
-                const auto descriptor = protocol::v7::ReadPublication(response.plugin().definition(), error);
+                const auto descriptor = protocol::v8::ReadPublication(response.plugin().definition(), error);
                 ASSERT_TRUE(descriptor) << error;
                 if (descriptor) {
                     m_descriptor = {
@@ -439,7 +439,7 @@ protected:
                 m_maxLiveSessions = response.plugin().max_live_sessions();
                 ASSERT_TRUE(IsValidUuid(m_instanceId));
                 if (m_ownedWorker) {
-                    const auto advertisement = protocol::v7::ReadAdvertisement(response.plugin(), error);
+                    const auto advertisement = protocol::v8::ReadAdvertisement(response.plugin(), error);
                     ASSERT_TRUE(advertisement) << error;
                     ASSERT_TRUE(m_ownedWorker->Register(
                         m_descriptor, m_endpoint, m_instanceId, response.instance_name(),
@@ -569,18 +569,18 @@ protected:
         if (m_ownedWorker && instanceId == m_instanceId) {
             return m_ownedWorker->Execute(invocation);
         }
-        execution::v7::ExecuteRequest request;
+        execution::v8::ExecuteRequest request;
         auto stale = test::CloneInvocation(invocation);
         const auto root = GenerateUuidV4();
         stale.binding = {root, root, GenerateUuidV4(), GenerateUuidV4(), instanceId};
-        protocol::v7::WriteInvocation(std::move(stale), instanceId, &request);
-        execution::v7::ExecuteResponse response;
+        protocol::v8::WriteInvocation(std::move(stale), instanceId, &request);
+        execution::v8::ExecuteResponse response;
         brpc::Controller controller;
         controller.set_timeout_ms(1500);
-        v7::PluginRuntimeService_Stub stub(&m_channel);
+        v8::PluginRuntimeService_Stub stub(&m_channel);
         stub.Execute(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
-        return protocol::v7::ReadOutcome(
+        return protocol::v8::ReadOutcome(
             std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
             {"model.json", 1}, invocation.maxResultBytes
         );
@@ -606,7 +606,7 @@ TEST_F(ModelProcessTest, StringRefExecutesThroughFormalBinaryWithExactReleaseRec
     EXPECT_EQ(m_descriptor.release.version, "release.2");
     const auto result = Execute(Invocation(R"({"value":7})"), m_instanceId);
     ASSERT_TRUE(result.IsSucceeded()) << result.message;
-    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.InlineData(), R"({"echo":{"value":7}})");
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.Bytes(), R"({"echo":{"value":7}})");
     const auto& receipt = std::get<ExecutionSuccess>(result.value).receipt;
     ASSERT_FALSE(receipt.pluginInstanceId.empty());
     if (!receipt.pluginInstanceId.empty()) {
@@ -622,7 +622,7 @@ TEST_F(ModelProcessTest, CstrExecutesThroughFormalBinary)
     EXPECT_EQ(m_descriptor.limits.maxQueued, 64U);
     EXPECT_EQ(m_maxLiveSessions, 1U);
     EXPECT_EQ(
-        std::get<ExecutionSuccess>(Execute(Invocation("{}"), m_instanceId).value).result.InlineData(), R"({"echo":{}})"
+        std::get<ExecutionSuccess>(Execute(Invocation("{}"), m_instanceId).value).result.Bytes(), R"({"echo":{}})"
     );
 }
 
@@ -685,7 +685,7 @@ TEST_F(ModelProcessTest, FormalStringRefModelRegistersAndExecutesThroughRealWork
     ASSERT_TRUE(worker.WaitForPlugin());
     const auto outcome = worker.Execute(Invocation(R"({"value":9})"));
     ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
-    EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).result.InlineData(), R"({"echo":{"value":9}})");
+    EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).result.Bytes(), R"({"echo":{"value":9}})");
     const auto& receipt = std::get<ExecutionSuccess>(outcome.value).receipt;
     ASSERT_FALSE(receipt.pluginInstanceId.empty());
     if (!receipt.pluginInstanceId.empty()) {
@@ -730,7 +730,7 @@ TEST_F(ModelProcessTest, ExactReleaseAndActualPluginReceiptSurviveMasterAndForma
     master.CloseProjection();
     const auto outcome = master.Execute(Invocation(R"({"value":23})"));
     ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
-    EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).result.InlineData(), R"({"echo":{"value":23}})");
+    EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).result.Bytes(), R"({"echo":{"value":23}})");
     const auto& receipt = std::get<ExecutionSuccess>(outcome.value).receipt;
     ASSERT_FALSE(receipt.pluginInstanceId.empty());
     if (!receipt.pluginInstanceId.empty()) {

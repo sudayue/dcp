@@ -17,7 +17,6 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 
-#include "data/DataDigest.h"
 #include "infra/identity/Uuid.h"
 #include "job/JobRegistry.h"
 #include "support/JobTestSupport.h"
@@ -150,112 +149,6 @@ protected:
     std::unique_ptr<JobRegistry> m_jobs;
 };
 
-data::DataReference ResultReference(const std::string& bytes)
-{
-    return {GenerateUuidV4(), GenerateUuidV4(),
-            GenerateUuidV4(), {"binary.result", 1, execution_contract::PayloadEncoding::kProtobuf},
-            bytes.size(),     data::DataDigest::Sha256(bytes)};
-}
-
-execution_contract::ExecutionOutcome ReferencedResult(const data::DataReference& reference)
-{
-    return execution_contract::ExecutionOutcome::Succeeded(
-        execution_contract::ExecutionPayload(reference), {},
-        std::get<ExecutionSuccess>(test::MakeJobResult("").value).receipt
-    );
-}
-
-TEST_F(JobRegistryTest, PublishesReferencedResultAndReleasesOwnedReadLease)
-{
-    const std::string bytes("a\0bc", 4);
-    const auto reference = ResultReference(bytes);
-    std::weak_ptr<int> lifetime;
-    m_jobs = std::make_unique<JobRegistry>(
-        m_options, *m_store,
-        [&](const data::DataReference& requested, JobTimePoint, std::function<bool()> stop) -> data::DataReadResult {
-            EXPECT_TRUE(requested == reference);
-            EXPECT_FALSE(stop());
-            auto permit = std::make_shared<int>(1);
-            lifetime = permit;
-            return data::DataReadLease(
-                reference,
-                [permit, bytes](
-                    std::size_t offset, char* buffer, std::size_t length, std::size_t& read
-                ) -> std::optional<data::DataFailure> {
-                    std::memcpy(buffer, bytes.data() + offset, length);
-                    read = length;
-                    return std::nullopt;
-                }
-            );
-        }
-    );
-    ASSERT_TRUE(Create("reference"));
-    ASSERT_TRUE(m_jobs->MarkRunning("reference"));
-    EXPECT_TRUE(m_jobs->CompleteJob("reference", ReferencedResult(reference)));
-    EXPECT_TRUE(lifetime.expired());
-    EXPECT_EQ(Find("reference").state, JobState::kSucceeded);
-    auto result = m_jobs->AcquireResult("reference");
-    ASSERT_TRUE(std::holds_alternative<JobResultLease>(result));
-    EXPECT_EQ(Read(std::get<JobResultLease>(result)), bytes);
-}
-
-TEST_F(JobRegistryTest, CancellationDuringReferencedReadKeepsTerminalStateAndReleasesCapacity)
-{
-    const auto reference = ResultReference("data");
-    bool observedStop = false;
-    m_jobs = std::make_unique<JobRegistry>(
-        m_options, *m_store,
-        [&](const data::DataReference&, JobTimePoint, std::function<bool()> stop) -> data::DataReadResult {
-            return data::DataReadLease(
-                reference,
-                [&, stop = std::move(stop
-                    )](std::size_t, char*, std::size_t, std::size_t&) -> std::optional<data::DataFailure> {
-                    EXPECT_TRUE(m_jobs->CancelJob("cancel-reference"));
-                    observedStop = stop();
-                    return data::DataFailure{data::DataCode::kCancelled, "测试读取被取消"};
-                }
-            );
-        }
-    );
-    ASSERT_TRUE(Create("cancel-reference"));
-    ASSERT_TRUE(m_jobs->MarkRunning("cancel-reference"));
-    EXPECT_FALSE(m_jobs->CompleteJob("cancel-reference", ReferencedResult(reference)));
-    EXPECT_TRUE(observedStop);
-    EXPECT_EQ(Find("cancel-reference").state, JobState::kCancelled);
-    EXPECT_EQ(m_store->UsedBytes(), 0U);
-}
-
-TEST_F(JobRegistryTest, ReferencedReadFailureAndWrongLeaseNeverPublishSuccess)
-{
-    const auto reference = ResultReference("data");
-    for (const bool wrongIdentity : {false, true}) {
-        m_jobs = std::make_unique<JobRegistry>(
-            m_options, *m_store,
-            [reference,
-             wrongIdentity](const data::DataReference&, JobTimePoint, std::function<bool()>) -> data::DataReadResult {
-                if (!wrongIdentity) {
-                    return data::DataFailure{dcp::data::DataCode::kStorageFailure, "测试生产者不可用"};
-                }
-                auto wrong = reference;
-                wrong.producerInstanceId = GenerateUuidV4();
-                return data::DataReadLease(
-                    wrong,
-                    [](std::size_t, char*, std::size_t, std::size_t&) -> std::optional<data::DataFailure> {
-                        ADD_FAILURE() << "不同生产者租约不能开始读取";
-                        return data::DataFailure{data::DataCode::kStorageFailure, "测试不应读取"};
-                    }
-                );
-            }
-        );
-        const auto id = wrongIdentity ? "wrong-lease" : "read-failure";
-        ASSERT_TRUE(Create(id));
-        ASSERT_TRUE(m_jobs->MarkRunning(id));
-        EXPECT_TRUE(m_jobs->CompleteJob(id, ReferencedResult(reference)));
-        EXPECT_EQ(Find(id).state, JobState::kFailed);
-        EXPECT_EQ(Find(id).failureStage, JobFailureStage::kStorage);
-        EXPECT_EQ(m_store->UsedBytes(), 0U);
-    }
-}
 TEST_F(JobRegistryTest, BinaryResultIsSeparateFromStatusAndCarriesActualReceipt)
 {
     const std::string bytes(
@@ -445,6 +338,76 @@ TEST_F(JobRegistryTest, PublishingDeadlineIsVisibleWhileFsyncRemainsBlocked)
     EXPECT_FALSE(accepted);
     EXPECT_EQ(Find("a").state, JobState::kTimedOut);
     EXPECT_EQ(m_store->UsedBytes(), 0U);
+}
+
+TEST_F(JobRegistryTest, RootStreamWritesReservedFinalFileAndCompletesWithoutSecondPublication)
+{
+    ASSERT_TRUE(Create("a"));
+    ASSERT_TRUE(m_jobs->MarkRunning("a"));
+    auto reference = test::MakeJobResult("data");
+    const auto& expected = std::get<ExecutionSuccess>(reference.value);
+    auto begun = m_jobs->ReceiveResult(
+        "a", expected.result.Schema(), 4, payload::Payload(expected.result.Schema(), "data").Digest()
+    );
+    ASSERT_TRUE(std::holds_alternative<payload::PayloadReceiver>(begun));
+    auto receiver = std::get<payload::PayloadReceiver>(std::move(begun));
+    ASSERT_FALSE(receiver.Write("data"));
+    auto complete = receiver.Finish();
+    ASSERT_TRUE(std::holds_alternative<payload::Payload>(complete));
+    auto body = std::get<payload::Payload>(std::move(complete));
+    EXPECT_TRUE(body.IsStoredBy(*m_store, "a"));
+    EXPECT_FALSE(body.IsMemory());
+    EXPECT_EQ(m_store->EntryCount(), 1U);
+    EXPECT_EQ(m_store->UsedBytes(), 4U);
+    EXPECT_EQ(m_store->Snapshot().activeDownloads, 0U);
+    ASSERT_TRUE(m_jobs->CompleteTask("a", TaskOutcome::Succeeded(std::move(body), "", expected.receipt)));
+    EXPECT_EQ(Find("a").state, JobState::kSucceeded);
+    EXPECT_EQ(Find("a").result->bytes, 4U);
+    auto download = m_jobs->AcquireResult("a");
+    ASSERT_TRUE(std::holds_alternative<JobResultLease>(download));
+    EXPECT_EQ(Read(std::get<JobResultLease>(download)), "data");
+}
+
+TEST_F(JobRegistryTest, CancelledRootReceiverCannotPublishLateFile)
+{
+    ASSERT_TRUE(Create("a"));
+    ASSERT_TRUE(m_jobs->MarkRunning("a"));
+    const PayloadSchema schema{"binary.result", 1, execution_contract::PayloadEncoding::kProtobuf};
+    auto begun = m_jobs->ReceiveResult("a", schema, 4, {});
+    ASSERT_TRUE(std::holds_alternative<payload::PayloadReceiver>(begun));
+    auto receiver = std::get<payload::PayloadReceiver>(std::move(begun));
+    ASSERT_FALSE(receiver.Write("da"));
+    ASSERT_TRUE(m_jobs->CancelJob("a"));
+    EXPECT_EQ(m_store->UsedBytes(), 32U);
+    ASSERT_FALSE(receiver.Write("ta"));
+    EXPECT_TRUE(std::holds_alternative<payload::FileFailure>(receiver.Finish()));
+    EXPECT_EQ(m_store->UsedBytes(), 0U);
+    EXPECT_EQ(Find("a").state, JobState::kCancelled);
+}
+
+TEST_F(JobRegistryTest, NativeResultUsesSameSchemaBudgetAndTerminalRules)
+{
+    ASSERT_TRUE(Create("a", 3));
+    auto expected = test::MakeJobResult("data");
+    const auto& success = std::get<ExecutionSuccess>(expected.value);
+    auto task = TaskOutcome::Succeeded(payload::Payload(success.result.Schema(), "data"), "", success.receipt);
+    EXPECT_TRUE(m_jobs->CompleteTask("a", std::move(task)));
+    EXPECT_EQ(Find("a").state, JobState::kFailed);
+    EXPECT_EQ(m_store->UsedBytes(), 0U);
+    EXPECT_FALSE(m_jobs->CompleteTask("a", TaskOutcome::Failed(execution_contract::ExecutionCode::kCancelled, "late")));
+}
+
+TEST_F(JobRegistryTest, RootReceiverRejectsWrongSchemaLengthAndDuplicateWriter)
+{
+    ASSERT_TRUE(Create("a"));
+    ASSERT_TRUE(m_jobs->MarkRunning("a"));
+    const PayloadSchema schema{"binary.result", 1, execution_contract::PayloadEncoding::kProtobuf};
+    auto wrong = m_jobs->ReceiveResult("a", {"other", 1, execution_contract::PayloadEncoding::kProtobuf}, 4, {});
+    EXPECT_TRUE(std::holds_alternative<ResultStoreFailure>(wrong));
+    EXPECT_TRUE(std::holds_alternative<ResultStoreFailure>(m_jobs->ReceiveResult("a", schema, 33, {})));
+    auto first = m_jobs->ReceiveResult("a", schema, 4, {});
+    EXPECT_TRUE(std::holds_alternative<payload::PayloadReceiver>(first));
+    EXPECT_TRUE(std::holds_alternative<ResultStoreFailure>(m_jobs->ReceiveResult("a", schema, 4, {})));
 }
 
 }  // namespace

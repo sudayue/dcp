@@ -14,14 +14,12 @@ namespace {
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
 
-std::optional<std::string> ValidateSuccessfulResult(const JobRecord& record, const ExecutionOutcome& outcome)
+std::optional<std::string> ValidateSuccessfulResult(const JobRecord& record, const JobResultMetadata& result)
 {
-    const auto& success = std::get<ExecutionSuccess>(outcome.value);
-    const auto& payload = success.result;
-    if (payload.Schema() != record.expectedOutput || payload.ByteSize() > record.maxResultBytes) {
+    if (result.schema != record.expectedOutput || result.bytes > record.maxResultBytes) {
         return "成功结果合同或大小不符合接纳时的描述";
     }
-    const auto& receipt = success.receipt;
+    const auto& receipt = result.receipt;
     if (!IsValidUuid(receipt.pluginInstanceId)) {
         return "成功结果缺少实际执行回执";
     }
@@ -35,7 +33,7 @@ std::optional<std::string> ValidateSuccessfulResult(const JobRecord& record, con
 }
 }  // namespace
 
-JobRegistry::JobRegistry(JobRegistryOptions options, JobResultStore& store, ResultReader readResult)
+JobRegistry::JobRegistry(JobRegistryOptions options, JobResultStore& store)
     : m_clockNow(options.clockNow ? std::move(options.clockNow) : [] { return JobTimePoint::clock::now(); })
     , m_wallClockNow(
           options.wallClockNow ? std::move(options.wallClockNow) : [] { return JobWallTimePoint::clock::now(); }
@@ -43,7 +41,6 @@ JobRegistry::JobRegistry(JobRegistryOptions options, JobResultStore& store, Resu
     , m_resultRetention(options.resultRetention)
     , m_table(options)
     , m_store(store)
-    , m_readResult(std::move(readResult))
 {
 }
 std::optional<ResultStoreFailure> JobRegistry::CreatePendingJob(
@@ -106,60 +103,82 @@ bool JobRegistry::CancelJob(const std::string& jobId)
     m_store.Release(jobId);
     return true;
 }
-bool JobRegistry::PublishResult(
-    const std::string& jobId, execution_contract::ExecutionPayload& payload, JobTimePoint deadline, std::string& error
+bool JobRegistry::CompleteJob(const std::string& jobId, ExecutionOutcome outcome)
+{
+    if (!outcome.IsSucceeded()) {
+        return CompleteTask(
+            jobId,
+            {std::get<execution_contract::ExecutionFailure>(std::move(outcome.value)), std::move(outcome.message)}
+        );
+    }
+    auto& success = std::get<ExecutionSuccess>(outcome.value);
+    auto schema = success.result.Schema();
+    TaskOutcome local{
+        TaskSuccess{
+            payload::Payload(std::move(schema), std::move(success.result).TakeBytes()), std::move(success.receipt)
+        },
+        std::move(outcome.message)
+    };
+    return CompleteTask(jobId, std::move(local));
+}
+
+std::variant<payload::PayloadReceiver, ResultStoreFailure> JobRegistry::ReceiveResult(
+    const std::string& jobId, PayloadSchema schema, std::size_t bytes, std::string_view expectedSha256
 )
 {
-    if (payload.IsInline()) {
-        auto publication = m_store.Publish(jobId, payload.InlineData());
-        if (const auto* failure = std::get_if<BlobFailure>(&publication)) {
-            error = failure->message;
-            return false;
+    {
+        std::lock_guard<bthread::Mutex> lock(m_mutex);
+        const auto record = m_table.FindJob(jobId, m_clockNow());
+        if (!record || record->state != JobState::kRunning || m_clockNow() >= record->deadline) {
+            return ResultStoreFailure{ResultStoreCode::kNotReady, "根任务已经结束或没有结果接收责任"};
         }
-        return true;
+        if (schema != record->expectedOutput || bytes > record->maxResultBytes) {
+            return ResultStoreFailure{ResultStoreCode::kInvalidArgument, "根结果 schema 或真实长度不匹配"};
+        }
     }
-    if (!m_readResult) {
-        error = "Job 未装配引用结果读取端口";
-        return false;
+    // 取消可撤销预留；写入者在提交时再次核对同一物理对象，不能恢复已结束任务。
+    return payload::PayloadReceiver::BeginReserved(std::move(schema), bytes, m_store, jobId, expectedSha256);
+}
+
+bool JobRegistry::CompleteTask(const std::string& jobId, TaskOutcome outcome)
+{
+    std::optional<JobResultMetadata> metadata;
+    TaskReport status;
+    if (const auto* success = std::get_if<TaskSuccess>(&outcome.value)) {
+        metadata = JobResultMetadata{success->result.Schema(), success->result.ByteSize(), success->receipt, {}, {}};
+        status = {
+            TaskDelivered{success->result.Schema(), success->result.ByteSize(), success->receipt}, outcome.message
+        };
+    } else {
+        status = {std::get<execution_contract::ExecutionFailure>(std::move(outcome.value)), std::move(outcome.message)};
     }
-    const auto stop = [this, jobId] {
-        const auto currentJob = FindJob(jobId);
-        return !currentJob || currentJob->state != JobState::kPublishing;
-    };
-    auto acquired = m_readResult(*payload.Reference(), deadline, stop);
-    if (const auto* failure = std::get_if<data::DataFailure>(&acquired)) {
-        error = failure->message;
-        return false;
-    }
-    auto& lease = std::get<data::DataReadLease>(acquired);
-    if (lease.Reference() != *payload.Reference()) {
-        error = "Job 读取租约与成功结果的数据身份不符";
-        return false;
-    }
-    auto publication = m_store.Publish(
-        jobId, payload.ByteSize(),
-        [&lease](std::size_t offset, char* buffer, std::size_t length, std::size_t& read, std::string& message) {
-            if (auto failure = lease.Read(offset, buffer, length, read)) {
-                message = failure->message;
+    return CompleteResult(
+        jobId, std::move(status), std::move(metadata),
+        [this, &jobId, &outcome](JobTimePoint, std::string& error) {
+            const auto& body = std::get<TaskSuccess>(outcome.value).result;
+            if (body.IsStoredBy(m_store, jobId)) {
+                return true;
+            }
+            auto published = m_store.Publish(
+                jobId, body.ByteSize(),
+                [&body](
+                    std::size_t offset, char* buffer, std::size_t length, std::size_t& received, std::string& message
+                ) { return body.Read(offset, buffer, length, received, message); },
+                body.Digest()
+            );
+            if (const auto* failure = std::get_if<ResultStoreFailure>(&published)) {
+                error = failure->message;
                 return false;
             }
             return true;
-        },
-        lease.Reference().sha256
-    );
-    if (const auto* failure = std::get_if<BlobFailure>(&publication)) {
-        error = failure->message;
-        return false;
-    }
-    if (auto consumption = payload.TakeConsumption()) {
-        if (lease.ConfirmConsumption(std::move(*consumption))) {
-            WARNLOG("最终文件发布后的数据消费确认失败，由发布期限回收兜底");
         }
-    }
-    return true;
+    );
 }
 
-bool JobRegistry::CompleteJob(const std::string& jobId, ExecutionOutcome outcome)
+bool JobRegistry::CompleteResult(
+    const std::string& jobId, TaskReport outcome, std::optional<JobResultMetadata> metadata,
+    const std::function<bool(JobTimePoint, std::string&)>& publish
+)
 {
     std::optional<JobRecord> record;
     {
@@ -170,55 +189,49 @@ bool JobRegistry::CompleteJob(const std::string& jobId, ExecutionOutcome outcome
         return false;
     }
     auto stage = JobFailureStage::kExecution;
-    if (outcome.IsSucceeded()) {
-        if (auto error = ValidateSuccessfulResult(*record, outcome)) {
-            outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, std::move(*error), {}, std::nullopt, true);
+    if (outcome.IsSucceeded() && !metadata) {
+        outcome = TaskReport::Failed(ExecutionCode::kInternal, "成功结果缺少完整元数据");
+    }
+    if (outcome.IsSucceeded() && metadata) {
+        if (auto error = ValidateSuccessfulResult(*record, *metadata)) {
+            outcome = TaskReport::Failed(ExecutionCode::kInternal, std::move(*error), {}, std::nullopt, true);
         }
     }
     if (m_clockNow() >= record->deadline) {
         stage = JobFailureStage::kDeadline;
-        outcome = ExecutionOutcome::Failed(
+        outcome = TaskReport::Failed(
             ExecutionCode::kTimeout, "结果返回时 Job 执行期限已到", {}, std::nullopt, outcome.ExecutionMayContinue()
         );
     }
     if (outcome.IsSucceeded()) {
         std::string error;
         try {
-            const bool published =
-                PublishResult(jobId, std::get<ExecutionSuccess>(outcome.value).result, record->deadline, error);
+            const bool published = publish(record->deadline, error);
             if (!published) {
                 stage = JobFailureStage::kStorage;
-                outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "结果存储发布失败：" + error);
+                outcome = TaskReport::Failed(ExecutionCode::kInternal, "结果存储发布失败：" + error);
             }
         } catch (const std::exception& exception) {
             stage = JobFailureStage::kStorage;
-            outcome = ExecutionOutcome::Failed(
-                ExecutionCode::kInternal, "结果存储发布异常：" + std::string(exception.what())
-            );
+            outcome =
+                TaskReport::Failed(ExecutionCode::kInternal, "结果存储发布异常：" + std::string(exception.what()));
         } catch (...) {
             stage = JobFailureStage::kStorage;
-            outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "结果存储发布发生未知异常");
+            outcome = TaskReport::Failed(ExecutionCode::kInternal, "结果存储发布发生未知异常");
         }
     }
     const auto now = m_clockNow();
     const auto wallNow = m_wallClockNow();
     if (outcome.IsSucceeded() && now >= record->deadline) {
         stage = JobFailureStage::kDeadline;
-        outcome = ExecutionOutcome::Failed(ExecutionCode::kTimeout, "结果发布时 Job 执行期限已到");
+        outcome = TaskReport::Failed(ExecutionCode::kTimeout, "结果发布时 Job 执行期限已到");
     }
-    std::optional<JobResultMetadata> metadata;
-    if (outcome.IsSucceeded()) {
-        const auto& success = std::get<ExecutionSuccess>(outcome.value);
-        const auto& payload = success.result;
-        const auto& receipt = success.receipt;
-        {
-            metadata = JobResultMetadata{
-                payload.Schema(), payload.ByteSize(), receipt, now + record->resultRetention,
-                wallNow + record->resultRetention
-            };
-            stage = JobFailureStage::kNone;
-        }
+    if (outcome.IsSucceeded() && metadata) {
+        metadata->expiresAt = now + record->resultRetention;
+        metadata->expiresAtWall = wallNow + record->resultRetention;
+        stage = JobFailureStage::kNone;
     } else {
+        metadata.reset();
         m_store.Release(jobId);
     }
     bool committed = false;
@@ -228,7 +241,7 @@ bool JobRegistry::CompleteJob(const std::string& jobId, ExecutionOutcome outcome
         const auto commitNow = m_clockNow();
         const auto commitWall = m_wallClockNow();
         if (outcome.IsSucceeded() && commitNow >= record->deadline) {
-            outcome = ExecutionOutcome::Failed(ExecutionCode::kTimeout, "结果提交时 Job 执行期限已到");
+            outcome = TaskReport::Failed(ExecutionCode::kTimeout, "结果提交时 Job 执行期限已到");
             metadata.reset();
             stage = JobFailureStage::kDeadline;
             discard = true;

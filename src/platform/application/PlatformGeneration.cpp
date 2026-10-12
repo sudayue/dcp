@@ -10,11 +10,9 @@
 
 #include "ControlRuntime.h"
 #include "ExecutionRuntime.h"
-#include "data/DataClient.h"
-#include "data/DataProducerRpc.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
-#include "node/DataResolverRpc.h"
+#include "payload/FileStore.h"
 
 namespace dcp {
 PlatformGeneration::PlatformGeneration(const PlatformOptions& options)
@@ -37,36 +35,30 @@ PlatformGeneration::~PlatformGeneration()
 
 void PlatformGeneration::Prepare()
 {
-    data::ProducerDataOptions dataOptions;
-    dataOptions.storage.directory = m_options.temporaryDataDirectory / m_instanceId;
-    dataOptions.storage.maxTotalBytes = m_options.maxTemporaryDataBytes;
-    dataOptions.storage.maxResultBytes = m_options.maxInputBytes;
-    dataOptions.storage.minFreeBytes = m_options.results.minFreeBytes;
-    m_dataStore = std::make_unique<data::ProducerDataStore>(m_instanceId, std::move(dataOptions));
-    m_dataClient = std::make_shared<data::DataClient>(m_options.rpcEndpoint);
-    m_dataRpc = std::make_unique<data::DataProducerRpc>(*m_dataStore, m_instanceId);
-    if (m_rpc->AddService(m_dataRpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        throw std::runtime_error("Platform通用数据服务注册失败");
-    }
+    payload::FileStoreOptions fileOptions;
+    fileOptions.directory = m_options.temporaryDataDirectory / m_instanceId;
+    fileOptions.maxTotalBytes = m_options.maxTemporaryDataBytes;
+    fileOptions.maxResultBytes = m_options.maxInputBytes;
+    fileOptions.minFreeBytes = m_options.results.minFreeBytes;
+    m_files = std::make_shared<payload::FileStore>(std::move(fileOptions));
     if (HasExecution(m_options.role)) {
         m_execution = std::make_unique<ExecutionRuntime>(m_options, m_instanceId);
     }
     if (HasControl(m_options.role)) {
         HttpGatewayQueries queries;
-        queries.data = [store = m_dataStore.get(), served = m_dataRpc.get(), client = m_dataClient.get()] {
-            const auto stored = store->Snapshot();
-            const auto serving = served->Snapshot();
-            const auto fetched = client->Snapshot();
-            return PlatformDataStatistics{stored.storage.usedBytes, stored.objects,          stored.leases,
-                                          fetched.activeTransfers,  serving.serverTransfers, fetched.bytesRead,
-                                          serving.bytesServed};
+        queries.payload = [files = m_files] {
+            const auto stored = files->Snapshot();
+            return PlatformPayloadStatistics{
+                stored.usedBytes, stored.reservedBytes, stored.entries, stored.activeDownloads
+            };
         };
         NodeExecutionService* localExecution = nullptr;
         if (m_options.role == PlatformRole::kCombined) {
             localExecution = &m_execution->Tasks();
         }
         m_control = std::make_unique<ControlRuntime>(
-            m_options, m_instanceId, *m_dataStore, m_dataClient, std::move(queries), localExecution
+            m_options, m_instanceId, m_files, std::move(queries), localExecution,
+            localExecution ? &m_execution->PluginTransport() : nullptr
         );
         m_control->RegisterServices(*m_rpc);
     }
@@ -78,16 +70,6 @@ void PlatformGeneration::Prepare()
     }
     if (m_execution) {
         m_execution->RegisterServices(*m_rpc);
-    }
-    data::DataResolverPort resolve;
-    if (m_control) {
-        resolve = m_control->DataResolver();
-    } else {
-        resolve = m_execution->RemoteDataResolver();
-    }
-    m_dataResolver = std::make_unique<data::DataResolverRpc>(m_instanceId, std::move(resolve), m_options.rpcEndpoint);
-    if (m_rpc->AddService(m_dataResolver.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        throw std::runtime_error("Platform数据登记解析服务注册失败");
     }
 }
 
@@ -190,12 +172,6 @@ bool PlatformGeneration::DrainUntil(std::chrono::steady_clock::time_point deadli
     if (m_control) {
         m_control->CloseTasks();
     }
-    if (m_dataClient) {
-        m_dataClient->Close();
-    }
-    if (m_dataStore) {
-        m_dataStore->Close();
-    }
     if (m_execution) {
         m_execution->CloseInvocations();
     }
@@ -223,12 +199,6 @@ bool PlatformGeneration::DrainUntil(std::chrono::steady_clock::time_point deadli
     }
     if (m_control) {
         m_control->JoinHttp();
-    }
-    const auto remaining =
-        std::max(deadline - std::chrono::steady_clock::now(), std::chrono::steady_clock::duration::zero());
-    if (m_dataClient && !m_dataClient->WaitDrained(std::chrono::duration_cast<std::chrono::milliseconds>(remaining))) {
-        ERRLOG("Platform数据传输尾部未排空");
-        return false;
     }
     if (m_execution) {
         m_execution->StopServices();

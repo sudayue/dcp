@@ -45,7 +45,7 @@ dcp_add_gtest(dcp_plugin_host_lifecycle_test
     MODULE plugin_framework LAYER unit
     SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/framework/unit/PluginHostLifecycleTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/platform
-    LIBS dcp_plugin_application dcp_plugin_rpc dcp_execution_codec dcp_protocol_plugin_registration_v7 dcp::brpc pthread
+    LIBS dcp_plugin_application dcp_plugin_rpc dcp_execution_codec dcp_protocol_plugin_registration_v8 dcp::brpc pthread
 )
 set_tests_properties(dcp_plugin_host_lifecycle_test PROPERTIES TIMEOUT 30)
 
@@ -74,7 +74,7 @@ dcp_add_gtest(dcp_plugin_registration_session_test
     MODULE plugin_framework LAYER integration
     SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/framework/integration/RegistrationSessionTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/platform ${PROJECT_SOURCE_DIR}/src
-    LIBS dcp_plugin_registration dcp_plugin_registration_rpc dcp_protocol_plugin_registration_v7 dcp::brpc
+    LIBS dcp_plugin_registration dcp_plugin_registration_rpc dcp_protocol_plugin_registration_v8 dcp::brpc
 )
 set_tests_properties(dcp_plugin_registration_session_test PROPERTIES TIMEOUT 30)
 
@@ -82,7 +82,7 @@ dcp_add_gtest(dcp_plugin_registration_client_test
     MODULE plugin_framework LAYER integration
     SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/framework/integration/PluginRegistrationClientTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/platform
-    LIBS dcp_plugin_rpc dcp_plugin_registration_rpc dcp_protocol_plugin_registration_v7 dcp::brpc pthread
+    LIBS dcp_plugin_rpc dcp_plugin_registration_rpc dcp_protocol_plugin_registration_v8 dcp::brpc pthread
 )
 set_tests_properties(dcp_plugin_registration_client_test PROPERTIES TIMEOUT 30)
 

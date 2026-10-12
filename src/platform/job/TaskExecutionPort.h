@@ -7,6 +7,7 @@
 
 #include "contracts/ExecutionContract.h"
 #include "node/NodeTypes.h"
+#include "transport/TaskExecution.h"
 
 namespace dcp {
 using TaskTimePoint = std::chrono::steady_clock::time_point;
@@ -17,6 +18,10 @@ struct TaskExecutionPort
     std::function<
         void(NodeDispatchTarget, execution_contract::BoundExecution, TaskTimePoint, execution_contract::ExecutionDone)>
         execute;
+    std::function<void(
+        NodeDispatchTarget, execution_contract::BoundExecution, TaskTimePoint, TaskPayloadReceiverFactory, TaskDone
+    )>
+        executeTask;
 };
 }  // namespace dcp
 

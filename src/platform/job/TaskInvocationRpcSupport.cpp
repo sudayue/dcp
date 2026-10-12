@@ -9,7 +9,7 @@
 #include <brpc/closure_guard.h>
 
 #include "infra/identity/Uuid.h"
-#include "transport/ExecutionV7Codec.h"
+#include "transport/ExecutionCodec.h"
 
 namespace dcp::task_rpc {
 using execution_contract::ExecutionCode;
@@ -19,7 +19,7 @@ namespace {
 struct Reply
 {
     google::protobuf::RpcController* controller;
-    task::v7::InvokeChildResponse* response;
+    task::v8::InvokeChildResponse* response;
     google::protobuf::Closure* done = nullptr;
     std::string requestId;
     PluginSelection selection;
@@ -48,9 +48,9 @@ struct Reply
                 }
                 output = success->result.Schema();
                 instanceId = success->receipt.pluginInstanceId;
-                protocol::v7::WritePayloadSchema(output, response->mutable_selected_output_schema());
+                protocol::v8::WritePayloadSchema(output, response->mutable_selected_output_schema());
             }
-            protocol::v7::WriteOutcome(
+            protocol::v8::WriteOutcome(
                 requestId, selection, output, instanceId, std::move(result), response->mutable_execution()
             );
         } catch (...) {
@@ -73,14 +73,14 @@ TaskInvocationRpcSupport::TaskInvocationRpcSupport(std::string instanceId, std::
 }
 
 void TaskInvocationRpcSupport::InvokeChild(
-    google::protobuf::RpcController* controller, const task::v7::InvokeChildRequest* request,
-    task::v7::InvokeChildResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const task::v8::InvokeChildRequest* request,
+    task::v8::InvokeChildResponse* response, google::protobuf::Closure* done
 ) const
 {
     brpc::ClosureGuard guard(done);
     const auto arrival = std::chrono::steady_clock::now();
     const auto reject = [&](ExecutionOutcome failure) {
-        protocol::v7::WriteOutcome(
+        protocol::v8::WriteOutcome(
             request ? request->request_id() : "", {}, {}, {}, std::move(failure), response->mutable_execution()
         );
     };
@@ -88,7 +88,7 @@ void TaskInvocationRpcSupport::InvokeChild(
     bool ownsCompletion = false;
     try {
         std::string error;
-        auto invocation = request ? protocol::v7::ReadChildInvocation(*request, m_maxInputBytes, error) : std::nullopt;
+        auto invocation = request ? protocol::v8::ReadChildInvocation(*request, m_maxInputBytes, error) : std::nullopt;
         if (!invocation || invocation->callerTaskId.empty()) {
             reject(ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "子调用封装或父作用域无效：" + error));
             return;
@@ -125,16 +125,16 @@ void TaskInvocationRpcSupport::InvokeChild(
 }
 
 void TaskInvocationRpcSupport::AuthorizeExecution(
-    google::protobuf::RpcController* controller, const task::v7::AuthorizeExecutionRequest* request,
-    task::v7::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const task::v8::AuthorizeExecutionRequest* request,
+    task::v8::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
 ) const
 {
     brpc::ClosureGuard guard(done);
     response->Clear();
-    response->set_protocol_version(protocol::v7::kExecutionProtocolVersion);
+    response->set_protocol_version(protocol::v8::kExecutionProtocolVersion);
     try {
         std::string error;
-        auto metadata = request ? protocol::v7::ReadAuthorization(*request, m_maxInputBytes, error) : std::nullopt;
+        auto metadata = request ? protocol::v8::ReadAuthorization(*request, m_maxInputBytes, error) : std::nullopt;
         std::optional<ExecutionOutcome> failure;
         if (!metadata) {
             failure = ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行确认元数据非法：" + error);
@@ -148,8 +148,8 @@ void TaskInvocationRpcSupport::AuthorizeExecution(
             response->set_remaining_timeout_ms(metadata->remainingTimeoutMs);
         }
         if (failure) {
-            execution::v7::ExecuteResponse failed;
-            protocol::v7::WriteOutcome({}, {}, {}, {}, std::move(*failure), &failed);
+            execution::v8::ExecuteResponse failed;
+            protocol::v8::WriteOutcome({}, {}, {}, {}, std::move(*failure), &failed);
             *response->mutable_error() = failed.error();
         }
     } catch (...) {

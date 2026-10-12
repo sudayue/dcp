@@ -53,6 +53,11 @@ public:
         const std::string& jobId, const execution_contract::ExecutionOutcome& outcome,
         std::optional<JobResultMetadata> result, JobFailureStage stage, JobTimePoint now, JobWallTimePoint wallNow
     );
+    /** @brief 提交完整交付报告与存储元数据，值目标不接收或保管正文。 */
+    bool CompleteJob(
+        const std::string& jobId, const TaskReport& report, std::optional<JobResultMetadata> result,
+        JobFailureStage stage, JobTimePoint now, JobWallTimePoint wallNow
+    );
     bool FailPendingJob(const std::string& jobId, JobTimePoint now, JobWallTimePoint wallNow);
     /** @brief 仅终止非终态；Publishing也受取消约束，既有成功/失败结果保持原样。 */
     bool CancelJob(const std::string& jobId, JobTimePoint now, JobWallTimePoint wallNow);
@@ -64,8 +69,8 @@ public:
 private:
     using IndexKey = std::pair<JobTimePoint, std::string>;
     void CommitTerminal(
-        JobRecord record, const execution_contract::ExecutionOutcome& outcome, std::optional<JobResultMetadata> result,
-        JobFailureStage stage, JobTimePoint now, JobWallTimePoint wallNow
+        JobRecord record, const TaskReport& outcome, std::optional<JobResultMetadata> result, JobFailureStage stage,
+        JobTimePoint now, JobWallTimePoint wallNow
     );
     JobTableOptions m_options;
     std::unordered_map<std::string, JobRecord> m_jobs;

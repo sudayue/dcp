@@ -3,10 +3,12 @@
  * @brief Plugin 同步运行时测试
  */
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
+#include <filesystem>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -17,6 +19,7 @@
 
 #include <gtest/gtest.h>
 
+#include "infra/identity/Uuid.h"
 #include "plugins/framework/execution/ComputeRuntime.h"
 #include "plugins/framework/execution/ExecutionTracker.h"
 #include "plugins/framework/execution/RuntimeAdmission.h"
@@ -50,7 +53,7 @@ public:
             return dcp::plugin::ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "模拟执行失败");
         }
         return dcp::plugin::ExecutorOutcome::Succeeded(
-            arrayResult ? "[]" : R"({"echo":)" + request.input.InlineData() + "}"
+            arrayResult ? "[]" : R"({"echo":)" + request.input.Bytes() + "}"
         );
     }
 
@@ -939,6 +942,146 @@ TEST(ComputeRuntimeTest, ExpiredQueuedCallbackStillConsumesQueueCountAndBytesUnt
     EXPECT_TRUE(first.get().IsSucceeded());
     runtime.Stop();
     EXPECT_EQ(runtime.Snapshot().queuedBytes, 0U);
+    EXPECT_EQ(observer->calls.load(), 1);
+}
+
+class CachedTaskInputTest : public ::testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        m_directory = std::filesystem::temp_directory_path() / ("dcp-task-input-" + GenerateUuidV4());
+        payload::FileStoreOptions options;
+        options.directory = m_directory;
+        options.maxTotalBytes = payload::kChunkBytes;
+        options.maxResultBytes = payload::kChunkBytes;
+        options.minFreeBytes = 0;
+        m_files = std::make_unique<payload::FileStore>(options);
+    }
+    void TearDown() override
+    {
+        m_files.reset();
+        std::filesystem::remove_all(m_directory);
+    }
+    TaskRequest MakeTask(std::string bytes)
+    {
+        const auto id = GenerateUuidV4();
+        EXPECT_FALSE(m_files->Reserve(id, std::max<std::size_t>(1, bytes.size())));
+        auto started = m_files->BeginWrite(id, bytes.size());
+        auto writer = std::get<payload::FileWriter>(std::move(started));
+        EXPECT_FALSE(writer.Write(bytes));
+        EXPECT_TRUE(std::holds_alternative<payload::FilePublication>(writer.Commit()));
+        auto file = writer.TakeFile();
+        auto schema = test::MakePluginRequest("{}").input.Schema();
+        return {id, "compute", payload::Payload(std::move(schema), std::get<payload::FileLease>(std::move(file)))};
+    }
+    std::future<ExecutionOutcome> StartTask(ComputeRuntime& runtime, TaskRequest request, PluginExecutionBudget budget)
+    {
+        auto promise = std::make_shared<std::promise<ExecutionOutcome>>();
+        auto future = promise->get_future();
+        runtime.CalculateTaskAsync(std::move(request), std::move(budget), [promise](ExecutionOutcome outcome) {
+            promise->set_value(std::move(outcome));
+        });
+        return future;
+    }
+    std::filesystem::path m_directory;
+    std::unique_ptr<payload::FileStore> m_files;
+};
+
+TEST_F(CachedTaskInputTest, QueueOwnsInputUntilExecutionAndStoreMayExit)
+{
+    auto executor = std::make_unique<FakeExecutor>();
+    auto* observer = executor.get();
+    observer->Block();
+    ComputeRuntime runtime(std::move(executor), MakeOptions(1, 1));
+    auto first = StartCalculate(runtime, "{}");
+    const bool entered = observer->WaitEntered();
+    if (!entered) {
+        observer->Release();
+    }
+    ASSERT_TRUE(entered);
+    auto queued = StartTask(runtime, MakeTask("1"), MakeBudget(std::chrono::seconds(1)));
+    EXPECT_EQ(runtime.Snapshot().queuedBytes, 1U);
+    EXPECT_EQ(observer->calls.load(), 1);
+    EXPECT_EQ(m_files->Snapshot().activeDownloads, 0U);
+    EXPECT_EQ(m_files->UsedBytes(), 1U);
+    m_files.reset();
+    observer->Release();
+    EXPECT_TRUE(first.get().IsSucceeded());
+    auto result = queued.get();
+    ASSERT_TRUE(result.IsSucceeded());
+    EXPECT_EQ(std::move(result).TakeResultData(), R"({"echo":1})");
+    runtime.Stop();
+    for (const auto& entry : std::filesystem::directory_iterator(m_directory)) {
+        EXPECT_NE(entry.path().extension(), ".bin");
+    }
+}
+
+TEST_F(CachedTaskInputTest, ExpiredQueuedFileNeverCallsAlgorithm)
+{
+    auto executor = std::make_unique<FakeExecutor>();
+    auto* observer = executor.get();
+    observer->Block();
+    ComputeRuntime runtime(std::move(executor), MakeOptions(1, 1));
+    auto first = StartCalculate(runtime, "{}");
+    const bool entered = observer->WaitEntered();
+    if (!entered) {
+        observer->Release();
+    }
+    ASSERT_TRUE(entered);
+    auto queued = StartTask(runtime, MakeTask("1"), MakeBudget(std::chrono::milliseconds(30)));
+    const auto ready = queued.wait_for(std::chrono::seconds(1));
+    observer->Release();
+    ASSERT_EQ(ready, std::future_status::ready);
+    EXPECT_EQ(queued.get().Code(), ExecutionCode::kTimeout);
+    EXPECT_TRUE(first.get().IsSucceeded());
+    runtime.Stop();
+    EXPECT_EQ(observer->calls.load(), 1);
+    EXPECT_EQ(m_files->UsedBytes(), 0U);
+}
+
+TEST_F(CachedTaskInputTest, FileInputMemoryCopyRequiresSeparateBudget)
+{
+    auto executor = std::make_unique<FakeExecutor>();
+    auto* observer = executor.get();
+    auto options = MakeOptions(1, 0);
+    options.admission = std::make_shared<RuntimeAdmission>(1, 1);
+    ComputeRuntime runtime(std::move(executor), options);
+    auto result = StartTask(runtime, MakeTask("1"), MakeBudget(std::chrono::seconds(1))).get();
+    EXPECT_EQ(result.Code(), ExecutionCode::kUnavailable);
+    EXPECT_EQ(observer->calls.load(), 0);
+    runtime.Stop();
+    EXPECT_EQ(m_files->UsedBytes(), 0U);
+    EXPECT_EQ(options.admission->Snapshot().inputBytes, 0U);
+}
+
+TEST_F(CachedTaskInputTest, CancellationNotificationRetainsFileUntilAlgorithmReallyExits)
+{
+    auto executor = std::make_unique<FakeExecutor>();
+    auto* observer = executor.get();
+    observer->Block();
+    ComputeRuntime runtime(std::move(executor), MakeOptions(1, 0, std::chrono::milliseconds::zero()));
+    auto tracker = std::make_shared<ExecutionTracker>();
+    auto budget = MakeBudget(std::chrono::seconds(1));
+    budget.executionLease = tracker->Admit("cached");
+    auto result = StartTask(runtime, MakeTask("1"), std::move(budget));
+    const bool entered = observer->WaitEntered();
+    if (!entered) {
+        observer->Release();
+    }
+    ASSERT_TRUE(entered);
+    EXPECT_TRUE(tracker->Cancel("cached", ExecutionCode::kCancelled));
+    EXPECT_TRUE(runtime.Cancel("cached", ExecutionCode::kCancelled));
+    const auto ready = result.wait_for(std::chrono::seconds(1));
+    if (ready == std::future_status::ready) {
+        EXPECT_EQ(result.get().Code(), ExecutionCode::kCancelled);
+        EXPECT_EQ(runtime.Snapshot().running, 1U);
+        EXPECT_EQ(m_files->UsedBytes(), 1U);
+    }
+    observer->Release();
+    ASSERT_EQ(ready, std::future_status::ready);
+    runtime.Stop();
+    EXPECT_EQ(m_files->UsedBytes(), 0U);
     EXPECT_EQ(observer->calls.load(), 1);
 }
 }  // namespace

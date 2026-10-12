@@ -10,9 +10,9 @@
 #include <brpc/controller.h>
 
 #include "infra/net/Endpoint.h"
-#include "node_execution_v7.pb.h"
-#include "plugin_runtime_v7.pb.h"
-#include "transport/ExecutionV7Codec.h"
+#include "node_execution_v8.pb.h"
+#include "plugin_runtime_v8.pb.h"
+#include "transport/ExecutionCodec.h"
 
 namespace dcp {
 struct ExecutionControlClient::Impl
@@ -87,23 +87,23 @@ std::optional<execution_contract::ExecutionState> ExecutionControlClient::Query(
     const std::string& taskId, const std::string& expectedInstanceId
 ) const
 {
-    execution::v7::ExecutionControlRequest request;
+    execution::v8::ExecutionControlRequest request;
     request.set_task_id(taskId);
-    request.set_protocol_version(7);
+    request.set_protocol_version(8);
     request.set_expected_instance_id(expectedInstanceId);
-    execution::v7::ExecutionStateResponse response;
+    execution::v8::ExecutionStateResponse response;
     brpc::Controller controller;
     if (m_impl->destination == ExecutionControlDestination::kPlugin) {
-        plugin::v7::PluginRuntimeService_Stub stub(&m_impl->channel);
+        plugin::v8::PluginRuntimeService_Stub stub(&m_impl->channel);
         stub.QueryExecutionState(&controller, &request, &response, nullptr);
     } else {
-        node::v7::NodeExecutionService_Stub stub(&m_impl->channel);
+        node::v8::NodeExecutionService_Stub stub(&m_impl->channel);
         stub.QueryExecutionState(&controller, &request, &response, nullptr);
     }
-    if (controller.Failed() || response.protocol_version() != 7 || !response.known()) {
+    if (controller.Failed() || response.protocol_version() != 8 || !response.known()) {
         return std::nullopt;
     }
-    auto state = protocol::v7::ReadExecutionState(response.state());
+    auto state = protocol::v8::ReadExecutionState(response.state());
     if (!state || state->taskId != taskId) {
         return std::nullopt;
     }
@@ -114,21 +114,21 @@ bool ExecutionControlClient::Cancel(
     const std::string& taskId, execution_contract::ExecutionCode reason, const std::string& expectedInstanceId
 ) const
 {
-    execution::v7::ExecutionControlRequest request;
+    execution::v8::ExecutionControlRequest request;
     request.set_task_id(taskId);
-    request.set_protocol_version(7);
+    request.set_protocol_version(8);
     request.set_expected_instance_id(expectedInstanceId);
-    request.set_reason(protocol::v7::WriteExecutionCode(reason));
-    execution::v7::ExecutionControlResponse response;
+    request.set_reason(protocol::v8::WriteExecutionCode(reason));
+    execution::v8::ExecutionControlResponse response;
     brpc::Controller controller;
     if (m_impl->destination == ExecutionControlDestination::kPlugin) {
-        plugin::v7::PluginRuntimeService_Stub stub(&m_impl->channel);
+        plugin::v8::PluginRuntimeService_Stub stub(&m_impl->channel);
         stub.CancelExecution(&controller, &request, &response, nullptr);
     } else {
-        node::v7::NodeExecutionService_Stub stub(&m_impl->channel);
+        node::v8::NodeExecutionService_Stub stub(&m_impl->channel);
         stub.CancelExecution(&controller, &request, &response, nullptr);
     }
-    return !controller.Failed() && response.protocol_version() == 7 && response.accepted();
+    return !controller.Failed() && response.protocol_version() == 8 && response.accepted();
 }
 
 }  // namespace dcp

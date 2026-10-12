@@ -10,8 +10,6 @@
 #include "PlatformOptions.h"
 #include "api/HttpGateway.h"
 #include "api/HttpServer.h"
-#include "data/DataClient.h"
-#include "data/ProducerDataStore.h"
 #include "job/JobRegistry.h"
 #include "job/JobService.h"
 #include "job/NodeExecutionClient.h"
@@ -31,8 +29,8 @@ class ControlRuntime final
 {
 public:
     ControlRuntime(
-        const PlatformOptions& options, const std::string& instanceId, data::ProducerDataStore& dataStore,
-        std::shared_ptr<data::DataClient> dataClient, HttpGatewayQueries queries, NodeExecutionService* localExecution
+        const PlatformOptions& options, const std::string& instanceId, std::shared_ptr<payload::FileStore> files,
+        HttpGatewayQueries queries, NodeExecutionService* localExecution, PluginClient* localClient
     );
     ~ControlRuntime();
     void RegisterServices(brpc::Server& server);
@@ -49,13 +47,13 @@ public:
     /** @brief 报告会话与监听排空后，停止节点目录及投影。 */
     void StopServices();
     ExecutionControlPorts ExecutionPorts();
-    data::DataResolverPort DataResolver();
     bool IsNodeRegistered(const std::string& endpoint) const;
     std::uint64_t LocalDispatchCount() const;
 
 private:
     NodeServiceOptions MakeNodeOptions(NodeServiceOptions options);
     TaskExecutionPort MakeExecutionPort();
+    TaskControlRpc::PrepareDispatch MakeChildDispatch();
     NodeProbeFunction MakeProbePort();
     HttpGatewayQueries MakeQueries(HttpGatewayQueries queries);
     bool MatchesLocalTarget(const NodeDispatchTarget& target) const;
@@ -66,6 +64,8 @@ private:
     const std::string m_instanceId;
     const std::string m_endpoint;
     NodeExecutionService* const m_localExecution;
+    PluginClient* const m_localClient;
+    TaskStream m_streams;
     std::atomic<std::uint64_t> m_localDispatches{0};
     std::unique_ptr<RuntimeDb> m_projection;
     ExecutionControlChannels m_controlChannels{ExecutionControlDestination::kNode};

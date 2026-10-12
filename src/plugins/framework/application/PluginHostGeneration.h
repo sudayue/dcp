@@ -14,12 +14,11 @@ class Server;
 }
 namespace dcp {
 class TaskInvocationClient;
+class TaskStream;
 class RegistrationSession;
-namespace data {
-class ProducerDataStore;
-class DataClient;
-class DataProducerRpc;
-}  // namespace data
+namespace payload {
+class FileStore;
+}
 namespace plugin {
 class PluginRuntime;
 class PluginRuntimeRpc;
@@ -55,9 +54,8 @@ private:
     };
     const PluginProcessOptions& m_options;
     const PluginLoader& m_loader;
-    std::shared_ptr<data::ProducerDataStore> m_dataStore;
-    std::shared_ptr<data::DataClient> m_dataClient;
-    std::unique_ptr<data::DataProducerRpc> m_dataRpc;
+    std::shared_ptr<payload::FileStore> m_files;
+    std::shared_ptr<TaskStream> m_streams;
     std::unique_ptr<PluginRuntime> m_runtime;
     std::shared_ptr<TaskInvocationClient> m_subtasks;
     std::shared_ptr<ExecutionTracker> m_executions;

@@ -31,4 +31,17 @@ ExecutionTransportFailure ClassifyExecutionTransportFailure(int errorCode, std::
         ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, std::move(detail), {}, std::nullopt, true), true
     };
 }
+ExecutionTransportFailure ClassifyStreamHandshakeFailure(int errorCode, std::string detail, std::string_view peer)
+{
+    if (errorCode == brpc::EREQUEST) {
+        return {
+            execution_contract::ExecutionOutcome::Failed(
+                execution_contract::ExecutionCode::kTransportFailure, std::string(peer) + " 流握手无法建立：" + detail,
+                {}, std::nullopt, true
+            ),
+            true
+        };
+    }
+    return ClassifyExecutionTransportFailure(errorCode, std::move(detail), peer);
+}
 }  // namespace dcp

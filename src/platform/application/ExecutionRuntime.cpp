@@ -7,7 +7,6 @@
 
 #include <brpc/server.h>
 
-#include "data/DataClient.h"
 #include "execution/ExecutionControlClient.h"
 #include "node/TaskControlRpcBinding.h"
 
@@ -61,7 +60,7 @@ ExecutionRuntime::ExecutionRuntime(const PlatformOptions& options, const std::st
     , m_registrationRpc(
           m_pluginService, [client = &m_pluginClient](const std::string& endpoint) { return client->Probe(endpoint); }
       )
-    , m_executionRpc(m_tasks, instanceId, options.maxInputBytes)
+    , m_executionRpc(m_tasks, m_pluginClient, instanceId, options.maxInputBytes)
 {
     m_registrationRpc.SetAllowedEndpointHosts(options.allowedPluginEndpointHosts);
 }
@@ -126,6 +125,14 @@ void ExecutionRuntime::BindRemoteControl(const PlatformOptions& options)
         const auto controlId = invocation.expectedControlInstanceId;
         proxy->InvokeAsync(std::move(invocation), deadline, std::move(done), controlId);
     };
+    ports.prepareChildStream = [proxy](execution_contract::ChildCallMetadata metadata, TaskStreamContext&)
+        -> std::variant<TaskRelay::Dispatch, TaskReport> {
+        TaskRelay::Dispatch dispatch;
+        dispatch.open = [proxy, metadata = std::move(metadata)](TaskRelay::Session& relay, TaskStreamContext& context) {
+            return proxy->OpenChildStream(metadata, metadata.expectedControlInstanceId, relay, context);
+        };
+        return dispatch;
+    };
     ports.cancelChild = [proxy, tasks = &m_tasks](const std::string& taskId, const std::string& requestId) {
         execution_contract::ChildInvocation caller;
         caller.callerTaskId = taskId;
@@ -159,7 +166,8 @@ void ExecutionRuntime::ConfigureControl(ExecutionControlPorts ports)
         std::move(ports.report)
     );
     m_childRpc = std::make_unique<PluginInvocationRpc>(
-        m_tasks, m_instanceId, std::move(ports.invoke), m_maxInputBytes, std::move(ports.cancelChild)
+        m_tasks, m_instanceId, std::move(ports.invoke), m_maxInputBytes, std::move(ports.cancelChild),
+        std::move(ports.prepareChildStream)
     );
     m_controlBound = true;
 }
@@ -214,6 +222,10 @@ void ExecutionRuntime::StartSession()
 
 void ExecutionRuntime::CloseAdmissions()
 {
+    m_executionRpc.CloseStreams();
+    if (m_childRpc) {
+        m_childRpc->CloseStreams();
+    }
     m_executionRpc.SetReady(false);
     m_tasks.Close();
 }
@@ -227,7 +239,15 @@ void ExecutionRuntime::CloseInvocations()
 
 bool ExecutionRuntime::DrainTasks(node_execution::TimePoint deadline)
 {
-    return m_tasks.StopUntil(deadline);
+    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::max(deadline - node_execution::TimePoint::clock::now(), node_execution::TimePoint::duration::zero())
+    );
+    const bool streamsDrained = m_executionRpc.WaitStreamsDrained(remaining);
+    const auto childRemaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::max(deadline - node_execution::TimePoint::clock::now(), node_execution::TimePoint::duration::zero())
+    );
+    const bool childrenDrained = !m_childRpc || m_childRpc->WaitStreamsDrained(childRemaining);
+    return m_tasks.StopUntil(deadline) && streamsDrained && childrenDrained;
 }
 
 bool ExecutionRuntime::DrainControlProxy(node_execution::TimePoint deadline)
@@ -249,28 +269,14 @@ void ExecutionRuntime::StopServices()
     m_pluginService.Stop();
 }
 
+PluginClient& ExecutionRuntime::PluginTransport() noexcept
+{
+    return m_pluginClient;
+}
+
 NodeExecutionService& ExecutionRuntime::Tasks() noexcept
 {
     return m_tasks;
-}
-
-data::DataResolverPort ExecutionRuntime::RemoteDataResolver() const
-{
-    RequireBound();
-    if (!m_remoteControl) {
-        throw std::logic_error("本地控制绑定不提供远端数据解析");
-    }
-    return [session = m_nodeSession.get(),
-            control = m_remoteControl->endpoint](const data::DataReference& reference) -> std::optional<std::string> {
-        auto resolved = data::DataClient::ResolveProducer(
-            control, session->ControlInstanceId(), reference,
-            std::chrono::steady_clock::now() + std::chrono::milliseconds(500)
-        );
-        if (auto* endpoint = std::get_if<std::string>(&resolved)) {
-            return std::move(*endpoint);
-        }
-        return std::nullopt;
-    };
 }
 
 std::size_t ExecutionRuntime::PluginChannelCount() const

@@ -46,10 +46,6 @@ public:
     ) const;
     std::vector<PluginDefinition> ListPluginPublications(NodeServiceTimePoint now) const;
     std::vector<PluginDefinition> ListPublicPluginPublications(NodeServiceTimePoint now) const;
-    /** @brief 按节点与生产者UUID解析当前已验证报告，不预留执行容量。 */
-    std::optional<std::string> ResolveDataProducer(
-        const std::string& nodeInstanceId, const std::string& producerInstanceId, NodeServiceTimePoint now
-    ) const;
     void Release(const NodeLease& lease) noexcept;
     std::optional<NodeSessionIdentity> InvalidateSession(const NodeDispatchTarget& target);
     std::vector<NodeSessionIdentity> ExpireSessions(NodeServiceTimePoint now);

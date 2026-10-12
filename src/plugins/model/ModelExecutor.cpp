@@ -49,7 +49,7 @@ ExecutorOutcome ModelExecutor::Execute(const ExecutionRequest& request, const Pl
     if (request.input.ByteSize() > m_impl->maxPayloadBytes) {
         return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "请求载荷超过插件限制");
     }
-    if (!nlohmann::json::accept(request.input.InlineData())) {
+    if (!nlohmann::json::accept(request.input.Bytes())) {
         return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "模型输入必须是合法 JSON");
     }
     if (std::chrono::steady_clock::now() >= context.deadline) {
@@ -59,7 +59,7 @@ ExecutorOutcome ModelExecutor::Execute(const ExecutionRequest& request, const Pl
         return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "模型调用前已请求停止");
     }
     auto result =
-        m_impl->library->Invoke(request.input.InlineData(), std::min(m_impl->maxResultBytes, context.maxResultBytes));
+        m_impl->library->Invoke(request.input.Bytes(), std::min(m_impl->maxResultBytes, context.maxResultBytes));
     if (!result.IsSucceeded()) {
         return result;
     }

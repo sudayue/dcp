@@ -1,6 +1,7 @@
 
 #include "PluginRuntimeRpc.h"
 
+#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <mutex>
@@ -8,10 +9,11 @@
 #include <utility>
 
 #include <brpc/closure_guard.h>
+#include <brpc/controller.h>
 
 #include "PluginRuntime.h"
 #include "infra/identity/Uuid.h"
-#include "transport/ExecutionV7Codec.h"
+#include "transport/ExecutionCodec.h"
 
 namespace dcp::plugin {
 namespace {
@@ -23,7 +25,7 @@ struct Reply
 {
     std::shared_ptr<RuntimeAdmissionLease> wireInputLease;
     google::protobuf::RpcController* controller = nullptr;
-    execution::v7::ExecuteResponse* response = nullptr;
+    execution::v8::ExecuteResponse* response = nullptr;
     google::protobuf::Closure* done = nullptr;
     std::string requestId;
     PluginSelection selected;
@@ -46,7 +48,7 @@ struct Reply
         }
         brpc::ClosureGuard guard(completion);
         try {
-            protocol::v7::WriteOutcome(requestId, selected, outputSchema, instanceId, std::move(outcome), response);
+            protocol::v8::WriteOutcome(requestId, selected, outputSchema, instanceId, std::move(outcome), response);
         } catch (...) {
             if (controller) {
                 controller->SetFailed("无法写入插件执行响应");
@@ -55,11 +57,11 @@ struct Reply
     }
 };
 void Reject(
-    const execution::v7::ExecuteRequest* request, execution::v7::ExecuteResponse* response, ExecutionCode code,
+    const execution::v8::ExecuteRequest* request, execution::v8::ExecuteResponse* response, ExecutionCode code,
     std::string message
 )
 {
-    protocol::v7::WriteOutcome(
+    protocol::v8::WriteOutcome(
         request ? request->request_id() : "", {}, {}, {}, ExecutionOutcome::Rejected(code, std::move(message)), response
     );
 }
@@ -67,8 +69,117 @@ void Reject(
 
 PluginRuntimeRpc::PluginRuntimeRpc(PluginRuntime& runtime)
     : m_runtime(runtime)
+    , m_rejectedStreams(TaskRelayOptions{runtime.Advertisement().capabilities.maxLiveSessions})
 {
 }
+PluginRuntimeRpc::PluginRuntimeRpc(PluginRuntime& runtime, TaskStreamOptions options)
+    : PluginRuntimeRpc(runtime, std::make_shared<TaskStream>(std::move(options)))
+{
+}
+PluginRuntimeRpc::PluginRuntimeRpc(PluginRuntime& runtime, std::shared_ptr<TaskStream> streams)
+    : m_runtime(runtime)
+    , m_stream(std::move(streams))
+    , m_rejectedStreams(TaskRelayOptions{runtime.Advertisement().capabilities.maxLiveSessions})
+{
+    if (!m_stream) {
+        throw std::invalid_argument("共用任务流不能缺失");
+    }
+}
+void PluginRuntimeRpc::CloseStreams()
+{
+    m_rejectedStreams.Close();
+    if (m_stream) {
+        m_stream->Close();
+    }
+}
+bool PluginRuntimeRpc::WaitStreamsDrained(std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    const bool rejected = m_rejectedStreams.WaitDrained(timeout);
+    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::max(deadline - std::chrono::steady_clock::now(), std::chrono::steady_clock::duration::zero())
+    );
+    return (!m_stream || m_stream->WaitDrained(remaining)) && rejected;
+}
+void PluginRuntimeRpc::ExecuteStream(
+    google::protobuf::RpcController* controller, const task_stream::v8::TaskStreamOpenRequest* request,
+    task_stream::v8::TaskStreamOpenResponse* response, google::protobuf::Closure* done
+)
+{
+    brpc::ClosureGuard completion(done);
+    const auto receivedAt = std::chrono::steady_clock::now();
+    response->Clear();
+    response->set_protocol_version(8);
+    const auto reject = [&](ExecutionOutcome failure) {
+        if (auto* stream = dynamic_cast<brpc::Controller*>(controller); stream && stream->has_remote_stream()) {
+            const auto remaining =
+                request ? std::min<std::uint64_t>(request->invocation().call().remaining_timeout_ms(), 120000) : 1000;
+            if (!m_rejectedStreams.AcceptRejected(
+                    *stream, receivedAt + std::chrono::milliseconds(std::max<std::uint64_t>(1, remaining))
+                )) {
+                stream->SetFailed(brpc::EOVERCROWDED, "拒绝握手的流容量已满");
+                return;
+            }
+        }
+        task_stream::v8::DeliveryOutcome encoded;
+        const TaskReport report{
+            std::get<execution_contract::ExecutionFailure>(std::move(failure.value)), std::move(failure.message)
+        };
+        protocol::v8::WriteTaskReport("", {}, {}, {}, report, &encoded);
+        *response->mutable_error() = std::move(*encoded.mutable_error());
+    };
+    try {
+        auto* transport = dynamic_cast<brpc::Controller*>(controller);
+        if (!transport || !m_stream || !request || request->protocol_version() != 8) {
+            reject(ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "流握手协议、通信能力或请求无效"));
+            return;
+        }
+        std::string error;
+        auto metadata = protocol::v8::ReadStreamAuthorization(
+            request->invocation(), m_runtime.Advertisement().definition.limits.maxInputBytes, error
+        );
+        if (!metadata) {
+            reject(ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, std::move(error)));
+            return;
+        }
+        if (request->invocation().expected_instance_id() != m_runtime.InstanceId() ||
+            metadata->requesterInstanceId != metadata->binding.nodeInstanceId) {
+            reject(ExecutionOutcome::Rejected(ExecutionCode::kInstanceMismatch, "流握手目的插件或来源节点实例不符"));
+            return;
+        }
+        const auto deadline = receivedAt + std::chrono::milliseconds(metadata->remainingTimeoutMs);
+        auto prepared = m_runtime.PrepareTask(*metadata, deadline);
+        if (auto* failure = std::get_if<TaskOutcome>(&prepared)) {
+            reject(
+                {std::get<execution_contract::ExecutionFailure>(std::move(failure->value)), std::move(failure->message)}
+            );
+            return;
+        }
+        auto task = std::get<std::shared_ptr<PluginRuntime::Task>>(std::move(prepared));
+        const auto* operation =
+            FindPluginOperation(m_runtime.Advertisement().definition.operations, metadata->selection.operation);
+        TaskStreamContext context;
+        context.requestId = metadata->requestId;
+        context.selection = metadata->selection;
+        context.outputSchema = operation->output;
+        context.pluginInstanceId = m_runtime.InstanceId();
+        context.inputBytes = metadata->inputBytes;
+        context.maxInputBytes = metadata->inputBytes ? metadata->inputBytes : 1;
+        context.maxResultBytes = metadata->maxResultBytes;
+        context.deadline = task->Deadline();
+        auto session = m_stream->Accept(*transport, std::move(context), [task](TaskRequest input, TaskDone finished) {
+            task->Execute(std::move(input.input), std::move(finished));
+        });
+        if (!session) {
+            reject(ExecutionOutcome::Rejected(ExecutionCode::kUnavailable, "流会话容量不足或无法接受握手"));
+            return;
+        }
+        response->set_accepted(true);
+    } catch (...) {
+        reject(ExecutionOutcome::Rejected(ExecutionCode::kInternal, "插件流握手发生异常"));
+    }
+}
+
 void PluginRuntimeRpc::ConfigureObservation(PluginRuntimeObservation observation)
 {
     if (m_observation) {
@@ -77,22 +188,22 @@ void PluginRuntimeRpc::ConfigureObservation(PluginRuntimeObservation observation
     m_observation = std::move(observation);
 }
 void PluginRuntimeRpc::Probe(
-    google::protobuf::RpcController* controller, const v7::ProbeRequest* request, v7::ProbeResponse* response,
+    google::protobuf::RpcController* controller, const v8::ProbeRequest* request, v8::ProbeResponse* response,
     google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    if (!request || request->protocol_version() != protocol::v7::kExecutionProtocolVersion) {
+    if (!request || request->protocol_version() != protocol::v8::kExecutionProtocolVersion) {
         if (controller) {
             controller->SetFailed("插件 Probe 协议不兼容或 Runtime 不可用");
         }
         return;
     }
     response->Clear();
-    protocol::v7::WriteAdvertisement(m_runtime.Advertisement(), response->mutable_plugin());
+    protocol::v8::WriteAdvertisement(m_runtime.Advertisement(), response->mutable_plugin());
     response->set_instance_id(m_runtime.InstanceId());
     response->set_instance_name(m_runtime.InstanceName());
-    response->set_protocol_version(protocol::v7::kExecutionProtocolVersion);
+    response->set_protocol_version(protocol::v8::kExecutionProtocolVersion);
     const auto snapshot = m_runtime.Snapshot();
     response->set_running(snapshot.compute.running);
     response->set_queued(snapshot.compute.queued);
@@ -109,26 +220,25 @@ void PluginRuntimeRpc::Probe(
     response->set_retained_input_bytes(snapshot.admission.inputBytes);
     response->set_waiting(snapshot.workflow.waiting);
     response->set_resume_queued(snapshot.workflow.resumeQueued);
-    response->set_data_stored_bytes(snapshot.data.storage.usedBytes);
-    response->set_data_objects(snapshot.data.objects);
-    response->set_data_leases(snapshot.data.leases);
+    response->set_payload_cached_bytes(snapshot.payload.usedBytes);
+    response->set_payload_reserved_bytes(snapshot.payload.reservedBytes);
+    response->set_payload_registered_files(snapshot.payload.entries);
+    response->set_payload_active_reads(snapshot.payload.activeDownloads);
+    if (m_stream) {
+        const auto transfers = m_stream->Snapshot();
+        response->set_task_transfers(transfers.senders + transfers.receivers);
+    }
     response->set_execution_accepted(snapshot.executions.accepted);
     response->set_execution_returned(snapshot.executions.returned);
     response->set_execution_drained(snapshot.executions.drained);
     response->set_unknown_execution_exits(snapshot.executions.unknownExits);
     if (m_observation) {
         response->set_outbound_rpc_tails(m_observation->outboundRpcTails ? m_observation->outboundRpcTails() : 0);
-        response->set_data_server_transfers(
-            m_observation->dataServerTransfers ? m_observation->dataServerTransfers() : 0
-        );
-        response->set_data_client_transfers(
-            m_observation->dataClientTransfers ? m_observation->dataClientTransfers() : 0
-        );
     }
 }
 void PluginRuntimeRpc::Execute(
-    google::protobuf::RpcController* controller, const execution::v7::ExecuteRequest* request,
-    execution::v7::ExecuteResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const execution::v8::ExecuteRequest* request,
+    execution::v8::ExecuteResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
@@ -147,7 +257,7 @@ void PluginRuntimeRpc::Execute(
         }
         std::string error;
         auto invocation =
-            protocol::v7::ReadInvocation(*request, m_runtime.Advertisement().definition.limits.maxInputBytes, error);
+            protocol::v8::ReadInvocation(*request, m_runtime.Advertisement().definition.limits.maxInputBytes, error);
         if (!invocation) {
             Reject(request, response, ExecutionCode::kInvalidArgument, std::move(error));
             return;
@@ -177,37 +287,37 @@ void PluginRuntimeRpc::Execute(
     }
 }
 void PluginRuntimeRpc::CancelExecution(
-    google::protobuf::RpcController*, const execution::v7::ExecutionControlRequest* request,
-    execution::v7::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const execution::v8::ExecutionControlRequest* request,
+    execution::v8::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(7);
+    response->set_protocol_version(8);
     const auto taskId =
         request && IsValidUuid(request->task_id()) ? std::optional<std::string>(request->task_id()) : std::nullopt;
-    const auto reason = request ? protocol::v7::ReadExecutionCode(request->reason()) : std::nullopt;
-    if (!taskId || !reason || request->protocol_version() != 7 ||
+    const auto reason = request ? protocol::v8::ReadExecutionCode(request->reason()) : std::nullopt;
+    if (!taskId || !reason || request->protocol_version() != 8 ||
         request->expected_instance_id() != m_runtime.InstanceId()) {
         return;
     }
     response->set_accepted(m_runtime.Cancel(*taskId, *reason));
 }
 void PluginRuntimeRpc::QueryExecutionState(
-    google::protobuf::RpcController*, const execution::v7::ExecutionControlRequest* request,
-    execution::v7::ExecutionStateResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const execution::v8::ExecutionControlRequest* request,
+    execution::v8::ExecutionStateResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(7);
+    response->set_protocol_version(8);
     const auto taskId =
         request && IsValidUuid(request->task_id()) ? std::optional<std::string>(request->task_id()) : std::nullopt;
-    if (!taskId || request->protocol_version() != 7 || request->expected_instance_id() != m_runtime.InstanceId()) {
+    if (!taskId || request->protocol_version() != 8 || request->expected_instance_id() != m_runtime.InstanceId()) {
         return;
     }
     const auto state = m_runtime.Find(*taskId);
     response->set_known(state.has_value());
     if (state) {
-        protocol::v7::WriteExecutionState(*state, response->mutable_state());
+        protocol::v8::WriteExecutionState(*state, response->mutable_state());
     }
 }
 }  // namespace dcp::plugin

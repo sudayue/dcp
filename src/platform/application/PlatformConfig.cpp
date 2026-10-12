@@ -24,8 +24,8 @@ void ValidatePlatformOptions(const PlatformOptions& options)
     if (options.nodeName.empty() || options.nodeName.size() > 128 || options.rpcThreads < 4 ||
         options.rpcThreads > 1024 || options.maxLiveSessions == 0 ||
         options.maxLiveSessions > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
-        options.maxInputBytes == 0 || options.maxInputBytes > 256 * 1024 * 1024 ||
-        options.temporaryDataDirectory.empty() || options.maxTemporaryDataBytes < options.maxInputBytes ||
+        options.maxInputBytes == 0 || options.maxInputBytes > 256 * 1024 * 1024 || options.temporaryDataDirectory.empty() ||
+        options.maxTemporaryDataBytes < options.maxInputBytes ||
         options.maxTemporaryDataBytes > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         throw std::invalid_argument("Platform 名称、线程、会话或输入容量无效");
     }

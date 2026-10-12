@@ -332,7 +332,7 @@ void HttpGateway::RegisterRoutes(HttpServer& server)
             if (!body) {
                 return;
             }
-            invocation->request.input.InlineData() = std::move(*body);
+            invocation->request.input.Bytes() = std::move(*body);
             WriteResponse(SubmitInvocation(std::move(*invocation), input.receivedAt), response);
         }
     );
@@ -357,7 +357,7 @@ GatewayHttpResponse HttpGateway::Handle(const GatewayHttpRequest& request)
             }
             const auto storage = (m_queries.results ? m_queries.results() : JobResultStoreSnapshot{});
             const auto tasks = (m_queries.tasks ? m_queries.tasks() : TaskCoordinatorSnapshot{});
-            const auto data = (m_queries.data ? m_queries.data() : PlatformDataStatistics{});
+            const auto payload = (m_queries.payload ? m_queries.payload() : PlatformPayloadStatistics{});
             return Reply(
                 200, {{"tasks",
                        {{"root_trees", tasks.rootTrees},
@@ -368,14 +368,11 @@ GatewayHttpResponse HttpGateway::Handle(const GatewayHttpRequest& request)
                         {"unknown_executions", tasks.unknownExecutions},
                         {"returned_executions", tasks.returnedExecutions},
                         {"cancelling_executions", tasks.cancellingExecutions}}},
-                      {"data",
-                       {{"stored_bytes", data.storedBytes},
-                        {"objects", data.objects},
-                        {"leases", data.leases},
-                        {"client_transfers", data.clientTransfers},
-                        {"server_transfers", data.serverTransfers},
-                        {"bytes_read", data.bytesRead},
-                        {"bytes_served", data.bytesServed}}},
+                      {"payload",
+                       {{"cached_bytes", payload.cachedBytes},
+                        {"reserved_bytes", payload.reservedBytes},
+                        {"registered_files", payload.registeredFiles},
+                        {"active_reads", payload.activeReads}}},
                       {"worker_projection",
                        {{"available", (m_queries.projectionAvailable && m_queries.projectionAvailable())},
                         {"converged", (m_queries.projectionConverged && m_queries.projectionConverged())}}},

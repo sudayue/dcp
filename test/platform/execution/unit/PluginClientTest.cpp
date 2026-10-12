@@ -64,7 +64,7 @@ TEST_F(PluginClientTest, BinaryInputAndStructuredAlgorithmFailureRemainSeparate)
     const std::string bytes("a\0z", 3);
     const auto success = Start(client, bytes).get();
     EXPECT_TRUE(success.IsSucceeded());
-    EXPECT_EQ(std::get<ExecutionSuccess>(success.value).result.InlineData(), bytes);
+    EXPECT_EQ(std::get<ExecutionSuccess>(success.value).result.Bytes(), bytes);
     EXPECT_EQ(std::get<ExecutionSuccess>(success.value).result.Schema().id, "echo.output");
     m_server.code = ExecutionCode::kExecutionFailed;
     m_server.diagnostics = "原算法诊断";
@@ -147,7 +147,7 @@ TEST_F(PluginClientTest, RequestAndChannelSurviveClientDestructionAndReturnOnlyO
     ASSERT_EQ(entered.wait_for(1s), std::future_status::ready);
     client.reset();
     release.set_value();
-    EXPECT_EQ(std::get<ExecutionSuccess>(result.get().value).result.InlineData(), std::string("owned\0input", 11));
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.get().value).result.Bytes(), std::string("owned\0input", 11));
     EXPECT_EQ(m_server.calls.load(), 1);
 }
 TEST_F(PluginClientTest, InvalidTargetAndExpiredDeadlineAreRejectedBeforeSending)

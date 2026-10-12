@@ -14,7 +14,7 @@ inline execution_contract::ExecutionOutcome CompleteExecutorResult(
     auto message = std::move(candidate.message);
     auto payload = std::move(candidate).TakeResult();
     if (payload.Schema().id.empty()) {
-        payload.SetInlineSchema(output);
+        payload.SetSchema(output);
     }
     return execution_contract::ExecutionOutcome::Succeeded(
         std::move(payload), std::move(message), {selected.release, selected.operation, instanceId}

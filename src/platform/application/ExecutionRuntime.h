@@ -15,7 +15,6 @@
 #include "execution/PluginInvocationRpc.h"
 #include "execution/PluginRegistrationRpc.h"
 #include "execution/PluginService.h"
-#include "node/DataResolverRpc.h"
 #include "node/NodeControlClient.h"
 #include "node/NodeSession.h"
 #include "transport/TaskInvocationClient.h"
@@ -33,6 +32,7 @@ struct ExecutionControlPorts
     execution_contract::TaskExecutionAuthorizer authorize;
     NodeExecutionService::ExecutionReportPort report;
     execution_contract::ChildInvokePort invoke;
+    PluginInvocationRpc::PrepareChildStream prepareChildStream;
     std::function<bool(const std::string&, const std::string&)> cancelChild;
 };
 
@@ -63,8 +63,9 @@ public:
     void StopServices();
     /** @brief 装配借用；调用方不得在绑定完成及启动前执行任务。 */
     NodeExecutionService& Tasks() noexcept;
+    /** @brief combined 的进程内转发装配借用，寿命覆盖控制任务及全部流尾部。 */
+    PluginClient& PluginTransport() noexcept;
     /** @brief 远端控制绑定的生产者解析端口；本地控制角色由控制能力提供解析。 */
-    data::DataResolverPort RemoteDataResolver() const;
     std::size_t PluginChannelCount() const;
     std::vector<execution_contract::ExecutionState> ExecutionStates() const;
     TaskInvocationClient& ChildProxy();

@@ -1,0 +1,14 @@
+syntax = "proto3";
+package dcp.test_stream;
+option cc_generic_services = true;
+message OpenRequest {
+    string request_id = 1;
+    uint64 input_bytes = 2;
+    uint64 timeout_ms = 3;
+}
+message OpenResponse {
+    bool accepted = 1;
+}
+service StreamTestService {
+    rpc Open(OpenRequest) returns (OpenResponse);
+}

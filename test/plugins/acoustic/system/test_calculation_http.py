@@ -271,7 +271,7 @@ def run(args):
                     assert section["parameter_count"] == role_count and section["provenance_count"] == 3
                 wait(lambda: (metrics := json.loads(request(base, "/api/dcp/v3/metrics")[2]))
                     and metrics["tasks"]["records"] == 0 and metrics["tasks"]["compute_invocations"] == 0
-                    and metrics["data"]["stored_bytes"] == 0 and metrics["data"]["leases"] == 0)
+                    and metrics["payload"]["cached_bytes"] == 0 and metrics["payload"]["active_reads"] == 0)
                 return result, len(body)
 
             tx, _ = calculate(input_request(depth=100.0), "single-tx")

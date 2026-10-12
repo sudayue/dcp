@@ -259,12 +259,11 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
                 data_input = json.dumps({"numbers": [1, 2, 3, 4, 5, 6], "padding": padding}, ensure_ascii=False).encode()
                 headers.update({"DCP-Operation": "data_roundtrip", "DCP-Input-Schema": "dcp.test.data.input",
                     "DCP-Max-Result-Bytes": str(16 * 1024 * 1024)})
-                before = json.loads(request(base, "/api/dcp/v3/metrics")[2])["data"]
                 status, _, body = request(base, "/api/dcp/v3/plugins/test.m1/jobs", data_input, headers)
                 assert status == 202, body
                 data_job = json.loads(body)["job_id"]
                 terminal = wait(lambda: (value := json.loads(request(base, f"/api/dcp/v3/jobs/{data_job}")[2]))
-                    and value["state"] in ("succeeded", "failed", "timed_out") and value)
+                    and value["state"] in ("succeeded", "failed", "timed_out", "cancelled") and value)
                 assert terminal["state"] == "succeeded", terminal
                 status, _, body = request(base, f"/api/dcp/v3/jobs/{data_job}/result")
                 assert status == 200 and len(body) > 64 * 1024, (status, len(body))
@@ -274,12 +273,10 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
                 assert terminal["result_bytes"] == len(body)
                 wait(lambda: (metrics := json.loads(request(base, "/api/dcp/v3/metrics")[2]))
                     and metrics["tasks"]["compute_invocations"] == 0 and metrics["tasks"]["records"] == 0
-                    and metrics["data"]["stored_bytes"] == 0 and metrics["data"]["leases"] == 0)
-                after = json.loads(request(base, "/api/dcp/v3/metrics")[2])["data"]
-                # 控制端只读取最终结果；六份中间输入/输出直接在插件生产者与消费者之间传输。
-                assert after["bytes_read"] - before["bytes_read"] == len(body), (before, after, len(body))
-                assert after["bytes_served"] - before["bytes_served"] == len(data_input), (before, after, len(data_input))
-                assert after["client_transfers"] == after["server_transfers"] == 0
+                    and metrics["payload"]["cached_bytes"] == 0 and metrics["payload"]["active_reads"] == 0)
+                after = json.loads(request(base, "/api/dcp/v3/metrics")[2])
+                assert "data" not in after, after
+                assert after["payload"]["registered_files"] == 0 and after["payload"]["reserved_bytes"] == 0, after
             headers.update({"DCP-Operation": "double", "DCP-Input-Schema": "dcp.test.number"})
             status, _, body = request(base, f"/api/dcp/v3/plugins/{compute_id}/jobs", b"1", headers)
             assert status in (400, 404), "内部操作被作为根 Job 接纳"

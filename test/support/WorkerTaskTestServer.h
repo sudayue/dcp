@@ -14,16 +14,16 @@
 
 #include "ExecutionFixture.h"
 #include "contracts/PluginContract.h"
-#include "node_execution_v7.pb.h"
+#include "node_execution_v8.pb.h"
 #include "support/ExecutionResultTestSupport.h"
-#include "transport/ExecutionV7Codec.h"
+#include "transport/ExecutionCodec.h"
 
 namespace dcp::test {
-class WorkerTaskTestServer final : public dcp::node::v7::NodeExecutionService
+class WorkerTaskTestServer final : public dcp::node::v8::NodeExecutionService
 {
 public:
     void WorkerProbe(
-        google::protobuf::RpcController*, const node::v7::WorkerProbeRequest*, node::v7::WorkerProbeResponse* response,
+        google::protobuf::RpcController*, const node::v8::WorkerProbeRequest*, node::v8::WorkerProbeResponse* response,
         google::protobuf::Closure* done
     ) override
     {
@@ -33,8 +33,8 @@ public:
         response->set_capacity(4);
     }
     void Execute(
-        google::protobuf::RpcController* controller, const execution::v7::ExecuteRequest* request,
-        execution::v7::ExecuteResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const execution::v8::ExecuteRequest* request,
+        execution::v8::ExecuteResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -60,7 +60,7 @@ public:
         auto reply = dcp::test::CompleteExecutorResult(
             std::move(outcome), TestSelection(), descriptor.operations.front().output, instanceId
         );
-        protocol::v7::WriteOutcome(
+        protocol::v8::WriteOutcome(
             request->request_id(), TestSelection(), descriptor.operations.front().output, instanceId, std::move(reply),
             response
         );

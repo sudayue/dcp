@@ -13,6 +13,14 @@
 
 namespace dcp::execution_contract {
 
+std::optional<std::string> ValidateExecutionReceipt(const ExecutionReceipt& receipt)
+{
+    if (ValidatePluginRelease(receipt.target) || !IsValidIdentifier(receipt.operation) ||
+        !IsValidUuid(receipt.pluginInstanceId)) {
+        return "实际执行回执必须具有有效发布、操作及进程身份";
+    }
+    return std::nullopt;
+}
 void ExecutionOutcome::ConfirmNotStarted()
 {
     auto* failure = std::get_if<ExecutionFailure>(&value);
@@ -39,9 +47,7 @@ ExecutionOutcome ExecutionOutcome::Rejected(ExecutionCode code, std::string mess
 }
 ExecutionOutcome ExecutionOutcome::Succeeded(ExecutionPayload result, std::string message, ExecutionReceipt receipt)
 {
-    if (ValidatePayloadSchema(result.Schema()) || ValidatePluginRelease(receipt.target) ||
-        !IsValidIdentifier(receipt.operation) || !IsValidUuid(receipt.pluginInstanceId) ||
-        (result.Reference() && data::ValidateReference(*result.Reference()))) {
+    if (ValidatePayloadSchema(result.Schema()) || ValidateExecutionReceipt(receipt)) {
         throw std::invalid_argument("正式成功结果必须具有有效输出合同、实际发布和进程回执");
     }
     return {ExecutionSuccess{std::move(result), std::move(receipt)}, std::move(message)};
@@ -87,7 +93,7 @@ ExecutionPayload ExecutionOutcome::TakeResult() && noexcept
 }
 std::string ExecutionOutcome::TakeResultData() &&
 {
-    return std::move(*this).TakeResult().TakeInlineData();
+    return std::move(*this).TakeResult().TakeBytes();
 }
 
 }  // namespace dcp::execution_contract

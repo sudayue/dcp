@@ -288,10 +288,10 @@ TEST_F(ModelExecutorTest, RejectsUnsupportedOperationSchemaAndEncoding)
     request.operation = "acoustic.tl.section";
     EXPECT_EQ(executor->Execute(request, {}).Code(), execution_contract::ExecutionCode::kInvalidArgument);
     request.operation = "model.invoke";
-    request.input.SetInlineSchema({request.input.Schema().id, 2, request.input.Schema().encoding});
+    request.input.SetSchema({request.input.Schema().id, 2, request.input.Schema().encoding});
     EXPECT_EQ(executor->Execute(request, {}).Code(), execution_contract::ExecutionCode::kInvalidArgument);
-    request.input.SetInlineSchema({request.input.Schema().id, 1, request.input.Schema().encoding});
-    request.input.SetInlineSchema(
+    request.input.SetSchema({request.input.Schema().id, 1, request.input.Schema().encoding});
+    request.input.SetSchema(
         {request.input.Schema().id, request.input.Schema().version, execution_contract::PayloadEncoding::kProtobuf}
     );
     EXPECT_EQ(executor->Execute(request, {}).Code(), execution_contract::ExecutionCode::kInvalidArgument);

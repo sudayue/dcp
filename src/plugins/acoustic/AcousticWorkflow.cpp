@@ -63,11 +63,11 @@ OperationRef<std::string, acoustic::SectionResultMessage> SectionOperation(
     };
     operation.decode = [](ExecutionPayload payload) -> CallResult<acoustic::SectionResultMessage> {
         const auto& schema = payload.Schema();
-        if (!payload.IsInline() || schema.id != acoustic::kSectionResultSchema || schema.version != 1 ||
+        if (schema.id != acoustic::kSectionResultSchema || schema.version != 1 ||
             schema.encoding != PayloadEncoding::kProtobuf) {
             return CallFailure{ExecutionCode::kExecutionFailed, "内部声学结果schema不匹配", {}};
         }
-        auto decoded = acoustic::SectionCodec::DecodeResult(payload.InlineData());
+        auto decoded = acoustic::SectionCodec::DecodeResult(payload.Bytes());
         if (const auto* failure = std::get_if<acoustic::SectionCodecFailure>(&decoded)) {
             return CallFailure{ExecutionCode::kExecutionFailed, failure->message, {}};
         }
@@ -328,12 +328,11 @@ AcousticWorkflow::AcousticWorkflow(
 ExecutorOutcome AcousticWorkflow::ExecuteWorkflow(const ExecutionRequest& request, const WorkflowContext& context)
 {
     const auto& schema = request.input.Schema();
-    if (request.operation != acoustic::kCalculateOperation || !request.input.IsInline() ||
-        schema.id != acoustic::kCalculationRequestSchema || schema.version != 1 ||
-        schema.encoding != PayloadEncoding::kJson) {
+    if (request.operation != acoustic::kCalculateOperation || schema.id != acoustic::kCalculationRequestSchema ||
+        schema.version != 1 || schema.encoding != PayloadEncoding::kJson) {
         return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "完整声学操作或JSON schema不匹配");
     }
-    auto decoded = acoustic::DecodeCalculationRequest(request.input.InlineData());
+    auto decoded = acoustic::DecodeCalculationRequest(request.input.Bytes());
     if (const auto* failure = std::get_if<acoustic::InputFailure>(&decoded)) {
         return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, failure->message);
     }

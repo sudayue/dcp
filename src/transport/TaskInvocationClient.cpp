@@ -13,11 +13,11 @@
 #include <brpc/controller.h>
 #include <google/protobuf/descriptor.h>
 
-#include "ExecutionV7Codec.h"
+#include "ExecutionCodec.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "infra/net/Endpoint.h"
-#include "task_v7.pb.h"
+#include "task_v8.pb.h"
 
 namespace dcp {
 using dcp::execution_contract::ExecutionSuccess;
@@ -35,26 +35,34 @@ void ValidateTaskRpcBinding(const TaskRpcBinding& binding)
         return method && method->name() == name && method->input_type() == input && method->output_type() == output;
     };
     if (!check(
-            binding.invokeChild, "InvokeChild", task::v7::InvokeChildRequest::descriptor(),
-            task::v7::InvokeChildResponse::descriptor()
+            binding.invokeChild, "InvokeChild", task::v8::InvokeChildRequest::descriptor(),
+            task::v8::InvokeChildResponse::descriptor()
         ) ||
         !check(
-            binding.authorizeExecution, "AuthorizeExecution", task::v7::AuthorizeExecutionRequest::descriptor(),
-            task::v7::AuthorizeExecutionResponse::descriptor()
+            binding.authorizeExecution, "AuthorizeExecution", task::v8::AuthorizeExecutionRequest::descriptor(),
+            task::v8::AuthorizeExecutionResponse::descriptor()
         ) ||
         !check(
-            binding.reportExecutionState, "ReportExecutionState", execution::v7::ExecutionStateReport::descriptor(),
-            execution::v7::ExecutionControlResponse::descriptor()
+            binding.reportExecutionState, "ReportExecutionState", execution::v8::ExecutionStateReport::descriptor(),
+            execution::v8::ExecutionControlResponse::descriptor()
         ) ||
         !check(
-            binding.cancelChild, "CancelChild", task::v7::CancelChildRequest::descriptor(),
-            execution::v7::ExecutionControlResponse::descriptor()
+            binding.cancelChild, "CancelChild", task::v8::CancelChildRequest::descriptor(),
+            execution::v8::ExecutionControlResponse::descriptor()
         )) {
         throw std::invalid_argument("任务 RPC 绑定缺少方法、实例规则或消息合同不匹配");
     }
+    if (binding.invokeChildStream &&
+        !check(
+            binding.invokeChildStream, "InvokeChildStream", task_stream::v8::TaskStreamOpenRequest::descriptor(),
+            task_stream::v8::TaskStreamOpenResponse::descriptor()
+        )) {
+        throw std::invalid_argument("子调用流 RPC 绑定消息合同不匹配");
+    }
     const auto* service = binding.invokeChild->service();
     if (binding.authorizeExecution->service() != service || binding.reportExecutionState->service() != service ||
-        binding.cancelChild->service() != service) {
+        binding.cancelChild->service() != service ||
+        (binding.invokeChildStream && binding.invokeChildStream->service() != service)) {
         throw std::invalid_argument("任务 RPC 方法必须来自同一个服务");
     }
 }
@@ -65,6 +73,17 @@ void Deliver(ExecutionDone done, ExecutionOutcome outcome) noexcept
         done(std::move(outcome));
     } catch (...) {
         ERRLOG("子调用 RPC 完成通知异常");
+    }
+}
+void Deliver(TaskDone done, TaskOutcome outcome) noexcept
+{
+    if (!done) {
+        return;
+    }
+    try {
+        done(std::move(outcome));
+    } catch (...) {
+        ERRLOG("子任务流完成通知异常，完成权不再交付");
     }
 }
 }  // namespace
@@ -84,7 +103,7 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
     };
     struct CallEntry
     {
-        brpc::CallId callId;
+        std::function<void()> cancel;
         CallKind kind;
     };
     struct Call;
@@ -106,8 +125,8 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
     {
         // Permit 最后析构：请求、控制器、回调和响应释放后才证明传输尾部排空。
         Permit permit;
-        task::v7::InvokeChildRequest request;
-        task::v7::InvokeChildResponse response;
+        task::v8::InvokeChildRequest request;
+        task::v8::InvokeChildResponse response;
         brpc::Controller controller;
         brpc::CallId callId{};
         PluginSelection selection;
@@ -128,7 +147,7 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
                 }
                 PayloadSchema output;
                 if (response.execution().has_result()) {
-                    auto selected = protocol::v7::ReadPayloadSchema(response.selected_output_schema());
+                    auto selected = protocol::v8::ReadPayloadSchema(response.selected_output_schema());
                     if (!selected) {
                         Deliver(
                             std::move(done),
@@ -140,7 +159,7 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
                     }
                     output = std::move(*selected);
                 }
-                auto outcome = protocol::v7::ReadOutcome(
+                auto outcome = protocol::v8::ReadOutcome(
                     std::move(*response.mutable_execution()), request.request_id(), selection, output, maxResultBytes
                 );
                 Deliver(std::move(done), std::move(outcome));
@@ -158,8 +177,8 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
     struct Authorization
     {
         Permit permit;
-        task::v7::AuthorizeExecutionRequest request;
-        task::v7::AuthorizeExecutionResponse response;
+        task::v8::AuthorizeExecutionRequest request;
+        task::v8::AuthorizeExecutionResponse response;
         brpc::Controller controller;
     };
 
@@ -169,11 +188,15 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
         // 同步控制 RPC 也拥有完整请求与尾部；Permit 最后归还。
         Permit permit;
         Request request;
-        execution::v7::ExecutionControlResponse response;
+        execution::v8::ExecutionControlResponse response;
         brpc::Controller controller;
     };
 
     bool Track(Permit& permit, brpc::CallId callId, CallKind kind = CallKind::kInvocation)
+    {
+        return TrackCancellation(permit, [callId] { brpc::StartCancel(callId); }, kind);
+    }
+    bool TrackCancellation(Permit& permit, std::function<void()> cancel, CallKind kind = CallKind::kInvocation)
     {
         std::lock_guard<std::mutex> lock(mutex);
         if (phase == AdmissionPhase::kClosed ||
@@ -181,7 +204,7 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
             return false;
         }
         const auto key = ++sequence;
-        calls.emplace(key, CallEntry{callId, kind});
+        calls.emplace(key, CallEntry{std::move(cancel), kind});
         permit.key = key;
         return true;
     }
@@ -208,11 +231,11 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
 
     bool Report(const execution_contract::ExecutionState& state, const std::string& expectedInstanceId)
     {
-        ControlCall<execution::v7::ExecutionStateReport> call;
+        ControlCall<execution::v8::ExecutionStateReport> call;
         call.permit.state = shared_from_this();
-        protocol::v7::WriteExecutionState(state, call.request.mutable_state());
+        protocol::v8::WriteExecutionState(state, call.request.mutable_state());
         call.request.set_reporter_instance_id(callerInstanceId);
-        call.request.set_protocol_version(protocol::v7::kExecutionProtocolVersion);
+        call.request.set_protocol_version(protocol::v8::kExecutionProtocolVersion);
         call.request.set_expected_instance_id(expectedInstanceId);
         // 沿用退出控制的短期限，不能继承业务执行的长超时。
         call.controller.set_timeout_ms(std::min(timeoutMs, kControlTimeoutMs));
@@ -221,7 +244,7 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
         }
         channel.CallMethod(binding.reportExecutionState, &call.controller, &call.request, &call.response, nullptr);
         return !call.controller.Failed() &&
-               call.response.protocol_version() == protocol::v7::kExecutionProtocolVersion && call.response.accepted();
+               call.response.protocol_version() == protocol::v8::kExecutionProtocolVersion && call.response.accepted();
     }
 
     bool CancelChild(
@@ -229,38 +252,38 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
         const std::string& callerPluginInstanceId
     )
     {
-        ControlCall<task::v7::CancelChildRequest> call;
+        ControlCall<task::v8::CancelChildRequest> call;
         call.permit.state = shared_from_this();
         call.request.set_caller_task_id(caller);
         call.request.set_requester_instance_id(callerInstanceId);
         call.request.set_caller_plugin_instance_id(callerPluginInstanceId);
         call.request.set_child_request_id(requestId);
         call.request.set_expected_instance_id(expectedInstanceId);
-        call.request.set_protocol_version(protocol::v7::kExecutionProtocolVersion);
+        call.request.set_protocol_version(protocol::v8::kExecutionProtocolVersion);
         call.controller.set_timeout_ms(std::min(timeoutMs, kControlTimeoutMs));
         if (!Track(call.permit, call.controller.call_id(), CallKind::kControl)) {
             return false;
         }
         channel.CallMethod(binding.cancelChild, &call.controller, &call.request, &call.response, nullptr);
         return !call.controller.Failed() &&
-               call.response.protocol_version() == protocol::v7::kExecutionProtocolVersion && call.response.accepted();
+               call.response.protocol_version() == protocol::v8::kExecutionProtocolVersion && call.response.accepted();
     }
 
     void Close(AdmissionPhase requestedPhase)
     {
-        std::vector<brpc::CallId> pending;
+        std::vector<std::function<void()>> pending;
         {
             std::lock_guard<std::mutex> lock(mutex);
             phase = std::max(phase, requestedPhase);
             for (const auto& [key, entry] : calls) {
                 (void)key;
                 if (phase == AdmissionPhase::kClosed || entry.kind == CallKind::kInvocation) {
-                    pending.push_back(entry.callId);
+                    pending.push_back(entry.cancel);
                 }
             }
         }
-        for (const auto callId : pending) {
-            brpc::StartCancel(callId);
+        for (const auto& cancel : pending) {
+            cancel();
         }
     }
 
@@ -271,7 +294,7 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
     brpc::Channel channel;
     std::mutex mutex;
     std::condition_variable condition;
-    // CallId 自带代次；Close 不借用 Controller，已退出旧调用的取消不会落到新调用。
+    // 取消端口只持有带代次 CallId 或弱流记录；Close 在锁外执行，不借 Controller。
     std::map<std::uint64_t, CallEntry> calls;
     std::uint64_t sequence = 0;
     AdmissionPhase phase = AdmissionPhase::kOpen;
@@ -339,7 +362,7 @@ std::function<void()> TaskInvocationClient::InvokeAsync(
         call->selection = execution_contract::MakePluginSelection(invocation);
         call->maxResultBytes = invocation.maxResultBytes;
         invocation.remainingTimeoutMs = static_cast<std::uint64_t>(timeout);
-        protocol::v7::WriteChildInvocation(std::move(invocation), expected, &call->request);
+        protocol::v8::WriteChildInvocation(std::move(invocation), expected, &call->request);
         call->controller.set_timeout_ms(static_cast<int>(timeout));
         call->controller.set_max_retry(0);
         call->callId = call->controller.call_id();
@@ -372,6 +395,222 @@ std::function<void()> TaskInvocationClient::InvokeAsync(
         }
         brpc::StartCancel(call->callId);
     };
+}
+
+std::function<void()> TaskInvocationClient::InvokeTaskAsync(
+    execution_contract::ChildCallMetadata metadata, payload::Payload input,
+    std::chrono::steady_clock::time_point deadline, TaskStream& streams, TaskPayloadReceiverFactory receiveResult,
+    TaskDone done, const std::string& expectedInstanceId
+)
+{
+    if (!done) {
+        throw std::invalid_argument("子任务完成函数不得为空");
+    }
+    struct Call
+    {
+        // Permit 最后归还，完成捕获及握手和流的真实尾部共同拥有本记录。
+        State::Permit permit;
+        enum class Starting
+        {
+            kPending,
+            kCancelled
+        };
+        std::mutex mutex;
+        std::variant<Starting, std::weak_ptr<TaskStream::Session>> transport = Starting::kPending;
+        void Cancel()
+        {
+            std::shared_ptr<TaskStream::Session> session;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (auto* attached = std::get_if<std::weak_ptr<TaskStream::Session>>(&transport)) {
+                    session = attached->lock();
+                } else {
+                    transport = Starting::kCancelled;
+                }
+            }
+            if (session) {
+                session->Cancel();
+            }
+        }
+        void Attach(const std::shared_ptr<TaskStream::Session>& session)
+        {
+            bool cancel;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                const auto* starting = std::get_if<Starting>(&transport);
+                cancel = starting && *starting == Starting::kCancelled;
+                transport = std::weak_ptr<TaskStream::Session>(session);
+            }
+            if (cancel && session) {
+                session->Cancel();
+            }
+        }
+    };
+    try {
+        if (!m_state->binding.invokeChildStream) {
+            Deliver(
+                std::move(done),
+                TaskOutcome::Failed(
+                    ExecutionCode::kUnavailable, "子任务流方法未装配", execution_contract::ExecutionFact::kNotStarted
+                )
+            );
+            return {};
+        }
+        deadline = std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(m_state->timeoutMs));
+        const auto remaining =
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+        if (remaining <= 0) {
+            Deliver(
+                std::move(done),
+                TaskOutcome::Failed(
+                    ExecutionCode::kTimeout, "子任务流发起前已超期", execution_contract::ExecutionFact::kNotStarted
+                )
+            );
+            return {};
+        }
+        metadata.call.remainingTimeoutMs = static_cast<std::uint64_t>(remaining);
+        metadata.requesterInstanceId = m_state->callerInstanceId;
+        metadata.callerPluginInstanceId = m_state->callerInstanceId;
+        TaskStreamContext context;
+        context.requestId = metadata.call.requestId;
+        context.selection = metadata.call.selection;
+        context.inputBytes = metadata.call.inputBytes;
+        context.maxInputBytes = std::max<std::size_t>(1, metadata.call.inputBytes);
+        context.maxResultBytes = metadata.call.maxResultBytes;
+        context.deadline = deadline;
+        context.receiveResult = std::move(receiveResult);
+        task_stream::v8::TaskStreamOpenRequest request;
+        protocol::v8::WriteChildMetadata(metadata, expectedInstanceId, request.mutable_child());
+        request.set_protocol_version(8);
+        auto call = std::make_shared<Call>();
+        call->permit.state = m_state;
+        if (!m_state->TrackCancellation(call->permit, [weak = std::weak_ptr<Call>(call)] {
+                if (auto active = weak.lock()) {
+                    active->Cancel();
+                }
+            })) {
+            Deliver(
+                std::move(done),
+                TaskOutcome::Failed(
+                    ExecutionCode::kUnavailable, "子任务流客户端已关闭", execution_contract::ExecutionFact::kNotStarted
+                )
+            );
+            return {};
+        }
+        auto channel = std::shared_ptr<brpc::Channel>(m_state, &m_state->channel);
+        auto session = streams.Invoke(
+            std::move(channel), *m_state->binding.invokeChildStream, std::move(request), std::move(context),
+            std::move(input), [call, done = std::move(done)](TaskOutcome result) { done(std::move(result)); }
+        );
+        call->Attach(session);
+        if (!session) {
+            return {};
+        }
+        return [session, state = m_state, caller = metadata.callerTaskId, requestId = metadata.call.requestId,
+                expectedInstanceId, callerPluginInstanceId = metadata.callerPluginInstanceId] {
+            try {
+                state->CancelChild(caller, requestId, expectedInstanceId, callerPluginInstanceId);
+            } catch (...) {
+                ERRLOG("子任务取消报告异常，仍取消本跳流");
+            }
+            session->Cancel();
+        };
+    } catch (const std::exception& error) {
+        if (done) {
+            Deliver(
+                std::move(done), TaskOutcome::Failed(
+                                     ExecutionCode::kInternal, "子任务流发起异常：" + std::string(error.what()),
+                                     execution_contract::ExecutionFact::kNotStarted
+                                 )
+            );
+        }
+        return {};
+    }
+}
+
+std::optional<TaskReport> TaskInvocationClient::OpenChildStream(
+    execution_contract::ChildCallMetadata metadata, const std::string& expectedInstanceId, TaskRelay::Session& relay,
+    TaskStreamContext& context
+)
+{
+    const auto rejected = [](ExecutionCode code, std::string message,
+                             execution_contract::ExecutionFact fact = execution_contract::ExecutionFact::kNotStarted) {
+        return TaskReport{execution_contract::ExecutionFailure{code, {}, std::nullopt, fact}, std::move(message)};
+    };
+    try {
+        if (!m_state->binding.invokeChildStream) {
+            return rejected(ExecutionCode::kUnavailable, "子调用流方法未装配");
+        }
+        struct Handshake
+        {
+            State::Permit permit;
+            task_stream::v8::TaskStreamOpenRequest request;
+            task_stream::v8::TaskStreamOpenResponse response;
+            brpc::Controller controller;
+        } call;
+        call.permit.state = m_state;
+        const auto startedAt = std::chrono::steady_clock::now();
+        const auto remaining =
+            std::chrono::duration_cast<std::chrono::milliseconds>(context.deadline - startedAt).count();
+        if (remaining <= 0) {
+            return rejected(ExecutionCode::kTimeout, "子调用中转发起前已超期");
+        }
+        metadata.call.remainingTimeoutMs =
+            static_cast<std::uint64_t>(std::min(remaining, static_cast<std::int64_t>(m_state->timeoutMs)));
+        metadata.requesterInstanceId = m_state->callerInstanceId;
+        protocol::v8::WriteChildMetadata(metadata, expectedInstanceId, call.request.mutable_child());
+        call.request.set_protocol_version(8);
+        call.controller.set_timeout_ms(static_cast<int>(metadata.call.remainingTimeoutMs));
+        call.controller.set_max_retry(0);
+        call.controller.set_backup_request_ms(-1);
+        if (!m_state->Track(call.permit, call.controller.call_id()) || !relay.Bind(call.controller)) {
+            return rejected(ExecutionCode::kUnavailable, "子调用流已关闭或重复绑定");
+        }
+        m_state->channel.CallMethod(
+            m_state->binding.invokeChildStream, &call.controller, &call.request, &call.response, nullptr
+        );
+        if (call.controller.Failed()) {
+            return rejected(
+                ExecutionCode::kTransportFailure, "子调用中转握手失败：" + call.controller.ErrorText(),
+                execution_contract::ExecutionFact::kMayContinue
+            );
+        }
+        if (call.response.protocol_version() != 8 || call.response.accepted() == call.response.has_error()) {
+            return rejected(
+                ExecutionCode::kTransportFailure, "子调用握手响应结果组合或版本无效",
+                execution_contract::ExecutionFact::kMayContinue
+            );
+        }
+        if (call.response.has_error()) {
+            task_stream::v8::DeliveryOutcome encoded;
+            encoded.set_protocol_version(8);
+            encoded.set_request_id(metadata.call.requestId);
+            *encoded.mutable_error() = call.response.error();
+            auto failure = protocol::v8::ReadTaskReport(
+                std::move(encoded), metadata.call.requestId, metadata.call.selection, {}, metadata.call.maxResultBytes
+            );
+            return TaskReport{
+                std::get<execution_contract::ExecutionFailure>(std::move(failure.value)), std::move(failure.message)
+            };
+        }
+        auto schema = protocol::v8::ReadPayloadSchema(call.response.output_schema());
+        if (!schema || !IsValidUuid(call.response.plugin_instance_id()) || call.response.remaining_timeout_ms() == 0 ||
+            call.response.remaining_timeout_ms() > metadata.call.remainingTimeoutMs ||
+            !relay.SelectOutput(*schema, call.response.plugin_instance_id())) {
+            return rejected(
+                ExecutionCode::kTransportFailure, "子调用握手缺少有效输出选择或扩大了期限",
+                execution_contract::ExecutionFact::kMayContinue
+            );
+        }
+        context.outputSchema = std::move(*schema);
+        context.pluginInstanceId = call.response.plugin_instance_id();
+        return std::nullopt;
+    } catch (const std::exception& error) {
+        return rejected(
+            ExecutionCode::kInternal, "子调用中转握手异常：" + std::string(error.what()),
+            execution_contract::ExecutionFact::kMayContinue
+        );
+    }
 }
 
 void TaskInvocationClient::CloseInvocations()
@@ -410,7 +649,7 @@ std::optional<ExecutionOutcome> TaskInvocationClient::AuthorizeExecution(
     const auto call = std::make_shared<State::Authorization>();
     call->permit.state = m_state;
     invocation.requesterInstanceId = m_state->callerInstanceId;
-    protocol::v7::WriteAuthorization(invocation, expectedInstanceId, &call->request);
+    protocol::v8::WriteAuthorization(invocation, expectedInstanceId, &call->request);
     call->controller.set_timeout_ms(
         static_cast<int>(std::min(invocation.remainingTimeoutMs, static_cast<std::uint64_t>(m_state->timeoutMs)))
     );
@@ -426,7 +665,7 @@ std::optional<ExecutionOutcome> TaskInvocationClient::AuthorizeExecution(
             ExecutionCode::kTransportFailure, "执行确认 RPC 失败：" + call->controller.ErrorText()
         );
     }
-    if (call->response.protocol_version() != protocol::v7::kExecutionProtocolVersion ||
+    if (call->response.protocol_version() != protocol::v8::kExecutionProtocolVersion ||
         call->response.authorized() == call->response.has_error()) {
         return ExecutionOutcome::Failed(ExecutionCode::kInternal, "执行确认响应协议或互斥结果非法");
     }
@@ -441,11 +680,11 @@ std::optional<ExecutionOutcome> TaskInvocationClient::AuthorizeExecution(
         invocation.remainingTimeoutMs = allowed - static_cast<std::uint64_t>(elapsed);
         return std::nullopt;
     }
-    execution::v7::ExecuteResponse failed;
-    failed.set_protocol_version(protocol::v7::kExecutionProtocolVersion);
+    execution::v8::ExecuteResponse failed;
+    failed.set_protocol_version(protocol::v8::kExecutionProtocolVersion);
     failed.set_request_id(invocation.requestId);
     *failed.mutable_error() = call->response.error();
-    return protocol::v7::ReadOutcome(
+    return protocol::v8::ReadOutcome(
         std::move(failed), invocation.requestId, invocation.selection, {}, invocation.maxResultBytes
     );
 }

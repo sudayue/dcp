@@ -38,6 +38,8 @@ struct PluginExecutionBudget
     std::shared_ptr<ExecutionExitLease> executionLease{};
     /// RPC直取输入时先预留拥有字节，Runtime以零输入的会话准入接管，避免重复计费。
     std::shared_ptr<RuntimeAdmissionLease> preparedInputLease{};
+    /// 接收输入前已保留的逻辑任务名额及输入额度，由执行机制接管，不能再次计费。
+    std::shared_ptr<RuntimeAdmissionLease> preparedSessionLease{};
 };
 
 }  // namespace dcp::plugin

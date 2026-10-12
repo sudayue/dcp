@@ -1,4 +1,4 @@
-/** @brief 本机子调用及节点代理共用的拥有型 v7 客户端，关闭与字节数无关。 */
+/** @brief 本机子调用及节点代理共用的拥有型 v8 客户端，关闭与字节数无关。 */
 #ifndef DCP_TRANSPORT_TASK_INVOCATION_CLIENT_H
 #define DCP_TRANSPORT_TASK_INVOCATION_CLIENT_H
 
@@ -8,6 +8,7 @@
 #include <string>
 
 #include "TaskRpcBinding.h"
+#include "TaskStream.h"
 #include "contracts/ExecutionContract.h"
 
 namespace dcp {
@@ -27,6 +28,17 @@ public:
     std::function<void()> InvokeAsync(
         execution_contract::ChildInvocation invocation, std::chrono::steady_clock::time_point deadline,
         execution_contract::ExecutionDone done, const std::string& expectedInstanceId
+    );
+    /** @brief 代理子调用只建立下游流并冻结输出选择；完整正文由中转传递。 */
+    std::optional<TaskReport> OpenChildStream(
+        execution_contract::ChildCallMetadata metadata, const std::string& expectedInstanceId,
+        TaskRelay::Session& relay, TaskStreamContext& context
+    );
+    /** @brief 父插件拥有输入及完整本地结果；取消及尾部纳入本客户端账本，不重执行。 */
+    std::function<void()> InvokeTaskAsync(
+        execution_contract::ChildCallMetadata metadata, payload::Payload input,
+        std::chrono::steady_clock::time_point deadline, TaskStream& streams, TaskPayloadReceiverFactory receiveResult,
+        TaskDone done, const std::string& expectedInstanceId
     );
     /** @brief 确认控制/本机已有绑定；只发送输入长度及合同，不复制载荷。
      * 同步 RPC 使用拥有状态并计入 Close/WaitDrained，调用方须在自身锁外调用。

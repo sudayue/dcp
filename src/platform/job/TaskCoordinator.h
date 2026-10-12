@@ -17,18 +17,43 @@
 
 namespace dcp {
 class NodeService;
-namespace data {
-class ProducerDataStore;
-}
 
 class TaskCoordinator final
 {
 public:
-    /** @brief 借用可选输入发布存储至真实排空；正式装配传入本节点存储，独立值消费者可省略。 */
+    /** @brief 已绑定的子任务转发记录，拥有目录预留及真实通信尾部，不拥有正文。 */
+    class Task final
+    {
+    public:
+        ~Task();
+        Task(const Task&) = delete;
+        Task& operator=(const Task&) = delete;
+        const NodeDispatchTarget& Target() const noexcept;
+        const execution_contract::ExecutionAuthorization& Metadata() const noexcept;
+        TaskTimePoint Deadline() const noexcept;
+        /** @brief 领取一次转发权；已完成或重复领取返回 false。 */
+        bool Begin();
+        /** @brief 合法回执元数据证明业务返回，完整交付及真实排空仍由各自事实确认。 */
+        void ObserveReturned();
+        void Complete(TaskReport report);
+
+    private:
+        friend class TaskCoordinator;
+        struct Impl;
+        explicit Task(std::unique_ptr<Impl> impl);
+        std::unique_ptr<Impl> m_impl;
+    };
+    /** @brief 正文前核对父来源、选择并绑定子任务；失败不保留新任务或预留。
+     * 已交付子结果的执行/通信尾部尚占信用时，元数据准备受原期限与父取消约束等待归还。
+     * 等待不接纳任务、不接收正文或重试执行；普通运行中容量不足仍直接拒绝。
+     */
+    std::variant<std::shared_ptr<Task>, TaskReport> PrepareChildTask(
+        execution_contract::ChildCallMetadata metadata, TaskTimePoint deadline
+    );
+    /** @brief 借用节点目录及执行端口至实际排空；不保管或发布任务正文。 */
     TaskCoordinator(
         std::string controlInstanceId, NodeService& nodes, TaskExecutionPort execution,
-        std::vector<TaskDependencyPolicy> dependencies = {}, TaskCoordinatorOptions options = {},
-        data::ProducerDataStore* dataStore = nullptr
+        std::vector<TaskDependencyPolicy> dependencies = {}, TaskCoordinatorOptions options = {}
     );
     ~TaskCoordinator();
     /** @brief 查询根合同及单个实际实例预算，不预留节点或任务树。 */
@@ -69,6 +94,12 @@ public:
         const std::string& jobId, execution_contract::ExecutionCall invocation, TaskTimePoint deadline,
         execution_contract::ExecutionDone done
     );
+    /** @brief 根结果交付到调用方已有预留；任务树和派发责任复用原根入口。 */
+    void ExecuteRootTask(
+        const std::string& jobId, execution_contract::ExecutionCall invocation, TaskTimePoint deadline,
+        TaskPayloadReceiverFactory receiveResult, TaskDone done
+    );
+    bool HasTaskDelivery() const noexcept;
     /** @brief 两次核对父授权及当前节点代次，子调用绕过 HTTP 根队列，完成可内联。 */
     void InvokeChild(
         execution_contract::ChildInvocation invocation, TaskTimePoint deadline, execution_contract::ExecutionDone done
@@ -76,7 +107,15 @@ public:
     void Close();
 
 private:
+    using Completion = std::variant<execution_contract::ExecutionDone, TaskDone, TaskReportDone>;
+    void ExecuteRootInput(
+        const std::string& jobId, execution_contract::ExecutionCall invocation, TaskTimePoint deadline, Completion done,
+        TaskPayloadReceiverFactory receiveResult
+    );
     struct Impl;
+    void PrepareChildTaskRecord(
+        const std::shared_ptr<Task>& task, execution_contract::ChildCallMetadata metadata, TaskTimePoint deadline
+    );
     std::shared_ptr<Impl> m_impl;
 };
 

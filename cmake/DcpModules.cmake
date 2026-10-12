@@ -121,31 +121,6 @@ dcp_register_module(dcp_payload payload state
     PRIVATE_HEADERS
         src/payload/Sha256.h
 )
-dcp_register_module(dcp_data_store data state
-    SOURCES
-        src/data/BlobStore.cpp
-        src/data/DataDigest.cpp
-        src/data/DataFailure.cpp
-        src/data/DataReadLease.cpp
-        src/data/ProducerDataStore.cpp
-    HEADERS
-        src/data/BlobStore.h
-        src/data/DataDigest.h
-        src/data/DataOptions.h
-        src/data/DataFailure.h
-        src/data/DataReadLease.h
-        src/data/ProducerDataStore.h
-)
-dcp_register_module(dcp_data_transport data transport
-    SOURCES
-        src/data/DataClient.cpp
-        src/data/DataProducerRpc.cpp
-        src/data/DataRpcCodec.cpp
-    HEADERS
-        src/data/DataClient.h
-        src/data/DataRpcCodec.h
-        src/data/DataProducerRpc.h
-)
 dcp_register_module(dcp_environment modules.environment domain
     SOURCES
         src/modules/environment/DatasetSpec.cpp
@@ -161,6 +136,16 @@ dcp_register_module(dcp_environment_types modules.environment values
         src/modules/environment/DatasetSpec.h
         src/modules/environment/EnvironmentTypes.h
 )
+dcp_register_module(dcp_task_runtime transport state
+    HEADERS
+        src/transport/TaskExecution.h
+)
+dcp_register_module(dcp_task_stream transport transport
+    SOURCES
+        src/transport/TaskStream.cpp
+    HEADERS
+        src/transport/TaskStream.h
+)
 dcp_register_module(dcp_execution_client transport transport
     SOURCES
         src/transport/TaskInvocationClient.cpp
@@ -170,9 +155,9 @@ dcp_register_module(dcp_execution_client transport transport
 )
 dcp_register_module(dcp_execution_codec transport transport
     SOURCES
-        src/transport/ExecutionV7Codec.cpp
+        src/transport/ExecutionCodec.cpp
     HEADERS
-        src/transport/ExecutionV7Codec.h
+        src/transport/ExecutionCodec.h
 )
 dcp_register_module(dcp_execution_contract contracts values
     SOURCES
@@ -230,7 +215,6 @@ dcp_register_module(dcp_platform_api platform.api transport
         src/platform/api/HttpServer.cpp
     HEADERS
         src/platform/api/HttpGateway.h
-        src/platform/api/DataStatistics.h
         src/platform/api/HttpServer.h
         src/platform/api/HttpServerOptions.h
 )
@@ -334,7 +318,6 @@ dcp_register_module(dcp_platform_node platform.node state
 )
 dcp_register_module(dcp_platform_node_transport platform.node transport
     SOURCES
-        src/platform/node/DataResolverRpc.cpp
         src/platform/node/NodeControlClient.cpp
         src/platform/node/NodeControlRpc.cpp
         src/platform/node/NodeProbeClient.cpp
@@ -343,7 +326,6 @@ dcp_register_module(dcp_platform_node_transport platform.node transport
         src/platform/node/NodeControlClient.h
         src/platform/node/NodeControlRpc.h
         src/platform/node/NodeProbeClient.h
-        src/platform/node/DataResolverRpc.h
         src/platform/node/TaskControlRpcBinding.h
 )
 dcp_register_module(dcp_platform_node_values platform.node values
@@ -419,7 +401,6 @@ dcp_register_module(dcp_plugin_rpc plugins.framework transport
 )
 dcp_register_module(dcp_plugin_runtime plugins.framework state
     SOURCES
-        src/plugins/framework/execution/ChildCallGateway.cpp
         src/plugins/framework/execution/ComputeRuntime.cpp
         src/plugins/framework/execution/ExecutionTracker.cpp
         src/plugins/framework/execution/ExecutorResultPolicy.cpp
@@ -429,11 +410,9 @@ dcp_register_module(dcp_plugin_runtime plugins.framework state
         src/plugins/framework/execution/RuntimeDrain.cpp
         src/plugins/framework/execution/WorkflowRuntime.cpp
     HEADERS
-        src/plugins/framework/execution/ChildCallGateway.h
         src/plugins/framework/execution/ComputeRuntime.h
         src/plugins/framework/execution/ExecutionTracker.h
         src/plugins/framework/execution/PluginExecutionLimits.h
-        src/plugins/framework/execution/DataExecutionFailure.h
         src/plugins/framework/execution/PluginRuntime.h
         src/plugins/framework/execution/PluginShutdown.h
         src/plugins/framework/execution/RuntimeActivity.h

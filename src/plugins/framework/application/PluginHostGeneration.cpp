@@ -15,11 +15,9 @@
 
 #include "HostProcessExitGuard.h"
 #include "contracts/PluginContract.h"
-#include "data/DataClient.h"
-#include "data/DataProducerRpc.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
-#include "plugins/framework/execution/ChildCallGateway.h"
+#include "payload/FileStore.h"
 #include "plugins/framework/execution/ExecutionTracker.h"
 #include "plugins/framework/execution/PluginRuntime.h"
 #include "plugins/framework/execution/PluginRuntimeRpc.h"
@@ -98,14 +96,27 @@ bool PluginHostGeneration::Start(std::string& error)
                                         : std::min(m_options.maxLiveSessions, limits.maxRunning + limits.maxQueued);
     auto admission = std::make_shared<RuntimeAdmission>(status.policy.maxLiveSessions, m_options.maxRetainedInputBytes);
     auto activity = std::make_shared<RuntimeActivity>(limits.maxRunning);
-    data::ProducerDataOptions dataOptions;
-    dataOptions.storage.directory = m_options.temporaryDataDirectory / status.instanceId;
-    dataOptions.storage.maxTotalBytes = m_options.maxTemporaryDataBytes;
-    dataOptions.storage.maxResultBytes = std::max(limits.maxInputBytes, limits.maxResultBytes);
-    m_dataStore = std::make_shared<data::ProducerDataStore>(status.instanceId, std::move(dataOptions));
-    if (!m_options.platformEndpoint.empty()) {
-        m_dataClient = std::make_shared<data::DataClient>(m_options.platformEndpoint);
+    payload::FileStoreOptions fileOptions;
+    fileOptions.directory = m_options.temporaryDataDirectory / status.instanceId;
+    fileOptions.maxTotalBytes = m_options.maxTemporaryDataBytes;
+    fileOptions.maxResultBytes = std::max(limits.maxInputBytes, limits.maxResultBytes);
+    m_files = std::make_shared<payload::FileStore>(std::move(fileOptions));
+    TaskStreamOptions streamOptions;
+    streamOptions.files = m_files;
+    // 同一流池覆盖入站任务及其同时在途的子调用窗口，字节账本和文件缓存仍只有一份。
+    std::size_t streamsPerTask = 1;
+    if (hasWorkflow) {
+        if (m_options.maxCallWindow == std::numeric_limits<std::size_t>::max()) {
+            throw std::invalid_argument("子调用窗口导致任务流容量越界");
+        }
+        streamsPerTask += m_options.maxCallWindow;
     }
+    if (status.policy.maxLiveSessions > std::numeric_limits<std::size_t>::max() / streamsPerTask) {
+        throw std::invalid_argument("逻辑任务及子调用的流容量越界");
+    }
+    streamOptions.maxSessions = status.policy.maxLiveSessions * streamsPerTask;
+    streamOptions.maxOutgoingBytes = m_options.maxTemporaryDataBytes;
+    m_streams = std::make_shared<TaskStream>(std::move(streamOptions));
     auto enabled = m_options.enabledOperations;
     if (enabled.empty()) {
         for (const auto& operation : status.descriptor.operations) {
@@ -159,13 +170,6 @@ bool PluginHostGeneration::Start(std::string& error)
     if (loaded->executor) {
         compute = std::make_unique<ComputeRuntime>(std::move(loaded->executor), std::move(execution));
     }
-    PluginDataReader readData;
-    if (m_dataClient) {
-        readData = [client = m_dataClient](
-                       const data::DataReference& reference, const std::string& nodeId,
-                       std::chrono::steady_clock::time_point deadline, std::function<bool()> stop
-                   ) { return client->Acquire(reference, nodeId, deadline, std::move(stop)); };
-    }
     if (hasWorkflow) {
         if (m_options.platformEndpoint.empty()) {
             throw std::invalid_argument("Workflow 宿主必须配置本机 Platform endpoint");
@@ -180,32 +184,20 @@ bool PluginHostGeneration::Start(std::string& error)
         workflow.maxCallWindow = m_options.maxCallWindow;
         workflow.shutdownTimeout = m_options.shutdownTimeout;
         workflow.shutdown = m_shutdown;
-        auto gateway = std::make_shared<ChildCallGateway>(
-            [client =
-                 m_subtasks](execution_contract::ChildInvocation invocation, execution_contract::ExecutionDone done) {
-                const auto deadline =
-                    std::chrono::steady_clock::now() + std::chrono::milliseconds(invocation.remainingTimeoutMs);
-                const auto nodeInstanceId = invocation.expectedNodeInstanceId;
-                return client->InvokeAsync(
-                    std::move(invocation), deadline,
-                    [done = std::move(done)](execution_contract::ExecutionOutcome outcome) {
-                        done(std::move(outcome));
-                    },
-                    nodeInstanceId
-                );
-            },
-            readData, m_dataStore, m_executions
-        );
-        workflow.materializeResult = [gateway](
-                                         execution_contract::ExecutionOutcome outcome, const std::string& parent,
-                                         std::chrono::steady_clock::time_point deadline
-                                     ) { return gateway->MaterializeResult(std::move(outcome), parent, deadline); };
+        workflow.files = m_files;
+        workflow.invokeTask = [client = m_subtasks, streams = m_streams](
+                                  execution_contract::ChildCallMetadata metadata, payload::Payload input,
+                                  std::chrono::steady_clock::time_point deadline,
+                                  TaskPayloadReceiverFactory receiveResult, TaskDone done
+                              ) {
+            const auto nodeInstanceId = metadata.expectedNodeInstanceId;
+            return client->InvokeTaskAsync(
+                std::move(metadata), std::move(input), deadline, *streams, std::move(receiveResult), std::move(done),
+                nodeInstanceId
+            );
+        };
         workflowRuntime = std::make_unique<WorkflowRuntime>(
-            std::move(loaded->workflow),
-            [gateway](execution_contract::ChildInvocation invocation, execution_contract::ExecutionDone done) {
-                return gateway->Invoke(std::move(invocation), std::move(done));
-            },
-            activity, std::move(workflow)
+            std::move(loaded->workflow), WorkflowInvokePort{}, activity, std::move(workflow)
         );
     }
     execution_contract::TaskExecutionAuthorizer authorize;
@@ -224,21 +216,14 @@ bool PluginHostGeneration::Start(std::string& error)
     runtimeOptions.admission = admission;
     runtimeOptions.activity = activity;
     runtimeOptions.shutdown = m_shutdown;
-    runtimeOptions.dataStore = m_dataStore;
-    runtimeOptions.readData = std::move(readData);
+    runtimeOptions.files = m_files;
     m_runtime =
         std::make_unique<PluginRuntime>(std::move(compute), std::move(workflowRuntime), std::move(runtimeOptions));
-    m_rpc = std::make_unique<PluginRuntimeRpc>(*m_runtime);
-    m_dataRpc = std::make_unique<data::DataProducerRpc>(*m_dataStore, status.instanceId);
-    m_rpc->ConfigureObservation(
-        {[client = m_subtasks] { return client ? client->ActiveCalls() : 0; },
-         [service = m_dataRpc.get()] { return service->Snapshot().serverTransfers; },
-         [client = m_dataClient] { return client ? client->Snapshot().activeTransfers : 0; }}
-    );
+    m_rpc = std::make_unique<PluginRuntimeRpc>(*m_runtime, m_streams);
+    m_rpc->ConfigureObservation({[client = m_subtasks] { return client ? client->ActiveCalls() : 0; }});
     m_server = std::make_unique<brpc::Server>();
-    if (m_server->AddService(m_rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0 ||
-        m_server->AddService(m_dataRpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        error = "向插件 Server 添加 v7 执行服务失败";
+    if (m_server->AddService(m_rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+        error = "向插件 Server 添加 v8 执行服务失败";
         return false;
     }
     brpc::ServerOptions serverOptions;
@@ -280,14 +265,11 @@ bool PluginHostGeneration::Drain()
     if (m_runtime) {
         m_runtime->RequestStop();
     }
+    if (m_rpc) {
+        m_rpc->CloseStreams();
+    }
     if (m_subtasks) {
         m_subtasks->CloseInvocations();
-    }
-    if (m_dataClient) {
-        m_dataClient->Close();
-    }
-    if (m_dataStore) {
-        m_dataStore->Close();
     }
     // 所有等待共用首次停止的剩余预算；失败返回时整代仍由 App 拥有。
     const auto deadline = m_shutdown->Deadline();
@@ -296,15 +278,13 @@ bool PluginHostGeneration::Drain()
             std::max(deadline - std::chrono::steady_clock::now(), std::chrono::steady_clock::duration::zero())
         );
     };
-    bool clean = !m_runtime || m_runtime->WaitStopped();
+    bool clean = !m_rpc || m_rpc->WaitStreamsDrained(remaining());
+    clean = (!m_runtime || m_runtime->WaitStopped()) && clean;
     if (m_subtasks) {
         if (clean) {
             m_subtasks->Close();
         }
         clean = m_subtasks->WaitDrained(remaining()) && clean;
-    }
-    if (m_dataClient) {
-        clean = m_dataClient->WaitDrained(remaining()) && clean;
     }
     if (!clean) {
         return false;

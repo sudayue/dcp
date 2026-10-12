@@ -1,6 +1,6 @@
 syntax = "proto3";
-package dcp.execution.v7;
-import "common_v7.proto";
+package dcp.execution.v8;
+import "common_v8.proto";
 option cc_enable_arenas = true;
 
 message ExecutionTarget {
@@ -10,32 +10,13 @@ message ExecutionTarget {
     string operation = 4;
 }
 
-message DataReference {
-    string node_instance_id = 1;
-    string producer_instance_id = 2;
-    string object_id = 3;
-    string schema_id = 4;
-    uint32 schema_version = 5;
-    dcp.common.v7.PayloadEncoding encoding = 6;
-    uint64 length = 7;
-    string sha256 = 8;
-}
 message InlinePayload {
-    dcp.common.v7.PayloadSchema schema = 1;
+    dcp.common.v8.PayloadSchema schema = 1;
     bytes data = 2;
 }
-message ReferencePayload {
-    DataReference reference = 1;
-    optional string consumption_token = 2;
-}
 message ExecutionPayload {
-    oneof body {
-        InlinePayload inline_payload = 1;
-        ReferencePayload referenced_payload = 2;
-    }
+    InlinePayload inline_payload = 1;
 }
-
-
 
 message ExecutionBinding {
     string task_id = 1;

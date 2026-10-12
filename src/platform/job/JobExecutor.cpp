@@ -32,10 +32,13 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
         kClosed,
         kDraining
     };
+    using Outcome = std::variant<ExecutionOutcome, TaskOutcome>;
+    using Complete = std::function<void(Outcome)>;
+    using StartTask = std::function<void(Complete)>;
     struct Task
     {
-        TaskStart start;
-        ExecutionDone complete;
+        StartTask start;
+        Complete complete;
         std::function<void()> cancel;
         std::size_t payloadBytes;
         std::string jobId{};
@@ -53,9 +56,9 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
             task = {};
             owner->Finish();
         }
-        void Complete(ExecutionOutcome result)
+        void Complete(Outcome result)
         {
-            ExecutionDone completion;
+            Impl::Complete completion;
             {
                 std::lock_guard<std::mutex> lock(completionMutex);
                 completion = std::move(task.complete);
@@ -263,8 +266,7 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
                 break;
             }
             try {
-                flight->task.start([flight](ExecutionOutcome outcome) mutable { flight->Complete(std::move(outcome)); }
-                );
+                flight->task.start([flight](Outcome outcome) mutable { flight->Complete(std::move(outcome)); });
             } catch (const std::exception& error) {
                 flight->Complete(
                     ExecutionOutcome::Failed(ExecutionCode::kInternal, "启动 Job 异常：" + std::string(error.what()))
@@ -323,7 +325,42 @@ bool JobExecutor::TrySubmit(
     TaskStart start, ExecutionDone complete, std::function<void()> cancel, std::size_t payloadBytes, std::string jobId
 )
 {
-    return m_impl->TrySubmit({std::move(start), std::move(complete), std::move(cancel), payloadBytes, std::move(jobId)}
+    if (!start || !complete || !cancel) {
+        return false;
+    }
+    return m_impl->TrySubmit(
+        {[start = std::move(start)](Impl::Complete finished) {
+             start([finished = std::move(finished)](ExecutionOutcome result) { finished(std::move(result)); });
+         },
+         [complete = std::move(complete)](Impl::Outcome result) {
+             complete(std::get<ExecutionOutcome>(std::move(result)));
+         },
+         std::move(cancel), payloadBytes, std::move(jobId)}
+    );
+}
+bool JobExecutor::TrySubmitTask(
+    NativeTaskStart start, TaskDone complete, std::function<void()> cancel, std::size_t payloadBytes, std::string jobId
+)
+{
+    if (!start || !complete || !cancel) {
+        return false;
+    }
+    return m_impl->TrySubmit(
+        {[start = std::move(start)](Impl::Complete finished) {
+             start([finished = std::move(finished)](TaskOutcome result) { finished(std::move(result)); });
+         },
+         [complete = std::move(complete)](Impl::Outcome result) {
+             if (auto* native = std::get_if<TaskOutcome>(&result)) {
+                 complete(std::move(*native));
+             } else {
+                 auto& failure = std::get<ExecutionOutcome>(result);
+                 complete(
+                     {std::get<execution_contract::ExecutionFailure>(std::move(failure.value)),
+                      std::move(failure.message)}
+                 );
+             }
+         },
+         std::move(cancel), payloadBytes, std::move(jobId)}
     );
 }
 bool JobExecutor::Cancel(const std::string& jobId)

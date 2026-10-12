@@ -169,14 +169,6 @@ NodeAdmission NodeService::CheckAdmission(
     return m_owner->directory.CheckAdmission(selection, inputBytes, maxResultBytes, m_options.clockNow());
 }
 
-std::optional<std::string> NodeService::ResolveDataProducer(
-    const std::string& nodeInstanceId, const std::string& producerInstanceId
-) const
-{
-    std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
-    return m_owner->directory.ResolveDataProducer(nodeInstanceId, producerInstanceId, m_options.clockNow());
-}
-
 std::vector<PluginDefinition> NodeService::ListPluginPublications() const
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);

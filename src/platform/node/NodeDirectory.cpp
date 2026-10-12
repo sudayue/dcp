@@ -285,26 +285,6 @@ NodeAdmission NodeDirectory::CheckAdmission(
     return failure;
 }
 
-std::optional<std::string> NodeDirectory::ResolveDataProducer(
-    const std::string& nodeInstanceId, const std::string& producerInstanceId, NodeServiceTimePoint now
-) const
-{
-    for (const auto& [endpoint, node] : m_workers) {
-        if (node.instanceId != nodeInstanceId || IsExpired(node, now)) {
-            continue;
-        }
-        if (producerInstanceId == nodeInstanceId) {
-            return endpoint;
-        }
-        for (const auto& slot : node.reportedInstances) {
-            if (slot->m_instance.instanceId == producerInstanceId) {
-                return slot->m_instance.rpcEndpoint;
-            }
-        }
-    }
-    return std::nullopt;
-}
-
 std::vector<PluginDefinition> NodeDirectory::ListPluginPublications(NodeServiceTimePoint now) const
 {
     return ListDescriptors(now, false);

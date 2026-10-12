@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
 
-MODULES = {"contracts", "infra", "data", "payload", "transport", "platform", "plugin_framework", "model", "tools", "scripts", "acoustic", "environment"}
+MODULES = {"contracts", "infra", "payload", "transport", "platform", "plugin_framework", "model", "tools", "scripts", "acoustic", "environment"}
 LAYERS = {"unit", "integration", "system"}
 SUITES = ["all", *sorted(MODULES), "http-e2e", *sorted(LAYERS)]
 FORBIDDEN_ACTIVE_NAMES = {
@@ -191,7 +191,7 @@ class SuiteContractTest(unittest.TestCase):
         self.assertIn("CMAKE_SYSTEM_PROCESSOR", root_cmake)
         self.assertNotIn("uname -m", root_cmake)
         self.assertNotIn("link_libraries(dcp::warnings)", root_cmake)
-        self.assertIn("DCP_common_v7_PROTO_SRCS", protocol_cmake)
+        self.assertIn("DCP_common_v8_PROTO_SRCS", protocol_cmake)
         self.assertNotIn("dcp_protocol_common_v3", protocol_cmake)
         self.assertIn("-Wno-error", (self.source_dir / "cmake/DcpProto.cmake").read_text(encoding="utf-8"))
         self.assertNotIn("install(EXPORT", plugin_cmake)

@@ -18,14 +18,14 @@
 #include "application/PlatformApp.h"
 #include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
-#include "plugin_runtime_v7.pb.h"
+#include "plugin_runtime_v8.pb.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/ExecutionFixture.h"
 #include "support/InvocationTestSupport.h"
 #include "support/PluginCapabilitiesTestSupport.h"
 #include "support/PortUtils.h"
-#include "transport/ExecutionV7Codec.h"
+#include "transport/ExecutionCodec.h"
 #include "transport/TaskInvocationClient.h"
 
 namespace dcp {
@@ -44,7 +44,7 @@ public:
     dcp::plugin::ExecutorOutcome Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&)
         override
     {
-        return dcp::plugin::ExecutorOutcome::Succeeded(request.input.InlineData());
+        return dcp::plugin::ExecutorOutcome::Succeeded(request.input.Bytes());
     }
 };
 
@@ -74,7 +74,7 @@ public:
     {
         m_blocked->entered.set_value();
         m_blocked->released.wait();
-        return dcp::plugin::ExecutorOutcome::Succeeded(request.input.InlineData());
+        return dcp::plugin::ExecutorOutcome::Succeeded(request.input.Bytes());
     }
 
 private:
@@ -421,20 +421,20 @@ TEST_F(PlatformAppTest, FailedChildProxyTailDrainRetainsComponentsUntilCaptureDe
 
 TEST_F(PlatformAppTest, StopDeadlineRetainsRpcJoinUntilBlockedProbeReturns)
 {
-    struct ProbeGate final : public plugin::v7::PluginRuntimeService
+    struct ProbeGate final : public plugin::v8::PluginRuntimeService
     {
         void Probe(
-            google::protobuf::RpcController*, const plugin::v7::ProbeRequest*, plugin::v7::ProbeResponse* response,
+            google::protobuf::RpcController*, const plugin::v8::ProbeRequest*, plugin::v8::ProbeResponse* response,
             google::protobuf::Closure* done
         ) override
         {
             brpc::ClosureGuard guard(done);
             entered.set_value();
             released.wait();
-            response->set_protocol_version(7);
+            response->set_protocol_version(8);
             response->set_instance_id(instanceId);
             response->set_instance_name("阻塞探测");
-            protocol::v7::WriteAdvertisement(advertisement, response->mutable_plugin());
+            protocol::v8::WriteAdvertisement(advertisement, response->mutable_plugin());
         }
         std::promise<void> entered;
         std::shared_future<void> released;

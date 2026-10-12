@@ -49,7 +49,7 @@ TEST(AcousticSectionExecutorTest, ComputesExactReferenceAndReturnsBinaryBusiness
     limited = {};
     limited.stopRequested = [] { return true; };
     EXPECT_EQ(executor.Execute(request, limited).Code(), ExecutionCode::kCancelled);
-    request.input.SetInlineSchema(
+    request.input.SetSchema(
         {request.input.Schema().id, request.input.Schema().version, execution_contract::PayloadEncoding::kJson}
     );
     EXPECT_EQ(executor.Execute(request, {}).Code(), ExecutionCode::kInvalidArgument);

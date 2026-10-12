@@ -1,6 +1,6 @@
 /**
  * @file NodeExecutionClient.h
- * @brief 控制到执行节点的 v7 异步执行客户端
+ * @brief 控制到执行节点的 v8 异步执行客户端
  */
 
 #ifndef DCP_PLATFORM_JOB_NODE_EXECUTION_CLIENT_H
@@ -14,6 +14,7 @@
 
 #include "contracts/ExecutionContract.h"
 #include "node/NodeTypes.h"
+#include "transport/TaskStream.h"
 
 namespace brpc {
 class Channel;
@@ -21,14 +22,14 @@ class Channel;
 
 namespace dcp {
 
-/** @brief 节点 v7 客户端配置。 */
+/** @brief 节点 v8 客户端配置。 */
 struct NodeExecutionClientOptions
 {
     int connectTimeoutMs = 3000;
     int timeoutMs = 120000;
 };
 
-/** @brief 封装控制到固定执行节点 endpoint 的单次 v7 Execute 调用。 */
+/** @brief 封装控制到固定执行节点 endpoint 的单次 v8 Execute 调用。 */
 class NodeExecutionClient
 {
 public:
@@ -55,6 +56,17 @@ public:
      * @note 只删除容器持有的引用；已在途调用继续持有自己的 shared_ptr<ChannelEntry>，
      *   不强制销毁也不中断其 RPC
      */
+    /** @brief 同一次调用推送本地输入，完整结果直接写入调用方接收端口；不发布或直取远端引用。 */
+    void ExecuteTaskAsync(
+        const NodeDispatchTarget& target, execution_contract::ExecutionAuthorization metadata, payload::Payload input,
+        std::chrono::steady_clock::time_point deadline, TaskStream& streams, TaskPayloadReceiverFactory receiveResult,
+        TaskDone done
+    );
+    /** @brief 中转只建立下游握手，不拥有完整输入或结果；正文由 relay 传播背压。 */
+    std::optional<TaskReport> OpenStream(
+        const NodeDispatchTarget& target, execution_contract::ExecutionAuthorization metadata,
+        std::chrono::steady_clock::time_point deadline, TaskRelay::Session& relay
+    );
     bool RemoveChannel(const NodeDispatchTarget& target);
 
     /** @brief 当前缓存的 Channel 条目数，供收敛断言与容量指标使用 */

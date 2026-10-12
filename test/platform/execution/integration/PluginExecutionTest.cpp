@@ -29,7 +29,7 @@
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/InvocationTestSupport.h"
 #include "support/PortUtils.h"
-#include "transport/ExecutionV7Codec.h"
+#include "transport/ExecutionCodec.h"
 
 namespace dcp {
 using dcp::execution_contract::ExecutionSuccess;
@@ -55,10 +55,10 @@ public:
         m_condition.wait(lock, [this] { return !m_blocked; });
         if (wrongOutputSchema.load()) {
             return dcp::plugin::ExecutorOutcome::Succeeded(
-                {"wrong.output", 1, PayloadEncoding::kProtobuf, request.input.InlineData()}
+                {"wrong.output", 1, PayloadEncoding::kProtobuf, request.input.Bytes()}
             );
         }
-        return dcp::plugin::ExecutorOutcome::Succeeded(request.input.InlineData());
+        return dcp::plugin::ExecutorOutcome::Succeeded(request.input.Bytes());
     }
 
     void Block()
@@ -235,16 +235,16 @@ protected:
 
     ExecutionOutcome Execute(const BoundExecution& invocation, std::string workerId = {})
     {
-        execution::v7::ExecuteRequest request;
+        execution::v8::ExecuteRequest request;
         auto pinned = dcp::test::CloneInvocation(invocation);
         pinned.binding.pluginInstanceId = m_pluginId;
-        protocol::v7::WriteInvocation(std::move(pinned), workerId.empty() ? m_workerId : workerId, &request);
-        execution::v7::ExecuteResponse response;
+        protocol::v8::WriteInvocation(std::move(pinned), workerId.empty() ? m_workerId : workerId, &request);
+        execution::v8::ExecuteResponse response;
         brpc::Controller controller;
-        node::v7::NodeExecutionService_Stub stub(&m_channel);
+        node::v8::NodeExecutionService_Stub stub(&m_channel);
         stub.Execute(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
-        return protocol::v7::ReadOutcome(
+        return protocol::v8::ReadOutcome(
             std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
             {"test.output", 1, PayloadEncoding::kProtobuf}, invocation.maxResultBytes
         );
@@ -274,7 +274,7 @@ TEST_F(PluginExecutionTest, OpaqueBinarySurvivesBothRpcHopsAndReportsActualAlgor
     const auto bytes = std::string("A\0\xffZ", 4);
     const auto outcome = Execute(Invocation(bytes));
     ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
-    EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).result.InlineData(), bytes);
+    EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).result.Bytes(), bytes);
     const auto& receipt = std::get<ExecutionSuccess>(outcome.value).receipt;
     ASSERT_FALSE(receipt.pluginInstanceId.empty());
     if (!receipt.pluginInstanceId.empty()) {
@@ -315,7 +315,7 @@ TEST_F(PluginExecutionTest, ExactTargetAndInputBudgetsRejectBeforeAlgorithmExecu
     invocation.request.operation = "echo.other";
     EXPECT_EQ(Execute(dcp::test::CloneInvocation(invocation)).Code(), ExecutionCode::kNotFound);
     invocation = Invocation("{}");
-    invocation.request.input.SetInlineSchema(
+    invocation.request.input.SetSchema(
         {invocation.request.input.Schema().id, 2, invocation.request.input.Schema().encoding}
     );
     EXPECT_EQ(Execute(dcp::test::CloneInvocation(invocation)).Code(), ExecutionCode::kNotFound);

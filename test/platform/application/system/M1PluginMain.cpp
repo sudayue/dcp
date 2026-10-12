@@ -23,12 +23,12 @@
 #include "contracts/PluginContract.h"
 #include "infra/config/YamlReader.h"
 #include "infra/identity/Uuid.h"
-#include "node_execution_v7.pb.h"
-#include "plugin_runtime_v7.pb.h"
+#include "node_execution_v8.pb.h"
+#include "plugin_runtime_v8.pb.h"
 #include "plugins/framework/application/HostProcessExitGuard.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
-#include "transport/ExecutionV7Codec.h"
+#include "transport/ExecutionCodec.h"
 #include "transport/TaskInvocationClient.h"
 
 namespace {
@@ -90,7 +90,7 @@ public:
         const dcp::plugin::ExecutionRequest& request, const dcp::plugin::PluginExecutionContext& context
     ) override
     {
-        const auto inputDocument = Json::parse(request.input.InlineData());
+        const auto inputDocument = Json::parse(request.input.Bytes());
         const auto input = inputDocument.is_object() ? inputDocument.at("value").get<int>() : inputDocument.get<int>();
         if (input < -1000000 || input > 1000000) {
             return dcp::plugin::ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "测试整数超出范围");
@@ -141,7 +141,7 @@ public:
         const dcp::execution_contract::ExecutionRequest& request, const dcp::plugin::WorkflowContext& context
     ) override
     {
-        auto input = Json::parse(request.input.InlineData());
+        auto input = Json::parse(request.input.Bytes());
         std::string padding;
         if (request.operation == "data_roundtrip") {
             padding = input.at("padding").get<std::string>();
@@ -166,7 +166,7 @@ public:
                         std::move(result.message)
                     };
                 }
-                auto summary = Json::parse(std::get<ExecutionSuccess>(result.value).result.InlineData());
+                auto summary = Json::parse(std::get<ExecutionSuccess>(result.value).result.Bytes());
                 summary["ancestors"].push_back(summary["workflow"]);
                 summary["workflow"] = TaskJson(request, context.RootTaskId(), context.TaskId());
                 return dcp::plugin::ExecutorOutcome::Succeeded(
@@ -191,13 +191,23 @@ public:
         }
         context.ReportProgress({"Calling", 0, values.size()});
         const auto results = context.Call(std::move(calls), {4, dcp::plugin::CallFailurePolicy::kStopPending});
+        Json failures = Json::array();
+        for (std::size_t index = 0; index < results.size(); ++index) {
+            if (!results[index].IsSucceeded()) {
+                failures.push_back(
+                    {{"index", index},
+                     {"code", static_cast<int>(results[index].Code())},
+                     {"message", results[index].message}}
+                );
+            }
+        }
         int sum = 0;
         Json children = Json::array();
         for (const auto& result : results) {
             if (!result.IsSucceeded()) {
-                return dcp::plugin::ExecutorOutcome::Failed(result.Code(), result.message);
+                return dcp::plugin::ExecutorOutcome::Failed(result.Code(), "集合子调用失败：" + failures.dump());
             }
-            auto child = Json::parse(std::get<ExecutionSuccess>(result.value).result.InlineData());
+            auto child = Json::parse(std::get<ExecutionSuccess>(result.value).result.Bytes());
             sum += child.at("value").get<int>();
             const auto& actualReceipt = std::get<ExecutionSuccess>(result.value).receipt;
             const auto& receipt = actualReceipt;
@@ -238,10 +248,10 @@ int VerifyRejection(const dcp::YamlReader& reader)
         if (channel.Init(endpoint.c_str(), nullptr) != 0) {
             throw std::runtime_error("节点探测通道失败");
         }
-        dcp::node::v7::NodeExecutionService_Stub stub(&channel);
-        dcp::node::v7::WorkerProbeRequest request;
-        request.set_protocol_version(7);
-        dcp::node::v7::WorkerProbeResponse response;
+        dcp::node::v8::NodeExecutionService_Stub stub(&channel);
+        dcp::node::v8::WorkerProbeRequest request;
+        request.set_protocol_version(8);
+        dcp::node::v8::WorkerProbeResponse response;
         brpc::Controller controller;
         stub.WorkerProbe(&controller, &request, &response, nullptr);
         if (controller.Failed()) {
@@ -254,10 +264,10 @@ int VerifyRejection(const dcp::YamlReader& reader)
         if (channel.Init(endpoint.c_str(), nullptr) != 0) {
             throw std::runtime_error("插件探测通道失败");
         }
-        dcp::plugin::v7::PluginRuntimeService_Stub stub(&channel);
-        dcp::plugin::v7::ProbeRequest request;
-        request.set_protocol_version(7);
-        dcp::plugin::v7::ProbeResponse response;
+        dcp::plugin::v8::PluginRuntimeService_Stub stub(&channel);
+        dcp::plugin::v8::ProbeRequest request;
+        request.set_protocol_version(8);
+        dcp::plugin::v8::ProbeResponse response;
         brpc::Controller controller;
         stub.Probe(&controller, &request, &response, nullptr);
         if (controller.Failed()) {
@@ -283,8 +293,8 @@ int VerifyRejection(const dcp::YamlReader& reader)
     options.protocol = "baidu_std";
     options.timeout_ms = 2000;
     options.max_retry = 0;
-    dcp::execution::v7::ExecuteRequest encoded;
-    dcp::protocol::v7::WriteInvocation(std::move(invocation), "", &encoded);
+    dcp::execution::v8::ExecuteRequest encoded;
+    dcp::protocol::v8::WriteInvocation(std::move(invocation), "", &encoded);
     const auto execute = [&](const std::string& endpoint, bool node) {
         brpc::Channel channel;
         if (channel.Init(endpoint.c_str(), &options) != 0) {
@@ -294,20 +304,20 @@ int VerifyRejection(const dcp::YamlReader& reader)
         request.set_expected_instance_id(
             node ? encoded.binding().node_instance_id() : encoded.binding().plugin_instance_id()
         );
-        dcp::execution::v7::ExecuteResponse response;
+        dcp::execution::v8::ExecuteResponse response;
         brpc::Controller controller;
         controller.set_max_retry(0);
         if (node) {
-            dcp::node::v7::NodeExecutionService_Stub stub(&channel);
+            dcp::node::v8::NodeExecutionService_Stub stub(&channel);
             stub.Execute(&controller, &request, &response, nullptr);
         } else {
-            dcp::plugin::v7::PluginRuntimeService_Stub stub(&channel);
+            dcp::plugin::v8::PluginRuntimeService_Stub stub(&channel);
             stub.Execute(&controller, &request, &response, nullptr);
         }
         return !controller.Failed() && response.has_error() &&
-               (response.error().code() == dcp::execution::v7::ExecutionError::INVALID_ARGUMENT ||
-                response.error().code() == dcp::execution::v7::ExecutionError::INSTANCE_MISMATCH ||
-                response.error().code() == dcp::execution::v7::ExecutionError::UNAVAILABLE);
+               (response.error().code() == dcp::execution::v8::ExecutionError::INVALID_ARGUMENT ||
+                response.error().code() == dcp::execution::v8::ExecutionError::INSTANCE_MISMATCH ||
+                response.error().code() == dcp::execution::v8::ExecutionError::UNAVAILABLE);
     };
     const bool nodeRejected = execute(reader.Get<std::string>("node_endpoint"), true);
     const bool pluginRejected = execute(reader.Get<std::string>("plugin_endpoint"), false);

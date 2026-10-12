@@ -1,21 +1,23 @@
 syntax = "proto3";
-package dcp.plugin.v7;
-import "common_v7.proto";
-import "execution_v7.proto";
+package dcp.plugin.v8;
+import "common_v8.proto";
+import "execution_v8.proto";
+import "task_stream_v8.proto";
 option cc_enable_arenas = true;
 option cc_generic_services = true;
 
 service PluginRuntimeService {
     rpc Probe(ProbeRequest) returns (ProbeResponse);
-    rpc Execute(dcp.execution.v7.ExecuteRequest) returns (dcp.execution.v7.ExecuteResponse);
-    rpc CancelExecution(dcp.execution.v7.ExecutionControlRequest) returns (dcp.execution.v7.ExecutionControlResponse);
-    rpc QueryExecutionState(dcp.execution.v7.ExecutionControlRequest) returns (dcp.execution.v7.ExecutionStateResponse);
+    rpc Execute(dcp.execution.v8.ExecuteRequest) returns (dcp.execution.v8.ExecuteResponse);
+    rpc ExecuteStream(dcp.task_stream.v8.TaskStreamOpenRequest) returns (dcp.task_stream.v8.TaskStreamOpenResponse);
+    rpc CancelExecution(dcp.execution.v8.ExecutionControlRequest) returns (dcp.execution.v8.ExecutionControlResponse);
+    rpc QueryExecutionState(dcp.execution.v8.ExecutionControlRequest) returns (dcp.execution.v8.ExecutionStateResponse);
 }
 message ProbeRequest {
     uint32 protocol_version = 10;
 }
 message ProbeResponse {
-    dcp.common.v7.PluginAdvertisement plugin = 1;
+    dcp.common.v8.PluginAdvertisement plugin = 1;
     string instance_id = 2;
     string instance_name = 3;
     uint64 running = 4;
@@ -33,11 +35,11 @@ message ProbeResponse {
     uint64 waiting = 16;
     uint64 resume_queued = 17;
     uint64 outbound_rpc_tails = 18;
-    uint64 data_stored_bytes = 19;
-    uint64 data_objects = 20;
-    uint64 data_leases = 21;
-    uint64 data_client_transfers = 22;
-    uint64 data_server_transfers = 23;
+    uint64 payload_cached_bytes = 19;
+    uint64 payload_reserved_bytes = 20;
+    uint64 payload_registered_files = 21;
+    uint64 payload_active_reads = 22;
+    uint64 task_transfers = 23;
     uint64 execution_accepted = 24;
     uint64 execution_returned = 25;
     uint64 execution_drained = 26;

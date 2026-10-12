@@ -21,12 +21,9 @@ namespace dcp {
 class ControlRuntime;
 class ExecutionRuntime;
 class TaskInvocationClient;
-namespace data {
-class ProducerDataStore;
-class DataClient;
-class DataProducerRpc;
-class DataResolverRpc;
-}  // namespace data
+namespace payload {
+class FileStore;
+}
 
 /** @brief 一次 Platform 启动的稳定资源所有者，维护跨能力的绑定、启动和真实排空顺序。
  * options 由 PlatformApp 持有至本对象析构。能力对象在构造完整后才发布，准备期间不启动角色服务或监听。
@@ -67,13 +64,10 @@ private:
 
     const PlatformOptions& m_options;
     const std::string m_instanceId;
-    std::unique_ptr<data::ProducerDataStore> m_dataStore;
-    std::shared_ptr<data::DataClient> m_dataClient;
-    std::unique_ptr<data::DataProducerRpc> m_dataRpc;
+    std::shared_ptr<payload::FileStore> m_files;
     // combined 的控制能力借用本机执行；成功排空后先析构控制，再析构执行。
     std::unique_ptr<ExecutionRuntime> m_execution;
     std::unique_ptr<ControlRuntime> m_control;
-    std::unique_ptr<data::DataResolverRpc> m_dataResolver;
     // Server 借用以上 RPC 适配对象，必须先于它们析构；只在 Start 成功后需要 Stop/Join。
     std::unique_ptr<brpc::Server> m_rpc;
     bool m_rpcStarted = false;

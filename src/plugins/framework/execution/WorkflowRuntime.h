@@ -13,11 +13,19 @@
 #include "RuntimeActivity.h"
 #include "RuntimeAdmission.h"
 #include "plugins/framework/WorkflowContext.h"
+#include "transport/TaskExecution.h"
 
 namespace dcp::plugin {
 
 struct WorkflowRuntimeOptions
 {
+    /// 正文与结果由本机流交付，接收工厂先取得结果槽预算；正式宿主优先使用此端口。
+    std::function<WorkflowCancellation(
+        execution_contract::ChildCallMetadata, payload::Payload, std::chrono::steady_clock::time_point,
+        TaskPayloadReceiverFactory, TaskDone
+    )>
+        invokeTask;
+    std::shared_ptr<payload::FileStore> files;
     std::size_t maxLiveSessions = 64;
     std::shared_ptr<RuntimeAdmission> admission;
     std::size_t maxInputBytes = 16 * 1024 * 1024;
@@ -26,7 +34,7 @@ struct WorkflowRuntimeOptions
     /// 单次集合输入上限；仍须在 maxRetainedInputBytes 中取得实际预留。
     std::size_t maxCallInputBytes = 64 * 1024 * 1024;
     std::size_t maxResultBytes = 256 * 1024 * 1024;
-    /// 当前尚未消费的结果真实长度上限；不能因DataRef较小而按引用文本计费。
+    /// 当前尚未消费的结果真实长度上限；文件结果也按完整长度计费。
     std::size_t maxBatchResultBytes = 256 * 1024 * 1024;
     std::size_t maxBatchCalls = 1024;
     std::size_t maxCallWindow = 4;
@@ -65,6 +73,8 @@ public:
 
     /** @brief 接纳后在 bthread 执行；回调在锁外，实际退出与回调尾部排空后释放会话。 */
     void CalculateAsync(execution_contract::ExecutionRequest request, PluginExecutionBudget budget, ExecutorDone done);
+    /** @brief 拥有本地输入；文件只在取得父 activity 后读取，内存副本另外计费。 */
+    void CalculateTaskAsync(TaskRequest request, PluginExecutionBudget budget, ExecutorDone done);
     void RequestStop();
     /** @brief 只在 RequestStop 后等待本运行时会话与非空输入预留排空；超时返回 false。
      * 零字节调用捕获及完整 RPC 尾部由调用端口的拥有者独立排空，不能由字节数推断其已退出。

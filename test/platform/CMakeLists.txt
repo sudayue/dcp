@@ -14,7 +14,7 @@ dcp_add_gtest(dcp_platform_job_node_execution_client_test
     MODULE platform LAYER unit
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/job/unit/NodeExecutionClientTest.cpp
     INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
-    LIBS dcp_platform_job_transport dcp_protocol_node_control_v7 dcp_protocol_node_execution_v7 dcp_protocol_plugin_registration_v7 dcp_execution_codec dcp::brpc
+    LIBS dcp_platform_job_transport dcp_protocol_node_control_v8 dcp_protocol_node_execution_v8 dcp_protocol_plugin_registration_v8 dcp_execution_codec dcp::brpc
 )
 
 dcp_add_gtest(dcp_platform_node_service_test
@@ -79,7 +79,7 @@ dcp_add_gtest(dcp_platform_application_end_to_end_test
     MODULE platform LAYER system
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/application/system/PlatformEndToEndTest.cpp
     INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
-    LIBS dcp_platform_application dcp_platform_node_transport dcp_platform_job_transport dcp_platform_execution_transport dcp_platform_api dcp::identity dcp_execution_codec dcp_protocol_node_control_v7 dcp_protocol_node_execution_v7 dcp_protocol_plugin_registration_v7 dcp::httplib dcp::brpc nlohmann_json::nlohmann_json SQLite::SQLite3
+    LIBS dcp_platform_application dcp_platform_node_transport dcp_platform_job_transport dcp_platform_execution_transport dcp_platform_api dcp::identity dcp_execution_codec dcp_protocol_node_control_v8 dcp_protocol_node_execution_v8 dcp_protocol_plugin_registration_v8 dcp::httplib dcp::brpc nlohmann_json::nlohmann_json SQLite::SQLite3
 )
 
 add_custom_command(TARGET dcp_platform_application_end_to_end_test POST_BUILD
@@ -181,7 +181,7 @@ dcp_add_gtest(dcp_platform_execution_service_test
     MODULE platform LAYER unit
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/execution/unit/NodeExecutionServiceTest.cpp
     INCLUDES ${DCP_EXECUTION_TEST_INCLUDES}
-    LIBS dcp_platform_execution dcp_platform_execution_transport dcp_platform_execution_rpc_support dcp_execution_codec dcp_protocol_plugin_v7 dcp::identity
+    LIBS dcp_platform_execution dcp_platform_execution_transport dcp_platform_execution_rpc_support dcp_execution_codec dcp_protocol_plugin_v8 dcp::identity
 )
 
 dcp_add_gtest(dcp_platform_execution_plugin_directory_test
@@ -197,14 +197,14 @@ dcp_add_gtest(dcp_platform_execution_plugin_client_test
     MODULE platform LAYER unit
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/execution/unit/PluginClientTest.cpp
     INCLUDES ${DCP_EXECUTION_TEST_INCLUDES}
-    LIBS dcp_platform_execution_transport dcp_protocol_plugin_v7 dcp_execution_codec dcp::brpc
+    LIBS dcp_platform_execution_transport dcp_protocol_plugin_v8 dcp_execution_codec dcp::brpc
 )
 
 dcp_add_gtest(dcp_platform_execution_plugin_service_test
     MODULE platform LAYER unit
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/execution/unit/PluginServiceTest.cpp
     INCLUDES ${DCP_EXECUTION_TEST_INCLUDES}
-    LIBS dcp_platform_execution dcp_platform_execution_transport dcp_protocol_plugin_v7 dcp_execution_codec dcp::brpc
+    LIBS dcp_platform_execution dcp_platform_execution_transport dcp_protocol_plugin_v8 dcp_execution_codec dcp::brpc
 )
 
 dcp_add_gtest(dcp_platform_execution_admission_test
@@ -236,7 +236,7 @@ dcp_add_gtest(dcp_platform_application_test
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/application/integration/PlatformAppTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/test/support
     LIBS dcp_platform_application dcp_plugin_application dcp::httplib dcp::identity dcp::brpc
-        dcp_plugin_registration_rpc dcp_protocol_plugin_v7 dcp_execution_codec nlohmann_json::nlohmann_json pthread
+        dcp_plugin_registration_rpc dcp_protocol_plugin_v8 dcp_execution_codec nlohmann_json::nlohmann_json pthread
 )
 set_tests_properties(dcp_platform_application_test PROPERTIES TIMEOUT 45)
 
@@ -255,6 +255,11 @@ dcp_add_gtest(dcp_platform_job_task_coordinator_test
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/job/unit/TaskCoordinatorTest.cpp
     LIBS dcp_platform_job dcp::identity
 )
+dcp_add_gtest(dcp_platform_job_task_delivery_test
+    MODULE platform LAYER integration
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/job/integration/TaskDeliveryTest.cpp
+    LIBS dcp_platform_job_transport dcp_platform_execution_transport dcp_platform_node_transport dcp_plugin_rpc dcp_protocol_plugin_v8 dcp_execution_codec dcp::identity dcp::brpc)
+set_tests_properties(dcp_platform_job_task_delivery_test PROPERTIES TIMEOUT 20)
 
 dcp_add_gtest(dcp_platform_application_config_test
     MODULE platform LAYER unit
@@ -267,14 +272,14 @@ dcp_add_gtest(dcp_platform_execution_lifecycle_test
     INCLUDES ${PROJECT_SOURCE_DIR}/test/support
         ${PROJECT_SOURCE_DIR}/test/support
     LIBS dcp_platform_application dcp_platform_node_transport dcp_platform_job_transport dcp_platform_execution_transport dcp_platform_api dcp_execution_codec dcp::identity
-        dcp_protocol_node_control_v7 dcp_protocol_node_execution_v7 dcp_protocol_plugin_registration_v7 dcp::brpc)
+        dcp_protocol_node_control_v8 dcp_protocol_node_execution_v8 dcp_protocol_plugin_registration_v8 dcp::brpc)
 set_tests_properties(dcp_platform_execution_lifecycle_test PROPERTIES TIMEOUT 30)
 
 # 开发验收 fixture 不安装，也不能成为正式平台或算法产品的依赖。
 add_executable(dcp_m1_plugin_fixture ${PROJECT_SOURCE_DIR}/test/platform/application/system/M1PluginMain.cpp)
 target_link_libraries(dcp_m1_plugin_fixture PRIVATE dcp_plugin_application dcp::config dcp::brpc
     OpenSSL::Crypto nlohmann_json::nlohmann_json dcp::warnings dcp::identity
-    dcp_execution_client dcp_execution_codec dcp_protocol_node_control_v7 dcp_protocol_node_execution_v7 dcp_protocol_plugin_registration_v7 dcp_protocol_plugin_v7)
+    dcp_execution_client dcp_execution_codec dcp_protocol_node_control_v8 dcp_protocol_node_execution_v8 dcp_protocol_plugin_registration_v8 dcp_protocol_plugin_v8)
 foreach(topology same_instance cross_plugin remote)
     dcp_add_script_test(NAME dcp_platform_data_${topology}_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/platform/application/system/test_m1_workflow.py
@@ -308,11 +313,6 @@ dcp_add_gtest(dcp_platform_job_task_rpc_support_test
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/job/unit/TaskInvocationRpcSupportTest.cpp
     LIBS dcp_platform_task_rpc_support dcp_execution_codec dcp::brpc dcp::identity)
 
-dcp_add_gtest(dcp_platform_node_data_resolution_test
-    MODULE platform LAYER integration
-    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/node/integration/DataResolutionTest.cpp
-    LIBS dcp_platform_node_transport dcp_data_transport dcp::identity dcp::brpc)
-
 dcp_add_gtest(dcp_platform_node_task_rpc_binding_test
     MODULE platform LAYER integration
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/node/integration/TaskRpcBindingTest.cpp
@@ -322,4 +322,4 @@ dcp_add_gtest(dcp_platform_execution_wire_contract_test
     MODULE platform LAYER integration
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/execution/integration/ExecutionWireContractTest.cpp
     INCLUDES ${DCP_COMMON_TEST_INCLUDES}
-    LIBS dcp_execution_codec dcp_protocol_node_control_v7 dcp_protocol_node_execution_v7 dcp_protocol_plugin_registration_v7 dcp_protocol_plugin_v7)
+    LIBS dcp_execution_codec dcp_protocol_node_control_v8 dcp_protocol_node_execution_v8 dcp_protocol_plugin_registration_v8 dcp_protocol_plugin_v8)
