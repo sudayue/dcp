@@ -8,6 +8,7 @@
 | [verification.md](verification.md) | 实际验证命令、结果与未覆盖范围 |
 | [readability.md](readability.md) | 日常代码可理解性、状态、资源与审查标准 |
 | [任务载荷与执行交付重构](DCP_1011_任务载荷与执行交付重构方案.md) | 本地载荷、输入推送、结果回传、生命周期及实施验收 |
+| [统一重构与整改实施计划](1011/DCP_统一重构与整改实施计划.md) | 基础设施、身份、HTTP v4/RPC v9、插件订阅与分阶段验收 |
 | [代码可理解性审查](reviews/readability-2026-10-05.md) | 2026-10-05 问题样例、跨模块关系、行为验收与未覆盖范围 |
 | [Platform 与 Plugins 架构审查](reviews/platform-plugins-architecture-2026-10-11.md) | 当前代码证据、三项缺陷复现、分阶段重构方案与验收条件 |
 | [4.0生产计划](remediation/platform-4.0-production-plan.md) | 当前产品迁移、验收合同与边界 |
