@@ -160,7 +160,8 @@ def checked_pchip_database(report_path, source):
         raise ValueError("诊断没有完整成功及链接产物")
     engine = ROOT / "src/modules/acoustic/Internal/Engine"
     expected = {source, source.with_name("RunPchipDiagnostics.py"),
-                *(engine / name for name in ("Pchip.cpp", "Spline.cpp", "Pchip.h", "Spline.h", "EngineParameters.h"))}
+                *(engine / name for name in ("Pchip.cpp", "Spline.cpp", "Interpolation.cpp", "Trace.cpp",
+                                            "Pchip.h", "Spline.h", "Interpolation.h", "Trace.h", "EngineParameters.h"))}
     recorded = {}
     for item in report["sources"]:
         path = (ROOT / item["path"]).resolve()

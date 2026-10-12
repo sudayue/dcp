@@ -1,5 +1,8 @@
 #include "Interpolation.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace dcp::acoustic::engine {
 
 void Linspace(double a, double b, int n, Eigen::VectorXd& x)
@@ -111,24 +114,15 @@ bool IsSmallValue(double delta, double ref, bool constThresh)
 
 int32_t BinarySearchGT(const Eigen::VectorXd& vec, double target)
 {
-    int32_t low = -1;
-    int32_t hi = vec.size() - 1;
-
-    while (low < hi) {
-        int32_t t = (low + hi + 1) / 2;
-
-        if (vec(t) <= target) {
-            low = t;
-        } else if (t <= 0) {
-            return 0;
-        } else if (vec(t - 1) <= target) {
-            return t;
-        } else {
-            hi = t - 1;
-        }
+    if (vec.size() == 0) {
+        return -1;
     }
-
-    return hi;
+    // 非有限输入在外层拒绝；保留原查找对 NaN 的首点行为。
+    if (std::isnan(target)) {
+        return 0;
+    }
+    const auto* upper = std::upper_bound(vec.data(), vec.data() + vec.size(), target);
+    return static_cast<int32_t>(std::min<Eigen::Index>(upper - vec.data(), vec.size() - 1));
 }
 
 bool IsRay(const BeamStructure& beam)

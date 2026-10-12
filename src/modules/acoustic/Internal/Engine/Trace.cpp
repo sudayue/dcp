@@ -1,5 +1,7 @@
 #include "Trace.h"
 
+#include <algorithm>
+
 namespace dcp::acoustic::engine {
 
 void Reflect2D(
@@ -461,13 +463,13 @@ bool RayTrace::Accumulate()
     return m_bounced;
 }
 
-int FindRoot(VectorXd& sbpTheta, double srcDeclAngle)
+int FindRoot(const VectorXd& sbpTheta, double srcDeclAngle)
 {
-    for (Eigen::Index i = 0; i < sbpTheta.size(); i++) {
-        if (srcDeclAngle < sbpTheta[i]) {
-            return i - 1;
-        }
+    if (sbpTheta.size() == 0) {
+        return 0;
     }
-    return 0;
+    const auto* upper = std::upper_bound(sbpTheta.data(), sbpTheta.data() + sbpTheta.size(), srcDeclAngle);
+    // 保留原核末点及超出末点时回到首区间的规则。
+    return upper == sbpTheta.data() + sbpTheta.size() ? 0 : static_cast<int>(upper - sbpTheta.data()) - 1;
 }
 }  // namespace dcp::acoustic::engine

@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -12,6 +11,7 @@
 
 #include <google/protobuf/io/coded_stream.h>
 #include <google/protobuf/io/zero_copy_stream_impl_lite.h>
+#include <google/protobuf/wire_format_lite.h>
 
 #include "SectionWireFields.h"
 #include "acoustic/InputContract.h"
@@ -128,12 +128,10 @@ void WritePacked(
     }
     stream.WriteTag((field << 3) | 2);
     stream.WriteVarint32(static_cast<std::uint32_t>(values.size() * sizeof(double)));
-    for (const auto value : values) {
-        std::uint64_t bits = 0;
-        static_assert(sizeof(bits) == sizeof(value), "protobuf double必须为64位");
-        std::memcpy(&bits, &value, sizeof(bits));
-        stream.WriteLittleEndian64(bits);
-    }
+    // 直接编码借用的业务数组；protobuf 维护 double 的线上字节顺序，不建立重复字段副本。
+    google::protobuf::internal::WireFormatLite::WriteDoubleArray(
+        values.data(), static_cast<int>(values.size()), &stream
+    );
 }
 }  // namespace
 

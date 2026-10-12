@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""隔离编译实际 PCHIP 实现并审计数值性质；不修改源码、冻结夹具或原实现重放模板。"""
+"""隔离编译实际原核实现，审计 PCHIP 性质和查找边界；不修改冻结夹具或原实现重放模板。"""
 
 import argparse
 import hashlib
@@ -110,8 +110,10 @@ def main():
         raise ValueError("隔离诊断要求 LLVM 18 编译器")
     eigen = eigen_include(repo, args.eigen_include)
     engine = repo / "src/modules/acoustic/Internal/Engine"
-    sources = [Path(__file__).resolve().with_name("PchipDiagnostics.cpp"), engine / "Pchip.cpp", engine / "Spline.cpp"]
-    recorded = sources + [engine / "Pchip.h", engine / "Spline.h", engine / "EngineParameters.h", Path(__file__)]
+    sources = [Path(__file__).resolve().with_name("PchipDiagnostics.cpp"), engine / "Pchip.cpp", engine / "Spline.cpp",
+               engine / "Interpolation.cpp", engine / "Trace.cpp"]
+    recorded = sources + [engine / "Pchip.h", engine / "Spline.h", engine / "Interpolation.h", engine / "Trace.h",
+                          engine / "EngineParameters.h", Path(__file__)]
     for path in recorded:
         if not path.is_file():
             raise ValueError("缺少诊断源码：" + str(path))
@@ -124,6 +126,7 @@ def main():
     output = Path(tempfile.mkdtemp(prefix="run-", dir=output))
     binary = output / "pchip_diagnostics"
     flags = [*gcc_arguments(repo), "-std=c++17", "-O1", "-g", "-fno-omit-frame-pointer", "-fsanitize=address,undefined",
+             "-ffunction-sections", "-fdata-sections",
              "-DEIGEN_DONT_PARALLELIZE", "-DEIGEN_INITIALIZE_MATRICES_BY_NAN"]
     common = [compiler, *flags, "-I", engine, "-isystem", eigen]
     environment = os.environ.copy()
@@ -155,7 +158,9 @@ def main():
             report["build"] = compiled
             break
     else:
-        report["build"] = execute([*common, *objects, "-o", binary], output / "build.log", environment, 180, output)
+        # 只保留诊断调用的原核函数；完整 Trace.cpp 的射线依赖仍由正式求解目标构建和验证。
+        report["build"] = execute([*common, *objects, "-Wl,--gc-sections", "-o", binary], output / "build.log",
+                                  environment, 180, output)
     database = output / report["compilationDatabase"]
     database.write_text(json.dumps(commands, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     report["compilationDatabaseSha256"] = digest(database)

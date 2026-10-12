@@ -45,13 +45,14 @@ class VerifyContractTest(unittest.TestCase):
         script = self.write("test/modules/acoustic/diagnostics/RunPchipDiagnostics.py", "# diagnostic\n")
         engine = self.root / "src/modules/acoustic/Internal/Engine"
         recorded = [source, script]
-        for name in ("Pchip.cpp", "Spline.cpp", "Pchip.h", "Spline.h", "EngineParameters.h"):
+        for name in ("Pchip.cpp", "Spline.cpp", "Interpolation.cpp", "Trace.cpp", "Pchip.h", "Spline.h",
+                     "Interpolation.h", "Trace.h", "EngineParameters.h"):
             recorded.append(self.write(str((engine / name).relative_to(self.root)), "// " + name + "\n"))
         directory = self.root / "build/debug/custom-evidence/run-current"
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "pchip_diagnostics").write_bytes(b"binary")
         commands, compilations = [], []
-        for unit in (source, engine / "Pchip.cpp", engine / "Spline.cpp"):
+        for unit in (source, engine / "Pchip.cpp", engine / "Spline.cpp", engine / "Interpolation.cpp", engine / "Trace.cpp"):
             artifact = directory / (unit.stem + ".o")
             artifact.write_bytes(b"object")
             arguments = ["/tools/clang++-18", "-std=c++17", "-c", str(unit), "-o", str(artifact)]
@@ -311,7 +312,8 @@ class PchipDiagnosticBuildContractTest(unittest.TestCase):
                 (source_dir / "PchipDiagnostics.cpp").write_text("int main() {}\n", encoding="utf-8")
                 engine = root / "src/modules/acoustic/Internal/Engine"
                 engine.mkdir(parents=True)
-                for name in ("Pchip.cpp", "Spline.cpp", "Pchip.h", "Spline.h", "EngineParameters.h"):
+                for name in ("Pchip.cpp", "Spline.cpp", "Interpolation.cpp", "Trace.cpp", "Pchip.h", "Spline.h",
+                             "Interpolation.h", "Trace.h", "EngineParameters.h"):
                     (engine / name).write_text("// input\n", encoding="utf-8")
                 output = root / "evidence"
                 calls = []
@@ -338,7 +340,7 @@ class PchipDiagnosticBuildContractTest(unittest.TestCase):
                 database = run / "compile_commands.json"
                 entries = json.loads(database.read_text(encoding="utf-8"))
                 self.assertEqual(report["compilationDatabaseSha256"], hashlib.sha256(database.read_bytes()).hexdigest())
-                self.assertEqual(len(entries), 1 if fail_compile else 3)
+                self.assertEqual(len(entries), 1 if fail_compile else 5)
                 self.assertEqual(entries[0]["arguments"][0], str(Path("relative-tools/clang++-18").absolute()))
                 self.assertEqual([entry["arguments"] for entry in entries], [call for call in calls if "-c" in call])
                 self.assertTrue(all(entry["directory"] == str(run) for entry in entries))

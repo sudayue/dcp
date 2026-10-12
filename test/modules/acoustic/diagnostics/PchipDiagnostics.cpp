@@ -8,7 +8,9 @@
 #include <utility>
 #include <vector>
 
+#include "Interpolation.h"
 #include "Pchip.h"
+#include "Trace.h"
 
 namespace {
 namespace engine = dcp::acoustic::engine;
@@ -57,6 +59,47 @@ void Require(bool condition, const std::string& description)
     if (!condition) {
         throw std::runtime_error(description);
     }
+}
+
+void CheckSearch(const std::vector<double>& axis, double target, int expectedGreater, int expectedRoot)
+{
+    engine::VectorXd values(static_cast<engine::Index>(axis.size()));
+    for (std::size_t index = 0; index < axis.size(); ++index) {
+        values[static_cast<engine::Index>(index)] = axis[index];
+    }
+    Require(engine::BinarySearchGT(values, target) == expectedGreater, "严格较大点查找改变边界或重复元素规则");
+    Require(engine::FindRoot(values, target) == expectedRoot, "角度区间查找改变边界或重复元素规则");
+}
+
+void CheckSearchBoundaries()
+{
+    const double infinity = std::numeric_limits<double>::infinity();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    for (const double target : {-infinity, -1.0, 0.0, 1.0, infinity, nan}) {
+        CheckSearch({}, target, -1, 0);
+    }
+    CheckSearch({2.0}, -infinity, 0, -1);
+    CheckSearch({2.0}, 1.0, 0, -1);
+    CheckSearch({2.0}, 2.0, 0, 0);
+    CheckSearch({2.0}, 3.0, 0, 0);
+    CheckSearch({2.0}, infinity, 0, 0);
+    CheckSearch({2.0}, nan, 0, 0);
+    const std::vector<double> repeated{1.0, 2.0, 2.0, 4.0};
+    CheckSearch(repeated, -infinity, 0, -1);
+    CheckSearch(repeated, 0.0, 0, -1);
+    CheckSearch(repeated, 1.0, 1, 0);
+    CheckSearch(repeated, std::nextafter(2.0, 0.0), 1, 0);
+    CheckSearch(repeated, 2.0, 3, 2);
+    CheckSearch(repeated, std::nextafter(2.0, 4.0), 3, 2);
+    CheckSearch(repeated, 3.0, 3, 2);
+    CheckSearch(repeated, 4.0, 3, 0);
+    CheckSearch(repeated, 5.0, 3, 0);
+    CheckSearch(repeated, infinity, 3, 0);
+    CheckSearch(repeated, nan, 0, 0);
+    CheckSearch({2.0, 2.0, 2.0}, 1.0, 0, -1);
+    CheckSearch({2.0, 2.0, 2.0}, 2.0, 2, 0);
+    CheckSearch({2.0, 2.0, 2.0}, 3.0, 2, 0);
+    std::cout << "通过：engine_search_boundaries，26 组查找边界与重复元素输入" << std::endl;
 }
 
 void RequireClose(double actual, double expected, const std::string& description)
@@ -251,9 +294,14 @@ int main(int argc, char** argv)
         Require(argc == 2, "必须指定一个诊断用例或 --list-cases");
         const std::string selected = argv[1];
         if (selected == "--list-cases") {
+            std::cout << "engine_search_boundaries\n";
             for (const auto& profile : profiles) {
                 std::cout << profile.name << '\n';
             }
+            return 0;
+        }
+        if (selected == "engine_search_boundaries") {
+            CheckSearchBoundaries();
             return 0;
         }
         const auto found = std::find_if(profiles.begin(), profiles.end(), [&](const auto& profile) {

@@ -57,6 +57,38 @@ TEST(CalculationCodecTest, OrdinaryProtobufConsumerKeepsRepeatedBearingsDoubleAx
     EXPECT_EQ(decoded.executions(1).plugin_instance_id(), "instance.1");
 }
 
+TEST(CalculationCodecTest, PackedArraysKeepGeneratedProtobufBytesIncludingSignedZeroAndExtremes)
+{
+    auto result = ExampleResult();
+    result.sections.resize(1);
+    result.executions.resize(1);
+    auto& section = result.sections.front();
+    section.rangeM = {-0.0, std::numeric_limits<double>::denorm_min(), std::numeric_limits<double>::max()};
+    section.tlDb = {
+        -0.0,
+        std::numeric_limits<double>::denorm_min(),
+        -std::numeric_limits<double>::denorm_min(),
+        std::nextafter(1.0, 2.0),
+        std::numeric_limits<double>::max(),
+        -std::numeric_limits<double>::max()
+    };
+    v1::CalculationSection arrays;
+    arrays.mutable_range_m()->Add(section.rangeM.begin(), section.rangeM.end());
+    arrays.mutable_depth_m()->Add(section.depthM.begin(), section.depthM.end());
+    arrays.mutable_tl_db()->Add(section.tlDb.begin(), section.tlDb.end());
+    const std::string expected = arrays.SerializeAsString();
+    ASSERT_FALSE(expected.empty());
+    const auto encoded = EncodeCalculationResult(result);
+    ASSERT_TRUE(std::holds_alternative<std::string>(encoded));
+    const auto& bytes = std::get<std::string>(encoded);
+    ASSERT_GE(bytes.size(), expected.size());
+    EXPECT_EQ(bytes.compare(bytes.size() - expected.size(), expected.size(), expected), 0);
+    v1::CalculationResult decoded;
+    ASSERT_TRUE(decoded.ParseFromString(bytes));
+    EXPECT_TRUE(std::signbit(decoded.sections(0).range_m(0)));
+    EXPECT_TRUE(std::signbit(decoded.sections(0).tl_db(0)));
+}
+
 TEST(CalculationCodecTest, AcceptsExactPhysicalCellLimitAndRejectsOneExtraRow)
 {
     auto result = ExampleResult();

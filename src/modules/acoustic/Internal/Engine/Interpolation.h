@@ -15,6 +15,7 @@ size_t GetFieldAddr(int32_t isz, int32_t id, int32_t ir, const Position* pos);
 
 double Spacing(double const& x);
 bool IsSmallValue(double delta, double ref, bool constThresh);
+/** @brief 升序轴中第一个严格大于 target 的索引，超过末点时返回末点；空轴返回 -1。 */
 int32_t BinarySearchGT(const Eigen::VectorXd& vec, double target);
 
 bool IsRay(const BeamStructure& beam);

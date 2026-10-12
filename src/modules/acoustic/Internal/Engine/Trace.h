@@ -64,7 +64,8 @@ private:
     bool m_bounced = false;
 };
 
-int FindRoot(VectorXd& sbpTheta, double srcDeclAngle);
+/** @brief 升序角度轴中严格较大点的前一索引；低于首点返回 -1，空轴或达到末点返回 0。 */
+int FindRoot(const VectorXd& sbpTheta, double srcDeclAngle);
 
 }  // namespace dcp::acoustic::engine
 
