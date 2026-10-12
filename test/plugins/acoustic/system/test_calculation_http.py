@@ -145,7 +145,7 @@ def run(args):
             path.write_text(json.dumps(config), encoding="utf-8")
             if executable == plugin:
                 if plugin_image:
-                    config["temporary_data_directory"] = str(work / "temporary")
+                    config["payload_directory"] = str(work / "temporary")
                     config["log_file"] = str(work / "acoustic.log")
                     path.write_text(json.dumps(config), encoding="utf-8")
                 description = json.loads(execute([plugin, f"--config={path}", "--describe_config"], work))

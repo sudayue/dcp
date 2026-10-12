@@ -27,6 +27,15 @@ protected:
         std::filesystem::temp_directory_path() / ("dcp-platform-config-" + GenerateUuidV4() + ".yaml");
 };
 
+TEST_F(PlatformConfigTest, LoadsPayloadCacheAndRejectsLegacyDataKeys)
+{
+    const auto options = Load("platform:\n  payload_directory: /tmp/payload\n  max_payload_cache_bytes: 33554432\n");
+    EXPECT_EQ(options.payloadDirectory, "/tmp/payload");
+    EXPECT_EQ(options.maxPayloadCacheBytes, 33554432U);
+    EXPECT_THROW(Load("platform:\n  temporary_data_directory: /tmp/old\n"), std::invalid_argument);
+    EXPECT_THROW(Load("platform:\n  max_temporary_data_bytes: 33554432\n"), std::invalid_argument);
+}
+
 TEST_F(PlatformConfigTest, LoadsControlRetentionStoreQueueAndHttpBudgets)
 {
     const auto options = Load(

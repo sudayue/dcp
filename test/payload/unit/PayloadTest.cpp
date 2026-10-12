@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <string>
@@ -172,6 +173,54 @@ TEST_F(PayloadTest, WriterCanOutliveStoreAndRollback)
     FileStoreOptions options;
     options.directory = m_directory;
     EXPECT_NO_THROW(FileStore reopened(options));
+}
+
+TEST_F(PayloadTest, GenerationCleanupSkipsActiveLeasesUnmanagedDirectoriesAndSymlinks)
+{
+    const auto stale = m_directory / GenerateUuidV4();
+    const auto unmanaged = m_directory / GenerateUuidV4();
+    const auto managedName = "Result-" + GenerateUuidV4() + ".bin";
+    std::filesystem::create_directory(stale);
+    std::filesystem::create_directory(unmanaged);
+    std::ofstream(stale / ".DcpResultOwner");
+    std::ofstream(stale / managedName) << "旧代次";
+    std::ofstream(stale / "keep.txt") << "普通文件";
+    std::ofstream(unmanaged / managedName) << "非受管目录";
+
+    FileStoreOptions activeOptions;
+    activeOptions.directory = m_directory / GenerateUuidV4();
+    activeOptions.minFreeBytes = 0;
+    auto active = std::make_unique<FileStore>(activeOptions);
+    ASSERT_FALSE(active->Reserve("active", 3));
+    {
+        auto writer = std::get<FileWriter>(active->BeginWrite("active", 3));
+        ASSERT_FALSE(writer.Write("abc"));
+        ASSERT_TRUE(std::holds_alternative<FilePublication>(writer.Commit()));
+    }
+    std::optional<FileLease> lease(std::get<FileLease>(active->Acquire("active")));
+    std::ofstream(activeOptions.directory / managedName) << "活动代次";
+    active.reset();
+    const auto linked = m_directory / GenerateUuidV4();
+    std::filesystem::create_directory_symlink(stale, linked);
+
+    FileStoreOptions nextOptions;
+    nextOptions.directory = m_directory / GenerateUuidV4();
+    nextOptions.cleanupInactiveGenerations = true;
+    FileStore next(nextOptions);
+    EXPECT_FALSE(std::filesystem::exists(stale / managedName));
+    EXPECT_TRUE(std::filesystem::exists(stale / "keep.txt"));
+    EXPECT_TRUE(std::filesystem::exists(unmanaged / managedName));
+    EXPECT_TRUE(std::filesystem::is_symlink(linked));
+    EXPECT_TRUE(std::filesystem::exists(activeOptions.directory / managedName));
+    std::array<char, 3> bytes{};
+    std::size_t read = 0;
+    std::string error;
+    ASSERT_TRUE(lease->Read(0, bytes.data(), bytes.size(), read, error)) << error;
+    EXPECT_EQ(std::string(bytes.data(), read), "abc");
+    lease.reset();
+    nextOptions.directory = m_directory / GenerateUuidV4();
+    FileStore subsequent(nextOptions);
+    EXPECT_FALSE(std::filesystem::exists(activeOptions.directory / managedName));
 }
 
 TEST_F(PayloadTest, FileReadRequiresBudgetAndSupportsBoundaries)

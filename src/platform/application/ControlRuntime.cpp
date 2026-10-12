@@ -31,7 +31,7 @@ ControlRuntime::ControlRuntime(
     , m_endpoint(options.rpcEndpoint)
     , m_localExecution(localExecution)
     , m_localClient(localClient)
-    , m_streams(TaskStreamOptions{std::move(files), options.maxLiveSessions, 4, options.maxTemporaryDataBytes})
+    , m_streams(TaskStreamOptions{std::move(files), options.maxLiveSessions, 4, options.maxPayloadCacheBytes})
     , m_projection(OpenProjection(options.projection))
     , m_nodeClient(NodeExecutionClientOptions{options.nodeRpc.connectTimeoutMs, options.nodeRpc.rpcTimeoutMs})
     , m_nodeProbe(NodeProbeClientOptions{

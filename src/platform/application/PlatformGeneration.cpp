@@ -36,8 +36,9 @@ PlatformGeneration::~PlatformGeneration()
 void PlatformGeneration::Prepare()
 {
     payload::FileStoreOptions fileOptions;
-    fileOptions.directory = m_options.temporaryDataDirectory / m_instanceId;
-    fileOptions.maxTotalBytes = m_options.maxTemporaryDataBytes;
+    fileOptions.directory = m_options.payloadDirectory / m_instanceId;
+    fileOptions.cleanupInactiveGenerations = true;
+    fileOptions.maxTotalBytes = m_options.maxPayloadCacheBytes;
     fileOptions.maxResultBytes = m_options.maxInputBytes;
     fileOptions.minFreeBytes = m_options.results.minFreeBytes;
     m_files = std::make_shared<payload::FileStore>(std::move(fileOptions));

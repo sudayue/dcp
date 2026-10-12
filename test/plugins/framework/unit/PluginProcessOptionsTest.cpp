@@ -29,6 +29,15 @@ protected:
     std::filesystem::path m_path;
 };
 
+TEST_F(PluginProcessOptionsTest, LoadsPayloadCacheAndRejectsLegacyDataKeys)
+{
+    const auto options = Read("payload_directory: /tmp/payload\nmax_payload_cache_bytes: 33554432\n");
+    EXPECT_EQ(options.payloadDirectory, "/tmp/payload");
+    EXPECT_EQ(options.maxPayloadCacheBytes, 33554432U);
+    EXPECT_THROW(Read("temporary_data_directory: /tmp/old\n"), std::invalid_argument);
+    EXPECT_THROW(Read("max_temporary_data_bytes: 33554432\n"), std::invalid_argument);
+}
+
 TEST_F(PluginProcessOptionsTest, ExplicitEmptyOrNullEnabledOperationsFail)
 {
     EXPECT_THROW(Read("enabled_operations: []\n"), std::invalid_argument);

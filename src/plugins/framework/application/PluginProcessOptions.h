@@ -37,8 +37,8 @@ struct PluginProcessOptions
     std::size_t maxRetainedInputBytes = 64 * 1024 * 1024;
     std::size_t maxCallInputBytes = 64 * 1024 * 1024;
     std::size_t maxCallWindow = 4;
-    std::filesystem::path temporaryDataDirectory = "data/plugin_data";
-    std::size_t maxTemporaryDataBytes = 1024 * 1024 * 1024;
+    std::filesystem::path payloadDirectory = "data/plugin_payload";
+    std::size_t maxPayloadCacheBytes = 1024 * 1024 * 1024;
     /// 空列表表示启用完整定义；非空列表须为发布的有效非重复子集。
     std::vector<std::string> enabledOperations;
     /// 具体程序的操作资源合同，可低于完整发布总额；宿主按实例覆盖取更小值并登记实际能力。

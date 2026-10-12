@@ -97,8 +97,9 @@ bool PluginHostGeneration::Start(std::string& error)
     auto admission = std::make_shared<RuntimeAdmission>(status.policy.maxLiveSessions, m_options.maxRetainedInputBytes);
     auto activity = std::make_shared<RuntimeActivity>(limits.maxRunning);
     payload::FileStoreOptions fileOptions;
-    fileOptions.directory = m_options.temporaryDataDirectory / status.instanceId;
-    fileOptions.maxTotalBytes = m_options.maxTemporaryDataBytes;
+    fileOptions.directory = m_options.payloadDirectory / status.instanceId;
+    fileOptions.cleanupInactiveGenerations = true;
+    fileOptions.maxTotalBytes = m_options.maxPayloadCacheBytes;
     fileOptions.maxResultBytes = std::max(limits.maxInputBytes, limits.maxResultBytes);
     m_files = std::make_shared<payload::FileStore>(std::move(fileOptions));
     TaskStreamOptions streamOptions;
@@ -115,7 +116,7 @@ bool PluginHostGeneration::Start(std::string& error)
         throw std::invalid_argument("逻辑任务及子调用的流容量越界");
     }
     streamOptions.maxSessions = status.policy.maxLiveSessions * streamsPerTask;
-    streamOptions.maxOutgoingBytes = m_options.maxTemporaryDataBytes;
+    streamOptions.maxOutgoingBytes = m_options.maxPayloadCacheBytes;
     m_streams = std::make_shared<TaskStream>(std::move(streamOptions));
     auto enabled = m_options.enabledOperations;
     if (enabled.empty()) {

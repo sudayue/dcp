@@ -15,8 +15,8 @@ rpc_threads: 4
 solver_threads: 1
 execution_timeout_ms: 120000
 shutdown_timeout_ms: 5000
-temporary_data_directory: data/plugin_data
-max_temporary_data_bytes: 1073741824
+payload_directory: data/plugin_payload
+max_payload_cache_bytes: 1073741824
 log_file: logs/plugins/acoustic_node01.log
 datasets:
   - dataset_id: sound

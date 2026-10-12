@@ -98,7 +98,7 @@ protected:
         options.httpPort = test::AllocateAvailablePort();
         options.projection.dbPath = m_directory / "projection.db";
         options.results.directory = m_directory / "results";
-        options.temporaryDataDirectory = m_directory / "temporary";
+        options.payloadDirectory = m_directory / "temporary";
         options.results.minFreeBytes = 0;
         return options;
     }

@@ -38,6 +38,8 @@ struct FileStoreOptions
     std::size_t maxResultBytes = 128 * 1024 * 1024;
     std::size_t minFreeBytes = 256 * 1024 * 1024;
     std::size_t maxDownloads = 16;
+    /// 用于 UUID 代次缓存目录；只清理同级已无独占持有者的受管文件，不恢复任务。
+    bool cleanupInactiveGenerations = false;
 };
 
 /** @brief 已原子发布的文件元数据；不借读取租约、不消耗下载容量。 */

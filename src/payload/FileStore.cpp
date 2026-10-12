@@ -180,6 +180,38 @@ void CleanupOrphans(int directoryDescriptor)
     }
 }
 
+void CleanupInactiveGenerations(const std::filesystem::path& current)
+{
+    const auto generation = current.filename().string();
+    if (!IsValidUuid(generation)) {
+        throw std::invalid_argument("代次载荷缓存目录必须以 UUID 命名");
+    }
+    const auto parent = current.parent_path();
+    const FileDescriptor parentDirectory(open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    if (parentDirectory.Get() < 0) {
+        throw std::runtime_error(StorageError("打开代次缓存父目录失败"));
+    }
+    for (const auto& entry : std::filesystem::directory_iterator(parent)) {
+        const auto name = entry.path().filename().string();
+        if (name == generation || !IsValidUuid(name)) {
+            continue;
+        }
+        // 不跟随目录或 owner 符号链接；没有受管标记的目录不属于本存储。
+        const FileDescriptor directory(
+            openat(parentDirectory.Get(), name.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+        );
+        if (directory.Get() < 0) {
+            continue;
+        }
+        const FileDescriptor owner(openat(directory.Get(), ".DcpResultOwner", O_RDWR | O_CLOEXEC | O_NOFOLLOW));
+        if (owner.Get() < 0 || flock(owner.Get(), LOCK_EX | LOCK_NB) != 0) {
+            continue;
+        }
+        // FileLease 也持有独占锁，只有实际使用期已结束的代次才能取得清理权。
+        CleanupOrphans(directory.Get());
+    }
+}
+
 }  // namespace
 
 struct FileLease::Impl
@@ -306,6 +338,9 @@ struct FileStore::Impl
             throw std::runtime_error(StorageError("无法取得结果目录独占权"));
         }
         CleanupOrphans(resources->directory.Get());
+        if (this->options.cleanupInactiveGenerations) {
+            CleanupInactiveGenerations(this->options.directory);
+        }
     }
     bool Erase(const std::string& objectId, const std::shared_ptr<StoredFile>& expected = {})
     {
