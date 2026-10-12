@@ -1,6 +1,19 @@
 # Common 模块测试构建配置
 # 测试通用模块：协议和 YAML 基础读取
 
+dcp_add_gtest(dcp_infra_file_descriptor_test
+    MODULE infra LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/infra/file/unit/UniqueFileDescriptorTest.cpp
+    LIBS dcp::file)
+dcp_add_gtest(dcp_infra_sha256_test
+    MODULE infra LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/infra/crypto/unit/Sha256Test.cpp
+    LIBS dcp::crypto)
+dcp_add_gtest(dcp_infra_log_macro_test
+    MODULE infra LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/infra/log/unit/LogMacroTest.cpp
+    LIBS dcp::log)
+
 
 
 

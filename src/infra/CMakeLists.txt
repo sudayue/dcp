@@ -19,3 +19,20 @@ add_library(dcp::identity ALIAS dcp_identity)
 target_include_directories(dcp_identity PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(dcp_identity PRIVATE stduuid::stduuid dcp::warnings)
 set_target_properties(dcp_identity PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# 文件资源与摘要独立于业务合同。
+add_library(dcp_file INTERFACE)
+add_library(dcp::file ALIAS dcp_file)
+target_include_directories(dcp_file INTERFACE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(dcp_file INTERFACE dcp::warnings)
+
+add_library(dcp_crypto STATIC crypto/Sha256.cpp)
+add_library(dcp::crypto ALIAS dcp_crypto)
+target_include_directories(dcp_crypto PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(dcp_crypto PRIVATE OpenSSL::Crypto dcp::warnings)
+set_target_properties(dcp_crypto PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+add_library(dcp_storage STATIC storage/FileStore.cpp)
+add_library(dcp::storage ALIAS dcp_storage)
+target_include_directories(dcp_storage PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(dcp_storage PRIVATE dcp::file dcp::crypto dcp::identity dcp::log dcp::warnings)

@@ -12,11 +12,9 @@
 #include <cctype>
 #include <cerrno>
 #include <chrono>
-#include <filesystem>
 #include <limits>
 #include <mutex>
 #include <stdexcept>
-#include <system_error>
 #include <vector>
 
 #include <spdlog/sinks/rotating_file_sink.h>
@@ -67,12 +65,6 @@ void Init(const LogConfig& config, const std::string& filePath)
             sinks.push_back(std::make_shared<spdlog::sinks::stdout_color_sink_mt>());
         }
         if (!filePath.empty()) {
-            // spdlog 的 sink 不会创建父目录，此处先建
-            std::filesystem::path logPath(filePath);
-            if (logPath.has_parent_path()) {
-                std::error_code errorCode;
-                std::filesystem::create_directories(logPath.parent_path(), errorCode);
-            }
             sinks.push_back(
                 std::make_shared<spdlog::sinks::rotating_file_sink_mt>(filePath, config.maxSize, config.maxFiles)
             );

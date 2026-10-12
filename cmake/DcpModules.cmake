@@ -110,6 +110,17 @@ dcp_register_module(dcp_config infra.config utility
     HEADERS
         src/infra/config/YamlReader.h
 )
+dcp_register_module(dcp_file infra.file utility
+    HEADERS src/infra/file/UniqueFileDescriptor.h
+)
+dcp_register_module(dcp_crypto infra.crypto utility
+    SOURCES src/infra/crypto/Sha256.cpp
+    HEADERS src/infra/crypto/Sha256.h
+)
+dcp_register_module(dcp_storage infra.storage state
+    SOURCES src/infra/storage/FileStore.cpp
+    HEADERS src/infra/storage/FileStore.h
+)
 dcp_register_module(dcp_payload payload state
     SOURCES
         src/payload/FileStore.cpp
