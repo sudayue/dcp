@@ -13,7 +13,7 @@
 公共服务入口统一传输预算、日志/信号、退出保障和启动/停止顺序，不扫描或启动其他插件。
 
 PluginRuntimeRpc 只解码、编码并拥有请求/回复。线协议原输入预留由运行时发放，RPC 持有到真实尾部；
-运行时另行预留业务拥有副本。DataRef 通过拥有型读取端口获取，DataReadLease 统一核对长度和摘要。
+运行时另行预留业务拥有副本。流接收器统一核对长度和摘要，接收完成后运行时拥有本地内存或文件。
 
 ComputeRuntime 保留有界队列、线程、期限通知和真实返回尾部；WorkflowRuntime 保留工作流栈和调用窗口，
 等待归还 RuntimeActivity，恢复前重新获取。RuntimeAdmission 维护共享会话和输入，ExecutionTracker
@@ -49,4 +49,4 @@ RPC 编码失败作为传输事实报告，不改变已提交的业务结果。T
 停止先 CloseInvocations，保留报告通道直到执行尾部退出，再 Close 全部通信并确认排空。
 
 PluginTaskRpcBinding 只依赖公共任务合同，绑定本机节点服务与节点 UUID。共同通信账本归 transport，
-生产者与读取运行能力归 data；插件不包含/链接 Platform 内部协议或 RPC 支持。
+本地载荷与文件缓存归 payload；插件不包含/链接 Platform 内部协议或 RPC 支持。

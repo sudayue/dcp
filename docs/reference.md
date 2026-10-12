@@ -38,18 +38,18 @@ build/debug/bin/dcp_platform --config=config/platform.yaml
 `platform.control_endpoint` 登记，提供插件登记和执行。`platform.rpc_endpoint` 是固定
 节点地址，必须可被控制节点及本机插件访问。execution 的控制地址不能指向自身。
 具体插件使用 `platform_endpoint` 配置连接该 RPC 地址，旧 worker_endpoint 配置拒绝。
-当前 HTTP 路径为 `/api/dcp/v3/`，旧 v2 路由返回 404。v7 Compute/Workflow 已接入正式宿主；
+当前 HTTP 路径为 `/api/dcp/v3/`，旧 v2 路由返回 404。v8 Compute/Workflow 已接入正式宿主；
 VERSION 为 4.0.0；正式组件为 platform/acoustic/model，完整声学计算由 dcp_acoustic 承担。
 
 ```text
-HTTP v3 -> Platform(control) -> RPC v7 Platform(execution) -> RPC v7 Plugin Process
+HTTP v3 -> Platform(control) -> RPC v8 Platform(execution) -> RPC v8 Plugin Process
 combined = 同进程控制与执行组件，本地 NodeExecutionService 直接派发
 ```
 
 ```text
-src/contracts/ 公共执行、发布、任务绑定、结果与数据引用值合同
+src/contracts/ 公共执行、发布、任务绑定、结果与回执值合同
 src/infra/     配置、日志、身份和网络基础工具
-src/data/      共同数据存储、发布、租约和传输
+src/payload/   本地载荷所有权、文件缓存和完整接收
 src/transport/ 共同执行 codec 与任务通信
 src/platform/  application、job、node、execution、api、projection
 src/modules/   environment、acoustic 的领域实现
@@ -59,7 +59,7 @@ src/modules/acoustic/Contract/   业务纯值和结果合成
 
 `PluginHostApp` 在具体进程内组合 Runtime、监听和登记；它不创建其他插件进程。
 算法进程通过 dcpctl、systemd 或人工显式启动。Worker 不扫描、加载或启动算法。
-具体加载器统一接入 PluginExecutor 和 RPC v7，公共定义不携带来源分类。
+具体加载器统一接入 PluginExecutor 和 RPC v8，公共定义不携带来源分类。
 首期不提供通用可安装 Plugin SDK；后续 SDK 接入插件仍需明确业务适配和生命周期。
 
 ## 3. 配置
@@ -120,11 +120,14 @@ platform:
 内部调用使用本机任务 RPC，不能调用 HTTP 根队列；每个 Execute 的 任务绑定 必须来自当前控制绑定，
 插件向本机领取一次执行权，重复 任务绑定 不重试。各任务自己的剩余期限逐跳收紧。
 
-大于64KiB的内部载荷使用生产者DataRef，真实长度计入输入和结果预算；端点来自已验证登记，
-引用不含URL或路径。通用数据分块为1MiB，并发4，生产者退出后新获取明确失败。
-插件 `temporary_data_directory` 默认 `data/plugin_data`，平台 `platform.temporary_data_directory`
-默认 `data/platform_data`，每次进程代次使用UUID子目录；`max_temporary_data_bytes` 默认1GiB。
-控制最终结果使用独立的 `platform.results` 存储和下载租约，不与临时数据预算合并。
+正式根/子调用通过绑定流推送输入、返回完整结果；中间 Platform 有界中转，不存储完整正文。
+接收器在 64 KiB 以内使用内存，更大正文使用文件，块上限 1 MiB。保留的 v8 内联 RPC 上限 64 KiB。
+插件 `payload_directory` 默认 `data/plugin_payload`，平台 `platform.payload_directory`
+默认 `data/platform_payload`，每代使用 UUID 子目录；`max_payload_cache_bytes` 默认 1 GiB。
+旧 temporary_data_directory/max_temporary_data_bytes 明确拒绝并提示新键，不自动迁移目录或恢复任务。
+控制最终结果使用独立的 `platform.results` 存储和下载许可。
+HTTP /metrics 与 plugin_probe 的 payload 对象包含 cached_bytes、reserved_bytes、registered_files、active_reads；
+探针 task_transfers 报告实际流会话。旧发布/远端读取/消费指标已删除。
 
 ```yaml
 instance_name: acoustic_node01
@@ -370,7 +373,7 @@ manual dcpctl 不提供自动监督或自动重启；需要监督时由进程管
 ## 8. 网络与版本边界
 
 平台没有调用者认证；实例 UUID 用于代际隔离，不是安全凭证。网络访问控制由部署环境提供。
-内部 RPC v7、HTTP v3 和静态 schema 7 要整套切换，不能与旧宿主/旧 RPC 混用。
+Platform、插件与探针的 RPC v8 要整套切换；HTTP v3 与静态 schema 7 保持，不能与旧宿主/旧 RPC 混用。
 首期 Job 不持久恢复，Master 重启后旧 Job 返回 404；正常 TTL 保证不覆盖磁盘故障或人工破坏。
 日志不记录完整业务 payload，关联使用 job_id/request_id/plugin_id/version/package_digest/instance_id。
 
@@ -391,7 +394,7 @@ environment 通过 sound_speed/bathymetry 的 dataset_id/time_index 选择服务
 
 `python3 test/scripts/test_component_packages.py --build-dir build/release` 从当前快照重新生成三个组件，
 安装到隔离前缀后执行完整声学三拓扑及Model两种ABI。普通HTTP消费者只使用包内protobuf定义，
-不链接声学SDK。声学环境由小型合成NetCDF夹具提供，覆盖窗口、Single/ACT/MIX、真实回执和DataRef；
+不链接声学SDK。声学环境由小型合成NetCDF夹具提供，覆盖窗口、Single/ACT/MIX、真实回执和大载荷文件交付；
 大规模真实海洋数据集的运行不包含在该安装测试内。
 完整命令和实际覆盖结果见 [验证记录](verification.md)。
 
@@ -402,7 +405,7 @@ Conan 版本固定于 `conan/CONAN_VERSION`（当前 2.29.1）；所有构建、
 Platform 的 `platform.max_input_bytes` 统一控制接收与发布广告上限（默认 16 MiB，范围 1 字节至 256 MiB）；实际每插件广告取本上限与插件上限较小值。Model 输入和成功结果允许任意合法 JSON 值，宣告成功前核对结果为合法 JSON，错误文本不包装成成功的 model.json。Runtime 期限/停止通知在有界通知线程中执行，回调尾部保留真实槽位及队列额度，停止等待遵守 shutdown_timeout_ms。
 
 /status：控制能力未就绪返回 503，就绪返回 200；combined 完成本地节点登记后才发布 ready。
-内部 v7 ReportPlugins 必须携带大于上次的非零 report_sequence；旧协议节点须同步升级。
+内部 v8 ReportPlugins 必须携带大于上次的非零 report_sequence；旧协议节点须同步升级。
 
 ## 公共合同与协议开发
 
@@ -417,20 +420,20 @@ TaskInvocationClient 的 CloseInvocations 保留最终报告，所有执行尾�
 
 ## 数据与协议开发归属
 
-公共 C++ 值合同及独立公共 Proto 位于 contracts；共同运行实现位于 data、transport。
+公共 C++ 值合同及独立公共 Proto 位于 contracts；共同运行实现位于 payload、transport。
 Platform 内部协议及 RPC 支持归所属业务，插件绑定归 framework/execution。
-测试入口增加 data、transport suite；生成入口必须显式声明 IMPORT_DIRS/DEPENDS，重复文件或生成名配置失败。
+测试入口提供 payload、transport suite；生成入口必须显式声明 IMPORT_DIRS/DEPENDS，重复文件或生成名配置失败。
 
-### RPC v7 切换
+### RPC v8 切换
 
-Platform、Plugin Process 和 plugin_probe 使用同一 RPC v7；不支持与 v5 进程混跑。
+Platform、Plugin Process 和 plugin_probe 使用同一 RPC v8；不支持与 v7 或更早进程混跑。
 切换时先停止根接纳，按现有取消/排空流程结束旧任务，再停止旧插件与平台，按依赖顺序启动新组件。
 不恢复或重放旧执行。HTTP 仍为 /api/dcp/v3/，声学 protobuf v1、算法 ABI 和数据库 Schema 不变。
 所有任务 RPC 通过 taskId 定位权威记录，删除了 TaskScope 消息及独立 scopeId。
 
-### contracts/data v7 切换与回退
+### 数据库 schema 7 切换与回退
 
-Platform、插件进程、探针和运维脚本必须整套使用 RPC v7。HTTP 继续使用 /api/dcp/v3，
+Platform、插件进程、探针和运维脚本必须整套使用 RPC v8。HTTP 继续使用 /api/dcp/v3，
 插件发现/Probe/运维投影不再返回 source 或 adapter；静态包检查仍输出加载登记所需的 adapter。
 新登记 JSON 拒绝 source 字段。声学请求 protobuf v1 和 Model 算法 ABI 保持。
 

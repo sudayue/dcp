@@ -1,5 +1,64 @@
 # DCP 验证约定
 
+## 2026-10-12：任务载荷与执行交付最终收口
+
+实现和完整行为已完成，未提交、部署或发布。最终调用链统一使用 RPC v8；HTTP v3、声学 protobuf v1、
+Model ABI、数据库 schema 7 保持。新配置见 reference.md；运行组件需整体升级，旧缓存不恢复任务。
+
+实际证据均在 `build/task-payload-refactor/`，不把历史批次作为最终通过证明：
+
+| 实际命令与范围 | 实际结果 | 日志 |
+|---|---|---|
+| `./scripts/build.sh debug`；`./scripts/run_tests.sh debug -- --parallel 3` | 正式构建通过；全量 106/107，283.86 秒，唯一失败是打包期间文档被修改 | final-debug-build.log、final-debug-tests.log |
+| `./scripts/run_tests.sh debug --regex '^dcp_scripts_component_packages_test$'` | 文档稳定后打包、组合安装、HTTP 消费复验 1/1，124.77 秒；未写成单次全量 107/107 | final-debug-package-recheck.log |
+| `./scripts/build.sh release`；`./scripts/run_tests.sh release -- --parallel 3` | 正式构建与全量 107/107，175.72 秒 | final-release-build.log、final-release-tests.log |
+| Debug/Release 精确选择 `dcp_transport_execution_codec_test` | 分别 1/1，包含 64 KiB 临界、超限、调用方更小预算及纯交付元数据 | final-inline-boundary-debug.log、final-inline-boundary-release.log |
+| 既有 ASan/UBSan 重建十个载荷/通信/任务/运行时目标和 Platform/插件夹具，再运行十目标与十二种正式进程场景 | 22/22，24.00 秒，泄漏检查沿用 BrpcLeak.supp，无新增抑制 | final-asan-build-third.log、final-asan-tests.log |
+| 最后补齐旧 UUID 代次缓存清理：Debug/Release 存储、PlatformApp、PluginHost 和三种大结果拓扑 | 两配置分别 6/6；Debug 最后读取者退出断言再精确复验存储 1/1 | generation-cleanup-debug.log、generation-cleanup-release.log、generation-cleanup-debug-final.log |
+| 上项改动的 ASan/UBSan 存储与十二种进程场景 | 13/13，23.64 秒；活动 FileLease 保留目录锁，旧受管文件清理不影响活动读取、普通文件、非受管目录或目录符号链接 | generation-cleanup-asan-build.log、generation-cleanup-asan-tests.log |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/{debug,release}` | 两模式生产禁链、源码/头归属、实际头闭包、独立消费者与动态库检查通过 | final-debug-dependencies-accepted.log、final-release-dependencies-accepted.log |
+| LLVM18 `verify.sh format` 选择本次改动手写文件；`git diff --check` | 137 个本次修改手写文件通过 | final-format.log |
+| LLVM18 `verify.sh tidy --mode debug` 选择 FileStore、Payload、TaskStream、ExecutionCodec、JobRegistry、TaskCoordinator、PlatformConfig、PluginProcessOptions，最后 FileStore 再复验 | 无阻断；复杂度和必要拥有参数提示保留，未降低告警或新增抑制 | final-tidy.log、generation-cleanup-tidy.log |
+
+删除后首次 Debug 全量 102/107 中，五项失败来自仍返回版本 7 的测试对端及旧模块依赖门禁清单。
+对端与门禁按 v8/current modules 修正，未降低身份校验；最终全量除打包时序之外通过。
+本次完整业务覆盖包含大输入/结果、根/子回传、同实例/跨插件/远程拓扑、嵌套/取消、零字节调用、
+拒绝握手、容量/期限、回调重入和真实通信尾部；保留原队列与信用上限，没有恢复或重新投递执行。
+
+最终缓存补充晚于两次全量，由上述两配置六目标和 ASan 十三目标覆盖，未将它描述为后续再跑全量。
+未新增 TSan、aarch64 或多机实网结论。历史失败和复验日志保留。最后仅同步 v8 注释、诊断和帮助文本，两模式全部正式程序再次编译通过（final-debug-comment-build.log、final-release-comment-build.log）。
+
+
+## 2026-10-11：任务载荷重构阶段一
+
+实现进度及剩余范围见 [任务载荷重构记录](DCP_1011_任务载荷与执行交付重构方案.md#实施进度)。
+本阶段新增本地 Payload/Receiver 和 FileStore 增量写入，原数据链与 Job 存储共用该实现；
+Compute 任务记录可直接拥有本地文件，取得执行槽后按独立内存预算读取。
+RPC v7 输入准备和远端结果发布链仍在使用，以下证据不表示新的网络交付链完成。
+
+实际日志位于 `build/task-payload-refactor/`：Debug 正式构建通过，最终正式全量测试 108/108
+（`debug-all-recheck.log`，211.55 秒）；相关八目标专项通过；既有 ASan/UBSan 四目标 4/4
+（载荷、Compute、Job Registry/结果存储），泄漏检查仅沿用既有 BrpcLeak.supp。
+Debug 依赖门禁通过，四个实现编译单元 LLVM18 tidy 无阻断，17 个改动手写文件格式和差异检查通过。
+首次 C++17 编译和格式阻断均修正后复验，失败日志保留。未执行 Release、TSan、aarch64 或多机实网。
+
+## 2026-10-11：流交付组件与根结果接收
+
+TaskStream 真实 brpc 连接测试覆盖 15 个用例；JobRegistry 可将接收正文直接写入已预留的根结果文件。
+客户端、服务端分别维护阶段；无正文阶段使用枚举，只有实际持有载荷或接收资源的阶段使用 variant 分支。
+会话不含 lifetime 自保活成员，WaitDrained 包含发送工作项与回调尾部。
+
+日志位于 `build/task-payload-refactor/`：`./scripts/build.sh debug` 通过；
+`./scripts/run_tests.sh debug -- --parallel 3` 全量 109/109（`stream-debug-all.log`，212.48 秒）。
+其后仅收敛 TaskStream 阶段表示，正式测试入口精确选择该目标重建复验通过
+（`stream-enum-final-debug.log`）；既有 ASan/UBSan 配置对载荷、流组件和 JobRegistry 三目标 3/3，
+阶段表示调整后再重建复验流目标 1/1（`stream-asan-final-tests.log`、`stream-enum-final-asan.log`）。
+泄漏检查仅沿用既有 BrpcLeak.supp。依赖门禁及选定实现的 LLVM18 检查通过，首次阻断修正后复验。
+
+这些入口尚未接入正式 Platform/插件调用链，生产仍使用 RPC v7 及远端引用，不能据此宣称 v8 交付迁移完成。
+未新增 Release、TSan、aarch64 或多机实网证据。进度及剩余范围见
+[重构记录](DCP_1011_任务载荷与执行交付重构方案.md#流交付组件与根结果接收)。
+
 ## 2026-10-11：Platform / Plugins 架构整改
 
 实现及行为对应关系见 [本轮审查与实施记录](reviews/platform-plugins-architecture-2026-10-11.md#整改实施记录)。
@@ -1575,3 +1634,15 @@ ASan/UBSan 复用 `build/asan` 的 `-fsanitize=address,undefined -fno-omit-frame
 
 边界：两种模式均执行完整回归并对失败项修正复验，未宣称某一次全量运行直接达到 107/107。
 未覆盖全仓 tidy、完整 TSan、ARM 实机、多机器和新容器重建。组件安装仅在测试临时目录进行；没有部署或发布。
+
+## 2026-10-12 任务载荷与正式根/子交付检查点
+
+正式根与子调用已使用有界流，子结果由父插件拥有，文件仅在父 activity 消费。
+这是旧接口删除和 RPC v8 协调升级前的检查点，不是整套重构完成记录。
+证据：`build/task-payload-refactor/`；完整行为与未完成项见 [重构方案](DCP_1011_任务载荷与执行交付重构方案.md)。
+
+- `./scripts/build.sh debug` 与 `./scripts/run_tests.sh debug -- --parallel 3`：110/110，212.03 秒，`workflow-production-all.log`。
+- 六个专项各十轮通过，包含同实例/跨插件/远程大结果：`workflow-production-repeat.log`。
+- 五个涉及实现单元 LLVM18 tidy 无阻断：`workflow-native-tidy-first.log`。
+- ASan/UBSan/泄漏专项十八目标初次 17/18；回调构造回滚整改后协调目标复验通过，`workflow-native-asan-tests.log`、`workflow-completion-asan-tests.log`。
+- 未覆盖本阶段 Release、完整 TSan、ARM 实机或多机实网；未部署、发布或提交。

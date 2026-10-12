@@ -32,7 +32,7 @@ NodeSession 接收完整拥有型插件广告读取端口，远端 NodeControlCl
 节点变更通知 NodeProjection 重新取得最新快照；投影失败、阻塞和重试不回滚登记或占用目录锁。
 
 启动/停止串行，失败回滚保留未排空整代，关闭新准入并拒绝重启；停止中保留取消、状态与退出报告接口。
-节点与插件替换按 endpoint+UUID 隔离，重新登记不重放计算。协议仍为 HTTP v3/RPC v7。
+节点与插件替换按 endpoint+UUID 隔离，重新登记不重放计算。协议仍为 HTTP v3/RPC v8。
 目录平铺不合并构建角色：每个域按实际需要拥有 values、状态和 transport 目标；application 装配所有端口。
 
 公共执行/身份/载荷合同来自 contracts，公共线上合同来自 contracts/protocol，共同通信来自 transport；本目录不再保留 common/Protocol。
@@ -48,5 +48,5 @@ HTTP 结果统计使用只读端口，下载经 JobService 校验状态与保留
 内部目录规则不暴露给投影；RuntimeDb 仍负责现有受管 Schema 的非权威对账。
 
 Platform 的内部节点/执行/TaskControl 协议各归所属业务；RPC 支持窄目标不链接状态服务。
-node/DataResolverRpc 解析已验证生产者，node/TaskControlRpcBinding 绑定控制服务与控制 UUID。
+node/TaskControlRpcBinding 绑定控制服务与控制 UUID。
 HTTP 数据视图由 application 组合三个独立快照；公共数据服务不依赖 Platform 运维类型。
