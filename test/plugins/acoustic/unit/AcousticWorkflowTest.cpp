@@ -115,11 +115,13 @@ struct CallDriver
                         ++dispatched;
                         PluginExecutionContext budget;
                         budget.maxResultBytes = inputs[index].maxResultBytes;
+                        // 作者只交付原始字节；测试驱动模拟控制端对冻结操作的编码选择。
+                        inputs[index].request.input = ExecutionPayload(
+                            PayloadEncoding::kProtobuf, std::move(inputs[index].request.input).TakeBytes()
+                        );
                         auto result = test::CompleteExecutorResult(
-                            solver.Execute(inputs[index].request, budget),
-                            {kTarget, "solve_section", inputs[index].request.input.Schema()},
-                            {"acoustic.section.result", 1, PayloadEncoding::kProtobuf},
-                            "f5062d40-b8fd-4c99-a86f-c0d20764c36e"
+                            solver.Execute(inputs[index].request, budget), {kTarget, "solve_section"},
+                            PayloadEncoding::kProtobuf, "f5062d40-b8fd-4c99-a86f-c0d20764c36e"
                         );
                         if (beforeConsume) {
                             beforeConsume(original, result);
@@ -154,9 +156,7 @@ ExecutorOutcome Calculate(
 {
     AcousticWorkflow workflow(kTarget, Catalog(environment), options);
     const auto context = driver.Context(resultLimit);
-    return workflow.ExecuteWorkflow(
-        {"calculation", "calculate", {"acoustic.calculation.request", 1, PayloadEncoding::kJson, json.dump()}}, context
-    );
+    return workflow.ExecuteWorkflow({"calculation", "calculate", {PayloadEncoding::kJson, json.dump()}}, context);
 }
 TEST(AcousticWorkflowTest, KeepsRepeatedOriginalSlotsAndEachActualChildReceipt)
 {
@@ -167,7 +167,7 @@ TEST(AcousticWorkflowTest, KeepsRepeatedOriginalSlotsAndEachActualChildReceipt)
     ASSERT_TRUE(result.IsSucceeded()) << result.message;
     EXPECT_EQ(driver.dispatched, 3U);
     acoustic::v1::CalculationResult decoded;
-    ASSERT_TRUE(decoded.ParseFromString(std::get<ExecutorSuccess>(result.value).result.bytes));
+    ASSERT_TRUE(decoded.ParseFromString(std::get<ExecutorSuccess>(result.value).result));
     ASSERT_EQ(decoded.sections_size(), 3);
     ASSERT_EQ(decoded.executions_size(), 3);
     EXPECT_EQ(decoded.sections(0).bearing_deg(), 90.0);
@@ -319,7 +319,7 @@ TEST(AcousticWorkflowTest, PhysicalFirstErrorStopsNewWindowAndDoesNotReturnParti
             result.output.frequencyHz += 1.0;
             auto encoded = std::get<std::string>(acoustic::SectionCodec::EncodeResult(result));
             outcome = ExecutionOutcome::Succeeded(
-                {"acoustic.section.result", 1, PayloadEncoding::kProtobuf, std::move(encoded)}, "",
+                {PayloadEncoding::kProtobuf, std::move(encoded)}, "",
                 ExecutionReceipt{kTarget, "solve_section", "f5062d40-b8fd-4c99-a86f-c0d20764c36e"}
             );
         }

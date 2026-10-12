@@ -9,6 +9,7 @@
 #include "acoustic/TlSolver.h"
 #include "acoustic/codec/CalculationJson.h"
 #include "acoustic/codec/SectionCodec.h"
+#include "contracts/BuiltinPlugins.h"
 #include "contracts/PluginContract.h"
 
 namespace dcp::plugin {
@@ -19,9 +20,8 @@ using execution_contract::PayloadEncoding;
 
 ExecutorOutcome AcousticSectionExecutor::Execute(const ExecutionRequest& request, const PluginExecutionContext& context)
 {
-    const auto& schema = request.input.Schema();
-    if (request.operation != acoustic::kSolveSectionOperation || schema.id != acoustic::kSectionTaskSchema ||
-        schema.version != acoustic::kSectionProtocolVersion || schema.encoding != PayloadEncoding::kProtobuf) {
+    if (request.operation != acoustic::kSolveSectionOperation ||
+        request.input.Encoding() != PayloadEncoding::kProtobuf) {
         return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "TL 操作或业务 schema 不匹配");
     }
     auto decoded = acoustic::SectionCodec::DecodeTask(request.input.Bytes());
@@ -63,29 +63,20 @@ ExecutorOutcome AcousticSectionExecutor::Execute(const ExecutionRequest& request
     if (bytes.size() > std::min<std::size_t>(context.maxResultBytes, acoustic::kMaxSectionResultBytes)) {
         return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "编码后的 TL 结果超过本次预算");
     }
-    return ExecutorOutcome::Succeeded(ExecutionPayload{
-        std::string(acoustic::kSectionResultSchema), acoustic::kSectionProtocolVersion, PayloadEncoding::kProtobuf,
-        std::move(bytes)
-    });
+    return ExecutorOutcome::Succeeded(std::move(bytes));
 }
 PluginDefinition AcousticDescriptor(std::string digest)
 {
     PluginDefinition descriptor;
-    descriptor.release.pluginId = "dcp.acoustic";
+    descriptor.release.pluginId = builtin::kAcoustic.Value();
     descriptor.displayName = "内置完整声学";
     descriptor.release.version = DCP_ACOUSTIC_PLUGIN_VERSION;
     descriptor.release.packageDigest = std::move(digest);
     descriptor.operations = {
-        {std::string(acoustic::kCalculateOperation),
-         {std::string(acoustic::kCalculationRequestSchema), 1, PayloadEncoding::kJson},
-         {std::string(acoustic::kCalculationResultSchema), 1, PayloadEncoding::kProtobuf},
-         PluginOperationKind::kWorkflow,
-         PluginOperationVisibility::kPublic},
-        {std::string(acoustic::kSolveSectionOperation),
-         {std::string(acoustic::kSectionTaskSchema), acoustic::kSectionProtocolVersion, PayloadEncoding::kProtobuf},
-         {std::string(acoustic::kSectionResultSchema), acoustic::kSectionProtocolVersion, PayloadEncoding::kProtobuf},
-         PluginOperationKind::kCompute,
-         PluginOperationVisibility::kInternal}
+        {std::string(acoustic::kCalculateOperation), PayloadEncoding::kJson, PayloadEncoding::kProtobuf,
+         PluginOperationKind::kWorkflow, PluginOperationVisibility::kPublic},
+        {std::string(acoustic::kSolveSectionOperation), PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf,
+         PluginOperationKind::kCompute, PluginOperationVisibility::kInternal}
     };
     descriptor.limits = {
         1, 63, 64 * 1024 * 1024, acoustic::kMaxSectionMessageBytes, acoustic::kMaxCalculationResultBytes

@@ -57,11 +57,11 @@ public:
     );
     ~TaskCoordinator();
     /** @brief 查询根合同及单个实际实例预算，不预留节点或任务树。 */
-    NodeAdmission InspectRoot(const execution_contract::ExecutionCall& invocation) const;
+    NodeAdmission InspectRoot(execution_contract::ExecutionCall& invocation) const;
     /** @brief 根 Job 接纳时冻结发布、操作和期限；复核结果空间已预留的输出合同。 */
     std::optional<execution_contract::ExecutionOutcome> AdmitRoot(
         const std::string& jobId, execution_contract::ExecutionCall& invocation, TaskTimePoint deadline,
-        std::optional<PayloadSchema> expectedOutput = std::nullopt
+        std::optional<PayloadEncoding> expectedOutputEncoding = std::nullopt
     );
     /** @brief 由 Job 的唯一终态通知封口；不表示实际执行和 RPC 已退出。 */
     void FinishRoot(const std::string& jobId);
@@ -89,29 +89,15 @@ public:
     std::optional<execution_contract::ExecutionOutcome> AuthorizeExecution(
         execution_contract::ExecutionAuthorization& metadata
     ) const;
-    /** @brief 具体实例选择后绑定根 taskId，再调用与子任务相同的执行端口。 */
+    /** @brief 绑定根 taskId 后发布完整任务；成功结果直接写入调用方已预留的接收端口。 */
     void ExecuteRoot(
         const std::string& jobId, execution_contract::ExecutionCall invocation, TaskTimePoint deadline,
-        execution_contract::ExecutionDone done
-    );
-    /** @brief 根结果交付到调用方已有预留；任务树和派发责任复用原根入口。 */
-    void ExecuteRootTask(
-        const std::string& jobId, execution_contract::ExecutionCall invocation, TaskTimePoint deadline,
         TaskPayloadReceiverFactory receiveResult, TaskDone done
-    );
-    bool HasTaskDelivery() const noexcept;
-    /** @brief 两次核对父授权及当前节点代次，子调用绕过 HTTP 根队列，完成可内联。 */
-    void InvokeChild(
-        execution_contract::ChildInvocation invocation, TaskTimePoint deadline, execution_contract::ExecutionDone done
     );
     void Close();
 
 private:
-    using Completion = std::variant<execution_contract::ExecutionDone, TaskDone, TaskReportDone>;
-    void ExecuteRootInput(
-        const std::string& jobId, execution_contract::ExecutionCall invocation, TaskTimePoint deadline, Completion done,
-        TaskPayloadReceiverFactory receiveResult
-    );
+    using Completion = std::variant<TaskDone, TaskReportDone>;
     struct Impl;
     void PrepareChildTaskRecord(
         const std::shared_ptr<Task>& task, execution_contract::ChildCallMetadata metadata, TaskTimePoint deadline

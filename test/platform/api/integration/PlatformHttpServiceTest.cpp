@@ -1,4 +1,4 @@
-/** @brief 正式 Master、Worker 和统一插件宿主的二进制 HTTP v3 纵向合同。 */
+/** @brief 正式 control、execution 和统一插件宿主的二进制 HTTP v4 纵向合同。 */
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -79,12 +79,13 @@ protected:
         masterOptions.projection.dbPath = m_directory / "runtime.db";
         masterOptions.results.directory = m_directory / "results";
         masterOptions.results.minFreeBytes = 0;
-        masterOptions.results.maxResultBytes = 2 * 1024 * 1024;
+        masterOptions.results.maxFileBytes = 2 * 1024 * 1024;
         masterOptions.results.maxTotalBytes = 8 * 1024 * 1024;
         masterOptions.jobs.resultRetention = 500ms;
         masterOptions.jobs.tombstoneRetention = 1s;
         masterOptions.dispatch.sweepInterval = 10ms;
         masterOptions.dispatch.maxPayloadBytes = 2 * 1024 * 1024;
+        masterOptions.invocationTimeout = m_invocationTimeout;
         masterOptions.http.payloadMaxLength = 2 * 1024 * 1024;
         m_master = std::make_unique<PlatformApp>(masterOptions);
         ASSERT_TRUE(m_master->Start());
@@ -92,6 +93,7 @@ protected:
         workerOptions.role = PlatformRole::kExecution;
         workerOptions.controlEndpoint = masterOptions.rpcEndpoint;
         workerOptions.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+        m_workerEndpoint = workerOptions.rpcEndpoint;
         workerOptions.registration.heartbeatInterval = 100ms;
         m_worker = std::make_unique<PlatformApp>(workerOptions);
         ASSERT_TRUE(m_worker->Start());
@@ -116,7 +118,7 @@ protected:
         const auto deadline = std::chrono::steady_clock::now() + 3s;
         bool online = false;
         while (std::chrono::steady_clock::now() < deadline) {
-            const auto response = m_client->Get("/api/dcp/v3/plugins/test.binary");
+            const auto response = m_client->Get("/api/dcp/v4/plugins/test.binary");
             if (response && response->status == 200) {
                 online = true;
                 break;
@@ -150,23 +152,10 @@ protected:
         m_master.reset();
         std::filesystem::remove_all(m_directory);
     }
-    httplib::Headers Headers(const std::string& timeout = "3000") const
-    {
-        return {
-            {"DCP-Plugin-Version", m_descriptor.release.version},
-            {"DCP-Package-Digest", m_descriptor.release.packageDigest},
-            {"DCP-Operation", "binary.copy"},
-            {"DCP-Input-Schema", "binary.input"},
-            {"DCP-Input-Schema-Version", "1"},
-            {"DCP-Request-Id", "http-request-1"},
-            {"DCP-Timeout-Ms", timeout},
-            {"DCP-Max-Result-Bytes", "2097152"}
-        };
-    }
-    Json Submit(const std::string& bytes, const std::string& timeout = "3000")
+    Json Submit(const std::string& bytes)
     {
         const auto response =
-            m_client->Post("/api/dcp/v3/plugins/test.binary/jobs", Headers(timeout), bytes, "application/x-protobuf");
+            m_client->Post("/api/dcp/v4/plugins/test.binary/binary.copy", bytes, "application/x-protobuf");
         if (!response || response->status != 202) {
             throw std::runtime_error("HTTP Job 未接纳");
         }
@@ -189,7 +178,42 @@ protected:
         }
         throw std::runtime_error("HTTP Job 未达到预期状态：" + lastStatus);
     }
+    std::unique_ptr<plugin::PluginHostApp> StartPublication(PluginDefinition definition)
+    {
+        plugin::PluginProcessOptions options;
+        options.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+        options.advertiseEndpoint = options.listenEndpoint;
+        options.platformEndpoint = m_workerEndpoint;
+        options.heartbeatInterval = 100ms;
+        const auto version = definition.release.version;
+        auto host = std::make_unique<plugin::PluginHostApp>(
+            options,
+            [definition = std::move(definition), gate = m_gate](std::string&) {
+                return std::optional<plugin::LoadedPlugin>{{definition, std::make_unique<HttpEchoExecutor>(gate)}};
+            }
+        );
+        std::string error;
+        if (!host->Start(error)) {
+            throw std::runtime_error("新发布未启动：" + error);
+        }
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        while (std::chrono::steady_clock::now() < deadline) {
+            const auto response = m_client->Get("/api/dcp/v4/plugins/test.binary");
+            if (response && response->status == 200) {
+                const auto directory = Json::parse(response->body);
+                for (const auto& release : directory.at("releases")) {
+                    if (release.at("version") == version) {
+                        return host;
+                    }
+                }
+            }
+            std::this_thread::sleep_for(5ms);
+        }
+        throw std::runtime_error("新发布未到达控制目录");
+    }
     int m_httpPort = 0;
+    std::chrono::milliseconds m_invocationTimeout{120000};
+    std::string m_workerEndpoint;
     std::filesystem::path m_directory;
     PluginDefinition m_descriptor;
     std::shared_ptr<EchoGate> m_gate = std::make_shared<EchoGate>();
@@ -198,7 +222,7 @@ protected:
     std::unique_ptr<plugin::PluginHostApp> m_plugin;
     std::unique_ptr<httplib::Client> m_client;
 };
-TEST_F(PlatformHttpServiceTest, InvalidSubmissionHeadersAreRejectedBeforeBodyArrives)
+TEST_F(PlatformHttpServiceTest, MissingContentTypeIsRejectedBeforeBodyArrives)
 {
     const int descriptor = socket(AF_INET, SOCK_STREAM, 0);
     ASSERT_GE(descriptor, 0);
@@ -215,11 +239,10 @@ TEST_F(PlatformHttpServiceTest, InvalidSubmissionHeadersAreRejectedBeforeBodyArr
     timeval timeout{1, 0};
     ASSERT_EQ(setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)), 0);
     const std::string headers =
-        "POST /api/dcp/v3/plugins/test.binary/jobs HTTP/1.1\r\n"
-        "Host: localhost\r\nContent-Length: 1048576\r\n"
-        "Content-Type: application/x-protobuf\r\n\r\n";
+        "POST /api/dcp/v4/plugins/test.binary/binary.copy HTTP/1.1\r\n"
+        "Host: localhost\r\nContent-Length: 1048576\r\n\r\n";
     ASSERT_EQ(send(descriptor, headers.data(), headers.size(), 0), static_cast<ssize_t>(headers.size()));
-    // 不发送任何 body；缺少 DCP 元数据仍须马上收到 400，不能等待一 MiB 数据。
+    // 不发送正文；Content-Type 缺失应在正文接收前返回 400。
     std::array<char, 1024> buffer{};
     const auto received = recv(descriptor, buffer.data(), buffer.size(), 0);
     ASSERT_GT(received, 0);
@@ -229,7 +252,7 @@ TEST_F(PlatformHttpServiceTest, InvalidSubmissionHeadersAreRejectedBeforeBodyArr
 
 TEST_F(PlatformHttpServiceTest, StorageMetricsObserveReservationsAndPublishedFilesWithoutChangingJobs)
 {
-    auto response = m_client->Get("/api/dcp/v3/metrics");
+    auto response = m_client->Get("/api/dcp/v4/metrics");
     ASSERT_TRUE(response);
     ASSERT_EQ(response->status, 200);
     EXPECT_EQ(Json::parse(response->body).at("result_store").at("used_bytes"), 0);
@@ -239,7 +262,7 @@ TEST_F(PlatformHttpServiceTest, StorageMetricsObserveReservationsAndPublishedFil
     const auto accepted = Submit("block");
     const auto url = accepted.at("status_url").get<std::string>();
     WaitState(url, "running");
-    response = m_client->Get("/api/dcp/v3/metrics");
+    response = m_client->Get("/api/dcp/v4/metrics");
     ASSERT_TRUE(response);
     const auto pending = Json::parse(response->body).at("result_store");
     EXPECT_EQ(pending.at("reserved_bytes"), 2 * 1024 * 1024);
@@ -250,14 +273,14 @@ TEST_F(PlatformHttpServiceTest, StorageMetricsObserveReservationsAndPublishedFil
     }
     m_gate->condition.notify_all();
     WaitState(url, "succeeded");
-    response = m_client->Get("/api/dcp/v3/metrics");
+    response = m_client->Get("/api/dcp/v4/metrics");
     ASSERT_TRUE(response);
     const auto published = Json::parse(response->body).at("result_store");
     EXPECT_EQ(published.at("reserved_bytes"), 0);
     EXPECT_EQ(published.at("used_bytes"), 5);
     EXPECT_EQ(published.at("cleanup_failures"), 0);
-    const auto head = m_client->Head("/api/dcp/v3/metrics");
-    const auto rejected = m_client->Post("/api/dcp/v3/metrics", "", "application/json");
+    const auto head = m_client->Head("/api/dcp/v4/metrics");
+    const auto rejected = m_client->Post("/api/dcp/v4/metrics", "", "application/json");
     ASSERT_TRUE(head);
     ASSERT_TRUE(rejected);
     EXPECT_EQ(head->status, 200);
@@ -293,42 +316,77 @@ TEST_F(PlatformHttpServiceTest, BinaryBodyCrossesBothFormalRpcHopsAndDownloadsWi
     EXPECT_EQ(result->get_header_value("DCP-Result-Bytes"), std::to_string(bytes.size()));
     EXPECT_EQ(m_gate->calls.load(), 1);
 }
-TEST_F(PlatformHttpServiceTest, DiscoveryExposesExplicitSchemasAndWholeCapacityProfile)
+TEST_F(PlatformHttpServiceTest, DiscoveryExposesOperationEncodingsAndWholeCapacityProfile)
 {
-    const auto response = m_client->Get("/api/dcp/v3/plugins");
+    const auto response = m_client->Get("/api/dcp/v4/plugins");
     ASSERT_TRUE(response);
     const auto directory = Json::parse(response->body);
     ASSERT_EQ(directory.at("plugins").size(), 1U);
     const auto& release = directory.at("plugins").at(0).at("releases").at(0);
     EXPECT_FALSE(release.contains("source"));
     EXPECT_FALSE(release.contains("adapter"));
-    EXPECT_EQ(release.at("operations").at(0).at("input").at("encoding"), "protobuf");
+    EXPECT_EQ(release.at("operations").at(0).at("input_encoding"), "protobuf");
+    EXPECT_EQ(release.at("operations").at(0).at("output_encoding"), "protobuf");
+    EXPECT_FALSE(release.at("operations").at(0).contains("input"));
     EXPECT_EQ(release.at("capacity_profiles").size(), 1U);
     EXPECT_EQ(release.at("capacity_profiles").at(0).at("max_running"), 1);
     EXPECT_EQ(release.at("capacity_profiles").at(0).at("max_queued"), 0);
 }
-TEST_F(PlatformHttpServiceTest, InvalidDuplicateAndUnknownReleaseRequestsNeverReachAlgorithm)
+TEST_F(PlatformHttpServiceTest, ContentTypeAndUnknownTargetsAreRejectedBeforeAlgorithm)
 {
-    auto duplicate = Headers();
-    duplicate.emplace("dcp-plugin-version", m_descriptor.release.version);
-    auto response =
-        m_client->Post("/api/dcp/v3/plugins/test.binary/jobs", duplicate, "input", "application/x-protobuf");
+    httplib::Request request;
+    request.method = "POST";
+    request.path = "/api/dcp/v4/plugins/test.binary/binary.copy";
+    request.body = "input";
+    request.headers.emplace("Content-Type", "application/x-protobuf");
+    request.headers.emplace("content-type", "application/x-protobuf");
+    auto response = m_client->send(request);
     ASSERT_TRUE(response);
     EXPECT_EQ(response->status, 400);
-    auto wrong = Headers();
-    wrong.erase("DCP-Package-Digest");
-    wrong.emplace("DCP-Package-Digest", std::string(64, 'b'));
-    response = m_client->Post("/api/dcp/v3/plugins/test.binary/jobs", wrong, "input", "application/x-protobuf");
+    response = m_client->Post("/api/dcp/v4/plugins/test.absent/binary.copy", "input", "application/x-protobuf");
     ASSERT_TRUE(response);
     EXPECT_EQ(response->status, 404);
-    auto invalid = Headers("-1");
-    response = m_client->Post("/api/dcp/v3/plugins/test.binary/jobs", invalid, "input", "application/x-protobuf");
+    response = m_client->Post("/api/dcp/v4/plugins/test.binary/absent", "input", "application/x-protobuf");
     ASSERT_TRUE(response);
-    EXPECT_EQ(response->status, 400);
-    response = m_client->Post("/api/dcp/v3/plugins/test.binary/jobs", Headers(), "input", "text/plain");
+    EXPECT_EQ(response->status, 404);
+    response = m_client->Post("/api/dcp/v4/plugins/test.binary/binary.copy", "input", "text/plain");
     ASSERT_TRUE(response);
-    EXPECT_EQ(response->status, 400);
+    EXPECT_EQ(response->status, 415);
+    response = m_client->Post("/api/dcp/v4/plugins/test.binary/binary.copy", "{}", "application/json");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 415);
+    response = m_client->Post("/api/dcp/v3/plugins/test.binary/binary.copy", "input", "application/x-protobuf");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 404);
     EXPECT_EQ(m_gate->calls.load(), 0);
+}
+TEST_F(PlatformHttpServiceTest, HighestPublicationMissingOperationDoesNotExecuteOlderVersion)
+{
+    auto newest = m_descriptor;
+    newest.release.version = "2.0.0";
+    newest.release.packageDigest.assign(64, 'b');
+    newest.operations.front().name = "binary.other";
+    auto host = StartPublication(std::move(newest));
+    const auto response =
+        m_client->Post("/api/dcp/v4/plugins/test.binary/binary.copy", "input", "application/x-protobuf");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 404);
+    EXPECT_EQ(m_gate->calls.load(), 0);
+    EXPECT_TRUE(host->Stop());
+}
+TEST_F(PlatformHttpServiceTest, HighestPublicationInsufficientCapacityDoesNotExecuteOlderVersion)
+{
+    auto newest = m_descriptor;
+    newest.release.version = "2.0.0";
+    newest.release.packageDigest.assign(64, 'b');
+    newest.limits.maxInputBytes = 1;
+    auto host = StartPublication(std::move(newest));
+    const auto response =
+        m_client->Post("/api/dcp/v4/plugins/test.binary/binary.copy", "input", "application/x-protobuf");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 503);
+    EXPECT_EQ(m_gate->calls.load(), 0);
+    EXPECT_TRUE(host->Stop());
 }
 TEST_F(PlatformHttpServiceTest, FailurePreservesExternalCodeAndDiagnosticsAndHasNoDownload)
 {
@@ -358,9 +416,18 @@ TEST_F(PlatformHttpServiceTest, SuccessfulResultExpiresWithGoneWhileSucceededSta
     EXPECT_EQ(expired->status, 200);
     EXPECT_TRUE(Json::parse(expired->body).at("result_expired").get<bool>());
 }
-TEST_F(PlatformHttpServiceTest, DeadlineReportsPossibleContinuedAlgorithmAndNeverRetries)
+class PlatformHttpDeadlineTest : public PlatformHttpServiceTest
 {
-    const auto accepted = Submit("block", "100");
+protected:
+    void SetUp() override
+    {
+        m_invocationTimeout = 100ms;
+        PlatformHttpServiceTest::SetUp();
+    }
+};
+TEST_F(PlatformHttpDeadlineTest, DeadlineReportsPossibleContinuedAlgorithmAndNeverRetries)
+{
+    const auto accepted = Submit("block");
     const auto status = WaitState(accepted.at("status_url").get<std::string>(), "timed_out");
     EXPECT_TRUE(status.at("error").at("execution_may_continue").get<bool>());
     EXPECT_EQ(m_gate->calls.load(), 1);
@@ -375,18 +442,18 @@ TEST_F(PlatformHttpServiceTest, DeadlineReportsPossibleContinuedAlgorithmAndNeve
 }
 TEST_F(PlatformHttpServiceTest, MethodAndPathValidationIsSharedByGetAndHead)
 {
-    const auto wrongMethod = m_client->Get("/api/dcp/v3/plugins/test.binary/jobs");
+    const auto wrongMethod = m_client->Get("/api/dcp/v4/plugins/test.binary/binary.copy");
     ASSERT_TRUE(wrongMethod);
     EXPECT_EQ(wrongMethod->status, 405);
     EXPECT_EQ(wrongMethod->get_header_value("Allow"), "POST");
-    const auto invalidId = m_client->Get("/api/dcp/v3/jobs/not-a-uuid");
+    const auto invalidId = m_client->Get("/api/dcp/v4/jobs/not-a-uuid");
     ASSERT_TRUE(invalidId);
     EXPECT_EQ(invalidId->status, 404);
-    const auto head = m_client->Head("/api/dcp/v3/plugins");
+    const auto head = m_client->Head("/api/dcp/v4/plugins");
     ASSERT_TRUE(head);
     EXPECT_EQ(head->status, 200);
     EXPECT_TRUE(head->body.empty());
-    const auto absent = m_client->Get("/api/dcp/v3/jobs/" + GenerateUuidV4());
+    const auto absent = m_client->Get("/api/dcp/v4/jobs/" + GenerateUuidV4());
     ASSERT_TRUE(absent);
     EXPECT_EQ(absent->status, 404);
 }

@@ -35,7 +35,7 @@ enum class JobFailureStage
 };
 struct JobResultMetadata
 {
-    PayloadSchema schema;
+    PayloadEncoding encoding = PayloadEncoding::kUnspecified;
     std::size_t bytes = 0;
     execution_contract::ExecutionReceipt receipt;
     JobTimePoint expiresAt;
@@ -46,7 +46,7 @@ struct JobRecord
     std::string jobId;
     std::string requestId;
     PluginSelection selection;
-    PayloadSchema expectedOutput;
+    PayloadEncoding expectedOutputEncoding;
     JobState state = JobState::kPending;
     JobTimePoint deadline;
     std::size_t maxResultBytes = 0;

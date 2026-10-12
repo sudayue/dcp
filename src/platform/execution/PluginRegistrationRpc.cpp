@@ -43,10 +43,10 @@ std::shared_ptr<const std::vector<std::string>> PluginRegistrationRpc::AllowedHo
 }
 
 std::optional<node_execution::RegisterPluginCommand> PluginRegistrationRpc::Decode(
-    const node::v8::RegisterPluginRequest& request, std::string& error
+    const node::v9::RegisterPluginRequest& request, std::string& error
 ) const
 {
-    if (request.protocol_version() != protocol::v8::kExecutionProtocolVersion || !request.has_plugin()) {
+    if (request.protocol_version() != protocol::v9::kExecutionProtocolVersion || !request.has_plugin()) {
         error = "登记协议版本不受支持或缺少插件描述";
         return std::nullopt;
     }
@@ -61,7 +61,7 @@ std::optional<node_execution::RegisterPluginCommand> PluginRegistrationRpc::Deco
         error = "实例展示名称无效";
         return std::nullopt;
     }
-    auto advertisement = protocol::v8::ReadAdvertisement(request.plugin(), error);
+    auto advertisement = protocol::v9::ReadAdvertisement(request.plugin(), error);
     if (!advertisement) {
         return std::nullopt;
     }
@@ -75,12 +75,12 @@ std::optional<node_execution::RegisterPluginCommand> PluginRegistrationRpc::Deco
 }
 
 void PluginRegistrationRpc::RegisterPlugin(
-    google::protobuf::RpcController*, const node::v8::RegisterPluginRequest* request,
-    node::v8::RegisterPluginResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const node::v9::RegisterPluginRequest* request,
+    node::v9::RegisterPluginResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(protocol::v8::kExecutionProtocolVersion);
+    response->set_protocol_version(protocol::v9::kExecutionProtocolVersion);
     try {
         const auto state = m_service.GetState();
         if (state == PluginServiceState::kStopping || state == PluginServiceState::kStopped) {
@@ -95,7 +95,7 @@ void PluginRegistrationRpc::RegisterPlugin(
         }
         const auto result = m_registration.Register(*command);
         response->set_success(result.accepted);
-        response->set_message(result.message.substr(0, protocol::v8::kMaxMessageBytes));
+        response->set_message(result.message.substr(0, protocol::v9::kMaxMessageBytes));
     } catch (const std::exception& error) {
         response->set_message(std::string("插件登记异常：") + error.what());
     } catch (...) {
@@ -104,13 +104,13 @@ void PluginRegistrationRpc::RegisterPlugin(
 }
 
 void PluginRegistrationRpc::PluginHeartbeat(
-    google::protobuf::RpcController*, const node::v8::PluginHeartbeatRequest* request,
-    node::v8::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const node::v9::PluginHeartbeatRequest* request,
+    node::v9::PluginHeartbeatResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(protocol::v8::kExecutionProtocolVersion);
-    if (request->protocol_version() != protocol::v8::kExecutionProtocolVersion ||
+    response->set_protocol_version(protocol::v9::kExecutionProtocolVersion);
+    if (request->protocol_version() != protocol::v9::kExecutionProtocolVersion ||
         !IsValidUuid(request->instance_id()) || !net::IsValidAdvertisedEndpoint(request->endpoint()) ||
         !net::IsAdvertisedEndpointAllowed(request->endpoint(), *AllowedHosts())) {
         return;

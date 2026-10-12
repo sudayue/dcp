@@ -13,7 +13,8 @@
 #include <utility>
 
 #include <nlohmann/json.hpp>
-#include <openssl/evp.h>
+
+#include "infra/crypto/Sha256.h"
 
 namespace dcp::plugin {
 namespace {
@@ -154,15 +155,8 @@ std::string ComputeDigest(const fs::path& root)
     std::sort(files.begin(), files.end(), [](const fs::path& left, const fs::path& right) {
         return left.generic_string() < right.generic_string();
     });
-    const std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> context(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
-    if (!context || EVP_DigestInit_ex(context.get(), EVP_sha256(), nullptr) != 1) {
-        throw std::runtime_error("无法初始化 Model 包 SHA-256");
-    }
-    const auto update = [&context](const void* bytes, std::size_t length) {
-        if (EVP_DigestUpdate(context.get(), bytes, length) != 1) {
-            throw std::runtime_error("计算 Model 包 SHA-256 失败");
-        }
-    };
+    crypto::Sha256 digest;
+    const auto update = [&digest](const void* bytes, std::size_t length) { digest.Update(bytes, length); };
     const auto updateLength = [&update](std::uint64_t length) {
         std::array<unsigned char, 8> bytes{};
         for (std::size_t index = 0; index < bytes.size(); ++index) {
@@ -198,19 +192,7 @@ std::string ComputeDigest(const fs::path& root)
             throw std::runtime_error("计算摘要时 Model 包发生变化或读取失败: " + path.string());
         }
     }
-    std::array<unsigned char, EVP_MAX_MD_SIZE> hash{};
-    unsigned int size = 0;
-    if (EVP_DigestFinal_ex(context.get(), hash.data(), &size) != 1 || size != 32) {
-        throw std::runtime_error("完成 Model 包 SHA-256 失败");
-    }
-    constexpr std::string_view kHexDigits = "0123456789abcdef";
-    std::string result;
-    result.reserve(size * 2);
-    for (unsigned int index = 0; index < size; ++index) {
-        result.push_back(kHexDigits[hash[index] >> 4]);
-        result.push_back(kHexDigits[hash[index] & 0xf]);
-    }
-    return result;
+    return digest.Finish();
 }
 
 }  // namespace
@@ -222,6 +204,14 @@ std::optional<ModelPackage> ModelPackage::Read(const fs::path& directory, std::s
         ModelPackage package;
         package.directory = fs::canonical(directory);
         const auto metadata = nlohmann::json::parse(ReadMetadata(package.directory / "model_info.json"));
+        if (metadata.contains("function_type") && metadata.contains("id")) {
+            const auto id =
+                metadata.at("id").is_string() ? metadata.at("id").get<std::string>() : metadata.at("id").dump();
+            package.declaredIdentity = MakeModelPluginId(metadata.at("function_type").get<std::string>(), id);
+            if (!package.declaredIdentity) {
+                throw std::invalid_argument("Model 包声明的组合身份非法");
+            }
+        }
         package.externalName = metadata.value("name", "");
         ValidateMetadataText(package.externalName, "name");
         if (package.externalName.empty()) {

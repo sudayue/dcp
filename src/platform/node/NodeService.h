@@ -62,7 +62,7 @@ public:
     /** @brief 停止 TTL 过期扫描线程 */
     void Stop();
 
-    /** @brief 登记已由节点 Probe 验证的 v8 执行节点实例及固定 capacity。 */
+    /** @brief 登记已由节点 Probe 验证的 v9 执行节点实例及固定 capacity。 */
     NodeRegisterResult RegisterNode(
         const std::string& endpoint, const std::string& nodeInstanceId, std::uint32_t capacity
     );
@@ -82,6 +82,8 @@ public:
     /** @brief 聚合在线 Worker 的精确发布，按发布标识去重并稳定排序。 */
     std::vector<PluginDefinition> ListPluginPublications() const;
     std::vector<PluginDefinition> ListPublicPluginPublications() const;
+    std::shared_ptr<const PluginReleaseSnapshot> FreezeReleases() const;
+    std::size_t PublicResultBudget(const PluginSelection& selection, std::size_t inputBytes, std::size_t limit) const;
     // ==================== 会话失效 ====================
 
     /**

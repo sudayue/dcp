@@ -1,6 +1,6 @@
 syntax = "proto3";
-package dcp.execution.v8;
-import "common_v8.proto";
+package dcp.execution.v9;
+import "common_v9.proto";
 option cc_enable_arenas = true;
 
 message ExecutionTarget {
@@ -10,14 +10,6 @@ message ExecutionTarget {
     string operation = 4;
 }
 
-message InlinePayload {
-    dcp.common.v8.PayloadSchema schema = 1;
-    bytes data = 2;
-}
-message ExecutionPayload {
-    InlinePayload inline_payload = 1;
-}
-
 message ExecutionBinding {
     string task_id = 1;
     string root_task_id = 2;
@@ -25,24 +17,6 @@ message ExecutionBinding {
     string node_instance_id = 4;
     string plugin_instance_id = 5;
 }
-message ExecuteRequest {
-    string request_id = 1;
-    string expected_instance_id = 2;
-    ExecutionTarget target = 3;
-    uint64 remaining_timeout_ms = 4;
-    uint64 max_result_bytes = 5;
-    ExecutionPayload input = 6;
-    ExecutionBinding binding = 7;
-    uint32 protocol_version = 10;
-}
-
-message ExecutionResult {
-    ExecutionTarget target = 1;
-    ExecutionPayload output = 2;
-    string message = 3;
-    string plugin_instance_id = 4;
-}
-
 message ExecutionError {
     enum Code {
         CODE_UNSPECIFIED = 0;
@@ -65,15 +39,6 @@ message ExecutionError {
     bytes diagnostics = 5;
     // 仅可信适配层在未发送执行时设置，不能由未知查询或失联推导。
     bool execution_not_started = 6;
-}
-
-message ExecuteResponse {
-    string request_id = 1;
-    oneof outcome {
-        ExecutionResult result = 2;
-        ExecutionError error = 3;
-    }
-    uint32 protocol_version = 10;
 }
 
 // 生命周期消息只携带准确任务与有界事实，不重放执行任务。

@@ -1,0 +1,15 @@
+syntax = "proto3";
+package dcp.task.v9;
+import "execution_v9.proto";
+import "task_v9.proto";
+import "task_stream_v9.proto";
+option cc_enable_arenas = true;
+option cc_generic_services = true;
+
+// 执行节点到控制节点的内部任务服务；消息与公共调用合同共用，线上服务名保持。
+service TaskControlService {
+    rpc InvokeChildStream(dcp.task_stream.v9.TaskStreamOpenRequest) returns (dcp.task_stream.v9.TaskStreamOpenResponse);
+    rpc AuthorizeExecution(AuthorizeExecutionRequest) returns (AuthorizeExecutionResponse);
+    rpc ReportExecutionState(dcp.execution.v9.ExecutionStateReport) returns (dcp.execution.v9.ExecutionControlResponse);
+    rpc CancelChild(CancelChildRequest) returns (dcp.execution.v9.ExecutionControlResponse);
+}

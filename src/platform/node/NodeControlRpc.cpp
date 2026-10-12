@@ -19,7 +19,7 @@ bool ValidateSession(
     std::uint32_t protocolVersion, const std::string& endpoint, const std::string& instanceId, std::string& error
 )
 {
-    if (protocolVersion != protocol::v8::kExecutionProtocolVersion || !IsValidUuid(instanceId)) {
+    if (protocolVersion != protocol::v9::kExecutionProtocolVersion || !IsValidUuid(instanceId)) {
         error = "Worker 控制协议版本或实例身份无效";
         return false;
     }
@@ -41,10 +41,10 @@ NodeControlRpc::NodeControlRpc(NodeService& workerService, NodeProbeFunction pro
 }
 
 void NodeControlRpc::RegisterWorker(
-    const node::v8::RegisterWorkerRequest& request, node::v8::RegisterWorkerResponse* response
+    const node::v9::RegisterWorkerRequest& request, node::v9::RegisterWorkerResponse* response
 )
 {
-    response->set_protocol_version(protocol::v8::kExecutionProtocolVersion);
+    response->set_protocol_version(protocol::v9::kExecutionProtocolVersion);
     response->set_success(false);
     response->set_control_instance_id(m_controlInstanceId);
     std::string error;
@@ -65,10 +65,10 @@ void NodeControlRpc::RegisterWorker(
 }
 
 void NodeControlRpc::WorkerHeartbeat(
-    const node::v8::WorkerHeartbeatRequest& request, node::v8::WorkerHeartbeatResponse* response
+    const node::v9::WorkerHeartbeatRequest& request, node::v9::WorkerHeartbeatResponse* response
 )
 {
-    response->set_protocol_version(protocol::v8::kExecutionProtocolVersion);
+    response->set_protocol_version(protocol::v9::kExecutionProtocolVersion);
     response->set_registered(false);
     std::string error;
     if (!ValidateSession(request.protocol_version(), request.endpoint(), request.instance_id(), error)) {
@@ -78,10 +78,10 @@ void NodeControlRpc::WorkerHeartbeat(
 }
 
 void NodeControlRpc::ReportPlugins(
-    const node::v8::ReportPluginsRequest& request, node::v8::ReportPluginsResponse* response
+    const node::v9::ReportPluginsRequest& request, node::v9::ReportPluginsResponse* response
 )
 {
-    response->set_protocol_version(protocol::v8::kExecutionProtocolVersion);
+    response->set_protocol_version(protocol::v9::kExecutionProtocolVersion);
     response->set_success(false);
     std::string error;
     if (!ValidateSession(request.protocol_version(), request.endpoint(), request.instance_id(), error) ||
@@ -95,7 +95,7 @@ void NodeControlRpc::ReportPlugins(
         report.reportSequence = request.report_sequence();
         report.instances.reserve(static_cast<std::size_t>(request.plugins_size()));
         for (const auto& source : request.plugins()) {
-            auto instance = protocol::v8::ReadInstanceAdvertisement(source, error);
+            auto instance = protocol::v9::ReadInstanceAdvertisement(source, error);
             if (!instance) {
                 response->set_message(error);
                 return;
@@ -113,8 +113,8 @@ void NodeControlRpc::ReportPlugins(
 }
 
 void NodeControlRpc::RegisterWorker(
-    google::protobuf::RpcController*, const node::v8::RegisterWorkerRequest* request,
-    node::v8::RegisterWorkerResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const node::v9::RegisterWorkerRequest* request,
+    node::v9::RegisterWorkerResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard doneGuard(done);
@@ -122,8 +122,8 @@ void NodeControlRpc::RegisterWorker(
 }
 
 void NodeControlRpc::WorkerHeartbeat(
-    google::protobuf::RpcController*, const node::v8::WorkerHeartbeatRequest* request,
-    node::v8::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const node::v9::WorkerHeartbeatRequest* request,
+    node::v9::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard doneGuard(done);
@@ -131,8 +131,8 @@ void NodeControlRpc::WorkerHeartbeat(
 }
 
 void NodeControlRpc::ReportPlugins(
-    google::protobuf::RpcController*, const node::v8::ReportPluginsRequest* request,
-    node::v8::ReportPluginsResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const node::v9::ReportPluginsRequest* request,
+    node::v9::ReportPluginsResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard doneGuard(done);

@@ -19,7 +19,7 @@
 
 #include "infra/identity/Uuid.h"
 #include "task_stream_test.pb.h"
-#include "task_stream_v8.pb.h"
+#include "task_stream_v9.pb.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskStream.h"
 
@@ -36,12 +36,9 @@ TaskStreamContext Context(
 {
     TaskStreamContext result;
     result.requestId = id;
-    result.selection = {
-        {"test.echo", "1.0.0", std::string(64, 'a')},
-        "compute",
-        {"test.input", 1, execution_contract::PayloadEncoding::kJson}
-    };
-    result.outputSchema = {"test.output", 1, execution_contract::PayloadEncoding::kJson};
+    result.selection = {{"test.echo", "1.0.0", std::string(64, 'a')}, "compute"};
+    result.inputEncoding = PayloadEncoding::kJson;
+    result.outputEncoding = PayloadEncoding::kJson;
     result.pluginInstanceId = instance;
     result.inputBytes = bytes;
     result.maxInputBytes = 8 * payload::kChunkBytes;
@@ -90,7 +87,7 @@ public:
                     return;
                 }
                 auto bytes = std::move(input.input).TakeBytes(8 * payload::kChunkBytes);
-                if (const auto* failure = std::get_if<payload::FileFailure>(&bytes)) {
+                if (const auto* failure = std::get_if<storage::FileFailure>(&bytes)) {
                     done(TaskOutcome::Failed(ExecutionCode::kExecutionFailed, failure->message));
                     return;
                 }
@@ -100,10 +97,7 @@ public:
                 }
                 auto makeResult = [&] {
                     return TaskOutcome::Succeeded(
-                        payload::Payload(
-                            {"test.output", 1, execution_contract::PayloadEncoding::kJson}, std::get<std::string>(bytes)
-                        ),
-                        "完成", actualReceipt
+                        PayloadEncoding::kJson, payload::Payload(std::get<std::string>(bytes)), "完成", actualReceipt
                     );
                 };
                 done(makeResult());
@@ -125,7 +119,7 @@ public:
         }
         if (done) {
             done(TaskOutcome::Succeeded(
-                payload::Payload({"test.output", 1, execution_contract::PayloadEncoding::kJson}, "late"), "",
+                PayloadEncoding::kJson, payload::Payload("late"), "",
                 {{"test.echo", "1.0.0", std::string(64, 'a')}, "compute", m_instance}
             ));
         }
@@ -252,12 +246,12 @@ protected:
     {
         m_directory = std::filesystem::temp_directory_path() / ("dcp-stream-" + GenerateUuidV4());
         auto files = [&](const char* name) {
-            payload::FileStoreOptions options;
+            storage::FileStoreOptions options;
             options.directory = m_directory / name;
             options.minFreeBytes = 0;
             options.maxTotalBytes = 32 * payload::kChunkBytes;
-            options.maxResultBytes = 8 * payload::kChunkBytes;
-            return std::make_shared<payload::FileStore>(options);
+            options.maxFileBytes = 8 * payload::kChunkBytes;
+            return std::make_shared<storage::FileStore>(options);
         };
         m_clientFiles = files("client");
         m_serverFiles = files("server");
@@ -348,9 +342,9 @@ protected:
         EXPECT_TRUE(response.accepted());
         return call;
     }
-    void RawControl(RawCall& call, task_stream::v8::TaskStreamFrame frame)
+    void RawControl(RawCall& call, task_stream::v9::TaskStreamFrame frame)
     {
-        frame.set_protocol_version(8);
+        frame.set_protocol_version(9);
         frame.set_request_id(call.requestId);
         butil::IOBuf packet;
         const unsigned char tag = 1;
@@ -361,8 +355,8 @@ protected:
     void RawHeader(RawCall& call, std::size_t bytes, std::string digest)
     {
         auto context = Context(call.requestId, m_instance, bytes);
-        task_stream::v8::TaskStreamFrame frame;
-        protocol::v8::WritePayloadSchema(context.selection.input, frame.mutable_input()->mutable_schema());
+        task_stream::v9::TaskStreamFrame frame;
+        frame.mutable_input()->set_encoding(protocol::v9::WritePayloadEncoding(context.inputEncoding));
         frame.mutable_input()->set_length(bytes);
         frame.mutable_input()->set_sha256(std::move(digest));
         RawControl(call, std::move(frame));
@@ -389,7 +383,7 @@ protected:
         brpc::Controller controller;
         controller.set_timeout_ms(static_cast<int>(remaining.count()));
         call.session = m_client->Create(
-            controller, context, payload::Payload(context.selection.input, std::move(bytes)),
+            controller, context, payload::Payload(std::move(bytes)),
             [promise, notifications = call.notifications](TaskOutcome outcome) {
                 if (notifications->fetch_add(1) == 0) {
                     promise->set_value(std::move(outcome));
@@ -421,8 +415,8 @@ protected:
         return std::get<std::string>(std::move(result).TakeBytes(8 * payload::kChunkBytes));
     }
     std::filesystem::path m_directory;
-    std::shared_ptr<payload::FileStore> m_clientFiles;
-    std::shared_ptr<payload::FileStore> m_serverFiles;
+    std::shared_ptr<storage::FileStore> m_clientFiles;
+    std::shared_ptr<storage::FileStore> m_serverFiles;
     std::unique_ptr<TaskStream> m_client;
     std::unique_ptr<TaskStream> m_serverStreams;
     std::unique_ptr<EchoService> m_service;
@@ -531,9 +525,9 @@ TEST_F(TaskStreamTest, LocalResultCapacityRejectsAsUnavailableAndPreservesSingle
 {
     auto call = Open(
         "abc", 2s,
-        [](PayloadSchema, std::size_t,
-           std::string_view) -> std::variant<payload::PayloadReceiver, payload::FileFailure> {
-            return payload::FileFailure{payload::FileCode::kCapacity, "调用方结果缓存容量不足"};
+        [](PayloadEncoding, std::size_t,
+           std::string_view) -> std::variant<payload::PayloadReceiver, storage::FileFailure> {
+            return storage::FileFailure{storage::FileCode::kCapacity, "调用方结果缓存容量不足"};
         }
     );
     call.session->StartInput();
@@ -549,9 +543,9 @@ TEST_F(TaskStreamTest, LocalResultCapacityRejectsAsUnavailableAndPreservesSingle
 
 TEST_F(TaskStreamTest, ResultFactoryMayCancelImmediatelyWithoutSessionLockDeadlock)
 {
-    auto call = Open("abc", 2s, [this](PayloadSchema schema, std::size_t bytes, std::string_view digest) {
+    auto call = Open("abc", 2s, [this](PayloadEncoding, std::size_t bytes, std::string_view digest) {
         m_client->Close();
-        return payload::PayloadReceiver::Begin(std::move(schema), bytes, bytes, *m_clientFiles, digest);
+        return payload::PayloadReceiver::Begin(bytes, bytes, *m_clientFiles, digest);
     });
     call.session->StartInput();
     ASSERT_EQ(call.result.wait_for(2s), std::future_status::ready);
@@ -568,11 +562,10 @@ TEST_F(TaskStreamTest, WaitDrainedIncludesCompletionCallbackTail)
     const auto id = GenerateUuidV4();
     auto context = Context(id, m_instance, 0);
     brpc::Controller controller;
-    auto session =
-        m_client->Create(controller, context, payload::Payload(context.selection.input, {}), [&](TaskOutcome) {
-            entered.set_value();
-            released.wait();
-        });
+    auto session = m_client->Create(controller, context, payload::Payload{}, [&](TaskOutcome) {
+        entered.set_value();
+        released.wait();
+    });
     ASSERT_TRUE(session);
     // 尚未握手，失败路径也必须计入完成责任的使用尾部。
     auto cancellation = std::async(std::launch::async, [&] { session->Cancel(); });
@@ -609,10 +602,9 @@ TEST_F(TaskStreamTest, SessionCapacityRejectsBeforeSendingInput)
     auto promise = std::make_shared<std::promise<TaskOutcome>>();
     auto future = promise->get_future();
     auto context = Context(GenerateUuidV4(), m_instance, 3);
-    auto second = m_client->Create(
-        controller, context, payload::Payload(context.selection.input, "abc"),
-        [promise](TaskOutcome result) { promise->set_value(std::move(result)); }
-    );
+    auto second = m_client->Create(controller, context, payload::Payload("abc"), [promise](TaskOutcome result) {
+        promise->set_value(std::move(result));
+    });
     EXPECT_FALSE(second);
     ASSERT_EQ(future.wait_for(1s), std::future_status::ready);
     EXPECT_FALSE(future.get().IsSucceeded());
@@ -693,7 +685,7 @@ TEST_F(TaskStreamTest, IncorrectChecksumNeverExecutesOrPublishesPartialInput)
     auto call = OpenRaw(3);
     RawHeader(call, 3, std::string(64, '0'));
     RawData(call, "abc");
-    task_stream::v8::TaskStreamFrame end;
+    task_stream::v9::TaskStreamFrame end;
     end.set_input_finished(true);
     RawControl(call, std::move(end));
     ASSERT_EQ(call.closed.wait_for(2s), std::future_status::ready);

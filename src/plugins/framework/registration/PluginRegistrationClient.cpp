@@ -1,5 +1,5 @@
 /** @file PluginRegistrationClient.cpp
- * @brief v8 控制面字段和响应版本校验。
+ * @brief v9 控制面字段和响应版本校验。
  */
 
 #include "PluginRegistrationClient.h"
@@ -14,7 +14,7 @@
 #include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
-#include "plugin_registration_v8.pb.h"
+#include "plugin_registration_v9.pb.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
@@ -64,24 +64,24 @@ RegistrationAttempt PluginRegistrationClient::RegisterPlugin(
     if (!InitChannel(m_options, channel)) {
         return {false, false, "初始化 Worker 注册 Channel 失败"};
     }
-    node::v8::RegisterPluginRequest request;
-    protocol::v8::WriteAdvertisement(PluginAdvertisement{plugin, policy}, request.mutable_plugin());
+    node::v9::RegisterPluginRequest request;
+    protocol::v9::WriteAdvertisement(PluginAdvertisement{plugin, policy}, request.mutable_plugin());
     request.set_endpoint(endpoint);
     request.set_instance_id(instanceId);
     request.set_instance_name(instanceName);
-    request.set_protocol_version(protocol::v8::kExecutionProtocolVersion);
-    node::v8::RegisterPluginResponse response;
+    request.set_protocol_version(protocol::v9::kExecutionProtocolVersion);
+    node::v9::RegisterPluginResponse response;
     brpc::Controller controller;
     controller.set_timeout_ms(m_options.timeoutMs);
-    node::v8::PluginRegistrationService_Stub stub(&channel);
+    node::v9::PluginRegistrationService_Stub stub(&channel);
     stub.RegisterPlugin(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
         return {false, false, controller.ErrorText()};
     }
-    if (response.protocol_version() != protocol::v8::kExecutionProtocolVersion) {
+    if (response.protocol_version() != protocol::v9::kExecutionProtocolVersion) {
         return {true, false, "Worker 注册响应协议版本不兼容"};
     }
-    return {true, response.success(), response.message().substr(0, protocol::v8::kMaxMessageBytes)};
+    return {true, response.success(), response.message().substr(0, protocol::v9::kMaxMessageBytes)};
 }
 
 RegistrationAttempt PluginRegistrationClient::PluginHeartbeat(
@@ -95,19 +95,19 @@ RegistrationAttempt PluginRegistrationClient::PluginHeartbeat(
     if (!InitChannel(m_options, channel)) {
         return {false, false, "初始化 Worker 续租 Channel 失败"};
     }
-    node::v8::PluginHeartbeatRequest request;
+    node::v9::PluginHeartbeatRequest request;
     request.set_endpoint(endpoint);
     request.set_instance_id(instanceId);
-    request.set_protocol_version(protocol::v8::kExecutionProtocolVersion);
-    node::v8::PluginHeartbeatResponse response;
+    request.set_protocol_version(protocol::v9::kExecutionProtocolVersion);
+    node::v9::PluginHeartbeatResponse response;
     brpc::Controller controller;
     controller.set_timeout_ms(m_options.timeoutMs);
-    node::v8::PluginRegistrationService_Stub stub(&channel);
+    node::v9::PluginRegistrationService_Stub stub(&channel);
     stub.PluginHeartbeat(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
         return {false, false, controller.ErrorText()};
     }
-    if (response.protocol_version() != protocol::v8::kExecutionProtocolVersion) {
+    if (response.protocol_version() != protocol::v9::kExecutionProtocolVersion) {
         return {true, false, "Worker 续租响应协议版本不兼容"};
     }
     return {true, response.registered(), {}};

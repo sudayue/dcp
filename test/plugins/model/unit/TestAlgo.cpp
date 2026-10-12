@@ -8,6 +8,10 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -42,6 +46,28 @@ extern "C" int SolveSleepStringRef(const std::string& input, std::string& output
         }
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
+    output = "{\"echo\":" + input + "}";
+    return 0;
+}
+
+/// 测试专用非协作计算：正文是 JSON 字符串路径，以文件信号证明进入算法并控制真实退出。
+extern "C" int SolveGatedStringRef(const std::string& input, std::string& output)
+{
+    std::string path;
+    std::istringstream encoded(input);
+    if (!(encoded >> std::quoted(path)) || path.empty()) {
+        return -1;
+    }
+    std::ofstream started(path + ".started");
+    started << "已进入算法\n";
+    started.close();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    while (!std::filesystem::exists(path + ".release")) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return -1;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
     output = "{\"echo\":" + input + "}";
     return 0;
 }

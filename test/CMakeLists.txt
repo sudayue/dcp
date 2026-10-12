@@ -7,7 +7,7 @@ if(NOT DCP_PYTHON3_EXECUTABLE OR NOT EXISTS "${DCP_PYTHON3_EXECUTABLE}")
     message(FATAL_ERROR "BUILD_TESTING=ON 必须提供可用的 python3，不能缩小测试集合")
 endif()
 
-set(DCP_TEST_MODULES contracts infra payload transport platform plugin_framework model scripts acoustic environment tools)
+set(DCP_TEST_MODULES contracts infra transport platform plugin_framework model scripts acoustic environment tools)
 set(DCP_TEST_LAYERS unit integration system)
 
 function(dcp_label_test test_name module layer)
@@ -152,7 +152,6 @@ if(GTest_FOUND)
 
     add_subdirectory(contracts)
     add_subdirectory(infra)
-    add_subdirectory(payload)
     add_subdirectory(transport)
     add_subdirectory(modules)
     add_subdirectory(plugins)

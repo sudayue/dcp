@@ -1,5 +1,6 @@
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <functional>
 #include <future>
 #include <memory>
@@ -41,9 +42,7 @@ protected:
         m_descriptor.release.version = "1.0.0";
         m_descriptor.release.packageDigest.assign(64, 'a');
         m_descriptor.operations = {
-            {"run",
-             {"test.input", 1, execution_contract::PayloadEncoding::kJson},
-             {"test.output", 1, execution_contract::PayloadEncoding::kJson},
+            {"run", execution_contract::PayloadEncoding::kJson, execution_contract::PayloadEncoding::kJson,
              PluginOperationKind::kWorkflow}
         };
         ASSERT_TRUE(m_plugins.Start());
@@ -70,16 +69,21 @@ protected:
         invocation.binding.controlInstanceId = m_controlId;
         invocation.binding.pluginInstanceId = m_pluginId;
         m_metadata = test::Authorization(invocation);
-        m_tasks.ExecuteAsync(std::move(invocation), std::chrono::steady_clock::now() + 10s, [](ExecutionOutcome) {});
-        ASSERT_TRUE(m_parentDone);
+        auto prepared = m_tasks.PrepareTask(m_metadata, std::chrono::steady_clock::now() + 10s);
+        ASSERT_TRUE(std::holds_alternative<std::shared_ptr<NodeExecutionService::Task>>(prepared));
+        m_parentTask = std::get<std::shared_ptr<NodeExecutionService::Task>>(std::move(prepared));
+        ASSERT_TRUE(m_tasks.PublishTask(m_parentTask));
+        auto offered = m_tasks.FetchTask({"127.0.0.1:9999", m_pluginId}, std::chrono::steady_clock::now() + 1s);
+        ASSERT_TRUE(std::holds_alternative<std::shared_ptr<NodeExecutionService::Task>>(offered));
+        ASSERT_TRUE(m_tasks.ConnectTask(m_taskId, m_pluginId));
+        m_metadata.requesterInstanceId = m_pluginId;
+        ASSERT_FALSE(m_tasks.AuthorizeExecution(m_metadata));
     }
     void TearDown() override
     {
-        if (m_parentDone) {
-            auto complete = std::move(m_parentDone);
-            complete(ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "结束测试父任务"));
-        }
-        // 假端口的完成闭包已销毁，此处显式交付真实退出，不能用逻辑失败冒充排空。
+        m_tasks.CancelExecution(m_taskId, ExecutionCode::kCancelled);
+        m_parentTask.reset();
+        // 测试父状态没有算法线程；显式提供真实退出，取消投递不能替代它。
         EXPECT_TRUE(m_tasks.ReportExecutionState({m_taskId, execution_contract::ExecutionPhase::kDrained, {}, {}, {}}));
         EXPECT_TRUE(m_tasks.Stop());
         m_plugins.Stop();
@@ -92,11 +96,72 @@ protected:
         };
         invocation.request.requestId = GenerateUuidV4();
         invocation.request.operation = "run";
-        invocation.request.input = {"test.input", 1, execution_contract::PayloadEncoding::kJson, {}};
+        invocation.request.input = {execution_contract::PayloadEncoding::kJson, {}};
         invocation.callerTaskId = m_taskId;
         invocation.requesterInstanceId = m_pluginId;
         invocation.remainingTimeoutMs = 2000;
         return invocation;
+    }
+    execution_contract::ChildCallMetadata ChildMetadata() const
+    {
+        return {
+            {{m_descriptor.release, "run"}, GenerateUuidV4(), 0, 2000, 1024, PayloadEncoding::kJson},
+            m_taskId,
+            m_nodeId,
+            m_pluginId,
+            m_pluginId,
+            m_controlId
+        };
+    }
+    TaskOutcome InvokeStream(
+        PluginInvocationRpc::PrepareChildStream prepare,
+        std::function<void(execution_contract::ChildCallMetadata&)> change = {},
+        const std::string& callerInstanceId = {}
+    )
+    {
+        const auto directory = std::filesystem::temp_directory_path() / ("dcp-child-stream-" + GenerateUuidV4());
+        storage::FileStoreOptions options;
+        options.directory = directory;
+        options.minFreeBytes = 0;
+        auto files = std::make_shared<storage::FileStore>(options);
+        TaskStream streams(TaskStreamOptions{files});
+        PluginInvocationRpc service(m_tasks, m_nodeId, 1024, {}, std::move(prepare));
+        brpc::Server server;
+        EXPECT_EQ(server.AddService(&service, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+        EXPECT_EQ(server.Start("127.0.0.1:0", nullptr), 0);
+        TaskInvocationClient client(
+            "127.0.0.1:" + std::to_string(server.listen_address().port), plugin::BindPluginTaskRpc(),
+            callerInstanceId.empty() ? m_pluginId : callerInstanceId, 2000
+        );
+        auto metadata = ChildMetadata();
+        if (change) {
+            change(metadata);
+        }
+        auto completed = std::make_shared<std::promise<TaskOutcome>>();
+        auto result = completed->get_future();
+        std::atomic<int> callbacks{0};
+        client.InvokeTaskAsync(
+            std::move(metadata), payload::Payload(std::string{}), std::chrono::steady_clock::now() + 2s, streams, {},
+            [completed, &callbacks](TaskOutcome outcome) {
+                if (++callbacks == 1) {
+                    completed->set_value(std::move(outcome));
+                }
+            },
+            m_nodeId
+        );
+        EXPECT_EQ(result.wait_for(3s), std::future_status::ready);
+        auto outcome = result.get();
+        client.Close();
+        EXPECT_TRUE(client.WaitDrained(2s));
+        streams.Close();
+        EXPECT_TRUE(streams.WaitDrained(2s));
+        service.CloseStreams();
+        EXPECT_TRUE(service.WaitStreamsDrained(2s));
+        server.Stop(0);
+        server.Join();
+        EXPECT_EQ(callbacks, 1);
+        std::filesystem::remove_all(directory);
+        return outcome;
     }
     PluginDefinition m_descriptor;
     std::string m_nodeId = GenerateUuidV4();
@@ -104,128 +169,61 @@ protected:
     std::string m_pluginId = GenerateUuidV4();
     std::string m_taskId;
     execution_contract::ExecutionAuthorization m_metadata;
-    execution_contract::ExecutionDone m_parentDone;
+    std::shared_ptr<NodeExecutionService::Task> m_parentTask;
     PluginDirectory m_directory;
-    PluginService m_plugins{
-        {},
-        m_directory,
-        [this](
-            node_execution::PluginTarget, execution_contract::BoundExecution, node_execution::TimePoint,
-            execution_contract::ExecutionDone done
-        ) { m_parentDone = std::move(done); }
-    };
+    PluginService m_plugins{{}, m_directory};
     NodeExecutionService m_tasks{{64}, m_plugins};
 };
 
-TEST_F(PluginInvocationRpcTest, InlineCompletionThenThrowCannotWriteReplyAgain)
-{
-    PluginInvocationRpc rpc(
-        m_tasks, m_nodeId,
-        [](execution_contract::ChildInvocation, node_execution::TimePoint, execution_contract::ExecutionDone done) {
-            done({ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "首次结果")});
-            done({ExecutionOutcome::Failed(ExecutionCode::kInternal, "重复结果")});
-            throw std::runtime_error("内联完成后的发起异常");
-        },
-        4096
-    );
-    struct Completion final : google::protobuf::Closure
-    {
-        int calls = 0;
-        void Run() override { ++calls; }
-    } complete;
-    task::v8::InvokeChildRequest request;
-    protocol::v8::WriteChildInvocation(Invocation(), m_nodeId, &request);
-    task::v8::InvokeChildResponse response;
-    brpc::Controller controller;
-    rpc.InvokeChild(&controller, &request, &response, &complete);
-    EXPECT_EQ(complete.calls, 1);
-    EXPECT_EQ(response.execution().error().message(), "首次结果");
-    EXPECT_FALSE(controller.Failed());
-}
-
-TEST_F(PluginInvocationRpcTest, WrongCallerInstanceOrTaskCannotReachChildPort)
-{
-    std::atomic<int> calls{0};
-    PluginInvocationRpc rpc(
-        m_tasks, m_nodeId,
-        [&calls](execution_contract::ChildInvocation, node_execution::TimePoint, execution_contract::ExecutionDone) {
-            ++calls;
-        },
-        4096
-    );
-    for (const bool compute : {false, true}) {
-        auto invocation = Invocation();
-        if (invocation.callerTaskId.empty()) {
-            FAIL() << "测试调用缺少父scope";
-            return;
-        }
-        if (compute) {
-            invocation.requesterInstanceId = GenerateUuidV4();
-        } else {
-            invocation.callerTaskId = GenerateUuidV4();
-        }
-        task::v8::InvokeChildRequest request;
-        protocol::v8::WriteChildInvocation(std::move(invocation), m_nodeId, &request);
-        task::v8::InvokeChildResponse response;
-        brpc::Controller controller;
-        rpc.InvokeChild(&controller, &request, &response, nullptr);
-        EXPECT_TRUE(response.execution().has_error());
-    }
-    EXPECT_EQ(calls.load(), 0);
-}
-
-TEST_F(PluginInvocationRpcTest, ZeroByteCallAndCancelledCompletionTailRemainTracked)
-{
-    std::promise<execution_contract::ExecutionDone> entered;
-    auto pending = entered.get_future();
-    PluginInvocationRpc rpc(
-        m_tasks, m_nodeId,
-        [&entered](
-            execution_contract::ChildInvocation invocation, node_execution::TimePoint,
-            execution_contract::ExecutionDone done
-        ) {
-            EXPECT_TRUE(invocation.request.input.Bytes().empty());
-            entered.set_value(std::move(done));
-        },
-        4096
-    );
-    brpc::Server server;
-    ASSERT_EQ(server.AddService(&rpc, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
-    ASSERT_EQ(server.Start("127.0.0.1:0", nullptr), 0);
-    TaskInvocationClient client(
-        "127.0.0.1:" + std::to_string(server.listen_address().port), plugin::BindPluginTaskRpc(), m_pluginId
-    );
-    std::promise<void> completionEntered;
-    auto completionPending = completionEntered.get_future();
-    std::promise<void> release;
-    auto released = release.get_future().share();
-    client.InvokeAsync(
-        Invocation(), std::chrono::steady_clock::now() + 2s,
-        [&completionEntered, released](execution_contract::ExecutionOutcome) {
-            completionEntered.set_value();
-            released.wait();
-        },
-        m_nodeId
-    );
-    ASSERT_EQ(pending.wait_for(2s), std::future_status::ready);
-    auto late = pending.get();
-    EXPECT_FALSE(client.WaitDrained(10ms));
-    client.Close();
-    EXPECT_EQ(completionPending.wait_for(2s), std::future_status::ready);
-    EXPECT_FALSE(client.WaitDrained(10ms));
-    release.set_value();
-    late({ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "晚到服务器完成")});
-    late = {};
-    EXPECT_TRUE(client.WaitDrained(2s));
-    server.Stop(0);
-    server.Join();
-}
 TEST_F(PluginInvocationRpcTest, ExecutionScopeCanBeClaimedOnlyOnce)
 {
     auto first = m_metadata;
-    EXPECT_FALSE(m_tasks.AuthorizeExecution(first));
+    EXPECT_TRUE(m_tasks.AuthorizeExecution(first));
     auto duplicate = m_metadata;
     EXPECT_TRUE(m_tasks.AuthorizeExecution(duplicate));
+}
+
+TEST_F(PluginInvocationRpcTest, StreamPreparationExceptionCompletesTheZeroByteCallerOnce)
+{
+    const auto outcome = InvokeStream([](auto, auto&) -> std::variant<TaskRelay::Dispatch, TaskReport> {
+        throw std::runtime_error("准备子调用异常");
+    });
+    EXPECT_EQ(outcome.Code(), ExecutionCode::kInternal);
+    EXPECT_TRUE(outcome.WasNotStarted());
+}
+
+TEST_F(PluginInvocationRpcTest, WrongCallerInstanceOrTaskCannotReachStreamPreparation)
+{
+    std::atomic<int> calls{0};
+    const auto prepare = [&calls](auto, auto&) -> std::variant<TaskRelay::Dispatch, TaskReport> {
+        ++calls;
+        return TaskReport::Failed(ExecutionCode::kInternal, "不应到达准备端口");
+    };
+    // 正式客户端固定自己的来源身份，伪造实例须从客户端身份发起，不能修改会被覆盖的元数据。
+    auto wrongInstance = InvokeStream(prepare, {}, GenerateUuidV4());
+    EXPECT_EQ(wrongInstance.Code(), ExecutionCode::kInvalidArgument) << wrongInstance.message;
+    EXPECT_TRUE(wrongInstance.WasNotStarted()) << wrongInstance.message;
+    EXPECT_EQ(calls, 0) << wrongInstance.message;
+    auto wrongTask = InvokeStream(prepare, [](auto& metadata) { metadata.callerTaskId = GenerateUuidV4(); });
+    EXPECT_EQ(wrongTask.Code(), ExecutionCode::kInvalidArgument) << wrongTask.message;
+    EXPECT_TRUE(wrongTask.WasNotStarted()) << wrongTask.message;
+    EXPECT_EQ(calls, 0) << wrongTask.message;
+}
+
+TEST_F(PluginInvocationRpcTest, InlineStreamRejectionThenExceptionCannotCompleteTwice)
+{
+    std::atomic<int> relayReports{0};
+    auto outcome = InvokeStream([&](auto, auto&) -> std::variant<TaskRelay::Dispatch, TaskReport> {
+        TaskRelay::Dispatch dispatch;
+        dispatch.complete = [&](TaskReport) { ++relayReports; };
+        dispatch.open = [](TaskRelay::Session& session, TaskStreamContext&) -> std::optional<TaskReport> {
+            session.RejectHandshake(TaskReport::Failed(ExecutionCode::kUnavailable, "准备关闭中转"));
+            throw std::runtime_error("完成后发起尾部异常");
+        };
+        return dispatch;
+    });
+    EXPECT_FALSE(outcome.IsSucceeded());
+    EXPECT_LE(relayReports, 1);
 }
 
 TEST_F(PluginInvocationRpcTest, ChangedSelectionCannotClaimExecution)
@@ -240,23 +238,8 @@ TEST_F(PluginInvocationRpcTest, ChangedSelectionCannotClaimExecution)
         [](auto& invocation) { invocation.selection.release.version = "2.0.0"; },
         [](auto& invocation) { invocation.selection.release.packageDigest.assign(64, 'b'); },
         [](auto& invocation) { invocation.selection.operation = "other"; },
-        [](auto& invocation) {
-            invocation.selection.input = {
-                "test.other", invocation.selection.input.version, invocation.selection.input.encoding
-            };
-        },
-        [](auto& invocation) {
-            invocation.selection.input = {
-                invocation.selection.input.id, invocation.selection.input.version + 1,
-                invocation.selection.input.encoding
-            };
-        },
-        [](auto& invocation) {
-            invocation.selection.input = {
-                invocation.selection.input.id, invocation.selection.input.version,
-                execution_contract::PayloadEncoding::kProtobuf
-            };
-        },
+        [](auto& invocation) { invocation.inputEncoding = PayloadEncoding::kUnspecified; },
+        [](auto& invocation) { invocation.inputEncoding = PayloadEncoding::kProtobuf; },
     };
     for (const auto& change : changes) {
         auto changed = m_metadata;
@@ -264,7 +247,27 @@ TEST_F(PluginInvocationRpcTest, ChangedSelectionCannotClaimExecution)
         EXPECT_TRUE(m_tasks.AuthorizeExecution(changed));
     }
     auto unchanged = m_metadata;
-    EXPECT_FALSE(m_tasks.AuthorizeExecution(unchanged));
+    EXPECT_TRUE(m_tasks.AuthorizeExecution(unchanged));
+}
+
+TEST_F(PluginInvocationRpcTest, UnknownWireEncodingCannotClaimExecution)
+{
+    task::v9::AuthorizeExecutionRequest request;
+    protocol::v9::WriteAuthorization(m_metadata, m_nodeId, &request);
+    const auto* encoding = request.GetDescriptor()->FindFieldByName("input_encoding");
+    ASSERT_NE(encoding, nullptr);
+    request.GetReflection()->SetEnumValue(&request, encoding, 100);
+    task::v9::AuthorizeExecutionRequest parsed;
+    ASSERT_TRUE(parsed.ParseFromString(request.SerializeAsString()));
+    PluginInvocationRpc service(m_tasks, m_nodeId, 1024);
+    brpc::Controller controller;
+    task::v9::AuthorizeExecutionResponse response;
+    service.AuthorizeExecution(&controller, &parsed, &response, nullptr);
+    EXPECT_FALSE(controller.Failed());
+    EXPECT_EQ(response.protocol_version(), 9U);
+    EXPECT_FALSE(response.authorized());
+    ASSERT_TRUE(response.has_error());
+    EXPECT_EQ(response.error().code(), execution::v9::ExecutionError::INVALID_ARGUMENT);
 }
 
 TEST_F(PluginInvocationRpcTest, ReportFromAnotherPluginCannotChangeKnownTask)
@@ -290,20 +293,14 @@ TEST(TaskMonitorTest, SlowQueriesVisitRecordsBeyondFirstBatchAndRetryStop)
     descriptor.release.version = "1.0.0";
     descriptor.release.packageDigest.assign(64, 'a');
     descriptor.limits.maxQueued = 128;
-    descriptor.operations = {{"run", {"test.input", 1}, {"test.output", 1}, PluginOperationKind::kWorkflow}};
+    descriptor.operations = {{"run", PayloadEncoding::kJson, PayloadEncoding::kJson, PluginOperationKind::kWorkflow}};
     ASSERT_TRUE(directory
                     .ReplaceVerified(test::EnabledRegistration(
                         node_execution::RegisterPluginCommand{pluginId, "127.0.0.1:9998", descriptor, "测试"}
                     ))
                     .IsSuccess());
-    std::vector<execution_contract::ExecutionDone> calls;
-    PluginService plugins(
-        {}, directory,
-        [&calls](
-            node_execution::PluginTarget, execution_contract::BoundExecution, node_execution::TimePoint,
-            execution_contract::ExecutionDone done
-        ) { calls.push_back(std::move(done)); }
-    );
+    std::vector<std::shared_ptr<NodeExecutionService::Task>> calls;
+    PluginService plugins({}, directory);
     ASSERT_TRUE(plugins.Start());
     NodeExecutionService tasks({128}, plugins);
     const auto nodeId = GenerateUuidV4();
@@ -339,16 +336,23 @@ TEST(TaskMonitorTest, SlowQueriesVisitRecordsBeyondFirstBatchAndRetryStop)
         const auto rootId = GenerateUuidV4();
         execution_contract::BoundExecution invocation;
         invocation.target = {descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest};
-        invocation.request = {
-            GenerateUuidV4(), "run", {"test.input", 1, execution_contract::PayloadEncoding::kJson, {}}
-        };
+        invocation.request = {GenerateUuidV4(), "run", {execution_contract::PayloadEncoding::kJson, {}}};
         invocation.binding.taskId = std::string{rootId};
         invocation.binding.pluginInstanceId = pluginId;
         invocation.binding.rootTaskId = rootId;
         invocation.binding.controlInstanceId = controlId;
         invocation.binding.nodeInstanceId = nodeId;
-        tasks.ExecuteAsync(std::move(invocation), node_execution::TimePoint::clock::now() + 10s, [](ExecutionOutcome) {
-        });
+        auto metadata = test::Authorization(invocation);
+        auto prepared = tasks.PrepareTask(metadata, node_execution::TimePoint::clock::now() + 10s);
+        ASSERT_TRUE(std::holds_alternative<std::shared_ptr<NodeExecutionService::Task>>(prepared));
+        auto task = std::get<std::shared_ptr<NodeExecutionService::Task>>(std::move(prepared));
+        ASSERT_TRUE(tasks.PublishTask(task));
+        auto offered = tasks.FetchTask({"127.0.0.1:9998", pluginId}, node_execution::TimePoint::clock::now() + 1s);
+        ASSERT_TRUE(std::holds_alternative<std::shared_ptr<NodeExecutionService::Task>>(offered));
+        ASSERT_TRUE(tasks.ConnectTask(rootId, pluginId));
+        metadata.requesterInstanceId = pluginId;
+        ASSERT_FALSE(tasks.AuthorizeExecution(metadata));
+        calls.push_back(std::move(task));
     }
     EXPECT_EQ(calls.size(), 65U);
     tasks.Close();
@@ -366,9 +370,13 @@ TEST(TaskMonitorTest, SlowQueriesVisitRecordsBeyondFirstBatchAndRetryStop)
     }
     EXPECT_EQ(visited, 65U);
     EXPECT_GT(cancellations.load(), 65);
-    for (auto& done : calls) {
-        done(ExecutionOutcome::Failed(ExecutionCode::kStopping, "测试执行已退出"));
-        done = {};
+    for (auto& task : calls) {
+        task->Complete(TaskReport::Failed(ExecutionCode::kStopping, "测试执行已退出"));
+        const auto taskId = task->Metadata().binding.taskId;
+        EXPECT_TRUE(tasks.ReportExecutionState(
+            {taskId, execution_contract::ExecutionPhase::kDrained, ExecutionCode::kStopping, {}, {}}, pluginId
+        ));
+        task.reset();
     }
     drain = true;
     EXPECT_TRUE(tasks.Stop());

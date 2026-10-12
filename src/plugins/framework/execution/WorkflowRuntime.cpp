@@ -157,9 +157,9 @@ public:
                 slot.memoryBytes = bytes;
                 m_memoryBytes += bytes;
             }
-            auto schema = success.result.Schema();
+            auto schema = success.resultEncoding;
             auto contents = std::move(success.result).TakeBytes(m_maxResultBytes);
-            if (auto* failure = std::get_if<payload::FileFailure>(&contents)) {
+            if (auto* failure = std::get_if<storage::FileFailure>(&contents)) {
                 return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, failure->message);
             }
             return ExecutionOutcome::Succeeded(
@@ -239,9 +239,9 @@ public:
                 return {std::get<ExecutionFailure>(std::move(result.value)), std::move(result.message)};
             }
             auto& success = std::get<ExecutionSuccess>(result.value);
-            auto schema = success.result.Schema();
+            auto schema = success.result.Encoding();
             return TaskOutcome::Succeeded(
-                payload::Payload(std::move(schema), std::move(success.result).TakeBytes()), std::move(result.message),
+                std::move(schema), payload::Payload(std::move(success.result).TakeBytes()), std::move(result.message),
                 std::move(success.receipt)
             );
         }
@@ -596,7 +596,8 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                         if (owner->options.invokeTask) {
                             execution_contract::ChildCallMetadata metadata{
                                 {execution_contract::MakePluginSelection(child), child.request.requestId,
-                                 child.request.input.ByteSize(), child.remainingTimeoutMs, child.maxResultBytes},
+                                 child.request.input.ByteSize(), child.remainingTimeoutMs, child.maxResultBytes,
+                                 child.request.input.Encoding()},
                                 budget.binding->taskId,
                                 budget.binding->nodeInstanceId,
                                 budget.binding->pluginInstanceId,
@@ -605,12 +606,12 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                             };
                             TaskPayloadReceiverFactory receive =
                                 [completionState, index, maxResultBytes, files = owner->options.files](
-                                    PayloadSchema schema, std::size_t bytes, std::string_view digest
-                                ) -> std::variant<payload::PayloadReceiver, payload::FileFailure> {
+                                    PayloadEncoding, std::size_t bytes, std::string_view digest
+                                ) -> std::variant<payload::PayloadReceiver, storage::FileFailure> {
                                 const auto admitted = completionState->AdmitResult(index, bytes);
                                 if (admitted == CallBatch::Replies::Admission::kDuplicate) {
-                                    return payload::FileFailure{
-                                        payload::FileCode::kDuplicate, "结果槽已完成或父集合已关闭"
+                                    return storage::FileFailure{
+                                        storage::FileCode::kDuplicate, "结果槽已完成或父集合已关闭"
                                     };
                                 }
                                 if (admitted == CallBatch::Replies::Admission::kCapacity) {
@@ -618,16 +619,14 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                                         index,
                                         TaskOutcome::Failed(ExecutionCode::kUnavailable, "Call 结果真实字节容量已满")
                                     );
-                                    return payload::FileFailure{payload::FileCode::kCapacity, "结果槽容量不足"};
+                                    return storage::FileFailure{storage::FileCode::kCapacity, "结果槽容量不足"};
                                 }
                                 return payload::PayloadReceiver::Begin(
-                                    std::move(schema), bytes, maxResultBytes, *files, std::move(digest)
+                                    bytes, maxResultBytes, *files, std::move(digest)
                                 );
                             };
-                            auto schema = child.request.input.Schema();
                             auto cancel = owner->options.invokeTask(
-                                std::move(metadata),
-                                payload::Payload(std::move(schema), std::move(child.request.input).TakeBytes()),
+                                std::move(metadata), payload::Payload(std::move(child.request.input).TakeBytes()),
                                 callDeadline, std::move(receive),
                                 [completionState, index, inputReservation = inputs.reservation](TaskOutcome result) {
                                     completionState->CompleteDelivered(index, std::move(result));
@@ -845,9 +844,9 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                     return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "文件输入转为工作流字节的容量不足");
                 }
             }
-            const auto schema = request.input.Schema();
+            const auto schema = request.inputEncoding;
             auto input = std::move(request.input).TakeBytes(owner->options.maxInputBytes);
-            if (const auto* failure = std::get_if<payload::FileFailure>(&input)) {
+            if (const auto* failure = std::get_if<storage::FileFailure>(&input)) {
                 return ExecutorOutcome::Failed(
                     ExecutionCode::kExecutionFailed, "读取工作流输入失败：" + failure->message
                 );
@@ -1065,10 +1064,10 @@ WorkflowRuntime::~WorkflowRuntime()
 
 void WorkflowRuntime::CalculateAsync(ExecutionRequest request, PluginExecutionBudget budget, ExecutorDone done)
 {
-    auto schema = request.input.Schema();
+    auto schema = request.input.Encoding();
     TaskRequest task{
-        std::move(request.requestId), std::move(request.operation),
-        payload::Payload(std::move(schema), std::move(request.input).TakeBytes())
+        std::move(request.requestId), std::move(request.operation), std::move(schema),
+        payload::Payload(std::move(request.input).TakeBytes())
     };
     CalculateTaskAsync(std::move(task), std::move(budget), std::move(done));
 }

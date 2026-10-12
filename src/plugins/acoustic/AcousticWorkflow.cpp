@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <limits>
-#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -48,34 +47,6 @@ std::size_t PreparedMemory(const acoustic::PreparedSection& prepared)
            sizeof(acoustic::BottomMaterial) * medium.bottomMaterials.capacity() +
            acoustic::kMaxCalculationSectionMetadataBytes;
 }
-OperationRef<std::string, acoustic::SectionResultMessage> SectionOperation(
-    const PluginRelease& target, std::size_t leafBudget
-)
-{
-    OperationRef<std::string, acoustic::SectionResultMessage> operation;
-    operation.target = target;
-    operation.operation = acoustic::kSolveSectionOperation;
-    operation.maxResultBytes = leafBudget;
-    operation.encode = [](std::string bytes) -> CallResult<ExecutionPayload> {
-        return ExecutionPayload{
-            std::string(acoustic::kSectionTaskSchema), 1, PayloadEncoding::kProtobuf, std::move(bytes)
-        };
-    };
-    operation.decode = [](ExecutionPayload payload) -> CallResult<acoustic::SectionResultMessage> {
-        const auto& schema = payload.Schema();
-        if (schema.id != acoustic::kSectionResultSchema || schema.version != 1 ||
-            schema.encoding != PayloadEncoding::kProtobuf) {
-            return CallFailure{ExecutionCode::kExecutionFailed, "内部声学结果schema不匹配", {}};
-        }
-        auto decoded = acoustic::SectionCodec::DecodeResult(payload.Bytes());
-        if (const auto* failure = std::get_if<acoustic::SectionCodecFailure>(&decoded)) {
-            return CallFailure{ExecutionCode::kExecutionFailed, failure->message, {}};
-        }
-        return std::get<acoustic::SectionResultMessage>(std::move(decoded));
-    };
-    return operation;
-}
-
 /** 一次有效计算的拥有状态。Call的用户闭包只在父activity中借用此对象，RPC回调不保存它。 */
 class CalculationSession final
 {
@@ -98,16 +69,15 @@ public:
         if (const auto failure = Initialize(context.MaxResultBytes())) {
             return Failed(*failure);
         }
-        const auto operation = SectionOperation(m_target, m_leafBudget);
-        std::vector<std::size_t> workItems(m_plan.TaskCount());
-        std::iota(workItems.begin(), workItems.end(), 0);
-        const auto summary = context.Call(
-            operation, workItems, [&](std::size_t taskIndex) { return PrepareInput(taskIndex, context); },
-            [&](std::size_t index, CallResult<CompletedCall<acoustic::SectionResultMessage>> result) {
-                return Consume(index, std::move(result), context);
-            },
-            {m_options.maxCallWindow, CallFailurePolicy::kStopPending}
-        );
+        const auto summary = context.ForPlugin(PluginId(m_target.pluginId))
+                                 .Call(
+                                     acoustic::kSolveSectionOperation, m_plan.TaskCount(),
+                                     [&](std::size_t taskIndex) { return PrepareInput(taskIndex, context); },
+                                     [&](std::size_t index, ExecutionOutcome&& result) {
+                                         return Consume(index, std::move(result), context);
+                                     },
+                                     {m_options.maxCallWindow, CallFailurePolicy::kStopPending}, m_leafBudget
+                                 );
         for (const auto& item : summary.items) {
             if (const auto* failure = std::get_if<CallFailure>(&item)) {
                 return Failed(*failure);
@@ -138,10 +108,7 @@ public:
             return Failed(*failure);
         }
         // Complete由平台最终存储原子发布产生；这里仅交付拥有结果。
-        return ExecutorOutcome::Succeeded(ExecutionPayload{
-            std::string(acoustic::kCalculationResultSchema), 1, PayloadEncoding::kProtobuf,
-            std::get<std::string>(std::move(encoded))
-        });
+        return ExecutorOutcome::Succeeded(std::get<std::string>(std::move(encoded)));
     }
 
 private:
@@ -263,16 +230,16 @@ private:
         context.ReportProgress({"Calculating", m_completed, m_plan.TaskCount()});
         return bytes;
     }
-    std::optional<CallFailure> Consume(
-        std::size_t index, CallResult<CompletedCall<acoustic::SectionResultMessage>> result,
-        const WorkflowContext& context
-    )
+    std::optional<CallFailure> Consume(std::size_t index, ExecutionOutcome&& result, const WorkflowContext& context)
     {
-        if (const auto* failure = std::get_if<CallFailure>(&result)) {
-            return *failure;
+        if (!result.IsSucceeded()) {
+            const auto& failure = std::get<ExecutionFailure>(result.value);
+            return CallFailure{
+                failure.code, result.message, failure.diagnostics, failure.externalCode, result.ExecutionMayContinue()
+            };
         }
-        auto completed = std::get<CompletedCall<acoustic::SectionResultMessage>>(std::move(result));
-        const auto& actual = completed.receipt;
+        const auto& success = std::get<ExecutionSuccess>(result.value);
+        const auto& actual = success.receipt;
         if (actual.target != m_target || actual.operation != acoustic::kSolveSectionOperation ||
             actual.pluginInstanceId.empty()) {
             return CallFailure{ExecutionCode::kInstanceMismatch, "声学子结果的实际实现回执不匹配", {}};
@@ -280,8 +247,16 @@ private:
         if (const auto failure = Verify()) {
             return failure;
         }
-        if (const auto failure =
-                acoustic::AcceptSectionResult(std::move(completed.value), m_expected[index], m_results[index])) {
+        if (success.result.Encoding() != PayloadEncoding::kProtobuf) {
+            return CallFailure{ExecutionCode::kExecutionFailed, "内部声学结果编码不匹配", {}};
+        }
+        auto decoded = acoustic::SectionCodec::DecodeResult(success.result.Bytes());
+        if (const auto* failure = std::get_if<acoustic::SectionCodecFailure>(&decoded)) {
+            return CallFailure{ExecutionCode::kExecutionFailed, failure->message, {}};
+        }
+        if (const auto failure = acoustic::AcceptSectionResult(
+                std::get<acoustic::SectionResultMessage>(std::move(decoded)), m_expected[index], m_results[index]
+            )) {
             return CallFailure{ExecutionCode::kExecutionFailed, failure->message, {}};
         }
         const auto& identity = m_expected[index].identity;
@@ -327,10 +302,8 @@ AcousticWorkflow::AcousticWorkflow(
 }
 ExecutorOutcome AcousticWorkflow::ExecuteWorkflow(const ExecutionRequest& request, const WorkflowContext& context)
 {
-    const auto& schema = request.input.Schema();
-    if (request.operation != acoustic::kCalculateOperation || schema.id != acoustic::kCalculationRequestSchema ||
-        schema.version != 1 || schema.encoding != PayloadEncoding::kJson) {
-        return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "完整声学操作或JSON schema不匹配");
+    if (request.operation != acoustic::kCalculateOperation || request.input.Encoding() != PayloadEncoding::kJson) {
+        return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "完整声学操作或 JSON 编码不匹配");
     }
     auto decoded = acoustic::DecodeCalculationRequest(request.input.Bytes());
     if (const auto* failure = std::get_if<acoustic::InputFailure>(&decoded)) {

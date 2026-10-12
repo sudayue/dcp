@@ -16,7 +16,7 @@ using execution_contract::ExecutionOutcome;
 
 std::optional<std::string> ValidateSuccessfulResult(const JobRecord& record, const JobResultMetadata& result)
 {
-    if (result.schema != record.expectedOutput || result.bytes > record.maxResultBytes) {
+    if (result.encoding != record.expectedOutputEncoding || result.bytes > record.maxResultBytes) {
         return "成功结果合同或大小不符合接纳时的描述";
     }
     const auto& receipt = result.receipt;
@@ -44,8 +44,8 @@ JobRegistry::JobRegistry(JobRegistryOptions options, JobResultStore& store)
 {
 }
 std::optional<ResultStoreFailure> JobRegistry::CreatePendingJob(
-    const std::string& jobId, const execution_contract::ExecutionCall& invocation, const PayloadSchema& expectedOutput,
-    JobTimePoint deadline
+    const std::string& jobId, const execution_contract::ExecutionCall& invocation,
+    const PayloadEncoding& expectedOutputEncoding, JobTimePoint deadline
 )
 {
     if (auto failure = m_store.Reserve(jobId, invocation.maxResultBytes)) {
@@ -60,7 +60,7 @@ std::optional<ResultStoreFailure> JobRegistry::CreatePendingJob(
             failure = ResultStoreFailure{ResultStoreCode::kInvalidArgument, "Job 接纳前执行期限已到"};
         } else if (m_table.FindJob(jobId, now)) {
             failure = ResultStoreFailure{ResultStoreCode::kDuplicate, "Job 标识重复"};
-        } else if (!m_table.CreatePendingJob(jobId, invocation, expectedOutput, deadline, now, wallNow)) {
+        } else if (!m_table.CreatePendingJob(jobId, invocation, expectedOutputEncoding, deadline, now, wallNow)) {
             failure = ResultStoreFailure{ResultStoreCode::kCapacity, "Job 元数据容量已满，未到期结果保持可用"};
         }
     } catch (...) {
@@ -112,10 +112,10 @@ bool JobRegistry::CompleteJob(const std::string& jobId, ExecutionOutcome outcome
         );
     }
     auto& success = std::get<ExecutionSuccess>(outcome.value);
-    auto schema = success.result.Schema();
+    auto schema = success.result.Encoding();
     TaskOutcome local{
         TaskSuccess{
-            payload::Payload(std::move(schema), std::move(success.result).TakeBytes()), std::move(success.receipt)
+            std::move(schema), payload::Payload(std::move(success.result).TakeBytes()), std::move(success.receipt)
         },
         std::move(outcome.message)
     };
@@ -123,7 +123,7 @@ bool JobRegistry::CompleteJob(const std::string& jobId, ExecutionOutcome outcome
 }
 
 std::variant<payload::PayloadReceiver, ResultStoreFailure> JobRegistry::ReceiveResult(
-    const std::string& jobId, PayloadSchema schema, std::size_t bytes, std::string_view expectedSha256
+    const std::string& jobId, PayloadEncoding schema, std::size_t bytes, std::string_view expectedSha256
 )
 {
     {
@@ -132,12 +132,12 @@ std::variant<payload::PayloadReceiver, ResultStoreFailure> JobRegistry::ReceiveR
         if (!record || record->state != JobState::kRunning || m_clockNow() >= record->deadline) {
             return ResultStoreFailure{ResultStoreCode::kNotReady, "根任务已经结束或没有结果接收责任"};
         }
-        if (schema != record->expectedOutput || bytes > record->maxResultBytes) {
+        if (schema != record->expectedOutputEncoding || bytes > record->maxResultBytes) {
             return ResultStoreFailure{ResultStoreCode::kInvalidArgument, "根结果 schema 或真实长度不匹配"};
         }
     }
     // 取消可撤销预留；写入者在提交时再次核对同一物理对象，不能恢复已结束任务。
-    return payload::PayloadReceiver::BeginReserved(std::move(schema), bytes, m_store, jobId, expectedSha256);
+    return payload::PayloadReceiver::BeginReserved(bytes, m_store, jobId, expectedSha256);
 }
 
 bool JobRegistry::CompleteTask(const std::string& jobId, TaskOutcome outcome)
@@ -145,9 +145,9 @@ bool JobRegistry::CompleteTask(const std::string& jobId, TaskOutcome outcome)
     std::optional<JobResultMetadata> metadata;
     TaskReport status;
     if (const auto* success = std::get_if<TaskSuccess>(&outcome.value)) {
-        metadata = JobResultMetadata{success->result.Schema(), success->result.ByteSize(), success->receipt, {}, {}};
+        metadata = JobResultMetadata{success->resultEncoding, success->result.ByteSize(), success->receipt, {}, {}};
         status = {
-            TaskDelivered{success->result.Schema(), success->result.ByteSize(), success->receipt}, outcome.message
+            TaskDelivered{success->resultEncoding, success->result.ByteSize(), success->receipt}, outcome.message
         };
     } else {
         status = {std::get<execution_contract::ExecutionFailure>(std::move(outcome.value)), std::move(outcome.message)};

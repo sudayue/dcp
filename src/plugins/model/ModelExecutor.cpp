@@ -41,9 +41,8 @@ ExecutorOutcome ModelExecutor::Execute(const ExecutionRequest& request, const Pl
 {
     using execution_contract::ExecutionCode;
 
-    const auto& schema = request.input.Schema();
-    if (request.operation != kModelOperation || schema.id != kModelSchema || schema.version != kModelSchemaVersion ||
-        schema.encoding != execution_contract::PayloadEncoding::kJson) {
+    if (request.operation != kModelOperation ||
+        request.input.Encoding() != execution_contract::PayloadEncoding::kJson) {
         return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "不支持的模型执行合同");
     }
     if (request.input.ByteSize() > m_impl->maxPayloadBytes) {
@@ -63,12 +62,10 @@ ExecutorOutcome ModelExecutor::Execute(const ExecutionRequest& request, const Pl
     if (!result.IsSucceeded()) {
         return result;
     }
-    if (!nlohmann::json::accept(std::get<ExecutorSuccess>(result.value).result.bytes)) {
+    if (!nlohmann::json::accept(std::get<ExecutorSuccess>(result.value).result)) {
         return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "模型成功结果不符合 model.json 合法 JSON 合同");
     }
-    const auto message = result.message;
-    execution_contract::ExecutionPayload output{ModelPayloadSchema(), std::move(result).TakeResultData()};
-    return ExecutorOutcome::Succeeded(std::move(output), message);
+    return result;
 }
 
 }  // namespace dcp::plugin

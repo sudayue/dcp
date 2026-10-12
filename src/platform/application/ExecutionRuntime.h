@@ -31,7 +31,6 @@ struct ExecutionControlPorts
     std::function<std::string()> controlIdentity;
     execution_contract::TaskExecutionAuthorizer authorize;
     NodeExecutionService::ExecutionReportPort report;
-    execution_contract::ChildInvokePort invoke;
     PluginInvocationRpc::PrepareChildStream prepareChildStream;
     std::function<bool(const std::string&, const std::string&)> cancelChild;
 };
@@ -64,7 +63,7 @@ public:
     /** @brief 装配借用；调用方不得在绑定完成及启动前执行任务。 */
     NodeExecutionService& Tasks() noexcept;
     /** @brief combined 的进程内转发装配借用，寿命覆盖控制任务及全部流尾部。 */
-    PluginClient& PluginTransport() noexcept;
+    NodeExecutionRpc& PublicationTransport() noexcept;
     /** @brief 远端控制绑定的生产者解析端口；本地控制角色由控制能力提供解析。 */
     std::size_t PluginChannelCount() const;
     std::vector<execution_contract::ExecutionState> ExecutionStates() const;
@@ -72,7 +71,6 @@ public:
 
 private:
     struct RemoteControl;
-    PluginClientOptions MakeClientOptions(const PlatformOptions& options);
     PluginServiceOptions MakeServiceOptions();
     void ConfigureControl(ExecutionControlPorts ports);
     void RequireBound() const;

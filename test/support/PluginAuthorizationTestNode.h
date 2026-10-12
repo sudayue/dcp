@@ -1,100 +1,60 @@
-/** @brief 宿主单元测试的登记/授权替身；正式拓扑另由 PlatformApp 集成测试覆盖。 */
+/** @brief 宿主的登记/完整订阅来源替身；正式拓扑由 PlatformApp 集成测试覆盖。 */
 #ifndef DCP_TEST_SUPPORT_PLUGIN_AUTHORIZATION_TEST_NODE_H
 #define DCP_TEST_SUPPORT_PLUGIN_AUTHORIZATION_TEST_NODE_H
 
+#include <filesystem>
+#include <memory>
 #include <string>
 
-#include <brpc/closure_guard.h>
-#include <brpc/server.h>
-
-#include "plugin_registration_v8.pb.h"
-#include "task_v8.pb.h"
+#include "SubscriptionNode.h"
 
 namespace dcp::test {
 inline const std::string kAuthorizationNodeId = "11111111-1111-4111-8111-111111111111";
-class PluginAuthorizationTestNode final : public node::v8::PluginRegistrationService,
-                                          public task::v8::TaskInvocationService
+
+class PluginAuthorizationTestNode final
 {
 public:
     PluginAuthorizationTestNode()
+        : m_directory(std::filesystem::temp_directory_path() / ("dcp-host-source-" + GenerateUuidV4()))
+        , m_files(CreateFiles(m_directory))
+        , m_streams(std::make_shared<TaskStream>(TaskStreamOptions{m_files}))
+        , m_node(m_streams, kAuthorizationNodeId)
     {
-        if (m_server.AddService(
-                static_cast<node::v8::PluginRegistrationService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
-            ) != 0 ||
-            m_server.AddService(static_cast<task::v8::TaskInvocationService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) !=
-                0 ||
-            m_server.Start("127.0.0.1:0", nullptr) != 0) {
-            throw std::runtime_error("测试授权节点启动失败");
-        }
     }
-    ~PluginAuthorizationTestNode() override
+    ~PluginAuthorizationTestNode()
     {
-        m_server.Stop(0);
-        m_server.Join();
+        m_streams->Close();
+        m_streams->WaitDrained(std::chrono::seconds(1));
+        std::filesystem::remove_all(m_directory);
     }
-    std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
-    void RegisterPlugin(
-        google::protobuf::RpcController*, const node::v8::RegisterPluginRequest*,
-        node::v8::RegisterPluginResponse* response, google::protobuf::Closure* done
-    ) override
+    std::string Endpoint() const { return m_node.Endpoint(); }
+    /** @brief 拥有原始输入，返回的是已完整接收的唯一结果未来值；每次调用只发布一次。 */
+    std::future<TaskOutcome> Publish(execution_contract::ExecutionAuthorization metadata, std::string bytes)
     {
-        brpc::ClosureGuard guard(done);
-        response->set_protocol_version(8);
-        response->set_success(true);
+        m_node.result = std::make_shared<std::promise<TaskOutcome>>();
+        auto result = m_node.result->get_future();
+        m_node.Publish(std::move(metadata), std::move(bytes));
+        return result;
     }
-    void PluginHeartbeat(
-        google::protobuf::RpcController*, const node::v8::PluginHeartbeatRequest*,
-        node::v8::PluginHeartbeatResponse* response, google::protobuf::Closure* done
-    ) override
+    /** @brief 结果确认通道仅保留元数据；等待它结束后才能复用单项测试来源。 */
+    bool WaitReported(int previousReports)
     {
-        brpc::ClosureGuard guard(done);
-        response->set_protocol_version(8);
-        response->set_registered(true);
+        return m_node.Wait([&] { return m_node.reports.load() > previousReports; });
     }
-    void AuthorizeExecution(
-        google::protobuf::RpcController*, const task::v8::AuthorizeExecutionRequest* request,
-        task::v8::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
-    ) override
-    {
-        brpc::ClosureGuard guard(done);
-        response->set_protocol_version(8);
-        response->set_authorized(
-            request->protocol_version() == 8 && request->binding().node_instance_id() == kAuthorizationNodeId &&
-            request->binding().plugin_instance_id() == request->requester_instance_id()
-        );
-        response->set_remaining_timeout_ms(request->remaining_timeout_ms());
-    }
-    void ReportExecutionState(
-        google::protobuf::RpcController*, const execution::v8::ExecutionStateReport*,
-        execution::v8::ExecutionControlResponse* response, google::protobuf::Closure* done
-    ) override
-    {
-        brpc::ClosureGuard guard(done);
-        response->set_protocol_version(8);
-        response->set_accepted(true);
-    }
-    void CancelChild(
-        google::protobuf::RpcController*, const task::v8::CancelChildRequest*,
-        execution::v8::ExecutionControlResponse* response, google::protobuf::Closure* done
-    ) override
-    {
-        brpc::ClosureGuard guard(done);
-        response->set_protocol_version(8);
-        response->set_accepted(true);
-    }
-    void InvokeChild(
-        google::protobuf::RpcController*, const task::v8::InvokeChildRequest*, task::v8::InvokeChildResponse* response,
-        google::protobuf::Closure* done
-    ) override
-    {
-        brpc::ClosureGuard guard(done);
-        auto* execution = response->mutable_execution();
-        execution->set_protocol_version(8);
-        execution->mutable_error()->set_code(execution::v8::ExecutionError::INVALID_ARGUMENT);
-    }
+    int ReportCount() const { return m_node.reports.load(); }
 
 private:
-    brpc::Server m_server;
+    static std::shared_ptr<storage::FileStore> CreateFiles(const std::filesystem::path& directory)
+    {
+        storage::FileStoreOptions options;
+        options.directory = directory;
+        options.minFreeBytes = 0;
+        return std::make_shared<storage::FileStore>(options);
+    }
+    std::filesystem::path m_directory;
+    std::shared_ptr<storage::FileStore> m_files;
+    std::shared_ptr<TaskStream> m_streams;
+    SubscriptionNode m_node;
 };
 }  // namespace dcp::test
 #endif

@@ -105,7 +105,7 @@ def run(args, temporary):
         manifest = json.loads((package / "package.json").read_text())
         assert manifest["build"]["arch"] == metadata["arch"]
         assert manifest["build"]["cxx_standard"] == 17
-        assert manifest["build"]["rpc_version"] == 7
+        assert manifest["build"]["rpc_version"] == 9
         assert not any(entry["path"].startswith("data/") for entry in manifest["files"])
         execute(["bash", package / "install.sh", "--prefix", prefix], timeout=30)
     assert len(list((prefix / "manifests").glob("*.json"))) == 3
@@ -138,7 +138,7 @@ def run(args, temporary):
   role: combined
   http_port: {http}
   rpc_endpoint: 127.0.0.1:{worker}
-  projection_path: data/platform_runtime_v7.db
+  projection_path: data/platform_runtime_v8.db
   jobs:
     result_retention_ms: 60000
   results:
@@ -166,7 +166,7 @@ datasets:
         base = f"http://127.0.0.1:{http}"
         wait(lambda: request(base + "/status")[0] == 200)
         execute([ctl, "start", "plugin", "native_node"], timeout=15)
-        wait(lambda: request(base + "/api/dcp/v3/plugins/dcp.acoustic")[0] == 200)
+        wait(lambda: request(base + "/api/dcp/v4/plugins/dcp.acoustic")[0] == 200)
         status = json.loads(execute([ctl, "status", "plugin", "native_node", "--format=json"], timeout=5))[0]
         assert status["status"] == "running" and status["program"] == "dcp_acoustic", status
         assert status["runtime"]["plugin_id"] == "dcp.acoustic", status
@@ -177,10 +177,11 @@ datasets:
         original = {"name": "安装验证模型", "model_version": "V1.5", "version": "V1.1",
                     "dynamic_link_lib_name": "libtest_algo.so", "calc_function_name": "SolveTestCstr", "calc_func_signature": "cstr"}
         (external / "model_info.json").write_text(json.dumps(original))
-        execute([ctl, "plugin", "import", "external_model", "--source", external, "--plugin-id", "test.imported"], timeout=15)
+        execute([ctl, "plugin", "import", "external_model", "--source", external, "--plugin-id", "model.propogation.1"], timeout=15)
         assert json.loads((prefix / "models/external_model/model_info.json").read_text()) == original
         model_config = prefix / "conf/plugins/model/model_node.yaml"
         model_config.write_text(f"""instance_name: model_node
+plugin_id: model.propogation.1
 model_dir: models/external_model
 plugin_db: db/plugin.db
 listen_endpoint: 127.0.0.1:{model_port}
@@ -189,7 +190,7 @@ platform_endpoint: 127.0.0.1:{worker}
 log_file: logs/plugins/model_node.log
 """)
         execute([ctl, "start", "plugin", "model_node"], timeout=15)
-        wait(lambda: request(base + "/api/dcp/v3/plugins/test.imported")[0] == 200)
+        wait(lambda: request(base + "/api/dcp/v4/plugins/model.propogation.1")[0] == 200)
         execute([ctl, "stop", "plugin", "native_node"], timeout=15)
         execute([prefix / "uninstall.sh", "acoustic"], timeout=10)
         assert not (prefix / "plugins/acoustic/bin/dcp_acoustic").exists()

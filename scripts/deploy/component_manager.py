@@ -15,7 +15,7 @@ import sys
 import tempfile
 
 from process_record import ProcessRecord
-from plugin_registry import RegistryError, register_release, validate_registry
+from plugin_registry import RegistryError, register_release, validate_registry, import_catalogs, catalog_paths
 
 COMPONENTS = {"platform", "acoustic", "model"}
 PROTECTED = {"conf", "db", "data", "models", "logs", "run"}
@@ -233,6 +233,8 @@ class ComponentInstallation:
             self._connection.executescript((packages[0][0] / "share/dcp/plugin_schema.sql").read_text())
         self._connection.execute("BEGIN IMMEDIATE")
         validate_registry(self._connection)
+        manifest = packages[0][0] / "share/dcp/catalog/plugin_catalogs.json"
+        import_catalogs(self._connection, catalog_paths(manifest))
         for _, manifest in packages:
             if "registration" in manifest:
                 register_release(self._connection, manifest["registration"])

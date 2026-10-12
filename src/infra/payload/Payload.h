@@ -1,6 +1,6 @@
 /** @brief 本地任务载荷；内存字节与文件读取权互斥，移动后不复制正文。 */
-#ifndef DCP_PAYLOAD_PAYLOAD_H
-#define DCP_PAYLOAD_PAYLOAD_H
+#ifndef DCP_INFRA_PAYLOAD_PAYLOAD_H
+#define DCP_INFRA_PAYLOAD_PAYLOAD_H
 
 #include <cstddef>
 #include <memory>
@@ -9,38 +9,37 @@
 #include <string_view>
 #include <variant>
 
-#include "FileStore.h"
-#include "contracts/PayloadContract.h"
+#include "infra/storage/FileStore.h"
 
 namespace dcp::payload {
+inline constexpr std::size_t kInlineBytes = 64 * 1024;
+inline constexpr std::size_t kChunkBytes = 1024 * 1024;
 /** @brief 已完整接收的本地载荷，不包含远端端点、消费凭证或任务状态。 */
 class Payload final
 {
 public:
     Payload() = default;
-    Payload(PayloadSchema schema, std::string bytes);
-    Payload(PayloadSchema schema, FileLease file);
+    explicit Payload(std::string bytes);
+    explicit Payload(storage::FileLease file);
     Payload(Payload&&) noexcept = default;
     Payload& operator=(Payload&&) noexcept = default;
     Payload(const Payload&) = delete;
     Payload& operator=(const Payload&) = delete;
 
-    const PayloadSchema& Schema() const noexcept;
     std::size_t ByteSize() const noexcept;
     bool IsMemory() const noexcept;
     /** @brief 完整本地载荷的 SHA-256；文件分支复用提交时校验的摘要，不分配整份正文。 */
     std::string Digest() const;
-    bool IsStoredBy(const FileStore& store, const std::string& objectId) const;
+    bool IsStoredBy(const storage::FileStore& store, const std::string& objectId) const;
     /** @brief 按偏移读取至已知边界；借用缓冲仅持续到返回，失败不返回截断成功。 */
     bool Read(std::size_t offset, char* buffer, std::size_t length, std::size_t& bytesRead, std::string& error) const;
     /** @brief 在调用方已取得内存预算后转为算法字节；超限或读取失败不交付部分结果。
      * 内存分支直接移动；文件分支分块读取，原文件读取权保持到此载荷销毁。
      */
-    std::variant<std::string, FileFailure> TakeBytes(std::size_t maxBytes) &&;
+    std::variant<std::string, storage::FileFailure> TakeBytes(std::size_t maxBytes) &&;
 
 private:
-    PayloadSchema m_schema;
-    std::variant<std::string, FileLease> m_body;
+    std::variant<std::string, storage::FileLease> m_body;
 };
 
 /** @brief 逐块接收一个本地载荷，完整校验前不向任务交付正文。
@@ -53,25 +52,23 @@ public:
     /** @brief 大于内联阈值的载荷写入文件；空载荷使用内存，不创建缓存文件。
      * 文件写入者拥有 Store 的必要资源，Begin 返回后可独立于 Store 存活。
      */
-    static std::variant<PayloadReceiver, FileFailure> Begin(
-        PayloadSchema schema, std::size_t length, std::size_t maxBytes, FileStore& store,
-        std::string_view expectedSha256 = {}
+    static std::variant<PayloadReceiver, storage::FileFailure> Begin(
+        std::size_t length, std::size_t maxBytes, storage::FileStore& store, std::string_view expectedSha256 = {}
     );
     /** @brief 直接写入调用方已预留的最终对象；提交后保留登记，由业务保留期管理。
      * 小结果也直接写文件，避免缓存文件与最终文件重复写入；失败不发布完整结果。
      */
-    static std::variant<PayloadReceiver, FileFailure> BeginReserved(
-        PayloadSchema schema, std::size_t length, FileStore& store, const std::string& objectId,
-        std::string_view expectedSha256 = {}
+    static std::variant<PayloadReceiver, storage::FileFailure> BeginReserved(
+        std::size_t length, storage::FileStore& store, const std::string& objectId, std::string_view expectedSha256 = {}
     );
     PayloadReceiver(PayloadReceiver&&) noexcept;
     PayloadReceiver& operator=(PayloadReceiver&&) noexcept;
     ~PayloadReceiver();
     PayloadReceiver(const PayloadReceiver&) = delete;
     PayloadReceiver& operator=(const PayloadReceiver&) = delete;
-    std::optional<FileFailure> Write(std::string_view bytes);
+    std::optional<storage::FileFailure> Write(std::string_view bytes);
     /** @brief 只交付一次完整拥有载荷；短输入、校验或写入失败均不交付部分结果。 */
-    std::variant<Payload, FileFailure> Finish();
+    std::variant<Payload, storage::FileFailure> Finish();
 
 private:
     struct Impl;

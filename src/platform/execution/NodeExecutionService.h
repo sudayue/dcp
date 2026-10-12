@@ -23,6 +23,21 @@ namespace dcp {
 class NodeExecutionService
 {
 public:
+    /** @brief 投递事实独立于业务终态与真实执行退出；任何阶段均不自动重投。
+     * Cancelled 只证明投递结束；是否已授权及实际退出继续由执行账本独立维护。
+     */
+    enum class TaskDeliveryState
+    {
+        kPrepared,
+        kQueued,
+        kOffered,
+        kReceiving,
+        kInputReady,
+        kAuthorized,
+        kResultReceived,
+        kReported,
+        kCancelled,
+    };
     /** @brief 本机转发任务；拥有准入、准确插件预留和通信尾部，不拥有中间正文。 */
     class Task final
     {
@@ -34,6 +49,10 @@ public:
         bool Begin();
         /** @brief 按准确插件实例收敛传输故障，保留原诊断与执行事实。 */
         TaskReport ClassifyFailure(TaskReport report);
+        /** @brief 来源已完整校验结果，或中转已收到可信ACK时记录唯一交付元数据。
+         * 只能由正式载荷机制调用；通信超时、断流和解码合成错误不得进入本接口。
+         */
+        void RecordDelivery(TaskReport report);
         void Complete(TaskReport report);
 
     private:
@@ -46,6 +65,35 @@ public:
     std::variant<std::shared_ptr<Task>, TaskReport> PrepareTask(
         execution_contract::ExecutionAuthorization metadata, node_execution::TimePoint deadline
     );
+    /** @brief 发布已预留任务；账本仅借用任务，调用方须拥有任务与传输连接至真实尾部。
+     * cancelDelivery 在锁外调用，闭包不得强拥有任务形成账本循环。
+     */
+    bool PublishTask(std::shared_ptr<Task> task, std::function<void()> cancelDelivery = {});
+    /** @brief 当前准确实例领取一次任务；每实例至多一个等待，期限最多为当前时刻后30秒。
+     * 超时、停止或实例失效返回明确失败；领取后失联不恢复为待领取。
+     */
+    std::variant<std::shared_ptr<Task>, execution_contract::ExecutionOutcome> FetchTask(
+        const node_execution::RuntimeToken& plugin, node_execution::TimePoint deadline,
+        std::function<bool()> cancelled = {}, const std::string& fetchId = {}
+    );
+    /** @brief 查询原领取请求；同锁返回未连接的原任务或原等待仍在进行的事实，不创建投递。 */
+    std::optional<std::shared_ptr<Task>> QueryTaskOffer(
+        const node_execution::RuntimeToken& plugin, const std::string& fetchId, bool* fetchPending = nullptr
+    ) const;
+    /** @brief 精确实例一次建立输入传输；只允许已经领取的任务。 */
+    bool ConnectTask(const std::string& taskId, const std::string& pluginInstanceId);
+    /** @brief 已完整交付结果的元数据确认；同一报告重复确认，冲突和旧实例拒绝。
+     * 迟到报告可取得确认，但不能覆盖已经确定的取消或失败终态。
+     */
+    bool ReportTaskResult(const std::string& taskId, const std::string& pluginInstanceId, const TaskReport& report);
+    /** @brief 确认丢失时查询原任务的投递事实；缺失不授权新建或重投。 */
+    std::optional<TaskDeliveryState> QueryDelivery(
+        const std::string& taskId, const std::string& pluginInstanceId, bool* executionAuthorized = nullptr
+    ) const;
+    /** @brief 返回冻结的绑定与业务元数据，剩余期限按当前时刻缩短；不拥有任何正文。 */
+    std::optional<execution_contract::ExecutionAuthorization> QueryTask(
+        const std::string& taskId, const std::string& pluginInstanceId
+    ) const;
     NodeExecutionService(NodeExecutionOptions options, PluginService& plugins);
     ~NodeExecutionService();
 
@@ -79,7 +127,7 @@ public:
     /** @brief 校验真实父实例后填写本跳及控制转发身份，阻塞边界后仍须复核。 */
     std::optional<execution_contract::ExecutionOutcome> PrepareChild(execution_contract::ChildInvocation& invocation
     ) const;
-    std::optional<execution_contract::ExecutionOutcome> PrepareChild(execution_contract::ChildCallMetadata& metadata
+    std::optional<execution_contract::ExecutionOutcome> PrepareChild(execution_contract::ChildCallMetadata& invocation
     ) const;
     /** @brief 核对本机绑定并领取一次执行权，拒绝同 taskId 重送；成功时缩短剩余期限。 */
     std::optional<execution_contract::ExecutionOutcome> AuthorizeExecution(
@@ -93,14 +141,12 @@ public:
     bool Stop();
     /** @brief 使用整代首次停止的期限；超期保留执行/报告资源，可在退出后重试。 */
     bool StopUntil(node_execution::TimePoint deadline);
-    /** @brief Permit 覆盖发起、完成通知及清理尾部；允许内联完成 */
-    /** @brief 执行业务字节，不解释 JSON；deadline 为本跳到达时建立的单调时钟期限。 */
-    void ExecuteAsync(
-        execution_contract::BoundExecution invocation, node_execution::TimePoint deadline,
-        execution_contract::ExecutionDone done
-    );
     NodeExecutionState GetState() const;
     std::size_t ActiveTaskCount() const;
+    /** @brief 当前持有实例领取权的请求数量，供长轮询容量观测。 */
+    std::size_t WaitingFetchCount() const;
+    /** @brief 同一账本同步边界采样的投递事实，只用于运维。 */
+    NodeTaskDeliverySnapshot CaptureDeliverySnapshot() const;
     std::size_t MaxTaskCount() const;
 
 private:

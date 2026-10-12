@@ -29,16 +29,11 @@ TEST(AcousticSectionExecutorTest, ComputesExactReferenceAndReturnsBinaryBusiness
     plugin::ExecutionRequest request{
         "request.1",
         std::string(kSolveSectionOperation),
-        {std::string(kSectionTaskSchema), 1, execution_contract::PayloadEncoding::kProtobuf,
-         std::get<std::string>(bytes)}
+        {execution_contract::PayloadEncoding::kProtobuf, std::get<std::string>(bytes)}
     };
     const auto result = executor.Execute(request, {});
     ASSERT_EQ(result.Code(), ExecutionCode::kSucceeded) << result.message;
-    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.schema.id, kSectionResultSchema);
-    EXPECT_EQ(
-        std::get<ExecutionSuccess>(result.value).result.schema.encoding, execution_contract::PayloadEncoding::kProtobuf
-    );
-    const auto decoded = SectionCodec::DecodeResult(std::get<ExecutionSuccess>(result.value).result.bytes);
+    const auto decoded = SectionCodec::DecodeResult(std::get<ExecutionSuccess>(result.value).result);
     ASSERT_TRUE(std::holds_alternative<SectionResultMessage>(decoded));
     const auto& output = std::get<SectionResultMessage>(decoded);
     EXPECT_EQ(output.output.field.tlDb, reference.at("expected").at("tlDb").get<std::vector<double>>());
@@ -49,9 +44,8 @@ TEST(AcousticSectionExecutorTest, ComputesExactReferenceAndReturnsBinaryBusiness
     limited = {};
     limited.stopRequested = [] { return true; };
     EXPECT_EQ(executor.Execute(request, limited).Code(), ExecutionCode::kCancelled);
-    request.input.SetSchema(
-        {request.input.Schema().id, request.input.Schema().version, execution_contract::PayloadEncoding::kJson}
-    );
+    request.input =
+        execution_contract::ExecutionPayload(execution_contract::PayloadEncoding::kJson, request.input.Bytes());
     EXPECT_EQ(executor.Execute(request, {}).Code(), ExecutionCode::kInvalidArgument);
 }
 TEST(AcousticSectionExecutorTest, KeepsInvalidInputWorkCapacityAndDeadlineFailureMappings)
@@ -65,8 +59,7 @@ TEST(AcousticSectionExecutorTest, KeepsInvalidInputWorkCapacityAndDeadlineFailur
         plugin::ExecutionRequest request{
             "failure-case",
             std::string(kSolveSectionOperation),
-            {std::string(kSectionTaskSchema), 1, execution_contract::PayloadEncoding::kProtobuf,
-             std::get<std::string>(bytes)}
+            {execution_contract::PayloadEncoding::kProtobuf, std::get<std::string>(bytes)}
         };
         return executor.Execute(request, context).Code();
     };
@@ -91,6 +84,6 @@ TEST(AcousticSectionExecutorTest, DescribesBuiltinSourceWithSamePlatformExecutio
     EXPECT_EQ(descriptor.release.pluginId, "dcp.acoustic");
     ASSERT_EQ(descriptor.operations.size(), 2U);
     EXPECT_EQ(descriptor.operations[1].name, kSolveSectionOperation);
-    EXPECT_EQ(descriptor.operations[1].input.encoding, execution_contract::PayloadEncoding::kProtobuf);
+    EXPECT_EQ(descriptor.operations[1].inputEncoding, execution_contract::PayloadEncoding::kProtobuf);
 }
 }  // namespace

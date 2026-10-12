@@ -11,7 +11,6 @@
 
 #include <gflags/gflags.h>
 #include <nlohmann/json.hpp>
-#include <openssl/evp.h>
 
 #include "AcousticConfiguration.h"
 #include "AcousticExecutor.h"
@@ -19,6 +18,7 @@
 #include "acoustic/codec/CalculationJson.h"
 #include "contracts/PluginContract.h"
 #include "infra/config/YamlReader.h"
+#include "infra/crypto/Sha256.h"
 #include "infra/log/LogConfig.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/application/PluginIdentityResolver.h"
@@ -26,7 +26,7 @@
 
 DEFINE_string(config, "", "实例 YAML 文件；公共启动参数从此文件读取，路径相对启动工作目录");
 DEFINE_bool(describe_config, false, "校验实例配置并输出运维字段，随后退出");
-DEFINE_string(plugin_db, "", "schema 7 静态身份库文件");
+DEFINE_string(plugin_db, "", "schema 8 静态身份库文件");
 DEFINE_bool(inspect, false, "输出运行中可执行文件的实际摘要和登记描述");
 DEFINE_bool(verify, false, "核验固定发布与静态登记后退出");
 DEFINE_string(listen_endpoint, "", "本进程固定监听 endpoint");
@@ -41,10 +41,7 @@ DEFINE_string(log_file, "./logs/acoustic.log", "实例日志文件");
 namespace {
 std::string ExecutableDigest()
 {
-    const std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> digest(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
-    if (!digest || EVP_DigestInit_ex(digest.get(), EVP_sha256(), nullptr) != 1) {
-        throw std::runtime_error("无法初始化内置插件摘要");
-    }
+    dcp::crypto::Sha256 digest;
     // /proc/self/exe 绑定已启动映像，磁盘文件被替换后仍描述本进程的实际实现。
     std::ifstream stream("/proc/self/exe", std::ios::binary);
     if (!stream) {
@@ -53,26 +50,12 @@ std::string ExecutableDigest()
     std::array<char, 65536> buffer{};
     while (stream) {
         stream.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-        if (EVP_DigestUpdate(digest.get(), buffer.data(), static_cast<std::size_t>(stream.gcount())) != 1) {
-            throw std::runtime_error("计算内置插件摘要失败");
-        }
+        digest.Update(buffer.data(), static_cast<std::size_t>(stream.gcount()));
     }
     if (!stream.eof()) {
         throw std::runtime_error("读取内置插件实际映像失败");
     }
-    std::array<unsigned char, EVP_MAX_MD_SIZE> bytes{};
-    unsigned int length = 0;
-    if (EVP_DigestFinal_ex(digest.get(), bytes.data(), &length) != 1 || length != 32) {
-        throw std::runtime_error("获取内置插件摘要失败");
-    }
-    constexpr std::string_view kHex = "0123456789abcdef";
-    std::string output;
-    output.reserve(64);
-    for (unsigned int index = 0; index < length; ++index) {
-        output.push_back(kHex[bytes[index] >> 4]);
-        output.push_back(kHex[bytes[index] & 15]);
-    }
-    return output;
+    return digest.Finish();
 }
 bool VerifyIdentity(dcp::PluginDefinition& descriptor, std::string& error)
 {
@@ -165,8 +148,8 @@ int Run()
                  {"kind", operation.kind == dcp::PluginOperationKind::kWorkflow ? "Workflow" : "Compute"},
                  {"visibility", operation.visibility == dcp::PluginOperationVisibility::kPublic ? "Public" : "Internal"
                  },
-                 {"input_schema", operation.input.id},
-                 {"output_schema", operation.output.id}}
+                 {"input_encoding", operation.inputEncoding == dcp::PayloadEncoding::kJson ? "json" : "protobuf"},
+                 {"output_encoding", operation.outputEncoding == dcp::PayloadEncoding::kJson ? "json" : "protobuf"}}
             );
         }
         std::cout << nlohmann::json{{"plugin_id", descriptor.release.pluginId},
@@ -186,7 +169,7 @@ int Run()
         return 0;
     }
     if (FLAGS_plugin_db.empty()) {
-        throw std::invalid_argument("必须指定 schema 7 的 plugin_db");
+        throw std::invalid_argument("必须指定 Schema 8 的 plugin_db");
     }
     std::string error;
     if (FLAGS_verify) {

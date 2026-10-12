@@ -1,6 +1,6 @@
 /**
  * @file RuntimeDbTest.cpp
- * @brief RuntimeDb 只写运维投影测试（C09.1-03 schema v3 逻辑投影）
+ * @brief RuntimeDb 格式8只写运维投影测试
  */
 
 #include <array>
@@ -158,7 +158,7 @@ protected:
     std::filesystem::path m_dbPath;
 };
 
-TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionSeven)
+TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionEight)
 {
     RuntimeDb db(MakeOptions());
     ASSERT_EQ(RuntimeDbInitResult::kReady, db.Initialize(getpid()));
@@ -166,13 +166,71 @@ TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionSeven)
 
     ReadOnlyDb reader(m_dbPath);
     ASSERT_TRUE(reader.IsOpen());
-    EXPECT_EQ(7, reader.Int64("PRAGMA user_version"));
+    EXPECT_EQ(8, reader.Int64("PRAGMA user_version"));
+    EXPECT_EQ("dcp.platform.runtime.v8", reader.Text("SELECT projection_kind FROM runtime_meta WHERE singleton=1"));
     EXPECT_EQ(getpid(), reader.Int64("SELECT owner_pid FROM runtime_meta WHERE singleton=1"));
     EXPECT_EQ("master", reader.Text("SELECT mode FROM runtime_meta WHERE singleton=1"));
     EXPECT_EQ(0, reader.Int64("SELECT ready FROM runtime_meta WHERE singleton=1"));
 
     db.Close();
     EXPECT_FALSE(db.IsAvailable());
+}
+
+TEST_F(RuntimeDbTest, RebuildsManagedVersionSevenAndEightOnlyWithMatchingMarker)
+{
+    for (const int version : {7, 8}) {
+        RemoveFiles();
+        sqlite3* raw = nullptr;
+        ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.c_str(), &raw));
+        const std::string setup = "PRAGMA user_version=" + std::to_string(version) +
+                                  ";CREATE TABLE runtime_meta(singleton INTEGER,projection_kind TEXT);"
+                                  "INSERT INTO runtime_meta VALUES(1,'dcp.platform.runtime.v" +
+                                  std::to_string(version) +
+                                  "');CREATE TABLE stale_data(value TEXT);INSERT INTO stale_data VALUES('旧投影');";
+        const int setupResult = sqlite3_exec(raw, setup.c_str(), nullptr, nullptr, nullptr);
+        const int closeResult = sqlite3_close(raw);
+        ASSERT_EQ(SQLITE_OK, setupResult);
+        ASSERT_EQ(SQLITE_OK, closeResult);
+
+        RuntimeDb projection(MakeOptions());
+        ASSERT_EQ(RuntimeDbInitResult::kReady, projection.Initialize(getpid()));
+        ReadOnlyDb reader(m_dbPath);
+        EXPECT_EQ(8, reader.Int64("PRAGMA user_version"));
+        EXPECT_EQ("dcp.platform.runtime.v8", reader.Text("SELECT projection_kind FROM runtime_meta"));
+        EXPECT_EQ(0, reader.Int64("SELECT COUNT(*) FROM sqlite_master WHERE name='stale_data'"));
+    }
+}
+
+TEST_F(RuntimeDbTest, PreservesMismatchedAndUnknownProjectionMarkers)
+{
+    const std::vector<std::pair<int, std::string>> markers{
+        {7, "dcp.platform.runtime.v8"},
+        {8, "dcp.platform.runtime.v7"},
+        {8, "other.runtime.v8"},
+        {8, ""},
+        {9, "dcp.platform.runtime.v9"}
+    };
+    for (const auto& [version, marker] : markers) {
+        RemoveFiles();
+        sqlite3* raw = nullptr;
+        ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.c_str(), &raw));
+        const std::string setup = "PRAGMA user_version=" + std::to_string(version) +
+                                  ";CREATE TABLE runtime_meta(singleton INTEGER,projection_kind TEXT);"
+                                  "INSERT INTO runtime_meta VALUES(1,'" +
+                                  marker +
+                                  "');CREATE TABLE user_data(value TEXT);INSERT INTO user_data VALUES('保留数据');";
+        const int setupResult = sqlite3_exec(raw, setup.c_str(), nullptr, nullptr, nullptr);
+        const int closeResult = sqlite3_close(raw);
+        ASSERT_EQ(SQLITE_OK, setupResult);
+        ASSERT_EQ(SQLITE_OK, closeResult);
+
+        RuntimeDb projection(MakeOptions());
+        EXPECT_EQ(RuntimeDbInitResult::kProjectionUnavailable, projection.Initialize(getpid()));
+        ReadOnlyDb reader(m_dbPath);
+        EXPECT_EQ(version, reader.Int64("PRAGMA user_version"));
+        EXPECT_EQ(marker, reader.Text("SELECT projection_kind FROM runtime_meta"));
+        EXPECT_EQ("保留数据", reader.Text("SELECT value FROM user_data"));
+    }
 }
 
 TEST_F(RuntimeDbTest, PreservesOldSchemaAndNonProjectionFilesAtExplicitPath)
@@ -199,6 +257,8 @@ TEST_F(RuntimeDbTest, ProjectsFullOperationDefinitionAndEnabledSubsetForActualIn
     ASSERT_EQ(db.Initialize(getpid()), RuntimeDbInitResult::kReady);
     auto descriptor = MakePlugin(1);
     descriptor.operations[0].kind = PluginOperationKind::kWorkflow;
+    descriptor.operations[0].inputEncoding = PayloadEncoding::kJson;
+    descriptor.operations[0].outputEncoding = PayloadEncoding::kProtobuf;
     auto internal = descriptor.operations[0];
     internal.name = "solve";
     internal.kind = PluginOperationKind::kCompute;
@@ -216,6 +276,8 @@ TEST_F(RuntimeDbTest, ProjectsFullOperationDefinitionAndEnabledSubsetForActualIn
     EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM operation_runtime WHERE enabled=0"), 1);
     EXPECT_EQ(reader.Text("SELECT plugin_instance_id FROM plugin_runtime"), worker.instances[0].instanceId);
     EXPECT_EQ(reader.Int64("SELECT max_live_sessions FROM plugin_runtime"), 64);
+    EXPECT_EQ(reader.Text("SELECT input_encoding FROM operation_runtime WHERE operation='solve'"), "json");
+    EXPECT_EQ(reader.Text("SELECT output_encoding FROM operation_runtime WHERE operation='solve'"), "protobuf");
 }
 TEST_F(RuntimeDbTest, SchemaIncludesCompleteReleaseAndIndependentCapacityProfiles)
 {
@@ -225,6 +287,7 @@ TEST_F(RuntimeDbTest, SchemaIncludesCompleteReleaseAndIndependentCapacityProfile
     ReadOnlyDb reader(m_dbPath);
     const auto workerColumns = reader.ColumnNames("worker_runtime");
     const auto pluginColumns = reader.ColumnNames("plugin_runtime");
+    const auto operationColumns = reader.ColumnNames("operation_runtime");
     EXPECT_EQ(
         (std::set<std::string>{"worker_endpoint", "projection_sequence", "status", "worker_instance_id"}),
         std::set(workerColumns.begin(), workerColumns.end())
@@ -236,6 +299,13 @@ TEST_F(RuntimeDbTest, SchemaIncludesCompleteReleaseAndIndependentCapacityProfile
             "max_input_bytes", "max_result_bytes", "enabled_operations_json", "max_live_sessions"
         }),
         std::set(pluginColumns.begin(), pluginColumns.end())
+    );
+    EXPECT_EQ(
+        (std::set<std::string>{
+            "plugin_instance_id", "operation", "kind", "visibility", "input_encoding", "output_encoding", "enabled",
+            "max_input_bytes", "max_result_bytes"
+        }),
+        std::set(operationColumns.begin(), operationColumns.end())
     );
 }
 
@@ -539,7 +609,7 @@ TEST_F(RuntimeDbTest, DescriptorProfilesRemainIndependentAndRetainFullReleaseAnd
     first.displayName = "字节计算";
     first.release.version = "1.0";
     first.release.packageDigest.assign(64, 'a');
-    first.operations = {{"echo.copy", {"echo.input", 1}, {"echo.output", 1}}};
+    first.operations = {{"echo.copy", PayloadEncoding::kJson, PayloadEncoding::kProtobuf}};
     first.limits.maxInputBytes = 16;
     first.limits.maxResultBytes = 4096;
     auto second = first;
@@ -576,8 +646,13 @@ TEST_F(RuntimeDbTest, DescriptorProfilesRemainIndependentAndRetainFullReleaseAnd
         16
     );
     EXPECT_EQ(
-        reader.Text("SELECT json_extract(operations_json, '$[0].input.id') FROM plugin_runtime LIMIT 1"), "echo.input"
+        reader.Text("SELECT json_extract(operations_json, '$[0].input_encoding') FROM plugin_runtime LIMIT 1"), "json"
     );
+    EXPECT_EQ(
+        reader.Text("SELECT json_extract(operations_json, '$[0].output_encoding') FROM plugin_runtime LIMIT 1"),
+        "protobuf"
+    );
+    EXPECT_EQ(reader.Int64("SELECT json_type(operations_json, '$[0].input') IS NULL FROM plugin_runtime LIMIT 1"), 1);
     EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM plugin_runtime"), 2);
     ASSERT_TRUE(db.ReconcileNodes({{{"worker-a", "worker-instance-a"}, 2, {}, false}}));
     EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM plugin_runtime"), 0);
@@ -593,7 +668,7 @@ TEST_F(RuntimeDbTest, FailedDescriptorWriteRollsBackWorkerAndEntireProfileSnapsh
     valid.displayName = "原数据";
     valid.release.version = "1.0";
     valid.release.packageDigest.assign(64, 'a');
-    valid.operations = {{"echo.copy", {"echo.input", 1}, {"echo.output", 1}}};
+    valid.operations = {{"echo.copy", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     auto original = MakeWorker("worker-a", 1, {valid}, true);
     original.session.instanceId = "original-instance";
     ASSERT_TRUE(db.ReconcileNodes({original}));
@@ -619,6 +694,24 @@ TEST_F(RuntimeDbTest, FailedDescriptorWriteRollsBackWorkerAndEntireProfileSnapsh
     EXPECT_EQ(reader.Text("SELECT worker_instance_id FROM worker_runtime"), "original-instance");
     EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM plugin_runtime"), 1);
     EXPECT_EQ(reader.Text("SELECT display_name FROM plugin_runtime"), "原数据");
+}
+
+TEST_F(RuntimeDbTest, InvalidEncodingRollsBackEntireProjection)
+{
+    RuntimeDb db(MakeOptions());
+    ASSERT_EQ(db.Initialize(getpid()), RuntimeDbInitResult::kReady);
+    auto valid = MakePlugin(1);
+    valid.operations[0].inputEncoding = PayloadEncoding::kJson;
+    ASSERT_TRUE(db.ReconcileNodes({MakeWorker("worker-a", 1, {valid}, true)}));
+    for (const auto encoding : {PayloadEncoding::kUnspecified, static_cast<PayloadEncoding>(100)}) {
+        auto invalid = valid;
+        invalid.operations[0].inputEncoding = encoding;
+        EXPECT_FALSE(db.ReconcileNodes({MakeWorker("worker-a", 2, {invalid}, true)}));
+        ReadOnlyDb reader(m_dbPath);
+        EXPECT_EQ(reader.Int64("SELECT projection_sequence FROM worker_runtime"), 1);
+        EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM plugin_runtime"), 1);
+        EXPECT_EQ(reader.Text("SELECT input_encoding FROM operation_runtime"), "json");
+    }
 }
 
 }  // namespace

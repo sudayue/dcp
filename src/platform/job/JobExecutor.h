@@ -17,7 +17,7 @@ namespace dcp {
 class JobExecutor
 {
 public:
-    using TaskStart = std::function<void(execution_contract::ExecutionDone)>;
+    using TaskStart = std::function<void(TaskDone)>;
 
     explicit JobExecutor(JobExecutorOptions options = {});
     ~JobExecutor();
@@ -27,16 +27,10 @@ public:
     bool Start();
     /** @brief 接纳有界任务；失败不入队，接纳后的启动异常交付 complete */
     bool TrySubmit(
-        TaskStart start, execution_contract::ExecutionDone complete, std::function<void()> cancel,
-        std::size_t payloadBytes, std::string jobId = {}
-    );
-    /** @brief 撤销指定未派发Job并锁外释放输入；已经派发返回false，实际执行由任务树取消。 */
-    using NativeTaskStart = std::function<void(TaskDone)>;
-    /** @brief 拥有型结果复用同一队列与派发窗口，不建立第二份任务队列。 */
-    bool TrySubmitTask(
-        NativeTaskStart start, TaskDone complete, std::function<void()> cancel, std::size_t payloadBytes,
+        TaskStart start, TaskDone complete, std::function<void()> cancel, std::size_t payloadBytes,
         std::string jobId = {}
     );
+    /** @brief 撤销指定未派发Job并锁外释放输入；已经派发返回false，实际执行由任务树取消。 */
     bool Cancel(const std::string& jobId);
     /** @brief 关闭准入及新派发，在锁外取消排队项，不等待在途 RPC */
     void Close();

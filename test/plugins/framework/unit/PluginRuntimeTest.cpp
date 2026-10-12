@@ -72,12 +72,12 @@ protected:
         m_options.shutdown = std::make_shared<PluginShutdown>();
         m_options.authorize = [](auto&) { return std::optional<ExecutionOutcome>{}; };
         m_directory = std::filesystem::temp_directory_path() / ("dcp-unified-runtime-" + GenerateUuidV4());
-        payload::FileStoreOptions storage;
+        storage::FileStoreOptions storage;
         storage.directory = m_directory;
         storage.maxTotalBytes = 2 * 1024 * 1024;
-        storage.maxResultBytes = 1024 * 1024;
+        storage.maxFileBytes = 1024 * 1024;
         storage.minFreeBytes = 0;
-        m_options.files = std::make_shared<payload::FileStore>(storage);
+        m_options.files = std::make_shared<storage::FileStore>(storage);
     }
     void TearDown() override
     {
@@ -158,7 +158,8 @@ protected:
             invocation.remainingTimeoutMs,
             invocation.maxResultBytes,
             invocation.request.input.ByteSize(),
-            {}
+            {},
+            invocation.request.input.Encoding()
         };
     }
     TaskOutcome ExecuteTask(execution_contract::ExecutionAuthorization metadata, payload::Payload input)
@@ -171,13 +172,13 @@ protected:
         );
         return future.get();
     }
-    payload::Payload FileInput(PayloadSchema schema, const std::string& bytes)
+    payload::Payload FileInput(const std::string& bytes)
     {
-        payload::FileStoreOptions options;
+        storage::FileStoreOptions options;
         options.directory = m_directory / "input";
         options.minFreeBytes = 0;
-        payload::FileStore files(options);
-        auto received = payload::PayloadReceiver::Begin(schema, bytes.size(), bytes.size(), files);
+        storage::FileStore files(options);
+        auto received = payload::PayloadReceiver::Begin(bytes.size(), bytes.size(), files);
         auto& receiver = std::get<payload::PayloadReceiver>(received);
         EXPECT_FALSE(receiver.Write(bytes));
         auto result = receiver.Finish();
@@ -194,7 +195,7 @@ TEST_P(PluginRuntimeTest, NativeLargeResultBelongsToCallerWithoutPublication)
     const std::string bytes(payload::kInlineBytes + 1, 'r');
     Build([bytes] { return ExecutorOutcome::Succeeded(bytes); });
     auto metadata = Metadata(Invocation());
-    auto result = ExecuteTask(metadata, payload::Payload(metadata.selection.input, "{}"));
+    auto result = ExecuteTask(metadata, payload::Payload("{}"));
     ASSERT_TRUE(result.IsSucceeded()) << result.message;
     auto& success = std::get<TaskSuccess>(result.value);
     EXPECT_EQ(success.receipt.pluginInstanceId, m_options.instanceId);
@@ -216,7 +217,7 @@ TEST_P(PluginRuntimeTest, NativeFileInputIsOwnedByTheUnifiedMechanism)
     });
     auto metadata = Metadata(Invocation());
     metadata.inputBytes = bytes.size();
-    auto input = FileInput(metadata.selection.input, bytes);
+    auto input = FileInput(bytes);
     ASSERT_FALSE(input.IsMemory());
     auto result = ExecuteTask(metadata, std::move(input));
     EXPECT_TRUE(result.IsSucceeded()) << result.message;
@@ -231,7 +232,7 @@ TEST_P(PluginRuntimeTest, NativeInputMetadataMismatchNeverExecutes)
     });
     auto metadata = Metadata(Invocation());
     metadata.inputBytes = 3;
-    const auto result = ExecuteTask(metadata, payload::Payload(metadata.selection.input, "{}"));
+    const auto result = ExecuteTask(metadata, payload::Payload("{}"));
     EXPECT_EQ(result.Code(), ExecutionCode::kInvalidArgument);
     EXPECT_EQ(
         std::get<execution_contract::ExecutionFailure>(result.value).fact,
@@ -250,7 +251,7 @@ TEST_P(PluginRuntimeTest, NativeFileMaterializationMustReserveTheAdditionalMemor
     const std::string bytes(payload::kInlineBytes + 1, 'i');
     auto metadata = Metadata(Invocation());
     metadata.inputBytes = bytes.size();
-    auto input = FileInput(metadata.selection.input, bytes);
+    auto input = FileInput(bytes);
     auto occupied = m_options.admission->AcquireInputs(2 * 1024 * 1024 - bytes.size());
     ASSERT_TRUE(occupied);
     const auto result = ExecuteTask(metadata, std::move(input));
@@ -290,15 +291,11 @@ TEST_P(PluginRuntimeTest, PreparedTaskTransfersOneReservationAndRejectsDuplicate
     auto task = std::get<std::shared_ptr<PluginRuntime::Task>>(std::move(prepared));
     std::promise<TaskOutcome> completed;
     auto ready = completed.get_future();
-    task->Execute(payload::Payload(metadata.selection.input, "{}"), [&](TaskOutcome result) {
-        completed.set_value(std::move(result));
-    });
+    task->Execute(payload::Payload("{}"), [&](TaskOutcome result) { completed.set_value(std::move(result)); });
     EXPECT_TRUE(ready.get().IsSucceeded());
     std::promise<TaskOutcome> duplicate;
     auto rejected = duplicate.get_future();
-    task->Execute(payload::Payload(metadata.selection.input, "{}"), [&](TaskOutcome result) {
-        duplicate.set_value(std::move(result));
-    });
+    task->Execute(payload::Payload("{}"), [&](TaskOutcome result) { duplicate.set_value(std::move(result)); });
     EXPECT_EQ(rejected.get().Code(), ExecutionCode::kNotDispatched);
     EXPECT_EQ(executions.load(), 1);
     task.reset();
@@ -314,11 +311,8 @@ TEST_P(PluginRuntimeTest, InlineBoundaryKeepsPreparedResultWithoutPublishingData
     ASSERT_TRUE(result.IsSucceeded()) << result.message;
     EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.Bytes(), bytes);
     EXPECT_EQ(result.message, "内联结果消息");
-    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.Schema().id, "echo.output");
-    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.Schema().version, 1U);
     EXPECT_EQ(
-        std::get<ExecutionSuccess>(result.value).result.Schema().encoding,
-        execution_contract::PayloadEncoding::kProtobuf
+        std::get<ExecutionSuccess>(result.value).result.Encoding(), execution_contract::PayloadEncoding::kProtobuf
     );
     if (const auto& receipt = std::get<ExecutionSuccess>(result.value).receipt; !receipt.pluginInstanceId.empty()) {
         EXPECT_EQ(receipt.target, target);
@@ -348,14 +342,13 @@ TEST_P(PluginRuntimeTest, LargeOwnedResultAndTrackerCommitTheSameFinalResult)
     EXPECT_EQ(m_options.files->Snapshot().usedBytes, 0U);
 }
 
-TEST_P(PluginRuntimeTest, CandidateSchemaMismatchCannotBecomeSuccessfulBusinessResult)
+TEST_P(PluginRuntimeTest, CandidateBytesUseTheRegisteredOutputEncoding)
 {
-    Build([] {
-        return ExecutorOutcome::Succeeded({"wrong.output", 1, execution_contract::PayloadEncoding::kProtobuf, "{}"});
-    });
+    Build([] { return ExecutorOutcome::Succeeded("{}"); });
     const auto result = Execute(Invocation());
-    EXPECT_EQ(result.Code(), ExecutionCode::kInternal);
-    EXPECT_FALSE(result.IsSucceeded());
+    ASSERT_TRUE(result.IsSucceeded()) << result.message;
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.Encoding(), PayloadEncoding::kProtobuf);
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.Bytes(), "{}");
     EXPECT_EQ(m_options.files->Snapshot().entries, 0U);
 }
 

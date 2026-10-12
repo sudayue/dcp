@@ -55,9 +55,9 @@ TEST_F(PlatformConfigTest, LoadsControlRetentionStoreQueueAndHttpBudgets)
     EXPECT_EQ(options.jobs.tombstoneRetention, std::chrono::milliseconds(15000));
     EXPECT_EQ(options.jobs.maxAdmittedJobs, 15U);
     EXPECT_EQ(options.results.directory, "/tmp/results");
-    EXPECT_EQ(options.results.maxResultBytes, 16U);
+    EXPECT_EQ(options.results.maxFileBytes, 16U);
     EXPECT_EQ(options.results.maxTotalBytes, 32U);
-    EXPECT_EQ(options.results.maxDownloads, 2U);
+    EXPECT_EQ(options.results.maxReaders, 2U);
     EXPECT_EQ(options.dispatch.executor.maxInflight, 3U);
     EXPECT_EQ(options.dispatch.executor.queueCapacity, 18U);
     EXPECT_EQ(options.http.workerThreads, 6U);
@@ -74,7 +74,7 @@ TEST_F(PlatformConfigTest, LoadsExecutionLeaseRegistrationAndPluginPolicies)
         "  control_endpoint: 10.0.0.1:8720\n  max_live_sessions: 8\n"
         "  allowed_plugin_endpoint_hosts: [plugin-a]\n  plugin_heartbeat_timeout_ms: 4321\n"
         "  registration:\n    rpc_timeout_ms: 654\n    heartbeat_interval_ms: 1234\n"
-        "  plugin_rpc:\n    connect_timeout_ms: 222\n    timeout_ms: 333\n    probe_timeout_ms: 444\n"
+        "  plugin_rpc:\n    probe_timeout_ms: 444\n"
     );
     EXPECT_EQ(options.rpcEndpoint, "10.0.0.2:8720");
     EXPECT_EQ(options.maxLiveSessions, 8U);
@@ -82,9 +82,7 @@ TEST_F(PlatformConfigTest, LoadsExecutionLeaseRegistrationAndPluginPolicies)
     EXPECT_EQ(options.nodeControlRpc.rpcTimeoutMs, 654);
     EXPECT_EQ(options.registration.heartbeatInterval, std::chrono::milliseconds(1234));
     EXPECT_EQ(options.pluginHeartbeatTimeout, std::chrono::milliseconds(4321));
-    EXPECT_EQ(options.pluginRpc.connectTimeoutMs, 222);
-    EXPECT_EQ(options.pluginRpc.rpcTimeoutMs, 333);
-    EXPECT_EQ(options.pluginRpc.probeTimeout, std::chrono::milliseconds(444));
+    EXPECT_EQ(options.pluginProbeTimeout, std::chrono::milliseconds(444));
 }
 
 TEST_F(PlatformConfigTest, UsesUnifiedProductionDefaultsAndProjectionIdentity)
@@ -95,12 +93,39 @@ TEST_F(PlatformConfigTest, UsesUnifiedProductionDefaultsAndProjectionIdentity)
     EXPECT_EQ(options.rpcEndpoint, defaults.rpcEndpoint);
     EXPECT_EQ(options.maxLiveSessions, defaults.maxLiveSessions);
     EXPECT_EQ(options.jobs.resultRetention, std::chrono::hours(1));
-    EXPECT_EQ(options.results.maxResultBytes, 256U * 1024 * 1024);
+    EXPECT_EQ(options.results.maxFileBytes, 256U * 1024 * 1024);
     EXPECT_EQ(options.dispatch.executor.maxInflight, 1U);
     EXPECT_EQ(options.pluginHeartbeatTimeout, defaults.pluginHeartbeatTimeout);
+    EXPECT_EQ(options.pluginProbeTimeout, std::chrono::milliseconds(3000));
+    EXPECT_EQ(options.projection.dbPath, "data/platform_runtime_v8.db");
+    EXPECT_EQ(options.invocationTimeout, std::chrono::milliseconds(120000));
     const auto custom = Load("platform:\n  projection_path: /tmp/selected.db\n");
     EXPECT_EQ(custom.projection.dbPath, "/tmp/selected.db");
     EXPECT_EQ(custom.projection.mode, "platform");
+}
+
+TEST_F(PlatformConfigTest, LoadsInvocationDeadlineAndInternalPluginIdDependencies)
+{
+    const auto options = Load(
+        "platform:\n  invocation:\n    timeout_ms: 2500\n  task_dependencies:\n"
+        "    - plugin_id: test.workflow\n      dependencies: [test.compute]\n"
+    );
+    EXPECT_EQ(options.invocationTimeout, std::chrono::milliseconds(2500));
+    ASSERT_EQ(options.taskDependencies.size(), 1U);
+    EXPECT_EQ(options.taskDependencies[0].root.Value(), "test.workflow");
+    ASSERT_EQ(options.taskDependencies[0].dependencies.size(), 1U);
+    EXPECT_EQ(options.taskDependencies[0].dependencies[0].Value(), "test.compute");
+    EXPECT_THROW(Load("platform:\n  invocation:\n    timeout_ms: 0\n"), std::invalid_argument);
+    EXPECT_THROW(
+        Load("platform:\n  task_dependencies:\n    - plugin_id: test.workflow\n"
+             "      dependencies: [test.workflow]\n"),
+        std::invalid_argument
+    );
+    EXPECT_THROW(
+        Load("platform:\n  task_dependencies:\n    - plugin_id: test.workflow\n"
+             "      dependencies: [{plugin_id: test.compute, version: '1.0'}]\n"),
+        std::invalid_argument
+    );
 }
 
 TEST_F(PlatformConfigTest, RejectsAllLegacyRoleBlocksIncludingNull)
@@ -133,11 +158,10 @@ TEST_F(PlatformConfigTest, DirectOptionsRejectEachInvalidNumericPolicy)
         [](auto& value) { value.pluginHeartbeatTimeout = std::chrono::milliseconds(0); },
         [](auto& value) { value.registration.heartbeatInterval = std::chrono::milliseconds(-1); },
         [](auto& value) { value.nodeControlRpc.rpcTimeoutMs = 0; },
-        [](auto& value) { value.pluginRpc.connectTimeoutMs = 0; },
-        [](auto& value) { value.pluginRpc.rpcTimeoutMs = -1; },
-        [](auto& value) { value.pluginRpc.probeTimeout = std::chrono::milliseconds(0); },
+        [](auto& value) { value.pluginProbeTimeout = std::chrono::milliseconds(0); },
+        [](auto& value) { value.pluginProbeTimeout = std::chrono::milliseconds(-1); },
         [](auto& value) {
-            value.pluginRpc.probeTimeout =
+            value.pluginProbeTimeout =
                 std::chrono::milliseconds(std::numeric_limits<int>::max()) + std::chrono::milliseconds(1);
         }
     };
@@ -162,10 +186,21 @@ TEST_F(PlatformConfigTest, ValidatesOnlyCapabilitiesEnabledByRole)
 
     PlatformOptions control;
     control.role = PlatformRole::kControl;
-    control.pluginRpc.connectTimeoutMs = 0;
+    control.pluginProbeTimeout = std::chrono::milliseconds(0);
     EXPECT_NO_THROW(ValidatePlatformOptions(control));
     control.role = PlatformRole::kCombined;
     EXPECT_THROW(ValidatePlatformOptions(control), std::invalid_argument);
+}
+
+TEST_F(PlatformConfigTest, RejectsRemovedActivePluginRpcSettings)
+{
+    for (const auto* field : {"connect_timeout_ms", "timeout_ms"}) {
+        for (const auto* value : {"1", "null"}) {
+            EXPECT_THROW(
+                Load("platform:\n  plugin_rpc:\n    " + std::string(field) + ": " + value + "\n"), std::invalid_argument
+            );
+        }
+    }
 }
 
 TEST_F(PlatformConfigTest, RejectsDynamicWildcardSelfAndMissingControlEndpoints)

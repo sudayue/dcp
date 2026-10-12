@@ -4,7 +4,7 @@
 #include "plugins/framework/ExecutorOutcome.h"
 namespace dcp::test {
 inline execution_contract::ExecutionOutcome CompleteExecutorResult(
-    plugin::ExecutorOutcome candidate, const PluginSelection& selected, const PayloadSchema& output,
+    plugin::ExecutorOutcome candidate, const PluginSelection& selected, PayloadEncoding output,
     const std::string& instanceId
 )
 {
@@ -12,10 +12,7 @@ inline execution_contract::ExecutionOutcome CompleteExecutorResult(
         return {*failure, std::move(candidate.message)};
     }
     auto message = std::move(candidate.message);
-    auto payload = std::move(candidate).TakeResult();
-    if (payload.Schema().id.empty()) {
-        payload.SetSchema(output);
-    }
+    execution_contract::ExecutionPayload payload(output, std::move(candidate).TakeResultData());
     return execution_contract::ExecutionOutcome::Succeeded(
         std::move(payload), std::move(message), {selected.release, selected.operation, instanceId}
     );
@@ -23,7 +20,7 @@ inline execution_contract::ExecutionOutcome CompleteExecutorResult(
 inline execution_contract::ExecutionOutcome Succeeded(std::string bytes, std::string message = {})
 {
     return execution_contract::ExecutionOutcome::Succeeded(
-        {"test.output", 1, execution_contract::PayloadEncoding::kJson, std::move(bytes)}, std::move(message),
+        {execution_contract::PayloadEncoding::kJson, std::move(bytes)}, std::move(message),
         {{"test.plugin", "1.0", std::string(64, 'a')}, "test.execute", "11111111-1111-4111-8111-111111111111"}
     );
 }

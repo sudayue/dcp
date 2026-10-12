@@ -12,7 +12,7 @@
 #include "node/NodeControlRpc.h"
 #include "node/NodeProbeClient.h"
 #include "node/NodeService.h"
-#include "node_execution_v8.pb.h"
+#include "node_execution_v9.pb.h"
 #include "projection/RuntimeDb.h"
 #include "support/PluginAdvertisementTestSupport.h"
 #include "transport/ExecutionCodec.h"
@@ -38,7 +38,7 @@ protected:
         m_descriptor.displayName = "测试计算";
         m_descriptor.release.version = "1.0";
         m_descriptor.release.packageDigest.assign(64, 'a');
-        m_descriptor.operations = {{"echo.copy", {"echo.input", 1}, {"echo.output", 1}}};
+        m_descriptor.operations = {{"echo.copy", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     }
     ~NodeControlRpcTest() override
     {
@@ -47,10 +47,10 @@ protected:
         std::filesystem::remove(m_path + "-wal");
         std::filesystem::remove(m_path + "-shm");
     }
-    node::v8::RegisterWorkerRequest MakeRegister() const
+    node::v9::RegisterWorkerRequest MakeRegister() const
     {
-        node::v8::RegisterWorkerRequest request;
-        request.set_protocol_version(protocol::v8::kExecutionProtocolVersion);
+        node::v9::RegisterWorkerRequest request;
+        request.set_protocol_version(protocol::v9::kExecutionProtocolVersion);
         request.set_endpoint("127.0.0.1:19001");
         request.set_instance_id(m_instanceId);
         request.set_capacity(4);
@@ -58,18 +58,18 @@ protected:
     }
     bool Register()
     {
-        node::v8::RegisterWorkerResponse response;
+        node::v9::RegisterWorkerResponse response;
         m_rpc.RegisterWorker(MakeRegister(), &response);
         return response.success();
     }
-    node::v8::ReportPluginsRequest MakeReport() const
+    node::v9::ReportPluginsRequest MakeReport() const
     {
-        node::v8::ReportPluginsRequest request;
+        node::v9::ReportPluginsRequest request;
         request.set_report_sequence(++m_reportSequence);
-        request.set_protocol_version(protocol::v8::kExecutionProtocolVersion);
+        request.set_protocol_version(protocol::v9::kExecutionProtocolVersion);
         request.set_endpoint("127.0.0.1:19001");
         request.set_instance_id(m_instanceId);
-        protocol::v8::WriteInstanceAdvertisement(
+        protocol::v9::WriteInstanceAdvertisement(
             test::AdvertisePlugin(m_descriptor, m_instanceId), request.add_plugins()
         );
         return request;
@@ -88,11 +88,11 @@ protected:
 TEST_F(NodeControlRpcTest, InvalidVersionUuidAndEndpointAreRejectedBeforeProbe)
 {
     auto request = MakeRegister();
-    node::v8::RegisterWorkerResponse response;
+    node::v9::RegisterWorkerResponse response;
     request.set_protocol_version(2);
     m_rpc.RegisterWorker(request, &response);
     EXPECT_FALSE(response.success());
-    EXPECT_EQ(response.protocol_version(), 8U);
+    EXPECT_EQ(response.protocol_version(), 9U);
     request = MakeRegister();
     request.set_instance_id("worker-a");
     m_rpc.RegisterWorker(request, &response);
@@ -122,7 +122,7 @@ TEST_F(NodeControlRpcTest, InvalidAndConflictingReportLeavePreviousFullSnapshot)
 {
     ASSERT_TRUE(Register());
     auto request = MakeReport();
-    node::v8::ReportPluginsResponse response;
+    node::v9::ReportPluginsResponse response;
     m_rpc.ReportPlugins(request, &response);
     ASSERT_TRUE(response.success()) << response.message();
     request.mutable_plugins(0)->mutable_plugin()->mutable_definition()->set_package_digest(std::string(64, 'b'));
@@ -152,14 +152,12 @@ TEST_F(NodeControlRpcTest, CapacityProfilesAreNeverCombined)
     second.displayName = "另一展示名称";
     second.limits.maxInputBytes = 1024;
     second.limits.maxResultBytes = 16;
-    protocol::v8::WriteInstanceAdvertisement(test::AdvertisePlugin(second, m_instanceId, 1), request.add_plugins());
-    node::v8::ReportPluginsResponse response;
+    protocol::v9::WriteInstanceAdvertisement(test::AdvertisePlugin(second, m_instanceId, 1), request.add_plugins());
+    node::v9::ReportPluginsResponse response;
     m_rpc.ReportPlugins(request, &response);
     ASSERT_TRUE(response.success()) << response.message();
     const PluginSelection selection{
-        {m_descriptor.release.pluginId, m_descriptor.release.version, m_descriptor.release.packageDigest},
-        "echo.copy",
-        {"echo.input", 1}
+        {m_descriptor.release.pluginId, m_descriptor.release.version, m_descriptor.release.packageDigest}, "echo.copy"
     };
     const auto unavailable = m_service.ReserveNode(selection, 100, 100);
     ASSERT_TRUE(std::holds_alternative<ReserveFailure>(unavailable));
@@ -177,14 +175,14 @@ TEST_F(NodeControlRpcTest, ReplacementRejectsOldHeartbeatAndFullReport)
     m_instanceId = GenerateUuidV4();
     m_probe.instanceId = m_instanceId;
     ASSERT_TRUE(Register());
-    node::v8::WorkerHeartbeatRequest request;
-    request.set_protocol_version(8);
+    node::v9::WorkerHeartbeatRequest request;
+    request.set_protocol_version(9);
     request.set_endpoint("127.0.0.1:19001");
     request.set_instance_id(oldInstance);
-    node::v8::WorkerHeartbeatResponse heartbeat;
+    node::v9::WorkerHeartbeatResponse heartbeat;
     m_rpc.WorkerHeartbeat(request, &heartbeat);
     EXPECT_FALSE(heartbeat.registered());
-    node::v8::ReportPluginsResponse response;
+    node::v9::ReportPluginsResponse response;
     m_rpc.ReportPlugins(oldReport, &response);
     EXPECT_FALSE(response.success());
     EXPECT_TRUE(m_service.ListPluginPublications().empty());
@@ -194,13 +192,11 @@ TEST_F(NodeControlRpcTest, UnavailableProjectionDoesNotPreventRegistrationOrRout
 {
     m_db.Close();
     ASSERT_TRUE(Register());
-    node::v8::ReportPluginsResponse response;
+    node::v9::ReportPluginsResponse response;
     m_rpc.ReportPlugins(MakeReport(), &response);
     ASSERT_TRUE(response.success()) << response.message();
     const PluginSelection selection{
-        {m_descriptor.release.pluginId, m_descriptor.release.version, m_descriptor.release.packageDigest},
-        "echo.copy",
-        {"echo.input", 1}
+        {m_descriptor.release.pluginId, m_descriptor.release.version, m_descriptor.release.packageDigest}, "echo.copy"
     };
     EXPECT_TRUE(std::holds_alternative<NodeReservation>(m_service.ReserveNode(selection, 10, 10)));
 }
@@ -209,7 +205,7 @@ TEST_F(NodeControlRpcTest, SourceSequenceFencesDelayedSameInstanceReport)
 {
     ASSERT_TRUE(Register());
     auto oldReport = MakeReport();
-    node::v8::ReportPluginsResponse response;
+    node::v9::ReportPluginsResponse response;
     m_rpc.ReportPlugins(oldReport, &response);
     ASSERT_TRUE(response.success());
     auto latest = MakeReport();
@@ -224,12 +220,12 @@ TEST_F(NodeControlRpcTest, SourceSequenceFencesDelayedSameInstanceReport)
     EXPECT_TRUE(m_service.ListPluginPublications().empty());
 }
 
-class ProbeWorker final : public node::v8::NodeExecutionService
+class ProbeWorker final : public node::v9::NodeExecutionService
 {
 public:
     void WorkerProbe(
-        google::protobuf::RpcController*, const node::v8::WorkerProbeRequest* request,
-        node::v8::WorkerProbeResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const node::v9::WorkerProbeRequest* request,
+        node::v9::WorkerProbeResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -237,16 +233,9 @@ public:
         response->set_protocol_version(version);
         response->set_instance_id(instanceId);
         response->set_capacity(capacity);
-        EXPECT_EQ(request->protocol_version(), 8U);
+        EXPECT_EQ(request->protocol_version(), 9U);
     }
-    void Execute(
-        google::protobuf::RpcController*, const execution::v8::ExecuteRequest*, execution::v8::ExecuteResponse*,
-        google::protobuf::Closure* done
-    ) override
-    {
-        brpc::ClosureGuard guard(done);
-    }
-    std::uint32_t version = 8;
+    std::uint32_t version = 9;
     std::uint32_t capacity = 2;
     std::string instanceId = GenerateUuidV4();
     int calls = 0;
@@ -263,7 +252,7 @@ TEST(WorkerProbeTest, RejectsWrongProtocolAndMalformedIdentityWithoutRetries)
     EXPECT_TRUE(client.Probe(endpoint).succeeded);
     service.version = 2;
     EXPECT_FALSE(client.Probe(endpoint).succeeded);
-    service.version = 8;
+    service.version = 9;
     service.instanceId = "bad-instance";
     EXPECT_FALSE(client.Probe(endpoint).succeeded);
     EXPECT_EQ(service.calls, 3);

@@ -29,8 +29,8 @@ class ControlRuntime final
 {
 public:
     ControlRuntime(
-        const PlatformOptions& options, const std::string& instanceId, std::shared_ptr<payload::FileStore> files,
-        HttpGatewayQueries queries, NodeExecutionService* localExecution, PluginClient* localClient
+        const PlatformOptions& options, const std::string& instanceId, std::shared_ptr<storage::FileStore> files,
+        HttpGatewayQueries queries, NodeExecutionService* localExecution, NodeExecutionRpc* localPublication
     );
     ~ControlRuntime();
     void RegisterServices(brpc::Server& server);
@@ -64,7 +64,7 @@ private:
     const std::string m_instanceId;
     const std::string m_endpoint;
     NodeExecutionService* const m_localExecution;
-    PluginClient* const m_localClient;
+    NodeExecutionRpc* const m_localPublication;
     TaskStream m_streams;
     std::atomic<std::uint64_t> m_localDispatches{0};
     std::unique_ptr<RuntimeDb> m_projection;

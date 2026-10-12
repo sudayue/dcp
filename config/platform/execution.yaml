@@ -7,3 +7,5 @@ platform:
   rpc_threads: 4
   max_live_sessions: 64
   max_input_bytes: 16777216
+  plugin_rpc:
+    probe_timeout_ms: 3000

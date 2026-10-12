@@ -12,8 +12,6 @@
 namespace dcp::acoustic {
 inline constexpr std::string_view kCalculateOperation = "calculate";
 inline constexpr std::string_view kSolveSectionOperation = "solve_section";
-inline constexpr std::string_view kCalculationRequestSchema = "acoustic.calculation.request";
-inline constexpr std::string_view kCalculationResultSchema = "acoustic.calculation.result";
 /** @brief 严格检查字段、单位值和求解支持矩阵；不读文件、不启动任务。 */
 std::variant<CalculationRequest, InputFailure> DecodeCalculationRequest(std::string_view bytes);
 }  // namespace dcp::acoustic

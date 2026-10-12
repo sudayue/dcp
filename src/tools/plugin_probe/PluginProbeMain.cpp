@@ -9,7 +9,7 @@
 
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
-#include "plugin_runtime_v8.pb.h"
+#include "plugin_runtime_v9.pb.h"
 #include "transport/ExecutionCodec.h"
 
 int main(int argc, char** argv)
@@ -27,35 +27,28 @@ int main(int argc, char** argv)
         if (channel.Init(argv[1], &options) != 0) {
             throw std::runtime_error("插件探测 Channel 初始化失败");
         }
-        dcp::plugin::v8::PluginRuntimeService_Stub stub(&channel);
-        dcp::plugin::v8::ProbeRequest request;
-        dcp::plugin::v8::ProbeResponse response;
+        dcp::plugin::v9::PluginRuntimeService_Stub stub(&channel);
+        dcp::plugin::v9::ProbeRequest request;
+        dcp::plugin::v9::ProbeResponse response;
         brpc::Controller controller;
-        request.set_protocol_version(dcp::protocol::v8::kExecutionProtocolVersion);
+        request.set_protocol_version(dcp::protocol::v9::kExecutionProtocolVersion);
         stub.Probe(&controller, &request, &response, nullptr);
         std::string error;
-        const auto advertisement = dcp::protocol::v8::ReadAdvertisement(response.plugin(), error);
-        if (controller.Failed() || response.protocol_version() != dcp::protocol::v8::kExecutionProtocolVersion ||
+        const auto advertisement = dcp::protocol::v9::ReadAdvertisement(response.plugin(), error);
+        if (controller.Failed() || response.protocol_version() != dcp::protocol::v9::kExecutionProtocolVersion ||
             !advertisement || !dcp::IsValidUuid(response.instance_id())) {
             throw std::runtime_error("插件探测失败：" + controller.ErrorText() + error);
         }
         const auto& descriptor = advertisement->definition;
         nlohmann::json operations = nlohmann::json::array();
-        const auto schema = [](const dcp::PayloadSchema& value) {
-            return nlohmann::json{
-                {"id", value.id},
-                {"version", value.version},
-                {"encoding", value.encoding == dcp::execution_contract::PayloadEncoding::kJson ? "json" : "protobuf"}
-            };
-        };
         for (const auto& operation : descriptor.operations) {
             operations.push_back(
                 {{"name", operation.name},
                  {"kind", operation.kind == dcp::PluginOperationKind::kWorkflow ? "Workflow" : "Compute"},
                  {"visibility", operation.visibility == dcp::PluginOperationVisibility::kPublic ? "Public" : "Internal"
                  },
-                 {"input", schema(operation.input)},
-                 {"output", schema(operation.output)}}
+                 {"input_encoding", operation.inputEncoding == dcp::PayloadEncoding::kJson ? "json" : "protobuf"},
+                 {"output_encoding", operation.outputEncoding == dcp::PayloadEncoding::kJson ? "json" : "protobuf"}}
             );
         }
         nlohmann::json enabled = nlohmann::json::array();
@@ -92,7 +85,10 @@ int main(int argc, char** argv)
                                         {"reserved_bytes", response.payload_reserved_bytes()},
                                         {"registered_files", response.payload_registered_files()},
                                         {"active_reads", response.payload_active_reads()}}},
-                                    {"task_transfers", response.task_transfers()},
+            {"task_transfers", response.task_transfers()},
+            {"subscription_transfers", response.subscription_transfers()},
+            {"pending_result_confirmations", response.pending_result_confirmations()},
+            {"fetching_task", response.fetching_task()},
                                     {"execution", {{"accepted", response.execution_accepted()}, {"returned", response.execution_returned()},
                                         {"drained", response.execution_drained()}, {"unknown_exits", response.unknown_execution_exits()}}},
                                     {"limits", {{"max_running", descriptor.limits.maxRunning}, {"max_queued", descriptor.limits.maxQueued},

@@ -21,7 +21,7 @@ namespace dcp {
 class ControlRuntime;
 class ExecutionRuntime;
 class TaskInvocationClient;
-namespace payload {
+namespace storage {
 class FileStore;
 }
 
@@ -64,7 +64,7 @@ private:
 
     const PlatformOptions& m_options;
     const std::string m_instanceId;
-    std::shared_ptr<payload::FileStore> m_files;
+    std::shared_ptr<storage::FileStore> m_files;
     // combined 的控制能力借用本机执行；成功排空后先析构控制，再析构执行。
     std::unique_ptr<ExecutionRuntime> m_execution;
     std::unique_ptr<ControlRuntime> m_control;

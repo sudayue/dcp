@@ -42,7 +42,9 @@ class ComponentContractTest(unittest.TestCase):
         root.mkdir()
         assets = {f"plugins/{component}/bin/algorithm": text,
                   "tools/shared.txt": "相同公共资产", f"conf/plugins/{component}/example.yaml": text,
-                  "share/dcp/plugin_schema.sql": (ROOT / "resources/db/plugin_schema.sql").read_text()}
+                  "share/dcp/plugin_schema.sql": (ROOT / "resources/db/plugin_schema.sql").read_text(),
+                  "share/dcp/catalog/plugin_catalogs.json": (ROOT / "config/plugin_catalogs.json").read_text(),
+                  "share/dcp/catalog/PROPOGATION.json": (ROOT / "config/PROPOGATION.json").read_text()}
         files = []
         for name, value in assets.items():
             path = root / name
@@ -58,6 +60,23 @@ class ComponentContractTest(unittest.TestCase):
     def registration(self, digest="a" * 64):
         return {"plugin_id": "test.acoustic", "display_name": "声场测试", "adapter": "",
                 "version": "1.0", "package_digest": digest}
+
+    def test_install_imports_all_catalog_identities_and_repeat_preserves_unrelated_rows(self):
+        manager.install(self.package("model"), self.prefix)
+        database = self.prefix / "db/plugin.db"
+        with closing(sqlite3.connect(database)) as connection, connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone(), (8,))
+            self.assertEqual(connection.execute("SELECT count(*) FROM plugin WHERE adapter='model'").fetchone(), (14,))
+            self.assertEqual(connection.execute("SELECT count(*) FROM plugin WHERE plugin_id='model.propogation.1'").fetchone(), (1,))
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(plugin)")}
+            self.assertNotIn("enabled", columns)
+            connection.execute("INSERT INTO plugin VALUES('test.other','用户身份','',NULL,NULL)")
+            before = connection.execute("SELECT * FROM plugin_release ORDER BY plugin_id,version").fetchall()
+        manager.install(self.package("model", "v2"), self.prefix)
+        with closing(sqlite3.connect(database)) as connection:
+            self.assertEqual(connection.execute("SELECT count(*) FROM plugin WHERE adapter='model'").fetchone(), (14,))
+            self.assertEqual(connection.execute("SELECT display_name FROM plugin WHERE plugin_id='test.other'").fetchone(), ("用户身份",))
+            self.assertEqual(connection.execute("SELECT * FROM plugin_release ORDER BY plugin_id,version").fetchall(), before)
 
     def test_upgrade_retires_legacy_assets_and_preserves_user_state(self):
         old = self.package("acoustic_tl")
@@ -120,14 +139,14 @@ class ComponentContractTest(unittest.TestCase):
         manager.install(self.package(registration=self.registration()), self.prefix)
         database = self.prefix / "db/plugin.db"
         with closing(sqlite3.connect(database)) as connection, connection:
-            connection.execute("UPDATE plugin SET enabled=0 WHERE plugin_id='test.acoustic'")
-            connection.execute("INSERT INTO plugin VALUES('test.other','其他','',1)")
+            connection.execute("UPDATE plugin SET display_name='用户登记展示名' WHERE plugin_id='test.acoustic'")
+            connection.execute("INSERT INTO plugin VALUES('test.other','其他','',NULL,NULL)")
         with self.assertRaises(manager.RegistryError):
             manager.install(self.package(text="v2", registration=self.registration("b" * 64)), self.prefix)
         self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v1")
         self.assertFalse((self.prefix / "conf/plugins/acoustic/example.yaml.new").exists())
         with closing(sqlite3.connect(database)) as connection, connection:
-            self.assertEqual(connection.execute("SELECT enabled FROM plugin WHERE plugin_id='test.acoustic'").fetchone(), (0,))
+            self.assertEqual(connection.execute("SELECT display_name FROM plugin WHERE plugin_id='test.acoustic'").fetchone(), ("用户登记展示名",))
             self.assertEqual(connection.execute("SELECT count(*) FROM plugin WHERE plugin_id='test.other'").fetchone(), (1,))
         manifest = manager.manifests(self.prefix)["acoustic"]
         self.assertEqual(manifest["registration"]["package_digest"], "a" * 64)
@@ -161,7 +180,7 @@ class ComponentContractTest(unittest.TestCase):
         self.assertEqual((self.prefix / "manifests/acoustic.json").read_bytes(), original)
         self.assertEqual(list(self.prefix.rglob("*.pending")), [])
         with closing(sqlite3.connect(self.prefix / "db/plugin.db")) as connection, connection:
-            self.assertEqual(connection.execute("SELECT version FROM plugin_release").fetchall(), [("1.0",)])
+            self.assertEqual(connection.execute("SELECT version FROM plugin_release WHERE plugin_id='test.acoustic'").fetchall(), [("1.0",)])
 
     def test_commit_failure_restores_manifest_assets_and_database(self):
         manager.install(self.package(registration=self.registration()), self.prefix)
@@ -180,7 +199,7 @@ class ComponentContractTest(unittest.TestCase):
         self.assertEqual((self.prefix / "manifests/acoustic.json").read_bytes(), original)
         self.assertFalse((self.prefix / "conf/plugins/acoustic/example.yaml.new").exists())
         with closing(connect(self.prefix / "db/plugin.db")) as connection, connection:
-            self.assertEqual(connection.execute("SELECT version FROM plugin_release").fetchall(), [("1.0",)])
+            self.assertEqual(connection.execute("SELECT version FROM plugin_release WHERE plugin_id='test.acoustic'").fetchall(), [("1.0",)])
 
     def test_existing_staging_directory_is_preserved_and_does_not_block_upgrade(self):
         manager.install(self.package(), self.prefix)
@@ -216,7 +235,7 @@ class ComponentContractTest(unittest.TestCase):
         self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v1")
         self.assertEqual((self.prefix / "manifests/acoustic.json").read_bytes(), original)
         with closing(sqlite3.connect(self.prefix / "db/plugin.db")) as connection:
-            self.assertEqual(connection.execute("SELECT version FROM plugin_release").fetchall(), [("1.0",)])
+            self.assertEqual(connection.execute("SELECT version FROM plugin_release WHERE plugin_id='test.acoustic'").fetchall(), [("1.0",)])
 
     def change_shared(self, package, text):
         path = package / "tools/shared.txt"
@@ -282,7 +301,7 @@ class ComponentContractTest(unittest.TestCase):
             self.assertEqual((self.prefix / "manifests" / (component + ".json")).read_bytes(), manifest)
             self.assertEqual((self.prefix / "plugins" / component / "bin/algorithm").read_text(), "v1")
         with closing(sqlite3.connect(self.prefix / "db/plugin.db")) as connection:
-            self.assertEqual(connection.execute("SELECT version FROM plugin_release").fetchall(), [("1.0",)])
+            self.assertEqual(connection.execute("SELECT version FROM plugin_release WHERE plugin_id='test.acoustic'").fetchall(), [("1.0",)])
 
     def test_batch_disagreement_and_omitted_owner_fail_before_any_write(self):
         manager.install(self.package("acoustic"), self.prefix)

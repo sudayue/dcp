@@ -25,7 +25,7 @@ using dcp::execution_contract::ExecutionOutcome;
 ExecutionOutcome Success(std::string bytes, std::string message = {})
 {
     return ExecutionOutcome::Succeeded(
-        {"test.output", 1, dcp::execution_contract::PayloadEncoding::kJson, std::move(bytes)}, std::move(message),
+        {dcp::execution_contract::PayloadEncoding::kJson, std::move(bytes)}, std::move(message),
         {{"test.model", "1.0", std::string(64, 'a')}, "solve", "11111111-1111-4111-8111-111111111111"}
     );
 }

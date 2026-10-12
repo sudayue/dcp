@@ -9,7 +9,7 @@
 #include <variant>
 
 #include "contracts/ExecutionContract.h"
-#include "payload/Payload.h"
+#include "infra/payload/Payload.h"
 
 namespace dcp {
 /** @brief 已完整接收的任务请求；在待执行队列与活动记录之间移动同一份输入。 */
@@ -17,11 +17,13 @@ struct TaskRequest
 {
     std::string requestId;
     std::string operation;
+    PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
     payload::Payload input;
 };
 
 struct TaskSuccess
 {
+    PayloadEncoding resultEncoding = PayloadEncoding::kUnspecified;
     payload::Payload result;
     execution_contract::ExecutionReceipt receipt;
 };
@@ -33,13 +35,14 @@ struct TaskOutcome
     std::string message;
 
     static TaskOutcome Succeeded(
-        payload::Payload result, std::string message, execution_contract::ExecutionReceipt receipt
+        PayloadEncoding encoding, payload::Payload result, std::string message,
+        execution_contract::ExecutionReceipt receipt
     )
     {
-        if (ValidatePayloadSchema(result.Schema()) || execution_contract::ValidateExecutionReceipt(receipt)) {
+        if (ValidatePayloadEncoding(encoding) || execution_contract::ValidateExecutionReceipt(receipt)) {
             throw std::invalid_argument("任务成功必须具有有效输出合同与实际执行回执");
         }
-        return {TaskSuccess{std::move(result), std::move(receipt)}, std::move(message)};
+        return {TaskSuccess{encoding, std::move(result), std::move(receipt)}, std::move(message)};
     }
     static TaskOutcome Failed(
         execution_contract::ExecutionCode code, std::string message,
@@ -83,7 +86,7 @@ struct TaskOutcome
 using TaskDone = std::function<void(TaskOutcome)>;
 
 using TaskPayloadReceiverFactory = std::function<
-    std::variant<payload::PayloadReceiver, payload::FileFailure>(PayloadSchema, std::size_t, std::string_view)>;
+    std::variant<payload::PayloadReceiver, storage::FileFailure>(PayloadEncoding, std::size_t, std::string_view)>;
 
 }  // namespace dcp
 

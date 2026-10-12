@@ -12,7 +12,7 @@
 #include <gtest/gtest.h>
 
 #include "infra/identity/Uuid.h"
-#include "payload/Payload.h"
+#include "infra/payload/Payload.h"
 
 namespace dcp::payload {
 namespace {
@@ -24,50 +24,50 @@ protected:
     void SetUp() override
     {
         m_directory = std::filesystem::temp_directory_path() / ("dcp-payload-" + GenerateUuidV4());
-        FileStoreOptions options;
+        storage::FileStoreOptions options;
         options.directory = m_directory;
         options.maxTotalBytes = 4 * kChunkBytes;
-        options.maxResultBytes = 2 * kChunkBytes;
+        options.maxFileBytes = 2 * kChunkBytes;
         options.minFreeBytes = 0;
-        options.maxDownloads = 2;
-        m_store = std::make_unique<FileStore>(options);
+        options.maxReaders = 2;
+        m_store = std::make_unique<storage::FileStore>(options);
     }
     void TearDown() override
     {
         m_store.reset();
         std::filesystem::remove_all(m_directory);
     }
-    FileWriter Begin(std::string id, std::size_t length, std::string_view digest = {})
+    storage::FileWriter Begin(std::string id, std::size_t length, std::string_view digest = {})
     {
         EXPECT_FALSE(m_store->Reserve(id, std::max<std::size_t>(length, 1)));
         auto begun = m_store->BeginWrite(id, length, digest);
-        EXPECT_TRUE(std::holds_alternative<FileWriter>(begun));
-        return std::get<FileWriter>(std::move(begun));
+        EXPECT_TRUE(std::holds_alternative<storage::FileWriter>(begun));
+        return std::get<storage::FileWriter>(std::move(begun));
     }
-    FileLease Acquire(const std::string& id)
+    storage::FileLease Acquire(const std::string& id)
     {
         auto acquired = m_store->Acquire(id);
-        EXPECT_TRUE(std::holds_alternative<FileLease>(acquired));
-        return std::get<FileLease>(std::move(acquired));
+        EXPECT_TRUE(std::holds_alternative<storage::FileLease>(acquired));
+        return std::get<storage::FileLease>(std::move(acquired));
     }
     std::filesystem::path m_directory;
-    std::unique_ptr<FileStore> m_store;
+    std::unique_ptr<storage::FileStore> m_store;
 };
 
 TEST_F(PayloadTest, IncrementalCommitIsInvisibleUntilComplete)
 {
     auto writer = Begin("input", 3, kAbcSha256);
     EXPECT_FALSE(writer.Write("a"));
-    EXPECT_EQ(std::get<FileFailure>(m_store->Acquire("input")).code, FileCode::kNotReady);
+    EXPECT_EQ(std::get<storage::FileFailure>(m_store->Acquire("input")).code, storage::FileCode::kNotReady);
     EXPECT_FALSE(writer.Write("bc"));
     auto committed = writer.Commit();
-    ASSERT_TRUE(std::holds_alternative<FilePublication>(committed));
-    EXPECT_EQ(std::get<FilePublication>(committed).sha256, kAbcSha256);
+    ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(committed));
+    EXPECT_EQ(std::get<storage::FilePublication>(committed).sha256, kAbcSha256);
     EXPECT_EQ(m_store->Snapshot().reservedBytes, 0U);
-    Payload payload(PayloadSchema{}, Acquire("input"));
+    Payload payload(Acquire("input"));
     EXPECT_FALSE(payload.IsMemory());
     EXPECT_EQ(std::get<std::string>(std::move(payload).TakeBytes(3)), "abc");
-    EXPECT_EQ(std::get<FileFailure>(writer.Commit()).code, FileCode::kNotReady);
+    EXPECT_EQ(std::get<storage::FileFailure>(writer.Commit()).code, storage::FileCode::kNotReady);
 }
 
 TEST_F(PayloadTest, AbandonedWriteReturnsCapacityAndLeavesNoFile)
@@ -90,14 +90,14 @@ TEST_F(PayloadTest, ShortCommitAndHashMismatchNeverPublish)
     {
         auto shortWriter = Begin("short", 3);
         ASSERT_FALSE(shortWriter.Write("a"));
-        EXPECT_EQ(std::get<FileFailure>(shortWriter.Commit()).code, FileCode::kInvalidArgument);
-        EXPECT_EQ(std::get<FileFailure>(m_store->Acquire("short")).code, FileCode::kNotFound);
+        EXPECT_EQ(std::get<storage::FileFailure>(shortWriter.Commit()).code, storage::FileCode::kInvalidArgument);
+        EXPECT_EQ(std::get<storage::FileFailure>(m_store->Acquire("short")).code, storage::FileCode::kNotFound);
     }
     {
         auto badHash = Begin("bad", 3, std::string(64, '0'));
         ASSERT_FALSE(badHash.Write("abc"));
-        EXPECT_EQ(std::get<FileFailure>(badHash.Commit()).code, FileCode::kInvalidArgument);
-        EXPECT_EQ(std::get<FileFailure>(m_store->Acquire("bad")).code, FileCode::kNotFound);
+        EXPECT_EQ(std::get<storage::FileFailure>(badHash.Commit()).code, storage::FileCode::kInvalidArgument);
+        EXPECT_EQ(std::get<storage::FileFailure>(m_store->Acquire("bad")).code, storage::FileCode::kNotFound);
     }
     EXPECT_EQ(m_store->UsedBytes(), 0U);
 }
@@ -107,12 +107,12 @@ TEST_F(PayloadTest, OversizedBlockAndTotalLengthAbortWrite)
     {
         auto writer = Begin("block", kChunkBytes + 1);
         ASSERT_TRUE(writer.Write(std::string(kChunkBytes + 1, 'x')));
-        EXPECT_TRUE(std::holds_alternative<FileFailure>(writer.Commit()));
+        EXPECT_TRUE(std::holds_alternative<storage::FileFailure>(writer.Commit()));
     }
     {
         auto writer = Begin("length", 3);
         ASSERT_TRUE(writer.Write("abcd"));
-        EXPECT_EQ(std::get<FileFailure>(m_store->Acquire("length")).code, FileCode::kNotFound);
+        EXPECT_EQ(std::get<storage::FileFailure>(m_store->Acquire("length")).code, storage::FileCode::kNotFound);
     }
     EXPECT_EQ(m_store->UsedBytes(), 0U);
 }
@@ -125,19 +125,19 @@ TEST_F(PayloadTest, RevokedWriterCannotPublishOrEraseReplacement)
         ASSERT_TRUE(m_store->Release("same"));
         auto replacement = Begin("same", 3);
         ASSERT_FALSE(replacement.Write("new"));
-        ASSERT_TRUE(std::holds_alternative<FilePublication>(replacement.Commit()));
-        EXPECT_EQ(std::get<FileFailure>(old.Commit()).code, FileCode::kNotReady);
+        ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(replacement.Commit()));
+        EXPECT_EQ(std::get<storage::FileFailure>(old.Commit()).code, storage::FileCode::kNotReady);
     }
-    Payload payload(PayloadSchema{}, Acquire("same"));
+    Payload payload(Acquire("same"));
     EXPECT_EQ(std::get<std::string>(std::move(payload).TakeBytes(3)), "new");
 }
 
 TEST_F(PayloadTest, SecondWriterDoesNotRevokeFirst)
 {
     auto writer = Begin("same", 3);
-    EXPECT_EQ(std::get<FileFailure>(m_store->BeginWrite("same", 3)).code, FileCode::kNotReady);
+    EXPECT_EQ(std::get<storage::FileFailure>(m_store->BeginWrite("same", 3)).code, storage::FileCode::kNotReady);
     ASSERT_FALSE(writer.Write("abc"));
-    ASSERT_TRUE(std::holds_alternative<FilePublication>(writer.Commit()));
+    ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(writer.Commit()));
 }
 
 TEST_F(PayloadTest, InputReadOwnershipSurvivesLogicalReleaseAndStoreDestruction)
@@ -146,8 +146,8 @@ TEST_F(PayloadTest, InputReadOwnershipSurvivesLogicalReleaseAndStoreDestruction)
     {
         auto writer = Begin("result", 3);
         ASSERT_FALSE(writer.Write("abc"));
-        ASSERT_TRUE(std::holds_alternative<FilePublication>(writer.Commit()));
-        payload.emplace(PayloadSchema{}, Acquire("result"));
+        ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(writer.Commit()));
+        payload.emplace(Acquire("result"));
     }
     ASSERT_TRUE(m_store->Release("result"));
     EXPECT_EQ(m_store->UsedBytes(), 3U);
@@ -158,9 +158,9 @@ TEST_F(PayloadTest, InputReadOwnershipSurvivesLogicalReleaseAndStoreDestruction)
     ASSERT_TRUE(payload->Read(0, bytes.data(), bytes.size(), count, error)) << error;
     EXPECT_EQ(std::string(bytes.data(), count), "abc");
     payload.reset();
-    FileStoreOptions options;
+    storage::FileStoreOptions options;
     options.directory = m_directory;
-    EXPECT_NO_THROW(FileStore reopened(options));
+    EXPECT_NO_THROW(storage::FileStore reopened(options));
 }
 
 TEST_F(PayloadTest, WriterCanOutliveStoreAndRollback)
@@ -170,9 +170,9 @@ TEST_F(PayloadTest, WriterCanOutliveStoreAndRollback)
         m_store.reset();
         EXPECT_FALSE(writer.Write("a"));
     }
-    FileStoreOptions options;
+    storage::FileStoreOptions options;
     options.directory = m_directory;
-    EXPECT_NO_THROW(FileStore reopened(options));
+    EXPECT_NO_THROW(storage::FileStore reopened(options));
 }
 
 TEST_F(PayloadTest, GenerationCleanupSkipsActiveLeasesUnmanagedDirectoriesAndSymlinks)
@@ -187,26 +187,26 @@ TEST_F(PayloadTest, GenerationCleanupSkipsActiveLeasesUnmanagedDirectoriesAndSym
     std::ofstream(stale / "keep.txt") << "普通文件";
     std::ofstream(unmanaged / managedName) << "非受管目录";
 
-    FileStoreOptions activeOptions;
+    storage::FileStoreOptions activeOptions;
     activeOptions.directory = m_directory / GenerateUuidV4();
     activeOptions.minFreeBytes = 0;
-    auto active = std::make_unique<FileStore>(activeOptions);
+    auto active = std::make_unique<storage::FileStore>(activeOptions);
     ASSERT_FALSE(active->Reserve("active", 3));
     {
-        auto writer = std::get<FileWriter>(active->BeginWrite("active", 3));
+        auto writer = std::get<storage::FileWriter>(active->BeginWrite("active", 3));
         ASSERT_FALSE(writer.Write("abc"));
-        ASSERT_TRUE(std::holds_alternative<FilePublication>(writer.Commit()));
+        ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(writer.Commit()));
     }
-    std::optional<FileLease> lease(std::get<FileLease>(active->Acquire("active")));
+    std::optional<storage::FileLease> lease(std::get<storage::FileLease>(active->Acquire("active")));
     std::ofstream(activeOptions.directory / managedName) << "活动代次";
     active.reset();
     const auto linked = m_directory / GenerateUuidV4();
     std::filesystem::create_directory_symlink(stale, linked);
 
-    FileStoreOptions nextOptions;
+    storage::FileStoreOptions nextOptions;
     nextOptions.directory = m_directory / GenerateUuidV4();
     nextOptions.cleanupInactiveGenerations = true;
-    FileStore next(nextOptions);
+    storage::FileStore next(nextOptions);
     EXPECT_FALSE(std::filesystem::exists(stale / managedName));
     EXPECT_TRUE(std::filesystem::exists(stale / "keep.txt"));
     EXPECT_TRUE(std::filesystem::exists(unmanaged / managedName));
@@ -219,7 +219,7 @@ TEST_F(PayloadTest, GenerationCleanupSkipsActiveLeasesUnmanagedDirectoriesAndSym
     EXPECT_EQ(std::string(bytes.data(), read), "abc");
     lease.reset();
     nextOptions.directory = m_directory / GenerateUuidV4();
-    FileStore subsequent(nextOptions);
+    storage::FileStore subsequent(nextOptions);
     EXPECT_FALSE(std::filesystem::exists(activeOptions.directory / managedName));
 }
 
@@ -227,9 +227,9 @@ TEST_F(PayloadTest, FileReadRequiresBudgetAndSupportsBoundaries)
 {
     auto writer = Begin("input", 3);
     ASSERT_FALSE(writer.Write("abc"));
-    ASSERT_TRUE(std::holds_alternative<FilePublication>(writer.Commit()));
-    Payload payload(PayloadSchema{}, Acquire("input"));
-    EXPECT_EQ(std::get<FileFailure>(std::move(payload).TakeBytes(2)).code, FileCode::kCapacity);
+    ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(writer.Commit()));
+    Payload payload(Acquire("input"));
+    EXPECT_EQ(std::get<storage::FileFailure>(std::move(payload).TakeBytes(2)).code, storage::FileCode::kCapacity);
     std::array<char, 4> bytes{};
     std::size_t count = 0;
     std::string error;
@@ -242,14 +242,14 @@ TEST_F(PayloadTest, FileReadRequiresBudgetAndSupportsBoundaries)
 TEST_F(PayloadTest, EmptyInputAndMultiChunkInputCommit)
 {
     auto empty = Begin("empty", 0);
-    ASSERT_TRUE(std::holds_alternative<FilePublication>(empty.Commit()));
-    Payload emptyPayload(PayloadSchema{}, Acquire("empty"));
+    ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(empty.Commit()));
+    Payload emptyPayload(Acquire("empty"));
     EXPECT_EQ(std::get<std::string>(std::move(emptyPayload).TakeBytes(0)), "");
     auto writer = Begin("many", kChunkBytes + 1);
     ASSERT_FALSE(writer.Write(std::string(kChunkBytes, 'x')));
     ASSERT_FALSE(writer.Write("y"));
-    ASSERT_TRUE(std::holds_alternative<FilePublication>(writer.Commit()));
-    Payload payload(PayloadSchema{}, Acquire("many"));
+    ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(writer.Commit()));
+    Payload payload(Acquire("many"));
     auto bytes = std::get<std::string>(std::move(payload).TakeBytes(kChunkBytes + 1));
     EXPECT_EQ(bytes.size(), kChunkBytes + 1);
     EXPECT_EQ(bytes.back(), 'y');
@@ -259,23 +259,22 @@ TEST_F(PayloadTest, PullPublicationUsesSameLengthAndRollbackRules)
 {
     ASSERT_FALSE(m_store->Reserve("pull", 3));
     auto published = m_store->Publish("pull", "abc");
-    ASSERT_TRUE(std::holds_alternative<FilePublication>(published));
-    EXPECT_EQ(std::get<FilePublication>(published).sha256, kAbcSha256);
+    ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(published));
+    EXPECT_EQ(std::get<storage::FilePublication>(published).sha256, kAbcSha256);
     ASSERT_FALSE(m_store->Reserve("short", 3));
     auto failed = m_store->Publish("short", 3, [](std::size_t, char*, std::size_t, std::size_t& count, std::string&) {
         count = 0;
         return true;
     });
-    EXPECT_TRUE(std::holds_alternative<FileFailure>(failed));
+    EXPECT_TRUE(std::holds_alternative<storage::FileFailure>(failed));
     EXPECT_EQ(m_store->UsedBytes(), 3U);
 }
 
 TEST_F(PayloadTest, MemoryPayloadMovesBytesAndKeepsSchema)
 {
-    PayloadSchema schema{"test.input", 1, execution_contract::PayloadEncoding::kJson};
-    Payload payload(schema, "abc");
+    Payload payload(std::string("abc"));
     EXPECT_TRUE(payload.IsMemory());
-    EXPECT_EQ(payload.Schema(), schema);
+
     EXPECT_EQ(std::get<std::string>(std::move(payload).TakeBytes(3)), "abc");
     EXPECT_EQ(payload.ByteSize(), 0U);
 }
@@ -284,7 +283,7 @@ TEST_F(PayloadTest, ReceiverChoosesMemoryAtThresholdAndFileAboveThreshold)
 {
     const std::array<std::size_t, 3> lengths{0, kInlineBytes, kInlineBytes + 1};
     for (const auto length : lengths) {
-        auto begun = PayloadReceiver::Begin(PayloadSchema{}, length, kChunkBytes, *m_store);
+        auto begun = PayloadReceiver::Begin(length, kChunkBytes, *m_store);
         ASSERT_TRUE(std::holds_alternative<PayloadReceiver>(begun));
         auto receiver = std::get<PayloadReceiver>(std::move(begun));
         ASSERT_FALSE(receiver.Write(std::string(length, 'x')));
@@ -295,23 +294,23 @@ TEST_F(PayloadTest, ReceiverChoosesMemoryAtThresholdAndFileAboveThreshold)
         EXPECT_EQ(payload.ByteSize(), length);
         EXPECT_EQ(m_store->EntryCount(), 0U);
         EXPECT_EQ(std::get<std::string>(std::move(payload).TakeBytes(kChunkBytes)), std::string(length, 'x'));
-        EXPECT_EQ(std::get<FileFailure>(receiver.Finish()).code, FileCode::kNotReady);
+        EXPECT_EQ(std::get<storage::FileFailure>(receiver.Finish()).code, storage::FileCode::kNotReady);
     }
     EXPECT_EQ(m_store->UsedBytes(), 0U);
 }
 
 TEST_F(PayloadTest, ReceiverRejectsBudgetShortInputAndIncorrectHash)
 {
-    auto oversized = PayloadReceiver::Begin(PayloadSchema{}, 4, 3, *m_store);
-    EXPECT_EQ(std::get<FileFailure>(oversized).code, FileCode::kCapacity);
-    auto begun = PayloadReceiver::Begin(PayloadSchema{}, 3, 3, *m_store, kAbcSha256);
+    auto oversized = PayloadReceiver::Begin(4, 3, *m_store);
+    EXPECT_EQ(std::get<storage::FileFailure>(oversized).code, storage::FileCode::kCapacity);
+    auto begun = PayloadReceiver::Begin(3, 3, *m_store, kAbcSha256);
     auto receiver = std::get<PayloadReceiver>(std::move(begun));
     ASSERT_FALSE(receiver.Write("bad"));
-    EXPECT_TRUE(std::holds_alternative<FileFailure>(receiver.Finish()));
-    auto shortInput = PayloadReceiver::Begin(PayloadSchema{}, kInlineBytes + 1, kChunkBytes, *m_store);
+    EXPECT_TRUE(std::holds_alternative<storage::FileFailure>(receiver.Finish()));
+    auto shortInput = PayloadReceiver::Begin(kInlineBytes + 1, kChunkBytes, *m_store);
     auto shortReceiver = std::get<PayloadReceiver>(std::move(shortInput));
     ASSERT_FALSE(shortReceiver.Write("partial"));
-    EXPECT_TRUE(std::holds_alternative<FileFailure>(shortReceiver.Finish()));
+    EXPECT_TRUE(std::holds_alternative<storage::FileFailure>(shortReceiver.Finish()));
     EXPECT_EQ(m_store->UsedBytes(), 0U);
 }
 
@@ -319,14 +318,14 @@ TEST_F(PayloadTest, CachedInputsDoNotConsumeDownloadPermits)
 {
     std::vector<Payload> inputs;
     for (int index = 0; index < 5; ++index) {
-        auto begun = PayloadReceiver::Begin(PayloadSchema{}, kInlineBytes + 1, kChunkBytes, *m_store);
+        auto begun = PayloadReceiver::Begin(kInlineBytes + 1, kChunkBytes, *m_store);
         auto receiver = std::get<PayloadReceiver>(std::move(begun));
         ASSERT_FALSE(receiver.Write(std::string(kInlineBytes + 1, 'x')));
         auto result = receiver.Finish();
         ASSERT_TRUE(std::holds_alternative<Payload>(result));
         inputs.push_back(std::get<Payload>(std::move(result)));
     }
-    EXPECT_EQ(m_store->Snapshot().activeDownloads, 0U);
+    EXPECT_EQ(m_store->Snapshot().activeReaders, 0U);
     EXPECT_EQ(m_store->UsedBytes(), 5 * (kInlineBytes + 1));
     inputs.clear();
     EXPECT_EQ(m_store->UsedBytes(), 0U);
@@ -334,7 +333,7 @@ TEST_F(PayloadTest, CachedInputsDoNotConsumeDownloadPermits)
 
 TEST_F(PayloadTest, ReceiverRetainsCompleteFileAfterStoreDestruction)
 {
-    auto begun = PayloadReceiver::Begin(PayloadSchema{}, kInlineBytes + 1, kChunkBytes, *m_store);
+    auto begun = PayloadReceiver::Begin(kInlineBytes + 1, kChunkBytes, *m_store);
     auto receiver = std::get<PayloadReceiver>(std::move(begun));
     m_store.reset();
     ASSERT_FALSE(receiver.Write(std::string(kInlineBytes + 1, 'x')));

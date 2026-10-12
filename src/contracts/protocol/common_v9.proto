@@ -1,5 +1,5 @@
 syntax = "proto3";
-package dcp.common.v8;
+package dcp.common.v9;
 option cc_enable_arenas = true;
 
 // 平台识别数据合同和字节长度，不解析具体业务数据。
@@ -7,12 +7,6 @@ enum PayloadEncoding {
     PAYLOAD_ENCODING_UNSPECIFIED = 0;
     JSON = 1;
     PROTOBUF = 2;
-}
-
-message PayloadSchema {
-    string id = 1;
-    uint32 version = 2;
-    PayloadEncoding encoding = 3;
 }
 
 message PluginOperation {
@@ -27,8 +21,10 @@ message PluginOperation {
         INTERNAL = 2;
     }
     string name = 1;
-    PayloadSchema input = 2;
-    PayloadSchema output = 3;
+    reserved 2, 3;
+    reserved "input", "output";
+    PayloadEncoding input_encoding = 6;
+    PayloadEncoding output_encoding = 7;
     Kind kind = 4;
     Visibility visibility = 5;
 }

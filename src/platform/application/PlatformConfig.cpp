@@ -35,18 +35,13 @@ void ValidatePlatformOptions(const PlatformOptions& options)
     if (HasControl(options.role)) {
         std::unordered_set<std::string> dependencyRoots;
         for (const auto& policy : options.taskDependencies) {
-            const auto validRelease = [](const dcp::PluginRelease& release) {
-                return IsValidIdentifier(release.pluginId) && IsValidPluginVersion(release.version) &&
-                       IsCanonicalSha256(release.packageDigest);
-            };
-            const auto key = policy.root.pluginId + ":" + policy.root.version + ":" + policy.root.packageDigest;
-            if (!validRelease(policy.root) || !dependencyRoots.insert(key).second || policy.dependencies.size() > 128) {
-                throw std::invalid_argument("任务依赖的根发布重复、非法或依赖数量过多");
+            if (!dependencyRoots.insert(policy.root.Value()).second || policy.dependencies.size() > 128) {
+                throw std::invalid_argument("任务依赖的插件重复或依赖数量过多");
             }
-            std::unordered_set<std::string> plugins{policy.root.pluginId};
+            std::unordered_set<std::string> plugins{policy.root.Value()};
             for (const auto& dependency : policy.dependencies) {
-                if (!validRelease(dependency) || !plugins.insert(dependency.pluginId).second) {
-                    throw std::invalid_argument("任务依赖必须是不同插件的精确发布");
+                if (!plugins.insert(dependency.Value()).second) {
+                    throw std::invalid_argument("Internal 依赖必须是不同插件的逻辑 ID");
                 }
             }
         }
@@ -67,11 +62,13 @@ void ValidatePlatformOptions(const PlatformOptions& options)
         if (jobs.resultRetention.count() <= 0 || jobs.resultRetention > maxRetention ||
             jobs.failureRetention.count() <= 0 || jobs.failureRetention > maxRetention ||
             jobs.tombstoneRetention.count() <= 0 || jobs.tombstoneRetention > maxRetention ||
-            jobs.maxAdmittedJobs == 0 || jobs.maxErrorMessageBytes == 0 || jobs.maxDiagnosticBytes == 0 ||
-            jobs.cleanupBatchSize == 0 || results.directory.empty() || results.maxTotalBytes == 0 ||
-            results.maxResultBytes == 0 || results.maxResultBytes > results.maxTotalBytes ||
-            results.maxResultBytes > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
-            results.maxDownloads == 0 || dispatch.sweepInterval.count() <= 0 || executor.maxInflight == 0 ||
+            options.invocationTimeout.count() <= 0 ||
+            options.invocationTimeout.count() > std::numeric_limits<int>::max() || jobs.maxAdmittedJobs == 0 ||
+            jobs.maxErrorMessageBytes == 0 || jobs.maxDiagnosticBytes == 0 || jobs.cleanupBatchSize == 0 ||
+            results.directory.empty() || results.maxTotalBytes == 0 || results.maxFileBytes == 0 ||
+            results.maxFileBytes > results.maxTotalBytes ||
+            results.maxFileBytes > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+            results.maxReaders == 0 || dispatch.sweepInterval.count() <= 0 || executor.maxInflight == 0 ||
             executor.queueCapacity == 0 || executor.queueMaxPayloadBytes < dispatch.maxPayloadBytes ||
             dispatch.maxPayloadBytes == 0 || dispatch.maxPayloadBytes > http.payloadMaxLength ||
             http.workerThreads == 0 || http.listenAddress.empty() || http.maxQueuedRequests == 0 ||
@@ -96,14 +93,7 @@ void ValidatePlatformOptions(const PlatformOptions& options)
         }
     }
     if (HasExecution(options.role)) {
-        PluginClientOptions client;
-        client.connectTimeoutMs = options.pluginRpc.connectTimeoutMs;
-        client.rpcTimeoutMs = options.pluginRpc.rpcTimeoutMs;
-        client.probeTimeout = options.pluginRpc.probeTimeout;
-        if (client.probeTimeout.count() <= 0 || client.probeTimeout.count() > std::numeric_limits<int>::max()) {
-            throw std::invalid_argument("platform.plugin_rpc.probe_timeout_ms 必须为有效的正 int 毫秒数");
-        }
-        ValidatePluginClientOptions(client);
+        ValidatePluginProbeTimeout(options.pluginProbeTimeout);
         if (options.pluginHeartbeatTimeout.count() <= 0) {
             throw std::invalid_argument("插件租约必须为正数");
         }
@@ -121,6 +111,10 @@ PlatformOptions LoadPlatformOptions(const std::filesystem::path& path)
         throw std::invalid_argument(
             "旧临时数据配置已移除，请使用 platform.payload_directory 和 platform.max_payload_cache_bytes"
         );
+    }
+    if (reader.Contains("platform.plugin_rpc.connect_timeout_ms") ||
+        reader.Contains("platform.plugin_rpc.timeout_ms")) {
+        throw std::invalid_argument("插件主动执行配置已移除，platform.plugin_rpc 仅接受 probe_timeout_ms");
     }
     PlatformOptions options;
     const auto role = reader.GetOr<std::string>("platform.role", "combined");
@@ -151,21 +145,16 @@ PlatformOptions LoadPlatformOptions(const std::filesystem::path& path)
         if (!entries.IsSequence() || entries.size() > 128) {
             throw std::invalid_argument("platform.task_dependencies 必须是最多128项的列表");
         }
-        const auto readRelease = [](const YAML::Node& value) {
-            return dcp::PluginRelease{
-                value["plugin_id"].as<std::string>(), value["version"].as<std::string>(),
-                value["package_digest"].as<std::string>()
-            };
-        };
         for (const auto& entry : entries) {
-            TaskDependencyPolicy policy;
-            policy.root = readRelease(entry["root"]);
-            const auto dependencies = entry["dependencies"];
-            if (!dependencies.IsSequence()) {
-                throw std::invalid_argument("任务依赖 dependencies 必须是列表");
+            if (!entry.IsMap() || !entry["plugin_id"].IsScalar() || !entry["dependencies"].IsSequence()) {
+                throw std::invalid_argument("Internal 依赖须包含 plugin_id 与插件 ID 列表 dependencies");
             }
-            for (const auto& dependency : dependencies) {
-                policy.dependencies.push_back(readRelease(dependency));
+            TaskDependencyPolicy policy{PluginId(entry["plugin_id"].as<std::string>()), {}};
+            for (const auto& dependency : entry["dependencies"]) {
+                if (!dependency.IsScalar()) {
+                    throw std::invalid_argument("Internal 依赖只声明插件 ID，不接受精确发布");
+                }
+                policy.dependencies.emplace_back(dependency.as<std::string>());
             }
             options.taskDependencies.push_back(std::move(policy));
         }
@@ -176,10 +165,9 @@ PlatformOptions LoadPlatformOptions(const std::filesystem::path& path)
         duration = std::chrono::milliseconds(milliseconds);
     };
     fillMilliseconds("platform.plugin_heartbeat_timeout_ms", options.pluginHeartbeatTimeout);
+    fillMilliseconds("platform.invocation.timeout_ms", options.invocationTimeout);
     fillMilliseconds("platform.shutdown_timeout_ms", options.shutdownTimeout);
-    reader.Fill("platform.plugin_rpc.connect_timeout_ms", options.pluginRpc.connectTimeoutMs);
-    reader.Fill("platform.plugin_rpc.timeout_ms", options.pluginRpc.rpcTimeoutMs);
-    fillMilliseconds("platform.plugin_rpc.probe_timeout_ms", options.pluginRpc.probeTimeout);
+    fillMilliseconds("platform.plugin_rpc.probe_timeout_ms", options.pluginProbeTimeout);
     reader.Fill("platform.node_rpc.connect_timeout_ms", options.nodeRpc.connectTimeoutMs);
     reader.Fill("platform.node_rpc.timeout_ms", options.nodeRpc.rpcTimeoutMs);
     fillMilliseconds("platform.node_rpc.probe_timeout_ms", options.nodeRpc.probeTimeout);
@@ -205,9 +193,9 @@ PlatformOptions LoadPlatformOptions(const std::filesystem::path& path)
     reader.Fill("platform.results.directory", resultDirectory);
     options.results.directory = resultDirectory;
     reader.Fill("platform.results.max_total_bytes", options.results.maxTotalBytes);
-    reader.Fill("platform.results.max_result_bytes", options.results.maxResultBytes);
+    reader.Fill("platform.results.max_result_bytes", options.results.maxFileBytes);
     reader.Fill("platform.results.min_free_bytes", options.results.minFreeBytes);
-    reader.Fill("platform.results.max_downloads", options.results.maxDownloads);
+    reader.Fill("platform.results.max_downloads", options.results.maxReaders);
     reader.Fill("platform.http.worker_threads", options.http.workerThreads);
     reader.Fill("platform.http.listen_address", options.http.listenAddress);
     reader.Fill("platform.http.max_queued_requests", options.http.maxQueuedRequests);

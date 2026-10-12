@@ -11,9 +11,7 @@ namespace dcp::test {
 
 inline execution_contract::ExecutionRequest MakePluginRequest(std::string data)
 {
-    return {
-        "test-request", "model.invoke", {"model.json", 1, execution_contract::PayloadEncoding::kJson, std::move(data)}
-    };
+    return {"test-request", "model.invoke", {execution_contract::PayloadEncoding::kJson, std::move(data)}};
 }
 
 }  // namespace dcp::test

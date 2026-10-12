@@ -1,5 +1,6 @@
 #include "support/PluginCapabilitiesTestSupport.h"
 /** @brief Plugin 错误经正式 Worker、Master Job 到 HTTP 状态的纵向合同。 */
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -20,8 +21,11 @@
 #include "application/PlatformApp.h"
 #include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
-#include "plugin_runtime_v8.pb.h"
+#include "plugin_runtime_v9.pb.h"
+#include "plugins/framework/execution/PluginRuntime.h"
+#include "plugins/framework/execution/PluginRuntimeRpc.h"
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
+#include "plugins/framework/execution/PluginTaskSubscription.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/JobTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
@@ -43,93 +47,43 @@ struct ExecutionFlowScenario
     bool removed = false;
     bool mayContinue = false;
     bool stopBeforeExecution = false;
-    bool rpcFailure = false;
+    bool executorException = false;
+    bool combined = false;
 };
-class FailingPluginRpc final : public plugin::v8::PluginRuntimeService
+class FailingExecutor final : public plugin::PluginExecutor
 {
 public:
-    void Probe(
-        google::protobuf::RpcController*, const plugin::v8::ProbeRequest*, plugin::v8::ProbeResponse* response,
-        google::protobuf::Closure* done
-    ) override
+    FailingExecutor(const ExecutionFlowScenario& scenario, std::atomic<int>& calls)
+        : m_scenario(scenario)
+        , m_calls(calls)
     {
-        brpc::ClosureGuard guard(done);
-        response->set_protocol_version(8);
-        protocol::v8::WriteAdvertisement(dcp::test::AdvertisePublication(descriptor), response->mutable_plugin());
-        response->set_instance_id(instanceId);
-        response->set_instance_name("failure-test");
     }
-    void Execute(
-        google::protobuf::RpcController* controller, const execution::v8::ExecuteRequest* request,
-        execution::v8::ExecuteResponse* response, google::protobuf::Closure* done
-    ) override
+    plugin::ExecutorOutcome Execute(const execution_contract::ExecutionRequest&, const plugin::PluginExecutionContext&)
+        override
     {
-        brpc::ClosureGuard guard(done);
-        ++calls;
-        if (scenario.rpcFailure) {
-            static_cast<brpc::Controller*>(controller)->SetFailed(brpc::EINTERNAL, "注入 RPC 错误");
-            return;
+        ++m_calls;
+        if (m_scenario.executorException) {
+            throw std::runtime_error("注入执行器异常");
         }
-        std::string error;
-        const auto invocation = protocol::v8::ReadInvocation(*request, 1024, error);
-        if (!invocation) {
-            static_cast<brpc::Controller*>(controller)->SetFailed("测试执行封装无效");
-            return;
-        }
-        protocol::v8::WriteOutcome(
-            request->request_id(), execution_contract::MakePluginSelection(*invocation),
-            descriptor.operations.front().output, instanceId,
-            execution_contract::ExecutionOutcome::Failed(
-                scenario.pluginCode, "注入算法错误", "独立诊断", 17, scenario.mayContinue
-            ),
-            response
+        return plugin::ExecutorOutcome::Failed(
+            m_scenario.pluginCode, "注入算法错误", "独立诊断", 17, m_scenario.mayContinue
         );
     }
-    void ExecuteStream(
-        google::protobuf::RpcController* raw, const task_stream::v8::TaskStreamOpenRequest* request,
-        task_stream::v8::TaskStreamOpenResponse* response, google::protobuf::Closure* done
-    ) override
-    {
-        brpc::ClosureGuard guard(done);
-        if (scenario.rpcFailure) {
-            ++calls;
-            static_cast<brpc::Controller*>(raw)->SetFailed(brpc::EINTERNAL, "注入 RPC 错误");
-            return;
-        }
-        std::string error;
-        const auto metadata = protocol::v8::ReadStreamAuthorization(request->invocation(), 1024, error);
-        if (!metadata) {
-            raw->SetFailed("测试流封装无效");
-            return;
-        }
-        TaskStreamContext context;
-        context.requestId = metadata->requestId;
-        context.selection = metadata->selection;
-        context.outputSchema = descriptor.operations.front().output;
-        context.pluginInstanceId = instanceId;
-        context.inputBytes = metadata->inputBytes;
-        context.maxInputBytes = 1024;
-        context.maxResultBytes = metadata->maxResultBytes;
-        context.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(metadata->remainingTimeoutMs);
-        const auto session = streams->Accept(
-            *static_cast<brpc::Controller*>(raw), std::move(context),
-            [this](TaskRequest, TaskDone finished) {
-                ++calls;
-                auto result = TaskOutcome::Failed(
-                    scenario.pluginCode, "注入算法错误",
-                    scenario.mayContinue ? execution_contract::ExecutionFact::kMayContinue
-                                         : execution_contract::ExecutionFact::kUnspecified
-                );
-                auto& failure = std::get<execution_contract::ExecutionFailure>(result.value);
-                failure.diagnostics = "独立诊断";
-                failure.externalCode = 17;
-                finished(std::move(result));
-            }
-        );
-        response->set_protocol_version(8);
-        response->set_accepted(bool(session));
-    }
-    std::unique_ptr<TaskStream> streams;
+
+private:
+    const ExecutionFlowScenario& m_scenario;
+    std::atomic<int>& m_calls;
+};
+
+struct FailingPlugin
+{
+    std::shared_ptr<TaskStream> streams;
+    std::shared_ptr<plugin::ExecutionTracker> tracker;
+    std::shared_ptr<TaskInvocationClient> lifecycle;
+    std::shared_ptr<plugin::PluginShutdown> shutdown = std::make_shared<plugin::PluginShutdown>();
+    std::unique_ptr<plugin::PluginRuntime> runtime;
+    std::unique_ptr<plugin::PluginRuntimeRpc> rpc;
+    std::unique_ptr<plugin::PluginTaskSubscription> subscription;
     PluginDefinition descriptor = test::MakeJobDescriptor();
     std::string instanceId = GenerateUuidV4();
     ExecutionFlowScenario scenario{"ExecutionFailed", ExecutionCode::kExecutionFailed, "execution_failed"};
@@ -142,32 +96,80 @@ protected:
     {
         m_directory = std::filesystem::temp_directory_path() / ("dcp-outcome-flow-" + GenerateUuidV4());
         PlatformOptions master;
-        master.role = PlatformRole::kControl;
+        master.role = GetParam().combined ? PlatformRole::kCombined : PlatformRole::kControl;
         master.httpPort = test::AllocateAvailablePort();
         master.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         master.projection.dbPath = m_directory / "runtime.db";
         master.results.directory = m_directory / "results";
         master.results.minFreeBytes = 0;
         master.jobs.resultRetention = 1s;
+        master.invocationTimeout = 2s;
+        master.payloadDirectory = m_directory / "master-payload";
         m_master = std::make_unique<PlatformApp>(master);
         ASSERT_TRUE(m_master->Start());
         PlatformOptions worker;
         worker.role = PlatformRole::kExecution;
         worker.controlEndpoint = master.rpcEndpoint;
-        worker.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+        worker.rpcEndpoint =
+            GetParam().combined ? master.rpcEndpoint : "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         worker.registration.heartbeatInterval = 50ms;
+        worker.payloadDirectory = m_directory / "worker-payload";
         m_workerEndpoint = worker.rpcEndpoint;
-        m_worker = std::make_unique<PlatformApp>(worker);
-        ASSERT_TRUE(m_worker->Start());
+        if (!GetParam().combined) {
+            m_worker = std::make_unique<PlatformApp>(worker);
+            ASSERT_TRUE(m_worker->Start());
+        }
         m_client = std::make_unique<httplib::Client>("127.0.0.1", master.httpPort);
         m_client->set_read_timeout(3, 0);
         m_plugin.scenario = GetParam();
-        payload::FileStoreOptions storage;
+        storage::FileStoreOptions storage;
         storage.directory = m_directory / "plugin";
         storage.minFreeBytes = 0;
-        m_plugin.streams =
-            std::make_unique<TaskStream>(TaskStreamOptions{std::make_shared<payload::FileStore>(storage)});
-        ASSERT_EQ(m_pluginServer.AddService(&m_plugin, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+        auto files = std::make_shared<storage::FileStore>(storage);
+        m_plugin.streams = std::make_shared<TaskStream>(TaskStreamOptions{files});
+        m_plugin.lifecycle = std::make_shared<TaskInvocationClient>(
+            worker.rpcEndpoint, plugin::BindPluginTaskRpc(), m_plugin.instanceId
+        );
+        m_plugin.tracker = std::make_shared<plugin::ExecutionTracker>();
+        m_plugin.tracker->SetExitReporter([client = m_plugin.lifecycle](auto state, const auto& node) {
+            return client->Report(state, node);
+        });
+        const auto policy = test::EnabledCapabilities(m_plugin.descriptor);
+        auto admission = std::make_shared<plugin::RuntimeAdmission>(policy.maxLiveSessions, 1024 * 1024);
+        auto activity = std::make_shared<plugin::RuntimeActivity>(m_plugin.descriptor.limits.maxRunning);
+        plugin::ComputeRuntimeOptions compute;
+        compute.instanceId = m_plugin.instanceId;
+        compute.maxRunning = m_plugin.descriptor.limits.maxRunning;
+        compute.maxQueued = m_plugin.descriptor.limits.maxQueued;
+        compute.maxQueuedBytes = m_plugin.descriptor.limits.maxQueuedBytes;
+        compute.maxPayloadBytes = m_plugin.descriptor.limits.maxInputBytes;
+        compute.maxResultBytes = m_plugin.descriptor.limits.maxResultBytes;
+        compute.executionTimeout = 0ms;
+        compute.shutdownTimeout = 1s;
+        compute.activity = activity;
+        compute.admission = admission;
+        compute.shutdown = m_plugin.shutdown;
+        plugin::PluginRuntimeOptions runtime;
+        runtime.descriptor = m_plugin.descriptor;
+        runtime.instanceId = m_plugin.instanceId;
+        runtime.instanceName = "failure-test";
+        runtime.policy = policy;
+        runtime.executions = m_plugin.tracker;
+        runtime.activity = activity;
+        runtime.admission = admission;
+        runtime.shutdown = m_plugin.shutdown;
+        runtime.files = files;
+        runtime.authorize = [client = m_plugin.lifecycle](auto& metadata) {
+            return client->AuthorizeExecution(metadata, metadata.binding.nodeInstanceId);
+        };
+        m_plugin.runtime = std::make_unique<plugin::PluginRuntime>(
+            std::make_unique<plugin::ComputeRuntime>(
+                std::make_unique<FailingExecutor>(m_plugin.scenario, m_plugin.calls), compute
+            ),
+            nullptr, std::move(runtime)
+        );
+        m_plugin.rpc = std::make_unique<plugin::PluginRuntimeRpc>(*m_plugin.runtime, m_plugin.streams);
+        ASSERT_EQ(m_pluginServer.AddService(m_plugin.rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE), 0);
         ASSERT_EQ(m_pluginServer.Start("127.0.0.1:0", nullptr), 0);
         const auto endpoint = "127.0.0.1:" + std::to_string(m_pluginServer.listen_address().port);
         PluginRegistrationClient registration({worker.rpcEndpoint, 1000});
@@ -177,24 +179,52 @@ protected:
         );
         ASSERT_TRUE(registered.accepted) << registered.message;
         ASSERT_TRUE(WaitDirectory(200));
+        plugin::PluginTaskSubscriptionOptions subscription;
+        subscription.platformEndpoint = worker.rpcEndpoint;
+        subscription.pluginEndpoint = endpoint;
+        subscription.instanceId = m_plugin.instanceId;
+        subscription.maxLiveSessions = policy.maxLiveSessions;
+        subscription.fetchWait = 50ms;
+        subscription.retryBackoff = 2ms;
+        subscription.rpcTimeout = 500ms;
+        subscription.shutdown = m_plugin.shutdown;
+        subscription.registered = [] { return true; };
+        m_plugin.subscription = std::make_unique<plugin::PluginTaskSubscription>(
+            *m_plugin.runtime, m_plugin.streams, std::move(subscription)
+        );
+        if (!m_plugin.scenario.stopBeforeExecution) {
+            ASSERT_TRUE(m_plugin.subscription->Start());
+        }
     }
     void TearDown() override
     {
+        m_plugin.shutdown->Request(1s);
+        const auto deadline = m_plugin.shutdown->Deadline();
+        const auto remaining = [deadline] {
+            return std::max(
+                0ms, std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now())
+            );
+        };
         if (m_master) {
             m_master->Close();
         }
+        if (m_plugin.subscription) {
+            m_plugin.subscription->CloseFetch();
+        }
+        if (m_plugin.runtime) {
+            m_plugin.runtime->RequestStop();
+        }
         m_plugin.streams->Close();
-        EXPECT_TRUE(m_plugin.streams->WaitDrained(1s));
+        EXPECT_TRUE(m_plugin.streams->WaitDrained(remaining()));
+        if (m_plugin.runtime) {
+            EXPECT_TRUE(m_plugin.runtime->WaitStopped());
+        }
+        if (m_plugin.subscription) {
+            EXPECT_TRUE(m_plugin.subscription->WaitDrained(remaining()));
+        }
         m_pluginServer.Stop(0);
         m_pluginServer.Join();
         if (m_worker) {
-            // 模拟服务只有同步Execute，Join后没有执行或通知借用；准确报告这个事实。
-            // 生产端不能从逻辑失败或失联推导退出。
-            TaskInvocationClient lifecycle(m_workerEndpoint, plugin::BindPluginTaskRpc(), m_plugin.instanceId);
-            for (auto state : m_worker->ExecutionStates()) {
-                state.phase = execution_contract::ExecutionPhase::kDrained;
-                EXPECT_TRUE(lifecycle.Report(state, m_worker->InstanceId()));
-            }
             EXPECT_TRUE(m_worker->Stop());
         }
         if (m_master) {
@@ -203,6 +233,11 @@ protected:
         m_client.reset();
         m_worker.reset();
         m_master.reset();
+        m_plugin.subscription.reset();
+        m_plugin.runtime.reset();
+        m_plugin.rpc.reset();
+        m_plugin.lifecycle.reset();
+        m_plugin.tracker.reset();
         m_plugin.streams.reset();
         std::filesystem::remove_all(m_directory);
     }
@@ -210,7 +245,7 @@ protected:
     {
         const auto limit = std::chrono::steady_clock::now() + 3s;
         while (std::chrono::steady_clock::now() < limit) {
-            const auto response = m_client->Get("/api/dcp/v3/plugins/test.binary");
+            const auto response = m_client->Get("/api/dcp/v4/plugins/test.binary");
             if (response && response->status == expected) {
                 return true;
             }
@@ -235,7 +270,7 @@ protected:
     }
     std::filesystem::path m_directory;
     std::string m_workerEndpoint;
-    FailingPluginRpc m_plugin;
+    FailingPlugin m_plugin;
     brpc::Server m_pluginServer;
     std::unique_ptr<PlatformApp> m_master;
     std::unique_ptr<PlatformApp> m_worker;
@@ -248,12 +283,8 @@ TEST_P(ExecutionOutcomeFlowTest, FailureStatePreservesFactsAndOnlyInvalidatesFai
         m_pluginServer.Stop(0);
         m_pluginServer.Join();
     }
-    const httplib::Headers headers{{"DCP-Plugin-Version", "1.0"},     {"DCP-Package-Digest", std::string(64, 'a')},
-                                   {"DCP-Operation", "binary.copy"},  {"DCP-Input-Schema", "binary.input"},
-                                   {"DCP-Input-Schema-Version", "1"}, {"DCP-Request-Id", "failure-request"},
-                                   {"DCP-Timeout-Ms", "2000"},        {"DCP-Max-Result-Bytes", "1024"}};
     const auto response =
-        m_client->Post("/api/dcp/v3/plugins/test.binary/jobs", headers, "input", "application/x-protobuf");
+        m_client->Post("/api/dcp/v4/plugins/test.binary/binary.copy", "input", "application/x-protobuf");
     ASSERT_TRUE(response);
     ASSERT_EQ(response->status, 202) << response->body;
     const auto admitted = Json::parse(response->body);
@@ -261,7 +292,7 @@ TEST_P(ExecutionOutcomeFlowTest, FailureStatePreservesFactsAndOnlyInvalidatesFai
     SCOPED_TRACE(status.dump());
     EXPECT_EQ(status.at("error").at("code"), scenario.expectedCode);
     EXPECT_EQ(status.at("error").at("execution_may_continue"), scenario.mayContinue);
-    if (!scenario.stopBeforeExecution && !scenario.rpcFailure) {
+    if (!scenario.stopBeforeExecution && !scenario.executorException) {
         EXPECT_EQ(status.at("error").at("external_code"), 17);
         EXPECT_EQ(status.at("error").at("diagnostics"), "独立诊断");
     }
@@ -278,9 +309,18 @@ INSTANTIATE_TEST_SUITE_P(
         ExecutionFlowScenario{"InvalidArgument", ExecutionCode::kInvalidArgument, "invalid_argument"},
         ExecutionFlowScenario{"Unavailable", ExecutionCode::kUnavailable, "unavailable"},
         ExecutionFlowScenario{"Internal", ExecutionCode::kInternal, "internal_error"},
-        ExecutionFlowScenario{"RpcFailure", ExecutionCode::kInternal, "internal_error", false, true, false, true},
-        ExecutionFlowScenario{"TransportFailure", ExecutionCode::kInternal, "unavailable", true, true, true},
-        ExecutionFlowScenario{"InstanceMismatch", ExecutionCode::kInstanceMismatch, "unavailable", true, true}
+        ExecutionFlowScenario{
+            "ExecutorException", ExecutionCode::kInternal, "execution_failed", false, false, false, true
+        },
+        // 控制根期限先确定业务终态；尚无节点未启动证明时保持保守事实，与最终calls=0独立。
+        ExecutionFlowScenario{"UnclaimedTimeout", ExecutionCode::kTimeout, "timeout", false, true, true},
+        ExecutionFlowScenario{"InstanceMismatch", ExecutionCode::kInstanceMismatch, "unavailable", true, true},
+        ExecutionFlowScenario{
+            "CombinedInstanceMismatch", ExecutionCode::kInstanceMismatch, "unavailable", true, true, false, false, true
+        },
+        ExecutionFlowScenario{
+            "CombinedTransportFailure", ExecutionCode::kTransportFailure, "unavailable", true, true, false, false, true
+        }
     ),
     [](const ::testing::TestParamInfo<ExecutionFlowScenario>& info) { return info.param.name; }
 );

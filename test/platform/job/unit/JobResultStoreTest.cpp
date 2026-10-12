@@ -27,9 +27,9 @@ protected:
         m_directory = std::filesystem::temp_directory_path() / ("dcp-result-" + GenerateUuidV4());
         m_options.directory = m_directory;
         m_options.maxTotalBytes = 1024;
-        m_options.maxResultBytes = 1024;
+        m_options.maxFileBytes = 1024;
         m_options.minFreeBytes = 0;
-        m_options.maxDownloads = 2;
+        m_options.maxReaders = 2;
         m_store = std::make_unique<JobResultStore>(m_options);
     }
     void TearDown() override
@@ -45,7 +45,7 @@ protected:
         if (m_store->Reserve(jobId, budget)) {
             return false;
         }
-        return std::holds_alternative<payload::FilePublication>(m_store->Publish(jobId, data));
+        return std::holds_alternative<storage::FilePublication>(m_store->Publish(jobId, data));
     }
     std::string Read(JobResultLease& lease)
     {
@@ -174,7 +174,7 @@ TEST_F(JobResultStoreTest, EmptySuccessfulResultAndNotReadyAreDistinct)
     const auto before = m_store->Acquire("empty");
     ASSERT_TRUE(std::holds_alternative<ResultStoreFailure>(before));
     EXPECT_EQ(std::get<ResultStoreFailure>(before).code, ResultStoreCode::kNotReady);
-    ASSERT_TRUE(std::holds_alternative<payload::FilePublication>(m_store->Publish("empty", "")));
+    ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(m_store->Publish("empty", "")));
     auto result = m_store->Acquire("empty");
     ASSERT_TRUE(std::holds_alternative<JobResultLease>(result));
     EXPECT_EQ(Read(std::get<JobResultLease>(result)), "");
@@ -237,9 +237,9 @@ TEST_F(JobResultStoreTest, FileDamageFailsReadingInsteadOfReturningTruncatedSucc
     EXPECT_FALSE(std::get<JobResultLease>(result).Read(0, buffer.data(), buffer.size(), count, error));
     EXPECT_LT(count, buffer.size());
     EXPECT_FALSE(error.empty());
-    std::get<JobResultLease>(result).MarkDownloadFailed();
-    EXPECT_EQ(m_store->Snapshot().downloadFailures, 1U);
-    EXPECT_EQ(m_store->Snapshot().activeDownloads, 1U);
+    std::get<JobResultLease>(result).MarkReadFailed();
+    EXPECT_EQ(m_store->Snapshot().readFailures, 1U);
+    EXPECT_EQ(m_store->Snapshot().activeReaders, 1U);
 }
 TEST_F(JobResultStoreTest, FailedPhysicalCleanupRetainsQuotaAndStopsNewAdmissionUntilRestart)
 {

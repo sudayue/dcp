@@ -22,12 +22,14 @@ class StatusContractTest(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="dcp-status-")
         self.addCleanup(self.temporary.cleanup)
         self.prefix = Path(self.temporary.name)
-        self.database = self.prefix / "data/platform_runtime_v7.db"
+        self.database = self.prefix / "data/platform_runtime_v8.db"
 
     def create_projection(self):
         self.database.parent.mkdir()
         with closing(sqlite3.connect(self.database)) as connection, connection:
-            connection.execute("PRAGMA user_version=7")
+            connection.execute("PRAGMA user_version=8")
+            connection.execute("CREATE TABLE runtime_meta(singleton INTEGER,projection_kind TEXT)")
+            connection.execute("INSERT INTO runtime_meta VALUES(1,'dcp.platform.runtime.v8')")
             connection.execute("CREATE TABLE plugin_runtime(worker_endpoint TEXT,plugin_id TEXT,version TEXT,plugin_instance_id TEXT,enabled_operations_json TEXT,plugin_endpoint TEXT,instance_name TEXT)")
             connection.execute("CREATE TABLE operation_runtime(plugin_instance_id TEXT,operation TEXT,kind TEXT,visibility TEXT,enabled INTEGER)")
             connection.execute("INSERT INTO plugin_runtime VALUES('127.0.0.1:8000','test.native','1.0','instance','[]','127.0.0.1:9000','node')")
@@ -52,6 +54,16 @@ class StatusContractTest(unittest.TestCase):
         self.assertEqual(rows, [])
         self.assertTrue(state.startswith("unavailable"))
         self.assertEqual(self.database.read_bytes(), original)
+
+    def test_mismatched_projection_marker_is_unavailable_and_read_only(self):
+        self.create_projection()
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.execute("UPDATE runtime_meta SET projection_kind='dcp.platform.runtime.v7'")
+        original = self.database.read_bytes(), self.database.stat().st_mtime_ns
+        rows, state = control.runtime_rows(self.prefix, None)
+        self.assertEqual(rows, [])
+        self.assertTrue(state.startswith("unavailable"))
+        self.assertEqual((self.database.read_bytes(), self.database.stat().st_mtime_ns), original)
 
     def test_busy_projection_returns_unavailable(self):
         self.create_projection()

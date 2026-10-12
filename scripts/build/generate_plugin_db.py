@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""由受审 SQL 生成并严格校验 DCP plugin.db Schema v7。"""
+"""由权威 JSON 与组件清单 生成并严格校验 DCP plugin.db Schema v8。"""
 
 import argparse
 import json
@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy"))
-from plugin_registry import RegistryError, validate_registry
+from plugin_registry import RegistryError, validate_registry, catalog_paths, import_catalogs, register_release
 
 
 def fsync_file(path):
@@ -26,34 +26,28 @@ def fsync_directory(path):
         os.close(descriptor)
 
 
-def validate_baseline(connection, schema_path):
-    mapping_path = Path(schema_path).parent / "migrations/005_to_006.json"
-    mappings = json.loads(mapping_path.read_text(encoding="utf-8"))
-    expected = {(row["plugin_id"], row["name"], "1.5") for row in mappings if row["type"] == "model"}
-    actual = set(connection.execute("SELECT plugin_id,external_name,external_version FROM plugin_release"))
-    if actual != expected:
-        raise RegistryError("13 个受审 Model 的名称和版本转录不一致")
-    if connection.execute("SELECT count(*) FROM plugin_release WHERE package_digest IS NOT NULL").fetchone()[0]:
-        raise RegistryError("源码基线不能伪造已绑定包摘要")
-    native = connection.execute("SELECT adapter FROM plugin WHERE plugin_id='dcp.acoustic'").fetchone()
-    if native != ("",):
-        raise RegistryError("内置声场插件的静态身份缺失")
-
-
-def generate(schema_path, data_path, output_path):
+def generate(schema_path, catalog_manifest, output_path, manifests=()):
     schema_sql = Path(schema_path).read_text(encoding="utf-8")
-    data_sql = Path(data_path).read_text(encoding="utf-8")
     output = Path(output_path).absolute()
+    if output.is_symlink() or (output.exists() and not output.is_file()):
+        raise RegistryError("输出静态库必须为普通文件")
     output.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(prefix=".plugin_db_v7_", suffix=".tmp", dir=output.parent)
+    descriptor, temporary = tempfile.mkstemp(prefix=".plugin_db_v8_", suffix=".tmp", dir=output.parent)
     os.close(descriptor)
     try:
         with sqlite3.connect(temporary) as connection:
             connection.execute("PRAGMA foreign_keys=ON")
-            connection.executescript(schema_sql)
-            connection.executescript(data_sql)
+            if output.exists():
+                with sqlite3.connect(output.as_uri() + "?mode=ro", uri=True) as source:
+                    source.backup(connection)
+                validate_registry(connection)
+            else:
+                connection.executescript(schema_sql)
+            import_catalogs(connection, catalog_paths(catalog_manifest))
+            for manifest in manifests:
+                document = json.loads(Path(manifest).read_text(encoding="utf-8"))
+                register_release(connection, document.get("registration", document))
             validate_registry(connection)
-            validate_baseline(connection, schema_path)
         fsync_file(temporary)
         os.replace(temporary, output)
         fsync_directory(output.parent)
@@ -63,17 +57,18 @@ def generate(schema_path, data_path, output_path):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="生成 DCP 静态插件目录 Schema v7")
+    parser = argparse.ArgumentParser(description="生成 DCP 静态插件目录 Schema v8")
     parser.add_argument("--schema", required=True)
-    parser.add_argument("--data", required=True)
+    parser.add_argument("--catalog-manifest", required=True)
+    parser.add_argument("--manifest", action="append", default=[])
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
     try:
-        generate(args.schema, args.data, args.output)
-    except (OSError, sqlite3.Error, RegistryError, ValueError, KeyError) as error:
+        generate(args.schema, args.catalog_manifest, args.output, args.manifest)
+    except (OSError, sqlite3.Error, RegistryError, ValueError, KeyError, TypeError) as error:
         print(f"错误: plugin.db 生成失败: {error}", file=sys.stderr)
         return 1
-    print(f"plugin.db Schema v7 生成成功: {args.output}；13 个 Model 映射，实际包摘要待显式绑定")
+    print(f"plugin.db Schema v8 生成成功: {args.output}；权威目录身份已导入，实际包摘要由组件/包显式绑定")
     return 0
 
 

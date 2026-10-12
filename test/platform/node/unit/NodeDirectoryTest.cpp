@@ -23,7 +23,7 @@ PluginDefinition Descriptor()
     descriptor.displayName = "测试能力";
     descriptor.release.version = "1.0";
     descriptor.release.packageDigest.assign(64, 'a');
-    descriptor.operations = {{"echo.copy", {"echo.input", 1}, {"echo.output", 1}}};
+    descriptor.operations = {{"echo.copy", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     descriptor.limits.maxInputBytes = 1024;
     descriptor.limits.maxResultBytes = 4096;
     return descriptor;
@@ -43,11 +43,7 @@ NodePluginReport Report(const NodeSessionIdentity& session, const std::vector<Pl
 
 PluginSelection Selection(const PluginDefinition& descriptor)
 {
-    return {
-        {descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest},
-        "echo.copy",
-        {"echo.input", 1}
-    };
+    return {{descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest}, "echo.copy"};
 }
 
 TEST(WorkerReleaseDirectory, SelectionDoesNotCombineByteMaximaFromDifferentInstanceProfiles)
@@ -149,7 +145,7 @@ TEST(WorkerReleaseDirectory, DefinitionConflictRejectsWholeReportAndPreservesExi
     changed.release.packageDigest.assign(64, 'b');
     EXPECT_FALSE(directory.ApplyReleaseReport(Report(second, {changed}), now).accepted);
     changed = descriptor;
-    changed.operations.front().output.version = 2;
+    changed.operations.front().outputEncoding = PayloadEncoding::kProtobuf;
     EXPECT_FALSE(directory.ApplyReleaseReport(Report(first, {descriptor, changed}), now).accepted);
     auto result = directory.ReserveNode(Selection(descriptor), 1, 1, now);
     ASSERT_TRUE(std::holds_alternative<NodeLease>(result));
@@ -304,7 +300,7 @@ TEST(WorkerReleaseDirectory, AdmissionDistinguishesMissingContractFromDisabledOp
     const NodeServiceTimePoint now{};
     const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};
     auto descriptor = Descriptor();
-    descriptor.operations.push_back({"echo.other", {"echo.other.input", 1}, {"echo.other.output", 1}});
+    descriptor.operations.push_back({"echo.other", PayloadEncoding::kJson, PayloadEncoding::kJson});
     auto report = Report(session, {descriptor});
     report.instances.front().advertisement.capabilities.enabledOperations.erase(
         report.instances.front().advertisement.capabilities.enabledOperations.begin()
@@ -316,11 +312,6 @@ TEST(WorkerReleaseDirectory, AdmissionDistinguishesMissingContractFromDisabledOp
     EXPECT_EQ(std::get<NodeAdmissionFailure>(disabled), NodeAdmissionFailure::kOperationDisabled);
 
     auto selection = Selection(descriptor);
-    selection.input.version = 2;
-    const auto wrongSchema = directory.CheckAdmission(selection, 1, 1, now);
-    ASSERT_TRUE(std::holds_alternative<NodeAdmissionFailure>(wrongSchema));
-    EXPECT_EQ(std::get<NodeAdmissionFailure>(wrongSchema), NodeAdmissionFailure::kContractNotFound);
-    selection = Selection(descriptor);
     selection.operation = "echo.missing";
     const auto missingOperation = directory.CheckAdmission(selection, 1, 1, now);
     ASSERT_TRUE(std::holds_alternative<NodeAdmissionFailure>(missingOperation));
@@ -343,6 +334,87 @@ TEST(WorkerReleaseDirectory, AdmissionReturnsContractWithoutReservingOrRequiring
     ASSERT_TRUE(std::holds_alternative<ReserveFailure>(exhausted));
     EXPECT_EQ(std::get<ReserveFailure>(exhausted), ReserveFailure::kUnavailable);
     directory.Release(std::get<NodeLease>(reserved));
+}
+
+TEST(WorkerReleaseDirectory, EquivalentVersionTextConflictPreservesPublishedRoutes)
+{
+    NodeDirectory directory(std::chrono::seconds(10));
+    const NodeServiceTimePoint now{};
+    const NodeSessionIdentity first{"127.0.0.1:1", "worker-1"};
+    const NodeSessionIdentity second{"127.0.0.1:2", "worker-2"};
+    const auto original = Descriptor();
+    ASSERT_TRUE(directory.RegisterNode(first.endpoint, first.instanceId, 1, now).result.accepted);
+    ASSERT_TRUE(directory.RegisterNode(second.endpoint, second.instanceId, 1, now).result.accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(first, {original}), now).accepted);
+    auto alias = original;
+    alias.release.version = "1.0.0";
+    EXPECT_FALSE(directory.ApplyReleaseReport(Report(second, {alias}), now).accepted);
+    EXPECT_FALSE(directory.ApplyReleaseReport(Report(second, {original, alias}), now).accepted);
+    const auto reserved = directory.ReserveNode(Selection(original), 1, 1, now);
+    ASSERT_TRUE(std::holds_alternative<NodeLease>(reserved));
+    directory.Release(std::get<NodeLease>(reserved));
+    EXPECT_TRUE(directory.ApplyReleaseReport(Report(second, {original}), now).accepted);
+}
+
+TEST(WorkerReleaseDirectory, HighestSemanticVersionDoesNotFallBackForOperationOrCapacity)
+{
+    NodeDirectory directory(std::chrono::seconds(10));
+    const NodeServiceTimePoint now{};
+    auto lower = Descriptor();
+    lower.release.version = "1.9.0";
+    auto higher = lower;
+    higher.release.version = "1.10.0";
+    higher.release.packageDigest.assign(64, 'b');
+    higher.operations.front().name = "echo.other";
+    const NodeSessionIdentity lowerSession{"127.0.0.1:1", "lower-node"};
+    const NodeSessionIdentity higherSession{"127.0.0.1:2", "higher-node"};
+    ASSERT_TRUE(directory.RegisterNode(lowerSession.endpoint, lowerSession.instanceId, 1, now).result.accepted);
+    ASSERT_TRUE(directory.RegisterNode(higherSession.endpoint, higherSession.instanceId, 1, now).result.accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(lowerSession, {lower}), now).accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(higherSession, {higher}), now).accepted);
+    const auto frozen = directory.FreezeReleases(now);
+    ASSERT_TRUE(frozen);
+    ASSERT_EQ(frozen->at(lower.release.pluginId).version, "1.10.0");
+    const PluginSelection selection{frozen->at(lower.release.pluginId), "echo.copy"};
+    const auto missing = directory.CheckAdmission(selection, 1, 1, now);
+    ASSERT_TRUE(std::holds_alternative<NodeAdmissionFailure>(missing));
+    EXPECT_EQ(std::get<NodeAdmissionFailure>(missing), NodeAdmissionFailure::kContractNotFound);
+    EXPECT_EQ(directory.PublicResultBudget(selection, 1, 4096, now), 0U);
+
+    auto newest = lower;
+    newest.release.version = "2.0.0";
+    newest.release.packageDigest.assign(64, 'c');
+    newest.limits.maxInputBytes = 1;
+    const NodeSessionIdentity newestSession{"127.0.0.1:3", "newest-node"};
+    ASSERT_TRUE(directory.RegisterNode(newestSession.endpoint, newestSession.instanceId, 1, now).result.accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(newestSession, {newest}), now).accepted);
+    const auto current = directory.FreezeReleases(now);
+    ASSERT_EQ(current->at(lower.release.pluginId).version, "2.0.0");
+    const PluginSelection tooLarge{current->at(lower.release.pluginId), "echo.copy"};
+    const auto unsupported = directory.CheckAdmission(tooLarge, 2, 1, now);
+    ASSERT_TRUE(std::holds_alternative<NodeAdmissionFailure>(unsupported));
+    EXPECT_EQ(std::get<NodeAdmissionFailure>(unsupported), NodeAdmissionFailure::kBudgetUnsupported);
+    EXPECT_EQ(directory.PublicResultBudget(tooLarge, 2, 4096, now), 0U);
+    EXPECT_EQ(frozen->at(lower.release.pluginId).version, "1.10.0");
+}
+
+TEST(WorkerReleaseDirectory, FrozenSnapshotSurvivesNewPublicationAndExpiredReleaseFails)
+{
+    NodeDirectory directory(std::chrono::milliseconds(10));
+    const NodeServiceTimePoint now{};
+    const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};
+    const auto descriptor = Descriptor();
+    ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {descriptor}), now).accepted);
+    const auto frozen = directory.FreezeReleases(now);
+    EXPECT_EQ(directory.FreezeReleases(now), frozen);
+    const auto expired = now + std::chrono::milliseconds(11);
+    EXPECT_TRUE(directory.FreezeReleases(expired)->empty());
+    EXPECT_EQ(frozen->at(descriptor.release.pluginId), descriptor.release);
+    const auto unavailable =
+        directory.CheckAdmission({frozen->at(descriptor.release.pluginId), "echo.copy"}, 1, 1, expired);
+    ASSERT_TRUE(std::holds_alternative<NodeAdmissionFailure>(unavailable));
+    EXPECT_EQ(std::get<NodeAdmissionFailure>(unavailable), NodeAdmissionFailure::kContractNotFound);
 }
 
 }  // namespace

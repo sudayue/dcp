@@ -223,7 +223,7 @@ TEST(ComputeRuntimeTest, ExecutesValidJsonObject)
 
     const auto result = Calculate(runtime, R"({"input":1})");
     EXPECT_EQ(ExecutionCode::kSucceeded, result.Code());
-    EXPECT_EQ(R"({"echo":{"input":1}})", std::get<ExecutionSuccess>(result.value).result.bytes);
+    EXPECT_EQ(R"({"echo":{"input":1}})", std::get<ExecutionSuccess>(result.value).result);
     EXPECT_EQ(1, observer->calls.load());
     EXPECT_EQ("plugin-instance", runtime.InstanceId());
 }
@@ -246,7 +246,7 @@ TEST(ComputeRuntimeTest, ExecutionKeepsInputAfterCallerChangesBuffer)
 
     ASSERT_TRUE(entered);
     EXPECT_EQ(ExecutionCode::kSucceeded, result.Code());
-    EXPECT_EQ(R"({"echo":{"value":"original"}})", std::get<ExecutionSuccess>(result.value).result.bytes);
+    EXPECT_EQ(R"({"echo":{"value":"original"}})", std::get<ExecutionSuccess>(result.value).result);
 }
 
 TEST(ComputeRuntimeTest, ForwardsOpaqueInputAndRejectsOversizedInput)
@@ -255,7 +255,7 @@ TEST(ComputeRuntimeTest, ForwardsOpaqueInputAndRejectsOversizedInput)
     EXPECT_EQ(ExecutionCode::kSucceeded, Calculate(runtime, "[]").Code());
     EXPECT_EQ(ExecutionCode::kSucceeded, Calculate(runtime, "invalid").Code());
     const std::string binary("A\0\xffZ", 4);
-    EXPECT_EQ(R"({"echo":)" + binary + "}", std::get<ExecutionSuccess>(Calculate(runtime, binary).value).result.bytes);
+    EXPECT_EQ(R"({"echo":)" + binary + "}", std::get<ExecutionSuccess>(Calculate(runtime, binary).value).result);
     EXPECT_EQ(ExecutionCode::kInvalidArgument, Calculate(runtime, std::string(65, 'x')).Code());
 }
 
@@ -273,7 +273,7 @@ TEST(ComputeRuntimeTest, MapsExecutorFailureExceptionAndForwardsSuccessResult)
     observer->arrayResult = true;
     const auto forwarded = Calculate(runtime, "{}");
     EXPECT_EQ(ExecutionCode::kSucceeded, forwarded.Code());
-    EXPECT_EQ("[]", std::get<ExecutionSuccess>(forwarded.value).result.bytes);
+    EXPECT_EQ("[]", std::get<ExecutionSuccess>(forwarded.value).result);
 }
 
 TEST(ComputeRuntimeTest, CapacityRejectsWhenNoQueueSlotRemains)
@@ -621,7 +621,7 @@ TEST(ComputeRuntimeTest, PreservesResultLimitsAndFailureDiagnostics)
     ComputeRuntime runtime(std::move(executor), options);
     for (const auto& result : {std::string("{}"), std::string("[]"), std::string(""), std::string("x")}) {
         observer->result = ExecutionOutcome::Succeeded(result);
-        EXPECT_EQ(result, std::get<ExecutionSuccess>(Calculate(runtime, "{}").value).result.bytes);
+        EXPECT_EQ(result, std::get<ExecutionSuccess>(Calculate(runtime, "{}").value).result);
     }
     observer->result = ExecutionOutcome::Succeeded(std::string(65, 'x'));
     EXPECT_EQ(ExecutionCode::kExecutionFailed, Calculate(runtime, "{}").Code());
@@ -951,12 +951,12 @@ protected:
     void SetUp() override
     {
         m_directory = std::filesystem::temp_directory_path() / ("dcp-task-input-" + GenerateUuidV4());
-        payload::FileStoreOptions options;
+        storage::FileStoreOptions options;
         options.directory = m_directory;
         options.maxTotalBytes = payload::kChunkBytes;
-        options.maxResultBytes = payload::kChunkBytes;
+        options.maxFileBytes = payload::kChunkBytes;
         options.minFreeBytes = 0;
-        m_files = std::make_unique<payload::FileStore>(options);
+        m_files = std::make_unique<storage::FileStore>(options);
     }
     void TearDown() override
     {
@@ -968,12 +968,12 @@ protected:
         const auto id = GenerateUuidV4();
         EXPECT_FALSE(m_files->Reserve(id, std::max<std::size_t>(1, bytes.size())));
         auto started = m_files->BeginWrite(id, bytes.size());
-        auto writer = std::get<payload::FileWriter>(std::move(started));
+        auto writer = std::get<storage::FileWriter>(std::move(started));
         EXPECT_FALSE(writer.Write(bytes));
-        EXPECT_TRUE(std::holds_alternative<payload::FilePublication>(writer.Commit()));
+        EXPECT_TRUE(std::holds_alternative<storage::FilePublication>(writer.Commit()));
         auto file = writer.TakeFile();
-        auto schema = test::MakePluginRequest("{}").input.Schema();
-        return {id, "compute", payload::Payload(std::move(schema), std::get<payload::FileLease>(std::move(file)))};
+        const auto encoding = test::MakePluginRequest("{}").input.Encoding();
+        return {id, "compute", encoding, payload::Payload(std::get<storage::FileLease>(std::move(file)))};
     }
     std::future<ExecutionOutcome> StartTask(ComputeRuntime& runtime, TaskRequest request, PluginExecutionBudget budget)
     {
@@ -985,7 +985,7 @@ protected:
         return future;
     }
     std::filesystem::path m_directory;
-    std::unique_ptr<payload::FileStore> m_files;
+    std::unique_ptr<storage::FileStore> m_files;
 };
 
 TEST_F(CachedTaskInputTest, QueueOwnsInputUntilExecutionAndStoreMayExit)
@@ -1003,7 +1003,7 @@ TEST_F(CachedTaskInputTest, QueueOwnsInputUntilExecutionAndStoreMayExit)
     auto queued = StartTask(runtime, MakeTask("1"), MakeBudget(std::chrono::seconds(1)));
     EXPECT_EQ(runtime.Snapshot().queuedBytes, 1U);
     EXPECT_EQ(observer->calls.load(), 1);
-    EXPECT_EQ(m_files->Snapshot().activeDownloads, 0U);
+    EXPECT_EQ(m_files->Snapshot().activeReaders, 0U);
     EXPECT_EQ(m_files->UsedBytes(), 1U);
     m_files.reset();
     observer->Release();

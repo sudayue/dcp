@@ -41,7 +41,7 @@ public:
     /** @brief 接纳前原子预留元数据与输出容量；不解释业务字节，不保留完整输入。 */
     std::optional<ResultStoreFailure> CreatePendingJob(
         const std::string& jobId, const execution_contract::ExecutionCall& invocation,
-        const PayloadSchema& expectedOutput, JobTimePoint deadline
+        const PayloadEncoding& expectedOutputEncoding, JobTimePoint deadline
     );
     bool RemovePendingJob(const std::string& jobId);
     bool MarkRunning(const std::string& jobId);
@@ -50,7 +50,7 @@ public:
     bool CompleteJob(const std::string& jobId, execution_contract::ExecutionOutcome outcome);
     /** @brief 为已接纳根任务接收结果，复用最终文件预留；不领取业务终态完成权。 */
     std::variant<payload::PayloadReceiver, ResultStoreFailure> ReceiveResult(
-        const std::string& jobId, PayloadSchema schema, std::size_t bytes, std::string_view expectedSha256
+        const std::string& jobId, PayloadEncoding schema, std::size_t bytes, std::string_view expectedSha256
     );
     /** @brief 完整本地结果提交；来自最终预留的文件不再复制，逻辑终态只提交一次。 */
     bool CompleteTask(const std::string& jobId, TaskOutcome outcome);

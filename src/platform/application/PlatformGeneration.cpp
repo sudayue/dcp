@@ -12,7 +12,7 @@
 #include "ExecutionRuntime.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
-#include "payload/FileStore.h"
+#include "infra/storage/FileStore.h"
 
 namespace dcp {
 PlatformGeneration::PlatformGeneration(const PlatformOptions& options)
@@ -35,13 +35,13 @@ PlatformGeneration::~PlatformGeneration()
 
 void PlatformGeneration::Prepare()
 {
-    payload::FileStoreOptions fileOptions;
+    storage::FileStoreOptions fileOptions;
     fileOptions.directory = m_options.payloadDirectory / m_instanceId;
     fileOptions.cleanupInactiveGenerations = true;
     fileOptions.maxTotalBytes = m_options.maxPayloadCacheBytes;
-    fileOptions.maxResultBytes = m_options.maxInputBytes;
+    fileOptions.maxFileBytes = m_options.maxInputBytes;
     fileOptions.minFreeBytes = m_options.results.minFreeBytes;
-    m_files = std::make_shared<payload::FileStore>(std::move(fileOptions));
+    m_files = std::make_shared<storage::FileStore>(std::move(fileOptions));
     if (HasExecution(m_options.role)) {
         m_execution = std::make_unique<ExecutionRuntime>(m_options, m_instanceId);
     }
@@ -50,7 +50,7 @@ void PlatformGeneration::Prepare()
         queries.payload = [files = m_files] {
             const auto stored = files->Snapshot();
             return PlatformPayloadStatistics{
-                stored.usedBytes, stored.reservedBytes, stored.entries, stored.activeDownloads
+                stored.usedBytes, stored.reservedBytes, stored.entries, stored.activeReaders
             };
         };
         NodeExecutionService* localExecution = nullptr;
@@ -59,7 +59,7 @@ void PlatformGeneration::Prepare()
         }
         m_control = std::make_unique<ControlRuntime>(
             m_options, m_instanceId, m_files, std::move(queries), localExecution,
-            localExecution ? &m_execution->PluginTransport() : nullptr
+            localExecution ? &m_execution->PublicationTransport() : nullptr
         );
         m_control->RegisterServices(*m_rpc);
     }

@@ -1,23 +1,21 @@
 syntax = "proto3";
-package dcp.plugin.v8;
-import "common_v8.proto";
-import "execution_v8.proto";
-import "task_stream_v8.proto";
+package dcp.plugin.v9;
+import "common_v9.proto";
+import "execution_v9.proto";
+import "task_stream_v9.proto";
 option cc_enable_arenas = true;
 option cc_generic_services = true;
 
 service PluginRuntimeService {
     rpc Probe(ProbeRequest) returns (ProbeResponse);
-    rpc Execute(dcp.execution.v8.ExecuteRequest) returns (dcp.execution.v8.ExecuteResponse);
-    rpc ExecuteStream(dcp.task_stream.v8.TaskStreamOpenRequest) returns (dcp.task_stream.v8.TaskStreamOpenResponse);
-    rpc CancelExecution(dcp.execution.v8.ExecutionControlRequest) returns (dcp.execution.v8.ExecutionControlResponse);
-    rpc QueryExecutionState(dcp.execution.v8.ExecutionControlRequest) returns (dcp.execution.v8.ExecutionStateResponse);
+    rpc CancelExecution(dcp.execution.v9.ExecutionControlRequest) returns (dcp.execution.v9.ExecutionControlResponse);
+    rpc QueryExecutionState(dcp.execution.v9.ExecutionControlRequest) returns (dcp.execution.v9.ExecutionStateResponse);
 }
 message ProbeRequest {
     uint32 protocol_version = 10;
 }
 message ProbeResponse {
-    dcp.common.v8.PluginAdvertisement plugin = 1;
+    dcp.common.v9.PluginAdvertisement plugin = 1;
     string instance_id = 2;
     string instance_name = 3;
     uint64 running = 4;
@@ -44,4 +42,7 @@ message ProbeResponse {
     uint64 execution_returned = 25;
     uint64 execution_drained = 26;
     uint64 unknown_execution_exits = 27;
+    uint64 subscription_transfers = 28;
+    uint64 pending_result_confirmations = 29;
+    bool fetching_task = 30;
 }

@@ -10,25 +10,28 @@
 namespace dcp::platform {
 TaskTree::TaskTree(
     std::string rootTaskId, dcp::PluginRelease rootRelease, TaskOperation rootOperation,
-    std::vector<dcp::PluginRelease> dependencies, TaskTimePoint deadline, TaskTreeLimits limits
+    std::shared_ptr<const PluginReleaseSnapshot> releases, TaskTimePoint deadline, TaskTreeLimits limits
 )
-    : m_limits(limits)
+    : m_releases(std::move(releases))
+    , m_limits(limits)
 {
     if (rootTaskId.empty() || !IsValidIdentifier(rootOperation.name) ||
         (rootOperation.kind != PluginOperationKind::kCompute && rootOperation.kind != PluginOperationKind::kWorkflow) ||
         m_limits.maxDepth > 8 || m_limits.maxTasks == 0 || m_limits.maxTasks > 1024) {
         throw std::invalid_argument("任务树根身份、深度或数量上限无效");
     }
-    dependencies.push_back(rootRelease);
-    for (const auto& release : dependencies) {
+    if (!m_releases) {
+        throw std::invalid_argument("任务树缺少冻结发布快照");
+    }
+    for (const auto& [pluginId, release] : *m_releases) {
         if (!IsValidIdentifier(release.pluginId) || !IsValidPluginVersion(release.version) ||
-            !IsCanonicalSha256(release.packageDigest)) {
+            !IsCanonicalSha256(release.packageDigest) || pluginId != release.pluginId) {
             throw std::invalid_argument("任务树冻结发布身份无效");
         }
-        const auto [found, inserted] = m_releases.emplace(release.pluginId, release);
-        if (!inserted && found->second != release) {
-            throw std::invalid_argument("任务树依赖存在同插件的发布冲突");
-        }
+    }
+    const auto* frozenRoot = FrozenRelease(rootRelease.pluginId);
+    if (!frozenRoot || *frozenRoot != rootRelease) {
+        throw std::invalid_argument("根发布不在冻结快照内");
     }
     TaskNode root;
     root.taskId = std::move(rootTaskId);
@@ -54,6 +57,11 @@ TaskTree::ConstIterator TaskTree::Begin() const noexcept
 const std::string& TaskTree::RootTaskId() const noexcept
 {
     return m_nodes.front().taskId;
+}
+const PluginRelease* TaskTree::FrozenRelease(const std::string& pluginId) const noexcept
+{
+    const auto found = m_releases->find(pluginId);
+    return found == m_releases->end() ? nullptr : &found->second;
 }
 bool TaskTree::BindExecution(const std::string& taskId, TaskDestination destination)
 {
@@ -174,10 +182,9 @@ std::variant<ChildTaskAdmission, TaskAdmissionFailure> TaskTree::AdmitChild(
     if (m_nodes.size() >= m_limits.maxTasks) {
         return TaskAdmissionFailure::kCapacity;
     }
-    const auto frozen = m_releases.find(requestedRelease.pluginId);
-    if (frozen == m_releases.end() ||
-        (!requestedRelease.version.empty() && requestedRelease.version != frozen->second.version) ||
-        (!requestedRelease.packageDigest.empty() && requestedRelease.packageDigest != frozen->second.packageDigest) ||
+    const auto* frozen = FrozenRelease(requestedRelease.pluginId);
+    if (!frozen || (!requestedRelease.version.empty() && requestedRelease.version != frozen->version) ||
+        (!requestedRelease.packageDigest.empty() && requestedRelease.packageDigest != frozen->packageDigest) ||
         !IsValidIdentifier(operation.name) ||
         (operation.kind != PluginOperationKind::kCompute && operation.kind != PluginOperationKind::kWorkflow)) {
         return TaskAdmissionFailure::kReleaseMismatch;
@@ -189,11 +196,11 @@ std::variant<ChildTaskAdmission, TaskAdmissionFailure> TaskTree::AdmitChild(
     if (deadline <= now) {
         return TaskAdmissionFailure::kDeadline;
     }
-    ChildTaskAdmission admitted{taskId, frozen->second};
+    ChildTaskAdmission admitted{taskId, *frozen};
     TaskNode node;
     node.taskId = std::move(taskId);
     node.requestId = std::move(requestId);
-    node.release = frozen->second;
+    node.release = *frozen;
     node.operation = std::move(operation);
     node.deadline = deadline;
     node.m_parent = parent;

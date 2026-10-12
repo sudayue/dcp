@@ -1,6 +1,6 @@
 /**
  * @file NodeProbeClient.cpp
- * @brief 控制反向探测节点 v8 执行服务客户端实现
+ * @brief 控制反向探测节点 v9 执行服务客户端实现
  */
 
 #include "NodeProbeClient.h"
@@ -13,7 +13,7 @@
 
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
-#include "node_execution_v8.pb.h"
+#include "node_execution_v9.pb.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
@@ -41,10 +41,10 @@ NodeProbeResult NodeProbeClient::Probe(const std::string& endpoint) const
     if (channel.Init(endpoint.c_str(), &options) != 0) {
         return {false, {}, 0, "Worker Probe 通道初始化失败"};
     }
-    node::v8::NodeExecutionService_Stub stub(&channel);
-    node::v8::WorkerProbeRequest request;
-    request.set_protocol_version(protocol::v8::kExecutionProtocolVersion);
-    node::v8::WorkerProbeResponse response;
+    node::v9::NodeExecutionService_Stub stub(&channel);
+    node::v9::WorkerProbeRequest request;
+    request.set_protocol_version(protocol::v9::kExecutionProtocolVersion);
+    node::v9::WorkerProbeResponse response;
     brpc::Controller controller;
     controller.set_timeout_ms(m_options.timeoutMs);
     controller.set_max_retry(0);
@@ -52,7 +52,7 @@ NodeProbeResult NodeProbeClient::Probe(const std::string& endpoint) const
     if (controller.Failed()) {
         return {false, {}, 0, "Worker Probe RPC 失败：" + controller.ErrorText()};
     }
-    if (response.protocol_version() != protocol::v8::kExecutionProtocolVersion ||
+    if (response.protocol_version() != protocol::v9::kExecutionProtocolVersion ||
         !IsValidUuid(response.instance_id()) || response.capacity() == 0) {
         return {false, {}, 0, "Worker Probe 响应版本、实例或容量无效"};
     }

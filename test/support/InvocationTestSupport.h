@@ -9,7 +9,7 @@
 namespace dcp::test {
 inline execution_contract::ExecutionPayload ClonePayload(const execution_contract::ExecutionPayload& payload)
 {
-    return {payload.Schema(), payload.Bytes()};
+    return {payload.Encoding(), payload.Bytes()};
 }
 template <typename TInvocation>
 TInvocation CloneInvocation(const TInvocation& value)
@@ -38,7 +38,7 @@ inline execution_contract::ExecutionRequest CloneRequest(const execution_contrac
 template <typename TInvocation>
 execution_contract::ExecutionCall Call(TInvocation value)
 {
-    return {std::move(value.target), std::move(value.request), value.remainingTimeoutMs, value.maxResultBytes};
+    return {std::move(value.target), std::move(value.request), value.remainingTimeoutMs, value.maxResultBytes, {}};
 }
 template <typename TInvocation>
 execution_contract::ChildInvocation Child(TInvocation value)
@@ -66,7 +66,8 @@ inline execution_contract::ExecutionAuthorization Authorization(const execution_
         value.remainingTimeoutMs,
         value.maxResultBytes,
         value.request.input.ByteSize(),
-        value.requesterInstanceId
+        value.requesterInstanceId,
+        value.request.input.Encoding()
     };
 }
 template <typename TService>

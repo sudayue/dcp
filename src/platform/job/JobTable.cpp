@@ -23,8 +23,8 @@ JobTable::JobTable(JobTableOptions options)
     }
 }
 bool JobTable::CreatePendingJob(
-    const std::string& jobId, const execution_contract::ExecutionCall& invocation, const PayloadSchema& expectedOutput,
-    JobTimePoint deadline, JobTimePoint now, JobWallTimePoint wallNow
+    const std::string& jobId, const execution_contract::ExecutionCall& invocation,
+    const PayloadEncoding& expectedOutputEncoding, JobTimePoint deadline, JobTimePoint now, JobWallTimePoint wallNow
 )
 {
     if (jobId.empty() || m_jobs.count(jobId) != 0 || m_jobs.size() >= m_options.maxAdmittedJobs || deadline <= now) {
@@ -34,7 +34,7 @@ bool JobTable::CreatePendingJob(
     record.jobId = jobId;
     record.requestId = invocation.request.requestId;
     record.selection = execution_contract::MakePluginSelection(invocation);
-    record.expectedOutput = expectedOutput;
+    record.expectedOutputEncoding = expectedOutputEncoding;
     record.deadline = deadline;
     record.maxResultBytes = invocation.maxResultBytes;
     record.resultRetention = m_options.resultRetention;
@@ -158,7 +158,7 @@ bool JobTable::CompleteJob(
     TaskReport report;
     if (const auto* success = std::get_if<execution_contract::ExecutionSuccess>(&outcome.value)) {
         report = {
-            TaskDelivered{success->result.Schema(), success->result.ByteSize(), success->receipt}, outcome.message
+            TaskDelivered{success->result.Encoding(), success->result.ByteSize(), success->receipt}, outcome.message
         };
     } else {
         report = {std::get<ExecutionFailure>(outcome.value), outcome.message};

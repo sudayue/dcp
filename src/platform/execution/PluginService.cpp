@@ -1,6 +1,6 @@
 /**
  * @file PluginService.cpp
- * @brief Worker Plugin 目录与异步计算业务入口实现
+ * @brief Worker Plugin 目录与实例寿命业务入口实现
  */
 
 #include "PluginService.h"
@@ -18,15 +18,11 @@
 #include "infra/log/Log.h"
 
 namespace dcp {
-using dcp::execution_contract::ExecutionFailure;
 bool PluginService::IsCurrent(const node_execution::RuntimeToken& token) const
 {
     return m_directory.Contains(token);
 }
 namespace {
-
-using execution_contract::ExecutionCode;
-using execution_contract::ExecutionOutcome;
 
 template <typename TCallback, typename... TArgs>
 void InvokeNoThrow(const char* name, TCallback&& callback, TArgs&&... args)
@@ -47,10 +43,9 @@ void InvokeNoThrow(const char* name, TCallback&& callback, TArgs&&... args)
 
 }  // namespace
 
-PluginService::PluginService(PluginServiceOptions options, PluginDirectory& directory, PluginInvocationPort invoke)
+PluginService::PluginService(PluginServiceOptions options, PluginDirectory& directory)
     : m_options(std::move(options))
     , m_directory(directory)
-    , m_invoke(std::move(invoke))
 {
 }
 
@@ -117,77 +112,6 @@ void PluginService::PublishRegistration(const RegisterResult& result)
 bool PluginService::Touch(const node_execution::RuntimeToken& token)
 {
     return m_directory.Touch(token);
-}
-
-execution_contract::ExecutionDone PluginService::Completion(
-    node_execution::PluginTarget target, execution_contract::ExecutionDone done
-)
-{
-    if (!done) {
-        throw std::invalid_argument("计算完成函数不得为空");
-    }
-    struct CompletionState
-    {
-        bthread::Mutex mutex;
-        execution_contract::ExecutionDone done;
-    };
-    auto state = std::make_shared<CompletionState>();
-    state->done = std::move(done);
-    return [this, target = std::move(target), state](ExecutionOutcome result) mutable {
-        execution_contract::ExecutionDone completion;
-        {
-            std::lock_guard<bthread::Mutex> lock(state->mutex);
-            completion = std::move(state->done);
-        }
-        if (!completion) {
-            return;
-        }
-        try {
-            if (result.Code() == ExecutionCode::kTransportFailure ||
-                result.Code() == ExecutionCode::kInstanceMismatch) {
-                const auto reason = result.Code() == ExecutionCode::kInstanceMismatch
-                                        ? node_execution::PluginRemovalReason::kCalculateInstanceMismatch
-                                        : node_execution::PluginRemovalReason::kCalculateTransportFailed;
-                const auto removed = m_directory.Remove({target.rpcEndpoint, target.instanceId}, reason);
-                if (removed) {
-                    HandleRemoval(*removed);
-                    NotifyPluginsChanged();
-                }
-                std::get<ExecutionFailure>(result.value).code = ExecutionCode::kUnavailable;
-            } else if (result.Code() == ExecutionCode::kTimeout) {
-                WARNLOG(
-                    "插件调用超时：endpoint=%s instance_id=%s", target.rpcEndpoint.c_str(), target.instanceId.c_str()
-                );
-            }
-        } catch (const std::exception& error) {
-            result = ExecutionOutcome::Failed(
-                ExecutionCode::kInternal, "处理插件结果异常：" + std::string(error.what()), {}, std::nullopt,
-                result.ExecutionMayContinue()
-            );
-        }
-        InvokeNoThrow("PluginService 完成", completion, std::move(result));
-    };
-}
-
-void PluginService::ExecuteAsync(
-    node_execution::PluginTarget target, execution_contract::BoundExecution invocation,
-    node_execution::TimePoint deadline, execution_contract::ExecutionDone done
-)
-{
-    auto complete = Completion(target, std::move(done));
-    if (!m_invoke || GetState() == PluginServiceState::kStopping || GetState() == PluginServiceState::kStopped) {
-        complete(ExecutionOutcome::Rejected(ExecutionCode::kUnavailable, "插件执行入口尚未就绪或正在停止"));
-        return;
-    }
-    try {
-        m_invoke(std::move(target), std::move(invocation), deadline, complete);
-    } catch (const std::exception& error) {
-        complete(ExecutionOutcome::Failed(
-            ExecutionCode::kInternal, "调用插件异常：" + std::string(error.what()), {}, std::nullopt, true
-        ));
-    } catch (...) {
-        complete(ExecutionOutcome::Failed(ExecutionCode::kInternal, "调用插件发生未知异常", {}, std::nullopt, true));
-    }
 }
 
 std::optional<PluginReservation> PluginService::ReserveTarget(

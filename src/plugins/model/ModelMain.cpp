@@ -1,5 +1,5 @@
 /** @file ModelMain.cpp
- * @brief 外部 Model 包的正式 v8 插件进程入口。
+ * @brief 外部 Model 包的正式 v9 插件进程入口。
  */
 #include <chrono>
 #include <cstddef>
@@ -19,6 +19,7 @@
 #include "ModelExecutor.h"
 #include "ModelPackage.h"
 #include "contracts/PluginContract.h"
+#include "contracts/PluginId.h"
 #include "infra/config/YamlReader.h"
 #include "infra/log/Log.h"
 #include "infra/log/LogConfig.h"
@@ -26,10 +27,11 @@
 #include "plugins/framework/application/PluginIdentityResolver.h"
 #include "plugins/framework/application/PluginProcessMain.h"
 
+DEFINE_string(plugin_id, "", "权威目录中明确选择的 Model 组合身份");
 DEFINE_string(model_dir, "", "外部模型包目录，含 model_info.json 和 lib/");
 DEFINE_string(config, "", "实例 YAML 文件；公共启动参数从此文件读取，路径相对启动工作目录");
 DEFINE_bool(describe_config, false, "校验实例配置并输出运维字段，随后退出");
-DEFINE_string(plugin_db, "", "schema 7 插件静态身份目录文件");
+DEFINE_string(plugin_db, "", "schema 8 插件静态身份目录文件");
 DEFINE_bool(inspect, false, "检查包元数据并输出实际摘要，供显式登记使用");
 DEFINE_bool(verify, false, "验证已登记身份、发布摘要和动态库 ABI，随后退出");
 DEFINE_string(listen_endpoint, "", "本实例监听的固定 endpoint");
@@ -84,7 +86,8 @@ json PackageDescription(const ModelPackage& package)
 }
 
 std::optional<LoadedPlugin> LoadModel(
-    const std::filesystem::path& modelDirectory, const std::filesystem::path& databasePath, std::string& error
+    const std::filesystem::path& modelDirectory, const std::filesystem::path& databasePath,
+    const dcp::PluginId& pluginId, std::string& error
 )
 {
     auto package = ModelPackage::Read(modelDirectory, error);
@@ -92,7 +95,11 @@ std::optional<LoadedPlugin> LoadModel(
         return std::nullopt;
     }
     const dcp::plugin::PluginIdentityResolver resolver(databasePath);
-    auto identity = resolver.ResolveModel(package->externalName, package->externalVersion, package->packageDigest);
+    if (package->declaredIdentity && *package->declaredIdentity != pluginId) {
+        error = "Model 包声明与明确选择的目录组合身份不一致";
+        return std::nullopt;
+    }
+    auto identity = resolver.Resolve(pluginId.Value(), package->externalVersion, package->packageDigest);
     if (identity.status != dcp::plugin::IdentityResolveStatus::kFound || !identity.release) {
         error = "Model 发布身份解析失败：" + identity.message;
         return std::nullopt;
@@ -104,8 +111,7 @@ std::optional<LoadedPlugin> LoadModel(
     descriptor.release.version = std::move(release.version);
     descriptor.release.packageDigest = std::move(release.packageDigest);
     descriptor.operations = {
-        {std::string(dcp::plugin::kModelOperation), dcp::plugin::ModelPayloadSchema(), dcp::plugin::ModelPayloadSchema()
-        }
+        {std::string(dcp::plugin::kModelOperation), dcp::plugin::ModelEncoding(), dcp::plugin::ModelEncoding()}
     };
     descriptor.limits.maxRunning = package->maxRunning;
     descriptor.limits.maxQueued = package->maxQueued;
@@ -155,6 +161,9 @@ int Run()
             FLAGS_plugin_db, FLAGS_log_file
         );
         const dcp::YamlReader reader(FLAGS_config);
+        if (gflags::GetCommandLineFlagInfoOrDie("plugin_id").is_default) {
+            reader.Fill("plugin_id", FLAGS_plugin_id);
+        }
         if (gflags::GetCommandLineFlagInfoOrDie("model_dir").is_default) {
             reader.Fill("model_dir", FLAGS_model_dir);
         }
@@ -185,16 +194,25 @@ int Run()
             std::cerr << error << '\n';
             return 1;
         }
-        std::cout << PackageDescription(*package).dump() << '\n';
+        auto description = PackageDescription(*package);
+        if (!FLAGS_plugin_id.empty()) {
+            const dcp::PluginId pluginId(FLAGS_plugin_id);
+            if (package->declaredIdentity && *package->declaredIdentity != pluginId) {
+                throw std::invalid_argument("Model 包声明与明确选择的目录组合身份不一致");
+            }
+            description["plugin_id"] = pluginId.Value();
+        }
+        std::cout << description.dump() << '\n';
         return 0;
     }
     if (FLAGS_plugin_db.empty()) {
-        std::cerr << "服务或 verify 模式必须指定 schema 7 的 plugin_db\n";
+        std::cerr << "服务或 verify 模式必须指定 schema 8 的 plugin_db\n";
         return 1;
     }
+    const dcp::PluginId pluginId(FLAGS_plugin_id);
     const std::filesystem::path database(FLAGS_plugin_db);
     if (FLAGS_verify) {
-        const auto loaded = LoadModel(directory, database, error);
+        const auto loaded = LoadModel(directory, database, pluginId, error);
         if (!loaded) {
             std::cerr << error << '\n';
             return 1;
@@ -213,7 +231,10 @@ int Run()
     dcp::plugin::ValidatePluginProcessOptions(options);
     return dcp::plugin::RunPluginProcess(
         std::move(options),
-        [directory, database](std::string& failure) { return LoadModel(directory, database, failure); }, FLAGS_log_file
+        [directory, database, pluginId](std::string& failure) {
+            return LoadModel(directory, database, pluginId, failure);
+        },
+        FLAGS_log_file
     );
 }
 
@@ -221,7 +242,7 @@ int Run()
 
 int main(int argc, char** argv)
 {
-    gflags::SetUsageMessage("外部 Model v8 插件：先 inspect 并登记实际摘要，再 verify 或启动服务。");
+    gflags::SetUsageMessage("外部 Model v9 插件：先 inspect 并登记实际摘要，再 verify 或启动服务。");
     gflags::ParseCommandLineFlags(&argc, &argv, true);
     try {
         return Run();

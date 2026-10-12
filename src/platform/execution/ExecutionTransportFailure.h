@@ -18,6 +18,7 @@ struct ExecutionTransportFailure
 ExecutionTransportFailure ClassifyExecutionTransportFailure(int errorCode, std::string detail, std::string_view peer);
 /** @brief 流握手的原始 RPC 失败不能代替业务拒绝；EREQUEST 也可能来自尚未绑定即关闭的本地流。
  * 有效业务拒绝通过握手响应的 error 分支交付，保留其具体码及执行事实。
+ * 正式握手的 ELIMIT/EOVERCROWDED 证明准入或流接纳容量拒绝，尚未交付正文及执行授权。
  */
 ExecutionTransportFailure ClassifyStreamHandshakeFailure(int errorCode, std::string detail, std::string_view peer);
 }  // namespace dcp

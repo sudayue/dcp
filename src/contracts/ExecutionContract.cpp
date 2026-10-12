@@ -47,7 +47,7 @@ ExecutionOutcome ExecutionOutcome::Rejected(ExecutionCode code, std::string mess
 }
 ExecutionOutcome ExecutionOutcome::Succeeded(ExecutionPayload result, std::string message, ExecutionReceipt receipt)
 {
-    if (ValidatePayloadSchema(result.Schema()) || ValidateExecutionReceipt(receipt)) {
+    if (ValidatePayloadEncoding(result.Encoding()) || ValidateExecutionReceipt(receipt)) {
         throw std::invalid_argument("正式成功结果必须具有有效输出合同、实际发布和进程回执");
     }
     return {ExecutionSuccess{std::move(result), std::move(receipt)}, std::move(message)};

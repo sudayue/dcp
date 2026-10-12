@@ -19,9 +19,7 @@ inline PluginDefinition TestDescriptor(std::string pluginId = "test.echo")
     descriptor.release.version = "1.0";
     descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {
-        {"echo.copy",
-         {"echo.input", 1, execution_contract::PayloadEncoding::kProtobuf},
-         {"echo.output", 1, execution_contract::PayloadEncoding::kProtobuf}}
+        {"echo.copy", execution_contract::PayloadEncoding::kProtobuf, execution_contract::PayloadEncoding::kProtobuf}
     };
     return descriptor;
 }
@@ -31,7 +29,7 @@ inline execution_contract::BoundExecution TestInvocation(std::string data = "{}"
     execution_contract::BoundExecution invocation;
     invocation.target = {descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest};
     invocation.request = {
-        "test-request", "echo.copy", {"echo.input", 1, execution_contract::PayloadEncoding::kProtobuf, std::move(data)}
+        "test-request", "echo.copy", {execution_contract::PayloadEncoding::kProtobuf, std::move(data)}
     };
     return invocation;
 }

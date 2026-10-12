@@ -68,9 +68,11 @@ RegisterResult PluginCatalog::ReplaceVerified(
         }
         const auto& descriptor = instance.descriptor;
         if (descriptor.release.pluginId == command.descriptor.release.pluginId &&
-            descriptor.release.version == command.descriptor.release.version &&
-            !descriptor.HasSameDefinition(command.descriptor)) {
-            return {RegisterStatus::kConflict, "相同插件版本的内容摘要或业务合同不一致", {}};
+            ComparePluginVersions(descriptor.release.version, command.descriptor.release.version) == 0 &&
+            (descriptor.release.version != command.descriptor.release.version ||
+             descriptor.release.packageDigest != command.descriptor.release.packageDigest ||
+             descriptor.operations != command.descriptor.operations)) {
+            return {RegisterStatus::kConflict, "同语义版本的发布文本、内容摘要或业务合同不一致", {}};
         }
         if (instance.rpcEndpoint == command.rpcEndpoint) {
             if (descriptor.release.pluginId != command.descriptor.release.pluginId) {

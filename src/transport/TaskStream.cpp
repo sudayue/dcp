@@ -20,9 +20,10 @@
 #include <butil/iobuf.h>
 
 #include "ExecutionCodec.h"
+#include "contracts/ValueFormat.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
-#include "task_stream_v8.pb.h"
+#include "task_stream_v9.pb.h"
 
 namespace dcp {
 namespace {
@@ -31,21 +32,15 @@ using execution_contract::ExecutionCode;
 using execution_contract::ExecutionFact;
 using execution_contract::ExecutionFailure;
 using execution_contract::ExecutionOutcome;
-using Frame = task_stream::v8::TaskStreamFrame;
+using Frame = task_stream::v9::TaskStreamFrame;
 constexpr unsigned char kDataTag = 0;
 constexpr unsigned char kControlTag = 1;
 constexpr std::size_t kMaxControlBytes = 128 * 1024;
-constexpr std::uint32_t kStreamVersion = 8;
+constexpr std::uint32_t kStreamVersion = 9;
 constexpr std::int64_t kDeadlinePollMs = 20;
 // 只延续超时失败通知的通信尾部，不延长执行或成功交付期限；外部 Close 可立即结束。
 constexpr auto kFailureDrainGrace = std::chrono::milliseconds(50);
 
-bool ValidDigest(std::string_view value)
-{
-    return value.size() == 64 && std::all_of(value.begin(), value.end(), [](char digit) {
-               return (digit >= '0' && digit <= '9') || (digit >= 'a' && digit <= 'f');
-           });
-}
 void Deliver(TaskDone done, TaskOutcome outcome) noexcept
 {
     if (!done) {
@@ -57,13 +52,29 @@ void Deliver(TaskDone done, TaskOutcome outcome) noexcept
         ERRLOG("流式任务完成通知异常，完成权不再交付");
     }
 }
+void Deliver(const TaskReportDone& done, TaskReport report) noexcept
+{
+    if (!done) {
+        return;
+    }
+    try {
+        done(std::move(report));
+    } catch (...) {
+        ERRLOG("流中转交付观察通知异常，仍通知其他观察者");
+    }
+}
 void ValidateContext(const TaskStreamContext& context, bool awaitingSelection = false)
 {
     if (context.requestId.empty() || context.requestId.size() > 128 ||
-        ValidatePluginRelease(context.selection.release) || context.selection.operation.empty() ||
-        context.selection.operation.size() > 128 || ValidatePayloadSchema(context.selection.input) ||
-        ((!awaitingSelection || !context.outputSchema.id.empty() || !context.pluginInstanceId.empty()) &&
-         ValidatePayloadSchema(context.outputSchema)) ||
+        ((!awaitingSelection || !context.selection.release.version.empty() ||
+          !context.selection.release.packageDigest.empty()) &&
+         ValidatePluginRelease(context.selection.release)) ||
+        !IsValidIdentifier(context.selection.release.pluginId) || !IsValidIdentifier(context.selection.operation) ||
+        ((!awaitingSelection || context.inputEncoding != PayloadEncoding::kUnspecified) &&
+         ValidatePayloadEncoding(context.inputEncoding)) ||
+        ((!awaitingSelection || context.outputEncoding != PayloadEncoding::kUnspecified ||
+          !context.pluginInstanceId.empty()) &&
+         ValidatePayloadEncoding(context.outputEncoding)) ||
         (!context.pluginInstanceId.empty() && !IsValidUuid(context.pluginInstanceId)) || context.maxInputBytes == 0 ||
         context.maxResultBytes == 0) {
         throw std::invalid_argument("流式调用的冻结身份、schema 或预算无效");
@@ -76,15 +87,15 @@ TaskReport Metadata(const TaskOutcome& outcome)
 {
     if (const auto* success = std::get_if<TaskSuccess>(&outcome.value)) {
         return {
-            TaskDelivered{success->result.Schema(), success->result.ByteSize(), success->receipt},
-            outcome.message.substr(0, protocol::v8::kMaxMessageBytes)
+            TaskDelivered{success->resultEncoding, success->result.ByteSize(), success->receipt},
+            outcome.message.substr(0, protocol::v9::kMaxMessageBytes)
         };
     }
     const auto& failure = std::get<ExecutionFailure>(outcome.value);
     // 复用业务错误合法组合检查，再保留原始有限诊断及执行事实。
     auto checked = ExecutionOutcome::Failed(
-        failure.code, outcome.message.substr(0, protocol::v8::kMaxMessageBytes),
-        failure.diagnostics.substr(0, protocol::v8::kMaxDiagnosticBytes), failure.externalCode,
+        failure.code, outcome.message.substr(0, protocol::v9::kMaxMessageBytes),
+        failure.diagnostics.substr(0, protocol::v9::kMaxDiagnosticBytes), failure.externalCode,
         failure.fact == ExecutionFact::kMayContinue
     );
     if (failure.fact == ExecutionFact::kNotStarted) {
@@ -159,6 +170,7 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
     struct Outgoing
     {
         std::shared_ptr<State> state;
+        PayloadEncoding schema;
         payload::Payload payload;
         std::optional<Frame> terminal;
         std::size_t bytes = 0;
@@ -375,8 +387,80 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
     std::mutex mutex;
     std::variant<ClientCall, ServerCall> call;
 
+    bool Attach(brpc::Controller& controller, StreamAttachment attachment)
+    {
+        CallbackTail tail(state);
+        {
+            std::lock_guard<bthread::Mutex> lock(state->mutex);
+            if (!state->closed && state->sessions.size() < state->options.maxSessions) {
+                registrationId = ++state->sequence;
+                state->sessions.emplace(registrationId, shared_from_this());
+            }
+        }
+        brpc::StreamOptions options;
+        options.handler = this;
+        options.messages_in_batch = 1;
+        // 两块有限框架缓冲覆盖 1 MiB 数据块及头标记；应用只保留一个待发送块。
+        options.min_buf_size = 0;
+        options.max_buf_size = 2 * static_cast<int>(payload::kChunkBytes);
+        options.idle_timeout_ms = std::max<std::int64_t>(
+            1, std::min(
+                   kDeadlinePollMs,
+                   std::chrono::duration_cast<std::chrono::milliseconds>(context.deadline - Clock::now()).count()
+               )
+        );
+        brpc::StreamId stream = brpc::INVALID_STREAM_ID;
+        int result = -1;
+        if (registrationId != 0) {
+            result = attachment == StreamAttachment::kAccept ? brpc::StreamAccept(&stream, controller, &options)
+                                                             : brpc::StreamCreate(&stream, controller, &options);
+        }
+        if (result != 0) {
+            on_closed(stream);
+            return false;
+        }
+        streamId.store(stream);
+        if (IsClosing()) {
+            brpc::StreamClose(stream);
+        }
+        return true;
+    }
+
     bool IsClient() const noexcept { return std::holds_alternative<ClientCall>(call); }
     bool IsClosing() const noexcept { return transport.load() != TransportPhase::kOpen; }
+    void ObserveResult(const TaskReport& report)
+    {
+        CallbackTail tail(state);
+        std::function<void(TaskReport)> observer;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            observer = context.resultReady;
+        }
+        try {
+            if (observer) {
+                observer(report);
+            }
+        } catch (...) {
+            ERRLOG("流式结果元数据观察异常，仍保持原交付流程");
+        }
+    }
+    void ConfirmResult()
+    {
+        std::function<void()> confirmed;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            std::get<ServerCall>(call).ConfirmResult();
+            confirmed = std::move(context.resultConfirmed);
+        }
+        try {
+            if (confirmed) {
+                confirmed();
+            }
+        } catch (...) {
+            ERRLOG("流式结果交付确认通知异常，仍关闭并排空");
+        }
+        Close();
+    }
     bool ReceivesMessages() const noexcept
     {
         const auto phase = transport.load();
@@ -487,10 +571,11 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
                 }
                 auto frame = Control();
                 auto failure = TaskOutcome::Failed(code, message, fact);
-                protocol::v8::WriteTaskReport(
-                    context.requestId, context.selection, context.outputSchema, {}, Metadata(failure),
-                    frame.mutable_outcome()
+                const auto report = Metadata(failure);
+                protocol::v9::WriteTaskReport(
+                    context.requestId, context.selection, context.outputEncoding, {}, report, frame.mutable_outcome()
                 );
+                ObserveResult(report);
                 if (brpc::StreamWrite(streamId.load(), Packet(frame)) == 0 && confirmTimeout) {
                     return;
                 }
@@ -498,24 +583,28 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
                 ERRLOG("流式失败通知编码异常");
             }
         }
-        Complete(TaskOutcome::Failed(code, std::move(message)));
+        auto failed = TaskReport::Failed(code, std::move(message), {}, {}, true);
+        if (IsClient()) {
+            failed = ClassifyFailure(std::move(failed));
+        }
+        Complete({std::get<ExecutionFailure>(std::move(failed.value)), std::move(failed.message)});
         Close();
     }
 
-    std::optional<ExecutionFailure> ReceiveHeader(const task_stream::v8::PayloadHeader& header)
+    std::optional<ExecutionFailure> ReceiveHeader(const task_stream::v9::PayloadHeader& header)
     {
-        PayloadSchema expected;
+        PayloadEncoding expected;
         {
             std::lock_guard<std::mutex> lock(mutex);
             const bool ready = std::visit([](const auto& endpoint) { return endpoint.CanReceive(); }, call);
             if (!ready) {
                 throw std::invalid_argument("重复或乱序的载荷头");
             }
-            expected = IsClient() ? context.outputSchema : context.selection.input;
+            expected = IsClient() ? context.outputEncoding : context.inputEncoding;
         }
-        auto schema = protocol::v8::ReadPayloadSchema(header.schema());
+        auto schema = protocol::v9::ReadPayloadEncoding(header.encoding());
         const auto limit = IsClient() ? context.maxResultBytes : context.maxInputBytes;
-        if (!schema || *schema != expected || header.length() > limit || !ValidDigest(header.sha256()) ||
+        if (!schema || *schema != expected || header.length() > limit || !IsCanonicalSha256(header.sha256()) ||
             (!IsClient() && context.inputBytes && header.length() != *context.inputBytes)) {
             throw std::invalid_argument("载荷头的 schema、真实长度或摘要无效");
         }
@@ -538,11 +627,10 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             (IsClient() && context.receiveResult)
                 ? context.receiveResult(std::move(*schema), static_cast<std::size_t>(header.length()), header.sha256())
                 : payload::PayloadReceiver::Begin(
-                      std::move(*schema), static_cast<std::size_t>(header.length()), limit, *state->options.files,
-                      header.sha256()
+                      static_cast<std::size_t>(header.length()), limit, *state->options.files, header.sha256()
                   );
-        if (const auto* failure = std::get_if<payload::FileFailure>(&started)) {
-            const auto code = failure->code == payload::FileCode::kCapacity ? ExecutionCode::kUnavailable
+        if (const auto* failure = std::get_if<storage::FileFailure>(&started)) {
+            const auto code = failure->code == storage::FileCode::kCapacity ? ExecutionCode::kUnavailable
                                                                             : ExecutionCode::kExecutionFailed;
             const auto fact = IsClient() ? ExecutionFact::kMayContinue : ExecutionFact::kNotStarted;
             return ExecutionFailure{code, failure->message, std::nullopt, fact};
@@ -567,7 +655,7 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             throw std::invalid_argument("载荷结束前没有有效接收会话");
         }
         auto result = receiving->receiver.Finish();
-        if (const auto* failure = std::get_if<payload::FileFailure>(&result)) {
+        if (const auto* failure = std::get_if<storage::FileFailure>(&result)) {
             throw std::runtime_error(failure->message);
         }
         if (auto* server = std::get_if<ServerCall>(&call)) {
@@ -586,9 +674,11 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
         // 输入发送端可能仍有有限正文在途；等对端收到拒绝后关闭，避免覆盖明确的业务错误。
         failure.fact = ExecutionFact::kNotStarted;
         TaskOutcome rejected{std::move(failure), "流输入准入拒绝"};
-        protocol::v8::WriteTaskReport(
-            context.requestId, context.selection, context.outputSchema, {}, Metadata(rejected), frame.mutable_outcome()
+        const auto report = Metadata(rejected);
+        protocol::v9::WriteTaskReport(
+            context.requestId, context.selection, context.outputEncoding, {}, report, frame.mutable_outcome()
         );
+        ObserveResult(report);
         if (!WriteControl(frame)) {
             Fail("输入拒绝通知写出失败");
         }
@@ -606,11 +696,13 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
         }
         try {
             auto frame = Control();
-            protocol::v8::WriteTaskReport(
-                context.requestId, context.selection, context.outputSchema, context.pluginInstanceId, Metadata(outcome),
+            const auto report = Metadata(outcome);
+            protocol::v9::WriteTaskReport(
+                context.requestId, context.selection, context.outputEncoding, context.pluginInstanceId, report,
                 frame.mutable_outcome()
             );
             if (!outcome.IsSucceeded()) {
+                ObserveResult(report);
                 if (!WriteControl(frame)) {
                     Fail("失败结果写出失败");
                 }
@@ -621,15 +713,17 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
                 Fail("结果超过单次预算", ExecutionCode::kExecutionFailed);
                 return;
             }
-            Queue(std::move(success.result), std::move(frame));
+            ObserveResult(report);
+            Queue(success.resultEncoding, std::move(success.result), std::move(frame));
         } catch (const std::exception& error) {
             Fail("流结果提交异常：" + std::string(error.what()), ExecutionCode::kInternal);
         }
     }
-    void Queue(payload::Payload source, std::optional<Frame> terminal = std::nullopt)
+    void Queue(PayloadEncoding schema, payload::Payload source, std::optional<Frame> terminal = std::nullopt)
     {
         auto output = std::make_shared<Outgoing>();
         output->state = state;
+        output->schema = std::move(schema);
         output->payload = std::move(source);
         output->terminal = std::move(terminal);
         const auto bytes = output->payload.ByteSize();
@@ -687,7 +781,7 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             }
             auto header = Control();
             auto* body = IsClient() ? header.mutable_input() : header.mutable_result();
-            protocol::v8::WritePayloadSchema(output->payload.Schema(), body->mutable_schema());
+            body->set_encoding(protocol::v9::WritePayloadEncoding(output->schema));
             body->set_length(output->payload.ByteSize());
             body->set_sha256(output->payload.Digest());
             if (!WriteControl(header)) {
@@ -759,11 +853,7 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             if (confirmation.ParseFromArray(bytes.data() + 1, static_cast<int>(bytes.size() - 1)) &&
                 confirmation.protocol_version() == kStreamVersion && confirmation.request_id() == context.requestId &&
                 confirmation.has_result_received() && confirmation.result_received()) {
-                {
-                    std::lock_guard<std::mutex> lock(mutex);
-                    std::get<ServerCall>(call).ConfirmResult();
-                }
-                Close();
+                ConfirmResult();
             }
             return;
         }
@@ -829,7 +919,9 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
                 if (std::get<ServerCall>(call).IsRejectingInput()) {
                     return;
                 }
-                request.emplace(TaskRequest{context.requestId, context.selection.operation, FinishReceiving()});
+                request.emplace(TaskRequest{
+                    context.requestId, context.selection.operation, context.inputEncoding, FinishReceiving()
+                });
             }
             auto accepted = Control();
             accepted.set_input_accepted(true);
@@ -865,29 +957,30 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             return;
         }
         if (!IsClient() && frame.has_result_received() && frame.result_received()) {
-            {
-                std::lock_guard<std::mutex> lock(mutex);
-                std::get<ServerCall>(call).ConfirmResult();
-            }
-            Close();
+            ConfirmResult();
             return;
         }
         if (IsClient() && frame.has_outcome()) {
-            PayloadSchema selectedOutput;
+            PayloadEncoding selectedOutput;
             std::string selectedInstance;
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                selectedOutput = context.outputSchema;
+                selectedOutput = context.outputEncoding;
                 selectedInstance = context.pluginInstanceId;
             }
             const auto& encoded = frame.outcome();
-            auto metadata = protocol::v8::ReadTaskReport(
-                encoded, context.requestId, context.selection, selectedOutput, context.maxResultBytes
+            auto reportStatus = protocol::v9::TaskReportReadStatus::kInvalid;
+            auto metadata = protocol::v9::ReadTaskReport(
+                encoded, context.requestId, context.selection, selectedOutput, context.maxResultBytes, &reportStatus
             );
             if (!metadata.IsSucceeded()) {
-                auto received = Control();
-                received.set_result_received(true);
-                WriteControl(received);
+                metadata = ClassifyFailure(std::move(metadata));
+                if (reportStatus == protocol::v9::TaskReportReadStatus::kValid) {
+                    ObserveReceived(metadata);
+                    auto received = Control();
+                    received.set_result_received(true);
+                    WriteControl(received);
+                }
                 Complete({std::get<ExecutionFailure>(std::move(metadata.value)), std::move(metadata.message)});
                 Close();
                 return;
@@ -907,12 +1000,47 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             auto acknowledged = Control();
             acknowledged.set_result_received(true);
             // 本地提交已经成立；确认丢失不回滚拥有数据，也不重执行。
+            ObserveReceived(metadata);
             WriteControl(acknowledged);
-            Complete(TaskOutcome::Succeeded(std::move(*result), std::move(metadata.message), std::move(receipt)));
+            Complete(TaskOutcome::Succeeded(
+                std::get<TaskDelivered>(metadata.value).encoding, std::move(*result), std::move(metadata.message),
+                std::move(receipt)
+            ));
             Close();
             return;
         }
         throw std::invalid_argument("流控制事件与方向或阶段不匹配");
+    }
+    TaskReport ClassifyFailure(TaskReport report)
+    {
+        try {
+            std::function<TaskReport(TaskReport)> policy;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                policy = context.classifyFailure;
+            }
+            if (policy) {
+                return policy(report);
+            }
+        } catch (...) {
+            ERRLOG("流失败政策异常，保留原失败事实并继续收口");
+        }
+        return report;
+    }
+    void ObserveReceived(TaskReport report) noexcept
+    {
+        std::function<void(TaskReport)> received;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            received = std::move(context.resultReceived);
+        }
+        try {
+            if (received) {
+                received(std::move(report));
+            }
+        } catch (...) {
+            ERRLOG("完整结果接管观察异常，仍交付原始结果");
+        }
     }
     int on_received_messages(brpc::StreamId, butil::IOBuf* const messages[], std::size_t count) override
     {
@@ -956,6 +1084,8 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
         TaskDone completion;
         TaskDone releasedCompletion;
         Execute releasedExecute;
+        std::function<void()> closed;
+        std::function<void()> releasedConfirmation;
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (auto* client = std::get_if<ClientCall>(&call)) {
@@ -969,15 +1099,28 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
                 auto& server = std::get<ServerCall>(call);
                 releasedExecute = server.Close();
             }
+            closed = std::move(context.closed);
+            releasedConfirmation = std::move(context.resultConfirmed);
         }
         const auto code = Clock::now() >= context.deadline ? ExecutionCode::kTimeout : ExecutionCode::kTransportFailure;
         Deliver(std::move(completion), TaskOutcome::Failed(code, "流关闭前未交付完整结果"));
         releasedExecute = {};
         releasedCompletion = {};
+        releasedConfirmation = {};
         context.admitInput = {};
         context.receiveResult = {};
         context.handshakeFailure = {};
         context.classifyFailure = {};
+        context.resultReceived = {};
+        context.resultReady = {};
+        try {
+            if (closed) {
+                closed();
+            }
+        } catch (...) {
+            ERRLOG("流关闭尾部通知异常，仍释放通信会话");
+        }
+        closed = {};
         {
             std::lock_guard<bthread::Mutex> lock(state->mutex);
             state->sessions.erase(registrationId);
@@ -1005,9 +1148,18 @@ std::shared_ptr<TaskStream::Session> TaskStream::Create(
 {
     return CreateClient(controller, std::move(context), std::move(input), std::move(done), OutputSelection::kBound);
 }
+std::shared_ptr<TaskStream::Session> TaskStream::AcceptSource(
+    brpc::Controller& controller, TaskStreamContext context, payload::Payload input, TaskDone done
+)
+{
+    return CreateClient(
+        controller, std::move(context), std::move(input), std::move(done), OutputSelection::kBound,
+        StreamAttachment::kAccept
+    );
+}
 std::shared_ptr<TaskStream::Session> TaskStream::CreateClient(
     brpc::Controller& controller, TaskStreamContext context, payload::Payload input, TaskDone done,
-    OutputSelection outputSelection
+    OutputSelection outputSelection, StreamAttachment attachment
 )
 {
     const bool awaitingSelection = outputSelection == OutputSelection::kAwaitChildSelection;
@@ -1015,8 +1167,8 @@ std::shared_ptr<TaskStream::Session> TaskStream::CreateClient(
     if (!done) {
         throw std::invalid_argument("流式任务完成函数不能为空");
     }
-    if (input.Schema() != context.selection.input || input.ByteSize() > context.maxInputBytes ||
-        (context.inputBytes && *context.inputBytes != input.ByteSize()) || Clock::now() >= context.deadline) {
+    if (input.ByteSize() > context.maxInputBytes || (context.inputBytes && *context.inputBytes != input.ByteSize()) ||
+        Clock::now() >= context.deadline) {
         Deliver(
             std::move(done),
             TaskOutcome::Failed(
@@ -1026,40 +1178,15 @@ std::shared_ptr<TaskStream::Session> TaskStream::CreateClient(
         return {};
     }
     auto impl = std::make_shared<Session::Impl>(m_state, std::move(context), std::move(input), std::move(done));
-    {
-        std::lock_guard<bthread::Mutex> lock(m_state->mutex);
-        if (!m_state->closed && m_state->sessions.size() < m_state->options.maxSessions) {
-            impl->registrationId = ++m_state->sequence;
-            m_state->sessions.emplace(impl->registrationId, impl);
-        }
-    }
-    brpc::StreamOptions options;
-    options.handler = impl.get();
-    options.messages_in_batch = 1;
-    // 单块及头标记可能跨过 1 MiB；有限框架缓冲覆盖两块，应用只保留一个待发送块。
-    options.min_buf_size = 0;
-    options.max_buf_size = 2 * static_cast<int>(payload::kChunkBytes);
-    options.idle_timeout_ms = std::max<std::int64_t>(
-        1, std::min(
-               kDeadlinePollMs,
-               std::chrono::duration_cast<std::chrono::milliseconds>(impl->context.deadline - Clock::now()).count()
-           )
-    );
-    brpc::StreamId stream = brpc::INVALID_STREAM_ID;
-    if (impl->registrationId == 0 || brpc::StreamCreate(&stream, controller, &options) != 0) {
-        impl->on_closed(stream);
+    if (!impl->Attach(controller, attachment)) {
         return {};
-    }
-    impl->streamId.store(stream);
-    if (impl->IsClosing()) {
-        brpc::StreamClose(stream);
     }
     return std::shared_ptr<Session>(new Session(std::move(impl)));
 }
 
 std::shared_ptr<TaskStream::Session> TaskStream::Invoke(
     std::shared_ptr<brpc::Channel> channel, const google::protobuf::MethodDescriptor& method,
-    task_stream::v8::TaskStreamOpenRequest request, TaskStreamContext context, payload::Payload input, TaskDone done
+    task_stream::v9::TaskStreamOpenRequest request, TaskStreamContext context, payload::Payload input, TaskDone done
 )
 {
     struct HandshakePermit
@@ -1090,8 +1217,8 @@ std::shared_ptr<TaskStream::Session> TaskStream::Invoke(
         TaskDone completionTail;
         std::shared_ptr<brpc::Channel> channel;
         brpc::Controller controller;
-        task_stream::v8::TaskStreamOpenRequest request;
-        task_stream::v8::TaskStreamOpenResponse response;
+        task_stream::v9::TaskStreamOpenRequest request;
+        task_stream::v9::TaskStreamOpenResponse response;
         TaskStreamContext context;
         std::shared_ptr<Session> session;
         void Finish()
@@ -1110,17 +1237,18 @@ std::shared_ptr<TaskStream::Session> TaskStream::Invoke(
                 }
                 return;
             }
-            if (response.protocol_version() != 8 || response.accepted() == response.has_error()) {
+            if (response.protocol_version() != protocol::v9::kExecutionProtocolVersion ||
+                response.accepted() == response.has_error()) {
                 session->FailHandshake("任务流握手响应版本或结果组合非法");
                 return;
             }
             if (response.has_error()) {
-                task_stream::v8::DeliveryOutcome encoded;
-                encoded.set_protocol_version(8);
+                task_stream::v9::DeliveryOutcome encoded;
+                encoded.set_protocol_version(protocol::v9::kExecutionProtocolVersion);
                 encoded.set_request_id(context.requestId);
                 *encoded.mutable_error() = response.error();
-                auto failed = protocol::v8::ReadTaskReport(
-                    std::move(encoded), context.requestId, context.selection, context.outputSchema,
+                auto failed = protocol::v9::ReadTaskReport(
+                    std::move(encoded), context.requestId, context.selection, context.outputEncoding,
                     context.maxResultBytes
                 );
                 session->RejectHandshake(
@@ -1128,11 +1256,16 @@ std::shared_ptr<TaskStream::Session> TaskStream::Invoke(
                 );
             } else {
                 if (request.has_child()) {
-                    auto schema = protocol::v8::ReadPayloadSchema(response.output_schema());
-                    if (!schema || !IsValidUuid(response.plugin_instance_id()) ||
+                    auto inputEncoding = protocol::v9::ReadPayloadEncoding(response.input_encoding());
+                    auto schema = protocol::v9::ReadPayloadEncoding(response.output_encoding());
+                    if (!schema || !inputEncoding || !IsValidUuid(response.plugin_instance_id()) ||
                         response.remaining_timeout_ms() == 0 ||
                         response.remaining_timeout_ms() > static_cast<std::uint64_t>(std::numeric_limits<int>::max()) ||
-                        !session->SelectOutput(std::move(*schema), response.plugin_instance_id())) {
+                        !session->SelectOperation(
+                            *inputEncoding, *schema, response.plugin_instance_id(),
+                            {response.selected_target().plugin_id(), response.selected_target().exact_version(),
+                             response.selected_target().package_digest()}
+                        )) {
                         session->FailHandshake("子调用握手未确认有效输出合同及实际实例");
                         return;
                     }
@@ -1160,8 +1293,8 @@ std::shared_ptr<TaskStream::Session> TaskStream::Invoke(
     };
     std::shared_ptr<Handshake> handshake;
     try {
-        if (!channel || method.input_type() != task_stream::v8::TaskStreamOpenRequest::descriptor() ||
-            method.output_type() != task_stream::v8::TaskStreamOpenResponse::descriptor()) {
+        if (!channel || method.input_type() != task_stream::v9::TaskStreamOpenRequest::descriptor() ||
+            method.output_type() != task_stream::v9::TaskStreamOpenResponse::descriptor()) {
             throw std::invalid_argument("任务流握手 Channel 或消息合同无效");
         }
         ValidateContext(context, request.has_child());
@@ -1212,37 +1345,25 @@ std::shared_ptr<TaskStream::Session> TaskStream::Accept(
     brpc::Controller& controller, TaskStreamContext context, Execute execute
 )
 {
+    return CreateExecutor(controller, std::move(context), std::move(execute), StreamAttachment::kAccept);
+}
+std::shared_ptr<TaskStream::Session> TaskStream::CreateReceiver(
+    brpc::Controller& controller, TaskStreamContext context, Execute execute
+)
+{
+    return CreateExecutor(controller, std::move(context), std::move(execute), StreamAttachment::kCreate);
+}
+std::shared_ptr<TaskStream::Session> TaskStream::CreateExecutor(
+    brpc::Controller& controller, TaskStreamContext context, Execute execute, StreamAttachment attachment
+)
+{
     ValidateContext(context);
     if (!execute || Clock::now() >= context.deadline) {
         return {};
     }
     auto impl = std::make_shared<Session::Impl>(m_state, std::move(context), std::move(execute));
-    {
-        std::lock_guard<bthread::Mutex> lock(m_state->mutex);
-        if (!m_state->closed && m_state->sessions.size() < m_state->options.maxSessions) {
-            impl->registrationId = ++m_state->sequence;
-            m_state->sessions.emplace(impl->registrationId, impl);
-        }
-    }
-    brpc::StreamOptions options;
-    options.handler = impl.get();
-    options.messages_in_batch = 1;
-    options.min_buf_size = 0;
-    options.max_buf_size = 2 * static_cast<int>(payload::kChunkBytes);
-    options.idle_timeout_ms = std::max<std::int64_t>(
-        1, std::min(
-               kDeadlinePollMs,
-               std::chrono::duration_cast<std::chrono::milliseconds>(impl->context.deadline - Clock::now()).count()
-           )
-    );
-    brpc::StreamId stream = brpc::INVALID_STREAM_ID;
-    if (impl->registrationId == 0 || brpc::StreamAccept(&stream, controller, &options) != 0) {
-        impl->on_closed(stream);
+    if (!impl->Attach(controller, attachment)) {
         return {};
-    }
-    impl->streamId.store(stream);
-    if (impl->IsClosing()) {
-        brpc::StreamClose(stream);
     }
     return std::shared_ptr<Session>(new Session(std::move(impl)));
 }
@@ -1311,20 +1432,34 @@ TaskStream::Session::~Session()
         ERRLOG("握手资源释放时的失败通知异常");
     }
 }
-bool TaskStream::Session::SelectOutput(PayloadSchema schema, std::string pluginInstanceId)
+bool TaskStream::Session::SelectOperation(
+    PayloadEncoding inputEncoding, PayloadEncoding outputEncoding, std::string pluginInstanceId, PluginRelease release
+)
 {
-    if (ValidatePayloadSchema(schema) || !IsValidUuid(pluginInstanceId)) {
+    if (ValidatePayloadEncoding(inputEncoding) || ValidatePayloadEncoding(outputEncoding) ||
+        !IsValidUuid(pluginInstanceId)) {
         return false;
     }
     // 选择及正文回调读取共用业务同步边界，只在持有待发输入的握手阶段建立选择。
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     const auto* client = std::get_if<Impl::ClientCall>(&m_impl->call);
     if (!client || !client->IsHandshaking() || m_impl->IsClosing() ||
-        (!m_impl->context.outputSchema.id.empty() && m_impl->context.outputSchema != schema) ||
+        (m_impl->context.inputEncoding != PayloadEncoding::kUnspecified &&
+         m_impl->context.inputEncoding != inputEncoding) ||
+        (m_impl->context.outputEncoding != PayloadEncoding::kUnspecified &&
+         m_impl->context.outputEncoding != outputEncoding) ||
         (!m_impl->context.pluginInstanceId.empty() && m_impl->context.pluginInstanceId != pluginInstanceId)) {
         return false;
     }
-    m_impl->context.outputSchema = std::move(schema);
+    if (!release.pluginId.empty()) {
+        if (ValidatePluginRelease(release) || release.pluginId != m_impl->context.selection.release.pluginId ||
+            (!m_impl->context.selection.release.version.empty() && m_impl->context.selection.release != release)) {
+            return false;
+        }
+        m_impl->context.selection.release = std::move(release);
+    }
+    m_impl->context.inputEncoding = inputEncoding;
+    m_impl->context.outputEncoding = outputEncoding;
     m_impl->context.pluginInstanceId = std::move(pluginInstanceId);
     return true;
 }
@@ -1338,7 +1473,7 @@ void TaskStream::Session::StartInput()
         if (!client) {
             return;
         }
-        if (!m_impl->IsClosing() && !ValidatePayloadSchema(m_impl->context.outputSchema)) {
+        if (!m_impl->IsClosing() && !ValidatePayloadEncoding(m_impl->context.outputEncoding)) {
             source = client->StartInput();
         }
     }
@@ -1349,7 +1484,7 @@ void TaskStream::Session::StartInput()
         return;
     }
     try {
-        m_impl->Queue(std::move(*source));
+        m_impl->Queue(m_impl->context.inputEncoding, std::move(*source));
     } catch (const std::exception& error) {
         m_impl->Fail("准备输入推送失败：" + std::string(error.what()));
     }
@@ -1399,6 +1534,11 @@ struct TaskRelay::State
 
 struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
 {
+    enum class StreamAttachment
+    {
+        kCreate,
+        kAccept
+    };
     enum class Side
     {
         kUpstream,
@@ -1472,6 +1612,9 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
                     if (confirmed && side == Side::kDownstream && confirmed->IsSucceeded()) {
                         self->ObserveReturned();
                     }
+                    if (confirmed && side == Side::kUpstream) {
+                        self->ObserveReceived(*confirmed);
+                    }
                     if (!self->Forward(side, packet)) {
                         self->Fail("流中转已关闭、过期或发送失败");
                         break;
@@ -1521,7 +1664,7 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
     Endpoint& Select(Side side) { return side == Side::kUpstream ? upstream : downstream; }
     Endpoint& Other(Side side) { return side == Side::kUpstream ? downstream : upstream; }
 
-    bool Attach(Side side, brpc::Controller& controller)
+    bool Attach(Side side, brpc::Controller& controller, StreamAttachment attachment)
     {
         Tail tail(state);
         {
@@ -1539,8 +1682,8 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
         options.max_buf_size = 2 * static_cast<int>(payload::kChunkBytes);
         options.idle_timeout_ms = kDeadlinePollMs;
         brpc::StreamId stream = brpc::INVALID_STREAM_ID;
-        const auto result = side == Side::kUpstream ? brpc::StreamAccept(&stream, controller, &options)
-                                                    : brpc::StreamCreate(&stream, controller, &options);
+        const auto result = attachment == StreamAttachment::kAccept ? brpc::StreamAccept(&stream, controller, &options)
+                                                                    : brpc::StreamCreate(&stream, controller, &options);
         bool close;
         {
             std::lock_guard<bthread::Mutex> lock(mutex);
@@ -1565,7 +1708,7 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
     {
         std::lock_guard<bthread::Mutex> lock(mutex);
         if (phase != Phase::kHandshaking || upstream.connection != Connection::kOpen ||
-            downstream.connection != Connection::kOpen || ValidatePayloadSchema(context.outputSchema)) {
+            downstream.connection != Connection::kOpen || ValidatePayloadEncoding(context.outputEncoding)) {
             return false;
         }
         phase = Phase::kForwarding;
@@ -1595,15 +1738,20 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
         if (!frozen.classifyFailure) {
             return packet;
         }
-        auto failed =
-            protocol::v8::ReadTaskReport(frame.outcome(), frozen.requestId, frozen.selection, frozen.outputSchema, 0);
+        auto readStatus = protocol::v9::TaskReportReadStatus::kInvalid;
+        auto failed = protocol::v9::ReadTaskReport(
+            frame.outcome(), frozen.requestId, frozen.selection, frozen.outputEncoding, 0, &readStatus
+        );
+        if (readStatus != protocol::v9::TaskReportReadStatus::kValid) {
+            throw std::invalid_argument("下游失败报告非法，不能改写成可确认终态");
+        }
         auto report =
             frozen.classifyFailure({std::get<ExecutionFailure>(std::move(failed.value)), std::move(failed.message)});
         if (report.IsSucceeded()) {
             throw std::invalid_argument("中转错误政策不能制造成功交付");
         }
-        protocol::v8::WriteTaskReport(
-            frozen.requestId, frozen.selection, frozen.outputSchema, {},
+        protocol::v9::WriteTaskReport(
+            frozen.requestId, frozen.selection, frozen.outputEncoding, {},
             {std::get<ExecutionFailure>(std::move(report.value)), std::move(report.message)}, frame.mutable_outcome()
         );
         butil::IOBuf rewritten;
@@ -1653,9 +1801,9 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
         }
         if (side == Side::kUpstream) {
             if (frame.has_input()) {
-                const auto schema = protocol::v8::ReadPayloadSchema(frame.input().schema());
-                if (inputPhase != InputPhase::kAwaitHeader || !schema || *schema != context.selection.input ||
-                    frame.input().length() != inputBytes || !ValidDigest(frame.input().sha256())) {
+                const auto schema = protocol::v9::ReadPayloadEncoding(frame.input().encoding());
+                if (inputPhase != InputPhase::kAwaitHeader || !schema || *schema != context.inputEncoding ||
+                    frame.input().length() != inputBytes || !IsCanonicalSha256(frame.input().sha256())) {
                     throw std::invalid_argument("输入头与冻结合同不符或重复");
                 }
                 inputPhase = InputPhase::kReceiving;
@@ -1679,18 +1827,23 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
             }
             inputPhase = InputPhase::kAccepted;
         } else if (frame.has_result()) {
-            const auto schema = protocol::v8::ReadPayloadSchema(frame.result().schema());
+            const auto schema = protocol::v9::ReadPayloadEncoding(frame.result().encoding());
             if (inputPhase != InputPhase::kAccepted || !std::holds_alternative<std::monostate>(result) || !schema ||
-                *schema != context.outputSchema || frame.result().length() > context.maxResultBytes ||
-                !ValidDigest(frame.result().sha256())) {
+                *schema != context.outputEncoding || frame.result().length() > context.maxResultBytes ||
+                !IsCanonicalSha256(frame.result().sha256())) {
                 throw std::invalid_argument("结果头与阶段、schema 或预算不符");
             }
             result = ResultTransfer{static_cast<std::size_t>(frame.result().length())};
         } else if (frame.has_outcome()) {
             // 只解码有限元数据，不拥有正文；成功须等上游完整提交后的确认。
-            auto metadata = protocol::v8::ReadTaskReport(
-                frame.outcome(), context.requestId, context.selection, context.outputSchema, context.maxResultBytes
+            auto reportStatus = protocol::v9::TaskReportReadStatus::kInvalid;
+            auto metadata = protocol::v9::ReadTaskReport(
+                frame.outcome(), context.requestId, context.selection, context.outputEncoding, context.maxResultBytes,
+                &reportStatus
             );
+            if (reportStatus != protocol::v9::TaskReportReadStatus::kValid) {
+                throw std::invalid_argument("下游交付报告非法，不能确认完整交付");
+            }
             if (const auto* success = std::get_if<TaskDelivered>(&metadata.value)) {
                 const auto* transfer = std::get_if<ResultTransfer>(&result);
                 if (!transfer || transfer->received != transfer->expected || success->bytes != transfer->expected ||
@@ -1699,7 +1852,7 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
                     throw std::invalid_argument("成功回执早于完整正文或插件实例不符");
                 }
                 result = TaskReport{
-                    TaskDelivered{context.outputSchema, transfer->expected, success->receipt},
+                    TaskDelivered{context.outputEncoding, transfer->expected, success->receipt},
                     std::move(metadata.message)
                 };
                 return std::get<TaskReport>(result);
@@ -1760,6 +1913,21 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
         }
         if (returned) {
             returned();
+        }
+    }
+    void ObserveReceived(TaskReport report) noexcept
+    {
+        TaskReportDone received;
+        {
+            std::lock_guard<bthread::Mutex> lock(mutex);
+            received = std::move(context.resultReceived);
+        }
+        try {
+            if (received) {
+                received(std::move(report));
+            }
+        } catch (...) {
+            ERRLOG("中转完整接管观察异常，仍收口原始流");
         }
     }
     void Report(TaskReport report)
@@ -1832,8 +2000,8 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
                 Frame frame;
                 frame.set_protocol_version(kStreamVersion);
                 frame.set_request_id(context.requestId);
-                protocol::v8::WriteTaskReport(
-                    context.requestId, context.selection, context.outputSchema, {},
+                protocol::v9::WriteTaskReport(
+                    context.requestId, context.selection, context.outputEncoding, {},
                     {std::get<ExecutionFailure>(failure.value), failure.message}, frame.mutable_outcome()
                 );
                 butil::IOBuf packet;
@@ -1965,7 +2133,7 @@ std::shared_ptr<TaskRelay::Session> TaskRelay::AcceptCall(
         impl->registrationId = ++m_state->sequence;
         m_state->sessions.emplace(impl->registrationId, impl);
     }
-    if (!impl->Attach(Session::Impl::Side::kUpstream, upstream)) {
+    if (!impl->Attach(Session::Impl::Side::kUpstream, upstream, Session::Impl::StreamAttachment::kAccept)) {
         return {};
     }
     return std::shared_ptr<Session>(new Session(std::move(impl)));
@@ -1984,7 +2152,7 @@ bool TaskRelay::AcceptRejected(brpc::Controller& upstream, std::chrono::steady_c
         impl->registrationId = ++m_state->sequence;
         m_state->sessions.emplace(impl->registrationId, impl);
     }
-    if (!impl->Attach(Session::Impl::Side::kUpstream, upstream)) {
+    if (!impl->Attach(Session::Impl::Side::kUpstream, upstream, Session::Impl::StreamAttachment::kAccept)) {
         return false;
     }
     impl->RejectHandshake(
@@ -2030,21 +2198,77 @@ TaskRelay::Session::Session(std::shared_ptr<Impl> impl)
 }
 bool TaskRelay::Session::Bind(brpc::Controller& downstream)
 {
-    return m_impl->Attach(Impl::Side::kDownstream, downstream);
+    return m_impl->Attach(Impl::Side::kDownstream, downstream, Impl::StreamAttachment::kCreate);
 }
-bool TaskRelay::Session::SelectOutput(PayloadSchema schema, std::string pluginInstanceId)
+bool TaskRelay::Session::AcceptConsumer(brpc::Controller& downstream)
 {
-    if (ValidatePayloadSchema(schema) || !IsValidUuid(pluginInstanceId)) {
+    return m_impl->Attach(Impl::Side::kDownstream, downstream, Impl::StreamAttachment::kAccept);
+}
+bool TaskRelay::Session::ObserveResultReceived(TaskReportDone observer)
+{
+    if (!observer) {
+        return false;
+    }
+    Impl::Tail tail(m_impl->state);
+    std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
+    if (m_impl->phase != Impl::Phase::kHandshaking || m_impl->context.resultReceived) {
+        return false;
+    }
+    m_impl->context.resultReceived = std::move(observer);
+    return true;
+}
+bool TaskRelay::Session::SetFailurePolicy(std::function<TaskReport(TaskReport)> policy)
+{
+    std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
+    if (m_impl->phase != Impl::Phase::kHandshaking || m_impl->context.classifyFailure || !policy) {
+        return false;
+    }
+    m_impl->context.classifyFailure = std::move(policy);
+    return true;
+}
+bool TaskRelay::Session::ObserveDelivery(TaskReportDone observer)
+{
+    if (!observer) {
+        return false;
+    }
+    Impl::Tail tail(m_impl->state);
+    std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
+    if (m_impl->phase != Impl::Phase::kHandshaking || m_impl->delivery != Impl::Delivery::kWaiting) {
+        return false;
+    }
+    m_impl->done = [current = std::move(m_impl->done), observer = std::move(observer)](TaskReport report) {
+        Deliver(current, report);
+        Deliver(observer, std::move(report));
+    };
+    return true;
+}
+bool TaskRelay::Session::SelectOperation(
+    PayloadEncoding inputEncoding, PayloadEncoding outputEncoding, std::string pluginInstanceId, PluginRelease release
+)
+{
+    if (ValidatePayloadEncoding(inputEncoding) || ValidatePayloadEncoding(outputEncoding) ||
+        !IsValidUuid(pluginInstanceId)) {
         return false;
     }
     Impl::Tail tail(m_impl->state);
     std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
     if (m_impl->phase != Impl::Phase::kHandshaking ||
-        (!m_impl->context.outputSchema.id.empty() && m_impl->context.outputSchema != schema) ||
+        (m_impl->context.inputEncoding != PayloadEncoding::kUnspecified &&
+         m_impl->context.inputEncoding != inputEncoding) ||
+        (m_impl->context.outputEncoding != PayloadEncoding::kUnspecified &&
+         m_impl->context.outputEncoding != outputEncoding) ||
         (!m_impl->context.pluginInstanceId.empty() && m_impl->context.pluginInstanceId != pluginInstanceId)) {
         return false;
     }
-    m_impl->context.outputSchema = std::move(schema);
+    if (!release.pluginId.empty()) {
+        if (ValidatePluginRelease(release) || release.pluginId != m_impl->context.selection.release.pluginId ||
+            (!m_impl->context.selection.release.version.empty() && m_impl->context.selection.release != release)) {
+            return false;
+        }
+        m_impl->context.selection.release = std::move(release);
+    }
+    m_impl->context.inputEncoding = inputEncoding;
+    m_impl->context.outputEncoding = outputEncoding;
     m_impl->context.pluginInstanceId = std::move(pluginInstanceId);
     return true;
 }

@@ -26,7 +26,7 @@
 #include "execution/PluginService.h"
 #include "infra/identity/Uuid.h"
 #include "node/NodeControlClient.h"
-#include "node_control_v8.pb.h"
+#include "node_control_v9.pb.h"
 
 namespace dcp {
 namespace {
@@ -43,12 +43,12 @@ bool WaitUntil(const std::function<bool()>& predicate, std::chrono::milliseconds
     return predicate();
 }
 
-class FakeMasterControl final : public dcp::node::v8::NodeControlService
+class FakeMasterControl final : public dcp::node::v9::NodeControlService
 {
 public:
     void RegisterWorker(
-        google::protobuf::RpcController*, const dcp::node::v8::RegisterWorkerRequest* request,
-        dcp::node::v8::RegisterWorkerResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::v9::RegisterWorkerRequest* request,
+        dcp::node::v9::RegisterWorkerResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -66,8 +66,8 @@ public:
     }
 
     void WorkerHeartbeat(
-        google::protobuf::RpcController*, const dcp::node::v8::WorkerHeartbeatRequest*,
-        dcp::node::v8::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::v9::WorkerHeartbeatRequest*,
+        dcp::node::v9::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -79,8 +79,8 @@ public:
     }
 
     void ReportPlugins(
-        google::protobuf::RpcController*, const dcp::node::v8::ReportPluginsRequest* request,
-        dcp::node::v8::ReportPluginsResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::v9::ReportPluginsRequest* request,
+        dcp::node::v9::ReportPluginsResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -110,7 +110,7 @@ public:
     {
         brpc::ServiceOptions options;
         options.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-        if (m_server.AddService(static_cast<dcp::node::v8::NodeControlService*>(this), options) != 0) {
+        if (m_server.AddService(static_cast<dcp::node::v9::NodeControlService*>(this), options) != 0) {
             return false;
         }
         return m_server.Start("127.0.0.1:0", nullptr) == 0;
@@ -194,7 +194,7 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         m_responseVersion = version;
     }
-    std::vector<common::v8::PluginInstanceAdvertisement> LastProfiles() const
+    std::vector<common::v9::PluginInstanceAdvertisement> LastProfiles() const
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         return m_lastProfiles;
@@ -207,8 +207,8 @@ private:
     brpc::Server m_server;
     std::condition_variable m_condition;
     bool m_blockRegister = false;
-    std::uint32_t m_responseVersion = 8;
-    std::vector<common::v8::PluginInstanceAdvertisement> m_lastProfiles;
+    std::uint32_t m_responseVersion = 9;
+    std::vector<common::v9::PluginInstanceAdvertisement> m_lastProfiles;
     bool m_registered = true;
     bool m_rejectReports = false;
     int m_registerCalls = 0;
@@ -248,7 +248,7 @@ protected:
         command.descriptor.displayName = "Bellhop 声场模型";
         command.descriptor.release.version = "1.0";
         command.descriptor.release.packageDigest.assign(64, 'a');
-        command.descriptor.operations = {{"model.calculate", {"model.json", 1}, {"model.json", 1}}};
+        command.descriptor.operations = {{"model.calculate", PayloadEncoding::kJson, PayloadEncoding::kJson}};
         command.instanceName = "模型实例";
         command.descriptor.limits.maxInputBytes = inputBytes;
         command.descriptor.limits.maxResultBytes = resultBytes;
@@ -259,15 +259,7 @@ protected:
 
     FakeMasterControl m_master;
     PluginDirectory m_directory;
-    PluginClient m_client;
-    PluginService m_plugins{
-        {},
-        m_directory,
-        [&](node_execution::PluginTarget target, execution_contract::BoundExecution invocation,
-            node_execution::TimePoint deadline, execution_contract::ExecutionDone done) {
-            m_client.ExecuteAsync(std::move(target), std::move(invocation), deadline, std::move(done));
-        }
-    };
+    PluginService m_plugins{{}, m_directory};
 };
 
 TEST_F(NodeControlClientTest, RegistersAndReportsEmptyProjection)
@@ -490,7 +482,7 @@ TEST_F(NodeControlClientTest, WrongProtocolResponseFailsAndCanRetryAfterRollback
     NodeSession session(sessionOptions, client.Ports());
     m_master.SetProtocolVersion(2);
     EXPECT_FALSE(session.Start([this] { return m_plugins.InstanceAdvertisements(); }));
-    m_master.SetProtocolVersion(8);
+    m_master.SetProtocolVersion(9);
     EXPECT_TRUE(session.Start([this] { return m_plugins.InstanceAdvertisements(); }));
     EXPECT_TRUE(WaitUntil([this] { return m_master.PluginReportCalls() > 0; }));
     session.Stop();

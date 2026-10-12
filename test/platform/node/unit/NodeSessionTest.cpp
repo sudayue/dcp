@@ -87,11 +87,10 @@ protected:
     NodeSessionIdentity m_identity{"127.0.0.1:9200", GenerateUuidV4()};
     std::string m_controlId = GenerateUuidV4();
     std::atomic<int> m_registrations{0};
-    std::atomic<int> m_executions{0};
     std::atomic<std::uint64_t> m_lastSequence{0};
     std::atomic<bool> m_dropOnReport{false};
     PluginDirectory m_directory;
-    PluginService m_plugins{{}, m_directory, [this](auto, auto, auto, auto) { ++m_executions; }};
+    PluginService m_plugins{{}, m_directory};
     std::unique_ptr<NodeSession> m_session;
 };
 
@@ -115,7 +114,6 @@ TEST_F(NodeSessionTest, RecoveryKeepsSameIdentitySequenceAndBorrowedCapacityWith
     EXPECT_FALSE(m_nodes->InvalidateSession({m_identity.endpoint, GenerateUuidV4()}));
     retained.reset();
     EXPECT_TRUE(std::holds_alternative<NodeReservation>(m_nodes->ReserveNode(test::TestSelection(), 0, 1024)));
-    EXPECT_EQ(m_executions.load(), 0);
 }
 
 TEST_F(NodeSessionTest, ReportRejectionRecoversRegistrationAndResendsCompleteInstances)
@@ -133,7 +131,6 @@ TEST_F(NodeSessionTest, ReportRejectionRecoversRegistrationAndResendsCompleteIns
     auto reserved = m_nodes->ReserveNode(test::TestSelection(), 0, 1024);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(reserved));
     EXPECT_EQ(std::get<NodeReservation>(reserved).Target().pluginInstanceId, test::kReplacementInstanceId);
-    EXPECT_EQ(m_executions.load(), 0);
 }
 
 TEST(NodeSessionSynchronizationTest, SuppressesEqualReportsButPublishesChangedInstanceMetadata)
@@ -183,7 +180,7 @@ TEST(NodeSessionSynchronizationTest, SuppressesEqualReportsButPublishesChangedIn
 TEST(NodeSessionSynchronizationTest, ConcurrentStopDuringRegistrationPreventsBackgroundPublication)
 {
     PluginDirectory directory;
-    PluginService plugins{{}, directory, [](auto, auto, auto, auto) {}};
+    PluginService plugins{{}, directory};
     std::promise<void> entered;
     std::promise<void> release;
     auto released = release.get_future().share();
@@ -217,7 +214,7 @@ TEST(NodeSessionSynchronizationTest, ConcurrentStopDuringRegistrationPreventsBac
 TEST(NodeSessionSynchronizationTest, ConcurrentStopsWaitForSameReportAndIgnoreDirtyNotifications)
 {
     PluginDirectory directory;
-    PluginService plugins{{}, directory, [](auto, auto, auto, auto) {}};
+    PluginService plugins{{}, directory};
     std::promise<void> entered;
     std::promise<void> release;
     auto released = release.get_future().share();

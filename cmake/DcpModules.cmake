@@ -121,17 +121,11 @@ dcp_register_module(dcp_storage infra.storage state
     SOURCES src/infra/storage/FileStore.cpp
     HEADERS src/infra/storage/FileStore.h
 )
-dcp_register_module(dcp_payload payload state
-    SOURCES
-        src/payload/FileStore.cpp
-        src/payload/Payload.cpp
-        src/payload/Sha256.cpp
-    HEADERS
-        src/payload/FileStore.h
-        src/payload/Payload.h
-    PRIVATE_HEADERS
-        src/payload/Sha256.h
+dcp_register_module(dcp_payload infra.payload state
+    SOURCES src/infra/payload/Payload.cpp
+    HEADERS src/infra/payload/Payload.h
 )
+
 dcp_register_module(dcp_environment modules.environment domain
     SOURCES
         src/modules/environment/DatasetSpec.cpp
@@ -175,11 +169,16 @@ dcp_register_module(dcp_execution_contract contracts values
         src/contracts/ExecutionContract.cpp
         src/contracts/PayloadContract.cpp
         src/contracts/PluginContract.cpp
+        src/contracts/PluginId.cpp
+        src/contracts/PluginVersion.cpp
         src/contracts/ValueFormat.cpp
     HEADERS
         src/contracts/ExecutionContract.h
         src/contracts/PayloadContract.h
         src/contracts/PluginContract.h
+        src/contracts/PluginId.h
+        src/contracts/PluginVersion.h
+        src/contracts/BuiltinPlugins.h
         src/contracts/ValueFormat.h
 )
 dcp_register_module(dcp_identity infra.identity utility
@@ -406,8 +405,10 @@ dcp_register_module(dcp_plugin_rpc plugins.framework transport
     SOURCES
         src/plugins/framework/execution/PluginRuntimeRpc.cpp
         src/plugins/framework/execution/PluginTaskRpcBinding.cpp
+        src/plugins/framework/execution/PluginTaskSubscription.cpp
     HEADERS
         src/plugins/framework/execution/PluginRuntimeRpc.h
+        src/plugins/framework/execution/PluginTaskSubscription.h
         src/plugins/framework/execution/PluginTaskRpcBinding.h
 )
 dcp_register_module(dcp_plugin_runtime plugins.framework state

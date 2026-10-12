@@ -42,14 +42,8 @@ ExecutionRuntime::ExecutionRuntime(const PlatformOptions& options, const std::st
       }
     , m_maxInputBytes(options.maxInputBytes)
     , m_plugins(PluginDirectoryOptions{options.pluginHeartbeatTimeout, {}, options.maxInputBytes})
-    , m_pluginClient(MakeClientOptions(options))
-    , m_pluginService(
-          MakeServiceOptions(), m_plugins,
-          [client = &m_pluginClient](
-              node_execution::PluginTarget target, execution_contract::BoundExecution invocation,
-              node_execution::TimePoint deadline, execution_contract::ExecutionDone done
-          ) { client->ExecuteAsync(std::move(target), std::move(invocation), deadline, std::move(done)); }
-      )
+    , m_pluginClient(options.pluginProbeTimeout)
+    , m_pluginService(MakeServiceOptions(), m_plugins)
     , m_tasks(
           NodeExecutionOptions{
               options.maxLiveSessions, options.taskLimits.maxComputeInvocations, options.taskLimits.maxTaskRecords,
@@ -60,35 +54,21 @@ ExecutionRuntime::ExecutionRuntime(const PlatformOptions& options, const std::st
     , m_registrationRpc(
           m_pluginService, [client = &m_pluginClient](const std::string& endpoint) { return client->Probe(endpoint); }
       )
-    , m_executionRpc(m_tasks, m_pluginClient, instanceId, options.maxInputBytes)
+    , m_executionRpc(m_tasks, instanceId, options.maxInputBytes)
 {
     m_registrationRpc.SetAllowedEndpointHosts(options.allowedPluginEndpointHosts);
 }
 
 ExecutionRuntime::~ExecutionRuntime() = default;
 
-PluginClientOptions ExecutionRuntime::MakeClientOptions(const PlatformOptions& options)
-{
-    PluginClientOptions client;
-    client.connectTimeoutMs = options.pluginRpc.connectTimeoutMs;
-    client.rpcTimeoutMs = options.pluginRpc.rpcTimeoutMs;
-    client.probeTimeout = options.pluginRpc.probeTimeout;
-    client.isCurrent = [directory = &m_plugins](const node_execution::RuntimeToken& token) {
-        return directory->Contains(token);
-    };
-    return client;
-}
-
 PluginServiceOptions ExecutionRuntime::MakeServiceOptions()
 {
     PluginServiceOptions service;
-    service.removedCallback = [this, client = &m_pluginClient](const node_execution::PluginRemoved& removed) {
-        client->RemoveChannel({removed.instance.instanceId, removed.instance.rpcEndpoint});
+    service.removedCallback = [this](const node_execution::PluginRemoved& removed) {
         m_controlChannels.Retire(removed.instance.rpcEndpoint, removed.instance.instanceId);
     };
     // 服务在控制绑定完成后才启动；会话地址固定，并持续到插件服务及其通知尾部结束。
     service.pluginsChangedCallback = [this] { m_nodeSession->NotifyPluginsChanged(); };
-    service.stoppingCallback = [client = &m_pluginClient] { client->ClearChannels(); };
     return service;
 }
 
@@ -117,13 +97,6 @@ void ExecutionRuntime::BindRemoteControl(const PlatformOptions& options)
     };
     ports.report = [proxy](const execution_contract::ExecutionState& state, const std::string& controlId) {
         return proxy->Report(state, controlId);
-    };
-    ports.invoke = [proxy](
-                       execution_contract::ChildInvocation invocation, node_execution::TimePoint deadline,
-                       execution_contract::ExecutionDone done
-                   ) {
-        const auto controlId = invocation.expectedControlInstanceId;
-        proxy->InvokeAsync(std::move(invocation), deadline, std::move(done), controlId);
     };
     ports.prepareChildStream = [proxy](execution_contract::ChildCallMetadata metadata, TaskStreamContext&)
         -> std::variant<TaskRelay::Dispatch, TaskReport> {
@@ -166,8 +139,10 @@ void ExecutionRuntime::ConfigureControl(ExecutionControlPorts ports)
         std::move(ports.report)
     );
     m_childRpc = std::make_unique<PluginInvocationRpc>(
-        m_tasks, m_instanceId, std::move(ports.invoke), m_maxInputBytes, std::move(ports.cancelChild),
-        std::move(ports.prepareChildStream)
+        m_tasks, m_instanceId, m_maxInputBytes, std::move(ports.cancelChild), std::move(ports.prepareChildStream),
+        [this](const std::string& taskId, const std::string& pluginId, brpc::Controller& controller) {
+            return m_executionRpc.ConnectInput(taskId, pluginId, controller);
+        }
     );
     m_controlBound = true;
 }
@@ -269,9 +244,9 @@ void ExecutionRuntime::StopServices()
     m_pluginService.Stop();
 }
 
-PluginClient& ExecutionRuntime::PluginTransport() noexcept
+NodeExecutionRpc& ExecutionRuntime::PublicationTransport() noexcept
 {
-    return m_pluginClient;
+    return m_executionRpc;
 }
 
 NodeExecutionService& ExecutionRuntime::Tasks() noexcept
@@ -281,7 +256,7 @@ NodeExecutionService& ExecutionRuntime::Tasks() noexcept
 
 std::size_t ExecutionRuntime::PluginChannelCount() const
 {
-    return m_pluginClient.ChannelCount();
+    return m_controlChannels.ChannelCount();
 }
 
 std::vector<execution_contract::ExecutionState> ExecutionRuntime::ExecutionStates() const

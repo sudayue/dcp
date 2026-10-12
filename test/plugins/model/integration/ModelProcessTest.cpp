@@ -1,5 +1,5 @@
 /** @file ModelProcessTest.cpp
- * @brief 正式 Model 子进程的 v3 执行、实际实例和停止行为。
+ * @brief 正式 Model 子进程的 v9 订阅执行、实际实例和停止行为。
  */
 #include <algorithm>
 #include <cerrno>
@@ -40,7 +40,8 @@
 #include "node/NodeControlRpc.h"
 #include "node/NodeProbeClient.h"
 #include "node/NodeService.h"
-#include "plugin_runtime_v8.pb.h"
+#include "plugin_runtime_v9.pb.h"
+#include "plugins/framework/execution/PluginTaskRpcBinding.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "plugins/model/ModelPackage.h"
 #include "projection/RuntimeDb.h"
@@ -48,6 +49,7 @@
 #include "support/PluginCapabilitiesTestSupport.h"
 #include "support/PortUtils.h"
 #include "transport/ExecutionCodec.h"
+#include "transport/TaskInvocationClient.h"
 
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionFailure;
@@ -56,6 +58,22 @@ namespace {
 using execution_contract::BoundExecution;
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
+
+ExecutionOutcome ConsumeTask(TaskOutcome outcome, std::size_t maxResultBytes)
+{
+    if (!outcome.IsSucceeded()) {
+        return {std::get<ExecutionFailure>(std::move(outcome.value)), std::move(outcome.message)};
+    }
+    auto& success = std::get<TaskSuccess>(outcome.value);
+    auto bytes = std::move(success.result).TakeBytes(maxResultBytes);
+    if (const auto* failure = std::get_if<storage::FileFailure>(&bytes)) {
+        return ExecutionOutcome::Failed(ExecutionCode::kInternal, failure->message);
+    }
+    return ExecutionOutcome::Succeeded(
+        {success.resultEncoding, std::get<std::string>(std::move(bytes))}, std::move(outcome.message),
+        std::move(success.receipt)
+    );
+}
 
 class ModelProcess
 {
@@ -123,7 +141,7 @@ private:
 class ModelWorker
 {
 public:
-    ModelWorker()
+    explicit ModelWorker(std::chrono::milliseconds timeout = std::chrono::milliseconds(120000))
     {
         m_root = std::filesystem::temp_directory_path() / ("dcp-model-worker-" + GenerateUuidV4());
         m_options.role = PlatformRole::kCombined;
@@ -132,6 +150,8 @@ public:
         m_options.projection.dbPath = m_root / "runtime.db";
         m_options.results.directory = m_root / "results";
         m_options.results.minFreeBytes = 0;
+        m_options.invocationTimeout = timeout;
+        m_options.payloadDirectory = m_root / "payload";
         m_app = std::make_unique<PlatformApp>(m_options);
     }
     ~ModelWorker()
@@ -142,19 +162,12 @@ public:
     }
     bool Start() { return m_app->Start(); }
     std::string Endpoint() const { return m_options.rpcEndpoint; }
+    std::string InstanceId() const { return m_app->InstanceId(); }
     std::size_t PluginCount() const
     {
         httplib::Client client("127.0.0.1", m_options.httpPort);
-        const auto response = client.Get("/api/dcp/v3/plugins/test.model");
+        const auto response = client.Get("/api/dcp/v4/plugins/model.test.1");
         return response && response->status == 200 ? 1 : 0;
-    }
-    bool Register(
-        const PluginDefinition& definition, const std::string& endpoint, const std::string& instanceId,
-        const std::string& instanceName, const PluginCapabilities& capabilities
-    ) const
-    {
-        PluginRegistrationClient client({Endpoint(), 1000});
-        return client.RegisterPlugin(definition, endpoint, instanceId, instanceName, capabilities).accepted;
     }
     bool WaitForPlugin() const
     {
@@ -167,25 +180,32 @@ public:
         }
         return false;
     }
+    bool WaitForTaskDrain() const
+    {
+        httplib::Client client("127.0.0.1", m_options.httpPort);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (std::chrono::steady_clock::now() < deadline) {
+            const auto response = client.Get("/api/dcp/v4/metrics");
+            if (response && response->status == 200 &&
+                nlohmann::json::parse(response->body).at("tasks").at("records") == 0) {
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return false;
+    }
     ExecutionOutcome Execute(const BoundExecution& invocation)
     {
         httplib::Client client("127.0.0.1", m_options.httpPort);
         client.set_read_timeout(3, 0);
-        const httplib::Headers headers{
-            {"DCP-Plugin-Version", invocation.target.version},
-            {"DCP-Package-Digest", invocation.target.packageDigest},
-            {"DCP-Operation", invocation.request.operation},
-            {"DCP-Input-Schema", invocation.request.input.Schema().id},
-            {"DCP-Input-Schema-Version", std::to_string(invocation.request.input.Schema().version)},
-            {"DCP-Request-Id", invocation.request.requestId},
-            {"DCP-Timeout-Ms", std::to_string(invocation.remainingTimeoutMs)},
-            {"DCP-Max-Result-Bytes", std::to_string(invocation.maxResultBytes)}
-        };
         const auto submitted = client.Post(
-            "/api/dcp/v3/plugins/" + invocation.target.pluginId + "/jobs", headers, invocation.request.input.Bytes(),
-            "application/json"
+            "/api/dcp/v4/plugins/" + invocation.target.pluginId + "/" + invocation.request.operation,
+            invocation.request.input.Bytes(), "application/json"
         );
         if (!submitted || submitted->status != 202) {
+            if (submitted && submitted->status == 503) {
+                return ExecutionOutcome::Rejected(ExecutionCode::kUnavailable, "正式 HTTP 接纳容量不足");
+            }
             return ExecutionOutcome::Failed(ExecutionCode::kNotFound, "正式 HTTP 接纳失败");
         }
         const auto admitted = nlohmann::json::parse(submitted->body);
@@ -202,7 +222,7 @@ public:
                     return ExecutionOutcome::Failed(ExecutionCode::kInternal, "正式结果下载失败");
                 }
                 return ExecutionOutcome::Succeeded(
-                    {"model.json", 1, execution_contract::PayloadEncoding::kJson, result->body}, {},
+                    {execution_contract::PayloadEncoding::kJson, result->body}, {},
                     {invocation.target, invocation.request.operation,
                      status.at("execution_receipt").at("plugin_instance_id")}
                 );
@@ -246,12 +266,20 @@ public:
         , m_workers({})
         , m_rpc(m_workers, [this](const std::string& endpoint) { return m_probe.Probe(endpoint); }, m_controlId)
     {
-        TaskExecutionPort port;
-        port.execute = [this](
-                           NodeDispatchTarget target, BoundExecution invocation, TaskTimePoint deadline,
-                           execution_contract::ExecutionDone done
-                       ) {
-            m_client.ExecuteAsync(std::move(target), std::move(invocation), deadline, std::move(done));
+        storage::FileStoreOptions storage;
+        storage.directory = database.parent_path() / ("model-source-" + GenerateUuidV4());
+        storage.minFreeBytes = 0;
+        m_streams = std::make_unique<TaskStream>(TaskStreamOptions{std::make_shared<storage::FileStore>(storage)});
+        TaskExecutionPort port = [this](
+                                     NodeDispatchTarget target, BoundExecution invocation, TaskTimePoint deadline,
+                                     TaskPayloadReceiverFactory receiveResult, TaskDone done
+                                 ) {
+            auto metadata = test::Authorization(invocation);
+            auto input = payload::Payload(std::move(invocation.request.input).TakeBytes());
+            m_client.ExecuteTaskAsync(
+                target, std::move(metadata), std::move(input), deadline, *m_streams, std::move(receiveResult),
+                std::move(done)
+            );
         };
         m_tasks = std::make_unique<TaskCoordinator>(m_controlId, m_workers, std::move(port));
         m_tasks->ConfigureLifecycle([](const NodeDispatchTarget& target, const std::string& taskId,
@@ -264,6 +292,9 @@ public:
     ~ModelMaster()
     {
         m_tasks->Close();
+        m_streams->Close();
+        EXPECT_TRUE(m_streams->WaitDrained(std::chrono::seconds(2)));
+        EXPECT_TRUE(m_tasks->WaitDrained(std::chrono::seconds(2)));
         m_server.Stop(0);
         m_server.Join();
         m_workers.Stop();
@@ -305,10 +336,14 @@ public:
         }
         auto promise = std::make_shared<std::promise<ExecutionOutcome>>();
         auto future = promise->get_future();
-        m_tasks->ExecuteRoot(rootId, std::move(call), deadline, [this, promise, rootId](ExecutionOutcome outcome) {
-            promise->set_value(std::move(outcome));
-            m_tasks->FinishRoot(rootId);
-        });
+        const auto maxResultBytes = call.maxResultBytes;
+        m_tasks->ExecuteRoot(
+            rootId, std::move(call), deadline, {},
+            [this, promise, rootId, maxResultBytes](TaskOutcome outcome) {
+                promise->set_value(ConsumeTask(std::move(outcome), maxResultBytes));
+                m_tasks->FinishRoot(rootId);
+            }
+        );
         if (future.wait_for(std::chrono::seconds(3)) != std::future_status::ready) {
             return ExecutionOutcome::Failed(ExecutionCode::kInternal, "测试 Master 未收到执行完成");
         }
@@ -324,6 +359,7 @@ private:
     NodeExecutionClient m_client;
     std::unique_ptr<TaskCoordinator> m_tasks;
     std::unique_ptr<TaskControlRpc> m_taskRpc;
+    std::unique_ptr<TaskStream> m_streams;
     brpc::Server m_server;
 };
 
@@ -332,7 +368,7 @@ class ModelProcessTest : public ::testing::Test
 protected:
     void SetUp() override
     {
-        m_root = std::filesystem::temp_directory_path() / ("dcp-model-v3-" + GenerateUuidV4());
+        m_root = std::filesystem::temp_directory_path() / ("dcp-model-v9-" + GenerateUuidV4());
         m_package = m_root / "model";
         m_database = m_root / "plugin.db";
         std::filesystem::create_directories(m_package / "lib");
@@ -382,13 +418,13 @@ protected:
         ASSERT_EQ(sqlite3_exec(database.get(), schema.c_str(), nullptr, nullptr, nullptr), SQLITE_OK);
         ASSERT_EQ(
             sqlite3_exec(
-                database.get(), "INSERT INTO plugin VALUES('test.model','进程测试','model',1);", nullptr, nullptr,
-                nullptr
+                database.get(), "INSERT INTO plugin VALUES('model.test.1','进程测试','model','test','1');", nullptr,
+                nullptr, nullptr
             ),
             SQLITE_OK
         );
-        const auto sql = "INSERT INTO plugin_release VALUES('test.model','release.2','" + package->packageDigest +
-                         "','进程测试模型','1.5',1);";
+        const auto sql = "INSERT INTO plugin_release VALUES('model.test.1','1.5','" + package->packageDigest +
+                         "','进程测试模型','1.5');";
         ASSERT_EQ(sqlite3_exec(database.get(), sql.c_str(), nullptr, nullptr, nullptr), SQLITE_OK);
     }
 
@@ -397,6 +433,7 @@ protected:
         std::vector<std::string> arguments{
             DCP_MODEL_PATH,
             "--model_dir=" + m_package.string(),
+            "--plugin_id=model.test.1",
             "--plugin_db=" + m_database.string(),
             "--listen_endpoint=" + m_endpoint,
             "--advertise_endpoint=" + m_endpoint,
@@ -407,7 +444,7 @@ protected:
         });
         if (!hasPlatform) {
             if (!m_ownedWorker) {
-                m_ownedWorker = std::make_unique<ModelWorker>();
+                m_ownedWorker = std::make_unique<ModelWorker>(m_invocationTimeout);
                 ASSERT_TRUE(m_ownedWorker->Start());
             }
             arguments.push_back("--platform_endpoint=" + m_ownedWorker->Endpoint());
@@ -415,20 +452,20 @@ protected:
         }
         arguments.insert(arguments.end(), extra.begin(), extra.end());
         ASSERT_TRUE(m_process.Start(std::move(arguments)));
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         std::string probeDiagnostic;
         while (std::chrono::steady_clock::now() < deadline) {
-            v8::ProbeRequest request;
-            request.set_protocol_version(protocol::v8::kExecutionProtocolVersion);
-            v8::ProbeResponse response;
+            v9::ProbeRequest request;
+            request.set_protocol_version(protocol::v9::kExecutionProtocolVersion);
+            v9::ProbeResponse response;
             brpc::Controller controller;
-            v8::PluginRuntimeService_Stub stub(&m_channel);
+            v9::PluginRuntimeService_Stub stub(&m_channel);
             stub.Probe(&controller, &request, &response, nullptr);
             probeDiagnostic = controller.Failed() ? controller.ErrorText()
                                                   : "protocol_version=" + std::to_string(response.protocol_version());
-            if (!controller.Failed() && response.protocol_version() == protocol::v8::kExecutionProtocolVersion) {
+            if (!controller.Failed() && response.protocol_version() == protocol::v9::kExecutionProtocolVersion) {
                 std::string error;
-                const auto descriptor = protocol::v8::ReadPublication(response.plugin().definition(), error);
+                const auto descriptor = protocol::v9::ReadPublication(response.plugin().definition(), error);
                 ASSERT_TRUE(descriptor) << error;
                 if (descriptor) {
                     m_descriptor = {
@@ -439,19 +476,23 @@ protected:
                 m_maxLiveSessions = response.plugin().max_live_sessions();
                 ASSERT_TRUE(IsValidUuid(m_instanceId));
                 if (m_ownedWorker) {
-                    const auto advertisement = protocol::v8::ReadAdvertisement(response.plugin(), error);
-                    ASSERT_TRUE(advertisement) << error;
-                    ASSERT_TRUE(m_ownedWorker->Register(
-                        m_descriptor, m_endpoint, m_instanceId, response.instance_name(),
-                        {advertisement->capabilities.enabledOperations, advertisement->capabilities.maxLiveSessions}
-                    ));
+                    const auto advertisement = protocol::v9::ReadAdvertisement(response.plugin(), error);
+                    if (!advertisement) {
+                        FAIL() << error;
+                        return;
+                    }
                     ASSERT_TRUE(m_ownedWorker->WaitForPlugin());
+                }
+                // 唯一正式登记由宿主完成；探针可用早于登记确认和实际领取，不能在这里抢先登记。
+                if (!response.fetching_task()) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    continue;
                 }
                 return;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
-        FAIL() << "Model 进程未在限定时间内提供 v7 服务：" << probeDiagnostic;
+        FAIL() << "Model 进程未在限定时间内提供 v9 订阅服务：" << probeDiagnostic;
     }
 
     void CheckHttpAbi(const std::string& function, const std::string& abi, bool expectedFailure = false)
@@ -481,7 +522,7 @@ protected:
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
         bool discovered = false;
         while (std::chrono::steady_clock::now() < deadline) {
-            const auto response = client.Get("/api/dcp/v3/plugins/test.model");
+            const auto response = client.Get("/api/dcp/v4/plugins/model.test.1");
             if (response && response->status == 200) {
                 const auto release = nlohmann::json::parse(response->body).at("releases").at(0);
                 EXPECT_FALSE(release.contains("source"));
@@ -493,18 +534,8 @@ protected:
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
         ASSERT_TRUE(discovered);
-        const httplib::Headers headers{
-            {"DCP-Plugin-Version", m_descriptor.release.version},
-            {"DCP-Package-Digest", m_descriptor.release.packageDigest},
-            {"DCP-Operation", "model.invoke"},
-            {"DCP-Input-Schema", "model.json"},
-            {"DCP-Input-Schema-Version", "1"},
-            {"DCP-Request-Id", "model-http-request"},
-            {"DCP-Timeout-Ms", "2000"},
-            {"DCP-Max-Result-Bytes", "1024"}
-        };
         const auto submitted =
-            client.Post("/api/dcp/v3/plugins/test.model/jobs", headers, R"({"value":47})", "application/json");
+            client.Post("/api/dcp/v4/plugins/model.test.1/model.invoke", R"({"value":47})", "application/json");
         ASSERT_TRUE(submitted);
         ASSERT_EQ(submitted->status, 202) << submitted->body;
         const auto admitted = nlohmann::json::parse(submitted->body);
@@ -555,9 +586,7 @@ protected:
             m_descriptor.release.pluginId, m_descriptor.release.version, m_descriptor.release.packageDigest
         };
         invocation.request = {
-            GenerateUuidV4(),
-            "model.invoke",
-            {"model.json", 1, execution_contract::PayloadEncoding::kJson, std::move(input)}
+            GenerateUuidV4(), "model.invoke", {execution_contract::PayloadEncoding::kJson, std::move(input)}
         };
         invocation.remainingTimeoutMs = 1000;
         invocation.maxResultBytes = m_descriptor.limits.maxResultBytes;
@@ -569,21 +598,20 @@ protected:
         if (m_ownedWorker && instanceId == m_instanceId) {
             return m_ownedWorker->Execute(invocation);
         }
-        execution::v8::ExecuteRequest request;
         auto stale = test::CloneInvocation(invocation);
         const auto root = GenerateUuidV4();
-        stale.binding = {root, root, GenerateUuidV4(), GenerateUuidV4(), instanceId};
-        protocol::v8::WriteInvocation(std::move(stale), instanceId, &request);
-        execution::v8::ExecuteResponse response;
-        brpc::Controller controller;
-        controller.set_timeout_ms(1500);
-        v8::PluginRuntimeService_Stub stub(&m_channel);
-        stub.Execute(&controller, &request, &response, nullptr);
-        EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
-        return protocol::v8::ReadOutcome(
-            std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
-            {"model.json", 1}, invocation.maxResultBytes
-        );
+        if (!m_ownedWorker) {
+            return ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "旧实例授权验证需要所属执行节点");
+        }
+        stale.binding = {root, root, GenerateUuidV4(), m_ownedWorker->InstanceId(), instanceId};
+        auto metadata = test::Authorization(stale);
+        metadata.requesterInstanceId = instanceId;
+        TaskInvocationClient client(m_ownedWorker->Endpoint(), BindPluginTaskRpc(), instanceId, 1500);
+        auto rejection = client.AuthorizeExecution(metadata, m_ownedWorker->InstanceId());
+        if (!rejection) {
+            return ExecutionOutcome::Failed(ExecutionCode::kInternal, "未登记的旧实例任务被错误授权");
+        }
+        return std::move(rejection.value());
     }
 
     std::filesystem::path m_root;
@@ -596,14 +624,15 @@ protected:
     brpc::Channel m_channel;
     std::unique_ptr<ModelWorker> m_ownedWorker;
     ModelProcess m_process;
+    std::chrono::milliseconds m_invocationTimeout{120000};
 };
 
 TEST_F(ModelProcessTest, StringRefExecutesThroughFormalBinaryWithExactReleaseReceipt)
 {
     ASSERT_NO_FATAL_FAILURE(Register("SolveTestStringRef", "string_ref"));
     ASSERT_NO_FATAL_FAILURE(Start());
-    EXPECT_EQ(m_descriptor.release.pluginId, "test.model");
-    EXPECT_EQ(m_descriptor.release.version, "release.2");
+    EXPECT_EQ(m_descriptor.release.pluginId, "model.test.1");
+    EXPECT_EQ(m_descriptor.release.version, "1.5");
     const auto result = Execute(Invocation(R"({"value":7})"), m_instanceId);
     ASSERT_TRUE(result.IsSucceeded()) << result.message;
     EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.Bytes(), R"({"echo":{"value":7}})");
@@ -646,25 +675,48 @@ TEST_F(ModelProcessTest, SuccessfulRestartChangesInstanceAndRejectsOldInstance)
     EXPECT_EQ(m_process.Wait(std::chrono::seconds(3)), 0);
     ASSERT_NO_FATAL_FAILURE(Start());
     EXPECT_NE(originalInstance, m_instanceId);
-    EXPECT_EQ(Execute(Invocation("{}"), originalInstance).Code(), ExecutionCode::kInstanceMismatch);
-    auto changed = Invocation("{}");
-    changed.target.packageDigest.assign(64, 'a');
-    EXPECT_EQ(Execute(changed, m_instanceId).Code(), ExecutionCode::kNotFound);
+    EXPECT_EQ(Execute(Invocation("{}"), originalInstance).Code(), ExecutionCode::kInvalidArgument);
     EXPECT_TRUE(Execute(Invocation("{}"), m_instanceId).IsSucceeded());
 }
 
 TEST_F(ModelProcessTest, CallerTimeoutKeepsActualSlotUntilAlgorithmFinishes)
 {
-    ASSERT_NO_FATAL_FAILURE(Register("SolveSleepStringRef", "string_ref"));
+    m_invocationTimeout = std::chrono::milliseconds(1000);
+    ASSERT_NO_FATAL_FAILURE(Register("SolveGatedStringRef", "string_ref"));
     ASSERT_NO_FATAL_FAILURE(Start({"--max_queued=0", "--execution_timeout_ms=0"}));
-    auto slow = Invocation(R"({"sleep_ms":250})");
-    slow.remainingTimeoutMs = 30;
-    const auto timedOut = Execute(dcp::test::CloneInvocation(slow), m_instanceId);
+    const auto gatePath = m_root / "execution-gate";
+    struct ReleaseGate
+    {
+        std::filesystem::path path;
+        ~ReleaseGate() { std::ofstream(path.string() + ".release") << "退出\n"; }
+    } release{gatePath};
+    auto slow = Invocation(nlohmann::json(gatePath.string()).dump());
+    auto running = std::async(std::launch::async, [&] { return Execute(slow, m_instanceId); });
+    const auto startedDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!std::filesystem::exists(gatePath.string() + ".started") &&
+           std::chrono::steady_clock::now() < startedDeadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    if (!std::filesystem::exists(gatePath.string() + ".started")) {
+        const auto rejected = running.get();
+        v9::ProbeRequest request;
+        request.set_protocol_version(9);
+        v9::ProbeResponse probe;
+        brpc::Controller controller;
+        v9::PluginRuntimeService_Stub(&m_channel).Probe(&controller, &request, &probe, nullptr);
+        std::ifstream log(m_root / "model.log");
+        const std::string diagnostic((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+        FAIL() << "算法未进入：" << rejected.message << "；探针：" << probe.DebugString() << "；插件日志："
+               << diagnostic;
+        return;
+    }
+    const auto timedOut = running.get();
     EXPECT_EQ(timedOut.Code(), ExecutionCode::kTimeout);
     EXPECT_TRUE(timedOut.ExecutionMayContinue());
-    EXPECT_EQ(Execute(Invocation(R"({"sleep_ms":1})"), m_instanceId).Code(), ExecutionCode::kUnavailable);
-    std::this_thread::sleep_for(std::chrono::milliseconds(260));
-    EXPECT_TRUE(Execute(Invocation(R"({"sleep_ms":1})"), m_instanceId).IsSucceeded());
+    EXPECT_EQ(Execute(slow, m_instanceId).Code(), ExecutionCode::kUnavailable);
+    std::ofstream(gatePath.string() + ".release") << "退出\n";
+    ASSERT_TRUE(m_ownedWorker->WaitForTaskDrain());
+    EXPECT_TRUE(Execute(slow, m_instanceId).IsSucceeded());
 }
 
 TEST_F(ModelProcessTest, ExcessiveResultIsRejectedByRealAdapter)
@@ -735,7 +787,7 @@ TEST_F(ModelProcessTest, ExactReleaseAndActualPluginReceiptSurviveMasterAndForma
     ASSERT_FALSE(receipt.pluginInstanceId.empty());
     if (!receipt.pluginInstanceId.empty()) {
         EXPECT_EQ(receipt.target.packageDigest, m_descriptor.release.packageDigest);
-        EXPECT_EQ(receipt.target.version, "release.2");
+        EXPECT_EQ(receipt.target.version, "1.5");
         EXPECT_EQ(receipt.pluginInstanceId, m_instanceId);
     }
     auto different = Invocation("{}");

@@ -197,14 +197,17 @@ def stop(prefix, kind, name, timeout=None):
 
 
 def runtime_rows(prefix, database):
-    path = database if database else prefix / "data/platform_runtime_v7.db"
+    path = database if database else prefix / "data/platform_runtime_v8.db"
     if not path.is_file():
         return [], "missing"
     try:
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)) as connection:
             connection.row_factory = sqlite3.Row
-            if connection.execute("PRAGMA user_version").fetchone()[0] != 7:
-                return [], "unavailable: 运维投影schema必须为7，旧库保持原样"
+            if connection.execute("PRAGMA user_version").fetchone()[0] != 8:
+                return [], "unavailable: 运维投影schema必须为8，旧库保持原样"
+            marker = connection.execute("SELECT projection_kind FROM runtime_meta WHERE singleton=1").fetchone()
+            if marker is None or marker[0] != "dcp.platform.runtime.v8":
+                return [], "unavailable: 运维投影受管标记不匹配"
             rows = [dict(row) for row in connection.execute("SELECT * FROM plugin_runtime ORDER BY plugin_id,version,worker_endpoint")]
             for row in rows:
                 row["enabled_operations"] = json.loads(row.pop("enabled_operations_json"))
@@ -277,7 +280,7 @@ def import_model(prefix, source, name, plugin_id):
         pending = Path(temporary) / "model"
         shutil.copytree(source, pending)
         program = prefix / "plugins/model/bin/dcp_model"
-        description = json.loads(subprocess.check_output([str(program), "--inspect", "--model_dir=" + str(pending)],
+        description = json.loads(subprocess.check_output([str(program), "--inspect", "--plugin_id=" + plugin_id, "--model_dir=" + str(pending)],
                                                         cwd=prefix, text=True, timeout=10))
         description["plugin_id"] = plugin_id
         with closing(sqlite3.connect(prefix / "db/plugin.db")) as connection, connection:

@@ -1,249 +1,248 @@
+/** @brief RPC v9 的绑定、编码、交付摘要及业务失败合同；正文由正式任务流验证。 */
 #include <limits>
 #include <stdexcept>
 #include <string>
-#include <utility>
 
 #include <gtest/gtest.h>
 
 #include "contracts/PluginContract.h"
-#include "node_control_v8.pb.h"
-#include "node_execution_v8.pb.h"
-#include "plugin_registration_v8.pb.h"
-#include "plugin_runtime_v8.pb.h"
-#include "support/ExecutionResultTestSupport.h"
-#include "support/InvocationTestSupport.h"
+#include "node_control_v9.pb.h"
+#include "node_execution_v9.pb.h"
+#include "plugin_registration_v9.pb.h"
+#include "plugin_runtime_v9.pb.h"
 #include "transport/ExecutionCodec.h"
 
-namespace dcp::protocol::v8 {
-using dcp::execution_contract::ExecutionFailure;
-using dcp::execution_contract::ExecutionSuccess;
+namespace dcp::protocol::v9 {
 namespace {
-
-constexpr char kInstanceId[] = "00000000-0000-4000-8000-000000000001";
-using execution_contract::BoundExecution;
 using execution_contract::ExecutionCode;
-using execution_contract::ExecutionOutcome;
-using execution_contract::PayloadEncoding;
+using execution_contract::ExecutionFact;
+constexpr char kInstanceId[] = "00000000-0000-4000-8000-000000000001";
 
-PluginDefinition MakeDescriptor()
+PluginDefinition Definition()
 {
     PluginDefinition value;
-    value.release.pluginId = "dcp.binary_echo";
+    value.release = {"dcp.binary_echo", "1.0", std::string(64, 'a')};
     value.displayName = "二进制合同验证";
-    value.release.version = "1.0";
-    value.release.packageDigest = std::string(64, 'a');
-    value.operations = {
-        {"test.echo",
-         {"test.echo.input", 1, PayloadEncoding::kProtobuf},
-         {"test.echo.result", 1, PayloadEncoding::kProtobuf}}
-    };
+    value.operations = {{"test.echo", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf}};
     return value;
 }
-
-BoundExecution MakeInvocation()
+execution_contract::ExecutionAuthorization Authorization()
 {
-    const auto descriptor = MakeDescriptor();
-    BoundExecution value;
-    value.target = {descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest};
-    value.request = {
-        "request-1", "test.echo", {"test.echo.input", 1, PayloadEncoding::kProtobuf, std::string("\0\xff\x80\x12", 4)}
+    return {
+        {Definition().release, "test.echo"},
+        {kInstanceId, kInstanceId, kInstanceId, kInstanceId, kInstanceId},
+        "request-1",
+        1000,
+        1024,
+        4,
+        kInstanceId,
+        PayloadEncoding::kProtobuf
     };
-    value.binding = {kInstanceId, kInstanceId, kInstanceId, kInstanceId, kInstanceId};
-    value.remainingTimeoutMs = 1000;
-    value.maxResultBytes = 1024;
-    return value;
+}
+TaskReport SuccessfulReport(std::size_t length = 4)
+{
+    return {
+        TaskDelivered{PayloadEncoding::kProtobuf, length, {Definition().release, "test.echo", kInstanceId}},
+        "结果已完整交付"
+    };
 }
 
 TEST(ExecutionWireContractTest, DescriptorRoundTripValidatesFullOperationAndCapacity)
 {
-    const auto descriptor = MakeDescriptor();
-    common::v8::PluginPublication encoded;
-    WritePublication(descriptor, &encoded);
+    const auto definition = Definition();
+    common::v9::PluginPublication encoded;
+    WritePublication(definition, &encoded);
     std::string error;
     const auto decoded = ReadPublication(encoded, error);
     if (!decoded) {
-        ADD_FAILURE() << error;
+        FAIL() << error;
         return;
     }
-    EXPECT_EQ(decoded->release, descriptor.release);
-    EXPECT_EQ(decoded->displayName, descriptor.displayName);
-    EXPECT_EQ(decoded->operations, descriptor.operations);
-    EXPECT_EQ(decoded->limits, descriptor.limits);
-    encoded.mutable_operations(0)->mutable_input()->set_encoding(common::v8::PAYLOAD_ENCODING_UNSPECIFIED);
+    EXPECT_EQ(decoded->release, definition.release);
+    EXPECT_EQ(decoded->displayName, definition.displayName);
+    EXPECT_EQ(decoded->operations, definition.operations);
+    EXPECT_EQ(decoded->limits, definition.limits);
+    encoded.mutable_operations(0)->set_input_encoding(common::v9::PAYLOAD_ENCODING_UNSPECIFIED);
     EXPECT_FALSE(ReadPublication(encoded, error));
-    EXPECT_FALSE(error.empty());
+    auto* operation = encoded.mutable_operations(0);
+    const auto* encodingField = operation->GetDescriptor()->FindFieldByName("input_encoding");
+    ASSERT_NE(encodingField, nullptr);
+    operation->GetReflection()->SetEnumValue(operation, encodingField, 100);
+    EXPECT_FALSE(ReadPublication(encoded, error));
 }
 
-TEST(ExecutionWireContractTest, BinaryInputSurvivesSerializationWithRemainingDeadlineAndBudget)
+TEST(ExecutionWireContractTest, BoundHeaderPreservesInputLengthEncodingDeadlineAndBudgetWithoutBody)
 {
-    const auto invocation = MakeInvocation();
-    execution::v8::ExecuteRequest encoded;
-    WriteInvocation(dcp::test::CloneInvocation(invocation), kInstanceId, &encoded);
-    const std::string bytes = encoded.SerializeAsString();
-    execution::v8::ExecuteRequest parsed;
-    ASSERT_TRUE(parsed.ParseFromString(bytes));
+    const auto metadata = Authorization();
+    task_stream::v9::BoundTaskHeader encoded;
+    WriteStreamAuthorization(metadata, kInstanceId, &encoded);
+    task_stream::v9::BoundTaskHeader parsed;
+    ASSERT_TRUE(parsed.ParseFromString(encoded.SerializeAsString()));
     std::string error;
-    const auto decoded = ReadInvocation(parsed, 4, error);
+    const auto decoded = ReadStreamAuthorization(parsed, 4, error);
     if (!decoded) {
-        ADD_FAILURE() << error;
+        FAIL() << error;
         return;
     }
-    EXPECT_EQ(decoded->request.input.Bytes(), invocation.request.input.Bytes());
-    EXPECT_EQ(decoded->target.packageDigest, invocation.target.packageDigest);
+    EXPECT_EQ(decoded->selection, metadata.selection);
+    EXPECT_EQ(decoded->inputBytes, 4U);
+    EXPECT_EQ(decoded->inputEncoding, PayloadEncoding::kProtobuf);
     EXPECT_EQ(decoded->remainingTimeoutMs, 1000U);
     EXPECT_EQ(decoded->maxResultBytes, 1024U);
-    EXPECT_FALSE(ReadInvocation(parsed, 3, error));
+    EXPECT_EQ(decoded->binding.pluginInstanceId, kInstanceId);
+    EXPECT_FALSE(ReadStreamAuthorization(parsed, 3, error));
+    EXPECT_EQ(task_stream::v9::CallHeader::descriptor()->FindFieldByName("input_payload"), nullptr);
+    EXPECT_EQ(task_stream::v9::CallHeader::descriptor()->FindFieldByName("input_schema"), nullptr);
 }
 
-TEST(ExecutionWireContractTest, InvalidProtocolIdentitySchemaAndBudgetsAreRejected)
+TEST(ExecutionWireContractTest, InvalidProtocolIdentityEncodingAndBudgetsAreRejected)
 {
-    execution::v8::ExecuteRequest request;
-    WriteInvocation(MakeInvocation(), kInstanceId, &request);
+    task::v9::AuthorizeExecutionRequest request;
+    WriteAuthorization(Authorization(), kInstanceId, &request);
     const auto valid = request;
     std::string error;
-    request.set_protocol_version(2);
-    EXPECT_FALSE(ReadInvocation(request, 4, error));
+    request.set_protocol_version(8);
+    EXPECT_FALSE(ReadAuthorization(request, 4, error));
     request = valid;
     request.set_expected_instance_id("reused-invalid-instance");
-    EXPECT_FALSE(ReadInvocation(request, 4, error));
+    EXPECT_FALSE(ReadAuthorization(request, 4, error));
+    request = valid;
+    request.mutable_binding()->clear_task_id();
+    EXPECT_FALSE(ReadAuthorization(request, 4, error));
     request = valid;
     request.set_remaining_timeout_ms(0);
-    EXPECT_FALSE(ReadInvocation(request, 4, error));
+    EXPECT_FALSE(ReadAuthorization(request, 4, error));
     request = valid;
     request.set_remaining_timeout_ms(std::numeric_limits<std::uint64_t>::max());
-    EXPECT_FALSE(ReadInvocation(request, 4, error));
+    EXPECT_FALSE(ReadAuthorization(request, 4, error));
     request = valid;
     request.set_max_result_bytes(0);
-    EXPECT_FALSE(ReadInvocation(request, 4, error));
+    EXPECT_FALSE(ReadAuthorization(request, 4, error));
     request = valid;
-    request.mutable_input()->mutable_inline_payload()->mutable_schema()->set_version(0);
-    EXPECT_FALSE(ReadInvocation(request, 4, error));
+    request.set_input_encoding(common::v9::PAYLOAD_ENCODING_UNSPECIFIED);
+    EXPECT_FALSE(ReadAuthorization(request, 4, error));
     request = valid;
     request.mutable_target()->set_plugin_id("model/7");
-    EXPECT_FALSE(ReadInvocation(request, 4, error));
+    EXPECT_FALSE(ReadAuthorization(request, 4, error));
 }
 
-TEST(ExecutionWireContractTest, SuccessPreservesTypedBytesAndActualInstanceReceipt)
+TEST(ExecutionWireContractTest, DeliveredSummaryPreservesLengthEncodingAndActualReceipt)
 {
-    const auto invocation = MakeInvocation();
-    const auto selection = execution_contract::MakePluginSelection(invocation);
-    const PayloadSchema output{"test.echo.result", 1, PayloadEncoding::kProtobuf};
-    execution::v8::ExecuteResponse response;
-    WriteOutcome(
-        invocation.request.requestId, selection, output, kInstanceId,
-        dcp::test::CompleteExecutorResult(
-            dcp::plugin::ExecutorOutcome::Succeeded(invocation.request.input.Bytes()), selection, output, kInstanceId
-        ),
-        &response
+    const auto metadata = Authorization();
+    task_stream::v9::DeliveryOutcome response;
+    WriteTaskReport(
+        metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, kInstanceId, SuccessfulReport(), &response
     );
-    EXPECT_EQ(response.outcome_case(), execution::v8::ExecuteResponse::kResult);
+    EXPECT_TRUE(response.has_delivered());
     EXPECT_FALSE(response.has_error());
-    const auto outcome = ReadOutcome(std::move(response), invocation.request.requestId, selection, output, 1024);
-    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
-    EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).result.Bytes(), invocation.request.input.Bytes());
-    EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).result.Schema().id, output.id);
-    EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).result.Schema().encoding, PayloadEncoding::kProtobuf);
-    const auto receipt = std::get<ExecutionSuccess>(outcome.value).receipt;
-    if (receipt.pluginInstanceId.empty()) {
-        ADD_FAILURE() << "成功 RPC 丢失实际实例回执";
-        return;
-    }
-    EXPECT_EQ(receipt.pluginInstanceId, kInstanceId);
-    EXPECT_EQ(receipt.target.packageDigest, invocation.target.packageDigest);
+    const auto result =
+        ReadTaskReport(response, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, 1024);
+    ASSERT_TRUE(result.IsSucceeded()) << result.message;
+    const auto& delivered = std::get<TaskDelivered>(result.value);
+    EXPECT_EQ(delivered.bytes, 4U);
+    EXPECT_EQ(delivered.encoding, PayloadEncoding::kProtobuf);
+    EXPECT_EQ(delivered.receipt.pluginInstanceId, kInstanceId);
+    EXPECT_EQ(delivered.receipt.target, metadata.selection.release);
+    EXPECT_EQ(task_stream::v9::DeliveredResult::descriptor()->FindFieldByName("data"), nullptr);
 }
 
-TEST(ExecutionWireContractTest, ErrorHasNoResultAndPreservesExternalCodeUncertaintyAndRawDiagnostics)
+TEST(ExecutionWireContractTest, FailurePreservesExternalCodeUncertaintyAndBinaryDiagnostics)
 {
-    const auto invocation = MakeInvocation();
-    const auto selection = execution_contract::MakePluginSelection(invocation);
-    const PayloadSchema output{"test.echo.result", 1, PayloadEncoding::kProtobuf};
+    const auto metadata = Authorization();
     const std::string diagnostics("\0\xff\x80", 3);
-    execution::v8::ExecuteResponse response;
-    WriteOutcome(
-        invocation.request.requestId, selection, output, kInstanceId,
-        ExecutionOutcome::Failed(ExecutionCode::kTimeout, "算法仍可能继续", diagnostics, 17, true), &response
+    const TaskReport failure{
+        execution_contract::ExecutionFailure{ExecutionCode::kTimeout, diagnostics, 17, ExecutionFact::kMayContinue},
+        "算法仍可能继续"
+    };
+    task_stream::v9::DeliveryOutcome response;
+    WriteTaskReport(
+        metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, kInstanceId, failure, &response
     );
-    EXPECT_EQ(response.outcome_case(), execution::v8::ExecuteResponse::kError);
-    EXPECT_FALSE(response.has_result());
-    const auto outcome = ReadOutcome(std::move(response), invocation.request.requestId, selection, output, 1024);
-    EXPECT_EQ(outcome.Code(), ExecutionCode::kTimeout);
-    EXPECT_EQ(std::get<ExecutionFailure>(outcome.value).externalCode, 17);
-    EXPECT_EQ(std::get<ExecutionFailure>(outcome.value).diagnostics, diagnostics);
-    EXPECT_TRUE(outcome.ExecutionMayContinue());
-    EXPECT_FALSE(outcome.IsSucceeded());
+    EXPECT_FALSE(response.has_delivered());
+    const auto result =
+        ReadTaskReport(response, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, 1024);
+    EXPECT_EQ(result.Code(), ExecutionCode::kTimeout);
+    EXPECT_EQ(std::get<execution_contract::ExecutionFailure>(result.value).externalCode, 17);
+    EXPECT_EQ(std::get<execution_contract::ExecutionFailure>(result.value).diagnostics, diagnostics);
+    EXPECT_TRUE(result.ExecutionMayContinue());
 }
 
-TEST(ExecutionWireContractTest, ChangedReleaseWrongCorrelationMissingOutcomeAndOversizedSuccessAreFailures)
+TEST(ExecutionWireContractTest, ChangedReleaseCorrelationMissingResultAndOversizedSummaryAreRejected)
 {
-    const auto invocation = MakeInvocation();
-    const auto selection = execution_contract::MakePluginSelection(invocation);
-    const PayloadSchema output{"test.echo.result", 1, PayloadEncoding::kProtobuf};
-    execution::v8::ExecuteResponse response;
-    WriteOutcome(
-        invocation.request.requestId, selection, output, kInstanceId,
-        dcp::test::CompleteExecutorResult(
-            dcp::plugin::ExecutorOutcome::Succeeded(std::string(4, 'x')), selection, output, kInstanceId
-        ),
-        &response
+    const auto metadata = Authorization();
+    task_stream::v9::DeliveryOutcome response;
+    WriteTaskReport(
+        metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, kInstanceId, SuccessfulReport(), &response
     );
     const auto valid = response;
-    response.mutable_result()->mutable_target()->set_package_digest(std::string(64, 'b'));
-    EXPECT_FALSE(ReadOutcome(response, invocation.request.requestId, selection, output, 1024).IsSucceeded());
+    const auto read = [&](const task_stream::v9::DeliveryOutcome& value, std::size_t budget = 1024) {
+        return ReadTaskReport(value, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, budget);
+    };
+    response.mutable_delivered()->mutable_target()->set_package_digest(std::string(64, 'b'));
+    EXPECT_FALSE(read(response).IsSucceeded());
     response = valid;
     response.set_request_id("unrelated-request");
-    EXPECT_FALSE(ReadOutcome(response, invocation.request.requestId, selection, output, 1024).IsSucceeded());
+    EXPECT_FALSE(read(response).IsSucceeded());
     response = valid;
-    response.clear_outcome();
-    EXPECT_FALSE(ReadOutcome(response, invocation.request.requestId, selection, output, 1024).IsSucceeded());
-    EXPECT_FALSE(ReadOutcome(valid, invocation.request.requestId, selection, output, 3).IsSucceeded());
+    response.clear_result();
+    EXPECT_FALSE(read(response).IsSucceeded());
+    response = valid;
+    response.mutable_delivered()->set_encoding(common::v9::PAYLOAD_ENCODING_UNSPECIFIED);
+    EXPECT_FALSE(read(response).IsSucceeded());
+    response = valid;
+    response.mutable_delivered()->set_plugin_instance_id("old-instance");
+    EXPECT_FALSE(read(response).IsSucceeded());
+    EXPECT_FALSE(read(valid, 3).IsSucceeded());
 }
 
-TEST(ExecutionWireContractTest, WrongExecutorOutputSchemaCannotBecomeSuccessfulWireData)
+TEST(ExecutionWireContractTest, WrongEncodingCannotBecomeReportedSuccessOrChangeBusinessValue)
 {
-    const auto invocation = MakeInvocation();
-    const auto selection = execution_contract::MakePluginSelection(invocation);
-    const PayloadSchema output{"test.echo.result", 1, PayloadEncoding::kProtobuf};
-    execution::v8::ExecuteResponse response;
-    auto outcome = ExecutionOutcome::Succeeded(
-        {"wrong.result", 1, PayloadEncoding::kProtobuf, "unexpected"}, {},
-        {invocation.target, invocation.request.operation, kInstanceId}
-    );
+    const auto metadata = Authorization();
+    auto report = SuccessfulReport();
+    std::get<TaskDelivered>(report.value).encoding = PayloadEncoding::kJson;
+    task_stream::v9::DeliveryOutcome response;
     EXPECT_THROW(
-        WriteOutcome(invocation.request.requestId, selection, output, kInstanceId, std::move(outcome), &response),
+        WriteTaskReport(
+            metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, kInstanceId, report, &response
+        ),
         std::invalid_argument
     );
-    EXPECT_EQ(outcome.Code(), ExecutionCode::kSucceeded);
-    EXPECT_FALSE(response.has_error());
-    EXPECT_FALSE(response.has_result());
+    EXPECT_TRUE(report.IsSucceeded());
+    EXPECT_EQ(std::get<TaskDelivered>(report.value).encoding, PayloadEncoding::kJson);
+    EXPECT_FALSE(response.has_delivered());
 }
 
-TEST(ExecutionWireContractTest, PluginAndWorkerUseTheSameExecutionMessages)
+TEST(ExecutionWireContractTest, PluginUsesSubscriptionAndNodeHasOnlyPublication)
 {
-    const auto* pluginMethod = plugin::v8::PluginRuntimeService::descriptor()->FindMethodByName("Execute");
-    const auto* workerMethod = node::v8::NodeExecutionService::descriptor()->FindMethodByName("Execute");
-    ASSERT_NE(pluginMethod, nullptr);
-    ASSERT_NE(workerMethod, nullptr);
-    EXPECT_EQ(pluginMethod->input_type(), workerMethod->input_type());
-    EXPECT_EQ(pluginMethod->output_type(), workerMethod->output_type());
-    EXPECT_EQ(pluginMethod->input_type()->full_name(), "dcp.execution.v8.ExecuteRequest");
+    const auto* pluginService = plugin::v9::PluginRuntimeService::descriptor();
+    const auto* nodeService = node::v9::NodeExecutionService::descriptor();
+    EXPECT_EQ(pluginService->FindMethodByName("Execute"), nullptr);
+    EXPECT_EQ(pluginService->FindMethodByName("ExecuteStream"), nullptr);
+    EXPECT_EQ(nodeService->FindMethodByName("Execute"), nullptr);
+    ASSERT_NE(nodeService->FindMethodByName("PublishTask"), nullptr);
+    const auto* subscriber = task::v9::TaskInvocationService::descriptor();
+    EXPECT_NE(subscriber->FindMethodByName("FetchTask"), nullptr);
+    EXPECT_NE(subscriber->FindMethodByName("FetchTaskStream"), nullptr);
+    EXPECT_NE(subscriber->FindMethodByName("AuthorizeExecution"), nullptr);
+    EXPECT_NE(subscriber->FindMethodByName("ReportTaskResult"), nullptr);
+    EXPECT_NE(subscriber->FindMethodByName("QueryTaskDelivery"), nullptr);
+    EXPECT_EQ(subscriber->FindMethodByName("InvokeChild"), nullptr);
 }
 
-TEST(ExecutionWireContractTest, MissingReceiptIsEncodingFailureWithoutChangingBusinessResult)
+TEST(ExecutionWireContractTest, MissingReceiptFailsEncodingWithoutChangingDeliveredSummary)
 {
-    const auto invocation = MakeInvocation();
-    const auto selection = execution_contract::MakePluginSelection(invocation);
-    const PayloadSchema output{"test.echo.result", 1, PayloadEncoding::kProtobuf};
-    ExecutionOutcome outcome{ExecutionSuccess{{output.id, output.version, output.encoding, "result"}, {}}, {}};
-    execution::v8::ExecuteResponse response;
+    const auto metadata = Authorization();
+    TaskReport report{TaskDelivered{PayloadEncoding::kProtobuf, 6, {}}, "业务已返回"};
+    task_stream::v9::DeliveryOutcome response;
     EXPECT_THROW(
-        WriteOutcome(invocation.request.requestId, selection, output, kInstanceId, std::move(outcome), &response),
+        WriteTaskReport(
+            metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, kInstanceId, report, &response
+        ),
         std::invalid_argument
     );
-    EXPECT_EQ(outcome.Code(), ExecutionCode::kSucceeded);
-    EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).result.Bytes(), "result");
-    EXPECT_FALSE(response.has_error());
-    EXPECT_FALSE(response.has_result());
+    EXPECT_TRUE(report.IsSucceeded());
+    EXPECT_EQ(std::get<TaskDelivered>(report.value).bytes, 6U);
+    EXPECT_FALSE(response.has_delivered());
 }
-
 }  // namespace
-}  // namespace dcp::protocol::v8
+}  // namespace dcp::protocol::v9

@@ -24,13 +24,13 @@ std::unique_ptr<RuntimeDb> OpenProjection(const RuntimeDbOptions& options)
 }  // namespace
 
 ControlRuntime::ControlRuntime(
-    const PlatformOptions& options, const std::string& instanceId, std::shared_ptr<payload::FileStore> files,
-    HttpGatewayQueries queries, NodeExecutionService* localExecution, PluginClient* localClient
+    const PlatformOptions& options, const std::string& instanceId, std::shared_ptr<storage::FileStore> files,
+    HttpGatewayQueries queries, NodeExecutionService* localExecution, NodeExecutionRpc* localPublication
 )
     : m_instanceId(instanceId)
     , m_endpoint(options.rpcEndpoint)
     , m_localExecution(localExecution)
-    , m_localClient(localClient)
+    , m_localPublication(localPublication)
     , m_streams(TaskStreamOptions{std::move(files), options.maxLiveSessions, 4, options.maxPayloadCacheBytes})
     , m_projection(OpenProjection(options.projection))
     , m_nodeClient(NodeExecutionClientOptions{options.nodeRpc.connectTimeoutMs, options.nodeRpc.rpcTimeoutMs})
@@ -43,7 +43,10 @@ ControlRuntime::ControlRuntime(
     , m_jobs(options.jobs, m_results)
     , m_coordinator(instanceId, m_nodes, MakeExecutionPort(), options.taskDependencies, options.taskLimits)
     , m_dispatcher(m_jobs, m_coordinator, options.dispatch)
-    , m_gateway(m_nodes, m_dispatcher, MakeQueries(std::move(queries)))
+    , m_gateway(
+          m_nodes, m_dispatcher, MakeQueries(std::move(queries)), options.invocationTimeout,
+          options.results.maxFileBytes
+      )
     , m_http(options.http)
     , m_controlRpc(m_nodes, MakeProbePort(), instanceId)
     , m_childControlRpc(m_coordinator, instanceId, options.maxInputBytes, MakeChildDispatch())
@@ -82,23 +85,10 @@ bool ControlRuntime::MatchesLocalTarget(const NodeDispatchTarget& target) const
 
 TaskExecutionPort ControlRuntime::MakeExecutionPort()
 {
-    TaskExecutionPort execution;
-    execution.execute = [this](
-                            NodeDispatchTarget target, execution_contract::BoundExecution invocation,
-                            JobTimePoint deadline, execution_contract::ExecutionDone done
-                        ) {
-        if (MatchesLocalTarget(target)) {
-            ++m_localDispatches;
-            invocation.binding.pluginInstanceId = target.pluginInstanceId;
-            m_localExecution->ExecuteAsync(std::move(invocation), deadline, std::move(done));
-        } else {
-            m_nodeClient.ExecuteAsync(std::move(target), std::move(invocation), deadline, std::move(done));
-        }
-    };
-    execution.executeTask = [this](
-                                NodeDispatchTarget target, execution_contract::BoundExecution invocation,
-                                JobTimePoint deadline, TaskPayloadReceiverFactory receiveResult, TaskDone done
-                            ) {
+    TaskExecutionPort execution = [this](
+                                      NodeDispatchTarget target, execution_contract::BoundExecution invocation,
+                                      JobTimePoint deadline, TaskPayloadReceiverFactory receiveResult, TaskDone done
+                                  ) {
         execution_contract::ExecutionAuthorization metadata{
             execution_contract::MakePluginSelection(invocation),
             invocation.binding,
@@ -106,49 +96,14 @@ TaskExecutionPort ControlRuntime::MakeExecutionPort()
             invocation.remainingTimeoutMs,
             invocation.maxResultBytes,
             invocation.request.input.ByteSize(),
-            {}
+            {},
+            invocation.request.input.Encoding()
         };
-        auto schema = invocation.request.input.Schema();
-        payload::Payload input(schema, std::move(invocation.request.input).TakeBytes());
+        payload::Payload input(std::move(invocation.request.input).TakeBytes());
         if (MatchesLocalTarget(target)) {
             ++m_localDispatches;
-            auto prepared = m_localExecution->PrepareTask(metadata, deadline);
-            if (auto* failure = std::get_if<TaskReport>(&prepared)) {
-                done(
-                    {std::get<execution_contract::ExecutionFailure>(std::move(failure->value)),
-                     std::move(failure->message)}
-                );
-                return;
-            }
-            auto task = std::get<std::shared_ptr<NodeExecutionService::Task>>(std::move(prepared));
-            if (!m_localClient || !task->Begin()) {
-                auto failure = TaskOutcome::Failed(
-                    ExecutionCode::kUnavailable, "本地任务流端口不可用或已经派发",
-                    execution_contract::ExecutionFact::kNotStarted
-                );
-                task->Complete({std::get<execution_contract::ExecutionFailure>(failure.value), failure.message});
-                done(std::move(failure));
-                return;
-            }
-            m_localClient->ExecuteTaskAsync(
-                task->Target(), task->Metadata(), std::move(input), task->Deadline(), m_streams,
-                std::move(receiveResult),
-                [task, done = std::move(done)](TaskOutcome result) mutable {
-                    if (const auto* success = std::get_if<TaskSuccess>(&result.value)) {
-                        task->Complete(
-                            {TaskDelivered{success->result.Schema(), success->result.ByteSize(), success->receipt},
-                             result.message}
-                        );
-                    } else {
-                        auto report = task->ClassifyFailure(
-                            {std::get<execution_contract::ExecutionFailure>(result.value), result.message}
-                        );
-                        result.value = std::get<execution_contract::ExecutionFailure>(report.value);
-                        result.message = report.message;
-                        task->Complete(std::move(report));
-                    }
-                    done(std::move(result));
-                }
+            m_localPublication->PublishLocal(
+                std::move(metadata), std::move(input), deadline, m_streams, std::move(receiveResult), std::move(done)
             );
         } else {
             m_nodeClient.ExecuteTaskAsync(
@@ -168,28 +123,11 @@ TaskControlRpc::PrepareDispatch ControlRuntime::MakeChildDispatch()
            ) -> std::variant<TaskControlRpc::Dispatch, TaskReport> {
         TaskControlRpc::Dispatch dispatch;
         if (MatchesLocalTarget(target)) {
-            auto prepared = m_localExecution->PrepareTask(metadata, deadline);
-            if (auto* rejected = std::get_if<TaskReport>(&prepared)) {
-                return std::move(*rejected);
-            }
-            auto task = std::get<std::shared_ptr<NodeExecutionService::Task>>(std::move(prepared));
-            dispatch.open = [this, task](TaskRelay::Session& relay, TaskStreamContext&) -> std::optional<TaskReport> {
-                if (!m_localClient || !task->Begin()) {
-                    return TaskReport{
-                        execution_contract::ExecutionFailure{
-                            ExecutionCode::kUnavailable,
-                            {},
-                            std::nullopt,
-                            execution_contract::ExecutionFact::kNotStarted
-                        },
-                        "本地子任务流不可用或已经派发"
-                    };
-                }
+            dispatch.open = [this, metadata = std::move(metadata),
+                             deadline](TaskRelay::Session& relay, TaskStreamContext&) {
                 ++m_localDispatches;
-                return m_localClient->OpenStream(task->Target(), task->Metadata(), task->Deadline(), relay);
+                return m_localPublication->PublishRelay(metadata, deadline, relay);
             };
-            dispatch.complete = [task](TaskReport report) { task->Complete(std::move(report)); };
-            dispatch.classifyFailure = [task](TaskReport report) { return task->ClassifyFailure(std::move(report)); };
         } else {
             dispatch.open = [this, target, metadata = std::move(metadata),
                              deadline](TaskRelay::Session& relay, TaskStreamContext&) {
@@ -228,6 +166,9 @@ HttpGatewayQueries ControlRuntime::MakeQueries(HttpGatewayQueries queries)
 {
     queries.tasks = [coordinator = &m_coordinator] { return coordinator->Snapshot(); };
     queries.results = [results = &m_results] { return results->Snapshot(); };
+    if (m_localExecution) {
+        queries.delivery = [tasks = m_localExecution] { return tasks->CaptureDeliverySnapshot(); };
+    }
     queries.projectionAvailable = [projection = &m_nodeProjection] { return projection->IsAvailable(); };
     queries.projectionConverged = [projection = &m_nodeProjection] { return projection->IsConverged(); };
     return queries;
@@ -333,10 +274,6 @@ ExecutionControlPorts ControlRuntime::ExecutionPorts()
     ports.report = [coordinator](const execution_contract::ExecutionState& state, const std::string&) {
         return coordinator->ReportExecutionState(state);
     };
-    ports.invoke = [coordinator](
-                       execution_contract::ChildInvocation invocation, TaskTimePoint deadline,
-                       execution_contract::ExecutionDone done
-                   ) { coordinator->InvokeChild(std::move(invocation), deadline, std::move(done)); };
     ports.prepareChildStream = [rpc = &m_childControlRpc](
                                    execution_contract::ChildCallMetadata metadata, TaskStreamContext& context
                                ) { return rpc->PrepareChildStream(std::move(metadata), context); };

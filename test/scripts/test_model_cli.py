@@ -40,7 +40,7 @@ class ModelCliTest(unittest.TestCase):
         (self.package / "model_info.json").write_text(json.dumps(self.metadata, ensure_ascii=False), encoding="utf-8")
 
     def run_model(self, *arguments):
-        return subprocess.run([ARGS.model, f"--model_dir={self.package}", *map(str, arguments)],
+        return subprocess.run([ARGS.model, "--plugin_id=model.test.1", f"--model_dir={self.package}", *map(str, arguments)],
                               cwd=self.root, capture_output=True, text=True, timeout=5, check=False)
 
     def inspect(self):
@@ -61,13 +61,14 @@ class ModelCliTest(unittest.TestCase):
 
     def register(self):
         descriptor = self.inspect()
-        descriptor["plugin_id"] = "test.model"
+        descriptor["plugin_id"] = "model.test.1"
         # 原模型版本与 DCP 发布版本明确区分，验证进程使用登记值。
-        descriptor["version"] = "release.2"
+        descriptor["version"] = "1.5"
         path = self.root / "descriptor.json"
         path.write_text(json.dumps(descriptor, ensure_ascii=False), encoding="utf-8")
         with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.executescript((ROOT / "resources/db/plugin_schema.sql").read_text())
+            connection.execute("INSERT INTO plugin VALUES('model.test.1','测试','model','test','1')")
         result = subprocess.run(["python3", str(ROOT / "scripts/deploy/register-plugin.py"),
                                  "--database", str(self.database), "--descriptor", str(path)],
                                 capture_output=True, text=True, timeout=5, check=False)
@@ -99,8 +100,8 @@ class ModelCliTest(unittest.TestCase):
                 result = self.verify()
                 self.assertEqual(result.returncode, 0, result.stderr)
                 report = json.loads(result.stdout)
-                self.assertEqual(report["plugin_id"], "test.model")
-                self.assertEqual(report["version"], "release.2")
+                self.assertEqual(report["plugin_id"], "model.test.1")
+                self.assertEqual(report["version"], "1.5")
                 self.assertEqual(report["package_digest"], descriptor["package_digest"])
                 self.assertEqual(self.database.read_bytes(), before)
 
@@ -115,21 +116,21 @@ class ModelCliTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("摘要", result.stdout + result.stderr + (self.root / "logs/model.log").read_text())
 
-    def test_unbound_and_disabled_release_rejected(self):
-        self.register()
-        with closing(sqlite3.connect(self.database)) as connection, connection:
-            connection.execute("UPDATE plugin_release SET enabled=0")
-        self.assertNotEqual(self.verify().returncode, 0)
-        # 新库保留未知摘要；不通过删除不可变摘要的约束制造伪状态。
-        self.database.unlink()
+    def test_unbound_release_rejected(self):
         with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.executescript((ROOT / "resources/db/plugin_schema.sql").read_text())
-            connection.execute("INSERT INTO plugin VALUES('test.model','测试','model',1)")
-            connection.execute("INSERT INTO plugin_release VALUES('test.model','release.2',NULL,?, '1.5',1)",
-                               (self.metadata["name"],))
+            connection.execute("INSERT INTO plugin VALUES('model.test.1','测试','model','test','1')")
+            connection.execute("INSERT INTO plugin_release VALUES('model.test.1','1.5',NULL,?, '1.5')", (self.metadata["name"],))
         result = self.verify()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("尚未登记实际包摘要", result.stderr)
+
+    def test_declared_combination_must_match_selected_identity(self):
+        self.metadata.update({"function_type": "OTHER", "id": 1})
+        self.write_metadata()
+        result = self.run_model("--inspect")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("组合身份不一致", result.stderr)
 
     def test_unknown_model_does_not_create_missing_database(self):
         result = self.verify()

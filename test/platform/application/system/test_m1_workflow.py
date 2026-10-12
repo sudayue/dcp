@@ -87,9 +87,7 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
         compute_id = "test.m1" if topology == "same_instance" else "test.m1.compute"
         root_config = platform_config("control" if topology == "remote" else "combined", control_endpoint)
         if compute_id != "test.m1":
-            root_config["platform"]["task_dependencies"] = [{
-                "root": {"plugin_id": "test.m1", "version": "1.0.0", "package_digest": digest},
-                "dependencies": [{"plugin_id": compute_id, "version": "1.0.0", "package_digest": digest}]}]
+            root_config["platform"]["task_dependencies"] = [{"plugin_id": "test.m1", "dependencies": [compute_id]}]
 
         try:
             start("control", platform, root_config)
@@ -120,13 +118,11 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
             if topology == "remote":
                 compute_processes.append(start("compute2", plugin, plugin_config(compute_id, f"127.0.0.1:{plugin3_port}", node1, ["double"])))
 
-            discovery = wait(lambda: (reply := request(base, "/api/dcp/v3/plugins/test.m1"))[0] == 200 and json.loads(reply[2]))
+            discovery = wait(lambda: (reply := request(base, "/api/dcp/v4/plugins/test.m1"))[0] == 200 and json.loads(reply[2]))
             assert {op["name"] for op in discovery["releases"][0]["operations"]} == {"split_sum", "nested_sum", "data_roundtrip"}
             assert request(base, "/api/dcp/v2/plugins")[0] == 404, "v2 正式入口仍存在"
-            headers = {"Content-Type": "application/json", "DCP-Plugin-Version": "1.0.0",
-                "DCP-Package-Digest": digest, "DCP-Operation": "split_sum", "DCP-Input-Schema": "dcp.test.numbers",
-                "DCP-Input-Schema-Version": "1", "DCP-Request-Id": "m1-client", "DCP-Timeout-Ms": "10000",
-                "DCP-Max-Result-Bytes": "32768"}
+            assert request(base, "/api/dcp/v3/plugins")[0] == 404, "v3 正式入口仍存在"
+            headers = {"Content-Type": "application/json"}
             # 等待真实 Compute 实例广告到控制目录；仅公共发现不包含内部操作。
             def compute_advertised():
                 with sqlite3.connect(f"file:{root / 'control' / 'projection.db'}?mode=ro", uri=True) as database:
@@ -136,13 +132,13 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
                         (compute_id, digest)).fetchone()[0]
                     return count == (2 if topology == "remote" else 1)
             wait(compute_advertised)
-            status, _, body = request(base, "/api/dcp/v3/plugins/test.m1/jobs", b"[1,2,3]", headers)
+            status, _, body = request(base, "/api/dcp/v4/plugins/test.m1/split_sum", b"[1,2,3]", headers)
             assert status == 202, body
             job = json.loads(body)["job_id"]
             uuid.UUID(job)
 
             def finished():
-                status, _, body = request(base, f"/api/dcp/v3/jobs/{job}")
+                status, _, body = request(base, f"/api/dcp/v4/jobs/{job}")
                 assert status == 200, body
                 value = json.loads(body)
                 if value["state"] in ("failed", "timed_out"):
@@ -150,7 +146,7 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
                 return value if value["state"] == "succeeded" else None
 
             state = wait(finished)
-            status, _, body = request(base, f"/api/dcp/v3/jobs/{job}/result")
+            status, _, body = request(base, f"/api/dcp/v4/jobs/{job}/result")
             assert status == 200, body
             result = json.loads(body)
             assert result["sum"] == 12 and [child["value"] for child in result["children"]] == [2, 4, 6], result
@@ -165,7 +161,7 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
                 trace["plugin"] = receipt["plugin_instance_id"]
                 assert receipt["plugin_id"] == compute_id and receipt["package_digest"] == digest
                 assert receipt["version"] == "1.0.0" and receipt["operation"] == "double"
-                assert trace["request_id"] != "m1-client"
+                assert trace["request_id"] != root_trace["request_id"]
                 uuid.UUID(trace["request_id"])
                 child_ids.add(trace["task"])
                 request_ids.add(trace["request_id"])
@@ -189,11 +185,11 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
             assert rejection.returncode == 0, (rejection.stdout, rejection.stderr)
             rejected = json.loads(rejection.stdout.strip().splitlines()[-1])
             assert all(rejected.values()), rejected
-            status, _, body = request(base, "/api/dcp/v3/plugins/test.m1/jobs", b"[900001]", headers)
+            status, _, body = request(base, "/api/dcp/v4/plugins/test.m1/split_sum", b"[900001]", headers)
             assert status == 202, body
             held_job = json.loads(body)["job_id"]
             running = wait(lambda: gate_marker.exists() and json.loads(gate_marker.read_text(encoding="utf-8")))
-            progress = wait(lambda: (snapshot := json.loads(request(base, f"/api/dcp/v3/jobs/{held_job}")[2]))
+            progress = wait(lambda: (snapshot := json.loads(request(base, f"/api/dcp/v4/jobs/{held_job}")[2]))
                 and snapshot["progress"]["stage"] == "Calling" and snapshot["progress"])
             assert progress["completed"] == 0 and progress["total"] == 1, progress
             if probe is not None:
@@ -216,69 +212,65 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
             rejected.update(json.loads(duplicate.stdout.strip().splitlines()[-1]))
             assert all(rejected.values()), rejected
             if verify_cancellation:
-                status, _, body = request(base, f"/api/dcp/v3/jobs/{held_job}/cancel", b"")
+                status, _, body = request(base, f"/api/dcp/v4/jobs/{held_job}/cancel", b"")
                 assert status == 200 and json.loads(body)["state"] == "cancelled", body
                 assert json.loads(body)["progress"]["stage"] == "Cancelled", body
-                status, _, body = request(base, f"/api/dcp/v3/jobs/{held_job}/cancel", b"")
+                status, _, body = request(base, f"/api/dcp/v4/jobs/{held_job}/cancel", b"")
                 assert status == 200 and json.loads(body)["state"] == "cancelled", body
-                assert request(base, f"/api/dcp/v3/jobs/{held_job}/result")[0] == 409
+                assert request(base, f"/api/dcp/v4/jobs/{held_job}/result")[0] == 409
                 if probe is not None:
                     unknown = wait(lambda: (snapshot := plugin_snapshot(plugin_locations[running["pid"]][0]))
                         and snapshot["execution"]["unknown_exits"] > 0 and snapshot)
                     assert unknown["activity"] == 1, unknown
-                held_metrics = json.loads(request(base, "/api/dcp/v3/metrics")[2])["tasks"]
+                held_metrics = json.loads(request(base, "/api/dcp/v4/metrics")[2])["tasks"]
                 assert held_metrics["compute_invocations"] >= 1 and held_metrics["records"] >= 2, held_metrics
                 gate_release.touch()
-                wait(lambda: json.loads(request(base, "/api/dcp/v3/metrics")[2])["tasks"]["compute_invocations"] == 0)
-                assert json.loads(request(base, f"/api/dcp/v3/jobs/{held_job}")[2])["state"] == "cancelled"
+                wait(lambda: json.loads(request(base, "/api/dcp/v4/metrics")[2])["tasks"]["compute_invocations"] == 0)
+                assert json.loads(request(base, f"/api/dcp/v4/jobs/{held_job}")[2])["state"] == "cancelled"
             else:
                 gate_release.touch()
-                wait(lambda: json.loads(request(base, f"/api/dcp/v3/jobs/{held_job}")[2])["state"] == "succeeded")
-                status, _, body = request(base, f"/api/dcp/v3/jobs/{held_job}/result")
+                wait(lambda: json.loads(request(base, f"/api/dcp/v4/jobs/{held_job}")[2])["state"] == "succeeded")
+                status, _, body = request(base, f"/api/dcp/v4/jobs/{held_job}/result")
                 assert status == 200 and json.loads(body)["sum"] == 1800002, body
             if verify_nested:
-                headers.update({"DCP-Operation": "nested_sum", "DCP-Input-Schema": "dcp.test.nested"})
                 for levels in (3, 8, 9):
-                    wait(lambda: json.loads(request(base, "/api/dcp/v3/metrics")[2])["tasks"]["compute_invocations"] == 0)
-                    status, _, body = request(base, "/api/dcp/v3/plugins/test.m1/jobs",
+                    wait(lambda: json.loads(request(base, "/api/dcp/v4/metrics")[2])["tasks"]["compute_invocations"] == 0)
+                    status, _, body = request(base, "/api/dcp/v4/plugins/test.m1/nested_sum",
                         json.dumps({"levels": levels, "numbers": [1, 2, 3]}).encode(), headers)
                     assert status == 202, body
                     nested_job = json.loads(body)["job_id"]
-                    terminal = wait(lambda: (state := json.loads(request(base, f"/api/dcp/v3/jobs/{nested_job}")[2]))
+                    terminal = wait(lambda: (state := json.loads(request(base, f"/api/dcp/v4/jobs/{nested_job}")[2]))
                         and state["state"] in ("succeeded", "failed", "timed_out") and state)
                     if levels == 9:
                         assert terminal["state"] == "failed", terminal
                     else:
                         assert terminal["state"] == "succeeded", terminal
-                        status, _, body = request(base, f"/api/dcp/v3/jobs/{nested_job}/result")
+                        status, _, body = request(base, f"/api/dcp/v4/jobs/{nested_job}/result")
                         nested = json.loads(body)
                         assert status == 200 and nested["sum"] == 12 and len(nested["ancestors"]) == levels - 1, nested
                         assert all(child["trace"]["root"] == nested_job for child in nested["children"]), nested
             if verify_data:
                 padding = "数据引用" * (64 * 1024)
                 data_input = json.dumps({"numbers": [1, 2, 3, 4, 5, 6], "padding": padding}, ensure_ascii=False).encode()
-                headers.update({"DCP-Operation": "data_roundtrip", "DCP-Input-Schema": "dcp.test.data.input",
-                    "DCP-Max-Result-Bytes": str(16 * 1024 * 1024)})
-                status, _, body = request(base, "/api/dcp/v3/plugins/test.m1/jobs", data_input, headers)
+                status, _, body = request(base, "/api/dcp/v4/plugins/test.m1/data_roundtrip", data_input, headers)
                 assert status == 202, body
                 data_job = json.loads(body)["job_id"]
-                terminal = wait(lambda: (value := json.loads(request(base, f"/api/dcp/v3/jobs/{data_job}")[2]))
+                terminal = wait(lambda: (value := json.loads(request(base, f"/api/dcp/v4/jobs/{data_job}")[2]))
                     and value["state"] in ("succeeded", "failed", "timed_out", "cancelled") and value)
                 assert terminal["state"] == "succeeded", terminal
-                status, _, body = request(base, f"/api/dcp/v3/jobs/{data_job}/result")
+                status, _, body = request(base, f"/api/dcp/v4/jobs/{data_job}/result")
                 assert status == 200 and len(body) > 64 * 1024, (status, len(body))
                 data_result = json.loads(body)
                 assert data_result["sum"] == 42 and [child["value"] for child in data_result["children"]] == [2, 4, 6, 8, 10, 12]
                 assert all(child["padding"] == padding for child in data_result["children"])
                 assert terminal["result_bytes"] == len(body)
-                wait(lambda: (metrics := json.loads(request(base, "/api/dcp/v3/metrics")[2]))
+                wait(lambda: (metrics := json.loads(request(base, "/api/dcp/v4/metrics")[2]))
                     and metrics["tasks"]["compute_invocations"] == 0 and metrics["tasks"]["records"] == 0
                     and metrics["payload"]["cached_bytes"] == 0 and metrics["payload"]["active_reads"] == 0)
-                after = json.loads(request(base, "/api/dcp/v3/metrics")[2])
+                after = json.loads(request(base, "/api/dcp/v4/metrics")[2])
                 assert "data" not in after, after
                 assert after["payload"]["registered_files"] == 0 and after["payload"]["reserved_bytes"] == 0, after
-            headers.update({"DCP-Operation": "double", "DCP-Input-Schema": "dcp.test.number"})
-            status, _, body = request(base, f"/api/dcp/v3/plugins/{compute_id}/jobs", b"1", headers)
+            status, _, body = request(base, f"/api/dcp/v4/plugins/{compute_id}/double", b"1", headers)
             assert status in (400, 404), "内部操作被作为根 Job 接纳"
             print(json.dumps({"topology": topology, "sum": result["sum"], "job": job,
                 "workflow_pid": workflow.pid, "compute_pids": sorted({child["trace"]["pid"] for child in result["children"]}),

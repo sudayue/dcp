@@ -5,12 +5,13 @@
 #include <vector>
 
 #include "contracts/ExecutionContract.h"
+#include "contracts/PluginId.h"
 namespace dcp {
-/** @brief 控制配置声明的精确发布依赖；按根发布匹配，接纳时复制冻结。 */
+/** @brief 跨插件 Internal 操作的逻辑依赖；Public 操作共用整树冻结的在线发布。 */
 struct TaskDependencyPolicy
 {
-    dcp::PluginRelease root;
-    std::vector<dcp::PluginRelease> dependencies;
+    PluginId root;
+    std::vector<PluginId> dependencies;
 };
 
 /** @brief 所有根共享的记录与计算信用上限；记录包含根和已终态但尚未排空的任务。 */

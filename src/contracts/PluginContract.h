@@ -6,6 +6,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -14,6 +16,7 @@
 #include <vector>
 
 #include "PayloadContract.h"
+#include "PluginVersion.h"
 
 namespace dcp {
 
@@ -33,8 +36,8 @@ enum class PluginOperationVisibility
 struct PluginOperation
 {
     std::string name;
-    PayloadSchema input;
-    PayloadSchema output;
+    PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
+    PayloadEncoding outputEncoding = PayloadEncoding::kUnspecified;
     PluginOperationKind kind = PluginOperationKind::kCompute;
     PluginOperationVisibility visibility = PluginOperationVisibility::kPublic;
 };
@@ -56,6 +59,8 @@ struct PluginRelease
     std::string version;
     std::string packageDigest;
 };
+/** @brief 根接纳时冻结所有在线插件的最高发布，整棵任务树共享同一不可变值。 */
+using PluginReleaseSnapshot = std::map<std::string, PluginRelease>;
 
 /** @brief 已启用操作的实际输入输出上限；不能超出发布允许的实例上限。 */
 struct PluginOperationCapability
@@ -72,12 +77,11 @@ struct PluginCapabilities
     std::size_t maxLiveSessions = 64;
 };
 
-/** @brief 一次调用冻结的精确发布、操作与输入合同。 */
+/** @brief 一次调用冻结的精确发布和操作；编码由操作定义维护。 */
 struct PluginSelection
 {
     PluginRelease release;
     std::string operation;
-    PayloadSchema input;
 };
 
 bool operator==(const PluginRelease& left, const PluginRelease& right) noexcept;
@@ -88,7 +92,6 @@ bool operator==(const PluginOperationCapability& left, const PluginOperationCapa
 bool operator==(const PluginCapabilities& left, const PluginCapabilities& right) noexcept;
 bool operator==(const PluginSelection& left, const PluginSelection& right) noexcept;
 bool operator!=(const PluginSelection& left, const PluginSelection& right) noexcept;
-bool IsValidPluginVersion(std::string_view value) noexcept;
 /** @brief 基础发布字段校验；不检查目录冲突、实例配置或路由。 */
 std::optional<std::string> ValidatePluginRelease(const PluginRelease& release);
 /** @brief 单个操作的基础合同；操作集合和实例启用关系由所属模块维护。 */
@@ -144,7 +147,7 @@ struct PluginAdvertisement
     std::optional<std::string> Validate() const;
     /** @brief 核对操作合同、启用状态和字节预算；不判断目录租约或实时负载。 */
     bool Supports(const PluginSelection& selection, std::size_t inputBytes, std::size_t resultBytes) const noexcept;
-    /** @brief Runtime 已核对发布与 schema 后，只检查本实例的启用操作及真实字节预算。 */
+    /** @brief Runtime 已核对发布与编码后，只检查本实例的启用操作及真实字节预算。 */
     bool AllowsOperation(std::string_view name, std::size_t inputBytes, std::size_t resultBytes) const noexcept;
 };
 /** @brief 节点目录报告的真实实例，身份与冻结发布、能力分别持有。 */

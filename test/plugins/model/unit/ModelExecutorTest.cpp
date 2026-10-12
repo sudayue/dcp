@@ -113,7 +113,7 @@ TEST_F(ModelExecutorTest, LoadedExecutorOwnsLibraryAndFrozenLimitsBeyondPackageL
 
     const auto result = Execute(*executor, "{}");
     ASSERT_TRUE(result.IsSucceeded()) << result.message;
-    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.bytes, R"({"echo":{}})");
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result, R"({"echo":{}})");
     EXPECT_EQ(Execute(*executor, R"({"value":1234567})").message, "请求载荷超过插件限制");
     EXPECT_EQ(Execute(*executor, R"({"value":123456})").message, "模型结果超过大小限制");
 }
@@ -161,12 +161,7 @@ TEST_F(ModelExecutorTest, ExecuteWithStringRef)
 
     const auto result = Execute(*executor, R"({"value":42})");
     ASSERT_TRUE(result.IsSucceeded()) << result.message;
-    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.bytes, R"({"echo":{"value":42}})");
-    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.schema.id, "model.json");
-    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.schema.version, 1);
-    EXPECT_EQ(
-        std::get<ExecutionSuccess>(result.value).result.schema.encoding, execution_contract::PayloadEncoding::kJson
-    );
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result, R"({"echo":{"value":42}})");
 }
 
 TEST_F(ModelExecutorTest, ExecuteWithCstr)
@@ -178,12 +173,7 @@ TEST_F(ModelExecutorTest, ExecuteWithCstr)
 
     const auto result = Execute(*executor, R"({"value":42})");
     ASSERT_TRUE(result.IsSucceeded()) << result.message;
-    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.bytes, R"({"echo":{"value":42}})");
-    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.schema.id, "model.json");
-    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.schema.version, 1);
-    EXPECT_EQ(
-        std::get<ExecutionSuccess>(result.value).result.schema.encoding, execution_contract::PayloadEncoding::kJson
-    );
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result, R"({"echo":{"value":42}})");
 }
 
 TEST_F(ModelExecutorTest, MissingSignatureDefaultsToStringRef)
@@ -205,7 +195,7 @@ TEST_F(ModelExecutorTest, FunctionNameIsResolvedFromModelInfo)
 
     const auto result = Execute(*executor, R"({"value":1})");
     ASSERT_TRUE(result.IsSucceeded()) << result.message;
-    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.bytes, R"({"alternate":{"value":1}})");
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result, R"({"alternate":{"value":1}})");
 }
 
 TEST_F(ModelExecutorTest, LoadFailsForUnknownFunction)
@@ -278,7 +268,7 @@ TEST_F(ModelExecutorTest, ExecuteContainsAlgorithmException)
     EXPECT_EQ(result.message, "模型执行异常");
 }
 
-TEST_F(ModelExecutorTest, RejectsUnsupportedOperationSchemaAndEncoding)
+TEST_F(ModelExecutorTest, RejectsUnsupportedOperationUnspecifiedAndMismatchedEncoding)
 {
     WriteModelInfo();
     std::string error;
@@ -288,12 +278,9 @@ TEST_F(ModelExecutorTest, RejectsUnsupportedOperationSchemaAndEncoding)
     request.operation = "acoustic.tl.section";
     EXPECT_EQ(executor->Execute(request, {}).Code(), execution_contract::ExecutionCode::kInvalidArgument);
     request.operation = "model.invoke";
-    request.input.SetSchema({request.input.Schema().id, 2, request.input.Schema().encoding});
+    request.input = {PayloadEncoding::kUnspecified, "{}"};
     EXPECT_EQ(executor->Execute(request, {}).Code(), execution_contract::ExecutionCode::kInvalidArgument);
-    request.input.SetSchema({request.input.Schema().id, 1, request.input.Schema().encoding});
-    request.input.SetSchema(
-        {request.input.Schema().id, request.input.Schema().version, execution_contract::PayloadEncoding::kProtobuf}
-    );
+    request.input = {PayloadEncoding::kProtobuf, "{}"};
     EXPECT_EQ(executor->Execute(request, {}).Code(), execution_contract::ExecutionCode::kInvalidArgument);
 }
 
@@ -332,8 +319,7 @@ TEST_F(ModelExecutorTest, AcceptsAnyValidJsonInputAndSuccessfulOutput)
     for (const auto* payload : {"{}", "[]", "[1,2,3]", "42", "\"str\"", "true", "false", "null", "  [1]\r\n"}) {
         const auto result = Execute(*executor, payload);
         ASSERT_TRUE(result.IsSucceeded()) << payload << ": " << result.message;
-        EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.bytes, payload);
-        EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.schema.id, "model.json");
+        EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result, payload);
     }
 }
 

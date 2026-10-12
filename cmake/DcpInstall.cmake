@@ -37,6 +37,8 @@ foreach(component IN LISTS DCP_INSTALL_COMPONENTS)
         "${PROJECT_SOURCE_DIR}/scripts/deploy/uninstall.sh" DESTINATION . COMPONENT ${component})
     install(FILES "${PROJECT_SOURCE_DIR}/scripts/deploy/component_manager.py"
         "${PROJECT_SOURCE_DIR}/scripts/deploy/plugin_registry.py"
+        "${PROJECT_SOURCE_DIR}/scripts/deploy/legacy_registry_v7.py"
+        "${PROJECT_SOURCE_DIR}/scripts/deploy/migrate-plugin-db.py"
         "${PROJECT_SOURCE_DIR}/scripts/deploy/process_record.py"
         "${PROJECT_SOURCE_DIR}/scripts/deploy/register-plugin.py"
         DESTINATION tools COMPONENT ${component})
@@ -74,3 +76,18 @@ install(FILES "${PROJECT_SOURCE_DIR}/src/modules/acoustic/protocol/acoustic_sect
     "${PROJECT_SOURCE_DIR}/src/modules/acoustic/protocol/acoustic_calculation_v1.proto"
     DESTINATION share/dcp/protocol COMPONENT acoustic)
 install(FILES "${PROJECT_SOURCE_DIR}/examples/acoustic/Request.json" DESTINATION examples/acoustic COMPONENT acoustic)
+
+# 显式目录清单随每个组件交付；function_type 始终来自 JSON 正文。
+file(STRINGS "${PROJECT_SOURCE_DIR}/config/plugin_catalogs.json" DCP_CATALOG_ENTRIES
+    REGEX "^[ ]*\"[A-Za-z0-9_.-]+[.]json\"[,]?[ ]*$")
+foreach(component IN LISTS DCP_INSTALL_COMPONENTS)
+    install(FILES "${PROJECT_SOURCE_DIR}/config/plugin_catalogs.json"
+        DESTINATION share/dcp/catalog COMPONENT ${component})
+    foreach(entry IN LISTS DCP_CATALOG_ENTRIES)
+        string(REGEX MATCH "[A-Za-z0-9_.-]+[.]json" catalog "${entry}")
+        install(FILES "${PROJECT_SOURCE_DIR}/config/${catalog}"
+            DESTINATION share/dcp/catalog COMPONENT ${component})
+    endforeach()
+    install(DIRECTORY "${PROJECT_SOURCE_DIR}/resources/db/migrations/"
+        DESTINATION share/dcp/migrations COMPONENT ${component})
+endforeach()

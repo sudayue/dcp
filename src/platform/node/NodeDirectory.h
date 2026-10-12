@@ -4,6 +4,7 @@
 #include <chrono>
 #include <map>
 #include <memory>
+#include <set>
 #include <unordered_map>
 
 #include "NodeTypes.h"
@@ -46,6 +47,12 @@ public:
     ) const;
     std::vector<PluginDefinition> ListPluginPublications(NodeServiceTimePoint now) const;
     std::vector<PluginDefinition> ListPublicPluginPublications(NodeServiceTimePoint now) const;
+    /** @brief 按实时租约取得最高发布；相同内容复用不可变快照，绝不按操作或容量回退。 */
+    std::shared_ptr<const PluginReleaseSnapshot> FreezeReleases(NodeServiceTimePoint now) const;
+    /** @brief 从选定发布的启用 Public 操作取得支持输入的最大结果预算。 */
+    std::size_t PublicResultBudget(
+        const PluginSelection& selection, std::size_t inputBytes, std::size_t limit, NodeServiceTimePoint now
+    ) const;
     void Release(const NodeLease& lease) noexcept;
     std::optional<NodeSessionIdentity> InvalidateSession(const NodeDispatchTarget& target);
     std::vector<NodeSessionIdentity> ExpireSessions(NodeServiceTimePoint now);
@@ -85,6 +92,8 @@ private:
     std::map<std::pair<std::string, std::string>, std::weak_ptr<NodeSlot>> m_nodeSlots;
     std::unordered_map<std::string, std::weak_ptr<NodePluginSlot>> m_pluginSlots;
     std::map<std::pair<std::string, std::string>, WorkerRouteBucket> m_workersByRelease;
+    std::map<std::string, std::map<std::string, std::set<std::string>, PluginVersionLess>> m_versions;
+    mutable std::shared_ptr<const PluginReleaseSnapshot> m_releaseSnapshot;
     std::uint64_t m_projectionSequence = 0;
 };
 }  // namespace dcp

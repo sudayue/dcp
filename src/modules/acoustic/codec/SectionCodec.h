@@ -11,8 +11,6 @@
 #include "acoustic/InputContract.h"
 
 namespace dcp::acoustic {
-inline constexpr std::string_view kSectionTaskSchema = "acoustic.section.task";
-inline constexpr std::string_view kSectionResultSchema = "acoustic.section.result";
 inline constexpr unsigned int kSectionProtocolVersion = 1;
 inline constexpr std::size_t kMaxSectionGridCells = kMaxAcousticCells;
 

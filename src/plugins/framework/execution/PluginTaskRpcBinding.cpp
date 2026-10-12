@@ -1,15 +1,15 @@
 #include "PluginTaskRpcBinding.h"
 
-#include "task_v8.pb.h"
+#include "task_v9.pb.h"
 
 namespace dcp::plugin {
 TaskRpcBinding BindPluginTaskRpc()
 {
-    const auto* service = task::v8::TaskInvocationService::descriptor();
+    const auto* service = task::v9::TaskInvocationService::descriptor();
     return {
-        service->FindMethodByName("InvokeChild"), service->FindMethodByName("AuthorizeExecution"),
-        service->FindMethodByName("ReportExecutionState"), service->FindMethodByName("CancelChild"),
-        service->FindMethodByName("InvokeChildStream")
+        service->FindMethodByName("AuthorizeExecution"), service->FindMethodByName("ReportExecutionState"),
+        service->FindMethodByName("CancelChild"), service->FindMethodByName("InvokeChildStream"),
+        service->FindMethodByName("QueryTaskDelivery")
     };
 }
 }  // namespace dcp::plugin

@@ -9,12 +9,10 @@
 
 namespace dcp::plugin {
 inline constexpr std::string_view kModelOperation = "model.invoke";
-inline constexpr std::string_view kModelSchema = "model.json";
-inline constexpr std::uint32_t kModelSchemaVersion = 1;
 /** @brief Model 输入和成功输出共用的 JSON 值合同；不参与包格式、ABI 或运行生命周期。 */
-inline PayloadSchema ModelPayloadSchema()
+inline execution_contract::PayloadEncoding ModelEncoding()
 {
-    return {std::string(kModelSchema), kModelSchemaVersion, execution_contract::PayloadEncoding::kJson};
+    return execution_contract::PayloadEncoding::kJson;
 }
 }  // namespace dcp::plugin
 #endif

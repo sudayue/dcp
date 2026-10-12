@@ -27,7 +27,7 @@ struct PluginRuntimeOptions
     std::shared_ptr<RuntimeAdmission> admission;
     std::shared_ptr<RuntimeActivity> activity;
     std::shared_ptr<PluginShutdown> shutdown;
-    std::shared_ptr<payload::FileStore> files;
+    std::shared_ptr<storage::FileStore> files;
 };
 
 struct PluginRuntimeSnapshot
@@ -36,7 +36,7 @@ struct PluginRuntimeSnapshot
     WorkflowRuntimeSnapshot workflow;
     RuntimeAdmissionSnapshot admission;
     ExecutionTrackerSnapshot executions;
-    payload::FileStoreSnapshot payload;
+    storage::FileStoreSnapshot payload;
     std::size_t activity = 0;
     bool stopping = false;
 };
@@ -61,7 +61,8 @@ public:
         PluginRuntime& m_owner;
         std::shared_ptr<Request> m_request;
     };
-    /** @brief 校验和授权先于正文接收；失败不留下待执行任务，成功记录须覆盖接收尾部。
+    /** @brief 合同校验与资源预留先于正文接收，完整输入之后取得一次执行授权。
+     * 失败不留下待执行任务，成功记录须覆盖接收尾部。
      * 未提交即释放的记录报告未派发并归还资源；不自动恢复或重执行。
      */
     std::variant<std::shared_ptr<Task>, TaskOutcome> PrepareTask(
@@ -87,7 +88,7 @@ public:
         std::string expectedInstanceId, execution_contract::BoundExecution invocation,
         std::chrono::steady_clock::time_point deadline, execution_contract::ExecutionDone done
     );
-    /** @brief 本地载荷执行入口；绑定元数据须与输入 schema 和真实长度一致。
+    /** @brief 本地载荷执行入口；绑定元数据须与输入编码和真实长度一致。
      * 结果直接交付调用方，不发布远端引用；完成与真实退出遵循 Execute 的相同合同。
      */
     void ExecuteTask(

@@ -42,13 +42,14 @@ TRANSPORT = {target for target, record in MODULE_ROLES.items() if record["role"]
 ASSEMBLY = {target for target, record in MODULE_ROLES.items() if record["role"] == "assembly"}
 MASTER = {"dcp_master", "dcp_master_app"}
 WORKER = {"dcp_worker", "dcp_worker_app"}
-PLATFORM_PROTOCOL = {"dcp_protocol_node_control_v8", "dcp_protocol_node_execution_v8", "dcp_protocol_task_control_v8"}
-SHARED_PROTOCOL = {"dcp_protocol_common_v8", "dcp_protocol_task_v8", "dcp_protocol_task_stream_v8",
-                   "dcp_protocol_plugin_v8", "dcp_protocol_plugin_registration_v8"}
+PLATFORM_PROTOCOL = {"dcp_protocol_node_control_v9", "dcp_protocol_node_execution_v9", "dcp_protocol_task_control_v9"}
+SHARED_PROTOCOL = {"dcp_protocol_common_v9", "dcp_protocol_task_v9", "dcp_protocol_task_stream_v9",
+                   "dcp_protocol_plugin_v9", "dcp_protocol_plugin_registration_v9"}
 PLATFORM = PLATFORM_PROTOCOL | {target for target, record in MODULE_ROLES.items() if record["module"].startswith("platform.")}
 GENERIC_PLUGIN = {target for target, record in MODULE_ROLES.items() if record["module"] == "plugins.framework"}
 PLUGIN = GENERIC_PLUGIN | {"dcp_acoustic", "dcp_acoustic_execution", "dcp_model", "dcp_model_adapter"}
-DATA = {"dcp_payload", "dcp_task_runtime", "dcp_task_stream", "dcp_execution_contract", "dcp_execution_codec", "dcp_execution_client"}
+FOUNDATIONS = {"dcp_file", "dcp_crypto", "dcp_storage", "dcp_payload"}
+DATA = FOUNDATIONS | {"dcp_payload", "dcp_task_runtime", "dcp_task_stream", "dcp_execution_contract", "dcp_execution_codec", "dcp_execution_client"}
 CORES = {"dcp_execution_contract", "dcp_platform_job_values", "dcp_platform_node_values", "dcp_platform_execution_values"}
 CORE_TESTS = {"dcp_contracts_payload_contract_test", "dcp_contracts_execution_contract_test", "dcp_contracts_plugin_contract_test",
               "dcp_platform_job_values_test", "dcp_platform_execution_admission_test", "dcp_platform_job_task_tree_test",
@@ -138,6 +139,10 @@ def is_acoustic_business(target):
 
 
 def forbidden(source, target):
+    if source in FOUNDATIONS and (target in CORES | TRANSPORT | ASSEMBLY or is_rpc(target) or is_sqlite(target)):
+        return True
+    if source in {"dcp_file", "dcp_crypto"} and target in STATE:
+        return True
     if source in STATE and (
             target in TRANSPORT | ASSEMBLY or target.startswith("dcp_protocol_") or
             target in {"dcp_execution_client", "dcp_execution_codec", "dcp_plugin_identity_resolver"} or
@@ -290,13 +295,15 @@ def layer_source_errors(path, source):
                       ROOT / "src/platform" / include, ROOT / "src/modules" / include]
         dependency = next((header_owner(candidate) for candidate in candidates if header_owner(candidate)), None)
         dep_role = MODULE_ROLES.get(dependency, {}).get("role")
+        if owner in FOUNDATIONS and dependency and forbidden(owner, dependency):
+            errors.append(f"基础设施禁止包含业务或通信实现：{path}: {include}")
         if role == "values" and dep_role in {"state", "transport", "assembly"}:
             errors.append(f"值规则禁止包含有状态或传输实现：{path}: {include}")
         if role == "state" and (include.endswith(".pb.h") or include.startswith(("brpc/", "google/protobuf/")) or
                                 dep_role in {"transport", "assembly"} or re.search(r"(?:^|/)(?:rpc|app|Rpc|App)/", include)):
             errors.append(f"运行时禁止依赖协议或应用实现：{path}: {include}")
         if owner in DATA | GENERIC_PLUGIN and (dependency in PLATFORM or
-                Path(include).name in {"node_control_v8.pb.h", "node_execution_v8.pb.h", "task_control_v8.pb.h"}):
+                Path(include).name in {"node_control_v9.pb.h", "node_execution_v9.pb.h", "task_control_v9.pb.h"}):
             errors.append(f"公共能力/插件禁止包含平台内部实现或协议：{path}: {include}")
         if owner in PLATFORM and dependency in GENERIC_PLUGIN:
             errors.append(f"平台禁止包含插件宿主实现：{path}: {include}")

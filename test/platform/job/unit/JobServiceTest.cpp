@@ -21,6 +21,7 @@
 #include "projection/RuntimeDb.h"
 #include "support/InvocationTestSupport.h"
 #include "support/JobTestSupport.h"
+#include "support/NativeTaskTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
 
 namespace dcp {
@@ -45,7 +46,7 @@ protected:
         JobResultStoreOptions storeOptions;
         storeOptions.directory = m_directory / "results";
         storeOptions.maxTotalBytes = 4096;
-        storeOptions.maxResultBytes = 1024;
+        storeOptions.maxFileBytes = 1024;
         storeOptions.minFreeBytes = 0;
         m_store = std::make_unique<JobResultStore>(storeOptions);
         JobRegistryOptions registryOptions;
@@ -61,12 +62,16 @@ protected:
         ASSERT_TRUE(m_workers->RegisterNode(m_session.endpoint, m_session.instanceId, 4).accepted);
         Report({test::MakeJobDescriptor()});
         TaskExecutionPort port;
-        port.execute = [this](NodeDispatchTarget target, BoundExecution invocation, JobTimePoint, ExecutionDone done) {
+        port = [this](
+                   NodeDispatchTarget target, BoundExecution invocation, JobTimePoint,
+                   TaskPayloadReceiverFactory receiver, TaskDone done
+               ) {
             ++m_calls;
             std::lock_guard<std::mutex> lock(m_mutex);
             const auto taskId = invocation.binding.taskId;
-            auto completion = [this, taskId, done = std::move(done)](ExecutionOutcome outcome) mutable {
-                done(std::move(outcome));
+            auto completion = [this, taskId, done = std::move(done),
+                               receiver = std::move(receiver)](ExecutionOutcome outcome) mutable {
+                done(test::DeliverTaskResult(std::move(outcome), receiver));
                 m_coordinator->ReportExecutionExited(taskId);
             };
             m_pending.push_back({std::move(target), std::move(invocation), std::move(completion)});

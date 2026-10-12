@@ -1,0 +1,21 @@
+syntax = "proto3";
+package dcp.node.v9;
+import "execution_v9.proto";
+import "task_stream_v9.proto";
+option cc_enable_arenas = true;
+option cc_generic_services = true;
+
+service NodeExecutionService {
+    rpc WorkerProbe(WorkerProbeRequest) returns (WorkerProbeResponse);
+    rpc PublishTask(dcp.task_stream.v9.TaskStreamOpenRequest) returns (dcp.task_stream.v9.TaskStreamOpenResponse);
+    rpc CancelExecution(dcp.execution.v9.ExecutionControlRequest) returns (dcp.execution.v9.ExecutionControlResponse);
+    rpc QueryExecutionState(dcp.execution.v9.ExecutionControlRequest) returns (dcp.execution.v9.ExecutionStateResponse);
+}
+message WorkerProbeRequest {
+    uint32 protocol_version = 10;
+}
+message WorkerProbeResponse {
+    string instance_id = 1;
+    uint32 capacity = 2;
+    uint32 protocol_version = 10;
+}

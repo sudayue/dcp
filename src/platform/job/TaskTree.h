@@ -85,7 +85,7 @@ public:
     };
     TaskTree(
         std::string rootTaskId, dcp::PluginRelease rootRelease, TaskOperation rootOperation,
-        std::vector<dcp::PluginRelease> dependencies, TaskTimePoint deadline, TaskTreeLimits limits = {}
+        std::shared_ptr<const PluginReleaseSnapshot> releases, TaskTimePoint deadline, TaskTreeLimits limits = {}
     );
     TaskTree(const TaskTree&) = delete;
     TaskTree& operator=(const TaskTree&) = delete;
@@ -98,6 +98,8 @@ public:
     ConstIterator End() const noexcept;
     /** @brief 返回树所属根任务身份，借用至树销毁。 */
     const std::string& RootTaskId() const noexcept;
+    /** @brief 返回根接纳时冻结的发布，未知插件正常缺失；借用不越过树寿命。 */
+    const PluginRelease* FrozenRelease(const std::string& pluginId) const noexcept;
     /** @brief 只为已准入、未关闭且未绑定的任务绑定一次目的地。 */
     bool BindExecution(const std::string& taskId, TaskDestination destination);
     /** @brief 回滚未绑定的非根叶节点；已交付执行、具有孩子或未知身份返回 false。 */
@@ -133,7 +135,7 @@ private:
     std::optional<TaskAdmissionFailure> ValidateTask(const std::string& taskId, TaskTimePoint now) const;
     Nodes m_nodes;
     std::unordered_map<std::string, Iterator> m_tasks;
-    std::unordered_map<std::string, dcp::PluginRelease> m_releases;
+    std::shared_ptr<const PluginReleaseSnapshot> m_releases;
     std::set<std::pair<std::string, std::string>> m_cancelledCalls;
     TaskTreeLimits m_limits;
     bool m_closed = false;

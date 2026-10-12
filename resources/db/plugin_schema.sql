@@ -1,4 +1,4 @@
--- DCP 静态插件登记 Schema v7；运行目录和执行状态不存放在此库。
+-- DCP 静态插件登记 Schema v8；Model 身份来自目录组合键。
 -- 未知包内容的旧登记保留 NULL 摘要，必须经显式登记绑定后才允许启动。
 PRAGMA foreign_keys = ON;
 BEGIN IMMEDIATE;
@@ -16,7 +16,17 @@ CREATE TABLE plugin (
         CHECK (adapter = '' OR (length(adapter) BETWEEN 1 AND 128
             AND substr(adapter, 1, 1) GLOB '[a-z]' AND adapter NOT GLOB '*[^a-z0-9._-]*'
             AND instr(adapter, char(0)) = 0)),
-    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
+    function_type TEXT,
+    model_id TEXT,
+    UNIQUE(function_type, model_id),
+    CHECK ((adapter = 'model' AND function_type IS NOT NULL AND model_id IS NOT NULL
+            AND length(function_type) BETWEEN 1 AND 128
+            AND substr(function_type, 1, 1) GLOB '[a-z]'
+            AND function_type NOT GLOB '*[^a-z0-9._-]*'
+            AND length(model_id) BETWEEN 1 AND 128 AND substr(model_id, 1, 1) GLOB '[1-9]'
+            AND model_id NOT GLOB '*[^0-9]*'
+            AND plugin_id = 'model.' || function_type || '.' || model_id)
+        OR (adapter != 'model' AND function_type IS NULL AND model_id IS NULL))
 );
 
 CREATE TABLE plugin_release (
@@ -34,7 +44,6 @@ CREATE TABLE plugin_release (
         CHECK (external_version IS NULL OR (length(external_version) BETWEEN 1 AND 128
             AND external_version NOT GLOB '*[^!-~]*' AND instr(external_version, '/') = 0
             AND instr(external_version, char(92)) = 0 AND instr(external_version, char(0)) = 0)),
-    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
     PRIMARY KEY (plugin_id, version),
     CHECK ((external_name IS NULL) = (external_version IS NULL))
 );
@@ -46,5 +55,5 @@ BEGIN
     SELECT RAISE(ABORT, '同一插件版本的包摘要不能覆盖');
 END;
 
-PRAGMA user_version = 7;
+PRAGMA user_version = 8;
 COMMIT;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""安全迁移 DCP plugin.db 到 Schema v7。
+"""安全迁移 DCP plugin.db 到 Schema v8。
 
 使用 v2 -> v3 -> v4 -> v5 -> v6 -> v7 的明确迁移链；v5 身份通过审核映射转录。
 未知登记要求显式映射，禁止生成包摘要；迁移前应停止修改静态库的进程。
@@ -14,11 +14,12 @@ import sqlite3
 import sys
 import tempfile
 
-from plugin_registry import RegistryError, validate_registry, valid_id, valid_text, valid_version, valid_digest
+from plugin_registry import RegistryError, validate_registry, valid_id, valid_text, valid_version, valid_digest, model_identity, normalize_version
+from legacy_registry_v7 import validate_registry as validate_v7_registry
 import uuid
 
 
-CURRENT_SCHEMA_VERSION = 7
+CURRENT_SCHEMA_VERSION = 8
 MIGRATION_FILES = {
     2: "002_to_003.sql",
     3: "003_to_004.sql",
@@ -33,7 +34,7 @@ class MigrationError(RuntimeError):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="迁移已有 plugin.db 到 Schema v7")
+    parser = argparse.ArgumentParser(description="迁移已有 plugin.db 到 Schema v8")
     parser.add_argument("--database", required=True, help="待迁移 plugin.db 路径")
     parser.add_argument(
         "--migrations",
@@ -48,7 +49,7 @@ def parse_args():
     parser.add_argument(
         "--require-current",
         action="store_true",
-        help="要求数据库已经是严格合法的 Schema v7，不执行迁移",
+        help="要求数据库已经是严格合法的 Schema v8，不执行迁移",
     )
     parser.add_argument("--identity-map", help="站点旧身份到新 plugin_id 的显式 JSON 映射")
     return parser.parse_args()
@@ -332,6 +333,8 @@ def read_mapping(path):
         raise MigrationError("身份映射必须为 JSON 数组")
     result = {}
     for row in rows:
+        if isinstance(row, dict) and "old_plugin_id" in row:
+            continue
         if not isinstance(row, dict):
             raise MigrationError("身份映射行必须为对象")
         key = (row["type"], row["subtype"], row["id"], row["name"])
@@ -494,14 +497,61 @@ def validate_source(connection, version):
         validate_v5_schema(connection)
     elif version == 6:
         validate_v6_registry(connection)
+    elif version == 7:
+        validate_v7_registry(connection)
     else:
-        raise MigrationError(f"不支持从 Schema v{version} 迁移到 v7")
+        raise MigrationError(f"不支持从 Schema v{version} 迁移到 v8")
 
+
+
+def transcript_v7(connection, migration_directory, explicit_mapping=None):
+    records = json.loads((Path(migration_directory) / "007_to_008.json").read_text())
+    if explicit_mapping:
+        records += json.loads(Path(explicit_mapping).read_text())
+    mappings = {}
+    for row in records:
+        old_id = row.get("old_plugin_id", row.get("plugin_id"))
+        if old_id in mappings:
+            raise MigrationError("旧逻辑身份存在重复组合映射")
+        mappings[old_id] = model_identity(row["function_type"], row["model_id"])
+    plugins = {}
+    releases = {}
+    old_plugins = list(connection.execute("SELECT * FROM plugin"))
+    old_releases = list(connection.execute("SELECT * FROM plugin_release"))
+    identities = {}
+    for old_id, display_name, adapter, _ in old_plugins:
+        if adapter == "model":
+            if old_id not in mappings:
+                raise MigrationError(f"未知 Model 身份要求显式组合映射：{old_id}")
+            identity, function_type, model_id = mappings[old_id]
+        else:
+            identity, function_type, model_id = old_id, None, None
+        plugin = (identity, display_name, adapter, function_type, model_id)
+        if identity in plugins and plugins[identity] != plugin:
+            raise MigrationError("身份归并的目录元数据冲突")
+        plugins[identity] = plugin
+        identities[old_id] = identity
+    for old_id, version, digest, name, external_version, _ in old_releases:
+        release = (identities[old_id], normalize_version(version), digest, name, external_version)
+        key = release[:2]
+        previous = releases.get(key)
+        if previous:
+            if previous[3:] != release[3:] or (previous[2] and digest and previous[2] != digest):
+                raise MigrationError("归并发布的摘要或外部元数据冲突")
+            if previous[2]:
+                release = previous
+        releases[key] = release
+    connection.execute("DROP TABLE plugin_release")
+    connection.execute("DROP TABLE plugin")
+    connection.executescript((Path(migration_directory).parent / "plugin_schema.sql").read_text())
+    connection.executemany("INSERT INTO plugin VALUES(?,?,?,?,?)", plugins.values())
+    connection.executemany("INSERT INTO plugin_release VALUES(?,?,?,?,?)", releases.values())
+    validate_registry(connection)
 
 def migrate_copy(database_path, migration_directory, explicit_mapping=None):
     with sqlite3.connect(database_path) as connection:
         source_version = schema_version(connection)
-        if source_version == 7:
+        if source_version == 8:
             validate_registry(connection)
             return source_version, False
         validate_source(connection, source_version)
@@ -533,7 +583,8 @@ def migrate_copy(database_path, migration_directory, explicit_mapping=None):
                     raise MigrationError("v6 转录前丢失旧登记")
                 transcript_v5(connection, mappings)
     with sqlite3.connect(database_path) as connection:
-        validate_registry(connection)
+        validate_v7_registry(connection)
+        transcript_v7(connection, migration_directory, explicit_mapping)
     return source_version, True
 
 
@@ -594,19 +645,19 @@ def main():
     try:
         if args.require_current:
             validate_current_database(args.database)
-            print(f"plugin.db Schema v7 严格校验通过: {Path(args.database).absolute()}")
+            print(f"plugin.db Schema v8 严格校验通过: {Path(args.database).absolute()}")
             return 0
         source_version, migrated, backup_path = migrate_database(args.database, args.migrations, args.check_only, args.identity_map)
     except (OSError, sqlite3.Error, MigrationError, RegistryError, ValueError, KeyError, TypeError) as error:
         print(f"错误: plugin.db 迁移失败: {error}", file=sys.stderr)
         return 1
     if args.check_only:
-        print(f"plugin.db v{source_version}->v7 迁移预检通过" if migrated else "plugin.db Schema v7 校验通过")
+        print(f"plugin.db v{source_version}->v8 迁移预检通过" if migrated else "plugin.db Schema v8 校验通过")
     elif migrated:
-        print(f"plugin.db 已从 v{source_version} 迁移到 v7: {Path(args.database).absolute()}")
+        print(f"plugin.db 已从 v{source_version} 迁移到 v8: {Path(args.database).absolute()}")
         print(f"迁移前备份: {backup_path}")
     else:
-        print("plugin.db 已是 Schema v7，校验通过")
+        print("plugin.db 已是 Schema v8，校验通过")
     return 0
 
 

@@ -1,6 +1,6 @@
 /**
  * @file RuntimeDb.cpp
- * @brief schema7节点、插件实例与操作能力单向投影，不参与路由
+ * @brief schema8节点、插件实例与操作能力单向投影，不参与路由
  */
 
 #include "RuntimeDb.h"
@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include "contracts/PluginContract.h"
+#include "infra/file/UniqueFileDescriptor.h"
 #include "infra/log/Log.h"
 #include "node/NodeDirectory.h"
 
@@ -28,7 +29,7 @@ namespace dcp {
 namespace {
 
 constexpr const char* kSchemaSql = R"(
-PRAGMA user_version = 7;
+PRAGMA user_version = 8;
 PRAGMA foreign_keys = ON;
 -- WAL 模式：本进程单写 + dcpctl 等外部工具只读，读写不再互斥，
 -- 避免外部慢查询阻塞写入触发 BUSY 永久降级
@@ -39,7 +40,7 @@ CREATE TABLE IF NOT EXISTS runtime_meta (
     owner_pid INTEGER NOT NULL CHECK (owner_pid > 0),
     mode TEXT NOT NULL CHECK (mode IN ('master', 'standalone', 'platform')),
     ready INTEGER NOT NULL CHECK (ready IN (0, 1)),
-    projection_kind TEXT NOT NULL DEFAULT 'dcp.platform.runtime.v7' CHECK (projection_kind='dcp.platform.runtime.v7')
+    projection_kind TEXT NOT NULL DEFAULT 'dcp.platform.runtime.v8' CHECK (projection_kind='dcp.platform.runtime.v8')
 );
 
 CREATE TABLE IF NOT EXISTS worker_runtime (
@@ -74,12 +75,8 @@ CREATE TABLE IF NOT EXISTS operation_runtime (
     operation TEXT NOT NULL,
     kind TEXT NOT NULL CHECK(kind IN ('Workflow','Compute')),
     visibility TEXT NOT NULL CHECK(visibility IN ('Public','Internal')),
-    input_schema TEXT NOT NULL,
-    input_version INTEGER NOT NULL,
-    input_encoding TEXT NOT NULL,
-    output_schema TEXT NOT NULL,
-    output_version INTEGER NOT NULL,
-    output_encoding TEXT NOT NULL,
+    input_encoding TEXT NOT NULL CHECK(input_encoding IN ('json','protobuf')),
+    output_encoding TEXT NOT NULL CHECK(output_encoding IN ('json','protobuf')),
     enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
     max_input_bytes INTEGER NOT NULL CHECK(max_input_bytes >= 0),
     max_result_bytes INTEGER NOT NULL CHECK(max_result_bytes >= 0),
@@ -124,6 +121,19 @@ bool BindText(sqlite3_stmt* statement, int index, const std::string& value)
            SQLITE_OK;
 }
 
+std::string EncodingName(PayloadEncoding encoding)
+{
+    switch (encoding) {
+        case PayloadEncoding::kJson:
+            return "json";
+        case PayloadEncoding::kProtobuf:
+            return "protobuf";
+        case PayloadEncoding::kUnspecified:
+            return {};
+    }
+    return {};
+}
+
 bool RemoveProjectionFile(const std::filesystem::path& path)
 {
     std::error_code error;
@@ -150,15 +160,21 @@ bool CanReplaceProjection(const std::filesystem::path& path)
     }
     const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> owned(database, &sqlite3_close);
     auto version = Prepare(database, "PRAGMA user_version");
-    if (!version || sqlite3_step(version.get()) != SQLITE_ROW || sqlite3_column_int(version.get(), 0) != 7) {
+    if (!version || sqlite3_step(version.get()) != SQLITE_ROW) {
         return false;
     }
+    const int schemaVersion = sqlite3_column_int(version.get(), 0);
     auto marker = Prepare(database, "SELECT projection_kind FROM runtime_meta WHERE singleton=1");
     if (!marker || sqlite3_step(marker.get()) != SQLITE_ROW) {
         return false;
     }
     const auto* text = sqlite3_column_text(marker.get(), 0);
-    return text && std::string(reinterpret_cast<const char*>(text)) == "dcp.platform.runtime.v7";
+    if (!text) {
+        return false;
+    }
+    const std::string projectionKind(reinterpret_cast<const char*>(text));
+    return (schemaVersion == 7 && projectionKind == "dcp.platform.runtime.v7") ||
+           (schemaVersion == 8 && projectionKind == "dcp.platform.runtime.v8");
 }
 
 }  // namespace
@@ -170,15 +186,9 @@ struct RuntimeDb::OwnerLock
         : descriptor(open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600))
     {
     }
-    ~OwnerLock()
-    {
-        if (descriptor >= 0) {
-            close(descriptor);
-        }
-    }
     OwnerLock(const OwnerLock&) = delete;
     OwnerLock& operator=(const OwnerLock&) = delete;
-    int descriptor;
+    file::UniqueFileDescriptor descriptor;
 };
 
 RuntimeDb::RuntimeDb(RuntimeDbOptions options)
@@ -222,11 +232,11 @@ RuntimeDbInitResult RuntimeDb::Initialize(int ownerPid)
     m_requestedReady = requestedReady;
     if (!m_ownerLock) {
         auto ownerLock = std::make_unique<OwnerLock>(canonicalPath.string() + ".lock");
-        if (ownerLock->descriptor < 0) {
+        if (ownerLock->descriptor.Get() < 0) {
             WARNLOG("RuntimeDb 无法打开所有权锁：%s", canonicalPath.c_str());
             return RuntimeDbInitResult::kProjectionUnavailable;
         }
-        if (flock(ownerLock->descriptor, LOCK_EX | LOCK_NB) != 0) {
+        if (flock(ownerLock->descriptor.Get(), LOCK_EX | LOCK_NB) != 0) {
             const int lockError = errno;
             if (lockError == EWOULDBLOCK || lockError == EAGAIN) {
                 WARNLOG("RuntimeDb 已由其他进程占用：%s", canonicalPath.c_str());
@@ -239,10 +249,12 @@ RuntimeDbInitResult RuntimeDb::Initialize(int ownerPid)
     }
 
     if (!CanReplaceProjection(m_options.dbPath)) {
-        WARNLOG("保留旧库或非受管库，不重建投影：%s；请配置新的platform_runtime_v7.db路径", m_options.dbPath.c_str());
+        WARNLOG(
+            "保留未知库或标记不匹配的库，不重建投影：%s；请配置新的platform_runtime_v8.db路径", m_options.dbPath.c_str()
+        );
         return RuntimeDbInitResult::kProjectionUnavailable;
     }
-    // 取得锁并确认schema7受管标记后才重建；旧库及非投影文件不删除。
+    // 取得锁并确认版本与受管标记匹配后才重建；未知库及非投影文件不删除。
     if (!RemoveProjectionFile(m_options.dbPath) || !RemoveProjectionFile(m_options.dbPath.string() + "-wal") ||
         !RemoveProjectionFile(m_options.dbPath.string() + "-shm")) {
         return RuntimeDbInitResult::kProjectionUnavailable;
@@ -300,7 +312,7 @@ bool RuntimeDb::SetReady(bool ready)
 
 bool RuntimeDb::WriteOperationsLocked(const PluginInstanceAdvertisement& instance)
 {
-    constexpr const char* kInsert = "INSERT INTO operation_runtime VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)";
+    constexpr const char* kInsert = "INSERT INTO operation_runtime VALUES(?,?,?,?,?,?,?,?,?)";
     const auto& advertisement = instance.advertisement;
     for (const auto& operation : advertisement.definition.operations) {
         const auto enabled = std::find_if(
@@ -309,24 +321,17 @@ bool RuntimeDb::WriteOperationsLocked(const PluginInstanceAdvertisement& instanc
         );
         const bool isEnabled = enabled != advertisement.capabilities.enabledOperations.end();
         auto insert = Prepare(m_db, kInsert);
-        const auto encoding = [](execution_contract::PayloadEncoding value) {
-            return value == execution_contract::PayloadEncoding::kJson ? std::string("json") : std::string("protobuf");
-        };
         if (!insert || !BindText(insert.get(), 1, instance.instanceId) || !BindText(insert.get(), 2, operation.name) ||
             !BindText(insert.get(), 3, operation.kind == PluginOperationKind::kWorkflow ? "Workflow" : "Compute") ||
             !BindText(
                 insert.get(), 4, operation.visibility == PluginOperationVisibility::kPublic ? "Public" : "Internal"
             ) ||
-            !BindText(insert.get(), 5, operation.input.id) ||
-            sqlite3_bind_int64(insert.get(), 6, operation.input.version) != SQLITE_OK ||
-            !BindText(insert.get(), 7, encoding(operation.input.encoding)) ||
-            !BindText(insert.get(), 8, operation.output.id) ||
-            sqlite3_bind_int64(insert.get(), 9, operation.output.version) != SQLITE_OK ||
-            !BindText(insert.get(), 10, encoding(operation.output.encoding)) ||
-            sqlite3_bind_int(insert.get(), 11, isEnabled ? 1 : 0) != SQLITE_OK ||
-            sqlite3_bind_int64(insert.get(), 12, static_cast<sqlite3_int64>(isEnabled ? enabled->maxInputBytes : 0)) !=
+            !BindText(insert.get(), 5, EncodingName(operation.inputEncoding)) ||
+            !BindText(insert.get(), 6, EncodingName(operation.outputEncoding)) ||
+            sqlite3_bind_int(insert.get(), 7, isEnabled ? 1 : 0) != SQLITE_OK ||
+            sqlite3_bind_int64(insert.get(), 8, static_cast<sqlite3_int64>(isEnabled ? enabled->maxInputBytes : 0)) !=
                 SQLITE_OK ||
-            sqlite3_bind_int64(insert.get(), 13, static_cast<sqlite3_int64>(isEnabled ? enabled->maxResultBytes : 0)) !=
+            sqlite3_bind_int64(insert.get(), 9, static_cast<sqlite3_int64>(isEnabled ? enabled->maxResultBytes : 0)) !=
                 SQLITE_OK ||
             !StepDoneLocked(insert.get(), "写入操作能力")) {
             return false;
@@ -344,18 +349,11 @@ bool RuntimeDb::WritePluginsLocked(
         const auto& descriptor = advertisement.definition;
         nlohmann::json operations = nlohmann::json::array();
         nlohmann::json enabled = nlohmann::json::array();
-        const auto schema = [](const PayloadSchema& value) {
-            return nlohmann::json{
-                {"id", value.id},
-                {"version", value.version},
-                {"encoding", value.encoding == execution_contract::PayloadEncoding::kJson ? "json" : "protobuf"}
-            };
-        };
         for (const auto& operation : descriptor.operations) {
             operations.push_back(
                 {{"name", operation.name},
-                 {"input", schema(operation.input)},
-                 {"output", schema(operation.output)},
+                 {"input_encoding", EncodingName(operation.inputEncoding)},
+                 {"output_encoding", EncodingName(operation.outputEncoding)},
                  {"kind", operation.kind == PluginOperationKind::kWorkflow ? "Workflow" : "Compute"},
                  {"visibility", operation.visibility == PluginOperationVisibility::kPublic ? "Public" : "Internal"}}
             );

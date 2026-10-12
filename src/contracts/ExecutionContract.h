@@ -36,6 +36,7 @@ struct ExecutionCall
     ExecutionRequest request;
     std::uint64_t remainingTimeoutMs = 120000;
     std::size_t maxResultBytes = 64 * 1024 * 1024;
+    std::shared_ptr<const PluginReleaseSnapshot> frozenReleases;
 };
 /** @brief 控制端冻结的完整执行绑定；线上请求必须包含全部身份。 */
 struct ExecutionBinding
@@ -78,6 +79,7 @@ struct ExecutionAuthorization
     std::size_t maxResultBytes = 0;
     std::size_t inputBytes = 0;
     std::string requesterInstanceId;
+    PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
 };
 
 /** @brief 调用的冻结合同、关联及正文长度，不包含输入或执行实例。 */
@@ -88,6 +90,7 @@ struct CallMetadata
     std::size_t inputBytes = 0;
     std::uint64_t remainingTimeoutMs = 0;
     std::size_t maxResultBytes = 0;
+    PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
 };
 /** @brief 子任务申请的父来源；具体执行绑定由控制端选择后建立。 */
 struct ChildCallMetadata
@@ -114,7 +117,7 @@ std::optional<std::string> ValidateExecutionReceipt(const ExecutionReceipt& rece
 template <typename TInvocation>
 PluginSelection MakePluginSelection(const TInvocation& invocation)
 {
-    return {invocation.target, invocation.request.operation, invocation.request.input.Schema()};
+    return {invocation.target, invocation.request.operation};
 }
 /** @brief 跨内部层级共享的执行结果码 */
 enum class ExecutionCode
@@ -160,7 +163,7 @@ struct ExecutionOutcome
     std::variant<ExecutionSuccess, ExecutionFailure> value = ExecutionFailure{};
     std::string message;
 
-    /** @brief 建立完整成功结果；schema 或实际回执非法时抛出 std::invalid_argument。 */
+    /** @brief 建立完整成功结果；编码或实际回执非法时抛出 std::invalid_argument。 */
     static ExecutionOutcome Succeeded(ExecutionPayload result, std::string message, ExecutionReceipt receipt);
     /** @brief 建立失败值；code 为 kSucceeded 时抛出 std::invalid_argument。 */
     static ExecutionOutcome Failed(ExecutionCode code, std::string message);
@@ -250,7 +253,7 @@ namespace dcp {
 /** @brief 中转端观察的交付事实；正文由最终调用方拥有，此值不冒充拥有型成功结果。 */
 struct TaskDelivered
 {
-    PayloadSchema schema;
+    PayloadEncoding encoding = PayloadEncoding::kUnspecified;
     std::size_t bytes;
     execution_contract::ExecutionReceipt receipt;
 };

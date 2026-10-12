@@ -7,7 +7,7 @@
 #include "ValueFormat.h"
 namespace dcp {
 namespace {
-/** 实际启用与字节预算由同一规则判断，发布/schema 匹配仍由定义维护。 */
+/** 实际启用与字节预算由同一规则判断，发布/编码匹配仍由定义维护。 */
 std::optional<PluginCapabilityFailure> CheckOperationCapability(
     const std::vector<PluginOperationCapability>& enabled, std::string_view name, std::size_t inputBytes,
     std::size_t resultBytes
@@ -23,16 +23,11 @@ std::optional<PluginCapabilityFailure> CheckOperationCapability(
     }
     return std::nullopt;
 }
-
-bool IsValidText(std::string_view value, std::size_t maxBytes) noexcept
-{
-    return !value.empty() && value.size() <= maxBytes &&
-           std::none_of(value.begin(), value.end(), [](unsigned char c) { return c < 32 || c == 127; });
-}
 }  // namespace
 bool operator==(const PluginOperation& left, const PluginOperation& right) noexcept
 {
-    return left.name == right.name && left.input == right.input && left.output == right.output &&
+    return left.name == right.name && left.inputEncoding == right.inputEncoding &&
+           left.outputEncoding == right.outputEncoding &&
            left.kind == right.kind && left.visibility == right.visibility;
 }
 
@@ -40,16 +35,6 @@ bool operator==(const PluginCapacity& left, const PluginCapacity& right) noexcep
 {
     return std::tie(left.maxRunning, left.maxQueued, left.maxQueuedBytes, left.maxInputBytes, left.maxResultBytes) ==
            std::tie(right.maxRunning, right.maxQueued, right.maxQueuedBytes, right.maxInputBytes, right.maxResultBytes);
-}
-
-bool IsValidPluginVersion(std::string_view value) noexcept
-{
-    if (!IsValidText(value, 128)) {
-        return false;
-    }
-    return std::all_of(value.begin(), value.end(), [](unsigned char character) {
-        return character > 32 && character < 127 && character != '/' && character != '\\';
-    });
 }
 
 bool operator==(const PluginOperationCapability& left, const PluginOperationCapability& right) noexcept
@@ -74,7 +59,7 @@ bool operator!=(const PluginRelease& left, const PluginRelease& right) noexcept
 
 bool operator==(const PluginSelection& left, const PluginSelection& right) noexcept
 {
-    return left.release == right.release && left.operation == right.operation && left.input == right.input;
+    return left.release == right.release && left.operation == right.operation;
 }
 bool operator!=(const PluginSelection& left, const PluginSelection& right) noexcept
 {
@@ -86,7 +71,7 @@ std::optional<std::string> ValidatePluginRelease(const PluginRelease& release)
         return "plugin_id 必须为 1～128 字节的小写标识";
     }
     if (!IsValidPluginVersion(release.version)) {
-        return "version 必须为不含空白或路径的有限版本文本";
+        return "version 必须为合法语义版本，核心版本可省略次版本和修订号";
     }
     if (!IsCanonicalSha256(release.packageDigest)) {
         return "package_digest 必须为小写 SHA-256";
@@ -98,10 +83,10 @@ std::optional<std::string> ValidatePluginOperation(const PluginOperation& operat
     if (!IsValidIdentifier(operation.name)) {
         return "operation.name 必须为合法标识";
     }
-    if (auto error = ValidatePayloadSchema(operation.input)) {
+    if (auto error = ValidatePayloadEncoding(operation.inputEncoding)) {
         return "operation " + operation.name + " 输入：" + *error;
     }
-    if (auto error = ValidatePayloadSchema(operation.output)) {
+    if (auto error = ValidatePayloadEncoding(operation.outputEncoding)) {
         return "operation " + operation.name + " 输出：" + *error;
     }
     if (operation.kind != PluginOperationKind::kCompute && operation.kind != PluginOperationKind::kWorkflow) {
@@ -182,7 +167,7 @@ bool PluginDefinition::Matches(const PluginSelection& selection) const noexcept
         return false;
     }
     const auto* operation = FindPluginOperation(operations, selection.operation);
-    return operation && operation->input == selection.input;
+    return operation != nullptr;
 }
 
 PluginCapabilityMatch PluginDefinition::CheckCapabilities(
@@ -194,7 +179,7 @@ PluginCapabilityMatch PluginDefinition::CheckCapabilities(
         return PluginCapabilityFailure::kContractNotFound;
     }
     const auto* operation = FindPluginOperation(operations, selection.operation);
-    if (!operation || operation->input != selection.input) {
+    if (!operation) {
         return PluginCapabilityFailure::kContractNotFound;
     }
     if (auto failure = CheckOperationCapability(enabled, selection.operation, inputBytes, resultBytes)) {

@@ -2,11 +2,12 @@
 #include "execution/PluginInvocationRpc.h"
 #include "support/PluginCapabilitiesTestSupport.h"
 /** @file PluginExecutionTest.cpp
- * @brief 真实 Worker 与通用插件运行组件的 v3 跨 RPC 消费测试。
+ * @brief 真实执行节点与通用插件运行组件的 v9 订阅消费测试。
  */
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <filesystem>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -25,8 +26,10 @@
 #include "execution/PluginClient.h"
 #include "execution/PluginRegistrationRpc.h"
 #include "infra/identity/Uuid.h"
+#include "job/NodeExecutionClient.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
+#include "support/ExecutionFixture.h"
 #include "support/InvocationTestSupport.h"
 #include "support/PortUtils.h"
 #include "transport/ExecutionCodec.h"
@@ -53,11 +56,6 @@ public:
         ++calls;
         std::unique_lock<std::mutex> lock(m_mutex);
         m_condition.wait(lock, [this] { return !m_blocked; });
-        if (wrongOutputSchema.load()) {
-            return dcp::plugin::ExecutorOutcome::Succeeded(
-                {"wrong.output", 1, PayloadEncoding::kProtobuf, request.input.Bytes()}
-            );
-        }
         return dcp::plugin::ExecutorOutcome::Succeeded(request.input.Bytes());
     }
 
@@ -75,7 +73,6 @@ public:
     }
 
     std::atomic<int> calls{0};
-    std::atomic<bool> wrongOutputSchema{false};
 
 private:
     PluginDefinition m_descriptor;
@@ -106,9 +103,7 @@ protected:
         m_descriptor.displayName = "字节测试插件";
         m_descriptor.release.version = "1.0";
         m_descriptor.release.packageDigest.assign(64, 'a');
-        m_descriptor.operations = {
-            {"echo.copy", {"test.input", 1, PayloadEncoding::kProtobuf}, {"test.output", 1, PayloadEncoding::kProtobuf}}
-        };
+        m_descriptor.operations = {{"echo.copy", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf}};
         m_descriptor.limits.maxQueued = 0;
         m_descriptor.limits.maxQueuedBytes = 0;
         m_descriptor.limits.maxInputBytes = 1024;
@@ -116,18 +111,14 @@ protected:
         m_workerId = GenerateUuidV4();
         m_directory = std::make_unique<PluginDirectory>(PluginDirectoryOptions{std::chrono::milliseconds(60), {}});
         m_client = std::make_unique<PluginClient>();
+        m_filesDirectory = std::filesystem::temp_directory_path() / ("dcp-plugin-execution-" + GenerateUuidV4());
+        storage::FileStoreOptions storage;
+        storage.directory = m_filesDirectory / "source";
+        storage.minFreeBytes = 0;
+        m_streams = std::make_unique<TaskStream>(TaskStreamOptions{std::make_shared<storage::FileStore>(storage)});
         PluginServiceOptions options;
         options.expirySweepInterval = std::chrono::milliseconds(10);
-        options.removedCallback = [this](const node_execution::PluginRemoved& removed) {
-            m_client->RemoveChannel({removed.instance.instanceId, removed.instance.rpcEndpoint});
-        };
-        m_plugins = std::make_unique<PluginService>(
-            std::move(options), *m_directory,
-            [this](
-                node_execution::PluginTarget target, BoundExecution invocation, node_execution::TimePoint deadline,
-                execution_contract::ExecutionDone done
-            ) { m_client->ExecuteAsync(std::move(target), std::move(invocation), deadline, std::move(done)); }
-        );
+        m_plugins = std::make_unique<PluginService>(std::move(options), *m_directory);
         m_registration = std::make_unique<PluginRegistrationRpc>(*m_plugins, [this](const std::string& endpoint) {
             return m_client->Probe(endpoint);
         });
@@ -147,14 +138,14 @@ protected:
             },
             [](const execution_contract::ExecutionState&, const std::string&) { return true; }
         );
-        m_invocationRpc = std::make_unique<PluginInvocationRpc>(
-            *m_tasks, m_workerId,
-            [](execution_contract::ChildInvocation, node_execution::TimePoint, execution_contract::ExecutionDone done) {
-                done(ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "此夹具没有工作流子入口"));
-            },
-            4096
-        );
         m_rpc = std::make_unique<NodeExecutionRpc>(*m_tasks, m_workerId, 4096);
+        m_invocationRpc = std::make_unique<PluginInvocationRpc>(
+            *m_tasks, m_workerId, 4096, std::function<bool(const std::string&, const std::string&)>{},
+            PluginInvocationRpc::PrepareChildStream{},
+            [this](const auto& task, const auto& plugin, brpc::Controller& controller) {
+                return m_rpc->ConnectInput(task, plugin, controller);
+            }
+        );
         ASSERT_TRUE(m_plugins->Start());
         ASSERT_TRUE(m_tasks->Start());
         ASSERT_EQ(m_server.AddService(m_registration.get(), brpc::SERVER_DOESNT_OWN_SERVICE), 0);
@@ -176,6 +167,7 @@ protected:
         process.instanceName = "echo-node";
         process.heartbeatInterval = std::chrono::milliseconds(15);
         process.executionTimeout = std::chrono::milliseconds::zero();
+        process.payloadDirectory = m_filesDirectory / "plugin";
         m_pluginEndpoint = process.listenEndpoint;
         m_app = std::make_unique<plugin::PluginHostApp>(std::move(process), [this](std::string&) {
             auto executor = std::make_unique<ByteExecutor>(m_descriptor);
@@ -207,6 +199,14 @@ protected:
         if (m_tasks) {
             m_tasks->Close();
         }
+        if (m_rpc) {
+            m_rpc->CloseStreams();
+        }
+        if (m_invocationRpc) {
+            m_invocationRpc->CloseStreams();
+        }
+        m_streams->Close();
+        EXPECT_TRUE(m_streams->WaitDrained(std::chrono::seconds(1)));
         m_server.Stop(0);
         if (m_tasks) {
             m_tasks->Stop();
@@ -215,6 +215,8 @@ protected:
         if (m_plugins) {
             m_plugins->Stop();
         }
+        m_streams.reset();
+        std::filesystem::remove_all(m_filesDirectory);
     }
 
     BoundExecution Invocation(std::string input) const
@@ -223,9 +225,7 @@ protected:
         invocation.target = {
             m_descriptor.release.pluginId, m_descriptor.release.version, m_descriptor.release.packageDigest
         };
-        invocation.request = {
-            "test.request-1", "echo.copy", {"test.input", 1, PayloadEncoding::kProtobuf, std::move(input)}
-        };
+        invocation.request = {"test.request-1", "echo.copy", {PayloadEncoding::kProtobuf, std::move(input)}};
         invocation.maxResultBytes = 1024;
         invocation.remainingTimeoutMs = 500;
         const auto root = GenerateUuidV4();
@@ -233,20 +233,41 @@ protected:
         return invocation;
     }
 
-    ExecutionOutcome Execute(const BoundExecution& invocation, std::string workerId = {})
+    ExecutionOutcome Execute(
+        const BoundExecution& invocation, std::string workerId = {},
+        std::optional<node_execution::TimePoint> suppliedDeadline = std::nullopt
+    )
     {
-        execution::v8::ExecuteRequest request;
-        auto pinned = dcp::test::CloneInvocation(invocation);
-        pinned.binding.pluginInstanceId = m_pluginId;
-        protocol::v8::WriteInvocation(std::move(pinned), workerId.empty() ? m_workerId : workerId, &request);
-        execution::v8::ExecuteResponse response;
-        brpc::Controller controller;
-        node::v8::NodeExecutionService_Stub stub(&m_channel);
-        stub.Execute(&controller, &request, &response, nullptr);
-        EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
-        return protocol::v8::ReadOutcome(
-            std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
-            {"test.output", 1, PayloadEncoding::kProtobuf}, invocation.maxResultBytes
+        auto metadata = test::Authorization(invocation);
+        metadata.requesterInstanceId = m_controlId;
+        auto completed = std::make_shared<std::promise<TaskOutcome>>();
+        auto ready = completed->get_future();
+        const auto deadline = suppliedDeadline.value_or(
+            node_execution::TimePoint::clock::now() + std::chrono::milliseconds(invocation.remainingTimeoutMs)
+        );
+        m_nodeClient.ExecuteTaskAsync(
+            {m_platformEndpoint, workerId.empty() ? m_workerId : workerId, m_descriptor,
+             invocation.binding.pluginInstanceId, m_pluginEndpoint},
+            metadata, payload::Payload(invocation.request.input.Bytes()), deadline, *m_streams, {},
+            [completed](TaskOutcome result) { completed->set_value(std::move(result)); }
+        );
+        if (ready.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
+            return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "正式发布结果未到达", {}, {}, true);
+        }
+        auto outcome = ready.get();
+        if (!outcome.IsSucceeded()) {
+            return {
+                std::get<execution_contract::ExecutionFailure>(std::move(outcome.value)), std::move(outcome.message)
+            };
+        }
+        auto& success = std::get<TaskSuccess>(outcome.value);
+        auto body = std::move(success.result).TakeBytes(invocation.maxResultBytes);
+        if (const auto* failure = std::get_if<storage::FileFailure>(&body)) {
+            return ExecutionOutcome::Failed(ExecutionCode::kInternal, failure->message);
+        }
+        return ExecutionOutcome::Succeeded(
+            {success.resultEncoding, std::get<std::string>(std::move(body))}, std::move(outcome.message),
+            std::move(success.receipt)
         );
     }
 
@@ -267,6 +288,9 @@ protected:
     brpc::Channel m_channel;
     std::unique_ptr<plugin::PluginHostApp> m_app;
     ByteExecutor* m_observer = nullptr;
+    NodeExecutionClient m_nodeClient;
+    std::filesystem::path m_filesDirectory;
+    std::unique_ptr<TaskStream> m_streams;
 };
 
 TEST_F(PluginExecutionTest, OpaqueBinarySurvivesBothRpcHopsAndReportsActualAlgorithmInstance)
@@ -296,7 +320,7 @@ TEST_F(PluginExecutionTest, RegistrationAndHeartbeatUseCompleteVerifiedDescripti
     }
     PluginRegistrationClient client({m_platformEndpoint, 500});
     auto forged = m_descriptor;
-    forged.operations.front().output.version = 2;
+    forged.operations.front().outputEncoding = PayloadEncoding::kJson;
     EXPECT_FALSE(client
                      .RegisterPlugin(
                          test::Definition(forged), m_pluginEndpoint, m_pluginId, "echo-node",
@@ -315,12 +339,10 @@ TEST_F(PluginExecutionTest, ExactTargetAndInputBudgetsRejectBeforeAlgorithmExecu
     invocation.request.operation = "echo.other";
     EXPECT_EQ(Execute(dcp::test::CloneInvocation(invocation)).Code(), ExecutionCode::kNotFound);
     invocation = Invocation("{}");
-    invocation.request.input.SetSchema(
-        {invocation.request.input.Schema().id, 2, invocation.request.input.Schema().encoding}
-    );
-    EXPECT_EQ(Execute(dcp::test::CloneInvocation(invocation)).Code(), ExecutionCode::kNotFound);
+    invocation.request.input = {PayloadEncoding::kJson, "{}"};
+    EXPECT_EQ(Execute(dcp::test::CloneInvocation(invocation)).Code(), ExecutionCode::kInvalidArgument);
     invocation = Invocation(std::string(1025, 'x'));
-    EXPECT_EQ(Execute(dcp::test::CloneInvocation(invocation)).Code(), ExecutionCode::kNotFound);
+    EXPECT_EQ(Execute(dcp::test::CloneInvocation(invocation)).Code(), ExecutionCode::kInvalidArgument);
     EXPECT_EQ(m_observer->calls.load(), 0);
 }
 
@@ -336,24 +358,31 @@ TEST_F(PluginExecutionTest, CallerTimeoutPreservesUncertaintyAndActualPluginSlot
 {
     m_observer->Block();
     auto invocation = Invocation("{}");
-    invocation.remainingTimeoutMs = 40;
-    const auto outcome = Execute(dcp::test::CloneInvocation(invocation));
+    invocation.remainingTimeoutMs = 1000;
+    auto running = std::async(std::launch::async, [&] { return Execute(invocation); });
+    ASSERT_TRUE(WaitUntil([this] { return m_observer->calls.load() == 1; }));
+    const auto outcome = running.get();
     EXPECT_EQ(outcome.Code(), ExecutionCode::kTimeout);
     EXPECT_TRUE(outcome.ExecutionMayContinue());
-    // 固定实例已被超时撤销路由；仍保留本地执行记录直到真实退出。
-    EXPECT_EQ(Execute(Invocation("{}")).Code(), ExecutionCode::kNotFound);
+    // 通信尾部可先释放本机请求名额，实际算法仍持有精确插件的执行容量。
+    const auto reserved = m_directory->Find(m_pluginId);
+    if (!reserved) {
+        FAIL() << "阻塞算法对应的插件实例缺失";
+        return;
+    }
+    EXPECT_EQ(reserved->activeInvocations, 1U);
     EXPECT_EQ(m_observer->calls.load(), 1);
     m_observer->Release();
     EXPECT_TRUE(WaitUntil([this] { return m_tasks->ActiveTaskCount() == 0; }));
 }
 
-TEST_F(PluginExecutionTest, WrongCandidateOutputSchemaIsRejected)
+TEST_F(PluginExecutionTest, CandidateBytesUseDeclaredOperationOutputEncoding)
 {
-    m_observer->wrongOutputSchema.store(true);
     const auto outcome = Execute(Invocation("{}"));
-    EXPECT_EQ(outcome.Code(), ExecutionCode::kInternal);
+    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
     EXPECT_FALSE(outcome.ExecutionMayContinue());
-    EXPECT_FALSE(outcome.IsSucceeded());
+    EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).result.Encoding(), PayloadEncoding::kProtobuf);
+    EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).result.Bytes(), "{}");
     EXPECT_EQ(m_observer->calls.load(), 1);
 }
 
@@ -378,14 +407,11 @@ TEST_F(PluginExecutionTest, OldFailureAndHeartbeatCannotAffectRestartedInstanceA
     EXPECT_NE(m_pluginId, oldInstance);
     PluginRegistrationClient registration({m_platformEndpoint, 500});
     EXPECT_FALSE(registration.PluginHeartbeat(m_pluginEndpoint, oldInstance).accepted);
-    auto promise = std::make_shared<std::promise<ExecutionOutcome>>();
-    auto future = promise->get_future();
-    m_plugins->ExecuteAsync(
-        target->Target(), Invocation("{}"), node_execution::TimePoint::clock::now() + std::chrono::seconds(1),
-        [promise](ExecutionOutcome outcome) { promise->set_value(std::move(outcome)); }
-    );
-    ASSERT_EQ(future.wait_for(std::chrono::seconds(2)), std::future_status::ready);
-    EXPECT_EQ(future.get().Code(), ExecutionCode::kUnavailable);
+    auto stale = Invocation("{}");
+    stale.binding.pluginInstanceId = oldInstance;
+    const auto rejected = Execute(stale);
+    EXPECT_EQ(rejected.Code(), ExecutionCode::kNotFound);
+    EXPECT_TRUE(rejected.WasNotStarted());
     EXPECT_TRUE(m_directory->Find(m_pluginId));
     EXPECT_TRUE(Execute(Invocation("{}")).IsSucceeded());
 }
@@ -397,14 +423,7 @@ TEST_F(PluginExecutionTest, ExpiredBeforeDispatchDoesNotReachAlgorithm)
     if (!target) {
         return;
     }
-    auto promise = std::make_shared<std::promise<ExecutionOutcome>>();
-    auto future = promise->get_future();
-    m_client->ExecuteAsync(
-        target->Target(), Invocation("{}"), node_execution::TimePoint::clock::now(),
-        [promise](ExecutionOutcome outcome) { promise->set_value(std::move(outcome)); }
-    );
-    ASSERT_EQ(future.wait_for(std::chrono::seconds(1)), std::future_status::ready);
-    const auto outcome = future.get();
+    const auto outcome = Execute(Invocation("{}"), {}, node_execution::TimePoint::clock::now());
     EXPECT_EQ(outcome.Code(), ExecutionCode::kTimeout);
     EXPECT_FALSE(outcome.ExecutionMayContinue());
     EXPECT_EQ(m_observer->calls.load(), 0);

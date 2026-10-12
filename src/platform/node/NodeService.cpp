@@ -181,6 +181,19 @@ std::vector<PluginDefinition> NodeService::ListPublicPluginPublications() const
     return m_owner->directory.ListPublicPluginPublications(m_options.clockNow());
 }
 
+std::shared_ptr<const PluginReleaseSnapshot> NodeService::FreezeReleases() const
+{
+    std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
+    return m_owner->directory.FreezeReleases(m_options.clockNow());
+}
+
+std::size_t NodeService::PublicResultBudget(const PluginSelection& selection, std::size_t inputBytes, std::size_t limit)
+    const
+{
+    std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
+    return m_owner->directory.PublicResultBudget(selection, inputBytes, limit, m_options.clockNow());
+}
+
 bool NodeService::InvalidateSession(const NodeDispatchTarget& target)
 {
     std::optional<NodeSessionIdentity> removed;

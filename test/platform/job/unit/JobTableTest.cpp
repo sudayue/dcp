@@ -12,7 +12,7 @@
 namespace dcp {
 namespace {
 using namespace std::chrono_literals;
-const PayloadSchema kOutput{"binary.result", 1, execution_contract::PayloadEncoding::kProtobuf};
+constexpr auto kOutput = execution_contract::PayloadEncoding::kProtobuf;
 JobTableOptions Options()
 {
     JobTableOptions options;

@@ -1,0 +1,100 @@
+syntax = "proto3";
+package dcp.task.v9;
+import "common_v9.proto";
+import "execution_v9.proto";
+import "task_stream_v9.proto";
+option cc_enable_arenas = true;
+option cc_generic_services = true;
+
+// 插件只调用本机 InvokeChild；执行节点验证后使用控制服务，不能从 HTTP 创建子 Job。
+service TaskInvocationService {
+    rpc FetchTask(FetchTaskRequest) returns (FetchTaskResponse);
+    rpc QueryTaskOffer(FetchTaskRequest) returns (FetchTaskResponse);
+    rpc FetchTaskStream(dcp.task_stream.v9.TaskStreamOpenRequest) returns (dcp.task_stream.v9.TaskStreamOpenResponse);
+    rpc ReportTaskResult(ReportTaskResultRequest) returns (dcp.execution.v9.ExecutionControlResponse);
+    rpc QueryTaskDelivery(QueryTaskDeliveryRequest) returns (QueryTaskDeliveryResponse);
+    rpc InvokeChildStream(dcp.task_stream.v9.TaskStreamOpenRequest) returns (dcp.task_stream.v9.TaskStreamOpenResponse);
+    rpc AuthorizeExecution(AuthorizeExecutionRequest) returns (AuthorizeExecutionResponse);
+    rpc ReportExecutionState(dcp.execution.v9.ExecutionStateReport) returns (dcp.execution.v9.ExecutionControlResponse);
+    rpc CancelChild(CancelChildRequest) returns (dcp.execution.v9.ExecutionControlResponse);
+}
+message FetchTaskRequest {
+    string plugin_instance_id = 1;
+    string plugin_endpoint = 2;
+    string expected_node_instance_id = 3;
+    uint32 wait_timeout_ms = 4;
+    uint32 protocol_version = 10;
+    string fetch_id = 11;
+}
+message FetchTaskResponse {
+    dcp.task_stream.v9.BoundTaskHeader task = 1;
+    dcp.common.v9.PayloadEncoding output_encoding = 2;
+    string node_instance_id = 3;
+    dcp.execution.v9.ExecutionError error = 4;
+    uint32 protocol_version = 10;
+    bool fetch_pending = 11;
+}
+message ReportTaskResultRequest {
+    string task_id = 1;
+    string plugin_instance_id = 2;
+    string expected_node_instance_id = 3;
+    dcp.task_stream.v9.DeliveryOutcome outcome = 4;
+    uint32 protocol_version = 10;
+}
+message QueryTaskDeliveryRequest {
+    string task_id = 1;
+    string plugin_instance_id = 2;
+    string expected_node_instance_id = 3;
+    uint32 protocol_version = 10;
+}
+enum TaskDeliveryState {
+    DELIVERY_UNSPECIFIED = 0;
+    QUEUED = 1;
+    OFFERED = 2;
+    RECEIVING = 3;
+    INPUT_READY = 4;
+    AUTHORIZED = 5;
+    RESULT_CONFIRMED = 6;
+    PREPARED = 7;
+    DELIVERY_CANCELLED = 8;
+    RESULT_RECEIVED = 9;
+}
+message QueryTaskDeliveryResponse {
+    bool found = 1;
+    TaskDeliveryState state = 2;
+    uint32 protocol_version = 10;
+    bool execution_authorized = 11;
+}
+message CancelChildRequest {
+    reserved 1;
+    reserved "caller_scope";
+    string caller_task_id = 11;
+    string requester_instance_id = 12;
+    string caller_plugin_instance_id = 13;
+    string child_request_id = 2;
+    string expected_instance_id = 3;
+    uint32 protocol_version = 10;
+}
+
+// 只传合同和实际输入长度，不再复制业务载荷；任务 ID 文本不能替代绑定确认。
+message AuthorizeExecutionRequest {
+    dcp.execution.v9.ExecutionTarget target = 1;
+    reserved 2;
+    reserved "input_schema";
+    dcp.common.v9.PayloadEncoding input_encoding = 11;
+    dcp.execution.v9.ExecutionBinding binding = 3;
+    string request_id = 4;
+    string requester_instance_id = 5;
+    string expected_instance_id = 6;
+    uint64 input_bytes = 7;
+    uint64 max_result_bytes = 8;
+    uint64 remaining_timeout_ms = 9;
+    uint32 protocol_version = 10;
+}
+message AuthorizeExecutionResponse {
+    bool authorized = 1;
+    dcp.execution.v9.ExecutionError error = 2;
+    // 成功时为当前绑定期限内的剩余毫秒；本机节点的确认同时消费一次执行权，不得重试。
+    uint64 remaining_timeout_ms = 3;
+    uint32 protocol_version = 10;
+}

@@ -99,7 +99,7 @@ protected:
         JobResultStoreOptions storeOptions;
         storeOptions.directory = m_directory;
         storeOptions.maxTotalBytes = 64;
-        storeOptions.maxResultBytes = 32;
+        storeOptions.maxFileBytes = 32;
         storeOptions.minFreeBytes = 0;
         m_store = std::make_unique<JobResultStore>(storeOptions);
         m_options.resultRetention = 20ms;
@@ -120,8 +120,7 @@ protected:
     bool Create(const std::string& id, std::size_t budget = 32, JobTimePoint deadline = JobTimePoint{} + 1s)
     {
         return !m_jobs->CreatePendingJob(
-            id, test::MakeJobInvocation("input", budget),
-            {"binary.result", 1, execution_contract::PayloadEncoding::kProtobuf}, deadline
+            id, test::MakeJobInvocation("input", budget), execution_contract::PayloadEncoding::kProtobuf, deadline
         );
     }
     JobRecord Find(const std::string& id)
@@ -217,7 +216,7 @@ TEST_F(JobRegistryTest, WallClockChangesDoNotChangePromisedRetention)
     m_elapsed = 20;
     EXPECT_EQ(std::get<JobResultFailure>(m_jobs->AcquireResult("a")).code, JobResultCode::kExpired);
 }
-TEST_F(JobRegistryTest, WrongSchemaOrReceiptAndOversizedSuccessBecomeFailures)
+TEST_F(JobRegistryTest, WrongEncodingOrReceiptAndOversizedSuccessBecomeFailures)
 {
     for (int index = 0; index < 3; ++index) {
         const auto id = std::to_string(index);
@@ -225,17 +224,14 @@ TEST_F(JobRegistryTest, WrongSchemaOrReceiptAndOversizedSuccessBecomeFailures)
         auto outcome = test::MakeJobResult("bytes");
         if (index == 0) {
             outcome = execution_contract::ExecutionOutcome::Succeeded(
-                {"wrong.schema", 1, execution_contract::PayloadEncoding::kProtobuf, "ok"}, {},
+                {execution_contract::PayloadEncoding::kJson, "ok"}, {},
                 execution_contract::ExecutionReceipt{
                     test::MakeJobInvocation().target, "binary.copy", "00000000-0000-4000-8000-000000000001"
                 }
             );
         } else if (index == 1) {
             outcome = {
-                execution_contract::ExecutionSuccess{
-                    {"binary.result", 1, execution_contract::PayloadEncoding::kProtobuf, "ok"}, {}
-                },
-                {}
+                execution_contract::ExecutionSuccess{{execution_contract::PayloadEncoding::kProtobuf, "ok"}, {}}, {}
             };
         }
         EXPECT_TRUE(m_jobs->CompleteJob(id, std::move(outcome)));
@@ -346,9 +342,7 @@ TEST_F(JobRegistryTest, RootStreamWritesReservedFinalFileAndCompletesWithoutSeco
     ASSERT_TRUE(m_jobs->MarkRunning("a"));
     auto reference = test::MakeJobResult("data");
     const auto& expected = std::get<ExecutionSuccess>(reference.value);
-    auto begun = m_jobs->ReceiveResult(
-        "a", expected.result.Schema(), 4, payload::Payload(expected.result.Schema(), "data").Digest()
-    );
+    auto begun = m_jobs->ReceiveResult("a", expected.result.Encoding(), 4, payload::Payload("data").Digest());
     ASSERT_TRUE(std::holds_alternative<payload::PayloadReceiver>(begun));
     auto receiver = std::get<payload::PayloadReceiver>(std::move(begun));
     ASSERT_FALSE(receiver.Write("data"));
@@ -359,8 +353,10 @@ TEST_F(JobRegistryTest, RootStreamWritesReservedFinalFileAndCompletesWithoutSeco
     EXPECT_FALSE(body.IsMemory());
     EXPECT_EQ(m_store->EntryCount(), 1U);
     EXPECT_EQ(m_store->UsedBytes(), 4U);
-    EXPECT_EQ(m_store->Snapshot().activeDownloads, 0U);
-    ASSERT_TRUE(m_jobs->CompleteTask("a", TaskOutcome::Succeeded(std::move(body), "", expected.receipt)));
+    EXPECT_EQ(m_store->Snapshot().activeReaders, 0U);
+    ASSERT_TRUE(m_jobs->CompleteTask(
+        "a", TaskOutcome::Succeeded(expected.result.Encoding(), std::move(body), "", expected.receipt)
+    ));
     EXPECT_EQ(Find("a").state, JobState::kSucceeded);
     EXPECT_EQ(Find("a").result->bytes, 4U);
     auto download = m_jobs->AcquireResult("a");
@@ -372,7 +368,7 @@ TEST_F(JobRegistryTest, CancelledRootReceiverCannotPublishLateFile)
 {
     ASSERT_TRUE(Create("a"));
     ASSERT_TRUE(m_jobs->MarkRunning("a"));
-    const PayloadSchema schema{"binary.result", 1, execution_contract::PayloadEncoding::kProtobuf};
+    constexpr auto schema = execution_contract::PayloadEncoding::kProtobuf;
     auto begun = m_jobs->ReceiveResult("a", schema, 4, {});
     ASSERT_TRUE(std::holds_alternative<payload::PayloadReceiver>(begun));
     auto receiver = std::get<payload::PayloadReceiver>(std::move(begun));
@@ -380,7 +376,7 @@ TEST_F(JobRegistryTest, CancelledRootReceiverCannotPublishLateFile)
     ASSERT_TRUE(m_jobs->CancelJob("a"));
     EXPECT_EQ(m_store->UsedBytes(), 32U);
     ASSERT_FALSE(receiver.Write("ta"));
-    EXPECT_TRUE(std::holds_alternative<payload::FileFailure>(receiver.Finish()));
+    EXPECT_TRUE(std::holds_alternative<storage::FileFailure>(receiver.Finish()));
     EXPECT_EQ(m_store->UsedBytes(), 0U);
     EXPECT_EQ(Find("a").state, JobState::kCancelled);
 }
@@ -390,7 +386,7 @@ TEST_F(JobRegistryTest, NativeResultUsesSameSchemaBudgetAndTerminalRules)
     ASSERT_TRUE(Create("a", 3));
     auto expected = test::MakeJobResult("data");
     const auto& success = std::get<ExecutionSuccess>(expected.value);
-    auto task = TaskOutcome::Succeeded(payload::Payload(success.result.Schema(), "data"), "", success.receipt);
+    auto task = TaskOutcome::Succeeded(success.result.Encoding(), payload::Payload("data"), "", success.receipt);
     EXPECT_TRUE(m_jobs->CompleteTask("a", std::move(task)));
     EXPECT_EQ(Find("a").state, JobState::kFailed);
     EXPECT_EQ(m_store->UsedBytes(), 0U);
@@ -401,8 +397,8 @@ TEST_F(JobRegistryTest, RootReceiverRejectsWrongSchemaLengthAndDuplicateWriter)
 {
     ASSERT_TRUE(Create("a"));
     ASSERT_TRUE(m_jobs->MarkRunning("a"));
-    const PayloadSchema schema{"binary.result", 1, execution_contract::PayloadEncoding::kProtobuf};
-    auto wrong = m_jobs->ReceiveResult("a", {"other", 1, execution_contract::PayloadEncoding::kProtobuf}, 4, {});
+    constexpr auto schema = execution_contract::PayloadEncoding::kProtobuf;
+    auto wrong = m_jobs->ReceiveResult("a", execution_contract::PayloadEncoding::kJson, 4, {});
     EXPECT_TRUE(std::holds_alternative<ResultStoreFailure>(wrong));
     EXPECT_TRUE(std::holds_alternative<ResultStoreFailure>(m_jobs->ReceiveResult("a", schema, 33, {})));
     auto first = m_jobs->ReceiveResult("a", schema, 4, {});

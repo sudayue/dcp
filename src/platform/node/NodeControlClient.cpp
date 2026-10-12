@@ -14,7 +14,7 @@
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "infra/net/Endpoint.h"
-#include "node_control_v8.pb.h"
+#include "node_control_v9.pb.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
@@ -47,7 +47,7 @@ struct NodeControlClient::Impl
         if (channel.Init(options.controlEndpoint.c_str(), &channelOptions) != 0) {
             return false;
         }
-        stub = std::make_unique<node::v8::NodeControlService_Stub>(&channel);
+        stub = std::make_unique<node::v9::NodeControlService_Stub>(&channel);
         return true;
     }
 
@@ -56,17 +56,17 @@ struct NodeControlClient::Impl
         if (!InitChannel()) {
             return std::nullopt;
         }
-        node::v8::RegisterWorkerRequest request;
-        request.set_protocol_version(protocol::v8::kExecutionProtocolVersion);
+        node::v9::RegisterWorkerRequest request;
+        request.set_protocol_version(protocol::v9::kExecutionProtocolVersion);
         request.set_endpoint(identity.endpoint);
         request.set_instance_id(identity.instanceId);
         request.set_capacity(capacity);
-        node::v8::RegisterWorkerResponse response;
+        node::v9::RegisterWorkerResponse response;
         brpc::Controller controller;
         controller.set_timeout_ms(options.rpcTimeoutMs);
         controller.set_max_retry(0);
         stub->RegisterWorker(&controller, &request, &response, nullptr);
-        if (controller.Failed() || response.protocol_version() != protocol::v8::kExecutionProtocolVersion ||
+        if (controller.Failed() || response.protocol_version() != protocol::v9::kExecutionProtocolVersion ||
             !response.success()) {
             WARNLOG("节点登记RPC失败：%s", response.message().c_str());
             return std::nullopt;
@@ -76,41 +76,41 @@ struct NodeControlClient::Impl
 
     bool Heartbeat(const NodeSessionIdentity& identity)
     {
-        node::v8::WorkerHeartbeatRequest request;
-        request.set_protocol_version(protocol::v8::kExecutionProtocolVersion);
+        node::v9::WorkerHeartbeatRequest request;
+        request.set_protocol_version(protocol::v9::kExecutionProtocolVersion);
         request.set_endpoint(identity.endpoint);
         request.set_instance_id(identity.instanceId);
-        node::v8::WorkerHeartbeatResponse response;
+        node::v9::WorkerHeartbeatResponse response;
         brpc::Controller controller;
         controller.set_timeout_ms(options.rpcTimeoutMs);
         controller.set_max_retry(0);
         stub->WorkerHeartbeat(&controller, &request, &response, nullptr);
-        return !controller.Failed() && response.protocol_version() == protocol::v8::kExecutionProtocolVersion &&
+        return !controller.Failed() && response.protocol_version() == protocol::v9::kExecutionProtocolVersion &&
                response.registered();
     }
 
     bool Report(const NodePluginReport& report)
     {
-        node::v8::ReportPluginsRequest request;
-        request.set_protocol_version(protocol::v8::kExecutionProtocolVersion);
+        node::v9::ReportPluginsRequest request;
+        request.set_protocol_version(protocol::v9::kExecutionProtocolVersion);
         request.set_endpoint(report.session.endpoint);
         request.set_instance_id(report.session.instanceId);
         request.set_report_sequence(report.reportSequence);
         for (const auto& instance : report.instances) {
-            protocol::v8::WriteInstanceAdvertisement(instance, request.add_plugins());
+            protocol::v9::WriteInstanceAdvertisement(instance, request.add_plugins());
         }
-        node::v8::ReportPluginsResponse response;
+        node::v9::ReportPluginsResponse response;
         brpc::Controller controller;
         controller.set_timeout_ms(options.rpcTimeoutMs);
         controller.set_max_retry(0);
         stub->ReportPlugins(&controller, &request, &response, nullptr);
-        return !controller.Failed() && response.protocol_version() == protocol::v8::kExecutionProtocolVersion &&
+        return !controller.Failed() && response.protocol_version() == protocol::v9::kExecutionProtocolVersion &&
                response.success();
     }
 
     NodeControlClientOptions options;
     brpc::Channel channel;
-    std::unique_ptr<node::v8::NodeControlService_Stub> stub;
+    std::unique_ptr<node::v9::NodeControlService_Stub> stub;
 };
 
 NodeControlClient::NodeControlClient(NodeControlClientOptions options)

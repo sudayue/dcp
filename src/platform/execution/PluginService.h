@@ -1,6 +1,6 @@
 /**
  * @file PluginService.h
- * @brief Worker Plugin 目录与异步计算业务入口
+ * @brief Worker Plugin 目录与实例寿命业务入口
  */
 
 #ifndef DCP_PLATFORM_EXECUTION_PLUGIN_SERVICE_H
@@ -21,11 +21,6 @@
 #include "contracts/PluginContract.h"
 
 namespace dcp {
-
-using PluginInvocationPort = std::function<void(
-    node_execution::PluginTarget, execution_contract::BoundExecution, node_execution::TimePoint,
-    execution_contract::ExecutionDone
-)>;
 
 /**
  * @brief PluginService 外围回调
@@ -52,11 +47,11 @@ enum class PluginServiceState
     kStopped,
 };
 
-/** @brief 组合目录与执行端口，并周期清理过期 v3 实例。 */
+/** @brief 管理插件登记与目录通知，并周期清理过期实例。 */
 class PluginService
 {
 public:
-    PluginService(PluginServiceOptions options, PluginDirectory& directory, PluginInvocationPort invoke);
+    PluginService(PluginServiceOptions options, PluginDirectory& directory);
     ~PluginService();
 
     PluginService(const PluginService&) = delete;
@@ -66,12 +61,6 @@ public:
     void Stop();
     RegisterResult ReplaceVerified(const node_execution::RegisterPluginCommand& command);
     bool Touch(const node_execution::RuntimeToken& token);
-    /** @brief 异步计算并在完成路径收敛失效实例；由 NodeExecutionService 保证排空期间存活 */
-    /** @brief 转发已建立业务合同的拥有输入；deadline 为本 Worker 接纳时的本地期限。 */
-    void ExecuteAsync(
-        node_execution::PluginTarget target, execution_contract::BoundExecution invocation,
-        node_execution::TimePoint deadline, execution_contract::ExecutionDone done
-    );
     /** @brief 预留首次派发目标；调用者持有预留到回调与发起尾部结束。 */
     std::optional<PluginReservation> ReserveTarget(
         const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes,
@@ -92,9 +81,6 @@ private:
     friend class PluginRegistration;
     RegisterResult CommitVerified(const node_execution::RegisterPluginCommand& command);
     void PublishRegistration(const RegisterResult& result);
-    execution_contract::ExecutionDone Completion(
-        node_execution::PluginTarget target, execution_contract::ExecutionDone done
-    );
     static void* ExpiryRoutine(void* argument);
     void RunExpiryLoop();
     void ExpireHeartbeats();
@@ -104,7 +90,6 @@ private:
 
     PluginServiceOptions m_options;
     PluginDirectory& m_directory;
-    PluginInvocationPort m_invoke;
     std::atomic<PluginServiceState> m_state{PluginServiceState::kCreated};
     bthread_t m_expiryThread = 0;
     bthread::Mutex m_waitMutex;

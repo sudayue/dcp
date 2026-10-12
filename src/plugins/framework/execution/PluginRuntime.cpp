@@ -32,7 +32,7 @@ struct PluginRuntime::Request
     std::string taskId;
     std::string rootTaskId;
     std::string nodeInstanceId;
-    PayloadSchema outputSchema;
+    PayloadEncoding outputEncoding;
     PluginSelection selected;
     std::string instanceId;
     std::chrono::steady_clock::time_point deadline;
@@ -83,9 +83,7 @@ struct PluginRuntime::Request
                 }
             } else {
                 auto& result = std::get<ExecutorSuccess>(candidate.value).result;
-                if (!result.schema.id.empty() && result.schema != outputSchema) {
-                    outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "执行器输出 schema 与冻结合同不一致");
-                } else if (!IsValidUuid(instanceId)) {
+                if (!IsValidUuid(instanceId)) {
                     outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "执行结果缺少本进程实际身份");
                 } else {
                     execution_contract::ExecutionReceipt receipt{
@@ -94,7 +92,7 @@ struct PluginRuntime::Request
                         instanceId
                     };
                     outcome = ExecutionOutcome::Succeeded(
-                        execution_contract::ExecutionPayload(outputSchema, std::move(result.bytes)),
+                        execution_contract::ExecutionPayload(outputEncoding, std::move(result)),
                         std::move(candidate.message), std::move(receipt)
                     );
                 }
@@ -140,9 +138,9 @@ struct PluginRuntime::Request
                     return;
                 }
                 if (auto* success = std::get_if<ExecutionSuccess>(&outcome.value)) {
-                    auto schema = success->result.Schema();
+                    auto schema = success->result.Encoding();
                     native(TaskOutcome::Succeeded(
-                        payload::Payload(std::move(schema), std::move(success->result).TakeBytes()),
+                        std::move(schema), payload::Payload(std::move(success->result).TakeBytes()),
                         std::move(outcome.message), std::move(success->receipt)
                     ));
                 } else {
@@ -271,7 +269,8 @@ void PluginRuntime::Execute(
         invocation.remainingTimeoutMs,
         invocation.maxResultBytes,
         invocation.request.input.ByteSize(),
-        std::move(invocation.requesterInstanceId)
+        std::move(invocation.requesterInstanceId),
+        invocation.request.input.Encoding()
     };
     ExecuteInput(
         std::move(expectedInstanceId), std::move(metadata), std::move(invocation.request.input), deadline,
@@ -389,7 +388,7 @@ void PluginRuntime::PrepareRequest(
         const auto& selected = request->selected;
         request->instanceId = m_options.instanceId;
         const auto* operation = FindPluginOperation(m_advertisement.definition.operations, selected.operation);
-        if (!operation || operation->input != selected.input) {
+        if (!operation || operation->inputEncoding != metadata.inputEncoding) {
             request->Reject(ExecutionCode::kInvalidArgument, "操作或输入 schema 与登记合同不一致");
             return;
         }
@@ -397,7 +396,7 @@ void PluginRuntime::PrepareRequest(
             request->Reject(ExecutionCode::kUnavailable, "操作未启用或超过本实例实际字节预算");
             return;
         }
-        request->outputSchema = operation->output;
+        request->outputEncoding = operation->outputEncoding;
         request->taskId = metadata.binding.taskId;
         request->rootTaskId = metadata.binding.rootTaskId;
         request->nodeInstanceId = metadata.binding.nodeInstanceId;
@@ -416,16 +415,6 @@ void PluginRuntime::PrepareRequest(
                 request->Reject(ExecutionCode::kInvalidArgument, "插件宿主未装配本机执行确认");
                 return;
             }
-            const auto authorizationStarted = Clock::now();
-            auto authorization = metadata;
-            if (auto failure = m_options.authorize(authorization)) {
-                request->Reject(failure->Code(), failure->message);
-                return;
-            }
-            // 确认端口可缩短父绑定预算；不能恢复为调用者最初提交的较长期限。
-            deadline =
-                std::min(deadline, authorizationStarted + std::chrono::milliseconds(authorization.remainingTimeoutMs));
-            request->deadline = deadline;
             request->executionLease = m_options.executions->Admit(taskId, request->rootTaskId, request->nodeInstanceId);
             if (!request->executionLease) {
                 request->Reject(ExecutionCode::kNotDispatched, "执行记录容量不足或scope重复");
@@ -461,20 +450,31 @@ void PluginRuntime::DispatchInput(const std::shared_ptr<Request>& request, Input
 {
     try {
         const auto& metadata = request->metadata;
-        const auto deadline = request->deadline;
+        auto deadline = request->deadline;
         auto budget = request->budget;
         const auto actualBytes = std::visit([](const auto& payload) { return payload.ByteSize(); }, input);
-        const auto actualSchema = std::visit([](const auto& payload) { return payload.Schema(); }, input);
-        if (actualBytes != metadata.inputBytes || actualSchema != metadata.selection.input) {
+        const auto* legacyInput = std::get_if<execution_contract::ExecutionPayload>(&input);
+        if (actualBytes != metadata.inputBytes || (legacyInput && legacyInput->Encoding() != metadata.inputEncoding)) {
             request->Reject(ExecutionCode::kInvalidArgument, "执行输入与绑定元数据的 schema 或长度不一致");
             return;
         }
+        // 输入已完整接管并核对实际长度，才向本机节点领取一次执行权。
+        const auto authorizationStarted = Clock::now();
+        auto authorization = metadata;
+        if (auto failure = m_options.authorize(authorization)) {
+            request->Reject(failure->Code(), failure->message);
+            return;
+        }
+        deadline =
+            std::min(deadline, authorizationStarted + std::chrono::milliseconds(authorization.remainingTimeoutMs));
+        request->deadline = deadline;
+        budget.deadline = deadline;
         if (auto* legacy = std::get_if<execution_contract::ExecutionPayload>(&input)) {
-            auto schema = legacy->Schema();
-            input = payload::Payload(std::move(schema), std::move(*legacy).TakeBytes());
+            input = payload::Payload(std::move(*legacy).TakeBytes());
         }
         TaskRequest task{
-            metadata.requestId, metadata.selection.operation, std::get<payload::Payload>(std::move(input))
+            metadata.requestId, metadata.selection.operation, metadata.inputEncoding,
+            std::get<payload::Payload>(std::move(input))
         };
         if (Clock::now() >= deadline || budget.stopRequested()) {
             const auto code = Clock::now() >= deadline ? ExecutionCode::kTimeout : ExecutionCode::kCancelled;

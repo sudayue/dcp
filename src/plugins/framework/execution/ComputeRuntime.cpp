@@ -76,7 +76,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         {
         }
         const TaskRequest& Request() const { return m_request; }
-        std::variant<std::string, payload::FileFailure> TakeInput(std::size_t maxBytes)
+        std::variant<std::string, storage::FileFailure> TakeInput(std::size_t maxBytes)
         {
             return std::move(m_request.input).TakeBytes(maxBytes);
         }
@@ -222,10 +222,10 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             throw std::invalid_argument("计算完成函数不得为空");
         }
         try {
-            auto schema = request.input.Schema();
+            auto schema = request.input.Encoding();
             TaskRequest task{
-                std::move(request.requestId), std::move(request.operation),
-                payload::Payload(std::move(schema), std::move(request.input).TakeBytes())
+                std::move(request.requestId), std::move(request.operation), std::move(schema),
+                payload::Payload(std::move(request.input).TakeBytes())
             };
             CalculateTaskAsync(std::move(task), std::move(budget), std::move(done));
         } catch (const std::exception& error) {
@@ -386,9 +386,9 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                     return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "文件输入转为算法字节的容量不足");
                 }
             }
-            auto schema = run->Request().input.Schema();
+            auto schema = run->Request().inputEncoding;
             auto input = run->TakeInput(options.maxPayloadBytes);
-            if (const auto* failure = std::get_if<payload::FileFailure>(&input)) {
+            if (const auto* failure = std::get_if<storage::FileFailure>(&input)) {
                 return ExecutorOutcome::Failed(
                     ExecutionCode::kExecutionFailed, "读取任务输入失败：" + failure->message
                 );
@@ -402,7 +402,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             };
             auto result = executor->Execute(algorithmRequest, context);
             if (result.IsSucceeded() &&
-                std::get<ExecutorSuccess>(result.value).result.bytes.size() > run->Budget().maxResultBytes) {
+                std::get<ExecutorSuccess>(result.value).result.size() > run->Budget().maxResultBytes) {
                 std::lock_guard<std::mutex> lock(mutex);
                 ++rejectedResults;
             }

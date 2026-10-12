@@ -7,5 +7,5 @@ target_compile_definitions(dcp_acoustic_execution PRIVATE DCP_ACOUSTIC_PLUGIN_VE
 
 add_executable(dcp_acoustic AcousticMain.cpp)
 target_link_libraries(dcp_acoustic PRIVATE dcp_acoustic_execution dcp_plugin_application dcp_plugin_identity_resolver
-    dcp::brpc dcp::log dcp::config gflags::gflags nlohmann_json::nlohmann_json OpenSSL::Crypto dcp::warnings)
+    dcp::brpc dcp::log dcp::config gflags::gflags nlohmann_json::nlohmann_json dcp::crypto dcp::warnings)
 set_target_properties(dcp_acoustic PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")

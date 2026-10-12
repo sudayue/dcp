@@ -3,12 +3,10 @@
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <exception>
 #include <iterator>
-#include <limits>
 #include <map>
 #include <optional>
 #include <string_view>
@@ -18,6 +16,7 @@
 #include <nlohmann/json.hpp>
 
 #include "HttpServer.h"
+#include "contracts/BuiltinPlugins.h"
 #include "contracts/ValueFormat.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
@@ -30,8 +29,8 @@ using Json = nlohmann::json;
 using execution_contract::ExecutionCall;
 using execution_contract::ExecutionCode;
 using execution_contract::PayloadEncoding;
-constexpr std::string_view kPluginsPath = "/api/dcp/v3/plugins";
-constexpr std::string_view kJobsPrefix = "/api/dcp/v3/jobs/";
+constexpr std::string_view kPluginsPath = "/api/dcp/v4/plugins";
+constexpr std::string_view kJobsPrefix = "/api/dcp/v4/jobs/";
 constexpr std::size_t kDownloadChunkBytes = 64 * 1024;
 
 std::string LowerAscii(std::string value)
@@ -66,15 +65,27 @@ GatewayHttpResponse MethodNotAllowed(const std::string& allowed)
 }
 std::string_view EncodingName(PayloadEncoding encoding)
 {
-    return encoding == PayloadEncoding::kProtobuf ? "protobuf" : "json";
+    switch (encoding) {
+        case PayloadEncoding::kJson:
+            return "json";
+        case PayloadEncoding::kProtobuf:
+            return "protobuf";
+        case PayloadEncoding::kUnspecified:
+            return "unspecified";
+    }
+    return "unknown";
 }
 std::string_view ContentType(PayloadEncoding encoding)
 {
-    return encoding == PayloadEncoding::kProtobuf ? "application/x-protobuf" : "application/json";
-}
-Json SchemaJson(const PayloadSchema& schema)
-{
-    return {{"id", schema.id}, {"version", schema.version}, {"encoding", EncodingName(schema.encoding)}};
+    switch (encoding) {
+        case PayloadEncoding::kJson:
+            return "application/json";
+        case PayloadEncoding::kProtobuf:
+            return "application/x-protobuf";
+        case PayloadEncoding::kUnspecified:
+            break;
+    }
+    throw std::logic_error("结果编码未指定或未知");
 }
 std::string_view CodeName(ExecutionCode code)
 {
@@ -170,7 +181,7 @@ Json JobJson(const JobRecord& record)
     if (record.result) {
         const auto& result = *record.result;
         output["result_bytes"] = result.bytes;
-        output["result_schema"] = SchemaJson(result.schema);
+        output["result_encoding"] = EncodingName(result.encoding);
         output["result_expires_at"] = EpochMs(result.expiresAtWall);
         output["result_expired"] = record.resultExpired;
         output["execution_receipt"] = {
@@ -199,78 +210,28 @@ Json JobJson(const JobRecord& record)
     return output;
 }
 
-bool ParseUnsigned(std::string_view text, std::uint64_t maximum, std::uint64_t& value)
+std::variant<PayloadEncoding, GatewayHttpResponse> ReadContentEncoding(const GatewayHttpRequest& request)
 {
-    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
-    return !text.empty() && parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() && value > 0 &&
-           value <= maximum;
-}
-std::optional<ExecutionCall> ParseSubmission(
-    const GatewayHttpRequest& request, const std::string& pluginId, std::string& error
-)
-{
-    constexpr std::array<std::string_view, 9> kRequiredHeaders{"content-type",        "dcp-plugin-version",
-                                                               "dcp-package-digest",  "dcp-operation",
-                                                               "dcp-input-schema",    "dcp-input-schema-version",
-                                                               "dcp-request-id",      "dcp-timeout-ms",
-                                                               "dcp-max-result-bytes"};
-    std::map<std::string, std::string> fields;
+    std::optional<std::string> contentType;
     for (const auto& [name, value] : request.headers) {
-        const auto normalized = LowerAscii(name);
-        if (std::find(kRequiredHeaders.begin(), kRequiredHeaders.end(), normalized) == kRequiredHeaders.end()) {
+        if (LowerAscii(name) != "content-type") {
             continue;
         }
-        if (value.size() > 512 || !fields.emplace(normalized, value).second) {
-            error = "提交元数据字段重复或过长";
-            return std::nullopt;
+        if (contentType || value.size() > 512) {
+            return Error(400, "invalid_argument", "Content-Type 重复或过长");
         }
+        contentType = LowerAscii(value);
     }
-    for (const auto name : kRequiredHeaders) {
-        if (fields.find(std::string(name)) == fields.end()) {
-            error = "提交缺少必需字段：" + std::string(name);
-            return std::nullopt;
-        }
+    if (!contentType) {
+        return Error(400, "invalid_argument", "提交缺少 Content-Type");
     }
-    ExecutionCall invocation;
-    invocation.target = {pluginId, fields.at("dcp-plugin-version"), fields.at("dcp-package-digest")};
-    invocation.request.requestId = fields.at("dcp-request-id");
-    invocation.request.operation = fields.at("dcp-operation");
-    PayloadSchema inputSchema;
-    inputSchema.id = fields.at("dcp-input-schema");
-    const auto& requestId = invocation.request.requestId;
-    const bool validRequestId = !requestId.empty() && requestId.size() <= 128 &&
-                                std::all_of(requestId.begin(), requestId.end(), [](unsigned char character) {
-                                    return character >= 33 && character <= 126;
-                                });
-    if (!IsValidIdentifier(pluginId) || !IsValidPluginVersion(invocation.target.version) ||
-        !IsCanonicalSha256(invocation.target.packageDigest) || !IsValidIdentifier(invocation.request.operation) ||
-        !IsValidIdentifier(inputSchema.id) || !validRequestId) {
-        error = "提交的插件标识、精确发布或业务关联字段无效";
-        return std::nullopt;
+    if (*contentType == "application/json" || *contentType == "application/json; charset=utf-8") {
+        return PayloadEncoding::kJson;
     }
-    std::uint64_t schemaVersion = 0;
-    std::uint64_t resultBytes = 0;
-    if (!ParseUnsigned(
-            fields.at("dcp-input-schema-version"), std::numeric_limits<std::uint32_t>::max(), schemaVersion
-        ) ||
-        !ParseUnsigned(fields.at("dcp-timeout-ms"), std::numeric_limits<int>::max(), invocation.remainingTimeoutMs) ||
-        !ParseUnsigned(fields.at("dcp-max-result-bytes"), std::numeric_limits<int>::max(), resultBytes)) {
-        error = "提交的 schema 版本、期限或结果字节预算无效";
-        return std::nullopt;
+    if (*contentType == "application/x-protobuf") {
+        return PayloadEncoding::kProtobuf;
     }
-    inputSchema.version = static_cast<std::uint32_t>(schemaVersion);
-    invocation.maxResultBytes = static_cast<std::size_t>(resultBytes);
-    const auto contentType = LowerAscii(fields.at("content-type"));
-    if (contentType == "application/x-protobuf") {
-        inputSchema.encoding = PayloadEncoding::kProtobuf;
-    } else if (contentType == "application/json" || contentType == "application/json; charset=utf-8") {
-        inputSchema.encoding = PayloadEncoding::kJson;
-    } else {
-        error = "提交 Content-Type 不支持";
-        return std::nullopt;
-    }
-    invocation.request.input = execution_contract::ExecutionPayload(std::move(inputSchema), std::string(request.body));
-    return invocation;
+    return Error(415, "unsupported_media_type", "Content-Type 不支持");
 }
 void WriteResponse(GatewayHttpResponse output, httplib::Response& response)
 {
@@ -293,7 +254,7 @@ void WriteResponse(GatewayHttpResponse output, httplib::Response& response)
                 std::string error;
                 if (!lease->Read(offset + sent, buffer.data(), std::min(buffer.size(), length - sent), read, error) ||
                     read == 0 || !sink.write(buffer.data(), read)) {
-                    lease->MarkDownloadFailed();
+                    lease->MarkReadFailed();
                     ERRLOG("结果下载未完成：%s", error.c_str());
                     return false;
                 }
@@ -305,38 +266,44 @@ void WriteResponse(GatewayHttpResponse output, httplib::Response& response)
 }
 }  // namespace
 
-HttpGateway::HttpGateway(NodeService& nodes, JobService& jobs, HttpGatewayQueries queries)
+HttpGateway::HttpGateway(
+    NodeService& nodes, JobService& jobs, HttpGatewayQueries queries, std::chrono::milliseconds timeout,
+    std::size_t maxResultBytes
+)
     : m_nodeService(nodes)
     , m_jobService(jobs)
     , m_queries(std::move(queries))
+    , m_timeout(timeout)
+    , m_maxResultBytes(maxResultBytes)
 {
+    if (timeout.count() <= 0 || maxResultBytes == 0) {
+        throw std::invalid_argument("HTTP 调用期限和结果上限必须为正数");
+    }
 }
 void HttpGateway::RegisterRoutes(HttpServer& server)
 {
     server.HandlePost(
-        R"(/api/dcp/v3/plugins/[^/]+/jobs)",
+        R"(/api/dcp/v4/plugins/[^/]+/[^/]+)",
         [this](const httplib::Request& request, httplib::Response& response, const HttpServer::BodyReader& reader) {
             GatewayHttpRequest input;
             input.receivedAt = JobTimePoint::clock::now();
             input.headers.assign(request.headers.begin(), request.headers.end());
-            const auto prefix = kPluginsPath.size() + 1;
-            const auto pluginId = request.path.substr(prefix, request.path.size() - prefix - 5);
-            std::string error;
-            auto invocation = ParseSubmission(input, pluginId, error);
-            if (!invocation) {
-                WriteResponse(Error(400, "invalid_argument", error), response);
+            input.method = request.method;
+            input.path = request.path;
+            auto encoding = ReadContentEncoding(input);
+            if (auto* error = std::get_if<GatewayHttpResponse>(&encoding)) {
+                WriteResponse(std::move(*error), response);
                 return;
             }
-            // 头字段有效后才领取读取预算；最终 Job 准入仍复核读取期间可能变化的目录。
             auto body = reader();
             if (!body) {
                 return;
             }
-            invocation->request.input.Bytes() = std::move(*body);
-            WriteResponse(SubmitInvocation(std::move(*invocation), input.receivedAt), response);
+            input.body = *body;
+            WriteResponse(Handle(input), response);
         }
     );
-    server.HandleAllMethods(R"(/api/dcp/v3/.*)", [this](const httplib::Request& request, httplib::Response& response) {
+    server.HandleAllMethods(R"(/api/dcp/v4/.*)", [this](const httplib::Request& request, httplib::Response& response) {
         GatewayHttpRequest input;
         input.receivedAt = JobTimePoint::clock::now();
         input.method = request.method;
@@ -351,13 +318,14 @@ GatewayHttpResponse HttpGateway::Handle(const GatewayHttpRequest& request)
 {
     try {
         const std::string_view path = request.path;
-        if (path == "/api/dcp/v3/metrics") {
+        if (path == "/api/dcp/v4/metrics") {
             if (request.method != "GET" && request.method != "HEAD") {
                 return MethodNotAllowed("GET, HEAD");
             }
             const auto storage = (m_queries.results ? m_queries.results() : JobResultStoreSnapshot{});
             const auto tasks = (m_queries.tasks ? m_queries.tasks() : TaskCoordinatorSnapshot{});
             const auto payload = (m_queries.payload ? m_queries.payload() : PlatformPayloadStatistics{});
+            const auto delivery = m_queries.delivery ? m_queries.delivery() : NodeTaskDeliverySnapshot{};
             return Reply(
                 200, {{"tasks",
                        {{"root_trees", tasks.rootTrees},
@@ -368,6 +336,17 @@ GatewayHttpResponse HttpGateway::Handle(const GatewayHttpRequest& request)
                         {"unknown_executions", tasks.unknownExecutions},
                         {"returned_executions", tasks.returnedExecutions},
                         {"cancelling_executions", tasks.cancellingExecutions}}},
+                      {"delivery",
+                       {{"queued", delivery.queued},
+                        {"offered", delivery.offered},
+                        {"receiving", delivery.receiving},
+                        {"authorized", delivery.authorized},
+                        {"execution_claimed", delivery.executionClaimed},
+                        {"cancelled", delivery.cancelled},
+                        {"result_received", delivery.resultReceived},
+                        {"reported", delivery.reported},
+                        {"pending_confirmations", delivery.pendingConfirmations},
+                        {"waiting_fetch", delivery.waitingFetch}}},
                       {"payload",
                        {{"cached_bytes", payload.cachedBytes},
                         {"reserved_bytes", payload.reservedBytes},
@@ -380,9 +359,9 @@ GatewayHttpResponse HttpGateway::Handle(const GatewayHttpRequest& request)
                        {{"used_bytes", storage.usedBytes},
                         {"reserved_bytes", storage.reservedBytes},
                         {"entries", storage.entries},
-                        {"active_downloads", storage.activeDownloads},
+                        {"active_downloads", storage.activeReaders},
                         {"cleanup_failures", storage.cleanupFailures},
-                        {"download_failures", storage.downloadFailures},
+                        {"download_failures", storage.readFailures},
                         {"cleanup_failed", storage.cleanupFailed}}}}
             );
         }
@@ -393,11 +372,17 @@ GatewayHttpResponse HttpGateway::Handle(const GatewayHttpRequest& request)
         const auto pluginPrefix = std::string(kPluginsPath) + "/";
         if (path.substr(0, pluginPrefix.size()) == pluginPrefix) {
             auto pluginId = std::string(path.substr(pluginPrefix.size()));
-            constexpr std::string_view kSubmitSuffix = "/jobs";
-            if (pluginId.size() > kSubmitSuffix.size() &&
-                std::string_view(pluginId).substr(pluginId.size() - kSubmitSuffix.size()) == kSubmitSuffix) {
-                pluginId.resize(pluginId.size() - kSubmitSuffix.size());
-                return request.method == "POST" ? SubmitJob(request, pluginId) : MethodNotAllowed("POST");
+            const auto separator = pluginId.find('/');
+            if (separator != std::string::npos) {
+                const auto operation = pluginId.substr(separator + 1);
+                pluginId.resize(separator);
+                if (IsValidIdentifier(pluginId) && IsValidIdentifier(operation)) {
+                    return request.method == "POST" ? SubmitJob(request, pluginId, operation)
+                                                    : MethodNotAllowed("POST");
+                }
+            }
+            if (const auto alias = builtin::FindPlugin(pluginId)) {
+                pluginId = alias->Value();
             }
             if (IsValidIdentifier(pluginId)) {
                 return request.method == "GET" || request.method == "HEAD" ? ListPlugins(pluginId)
@@ -434,20 +419,56 @@ GatewayHttpResponse HttpGateway::Handle(const GatewayHttpRequest& request)
         }
         return Error(404, "not_found", "接口路径不存在");
     } catch (const std::exception& error) {
-        ERRLOG("HTTP v3 适配异常：%s", error.what());
+        ERRLOG("HTTP v4 适配异常：%s", error.what());
         return Error(500, "internal_error", "HTTP 请求处理失败");
     } catch (...) {
         return Error(500, "internal_error", "HTTP 请求处理发生未知异常");
     }
 }
-GatewayHttpResponse HttpGateway::SubmitJob(const GatewayHttpRequest& request, const std::string& pluginId)
+GatewayHttpResponse HttpGateway::SubmitJob(
+    const GatewayHttpRequest& request, const std::string& pluginName, const std::string& operation
+)
 {
-    std::string error;
-    auto invocation = ParseSubmission(request, pluginId, error);
-    if (!invocation) {
-        return Error(400, "invalid_argument", error);
+    auto parsed = ReadContentEncoding(request);
+    if (auto* error = std::get_if<GatewayHttpResponse>(&parsed)) {
+        return std::move(*error);
     }
-    return SubmitInvocation(std::move(*invocation), request.receivedAt);
+    std::string pluginId = pluginName;
+    if (const auto alias = builtin::FindPlugin(pluginName)) {
+        pluginId = alias->Value();
+    }
+    ExecutionCall invocation;
+    invocation.frozenReleases = m_nodeService.FreezeReleases();
+    const auto release = invocation.frozenReleases->find(pluginId);
+    if (release == invocation.frozenReleases->end()) {
+        return Error(404, "not_found", "没有该插件的在线发布");
+    }
+    invocation.target = release->second;
+    invocation.request.operation = operation;
+    const PluginSelection selection{invocation.target, operation};
+    const auto admission = m_nodeService.CheckAdmission(selection, request.body.size(), 1);
+    const auto* selected = std::get_if<PluginOperation>(&admission);
+    if (!selected) {
+        if (std::get<NodeAdmissionFailure>(admission) == NodeAdmissionFailure::kContractNotFound) {
+            return Error(404, "not_found", "最高在线发布没有请求的操作");
+        }
+        return Error(503, "resource_exhausted", "最高在线发布的操作未启用或不支持输入容量");
+    }
+    if (selected->visibility != PluginOperationVisibility::kPublic) {
+        return Error(404, "not_found", "根入口只允许公开操作");
+    }
+    const auto encoding = std::get<PayloadEncoding>(parsed);
+    if (selected->inputEncoding != encoding) {
+        return Error(415, "unsupported_media_type", "Content-Type 与操作输入编码不匹配");
+    }
+    invocation.maxResultBytes = m_nodeService.PublicResultBudget(selection, request.body.size(), m_maxResultBytes);
+    if (invocation.maxResultBytes == 0) {
+        return Error(503, "resource_exhausted", "没有支持本次输入的结果容量");
+    }
+    invocation.remainingTimeoutMs = static_cast<std::uint64_t>(m_timeout.count());
+    invocation.request.requestId = GenerateUuidV4();
+    invocation.request.input = execution_contract::ExecutionPayload(encoding, std::string(request.body));
+    return SubmitInvocation(std::move(invocation), request.receivedAt);
 }
 
 GatewayHttpResponse HttpGateway::SubmitInvocation(
@@ -523,15 +544,14 @@ GatewayHttpResponse HttpGateway::ReadResult(const std::string& jobId)
     }
     const auto& result = *record->result;
     GatewayHttpResponse response;
-    response.contentType = ContentType(result.schema.encoding);
+    response.contentType = ContentType(result.encoding);
     response.headers = {
         {"DCP-Plugin-Id", record->selection.release.pluginId},
         {"DCP-Plugin-Version", record->selection.release.version},
         {"DCP-Package-Digest", record->selection.release.packageDigest},
         {"DCP-Operation", record->selection.operation},
         {"DCP-Request-Id", record->requestId},
-        {"DCP-Result-Schema", result.schema.id},
-        {"DCP-Result-Schema-Version", std::to_string(result.schema.version)},
+        {"DCP-Result-Encoding", std::string(EncodingName(result.encoding))},
         {"DCP-Result-Bytes", std::to_string(result.bytes)},
         {"DCP-Plugin-Instance-Id", result.receipt.pluginInstanceId}
     };
@@ -564,8 +584,8 @@ GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)
             for (const auto& operation : descriptor.operations) {
                 operations.push_back(
                     {{"name", operation.name},
-                     {"input", SchemaJson(operation.input)},
-                     {"output", SchemaJson(operation.output)}}
+                     {"input_encoding", EncodingName(operation.inputEncoding)},
+                     {"output_encoding", EncodingName(operation.outputEncoding)}}
                 );
             }
             releases.push_back(

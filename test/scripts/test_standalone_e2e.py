@@ -68,7 +68,10 @@ def prepare_package(root, model, library, database, plugin_id, abi, function):
     checked = subprocess.run([str(model), f"--model_dir={package}", "--inspect"],
                              cwd=root, capture_output=True, text=True, timeout=5, check=True)
     descriptor = json.loads(checked.stdout)
-    descriptor.update(plugin_id=plugin_id, version="test.1")
+    descriptor.update(plugin_id=plugin_id, version="1.5")
+    with sqlite3.connect(database) as connection:
+        connection.execute("INSERT INTO plugin VALUES(?,?, 'model',?, '1')",
+                           (plugin_id, plugin_id, plugin_id.split(".")[1]))
     path = root / (plugin_id + ".json")
     path.write_text(json.dumps(descriptor), encoding="utf-8")
     subprocess.run(["python3", str(ROOT / "scripts/deploy/register-plugin.py"),
@@ -78,12 +81,8 @@ def prepare_package(root, model, library, database, plugin_id, abi, function):
 
 
 def check_job(base, descriptor, expected_failure, deadline, processes):
-    headers = {"Content-Type": "application/json", "DCP-Plugin-Version": descriptor["version"],
-               "DCP-Package-Digest": descriptor["package_digest"], "DCP-Operation": "model.invoke",
-               "DCP-Input-Schema": "model.json", "DCP-Input-Schema-Version": "1",
-               "DCP-Request-Id": str(uuid.uuid4()), "DCP-Timeout-Ms": "10000",
-               "DCP-Max-Result-Bytes": "4096"}
-    status, _, body = request(base, "/api/dcp/v3/plugins/" + descriptor["plugin_id"] + "/jobs",
+    headers = {"Content-Type": "application/json"}
+    status, _, body = request(base, "/api/dcp/v4/plugins/" + descriptor["plugin_id"] + "/model.invoke",
                               b'{"value":9}', headers)
     assert status == 202, (status, body)
     submitted = json.loads(body)
@@ -114,8 +113,9 @@ def check_job(base, descriptor, expected_failure, deadline, processes):
     uuid.UUID(receipt["plugin_instance_id"])
     assert receipt["package_digest"] == descriptor["package_digest"]
     assert result_headers["DCP-Plugin-Instance-Id"] == receipt["plugin_instance_id"]
-    assert result_headers["DCP-Request-Id"] == headers["DCP-Request-Id"]
-    assert result_headers["DCP-Result-Schema"] == "model.json"
+    assert result_headers["DCP-Request-Id"] == submitted["request_id"]
+    assert result_headers["Content-Type"] == "application/json"
+    assert record["result_encoding"] == "json"
     return receipt["plugin_instance_id"]
 
 
@@ -136,9 +136,9 @@ def run(args, root):
         connection.executescript((ROOT / "resources/db/plugin_schema.sql").read_text())
     fixtures = [prepare_package(root, model, library, database, plugin_id, abi, function)
                 for plugin_id, abi, function in
-                [("test.string_ref", "string_ref", "SolveTestStringRef"),
-                 ("test.cstr", "cstr", "SolveTestCstr"),
-                 ("test.error", "cstr", "SolveErrorCstr")]]
+                [("model.string_ref.1", "string_ref", "SolveTestStringRef"),
+                 ("model.cstr.1", "cstr", "SolveTestCstr"),
+                 ("model.error.1", "cstr", "SolveErrorCstr")]]
     config = root / "dcp.yaml"
     role = "combined" if args.mode == "combined" else "control"
     node_endpoint = endpoint if role == "combined" else f"127.0.0.1:{control}"
@@ -193,7 +193,7 @@ logging:
         for index, current_endpoint in enumerate(platform_endpoints):
             ports = (first, second, error_port) if index == 0 else allocate_ports(3)
             for (package, descriptor), port in zip(fixtures, ports):
-                start(descriptor["plugin_id"] + str(index), [str(model), f"--model_dir={package}", f"--plugin_db={database}",
+                start(descriptor["plugin_id"] + str(index), [str(model), f"--plugin_id={descriptor['plugin_id']}", f"--model_dir={package}", f"--plugin_db={database}",
                       f"--listen_endpoint=127.0.0.1:{port}", f"--advertise_endpoint=127.0.0.1:{port}",
                       f"--platform_endpoint={current_endpoint}", "--heartbeat_interval_ms=100"])
 
@@ -201,7 +201,7 @@ logging:
             with sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True) as connection:
                 count = connection.execute("SELECT count(*) FROM plugin_runtime").fetchone()[0]
                 if count != len(fixtures) * len(platform_endpoints): return False
-            status, _, body = request(base, "/api/dcp/v3/plugins")
+            status, _, body = request(base, "/api/dcp/v4/plugins")
             assert status == 200, (status, body)
             rows = {item["plugin_id"]: item for item in json.loads(body)["plugins"]}
             for _, descriptor in fixtures:
@@ -220,7 +220,7 @@ logging:
         metadata = json.loads(metadata_path.read_text())
         metadata["name"] = "unknown_model"
         metadata_path.write_text(json.dumps(metadata))
-        rejected = subprocess.run([str(model), f"--model_dir={unknown_package}", f"--plugin_db={database}",
+        rejected = subprocess.run([str(model), "--plugin_id=model.unknown.1", f"--model_dir={unknown_package}", f"--plugin_db={database}",
                     f"--listen_endpoint=127.0.0.1:{unknown}", f"--advertise_endpoint=127.0.0.1:{unknown}",
                     f"--platform_endpoint={endpoint}"], cwd=root, capture_output=True, timeout=5, check=False)
         assert rejected.returncode != 0, "未知模型未在监听前拒绝"

@@ -10,7 +10,7 @@ ExecutorOutcome BoundCandidateResult(ExecutorOutcome result, std::size_t maxResu
     constexpr std::size_t kMaxCandidateMessageBytes = 4096;
     constexpr std::size_t kMaxCandidateDiagnosticsBytes = 64 * 1024;
     if (const auto* success = std::get_if<ExecutorSuccess>(&result.value)) {
-        if (success->result.bytes.size() > maxResultBytes) {
+        if (success->result.size() > maxResultBytes) {
             return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "执行结果超过大小限制");
         }
     } else {

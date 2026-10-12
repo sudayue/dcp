@@ -1,251 +1,235 @@
-#include "support/PluginCapabilitiesTestSupport.h"
-/** @brief 两级真实端口复用时的执行实例隔离测试 */
+/** @brief 两级真实端口复用时的发布与订阅实例隔离测试。 */
 #include <atomic>
 #include <chrono>
+#include <filesystem>
+#include <future>
 #include <memory>
 #include <string>
 #include <thread>
 
+#include <brpc/channel.h>
+#include <brpc/controller.h>
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
+#include "execution/ExecutionControlClient.h"
 #include "execution/NodeExecutionRpc.h"
 #include "execution/NodeExecutionService.h"
 #include "execution/PluginClient.h"
-#include "execution/PluginDirectory.h"
-#include "execution/PluginService.h"
+#include "execution/PluginInvocationRpc.h"
+#include "execution/PluginRegistrationRpc.h"
 #include "infra/identity/Uuid.h"
 #include "job/NodeExecutionClient.h"
-#include "plugins/framework/execution/PluginRuntime.h"
-#include "plugins/framework/execution/PluginRuntimeRpc.h"
-#include "support/AsyncExecution.h"
+#include "plugin_runtime_v9.pb.h"
+#include "plugins/framework/application/PluginHostApp.h"
 #include "support/ExecutionFixture.h"
+#include "support/InvocationTestSupport.h"
+#include "support/PluginCapabilitiesTestSupport.h"
+#include "support/PortUtils.h"
 
 namespace dcp {
 namespace {
-
+using namespace std::chrono_literals;
+using execution_contract::ExecutionCode;
 class CountingExecutor final : public plugin::PluginExecutor
 {
 public:
-    dcp::plugin::ExecutorOutcome Execute(const plugin::ExecutionRequest&, const plugin::PluginExecutionContext&)
-        override
+    explicit CountingExecutor(std::atomic<int>& calls)
+        : m_calls(calls)
     {
-        ++calls;
-        return dcp::plugin::ExecutorOutcome::Succeeded("{}");
     }
-    std::atomic<int> calls{0};
+    plugin::ExecutorOutcome Execute(const plugin::ExecutionRequest&, const plugin::PluginExecutionContext&) override
+    {
+        ++m_calls;
+        return plugin::ExecutorOutcome::Succeeded("{}");
+    }
+
+private:
+    std::atomic<int>& m_calls;
 };
 
-plugin::ComputeRuntimeOptions RuntimeOptions(const std::string& instance)
+class NativeNode
 {
-    plugin::ComputeRuntimeOptions options;
-    options.instanceId = instance;
-    return options;
-}
-
-std::string Endpoint(const brpc::Server& server)
-{
-    return "127.0.0.1:" + std::to_string(server.listen_address().port);
-}
+public:
+    NativeNode(std::string id, const std::string& endpoint)
+        : id(std::move(id))
+        , plugins({}, directory)
+        , tasks({}, plugins)
+        , registration(plugins, [this](const auto& address) { return probe.Probe(address); })
+        , rpc(tasks, this->id)
+        , invocation(
+              tasks, this->id, 1024 * 1024, {}, {},
+              [this](const auto& task, const auto& instance, auto& controller) {
+                  return rpc.ConnectInput(task, instance, controller);
+              }
+          )
+    {
+        tasks.ConfigureTasks(
+            this->id, [this] { return control; },
+            [](auto&) { return std::optional<execution_contract::ExecutionOutcome>{}; }
+        );
+        tasks.ConfigureLifecycle(
+            [](const auto& token, const auto& task) {
+                return ExecutionControlClient(token.rpcEndpoint, ExecutionControlDestination::kPlugin)
+                    .Query(task, token.instanceId);
+            },
+            [](const auto& token, const auto& task, auto reason) {
+                return ExecutionControlClient(token.rpcEndpoint, ExecutionControlDestination::kPlugin)
+                    .Cancel(task, reason, token.instanceId);
+            },
+            [](const auto&, const auto&) { return true; }
+        );
+        EXPECT_TRUE(plugins.Start());
+        EXPECT_TRUE(tasks.Start());
+        EXPECT_EQ(server.AddService(&registration, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+        EXPECT_EQ(server.AddService(&rpc, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+        EXPECT_EQ(server.AddService(&invocation, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+        EXPECT_EQ(server.Start(endpoint.c_str(), nullptr), 0);
+        rpc.SetReady(true);
+    }
+    ~NativeNode()
+    {
+        tasks.Close();
+        rpc.CloseStreams();
+        invocation.CloseStreams();
+        EXPECT_TRUE(tasks.Stop());
+        server.Stop(0);
+        server.Join();
+        plugins.Stop();
+    }
+    std::string id;
+    std::string control = GenerateUuidV4();
+    PluginDirectory directory;
+    PluginClient probe;
+    PluginService plugins;
+    NodeExecutionService tasks;
+    PluginRegistrationRpc registration;
+    NodeExecutionRpc rpc;
+    PluginInvocationRpc invocation;
+    brpc::Server server;
+};
 
 class ExecutionInstanceTest : public ::testing::TestWithParam<bool>
 {
 };
-
 TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTargets)
 {
-    const auto oldWorkerId = GenerateUuidV4();
-    const auto newWorkerId = GenerateUuidV4();
-    auto currentNodeId = oldWorkerId;
-    const auto controlId = GenerateUuidV4();
-    const auto oldDescriptor = test::TestDescriptor();
-    const auto newDescriptor = test::TestDescriptor(GetParam() ? "test.echo" : "test.other");
-    const auto deadline = [] { return node_execution::TimePoint::clock::now() + std::chrono::seconds(2); };
-    auto oldExecutor = std::make_unique<CountingExecutor>();
-    plugin::PluginRuntime oldRuntime(
-        std::move(oldExecutor), RuntimeOptions(test::kTestInstanceId), test::Definition(oldDescriptor), "old",
-        [](execution_contract::ExecutionAuthorization&) -> std::optional<execution_contract::ExecutionOutcome> {
-            return std::nullopt;
-        }
-    );
-    auto* currentRuntime = &oldRuntime;
-    plugin::PluginRuntimeRpc oldPluginRpc(oldRuntime);
-    auto oldPluginServer = std::make_unique<brpc::Server>();
-    ASSERT_EQ(0, oldPluginServer->AddService(&oldPluginRpc, brpc::SERVER_DOESNT_OWN_SERVICE));
-    ASSERT_EQ(0, oldPluginServer->Start("127.0.0.1:0", nullptr));
-    const std::string pluginEndpoint = Endpoint(*oldPluginServer);
-
-    PluginDirectory directory;
-    PluginClient pluginClient;
-    PluginService plugins(
-        {}, directory,
-        [&](node_execution::PluginTarget target, execution_contract::BoundExecution invocation,
-            node_execution::TimePoint limit, execution_contract::ExecutionDone done) {
-            pluginClient.ExecuteAsync(std::move(target), std::move(invocation), limit, std::move(done));
-        }
-    );
-    node_execution::RegisterPluginCommand registration;
-    registration.descriptor = oldDescriptor;
-    registration.instanceName = "old";
-    registration.instanceId = oldRuntime.InstanceId();
-    registration.rpcEndpoint = pluginEndpoint;
-    ASSERT_TRUE(plugins.ReplaceVerified(test::EnabledRegistration(registration)).IsSuccess());
-    NodeExecutionService tasks({}, plugins);
-    tasks.ConfigureTasks(
-        oldWorkerId, [controlId] { return controlId; },
-        [](execution_contract::ExecutionAuthorization&) -> std::optional<execution_contract::ExecutionOutcome> {
-            return std::nullopt;
-        }
-    );
-    tasks.ConfigureLifecycle(
-        [&currentRuntime](
-            const node_execution::RuntimeToken& token, const std::string& taskId
-        ) -> std::optional<execution_contract::ExecutionState> {
-            if (token.instanceId == currentRuntime->InstanceId()) {
-                return currentRuntime->Find(taskId);
-            }
-            return std::nullopt;
-        },
-        {}, [](const execution_contract::ExecutionState&, const std::string&) { return true; }
-    );
-    ASSERT_TRUE(tasks.Start());
-    const auto bound = [&](std::string pluginId = "test.echo") {
-        auto value = test::TestInvocation("{}", std::move(pluginId));
-        const auto root = GenerateUuidV4();
-        value.binding = {root, root, controlId, currentNodeId, currentRuntime->InstanceId()};
-        return value;
+    const auto filesDirectory = std::filesystem::temp_directory_path() / ("dcp-instance-" + GenerateUuidV4());
+    storage::FileStoreOptions filesOptions;
+    filesOptions.directory = filesDirectory / "source";
+    filesOptions.minFreeBytes = 0;
+    auto files = std::make_shared<storage::FileStore>(filesOptions);
+    TaskStream streams(TaskStreamOptions{files});
+    NodeExecutionClient client;
+    const auto nodeEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+    const auto pluginEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+    const auto oldNodeId = GenerateUuidV4();
+    auto node = std::make_unique<NativeNode>(oldNodeId, nodeEndpoint);
+    auto descriptor = test::TestDescriptor();
+    std::atomic<int> calls{0};
+    const auto host = [&](const PluginDefinition& definition) {
+        plugin::PluginProcessOptions options;
+        options.listenEndpoint = pluginEndpoint;
+        options.advertiseEndpoint = pluginEndpoint;
+        options.platformEndpoint = nodeEndpoint;
+        options.instanceName = "端口复用测试";
+        options.heartbeatInterval = 20ms;
+        options.executionTimeout = 0ms;
+        options.payloadDirectory = filesDirectory / "plugin";
+        return std::make_unique<plugin::PluginHostApp>(options, [definition, &calls](std::string&) {
+            return plugin::LoadedPlugin{test::Definition(definition), std::make_unique<CountingExecutor>(calls)};
+        });
     };
-    NodeExecutionRpc oldWorkerRpc(tasks, oldWorkerId);
-    oldWorkerRpc.SetReady(true);
-    auto oldWorkerServer = std::make_unique<brpc::Server>();
-    ASSERT_EQ(0, oldWorkerServer->AddService(&oldWorkerRpc, brpc::SERVER_DOESNT_OWN_SERVICE));
-    ASSERT_EQ(0, oldWorkerServer->Start("127.0.0.1:0", nullptr));
-    const std::string nodeEndpoint = Endpoint(*oldWorkerServer);
-    NodeExecutionClient workerClient;
-    EXPECT_EQ(
-        execution_contract::ExecutionCode::kSucceeded,
-        test::Execute(
-            workerClient,
-            NodeDispatchTarget{nodeEndpoint, oldWorkerId, oldDescriptor, registration.instanceId, pluginEndpoint},
-            bound(), deadline()
-        )
-            .Code()
-    );
-
-    oldPluginServer->Stop(0);
-    oldPluginServer->Join();
-    oldPluginServer.reset();
-    oldRuntime.Stop();
-    const auto drainedDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (tasks.ActiveTaskCount() != 0 && std::chrono::steady_clock::now() < drainedDeadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    auto newExecutor = std::make_unique<CountingExecutor>();
-    auto* observer = newExecutor.get();
-    plugin::PluginRuntime newRuntime(
-        std::move(newExecutor), RuntimeOptions(test::kReplacementInstanceId), test::Definition(newDescriptor), "new",
-        [](execution_contract::ExecutionAuthorization&) -> std::optional<execution_contract::ExecutionOutcome> {
-            return std::nullopt;
+    const auto waitForSubscription = [&](const std::string& instanceId) {
+        brpc::Channel channel;
+        brpc::ChannelOptions options;
+        options.timeout_ms = 100;
+        options.max_retry = 0;
+        if (channel.Init(pluginEndpoint.c_str(), &options) != 0) {
+            return false;
         }
-    );
-    currentRuntime = &newRuntime;
-    currentNodeId = newWorkerId;
-    plugin::PluginRuntimeRpc newPluginRpc(newRuntime);
-    brpc::Server newPluginServer;
-    ASSERT_EQ(0, newPluginServer.AddService(&newPluginRpc, brpc::SERVER_DOESNT_OWN_SERVICE));
-    ASSERT_EQ(0, newPluginServer.Start(pluginEndpoint.c_str(), nullptr));
-    const auto probeDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    bool newPluginReady = false;
-    do {
-        const auto probe = pluginClient.Probe(pluginEndpoint);
-        newPluginReady = probe.transportSucceeded && probe.instanceId == test::kReplacementInstanceId;
-        if (newPluginReady) {
-            break;
+        plugin::v9::PluginRuntimeService_Stub stub(&channel);
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        std::string diagnostic;
+        while (std::chrono::steady_clock::now() < deadline) {
+            brpc::Controller controller;
+            plugin::v9::ProbeRequest request;
+            request.set_protocol_version(9);
+            plugin::v9::ProbeResponse response;
+            stub.Probe(&controller, &request, &response, nullptr);
+            if (!controller.Failed() && response.protocol_version() == 9 && response.instance_id() == instanceId &&
+                response.fetching_task() && node->plugins.IsCurrent({pluginEndpoint, instanceId})) {
+                return true;
+            }
+            diagnostic = controller.Failed() ? controller.ErrorText() : "新宿主尚未确认登记并开始领取";
+            std::this_thread::sleep_for(10ms);
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    } while (std::chrono::steady_clock::now() < probeDeadline);
-    ASSERT_TRUE(newPluginReady);
-    // 新进程拒绝旧实例；清理只针对原实例，允许同端口的新逻辑实现接管。
-    EXPECT_EQ(
-        execution_contract::ExecutionCode::kUnavailable,
-        test::Execute(
-            plugins, node_execution::PluginTarget{test::kTestInstanceId, pluginEndpoint, oldDescriptor}, bound(),
-            deadline()
-        )
-            .Code()
-    );
-    registration.descriptor = newDescriptor;
-    registration.instanceId = newRuntime.InstanceId();
-    ASSERT_TRUE(plugins.ReplaceVerified(test::EnabledRegistration(registration)).IsSuccess());
-    const auto selection = test::TestSelection(newDescriptor.release.pluginId);
-
-    EXPECT_EQ(
-        execution_contract::ExecutionCode::kUnavailable,
-        test::Execute(
-            plugins, node_execution::PluginTarget{test::kTestInstanceId, pluginEndpoint, oldDescriptor}, bound(),
-            deadline()
-        )
-            .Code()
-    );
-    const auto selected = plugins.ReserveTarget(selection, 2, 64 * 1024 * 1024);
-    if (!selected) {
-        FAIL() << "新实例未进入实时选择目录";
+        ADD_FAILURE() << diagnostic;
+        return false;
+    };
+    const auto publish = [&](const std::string& expectedNode, const std::string& expectedPlugin,
+                             const PluginDefinition& definition) {
+        auto value = test::TestInvocation("{}", definition.release.pluginId);
+        value.target = definition.release;
+        const auto root = GenerateUuidV4();
+        value.binding = {root, root, node->control, node->id, expectedPlugin};
+        auto metadata = test::Authorization(value);
+        metadata.requesterInstanceId = node->control;
+        auto completed = std::make_shared<std::promise<TaskOutcome>>();
+        auto result = completed->get_future();
+        client.ExecuteTaskAsync(
+            {nodeEndpoint, expectedNode, definition, expectedPlugin, pluginEndpoint}, metadata,
+            payload::Payload(std::string("{}")), std::chrono::steady_clock::now() + 2s, streams, {},
+            [completed](TaskOutcome outcome) { completed->set_value(std::move(outcome)); }
+        );
+        EXPECT_EQ(result.wait_for(3s), std::future_status::ready);
+        return result.get();
+    };
+    std::string error;
+    auto app = host(descriptor);
+    ASSERT_TRUE(app->Start(error)) << error;
+    const auto oldStatus = app->Status();
+    if (!oldStatus) {
+        FAIL() << "原宿主未提供已启动实例";
         return;
     }
-    EXPECT_EQ(test::kReplacementInstanceId, selected->Target().instanceId);
-    EXPECT_EQ(0, observer->calls.load());
-
-    oldWorkerServer->Stop(0);
-    oldWorkerServer->Join();
-    oldWorkerServer.reset();
-    ASSERT_TRUE(tasks.Stop());
-    NodeExecutionService newTasks({}, plugins);
-    newTasks.ConfigureTasks(
-        newWorkerId, [controlId] { return controlId; },
-        [](execution_contract::ExecutionAuthorization&) -> std::optional<execution_contract::ExecutionOutcome> {
-            return std::nullopt;
-        }
-    );
-    newTasks.ConfigureLifecycle(
-        [&newRuntime](const node_execution::RuntimeToken& token, const std::string& taskId) {
-            return token.instanceId == newRuntime.InstanceId() ? newRuntime.Find(taskId) : std::nullopt;
-        },
-        {}, [](const execution_contract::ExecutionState&, const std::string&) { return true; }
-    );
-    ASSERT_TRUE(newTasks.Start());
-    NodeExecutionRpc newWorkerRpc(newTasks, newWorkerId);
-    newWorkerRpc.SetReady(true);
-    brpc::Server newWorkerServer;
-    ASSERT_EQ(0, newWorkerServer.AddService(&newWorkerRpc, brpc::SERVER_DOESNT_OWN_SERVICE));
-    ASSERT_EQ(0, newWorkerServer.Start(nodeEndpoint.c_str(), nullptr));
-    EXPECT_EQ(
-        execution_contract::ExecutionCode::kInstanceMismatch,
-        test::Execute(
-            workerClient,
-            NodeDispatchTarget{nodeEndpoint, oldWorkerId, newDescriptor, registration.instanceId, pluginEndpoint},
-            bound(newDescriptor.release.pluginId), deadline()
-        )
-            .Code()
-    );
-    EXPECT_EQ(0, observer->calls.load());
-    EXPECT_EQ(
-        execution_contract::ExecutionCode::kSucceeded,
-        test::Execute(
-            workerClient,
-            NodeDispatchTarget{nodeEndpoint, newWorkerId, newDescriptor, registration.instanceId, pluginEndpoint},
-            bound(newDescriptor.release.pluginId), deadline()
-        )
-            .Code()
-    );
-    EXPECT_EQ(1, observer->calls.load());
-    newWorkerServer.Stop(0);
-    newWorkerServer.Join();
-    newTasks.Stop();
-    newPluginServer.Stop(0);
-    newPluginServer.Join();
+    const auto oldPluginId = oldStatus->instanceId;
+    ASSERT_TRUE(waitForSubscription(oldPluginId));
+    const auto initial = publish(oldNodeId, oldPluginId, descriptor);
+    EXPECT_EQ(initial.Code(), ExecutionCode::kSucceeded) << initial.message;
+    EXPECT_TRUE(app->Stop());
+    app.reset();
+    node.reset();
+    node = std::make_unique<NativeNode>(GenerateUuidV4(), nodeEndpoint);
+    if (!GetParam()) {
+        descriptor = test::TestDescriptor("test.other");
+    }
+    app = host(descriptor);
+    ASSERT_TRUE(app->Start(error)) << error;
+    const auto newStatus = app->Status();
+    if (!newStatus) {
+        FAIL() << "新宿主未提供已启动实例";
+        return;
+    }
+    const auto newPluginId = newStatus->instanceId;
+    ASSERT_TRUE(waitForSubscription(newPluginId));
+    calls = 0;
+    EXPECT_NE(newPluginId, oldPluginId);
+    const auto wrongNode = publish(oldNodeId, newPluginId, descriptor);
+    EXPECT_EQ(wrongNode.Code(), ExecutionCode::kInstanceMismatch) << wrongNode.message;
+    const auto stalePlugin = publish(node->id, oldPluginId, test::TestDescriptor());
+    EXPECT_EQ(stalePlugin.Code(), ExecutionCode::kNotFound) << stalePlugin.message;
+    EXPECT_EQ(calls.load(), 0);
+    const auto current = publish(node->id, newPluginId, descriptor);
+    EXPECT_EQ(current.Code(), ExecutionCode::kSucceeded) << current.message;
+    EXPECT_EQ(calls.load(), 1);
+    EXPECT_TRUE(app->Stop());
+    app.reset();
+    node.reset();
+    streams.Close();
+    EXPECT_TRUE(streams.WaitDrained(2s));
+    std::filesystem::remove_all(filesDirectory);
 }
-
 INSTANTIATE_TEST_SUITE_P(SameAndDifferentPluginId, ExecutionInstanceTest, ::testing::Values(true, false));
-
 }  // namespace
 }  // namespace dcp

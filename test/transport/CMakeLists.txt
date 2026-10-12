@@ -9,5 +9,10 @@ dcp_add_protocol_library(dcp_test_task_stream_protocol SOURCES ${DCP_task_stream
 dcp_add_gtest(dcp_transport_task_stream_test
     MODULE transport LAYER integration
     SOURCES ${PROJECT_SOURCE_DIR}/test/transport/integration/TaskStreamTest.cpp
-    LIBS dcp_task_stream dcp_test_task_stream_protocol dcp_protocol_task_stream_v8 dcp_execution_codec dcp::identity dcp::brpc)
+    LIBS dcp_task_stream dcp_test_task_stream_protocol dcp_protocol_task_stream_v9 dcp_execution_codec dcp::identity dcp::brpc)
 set_tests_properties(dcp_transport_task_stream_test PROPERTIES TIMEOUT 40)
+dcp_add_gtest(dcp_transport_subscription_stream_test
+    MODULE transport LAYER integration
+    SOURCES ${PROJECT_SOURCE_DIR}/test/transport/integration/SubscriptionStreamTest.cpp
+    LIBS dcp_task_stream dcp_test_task_stream_protocol dcp_protocol_task_stream_v9 dcp_execution_codec dcp::identity dcp::brpc)
+set_tests_properties(dcp_transport_subscription_stream_test PROPERTIES TIMEOUT 40)

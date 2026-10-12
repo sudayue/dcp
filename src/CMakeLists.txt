@@ -2,7 +2,6 @@
 include("${PROJECT_SOURCE_DIR}/cmake/DcpProto.cmake")
 add_subdirectory(infra)
 add_subdirectory(contracts)
-add_subdirectory(payload)
 add_subdirectory(transport)
 add_subdirectory(modules)
 add_subdirectory(plugins)

@@ -17,11 +17,12 @@
 #include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
-#include "payload/FileStore.h"
+#include "infra/storage/FileStore.h"
 #include "plugins/framework/execution/ExecutionTracker.h"
 #include "plugins/framework/execution/PluginRuntime.h"
 #include "plugins/framework/execution/PluginRuntimeRpc.h"
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
+#include "plugins/framework/execution/PluginTaskSubscription.h"
 #include "plugins/framework/execution/WorkflowRuntime.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "plugins/framework/registration/RegistrationSession.h"
@@ -96,12 +97,12 @@ bool PluginHostGeneration::Start(std::string& error)
                                         : std::min(m_options.maxLiveSessions, limits.maxRunning + limits.maxQueued);
     auto admission = std::make_shared<RuntimeAdmission>(status.policy.maxLiveSessions, m_options.maxRetainedInputBytes);
     auto activity = std::make_shared<RuntimeActivity>(limits.maxRunning);
-    payload::FileStoreOptions fileOptions;
+    storage::FileStoreOptions fileOptions;
     fileOptions.directory = m_options.payloadDirectory / status.instanceId;
     fileOptions.cleanupInactiveGenerations = true;
     fileOptions.maxTotalBytes = m_options.maxPayloadCacheBytes;
-    fileOptions.maxResultBytes = std::max(limits.maxInputBytes, limits.maxResultBytes);
-    m_files = std::make_shared<payload::FileStore>(std::move(fileOptions));
+    fileOptions.maxFileBytes = std::max(limits.maxInputBytes, limits.maxResultBytes);
+    m_files = std::make_shared<storage::FileStore>(std::move(fileOptions));
     TaskStreamOptions streamOptions;
     streamOptions.files = m_files;
     // 同一流池覆盖入站任务及其同时在途的子调用窗口，字节账本和文件缓存仍只有一份。
@@ -220,11 +221,32 @@ bool PluginHostGeneration::Start(std::string& error)
     runtimeOptions.files = m_files;
     m_runtime =
         std::make_unique<PluginRuntime>(std::move(compute), std::move(workflowRuntime), std::move(runtimeOptions));
+    if (!m_options.platformEndpoint.empty()) {
+        PluginTaskSubscriptionOptions subscription;
+        subscription.platformEndpoint = m_options.platformEndpoint;
+        subscription.pluginEndpoint = m_options.advertiseEndpoint;
+        subscription.instanceId = status.instanceId;
+        subscription.maxLiveSessions = status.policy.maxLiveSessions;
+        subscription.rpcTimeout = m_options.registrationTimeout;
+        subscription.retryBackoff = m_options.registrationRetryBackoff;
+        subscription.shutdown = m_shutdown;
+        subscription.registered = [this] { return m_registration && m_registration->IsRegistered(); };
+        m_subscription = std::make_unique<PluginTaskSubscription>(*m_runtime, m_streams, std::move(subscription));
+    }
     m_rpc = std::make_unique<PluginRuntimeRpc>(*m_runtime, m_streams);
-    m_rpc->ConfigureObservation({[client = m_subtasks] { return client ? client->ActiveCalls() : 0; }});
+    m_rpc->ConfigureObservation(
+        {[client = m_subtasks, subscription = m_subscription.get()] {
+             const auto childTails = client ? client->ActiveCalls() : 0;
+             const auto subscriptionTails = subscription ? subscription->Snapshot().rpcTails : 0;
+             return childTails + subscriptionTails;
+         },
+         [subscription = m_subscription.get()] {
+             return subscription ? subscription->Snapshot() : PluginTaskSubscriptionSnapshot{};
+         }}
+    );
     m_server = std::make_unique<brpc::Server>();
     if (m_server->AddService(m_rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        error = "向插件 Server 添加 v8 执行服务失败";
+        error = "向插件 Server 添加 v9 运维服务失败";
         return false;
     }
     brpc::ServerOptions serverOptions;
@@ -257,17 +279,24 @@ bool PluginHostGeneration::Start(std::string& error)
             error = "插件注册维护线程启动失败";
             return false;
         }
+        if (!m_subscription->Start()) {
+            error = "插件订阅维护线程启动失败";
+            return false;
+        }
     }
     return true;
 }
 
 bool PluginHostGeneration::Drain()
 {
+    if (m_subscription) {
+        m_subscription->CloseFetch();
+    }
     if (m_runtime) {
         m_runtime->RequestStop();
     }
-    if (m_rpc) {
-        m_rpc->CloseStreams();
+    if (m_streams) {
+        m_streams->Close();
     }
     if (m_subtasks) {
         m_subtasks->CloseInvocations();
@@ -279,8 +308,9 @@ bool PluginHostGeneration::Drain()
             std::max(deadline - std::chrono::steady_clock::now(), std::chrono::steady_clock::duration::zero())
         );
     };
-    bool clean = !m_rpc || m_rpc->WaitStreamsDrained(remaining());
+    bool clean = !m_streams || m_streams->WaitDrained(remaining());
     clean = (!m_runtime || m_runtime->WaitStopped()) && clean;
+    clean = (!m_subscription || m_subscription->WaitDrained(remaining())) && clean;
     if (m_subtasks) {
         if (clean) {
             m_subtasks->Close();

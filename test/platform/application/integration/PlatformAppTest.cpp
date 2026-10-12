@@ -18,7 +18,7 @@
 #include "application/PlatformApp.h"
 #include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
-#include "plugin_runtime_v8.pb.h"
+#include "plugin_runtime_v9.pb.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/ExecutionFixture.h"
@@ -111,9 +111,7 @@ protected:
         descriptor.release.version = "1.0";
         descriptor.release.packageDigest.assign(64, 'a');
         descriptor.operations = {
-            {"echo",
-             {"test.input", 1, execution_contract::PayloadEncoding::kProtobuf},
-             {"test.output", 1, execution_contract::PayloadEncoding::kProtobuf}}
+            {"echo", execution_contract::PayloadEncoding::kProtobuf, execution_contract::PayloadEncoding::kProtobuf}
         };
         plugin::PluginProcessOptions pluginOptions;
         pluginOptions.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
@@ -131,7 +129,7 @@ protected:
         const auto limit = std::chrono::steady_clock::now() + 3s;
         bool discovered = false;
         while (std::chrono::steady_clock::now() < limit) {
-            const auto response = http.Get("/api/dcp/v3/plugins/test.platform");
+            const auto response = http.Get("/api/dcp/v4/plugins/test.platform");
             if (response && response->status == 200) {
                 discovered = true;
                 break;
@@ -139,21 +137,14 @@ protected:
             std::this_thread::sleep_for(10ms);
         }
         ASSERT_TRUE(discovered);
-        httplib::Headers headers{
-            {"DCP-Plugin-Version", "1.0"},     {"DCP-Package-Digest", descriptor.release.packageDigest},
-            {"DCP-Operation", "echo"},         {"DCP-Input-Schema", "test.input"},
-            {"DCP-Input-Schema-Version", "1"}, {"DCP-Request-Id", "platform-test"},
-            {"DCP-Timeout-Ms", "3000"},        {"DCP-Max-Result-Bytes", "1024"}
-        };
         const std::string payload("binary\0payload", 14);
-        auto submitted =
-            http.Post("/api/dcp/v3/plugins/test.platform/jobs", headers, payload, "application/x-protobuf");
+        auto submitted = http.Post("/api/dcp/v4/plugins/test.platform/echo", payload, "application/x-protobuf");
         ASSERT_TRUE(submitted);
         ASSERT_EQ(submitted->status, 202) << submitted->body;
         const auto job = Json::parse(submitted->body).at("job_id").get<std::string>();
         bool succeeded = false;
         while (std::chrono::steady_clock::now() < limit) {
-            const auto response = http.Get("/api/dcp/v3/jobs/" + job);
+            const auto response = http.Get("/api/dcp/v4/jobs/" + job);
             if (response && Json::parse(response->body).at("state") == "succeeded") {
                 succeeded = true;
                 break;
@@ -161,7 +152,7 @@ protected:
             std::this_thread::sleep_for(10ms);
         }
         ASSERT_TRUE(succeeded);
-        const auto result = http.Get("/api/dcp/v3/jobs/" + job + "/result");
+        const auto result = http.Get("/api/dcp/v4/jobs/" + job + "/result");
         ASSERT_TRUE(result);
         EXPECT_EQ(result->status, 200);
         EXPECT_EQ(result->body, payload);
@@ -196,7 +187,7 @@ TEST_F(PlatformAppTest, FailedStopKeepsClosedComponentsAndRejectsRestartUntilAct
     descriptor.displayName = "实际退出测试";
     descriptor.release.version = "1.0.0";
     descriptor.release.packageDigest.assign(64, 'a');
-    descriptor.operations = {{"run", {"test.input", 1}, {"test.output", 1}}};
+    descriptor.operations = {{"run", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     plugin::PluginProcessOptions process;
     process.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     process.advertiseEndpoint = process.listenEndpoint;
@@ -219,7 +210,7 @@ TEST_F(PlatformAppTest, FailedStopKeepsClosedComponentsAndRejectsRestartUntilAct
     const auto deadline = std::chrono::steady_clock::now() + 2s;
     bool discovered = false;
     while (std::chrono::steady_clock::now() < deadline) {
-        const auto response = http.Get("/api/dcp/v3/plugins/test.blocked");
+        const auto response = http.Get("/api/dcp/v4/plugins/test.blocked");
         if (response && response->status == 200) {
             discovered = true;
             break;
@@ -227,13 +218,7 @@ TEST_F(PlatformAppTest, FailedStopKeepsClosedComponentsAndRejectsRestartUntilAct
         std::this_thread::sleep_for(5ms);
     }
     ASSERT_TRUE(discovered);
-    httplib::Headers headers{
-        {"DCP-Plugin-Version", "1.0.0"},   {"DCP-Package-Digest", descriptor.release.packageDigest},
-        {"DCP-Operation", "run"},          {"DCP-Input-Schema", "test.input"},
-        {"DCP-Input-Schema-Version", "1"}, {"DCP-Request-Id", "stop-test"},
-        {"DCP-Timeout-Ms", "2000"},        {"DCP-Max-Result-Bytes", "1024"}
-    };
-    const auto submitted = http.Post("/api/dcp/v3/plugins/test.blocked/jobs", headers, "{}", "application/json");
+    const auto submitted = http.Post("/api/dcp/v4/plugins/test.blocked/run", "{}", "application/json");
     ASSERT_TRUE(submitted);
     ASSERT_EQ(submitted->status, 202);
     ASSERT_EQ(blocked->entered.get_future().wait_for(1s), std::future_status::ready);
@@ -267,7 +252,7 @@ TEST_F(PlatformAppTest, FailedStartRetainsUnfinishedExecutionUntilRollbackCanDra
     descriptor.displayName = "启动回滚实际退出测试";
     descriptor.release.version = "1.0.0";
     descriptor.release.packageDigest.assign(64, 'a');
-    descriptor.operations = {{"run", {"test.input", 1}, {"test.output", 1}}};
+    descriptor.operations = {{"run", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     plugin::PluginProcessOptions process;
     process.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     process.advertiseEndpoint = process.listenEndpoint;
@@ -291,7 +276,7 @@ TEST_F(PlatformAppTest, FailedStartRetainsUnfinishedExecutionUntilRollbackCanDra
         const auto deadline = std::chrono::steady_clock::now() + 2s;
         bool discovered = false;
         while (std::chrono::steady_clock::now() < deadline) {
-            const auto response = http.Get("/api/dcp/v3/plugins/test.start.rollback");
+            const auto response = http.Get("/api/dcp/v4/plugins/test.start.rollback");
             if (response && response->status == 200) {
                 discovered = true;
                 break;
@@ -299,14 +284,7 @@ TEST_F(PlatformAppTest, FailedStartRetainsUnfinishedExecutionUntilRollbackCanDra
             std::this_thread::sleep_for(5ms);
         }
         EXPECT_TRUE(discovered);
-        httplib::Headers headers{
-            {"DCP-Plugin-Version", "1.0.0"},   {"DCP-Package-Digest", descriptor.release.packageDigest},
-            {"DCP-Operation", "run"},          {"DCP-Input-Schema", "test.input"},
-            {"DCP-Input-Schema-Version", "1"}, {"DCP-Request-Id", "rollback-test"},
-            {"DCP-Timeout-Ms", "2000"},        {"DCP-Max-Result-Bytes", "1024"}
-        };
-        const auto submitted =
-            http.Post("/api/dcp/v3/plugins/test.start.rollback/jobs", headers, "{}", "application/json");
+        const auto submitted = http.Post("/api/dcp/v4/plugins/test.start.rollback/run", "{}", "application/json");
         EXPECT_TRUE(submitted);
         if (submitted) {
             EXPECT_EQ(submitted->status, 202);
@@ -401,9 +379,24 @@ TEST_F(PlatformAppTest, FailedChildProxyTailDrainRetainsComponentsUntilCaptureDe
     auto invocation = test::Child(test::TestInvocation(""));
     const auto caller = GenerateUuidV4();
     invocation.callerTaskId = caller;
-    proxy.InvokeAsync(
-        std::move(invocation), std::chrono::steady_clock::now() + 1s,
-        [capture = std::make_shared<TailCapture>(entered, released)](auto) {}, control.InstanceId()
+    const auto streamDirectory = m_directory / "proxy-tail";
+    storage::FileStoreOptions files;
+    files.directory = streamDirectory;
+    files.minFreeBytes = 0;
+    auto store = std::make_shared<storage::FileStore>(files);
+    TaskStream streams({store});
+    const execution_contract::ChildCallMetadata metadata{
+        {execution_contract::MakePluginSelection(invocation), invocation.request.requestId, 0,
+         invocation.remainingTimeoutMs, invocation.maxResultBytes, invocation.request.input.Encoding()},
+        caller,
+        execution.InstanceId(),
+        {},
+        GenerateUuidV4(),
+        control.InstanceId()
+    };
+    proxy.InvokeTaskAsync(
+        metadata, payload::Payload(std::string{}), std::chrono::steady_clock::now() + 1s, streams, {},
+        [capture = std::make_shared<TailCapture>(entered, released)](TaskOutcome) {}, control.InstanceId()
     );
     ASSERT_EQ(entered.get_future().wait_for(2s), std::future_status::ready);
     EXPECT_EQ(proxy.ActiveCalls(), 1U);
@@ -412,6 +405,8 @@ TEST_F(PlatformAppTest, FailedChildProxyTailDrainRetainsComponentsUntilCaptureDe
     EXPECT_FALSE(execution.Start(error));
     releaseOnExit.Complete();
     EXPECT_TRUE(proxy.WaitDrained(2s));
+    streams.Close();
+    EXPECT_TRUE(streams.WaitDrained(2s));
     EXPECT_TRUE(WaitStopped(execution));
     ASSERT_TRUE(execution.Start(error)) << error;
     EXPECT_NE(execution.InstanceId(), instance);
@@ -421,20 +416,20 @@ TEST_F(PlatformAppTest, FailedChildProxyTailDrainRetainsComponentsUntilCaptureDe
 
 TEST_F(PlatformAppTest, StopDeadlineRetainsRpcJoinUntilBlockedProbeReturns)
 {
-    struct ProbeGate final : public plugin::v8::PluginRuntimeService
+    struct ProbeGate final : public plugin::v9::PluginRuntimeService
     {
         void Probe(
-            google::protobuf::RpcController*, const plugin::v8::ProbeRequest*, plugin::v8::ProbeResponse* response,
+            google::protobuf::RpcController*, const plugin::v9::ProbeRequest*, plugin::v9::ProbeResponse* response,
             google::protobuf::Closure* done
         ) override
         {
             brpc::ClosureGuard guard(done);
             entered.set_value();
             released.wait();
-            response->set_protocol_version(8);
+            response->set_protocol_version(9);
             response->set_instance_id(instanceId);
             response->set_instance_name("阻塞探测");
-            protocol::v8::WriteAdvertisement(advertisement, response->mutable_plugin());
+            protocol::v9::WriteAdvertisement(advertisement, response->mutable_plugin());
         }
         std::promise<void> entered;
         std::shared_future<void> released;
@@ -446,14 +441,14 @@ TEST_F(PlatformAppTest, StopDeadlineRetainsRpcJoinUntilBlockedProbeReturns)
     auto& definition = probe.advertisement.definition;
     definition.release = {"test.probe", "1.0", std::string(64, 'a')};
     definition.displayName = "探测尾部";
-    definition.operations = {{"echo", {"test.input", 1}, {"test.output", 1}}};
+    definition.operations = {{"echo", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     probe.advertisement.capabilities = {{{"echo", 1024, 1024}}, 1};
     brpc::Server server;
     ASSERT_EQ(server.AddService(&probe, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
     ASSERT_EQ(server.Start("127.0.0.1:0", nullptr), 0);
     const auto endpoint = "127.0.0.1:" + std::to_string(server.listen_address().port);
     auto options = Options();
-    options.pluginRpc.probeTimeout = 2s;
+    options.pluginProbeTimeout = 2s;
     options.shutdownTimeout = 30ms;
     PlatformApp app(options);
     std::string error;

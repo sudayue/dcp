@@ -13,11 +13,12 @@ namespace dcp {
  */
 struct TaskRpcBinding
 {
-    const google::protobuf::MethodDescriptor* invokeChild = nullptr;
     const google::protobuf::MethodDescriptor* authorizeExecution = nullptr;
     const google::protobuf::MethodDescriptor* reportExecutionState = nullptr;
     const google::protobuf::MethodDescriptor* cancelChild = nullptr;
     const google::protobuf::MethodDescriptor* invokeChildStream = nullptr;
+    /// 公共插件绑定用于确认一次授权；内部控制绑定不提供此查询，不推测角色。
+    const google::protobuf::MethodDescriptor* queryTaskDelivery = nullptr;
 };
 }  // namespace dcp
 #endif  // DCP_TRANSPORT_TASK_RPC_BINDING_H

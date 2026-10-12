@@ -46,6 +46,7 @@ public:
         const std::string& endpoint, const std::string& instanceId, const std::function<bool()>& current
     );
     void Retire(const std::string& endpoint, const std::string& instanceId);
+    std::size_t ChannelCount() const;
 
 private:
     struct Impl;

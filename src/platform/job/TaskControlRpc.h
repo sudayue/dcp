@@ -9,12 +9,12 @@
 
 #include "node/NodeTypes.h"
 #include "platform/job/TaskInvocationRpcSupport.h"
-#include "task_control_v8.pb.h"
+#include "task_control_v9.pb.h"
 #include "transport/TaskStream.h"
 
 namespace dcp {
 class TaskCoordinator;
-class TaskControlRpc final : public task::v8::TaskControlService
+class TaskControlRpc final : public task::v9::TaskControlService
 {
 public:
     using Dispatch = TaskRelay::Dispatch;
@@ -27,8 +27,8 @@ public:
     );
     /** @brief 正文前完成父校验及子任务绑定，正文和结果逐块中转给直接调用者。 */
     void InvokeChildStream(
-        google::protobuf::RpcController* controller, const task_stream::v8::TaskStreamOpenRequest* request,
-        task_stream::v8::TaskStreamOpenResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task_stream::v9::TaskStreamOpenRequest* request,
+        task_stream::v9::TaskStreamOpenResponse* response, google::protobuf::Closure* done
     ) override;
     void CloseStreams();
     bool WaitStreamsDrained(std::chrono::milliseconds timeout);
@@ -37,22 +37,18 @@ public:
         execution_contract::ChildCallMetadata metadata, TaskStreamContext& context
     );
     void AuthorizeExecution(
-        google::protobuf::RpcController* controller, const task::v8::AuthorizeExecutionRequest* request,
-        task::v8::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
-    ) override;
-    void InvokeChild(
-        google::protobuf::RpcController* controller, const task::v8::InvokeChildRequest* request,
-        task::v8::InvokeChildResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v9::AuthorizeExecutionRequest* request,
+        task::v9::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
     ) override;
 
 private:
     void ReportExecutionState(
-        google::protobuf::RpcController* controller, const execution::v8::ExecutionStateReport* request,
-        execution::v8::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const execution::v9::ExecutionStateReport* request,
+        execution::v9::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override;
     void CancelChild(
-        google::protobuf::RpcController* controller, const task::v8::CancelChildRequest* request,
-        execution::v8::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v9::CancelChildRequest* request,
+        execution::v9::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override;
 
     TaskCoordinator& m_tasks;

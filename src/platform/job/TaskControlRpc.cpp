@@ -12,29 +12,15 @@
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
-namespace {
-using execution_contract::BoundExecution;
-using execution_contract::ExecutionDone;
-
-task_rpc::TaskInvocationRpcSupport::Ports BindTaskInvocation(TaskCoordinator& tasks)
-{
-    task_rpc::TaskInvocationRpcSupport::Ports ports;
-    ports.authorizeExecution = [&tasks](execution_contract::ExecutionAuthorization& metadata) {
-        return tasks.AuthorizeExecution(metadata);
-    };
-    ports.invokeChild = [&tasks](
-                            execution_contract::ChildInvocation invocation, TaskTimePoint deadline, ExecutionDone done
-                        ) { tasks.InvokeChild(std::move(invocation), deadline, std::move(done)); };
-    return ports;
-}
-}  // namespace
-
 TaskControlRpc::TaskControlRpc(
     TaskCoordinator& tasks, std::string controlInstanceId, std::size_t maxInputBytes, PrepareDispatch prepareDispatch
 )
     : m_tasks(tasks)
     , m_controlInstanceId(std::move(controlInstanceId))
-    , m_invocationRpc(m_controlInstanceId, maxInputBytes, BindTaskInvocation(tasks))
+    , m_invocationRpc(
+          m_controlInstanceId, maxInputBytes,
+          [&tasks](execution_contract::ExecutionAuthorization& metadata) { return tasks.AuthorizeExecution(metadata); }
+      )
     , m_maxInputBytes(maxInputBytes)
     , m_prepareDispatch(std::move(prepareDispatch))
 {
@@ -49,14 +35,14 @@ bool TaskControlRpc::WaitStreamsDrained(std::chrono::milliseconds timeout)
     return m_relay.WaitDrained(timeout);
 }
 void TaskControlRpc::InvokeChildStream(
-    google::protobuf::RpcController* controller, const task_stream::v8::TaskStreamOpenRequest* request,
-    task_stream::v8::TaskStreamOpenResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const task_stream::v9::TaskStreamOpenRequest* request,
+    task_stream::v9::TaskStreamOpenResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard completion(done);
     const auto receivedAt = TaskTimePoint::clock::now();
     response->Clear();
-    response->set_protocol_version(8);
+    response->set_protocol_version(9);
     std::shared_ptr<TaskRelay::Session> session;
     const auto failure = [](execution_contract::ExecutionCode code, std::string message) {
         return TaskReport{
@@ -77,8 +63,8 @@ void TaskControlRpc::InvokeChildStream(
                 return;
             }
         }
-        task_stream::v8::DeliveryOutcome encoded;
-        protocol::v8::WriteTaskReport(
+        task_stream::v9::DeliveryOutcome encoded;
+        protocol::v9::WriteTaskReport(
             "", {}, {}, {},
             {std::get<execution_contract::ExecutionFailure>(std::move(report.value)), std::move(report.message)},
             &encoded
@@ -87,12 +73,12 @@ void TaskControlRpc::InvokeChildStream(
     };
     try {
         auto* transport = dynamic_cast<brpc::Controller*>(controller);
-        if (!transport || !request || request->protocol_version() != 8 || !m_prepareDispatch) {
+        if (!transport || !request || request->protocol_version() != 9 || !m_prepareDispatch) {
             reject(failure(execution_contract::ExecutionCode::kUnavailable, "控制端子任务流端口未就绪"));
             return;
         }
         std::string error;
-        auto metadata = protocol::v8::ReadChildMetadata(request->child(), m_maxInputBytes, error);
+        auto metadata = protocol::v9::ReadChildMetadata(request->child(), m_maxInputBytes, error);
         if (!metadata) {
             reject(failure(execution_contract::ExecutionCode::kInvalidArgument, std::move(error)));
             return;
@@ -134,7 +120,12 @@ void TaskControlRpc::InvokeChildStream(
             reject(failure(execution_contract::ExecutionCode::kUnavailable, "子任务两端握手确认前已关闭"));
             return;
         }
-        protocol::v8::WritePayloadSchema(context.outputSchema, response->mutable_output_schema());
+        response->mutable_selected_target()->set_plugin_id(context.selection.release.pluginId);
+        response->mutable_selected_target()->set_exact_version(context.selection.release.version);
+        response->mutable_selected_target()->set_package_digest(context.selection.release.packageDigest);
+        response->mutable_selected_target()->set_operation(context.selection.operation);
+        response->set_input_encoding(protocol::v9::WritePayloadEncoding(context.inputEncoding));
+        response->set_output_encoding(protocol::v9::WritePayloadEncoding(context.outputEncoding));
         response->set_plugin_instance_id(context.pluginInstanceId);
         const auto remaining =
             std::chrono::duration_cast<std::chrono::milliseconds>(context.deadline - TaskTimePoint::clock::now())
@@ -174,10 +165,11 @@ std::variant<TaskControlRpc::Dispatch, TaskReport> TaskControlRpc::PrepareChildS
         FindPluginOperation(task->Target().descriptor.operations, task->Metadata().selection.operation);
     context.requestId = task->Metadata().requestId;
     context.selection = task->Metadata().selection;
+    context.inputEncoding = task->Metadata().inputEncoding;
     context.inputBytes = task->Metadata().inputBytes;
     context.maxInputBytes = m_maxInputBytes;
     context.maxResultBytes = task->Metadata().maxResultBytes;
-    context.outputSchema = operation->output;
+    context.outputEncoding = operation->outputEncoding;
     context.pluginInstanceId = task->Metadata().binding.pluginInstanceId;
     context.deadline = task->Deadline();
     auto dispatching = m_prepareDispatch(task->Target(), task->Metadata(), task->Deadline());
@@ -227,31 +219,23 @@ std::variant<TaskControlRpc::Dispatch, TaskReport> TaskControlRpc::PrepareChildS
     return dispatch;
 }
 
-void TaskControlRpc::InvokeChild(
-    google::protobuf::RpcController* controller, const task::v8::InvokeChildRequest* request,
-    task::v8::InvokeChildResponse* response, google::protobuf::Closure* done
-)
-{
-    m_invocationRpc.InvokeChild(controller, request, response, done);
-}
-
 void TaskControlRpc::AuthorizeExecution(
-    google::protobuf::RpcController* controller, const task::v8::AuthorizeExecutionRequest* request,
-    task::v8::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const task::v9::AuthorizeExecutionRequest* request,
+    task::v9::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
 )
 {
     m_invocationRpc.AuthorizeExecution(controller, request, response, done);
 }
 
 void TaskControlRpc::ReportExecutionState(
-    google::protobuf::RpcController*, const execution::v8::ExecutionStateReport* request,
-    execution::v8::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const execution::v9::ExecutionStateReport* request,
+    execution::v9::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(8);
-    const auto state = request ? protocol::v8::ReadExecutionState(request->state()) : std::nullopt;
-    if (!state || !IsValidUuid(request->reporter_instance_id()) || request->protocol_version() != 8 ||
+    response->set_protocol_version(9);
+    const auto state = request ? protocol::v9::ReadExecutionState(request->state()) : std::nullopt;
+    if (!state || !IsValidUuid(request->reporter_instance_id()) || request->protocol_version() != 9 ||
         request->expected_instance_id() != m_controlInstanceId) {
         return;
     }
@@ -259,16 +243,16 @@ void TaskControlRpc::ReportExecutionState(
 }
 
 void TaskControlRpc::CancelChild(
-    google::protobuf::RpcController*, const task::v8::CancelChildRequest* request,
-    execution::v8::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const task::v9::CancelChildRequest* request,
+    execution::v9::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
-    response->set_protocol_version(8);
+    response->set_protocol_version(9);
     const auto taskId = request && IsValidUuid(request->caller_task_id())
                             ? std::optional<std::string>(request->caller_task_id())
                             : std::nullopt;
-    if (!taskId || !IsValidUuid(request->requester_instance_id()) || request->protocol_version() != 8 ||
+    if (!taskId || !IsValidUuid(request->requester_instance_id()) || request->protocol_version() != 9 ||
         request->expected_instance_id() != m_controlInstanceId) {
         return;
     }

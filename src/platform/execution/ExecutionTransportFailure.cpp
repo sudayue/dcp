@@ -33,6 +33,15 @@ ExecutionTransportFailure ClassifyExecutionTransportFailure(int errorCode, std::
 }
 ExecutionTransportFailure ClassifyStreamHandshakeFailure(int errorCode, std::string detail, std::string_view peer)
 {
+    if (errorCode == brpc::ELIMIT || errorCode == brpc::EOVERCROWDED) {
+        // 正式流握手在 RPC 准入或接纳流容量检查处拒绝；正文与执行授权尚未交付。
+        return {
+            execution_contract::ExecutionOutcome::Rejected(
+                execution_contract::ExecutionCode::kUnavailable, std::string(peer) + " RPC 容量已满"
+            ),
+            false
+        };
+    }
     if (errorCode == brpc::EREQUEST) {
         return {
             execution_contract::ExecutionOutcome::Failed(

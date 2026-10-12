@@ -1,4 +1,5 @@
 #include "support/ExecutionResultTestSupport.h"
+#include "support/NativeTaskTestSupport.h"
 /** @brief 有界异步派发、预算与停机行为测试 */
 #include <atomic>
 #include <chrono>
@@ -16,32 +17,30 @@
 namespace dcp {
 namespace {
 using execution_contract::ExecutionCode;
-using execution_contract::ExecutionDone;
-using execution_contract::ExecutionOutcome;
 using namespace std::chrono_literals;
 
 /** @brief 保存真正未完成的异步任务，发起函数立即返回 */
 struct Pending
 {
-    std::promise<ExecutionDone> started;
+    std::promise<TaskDone> started;
     JobExecutor::TaskStart Start()
     {
-        return [this](ExecutionDone done) { started.set_value(std::move(done)); };
+        return [this](TaskDone done) { started.set_value(std::move(done)); };
     }
-    ExecutionDone Wait() { return started.get_future().get(); }
+    TaskDone Wait() { return started.get_future().get(); }
 };
 auto IgnoreResult()
 {
-    return [](ExecutionOutcome) {};
+    return [](TaskOutcome) {};
 }
 auto Succeed()
 {
-    return [](ExecutionDone done) { done(test::Succeeded("{}", "完成")); };
+    return [](TaskDone done) { done(test::DeliverTaskResult(test::Succeeded("{}", "完成"))); };
 }
-void Finish(ExecutionDone& done)
+void Finish(TaskDone& done)
 {
     auto completion = std::exchange(done, {});
-    completion(test::Succeeded("{}", "完成"));
+    completion(test::DeliverTaskResult(test::Succeeded("{}", "完成")));
 }
 
 TEST(JobExecutorTest, QueueFullRejectsAndStopCancelsQueuedTask)
@@ -78,8 +77,8 @@ TEST(JobExecutorTest, CancellingOneQueuedJobReleasesItsInputWithoutWaitingForRun
     const std::weak_ptr<int> retained = input;
     std::atomic<int> cancelled{0};
     ASSERT_TRUE(executor.TrySubmit(
-        [input](ExecutionDone) { ADD_FAILURE() << "取消项不得派发"; }, IgnoreResult(), [&cancelled] { ++cancelled; },
-        600, "cancelled"
+        [input](TaskDone) { ADD_FAILURE() << "取消项不得派发"; }, IgnoreResult(), [&cancelled] { ++cancelled; }, 600,
+        "cancelled"
     ));
     input.reset();
     ASSERT_FALSE(retained.expired());
@@ -131,8 +130,8 @@ TEST(JobExecutorTest, WindowIsHeldUntilCompletionTailReturns)
     auto capture = std::make_shared<int>(42);
     const std::weak_ptr<int> retained = capture;
     ASSERT_TRUE(executor.TrySubmit(
-        [start = first.Start(), capture](ExecutionDone done) { start(std::move(done)); },
-        [&, capture](ExecutionOutcome) {
+        [start = first.Start(), capture](TaskDone done) { start(std::move(done)); },
+        [&, capture](TaskOutcome) {
             entered.set_value();
             released.wait();
         },
@@ -161,8 +160,8 @@ TEST(JobExecutorTest, ExceptionsConvergeAndExecutorCanRestart)
     ASSERT_TRUE(executor.Start());
     std::promise<ExecutionCode> failed;
     ASSERT_TRUE(executor.TrySubmit(
-        [](ExecutionDone) { throw std::runtime_error("模拟发起异常"); },
-        [&](ExecutionOutcome result) {
+        [](TaskDone) { throw std::runtime_error("模拟发起异常"); },
+        [&](TaskOutcome result) {
             failed.set_value(result.Code());
             throw std::runtime_error("模拟终态异常");
         },
@@ -172,7 +171,7 @@ TEST(JobExecutorTest, ExceptionsConvergeAndExecutorCanRestart)
     executor.Stop();
     ASSERT_TRUE(executor.Start());
     std::promise<void> completed;
-    ASSERT_TRUE(executor.TrySubmit(Succeed(), [&](ExecutionOutcome) { completed.set_value(); }, [] {}, 0));
+    ASSERT_TRUE(executor.TrySubmit(Succeed(), [&](TaskOutcome) { completed.set_value(); }, [] {}, 0));
     completed.get_future().wait();
     executor.Stop();
 }
@@ -187,7 +186,7 @@ TEST(JobExecutorTest, InlineCompletionDoesNotLoseWakeupsOrRecurse)
     for (int index = 0; index < COUNT; ++index) {
         ASSERT_TRUE(executor.TrySubmit(
             Succeed(),
-            [&](ExecutionOutcome) {
+            [&](TaskOutcome) {
                 if (++completed == COUNT) {
                     allDone.set_value();
                 }
@@ -222,10 +221,10 @@ TEST(JobExecutorTest, ConcurrentDuplicateCallbacksDeliverCompletionOnce)
     ASSERT_TRUE(executor.Start());
     Pending pending;
     std::atomic<int> count{0};
-    ASSERT_TRUE(executor.TrySubmit(pending.Start(), [&](ExecutionOutcome) { ++count; }, [] {}, 0));
+    ASSERT_TRUE(executor.TrySubmit(pending.Start(), [&](TaskOutcome) { ++count; }, [] {}, 0));
     auto done = pending.Wait();
-    std::thread first([done] { done(test::Succeeded("first")); });
-    std::thread second([done] { done(test::Succeeded("second")); });
+    std::thread first([done] { done(test::DeliverTaskResult(test::Succeeded("first"))); });
+    std::thread second([done] { done(test::DeliverTaskResult(test::Succeeded("second"))); });
     first.join();
     second.join();
     done = {};
@@ -240,11 +239,11 @@ TEST(JobExecutorTest, ExceptionAfterInlineCompletionDoesNotDeliverSecondCompleti
     std::atomic<int> count{0};
     std::promise<void> completed;
     ASSERT_TRUE(executor.TrySubmit(
-        [](ExecutionDone done) {
-            done(test::Succeeded("bytes"));
+        [](TaskDone done) {
+            done(test::DeliverTaskResult(test::Succeeded("bytes")));
             throw std::runtime_error("完成后发起函数异常");
         },
-        [&](ExecutionOutcome) {
+        [&](TaskOutcome) {
             ++count;
             completed.set_value();
         },

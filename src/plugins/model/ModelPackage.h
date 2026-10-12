@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "contracts/PluginId.h"
+
 namespace dcp::plugin {
 
 /** @brief 外部算法实际声明的函数 ABI。 */
@@ -22,7 +24,7 @@ enum class ModelAbi
 
 /**
  * @brief 已通过元数据与包内路径校验的 Model 包。
- * @note 不包含 DCP 身份、实例或运行线程；发布后的包应保持只读。
+ * @note 仅记录包明确声明的组合身份，不选择登记发布或维护实例；发布后的包应保持只读。
  */
 struct ModelPackage
 {
@@ -33,6 +35,7 @@ struct ModelPackage
     std::string runtimeVersion;
     std::string normalizedName;
     std::string packageDigest;
+    std::optional<PluginId> declaredIdentity;
     std::string functionName;
     std::vector<std::string> algorithms;
     ModelAbi abi = ModelAbi::kStringRef;

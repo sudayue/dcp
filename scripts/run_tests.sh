@@ -28,7 +28,7 @@ usage() {
   --help                  显示帮助
 
 内置 suites:
-  all contracts infra payload transport platform plugin_framework model acoustic environment tools scripts http-e2e
+  all contracts infra transport platform plugin_framework model acoustic environment tools scripts http-e2e
   unit integration system
 
 suite 完全基于 CTest 的 module:/layer: 标签。
@@ -131,12 +131,12 @@ build_targets_path = Path(sys.argv[3])
 name_pattern = sys.argv[4]
 suites = sys.argv[5:]
 
-modules = {"contracts", "infra", "payload", "transport", "platform", "plugin_framework", "model", "scripts", "acoustic", "environment", "tools"}
+modules = {"contracts", "infra", "transport", "platform", "plugin_framework", "model", "scripts", "acoustic", "environment", "tools"}
 layers = {"unit", "integration", "system"}
 known_suites = {"all", "http-e2e", *modules, *layers}
 unknown = sorted(set(suites) - known_suites)
 if unknown:
-    replacements = {"common": "infra", "master": "platform", "worker": "platform", "standalone": "platform", "plugin": "plugin_framework 或 model"}
+    replacements = {"common": "infra", "payload": "infra", "master": "platform", "worker": "platform", "standalone": "platform", "plugin": "plugin_framework 或 model"}
     suggestions = [f"{name} 请改用 {replacements[name]}" for name in unknown if name in replacements]
     raise SystemExit(f"Unknown suite: {', '.join(unknown)}" + ("；" + "；".join(suggestions) if suggestions else ""))
 

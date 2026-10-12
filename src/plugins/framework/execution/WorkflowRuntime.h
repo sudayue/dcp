@@ -25,7 +25,7 @@ struct WorkflowRuntimeOptions
         TaskPayloadReceiverFactory, TaskDone
     )>
         invokeTask;
-    std::shared_ptr<payload::FileStore> files;
+    std::shared_ptr<storage::FileStore> files;
     std::size_t maxLiveSessions = 64;
     std::shared_ptr<RuntimeAdmission> admission;
     std::size_t maxInputBytes = 16 * 1024 * 1024;

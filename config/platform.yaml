@@ -1,4 +1,4 @@
-# 功能迁移阶段的统一节点入口；数据及现有产物尚未切换为 4.0 发布。
+# DCP 5.0 统一节点入口，HTTP v4 / RPC v9；任务由插件主动领取。
 platform:
   role: combined
   node_name: platform
@@ -7,8 +7,12 @@ platform:
   rpc_threads: 4
   max_live_sessions: 64
   max_input_bytes: 16777216
+  plugin_rpc:
+    probe_timeout_ms: 3000
+  invocation:
+    timeout_ms: 120000
   dispatch:
     max_inflight: 1
-  projection_path: data/platform_runtime_v7.db
+  projection_path: data/platform_runtime_v8.db
   results:
     directory: data/job_results

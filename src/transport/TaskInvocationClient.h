@@ -1,4 +1,4 @@
-/** @brief 本机子调用及节点代理共用的拥有型 v8 客户端，关闭与字节数无关。 */
+/** @brief 本机子调用及节点代理共用的拥有型 v9 客户端，关闭与字节数无关。 */
 #ifndef DCP_TRANSPORT_TASK_INVOCATION_CLIENT_H
 #define DCP_TRANSPORT_TASK_INVOCATION_CLIENT_H
 
@@ -22,13 +22,6 @@ public:
     ~TaskInvocationClient();
     TaskInvocationClient(const TaskInvocationClient&) = delete;
     TaskInvocationClient& operator=(const TaskInvocationClient&) = delete;
-    /** @brief 拥有请求、Controller、响应、Channel 和完成尾部；不重试或备用发起。
-     * 返回的取消函数请求本跳 RPC 收敛，不能宣称远端执行已退出。
-     */
-    std::function<void()> InvokeAsync(
-        execution_contract::ChildInvocation invocation, std::chrono::steady_clock::time_point deadline,
-        execution_contract::ExecutionDone done, const std::string& expectedInstanceId
-    );
     /** @brief 代理子调用只建立下游流并冻结输出选择；完整正文由中转传递。 */
     std::optional<TaskReport> OpenChildStream(
         execution_contract::ChildCallMetadata metadata, const std::string& expectedInstanceId,
@@ -41,6 +34,7 @@ public:
         TaskDone done, const std::string& expectedInstanceId
     );
     /** @brief 确认控制/本机已有绑定；只发送输入长度及合同，不复制载荷。
+     * 公共一次授权响应丢失时只查询原任务；确认原授权仍有效后继续，绝不再次授权。
      * 同步 RPC 使用拥有状态并计入 Close/WaitDrained，调用方须在自身锁外调用。
      */
     std::optional<execution_contract::ExecutionOutcome> AuthorizeExecution(

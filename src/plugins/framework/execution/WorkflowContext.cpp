@@ -1,5 +1,6 @@
 #include "plugins/framework/WorkflowContext.h"
 
+#include <exception>
 #include <stdexcept>
 #include <utility>
 
@@ -23,21 +24,113 @@ WorkflowContext::WorkflowContext(
     }
 }
 
-execution_contract::ExecutionOutcome WorkflowContext::Call(execution_contract::ExecutionCall invocation) const
+PluginCaller::PluginCaller(const WorkflowContext& context, PluginId pluginId)
+    : m_context(context)
+    , m_pluginId(std::move(pluginId))
+{
+}
+
+PluginCaller WorkflowContext::ForPlugin(const PluginId& pluginId) const
+{
+    return PluginCaller(*this, pluginId);
+}
+
+std::size_t PluginCaller::ResultBudget(std::optional<std::size_t> requested) const
+{
+    const auto budget = requested.value_or(m_context.MaxResultBytes());
+    if (budget == 0) {
+        throw std::invalid_argument("子调用结果预算必须为正");
+    }
+    return budget;
+}
+
+execution_contract::ExecutionCall PluginCaller::MakeCall(
+    std::string_view operation, std::string parameters, std::size_t maxResultBytes
+) const
+{
+    execution_contract::ExecutionCall invocation;
+    invocation.target.pluginId = m_pluginId.Value();
+    invocation.request.operation.assign(operation);
+    invocation.request.input = {PayloadEncoding::kUnspecified, std::move(parameters)};
+    invocation.maxResultBytes = maxResultBytes;
+    return invocation;
+}
+
+execution_contract::ExecutionOutcome PluginCaller::Call(
+    std::string_view operation, std::string parameters, std::optional<std::size_t> maxResultBytes
+) const
 {
     std::vector<execution_contract::ExecutionCall> invocations;
-    invocations.push_back(std::move(invocation));
+    invocations.push_back(MakeCall(operation, std::move(parameters), ResultBudget(maxResultBytes)));
     CallOptions options;
     options.maxInFlight = 1;
-    auto results = Call(std::move(invocations), options);
+    auto results = m_context.CallImpl(std::move(invocations), options, {});
     return std::move(results.front());
 }
 
-std::vector<execution_contract::ExecutionOutcome> WorkflowContext::Call(
-    std::vector<execution_contract::ExecutionCall> invocations, CallOptions options
+std::vector<execution_contract::ExecutionOutcome> PluginCaller::Call(
+    std::string_view operation, std::vector<std::string> parameters, CallOptions options,
+    std::optional<std::size_t> maxResultBytes
 ) const
 {
-    return CallImpl(std::move(invocations), options, {});
+    const auto budget = ResultBudget(maxResultBytes);
+    std::vector<execution_contract::ExecutionCall> invocations;
+    invocations.reserve(parameters.size());
+    for (auto& parameter : parameters) {
+        invocations.push_back(MakeCall(operation, std::move(parameter), budget));
+    }
+    return m_context.CallImpl(std::move(invocations), options, {});
+}
+
+CallSummary PluginCaller::Call(
+    std::string_view operation, std::size_t count, InputPreparer prepareInput, ResultConsumer consumeResult,
+    CallOptions options, std::optional<std::size_t> maxResultBytes
+) const
+{
+    if (!m_context.m_lazyCall || !prepareInput || !consumeResult) {
+        throw std::invalid_argument("惰性调用准备、消费或宿主入口不得为空");
+    }
+    if (options.maxInFlight == 0 || (options.failurePolicy != CallFailurePolicy::kCollectAll &&
+                                     options.failurePolicy != CallFailurePolicy::kStopPending)) {
+        throw std::invalid_argument("Call 集合窗口或失败策略非法");
+    }
+    const auto budget = ResultBudget(maxResultBytes);
+    CallSummary summary;
+    summary.items.assign(count, CallNotDispatched{});
+    const auto prepare = [&](std::size_t index) -> CallResult<execution_contract::ExecutionCall> {
+        auto parameters = prepareInput(index);
+        if (auto* failure = std::get_if<CallFailure>(&parameters)) {
+            return std::move(*failure);
+        }
+        return MakeCall(operation, std::get<std::string>(std::move(parameters)), budget);
+    };
+    const auto consume = [&](std::size_t index, execution_contract::ExecutionOutcome& outcome) {
+        if (outcome.IsSucceeded()) {
+            summary.items[index] = std::get<execution_contract::ExecutionSuccess>(outcome.value).receipt;
+        } else {
+            summary.items[index] = WorkflowContext::Failure(outcome);
+        }
+        try {
+            if (auto failure = consumeResult(index, std::move(outcome))) {
+                summary.items[index] = std::move(*failure);
+            }
+        } catch (const std::exception& error) {
+            summary.items[index] = CallFailure{
+                execution_contract::ExecutionCode::kExecutionFailed, "结果消费异常：" + std::string(error.what()), {}
+            };
+        }
+        return std::holds_alternative<execution_contract::ExecutionReceipt>(summary.items[index]);
+    };
+    auto outcomes = m_context.m_lazyCall(count, prepare, options, consume);
+    if (outcomes.size() != summary.items.size()) {
+        throw std::logic_error("惰性 Call 返回数量与工作项不一致");
+    }
+    for (std::size_t index = 0; index < outcomes.size(); ++index) {
+        if (std::holds_alternative<CallNotDispatched>(summary.items[index])) {
+            summary.items[index] = std::move(outcomes[index]);
+        }
+    }
+    return summary;
 }
 
 CallFailure WorkflowContext::Failure(const execution_contract::ExecutionOutcome& outcome)

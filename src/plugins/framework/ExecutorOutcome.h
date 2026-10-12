@@ -1,4 +1,4 @@
-/** @brief 执行器候选结果；业务仅交付拥有字节，schema 和实际回执由 Runtime 建立。 */
+/** @brief 执行器候选结果只交付字节；编码与实际回执由 Runtime 建立。 */
 #ifndef DCP_PLUGINS_FRAMEWORK_EXECUTOR_OUTCOME_H
 #define DCP_PLUGINS_FRAMEWORK_EXECUTOR_OUTCOME_H
 
@@ -14,7 +14,7 @@
 namespace dcp::plugin {
 struct ExecutorSuccess
 {
-    execution_contract::InlinePayload result;
+    std::string result;
 };
 struct ExecutorOutcome
 {
@@ -23,12 +23,7 @@ struct ExecutorOutcome
 
     static ExecutorOutcome Succeeded(std::string bytes, std::string message = {})
     {
-        return {ExecutorSuccess{{PayloadSchema{}, std::move(bytes)}}, std::move(message)};
-    }
-    static ExecutorOutcome Succeeded(execution_contract::ExecutionPayload payload, std::string message = {})
-    {
-        auto schema = payload.Schema();
-        return {ExecutorSuccess{{std::move(schema), std::move(payload).TakeBytes()}}, std::move(message)};
+        return {ExecutorSuccess{std::move(bytes)}, std::move(message)};
     }
     static ExecutorOutcome Failed(execution_contract::ExecutionCode code, std::string message)
     {
@@ -76,12 +71,7 @@ struct ExecutorOutcome
         const auto* failure = std::get_if<execution_contract::ExecutionFailure>(&value);
         return failure && failure->fact == execution_contract::ExecutionFact::kMayContinue;
     }
-    execution_contract::ExecutionPayload TakeResult() &&
-    {
-        auto& result = std::get<ExecutorSuccess>(value).result;
-        return {std::move(result.schema), std::move(result.bytes)};
-    }
-    std::string TakeResultData() && { return std::move(std::get<ExecutorSuccess>(value).result.bytes); }
+    std::string TakeResultData() && { return std::move(std::get<ExecutorSuccess>(value).result); }
 };
 /** @brief 一次候选结果交付；可内联完成，回调和捕获销毁必须在 Runtime 锁外。 */
 using ExecutorDone = std::function<void(ExecutorOutcome)>;

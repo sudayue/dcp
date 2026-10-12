@@ -20,8 +20,6 @@
 namespace dcp {
 using execution_contract::ExecutionCall;
 using execution_contract::ExecutionCode;
-using execution_contract::ExecutionDone;
-using execution_contract::ExecutionOutcome;
 
 class JobService::ResultWriter
 {
@@ -46,11 +44,10 @@ public:
         }
         return true;
     }
-    template <typename TResult>
-    void Submit(TResult outcome, std::function<void(TResult)> done)
+    void Submit(TaskOutcome outcome, TaskDone done)
     {
-        Delivery delivery = DeliveryFor<TResult>{std::move(outcome), std::move(done)};
-        if (!std::visit([](const auto& entry) { return entry.outcome.IsSucceeded(); }, delivery)) {
+        Delivery delivery{std::move(outcome), std::move(done)};
+        if (!delivery.outcome.IsSucceeded()) {
             Deliver(std::move(delivery));
             return;
         }
@@ -65,13 +62,7 @@ public:
         } catch (...) {
             ERRLOG("无法调度有界结果写入");
         }
-        std::visit(
-            [](auto& entry) {
-                using Outcome = std::decay_t<decltype(entry.outcome)>;
-                entry.outcome = Outcome::Failed(ExecutionCode::kInternal, "无法调度结果写入，Job 失败");
-            },
-            delivery
-        );
+        delivery.outcome = TaskOutcome::Failed(ExecutionCode::kInternal, "无法调度结果写入，Job 失败");
         Deliver(std::move(delivery));
     }
     void Stop()
@@ -87,18 +78,16 @@ public:
     }
 
 private:
-    template <typename TResult>
-    struct DeliveryFor
+    struct Delivery
     {
-        TResult outcome;
-        std::function<void(TResult)> done;
+        TaskOutcome outcome;
+        TaskDone done;
     };
-    using Delivery = std::variant<DeliveryFor<ExecutionOutcome>, DeliveryFor<TaskOutcome>>;
     static_assert(std::is_nothrow_move_constructible_v<Delivery>);
     static void Deliver(Delivery delivery) noexcept
     {
         try {
-            std::visit([](auto& entry) { entry.done(std::move(entry.outcome)); }, delivery);
+            delivery.done(std::move(delivery.outcome));
         } catch (...) {
             ERRLOG("Job 结果写入完成通知异常，完成权已交付");
         }
@@ -234,7 +223,7 @@ JobStartResult JobService::StartJob(ExecutionCall invocation, JobTimePoint deadl
             std::chrono::milliseconds::zero()
         };
     }
-    const auto& outputSchema = operation.output;
+    const auto& outputEncoding = operation.outputEncoding;
     constexpr std::size_t kMaxIdAttempts = 3;
     for (std::size_t attempt = 0; attempt < kMaxIdAttempts; ++attempt) {
         const auto jobId = m_jobIdGenerator();
@@ -246,7 +235,7 @@ JobStartResult JobService::StartJob(ExecutionCall invocation, JobTimePoint deadl
                 std::chrono::milliseconds::zero()
             };
         }
-        if (auto failure = m_jobRegistry.CreatePendingJob(jobId, invocation, outputSchema, deadline)) {
+        if (auto failure = m_jobRegistry.CreatePendingJob(jobId, invocation, outputEncoding, deadline)) {
             if (failure->code == ResultStoreCode::kDuplicate) {
                 continue;
             }
@@ -261,7 +250,7 @@ JobStartResult JobService::StartJob(ExecutionCall invocation, JobTimePoint deadl
         AdmissionGuard pendingAdmission(m_jobRegistry, jobId);
         {
             try {
-                if (auto failure = m_coordinator.AdmitRoot(jobId, invocation, deadline, outputSchema)) {
+                if (auto failure = m_coordinator.AdmitRoot(jobId, invocation, deadline, outputEncoding)) {
                     return {
                         failure->Code() == ExecutionCode::kUnavailable ? JobStartCode::kUnavailable
                                                                        : JobStartCode::kInvalidArgument,
@@ -278,68 +267,37 @@ JobStartResult JobService::StartJob(ExecutionCall invocation, JobTimePoint deadl
         const auto inputBytes = invocation.request.input.ByteSize();
         bool accepted = false;
         try {
-            if (m_coordinator.HasTaskDelivery()) {
-                accepted = m_executor.TrySubmitTask(
-                    [this, jobId, deadline,
-                     pending = std::make_shared<ExecutionCall>(std::move(invocation))](TaskDone done) mutable {
-                        if (!m_jobRegistry.MarkRunning(jobId)) {
-                            done(TaskOutcome::Failed(
-                                ExecutionCode::kTimeout, "排队期间 Job 执行期限已到",
-                                execution_contract::ExecutionFact::kNotStarted
-                            ));
-                            return;
+            accepted = m_executor.TrySubmit(
+                [this, jobId, deadline,
+                 pending = std::make_shared<ExecutionCall>(std::move(invocation))](TaskDone done) mutable {
+                    if (!m_jobRegistry.MarkRunning(jobId)) {
+                        done(TaskOutcome::Failed(
+                            ExecutionCode::kTimeout, "排队期间 Job 执行期限已到",
+                            execution_contract::ExecutionFact::kNotStarted
+                        ));
+                        return;
+                    }
+                    Dispatch(
+                        jobId, std::move(*pending), deadline,
+                        [this, done = std::move(done)](TaskOutcome outcome) mutable {
+                            m_resultWriter->Submit(std::move(outcome), std::move(done));
                         }
-                        DispatchTask(
-                            jobId, std::move(*pending), deadline,
-                            [this, done = std::move(done)](TaskOutcome outcome) mutable {
-                                m_resultWriter->Submit(std::move(outcome), std::move(done));
-                            }
-                        );
-                    },
-                    [this, jobId](TaskOutcome outcome) {
-                        if (outcome.Code() == ExecutionCode::kTimeout || outcome.Code() == ExecutionCode::kCancelled ||
-                            outcome.Code() == ExecutionCode::kStopping) {
-                            m_coordinator.CancelRoot(jobId, outcome.Code());
-                        }
-                        m_coordinator.FinishRoot(jobId);
-                        m_jobRegistry.CompleteTask(jobId, std::move(outcome));
-                    },
-                    [this, jobId] {
-                        m_jobRegistry.FailPendingJob(jobId);
-                        m_coordinator.FinishRoot(jobId);
-                    },
-                    inputBytes, jobId
-                );
-            } else {
-                accepted = m_executor.TrySubmit(
-                    [this, jobId, deadline,
-                     pending = std::make_shared<ExecutionCall>(std::move(invocation))](ExecutionDone done) mutable {
-                        if (!m_jobRegistry.MarkRunning(jobId)) {
-                            done(ExecutionOutcome::Failed(ExecutionCode::kTimeout, "排队期间 Job 执行期限已到"));
-                            return;
-                        }
-                        Dispatch(
-                            jobId, std::move(*pending), deadline,
-                            [this, done = std::move(done)](ExecutionOutcome outcome) mutable {
-                                m_resultWriter->Submit(std::move(outcome), std::move(done));
-                            }
-                        );
-                    },
-                    [this, jobId](ExecutionOutcome outcome) {
-                        if ((outcome.Code() == ExecutionCode::kTimeout || outcome.Code() == ExecutionCode::kCancelled ||
-                             outcome.Code() == ExecutionCode::kStopping)) {
-                            m_coordinator.CancelRoot(jobId, outcome.Code());
-                        }
-                        m_coordinator.FinishRoot(jobId);
-                        m_jobRegistry.CompleteJob(jobId, std::move(outcome));
-                    },
-                    [this, jobId] {
-                        m_jobRegistry.FailPendingJob(jobId);
-                        m_coordinator.FinishRoot(jobId);
-                    },
-                    inputBytes, jobId
-                );
-            }
+                    );
+                },
+                [this, jobId](TaskOutcome outcome) {
+                    if (outcome.Code() == ExecutionCode::kTimeout || outcome.Code() == ExecutionCode::kCancelled ||
+                        outcome.Code() == ExecutionCode::kStopping) {
+                        m_coordinator.CancelRoot(jobId, outcome.Code());
+                    }
+                    m_coordinator.FinishRoot(jobId);
+                    m_jobRegistry.CompleteTask(jobId, std::move(outcome));
+                },
+                [this, jobId] {
+                    m_jobRegistry.FailPendingJob(jobId);
+                    m_coordinator.FinishRoot(jobId);
+                },
+                inputBytes, jobId
+            );
         } catch (...) {
             m_coordinator.FinishRoot(jobId);
             return {JobStartCode::kInternalError, "无法建立 Job 派发状态", {}, std::chrono::milliseconds::zero()};
@@ -358,16 +316,12 @@ JobStartResult JobService::StartJob(ExecutionCall invocation, JobTimePoint deadl
     }
     return {JobStartCode::kInternalError, "无法生成唯一 Job 标识", {}, std::chrono::milliseconds::zero()};
 }
-void JobService::Dispatch(const std::string& jobId, ExecutionCall invocation, JobTimePoint deadline, ExecutionDone done)
+void JobService::Dispatch(const std::string& jobId, ExecutionCall invocation, JobTimePoint deadline, TaskDone done)
 {
-    m_coordinator.ExecuteRoot(jobId, std::move(invocation), deadline, std::move(done));
-}
-void JobService::DispatchTask(const std::string& jobId, ExecutionCall invocation, JobTimePoint deadline, TaskDone done)
-{
-    m_coordinator.ExecuteRootTask(
+    m_coordinator.ExecuteRoot(
         jobId, std::move(invocation), deadline,
-        [registry = &m_jobRegistry, jobId](PayloadSchema schema, std::size_t bytes, std::string_view digest) {
-            return registry->ReceiveResult(jobId, std::move(schema), bytes, digest);
+        [registry = &m_jobRegistry, jobId](PayloadEncoding encoding, std::size_t bytes, std::string_view digest) {
+            return registry->ReceiveResult(jobId, encoding, bytes, digest);
         },
         std::move(done)
     );

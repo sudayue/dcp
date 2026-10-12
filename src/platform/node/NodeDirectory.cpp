@@ -134,7 +134,7 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(const NodePluginReport&
             ++current;
         }
     }
-    std::map<std::pair<std::string, std::string>, PluginDefinition> definitions;
+    std::map<std::string, std::map<std::string, PluginDefinition, PluginVersionLess>> definitions;
     std::unordered_set<std::string> instanceIds;
     std::unordered_set<std::string> endpoints;
     std::vector<std::shared_ptr<NodePluginSlot>> prepared;
@@ -148,9 +148,9 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(const NodePluginReport&
         }
         const auto& definition = instance.advertisement.definition;
         const auto [found, inserted] =
-            definitions.emplace(std::make_pair(definition.release.pluginId, definition.release.version), definition);
+            definitions[definition.release.pluginId].emplace(definition.release.version, definition);
         if (!inserted && !found->second.HasSameDefinition(definition)) {
-            return {false, "同一发布的摘要或业务合同不一致"};
+            return {false, "同语义版本的发布文本、摘要或业务合同不一致"};
         }
         std::shared_ptr<NodePluginSlot> slot;
         const auto existingSlot = m_pluginSlots.find(instance.instanceId);
@@ -181,9 +181,13 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(const NodePluginReport&
                 return {false, "同一插件进程不能同时归属两个节点"};
             }
             const auto& definition = instance.advertisement.definition;
-            const auto incoming = definitions.find({definition.release.pluginId, definition.release.version});
-            if (incoming != definitions.end() && !incoming->second.HasSameDefinition(definition)) {
-                return {false, "在线节点的相同插件版本摘要或业务合同不一致"};
+            const auto incomingPlugin = definitions.find(definition.release.pluginId);
+            if (incomingPlugin == definitions.end()) {
+                continue;
+            }
+            const auto incoming = incomingPlugin->second.find(definition.release.version);
+            if (incoming != incomingPlugin->second.end() && !incoming->second.HasSameDefinition(definition)) {
+                return {false, "在线节点同语义版本的发布文本、摘要或业务合同不一致"};
             }
         }
     }
@@ -288,6 +292,77 @@ NodeAdmission NodeDirectory::CheckAdmission(
 std::vector<PluginDefinition> NodeDirectory::ListPluginPublications(NodeServiceTimePoint now) const
 {
     return ListDescriptors(now, false);
+}
+
+std::shared_ptr<const PluginReleaseSnapshot> NodeDirectory::FreezeReleases(NodeServiceTimePoint now) const
+{
+    PluginReleaseSnapshot releases;
+    for (const auto& [pluginId, versions] : m_versions) {
+        bool selected = false;
+        for (auto version = versions.rbegin(); version != versions.rend() && !selected; ++version) {
+            for (const auto& spelling : version->second) {
+                const auto routes = m_workersByRelease.find({pluginId, spelling});
+                if (routes == m_workersByRelease.end()) {
+                    continue;
+                }
+                for (const auto& node : routes->second.workers) {
+                    const auto worker = m_workers.find(node->m_endpoint);
+                    if (worker == m_workers.end() || worker->second.slot != node || IsExpired(worker->second, now)) {
+                        continue;
+                    }
+                    for (const auto& slot : worker->second.reportedInstances) {
+                        const auto& release = slot->m_instance.advertisement.definition.release;
+                        if (release.pluginId == pluginId && release.version == spelling) {
+                            releases.emplace(pluginId, release);
+                            selected = true;
+                            break;
+                        }
+                    }
+                    if (selected) {
+                        break;
+                    }
+                }
+                if (selected) {
+                    break;
+                }
+            }
+        }
+    }
+    if (!m_releaseSnapshot || *m_releaseSnapshot != releases) {
+        m_releaseSnapshot = std::make_shared<const PluginReleaseSnapshot>(std::move(releases));
+    }
+    return m_releaseSnapshot;
+}
+
+std::size_t NodeDirectory::PublicResultBudget(
+    const PluginSelection& selection, std::size_t inputBytes, std::size_t limit, NodeServiceTimePoint now
+) const
+{
+    std::size_t budget = 0;
+    const auto routes = m_workersByRelease.find({selection.release.pluginId, selection.release.version});
+    if (routes == m_workersByRelease.end()) {
+        return budget;
+    }
+    for (const auto& node : routes->second.workers) {
+        const auto worker = m_workers.find(node->m_endpoint);
+        if (worker == m_workers.end() || worker->second.slot != node || IsExpired(worker->second, now)) {
+            continue;
+        }
+        for (const auto& slot : worker->second.reportedInstances) {
+            const auto& advertisement = slot->m_instance.advertisement;
+            const auto* operation = FindPluginOperation(advertisement.definition.operations, selection.operation);
+            if (advertisement.definition.release != selection.release || !operation ||
+                operation->visibility != PluginOperationVisibility::kPublic) {
+                continue;
+            }
+            for (const auto& capability : advertisement.capabilities.enabledOperations) {
+                if (capability.operation == selection.operation && inputBytes <= capability.maxInputBytes) {
+                    budget = std::max(budget, std::min(limit, capability.maxResultBytes));
+                }
+            }
+        }
+    }
+    return budget;
 }
 
 std::vector<PluginDefinition> NodeDirectory::ListPublicPluginPublications(NodeServiceTimePoint now) const
@@ -451,6 +526,7 @@ void NodeDirectory::AddWorkerRoutes(const WorkerState& state)
     for (const auto& plugin : state.reportedInstances) {
         const auto& descriptor = plugin->m_instance.advertisement.definition;
         auto& workers = m_workersByRelease[{descriptor.release.pluginId, descriptor.release.version}].workers;
+        m_versions[descriptor.release.pluginId][descriptor.release.version].insert(descriptor.release.version);
         if (std::find(workers.begin(), workers.end(), state.slot) != workers.end()) {
             continue;
         }
@@ -480,6 +556,19 @@ void NodeDirectory::RemoveWorkerRoutes(const WorkerState& state)
         workers.erase(std::remove(workers.begin(), workers.end(), state.slot), workers.end());
         if (workers.empty()) {
             m_workersByRelease.erase(found);
+            auto versions = m_versions.find(descriptor.release.pluginId);
+            if (versions != m_versions.end()) {
+                auto equivalent = versions->second.find(descriptor.release.version);
+                if (equivalent != versions->second.end()) {
+                    equivalent->second.erase(descriptor.release.version);
+                    if (equivalent->second.empty()) {
+                        versions->second.erase(equivalent);
+                    }
+                }
+                if (versions->second.empty()) {
+                    m_versions.erase(versions);
+                }
+            }
         }
     }
 }

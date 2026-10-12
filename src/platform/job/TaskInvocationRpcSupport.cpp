@@ -1,8 +1,5 @@
 #include "TaskInvocationRpcSupport.h"
 
-#include <chrono>
-#include <memory>
-#include <mutex>
 #include <stdexcept>
 #include <utility>
 
@@ -15,141 +12,49 @@ namespace dcp::task_rpc {
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
 
-namespace {
-struct Reply
-{
-    google::protobuf::RpcController* controller;
-    task::v8::InvokeChildResponse* response;
-    google::protobuf::Closure* done = nullptr;
-    std::string requestId;
-    PluginSelection selection;
-    std::mutex mutex;
-    bool completed = false;
-    ~Reply() { brpc::ClosureGuard guard(done); }
-
-    void Complete(execution_contract::ExecutionOutcome result)
-    {
-        google::protobuf::Closure* completion;
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            if (completed) {
-                return;
-            }
-            completed = true;
-            completion = std::exchange(done, nullptr);
-        }
-        brpc::ClosureGuard guard(completion);
-        try {
-            PayloadSchema output;
-            std::string instanceId;
-            if (const auto* success = std::get_if<execution_contract::ExecutionSuccess>(&result.value)) {
-                if (!IsValidUuid(success->receipt.pluginInstanceId)) {
-                    throw std::invalid_argument("正式子调用回复缺少实际回执");
-                }
-                output = success->result.Schema();
-                instanceId = success->receipt.pluginInstanceId;
-                protocol::v8::WritePayloadSchema(output, response->mutable_selected_output_schema());
-            }
-            protocol::v8::WriteOutcome(
-                requestId, selection, output, instanceId, std::move(result), response->mutable_execution()
-            );
-        } catch (...) {
-            if (controller) {
-                controller->SetFailed("无法写入子调用响应");
-            }
-        }
-    }
-};
-}  // namespace
-
-TaskInvocationRpcSupport::TaskInvocationRpcSupport(std::string instanceId, std::size_t maxInputBytes, Ports ports)
+TaskInvocationRpcSupport::TaskInvocationRpcSupport(
+    std::string instanceId, std::size_t maxInputBytes, ExecutionAuthorizer authorize
+)
     : m_instanceId(std::move(instanceId))
     , m_maxInputBytes(maxInputBytes)
-    , m_ports(std::move(ports))
+    , m_authorize(std::move(authorize))
 {
-    if (!m_ports.authorizeExecution || !m_ports.invokeChild) {
-        throw std::invalid_argument("任务 RPC 必须提供执行授权和子调用端口");
-    }
-}
-
-void TaskInvocationRpcSupport::InvokeChild(
-    google::protobuf::RpcController* controller, const task::v8::InvokeChildRequest* request,
-    task::v8::InvokeChildResponse* response, google::protobuf::Closure* done
-) const
-{
-    brpc::ClosureGuard guard(done);
-    const auto arrival = std::chrono::steady_clock::now();
-    const auto reject = [&](ExecutionOutcome failure) {
-        protocol::v8::WriteOutcome(
-            request ? request->request_id() : "", {}, {}, {}, std::move(failure), response->mutable_execution()
-        );
-    };
-    std::shared_ptr<Reply> reply;
-    bool ownsCompletion = false;
-    try {
-        std::string error;
-        auto invocation = request ? protocol::v8::ReadChildInvocation(*request, m_maxInputBytes, error) : std::nullopt;
-        if (!invocation || invocation->callerTaskId.empty()) {
-            reject(ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "子调用封装或父作用域无效：" + error));
-            return;
-        }
-        if (request->expected_instance_id() != m_instanceId) {
-            reject(ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "子调用目的进程已更换"));
-            return;
-        }
-        if (m_ports.validateCaller) {
-            if (auto failure = m_ports.validateCaller(*invocation)) {
-                reject(std::move(*failure));
-                return;
-            }
-        }
-        const auto deadline = arrival + std::chrono::milliseconds(invocation->remainingTimeoutMs);
-        reply = std::make_shared<Reply>();
-        reply->controller = controller;
-        reply->response = response;
-        reply->requestId = invocation->request.requestId;
-        reply->selection = execution_contract::MakePluginSelection(*invocation);
-        reply->done = guard.release();
-        ownsCompletion = true;
-        m_ports.invokeChild(std::move(*invocation), deadline, [reply](execution_contract::ExecutionOutcome result) {
-            reply->Complete(std::move(result));
-        });
-    } catch (...) {
-        auto failure = ExecutionOutcome::Failed(ExecutionCode::kInternal, "子调用协议边界异常");
-        if (ownsCompletion) {
-            reply->Complete({std::move(failure)});
-        } else {
-            reject(std::move(failure));
-        }
+    if (!IsValidUuid(m_instanceId) || m_maxInputBytes == 0 || !m_authorize) {
+        throw std::invalid_argument("执行授权 RPC 的进程身份、输入上限或端口无效");
     }
 }
 
 void TaskInvocationRpcSupport::AuthorizeExecution(
-    google::protobuf::RpcController* controller, const task::v8::AuthorizeExecutionRequest* request,
-    task::v8::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const task::v9::AuthorizeExecutionRequest* request,
+    task::v9::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
 ) const
 {
     brpc::ClosureGuard guard(done);
     response->Clear();
-    response->set_protocol_version(protocol::v8::kExecutionProtocolVersion);
+    response->set_protocol_version(protocol::v9::kExecutionProtocolVersion);
     try {
         std::string error;
-        auto metadata = request ? protocol::v8::ReadAuthorization(*request, m_maxInputBytes, error) : std::nullopt;
+        auto metadata = request ? protocol::v9::ReadAuthorization(*request, m_maxInputBytes, error) : std::nullopt;
         std::optional<ExecutionOutcome> failure;
         if (!metadata) {
             failure = ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行确认元数据非法：" + error);
         } else if (request->expected_instance_id() != m_instanceId) {
             failure = ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "执行确认目的进程已更换");
         } else {
-            failure = m_ports.authorizeExecution(*metadata);
+            failure = m_authorize(*metadata);
         }
         response->set_authorized(!failure);
         if (!failure && metadata) {
             response->set_remaining_timeout_ms(metadata->remainingTimeoutMs);
         }
         if (failure) {
-            execution::v8::ExecuteResponse failed;
-            protocol::v8::WriteOutcome({}, {}, {}, {}, std::move(*failure), &failed);
+            task_stream::v9::DeliveryOutcome failed;
+            protocol::v9::WriteTaskReport(
+                {}, {}, {}, {},
+                {std::get<execution_contract::ExecutionFailure>(std::move(failure->value)), std::move(failure->message)
+                },
+                &failed
+            );
             *response->mutable_error() = failed.error();
         }
     } catch (...) {

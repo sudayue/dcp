@@ -71,9 +71,10 @@ struct PlatformOptions
     std::size_t maxPayloadCacheBytes = 1024 * 1024 * 1024;
     std::vector<std::string> allowedPluginEndpointHosts;
     std::chrono::milliseconds pluginHeartbeatTimeout{15000};
-    PlatformRpcOptions pluginRpc;
+    std::chrono::milliseconds pluginProbeTimeout{3000};
     PlatformRpcOptions nodeRpc = {3000, 120000, std::chrono::milliseconds(1000)};
     HttpServerOptions http;
+    std::chrono::milliseconds invocationTimeout{120000};
     JobRegistryOptions jobs = [] {
         JobRegistryOptions value;
         value.resultRetention = std::chrono::hours(1);
@@ -83,7 +84,7 @@ struct PlatformOptions
     JobResultStoreOptions results = [] {
         JobResultStoreOptions value;
         value.directory = "data/job_results";
-        value.maxResultBytes = 256 * 1024 * 1024;
+        value.maxFileBytes = 256 * 1024 * 1024;
         return value;
     }();
     JobServiceOptions dispatch = [] {
@@ -97,7 +98,7 @@ struct PlatformOptions
     std::vector<TaskDependencyPolicy> taskDependencies;
     TaskCoordinatorOptions taskLimits;
     std::chrono::milliseconds shutdownTimeout{5000};
-    RuntimeDbOptions projection = {"data/platform_runtime.db", "platform"};
+    RuntimeDbOptions projection = {kDefaultRuntimeDbPath, "platform"};
     /// 排空前的生命周期观察点；锁外调用，不能等待本 App 的 Start/Stop。
     std::function<void()> beforeStopDrain;
     /// 启动边界注入；不能重入本 App 的查询、Start、Close 或 Stop。

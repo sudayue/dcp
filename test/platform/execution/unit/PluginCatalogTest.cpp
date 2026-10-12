@@ -24,7 +24,7 @@ node_execution::RegisterPluginCommand Command(const std::string& instanceId, con
     descriptor.displayName = "测试能力";
     descriptor.release.version = "1.0";
     descriptor.release.packageDigest.assign(64, 'a');
-    descriptor.operations = {{"echo.copy", {"echo.input", 1}, {"echo.output", 1}}};
+    descriptor.operations = {{"echo.copy", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     descriptor.limits.maxInputBytes = 1024;
     descriptor.limits.maxResultBytes = 4096;
     return command;
@@ -33,11 +33,7 @@ node_execution::RegisterPluginCommand Command(const std::string& instanceId, con
 PluginSelection Selection(const node_execution::RegisterPluginCommand& command)
 {
     const auto& descriptor = command.descriptor;
-    return {
-        {descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest},
-        "echo.copy",
-        {"echo.input", 1}
-    };
+    return {{descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest}, "echo.copy"};
 }
 
 TEST(PluginReleaseCatalog, DifferentInstanceCapacityAndDisplayNamesDoNotConflictWithRelease)
@@ -60,7 +56,29 @@ TEST(PluginReleaseCatalog, DifferentInstanceCapacityAndDisplayNamesDoNotConflict
     }
 }
 
-TEST(PluginReleaseCatalog, ExactVersionDigestOperationSchemaAndByteBudgetsAllParticipateInSelection)
+TEST(PluginReleaseCatalog, EquivalentVersionTextConflictPreservesOriginalCapacity)
+{
+    PluginCatalog catalog;
+    const node_execution::TimePoint now{};
+    const auto first = Command("first", "127.0.0.1:1");
+    auto second = Command("second", "127.0.0.1:2");
+    ASSERT_TRUE(catalog.ReplaceVerified(test::EnabledRegistration(first), now).IsSuccess());
+    for (const auto* version : {"1.0.0", "v1.0", "1.0+build"}) {
+        second.descriptor.release.version = version;
+        EXPECT_EQ(catalog.ReplaceVerified(test::EnabledRegistration(second), now).status, RegisterStatus::kConflict);
+        EXPECT_EQ(catalog.Count(now), 1U);
+    }
+    const auto reserved = catalog.Reserve(Selection(first), 1, 1, now);
+    ASSERT_TRUE(reserved);
+    if (reserved) {
+        catalog.Release(*reserved);
+    }
+    second.descriptor.release.version = first.descriptor.release.version;
+    EXPECT_TRUE(catalog.ReplaceVerified(test::EnabledRegistration(second), now).IsSuccess());
+    EXPECT_EQ(catalog.Count(now), 2U);
+}
+
+TEST(PluginReleaseCatalog, ExactVersionDigestOperationAndByteBudgetsAllParticipateInSelection)
 {
     PluginCatalog catalog;
     const node_execution::TimePoint now{};
@@ -82,9 +100,6 @@ TEST(PluginReleaseCatalog, ExactVersionDigestOperationSchemaAndByteBudgetsAllPar
     selection = Selection(command);
     selection.operation = "echo.other";
     EXPECT_FALSE(catalog.Reserve(selection, 1, 1, now));
-    selection = Selection(command);
-    selection.input.version = 2;
-    EXPECT_FALSE(catalog.Reserve(selection, 1, 1, now));
 }
 
 TEST(PluginReleaseCatalog, EnabledSubsetsRouteWithoutChangingCompleteRelease)
@@ -92,7 +107,7 @@ TEST(PluginReleaseCatalog, EnabledSubsetsRouteWithoutChangingCompleteRelease)
     PluginCatalog catalog;
     const node_execution::TimePoint now{};
     auto first = Command("first", "127.0.0.1:1");
-    first.descriptor.operations.push_back({"echo.other", {"echo.input", 1}, {"echo.output", 1}});
+    first.descriptor.operations.push_back({"echo.other", PayloadEncoding::kJson, PayloadEncoding::kJson});
     first.policy = PluginCapabilities{{{"echo.copy", 16, 32}}, 1};
     auto second = first;
     second.instanceId = "second";
@@ -132,7 +147,7 @@ TEST(PluginReleaseCatalog, SameVersionDifferentContentOrContractConflictsButOthe
     changed.descriptor.release.packageDigest.assign(64, 'b');
     EXPECT_EQ(catalog.ReplaceVerified(test::EnabledRegistration(changed), now).status, RegisterStatus::kConflict);
     changed = Command("second", "127.0.0.1:2");
-    changed.descriptor.operations.front().output.version = 2;
+    changed.descriptor.operations.front().outputEncoding = PayloadEncoding::kProtobuf;
     EXPECT_EQ(catalog.ReplaceVerified(test::EnabledRegistration(changed), now).status, RegisterStatus::kConflict);
     changed = Command("second", "127.0.0.1:2");
     changed.descriptor.release.version = "2.0";

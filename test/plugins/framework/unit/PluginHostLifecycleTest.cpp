@@ -22,8 +22,8 @@
 #include <gtest/gtest.h>
 
 #include "contracts/PluginContract.h"
-#include "plugin_registration_v8.pb.h"
-#include "plugin_runtime_v8.pb.h"
+#include "plugin_registration_v9.pb.h"
+#include "plugin_runtime_v9.pb.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "support/InvocationTestSupport.h"
 #include "transport/ExecutionCodec.h"
@@ -45,11 +45,16 @@ std::string FreeEndpoint()
     return endpoint;
 }
 
-PluginProcessOptions Options()
+test::PluginAuthorizationTestNode& AuthorizationNode()
 {
     static test::PluginAuthorizationTestNode node;
+    return node;
+}
+
+PluginProcessOptions Options()
+{
     PluginProcessOptions options;
-    options.platformEndpoint = node.Endpoint();
+    options.platformEndpoint = AuthorizationNode().Endpoint();
     options.listenEndpoint = FreeEndpoint();
     options.advertiseEndpoint = options.listenEndpoint;
     options.executionTimeout = std::chrono::milliseconds::zero();
@@ -65,9 +70,7 @@ PluginDefinition Descriptor()
 
     descriptor.release.version = "1.0";
     descriptor.release.packageDigest.assign(64, 'a');
-    descriptor.operations = {
-        {"echo.copy", {"test.input", 1, PayloadEncoding::kProtobuf}, {"test.output", 1, PayloadEncoding::kProtobuf}}
-    };
+    descriptor.operations = {{"echo.copy", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf}};
     descriptor.limits = {1, 8, 8192, 1024, 1024};
     return descriptor;
 }
@@ -127,33 +130,32 @@ ExecutionOutcome Invoke(const PluginProcessOptions& options, const PluginHostSta
     invocation.target = {
         status.descriptor.release.pluginId, status.descriptor.release.version, status.descriptor.release.packageDigest
     };
-    invocation.request = {"host-request", "echo.copy", {"test.input", 1, PayloadEncoding::kProtobuf, "opaque"}};
+    invocation.request = {"host-request", "echo.copy", {PayloadEncoding::kProtobuf, "opaque"}};
     invocation.maxResultBytes = status.policy.enabledOperations.front().maxResultBytes;
     invocation.remainingTimeoutMs = 1000;
     const auto rootId = GenerateUuidV4();
     invocation.binding = {rootId, rootId, GenerateUuidV4(), test::kAuthorizationNodeId, status.instanceId};
-    execution::v8::ExecuteRequest request;
-    protocol::v8::WriteInvocation(dcp::test::CloneInvocation(invocation), status.instanceId, &request);
-    brpc::Channel channel;
-    brpc::ChannelOptions settings;
-    settings.protocol = "baidu_std";
-    settings.timeout_ms = 1000;
-    settings.max_retry = 0;
-    if (channel.Init(options.advertiseEndpoint.c_str(), &settings) != 0) {
-        return ExecutionOutcome::Failed(ExecutionCode::kTransportFailure, "测试 Channel 初始化失败");
+    EXPECT_EQ(options.platformEndpoint, AuthorizationNode().Endpoint());
+    auto metadata = test::Authorization(invocation);
+    metadata.requesterInstanceId = test::kAuthorizationNodeId;
+    const auto reports = AuthorizationNode().ReportCount();
+    auto result = AuthorizationNode().Publish(metadata, invocation.request.input.Bytes());
+    if (result.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
+        return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "测试发布结果尚未完整到达", {}, {}, true);
     }
-    execution::v8::ExecuteResponse response;
-    brpc::Controller controller;
-    v8::PluginRuntimeService_Stub stub(&channel);
-    stub.Execute(&controller, &request, &response, nullptr);
-    if (controller.Failed()) {
-        return ExecutionOutcome::Failed(
-            ExecutionCode::kTransportFailure, controller.ErrorText(), {}, std::nullopt, true
-        );
+    auto outcome = result.get();
+    if (!outcome.IsSucceeded()) {
+        return {std::get<execution_contract::ExecutionFailure>(std::move(outcome.value)), std::move(outcome.message)};
     }
-    return protocol::v8::ReadOutcome(
-        std::move(response), invocation.request.requestId, execution_contract::MakePluginSelection(invocation),
-        status.descriptor.operations.front().output, invocation.maxResultBytes
+    EXPECT_TRUE(AuthorizationNode().WaitReported(reports));
+    auto& success = std::get<TaskSuccess>(outcome.value);
+    auto bytes = std::move(success.result).TakeBytes(invocation.maxResultBytes);
+    if (const auto* failure = std::get_if<storage::FileFailure>(&bytes)) {
+        return ExecutionOutcome::Failed(ExecutionCode::kInternal, failure->message);
+    }
+    return ExecutionOutcome::Succeeded(
+        {success.resultEncoding, std::get<std::string>(std::move(bytes))}, std::move(outcome.message),
+        std::move(success.receipt)
     );
 }
 
@@ -387,27 +389,27 @@ TEST(PluginHostLifecycleTest, ConcurrentStartSharesOneLoadAndStopIsIdempotent)
 
 TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsListeningGeneration)
 {
-    class RegistrationGate final : public node::v8::PluginRegistrationService
+    class RegistrationGate final : public node::v9::PluginRegistrationService
     {
     public:
         void RegisterPlugin(
-            google::protobuf::RpcController*, const node::v8::RegisterPluginRequest*,
-            node::v8::RegisterPluginResponse* response, google::protobuf::Closure* done
+            google::protobuf::RpcController*, const node::v9::RegisterPluginRequest*,
+            node::v9::RegisterPluginResponse* response, google::protobuf::Closure* done
         ) override
         {
             brpc::ClosureGuard guard(done);
-            response->set_protocol_version(8);
+            response->set_protocol_version(9);
             response->set_success(true);
         }
         void PluginHeartbeat(
-            google::protobuf::RpcController*, const node::v8::PluginHeartbeatRequest*,
-            node::v8::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+            google::protobuf::RpcController*, const node::v9::PluginHeartbeatRequest*,
+            node::v9::PluginHeartbeatResponse* response, google::protobuf::Closure* done
         ) override
         {
             brpc::ClosureGuard guard(done);
             entered.set_value();
             release.wait();
-            response->set_protocol_version(8);
+            response->set_protocol_version(9);
             response->set_registered(true);
         }
         std::promise<void> entered;
@@ -441,10 +443,10 @@ TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsLi
             EXPECT_EQ(channel.Init(options.listenEndpoint.c_str(), nullptr), 0);
             brpc::Controller controller;
             controller.set_timeout_ms(500);
-            v8::PluginRuntimeService_Stub stub(&channel);
-            v8::ProbeRequest request;
-            v8::ProbeResponse response;
-            request.set_protocol_version(8);
+            v9::PluginRuntimeService_Stub stub(&channel);
+            v9::ProbeRequest request;
+            v9::ProbeResponse response;
+            request.set_protocol_version(9);
             stub.Probe(&controller, &request, &response, nullptr);
             EXPECT_FALSE(controller.Failed());
             EXPECT_TRUE(response.stopping());

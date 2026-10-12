@@ -16,13 +16,14 @@ namespace dcp {
 class TaskInvocationClient;
 class TaskStream;
 class RegistrationSession;
-namespace payload {
+namespace storage {
 class FileStore;
 }
 namespace plugin {
 class PluginRuntime;
 class PluginRuntimeRpc;
 class ExecutionTracker;
+class PluginTaskSubscription;
 
 /** @brief 插件一次启动的稳定资源所有者，维护装配、退出确认和通信收尾。
  * 借用 App 的 options/loader 至整代析构；Start/Drain 由 App 串行协调。
@@ -54,13 +55,14 @@ private:
     };
     const PluginProcessOptions& m_options;
     const PluginLoader& m_loader;
-    std::shared_ptr<payload::FileStore> m_files;
+    std::shared_ptr<storage::FileStore> m_files;
     std::shared_ptr<TaskStream> m_streams;
     std::unique_ptr<PluginRuntime> m_runtime;
     std::shared_ptr<TaskInvocationClient> m_subtasks;
     std::shared_ptr<ExecutionTracker> m_executions;
     std::unique_ptr<PluginRuntimeRpc> m_rpc;
     std::unique_ptr<RegistrationSession> m_registration;
+    std::unique_ptr<PluginTaskSubscription> m_subscription;
     std::unique_ptr<brpc::Server> m_server;
     PluginHostStatus m_status;
     std::shared_ptr<PluginShutdown> m_shutdown;

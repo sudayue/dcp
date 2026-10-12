@@ -10,45 +10,57 @@
 
 #include "contracts/ExecutionContract.h"
 #include "platform/job/TaskInvocationRpcSupport.h"
-#include "task_v8.pb.h"
+#include "task_v9.pb.h"
 #include "transport/TaskStream.h"
 
 namespace dcp {
 class NodeExecutionService;
 
-class PluginInvocationRpc final : public task::v8::TaskInvocationService
+class PluginInvocationRpc final : public task::v9::TaskInvocationService
 {
 public:
     using PrepareChildStream = std::function<
         std::variant<TaskRelay::Dispatch, TaskReport>(execution_contract::ChildCallMetadata, TaskStreamContext&)>;
+    using InputConnector = std::function<bool(const std::string&, const std::string&, brpc::Controller&)>;
     PluginInvocationRpc(
-        NodeExecutionService& tasks, std::string nodeInstanceId, execution_contract::ChildInvokePort invoke,
-        std::size_t maxInputBytes, std::function<bool(const std::string&, const std::string&)> cancelChild = {},
-        PrepareChildStream prepareChildStream = {}
+        NodeExecutionService& tasks, std::string nodeInstanceId, std::size_t maxInputBytes,
+        std::function<bool(const std::string&, const std::string&)> cancelChild = {},
+        PrepareChildStream prepareChildStream = {}, InputConnector connectInput = {}
     );
+    void
+    FetchTask(google::protobuf::RpcController*, const task::v9::FetchTaskRequest*, task::v9::FetchTaskResponse*, google::protobuf::Closure*)
+        override;
+    void
+    QueryTaskOffer(google::protobuf::RpcController*, const task::v9::FetchTaskRequest*, task::v9::FetchTaskResponse*, google::protobuf::Closure*)
+        override;
+    void
+    FetchTaskStream(google::protobuf::RpcController*, const task_stream::v9::TaskStreamOpenRequest*, task_stream::v9::TaskStreamOpenResponse*, google::protobuf::Closure*)
+        override;
+    void
+    ReportTaskResult(google::protobuf::RpcController*, const task::v9::ReportTaskResultRequest*, execution::v9::ExecutionControlResponse*, google::protobuf::Closure*)
+        override;
+    void
+    QueryTaskDelivery(google::protobuf::RpcController*, const task::v9::QueryTaskDeliveryRequest*, task::v9::QueryTaskDeliveryResponse*, google::protobuf::Closure*)
+        override;
     void AuthorizeExecution(
-        google::protobuf::RpcController* controller, const task::v8::AuthorizeExecutionRequest* request,
-        task::v8::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v9::AuthorizeExecutionRequest* request,
+        task::v9::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
     ) override;
     void InvokeChildStream(
-        google::protobuf::RpcController* controller, const task_stream::v8::TaskStreamOpenRequest* request,
-        task_stream::v8::TaskStreamOpenResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task_stream::v9::TaskStreamOpenRequest* request,
+        task_stream::v9::TaskStreamOpenResponse* response, google::protobuf::Closure* done
     ) override;
     void CloseStreams();
     bool WaitStreamsDrained(std::chrono::milliseconds timeout);
-    void InvokeChild(
-        google::protobuf::RpcController* controller, const task::v8::InvokeChildRequest* request,
-        task::v8::InvokeChildResponse* response, google::protobuf::Closure* done
-    ) override;
 
 private:
     void ReportExecutionState(
-        google::protobuf::RpcController* controller, const execution::v8::ExecutionStateReport* request,
-        execution::v8::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const execution::v9::ExecutionStateReport* request,
+        execution::v9::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override;
     void CancelChild(
-        google::protobuf::RpcController* controller, const task::v8::CancelChildRequest* request,
-        execution::v8::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v9::CancelChildRequest* request,
+        execution::v9::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override;
 
     NodeExecutionService& m_tasks;
@@ -57,6 +69,7 @@ private:
     std::function<bool(const std::string&, const std::string&)> m_cancelChild;
     std::size_t m_maxInputBytes;
     PrepareChildStream m_prepareChildStream;
+    InputConnector m_connectInput;
     TaskRelay m_relay;
 };
 

@@ -209,7 +209,7 @@ def run(args):
             if args.topology == "remote":
                 start("solve2", plugin, plugin_config(f"127.0.0.1:{plugin3_port}", node1, ["solve_section"]))
                 expected_instances += 1
-            discovery = wait(lambda: (reply := request(base, "/api/dcp/v3/plugins/dcp.acoustic"))[0] == 200
+            discovery = wait(lambda: (reply := request(base, "/api/dcp/v4/plugins/dcp.acoustic"))[0] == 200
                              and json.loads(reply[2]))
             assert {op["name"] for op in discovery["releases"][0]["operations"]} == {"calculate"}
             # 仅用于等待测试装配的登记传播；结果/容量的行为断言均通过HTTP及实际回执。
@@ -221,11 +221,8 @@ def run(args):
             wait(advertised)
 
             def calculate(payload, name):
-                headers = {"Content-Type": "application/json", "DCP-Plugin-Version": descriptor["version"],
-                    "DCP-Package-Digest": digest, "DCP-Operation": "calculate",
-                    "DCP-Input-Schema": "acoustic.calculation.request", "DCP-Input-Schema-Version": "1",
-                    "DCP-Request-Id": "m2-" + name, "DCP-Timeout-Ms": "30000", "DCP-Max-Result-Bytes": str(8 * 1024 * 1024)}
-                status, _, body = request(base, "/api/dcp/v3/plugins/dcp.acoustic/jobs",
+                headers = {"Content-Type": "application/json"}
+                status, _, body = request(base, "/api/dcp/v4/plugins/acoustic/calculate",
                     json.dumps(payload).encode(), headers)
                 assert status == 202, (status, body)
                 submitted = json.loads(body)
@@ -235,6 +232,8 @@ def run(args):
                     reply = request(base, submitted["status_url"])
                     assert reply[0] == 200, reply
                     value = json.loads(reply[2])
+                    if value["state"] not in ("succeeded", "failed", "timed_out", "cancelled"):
+                        (root / "last-job.json").write_text(json.dumps(value, ensure_ascii=False))
                     return value if value["state"] in ("succeeded", "failed", "timed_out", "cancelled") else None
                 state = wait(terminal)
                 assert state["state"] == "succeeded", state
@@ -242,8 +241,8 @@ def run(args):
                 assert state["progress"]["completed"] == state["progress"]["total"] > 0
                 status, result_headers, body = request(base, submitted["result_url"])
                 assert status == 200, (status, body)
-                assert result_headers["DCP-Result-Schema"] == "acoustic.calculation.result"
-                assert result_headers["DCP-Result-Schema-Version"] == "1"
+                assert result_headers["DCP-Result-Encoding"] == "protobuf"
+                assert state["result_encoding"] == "protobuf"
                 assert int(result_headers["DCP-Result-Bytes"]) == len(body) == state["result_bytes"]
                 output = root / f"{name}.pb"
                 output.write_bytes(body)
@@ -269,7 +268,7 @@ def run(args):
                     assert len(section["tl_db"]) == len(section["range_m"]) * len(section["depth_m"])
                     assert all(math.isfinite(value) for value in section["tl_db"])
                     assert section["parameter_count"] == role_count and section["provenance_count"] == 3
-                wait(lambda: (metrics := json.loads(request(base, "/api/dcp/v3/metrics")[2]))
+                wait(lambda: (metrics := json.loads(request(base, "/api/dcp/v4/metrics")[2]))
                     and metrics["tasks"]["records"] == 0 and metrics["tasks"]["compute_invocations"] == 0
                     and metrics["payload"]["cached_bytes"] == 0 and metrics["payload"]["active_reads"] == 0)
                 return result, len(body)
@@ -285,17 +284,15 @@ def run(args):
                     for value, left, right in zip(actual["tl_db"], transmit["tl_db"], receive["tl_db"]):
                         assert abs(value - (left + right) / 2.0) <= 1e-10, "ACT/MIX未保持逐点dB算术平均"
             _, large_bytes = calculate(input_request(large=True), "large")
-            assert large_bytes > 65536, "实际结果未覆盖DataRef路径"
-            headers = {"Content-Type": "application/x-protobuf", "DCP-Plugin-Version": descriptor["version"],
-                "DCP-Package-Digest": digest, "DCP-Operation": "solve_section", "DCP-Input-Schema": "acoustic.section.task",
-                "DCP-Input-Schema-Version": "1", "DCP-Request-Id": "internal-root", "DCP-Timeout-Ms": "1000",
-                "DCP-Max-Result-Bytes": "32768"}
-            assert request(base, "/api/dcp/v3/plugins/dcp.acoustic/jobs", b"x", headers)[0] in (400, 404)
+            assert large_bytes > 65536, "实际结果未覆盖大正文任务流"
+            assert request(base, "/api/dcp/v4/plugins/acoustic/solve_section", b"x",
+                           {"Content-Type": "application/x-protobuf"})[0] == 404
+            assert request(base, "/api/dcp/v3/plugins/dcp.acoustic/jobs", b"x",
+                           {"Content-Type": "application/json"})[0] == 404
             invalid = input_request()
             invalid["sources"]["source_depth_m"] = -1
-            headers.update({"Content-Type": "application/json", "DCP-Operation": "calculate",
-                "DCP-Input-Schema": "acoustic.calculation.request", "DCP-Request-Id": "invalid-source"})
-            status, _, body = request(base, "/api/dcp/v3/plugins/dcp.acoustic/jobs", json.dumps(invalid).encode(), headers)
+            status, _, body = request(base, "/api/dcp/v4/plugins/acoustic/calculate",
+                                     json.dumps(invalid).encode(), {"Content-Type": "application/json"})
             assert status == 202, (status, body)
             failed = json.loads(body)
             failure = wait(lambda: (state := json.loads(request(base, failed["status_url"])[2]))
@@ -305,6 +302,13 @@ def run(args):
                               "modes": ["Single", "ACT", "MIX"], "large_result_bytes": large_bytes,
                               "plugin_sha256": digest, "images": image_ids}, ensure_ascii=False))
         except Exception:
+            for evidence in [root / "last-job.json", *root.glob("*/logs/*.log")]:
+                if evidence.is_file():
+                    print(evidence, evidence.read_text(errors="replace")[-16000:])
+            try:
+                print("失败时任务指标", request(base, "/api/dcp/v4/metrics"))
+            except OSError:
+                pass
             for log in logs:
                 log.flush()
                 log.seek(0)
@@ -326,6 +330,9 @@ def run(args):
                 log.close()
             if failures:
                 print("正式声学进程未正常排空：", failures)
+                for evidence in root.glob("*/logs/*.log"):
+                    if evidence.is_file():
+                        print(evidence, evidence.read_text(errors="replace")[-16000:])
                 if sys.exc_info()[0] is None:
                     raise AssertionError(failures)
 

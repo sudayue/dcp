@@ -19,14 +19,14 @@ class Channel;
 namespace google::protobuf {
 class MethodDescriptor;
 }
-namespace dcp::task_stream::v8 {
+namespace dcp::task_stream::v9 {
 class TaskStreamOpenRequest;
 }
 
 namespace dcp {
 struct TaskStreamOptions
 {
-    std::shared_ptr<payload::FileStore> files;
+    std::shared_ptr<storage::FileStore> files;
     std::size_t maxSessions = 256;
     std::size_t maxTransfers = 4;
     std::size_t maxOutgoingBytes = 256 * 1024 * 1024;
@@ -40,7 +40,8 @@ struct TaskStreamContext
 {
     std::string requestId;
     PluginSelection selection;
-    PayloadSchema outputSchema;
+    PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
+    PayloadEncoding outputEncoding = PayloadEncoding::kUnspecified;
     std::string pluginInstanceId;
     std::optional<std::size_t> inputBytes;
     std::size_t maxInputBytes = 64 * 1024 * 1024;
@@ -56,6 +57,14 @@ struct TaskStreamContext
     std::function<TaskReport(TaskReport)> classifyFailure;
     /// 合法成功元数据到达时观察业务返回；不宣告完整交付或真实退出，调用在锁外。
     std::function<void()> returned;
+    /// 执行端收到调用方完整结果确认后通知一次；调用在锁外，异常不阻止关闭排空。
+    std::function<void()> resultConfirmed;
+    /// 执行端编码终态帧前观察有限元数据；完整 ACK 前的传输失败可替代待发结果，调用在锁外。
+    std::function<void(TaskReport)> resultReady;
+    /// 调用方完整接管合法正文或远端失败后通知；本地合成通信失败不触发，调用在锁外。
+    std::function<void(TaskReport)> resultReceived;
+    /// 本流真实 on_closed 尾部通知一次，释放通信准入；不能作为算法真实退出证据。
+    std::function<void()> closed;
 };
 struct TaskStreamSnapshot
 {
@@ -82,21 +91,36 @@ public:
     std::shared_ptr<Session> Create(
         brpc::Controller& controller, TaskStreamContext context, payload::Payload input, TaskDone done
     );
+    /** @brief 接纳订阅方创建的流并拥有待发输入；RPC 握手完成后调用 Session::StartInput。
+     * 与 Create 共用完整结果校验和一次完成权，不保存 Controller 指针。
+     */
+    std::shared_ptr<Session> AcceptSource(
+        brpc::Controller& controller, TaskStreamContext context, payload::Payload input, TaskDone done
+    );
     /** @brief 拥有单次握手 RPC 的 Channel、Controller、消息及回调尾部；握手后才推送正文。 */
     std::shared_ptr<Session> Invoke(
         std::shared_ptr<brpc::Channel> channel, const google::protobuf::MethodDescriptor& method,
-        task_stream::v8::TaskStreamOpenRequest request, TaskStreamContext context, payload::Payload input, TaskDone done
+        task_stream::v9::TaskStreamOpenRequest request, TaskStreamContext context, payload::Payload input, TaskDone done
     );
     /** @brief 接受当前 RPC 的流；只有完整输入才调用 execute。返回后 RPC 必须完成握手。
      * 不保存 Controller/response 指针；execute 的捕获须覆盖实际业务尾部。
      */
     std::shared_ptr<Session> Accept(brpc::Controller& controller, TaskStreamContext context, Execute execute);
+    /** @brief 为订阅领取创建接收流；只有完整校验后的输入才交付 execute。
+     * 调用方自行发起并拥有领取 RPC 的 Controller 和消息尾部；握手失败须调用 FailHandshake。
+     */
+    std::shared_ptr<Session> CreateReceiver(brpc::Controller& controller, TaskStreamContext context, Execute execute);
     void Close();
     /** @brief 等待流回调和发送尾部；禁止在本对象的完成或接收回调内等待。 */
     bool WaitDrained(std::chrono::milliseconds timeout);
     TaskStreamSnapshot Snapshot() const;
 
 private:
+    enum class StreamAttachment
+    {
+        kCreate,
+        kAccept
+    };
     enum class OutputSelection
     {
         kBound,
@@ -104,7 +128,10 @@ private:
     };
     std::shared_ptr<Session> CreateClient(
         brpc::Controller& controller, TaskStreamContext context, payload::Payload input, TaskDone done,
-        OutputSelection outputSelection
+        OutputSelection outputSelection, StreamAttachment attachment = StreamAttachment::kCreate
+    );
+    std::shared_ptr<Session> CreateExecutor(
+        brpc::Controller& controller, TaskStreamContext context, Execute execute, StreamAttachment attachment
     );
     struct State;
     std::shared_ptr<State> m_state;
@@ -124,7 +151,10 @@ public:
 
 private:
     friend class TaskStream;
-    bool SelectOutput(PayloadSchema schema, std::string pluginInstanceId);
+    bool SelectOperation(
+        PayloadEncoding inputEncoding, PayloadEncoding outputEncoding, std::string pluginInstanceId,
+        PluginRelease release = {}
+    );
     struct Impl;
     explicit Session(std::shared_ptr<Impl> impl);
     std::shared_ptr<Impl> m_impl;
@@ -177,8 +207,21 @@ class TaskRelay::Session final
 public:
     /** @brief 将下游流绑定到单次握手 Controller；不发送正文，重复绑定失败。 */
     bool Bind(brpc::Controller& downstream);
+    /** @brief 接纳订阅方创建的下游流；只有 ConfirmHandshake 后才转发正文，重复绑定失败。 */
+    bool AcceptConsumer(brpc::Controller& downstream);
+    /** @brief 握手期间追加交付观察者；各通知单独隔离异常，捕获保持到两端真实关闭。
+     * 正文开放后拒绝追加，交付一次完成权仍由本会话维护。
+     */
+    bool ObserveDelivery(TaskReportDone observer);
+    /** @brief 只观察上游完整接管的合法 ACK；合成通信失败不触发，捕获覆盖真实尾部。 */
+    bool ObserveResultReceived(TaskReportDone observer);
+    /** @brief 选定本机任务后，在正文开放前冻结一次失败政策；已有政策或开放正文后拒绝替换。 */
+    bool SetFailurePolicy(std::function<TaskReport(TaskReport)> policy);
     /** @brief 握手阶段一次冻结控制端确认的输出合同及实例；既有选择只能精确匹配。 */
-    bool SelectOutput(PayloadSchema schema, std::string pluginInstanceId);
+    bool SelectOperation(
+        PayloadEncoding inputEncoding, PayloadEncoding outputEncoding, std::string pluginInstanceId,
+        PluginRelease release = {}
+    );
     /** @brief 两端握手建立后开放正文转发；握手失败由适配器先写拒绝回复再关闭。 */
     bool ConfirmHandshake();
     void RejectHandshake(TaskReport failure);
