@@ -110,6 +110,17 @@ dcp_register_module(dcp_config infra.config utility
     HEADERS
         src/infra/config/YamlReader.h
 )
+dcp_register_module(dcp_payload payload state
+    SOURCES
+        src/payload/FileStore.cpp
+        src/payload/Payload.cpp
+        src/payload/Sha256.cpp
+    HEADERS
+        src/payload/FileStore.h
+        src/payload/Payload.h
+    PRIVATE_HEADERS
+        src/payload/Sha256.h
+)
 dcp_register_module(dcp_data_store data state
     SOURCES
         src/data/BlobStore.cpp
