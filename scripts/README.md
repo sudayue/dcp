@@ -31,5 +31,6 @@
 - `./scripts/dev/run-platform.sh [debug|release] [platform.yaml]`：正式 Platform 前台执行，默认仓库 config/platform.yaml；端口由显式 YAML 设置。
 - `./scripts/dev/run-plugin.sh dcp_acoustic|dcp_model <实例.yaml> [debug|release]`：具体插件前台执行，配置相对路径以 runtime/ 为基准。
 
-这些入口不登记或迁移静态库、不重启进程；运行前显式准备实例配置、Schema 6 plugin.db 和外部 Model 包。
+这些入口不登记或迁移静态库、不重启进程；运行前显式准备实例配置、Schema 8 plugin.db 和外部 Model 包。
+静态目录由权威 JSON 导入，Model 包按 `function_type + id` 对应的 `plugin_id` 明确绑定摘要。
 验证范围与实际结果见 [docs/verification.md](../docs/verification.md)。

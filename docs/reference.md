@@ -18,9 +18,10 @@ git diff --check
 ```
 
 C++17、CMake 3.16+、Ninja、Conan 2；格式与静态分析为 LLVM 18。
-平台程序为 `build/<mode>/src/platform/dcp_platform`；插件与 Probe 在 `build/<mode>/bin/`：dcp_acoustic、dcp_model、dcp_plugin_probe。
+正式程序均在 `build/<mode>/bin/`：dcp_platform、dcp_acoustic、dcp_model，探针为 dcp_plugin_probe。
 默认构建不编译测试；run_tests 按选中的 CTest 标签增量构建对应消费者。
-模块 suite 为 common/master/worker/plugin/standalone/platform/acoustic/environment/scripts，层级为 unit/integration/system。
+模块 suite 为 contracts/infra/transport/platform/plugin_framework/model/acoustic/environment/tools/scripts/http-e2e，
+层级为 unit/integration/system；all 选择全部当前注册测试。
 多 suite 取并集，再与 regex 取交集；未知选择和空命中报错，不算通过。
 
 ## 2. 运行与源码
@@ -34,22 +35,22 @@ build/debug/bin/dcp_platform --config=config/platform.yaml
 ```
 
 `platform.role` 选择 combined/control/execution。combined 同时提供 HTTP 和插件登记，
-本地节点派发直接调用 NodeExecutionService；control 提供 HTTP 和节点管理；execution 通过
+本地节点通过同一个发布入口接纳任务；control 提供 HTTP 和节点管理；execution 通过
 `platform.control_endpoint` 登记，提供插件登记和执行。`platform.rpc_endpoint` 是固定
 节点地址，必须可被控制节点及本机插件访问。execution 的控制地址不能指向自身。
 具体插件使用 `platform_endpoint` 配置连接该 RPC 地址，旧 worker_endpoint 配置拒绝。
-当前 HTTP 路径为 `/api/dcp/v3/`，旧 v2 路由返回 404。v8 Compute/Workflow 已接入正式宿主；
-VERSION 为 4.0.0；正式组件为 platform/acoustic/model，完整声学计算由 dcp_acoustic 承担。
+当前 HTTP 路径为 `/api/dcp/v4/`，旧 v3/v2 路由返回 404。v9 Compute/Workflow 已接入正式宿主；
+VERSION 为 5.0.0；正式组件为 platform/acoustic/model，完整声学计算由 dcp_acoustic 承担。
 
 ```text
-HTTP v3 -> Platform(control) -> RPC v8 Platform(execution) -> RPC v8 Plugin Process
-combined = 同进程控制与执行组件，本地 NodeExecutionService 直接派发
+HTTP v4 -> Platform(control) -> PublishTask v9 Platform(execution) <- Fetch/Report v9 Plugin Process
+combined = 同进程控制与执行组件，本地发布，插件主动领取
 ```
 
 ```text
 src/contracts/ 公共执行、发布、任务绑定、结果与回执值合同
 src/infra/     配置、日志、身份和网络基础工具
-src/payload/   本地载荷所有权、文件缓存和完整接收
+src/infra/file、crypto、storage、payload/ 独占FD、唯一SHA-256、文件事务、纯正文所有权与完整接收
 src/transport/ 共同执行 codec 与任务通信
 src/platform/  application、job、node、execution、api、projection
 src/modules/   environment、acoustic 的领域实现
@@ -58,8 +59,8 @@ src/modules/acoustic/Contract/   业务纯值和结果合成
 ```
 
 `PluginHostApp` 在具体进程内组合 Runtime、监听和登记；它不创建其他插件进程。
-算法进程通过 dcpctl、systemd 或人工显式启动。Worker 不扫描、加载或启动算法。
-具体加载器统一接入 PluginExecutor 和 RPC v8，公共定义不携带来源分类。
+算法进程通过 dcpctl、systemd 或人工显式启动。Platform 不扫描、加载或启动算法。
+具体加载器统一接入 PluginExecutor 和 RPC v9，公共定义不携带来源分类。
 首期不提供通用可安装 Plugin SDK；后续 SDK 接入插件仍需明确业务适配和生命周期。
 
 ## 3. 配置
@@ -70,8 +71,10 @@ control 使用同样两端口；execution 只监听节点 RPC，并显式配置�
 节点 RPC 地址须固定且可反连，控制角色的 HTTP 与 RPC 不能使用同一个端口。
 
 `platform.jobs/results/dispatch/http` 分别控制作业保留、结果存储、根派发与北向请求容量；
-`platform.registration/plugin_rpc` 控制节点登记与插件通道，`platform.node_rpc` 控制控制到执行节点的
-连接、执行和 Probe 超时，`plugin_heartbeat_timeout_ms` 控制插件租约。
+`platform.registration` 控制执行节点登记；`platform.plugin_rpc.probe_timeout_ms` 控制插件只读探针期限，
+默认3000ms，同时限制本次探测连接和RPC等待。旧插件主动执行的 `connect_timeout_ms` 与 `timeout_ms` 配置已移除，
+配置中出现这些键会拒绝加载。`platform.node_rpc` 控制控制到执行节点的连接、任务通信和Probe超时，
+`plugin_heartbeat_timeout_ms` 控制插件租约。
 期限和容量必须正且有界，队列字节不少于单请求输入，单结果不超过总结果预算，
 HTTP 读取预算不少于单请求上限。Probe 超时超过 int 毫秒范围时报告具体配置字段。
 
@@ -96,38 +99,43 @@ HTTP 读取预算不少于单请求上限。Probe 超时超过 int 毫秒范围�
 不能把两个 Runtime 的容量相加。max_call_input_bytes 默认64 MiB且不超过总额，max_call_window 默认4。
 max_running 限制实际 activity；Workflow 等待 Call 时让出它，但继续占逻辑会话。
 
-跨插件调用的依赖由控制配置显式声明，根接纳时冻结；每个插件 ID 只允许一个精确发布。
-同插件子调用只能使用根发布。声明示意（摘要应替换为实际包摘要）：
+根接纳冻结所有插件的最高在线语义版本，整树复用；最高发布缺操作、容量不足或失效明确失败，不回退。
+Public 操作共用规则；跨插件 Internal 只声明逻辑 PluginId，同插件 Internal 沿用根发布：
 
 ```yaml
 platform:
   task_dependencies:
-    - root:
-        plugin_id: example.workflow
-        version: "1.0.0"
-        package_digest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-      dependencies:
-        - plugin_id: example.compute
-          version: "1.0.0"
-          package_digest: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    - plugin_id: example.workflow
+      dependencies: [example.compute]
 ```
 
-插件作者使用 `context.Call(operation, input)` 或 `context.Call(operation, vector<Input>, options)`；
-原始异构集合仍为 Call 重载，没有 CallMany。完整列表用于有界小集合；大型集合使用
-`context.Call(operation, workItems, prepareInput, consumeResult, options)`，窗口默认4，
-惰性重载默认StopPending。准备/编解码/消费在父activity串行，消费取得类型化结果与实际回执，
+插件作者使用 `context.ForPlugin(PluginId("example.compute")).Call(operation, rawParams)`，返回 ExecutionOutcome；
+集合输入为 vector<string>，大型集合使用数量、按索引准备原始字节和消费完整结果的惰性闭包。
+窗口默认4，惰性重载默认StopPending。业务自己编解码，准备/消费在父activity串行，取得完整结果与实际回执，
 可返回业务失败；摘要保留原索引并区分成功、失败和未派发。
-内部调用使用本机任务 RPC，不能调用 HTTP 根队列；每个 Execute 的 任务绑定 必须来自当前控制绑定，
+内部调用使用本机任务 RPC，不能调用 HTTP 根队列；任务绑定必须来自当前控制绑定，
 插件向本机领取一次执行权，重复 任务绑定 不重试。各任务自己的剩余期限逐跳收紧。
 
 正式根/子调用通过绑定流推送输入、返回完整结果；中间 Platform 有界中转，不存储完整正文。
-接收器在 64 KiB 以内使用内存，更大正文使用文件，块上限 1 MiB。保留的 v8 内联 RPC 上限 64 KiB。
+接收器在 64 KiB 以内使用内存，更大正文使用文件，块上限 1 MiB；按实际字节计费。
 插件 `payload_directory` 默认 `data/plugin_payload`，平台 `platform.payload_directory`
 默认 `data/platform_payload`，每代使用 UUID 子目录；`max_payload_cache_bytes` 默认 1 GiB。
 旧 temporary_data_directory/max_temporary_data_bytes 明确拒绝并提示新键，不自动迁移目录或恢复任务。
 控制最终结果使用独立的 `platform.results` 存储和下载许可。
 HTTP /metrics 与 plugin_probe 的 payload 对象包含 cached_bytes、reserved_bytes、registered_files、active_reads；
-探针 task_transfers 报告实际流会话。旧发布/远端读取/消费指标已删除。
+探针 task_transfers 报告实际发送/接收数，subscription_transfers 与 pending_result_confirmations
+分别报告保留通信记录和待确认元数据。旧远端读取/消费指标已删除。
+
+正式交付顺序为 PublishTask → FetchTask/FetchTaskStream → 完整输入校验 → 一次执行授权 → ReportTaskResult。
+插件登记后启动有界订阅；同一实例最多一个等待领取，空闲等待上限 30 秒，有活跃传输时最多 20 ms。
+每次领取使用稳定的 fetch_id；领取响应丢失后调用 QueryTaskOffer 查询同一关联，fetch_pending 表示原等待仍在。
+只有有效空响应、完整错误确认或接纳原 offer 后才生成下一领取 ID；Receiving/Authorized 不重新交输入。
+一次执行授权的响应丢失后仅查询原 taskId、插件实例和节点；execution_authorized 且状态为 Authorized
+才继续同一已准备任务，并扣除本次授权与查询总耗时，不再次授权或重建计算。
+正常 ACK/通信关闭通知只唤醒结果确认处理，不取消正在领取的 RPC；停止取消领取和输入握手，并保留结果/退出报告尾部。
+调用方完整校验、提交正文后才发送结果 ACK。ACK 丢失或 ReportTaskResult 应答丢失时查询原 taskId，
+ResultReceived 允许重确认有限结果元数据，Reported 表示已经确认；Authorized 和失联不证明交付成功，不能重投或重执行。
+投递、业务终态、通信尾部和真实算法退出分别维护，迟到结果不覆盖取消或失败。
 
 ```yaml
 instance_name: acoustic_node01
@@ -142,50 +150,49 @@ shutdown_timeout_ms: 5000
 log_file: logs/plugins/acoustic_node01.log
 ```
 
-Model 实例以 `model_dir: models/<导入目录>` 替换声学专用 solver_threads。
+Model 实例以 `model_dir: models/<导入目录>` 替换声学专用 solver_threads，
+并显式配置组合身份，例如 `plugin_id: model.propogation.1`；名称不能代替 PluginId。
 可选 max_running/max_queued/max_queued_bytes/max_input_bytes/max_result_bytes 只能降低发布容量；
 缺失表示继承，显式 max_queued=0 表示不排队。
 使用 config 时禁止混入单独的公共启动参数，避免 CLI 覆盖被忽略；包路径、身份库和日志可显式指定。
 监听必须是固定端口；advertise/worker 端点须可反连，不能用通配地址。
 
-## 4. HTTP v3 接口
+## 4. HTTP v4 接口
 
-`POST /api/dcp/v3/jobs/{job_id}/cancel`幂等终止根任务树，返回当前Job快照；
+`POST /api/dcp/v4/jobs/{job_id}/cancel`幂等终止根任务树，返回当前Job快照；
 未知Job返回404，已成功/失败终态保持原样。新增`cancelled`状态与`cancellation`失败阶段；
 取消后下载仍返回409，实际执行和资源排空另由v4准确任务绑定状态收敛。
-`GET /api/dcp/v3/metrics`的tasks快照包含根树、保留记录、本地调用尾部与Compute信用，
+`GET /api/dcp/v4/metrics`的tasks快照包含根树、保留记录、本地调用尾部与Compute信用，
 未知执行不能因逻辑取消或传输失败提前归还。
 
 ### 4.1 目录与精确发布
 
 ```text
-GET /api/dcp/v3/plugins
-GET /api/dcp/v3/plugins/{plugin_id}
+GET /api/dcp/v4/plugins
+GET /api/dcp/v4/plugins/{plugin_id}
 ```
 
-目录来自 Master 实时 Worker 报告，列出稳定 `plugin_id`、精确 `version/package_digest`、
-操作的输入/输出 schema，以及完整独立 `capacity_profiles`。
+目录来自控制节点接收的实时执行节点报告，列出稳定 `plugin_id`、精确 `version/package_digest`、
+操作的 input_encoding/output_encoding，以及完整独立 `capacity_profiles`。
 容量配置不拼接不同实例的最大输入/输出值。HEAD 支持同一查询合同。
 
 ### 4.2 提交 Job
 
 ```text
-POST /api/dcp/v3/plugins/{plugin_id}/jobs
+POST /api/dcp/v4/plugins/{plugin}/{operation}
 ```
 
-主体为原始业务字节，九个元数据头必须且只出现一次，头名不区分大小写：
+主体为原始业务字节，唯一必需正文头 Content-Type 只出现一次，头名不区分大小写：
 
 | 头 | 说明 |
 |---|---|
 | Content-Type | `application/x-protobuf` 或 `application/json` |
-| DCP-Plugin-Version | 精确发布版本 |
-| DCP-Package-Digest | 64 位小写十六进制 SHA-256 |
-| DCP-Operation | 目录声明的业务操作 |
-| DCP-Input-Schema | 目录声明的输入 schema 标识 |
-| DCP-Input-Schema-Version | 正整数 |
-| DCP-Request-Id | 1～128 个可见 ASCII 字符；用于关联，不提供去重或重试 |
-| DCP-Timeout-Ms | 从 HTTP 处理入口计时的正毫秒预算，不随排队/转发刷新 |
-| DCP-Max-Result-Bytes | 本次输出预留预算，必须被单个实际容量配置支持 |
+
+旧提交元数据头已删除，发布选择和预算由平台建立。平台生成 request_id，
+`platform.invocation.timeout_ms` 默认 120000；期限从 HTTP 入口开始。
+插件使用规范 PluginId，声学还支持 acoustic 别名；仅已启用 Public 操作可作为根调用。
+结果预算来自支持实际输入的最高发布实例容量，并受平台单结果上限约束。
+Content-Type 缺失/重复返回400，不支持或与操作输入编码不匹配返回415。
 
 接纳返回 202，包含 `job_id/request_id/state`、冻结的发布/操作、`result_retention_ms`、
 `status_url/result_url`。接纳前预留元数据和输出额度；队列满或容量不足回滚此次预留，
@@ -196,12 +203,12 @@ HTTP 读取体超限为 413，共享读取预算不足为 503；platform.http.ma
 ### 4.3 查询状态
 
 ```text
-GET /api/dcp/v3/jobs/{job_id}
+GET /api/dcp/v4/jobs/{job_id}
 ```
 
 存在记录返回 200，状态为 `queued/running/succeeded/failed/timed_out/cancelled`。
 `created_at/updated_at/completed_at/result_expires_at` 为 Unix 毫秒；内部期限使用单调时钟。
-成功状态包含结果 schema、长度、到期时间及实际 `execution_receipt`，状态体不包含大结果。
+成功状态包含 result_encoding、长度、到期时间及实际 `execution_receipt`，状态体不包含大结果。
 失败状态包含稳定 `error.code`、来源 `stage`、有限消息/诊断、可选 `external_code` 和
 `execution_may_continue`。查询 200 表示成功读取元数据，计算成功由 `state` 判定。
 迟到结果不能改写失败或超时终态。
@@ -209,11 +216,11 @@ GET /api/dcp/v3/jobs/{job_id}
 ### 4.4 获取结果和保留边界
 
 ```text
-GET /api/dcp/v3/jobs/{job_id}/result
+GET /api/dcp/v4/jobs/{job_id}/result
 ```
 
 成功返回 200 和原始业务字节；`Content-Type` 与结果编码一致。
-`DCP-Result-Schema/Version/Bytes`、发布字段、请求标识及 `DCP-Plugin-Instance-Id` 回显实际合同。
+`DCP-Result-Encoding/Bytes`、发布字段、请求标识及 `DCP-Plugin-Instance-Id` 回显实际合同。
 结果文件按有限块发送，读取错误会中断传输，不能把截断数据解释为成功结果。
 HEAD 可获取相同元数据，响应无主体。
 
@@ -223,12 +230,12 @@ HEAD 可获取相同元数据，响应无主体。
 | 成功保留期已过，墓碑仍在 | 410 `result_expired` |
 | 下载并发已满 | 503 `resource_exhausted` |
 | 文件读取/存储故障 | 500 `storage_error`，或已开始下载后连接中断 |
-| 未知 Job、墓碑已清理、Master 重启后的旧 Job | 404 |
+| 未知 Job、墓碑已清理、控制节点重启后的旧 Job | 404 |
 
 成功保留期在接纳时固定，从发布完成计时；容量压力不会提前淘汰。
 保留结果不常驻 FD，下载首次读取时按文件身份打开，FD 受下载并发限制。过期后新获取拒绝，已有下载持有读取租约，文件与字节额度保留到下载结束。
 物理清理失败保留额度并拒绝新增结果，修复权限并重启可清理受管孤立文件。
-Master 重启不恢复旧 Job；磁盘故障、人工破坏文件属于保留保证的明确边界。
+控制节点重启不恢复旧 Job；磁盘故障、人工破坏文件属于保留保证的明确边界。
 客户端不以超时推断算法已停止，也不自动重试执行不确定的请求。
 
 ### 4.5 必需配置
@@ -243,7 +250,7 @@ Master 重启不恢复旧 Job；磁盘故障、人工破坏文件属于保留保
 
 ### 4.6 取消
 
-`POST /api/dcp/v3/jobs/{job_id}/cancel` 对存在的Job返回200和当前状态，未知Job返回404。
+`POST /api/dcp/v4/jobs/{job_id}/cancel` 对存在的Job返回200和当前状态，未知Job返回404。
 取消关闭根任务树的新调用权限并请求终止所有后代；重复取消幂等，已有成功或失败终态不改写。
 Publishing期间取消可以阻止最终发布；Complete只在结果原子发布成功后产生。
 逻辑cancelled不证明算法已经退出，实际Compute信用、动态库及传输借用由准确退出事实释放。
@@ -254,10 +261,13 @@ HTTP Job状态包含 `progress={stage,completed,total}` 最新快照，阶段文
 表示总量未知。Publishing表示结果正在写入，Complete只在最终发布成功后出现。
 metrics的tasks还含awaiting_execution_exit、unknown_executions、returned_executions与
 cancelling_executions；真实Compute信用与逻辑状态分开，读指标不归还信用。
-`dcp_plugin_probe <endpoint>`显示完整操作定义/启用子集、activity、会话/输入、waiting/
-resumeQueued、RPC及数据尾部与执行阶段。停止中仍可探测，路由拒绝stopping；各账本独立采样。
+metrics.delivery 另列 queued/offered/receiving/authorized、execution_claimed、cancelled、
+result_received/reported、pending_confirmations 和 waiting_fetch，用于观察投递与确认状态。
+`dcp_plugin_probe <endpoint>` 显示完整操作定义/启用子集、activity、会话/输入、waiting/
+resumeQueued、RPC 及数据尾部与执行阶段，还包含 subscription_transfers、pending_result_confirmations、
+fetching_task。停止中仍可探测，路由拒绝 stopping；各账本独立采样，指标不参与调度或证明真实退出。
 
-`GET/HEAD /api/dcp/v3/metrics` 返回 result_store 的 used_bytes、reserved_bytes、entries、
+`GET/HEAD /api/dcp/v4/metrics` 返回 result_store 的 used_bytes、reserved_bytes、entries、
 active_downloads、cleanup_failures、download_failures 和 cleanup_failed。
 used_bytes 包含未完成输出预留以及下载持有的逻辑过期文件；reserved_bytes 是尚未发布的预留。
 清理失败保留占用并阻止新结果接纳；下载失败按租约计数一次。读取指标不改变任务或保留期。
@@ -268,13 +278,14 @@ used_bytes 包含未完成输出预留以及下载持有的逻辑过期文件；
 |---|---|
 | plugin_id | 稳定实现标识，内置声学为 dcp.acoustic |
 | version/package_digest | 精确发布，摘要为 SHA-256，同版本不同内容拒绝登记 |
-| operation/schema | 操作及输入输出业务协议；声学为 calculate/solve_section |
+| operation/encoding | 操作及输入输出编码；声学为 calculate/solve_section |
 | adapter（仅静态登记） | 具体加载适配信息，不进入公共定义和运维发现 |
 | instance_name | 本机运维选择的展示名 |
 | instance_id | 每次启动全新的 UUID，隔离旧响应/续租 |
 
-统一同步 Execute 返回拥有字节的 ExecutionOutcome，保留原错误码和有限诊断。
-Runtime 负责真实执行槽、队列、线程、期限和回调；RPC 层做协议转换。
+作者的同步 Execute/ExecuteWorkflow 返回拥有候选字节的 ExecutorOutcome，保留原错误码和有限诊断。
+PluginRuntime 从操作定义建立输出编码和真实回执，并与取消/期限竞争提交唯一结果。
+Runtime 负责真实执行槽、队列、线程、期限和回调；插件运维 RPC 只做 Probe、准确实例取消及状态查询。
 超时只结束等待，实际执行槽和动态库直到算法退出才释放。看门狗故障不自动恢复实例。
 
 plugins/model 接收原 `model_info.json + lib/` 包，不要求改写外部元数据格式。
@@ -285,23 +296,27 @@ cstr 输出必须可用 free 释放。外部模型可能没有协作停止检查
 包元数据及所有普通文件参与摘要；校验架构、动态库及声明符号后再登记和执行。
 通用 Model 接入不自动把其他 JSON 算法认作声场 protobuf；业务语义转换须独立实现并数值验收。
 
-静态 `db/plugin.db`为schema7，只读身份解析；运行 `data/platform_runtime_v7.db`为schema7单向投影。
+静态 `db/plugin.db` 为格式 8，只读身份解析；运行 `data/platform_runtime_v8.db` 为格式 8 单向投影。
+Model 目录由 config/plugin_catalogs.json 显式列出的权威 JSON 导入全部 14 条记录；构建与安装共用事务规则。
+组合键 function_type + id 形成逻辑身份，名称不参与选择，保留 propogation 拼写。
+静态身份和发布没有 enabled；enabled_operations 属于一次运行实例的能力策略。
 worker_runtime保存准确节点身份，plugin_runtime保存插件UUID/端点/名称、完整发布与启用子集，
-operation_runtime保存逐操作kind/visibility/schema和实际启用能力。旧库保持原样；仅带受管标记的
-schema7投影允许重建。显式路径指向旧库时投影降级，路由继续使用内存权威。
-Worker 内存 PluginDirectory 是活实例/租约权威，Master 根据活 Worker 报告选择精确发布。
-投影损坏或停止写入不改变调度。NodeService 后台合并变化并单事务对账，失败重试；/api/dcp/v3/metrics 的 worker_projection.available 表示连接最近写入状态，converged 表示当前权威变化已成功投影，两者不能互相替代。旧 schema 5 静态库只能用显式映射工具迁移，
+operation_runtime保存逐操作kind/visibility/encoding和实际启用能力。显式复用路径时，仅版本和受管标记匹配的
+v7/v8投影允许重建；未知或混合标记库保留并降级投影，路由继续使用内存权威。
+执行节点的内存 PluginDirectory 是活实例/租约权威；控制节点根据在线报告的最高发布建立根冻结快照。
+投影损坏或停止写入不改变调度。NodeProjection 后台合并变化并单事务对账，失败重试；
+`/api/dcp/v4/metrics` 的 worker_projection.available 表示连接最近写入状态，
+converged 表示当前权威变化已成功投影，两者不能互相替代。旧静态库只能用显式迁移工具和身份映射升级，
 生产库不会因为启动或安装而被自动整体替换。
 
 ## 6. 完整声学 HTTP 接口
 
-公开操作为 `dcp.acoustic/calculate`（Workflow/Public），输入 `acoustic.calculation.request` v1 JSON，
-输出 `acoustic.calculation.result` v1 protobuf。客户端不链接声学 SDK。
-`solve_section` 为 Compute/Internal，仅供任务树子调用，继续使用 acoustic.section.task/result v1。
+公开操作为 `dcp.acoustic/calculate`（Workflow/Public），输入原始 JSON，结果为声学 CalculationResult protobuf v1。
+客户端不链接声学 SDK。`solve_section` 为 Compute/Internal，仅供任务树子调用，输入/结果均使用声学断面 protobuf v1。
 实例可以通过 enabled_operations 启用操作子集；只启用 solve_section 无需环境数据配置。
 完整实例的 datasets 声明 dataset_id、layout 和 path；请求只提交数据集ID/timeIndex，不能传服务器路径。
 示例见 examples/acoustic/Request.json；包内 share/dcp/protocol 包含生成消费者所需的两个proto。
-提交沿用第4节九项HTTP输入合同，轮询status_url获得有界最新进度，成功后下载result_url。
+提交使用第 4 节 URI 与唯一 Content-Type 的原始正文合同；轮询 status_url 获得有界最新进度，成功后下载 result_url。
 Complete仅由最终结果原子发布成功产生；重复取消保持幂等，已成功/失败结果不被取消改写。
 
 内部内存求解入口为 `TlSolver::Solve(SectionInput, SolverControl)`，返回
@@ -315,7 +330,7 @@ Complete仅由最终结果原子发布成功产生；重复取消保持幂等，
 `dcp_acoustic_codec` 实现 modules/acoustic/codec 的业务消息编解码，消息定义属于 modules/acoustic/protocol；
 `dcp_acoustic_preparation` 为声学业务准备，纯业务计划和合成属于 `dcp_acoustic_contract`。
 任务频率/源深度在 C++ 中仅由 SectionInput 持有；结果消息保留相应请求标量与独立 SectionField。
-v1 protobuf 的字段编号、含义、operation 和 schema 均保持不变。
+声学 protobuf v1 的字段编号、含义、package 与 Model 动态库 ABI 均保持；通用调用不再携带 PayloadSchema。
 
 
 ## 7. 发布包、安装与控制
@@ -326,7 +341,7 @@ v1 protobuf 的字段编号、含义、operation 和 schema 均保持不变。
 ./scripts/build/package.sh plugin model release
 ```
 
-产物位于 build/dist，形如 `dcp-plugin-acoustic-4.0.0-linux-x86_64-release.tar.gz`，
+产物位于 build/dist，形如 `dcp-plugin-acoustic-5.0.0-linux-x86_64-release.tar.gz`，
 其他前缀为 dcp-platform/dcp-plugin-model。
 包记录目标架构、C++ ABI、最低 glibc/GLIBCXX/CXXABI、文件摘要及相对链接；不携带用户环境数据。
 运行依赖闭包放在组件私有 lib 中，相对 RPATH 不要求配置全局 LD_LIBRARY_PATH。
@@ -353,7 +368,7 @@ v1 protobuf 的字段编号、含义、operation 和 schema 均保持不变。
 原格式 Model 导入：
 
 ```bash
-dcpctl plugin import ocean_model --source /path/to/original-package --plugin-id vendor.ocean_model
+dcpctl plugin import ocean_model --source /path/to/original-package --plugin-id model.propogation.1
 # 配置 conf/plugins/model/model_node01.yaml 的 model_dir 为 models/ocean_model
 dcpctl plugin verify model_node01
 dcpctl start plugin model_node01
@@ -373,8 +388,9 @@ manual dcpctl 不提供自动监督或自动重启；需要监督时由进程管
 ## 8. 网络与版本边界
 
 平台没有调用者认证；实例 UUID 用于代际隔离，不是安全凭证。网络访问控制由部署环境提供。
-Platform、插件与探针的 RPC v8 要整套切换；HTTP v3 与静态 schema 7 保持，不能与旧宿主/旧 RPC 混用。
-首期 Job 不持久恢复，Master 重启后旧 Job 返回 404；正常 TTL 保证不覆盖磁盘故障或人工破坏。
+Platform、插件与探针的 RPC v9 要整套切换；当前 HTTP v4，静态格式 8，不能与旧宿主/旧 RPC 混用。
+旧静态库使用 migrate-plugin-db.py 从 schema 7 事务迁移到 8；--check-only 在副本演练，未知 Model 站点身份要求显式组合映射。升级前停止静态库写入并保留备份。
+首期 Job 不持久恢复，控制节点重启后旧 Job 返回 404；正常 TTL 保证不覆盖磁盘故障或人工破坏。
 日志不记录完整业务 payload，关联使用 job_id/request_id/plugin_id/version/package_digest/instance_id。
 
 ## 实现整改的开发约定
@@ -385,8 +401,8 @@ Platform、插件与探针的 RPC v8 要整套切换；HTTP v3 与静态 schema 
 
 ## 声场安装消费验收
 
-完整计算使用 `dcp.acoustic.calculate`：输入schema为 `acoustic.calculation.request` v1、JSON；输出为
-`acoustic.calculation.result` v1、protobuf（`acoustic_calculation_v1.proto`）。输入指定经纬度、频率、
+完整计算使用逻辑插件 `dcp.acoustic` 的 `calculate` 操作：输入为原始 JSON，输出为
+CalculationResult protobuf v1（`acoustic_calculation_v1.proto`）。输入指定经纬度、频率、
 原序方位、互斥 Single/ACT/MIX 声源、距离/深度步长、求解参数及 environment。
 environment 通过 sound_speed/bathymetry 的 dataset_id/time_index 选择服务器数据，要求显式底质，
 可含观测；不接受客户端文件路径、变量名或布局。完整结果保存实际 double 轴、TL、有效参数、
@@ -405,14 +421,15 @@ Conan 版本固定于 `conan/CONAN_VERSION`（当前 2.29.1）；所有构建、
 Platform 的 `platform.max_input_bytes` 统一控制接收与发布广告上限（默认 16 MiB，范围 1 字节至 256 MiB）；实际每插件广告取本上限与插件上限较小值。Model 输入和成功结果允许任意合法 JSON 值，宣告成功前核对结果为合法 JSON，错误文本不包装成成功的 model.json。Runtime 期限/停止通知在有界通知线程中执行，回调尾部保留真实槽位及队列额度，停止等待遵守 shutdown_timeout_ms。
 
 /status：控制能力未就绪返回 503，就绪返回 200；combined 完成本地节点登记后才发布 ready。
-内部 v8 ReportPlugins 必须携带大于上次的非零 report_sequence；旧协议节点须同步升级。
+内部 v9 ReportPlugins 必须携带大于上次的非零 report_sequence；旧协议节点须同步升级。
 
 ## 公共合同与协议开发
 
 contracts 的纯 C++ 目标包含跨 Platform/插件的业务值合同，公共 Proto 独立位于 contracts/protocol；
 共同通信在 transport，平台内部 Proto 归所属业务，声学 Proto 在
-modules/acoustic/protocol。两处复用 cmake/DcpProto.cmake，不重复生成；生成头、协议版本和安装路径保持兼容。
-合同测试使用 `./scripts/run_tests.sh debug --suite contracts`，通信/数据使用 `--suite infra`。
+modules/acoustic/protocol。生成共用 cmake/DcpProto.cmake，每个文件只生成一次；声学 protobuf 保持 v1，
+公共和平台内部 RPC 均为 v9。合同测试使用 `./scripts/run_tests.sh debug --suite contracts`，
+基础文件/正文测试使用 `--suite infra`，公共通信使用 `--suite transport`；先用 `--list` 确认选择非空。
 
 NodeSession 的身份、容量和心跳独立于 NodeControlClient 的地址与 RPC 参数；现行 YAML 键保持兼容。
 TaskInvocationClient 的 CloseInvocations 保留最终报告，所有执行尾部退出后再 Close/WaitDrained；
@@ -420,26 +437,29 @@ TaskInvocationClient 的 CloseInvocations 保留最终报告，所有执行尾�
 
 ## 数据与协议开发归属
 
-公共 C++ 值合同及独立公共 Proto 位于 contracts；共同运行实现位于 payload、transport。
+公共 C++ 值合同及独立公共 Proto 位于 contracts；正文与文件事务位于 infra/payload、infra/storage，公共通信位于 transport。
 Platform 内部协议及 RPC 支持归所属业务，插件绑定归 framework/execution。
-测试入口提供 payload、transport suite；生成入口必须显式声明 IMPORT_DIRS/DEPENDS，重复文件或生成名配置失败。
+测试入口使用 infra、transport suite，旧 payload suite 已合并到 infra；
+生成入口必须显式声明 IMPORT_DIRS/DEPENDS，重复文件或生成名配置失败。
 
-### RPC v8 切换
+### HTTP v4 / RPC v9 切换
 
-Platform、Plugin Process 和 plugin_probe 使用同一 RPC v8；不支持与 v7 或更早进程混跑。
+Platform、Plugin Process 和 plugin_probe 使用同一 RPC v9；不提供旧协议转换层，不与旧进程混跑。
 切换时先停止根接纳，按现有取消/排空流程结束旧任务，再停止旧插件与平台，按依赖顺序启动新组件。
-不恢复或重放旧执行。HTTP 仍为 /api/dcp/v3/，声学 protobuf v1、算法 ABI 和数据库 Schema 不变。
+不恢复或重放旧执行。HTTP 使用 `/api/dcp/v4/`；声学 protobuf v1 和 Model 算法 ABI 保持，
+静态身份库与运维投影分别采用格式 8，项目 VERSION 为 5.0.0。
 所有任务 RPC 通过 taskId 定位权威记录，删除了 TaskScope 消息及独立 scopeId。
 
-### 数据库 schema 7 切换与回退
+### 数据库格式 8 切换与回退
 
-Platform、插件进程、探针和运维脚本必须整套使用 RPC v8。HTTP 继续使用 /api/dcp/v3，
+Platform、插件进程、探针和运维脚本必须整套使用 RPC v9 和 HTTP v4，
 插件发现/Probe/运维投影不再返回 source 或 adapter；静态包检查仍输出加载登记所需的 adapter。
 新登记 JSON 拒绝 source 字段。声学请求 protobuf v1 和 Model 算法 ABI 保持。
 
 停止修改静态库的进程后，先对 plugin.db 执行 migrate-plugin-db.py --check-only，
-再执行显式迁移并保存自动创建的备份；v2～v6 按既有审核链接续至 schema 7。
-6→7 保留显示、适配器、启用状态、外部名称/版本、NULL 或已绑定摘要和摘要不可覆盖触发器。
-回退必须恢复旧整套程序及对应静态库备份，不能让旧程序读写 schema 7。
-运维投影默认改为 data/platform_runtime_v7.db；显式旧路径诊断降级且不删除旧文件。
-新版本只自动重建同版本、具有受管标记的投影，不以投影参与路由或授权。
+再执行显式迁移并保存自动创建的备份；v2～v6 先按既有迁移链到 7，再执行 7→8 组合身份映射。
+7→8 保留显示、适配器、外部名称/版本、NULL 或已绑定摘要及摘要不可覆盖规则，删除静态 enabled。
+未知 Model 身份通过 `--identity-map` 提供 function_type + id；未知映射、组合或摘要冲突均拒绝，失败保留原库。
+回退须恢复旧整套程序及对应静态库备份，不能混用不同格式的程序与身份库。
+运维投影默认路径为 `data/platform_runtime_v8.db`；显式复用路径时，只自动重建格式和受管标记一致的 v7/v8 投影。
+未知或混合标记的库保留并降级投影，实时目录继续参与路由和授权，投影始终不参与。

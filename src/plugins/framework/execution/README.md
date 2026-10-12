@@ -2,17 +2,19 @@
 
 PluginRuntime 是唯一业务入口和最终结果提交者。ComputeRuntime 管理有界计算队列与真实线程尾部，
 WorkflowRuntime 管理工作流会话、等待和恢复；两者共享 admission/activity/tracker。
-正式子调用由 TaskInvocationClient 和共用 TaskStream 交付本地结果，PluginRuntimeRpc 管理同一流池的接收端。
+正式子调用由 TaskInvocationClient 和共用 TaskStream 交付本地结果，PluginTaskSubscription 领取任务并建立接收端。
+PluginRuntimeRpc 维护只读探测、取消及真实执行状态查询。
 
 Compute 的内部任务记录现在拥有协议无关 TaskRequest，输入可以是内存或本地文件。
 内存入口转为同一任务记录；CalculateTaskAsync 接纳已完整接收的本地载荷。
 排队按真实字节计费，取得执行槽后读取文件，并为算法内存副本单独预留额度。
 排队超时不读取输入、不调用算法；运行取消通知不释放仍在使用的文件及实际槽。
 Workflow 根会话同样拥有 TaskRequest，文件只在取得父 activity 后读取，为真实内存副本另行预留。
-PluginRuntime.PrepareTask 在接收正文前核对实例、冻结合同及本机授权，保留任务名额和输入额度；
-完整接收后将同一份预留交给执行机制，未提交记录释放时报告 NotDispatched/Drained。
-ExecuteTask 直接交付本地结果，正式根任务通过 ExecuteStream，子调用通过 InvokeChildStream 回传。内联入口仅接受有界完整字节。
-PluginRuntimeRpc 关闭并排空流握手、拒绝流及传输尾部后，宿主才能结束运行时与报告通道的使用期。
+PluginRuntime.PrepareTask 在接收正文前核对实例与冻结合同，保留任务名额和输入额度；
+完整长度和摘要校验后才取得一次执行授权，并将同一份预留交给执行机制，未提交记录释放时报告 NotDispatched/Drained。
+正式任务通过 PublishTask/FetchTask/FetchTaskStream 交付完整输入和结果，子调用通过 InvokeChildStream 回传。
+领取响应丢失查询原 fetch_id；授权响应丢失查询原 task，核实 Authorized 后继续同一准备好的任务并扣除总耗时。
+宿主先停止领取，再取消并排空运行时、流及结果确认尾部，最后结束报告与子调用通道的使用期。
 
 逻辑结果、业务返回与 Drained 是独立事实；回调锁外交付且只交付一次。
 执行、输入、完成捕获和来源借用均结束后才归还相应资源；额度与停止信号由实例共享。

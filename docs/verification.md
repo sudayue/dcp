@@ -1,5 +1,139 @@
 # DCP 验证约定
 
+## 2026-10-12：统一重构与整改 S0–S6 最终验收记录
+
+本节记录 [统一实施计划](1011/DCP_统一重构与整改实施计划.md) 本轮实际执行的验证。
+当前版本为 5.0.0、HTTP v4、RPC v9，静态身份库 Schema 8、运维投影格式 8，默认投影路径为
+`platform_runtime_v8.db`；声学 protobuf v1、Model 动态库 ABI 和 C++17 保持。
+S0–S6 的实现、正式消费者、必要回归和现行文档已收口；构建、科学对照、质量检查和受影响
+复验结果如下。最终文档冻结后的两模式组件打包与安装专项均已完成，范围内实施及交付验收事项关闭。
+以下开发检查点和历史章节保留用于追溯，其中旧版本和未完成描述属于当时状态，不是当前验收证据。
+
+本轮证据位于 `build/unified-refactor/`，属于本机构建工件。构建及全量测试的完整命令、退出码和入口
+耗时保存在 `final-debug-commands.json`、`final-release-commands.json`；表中测试耗时采用 CTest 的
+`Total Test time (real)`。普通选择先通过 `run_tests.sh --list` 确认非空，Sanitizer 使用 `ctest -N`，
+精确 GTest 重复先确认 `--gtest_list_tests` 包含目标用例。WSL 使用 `--exec` 直接传递参数，避免正则
+中的 `|` 被额外 shell 解释。复验通过与原始全量失败分别登记，不合并为一次全量通过。
+
+| 实际命令与范围 | 实际结果 | 本轮证据 |
+|---|---|---|
+| `./scripts/build.sh debug`、`./scripts/build.sh release` | 三个正式程序及 Probe 两模式构建通过，退出码 0。 | `final-debug-build.log`、`final-release-build.log` |
+| `./scripts/run_tests.sh debug --list`；`./scripts/run_tests.sh debug -- --parallel 3` | 非空 113 个目标；全量 112/113，303.56 秒，退出码 8。唯一失败是 multi-node E2E 中一个 Model 进程启动时退出 1。 | `final-debug-list.log`、`final-debug-tests.log` |
+| `./scripts/run_tests.sh debug --regex '^dcp_platform_multi_node_e2e_test$' -- --repeat until-fail:5` | 独立连续 5/5，7.63 秒，未再次复现。没有确定该次 Model 启动失败根因，不将它描述为已定位修复或单次全量 113/113。 | `s6-multi-node-recheck.log` |
+| `./scripts/run_tests.sh release --list`；`./scripts/run_tests.sh release -- --parallel 3` | 非空 113 个目标；全量 111/113，160.69 秒，退出码 8。两项失败为 Core 结果确认/后台监视竞争回归，以及 PluginExecution 的旧短期限超时夹具。 | `final-release-list.log`、`final-release-tests.log` |
+| `./build/release/test/platform/dcp_platform_execution_service_test --gtest_filter=TaskSubscriptionTest.ClassifiedFailureRequiresExactOriginalCodeAndLastConfirmationCollectsRealDrain --gtest_repeat=100` | 修正结果完整接管后取消与后台监视的收集边界，精确用例连续 100/100。保留错误原码、诊断、外部码、执行事实、旧实例拒绝及最后确认后真实排空断言。 | `s6-confirmation-release-race-before.log`、`s6-confirmation-release-race-after.log` |
+| `./build/release/test/platform/dcp_platform_execution_plugin_execution_test --gtest_filter=PluginExecutionTest.CallerTimeoutPreservesUncertaintyAndActualPluginSlot --gtest_repeat=10` | 首调用异步发起并明确等待算法进入阻塞，超时后仍验证准确插件预留为 1；释放后等待真实任务收敛。连续 10/10，不再假定通信超时必然撤销插件路由，保留调用次数和 Stop 断言。 | `s6-plugin-execution-release-final.log` |
+| `./scripts/run_tests.sh debug --regex '^dcp_platform_(execution_service\|execution_plugin_execution)_test$'`；同命令 `release` | 修复后两模式受影响目标分别 2/2，2.96/2.88 秒，退出码 0；覆盖 Core 全部用例和 PluginExecution 全部用例。没有再次执行全量。 | `s6-last-debug-recheck.log`、`s6-last-release-recheck.log` |
+| `python3 build/unified-refactor/run_final_sanitizers.py`：复用 `build/asan`，真实选择、重建正式程序及所选目标，再执行 CTest | ASan/UBSan 35/35，60.01 秒，退出码 0。选择包含 FD、摘要、载荷、任务流、订阅、运行时、HTTP、真实 Model、三种拓扑的大结果/取消/嵌套和生命周期。 | `final-asan-commands.json`、`final-asan-selection.json`、`final-asan-list.log`、`final-asan-build.log`、`final-asan-tests.log` |
+| `ctest --test-dir build/asan --output-on-failure -R '^dcp_platform_(execution_service\|execution_outcome_flow\|execution_plugin_execution)_test$'` | 最后 Core、Flow 和 PluginExecution 修改重新构建后，3/3，6.99 秒，退出码 0。 | `s6-last-asan-build.log`、`s6-last-asan-tests.log` |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug`；同命令 `build/release` | 两模式生产禁链、源码/头归属、实际头依赖、独立测试消费者和动态库门禁通过。 | `final-debug-dependencies.log`、`final-release-dependencies.log` |
+| `python3 build/unified-refactor/check_final_format.py`：LLVM 18 检查本轮现存改动手写源码 | 198 个文件通过。显式排除用户要求保留的 `src/contracts/PluginContract.cpp/.h` 两文件，保留其已有尾空格及业务改动；不宣称全仓格式或整个工作区 `git diff --check` 通过。 | `final-format-selection.json`、`final-format.log` |
+| 两模式全量中的 `dcp_acoustic_solver_test` | Debug/Release 分别通过，108.26/2.87 秒。18 组冻结科学夹具均执行 1/2/4/8 线程矩阵，并执行单线程坐标和全部 TL 数值的严格相等对照；线程矩阵误差按用例的 0.01 dB 门限验收。 | `final-debug-tests.log`、`final-release-tests.log`；用例 `TlReferenceTest` |
+| 按 `fixtures-before.json` 登记文件逐项复核 SHA-256 | 24 个科学/字节基线文件，变化数 0；不把摘要一致代替科学计算矩阵。 | `fixtures-before.json`、`final-fixture-check.json` |
+| 两模式全量中的 `dcp_scripts_component_packages_test`、`dcp_scripts_package_install_test` | 当时组件打包、组合安装与实际消费者均通过：Debug 154.06/0.47 秒，Release 81.40/0.47 秒。最终文档冻结后的专项结果另列于下一行。 | `final-debug-tests.log`、`final-release-tests.log` |
+| `./scripts/run_tests.sh debug --regex '^dcp_scripts_(component_packages\|package_install)_test$' --list`，随后同选择 `-- --parallel 1`；同命令 `release` | 两模式均明确选择 2 个目标，各 2/2，119.88/80.76 秒，退出码 0。验证三组件打包、临时组合安装、公开协议外部消费者与正式进程调用；测试期间打包输入保持冻结，测试后仅补记结果。没有再次执行全量。 | `final-debug-package-list.log`、`final-release-package-list.log`、`final-debug-package.log`、`final-release-package.log`、`final-debug-package-commands.json`、`final-release-package-commands.json` |
+
+Sanitizer 使用 `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:strict_string_checks=1`、
+`UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`，LSan 沿用
+`test/sanitizers/BrpcLeak.supp`，开启 `print_suppressions=1`，本轮没有新增依赖抑制。
+完整配置和实际目标选择以 `run_final_sanitizers.py`、`final-asan-commands.json` 为准；
+35 项选择加最后 3 项复验均为专项，不是全仓 Sanitizer 验收。
+
+必要静态分析统一使用 LLVM 18 正式入口 `python3 scripts/verify.py tidy --mode debug <明确单元列表>`，
+不向主编译数据库补造记录，也不跳过公共头或模板消费者。最终无阻断结论由完整选择及受影响复验组成：
+
+- 冻结实现选择为 27 个，命令与源码摘要保存于 `s6-final-production-tidy-selection.json`。
+  首轮全部处理，退出 1，仅 `PluginInvocationRpc.cpp` 空 Controller 分支有阻断；补齐边界后该单元
+  正式复验退出 0，7.87 秒。原完整日志 `s6-final-production-tidy.log` 保留，复验为
+  `s6-final-production-tidy-recheck.log`；其余未变单元不重复分析。
+- 发布确认查询、订阅确认恢复和完整结果接管/失败分类分别有最新通过记录：
+  `s6-publish-confirmation-tidy.log`、`s6-confirmation-recovery-tidy.log`、
+  `s6-shared-failure-policy-tidy.log`、`s6-result-code-confirmation-tidy.log`。
+  相关 `NodeExecutionClient`、`TaskInvocationClient`、`PluginTaskSubscription`、
+  `NodeExecutionService`、`TaskStream` 和正式适配消费者均按实际变更复验。
+- 最后三个迁移消费者的 optional 访问、标量编码初始化和未知编码测试阻断已修复。
+  未知编码覆盖移至真实 protobuf 请求的序列化/解析边界，不构造越界 C++ 枚举，也不删除权限证明。
+  `s6-three-consumer-tests-tidy-recheck.log` 中其余两单元无阻断，唯一剩余单元随后在
+  `s6-invocation-rpc-tests-tidy-final.log` 复验退出 0；前次非零退出保留。
+- Model/身份夹具和测试模板通过其真实编译消费者检查，记录为 `s6-model-tidy.log`、
+  `s6-last-repairs-tidy.log`；最后 Core 竞争和 PluginExecution 夹具分别通过
+  `s6-confirmation-race-tidy.log`、`s6-plugin-execution-tidy-final.log`。
+  本轮所有必要最新选择均无阻断，保留提示级命名、复杂度和拥有型参数诊断，未增加宽泛抑制或降低告警。
+
+本轮关闭的行为包括 `infra/file、crypto、storage、payload` 基础能力抽取及公共流校验、
+Schema 8 的 14 条 Model 权威导入和显式迁移、
+纯正文载荷与编码拒绝、HTTP v4 原始正文入口、`ForPlugin(...).Call(...)`、最高在线发布整树冻结、
+Public/Internal 权限规则，以及 `PublishTask → FetchTask → 输入完整校验 → 一次授权 → ReportTaskResult`
+的唯一正式交付链。业务结果、完整接管、投递确认和真实退出分别维护；确认丢失查询原任务，不重新发布
+或重放计算。已删除失去正式消费者的旧主动 Execute/Unary 子调用协议及内联正文 codec。
+完整结果仍直接写入调用方接收目标，根结果写最终预留文件，父 activity 内消费子结果，没有第二份完整结果数组。
+
+此前开发阶段的失败也保留：旧协议/身份/调用夹具、发布握手缓存失效、拒绝流未启动事实、确认错误原码、
+Model 短调用先于宿主正式订阅就绪，以及测试回调/optional 的阻断均经对应实现或夹具修复并实际复验。
+Debug 末次 multi-node Model 启动退出 1 仍属于一次未再复现的现象，5 次独立通过不能证明其根因已消除。
+本轮未新增 TSan、ARM/aarch64、多机器实网或 RSS 峰值验收；实施验收阶段未提交、部署或发布，也没有恢复旧协议转换层、
+消息中间件、持久化任务队列或自动计算重放。最终文档冻结后的安装包复验已完成，S6 范围内事项关闭；
+上述未复现现象及未覆盖范围仍作为验证限制保留。
+
+验收完成后，按用户后续要求分为 S0、S1、S2–S4、S5、S6 五笔提交。暂存区逐笔执行
+`git diff --cached --check`；首次检查发现新增 `legacy_registry_v7.py` 和 `task_v9.proto` 的末尾空行，
+删除这些空行后通过。`python3 build/unified-refactor/check_staged_contract.py` 使用真实 Debug 编译参数，
+以 C++17、`-Werror` 和 `-fsyntax-only` 验证局部暂存的 PluginContract，通过；不作为完整构建或测试证据。
+用户 PluginContract 两文件的工作树字节摘要保持，独立业务和排版改动留在未暂存差异；未纳入本轮提交。
+提交整理未重跑已通过且未受影响的测试，未部署或发布。
+
+## 2026-10-12：S3 编码、冻结选择与投影开发检查点
+
+本节记录本轮新执行的局部证据，不代表 S3 整阶段或 5.0.0 最终验收。公共业务载荷已删除
+`PayloadSchema`，相关平台测试迁到 RPC v9、操作输入/输出编码和根冻结发布快照；投影格式为 8，
+默认路径为 `platform_runtime_v8.db`。HTTP v4、作者 `ForPlugin` 和系统拓扑夹具正在同步。
+S4 正在改正式订阅链，受影响组件必须在其收口后重新构建和验证。
+
+所有平台选择均先用同参数 `./scripts/run_tests.sh debug --list --suite platform --regex ...`
+确认非空，再通过正式测试入口增量构建。以下“通过”是所列目标分别通过后的合计，不描述为一次全量通过。
+
+| 实际命令与范围 | 实际结果 |
+|---|---|
+| `./scripts/run_tests.sh debug --suite platform --regex 'projection_runtime_db\|node_directory\|plugin_release_catalog\|job_task_tree\|execution_wire_contract'` | 5 个目标构建完成，初轮 4/5；新增目录过期测试的等于阈值假设与现行严格大于规则不符。改为 11 ms 后 `--regex '^dcp_platform_node_directory_test$'` 复验 1/1，14 个用例通过。五目标共 65 个 GTest 用例。 |
+| `./scripts/run_tests.sh debug --suite platform --regex 'job_registry\|job_values\|job_service\|job_task_coordinator\|node_control_rpc\|node_control_client\|job_task_rpc_support\|node_task_rpc_binding'` | 8 个目标编译完成，初轮 5/8。Registry、JobService、JobTable、TaskCoordinator、TaskRpcBinding 通过；其余三目标测试端仍硬编码协议 8，已经同步有效版本 9。 |
+| `./scripts/run_tests.sh debug --suite platform --regex '^dcp_platform_job_task_rpc_support_test$'` | 协议常量修正后 1/1，7 个用例通过。 |
+| `./scripts/run_tests.sh debug --suite platform --regex '^dcp_platform_job_task_coordinator_test$'` | 新增 Public 跨插件、Internal 仅 ID 声明及根快照发布失效不回退回归后 1/1，20 个用例通过。 |
+| `python3 build/unified-refactor/platform_test_case_count.py` | 从 11 个已构建 GTest 的 `--gtest_list_tests` 核实累计 133 个用例；这 11 个目标均有上述本轮实际通过记录。 |
+| `python3 test/scripts/test_dcpctl_status.py` | 6/6，覆盖投影默认格式 8、只读字节与修改时间保持、标记不匹配、损坏/缺失/忙碌及进程事实分离。 |
+| `python3 build/unified-refactor/projection_v8_check.py` | 使用正式投影 SQL 在临时目录建库，验证 json/protobuf 编码列、只读字节和修改时间保持、旧格式拒绝。首次事务内 checkpoint 失败，明确提交后修正并通过。 |
+| `./scripts/verify.sh format src/platform/projection/{RuntimeDb.cpp,RuntimeDb.h,RuntimeDbOptions.h} test/platform/projection/unit/RuntimeDbTest.cpp`；`./scripts/verify.sh tidy --mode debug src/platform/projection/RuntimeDb.cpp` | LLVM 18 所选文件通过；既有 Initialize 大小/复杂度和 NodeTypes 冗余初始化提示保留，未改变告警等级或为指标拆分职责。 |
+| `python3 -m py_compile test/scripts/test_standalone_e2e.py test/scripts/test_model_cli.py test/platform/application/system/test_m1_workflow.py` | 三个脚本语法通过；不当作实际运行或拓扑验证。 |
+
+投影回归覆盖匹配版本 7/8 的受管标记允许重建为格式 8、版本标记混用及未知库保留、操作编码列、
+未知编码失败和整事务回滚。目录与任务树回归覆盖语义版本排序、最高发布缺操作/容量不降级、
+冻结快照不随新快照变化、失效后明确失败及子孙共享根快照。
+
+NodeControlRpc/Client 的版本夹具修正后重跑因当时 S4 正在修改的生产 RPC/条件变量实现未编译完成而中断，
+不计为通过；HTTP v4 集成和三拓扑、本轮全量 Debug/Release、两模式依赖门禁、Sanitizer 及科学线程矩阵
+尚未形成此检查点的新证据。旧章节的通过记录不替代本轮验收。
+
+## 2026-10-12：统一整改 S0/S1/S2 与纯正文载荷搬迁检查点
+
+统一计划位于 [实施计划](1011/DCP_统一重构与整改实施计划.md)。S0/S1/S2 已完成；S3 仅完成纯正文搬迁子阶段，软件仍为 4.0.0、HTTP v3/RPC v8，静态身份库已经升级 Schema 8，运维投影仍为格式 7。全链路 schema 删除、新入口、冻结选择及订阅尚未完成。
+
+实际验证如下，阶段结果仅覆盖当时改动，不当作整套 5.0.0 验收：
+
+| 实际命令与范围 | 结果 |
+|---|---|
+| S1 `./scripts/build.sh debug`；`./scripts/run_tests.sh debug --suite infra --suite payload --suite transport --suite platform --suite plugin_framework --suite model -- --parallel 3` | 三个正式程序构建通过；76/76，27.71 秒。此时 payload 测试尚未迁入 infra。 |
+| S1 Release 专项 `./scripts/run_tests.sh release --regex '^dcp_(infra_(file_descriptor\|sha256\|log_macro)\|model_package)_test$'` | 明确选择并通过 4/4，覆盖 Release 日志消除、FD、摘要和 Model 包。 |
+| S1 实际声学 inspect 与可执行文件的独立 hashlib SHA-256；24 个科学/字节夹具摘要对照 | 一致，原夹具未修改；不等同于重新执行科学线程矩阵。 |
+| S2 `python3 test/scripts/test_generate_plugin_db.py` | 16/16，权威 14 条目录、组合冲突、幂等、摘要绑定、迁移预演、失败及备份保护。 |
+| S2 `./scripts/run_tests.sh debug --suite contracts --suite model --suite plugin_framework --regex 'plugin_id\|identity_resolver\|model' -- --parallel 3` | 6/6，12.25 秒；optional 显式检查调整后身份及真实 Model 两目标复验 2/2。 |
+| S2 `./scripts/run_tests.sh debug --suite scripts --regex component_packages -- --parallel 1` | 初次旧 Model 夹具身份导致失败；同步组合身份和明确绑定后复验 1/1，116.73 秒。安装仅在测试临时目录。 |
+| 纯正文搬迁 `./scripts/build.sh debug`；`./scripts/run_tests.sh debug --suite infra --suite transport --suite platform --suite plugin_framework --suite model -- --parallel 3` | 正式构建通过；76/76，27.78 秒，包括文件载荷、根/子结果、三拓扑和真实尾部。 |
+| `python3 test/scripts/test_target_dependencies.py`；`python3 test/scripts/test_run_tests_suites.py --source-dir . --build-dir build/debug` | 33/33；11/11，旧 payload suite 退出，新载荷测试归 infra。 |
+| 各检查点 `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug`、LLVM 18 所选文件 format 与关键单元 tidy | 通过；纯正文搬迁六个关键实现单元无阻断。保留提示级诊断，不按复杂度机械拆分。 |
+
+质量选择及日志在 `build/unified-refactor/`。S1 tidy 初轮 FD 测试的移动后读取诊断、S2 两个测试的 optional 诊断均通过表达式或显式分支修正并复验，没有新增抑制。WSL 正则转发失败及构建失败不计通过，后续命令使用直接参数执行。
+
+本检查点未新增全量 Release、ASan/UBSan、完整科学线程矩阵、TSan、aarch64 或多机实网结论，未提交、部署或发布。S1 的 `git diff --check` 曾通过；其后用户并发修改 PluginContract 的格式及业务规则，本次仅经明确回复移除未使用日志头，其余改动保留，不宣称当前整个工作区格式通过。
+
 ## 2026-10-12：任务载荷与执行交付最终收口
 
 实现和完整行为已完成，未提交、部署或发布。最终调用链统一使用 RPC v8；HTTP v3、声学 protobuf v1、

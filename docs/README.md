@@ -3,8 +3,8 @@
 | 文档 | 说明 |
 |---|---|
 | [architecture.md](architecture.md) | 当前模块、执行链、身份、生命周期与依赖 |
-| [reference.md](reference.md) | 构建、HTTP v3、配置、三组件打包和运维 |
-| [acoustic-sdk.md](acoustic-sdk.md) | 声学4.0普通HTTP接入与旧SDK升级说明（保留历史文件名） |
+| [reference.md](reference.md) | 构建、HTTP v4、配置、三组件打包和运维 |
+| [acoustic-sdk.md](acoustic-sdk.md) | 声学普通HTTP接入与旧SDK升级说明（保留历史文件名） |
 | [verification.md](verification.md) | 实际验证命令、结果与未覆盖范围 |
 | [readability.md](readability.md) | 日常代码可理解性、状态、资源与审查标准 |
 | [任务载荷与执行交付重构](DCP_1011_任务载荷与执行交付重构方案.md) | 本地载荷、输入推送、结果回传、生命周期及实施验收 |
@@ -19,12 +19,12 @@
 
 正式程序为dcp_platform、dcp_acoustic、dcp_model；安装组件为platform/acoustic/model。
 Platform按配置选择combined/control/execution，算法独立进程显式登记后启动。
-普通HTTP客户端以精确发布和schema提交完整声学JSON，下载计算protobuf v1结果，不依赖声学SDK。
+普通HTTP客户端向插件操作提交原始声学JSON，平台冻结最高在线发布，下载计算protobuf v1结果。
 
 ~~~bash
 ./scripts/build.sh debug
 ./build/debug/src/platform/dcp_platform --config=config/platform.yaml
-curl http://127.0.0.1:8710/api/dcp/v3/plugins
+curl http://127.0.0.1:8710/api/dcp/v4/plugins
 ~~~
 
 历史发布说明和整改归档用于追溯，不代表当前实现或当前验收结果。
