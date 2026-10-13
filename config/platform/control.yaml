@@ -5,8 +5,11 @@ platform:
   rpc_endpoint: 127.0.0.1:8720
   http_port: 8710
   rpc_threads: 4
+  max_input_size: 67108864
   projection_path: data/platform_runtime_v8.db
   jobs:
     result_retention: 3600000 # 毫秒。
   results:
     directory: data/job_results
+  dispatch:
+    max_inflight: 4

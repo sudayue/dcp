@@ -1,4 +1,4 @@
-# DCP 5.0 统一节点入口，HTTP v4 / RPC v10；任务由插件主动领取。
+# DCP 6.0 统一节点入口，HTTP v4 / RPC v10；任务由插件主动领取。
 platform:
   role: combined
   node_name: platform
@@ -6,11 +6,11 @@ platform:
   http_port: 8710
   rpc_threads: 4
   max_live_sessions: 64
-  max_input_size: 16777216 # 字节。
+  max_input_size: 67108864 # 字节。
   invocation:
     timeout: 120000 # 毫秒。
   dispatch:
-    max_inflight: 1
+    max_inflight: 4
   projection_path: data/platform_runtime_v8.db
   results:
     directory: data/job_results

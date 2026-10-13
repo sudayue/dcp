@@ -29,7 +29,10 @@ protected:
 
 TEST_F(PlatformConfigTest, LoadsPayloadCacheAndRejectsLegacyDataKeys)
 {
-    const auto options = Load("platform:\n  payload_directory: /tmp/payload\n  max_payload_cache_size: 33554432\n");
+    const auto options = Load(
+        "platform:\n  max_input_size: 16777216\n  payload_directory: /tmp/payload\n"
+        "  max_payload_cache_size: 33554432\n"
+    );
     EXPECT_EQ(options.payloadDirectory, "/tmp/payload");
     EXPECT_EQ(options.maxPayloadCacheSize, 33554432U);
     EXPECT_THROW(Load("platform:\n  temporary_data_directory: /tmp/old\n"), std::invalid_argument);

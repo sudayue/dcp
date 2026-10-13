@@ -69,7 +69,7 @@ struct PlatformOptions
     std::size_t rpcThreads = 4;
     std::size_t maxLiveSessions = 64;
     /// 单次任务输入上限，单位字节。
-    std::size_t maxInputSize = 16 * 1024 * 1024;
+    std::size_t maxInputSize = 64 * 1024 * 1024;
     std::filesystem::path payloadDirectory = "data/platform_payload";
     /// 本地载荷缓存容量，单位字节。
     std::size_t maxPayloadCacheSize = 1024 * 1024 * 1024;

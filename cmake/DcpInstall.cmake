@@ -69,9 +69,12 @@ if(NOT IS_DIRECTORY "${DCP_EIGEN_PACKAGE_DIR}/licenses")
     message(FATAL_ERROR "无法定位求解器 Eigen 的许可目录")
 endif()
 install(DIRECTORY "${DCP_EIGEN_PACKAGE_DIR}/licenses/" DESTINATION share/licenses/eigen COMPONENT acoustic)
-install(FILES "${PROJECT_SOURCE_DIR}/src/modules/acoustic/protocol/acoustic_v2.proto"
+install(FILES "${PROJECT_SOURCE_DIR}/docs/prepared-field-protocol.md"
     DESTINATION share/dcp/protocol COMPONENT acoustic)
-install(FILES "${PROJECT_SOURCE_DIR}/examples/acoustic/Request.json" DESTINATION examples/acoustic COMPONENT acoustic)
+install(DIRECTORY "${PROJECT_SOURCE_DIR}/resources/fastaf/"
+    DESTINATION share/dcp/fastaf COMPONENT acoustic)
+install(DIRECTORY "${PROJECT_SOURCE_DIR}/examples/prepared_field/"
+    DESTINATION examples/prepared_field COMPONENT acoustic)
 
 # 显式目录清单随每个组件交付；function_type 始终来自 JSON 正文。
 file(STRINGS "${PROJECT_SOURCE_DIR}/config/plugin_catalogs.json" DCP_CATALOG_ENTRIES

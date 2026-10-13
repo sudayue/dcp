@@ -13,7 +13,6 @@
 #include <nlohmann/json.hpp>
 
 #include "acoustic_plugin/AcousticPlugin.h"
-#include "acoustic_protocol/AcousticProtocol.h"
 #include "contracts/PluginContract.h"
 #include "infra/config/YamlReader.h"
 #include "infra/crypto/Sha256.h"
@@ -21,6 +20,7 @@
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/application/PluginIdentityResolver.h"
 #include "plugins/framework/application/PluginProcessMain.h"
+#include "prepared_field/FieldWireFormat.h"
 
 DEFINE_string(config, "", "实例 YAML 文件；公共启动参数从此文件读取，路径相对启动工作目录");
 DEFINE_bool(describe_config, false, "校验实例配置并输出运维字段，随后退出");
@@ -121,7 +121,7 @@ int Run()
                  {"visibility", operation.visibility == dcp::PluginOperationVisibility::kPublic ? "Public" : "Internal"
                  },
                  {"input_encoding", operation.inputEncoding == dcp::PayloadEncoding::kJson ? "json" : "protobuf"},
-                 {"output_encoding", operation.outputEncoding == dcp::PayloadEncoding::kJson ? "json" : "protobuf"}}
+                 {"output_encoding", "binary"}}
             );
         }
         std::cout << nlohmann::json{{"plugin_id", descriptor.release.pluginId},
@@ -177,12 +177,11 @@ int Run()
         throw std::invalid_argument("solver_threads 必须在 1 至 8 范围内");
     }
     options.operationCapabilities = {
-        {std::string(dcp::acoustic_plugin::kCalculateOperation), dcp::acoustic::kMaxCalculationRequestBytes,
-         dcp::acoustic::kMaxCalculationResultBytes},
-        {std::string(dcp::acoustic_plugin::kSolveSectionOperation), dcp::acoustic::kMaxSectionMessageBytes,
-         dcp::acoustic::kMaxSectionResultBytes}
+        {std::string(dcp::acoustic_plugin::kSolvePreparedFieldOperation),
+         dcp::acoustic_plugin::kMaxPreparedFieldInputBytes, dcp::prepared_field::kMaxFieldResultBytes}
     };
     dcp::plugin::ValidatePluginProcessOptions(options);
+    dcp::plugin::ValidateAcousticConfiguration(options, FLAGS_config);
     auto loader = [descriptor = std::move(descriptor), loadingOptions = options](std::string& failure) {
         return Load(descriptor, loadingOptions, failure);
     };

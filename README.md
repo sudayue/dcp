@@ -8,8 +8,8 @@ Client -> Platform(combined) -> Plugin Process
 ```
 
 combined 在同一进程装配正式控制与执行组件，本地直接派发；算法仍在独立进程。
-4.0使用HTTP v3/RPC v5；Compute/Workflow正式接线与声学完整计算已实现，三组件安装链已验收。
-架构收口进度及ARM真实环境待验范围见[实施记录](docs/remediation/platform-4.0-functional.md)。
+6.0使用HTTP v4/RPC v10；Bellhop 已准备断面接收原物理JSON并返回BTL1二进制场。
+本轮DCP侧实施和实际验证范围见[实施记录](docs/prepared-field-implementation.md)。
 
 ## 进程
 
@@ -17,7 +17,7 @@ combined 在同一进程装配正式控制与执行组件，本地直接派发�
 |---|---|
 | `dcp_platform` | combined/control/execution；HTTP、Job、节点和插件目录、异步转发 |
 | `dcp_model` | `model_info.json + lib/` 模型包与既有两种 ABI |
-| `dcp_acoustic` | calculate（Workflow/Public）与solve_section（Compute/Internal），可启用操作子集 |
+| `dcp_acoustic` | solve_prepared_field（Compute/Public），原物理JSON → BTL1完整二维TL |
 
 Plugin Process 由部署脚本、systemd 或外部编排系统管理，并主动注册；Platform 不扫描、解压或拉起插件。
 
@@ -35,7 +35,7 @@ Debug/Release 默认只编译业务产物。`run_tests.sh` 会按所选测试增
 主要产物：
 
 ```text
-build/<mode>/src/platform/dcp_platform
+build/<mode>/bin/dcp_platform
 build/<mode>/bin/dcp_model
 build/<mode>/bin/dcp_acoustic
 ```
@@ -74,7 +74,7 @@ suite 从当前 CTest 标签和统一测试命名动态生成；空匹配会失�
 ```
 
 具体插件由实例YAML指定监听、发布地址、`platform_endpoint`和`plugin.db`；Model还指定模型包，
-启用calculate的声学实例配置服务器数据集；仅solve_section的实例无需环境文件：
+声学实例接收已准备断面，无需环境文件；常驻线程池随实例复用：
 
 ```bash
 ./build/debug/bin/dcp_model --config=/path/to/model-instance.yaml
@@ -98,7 +98,7 @@ suite 从当前 CTest 标签和统一测试命名动态生成；空匹配会失�
 /opt/dcp/bin/dcpctl start plugin model_node01
 ```
 
-插件启动示例要求另外安装 model 组件、导入外部算法并准备 conf/plugins/model/model_node01.yaml。部署目录、Schema v6、manual/systemd 和升级规则见 [部署合同](scripts/deploy/README.md)。
+插件启动示例要求另外安装 model 组件、导入外部算法并准备 conf/plugins/model/model_node01.yaml。部署目录、Schema v8、manual/systemd 和升级规则见 [部署合同](scripts/deploy/README.md)。
 
 ## 目录
 

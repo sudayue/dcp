@@ -26,11 +26,11 @@ struct HttpServerOptions
     /// 待处理请求上限；必须大于 0（cpp-httplib 中 0 表示不限制，会使 Join 排空无界）
     std::size_t maxQueuedRequests = 256;
     /// 单请求体字节上限；必须大于 0（cpp-httplib 默认 100 MiB，不是本项目的内存预算）
-    std::size_t payloadMaxLength = 16 * 1024 * 1024;
+    std::size_t payloadMaxLength = 64 * 1024 * 1024;
     /// 监听线程就绪握手期限；失败后同步撤销绑定。
     std::chrono::milliseconds listenReadyTimeout{5000};
     /// 所有正在读取/适配的请求体共用的字节预算。
-    std::size_t maxBufferedPayloadSize = 64 * 1024 * 1024;
+    std::size_t maxBufferedPayloadSize = 256 * 1024 * 1024;
 };
 
 }  // namespace dcp

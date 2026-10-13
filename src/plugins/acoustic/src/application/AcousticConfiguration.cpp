@@ -1,123 +1,61 @@
-
 #include "AcousticConfiguration.h"
 
-#include <charconv>
-#include <map>
-#include <set>
 #include <stdexcept>
 #include <string>
-#include <utility>
-#include <variant>
-#include <vector>
 
-#include "environment/Environment.h"
+#include "acoustic_plugin/AcousticPlugin.h"
 #include "infra/config/YamlReader.h"
+#include "infra/crypto/Sha256.h"
+#include "plugins/framework/application/PluginProcessOptions.h"
 
 namespace dcp::plugin {
-acoustic_plugin::AcousticDataCatalog ReadAcousticDataCatalog(
-    const YamlReader& reader, const std::filesystem::path& configPath
+AcousticConfiguration ReadAcousticConfiguration(
+    const PluginProcessOptions& options, const std::filesystem::path& configPath
 )
 {
-    const auto records = reader.Get<std::vector<std::map<std::string, std::string>>>("datasets");
-    if (records.empty() || records.size() > 128) {
-        throw std::invalid_argument("calculate必须配置1至128个只读数据集");
+    AcousticConfiguration result;
+    result.solverThreads = options.allowedThreads;
+    crypto::Sha256 snapshotIdentity;
+    snapshotIdentity.Update(options.instanceName.data(), options.instanceName.size());
+    snapshotIdentity.Update(options.listenEndpoint.data(), options.listenEndpoint.size());
+    result.snapshotDirectory /= snapshotIdentity.Finish();
+    if (options.maxRunning && *options.maxRunning != 1) {
+        throw std::invalid_argument("已准备断面插件 max_running 必须为 1");
     }
-    const std::set<std::string> allowed = {
-        "dataset_id",     "path",          "layout",        "value_variable", "longitude_variable", "latitude_variable",
-        "depth_variable", "time_variable", "resource_root", "calendar_month", "source_path"
-    };
-    std::vector<environment::DatasetSpec> datasets;
-    std::vector<acoustic_plugin::NativeDatasetRegistration> nativeDatasets;
-    environment::EnvironmentReader inspector;
-    for (const auto& fields : records) {
-        for (const auto& [name, value] : fields) {
-            static_cast<void>(value);
-            if (allowed.count(name) == 0) {
-                throw std::invalid_argument("数据集配置含未知字段：" + name);
-            }
+    for (const auto& operation : options.enabledOperations) {
+        if (operation != acoustic_plugin::kSolvePreparedFieldOperation) {
+            throw std::invalid_argument("已准备断面插件不支持操作：" + operation);
         }
-        const auto required = [&](const std::string& name) {
-            const auto found = fields.find(name);
-            if (found == fields.end() || found->second.empty()) {
-                throw std::invalid_argument("数据集配置缺少非空字段：" + name);
-            }
-            return found->second;
-        };
-        const auto optional = [&](const std::string& name, const std::string& fallback) {
-            const auto found = fields.find(name);
-            return found == fields.end() ? fallback : found->second;
-        };
-        const auto layoutName = required("layout");
-        environment::DatasetSelection selection;
-        selection.datasetId = required("dataset_id");
-        auto path = std::filesystem::path(required("path"));
-        if (path.is_relative()) {
-            path = std::filesystem::absolute(configPath).parent_path() / path;
-        }
-        selection.path = path.lexically_normal().string();
-        if (layoutName == "GlobalSoundSpeed" || layoutName == "RegionalSoundSpeed" || layoutName == "GebcoElevation") {
-            for (const auto* variable :
-                 {"value_variable", "longitude_variable", "latitude_variable", "depth_variable", "time_variable"}) {
-                if (fields.count(variable) != 0) {
-                    throw std::invalid_argument("原格式布局使用固定变量，不允许覆盖：" + std::string(variable));
-                }
-            }
-            acoustic_plugin::NativeDatasetRegistration dataset;
-            dataset.selection = std::move(selection);
-            dataset.sourcePath = optional("source_path", "");
-            if (layoutName == "GebcoElevation") {
-                dataset.kind = acoustic_plugin::NativeDatasetKind::kBathymetry;
-                if (fields.count("calendar_month") != 0 || fields.count("resource_root") != 0) {
-                    throw std::invalid_argument("GebcoElevation的月份和材料资源由声速登记确定");
-                }
-            } else {
-                dataset.kind = acoustic_plugin::NativeDatasetKind::kGlobalSoundSpeed;
-                if (layoutName == "RegionalSoundSpeed") {
-                    dataset.kind = acoustic_plugin::NativeDatasetKind::kRegionalSoundSpeed;
-                }
-                auto resourceRoot = std::filesystem::path(required("resource_root"));
-                if (resourceRoot.is_relative()) {
-                    resourceRoot = std::filesystem::absolute(configPath).parent_path() / resourceRoot;
-                }
-                dataset.resources.resourceRoot = resourceRoot.lexically_normal().string();
-                const auto monthText = required("calendar_month");
-                const auto parsed = std::from_chars(
-                    monthText.data(), monthText.data() + monthText.size(), dataset.resources.calendarMonth
-                );
-                if (parsed.ec != std::errc{} || parsed.ptr != monthText.data() + monthText.size() ||
-                    dataset.resources.calendarMonth == 0 || dataset.resources.calendarMonth > 12) {
-                    throw std::invalid_argument("calendar_month必须是1至12的月份，不是时间记录索引");
-                }
-            }
-            nativeDatasets.push_back(std::move(dataset));
-            continue;
-        }
-        if (fields.count("calendar_month") != 0 || fields.count("resource_root") != 0 ||
-            fields.count("source_path") != 0) {
-            throw std::invalid_argument("generic CF布局不使用原格式月份或材料资源目录");
-        }
-        auto layout = environment::DatasetLayout::kDirectSoundSpeed;
-        if (layoutName == "GEBCO") {
-            layout = environment::DatasetLayout::kGebco;
-        } else if (layoutName != "DirectSoundSpeed") {
-            throw std::invalid_argument("声学数据集布局不支持：" + layoutName);
-        }
-        selection.valueVariable = optional("value_variable", "");
-        selection.longitudeVariable = optional("longitude_variable", "lon");
-        selection.latitudeVariable = optional("latitude_variable", "lat");
-        selection.depthVariable = optional("depth_variable", "depth");
-        selection.timeVariable = optional("time_variable", "time");
-        auto spec = environment::MakeDatasetSpec(layout, std::move(selection));
-        if (const auto* failure = std::get_if<environment::EnvironmentReadFailure>(&spec)) {
-            throw std::invalid_argument(failure->message);
-        }
-        auto dataset = std::get<environment::DatasetSpec>(std::move(spec));
-        auto checked = inspector.Inspect(dataset);
-        if (const auto* failure = std::get_if<environment::EnvironmentReadFailure>(&checked)) {
-            throw std::invalid_argument("服务器数据集不可用：" + failure->message);
-        }
-        datasets.push_back(std::move(dataset));
     }
-    return acoustic_plugin::AcousticDataCatalog(std::move(datasets), std::move(nativeDatasets));
+    if (!configPath.empty()) {
+        const YamlReader reader(configPath);
+        for (const auto* removed : {"datasets", "case_timeout", "calculation_result_memory_size"}) {
+            if (reader.Contains(removed)) {
+                throw std::invalid_argument("已准备断面插件已移除配置：" + std::string(removed));
+            }
+        }
+        reader.Fill("solver_work_size", result.maxWorkBytes);
+        reader.Fill("snapshot.enabled", result.snapshotEnabled);
+        result.snapshotDirectory = reader.GetOr<std::string>("snapshot.directory", result.snapshotDirectory.string());
+        reader.Fill("snapshot.queue_bytes", result.snapshotQueueBytes);
+        reader.Fill("snapshot.disk_bytes", result.snapshotDiskBytes);
+        auto retentionSeconds = result.snapshotRetention.count();
+        reader.Fill("snapshot.retention_seconds", retentionSeconds);
+        result.snapshotRetention = std::chrono::seconds(retentionSeconds);
+    }
+    if (result.solverThreads < 1 || result.solverThreads > 8) {
+        throw std::invalid_argument("solver_threads 必须在 1 至 8 范围内");
+    }
+    if (result.maxWorkBytes == 0 || result.maxWorkBytes > 256 * 1024 * 1024) {
+        throw std::invalid_argument("solver_work_size 必须在 1 至 256 MiB 范围内");
+    }
+    if (result.snapshotEnabled &&
+        (result.snapshotDirectory.empty() || result.snapshotQueueBytes == 0 ||
+         result.snapshotQueueBytes > 64 * 1024 * 1024 || result.snapshotDiskBytes == 0 ||
+         result.snapshotDiskBytes > 1024 * 1024 * 1024 || result.snapshotRetention.count() <= 0 ||
+         result.snapshotRetention > std::chrono::hours(1))) {
+        throw std::invalid_argument("异步快照目录或额度无效：上限为队列 64 MiB、磁盘 1 GiB、保留 1 小时");
+    }
+    return result;
 }
 }  // namespace dcp::plugin

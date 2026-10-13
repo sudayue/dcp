@@ -207,7 +207,10 @@ class SuiteContractTest(unittest.TestCase):
         self.assertNotIn("install(EXPORT", plugin_cmake)
         self.assertNotIn("DESTINATION include/plugins", plugin_cmake)
         entries = json.loads((self.build_dir / "compile_commands.json").read_text())
-        hand_written = [entry for entry in entries if "/src/" in entry["file"] and not entry["file"].endswith(".pb.cc")]
+        # 固定第三方快照在构建树也含 src/；只把仓库生产源码视为手写目标。
+        hand_written = [entry for entry in entries
+                        if Path(entry["file"]).resolve().is_relative_to(self.source_dir / "src")
+                        and not entry["file"].endswith(".pb.cc")]
         self.assertTrue(hand_written)
         for entry in hand_written:
             with self.subTest(source=entry["file"]):

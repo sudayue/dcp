@@ -6,4 +6,6 @@ platform:
   control_endpoint: 127.0.0.1:8720
   rpc_threads: 4
   max_live_sessions: 64
-  max_input_size: 16777216 # 字节。
+  max_input_size: 67108864 # 字节。
+  dispatch:
+    max_inflight: 4

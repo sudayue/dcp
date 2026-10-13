@@ -1,99 +1,26 @@
-# 明确生产文件职责；新增文件必须在所属目标声明，不按目录模板推断。
+# 明确生产文件职责；外部原核的源码闭包由 SourceManifest 单独登记。
 dcp_register_module(dcp_acoustic plugins.acoustic assembly
     SOURCES
         src/plugins/acoustic/src/AcousticMain.cpp
-)
-
-dcp_register_module(dcp_acoustic_types modules.acoustic values
-    HEADERS
-        src/modules/acoustic/include/acoustic/AcousticResultTypes.h
-        src/modules/acoustic/include/acoustic/AcousticTypes.h
-        src/modules/acoustic/include/acoustic/AcousticValueTypes.h
-)
-
-dcp_register_module(dcp_acoustic_core modules.acoustic domain
-    SOURCES
-        src/modules/acoustic/src/field/FieldOperations.cpp
-        src/modules/acoustic/src/preparation/SectionPreparation.cpp
-        src/modules/acoustic/src/preparation/SoundSpeedAssimilation.cpp
-        src/modules/acoustic/src/solver/SectionSolve.cpp
-        src/modules/acoustic/src/solver/SectionSolveBudget.cpp
-        src/modules/acoustic/src/solver/SectionSolveInput.cpp
-        src/modules/acoustic/src/solver/SectionSolvePostprocess.cpp
-        src/modules/acoustic/src/solver/TlSolver.cpp
-        src/modules/acoustic/src/solver/engine/Attenuation.cpp
-        src/modules/acoustic/src/solver/engine/Boundary.cpp
-        src/modules/acoustic/src/solver/engine/Influence.cpp
-        src/modules/acoustic/src/solver/engine/Interpolation.cpp
-        src/modules/acoustic/src/solver/engine/Pchip.cpp
-        src/modules/acoustic/src/solver/engine/SoundSpeed.cpp
-        src/modules/acoustic/src/solver/engine/Spline.cpp
-        src/modules/acoustic/src/solver/engine/Step.cpp
-        src/modules/acoustic/src/solver/engine/Trace.cpp
-        src/modules/acoustic/src/solver/engine/VerticalArray.cpp
-    HEADERS
-        src/modules/acoustic/include/acoustic/Acoustic.h
-    PRIVATE_HEADERS
-        src/modules/acoustic/src/solver/SectionSolve.h
-        src/modules/acoustic/src/solver/engine/Attenuation.h
-        src/modules/acoustic/src/solver/engine/Boundary.h
-        src/modules/acoustic/src/solver/engine/EngineParameters.h
-        src/modules/acoustic/src/solver/engine/Influence.h
-        src/modules/acoustic/src/solver/engine/Interpolation.h
-        src/modules/acoustic/src/solver/engine/Pchip.h
-        src/modules/acoustic/src/solver/engine/SoundSpeed.h
-        src/modules/acoustic/src/solver/engine/Spline.h
-        src/modules/acoustic/src/solver/engine/Step.h
-        src/modules/acoustic/src/solver/engine/Trace.h
-        src/modules/acoustic/src/solver/engine/VerticalArray.h
-)
-
-dcp_register_module(dcp_acoustic_codec modules.acoustic transport
-    SOURCES
-        src/modules/acoustic/protocol/src/CalculationCodec.cpp
-        src/modules/acoustic/protocol/src/CodecValues.cpp
-        src/modules/acoustic/protocol/src/SectionCodec.cpp
-        src/modules/acoustic/protocol/src/WirePreflight.cpp
-    HEADERS
-        src/modules/acoustic/protocol/include/acoustic_protocol/AcousticProtocol.h
-    PRIVATE_HEADERS
-        src/modules/acoustic/protocol/src/CodecEnums.h
-        src/modules/acoustic/protocol/src/CodecValues.h
-        src/modules/acoustic/protocol/src/CodecWire.h
-)
-
-dcp_register_module(dcp_acoustic_execution plugins.acoustic domain
-    SOURCES
-        src/plugins/acoustic/src/application/AcousticConfiguration.cpp
         src/plugins/acoustic/src/application/AcousticPlugin.cpp
-        src/plugins/acoustic/src/calculation/AcousticCase.cpp
-        src/plugins/acoustic/src/calculation/AcousticDataCatalog.cpp
-        src/plugins/acoustic/src/calculation/AcousticEnvironmentPreparer.cpp
-        src/plugins/acoustic/src/calculation/AcousticWorkflow.cpp
-        src/plugins/acoustic/src/calculation/CalculationPlan.cpp
-        src/plugins/acoustic/src/calculation/CalculationSession.cpp
-        src/plugins/acoustic/src/calculation/ResultAssembler.cpp
-        src/plugins/acoustic/src/execution/AcousticExecutor.cpp
-        src/plugins/acoustic/src/request/AcousticInput.cpp
-        src/plugins/acoustic/src/request/CalculationJson.cpp
-    HEADERS
-        src/plugins/acoustic/include/acoustic_plugin/AcousticPlugin.h
+        src/plugins/acoustic/src/application/AcousticConfiguration.cpp
+        src/plugins/acoustic/src/execution/PreparedFieldExecutor.cpp
+        src/plugins/acoustic/src/execution/BellhopSolver.cpp
+        src/plugins/acoustic/src/execution/InputSnapshotWriter.cpp
+    HEADERS src/plugins/acoustic/include/acoustic_plugin/AcousticPlugin.h
     PRIVATE_HEADERS
         src/plugins/acoustic/src/application/AcousticConfiguration.h
-        src/plugins/acoustic/src/calculation/AcousticCase.h
-        src/plugins/acoustic/src/calculation/AcousticDataCatalog.h
-        src/plugins/acoustic/src/calculation/AcousticEnvironmentPreparer.h
-        src/plugins/acoustic/src/calculation/AcousticWorkflow.h
-        src/plugins/acoustic/src/calculation/CalculationPlan.h
-        src/plugins/acoustic/src/calculation/CalculationSession.h
-        src/plugins/acoustic/src/calculation/EnvironmentOptions.h
-        src/plugins/acoustic/src/calculation/ResultAssembler.h
-        src/plugins/acoustic/src/execution/AcousticExecutor.h
-        src/plugins/acoustic/src/request/CalculationJson.h
-        src/plugins/acoustic/src/request/CalculationParameters.h
-        src/plugins/acoustic/src/request/CalculationRequest.h
-        src/plugins/acoustic/src/request/AcousticInput.h
+        src/plugins/acoustic/src/execution/PreparedFieldExecutor.h
+        src/plugins/acoustic/src/execution/BellhopSolver.h
+        src/plugins/acoustic/src/execution/InputSnapshotWriter.h
 )
+dcp_register_module(dcp_prepared_field modules.prepared_field transport
+    SOURCES src/modules/prepared_field/src/FieldWireFormat.cpp
+    HEADERS
+        src/modules/prepared_field/include/prepared_field/FastAcousticResult.h
+        src/modules/prepared_field/include/prepared_field/FieldWireFormat.h
+)
+
 dcp_register_module(dcp_config infra.config utility
     SOURCES
         src/infra/config/YamlReader.cpp
@@ -415,11 +342,4 @@ dcp_register_module(dcp_platform_execution_rpc_support platform.execution transp
 dcp_register_module(dcp_platform_task_rpc_support platform.job transport
     SOURCES src/platform/job/TaskInvocationRpcSupport.cpp
     HEADERS src/platform/job/TaskInvocationRpcSupport.h
-)
-
-dcp_register_module(dcp_prepared_field modules.prepared_field transport
-    SOURCES src/modules/prepared_field/src/FieldWireFormat.cpp
-    HEADERS
-        src/modules/prepared_field/include/prepared_field/FastAcousticResult.h
-        src/modules/prepared_field/include/prepared_field/FieldWireFormat.h
 )

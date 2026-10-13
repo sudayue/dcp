@@ -1,28 +1,26 @@
-# 公共路径相对安装根；datasets中的路径相对此配置文件。
+# 公共及快照路径相对进程启动工作目录。环境和物理参数由原 CalTL 准备。
 instance_name: acoustic_node01
 plugin_db: db/plugin.db
 listen_endpoint: 127.0.0.1:8730
 advertise_endpoint: 127.0.0.1:8730
 platform_endpoint: 127.0.0.1:8720
-enabled_operations: [calculate, solve_section]
+enabled_operations: [solve_prepared_field]
 max_running: 1
 max_live_sessions: 64
 max_call_window: 4
 max_retained_input_size: 67108864 # 字节。
 max_call_input_size: 67108864 # 字节。
-calculation_result_memory_size: 268435456 # 字节。
 rpc_threads: 4
 solver_threads: 1
+solver_work_size: 268435456 # 单请求总工作额度，字节；不可放宽此上限。
 execution_timeout: 120000 # 毫秒。
-case_timeout: 100000 # 每工况从首次准备开始累计，毫秒。
 shutdown_timeout: 5000 # 毫秒。
 payload_directory: data/plugin_payload
 max_payload_cache_size: 1073741824 # 字节。
 log_file: logs/plugins/acoustic_node01.log
-datasets:
-  - dataset_id: sound
-    layout: DirectSoundSpeed
-    path: ../../../data/sp_1.nc
-  - dataset_id: bottom
-    layout: GEBCO
-    path: ../../../data/GEBCO_2026.nc
+snapshot:
+  enabled: true
+  directory: data/acoustic_snapshots/node01
+  queue_bytes: 67108864
+  disk_bytes: 1073741824
+  retention_seconds: 3600
