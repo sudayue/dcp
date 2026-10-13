@@ -13,15 +13,10 @@
 
 namespace dcp::plugin {
 
-struct ModelExecutor::Impl
-{
-    std::size_t maxPayloadSize;
-    std::size_t maxResultSize;
-    std::unique_ptr<ModelLibrary> library;
-};
-
-ModelExecutor::ModelExecutor(std::unique_ptr<Impl> impl)
-    : m_impl(std::move(impl))
+ModelExecutor::ModelExecutor(const ModelPackage& package, std::unique_ptr<ModelLibrary> library)
+    : m_maxPayloadSize(package.maxPayloadSize)
+    , m_maxResultSize(package.maxResultSize)
+    , m_library(std::move(library))
 {
 }
 
@@ -33,8 +28,7 @@ std::unique_ptr<ModelExecutor> ModelExecutor::Load(const ModelPackage& package, 
     if (!library) {
         return nullptr;
     }
-    auto impl = std::make_unique<Impl>(Impl{package.maxPayloadSize, package.maxResultSize, std::move(library)});
-    return std::unique_ptr<ModelExecutor>(new ModelExecutor(std::move(impl)));
+    return std::unique_ptr<ModelExecutor>(new ModelExecutor(package, std::move(library)));
 }
 
 ExecutorOutcome ModelExecutor::Execute(const ExecutionRequest& request, const PluginExecutionContext& context)
@@ -44,7 +38,7 @@ ExecutorOutcome ModelExecutor::Execute(const ExecutionRequest& request, const Pl
     if (request.operation != kModelOperation || request.inputEncoding != execution_contract::PayloadEncoding::kJson) {
         return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "不支持的模型执行合同");
     }
-    if (request.inputData.size() > m_impl->maxPayloadSize) {
+    if (request.inputData.size() > m_maxPayloadSize) {
         return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "请求载荷超过插件限制");
     }
     if (!nlohmann::json::accept(request.inputData)) {
@@ -56,7 +50,7 @@ ExecutorOutcome ModelExecutor::Execute(const ExecutionRequest& request, const Pl
     if (context.stopRequested && context.stopRequested()) {
         return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "模型调用前已请求停止");
     }
-    auto result = m_impl->library->Invoke(request.inputData, std::min(m_impl->maxResultSize, context.maxResultSize));
+    auto result = m_library->Invoke(request.inputData, std::min(m_maxResultSize, context.maxResultSize));
     if (!result.IsSucceeded()) {
         return result;
     }

@@ -7,8 +7,9 @@
 - `ModelExecutor` 将模型调用适配到平台执行合同。
 
 正式入口从已校验 ModelPackage 构造发布描述，再加载执行器。加载期间只借用包，返回后包可以销毁。
-ModelExecutor 成功加载后只保留
-执行需要的输入/结果上限与 ModelLibrary，不重复保存包元数据或提供转发式元数据 getter。
+ModelExecutor 成功加载后直接拥有执行需要的输入/结果上限与 ModelLibrary，
+ModelLibrary 直接拥有动态库句柄、导出函数和 ABI；释放实现留在 `.cpp`，不向公开头传播动态加载接口。
+两者不重复保存包元数据或提供转发式元数据 getter。
 名称、版本和容量的解析合同通过 ModelPackage 验证，执行器验证业务字节和结果合同。
 
 包摘要使用 `dcp.model.package.v1` 域标识，按相对文件名排序，逐个写入 8 字节大端文件名长度、

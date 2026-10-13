@@ -2,10 +2,14 @@
 #define DCP_PLATFORM_NODE_NODE_SESSION_H
 
 #include <chrono>
+#include <condition_variable>
+#include <cstdint>
 #include <functional>
-#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "NodeTypes.h"
 #include "contracts/PluginContract.h"
@@ -35,6 +39,8 @@ public:
     ~NodeSession();
     NodeSession(const NodeSession&) = delete;
     NodeSession& operator=(const NodeSession&) = delete;
+    NodeSession(NodeSession&&) = delete;
+    NodeSession& operator=(NodeSession&&) = delete;
     /** @brief 初始登记失败可重试；持有快照读取能力及端口到Stop返回。 */
     using InstanceSnapshotReader = std::function<std::vector<PluginInstanceAdvertisement>()>;
     bool Start(InstanceSnapshotReader capture);
@@ -46,8 +52,32 @@ public:
     std::string ControlInstanceId() const;
 
 private:
-    struct Impl;
-    std::unique_ptr<Impl> m_impl;
+    enum class Phase
+    {
+        kCreated,
+        kStarting,
+        kRunning,
+        kStopping,
+        kStopped,
+    };
+
+    bool RecoverRegistration();
+    bool ReportPlugins();
+    void Run() noexcept;
+
+    NodeSessionOptions m_options;
+    NodeSessionPorts m_ports;
+    InstanceSnapshotReader m_instances;
+    mutable std::mutex m_mutex;
+    std::condition_variable m_condition;
+    Phase m_phase = Phase::kCreated;
+    bool m_stopRequested = false;
+    bool m_reportDirty = true;
+    std::uint64_t m_reportGeneration = 1;
+    std::uint64_t m_reportSequence = 0;
+    std::optional<std::vector<PluginInstanceAdvertisement>> m_lastReport;
+    std::string m_controlInstanceId;
+    std::thread m_thread;
 };
 }  // namespace dcp
 

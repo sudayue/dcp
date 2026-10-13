@@ -4,7 +4,9 @@
 #ifndef DCP_PLATFORM_APPLICATION_PLATFORM_APP_H
 #define DCP_PLATFORM_APPLICATION_PLATFORM_APP_H
 
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -12,6 +14,7 @@
 #include "contracts/ExecutionContract.h"
 
 namespace dcp {
+class PlatformGeneration;
 class TaskInvocationClient;
 
 /** @brief 串行生命周期和失败回滚；整代资源及跨能力排空由内部 PlatformGeneration 维护。
@@ -49,8 +52,29 @@ private:
     friend class PlatformAppTestPeer;
     // 集成测试通过内部借用制造实际客户端尾部，不向正式配置增加任意注入端口。
     TaskInvocationClient& ChildProxy();
-    struct Impl;
-    std::unique_ptr<Impl> m_impl;
+
+    struct StartAttempt
+    {
+        bool completed = false;
+        bool started = false;
+        std::string error;
+    };
+    struct StopAttempt
+    {
+        bool completed = false;
+        bool clean = false;
+    };
+
+    PlatformOptions m_options;
+    mutable std::mutex m_mutex;
+    std::condition_variable m_condition;
+    bool m_stopping = false;
+    bool m_starting = false;
+    bool m_admissionsClosed = false;  ///< 生命周期锁下的独立准入事实，关闭不代表整代已经排空。
+    bool m_closePending = false;      ///< Close 的锁外借用结束前，Stop 不得转移整代所有权。
+    std::shared_ptr<StartAttempt> m_startAttempt;
+    std::shared_ptr<StopAttempt> m_stopAttempt;
+    std::unique_ptr<PlatformGeneration> m_runtime;
 };
 
 }  // namespace dcp

@@ -6,6 +6,7 @@
 #ifndef DCP_PLUGINS_MODEL_MODEL_EXECUTOR_H
 #define DCP_PLUGINS_MODEL_MODEL_EXECUTOR_H
 
+#include <cstddef>
 #include <memory>
 #include <string>
 
@@ -13,6 +14,8 @@
 #include "plugins/framework/PluginExecutor.h"
 
 namespace dcp::plugin {
+
+class ModelLibrary;
 
 /**
  * @brief 模型插件执行器
@@ -39,9 +42,11 @@ public:
     ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext& context) override;
 
 private:
-    struct Impl;
-    explicit ModelExecutor(std::unique_ptr<Impl> impl);
-    std::unique_ptr<Impl> m_impl;
+    ModelExecutor(const ModelPackage& package, std::unique_ptr<ModelLibrary> library);
+
+    const std::size_t m_maxPayloadSize;
+    const std::size_t m_maxResultSize;
+    std::unique_ptr<ModelLibrary> m_library;
 };
 
 }  // namespace dcp::plugin

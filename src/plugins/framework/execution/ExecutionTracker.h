@@ -3,9 +3,15 @@
 #define DCP_PLUGINS_FRAMEWORK_EXECUTION_EXECUTION_TRACKER_H
 
 #include <chrono>
+#include <condition_variable>
+#include <cstddef>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <string>
+#include <thread>
+#include <unordered_map>
 
 #include "contracts/ExecutionContract.h"
 
@@ -54,6 +60,10 @@ class ExecutionTracker final : public std::enable_shared_from_this<ExecutionTrac
 public:
     explicit ExecutionTracker(std::size_t capacity = 65536);
     ~ExecutionTracker();
+    ExecutionTracker(const ExecutionTracker&) = delete;
+    ExecutionTracker& operator=(const ExecutionTracker&) = delete;
+    ExecutionTracker(ExecutionTracker&&) = delete;
+    ExecutionTracker& operator=(ExecutionTracker&&) = delete;
     /** @brief 准入准确scope且只准入一次；容量满或重复返回空，不覆盖旧实例。 */
     std::shared_ptr<ExecutionExitLease> Admit(
         std::string taskId, std::string rootTaskId = {}, std::string nodeInstanceId = {}
@@ -72,13 +82,29 @@ public:
 
 private:
     friend class ExecutionExitLease;
+    struct Record
+    {
+        execution_contract::ExecutionState execution;
+        std::string nodeInstanceId;
+        bool awaitingReport = false;
+        bool reporting = false;
+
+        bool CanReclaim() const;
+    };
+
     void SetPhase(const std::string& taskId, execution_contract::ExecutionPhase phase);
     void ReportExit(const std::string& taskId) noexcept;
     void RetryReports() noexcept;
     execution_contract::ExecutionCode Complete(const std::string& taskId, execution_contract::ExecutionCode code);
     void Progress(const std::string& taskId, execution_contract::ExecutionProgress progress);
-    struct Impl;
-    std::unique_ptr<Impl> m_impl;
+    std::size_t m_capacity;
+    mutable std::mutex m_mutex;
+    mutable std::condition_variable m_condition;
+    std::unordered_map<std::string, Record> m_records;
+    std::unordered_map<std::string, std::weak_ptr<ExecutionExitLease>> m_leases;
+    std::function<bool(execution_contract::ExecutionState, const std::string&)> m_reporter;
+    std::thread m_reporterThread;
+    bool m_stopping = false;
 };
 
 }  // namespace dcp::plugin

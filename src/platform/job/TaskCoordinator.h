@@ -20,6 +20,8 @@ class NodeService;
 
 class TaskCoordinator final
 {
+    struct Call;
+
 public:
     /** @brief 已绑定的子任务转发记录，拥有目录预留及真实通信尾部，不拥有正文。 */
     class Task final
@@ -39,9 +41,8 @@ public:
 
     private:
         friend class TaskCoordinator;
-        struct Impl;
-        explicit Task(std::unique_ptr<Impl> impl);
-        std::unique_ptr<Impl> m_impl;
+        explicit Task(std::shared_ptr<Call> call);
+        std::shared_ptr<Call> m_call;
     };
     /** @brief 正文前核对父来源、选择并绑定子任务；失败不保留新任务或预留。
      * 已交付子结果的执行/通信尾部尚占信用时，元数据准备受原期限与父取消约束等待归还。

@@ -5,8 +5,10 @@
 #define DCP_PLUGINS_FRAMEWORK_APPLICATION_PLUGIN_HOST_APP_H
 
 #include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 
@@ -17,6 +19,8 @@
 #include "plugins/framework/execution/PluginShutdown.h"
 
 namespace dcp::plugin {
+
+class PluginHostGeneration;
 
 /** @brief 具体加载器交付的有效实现描述与独占执行器。 */
 struct LoadedPlugin
@@ -64,8 +68,31 @@ public:
     std::shared_ptr<PluginShutdown> ShutdownSignal() const;
 
 private:
-    struct Impl;
-    std::unique_ptr<Impl> m_impl;
+    enum class State
+    {
+        kStopped,
+        kStarting,
+        kRunning,
+        kStopping,
+    };
+
+    struct Transition
+    {
+        bool completed = false;
+        bool succeeded = false;
+        std::string error;
+    };
+
+    PluginProcessOptions m_options;
+    PluginLoader m_loader;
+    mutable std::mutex m_mutex;
+    std::condition_variable m_condition;
+    State m_state = State::kStopped;
+    bool m_cleanupSucceeded = true;
+    std::shared_ptr<Transition> m_transition;
+    std::shared_ptr<Transition> m_stopTransition;
+    std::shared_ptr<PluginShutdown> m_shutdown = std::make_shared<PluginShutdown>();
+    std::unique_ptr<PluginHostGeneration> m_components;
 };
 
 }  // namespace dcp::plugin

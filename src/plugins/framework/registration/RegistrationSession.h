@@ -5,9 +5,12 @@
 #define DCP_PLUGINS_FRAMEWORK_REGISTRATION_REGISTRATION_SESSION_H
 
 #include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 
 namespace dcp {
 
@@ -41,6 +44,8 @@ public:
 
     RegistrationSession(const RegistrationSession&) = delete;
     RegistrationSession& operator=(const RegistrationSession&) = delete;
+    RegistrationSession(RegistrationSession&&) = delete;
+    RegistrationSession& operator=(RegistrationSession&&) = delete;
 
     /** @brief 完成首次登记尝试后启动维护线程；true 表示已启动，登记事实通过 IsRegistered 查询。 */
     bool Start();
@@ -49,8 +54,35 @@ public:
     bool IsRegistered() const;
 
 private:
-    struct Impl;
-    std::unique_ptr<Impl> m_impl;
+    enum class State
+    {
+        kStopped,
+        kStarting,
+        kRunning,
+        kStopping,
+    };
+
+    // 每个等待者保留所属启动/停止代次，避免重启后观察到下一代完成。
+    struct Transition
+    {
+        bool completed = false;
+        bool succeeded = false;
+    };
+
+    bool IsStopping() const;
+    bool WaitFor(std::chrono::milliseconds duration);
+    bool RegisterOnce();
+    void Run();
+
+    RegistrationSessionOptions m_options;
+    RegistrationTransport m_transport;
+    mutable std::mutex m_mutex;
+    std::condition_variable m_condition;
+    State m_state = State::kStopped;
+    bool m_registered = false;
+    std::thread m_thread;
+    std::shared_ptr<Transition> m_transition;
+    std::shared_ptr<Transition> m_stopTransition;
 };
 
 }  // namespace dcp

@@ -16,40 +16,10 @@
 #include "infra/log/Log.h"
 
 namespace dcp {
-struct PlatformApp::Impl
-{
-    struct StartAttempt
-    {
-        bool completed = false;
-        bool started = false;
-        std::string error;
-    };
-    struct StopAttempt
-    {
-        bool completed = false;
-        bool clean = false;
-    };
-    explicit Impl(PlatformOptions value)
-        : options(std::move(value))
-    {
-        ValidatePlatformOptions(options);
-    }
-
-    PlatformOptions options;
-    mutable std::mutex mutex;
-    std::condition_variable condition;
-    bool stopping = false;
-    bool starting = false;
-    bool admissionsClosed = false;  ///< 生命周期锁下的独立准入事实，关闭不代表整代已经排空。
-    bool closePending = false;      ///< Close 的锁外借用结束前，Stop 不得转移整代所有权。
-    std::shared_ptr<StartAttempt> startAttempt;
-    std::shared_ptr<StopAttempt> stopAttempt;
-    std::unique_ptr<PlatformGeneration> runtime;
-};
-
 PlatformApp::PlatformApp(PlatformOptions options)
-    : m_impl(std::make_unique<Impl>(std::move(options)))
+    : m_options(std::move(options))
 {
+    ValidatePlatformOptions(m_options);
 }
 
 PlatformApp::~PlatformApp()
@@ -72,25 +42,25 @@ bool PlatformApp::Start()
 
 TaskInvocationClient& PlatformApp::ChildProxy()
 {
-    std::lock_guard<std::mutex> lock(m_impl->mutex);
-    if (!m_impl->runtime) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_runtime) {
         throw std::logic_error("当前节点没有子调用代理");
     }
-    return m_impl->runtime->ChildProxy();
+    return m_runtime->ChildProxy();
 }
 
 void PlatformApp::Close()
 {
     PlatformGeneration* current;
     {
-        std::unique_lock<std::mutex> lock(m_impl->mutex);
-        m_impl->condition.wait(lock, [this] { return !m_impl->starting; });
-        if (!m_impl->runtime || m_impl->admissionsClosed) {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        m_condition.wait(lock, [this] { return !m_starting; });
+        if (!m_runtime || m_admissionsClosed) {
             return;
         }
-        current = m_impl->runtime.get();
-        m_impl->admissionsClosed = true;
-        m_impl->closePending = true;
+        current = m_runtime.get();
+        m_admissionsClosed = true;
+        m_closePending = true;
     }
     try {
         // Close 可以同步交付排队任务的完成通知；通知不能在 App 生命周期锁内执行。
@@ -98,9 +68,9 @@ void PlatformApp::Close()
     } catch (...) {
         ERRLOG("Platform 关闭准入异常，Stop 仍将排空已持有资源");
     }
-    std::lock_guard<std::mutex> lock(m_impl->mutex);
-    m_impl->closePending = false;
-    m_impl->condition.notify_all();
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_closePending = false;
+    m_condition.notify_all();
 }
 
 bool PlatformApp::Start(std::string& error)
@@ -112,32 +82,32 @@ bool PlatformApp::Start(std::string& error)
             brpc::FLAGS_max_body_size = kMaxBodyBytes;
         }
     });
-    std::shared_ptr<Impl::StartAttempt> attempt;
+    std::shared_ptr<StartAttempt> attempt;
     {
-        std::unique_lock<std::mutex> lock(m_impl->mutex);
-        m_impl->condition.wait(lock, [this] { return !m_impl->stopping; });
+        std::unique_lock<std::mutex> lock(m_mutex);
+        m_condition.wait(lock, [this] { return !m_stopping; });
         error.clear();
-        if (m_impl->starting) {
-            attempt = m_impl->startAttempt;
-            m_impl->condition.wait(lock, [&attempt] { return attempt->completed; });
+        if (m_starting) {
+            attempt = m_startAttempt;
+            m_condition.wait(lock, [&attempt] { return attempt->completed; });
             error = attempt->error;
             return attempt->started;
         }
-        if (m_impl->runtime) {
-            if (m_impl->admissionsClosed) {
+        if (m_runtime) {
+            if (m_admissionsClosed) {
                 error = "Platform 准入已关闭，须先 Stop 排空再启动新一代";
                 return false;
             }
             return true;
         }
-        attempt = std::make_shared<Impl::StartAttempt>();
-        m_impl->startAttempt = attempt;
-        m_impl->starting = true;
+        attempt = std::make_shared<StartAttempt>();
+        m_startAttempt = attempt;
+        m_starting = true;
     }
     std::unique_ptr<PlatformGeneration> runtime;
     bool started = false;
     try {
-        runtime = std::make_unique<PlatformGeneration>(m_impl->options);
+        runtime = std::make_unique<PlatformGeneration>(m_options);
         runtime->Start();
         started = true;
     } catch (const std::exception& failure) {
@@ -152,47 +122,47 @@ bool PlatformApp::Start(std::string& error)
             error += "；启动回滚未排空，保留本次资源并拒绝重启，请在实际执行退出后重试 Stop";
         }
     }
-    std::lock_guard<std::mutex> lock(m_impl->mutex);
-    m_impl->runtime = std::move(runtime);
-    m_impl->admissionsClosed = !started && static_cast<bool>(m_impl->runtime);
-    m_impl->starting = false;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_runtime = std::move(runtime);
+    m_admissionsClosed = !started && static_cast<bool>(m_runtime);
+    m_starting = false;
     attempt->started = started;
     attempt->error = error;
     attempt->completed = true;
-    m_impl->condition.notify_all();
+    m_condition.notify_all();
     return started;
 }
 
 bool PlatformApp::Stop()
 {
     std::unique_ptr<PlatformGeneration> runtime;
-    std::shared_ptr<Impl::StopAttempt> attempt;
+    std::shared_ptr<StopAttempt> attempt;
     {
-        std::unique_lock<std::mutex> lock(m_impl->mutex);
-        m_impl->condition.wait(lock, [this] { return !m_impl->starting; });
-        if (m_impl->stopping) {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        m_condition.wait(lock, [this] { return !m_starting; });
+        if (m_stopping) {
             // 等待这次 Stop 所见的旧代尝试完成；重启抢先取得锁时也不能关闭新一代。
-            attempt = m_impl->stopAttempt;
-            m_impl->condition.wait(lock, [&attempt] { return attempt->completed; });
+            attempt = m_stopAttempt;
+            m_condition.wait(lock, [&attempt] { return attempt->completed; });
             return attempt->clean;
         }
-        if (!m_impl->runtime) {
+        if (!m_runtime) {
             return true;
         }
         try {
-            attempt = std::make_shared<Impl::StopAttempt>();
+            attempt = std::make_shared<StopAttempt>();
         } catch (...) {
             return false;
         }
-        m_impl->stopAttempt = attempt;
-        m_impl->stopping = true;
-        m_impl->condition.wait(lock, [this] { return !m_impl->closePending; });
-        m_impl->admissionsClosed = true;
-        runtime = std::move(m_impl->runtime);
+        m_stopAttempt = attempt;
+        m_stopping = true;
+        m_condition.wait(lock, [this] { return !m_closePending; });
+        m_admissionsClosed = true;
+        runtime = std::move(m_runtime);
     }
-    if (m_impl->options.beforeStopDrain) {
+    if (m_options.beforeStopDrain) {
         try {
-            m_impl->options.beforeStopDrain();
+            m_options.beforeStopDrain();
         } catch (...) {
             WARNLOG("Platform 生命周期观察点异常，继续排空");
         }
@@ -202,14 +172,14 @@ bool PlatformApp::Stop()
         // 能力析构也可能触发查询或通知，必须在 App 生命周期锁外完成。
         runtime.reset();
     }
-    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    std::lock_guard<std::mutex> lock(m_mutex);
     if (!clean) {
-        m_impl->runtime = std::move(runtime);
+        m_runtime = std::move(runtime);
     }
-    m_impl->stopping = false;
+    m_stopping = false;
     attempt->clean = clean;
     attempt->completed = true;
-    m_impl->condition.notify_all();
+    m_condition.notify_all();
     return clean;
 }
 
@@ -223,49 +193,49 @@ bool PlatformApp::RunUntilAskedToQuit()
 
 bool PlatformApp::IsRunning() const
 {
-    std::lock_guard<std::mutex> lock(m_impl->mutex);
-    return m_impl->runtime && !m_impl->admissionsClosed;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_runtime && !m_admissionsClosed;
 }
 
 std::string PlatformApp::InstanceId() const
 {
-    std::lock_guard<std::mutex> lock(m_impl->mutex);
-    if (m_impl->runtime) {
-        return m_impl->runtime->InstanceId();
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_runtime) {
+        return m_runtime->InstanceId();
     }
     return {};
 }
 
 std::uint64_t PlatformApp::LocalDispatchCount() const
 {
-    std::lock_guard<std::mutex> lock(m_impl->mutex);
-    if (m_impl->runtime) {
-        return m_impl->runtime->LocalDispatchCount();
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_runtime) {
+        return m_runtime->LocalDispatchCount();
     }
     return 0;
 }
 
 bool PlatformApp::IsNodeRegistered(const std::string& endpoint) const
 {
-    std::lock_guard<std::mutex> lock(m_impl->mutex);
-    const auto& current = m_impl->runtime;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto& current = m_runtime;
     return current && current->IsNodeRegistered(endpoint);
 }
 
 std::size_t PlatformApp::PluginChannelCount() const
 {
-    std::lock_guard<std::mutex> lock(m_impl->mutex);
-    if (m_impl->runtime) {
-        return m_impl->runtime->PluginChannelCount();
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_runtime) {
+        return m_runtime->PluginChannelCount();
     }
     return 0;
 }
 
 std::vector<execution_contract::ExecutionState> PlatformApp::ExecutionStates() const
 {
-    std::lock_guard<std::mutex> lock(m_impl->mutex);
-    if (m_impl->runtime) {
-        return m_impl->runtime->ExecutionStates();
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_runtime) {
+        return m_runtime->ExecutionStates();
     }
     return {};
 }

@@ -78,33 +78,40 @@ std::variant<std::string, storage::FileFailure> Payload::TakeBytes(std::size_t m
     return bytes;
 }
 
-struct PayloadReceiver::Impl
-{
-    std::size_t length = 0;
-    std::size_t received = 0;
-    std::string expectedSha256;
-    enum class FileRetention
-    {
-        kTemporary,
-        kRetained
-    };
-    FileRetention retention = FileRetention::kTemporary;
-    // string/storage::FileWriter 表示接收中；storage::FileFailure 表示失败；monostate 表示已转交。
-    std::variant<std::string, storage::FileWriter, storage::FileFailure, std::monostate> body;
-
-    storage::FileFailure Fail(storage::FileFailure failure)
-    {
-        body = failure;
-        return failure;
-    }
-};
-PayloadReceiver::PayloadReceiver(std::unique_ptr<Impl> impl)
-    : m_impl(std::move(impl))
+PayloadReceiver::PayloadReceiver(std::size_t length, std::string_view expectedSha256, FileRetention retention)
+    : m_length(length)
+    , m_expectedSha256(expectedSha256)
+    , m_retention(retention)
 {
 }
-PayloadReceiver::PayloadReceiver(PayloadReceiver&&) noexcept = default;
-PayloadReceiver& PayloadReceiver::operator=(PayloadReceiver&&) noexcept = default;
+PayloadReceiver::PayloadReceiver(PayloadReceiver&& other) noexcept
+    : m_length(other.m_length)
+    , m_received(other.m_received)
+    , m_expectedSha256(std::move(other.m_expectedSha256))
+    , m_retention(other.m_retention)
+    , m_body(std::move(other.m_body))
+{
+    other.m_body = std::monostate{};
+}
+PayloadReceiver& PayloadReceiver::operator=(PayloadReceiver&& other) noexcept
+{
+    if (this != &other) {
+        m_length = other.m_length;
+        m_received = other.m_received;
+        m_expectedSha256 = std::move(other.m_expectedSha256);
+        m_retention = other.m_retention;
+        m_body = std::move(other.m_body);
+        other.m_body = std::monostate{};
+    }
+    return *this;
+}
 PayloadReceiver::~PayloadReceiver() = default;
+
+storage::FileFailure PayloadReceiver::Fail(storage::FileFailure failure)
+{
+    m_body = failure;
+    return failure;
+}
 
 std::variant<PayloadReceiver, storage::FileFailure> PayloadReceiver::Begin(
     std::size_t length, std::size_t maxBytes, storage::FileStore& store, std::string_view expectedSha256
@@ -113,12 +120,10 @@ std::variant<PayloadReceiver, storage::FileFailure> PayloadReceiver::Begin(
     if (length > maxBytes) {
         return storage::FileFailure{storage::FileCode::kCapacity, "接收载荷超过任务字节上限"};
     }
-    auto state = std::make_unique<Impl>();
-    state->length = length;
-    state->expectedSha256 = expectedSha256;
+    PayloadReceiver receiver(length, expectedSha256, FileRetention::kTemporary);
     if (length <= kInlineBytes) {
-        std::get<std::string>(state->body).reserve(length);
-        return PayloadReceiver(std::move(state));
+        std::get<std::string>(receiver.m_body).reserve(length);
+        return receiver;
     }
     const auto objectId = GenerateUuidV4();
     if (auto failure = store.Reserve(objectId, length)) {
@@ -130,8 +135,8 @@ std::variant<PayloadReceiver, storage::FileFailure> PayloadReceiver::Begin(
             store.Release(objectId);
             return *failure;
         }
-        state->body = std::get<storage::FileWriter>(std::move(started));
-        return PayloadReceiver(std::move(state));
+        receiver.m_body = std::get<storage::FileWriter>(std::move(started));
+        return receiver;
     } catch (...) {
         store.Release(objectId);
         throw;
@@ -140,28 +145,27 @@ std::variant<PayloadReceiver, storage::FileFailure> PayloadReceiver::Begin(
 
 std::optional<storage::FileFailure> PayloadReceiver::Write(std::string_view bytes)
 {
-    if (!m_impl || std::holds_alternative<std::monostate>(m_impl->body)) {
+    if (std::holds_alternative<std::monostate>(m_body)) {
         return storage::FileFailure{storage::FileCode::kNotReady, "载荷接收已经结束"};
     }
-    auto& state = *m_impl;
-    if (const auto* failure = std::get_if<storage::FileFailure>(&state.body)) {
+    if (const auto* failure = std::get_if<storage::FileFailure>(&m_body)) {
         return *failure;
     }
-    if (bytes.size() > kChunkBytes || bytes.size() > state.length - state.received) {
-        return state.Fail({storage::FileCode::kInvalidArgument, "接收块或累计长度超过声明上限"});
+    if (bytes.size() > kChunkBytes || bytes.size() > m_length - m_received) {
+        return Fail({storage::FileCode::kInvalidArgument, "接收块或累计长度超过声明上限"});
     }
     try {
-        if (auto* memory = std::get_if<std::string>(&state.body)) {
+        if (auto* memory = std::get_if<std::string>(&m_body)) {
             if (!bytes.empty()) {
                 memory->append(bytes.data(), bytes.size());
             }
-        } else if (auto failure = std::get<storage::FileWriter>(state.body).Write(bytes)) {
-            return state.Fail(std::move(*failure));
+        } else if (auto failure = std::get<storage::FileWriter>(m_body).Write(bytes)) {
+            return Fail(std::move(*failure));
         }
-        state.received += bytes.size();
+        m_received += bytes.size();
         return std::nullopt;
     } catch (const std::exception& error) {
-        return state.Fail({storage::FileCode::kStorageError, "接收载荷异常：" + std::string(error.what())});
+        return Fail({storage::FileCode::kStorageError, "接收载荷异常：" + std::string(error.what())});
     }
 }
 
@@ -169,53 +173,49 @@ std::variant<PayloadReceiver, storage::FileFailure> PayloadReceiver::BeginReserv
     std::size_t length, storage::FileStore& store, const std::string& objectId, std::string_view expectedSha256
 )
 {
-    auto state = std::make_unique<Impl>();
-    state->length = length;
-    state->expectedSha256 = expectedSha256;
-    state->retention = Impl::FileRetention::kRetained;
+    PayloadReceiver receiver(length, expectedSha256, FileRetention::kRetained);
     auto begun = store.BeginWrite(objectId, length, expectedSha256);
     if (const auto* failure = std::get_if<storage::FileFailure>(&begun)) {
         return *failure;
     }
-    state->body = std::get<storage::FileWriter>(std::move(begun));
-    return PayloadReceiver(std::move(state));
+    receiver.m_body = std::get<storage::FileWriter>(std::move(begun));
+    return receiver;
 }
 
 std::variant<Payload, storage::FileFailure> PayloadReceiver::Finish()
 {
-    if (!m_impl || std::holds_alternative<std::monostate>(m_impl->body)) {
+    if (std::holds_alternative<std::monostate>(m_body)) {
         return storage::FileFailure{storage::FileCode::kNotReady, "载荷接收已经结束"};
     }
-    auto& state = *m_impl;
-    if (const auto* failure = std::get_if<storage::FileFailure>(&state.body)) {
+    if (const auto* failure = std::get_if<storage::FileFailure>(&m_body)) {
         return *failure;
     }
-    if (state.received != state.length) {
-        return state.Fail({storage::FileCode::kInvalidArgument, "载荷尚未完整接收"});
+    if (m_received != m_length) {
+        return Fail({storage::FileCode::kInvalidArgument, "载荷尚未完整接收"});
     }
     try {
-        if (auto* memory = std::get_if<std::string>(&state.body)) {
-            if (!state.expectedSha256.empty() && crypto::Sha256::Calculate(*memory) != state.expectedSha256) {
-                return state.Fail({storage::FileCode::kInvalidArgument, "内存载荷 SHA-256 不一致"});
+        if (auto* memory = std::get_if<std::string>(&m_body)) {
+            if (!m_expectedSha256.empty() && crypto::Sha256::Calculate(*memory) != m_expectedSha256) {
+                return Fail({storage::FileCode::kInvalidArgument, "内存载荷 SHA-256 不一致"});
             }
             Payload payload(std::move(*memory));
-            state.body = std::monostate{};
+            m_body = std::monostate{};
             return payload;
         }
-        auto& writer = std::get<storage::FileWriter>(state.body);
+        auto& writer = std::get<storage::FileWriter>(m_body);
         auto committed = writer.Commit();
         if (const auto* failure = std::get_if<storage::FileFailure>(&committed)) {
-            return state.Fail(*failure);
+            return Fail(*failure);
         }
-        auto taken = state.retention == Impl::FileRetention::kRetained ? writer.ReadFile() : writer.TakeFile();
+        auto taken = m_retention == FileRetention::kRetained ? writer.ReadFile() : writer.TakeFile();
         if (const auto* failure = std::get_if<storage::FileFailure>(&taken)) {
-            return state.Fail(*failure);
+            return Fail(*failure);
         }
         Payload payload(std::get<storage::FileLease>(std::move(taken)));
-        state.body = std::monostate{};
+        m_body = std::monostate{};
         return payload;
     } catch (const std::exception& error) {
-        return state.Fail({storage::FileCode::kStorageError, "完成载荷接收异常：" + std::string(error.what())});
+        return Fail({storage::FileCode::kStorageError, "完成载荷接收异常：" + std::string(error.what())});
     }
 }
 }  // namespace dcp::payload

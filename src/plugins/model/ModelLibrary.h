@@ -39,9 +39,15 @@ public:
     ExecutorOutcome Invoke(const std::string& input, std::size_t maxResultSize) const;
 
 private:
-    struct Impl;
-    explicit ModelLibrary(std::unique_ptr<Impl> impl);
-    std::unique_ptr<Impl> m_impl;
+    struct LibraryCloser
+    {
+        void operator()(void* handle) const noexcept;
+    };
+    ModelLibrary(std::unique_ptr<void, LibraryCloser> handle, void* function, ModelAbi abi);
+
+    std::unique_ptr<void, LibraryCloser> m_handle;
+    void* m_function;  // 借用 m_handle 中的导出符号。
+    ModelAbi m_abi;
 };
 
 }  // namespace dcp::plugin

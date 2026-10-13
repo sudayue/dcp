@@ -43,27 +43,19 @@ bool CheckArchitecture(const std::filesystem::path& library, std::string& error)
     return true;
 }
 
-struct LibraryCloser
-{
-    void operator()(void* handle) const noexcept
-    {
-        if (handle != nullptr) {
-            dlclose(handle);
-        }
-    }
-};
-
 }  // namespace
 
-struct ModelLibrary::Impl
+void ModelLibrary::LibraryCloser::operator()(void* handle) const noexcept
 {
-    std::unique_ptr<void, LibraryCloser> handle;
-    void* function = nullptr;  // 借用 handle 中的导出符号。
-    ModelAbi abi = ModelAbi::kStringRef;
-};
+    if (handle != nullptr) {
+        dlclose(handle);
+    }
+}
 
-ModelLibrary::ModelLibrary(std::unique_ptr<Impl> impl)
-    : m_impl(std::move(impl))
+ModelLibrary::ModelLibrary(std::unique_ptr<void, LibraryCloser> handle, void* function, ModelAbi abi)
+    : m_handle(std::move(handle))
+    , m_function(function)
+    , m_abi(abi)
 {
 }
 
@@ -75,25 +67,23 @@ std::unique_ptr<ModelLibrary> ModelLibrary::Load(const ModelPackage& package, st
     if (!CheckArchitecture(package.libraryPath, error)) {
         return nullptr;
     }
-    auto impl = std::make_unique<Impl>();
-    impl->handle.reset(dlopen(package.libraryPath.c_str(), RTLD_NOW | RTLD_LOCAL));
-    if (!impl->handle) {
+    std::unique_ptr<void, LibraryCloser> handle(dlopen(package.libraryPath.c_str(), RTLD_NOW | RTLD_LOCAL));
+    if (!handle) {
         const char* details = dlerror();
         error = "dlopen 加载失败: " + std::string(details == nullptr ? "未知错误" : details);
         return nullptr;
     }
     dlerror();
-    impl->function = dlsym(impl->handle.get(), package.functionName.c_str());
+    auto* function = dlsym(handle.get(), package.functionName.c_str());
     const char* details = dlerror();
-    if (details != nullptr || impl->function == nullptr) {
+    if (details != nullptr || function == nullptr) {
         error = "dlsym 查找函数失败: function=" + package.functionName;
         if (details != nullptr) {
             error.append(" error=").append(details);
         }
         return nullptr;
     }
-    impl->abi = package.abi;
-    return std::unique_ptr<ModelLibrary>(new ModelLibrary(std::move(impl)));
+    return std::unique_ptr<ModelLibrary>(new ModelLibrary(std::move(handle), function, package.abi));
 }
 
 ExecutorOutcome ModelLibrary::Invoke(const std::string& input, std::size_t maxResultSize) const
@@ -104,7 +94,7 @@ ExecutorOutcome ModelLibrary::Invoke(const std::string& input, std::size_t maxRe
     std::string output;
     int returnCode = 0;
     try {
-        if (m_impl->abi == ModelAbi::kCstr) {
+        if (m_abi == ModelAbi::kCstr) {
             if (input.find('\0') != std::string::npos) {
                 return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "cstr 模型输入不能包含 NUL");
             }
@@ -112,7 +102,7 @@ ExecutorOutcome ModelLibrary::Invoke(const std::string& input, std::size_t maxRe
             char* deliveredOutput = nullptr;
             try {
                 returnCode =
-                    reinterpret_cast<int (*)(const char*, char**)>(m_impl->function)(input.c_str(), &deliveredOutput);
+                    reinterpret_cast<int (*)(const char*, char**)>(m_function)(input.c_str(), &deliveredOutput);
             } catch (...) {
                 // 外部函数可能先写出 malloc 缓冲，再抛出异常；接管后再交给外层隔离。
                 outputOwner.reset(deliveredOutput);
@@ -127,7 +117,7 @@ ExecutorOutcome ModelLibrary::Invoke(const std::string& input, std::size_t maxRe
                 output.assign(outputOwner.get(), length);
             }
         } else {
-            returnCode = reinterpret_cast<int (*)(const std::string&, std::string&)>(m_impl->function)(input, output);
+            returnCode = reinterpret_cast<int (*)(const std::string&, std::string&)>(m_function)(input, output);
         }
         if (output.size() > maxResultSize) {
             return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "模型结果超过大小限制");

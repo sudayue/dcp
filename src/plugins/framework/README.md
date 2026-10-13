@@ -32,6 +32,7 @@ RESULT_RECEIVED 可恢复丢失确认，AUTHORIZED 或通信关闭不证明完�
 ComputeRuntime 保留有界队列、线程、期限通知和真实返回尾部；WorkflowRuntime 保留工作流栈和调用窗口，
 等待归还 RuntimeActivity，恢复前重新获取。RuntimeAdmission 维护共享会话和输入，ExecutionTracker
 分别记录取消、最终结果、Returned 与 Drained。超时和完成通知不证明实际资源已经退出。
+ExecutionTracker 直接维护账本与报告线程；ExecutionExitLease 共享持有账本对象，实际资源释放后才确认 Drained。
 PluginRuntime 请求和 ComputeRuntime 调用各自使用 RuntimeDrain 租约等待真实尾部；成员逆序释放保证
 完成捕获、输入及执行退出报告先结束，最后归还排空租约。该租约不代替准入、活动信用或执行状态账本。
 

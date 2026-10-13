@@ -3,7 +3,6 @@
 #define DCP_INFRA_PAYLOAD_PAYLOAD_H
 
 #include <cstddef>
-#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -61,6 +60,7 @@ public:
     static std::variant<PayloadReceiver, storage::FileFailure> BeginReserved(
         std::size_t length, storage::FileStore& store, const std::string& objectId, std::string_view expectedSha256 = {}
     );
+    /** @brief 转交接收责任；移后对象的 Write/Finish 返回 kNotReady，赋值回滚原有未完成正文。 */
     PayloadReceiver(PayloadReceiver&&) noexcept;
     PayloadReceiver& operator=(PayloadReceiver&&) noexcept;
     ~PayloadReceiver();
@@ -71,9 +71,20 @@ public:
     std::variant<Payload, storage::FileFailure> Finish();
 
 private:
-    struct Impl;
-    explicit PayloadReceiver(std::unique_ptr<Impl> impl);
-    std::unique_ptr<Impl> m_impl;
+    enum class FileRetention
+    {
+        kTemporary,
+        kRetained
+    };
+    PayloadReceiver(std::size_t length, std::string_view expectedSha256, FileRetention retention);
+    storage::FileFailure Fail(storage::FileFailure failure);
+
+    std::size_t m_length;
+    std::size_t m_received = 0;
+    std::string m_expectedSha256;
+    FileRetention m_retention;
+    // string/FileWriter 表示接收中；FileFailure 表示失败；monostate 表示已转交或已移动。
+    std::variant<std::string, storage::FileWriter, storage::FileFailure, std::monostate> m_body;
 };
 }  // namespace dcp::payload
 

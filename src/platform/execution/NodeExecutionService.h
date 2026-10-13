@@ -22,6 +22,8 @@ namespace dcp {
 /** @brief 以 RAII permit 约束 Worker 异步 Calculate 在途请求 */
 class NodeExecutionService
 {
+    struct Call;
+
 public:
     /** @brief 投递事实独立于业务终态与真实执行退出；任何阶段均不自动重投。
      * Cancelled 只证明投递结束；是否已授权及实际退出继续由执行账本独立维护。
@@ -57,9 +59,8 @@ public:
 
     private:
         friend class NodeExecutionService;
-        struct Impl;
-        explicit Task(std::shared_ptr<Impl> impl);
-        std::shared_ptr<Impl> m_impl;
+        explicit Task(std::shared_ptr<Call> call);
+        std::shared_ptr<Call> m_call;
     };
     /** @brief 正文接收前预留并确认固定执行绑定；中转关闭之前保留成功记录。 */
     std::variant<std::shared_ptr<Task>, TaskReport> PrepareTask(

@@ -18,197 +18,151 @@
 #include "infra/log/Log.h"
 
 namespace dcp::plugin {
-struct PluginHostApp::Impl
-{
-    enum class State
-    {
-        kStopped,
-        kStarting,
-        kRunning,
-        kStopping,
-    };
-
-    struct Transition
-    {
-        bool completed = false;
-        bool succeeded = false;
-        std::string error;
-    };
-
-    Impl(PluginProcessOptions processOptions, PluginLoader pluginLoader)
-        : options(std::move(processOptions))
-        , loader(std::move(pluginLoader))
-    {
-        ValidatePluginProcessOptions(options);
-        if (!loader) {
-            throw std::invalid_argument("插件加载回调不得为空");
-        }
-    }
-
-    ~Impl()
-    {
-        if (!Stop()) {
-            // 代次仍在本对象中，在任何组件析构前失败退出，避免销毁仍被借用的动态库和服务。
-            HostProcessExitGuard::Fail();
-        }
-    }
-
-    bool Start(std::string& error)
-    {
-        std::shared_ptr<Transition> starting;
-        std::shared_ptr<PluginShutdown> signal;
-        {
-            std::unique_lock<std::mutex> lock(mutex);
-            error.clear();
-            if (state == State::kRunning) {
-                return true;
-            }
-            if (state == State::kStopping) {
-                error = "插件正在停止";
-                return false;
-            }
-            if (state == State::kStarting) {
-                starting = transition;
-                condition.wait(lock, [&starting] { return starting->completed; });
-                error = starting->error;
-                return starting->succeeded;
-            }
-            if (!cleanupSucceeded) {
-                error = "上次实际执行未排空，当前宿主拒绝重启";
-                return false;
-            }
-            starting = std::make_shared<Transition>();
-            auto preparedStop = std::make_shared<Transition>();
-            if (shutdown->Deadline() != std::chrono::steady_clock::time_point::max()) {
-                shutdown = std::make_shared<PluginShutdown>();
-            }
-            signal = shutdown;
-            stopTransition = std::move(preparedStop);
-            transition = starting;
-            state = State::kStarting;
-        }
-        std::unique_ptr<PluginHostGeneration> built;
-        bool succeeded = false;
-        bool clean = true;
-        std::string failure;
-        try {
-            built = std::make_unique<PluginHostGeneration>(options, loader, signal);
-            succeeded = built->Start(failure);
-        } catch (const std::exception& exception) {
-            failure = "插件启动异常：" + std::string(exception.what());
-        } catch (...) {
-            failure = "插件启动发生未知异常";
-        }
-        if (!succeeded && built) {
-            signal->Request(options.shutdownTimeout);
-            clean = built->Drain();
-            if (clean) {
-                built.reset();
-            }
-        }
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            components = std::move(built);
-            cleanupSucceeded = clean;
-            state = succeeded ? State::kRunning : State::kStopped;
-            starting->succeeded = succeeded;
-            starting->error = succeeded ? std::string{} : std::move(failure);
-            starting->completed = true;
-            error = starting->error;
-            condition.notify_all();
-        }
-        return succeeded;
-    }
-
-    bool Stop()
-    {
-        std::shared_ptr<Transition> stopping;
-        std::unique_ptr<PluginHostGeneration> closing;
-        std::shared_ptr<PluginShutdown> signal;
-        {
-            std::unique_lock<std::mutex> lock(mutex);
-            while (state == State::kStarting) {
-                const auto starting = transition;
-                condition.wait(lock, [&starting] { return starting->completed; });
-            }
-            if (state == State::kStopped && cleanupSucceeded) {
-                return true;
-            }
-            if (state == State::kStopping) {
-                stopping = transition;
-                condition.wait(lock, [&stopping] { return stopping->completed; });
-                return stopping->succeeded;
-            }
-            if (stopTransition->completed) {
-                try {
-                    stopTransition = std::make_shared<Transition>();
-                } catch (...) {
-                    return false;
-                }
-            }
-            stopping = stopTransition;
-            transition = stopping;
-            state = State::kStopping;
-            signal = shutdown;
-            closing = std::move(components);
-        }
-        signal->Request(options.shutdownTimeout);
-        const bool clean = closing->Drain();
-        if (clean) {
-            closing.reset();
-        }
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            if (!clean) {
-                components = std::move(closing);
-            }
-            cleanupSucceeded = clean;
-            state = State::kStopped;
-            stopping->succeeded = clean;
-            stopping->completed = true;
-            condition.notify_all();
-        }
-        return clean;
-    }
-
-    PluginProcessOptions options;
-    PluginLoader loader;
-    mutable std::mutex mutex;
-    std::condition_variable condition;
-    State state = State::kStopped;
-    bool cleanupSucceeded = true;
-    std::shared_ptr<Transition> transition;
-    std::shared_ptr<Transition> stopTransition;
-    std::shared_ptr<PluginShutdown> shutdown = std::make_shared<PluginShutdown>();
-    std::unique_ptr<PluginHostGeneration> components;
-};
-
 PluginHostApp::PluginHostApp(PluginProcessOptions options, PluginLoader loader)
-    : m_impl(std::make_unique<Impl>(std::move(options), std::move(loader)))
+    : m_options(std::move(options))
+    , m_loader(std::move(loader))
 {
+    ValidatePluginProcessOptions(m_options);
+    if (!m_loader) {
+        throw std::invalid_argument("插件加载回调不得为空");
+    }
 }
 
-PluginHostApp::~PluginHostApp() = default;
+PluginHostApp::~PluginHostApp()
+{
+    if (!Stop()) {
+        // 代次仍在本对象中，在任何组件析构前失败退出，避免销毁仍被借用的动态库和服务。
+        HostProcessExitGuard::Fail();
+    }
+}
 
 bool PluginHostApp::Start(std::string& error)
 {
-    return m_impl->Start(error);
+    std::shared_ptr<Transition> starting;
+    std::shared_ptr<PluginShutdown> signal;
+    {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        error.clear();
+        if (m_state == State::kRunning) {
+            return true;
+        }
+        if (m_state == State::kStopping) {
+            error = "插件正在停止";
+            return false;
+        }
+        if (m_state == State::kStarting) {
+            starting = m_transition;
+            m_condition.wait(lock, [&starting] { return starting->completed; });
+            error = starting->error;
+            return starting->succeeded;
+        }
+        if (!m_cleanupSucceeded) {
+            error = "上次实际执行未排空，当前宿主拒绝重启";
+            return false;
+        }
+        starting = std::make_shared<Transition>();
+        auto preparedStop = std::make_shared<Transition>();
+        if (m_shutdown->Deadline() != std::chrono::steady_clock::time_point::max()) {
+            m_shutdown = std::make_shared<PluginShutdown>();
+        }
+        signal = m_shutdown;
+        m_stopTransition = std::move(preparedStop);
+        m_transition = starting;
+        m_state = State::kStarting;
+    }
+    std::unique_ptr<PluginHostGeneration> built;
+    bool succeeded = false;
+    bool clean = true;
+    std::string failure;
+    try {
+        built = std::make_unique<PluginHostGeneration>(m_options, m_loader, signal);
+        succeeded = built->Start(failure);
+    } catch (const std::exception& exception) {
+        failure = "插件启动异常：" + std::string(exception.what());
+    } catch (...) {
+        failure = "插件启动发生未知异常";
+    }
+    if (!succeeded && built) {
+        signal->Request(m_options.shutdownTimeout);
+        clean = built->Drain();
+        if (clean) {
+            built.reset();
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_components = std::move(built);
+        m_cleanupSucceeded = clean;
+        m_state = succeeded ? State::kRunning : State::kStopped;
+        starting->succeeded = succeeded;
+        starting->error = succeeded ? std::string{} : std::move(failure);
+        starting->completed = true;
+        error = starting->error;
+        m_condition.notify_all();
+    }
+    return succeeded;
 }
 
 bool PluginHostApp::Stop()
 {
-    return m_impl->Stop();
+    std::shared_ptr<Transition> stopping;
+    std::unique_ptr<PluginHostGeneration> closing;
+    std::shared_ptr<PluginShutdown> signal;
+    {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        while (m_state == State::kStarting) {
+            const auto starting = m_transition;
+            m_condition.wait(lock, [&starting] { return starting->completed; });
+        }
+        if (m_state == State::kStopped && m_cleanupSucceeded) {
+            return true;
+        }
+        if (m_state == State::kStopping) {
+            stopping = m_transition;
+            m_condition.wait(lock, [&stopping] { return stopping->completed; });
+            return stopping->succeeded;
+        }
+        if (m_stopTransition->completed) {
+            try {
+                m_stopTransition = std::make_shared<Transition>();
+            } catch (...) {
+                return false;
+            }
+        }
+        stopping = m_stopTransition;
+        m_transition = stopping;
+        m_state = State::kStopping;
+        signal = m_shutdown;
+        closing = std::move(m_components);
+    }
+    signal->Request(m_options.shutdownTimeout);
+    const bool clean = closing->Drain();
+    if (clean) {
+        closing.reset();
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!clean) {
+            m_components = std::move(closing);
+        }
+        m_cleanupSucceeded = clean;
+        m_state = State::kStopped;
+        stopping->succeeded = clean;
+        stopping->completed = true;
+        m_condition.notify_all();
+    }
+    return clean;
 }
 
 bool PluginHostApp::RunUntilAskedToQuit()
 {
     std::shared_ptr<PluginShutdown> signal;
     {
-        std::lock_guard<std::mutex> lock(m_impl->mutex);
-        if (m_impl->state != Impl::State::kRunning) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_state != State::kRunning) {
             return false;
         }
-        signal = m_impl->shutdown;
+        signal = m_shutdown;
     }
     while (!brpc::IsAskedToQuit() && !signal->WaitForRequest(std::chrono::milliseconds(50))) {
     }
@@ -217,17 +171,17 @@ bool PluginHostApp::RunUntilAskedToQuit()
 
 std::optional<PluginHostStatus> PluginHostApp::Status() const
 {
-    std::lock_guard<std::mutex> lock(m_impl->mutex);
-    if (m_impl->state != Impl::State::kRunning) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_state != State::kRunning) {
         return std::nullopt;
     }
-    return m_impl->components->Status();
+    return m_components->Status();
 }
 
 std::shared_ptr<PluginShutdown> PluginHostApp::ShutdownSignal() const
 {
-    std::lock_guard<std::mutex> lock(m_impl->mutex);
-    return m_impl->shutdown;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_shutdown;
 }
 
 }  // namespace dcp::plugin

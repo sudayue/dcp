@@ -1,5 +1,27 @@
 # DCP 验证约定
 
+## 2026-10-14：无收益封装简化
+
+移除 12 处 Impl：NodeProjection、ExecutionControlChannels、ExecutionTracker、NodeSession、RegistrationSession、
+PlatformApp、PluginHostApp、ModelExecutor、ModelLibrary、PayloadReceiver 及两处 Task 中转对象。
+状态和私有行为直接归所属对象；Task 直接持有原 Call。源码头文件的 Impl 声明从 31 处减至 19 处。
+剩余封装保留具体的协议/后端类型隔离、可移动资源或共享寿命用途；标准补充到 readability.md 的 CR07。
+原有租约、回调捕获尾部、析构排空和用户已有行为修改均保留；新增两项接收器移动/覆盖回滚回归。
+
+证据位于 `build/verification/encapsulation-refactor/`，汇总为 `Summary.json`。
+
+| 实际命令 / 范围 | 结果 | 证据 |
+|---|---|---|
+| `env OMP_NUM_THREADS=2 ./scripts/build.sh debug` | 正式生产构建退出 0 | `debug-build.log` |
+| `env OMP_NUM_THREADS=2 ./scripts/run_tests.sh debug --suite platform --suite plugin_framework --suite model --suite infra --suite transport --xml -- --parallel 1` | CTest 81/81，65.09 秒；61 份实际 GTest XML，714/714，无禁用项 | `debug-tests.log`、`test_reports/debug/` |
+| 已有 `build/asan` 增量构建并串行运行载荷、Model、账本、登记及 App/任务生命周期 9 个目标 | CTest 9/9，3.72 秒；XML 158/158；九个现行 CTest 二进制均核验 ASan/UBSan 插桩 | `asan-build.log`、`asan-tests.log`、`asan-xml/`、`Summary.json` |
+| `python3 test/scripts/test_target_dependencies.py` | 36/36 | 实际标准输出 |
+| `clang-format-18 --dry-run --Werror`，本次 25 个手写 C++ 文件；精确改动范围 `git diff --check` | 均退出 0 | 实际标准输出 |
+
+Sanitizer 保持泄漏检测和遇错停止，仅沿用 `test/sanitizers/BrpcLeak.supp`；详细日志记录实际 brpc 池匹配，
+没有新增抑制。验证汇总按现行 CTest command 选择二进制，排除了旧目录中的同名历史产物。
+本轮未执行 Release、aarch64、TSan、Conan 依赖内部插桩和全仓完整验证矩阵；未部署或发布。
+
 ## 2026-10-13：DCP_1012 S8 验收收口
 
 唯一声学 protobuf v2、完整 plan+task 会话及 PreparedChildCall 作者接口已验收。

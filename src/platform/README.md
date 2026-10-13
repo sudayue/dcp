@@ -44,6 +44,8 @@ Close 只关闭北向及本机执行准入；Stop 另行关闭任务树、数据
 阻塞收尾由整代拥有线程，超期保留线程及被借用组件；后续 Stop 观察同一收尾或复核已退出事实，不刷新预算。
 NodeSession 接收完整拥有型插件广告读取端口，远端 NodeControlClient 只适配通信，不再维护另一套会话。
 节点变更通知 NodeProjection 重新取得最新快照；投影失败、阻塞和重试不回滚登记或占用目录锁。
+PlatformApp、NodeSession、NodeProjection 和 ExecutionControlChannels 直接维护各自的私有状态；
+通信客户端仍在实现侧隔离协议依赖，异步调用通过实际共享状态保持资源至回调结束。
 
 启动/停止串行，失败回滚保留未排空整代，关闭新准入并拒绝重启；停止中保留取消、状态与退出报告接口。
 节点与插件替换按 endpoint+UUID 隔离，重新登记不重放计算。协议为 HTTP v4/RPC v10。

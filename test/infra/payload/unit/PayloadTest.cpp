@@ -314,6 +314,63 @@ TEST_F(PayloadTest, ReceiverRejectsBudgetShortInputAndIncorrectHash)
     EXPECT_EQ(m_store->UsedSize(), 0U);
 }
 
+TEST_F(PayloadTest, ReceiverMoveTransfersPartialInputAndRejectsMovedSource)
+{
+    const std::array<std::size_t, 2> lengths{3, kInlineBytes + 1};
+    for (const auto length : lengths) {
+        const auto bytes = length == 3 ? std::string("abc") : std::string(length, 'x');
+        const auto digest = length == 3 ? kAbcSha256 : std::string_view{};
+        auto begun = PayloadReceiver::Begin(length, kChunkBytes, *m_store, digest);
+        ASSERT_TRUE(std::holds_alternative<PayloadReceiver>(begun));
+        auto source = std::get<PayloadReceiver>(std::move(begun));
+        ASSERT_FALSE(source.Write(std::string_view(bytes).substr(0, 1)));
+
+        PayloadReceiver receiver(std::move(source));
+        const auto rejected = source.Write("more");
+        ASSERT_TRUE(rejected);
+        EXPECT_EQ(rejected->code, storage::FileCode::kNotReady);
+        EXPECT_EQ(std::get<storage::FileFailure>(source.Finish()).code, storage::FileCode::kNotReady);
+        ASSERT_FALSE(receiver.Write(std::string_view(bytes).substr(1)));
+        auto finished = receiver.Finish();
+        ASSERT_TRUE(std::holds_alternative<Payload>(finished));
+        EXPECT_EQ(std::get<std::string>(std::move(std::get<Payload>(finished)).TakeBytes(kChunkBytes)), bytes);
+        EXPECT_EQ(std::get<storage::FileFailure>(receiver.Finish()).code, storage::FileCode::kNotReady);
+    }
+    EXPECT_EQ(m_store->UsedSize(), 0U);
+}
+
+TEST_F(PayloadTest, ReceiverMoveAssignmentRollsBackReplacedFileAndTransfersRemainingInput)
+{
+    const std::array<std::size_t, 2> lengths{3, kInlineBytes + 1};
+    for (const auto length : lengths) {
+        auto discarded = PayloadReceiver::Begin(kInlineBytes + 2, kChunkBytes, *m_store);
+        ASSERT_TRUE(std::holds_alternative<PayloadReceiver>(discarded));
+        auto receiver = std::get<PayloadReceiver>(std::move(discarded));
+        ASSERT_FALSE(receiver.Write("discarded"));
+
+        const auto bytes = length == 3 ? std::string("abc") : std::string(length, 'x');
+        auto begun = PayloadReceiver::Begin(length, kChunkBytes, *m_store);
+        ASSERT_TRUE(std::holds_alternative<PayloadReceiver>(begun));
+        auto source = std::get<PayloadReceiver>(std::move(begun));
+        ASSERT_FALSE(source.Write(std::string_view(bytes).substr(0, 1)));
+        receiver = std::move(source);
+
+        const auto remainingFileSize = length > kInlineBytes ? length : 0;
+        EXPECT_EQ(m_store->UsedSize(), remainingFileSize);
+        EXPECT_EQ(m_store->EntryCount(), length > kInlineBytes ? 1U : 0U);
+        const auto rejected = source.Write("more");
+        ASSERT_TRUE(rejected);
+        EXPECT_EQ(rejected->code, storage::FileCode::kNotReady);
+        EXPECT_EQ(std::get<storage::FileFailure>(source.Finish()).code, storage::FileCode::kNotReady);
+        ASSERT_FALSE(receiver.Write(std::string_view(bytes).substr(1)));
+        auto finished = receiver.Finish();
+        ASSERT_TRUE(std::holds_alternative<Payload>(finished));
+        EXPECT_EQ(std::get<std::string>(std::move(std::get<Payload>(finished)).TakeBytes(kChunkBytes)), bytes);
+    }
+    EXPECT_EQ(m_store->UsedSize(), 0U);
+    EXPECT_EQ(m_store->EntryCount(), 0U);
+}
+
 TEST_F(PayloadTest, CachedInputsDoNotConsumeDownloadPermits)
 {
     std::vector<Payload> inputs;

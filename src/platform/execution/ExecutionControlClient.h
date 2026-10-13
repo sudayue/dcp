@@ -2,10 +2,14 @@
 #ifndef DCP_PLATFORM_EXECUTION_EXECUTION_CONTROL_CLIENT_H
 #define DCP_PLATFORM_EXECUTION_EXECUTION_CONTROL_CLIENT_H
 
+#include <cstddef>
 #include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "contracts/ExecutionContract.h"
 
@@ -41,7 +45,12 @@ class ExecutionControlChannels final
 {
 public:
     explicit ExecutionControlChannels(ExecutionControlDestination destination);
-    ~ExecutionControlChannels();
+    ~ExecutionControlChannels() = default;
+    ExecutionControlChannels(const ExecutionControlChannels&) = delete;
+    ExecutionControlChannels& operator=(const ExecutionControlChannels&) = delete;
+    ExecutionControlChannels(ExecutionControlChannels&&) = delete;
+    ExecutionControlChannels& operator=(ExecutionControlChannels&&) = delete;
+
     std::shared_ptr<ExecutionControlClient> Acquire(
         const std::string& endpoint, const std::string& instanceId, const std::function<bool()>& current
     );
@@ -49,8 +58,9 @@ public:
     std::size_t ChannelCount() const;
 
 private:
-    struct Impl;
-    std::unique_ptr<Impl> m_impl;
+    const ExecutionControlDestination m_destination;
+    mutable std::mutex m_mutex;
+    std::map<std::pair<std::string, std::string>, std::shared_ptr<ExecutionControlClient>> m_clients;
 };
 }  // namespace dcp
 #endif  // DCP_PLATFORM_EXECUTION_EXECUTION_CONTROL_CLIENT_H
