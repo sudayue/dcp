@@ -164,8 +164,8 @@ public:
         }
         context.ReportProgress({"Calling", 0, values.size()});
         const auto results = context.ForPlugin(m_target).Call(
-            "double", std::move(calls), {4, dcp::plugin::CallFailurePolicy::kStopPending},
-            padding.empty() ? 4096 : padding.size() + 4096
+            "double", std::move(calls),
+            {4, dcp::plugin::CallFailurePolicy::kStopPending, padding.empty() ? 4096 : padding.size() + 4096}
         );
         Json failures = Json::array();
         for (std::size_t index = 0; index < results.size(); ++index) {

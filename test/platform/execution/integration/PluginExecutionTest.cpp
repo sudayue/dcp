@@ -125,12 +125,10 @@ protected:
         );
         m_tasks->ConfigureLifecycle(
             [](const node_execution::RuntimeToken& token, const std::string& taskId) {
-                return ExecutionControlClient(token.rpcEndpoint, ExecutionControlDestination::kPlugin)
-                    .Query(taskId, token.instanceId);
+                return ExecutionControlClient(token.rpcEndpoint).Query(taskId, token.instanceId);
             },
             [](const node_execution::RuntimeToken& token, const std::string& taskId, ExecutionCode reason) {
-                return ExecutionControlClient(token.rpcEndpoint, ExecutionControlDestination::kPlugin)
-                    .Cancel(taskId, reason, token.instanceId);
+                return ExecutionControlClient(token.rpcEndpoint).Cancel(taskId, reason, token.instanceId);
             },
             [](const execution_contract::ExecutionState&, const std::string&) { return true; }
         );

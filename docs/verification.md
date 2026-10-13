@@ -1,5 +1,33 @@
 # DCP 验证约定
 
+## 2026-10-14：接口与固定策略精简
+
+前一阶段已提交为 `dafab5c1`。本阶段删除无效 ExecutionControlDestination 与重复 RPC 分支；
+JobRegistry 直接组织结果发布和终态提交，移除固定策略回调；多项 Call 统一使用 CallOptions.maxResultSize，
+CallSummary 改为 vector<CallItemSummary> 的语义别名。仓库内调用者、作者接口和现行文档同步迁移。
+按后续复核移除 ExecutionControlClient 的单字段 Impl，直接 unique_ptr 拥有前置声明的 brpc::Channel；
+仍为一次通道对象分配，收益是减少实现类型和访问层级。当前源码头文件有 18 处 Impl 声明。
+
+新增回归覆盖两种多项调用的显式/继承预算和零预算拒绝，以及 fsync 阻塞期间取消胜出和物理资源归还。
+相关旧回归的结果 optional 增加显式缺失分支，缺失时报告测试失败。证据位于
+`build/verification/encapsulation-followup/`，汇总为 `Summary.json`。
+
+| 实际命令 / 范围 | 结果 | 证据 |
+|---|---|---|
+| `env OMP_NUM_THREADS=2 ./scripts/build.sh debug`，初始及追加 Channel 变更 | 两次生产构建均退出 0 | `debug-build.log`、`debug-channel-build.log` |
+| `env OMP_NUM_THREADS=2 ./scripts/run_tests.sh debug --suite platform --suite plugin_framework --suite model --suite transport --xml -- --parallel 1` | CTest 73/73，64.94 秒；53 份 XML、673/673，无禁用项 | `debug-tests.log` |
+| Channel 和 optional 最终变更后的九个受影响消费者定向复验 | 9/9，20.97 秒；其余未受影响结果沿用上项 | `debug-channel-tests.log` |
+| 已有 ASan/UBSan 构建树：JobRegistry、WorkflowRuntime、执行服务及结果尾部 | 4/4，4.90 秒；XML 98/98 | `asan-build.log`、`asan-tests.log`、`asan-xml/` |
+| 最终 Channel/optional 变更后的三个 ASan/UBSan 目标复验 | 3/3，4.16 秒；XML 57/57，工作流专项未受影响 | `asan-channel-build.log`、`asan-channel-tests.log`、`asan-channel-xml/` |
+| `./scripts/verify.sh tidy --mode debug`，三个核心实现与两个相关回归编译单元；Channel 追加单 TU 复验 | 最终全部退出 0；保留既有提示级诊断 | `tidy-core.log`、`tidy-channel.log`、`tidy-registry-final.log`、`tidy-workflow-final.log` |
+| `./scripts/verify.sh format`，15 个改动 C++ 文件；`git diff --check`；`python3 test/scripts/test_target_dependencies.py` | 格式/差异退出 0，依赖守卫 36/36 | 实际标准输出 |
+
+首次直接 tidy 调用未适配 GCC 专用参数/标准库定位且误扫生成 Proto，失败日志 `tidy.log` 保留；
+改用现有 verify.sh 后发现相关测试的 optional 访问，首错及未被识别的通用断言记录于 `tidy-formal.log`、
+`tidy-tests.log`；显式缺失分支后的单 TU 复验通过，没有降低诊断门槛。
+Sanitizer 二进制按现行 CTest command 核验插桩；泄漏检测及现有 BrpcLeak.supp 保持，无新增抑制。
+本轮未执行 Release、aarch64、TSan、Conan 依赖内部插桩和全仓完整矩阵；未部署或发布。
+
 ## 2026-10-14：无收益封装简化
 
 移除 12 处 Impl：NodeProjection、ExecutionControlChannels、ExecutionTracker、NodeSession、RegistrationSession、

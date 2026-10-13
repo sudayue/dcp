@@ -55,10 +55,7 @@ struct CallNotDispatched
 {
 };
 using CallItemSummary = std::variant<execution_contract::ExecutionReceipt, CallFailure, CallNotDispatched>;
-struct CallSummary
-{
-    std::vector<CallItemSummary> items;
-};
+using CallSummary = std::vector<CallItemSummary>;
 
 /** @brief 拥有型子调用正文；显式剩余期限从准备返回开始计时，单位毫秒。
  * 缺失期限保留旧调用默认值；期限为零拒绝调用。
@@ -94,8 +91,7 @@ public:
     ) const;
     /** @brief 有界小集合，结果保持输入顺序；所有参数所有权转移给运行时。 */
     std::vector<execution_contract::ExecutionOutcome> Call(
-        std::string_view operation, std::vector<std::string> parameters, CallOptions options = {},
-        std::optional<std::size_t> maxResultSize = std::nullopt
+        std::string_view operation, std::vector<std::string> parameters, CallOptions options = {}
     ) const;
     /** @brief 惰性窗口；准备和消费串行运行于父 activity，通信回调不保存业务闭包。
      * consume 返回失败或抛异常时记录该项；StopPending 阻止随后派发。
@@ -103,8 +99,7 @@ public:
      */
     CallSummary Call(
         std::string_view operation, std::size_t count, InputPreparer prepare, ResultConsumer consume,
-        CallOptions options = {4, CallFailurePolicy::kStopPending},
-        std::optional<std::size_t> maxResultSize = std::nullopt
+        CallOptions options = {4, CallFailurePolicy::kStopPending}
     ) const;
 
     /** @brief 惰性拥有型准备；窗口中其他准备和派发等待均计入显式剩余期限。 */

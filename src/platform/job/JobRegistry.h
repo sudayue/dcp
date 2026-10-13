@@ -63,10 +63,6 @@ public:
     std::chrono::milliseconds ResultRetention() const noexcept;
 
 private:
-    bool CompleteResult(
-        const std::string& jobId, TaskReport outcome, std::optional<JobResultMetadata> metadata,
-        const std::function<bool(JobTimePoint, std::string&)>& publish
-    );
     mutable bthread::Mutex m_mutex;
     std::function<JobTimePoint()> m_clockNow;
     std::function<JobWallTimePoint()> m_wallClockNow;

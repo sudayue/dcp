@@ -13,18 +13,17 @@
 
 #include "contracts/ExecutionContract.h"
 
-namespace dcp {
-enum class ExecutionControlDestination
-{
-    kPlugin,
-    kNode,
-};
+namespace brpc {
+class Channel;
+}
 
+namespace dcp {
 /** @brief 同步短RPC在锁外使用；调用对象寿命覆盖返回，未知状态不会转换为退出。 */
 class ExecutionControlClient final
 {
 public:
-    ExecutionControlClient(std::string endpoint, ExecutionControlDestination destination, int timeout = 200);
+    /** @brief 固定目标端点与正数 RPC/连接超时，单位毫秒；节点和插件共用执行控制协议。 */
+    explicit ExecutionControlClient(std::string endpoint, int timeoutMs = 200);
     ~ExecutionControlClient();
     std::optional<execution_contract::ExecutionState> Query(
         const std::string& taskId, const std::string& expectedInstanceId
@@ -34,8 +33,7 @@ public:
     ) const;
 
 private:
-    struct Impl;
-    std::unique_ptr<Impl> m_impl;
+    std::unique_ptr<brpc::Channel> m_channel;
 };
 
 /** @brief 当前实例的控制通道所有者；淘汰不影响仍在途调用的共享通道。
@@ -44,7 +42,7 @@ private:
 class ExecutionControlChannels final
 {
 public:
-    explicit ExecutionControlChannels(ExecutionControlDestination destination);
+    ExecutionControlChannels() = default;
     ~ExecutionControlChannels() = default;
     ExecutionControlChannels(const ExecutionControlChannels&) = delete;
     ExecutionControlChannels& operator=(const ExecutionControlChannels&) = delete;
@@ -58,7 +56,6 @@ public:
     std::size_t ChannelCount() const;
 
 private:
-    const ExecutionControlDestination m_destination;
     mutable std::mutex m_mutex;
     std::map<std::pair<std::string, std::string>, std::shared_ptr<ExecutionControlClient>> m_clients;
 };

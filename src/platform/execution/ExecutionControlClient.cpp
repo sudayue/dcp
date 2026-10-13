@@ -13,39 +13,24 @@
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
-struct ExecutionControlClient::Impl
-{
-    brpc::Channel channel;
-    ExecutionControlDestination destination;
-};
-ExecutionControlClient::ExecutionControlClient(
-    std::string endpoint, ExecutionControlDestination destination, int timeout
-)
-    : m_impl(std::make_unique<Impl>())
+ExecutionControlClient::ExecutionControlClient(std::string endpoint, int timeoutMs)
+    : m_channel(std::make_unique<brpc::Channel>())
 {
     net::RequireFixed("执行状态端点", endpoint);
-    if (destination != ExecutionControlDestination::kPlugin && destination != ExecutionControlDestination::kNode) {
-        throw std::invalid_argument("执行控制客户端目的地必须为节点或插件");
-    }
-    if (timeout <= 0) {
+    if (timeoutMs <= 0) {
         throw std::invalid_argument("执行状态RPC超时必须为正数");
     }
-    m_impl->destination = destination;
     brpc::ChannelOptions options;
-    options.timeout_ms = timeout;
-    options.connect_timeout_ms = timeout;
+    options.timeout_ms = timeoutMs;
+    options.connect_timeout_ms = timeoutMs;
     options.max_retry = 0;
     options.backup_request_ms = -1;
-    if (m_impl->channel.Init(endpoint.c_str(), &options) != 0) {
+    if (m_channel->Init(endpoint.c_str(), &options) != 0) {
         throw std::runtime_error("执行状态通道初始化失败");
     }
 }
 ExecutionControlClient::~ExecutionControlClient() = default;
 
-ExecutionControlChannels::ExecutionControlChannels(ExecutionControlDestination destination)
-    : m_destination(destination)
-{
-}
 std::shared_ptr<ExecutionControlClient> ExecutionControlChannels::Acquire(
     const std::string& endpoint, const std::string& instanceId, const std::function<bool()>& current
 )
@@ -54,13 +39,13 @@ std::shared_ptr<ExecutionControlClient> ExecutionControlChannels::Acquire(
     const auto key = std::make_pair(endpoint, instanceId);
     if (!current()) {
         m_clients.erase(key);
-        return std::make_shared<ExecutionControlClient>(endpoint, m_destination);
+        return std::make_shared<ExecutionControlClient>(endpoint);
     }
     const auto found = m_clients.find(key);
     if (found != m_clients.end()) {
         return found->second;
     }
-    auto client = std::make_shared<ExecutionControlClient>(endpoint, m_destination);
+    auto client = std::make_shared<ExecutionControlClient>(endpoint);
     m_clients.emplace(key, client);
     return client;
 }
@@ -85,13 +70,8 @@ std::optional<execution_contract::ExecutionState> ExecutionControlClient::Query(
     request.set_expected_instance_id(expectedInstanceId);
     execution::v10::ExecutionStateResponse response;
     brpc::Controller controller;
-    if (m_impl->destination == ExecutionControlDestination::kPlugin) {
-        execution::v10::ExecutionControlService_Stub stub(&m_impl->channel);
-        stub.QueryExecutionState(&controller, &request, &response, nullptr);
-    } else {
-        execution::v10::ExecutionControlService_Stub stub(&m_impl->channel);
-        stub.QueryExecutionState(&controller, &request, &response, nullptr);
-    }
+    execution::v10::ExecutionControlService_Stub stub(m_channel.get());
+    stub.QueryExecutionState(&controller, &request, &response, nullptr);
     if (controller.Failed() || !response.has_state()) {
         return std::nullopt;
     }
@@ -113,13 +93,8 @@ bool ExecutionControlClient::Cancel(
     request.set_reason(protocol::v10::WriteExecutionCode(reason));
     execution::v10::ExecutionControlResponse response;
     brpc::Controller controller;
-    if (m_impl->destination == ExecutionControlDestination::kPlugin) {
-        execution::v10::ExecutionControlService_Stub stub(&m_impl->channel);
-        stub.CancelExecution(&controller, &request, &response, nullptr);
-    } else {
-        execution::v10::ExecutionControlService_Stub stub(&m_impl->channel);
-        stub.CancelExecution(&controller, &request, &response, nullptr);
-    }
+    execution::v10::ExecutionControlService_Stub stub(m_channel.get());
+    stub.CancelExecution(&controller, &request, &response, nullptr);
     return !controller.Failed() && response.accepted();
 }
 

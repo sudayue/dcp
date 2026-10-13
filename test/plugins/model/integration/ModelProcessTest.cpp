@@ -313,7 +313,7 @@ public:
         m_tasks = std::make_unique<TaskCoordinator>(m_controlId, m_workers, std::move(port));
         m_tasks->ConfigureLifecycle([](const NodeDispatchTarget& target, const std::string& taskId,
                                        ExecutionCode reason) {
-            ExecutionControlClient control(target.endpoint, ExecutionControlDestination::kNode);
+            ExecutionControlClient control(target.endpoint);
             return control.Cancel(taskId, reason, target.nodeInstanceId);
         });
         m_taskRpc = std::make_unique<TaskControlRpc>(*m_tasks, m_controlId, 1024 * 1024);

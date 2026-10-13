@@ -82,7 +82,8 @@ InvokeChildStream 先经本机验证当前任务绑定和插件 token；combined
 观察器取消未授权任务时须在账本锁内复核当前授权事实，迟到取消不能抹去已有完整接管事实。
 
 集合 Call 使用 CallOptions 配置并发窗口、失败策略和每叶结果上限，与单次 Call 共用一个调用端口。
-PreparedChildCall 的惰性重载使用五个显式参数；保留旧 string 重载，旧显式结果上限优先于选项值。
+string 与 PreparedChildCall 的惰性重载均使用五个显式参数，结果上限只由 CallOptions.maxResultSize 提供。
+惰性摘要直接使用 CallItemSummary 的向量（CallSummary 别名），不增加单字段对象或保留已消费的正文。
 混合实例只有一份 RuntimeAdmission，会话及 maxRetainedInputBytes 同时计入 Compute、Workflow 根输入和集合输入，预留保持到集合及回调捕获
 释放；单集合 maxCallInputBytes 不能替代全局预留。停止查询异常隔离；恢复排队时的根终止也须
 请求未收敛子调用取消并保留 executionMayContinue。输入排空不代表零字节子 RPC 的真实尾部已排空。

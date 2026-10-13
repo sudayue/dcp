@@ -336,6 +336,37 @@ TEST_F(JobRegistryTest, PublishingDeadlineIsVisibleWhileFsyncRemainsBlocked)
     EXPECT_EQ(m_store->UsedSize(), 0U);
 }
 
+TEST_F(JobRegistryTest, PublishingCancellationWinsWhileFsyncRemainsBlocked)
+{
+    ASSERT_TRUE(Create("a"));
+    ASSERT_TRUE(m_jobs->MarkRunning("a"));
+    auto reference = test::MakeJobResult("data");
+    const auto& expected = std::get<ExecutionSuccess>(reference.value);
+    auto outcome = TaskOutcome::Succeeded(expected.resultEncoding, payload::Payload("data"), "", expected.receipt);
+    storageGate.Arm(SlowOperation::kSync);
+    bool accepted = true;
+    std::thread completion([&] { accepted = m_jobs->CompleteTask("a", std::move(outcome)); });
+    EXPECT_TRUE(storageGate.Wait());
+    auto cancellation = std::async(std::launch::async, [&] { return m_jobs->CancelJob("a"); });
+    const bool cancelledWhileBlocked = cancellation.wait_for(50ms) == std::future_status::ready;
+    EXPECT_TRUE(cancelledWhileBlocked);
+    if (cancelledWhileBlocked) {
+        EXPECT_EQ(Find("a").state, JobState::kCancelled);
+        EXPECT_EQ(Find("a").failureStage, JobFailureStage::kCancellation);
+        EXPECT_EQ(m_store->UsedSize(), 32U);
+    }
+    storageGate.Release();
+    completion.join();
+    EXPECT_TRUE(cancellation.get());
+    EXPECT_FALSE(accepted);
+    EXPECT_EQ(Find("a").state, JobState::kCancelled);
+    EXPECT_EQ(m_store->EntryCount(), 0U);
+    EXPECT_EQ(m_store->UsedSize(), 0U);
+    auto result = m_jobs->AcquireResult("a");
+    ASSERT_TRUE(std::holds_alternative<JobResultFailure>(result));
+    EXPECT_EQ(std::get<JobResultFailure>(result).code, JobResultCode::kFailed);
+}
+
 TEST_F(JobRegistryTest, RootStreamWritesReservedFinalFileAndCompletesWithoutSecondPublication)
 {
     ASSERT_TRUE(Create("a"));
@@ -357,8 +388,12 @@ TEST_F(JobRegistryTest, RootStreamWritesReservedFinalFileAndCompletesWithoutSeco
     ASSERT_TRUE(m_jobs->CompleteTask(
         "a", TaskOutcome::Succeeded(expected.resultEncoding, std::move(body), "", expected.receipt)
     ));
-    EXPECT_EQ(Find("a").state, JobState::kSucceeded);
-    EXPECT_EQ(Find("a").result->size, 4U);
+    const auto completed = Find("a");
+    EXPECT_EQ(completed.state, JobState::kSucceeded);
+    if (!completed.result.has_value()) {
+        FAIL() << "成功结果缺少存储元数据";
+    }
+    EXPECT_EQ(completed.result->size, 4U);
     auto download = m_jobs->AcquireResult("a");
     ASSERT_TRUE(std::holds_alternative<JobResultLease>(download));
     EXPECT_EQ(Read(std::get<JobResultLease>(download)), "data");

@@ -2,6 +2,7 @@
 #include "JobRegistry.h"
 
 #include <chrono>
+#include <exception>
 #include <mutex>
 #include <utility>
 
@@ -150,34 +151,6 @@ bool JobRegistry::CompleteTask(const std::string& jobId, TaskOutcome outcome)
     } else {
         status = {std::get<execution_contract::ExecutionFailure>(std::move(outcome.value)), std::move(outcome.message)};
     }
-    return CompleteResult(
-        jobId, std::move(status), std::move(metadata),
-        [this, &jobId, &outcome](JobTimePoint, std::string& error) {
-            const auto& body = std::get<TaskSuccess>(outcome.value).result;
-            if (body.IsStoredBy(m_store, jobId)) {
-                return true;
-            }
-            auto published = m_store.Publish(
-                jobId, body.ByteSize(),
-                [&body](
-                    std::size_t offset, char* buffer, std::size_t length, std::size_t& received, std::string& message
-                ) { return body.Read(offset, buffer, length, received, message); },
-                body.Digest()
-            );
-            if (const auto* failure = std::get_if<ResultStoreFailure>(&published)) {
-                error = failure->message;
-                return false;
-            }
-            return true;
-        }
-    );
-}
-
-bool JobRegistry::CompleteResult(
-    const std::string& jobId, TaskReport outcome, std::optional<JobResultMetadata> metadata,
-    const std::function<bool(JobTimePoint, std::string&)>& publish
-)
-{
     std::optional<JobRecord> record;
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
@@ -187,44 +160,52 @@ bool JobRegistry::CompleteResult(
         return false;
     }
     auto stage = JobFailureStage::kExecution;
-    if (outcome.IsSucceeded() && !metadata) {
-        outcome = TaskReport::Failed(ExecutionCode::kInternal, "成功结果缺少完整元数据");
+    if (status.IsSucceeded() && !metadata) {
+        status = TaskReport::Failed(ExecutionCode::kInternal, "成功结果缺少完整元数据");
     }
-    if (outcome.IsSucceeded() && metadata) {
+    if (status.IsSucceeded() && metadata) {
         if (auto error = ValidateSuccessfulResult(*record, *metadata)) {
-            outcome = TaskReport::Failed(ExecutionCode::kInternal, std::move(*error), {}, std::nullopt, true);
+            status = TaskReport::Failed(ExecutionCode::kInternal, std::move(*error), {}, std::nullopt, true);
         }
     }
     if (m_clockNow() >= record->deadline) {
         stage = JobFailureStage::kDeadline;
-        outcome = TaskReport::Failed(
-            ExecutionCode::kTimeout, "结果返回时 Job 执行期限已到", {}, std::nullopt, outcome.ExecutionMayContinue()
+        status = TaskReport::Failed(
+            ExecutionCode::kTimeout, "结果返回时 Job 执行期限已到", {}, std::nullopt, status.ExecutionMayContinue()
         );
     }
-    if (outcome.IsSucceeded()) {
-        std::string error;
+    if (status.IsSucceeded()) {
         try {
-            const bool published = publish(record->deadline, error);
-            if (!published) {
-                stage = JobFailureStage::kStorage;
-                outcome = TaskReport::Failed(ExecutionCode::kInternal, "结果存储发布失败：" + error);
+            const auto& body = std::get<TaskSuccess>(outcome.value).result;
+            if (!body.IsStoredBy(m_store, jobId)) {
+                auto published = m_store.Publish(
+                    jobId, body.ByteSize(),
+                    [&body](
+                        std::size_t offset, char* buffer, std::size_t length, std::size_t& received,
+                        std::string& message
+                    ) { return body.Read(offset, buffer, length, received, message); },
+                    body.Digest()
+                );
+                if (const auto* failure = std::get_if<ResultStoreFailure>(&published)) {
+                    stage = JobFailureStage::kStorage;
+                    status = TaskReport::Failed(ExecutionCode::kInternal, "结果存储发布失败：" + failure->message);
+                }
             }
         } catch (const std::exception& exception) {
             stage = JobFailureStage::kStorage;
-            outcome =
-                TaskReport::Failed(ExecutionCode::kInternal, "结果存储发布异常：" + std::string(exception.what()));
+            status = TaskReport::Failed(ExecutionCode::kInternal, "结果存储发布异常：" + std::string(exception.what()));
         } catch (...) {
             stage = JobFailureStage::kStorage;
-            outcome = TaskReport::Failed(ExecutionCode::kInternal, "结果存储发布发生未知异常");
+            status = TaskReport::Failed(ExecutionCode::kInternal, "结果存储发布发生未知异常");
         }
     }
     const auto now = m_clockNow();
     const auto wallNow = m_wallClockNow();
-    if (outcome.IsSucceeded() && now >= record->deadline) {
+    if (status.IsSucceeded() && now >= record->deadline) {
         stage = JobFailureStage::kDeadline;
-        outcome = TaskReport::Failed(ExecutionCode::kTimeout, "结果发布时 Job 执行期限已到");
+        status = TaskReport::Failed(ExecutionCode::kTimeout, "结果发布时 Job 执行期限已到");
     }
-    if (outcome.IsSucceeded() && metadata) {
+    if (status.IsSucceeded() && metadata) {
         metadata->expiresAt = now + record->resultRetention;
         metadata->expiresAtWall = wallNow + record->resultRetention;
         stage = JobFailureStage::kNone;
@@ -238,8 +219,8 @@ bool JobRegistry::CompleteResult(
         std::lock_guard<bthread::Mutex> lock(m_mutex);
         const auto commitNow = m_clockNow();
         const auto commitWall = m_wallClockNow();
-        if (outcome.IsSucceeded() && commitNow >= record->deadline) {
-            outcome = TaskReport::Failed(ExecutionCode::kTimeout, "结果提交时 Job 执行期限已到");
+        if (status.IsSucceeded() && commitNow >= record->deadline) {
+            status = TaskReport::Failed(ExecutionCode::kTimeout, "结果提交时 Job 执行期限已到");
             metadata.reset();
             stage = JobFailureStage::kDeadline;
             discard = true;
@@ -247,8 +228,8 @@ bool JobRegistry::CompleteResult(
             metadata->expiresAt = commitNow + record->resultRetention;
             metadata->expiresAtWall = commitWall + record->resultRetention;
         }
-        committed = m_table.CompleteJob(jobId, outcome, std::move(metadata), stage, commitNow, commitWall);
-        discard = discard || (!committed && outcome.IsSucceeded());
+        committed = m_table.CompleteJob(jobId, status, std::move(metadata), stage, commitNow, commitWall);
+        discard = discard || (!committed && status.IsSucceeded());
     }
     if (discard) {
         m_store.Release(jobId);

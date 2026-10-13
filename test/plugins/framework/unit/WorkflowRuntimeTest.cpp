@@ -186,13 +186,70 @@ TEST(WorkflowContextTest, LazyConsumerExceptionBecomesFailureAndDoesNotRetainRes
                 [](std::size_t, ExecutionOutcome&&) -> std::optional<dcp::plugin::CallFailure> {
                     throw std::runtime_error("业务消费失败");
                 },
-                CallOptions{2, CallFailurePolicy::kStopPending, 456}, 123
+                CallOptions{2, CallFailurePolicy::kStopPending, 123}
             );
-    ASSERT_EQ(summary.items.size(), 2U);
-    const auto& failure = std::get<dcp::plugin::CallFailure>(summary.items[0]);
+    ASSERT_EQ(summary.size(), 2U);
+    const auto& failure = std::get<dcp::plugin::CallFailure>(summary[0]);
     EXPECT_EQ(failure.code, ExecutionCode::kExecutionFailed);
     EXPECT_NE(failure.message.find("业务消费失败"), std::string::npos);
-    EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary.items[1]));
+    EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary[1]));
+}
+
+TEST(WorkflowContextTest, BatchAndLazyCallsUseOnlyOptionsBudgetOrInheritParentAndRejectZero)
+{
+    std::size_t batchCalls = 0;
+    std::size_t lazyCalls = 0;
+    WorkflowContext context(
+        [&batchCalls](std::vector<ExecutionCall> invocations, CallOptions, WorkflowContext::CallObserver) {
+            EXPECT_EQ(invocations.size(), 2U);
+            const auto expectedBudget = batchCalls == 0 ? 123U : 8192U;
+            ++batchCalls;
+            std::vector<ExecutionOutcome> outcomes;
+            for (const auto& invocation : invocations) {
+                EXPECT_EQ(invocation.maxResultSize, expectedBudget);
+                outcomes.push_back(Success("子结果"));
+            }
+            return outcomes;
+        },
+        [] { return false; }, {},
+        [&lazyCalls](
+            std::size_t count, WorkflowContext::InputPreparer prepare, CallOptions,
+            WorkflowContext::CallObserver consume
+        ) {
+            EXPECT_EQ(count, 2U);
+            const auto expectedBudget = lazyCalls == 0 ? 123U : 8192U;
+            ++lazyCalls;
+            for (std::size_t index = 0; index < count; ++index) {
+                auto prepared = prepare(index);
+                EXPECT_TRUE(std::holds_alternative<WorkflowContext::PreparedInvocation>(prepared));
+                const auto& invocation = std::get<WorkflowContext::PreparedInvocation>(prepared).invocation;
+                EXPECT_EQ(invocation.maxResultSize, expectedBudget);
+                auto output = Success("子结果");
+                EXPECT_TRUE(consume(index, output));
+            }
+            return std::vector<dcp::plugin::CallItemSummary>(count, dcp::plugin::CallNotDispatched{});
+        },
+        8192
+    );
+    const auto caller = context.ForPlugin("test.raw");
+    const CallOptions explicitBudget{2, CallFailurePolicy::kCollectAll, 123};
+    const CallOptions inheritedBudget{2, CallFailurePolicy::kCollectAll};
+    const CallOptions zeroBudget{2, CallFailurePolicy::kCollectAll, 0};
+    EXPECT_EQ(caller.Call("calculate", std::vector<std::string>{"first", "second"}, explicitBudget).size(), 2U);
+    EXPECT_EQ(caller.Call("calculate", std::vector<std::string>{"first", "second"}, inheritedBudget).size(), 2U);
+    EXPECT_THROW(
+        caller.Call("calculate", std::vector<std::string>{"first", "second"}, zeroBudget), std::invalid_argument
+    );
+
+    const auto prepare = [](std::size_t) -> dcp::plugin::CallResult<std::string> { return std::string("参数"); };
+    const auto consume = [](std::size_t, ExecutionOutcome&&) -> std::optional<dcp::plugin::CallFailure> {
+        return std::nullopt;
+    };
+    EXPECT_EQ(caller.Call("calculate", 2, prepare, consume, explicitBudget).size(), 2U);
+    EXPECT_EQ(caller.Call("calculate", 2, prepare, consume, inheritedBudget).size(), 2U);
+    EXPECT_THROW(caller.Call("calculate", 2, prepare, consume, zeroBudget), std::invalid_argument);
+    EXPECT_EQ(batchCalls, 2U);
+    EXPECT_EQ(lazyCalls, 2U);
 }
 
 TEST(WorkflowContextTest, PreparedChildOwnsRawBytesAndPreservesMissingTimeoutDefault)
@@ -253,8 +310,8 @@ TEST(WorkflowContextTest, LazyBridgeDistinguishesExplicitDefaultTimeoutFromMissi
                 [](std::size_t, ExecutionOutcome&&) -> std::optional<dcp::plugin::CallFailure> { return std::nullopt; },
                 CallOptions{4, CallFailurePolicy::kStopPending, 123}
             );
-    EXPECT_EQ(summary.items.size(), 2U);
-    for (const auto& item : summary.items) {
+    EXPECT_EQ(summary.size(), 2U);
+    for (const auto& item : summary) {
         EXPECT_TRUE(std::holds_alternative<dcp::execution_contract::ExecutionReceipt>(item));
     }
 }
@@ -304,7 +361,7 @@ PreparedDeadlineObservation ObservePreparedDeadlines(
                                    },
                                    CallOptions{2, failurePolicy}
                                );
-            observation.items = std::move(summary.items);
+            observation.items = std::move(summary);
             return Success("完成");
         });
     WorkflowRuntime runtime(std::move(handler), {}, std::make_shared<RuntimeActivity>(1), options);
@@ -423,8 +480,8 @@ TEST(WorkflowRuntimeTest, InlineFailureKeepsPreparedUnsentItemNotDispatched)
                     },
                     CallOptions{2, CallFailurePolicy::kStopPending}
                 );
-        EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallFailure>(summary.items[0]));
-        EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary.items[1]));
+        EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallFailure>(summary[0]));
+        EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary[1]));
         return Success("完成");
     });
     WorkflowRuntime runtime(
@@ -471,8 +528,8 @@ TEST(WorkflowRuntimeTest, LazyCallStopsPreparationAtFirstConsumptionFailure)
                 );
         EXPECT_EQ(prepared, (std::vector<int>{1, 2}));
         EXPECT_EQ(consumed, (std::vector<std::size_t>{0, 1}));
-        EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallFailure>(summary.items[1]));
-        EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary.items[2]));
+        EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallFailure>(summary[1]));
+        EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary[2]));
         return Success("完成");
     });
     WorkflowRuntime runtime(
@@ -517,9 +574,9 @@ TEST(WorkflowRuntimeTest, LazyPreparationReservesBytesBeforeNextItemAndRollsBack
                                      }
                                  );
         EXPECT_EQ(prepared, 3U);
-        EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary.items[0]));
-        EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallFailure>(summary.items[2]));
-        EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary.items[3]));
+        EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary[0]));
+        EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallFailure>(summary[2]));
+        EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary[3]));
         EXPECT_EQ(admission->Snapshot().inputSize, 0U);
         return Success("rollback");
     });
@@ -570,8 +627,8 @@ TEST(WorkflowRuntimeTest, LazyCollectAllPreservesOutOfOrderReceiptsWithoutAccumu
                     {2, CallFailurePolicy::kCollectAll}
                 );
         EXPECT_EQ(values, (std::vector<int>{1, 2, 0, 4, 5, 6}));
-        EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallFailure>(summary.items[2]));
-        EXPECT_TRUE(std::holds_alternative<dcp::execution_contract::ExecutionReceipt>(summary.items[5]));
+        EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallFailure>(summary[2]));
+        EXPECT_TRUE(std::holds_alternative<dcp::execution_contract::ExecutionReceipt>(summary[5]));
         return Success("ordered");
     });
     WorkflowRuntime runtime(
@@ -1520,9 +1577,9 @@ TEST(WorkflowRuntimeTest, BusinessDecodeFailureStopsFollowingLazyDispatch)
                         },
                         {1, CallFailurePolicy::kStopPending}
                     );
-            EXPECT_EQ(std::get<dcp::plugin::CallFailure>(summary.items[0]).code, ExecutionCode::kExecutionFailed);
-            EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary.items[1]));
-            EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary.items[2]));
+            EXPECT_EQ(std::get<dcp::plugin::CallFailure>(summary[0]).code, ExecutionCode::kExecutionFailed);
+            EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary[1]));
+            EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary[2]));
             return Success("checked");
         }),
         [&dispatched](BoundExecution, ExecutionDone done) {

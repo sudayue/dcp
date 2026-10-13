@@ -276,12 +276,10 @@ public:
         );
         tasks.ConfigureLifecycle(
             [](const auto& token, const auto& task) {
-                return ExecutionControlClient(token.rpcEndpoint, ExecutionControlDestination::kPlugin)
-                    .Query(task, token.instanceId);
+                return ExecutionControlClient(token.rpcEndpoint).Query(task, token.instanceId);
             },
             [](const auto& token, const auto& task, auto reason) {
-                return ExecutionControlClient(token.rpcEndpoint, ExecutionControlDestination::kPlugin)
-                    .Cancel(task, reason, token.instanceId);
+                return ExecutionControlClient(token.rpcEndpoint).Cancel(task, reason, token.instanceId);
             },
             [](const auto&, const auto&) { return true; }
         );

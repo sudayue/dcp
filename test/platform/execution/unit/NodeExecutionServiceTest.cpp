@@ -1150,7 +1150,7 @@ TEST_F(TaskSubscriptionTest, ClassifiedFailureConfirmationCannotReviveCancelledB
 
 TEST(ExecutionControlChannelsTest, CurrentInstanceReuseAndRetirementPreserveBorrowedOwnership)
 {
-    ExecutionControlChannels channels(ExecutionControlDestination::kPlugin);
+    ExecutionControlChannels channels;
     const std::string endpoint = "127.0.0.1:9201";
     const auto id = GenerateUuidV4();
     auto first = channels.Acquire(endpoint, id, [] { return true; });
