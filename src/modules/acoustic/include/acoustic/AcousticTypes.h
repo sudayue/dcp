@@ -11,151 +11,41 @@
 #include <variant>
 #include <vector>
 
+#include "AcousticValueTypes.h"
+
 namespace dcp::acoustic {
-/** @brief ACT/MIX 沿用双源逐点 dB 算术平均，方位不反转。 */
-enum class CalculationMode
-{
-    kSingle = 0,
-    kAct = 1,
-    kMix = 2
-};
-enum class SourceRole
-{
-    kSingle = 0,
-    kTransmit = 1,
-    kReceive = 2
-};
-
-/** @brief 显式半空间材料，衰减单位 dB/波长，密度单位 g/cm³；零值不表示默认材料。 */
-struct BottomMaterial
-{
-    double compressionalSpeed = 0.0;        ///< 单位：m/s。
-    double compressionalAttenuation = 0.0;  ///< 单位：dB/波长。
-    double shearSpeed = 0.0;                ///< 单位：m/s。
-    double shearAttenuation = 0.0;          ///< 单位：dB/波长。
-    double density = 0.0;                   ///< 单位：g/cm³。
-};
-
-/** @brief 原 FastAcoustic 已输出 TL 的三种声场累积模式。 */
-enum class FieldMode
-{
-    kIncoherent = 0,
-    kCoherent = 1,
-    kSemiCoherent = 2
-};
-/** @brief 传播波束；与原 G/g/B/b/S/C/R 选择一一对应。 */
-enum class BeamType
-{
-    kGeometricCartesian = 0,
-    kGeometricRayCentered = 1,
-    kGaussianCartesian = 2,
-    kGaussianRayCentered = 3,
-    kGaussianSimple = 4,
-    kCervenyCartesian = 5,
-    kCervenyRayCentered = 6
-};
-enum class BeamWidth
-{
-    kMinimum = 0,
-    kSpaceFilling = 1,
-    kWkb = 2,
-    kCerveny = 3,
-    kNone = 4
-};
-enum class BeamCurvature
-{
-    kSingle = 0,
-    kDouble = 1,
-    kZero = 2
-};
-enum class SoundSpeedInterpolation
-{
-    kLinear = 0,
-    kN2Linear = 1,
-    kPchip = 2,
-    kCubic = 3,
-    kQuadratic = 4
-};
-enum class SurfaceBoundary
-{
-    kVacuum = 0,
-    kRigid = 1
-};
-/** @brief 原吸收公式选择，保留原 set_AttenUnit 同时作用于水体与底质的行为。 */
-enum class AbsorptionModel
-{
-    kNone = 0,
-    kThorp = 1,
-    kFrancoisGarrison = 2
-};
-/** @brief 原六种材料衰减单位；与三种吸收模型独立选择，旧协议缺失时为 dB/波长。 */
-enum class AttenuationUnit
-{
-    kDbPerWavelength = 0,
-    kDbPerMeterKilohertz = 1,
-    kParameterLoss = 2,
-    kDbPerMeter = 3,
-    kNepersPerMeter = 4,
-    kQualityFactor = 5
-};
-enum class BottomBoundary
-{
-    kHalfSpace = 0,
-    kVacuum = 1,
-    kRigid = 2
-};
-/** @brief 垂直阵的显式配置；所有深度与阵元间距均为米。 */
+/** @brief 垂直阵准备配置；actual 唯一维护实际阵元、指向和相位配置，数量与间距只用于生成。 */
 struct VerticalArrayParameters
 {
     bool enabled = false;
     std::size_t elementCount = 0;
-    double elementSpacing = 2.54;       ///< 单位：m。
-    std::vector<double> elementDepths;  ///< 单位：m。
-    double steeringAngle = 0.0;         ///< 单位：度。
-    bool normalizePower = true;
-    int phaseSign = -1;
+    double elementSpacing = 2.54;  ///< 单位：m。
+    VerticalArray actual;
 
-    /** @brief 逐值精确比较全部配置，包括未启用时的字段；浮点不使用容差。 */
+    /** @brief 比较全部生成与实际配置，包括未启用时的字段；浮点不使用容差。 */
     bool operator==(const VerticalArrayParameters& other) const
     {
         return enabled == other.enabled && elementCount == other.elementCount &&
-               elementSpacing == other.elementSpacing && elementDepths == other.elementDepths &&
-               steeringAngle == other.steeringAngle && normalizePower == other.normalizePower &&
-               phaseSign == other.phaseSign;
+               elementSpacing == other.elementSpacing && actual == other.actual;
     }
     bool operator!=(const VerticalArrayParameters& other) const { return !(*this == other); }
 };
-/** @brief 求解参数；角度为度，步长为米。零步长沿用原自动步长规则。 */
+/** @brief 本地准备与求解配置；实际 solver 字段只有 SolverSettings 一份定义。 */
 struct SolverParameters
 {
-    FieldMode fieldMode = FieldMode::kIncoherent;
-    BeamType beamType = BeamType::kGeometricCartesian;
-    BeamWidth beamWidth = BeamWidth::kMinimum;
-    BeamCurvature beamCurvature = BeamCurvature::kSingle;
-    bool beamShift = false;
-    SoundSpeedInterpolation soundSpeedInterpolation = SoundSpeedInterpolation::kLinear;
+    SolverSettings settings;
     SurfaceBoundary surfaceBoundary = SurfaceBoundary::kVacuum;
     BottomBoundary bottomBoundary = BottomBoundary::kHalfSpace;
     AbsorptionModel absorptionModel = AbsorptionModel::kNone;
     AttenuationUnit attenuationUnit = AttenuationUnit::kDbPerWavelength;
-    std::size_t rayCount = 1001;
-    double minLaunchAngle = -80.0;  ///< 单位：度。
-    double maxLaunchAngle = 80.0;   ///< 单位：度。
-    double step = 0.0;              ///< 单位：m。
-    double boxRange = 0.0;          ///< 单位：m。
-    double boxDepth = 0.0;          ///< 单位：m。
     VerticalArrayParameters verticalArray;
 
-    /** @brief 逐值精确比较固定求解配置；不进行单位转换、参数归一化或浮点容差判断。 */
+    /** @brief 逐值比较完整配置，不进行单位转换、规范化或浮点容差判断。 */
     bool operator==(const SolverParameters& other) const
     {
-        return fieldMode == other.fieldMode && beamType == other.beamType && beamWidth == other.beamWidth &&
-               beamCurvature == other.beamCurvature && beamShift == other.beamShift &&
-               soundSpeedInterpolation == other.soundSpeedInterpolation && surfaceBoundary == other.surfaceBoundary &&
+        return settings == other.settings && surfaceBoundary == other.surfaceBoundary &&
                bottomBoundary == other.bottomBoundary && absorptionModel == other.absorptionModel &&
-               attenuationUnit == other.attenuationUnit && rayCount == other.rayCount &&
-               minLaunchAngle == other.minLaunchAngle && maxLaunchAngle == other.maxLaunchAngle && step == other.step &&
-               boxRange == other.boxRange && boxDepth == other.boxDepth && verticalArray == other.verticalArray;
+               attenuationUnit == other.attenuationUnit && verticalArray == other.verticalArray;
     }
     bool operator!=(const SolverParameters& other) const { return !(*this == other); }
 };
@@ -168,17 +58,6 @@ struct NoPropagationSpec
     double depthStep = 0.0;  ///< 原索引深度增量，单位米；输出固定 70 层。
     SolverParameters solver;
 };
-/** @brief 请求矩形接收网格；实际坐标轴由求解器返回。 */
-struct ReceiverGrid
-{
-    double startRange = 0.0;  ///< 单位：m。
-    double endRange = 0.0;    ///< 单位：m。
-    std::size_t rangeCount = 0;
-    double startDepth = 0.0;  ///< 单位：m。
-    double endDepth = 0.0;    ///< 单位：m。
-    std::size_t depthCount = 0;
-};
-
 /** @brief 自有声速场；空距离轴表示一维剖面，否则 speed 按深度主序排列。 */
 struct SoundSpeedField
 {
@@ -220,39 +99,6 @@ struct SectionField
     double minTl = 0.0;         ///< 单位：dB。
     double displayMinTl = 0.0;  ///< 单位：dB。
     SolverParameters effectiveParameters;
-};
-
-/** @brief 实际数据来源；fingerprint 是读取时的稳定文件标识，观测标志表示实际处理。 */
-struct DataSourceRecord
-{
-    std::string datasetId;
-    std::string quantity;
-    std::string fingerprint;
-    std::size_t timeIndex = 0;
-    bool observationsApplied = false;
-
-    /** @brief 比较完整的实际来源身份及处理记录。 */
-    bool operator==(const DataSourceRecord& other) const
-    {
-        return datasetId == other.datasetId && quantity == other.quantity && fingerprint == other.fingerprint &&
-               timeIndex == other.timeIndex && observationsApplied == other.observationsApplied;
-    }
-    bool operator!=(const DataSourceRecord& other) const { return !(*this == other); }
-};
-
-/** @brief 声学准备的实际来源、规则和告警；不含传输与求解身份。 */
-struct PreparationRecord
-{
-    std::vector<DataSourceRecord> provenance;
-    std::string preparationRule = "global.fast.v1";
-    std::vector<std::string> warnings;
-
-    /** @brief 比较完整准备记录；来源和告警均保留顺序。 */
-    bool operator==(const PreparationRecord& other) const
-    {
-        return provenance == other.provenance && preparationRule == other.preparationRule && warnings == other.warnings;
-    }
-    bool operator!=(const PreparationRecord& other) const { return !(*this == other); }
 };
 
 /** @brief 自有断面结果。tl 为深度主序，不同断面可以有不同深度轴。
@@ -298,6 +144,14 @@ struct SectionResultContract
     double sourceDepth = 0.0;  ///< 单位：m。
     ReceiverGrid grid;
     SolverParameters effectiveParameters;
+    PreparationRecord preparation;
+};
+/** @brief v2 成功物理结果的固定合同；不含任务键、运行状态或生成阵元的中间配置。 */
+struct FieldResultContract
+{
+    Source source;
+    ReceiverGrid grid;
+    SolverSettings effectiveSolver;
     PreparationRecord preparation;
 };
 struct ResultFailure
@@ -407,11 +261,14 @@ inline void InputContract::ValidateInput(const SectionInput& task)
         throw std::invalid_argument(failure->message);
     }
     Require(
-        solver.rayCount >= 2 && solver.rayCount <= kMaxRays && std::isfinite(solver.minLaunchAngle) &&
-            std::isfinite(solver.maxLaunchAngle) && solver.minLaunchAngle >= -180.0 && solver.maxLaunchAngle <= 180.0 &&
-            solver.maxLaunchAngle > solver.minLaunchAngle && std::isfinite(solver.step) && solver.step >= 0.0 &&
-            std::isfinite(solver.boxRange) && solver.boxRange > grid.endRange && solver.boxRange <= 10000000.0 &&
-            std::isfinite(solver.boxDepth) && solver.boxDepth > 0.0 && solver.boxDepth <= 100000.0,
+        solver.settings.rayCount >= 2 && solver.settings.rayCount <= kMaxRays &&
+            std::isfinite(solver.settings.minLaunchAngle) && std::isfinite(solver.settings.maxLaunchAngle) &&
+            solver.settings.minLaunchAngle >= -180.0 && solver.settings.maxLaunchAngle <= 180.0 &&
+            solver.settings.maxLaunchAngle > solver.settings.minLaunchAngle && std::isfinite(solver.settings.step) &&
+            solver.settings.step >= 0.0 && std::isfinite(solver.settings.boxRange) &&
+            solver.settings.boxRange > grid.endRange && solver.settings.boxRange <= 10000000.0 &&
+            std::isfinite(solver.settings.boxDepth) && solver.settings.boxDepth > 0.0 &&
+            solver.settings.boxDepth <= 100000.0,
         "射线、步长或计算箱体参数无效"
     );
     const auto& environment = task.medium;
@@ -423,7 +280,7 @@ inline void InputContract::ValidateInput(const SectionInput& task)
         Require(sound.range.front() <= 0.0 && sound.range.back() >= 0.0, "二维声速轴未包含原点");
     }
     Require(
-        !sound.range.empty() || solver.soundSpeedInterpolation != SoundSpeedInterpolation::kQuadratic,
+        !sound.range.empty() || solver.settings.soundSpeedInterpolation != SoundSpeedInterpolation::kQuadratic,
         "二维插值要求距离声速矩阵"
     );
     const auto columns = std::max<std::size_t>(1, sound.range.size());
@@ -452,7 +309,7 @@ inline void InputContract::ValidateInput(const SectionInput& task)
         sound.depth.front() <= 0.0 &&
             (!sound.range.empty() ||
              (sound.depth.back() >= *std::max_element(bathymetry.waterDepth.begin(), bathymetry.waterDepth.end()) &&
-              solver.boxDepth > grid.endDepth)),
+              solver.settings.boxDepth > grid.endDepth)),
         "声速深度轴未覆盖海水边界"
     );
     Require(!environment.bottomMaterials.empty(), "必须显式提供底质，不能使用隐式默认值");
@@ -516,32 +373,35 @@ inline double InputContract::AxisValue(double start, double end, std::size_t cou
 
 inline FieldMode InputContract::EffectiveFieldMode(const SolverParameters& parameters) noexcept
 {
-    return parameters.verticalArray.enabled ? FieldMode::kCoherent : parameters.fieldMode;
+    return parameters.verticalArray.enabled ? FieldMode::kCoherent : parameters.settings.fieldMode;
 }
 inline std::optional<InputFailure> InputContract::CheckParameters(const SolverParameters& solver)
 {
     const auto& array = solver.verticalArray;
-    if (static_cast<unsigned>(solver.fieldMode) > 2 || static_cast<unsigned>(solver.beamType) > 6 ||
-        static_cast<unsigned>(solver.beamWidth) > 4 || static_cast<unsigned>(solver.beamCurvature) > 2 ||
-        static_cast<unsigned>(solver.soundSpeedInterpolation) > 4 ||
+    if (static_cast<unsigned>(solver.settings.fieldMode) > 2 || static_cast<unsigned>(solver.settings.beamType) > 6 ||
+        static_cast<unsigned>(solver.settings.beamWidth) > 4 ||
+        static_cast<unsigned>(solver.settings.beamCurvature) > 2 ||
+        static_cast<unsigned>(solver.settings.soundSpeedInterpolation) > 4 ||
         static_cast<unsigned>(solver.surfaceBoundary) > 1 || static_cast<unsigned>(solver.bottomBoundary) > 2 ||
         static_cast<unsigned>(solver.absorptionModel) > 2 || static_cast<unsigned>(solver.attenuationUnit) > 5 ||
-        solver.rayCount < 2 || solver.rayCount > kMaxRays || !std::isfinite(solver.minLaunchAngle) ||
-        !std::isfinite(solver.maxLaunchAngle) || solver.minLaunchAngle < -180.0 || solver.maxLaunchAngle > 180.0 ||
-        solver.minLaunchAngle >= solver.maxLaunchAngle || !std::isfinite(solver.step) || solver.step < 0.0 ||
-        !std::isfinite(solver.boxRange) || solver.boxRange < 0.0 || !std::isfinite(solver.boxDepth) ||
-        solver.boxDepth < 0.0 || !std::isfinite(array.elementSpacing) || array.elementSpacing <= 0.0 ||
-        !std::isfinite(array.steeringAngle) || (array.phaseSign != -1 && array.phaseSign != 1) ||
-        array.elementCount > kMaxElements || array.elementDepths.size() > kMaxElements ||
-        (array.enabled && array.elementCount == 0 && array.elementDepths.empty()) ||
-        !std::all_of(array.elementDepths.begin(), array.elementDepths.end(), [](double depth) {
+        solver.settings.rayCount < 2 || solver.settings.rayCount > kMaxRays ||
+        !std::isfinite(solver.settings.minLaunchAngle) || !std::isfinite(solver.settings.maxLaunchAngle) ||
+        solver.settings.minLaunchAngle < -180.0 || solver.settings.maxLaunchAngle > 180.0 ||
+        solver.settings.minLaunchAngle >= solver.settings.maxLaunchAngle || !std::isfinite(solver.settings.step) ||
+        solver.settings.step < 0.0 || !std::isfinite(solver.settings.boxRange) || solver.settings.boxRange < 0.0 ||
+        !std::isfinite(solver.settings.boxDepth) || solver.settings.boxDepth < 0.0 ||
+        !std::isfinite(array.elementSpacing) || array.elementSpacing <= 0.0 ||
+        !std::isfinite(array.actual.steeringAngle) || (array.actual.phaseSign != -1 && array.actual.phaseSign != 1) ||
+        array.elementCount > kMaxElements || array.actual.elementDepths.size() > kMaxElements ||
+        (array.enabled && array.elementCount == 0 && array.actual.elementDepths.empty()) ||
+        !std::all_of(array.actual.elementDepths.begin(), array.actual.elementDepths.end(), [](double depth) {
             return std::isfinite(depth);
         })) {
         return InputFailure{"求解枚举、射线、角度、箱体或垂直阵参数无效"};
     }
-    if (solver.beamType == BeamType::kCervenyRayCentered ||
-        (solver.beamType == BeamType::kCervenyCartesian &&
-         (solver.beamWidth == BeamWidth::kNone || solver.beamWidth == BeamWidth::kCerveny))) {
+    if (solver.settings.beamType == BeamType::kCervenyRayCentered ||
+        (solver.settings.beamType == BeamType::kCervenyCartesian &&
+         (solver.settings.beamWidth == BeamWidth::kNone || solver.settings.beamWidth == BeamWidth::kCerveny))) {
         return InputFailure{"原 TL 核心尚未实现所选 Cerveny 组合"};
     }
     return std::nullopt;
@@ -565,20 +425,22 @@ inline std::optional<InputFailure> InputContract::CheckSource(
             "声源落在有效海水边界之外"
         );
         Require(
-            array.elementCount <= kMaxElements && array.elementDepths.size() <= kMaxElements &&
+            array.elementCount <= kMaxElements && array.actual.elementDepths.size() <= kMaxElements &&
                 std::isfinite(array.elementSpacing) && array.elementSpacing > 0.0 &&
-                std::isfinite(array.steeringAngle) && (array.phaseSign == -1 || array.phaseSign == 1),
+                std::isfinite(array.actual.steeringAngle) &&
+                (array.actual.phaseSign == -1 || array.actual.phaseSign == 1),
             "垂直阵配置含无效标量或超限"
         );
-        for (const auto depth : array.elementDepths) {
+        for (const auto depth : array.actual.elementDepths) {
             Require(std::isfinite(depth), "垂直阵显式深度含非有限值");
         }
         if (array.enabled) {
-            const auto count = array.elementDepths.empty() ? array.elementCount : array.elementDepths.size();
+            const auto count =
+                array.actual.elementDepths.empty() ? array.elementCount : array.actual.elementDepths.size();
             Require(
                 count >= 1 && count <= kMaxElements && std::isfinite(array.elementSpacing) &&
-                    array.elementSpacing > 0.0 && std::isfinite(array.steeringAngle) &&
-                    (array.phaseSign == -1 || array.phaseSign == 1),
+                    array.elementSpacing > 0.0 && std::isfinite(array.actual.steeringAngle) &&
+                    (array.actual.phaseSign == -1 || array.actual.phaseSign == 1),
                 "垂直阵参数无效"
             );
             for (std::size_t index = 0; index < count; ++index) {
@@ -617,9 +479,9 @@ inline double InputContract::SourceElementDepth(
     double sourceDepth, const VerticalArrayParameters& array, std::size_t index
 )
 {
-    if (!array.elementDepths.empty()) {
-        Require(index < array.elementDepths.size(), "显式阵元索引越界");
-        return array.elementDepths[index];
+    if (!array.actual.elementDepths.empty()) {
+        Require(index < array.actual.elementDepths.size(), "显式阵元索引越界");
+        return array.actual.elementDepths[index];
     }
     Require(array.elementCount > 0 && index < array.elementCount, "生成阵元索引越界");
     const double centerIndex = 0.5 * static_cast<double>(array.elementCount - 1);
@@ -633,12 +495,12 @@ inline InputContract InputContract::NormalizeParameters(
 {
     InputContract effective;
     effective.fieldMode = InputContract::EffectiveFieldMode(requested);
-    effective.soundSpeedInterpolation = requested.soundSpeedInterpolation;
-    effective.boxRange = static_cast<float>(requested.boxRange / 1000.0) * 1000.0;
-    effective.boxDepth = static_cast<float>(requested.boxDepth);
-    effective.step = static_cast<float>(requested.step);
-    effective.minLaunchAngle = static_cast<float>(requested.minLaunchAngle);
-    effective.maxLaunchAngle = static_cast<float>(requested.maxLaunchAngle);
+    effective.soundSpeedInterpolation = requested.settings.soundSpeedInterpolation;
+    effective.boxRange = static_cast<float>(requested.settings.boxRange / 1000.0) * 1000.0;
+    effective.boxDepth = static_cast<float>(requested.settings.boxDepth);
+    effective.step = static_cast<float>(requested.settings.step);
+    effective.minLaunchAngle = static_cast<float>(requested.settings.minLaunchAngle);
+    effective.maxLaunchAngle = static_cast<float>(requested.settings.maxLaunchAngle);
     effective.automaticStep = std::abs(effective.step) < 1e-6;
     if (effective.automaticStep) {
         const double lastDepth = grid.depthCount == 1 ? grid.startDepth : grid.endDepth;
@@ -659,13 +521,13 @@ inline InputContract InputContract::NormalizeParameters(
 
 inline void InputContract::ApplyTo(SolverParameters& parameters) const noexcept
 {
-    parameters.fieldMode = fieldMode;
-    parameters.boxRange = boxRange;
-    parameters.boxDepth = boxDepth;
-    parameters.step = step;
-    parameters.minLaunchAngle = minLaunchAngle;
-    parameters.maxLaunchAngle = maxLaunchAngle;
-    parameters.soundSpeedInterpolation = soundSpeedInterpolation;
+    parameters.settings.fieldMode = fieldMode;
+    parameters.settings.boxRange = boxRange;
+    parameters.settings.boxDepth = boxDepth;
+    parameters.settings.step = step;
+    parameters.settings.minLaunchAngle = minLaunchAngle;
+    parameters.settings.maxLaunchAngle = maxLaunchAngle;
+    parameters.settings.soundSpeedInterpolation = soundSpeedInterpolation;
 }
 inline std::optional<std::size_t> InputContract::ResultBytes(const ReceiverGrid& grid)
 {

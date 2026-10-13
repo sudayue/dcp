@@ -48,19 +48,22 @@ def checked(arguments, directory):
     return result.stdout
 
 
-def input_request(mode="Single", depth=100.0, large=False):
-    sources = {"mode": mode, "source_depth": depth}
-    if mode != "Single":
-        sources = {"mode": mode, "transmit_depth": 100.0, "receive_depth": 150.0}
-    return {"longitude": 150.0, "latitude": 30.0, "frequency": 500.0,
-        "bearings": [90.0, 0.0, 90.0], "sources": sources, "max_range": 5000.0,
-        "range_step": 20.0 if large else 500.0, "depth_step": 50.0 if large else 200.0,
-        "solver": {"ray_count": 31},
-        "environment": {"sound_speed": {"dataset_id": "sound"}, "bathymetry": {"dataset_id": "bottom"},
-            "bottom_range": [], "bottom_materials": [{"compressional_speed": 1600.0,
-                "compressional_attenuation": 0.5, "shear_speed": 0.0,
-                "shear_attenuation": 0.0, "density": 1.8}]}}
-
+def input_request(dataset_directory, mode="Single", depth=100.0, large=False):
+    return {"plan": {
+        "sourceFiles": {"soundSpeedFilePath": str(dataset_directory / "sp_1.nc"),
+                        "bathymetryFilePath": str(dataset_directory / "GEBCO_2022.nc"),
+                        "sedimentFilePath": str(dataset_directory / "SedimetData")},
+        "propagation": {"acType": 0, "calMonth": 1, "directions": [90.0, 0.0, 90.0],
+                        "calRange": 5.0, "rangeResolution": 0.02 if large else 0.5,
+                        "depthResolution": 10.0 if large else 200.0},
+        "cases": [{"longitude": 120.5, "latitude": 20.5, "frequency": 500.0,
+                   "sonarDepth": 100.0, "targetDepth": depth if mode == "Single" else 150.0,
+                   "calType": {"Single": 3, "ACT": 4, "MIX": 5}[mode]}]},
+        "task": {"AcousticParamsData": {"modelCode": 14, "attnUnit": "dB/lambda", "attn": "Thorp",
+                    "surfaceType": "vacuum", "bottomType": "halfspace", "anglesStart": -89.0,
+                    "anglesEnd": 89.0, "deltas": 0.0, "anglesNumRays": 31,
+                    "runType": "Incoherent", "beamType": "B"},
+                 "acoustics": {"dataOrigionType": 0, "arraymode": 0, "arrayangle": 0.0}}}
 
 class ContainerProcess:
     """前台docker客户端与唯一测试容器；信号显式发送给容器内正式入口。"""
@@ -188,8 +191,9 @@ def run(args):
                 "solver_threads": args.threads, "execution_timeout": 0, "shutdown_timeout": 5000}
             if "calculate" in operations:
                 result["datasets"] = [
-                    {"dataset_id": "sound", "layout": "DirectSoundSpeed", "path": str(dataset_directory / "sp_1.nc")},
-                    {"dataset_id": "bottom", "layout": "GEBCO", "path": str(dataset_directory / "GEBCO_2026.nc")}]
+                    {"dataset_id": "sound", "layout": "GlobalSoundSpeed", "path": str(dataset_directory / "sp_1.nc"),
+                     "resource_root": str(dataset_directory), "calendar_month": 1},
+                    {"dataset_id": "bottom", "layout": "GebcoElevation", "path": str(dataset_directory / "GEBCO_2022.nc")}]
             return result
 
         try:
@@ -247,50 +251,152 @@ def run(args):
                 output = root / f"{name}.pb"
                 output.write_bytes(body)
                 result = json.loads(checked([consumer, output], root))
-                assert result["calculation_id"] == job
-                assert [section["bearing"] for section in result["sections"]] == [90.0, 0.0, 90.0]
-                role_count = 1 if payload["sources"]["mode"] == "Single" else 2
-                assert len(result["executions"]) == 3 * role_count
-                for index, receipt in enumerate(result["executions"]):
-                    assert receipt["section_index"] == index // role_count
-                    expected_role = 0 if role_count == 1 else 1 + index % role_count
-                    assert receipt["source_role"] == expected_role
+                assert result["version"] == 2 and result["calculation_id"] == job
+                assert len(result["cases"]) == len(payload["plan"]["cases"])
+                expected_keys = []
+                for case_index, (actual_case, expected_case) in enumerate(zip(result["cases"], payload["plan"]["cases"])):
+                    assert actual_case["index"] == case_index
+                    parameters = actual_case["parameters"]
+                    assert parameters["position"] == {"longitude": expected_case["longitude"],
+                                                       "latitude": expected_case["latitude"]}
+                    assert parameters["frequency"] == expected_case["frequency"]
+                    assert parameters["sonar_depth"] == expected_case["sonarDepth"]
+                    assert parameters["target_depth"] == expected_case["targetDepth"]
+                    assert parameters["cal_type"] == expected_case["calType"]
+                    assert parameters["ac_type"] == payload["plan"]["propagation"]["acType"]
+                    calculated = expected_case["calType"] in (4, 5) or parameters["ac_type"] == 0
+                    assert actual_case["outcome"] == (1 if calculated else 2)
+                    directions = actual_case["directions"]
+                    assert [item["direction"] for item in directions] == payload["plan"]["propagation"]["directions"]
+                    for index, direction in enumerate(directions):
+                        assert direction["index"] == index
+                        field = direction["field"]
+                        if not calculated:
+                            assert field["data"] is None and field["statistics"]["minimum"] is None
+                            assert field["statistics"]["display_threshold"] == (160.0 if index == 0 else 0.0)
+                            assert not direction["sources"] and not direction["preparation"]["sources"]
+                            continue
+                        data = field["data"]
+                        assert data is not None
+                        ranges, depths, loss = data["grid"]["ranges"], data["grid"]["depths"], data["loss"]
+                        assert ranges[0] == depths[0] == 0.0 and ranges[-1] == 5000.0
+                        assert len(loss) == len(ranges) * len(depths) and all(math.isfinite(value) for value in loss)
+                        assert field["statistics"]["minimum"] == min(loss)
+                        assert math.isfinite(field["statistics"]["display_threshold"])
+                        roles = [3, 2] if expected_case["calType"] in (4, 5) else [1]
+                        assert [source["role"] for source in direction["sources"]] == roles
+                        for summary in direction["sources"]:
+                            source = summary["source"]
+                            assert source["frequency"] == expected_case["frequency"] and source["array"] is None
+                            assert source["depth"] == (expected_case["sonarDepth"] if summary["role"] == 2
+                                                       else expected_case["targetDepth"])
+                            assert summary["original_statistics"]["minimum"] is not None
+                            if summary["effective_solver"] is not None:
+                                expected_keys.append({"case_index": case_index, "direction_index": index,
+                                                      "role": summary["role"]})
+                                assert summary["effective_solver"]["rays"]["count"] == 31
+                        assert len(direction["preparation"]["sources"]) == 5
+                        assert {source["quantity"] for source in direction["preparation"]["sources"]} == {
+                            "sound_speed.m_per_s", "water_depth.m", "bottom.sound_speed.m_per_s", "bottom.attenuation.raw", "bottom.density.g_per_cm3"}
+                        assert all(source["dataset_id"] and source["fingerprint"]
+                                   for source in direction["preparation"]["sources"])
+                assert [receipt["key"] for receipt in result["executions"]] == expected_keys
+                for receipt in result["executions"]:
                     assert receipt["plugin_id"] == "dcp.acoustic" and receipt["version"] == descriptor["version"]
                     assert receipt["package_digest"] == digest and receipt["operation"] == "solve_section"
                     uuid.UUID(receipt["plugin_instance_id"])
                     same = receipt["plugin_instance_id"] == state["execution_receipt"]["plugin_instance_id"]
                     assert same == (args.topology == "same_instance")
-                if args.topology == "remote":
+                if args.topology == "remote" and len(expected_keys) >= 2:
                     assert len({receipt["plugin_instance_id"] for receipt in result["executions"]}) == 2
-                for section in result["sections"]:
-                    assert section["range"][0] == section["depth"][0] == 0.0
-                    assert section["range"][-1] == 5000.0 and section["depth"][-1] > 150.0
-                    assert len(section["tl"]) == len(section["range"]) * len(section["depth"])
-                    assert all(math.isfinite(value) for value in section["tl"])
-                    assert section["parameter_count"] == role_count and section["provenance_count"] == 3
                 wait(lambda: (metrics := json.loads(request(base, "/api/dcp/v4/metrics")[2]))
                     and metrics["tasks"]["records"] == 0 and metrics["tasks"]["compute_invocations"] == 0
                     and metrics["payload"]["cached_size"] == 0 and metrics["payload"]["active_reads"] == 0)
                 return result, len(body)
 
-            tx, _ = calculate(input_request(depth=100.0), "single-tx")
-            rx, _ = calculate(input_request(depth=150.0), "single-rx")
+            tx, _ = calculate(input_request(dataset_directory, depth=100.0), "single-tx")
+            rx, _ = calculate(input_request(dataset_directory, depth=150.0), "single-rx")
             for mode in ("ACT", "MIX"):
-                result, _ = calculate(input_request(mode=mode), mode)
-                for actual, transmit, receive in zip(result["sections"], tx["sections"], rx["sections"]):
-                    assert actual["range"] == transmit["range"] == receive["range"]
-                    assert actual["depth"] == transmit["depth"] == receive["depth"]
-                    assert actual["source_depths"] == [100.0, 150.0]
-                    for value, left, right in zip(actual["tl"], transmit["tl"], receive["tl"]):
-                        assert abs(value - (left + right) / 2.0) <= 1e-10, "ACT/MIX未保持逐点dB算术平均"
-            _, large_bytes = calculate(input_request(large=True), "large")
+                result, _ = calculate(input_request(dataset_directory, mode=mode), mode)
+                for actual, transmit, receive in zip(result["cases"][0]["directions"],
+                                                     tx["cases"][0]["directions"], rx["cases"][0]["directions"]):
+                    actual, transmit, receive = (item["field"]["data"] for item in (actual, transmit, receive))
+                    assert actual["grid"] == transmit["grid"] == receive["grid"]
+                    for value, left, right in zip(actual["loss"], transmit["loss"], receive["loss"]):
+                        assert abs(value - (left + right) / 2.0) <= 1e-10, "ACT/MIX未保持逐索引dB算术平均"
+            multi = input_request(dataset_directory)
+            multi["plan"]["cases"].extend(input_request(dataset_directory, mode=mode)["plan"]["cases"][0]
+                                           for mode in ("ACT", "MIX"))
+            calculate(multi, "multiple-cases")
+            windowed = input_request(dataset_directory, mode="ACT")
+            windowed["plan"]["propagation"]["directions"] = [90.0, 0.0, 90.0] * 11
+            many, _ = calculate(windowed, "sixty-six-real-leaves")
+            assert len(many["executions"]) == 66, "正式Framework窗口不得误用maxQueued=63作业务叶数量上限"
+            local = input_request(dataset_directory, depth=1000.0)
+            local["task"]["AcousticParamsData"]["runType"] = "Ray"
+            local_result, _ = calculate(local, "local-no-propagation")
+            assert not local_result["executions"]
+            for direction in local_result["cases"][0]["directions"]:
+                assert len(direction["field"]["data"]["grid"]["depths"]) == 70
+                assert all(value == 160.0 for value in direction["field"]["data"]["loss"])
+                assert all(source["effective_solver"] is None for source in direction["sources"])
+            not_calculated = input_request(dataset_directory)
+            not_calculated["plan"]["propagation"]["acType"] = 1
+            not_calculated["plan"]["sourceFiles"]["soundSpeedFilePath"] = "never-read.nc"
+            not_calculated["task"]["AcousticParamsData"]["runType"] = "Unknown"
+            absent, _ = calculate(not_calculated, "not-calculated")
+            assert not absent["executions"]
+            _, large_bytes = calculate(input_request(dataset_directory, large=True), "large")
             assert large_bytes > 65536, "实际结果未覆盖大正文任务流"
+            # 先消费一个真实物理叶，公开进度及执行树仍有在途叶时取消父Job。
+            # 方向数超过默认四项窗口，保证首批真实结果消费后仍需派发下一批。
+            # 合法射线/步长兼顾Debug耗时，不用睡眠或生产testhook制造执行证据。
+            cancellable = input_request(dataset_directory, large=True)
+            cancellable["plan"]["propagation"]["directions"] *= 3
+            cancellable["task"]["AcousticParamsData"]["anglesNumRays"] = 501
+            cancellable["task"]["AcousticParamsData"]["deltas"] = 2.0
+            status, _, body = request(base, "/api/dcp/v4/plugins/acoustic/calculate",
+                json.dumps(cancellable).encode(), {"Content-Type": "application/json"})
+            assert status == 202, (status, body)
+            cancelling = json.loads(body)
+
+            def in_flight_physics():
+                reply = request(base, cancelling["status_url"])
+                assert reply[0] == 200, reply
+                state = json.loads(reply[2])
+                assert state["state"] not in ("succeeded", "failed", "timed_out", "cancelled"), state
+                metrics_reply = request(base, "/api/dcp/v4/metrics")
+                assert metrics_reply[0] == 200, metrics_reply
+                tasks = json.loads(metrics_reply[2])["tasks"]
+                progress = state["progress"]
+                if (state["state"] == "running" and progress["stage"] == "Calculating"
+                        and 0 < progress["completed"] < progress["total"]
+                        and tasks["root_trees"] >= 1 and tasks["records"] >= 2
+                        and tasks["compute_invocations"] >= 1 and tasks["active_calls"] >= 2):
+                    return {"job": state, "tasks": tasks}
+                return None
+
+            cancellation_evidence = wait(in_flight_physics, timeout=60)
+            (root / "cancel-in-flight.json").write_text(json.dumps(cancellation_evidence, ensure_ascii=False))
+            status, _, body = request(base, f"/api/dcp/v4/jobs/{cancelling['job_id']}/cancel", b"")
+            assert status == 200 and json.loads(body)["state"] == "cancelled", body
+            cancelled = wait(lambda: (state := json.loads(request(base, cancelling["status_url"])[2]))
+                and state["state"] == "cancelled" and state)
+            assert cancelled["progress"]["stage"] == "Cancelled", cancelled
+            assert request(base, cancelling["result_url"])[0] == 409, cancelled
+            wait(lambda: (metrics := json.loads(request(base, "/api/dcp/v4/metrics")[2]))
+                and metrics["tasks"]["records"] == 0 and metrics["tasks"]["compute_invocations"] == 0
+                and metrics["tasks"]["active_calls"] == 0 and metrics["tasks"]["root_trees"] == 0
+                and metrics["payload"]["cached_size"] == 0 and metrics["payload"]["active_reads"] == 0
+                and metrics["payload"]["reserved_size"] == 0 and metrics["payload"]["registered_files"] == 0)
+            assert json.loads(request(base, cancelling["status_url"])[2])["state"] == "cancelled"
+            assert request(base, cancelling["result_url"])[0] == 409
             assert request(base, "/api/dcp/v4/plugins/acoustic/solve_section", b"x",
                            {"Content-Type": "application/x-protobuf"})[0] == 404
             assert request(base, "/api/dcp/v3/plugins/dcp.acoustic/jobs", b"x",
                            {"Content-Type": "application/json"})[0] == 404
-            invalid = input_request()
-            invalid["sources"]["source_depth"] = -1
+            invalid = input_request(dataset_directory)
+            invalid["plan"]["cases"][0]["sonarDepth"] = 1.0
             status, _, body = request(base, "/api/dcp/v4/plugins/acoustic/calculate",
                                      json.dumps(invalid).encode(), {"Content-Type": "application/json"})
             assert status == 202, (status, body)
@@ -300,9 +406,10 @@ def run(args):
             assert request(base, failed["result_url"])[0] != 200, failure
             print(json.dumps({"topology": args.topology, "workflow_pid": workflow.pid, "threads": args.threads,
                               "modes": ["Single", "ACT", "MIX"], "large_result_size": large_bytes,
-                              "plugin_sha256": digest, "images": image_ids}, ensure_ascii=False))
+                              "plugin_sha256": digest, "images": image_ids,
+                              "cancelled_job": cancelling["job_id"], "in_flight_cancel": cancellation_evidence}, ensure_ascii=False))
         except Exception:
-            for evidence in [root / "last-job.json", *root.glob("*/logs/*.log")]:
+            for evidence in [root / "last-job.json", root / "cancel-in-flight.json", *root.glob("*/logs/*.log")]:
                 if evidence.is_file():
                     print(evidence, evidence.read_text(errors="replace")[-16000:])
             try:

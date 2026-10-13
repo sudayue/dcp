@@ -21,14 +21,14 @@ inline SectionInput InputFromReference(const nlohmann::json& input)
         {"Incoherent", FieldMode::kIncoherent},
         {"SemiCoherent", FieldMode::kSemiCoherent}
     };
-    task.solver.fieldMode = modes.at(input.at("RunType").get<std::string>());
+    task.solver.settings.fieldMode = modes.at(input.at("RunType").get<std::string>());
     const std::map<std::string, BeamType> beams{
         {"G", BeamType::kGeometricCartesian}, {"g", BeamType::kGeometricRayCentered},
         {"B", BeamType::kGaussianCartesian},  {"b", BeamType::kGaussianRayCentered},
         {"SGB", BeamType::kGaussianSimple},   {"C", BeamType::kCervenyCartesian},
         {"R", BeamType::kCervenyRayCentered}
     };
-    task.solver.beamType = beams.at(input.at("BeamType").get<std::string>());
+    task.solver.settings.beamType = beams.at(input.at("BeamType").get<std::string>());
     const auto& ssp = input.at("SSP");
     const std::map<std::string, SoundSpeedInterpolation> interpolation{
         {"cLinear", SoundSpeedInterpolation::kLinear},
@@ -37,7 +37,7 @@ inline SectionInput InputFromReference(const nlohmann::json& input)
         {"cCubic", SoundSpeedInterpolation::kCubic},
         {"Quad", SoundSpeedInterpolation::kQuadratic}
     };
-    task.solver.soundSpeedInterpolation = interpolation.at(ssp.at("interpType"));
+    task.solver.settings.soundSpeedInterpolation = interpolation.at(ssp.at("interpType"));
     if (ssp.value("Thorp", false)) {
         task.solver.absorptionModel = AbsorptionModel::kThorp;
     } else if (ssp.value("Franc_Garr", false)) {
@@ -52,12 +52,12 @@ inline SectionInput InputFromReference(const nlohmann::json& input)
     } else if (bottomType == "vacuum") {
         task.solver.bottomBoundary = BottomBoundary::kVacuum;
     }
-    task.solver.step = input.at("deltas").get<double>();
-    task.solver.boxRange = input.at("Box").at("r").get<double>() * 1000.0;
-    task.solver.boxDepth = input.at("Box").at("z").get<double>();
-    task.solver.rayCount = input.at("Angles").at("NumRays");
-    task.solver.minLaunchAngle = input.at("Angles").at("Start");
-    task.solver.maxLaunchAngle = input.at("Angles").at("End");
+    task.solver.settings.step = input.at("deltas").get<double>();
+    task.solver.settings.boxRange = input.at("Box").at("r").get<double>() * 1000.0;
+    task.solver.settings.boxDepth = input.at("Box").at("z").get<double>();
+    task.solver.settings.rayCount = input.at("Angles").at("NumRays");
+    task.solver.settings.minLaunchAngle = input.at("Angles").at("Start");
+    task.solver.settings.maxLaunchAngle = input.at("Angles").at("End");
     const auto& sound = input.at("SSP").at("Dim1");
     task.medium.soundSpeed.depth = sound.at("Depth").get<std::vector<double>>();
     task.medium.soundSpeed.speed = sound.at("C").get<std::vector<double>>();
@@ -72,9 +72,9 @@ inline SectionInput InputFromReference(const nlohmann::json& input)
         auto& array = task.solver.verticalArray;
         array.elementCount = vertical.at("ElementCount");
         array.elementSpacing = vertical.at("ElementSpacing");
-        array.steeringAngle = vertical.at("SteerAngleDeg");
-        array.normalizePower = vertical.at("NormalizePower");
-        array.phaseSign = vertical.at("PhaseSign");
+        array.actual.steeringAngle = vertical.at("SteerAngleDeg");
+        array.actual.normalizePower = vertical.at("NormalizePower");
+        array.actual.phaseSign = vertical.at("PhaseSign");
     }
     return task;
 }

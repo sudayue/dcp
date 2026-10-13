@@ -8,7 +8,7 @@
 
 #include "acoustic/Acoustic.h"
 #include "acoustic_protocol/AcousticProtocol.h"
-#include "acoustic_section_v1.pb.h"
+#include "acoustic_v2.pb.h"
 #include "environment/Environment.h"
 
 namespace dcp::acoustic {
@@ -28,9 +28,9 @@ PreparedSection Prepare(double originWaterDepth = 1000.0, double sourceDepth = 5
     parameters.maxRange = 2000.0;
     parameters.rangeStep = 100.0;
     parameters.depthStep = 10.0;
-    parameters.solver.rayCount = 91;
-    parameters.solver.minLaunchAngle = -29.9;
-    parameters.solver.maxLaunchAngle = 29.9;
+    parameters.solver.settings.rayCount = 91;
+    parameters.solver.settings.minLaunchAngle = -29.9;
+    parameters.solver.settings.maxLaunchAngle = 29.9;
     parameters.bottomRange = sample.materials.range;
     for (std::size_t i = 0; i < 2; ++i) {
         parameters.bottomMaterials.push_back(
@@ -46,16 +46,19 @@ PreparedSection Prepare(double originWaterDepth = 1000.0, double sourceDepth = 5
 }
 SectionInput Roundtrip(const PreparedSection& prepared)
 {
-    SectionIdentity identity{"original-physics", "actual-role", 0, SourceRole::kSingle, 0.0};
-    auto encoded = SectionCodec::EncodeTask(identity, prepared.preparation, prepared.input);
+    SectionTask task{{0, 0, SourceRole::kSingle}, prepared.input, prepared.preparation};
+    auto encoded = SectionCodec::EncodeTask(task);
     if (const auto* failure = std::get_if<SectionCodecFailure>(&encoded)) {
         throw std::runtime_error(failure->message);
     }
-    auto decoded = SectionCodec::DecodeTask(std::get<std::string>(encoded));
+    const auto& bytes = std::get<std::string>(encoded);
+    DecodeOptions decodeOptions;
+    decodeOptions.receivedCapacity = bytes.capacity() + 1;
+    auto decoded = SectionCodec::DecodeTask(bytes, decodeOptions);
     if (const auto* failure = std::get_if<SectionCodecFailure>(&decoded)) {
         throw std::runtime_error(failure->message);
     }
-    return std::get<SectionTaskMessage>(std::move(decoded)).input;
+    return std::get<SectionTask>(std::move(decoded)).input;
 }
 void CheckZeroOriginField(double sourceDepth)
 {
@@ -111,7 +114,7 @@ TEST(SampledPhysicsTest, ActualWireUsesPhysicalSixDecimalsAndSafeOriginalTail)
     EXPECT_EQ(input.medium.soundSpeed.speed[2], 1510.234568);
     EXPECT_EQ(input.medium.bottomMaterials[0].compressionalAttenuation, 0.41405);
     EXPECT_EQ(input.medium.bottomMaterials[0].density, 1.7305);
-    EXPECT_EQ(input.solver.boxDepth, 1000.0);
+    EXPECT_EQ(input.solver.settings.boxDepth, 1000.0);
     EXPECT_EQ(input.grid.endDepth, 1000.0);
     EXPECT_EQ(input.medium.soundSpeed.depth.back(), 500.0);
     EXPECT_LT(input.medium.bathymetry.range.back(), input.grid.endRange);
@@ -130,7 +133,7 @@ TEST(SampledPhysicsTest, EachFinalRoleInstallsOwnArrayWithoutCopyingEnvironment)
     VerticalArrayParameters array;
     array.enabled = true;
     array.elementCount = 18;
-    array.steeringAngle = 10.12345678;
+    array.actual.steeringAngle = 10.12345678;
     auto receive = PrepareSource(prepared, 50.12345678, array);
     auto transmit = PrepareSource(std::move(prepared), 30.7654321, array);
     ASSERT_TRUE(std::holds_alternative<PreparedSection>(receive));
@@ -140,19 +143,19 @@ TEST(SampledPhysicsTest, EachFinalRoleInstallsOwnArrayWithoutCopyingEnvironment)
     const auto tx = Roundtrip(std::get<PreparedSection>(transmit));
     EXPECT_EQ(rx.sourceDepth, 50.123457);
     EXPECT_EQ(tx.sourceDepth, 30.765432);
-    EXPECT_EQ(tx.solver.fieldMode, FieldMode::kCoherent);
-    EXPECT_EQ(tx.solver.verticalArray.steeringAngle, 10.123457);
-    ASSERT_EQ(rx.solver.verticalArray.elementDepths.size(), 18U);
-    ASSERT_EQ(tx.solver.verticalArray.elementDepths.size(), 18U);
+    EXPECT_EQ(tx.solver.settings.fieldMode, FieldMode::kCoherent);
+    EXPECT_EQ(tx.solver.verticalArray.actual.steeringAngle, 10.123457);
+    ASSERT_EQ(rx.solver.verticalArray.actual.elementDepths.size(), 18U);
+    ASSERT_EQ(tx.solver.verticalArray.actual.elementDepths.size(), 18U);
     for (std::size_t i = 0; i < 18; ++i) {
         EXPECT_EQ(
-            rx.solver.verticalArray.elementDepths[i], InputContract::SourceElementDepth(rx.sourceDepth, array, i)
+            rx.solver.verticalArray.actual.elementDepths[i], InputContract::SourceElementDepth(rx.sourceDepth, array, i)
         );
         EXPECT_EQ(
-            tx.solver.verticalArray.elementDepths[i], InputContract::SourceElementDepth(tx.sourceDepth, array, i)
+            tx.solver.verticalArray.actual.elementDepths[i], InputContract::SourceElementDepth(tx.sourceDepth, array, i)
         );
     }
-    EXPECT_NE(rx.solver.verticalArray.elementDepths, tx.solver.verticalArray.elementDepths);
+    EXPECT_NE(rx.solver.verticalArray.actual.elementDepths, tx.solver.verticalArray.actual.elementDepths);
 }
 TEST(SampledPhysicsTest, OriginalSourceAndArrayBoundaryRemainCalculatedInputs)
 {
@@ -169,7 +172,7 @@ TEST(SampledPhysicsTest, OriginalSourceAndArrayBoundaryRemainCalculatedInputs)
     array.elementCount = 18;
     auto installed = PrepareSource(prepared, 2.0, array);
     ASSERT_TRUE(std::holds_alternative<PreparedSection>(installed));
-    EXPECT_LT(Roundtrip(std::get<PreparedSection>(installed)).solver.verticalArray.elementDepths.front(), 0.0);
+    EXPECT_LT(Roundtrip(std::get<PreparedSection>(installed)).solver.verticalArray.actual.elementDepths.front(), 0.0);
 }
 TEST(SampledPhysicsTest, SourceOnOrOutsideBoundaryKeepsCalculatedGridAndOriginalZeroPressureStatistics)
 {
@@ -203,13 +206,13 @@ TEST(SampledPhysicsTest, ArrayElementsOutsideSurfaceDoNotDiscardValidElements)
     auto installed = PrepareSource(Prepare(), 2.0, array);
     ASSERT_TRUE(std::holds_alternative<PreparedSection>(installed));
     auto input = Roundtrip(std::get<PreparedSection>(installed));
-    ASSERT_LT(input.solver.verticalArray.elementDepths.front(), 0.0);
-    ASSERT_GT(input.solver.verticalArray.elementDepths.back(), 0.0);
+    ASSERT_LT(input.solver.verticalArray.actual.elementDepths.front(), 0.0);
+    ASSERT_GT(input.solver.verticalArray.actual.elementDepths.back(), 0.0);
     // 缩短观察距离和传播步数，仅验证越界声线退出不会丢弃有效阵元的贡献。
     input.grid.endRange = 100.0;
     input.grid.rangeCount = 11;
-    input.solver.boxRange = 1100.0;
-    input.solver.step = 50.0;
+    input.solver.settings.boxRange = 1100.0;
+    input.solver.settings.step = 50.0;
     SolverControl control;
     control.maxThreads = 1;
     auto solved = TlSolver::Solve(input, control);
@@ -241,13 +244,17 @@ TEST(SampledPhysicsTest, EighteenUnitAndModelSelectionsSurviveActualWire)
             EXPECT_EQ(decoded.solver.absorptionModel, model);
         }
     }
-    SectionIdentity identity{"invalid-unit", "actual-wire", 0, SourceRole::kSingle, 0.0};
-    auto encoded = SectionCodec::EncodeTask(identity, prepared.preparation, prepared.input);
+    SectionTask task{{0, 0, SourceRole::kSingle}, prepared.input, prepared.preparation};
+    auto encoded = SectionCodec::EncodeTask(task);
     ASSERT_TRUE(std::holds_alternative<std::string>(encoded));
-    v1::SectionTask message;
+    v2::AcousticPayload message;
     ASSERT_TRUE(message.ParseFromString(std::get<std::string>(encoded)));
-    message.mutable_solver()->set_attenuation_unit(6);
-    EXPECT_TRUE(std::holds_alternative<SectionCodecFailure>(SectionCodec::DecodeTask(message.SerializeAsString())));
+    auto* attenuation = message.mutable_section_task()->mutable_input()->mutable_medium()->mutable_attenuation();
+    attenuation->GetReflection()->SetEnumValue(attenuation, attenuation->GetDescriptor()->FindFieldByName("unit"), 7);
+    const auto invalidBytes = message.SerializeAsString();
+    DecodeOptions invalidOptions;
+    invalidOptions.receivedCapacity = invalidBytes.capacity() + 1;
+    EXPECT_TRUE(std::holds_alternative<SectionCodecFailure>(SectionCodec::DecodeTask(invalidBytes, invalidOptions)));
     auto invalid = prepared;
     invalid.input.medium.soundSpeed.speed.pop_back();
     EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(invalid.input)));

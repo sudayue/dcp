@@ -130,11 +130,11 @@ AcousticTaskParameters DefaultTask()
 {
     AcousticTaskParameters task;
     task.solver.absorptionModel = acoustic::AbsorptionModel::kThorp;
-    task.solver.beamType = acoustic::BeamType::kGaussianCartesian;
-    task.solver.rayCount = 301;
-    task.solver.minLaunchAngle = -89.0 + 0.1;
-    task.solver.maxLaunchAngle = 89.0 - 0.1;
-    task.solver.soundSpeedInterpolation = acoustic::SoundSpeedInterpolation::kQuadratic;
+    task.solver.settings.beamType = acoustic::BeamType::kGaussianCartesian;
+    task.solver.settings.rayCount = 301;
+    task.solver.settings.minLaunchAngle = -89.0 + 0.1;
+    task.solver.settings.maxLaunchAngle = 89.0 - 0.1;
+    task.solver.settings.soundSpeedInterpolation = acoustic::SoundSpeedInterpolation::kQuadratic;
     return task;
 }
 AcousticTaskParameters Parameters(const Json& root, bool needsObservation)
@@ -165,29 +165,29 @@ AcousticTaskParameters Parameters(const Json& root, bool needsObservation)
         } else if (bottom == "rigid") {
             task.solver.bottomBoundary = acoustic::BottomBoundary::kRigid;
         }
-        task.solver.minLaunchAngle = Number(TaskAt(block, "anglesStart")) + 0.1;
-        task.solver.maxLaunchAngle = Number(TaskAt(block, "anglesEnd")) - 0.1;
-        task.solver.step = Number(TaskAt(block, "deltas"));
+        task.solver.settings.minLaunchAngle = Number(TaskAt(block, "anglesStart")) + 0.1;
+        task.solver.settings.maxLaunchAngle = Number(TaskAt(block, "anglesEnd")) - 0.1;
+        task.solver.settings.step = Number(TaskAt(block, "deltas"));
         const auto rays = Integer<int>(TaskAt(block, "anglesNumRays"));
         if (rays < 0) {
             throw std::invalid_argument("原任务负声线数不能安全形成数组");
         }
-        task.solver.rayCount = static_cast<std::size_t>(rays);
+        task.solver.settings.rayCount = static_cast<std::size_t>(rays);
         task.runType = Text(TaskAt(block, "runType"));
-        task.solver.fieldMode = acoustic::FieldMode::kIncoherent;
+        task.solver.settings.fieldMode = acoustic::FieldMode::kIncoherent;
         if (task.runType == "Coherent") {
-            task.solver.fieldMode = acoustic::FieldMode::kCoherent;
+            task.solver.settings.fieldMode = acoustic::FieldMode::kCoherent;
         } else if (task.runType == "SemiCoherent") {
-            task.solver.fieldMode = acoustic::FieldMode::kSemiCoherent;
+            task.solver.settings.fieldMode = acoustic::FieldMode::kSemiCoherent;
         }
         const auto beam = Text(TaskAt(block, "beamType"));
-        task.solver.beamType = acoustic::BeamType::kGeometricCartesian;
+        task.solver.settings.beamType = acoustic::BeamType::kGeometricCartesian;
         if (beam == "B") {
-            task.solver.beamType = acoustic::BeamType::kGaussianCartesian;
+            task.solver.settings.beamType = acoustic::BeamType::kGaussianCartesian;
         } else if (beam == "SGB") {
-            task.solver.beamType = acoustic::BeamType::kGaussianSimple;
+            task.solver.settings.beamType = acoustic::BeamType::kGaussianSimple;
         } else if (beam == "C") {
-            task.solver.beamType = acoustic::BeamType::kCervenyCartesian;
+            task.solver.settings.beamType = acoustic::BeamType::kCervenyCartesian;
         }
     } catch (const MissingTaskPath&) {
         task = DefaultTask();
@@ -236,7 +236,69 @@ std::string Path(const Json& object, const char* name)
     }
     return path;
 }
+struct NormalizedInput
+{
+    AcousticSourceFiles sourceFiles;
+    AcousticPropagation propagation;
+    AcousticTaskParameters taskParameters;
+    std::vector<AcousticCase> cases;
+    std::string taskJson;
+};
+NormalizedInput Normalize(const Json& plan, const Json& task, std::string taskJson)
+{
+    NormalizedInput input;
+    input.taskJson = std::move(taskJson);
+    const auto& files = plan.at("sourceFiles");
+    input.sourceFiles = {
+        Path(files, "bathymetryFilePath"), Path(files, "soundSpeedFilePath"), Path(files, "sedimentFilePath")
+    };
+    const auto& propagation = plan.at("propagation");
+    auto& target = input.propagation;
+    target.acType = Integer<int>(propagation.at("acType"));
+    target.calMonth = Integer<std::size_t>(propagation.at("calMonth"));
+    target.directions = Numbers(propagation.at("directions"));
+    target.calRange = Number(propagation.at("calRange"));
+    target.rangeResolution = Number(propagation.at("rangeResolution"));
+    target.depthResolution = Number(propagation.at("depthResolution"));
+    if (target.directions.empty() || target.calRange < 5.0 || target.rangeResolution <= 0.0 ||
+        target.depthResolution <= 0.0 || !std::isfinite(target.calRange * 1000.0) ||
+        !std::isfinite(target.rangeResolution * 1000.0)) {
+        throw std::invalid_argument("原传播月份、方向、范围或步长无效；原入口要求至少5公里");
+    }
+    const auto& cases = plan.at("cases");
+    if (!cases.is_array() || cases.empty()) {
+        throw std::invalid_argument("声学计划必须含有序工况");
+    }
+    input.cases.reserve(cases.size());
+    bool needsObservation = false;
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+        const auto& item = cases[index];
+        auto value = AcousticCase::Create(
+            index, Number(item.at("longitude")), Number(item.at("latitude")), Number(item.at("frequency")),
+            Number(item.at("sonarDepth")), Number(item.at("targetDepth")), Integer<int>(item.at("calType"))
+        );
+        if (const auto* failure = std::get_if<acoustic::InputFailure>(&value)) {
+            throw std::invalid_argument(failure->message);
+        }
+        input.cases.push_back(std::get<AcousticCase>(std::move(value)));
+        needsObservation = needsObservation || input.cases.back().CalType() == 4 || input.cases.back().CalType() == 5;
+    }
+    input.taskParameters = Parameters(task, needsObservation);
+    return input;
+}
 }  // namespace
+
+AcousticInput::AcousticInput(
+    AcousticSourceFiles sourceFiles, AcousticPropagation propagation, AcousticTaskParameters taskParameters,
+    std::vector<AcousticCase> cases, std::string taskJson
+)
+    : m_sourceFiles(std::move(sourceFiles))
+    , m_propagation(std::move(propagation))
+    , m_taskParameters(std::move(taskParameters))
+    , m_cases(std::move(cases))
+    , m_taskJson(std::move(taskJson))
+{
+}
 
 std::variant<AcousticInput, acoustic::InputFailure> AcousticInput::Create(
     std::string_view planJson, std::string_view taskJson
@@ -247,49 +309,35 @@ std::variant<AcousticInput, acoustic::InputFailure> AcousticInput::Create(
             taskJson.size() > acoustic::kMaxCalculationRequestBytes - planJson.size()) {
             return acoustic::InputFailure{"声学计划与原任务正文为空或超过输入字节预算"};
         }
-        const auto plan = Json::parse(planJson);
-        const auto task = Json::parse(taskJson);
-        AcousticInput input;
-        input.m_taskJson.assign(taskJson);
-        const auto& files = plan.at("sourceFiles");
-        input.m_sourceFiles = {
-            Path(files, "bathymetryFilePath"), Path(files, "soundSpeedFilePath"), Path(files, "sedimentFilePath")
-        };
-        const auto& propagation = plan.at("propagation");
-        auto& target = input.m_propagation;
-        target.acType = Integer<int>(propagation.at("acType"));
-        target.calMonth = Integer<std::size_t>(propagation.at("calMonth"));
-        target.directions = Numbers(propagation.at("directions"));
-        target.calRange = Number(propagation.at("calRange"));
-        target.rangeResolution = Number(propagation.at("rangeResolution"));
-        target.depthResolution = Number(propagation.at("depthResolution"));
-        if (target.directions.empty() || target.calRange < 5.0 || target.rangeResolution <= 0.0 ||
-            target.depthResolution <= 0.0 || !std::isfinite(target.calRange * 1000.0) ||
-            !std::isfinite(target.rangeResolution * 1000.0)) {
-            return acoustic::InputFailure{"原传播月份、方向、范围或步长无效；原入口要求至少5公里"};
+        auto input = Normalize(Json::parse(planJson), Json::parse(taskJson), std::string(taskJson));
+        return AcousticInput(
+            std::move(input.sourceFiles), std::move(input.propagation), std::move(input.taskParameters),
+            std::move(input.cases), std::move(input.taskJson)
+        );
+    } catch (const MissingTaskPath&) {
+        return acoustic::InputFailure{"原观测缺少必要路径；原未初始化数组不能安全继续"};
+    } catch (const std::exception& failure) {
+        return acoustic::InputFailure{"原声学计划/任务规范化失败：" + std::string(failure.what())};
+    }
+}
+
+std::variant<AcousticInput, acoustic::InputFailure> AcousticInput::Create(std::string_view requestJson)
+{
+    try {
+        if (requestJson.empty() || requestJson.size() > acoustic::kMaxCalculationRequestBytes) {
+            return acoustic::InputFailure{"声学根JSON为空或超过16MiB"};
         }
-        const auto& cases = plan.at("cases");
-        if (!cases.is_array() || cases.empty()) {
-            return acoustic::InputFailure{"声学计划必须含有序工况"};
+        const auto root = Json::parse(requestJson);
+        if (!root.is_object() || root.size() != 2 || !root.contains("plan") || !root.contains("task") ||
+            !root.at("plan").is_object() || !root.at("task").is_object()) {
+            return acoustic::InputFailure{"声学根JSON必须仅含plan和task对象"};
         }
-        input.m_cases.reserve(cases.size());
-        bool needsObservation = false;
-        for (std::size_t index = 0; index < cases.size(); ++index) {
-            const auto& item = cases[index];
-            auto value = AcousticCase::Create(
-                index, Number(item.at("longitude")), Number(item.at("latitude")), Number(item.at("frequency")),
-                Number(item.at("sonarDepth")), Number(item.at("targetDepth")), Integer<int>(item.at("calType"))
-            );
-            if (const auto* failure = std::get_if<acoustic::InputFailure>(&value)) {
-                return *failure;
-            }
-            input.m_cases.push_back(std::get<AcousticCase>(std::move(value)));
-            if (input.m_cases.back().CalType() == 4 || input.m_cases.back().CalType() == 5) {
-                needsObservation = true;
-            }
-        }
-        input.m_taskParameters = Parameters(task, needsObservation);
-        return input;
+        const auto& task = root.at("task");
+        auto input = Normalize(root.at("plan"), task, task.dump());
+        return AcousticInput(
+            std::move(input.sourceFiles), std::move(input.propagation), std::move(input.taskParameters),
+            std::move(input.cases), std::move(input.taskJson)
+        );
     } catch (const MissingTaskPath&) {
         return acoustic::InputFailure{"原观测缺少必要路径；原未初始化数组不能安全继续"};
     } catch (const std::exception& failure) {

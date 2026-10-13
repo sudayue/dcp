@@ -149,10 +149,10 @@ TEST(TlSolverTest, HandlesDeepWaterWith102DynamicLayersAndNonDivisibleActualAxes
 {
     auto task = test_support::InputFromReference(ReadReference("Incoherent").at("input"));
     task.grid = {0.0, 5432.1, 19, 0.0, 3500.0, 23};
-    task.solver.boxRange = 6432.1;
-    task.solver.boxDepth = 4000.0;
-    task.solver.rayCount = 101;
-    task.solver.step = 50.0;
+    task.solver.settings.boxRange = 6432.1;
+    task.solver.settings.boxDepth = 4000.0;
+    task.solver.settings.rayCount = 101;
+    task.solver.settings.step = 50.0;
     auto& speed = task.medium.soundSpeed;
     speed.range = {-1000.0, 7000.0};
     speed.depth.clear();
@@ -175,10 +175,10 @@ TEST(TlSolverTest, HandlesShallowEnvironmentAndBoundedParallelExecution)
     auto task = test_support::InputFromReference(ReadReference("Incoherent").at("input"));
     task.sourceDepth = 50.0;
     task.grid = {0.0, 1234.5, 13, 0.0, 150.0, 15};
-    task.solver.boxRange = 2234.5;
-    task.solver.boxDepth = 650.0;
-    task.solver.rayCount = 201;
-    task.solver.step = 15.0;
+    task.solver.settings.boxRange = 2234.5;
+    task.solver.settings.boxDepth = 650.0;
+    task.solver.settings.rayCount = 201;
+    task.solver.settings.step = 15.0;
     task.medium.soundSpeed = {{}, {0.0, 650.0}, {1500.0, 1500.0}};
     task.medium.bathymetry = {{}, {150.0}};
     SolverControl control;
@@ -199,7 +199,7 @@ TEST(TlSolverTest, MovedInputAndReturnedFieldOwnIndependentLifetimes)
     output = SolverFailure{SolverFailureCode::kCanceled, "已释放临时结果"};
     EXPECT_EQ(field.tl, ReadReference("Incoherent").at("expected").at("tlDb").get<std::vector<double>>());
     EXPECT_DOUBLE_EQ(
-        field.effectiveParameters.step,
+        field.effectiveParameters.settings.step,
         static_cast<float>(ReadReference("Incoherent").at("input").at("deltas").get<double>())
     );
 }
@@ -368,7 +368,7 @@ TEST(TlSolverTest, PchipHandlesTwoThreeFourAndLongProfilesWithRepeatableOwnedFie
     const auto reference = ReadReference("Incoherent");
     for (const std::size_t count : {2U, 3U, 4U, 7U}) {
         auto input = test_support::InputFromReference(reference.at("input"));
-        input.solver.soundSpeedInterpolation = SoundSpeedInterpolation::kPchip;
+        input.solver.settings.soundSpeedInterpolation = SoundSpeedInterpolation::kPchip;
         auto& sound = input.medium.soundSpeed;
         sound.depth.resize(count);
         sound.speed.assign(count, 1500.0);
@@ -383,13 +383,13 @@ TEST(TlSolverTest, PchipHandlesTwoThreeFourAndLongProfilesWithRepeatableOwnedFie
         EXPECT_EQ(first.depth, second.depth);
         EXPECT_DOUBLE_EQ(first.minTl, second.minTl);
         EXPECT_DOUBLE_EQ(first.displayMinTl, second.displayMinTl);
-        EXPECT_EQ(first.effectiveParameters.soundSpeedInterpolation, SoundSpeedInterpolation::kPchip);
+        EXPECT_EQ(first.effectiveParameters.settings.soundSpeedInterpolation, SoundSpeedInterpolation::kPchip);
     }
 }
 TEST(TlSolverTest, NonuniformPchipProfilesRemainRepeatableAcrossConcurrentCalls)
 {
     auto input = test_support::InputFromReference(ReadReference("Incoherent").at("input"));
-    input.solver.soundSpeedInterpolation = SoundSpeedInterpolation::kPchip;
+    input.solver.settings.soundSpeedInterpolation = SoundSpeedInterpolation::kPchip;
     input.medium.soundSpeed = {{}, {0.0, 70.0, 260.0, 540.0, 1000.0}, {1490.0, 1502.0, 1488.0, 1495.0, 1510.0}};
     SolverControl control;
     control.maxThreads = 4;
@@ -425,16 +425,16 @@ SectionInput BudgetInput(const nlohmann::json& reference, SoundSpeedInterpolatio
     auto input = test_support::InputFromReference(reference.at("input"));
     input.grid.rangeCount = 5;
     input.grid.depthCount = 5;
-    input.solver.rayCount = 8;
-    input.solver.soundSpeedInterpolation = interpolation;
+    input.solver.settings.rayCount = 8;
+    input.solver.settings.soundSpeedInterpolation = interpolation;
     if (interpolation == SoundSpeedInterpolation::kQuadratic) {
         input.medium.soundSpeed = {{-1000.0, 7000.0}, {0.0, 1000.0}, {1500.0, 1500.0, 1500.0, 1500.0}};
     }
     if (array) {
-        input.solver.fieldMode = FieldMode::kCoherent;
+        input.solver.settings.fieldMode = FieldMode::kCoherent;
         input.solver.verticalArray.enabled = true;
         input.solver.verticalArray.elementCount = 2;
-        input.solver.verticalArray.elementDepths = {450.0, 550.0};
+        input.solver.verticalArray.actual.elementDepths = {450.0, 550.0};
     }
     return input;
 }
@@ -643,7 +643,7 @@ TEST(TlSolverTest, ReportsNumericalFailureInsteadOfFabricating120DbForSubnormalR
 {
     auto input = test_support::InputFromReference(ReadReference("Incoherent").at("input"));
     input.grid = {0.0, 1e-310, 2, 0.0, 1000.0, 11};
-    input.solver.rayCount = 2;
+    input.solver.settings.rayCount = 2;
     const auto outcome = TlSolver::Solve(std::move(input));
     ASSERT_TRUE(std::holds_alternative<SolverFailure>(outcome));
     EXPECT_EQ(std::get<SolverFailure>(outcome).code, SolverFailureCode::kNumericalError);
@@ -651,7 +651,7 @@ TEST(TlSolverTest, ReportsNumericalFailureInsteadOfFabricating120DbForSubnormalR
 TEST(TlSolverTest, FiniteLargeAndNegativeRangeRatiosKeepBoundedReceiverIndices)
 {
     auto input = test_support::InputFromReference(ReadReference("Incoherent").at("input"));
-    input.solver.rayCount = 2;
+    input.solver.settings.rayCount = 2;
     // 极窄但有限的接收轴使正常声线路径产生超过 int 范围的距离比；浮点限幅必须先于整数转换。
     for (const auto& range : {std::pair{0.0, 1e-6}, std::pair{5000.0, 5000.0 + 1e-6}}) {
         SCOPED_TRACE("receiverStart=" + std::to_string(range.first));
@@ -666,13 +666,13 @@ TEST(TlSolverTest, FiniteLargeAndNegativeRangeRatiosKeepBoundedReceiverIndices)
 TEST(TlSolverTest, ColocatedCoherentElementsMatchIndependentAmplitudeSuperposition)
 {
     auto input = test_support::InputFromReference(ReadReference("Coherent").at("input"));
-    input.solver.rayCount = 64;
+    input.solver.settings.rayCount = 64;
     const auto single = SolveTask(input);
     input.solver.verticalArray.enabled = true;
-    input.solver.verticalArray.elementDepths = {input.sourceDepth, input.sourceDepth};
+    input.solver.verticalArray.actual.elementDepths = {input.sourceDepth, input.sourceDepth};
     // 同相同址阵元：振幅相加。功率归一化时增益 sqrt(2)，否则增益 2。
     for (const bool normalize : {false, true}) {
-        input.solver.verticalArray.normalizePower = normalize;
+        input.solver.verticalArray.actual.normalizePower = normalize;
         const auto array = SolveTask(input);
         const double gainDb = (normalize ? 10.0 : 20.0) * std::log10(2.0);
         std::size_t compared = 0;
@@ -688,13 +688,13 @@ TEST(TlSolverTest, ColocatedCoherentElementsMatchIndependentAmplitudeSuperpositi
 TEST(TlSolverTest, ConstantMediumRemainsInvariantAcrossInterpolationAndThreadCounts)
 {
     auto input = test_support::InputFromReference(ReadReference("Coherent").at("input"));
-    input.solver.rayCount = 64;
+    input.solver.settings.rayCount = 64;
     input.medium.soundSpeed = {{}, {0.0, 250.0, 500.0, 1000.0}, {1500.0, 1500.0, 1500.0, 1500.0}};
     const auto expected = SolveTask(input);
     for (const auto interpolation :
          {SoundSpeedInterpolation::kLinear, SoundSpeedInterpolation::kN2Linear, SoundSpeedInterpolation::kPchip,
           SoundSpeedInterpolation::kCubic, SoundSpeedInterpolation::kQuadratic}) {
-        input.solver.soundSpeedInterpolation = interpolation;
+        input.solver.settings.soundSpeedInterpolation = interpolation;
         if (interpolation == SoundSpeedInterpolation::kQuadratic) {
             input.medium.soundSpeed.range = {0.0, 7000.0};
             input.medium.soundSpeed.speed.assign(8, 1500.0);

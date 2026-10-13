@@ -9,6 +9,7 @@ add_library(dcp_acoustic_execution STATIC
     src/calculation/AcousticDataCatalog.cpp
     src/calculation/AcousticEnvironmentPreparer.cpp
     src/calculation/AcousticWorkflow.cpp
+    src/calculation/CalculationSession.cpp
     src/execution/AcousticExecutor.cpp
 )
 target_include_directories(dcp_acoustic_execution

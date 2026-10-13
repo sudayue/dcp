@@ -75,7 +75,7 @@ std::variant<AcousticEnvironmentPreparer, PreparationFailure> AcousticEnvironmen
     sourceRequest.calendarMonth = resources.calendarMonth;
     sourceRequest.longitude = request.longitude;
     sourceRequest.latitude = request.latitude;
-    sourceRequest.queryRange = request.solver.boxRange;
+    sourceRequest.queryRange = request.solver.settings.boxRange;
     if (sourceRequest.queryRange == 0.0) {
         sourceRequest.queryRange = request.maxRange + 1000.0;
     }
@@ -245,7 +245,8 @@ std::variant<std::size_t, PreparationFailure> AcousticEnvironmentPreparer::Estim
 ) const
 {
     const auto& request = m_plan.Parameters();
-    const auto boxRangeM = request.solver.boxRange == 0.0 ? request.maxRange + 1000.0 : request.solver.boxRange;
+    const auto boxRangeM =
+        request.solver.settings.boxRange == 0.0 ? request.maxRange + 1000.0 : request.solver.settings.boxRange;
     const environment::GeographicSection section{
         request.longitude, request.latitude, request.bearings.front(), boxRangeM
     };
@@ -293,13 +294,16 @@ std::variant<PreparedSection, PreparationFailure> AcousticEnvironmentPreparer::P
     }
     const auto bearing = request.bearings[sectionIndex];
     auto solver = request.solver;
-    if (solver.boxRange == 0.0) {
-        solver.boxRange = request.maxRange + 1000.0;
+    if (solver.settings.boxRange == 0.0) {
+        solver.settings.boxRange = request.maxRange + 1000.0;
     }
-    if (!std::isfinite(solver.boxRange) || solver.boxRange <= request.maxRange || solver.boxRange > 10000000.0) {
+    if (!std::isfinite(solver.settings.boxRange) || solver.settings.boxRange <= request.maxRange ||
+        solver.settings.boxRange > 10000000.0) {
         return PreparationFailure{PreparationCode::kInvalidInput, "传播箱体范围必须大于接收范围"};
     }
-    const environment::GeographicSection sampledSection{request.longitude, request.latitude, bearing, solver.boxRange};
+    const environment::GeographicSection sampledSection{
+        request.longitude, request.latitude, bearing, solver.settings.boxRange
+    };
     auto sampled = ReadSources(sampledSection);
     if (const auto* failure = std::get_if<PreparationFailure>(&sampled)) {
         return *failure;
@@ -331,8 +335,8 @@ acoustic::SectionPreparationParameters AcousticEnvironmentPreparer::Parameters()
     parameters.rangeStep = request.rangeStep;
     parameters.depthStep = request.depthStep;
     parameters.solver = request.solver;
-    if (parameters.solver.boxRange == 0.0) {
-        parameters.solver.boxRange = request.maxRange + 1000.0;
+    if (parameters.solver.settings.boxRange == 0.0) {
+        parameters.solver.settings.boxRange = request.maxRange + 1000.0;
     }
     if (m_plan.ApplyObservation()) {
         parameters.observation = m_environment.observation;

@@ -54,17 +54,17 @@ SectionInput ReadInput(const Json& value)
     input.grid = {ranges.at("Start").get<double>(),    ranges.at("End").get<double>(),
                   ranges.at("NRr").get<std::size_t>(), depths.at("Start").get<double>(),
                   depths.at("End").get<double>(),      depths.at("NRz").get<std::size_t>()};
-    input.solver.fieldMode = FieldMode::kIncoherent;
-    input.solver.beamType = BeamType::kGaussianCartesian;
-    input.solver.soundSpeedInterpolation = SoundSpeedInterpolation::kQuadratic;
+    input.solver.settings.fieldMode = FieldMode::kIncoherent;
+    input.solver.settings.beamType = BeamType::kGaussianCartesian;
+    input.solver.settings.soundSpeedInterpolation = SoundSpeedInterpolation::kQuadratic;
     input.solver.absorptionModel = AbsorptionModel::kNone;
     input.solver.attenuationUnit = kUnits.at(sound.at("AttnUnit").get<std::string>());
-    input.solver.step = value.at("deltas").get<double>();
-    input.solver.boxRange = value.at("Box").at("r").get<double>() * 1000.0;
-    input.solver.boxDepth = value.at("Box").at("z").get<double>();
-    input.solver.rayCount = value.at("Angles").at("NumRays").get<std::size_t>();
-    input.solver.minLaunchAngle = value.at("Angles").at("Start").get<double>();
-    input.solver.maxLaunchAngle = value.at("Angles").at("End").get<double>();
+    input.solver.settings.step = value.at("deltas").get<double>();
+    input.solver.settings.boxRange = value.at("Box").at("r").get<double>() * 1000.0;
+    input.solver.settings.boxDepth = value.at("Box").at("z").get<double>();
+    input.solver.settings.rayCount = value.at("Angles").at("NumRays").get<std::size_t>();
+    input.solver.settings.minLaunchAngle = value.at("Angles").at("Start").get<double>();
+    input.solver.settings.maxLaunchAngle = value.at("Angles").at("End").get<double>();
     auto& profile = input.medium.soundSpeed;
     const auto& oneDimension = sound.at("Dim1");
     const auto& twoDimensions = sound.at("Dim2");
@@ -133,8 +133,9 @@ std::string UnitName(AttenuationUnit unit)
 Json Physical(const SectionInput& input, const SolverParameters& solver, std::size_t threads)
 {
     Require(
-        solver.fieldMode == FieldMode::kIncoherent && solver.beamType == BeamType::kGaussianCartesian &&
-            solver.soundSpeedInterpolation == SoundSpeedInterpolation::kQuadratic &&
+        solver.settings.fieldMode == FieldMode::kIncoherent &&
+            solver.settings.beamType == BeamType::kGaussianCartesian &&
+            solver.settings.soundSpeedInterpolation == SoundSpeedInterpolation::kQuadratic &&
             solver.surfaceBoundary == SurfaceBoundary::kVacuum && solver.bottomBoundary == BottomBoundary::kHalfSpace &&
             !solver.verticalArray.enabled,
         "实际 codec 或求解参数与直接参考的固定 TL 分支不一致"
@@ -181,9 +182,12 @@ Json Physical(const SectionInput& input, const SolverParameters& solver, std::si
         {"RecvDepth", {{"Start", input.grid.startDepth}, {"End", input.grid.endDepth}, {"NRz", input.grid.depthCount}}},
         {"RunType", "Incoherent"},
         {"BeamType", "B"},
-        {"deltas", solver.step},
-        {"Box", {{"r", solver.boxRange / 1000.0}, {"z", solver.boxDepth}}},
-        {"Angles", {{"Start", solver.minLaunchAngle}, {"End", solver.maxLaunchAngle}, {"NumRays", solver.rayCount}}},
+        {"deltas", solver.settings.step},
+        {"Box", {{"r", solver.settings.boxRange / 1000.0}, {"z", solver.settings.boxDepth}}},
+        {"Angles",
+         {{"Start", solver.settings.minLaunchAngle},
+          {"End", solver.settings.maxLaunchAngle},
+          {"NumRays", solver.settings.rayCount}}},
         {"SSP",
          {{"Thorp", solver.absorptionModel == AbsorptionModel::kThorp},
           {"Franc_Garr", solver.absorptionModel == AbsorptionModel::kFrancoisGarrison},
@@ -214,16 +218,19 @@ Json Physical(const SectionInput& input, const SolverParameters& solver, std::si
 
 SectionInput Roundtrip(const SectionInput& input)
 {
-    const SectionIdentity identity{"direct-none-reference", "direct-physical", 0, SourceRole::kSingle, 0.0};
-    auto encoded = SectionCodec::EncodeTask(identity, {}, input);
+    const SectionTask task{{0, 0, SourceRole::kSingle}, input, {}};
+    auto encoded = SectionCodec::EncodeTask(task);
     if (const auto* failure = std::get_if<SectionCodecFailure>(&encoded)) {
         throw std::runtime_error(failure->message);
     }
-    auto decoded = SectionCodec::DecodeTask(std::get<std::string>(encoded));
+    const auto& bytes = std::get<std::string>(encoded);
+    DecodeOptions decodeOptions;
+    decodeOptions.receivedCapacity = bytes.capacity() + 1;
+    auto decoded = SectionCodec::DecodeTask(bytes, decodeOptions);
     if (const auto* failure = std::get_if<SectionCodecFailure>(&decoded)) {
         throw std::runtime_error(failure->message);
     }
-    return std::get<SectionTaskMessage>(std::move(decoded)).input;
+    return std::get<SectionTask>(std::move(decoded)).input;
 }
 }  // namespace
 

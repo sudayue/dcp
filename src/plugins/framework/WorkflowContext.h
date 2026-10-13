@@ -4,6 +4,7 @@
 #ifndef DCP_PLUGINS_FRAMEWORK_WORKFLOW_CONTEXT_H
 #define DCP_PLUGINS_FRAMEWORK_WORKFLOW_CONTEXT_H
 
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
@@ -38,6 +39,7 @@ struct CallOptions
 {
     std::size_t maxInFlight = 4;
     CallFailurePolicy failurePolicy = CallFailurePolicy::kCollectAll;
+    std::optional<std::size_t> maxResultSize = std::nullopt;  ///< 每个子调用结果上限，单位字节；缺失沿用父预算。
 };
 struct CallFailure
 {
@@ -58,6 +60,15 @@ struct CallSummary
     std::vector<CallItemSummary> items;
 };
 
+/** @brief 拥有型子调用正文；显式剩余期限从准备返回开始计时，单位毫秒。
+ * 缺失期限保留旧调用默认值；期限为零拒绝调用。
+ */
+struct PreparedChildCall
+{
+    std::string inputData;
+    std::optional<std::uint64_t> remainingTimeout = std::nullopt;
+};
+
 class WorkflowContext;
 /** @brief 固定逻辑插件的调用入口；仅借用父上下文，不得越过 ExecuteWorkflow 返回。
  * 参数为业务自行编码的原始正文；平台从根接纳时冻结的发布选择操作和编码。
@@ -66,6 +77,7 @@ class PluginCaller final
 {
 public:
     using InputPreparer = std::function<CallResult<std::string>(std::size_t)>;
+    using PreparedInputPreparer = std::function<CallResult<PreparedChildCall>(std::size_t)>;
     using ResultConsumer =
         std::function<std::optional<CallFailure>(std::size_t, execution_contract::ExecutionOutcome&&)>;
 
@@ -74,6 +86,11 @@ public:
      */
     execution_contract::ExecutionOutcome Call(
         std::string_view operation, std::string parameters, std::optional<std::size_t> maxResultSize = std::nullopt
+    ) const;
+    /** @brief 发起拥有型调用，显式期限仍受父期限约束。 */
+    execution_contract::ExecutionOutcome Call(
+        std::string_view operation, PreparedChildCall parameters,
+        std::optional<std::size_t> maxResultSize = std::nullopt
     ) const;
     /** @brief 有界小集合，结果保持输入顺序；所有参数所有权转移给运行时。 */
     std::vector<execution_contract::ExecutionOutcome> Call(
@@ -90,11 +107,20 @@ public:
         std::optional<std::size_t> maxResultSize = std::nullopt
     ) const;
 
+    /** @brief 惰性拥有型准备；窗口中其他准备和派发等待均计入显式剩余期限。 */
+    CallSummary Call(
+        std::string_view operation, std::size_t count, PreparedInputPreparer prepare, ResultConsumer consume,
+        CallOptions options = {4, CallFailurePolicy::kStopPending}
+    ) const;
+
 private:
     friend class WorkflowContext;
     PluginCaller(const WorkflowContext& context, std::string pluginId);
     execution_contract::ExecutionCall MakeCall(
         std::string_view operation, std::string parameters, std::size_t maxResultSize
+    ) const;
+    execution_contract::ExecutionCall MakeCall(
+        std::string_view operation, PreparedChildCall parameters, std::size_t maxResultSize
     ) const;
     std::size_t ResultBudget(std::optional<std::size_t> requested) const;
     const WorkflowContext& m_context;
@@ -113,7 +139,13 @@ public:
     using CallPort = std::function<std::vector<execution_contract::ExecutionOutcome>(
         std::vector<execution_contract::ExecutionCall>, CallOptions, CallObserver
     )>;
-    using InputPreparer = std::function<CallResult<execution_contract::ExecutionCall>(std::size_t)>;
+    /** @brief Runtime装配值；缺失准备期限保留派发时的原默认行为，不持有本地时钟。 */
+    struct PreparedInvocation
+    {
+        execution_contract::ExecutionCall invocation;
+        std::optional<std::uint64_t> remainingTimeout = std::nullopt;
+    };
+    using InputPreparer = std::function<CallResult<PreparedInvocation>(std::size_t)>;
     using LazyCallPort =
         std::function<std::vector<CallItemSummary>(std::size_t, InputPreparer, CallOptions, CallObserver)>;
     /** @brief Runtime 装配入口，插件作者从 ExecuteWorkflow 参数取得上下文。 */

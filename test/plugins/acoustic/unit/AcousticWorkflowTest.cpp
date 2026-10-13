@@ -4,7 +4,9 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -13,7 +15,7 @@
 #include <netcdf.h>
 #include <nlohmann/json.hpp>
 
-#include "acoustic_calculation_v1.pb.h"
+#include "acoustic/AcousticResultTypes.h"
 #include "acoustic_protocol/AcousticProtocol.h"
 #include "calculation/AcousticWorkflow.h"
 #include "execution/AcousticExecutor.h"
@@ -49,26 +51,57 @@ const PluginRelease kTarget{"dcp.acoustic", "3.0.0", std::string(64, 'a')};
 Json Request(const acoustic_plugin::EnvironmentOptions& options)
 {
     return {
-        {"longitude", 150.0},
-        {"latitude", 30.0},
-        {"frequency", 500.0},
-        {"bearings", {90.0, 0.0, 90.0}},
-        {"sources", {{"mode", "Single"}, {"source_depth", 100.0}}},
-        {"max_range", 5000.0},
-        {"range_step", 500.0},
-        {"depth_step", 200.0},
-        {"solver", {{"ray_count", 31}}},
-        {"environment",
-         {{"sound_speed", {{"dataset_id", options.soundSpeed.datasetId}}},
-          {"bathymetry", {{"dataset_id", options.bathymetry.datasetId}}},
-          {"bottom_range", Json::array()},
-          {"bottom_materials",
-           {{{"compressional_speed", 1600.0},
-             {"compressional_attenuation", 0.5},
-             {"shear_speed", 0.0},
-             {"shear_attenuation", 0.0},
-             {"density", 1.8}}}}}}
+        {"plan",
+         {{"sourceFiles",
+           {{"soundSpeedFilePath", options.soundSpeed.path},
+            {"bathymetryFilePath", options.bathymetry.path},
+            {"sedimentFilePath", "SedimetData"}}},
+          {"propagation",
+           {{"acType", 0},
+            {"calMonth", 1},
+            {"directions", {90.0, 0.0, 90.0}},
+            {"calRange", 5.0},
+            {"rangeResolution", 0.5},
+            {"depthResolution", 200.0}}},
+          {"cases",
+           {{{"longitude", 120.5},
+             {"latitude", 20.5},
+             {"frequency", 500.0},
+             {"sonarDepth", 100.0},
+             {"targetDepth", 100.0},
+             {"calType", 3}}}}}},
+        {"task",
+         {{"AcousticParamsData",
+           {{"modelCode", 14},
+            {"attnUnit", "dB/lambda"},
+            {"attn", "Thorp"},
+            {"surfaceType", "vacuum"},
+            {"bottomType", "halfspace"},
+            {"anglesStart", -89},
+            {"anglesEnd", 89},
+            {"deltas", 0},
+            {"anglesNumRays", 31},
+            {"runType", "Incoherent"},
+            {"beamType", "B"}}},
+          {"acoustics", {{"dataOrigionType", 0}, {"arraymode", 0}, {"arrayangle", 0.0}}}}}
     };
+}
+std::variant<acoustic::SectionTask, acoustic::SectionCodecFailure> DecodedTask(const ExecutionCall& call)
+{
+    acoustic::DecodeOptions options;
+    options.receivedCapacity = call.request.inputData.capacity() + 1;
+    return acoustic::SectionCodec::DecodeTask(call.request.inputData, options);
+}
+acoustic::CalculationResult DecodedResult(const ExecutorOutcome& outcome)
+{
+    const auto& bytes = std::get<ExecutorSuccess>(outcome.value).result;
+    acoustic::DecodeOptions options;
+    options.receivedCapacity = bytes.capacity() + 1;
+    auto decoded = acoustic::DecodeCalculationResult(bytes, options);
+    if (const auto* failure = std::get_if<acoustic::CalculationCodecFailure>(&decoded)) {
+        throw std::runtime_error(failure->message);
+    }
+    return std::get<acoustic::CalculationResult>(std::move(decoded));
 }
 acoustic_plugin::AcousticDataCatalog Catalog(const acoustic_plugin::EnvironmentOptions& options)
 {
@@ -96,10 +129,11 @@ acoustic_plugin::AcousticDataCatalog Catalog(const acoustic_plugin::EnvironmentO
 Json NativeRequest(const acoustic_plugin::EnvironmentOptions& options)
 {
     auto request = Request(options);
-    request["longitude"] = 120.5;
-    request["latitude"] = 20.5;
-    request["frequency"] = 1000.0;
-    request["sources"] = {{"mode", "ACT"}, {"transmit_depth", 20.0}, {"receive_depth", 25.0}};
+    auto& item = request["plan"]["cases"][0];
+    item["frequency"] = 1000.0;
+    item["calType"] = 4;
+    item["sonarDepth"] = 20.0;
+    item["targetDepth"] = 25.0;
     return request;
 }
 class CountNativeReads final
@@ -126,6 +160,7 @@ struct CallDriver
     std::function<void(std::size_t)> afterPrepare;
     std::function<void(std::size_t, const ExecutionCall&)> inspectInput;
     bool stopped = false;
+    bool reverseWindow = false;
     std::vector<WorkflowProgress> progress;
 
     WorkflowContext Context(std::size_t resultLimit = 8 * 1024 * 1024)
@@ -152,8 +187,8 @@ struct CallDriver
                     outcomes.emplace_back(CallNotDispatched{});
                 }
                 std::size_t next = 0;
-                bool stopped = false;
-                while (next < count && !stopped) {
+                bool pendingStopped = false;
+                while (next < count && !pendingStopped) {
                     const auto begin = next;
                     std::vector<ExecutionCall> inputs;
                     for (; next < std::min(count, begin + options.maxInFlight); ++next) {
@@ -161,30 +196,35 @@ struct CallDriver
                         auto value = prepare(next);
                         if (auto* failure = std::get_if<CallFailure>(&value)) {
                             outcomes[next] = *failure;
-                            stopped = true;
+                            pendingStopped = true;
                             break;
                         }
-                        inputs.push_back(std::get<ExecutionCall>(std::move(value)));
+                        auto preparedCall = std::get<WorkflowContext::PreparedInvocation>(std::move(value));
+                        auto invocation = std::move(preparedCall.invocation);
+                        if (preparedCall.remainingTimeout) {
+                            invocation.remainingTimeout = *preparedCall.remainingTimeout;
+                        }
+                        inputs.push_back(std::move(invocation));
                         if (afterPrepare) {
                             afterPrepare(next);
                         }
                     }
-                    if (stopped) {
+                    if (pendingStopped) {
                         break;
                     }
                     AcousticSectionExecutor solver;
                     for (std::size_t index = 0; index < inputs.size(); ++index) {
-                        const auto original = begin + index;
+                        const auto original = begin + (reverseWindow ? inputs.size() - index - 1 : index);
                         ++dispatched;
                         PluginExecutionContext budget;
-                        budget.maxResultSize = inputs[index].maxResultSize;
+                        budget.maxResultSize = inputs[original - begin].maxResultSize;
                         // 作者只交付原始字节；测试驱动模拟控制端对冻结操作的编码选择。
-                        inputs[index].request.inputEncoding = PayloadEncoding::kProtobuf;
+                        inputs[original - begin].request.inputEncoding = PayloadEncoding::kProtobuf;
                         if (inspectInput) {
-                            inspectInput(original, inputs[index]);
+                            inspectInput(original, inputs[original - begin]);
                         }
                         auto result = test::CompleteExecutorResult(
-                            solver.Execute(inputs[index].request, budget), {kTarget, "solve_section"},
+                            solver.Execute(inputs[original - begin].request, budget), {kTarget, "solve_section"},
                             PayloadEncoding::kProtobuf, "f5062d40-b8fd-4c99-a86f-c0d20764c36e"
                         );
                         if (beforeConsume) {
@@ -202,7 +242,7 @@ struct CallDriver
                             afterConsume(original);
                         }
                         if (!accepted) {
-                            stopped = true;
+                            pendingStopped = true;
                             break;
                         }
                     }
@@ -222,23 +262,46 @@ ExecutorOutcome Calculate(
     const auto context = driver.Context(resultLimit);
     return workflow.ExecuteWorkflow({"calculation", "calculate", PayloadEncoding::kJson, json.dump()}, context);
 }
+TEST(AcousticWorkflowTest, RootActualCapacityRejectsBeforeParsingReadingOrDispatch)
+{
+    test::NativeAcousticEnvironmentFixture fixture;
+    const auto environment = fixture.Options();
+    AcousticWorkflowOptions options;
+    options.maxInputMemorySize = 1024 * 1024;
+    AcousticWorkflow workflow(kTarget, Catalog(environment), options);
+    for (const bool invalidJson : {false, true}) {
+        CallDriver driver;
+        CountNativeReads countReads;
+        ExecutionRequest request{
+            "calculation", "calculate", PayloadEncoding::kJson, invalidJson ? "{not-json" : Request(environment).dump()
+        };
+        request.inputData.reserve(options.maxInputMemorySize);
+        ASSERT_LT(request.inputData.size(), options.maxInputMemorySize / 2);
+        ASSERT_GT(request.inputData.capacity() + 1, options.maxInputMemorySize / 2);
+        const auto result = workflow.ExecuteWorkflow(request, driver.Context());
+        EXPECT_EQ(result.Code(), ExecutionCode::kUnavailable);
+        EXPECT_EQ(driver.calls, 0U);
+        EXPECT_EQ(driver.prepared, 0U);
+        EXPECT_EQ(driver.dispatched, 0U);
+        EXPECT_TRUE(nativeBodyReads.empty());
+    }
+}
 TEST(AcousticWorkflowTest, KeepsRepeatedOriginalSlotsAndEachActualChildReceipt)
 {
-    test::AcousticEnvironmentFixture fixture;
+    test::NativeAcousticEnvironmentFixture fixture;
     const auto environment = fixture.Options();
     CallDriver driver;
     const auto result = Calculate(environment, Request(environment), driver);
     ASSERT_TRUE(result.IsSucceeded()) << result.message;
     EXPECT_EQ(driver.dispatched, 3U);
-    acoustic::v1::CalculationResult decoded;
-    ASSERT_TRUE(decoded.ParseFromString(std::get<ExecutorSuccess>(result.value).result));
-    ASSERT_EQ(decoded.sections_size(), 3);
-    ASSERT_EQ(decoded.executions_size(), 3);
-    EXPECT_EQ(decoded.sections(0).bearing(), 90.0);
-    EXPECT_EQ(decoded.sections(1).bearing(), 0.0);
-    EXPECT_EQ(decoded.sections(2).bearing(), 90.0);
-    EXPECT_EQ(decoded.executions(2).task_id(), "calculation-2");
-    EXPECT_EQ(decoded.executions(2).plugin_instance_id(), "f5062d40-b8fd-4c99-a86f-c0d20764c36e");
+    const auto decoded = DecodedResult(result);
+    ASSERT_EQ(decoded.cases.front().directions.size(), 3);
+    ASSERT_EQ(decoded.executions.size(), 3);
+    EXPECT_EQ(decoded.cases.front().directions[0].direction, 90.0);
+    EXPECT_EQ(decoded.cases.front().directions[1].direction, 0.0);
+    EXPECT_EQ(decoded.cases.front().directions[2].direction, 90.0);
+    EXPECT_EQ(decoded.executions[2].key.directionIndex, 2U);
+    EXPECT_EQ(decoded.executions[2].pluginInstanceId, "f5062d40-b8fd-4c99-a86f-c0d20764c36e");
     EXPECT_EQ(driver.progress.back().stage, "Encoding");
     for (const auto& progress : driver.progress) {
         EXPECT_NE(progress.stage, "Complete");
@@ -254,13 +317,13 @@ TEST(AcousticWorkflowTest, NativeTwoRolesReadOneDirectionOnceAndKeepRepeatedSlot
     std::size_t soundPoints = 0;
     std::size_t bottomPoints = 0;
     driver.inspectInput = [&](std::size_t index, const ExecutionCall& call) {
-        auto decoded = acoustic::SectionCodec::DecodeTask(call.request.inputData);
-        ASSERT_TRUE(std::holds_alternative<acoustic::SectionTaskMessage>(decoded));
-        const auto& task = std::get<acoustic::SectionTaskMessage>(decoded);
-        EXPECT_EQ(task.identity.sectionIndex, index / 2);
-        EXPECT_EQ(task.identity.taskId, "calculation-" + std::to_string(index));
-        const auto role = index % 2 == 0 ? acoustic::SourceRole::kTransmit : acoustic::SourceRole::kReceive;
-        EXPECT_EQ(task.identity.sourceRole, role);
+        auto decoded = DecodedTask(call);
+        ASSERT_TRUE(std::holds_alternative<acoustic::SectionTask>(decoded));
+        const auto& task = std::get<acoustic::SectionTask>(decoded);
+        EXPECT_EQ(task.key.directionIndex, index / 2);
+        EXPECT_EQ(task.key.caseIndex, 0U);
+        const auto role = index % 2 == 0 ? acoustic::SourceRole::kReceive : acoustic::SourceRole::kTransmit;
+        EXPECT_EQ(task.key.role, role);
         ASSERT_EQ(task.preparation.provenance.size(), 5U);
         for (const auto& source : task.preparation.provenance) {
             EXPECT_NE(source.datasetId, "caller.bottom");
@@ -291,12 +354,11 @@ TEST(AcousticWorkflowTest, NativeTwoRolesReadOneDirectionOnceAndKeepRepeatedSlot
     for (const auto* variable : {"elevation", "SSS", "ALPHA", "SD"}) {
         EXPECT_EQ(nativeBodyReads[variable], 3 * bottomPoints) << variable;
     }
-    acoustic::v1::CalculationResult decoded;
-    ASSERT_TRUE(decoded.ParseFromString(std::get<ExecutorSuccess>(result.value).result));
-    ASSERT_EQ(decoded.sections_size(), 3);
-    EXPECT_EQ(decoded.sections(0).bearing(), decoded.sections(2).bearing());
-    ASSERT_EQ(decoded.executions_size(), 6);
-    EXPECT_EQ(decoded.executions(4).task_id(), "calculation-4");
+    const auto decoded = DecodedResult(result);
+    ASSERT_EQ(decoded.cases.front().directions.size(), 3);
+    EXPECT_EQ(decoded.cases.front().directions[0].direction, decoded.cases.front().directions[2].direction);
+    ASSERT_EQ(decoded.executions.size(), 6);
+    EXPECT_EQ(decoded.executions[4].key.directionIndex, 2U);
 }
 
 TEST(AcousticWorkflowTest, NativeFullPreflightFailureAndPlanningBudgetRejectBeforeCallOrBodyRead)
@@ -331,47 +393,54 @@ TEST(AcousticWorkflowTest, NativeFullPreflightFailureAndPlanningBudgetRejectBefo
         }
     }
 }
-TEST(AcousticWorkflowTest, NativeMaterialNaNIsNotSilentlyReplacedBeforeS7PhysicalAlignment)
+TEST(AcousticWorkflowTest, NativeMaterialNaNUsesS7PhysicalDefaultAndActualProvenance)
 {
     test::NativeAcousticEnvironmentFixture fixture;
     fixture.SetMaterialNaN(test::NativeAcousticEnvironmentFixture::AttenuationPath(), "ALPHA");
     const auto environment = fixture.Options();
     CallDriver driver;
+    driver.inspectInput = [](std::size_t, const ExecutionCall& call) {
+        const auto decoded = std::get<acoustic::SectionTask>(DecodedTask(call));
+        EXPECT_EQ(decoded.preparation.provenance.size(), 5U);
+        for (const auto& material : decoded.input.medium.bottomMaterials) {
+            EXPECT_DOUBLE_EQ(material.compressionalAttenuation, 0.5);
+        }
+    };
     const auto result = Calculate(environment, NativeRequest(environment), driver);
-    EXPECT_FALSE(result.IsSucceeded());
-    EXPECT_EQ(result.Code(), ExecutionCode::kInvalidArgument);
-    EXPECT_EQ(driver.dispatched, 0U);
+    ASSERT_TRUE(result.IsSucceeded()) << result.message;
+    EXPECT_EQ(driver.dispatched, 6U);
 }
-
 TEST(AcousticWorkflowTest, NativeLateRegionalOutsideDirectionSelectsGlobalForEveryOriginalSlot)
 {
     test::NativeAcousticEnvironmentFixture fixture;
     const auto regional = fixture.Options(true, true);
     auto request = NativeRequest(regional);
-    request["latitude"] = 20.98;
-    request["max_range"] = 4000.0;
-    request["bearings"] = {90.0, 180.0, 270.0, 0.0, 90.0};
+    request["plan"]["cases"][0]["latitude"] = 20.98;
+    request["plan"]["propagation"]["calRange"] = 5.0;
+    request["plan"]["propagation"]["directions"] = {90.0, 180.0, 270.0, 0.0, 90.0};
     // 全球文件先单独交付同工况，比较正式编码的实际来源身份；不能用请求的regional登记伪报来源。
     const auto global = fixture.Options();
     std::string globalFingerprint;
     CallDriver globalDriver;
     globalDriver.inspectInput = [&](std::size_t, const ExecutionCall& call) {
-        auto decoded = acoustic::SectionCodec::DecodeTask(call.request.inputData);
-        ASSERT_TRUE(std::holds_alternative<acoustic::SectionTaskMessage>(decoded));
-        const auto& sources = std::get<acoustic::SectionTaskMessage>(decoded).preparation.provenance;
+        auto decoded = DecodedTask(call);
+        ASSERT_TRUE(std::holds_alternative<acoustic::SectionTask>(decoded));
+        const auto& sources = std::get<acoustic::SectionTask>(decoded).preparation.provenance;
         ASSERT_FALSE(sources.empty());
         globalFingerprint = sources.front().fingerprint;
     };
-    ASSERT_TRUE(Calculate(global, request, globalDriver).IsSucceeded());
+    auto globalRequest = request;
+    globalRequest["plan"]["sourceFiles"]["soundSpeedFilePath"] = global.soundSpeed.path;
+    ASSERT_TRUE(Calculate(global, globalRequest, globalDriver).IsSucceeded());
     ASSERT_FALSE(globalFingerprint.empty());
     CallDriver regionalDriver;
     regionalDriver.inspectInput = [&](std::size_t index, const ExecutionCall& call) {
-        auto decoded = acoustic::SectionCodec::DecodeTask(call.request.inputData);
-        ASSERT_TRUE(std::holds_alternative<acoustic::SectionTaskMessage>(decoded));
-        const auto& task = std::get<acoustic::SectionTaskMessage>(decoded);
+        auto decoded = DecodedTask(call);
+        ASSERT_TRUE(std::holds_alternative<acoustic::SectionTask>(decoded));
+        const auto& task = std::get<acoustic::SectionTask>(decoded);
         ASSERT_EQ(task.preparation.provenance.size(), 5U);
         EXPECT_EQ(task.preparation.provenance.front().fingerprint, globalFingerprint);
-        EXPECT_EQ(task.identity.sectionIndex, index / 2);
+        EXPECT_EQ(task.key.directionIndex, index / 2);
     };
     const auto result = Calculate(regional, request, regionalDriver);
     ASSERT_TRUE(result.IsSucceeded()) << result.message;
@@ -426,12 +495,16 @@ TEST(AcousticWorkflowTest, NativeMaterialChangeBetweenRolesConsumeAndFinalEncodi
         }
     }
 }
-TEST(AcousticWorkflowTest, InvalidReceiveRoleRejectsBothInputsBeforeFirstDispatch)
+TEST(AcousticWorkflowTest, InvalidTwoRolePreparationRejectsBothInputsBeforeFirstDispatch)
 {
-    test::AcousticEnvironmentFixture fixture;
+    test::NativeAcousticEnvironmentFixture fixture;
     const auto environment = fixture.Options();
-    auto request = Request(environment);
-    request["sources"] = {{"mode", "ACT"}, {"transmit_depth", 100.0}, {"receive_depth", 99999.0}};
+    auto request = NativeRequest(environment);
+    request["plan"]["cases"][0]["targetDepth"] = 100.0;
+    request["plan"]["cases"][0]["sonarDepth"] = 2.0;
+    request["task"]["acoustics"]["arraymode"] = 1;
+    // 原有限阵元跨水域合法；此处用已有float步长量化边界验证双角色准备失败不派发。
+    request["task"]["AcousticParamsData"]["deltas"] = 1e40;
     CallDriver driver;
     const auto result = Calculate(environment, request, driver);
     EXPECT_EQ(result.Code(), ExecutionCode::kInvalidArgument);
@@ -441,7 +514,7 @@ TEST(AcousticWorkflowTest, InvalidReceiveRoleRejectsBothInputsBeforeFirstDispatc
 
 TEST(AcousticWorkflowTest, RejectsChildReceiptFromDifferentReleaseOperationOrMissingInstance)
 {
-    test::AcousticEnvironmentFixture fixture;
+    test::NativeAcousticEnvironmentFixture fixture;
     const auto environment = fixture.Options();
     const std::string instanceId = "f5062d40-b8fd-4c99-a86f-c0d20764c36e";
     const std::vector<ExecutionReceipt> mismatches{
@@ -471,7 +544,7 @@ TEST(AcousticWorkflowTest, RejectsChildReceiptFromDifferentReleaseOperationOrMis
 }
 TEST(AcousticWorkflowTest, RejectsInputAndFinalBudgetBeforePreparingOrDispatchingRoles)
 {
-    test::AcousticEnvironmentFixture fixture;
+    test::NativeAcousticEnvironmentFixture fixture;
     const auto environment = fixture.Options();
     CallDriver finalDriver;
     auto result = Calculate(environment, Request(environment), finalDriver, {}, 1);
@@ -487,7 +560,7 @@ TEST(AcousticWorkflowTest, RejectsInputAndFinalBudgetBeforePreparingOrDispatchin
 }
 TEST(AcousticWorkflowTest, FileChangeBetweenBearingsDiscardsEarlierSuccess)
 {
-    test::AcousticEnvironmentFixture fixture;
+    test::NativeAcousticEnvironmentFixture fixture;
     const auto environment = fixture.Options();
     CallDriver driver;
     driver.afterConsume = [&](std::size_t index) {
@@ -505,7 +578,7 @@ TEST(AcousticWorkflowTest, FileChangeBetweenBearingsDiscardsEarlierSuccess)
 }
 TEST(AcousticWorkflowTest, FileChangeBeforeConsumingACompletedChildRejectsItsResult)
 {
-    test::AcousticEnvironmentFixture fixture;
+    test::NativeAcousticEnvironmentFixture fixture;
     const auto environment = fixture.Options();
     CallDriver driver;
     driver.beforeConsume = [&](std::size_t index, ExecutionOutcome& result) {
@@ -524,7 +597,7 @@ TEST(AcousticWorkflowTest, FileChangeAfterAllChildrenOrDuringFinalEncodingDiscar
 {
     for (const bool changeDuringEncoding : {false, true}) {
         SCOPED_TRACE(changeDuringEncoding ? "最终编码" : "全部子结果完成");
-        test::AcousticEnvironmentFixture fixture;
+        test::NativeAcousticEnvironmentFixture fixture;
         const auto environment = fixture.Options();
         CallDriver driver;
         const auto changeFile = [&] {
@@ -552,17 +625,18 @@ TEST(AcousticWorkflowTest, FileChangeAfterAllChildrenOrDuringFinalEncodingDiscar
 }
 TEST(AcousticWorkflowTest, PhysicalFirstErrorStopsNewWindowAndDoesNotReturnPartialSuccess)
 {
-    test::AcousticEnvironmentFixture fixture;
+    test::NativeAcousticEnvironmentFixture fixture;
     const auto environment = fixture.Options();
     auto request = Request(environment);
-    request["bearings"] = {90.0, 0.0, 90.0, 0.0, 90.0};
+    request["plan"]["propagation"]["directions"] = {90.0, 0.0, 90.0, 0.0, 90.0};
     CallDriver driver;
     driver.beforeConsume = [](std::size_t index, ExecutionOutcome& outcome) {
         if (index == 0 && outcome.IsSucceeded()) {
-            auto result = std::get<acoustic::SectionResultMessage>(
-                acoustic::SectionCodec::DecodeResult(std::get<ExecutionSuccess>(outcome.value).resultData)
-            );
-            result.output.frequency += 1.0;
+            auto result = std::get<acoustic::SectionResult>(acoustic::SectionCodec::DecodeResult(
+                std::get<ExecutionSuccess>(outcome.value).resultData,
+                acoustic::DecodeOptions{0, 0, std::get<ExecutionSuccess>(outcome.value).resultData.capacity() + 1}
+            ));
+            result.source.frequency += 1.0;
             auto encoded = std::get<std::string>(acoustic::SectionCodec::EncodeResult(result));
             outcome = ExecutionOutcome::Succeeded(
                 PayloadEncoding::kProtobuf, std::move(encoded), "",
@@ -577,7 +651,7 @@ TEST(AcousticWorkflowTest, PhysicalFirstErrorStopsNewWindowAndDoesNotReturnParti
 }
 TEST(AcousticWorkflowTest, PreservesChildFailureDiagnosticsAndUnknownExecutionFact)
 {
-    test::AcousticEnvironmentFixture fixture;
+    test::NativeAcousticEnvironmentFixture fixture;
     const auto environment = fixture.Options();
     CallDriver driver;
     driver.beforeConsume = [](std::size_t, ExecutionOutcome& result) {
@@ -594,7 +668,7 @@ TEST(AcousticWorkflowTest, StopAtPreparingDispatchConsumeOrFinalEncodingDiscards
 {
     for (const std::string boundary : {"Preparing", "Calculating", "Consume", "Encoding"}) {
         SCOPED_TRACE(boundary);
-        test::AcousticEnvironmentFixture fixture;
+        test::NativeAcousticEnvironmentFixture fixture;
         const auto environment = fixture.Options();
         CallDriver driver;
         driver.onProgress = [&](const WorkflowProgress& progress) {
@@ -618,4 +692,266 @@ TEST(AcousticWorkflowTest, StopAtPreparingDispatchConsumeOrFinalEncodingDiscards
     }
 }
 }  // namespace
+TEST(AcousticWorkflowTest, MultiCaseKeepsCompleteOriginalOrderAndActualThreePartReceipts)
+{
+    test::NativeAcousticEnvironmentFixture fixture;
+    const auto environment = fixture.Options();
+    auto request = Request(environment);
+    auto item = request["plan"]["cases"][0];
+    item["calType"] = 4;
+    item["sonarDepth"] = 80.0;
+    request["plan"]["cases"].push_back(item);
+    item["calType"] = 5;
+    request["plan"]["cases"].push_back(item);
+    CallDriver driver;
+    driver.reverseWindow = true;
+    const auto outcome = Calculate(environment, request, driver);
+    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
+    const auto result = DecodedResult(outcome);
+    ASSERT_EQ(result.cases.size(), 3U);
+    EXPECT_EQ(driver.calls, 3U);
+    EXPECT_EQ(driver.dispatched, 15U);
+    ASSERT_EQ(result.executions.size(), 15U);
+    for (std::size_t index = 0; index < result.cases.size(); ++index) {
+        EXPECT_EQ(result.cases[index].index, index);
+        ASSERT_EQ(result.cases[index].directions.size(), 3U);
+        EXPECT_EQ(result.cases[index].directions[0].direction, 90.0);
+        EXPECT_EQ(result.cases[index].directions[2].direction, 90.0);
+    }
+    EXPECT_EQ(result.executions[3].key.caseIndex, 1U);
+    EXPECT_EQ(result.executions[3].key.directionIndex, 0U);
+    EXPECT_EQ(result.executions[3].key.role, acoustic::SourceRole::kReceive);
+    EXPECT_EQ(result.executions[4].key.role, acoustic::SourceRole::kTransmit);
+    EXPECT_EQ(result.executions[14].key.caseIndex, 2U);
+    EXPECT_EQ(result.executions[14].key.directionIndex, 2U);
+}
+TEST(AcousticWorkflowTest, LocalNoPropagationKeepsSeventyLayersWithoutFakeEngineOrReceipt)
+{
+    test::NativeAcousticEnvironmentFixture fixture;
+    fixture.SetWaterDepth(50.0);
+    const auto environment = fixture.Options();
+    auto request = Request(environment);
+    request["task"]["AcousticParamsData"]["runType"] = "Ray";
+    CallDriver driver;
+    const auto outcome = Calculate(environment, request, driver);
+    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
+    const auto result = DecodedResult(outcome);
+    EXPECT_EQ(driver.calls, 0U);
+    EXPECT_EQ(driver.dispatched, 0U);
+    EXPECT_TRUE(result.executions.empty());
+    ASSERT_EQ(result.cases.size(), 1U);
+    EXPECT_EQ(result.cases[0].outcome, acoustic::CaseOutcome::kCalculated);
+    for (const auto& direction : result.cases[0].directions) {
+        ASSERT_TRUE(direction.field.data);
+        EXPECT_EQ(direction.field.data->grid.depths.size(), 70U);
+        EXPECT_EQ(direction.field.statistics.minimum, 160.0);
+        EXPECT_EQ(direction.field.statistics.displayThreshold, 160.0);
+        EXPECT_TRUE(std::all_of(direction.field.data->loss.begin(), direction.field.data->loss.end(), [](double value) {
+            return value == 160.0;
+        }));
+        ASSERT_EQ(direction.sources.size(), 1U);
+        EXPECT_FALSE(direction.sources[0].effectiveSolver);
+    }
+}
+TEST(AcousticWorkflowTest, MixedLocalAndRemoteUsesTransmitIndexGridAndOnlyActualReceiveReceipts)
+{
+    test::NativeAcousticEnvironmentFixture fixture;
+    fixture.SetWaterDepth(50.0);
+    const auto environment = fixture.Options();
+    auto request = NativeRequest(environment);
+    request["plan"]["cases"][0]["sonarDepth"] = 80.0;
+    // 水深50/深度步长200只含海面接收层；原规则要求显式正射线步长。
+    request["task"]["AcousticParamsData"]["deltas"] = 1.0;
+    CallDriver driver;
+    const auto outcome = Calculate(environment, request, driver);
+    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
+    const auto result = DecodedResult(outcome);
+    EXPECT_EQ(driver.dispatched, 3U);
+    ASSERT_EQ(result.executions.size(), 3U);
+    for (const auto& receipt : result.executions) {
+        EXPECT_EQ(receipt.key.role, acoustic::SourceRole::kReceive);
+    }
+    for (const auto& direction : result.cases[0].directions) {
+        ASSERT_EQ(direction.sources.size(), 2U);
+        EXPECT_TRUE(direction.sources[0].effectiveSolver);
+        EXPECT_FALSE(direction.sources[1].effectiveSolver);
+        ASSERT_TRUE(direction.field.data);
+        EXPECT_EQ(direction.field.data->grid.depths.size(), 70U);
+        EXPECT_EQ(direction.field.data->grid.depths.back(), 69 * 200.0);
+    }
+}
+TEST(AcousticWorkflowTest, NotCalculatedDoesNotReadUnneededSourcesOrInventMatrixMinimumAndReceipt)
+{
+    test::NativeAcousticEnvironmentFixture fixture;
+    const auto environment = fixture.Options();
+    auto request = Request(environment);
+    request["plan"]["propagation"]["acType"] = 1;
+    request["plan"]["sourceFiles"]["soundSpeedFilePath"] = "never-read.nc";
+    request["task"]["AcousticParamsData"]["runType"] = "unknown";
+    CallDriver driver;
+    CountNativeReads reads;
+    const auto outcome = Calculate(environment, request, driver);
+    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
+    const auto result = DecodedResult(outcome);
+    EXPECT_EQ(driver.calls, 0U);
+    EXPECT_TRUE(nativeBodyReads.empty());
+    EXPECT_TRUE(result.executions.empty());
+    ASSERT_EQ(result.cases[0].directions.size(), 3U);
+    EXPECT_EQ(result.cases[0].outcome, acoustic::CaseOutcome::kNotCalculated);
+    for (std::size_t index = 0; index < 3; ++index) {
+        const auto& direction = result.cases[0].directions[index];
+        EXPECT_EQ(direction.index, index);
+        EXPECT_EQ(direction.direction, request["plan"]["propagation"]["directions"][index].get<double>());
+        EXPECT_FALSE(direction.field.data);
+        EXPECT_FALSE(direction.field.statistics.minimum);
+        EXPECT_EQ(direction.field.statistics.displayThreshold, index == 0 ? 160.0 : 0.0);
+        EXPECT_TRUE(direction.sources.empty());
+    }
+}
+TEST(AcousticWorkflowTest, ArrayRolesUseActualExpandedGeometryAndPreparedCaseTimeout)
+{
+    for (int mode : {1, 2}) {
+        test::NativeAcousticEnvironmentFixture fixture;
+        const auto environment = fixture.Options();
+        auto request = NativeRequest(environment);
+        request["plan"]["propagation"]["directions"] = {90.0};
+        request["plan"]["cases"][0]["sonarDepth"] = 50.0;
+        request["plan"]["cases"][0]["targetDepth"] = 60.0;
+        request["task"]["AcousticParamsData"]["runType"] = "Ray";
+        request["task"]["acoustics"]["arraymode"] = mode;
+        CallDriver driver;
+        driver.inspectInput = [mode](std::size_t, const ExecutionCall& call) {
+            const auto task = std::get<acoustic::SectionTask>(DecodedTask(call));
+            EXPECT_EQ(task.input.solver.settings.fieldMode, acoustic::FieldMode::kCoherent);
+            EXPECT_EQ(task.input.solver.verticalArray.actual.elementDepths.size(), mode == 1 ? 5U : 18U);
+            EXPECT_GT(call.remainingTimeout, 0U);
+            EXPECT_LE(call.remainingTimeout, 100000U);
+        };
+        const auto outcome = Calculate(environment, request, driver);
+        ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
+        EXPECT_EQ(driver.dispatched, 2U);
+    }
+}
+TEST(AcousticWorkflowTest, NonZeroPreparationFailureRetainsCauseInsteadOfEarlierNotDispatched)
+{
+    test::NativeAcousticEnvironmentFixture fixture;
+    const auto environment = fixture.Options();
+    CallDriver driver;
+    driver.afterPrepare = [&](std::size_t index) {
+        if (index == 0) {
+            fixture.Change(test::NativeAcousticEnvironmentFixture::AttenuationPath());
+        }
+    };
+    const auto outcome = Calculate(environment, NativeRequest(environment), driver);
+    EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
+    EXPECT_EQ(driver.dispatched, 0U);
+    EXPECT_FALSE(outcome.IsSucceeded());
+    EXPECT_FALSE(outcome.message.empty());
+    EXPECT_EQ(outcome.message.find("必需叶派发"), std::string::npos);
+}
+TEST(AcousticWorkflowTest, RejectsLegalWireWithWrongCaseDirectionRoleOrRepeatedDelivery)
+{
+    for (const std::string changed : {"case", "direction", "role", "duplicate"}) {
+        SCOPED_TRACE(changed);
+        test::NativeAcousticEnvironmentFixture fixture;
+        const auto environment = fixture.Options();
+        CallDriver driver;
+        driver.beforeConsume = [&](std::size_t index, ExecutionOutcome& outcome) {
+            const auto target = changed == "duplicate" ? 1U : 0U;
+            if (index != target || !outcome.IsSucceeded()) {
+                return;
+            }
+            auto& success = std::get<ExecutionSuccess>(outcome.value);
+            const acoustic::DecodeOptions decodeOptions{0, 0, success.resultData.capacity() + 1};
+            auto result = std::get<acoustic::SectionResult>(
+                acoustic::SectionCodec::DecodeResult(success.resultData, decodeOptions)
+            );
+            if (changed == "case") {
+                result.key.caseIndex = 1;
+            } else if (changed == "direction") {
+                result.key.directionIndex = 1;
+            } else if (changed == "role") {
+                result.key.role = acoustic::SourceRole::kReceive;
+            } else {
+                result.key.directionIndex = 0;
+            }
+            const auto encoded = acoustic::SectionCodec::EncodeResult(result);
+            ASSERT_TRUE(std::holds_alternative<std::string>(encoded));
+            success.resultData = std::get<std::string>(encoded);
+        };
+        const auto outcome = Calculate(environment, Request(environment), driver);
+        EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
+        EXPECT_FALSE(outcome.IsSucceeded());
+        EXPECT_EQ(driver.dispatched, changed == "duplicate" ? 2U : 1U);
+    }
+}
+TEST(AcousticWorkflowTest, ReceivedActualCapacityExhaustsDecodePermitAfterDispatch)
+{
+    test::NativeAcousticEnvironmentFixture fixture;
+    const auto environment = fixture.Options();
+    AcousticWorkflowOptions options;
+    options.maxResultMemorySize = 8 * 1024 * 1024;
+    CallDriver driver;
+    driver.beforeConsume = [&](std::size_t index, ExecutionOutcome& result) {
+        if (index == 0 && result.IsSucceeded()) {
+            auto& bytes = std::get<ExecutionSuccess>(result.value).resultData;
+            bytes.reserve(options.maxResultMemorySize);
+            EXPECT_LT(bytes.size(), bytes.capacity());
+        }
+    };
+    const auto outcome = Calculate(environment, Request(environment), driver, options);
+    EXPECT_EQ(outcome.Code(), ExecutionCode::kUnavailable);
+    EXPECT_FALSE(outcome.IsSucceeded());
+    EXPECT_EQ(driver.calls, 1U);
+    EXPECT_GT(driver.prepared, 0U);
+    EXPECT_EQ(driver.dispatched, 1U);
+}
+TEST(AcousticWorkflowTest, SingleCaseDeadlineIncludesFinalEncodingBoundary)
+{
+    test::NativeAcousticEnvironmentFixture fixture;
+    const auto environment = fixture.Options();
+    CallDriver driver;
+    driver.onProgress = [](const WorkflowProgress& progress) {
+        if (progress.stage == "Encoding") {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        }
+    };
+    AcousticWorkflowOptions options;
+    options.caseTimeout = 1000;
+    const auto outcome = Calculate(environment, Request(environment), driver, options);
+    EXPECT_EQ(outcome.Code(), ExecutionCode::kTimeout);
+    EXPECT_FALSE(outcome.IsSucceeded());
+    EXPECT_EQ(driver.dispatched, 3U);
+}
+TEST(AcousticWorkflowTest, CompletedCaseDeadlineDoesNotExpireTheNextCaseButItsSourcesRemainFrozen)
+{
+    for (bool changeSource : {false, true}) {
+        test::NativeAcousticEnvironmentFixture fixture;
+        const auto environment = fixture.Options();
+        auto request = Request(environment);
+        request["plan"]["cases"].push_back(request["plan"]["cases"][0]);
+        CallDriver driver;
+        driver.onProgress = [&](const WorkflowProgress& progress) {
+            if (progress.stage == "Preparing" && progress.completed == 1) {
+                if (changeSource) {
+                    fixture.Change("sp_1.nc");
+                } else {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+                }
+            }
+        };
+        AcousticWorkflowOptions options;
+        options.caseTimeout = 1000;
+        const auto outcome = Calculate(environment, request, driver, options);
+        if (changeSource) {
+            EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
+            EXPECT_FALSE(outcome.IsSucceeded());
+            EXPECT_EQ(driver.dispatched, 3U);
+        } else {
+            ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
+            EXPECT_EQ(DecodedResult(outcome).cases.size(), 2U);
+            EXPECT_EQ(driver.dispatched, 6U);
+        }
+    }
+}
 }  // namespace dcp::plugin

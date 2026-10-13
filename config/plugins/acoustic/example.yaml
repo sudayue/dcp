@@ -14,6 +14,7 @@ calculation_result_memory_size: 268435456 # 字节。
 rpc_threads: 4
 solver_threads: 1
 execution_timeout: 120000 # 毫秒。
+case_timeout: 100000 # 每工况从首次准备开始累计，毫秒。
 shutdown_timeout: 5000 # 毫秒。
 payload_directory: data/plugin_payload
 max_payload_cache_size: 1073741824 # 字节。

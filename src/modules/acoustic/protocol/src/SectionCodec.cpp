@@ -1,604 +1,458 @@
-
 #include <algorithm>
-#include <array>
 #include <cmath>
-#include <cstdint>
-#include <limits>
 #include <new>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 
-#include <google/protobuf/descriptor.h>
-#include <google/protobuf/io/coded_stream.h>
-#include <google/protobuf/wire_format_lite.h>
-
-#include "SectionWireFields.h"
+#include "CodecEnums.h"
+#include "CodecValues.h"
 #include "acoustic_protocol/AcousticProtocol.h"
-#include "acoustic_section_v1.pb.h"
 
 namespace dcp::acoustic {
 namespace {
-namespace wire = dcp::acoustic::v1;
-constexpr std::size_t kMaxAxisPoints = 65536;
-constexpr std::size_t kMaxProvenanceRecords = 64;
-constexpr std::size_t kMaxWarnings = 16;
+using namespace codec_detail;
 
-void CheckText(std::string_view value, std::size_t maximum, bool required = true)
+const VerticalArray* ActualArray(const SectionInput& input)
 {
-    if ((required && value.empty()) || value.size() > maximum ||
-        std::any_of(value.begin(), value.end(), [](unsigned char c) { return c < 32 || c == 127; })) {
-        throw std::invalid_argument("声场业务文本为空、过长或包含控制字符");
+    if (input.solver.verticalArray.enabled) {
+        return &input.solver.verticalArray.actual;
     }
+    return nullptr;
 }
-void CheckFinite(const std::vector<double>& values, std::size_t maximum)
+
+void CheckInput(const SectionInput& input)
 {
-    if (values.size() > maximum ||
-        !std::all_of(values.begin(), values.end(), [](double value) { return std::isfinite(value); })) {
-        throw std::invalid_argument("声场数组超限或包含非有限值");
+    CheckSource(input.frequency, input.sourceDepth, ActualArray(input));
+    CheckSolver(input.solver.settings);
+    CheckGridSpecification(input.grid);
+    (void)EncodeEnum(input.solver.surfaceBoundary);
+    (void)EncodeEnum(input.solver.bottomBoundary);
+    (void)EncodeEnum(input.solver.absorptionModel);
+    (void)EncodeEnum(input.solver.attenuationUnit);
+    const auto& sound = input.medium.soundSpeed;
+    CheckAxis(sound.range, true);
+    CheckAxis(sound.depth);
+    const auto columns = std::max(std::size_t{1}, sound.range.size());
+    RequireCapacity(sound.depth.size() <= kMaxSectionGridCells / columns, "声学 v2 声速场容量超限");
+    Require(sound.depth.size() >= 2 && sound.speed.size() == columns * sound.depth.size(), "声学 v2 声速场维度无效");
+    for (const double speed : sound.speed) {
+        // 与物理输入合同一致：二维来源保留有限非正值，一维剖面要求正声速。
+        Require(std::isfinite(speed) && (!sound.range.empty() || speed > 0), "声学 v2 声速非有限或一维声速非正");
     }
-}
-void CheckWarnings(const std::vector<std::string>& warnings)
-{
-    if (warnings.size() > kMaxWarnings) {
-        throw std::invalid_argument("声场修正告警数量超限");
+    const auto& bathymetry = input.medium.bathymetry;
+    CheckAxis(bathymetry.range, true);
+    Require(
+        !bathymetry.waterDepth.empty() &&
+            bathymetry.waterDepth.size() == std::max(std::size_t{1}, bathymetry.range.size()),
+        "声学 v2 地形轴与水深数量不一致"
+    );
+    for (const double depth : bathymetry.waterDepth) {
+        Require(std::isfinite(depth) && depth >= 0, "声学 v2 水深非有限或为负");
     }
-    for (const auto& warning : warnings) {
-        CheckText(warning, 256);
-    }
-}
-std::vector<std::string> ReadWarnings(const google::protobuf::RepeatedPtrField<std::string>& input)
-{
-    if (static_cast<std::size_t>(input.size()) > kMaxWarnings) {
-        throw std::invalid_argument("声场修正告警数量超限");
-    }
-    std::vector<std::string> warnings(input.begin(), input.end());
-    CheckWarnings(warnings);
-    return warnings;
-}
-std::size_t ReadSize(std::uint64_t value, std::size_t maximum)
-{
-    if (value > maximum) {
-        throw std::invalid_argument("声场数量超出支持上限");
-    }
-    return static_cast<std::size_t>(value);
-}
-template <class TEnum>
-TEnum ReadEnum(std::uint32_t value, std::uint32_t count)
-{
-    if (value >= count) {
-        throw std::invalid_argument("声场枚举超出 v1 定义范围");
-    }
-    return static_cast<TEnum>(value);
-}
-void CheckIdentity(const SectionIdentity& value, double frequencyHz, double sourceDepthM)
-{
-    CheckText(value.calculationId, 128);
-    CheckText(value.taskId, 128);
-    ReadEnum<SourceRole>(static_cast<std::uint32_t>(value.sourceRole), 3);
-    if (!std::isfinite(value.bearing) || !std::isfinite(frequencyHz) || !std::isfinite(sourceDepthM) ||
-        value.sectionIndex >= kMaxAxisPoints) {
-        throw std::invalid_argument("断面关联字段或物理标量无效");
-    }
-}
-void WriteIdentity(const SectionIdentity& value, double frequencyHz, double sourceDepthM, wire::SectionIdentity* output)
-{
-    CheckIdentity(value, frequencyHz, sourceDepthM);
-    output->set_calculation_id(value.calculationId);
-    output->set_task_id(value.taskId);
-    output->set_section_index(value.sectionIndex);
-    output->set_source_role(static_cast<std::uint32_t>(value.sourceRole));
-    output->set_bearing(value.bearing);
-    output->set_frequency(frequencyHz);
-    output->set_source_depth(sourceDepthM);
-}
-void ReadIdentity(const wire::SectionIdentity& input, SectionIdentity& value, double& frequencyHz, double& sourceDepthM)
-{
-    value.calculationId = input.calculation_id();
-    value.taskId = input.task_id();
-    value.sectionIndex = ReadSize(input.section_index(), kMaxAxisPoints - 1);
-    value.sourceRole = ReadEnum<SourceRole>(input.source_role(), 3);
-    value.bearing = input.bearing();
-    frequencyHz = input.frequency();
-    sourceDepthM = input.source_depth();
-    CheckIdentity(value, frequencyHz, sourceDepthM);
-}
-std::vector<double> ReadArray(
-    const google::protobuf::RepeatedField<double>& input, std::size_t maximum = kMaxAxisPoints
-)
-{
-    if (static_cast<std::size_t>(input.size()) > maximum) {
-        throw std::invalid_argument("声场协议数组超限");
-    }
-    std::vector<double> value(input.begin(), input.end());
-    CheckFinite(value, maximum);
-    return value;
-}
-void WriteArray(
-    const std::vector<double>& input, google::protobuf::RepeatedField<double>* output,
-    std::size_t maximum = kMaxAxisPoints
-)
-{
-    CheckFinite(input, maximum);
-    output->Add(input.begin(), input.end());
-}
-void CheckSolver(const SolverParameters& value)
-{
-    if (const auto failure = InputContract::CheckParameters(value)) {
-        throw std::invalid_argument(failure->message);
-    }
-}
-void WriteSolver(const SolverParameters& value, wire::SolverParameters* output)
-{
-    CheckSolver(value);
-    output->set_absorption_model(static_cast<std::uint32_t>(value.absorptionModel));
-    // proto3 scalar 的默认 λ=0 不额外编码，保持旧消息逐字不变。
-    output->set_attenuation_unit(static_cast<std::uint32_t>(value.attenuationUnit));
-    output->set_bottom_boundary(static_cast<std::uint32_t>(value.bottomBoundary));
-    output->set_field_mode(static_cast<std::uint32_t>(value.fieldMode));
-    output->set_beam_type(static_cast<std::uint32_t>(value.beamType));
-    output->set_beam_width(static_cast<std::uint32_t>(value.beamWidth));
-    output->set_beam_curvature(static_cast<std::uint32_t>(value.beamCurvature));
-    output->set_beam_shift(value.beamShift);
-    output->set_sound_speed_interpolation(static_cast<std::uint32_t>(value.soundSpeedInterpolation));
-    output->set_surface_boundary(static_cast<std::uint32_t>(value.surfaceBoundary));
-    output->set_ray_count(value.rayCount);
-    output->set_min_launch_angle(value.minLaunchAngle);
-    output->set_max_launch_angle(value.maxLaunchAngle);
-    output->set_step(value.step);
-    output->set_box_range(value.boxRange);
-    output->set_box_depth(value.boxDepth);
-    const auto& array = value.verticalArray;
-    auto* encoded = output->mutable_vertical_array();
-    encoded->set_enabled(array.enabled);
-    encoded->set_element_count(array.elementCount);
-    encoded->set_element_spacing(array.elementSpacing);
-    encoded->mutable_element_depths()->Add(array.elementDepths.begin(), array.elementDepths.end());
-    encoded->set_steering_angle(array.steeringAngle);
-    encoded->set_normalize_power(array.normalizePower);
-    encoded->set_phase_sign(array.phaseSign);
-}
-SolverParameters ReadSolver(const wire::SolverParameters& value)
-{
-    if (!value.has_vertical_array()) {
-        throw std::invalid_argument("声场协议缺少垂直阵配置");
-    }
-    SolverParameters output;
-    output.absorptionModel = ReadEnum<AbsorptionModel>(value.absorption_model(), 3);
-    output.attenuationUnit = ReadEnum<AttenuationUnit>(value.attenuation_unit(), 6);
-    output.bottomBoundary = ReadEnum<BottomBoundary>(value.bottom_boundary(), 3);
-    output.fieldMode = ReadEnum<FieldMode>(value.field_mode(), 3);
-    output.beamType = ReadEnum<BeamType>(value.beam_type(), 7);
-    output.beamWidth = ReadEnum<BeamWidth>(value.beam_width(), 5);
-    output.beamCurvature = ReadEnum<BeamCurvature>(value.beam_curvature(), 3);
-    output.beamShift = value.beam_shift();
-    output.soundSpeedInterpolation = ReadEnum<SoundSpeedInterpolation>(value.sound_speed_interpolation(), 5);
-    output.surfaceBoundary = ReadEnum<SurfaceBoundary>(value.surface_boundary(), 2);
-    output.rayCount = ReadSize(value.ray_count(), 100000);
-    output.minLaunchAngle = value.min_launch_angle();
-    output.maxLaunchAngle = value.max_launch_angle();
-    output.step = value.step();
-    output.boxRange = value.box_range();
-    output.boxDepth = value.box_depth();
-    const auto& array = value.vertical_array();
-    output.verticalArray = {array.enabled(),         ReadSize(array.element_count(), 64),
-                            array.element_spacing(), ReadArray(array.element_depths(), 64),
-                            array.steering_angle(),  array.normalize_power(),
-                            array.phase_sign()};
-    CheckSolver(output);
-    return output;
-}
-void WriteProvenance(
-    const std::vector<DataSourceRecord>& value, google::protobuf::RepeatedPtrField<wire::DataSourceRecord>* output
-)
-{
-    if (value.size() > kMaxProvenanceRecords) {
-        throw std::invalid_argument("环境来源记录过多");
-    }
-    for (const auto& record : value) {
-        CheckText(record.datasetId, 256);
-        CheckText(record.quantity, 128);
-        CheckText(record.fingerprint, 256);
-        auto* encoded = output->Add();
-        encoded->set_dataset_id(record.datasetId);
-        encoded->set_quantity(record.quantity);
-        encoded->set_fingerprint(record.fingerprint);
-        encoded->set_time_index(record.timeIndex);
-        encoded->set_observations_applied(record.observationsApplied);
-    }
-}
-std::vector<DataSourceRecord> ReadProvenance(const google::protobuf::RepeatedPtrField<wire::DataSourceRecord>& value)
-{
-    if (static_cast<std::size_t>(value.size()) > kMaxProvenanceRecords) {
-        throw std::invalid_argument("环境来源记录过多");
-    }
-    std::vector<DataSourceRecord> output;
-    output.reserve(value.size());
-    for (const auto& record : value) {
-        CheckText(record.dataset_id(), 256);
-        CheckText(record.quantity(), 128);
-        CheckText(record.fingerprint(), 256);
-        output.push_back(
-            {record.dataset_id(), record.quantity(), record.fingerprint(),
-             ReadSize(record.time_index(), std::numeric_limits<std::size_t>::max()), record.observations_applied()}
+    CheckAxis(input.medium.bottomRange, true);
+    Require(
+        input.medium.bottomMaterials.size() == std::max(std::size_t{1}, input.medium.bottomRange.size()),
+        "声学 v2 底质轴与材料数量不一致"
+    );
+    for (const auto& material : input.medium.bottomMaterials) {
+        Require(
+            std::isfinite(material.compressionalSpeed) && material.compressionalSpeed > 0 &&
+                std::isfinite(material.compressionalAttenuation) && material.compressionalAttenuation >= 0 &&
+                std::isfinite(material.shearSpeed) && material.shearSpeed >= 0 &&
+                std::isfinite(material.shearAttenuation) && material.shearAttenuation >= 0 &&
+                std::isfinite(material.density) && material.density > 0,
+            "声学 v2 显式材料值无效"
         );
     }
-    return output;
 }
-void CheckTaskShape(const SectionInput& task, const PreparationRecord& preparation)
-{
-    const auto& grid = task.grid;
-    if (grid.rangeCount == 0 || grid.depthCount == 0 || grid.rangeCount > kMaxAxisPoints ||
-        grid.depthCount > kMaxAxisPoints || grid.rangeCount > kMaxSectionGridCells / grid.depthCount) {
-        throw std::invalid_argument("接收网格为空或超出支持规模");
-    }
-    const auto& speed = task.medium.soundSpeed;
-    const auto ranges = std::max<std::size_t>(1, speed.range.size());
-    if (speed.depth.size() < 2 || speed.depth.size() > kMaxAxisPoints || ranges > kMaxAxisPoints ||
-        ranges > kMaxSectionGridCells / speed.depth.size() || speed.speed.size() != speed.depth.size() * ranges) {
-        throw std::invalid_argument("声速矩阵维度不一致或超限");
-    }
-    const auto& bathymetry = task.medium.bathymetry;
-    const auto bottomCount = task.medium.bottomMaterials.size();
-    if (bathymetry.waterDepth.size() != std::max<std::size_t>(1, bathymetry.range.size()) ||
-        bathymetry.range.size() > kMaxAxisPoints || bottomCount == 0 || bottomCount > kMaxAxisPoints ||
-        (task.medium.bottomRange.empty() && bottomCount != 1) ||
-        (!task.medium.bottomRange.empty() &&
-         (task.medium.bottomRange != bathymetry.range || bottomCount != bathymetry.range.size()))) {
-        throw std::invalid_argument("地形或底质剖面维度不一致或超限");
-    }
-    CheckText(preparation.preparationRule, 128);
-    CheckWarnings(preparation.warnings);
-}
-void CheckResult(const SectionField& result, const PreparationRecord& preparation)
-{
-    CheckFinite(result.range, kMaxAxisPoints);
-    CheckFinite(result.depth, kMaxAxisPoints);
-    CheckFinite(result.tl, kMaxSectionGridCells);
-    if (result.range.empty() || result.depth.empty() ||
-        result.range.size() > kMaxSectionGridCells / result.depth.size() ||
-        result.tl.size() != result.range.size() * result.depth.size() ||
-        std::adjacent_find(result.range.begin(), result.range.end(), std::greater_equal<double>()) !=
-            result.range.end() ||
-        std::adjacent_find(result.depth.begin(), result.depth.end(), std::greater_equal<double>()) !=
-            result.depth.end() ||
-        !std::isfinite(result.minTl) || !std::isfinite(result.displayMinTl) ||
-        result.minTl != *std::min_element(result.tl.begin(), result.tl.end())) {
-        throw std::invalid_argument("TL 结果的实际坐标、矩阵或统计值不一致");
-    }
-    CheckText(preparation.preparationRule, 128);
-    CheckWarnings(preparation.warnings);
-}
-// 只扫描线格式，不创建消息或字符串；同类字段跨 singular 消息分片共用额度。
-struct WireBudget
-{
-    std::array<std::array<std::size_t, 17>, 12> counts{};
-    std::size_t decodedSize = 0;  ///< 单位：字节。
-    std::size_t unknownSize = 0;  ///< 单位：字节。
-    std::size_t unknownFields = 0;
 
-    void Reserve(std::size_t count, std::size_t itemBytes)
-    {
-        constexpr std::size_t kMaxDecodedBytes = 128 * 1024 * 1024;
-        if (count > (kMaxDecodedBytes - decodedSize) / itemBytes) {
-            throw std::invalid_argument("声场业务解码工作额度超限");
-        }
-        decodedSize += count * itemBytes;
-    }
-    void Count(const google::protobuf::FieldDescriptor& field, std::size_t amount, std::size_t maximum)
-    {
-        const auto message = static_cast<std::size_t>(field.containing_type()->index());
-        const auto index = static_cast<std::size_t>(field.index());
-        if (message >= counts.size() || index >= counts.front().size()) {
-            throw std::invalid_argument("声场 v1 字段不在预检合同中");
-        }
-        auto& count = counts[message][index];
-        if (amount > maximum - count) {
-            throw std::invalid_argument("声场线格式重复字段超限");
-        }
-        count += amount;
-    }
-};
-std::size_t RepeatedLimit(const google::protobuf::FieldDescriptor& field)
+void WriteMaterial(WireWriter& output, const BottomMaterial& value)
 {
-    if (field.name() == "speed" || field.name() == "tl") {
-        return kMaxSectionGridCells;
-    }
-    if (field.name() == "element_depths" || field.name() == "provenance") {
-        return kMaxProvenanceRecords;
-    }
-    if (field.name() == "warnings") {
-        return kMaxWarnings;
-    }
-    return kMaxAxisPoints;
+    output.Message(1, [&](WireWriter& nested) {
+        nested.Double(1, value.compressionalSpeed);
+        nested.Double(2, value.compressionalAttenuation);
+    });
+    output.Message(2, [&](WireWriter& nested) {
+        nested.Double(1, value.shearSpeed);
+        nested.Double(2, value.shearAttenuation);
+    });
+    output.Double(3, value.density);
 }
-void CheckWireMessage(
-    google::protobuf::io::CodedInputStream& input, const google::protobuf::Descriptor& descriptor, WireBudget& budget,
-    unsigned depth
+
+BottomMaterial ReadMaterial(std::string_view bytes)
+{
+    BottomMaterial value;
+    WireReader reader(bytes);
+    WireField field;
+    while (reader.Next(field)) {
+        if (field.number == 1 || field.number == 2) {
+            const bool compressional = field.number == 1;
+            WireReader wave(field.bytes);
+            WireField property;
+            while (wave.Next(property)) {
+                if (property.number == 1) {
+                    if (compressional) {
+                        value.compressionalSpeed = DoubleValue(property.scalar);
+                    } else {
+                        value.shearSpeed = DoubleValue(property.scalar);
+                    }
+                } else if (property.number == 2) {
+                    if (compressional) {
+                        value.compressionalAttenuation = DoubleValue(property.scalar);
+                    } else {
+                        value.shearAttenuation = DoubleValue(property.scalar);
+                    }
+                }
+            }
+        } else if (field.number == 3) {
+            value.density = DoubleValue(field.scalar);
+        }
+    }
+    return value;
+}
+
+void WriteMedium(WireWriter& output, const SectionInput& input)
+{
+    const auto& medium = input.medium;
+    output.Message(1, [&](WireWriter& sound) {
+        sound.Message(1, [&](WireWriter& grid) {
+            grid.Doubles(1, medium.soundSpeed.range);
+            grid.Doubles(2, medium.soundSpeed.depth);
+        });
+        sound.Doubles(2, medium.soundSpeed.speed);
+    });
+    output.Message(2, [&](WireWriter& bathymetry) {
+        bathymetry.Doubles(1, medium.bathymetry.range);
+        bathymetry.Doubles(2, medium.bathymetry.waterDepth);
+    });
+    output.Message(3, [&](WireWriter& bottom) {
+        bottom.Doubles(1, medium.bottomRange);
+        for (const auto& material : medium.bottomMaterials) {
+            bottom.Message(2, [&](WireWriter& nested) { WriteMaterial(nested, material); });
+        }
+    });
+    output.Message(4, [&](WireWriter& attenuation) {
+        attenuation.UInt(1, EncodeEnum(input.solver.attenuationUnit));
+        attenuation.UInt(2, EncodeEnum(input.solver.absorptionModel));
+    });
+    output.Message(5, [&](WireWriter& boundaries) {
+        boundaries.UInt(1, EncodeEnum(input.solver.surfaceBoundary));
+        boundaries.UInt(2, EncodeEnum(input.solver.bottomBoundary));
+        // 当前准备合同唯一维护该值为已准备声速场末层；不取地形最大值或传播箱体。
+        boundaries.Double(3, medium.soundSpeed.depth.back());
+    });
+}
+
+void ReadSound(std::string_view bytes, SoundSpeedField& value)
+{
+    value.speed.reserve(DoubleCount(bytes, 2));
+    WireReader reader(bytes);
+    WireField field;
+    while (reader.Next(field)) {
+        if (field.number == 1) {
+            value.range.reserve(DoubleCount(field.bytes, 1));
+            value.depth.reserve(DoubleCount(field.bytes, 2));
+            WireReader grid(field.bytes);
+            WireField property;
+            while (grid.Next(property)) {
+                if (property.number == 1) {
+                    AppendDoubles(property, value.range);
+                } else if (property.number == 2) {
+                    AppendDoubles(property, value.depth);
+                }
+            }
+        } else if (field.number == 2) {
+            AppendDoubles(field, value.speed);
+        }
+    }
+}
+
+void ReadBathymetry(std::string_view bytes, WaterDepthProfile& value)
+{
+    value.range.reserve(DoubleCount(bytes, 1));
+    value.waterDepth.reserve(DoubleCount(bytes, 2));
+    WireReader reader(bytes);
+    WireField field;
+    while (reader.Next(field)) {
+        if (field.number == 1) {
+            AppendDoubles(field, value.range);
+        } else if (field.number == 2) {
+            AppendDoubles(field, value.waterDepth);
+        }
+    }
+}
+
+void ReadBottom(std::string_view bytes, AcousticMedium& value)
+{
+    value.bottomRange.reserve(DoubleCount(bytes, 1));
+    std::size_t materials = 0;
+    WireReader count(bytes);
+    WireField field;
+    while (count.Next(field)) {
+        if (field.number == 2) {
+            ++materials;
+        }
+    }
+    value.bottomMaterials.reserve(materials);
+    WireReader reader(bytes);
+    while (reader.Next(field)) {
+        if (field.number == 1) {
+            AppendDoubles(field, value.bottomRange);
+        } else if (field.number == 2) {
+            value.bottomMaterials.push_back(ReadMaterial(field.bytes));
+        }
+    }
+}
+
+void ReadMedium(std::string_view bytes, SectionInput& value)
+{
+    WireReader reader(bytes);
+    WireField field;
+    while (reader.Next(field)) {
+        if (field.number == 1) {
+            ReadSound(field.bytes, value.medium.soundSpeed);
+        } else if (field.number == 2) {
+            ReadBathymetry(field.bytes, value.medium.bathymetry);
+        } else if (field.number == 3) {
+            ReadBottom(field.bytes, value.medium);
+        } else if (field.number == 4) {
+            WireReader attenuation(field.bytes);
+            WireField property;
+            while (attenuation.Next(property)) {
+                if (property.number == 1) {
+                    value.solver.attenuationUnit = DecodeAttenuationUnit(property.scalar);
+                } else if (property.number == 2) {
+                    value.solver.absorptionModel = DecodeAbsorptionModel(property.scalar);
+                }
+            }
+        } else if (field.number == 5) {
+            WireReader boundaries(field.bytes);
+            WireField property;
+            while (boundaries.Next(property)) {
+                if (property.number == 1) {
+                    value.solver.surfaceBoundary = DecodeSurfaceBoundary(property.scalar);
+                } else if (property.number == 2) {
+                    value.solver.bottomBoundary = DecodeBottomBoundary(property.scalar);
+                }
+            }
+            // HALF_SPACE 深度已在无分配预检中与实际声速末层精确核对；数值接口沿用同一准备规则。
+        }
+    }
+}
+
+void WriteInput(WireWriter& output, const SectionInput& value)
+{
+    output.Message(1, [&](WireWriter& nested) {
+        WriteSource(nested, value.frequency, value.sourceDepth, ActualArray(value));
+    });
+    output.Message(2, [&](WireWriter& nested) { WriteMedium(nested, value); });
+    output.Message(3, [&](WireWriter& nested) { WriteGridSpecification(nested, value.grid); });
+    output.Message(4, [&](WireWriter& nested) { WriteSolver(nested, value.solver.settings); });
+}
+
+SectionInput ReadInput(std::string_view bytes)
+{
+    SectionInput value;
+    WireReader reader(bytes);
+    WireField field;
+    while (reader.Next(field)) {
+        if (field.number == 1) {
+            auto source = ReadSource(field.bytes);
+            value.frequency = source.frequency;
+            value.sourceDepth = source.depth;
+            value.solver.verticalArray.enabled = source.array.has_value();
+            if (source.array) {
+                value.solver.verticalArray.actual = std::move(*source.array);
+            }
+        } else if (field.number == 2) {
+            ReadMedium(field.bytes, value);
+        } else if (field.number == 3) {
+            value.grid = ReadGridSpecification(field.bytes);
+        } else if (field.number == 4) {
+            value.solver.settings = ReadSolver(field.bytes);
+        }
+    }
+    return value;
+}
+
+std::size_t TaskCapacity(const SectionTask& value)
+{
+    const auto& medium = value.input.medium;
+    const auto doubles = medium.soundSpeed.range.capacity() + medium.soundSpeed.depth.capacity() +
+                         medium.soundSpeed.speed.capacity() + medium.bathymetry.range.capacity() +
+                         medium.bathymetry.waterDepth.capacity() + medium.bottomRange.capacity() +
+                         value.input.solver.verticalArray.actual.elementDepths.capacity();
+    return sizeof(value) + doubles * sizeof(double) + medium.bottomMaterials.capacity() * sizeof(BottomMaterial) +
+           PreparationCapacity(value.preparation);
+}
+
+void CheckResult(const SectionResult& value)
+{
+    CheckKey(value.key);
+    CheckSource(value.source);
+    CheckSolver(value.effectiveSolver);
+    CheckPreparation(value.preparation);
+    CheckField(value.field);
+    Require(
+        value.field.data && !value.field.data->grid.depths.empty() && value.field.statistics.displayThreshold,
+        "声学 v2 实际断面结果没有完整成功声场或显示统计"
+    );
+}
+
+template <class TValue, class TRead, class TCheck, class TCapacity>
+std::variant<TValue, SectionCodecFailure> DecodeSection(
+    std::string_view bytes, const DecodeOptions& requested, const TRead& read, const TCheck& check,
+    const TCapacity& capacity
 )
 {
-    using Field = google::protobuf::FieldDescriptor;
-    using Wire = google::protobuf::internal::WireFormatLite;
-    if (depth >= 32) {
-        throw std::invalid_argument("声场业务消息嵌套超限");
+    try {
+        static_assert(std::is_same_v<TValue, SectionTask> || std::is_same_v<TValue, SectionResult>);
+        constexpr bool kTask = std::is_same_v<TValue, SectionTask>;
+        constexpr auto kBody = kTask ? 10U : 11U;
+        constexpr auto kFrameLimit = kTask ? kMaxSectionMessageBytes : kMaxSectionResultBytes;
+        constexpr auto kMemoryLimit = kTask ? kMaxSectionDecodePeakBytes : kMaxSectionResultDecodePeakBytes;
+        const auto options = ResolveOptions(requested, kFrameLimit, kMemoryLimit);
+        const auto receiveSize = options.receivedCapacity == 0 ? bytes.size() : options.receivedCapacity;
+        const auto message = Preflight(bytes, kBody, options, sizeof(TValue));
+        auto result = read(message);
+        check(result);
+        CheckPeak(receiveSize, capacity(result), options.memoryLimit);
+        return result;
+    } catch (const codec_detail::CapacityFailure& failure) {
+        return SectionCodecFailure{failure.what(), CodecFailureCode::kCapacity};
+    } catch (const std::length_error& failure) {
+        return SectionCodecFailure{failure.what(), CodecFailureCode::kCapacity};
+    } catch (const std::bad_alloc&) {
+        return SectionCodecFailure{"内存不足", CodecFailureCode::kCapacity};
+    } catch (const std::invalid_argument& failure) {
+        return SectionCodecFailure{failure.what()};
+    } catch (const std::runtime_error& failure) {
+        return SectionCodecFailure{failure.what()};
     }
-    while (input.BytesUntilLimit() > 0) {
-        const auto before = input.CurrentPosition();
-        const auto tag = input.ReadTag();
-        if (tag == 0) {
-            throw std::invalid_argument("声场业务消息标签截断或无效");
-        }
-        const auto* field = descriptor.FindFieldByNumber(static_cast<int>(Wire::GetTagFieldNumber(tag)));
-        const auto type = Wire::GetTagWireType(tag);
-        const bool packed = field && field->is_repeated() && field->type() == Field::TYPE_DOUBLE &&
-                            type == Wire::WIRETYPE_LENGTH_DELIMITED;
-        if (!field || (!packed && type != Wire::WireTypeForFieldType(static_cast<Wire::FieldType>(field->type())))) {
-            input.SetRecursionLimit(static_cast<int>(32 - depth));
-            if (!Wire::SkipField(&input, tag)) {
-                throw std::invalid_argument("声场未知字段截断或线格式无效");
-            }
-            constexpr std::size_t kMaxUnknownBytes = 65536;
-            constexpr std::size_t kMaxUnknownFields = 1024;
-            const auto bytes = static_cast<std::size_t>(input.CurrentPosition() - before);
-            if (++budget.unknownFields > kMaxUnknownFields || bytes > kMaxUnknownBytes - budget.unknownSize) {
-                throw std::invalid_argument("声场未知字段额度超限");
-            }
-            budget.unknownSize += bytes;
-            budget.Reserve(bytes, 3);
-            continue;
-        }
-        if (type == Wire::WIRETYPE_LENGTH_DELIMITED) {
-            std::uint64_t length = 0;
-            if (!input.ReadVarint64(&length) || length > static_cast<std::uint64_t>(input.BytesUntilLimit())) {
-                throw std::invalid_argument("声场业务字段长度截断或超限");
-            }
-            if (field->type() == Field::TYPE_MESSAGE) {
-                if (field->is_repeated()) {
-                    budget.Count(*field, 1, RepeatedLimit(*field));
-                    budget.Reserve(1, 512);
-                }
-                const auto limit = input.PushLimit(static_cast<int>(length));
-                CheckWireMessage(input, *field->message_type(), budget, depth + 1);
-                input.PopLimit(limit);
-            } else {
-                if (packed) {
-                    if (length % sizeof(double) != 0) {
-                        throw std::invalid_argument("声场打包数组长度无效");
-                    }
-                    const auto count = length / sizeof(double);
-                    budget.Count(*field, count, RepeatedLimit(*field));
-                    // protobuf 扩容至多两份，加上返回的自有数组。
-                    budget.Reserve(count, 3 * sizeof(double));
-                } else {
-                    const auto& name = field->name();
-                    const std::size_t maximum = name == "calculation_id" || name == "task_id" ||
-                                                        name == "preparation_rule" || name == "quantity"
-                                                    ? 128
-                                                    : 256;
-                    if (length > maximum) {
-                        throw std::invalid_argument("声场线格式文本超限");
-                    }
-                    if (field->is_repeated()) {
-                        budget.Count(*field, 1, RepeatedLimit(*field));
-                        budget.Reserve(1, 64);
-                    }
-                    budget.Reserve(length, 2);
-                }
-                if (!input.Skip(static_cast<int>(length))) {
-                    throw std::invalid_argument("声场业务字段截断");
-                }
-            }
-        } else {
-            if (field->is_repeated()) {
-                budget.Count(*field, 1, RepeatedLimit(*field));
-                budget.Reserve(1, 3 * sizeof(double));
-            }
-            if (!Wire::SkipField(&input, tag)) {
-                throw std::invalid_argument("声场标量字段截断");
-            }
-        }
-    }
-}
-template <class TMessage>
-TMessage Parse(std::string_view bytes)
-{
-    if (bytes.empty() || bytes.size() > kMaxSectionMessageBytes) {
-        throw std::invalid_argument("声场业务消息为空或超过字节上限");
-    }
-    google::protobuf::io::CodedInputStream input(
-        reinterpret_cast<const std::uint8_t*>(bytes.data()), static_cast<int>(bytes.size())
-    );
-    WireBudget budget;
-    const auto limit = input.PushLimit(static_cast<int>(bytes.size()));
-    CheckWireMessage(input, *TMessage::descriptor(), budget, 0);
-    input.PopLimit(limit);
-    google::protobuf::io::CodedInputStream decoded(
-        reinterpret_cast<const std::uint8_t*>(bytes.data()), static_cast<int>(bytes.size())
-    );
-    decoded.SetTotalBytesLimit(static_cast<int>(kMaxSectionMessageBytes));
-    decoded.SetRecursionLimit(32);
-    TMessage message;
-    if (!message.ParseFromCodedStream(&decoded) || !decoded.ConsumedEntireMessage() ||
-        message.protocol_version() != kSectionProtocolVersion || !message.has_identity()) {
-        throw std::invalid_argument("声场业务消息截断、版本不符或缺少断面关联");
-    }
-    return message;
-}
-template <class TMessage>
-std::string Serialize(const TMessage& value)
-{
-    if (value.ByteSizeLong() > kMaxSectionMessageBytes) {
-        throw std::invalid_argument("声场编码结果超过业务字节上限");
-    }
-    std::string bytes;
-    if (!value.SerializeToString(&bytes)) {
-        throw std::runtime_error("声场业务序列化失败");
-    }
-    return bytes;
 }
 }  // namespace
 
-namespace wire_fields {
-void EncodeSolver(const SolverParameters& value, v1::SolverParameters* output)
-{
-    WriteSolver(value, output);
-}
-SolverParameters DecodeSolver(const v1::SolverParameters& value)
-{
-    return ReadSolver(value);
-}
-void EncodeProvenance(
-    const std::vector<DataSourceRecord>& value, google::protobuf::RepeatedPtrField<v1::DataSourceRecord>* output
-)
-{
-    WriteProvenance(value, output);
-}
-std::vector<DataSourceRecord> DecodeProvenance(const google::protobuf::RepeatedPtrField<v1::DataSourceRecord>& value)
-{
-    return ReadProvenance(value);
-}
-}  // namespace wire_fields
-
 std::variant<std::string, SectionCodecFailure> SectionCodec::EncodeTask(
-    const SectionIdentity& identity, const PreparationRecord& preparation, const SectionInput& input
+    const SectionTask& value, std::size_t maximumSize
 )
 {
     try {
-        CheckTaskShape(input, preparation);
-        wire::SectionTask output;
-        output.set_protocol_version(kSectionProtocolVersion);
-        WriteIdentity(identity, input.frequency, input.sourceDepth, output.mutable_identity());
-        auto* grid = output.mutable_grid();
-        grid->set_start_range(input.grid.startRange);
-        grid->set_end_range(input.grid.endRange);
-        grid->set_range_count(input.grid.rangeCount);
-        grid->set_start_depth(input.grid.startDepth);
-        grid->set_end_depth(input.grid.endDepth);
-        grid->set_depth_count(input.grid.depthCount);
-        WriteSolver(input.solver, output.mutable_solver());
-        auto* environment = output.mutable_environment();
-        auto* speed = environment->mutable_sound_speed();
-        WriteArray(input.medium.soundSpeed.range, speed->mutable_range());
-        WriteArray(input.medium.soundSpeed.depth, speed->mutable_depth());
-        WriteArray(input.medium.soundSpeed.speed, speed->mutable_speed(), kMaxSectionGridCells);
-        auto* bathymetry = environment->mutable_bathymetry();
-        WriteArray(input.medium.bathymetry.range, bathymetry->mutable_range());
-        WriteArray(input.medium.bathymetry.waterDepth, bathymetry->mutable_water_depth());
-        WriteArray(input.medium.bottomRange, environment->mutable_bottom_range());
-        for (const auto& material : input.medium.bottomMaterials) {
-            auto* bottom = environment->add_bottom_materials();
-            bottom->set_compressional_speed(material.compressionalSpeed);
-            bottom->set_compressional_attenuation(material.compressionalAttenuation);
-            bottom->set_shear_speed(material.shearSpeed);
-            bottom->set_shear_attenuation(material.shearAttenuation);
-            bottom->set_density(material.density);
-        }
-        WriteProvenance(preparation.provenance, environment->mutable_provenance());
-        environment->set_preparation_rule(preparation.preparationRule);
-        for (const auto& warning : preparation.warnings) {
-            environment->add_warnings(warning);
-        }
-        return Serialize(output);
+        RequireCapacity(maximumSize > 0 && maximumSize <= kMaxSectionMessageBytes, "声学 v2 任务发布预算无效");
+        CheckKey(value.key);
+        CheckInput(value.input);
+        CheckPreparation(value.preparation);
+        return Encode(maximumSize, [&](WireWriter& output) {
+            output.UInt(1, 2);
+            output.Message(10, [&](WireWriter& task) {
+                task.Message(1, [&](WireWriter& key) { WriteKey(key, value.key); });
+                task.Message(2, [&](WireWriter& input) { WriteInput(input, value.input); });
+                task.Message(3, [&](WireWriter& preparation) { WritePreparation(preparation, value.preparation); });
+            });
+        });
+    } catch (const codec_detail::CapacityFailure& failure) {
+        return SectionCodecFailure{failure.what(), CodecFailureCode::kCapacity};
+    } catch (const std::length_error& failure) {
+        return SectionCodecFailure{failure.what(), CodecFailureCode::kCapacity};
     } catch (const std::bad_alloc&) {
-        throw;
-    } catch (const std::exception& failure) {
+        return SectionCodecFailure{"内存不足", CodecFailureCode::kCapacity};
+    } catch (const std::invalid_argument& failure) {
+        return SectionCodecFailure{failure.what()};
+    } catch (const std::runtime_error& failure) {
         return SectionCodecFailure{failure.what()};
     }
 }
-std::variant<SectionTaskMessage, SectionCodecFailure> SectionCodec::DecodeTask(std::string_view bytes)
+
+std::variant<SectionTask, SectionCodecFailure> SectionCodec::DecodeTask(
+    std::string_view bytes, const DecodeOptions& options
+)
+{
+    return DecodeSection<SectionTask>(
+        bytes, options,
+        [](std::string_view message) {
+            SectionTask value;
+            WireReader reader(message);
+            WireField field;
+            while (reader.Next(field)) {
+                if (field.number == 1) {
+                    value.key = ReadKey(field.bytes);
+                } else if (field.number == 2) {
+                    value.input = ReadInput(field.bytes);
+                } else if (field.number == 3) {
+                    value.preparation = ReadPreparation(field.bytes);
+                }
+            }
+            return value;
+        },
+        [](const SectionTask& value) {
+            CheckKey(value.key);
+            CheckInput(value.input);
+            CheckPreparation(value.preparation);
+        },
+        TaskCapacity
+    );
+}
+
+std::variant<std::string, SectionCodecFailure> SectionCodec::EncodeResult(
+    const SectionResult& value, std::size_t maximumSize
+)
 {
     try {
-        const auto input = Parse<wire::SectionTask>(bytes);
-        if (!input.has_grid() || !input.has_solver() || !input.has_environment() ||
-            !input.environment().has_sound_speed() || !input.environment().has_bathymetry()) {
-            throw std::invalid_argument("声场任务缺少网格、求解参数或环境");
-        }
-        SectionTaskMessage message;
-        auto& task = message.input;
-        ReadIdentity(input.identity(), message.identity, task.frequency, task.sourceDepth);
-        const auto& grid = input.grid();
-        task.grid = {grid.start_range(), grid.end_range(), ReadSize(grid.range_count(), kMaxAxisPoints),
-                     grid.start_depth(), grid.end_depth(), ReadSize(grid.depth_count(), kMaxAxisPoints)};
-        task.solver = ReadSolver(input.solver());
-        const auto& environment = input.environment();
-        const auto& speed = environment.sound_speed();
-        task.medium.soundSpeed = {
-            ReadArray(speed.range()), ReadArray(speed.depth()), ReadArray(speed.speed(), kMaxSectionGridCells)
-        };
-        const auto& bathymetry = environment.bathymetry();
-        task.medium.bathymetry = {ReadArray(bathymetry.range()), ReadArray(bathymetry.water_depth())};
-        task.medium.bottomRange = ReadArray(environment.bottom_range());
-        if (static_cast<std::size_t>(environment.bottom_materials_size()) > kMaxAxisPoints) {
-            throw std::invalid_argument("底质剖面超限");
-        }
-        task.medium.bottomMaterials.reserve(environment.bottom_materials_size());
-        for (const auto& material : environment.bottom_materials()) {
-            task.medium.bottomMaterials.push_back(
-                {material.compressional_speed(), material.compressional_attenuation(), material.shear_speed(),
-                 material.shear_attenuation(), material.density()}
-            );
-        }
-        auto& preparation = message.preparation;
-        preparation = {
-            ReadProvenance(environment.provenance()), environment.preparation_rule(),
-            ReadWarnings(environment.warnings())
-        };
-        CheckTaskShape(task, preparation);
-        return message;
+        RequireCapacity(maximumSize > 0 && maximumSize <= kMaxSectionResultBytes, "声学 v2 结果发布预算无效");
+        CheckResult(value);
+        return Encode(maximumSize, [&](WireWriter& output) {
+            output.UInt(1, 2);
+            output.Message(11, [&](WireWriter& result) {
+                result.Message(1, [&](WireWriter& key) { WriteKey(key, value.key); });
+                result.Message(2, [&](WireWriter& source) { WriteSource(source, value.source); });
+                result.Message(3, [&](WireWriter& solver) { WriteSolver(solver, value.effectiveSolver); });
+                result.Message(4, [&](WireWriter& field) { WriteField(field, value.field); });
+                result.Message(5, [&](WireWriter& preparation) { WritePreparation(preparation, value.preparation); });
+            });
+        });
+    } catch (const codec_detail::CapacityFailure& failure) {
+        return SectionCodecFailure{failure.what(), CodecFailureCode::kCapacity};
+    } catch (const std::length_error& failure) {
+        return SectionCodecFailure{failure.what(), CodecFailureCode::kCapacity};
     } catch (const std::bad_alloc&) {
-        throw;
-    } catch (const std::exception& failure) {
+        return SectionCodecFailure{"内存不足", CodecFailureCode::kCapacity};
+    } catch (const std::invalid_argument& failure) {
+        return SectionCodecFailure{failure.what()};
+    } catch (const std::runtime_error& failure) {
         return SectionCodecFailure{failure.what()};
     }
 }
-std::variant<std::string, SectionCodecFailure> SectionCodec::EncodeResult(const SectionResultMessage& message)
+
+std::variant<SectionResult, SectionCodecFailure> SectionCodec::DecodeResult(
+    std::string_view bytes, const DecodeOptions& options
+)
 {
-    try {
-        const auto& result = message.output.field;
-        const auto& preparation = message.output.preparation;
-        CheckResult(result, preparation);
-        wire::SectionResult output;
-        output.set_protocol_version(kSectionProtocolVersion);
-        WriteIdentity(
-            message.identity, message.output.frequency, message.output.sourceDepth, output.mutable_identity()
-        );
-        WriteArray(result.range, output.mutable_range());
-        WriteArray(result.depth, output.mutable_depth());
-        WriteArray(result.tl, output.mutable_tl(), kMaxSectionGridCells);
-        output.set_min_tl(result.minTl);
-        output.set_display_min_tl(result.displayMinTl);
-        WriteSolver(result.effectiveParameters, output.mutable_effective_parameters());
-        WriteProvenance(preparation.provenance, output.mutable_provenance());
-        output.set_preparation_rule(preparation.preparationRule);
-        for (const auto& warning : preparation.warnings) {
-            output.add_warnings(warning);
+    return DecodeSection<SectionResult>(
+        bytes, options,
+        [](std::string_view message) {
+            SectionResult value;
+            WireReader reader(message);
+            WireField field;
+            while (reader.Next(field)) {
+                if (field.number == 1) {
+                    value.key = ReadKey(field.bytes);
+                } else if (field.number == 2) {
+                    value.source = ReadSource(field.bytes);
+                } else if (field.number == 3) {
+                    value.effectiveSolver = ReadSolver(field.bytes);
+                } else if (field.number == 4) {
+                    value.field = ReadField(field.bytes);
+                } else if (field.number == 5) {
+                    value.preparation = ReadPreparation(field.bytes);
+                }
+            }
+            return value;
+        },
+        CheckResult,
+        [](const SectionResult& value) {
+            return sizeof(value) + SourceCapacity(value.source) + FieldCapacity(value.field) +
+                   PreparationCapacity(value.preparation);
         }
-        return Serialize(output);
-    } catch (const std::bad_alloc&) {
-        throw;
-    } catch (const std::exception& failure) {
-        return SectionCodecFailure{failure.what()};
-    }
-}
-std::variant<SectionResultMessage, SectionCodecFailure> SectionCodec::DecodeResult(std::string_view bytes)
-{
-    try {
-        const auto input = Parse<wire::SectionResult>(bytes);
-        if (!input.has_effective_parameters()) {
-            throw std::invalid_argument("声场结果缺少实际求解参数");
-        }
-        SectionResultMessage message;
-        ReadIdentity(input.identity(), message.identity, message.output.frequency, message.output.sourceDepth);
-        auto& result = message.output.field;
-        result = {ReadArray(input.range()), ReadArray(input.depth()), ReadArray(input.tl(), kMaxSectionGridCells),
-                  input.min_tl(),           input.display_min_tl(),   ReadSolver(input.effective_parameters())};
-        auto& preparation = message.output.preparation;
-        preparation = {ReadProvenance(input.provenance()), input.preparation_rule(), ReadWarnings(input.warnings())};
-        CheckResult(result, preparation);
-        return message;
-    } catch (const std::bad_alloc&) {
-        throw;
-    } catch (const std::exception& failure) {
-        return SectionCodecFailure{failure.what()};
-    }
+    );
 }
 }  // namespace dcp::acoustic

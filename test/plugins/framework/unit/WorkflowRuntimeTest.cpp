@@ -1,11 +1,14 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <future>
+#include <limits>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -18,6 +21,7 @@
 #include "plugins/framework/execution/ExecutionTracker.h"
 #include "plugins/framework/execution/WorkflowRuntime.h"
 #include "support/ExecutionResultTestSupport.h"
+#include "support/NativeTaskTestSupport.h"
 
 namespace {
 using dcp::execution_contract::ExecutionSuccess;
@@ -167,7 +171,8 @@ TEST(WorkflowContextTest, LazyConsumerExceptionBecomesFailureAndDoesNotRetainRes
            WorkflowContext::CallObserver consume) {
             EXPECT_EQ(count, 2U);
             auto prepared = prepare(0);
-            EXPECT_TRUE(std::holds_alternative<ExecutionCall>(prepared));
+            EXPECT_TRUE(std::holds_alternative<WorkflowContext::PreparedInvocation>(prepared));
+            EXPECT_EQ(std::get<WorkflowContext::PreparedInvocation>(prepared).invocation.maxResultSize, 123U);
             auto outcome = Success("owned-result");
             EXPECT_FALSE(consume(0, outcome));
             return std::vector<dcp::plugin::CallItemSummary>(count, dcp::plugin::CallNotDispatched{});
@@ -180,13 +185,227 @@ TEST(WorkflowContextTest, LazyConsumerExceptionBecomesFailureAndDoesNotRetainRes
                 [](std::size_t) -> dcp::plugin::CallResult<std::string> { return std::string("parameters"); },
                 [](std::size_t, ExecutionOutcome&&) -> std::optional<dcp::plugin::CallFailure> {
                     throw std::runtime_error("业务消费失败");
-                }
+                },
+                CallOptions{2, CallFailurePolicy::kStopPending, 456}, 123
             );
     ASSERT_EQ(summary.items.size(), 2U);
     const auto& failure = std::get<dcp::plugin::CallFailure>(summary.items[0]);
     EXPECT_EQ(failure.code, ExecutionCode::kExecutionFailed);
     EXPECT_NE(failure.message.find("业务消费失败"), std::string::npos);
     EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary.items[1]));
+}
+
+TEST(WorkflowContextTest, PreparedChildOwnsRawBytesAndPreservesMissingTimeoutDefault)
+{
+    std::vector<std::uint64_t> remaining;
+    WorkflowContext context(
+        [&remaining](std::vector<ExecutionCall> inputs, CallOptions, WorkflowContext::CallObserver) {
+            EXPECT_EQ(inputs.size(), 1U);
+            EXPECT_EQ(inputs.front().request.inputData, std::string("a\0b", 3));
+            remaining.push_back(inputs.front().remainingTimeout);
+            std::vector<ExecutionOutcome> outcomes;
+            outcomes.push_back(Success("完成"));
+            return outcomes;
+        },
+        [] { return false; }, {}
+    );
+    const auto caller = context.ForPlugin("test.raw");
+    EXPECT_TRUE(caller.Call("solve", dcp::plugin::PreparedChildCall{std::string("a\0b", 3), 321}).IsSucceeded());
+    EXPECT_TRUE(caller.Call("solve", dcp::plugin::PreparedChildCall{std::string("a\0b", 3), std::nullopt}).IsSucceeded()
+    );
+    EXPECT_THROW(caller.Call("solve", dcp::plugin::PreparedChildCall{"无效期限", 0}), std::invalid_argument);
+    EXPECT_EQ(remaining, (std::vector<std::uint64_t>{321, 120000}));
+}
+
+TEST(WorkflowContextTest, LazyBridgeDistinguishesExplicitDefaultTimeoutFromMissingTimeout)
+{
+    WorkflowContext context(
+        [](std::vector<ExecutionCall>, CallOptions, WorkflowContext::CallObserver) {
+            return std::vector<ExecutionOutcome>{};
+        },
+        [] { return false; }, {},
+        [](std::size_t count, WorkflowContext::InputPreparer prepare, CallOptions,
+           WorkflowContext::CallObserver consume) {
+            EXPECT_EQ(count, 2U);
+            for (std::size_t index = 0; index < count; ++index) {
+                auto input = prepare(index);
+                const auto& value = std::get<WorkflowContext::PreparedInvocation>(input);
+                EXPECT_EQ(value.remainingTimeout.has_value(), index == 0);
+                EXPECT_EQ(value.invocation.remainingTimeout, 120000U);
+                EXPECT_EQ(value.invocation.maxResultSize, 123U);
+                auto output = Success("完成");
+                EXPECT_TRUE(consume(index, output));
+            }
+            return std::vector<dcp::plugin::CallItemSummary>(count, dcp::plugin::CallNotDispatched{});
+        }
+    );
+    const auto summary =
+        context.ForPlugin("test.raw")
+            .Call(
+                "solve", 2,
+                [](std::size_t index) -> dcp::plugin::CallResult<dcp::plugin::PreparedChildCall> {
+                    std::optional<std::uint64_t> timeout;
+                    if (index == 0) {
+                        timeout = 120000;
+                    }
+                    return dcp::plugin::PreparedChildCall{"输入", timeout};
+                },
+                [](std::size_t, ExecutionOutcome&&) -> std::optional<dcp::plugin::CallFailure> { return std::nullopt; },
+                CallOptions{4, CallFailurePolicy::kStopPending, 123}
+            );
+    EXPECT_EQ(summary.items.size(), 2U);
+    for (const auto& item : summary.items) {
+        EXPECT_TRUE(std::holds_alternative<dcp::execution_contract::ExecutionReceipt>(item));
+    }
+}
+
+struct PreparedDeadlineObservation
+{
+    std::vector<std::chrono::steady_clock::time_point> deadlines;
+    std::vector<std::uint64_t> remaining;
+    std::vector<dcp::plugin::CallItemSummary> items;
+};
+
+PreparedDeadlineObservation ObservePreparedDeadlines(
+    dcp::plugin::PluginCaller::PreparedInputPreparer prepare, PluginExecutionBudget budget = Budget(),
+    CallFailurePolicy failurePolicy = CallFailurePolicy::kStopPending
+)
+{
+    const auto directory = std::filesystem::temp_directory_path() / ("dcp-prepared-deadline-" + dcp::GenerateUuidV4());
+    struct Cleanup
+    {
+        std::filesystem::path directory;
+        ~Cleanup() { std::filesystem::remove_all(directory); }
+    } cleanup{directory};
+    dcp::storage::FileStoreOptions fileOptions;
+    fileOptions.directory = directory;
+    fileOptions.minFreeSize = 0;
+    dcp::plugin::WorkflowRuntimeOptions options;
+    options.files = std::make_shared<dcp::storage::FileStore>(fileOptions);
+    PreparedDeadlineObservation observation;
+    options.invokeTask = [&observation](
+                             dcp::execution_contract::ChildCallMetadata metadata, dcp::payload::Payload,
+                             std::chrono::steady_clock::time_point deadline, dcp::TaskPayloadReceiverFactory receive,
+                             dcp::TaskDone done
+                         ) {
+        observation.deadlines.push_back(deadline);
+        observation.remaining.push_back(metadata.call.remainingTimeout);
+        done(dcp::test::DeliverTaskResult(Success("子结果"), receive));
+        return dcp::plugin::WorkflowCancellation{};
+    };
+    auto handler =
+        std::make_unique<Workflow>([&observation, prepare = std::move(prepare),
+                                    failurePolicy](const ExecutionRequest&, const WorkflowContext& context) mutable {
+            auto summary = context.ForPlugin("test.workflow")
+                               .Call(
+                                   "solve", 2, std::move(prepare),
+                                   [](std::size_t, ExecutionOutcome&&) -> std::optional<dcp::plugin::CallFailure> {
+                                       return std::nullopt;
+                                   },
+                                   CallOptions{2, failurePolicy}
+                               );
+            observation.items = std::move(summary.items);
+            return Success("完成");
+        });
+    WorkflowRuntime runtime(std::move(handler), {}, std::make_shared<RuntimeActivity>(1), options);
+    auto result = Submit(runtime, "prepared-deadline", std::move(budget));
+    if (result.wait_for(2s) != std::future_status::ready) {
+        throw std::runtime_error("期限回归未在父任务期限内完成");
+    }
+    EXPECT_TRUE(result.get().IsSucceeded());
+    runtime.RequestStop();
+    EXPECT_TRUE(runtime.WaitStopped());
+    EXPECT_EQ(runtime.Snapshot().inputSize, 0U);
+    return observation;
+}
+
+TEST(WorkflowRuntimeTest, PreparedWindowTimeDoesNotRenewFirstLeafDeadline)
+{
+    std::chrono::steady_clock::time_point secondStarted;
+    const auto result = ObservePreparedDeadlines(
+        [&secondStarted](std::size_t index) -> dcp::plugin::CallResult<dcp::plugin::PreparedChildCall> {
+            if (index == 1) {
+                secondStarted = std::chrono::steady_clock::now();
+                std::this_thread::sleep_for(60ms);
+            }
+            return dcp::plugin::PreparedChildCall{std::to_string(index), 1000};
+        }
+    );
+    ASSERT_EQ(result.deadlines.size(), 2U);
+    EXPECT_LE(result.deadlines[0], secondStarted + 1000ms);
+    EXPECT_LT(result.remaining[0], 950U);
+    EXPECT_GT(result.deadlines[1], result.deadlines[0]);
+}
+
+TEST(WorkflowRuntimeTest, PreparedDeadlineExhaustedBeforeDispatchDoesNotInvokeOrContinuePending)
+{
+    const auto result =
+        ObservePreparedDeadlines([](std::size_t index) -> dcp::plugin::CallResult<dcp::plugin::PreparedChildCall> {
+            if (index == 1) {
+                std::this_thread::sleep_for(20ms);
+            }
+            return dcp::plugin::PreparedChildCall{std::to_string(index), 5};
+        });
+    EXPECT_TRUE(result.deadlines.empty());
+    ASSERT_EQ(result.items.size(), 2U);
+    ASSERT_TRUE(std::holds_alternative<dcp::plugin::CallFailure>(result.items[0]));
+    EXPECT_EQ(std::get<dcp::plugin::CallFailure>(result.items[0]).code, ExecutionCode::kTimeout);
+    EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(result.items[1]));
+}
+
+TEST(WorkflowRuntimeTest, CollectAllDispatchesLaterPreparedLeafAfterFirstDeadlineExpires)
+{
+    const auto result = ObservePreparedDeadlines(
+        [](std::size_t index) -> dcp::plugin::CallResult<dcp::plugin::PreparedChildCall> {
+            if (index == 0) {
+                return dcp::plugin::PreparedChildCall{"首项", 5};
+            }
+            std::this_thread::sleep_for(20ms);
+            return dcp::plugin::PreparedChildCall{"后项", 1000};
+        },
+        Budget(), CallFailurePolicy::kCollectAll
+    );
+    ASSERT_EQ(result.deadlines.size(), 1U);
+    ASSERT_EQ(result.items.size(), 2U);
+    ASSERT_TRUE(std::holds_alternative<dcp::plugin::CallFailure>(result.items[0]));
+    EXPECT_EQ(std::get<dcp::plugin::CallFailure>(result.items[0]).code, ExecutionCode::kTimeout);
+    EXPECT_TRUE(std::holds_alternative<dcp::execution_contract::ExecutionReceipt>(result.items[1]));
+}
+
+TEST(WorkflowRuntimeTest, PreparedLeafDeadlineCannotExceedShorterParentDeadline)
+{
+    auto budget = Budget();
+    const auto parentDeadline = budget.deadline;
+    const auto result = ObservePreparedDeadlines(
+        [](std::size_t index) -> dcp::plugin::CallResult<dcp::plugin::PreparedChildCall> {
+            return dcp::plugin::PreparedChildCall{std::to_string(index), std::numeric_limits<std::uint64_t>::max()};
+        },
+        budget
+    );
+    ASSERT_EQ(result.deadlines.size(), 2U);
+    for (const auto deadline : result.deadlines) {
+        EXPECT_LE(deadline, parentDeadline);
+    }
+}
+
+TEST(WorkflowRuntimeTest, MissingPreparedTimeoutKeepsDispatchDefaultAfterSlowPreparation)
+{
+    auto budget = Budget();
+    budget.deadline = std::chrono::steady_clock::now() + 130s;
+    std::chrono::steady_clock::time_point secondFinished;
+    const auto result = ObservePreparedDeadlines(
+        [&secondFinished](std::size_t index) -> dcp::plugin::CallResult<dcp::plugin::PreparedChildCall> {
+            if (index == 1) {
+                std::this_thread::sleep_for(30ms);
+                secondFinished = std::chrono::steady_clock::now();
+            }
+            return dcp::plugin::PreparedChildCall{std::to_string(index), std::nullopt};
+        },
+        budget
+    );
+    ASSERT_EQ(result.deadlines.size(), 2U);
+    EXPECT_GE(result.deadlines[0], secondFinished + 120s);
+    EXPECT_EQ(result.remaining, (std::vector<std::uint64_t>{120000, 120000}));
 }
 
 TEST(WorkflowRuntimeTest, InlineFailureKeepsPreparedUnsentItemNotDispatched)

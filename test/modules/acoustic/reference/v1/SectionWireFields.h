@@ -1,12 +1,12 @@
-#ifndef DCP_MODULES_ACOUSTIC_CODEC_SECTION_WIRE_FIELDS_H
-#define DCP_MODULES_ACOUSTIC_CODEC_SECTION_WIRE_FIELDS_H
+#ifndef DCP_MODULES_ACOUSTIC_CODEC_SECTION_WIRE_FIELDS_H_REFERENCE_V1
+#define DCP_MODULES_ACOUSTIC_CODEC_SECTION_WIRE_FIELDS_H_REFERENCE_V1
 
 #include <vector>
 
-#include "acoustic/AcousticTypes.h"
+#include "AcousticTypes.h"
 #include "acoustic_section_v1.pb.h"
 
-namespace dcp::acoustic::wire_fields {
+namespace dcp::acoustic::reference_v1::wire_fields {
 /** @brief 两种声学协议共用的字段转换；非法业务值抛出invalid_argument，仅在codec边界捕获。 */
 void EncodeSolver(const SolverParameters& value, v1::SolverParameters* output);
 SolverParameters DecodeSolver(const v1::SolverParameters& value);

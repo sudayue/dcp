@@ -124,6 +124,33 @@ std::optional<ResultFailure> CheckSectionResult(const SectionOutput& result, con
     return std::nullopt;
 }
 
+std::optional<ResultFailure> CheckSectionResult(
+    const Source& source, const SolverSettings& effectiveSolver, const FieldResult& field,
+    const PreparationRecord& preparation, const FieldResultContract& expected
+)
+{
+    if (source != expected.source || preparation != expected.preparation) {
+        return ResultFailure{"声场结果的实际声源或准备记录不一致"};
+    }
+    if (effectiveSolver != expected.effectiveSolver) {
+        return ResultFailure{"声场结果有效设置与固定求解合同不一致"};
+    }
+    if (!field.data || !field.statistics.minimum || !field.statistics.displayThreshold) {
+        return ResultFailure{"成功断面结果缺少实际声场或统计值"};
+    }
+    const auto& data = *field.data;
+    if (!InputContract::ResultBytes(expected.grid) ||
+        data.loss.size() != expected.grid.rangeCount * expected.grid.depthCount ||
+        !InputContract::MatchesAxis(
+            data.grid.ranges, expected.grid.startRange, expected.grid.endRange, expected.grid.rangeCount
+        ) ||
+        !InputContract::MatchesAxis(
+            data.grid.depths, expected.grid.startDepth, expected.grid.endDepth, expected.grid.depthCount
+        )) {
+        return ResultFailure{"声场结果实际网格与请求合同不一致"};
+    }
+    return std::nullopt;
+}
 TlSection ComposeSection(double bearingDeg, SectionOutput result)
 {
     TlSection output;

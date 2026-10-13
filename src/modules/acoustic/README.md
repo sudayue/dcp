@@ -58,11 +58,13 @@ TL 后处理在同一局部缓冲完成原 float 强度、平滑、振幅与 dB 
 Eigen/Threads 私有，环境仅提供编译时值定义；没有环境读取实现或协议的反向依赖。
 
 协议的唯一公开入口为 `protocol/include/acoustic_protocol/AcousticProtocol.h`。
-任务关联、v1 请求/结果消息及 `CompletedResult` 回执值集中在此，生成 protobuf 类型保持私有。
-`dcp_acoustic_codec` 由 SectionCodec、CalculationCodec 和私有字段转换组成，
-只依赖公开值头和生成 v1 协议，不链接 core、Eigen、环境读取、JSON 或框架。
-当前保持声学 protobuf v1，临时追加的衰减单位字段缺失或为零时沿用波长单位。工况 Session、唯一 v2 协议与 SDK 尚待统一计划 S8–S9 实施。
-
+拥有型 SectionTask 和 SectionResult 分别携带业务 SectionKey 与物理值，数值 SectionInput 不含任务关联。
+AcousticValueTypes.h 集中共享物理值；AcousticResultTypes.h 只通过 STL 表达完整业务结果，供 codec 与 SDK 使用。
+生成 protobuf 类型保持在协议私有实现内。唯一生产协议为 acoustic_v2.proto，生成 dcp_protocol_acoustic_v2；
+v1 协议、旧 codec 和字节消费者隔离在 test/modules/acoustic/reference/v1，仅用于历史回归。
+dcp_acoustic_codec 直接编解码拥有数组，不链接 core、Eigen、环境读取、JSON 或框架。
+解码的帧上限、工作内存额度与收到正文的实际 capacity 分开核对；格式错误与容量失败明确分类。
+工况 Session 及完整分布式计算已完成统一计划 S8 验收，SDK 由后续 S9 实施。
 已冻结 18 组科学及 v1 字节夹具保留。搬移后的相关消费者和独立公开头消费者由统一阶段验证，
 历史结果不作为本次通过结论。1D PCHIP 既有安全修复和原未定义行为的差异仍由
 `src/solver/engine/README.md` 及 `test/modules/acoustic/diagnostics` 说明；不重录冻结夹具。

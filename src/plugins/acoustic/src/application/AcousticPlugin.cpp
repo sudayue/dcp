@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "AcousticConfiguration.h"
+#include "acoustic/Acoustic.h"
 #include "acoustic_protocol/AcousticProtocol.h"
 #include "calculation/AcousticWorkflow.h"
 #include "execution/AcousticExecutor.h"
@@ -21,6 +22,27 @@ bool HasCalculationOperation(const PluginProcessOptions& options)
     return options.enabledOperations.empty() ||
            std::find(options.enabledOperations.begin(), options.enabledOperations.end(), "calculate") !=
                options.enabledOperations.end();
+}
+AcousticWorkflowOptions ReadWorkflowOptions(const PluginProcessOptions& options, const YamlReader& reader)
+{
+    AcousticWorkflowOptions result;
+    result.maxCallWindow = std::min<std::size_t>(4, options.maxCallWindow);
+    result.maxInputMemorySize = std::min(options.maxCallInputSize, options.maxRetainedInputSize);
+    reader.Fill("calculation_result_memory_size", result.maxResultMemorySize);
+    reader.Fill("case_timeout", result.caseTimeout);
+    result.Validate();
+    return result;
+}
+std::size_t ReadSolverWorkSize(const std::filesystem::path& configPath)
+{
+    auto maximum = acoustic::SolverControl{}.maxWorkSize;
+    if (!configPath.empty()) {
+        YamlReader(configPath.string()).Fill("solver_work_size", maximum);
+    }
+    if (maximum == 0) {
+        throw std::invalid_argument("声学solver_work_size部署额度必须为正");
+    }
+    return maximum;
 }
 }  // namespace
 
@@ -45,13 +67,16 @@ PluginDefinition AcousticDescriptor(std::string digest)
 
 void ValidateAcousticConfiguration(const PluginProcessOptions& options, const std::filesystem::path& configPath)
 {
+    static_cast<void>(ReadSolverWorkSize(configPath));
     if (!HasCalculationOperation(options)) {
         return;
     }
     if (configPath.empty()) {
         throw std::invalid_argument("启用calculate必须提供含datasets的实例config");
     }
-    static_cast<void>(ReadAcousticDataCatalog(YamlReader(configPath.string()), configPath));
+    const YamlReader reader(configPath.string());
+    static_cast<void>(ReadAcousticDataCatalog(reader, configPath));
+    static_cast<void>(ReadWorkflowOptions(options, reader));
 }
 
 LoadedPlugin CreateAcousticPlugin(
@@ -63,12 +88,9 @@ LoadedPlugin CreateAcousticPlugin(
         if (configPath.empty()) {
             throw std::invalid_argument("启用calculate必须提供含datasets的实例config");
         }
-        auto catalog = ReadAcousticDataCatalog(dcp::YamlReader(configPath.string()), configPath);
-        AcousticWorkflowOptions workflowOptions;
-        workflowOptions.maxCallWindow = std::min<std::size_t>(4, options.maxCallWindow);
-        workflowOptions.maxInputMemorySize = std::min(options.maxCallInputSize, options.maxRetainedInputSize);
-        const dcp::YamlReader reader(configPath.string());
-        reader.Fill("calculation_result_memory_size", workflowOptions.maxResultMemorySize);
+        const YamlReader reader(configPath.string());
+        auto catalog = ReadAcousticDataCatalog(reader, configPath);
+        const auto workflowOptions = ReadWorkflowOptions(options, reader);
         workflow = std::make_unique<AcousticWorkflow>(
             dcp::PluginRelease{
                 descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest
@@ -76,6 +98,9 @@ LoadedPlugin CreateAcousticPlugin(
             std::move(catalog), workflowOptions
         );
     }
-    return LoadedPlugin{std::move(descriptor), std::make_unique<AcousticSectionExecutor>(), std::move(workflow)};
+    return LoadedPlugin{
+        std::move(descriptor), std::make_unique<AcousticSectionExecutor>(ReadSolverWorkSize(configPath)),
+        std::move(workflow)
+    };
 }
 }  // namespace dcp::plugin

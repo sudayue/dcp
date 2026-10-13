@@ -15,8 +15,8 @@ SectionInput ExampleInput()
     input.frequency = 1000.0;
     input.sourceDepth = 200.0;
     input.grid = {0.0, 567.0, 8, 0.0, 500.0, 6};
-    input.solver.boxRange = 1567.123456789;
-    input.solver.boxDepth = 1000.123456789;
+    input.solver.settings.boxRange = 1567.123456789;
+    input.solver.settings.boxDepth = 1000.123456789;
     input.medium.soundSpeed = {{}, {0.0, 1000.0}, {1499.25, 1520.123456789}};
     input.medium.bathymetry = {{}, {600.0}};
     input.medium.bottomMaterials = {{1650.0, 0.5, 0.0, 0.0, 1.8}};
@@ -41,8 +41,8 @@ TEST(InputContractTest, QuantizesOnceAndKeepsRawRequestUnchanged)
     const auto& result = std::get<InputContract>(checked);
     EXPECT_TRUE(result.automaticStep);
     EXPECT_DOUBLE_EQ(result.step, 50.0);
-    EXPECT_DOUBLE_EQ(result.boxRange, static_cast<float>(input.solver.boxRange / 1000.0) * 1000.0);
-    EXPECT_DOUBLE_EQ(input.solver.step, 0.0);
+    EXPECT_DOUBLE_EQ(result.boxRange, static_cast<float>(input.solver.settings.boxRange / 1000.0) * 1000.0);
+    EXPECT_DOUBLE_EQ(input.solver.settings.step, 0.0);
     input.grid.depthCount = 1;
     input.grid.startDepth = 123.45;
     const auto single = InputContract::Check(input);
@@ -62,7 +62,7 @@ TEST(InputContractTest, SelectsTwoDimensionalInterpolationAndPreservesOriginalTa
     input.medium.soundSpeed.range.back() = 500.0;
     EXPECT_TRUE(std::holds_alternative<InputContract>(InputContract::Check(input)));
     input.medium.soundSpeed.depth.back() = 100.0;
-    input.solver.boxDepth = 100.0;
+    input.solver.settings.boxDepth = 100.0;
     EXPECT_TRUE(std::holds_alternative<InputContract>(InputContract::Check(input)));
     input.medium.soundSpeed.speed[2] = -7.0;
     EXPECT_TRUE(std::holds_alternative<InputContract>(InputContract::Check(input)));
@@ -78,7 +78,7 @@ TEST(InputContractTest, RejectsInvalidEnumNonFiniteShapeAxesAndSource)
     auto input = base;
     // 故意模拟未经协议适配的非法枚举，验证内存输入信任入口。
     // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
-    input.solver.beamType = static_cast<BeamType>(99);
+    input.solver.settings.beamType = static_cast<BeamType>(99);
     EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
     input = base;
     input.frequency = std::numeric_limits<double>::quiet_NaN();
@@ -123,25 +123,25 @@ TEST(InputContractTest, AppliesEffectiveScalarsWithoutChangingArrayStorageOrRawI
 {
     auto input = ExampleInput();
     input.solver.verticalArray.enabled = true;
-    input.solver.verticalArray.elementDepths = {200.0, 210.0};
+    input.solver.verticalArray.actual.elementDepths = {200.0, 210.0};
     const auto checked = InputContract::Check(input);
     ASSERT_TRUE(std::holds_alternative<InputContract>(checked));
     auto parameters = input.solver;
-    parameters.verticalArray.elementDepths.reserve(16);
-    const auto* data = parameters.verticalArray.elementDepths.data();
-    const auto capacity = parameters.verticalArray.elementDepths.capacity();
+    parameters.verticalArray.actual.elementDepths.reserve(16);
+    const auto* data = parameters.verticalArray.actual.elementDepths.data();
+    const auto capacity = parameters.verticalArray.actual.elementDepths.capacity();
     std::get<InputContract>(checked).ApplyTo(parameters);
-    EXPECT_EQ(parameters.verticalArray.elementDepths.data(), data);
-    EXPECT_EQ(parameters.verticalArray.elementDepths.capacity(), capacity);
-    EXPECT_EQ(parameters.verticalArray.elementDepths, input.solver.verticalArray.elementDepths);
-    EXPECT_DOUBLE_EQ(parameters.step, 50.0);
-    EXPECT_DOUBLE_EQ(input.solver.step, 0.0);
+    EXPECT_EQ(parameters.verticalArray.actual.elementDepths.data(), data);
+    EXPECT_EQ(parameters.verticalArray.actual.elementDepths.capacity(), capacity);
+    EXPECT_EQ(parameters.verticalArray.actual.elementDepths, input.solver.verticalArray.actual.elementDepths);
+    EXPECT_DOUBLE_EQ(parameters.settings.step, 50.0);
+    EXPECT_DOUBLE_EQ(input.solver.settings.step, 0.0);
 }
 TEST(InputContractTest, SuccessfulValidationAndApplicationAllocateNoStorage)
 {
     auto input = ExampleInput();
     input.solver.verticalArray.enabled = true;
-    input.solver.verticalArray.elementDepths = {200.0, 210.0};
+    input.solver.verticalArray.actual.elementDepths = {200.0, 210.0};
     auto parameters = input.solver;
     test_support::AllocationStats stats;
     bool valid = true;
@@ -161,23 +161,23 @@ TEST(InputContractTest, SuccessfulValidationAndApplicationAllocateNoStorage)
     EXPECT_TRUE(valid);
     EXPECT_EQ(stats.allocationCount, 0U);
     EXPECT_EQ(stats.peakSize, 0U);
-    EXPECT_DOUBLE_EQ(parameters.step, 50.0);
+    EXPECT_DOUBLE_EQ(parameters.settings.step, 50.0);
 }
 TEST(InputContractTest, RejectsFloatOverflowCollapsedAnglesAndLostBoxCoverage)
 {
     const auto base = ExampleInput();
     auto input = base;
-    input.solver.step = std::numeric_limits<double>::max();
+    input.solver.settings.step = std::numeric_limits<double>::max();
     EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
     input = base;
-    input.solver.minLaunchAngle = 1.0;
-    input.solver.maxLaunchAngle = std::nextafter(1.0, 2.0);
+    input.solver.settings.minLaunchAngle = 1.0;
+    input.solver.settings.maxLaunchAngle = std::nextafter(1.0, 2.0);
     EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
     input = base;
-    input.solver.boxRange = std::nextafter(input.grid.endRange, 1000.0);
+    input.solver.settings.boxRange = std::nextafter(input.grid.endRange, 1000.0);
     EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
     input = base;
-    input.solver.boxDepth = std::nextafter(input.grid.endDepth, 1000.0);
+    input.solver.settings.boxDepth = std::nextafter(input.grid.endDepth, 1000.0);
     EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
 }
 TEST(InputContractTest, UsesInterpolatedWaterDepthAtSourceInsteadOfNegativeRangeStart)
@@ -193,22 +193,22 @@ TEST(InputContractTest, UsesInterpolatedWaterDepthAtSourceInsteadOfNegativeRange
 TEST(InputContractTest, SharesSupportedBeamMatrixAndCoherentArrayNormalization)
 {
     auto input = ExampleInput();
-    input.solver.beamType = BeamType::kCervenyRayCentered;
+    input.solver.settings.beamType = BeamType::kCervenyRayCentered;
     EXPECT_TRUE(InputContract::CheckParameters(input.solver));
     EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
     input = ExampleInput();
-    input.solver.beamType = BeamType::kCervenyCartesian;
+    input.solver.settings.beamType = BeamType::kCervenyCartesian;
     for (const auto width : {BeamWidth::kNone, BeamWidth::kCerveny}) {
-        input.solver.beamWidth = width;
+        input.solver.settings.beamWidth = width;
         EXPECT_TRUE(InputContract::CheckParameters(input.solver));
     }
     input = ExampleInput();
     input.solver.verticalArray.enabled = true;
     input.solver.verticalArray.elementCount = 2;
-    input.solver.fieldMode = FieldMode::kIncoherent;
+    input.solver.settings.fieldMode = FieldMode::kIncoherent;
     const auto checked = InputContract::Check(input);
     ASSERT_TRUE(std::holds_alternative<InputContract>(checked));
     EXPECT_EQ(std::get<InputContract>(checked).fieldMode, FieldMode::kCoherent);
-    EXPECT_EQ(input.solver.fieldMode, FieldMode::kIncoherent);
+    EXPECT_EQ(input.solver.settings.fieldMode, FieldMode::kIncoherent);
 }
 }  // namespace

@@ -1,5 +1,54 @@
 # DCP 验证约定
 
+## 2026-10-13：DCP_1012 S8 验收收口
+
+唯一声学 protobuf v2、完整 plan+task 会话及 PreparedChildCall 作者接口已验收。
+本轮保持 C++17、VERSION 5.0.0、HTTP v4、RPC v10、Model ABI、数据库与依赖版本；SDK 和最终发布仍归 S9/S10。
+全部新增证据位于 build/verification/unified-1012/。入口 JSON 记录实际命令、非空选择、退出码和耗时；
+完整行为、首错与未覆盖边界见统一计划 8.11。
+
+| 实际入口 / 选择 | 验收结果 | 证据 |
+|---|---|---|
+| build.sh debug / release | 两模式生产构建退出 0 | s8-formal-*-production.json |
+| run_tests.sh 的 environment/acoustic/plugin_framework，排除单独串行的 HTTP 三拓扑 | 每配置 36 目标；Debug 35/36 后修复 PCHIP 诊断公共头路径、1/1 定向复验；Release 36/36。XML 各 33 目标、400/400 | s8-formal-*-{selection,suites}.json、s8-formal-debug-pchip-recheck.json、s8-formal-actual-gtests.json |
+| CTest 三 HTTP 拓扑，parallel 1 | Debug/Release 各 3/3（71.14 / 7.99 秒）；Single/ACT/MIX、多工况、66 叶、大正文、跨窗口父取消、清零及正常退出 | s8-cross-window-*-topologies.json/log |
+| 当前独立 v2 物理消费者与冻结原参考 | 45/45，TL 误差 0；S4 BIN/TXT 4/4，TXT 最大误差 0.00047711181639442657 dB | s8-converge-original-45.json、s8-converge-original-s4.json 及对应 run 报告 |
+| 独立 build/asan，严格 ASan/UBSan | 13 目标、141/141；两 codec/公开头 25、插件业务 76、作者工作流 40；实际插桩核验通过 | s8-final-asan-{build,list,tests,gtests,binaries}.json、s8-final-asan-actual-gtests.log |
+| LLVM18 格式和必要分析 | 60 手写文件格式 0；最终 10 TU tidy 0，196.025 秒；未受影响生产/消费者沿用前序检查点 | s8-final-format-recheck.json、s8-final-tidy.json |
+| 依赖守卫及实际构建门禁 | 39/39；Debug/Release 实际头闭包、生产禁链及动态库门禁均 0 | s8-final-dependency-unit-recheck.json、s8-final-*-dependencies-recheck.json |
+| 串行组件安装 CTest | Debug/Release 各 1/1（140.57 / 50.82 秒）；独立 v2 协议消费、三组件、配置保留、Model 及卸载合同 | s8-final-*-install.json |
+| 冻结证据 | 28 份科学/v1/原场景文件未改；9 份 v1 来源匹配 S7；唯一 Proto 逐字匹配附录；三配置生产 C++17 | s8-converge-frozen-integrity.json、s8-converge-contract-integrity.json |
+
+因此当前三套模块各覆盖 39 个 CTest 目标，另加串行安装目标；没有用空选择或失败总退出码计通过。
+Debug 原普通套件唯一失败的 PCHIP 诊断修复未修改插值公式、污染检查或容差。新增原格式夹具工具登记为
+插件业务测试，公开/安装/生产消费者的私有头禁令保持。两次取消夹具失败分别是 Debug 工作量过大和
+Release 单窗口过快完成；最终九方向跨窗口保持“已消费真实叶且仍在途”的条件和全部取消/排空断言。
+
+最后检查只复用必要的历史证据：共享值搬移后的 18 组 1/2/4/8 线程矩阵、六单位显式 None 和未受影响 TU。
+当前正式套件还再次覆盖 solver 57 与 sampled 8。两处 NativeEnvironmentFixture 换行由 LLVM18 修正，
+只改变空白，独立摘要见 s8-final-fixture-format-only.json。
+既有 BrpcLeak.supp 保留，无新增抑制；Linux/x86_64，aarch64、TSan、第三方库内部插桩未覆盖。
+最终编码后期限复核已经实现并审查，未独立注入仅在编码中越期的故障；不把编码入口期限用例冒称该覆盖。
+S9 SDK/旧文件导出和 S10 最终发布身份交付尚未实施。
+
+## 2026-10-13：DCP_1012 S8 实施中间检查点（历史）
+
+当前生产协议迁为唯一 acoustic_v2.proto，S8 完整会话、HTTP 与安装消费尚待收口；SDK/最终交付仍属 S9/S10。
+以下是当前已完成专项，不能作为 S8 整体完成证据。所有日志与 JSON 位于 build/verification/unified-1012/。
+
+| 实际入口 / 非空选择 | 当前结果 | 证据 |
+|---|---|---|
+| 三配置精确工作流目标 | Debug/Release/ASan 各40/40；期限锚点、父限幅、StopPending/CollectAll及真实排空；3TU LLVM18 tidy通过 | s8-framework-three-mode/Summary.json、s8-framework-tidy.json |
+| v2 两codec及公开头三个目标 | 三配置各23/23（11+10+2）；真实PB坏输入、零presence、NOT_CALCULATED、额度分类；4生产TU+2测试TU tidy通过 | s8-codec-current-checkpoint.json、s8-codec-current-*-actual-gtests.log、s8-codec-production-tidy-repair.json、s8-codec-current-test-tidy.json |
+| 当前完整采样/v2物理准备 | Debug/Release各8/8；Debug79.998秒、Release0.645秒；有限零起点及原默认规则 | s8-current-native-*-sampled.json、s8-current-native-release-actual-gtests.log |
+| 当前独立v2物理消费者与原完整参考 | 两配置各6/6显式None；六种单位TL最大误差均0 | s8-current-native-*-none.json及对应run报告 |
+| 原格式HTTP夹具工具 | 两配置编译通过；8文件导出、错误CLI/重复拒绝及既有文件保留通过；3TU LLVM18 tidy通过 | s8-native-fixture-export-contract.json、s8-current-native-summary.json |
+
+codec 静态分析首轮34项错误、缺少v1参考名称空间别名、Release测试optional守卫失败和错误ASan抑制路径均保留；
+修复不放宽公式、容差、夹具或检查规则。当前39项依赖脚本回归已通过，两模式实际最终门禁将随完整S8行为统一复验。
+S7的提交检查点e2aab270d515e633d99d9c65964c59456da55e69及以下历史记录保留。
+Linux/x86_64；aarch64、TSan、S8完整会话Sanitizer及SDK未由本专项覆盖。
+
 ## 2026-10-13：DCP_1012 S7 验收收口
 
 S7已完成验收；本节按源码检查点区分数值保护验证与后续零起点修订，保留所有首错及复验。

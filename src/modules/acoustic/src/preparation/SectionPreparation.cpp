@@ -43,14 +43,14 @@ void RoundPhysicalInput(SectionInput& input)
     grid.endDepth = RoundPhysicalValue(grid.endDepth);
     auto& solver = input.solver;
     // 原配置 box.r 的单位是 km；必须先按该单位量化，不能在米值上等价猜测。
-    solver.boxRange = RoundPhysicalValue(solver.boxRange / 1000.0) * 1000.0;
-    solver.boxDepth = RoundPhysicalValue(solver.boxDepth);
-    solver.step = RoundPhysicalValue(solver.step);
-    solver.minLaunchAngle = RoundPhysicalValue(solver.minLaunchAngle);
-    solver.maxLaunchAngle = RoundPhysicalValue(solver.maxLaunchAngle);
+    solver.settings.boxRange = RoundPhysicalValue(solver.settings.boxRange / 1000.0) * 1000.0;
+    solver.settings.boxDepth = RoundPhysicalValue(solver.settings.boxDepth);
+    solver.settings.step = RoundPhysicalValue(solver.settings.step);
+    solver.settings.minLaunchAngle = RoundPhysicalValue(solver.settings.minLaunchAngle);
+    solver.settings.maxLaunchAngle = RoundPhysicalValue(solver.settings.maxLaunchAngle);
     solver.verticalArray.elementSpacing = RoundPhysicalValue(solver.verticalArray.elementSpacing);
-    solver.verticalArray.steeringAngle = RoundPhysicalValue(solver.verticalArray.steeringAngle);
-    RoundPhysicalValues(solver.verticalArray.elementDepths);
+    solver.verticalArray.actual.steeringAngle = RoundPhysicalValue(solver.verticalArray.actual.steeringAngle);
+    RoundPhysicalValues(solver.verticalArray.actual.elementDepths);
     auto& medium = input.medium;
     RoundPhysicalValues(medium.soundSpeed.range);
     RoundPhysicalValues(medium.soundSpeed.depth);
@@ -145,11 +145,11 @@ public:
             return PreparationFailure{PreparationCode::kInvalidInput, "物理准备参数或环境维度无效"};
         }
         auto solver = m_parameters.solver;
-        if (solver.boxRange == 0.0) {
-            solver.boxRange = m_parameters.maxRange + 1000.0;
+        if (solver.settings.boxRange == 0.0) {
+            solver.settings.boxRange = m_parameters.maxRange + 1000.0;
         }
-        if (!std::isfinite(solver.boxRange) || solver.boxRange <= m_parameters.maxRange ||
-            solver.boxRange > 10000000.0) {
+        if (!std::isfinite(solver.settings.boxRange) || solver.settings.boxRange <= m_parameters.maxRange ||
+            solver.settings.boxRange > 10000000.0) {
             return PreparationFailure{PreparationCode::kInvalidInput, "传播箱体范围必须大于接收范围"};
         }
         if (const auto failure = CorrectSources()) {
@@ -240,10 +240,11 @@ private:
                 return PreparationFailure{PreparationCode::kInvalidInput, failure->message};
             }
         }
-        if (solver.boxDepth == 0.0) {
-            solver.boxDepth = m_sound.depth.back() + 500.0;
+        if (solver.settings.boxDepth == 0.0) {
+            solver.settings.boxDepth = m_sound.depth.back() + 500.0;
         }
-        if (!std::isfinite(solver.boxDepth) || solver.boxDepth <= 0.0 || solver.boxDepth > 100000.0) {
+        if (!std::isfinite(solver.settings.boxDepth) || solver.settings.boxDepth <= 0.0 ||
+            solver.settings.boxDepth > 100000.0) {
             return PreparationFailure{PreparationCode::kInvalidInput, "传播箱体深度不足或超出边界"};
         }
         const double ranges = std::floor(request.maxRange / request.rangeStep) + 1.0;
@@ -257,15 +258,15 @@ private:
         if (m_tailFilled) {
             result.preparation.warnings.emplace_back("声速剖面缺测尾部已按最后有效声速填补");
         }
-        if (solver.verticalArray.enabled && solver.fieldMode != FieldMode::kCoherent) {
+        if (solver.verticalArray.enabled && solver.settings.fieldMode != FieldMode::kCoherent) {
             result.preparation.warnings.emplace_back("垂直阵计算已采用相干声场");
         }
-        if (solver.soundSpeedInterpolation != SoundSpeedInterpolation::kQuadratic) {
+        if (solver.settings.soundSpeedInterpolation != SoundSpeedInterpolation::kQuadratic) {
             result.preparation.warnings.emplace_back("二维声速断面已采用原入口的二次插值");
         }
         if (m_hasCompleteSamples) {
-            solver.soundSpeedInterpolation = SoundSpeedInterpolation::kQuadratic;
-            solver.fieldMode = InputContract::EffectiveFieldMode(solver);
+            solver.settings.soundSpeedInterpolation = SoundSpeedInterpolation::kQuadratic;
+            solver.settings.fieldMode = InputContract::EffectiveFieldMode(solver);
         }
         result.input.grid = {0.0, request.maxRange, static_cast<std::size_t>(ranges),
                              0.0, m_maximumDepth,   static_cast<std::size_t>(depths)};
@@ -352,25 +353,25 @@ std::variant<PreparedSection, PreparationFailure> PrepareSource(
     try {
         prepared.input.sourceDepth = RoundPhysicalValue(sourceDepth);
         sourceArray.elementSpacing = RoundPhysicalValue(sourceArray.elementSpacing);
-        sourceArray.steeringAngle = RoundPhysicalValue(sourceArray.steeringAngle);
+        sourceArray.actual.steeringAngle = RoundPhysicalValue(sourceArray.actual.steeringAngle);
         // 原显式数组经 JSON 六位边界；隐式数组则在已量化的中心/间距上生成，不再舍入。
-        RoundPhysicalValues(sourceArray.elementDepths);
+        RoundPhysicalValues(sourceArray.actual.elementDepths);
         prepared.input.solver.verticalArray = sourceArray;
         if (const auto failure = InputContract::CheckParameters(prepared.input.solver)) {
             return PreparationFailure{PreparationCode::kInvalidInput, failure->message};
         }
         if (sourceArray.enabled) {
-            const auto count =
-                sourceArray.elementDepths.empty() ? sourceArray.elementCount : sourceArray.elementDepths.size();
+            const auto count = sourceArray.actual.elementDepths.empty() ? sourceArray.elementCount
+                                                                        : sourceArray.actual.elementDepths.size();
             std::vector<double> actualDepths;
             actualDepths.reserve(count);
             for (std::size_t index = 0; index < count; ++index) {
                 actualDepths.push_back(InputContract::SourceElementDepth(prepared.input.sourceDepth, sourceArray, index)
                 );
             }
-            prepared.input.solver.verticalArray.elementDepths = std::move(actualDepths);
+            prepared.input.solver.verticalArray.actual.elementDepths = std::move(actualDepths);
         }
-        prepared.input.solver.fieldMode = InputContract::EffectiveFieldMode(prepared.input.solver);
+        prepared.input.solver.settings.fieldMode = InputContract::EffectiveFieldMode(prepared.input.solver);
         auto checked = InputContract::Check(prepared.input);
         if (const auto* failure = std::get_if<InputFailure>(&checked)) {
             return PreparationFailure{PreparationCode::kInvalidInput, failure->message};

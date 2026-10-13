@@ -110,10 +110,11 @@ def main():
         raise ValueError("隔离诊断要求 LLVM 18 编译器")
     eigen = eigen_include(repo, args.eigen_include)
     engine = repo / "src/modules/acoustic/src/solver/engine"
+    public_include = repo / "src/modules/acoustic/include"
     sources = [Path(__file__).resolve().with_name("PchipDiagnostics.cpp"), engine / "Pchip.cpp", engine / "Spline.cpp",
                engine / "Interpolation.cpp", engine / "Trace.cpp"]
     recorded = sources + [engine / "Pchip.h", engine / "Spline.h", engine / "Interpolation.h", engine / "Trace.h",
-                          engine / "EngineParameters.h", Path(__file__)]
+                          engine / "EngineParameters.h", public_include / "acoustic/AcousticValueTypes.h", Path(__file__)]
     for path in recorded:
         if not path.is_file():
             raise ValueError("缺少诊断源码：" + str(path))
@@ -128,7 +129,7 @@ def main():
     flags = [*gcc_arguments(repo), "-std=c++17", "-O1", "-g", "-fno-omit-frame-pointer", "-fsanitize=address,undefined",
              "-ffunction-sections", "-fdata-sections",
              "-DEIGEN_DONT_PARALLELIZE", "-DEIGEN_INITIALIZE_MATRICES_BY_NAN"]
-    common = [compiler, *flags, "-I", engine, "-isystem", eigen]
+    common = [compiler, *flags, "-I", engine, "-I", public_include, "-isystem", eigen]
     environment = os.environ.copy()
     environment["ASAN_OPTIONS"] = "detect_leaks=1:abort_on_error=1"
     environment["UBSAN_OPTIONS"] = "halt_on_error=1:print_stacktrace=1"

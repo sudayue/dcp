@@ -5,108 +5,102 @@
 #include <string>
 #include <string_view>
 #include <variant>
-#include <vector>
 
+#include "acoustic/AcousticResultTypes.h"
 #include "acoustic/AcousticTypes.h"
 
 namespace dcp::acoustic {
-// 线上字节合同：宿主广告、执行器和codec引用同一值；实例可降低，不能扩大。
+inline constexpr unsigned int kSectionProtocolVersion = 2;
 inline constexpr std::size_t kMaxCalculationRequestBytes = 16 * 1024 * 1024;
 inline constexpr std::size_t kMaxSectionMessageBytes = 64 * 1024 * 1024;
 inline constexpr std::size_t kMaxSectionResultBytes = 32 * 1024 * 1024;
 inline constexpr std::size_t kMaxCalculationResultBytes = 256 * 1024 * 1024;
-// 完整结果每断面元数据上限；Workflow对每份准备/结果另预留同等元数据空间，场数组独立计费。
 inline constexpr std::size_t kMaxCalculationSectionMetadataBytes = 32768;
-
-/** @brief 业务关联；物理声源参数仅由任务输入或结果消息各自持有。 */
-struct SectionIdentity
-{
-    std::string calculationId;
-    std::string taskId;
-    std::size_t sectionIndex = 0;
-    SourceRole sourceRole = SourceRole::kSingle;
-    double bearing = 0.0;  ///< 单位：度。
-
-    /** @brief 比较完整业务关联；方位按原始数值精确比较，不归一化或使用容差。 */
-    bool operator==(const SectionIdentity& other) const
-    {
-        return calculationId == other.calculationId && taskId == other.taskId && sectionIndex == other.sectionIndex &&
-               sourceRole == other.sourceRole && bearing == other.bearing;
-    }
-    bool operator!=(const SectionIdentity& other) const { return !(*this == other); }
-};
-struct SectionTaskMessage
-{
-    SectionIdentity identity;
-    PreparationRecord preparation;
-    SectionInput input;
-};
-struct SectionResultMessage
-{
-    SectionIdentity identity;
-    SectionOutput output;
-};
-
-struct ImplementationInfo
-{
-    std::string pluginId;
-    std::string version;
-    std::string packageDigest;
-};
-/** @brief 每个实际子执行的业务关联和平台验证回执；保留双角色和重复方位的独立身份。 */
-struct SectionExecution
-{
-    std::size_t sectionIndex = 0;
-    SourceRole sourceRole = SourceRole::kSingle;
-    std::string taskId;
-    ImplementationInfo implementation;
-    std::string operation;
-    std::string pluginInstanceId;
-};
-/** @brief 仅全部必需任务成功且汇总校验通过时返回；数组生命周期不依赖客户端。 */
-struct CompletedResult
-{
-    std::string calculationId;
-    CalculationMode mode = CalculationMode::kSingle;
-    ImplementationInfo implementation;
-    std::vector<TlSection> sections;
-    std::vector<SectionExecution> executions;
-};
-
-inline constexpr unsigned int kSectionProtocolVersion = 1;
 inline constexpr std::size_t kMaxSectionGridCells = kMaxAcousticCells;
+// 默认工作额度按接收正文与一份自有数组同时存活计费；codec 不建立第二份完整 protobuf 数组。
+// 两份数组的系数不是任意元数据或接收余量的覆盖承诺，调用者须按实际 permit 提供工作额度。
+inline constexpr std::size_t kMaxSectionDecodePeakBytes = 2 * kMaxSectionMessageBytes;
+inline constexpr std::size_t kMaxSectionResultDecodePeakBytes = 2 * kMaxSectionResultBytes;
+inline constexpr std::size_t kMaxCalculationDecodePeakBytes = 2 * kMaxCalculationResultBytes;
 
-/** @brief 业务字节失败原因；不携带部分有效任务或结果。 */
+/** @brief 帧上限与工作内存额度独立；0 限值选择对应操作默认。
+ * memoryLimit 包含接收缓冲和返回值实际 capacity；可由会话 permit 或 SDK 的实际预算明确提供。
+ * receivedCapacity=0 只证明借用视图的可见长度；持有 string 的调用者传 capacity()+1。
+ */
+struct DecodeOptions
+{
+    std::size_t frameLimit = 0;
+    std::size_t memoryLimit = 0;
+    std::size_t receivedCapacity = 0;
+};
+
+/** @brief 已准备的断面业务调用；关联键由插件管理，数值输入不含任务身份。 */
+struct SectionTask
+{
+    SectionKey key;
+    SectionInput input;
+    PreparationRecord preparation;
+};
+
+/** @brief 只携带成功业务值；执行失败由公共执行结果表达，不编码为填充场。 */
+struct SectionResult
+{
+    SectionKey key;
+    Source source;
+    SolverSettings effectiveSolver;
+    FieldResult field;
+    PreparationRecord preparation;
+};
+
+/** @brief 格式/关联失败与资源额度失败分开表达，调用者不依赖诊断文案判断。 */
+enum class CodecFailureCode
+{
+    kInvalidPayload,
+    kCapacity
+};
+
 struct SectionCodecFailure
 {
     std::string message;
+    CodecFailureCode code = CodecFailureCode::kInvalidPayload;
 };
-
-/** @brief 拥有的业务对象与独立 v1 protobuf 字节之间转换；不暴露生成类型。 */
-class SectionCodec final
-{
-public:
-    /** @brief 同步借用输入编码断面；返回后不保留引用，限制编码体积与数组维度。 */
-    static std::variant<std::string, SectionCodecFailure> EncodeTask(
-        const SectionIdentity& identity, const PreparationRecord& preparation, const SectionInput& input
-    );
-    /** @brief 分配前检查帧及累计字段额度；拒绝错误版本、截断和关联字段，物理输入由求解入口校验。 */
-    static std::variant<SectionTaskMessage, SectionCodecFailure> DecodeTask(std::string_view bytes);
-    /** @brief 编码有限的实际轴与 TL；维度、关联和统计值必须一致。 */
-    static std::variant<std::string, SectionCodecFailure> EncodeResult(const SectionResultMessage& message);
-    /** @brief 分配前检查累计字段额度；返回自有数组，原 double 值无重采样，坏结果返回明确失败。 */
-    static std::variant<SectionResultMessage, SectionCodecFailure> DecodeResult(std::string_view bytes);
-};
-
 struct CalculationCodecFailure
 {
     std::string message;
+    CodecFailureCode code = CodecFailureCode::kInvalidPayload;
 };
-/** @brief 完整protobuf v1；先核对实际轴、回执和字节数，再一次分配输出。
- * 不建立第二份完整TL protobuf数组；失败不交付部分编码，maximumBytes可降低发布上限。
- */
+
+/** @brief 拥有型业务值与唯一 acoustic_v2.proto 正文互转，不暴露生成类型或数值实现。 */
+class SectionCodec final
+{
+public:
+    /** @brief 借用已准备输入；实际阵元须已展开，不生成阵元、不重新量化或规范化。 */
+    static std::variant<std::string, SectionCodecFailure> EncodeTask(
+        const SectionTask& value, std::size_t maximumSize = kMaxSectionMessageBytes
+    );
+    /** @brief 分配前检查 schema、presence、形状及累计额度；峰值包含接收容量和返回值实际 capacity。
+     * @param options 显式帧、会话工作额度及实际接收容量；不在解码时重采样或准备物理值。
+     */
+    static std::variant<SectionTask, SectionCodecFailure> DecodeTask(
+        std::string_view bytes, const DecodeOptions& options = {}
+    );
+    /** @brief 一次分配发布正文，保留实际 double、统计 presence 和业务键。 */
+    static std::variant<std::string, SectionCodecFailure> EncodeResult(
+        const SectionResult& value, std::size_t maximumSize = kMaxSectionResultBytes
+    );
+    /** @brief 完整接收后返回自有数组；拒绝 v1、错 body、重复字段及不一致统计。 */
+    static std::variant<SectionResult, SectionCodecFailure> DecodeResult(
+        std::string_view bytes, const DecodeOptions& options = {}
+    );
+};
+
+/** @brief 完整工况结果计长后一次分配，不复制完整 loss 至 protobuf；预算可降低但不可扩大。 */
 std::variant<std::string, CalculationCodecFailure> EncodeCalculationResult(
-    const CompletedResult& result, std::size_t maximumBytes = kMaxCalculationResultBytes
+    const CalculationResult& value, std::size_t maximumSize = kMaxCalculationResultBytes
+);
+/** @brief 解码有序工况、方向、裁前摘要及真实回执；峰值包含接收正文和所有返回值 capacity。 */
+std::variant<CalculationResult, CalculationCodecFailure> DecodeCalculationResult(
+    std::string_view bytes, const DecodeOptions& requested = {}
 );
 }  // namespace dcp::acoustic
 

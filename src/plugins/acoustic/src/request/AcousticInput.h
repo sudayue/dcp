@@ -50,6 +50,8 @@ public:
     static std::variant<AcousticInput, acoustic::InputFailure> Create(
         std::string_view planJson, std::string_view taskJson
     );
+    /** @brief 正式根正文仅含plan/task；一次解析后交付整组拥有值，不退回flat请求。 */
+    static std::variant<AcousticInput, acoustic::InputFailure> Create(std::string_view requestJson);
     const AcousticSourceFiles& SourceFiles() const noexcept { return m_sourceFiles; }
     const AcousticPropagation& Propagation() const noexcept { return m_propagation; }
     const AcousticTaskParameters& TaskParameters() const noexcept { return m_taskParameters; }
@@ -57,7 +59,10 @@ public:
     const std::string& TaskJson() const noexcept { return m_taskJson; }
 
 private:
-    AcousticInput() = default;
+    AcousticInput(
+        AcousticSourceFiles sourceFiles, AcousticPropagation propagation, AcousticTaskParameters taskParameters,
+        std::vector<AcousticCase> cases, std::string taskJson
+    );
     AcousticSourceFiles m_sourceFiles;
     AcousticPropagation m_propagation;
     AcousticTaskParameters m_taskParameters;

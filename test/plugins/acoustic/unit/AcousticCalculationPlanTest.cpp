@@ -60,7 +60,7 @@ TEST(AcousticCalculationPlanTest, RejectsInvalidDepthsBearingsAndUnsupportedOpti
     parameters.bearings.resize(65);
     EXPECT_TRUE(std::holds_alternative<InputFailure>(PlanCalculation(parameters)));
     parameters = Parameters();
-    parameters.solver.beamType = BeamType::kCervenyRayCentered;
+    parameters.solver.settings.beamType = BeamType::kCervenyRayCentered;
     EXPECT_TRUE(std::holds_alternative<InputFailure>(PlanCalculation(parameters)));
 }
 }  // namespace

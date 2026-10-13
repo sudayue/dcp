@@ -172,6 +172,18 @@ class TargetDependenciesTest(unittest.TestCase):
                     expected = " -> ".join([source, "bridge", target] if transitive else [source, target])
                     self.assertTrue(any(expected in error for error in errors), errors)
 
+    def test_v2_and_reference_protocols_cannot_enter_platform_or_generic_host(self):
+        for source in ("dcp_platform_job_transport", "dcp_plugin_application"):
+            for target in ("dcp_protocol_acoustic_v2", "dcp_test_protocol_acoustic_v1"):
+                for transitive in (False, True):
+                    with self.subTest(source=source, target=target, transitive=transitive):
+                        edges = [(source, "bridge"), ("bridge", target)] if transitive else [(source, target)]
+                        self.assertTrue(CHECKER.check_graph(graph_with_edges(edges)))
+        self.assertEqual([], CHECKER.check_graph(graph_with_edges([
+            ("dcp_acoustic_codec", "dcp_protocol_acoustic_v2"),
+            ("dcp_acoustic_v1_reference_codec", "dcp_test_protocol_acoustic_v1"),
+        ])))
+
     def test_sdk_cannot_link_local_solver_and_platform_cannot_link_acoustic_business(self):
         for source, dependency in [("dcp_acoustic_sdk", "dcp_acoustic_core"),
                                    ("dcp_acoustic_sdk_internal", "dcp_plugin_runtime"),
@@ -240,7 +252,7 @@ class TargetDependenciesTest(unittest.TestCase):
         for target in ("dcp_acoustic_core", "dcp_acoustic_execution", "dcp_acoustic_section_codec_test", "custom_consumer"):
             self.assertTrue(CHECKER.acoustic_header_errors(target, [protocol_private]))
         plugin_private = ROOT / "src/plugins/acoustic/src/calculation/CalculationPlan.h"
-        for target in {"dcp_acoustic_execution"} | CHECKER.ACOUSTIC_BUSINESS_TESTS:
+        for target in {"dcp_acoustic_execution", "dcp_acoustic_native_fixture_tool"} | CHECKER.ACOUSTIC_BUSINESS_TESTS:
             self.assertEqual([], CHECKER.acoustic_header_errors(target, [plugin_private]))
         for target in ("dcp_acoustic", "dcp_acoustic_core", "dcp_acoustic_codec", "custom_consumer"):
             self.assertTrue(CHECKER.acoustic_header_errors(target, [plugin_private]))

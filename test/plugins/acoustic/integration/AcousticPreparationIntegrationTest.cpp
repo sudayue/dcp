@@ -50,17 +50,20 @@ TEST(AcousticPreparationIntegrationTest, EncodesBothRolesFromOneOwnedMediumAndRe
     ASSERT_TRUE(std::holds_alternative<PreparedSection>(outcome));
     auto prepared = std::get<PreparedSection>(std::move(outcome));
     const auto* speeds = prepared.input.medium.soundSpeed.speed.data();
-    SectionIdentity identity{"calculate", "transmit", 0, SourceRole::kTransmit, 90.0};
-    const auto transmit = SectionCodec::EncodeTask(identity, prepared.preparation, prepared.input);
-    identity.taskId = "receive";
-    identity.sourceRole = SourceRole::kReceive;
+    SectionKey key{0, 0, SourceRole::kTransmit};
+    const auto transmit = SectionCodec::EncodeTask(SectionTask{key, prepared.input, prepared.preparation});
+    key.role = SourceRole::kReceive;
     prepared.input.sourceDepth = std::get<ActSources>(request.calculation.sources).receiveDepth;
-    const auto receive = SectionCodec::EncodeTask(identity, prepared.preparation, prepared.input);
+    const auto receive = SectionCodec::EncodeTask(SectionTask{key, prepared.input, prepared.preparation});
     EXPECT_EQ(speeds, prepared.input.medium.soundSpeed.speed.data());
     ASSERT_TRUE(std::holds_alternative<std::string>(transmit));
     ASSERT_TRUE(std::holds_alternative<std::string>(receive));
-    const auto first = std::get<SectionTaskMessage>(SectionCodec::DecodeTask(std::get<std::string>(transmit)));
-    const auto second = std::get<SectionTaskMessage>(SectionCodec::DecodeTask(std::get<std::string>(receive)));
+    const auto first = std::get<SectionTask>(SectionCodec::DecodeTask(
+        std::get<std::string>(transmit), DecodeOptions{0, 0, std::get<std::string>(transmit).capacity() + 1}
+    ));
+    const auto second = std::get<SectionTask>(SectionCodec::DecodeTask(
+        std::get<std::string>(receive), DecodeOptions{0, 0, std::get<std::string>(receive).capacity() + 1}
+    ));
     EXPECT_EQ(first.input.medium.soundSpeed.speed, second.input.medium.soundSpeed.speed);
     EXPECT_TRUE(std::holds_alternative<SectionField>(TlSolver::Solve(first.input)));
     EXPECT_DOUBLE_EQ(first.input.sourceDepth, 100.0);

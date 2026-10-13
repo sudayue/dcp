@@ -10,8 +10,8 @@ namespace dcp::acoustic::engine {
 
 std::vector<double> BuildTxArrayDepths(const TxVerticalArrayConfig& cfg)
 {
-    if (!cfg.elementDepths.empty()) {
-        return cfg.elementDepths;
+    if (!cfg.actual.elementDepths.empty()) {
+        return cfg.actual.elementDepths;
     }
     if (cfg.elementCount <= 0) {
         throw std::runtime_error("TxVerticalArray.ElementCount must be positive");
@@ -38,7 +38,7 @@ std::vector<TxArrayElement> BuildTxArrayWeights(const TxVerticalArrayConfig& cfg
     if (soundSpeed <= 0.0) {
         throw std::runtime_error("TxVerticalArray reference sound speed must be positive");
     }
-    if (cfg.phaseSign != -1 && cfg.phaseSign != 1) {
+    if (cfg.actual.phaseSign != -1 && cfg.actual.phaseSign != 1) {
         throw std::runtime_error("TxVerticalArray.PhaseSign must be -1 or 1");
     }
 
@@ -49,7 +49,7 @@ std::vector<TxArrayElement> BuildTxArrayWeights(const TxVerticalArrayConfig& cfg
     }
 
     double centerDepth = cfg.centerDepth;
-    if (!cfg.elementDepths.empty()) {
+    if (!cfg.actual.elementDepths.empty()) {
         centerDepth = 0.0;
         for (const double depth : depths) {
             centerDepth += depth;
@@ -58,8 +58,8 @@ std::vector<TxArrayElement> BuildTxArrayWeights(const TxVerticalArrayConfig& cfg
     }
 
     const double k0 = 2.0 * kPi * freqHz / soundSpeed;
-    const double steerRad = cfg.steerAngle * kDegRad;
-    const double amplitude = cfg.normalizePower ? 1.0 / std::sqrt(static_cast<double>(elementCount)) : 1.0;
+    const double steerRad = cfg.actual.steeringAngle * kDegRad;
+    const double amplitude = cfg.actual.normalizePower ? 1.0 / std::sqrt(static_cast<double>(elementCount)) : 1.0;
 
     std::vector<TxArrayElement> elements;
     elements.reserve(elementCount);
@@ -68,7 +68,7 @@ std::vector<TxArrayElement> BuildTxArrayWeights(const TxVerticalArrayConfig& cfg
         element.depth = depth;
         element.amplitude = amplitude;
         element.soundSpeed = soundSpeed;
-        element.phase = static_cast<double>(cfg.phaseSign) * k0 * (depth - centerDepth) * std::sin(steerRad);
+        element.phase = static_cast<double>(cfg.actual.phaseSign) * k0 * (depth - centerDepth) * std::sin(steerRad);
         element.weight = amplitude * std::exp(std::complex<double>(0.0, element.phase));
         elements.push_back(element);
     }

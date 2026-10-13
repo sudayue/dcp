@@ -49,7 +49,7 @@ std::size_t SectionSolve::CurrentBytes() const
     addVector(medium.bathymetry.waterDepth);
     addVector(medium.bottomRange);
     addVector(medium.bottomMaterials);
-    addVector(m_input.solver.verticalArray.elementDepths);
+    addVector(m_input.solver.verticalArray.actual.elementDepths);
     addVector(m_fields);
     for (const auto& field : m_fields) {
         addVector(field);
@@ -67,8 +67,8 @@ std::size_t SectionSolve::CurrentBytes() const
     addVector(state.result.range);
     addVector(state.result.depth);
     addVector(state.result.tl);
-    addVector(state.result.effectiveParameters.verticalArray.elementDepths);
-    addVector(state.parameters.txVerticalArray.elementDepths);
+    addVector(state.result.effectiveParameters.verticalArray.actual.elementDepths);
+    addVector(state.parameters.txVerticalArray.actual.elementDepths);
     addEigen(state.frequency.freqvec);
     addEigen(state.frequency.weights);
     addEigen(state.positions.sz);

@@ -1,0 +1,337 @@
+syntax = "proto3";
+package dcp.acoustic.v2;
+
+// 声学业务载荷；调用、授权、状态和真实退出由 Platform v10 管理。
+message AcousticPayload {
+  uint32 version = 1; // 固定为 2。
+  oneof content {
+    SectionTask section_task = 10;
+    SectionResult section_result = 11;
+    CalculationResult calculation_result = 12;
+  }
+}
+
+enum SourceRole {
+  SOURCE_ROLE_UNSPECIFIED = 0;
+  SOURCE_ROLE_SINGLE = 1;
+  SOURCE_ROLE_TRANSMIT = 2;
+  SOURCE_ROLE_RECEIVE = 3;
+}
+
+enum FieldMode {
+  FIELD_MODE_UNSPECIFIED = 0;
+  FIELD_MODE_INCOHERENT = 1;
+  FIELD_MODE_COHERENT = 2;
+  FIELD_MODE_SEMI_COHERENT = 3;
+}
+
+enum BeamType {
+  BEAM_TYPE_UNSPECIFIED = 0;
+  BEAM_TYPE_GEOMETRIC_CARTESIAN = 1;
+  BEAM_TYPE_GEOMETRIC_RAY_CENTERED = 2;
+  BEAM_TYPE_GAUSSIAN_CARTESIAN = 3;
+  BEAM_TYPE_GAUSSIAN_RAY_CENTERED = 4;
+  BEAM_TYPE_GAUSSIAN_SIMPLE = 5;
+  BEAM_TYPE_CERVENY_CARTESIAN = 6;
+  BEAM_TYPE_CERVENY_RAY_CENTERED = 7;
+}
+
+enum BeamWidth {
+  BEAM_WIDTH_UNSPECIFIED = 0;
+  BEAM_WIDTH_MINIMUM = 1;
+  BEAM_WIDTH_SPACE_FILLING = 2;
+  BEAM_WIDTH_WKB = 3;
+  BEAM_WIDTH_CERVENY = 4;
+  BEAM_WIDTH_NONE = 5;
+}
+
+enum BeamCurvature {
+  BEAM_CURVATURE_UNSPECIFIED = 0;
+  BEAM_CURVATURE_SINGLE = 1;
+  BEAM_CURVATURE_DOUBLE = 2;
+  BEAM_CURVATURE_ZERO = 3;
+}
+
+enum SoundSpeedInterpolation {
+  SOUND_SPEED_INTERPOLATION_UNSPECIFIED = 0;
+  SOUND_SPEED_INTERPOLATION_LINEAR = 1;
+  SOUND_SPEED_INTERPOLATION_N2_LINEAR = 2;
+  SOUND_SPEED_INTERPOLATION_PCHIP = 3;
+  SOUND_SPEED_INTERPOLATION_CUBIC = 4;
+  SOUND_SPEED_INTERPOLATION_QUADRATIC = 5;
+}
+
+enum SurfaceType {
+  SURFACE_TYPE_UNSPECIFIED = 0;
+  SURFACE_TYPE_VACUUM = 1;
+  SURFACE_TYPE_RIGID = 2;
+}
+
+enum BottomType {
+  BOTTOM_TYPE_UNSPECIFIED = 0;
+  BOTTOM_TYPE_HALF_SPACE = 1;
+  BOTTOM_TYPE_VACUUM = 2;
+  BOTTOM_TYPE_RIGID = 3;
+}
+
+enum AttenuationUnit {
+  ATTENUATION_UNIT_UNSPECIFIED = 0;
+  ATTENUATION_UNIT_DB_PER_WAVELENGTH = 1;
+  ATTENUATION_UNIT_NEPERS_PER_LENGTH = 2;     // Nepers/m
+  ATTENUATION_UNIT_DB_PER_LENGTH_FREQUENCY = 3; // dB/m/kHz
+  ATTENUATION_UNIT_DB_PER_LENGTH = 4;         // dB/m
+  ATTENUATION_UNIT_QUALITY_FACTOR = 5;
+  ATTENUATION_UNIT_PARAMETERS_LOSS = 6;       // Params_Lose
+}
+
+enum AbsorptionModel {
+  ABSORPTION_MODEL_UNSPECIFIED = 0;
+  ABSORPTION_MODEL_NONE = 1;
+  ABSORPTION_MODEL_THORP = 2;
+  ABSORPTION_MODEL_FRANCOIS_GARRISON = 3;
+}
+
+// 表达是否产生声场，不表达 Job 的执行状态。
+enum CaseOutcome {
+  CASE_OUTCOME_UNSPECIFIED = 0;
+  CASE_OUTCOME_CALCULATED = 1;
+  CASE_OUTCOME_NOT_CALCULATED = 2;
+}
+
+message SectionKey {
+  optional uint64 case_index = 1;      // 从 0 开始，必须明确设置。
+  optional uint64 direction_index = 2; // 从 0 开始，保留重复方位的独立身份。
+  SourceRole role = 3;
+}
+
+// WGS84，经纬度为度。
+message Position {
+  optional double longitude = 1;
+  optional double latitude = 2;
+}
+
+// 长度和深度为米；网格仍按原端点及点数规则生成。
+message AxisSpecification {
+  double start = 1;
+  double end = 2;
+  uint64 count = 3;
+}
+
+message GridSpecification {
+  AxisSpecification range = 1;
+  AxisSpecification depth = 2;
+}
+
+// 实际坐标轴，单位为米；不由声明的分辨率重建。
+message Grid {
+  repeated double ranges = 1 [packed = true];
+  repeated double depths = 2 [packed = true];
+}
+
+// speed 为 m/s；按深度主序排列。
+// ranges 为空表示距离无关，此时 speed.size == depths.size。
+message SoundSpeedField {
+  Grid grid = 1;
+  repeated double speed = 2 [packed = true];
+}
+
+// range、水深为米；range 为空且只有一个 depth 表示常量水深。
+message BathymetryProfile {
+  repeated double ranges = 1 [packed = true];
+  repeated double depths = 2 [packed = true];
+}
+
+// speed 为 m/s；attenuation 的解释由 AttenuationSettings.unit 决定。
+message WaveProperties {
+  double speed = 1;
+  double attenuation = 2;
+}
+
+// density 为 g/cm³；零剪切速度表示无剪切传播。
+message Material {
+  WaveProperties compressional = 1;
+  WaveProperties shear = 2;
+  double density = 3;
+}
+
+// ranges 为米；为空且只有一个 material 表示常量底质。
+message BottomProfile {
+  repeated double ranges = 1 [packed = true];
+  repeated Material materials = 2;
+}
+
+// 衰减单位及吸收模型同时用于水体和底质计算。
+message AttenuationSettings {
+  AttenuationUnit unit = 1;
+  AbsorptionModel model = 2;
+}
+
+// half_space_depth 在 HALF_SPACE 分支生效；材料取 Medium.bottom.materials[0]。
+message BoundarySettings {
+  SurfaceType surface = 1;
+  BottomType bottom = 2;
+  double half_space_depth = 3; // 米；当前准备规则取声速场最大深度。
+}
+
+message Medium {
+  SoundSpeedField sound_speed = 1;
+  BathymetryProfile bathymetry = 2;
+  BottomProfile bottom = 3;
+  AttenuationSettings attenuation = 4;
+  BoundarySettings boundaries = 5;
+}
+
+// 传输实际阵元深度，长度表达阵元数量；不再同时传 count/spacing。
+// 深度为米，指向角为度；当前阵列采用 Uniform 窗。
+message VerticalArray {
+  repeated double element_depths = 1 [packed = true];
+  double steering_angle = 2;
+  bool normalize_power = 3;
+  sint32 phase_sign = 4;
+}
+
+// 频率为 Hz，深度为米；没有 array 表示单点声源。
+message Source {
+  double frequency = 1;
+  double depth = 2;
+  VerticalArray array = 3;
+}
+
+message BeamSettings {
+  BeamType type = 1;
+  BeamWidth width = 2;
+  BeamCurvature curvature = 3;
+  bool shift = 4;
+}
+
+// 角度为度；step 为米，0 保留自动步长含义。
+message RaySettings {
+  uint64 count = 1;
+  double start_angle = 2;
+  double end_angle = 3;
+  double step = 4;
+}
+
+message PropagationBox {
+  double range = 1; // 米
+  double depth = 2; // 米
+}
+
+message SolverSettings {
+  FieldMode field_mode = 1;
+  BeamSettings beam = 2;
+  RaySettings rays = 3;
+  PropagationBox box = 4;
+  SoundSpeedInterpolation interpolation = 5;
+}
+
+message SourceRecord {
+  string dataset_id = 1;
+  string quantity = 2;
+  string fingerprint = 3;
+  uint64 time_index = 4;
+  bool observations_applied = 5;
+}
+
+message PreparationRecord {
+  repeated SourceRecord sources = 1;
+  string rule = 2;
+  repeated string warnings = 3;
+}
+
+// 完整的已准备物理输入；不含路径、JSON、线程或期限。
+message SectionInput {
+  Source source = 1;
+  Medium medium = 2;
+  GridSpecification receiver = 3;
+  SolverSettings solver = 4;
+}
+
+message SectionTask {
+  SectionKey key = 1;
+  SectionInput input = 2;
+  PreparationRecord preparation = 3;
+}
+
+// 唯一声场矩阵定义；loss 为 dB。
+// loss[depthIndex * grid.ranges.size + rangeIndex]，所有值使用 double。
+message SoundField {
+  Grid grid = 1;
+  repeated double loss = 2 [packed = true];
+}
+
+// minimum 对应当前所附矩阵；无矩阵时缺失。
+// display_threshold 保留显示阈值语义，来自裁剪前角色场，不等于真实最小值。
+message FieldStatistics {
+  optional double minimum = 1;
+  optional double display_threshold = 2;
+}
+
+message FieldResult {
+  SoundField data = 1;
+  FieldStatistics statistics = 2;
+}
+
+// 只返回成功业务数据；失败通过 Platform 的公共执行结果表达。
+message SectionResult {
+  SectionKey key = 1;
+  Source source = 2;
+  SolverSettings effective_solver = 3;
+  FieldResult field = 4;
+  PreparationRecord preparation = 5;
+}
+
+// 保留裁剪前角色摘要，不重复传输原始角色矩阵。
+message SourceSummary {
+  SourceRole role = 1;
+  Source source = 2;
+  SolverSettings effective_solver = 3;
+  GridSpecification original_grid = 4;
+  FieldStatistics original_statistics = 5;
+}
+
+message DirectionResult {
+  optional uint64 index = 1;
+  double direction = 2; // 度，保留原值与原顺序。
+  FieldResult field = 3;
+  repeated SourceSummary sources = 4;
+  PreparationRecord preparation = 5;
+}
+
+// 有效工况参数回显；频率为 Hz，深度为米。
+// cal_type/ac_type 保留原编号，不用新枚举重新编号。
+message CaseParameters {
+  Position position = 1;
+  double frequency = 2;
+  double sonar_depth = 3;
+  double target_depth = 4;
+  optional int32 cal_type = 5;
+  optional int32 ac_type = 6;
+}
+
+message CaseResult {
+  optional uint64 index = 1;
+  CaseParameters parameters = 2;
+  CaseOutcome outcome = 3;
+  repeated DirectionResult directions = 4;
+}
+
+message Implementation {
+  string plugin_id = 1;
+  string version = 2;
+  string package_digest = 3;
+}
+
+// 实际执行回执的只读记录，不承担路由、授权或生命周期控制。
+message ExecutionRecord {
+  SectionKey key = 1;
+  Implementation implementation = 2;
+  string operation = 3;
+  string plugin_instance_id = 4;
+}
+
+message CalculationResult {
+  string calculation_id = 1;
+  repeated CaseResult cases = 2;
+  repeated ExecutionRecord executions = 3;
+}

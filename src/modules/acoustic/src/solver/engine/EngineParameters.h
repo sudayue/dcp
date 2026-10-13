@@ -14,6 +14,8 @@
 
 #include <Eigen/Dense>
 
+#include "acoustic/AcousticValueTypes.h"
+
 namespace dcp::acoustic::engine {
 using namespace Eigen;
 using namespace std;
@@ -472,14 +474,11 @@ struct FreqInfo
 struct TxVerticalArrayConfig
 {
     bool enable = false;
-    std::vector<double> elementDepths;  ///< 单位：m。
+    VerticalArray actual;
     double centerDepth = 0.0;
     double elementSpacing = 0.0;  ///< 单位：m。
     int elementCount = 0;
-    double steerAngle = 0.0;  ///< 单位：度。
-    bool normalizePower = true;
     std::string amplitudeWindow = "Uniform";
-    int phaseSign = -1;
 };
 struct TxArrayElement
 {

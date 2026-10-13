@@ -74,12 +74,38 @@ execution_contract::ExecutionOutcome PluginCaller::Call(
     return std::move(results.front());
 }
 
+execution_contract::ExecutionCall PluginCaller::MakeCall(
+    std::string_view operation, PreparedChildCall parameters, std::size_t maxResultSize
+) const
+{
+    if (parameters.remainingTimeout && *parameters.remainingTimeout == 0) {
+        throw std::invalid_argument("子调用剩余期限必须为正");
+    }
+    auto invocation = MakeCall(operation, std::move(parameters.inputData), maxResultSize);
+    if (parameters.remainingTimeout) {
+        invocation.remainingTimeout = *parameters.remainingTimeout;
+    }
+    return invocation;
+}
+
+execution_contract::ExecutionOutcome PluginCaller::Call(
+    std::string_view operation, PreparedChildCall parameters, std::optional<std::size_t> maxResultSize
+) const
+{
+    std::vector<execution_contract::ExecutionCall> invocations;
+    invocations.push_back(MakeCall(operation, std::move(parameters), ResultBudget(maxResultSize)));
+    CallOptions options;
+    options.maxInFlight = 1;
+    auto results = m_context.CallImpl(std::move(invocations), options, {});
+    return std::move(results.front());
+}
+
 std::vector<execution_contract::ExecutionOutcome> PluginCaller::Call(
     std::string_view operation, std::vector<std::string> parameters, CallOptions options,
     std::optional<std::size_t> maxResultSize
 ) const
 {
-    const auto budget = ResultBudget(maxResultSize);
+    const auto budget = ResultBudget(maxResultSize ? maxResultSize : options.maxResultSize);
     std::vector<execution_contract::ExecutionCall> invocations;
     invocations.reserve(parameters.size());
     for (auto& parameter : parameters) {
@@ -93,6 +119,28 @@ CallSummary PluginCaller::Call(
     CallOptions options, std::optional<std::size_t> maxResultSize
 ) const
 {
+    if (!prepareInput) {
+        throw std::invalid_argument("惰性调用准备入口不得为空");
+    }
+    PreparedInputPreparer prepare = [prepareInput =
+                                         std::move(prepareInput)](std::size_t index) -> CallResult<PreparedChildCall> {
+        auto input = prepareInput(index);
+        if (auto* failure = std::get_if<CallFailure>(&input)) {
+            return std::move(*failure);
+        }
+        return PreparedChildCall{std::get<std::string>(std::move(input)), std::nullopt};
+    };
+    if (maxResultSize) {
+        options.maxResultSize = maxResultSize;
+    }
+    return Call(operation, count, std::move(prepare), std::move(consumeResult), options);
+}
+
+CallSummary PluginCaller::Call(
+    std::string_view operation, std::size_t count, PreparedInputPreparer prepareInput, ResultConsumer consumeResult,
+    CallOptions options
+) const
+{
     if (!m_context.m_lazyCall || !prepareInput || !consumeResult) {
         throw std::invalid_argument("惰性调用准备、消费或宿主入口不得为空");
     }
@@ -100,15 +148,17 @@ CallSummary PluginCaller::Call(
                                      options.failurePolicy != CallFailurePolicy::kStopPending)) {
         throw std::invalid_argument("Call 集合窗口或失败策略非法");
     }
-    const auto budget = ResultBudget(maxResultSize);
+    const auto budget = ResultBudget(options.maxResultSize);
     CallSummary summary;
     summary.items.assign(count, CallNotDispatched{});
-    const auto prepare = [&](std::size_t index) -> CallResult<execution_contract::ExecutionCall> {
+    const auto prepare = [&](std::size_t index) -> CallResult<WorkflowContext::PreparedInvocation> {
         auto parameters = prepareInput(index);
         if (auto* failure = std::get_if<CallFailure>(&parameters)) {
             return std::move(*failure);
         }
-        return MakeCall(operation, std::get<std::string>(std::move(parameters)), budget);
+        auto input = std::get<PreparedChildCall>(std::move(parameters));
+        const auto remaining = input.remainingTimeout;
+        return WorkflowContext::PreparedInvocation{MakeCall(operation, std::move(input), budget), remaining};
     };
     const auto consume = [&](std::size_t index, execution_contract::ExecutionOutcome& outcome) {
         if (outcome.IsSucceeded()) {

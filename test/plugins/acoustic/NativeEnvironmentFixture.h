@@ -30,6 +30,10 @@ public:
             Write("GEBCO_2022.nc", "elevation", NC_SHORT, 20.4, 81, false);
             Write(SpeedPath(), "SSS", NC_FLOAT, 20.4, 81, false);
             Write(AttenuationPath(), "ALPHA", NC_FLOAT, 20.4, 81, false);
+            Write(
+                "SedimetData/SSA-Recalculate/99990199999999_GLOBAL_from101_HJ_SSA_freq500.nc", "ALPHA", NC_FLOAT, 20.4,
+                81, false
+            );
             Write(DensityPath(), "SD", NC_FLOAT, 20.4, 81, false);
         } catch (...) {
             Cleanup();
@@ -55,9 +59,19 @@ public:
         options.nativeResources = std::move(resources);
         options.bathymetry.datasetId = "native-bottom";
         options.bathymetry.path = Path("GEBCO_2022.nc").string();
-        // v1请求仍含显式底质；native生产必须使用文件材料，不应把这组不同值报为实际来源。
+        // generic准备回归仍可借用显式底质；原格式生产取文件材料，不能伪报这组值为实际来源。
         options.bottomMaterials = {{1800.0, 0.9, 0.0, 0.0, 2.2}};
         return options;
+    }
+    /** @brief 将完整测试家族复制到调用者临时目录；既有文件不覆盖，不删除目标。 */
+    void ExportTo(const std::filesystem::path& directory) const
+    {
+        std::filesystem::create_directories(directory);
+        for (const auto& entry : std::filesystem::directory_iterator(m_root)) {
+            std::filesystem::copy(
+                entry.path(), directory / entry.path().filename(), std::filesystem::copy_options::recursive
+            );
+        }
     }
     static std::filesystem::path SpeedPath() { return "SedimetData/SSS/99990199999999_GLOBAL_from101_HJ_SSS.nc"; }
     static std::filesystem::path AttenuationPath()
@@ -69,6 +83,25 @@ public:
     {
         const auto path = Path(relative);
         std::filesystem::last_write_time(path, std::filesystem::last_write_time(path) + std::chrono::seconds(1));
+    }
+    /** @brief 修改地形测试值，正waterDepth转为原elevation；仅测试夹具生成值，不实现读取规则。 */
+    void SetWaterDepth(double waterDepth) const
+    {
+        int file = -1;
+        Check(nc_open(Path("GEBCO_2022.nc").c_str(), NC_WRITE, &file));
+        try {
+            int variable = -1;
+            Check(nc_inq_varid(file, "elevation", &variable));
+            const std::vector<double> values(81 * 81, -waterDepth);
+            Check(nc_put_var_double(file, variable, values.data()));
+            Check(nc_close(file));
+            file = -1;
+        } catch (...) {
+            if (file >= 0) {
+                nc_close(file);
+            }
+            throw;
+        }
     }
     void SetMaterialNaN(const std::filesystem::path& relative, const char* quantity) const
     {

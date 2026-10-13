@@ -1,5 +1,6 @@
 #include <string>
 #include <variant>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
@@ -13,114 +14,119 @@ using Json = nlohmann::json;
 Json Request()
 {
     return {
-        {"longitude", 120.0},
-        {"latitude", 20.0},
-        {"frequency", 100.0},
-        {"bearings", {90.0, 0.0, 90.0}},
-        {"sources", {{"mode", "Single"}, {"source_depth", 30.0}}},
-        {"max_range", 1000.0},
-        {"range_step", 100.0},
-        {"depth_step", 20.0},
-        {"solver", {{"ray_count", 21}}},
-        {"environment",
-         {{"sound_speed", {{"dataset_id", "sound"}, {"time_index", 2}}},
-          {"bathymetry", {{"dataset_id", "bottom"}}},
-          {"bottom_range", Json::array()},
-          {"bottom_materials",
-           {{{"compressional_speed", 1600.0},
-             {"compressional_attenuation", 0.8},
-             {"shear_speed", 0.0},
-             {"shear_attenuation", 0.0},
-             {"density", 1.8}}}}}}
+        {"plan",
+         {{"sourceFiles",
+           {{"soundSpeedFilePath", "sp_1.nc"},
+            {"bathymetryFilePath", "GEBCO_2022.nc"},
+            {"sedimentFilePath", "SedimetData"}}},
+          {"propagation",
+           {{"acType", 0},
+            {"calMonth", 12},
+            {"directions", {90.0, 0.0, 90.0}},
+            {"calRange", 5.0},
+            {"rangeResolution", 0.5},
+            {"depthResolution", 20.0}}},
+          {"cases",
+           {{{"longitude", 120.5},
+             {"latitude", 20.5},
+             {"frequency", 500.0},
+             {"sonarDepth", 30.0},
+             {"targetDepth", 40.0},
+             {"calType", 3}}}}}},
+        {"task",
+         {{"AcousticParamsData",
+           {{"modelCode", 14},
+            {"attnUnit", "dB/lambda"},
+            {"attn", "Thorp"},
+            {"surfaceType", "vacuum"},
+            {"bottomType", "halfspace"},
+            {"anglesStart", -70},
+            {"anglesEnd", 70},
+            {"deltas", 0},
+            {"anglesNumRays", 21},
+            {"runType", "Incoherent"},
+            {"beamType", "B"}}},
+          {"acoustics", {{"dataOrigionType", 0}, {"arraymode", 0}, {"arrayangle", 0.0}}}}}
     };
 }
-TEST(CalculationJsonTest, PreservesDuplicateOrderDatasetIndexAndExclusiveSourceRoles)
+TEST(CalculationJsonTest, PreservesPlanTaskOrderPathsAndOriginalSourceRoles)
 {
-    const auto parsed = DecodeCalculationRequest(Request().dump());
-    ASSERT_TRUE(std::holds_alternative<CalculationRequest>(parsed));
-    const auto& request = std::get<CalculationRequest>(parsed);
-    EXPECT_EQ(request.calculation.bearings, (std::vector<double>{90.0, 0.0, 90.0}));
-    EXPECT_EQ(request.soundSpeed.timeIndex, 2U);
-    EXPECT_EQ(request.bathymetry.timeIndex, 0U);
-    EXPECT_EQ(request.bottomMaterials.front().density, 1.8);
-    for (const auto* mode : {"ACT", "MIX"}) {
-        auto json = Request();
-        json["sources"] = {{"mode", mode}, {"transmit_depth", 30.0}, {"receive_depth", 40.0}};
-        EXPECT_TRUE(std::holds_alternative<CalculationRequest>(DecodeCalculationRequest(json.dump())));
-        json["sources"]["source_depth"] = 10;
-        EXPECT_TRUE(std::holds_alternative<InputFailure>(DecodeCalculationRequest(json.dump())));
+    auto json = Request();
+    auto first = json["plan"]["cases"][0];
+    first["calType"] = 4;
+    json["plan"]["cases"].push_back(first);
+    first["calType"] = 5;
+    json["plan"]["cases"].push_back(first);
+    json["task"]["callerExtra"] = {{"unchanged", "原任务无关字段"}};
+    auto decoded = DecodeCalculationRequest(json.dump());
+    ASSERT_TRUE(std::holds_alternative<AcousticInput>(decoded));
+    const auto& input = std::get<AcousticInput>(decoded);
+    EXPECT_EQ(input.Propagation().directions, (std::vector<double>{90.0, 0.0, 90.0}));
+    EXPECT_EQ(input.Propagation().calMonth, 12U);
+    EXPECT_EQ(input.SourceFiles().soundSpeedFilePath, "sp_1.nc");
+    ASSERT_EQ(input.Cases().size(), 3U);
+    EXPECT_EQ(input.Cases()[0].Sources()[0].sourceDepth, 40.0);
+    for (std::size_t index = 1; index < 3; ++index) {
+        EXPECT_EQ(input.Cases()[index].Index(), index);
+        EXPECT_EQ(input.Cases()[index].Sources()[0].sourceRole, SourceRole::kReceive);
+        EXPECT_EQ(input.Cases()[index].Sources()[1].sourceRole, SourceRole::kTransmit);
     }
+    EXPECT_EQ(Json::parse(input.TaskJson()), json["task"]);
 }
-
 TEST(CalculationJsonTest, AcceptsExactSixteenMiBRequestAndRejectsOneExtraByte)
 {
     auto bytes = Request().dump();
     bytes.resize(16 * 1024 * 1024, ' ');
-    EXPECT_TRUE(std::holds_alternative<CalculationRequest>(DecodeCalculationRequest(bytes)));
+    EXPECT_TRUE(std::holds_alternative<AcousticInput>(DecodeCalculationRequest(bytes)));
     bytes.push_back(' ');
     EXPECT_TRUE(std::holds_alternative<InputFailure>(DecodeCalculationRequest(bytes)));
 }
-TEST(CalculationJsonTest, ReadsAllSolverOptionsAndObservationWithoutChangingSupportMatrix)
+TEST(CalculationJsonTest, OriginalTaskDefaultsNumericStringsAndUnusedFieldsMapOnce)
 {
     auto json = Request();
-    json["solver"] = {
-        {"field_mode", "Coherent"},
-        {"beam_type", "GeometricCartesian"},
-        {"beam_width", "Minimum"},
-        {"beam_curvature", "Single"},
-        {"beam_shift", false},
-        {"sound_speed_interpolation", "Pchip"},
-        {"surface_boundary", "Vacuum"},
-        {"bottom_boundary", "HalfSpace"},
-        {"absorption_model", "Thorp"},
-        {"ray_count", 21},
-        {"min_launch_angle", -70},
-        {"max_launch_angle", 70},
-        {"step", 5},
-        {"box_range", 3000},
-        {"box_depth", 1000},
-        {"vertical_array",
-         {{"enabled", false},
-          {"element_count", 0},
-          {"element_spacing", 2.54},
-          {"element_depths", Json::array()},
-          {"steering_angle", 10},
-          {"normalize_power", true},
-          {"phase_sign", -1}}}
-    };
-    json["environment"]["observation"] = {
-        {"depth", {0, 100}}, {"speed", {1500, 1490}}, {"range_scale", 1000}, {"beta", 0.5}
-    };
-    const auto parsed = DecodeCalculationRequest(json.dump());
-    ASSERT_TRUE(std::holds_alternative<CalculationRequest>(parsed));
-    const auto& request = std::get<CalculationRequest>(parsed);
-    EXPECT_EQ(request.calculation.solver.soundSpeedInterpolation, SoundSpeedInterpolation::kPchip);
-    EXPECT_EQ(request.calculation.solver.absorptionModel, AbsorptionModel::kThorp);
-    EXPECT_EQ(request.calculation.solver.boxRange, 3000);
-    ASSERT_TRUE(request.observation);
-    if (request.observation) {
-        EXPECT_EQ(request.observation->beta, 0.5);
-    }
+    json["task"]["AcousticParamsData"]["anglesNumRays"] = "31";
+    json["task"]["AcousticParamsData"]["anglesStart"] = "-70.25";
+    json["task"]["AcousticParamsData"]["unrelatedFutureField"] = {1, 2, 3};
+    auto decoded = DecodeCalculationRequest(json.dump());
+    ASSERT_TRUE(std::holds_alternative<AcousticInput>(decoded));
+    const auto& settings = std::get<AcousticInput>(decoded).TaskParameters().solver.settings;
+    EXPECT_EQ(settings.rayCount, 31U);
+    EXPECT_EQ(settings.minLaunchAngle, -70.25 + 0.1);
+    json["task"]["AcousticParamsData"].erase("beamType");
+    decoded = DecodeCalculationRequest(json.dump());
+    ASSERT_TRUE(std::holds_alternative<AcousticInput>(decoded));
+    EXPECT_EQ(std::get<AcousticInput>(decoded).TaskParameters().modelCode, 999U);
+    EXPECT_EQ(std::get<AcousticInput>(decoded).TaskParameters().solver.settings.rayCount, 301U);
 }
-TEST(CalculationJsonTest, RejectsPathsWrongTypesUnknownEnumsAndTaskCountBeforeDispatch)
+TEST(CalculationJsonTest, RejectsFlatRootMissingObjectsBadTypesAndIncompleteCases)
 {
     auto json = Request();
-    json["environment"]["sound_speed"]["path"] = "/tmp/data.nc";
+    for (const auto* missing : {"plan", "task"}) {
+        auto value = json;
+        value.erase(missing);
+        EXPECT_TRUE(std::holds_alternative<InputFailure>(DecodeCalculationRequest(value.dump())));
+    }
+    json["extraRoot"] = true;
+    EXPECT_TRUE(std::holds_alternative<InputFailure>(DecodeCalculationRequest(json.dump())));
+    EXPECT_TRUE(std::holds_alternative<InputFailure>(DecodeCalculationRequest("{\"longitude\":120,\"frequency\":500}"))
+    );
+    json = Request();
+    json["plan"]["cases"][0]["frequency"] = true;
     EXPECT_TRUE(std::holds_alternative<InputFailure>(DecodeCalculationRequest(json.dump())));
     json = Request();
-    json["environment"]["sound_speed"]["time_index"] = -1;
-    EXPECT_TRUE(std::holds_alternative<InputFailure>(DecodeCalculationRequest(json.dump())));
-    json = Request();
-    json["frequency"] = true;
-    EXPECT_TRUE(std::holds_alternative<InputFailure>(DecodeCalculationRequest(json.dump())));
-    json = Request();
-    json["solver"]["sound_speed_interpolation"] = "Unknown";
-    EXPECT_TRUE(std::holds_alternative<InputFailure>(DecodeCalculationRequest(json.dump())));
-    json = Request();
-    json["bearings"] = std::vector<double>(512, 0.0);
-    json["sources"] = {{"mode", "ACT"}, {"transmit_depth", 20}, {"receive_depth", 30}};
+    json["plan"]["cases"] = Json::array();
     EXPECT_TRUE(std::holds_alternative<InputFailure>(DecodeCalculationRequest(json.dump())));
     EXPECT_TRUE(std::holds_alternative<InputFailure>(DecodeCalculationRequest("{invalid")));
+}
+TEST(CalculationJsonTest, DoesNotInventA64DirectionOr1024TaskParameterLimit)
+{
+    auto json = Request();
+    json["plan"]["propagation"]["directions"] = std::vector<double>(513, 90.0);
+    json["plan"]["cases"][0]["calType"] = 4;
+    const auto decoded = DecodeCalculationRequest(json.dump());
+    ASSERT_TRUE(std::holds_alternative<AcousticInput>(decoded));
+    EXPECT_EQ(std::get<AcousticInput>(decoded).Propagation().directions.size(), 513U);
+    // 这里只核规范化；真实树/内存不足由会话与平台按资源失败表达。
 }
 }  // namespace
 }  // namespace dcp::acoustic_plugin

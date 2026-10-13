@@ -56,6 +56,12 @@ LoadedPlugin 支持 Compute、Workflow 和混合实例。登记使用冻结身�
 公共 RPC 为 v10，插件反向 Probe 和跨进程运行统计已移除；本机诊断继续使用所属对象的必要快照。
 WorkflowContext::ForPlugin(std::string_view) 返回拥有逻辑插件 ID、借用当前上下文的 PluginCaller，Call(operation, rawParams) 支持单次、集合和惰性窗口。
 业务自己编解码，输入所有权、结果索引、窗口额度及失败策略保持；句柄不得跨线程或越过工作流返回。
+PreparedChildCall 拥有 inputData 与可选 remainingTimeout（毫秒）；直接和惰性 Call 重载保留原 string 入口。
+新惰性重载把每个子调用的结果上限放在 CallOptions.maxResultSize，与窗口和失败策略一起传入。
+旧 string 重载的显式 maxResultSize 参数优先于 CallOptions 同名值；两者均缺失时沿用父预算。
+显式零期限拒绝调用；缺失期限保留原默认值。Runtime 在准备返回时安装私有绝对期限，
+窗口中的准备及派发等待消耗该期限；最终派发同时受父期限限制，不刷新已准备期限。
+期限结束可以完成失败通知，真实子调用和通信捕获仍按既有排空合同释放。
 上下文提供 Runtime 赋予的 taskId/rootTaskId，只用于业务溯源；算法输入不包含任务授权身份。
 惰性消费使用 CallItemSummary 保存回执或失败，不保留已消费的字节。
 CallBatch 维护提交/完成、结果槽位与真实字节预算；异步回复只持有独立回复状态。

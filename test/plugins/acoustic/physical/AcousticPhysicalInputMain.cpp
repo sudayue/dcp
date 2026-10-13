@@ -39,31 +39,33 @@ std::string Read(const std::string& path)
 Json Solver(const SolverParameters& v)
 {
     Json j;
-    j["fieldMode"] = static_cast<int>(v.fieldMode);
-    j["beamType"] = static_cast<int>(v.beamType);
-    j["beamWidth"] = static_cast<int>(v.beamWidth);
-    j["beamCurvature"] = static_cast<int>(v.beamCurvature);
-    j["soundSpeedInterpolation"] = static_cast<int>(v.soundSpeedInterpolation);
+    j["fieldMode"] = static_cast<int>(v.settings.fieldMode);
+    j["beamType"] = static_cast<int>(v.settings.beamType);
+    j["beamWidth"] = static_cast<int>(v.settings.beamWidth);
+    j["beamCurvature"] = static_cast<int>(v.settings.beamCurvature);
+    j["soundSpeedInterpolation"] = static_cast<int>(v.settings.soundSpeedInterpolation);
     j["surfaceBoundary"] = static_cast<int>(v.surfaceBoundary);
     j["bottomBoundary"] = static_cast<int>(v.bottomBoundary);
     j["absorptionModel"] = static_cast<int>(v.absorptionModel);
     j["attenuationUnit"] = static_cast<int>(v.attenuationUnit);
-    j["beamShift"] = v.beamShift;
-    j["rayCount"] = v.rayCount;
-    j["minLaunchAngle"] = v.minLaunchAngle;
-    j["maxLaunchAngle"] = v.maxLaunchAngle;
-    j["step"] = v.step;
-    j["boxRange"] = v.boxRange;
-    j["boxDepth"] = v.boxDepth;
+    j["beamShift"] = v.settings.beamShift;
+    j["rayCount"] = v.settings.rayCount;
+    j["minLaunchAngle"] = v.settings.minLaunchAngle;
+    j["maxLaunchAngle"] = v.settings.maxLaunchAngle;
+    j["step"] = v.settings.step;
+    j["boxRange"] = v.settings.boxRange;
+    j["boxDepth"] = v.settings.boxDepth;
     const auto& a = v.verticalArray;
+    // v2只传实际阵元；历史对照count由该唯一几何推导，不回写数值输入或旧metadata。
+    const auto elementCount = a.actual.elementDepths.empty() ? a.elementCount : a.actual.elementDepths.size();
     j["verticalArray"] = {
         {"enabled", a.enabled},
-        {"elementCount", a.elementCount},
+        {"elementCount", elementCount},
         {"elementSpacing", a.elementSpacing},
-        {"elementDepths", a.elementDepths},
-        {"steeringAngle", a.steeringAngle},
-        {"normalizePower", a.normalizePower},
-        {"phaseSign", a.phaseSign}
+        {"elementDepths", a.actual.elementDepths},
+        {"steeringAngle", a.actual.steeringAngle},
+        {"normalizePower", a.actual.normalizePower},
+        {"phaseSign", a.actual.phaseSign}
     };
     return j;
 }
@@ -229,12 +231,11 @@ Json RunCase(
                 auto prepared =
                     Take(PrepareSource(std::move(owned.value()), s.sourceDepth, plan.Parameters().solver.verticalArray)
                     );
-                SectionIdentity identity{
-                    "physical", "physical-" + std::to_string(d) + "-" + Role(s.sourceRole), d, s.sourceRole,
-                    prop.directions[d]
-                };
-                auto wire = Take(SectionCodec::EncodeTask(identity, prepared.preparation, prepared.input));
-                auto decoded = Take(SectionCodec::DecodeTask(wire));
+                const SectionKey key{item.Index(), d, s.sourceRole};
+                auto wire =
+                    Take(SectionCodec::EncodeTask({key, std::move(prepared.input), std::move(prepared.preparation)}));
+                const DecodeOptions decodeOptions{0, 0, wire.capacity() + 1};
+                auto decoded = Take(SectionCodec::DecodeTask(wire, decodeOptions));
                 actual["wireSize"] = wire.size();
                 actual["preparedWire"] = Input(decoded.input, decoded.preparation);
                 auto effective = decoded.input;

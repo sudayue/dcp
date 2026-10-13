@@ -78,6 +78,8 @@ ACOUSTIC_BUSINESS_TESTS = {
     "dcp_acoustic_data_catalog_test", "dcp_acoustic_preparation_integration_test",
     "dcp_acoustic_preparation_test", "dcp_acoustic_result_assembler_test",
     "dcp_acoustic_physical_input_consumer",
+    # 复用插件原格式测试夹具及其环境选项；只在测试树生成，不属于公开/安装消费者。
+    "dcp_acoustic_native_fixture_tool",
     "dcp_acoustic_input_test",
 }
 HEADER_TARGETS = ACOUSTIC | ENVIRONMENT | SDK | ACOUSTIC_BUSINESS_TESTS | {"dcp_acoustic", "dcp_acoustic_execution"}
@@ -196,7 +198,7 @@ def forbidden(source, target):
         return True
     if source in SDK and (target in MASTER | WORKER | GENERIC_PLUGIN or any(is_module_link(target, module) for module in ("acoustic_core", "acoustic_solver", "acoustic_engine", "environment"))):
         return True
-    if source in MASTER | WORKER | PLATFORM | GENERIC_PLUGIN and (target.startswith("dcp_acoustic_") or target.startswith("dcp_environment") or target == "dcp_protocol_acoustic_v1"):
+    if source in MASTER | WORKER | PLATFORM | GENERIC_PLUGIN and (target.startswith("dcp_acoustic_") or target.startswith("dcp_environment") or target.startswith(("dcp_protocol_acoustic_", "dcp_test_protocol_acoustic_"))):
         return True
     if source in PLATFORM and target in MASTER | WORKER | {"dcp_standalone_core", "dcp_standalone"}:
         return True

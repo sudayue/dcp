@@ -505,7 +505,8 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
 
         std::vector<ExecutionOutcome> Call(
             std::vector<ExecutionCall> invocations, CallOptions options, WorkflowContext::CallObserver consume,
-            std::shared_ptr<InputReservation> preparedReservation = {}
+            std::shared_ptr<InputReservation> preparedReservation = {},
+            std::vector<std::optional<Clock::time_point>> preparedDeadlines = {}
         )
         {
             if (StopRequested()) {
@@ -517,6 +518,9 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                 window > owner->options.maxCallWindow ||
                 (policy != CallFailurePolicy::kCollectAll && policy != CallFailurePolicy::kStopPending)) {
                 throw std::invalid_argument("Call 集合数量、窗口或失败策略超出会话限制");
+            }
+            if (!preparedDeadlines.empty() && preparedDeadlines.size() != invocations.size()) {
+                throw std::invalid_argument("惰性输入期限与调用数量不一致");
             }
             std::size_t inputSize = 0;
             for (const auto& invocation : invocations) {
@@ -559,13 +563,18 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                     }
                     auto invocation = std::move(calls[batch.Submitted()]);
                     const auto index = batch.Submit();
-                    const auto remaining =
-                        std::chrono::duration_cast<std::chrono::milliseconds>(budget.deadline - Clock::now());
+                    const auto dispatchTime = Clock::now();
+                    auto limit = budget.deadline;
+                    if (!preparedDeadlines.empty() && preparedDeadlines[index]) {
+                        limit = std::min(limit, *preparedDeadlines[index]);
+                    }
+                    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(limit - dispatchTime);
                     if (remaining.count() <= 0) {
                         completionState->Complete(
-                            index, ExecutionOutcome::Failed(ExecutionCode::kTimeout, "父调用期限已过")
+                            index, ExecutionOutcome::Failed(ExecutionCode::kTimeout, "子调用或父调用期限已过")
                         );
-                        break;
+                        stopPending = policy == CallFailurePolicy::kStopPending;
+                        continue;
                     }
                     invocation.remainingTimeout =
                         std::min(invocation.remainingTimeout, static_cast<std::uint64_t>(remaining.count()));
@@ -589,9 +598,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                         {}
                     };
                     const auto maxResultSize = invocation.maxResultSize;
-                    const auto callDeadline = std::min(
-                        budget.deadline, Clock::now() + std::chrono::milliseconds(invocation.remainingTimeout)
-                    );
+                    const auto callDeadline = dispatchTime + std::chrono::milliseconds(invocation.remainingTimeout);
                     try {
                         if (owner->options.invokeTask) {
                             execution_contract::ChildCallMetadata metadata{
@@ -768,13 +775,14 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                 }
                 std::vector<ExecutionCall> inputs;
                 std::vector<std::size_t> indices;
+                std::vector<std::optional<Clock::time_point>> deadlines;
                 auto reservation = std::make_shared<InputReservation>(owner, 0, executionLease);
                 const auto end = std::min(count, next + options.maxInFlight);
                 for (; next < end; ++next) {
                     if (StopRequested()) {
                         Terminate();
                     }
-                    auto prepared = [&]() -> CallResult<ExecutionCall> {
+                    auto prepared = [&]() -> CallResult<WorkflowContext::PreparedInvocation> {
                         try {
                             return prepare(next);
                         } catch (const std::exception& error) {
@@ -783,8 +791,9 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                             };
                         }
                     }();
-                    if (auto* invocation = std::get_if<ExecutionCall>(&prepared)) {
-                        const auto bytes = invocation->request.inputData.size();
+                    const auto preparedAt = Clock::now();
+                    if (auto* input = std::get_if<WorkflowContext::PreparedInvocation>(&prepared)) {
+                        const auto bytes = input->invocation.request.inputData.size();
                         if (bytes > owner->options.maxCallInputSize - reservation->size ||
                             !reservation->Extend(bytes)) {
                             prepared = CallFailure{ExecutionCode::kUnavailable, "惰性Call当前窗口输入容量已满", {}};
@@ -797,8 +806,24 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                             break;
                         }
                     } else {
-                        inputs.push_back(std::get<ExecutionCall>(std::move(prepared)));
+                        auto input = std::get<WorkflowContext::PreparedInvocation>(std::move(prepared));
+                        std::optional<Clock::time_point> deadline;
+                        if (input.remainingTimeout) {
+                            const auto parentRemaining =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(budget.deadline - preparedAt);
+                            if (parentRemaining.count() <= 0) {
+                                deadline = budget.deadline;
+                            } else {
+                                // 先由父期限限幅，再转有符号时长，避免外部uint64期限的转换/相加溢出。
+                                const auto duration = std::min(
+                                    *input.remainingTimeout, static_cast<std::uint64_t>(parentRemaining.count())
+                                );
+                                deadline = preparedAt + std::chrono::milliseconds(duration);
+                            }
+                        }
+                        inputs.push_back(std::move(input.invocation));
                         indices.push_back(next);
+                        deadlines.push_back(deadline);
                     }
                 }
                 if (stopped) {
@@ -811,7 +836,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                         stopped = stopped || (!accepted && options.failurePolicy == CallFailurePolicy::kStopPending);
                         return accepted;
                     },
-                    std::move(reservation)
+                    std::move(reservation), std::move(deadlines)
                 );
                 for (std::size_t index = 0; index < outcomes.size(); ++index) {
                     stopped = stopped || (!outcomes[index].IsSucceeded() &&

@@ -39,7 +39,7 @@ CalculationParameters NativeParameters()
     parameters.maxRange = 5000.0;
     parameters.rangeStep = 500.0;
     parameters.depthStep = 200.0;
-    parameters.solver.rayCount = 31;
+    parameters.solver.settings.rayCount = 31;
     return parameters;
 }
 
@@ -191,7 +191,7 @@ TEST(AcousticPreparationTest, PreparesSyntheticAxesAndRejectsMissingBottomOrInva
     request.calculation.sources = SingleSource{100.0};
     request.calculation.rangeStep = 500.0;
     request.calculation.depthStep = 200.0;
-    request.calculation.solver.rayCount = 31;
+    request.calculation.solver.settings.rayCount = 31;
     request.environment = options;
     auto outcome = Prepare(reader, request, 0);
     ASSERT_TRUE(std::holds_alternative<PreparedSection>(outcome))
@@ -199,7 +199,7 @@ TEST(AcousticPreparationTest, PreparesSyntheticAxesAndRejectsMissingBottomOrInva
     auto prepared = std::get<PreparedSection>(std::move(outcome));
     EXPECT_EQ(prepared.input.grid.rangeCount, 11U);
     EXPECT_DOUBLE_EQ(prepared.input.grid.endRange, 5000.0);
-    EXPECT_DOUBLE_EQ(prepared.input.solver.boxRange, 6000.0);
+    EXPECT_DOUBLE_EQ(prepared.input.solver.settings.boxRange, 6000.0);
     EXPECT_EQ(prepared.input.medium.soundSpeed.depth.size(), 5U);
     EXPECT_DOUBLE_EQ(prepared.input.medium.soundSpeed.range.front(), -20000000.0);
     EXPECT_DOUBLE_EQ(prepared.input.medium.soundSpeed.range[1], 0.0);
@@ -236,7 +236,7 @@ TEST(AcousticPreparationTest, EstimatesPhysicalBytesAndCachesContractWithoutNorm
     parameters.maxRange = 5000.0;
     parameters.rangeStep = 500.0;
     parameters.depthStep = 200.0;
-    parameters.solver.boxRange = 6000.000123;
+    parameters.solver.settings.boxRange = 6000.000123;
     // 未选用的观测无效仍按单源合同忽略，并明确告警。
     options.observation = SoundSpeedObservation{};
     const auto plan = std::get<CalculationPlan>(PlanCalculation(parameters));
@@ -248,14 +248,14 @@ TEST(AcousticPreparationTest, EstimatesPhysicalBytesAndCachesContractWithoutNorm
     auto outcome = preparer.Prepare(0);
     ASSERT_TRUE(std::holds_alternative<PreparedSection>(outcome));
     const auto& prepared = std::get<PreparedSection>(outcome);
-    EXPECT_EQ(prepared.input.solver.boxRange, parameters.solver.boxRange);
-    EXPECT_EQ(prepared.input.solver.step, 0.0);
-    EXPECT_EQ(prepared.input.solver.soundSpeedInterpolation, SoundSpeedInterpolation::kLinear);
+    EXPECT_EQ(prepared.input.solver.settings.boxRange, parameters.solver.settings.boxRange);
+    EXPECT_EQ(prepared.input.solver.settings.step, 0.0);
+    EXPECT_EQ(prepared.input.solver.settings.soundSpeedInterpolation, SoundSpeedInterpolation::kLinear);
     auto effective = prepared.input.solver;
     prepared.effective.ApplyTo(effective);
-    EXPECT_NE(effective.boxRange, parameters.solver.boxRange);
-    EXPECT_GT(effective.step, 0.0);
-    EXPECT_EQ(effective.soundSpeedInterpolation, SoundSpeedInterpolation::kQuadratic);
+    EXPECT_NE(effective.settings.boxRange, parameters.solver.settings.boxRange);
+    EXPECT_GT(effective.settings.step, 0.0);
+    EXPECT_EQ(effective.settings.soundSpeedInterpolation, SoundSpeedInterpolation::kQuadratic);
     EXPECT_NE(
         std::find(prepared.preparation.warnings.begin(), prepared.preparation.warnings.end(), "单源模式未应用观测修正"),
         prepared.preparation.warnings.end()
@@ -375,11 +375,11 @@ TEST(AcousticPreparationTest, AppliesObservationBeforeGuardColumnAndForcesArrayC
     const auto outcome = Prepare(reader, request, 0);
     ASSERT_TRUE(std::holds_alternative<PreparedSection>(outcome));
     const auto& prepared = std::get<PreparedSection>(outcome);
-    EXPECT_EQ(prepared.input.solver.fieldMode, FieldMode::kIncoherent);
+    EXPECT_EQ(prepared.input.solver.settings.fieldMode, FieldMode::kIncoherent);
     auto effective = prepared.input.solver;
     prepared.effective.ApplyTo(effective);
-    EXPECT_EQ(effective.fieldMode, FieldMode::kCoherent);
-    EXPECT_EQ(effective.soundSpeedInterpolation, SoundSpeedInterpolation::kQuadratic);
+    EXPECT_EQ(effective.settings.fieldMode, FieldMode::kCoherent);
+    EXPECT_EQ(effective.settings.soundSpeedInterpolation, SoundSpeedInterpolation::kQuadratic);
     EXPECT_TRUE(prepared.preparation.provenance.front().observationsApplied);
     const auto& sound = prepared.input.medium.soundSpeed;
     for (std::size_t depth = 0; depth < sound.depth.size(); ++depth) {

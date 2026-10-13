@@ -216,9 +216,9 @@ std::optional<SolverFailure> SectionSolve::PrepareInput()
     m_contract = std::get<InputContract>(std::move(checked));
     const auto& contract = *m_contract;
     // 成功合同只含标量；输入校验优先于预算拒绝，随后才复制有效参数中的动态阵元。
-    RequirePeak(
-        AddBytes(sizeof(EngineStorage), ArrayBytes(m_input.solver.verticalArray.elementDepths.size(), sizeof(double)))
-    );
+    RequirePeak(AddBytes(
+        sizeof(EngineStorage), ArrayBytes(m_input.solver.verticalArray.actual.elementDepths.size(), sizeof(double))
+    ));
     const auto& input = m_input;
     try {
         m_engine = std::make_unique<EngineStorage>();
@@ -230,20 +230,20 @@ std::optional<SolverFailure> SectionSolve::PrepareInput()
         m_engine->frequency.nfreq = 1;
         using Ssp = engine::SspMode;
         auto& beam = m_engine->beam;
-        beam.beamType.SetBeamType(ToEngine(input.solver.beamType, kBeamTypes));
-        beam.beamType.SetBeamWidthType(ToEngine(input.solver.beamWidth, kBeamWidths));
-        beam.beamType.SetBeamCurvatureType(ToEngine(input.solver.beamCurvature, kBeamCurvatures));
+        beam.beamType.SetBeamType(ToEngine(input.solver.settings.beamType, kBeamTypes));
+        beam.beamType.SetBeamWidthType(ToEngine(input.solver.settings.beamWidth, kBeamWidths));
+        beam.beamType.SetBeamCurvatureType(ToEngine(input.solver.settings.beamCurvature, kBeamCurvatures));
         beam.beamType.SetBeamShiftType(
-            input.solver.beamShift ? engine::BeamOptions::BeamShiftKind::kShift
-                                   : engine::BeamOptions::BeamShiftKind::kNone
+            input.solver.settings.beamShift ? engine::BeamOptions::BeamShiftKind::kShift
+                                            : engine::BeamOptions::BeamShiftKind::kNone
         );
         beam.runType = ToEngine(contract.fieldMode, kFieldModes);
         beam.sourceType = engine::SourceMode::kPoint;
         beam.gridType = engine::GridMode::kRectangular;
         // 原 JSON 入口 box/deltas 使用 float；保留这一有效参数量化。
-        beam.box.r = result.effectiveParameters.boxRange;
-        beam.box.z = result.effectiveParameters.boxDepth;
-        beam.deltas = result.effectiveParameters.step;
+        beam.box.r = result.effectiveParameters.settings.boxRange;
+        beam.box.z = result.effectiveParameters.settings.boxDepth;
+        beam.deltas = result.effectiveParameters.settings.step;
         beam.autoDeltas = contract.automaticStep;
         beam.epsMultiplier = 1.0f;
         beam.rLoop = 100.0f;
@@ -273,14 +273,14 @@ std::optional<SolverFailure> SectionSolve::PrepareInput()
         array.centerDepth = input.sourceDepth;
         array.elementSpacing = input.solver.verticalArray.elementSpacing;
         array.elementCount = static_cast<int>(input.solver.verticalArray.elementCount);
-        RequirePeak(ArrayBytes(input.solver.verticalArray.elementDepths.size(), sizeof(double)));
-        array.elementDepths = input.solver.verticalArray.elementDepths;
-        array.steerAngle = input.solver.verticalArray.steeringAngle;
-        array.normalizePower = input.solver.verticalArray.normalizePower;
-        array.phaseSign = input.solver.verticalArray.phaseSign;
+        RequirePeak(ArrayBytes(input.solver.verticalArray.actual.elementDepths.size(), sizeof(double)));
+        array.actual.elementDepths = input.solver.verticalArray.actual.elementDepths;
+        array.actual.steeringAngle = input.solver.verticalArray.actual.steeringAngle;
+        array.actual.normalizePower = input.solver.verticalArray.actual.normalizePower;
+        array.actual.phaseSign = input.solver.verticalArray.actual.phaseSign;
         if (array.enable) {
-            const auto elements =
-                array.elementDepths.empty() ? static_cast<std::size_t>(array.elementCount) : array.elementDepths.size();
+            const auto elements = array.actual.elementDepths.empty() ? static_cast<std::size_t>(array.elementCount)
+                                                                     : array.actual.elementDepths.size();
             RequirePeak(AddBytes(ArrayBytes(elements, sizeof(double)), EigenBytes(elements, sizeof(double))));
             pos.sz = ToEigen(engine::BuildTxArrayDepths(array));
         } else {
@@ -289,11 +289,11 @@ std::optional<SolverFailure> SectionSolve::PrepareInput()
         }
         pos.nSz = static_cast<int>(pos.sz.size());
         auto& angles = m_engine->angles;
-        angles.nalpha = static_cast<int>(input.solver.rayCount);
-        RequirePeak(EigenBytes(input.solver.rayCount, sizeof(double)));
+        angles.nalpha = static_cast<int>(input.solver.settings.rayCount);
+        RequirePeak(EigenBytes(input.solver.settings.rayCount, sizeof(double)));
         engine::Linspace(
-            result.effectiveParameters.minLaunchAngle, result.effectiveParameters.maxLaunchAngle, angles.nalpha,
-            angles.alpha
+            result.effectiveParameters.settings.minLaunchAngle, result.effectiveParameters.settings.maxLaunchAngle,
+            angles.nalpha, angles.alpha
         );
         for (Eigen::Index index = 0; index < angles.alpha.size(); ++index) {
             angles.alpha[index] *= engine::kDegRad;
@@ -314,7 +314,7 @@ std::optional<SolverFailure> SectionSolve::PrepareInput()
         RequirePeak(EigenBytes(environmentSound.depth.size(), sizeof(double)));
         sound.betaI = engine::VectorXd::Zero(sound.nPts);
         sound.attenUnit = ToAttenuationMode(input.solver);
-        sound.type = ToEngine(result.effectiveParameters.soundSpeedInterpolation, kSoundSpeedInterpolations);
+        sound.type = ToEngine(result.effectiveParameters.settings.soundSpeedInterpolation, kSoundSpeedInterpolations);
         if (environmentSound.range.empty()) {
             sound.nr = 1;
             RequirePeak(EigenBytes(environmentSound.speed.size(), sizeof(double)));

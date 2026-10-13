@@ -38,18 +38,19 @@ def ports(count):
 
 
 def build_consumer(prefix, build, temporary):
-    """从包内公开协议构建外部消费者，不链接仓库业务目标。"""
+    """仅从包内唯一 v2 协议构建外部消费者，不链接仓库业务目标。"""
     source = temporary / "consumer"
     source.mkdir()
     shutil.copy2(ROOT / "test/modules/acoustic/integration/CalculationConsumerMain.cpp", source / "Main.cpp")
-    for protocol in (prefix / "share/dcp/protocol").glob("*.proto"):
-        shutil.copy2(protocol, source / protocol.name)
+    protocols = list((prefix / "share/dcp/protocol").glob("*.proto"))
+    assert {protocol.name for protocol in protocols} == {"acoustic_v2.proto"}, protocols
+    shutil.copy2(protocols[0], source / "acoustic_v2.proto")
     (source / "CMakeLists.txt").write_text("""cmake_minimum_required(VERSION 3.16)
 project(acoustic_http_consumer LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 find_package(protobuf CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
-set(protocols acoustic_section_v1 acoustic_calculation_v1)
+set(protocols acoustic_v2)
 foreach(protocol IN LISTS protocols)
   add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${protocol}.pb.cc ${CMAKE_CURRENT_BINARY_DIR}/${protocol}.pb.h
     COMMAND protobuf::protoc --cpp_out=${CMAKE_CURRENT_BINARY_DIR} -I ${CMAKE_CURRENT_SOURCE_DIR}
@@ -106,6 +107,7 @@ def run(args, temporary):
         assert manifest["build"]["arch"] == metadata["arch"]
         assert manifest["build"]["cxx_standard"] == 17
         assert manifest["build"]["rpc_version"] == 10
+        assert manifest["build"]["acoustic_schema_version"] == 2
         assert not any(entry["path"].startswith("data/") for entry in manifest["files"])
         execute(["bash", package / "install.sh", "--prefix", prefix], timeout=30)
     assert len(list((prefix / "manifests").glob("*.json"))) == 3
@@ -126,13 +128,22 @@ def run(args, temporary):
     assert not (prefix / "lib/libdcp_acoustic.so").exists()
     assert not (prefix / "include/dcp").exists()
     consumer = build_consumer(prefix, build, temporary)
-    fixture = build / "test/modules/environment/dcp_environment_fixture_tool"
+    fixture = build / "test/plugins/acoustic/dcp_acoustic_native_fixture_tool"
     for topology in ("same_instance", "separate_operations", "remote"):
         print(execute(["python3", ROOT / "test/plugins/acoustic/system/test_calculation_http.py",
             "--platform", prefix / "bin/dcp_platform", "--plugin", prefix / "plugins/acoustic/bin/dcp_acoustic",
             "--fixture", fixture, "--consumer", consumer, "--topology", topology], timeout=120).strip())
     environment = temporary / "environment"
     execute([fixture, environment], timeout=10)
+    # 原计划读取固定变量和三材料资源家族；不能以仅有 generic CF 的两文件夹具替代。
+    native_files = (
+        "sp_1.nc", "GEBCO_2022.nc", "regional.nc", "partial.nc",
+        "SedimetData/SSS/99990199999999_GLOBAL_from101_HJ_SSS.nc",
+        "SedimetData/SSA-Recalculate/99990199999999_GLOBAL_from101_HJ_SSA_freq500.nc",
+        "SedimetData/SSA-Recalculate/99990199999999_GLOBAL_from101_HJ_SSA_freq1000.nc",
+        "SedimetData/SD/20250730000000_GLOBAL_from101_HJ_SSD.nc",
+    )
+    assert all((environment / name).is_file() for name in native_files), environment
     http, worker, acoustic_port, model_port = ports(4)
     config = prefix / "conf/platform.yaml"
     config.write_text(f"""platform:
@@ -155,11 +166,13 @@ platform_endpoint: 127.0.0.1:{worker}
 log_file: logs/plugins/native_node.log
 datasets:
   - dataset_id: sound
-    layout: DirectSoundSpeed
+    layout: GlobalSoundSpeed
     path: {environment / 'sp_1.nc'}
+    calendar_month: 1
+    resource_root: {environment}
   - dataset_id: bottom
-    layout: GEBCO
-    path: {environment / 'GEBCO_2026.nc'}
+    layout: GebcoElevation
+    path: {environment / 'GEBCO_2022.nc'}
 """)
     ctl = prefix / "bin/dcpctl"
     try:

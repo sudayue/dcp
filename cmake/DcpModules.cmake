@@ -6,7 +6,9 @@ dcp_register_module(dcp_acoustic plugins.acoustic assembly
 
 dcp_register_module(dcp_acoustic_types modules.acoustic values
     HEADERS
+        src/modules/acoustic/include/acoustic/AcousticResultTypes.h
         src/modules/acoustic/include/acoustic/AcousticTypes.h
+        src/modules/acoustic/include/acoustic/AcousticValueTypes.h
 )
 
 dcp_register_module(dcp_acoustic_core modules.acoustic domain
@@ -49,11 +51,15 @@ dcp_register_module(dcp_acoustic_core modules.acoustic domain
 dcp_register_module(dcp_acoustic_codec modules.acoustic transport
     SOURCES
         src/modules/acoustic/protocol/src/CalculationCodec.cpp
+        src/modules/acoustic/protocol/src/CodecValues.cpp
         src/modules/acoustic/protocol/src/SectionCodec.cpp
+        src/modules/acoustic/protocol/src/WirePreflight.cpp
     HEADERS
         src/modules/acoustic/protocol/include/acoustic_protocol/AcousticProtocol.h
     PRIVATE_HEADERS
-        src/modules/acoustic/protocol/src/SectionWireFields.h
+        src/modules/acoustic/protocol/src/CodecEnums.h
+        src/modules/acoustic/protocol/src/CodecValues.h
+        src/modules/acoustic/protocol/src/CodecWire.h
 )
 
 dcp_register_module(dcp_acoustic_execution plugins.acoustic domain
@@ -65,6 +71,7 @@ dcp_register_module(dcp_acoustic_execution plugins.acoustic domain
         src/plugins/acoustic/src/calculation/AcousticEnvironmentPreparer.cpp
         src/plugins/acoustic/src/calculation/AcousticWorkflow.cpp
         src/plugins/acoustic/src/calculation/CalculationPlan.cpp
+        src/plugins/acoustic/src/calculation/CalculationSession.cpp
         src/plugins/acoustic/src/calculation/ResultAssembler.cpp
         src/plugins/acoustic/src/execution/AcousticExecutor.cpp
         src/plugins/acoustic/src/request/AcousticInput.cpp
@@ -78,6 +85,7 @@ dcp_register_module(dcp_acoustic_execution plugins.acoustic domain
         src/plugins/acoustic/src/calculation/AcousticEnvironmentPreparer.h
         src/plugins/acoustic/src/calculation/AcousticWorkflow.h
         src/plugins/acoustic/src/calculation/CalculationPlan.h
+        src/plugins/acoustic/src/calculation/CalculationSession.h
         src/plugins/acoustic/src/calculation/EnvironmentOptions.h
         src/plugins/acoustic/src/calculation/ResultAssembler.h
         src/plugins/acoustic/src/execution/AcousticExecutor.h

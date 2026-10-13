@@ -45,6 +45,14 @@ public:
 
 /** @brief 严格检查实际轴、有效参数、来源顺序与准备记录，不分配场数组。 */
 std::optional<ResultFailure> CheckSectionResult(const SectionOutput& result, const SectionResultContract& expected);
+/** @brief 借用已解码的成功物理值，与固定声源、求解设置、实际网格及准备记录精确比较。
+ * @note data、minimum 和 displayThreshold 必须存在；不复制矩阵、不重算统计或规范化输入。
+ * @return 一致时为 nullopt；不一致时返回明确失败，借用仅持续到返回。
+ */
+std::optional<ResultFailure> CheckSectionResult(
+    const Source& source, const SolverSettings& effectiveSolver, const FieldResult& field,
+    const PreparationRecord& preparation, const FieldResultContract& expected
+);
 /** @brief 消费已校验的单源结果；移动全部场数组，返回值独立拥有数据。 */
 TlSection ComposeSection(double bearingDeg, SectionOutput result);
 /** @brief 消费已校验的双源结果，配对实际轴及准备记录，复用发射 TL 缓冲原地求 dB 算术平均。 */

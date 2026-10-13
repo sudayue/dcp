@@ -65,10 +65,10 @@ TEST(AcousticInputTest, KeepsOriginalOrderDepthsAndTaskWithoutFlatDefaultChanges
     EXPECT_EQ(roles[0].sourceDepth, 50.0);
     EXPECT_EQ(roles[1].sourceRole, acoustic::SourceRole::kTransmit);
     EXPECT_EQ(roles[1].sourceDepth, 30.0);
-    EXPECT_EQ(input.TaskParameters().solver.rayCount, 91U);
+    EXPECT_EQ(input.TaskParameters().solver.settings.rayCount, 91U);
     // 公共纯值旧缺省和flat.v1缺失字段语义仍是None/G/1001，不因原入口组缺省更换。
     EXPECT_EQ(acoustic::SolverParameters{}.absorptionModel, acoustic::AbsorptionModel::kNone);
-    EXPECT_EQ(acoustic::SolverParameters{}.rayCount, 1001U);
+    EXPECT_EQ(acoustic::SolverParameters{}.settings.rayCount, 1001U);
 }
 TEST(AcousticInputTest, TaskAbsorptionRetainsOriginalThorpDefaultWithoutChangingPureValueDefault)
 {
@@ -102,10 +102,10 @@ TEST(AcousticInputTest, MissingNecessaryLastPathResetsWholeGroupButEarlyBadDataF
     ASSERT_TRUE(std::holds_alternative<AcousticInput>(created));
     const auto& params = std::get<AcousticInput>(created).TaskParameters();
     EXPECT_EQ(params.modelCode, 999U);
-    EXPECT_EQ(params.solver.rayCount, 301U);
-    EXPECT_EQ(params.solver.minLaunchAngle, -89.0 + 0.1);
-    EXPECT_EQ(params.solver.maxLaunchAngle, 89.0 - 0.1);
-    EXPECT_EQ(params.solver.beamType, acoustic::BeamType::kGaussianCartesian);
+    EXPECT_EQ(params.solver.settings.rayCount, 301U);
+    EXPECT_EQ(params.solver.settings.minLaunchAngle, -89.0 + 0.1);
+    EXPECT_EQ(params.solver.settings.maxLaunchAngle, 89.0 - 0.1);
+    EXPECT_EQ(params.solver.settings.beamType, acoustic::BeamType::kGaussianCartesian);
     task["AcousticParamsData"]["anglesStart"] = "bad";
     EXPECT_TRUE(std::holds_alternative<acoustic::InputFailure>(AcousticInput::Create(Plan().dump(), task.dump())));
 }
@@ -149,9 +149,9 @@ TEST(AcousticInputTest, NumericStringsObservationUnitsAndArrayCountsMapOnce)
         const auto& p = std::get<CalculationPlan>(planned).Parameters();
         EXPECT_EQ(p.solver.verticalArray.elementCount, mode == 1 ? 5U : 18U);
         EXPECT_EQ(p.solver.verticalArray.elementSpacing, 2.54);
-        EXPECT_EQ(p.solver.verticalArray.phaseSign, -1);
-        EXPECT_EQ(p.solver.fieldMode, acoustic::FieldMode::kCoherent);
-        EXPECT_EQ(p.solver.verticalArray.steeringAngle, 12.5);
+        EXPECT_EQ(p.solver.verticalArray.actual.phaseSign, -1);
+        EXPECT_EQ(p.solver.settings.fieldMode, acoustic::FieldMode::kCoherent);
+        EXPECT_EQ(p.solver.verticalArray.actual.steeringAngle, 12.5);
     }
 }
 TEST(AcousticInputTest, SingleAndNotCalculatedDoNotRequireUnusedObservationOrSolverRunType)
@@ -229,7 +229,9 @@ TEST(AcousticInputTest, ExplicitOriginalArraysOverrideRawRayModeBeforePropagatio
         EXPECT_FALSE(item.CheckPropagationMode(input.TaskParameters()).has_value());
         auto plan = item.MakePlan(input.Propagation(), input.TaskParameters());
         ASSERT_TRUE(std::holds_alternative<CalculationPlan>(plan));
-        EXPECT_EQ(std::get<CalculationPlan>(plan).Parameters().solver.fieldMode, acoustic::FieldMode::kCoherent);
+        EXPECT_EQ(
+            std::get<CalculationPlan>(plan).Parameters().solver.settings.fieldMode, acoustic::FieldMode::kCoherent
+        );
         EXPECT_EQ(std::get<CalculationPlan>(plan).Parameters().solver.verticalArray.elementCount, mode == 1 ? 5U : 18U);
     }
 }

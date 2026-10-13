@@ -69,8 +69,7 @@ if(NOT IS_DIRECTORY "${DCP_EIGEN_PACKAGE_DIR}/licenses")
     message(FATAL_ERROR "无法定位求解器 Eigen 的许可目录")
 endif()
 install(DIRECTORY "${DCP_EIGEN_PACKAGE_DIR}/licenses/" DESTINATION share/licenses/eigen COMPONENT acoustic)
-install(FILES "${PROJECT_SOURCE_DIR}/src/modules/acoustic/protocol/acoustic_section_v1.proto"
-    "${PROJECT_SOURCE_DIR}/src/modules/acoustic/protocol/acoustic_calculation_v1.proto"
+install(FILES "${PROJECT_SOURCE_DIR}/src/modules/acoustic/protocol/acoustic_v2.proto"
     DESTINATION share/dcp/protocol COMPONENT acoustic)
 install(FILES "${PROJECT_SOURCE_DIR}/examples/acoustic/Request.json" DESTINATION examples/acoustic COMPONENT acoustic)
 
