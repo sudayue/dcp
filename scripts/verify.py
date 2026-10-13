@@ -2,7 +2,6 @@
 """DCP 格式、静态分析和分层验证入口，不自动修改源码。"""
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -112,103 +111,6 @@ def compilation_units(files, mode):
     return database.parent
 
 
-
-def pchip_compilation_database(build_dir, source):
-    """仅隔离 PCHIP 性质诊断使用 CTest 已执行的真实数据库；旧或不完整证据一律拒绝。"""
-    result = run(["ctest", "--test-dir", build_dir, "--show-only=json-v1", "-R",
-                  "^dcp_acoustic_pchip_diagnostic_test$"], stdout=subprocess.PIPE, text=True)
-    script = ROOT / "test/modules/acoustic/diagnostics/RunPchipDiagnostics.py"
-    try:
-        tests = json.loads(result.stdout)["tests"]
-        if len(tests) != 1 or tests[0]["name"] != "dcp_acoustic_pchip_diagnostic_test":
-            raise ValueError("必须配置唯一 PCHIP 隔离诊断测试")
-        command = tests[0]["command"]
-        if (not isinstance(command, list) or len(command) < 4 or
-                not all(isinstance(value, str) for value in command) or
-                Path(command[1]).resolve() != script or command.count("--output") != 1):
-            raise ValueError("CTest 未记录本仓库隔离诊断及唯一输出目录")
-        output = Path(command[command.index("--output") + 1])
-        if not output.is_absolute():
-            raise ValueError("CTest 诊断输出目录必须为实际绝对路径")
-        output = output.resolve()
-    except (ValueError, KeyError, TypeError, IndexError) as error:
-        raise VerificationError(f"PCHIP 隔离诊断配置无效：{error}") from error
-    reasons = []
-    for report_path in sorted(output.glob("run-*/report.json"), key=lambda path: path.stat().st_mtime_ns, reverse=True):
-        try:
-            return checked_pchip_database(report_path, source)
-        except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
-            reasons.append(f"{report_path.parent.name}：{error}")
-    detail = "；".join(reasons[:3]) or "缺少运行记录"
-    raise VerificationError(f"没有成功且源码当前匹配的 PCHIP 真实编译证据：{output}：{detail}")
-
-
-def checked_pchip_database(report_path, source):
-    """核对成功用例、完整输入摘要及每条已执行编译命令，不向主数据库补造条目。"""
-    directory = report_path.parent.resolve()
-    report = json.loads(report_path.read_text(encoding="utf-8"))
-    available = report["available"]
-    selected = report["selected"]
-    if (report["status"] != "passed" or not isinstance(available, list) or not available or
-            not all(isinstance(name, str) and re.fullmatch(r"[a-z][a-z0-9_]*", name) for name in available) or
-            len(set(available)) != len(available) or selected != available or
-            report["passed"] != len(available) or report["failed"] != 0 or
-            len(report["runs"]) != len(selected) or
-            any(record["case"] != name or record["exitCode"] != 0 for name, record in zip(selected, report["runs"])) or
-            report["listing"]["exitCode"] != 0 or report["build"]["exitCode"] != 0 or
-            not (directory / "pchip_diagnostics").is_file()):
-        raise ValueError("诊断没有完整成功及链接产物")
-    engine = ROOT / "src/modules/acoustic/src/solver/engine"
-    expected = {source, source.with_name("RunPchipDiagnostics.py"),
-                *(engine / name for name in ("Pchip.cpp", "Spline.cpp", "Interpolation.cpp", "Trace.cpp",
-                                            "Pchip.h", "Spline.h", "Interpolation.h", "Trace.h", "EngineParameters.h"))}
-    recorded = {}
-    for item in report["sources"]:
-        path = (ROOT / item["path"]).resolve()
-        if path in recorded or path not in expected or not path.is_file():
-            raise ValueError("源码摘要含重复、缺失或不同来源")
-        recorded[path] = item["sha256"]
-        if hashlib.sha256(path.read_bytes()).hexdigest() != item["sha256"]:
-            raise ValueError(f"源码摘要已过时：{path}")
-    if set(recorded) != expected:
-        raise ValueError("没有记录全部诊断输入的摘要")
-    if report["compilationDatabase"] != "compile_commands.json":
-        raise ValueError("隔离编译数据库路径无效")
-    database = directory / "compile_commands.json"
-    if hashlib.sha256(database.read_bytes()).hexdigest() != report["compilationDatabaseSha256"]:
-        raise ValueError("隔离编译数据库摘要不一致")
-    entries = json.loads(database.read_text(encoding="utf-8"))
-    compilations = report["compilations"]
-    units = {path for path in expected if path.suffix in UNIT_SUFFIXES}
-    if not isinstance(entries, list) or len(entries) != len(units) or len(compilations) != len(units):
-        raise ValueError("隔离编译数据库缺少实际编译记录")
-    seen = set()
-    for entry, compilation in zip(entries, compilations):
-        arguments = entry["arguments"]
-        unit = Path(entry["file"]).resolve()
-        artifact = Path(entry["output"]).resolve()
-        if (unit not in units or unit in seen or Path(entry["directory"]).resolve() != directory or
-                not isinstance(arguments, list) or not all(isinstance(value, str) for value in arguments) or
-                arguments.count("-c") != 1 or arguments.count("-o") != 1 or
-                arguments[arguments.index("-c") + 1] != str(unit) or
-                arguments[arguments.index("-o") + 1] != str(artifact) or
-                artifact.parent != directory or not artifact.is_file() or compilation["exitCode"] != 0 or
-                compilation["command"] != arguments or compilation["directory"] != entry["directory"] or
-                compilation["file"] != entry["file"] or compilation["output"] != entry["output"]):
-            raise ValueError("隔离数据库与实际单元编译、目录或产物不一致")
-        seen.add(unit)
-    if seen != units or source not in seen:
-        raise ValueError("隔离编译数据库没有匹配的诊断编译单元")
-    linked = report["build"]
-    arguments = linked["command"]
-    if (linked["directory"] != str(directory) or not isinstance(arguments, list) or
-            not all(isinstance(value, str) for value in arguments) or "-c" in arguments or
-            arguments.count("-o") != 1 or arguments[arguments.index("-o") + 1] != str(directory / "pchip_diagnostics") or
-            any(entry["output"] not in arguments for entry in entries)):
-        raise ValueError("链接记录没有消费本次实际编译产物")
-    return directory
-
-
 def compiler_arguments(build_dir):
     """使用构建实际选择的 GCC，不让 LLVM 猜测到未安装标准库的其他版本。"""
     cache = build_dir / "CMakeCache.txt"
@@ -232,25 +134,16 @@ def compiler_arguments(build_dir):
 
 def check_tidy(files, mode):
     """只分析显式编译单元；头文件诊断限定在当前仓库手写目录。"""
-    diagnostic = ROOT / "test/modules/acoustic/diagnostics/PchipDiagnostics.cpp"
-    primary = [path for path in files if path != diagnostic]
-    groups = []
-    if primary:
-        build_dir = compilation_units(primary, mode)
-        groups.append((build_dir, compiler_arguments(build_dir), primary))
-    if diagnostic in files:
-        database = pchip_compilation_database(ROOT / "build" / mode, diagnostic)
-        # 数据库保存实际 clang++ 18 及 GCC 标准库定位参数，无需从主目标推测或覆盖。
-        groups.append((database, [], [diagnostic]))
-    if not groups:
+    if not files:
         raise VerificationError("tidy 未选中任何编译单元")
+    build_dir = compilation_units(files, mode)
+    extra = compiler_arguments(build_dir)
     executable = llvm_tool("clang-tidy")
     run([executable, f"--config-file={ROOT / '.clang-tidy'}", "--verify-config"])
-    for build_dir, extra, units in groups:
-        run([
-            executable, "-p", build_dir, f"--config-file={ROOT / '.clang-tidy'}",
-            f"--header-filter=^{re.escape(str(ROOT))}/(src|test|plugins|include|examples)/", *extra, *units,
-        ])
+    run([
+        executable, "-p", build_dir, f"--config-file={ROOT / '.clang-tidy'}",
+        f"--header-filter=^{re.escape(str(ROOT))}/(src|test|plugins|include|examples)/", *extra, *files,
+    ])
 
 
 def parser():

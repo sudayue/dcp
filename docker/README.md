@@ -54,24 +54,20 @@ docker compose -f docker/docker-compose.platform.yml up -d
 
 独立插件镜像入口仅接收 `dcp_model|dcp_acoustic` 和实例 YAML，通过 `exec` 转交信号。没有实例配置时明确失败。静态身份库与 Model 目录由调用者准备和挂载。
 
-## 完整声学镜像验收
+## 已准备断面求解验证
 
-同一test_calculation_http.py可消费源码进程或正式镜像；两个镜像参数须成对显式提供。
-容器使用隔离临时配置/身份库、当前用户和只读环境数据挂载，测试只管理自己生成的容器名。
+声学镜像运行 `solve_prepared_field`，通过 HTTP v4 提交原物理 JSON，下载 BTL1 完整 TL。
+插件配置与调用示例见 [已准备断面协议](../docs/prepared-field-protocol.md) 和
+[普通 HTTP 消费者](../examples/prepared_field/README.md)。
+
+源码进程的 combined、control/execution 和多节点回归使用当前入口：
 
 ```bash
-python3 test/plugins/acoustic/system/test_calculation_http.py \
-  --platform build/debug/bin/dcp_platform --plugin build/debug/bin/dcp_acoustic \
-  --fixture build/debug/test/modules/environment/dcp_environment_fixture_tool \
-  --consumer build/debug/test/modules/acoustic/dcp_acoustic_result_consumer --topology remote \
-  --platform-image dcp-remediation:consolidation-platform --plugin-image dcp-remediation:consolidation-plugin
+./scripts/run_tests.sh debug --suite acoustic --regex '^dcp_prepared_field_http_.*_test$'
 ```
 
-三个topology为same_instance、separate_operations和remote。2026-10-08的整改业务快照
-实际构建两个正式Dockerfile，并通过三拓扑Single/ACT/MIX、真实回执、135109字节结果、
-非法源失败、Internal根拒绝及全部SIGTERM退出0。镜像摘要、插件实际摘要和命令见
-build/verification/consolidation/docker-*.log；镜像未发布，容器为本机隔离测试。
-以上是历史运行证据，不能替代当前 RPC v10 源码快照的镜像、三拓扑和停止验收。
+上述测试使用本机进程，镜像的发布前验收须针对实际镜像另外执行；当前验证范围见
+[实施记录](../docs/prepared-field-implementation.md)。
 
 ## Model 包镜像
 

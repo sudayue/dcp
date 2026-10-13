@@ -20,8 +20,3 @@ dcp_add_gtest(dcp_environment_native_session_test
     INCLUDES ${PROJECT_SOURCE_DIR}/test
     LIBS dcp_environment dcp_identity netCDF::netcdf
 )
-
-# 供仓库外 SDK 安装消费者复用同一测试夹具；不安装到生产组件。
-add_executable(dcp_environment_fixture_tool EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/test/support/EnvironmentFixtureMain.cpp)
-target_include_directories(dcp_environment_fixture_tool PRIVATE ${PROJECT_SOURCE_DIR}/test)
-target_link_libraries(dcp_environment_fixture_tool PRIVATE dcp_environment dcp_identity netCDF::netcdf dcp::warnings)

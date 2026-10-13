@@ -4,8 +4,9 @@
 |---|---|
 | [architecture.md](architecture.md) | 当前模块、执行链、身份、生命周期与依赖 |
 | [reference.md](reference.md) | 构建、HTTP v4、配置、三组件打包和运维 |
-| [acoustic-sdk.md](acoustic-sdk.md) | 声学普通HTTP接入与旧SDK升级说明（保留历史文件名） |
-| [DCP_1012 统一实施计划](DCP_1012_统一实施计划.md) | 唯一实施和进度入口：公共合同、RPC v10、TaskStream、声学与 SDK，S0—S10 及完整技术合同 |
+| [已准备断面协议](prepared-field-protocol.md) | 原物理 JSON、HTTP v4 Job 与 BTL1 完整 TL 结果 |
+| [已准备断面实施记录](prepared-field-implementation.md) | 当前 Bellhop 接入、退役清理与实际验证范围 |
+| [DCP_1012 统一实施计划](DCP_1012_统一实施计划.md) | 公共合同、RPC v10 与 TaskStream 的历史阶段记录 |
 | [声学重设计实施方案](acoustic-redesign-plan.md) | 已合并的历史来源：原设计、Proto 与编制证据；后续进度见统一计划 |
 | [verification.md](verification.md) | 实际验证命令、结果与未覆盖范围 |
 | [readability.md](readability.md) | 日常代码可理解性、状态、资源与审查标准 |
@@ -19,15 +20,14 @@
 | [4.0实施记录](remediation/platform-4.0-functional.md) | 实际代码、命令、结果与剩余范围 |
 | [infra 职责拆分实施记录](remediation/infra-boundary-split-2026-10-10.md) | 公共合同、共同运行机制与专用适配的拆分及本轮验证 |
 | [架构收口计划](remediation/architecture-consolidation-2026-10-08.md) | 生命周期、规则归属、容器与文档整改 |
-| [acoustic-integration-plan.md](acoustic-integration-plan.md) | 2.x声学SDK接入的历史阶段记录 |
 
 正式程序为dcp_platform、dcp_acoustic、dcp_model；安装组件为platform/acoustic/model。
 Platform按配置选择combined/control/execution，算法独立进程显式登记后启动。
-普通HTTP客户端向插件操作提交原始声学JSON，平台冻结最高在线发布，下载计算protobuf v1结果。
+普通 HTTP 客户端向 `solve_prepared_field` 提交已准备物理 JSON，平台冻结最高在线发布，下载 BTL1 结果。
 
 ~~~bash
 ./scripts/build.sh debug
-./build/debug/src/platform/dcp_platform --config=config/platform.yaml
+./build/debug/bin/dcp_platform --config=config/platform.yaml
 curl http://127.0.0.1:8710/api/dcp/v4/plugins
 ~~~
 

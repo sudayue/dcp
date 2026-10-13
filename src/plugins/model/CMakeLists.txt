@@ -1,4 +1,4 @@
-# 外部 Model 包适配实现；运行框架独立位于 platform/plugin。
+# 外部 Model 包适配实现；运行框架独立位于 plugins/framework。
 add_library(dcp_model_adapter STATIC
     ModelPackage.cpp
     ModelLibrary.cpp

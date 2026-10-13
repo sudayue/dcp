@@ -51,4 +51,6 @@ python3 /path/pkg-a/tools/component_manager.py install --source /path/pkg-a --so
 
 插件前台启动校验 shutdown_timeout/1000 + 10 小于 DCP_SYSTEMD_STOP_TIMEOUT_SEC（模板 60），不满足时拒绝启动。需要更长排空时同步调整实例 YAML、服务 drop-in 的 TimeoutStopSec 和 Environment=DCP_SYSTEMD_STOP_TIMEOUT_SEC；平台长下载/排空也须由管理员按容量与连接行为选择外层期限。模板仅分发，本任务不写入或启用系统服务。
 
-插件实例使用 `platform_endpoint` 连接节点，旧 `worker_endpoint` 配置明确拒绝。声学 `enabled_operations` 可选 calculate、solve_section；仅启用 calculate 的实例需要 datasets。数据集路径相对实例 YAML，其他公共路径相对安装根。
+插件实例使用 `platform_endpoint` 连接节点，旧 `worker_endpoint` 配置明确拒绝。声学
+`enabled_operations` 仅支持 `solve_prepared_field`，输入为已准备物理 JSON，不配置环境数据集。
+公共路径相对安装根；快照目录按实例配置与启动工作目录解析，默认值见声学插件 README。

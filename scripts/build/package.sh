@@ -6,6 +6,6 @@ case "${1:-}" in
     platform) component="$1"; shift ;;
     plugin) [[ "${2:-}" == "acoustic" || "${2:-}" == "model" ]] || exit 2; component="$2"; shift 2 ;;
     -h|--help) echo "用法：package.sh platform [debug|release]；plugin acoustic|model [debug|release]"; exit 0 ;;
-    *) echo "错误：必须选择平台、插件或 SDK 组件" >&2; exit 2 ;;
+    *) echo "错误：必须选择平台或插件组件" >&2; exit 2 ;;
 esac
 exec python3 "${SCRIPT_DIR}/package.py" "${component}" "${@:-release}"

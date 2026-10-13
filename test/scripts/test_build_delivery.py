@@ -31,13 +31,6 @@ class BuildDeliveryTest(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.addCleanup(self.temporary.cleanup)
 
-    def test_container_calculation_requires_both_explicit_images(self):
-        result = subprocess.run([sys.executable, str(ROOT / "test/plugins/acoustic/system/test_calculation_http.py"),
-            "--platform", "/unused/platform", "--plugin", "/unused/plugin", "--fixture", "/unused/fixture",
-            "--consumer", "/unused/consumer", "--topology", "same_instance", "--platform-image", "unused:image"],
-            capture_output=True, text=True)
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("须同时指定platform-image与plugin-image", result.stderr)
 
     def test_standalone_ports_stay_reserved_outside_dynamic_connections_until_released(self):
         driver = load_module("dcp_standalone_ports", ROOT / "test/scripts/test_standalone_e2e.py")
