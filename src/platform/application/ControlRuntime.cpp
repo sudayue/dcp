@@ -274,9 +274,9 @@ ExecutionControlPorts ControlRuntime::ExecutionPorts()
     ports.authorize = [coordinator](execution_contract::ExecutionAuthorization& invocation) {
         return coordinator->ConfirmTaskBinding(invocation);
     };
-    ports.report = [coordinator](const execution_contract::ExecutionState& state, const std::string&) {
-        return coordinator->ReportExecutionState(state);
-    };
+    ports.report = [coordinator](
+                       const execution_contract::ExecutionState& state, const std::string& reporterInstanceId
+                   ) { return coordinator->ReportExecutionState(state, reporterInstanceId); };
     ports.prepareChildStream = [rpc = &m_childControlRpc](
                                    execution_contract::ChildCallMetadata metadata, TaskStreamChildRequest child
                                ) { return rpc->PrepareChildStream(std::move(metadata), std::move(child)); };

@@ -188,6 +188,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         , admission(options.maxTasks)
         , limits(options)
     {
+        retiredPluginReports.reserve(limits.maxTaskRecords);
     }
 
     std::optional<Permit> TryAcquire()
@@ -534,6 +535,8 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         bool ExecutionClaimed() const { return m_executionClaimed; }
         void RecordPluginReport() { m_pluginReportedExit = true; }
         void RecordReportAcknowledged() { m_reportAcknowledged = true; }
+        bool PluginReportedExit() const { return m_pluginReportedExit; }
+        bool ReportAcknowledged() const { return m_reportAcknowledged; }
         bool CanDiscard() const
         {
             const bool deliveryConfirmed = m_delivery == TaskDeliveryState::kPrepared ||
@@ -666,6 +669,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                 }
                 // 查询可能先于插件主动报告取得 Drained；保留已接管事实，确认迟到的报告后再删除。
                 if (current->second.CanDiscard()) {
+                    RememberRetiredPluginReport(current->second);
                     tasks.erase(current);
                     condition.notify_all();
                 }
@@ -742,6 +746,14 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             std::lock_guard<bthread::Mutex> lock(mutex);
             const auto found = tasks.find(observed.taskId);
             if (found == tasks.end() || found->second.taskId != observed.taskId) {
+                if (reporterInstanceId && !reporterInstanceId->empty() &&
+                    observed.phase == execution_contract::ExecutionPhase::kDrained) {
+                    const auto retired = retiredPluginReports.find(observed.taskId);
+                    if (retired != retiredPluginReports.end() && retired->second == *reporterInstanceId) {
+                        return true;
+                    }
+                    return false;
+                }
                 return false;
             }
             auto& record = found->second;
@@ -761,6 +773,35 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         releasing.reset();
         PublishState(visible);
         return true;
+    }
+
+    void RememberRetiredPluginReport(const LocalTask& record) noexcept
+    {
+        if (limits.maxTaskRecords == 0 || !record.ReportAcknowledged()) {
+            return;
+        }
+        try {
+            if (retiredPluginReports.find(record.taskId) != retiredPluginReports.end()) {
+                return;
+            }
+            retiredPluginReportOrder.emplace_back(record.taskId, record.token.instanceId);
+            try {
+                retiredPluginReports.emplace(record.taskId, record.token.instanceId);
+            } catch (...) {
+                retiredPluginReportOrder.pop_back();
+                throw;
+            }
+            if (retiredPluginReportOrder.size() > limits.maxTaskRecords) {
+                const auto& oldest = retiredPluginReportOrder.front();
+                const auto cached = retiredPluginReports.find(oldest.first);
+                if (cached != retiredPluginReports.end() && cached->second == oldest.second) {
+                    retiredPluginReports.erase(cached);
+                }
+                retiredPluginReportOrder.pop_front();
+            }
+        } catch (...) {
+            WARNLOG("执行报告幂等回执缓存写入失败，重复报告可能无法确认");
+        }
     }
 
     void RequestCancellation(
@@ -955,6 +996,8 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
     std::function<std::string()> controlInstanceId;
     execution_contract::TaskExecutionAuthorizer authorize;
     std::unordered_map<std::string, LocalTask> tasks;
+    std::unordered_map<std::string, std::string> retiredPluginReports;
+    std::deque<std::pair<std::string, std::string>> retiredPluginReportOrder;
     mutable bthread::Mutex mutex;
     bthread::ConditionVariable condition;
     ExecutionAdmission admission;
@@ -1572,6 +1615,7 @@ bool NodeExecutionService::ReportTaskResult(
         task = record.LockTask();
         deliveryCapture = record.TakeDeliveryCancel();
         if (record.CanDiscard()) {
+            m_impl->RememberRetiredPluginReport(record);
             m_impl->tasks.erase(found);
         }
         m_impl->condition.notify_all();
@@ -1609,6 +1653,20 @@ std::optional<execution_contract::ExecutionAuthorization> NodeExecutionService::
         record.requesterInstanceId,
         record.inputEncoding
     };
+}
+
+bool NodeExecutionService::OwnsExecutionReport(const std::string& taskId, const std::string& pluginInstanceId) const
+{
+    if (pluginInstanceId.empty()) {
+        return false;
+    }
+    std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
+    const auto active = m_impl->tasks.find(taskId);
+    if (active != m_impl->tasks.end() && active->second.token.instanceId == pluginInstanceId) {
+        return true;
+    }
+    const auto retired = m_impl->retiredPluginReports.find(taskId);
+    return retired != m_impl->retiredPluginReports.end() && retired->second == pluginInstanceId;
 }
 
 NodeExecutionState NodeExecutionService::GetState() const

@@ -70,6 +70,11 @@ public:
     using ExecutionCancelPort =
         std::function<bool(const NodeDispatchTarget&, const std::string&, execution_contract::ExecutionCode)>;
     void ConfigureLifecycle(ExecutionCancelPort cancel);
+    /** @brief 维护真实退出事实并确认准确节点的终态报告。
+     * 已回收任务保留至多 maxTaskRecords 条轻量准确绑定，允许迟到或重复 Drained 报告获得确认；
+     * 容量满时淘汰最旧确认，淘汰后按未知任务拒绝，不承诺无限历史重试。
+     * 未知任务、空历史来源、非 Drained 历史报告和不匹配节点拒绝；不恢复树、信用或业务结果。
+     */
     bool ReportExecutionState(
         const execution_contract::ExecutionState& state, const std::string& reporterInstanceId = {}
     );

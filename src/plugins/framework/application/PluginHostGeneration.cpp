@@ -221,6 +221,8 @@ bool PluginHostGeneration::Start(std::string& error)
     runtimeOptions.files = m_files;
     m_runtime =
         std::make_unique<PluginRuntime>(std::move(compute), std::move(workflowRuntime), std::move(runtimeOptions));
+    // 只有 Runtime 已接管执行器才保留借用回调；此前装配失败由局部 RAII 回收未运行的资源。
+    m_drainOwnedResources = std::move(loaded->drainOwnedResources);
     if (!m_options.platformEndpoint.empty()) {
         PluginTaskSubscriptionOptions subscription;
         subscription.platformEndpoint = m_options.platformEndpoint;
@@ -309,6 +311,16 @@ bool PluginHostGeneration::Drain()
     }
     if (!clean) {
         return false;
+    }
+    if (!m_ownedResourcesDrained) {
+        try {
+            if (m_drainOwnedResources && !m_drainOwnedResources(deadline)) {
+                return false;
+            }
+        } catch (...) {
+            return false;
+        }
+        m_ownedResourcesDrained = true;
     }
     // 登记回调和 Server::Join 同样可能借用资源；独立收尾线程由整代拥有，超期不销毁它。
     std::unique_lock<std::mutex> lock(m_communicationMutex);

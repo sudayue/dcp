@@ -277,11 +277,41 @@ void ExecutionTracker::RetryReports() noexcept
 bool ExecutionTracker::WaitReportsDrained(std::chrono::steady_clock::time_point deadline) const
 {
     std::unique_lock<std::mutex> lock(m_impl->mutex);
-    return m_impl->condition.wait_until(lock, deadline, [this] {
+    const auto drained = [this] {
         return std::all_of(m_impl->records.begin(), m_impl->records.end(), [](const auto& entry) {
             return entry.second.CanReclaim();
         });
-    });
+    };
+    if (!drained()) {
+        std::size_t reported = 0;
+        for (const auto& [taskId, record] : m_impl->records) {
+            if (record.CanReclaim() || reported == 8) {
+                continue;
+            }
+            WARNLOG(
+                "等待执行退出报告：task_id=%s phase=%d awaiting_report=%d reporting=%d node=%s", taskId.c_str(),
+                static_cast<int>(record.execution.phase), record.awaitingReport, record.reporting,
+                record.nodeInstanceId.c_str()
+            );
+            ++reported;
+        }
+    }
+    if (m_impl->condition.wait_until(lock, deadline, drained)) {
+        return true;
+    }
+    std::size_t reported = 0;
+    for (const auto& [taskId, record] : m_impl->records) {
+        if (record.CanReclaim() || reported == 8) {
+            continue;
+        }
+        WARNLOG(
+            "执行退出报告未确认：task_id=%s phase=%d awaiting_report=%d reporting=%d node=%s", taskId.c_str(),
+            static_cast<int>(record.execution.phase), record.awaitingReport, record.reporting,
+            record.nodeInstanceId.c_str()
+        );
+        ++reported;
+    }
+    return false;
 }
 
 ExecutionCode ExecutionTracker::Complete(const std::string& taskId, ExecutionCode code)

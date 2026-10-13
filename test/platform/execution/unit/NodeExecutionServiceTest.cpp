@@ -218,6 +218,11 @@ TEST_F(TaskServiceLifecycleTest, QueriedExitRetainsReceiptUntilDelayedPluginRepo
     EXPECT_TRUE(m_tasks.ReportExecutionState(State(execution_contract::ExecutionPhase::kDrained), test::kTestInstanceId)
     );
     EXPECT_FALSE(m_tasks.QueryExecutionState(m_taskId));
+    EXPECT_TRUE(m_tasks.OwnsExecutionReport(m_taskId, test::kTestInstanceId));
+    EXPECT_FALSE(m_tasks.OwnsExecutionReport(m_taskId, GenerateUuidV4()));
+    EXPECT_TRUE(m_tasks.ReportExecutionState(State(execution_contract::ExecutionPhase::kDrained), test::kTestInstanceId)
+    );
+    EXPECT_FALSE(m_tasks.ReportExecutionState(State(execution_contract::ExecutionPhase::kDrained), GenerateUuidV4()));
     EXPECT_TRUE(WaitFor([this] { return m_tasks.Stop(); }));
 }
 

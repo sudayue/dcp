@@ -66,7 +66,7 @@ public:
     ) override
     {
         const bool reportsLocalPlugin =
-            request && m_tasks.QueryTask(request->state().task_id(), request->reporter_instance_id()).has_value();
+            request && m_tasks.OwnsExecutionReport(request->state().task_id(), request->reporter_instance_id());
         auto& destination = reportsLocalPlugin ? m_pluginReports : m_controlReports;
         destination.ReportExecutionState(controller, request, response, done);
     }

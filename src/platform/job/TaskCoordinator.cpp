@@ -75,6 +75,12 @@ timespec WallDeadline(TaskTimePoint deadline)
 struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
 {
     struct Call;
+    /** 已退出 scope 的准确绑定，只确认迟到报告，不持有任务树、预留或调用者。 */
+    struct RetiredExit
+    {
+        std::string nodeInstanceId;
+        std::string pluginInstanceId;
+    };
     struct Root
     {
         struct Binding
@@ -351,6 +357,9 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
             options.maxComputeInvocations == 0) {
             throw std::invalid_argument("任务控制实例、派发端口或容量无效");
         }
+        // 最近退出确认窗口上限复用任务记录容量，独立于活动树信用；不是无限历史。
+        // 退役可以发生在 Call 析构；槽位在启动边界分配，之后只移动已有身份字符串。
+        retiredExitOrder.resize(options.maxTaskRecords);
     }
 
     void ExecuteBound(const std::shared_ptr<Call>& call, BoundExecution invocation, TaskTimePoint deadline)
@@ -369,8 +378,22 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
         });
     }
 
-    void ReclaimRoot(const Root& root)
+    std::shared_ptr<Root> ActiveRoot(const std::string& taskId) const
     {
+        const auto found = taskRoots.find(taskId);
+        if (found == taskRoots.end()) {
+            return {};
+        }
+        const auto* active = std::get_if<std::weak_ptr<Root>>(&found->second);
+        return active ? active->lock() : std::shared_ptr<Root>{};
+    }
+
+    void ReclaimRoot(Root& root)
+    {
+        const auto owned = roots.find(root.rootTaskId);
+        if (owned == roots.end() || owned->second.get() != &root) {
+            return;
+        }
         if (!root.finished || root.activeCalls != 0 ||
             std::any_of(root.destinations.begin(), root.destinations.end(), [](const auto& entry) {
                 return !entry.second.ExecutionExited();
@@ -379,9 +402,28 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
         }
         taskRecords -= root.tree.CreatedTasks();
         for (auto task = root.tree.Begin(); task != root.tree.End(); ++task) {
-            taskRoots.erase(task->taskId);
+            const auto binding = root.destinations.find(task->taskId);
+            if (binding == root.destinations.end()) {
+                taskRoots.erase(task->taskId);
+                continue;
+            }
+            const auto indexed = taskRoots.find(task->taskId);
+            if (indexed == taskRoots.end()) {
+                continue;
+            }
+            auto& oldest = retiredExitOrder[nextRetiredExit];
+            if (!oldest.empty()) {
+                // 淘汰后按未知 scope 拒绝；旧确认不能授权或修改之后的活动任务。
+                taskRoots.erase(oldest);
+            }
+            // 同一索引节点从活动借用变成已确认退出；不在 noexcept 析构路径新建 map 节点。
+            indexed->second.emplace<RetiredExit>(RetiredExit{
+                std::move(binding->second.target.nodeInstanceId), std::move(binding->second.target.pluginInstanceId)
+            });
+            oldest = std::move(binding->second.taskId);
+            nextRetiredExit = (nextRetiredExit + 1) % retiredExitOrder.size();
         }
-        roots.erase(root.rootTaskId);
+        roots.erase(owned);
         condition.notify_all();
     }
 
@@ -446,7 +488,9 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
     bthread::Mutex mutex;
     bthread::ConditionVariable condition;
     std::unordered_map<std::string, std::shared_ptr<Root>> roots;
-    std::unordered_map<std::string, std::weak_ptr<Root>> taskRoots;
+    std::unordered_map<std::string, std::variant<std::weak_ptr<Root>, RetiredExit>> taskRoots;
+    std::vector<std::string> retiredExitOrder;
+    std::size_t nextRetiredExit = 0;
     std::size_t taskRecords = 0;
     std::size_t computeInvocations = 0;
     ExecutionCancelPort cancel;
@@ -539,11 +583,10 @@ bool TaskCoordinator::ReportExecutionExited(const std::string& taskId)
     std::shared_ptr<NodeReservation> releasing;
     {
         std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
-        const auto found = m_impl->taskRoots.find(taskId);
-        if (found == m_impl->taskRoots.end()) {
+        const auto root = m_impl->ActiveRoot(taskId);
+        if (!root) {
             return false;
         }
-        const auto root = found->second.lock();
         const auto binding = root->destinations.find(taskId);
         if (binding == root->destinations.end()) {
             return false;
@@ -634,26 +677,52 @@ bool TaskCoordinator::ReportExecutionState(
     NodeDispatchTarget target;
     std::optional<ExecutionCode> reason;
     std::shared_ptr<NodeReservation> releasing;
+    std::string rejectedReport;
     {
         std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
-        const auto root = m_impl->taskRoots.find(state.taskId);
-        if (root == m_impl->taskRoots.end()) {
-            return false;
+        const auto indexed = m_impl->taskRoots.find(state.taskId);
+        if (indexed == m_impl->taskRoots.end()) {
+            rejectedReport = "任务索引不存在";
+        } else if (const auto* retired = std::get_if<Impl::RetiredExit>(&indexed->second)) {
+            // 组合服务可在节点回收执行记录后把插件的迟到报告直接路由到控制端；两种来源都须精确匹配。
+            if (state.phase == execution_contract::ExecutionPhase::kDrained && !reporterInstanceId.empty() &&
+                (retired->nodeInstanceId == reporterInstanceId || retired->pluginInstanceId == reporterInstanceId)) {
+                return true;
+            }
+            rejectedReport = "已回收任务身份不匹配：expected_node=" + retired->nodeInstanceId +
+                             " expected_plugin=" + retired->pluginInstanceId;
+        } else {
+            const auto root = std::get<std::weak_ptr<Impl::Root>>(indexed->second).lock();
+            if (!root) {
+                rejectedReport = "任务根已释放";
+            } else {
+                const auto binding = root->destinations.find(state.taskId);
+                if (binding == root->destinations.end()) {
+                    rejectedReport = "任务目标绑定不存在";
+                } else if (binding->second.taskId != state.taskId ||
+                           (!reporterInstanceId.empty() && binding->second.target.nodeInstanceId != reporterInstanceId
+                           )) {
+                    rejectedReport = "任务目标身份不匹配：expected_node=" + binding->second.target.nodeInstanceId;
+                } else {
+                    target = binding->second.target;
+                    binding->second.Observe(state);
+                    reason = binding->second.StopReason();
+                    if (state.phase == execution_contract::ExecutionPhase::kDrained) {
+                        // 观察到真实退出、退出账本和信用交还在同一同步边界内维护，避免两次加锁间的半更新状态。
+                        binding->second.RecordExecutionExit();
+                        releasing = m_impl->ReleaseCompute(binding->second);
+                        m_impl->ReclaimRoot(*root);
+                    }
+                }
+            }
         }
-        const auto binding = root->second.lock()->destinations.find(state.taskId);
-        if (binding == root->second.lock()->destinations.end() || binding->second.taskId != state.taskId ||
-            (!reporterInstanceId.empty() && binding->second.target.nodeInstanceId != reporterInstanceId)) {
-            return false;
-        }
-        target = binding->second.target;
-        binding->second.Observe(state);
-        reason = binding->second.StopReason();
-        if (state.phase == execution_contract::ExecutionPhase::kDrained) {
-            // 观察到真实退出、退出账本和信用交还在同一同步边界内维护，避免两次加锁间的半更新状态。
-            binding->second.RecordExecutionExit();
-            releasing = m_impl->ReleaseCompute(binding->second);
-            m_impl->ReclaimRoot(*root->second.lock());
-        }
+    }
+    if (!rejectedReport.empty()) {
+        WARNLOG(
+            "拒绝执行退出报告：task_id=%s phase=%d reporter=%s reason=%s", state.taskId.c_str(),
+            static_cast<int>(state.phase), reporterInstanceId.c_str(), rejectedReport.c_str()
+        );
+        return false;
     }
     releasing.reset();
     if (state.phase == execution_contract::ExecutionPhase::kDrained) {
@@ -720,12 +789,11 @@ bool TaskCoordinator::CancelChild(
     std::vector<std::shared_ptr<Impl::Call>> calls;
     {
         std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
-        const auto found = m_impl->taskRoots.find(caller);
-        if (found == m_impl->taskRoots.end() ||
-            found->second.lock()->ValidateParent(caller, TaskTimePoint::clock::now())) {
+        const auto activeRoot = m_impl->ActiveRoot(caller);
+        if (!activeRoot || activeRoot->ValidateParent(caller, TaskTimePoint::clock::now())) {
             return false;
         }
-        auto& root = *found->second.lock();
+        auto& root = *activeRoot;
         const auto& parent = root.destinations.at(caller);
         if (!requesterInstanceId.empty() && (parent.target.nodeInstanceId != requesterInstanceId ||
                                              parent.target.pluginInstanceId != callerPluginInstanceId)) {
@@ -773,12 +841,11 @@ std::optional<ExecutionOutcome> TaskCoordinator::ConfirmTaskBinding(execution_co
     }
     const auto& taskId = metadata.binding.taskId;
     std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
-    const auto found = m_impl->taskRoots.find(taskId);
-    if (m_impl->closed || found == m_impl->taskRoots.end() ||
-        metadata.binding.controlInstanceId != m_impl->controlInstanceId) {
+    const auto activeRoot = m_impl->ActiveRoot(taskId);
+    if (m_impl->closed || !activeRoot || metadata.binding.controlInstanceId != m_impl->controlInstanceId) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行 taskId 未由当前控制任务树绑定");
     }
-    auto& root = *found->second.lock();
+    auto& root = *activeRoot;
     if (auto failure = root.tree.ValidateExecution(
             taskId, metadata.selection.release, {metadata.selection.operation, root.tree.Find(taskId)->operation.kind},
             TaskTimePoint::clock::now()
@@ -959,11 +1026,10 @@ void TaskCoordinator::PrepareChildTaskRecord(
         std::optional<ExecutionOutcome> parentFailure;
         {
             std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
-            const auto found = m_impl->taskRoots.find(caller);
-            if (m_impl->closed || found == m_impl->taskRoots.end()) {
+            root = m_impl->ActiveRoot(caller);
+            if (m_impl->closed || !root) {
                 throw std::invalid_argument("根任务树已关闭");
             }
-            root = found->second.lock();
             parentFailure = root->ValidateParent(caller, TaskTimePoint::clock::now());
             if (!parentFailure) {
                 if (const auto failure =

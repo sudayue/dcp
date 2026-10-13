@@ -94,6 +94,8 @@ public:
     std::optional<execution_contract::ExecutionAuthorization> QueryTask(
         const std::string& taskId, const std::string& pluginInstanceId
     ) const;
+    /** 判断执行状态报告是否属于本机插件，包括近期已确认的 Drained 重试。 */
+    bool OwnsExecutionReport(const std::string& taskId, const std::string& pluginInstanceId) const;
     NodeExecutionService(NodeExecutionOptions options, PluginService& plugins);
     ~NodeExecutionService();
 

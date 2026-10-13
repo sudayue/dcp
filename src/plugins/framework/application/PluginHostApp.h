@@ -4,6 +4,7 @@
 #ifndef DCP_PLUGINS_FRAMEWORK_APPLICATION_PLUGIN_HOST_APP_H
 #define DCP_PLUGINS_FRAMEWORK_APPLICATION_PLUGIN_HOST_APP_H
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -23,6 +24,10 @@ struct LoadedPlugin
     PluginDefinition descriptor;
     std::unique_ptr<PluginExecutor> executor;
     std::unique_ptr<PluginWorkflowExecutor> workflow{};
+    /** @brief 运行时实际退出后按宿主首次截止排空后台资源；false 保留整代。
+     * 回调可以借用本代执行器，但不得拥有宿主或等待自身执行；空值表示没有独立后台资源。
+     */
+    std::function<bool(std::chrono::steady_clock::time_point)> drainOwnedResources{};
 };
 
 /** @brief 当前已启动进程的发布及实例事实；不参与外部 Model ABI。 */

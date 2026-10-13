@@ -10,6 +10,7 @@
 #include <future>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -538,6 +539,66 @@ TEST(PluginHostLifecycleTest, ConcurrentStopWaitsForCurrentRetryAfterUncleanAtte
     releaseDestruction.set_value();
     EXPECT_TRUE(retry.get());
     EXPECT_TRUE(concurrent.get());
+}
+
+TEST(PluginHostLifecycleTest, OwnedResourcesFailureRetainsExecutorAndOriginalDeadline)
+{
+    const auto gate = std::make_shared<ExecutionGate>();
+    auto options = Options();
+    options.shutdownTimeout = std::chrono::milliseconds(100);
+    bool ready = false;
+    int drains = 0;
+    std::optional<std::chrono::steady_clock::time_point> firstDeadline;
+    PluginHostApp app(options, [&](std::string&) {
+        LoadedPlugin loaded{Descriptor(), std::make_unique<HostEchoExecutor>(gate)};
+        loaded.drainOwnedResources = [&](std::chrono::steady_clock::time_point deadline) {
+            ++drains;
+            EXPECT_EQ(gate->destroyed.load(), 0);
+            if (firstDeadline) {
+                EXPECT_EQ(deadline, *firstDeadline);
+            } else {
+                firstDeadline = deadline;
+            }
+            return ready;
+        };
+        return std::optional<LoadedPlugin>(std::move(loaded));
+    });
+    std::string error;
+    ASSERT_TRUE(app.Start(error)) << error;
+    EXPECT_FALSE(app.Stop());
+    EXPECT_EQ(drains, 1);
+    EXPECT_EQ(gate->destroyed.load(), 0);
+    EXPECT_FALSE(app.Start(error));
+    ready = true;
+    EXPECT_TRUE(WaitUntil([&] { return app.Stop(); }));
+    EXPECT_GE(drains, 2);
+    EXPECT_EQ(gate->destroyed.load(), 1);
+    const auto completedDrains = drains;
+    EXPECT_TRUE(app.Stop());
+    EXPECT_EQ(drains, completedDrains);
+}
+
+TEST(PluginHostLifecycleTest, OwnedResourcesExceptionCanBeRetriedWithoutDestruction)
+{
+    const auto gate = std::make_shared<ExecutionGate>();
+    bool fail = true;
+    PluginHostApp app(Options(), [&](std::string&) {
+        LoadedPlugin loaded{Descriptor(), std::make_unique<HostEchoExecutor>(gate)};
+        loaded.drainOwnedResources = [&](std::chrono::steady_clock::time_point) {
+            if (fail) {
+                throw std::runtime_error("测试资源尚未退出");
+            }
+            return true;
+        };
+        return std::optional<LoadedPlugin>(std::move(loaded));
+    });
+    std::string error;
+    ASSERT_TRUE(app.Start(error)) << error;
+    EXPECT_FALSE(app.Stop());
+    EXPECT_EQ(gate->destroyed.load(), 0);
+    fail = false;
+    EXPECT_TRUE(WaitUntil([&] { return app.Stop(); }));
+    EXPECT_EQ(gate->destroyed.load(), 1);
 }
 }  // namespace
 }  // namespace dcp::plugin

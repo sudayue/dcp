@@ -66,6 +66,8 @@ private:
     std::unique_ptr<brpc::Server> m_server;
     PluginHostStatus m_status;
     std::shared_ptr<PluginShutdown> m_shutdown;
+    std::function<bool(std::chrono::steady_clock::time_point)> m_drainOwnedResources;
+    bool m_ownedResourcesDrained = false;
     bool m_serverStarted = false;
     std::mutex m_communicationMutex;
     std::condition_variable m_communicationCondition;

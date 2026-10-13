@@ -710,6 +710,155 @@ TEST_F(TaskCoordinatorTest, LateNotStartedProofAfterCancellationReturnsCredit)
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 0U);
 }
 
+TEST_F(TaskCoordinatorTest, QueryExitBeforeSourceReportKeepsExactRetiredConfirmation)
+{
+    StartRoot();
+    const auto taskId = IssuedScope(0);
+    const auto rootId = m_issued[0].invocation.binding.rootTaskId;
+    m_tasks->FinishRoot(rootId);
+    auto completed = std::move(m_issued[0].done);
+    completed(test::Succeeded("业务结果已完成"));
+    completed = {};
+    ASSERT_TRUE(m_tasks->ReportExecutionExited(taskId));
+    ASSERT_EQ(m_tasks->Snapshot().rootTrees, 0U);
+    ASSERT_EQ(m_tasks->Snapshot().taskRecords, 0U);
+    ASSERT_TRUE(m_tasks->WaitDrained(0ms));
+
+    execution_contract::ExecutionState exited{
+        taskId, execution_contract::ExecutionPhase::kDrained, execution_contract::ExecutionCode::kSucceeded, {}, {}
+    };
+    EXPECT_TRUE(m_tasks->ReportExecutionState(exited, m_nodeId));
+    EXPECT_TRUE(m_tasks->ReportExecutionState(exited, m_nodeId));
+    EXPECT_TRUE(m_tasks->ReportExecutionState(exited, m_pluginId));
+    m_tasks->FinishRoot(rootId);
+    m_tasks->FinishRoot(rootId);
+    EXPECT_FALSE(m_tasks->ReportExecutionExited(taskId));
+    EXPECT_FALSE(m_tasks->CancelRoot(rootId, execution_contract::ExecutionCode::kCancelled));
+    EXPECT_FALSE(m_tasks->ReportExecutionState(exited));
+    EXPECT_FALSE(m_tasks->ReportExecutionState(exited, GenerateUuidV4()));
+    exited.phase = execution_contract::ExecutionPhase::kReturned;
+    EXPECT_FALSE(m_tasks->ReportExecutionState(exited, m_nodeId));
+    exited.phase = execution_contract::ExecutionPhase::kDrained;
+    exited.taskId = GenerateUuidV4();
+    EXPECT_FALSE(m_tasks->ReportExecutionState(exited, m_nodeId));
+    EXPECT_EQ(m_tasks->Snapshot().rootTrees, 0U);
+    EXPECT_EQ(m_tasks->Snapshot().taskRecords, 0U);
+    EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 0U);
+    EXPECT_FALSE(m_tasks->RootProgress(taskId));
+}
+
+TEST_F(TaskCoordinatorTest, LateNotStartedProofRetiresTreeBeforeFormalSourceReport)
+{
+    StartRoot();
+    const auto taskId = IssuedScope(0);
+    ASSERT_TRUE(m_tasks->CancelRoot(taskId, execution_contract::ExecutionCode::kCancelled));
+    auto completed = std::move(m_issued[0].done);
+    auto neverStarted = ExecutionOutcome::Rejected(execution_contract::ExecutionCode::kCancelled, "执行授权前结束");
+    completed(std::move(neverStarted));
+    completed = {};
+    ASSERT_EQ(m_tasks->Snapshot().rootTrees, 0U);
+    execution_contract::ExecutionState exited{
+        taskId,
+        execution_contract::ExecutionPhase::kDrained,
+        execution_contract::ExecutionCode::kCancelled,
+        execution_contract::ExecutionCode::kCancelled,
+        {}
+    };
+    EXPECT_TRUE(m_tasks->ReportExecutionState(exited, m_nodeId));
+    EXPECT_TRUE(m_tasks->ReportExecutionState(exited, m_nodeId));
+    EXPECT_TRUE(m_tasks->WaitDrained(0ms));
+}
+
+TEST_F(TaskCoordinatorTest, RetiredSourceCannotChangeReplacementNodeOrAuthorizeOldScope)
+{
+    StartRoot();
+    const auto oldScope = IssuedScope(0);
+    const auto oldNode = m_nodeId;
+    m_tasks->FinishRoot(oldScope);
+    auto completed = std::move(m_issued[0].done);
+    completed(ExecutionOutcome::Rejected(execution_contract::ExecutionCode::kCancelled, "未开始计算"));
+    completed = {};
+    ASSERT_EQ(m_tasks->Snapshot().rootTrees, 0U);
+    m_issued.clear();
+
+    m_nodeId = GenerateUuidV4();
+    m_pluginId = GenerateUuidV4();
+    ASSERT_TRUE(m_nodes->RegisterNode(m_endpoint, m_nodeId, 64).accepted);
+    ASSERT_TRUE(m_nodes
+                    ->ApplyReleaseReport(
+                        {{m_endpoint, m_nodeId},
+                         {{m_pluginId, "127.0.0.1:9501", "新实例", test::AdvertisePublication(m_descriptor)}},
+                         1}
+                    )
+                    .accepted);
+    StartRoot();
+    const auto newScope = IssuedScope(0);
+    const auto before = m_tasks->Snapshot();
+    execution_contract::ExecutionState oldExit{oldScope, execution_contract::ExecutionPhase::kDrained, {}, {}, {}};
+    EXPECT_TRUE(m_tasks->ReportExecutionState(oldExit, oldNode));
+    EXPECT_FALSE(m_tasks->ReportExecutionState(oldExit, m_nodeId));
+    execution_contract::ExecutionState newExit{newScope, execution_contract::ExecutionPhase::kDrained, {}, {}, {}};
+    EXPECT_FALSE(m_tasks->ReportExecutionState(newExit, oldNode));
+    const auto after = m_tasks->Snapshot();
+    EXPECT_EQ(after.rootTrees, before.rootTrees);
+    EXPECT_EQ(after.activeCalls, before.activeCalls);
+    EXPECT_EQ(after.awaitingExecutionExit, before.awaitingExecutionExit);
+
+    execution_contract::ExecutionAuthorization metadata;
+    metadata.binding = m_issued[0].invocation.binding;
+    metadata.binding.taskId = oldScope;
+    EXPECT_TRUE(m_tasks->ConfirmTaskBinding(metadata));
+    auto child = ChildMetadata();
+    child.callerTaskId = oldScope;
+    const auto prepared = m_tasks->PrepareChildTask(std::move(child), TaskTimePoint::clock::now() + 1s);
+    EXPECT_TRUE(std::holds_alternative<TaskReport>(prepared));
+    EXPECT_FALSE(m_tasks->CancelChild(oldScope, GenerateUuidV4()));
+    ASSERT_TRUE(m_tasks->ReportExecutionExited(newScope));
+}
+
+TEST_F(TaskCoordinatorTest, RetiredConfirmationWindowIsBoundedAndDoesNotHoldLiveCredit)
+{
+    TaskExecutionPort port = [this](
+                                 NodeDispatchTarget, BoundExecution invocation, TaskTimePoint deadline,
+                                 TaskPayloadReceiverFactory, TaskDone done
+                             ) {
+        m_issued.push_back({std::move(invocation), deadline, test::TaskResultAdapter(std::move(done))});
+    };
+    TaskCoordinatorOptions options;
+    options.maxTaskRecords = 2;
+    options.maxRootTrees = 1;
+    m_tasks = std::make_unique<TaskCoordinator>(
+        GenerateUuidV4(), *m_nodes, std::move(port), std::vector<TaskDependencyPolicy>{}, options
+    );
+    std::vector<std::string> scopes;
+    for (std::size_t index = 0; index < 3; ++index) {
+        auto invocation = Invocation("compute_public");
+        const auto deadline = TaskTimePoint::clock::now() + 1s;
+        const auto taskId = GenerateUuidV4();
+        ASSERT_FALSE(m_tasks->AdmitRoot(taskId, invocation, deadline));
+        ExecuteRoot(taskId, std::move(invocation), deadline, [](ExecutionOutcome) {});
+        ASSERT_EQ(m_issued.size(), index + 1);
+        m_tasks->FinishRoot(taskId);
+        auto completed = std::move(m_issued.back().done);
+        completed(ExecutionOutcome::Rejected(execution_contract::ExecutionCode::kCancelled, "执行前取消"));
+        completed = {};
+        scopes.push_back(taskId);
+        EXPECT_EQ(m_tasks->Snapshot().taskRecords, 0U);
+        EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 0U);
+    }
+    const auto report = [this](const std::string& taskId) {
+        return m_tasks->ReportExecutionState(
+            {taskId, execution_contract::ExecutionPhase::kDrained, {}, {}, {}}, m_nodeId
+        );
+    };
+    EXPECT_FALSE(report(scopes[0]));
+    EXPECT_TRUE(report(scopes[1]));
+    EXPECT_TRUE(report(scopes[2]));
+    auto reused = Invocation("compute_public");
+    EXPECT_TRUE(m_tasks->AdmitRoot(scopes[2], reused, TaskTimePoint::clock::now() + 1s));
+    EXPECT_TRUE(m_tasks->WaitDrained(0ms));
+}
+
 TEST_F(TaskCoordinatorTest, CompletionCapturePreparationFailurePreservesDeliveryAndReservation)
 {
     struct Completion
