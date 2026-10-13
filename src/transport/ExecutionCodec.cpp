@@ -26,6 +26,8 @@ execution::v10::PayloadEncoding ToEncoding(PayloadEncoding encoding) noexcept
             return execution::v10::JSON;
         case PayloadEncoding::kProtobuf:
             return execution::v10::PROTOBUF;
+        case PayloadEncoding::kBinary:
+            return execution::v10::BINARY;
     }
     return execution::v10::PAYLOAD_ENCODING_UNSPECIFIED;
 }
@@ -37,6 +39,8 @@ std::optional<PayloadEncoding> ReadEncoding(execution::v10::PayloadEncoding enco
             return PayloadEncoding::kJson;
         case execution::v10::PROTOBUF:
             return PayloadEncoding::kProtobuf;
+        case execution::v10::BINARY:
+            return PayloadEncoding::kBinary;
         default:
             return std::nullopt;
     }

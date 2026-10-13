@@ -67,6 +67,8 @@ public:
             request->request_id(), m_instance, static_cast<std::size_t>(request->input_size()),
             std::chrono::milliseconds(request->timeout())
         );
+        contract.inputEncoding = encoding;
+        contract.outputEncoding = encoding;
         TaskStreamExecutorCallbacks callbacks;
         if (denyInput) {
             callbacks.admitInput = [](std::size_t) -> std::optional<execution_contract::ExecutionFailure> {
@@ -98,7 +100,7 @@ public:
             }
             auto makeResult = [&] {
                 return TaskOutcome::Succeeded(
-                    PayloadEncoding::kJson, payload::Payload(std::get<std::string>(bytes)), "完成", actualReceipt
+                    encoding, payload::Payload(std::get<std::string>(bytes)), "完成", actualReceipt
                 );
             };
             done(makeResult());
@@ -121,7 +123,7 @@ public:
         }
         if (done) {
             done(TaskOutcome::Succeeded(
-                PayloadEncoding::kJson, payload::Payload("late"), "",
+                encoding, payload::Payload("late"), "",
                 {{"test.echo", "1.0.0", std::string(64, 'a')}, "compute", m_instance}
             ));
         }
@@ -132,6 +134,7 @@ public:
     bool duplicateResult = false;
     bool wrongInstance = false;
     bool denyInput = false;
+    PayloadEncoding encoding = PayloadEncoding::kJson;
 
 private:
     TaskStream& m_streams;
@@ -407,6 +410,8 @@ protected:
         call.result = promise->get_future();
         call.notifications = std::make_shared<std::atomic<int>>(0);
         auto contract = Contract(id, m_instance, bytes.size(), remaining);
+        contract.inputEncoding = m_service->encoding;
+        contract.outputEncoding = m_service->encoding;
         TaskStreamSourceCallbacks callbacks;
         callbacks.receiveResult = std::move(receiveResult);
         brpc::Controller controller;
@@ -457,6 +462,22 @@ protected:
     brpc::Server m_server;
     brpc::Channel m_channel;
 };
+
+TEST_F(TaskStreamTest, BinaryEncodingTransfersOpaqueInputAndResultAndReleasesSession)
+{
+    m_service->encoding = PayloadEncoding::kBinary;
+    const std::string bytes("\0\1\xff\0", 4);
+    auto call = Open(bytes);
+    call.session->StartInput();
+    ASSERT_EQ(call.result.wait_for(2s), std::future_status::ready);
+    auto outcome = call.result.get();
+    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
+    EXPECT_EQ(std::get<TaskSuccess>(outcome.value).resultEncoding, PayloadEncoding::kBinary);
+    EXPECT_EQ(Bytes(std::move(outcome)), bytes);
+    EXPECT_TRUE(m_client->WaitDrained(2s));
+    EXPECT_EQ(m_service->calls.load(), 1);
+    EXPECT_EQ(call.notifications->load(), 1);
+}
 
 TEST_F(TaskStreamTest, HandshakeDoesNotCompleteOrExecuteAndStartingTwiceDoesNotRepeat)
 {

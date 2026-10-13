@@ -12,6 +12,16 @@
 
 namespace dcp {
 namespace {
+TEST(PluginContractTest, BinaryIsAnExplicitSupportedPayloadEncoding)
+{
+    EXPECT_FALSE(ValidatePayloadEncoding(PayloadEncoding::kBinary));
+    const PluginOperation operation{
+        "solve_prepared_field", PayloadEncoding::kJson, PayloadEncoding::kBinary, PluginOperationKind::kCompute,
+        PluginOperationVisibility::kPublic
+    };
+    EXPECT_FALSE(ValidatePluginOperation(operation));
+}
+
 TEST(PluginContractTest, ReleaseAndSelectionUseCanonicalIdentity)
 {
     const PluginRelease release{"test.plugin", "1.0", std::string(64, 'a')};

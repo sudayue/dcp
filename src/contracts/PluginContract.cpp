@@ -8,8 +8,9 @@
 namespace dcp {
 std::optional<std::string> ValidatePayloadEncoding(PayloadEncoding encoding)
 {
-    if (encoding != PayloadEncoding::kJson && encoding != PayloadEncoding::kProtobuf) {
-        return "编码必须明确指定为 JSON 或 Protobuf";
+    if (encoding != PayloadEncoding::kJson && encoding != PayloadEncoding::kProtobuf &&
+        encoding != PayloadEncoding::kBinary) {
+        return "编码必须明确指定为 JSON、Protobuf 或 Binary";
     }
     return std::nullopt;
 }

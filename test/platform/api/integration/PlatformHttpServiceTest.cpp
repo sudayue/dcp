@@ -59,6 +59,9 @@ public:
                 ExecutionCode::kExecutionFailed, "模拟算法失败", "外部有限诊断", 17
             );
         }
+        if (request.operation == "json.binary") {
+            return dcp::plugin::ExecutorOutcome::Succeeded(std::string("BTL1\0", 5) + request.inputData);
+        }
         return dcp::plugin::ExecutorOutcome::Succeeded(request.inputData);
     }
 
@@ -100,6 +103,8 @@ protected:
         m_client = std::make_unique<httplib::Client>("127.0.0.1", masterOptions.httpPort);
         m_client->set_read_timeout(3, 0);
         m_descriptor = test::MakeJobDescriptor();
+        m_descriptor.operations.push_back({"json.binary", PayloadEncoding::kJson, PayloadEncoding::kBinary});
+        m_descriptor.operations.push_back({"opaque.copy", PayloadEncoding::kBinary, PayloadEncoding::kBinary});
         m_descriptor.limits = {1, 0, 0, 2 * 1024 * 1024, 2 * 1024 * 1024};
         plugin::PluginProcessOptions pluginOptions;
         pluginOptions.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
@@ -316,6 +321,56 @@ TEST_F(PlatformHttpServiceTest, BinaryBodyCrossesBothFormalRpcHopsAndDownloadsWi
     EXPECT_EQ(result->get_header_value("DCP-Result-Size"), std::to_string(bytes.size()));
     EXPECT_EQ(m_gate->calls.load(), 1);
 }
+TEST_F(PlatformHttpServiceTest, JsonInputReturnsOpaqueBinaryWithFrozenMetadataAcrossBothRpcHops)
+{
+    const std::string input = "{\"NRz\":1,\"NRr\":1}";
+    const auto response = m_client->Post("/api/dcp/v4/plugins/test.binary/json.binary", input, "application/json");
+    ASSERT_TRUE(response);
+    ASSERT_EQ(response->status, 202);
+    const auto accepted = Json::parse(response->body);
+    EXPECT_EQ(accepted.at("operation"), "json.binary");
+    const auto status = WaitState(accepted.at("status_url").get<std::string>(), "succeeded");
+    const auto bytes = std::string("BTL1\0", 5) + input;
+    EXPECT_EQ(status.at("result_encoding"), "binary");
+    EXPECT_EQ(status.at("result_size"), bytes.size());
+    EXPECT_EQ(status.at("request_id"), accepted.at("request_id"));
+    const auto result = m_client->Get(accepted.at("result_url").get<std::string>());
+    ASSERT_TRUE(result);
+    ASSERT_EQ(result->status, 200);
+    EXPECT_EQ(result->body, bytes);
+    EXPECT_EQ(result->get_header_value("Content-Type"), "application/octet-stream");
+    EXPECT_EQ(result->get_header_value("DCP-Result-Encoding"), "binary");
+    EXPECT_EQ(result->get_header_value("DCP-Result-Size"), std::to_string(bytes.size()));
+    EXPECT_EQ(result->get_header_value("DCP-Request-Id"), accepted.at("request_id").get<std::string>());
+    EXPECT_EQ(result->get_header_value("DCP-Plugin-Id"), accepted.at("plugin_id").get<std::string>());
+    EXPECT_EQ(result->get_header_value("DCP-Plugin-Version"), accepted.at("version").get<std::string>());
+    EXPECT_EQ(result->get_header_value("DCP-Package-Digest"), accepted.at("package_digest").get<std::string>());
+    EXPECT_EQ(result->get_header_value("DCP-Operation"), "json.binary");
+    EXPECT_EQ(
+        result->get_header_value("DCP-Plugin-Instance-Id"),
+        status.at("execution_receipt").at("plugin_instance_id").get<std::string>()
+    );
+    EXPECT_EQ(m_gate->calls.load(), 1);
+}
+
+TEST_F(PlatformHttpServiceTest, BinaryInputAndOutputPreserveNullBytesWithoutChangingProtobufEncoding)
+{
+    const std::string bytes("\0\1\xff\0", 4);
+    const auto response =
+        m_client->Post("/api/dcp/v4/plugins/test.binary/opaque.copy", bytes, "application/octet-stream");
+    ASSERT_TRUE(response);
+    ASSERT_EQ(response->status, 202);
+    const auto accepted = Json::parse(response->body);
+    const auto status = WaitState(accepted.at("status_url").get<std::string>(), "succeeded");
+    EXPECT_EQ(status.at("result_encoding"), "binary");
+    const auto result = m_client->Get(accepted.at("result_url").get<std::string>());
+    ASSERT_TRUE(result);
+    ASSERT_EQ(result->status, 200);
+    EXPECT_EQ(result->body, bytes);
+    EXPECT_EQ(result->get_header_value("Content-Type"), "application/octet-stream");
+    EXPECT_EQ(result->get_header_value("DCP-Result-Encoding"), "binary");
+}
+
 TEST_F(PlatformHttpServiceTest, DiscoveryExposesOperationEncodingsAndWholeCapacityProfile)
 {
     const auto response = m_client->Get("/api/dcp/v4/plugins");
@@ -327,6 +382,9 @@ TEST_F(PlatformHttpServiceTest, DiscoveryExposesOperationEncodingsAndWholeCapaci
     EXPECT_FALSE(release.contains("adapter"));
     EXPECT_EQ(release.at("operations").at(0).at("input_encoding"), "protobuf");
     EXPECT_EQ(release.at("operations").at(0).at("output_encoding"), "protobuf");
+    EXPECT_EQ(release.at("operations").at(1).at("input_encoding"), "json");
+    EXPECT_EQ(release.at("operations").at(1).at("output_encoding"), "binary");
+    EXPECT_EQ(release.at("operations").at(2).at("input_encoding"), "binary");
     EXPECT_FALSE(release.at("operations").at(0).contains("input"));
     EXPECT_EQ(release.at("capacity_profiles").size(), 1U);
     EXPECT_EQ(release.at("capacity_profiles").at(0).at("max_running"), 1);

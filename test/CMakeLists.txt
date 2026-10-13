@@ -156,6 +156,7 @@ if(GTest_FOUND)
     add_subdirectory(modules)
     add_subdirectory(plugins)
     add_subdirectory(platform)
+    add_subdirectory(prepared_field)
 
     if(DCP_PYTHON3_EXECUTABLE)
         dcp_add_script_test(

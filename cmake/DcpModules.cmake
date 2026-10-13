@@ -416,3 +416,10 @@ dcp_register_module(dcp_platform_task_rpc_support platform.job transport
     SOURCES src/platform/job/TaskInvocationRpcSupport.cpp
     HEADERS src/platform/job/TaskInvocationRpcSupport.h
 )
+
+dcp_register_module(dcp_prepared_field modules.prepared_field transport
+    SOURCES src/modules/prepared_field/src/FieldWireFormat.cpp
+    HEADERS
+        src/modules/prepared_field/include/prepared_field/FastAcousticResult.h
+        src/modules/prepared_field/include/prepared_field/FieldWireFormat.h
+)

@@ -75,8 +75,8 @@ CREATE TABLE IF NOT EXISTS operation_runtime (
     operation TEXT NOT NULL,
     kind TEXT NOT NULL CHECK(kind IN ('Workflow','Compute')),
     visibility TEXT NOT NULL CHECK(visibility IN ('Public','Internal')),
-    input_encoding TEXT NOT NULL CHECK(input_encoding IN ('json','protobuf')),
-    output_encoding TEXT NOT NULL CHECK(output_encoding IN ('json','protobuf')),
+    input_encoding TEXT NOT NULL CHECK(input_encoding IN ('json','protobuf','binary')),
+    output_encoding TEXT NOT NULL CHECK(output_encoding IN ('json','protobuf','binary')),
     enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
     max_input_bytes INTEGER NOT NULL CHECK(max_input_bytes >= 0),
     max_result_bytes INTEGER NOT NULL CHECK(max_result_bytes >= 0),
@@ -128,6 +128,8 @@ std::string EncodingName(PayloadEncoding encoding)
             return "json";
         case PayloadEncoding::kProtobuf:
             return "protobuf";
+        case PayloadEncoding::kBinary:
+            return "binary";
         case PayloadEncoding::kUnspecified:
             return {};
     }

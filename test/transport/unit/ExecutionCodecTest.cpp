@@ -11,6 +11,12 @@
 
 namespace dcp {
 namespace {
+TEST(ExecutionCodecTest, BinaryEncodingRoundTripsThroughThePublicV10Contract)
+{
+    EXPECT_EQ(protocol::v10::WritePayloadEncoding(PayloadEncoding::kBinary), execution::v10::BINARY);
+    EXPECT_EQ(protocol::v10::ReadPayloadEncoding(execution::v10::BINARY), PayloadEncoding::kBinary);
+}
+
 execution_contract::BoundExecution Bound()
 {
     execution_contract::BoundExecution value;

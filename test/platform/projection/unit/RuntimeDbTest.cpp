@@ -258,11 +258,12 @@ TEST_F(RuntimeDbTest, ProjectsFullOperationDefinitionAndEnabledSubsetForActualIn
     auto descriptor = MakePlugin(1);
     descriptor.operations[0].kind = PluginOperationKind::kWorkflow;
     descriptor.operations[0].inputEncoding = PayloadEncoding::kJson;
-    descriptor.operations[0].outputEncoding = PayloadEncoding::kProtobuf;
+    descriptor.operations[0].outputEncoding = PayloadEncoding::kBinary;
     auto internal = descriptor.operations[0];
     internal.name = "solve";
     internal.kind = PluginOperationKind::kCompute;
     internal.visibility = PluginOperationVisibility::kInternal;
+    internal.inputEncoding = PayloadEncoding::kBinary;
     descriptor.operations.push_back(internal);
     auto worker = MakeWorker("worker-a", 1, {descriptor}, true);
     worker.instances[0].advertisement.capabilities.enabledOperations = {{"solve", 1024, 2048}};
@@ -276,8 +277,8 @@ TEST_F(RuntimeDbTest, ProjectsFullOperationDefinitionAndEnabledSubsetForActualIn
     EXPECT_EQ(reader.Int64("SELECT COUNT(*) FROM operation_runtime WHERE enabled=0"), 1);
     EXPECT_EQ(reader.Text("SELECT plugin_instance_id FROM plugin_runtime"), worker.instances[0].instanceId);
     EXPECT_EQ(reader.Int64("SELECT max_live_sessions FROM plugin_runtime"), 64);
-    EXPECT_EQ(reader.Text("SELECT input_encoding FROM operation_runtime WHERE operation='solve'"), "json");
-    EXPECT_EQ(reader.Text("SELECT output_encoding FROM operation_runtime WHERE operation='solve'"), "protobuf");
+    EXPECT_EQ(reader.Text("SELECT input_encoding FROM operation_runtime WHERE operation='solve'"), "binary");
+    EXPECT_EQ(reader.Text("SELECT output_encoding FROM operation_runtime WHERE operation='solve'"), "binary");
 }
 TEST_F(RuntimeDbTest, SchemaIncludesCompleteReleaseAndIndependentCapacityProfiles)
 {

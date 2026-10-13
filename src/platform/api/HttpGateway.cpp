@@ -69,6 +69,8 @@ std::string_view EncodingName(PayloadEncoding encoding)
             return "json";
         case PayloadEncoding::kProtobuf:
             return "protobuf";
+        case PayloadEncoding::kBinary:
+            return "binary";
         case PayloadEncoding::kUnspecified:
             return "unspecified";
     }
@@ -81,6 +83,8 @@ std::string_view ContentType(PayloadEncoding encoding)
             return "application/json";
         case PayloadEncoding::kProtobuf:
             return "application/x-protobuf";
+        case PayloadEncoding::kBinary:
+            return "application/octet-stream";
         case PayloadEncoding::kUnspecified:
             break;
     }
@@ -229,6 +233,9 @@ std::variant<PayloadEncoding, GatewayHttpResponse> ReadContentEncoding(const Gat
     }
     if (*contentType == "application/x-protobuf") {
         return PayloadEncoding::kProtobuf;
+    }
+    if (*contentType == "application/octet-stream") {
+        return PayloadEncoding::kBinary;
     }
     return Error(415, "unsupported_media_type", "Content-Type 不支持");
 }

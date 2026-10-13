@@ -6,6 +6,7 @@ enum PayloadEncoding {
     PAYLOAD_ENCODING_UNSPECIFIED = 0;
     JSON = 1;
     PROTOBUF = 2;
+    BINARY = 3;
 }
 
 message ExecutionTarget {
