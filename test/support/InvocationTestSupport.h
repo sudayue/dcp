@@ -7,18 +7,16 @@
 #include "contracts/ExecutionContract.h"
 
 namespace dcp::test {
-inline execution_contract::ExecutionPayload ClonePayload(const execution_contract::ExecutionPayload& payload)
-{
-    return {payload.Encoding(), payload.Bytes()};
-}
 template <typename TInvocation>
 TInvocation CloneInvocation(const TInvocation& value)
 {
     TInvocation clone;
     clone.target = value.target;
-    clone.request = {value.request.requestId, value.request.operation, ClonePayload(value.request.input)};
-    clone.remainingTimeoutMs = value.remainingTimeoutMs;
-    clone.maxResultBytes = value.maxResultBytes;
+    clone.request = {
+        value.request.requestId, value.request.operation, value.request.inputEncoding, value.request.inputData
+    };
+    clone.remainingTimeout = value.remainingTimeout;
+    clone.maxResultSize = value.maxResultSize;
     if constexpr (std::is_same_v<TInvocation, execution_contract::BoundExecution>) {
         clone.binding = value.binding;
         clone.requesterInstanceId = value.requesterInstanceId;
@@ -33,12 +31,12 @@ TInvocation CloneInvocation(const TInvocation& value)
 }
 inline execution_contract::ExecutionRequest CloneRequest(const execution_contract::ExecutionRequest& value)
 {
-    return {value.requestId, value.operation, ClonePayload(value.input)};
+    return {value.requestId, value.operation, value.inputEncoding, value.inputData};
 }
 template <typename TInvocation>
 execution_contract::ExecutionCall Call(TInvocation value)
 {
-    return {std::move(value.target), std::move(value.request), value.remainingTimeoutMs, value.maxResultBytes, {}};
+    return {std::move(value.target), std::move(value.request), value.remainingTimeout, value.maxResultSize, {}};
 }
 template <typename TInvocation>
 execution_contract::ChildInvocation Child(TInvocation value)
@@ -46,8 +44,8 @@ execution_contract::ChildInvocation Child(TInvocation value)
     execution_contract::ChildInvocation child;
     child.target = std::move(value.target);
     child.request = std::move(value.request);
-    child.remainingTimeoutMs = value.remainingTimeoutMs;
-    child.maxResultBytes = value.maxResultBytes;
+    child.remainingTimeout = value.remainingTimeout;
+    child.maxResultSize = value.maxResultSize;
     if constexpr (std::is_same_v<TInvocation, execution_contract::BoundExecution>) {
         child.callerTaskId = value.binding.taskId;
         child.expectedNodeInstanceId = value.binding.nodeInstanceId;
@@ -63,18 +61,18 @@ inline execution_contract::ExecutionAuthorization Authorization(const execution_
         execution_contract::MakePluginSelection(value),
         value.binding,
         value.request.requestId,
-        value.remainingTimeoutMs,
-        value.maxResultBytes,
-        value.request.input.ByteSize(),
+        value.remainingTimeout,
+        value.maxResultSize,
+        value.request.inputData.size(),
         value.requesterInstanceId,
-        value.request.input.Encoding()
+        value.request.inputEncoding
     };
 }
 template <typename TService>
-auto Authorize(TService& service, execution_contract::ExecutionAuthorization& metadata, std::size_t inputBytes)
+auto ConfirmBinding(TService& service, execution_contract::ExecutionAuthorization& metadata, std::size_t inputSize)
 {
-    metadata.inputBytes = inputBytes;
-    return service.AuthorizeExecution(metadata);
+    metadata.inputSize = inputSize;
+    return service.ConfirmTaskBinding(metadata);
 }
 }  // namespace dcp::test
 #endif

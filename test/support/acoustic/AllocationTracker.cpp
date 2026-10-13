@@ -103,12 +103,12 @@ void Remove(void* address) noexcept
     if (!slot) {
         return;
     }
-    if (slot->size > g_stats.currentBytes || g_stats.currentAllocations == 0) {
+    if (slot->size > g_stats.currentSize || g_stats.currentAllocations == 0) {
         g_stats.complete = false;
-        g_stats.currentBytes = 0;
+        g_stats.currentSize = 0;
         g_stats.currentAllocations = 0;
     } else {
-        g_stats.currentBytes -= slot->size;
+        g_stats.currentSize -= slot->size;
         --g_stats.currentAllocations;
     }
     slot->state = SlotState::kDeleted;
@@ -151,13 +151,13 @@ void Add(void* address, std::size_t size, bool cppAllocation) noexcept
     }
     *available = {address, size, SlotState::kOccupied};
     Increment(g_stats.currentAllocations);
-    if (size > std::numeric_limits<std::size_t>::max() - g_stats.currentBytes) {
+    if (size > std::numeric_limits<std::size_t>::max() - g_stats.currentSize) {
         g_stats.complete = false;
     } else {
-        g_stats.currentBytes += size;
+        g_stats.currentSize += size;
     }
-    if (g_stats.currentBytes > g_stats.peakBytes) {
-        g_stats.peakBytes = g_stats.currentBytes;
+    if (g_stats.currentSize > g_stats.peakSize) {
+        g_stats.peakSize = g_stats.currentSize;
     }
     if (g_stats.currentAllocations > g_stats.peakAllocations) {
         g_stats.peakAllocations = g_stats.currentAllocations;

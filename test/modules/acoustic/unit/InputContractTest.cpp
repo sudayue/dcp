@@ -4,7 +4,7 @@
 
 #include <gtest/gtest.h>
 
-#include "acoustic/InputContract.h"
+#include "acoustic/Acoustic.h"
 #include "support/acoustic/AllocationTracker.h"
 
 namespace {
@@ -12,11 +12,11 @@ using namespace dcp::acoustic;
 SectionInput ExampleInput()
 {
     SectionInput input;
-    input.frequencyHz = 1000.0;
-    input.sourceDepthM = 200.0;
+    input.frequency = 1000.0;
+    input.sourceDepth = 200.0;
     input.grid = {0.0, 567.0, 8, 0.0, 500.0, 6};
-    input.solver.boxRangeM = 1567.123456789;
-    input.solver.boxDepthM = 1000.123456789;
+    input.solver.boxRange = 1567.123456789;
+    input.solver.boxDepth = 1000.123456789;
     input.medium.soundSpeed = {{}, {0.0, 1000.0}, {1499.25, 1520.123456789}};
     input.medium.bathymetry = {{}, {600.0}};
     input.medium.bottomMaterials = {{1650.0, 0.5, 0.0, 0.0, 1.8}};
@@ -40,27 +40,37 @@ TEST(InputContractTest, QuantizesOnceAndKeepsRawRequestUnchanged)
     ASSERT_TRUE(std::holds_alternative<InputContract>(checked));
     const auto& result = std::get<InputContract>(checked);
     EXPECT_TRUE(result.automaticStep);
-    EXPECT_DOUBLE_EQ(result.stepM, 50.0);
-    EXPECT_DOUBLE_EQ(result.boxRangeM, static_cast<float>(input.solver.boxRangeM / 1000.0) * 1000.0);
-    EXPECT_DOUBLE_EQ(input.solver.stepM, 0.0);
+    EXPECT_DOUBLE_EQ(result.step, 50.0);
+    EXPECT_DOUBLE_EQ(result.boxRange, static_cast<float>(input.solver.boxRange / 1000.0) * 1000.0);
+    EXPECT_DOUBLE_EQ(input.solver.step, 0.0);
     input.grid.depthCount = 1;
-    input.grid.startDepthM = 123.45;
+    input.grid.startDepth = 123.45;
     const auto single = InputContract::Check(input);
     ASSERT_TRUE(std::holds_alternative<InputContract>(single));
-    EXPECT_DOUBLE_EQ(std::get<InputContract>(single).stepM, 123.45 / 10.0f);
-    input.grid.startDepthM = 0.0;
+    EXPECT_DOUBLE_EQ(std::get<InputContract>(single).step, 123.45 / 10.0f);
+    input.grid.startDepth = 0.0;
     EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
 }
-TEST(InputContractTest, SelectsTwoDimensionalInterpolationAndRejectsMissingCoverage)
+TEST(InputContractTest, SelectsTwoDimensionalInterpolationAndPreservesOriginalTailExtrapolation)
 {
     auto input = ExampleInput();
-    input.medium.soundSpeed.rangeM = {0.0, 2000.0};
-    input.medium.soundSpeed.speedMps = {1500.0, 1501.0, 1520.0, 1521.0};
+    input.medium.soundSpeed.range = {0.0, 2000.0};
+    input.medium.soundSpeed.speed = {1500.0, 1501.0, 1520.0, 1521.0};
     const auto checked = InputContract::Check(input);
     ASSERT_TRUE(std::holds_alternative<InputContract>(checked));
     EXPECT_EQ(std::get<InputContract>(checked).soundSpeedInterpolation, SoundSpeedInterpolation::kQuadratic);
-    input.medium.soundSpeed.rangeM.back() = 500.0;
+    input.medium.soundSpeed.range.back() = 500.0;
+    EXPECT_TRUE(std::holds_alternative<InputContract>(InputContract::Check(input)));
+    input.medium.soundSpeed.depth.back() = 100.0;
+    input.solver.boxDepth = 100.0;
+    EXPECT_TRUE(std::holds_alternative<InputContract>(InputContract::Check(input)));
+    input.medium.soundSpeed.speed[2] = -7.0;
+    EXPECT_TRUE(std::holds_alternative<InputContract>(InputContract::Check(input)));
+    input.medium.soundSpeed.speed[2] = std::numeric_limits<double>::infinity();
     EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
+    auto oneDimensional = ExampleInput();
+    oneDimensional.medium.soundSpeed.depth.back() = 100.0;
+    EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(oneDimensional)));
 }
 TEST(InputContractTest, RejectsInvalidEnumNonFiniteShapeAxesAndSource)
 {
@@ -71,17 +81,29 @@ TEST(InputContractTest, RejectsInvalidEnumNonFiniteShapeAxesAndSource)
     input.solver.beamType = static_cast<BeamType>(99);
     EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
     input = base;
-    input.frequencyHz = std::numeric_limits<double>::quiet_NaN();
+    input.frequency = std::numeric_limits<double>::quiet_NaN();
     EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
     input = base;
-    input.medium.soundSpeed.speedMps.pop_back();
+    input.medium.soundSpeed.speed.pop_back();
     EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
     input = base;
-    input.medium.soundSpeed.depthM = {1000.0, 0.0};
+    input.medium.soundSpeed.depth = {1000.0, 0.0};
     EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
     input = base;
-    input.sourceDepthM = 600.0;
+    input.sourceDepth = 600.0;
+    EXPECT_TRUE(std::holds_alternative<InputContract>(InputContract::Check(input)));
+    input.sourceDepth = 601.0;
     EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
+}
+TEST(InputContractTest, ZeroWaterDepthAllowsBoundarySourcesAndKeepsInvalidDepthChecks)
+{
+    EXPECT_FALSE(InputContract::CheckSource(0.0, 0.0, {}));
+    EXPECT_FALSE(InputContract::CheckSource(-1.0, 0.0, {}));
+    EXPECT_TRUE(InputContract::CheckSource(1.0, 0.0, {}));
+    EXPECT_TRUE(InputContract::CheckSource(-1.0, -1.0, {}));
+    EXPECT_TRUE(InputContract::CheckSource(0.0, std::numeric_limits<double>::quiet_NaN(), {}));
+    EXPECT_TRUE(InputContract::CheckSource(std::numeric_limits<double>::quiet_NaN(), 0.0, {}));
+    EXPECT_TRUE(InputContract::CheckSource(0.0, std::numeric_limits<double>::infinity(), {}));
 }
 TEST(InputContractTest, ChecksGridOverflowAndLimits)
 {
@@ -101,25 +123,25 @@ TEST(InputContractTest, AppliesEffectiveScalarsWithoutChangingArrayStorageOrRawI
 {
     auto input = ExampleInput();
     input.solver.verticalArray.enabled = true;
-    input.solver.verticalArray.elementDepthsM = {200.0, 210.0};
+    input.solver.verticalArray.elementDepths = {200.0, 210.0};
     const auto checked = InputContract::Check(input);
     ASSERT_TRUE(std::holds_alternative<InputContract>(checked));
     auto parameters = input.solver;
-    parameters.verticalArray.elementDepthsM.reserve(16);
-    const auto* data = parameters.verticalArray.elementDepthsM.data();
-    const auto capacity = parameters.verticalArray.elementDepthsM.capacity();
+    parameters.verticalArray.elementDepths.reserve(16);
+    const auto* data = parameters.verticalArray.elementDepths.data();
+    const auto capacity = parameters.verticalArray.elementDepths.capacity();
     std::get<InputContract>(checked).ApplyTo(parameters);
-    EXPECT_EQ(parameters.verticalArray.elementDepthsM.data(), data);
-    EXPECT_EQ(parameters.verticalArray.elementDepthsM.capacity(), capacity);
-    EXPECT_EQ(parameters.verticalArray.elementDepthsM, input.solver.verticalArray.elementDepthsM);
-    EXPECT_DOUBLE_EQ(parameters.stepM, 50.0);
-    EXPECT_DOUBLE_EQ(input.solver.stepM, 0.0);
+    EXPECT_EQ(parameters.verticalArray.elementDepths.data(), data);
+    EXPECT_EQ(parameters.verticalArray.elementDepths.capacity(), capacity);
+    EXPECT_EQ(parameters.verticalArray.elementDepths, input.solver.verticalArray.elementDepths);
+    EXPECT_DOUBLE_EQ(parameters.step, 50.0);
+    EXPECT_DOUBLE_EQ(input.solver.step, 0.0);
 }
 TEST(InputContractTest, SuccessfulValidationAndApplicationAllocateNoStorage)
 {
     auto input = ExampleInput();
     input.solver.verticalArray.enabled = true;
-    input.solver.verticalArray.elementDepthsM = {200.0, 210.0};
+    input.solver.verticalArray.elementDepths = {200.0, 210.0};
     auto parameters = input.solver;
     test_support::AllocationStats stats;
     bool valid = true;
@@ -138,24 +160,24 @@ TEST(InputContractTest, SuccessfulValidationAndApplicationAllocateNoStorage)
     ASSERT_TRUE(stats.complete);
     EXPECT_TRUE(valid);
     EXPECT_EQ(stats.allocationCount, 0U);
-    EXPECT_EQ(stats.peakBytes, 0U);
-    EXPECT_DOUBLE_EQ(parameters.stepM, 50.0);
+    EXPECT_EQ(stats.peakSize, 0U);
+    EXPECT_DOUBLE_EQ(parameters.step, 50.0);
 }
 TEST(InputContractTest, RejectsFloatOverflowCollapsedAnglesAndLostBoxCoverage)
 {
     const auto base = ExampleInput();
     auto input = base;
-    input.solver.stepM = std::numeric_limits<double>::max();
+    input.solver.step = std::numeric_limits<double>::max();
     EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
     input = base;
-    input.solver.minLaunchAngleDeg = 1.0;
-    input.solver.maxLaunchAngleDeg = std::nextafter(1.0, 2.0);
+    input.solver.minLaunchAngle = 1.0;
+    input.solver.maxLaunchAngle = std::nextafter(1.0, 2.0);
     EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
     input = base;
-    input.solver.boxRangeM = std::nextafter(input.grid.endRangeM, 1000.0);
+    input.solver.boxRange = std::nextafter(input.grid.endRange, 1000.0);
     EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
     input = base;
-    input.solver.boxDepthM = std::nextafter(input.grid.endDepthM, 1000.0);
+    input.solver.boxDepth = std::nextafter(input.grid.endDepth, 1000.0);
     EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
 }
 TEST(InputContractTest, UsesInterpolatedWaterDepthAtSourceInsteadOfNegativeRangeStart)
@@ -163,7 +185,7 @@ TEST(InputContractTest, UsesInterpolatedWaterDepthAtSourceInsteadOfNegativeRange
     auto input = ExampleInput();
     input.medium.bathymetry = {{-100.0, 100.0, 600.0}, {100.0, 600.0, 600.0}};
     EXPECT_TRUE(std::holds_alternative<InputContract>(InputContract::Check(input)));
-    input.sourceDepthM = 400.0;
+    input.sourceDepth = 400.0;
     EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));
     input.medium.bathymetry = {{-100.0, 100.0, 600.0}, {600.0, 100.0, 600.0}};
     EXPECT_TRUE(std::holds_alternative<InputFailure>(InputContract::Check(input)));

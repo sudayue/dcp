@@ -24,8 +24,8 @@ PluginDefinition Descriptor()
     descriptor.release.version = "1.0";
     descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {{"echo.copy", PayloadEncoding::kJson, PayloadEncoding::kJson}};
-    descriptor.limits.maxInputBytes = 1024;
-    descriptor.limits.maxResultBytes = 4096;
+    descriptor.limits.maxInputSize = 1024;
+    descriptor.limits.maxResultSize = 4096;
     return descriptor;
 }
 
@@ -53,9 +53,9 @@ TEST(WorkerReleaseDirectory, SelectionDoesNotCombineByteMaximaFromDifferentInsta
     const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};
     ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 2, now).result.accepted);
     auto first = Descriptor();
-    first.limits.maxInputBytes = 16;
+    first.limits.maxInputSize = 16;
     auto second = Descriptor();
-    second.limits.maxResultBytes = 16;
+    second.limits.maxResultSize = 16;
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {first, second}), now).accepted);
     EXPECT_EQ(
         std::get<ReserveFailure>(directory.ReserveNode(Selection(first), 512, 512, now)), ReserveFailure::kNotFound
@@ -116,7 +116,7 @@ TEST(WorkerReleaseDirectory, SameInstanceReportRequiresFrozenMetadataAndKeepsHel
     const std::vector<std::function<void(PluginInstanceAdvertisement&)>> changes{
         [](auto& instance) { instance.instanceName = "另一个展示名"; },
         [](auto& instance) { instance.rpcEndpoint = "127.0.0.1:20001"; },
-        [](auto& instance) { instance.advertisement.capabilities.enabledOperations.front().maxInputBytes = 512; },
+        [](auto& instance) { instance.advertisement.capabilities.enabledOperations.front().maxInputSize = 512; },
     };
     for (const auto& change : changes) {
         auto changed = report;
@@ -278,9 +278,9 @@ TEST(WorkerReleaseDirectory, NarrowAdmissionPreservesSeparateCapacityAndExpiredS
     const NodeServiceTimePoint now{};
     const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};
     auto first = Descriptor();
-    first.limits.maxInputBytes = 16;
+    first.limits.maxInputSize = 16;
     auto second = Descriptor();
-    second.limits.maxResultBytes = 16;
+    second.limits.maxResultSize = 16;
     ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 2, now).result.accepted);
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {first, second}), now).accepted);
     const auto invalid = directory.CheckAdmission(Selection(first), 512, 512, now);
@@ -384,7 +384,7 @@ TEST(WorkerReleaseDirectory, HighestSemanticVersionDoesNotFallBackForOperationOr
     auto newest = lower;
     newest.release.version = "2.0.0";
     newest.release.packageDigest.assign(64, 'c');
-    newest.limits.maxInputBytes = 1;
+    newest.limits.maxInputSize = 1;
     const NodeSessionIdentity newestSession{"127.0.0.1:3", "newest-node"};
     ASSERT_TRUE(directory.RegisterNode(newestSession.endpoint, newestSession.instanceId, 1, now).result.accepted);
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(newestSession, {newest}), now).accepted);

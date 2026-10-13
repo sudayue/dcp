@@ -9,7 +9,6 @@
 #include <thread>
 #include <vector>
 
-#include <brpc/closure_guard.h>
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 #include <httplib.h>
@@ -18,7 +17,6 @@
 #include "application/PlatformApp.h"
 #include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
-#include "plugin_runtime_v9.pb.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/ExecutionFixture.h"
@@ -44,7 +42,7 @@ public:
     dcp::plugin::ExecutorOutcome Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&)
         override
     {
-        return dcp::plugin::ExecutorOutcome::Succeeded(request.input.Bytes());
+        return dcp::plugin::ExecutorOutcome::Succeeded(request.inputData);
     }
 };
 
@@ -74,7 +72,7 @@ public:
     {
         m_blocked->entered.set_value();
         m_blocked->released.wait();
-        return dcp::plugin::ExecutorOutcome::Succeeded(request.input.Bytes());
+        return dcp::plugin::ExecutorOutcome::Succeeded(request.inputData);
     }
 
 private:
@@ -99,7 +97,7 @@ protected:
         options.projection.dbPath = m_directory / "projection.db";
         options.results.directory = m_directory / "results";
         options.payloadDirectory = m_directory / "temporary";
-        options.results.minFreeBytes = 0;
+        options.results.minFreeSize = 0;
         return options;
     }
 
@@ -382,12 +380,12 @@ TEST_F(PlatformAppTest, FailedChildProxyTailDrainRetainsComponentsUntilCaptureDe
     const auto streamDirectory = m_directory / "proxy-tail";
     storage::FileStoreOptions files;
     files.directory = streamDirectory;
-    files.minFreeBytes = 0;
+    files.minFreeSize = 0;
     auto store = std::make_shared<storage::FileStore>(files);
     TaskStream streams({store});
     const execution_contract::ChildCallMetadata metadata{
         {execution_contract::MakePluginSelection(invocation), invocation.request.requestId, 0,
-         invocation.remainingTimeoutMs, invocation.maxResultBytes, invocation.request.input.Encoding()},
+         invocation.remainingTimeout, invocation.maxResultSize, invocation.request.inputEncoding},
         caller,
         execution.InstanceId(),
         {},
@@ -400,6 +398,7 @@ TEST_F(PlatformAppTest, FailedChildProxyTailDrainRetainsComponentsUntilCaptureDe
     );
     ASSERT_EQ(entered.get_future().wait_for(2s), std::future_status::ready);
     EXPECT_EQ(proxy.ActiveCalls(), 1U);
+    EXPECT_FALSE(proxy.WaitDrained(1ms));
     EXPECT_FALSE(execution.Stop());
     EXPECT_EQ(execution.InstanceId(), instance);
     EXPECT_FALSE(execution.Start(error));
@@ -414,65 +413,65 @@ TEST_F(PlatformAppTest, FailedChildProxyTailDrainRetainsComponentsUntilCaptureDe
     EXPECT_TRUE(control.Stop());
 }
 
-TEST_F(PlatformAppTest, StopDeadlineRetainsRpcJoinUntilBlockedProbeReturns)
+TEST_F(PlatformAppTest, RegistersIdempotentlyWithoutReverseRpcAndRejectsFrozenDeclarationChanges)
 {
-    struct ProbeGate final : public plugin::v9::PluginRuntimeService
-    {
-        void Probe(
-            google::protobuf::RpcController*, const plugin::v9::ProbeRequest*, plugin::v9::ProbeResponse* response,
-            google::protobuf::Closure* done
-        ) override
-        {
-            brpc::ClosureGuard guard(done);
-            entered.set_value();
-            released.wait();
-            response->set_protocol_version(9);
-            response->set_instance_id(instanceId);
-            response->set_instance_name("阻塞探测");
-            protocol::v9::WriteAdvertisement(advertisement, response->mutable_plugin());
-        }
-        std::promise<void> entered;
-        std::shared_future<void> released;
-        std::string instanceId = GenerateUuidV4();
-        PluginAdvertisement advertisement;
-    } probe;
-    std::promise<void> release;
-    probe.released = release.get_future().share();
-    auto& definition = probe.advertisement.definition;
-    definition.release = {"test.probe", "1.0", std::string(64, 'a')};
-    definition.displayName = "探测尾部";
+    PluginDefinition definition;
+    definition.release = {"test.registration", "1.0", std::string(64, 'a')};
+    definition.displayName = "主动登记";
     definition.operations = {{"echo", PayloadEncoding::kJson, PayloadEncoding::kJson}};
-    probe.advertisement.capabilities = {{{"echo", 1024, 1024}}, 1};
-    brpc::Server server;
-    ASSERT_EQ(server.AddService(&probe, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
-    ASSERT_EQ(server.Start("127.0.0.1:0", nullptr), 0);
-    const auto endpoint = "127.0.0.1:" + std::to_string(server.listen_address().port);
+    const PluginCapabilities capabilities{{{"echo", 1024, 1024}}, 1};
+    const auto pluginInstance = GenerateUuidV4();
+    // 端点没有监听程序；登记只能依据声明提交，不能向插件发起反向核验。
+    const auto endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     auto options = Options();
-    options.pluginProbeTimeout = 2s;
     options.shutdownTimeout = 30ms;
     PlatformApp app(options);
     std::string error;
     ASSERT_TRUE(app.Start(error)) << error;
-    const auto instanceId = app.InstanceId();
-    auto registered = std::async(std::launch::async, [&] {
-        return PluginRegistrationClient({options.rpcEndpoint, 2000})
-            .RegisterPlugin(definition, endpoint, probe.instanceId, "阻塞探测", probe.advertisement.capabilities);
-    });
-    EXPECT_EQ(probe.entered.get_future().wait_for(1s), std::future_status::ready);
+    const auto platformInstance = app.InstanceId();
+    const PluginRegistrationClient client({options.rpcEndpoint, 2000});
+    const auto registered = client.RegisterPlugin(definition, endpoint, pluginInstance, "主动登记", capabilities);
+    ASSERT_TRUE(registered.transportSucceeded) << registered.message;
+    ASSERT_TRUE(registered.accepted) << registered.message;
+    const auto repeated = client.RegisterPlugin(definition, endpoint, pluginInstance, "主动登记", capabilities);
+    ASSERT_TRUE(repeated.transportSucceeded) << repeated.message;
+    EXPECT_TRUE(repeated.accepted) << repeated.message;
+    EXPECT_EQ(repeated.message, "幂等重复注册");
+
+    auto changed = definition;
+    changed.displayName = "改变冻结描述";
+    const auto rejected = client.RegisterPlugin(changed, endpoint, pluginInstance, "主动登记", capabilities);
+    ASSERT_TRUE(rejected.transportSucceeded) << rejected.message;
+    EXPECT_FALSE(rejected.accepted);
+    EXPECT_FALSE(rejected.message.empty());
+    const auto heartbeat = client.PluginHeartbeat(endpoint, pluginInstance);
+    EXPECT_TRUE(heartbeat.transportSucceeded);
+    EXPECT_TRUE(heartbeat.accepted);
+
+    httplib::Client http("127.0.0.1", options.httpPort);
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    bool discovered = false;
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto response = http.Get("/api/dcp/v4/plugins/test.registration");
+        if (response && response->status == 200) {
+            const auto plugin = Json::parse(response->body);
+            EXPECT_EQ(plugin.at("display_name"), definition.displayName);
+            ASSERT_EQ(plugin.at("releases").size(), 1U);
+            EXPECT_EQ(plugin.at("releases")[0].at("package_digest"), definition.release.packageDigest);
+            discovered = true;
+            break;
+        }
+        std::this_thread::sleep_for(1ms);
+    }
+    EXPECT_TRUE(discovered);
     const auto stoppedAt = std::chrono::steady_clock::now();
-    EXPECT_FALSE(app.Stop());
-    EXPECT_LT(std::chrono::steady_clock::now() - stoppedAt, 500ms);
-    EXPECT_EQ(app.InstanceId(), instanceId);
-    EXPECT_FALSE(app.IsRunning());
-    EXPECT_FALSE(app.Start(error));
-    release.set_value();
-    registered.get();
-    EXPECT_TRUE(WaitStopped(app));
-    ASSERT_TRUE(app.Start(error)) << error;
-    EXPECT_NE(app.InstanceId(), instanceId);
     EXPECT_TRUE(app.Stop());
-    server.Stop(0);
-    server.Join();
+    EXPECT_LT(std::chrono::steady_clock::now() - stoppedAt, 500ms);
+    EXPECT_FALSE(app.IsRunning());
+    EXPECT_TRUE(app.InstanceId().empty());
+    ASSERT_TRUE(app.Start(error)) << error;
+    EXPECT_NE(app.InstanceId(), platformInstance);
+    EXPECT_TRUE(app.Stop());
 }
 
 TEST_F(PlatformAppTest, CombinedRecoversExpiredLocalRegistrationWithoutChangingProcessIdentity)

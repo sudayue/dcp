@@ -23,12 +23,13 @@
 #include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
-#include "node_control_v9.pb.h"
-#include "node_execution_v9.pb.h"
+#include "node_control_v10.pb.h"
+#include "node_execution_v10.pb.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "support/JobTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
 #include "support/PortUtils.h"
+#include "task_lifecycle_v10.pb.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
@@ -52,7 +53,7 @@ std::optional<std::string> Query(const std::filesystem::path& path, const std::s
     const auto* value = sqlite3_column_text(statement.get(), 0);
     return value ? std::optional<std::string>(reinterpret_cast<const char*>(value)) : std::nullopt;
 }
-class ProjectionWorker final : public node::v9::NodeExecutionService
+class ProjectionWorker final : public node::v10::NodeExecutionService
 {
 public:
     ~ProjectionWorker() override
@@ -67,13 +68,13 @@ public:
     }
     std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
     void WorkerProbe(
-        google::protobuf::RpcController*, const node::v9::WorkerProbeRequest*, node::v9::WorkerProbeResponse* response,
-        google::protobuf::Closure* done
+        google::protobuf::RpcController*, const node::v10::WorkerProbeRequest*,
+        node::v10::WorkerProbeResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         std::this_thread::sleep_for(probeDelay);
-        response->set_protocol_version(9);
+
         response->set_instance_id(instanceId);
         response->set_capacity(1);
     }
@@ -86,30 +87,30 @@ public:
         if (channel.Init(("127.0.0.1:" + std::to_string(controlPort)).c_str(), &options) != 0) {
             return false;
         }
-        node::v9::NodeControlService_Stub stub(&channel);
-        node::v9::RegisterWorkerRequest request;
-        request.set_protocol_version(9);
+        node::v10::NodeControlService_Stub stub(&channel);
+        node::v10::RegisterWorkerRequest request;
+
         request.set_endpoint(Endpoint());
         request.set_instance_id(instanceId);
         request.set_capacity(1);
-        node::v9::RegisterWorkerResponse response;
+        node::v10::RegisterWorkerResponse response;
         brpc::Controller controller;
         stub.RegisterWorker(&controller, &request, &response, nullptr);
         if (controller.Failed() || !response.success()) {
             return false;
         }
-        node::v9::ReportPluginsRequest report;
-        report.set_protocol_version(9);
+        node::v10::ReportPluginsRequest report;
+
         report.set_report_sequence(++reportSequence);
         report.set_endpoint(Endpoint());
         report.set_instance_id(instanceId);
-        protocol::v9::WriteInstanceAdvertisement(
+        protocol::v10::WriteInstanceAdvertisement(
             PluginInstanceAdvertisement{
                 pluginInstanceId, Endpoint(), "投影测试插件", dcp::test::AdvertisePublication(descriptor)
             },
             report.add_plugins()
         );
-        node::v9::ReportPluginsResponse reportResponse;
+        node::v10::ReportPluginsResponse reportResponse;
         brpc::Controller reportController;
         stub.ReportPlugins(&reportController, &report, &reportResponse, nullptr);
         return !reportController.Failed() && reportResponse.success();
@@ -135,7 +136,7 @@ protected:
         m_options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         m_options.projection.dbPath = m_directory / "runtime.db";
         m_options.results.directory = m_directory / "results";
-        m_options.results.minFreeBytes = 0;
+        m_options.results.minFreeSize = 0;
         m_options.jobs.resultRetention = 1s;
         m_master = std::make_unique<PlatformApp>(m_options);
     }
@@ -245,7 +246,7 @@ TEST_F(PlatformEndToEndTest, MasterRestartDoesNotPretendToRecoverOldJobMetadata)
         plugin::ExecutorOutcome Execute(const plugin::ExecutionRequest& request, const plugin::PluginExecutionContext&)
             override
         {
-            return plugin::ExecutorOutcome::Succeeded(request.input.Bytes());
+            return plugin::ExecutorOutcome::Succeeded(request.inputData);
         }
     };
     plugin::PluginProcessOptions options;

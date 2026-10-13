@@ -6,11 +6,40 @@
 
 #include "ValueFormat.h"
 namespace dcp {
+std::optional<std::string> ValidatePayloadEncoding(PayloadEncoding encoding)
+{
+    if (encoding != PayloadEncoding::kJson && encoding != PayloadEncoding::kProtobuf) {
+        return "编码必须明确指定为 JSON 或 Protobuf";
+    }
+    return std::nullopt;
+}
+std::optional<std::string> MakeModelPluginId(std::string_view functionType, std::string_view modelId)
+{
+    if (functionType.empty() || functionType.size() > 128 || modelId.empty() || modelId.size() > 128 ||
+        !std::all_of(modelId.begin(), modelId.end(), [](char digit) { return digit >= '0' && digit <= '9'; })) {
+        return std::nullopt;
+    }
+    std::string type(functionType);
+    for (char& character : type) {
+        if (character >= 'A' && character <= 'Z') {
+            character = static_cast<char>(character - 'A' + 'a');
+        }
+    }
+    const auto firstDigit = modelId.find_first_not_of('0');
+    if (!IsValidIdentifier(type) || firstDigit == std::string_view::npos) {
+        return std::nullopt;
+    }
+    std::string identity = "model." + type + "." + std::string(modelId.substr(firstDigit));
+    if (!IsValidIdentifier(identity)) {
+        return std::nullopt;
+    }
+    return identity;
+}
 namespace {
 /** 实际启用与字节预算由同一规则判断，发布/编码匹配仍由定义维护。 */
 std::optional<PluginCapabilityFailure> CheckOperationCapability(
-    const std::vector<PluginOperationCapability>& enabled, std::string_view name, std::size_t inputBytes,
-    std::size_t resultBytes
+    const std::vector<PluginOperationCapability>& enabled, std::string_view name, std::size_t inputSize,
+    std::size_t resultSize
 ) noexcept
 {
     const auto capability =
@@ -18,7 +47,7 @@ std::optional<PluginCapabilityFailure> CheckOperationCapability(
     if (capability == enabled.end()) {
         return PluginCapabilityFailure::kOperationDisabled;
     }
-    if (resultBytes == 0 || inputBytes > capability->maxInputBytes || resultBytes > capability->maxResultBytes) {
+    if (resultSize == 0 || inputSize > capability->maxInputSize || resultSize > capability->maxResultSize) {
         return PluginCapabilityFailure::kBudgetUnsupported;
     }
     return std::nullopt;
@@ -27,20 +56,20 @@ std::optional<PluginCapabilityFailure> CheckOperationCapability(
 bool operator==(const PluginOperation& left, const PluginOperation& right) noexcept
 {
     return left.name == right.name && left.inputEncoding == right.inputEncoding &&
-           left.outputEncoding == right.outputEncoding &&
-           left.kind == right.kind && left.visibility == right.visibility;
+           left.outputEncoding == right.outputEncoding && left.kind == right.kind &&
+           left.visibility == right.visibility;
 }
 
 bool operator==(const PluginCapacity& left, const PluginCapacity& right) noexcept
 {
-    return std::tie(left.maxRunning, left.maxQueued, left.maxQueuedBytes, left.maxInputBytes, left.maxResultBytes) ==
-           std::tie(right.maxRunning, right.maxQueued, right.maxQueuedBytes, right.maxInputBytes, right.maxResultBytes);
+    return std::tie(left.maxRunning, left.maxQueued, left.maxQueuedSize, left.maxInputSize, left.maxResultSize) ==
+           std::tie(right.maxRunning, right.maxQueued, right.maxQueuedSize, right.maxInputSize, right.maxResultSize);
 }
 
 bool operator==(const PluginOperationCapability& left, const PluginOperationCapability& right) noexcept
 {
-    return left.operation == right.operation && left.maxInputBytes == right.maxInputBytes &&
-           left.maxResultBytes == right.maxResultBytes;
+    return left.operation == right.operation && left.maxInputSize == right.maxInputSize &&
+           left.maxResultSize == right.maxResultSize;
 }
 
 bool operator==(const PluginCapabilities& left, const PluginCapabilities& right) noexcept
@@ -154,8 +183,8 @@ std::optional<std::string> PluginDefinition::Validate() const
             return "重复操作：" + operation.name;
         }
     }
-    if (limits.maxRunning == 0 || (limits.maxQueued != 0 && limits.maxQueuedBytes == 0) || limits.maxInputBytes == 0 ||
-        limits.maxResultBytes == 0) {
+    if (limits.maxRunning == 0 || (limits.maxQueued != 0 && limits.maxQueuedSize == 0) || limits.maxInputSize == 0 ||
+        limits.maxResultSize == 0) {
         return "资源上限的运行数、排队字节或输入/输出预算非法";
     }
     return std::nullopt;
@@ -171,8 +200,8 @@ bool PluginDefinition::Matches(const PluginSelection& selection) const noexcept
 }
 
 PluginCapabilityMatch PluginDefinition::CheckCapabilities(
-    const std::vector<PluginOperationCapability>& enabled, const PluginSelection& selection, std::size_t inputBytes,
-    std::size_t resultBytes
+    const std::vector<PluginOperationCapability>& enabled, const PluginSelection& selection, std::size_t inputSize,
+    std::size_t resultSize
 ) const noexcept
 {
     if (release != selection.release) {
@@ -182,19 +211,19 @@ PluginCapabilityMatch PluginDefinition::CheckCapabilities(
     if (!operation) {
         return PluginCapabilityFailure::kContractNotFound;
     }
-    if (auto failure = CheckOperationCapability(enabled, selection.operation, inputBytes, resultBytes)) {
+    if (auto failure = CheckOperationCapability(enabled, selection.operation, inputSize, resultSize)) {
         return *failure;
     }
     return operation;
 }
 
 bool PluginDefinition::Supports(
-    const PluginCapabilities& capabilities, const PluginSelection& selection, std::size_t inputBytes,
-    std::size_t resultBytes
+    const PluginCapabilities& capabilities, const PluginSelection& selection, std::size_t inputSize,
+    std::size_t resultSize
 ) const noexcept
 {
     return std::holds_alternative<const PluginOperation*>(
-        CheckCapabilities(capabilities.enabledOperations, selection, inputBytes, resultBytes)
+        CheckCapabilities(capabilities.enabledOperations, selection, inputSize, resultSize)
     );
 }
 
@@ -215,27 +244,27 @@ std::optional<std::string> PluginAdvertisement::Validate() const
     std::set<std::string_view> names;
     for (const auto& capability : capabilities.enabledOperations) {
         if (!FindPluginOperation(definition.operations, capability.operation) ||
-            !names.insert(capability.operation).second || capability.maxInputBytes == 0 ||
-            capability.maxResultBytes == 0 || capability.maxInputBytes > definition.limits.maxInputBytes ||
-            capability.maxResultBytes > definition.limits.maxResultBytes) {
+            !names.insert(capability.operation).second || capability.maxInputSize == 0 ||
+            capability.maxResultSize == 0 || capability.maxInputSize > definition.limits.maxInputSize ||
+            capability.maxResultSize > definition.limits.maxResultSize) {
             return "启用操作重复、不属于发布或字节预算越界：" + capability.operation;
         }
     }
     return std::nullopt;
 }
 
-bool PluginAdvertisement::Supports(const PluginSelection& selection, std::size_t inputBytes, std::size_t resultBytes)
+bool PluginAdvertisement::Supports(const PluginSelection& selection, std::size_t inputSize, std::size_t resultSize)
     const noexcept
 {
     return std::holds_alternative<const PluginOperation*>(
-        definition.CheckCapabilities(capabilities.enabledOperations, selection, inputBytes, resultBytes)
+        definition.CheckCapabilities(capabilities.enabledOperations, selection, inputSize, resultSize)
     );
 }
 
-bool PluginAdvertisement::AllowsOperation(std::string_view name, std::size_t inputBytes, std::size_t resultBytes)
+bool PluginAdvertisement::AllowsOperation(std::string_view name, std::size_t inputSize, std::size_t resultSize)
     const noexcept
 {
-    return !CheckOperationCapability(capabilities.enabledOperations, name, inputBytes, resultBytes);
+    return !CheckOperationCapability(capabilities.enabledOperations, name, inputSize, resultSize);
 }
 
 }  // namespace dcp

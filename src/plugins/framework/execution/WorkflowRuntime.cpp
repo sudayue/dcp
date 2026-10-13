@@ -78,7 +78,7 @@ public:
         };
         Replies(std::size_t count, std::size_t resultLimit)
             : m_slots(count)
-            , m_maxResultBytes(resultLimit)
+            , m_maxResultSize(resultLimit)
         {
         }
         Admission AdmitResult(std::size_t index, std::size_t bytes)
@@ -89,11 +89,11 @@ public:
             }
             auto& slot = m_slots[index];
             slot.value = Phase::kReceiving;
-            if (bytes > m_maxResultBytes - m_resultBytes) {
+            if (bytes > m_maxResultSize - m_resultSize) {
                 return Admission::kCapacity;
             }
-            slot.retainedBytes = bytes;
-            m_resultBytes += bytes;
+            slot.retainedSize = bytes;
+            m_resultSize += bytes;
             return Admission::kReserved;
         }
         void Complete(std::size_t index, ExecutionOutcome result)
@@ -150,21 +150,21 @@ public:
             if (!success.result.IsMemory()) {
                 std::lock_guard<bthread::Mutex> lock(m_mutex);
                 auto& slot = m_slots[index];
-                if (!slot.HasPhase(Phase::kConsuming) || bytes > m_maxResultBytes - m_memoryBytes) {
+                if (!slot.HasPhase(Phase::kConsuming) || bytes > m_maxResultSize - m_memorySize) {
                     return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "子结果文件读取的内存额度不足");
                 }
                 // 文件占本地缓存额度；完整内存副本在读取前独立记账，不重复计算逻辑结果长度。
-                slot.memoryBytes = bytes;
-                m_memoryBytes += bytes;
+                slot.memorySize = bytes;
+                m_memorySize += bytes;
             }
             auto schema = success.resultEncoding;
-            auto contents = std::move(success.result).TakeBytes(m_maxResultBytes);
+            auto contents = std::move(success.result).TakeBytes(m_maxResultSize);
             if (auto* failure = std::get_if<storage::FileFailure>(&contents)) {
                 return ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, failure->message);
             }
             return ExecutionOutcome::Succeeded(
-                execution_contract::ExecutionPayload(std::move(schema), std::get<std::string>(std::move(contents))),
-                std::move(result.message), std::move(success.receipt)
+                std::move(schema), std::get<std::string>(std::move(contents)), std::move(result.message),
+                std::move(success.receipt)
             );
         }
         void Consumed(std::size_t index, ExecutionOutcome result)
@@ -174,12 +174,12 @@ public:
             if (!slot.HasPhase(Phase::kConsuming)) {
                 throw std::logic_error("Call 结果没有消费权或已被重复消费");
             }
-            m_resultBytes -= slot.retainedBytes;
-            m_memoryBytes -= slot.memoryBytes;
-            slot.retainedBytes = result.IsSucceeded() ? std::get<ExecutionSuccess>(result.value).result.ByteSize() : 0;
-            slot.memoryBytes = slot.retainedBytes;
-            m_resultBytes += slot.retainedBytes;
-            m_memoryBytes += slot.memoryBytes;
+            m_resultSize -= slot.retainedSize;
+            m_memorySize -= slot.memorySize;
+            slot.retainedSize = result.IsSucceeded() ? std::get<ExecutionSuccess>(result.value).resultData.size() : 0;
+            slot.memorySize = slot.retainedSize;
+            m_resultSize += slot.retainedSize;
+            m_memorySize += slot.memorySize;
             slot.value = std::move(result);
         }
         std::vector<ExecutionOutcome> Finish()
@@ -203,8 +203,8 @@ public:
                 std::lock_guard<bthread::Mutex> lock(m_mutex);
                 m_abandoned = true;
                 removed.swap(m_slots);
-                m_resultBytes = 0;
-                m_memoryBytes = 0;
+                m_resultSize = 0;
+                m_memorySize = 0;
             }
         }
 
@@ -225,8 +225,8 @@ public:
         {
             // TaskOutcome 就绪时拥有本地正文；ExecutionOutcome 表示父 activity 已消费的业务值。
             std::variant<Phase, TaskOutcome, ExecutionOutcome> value = Phase::kWaiting;
-            std::size_t retainedBytes = 0;
-            std::size_t memoryBytes = 0;
+            std::size_t retainedSize = 0;  ///< 此槽位仍持有的完整结果容量，单位字节。
+            std::size_t memorySize = 0;    ///< 此槽位当前持有的结果内存容量，单位字节。
             bool HasPhase(Phase expected) const
             {
                 const auto* phase = std::get_if<Phase>(&value);
@@ -239,9 +239,9 @@ public:
                 return {std::get<ExecutionFailure>(std::move(result.value)), std::move(result.message)};
             }
             auto& success = std::get<ExecutionSuccess>(result.value);
-            auto schema = success.result.Encoding();
+            auto schema = success.resultEncoding;
             return TaskOutcome::Succeeded(
-                std::move(schema), payload::Payload(std::move(success.result).TakeBytes()), std::move(result.message),
+                std::move(schema), payload::Payload(std::move(success.resultData)), std::move(result.message),
                 std::move(success.receipt)
             );
         }
@@ -261,21 +261,21 @@ public:
             if (path == CompletionPath::kDelivery && waiting && result.IsSucceeded()) {
                 result = TaskOutcome::Failed(ExecutionCode::kInternal, "子结果未经过接收前槽位预留");
             }
-            m_resultBytes -= slot.retainedBytes;
-            m_memoryBytes -= slot.memoryBytes;
-            slot.retainedBytes = 0;
-            slot.memoryBytes = 0;
+            m_resultSize -= slot.retainedSize;
+            m_memorySize -= slot.memorySize;
+            slot.retainedSize = 0;
+            slot.memorySize = 0;
             if (result.IsSucceeded()) {
                 const auto& payload = std::get<TaskSuccess>(result.value).result;
                 const auto bytes = payload.ByteSize();
-                if (bytes > m_maxResultBytes - m_resultBytes) {
+                if (bytes > m_maxResultSize - m_resultSize) {
                     result = TaskOutcome::Failed(ExecutionCode::kUnavailable, "Call 集合结果保留容量已满");
                 } else {
-                    slot.retainedBytes = bytes;
-                    m_resultBytes += bytes;
+                    slot.retainedSize = bytes;
+                    m_resultSize += bytes;
                     if (payload.IsMemory()) {
-                        slot.memoryBytes = bytes;
-                        m_memoryBytes += bytes;
+                        slot.memorySize = bytes;
+                        m_memorySize += bytes;
                     }
                 }
             }
@@ -288,9 +288,9 @@ public:
         mutable bthread::Mutex m_mutex;
         bthread::ConditionVariable m_condition;
         std::vector<Slot> m_slots;
-        const std::size_t m_maxResultBytes;
-        std::size_t m_resultBytes = 0;
-        std::size_t m_memoryBytes = 0;
+        const std::size_t m_maxResultSize;  ///< 本集合结果总容量上限，单位字节。
+        std::size_t m_resultSize = 0;       ///< 仍持有的结果总容量，单位字节。
+        std::size_t m_memorySize = 0;       ///< 仍持有的结果内存容量，单位字节。
         std::size_t m_completed = 0;
         bool m_failed = false;
         bool m_executionMayContinue = false;
@@ -369,24 +369,24 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
     struct InputReservation
     {
         InputReservation(
-            const std::shared_ptr<Impl>& runtime, std::size_t inputBytes, std::shared_ptr<ExecutionExitLease> lease
+            const std::shared_ptr<Impl>& runtime, std::size_t inputSize, std::shared_ptr<ExecutionExitLease> lease
         )
             : executionLease(std::move(lease))
             , owner(runtime)
-            , bytes(inputBytes)
+            , size(inputSize)
         {
         }
         ~InputReservation()
         {
             if (reserved) {
                 if (const auto runtime = owner.lock()) {
-                    runtime->ReleaseInputs(bytes);
+                    runtime->ReleaseInputs(size);
                 }
             }
         }
         bool TryReserve()
         {
-            const auto initial = std::exchange(bytes, 0);
+            const auto initial = std::exchange(size, 0);
             return Extend(initial);
         }
         bool Extend(std::size_t additional)
@@ -401,12 +401,12 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             }
             std::lock_guard<std::mutex> lock(runtime->mutex);
             if (runtime->snapshot.stopping ||
-                additional > runtime->options.maxRetainedInputBytes - runtime->snapshot.inputBytes) {
+                additional > runtime->options.maxRetainedInputSize - runtime->snapshot.inputSize) {
                 return false;
             }
             sharedLeases.push_back(std::move(lease));
-            runtime->snapshot.inputBytes += additional;
-            bytes += additional;
+            runtime->snapshot.inputSize += additional;
+            size += additional;
             reserved = true;
             return true;
         }
@@ -414,7 +414,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
         // 准确退出租约最后归还，零字节出站回调也延续父scope的真实排空。
         std::shared_ptr<ExecutionExitLease> executionLease;
         std::weak_ptr<Impl> owner;
-        std::size_t bytes;
+        std::size_t size;  ///< 本集合仍持有的输入预留总容量，单位字节。
         bool reserved = false;
         std::vector<std::shared_ptr<RuntimeAdmissionLease>> sharedLeases;
     };
@@ -518,17 +518,17 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                 (policy != CallFailurePolicy::kCollectAll && policy != CallFailurePolicy::kStopPending)) {
                 throw std::invalid_argument("Call 集合数量、窗口或失败策略超出会话限制");
             }
-            std::size_t inputBytes = 0;
+            std::size_t inputSize = 0;
             for (const auto& invocation : invocations) {
-                if (invocation.request.input.ByteSize() > owner->options.maxCallInputBytes - inputBytes) {
+                if (invocation.request.inputData.size() > owner->options.maxCallInputSize - inputSize) {
                     throw std::invalid_argument("Call 集合持有的输入超过单次调用限制");
                 }
-                inputBytes += invocation.request.input.ByteSize();
+                inputSize += invocation.request.inputData.size();
             }
             const bool alreadyReserved = static_cast<bool>(preparedReservation);
             InputBatch inputs{
                 alreadyReserved ? std::move(preparedReservation)
-                                : std::make_shared<InputReservation>(owner, inputBytes, executionLease),
+                                : std::make_shared<InputReservation>(owner, inputSize, executionLease),
                 std::move(invocations)
             };
             if (!alreadyReserved && !inputs.reservation->TryReserve()) {
@@ -543,7 +543,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                 return rejected;
             }
             auto& calls = inputs.invocations;
-            CallBatch batch(calls.size(), owner->options.maxBatchResultBytes);
+            CallBatch batch(calls.size(), owner->options.maxBatchResultSize);
             const auto completionState = batch.CompletionState();
             bool stopPending = false;
             while (batch.IsPending(stopPending)) {
@@ -567,9 +567,9 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                         );
                         break;
                     }
-                    invocation.remainingTimeoutMs =
-                        std::min(invocation.remainingTimeoutMs, static_cast<std::uint64_t>(remaining.count()));
-                    invocation.maxResultBytes = std::min(invocation.maxResultBytes, budget.maxResultBytes);
+                    invocation.remainingTimeout =
+                        std::min(invocation.remainingTimeout, static_cast<std::uint64_t>(remaining.count()));
+                    invocation.maxResultSize = std::min(invocation.maxResultSize, budget.maxResultSize);
                     if (!budget.binding) {
                         completionState->Complete(
                             index, ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "子调用缺少父任务绑定")
@@ -580,24 +580,24 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                     ChildInvocation child{
                         std::move(invocation.target),
                         std::move(invocation.request),
-                        invocation.remainingTimeoutMs,
-                        invocation.maxResultBytes,
+                        invocation.remainingTimeout,
+                        invocation.maxResultSize,
                         budget.binding->taskId,
                         budget.binding->nodeInstanceId,
                         {},
                         {},
                         {}
                     };
-                    const auto maxResultBytes = invocation.maxResultBytes;
+                    const auto maxResultSize = invocation.maxResultSize;
                     const auto callDeadline = std::min(
-                        budget.deadline, Clock::now() + std::chrono::milliseconds(invocation.remainingTimeoutMs)
+                        budget.deadline, Clock::now() + std::chrono::milliseconds(invocation.remainingTimeout)
                     );
                     try {
                         if (owner->options.invokeTask) {
                             execution_contract::ChildCallMetadata metadata{
                                 {execution_contract::MakePluginSelection(child), child.request.requestId,
-                                 child.request.input.ByteSize(), child.remainingTimeoutMs, child.maxResultBytes,
-                                 child.request.input.Encoding()},
+                                 child.request.inputData.size(), child.remainingTimeout, child.maxResultSize,
+                                 child.request.inputEncoding},
                                 budget.binding->taskId,
                                 budget.binding->nodeInstanceId,
                                 budget.binding->pluginInstanceId,
@@ -605,7 +605,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                                 budget.binding->controlInstanceId
                             };
                             TaskPayloadReceiverFactory receive =
-                                [completionState, index, maxResultBytes, files = owner->options.files](
+                                [completionState, index, maxResultSize, files = owner->options.files](
                                     PayloadEncoding, std::size_t bytes, std::string_view digest
                                 ) -> std::variant<payload::PayloadReceiver, storage::FileFailure> {
                                 const auto admitted = completionState->AdmitResult(index, bytes);
@@ -621,13 +621,11 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                                     );
                                     return storage::FileFailure{storage::FileCode::kCapacity, "结果槽容量不足"};
                                 }
-                                return payload::PayloadReceiver::Begin(
-                                    bytes, maxResultBytes, *files, std::move(digest)
-                                );
+                                return payload::PayloadReceiver::Begin(bytes, maxResultSize, *files, std::move(digest));
                             };
                             auto cancel = owner->options.invokeTask(
-                                std::move(metadata), payload::Payload(std::move(child.request.input).TakeBytes()),
-                                callDeadline, std::move(receive),
+                                std::move(metadata), payload::Payload(std::move(child.request.inputData)), callDeadline,
+                                std::move(receive),
                                 [completionState, index, inputReservation = inputs.reservation](TaskOutcome result) {
                                     completionState->CompleteDelivered(index, std::move(result));
                                 }
@@ -636,21 +634,21 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                         } else {
                             auto cancel = owner->invoke(
                                 std::move(child),
-                                [completionState, index, maxResultBytes,
+                                [completionState, index, maxResultSize,
                                  prepareResult = owner->options.materializeResult,
                                  parentTaskId =
                                      budget.binding ? std::optional<std::string>(budget.binding->taskId) : std::nullopt,
                                  parentDeadline = callDeadline,
                                  inputReservation = inputs.reservation](ExecutionOutcome result) {
                                     if (result.IsSucceeded() &&
-                                        std::get<ExecutionSuccess>(result.value).result.ByteSize() > maxResultBytes) {
+                                        std::get<ExecutionSuccess>(result.value).resultData.size() > maxResultSize) {
                                         result = ExecutionOutcome::Failed(
                                             ExecutionCode::kExecutionFailed, "子调用结果超过请求预算"
                                         );
                                     }
                                     const auto admitted = completionState->AdmitResult(
                                         index, result.IsSucceeded()
-                                                   ? std::get<ExecutionSuccess>(result.value).result.ByteSize()
+                                                   ? std::get<ExecutionSuccess>(result.value).resultData.size()
                                                    : 0
                                     );
                                     if (admitted == CallBatch::Replies::Admission::kDuplicate) {
@@ -786,8 +784,8 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                         }
                     }();
                     if (auto* invocation = std::get_if<ExecutionCall>(&prepared)) {
-                        const auto bytes = invocation->request.input.ByteSize();
-                        if (bytes > owner->options.maxCallInputBytes - reservation->bytes ||
+                        const auto bytes = invocation->request.inputData.size();
+                        if (bytes > owner->options.maxCallInputSize - reservation->size ||
                             !reservation->Extend(bytes)) {
                             prepared = CallFailure{ExecutionCode::kUnavailable, "惰性Call当前窗口输入容量已满", {}};
                         }
@@ -845,7 +843,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                 }
             }
             const auto schema = request.inputEncoding;
-            auto input = std::move(request.input).TakeBytes(owner->options.maxInputBytes);
+            auto input = std::move(request.input).TakeBytes(owner->options.maxInputSize);
             if (const auto* failure = std::get_if<storage::FileFailure>(&input)) {
                 return ExecutorOutcome::Failed(
                     ExecutionCode::kExecutionFailed, "读取工作流输入失败：" + failure->message
@@ -855,8 +853,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                 Terminate();
             }
             ExecutionRequest algorithmRequest{
-                request.requestId, request.operation,
-                execution_contract::ExecutionPayload(schema, std::get<std::string>(std::move(input)))
+                request.requestId, request.operation, schema, std::get<std::string>(std::move(input))
             };
             WorkflowContext context(
                 [this](
@@ -878,7 +875,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                     std::size_t count, WorkflowContext::InputPreparer prepare, CallOptions options,
                     WorkflowContext::CallObserver consume
                 ) { return CallLazy(count, std::move(prepare), options, std::move(consume)); },
-                budget.maxResultBytes, budget.binding ? budget.binding->rootTaskId : request.requestId,
+                budget.maxResultSize, budget.binding ? budget.binding->rootTaskId : request.requestId,
                 budget.binding ? budget.binding->taskId : request.requestId
             );
             return owner->executor->ExecuteWorkflow(algorithmRequest, context);
@@ -907,7 +904,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             } catch (...) {
                 result = ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "工作流发生未知异常");
             }
-            result = BoundCandidateResult(std::move(result), budget.maxResultBytes);
+            result = BoundCandidateResult(std::move(result), budget.maxResultSize);
             if (executionLease) {
                 executionLease->Returned();
             }
@@ -939,15 +936,15 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
         , cleanup(1)
     {
         if (!executor || (!invoke && !options.invokeTask) || (options.invokeTask && !options.files) || !activity ||
-            !options.shutdown || options.maxLiveSessions == 0 || options.maxInputBytes == 0 ||
-            options.maxRetainedInputBytes == 0 || options.maxCallInputBytes == 0 || options.maxResultBytes == 0 ||
-            options.maxBatchCalls == 0 || options.maxCallWindow == 0 || options.maxBatchResultBytes == 0 ||
+            !options.shutdown || options.maxLiveSessions == 0 || options.maxInputSize == 0 ||
+            options.maxRetainedInputSize == 0 || options.maxCallInputSize == 0 || options.maxResultSize == 0 ||
+            options.maxBatchCalls == 0 || options.maxCallWindow == 0 || options.maxBatchResultSize == 0 ||
             options.shutdownTimeout.count() <= 0) {
             throw std::invalid_argument("工作流执行器、调用端口与容量必须有效");
         }
         if (!options.admission) {
             options.admission =
-                std::make_shared<RuntimeAdmission>(options.maxLiveSessions, options.maxRetainedInputBytes);
+                std::make_shared<RuntimeAdmission>(options.maxLiveSessions, options.maxRetainedInputSize);
         }
     }
 
@@ -956,14 +953,14 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
         if (!done) {
             throw std::invalid_argument("工作流完成函数不得为空");
         }
-        if (request.input.ByteSize() > options.maxInputBytes || budget.maxResultBytes == 0) {
+        if (request.input.ByteSize() > options.maxInputSize || budget.maxResultSize == 0) {
             Deliver(
                 std::move(done),
                 ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "工作流输入、结果预算或作用域类别非法")
             );
             return;
         }
-        budget.maxResultBytes = std::min(budget.maxResultBytes, options.maxResultBytes);
+        budget.maxResultSize = std::min(budget.maxResultSize, options.maxResultSize);
         auto admissionLease =
             budget.preparedSessionLease
                 ? budget.preparedSessionLease
@@ -982,9 +979,9 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (!snapshot.stopping && snapshot.liveSessions < options.maxLiveSessions &&
-                session->request.input.ByteSize() <= options.maxRetainedInputBytes - snapshot.inputBytes) {
+                session->request.input.ByteSize() <= options.maxRetainedInputSize - snapshot.inputSize) {
                 ++snapshot.liveSessions;
-                snapshot.inputBytes += session->request.input.ByteSize();
+                snapshot.inputSize += session->request.input.ByteSize();
                 accepted = true;
             }
         }
@@ -1027,14 +1024,14 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
     {
         std::lock_guard<std::mutex> lock(mutex);
         --snapshot.liveSessions;
-        snapshot.inputBytes -= bytes;
+        snapshot.inputSize -= bytes;
         condition.notify_all();
     }
 
     void ReleaseInputs(std::size_t bytes)
     {
         std::lock_guard<std::mutex> lock(mutex);
-        snapshot.inputBytes -= bytes;
+        snapshot.inputSize -= bytes;
         condition.notify_all();
     }
 
@@ -1064,10 +1061,10 @@ WorkflowRuntime::~WorkflowRuntime()
 
 void WorkflowRuntime::CalculateAsync(ExecutionRequest request, PluginExecutionBudget budget, ExecutorDone done)
 {
-    auto schema = request.input.Encoding();
+    auto schema = request.inputEncoding;
     TaskRequest task{
         std::move(request.requestId), std::move(request.operation), std::move(schema),
-        payload::Payload(std::move(request.input).TakeBytes())
+        payload::Payload(std::move(request.inputData))
     };
     CalculateTaskAsync(std::move(task), std::move(budget), std::move(done));
 }
@@ -1093,7 +1090,7 @@ bool WorkflowRuntime::WaitStopped()
         return false;
     }
     return m_impl->condition.wait_until(lock, m_impl->options.shutdown->Deadline(), [this] {
-        return m_impl->snapshot.liveSessions == 0 && m_impl->snapshot.inputBytes == 0;
+        return m_impl->snapshot.liveSessions == 0 && m_impl->snapshot.inputSize == 0;
     });
 }
 
@@ -1117,8 +1114,8 @@ bool WorkflowRuntime::Supports(const PluginDefinition& definition, const PluginC
     for (const auto& capability : capabilities.enabledOperations) {
         const auto* operation = FindPluginOperation(definition.operations, capability.operation);
         if (operation && operation->kind == PluginOperationKind::kWorkflow &&
-            (capability.maxInputBytes > m_impl->options.maxInputBytes ||
-             capability.maxResultBytes > m_impl->options.maxResultBytes)) {
+            (capability.maxInputSize > m_impl->options.maxInputSize ||
+             capability.maxResultSize > m_impl->options.maxResultSize)) {
             return false;
         }
     }

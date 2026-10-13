@@ -1,0 +1,45 @@
+syntax = "proto3";
+package dcp.execution.v10;
+import "execution_types_v10.proto";
+option cc_enable_arenas = true;
+
+message ExecutionState {
+    enum Phase {
+        PHASE_UNSPECIFIED = 0;
+        ACCEPTED = 1;
+        RETURNED = 2;
+        DRAINED = 3;
+    }
+    string task_id = 1;
+    Phase phase = 2;
+    optional ExecutionError.Code terminal_code = 3;
+    optional ExecutionError.Code stop_reason = 4;
+    string progress_stage = 5;
+    uint64 progress_completed = 6;
+    uint64 progress_total = 7;
+    uint64 progress_revision = 8;
+}
+
+message ExecutionStateResponse {
+    oneof result {
+        ExecutionState state = 1;
+        bool unknown = 2;
+    }
+}
+
+message ExecutionStateReport {
+    ExecutionState state = 1;
+    string expected_instance_id = 2;
+    string reporter_instance_id = 3;
+}
+
+message CancelExecutionRequest {
+    string task_id = 1;
+    string expected_instance_id = 2;
+    ExecutionError.Code reason = 3;
+}
+
+message QueryExecutionStateRequest {
+    string task_id = 1;
+    string expected_instance_id = 2;
+}

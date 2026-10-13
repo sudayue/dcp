@@ -38,7 +38,7 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
         StartTask start;
         Complete complete;
         std::function<void()> cancel;
-        std::size_t payloadBytes;
+        std::size_t payloadSize;
         std::string jobId{};
     };
     struct Flight
@@ -90,7 +90,7 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
             return true;
         }
         if (state != State::kStopped || options.maxInflight == 0 || options.queueCapacity == 0 ||
-            options.queueMaxPayloadBytes == 0) {
+            options.queueMaxPayloadSize == 0) {
             return false;
         }
         state = State::kStarting;
@@ -125,17 +125,17 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (state != State::kRunning || queue.size() >= options.queueCapacity ||
-                task.payloadBytes > options.queueMaxPayloadBytes - queuedBytes) {
+                task.payloadSize > options.queueMaxPayloadSize - queuedSize) {
                 return false;
             }
-            const auto bytes = task.payloadBytes;
+            const auto bytes = task.payloadSize;
             try {
                 queue.push_back(std::move(task));
             } catch (const std::exception& error) {
                 ERRLOG("Job 入队失败：%s", error.what());
                 return false;
             }
-            queuedBytes += bytes;
+            queuedSize += bytes;
             scheduled = WakeLocked();
         }
         if (!scheduled) {
@@ -157,7 +157,7 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
             if (found == queue.end()) {
                 return false;
             }
-            queuedBytes -= found->payloadBytes;
+            queuedSize -= found->payloadSize;
             cancelled.emplace(std::move(*found));
             queue.erase(found);
         }
@@ -180,7 +180,7 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
             }
             state = State::kClosing;
             cancelled.swap(queue);
-            queuedBytes = 0;
+            queuedSize = 0;
         }
         for (auto& task : cancelled) {
             try {
@@ -257,7 +257,7 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
                     break;
                 }
                 flight = std::make_shared<Flight>(shared_from_this(), std::move(queue.front()));
-                queuedBytes -= flight->task.payloadBytes;
+                queuedSize -= flight->task.payloadSize;
                 queue.pop_front();
                 ++inflight;
             } catch (const std::exception& error) {
@@ -303,7 +303,7 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
     std::condition_variable condition;
     State state = State::kStopped;
     std::deque<Task> queue;
-    std::size_t queuedBytes = 0;
+    std::size_t queuedSize = 0;
     std::size_t inflight = 0;
     bthread::ExecutionQueueId<int> pump{};
     bool pumpScheduled = false;
@@ -322,14 +322,13 @@ bool JobExecutor::Start()
     return m_impl->Start();
 }
 bool JobExecutor::TrySubmit(
-    TaskStart start, TaskDone complete, std::function<void()> cancel, std::size_t payloadBytes, std::string jobId
+    TaskStart start, TaskDone complete, std::function<void()> cancel, std::size_t payloadSize, std::string jobId
 )
 {
     if (!start || !complete || !cancel) {
         return false;
     }
-    return m_impl->TrySubmit({std::move(start), std::move(complete), std::move(cancel), payloadBytes, std::move(jobId)}
-    );
+    return m_impl->TrySubmit({std::move(start), std::move(complete), std::move(cancel), payloadSize, std::move(jobId)});
 }
 bool JobExecutor::Cancel(const std::string& jobId)
 {
@@ -348,10 +347,10 @@ std::size_t JobExecutor::QueuedTaskCount() const
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     return m_impl->queue.size();
 }
-std::size_t JobExecutor::QueuedPayloadBytes() const
+std::size_t JobExecutor::QueuedPayloadSize() const
 {
     std::lock_guard<std::mutex> lock(m_impl->mutex);
-    return m_impl->queuedBytes;
+    return m_impl->queuedSize;
 }
 std::size_t JobExecutor::InflightTaskCount() const
 {

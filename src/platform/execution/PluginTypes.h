@@ -14,19 +14,6 @@
 
 #include "contracts/PluginContract.h"
 
-namespace dcp {
-struct PluginProbeResult
-{
-    bool transportSucceeded = false;
-    std::string instanceId;
-    std::string message;
-    PluginDefinition descriptor{};
-    std::string instanceName{};
-    std::optional<PluginCapabilities> policy = std::nullopt;
-};
-
-}  // namespace dcp
-
 namespace dcp::node_execution {
 
 using TimePoint = std::chrono::steady_clock::time_point;

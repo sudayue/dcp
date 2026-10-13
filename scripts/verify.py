@@ -158,7 +158,7 @@ def checked_pchip_database(report_path, source):
             report["listing"]["exitCode"] != 0 or report["build"]["exitCode"] != 0 or
             not (directory / "pchip_diagnostics").is_file()):
         raise ValueError("诊断没有完整成功及链接产物")
-    engine = ROOT / "src/modules/acoustic/Internal/Engine"
+    engine = ROOT / "src/modules/acoustic/src/solver/engine"
     expected = {source, source.with_name("RunPchipDiagnostics.py"),
                 *(engine / name for name in ("Pchip.cpp", "Spline.cpp", "Interpolation.cpp", "Trace.cpp",
                                             "Pchip.h", "Spline.h", "Interpolation.h", "Trace.h", "EngineParameters.h"))}

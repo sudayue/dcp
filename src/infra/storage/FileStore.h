@@ -32,9 +32,9 @@ struct FileFailure
 struct FileStoreOptions
 {
     std::filesystem::path directory;
-    std::size_t maxTotalBytes = 1024 * 1024 * 1024;
-    std::size_t maxFileBytes = 128 * 1024 * 1024;
-    std::size_t minFreeBytes = 256 * 1024 * 1024;
+    std::size_t maxTotalSize = 1024 * 1024 * 1024;  ///< 所有受管文件与预留的总容量，单位字节。
+    std::size_t maxFileSize = 128 * 1024 * 1024;    ///< 单文件容量上限，单位字节。
+    std::size_t minFreeSize = 256 * 1024 * 1024;    ///< 必须保留的磁盘空闲容量，单位字节。
     std::size_t maxReaders = 16;
     /// 用于 UUID 代次缓存目录；只清理同级已无独占持有者的受管文件，不恢复任务。
     bool cleanupInactiveGenerations = false;
@@ -48,11 +48,11 @@ struct FilePublication
 };
 using FilePublishResult = std::variant<FilePublication, FileFailure>;
 
-/** @brief 同一同步边界采样的存储运维值；usedBytes 包含预留和下载持有的逻辑过期文件。 */
+/** @brief 同一同步边界采样的存储运维值；usedSize 包含预留和下载持有的逻辑过期文件。 */
 struct FileStoreSnapshot
 {
-    std::size_t usedBytes = 0;
-    std::size_t reservedBytes = 0;
+    std::size_t usedSize = 0;      ///< 已占用及已预留的逻辑总容量，单位字节。
+    std::size_t reservedSize = 0;  ///< 尚未写入的预留容量，单位字节。
     std::size_t entries = 0;
     std::size_t activeReaders = 0;
     std::size_t cleanupFailures = 0;
@@ -130,7 +130,7 @@ public:
     FileStore(const FileStore&) = delete;
     FileStore& operator=(const FileStore&) = delete;
     /** @brief 接纳前同时预留逻辑字节和磁盘水位；objectId 仅作 map 键，不形成路径。 */
-    std::optional<FileFailure> Reserve(const std::string& objectId, std::size_t maxFileBytes);
+    std::optional<FileFailure> Reserve(const std::string& objectId, std::size_t maxFileSize);
     /** @brief 接管已预留的对象并开始增量写入；同一对象只能有一个写入者。
      * 写入者可独立于 Store 存活，持有目录和预算至提交或回滚。
      */
@@ -150,7 +150,8 @@ public:
     /** @brief 核对读取权是否属于当前已提交对象；旧对象不匹配随后同名的预留。 */
     bool Owns(const std::string& objectId, const FileLease& lease) const;
     /** @brief 实际保留文件及未结束的输出预留总额，包括已逻辑删除但仍在下载的文件。 */
-    std::size_t UsedBytes() const;
+    /** @brief 返回含预留的受管逻辑容量，单位字节。 */
+    std::size_t UsedSize() const;
     std::size_t EntryCount() const;
     /** @brief 只读运维快照，不影响接纳、保留期或调度。 */
     FileStoreSnapshot Snapshot() const;

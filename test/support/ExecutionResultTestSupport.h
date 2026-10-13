@@ -12,15 +12,15 @@ inline execution_contract::ExecutionOutcome CompleteExecutorResult(
         return {*failure, std::move(candidate.message)};
     }
     auto message = std::move(candidate.message);
-    execution_contract::ExecutionPayload payload(output, std::move(candidate).TakeResultData());
+    auto bytes = std::move(candidate).TakeResultData();
     return execution_contract::ExecutionOutcome::Succeeded(
-        std::move(payload), std::move(message), {selected.release, selected.operation, instanceId}
+        output, std::move(bytes), std::move(message), {selected.release, selected.operation, instanceId}
     );
 }
 inline execution_contract::ExecutionOutcome Succeeded(std::string bytes, std::string message = {})
 {
     return execution_contract::ExecutionOutcome::Succeeded(
-        {execution_contract::PayloadEncoding::kJson, std::move(bytes)}, std::move(message),
+        execution_contract::PayloadEncoding::kJson, std::move(bytes), std::move(message),
         {{"test.plugin", "1.0", std::string(64, 'a')}, "test.execute", "11111111-1111-4111-8111-111111111111"}
     );
 }

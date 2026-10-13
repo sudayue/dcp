@@ -23,11 +23,12 @@
 #include "infra/config/YamlReader.h"
 #include "infra/crypto/Sha256.h"
 #include "infra/identity/Uuid.h"
-#include "node_execution_v9.pb.h"
-#include "plugin_runtime_v9.pb.h"
+#include "node_execution_v10.pb.h"
 #include "plugins/framework/application/HostProcessExitGuard.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
+#include "task_execution_v10.pb.h"
+#include "task_lifecycle_v10.pb.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskInvocationClient.h"
 
@@ -36,7 +37,6 @@ using dcp::execution_contract::ExecutionSuccess;
 using Json = nlohmann::json;
 using dcp::execution_contract::ExecutionCode;
 using dcp::execution_contract::ExecutionOutcome;
-using dcp::execution_contract::ExecutionPayload;
 using dcp::execution_contract::PayloadEncoding;
 
 std::string Digest()
@@ -77,7 +77,7 @@ public:
         const dcp::plugin::ExecutionRequest& request, const dcp::plugin::PluginExecutionContext& context
     ) override
     {
-        const auto inputDocument = Json::parse(request.input.Bytes());
+        const auto inputDocument = Json::parse(request.inputData);
         const auto input = inputDocument.is_object() ? inputDocument.at("value").get<int>() : inputDocument.get<int>();
         if (input < -1000000 || input > 1000000) {
             return dcp::plugin::ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "测试整数超出范围");
@@ -117,7 +117,7 @@ private:
 class SplitSum final : public dcp::plugin::PluginWorkflowExecutor
 {
 public:
-    SplitSum(dcp::PluginId target, dcp::PluginId workflowTarget)
+    SplitSum(std::string target, std::string workflowTarget)
         : m_target(std::move(target))
         , m_workflowTarget(std::move(workflowTarget))
     {
@@ -126,7 +126,7 @@ public:
         const dcp::execution_contract::ExecutionRequest& request, const dcp::plugin::WorkflowContext& context
     ) override
     {
-        auto input = Json::parse(request.input.Bytes());
+        auto input = Json::parse(request.inputData);
         std::string padding;
         if (request.operation == "data_roundtrip") {
             padding = input.at("padding").get<std::string>();
@@ -146,7 +146,7 @@ public:
                         std::move(result.message)
                     };
                 }
-                auto summary = Json::parse(std::get<ExecutionSuccess>(result.value).result.Bytes());
+                auto summary = Json::parse(std::get<ExecutionSuccess>(result.value).resultData);
                 summary["ancestors"].push_back(summary["workflow"]);
                 summary["workflow"] = TaskJson(request, context.RootTaskId(), context.TaskId());
                 return dcp::plugin::ExecutorOutcome::Succeeded(summary.dump());
@@ -183,7 +183,7 @@ public:
             if (!result.IsSucceeded()) {
                 return dcp::plugin::ExecutorOutcome::Failed(result.Code(), "集合子调用失败：" + failures.dump());
             }
-            auto child = Json::parse(std::get<ExecutionSuccess>(result.value).result.Bytes());
+            auto child = Json::parse(std::get<ExecutionSuccess>(result.value).resultData);
             sum += child.at("value").get<int>();
             const auto& actualReceipt = std::get<ExecutionSuccess>(result.value).receipt;
             const auto& receipt = actualReceipt;
@@ -206,8 +206,8 @@ public:
     }
 
 private:
-    dcp::PluginId m_target;
-    dcp::PluginId m_workflowTarget;
+    std::string m_target;
+    std::string m_workflowTarget;
 };
 
 int VerifyRejection(const dcp::YamlReader& reader)
@@ -216,16 +216,15 @@ int VerifyRejection(const dcp::YamlReader& reader)
     const auto saved = Json::parse(reader.Get<std::string>("scope_json"));
     const std::string taskId = duplicate ? saved.at("task").get<std::string>() : dcp::GenerateUuidV4();
     const auto nodeEndpoint = reader.Get<std::string>("node_endpoint");
-    const auto pluginEndpoint = reader.Get<std::string>("plugin_endpoint");
     const auto nodeIdentity = [](const std::string& endpoint) {
         brpc::Channel channel;
         if (channel.Init(endpoint.c_str(), nullptr) != 0) {
             throw std::runtime_error("节点探测通道失败");
         }
-        dcp::node::v9::NodeExecutionService_Stub stub(&channel);
-        dcp::node::v9::WorkerProbeRequest request;
-        request.set_protocol_version(9);
-        dcp::node::v9::WorkerProbeResponse response;
+        dcp::node::v10::NodeExecutionService_Stub stub(&channel);
+        dcp::node::v10::WorkerProbeRequest request;
+
+        dcp::node::v10::WorkerProbeResponse response;
         brpc::Controller controller;
         stub.WorkerProbe(&controller, &request, &response, nullptr);
         if (controller.Failed()) {
@@ -233,36 +232,19 @@ int VerifyRejection(const dcp::YamlReader& reader)
         }
         return response.instance_id();
     };
-    const auto pluginIdentity = [](const std::string& endpoint) {
-        brpc::Channel channel;
-        if (channel.Init(endpoint.c_str(), nullptr) != 0) {
-            throw std::runtime_error("插件探测通道失败");
-        }
-        dcp::plugin::v9::PluginRuntimeService_Stub stub(&channel);
-        dcp::plugin::v9::ProbeRequest request;
-        request.set_protocol_version(9);
-        dcp::plugin::v9::ProbeResponse response;
-        brpc::Controller controller;
-        stub.Probe(&controller, &request, &response, nullptr);
-        if (controller.Failed()) {
-            throw std::runtime_error("插件探测失败");
-        }
-        return response.instance_id();
-    };
     dcp::execution_contract::BoundExecution invocation;
     invocation.target = {reader.Get<std::string>("plugin_id"), "1.0.0", Digest()};
     invocation.request = {
-        duplicate ? saved.at("request_id").get<std::string>() : dcp::GenerateUuidV4(),
-        "double",
-        {PayloadEncoding::kJson, duplicate ? saved.at("input").dump() : "1"}
+        duplicate ? saved.at("request_id").get<std::string>() : dcp::GenerateUuidV4(), "double", PayloadEncoding::kJson,
+        duplicate ? saved.at("input").dump() : "1"
     };
     invocation.binding.taskId = taskId;
     invocation.binding.rootTaskId = saved.at("root");
-    invocation.binding.pluginInstanceId = pluginIdentity(pluginEndpoint);
+    invocation.binding.pluginInstanceId = saved.at("plugin").get<std::string>();
     invocation.binding.nodeInstanceId = nodeIdentity(nodeEndpoint);
     invocation.binding.controlInstanceId = dcp::GenerateUuidV4();
-    invocation.maxResultBytes = 4096;
-    invocation.remainingTimeoutMs = 1000;
+    invocation.maxResultSize = 4096;
+    invocation.remainingTimeout = 1000;
     brpc::ChannelOptions options;
     options.protocol = "baidu_std";
     options.timeout_ms = 2000;
@@ -271,37 +253,35 @@ int VerifyRejection(const dcp::YamlReader& reader)
         dcp::execution_contract::MakePluginSelection(invocation),
         invocation.binding,
         invocation.request.requestId,
-        invocation.remainingTimeoutMs,
-        invocation.maxResultBytes,
-        invocation.request.input.ByteSize(),
+        invocation.remainingTimeout,
+        invocation.maxResultSize,
+        invocation.request.inputData.size(),
         invocation.binding.controlInstanceId,
-        invocation.request.input.Encoding()
+        invocation.request.inputEncoding
     };
     brpc::Channel channel;
     if (channel.Init(nodeEndpoint.c_str(), &options) != 0) {
         throw std::runtime_error("拒绝测试无法连接正式节点");
     }
-    dcp::task_stream::v9::TaskStreamOpenRequest publish;
-    publish.set_protocol_version(9);
-    dcp::protocol::v9::WriteStreamAuthorization(
-        metadata, metadata.binding.nodeInstanceId, publish.mutable_invocation()
-    );
-    dcp::task_stream::v9::TaskStreamOpenResponse published;
+    dcp::task::v10::BoundTaskHeader publish;
+
+    dcp::protocol::v10::WriteStreamAuthorization(metadata, metadata.binding.nodeInstanceId, &publish);
+    dcp::task::v10::BoundTaskResponse published;
     brpc::Controller publication;
     publication.set_max_retry(0);
-    dcp::node::v9::NodeExecutionService_Stub node(&channel);
+    dcp::node::v10::NodeExecutionService_Stub node(&channel);
     node.PublishTask(&publication, &publish, &published, nullptr);
-    const bool nodeRejected = !publication.Failed() && !published.accepted() && published.has_error();
+    const bool nodeRejected = !publication.Failed() && published.has_error();
     auto authorization = metadata;
     authorization.requesterInstanceId = authorization.binding.pluginInstanceId;
-    dcp::task::v9::AuthorizeExecutionRequest request;
-    dcp::protocol::v9::WriteAuthorization(authorization, authorization.binding.nodeInstanceId, &request);
-    dcp::task::v9::AuthorizeExecutionResponse response;
+    dcp::task::v10::BoundTaskHeader request;
+    dcp::protocol::v10::WriteStreamAuthorization(authorization, authorization.binding.nodeInstanceId, &request);
+    dcp::task::v10::BoundTaskResponse response;
     brpc::Controller execution;
     execution.set_max_retry(0);
-    dcp::task::v9::TaskInvocationService_Stub subscriber(&channel);
-    subscriber.AuthorizeExecution(&execution, &request, &response, nullptr);
-    const bool pluginRejected = !execution.Failed() && !response.authorized() && response.has_error();
+    dcp::task::v10::PluginTaskService_Stub subscriber(&channel);
+    subscriber.ClaimExecution(&execution, &request, &response, nullptr);
+    const bool pluginRejected = !execution.Failed() && response.has_error();
     if (duplicate) {
         std::cout
             << Json{{"duplicate_publish_rejected", nodeRejected}, {"duplicate_execution_authorization_rejected", pluginRejected}}
@@ -312,7 +292,7 @@ int VerifyRejection(const dcp::YamlReader& reader)
     const auto root = Json::parse(reader.Get<std::string>("workflow_scope_json"));
     dcp::execution_contract::ChildInvocation child;
     child.target = {reader.Get<std::string>("plugin_id"), "1.0.0", Digest()};
-    child.request = {dcp::GenerateUuidV4(), "double", {PayloadEncoding::kJson, "1"}};
+    child.request = {dcp::GenerateUuidV4(), "double", PayloadEncoding::kJson, "1"};
     child.callerTaskId = root.at("task").get<std::string>();
     const auto workflowNodeId = nodeIdentity(reader.Get<std::string>("workflow_node_endpoint"));
     dcp::TaskInvocationClient client(
@@ -321,14 +301,14 @@ int VerifyRejection(const dcp::YamlReader& reader)
     const auto directory = std::filesystem::temp_directory_path() / ("dcp-m1-rejection-" + dcp::GenerateUuidV4());
     dcp::storage::FileStoreOptions files;
     files.directory = directory;
-    files.minFreeBytes = 0;
+    files.minFreeSize = 0;
     auto store = std::make_shared<dcp::storage::FileStore>(files);
     auto streams = std::make_unique<dcp::TaskStream>(dcp::TaskStreamOptions{store});
     auto complete = std::make_shared<std::promise<dcp::TaskOutcome>>();
     auto result = complete->get_future();
     const dcp::execution_contract::ChildCallMetadata childMetadata{
-        {dcp::execution_contract::MakePluginSelection(child), child.request.requestId, child.request.input.ByteSize(),
-         child.remainingTimeoutMs, child.maxResultBytes, child.request.input.Encoding()},
+        {dcp::execution_contract::MakePluginSelection(child), child.request.requestId, child.request.inputData.size(),
+         child.remainingTimeout, child.maxResultSize, child.request.inputEncoding},
         child.callerTaskId,
         workflowNodeId,
         {},
@@ -336,7 +316,7 @@ int VerifyRejection(const dcp::YamlReader& reader)
         {}
     };
     client.InvokeTaskAsync(
-        childMetadata, dcp::payload::Payload(std::move(child.request.input).TakeBytes()),
+        childMetadata, dcp::payload::Payload(std::move(child.request.inputData)),
         std::chrono::steady_clock::now() + std::chrono::seconds(2), *streams, {},
         [complete](dcp::TaskOutcome outcome) { complete->set_value(std::move(outcome)); }, workflowNodeId
     );
@@ -393,7 +373,7 @@ int main(int argc, char* argv[])
             [descriptor, computeId, digest, marker, release, cooperative](std::string&) {
                 return std::optional<dcp::plugin::LoadedPlugin>{
                     {descriptor, std::make_unique<Double>(marker, release, cooperative),
-                     std::make_unique<SplitSum>(dcp::PluginId(computeId), dcp::PluginId(descriptor.release.pluginId))}
+                     std::make_unique<SplitSum>(std::string(computeId), std::string(descriptor.release.pluginId))}
                 };
             }
         );
@@ -403,6 +383,18 @@ int main(int argc, char* argv[])
             throw std::runtime_error(error);
         }
         std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
+        const auto readyMarker = reader.GetOr<std::string>("ready_marker", {});
+        if (!readyMarker.empty()) {
+            const auto temporary = readyMarker + ".tmp";
+            {
+                std::ofstream ready(temporary);
+                ready << "M1 宿主监听和停止信号已就绪\n";
+                if (!ready) {
+                    throw std::runtime_error("无法发布 M1 宿主就绪状态");
+                }
+            }
+            std::filesystem::rename(temporary, readyMarker);
+        }
         const bool healthy = host.RunUntilAskedToQuit();
         const bool drained = host.Stop();
         if (!drained) {

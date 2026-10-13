@@ -87,16 +87,16 @@ void PluginService::Stop()
     m_state.store(PluginServiceState::kStopped);
 }
 
-RegisterResult PluginService::ReplaceVerified(const node_execution::RegisterPluginCommand& command)
+RegisterResult PluginService::RegisterPlugin(const node_execution::RegisterPluginCommand& command)
 {
-    auto result = CommitVerified(command);
+    auto result = CommitRegistration(command);
     PublishRegistration(result);
     return result;
 }
 
-RegisterResult PluginService::CommitVerified(const node_execution::RegisterPluginCommand& command)
+RegisterResult PluginService::CommitRegistration(const node_execution::RegisterPluginCommand& command)
 {
-    return m_directory.ReplaceVerified(command);
+    return m_directory.RegisterPlugin(command);
 }
 
 void PluginService::PublishRegistration(const RegisterResult& result)
@@ -115,11 +115,11 @@ bool PluginService::Touch(const node_execution::RuntimeToken& token)
 }
 
 std::optional<PluginReservation> PluginService::ReserveTarget(
-    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes,
+    const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize,
     std::string_view expectedInstanceId
 )
 {
-    return m_directory.Reserve(selection, inputBytes, maxResultBytes, expectedInstanceId);
+    return m_directory.Reserve(selection, inputSize, maxResultSize, expectedInstanceId);
 }
 node_execution::PluginProjection PluginService::CaptureProjection()
 {
@@ -170,7 +170,7 @@ void* PluginService::ExpiryRoutine(void* argument)
 
 void PluginService::RunExpiryLoop()
 {
-    // 过期收敛的唯一入口：公共 API（ReplaceVerified/ReserveTarget/Touch 等）不做前置扫描，
+    // 过期收敛的唯一入口：公共 API（RegisterPlugin/ReserveTarget/Touch 等）不做前置扫描，
     // 死实例最迟一个清扫周期内被移除并触发 removedCallback；期间各查询按心跳截止时间过滤
     const auto interval = std::max(std::chrono::milliseconds(1), m_options.expirySweepInterval);
     while (m_state.load() == PluginServiceState::kRunning) {

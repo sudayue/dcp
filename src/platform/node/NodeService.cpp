@@ -150,11 +150,11 @@ NodePluginReportResult NodeService::ApplyReleaseReport(const NodePluginReport& r
 }
 
 ReserveResult NodeService::ReserveNode(
-    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
+    const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize
 )
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
-    auto result = m_owner->directory.ReserveNode(selection, inputBytes, maxResultBytes, m_options.clockNow());
+    auto result = m_owner->directory.ReserveNode(selection, inputSize, maxResultSize, m_options.clockNow());
     if (const auto* failure = std::get_if<ReserveFailure>(&result)) {
         return *failure;
     }
@@ -162,11 +162,11 @@ ReserveResult NodeService::ReserveNode(
 }
 
 NodeAdmission NodeService::CheckAdmission(
-    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes
+    const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize
 ) const
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
-    return m_owner->directory.CheckAdmission(selection, inputBytes, maxResultBytes, m_options.clockNow());
+    return m_owner->directory.CheckAdmission(selection, inputSize, maxResultSize, m_options.clockNow());
 }
 
 std::vector<PluginDefinition> NodeService::ListPluginPublications() const
@@ -187,11 +187,11 @@ std::shared_ptr<const PluginReleaseSnapshot> NodeService::FreezeReleases() const
     return m_owner->directory.FreezeReleases(m_options.clockNow());
 }
 
-std::size_t NodeService::PublicResultBudget(const PluginSelection& selection, std::size_t inputBytes, std::size_t limit)
+std::size_t NodeService::PublicResultBudget(const PluginSelection& selection, std::size_t inputSize, std::size_t limit)
     const
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
-    return m_owner->directory.PublicResultBudget(selection, inputBytes, limit, m_options.clockNow());
+    return m_owner->directory.PublicResultBudget(selection, inputSize, limit, m_options.clockNow());
 }
 
 bool NodeService::InvalidateSession(const NodeDispatchTarget& target)

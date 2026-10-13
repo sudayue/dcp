@@ -39,8 +39,8 @@ struct StorageResources
     file::UniqueFileDescriptor directory;
     file::UniqueFileDescriptor owner;
     mutable std::mutex mutex;
-    std::size_t usedBytes = 0;
-    std::size_t unwrittenBytes = 0;
+    std::size_t usedSize = 0;       ///< 受管文件与预留的逻辑总容量，单位字节。
+    std::size_t unwrittenSize = 0;  ///< 全部尚未写入的预留容量，单位字节。
     std::size_t readers = 0;
     std::size_t cleanupFailures = 0;
     std::size_t readFailures = 0;
@@ -75,8 +75,8 @@ struct StoredFile
         }
         std::lock_guard<std::mutex> lock(resources->mutex);
         if (released) {
-            resources->usedBytes -= accountedBytes;
-            resources->unwrittenBytes -= unwrittenBytes;
+            resources->usedSize -= accountedSize;
+            resources->unwrittenSize -= unwrittenSize;
         } else {
             if (resources->cleanupFailures != std::numeric_limits<std::size_t>::max()) {
                 ++resources->cleanupFailures;
@@ -90,8 +90,8 @@ struct StoredFile
     dev_t device = 0;
     ino_t inode = 0;
     FilePhase phase = FilePhase::kReserved;
-    std::size_t accountedBytes = 0;
-    std::size_t unwrittenBytes = 0;
+    std::size_t accountedSize = 0;  ///< 本文件计入总额的逻辑容量，单位字节。
+    std::size_t unwrittenSize = 0;  ///< 本文件尚未写入的预留容量，单位字节。
     std::size_t size = 0;
     std::string sha256;
     bool temporaryCreated = false;
@@ -286,9 +286,9 @@ struct FileStore::Impl
         : options(std::move(options))
         , resources(std::make_shared<StorageResources>())
     {
-        if (this->options.directory.empty() || this->options.maxTotalBytes == 0 || this->options.maxFileBytes == 0 ||
-            this->options.maxFileBytes > this->options.maxTotalBytes ||
-            this->options.maxFileBytes > static_cast<std::size_t>(std::numeric_limits<off_t>::max()) ||
+        if (this->options.directory.empty() || this->options.maxTotalSize == 0 || this->options.maxFileSize == 0 ||
+            this->options.maxFileSize > this->options.maxTotalSize ||
+            this->options.maxFileSize > static_cast<std::size_t>(std::numeric_limits<off_t>::max()) ||
             this->options.maxReaders == 0) {
             throw std::invalid_argument("结果存储目录、字节额度或下载容量无效");
         }
@@ -333,9 +333,9 @@ FileStore::FileStore(FileStoreOptions options)
 {
 }
 FileStore::~FileStore() = default;
-std::optional<FileFailure> FileStore::Reserve(const std::string& objectId, std::size_t maxFileBytes)
+std::optional<FileFailure> FileStore::Reserve(const std::string& objectId, std::size_t maxFileSize)
 {
-    if (objectId.empty() || objectId.size() > 128 || maxFileBytes == 0 || maxFileBytes > m_impl->options.maxFileBytes) {
+    if (objectId.empty() || objectId.size() > 128 || maxFileSize == 0 || maxFileSize > m_impl->options.maxFileSize) {
         return FileFailure{FileCode::kInvalidArgument, "结果预留标识或单次字节预算无效"};
     }
     struct statvfs filesystem
@@ -358,21 +358,21 @@ std::optional<FileFailure> FileStore::Reserve(const std::string& objectId, std::
     if (resources.cleanupFailures > 0) {
         return FileFailure{FileCode::kStorageError, "结果清理失败，需修复目录权限后重启恢复接纳"};
     }
-    if (maxFileBytes > m_impl->options.maxTotalBytes - resources.usedBytes) {
+    if (maxFileSize > m_impl->options.maxTotalSize - resources.usedSize) {
         return FileFailure{FileCode::kCapacity, "结果存储总额度不足"};
     }
-    if (availableBytes < m_impl->options.minFreeBytes) {
+    if (availableBytes < m_impl->options.minFreeSize) {
         return FileFailure{FileCode::kCapacity, "结果目录可用空间低于安全水位"};
     }
-    const auto usableBytes = availableBytes - m_impl->options.minFreeBytes;
-    if (resources.unwrittenBytes > usableBytes || maxFileBytes > usableBytes - resources.unwrittenBytes) {
+    const auto usableBytes = availableBytes - m_impl->options.minFreeSize;
+    if (resources.unwrittenSize > usableBytes || maxFileSize > usableBytes - resources.unwrittenSize) {
         return FileFailure{FileCode::kCapacity, "结果目录空间无法覆盖在途输出预留"};
     }
     m_impl->files.emplace(objectId, file);
-    file->accountedBytes = maxFileBytes;
-    file->unwrittenBytes = maxFileBytes;
-    m_impl->resources->usedBytes += maxFileBytes;
-    m_impl->resources->unwrittenBytes += maxFileBytes;
+    file->accountedSize = maxFileSize;
+    file->unwrittenSize = maxFileSize;
+    m_impl->resources->usedSize += maxFileSize;
+    m_impl->resources->unwrittenSize += maxFileSize;
     return std::nullopt;
 }
 
@@ -509,10 +509,10 @@ FilePublishResult FileWriter::Commit()
             state.failure = FileFailure{FileCode::kNotReady, "载荷写入期间预留已经撤销"};
             return *state.failure;
         }
-        file.resources->usedBytes -= file.accountedBytes - state.length;
-        file.resources->unwrittenBytes -= file.unwrittenBytes;
-        file.accountedBytes = state.length;
-        file.unwrittenBytes = 0;
+        file.resources->usedSize -= file.accountedSize - state.length;
+        file.resources->unwrittenSize -= file.unwrittenSize;
+        file.accountedSize = state.length;
+        file.unwrittenSize = 0;
         file.size = state.length;
         file.phase = FilePhase::kReady;
         state.committed = true;
@@ -540,7 +540,7 @@ FileWriteResult FileStore::BeginWrite(const std::string& objectId, std::size_t l
         writer->file = file;
         writer->length = length;
         writer->expectedSha256 = expectedSha256;
-        if (length > file->accountedBytes) {
+        if (length > file->accountedSize) {
             return writer->Fail("载荷长度超过已预留容量", FileCode::kInvalidArgument);
         }
         writer->writer = file::UniqueFileDescriptor(openat(
@@ -673,10 +673,10 @@ FileReadResult FileStore::Acquire(const std::string& objectId)
     lease->counted = true;
     return FileLease(std::move(lease));
 }
-std::size_t FileStore::UsedBytes() const
+std::size_t FileStore::UsedSize() const
 {
     std::lock_guard<std::mutex> lock(m_impl->resources->mutex);
-    return m_impl->resources->usedBytes;
+    return m_impl->resources->usedSize;
 }
 std::size_t FileStore::EntryCount() const
 {
@@ -688,8 +688,8 @@ FileStoreSnapshot FileStore::Snapshot() const
     std::lock_guard<std::mutex> lock(m_impl->resources->mutex);
     const auto& resources = *m_impl->resources;
     FileStoreSnapshot snapshot;
-    snapshot.usedBytes = resources.usedBytes;
-    snapshot.reservedBytes = resources.unwrittenBytes;
+    snapshot.usedSize = resources.usedSize;
+    snapshot.reservedSize = resources.unwrittenSize;
     snapshot.entries = m_impl->files.size();
     snapshot.activeReaders = resources.readers;
     snapshot.cleanupFailures = resources.cleanupFailures;

@@ -6,10 +6,12 @@ import importlib.util
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 from pathlib import Path
 
@@ -36,6 +38,58 @@ class BuildDeliveryTest(unittest.TestCase):
             capture_output=True, text=True)
         self.assertEqual(result.returncode, 2)
         self.assertIn("须同时指定platform-image与plugin-image", result.stderr)
+
+    def test_standalone_ports_stay_reserved_outside_dynamic_connections_until_released(self):
+        driver = load_module("dcp_standalone_ports", ROOT / "test/scripts/test_standalone_e2e.py")
+        first, last = map(int, Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split())
+        reservations = driver.reserve_ports(8)
+        self.addCleanup(lambda: [listener.close() for listener in reservations.values()])
+        self.assertEqual(len(reservations), 8)
+        for port in reservations:
+            self.assertFalse(first <= port <= last)
+            with socket.socket() as listener, self.assertRaises(OSError):
+                listener.bind(("127.0.0.1", port))
+        released = next(iter(reservations))
+        reservations.pop(released).close()
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", released))
+
+    def test_standalone_port_validation_and_exhaustion_release_reserved_sockets(self):
+        driver = load_module("dcp_standalone_ports_failure", ROOT / "test/scripts/test_standalone_e2e.py")
+        first, last = map(int, Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split())
+        for port in (0, -1, 65536, first, last):
+            with self.subTest(port=port), self.assertRaises(ValueError):
+                driver.reserve_ports(1, port)
+        with self.assertRaises(ValueError):
+            driver.reserve_ports(0)
+        listener = mock.Mock()
+        with mock.patch.object(driver.Path, "read_text", return_value="10001 65535"), \
+             mock.patch.object(driver.socket, "socket", return_value=listener):
+            with self.assertRaisesRegex(RuntimeError, "无法在动态范围之外"):
+                driver.reserve_ports(2)
+        listener.bind.assert_called_once_with(("127.0.0.1", 10000))
+        listener.close.assert_called_once()
+
+    def test_standalone_cleanup_does_not_replace_original_startup_failure(self):
+        driver = load_module("dcp_standalone_cleanup", ROOT / "test/scripts/test_standalone_e2e.py")
+        build = self.root / "build"
+        for name in ("bin/dcp_platform", "bin/dcp_model", "test/plugins/model/libtest_algo.so"):
+            path = build / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        arguments = driver.argparse.Namespace(build_dir=build, platform_bin=None, model_bin=None,
+                                             mode="combined", workers=1, port=None, timeout=30)
+        process = mock.Mock(args=["dcp_platform"], returncode=None)
+        process.poll.return_value = None
+        process.wait.side_effect = OSError("模拟清理失败")
+        with mock.patch.object(driver, "prepare_package", return_value=(self.root / "model", {})), \
+             mock.patch.object(driver.subprocess, "Popen", return_value=process), \
+             mock.patch.object(driver, "wait_until", side_effect=RuntimeError("首次启动失败")), \
+             mock.patch.object(driver.sys, "stderr") as errors:
+            with self.assertRaisesRegex(RuntimeError, "首次启动失败"):
+                driver.run(arguments, self.root)
+        process.terminate.assert_called_once()
+        self.assertTrue(any("原失败后的清理问题" in call.args[0] for call in errors.write.call_args_list))
 
     def test_arm_elf_check_rejects_host_and_truncated_artifacts(self):
         checker = load_module("dcp_arm_artifacts", ROOT / "scripts/ci/check-aarch64-artifacts.py")

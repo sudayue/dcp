@@ -12,16 +12,22 @@
 具体 Main 保留加载器与 inspect/verify/describe_config，公共配置混用政策和正式服务启动归 PluginProcessMain。
 公共服务入口统一传输预算、日志/信号、退出保障和启动/停止顺序，不扫描或启动其他插件。
 
-PluginRuntimeRpc 提供 Probe/Cancel/Query；PluginTaskSubscription 主动领取并建立反向流，先预留运行资源，
+PluginRuntimeRpc 提供准确实例的 CancelExecution/QueryExecutionState；PluginTaskSubscription 主动领取并建立输入流，先预留运行资源，
 输入长度和摘要完整校验后才向本机节点领取一次执行权。结果沿同一流交付，ReportTaskResult 只确认有限元数据。
 丢失确认查询原任务，不重执行。单个拥有线程串行领取/查询/报告，通信与待确认记录有界，满额停止领取。
 领取响应丢失保留 fetch_id，并用 QueryTaskOffer 查询同一 offer；fetch_pending 表示原等待尚未结束，
 此时不发起新领取，已连接输入的任务不重新交付。执行授权响应丢失只查询原 taskId、插件实例与节点，
-仅 execution_authorized 且状态为 Authorized 才在原预算扣除总耗时后继续同一已准备任务，不重新授权或计算。
+仅 AUTHORIZED 投递状态才在原预算扣除总耗时后继续同一已准备任务，不重新领取执行权或计算。
 同一实例最多一个等待领取，空闲长轮询最多 30 秒，有活跃传输时最多 20 ms。
 普通 ACK/closed 仅通知线程，不取消仍可能领取任务的 RPC；停止才取消领取与输入握手。
-TaskStream 的 resultReady 保存实际编码终态元数据，完整 ACK 后冻结；ResultReceived 可恢复丢失确认，
-Authorized 或通信关闭不证明完整接管，也不触发自动计算重放。
+PluginTaskSubscription 从已领取任务建立 TaskStreamContract，request 中保存关联、明确正文长度、预算和本地期限。
+CreateReceiver 按值接收 TaskStreamExecutorCallbacks；execute 拥有准备任务或拒绝值，admitInput 在正文预留前复核拒绝。
+resultReady 保存原编码报告及最多一份后续发送失败报告；观察成功早于实际发送，缺少 ACK 不能抹去原报告。
+节点严格确认实际接管的一份，明确拒绝才切换候选，响应不确定仍查询原任务；不重发正文或计算。
+resultConfirmed 推进有限结果确认，closed 只推进通信关闭。
+角色快照保留到真实关闭和活跃发送/回调尾部，锁外释放后才归还排空计数；持有已关闭 Session 不会保留这些捕获。
+RESULT_RECEIVED 可恢复丢失确认，AUTHORIZED 或通信关闭不证明完整接管，也不触发自动计算重放。
+已接管结果的元数据确认独立于计算期限，继续占用有界槽位直到确认或宿主停止期限；不重发正文或执行。
 
 ComputeRuntime 保留有界队列、线程、期限通知和真实返回尾部；WorkflowRuntime 保留工作流栈和调用窗口，
 等待归还 RuntimeActivity，恢复前重新获取。RuntimeAdmission 维护共享会话和输入，ExecutionTracker
@@ -46,8 +52,9 @@ PluginHostApp 串行协调每次启动/停止尝试，PluginHostGeneration 完�
 退出账本分别维护本机 Drained 与上游接管确认；确认失败保留事实并重试，未确认事实占满容量时拒绝新准入。
 运行时确认报告排空后，整代所有者才关闭报告通道；确认不等待控制端整树回收。
 
-LoadedPlugin 支持 Compute、Workflow 和混合实例。登记使用冻结身份/能力描述，恢复不重放业务计算。
-WorkflowContext::ForPlugin(PluginId) 返回借用 PluginCaller，Call(operation, rawParams) 支持单次、集合和惰性窗口。
+LoadedPlugin 支持 Compute、Workflow 和混合实例。登记使用冻结身份/能力描述并直接续租，恢复不重放业务计算。
+公共 RPC 为 v10，插件反向 Probe 和跨进程运行统计已移除；本机诊断继续使用所属对象的必要快照。
+WorkflowContext::ForPlugin(std::string_view) 返回拥有逻辑插件 ID、借用当前上下文的 PluginCaller，Call(operation, rawParams) 支持单次、集合和惰性窗口。
 业务自己编解码，输入所有权、结果索引、窗口额度及失败策略保持；句柄不得跨线程或越过工作流返回。
 上下文提供 Runtime 赋予的 taskId/rootTaskId，只用于业务溯源；算法输入不包含任务授权身份。
 惰性消费使用 CallItemSummary 保存回执或失败，不保留已消费的字节。
@@ -58,8 +65,12 @@ CallBatch 维护提交/完成、结果槽位与真实字节预算；异步回复
 公共值合同来自 contracts；PluginRuntime 根据冻结操作建立输出编码并提供实际实例回执。
 RPC 编码失败作为传输事实报告，不改变已提交的业务结果。TaskInvocationClient 共享子调用与退出报告账本，
 停止先 CloseInvocations，保留报告通道直到执行尾部退出，再 Close 全部通信并确认排空。
+子调用 Call 直接拥有业务 done；Source 完成回调只持有 Call，通知后保持业务捕获，Permit 在捕获析构后最后归还。
+握手返回完整合同或失败，由 BindContract 核对原请求约束并安装；通信和算法运行时各自等待真实尾部。
 
-PluginTaskRpcBinding 只依赖公共任务合同，绑定本机节点服务与节点 UUID。共同通信账本归 transport，
+PluginTaskRpcBinding 只依赖公共 v10 合同，分别绑定 PluginTaskService 的 ClaimExecution/QueryTaskDelivery、
+WorkflowService 的 InvokeChildStream/CancelChild 和 ExecutionReportService 的 ReportExecutionState，接收方为本机节点 UUID。
+执行权领取与控制侧 ConfirmTaskBinding 采用独立方法，公共客户端逐项验证服务、方法及请求/响应。
+共同通信账本归 transport，
 本地正文载荷及文件缓存归 infra/payload、infra/storage；插件不包含/链接 Platform 内部协议或 RPC 支持。
-Probe 通过只读订阅快照报告 subscription_transfers、pending_result_confirmations、fetching_task；
-outbound_rpc_tails 包含子调用和订阅 RPC。观测不修改任务、调度或退出事实。
+宿主收尾读取必要订阅与通信快照，观测不修改任务、调度或退出事实。

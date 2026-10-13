@@ -208,7 +208,7 @@ TEST_F(RuntimeDbTest, PreservesMismatchedAndUnknownProjectionMarkers)
         {8, "dcp.platform.runtime.v7"},
         {8, "other.runtime.v8"},
         {8, ""},
-        {9, "dcp.platform.runtime.v9"}
+        {9, "dcp.platform.runtime.v10"}
     };
     for (const auto& [version, marker] : markers) {
         RemoveFiles();
@@ -610,11 +610,11 @@ TEST_F(RuntimeDbTest, DescriptorProfilesRemainIndependentAndRetainFullReleaseAnd
     first.release.version = "1.0";
     first.release.packageDigest.assign(64, 'a');
     first.operations = {{"echo.copy", PayloadEncoding::kJson, PayloadEncoding::kProtobuf}};
-    first.limits.maxInputBytes = 16;
-    first.limits.maxResultBytes = 4096;
+    first.limits.maxInputSize = 16;
+    first.limits.maxResultSize = 4096;
     auto second = first;
-    second.limits.maxInputBytes = 1024;
-    second.limits.maxResultBytes = 16;
+    second.limits.maxInputSize = 1024;
+    second.limits.maxResultSize = 16;
     auto snapshot = MakeWorker("worker-a", 1, {first, second}, true);
     snapshot.session.instanceId = "worker-instance-a";
     const auto firstInstance = snapshot.instances[0].instanceId;

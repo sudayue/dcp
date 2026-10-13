@@ -30,7 +30,7 @@ struct HttpServerOptions
     /// 监听线程就绪握手期限；失败后同步撤销绑定。
     std::chrono::milliseconds listenReadyTimeout{5000};
     /// 所有正在读取/适配的请求体共用的字节预算。
-    std::size_t maxBufferedPayloadBytes = 64 * 1024 * 1024;
+    std::size_t maxBufferedPayloadSize = 64 * 1024 * 1024;
 };
 
 }  // namespace dcp

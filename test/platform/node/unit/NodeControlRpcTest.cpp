@@ -12,9 +12,10 @@
 #include "node/NodeControlRpc.h"
 #include "node/NodeProbeClient.h"
 #include "node/NodeService.h"
-#include "node_execution_v9.pb.h"
+#include "node_execution_v10.pb.h"
 #include "projection/RuntimeDb.h"
 #include "support/PluginAdvertisementTestSupport.h"
+#include "task_lifecycle_v10.pb.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
@@ -47,10 +48,10 @@ protected:
         std::filesystem::remove(m_path + "-wal");
         std::filesystem::remove(m_path + "-shm");
     }
-    node::v9::RegisterWorkerRequest MakeRegister() const
+    node::v10::RegisterWorkerRequest MakeRegister() const
     {
-        node::v9::RegisterWorkerRequest request;
-        request.set_protocol_version(protocol::v9::kExecutionProtocolVersion);
+        node::v10::RegisterWorkerRequest request;
+
         request.set_endpoint("127.0.0.1:19001");
         request.set_instance_id(m_instanceId);
         request.set_capacity(4);
@@ -58,18 +59,18 @@ protected:
     }
     bool Register()
     {
-        node::v9::RegisterWorkerResponse response;
+        node::v10::RegisterWorkerResponse response;
         m_rpc.RegisterWorker(MakeRegister(), &response);
         return response.success();
     }
-    node::v9::ReportPluginsRequest MakeReport() const
+    node::v10::ReportPluginsRequest MakeReport() const
     {
-        node::v9::ReportPluginsRequest request;
+        node::v10::ReportPluginsRequest request;
         request.set_report_sequence(++m_reportSequence);
-        request.set_protocol_version(protocol::v9::kExecutionProtocolVersion);
+
         request.set_endpoint("127.0.0.1:19001");
         request.set_instance_id(m_instanceId);
-        protocol::v9::WriteInstanceAdvertisement(
+        protocol::v10::WriteInstanceAdvertisement(
             test::AdvertisePlugin(m_descriptor, m_instanceId), request.add_plugins()
         );
         return request;
@@ -85,15 +86,11 @@ protected:
     mutable std::uint64_t m_reportSequence = 0;
 };
 
-TEST_F(NodeControlRpcTest, InvalidVersionUuidAndEndpointAreRejectedBeforeProbe)
+TEST_F(NodeControlRpcTest, InvalidUuidAndEndpointAreRejectedBeforeProbe)
 {
     auto request = MakeRegister();
-    node::v9::RegisterWorkerResponse response;
-    request.set_protocol_version(2);
-    m_rpc.RegisterWorker(request, &response);
-    EXPECT_FALSE(response.success());
-    EXPECT_EQ(response.protocol_version(), 9U);
-    request = MakeRegister();
+    node::v10::RegisterWorkerResponse response;
+
     request.set_instance_id("worker-a");
     m_rpc.RegisterWorker(request, &response);
     EXPECT_FALSE(response.success());
@@ -122,7 +119,7 @@ TEST_F(NodeControlRpcTest, InvalidAndConflictingReportLeavePreviousFullSnapshot)
 {
     ASSERT_TRUE(Register());
     auto request = MakeReport();
-    node::v9::ReportPluginsResponse response;
+    node::v10::ReportPluginsResponse response;
     m_rpc.ReportPlugins(request, &response);
     ASSERT_TRUE(response.success()) << response.message();
     request.mutable_plugins(0)->mutable_plugin()->mutable_definition()->set_package_digest(std::string(64, 'b'));
@@ -145,15 +142,15 @@ TEST_F(NodeControlRpcTest, InvalidAndConflictingReportLeavePreviousFullSnapshot)
 TEST_F(NodeControlRpcTest, CapacityProfilesAreNeverCombined)
 {
     ASSERT_TRUE(Register());
-    m_descriptor.limits.maxInputBytes = 16;
-    m_descriptor.limits.maxResultBytes = 4096;
+    m_descriptor.limits.maxInputSize = 16;
+    m_descriptor.limits.maxResultSize = 4096;
     auto request = MakeReport();
     auto second = m_descriptor;
     second.displayName = "另一展示名称";
-    second.limits.maxInputBytes = 1024;
-    second.limits.maxResultBytes = 16;
-    protocol::v9::WriteInstanceAdvertisement(test::AdvertisePlugin(second, m_instanceId, 1), request.add_plugins());
-    node::v9::ReportPluginsResponse response;
+    second.limits.maxInputSize = 1024;
+    second.limits.maxResultSize = 16;
+    protocol::v10::WriteInstanceAdvertisement(test::AdvertisePlugin(second, m_instanceId, 1), request.add_plugins());
+    node::v10::ReportPluginsResponse response;
     m_rpc.ReportPlugins(request, &response);
     ASSERT_TRUE(response.success()) << response.message();
     const PluginSelection selection{
@@ -164,7 +161,7 @@ TEST_F(NodeControlRpcTest, CapacityProfilesAreNeverCombined)
     EXPECT_EQ(std::get<ReserveFailure>(unavailable), ReserveFailure::kNotFound);
     auto reserved = m_service.ReserveNode(selection, 100, 16);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(reserved));
-    EXPECT_EQ(std::get<NodeReservation>(reserved).Target().descriptor.limits.maxResultBytes, 16U);
+    EXPECT_EQ(std::get<NodeReservation>(reserved).Target().descriptor.limits.maxResultSize, 16U);
 }
 
 TEST_F(NodeControlRpcTest, ReplacementRejectsOldHeartbeatAndFullReport)
@@ -175,14 +172,14 @@ TEST_F(NodeControlRpcTest, ReplacementRejectsOldHeartbeatAndFullReport)
     m_instanceId = GenerateUuidV4();
     m_probe.instanceId = m_instanceId;
     ASSERT_TRUE(Register());
-    node::v9::WorkerHeartbeatRequest request;
-    request.set_protocol_version(9);
+    node::v10::WorkerHeartbeatRequest request;
+
     request.set_endpoint("127.0.0.1:19001");
     request.set_instance_id(oldInstance);
-    node::v9::WorkerHeartbeatResponse heartbeat;
+    node::v10::WorkerHeartbeatResponse heartbeat;
     m_rpc.WorkerHeartbeat(request, &heartbeat);
     EXPECT_FALSE(heartbeat.registered());
-    node::v9::ReportPluginsResponse response;
+    node::v10::ReportPluginsResponse response;
     m_rpc.ReportPlugins(oldReport, &response);
     EXPECT_FALSE(response.success());
     EXPECT_TRUE(m_service.ListPluginPublications().empty());
@@ -192,7 +189,7 @@ TEST_F(NodeControlRpcTest, UnavailableProjectionDoesNotPreventRegistrationOrRout
 {
     m_db.Close();
     ASSERT_TRUE(Register());
-    node::v9::ReportPluginsResponse response;
+    node::v10::ReportPluginsResponse response;
     m_rpc.ReportPlugins(MakeReport(), &response);
     ASSERT_TRUE(response.success()) << response.message();
     const PluginSelection selection{
@@ -205,7 +202,7 @@ TEST_F(NodeControlRpcTest, SourceSequenceFencesDelayedSameInstanceReport)
 {
     ASSERT_TRUE(Register());
     auto oldReport = MakeReport();
-    node::v9::ReportPluginsResponse response;
+    node::v10::ReportPluginsResponse response;
     m_rpc.ReportPlugins(oldReport, &response);
     ASSERT_TRUE(response.success());
     auto latest = MakeReport();
@@ -220,28 +217,26 @@ TEST_F(NodeControlRpcTest, SourceSequenceFencesDelayedSameInstanceReport)
     EXPECT_TRUE(m_service.ListPluginPublications().empty());
 }
 
-class ProbeWorker final : public node::v9::NodeExecutionService
+class ProbeWorker final : public node::v10::NodeExecutionService
 {
 public:
     void WorkerProbe(
-        google::protobuf::RpcController*, const node::v9::WorkerProbeRequest* request,
-        node::v9::WorkerProbeResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const node::v10::WorkerProbeRequest*,
+        node::v10::WorkerProbeResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         ++calls;
-        response->set_protocol_version(version);
+
         response->set_instance_id(instanceId);
         response->set_capacity(capacity);
-        EXPECT_EQ(request->protocol_version(), 9U);
     }
-    std::uint32_t version = 9;
     std::uint32_t capacity = 2;
     std::string instanceId = GenerateUuidV4();
     int calls = 0;
 };
 
-TEST(WorkerProbeTest, RejectsWrongProtocolAndMalformedIdentityWithoutRetries)
+TEST(WorkerProbeTest, RejectsZeroCapacityAndMalformedIdentityWithoutRetries)
 {
     ProbeWorker service;
     brpc::Server server;
@@ -250,9 +245,9 @@ TEST(WorkerProbeTest, RejectsWrongProtocolAndMalformedIdentityWithoutRetries)
     const auto endpoint = "127.0.0.1:" + std::to_string(server.listen_address().port);
     NodeProbeClient client({100, 500});
     EXPECT_TRUE(client.Probe(endpoint).succeeded);
-    service.version = 2;
+    service.capacity = 0;
     EXPECT_FALSE(client.Probe(endpoint).succeeded);
-    service.version = 9;
+    service.capacity = 2;
     service.instanceId = "bad-instance";
     EXPECT_FALSE(client.Probe(endpoint).succeeded);
     EXPECT_EQ(service.calls, 3);

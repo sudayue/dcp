@@ -106,7 +106,7 @@ int main(int argc, char** argv)
                 for (const auto& descriptor : service.ListPluginPublications()) {
                     if (dcp::descriptor.Matches(selection)) {
                         const auto* schema = dcp::FindPluginOperation(descriptor.operations, selection.operation);
-                        if (schema && descriptor.limits.maxInputBytes >= 1 && descriptor.limits.maxResultBytes >= 1) {
+                        if (schema && descriptor.limits.maxInputSize >= 1 && descriptor.limits.maxResultSize >= 1) {
                             checksum += schema->output.id.size();
                             found = true;
                             break;

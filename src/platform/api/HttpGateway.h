@@ -39,8 +39,9 @@ struct GatewayHttpResponse
 /** @brief 本地任务载荷缓存的运维值，不参与任务准入或路由。 */
 struct PlatformPayloadStatistics
 {
-    std::size_t cachedBytes = 0;
-    std::size_t reservedBytes = 0;
+    /// 已登记载荷及预留容量，单位字节。
+    std::size_t cachedSize = 0;
+    std::size_t reservedSize = 0;
     std::size_t registeredFiles = 0;
     std::size_t activeReads = 0;
 };
@@ -57,11 +58,13 @@ struct HttpGatewayQueries
 class HttpGateway final
 {
 public:
-    /** @brief 借用正式服务和只读端口；结果下载通过 JobService 校验状态与保留期。 */
+    /** @brief 借用正式服务和只读端口；结果下载通过 JobService 校验状态与保留期。
+     * @param maxResultSize 完整成功结果的字节上限。
+     */
     HttpGateway(
         NodeService& nodes, JobService& jobs, HttpGatewayQueries queries = {},
         std::chrono::milliseconds timeout = std::chrono::milliseconds(120000),
-        std::size_t maxResultBytes = 256 * 1024 * 1024
+        std::size_t maxResultSize = 256 * 1024 * 1024
     );
     /** @brief 在 Server 启动前注册所有 v4 路由；下载持有读取租约。 */
     void RegisterRoutes(HttpServer& server);
@@ -81,7 +84,7 @@ private:
     JobService& m_jobService;
     HttpGatewayQueries m_queries;
     std::chrono::milliseconds m_timeout;
-    std::size_t m_maxResultBytes;
+    std::size_t m_maxResultSize;
 };
 }  // namespace dcp
 

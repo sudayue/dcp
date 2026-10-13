@@ -20,17 +20,16 @@
 
 #include "execution/ExecutionControlClient.h"
 #include "execution/NodeExecutionService.h"
-#include "execution/PluginClient.h"
 #include "execution/PluginDirectory.h"
 #include "execution/PluginService.h"
 #include "infra/identity/Uuid.h"
-#include "plugin_runtime_v9.pb.h"
 #include "support/AsyncExecution.h"
 #include "support/ExecutionFixture.h"
 #include "support/ExecutionResultTestSupport.h"
 #include "support/InvocationTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
 #include "support/PluginCapabilitiesTestSupport.h"
+#include "task_lifecycle_v10.pb.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
@@ -62,7 +61,7 @@ protected:
         registration.instanceName = "生命周期测试";
         registration.rpcEndpoint = "127.0.0.1:9201";
         registration.descriptor = test::TestDescriptor();
-        ASSERT_TRUE(m_directory.ReplaceVerified(test::EnabledRegistration(registration)).IsSuccess());
+        ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(registration)).IsSuccess());
         m_taskId = GenerateUuidV4();
         m_nodeId = GenerateUuidV4();
         m_controlId = GenerateUuidV4();
@@ -132,7 +131,7 @@ protected:
         invocation.binding.pluginInstanceId = test::kTestInstanceId;
         invocation.binding.nodeInstanceId = m_nodeId;
         invocation.binding.controlInstanceId = m_controlId;
-        invocation.remainingTimeoutMs = 10000;
+        invocation.remainingTimeout = 10000;
         m_authorization = test::Authorization(invocation);
         auto prepared =
             m_tasks.PrepareTask(m_authorization, node_execution::TimePoint::clock::now() + std::chrono::seconds(10));
@@ -143,7 +142,7 @@ protected:
         ASSERT_TRUE(std::holds_alternative<std::shared_ptr<NodeExecutionService::Task>>(fetched));
         ASSERT_TRUE(m_tasks.ConnectTask(m_taskId, test::kTestInstanceId));
         m_authorization.requesterInstanceId = test::kTestInstanceId;
-        ASSERT_FALSE(m_tasks.AuthorizeExecution(m_authorization));
+        ASSERT_FALSE(m_tasks.ClaimExecution(m_authorization));
         task->RecordDelivery(
             {TaskDelivered{
                  PayloadEncoding::kProtobuf,
@@ -205,7 +204,7 @@ protected:
 TEST_F(TaskServiceLifecycleTest, QueriedExitRetainsReceiptUntilDelayedPluginReport)
 {
     Launch();
-    EXPECT_TRUE(m_tasks.AuthorizeExecution(m_authorization));
+    EXPECT_TRUE(m_tasks.ClaimExecution(m_authorization));
     m_acknowledged = true;
     m_tail = {};
     m_queryDrained = true;
@@ -328,11 +327,11 @@ TEST(ExecutionObservationTest, OneBlockedPluginDoesNotOccupyAllObservationWorker
     command.instanceId = slowId;
     command.instanceName = "慢实例";
     command.rpcEndpoint = "127.0.0.1:9201";
-    ASSERT_TRUE(directory.ReplaceVerified(test::EnabledRegistration(command)).IsSuccess());
+    ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
     command.instanceId = fastId;
     command.instanceName = "快实例";
     command.rpcEndpoint = "127.0.0.1:9202";
-    ASSERT_TRUE(directory.ReplaceVerified(test::EnabledRegistration(command)).IsSuccess());
+    ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
     std::vector<std::shared_ptr<NodeExecutionService::Task>> tails;
     PluginService plugins({}, directory);
     ASSERT_TRUE(plugins.Start());
@@ -385,7 +384,7 @@ TEST(ExecutionObservationTest, OneBlockedPluginDoesNotOccupyAllObservationWorker
         EXPECT_TRUE(std::holds_alternative<std::shared_ptr<NodeExecutionService::Task>>(fetched));
         EXPECT_TRUE(tasks.ConnectTask(id, pluginId));
         metadata.requesterInstanceId = pluginId;
-        EXPECT_FALSE(tasks.AuthorizeExecution(metadata));
+        EXPECT_FALSE(tasks.ClaimExecution(metadata));
         task->RecordDelivery(
             {TaskDelivered{
                  PayloadEncoding::kProtobuf, 0, {metadata.selection.release, metadata.selection.operation, pluginId}
@@ -451,7 +450,7 @@ protected:
         m_registration.descriptor = test::TestDescriptor();
         m_registration.descriptor.limits.maxRunning = 8;
         m_registration.descriptor.limits.maxQueued = 8;
-        ASSERT_TRUE(m_directory.ReplaceVerified(test::EnabledRegistration(m_registration)).IsSuccess());
+        ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(m_registration)).IsSuccess());
         m_tasks.ConfigureTasks(
             m_node, [this] { return m_control; },
             [](auto&) { return std::optional<execution_contract::ExecutionOutcome>{}; }
@@ -499,7 +498,7 @@ protected:
     {
         auto metadata = task.Metadata();
         metadata.requesterInstanceId = test::kTestInstanceId;
-        return m_tasks.AuthorizeExecution(metadata);
+        return m_tasks.ClaimExecution(metadata);
     }
     TaskReport Report(const NodeExecutionService::Task& task) const
     {
@@ -638,8 +637,8 @@ TEST_F(TaskSubscriptionTest, PublishBeforeWaitingAndSingleExecutionAuthorization
     EXPECT_FALSE(m_tasks.ConnectTask(id, test::kTestInstanceId));
     auto wrongInput = task->Metadata();
     wrongInput.requesterInstanceId = test::kTestInstanceId;
-    ++wrongInput.inputBytes;
-    EXPECT_TRUE(m_tasks.AuthorizeExecution(wrongInput));
+    ++wrongInput.inputSize;
+    EXPECT_TRUE(m_tasks.ClaimExecution(wrongInput));
     EXPECT_EQ(m_tasks.QueryDelivery(id, test::kTestInstanceId), Delivery::kReceiving);
     EXPECT_FALSE(Authorize(*task));
     EXPECT_TRUE(Authorize(*task));
@@ -652,7 +651,7 @@ TEST_F(TaskSubscriptionTest, PublishBeforeWaitingAndSingleExecutionAuthorization
     }
     EXPECT_EQ(metadata->selection, task->Metadata().selection);
     EXPECT_EQ(metadata->inputEncoding, task->Metadata().inputEncoding);
-    EXPECT_EQ(metadata->inputBytes, 2U);
+    EXPECT_EQ(metadata->inputSize, 2U);
     EXPECT_FALSE(m_tasks.QueryTask(id, GenerateUuidV4()));
 }
 
@@ -755,7 +754,7 @@ TEST_F(TaskSubscriptionTest, ResultAcknowledgmentIsIdempotentAndLateResultCannot
     EXPECT_EQ(m_tasks.QueryDelivery(id, test::kTestInstanceId), Delivery::kReported);
     EXPECT_EQ(m_tasks.CaptureDeliverySnapshot().pendingConfirmations, 0U);
     EXPECT_FALSE(m_tasks.ReportTaskResult(id, GenerateUuidV4(), result));
-    ++std::get<TaskDelivered>(result.value).bytes;
+    ++std::get<TaskDelivered>(result.value).size;
     EXPECT_FALSE(m_tasks.ReportTaskResult(id, test::kTestInstanceId, result));
     std::get<TaskDelivered>(result.value).encoding = PayloadEncoding::kJson;
     EXPECT_FALSE(m_tasks.ReportTaskResult(id, test::kTestInstanceId, result));
@@ -821,7 +820,7 @@ TEST_F(TaskSubscriptionTest, StoppingWakesLongPollAndOldInstanceCannotReceiveRep
     EXPECT_EQ(std::get<execution_contract::ExecutionOutcome>(result).Code(), ExecutionCode::kStopping);
     auto replaced = m_registration;
     replaced.instanceId = GenerateUuidV4();
-    ASSERT_TRUE(m_directory.ReplaceVerified(test::EnabledRegistration(replaced)).IsSuccess());
+    ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(replaced)).IsSuccess());
     auto stale = m_tasks.FetchTask(Token(), Deadline());
     ASSERT_TRUE(std::holds_alternative<execution_contract::ExecutionOutcome>(stale));
     EXPECT_EQ(std::get<execution_contract::ExecutionOutcome>(stale).Code(), ExecutionCode::kInstanceMismatch);
@@ -947,7 +946,7 @@ TEST_F(TaskSubscriptionTest, AdmissionRejectsBeforeInvalidOrOversizedInputCanCon
         ASSERT_TRUE(Prepare());
     }
     execution_contract::ExecutionAuthorization invalid;
-    invalid.inputBytes = 1024 * 1024 * 1024;
+    invalid.inputSize = 1024 * 1024 * 1024;
     const auto prepared = m_tasks.PrepareTask(invalid, Deadline());
     ASSERT_TRUE(std::holds_alternative<TaskReport>(prepared));
     const auto& rejected = std::get<TaskReport>(prepared);
@@ -1031,7 +1030,7 @@ TEST_F(TaskSubscriptionTest, LateResultAfterObservedCancellationCannotRevivePend
 TEST_F(TaskSubscriptionTest, ClassifiedFailureRequiresExactOriginalCodeAndLastConfirmationCollectsRealDrain)
 {
     for (const auto code : {ExecutionCode::kInstanceMismatch, ExecutionCode::kTransportFailure}) {
-        ASSERT_TRUE(m_directory.ReplaceVerified(test::EnabledRegistration(m_registration)).IsSuccess());
+        ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(m_registration)).IsSuccess());
         auto task = Prepare();
         ASSERT_TRUE(task);
         const auto id = task->Metadata().binding.taskId;

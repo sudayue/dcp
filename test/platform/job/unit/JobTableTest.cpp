@@ -136,8 +136,8 @@ TEST(JobTableTest, LogicalExpiryIsVisibleBeforeSweepAndTombstoneEndsAfterPromise
 TEST(JobTableTest, FailureMetadataIsBoundedAndCleanupIsBatched)
 {
     auto options = Options();
-    options.maxErrorMessageBytes = 3;
-    options.maxDiagnosticBytes = 4;
+    options.maxErrorMessageSize = 3;
+    options.maxDiagnosticSize = 4;
     options.cleanupBatchSize = 1;
     JobTable table(options);
     const JobTimePoint now{};

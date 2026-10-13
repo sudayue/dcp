@@ -10,7 +10,7 @@
 
 #include <netcdf.h>
 
-#include "environment/EnvironmentReader.h"
+#include "environment/Environment.h"
 #include "infra/identity/Uuid.h"
 
 namespace dcp::test {

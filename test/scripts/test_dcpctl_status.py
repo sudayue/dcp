@@ -87,13 +87,33 @@ class StatusContractTest(unittest.TestCase):
         config.parent.mkdir(parents=True)
         config.write_text("配置")
         description = {"instance_name": "node", "endpoint": "127.0.0.1:9000", "platform_endpoint": "127.0.0.1:8000"}
-        with mock.patch.object(control.subprocess, "check_output", return_value=json.dumps(description)):
+        with mock.patch.object(control.subprocess, "check_output", return_value=json.dumps(description)) as describe:
             rows = control.status(self.prefix, "plugin", "node")
+        describe.assert_called_once_with([str(program), "--config=" + str(config), "--describe_config"],
+                                         cwd=self.prefix, timeout=5, text=True)
         self.assertEqual(rows[0]["program"], "custom_program")
         self.assertEqual(rows[0]["status"], "stopped")
         self.assertEqual(rows[0]["pid"], None)
+        self.assertEqual(rows[0]["config"], str(config))
+        self.assertEqual(rows[0]["endpoint"], description["endpoint"])
+        self.assertEqual(rows[0]["platform_endpoint"], description["platform_endpoint"])
+        self.assertEqual(rows[0]["projection"], "available")
+        self.assertNotIn("runtime", rows[0])
         self.assertEqual(len(rows[0]["releases"]), 1)
         self.assertEqual(rows[0]["releases"][0]["plugin_id"], "test.native")
+
+    def test_local_running_process_survives_missing_directory_projection(self):
+        description = {"instance_name": "node", "endpoint": "127.0.0.1:9000", "platform_endpoint": "127.0.0.1:8000"}
+        program = self.prefix / "plugins/custom/bin/program"
+        record = self.prefix / "run/plugin-node.pid"
+        command = [str(program), "--config=" + str(self.prefix / "conf/node.yaml")]
+        with mock.patch.object(control, "target", return_value=(program, command, record, description)), \
+             mock.patch.object(control.ManagedProcess, "snapshot", return_value={"pid": 123}):
+            rows = control.status(self.prefix, "plugin", "node")
+        self.assertEqual(rows[0]["status"], "running")
+        self.assertEqual(rows[0]["pid"], 123)
+        self.assertEqual(rows[0]["projection"], "missing")
+        self.assertEqual(rows[0]["releases"], [])
 
 
 if __name__ == "__main__":

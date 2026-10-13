@@ -1,6 +1,6 @@
 /**
  * @file NodeExecutionClient.h
- * @brief 控制到执行节点的 v9 任务发布客户端
+ * @brief 控制到执行节点的 v10 任务发布客户端
  */
 
 #ifndef DCP_PLATFORM_JOB_NODE_EXECUTION_CLIENT_H
@@ -22,11 +22,12 @@ class Channel;
 
 namespace dcp {
 
-/** @brief 节点 v9 客户端配置。 */
+/** @brief 节点 v10 客户端配置。 */
 struct NodeExecutionClientOptions
 {
-    int connectTimeoutMs = 3000;
-    int timeoutMs = 120000;
+    /// 建立连接及单次请求的最长等待，单位毫秒。
+    int connectTimeout = 3000;
+    int timeout = 120000;
 };
 
 /** @brief 向固定执行节点 endpoint 发布任务并维护正文流。 */
@@ -48,10 +49,13 @@ public:
         std::chrono::steady_clock::time_point deadline, TaskStream& streams, TaskPayloadReceiverFactory receiveResult,
         TaskDone done
     );
-    /** @brief 中转只建立下游握手，不拥有完整输入或结果；正文由 relay 传播背压。 */
-    std::optional<TaskReport> OpenStream(
+    /** @brief 中转只建立下游握手，不拥有完整输入或结果；正文由 relay 传播背压。
+     * @param contract 已由控制端冻结的合同，成功时按值原样交回，保留本地预算和期限。
+     * @return 已绑定合同或握手失败；调用方绑定返回合同后才能开放正文。
+     */
+    std::variant<TaskStreamContract, TaskReport> OpenStream(
         const NodeDispatchTarget& target, execution_contract::ExecutionAuthorization metadata,
-        std::chrono::steady_clock::time_point deadline, TaskRelay::Session& relay
+        TaskRelay::Session& relay, TaskStreamContract contract
     );
     /** @brief 按 endpoint 与实例身份移除缓存；在途调用继续持有 Channel，旧事件不影响新实例。 */
     bool RemoveChannel(const NodeDispatchTarget& target);

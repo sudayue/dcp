@@ -6,7 +6,7 @@ listen_endpoint: 127.0.0.1:8740
 advertise_endpoint: 127.0.0.1:8740
 platform_endpoint: 127.0.0.1:8720
 rpc_threads: 4
-execution_timeout_ms: 120000
-shutdown_timeout_ms: 5000
+execution_timeout: 120000 # 毫秒。
+shutdown_timeout: 5000 # 毫秒。
 log_file: logs/plugins/model_node01.log
 model_dir: models/replace_with_imported_model

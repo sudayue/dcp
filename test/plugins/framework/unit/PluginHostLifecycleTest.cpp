@@ -22,10 +22,10 @@
 #include <gtest/gtest.h>
 
 #include "contracts/PluginContract.h"
-#include "plugin_registration_v9.pb.h"
-#include "plugin_runtime_v9.pb.h"
+#include "plugin_registration_v10.pb.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "support/InvocationTestSupport.h"
+#include "task_lifecycle_v10.pb.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp::plugin {
@@ -107,7 +107,7 @@ public:
                 m_gate->observeApp();
             }
         }
-        return dcp::plugin::ExecutorOutcome::Succeeded(request.input.Bytes());
+        return dcp::plugin::ExecutorOutcome::Succeeded(request.inputData);
     }
 
 private:
@@ -130,16 +130,16 @@ ExecutionOutcome Invoke(const PluginProcessOptions& options, const PluginHostSta
     invocation.target = {
         status.descriptor.release.pluginId, status.descriptor.release.version, status.descriptor.release.packageDigest
     };
-    invocation.request = {"host-request", "echo.copy", {PayloadEncoding::kProtobuf, "opaque"}};
-    invocation.maxResultBytes = status.policy.enabledOperations.front().maxResultBytes;
-    invocation.remainingTimeoutMs = 1000;
+    invocation.request = {"host-request", "echo.copy", PayloadEncoding::kProtobuf, "opaque"};
+    invocation.maxResultSize = status.policy.enabledOperations.front().maxResultSize;
+    invocation.remainingTimeout = 1000;
     const auto rootId = GenerateUuidV4();
     invocation.binding = {rootId, rootId, GenerateUuidV4(), test::kAuthorizationNodeId, status.instanceId};
     EXPECT_EQ(options.platformEndpoint, AuthorizationNode().Endpoint());
     auto metadata = test::Authorization(invocation);
     metadata.requesterInstanceId = test::kAuthorizationNodeId;
     const auto reports = AuthorizationNode().ReportCount();
-    auto result = AuthorizationNode().Publish(metadata, invocation.request.input.Bytes());
+    auto result = AuthorizationNode().Publish(metadata, invocation.request.inputData);
     if (result.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "测试发布结果尚未完整到达", {}, {}, true);
     }
@@ -149,12 +149,12 @@ ExecutionOutcome Invoke(const PluginProcessOptions& options, const PluginHostSta
     }
     EXPECT_TRUE(AuthorizationNode().WaitReported(reports));
     auto& success = std::get<TaskSuccess>(outcome.value);
-    auto bytes = std::move(success.result).TakeBytes(invocation.maxResultBytes);
+    auto bytes = std::move(success.result).TakeBytes(invocation.maxResultSize);
     if (const auto* failure = std::get_if<storage::FileFailure>(&bytes)) {
         return ExecutionOutcome::Failed(ExecutionCode::kInternal, failure->message);
     }
     return ExecutionOutcome::Succeeded(
-        {success.resultEncoding, std::get<std::string>(std::move(bytes))}, std::move(outcome.message),
+        success.resultEncoding, std::get<std::string>(std::move(bytes)), std::move(outcome.message),
         std::move(success.receipt)
     );
 }
@@ -185,7 +185,7 @@ TEST(PluginHostLifecycleTest, RuntimeRpcCreatesNewInstanceOnRestart)
     EXPECT_EQ(first->instanceName, options.instanceName);
     const auto result = Invoke(options, *first);
     EXPECT_TRUE(result.IsSucceeded()) << result.message;
-    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result.Bytes(), "opaque");
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).resultData, "opaque");
     EXPECT_TRUE(app.Start(error));
     EXPECT_EQ(loads.load(), 1);
     EXPECT_TRUE(app.Stop());
@@ -227,8 +227,8 @@ TEST(PluginHostLifecycleTest, ExplicitZeroDisablesQueueAndCapacityCannotExceedRe
 {
     auto options = Options();
     options.maxQueued = 0;
-    options.maxQueuedBytes = 0;
-    options.maxResultBytes = 32;
+    options.maxQueuedSize = 0;
+    options.maxResultSize = 32;
     std::atomic<int> loads{0};
     PluginHostApp app(options, Loader(loads));
     std::string error;
@@ -239,10 +239,10 @@ TEST(PluginHostLifecycleTest, ExplicitZeroDisablesQueueAndCapacityCannotExceedRe
         return;
     }
     EXPECT_EQ(status->descriptor.limits.maxQueued, 8);
-    EXPECT_EQ(status->descriptor.limits.maxQueuedBytes, 8192);
-    EXPECT_EQ(status->descriptor.limits.maxResultBytes, 1024);
+    EXPECT_EQ(status->descriptor.limits.maxQueuedSize, 8192);
+    EXPECT_EQ(status->descriptor.limits.maxResultSize, 1024);
     EXPECT_EQ(status->policy.maxLiveSessions, 1U);
-    EXPECT_EQ(status->policy.enabledOperations.front().maxResultBytes, 32U);
+    EXPECT_EQ(status->policy.enabledOperations.front().maxResultSize, 32U);
     EXPECT_TRUE(Invoke(options, *status).IsSucceeded());
     EXPECT_TRUE(app.Stop());
     options.maxRunning = 2;
@@ -254,8 +254,8 @@ TEST(PluginHostLifecycleTest, ExplicitZeroDisablesQueueAndCapacityCannotExceedRe
 TEST(PluginHostLifecycleTest, OperationCapabilityUsesSmallerInstanceBudgetAndRejectsInvalidProfile)
 {
     auto options = Options();
-    options.maxInputBytes = 128;
-    options.maxResultBytes = 768;
+    options.maxInputSize = 128;
+    options.maxResultSize = 768;
     options.operationCapabilities = {{"echo.copy", 256, 512}};
     std::atomic<int> loads{0};
     PluginHostApp app(options, Loader(loads));
@@ -266,9 +266,9 @@ TEST(PluginHostLifecycleTest, OperationCapabilityUsesSmallerInstanceBudgetAndRej
     if (!status) {
         return;
     }
-    EXPECT_EQ(status->descriptor.limits.maxInputBytes, 1024U);
-    EXPECT_EQ(status->policy.enabledOperations.front().maxInputBytes, 128U);
-    EXPECT_EQ(status->policy.enabledOperations.front().maxResultBytes, 512U);
+    EXPECT_EQ(status->descriptor.limits.maxInputSize, 1024U);
+    EXPECT_EQ(status->policy.enabledOperations.front().maxInputSize, 128U);
+    EXPECT_EQ(status->policy.enabledOperations.front().maxResultSize, 512U);
     EXPECT_TRUE(Invoke(options, *status).IsSucceeded());
     EXPECT_TRUE(app.Stop());
     for (const auto& capabilities : std::vector<std::vector<PluginOperationCapability>>{
@@ -389,27 +389,27 @@ TEST(PluginHostLifecycleTest, ConcurrentStartSharesOneLoadAndStopIsIdempotent)
 
 TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsListeningGeneration)
 {
-    class RegistrationGate final : public node::v9::PluginRegistrationService
+    class RegistrationGate final : public node::v10::PluginRegistrationService
     {
     public:
         void RegisterPlugin(
-            google::protobuf::RpcController*, const node::v9::RegisterPluginRequest*,
-            node::v9::RegisterPluginResponse* response, google::protobuf::Closure* done
+            google::protobuf::RpcController*, const common::v10::RegisterPluginRequest*,
+            common::v10::RegisterPluginResponse* response, google::protobuf::Closure* done
         ) override
         {
             brpc::ClosureGuard guard(done);
-            response->set_protocol_version(9);
+
             response->set_success(true);
         }
         void PluginHeartbeat(
-            google::protobuf::RpcController*, const node::v9::PluginHeartbeatRequest*,
-            node::v9::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+            google::protobuf::RpcController*, const common::v10::PluginHeartbeatRequest*,
+            common::v10::PluginHeartbeatResponse* response, google::protobuf::Closure* done
         ) override
         {
             brpc::ClosureGuard guard(done);
             entered.set_value();
             release.wait();
-            response->set_protocol_version(9);
+
             response->set_registered(true);
         }
         std::promise<void> entered;
@@ -434,6 +434,8 @@ TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsLi
         const auto entered = registration.entered.get_future().wait_for(std::chrono::seconds(1));
         EXPECT_EQ(entered, std::future_status::ready);
         if (entered == std::future_status::ready) {
+            const auto status = app.Status();
+            EXPECT_TRUE(status);
             const auto before = std::chrono::steady_clock::now();
             EXPECT_FALSE(app.Stop());
             EXPECT_LT(std::chrono::steady_clock::now() - before, std::chrono::milliseconds(500));
@@ -443,13 +445,15 @@ TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsLi
             EXPECT_EQ(channel.Init(options.listenEndpoint.c_str(), nullptr), 0);
             brpc::Controller controller;
             controller.set_timeout_ms(500);
-            v9::PluginRuntimeService_Stub stub(&channel);
-            v9::ProbeRequest request;
-            v9::ProbeResponse response;
-            request.set_protocol_version(9);
-            stub.Probe(&controller, &request, &response, nullptr);
+            execution::v10::ExecutionControlService_Stub stub(&channel);
+            execution::v10::QueryExecutionStateRequest request;
+            request.set_task_id(GenerateUuidV4());
+            request.set_expected_instance_id(status ? status->instanceId : std::string{});
+            execution::v10::ExecutionStateResponse response;
+            stub.QueryExecutionState(&controller, &request, &response, nullptr);
             EXPECT_FALSE(controller.Failed());
-            EXPECT_TRUE(response.stopping());
+            EXPECT_TRUE(response.has_unknown());
+            EXPECT_TRUE(response.unknown());
         }
     }
     release.set_value();
@@ -486,7 +490,7 @@ public:
     {
         m_execution->entered.set_value();
         m_execution->release.wait();
-        return ExecutorOutcome::Succeeded(request.input.Bytes());
+        return ExecutorOutcome::Succeeded(request.inputData);
     }
 
 private:

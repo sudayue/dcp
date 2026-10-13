@@ -21,7 +21,7 @@ inline PluginCapabilities EnabledCapabilities(const PluginDefinition& definition
     capabilities.maxLiveSessions = definition.limits.maxRunning + definition.limits.maxQueued;
     for (const auto& operation : definition.operations) {
         capabilities.enabledOperations.push_back(
-            {operation.name, definition.limits.maxInputBytes, definition.limits.maxResultBytes}
+            {operation.name, definition.limits.maxInputSize, definition.limits.maxResultSize}
         );
     }
     return capabilities;

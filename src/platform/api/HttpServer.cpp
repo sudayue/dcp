@@ -39,7 +39,7 @@ HttpServerOptions ValidateOptions(HttpServerOptions options)
     if (options.maxQueuedRequests == 0) {
         throw std::invalid_argument("北向 HTTP 待处理请求上限必须大于 0（0 在 cpp-httplib 中表示不限制）");
     }
-    if (options.maxBufferedPayloadBytes < options.payloadMaxLength) {
+    if (options.maxBufferedPayloadSize < options.payloadMaxLength) {
         throw std::invalid_argument("北向 HTTP 总读取字节预算不得小于单请求上限");
     }
     if (options.payloadMaxLength == 0) {
@@ -98,7 +98,7 @@ struct HttpServer::Impl
     bool m_cancelled = false;
     std::thread m_listenThread;
     std::mutex m_bodyMutex;
-    std::size_t m_bufferedBytes = 0;
+    std::size_t m_bufferedSize = 0;
 };
 
 namespace {
@@ -185,11 +185,11 @@ void HttpServer::HandleBodyMethods(const std::string& pattern, StreamingHandler 
         struct Permit
         {
             Impl& owner;
-            std::size_t bytes = 0;
+            std::size_t size = 0;  ///< 本请求占用的缓冲容量，单位字节。
             ~Permit()
             {
                 std::lock_guard<std::mutex> lock(owner.m_bodyMutex);
-                owner.m_bufferedBytes -= bytes;
+                owner.m_bufferedSize -= size;
             }
         } permit{*m_impl};
         bool consumed = false;
@@ -220,13 +220,13 @@ void HttpServer::HandleBodyMethods(const std::string& pattern, StreamingHandler 
             }
             {
                 std::lock_guard<std::mutex> lock(m_impl->m_bodyMutex);
-                if (bytes > m_impl->m_options.maxBufferedPayloadBytes - m_impl->m_bufferedBytes) {
+                if (bytes > m_impl->m_options.maxBufferedPayloadSize - m_impl->m_bufferedSize) {
                     response.status = 503;
                     response.set_content("HTTP 请求体总字节预算已满", "text/plain");
                     return std::nullopt;
                 }
-                m_impl->m_bufferedBytes += bytes;
-                permit.bytes = bytes;
+                m_impl->m_bufferedSize += bytes;
+                permit.size = bytes;
             }
             std::string body;
             body.reserve(bytes);

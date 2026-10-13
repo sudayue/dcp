@@ -21,16 +21,16 @@ struct PluginExecutionLimits
 {
     std::size_t maxRunning = 1;
     std::size_t maxQueued = 64;
-    std::size_t maxQueuedBytes = 64 * 1024 * 1024;
-    std::size_t maxPayloadBytes = 16 * 1024 * 1024;
-    std::size_t maxResultBytes = 64 * 1024 * 1024;
+    std::size_t maxQueuedSize = 64 * 1024 * 1024;   ///< 排队正文总容量上限，单位字节。
+    std::size_t maxPayloadSize = 16 * 1024 * 1024;  ///< 单次输入正文容量上限，单位字节。
+    std::size_t maxResultSize = 64 * 1024 * 1024;   ///< 单次结果容量上限，单位字节。
 };
 
 /** @brief 单次调用预算，期限从接纳前计时，覆盖排队与实际执行。 */
 struct PluginExecutionBudget
 {
     std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max();
-    std::size_t maxResultBytes = 64 * 1024 * 1024;
+    std::size_t maxResultSize = 64 * 1024 * 1024;  ///< 本次调用结果容量上限，单位字节。
     std::optional<execution_contract::ExecutionBinding> binding;
     /// 本次作用域的取消事实；只采样状态，不结束实际执行的资源寿命。
     std::function<bool()> stopRequested = {};

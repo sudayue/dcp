@@ -6,26 +6,26 @@
 
 #include <gtest/gtest.h>
 
-#include "acoustic/codec/CalculationCodec.h"
 #include "acoustic_calculation_v1.pb.h"
+#include "acoustic_protocol/AcousticProtocol.h"
 #include "support/acoustic/AllocationTracker.h"
 
 namespace dcp::acoustic {
 namespace {
-TlResult ExampleResult()
+CompletedResult ExampleResult()
 {
-    TlResult result;
+    CompletedResult result;
     result.calculationId = "calculation.1";
     result.implementation = {"dcp.acoustic", "3.0.0", std::string(64, 'a')};
     TlSection section;
-    section.bearingDeg = 350.0;
-    section.frequencyHz = 1000.0;
-    section.sourceDepthsM = {30.0};
-    section.rangeM = {0.0, 283.5, 567.0};
-    section.depthM = {0.0, 100.0};
-    section.tlDb = {std::nextafter(55.123456789, 60.0), 70.0, 80.0, 60.0, 55.0, 100.0};
-    section.minTlDb = 55.0;
-    section.displayMinTlDb = 10.0;
+    section.bearing = 350.0;
+    section.frequency = 1000.0;
+    section.sourceDepths = {30.0};
+    section.range = {0.0, 283.5, 567.0};
+    section.depth = {0.0, 100.0};
+    section.tl = {std::nextafter(55.123456789, 60.0), 70.0, 80.0, 60.0, 55.0, 100.0};
+    section.minTl = 55.0;
+    section.displayMinTl = 10.0;
     section.effectiveParameters.emplace_back();
     section.provenance = {{"sound", "sound_speed", "frozen-file", 2, true}};
     section.preparationRule = "existing-preparation-v1";
@@ -46,9 +46,9 @@ TEST(CalculationCodecTest, OrdinaryProtobufConsumerKeepsRepeatedBearingsDoubleAx
     ASSERT_TRUE(decoded.ParseFromString(std::get<std::string>(encoded)));
     EXPECT_EQ(decoded.protocol_version(), 1U);
     ASSERT_EQ(decoded.sections_size(), 2);
-    EXPECT_EQ(decoded.sections(0).bearing_deg(), decoded.sections(1).bearing_deg());
-    EXPECT_EQ(decoded.sections(0).range_m(1), 283.5);
-    EXPECT_EQ(decoded.sections(0).tl_db(0), result.sections[0].tlDb[0]);
+    EXPECT_EQ(decoded.sections(0).bearing(), decoded.sections(1).bearing());
+    EXPECT_EQ(decoded.sections(0).range(1), 283.5);
+    EXPECT_EQ(decoded.sections(0).tl(0), result.sections[0].tl[0]);
     EXPECT_EQ(decoded.sections(0).provenance(0).time_index(), 2U);
     EXPECT_TRUE(decoded.sections(0).provenance(0).observations_applied());
     ASSERT_EQ(decoded.executions_size(), 2);
@@ -63,8 +63,8 @@ TEST(CalculationCodecTest, PackedArraysKeepGeneratedProtobufBytesIncludingSigned
     result.sections.resize(1);
     result.executions.resize(1);
     auto& section = result.sections.front();
-    section.rangeM = {-0.0, std::numeric_limits<double>::denorm_min(), std::numeric_limits<double>::max()};
-    section.tlDb = {
+    section.range = {-0.0, std::numeric_limits<double>::denorm_min(), std::numeric_limits<double>::max()};
+    section.tl = {
         -0.0,
         std::numeric_limits<double>::denorm_min(),
         -std::numeric_limits<double>::denorm_min(),
@@ -73,9 +73,9 @@ TEST(CalculationCodecTest, PackedArraysKeepGeneratedProtobufBytesIncludingSigned
         -std::numeric_limits<double>::max()
     };
     v1::CalculationSection arrays;
-    arrays.mutable_range_m()->Add(section.rangeM.begin(), section.rangeM.end());
-    arrays.mutable_depth_m()->Add(section.depthM.begin(), section.depthM.end());
-    arrays.mutable_tl_db()->Add(section.tlDb.begin(), section.tlDb.end());
+    arrays.mutable_range()->Add(section.range.begin(), section.range.end());
+    arrays.mutable_depth()->Add(section.depth.begin(), section.depth.end());
+    arrays.mutable_tl()->Add(section.tl.begin(), section.tl.end());
     const std::string expected = arrays.SerializeAsString();
     ASSERT_FALSE(expected.empty());
     const auto encoded = EncodeCalculationResult(result);
@@ -85,8 +85,8 @@ TEST(CalculationCodecTest, PackedArraysKeepGeneratedProtobufBytesIncludingSigned
     EXPECT_EQ(bytes.compare(bytes.size() - expected.size(), expected.size(), expected), 0);
     v1::CalculationResult decoded;
     ASSERT_TRUE(decoded.ParseFromString(bytes));
-    EXPECT_TRUE(std::signbit(decoded.sections(0).range_m(0)));
-    EXPECT_TRUE(std::signbit(decoded.sections(0).tl_db(0)));
+    EXPECT_TRUE(std::signbit(decoded.sections(0).range(0)));
+    EXPECT_TRUE(std::signbit(decoded.sections(0).tl(0)));
 }
 
 TEST(CalculationCodecTest, AcceptsExactPhysicalCellLimitAndRejectsOneExtraRow)
@@ -95,18 +95,18 @@ TEST(CalculationCodecTest, AcceptsExactPhysicalCellLimitAndRejectsOneExtraRow)
     result.sections.resize(1);
     result.executions.resize(1);
     auto& section = result.sections.front();
-    section.rangeM.resize(4096);
-    section.depthM.resize(512);
-    for (std::size_t index = 0; index < section.rangeM.size(); ++index) {
-        section.rangeM[index] = static_cast<double>(index);
+    section.range.resize(4096);
+    section.depth.resize(512);
+    for (std::size_t index = 0; index < section.range.size(); ++index) {
+        section.range[index] = static_cast<double>(index);
     }
-    for (std::size_t index = 0; index < section.depthM.size(); ++index) {
-        section.depthM[index] = static_cast<double>(index);
+    for (std::size_t index = 0; index < section.depth.size(); ++index) {
+        section.depth[index] = static_cast<double>(index);
     }
-    section.tlDb.assign(2 * 1024 * 1024, 55.0);
+    section.tl.assign(2 * 1024 * 1024, 55.0);
     EXPECT_TRUE(std::holds_alternative<std::string>(EncodeCalculationResult(result)));
-    section.depthM.push_back(512.0);
-    section.tlDb.resize(4096 * 513, 55.0);
+    section.depth.push_back(512.0);
+    section.tl.resize(4096 * 513, 55.0);
     EXPECT_TRUE(std::holds_alternative<CalculationCodecFailure>(EncodeCalculationResult(result)));
 }
 
@@ -118,9 +118,9 @@ TEST(CalculationCodecTest, AcceptsExactSectionMetadataLimitAndRejectsOneExtraByt
     v1::CalculationResult decoded;
     ASSERT_TRUE(decoded.ParseFromString(std::get<std::string>(encoded)));
     auto metadata = decoded.sections(0);
-    metadata.clear_range_m();
-    metadata.clear_depth_m();
-    metadata.clear_tl_db();
+    metadata.clear_range();
+    metadata.clear_depth();
+    metadata.clear_tl();
     metadata.clear_warnings();
     for (int index = 0; index < 32; ++index) {
         metadata.add_warnings(std::string(1000, 'x'));
@@ -147,10 +147,10 @@ TEST(CalculationCodecTest, RejectsMissingReceiptPhysicalShapeAndExactPublication
     result.executions.pop_back();
     EXPECT_TRUE(std::holds_alternative<CalculationCodecFailure>(EncodeCalculationResult(result)));
     result = ExampleResult();
-    result.sections[0].tlDb.pop_back();
+    result.sections[0].tl.pop_back();
     EXPECT_TRUE(std::holds_alternative<CalculationCodecFailure>(EncodeCalculationResult(result)));
     result = ExampleResult();
-    result.sections[0].tlDb[0] = std::numeric_limits<double>::quiet_NaN();
+    result.sections[0].tl[0] = std::numeric_limits<double>::quiet_NaN();
     EXPECT_TRUE(std::holds_alternative<CalculationCodecFailure>(EncodeCalculationResult(result)));
 }
 TEST(CalculationCodecTest, EncodesLargeMatrixWithoutSecondFullProtobufArray)
@@ -159,19 +159,19 @@ TEST(CalculationCodecTest, EncodesLargeMatrixWithoutSecondFullProtobufArray)
     result.sections.resize(1);
     result.executions.resize(1);
     auto& section = result.sections[0];
-    section.rangeM.resize(1024);
-    section.depthM.resize(1024);
+    section.range.resize(1024);
+    section.depth.resize(1024);
     for (std::size_t index = 0; index < 1024; ++index) {
-        section.rangeM[index] = static_cast<double>(index);
-        section.depthM[index] = static_cast<double>(index);
+        section.range[index] = static_cast<double>(index);
+        section.depth[index] = static_cast<double>(index);
     }
-    section.tlDb.assign(1024 * 1024, 72.123456789);
+    section.tl.assign(1024 * 1024, 72.123456789);
     test_support::AllocationScope allocations;
     const auto encoded = EncodeCalculationResult(result);
     const auto stats = allocations.Stats();
     ASSERT_TRUE(std::holds_alternative<std::string>(encoded));
     ASSERT_TRUE(stats.complete);
-    EXPECT_LT(stats.peakBytes, std::get<std::string>(encoded).size() + 128 * 1024);
+    EXPECT_LT(stats.peakSize, std::get<std::string>(encoded).size() + 128 * 1024);
 }
 }  // namespace
 }  // namespace dcp::acoustic

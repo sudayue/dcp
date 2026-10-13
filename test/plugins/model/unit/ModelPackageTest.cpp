@@ -109,8 +109,8 @@ TEST_F(ModelPackageTest, ParsedMetadataOwnsNameVersionAndCapacity)
     }
     EXPECT_EQ(package->normalizedName, "test_model");
     EXPECT_EQ(package->runtimeVersion, "1.1");
-    EXPECT_EQ(package->maxPayloadBytes, 16U * 1024U * 1024U);
-    EXPECT_EQ(package->maxResultBytes, 32U * 1024U * 1024U);
+    EXPECT_EQ(package->maxPayloadSize, 16U * 1024U * 1024U);
+    EXPECT_EQ(package->maxResultSize, 32U * 1024U * 1024U);
     EXPECT_EQ(package->maxRunning, 1U);
     EXPECT_EQ(package->maxQueued, 64U);
 }

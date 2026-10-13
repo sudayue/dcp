@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
 
-MODULES = {"contracts", "infra", "transport", "platform", "plugin_framework", "model", "tools", "scripts", "acoustic", "environment"}
+MODULES = {"contracts", "infra", "transport", "platform", "plugin_framework", "model", "scripts", "acoustic", "environment"}
 LAYERS = {"unit", "integration", "system"}
 SUITES = ["all", *sorted(MODULES), "http-e2e", *sorted(LAYERS)]
 FORBIDDEN_ACTIVE_NAMES = {
@@ -180,9 +180,11 @@ class SuiteContractTest(unittest.TestCase):
         self.assertNotEqual(empty.returncode, 0)
         self.assertIn("No tests matched", empty.stderr)
 
-        unknown = self.run_list("--suite", "deleted-suite")
-        self.assertNotEqual(unknown.returncode, 0)
-        self.assertIn("Unknown suite", unknown.stderr)
+        for suite in ("deleted-suite", "tools"):
+            with self.subTest(suite=suite):
+                unknown = self.run_list("--suite", suite)
+                self.assertNotEqual(unknown.returncode, 0)
+                self.assertIn("Unknown suite", unknown.stderr)
 
     def test_build_policy_uses_target_arch_and_target_scoped_warnings(self) -> None:
         root_cmake = (self.source_dir / "CMakeLists.txt").read_text(encoding="utf-8")
@@ -191,7 +193,15 @@ class SuiteContractTest(unittest.TestCase):
         self.assertIn("CMAKE_SYSTEM_PROCESSOR", root_cmake)
         self.assertNotIn("uname -m", root_cmake)
         self.assertNotIn("link_libraries(dcp::warnings)", root_cmake)
-        self.assertIn("DCP_common_v9_PROTO_SRCS", protocol_cmake)
+        public_protocols = {
+            "execution_types_v10", "plugin_registration_messages_v10", "plugin_registration_v10",
+            "task_execution_messages_v10", "task_execution_v10", "task_lifecycle_messages_v10",
+            "task_lifecycle_v10", "workflow_messages_v10", "workflow_v10",
+        }
+        self.assertEqual(public_protocols, {path.stem for path in
+                         (self.source_dir / "src/contracts/protocol").glob("*.proto")})
+        for protocol in public_protocols:
+            self.assertIn(f"DCP_{protocol}_PROTO_SRCS", protocol_cmake)
         self.assertNotIn("dcp_protocol_common_v3", protocol_cmake)
         self.assertIn("-Wno-error", (self.source_dir / "cmake/DcpProto.cmake").read_text(encoding="utf-8"))
         self.assertNotIn("install(EXPORT", plugin_cmake)

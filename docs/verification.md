@@ -1,5 +1,179 @@
 # DCP 验证约定
 
+## 2026-10-13：DCP_1012 S7 验收收口
+
+S7已完成验收；本节按源码检查点区分数值保护验证与后续零起点修订，保留所有首错及复验。
+声学生产仍为v1，S8—S10待实施。全部新证据位于`build/verification/unified-1012/`；
+下表入口JSON保存实际命令、退出码与耗时，报告另保存非空选择、矩阵和身份摘要。
+
+| 实际入口 / 选择 | 已取得结果 | 证据 |
+|---|---|---|
+| 当前Release真实物理消费者，原完整任务45场景，`--solve --threads 1` | 45/45；TL最大误差0，完整物理输入、effective参数、元数据、轴、填充、平均及裁剪逐值核对；入口3.219秒、退出0 | `s7-zero-final-original-45.json`及对应run报告 |
+| 同一消费者，S4 single/ACT × BIN/TXT四组 | 4/4、24份原物理输入；BIN误差0，TXT最大0.00047711181639442657 dB；入口1.831秒、退出0 | `s7-zero-final-original-s4.json`及对应run报告 |
+| 当前Release独立物理消费者，六单位显式typed None | 6/6；TL最大误差0；入口0.079秒、退出0，完整任务None仍按原Thorp默认 | `s7-zero-final-original-none.json`及对应run报告 |
+| Debug最终数值二进制，逐项实际XML | solver57/57、sampled6/6；累计子进程耗时78.874/77.826秒，零失败和跳过 | `s7-numeric-final-20261013-095422/CombinedSummary.json` |
+| Debug正式environment/acoustic/plugin_framework三suite普通目标，明确排除上项两数值目标 | 35/35、入口13.076秒、退出0；与上项共同覆盖37目标 | `s7-final-debug-ordinary-selection.json`、`s7-zero-final-debug-tests.json` |
+| Release正式同三suite全部目标 | 37/37、入口10.907秒、退出0；含冻结18组1/2/4/8线程与三正式声学拓扑 | `s7-zero-final-release-tests.json` |
+| 极小距离原失败与有限大/负接收比精准回归，Debug/Release | 各2/2、实际XML非空、退出0；原Subnormal断言与夹具未改 | `s7-scale-guard-regressions-summary.json` |
+| ASan/UBSan数值保护检查点的十目标 | solver57/57、sampled6/6，其余CTest8/8及GTest46/46；十目标合计109/109，实际插桩和源/binary摘要匹配，无Sanitizer诊断 | `s7-numeric-final-20261013-095422/CombinedSummary.json`及`asan-other/Run.json` |
+| 插件原模式及实际月份选择 | Mode6/6、Month3/3；正常TL误差0，真实嵌套任务键消费身份通过 | `s7-plugin-closeout-current/run-e698b74b250e42e2b813223754bddb86/WindowReport.json` |
+| LLVM18格式与正式Debug实际TU分析 | core格式5/5、4TU分析0；plugin格式5/5、4TU分析0；源、适配清单与compileDB身份匹配，非阻断规模提示保留 | `s7-final-core-quality-20261013-run01/Summary.json`及上项窗口报告 |
+| `python3 test/scripts/test_target_dependencies.py`；两配置实际依赖门禁 | 脚本38/38；Debug/Release门禁均退出0，16.638/17.183秒；未弱化职责或头闭包检查 | `s7-final-dependency-unit.json`、`s7-final-debug-dependencies-recheck.json`、`s7-final-release-dependencies.json` |
+| 有限零起点水深、源深0/-1完整准备/codec/求解，及输入守卫 | Debug/Release各19/19（sampled8+contract11）；当前新增ASan/UBSan2/2、format3/3、tidy3/3；101×21、TL/minimum160、display100，所有日志无诊断 | `s7-origin-zero-20261013-run01/Summary.json` |
+| 头修订后相关消费者完整重建、正式生产入口 | Debug/Release生产退出0，4.816/5.994秒；当前正式suite和原参考结果见上项，不重复未影响分支的已通过检查 | `s7-zero-final-*-consumers-build.json`、`s7-zero-final-*-production.json`、`s7-final-stage-summary.json` |
+| 冻结科学及v1字节夹具；相关Git差异 | 24份SHA变化数0；514路径候选与实际相关差异精确匹配，`git diff --check`退出0；data及离线缓存排除 | `s7-final-fixture-integrity.json`、`s7-commit-candidates.json`、`s7-final-diff-check.log` |
+
+Trace恢复原安全终止分支；RToIR拒绝非有限浮点比值到int的转换，
+ScalePressure仅在原乘法前拒绝不可表示为float的缩放系数，正常表达式与舍入保持。
+原完整场景41/45、Release36/37、模式工具键错误及职责清单顺序失败均保留原记录；
+复验没有重录Expected、放宽TL容差或删除选择。场景工具当前17项通过，旧10项记录属于早期检查点。
+
+数值冻结后只修Doxygen旧字段名；随后的真实消费者重建、格式和分析另有当前记录。
+补充修复有限零水深允许条件，负水深和非有限输入仍拒绝；不改CanPropagate、公式、量化、容差或Expected。
+最终3源验证期摘要稳定，原核适配清单与24夹具不变；公开头行为通过真实消费者分析。
+新增ASan2项与先前109项属于不同检查点，未合并宣称当前全量；零起点之外的正常物理表达式未改。
+阶段基线和限定范围提交身份保存于`s7-baseline-*`及`s7-stage-commit.json`，S8—S10仍待实施。
+提交前暂存检查发现四份文本的CRLF/末尾空行；只修空白，JSON值与Python AST等价，首错及复验均保留。
+用户已授权重启ubuntu-26.04，旧通道中断不计通过。
+沿用已有BrpcLeak.supp，没有新增抑制或第三方内部插桩；当前Linux/x86_64，aarch64、TSan未覆盖。
+
+
+## 2026-10-13：DCP_1012 S6 原环境读取检查点
+
+原格式环境会话、完整采样、全方向区域回退、三材料与文件身份核验已验收，generic CF 保留。
+声学仍使用 v1；完整原物理默认、场运算、v2 与 SDK 是 S7—S9 后续工作。
+
+| 实际入口 / 选择 | 当前结果 | 证据 |
+|---|---|---|
+| `env OMP_NUM_THREADS=2 ./scripts/build.sh debug`；同入口 release | 两模式生产构建退出 0；Release 17.399 秒 | `s6-debug-build-first.json`、`s6-release-build.json` |
+| Debug 正式 environment/acoustic/plugin_framework 三 suite | 首轮 32/33；唯一严格 Geo 差异失败保留；修复后精确 9/9，CTest 2.49 秒 | `s6-debug-suites-first.json`、`s6-debug-affected-recheck.json`、`s6-debug-affected-selection.json` |
+| Release 同三 suite，`--xml -- --parallel 3` | 33/33，CTest 11.00 秒、入口 33.145 秒，退出 0 | `s6-release-suites.json` |
+| 原读取严格消费者，Debug/Release/ASan | 每模式 18/18；原值和处理值各 1588，完整位置/索引/来源/轴同步核对；五种工具故障被拒绝 | 各模式 `verification/native-environment/run-*/Report.json` |
+| 原布局梯度数据生成及完整回读 | 每次 202 文件、2025990 值；不修改 data 或冻结 oracle | Native 报告及生成器输出 |
+| 原 Boost 同经度地理运算核对 | 九纬度逐 bit 相等；旧距离及仅改 Andoyer 的失败保留，未放宽严格精度 | `s6-native-andoyer-order/Meridian.json` |
+| 两配置实际依赖与编译头闭包门禁 | Debug/Release 退出 0，13.823/13.799 秒 | `s6-debug-dependencies.json`、`s6-release-dependencies.json` |
+| LLVM18 明确文件格式、生产及真实消费者 tidy | 通过；空 catch、optional 守卫首错和精确修复复验保留，无新增抑制 | `s6-environment-quality-*.json`、`s6-catalog-consumer-tidy-recheck.json`、各 S6 core/plugin quality 日志 |
+| 独立 `build/asan` 精确七目标与七项 CTest | 构建 29.439 秒；7/7、8.060 秒、退出 0；七真实二进制及静态实现均证实 ASan/UBSan | `s6-asan-summary.json`、`s6-asan-binaries.json`、`s6-asan-tests.json` |
+
+ASan 当轮 123 份源摘要未变，后续只有未选 CatalogTest 的 optional 守卫修订，已单目标编译、行为和 tidy 复验。
+保留既有 BrpcLeak.supp；八个 Conan 共享库未内部插桩。覆盖独立会话释放、五实际来源替换/删除、
+潜在回退资源和派发/消费/最终编码边界变化；没有构造 native C 读取与外部持续写入的 OS 交错。
+当前为 x86_64；aarch64、TSan 未覆盖。预检 CPU 工作与真实规划预算的进一步收口归后续工况容量检查，
+不新增任意 64 方位物理上限。
+
+## 2026-10-13：DCP_1012 S5 模块边界与字段检查点
+
+environment/acoustic 已形成公开 include 与私有 src；纯数值、业务协议和插件状态目标分离。
+自有字段去单位后缀的声明、Proto、HTTP、配置、CLI 和消费者迁移已完成；值单位、原 Proto 编号、
+Model ABI、数据库布局和冻结科学/字节数据保持。SDK 和声学 v2 仍按 S8/S9 后续实施。
+
+| 实际入口 / 选择 | 当前结果 | 证据 |
+|---|---|---|
+| `env OMP_NUM_THREADS=2 ./scripts/build.sh debug`；同入口 release | 三正式程序构建通过；首引用遗漏、业务消费者缺依赖失败保留并修复 | `s5-debug-build-recheck.json`、`s5-release-build-first.json` |
+| Debug 首轮全量，随后 `run-s5-debug-affected.py` 调用正式测试入口 | 首轮 94/115，修复旧键后当前 106/106，未变 9 项沿用实际通过；当前覆盖 115 项 | `s5-debug-full-recheck2.json`、`s5-debug-affected-final.json`、`s5-debug-affected-selection.json` |
+| `env OMP_NUM_THREADS=2 ./scripts/run_tests.sh release --xml -- --parallel 3` | 最新 115/115；CTest 83.28 秒、入口 322.003 秒 | `s5-release-full-final.json` |
+| Debug 受影响正式复验 | CTest 108.33 秒、入口 267.917 秒，退出 0；三声学/四工作流拓扑、真实 Model 与串行安装当前通过 | `s5-debug-affected-final.log` |
+| 37 项依赖脚本单元，两模式实际 `check-target-dependencies.py` | 37/37；Debug/Release 实际门禁 0，14.204/14.088 秒；保留 Eigen 路径误判失败 | `s5-dependency-eigen-plugin-regression.json`、`s5-*-dependencies-recheck.json` |
+| 独立公开头消费者，搬移与数学/Proto 属性核对 | 新两个真实消费者通过；32/32 搬移、15/15 数学正文规范化一致；v1 101 字段属性、公用 14 字段属性保持 | `s5-relocation-normalized-final.json`、`acoustic-unit-fields/math-schema.json`、`unit-fields-public-proto-properties.json` |
+| LLVM18 格式与必要实际 TU tidy | 本轮明确选择通过；提示级诊断保留，没有新增抑制或机械拆分 | 各 unit-fields、`s5-platform-transport-tidy.json`、`s5-environment-boundaries-tidy-summary.json` |
+| `build/asan` 精确 9 目标构建、9 项 CTest | 9/9，216.187 秒，退出 0；均确认 libasan/libubsan 链接，307 源摘要未变 | `s5-asan-summary.json`、`s5-asan-binaries.json` |
+| 原科学及 v1 字节夹具 | 24 份变化数 0，既有 18 组 1/2/4/8 线程矩阵实际通过 | `s5-fixture-check.json`、Debug 首轮与 Release 全量日志 |
+
+Platform 与公共 Plugin 配置加载器分别在一次边界检查中拒绝 25/11 个旧单位键，包含 null 和混用；
+新值按原单位载入，不允许静默默认。外部 Model 包原预算键仍被实际读取，当前字段使用 Size/size。
+全仓启发式替换被拒且未执行，实际改名用模块明确补丁；格式写入在证明仅空白变化后重新审批通过。
+ASan 沿用已有 BrpcLeak.supp，没有第三方重插桩或新抑制；aarch64、TSan 未覆盖。
+此前失败与通过均按检查点保留，不能把旧声学参考或本阶段搬移验收当作 S6—S10 已实现。
+
+## 2026-10-13：DCP_1012 S4 完整原参考检查点
+
+正式参考为用户确认的 `/home/ss/workspace/Global/1` 完整旧快照。隔离驱动编译原入口、
+原读取、JSON 参数、地理、数值和文件输出；适配仅覆盖任务服务、路径、线程预算和中间值采集。
+Global 没有 Git 仓库，修订探测退出 128，参考身份由文件摘要登记；没有伪造参考 HEAD。
+
+| 实际范围 | 已取得的结果 | 证据 |
+|---|---|---|
+| 完整参考驱动：54 个 C++、178 份源/头、215 份借用头 | 最终构建退出 0；原构建失败及适配清单保留 | `s4-original-summary.json`、`s4-original-full-v2/` |
+| single/ACT × BIN/TXT 四组完整入口 | 每组 4 方位、51 距离、37 层、39 文件、7548 单元；single 4 / ACT 8 份物理输入 | `s4-original-run/`、`s4-original-summary.md` |
+| ACT，1 线程重复 3 次 | 原物理输入、角色 TL、读取值、元数据和文件字节摘要精确一致 | `s4-original-repeat/Report.json` |
+| 原读取接口，15 个梯度/缺测/回退/材料场景 | 1504 值及来源、点数、位置、索引、轴和矩阵逐值相同；202 NC 文件共 2025990 值完整回读 | `s4-data-evidence-final.json` |
+| 原 SCJS 文件读写及 JSON 映射 | 26 项检查及 7 项工具失败路径通过；四组实际驱动输出由原四类读取接口完整消费 | `s4-files-delivery-final.json` |
+| 原文件 BIN/TXT 对照 | 六位有效数字文本舍入最大误差 single 0.0004697876 / ACT 0.0004771118 | `s4-files-delivery-final.md` |
+| 既有科学与声学 v1 字节夹具 | 24 份摘要变化数 0 | `s4-fixture-check.json` |
+
+真实 GEBCO_2026 与 sp_1 数据已只读冻结文件摘要、布局、轴和样本；没有复制或宣称全数据物理计算通过。
+83 条映射和 30 个模式有原源码取证，观测、阵列、无传播及未计算分支的生产等价验收仍归 S6/S7。
+平铺新版本的粗糙海面、单角色观测、RAM/Kraken 和缺测规则差异仅登记，不进入正式原参考。
+以上结果不替代 S5 当前改动后的构建或科学回归；原参考及夹具字段名保留其冻结来源合同。
+
+## 2026-10-13：DCP_1012 统一计划 S3 基础链路检查点
+
+S1—S3 已收口，S4 声学完整原参考开始实施。当前生产 RPC v10、HTTP v4、项目 5.0.0、
+声学 protobuf v1、数据库格式 8、Model ABI 与 C++17 保持；后续历史记录不替代本轮证据。
+完整命令、非空选择、退出码、失败与复验保存于 `build/verification/unified-1012/`。
+
+| 实际命令 / 范围 | 当前结果 | 证据 |
+|---|---|---|
+| `./scripts/build.sh debug`；`env OMP_NUM_THREADS=2 ./scripts/build.sh release` | 正式三程序构建通过；环境中断和错误的 `--jobs` 调用保留原失败 | `s3-debug-build.log/.json`、`s3-release-build-resumed.log/.json` |
+| `./scripts/run_tests.sh debug --list`；同入口 release | 两模式均实际选择 113 项 | `s3-debug-list.log/.json`、`s3-release-list.log/.json` |
+| `env OMP_NUM_THREADS=2 ./scripts/run_tests.sh debug --xml -- --parallel 3` | 最终 113/113，CTest 168.08 秒、入口 173.202 秒，退出 0 | `s3-debug-full-final.log/.json` |
+| 同命令 release | 最终 113/113，CTest 83.02 秒、入口 83.155 秒，退出 0 | `s3-release-full-final.log/.json` |
+| `python3 test/scripts/test_target_dependencies.py`；两模式 `python3 scripts/ci/check-target-dependencies.py --build-dir build/<mode>` | 34/34；最终实际 Debug/Release 门禁退出 0，9.812/9.457 秒 | `s3-dependency-unit.log/.json`、`s3-debug-dependencies-final.log/.json`、`s3-release-dependencies-final.log/.json` |
+| LLVM 18 正式 `verify.sh format <129文件>`、`verify.sh tidy --mode debug <实际单元>` | 全格式通过；55 单元全分析加受影响修订复验无阻断，提示级诊断保留 | `s3-quality-selection.json`、`s3-quality-*.json`、`s3-format-final.log`、各 tidy 复验 |
+| 独立 `build/asan` 的33项精确消费者，随后仅两项修订消费者重建/CTest | 当前覆盖为生产修复后31通过加最终2/2；原31/33、退出8的整轮保留；最终2项9.866秒、退出0 | `s3-asan-summary.md`、`s3-asan-final-*`、`s3-asan-confirmation-final-*` |
+| 冻结夹具 SHA-256 逐项核对 | 24份科学/v1字节基线变化数0；两模式全量实际运行18组1/2/4/8线程科学矩阵 | `s3-fixture-check.json`、两模式最终全量日志 |
+
+两配置全量包含三正式声学拓扑、四组 M1/大结果/取消/嵌套拓扑、真实 Model，以及 RUN_SERIAL 的
+组件打包/安装。Debug/Release 组件测试分别 73.16/44.17 秒，安装消费者 0.46/0.45 秒，均通过。
+XML 不覆盖脚本内部用例格式，但这些场景仍有 CTest 实际结果，不把“skip xml”误解为测试未执行。
+
+首次中断、Debug 111/113、候选修复后辅助端73/75及精确Gate1/2均保留原失败。
+修复恢复原报告与最多一份发送失败报告，由节点严格确认真实接管的一份；未知、ACK缺失及通信关闭
+均不推导执行退出。新回归保留报告内容、一次执行、旧代次淘汰、原停止期限和真实资源释放。
+静态修复没有宽泛抑制，Sanitizer 只沿用已有 BrpcLeak.supp，三个正式程序均证实实际插桩。
+当前实际为 Linux/x86_64，aarch64、第三方共享库内部插桩、全仓 TSan 未覆盖。
+
+## 2026-10-12：DCP_1012 统一计划 S1 阶段验收
+
+本节记录 [DCP_1012 统一实施计划](DCP_1012_统一实施计划.md) 的当前检查点，
+后续历史章节保留当时版本和结果，不替代本轮证据。当前生产 RPC 为 v10，HTTP v4、项目 5.0.0、
+声学业务 protobuf v1、数据库格式 8、Model ABI 和 C++17 保持。S1/S2 已收口，S3 开始验收；
+S3 的 Release 全量、整体静态分析和 ASan/UBSan 等门槛尚未执行。
+
+证据均在 `build/verification/unified-1012/`。`run-logged.py` 保存实际命令、退出码与耗时；
+初次构建、CTest、门禁失败和空测试选择均保留，只有下列最终或受影响复验可作为当前通过证据。
+
+| 实际命令 / 范围 | 结果与覆盖边界 | 日志及命令记录 |
+|---|---|---|
+| `./scripts/build.sh debug` | 三个正式生产程序构建完成；此前错误生成头与生命周期服务引用已修复 | `s1-debug-build-third.log`，前两轮失败日志保留 |
+| `./scripts/run_tests.sh debug --suite contracts --suite transport --suite platform --suite plugin_framework --suite model -- --parallel 3` | 75/75，25.60 秒；退出 0，命令总耗时 65.154 秒。含全 Model、四种 M1 拓扑、登记换代、取消、真实退出及迟到 ACK/确认回归 | `s1-consumers-final.log/.json` |
+| `python3 build/verification/unified-1012/run-s1-script-contracts.py` | 七份脚本共 101 测试通过，无跳过；修改依赖守卫后的新单元另见下一项 | `s1-script-contracts.json`、`s1-test_*.log` |
+| `python3 test/scripts/test_target_dependencies.py`；`python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` | 34/34；实际门禁退出 0，10.545 秒。九个公共协议与现存合同消费者继续强制验证真实编译/头闭包 | `s1-target-dependencies-unit-recheck.log/.json`、`s1-dependencies-debug-recheck.log/.json` |
+| `./scripts/run_tests.sh debug --suite scripts --suite acoustic -- --parallel 3` | 首轮编译有旧迁移 self-move；修订后 27/29，两个声学 codec 因误删 v1 字段失败，退出 8；通过项含科学/线程矩阵、PCHIP、12 项脚本及实际组件打包/安装 | `s1-scripts-and-acoustic.log/.json`、`s1-scripts-and-acoustic-recheck.log/.json` |
+| `./scripts/run_tests.sh debug --suite acoustic --regex codec -- --parallel 2` | 恢复声学 v1 写入/读取和真实非法版本输入后 2/2，退出 0；冻结字节、未知版本拒绝及普通消费者通过 | `s1-acoustic-v1-codecs-final.log/.json` |
+| `./scripts/run_tests.sh debug --suite acoustic --regex 'calculation_.*_test' -- --parallel 2` | 恢复版本影响的正式插件及消费者重建后 6/6，退出 0；含三正式 HTTP 拓扑 | `s1-acoustic-v1-three-topologies.log/.json` |
+| `env GTEST_FILTER=ModelProcessTest.CallerTimeoutKeepsActualSlotUntilAlgorithmFinishes GTEST_REPEAT=10 ctest --test-dir build/debug -R dcp_model_process_test --output-on-failure --parallel 1` | 真实 Model 门控连续十次通过，退出 0，11.762 秒；没有删除实际槽位/排空断言或放宽 TIMEOUT | `s1-model-late-ack-repeat10.log/.json` |
+| LLVM 18 改动文件格式、文档静态核对及 `git diff --check` | 76 个生产文件及另两份生命周期实现、涉及测试格式通过；现行文档与本地链接通过，全部差异空白检查退出 0 | `s1-format-sources.log/.json`、`s1-plugin-source-format.log/.json`、各迁移记录、`s1-document-check.json` |
+
+结果确认独立于计算期限，占用有界确认槽至确认或宿主停止期限；迟到完整接管 ACK 不能改写已发送报告。
+未知、通信关闭和确认槽释放均不推导算法退出，`SameReport`、`CanDiscard` 及真实资源断言保持。
+最初远端场景的端口监听失败及后续清理信号竞争已按真实就绪事件修正，最终四拓扑全部通过。
+`--suite acoustic --regex http` 曾为空并退出 1，未作为通过证据；后续使用实际非空测试名复验。
+
+## 2026-10-12：DCP_1012 统一计划 S2 阶段验收
+
+合同、握手、角色回调与尾部所有权已同步正式消费者；旧 Context、SelectOperation 与保活空回调退出。
+资源捕获在单端真实关闭或中转两端及转发/回调尾部结束后释放，释放完成再归还排空计数。
+当前源码检查点仍保持声学 v1；S3 两模式全量、静态分析和 Sanitizer 待本轮实际结果。
+
+| 实际命令 / 范围 | 结果与覆盖边界 | 日志及命令记录 |
+|---|---|---|
+| `./scripts/build.sh debug` | 正式生产程序退出 0，13.848 秒；首次缺显式时刻参数失败保留 | `s2-debug-build-first.log/.json`、`s2-debug-build-recheck.log/.json` |
+| `./scripts/run_tests.sh debug --suite transport --suite plugin_framework -- --parallel 2` | 13/13，退出 0，8.143 秒；绑定、必需回调、双端 ACK 尾部、真实资源释放 | `s2-transport-lifetime-tests.log/.json` |
+| `./scripts/run_tests.sh debug --suite contracts --suite transport --suite platform --suite plugin_framework --suite model -- --parallel 3` | 最终 75/75，测试 26.36 秒，入口 34.898 秒，退出 0；首次 73/75 的政策和端口失败保留并修复 | `s2-consumers-first.log/.json`、`s2-consumers-final.log/.json` |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` | 实际目标、头闭包及消费者门禁退出 0，12.739 秒 | `s2-target-dependencies.log/.json` |
+| `python3 test/scripts/test_build_delivery.py` 中三个明确端口回归 | 3/3，真实 socket 保留、逐进程释放及初始失败保留 | `s2-standalone-port-contracts.json/.log` |
+
 ## 2026-10-12：统一重构与整改 S0–S6 最终验收记录
 
 本节记录 [统一实施计划](1011/DCP_统一重构与整改实施计划.md) 本轮实际执行的验证。

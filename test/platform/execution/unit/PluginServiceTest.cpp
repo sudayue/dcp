@@ -29,7 +29,7 @@ TEST(PluginServiceTest, ReservationKeepsDirectoryAndRemovalCallbackAccessible)
     };
     PluginService service(options, directory);
     ASSERT_TRUE(
-        service.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9001"))).IsSuccess()
+        service.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9001"))).IsSuccess()
     );
     auto reservation = service.ReserveTarget(test::TestSelection(), 1, 1);
     ASSERT_TRUE(reservation);
@@ -58,7 +58,7 @@ TEST(PluginServiceTest, VerifiedRuntimeIsSelectableAndReported)
     PluginDirectory directory;
     PluginService service({}, directory);
     ASSERT_TRUE(
-        service.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9001"))).IsSuccess()
+        service.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9001"))).IsSuccess()
     );
     const auto target = service.ReserveTarget(test::TestSelection(), 1, 1);
     ASSERT_TRUE(target);
@@ -77,10 +77,10 @@ TEST(PluginServiceTest, ReplaceAndRemoveEmitChangeCallbacks)
     options.pluginsChangedCallback = [&] { ++changed; };
     PluginService service(options, directory);
     ASSERT_TRUE(
-        service.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-old", "127.0.0.1:9001"))).IsSuccess()
+        service.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-old", "127.0.0.1:9001"))).IsSuccess()
     );
     ASSERT_TRUE(
-        service.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-new", "127.0.0.1:9001"))).IsSuccess()
+        service.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-new", "127.0.0.1:9001"))).IsSuccess()
     );
     ASSERT_TRUE(
         service.Remove({"127.0.0.1:9001", "instance-new"}, node_execution::PluginRemovalReason::kRuntimeReplaced)
@@ -95,10 +95,10 @@ TEST(PluginServiceTest, StaleTouchAndRemovalCannotAffectReplacement)
     PluginDirectory directory;
     PluginService service({}, directory);
     ASSERT_TRUE(
-        service.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-old", "127.0.0.1:9001"))).IsSuccess()
+        service.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-old", "127.0.0.1:9001"))).IsSuccess()
     );
     ASSERT_TRUE(
-        service.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-new", "127.0.0.1:9001"))).IsSuccess()
+        service.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-new", "127.0.0.1:9001"))).IsSuccess()
     );
     EXPECT_FALSE(service.Touch({"127.0.0.1:9001", "instance-old"}));
     EXPECT_FALSE(service.Remove(
@@ -114,7 +114,7 @@ TEST(PluginServiceTest, ReservationAndComputeCreditReturnAfterTheLastOwner)
     auto command = MakeCommand("instance-a", "127.0.0.1:9001");
     command.descriptor.limits.maxRunning = 1;
     command.descriptor.limits.maxQueued = 0;
-    ASSERT_TRUE(service.ReplaceVerified(test::EnabledRegistration(command)).IsSuccess());
+    ASSERT_TRUE(service.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
     auto reservation = service.ReserveTarget(test::TestSelection(), 1, 1);
     ASSERT_TRUE(reservation);
     EXPECT_FALSE(service.ReserveTarget(test::TestSelection(), 1, 1));
@@ -132,10 +132,10 @@ TEST(PluginServiceTest, ThrowingRemovalAndChangeNotificationsCannotPreventDirect
     PluginService service(options, directory);
     ASSERT_TRUE(service.Start());
     ASSERT_TRUE(
-        service.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-old", "127.0.0.1:9001"))).IsSuccess()
+        service.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-old", "127.0.0.1:9001"))).IsSuccess()
     );
     ASSERT_TRUE(
-        service.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-new", "127.0.0.1:9001"))).IsSuccess()
+        service.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-new", "127.0.0.1:9001"))).IsSuccess()
     );
     EXPECT_TRUE(service.IsCurrent({"127.0.0.1:9001", "instance-new"}));
     EXPECT_TRUE(
@@ -160,7 +160,7 @@ TEST(PluginServiceTest, HeartbeatExpiryLoopRemovesAndNotifies)
     };
     PluginService service(options, directory);
     ASSERT_TRUE(
-        service.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9001"))).IsSuccess()
+        service.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9001"))).IsSuccess()
     );
     ASSERT_TRUE(service.Start());
     for (int attempt = 0; attempt < 100 && removed == 0; ++attempt) {

@@ -45,12 +45,14 @@ ExecutionOutcome ExecutionOutcome::Rejected(ExecutionCode code, std::string mess
     failure.ConfirmNotStarted();
     return failure;
 }
-ExecutionOutcome ExecutionOutcome::Succeeded(ExecutionPayload result, std::string message, ExecutionReceipt receipt)
+ExecutionOutcome ExecutionOutcome::Succeeded(
+    PayloadEncoding resultEncoding, std::string resultData, std::string message, ExecutionReceipt receipt
+)
 {
-    if (ValidatePayloadEncoding(result.Encoding()) || ValidateExecutionReceipt(receipt)) {
+    if (ValidatePayloadEncoding(resultEncoding) || ValidateExecutionReceipt(receipt)) {
         throw std::invalid_argument("正式成功结果必须具有有效输出合同、实际发布和进程回执");
     }
-    return {ExecutionSuccess{std::move(result), std::move(receipt)}, std::move(message)};
+    return {ExecutionSuccess{resultEncoding, std::move(resultData), std::move(receipt)}, std::move(message)};
 }
 ExecutionOutcome ExecutionOutcome::Failed(ExecutionCode code, std::string message)
 {
@@ -84,16 +86,12 @@ bool ExecutionOutcome::IsSucceeded() const noexcept
 {
     return std::holds_alternative<ExecutionSuccess>(value);
 }
-ExecutionPayload ExecutionOutcome::TakeResult() && noexcept
-{
-    if (auto* success = std::get_if<ExecutionSuccess>(&value)) {
-        return std::exchange(success->result, ExecutionPayload{});
-    }
-    return {};
-}
 std::string ExecutionOutcome::TakeResultData() &&
 {
-    return std::move(*this).TakeResult().TakeBytes();
+    if (auto* success = std::get_if<ExecutionSuccess>(&value)) {
+        return std::exchange(success->resultData, std::string{});
+    }
+    return {};
 }
 
 }  // namespace dcp::execution_contract

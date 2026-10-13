@@ -31,14 +31,14 @@ int main(int argc, char** argv)
         nlohmann::json sections = nlohmann::json::array();
         for (const auto& section : result.sections()) {
             sections.push_back(
-                {{"bearing_deg", section.bearing_deg()},
-                 {"frequency_hz", section.frequency_hz()},
-                 {"source_depths_m", Values(section.source_depths_m())},
-                 {"range_m", Values(section.range_m())},
-                 {"depth_m", Values(section.depth_m())},
-                 {"tl_db", Values(section.tl_db())},
-                 {"min_tl_db", section.min_tl_db()},
-                 {"display_min_tl_db", section.display_min_tl_db()},
+                {{"bearing", section.bearing()},
+                 {"frequency", section.frequency()},
+                 {"source_depths", Values(section.source_depths())},
+                 {"range", Values(section.range())},
+                 {"depth", Values(section.depth())},
+                 {"tl", Values(section.tl())},
+                 {"min_tl", section.min_tl()},
+                 {"display_min_tl", section.display_min_tl()},
                  {"parameter_count", section.effective_parameters_size()},
                  {"provenance_count", section.provenance_size()}}
             );

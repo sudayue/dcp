@@ -52,12 +52,12 @@ TEST(JobExecutorTest, QueueFullRejectsAndStopCancelsQueuedTask)
     ASSERT_TRUE(executor.TrySubmit(first.Start(), IgnoreResult(), [] {}, 10));
     auto done = first.Wait();
     EXPECT_EQ(1U, executor.InflightTaskCount());
-    EXPECT_EQ(0U, executor.QueuedPayloadBytes());
+    EXPECT_EQ(0U, executor.QueuedPayloadSize());
     ASSERT_TRUE(executor.TrySubmit(Succeed(), IgnoreResult(), [&] { ++cancelled; }, 20));
     EXPECT_FALSE(executor.TrySubmit(Succeed(), IgnoreResult(), [] {}, 1));
     executor.Close();
     EXPECT_EQ(1, cancelled.load());
-    EXPECT_EQ(0U, executor.QueuedPayloadBytes());
+    EXPECT_EQ(0U, executor.QueuedPayloadSize());
     auto stopped = std::async(std::launch::async, [&] { executor.Stop(); });
     EXPECT_EQ(std::future_status::timeout, stopped.wait_for(20ms));
     Finish(done);
@@ -83,7 +83,7 @@ TEST(JobExecutorTest, CancellingOneQueuedJobReleasesItsInputWithoutWaitingForRun
     input.reset();
     ASSERT_FALSE(retained.expired());
     EXPECT_TRUE(executor.Cancel("cancelled"));
-    EXPECT_EQ(executor.QueuedPayloadBytes(), 0U);
+    EXPECT_EQ(executor.QueuedPayloadSize(), 0U);
     EXPECT_EQ(executor.InflightTaskCount(), 1U);
     EXPECT_EQ(cancelled.load(), 1);
     EXPECT_TRUE(retained.expired());
@@ -106,14 +106,14 @@ TEST(JobExecutorTest, RejectsQueuedBytesWithoutOverflowAndReleasesOnDequeue)
     EXPECT_FALSE(executor.TrySubmit(Succeed(), IgnoreResult(), [] {}, 600));
     EXPECT_FALSE(executor.TrySubmit(Succeed(), IgnoreResult(), [] {}, std::numeric_limits<std::size_t>::max()));
     ASSERT_TRUE(executor.TrySubmit(third.Start(), IgnoreResult(), [] {}, 400));
-    EXPECT_EQ(1000U, executor.QueuedPayloadBytes());
+    EXPECT_EQ(1000U, executor.QueuedPayloadSize());
     EXPECT_FALSE(executor.TrySubmit(Succeed(), IgnoreResult(), [] {}, 1));
     Finish(done);
     done = second.Wait();
-    EXPECT_EQ(400U, executor.QueuedPayloadBytes());
+    EXPECT_EQ(400U, executor.QueuedPayloadSize());
     Finish(done);
     done = third.Wait();
-    EXPECT_EQ(0U, executor.QueuedPayloadBytes());
+    EXPECT_EQ(0U, executor.QueuedPayloadSize());
     Finish(done);
     executor.Stop();
 }

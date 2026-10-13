@@ -21,7 +21,6 @@
 #include "application/PlatformApp.h"
 #include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
-#include "plugin_runtime_v9.pb.h"
 #include "plugins/framework/execution/PluginRuntime.h"
 #include "plugins/framework/execution/PluginRuntimeRpc.h"
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
@@ -30,6 +29,7 @@
 #include "support/JobTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
 #include "support/PortUtils.h"
+#include "task_lifecycle_v10.pb.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskInvocationClient.h"
 #include "transport/TaskStream.h"
@@ -101,7 +101,7 @@ protected:
         master.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         master.projection.dbPath = m_directory / "runtime.db";
         master.results.directory = m_directory / "results";
-        master.results.minFreeBytes = 0;
+        master.results.minFreeSize = 0;
         master.jobs.resultRetention = 1s;
         master.invocationTimeout = 2s;
         master.payloadDirectory = m_directory / "master-payload";
@@ -124,7 +124,7 @@ protected:
         m_plugin.scenario = GetParam();
         storage::FileStoreOptions storage;
         storage.directory = m_directory / "plugin";
-        storage.minFreeBytes = 0;
+        storage.minFreeSize = 0;
         auto files = std::make_shared<storage::FileStore>(storage);
         m_plugin.streams = std::make_shared<TaskStream>(TaskStreamOptions{files});
         m_plugin.lifecycle = std::make_shared<TaskInvocationClient>(
@@ -141,9 +141,9 @@ protected:
         compute.instanceId = m_plugin.instanceId;
         compute.maxRunning = m_plugin.descriptor.limits.maxRunning;
         compute.maxQueued = m_plugin.descriptor.limits.maxQueued;
-        compute.maxQueuedBytes = m_plugin.descriptor.limits.maxQueuedBytes;
-        compute.maxPayloadBytes = m_plugin.descriptor.limits.maxInputBytes;
-        compute.maxResultBytes = m_plugin.descriptor.limits.maxResultBytes;
+        compute.maxQueuedSize = m_plugin.descriptor.limits.maxQueuedSize;
+        compute.maxPayloadSize = m_plugin.descriptor.limits.maxInputSize;
+        compute.maxResultSize = m_plugin.descriptor.limits.maxResultSize;
         compute.executionTimeout = 0ms;
         compute.shutdownTimeout = 1s;
         compute.activity = activity;
@@ -160,7 +160,7 @@ protected:
         runtime.shutdown = m_plugin.shutdown;
         runtime.files = files;
         runtime.authorize = [client = m_plugin.lifecycle](auto& metadata) {
-            return client->AuthorizeExecution(metadata, metadata.binding.nodeInstanceId);
+            return client->ClaimExecution(metadata, metadata.binding.nodeInstanceId);
         };
         m_plugin.runtime = std::make_unique<plugin::PluginRuntime>(
             std::make_unique<plugin::ComputeRuntime>(
@@ -168,7 +168,7 @@ protected:
             ),
             nullptr, std::move(runtime)
         );
-        m_plugin.rpc = std::make_unique<plugin::PluginRuntimeRpc>(*m_plugin.runtime, m_plugin.streams);
+        m_plugin.rpc = std::make_unique<plugin::PluginRuntimeRpc>(*m_plugin.runtime);
         ASSERT_EQ(m_pluginServer.AddService(m_plugin.rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE), 0);
         ASSERT_EQ(m_pluginServer.Start("127.0.0.1:0", nullptr), 0);
         const auto endpoint = "127.0.0.1:" + std::to_string(m_pluginServer.listen_address().port);
@@ -296,7 +296,7 @@ TEST_P(ExecutionOutcomeFlowTest, FailureStatePreservesFactsAndOnlyInvalidatesFai
         EXPECT_EQ(status.at("error").at("external_code"), 17);
         EXPECT_EQ(status.at("error").at("diagnostics"), "独立诊断");
     }
-    EXPECT_FALSE(status.contains("result_bytes"));
+    EXPECT_FALSE(status.contains("result_size"));
     EXPECT_TRUE(WaitDirectory(scenario.removed ? 404 : 200));
     EXPECT_TRUE(m_master->IsNodeRegistered(m_workerEndpoint));
     EXPECT_EQ(m_plugin.calls.load(), scenario.stopBeforeExecution ? 0 : 1);

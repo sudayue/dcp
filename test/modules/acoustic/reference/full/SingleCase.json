@@ -1,0 +1,20 @@
+{
+  "taskId": "single-bin",
+  "argv": ["GEBCO_2022.nc", "sp_1.nc", "unused", "4", "0,90,180,270", "0.1", "1000", "0", "3", "1", "5", "30", "50", "120.5", "20.5", "single-bin", "local", "0", "10", "1", "0"],
+  "parameters": {
+    "AcousticParamsData": {
+      "modelCode": 14,
+      "attnUnit": "dB/lambda",
+      "attn": "Thorp",
+      "surfaceType": "vacuum",
+      "bottomType": "halfspace",
+      "anglesStart": -30.0,
+      "anglesEnd": 30.0,
+      "deltas": 0.0,
+      "anglesNumRays": 91,
+      "runType": "Incoherent",
+      "beamType": "B"
+    },
+    "acoustics": {"dataOrigionType": 0, "arraymode": 0, "arrayangle": 0.0}
+  }
+}

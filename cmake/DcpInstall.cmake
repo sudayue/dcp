@@ -26,9 +26,6 @@ dcp_install_program(dcp_platform platform bin lib/platform)
 dcp_install_program(dcp_acoustic acoustic plugins/acoustic/bin plugins/acoustic/lib)
 dcp_install_program(dcp_model model plugins/model/bin plugins/model/lib)
 
-foreach(component platform acoustic model)
-    dcp_install_program(dcp_plugin_probe ${component} bin lib/tools)
-endforeach()
 
 foreach(component IN LISTS DCP_INSTALL_COMPONENTS)
     install(FILES "${CMAKE_BINARY_DIR}/dcp-build-metadata.json"

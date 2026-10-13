@@ -152,7 +152,7 @@ JobService::JobService(
     , m_resultWriter(std::make_unique<ResultWriter>(m_options.executor.maxInflight))
 {
     if (m_options.executor.maxInflight == 0 || m_options.executor.queueCapacity == 0 ||
-        m_options.executor.queueMaxPayloadBytes < m_options.maxPayloadBytes || m_options.maxPayloadBytes == 0) {
+        m_options.executor.queueMaxPayloadSize < m_options.maxPayloadSize || m_options.maxPayloadSize == 0) {
         throw std::invalid_argument("Job 执行端口、数量与字节容量无效");
     }
     m_options.sweepInterval = std::clamp(
@@ -176,7 +176,7 @@ std::optional<JobRecord> JobService::CancelJob(const std::string& jobId)
 
 JobStartResult JobService::StartJob(ExecutionCall invocation, JobTimePoint deadline)
 {
-    if (invocation.request.input.ByteSize() > m_options.maxPayloadBytes || deadline <= JobTimePoint::clock::now()) {
+    if (invocation.request.inputData.size() > m_options.maxPayloadSize || deadline <= JobTimePoint::clock::now()) {
         return {
             JobStartCode::kInvalidArgument,
             "输入超过平台大小上限，或接纳前执行期限已到",
@@ -264,7 +264,7 @@ JobStartResult JobService::StartJob(ExecutionCall invocation, JobTimePoint deadl
                 return {JobStartCode::kInternalError, "无法冻结根任务树", {}, std::chrono::milliseconds::zero()};
             }
         }
-        const auto inputBytes = invocation.request.input.ByteSize();
+        const auto inputSize = invocation.request.inputData.size();
         bool accepted = false;
         try {
             accepted = m_executor.TrySubmit(
@@ -296,7 +296,7 @@ JobStartResult JobService::StartJob(ExecutionCall invocation, JobTimePoint deadl
                     m_jobRegistry.FailPendingJob(jobId);
                     m_coordinator.FinishRoot(jobId);
                 },
-                inputBytes, jobId
+                inputSize, jobId
             );
         } catch (...) {
             m_coordinator.FinishRoot(jobId);

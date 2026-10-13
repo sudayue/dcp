@@ -2,9 +2,9 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
-#include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -29,24 +29,24 @@ protected:
 
 TEST_F(PlatformConfigTest, LoadsPayloadCacheAndRejectsLegacyDataKeys)
 {
-    const auto options = Load("platform:\n  payload_directory: /tmp/payload\n  max_payload_cache_bytes: 33554432\n");
+    const auto options = Load("platform:\n  payload_directory: /tmp/payload\n  max_payload_cache_size: 33554432\n");
     EXPECT_EQ(options.payloadDirectory, "/tmp/payload");
-    EXPECT_EQ(options.maxPayloadCacheBytes, 33554432U);
+    EXPECT_EQ(options.maxPayloadCacheSize, 33554432U);
     EXPECT_THROW(Load("platform:\n  temporary_data_directory: /tmp/old\n"), std::invalid_argument);
-    EXPECT_THROW(Load("platform:\n  max_temporary_data_bytes: 33554432\n"), std::invalid_argument);
+    EXPECT_THROW(Load("platform:\n  max_temporary_data_size: 33554432\n"), std::invalid_argument);
 }
 
 TEST_F(PlatformConfigTest, LoadsControlRetentionStoreQueueAndHttpBudgets)
 {
     const auto options = Load(
         "platform:\n  role: control\n  rpc_endpoint: 127.0.0.1:9001\n  http_port: 9000\n"
-        "  jobs:\n    result_retention_ms: 14000\n    failure_retention_ms: 12000\n"
-        "    tombstone_retention_ms: 15000\n    max_admitted_jobs: 15\n    cleanup_batch_size: 17\n"
-        "  results:\n    directory: /tmp/results\n    max_result_bytes: 16\n"
-        "    max_total_bytes: 32\n    max_downloads: 2\n"
+        "  jobs:\n    result_retention: 14000\n    failure_retention: 12000\n"
+        "    tombstone_retention: 15000\n    max_admitted_jobs: 15\n    cleanup_batch_size: 17\n"
+        "  results:\n    directory: /tmp/results\n    max_result_size: 16\n"
+        "    max_total_size: 32\n    max_downloads: 2\n"
         "  dispatch:\n    max_inflight: 3\n    queue_capacity: 18\n"
         "  http:\n    worker_threads: 6\n    max_queued_requests: 7\n"
-        "  node_rpc:\n    connect_timeout_ms: 222\n    timeout_ms: 240000\n    probe_timeout_ms: 333\n"
+        "  node_rpc:\n    connect_timeout: 222\n    timeout: 240000\n    probe_timeout: 333\n"
     );
     EXPECT_EQ(options.role, PlatformRole::kControl);
     EXPECT_EQ(options.httpPort, 9000);
@@ -55,16 +55,37 @@ TEST_F(PlatformConfigTest, LoadsControlRetentionStoreQueueAndHttpBudgets)
     EXPECT_EQ(options.jobs.tombstoneRetention, std::chrono::milliseconds(15000));
     EXPECT_EQ(options.jobs.maxAdmittedJobs, 15U);
     EXPECT_EQ(options.results.directory, "/tmp/results");
-    EXPECT_EQ(options.results.maxFileBytes, 16U);
-    EXPECT_EQ(options.results.maxTotalBytes, 32U);
+    EXPECT_EQ(options.results.maxFileSize, 16U);
+    EXPECT_EQ(options.results.maxTotalSize, 32U);
     EXPECT_EQ(options.results.maxReaders, 2U);
     EXPECT_EQ(options.dispatch.executor.maxInflight, 3U);
     EXPECT_EQ(options.dispatch.executor.queueCapacity, 18U);
     EXPECT_EQ(options.http.workerThreads, 6U);
     EXPECT_EQ(options.http.maxQueuedRequests, 7U);
-    EXPECT_EQ(options.nodeRpc.connectTimeoutMs, 222);
-    EXPECT_EQ(options.nodeRpc.rpcTimeoutMs, 240000);
+    EXPECT_EQ(options.nodeRpc.connectTimeout, 222);
+    EXPECT_EQ(options.nodeRpc.rpcTimeout, 240000);
     EXPECT_EQ(options.nodeRpc.probeTimeout, std::chrono::milliseconds(333));
+}
+
+TEST_F(PlatformConfigTest, RejectsRetiredCustomTimeoutAndCapacityInsteadOfUsingDefaults)
+{
+    for (const auto& item : {
+             std::pair{"platform:\n  node_rpc:\n    timeout_ms: 654321\n", "platform.node_rpc.timeout"},
+             std::pair{"platform:\n  max_input_bytes: 33554432\n", "platform.max_input_size"},
+             std::pair{"platform:\n  node_rpc:\n    timeout_ms: null\n", "platform.node_rpc.timeout"},
+         }) {
+        try {
+            static_cast<void>(Load(item.first));
+            FAIL() << "旧自定义期限或容量被忽略并回退默认值";
+        } catch (const std::invalid_argument& error) {
+            const std::string message = error.what();
+            EXPECT_NE(message.find("配置字段已改名"), std::string::npos);
+            EXPECT_NE(message.find(item.second), std::string::npos);
+        }
+    }
+    const auto options = Load("platform:\n  node_rpc:\n    timeout: 654321\n  max_input_size: 8388608\n");
+    EXPECT_EQ(options.nodeRpc.rpcTimeout, 654321);
+    EXPECT_EQ(options.maxInputSize, 8388608U);
 }
 
 TEST_F(PlatformConfigTest, LoadsExecutionLeaseRegistrationAndPluginPolicies)
@@ -72,17 +93,15 @@ TEST_F(PlatformConfigTest, LoadsExecutionLeaseRegistrationAndPluginPolicies)
     const auto options = Load(
         "platform:\n  role: execution\n  rpc_endpoint: 10.0.0.2:8720\n"
         "  control_endpoint: 10.0.0.1:8720\n  max_live_sessions: 8\n"
-        "  allowed_plugin_endpoint_hosts: [plugin-a]\n  plugin_heartbeat_timeout_ms: 4321\n"
-        "  registration:\n    rpc_timeout_ms: 654\n    heartbeat_interval_ms: 1234\n"
-        "  plugin_rpc:\n    probe_timeout_ms: 444\n"
+        "  allowed_plugin_endpoint_hosts: [plugin-a]\n  plugin_heartbeat_timeout: 4321\n"
+        "  registration:\n    rpc_timeout: 654\n    heartbeat_interval: 1234\n"
     );
     EXPECT_EQ(options.rpcEndpoint, "10.0.0.2:8720");
     EXPECT_EQ(options.maxLiveSessions, 8U);
     EXPECT_EQ(options.allowedPluginEndpointHosts, (std::vector<std::string>{"plugin-a"}));
-    EXPECT_EQ(options.nodeControlRpc.rpcTimeoutMs, 654);
+    EXPECT_EQ(options.nodeControlRpc.rpcTimeout, 654);
     EXPECT_EQ(options.registration.heartbeatInterval, std::chrono::milliseconds(1234));
     EXPECT_EQ(options.pluginHeartbeatTimeout, std::chrono::milliseconds(4321));
-    EXPECT_EQ(options.pluginProbeTimeout, std::chrono::milliseconds(444));
 }
 
 TEST_F(PlatformConfigTest, UsesUnifiedProductionDefaultsAndProjectionIdentity)
@@ -93,10 +112,9 @@ TEST_F(PlatformConfigTest, UsesUnifiedProductionDefaultsAndProjectionIdentity)
     EXPECT_EQ(options.rpcEndpoint, defaults.rpcEndpoint);
     EXPECT_EQ(options.maxLiveSessions, defaults.maxLiveSessions);
     EXPECT_EQ(options.jobs.resultRetention, std::chrono::hours(1));
-    EXPECT_EQ(options.results.maxFileBytes, 256U * 1024 * 1024);
+    EXPECT_EQ(options.results.maxFileSize, 256U * 1024 * 1024);
     EXPECT_EQ(options.dispatch.executor.maxInflight, 1U);
     EXPECT_EQ(options.pluginHeartbeatTimeout, defaults.pluginHeartbeatTimeout);
-    EXPECT_EQ(options.pluginProbeTimeout, std::chrono::milliseconds(3000));
     EXPECT_EQ(options.projection.dbPath, "data/platform_runtime_v8.db");
     EXPECT_EQ(options.invocationTimeout, std::chrono::milliseconds(120000));
     const auto custom = Load("platform:\n  projection_path: /tmp/selected.db\n");
@@ -107,15 +125,15 @@ TEST_F(PlatformConfigTest, UsesUnifiedProductionDefaultsAndProjectionIdentity)
 TEST_F(PlatformConfigTest, LoadsInvocationDeadlineAndInternalPluginIdDependencies)
 {
     const auto options = Load(
-        "platform:\n  invocation:\n    timeout_ms: 2500\n  task_dependencies:\n"
+        "platform:\n  invocation:\n    timeout: 2500\n  task_dependencies:\n"
         "    - plugin_id: test.workflow\n      dependencies: [test.compute]\n"
     );
     EXPECT_EQ(options.invocationTimeout, std::chrono::milliseconds(2500));
     ASSERT_EQ(options.taskDependencies.size(), 1U);
-    EXPECT_EQ(options.taskDependencies[0].root.Value(), "test.workflow");
+    EXPECT_EQ(options.taskDependencies[0].root, "test.workflow");
     ASSERT_EQ(options.taskDependencies[0].dependencies.size(), 1U);
-    EXPECT_EQ(options.taskDependencies[0].dependencies[0].Value(), "test.compute");
-    EXPECT_THROW(Load("platform:\n  invocation:\n    timeout_ms: 0\n"), std::invalid_argument);
+    EXPECT_EQ(options.taskDependencies[0].dependencies[0], "test.compute");
+    EXPECT_THROW(Load("platform:\n  invocation:\n    timeout: 0\n"), std::invalid_argument);
     EXPECT_THROW(
         Load("platform:\n  task_dependencies:\n    - plugin_id: test.workflow\n"
              "      dependencies: [test.workflow]\n"),
@@ -139,12 +157,12 @@ TEST_F(PlatformConfigTest, RejectsAllLegacyRoleBlocksIncludingNull)
 TEST_F(PlatformConfigTest, RejectsUnboundedOrInconsistentControlResources)
 {
     for (const auto* fields :
-         {"  http_port: 0\n", "  rpc_endpoint: 127.0.0.1:8710\n", "  jobs:\n    result_retention_ms: 0\n",
-          "  jobs:\n    result_retention_ms: 31536000001\n", "  results:\n    directory: ''\n",
-          "  results:\n    max_result_bytes: 64\n    max_total_bytes: 32\n", "  dispatch:\n    max_inflight: 0\n",
-          "  dispatch:\n    queue_max_payload_bytes: 1024\n", "  http:\n    payload_max_bytes: 1024\n",
-          "  http:\n    max_queued_requests: 0\n", "  node_rpc:\n    connect_timeout_ms: 0\n",
-          "  node_rpc:\n    timeout_ms: 0\n", "  node_rpc:\n    probe_timeout_ms: 2147483648\n"}) {
+         {"  http_port: 0\n", "  rpc_endpoint: 127.0.0.1:8710\n", "  jobs:\n    result_retention: 0\n",
+          "  jobs:\n    result_retention: 31536000001\n", "  results:\n    directory: ''\n",
+          "  results:\n    max_result_size: 64\n    max_total_size: 32\n", "  dispatch:\n    max_inflight: 0\n",
+          "  dispatch:\n    queue_max_payload_size: 1024\n", "  http:\n    payload_max_size: 1024\n",
+          "  http:\n    max_queued_requests: 0\n", "  node_rpc:\n    connect_timeout: 0\n",
+          "  node_rpc:\n    timeout: 0\n", "  node_rpc:\n    probe_timeout: 2147483648\n"}) {
         EXPECT_THROW(Load("platform:\n" + std::string(fields)), std::invalid_argument) << fields;
     }
 }
@@ -153,17 +171,12 @@ TEST_F(PlatformConfigTest, DirectOptionsRejectEachInvalidNumericPolicy)
 {
     const std::vector<std::function<void(PlatformOptions&)>> invalid{
         [](auto& value) { value.maxLiveSessions = 0; },
-        [](auto& value) { value.maxInputBytes = 0; },
-        [](auto& value) { value.maxInputBytes = 256U * 1024 * 1024 + 1; },
+        [](auto& value) { value.maxInputSize = 0; },
+        [](auto& value) { value.maxInputSize = 256U * 1024 * 1024 + 1; },
         [](auto& value) { value.pluginHeartbeatTimeout = std::chrono::milliseconds(0); },
         [](auto& value) { value.registration.heartbeatInterval = std::chrono::milliseconds(-1); },
-        [](auto& value) { value.nodeControlRpc.rpcTimeoutMs = 0; },
-        [](auto& value) { value.pluginProbeTimeout = std::chrono::milliseconds(0); },
-        [](auto& value) { value.pluginProbeTimeout = std::chrono::milliseconds(-1); },
-        [](auto& value) {
-            value.pluginProbeTimeout =
-                std::chrono::milliseconds(std::numeric_limits<int>::max()) + std::chrono::milliseconds(1);
-        }
+        [](auto& value) { value.nodeControlRpc.rpcTimeout = 0; },
+        [](auto& value) { value.pluginHeartbeatTimeout = std::chrono::milliseconds(-1); }
     };
     for (const auto& corrupt : invalid) {
         PlatformOptions options;
@@ -186,7 +199,7 @@ TEST_F(PlatformConfigTest, ValidatesOnlyCapabilitiesEnabledByRole)
 
     PlatformOptions control;
     control.role = PlatformRole::kControl;
-    control.pluginProbeTimeout = std::chrono::milliseconds(0);
+    control.pluginHeartbeatTimeout = std::chrono::milliseconds(0);
     EXPECT_NO_THROW(ValidatePlatformOptions(control));
     control.role = PlatformRole::kCombined;
     EXPECT_THROW(ValidatePlatformOptions(control), std::invalid_argument);
@@ -194,7 +207,10 @@ TEST_F(PlatformConfigTest, ValidatesOnlyCapabilitiesEnabledByRole)
 
 TEST_F(PlatformConfigTest, RejectsRemovedActivePluginRpcSettings)
 {
-    for (const auto* field : {"connect_timeout_ms", "timeout_ms"}) {
+    for (const auto* block : {"null", "{}"}) {
+        EXPECT_THROW(Load("platform:\n  plugin_rpc: " + std::string(block) + "\n"), std::invalid_argument);
+    }
+    for (const auto* field : {"connect_timeout", "timeout", "probe_timeout"}) {
         for (const auto* value : {"1", "null"}) {
             EXPECT_THROW(
                 Load("platform:\n  plugin_rpc:\n    " + std::string(field) + ": " + value + "\n"), std::invalid_argument
@@ -221,10 +237,10 @@ TEST_F(PlatformConfigTest, RejectsYamlTypeAndReportsProbeOverflowField)
     EXPECT_THROW(Load("platform:\n  max_live_sessions: invalid\n"), std::runtime_error);
     EXPECT_THROW(Load("platform:\n  role: unknown\n"), std::invalid_argument);
     try {
-        Load("platform:\n  plugin_rpc:\n    probe_timeout_ms: 2147483648\n");
-        FAIL() << "Probe 超时溢出未拒绝";
+        Load("platform:\n  node_rpc:\n    probe_timeout: 2147483648\n");
+        FAIL() << "节点 Probe 超时溢出未拒绝";
     } catch (const std::invalid_argument& error) {
-        EXPECT_NE(std::string(error.what()).find("platform.plugin_rpc.probe_timeout_ms"), std::string::npos);
+        EXPECT_NE(std::string(error.what()).find("platform.node_rpc"), std::string::npos);
     }
 }
 }  // namespace

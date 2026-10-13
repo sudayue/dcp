@@ -33,7 +33,9 @@ public:
         HttpGatewayQueries queries, NodeExecutionService* localExecution, NodeExecutionRpc* localPublication
     );
     ~ControlRuntime();
-    void RegisterServices(brpc::Server& server);
+    void RegisterServices(brpc::Server& server, bool registerSharedTaskServices = true);
+    /** @brief 装配借用共享功能适配器，寿命覆盖整代通信排空。 */
+    TaskControlRpc& TaskTransport() noexcept;
     void Start();
     void StartHttp(int port);
     void SetReady();

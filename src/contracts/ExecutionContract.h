@@ -16,7 +16,6 @@
 #include <string_view>
 #include <variant>
 
-#include "PayloadContract.h"
 #include "PluginContract.h"
 
 namespace dcp::execution_contract {
@@ -26,7 +25,21 @@ struct ExecutionRequest
 {
     std::string requestId;
     std::string operation;
-    ExecutionPayload input;
+    PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
+    std::string inputData;
+    ExecutionRequest() = default;
+    ExecutionRequest(ExecutionRequest&&) noexcept = default;
+    ExecutionRequest& operator=(ExecutionRequest&&) noexcept = default;
+    ExecutionRequest(const ExecutionRequest&) = delete;
+    ExecutionRequest& operator=(const ExecutionRequest&) = delete;
+    /** @brief 接管原始输入字节；编码在绑定或执行边界校验，零字节是合法正文。 */
+    ExecutionRequest(std::string requestId, std::string operation, PayloadEncoding inputEncoding, std::string inputData)
+        : requestId(std::move(requestId))
+        , operation(std::move(operation))
+        , inputEncoding(inputEncoding)
+        , inputData(std::move(inputData))
+    {
+    }
 };
 
 /** @brief 未绑定的业务调用；不表达执行实例或父任务权限。 */
@@ -34,8 +47,8 @@ struct ExecutionCall
 {
     PluginRelease target;
     ExecutionRequest request;
-    std::uint64_t remainingTimeoutMs = 120000;
-    std::size_t maxResultBytes = 64 * 1024 * 1024;
+    std::uint64_t remainingTimeout = 120000;       ///< 剩余调用期限，毫秒。
+    std::size_t maxResultSize = 64 * 1024 * 1024;  ///< 成功正文上限，字节。
     std::shared_ptr<const PluginReleaseSnapshot> frozenReleases;
 };
 /** @brief 控制端冻结的完整执行绑定；线上请求必须包含全部身份。 */
@@ -51,8 +64,8 @@ struct BoundExecution
 {
     PluginRelease target;
     ExecutionRequest request;
-    std::uint64_t remainingTimeoutMs = 120000;
-    std::size_t maxResultBytes = 64 * 1024 * 1024;
+    std::uint64_t remainingTimeout = 120000;       ///< 剩余调用期限，毫秒。
+    std::size_t maxResultSize = 64 * 1024 * 1024;  ///< 成功正文上限，字节。
     ExecutionBinding binding;
     std::string requesterInstanceId;
 };
@@ -61,8 +74,8 @@ struct ChildInvocation
 {
     PluginRelease target;
     ExecutionRequest request;
-    std::uint64_t remainingTimeoutMs = 120000;
-    std::size_t maxResultBytes = 64 * 1024 * 1024;
+    std::uint64_t remainingTimeout = 120000;       ///< 剩余调用期限，毫秒。
+    std::size_t maxResultSize = 64 * 1024 * 1024;  ///< 成功正文上限，字节。
     std::string callerTaskId;
     std::string expectedNodeInstanceId;
     std::string requesterInstanceId;
@@ -75,9 +88,9 @@ struct ExecutionAuthorization
     PluginSelection selection;
     ExecutionBinding binding;
     std::string requestId;
-    std::uint64_t remainingTimeoutMs = 0;
-    std::size_t maxResultBytes = 0;
-    std::size_t inputBytes = 0;
+    std::uint64_t remainingTimeout = 0;  ///< 剩余调用期限，毫秒。
+    std::size_t maxResultSize = 0;       ///< 成功正文上限，字节。
+    std::size_t inputSize = 0;           ///< 完整输入正文长度，字节。
     std::string requesterInstanceId;
     PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
 };
@@ -87,9 +100,9 @@ struct CallMetadata
 {
     PluginSelection selection;
     std::string requestId;
-    std::size_t inputBytes = 0;
-    std::uint64_t remainingTimeoutMs = 0;
-    std::size_t maxResultBytes = 0;
+    std::size_t inputSize = 0;           ///< 完整输入正文长度，字节。
+    std::uint64_t remainingTimeout = 0;  ///< 剩余调用期限，毫秒。
+    std::size_t maxResultSize = 0;       ///< 成功正文上限，字节。
     PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
 };
 /** @brief 子任务申请的父来源；具体执行绑定由控制端选择后建立。 */
@@ -146,8 +159,20 @@ enum class ExecutionFact
 /** @brief 正式成功结果拥有完整业务载荷及必需的实际回执。 */
 struct ExecutionSuccess
 {
-    ExecutionPayload result;
+    PayloadEncoding resultEncoding;
+    std::string resultData;
     ExecutionReceipt receipt;
+    ExecutionSuccess(ExecutionSuccess&&) noexcept = default;
+    ExecutionSuccess& operator=(ExecutionSuccess&&) noexcept = default;
+    ExecutionSuccess(const ExecutionSuccess&) = delete;
+    ExecutionSuccess& operator=(const ExecutionSuccess&) = delete;
+    /** @brief 接管成功字节和实际回执；由成功构造入口建立完整合同。 */
+    ExecutionSuccess(PayloadEncoding resultEncoding, std::string resultData, ExecutionReceipt receipt)
+        : resultEncoding(resultEncoding)
+        , resultData(std::move(resultData))
+        , receipt(std::move(receipt))
+    {
+    }
 };
 /** @brief 失败结果不拥有成功载荷；code 必须为失败码，输入由构造入口或信任边界校验。 */
 struct ExecutionFailure
@@ -164,7 +189,9 @@ struct ExecutionOutcome
     std::string message;
 
     /** @brief 建立完整成功结果；编码或实际回执非法时抛出 std::invalid_argument。 */
-    static ExecutionOutcome Succeeded(ExecutionPayload result, std::string message, ExecutionReceipt receipt);
+    static ExecutionOutcome Succeeded(
+        PayloadEncoding resultEncoding, std::string resultData, std::string message, ExecutionReceipt receipt
+    );
     /** @brief 建立失败值；code 为 kSucceeded 时抛出 std::invalid_argument。 */
     static ExecutionOutcome Failed(ExecutionCode code, std::string message);
     /** @brief 建立带诊断与外部码的失败值；可能继续只报告事实，不证明真实退出。 */
@@ -181,9 +208,7 @@ struct ExecutionOutcome
     /** @brief 从结果分支推导状态码，不另存可分离的成功标志。 */
     ExecutionCode Code() const noexcept;
     bool IsSucceeded() const noexcept;
-    /** @brief 移出成功载荷并清空原载荷；失败返回空 inline，不进行字节重编码。 */
-    ExecutionPayload TakeResult() && noexcept;
-    /** @brief 移出成功 inline 字节；引用分支误用抛出 std::bad_variant_access。 */
+    /** @brief 移出并清空成功字节，保留编码和回执；失败返回空字节，不重编码或复制。 */
     std::string TakeResultData() &&;
 };
 
@@ -254,7 +279,7 @@ namespace dcp {
 struct TaskDelivered
 {
     PayloadEncoding encoding = PayloadEncoding::kUnspecified;
-    std::size_t bytes;
+    std::size_t size;  ///< 实际交付正文长度，字节。
     execution_contract::ExecutionReceipt receipt;
 };
 struct TaskReport

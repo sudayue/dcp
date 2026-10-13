@@ -17,35 +17,36 @@
 #include "ExecutionFixture.h"
 #include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
-#include "node_execution_v9.pb.h"
+#include "node_execution_v10.pb.h"
 #include "support/ExecutionResultTestSupport.h"
+#include "task_lifecycle_v10.pb.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskStream.h"
 
 namespace dcp::test {
-class WorkerTaskTestServer final : public dcp::node::v9::NodeExecutionService
+class WorkerTaskTestServer final : public dcp::node::v10::NodeExecutionService
 {
 public:
     void WorkerProbe(
-        google::protobuf::RpcController*, const node::v9::WorkerProbeRequest*, node::v9::WorkerProbeResponse* response,
-        google::protobuf::Closure* done
+        google::protobuf::RpcController*, const node::v10::WorkerProbeRequest*,
+        node::v10::WorkerProbeResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
-        response->set_protocol_version(wrongVersion ? 99 : 9);
+
         response->set_instance_id(instanceId);
         response->set_capacity(4);
     }
     void PublishTask(
-        google::protobuf::RpcController* raw, const task_stream::v9::TaskStreamOpenRequest* request,
-        task_stream::v9::TaskStreamOpenResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const task::v10::BoundTaskHeader* request,
+        task::v10::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         ++calls;
         auto* controller = static_cast<brpc::Controller*>(raw);
         std::string error;
-        const auto metadata = protocol::v9::ReadStreamAuthorization(request->invocation(), 16 * 1024 * 1024, error);
+        const auto metadata = protocol::v10::ReadStreamAuthorization(*request, 16 * 1024 * 1024, error);
         if (!metadata) {
             controller->SetFailed(error);
             return;
@@ -56,58 +57,64 @@ public:
             entered.set_value();
             release.wait();
         }
-        if (delayMs > 0) {
-            bthread_usleep(static_cast<long long>(delayMs) * 1000);
+        if (delay > 0) {
+            bthread_usleep(static_cast<long long>(delay) * 1000);
         }
         if (rpcError != 0) {
             controller->SetFailed(rpcError, "模拟 RPC 失败");
             return;
         }
-        TaskStreamContext context;
-        context.requestId = wrongRequestId ? "other-request" : metadata->requestId;
-        context.selection = metadata->selection;
-        context.inputEncoding = metadata->inputEncoding;
-        context.outputEncoding = descriptor.operations.front().outputEncoding;
-        context.pluginInstanceId = instanceId;
-        context.inputBytes = metadata->inputBytes;
-        context.maxInputBytes = descriptor.limits.maxInputBytes;
-        context.maxResultBytes = metadata->maxResultBytes;
-        context.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(metadata->remainingTimeoutMs);
+        TaskStreamContract contract;
+        contract.request.requestId = wrongRequestId ? "other-request" : metadata->requestId;
+        contract.selection = metadata->selection;
+        contract.inputEncoding = metadata->inputEncoding;
+        contract.outputEncoding = descriptor.operations.front().outputEncoding;
+        contract.pluginInstanceId = instanceId;
+        contract.request.inputSize = metadata->inputSize;
+        contract.request.maxInputSize = descriptor.limits.maxInputSize;
+        contract.request.maxResultSize = metadata->maxResultSize;
+        contract.request.deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(metadata->remainingTimeout);
         const execution_contract::ExecutionReceipt receipt{
             metadata->selection.release, metadata->selection.operation, instanceId
         };
-        const auto session =
-            m_streams->Accept(*controller, std::move(context), [this, receipt](TaskRequest input, TaskDone complete) {
-                auto bytes = std::move(input.input).TakeBytes(descriptor.limits.maxInputBytes);
-                if (auto* failure = std::get_if<storage::FileFailure>(&bytes)) {
-                    complete(TaskOutcome::Failed(execution_contract::ExecutionCode::kInternal, failure->message));
-                    return;
-                }
-                lastInput = std::get<std::string>(std::move(bytes));
-                if (code == execution_contract::ExecutionCode::kSucceeded) {
-                    complete(TaskOutcome::Succeeded(
-                        descriptor.operations.front().outputEncoding, payload::Payload(lastInput), "计算完成", receipt
-                    ));
-                } else {
-                    complete(
-                        {execution_contract::ExecutionFailure{
-                             code, diagnostics, externalCode,
-                             mayContinue ? execution_contract::ExecutionFact::kMayContinue
-                                         : execution_contract::ExecutionFact::kUnspecified
-                         },
-                         "模拟算法错误"}
-                    );
-                }
-            });
-        response->set_protocol_version(wrongVersion ? 99 : 9);
-        response->set_accepted(bool(session));
+        TaskStreamExecutorCallbacks callbacks;
+        callbacks.execute = [this, receipt](TaskRequest input, TaskDone complete) {
+            auto bytes = std::move(input.input).TakeBytes(descriptor.limits.maxInputSize);
+            if (auto* failure = std::get_if<storage::FileFailure>(&bytes)) {
+                complete(TaskOutcome::Failed(execution_contract::ExecutionCode::kInternal, failure->message));
+                return;
+            }
+            lastInput = std::get<std::string>(std::move(bytes));
+            if (code == execution_contract::ExecutionCode::kSucceeded) {
+                complete(TaskOutcome::Succeeded(
+                    descriptor.operations.front().outputEncoding, payload::Payload(lastInput), "计算完成", receipt
+                ));
+            } else {
+                complete(
+                    {execution_contract::ExecutionFailure{
+                         code, diagnostics, externalCode,
+                         mayContinue ? execution_contract::ExecutionFact::kMayContinue
+                                     : execution_contract::ExecutionFact::kUnspecified
+                     },
+                     "模拟算法错误"}
+                );
+            }
+        };
+        const auto session = m_streams->Accept(*controller, std::move(contract), std::move(callbacks));
+
+        if (session) {
+            response->set_remaining_timeout(metadata->remainingTimeout);
+        } else {
+            response->mutable_error()->set_code(execution::v10::ExecutionError::UNAVAILABLE);
+        }
     }
     bool Start()
     {
         m_directory = std::filesystem::temp_directory_path() / ("dcp-worker-client-" + GenerateUuidV4());
         storage::FileStoreOptions options;
         options.directory = m_directory;
-        options.minFreeBytes = 0;
+        options.minFreeSize = 0;
         m_files = std::make_shared<storage::FileStore>(options);
         m_streams = std::make_unique<TaskStream>(TaskStreamOptions{m_files});
         return m_server.AddService(this, brpc::SERVER_DOESNT_OWN_SERVICE) == 0 &&
@@ -133,13 +140,12 @@ public:
     std::string instanceId = kTestInstanceId;
     std::atomic<int> calls{0};
     int rpcError = 0;
-    int delayMs = 0;
+    int delay = 0;
     execution_contract::ExecutionCode code = execution_contract::ExecutionCode::kSucceeded;
     std::string diagnostics;
     std::optional<int> externalCode;
     bool mayContinue = false;
     bool wrongRequestId = false;
-    bool wrongVersion = false;
     std::shared_future<void> release;
     std::promise<void> entered;
     std::string lastInput;

@@ -1,5 +1,5 @@
 /** @file ModelMain.cpp
- * @brief 外部 Model 包的正式 v9 插件进程入口。
+ * @brief 外部 Model 包的正式 v10 插件进程入口。
  */
 #include <chrono>
 #include <cstddef>
@@ -19,7 +19,6 @@
 #include "ModelExecutor.h"
 #include "ModelPackage.h"
 #include "contracts/PluginContract.h"
-#include "contracts/PluginId.h"
 #include "infra/config/YamlReader.h"
 #include "infra/log/Log.h"
 #include "infra/log/LogConfig.h"
@@ -41,13 +40,13 @@ DEFINE_string(instance_name, "", "运维实例展示名，缺失时使用 plugin
 DEFINE_uint64(rpc_threads, 4, "RPC 服务线程数");
 DEFINE_int64(max_running, -1, "执行槽上限，-1 继承包声明；只能降低");
 DEFINE_int64(max_queued, -1, "排队数量上限，-1 继承声明，0 禁止排队");
-DEFINE_int64(max_queued_bytes, -1, "排队输入总字节上限，-1 继承声明");
-DEFINE_int64(max_input_bytes, -1, "单次输入上限，-1 继承声明");
-DEFINE_int64(max_result_bytes, -1, "单次结果上限，-1 继承声明");
-DEFINE_int64(execution_timeout_ms, 120000, "实际执行的故障看门狗期限，0 禁用；独立于每次调用期限");
-DEFINE_int64(shutdown_timeout_ms, 5000, "停止排空期限");
-DEFINE_int64(heartbeat_interval_ms, 5000, "登记续租周期");
-DEFINE_int64(registration_timeout_ms, 3000, "单次登记控制面 RPC 期限");
+DEFINE_int64(max_queued_size, -1, "排队输入总字节上限，-1 继承声明");
+DEFINE_int64(max_input_size, -1, "单次输入上限，单位字节；-1 继承声明");
+DEFINE_int64(max_result_size, -1, "单次结果上限，单位字节；-1 继承声明");
+DEFINE_int64(execution_timeout, 120000, "实际执行的故障看门狗期限，单位毫秒；0 禁用；独立于每次调用期限");
+DEFINE_int64(shutdown_timeout, 5000, "停止排空期限，单位毫秒");
+DEFINE_int64(heartbeat_interval, 5000, "登记续租周期，单位毫秒");
+DEFINE_int64(registration_timeout, 3000, "单次登记控制面 RPC 期限，单位毫秒");
 DEFINE_string(log_file, "./logs/model.log", "运行日志文件路径");
 
 namespace {
@@ -80,14 +79,14 @@ json PackageDescription(const ModelPackage& package)
         {"limits",
          {{"max_running", package.maxRunning},
           {"max_queued", package.maxQueued},
-          {"max_input_bytes", package.maxPayloadBytes},
-          {"max_result_bytes", package.maxResultBytes}}}
+          {"max_input_size", package.maxPayloadSize},
+          {"max_result_size", package.maxResultSize}}}
     };
 }
 
 std::optional<LoadedPlugin> LoadModel(
-    const std::filesystem::path& modelDirectory, const std::filesystem::path& databasePath,
-    const dcp::PluginId& pluginId, std::string& error
+    const std::filesystem::path& modelDirectory, const std::filesystem::path& databasePath, const std::string& pluginId,
+    std::string& error
 )
 {
     auto package = ModelPackage::Read(modelDirectory, error);
@@ -99,7 +98,7 @@ std::optional<LoadedPlugin> LoadModel(
         error = "Model 包声明与明确选择的目录组合身份不一致";
         return std::nullopt;
     }
-    auto identity = resolver.Resolve(pluginId.Value(), package->externalVersion, package->packageDigest);
+    auto identity = resolver.Resolve(pluginId, package->externalVersion, package->packageDigest);
     if (identity.status != dcp::plugin::IdentityResolveStatus::kFound || !identity.release) {
         error = "Model 发布身份解析失败：" + identity.message;
         return std::nullopt;
@@ -115,8 +114,8 @@ std::optional<LoadedPlugin> LoadModel(
     };
     descriptor.limits.maxRunning = package->maxRunning;
     descriptor.limits.maxQueued = package->maxQueued;
-    descriptor.limits.maxInputBytes = package->maxPayloadBytes;
-    descriptor.limits.maxResultBytes = package->maxResultBytes;
+    descriptor.limits.maxInputSize = package->maxPayloadSize;
+    descriptor.limits.maxResultSize = package->maxResultSize;
     auto executor = dcp::plugin::ModelExecutor::Load(*package, error);
     if (!executor) {
         return std::nullopt;
@@ -138,15 +137,15 @@ dcp::plugin::PluginProcessOptions ProcessOptions()
         throw std::invalid_argument("RPC 线程数超出本平台范围");
     }
     options.rpcThreads = static_cast<std::size_t>(FLAGS_rpc_threads);
-    options.executionTimeout = std::chrono::milliseconds(FLAGS_execution_timeout_ms);
-    options.shutdownTimeout = std::chrono::milliseconds(FLAGS_shutdown_timeout_ms);
-    options.heartbeatInterval = std::chrono::milliseconds(FLAGS_heartbeat_interval_ms);
-    options.registrationTimeout = std::chrono::milliseconds(FLAGS_registration_timeout_ms);
+    options.executionTimeout = std::chrono::milliseconds(FLAGS_execution_timeout);
+    options.shutdownTimeout = std::chrono::milliseconds(FLAGS_shutdown_timeout);
+    options.heartbeatInterval = std::chrono::milliseconds(FLAGS_heartbeat_interval);
+    options.registrationTimeout = std::chrono::milliseconds(FLAGS_registration_timeout);
     options.maxRunning = ReadLimit(FLAGS_max_running);
     options.maxQueued = ReadLimit(FLAGS_max_queued);
-    options.maxQueuedBytes = ReadLimit(FLAGS_max_queued_bytes);
-    options.maxInputBytes = ReadLimit(FLAGS_max_input_bytes);
-    options.maxResultBytes = ReadLimit(FLAGS_max_result_bytes);
+    options.maxQueuedSize = ReadLimit(FLAGS_max_queued_size);
+    options.maxInputSize = ReadLimit(FLAGS_max_input_size);
+    options.maxResultSize = ReadLimit(FLAGS_max_result_size);
     return options;
 }
 
@@ -155,9 +154,9 @@ int Run()
     if (!FLAGS_config.empty()) {
         dcp::plugin::ApplyPluginProcessConfig(
             FLAGS_config,
-            {"listen_endpoint", "advertise_endpoint", "platform_endpoint", "instance_name", "execution_timeout_ms",
-             "shutdown_timeout_ms", "rpc_threads", "max_running", "max_queued", "max_queued_bytes", "max_input_bytes",
-             "max_result_bytes", "heartbeat_interval_ms", "registration_timeout_ms"},
+            {"listen_endpoint", "advertise_endpoint", "platform_endpoint", "instance_name", "execution_timeout",
+             "shutdown_timeout", "rpc_threads", "max_running", "max_queued", "max_queued_size", "max_input_size",
+             "max_result_size", "heartbeat_interval", "registration_timeout"},
             FLAGS_plugin_db, FLAGS_log_file
         );
         const dcp::YamlReader reader(FLAGS_config);
@@ -176,7 +175,7 @@ int Run()
         std::cout << nlohmann::json{{"instance_name", options.instanceName},
                                     {"endpoint", options.advertiseEndpoint},
                                     {"platform_endpoint", options.platformEndpoint},
-                                    {"shutdown_timeout_ms", options.shutdownTimeout.count()},
+                                    {"shutdown_timeout", options.shutdownTimeout.count()},
                                     {"log_file", FLAGS_log_file}}
                          .dump()
                   << '\n';
@@ -196,11 +195,11 @@ int Run()
         }
         auto description = PackageDescription(*package);
         if (!FLAGS_plugin_id.empty()) {
-            const dcp::PluginId pluginId(FLAGS_plugin_id);
+            const std::string pluginId(FLAGS_plugin_id);
             if (package->declaredIdentity && *package->declaredIdentity != pluginId) {
                 throw std::invalid_argument("Model 包声明与明确选择的目录组合身份不一致");
             }
-            description["plugin_id"] = pluginId.Value();
+            description["plugin_id"] = pluginId;
         }
         std::cout << description.dump() << '\n';
         return 0;
@@ -209,7 +208,7 @@ int Run()
         std::cerr << "服务或 verify 模式必须指定 schema 8 的 plugin_db\n";
         return 1;
     }
-    const dcp::PluginId pluginId(FLAGS_plugin_id);
+    const std::string pluginId(FLAGS_plugin_id);
     const std::filesystem::path database(FLAGS_plugin_db);
     if (FLAGS_verify) {
         const auto loaded = LoadModel(directory, database, pluginId, error);
@@ -242,7 +241,7 @@ int Run()
 
 int main(int argc, char** argv)
 {
-    gflags::SetUsageMessage("外部 Model v9 插件：先 inspect 并登记实际摘要，再 verify 或启动服务。");
+    gflags::SetUsageMessage("外部 Model v10 插件：先 inspect 并登记实际摘要，再 verify 或启动服务。");
     gflags::ParseCommandLineFlags(&argc, &argv, true);
     try {
         return Run();

@@ -8,7 +8,7 @@ PlatformOptions 的角色能力规则同时用于配置校验与 PlatformApp 装
 | application | PlatformApp 串行生命周期；PlatformGeneration 拥有整代资源，ControlRuntime/ExecutionRuntime 封装角色能力 |
 | job | JobTable/Registry/Service/Executor 与结果存储；TaskTree/Coordinator 统一根/子目标选择和退出跟踪 |
 | node | NodeDirectory 的纯值规则，NodeService 的同步/租约，NodeSession 的登记恢复和完整报告 |
-| execution | NodeExecutionService 的绑定、发布/领取/一次授权、结果确认及真实退出；PluginDirectory/Service 管理本机插件实例 |
+| execution | NodeExecutionService 的绑定、发布/领取/一次执行权、结果确认及真实退出；PluginDirectory/Service 管理本机插件实例 |
 | api | HttpServer/HttpGateway 处理 HTTP v4，直接读取各职责的只读快照 |
 | projection | NodeProjection 消费完整节点快照并重试 RuntimeDb 运维写入，数据库不参与调度 |
 
@@ -20,18 +20,24 @@ Job 完成捕获保持到真实调用尾部，结果写入另由 JobRegistry 原
 
 TaskExecutionPort 是接管本地载荷的单个函数端口。combined 经它直接调用本机 PublishLocal；
 control 通过 NodeExecutionClient 的正式 PublishTask 发往节点，根/子任务都使用同一发布和完整结果机制。
+流请求、已绑定合同和角色回调分别表达；控制端准备完整 TaskStreamContract，远端子代理保留
+TaskStreamChildRequest。握手按值返回合同或失败，适配器通过 BindContract 冻结合同后确认正文开放，
+不回写调用方的上下文。Source/Executor/Relay 回调组持有业务捕获至本端或两端真实关闭尾部；
+业务通知以独立完成标记领取一次责任，不以清空回调提前释放捕获。完整结果确认与算法退出仍分别维护。
 插件主动 FetchTask 并建立反向输入流，完整校验后才领取一次执行权。每实例一个等待，长轮询最多30秒。
 FetchTask 的稳定 fetch_id 关联原领取；丢失响应后 QueryTaskOffer 返回原 offer 或 fetch_pending，
-已连接输入的任务不重新交付。授权响应丢失只查询原任务的 execution_authorized/Authorized 事实，
-插件继续同一已准备任务并扣除总耗时，不重发授权或重建计算。
+已连接输入的任务不重新交付。ClaimExecution 响应丢失只查询原任务的 AUTHORIZED 投递事实，
+插件继续同一已准备任务并扣除总耗时，不重发领取或重建计算。
 投递记录只保存有限元数据和传输会话，Queued/Offered/Receiving/InputReady/Authorized/ResultReceived/Reported
-与业务终态及真实执行退出分别维护。授权位在取消后仍独立保留，不能从投递取消推导未启动。
+与业务终态及真实执行退出分别维护。执行权领取事实在取消后仍独立保留，不能从投递取消推导未启动；线上状态用互斥枚举表达。
 授权后失联不自动重投；结果确认丢失查询原任务，迟到回报不改写已有终态。
 ControlRuntime 拥有节点、任务协调、Job/结果、HTTP 和投影，ExecutionRuntime 拥有插件、本机执行和节点会话。
 能力内部组件在构造时完整建立，跨能力端口由 PlatformGeneration 在启动线程和监听前绑定；
 控制/执行角色的缺失由整项能力的缺失表示；远端控制绑定整体拥有通信目标及客户端，
 回调借用具体服务或所属能力，不持有整代组件清单。
 combined 的本地会话也在启动前建立，插件变化通知直接使用同代稳定会话，不再晚绑定原子指针。
+combined 的 WorkflowService 和 ExecutionReportService 由 PlatformGeneration 单次注册；
+共享适配器按来源借用 ControlRuntime/ExecutionRuntime 的正式适配组件，权限、状态和业务仍由所属组件维护。
 PlatformGeneration 统一关闭准入并按依赖排空 Job、真实执行、RPC/HTTP 和客户端尾部，随后停止会话、目录和投影。
 Close 只关闭北向及本机执行准入；Stop 另行关闭任务树、数据和代理准入，退出报告在实际执行排空前保持可用。
 整代首次 Stop 建立绝对期限，业务、通信、HTTP 和会话收尾共用该期限。
@@ -40,7 +46,9 @@ NodeSession 接收完整拥有型插件广告读取端口，远端 NodeControlCl
 节点变更通知 NodeProjection 重新取得最新快照；投影失败、阻塞和重试不回滚登记或占用目录锁。
 
 启动/停止串行，失败回滚保留未排空整代，关闭新准入并拒绝重启；停止中保留取消、状态与退出报告接口。
-节点与插件替换按 endpoint+UUID 隔离，重新登记不重放计算。协议为 HTTP v4/RPC v9。
+节点与插件替换按 endpoint+UUID 隔离，重新登记不重放计算。协议为 HTTP v4/RPC v10。
+插件主动登记经字段与完整广告校验后提交实时目录，冻结声明变化拒绝；没有插件反向 Probe。
+内部 WorkerProbe 与 platform.node_rpc.probe_timeout_ms 保留，用于节点管理。
 目录平铺不合并构建角色：每个域按实际需要拥有 values、状态和 transport 目标；application 装配所有端口。
 
 公共执行/身份/编码合同来自 contracts，纯正文与读取权来自 infra/payload、infra/storage，
@@ -61,6 +69,7 @@ NodeDirectory 维护语义版本索引，根接纳冻结最高在线发布快照
 Public 操作共用规则，跨插件 Internal 依赖仅声明 PluginId，同插件 Internal 沿用根发布。
 
 Platform 的内部节点/执行/TaskControl 协议各归所属业务；RPC 支持窄目标不链接状态服务。
-node/TaskControlRpcBinding 绑定控制服务与控制 UUID。
+node/TaskControlRpcBinding 绑定 ConfirmTaskBinding、共享 Workflow/Report 方法与控制 UUID，
+插件侧绑定 ClaimExecution、共享 Workflow/Report 方法及 QueryTaskDelivery；公共客户端逐项核对固定服务、方法和消息类型。
 HTTP 运维视图由 application 组合任务、载荷、结果及投影的独立只读快照，投递记录与真实执行退出分别观察。
 静态身份与运维投影分别使用格式 8，投影默认路径为 data/platform_runtime_v8.db；投影不参与发布选择。

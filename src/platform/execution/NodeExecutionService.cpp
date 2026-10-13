@@ -48,7 +48,7 @@ bool SameReport(const TaskReport& left, const TaskReport& right)
     }
     if (const auto* delivered = std::get_if<TaskDelivered>(&left.value)) {
         const auto& repeated = std::get<TaskDelivered>(right.value);
-        return delivered->encoding == repeated.encoding && delivered->bytes == repeated.bytes &&
+        return delivered->encoding == repeated.encoding && delivered->size == repeated.size &&
                delivered->receipt.target == repeated.receipt.target &&
                delivered->receipt.operation == repeated.receipt.operation &&
                delivered->receipt.pluginInstanceId == repeated.receipt.pluginInstanceId;
@@ -230,7 +230,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             }
             const auto selection = metadata.selection;
             auto reservation = plugins.ReserveTarget(
-                selection, metadata.inputBytes, metadata.maxResultBytes, metadata.binding.pluginInstanceId
+                selection, metadata.inputSize, metadata.maxResultSize, metadata.binding.pluginInstanceId
             );
             if (!reservation) {
                 call->Reject(ExecutionOutcome::Failed(ExecutionCode::kNotFound, "没有符合精确发布、合同和容量的插件"));
@@ -272,7 +272,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                     return {};
                 }
                 deadline = std::min(
-                    deadline, authorizationStarted + std::chrono::milliseconds(authorization.remainingTimeoutMs)
+                    deadline, authorizationStarted + std::chrono::milliseconds(authorization.remainingTimeout)
                 );
                 // 控制确认是阻塞边界，随后再次核对当前代次和真实插件 token。
                 if (metadata.binding.controlInstanceId != controlInstanceId() ||
@@ -301,8 +301,8 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                                              deadline,
                                              metadata.selection,
                                              metadata.requestId,
-                                             metadata.inputBytes,
-                                             metadata.maxResultBytes,
+                                             metadata.inputSize,
+                                             metadata.maxResultSize,
                                              metadata.inputEncoding,
                                              operation->outputEncoding,
                                              metadata.requesterInstanceId
@@ -323,7 +323,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                     return {};
                 }
             }
-            metadata.remainingTimeoutMs = static_cast<std::uint64_t>(std::max<std::int64_t>(
+            metadata.remainingTimeout = static_cast<std::uint64_t>(std::max<std::int64_t>(
                 1, std::chrono::duration_cast<std::chrono::milliseconds>(
                        deadline - node_execution::TimePoint::clock::now()
                    )
@@ -417,7 +417,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         LocalTask(
             std::string id, std::string control, std::string root, PluginOperationKind operationKind,
             node_execution::RuntimeToken plugin, node_execution::TimePoint expiry, PluginSelection selected,
-            std::string request, std::size_t bytes, std::size_t resultBytes, PayloadEncoding input,
+            std::string request, std::size_t bytes, std::size_t resultSize, PayloadEncoding input,
             PayloadEncoding output, std::string requester
         )
             : taskId(std::move(id))
@@ -428,8 +428,8 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             , deadline(expiry)
             , selection(std::move(selected))
             , requestId(std::move(request))
-            , inputBytes(bytes)
-            , maxResultBytes(resultBytes)
+            , inputSize(bytes)
+            , maxResultSize(resultSize)
             , inputEncoding(input)
             , outputEncoding(output)
             , requesterInstanceId(std::move(requester))
@@ -607,8 +607,8 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         node_execution::TimePoint deadline;
         PluginSelection selection;
         std::string requestId;
-        std::size_t inputBytes = 0;
-        std::size_t maxResultBytes = 0;
+        std::size_t inputSize = 0;
+        std::size_t maxResultSize = 0;
         PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
         PayloadEncoding outputEncoding = PayloadEncoding::kUnspecified;
         std::string requesterInstanceId;
@@ -1071,7 +1071,7 @@ std::optional<ExecutionOutcome> NodeExecutionService::PrepareChild(execution_con
         (!invocation.expectedNodeInstanceId.empty() && invocation.expectedNodeInstanceId != m_impl->nodeInstanceId)) {
         return ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "子调用父节点或所属控制代次不符");
     }
-    if (invocation.call.remainingTimeoutMs != 0) {
+    if (invocation.call.remainingTimeout != 0) {
         const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
                                    found->second.deadline - node_execution::TimePoint::clock::now()
         )
@@ -1079,8 +1079,8 @@ std::optional<ExecutionOutcome> NodeExecutionService::PrepareChild(execution_con
         if (remaining <= 0) {
             return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "子调用准备结束前父期限已到");
         }
-        invocation.call.remainingTimeoutMs =
-            std::min(invocation.call.remainingTimeoutMs, static_cast<std::uint64_t>(remaining));
+        invocation.call.remainingTimeout =
+            std::min(invocation.call.remainingTimeout, static_cast<std::uint64_t>(remaining));
     }
     invocation.expectedControlInstanceId = found->second.controlInstanceId;
     invocation.expectedNodeInstanceId = m_impl->nodeInstanceId;
@@ -1089,7 +1089,7 @@ std::optional<ExecutionOutcome> NodeExecutionService::PrepareChild(execution_con
     return std::nullopt;
 }
 
-std::optional<ExecutionOutcome> NodeExecutionService::AuthorizeExecution(
+std::optional<ExecutionOutcome> NodeExecutionService::ClaimExecution(
     execution_contract::ExecutionAuthorization& metadata
 )
 {
@@ -1109,8 +1109,8 @@ std::optional<ExecutionOutcome> NodeExecutionService::AuthorizeExecution(
     }
     const auto selected = metadata.selection;
     if (selected != binding.selection || metadata.requestId != binding.requestId ||
-        metadata.inputBytes != binding.inputBytes || metadata.inputEncoding != binding.inputEncoding ||
-        metadata.maxResultBytes > binding.maxResultBytes || metadata.binding.rootTaskId != binding.rootTaskId ||
+        metadata.inputSize != binding.inputSize || metadata.inputEncoding != binding.inputEncoding ||
+        metadata.maxResultSize > binding.maxResultSize || metadata.binding.rootTaskId != binding.rootTaskId ||
         metadata.binding.nodeInstanceId != m_impl->nodeInstanceId ||
         metadata.binding.controlInstanceId != binding.controlInstanceId ||
         (!metadata.requesterInstanceId.empty() && metadata.requesterInstanceId != binding.token.instanceId) ||
@@ -1137,7 +1137,7 @@ std::optional<ExecutionOutcome> NodeExecutionService::AuthorizeExecution(
     if (remaining.count() <= 0) {
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "领取执行权前绑定期限已到");
     }
-    metadata.remainingTimeoutMs = std::min(metadata.remainingTimeoutMs, static_cast<std::uint64_t>(remaining.count()));
+    metadata.remainingTimeout = std::min(metadata.remainingTimeout, static_cast<std::uint64_t>(remaining.count()));
     if (!current->second.ClaimExecution()) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行权已经被领取或作用域已关闭");
     }
@@ -1298,7 +1298,7 @@ void NodeExecutionService::Task::RecordDelivery(TaskReport report)
     }
     auto& record = found->second;
     if (const auto* delivered = std::get_if<TaskDelivered>(&report.value)) {
-        if (delivered->encoding != record.outputEncoding || delivered->bytes > record.maxResultBytes ||
+        if (delivered->encoding != record.outputEncoding || delivered->size > record.maxResultSize ||
             delivered->receipt.target != record.selection.release ||
             delivered->receipt.operation != record.selection.operation ||
             delivered->receipt.pluginInstanceId != record.token.instanceId) {
@@ -1543,7 +1543,7 @@ bool NodeExecutionService::ReportTaskResult(
         }
         auto& record = found->second;
         if (const auto* delivered = std::get_if<TaskDelivered>(&report.value)) {
-            if (delivered->encoding != record.outputEncoding || delivered->bytes > record.maxResultBytes ||
+            if (delivered->encoding != record.outputEncoding || delivered->size > record.maxResultSize ||
                 delivered->receipt.target != record.selection.release ||
                 delivered->receipt.operation != record.selection.operation ||
                 delivered->receipt.pluginInstanceId != pluginInstanceId) {
@@ -1604,8 +1604,8 @@ std::optional<execution_contract::ExecutionAuthorization> NodeExecutionService::
         {record.taskId, record.rootTaskId, record.controlInstanceId, m_impl->nodeInstanceId, record.token.instanceId},
         record.requestId,
         static_cast<std::uint64_t>(remaining),
-        record.maxResultBytes,
-        record.inputBytes,
+        record.maxResultSize,
+        record.inputSize,
         record.requesterInstanceId,
         record.inputEncoding
     };

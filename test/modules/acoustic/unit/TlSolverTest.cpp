@@ -9,13 +9,13 @@
 #include <new>
 #include <string>
 #include <thread>
+#include <utility>
 #include <variant>
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
-#include "acoustic/InputContract.h"
-#include "acoustic/TlSolver.h"
+#include "acoustic/Acoustic.h"
 #include "support/acoustic/AllocationTracker.h"
 #include "support/acoustic/SectionTestSupport.h"
 
@@ -52,11 +52,11 @@ TEST_P(TlReferenceTest, MatchesOriginalSingleThreadCoordinatesAndAllTlValues)
     const auto task = test_support::InputFromReference(reference.at("input"));
     const auto result = SolveTask(task);
     const auto& expected = reference.at("expected");
-    EXPECT_EQ(result.rangeM, expected.at("rangeM").get<std::vector<double>>());
-    EXPECT_EQ(result.depthM, expected.at("depthM").get<std::vector<double>>());
-    EXPECT_EQ(result.tlDb, expected.at("tlDb").get<std::vector<double>>());
-    EXPECT_DOUBLE_EQ(result.minTlDb, expected.at("minTlDb").get<double>());
-    EXPECT_DOUBLE_EQ(result.displayMinTlDb, expected.at("displayMinTlDb").get<double>());
+    EXPECT_EQ(result.range, expected.at("rangeM").get<std::vector<double>>());
+    EXPECT_EQ(result.depth, expected.at("depthM").get<std::vector<double>>());
+    EXPECT_EQ(result.tl, expected.at("tlDb").get<std::vector<double>>());
+    EXPECT_DOUBLE_EQ(result.minTl, expected.at("minTlDb").get<double>());
+    EXPECT_DOUBLE_EQ(result.displayMinTl, expected.at("displayMinTlDb").get<double>());
 }
 TEST_P(TlReferenceTest, ParallelThreadCountsKeepFrozenReferenceWithinDeclaredError)
 {
@@ -68,9 +68,9 @@ TEST_P(TlReferenceTest, ParallelThreadCountsKeepFrozenReferenceWithinDeclaredErr
         SolverControl control;
         control.maxThreads = threads;
         const auto result = SolveTask(input, control);
-        ASSERT_EQ(result.tlDb.size(), expected.size());
+        ASSERT_EQ(result.tl.size(), expected.size());
         for (std::size_t index = 0; index < expected.size(); ++index) {
-            maximumError = std::max(maximumError, std::abs(result.tlDb[index] - expected[index]));
+            maximumError = std::max(maximumError, std::abs(result.tl[index] - expected[index]));
         }
         EXPECT_LE(maximumError, 0.01) << "参考=" << GetParam() << " 线程=" << threads;
     }
@@ -91,13 +91,13 @@ TEST(TlSolverTest, RejectsNonFiniteShapeUncoveredSourceAndOversizedInputBeforeEn
 {
     const auto base = test_support::InputFromReference(ReadReference("Incoherent").at("input"));
     auto task = base;
-    task.frequencyHz = std::numeric_limits<double>::quiet_NaN();
+    task.frequency = std::numeric_limits<double>::quiet_NaN();
     EXPECT_TRUE(std::holds_alternative<SolverFailure>(TlSolver::Solve(task)));
     task = base;
-    task.medium.soundSpeed.speedMps.pop_back();
+    task.medium.soundSpeed.speed.pop_back();
     EXPECT_TRUE(std::holds_alternative<SolverFailure>(TlSolver::Solve(task)));
     task = base;
-    task.sourceDepthM = 1001.0;
+    task.sourceDepth = 1001.0;
     EXPECT_TRUE(std::holds_alternative<SolverFailure>(TlSolver::Solve(task)));
     task = base;
     task.grid.rangeCount = 10000000;
@@ -109,20 +109,20 @@ TEST(TlSolverTest, ComputesThinAxesWithoutMirrorIndexOverflowAndKeepsActualCoord
     auto task = test_support::InputFromReference(ReadReference("Incoherent").at("input"));
     task.grid.rangeCount = 2;
     task.grid.depthCount = 1;
-    task.grid.startDepthM = 500.0;
-    task.grid.endDepthM = 500.0;
+    task.grid.startDepth = 500.0;
+    task.grid.endDepth = 500.0;
     const auto result = SolveTask(task);
-    EXPECT_EQ(result.rangeM, (std::vector<double>{0.0, 5000.0}));
-    EXPECT_EQ(result.depthM, (std::vector<double>{500.0}));
-    ASSERT_EQ(result.tlDb.size(), 2U);
-    EXPECT_TRUE(std::all_of(result.tlDb.begin(), result.tlDb.end(), [](double value) { return std::isfinite(value); }));
+    EXPECT_EQ(result.range, (std::vector<double>{0.0, 5000.0}));
+    EXPECT_EQ(result.depth, (std::vector<double>{500.0}));
+    ASSERT_EQ(result.tl.size(), 2U);
+    EXPECT_TRUE(std::all_of(result.tl.begin(), result.tl.end(), [](double value) { return std::isfinite(value); }));
 }
 
 TEST(TlSolverTest, RejectsWorkBudgetAndReturnsCanceledWithoutLeavingBackgroundThreads)
 {
     const auto task = test_support::InputFromReference(ReadReference("VerticalLong").at("input"));
     SolverControl control;
-    control.maxWorkBytes = 1;
+    control.maxWorkSize = 1;
     const auto beforeAllocation = TlSolver::Solve(task, control);
     ASSERT_TRUE(std::holds_alternative<SolverFailure>(beforeAllocation));
     EXPECT_EQ(std::get<SolverFailure>(beforeAllocation).code, SolverFailureCode::kInputCapacityExceeded);
@@ -141,53 +141,53 @@ TEST(TlSolverTest, ConcurrentObjectsOwnIndependentEnvironmentAndResults)
     auto second = std::async(std::launch::async, [&task] { return SolveTask(task); });
     const auto a = first.get();
     const auto b = second.get();
-    EXPECT_EQ(a.tlDb, b.tlDb);
-    EXPECT_NE(a.tlDb.data(), b.tlDb.data());
+    EXPECT_EQ(a.tl, b.tl);
+    EXPECT_NE(a.tl.data(), b.tl.data());
 }
 
 TEST(TlSolverTest, HandlesDeepWaterWith102DynamicLayersAndNonDivisibleActualAxes)
 {
     auto task = test_support::InputFromReference(ReadReference("Incoherent").at("input"));
     task.grid = {0.0, 5432.1, 19, 0.0, 3500.0, 23};
-    task.solver.boxRangeM = 6432.1;
-    task.solver.boxDepthM = 4000.0;
+    task.solver.boxRange = 6432.1;
+    task.solver.boxDepth = 4000.0;
     task.solver.rayCount = 101;
-    task.solver.stepM = 50.0;
+    task.solver.step = 50.0;
     auto& speed = task.medium.soundSpeed;
-    speed.rangeM = {-1000.0, 7000.0};
-    speed.depthM.clear();
-    speed.speedMps.clear();
+    speed.range = {-1000.0, 7000.0};
+    speed.depth.clear();
+    speed.speed.clear();
     for (std::size_t index = 0; index < 102; ++index) {
-        speed.depthM.push_back(4000.0 * static_cast<double>(index) / 101.0);
-        speed.speedMps.push_back(1500.0);
-        speed.speedMps.push_back(1500.0);
+        speed.depth.push_back(4000.0 * static_cast<double>(index) / 101.0);
+        speed.speed.push_back(1500.0);
+        speed.speed.push_back(1500.0);
     }
     task.medium.bathymetry = {{}, {3500.0}};
     const auto result = SolveTask(task);
-    ASSERT_EQ(result.rangeM.size(), 19U);
-    ASSERT_EQ(result.depthM.size(), 23U);
-    EXPECT_DOUBLE_EQ(result.rangeM.back(), 5432.1);
-    EXPECT_DOUBLE_EQ(result.depthM.back(), 3500.0);
-    EXPECT_TRUE(std::all_of(result.tlDb.begin(), result.tlDb.end(), [](double value) { return std::isfinite(value); }));
+    ASSERT_EQ(result.range.size(), 19U);
+    ASSERT_EQ(result.depth.size(), 23U);
+    EXPECT_DOUBLE_EQ(result.range.back(), 5432.1);
+    EXPECT_DOUBLE_EQ(result.depth.back(), 3500.0);
+    EXPECT_TRUE(std::all_of(result.tl.begin(), result.tl.end(), [](double value) { return std::isfinite(value); }));
 }
 TEST(TlSolverTest, HandlesShallowEnvironmentAndBoundedParallelExecution)
 {
     auto task = test_support::InputFromReference(ReadReference("Incoherent").at("input"));
-    task.sourceDepthM = 50.0;
+    task.sourceDepth = 50.0;
     task.grid = {0.0, 1234.5, 13, 0.0, 150.0, 15};
-    task.solver.boxRangeM = 2234.5;
-    task.solver.boxDepthM = 650.0;
+    task.solver.boxRange = 2234.5;
+    task.solver.boxDepth = 650.0;
     task.solver.rayCount = 201;
-    task.solver.stepM = 15.0;
+    task.solver.step = 15.0;
     task.medium.soundSpeed = {{}, {0.0, 650.0}, {1500.0, 1500.0}};
     task.medium.bathymetry = {{}, {150.0}};
     SolverControl control;
     control.maxThreads = 2;
     const auto result = SolveTask(task, control);
-    ASSERT_EQ(result.tlDb.size(), 195U);
-    EXPECT_DOUBLE_EQ(result.rangeM.back(), 1234.5);
-    EXPECT_DOUBLE_EQ(result.depthM.back(), 150.0);
-    EXPECT_TRUE(std::all_of(result.tlDb.begin(), result.tlDb.end(), [](double value) { return std::isfinite(value); }));
+    ASSERT_EQ(result.tl.size(), 195U);
+    EXPECT_DOUBLE_EQ(result.range.back(), 1234.5);
+    EXPECT_DOUBLE_EQ(result.depth.back(), 150.0);
+    EXPECT_TRUE(std::all_of(result.tl.begin(), result.tl.end(), [](double value) { return std::isfinite(value); }));
 }
 TEST(TlSolverTest, MovedInputAndReturnedFieldOwnIndependentLifetimes)
 {
@@ -197,9 +197,9 @@ TEST(TlSolverTest, MovedInputAndReturnedFieldOwnIndependentLifetimes)
     input = {};
     auto field = std::get<SectionField>(std::move(output));
     output = SolverFailure{SolverFailureCode::kCanceled, "已释放临时结果"};
-    EXPECT_EQ(field.tlDb, ReadReference("Incoherent").at("expected").at("tlDb").get<std::vector<double>>());
+    EXPECT_EQ(field.tl, ReadReference("Incoherent").at("expected").at("tlDb").get<std::vector<double>>());
     EXPECT_DOUBLE_EQ(
-        field.effectiveParameters.stepM,
+        field.effectiveParameters.step,
         static_cast<float>(ReadReference("Incoherent").at("input").at("deltas").get<double>())
     );
 }
@@ -370,20 +370,19 @@ TEST(TlSolverTest, PchipHandlesTwoThreeFourAndLongProfilesWithRepeatableOwnedFie
         auto input = test_support::InputFromReference(reference.at("input"));
         input.solver.soundSpeedInterpolation = SoundSpeedInterpolation::kPchip;
         auto& sound = input.medium.soundSpeed;
-        sound.depthM.resize(count);
-        sound.speedMps.assign(count, 1500.0);
+        sound.depth.resize(count);
+        sound.speed.assign(count, 1500.0);
         for (std::size_t index = 0; index < count; ++index) {
-            sound.depthM[index] = 1000.0 * static_cast<double>(index) / static_cast<double>(count - 1);
+            sound.depth[index] = 1000.0 * static_cast<double>(index) / static_cast<double>(count - 1);
         }
         const auto first = SolveTask(input);
         const auto second = SolveTask(input);
-        EXPECT_EQ(first.tlDb, second.tlDb) << "剖面点数：" << count;
-        EXPECT_TRUE(std::all_of(first.tlDb.begin(), first.tlDb.end(), [](double value) { return std::isfinite(value); })
-        );
-        EXPECT_EQ(first.rangeM, second.rangeM);
-        EXPECT_EQ(first.depthM, second.depthM);
-        EXPECT_DOUBLE_EQ(first.minTlDb, second.minTlDb);
-        EXPECT_DOUBLE_EQ(first.displayMinTlDb, second.displayMinTlDb);
+        EXPECT_EQ(first.tl, second.tl) << "剖面点数：" << count;
+        EXPECT_TRUE(std::all_of(first.tl.begin(), first.tl.end(), [](double value) { return std::isfinite(value); }));
+        EXPECT_EQ(first.range, second.range);
+        EXPECT_EQ(first.depth, second.depth);
+        EXPECT_DOUBLE_EQ(first.minTl, second.minTl);
+        EXPECT_DOUBLE_EQ(first.displayMinTl, second.displayMinTl);
         EXPECT_EQ(first.effectiveParameters.soundSpeedInterpolation, SoundSpeedInterpolation::kPchip);
     }
 }
@@ -398,12 +397,10 @@ TEST(TlSolverTest, NonuniformPchipProfilesRemainRepeatableAcrossConcurrentCalls)
     auto first = std::async(std::launch::async, [&] { return SolveTask(input, control); });
     auto second = std::async(std::launch::async, [&] { return SolveTask(input, control); });
     for (const auto& result : {first.get(), second.get()}) {
-        EXPECT_EQ(result.tlDb, reference.tlDb);
-        EXPECT_DOUBLE_EQ(result.minTlDb, reference.minTlDb);
-        EXPECT_DOUBLE_EQ(result.displayMinTlDb, reference.displayMinTlDb);
-        EXPECT_TRUE(std::all_of(result.tlDb.begin(), result.tlDb.end(), [](double value) {
-            return std::isfinite(value);
-        }));
+        EXPECT_EQ(result.tl, reference.tl);
+        EXPECT_DOUBLE_EQ(result.minTl, reference.minTl);
+        EXPECT_DOUBLE_EQ(result.displayMinTl, reference.displayMinTl);
+        EXPECT_TRUE(std::all_of(result.tl.begin(), result.tl.end(), [](double value) { return std::isfinite(value); }));
     }
 }
 std::size_t MinimumBudget(const std::function<bool(std::size_t)>& accepted)
@@ -437,7 +434,7 @@ SectionInput BudgetInput(const nlohmann::json& reference, SoundSpeedInterpolatio
         input.solver.fieldMode = FieldMode::kCoherent;
         input.solver.verticalArray.enabled = true;
         input.solver.verticalArray.elementCount = 2;
-        input.solver.verticalArray.elementDepthsM = {450.0, 550.0};
+        input.solver.verticalArray.elementDepths = {450.0, 550.0};
     }
     return input;
 }
@@ -456,7 +453,7 @@ TEST(TlSolverTest, BudgetBoundariesSeparateInputAndWorkWithoutExposingStorageFor
                 const auto solve = [&](std::size_t budget) {
                     SolverControl control;
                     control.maxThreads = threads;
-                    control.maxWorkBytes = budget;
+                    control.maxWorkSize = budget;
                     return TlSolver::Solve(BudgetInput(reference, interpolation, array), control);
                 };
                 const auto successful = MinimumBudget([&](std::size_t budget) {
@@ -491,11 +488,11 @@ TEST(TlSolverTest, BudgetBoundariesSeparateInputAndWorkWithoutExposingStorageFor
                 ASSERT_TRUE(std::holds_alternative<SectionField>(abundant));
                 const auto& actual = std::get<SectionField>(exact);
                 const auto& expected = std::get<SectionField>(abundant);
-                EXPECT_EQ(actual.tlDb, expected.tlDb);
-                EXPECT_EQ(actual.rangeM, expected.rangeM);
-                EXPECT_EQ(actual.depthM, expected.depthM);
-                EXPECT_DOUBLE_EQ(actual.minTlDb, expected.minTlDb);
-                EXPECT_DOUBLE_EQ(actual.displayMinTlDb, expected.displayMinTlDb);
+                EXPECT_EQ(actual.tl, expected.tl);
+                EXPECT_EQ(actual.range, expected.range);
+                EXPECT_EQ(actual.depth, expected.depth);
+                EXPECT_DOUBLE_EQ(actual.minTl, expected.minTl);
+                EXPECT_DOUBLE_EQ(actual.displayMinTl, expected.displayMinTl);
             }
         }
     }
@@ -511,10 +508,10 @@ TEST(TlSolverTest, TinyGridBudgetIncludesConcurrentThreadStartupAndReleasesAllSt
             SolverControl control;
             control.maxThreads = 8;
             const auto minimum = MinimumBudget([&](std::size_t budget) {
-                control.maxWorkBytes = budget;
+                control.maxWorkSize = budget;
                 return std::holds_alternative<SectionField>(TlSolver::Solve(input, control));
             });
-            control.maxWorkBytes = minimum - 1;
+            control.maxWorkSize = minimum - 1;
             const auto below = TlSolver::Solve(input, control);
             ASSERT_TRUE(std::holds_alternative<SolverFailure>(below));
             EXPECT_EQ(std::get<SolverFailure>(below).code, SolverFailureCode::kWorkCapacityExceeded);
@@ -526,7 +523,7 @@ TEST(TlSolverTest, TinyGridBudgetIncludesConcurrentThreadStartupAndReleasesAllSt
             test_support::AllocationStats startup;
             test_support::AllocationStats finished;
             test_support::AllocationScope* allocationScope = nullptr;
-            control.maxWorkBytes = minimum;
+            control.maxWorkSize = minimum;
             control.shouldStop = [&] {
                 const auto call = calls.fetch_add(1);
                 if (call == 0 || call > control.maxThreads) {
@@ -562,8 +559,8 @@ TEST(TlSolverTest, TinyGridBudgetIncludesConcurrentThreadStartupAndReleasesAllSt
             const auto key =
                 std::string("startup_array_") + std::to_string(array) + "_depths_" + std::to_string(depths);
             RecordProperty(key + "_budget", std::to_string(minimum));
-            RecordProperty(key + "_live_bytes", std::to_string(startup.currentBytes));
-            RecordProperty(key + "_peak_bytes", std::to_string(finished.peakBytes));
+            RecordProperty(key + "_live_size", std::to_string(startup.currentSize));
+            RecordProperty(key + "_peak_size", std::to_string(finished.peakSize));
             SCOPED_TRACE(::testing::Message() << "阵列=" << array << " 网格=1x" << depths << " 预算=" << minimum);
             EXPECT_TRUE(successful);
             EXPECT_FALSE(timedOut.load());
@@ -572,8 +569,8 @@ TEST(TlSolverTest, TinyGridBudgetIncludesConcurrentThreadStartupAndReleasesAllSt
             ASSERT_TRUE(finished.complete);
             EXPECT_GT(startup.currentAllocations, 0U);
             // 本检查覆盖拥有的输入及堆 payload；私有 owner 的栈占用另由实现诊断与预算核对。
-            EXPECT_LE(finished.peakBytes, minimum);
-            EXPECT_EQ(finished.currentBytes, 0U);
+            EXPECT_LE(finished.peakSize, minimum);
+            EXPECT_EQ(finished.currentSize, 0U);
             EXPECT_EQ(finished.currentAllocations, 0U);
         }
     }
@@ -583,20 +580,20 @@ TEST(TlSolverTest, MovedInputCapacityCountsAndInvalidPhysicsPrecedesBudget)
     const auto reference = ReadReference("Incoherent");
     const auto factory = [&] {
         auto input = BudgetInput(reference, SoundSpeedInterpolation::kLinear, false);
-        input.medium.soundSpeed.speedMps.reserve(100000);
+        input.medium.soundSpeed.speed.reserve(100000);
         return input;
     };
     SolverControl control;
-    control.maxWorkBytes = 100000;
+    control.maxWorkSize = 100000;
     const auto oversized = TlSolver::Solve(factory(), control);
     ASSERT_TRUE(std::holds_alternative<SolverFailure>(oversized));
     EXPECT_EQ(std::get<SolverFailure>(oversized).code, SolverFailureCode::kInputCapacityExceeded);
     auto invalid = factory();
-    invalid.sourceDepthM = 2000.0;
+    invalid.sourceDepth = 2000.0;
     EXPECT_EQ(
         std::get<SolverFailure>(TlSolver::Solve(std::move(invalid), control)).code, SolverFailureCode::kInvalidInput
     );
-    control.maxWorkBytes = 1024 * 1024;
+    control.maxWorkSize = 1024 * 1024;
     EXPECT_TRUE(std::holds_alternative<SectionField>(TlSolver::Solve(factory(), control)));
 }
 TEST(TlSolverTest, MeasuredAllocationPeakFitsTheAcceptedBudgetAndAllStorageIsReleased)
@@ -610,12 +607,12 @@ TEST(TlSolverTest, MeasuredAllocationPeakFitsTheAcceptedBudgetAndAllStorageIsRel
                 SolverControl control;
                 control.maxThreads = threads;
                 const auto minimum = MinimumBudget([&](std::size_t budget) {
-                    control.maxWorkBytes = budget;
+                    control.maxWorkSize = budget;
                     return std::holds_alternative<SectionField>(
                         TlSolver::Solve(BudgetInput(reference, interpolation, array), control)
                     );
                 });
-                control.maxWorkBytes = minimum;
+                control.maxWorkSize = minimum;
                 test_support::AllocationStats stats;
                 bool successful = false;
                 {
@@ -635,8 +632,8 @@ TEST(TlSolverTest, MeasuredAllocationPeakFitsTheAcceptedBudgetAndAllStorageIsRel
                 EXPECT_TRUE(successful);
                 EXPECT_GT(stats.cAllocationCount, 0U);
                 EXPECT_GT(stats.cppAllocationCount, 0U);
-                EXPECT_LE(stats.peakBytes, minimum);
-                EXPECT_EQ(stats.currentBytes, 0U);
+                EXPECT_LE(stats.peakSize, minimum);
+                EXPECT_EQ(stats.currentSize, 0U);
                 EXPECT_EQ(stats.currentAllocations, 0U);
             }
         }
@@ -651,22 +648,37 @@ TEST(TlSolverTest, ReportsNumericalFailureInsteadOfFabricating120DbForSubnormalR
     ASSERT_TRUE(std::holds_alternative<SolverFailure>(outcome));
     EXPECT_EQ(std::get<SolverFailure>(outcome).code, SolverFailureCode::kNumericalError);
 }
+TEST(TlSolverTest, FiniteLargeAndNegativeRangeRatiosKeepBoundedReceiverIndices)
+{
+    auto input = test_support::InputFromReference(ReadReference("Incoherent").at("input"));
+    input.solver.rayCount = 2;
+    // 极窄但有限的接收轴使正常声线路径产生超过 int 范围的距离比；浮点限幅必须先于整数转换。
+    for (const auto& range : {std::pair{0.0, 1e-6}, std::pair{5000.0, 5000.0 + 1e-6}}) {
+        SCOPED_TRACE("receiverStart=" + std::to_string(range.first));
+        input.grid = {range.first, range.second, 2, 0.0, 1000.0, 11};
+        const auto field = SolveTask(input);
+        EXPECT_EQ(field.range, (std::vector<double>{range.first, range.second}));
+        EXPECT_EQ(field.depth.size(), 11U);
+        ASSERT_EQ(field.tl.size(), 22U);
+        EXPECT_TRUE(std::all_of(field.tl.begin(), field.tl.end(), [](double value) { return std::isfinite(value); }));
+    }
+}
 TEST(TlSolverTest, ColocatedCoherentElementsMatchIndependentAmplitudeSuperposition)
 {
     auto input = test_support::InputFromReference(ReadReference("Coherent").at("input"));
     input.solver.rayCount = 64;
     const auto single = SolveTask(input);
     input.solver.verticalArray.enabled = true;
-    input.solver.verticalArray.elementDepthsM = {input.sourceDepthM, input.sourceDepthM};
+    input.solver.verticalArray.elementDepths = {input.sourceDepth, input.sourceDepth};
     // 同相同址阵元：振幅相加。功率归一化时增益 sqrt(2)，否则增益 2。
     for (const bool normalize : {false, true}) {
         input.solver.verticalArray.normalizePower = normalize;
         const auto array = SolveTask(input);
         const double gainDb = (normalize ? 10.0 : 20.0) * std::log10(2.0);
         std::size_t compared = 0;
-        for (std::size_t index = 0; index < single.tlDb.size(); ++index) {
-            if (single.tlDb[index] < 150.0) {
-                EXPECT_NEAR(array.tlDb[index], single.tlDb[index] - gainDb, 0.0001);
+        for (std::size_t index = 0; index < single.tl.size(); ++index) {
+            if (single.tl[index] < 150.0) {
+                EXPECT_NEAR(array.tl[index], single.tl[index] - gainDb, 0.0001);
                 ++compared;
             }
         }
@@ -684,16 +696,16 @@ TEST(TlSolverTest, ConstantMediumRemainsInvariantAcrossInterpolationAndThreadCou
           SoundSpeedInterpolation::kCubic, SoundSpeedInterpolation::kQuadratic}) {
         input.solver.soundSpeedInterpolation = interpolation;
         if (interpolation == SoundSpeedInterpolation::kQuadratic) {
-            input.medium.soundSpeed.rangeM = {0.0, 7000.0};
-            input.medium.soundSpeed.speedMps.assign(8, 1500.0);
+            input.medium.soundSpeed.range = {0.0, 7000.0};
+            input.medium.soundSpeed.speed.assign(8, 1500.0);
         }
         for (const std::size_t threads : {1U, 2U, 4U, 8U}) {
             SolverControl control;
             control.maxThreads = threads;
             const auto result = SolveTask(input, control);
-            ASSERT_EQ(result.tlDb.size(), expected.tlDb.size());
-            for (std::size_t index = 0; index < expected.tlDb.size(); ++index) {
-                EXPECT_NEAR(result.tlDb[index], expected.tlDb[index], 0.0001)
+            ASSERT_EQ(result.tl.size(), expected.tl.size());
+            for (std::size_t index = 0; index < expected.tl.size(); ++index) {
+                EXPECT_NEAR(result.tl[index], expected.tl[index], 0.0001)
                     << "插值=" << static_cast<int>(interpolation) << " 线程=" << threads;
             }
         }

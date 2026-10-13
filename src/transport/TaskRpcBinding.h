@@ -13,7 +13,8 @@ namespace dcp {
  */
 struct TaskRpcBinding
 {
-    const google::protobuf::MethodDescriptor* authorizeExecution = nullptr;
+    const google::protobuf::MethodDescriptor* confirmTaskBinding = nullptr;
+    const google::protobuf::MethodDescriptor* claimExecution = nullptr;
     const google::protobuf::MethodDescriptor* reportExecutionState = nullptr;
     const google::protobuf::MethodDescriptor* cancelChild = nullptr;
     const google::protobuf::MethodDescriptor* invokeChildStream = nullptr;

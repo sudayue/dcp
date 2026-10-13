@@ -49,9 +49,9 @@ PluginCapacity ConfigureLimits(const PluginDefinition& descriptor, const PluginP
     auto limits = descriptor.limits;
     ApplyLimit(options.maxRunning, limits.maxRunning);
     ApplyLimit(options.maxQueued, limits.maxQueued);
-    ApplyLimit(options.maxQueuedBytes, limits.maxQueuedBytes);
-    ApplyLimit(options.maxInputBytes, limits.maxInputBytes);
-    ApplyLimit(options.maxResultBytes, limits.maxResultBytes);
+    ApplyLimit(options.maxQueuedSize, limits.maxQueuedSize);
+    ApplyLimit(options.maxInputSize, limits.maxInputSize);
+    ApplyLimit(options.maxResultSize, limits.maxResultSize);
     return limits;
 }
 
@@ -95,13 +95,13 @@ bool PluginHostGeneration::Start(std::string& error)
     status.policy.maxLiveSessions = hasWorkflow
                                         ? m_options.maxLiveSessions
                                         : std::min(m_options.maxLiveSessions, limits.maxRunning + limits.maxQueued);
-    auto admission = std::make_shared<RuntimeAdmission>(status.policy.maxLiveSessions, m_options.maxRetainedInputBytes);
+    auto admission = std::make_shared<RuntimeAdmission>(status.policy.maxLiveSessions, m_options.maxRetainedInputSize);
     auto activity = std::make_shared<RuntimeActivity>(limits.maxRunning);
     storage::FileStoreOptions fileOptions;
     fileOptions.directory = m_options.payloadDirectory / status.instanceId;
     fileOptions.cleanupInactiveGenerations = true;
-    fileOptions.maxTotalBytes = m_options.maxPayloadCacheBytes;
-    fileOptions.maxFileBytes = std::max(limits.maxInputBytes, limits.maxResultBytes);
+    fileOptions.maxTotalSize = m_options.maxPayloadCacheSize;
+    fileOptions.maxFileSize = std::max(limits.maxInputSize, limits.maxResultSize);
     m_files = std::make_shared<storage::FileStore>(std::move(fileOptions));
     TaskStreamOptions streamOptions;
     streamOptions.files = m_files;
@@ -117,7 +117,7 @@ bool PluginHostGeneration::Start(std::string& error)
         throw std::invalid_argument("逻辑任务及子调用的流容量越界");
     }
     streamOptions.maxSessions = status.policy.maxLiveSessions * streamsPerTask;
-    streamOptions.maxOutgoingBytes = m_options.maxPayloadCacheBytes;
+    streamOptions.maxOutgoingSize = m_options.maxPayloadCacheSize;
     m_streams = std::make_shared<TaskStream>(std::move(streamOptions));
     auto enabled = m_options.enabledOperations;
     if (enabled.empty()) {
@@ -127,19 +127,19 @@ bool PluginHostGeneration::Start(std::string& error)
     }
     std::map<std::string, PluginOperationCapability> capabilities;
     for (const auto& capability : m_options.operationCapabilities) {
-        if (!FindPluginOperation(status.descriptor.operations, capability.operation) || capability.maxInputBytes == 0 ||
-            capability.maxResultBytes == 0 || capability.maxInputBytes > status.descriptor.limits.maxInputBytes ||
-            capability.maxResultBytes > status.descriptor.limits.maxResultBytes ||
+        if (!FindPluginOperation(status.descriptor.operations, capability.operation) || capability.maxInputSize == 0 ||
+            capability.maxResultSize == 0 || capability.maxInputSize > status.descriptor.limits.maxInputSize ||
+            capability.maxResultSize > status.descriptor.limits.maxResultSize ||
             !capabilities.emplace(capability.operation, capability).second) {
             throw std::invalid_argument("操作资源合同未知、重复或超过完整发布总额");
         }
     }
     for (const auto& operation : enabled) {
-        PluginOperationCapability capability{operation, limits.maxInputBytes, limits.maxResultBytes};
+        PluginOperationCapability capability{operation, limits.maxInputSize, limits.maxResultSize};
         const auto declared = capabilities.find(operation);
         if (declared != capabilities.end()) {
-            capability.maxInputBytes = std::min(capability.maxInputBytes, declared->second.maxInputBytes);
-            capability.maxResultBytes = std::min(capability.maxResultBytes, declared->second.maxResultBytes);
+            capability.maxInputSize = std::min(capability.maxInputSize, declared->second.maxInputSize);
+            capability.maxResultSize = std::min(capability.maxResultSize, declared->second.maxResultSize);
         }
         status.policy.enabledOperations.push_back(std::move(capability));
     }
@@ -147,9 +147,9 @@ bool PluginHostGeneration::Start(std::string& error)
     execution.instanceId = status.instanceId;
     execution.maxRunning = limits.maxRunning;
     execution.maxQueued = limits.maxQueued;
-    execution.maxQueuedBytes = limits.maxQueuedBytes;
-    execution.maxPayloadBytes = limits.maxInputBytes;
-    execution.maxResultBytes = limits.maxResultBytes;
+    execution.maxQueuedSize = limits.maxQueuedSize;
+    execution.maxPayloadSize = limits.maxInputSize;
+    execution.maxResultSize = limits.maxResultSize;
     execution.allowedThreads = m_options.allowedThreads;
     execution.executionTimeout = m_options.executionTimeout;
     execution.shutdownTimeout = m_options.shutdownTimeout;
@@ -179,10 +179,10 @@ bool PluginHostGeneration::Start(std::string& error)
         WorkflowRuntimeOptions workflow;
         workflow.maxLiveSessions = status.policy.maxLiveSessions;
         workflow.admission = admission;
-        workflow.maxInputBytes = limits.maxInputBytes;
-        workflow.maxResultBytes = limits.maxResultBytes;
-        workflow.maxRetainedInputBytes = m_options.maxRetainedInputBytes;
-        workflow.maxCallInputBytes = m_options.maxCallInputBytes;
+        workflow.maxInputSize = limits.maxInputSize;
+        workflow.maxResultSize = limits.maxResultSize;
+        workflow.maxRetainedInputSize = m_options.maxRetainedInputSize;
+        workflow.maxCallInputSize = m_options.maxCallInputSize;
         workflow.maxCallWindow = m_options.maxCallWindow;
         workflow.shutdownTimeout = m_options.shutdownTimeout;
         workflow.shutdown = m_shutdown;
@@ -205,7 +205,7 @@ bool PluginHostGeneration::Start(std::string& error)
     execution_contract::TaskExecutionAuthorizer authorize;
     if (m_subtasks) {
         authorize = [client = m_subtasks](execution_contract::ExecutionAuthorization& invocation) {
-            return client->AuthorizeExecution(invocation, invocation.binding.nodeInstanceId);
+            return client->ClaimExecution(invocation, invocation.binding.nodeInstanceId);
         };
     }
     PluginRuntimeOptions runtimeOptions;
@@ -233,20 +233,10 @@ bool PluginHostGeneration::Start(std::string& error)
         subscription.registered = [this] { return m_registration && m_registration->IsRegistered(); };
         m_subscription = std::make_unique<PluginTaskSubscription>(*m_runtime, m_streams, std::move(subscription));
     }
-    m_rpc = std::make_unique<PluginRuntimeRpc>(*m_runtime, m_streams);
-    m_rpc->ConfigureObservation(
-        {[client = m_subtasks, subscription = m_subscription.get()] {
-             const auto childTails = client ? client->ActiveCalls() : 0;
-             const auto subscriptionTails = subscription ? subscription->Snapshot().rpcTails : 0;
-             return childTails + subscriptionTails;
-         },
-         [subscription = m_subscription.get()] {
-             return subscription ? subscription->Snapshot() : PluginTaskSubscriptionSnapshot{};
-         }}
-    );
+    m_rpc = std::make_unique<PluginRuntimeRpc>(*m_runtime);
     m_server = std::make_unique<brpc::Server>();
     if (m_server->AddService(m_rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        error = "向插件 Server 添加 v9 运维服务失败";
+        error = "向插件 Server 添加 v10 执行控制服务失败";
         return false;
     }
     brpc::ServerOptions serverOptions;

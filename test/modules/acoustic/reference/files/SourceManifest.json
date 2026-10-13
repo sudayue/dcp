@@ -1,0 +1,94 @@
+{
+  "schema": "scjs-reference-files-source/v1",
+  "canonicalRoot": "Global/1完整快照",
+  "sources": [
+    {
+      "path": "1/3_basicService/1_acoustic/ScjsExeNew/ScjsExeNew.cpp",
+      "sha256": "ad10ec26b589126612f0b69590b366ef78cbed89361592d5329924a21bc805f2"
+    },
+    {
+      "path": "1/1_libs/commuCommon/JsonPro.cpp",
+      "sha256": "c13812beb5ad89e3fc850484f00da1f7210ccdb8727fd59aa943a3be0dc4a5e6"
+    },
+    {
+      "path": "1/2_dependencies/models/fastAfModel/CalTLFast.cpp",
+      "sha256": "44bd89146a3d2abdb8bd054d6cdf83289e559af91b1272405bb46072a68ff916"
+    },
+    {
+      "path": "1/0_include/CalEntity.h",
+      "sha256": "624217c013824c2155f52b15701be0247a34d4e3da55e913318b1dea2a5bb343"
+    },
+    {
+      "path": "1/0_include/globalDefine.h",
+      "sha256": "ca8b047c6ead99ea74ca0a5b57bfa60c6f0b7a5dda0b9a4685e9b19e455f347b"
+    },
+    {
+      "path": "1/3_basicService/1_acoustic/ScjsResIO.cpp",
+      "sha256": "091941efe5cc73e72fc59a90cd214d235141bb29b310cd90445ffcce528d4f94"
+    },
+    {
+      "path": "1/3_basicService/1_acoustic/ScjsResIO.h",
+      "sha256": "42edd407bf96ab7c56e095771df3b65263c113cfe48b39a815b404026137f47f"
+    },
+    {
+      "path": "1/0_include/InterFace.h",
+      "sha256": "42180ceb06753e2d915788557b511e67a717012a748490a8cbedb1c4fad8da96"
+    },
+    {
+      "path": "1/2_dependencies/models/fastAfModel/FastAcField.h",
+      "sha256": "263c0cafababf48af5dd7f31b2b39315d04831051c2522f124da69f51bd190f2"
+    },
+    {
+      "path": "1/2_dependencies/models/fastAfModel/include/bhc_params.h",
+      "sha256": "0f6f3c7ee74d1b4b10440a93200448a97746bd1f699bb73f259b3e24373a8ead"
+    },
+    {
+      "path": "1/1_libs/calCommon/Cal.cpp",
+      "sha256": "60f3f320023aa764b332f186852cdf609ee5f24cd9ddbe074dd7711098be8e86"
+    },
+    {
+      "path": "1/1_libs/parallelCommon/ParallelCal.cpp",
+      "sha256": "9670632af02a5c2a255d6a6f3c3eee413a4b1882000a74e331326d7f1c433614"
+    },
+    {
+      "path": "acoustic/ScjsExeNew/ScjsExeNew.cpp",
+      "sha256": "9cbbc66c6e14d9cb83931b99bfc50018908a44705b24bcb372bbb2446c754491"
+    },
+    {
+      "path": "models/fastAfModel/CalTLFast.cpp",
+      "sha256": "c3a393aae5720e9b53febdc489b7b8d2a67372fd1ba0e1a86b0263635d7f6772"
+    },
+    {
+      "path": "models/fastAfModel/CalTLFast.h",
+      "sha256": "1b090ba115a638026be0751001b4b597be16c5d3190e681c0b69dfce3a4d3862"
+    },
+    {
+      "path": "acoustic/ScjsResIO.cpp",
+      "sha256": "ba6dfdc2b3f9920eb01321a08c58a87f4e294944779e92ec857d5e44b56df1f0"
+    },
+    {
+      "path": "acoustic/ScjsResIO.h",
+      "sha256": "42edd407bf96ab7c56e095771df3b65263c113cfe48b39a815b404026137f47f"
+    },
+    {
+      "path": "acoustic/ScjsResIOSafe.h",
+      "sha256": "fa4b0e9d7fcb5354cbca704d1254d7638ff32b9020469fcb4b44f10fc71c9bcf"
+    },
+    {
+      "path": "DetRoutePlan/CASDetRoutePlanPlusAreaCapbality/ScjsRunner.cpp",
+      "sha256": "0476c96248cf6d345e7f40cf3d645b839a653667bd59b30efef38f27b0f4f397"
+    },
+    {
+      "path": "1/2_dependencies/models/fastAfModel/src/module/json_in_out.cpp",
+      "sha256": "d52e5a9e4895c92f591a05d23f583df702d97fc77b6d83b6ab112f3859792013"
+    },
+    {
+      "path": "1/2_dependencies/models/fastAfModel/src/algorithm/AttenMod.cpp",
+      "sha256": "5a123bd86e3d31d63067c850e716d7b4a56bd749fc54c0c4f1e685215a6aef3a"
+    },
+    {
+      "path": "1/1_libs/ncCommon/QuerySpace.cpp",
+      "sha256": "690a813557e809b939258e9f6922f0889b452224bead14358cae8c56088dfc0e"
+    }
+  ]
+}

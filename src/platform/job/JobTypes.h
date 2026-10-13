@@ -36,7 +36,7 @@ enum class JobFailureStage
 struct JobResultMetadata
 {
     PayloadEncoding encoding = PayloadEncoding::kUnspecified;
-    std::size_t bytes = 0;
+    std::size_t size = 0;  ///< 完整结果长度，单位字节。
     execution_contract::ExecutionReceipt receipt;
     JobTimePoint expiresAt;
     JobWallTimePoint expiresAtWall;
@@ -49,7 +49,8 @@ struct JobRecord
     PayloadEncoding expectedOutputEncoding;
     JobState state = JobState::kPending;
     JobTimePoint deadline;
-    std::size_t maxResultBytes = 0;
+    /// 接纳时冻结的完整结果上限，单位字节。
+    std::size_t maxResultSize = 0;
     std::chrono::milliseconds resultRetention{0};
     JobWallTimePoint createdAt;
     JobWallTimePoint updatedAt;

@@ -1,5 +1,5 @@
 /** @file PluginRegistrationClient.h
- * @brief v9 插件注册和续租的窄客户端。
+ * @brief v10 插件注册和续租的窄客户端。
  */
 #ifndef DCP_PLUGINS_FRAMEWORK_REGISTRATION_PLUGIN_REGISTRATION_CLIENT_H
 #define DCP_PLUGINS_FRAMEWORK_REGISTRATION_PLUGIN_REGISTRATION_CLIENT_H
@@ -14,7 +14,7 @@ namespace dcp {
 struct PluginRegistrationClientOptions
 {
     std::string platformEndpoint;
-    int timeoutMs = 3000;
+    int timeout = 3000;  ///< 单次登记控制面 RPC 期限，单位毫秒。
 };
 
 /** @brief 每次交互拥有 Channel 和 Controller，使用有界期限且不自动重发。 */

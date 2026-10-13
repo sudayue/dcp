@@ -13,7 +13,8 @@ struct JobExecutorOptions
 {
     std::size_t maxInflight = 4;
     std::size_t queueCapacity = 1024;
-    std::size_t queueMaxPayloadBytes = 256 * 1024 * 1024;
+    /// 所有待派发任务输入的总容量，单位字节。
+    std::size_t queueMaxPayloadSize = 256 * 1024 * 1024;
 };
 /** @brief 注入时钟须为线程安全的只读函数，其捕获资源持续到 Registry 销毁。 */
 struct JobRegistryOptions : JobTableOptions
@@ -25,7 +26,8 @@ struct JobServiceOptions
 {
     std::chrono::milliseconds sweepInterval{1000};
     JobExecutorOptions executor;
-    std::size_t maxPayloadBytes = 16 * 1024 * 1024;
+    /// 单次根输入上限，单位字节。
+    std::size_t maxPayloadSize = 16 * 1024 * 1024;
 };
 }  // namespace dcp
 

@@ -62,7 +62,7 @@ TEST(PluginDirectoryTest, ReservationMovesReleaseOnceAndFenceReplacement)
     auto command = MakeCommand("old", "127.0.0.1:9200");
     command.descriptor.limits.maxRunning = 1;
     command.descriptor.limits.maxQueued = 0;
-    ASSERT_TRUE(directory.ReplaceVerified(test::EnabledRegistration(command)).IsSuccess());
+    ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
     {
         auto first = directory.Reserve(Route("model/acoustic/12"), 1, 1);
         if (!first) {
@@ -77,7 +77,7 @@ TEST(PluginDirectoryTest, ReservationMovesReleaseOnceAndFenceReplacement)
     auto old = directory.Reserve(Route("model/acoustic/12"), 1, 1);
     ASSERT_TRUE(old);
     command.instanceId = "new";
-    ASSERT_TRUE(directory.ReplaceVerified(test::EnabledRegistration(command)).IsSuccess());
+    ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
     auto current = directory.Reserve(Route("model/acoustic/12"), 1, 1);
     ASSERT_TRUE(current);
     old.reset();
@@ -92,10 +92,10 @@ TEST(PluginDirectoryTest, MoveAssignmentReleasesPreviousReservationAndUnwindingR
     auto command = MakeCommand("first", "127.0.0.1:9200");
     command.descriptor.limits.maxRunning = 1;
     command.descriptor.limits.maxQueued = 0;
-    ASSERT_TRUE(directory.ReplaceVerified(test::EnabledRegistration(command)).IsSuccess());
+    ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
     command.instanceId = "second";
     command.rpcEndpoint = "127.0.0.1:9201";
-    ASSERT_TRUE(directory.ReplaceVerified(test::EnabledRegistration(command)).IsSuccess());
+    ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
     {
         auto first = directory.Reserve(Route("model/acoustic/12"), 1, 1);
         auto second = directory.Reserve(Route("model/acoustic/12"), 1, 1);
@@ -127,7 +127,7 @@ TEST(PluginDirectoryTest, VerifiedRuntimeCanBeSelectedAndTouched)
 {
     PluginDirectory directory;
     ASSERT_TRUE(
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200"))).IsSuccess()
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200"))).IsSuccess()
     );
 
     const auto target = directory.Reserve(Route("model/acoustic/12"), 1, 1);
@@ -143,10 +143,10 @@ TEST(PluginDirectoryTest, ReusedEndpointReplacesOnlySamePluginId)
 {
     PluginDirectory directory;
     ASSERT_TRUE(
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-old", "127.0.0.1:9200"))).IsSuccess()
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-old", "127.0.0.1:9200"))).IsSuccess()
     );
     const auto replacement =
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-new", "127.0.0.1:9200")));
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-new", "127.0.0.1:9200")));
     ASSERT_TRUE(replacement.IsSuccess());
     if (!replacement.replaced) {
         FAIL() << "替换注册丢失旧实例信息";
@@ -155,18 +155,18 @@ TEST(PluginDirectoryTest, ReusedEndpointReplacesOnlySamePluginId)
     EXPECT_EQ("instance-old", replacement.replaced->instance.instanceId);
 
     const auto conflict =
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("other", "127.0.0.1:9200", "other")));
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("other", "127.0.0.1:9200", "other")));
     EXPECT_EQ(RegisterStatus::kConflict, conflict.status);
 }
 
 TEST(PluginDirectoryTest, DistinctPluginIdsCannotStealEndpoint)
 {
     PluginDirectory directory;
-    ASSERT_TRUE(directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-old", "127.0.0.1:9200", "")))
+    ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-old", "127.0.0.1:9200", "")))
                     .IsSuccess());
 
     const auto conflict =
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-new", "127.0.0.1:9200", "acoustic")));
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-new", "127.0.0.1:9200", "acoustic")));
     EXPECT_EQ(RegisterStatus::kConflict, conflict.status);
     EXPECT_TRUE(directory.Find("instance-old").has_value());
     EXPECT_FALSE(directory.Find("instance-new").has_value());
@@ -175,11 +175,12 @@ TEST(PluginDirectoryTest, DistinctPluginIdsCannotStealEndpoint)
 TEST(PluginDirectoryTest, SameInstanceIdCannotChangePluginId)
 {
     PluginDirectory directory;
-    ASSERT_TRUE(directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200", "")))
-                    .IsSuccess());
+    ASSERT_TRUE(
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200", ""))).IsSuccess()
+    );
 
     const auto conflict =
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200", "acoustic")));
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200", "acoustic")));
     EXPECT_EQ(RegisterStatus::kConflict, conflict.status);
 
     const auto instance = directory.Find("instance-a");
@@ -194,10 +195,10 @@ TEST(PluginDirectoryTest, StaleTokenCannotTouchOrRemoveReplacement)
 {
     PluginDirectory directory;
     ASSERT_TRUE(
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-old", "127.0.0.1:9200"))).IsSuccess()
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-old", "127.0.0.1:9200"))).IsSuccess()
     );
     ASSERT_TRUE(
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-new", "127.0.0.1:9200"))).IsSuccess()
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-new", "127.0.0.1:9200"))).IsSuccess()
     );
 
     const node_execution::RuntimeToken stale{"127.0.0.1:9200", "instance-old"};
@@ -211,11 +212,11 @@ TEST(PluginDirectoryTest, IncompleteIdentityIsRejected)
     PluginDirectory directory;
     auto command = MakeCommand("instance-a", "127.0.0.1:9200");
     command.descriptor.displayName.clear();
-    EXPECT_EQ(RegisterStatus::kInvalid, directory.ReplaceVerified(test::EnabledRegistration(command)).status);
+    EXPECT_EQ(RegisterStatus::kInvalid, directory.RegisterPlugin(test::EnabledRegistration(command)).status);
     EXPECT_FALSE(directory.Find("instance-a").has_value());
 
     command.descriptor.displayName = "Bellhop 声场模型";
-    ASSERT_TRUE(directory.ReplaceVerified(test::EnabledRegistration(command)).IsSuccess());
+    ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
 }
 
 TEST(PluginDirectoryTest, HeartbeatTimeoutRemovesRuntime)
@@ -226,7 +227,7 @@ TEST(PluginDirectoryTest, HeartbeatTimeoutRemovesRuntime)
     options.clockNow = [&now]() { return now; };
     PluginDirectory directory(options);
     ASSERT_TRUE(
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200"))).IsSuccess()
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200"))).IsSuccess()
     );
 
     now += std::chrono::milliseconds(11);
@@ -240,10 +241,10 @@ TEST(PluginDirectoryTest, RoundRobinSelectsLiveInstances)
 {
     PluginDirectory directory;
     ASSERT_TRUE(
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200"))).IsSuccess()
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200"))).IsSuccess()
     );
     ASSERT_TRUE(
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-b", "127.0.0.1:9201"))).IsSuccess()
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-b", "127.0.0.1:9201"))).IsSuccess()
     );
 
     const auto first = directory.Reserve(Route("model/acoustic/12"), 1, 1);
@@ -259,14 +260,13 @@ TEST(PluginDirectoryTest, RouteBucketsRemainIsolatedAcrossRemoveAndClear)
 {
     PluginDirectory directory;
     ASSERT_TRUE(
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200"))).IsSuccess()
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200"))).IsSuccess()
     );
     ASSERT_TRUE(
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-b", "127.0.0.1:9201"))).IsSuccess()
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-b", "127.0.0.1:9201"))).IsSuccess()
     );
     ASSERT_TRUE(
-        directory
-            .ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-c", "127.0.0.1:9202", "acoustic", 99)))
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-c", "127.0.0.1:9202", "acoustic", 99)))
             .IsSuccess()
     );
 
@@ -302,11 +302,11 @@ TEST(PluginDirectoryTest, UnsweptExpiredMemberIsIgnoredDuringRoundRobin)
     options.clockNow = [&now]() { return now; };
     PluginDirectory directory(options);
     ASSERT_TRUE(
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200"))).IsSuccess()
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200"))).IsSuccess()
     );
     now += std::chrono::milliseconds(5);
     ASSERT_TRUE(
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-b", "127.0.0.1:9201"))).IsSuccess()
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-b", "127.0.0.1:9201"))).IsSuccess()
     );
 
     now += std::chrono::milliseconds(6);
@@ -331,7 +331,7 @@ TEST(PluginDirectoryTest, SelectionAndEndpointReplacementRemainAtomic)
 {
     PluginDirectory directory;
     const std::string endpoint = "127.0.0.1:9200";
-    ASSERT_TRUE(directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-0", endpoint))).IsSuccess());
+    ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-0", endpoint))).IsSuccess());
     std::atomic<bool> finished{false};
     std::atomic<bool> observedInvalidTarget{false};
     std::thread selector([&]() {
@@ -348,7 +348,7 @@ TEST(PluginDirectoryTest, SelectionAndEndpointReplacementRemainAtomic)
     bool replacementsSucceeded = true;
     for (int instanceNumber = 1; instanceNumber <= 200; ++instanceNumber) {
         if (!directory
-                 .ReplaceVerified(
+                 .RegisterPlugin(
                      test::EnabledRegistration(MakeCommand("instance-" + std::to_string(instanceNumber), endpoint))
                  )
                  .IsSuccess()) {
@@ -373,7 +373,7 @@ TEST(PluginDirectoryTest, IdempotentDuplicateKeepsIdentityAndRefreshesHeartbeat)
 {
     PluginDirectory directory;
     ASSERT_TRUE(
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200"))).IsSuccess()
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200"))).IsSuccess()
     );
     const auto before = directory.Find("instance-a");
     if (!before) {
@@ -382,7 +382,7 @@ TEST(PluginDirectoryTest, IdempotentDuplicateKeepsIdentityAndRefreshesHeartbeat)
     }
 
     const auto result =
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200")));
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200")));
     EXPECT_EQ(RegisterStatus::kIdempotent, result.status);
     const auto after = directory.Find("instance-a");
     if (!after) {
@@ -399,12 +399,12 @@ TEST(PluginDirectoryTest, SameReleaseDifferentDigestIsRejectedWithoutMutation)
 {
     PluginDirectory directory;
     ASSERT_TRUE(
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200"))).IsSuccess()
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200"))).IsSuccess()
     );
 
     auto conflicting = MakeCommand("instance-b", "127.0.0.1:9201");
     conflicting.descriptor.release.packageDigest.assign(64, 'b');
-    EXPECT_EQ(RegisterStatus::kConflict, directory.ReplaceVerified(test::EnabledRegistration(conflicting)).status);
+    EXPECT_EQ(RegisterStatus::kConflict, directory.RegisterPlugin(test::EnabledRegistration(conflicting)).status);
 
     const auto instance = directory.Find("instance-a");
     if (!instance) {
@@ -423,11 +423,11 @@ TEST(PluginDirectoryTest, TimeoutSweepRemovesOnlyExpiredSession)
     options.clockNow = [&now]() { return now; };
     PluginDirectory directory(options);
     ASSERT_TRUE(
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200"))).IsSuccess()
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200"))).IsSuccess()
     );
     now += std::chrono::milliseconds(5);
     ASSERT_TRUE(
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-b", "127.0.0.1:9201"))).IsSuccess()
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-b", "127.0.0.1:9201"))).IsSuccess()
     );
 
     now += std::chrono::milliseconds(6);
@@ -442,14 +442,14 @@ TEST(PluginDirectoryTest, RemovedEndpointCanBeReusedByDifferentPluginId)
 {
     PluginDirectory directory;
     ASSERT_TRUE(
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200"))).IsSuccess()
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200"))).IsSuccess()
     );
     ASSERT_TRUE(directory.Remove({"127.0.0.1:9200", "instance-a"}, node_execution::PluginRemovalReason::kWorkerStopping)
                     .has_value());
 
     // 旧实例移除后端口即释放，异 Key 插件可复用同端口注册，endpoint 归属不得残留
     const auto result =
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-b", "127.0.0.1:9200", "acoustic", 99))
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-b", "127.0.0.1:9200", "acoustic", 99))
         );
     EXPECT_EQ(RegisterStatus::kRegistered, result.status);
     EXPECT_FALSE(result.replaced.has_value());
@@ -463,7 +463,7 @@ TEST(PluginDirectoryTest, ExpiredEndpointCanBeReusedByDifferentPluginId)
     options.clockNow = [&now]() { return now; };
     PluginDirectory directory(options);
     ASSERT_TRUE(
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200"))).IsSuccess()
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200"))).IsSuccess()
     );
 
     now += std::chrono::milliseconds(11);
@@ -471,7 +471,7 @@ TEST(PluginDirectoryTest, ExpiredEndpointCanBeReusedByDifferentPluginId)
 
     // 心跳超时被清扫后，端口随实例消亡即释放
     const auto result =
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-b", "127.0.0.1:9200", "acoustic", 99))
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-b", "127.0.0.1:9200", "acoustic", 99))
         );
     EXPECT_EQ(RegisterStatus::kRegistered, result.status);
 }
@@ -484,13 +484,13 @@ TEST(PluginDirectoryTest, UnsweptExpiredInstanceDoesNotBlockEndpointReuse)
     options.clockNow = [&now]() { return now; };
     PluginDirectory directory(options);
     ASSERT_TRUE(
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200"))).IsSuccess()
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200"))).IsSuccess()
     );
 
     // 心跳已过期但尚未被后台清扫：死实例不占用端口，异 Key 可直接注册
     now += std::chrono::milliseconds(11);
     const auto result =
-        directory.ReplaceVerified(test::EnabledRegistration(MakeCommand("instance-b", "127.0.0.1:9200", "acoustic", 99))
+        directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-b", "127.0.0.1:9200", "acoustic", 99))
         );
     EXPECT_EQ(RegisterStatus::kRegistered, result.status);
 
@@ -504,18 +504,18 @@ TEST(PluginDirectoryTest, UnsweptExpiredInstanceDoesNotBlockEndpointReuse)
 TEST(PluginDirectoryTest, AdvertisesAndSelectsOnlyInputsAcceptedByWorkerTransport)
 {
     PluginDirectoryOptions options;
-    options.maxInputBytes = 16 * 1024 * 1024;
+    options.maxInputSize = 16 * 1024 * 1024;
     PluginDirectory directory(options);
     auto command = MakeCommand("instance-a", "127.0.0.1:9200");
-    command.descriptor.limits.maxInputBytes = 64 * 1024 * 1024;
-    ASSERT_TRUE(directory.ReplaceVerified(test::EnabledRegistration(command)).IsSuccess());
+    command.descriptor.limits.maxInputSize = 64 * 1024 * 1024;
+    ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
     const auto projection = directory.Capture();
     ASSERT_EQ(projection.plugins.size(), 1U);
-    EXPECT_EQ(projection.plugins.front().descriptor.limits.maxInputBytes, 64U * 1024 * 1024);
-    EXPECT_EQ(projection.plugins.front().policy.enabledOperations.front().maxInputBytes, options.maxInputBytes);
-    EXPECT_TRUE(directory.Reserve(Route("model/acoustic/12"), options.maxInputBytes, 1));
-    EXPECT_FALSE(directory.Reserve(Route("model/acoustic/12"), options.maxInputBytes + 1, 1));
-    EXPECT_EQ(directory.ReplaceVerified(test::EnabledRegistration(command)).status, RegisterStatus::kIdempotent);
+    EXPECT_EQ(projection.plugins.front().descriptor.limits.maxInputSize, 64U * 1024 * 1024);
+    EXPECT_EQ(projection.plugins.front().policy.enabledOperations.front().maxInputSize, options.maxInputSize);
+    EXPECT_TRUE(directory.Reserve(Route("model/acoustic/12"), options.maxInputSize, 1));
+    EXPECT_FALSE(directory.Reserve(Route("model/acoustic/12"), options.maxInputSize + 1, 1));
+    EXPECT_EQ(directory.RegisterPlugin(test::EnabledRegistration(command)).status, RegisterStatus::kIdempotent);
 }
 
 }  // namespace dcp

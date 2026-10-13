@@ -68,6 +68,9 @@ private:
     // combined 的控制能力借用本机执行；成功排空后先析构控制，再析构执行。
     std::unique_ptr<ExecutionRuntime> m_execution;
     std::unique_ptr<ControlRuntime> m_control;
+    // combined 的共享服务只注册一次；适配器借用控制/执行能力，先于能力析构。
+    class SharedTaskServices;
+    std::unique_ptr<SharedTaskServices> m_sharedTaskServices;
     // Server 借用以上 RPC 适配对象，必须先于它们析构；只在 Start 成功后需要 Stop/Join。
     std::unique_ptr<brpc::Server> m_rpc;
     bool m_rpcStarted = false;

@@ -28,9 +28,7 @@ inline execution_contract::BoundExecution TestInvocation(std::string data = "{}"
     const auto descriptor = TestDescriptor(std::move(pluginId));
     execution_contract::BoundExecution invocation;
     invocation.target = {descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest};
-    invocation.request = {
-        "test-request", "echo.copy", {execution_contract::PayloadEncoding::kProtobuf, std::move(data)}
-    };
+    invocation.request = {"test-request", "echo.copy", execution_contract::PayloadEncoding::kProtobuf, std::move(data)};
     return invocation;
 }
 inline PluginSelection TestSelection(std::string pluginId = "test.echo")

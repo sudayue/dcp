@@ -1,10 +1,9 @@
 #include "support/PluginCapabilitiesTestSupport.h"
 /**
  * @file PluginRegistrationClientTest.cpp
- * @brief Plugin v3 注册与 Heartbeat 客户端集成测试
+ * @brief Plugin v10 注册与 Heartbeat 客户端集成测试
  */
 
-#include <cstdint>
 #include <stdexcept>
 #include <string>
 
@@ -13,43 +12,42 @@
 #include <gtest/gtest.h>
 
 #include "contracts/PluginContract.h"
-#include "plugin_registration_v9.pb.h"
+#include "plugin_registration_v10.pb.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 
 namespace dcp {
 namespace {
 
-class RegistrationServiceFake final : public dcp::node::v9::PluginRegistrationService
+class RegistrationServiceFake final : public dcp::node::v10::PluginRegistrationService
 {
 public:
     void RegisterPlugin(
-        google::protobuf::RpcController* /*controller*/, const dcp::node::v9::RegisterPluginRequest* request,
-        dcp::node::v9::RegisterPluginResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* /*controller*/, const dcp::common::v10::RegisterPluginRequest* request,
+        dcp::common::v10::RegisterPluginResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
         lastRegisterRequest.CopyFrom(*request);
         ++registerCalls;
-        response->set_protocol_version(responseVersion);
+
         response->set_success(registerSuccess);
         response->set_message(registerMessage);
     }
 
     void PluginHeartbeat(
-        google::protobuf::RpcController* /*controller*/, const dcp::node::v9::PluginHeartbeatRequest* request,
-        dcp::node::v9::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* /*controller*/, const dcp::common::v10::PluginHeartbeatRequest* request,
+        dcp::common::v10::PluginHeartbeatResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
         lastHeartbeatRequest.CopyFrom(*request);
-        response->set_protocol_version(responseVersion);
+
         response->set_registered(heartbeatRegistered);
     }
 
-    dcp::node::v9::RegisterPluginRequest lastRegisterRequest;
-    dcp::node::v9::PluginHeartbeatRequest lastHeartbeatRequest;
+    dcp::common::v10::RegisterPluginRequest lastRegisterRequest;
+    dcp::common::v10::PluginHeartbeatRequest lastHeartbeatRequest;
     int registerCalls = 0;
-    std::uint32_t responseVersion = 9;
     bool registerSuccess = true;
     std::string registerMessage = "注册成功";
     bool heartbeatRegistered = true;
@@ -110,7 +108,6 @@ TEST(PluginRegistrationClientTest, RegisterSendsExactReleaseOperationCapacityAnd
     ASSERT_TRUE(result.transportSucceeded);
     EXPECT_TRUE(result.accepted);
     EXPECT_EQ(result.message, "注册成功");
-    EXPECT_EQ(service.lastRegisterRequest.protocol_version(), 9);
     EXPECT_EQ(service.lastRegisterRequest.plugin().definition().plugin_id(), "model.bellhop");
     EXPECT_EQ(service.lastRegisterRequest.plugin().definition().version(), "1.5");
     EXPECT_EQ(service.lastRegisterRequest.plugin().definition().package_digest(), std::string(64, 'a'));
@@ -136,7 +133,6 @@ TEST(PluginRegistrationClientTest, HeartbeatReturnsRegisteredState)
 
     ASSERT_TRUE(result.transportSucceeded);
     EXPECT_FALSE(result.accepted);
-    EXPECT_EQ(service.lastHeartbeatRequest.protocol_version(), 9);
     EXPECT_EQ(service.lastHeartbeatRequest.endpoint(), "127.0.0.1:9200");
     EXPECT_EQ(service.lastHeartbeatRequest.instance_id(), "123e4567-e89b-42d3-a456-426614174000");
 }
@@ -145,7 +141,7 @@ TEST(PluginRegistrationClientTest, PeerRejectionKeepsTransportSuccess)
 {
     RegistrationServiceFake service;
     service.registerSuccess = false;
-    service.registerMessage = "Probe 身份不匹配";
+    service.registerMessage = "相同实例的冻结声明发生变化";
     RegistrationServer server;
     ASSERT_TRUE(server.Start(&service));
     PluginRegistrationClient client({server.Endpoint(), 1000});
@@ -157,7 +153,7 @@ TEST(PluginRegistrationClientTest, PeerRejectionKeepsTransportSuccess)
 
     EXPECT_TRUE(result.transportSucceeded);
     EXPECT_FALSE(result.accepted);
-    EXPECT_EQ(result.message, "Probe 身份不匹配");
+    EXPECT_EQ(result.message, "相同实例的冻结声明发生变化");
 }
 
 TEST(PluginRegistrationClientTest, TransportFailureIsDistinctFromPeerRejection)
@@ -174,23 +170,12 @@ TEST(PluginRegistrationClientTest, TransportFailureIsDistinctFromPeerRejection)
     EXPECT_FALSE(result.message.empty());
 }
 
-TEST(PluginRegistrationClientTest, VersionMismatchCannotEstablishRegistration)
+TEST(PluginRegistrationClientTest, RegistrationMessagesDoNotCarryLegacyProtocolVersion)
 {
-    RegistrationServiceFake service;
-    service.responseVersion = 2;
-    RegistrationServer server;
-    ASSERT_TRUE(server.Start(&service));
-    PluginRegistrationClient client({server.Endpoint(), 1000});
-    const auto registration = client.RegisterPlugin(
-        MakePluginDefinition(), "127.0.0.1:9200", "123e4567-e89b-42d3-a456-426614174000", "bellhop-1",
-        dcp::test::EnabledCapabilities(MakePluginDefinition())
-    );
-    EXPECT_TRUE(registration.transportSucceeded);
-    EXPECT_FALSE(registration.accepted);
-    const auto heartbeat = client.PluginHeartbeat("127.0.0.1:9200", "123e4567-e89b-42d3-a456-426614174000");
-    EXPECT_TRUE(heartbeat.transportSucceeded);
-    EXPECT_FALSE(heartbeat.accepted);
-    EXPECT_EQ(service.registerCalls, 1);
+    EXPECT_EQ(common::v10::RegisterPluginRequest::descriptor()->FindFieldByName("protocol_version"), nullptr);
+    EXPECT_EQ(common::v10::RegisterPluginResponse::descriptor()->FindFieldByName("protocol_version"), nullptr);
+    EXPECT_EQ(common::v10::PluginHeartbeatRequest::descriptor()->FindFieldByName("protocol_version"), nullptr);
+    EXPECT_EQ(common::v10::PluginHeartbeatResponse::descriptor()->FindFieldByName("protocol_version"), nullptr);
 }
 
 TEST(PluginRegistrationClientTest, InvalidInputDoesNotDispatchControlRequests)

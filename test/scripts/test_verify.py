@@ -43,7 +43,7 @@ class VerifyContractTest(unittest.TestCase):
     def diagnostic_evidence(self):
         source = self.write("test/modules/acoustic/diagnostics/PchipDiagnostics.cpp", "int main() {}\n")
         script = self.write("test/modules/acoustic/diagnostics/RunPchipDiagnostics.py", "# diagnostic\n")
-        engine = self.root / "src/modules/acoustic/Internal/Engine"
+        engine = self.root / "src/modules/acoustic/src/solver/engine"
         recorded = [source, script]
         for name in ("Pchip.cpp", "Spline.cpp", "Interpolation.cpp", "Trace.cpp", "Pchip.h", "Spline.h",
                      "Interpolation.h", "Trace.h", "EngineParameters.h"):
@@ -310,7 +310,7 @@ class PchipDiagnosticBuildContractTest(unittest.TestCase):
                 script = source_dir / "RunPchipDiagnostics.py"
                 script.write_text("# script\n", encoding="utf-8")
                 (source_dir / "PchipDiagnostics.cpp").write_text("int main() {}\n", encoding="utf-8")
-                engine = root / "src/modules/acoustic/Internal/Engine"
+                engine = root / "src/modules/acoustic/src/solver/engine"
                 engine.mkdir(parents=True)
                 for name in ("Pchip.cpp", "Spline.cpp", "Interpolation.cpp", "Trace.cpp", "Pchip.h", "Spline.h",
                              "Interpolation.h", "Trace.h", "EngineParameters.h"):

@@ -7,8 +7,9 @@ namespace dcp {
 struct NodeControlClientOptions
 {
     std::string controlEndpoint;
-    int rpcTimeoutMs = 3000;
-    int connectTimeoutMs = 1000;
+    /// 控制 RPC 与连接等待期限，单位毫秒。
+    int rpcTimeout = 3000;
+    int connectTimeout = 1000;
 };
 
 /** @brief 校验通信期限；无效时抛出 std::invalid_argument，不建立通道。 */

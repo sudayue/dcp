@@ -11,3 +11,11 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     set_source_files_properties(${DCP_acoustic_section_v1_PROTO_SRCS} ${DCP_acoustic_calculation_v1_PROTO_SRCS}
         PROPERTIES COMPILE_OPTIONS "-Wno-error")
 endif()
+
+# 业务值和独立字节适配；不链接物理实现、环境读取或插件宿主。
+add_library(dcp_acoustic_codec STATIC src/SectionCodec.cpp src/CalculationCodec.cpp)
+target_include_directories(dcp_acoustic_codec PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(dcp_acoustic_codec PUBLIC dcp_acoustic_types
+    PRIVATE dcp_protocol_acoustic_v1 dcp::warnings)
+set_target_properties(dcp_acoustic_codec PROPERTIES POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)

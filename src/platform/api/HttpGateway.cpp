@@ -16,7 +16,6 @@
 #include <nlohmann/json.hpp>
 
 #include "HttpServer.h"
-#include "contracts/BuiltinPlugins.h"
 #include "contracts/ValueFormat.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
@@ -171,7 +170,7 @@ Json JobJson(const JobRecord& record)
         {"version", record.selection.release.version},
         {"package_digest", record.selection.release.packageDigest},
         {"operation", record.selection.operation},
-        {"result_retention_ms", record.resultRetention.count()},
+        {"result_retention", record.resultRetention.count()},
         {"created_at", EpochMs(record.createdAt)},
         {"updated_at", EpochMs(record.updatedAt)}
     };
@@ -180,7 +179,7 @@ Json JobJson(const JobRecord& record)
     }
     if (record.result) {
         const auto& result = *record.result;
-        output["result_bytes"] = result.bytes;
+        output["result_size"] = result.size;
         output["result_encoding"] = EncodingName(result.encoding);
         output["result_expires_at"] = EpochMs(result.expiresAtWall);
         output["result_expired"] = record.resultExpired;
@@ -268,15 +267,15 @@ void WriteResponse(GatewayHttpResponse output, httplib::Response& response)
 
 HttpGateway::HttpGateway(
     NodeService& nodes, JobService& jobs, HttpGatewayQueries queries, std::chrono::milliseconds timeout,
-    std::size_t maxResultBytes
+    std::size_t maxResultSize
 )
     : m_nodeService(nodes)
     , m_jobService(jobs)
     , m_queries(std::move(queries))
     , m_timeout(timeout)
-    , m_maxResultBytes(maxResultBytes)
+    , m_maxResultSize(maxResultSize)
 {
-    if (timeout.count() <= 0 || maxResultBytes == 0) {
+    if (timeout.count() <= 0 || maxResultSize == 0) {
         throw std::invalid_argument("HTTP 调用期限和结果上限必须为正数");
     }
 }
@@ -348,16 +347,16 @@ GatewayHttpResponse HttpGateway::Handle(const GatewayHttpRequest& request)
                         {"pending_confirmations", delivery.pendingConfirmations},
                         {"waiting_fetch", delivery.waitingFetch}}},
                       {"payload",
-                       {{"cached_bytes", payload.cachedBytes},
-                        {"reserved_bytes", payload.reservedBytes},
+                       {{"cached_size", payload.cachedSize},
+                        {"reserved_size", payload.reservedSize},
                         {"registered_files", payload.registeredFiles},
                         {"active_reads", payload.activeReads}}},
                       {"worker_projection",
                        {{"available", (m_queries.projectionAvailable && m_queries.projectionAvailable())},
                         {"converged", (m_queries.projectionConverged && m_queries.projectionConverged())}}},
                       {"result_store",
-                       {{"used_bytes", storage.usedBytes},
-                        {"reserved_bytes", storage.reservedBytes},
+                       {{"used_size", storage.usedSize},
+                        {"reserved_size", storage.reservedSize},
                         {"entries", storage.entries},
                         {"active_downloads", storage.activeReaders},
                         {"cleanup_failures", storage.cleanupFailures},
@@ -381,8 +380,8 @@ GatewayHttpResponse HttpGateway::Handle(const GatewayHttpRequest& request)
                                                     : MethodNotAllowed("POST");
                 }
             }
-            if (const auto alias = builtin::FindPlugin(pluginId)) {
-                pluginId = alias->Value();
+            if (pluginId == "acoustic") {
+                pluginId = "dcp.acoustic";
             }
             if (IsValidIdentifier(pluginId)) {
                 return request.method == "GET" || request.method == "HEAD" ? ListPlugins(pluginId)
@@ -434,8 +433,8 @@ GatewayHttpResponse HttpGateway::SubmitJob(
         return std::move(*error);
     }
     std::string pluginId = pluginName;
-    if (const auto alias = builtin::FindPlugin(pluginName)) {
-        pluginId = alias->Value();
+    if (pluginName == "acoustic") {
+        pluginId = "dcp.acoustic";
     }
     ExecutionCall invocation;
     invocation.frozenReleases = m_nodeService.FreezeReleases();
@@ -461,13 +460,14 @@ GatewayHttpResponse HttpGateway::SubmitJob(
     if (selected->inputEncoding != encoding) {
         return Error(415, "unsupported_media_type", "Content-Type 与操作输入编码不匹配");
     }
-    invocation.maxResultBytes = m_nodeService.PublicResultBudget(selection, request.body.size(), m_maxResultBytes);
-    if (invocation.maxResultBytes == 0) {
+    invocation.maxResultSize = m_nodeService.PublicResultBudget(selection, request.body.size(), m_maxResultSize);
+    if (invocation.maxResultSize == 0) {
         return Error(503, "resource_exhausted", "没有支持本次输入的结果容量");
     }
-    invocation.remainingTimeoutMs = static_cast<std::uint64_t>(m_timeout.count());
+    invocation.remainingTimeout = static_cast<std::uint64_t>(m_timeout.count());
     invocation.request.requestId = GenerateUuidV4();
-    invocation.request.input = execution_contract::ExecutionPayload(encoding, std::string(request.body));
+    invocation.request.inputEncoding = encoding;
+    invocation.request.inputData = std::string(request.body);
     return SubmitInvocation(std::move(invocation), request.receivedAt);
 }
 
@@ -477,7 +477,7 @@ GatewayHttpResponse HttpGateway::SubmitInvocation(
 {
     const auto selected = execution_contract::MakePluginSelection(invocation);
     const auto requestId = invocation.request.requestId;
-    const auto deadline = receivedAt + std::chrono::milliseconds(invocation.remainingTimeoutMs);
+    const auto deadline = receivedAt + std::chrono::milliseconds(invocation.remainingTimeout);
     const auto started = m_jobService.StartJob(std::move(invocation), deadline);
     if (started.code != JobStartCode::kOk) {
         switch (started.code) {
@@ -504,7 +504,7 @@ GatewayHttpResponse HttpGateway::SubmitInvocation(
               {"version", selected.release.version},
               {"package_digest", selected.release.packageDigest},
               {"operation", selected.operation},
-              {"result_retention_ms", started.resultRetention.count()},
+              {"result_retention", started.resultRetention.count()},
               {"status_url", statusUrl},
               {"result_url", statusUrl + "/result"}}
     );
@@ -552,7 +552,7 @@ GatewayHttpResponse HttpGateway::ReadResult(const std::string& jobId)
         {"DCP-Operation", record->selection.operation},
         {"DCP-Request-Id", record->requestId},
         {"DCP-Result-Encoding", std::string(EncodingName(result.encoding))},
-        {"DCP-Result-Bytes", std::to_string(result.bytes)},
+        {"DCP-Result-Size", std::to_string(result.size)},
         {"DCP-Plugin-Instance-Id", result.receipt.pluginInstanceId}
     };
     response.result = std::make_unique<JobResultLease>(std::get<JobResultLease>(std::move(read)));
@@ -600,9 +600,9 @@ GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)
         (*release)["capacity_profiles"].push_back(
             {{"max_running", limits.maxRunning},
              {"max_queued", limits.maxQueued},
-             {"max_queued_bytes", limits.maxQueuedBytes},
-             {"max_input_bytes", limits.maxInputBytes},
-             {"max_result_bytes", limits.maxResultBytes}}
+             {"max_queued_size", limits.maxQueuedSize},
+             {"max_input_size", limits.maxInputSize},
+             {"max_result_size", limits.maxResultSize}}
         );
     }
     if (!pluginId.empty()) {

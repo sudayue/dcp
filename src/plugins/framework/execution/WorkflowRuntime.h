@@ -28,14 +28,14 @@ struct WorkflowRuntimeOptions
     std::shared_ptr<storage::FileStore> files;
     std::size_t maxLiveSessions = 64;
     std::shared_ptr<RuntimeAdmission> admission;
-    std::size_t maxInputBytes = 16 * 1024 * 1024;
-    /// 全部根请求及集合调用仍持有的输入总额，包括尚未结束的调用捕获。
-    std::size_t maxRetainedInputBytes = 64 * 1024 * 1024;
-    /// 单次集合输入上限；仍须在 maxRetainedInputBytes 中取得实际预留。
-    std::size_t maxCallInputBytes = 64 * 1024 * 1024;
-    std::size_t maxResultBytes = 256 * 1024 * 1024;
-    /// 当前尚未消费的结果真实长度上限；文件结果也按完整长度计费。
-    std::size_t maxBatchResultBytes = 256 * 1024 * 1024;
+    std::size_t maxInputSize = 16 * 1024 * 1024;  ///< 单次根输入容量上限，单位字节。
+    /// 全部根请求及集合调用仍持有的输入总额，单位字节，包括尚未结束的调用捕获。
+    std::size_t maxRetainedInputSize = 64 * 1024 * 1024;
+    /// 单次集合输入上限，单位字节；仍须在 maxRetainedInputSize 中取得实际预留。
+    std::size_t maxCallInputSize = 64 * 1024 * 1024;
+    std::size_t maxResultSize = 256 * 1024 * 1024;  ///< 单次结果容量上限，单位字节。
+    /// 当前尚未消费的结果真实长度上限，单位字节；文件结果也按完整长度计费。
+    std::size_t maxBatchResultSize = 256 * 1024 * 1024;
     std::size_t maxBatchCalls = 1024;
     std::size_t maxCallWindow = 4;
     std::chrono::milliseconds shutdownTimeout{5000};
@@ -51,7 +51,7 @@ struct WorkflowRuntimeOptions
 struct WorkflowRuntimeSnapshot
 {
     std::size_t liveSessions = 0;
-    std::size_t inputBytes = 0;
+    std::size_t inputSize = 0;  ///< 当前仍持有的输入总容量，单位字节。
     std::size_t waiting = 0;
     std::size_t resumeQueued = 0;
     bool stopping = false;

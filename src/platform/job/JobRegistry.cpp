@@ -16,7 +16,7 @@ using execution_contract::ExecutionOutcome;
 
 std::optional<std::string> ValidateSuccessfulResult(const JobRecord& record, const JobResultMetadata& result)
 {
-    if (result.encoding != record.expectedOutputEncoding || result.bytes > record.maxResultBytes) {
+    if (result.encoding != record.expectedOutputEncoding || result.size > record.maxResultSize) {
         return "成功结果合同或大小不符合接纳时的描述";
     }
     const auto& receipt = result.receipt;
@@ -48,7 +48,7 @@ std::optional<ResultStoreFailure> JobRegistry::CreatePendingJob(
     const PayloadEncoding& expectedOutputEncoding, JobTimePoint deadline
 )
 {
-    if (auto failure = m_store.Reserve(jobId, invocation.maxResultBytes)) {
+    if (auto failure = m_store.Reserve(jobId, invocation.maxResultSize)) {
         return failure;
     }
     std::optional<ResultStoreFailure> failure;
@@ -112,11 +112,9 @@ bool JobRegistry::CompleteJob(const std::string& jobId, ExecutionOutcome outcome
         );
     }
     auto& success = std::get<ExecutionSuccess>(outcome.value);
-    auto schema = success.result.Encoding();
+    auto schema = success.resultEncoding;
     TaskOutcome local{
-        TaskSuccess{
-            std::move(schema), payload::Payload(std::move(success.result).TakeBytes()), std::move(success.receipt)
-        },
+        TaskSuccess{std::move(schema), payload::Payload(std::move(success.resultData)), std::move(success.receipt)},
         std::move(outcome.message)
     };
     return CompleteTask(jobId, std::move(local));
@@ -132,7 +130,7 @@ std::variant<payload::PayloadReceiver, ResultStoreFailure> JobRegistry::ReceiveR
         if (!record || record->state != JobState::kRunning || m_clockNow() >= record->deadline) {
             return ResultStoreFailure{ResultStoreCode::kNotReady, "根任务已经结束或没有结果接收责任"};
         }
-        if (schema != record->expectedOutputEncoding || bytes > record->maxResultBytes) {
+        if (schema != record->expectedOutputEncoding || bytes > record->maxResultSize) {
             return ResultStoreFailure{ResultStoreCode::kInvalidArgument, "根结果 schema 或真实长度不匹配"};
         }
     }

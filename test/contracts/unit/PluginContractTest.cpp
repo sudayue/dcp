@@ -6,7 +6,6 @@
 
 #include <gtest/gtest.h>
 
-#include "contracts/PayloadContract.h"
 #include "contracts/PluginContract.h"
 #include "contracts/ValueFormat.h"
 #include "support/PluginAdvertisementTestSupport.h"
@@ -109,7 +108,7 @@ TEST(PluginContractTest, ContentAndCapacityChangesAreObservableDuringRegistratio
     const auto descriptor = MakeDescriptor();
     auto changed = descriptor;
     EXPECT_EQ(changed, descriptor);
-    changed.limits.maxResultBytes += 1;
+    changed.limits.maxResultSize += 1;
     EXPECT_NE(changed, descriptor);
     changed = descriptor;
     changed.operations.front().outputEncoding = PayloadEncoding::kProtobuf;
@@ -170,4 +169,22 @@ TEST(PluginContractTest, FrozenSelectionIncludesOperationAndCompleteRelease)
 }
 
 }  // namespace
+TEST(PluginContractTest, ModelCombinationIsNormalizedAndTypesRemainDistinct)
+{
+    const auto first = MakeModelPluginId("PROPOGATION", "001");
+    const auto second = MakeModelPluginId("propogation", "1");
+    const auto other = MakeModelPluginId("OTHER_TYPE", "1");
+    if (!first) {
+        FAIL() << "合法组合身份解析失败";
+        return;
+    }
+    EXPECT_EQ(first, second);
+    EXPECT_NE(first, other);
+    EXPECT_EQ(first.value(), "model.propogation.1");
+    EXPECT_FALSE(MakeModelPluginId("../type", "1"));
+    EXPECT_FALSE(MakeModelPluginId("TYPE", "0"));
+    EXPECT_FALSE(MakeModelPluginId("TYPE", "-1"));
+    EXPECT_FALSE(MakeModelPluginId("TYPE", "1.0"));
+}
+
 }  // namespace dcp

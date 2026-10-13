@@ -31,12 +31,12 @@ ControlRuntime::ControlRuntime(
     , m_endpoint(options.rpcEndpoint)
     , m_localExecution(localExecution)
     , m_localPublication(localPublication)
-    , m_streams(TaskStreamOptions{std::move(files), options.maxLiveSessions, 4, options.maxPayloadCacheBytes})
+    , m_streams(TaskStreamOptions{std::move(files), options.maxLiveSessions, 4, options.maxPayloadCacheSize})
     , m_projection(OpenProjection(options.projection))
-    , m_nodeClient(NodeExecutionClientOptions{options.nodeRpc.connectTimeoutMs, options.nodeRpc.rpcTimeoutMs})
-    , m_nodeProbe(NodeProbeClientOptions{
-          options.nodeRpc.connectTimeoutMs, static_cast<int>(options.nodeRpc.probeTimeout.count())
-      })
+    , m_nodeClient(NodeExecutionClientOptions{options.nodeRpc.connectTimeout, options.nodeRpc.rpcTimeout})
+    , m_nodeProbe(
+          NodeProbeClientOptions{options.nodeRpc.connectTimeout, static_cast<int>(options.nodeRpc.probeTimeout.count())}
+      )
     , m_nodes(MakeNodeOptions(options.nodes))
     , m_nodeProjection([nodes = &m_nodes] { return nodes->CaptureSnapshot(); }, *m_projection)
     , m_results(options.results)
@@ -44,12 +44,11 @@ ControlRuntime::ControlRuntime(
     , m_coordinator(instanceId, m_nodes, MakeExecutionPort(), options.taskDependencies, options.taskLimits)
     , m_dispatcher(m_jobs, m_coordinator, options.dispatch)
     , m_gateway(
-          m_nodes, m_dispatcher, MakeQueries(std::move(queries)), options.invocationTimeout,
-          options.results.maxFileBytes
+          m_nodes, m_dispatcher, MakeQueries(std::move(queries)), options.invocationTimeout, options.results.maxFileSize
       )
     , m_http(options.http)
     , m_controlRpc(m_nodes, MakeProbePort(), instanceId)
-    , m_childControlRpc(m_coordinator, instanceId, options.maxInputBytes, MakeChildDispatch())
+    , m_childControlRpc(m_coordinator, instanceId, options.maxInputSize, MakeChildDispatch())
 {
     m_coordinator.ConfigureLifecycle(
         [this](const NodeDispatchTarget& target, const std::string& taskId, execution_contract::ExecutionCode reason) {
@@ -93,13 +92,13 @@ TaskExecutionPort ControlRuntime::MakeExecutionPort()
             execution_contract::MakePluginSelection(invocation),
             invocation.binding,
             invocation.request.requestId,
-            invocation.remainingTimeoutMs,
-            invocation.maxResultBytes,
-            invocation.request.input.ByteSize(),
+            invocation.remainingTimeout,
+            invocation.maxResultSize,
+            invocation.request.inputData.size(),
             {},
-            invocation.request.input.Encoding()
+            invocation.request.inputEncoding
         };
-        payload::Payload input(std::move(invocation.request.input).TakeBytes());
+        payload::Payload input(std::move(invocation.request.inputData));
         if (MatchesLocalTarget(target)) {
             ++m_localDispatches;
             m_localPublication->PublishLocal(
@@ -119,19 +118,18 @@ TaskControlRpc::PrepareDispatch ControlRuntime::MakeChildDispatch()
 {
     return [this](
                const NodeDispatchTarget& target, execution_contract::ExecutionAuthorization metadata,
-               TaskTimePoint deadline
+               TaskStreamContract contract
            ) -> std::variant<TaskControlRpc::Dispatch, TaskReport> {
         TaskControlRpc::Dispatch dispatch;
+        dispatch.contract = contract;
         if (MatchesLocalTarget(target)) {
-            dispatch.open = [this, metadata = std::move(metadata),
-                             deadline](TaskRelay::Session& relay, TaskStreamContext&) {
+            dispatch.open = [this, metadata = std::move(metadata), contract](TaskRelay::Session& relay) {
                 ++m_localDispatches;
-                return m_localPublication->PublishRelay(metadata, deadline, relay);
+                return m_localPublication->PublishRelay(metadata, relay, contract);
             };
         } else {
-            dispatch.open = [this, target, metadata = std::move(metadata),
-                             deadline](TaskRelay::Session& relay, TaskStreamContext&) {
-                return m_nodeClient.OpenStream(target, metadata, deadline, relay);
+            dispatch.open = [this, target, metadata = std::move(metadata), contract](TaskRelay::Session& relay) {
+                return m_nodeClient.OpenStream(target, metadata, relay, contract);
             };
         }
         return dispatch;
@@ -174,12 +172,17 @@ HttpGatewayQueries ControlRuntime::MakeQueries(HttpGatewayQueries queries)
     return queries;
 }
 
-void ControlRuntime::RegisterServices(brpc::Server& server)
+TaskControlRpc& ControlRuntime::TaskTransport() noexcept
+{
+    return m_childControlRpc;
+}
+
+void ControlRuntime::RegisterServices(brpc::Server& server, bool registerSharedTaskServices)
 {
     if (server.AddService(&m_controlRpc, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         throw std::runtime_error("Platform 控制服务注册失败");
     }
-    if (server.AddService(&m_childControlRpc, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+    if (!m_childControlRpc.RegisterServices(server, registerSharedTaskServices)) {
         throw std::runtime_error("Platform 子调用控制服务注册失败");
     }
 }
@@ -269,14 +272,14 @@ ExecutionControlPorts ControlRuntime::ExecutionPorts()
     auto* coordinator = &m_coordinator;
     ports.controlIdentity = [instanceId = m_instanceId] { return instanceId; };
     ports.authorize = [coordinator](execution_contract::ExecutionAuthorization& invocation) {
-        return coordinator->AuthorizeExecution(invocation);
+        return coordinator->ConfirmTaskBinding(invocation);
     };
     ports.report = [coordinator](const execution_contract::ExecutionState& state, const std::string&) {
         return coordinator->ReportExecutionState(state);
     };
     ports.prepareChildStream = [rpc = &m_childControlRpc](
-                                   execution_contract::ChildCallMetadata metadata, TaskStreamContext& context
-                               ) { return rpc->PrepareChildStream(std::move(metadata), context); };
+                                   execution_contract::ChildCallMetadata metadata, TaskStreamChildRequest child
+                               ) { return rpc->PrepareChildStream(std::move(metadata), std::move(child)); };
     ports.cancelChild = [coordinator](const std::string& taskId, const std::string& requestId) {
         return coordinator->CancelChild(taskId, requestId);
     };

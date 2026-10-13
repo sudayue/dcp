@@ -21,7 +21,7 @@ struct PluginExecutionContext
     std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max();
     std::function<bool()> stopRequested;
     std::size_t allowedThreads = 1;
-    std::size_t maxResultBytes = std::numeric_limits<std::size_t>::max();
+    std::size_t maxResultSize = std::numeric_limits<std::size_t>::max();  ///< 本次结果容量上限，单位字节。
 };
 
 }  // namespace dcp::plugin

@@ -108,17 +108,16 @@ public:
     void Stop();
 
 private:
-    using Input = std::variant<execution_contract::ExecutionPayload, payload::Payload>;
     using Completion = std::variant<execution_contract::ExecutionDone, TaskDone>;
     void ExecuteInput(
-        std::string expectedInstanceId, execution_contract::ExecutionAuthorization metadata, Input input,
+        std::string expectedInstanceId, execution_contract::ExecutionAuthorization metadata, payload::Payload input,
         std::chrono::steady_clock::time_point deadline, Completion done
     );
     void PrepareRequest(
         const std::shared_ptr<Request>& request, const std::string& expectedInstanceId,
         execution_contract::ExecutionAuthorization metadata, std::chrono::steady_clock::time_point deadline
     );
-    void DispatchInput(const std::shared_ptr<Request>& request, Input input);
+    void DispatchInput(const std::shared_ptr<Request>& request, payload::Payload input);
     void ValidateMechanisms() const;
     std::unique_ptr<ComputeRuntime> m_compute;
     std::unique_ptr<WorkflowRuntime> m_workflow;

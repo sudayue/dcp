@@ -29,7 +29,7 @@ def eigen_include(repo, explicit):
         if not database.is_file():
             raise ValueError("缺少 Debug 编译数据库；请显式提供 --eigen-include")
         entries = json.loads(database.read_text())
-        entry = next((item for item in entries if item["file"].endswith("/Internal/Engine/Pchip.cpp")), None)
+        entry = next((item for item in entries if item["file"].endswith("/src/solver/engine/Pchip.cpp")), None)
         if entry is None:
             raise ValueError("编译数据库没有 PCHIP；请显式提供 --eigen-include")
         arguments = entry.get("arguments") or shlex.split(entry["command"])
@@ -109,7 +109,7 @@ def main():
     if not re.search(r"clang version 18\.", version):
         raise ValueError("隔离诊断要求 LLVM 18 编译器")
     eigen = eigen_include(repo, args.eigen_include)
-    engine = repo / "src/modules/acoustic/Internal/Engine"
+    engine = repo / "src/modules/acoustic/src/solver/engine"
     sources = [Path(__file__).resolve().with_name("PchipDiagnostics.cpp"), engine / "Pchip.cpp", engine / "Spline.cpp",
                engine / "Interpolation.cpp", engine / "Trace.cpp"]
     recorded = sources + [engine / "Pchip.h", engine / "Spline.h", engine / "Interpolation.h", engine / "Trace.h",

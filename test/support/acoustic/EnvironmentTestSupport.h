@@ -1,7 +1,7 @@
 #ifndef DCP_TEST_SUPPORT_ACOUSTIC_ENVIRONMENT_TEST_SUPPORT_H
 #define DCP_TEST_SUPPORT_ACOUSTIC_ENVIRONMENT_TEST_SUPPORT_H
 
-#include "acoustic/Contract/EnvironmentOptions.h"
+#include "calculation/EnvironmentOptions.h"
 #include "support/EnvironmentFixture.h"
 
 namespace dcp::test {
@@ -14,9 +14,9 @@ public:
         , m_bottom(DatasetLayout::kGebco, 0.0, false, FixtureGrid::kAcoustic)
     {
     }
-    acoustic::EnvironmentOptions Options() const
+    acoustic_plugin::EnvironmentOptions Options() const
     {
-        acoustic::EnvironmentOptions options;
+        acoustic_plugin::EnvironmentOptions options;
         options.soundSpeed.path = m_sound.Path().string();
         options.soundSpeed.datasetId = "synthetic-sound";
         options.bathymetry.path = m_bottom.Path().string();

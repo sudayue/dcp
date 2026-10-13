@@ -72,7 +72,7 @@ def positive_seconds(text):
 
 
 def configured_stop_seconds(description):
-    milliseconds = description.get("shutdown_timeout_ms", 5000)
+    milliseconds = description.get("shutdown_timeout", 5000)
     if type(milliseconds) is not int or not 0 < milliseconds <= 2147483647:
         raise ValueError("插件停止期限无效")
     return milliseconds / 1000 + 10
@@ -236,28 +236,19 @@ def status(prefix, kind, name, database=None):
                             requests.append(("plugin", config.stem)); seen.add(config.stem)
     for key, current in requests:
         try:
-            program, _, record, description = target(prefix, key, current)
+            program, command, record, description = target(prefix, key, current)
             value = ManagedProcess(record).snapshot()
             item = {"instance_name": description["instance_name"], "program": program.name,
                     "status": "running" if value else "stopped", "pid": value["pid"] if value else None,
+                    "config": next(argument.removeprefix("--config=") for argument in command
+                                   if argument.startswith("--config=")),
                     "endpoint": description["endpoint"], "platform_endpoint": description["platform_endpoint"],
                     "projection": projection}
-            # 运维投影按实例端点和名称展示；运行状态仍以进程与实时 Probe 为准。
+            # 运维投影按实例端点和名称展示；本地进程状态和非权威目录信息分别展示。
             item["releases"] = [row for row in rows if
                 row["worker_endpoint"] == description["platform_endpoint"] and
                 row["plugin_endpoint"] == description["endpoint"] and
                 row["instance_name"] == description["instance_name"]] if key == "plugin" else []
-            if key == "plugin" and value:
-                try:
-                    observed = json.loads(subprocess.check_output([str(prefix / "bin/dcp_plugin_probe"), description["endpoint"]],
-                                                                 cwd=prefix, timeout=2, text=True, stderr=subprocess.PIPE))
-                    if observed["instance_name"] != description["instance_name"]:
-                        raise ValueError("端点上的插件实例展示名与配置不符")
-                    item["runtime"] = observed
-                    item["releases"] = [row for row in item["releases"]
-                        if row["plugin_instance_id"] == observed["instance_id"]]
-                except (OSError, ValueError, subprocess.SubprocessError) as error:
-                    item["runtime_error"] = str(error)
             output.append(item)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             output.append({"instance_name": current or key, "status": "configuration_error", "error": str(error)})

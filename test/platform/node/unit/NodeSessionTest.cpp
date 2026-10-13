@@ -42,7 +42,7 @@ protected:
         registration.instanceName = "会话恢复测试";
         registration.rpcEndpoint = "127.0.0.1:9201";
         registration.descriptor = test::TestDescriptor();
-        ASSERT_TRUE(m_directory.ReplaceVerified(test::EnabledRegistration(registration)).IsSuccess());
+        ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(registration)).IsSuccess());
         NodeSessionPorts ports;
         ports.registerNode =
             [this](const NodeSessionIdentity& identity, std::uint32_t capacity) -> std::optional<std::string> {
@@ -124,7 +124,7 @@ TEST_F(NodeSessionTest, ReportRejectionRecoversRegistrationAndResendsCompleteIns
     replacement.instanceName = "替换实例";
     replacement.rpcEndpoint = "127.0.0.1:9201";
     replacement.descriptor = test::TestDescriptor();
-    ASSERT_TRUE(m_directory.ReplaceVerified(test::EnabledRegistration(replacement)).IsSuccess());
+    ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(replacement)).IsSuccess());
     m_dropOnReport = true;
     m_session->NotifyPluginsChanged();
     ASSERT_TRUE(WaitFor([&] { return m_registrations > registrations && !m_nodes->ListPluginPublications().empty(); }));

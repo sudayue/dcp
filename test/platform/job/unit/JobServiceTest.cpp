@@ -45,9 +45,9 @@ protected:
         m_directory = std::filesystem::temp_directory_path() / ("dcp-job-service-" + GenerateUuidV4());
         JobResultStoreOptions storeOptions;
         storeOptions.directory = m_directory / "results";
-        storeOptions.maxTotalBytes = 4096;
-        storeOptions.maxFileBytes = 1024;
-        storeOptions.minFreeBytes = 0;
+        storeOptions.maxTotalSize = 4096;
+        storeOptions.maxFileSize = 1024;
+        storeOptions.minFreeSize = 0;
         m_store = std::make_unique<JobResultStore>(storeOptions);
         JobRegistryOptions registryOptions;
         registryOptions.resultRetention = 1s;
@@ -79,7 +79,7 @@ protected:
         };
         JobServiceOptions options;
         options.executor = {1, 1, 64};
-        options.maxPayloadBytes = 64;
+        options.maxPayloadSize = 64;
         options.sweepInterval = 1ms;
         m_coordinator = std::make_unique<TaskCoordinator>(GenerateUuidV4(), *m_workers, std::move(port));
         m_service = std::make_unique<JobService>(*m_jobs, *m_coordinator, options);
@@ -176,22 +176,22 @@ TEST_F(JobServiceTest, ReservesOutputBeforeDispatchAndPreservesOpaqueOwnedInput)
     const auto accepted = Submit(bytes);
     ASSERT_EQ(accepted.code, JobStartCode::kOk);
     auto call = WaitCall();
-    EXPECT_EQ(call.invocation.request.input.Bytes(), bytes);
+    EXPECT_EQ(call.invocation.request.inputData, bytes);
     EXPECT_EQ(call.target.descriptor.release.packageDigest, std::string(64, 'a'));
-    EXPECT_EQ(m_store->UsedBytes(), 32U);
+    EXPECT_EQ(m_store->UsedSize(), 32U);
     EXPECT_EQ(std::get<JobResultFailure>(m_service->GetResult(accepted.jobId)).code, JobResultCode::kNotReady);
     Finish(call, test::MakeJobResult(bytes));
     const auto record = WaitState(accepted.jobId, JobState::kSucceeded);
     EXPECT_EQ(record.resultRetention, 1s);
-    EXPECT_EQ(m_store->UsedBytes(), bytes.size());
+    EXPECT_EQ(m_store->UsedSize(), bytes.size());
     EXPECT_TRUE(std::holds_alternative<JobResultLease>(m_service->GetResult(accepted.jobId)));
 }
 TEST_F(JobServiceTest, AdmissionNeverCombinesDifferentCapacityProfiles)
 {
     auto inputSmall = test::MakeJobDescriptor();
-    inputSmall.limits.maxInputBytes = 16;
+    inputSmall.limits.maxInputSize = 16;
     auto outputSmall = test::MakeJobDescriptor();
-    outputSmall.limits.maxResultBytes = 16;
+    outputSmall.limits.maxResultSize = 16;
     Report({inputSmall, outputSmall});
     EXPECT_EQ(Submit(std::string(32, 'i')).code, JobStartCode::kInvalidArgument);
     EXPECT_EQ(m_calls.load(), 0);
@@ -206,12 +206,12 @@ TEST_F(JobServiceTest, FullQueueRollsBackNewReservationAndCloseCancelsOnlyQueued
     ASSERT_EQ(second.code, JobStartCode::kOk);
     EXPECT_EQ(Submit().code, JobStartCode::kUnavailable);
     EXPECT_EQ(m_jobs->JobCount(), 2U);
-    EXPECT_EQ(m_store->UsedBytes(), 64U);
+    EXPECT_EQ(m_store->UsedSize(), 64U);
     m_service->Close();
     const auto queued = WaitState(second.jobId, JobState::kFailed);
     EXPECT_EQ(queued.failureStage, JobFailureStage::kShutdown);
     EXPECT_FALSE(queued.executionMayContinue);
-    EXPECT_EQ(m_store->UsedBytes(), 32U);
+    EXPECT_EQ(m_store->UsedSize(), 32U);
     auto stopped = std::async(std::launch::async, [this] { m_service->Stop(); });
     EXPECT_EQ(stopped.wait_for(20ms), std::future_status::timeout);
     Finish(call, test::MakeJobResult());
@@ -226,7 +226,7 @@ TEST_F(JobServiceTest, RunningDeadlineDoesNotAssumeAlgorithmStoppedAndLateSucces
     auto call = WaitCall();
     const auto record = WaitState(accepted.jobId, JobState::kTimedOut);
     EXPECT_TRUE(record.executionMayContinue);
-    EXPECT_EQ(m_store->UsedBytes(), 0U);
+    EXPECT_EQ(m_store->UsedSize(), 0U);
     auto stopped = std::async(std::launch::async, [this] { m_service->Stop(); });
     EXPECT_EQ(stopped.wait_for(20ms), std::future_status::timeout);
     Finish(call, test::MakeJobResult());
@@ -248,7 +248,7 @@ TEST_F(JobServiceTest, TransportFailureIsNotRetriedAndCarriesUncertainExecution)
     EXPECT_TRUE(record.executionMayContinue);
     EXPECT_FALSE(m_workers->HasNode(m_session.endpoint));
     EXPECT_EQ(m_calls.load(), 1);
-    EXPECT_EQ(m_store->UsedBytes(), 0U);
+    EXPECT_EQ(m_store->UsedSize(), 0U);
 }
 TEST_F(JobServiceTest, DuplicatePortCallbacksConvergeExactlyOnce)
 {
@@ -260,7 +260,7 @@ TEST_F(JobServiceTest, DuplicatePortCallbacksConvergeExactlyOnce)
     duplicate(ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "迟到失败"));
     duplicate = {};
     EXPECT_EQ(WaitState(accepted.jobId, JobState::kSucceeded).errorMessage, "");
-    EXPECT_EQ(m_store->UsedBytes(), 5U);
+    EXPECT_EQ(m_store->UsedSize(), 5U);
 }
 TEST_F(JobServiceTest, InvalidOrExpiredSubmissionDoesNotReserveOrExecute)
 {
@@ -273,7 +273,7 @@ TEST_F(JobServiceTest, InvalidOrExpiredSubmissionDoesNotReserveOrExecute)
         JobStartCode::kNotFound
     );
     EXPECT_EQ(m_calls.load(), 0);
-    EXPECT_EQ(m_store->UsedBytes(), 0U);
+    EXPECT_EQ(m_store->UsedSize(), 0U);
 }
 }  // namespace
 }  // namespace dcp

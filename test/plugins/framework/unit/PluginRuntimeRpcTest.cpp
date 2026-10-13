@@ -1,8 +1,7 @@
-/** @brief 插件 v9 运维 RPC 的实例隔离、只读状态与取消验证。 */
+/** @brief 插件 v10 生命周期 RPC 的实例隔离、只读状态与取消验证。 */
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
-#include <filesystem>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -25,7 +24,7 @@ namespace {
 using namespace std::chrono_literals;
 using execution_contract::ExecutionCode;
 
-class ProbeExecutor final : public PluginExecutor
+class GatedExecutor final : public PluginExecutor
 {
 public:
     ExecutorOutcome Execute(const ExecutionRequest& request, const PluginExecutionContext&) override
@@ -34,7 +33,7 @@ public:
         entered.set_value();
         std::unique_lock<std::mutex> lock(m_mutex);
         m_changed.wait(lock, [this] { return !m_blocked; });
-        return ExecutorOutcome::Succeeded(request.input.Bytes());
+        return ExecutorOutcome::Succeeded(request.inputData);
     }
     void Block() { m_blocked = true; }
     void Release()
@@ -63,7 +62,7 @@ protected:
         options.maxRunning = 1;
         options.maxQueued = 1;
         options.executionTimeout = 0ms;
-        auto executor = std::make_unique<ProbeExecutor>();
+        auto executor = std::make_unique<GatedExecutor>();
         m_executor = executor.get();
         m_runtime = std::make_unique<PluginRuntime>(
             std::move(executor), options, m_descriptor, "echo-test-1",
@@ -71,12 +70,7 @@ protected:
                 return std::optional<execution_contract::ExecutionOutcome>{};
             }
         );
-        m_directory = std::filesystem::temp_directory_path() / ("dcp-probe-" + GenerateUuidV4());
-        storage::FileStoreOptions files;
-        files.directory = m_directory;
-        files.minFreeBytes = 0;
-        m_streams = std::make_shared<TaskStream>(TaskStreamOptions{std::make_shared<storage::FileStore>(files)});
-        m_rpc = std::make_unique<PluginRuntimeRpc>(*m_runtime, m_streams);
+        m_rpc = std::make_unique<PluginRuntimeRpc>(*m_runtime);
         ASSERT_EQ(m_server.AddService(m_rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE), 0);
         ASSERT_EQ(m_server.Start("127.0.0.1:0", nullptr), 0);
         brpc::ChannelOptions channel;
@@ -89,50 +83,38 @@ protected:
     {
         m_executor->Release();
         m_runtime->RequestStop();
-        m_streams->Close();
-        EXPECT_TRUE(m_streams->WaitDrained(1s));
         m_server.Stop(0);
         m_server.Join();
         EXPECT_TRUE(m_runtime->WaitStopped());
         m_rpc.reset();
         m_runtime.reset();
-        m_streams.reset();
-        std::filesystem::remove_all(m_directory);
     }
-    v9::ProbeResponse Probe()
+    execution::v10::CancelExecutionRequest Control(const std::string& taskId) const
     {
-        v9::ProbeRequest request;
-        request.set_protocol_version(9);
-        v9::ProbeResponse response;
-        brpc::Controller controller;
-        v9::PluginRuntimeService_Stub stub(&m_channel);
-        stub.Probe(&controller, &request, &response, nullptr);
-        EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
-        return response;
-    }
-    execution::v9::ExecutionControlRequest Control(const std::string& taskId) const
-    {
-        execution::v9::ExecutionControlRequest request;
-        request.set_protocol_version(9);
+        execution::v10::CancelExecutionRequest request;
+
         request.set_task_id(taskId);
         request.set_expected_instance_id(m_runtime->InstanceId());
-        request.set_reason(execution::v9::ExecutionError::CANCELLED);
+        request.set_reason(execution::v10::ExecutionError::CANCELLED);
         return request;
     }
-    execution::v9::ExecutionStateResponse Query(const execution::v9::ExecutionControlRequest& request)
+    execution::v10::ExecutionStateResponse Query(const execution::v10::CancelExecutionRequest& request)
     {
-        execution::v9::ExecutionStateResponse response;
+        execution::v10::QueryExecutionStateRequest query;
+        query.set_task_id(request.task_id());
+        query.set_expected_instance_id(request.expected_instance_id());
+        execution::v10::ExecutionStateResponse response;
         brpc::Controller controller;
-        v9::PluginRuntimeService_Stub stub(&m_channel);
-        stub.QueryExecutionState(&controller, &request, &response, nullptr);
+        execution::v10::ExecutionControlService_Stub stub(&m_channel);
+        stub.QueryExecutionState(&controller, &query, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
         return response;
     }
-    execution::v9::ExecutionControlResponse Cancel(const execution::v9::ExecutionControlRequest& request)
+    execution::v10::ExecutionControlResponse Cancel(const execution::v10::CancelExecutionRequest& request)
     {
-        execution::v9::ExecutionControlResponse response;
+        execution::v10::ExecutionControlResponse response;
         brpc::Controller controller;
-        v9::PluginRuntimeService_Stub stub(&m_channel);
+        execution::v10::ExecutionControlService_Stub stub(&m_channel);
         stub.CancelExecution(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
         return response;
@@ -144,10 +126,10 @@ protected:
         const auto task = GenerateUuidV4();
         metadata.binding = {task, task, GenerateUuidV4(), GenerateUuidV4(), m_runtime->InstanceId()};
         metadata.requestId = GenerateUuidV4();
-        metadata.inputBytes = 6;
+        metadata.inputSize = 6;
         metadata.inputEncoding = PayloadEncoding::kProtobuf;
-        metadata.remainingTimeoutMs = 3000;
-        metadata.maxResultBytes = 1024;
+        metadata.remainingTimeout = 3000;
+        metadata.maxResultSize = 1024;
         metadata.requesterInstanceId = metadata.binding.nodeInstanceId;
         m_completed = std::make_shared<std::promise<TaskOutcome>>();
         m_result = m_completed->get_future();
@@ -157,70 +139,52 @@ protected:
         );
         return task;
     }
-    std::filesystem::path m_directory;
     PluginDefinition m_descriptor;
     std::unique_ptr<PluginRuntime> m_runtime;
     std::unique_ptr<PluginRuntimeRpc> m_rpc;
-    std::shared_ptr<TaskStream> m_streams;
-    ProbeExecutor* m_executor = nullptr;
+    GatedExecutor* m_executor = nullptr;
     brpc::Server m_server;
     brpc::Channel m_channel;
     std::shared_ptr<std::promise<TaskOutcome>> m_completed;
     std::future<TaskOutcome> m_result;
 };
 
-TEST_F(PluginRuntimeRpcTest, ProbeReportsExactDescriptorProcessInstanceAndProtocol)
+TEST_F(PluginRuntimeRpcTest, LocalSnapshotAndAdvertisementRemainAvailable)
 {
-    const auto response = Probe();
-    EXPECT_EQ(response.protocol_version(), 9);
-    EXPECT_EQ(response.instance_id(), m_runtime->InstanceId());
-    EXPECT_EQ(response.instance_name(), "echo-test-1");
-    std::string error;
-    const auto descriptor = protocol::v9::ReadPublication(response.plugin().definition(), error);
-    if (!descriptor) {
-        FAIL() << error;
-        return;
-    }
-    EXPECT_EQ(descriptor->release, m_descriptor.release);
-    EXPECT_EQ(descriptor->operations, m_descriptor.operations);
-    EXPECT_FALSE(response.stopping());
-    EXPECT_EQ(response.activity(), 0U);
-    EXPECT_EQ(response.live_sessions(), 0U);
-    EXPECT_EQ(response.task_transfers(), 0U);
-    EXPECT_EQ(response.subscription_transfers(), 0U);
-    EXPECT_EQ(response.pending_result_confirmations(), 0U);
-    EXPECT_FALSE(response.fetching_task());
+    const auto snapshot = m_runtime->Snapshot();
+    EXPECT_TRUE(IsValidUuid(m_runtime->InstanceId()));
+    EXPECT_EQ(m_runtime->InstanceName(), "echo-test-1");
+    EXPECT_EQ(m_runtime->Advertisement().definition, m_descriptor);
+    EXPECT_FALSE(snapshot.stopping);
+    EXPECT_EQ(snapshot.activity, 0U);
 }
 
-TEST_F(PluginRuntimeRpcTest, ServiceExposesOnlyProbeQueryAndCancel)
+TEST_F(PluginRuntimeRpcTest, ServiceExposesOnlyQueryAndCancel)
 {
-    const auto* service = v9::PluginRuntimeService::descriptor();
-    EXPECT_EQ(service->method_count(), 3);
+    const auto* service = execution::v10::ExecutionControlService::descriptor();
+    EXPECT_EQ(service->method_count(), 2);
     EXPECT_EQ(service->FindMethodByName("Execute"), nullptr);
     EXPECT_EQ(service->FindMethodByName("ExecuteStream"), nullptr);
-    EXPECT_NE(service->FindMethodByName("Probe"), nullptr);
+    EXPECT_EQ(service->FindMethodByName("Probe"), nullptr);
     EXPECT_NE(service->FindMethodByName("QueryExecutionState"), nullptr);
     EXPECT_NE(service->FindMethodByName("CancelExecution"), nullptr);
 }
 
-TEST_F(PluginRuntimeRpcTest, OldProtocolAndUnknownOrStaleTaskCannotChangeCurrentInstance)
+TEST_F(PluginRuntimeRpcTest, UnknownInvalidOrStaleTaskCannotChangeCurrentInstance)
 {
-    v9::ProbeRequest request;
-    request.set_protocol_version(8);
-    v9::ProbeResponse response;
-    brpc::Controller controller;
-    v9::PluginRuntimeService_Stub stub(&m_channel);
-    stub.Probe(&controller, &request, &response, nullptr);
-    EXPECT_TRUE(controller.Failed());
     auto control = Control(GenerateUuidV4());
-    EXPECT_FALSE(Query(control).known());
+    const auto unknown = Query(control);
+    EXPECT_TRUE(unknown.has_unknown());
+    EXPECT_TRUE(unknown.unknown());
     EXPECT_FALSE(Cancel(control).accepted());
-    control.set_protocol_version(8);
-    EXPECT_FALSE(Query(control).known());
+
+    control.set_task_id("非法任务标识");
+    EXPECT_FALSE(Query(control).has_state());
     EXPECT_FALSE(Cancel(control).accepted());
-    control.set_protocol_version(9);
+
+    control.set_task_id(GenerateUuidV4());
     control.set_expected_instance_id(GenerateUuidV4());
-    EXPECT_FALSE(Query(control).known());
+    EXPECT_FALSE(Query(control).has_state());
     EXPECT_FALSE(Cancel(control).accepted());
     EXPECT_EQ(m_executor->calls.load(), 0);
 }
@@ -234,43 +198,35 @@ TEST_F(PluginRuntimeRpcTest, QueryAndCancelSeparateBusinessResultFromActualExecu
     auto control = Control(task);
     auto stale = control;
     stale.set_expected_instance_id(GenerateUuidV4());
-    EXPECT_FALSE(Query(stale).known());
+    EXPECT_FALSE(Query(stale).has_state());
     EXPECT_FALSE(Cancel(stale).accepted());
     const auto before = Query(control);
-    ASSERT_TRUE(before.known());
+    ASSERT_TRUE(before.has_state());
     EXPECT_EQ(before.state().task_id(), task);
-    EXPECT_EQ(before.state().phase(), execution::v9::ExecutionState::ACCEPTED);
+    EXPECT_EQ(before.state().phase(), execution::v10::ExecutionState::ACCEPTED);
     EXPECT_TRUE(Cancel(control).accepted());
     ASSERT_EQ(m_result.wait_for(1s), std::future_status::ready);
     EXPECT_EQ(m_result.get().Code(), ExecutionCode::kCancelled);
-    EXPECT_EQ(Probe().running(), 1U);
+    EXPECT_EQ(m_runtime->Snapshot().compute.running, 1U);
     const auto cancelled = Query(control);
-    ASSERT_TRUE(cancelled.known());
-    EXPECT_EQ(cancelled.state().stop_reason(), execution::v9::ExecutionError::CANCELLED);
+    ASSERT_TRUE(cancelled.has_state());
+    EXPECT_EQ(cancelled.state().stop_reason(), execution::v10::ExecutionError::CANCELLED);
     m_executor->Release();
     m_runtime->RequestStop();
     ASSERT_TRUE(m_runtime->WaitStopped());
     const auto drained = Query(control);
-    ASSERT_TRUE(drained.known());
-    EXPECT_EQ(drained.state().phase(), execution::v9::ExecutionState::DRAINED);
+    ASSERT_TRUE(drained.has_state());
+    EXPECT_EQ(drained.state().phase(), execution::v10::ExecutionState::DRAINED);
 }
 
-TEST_F(PluginRuntimeRpcTest, StoppingProbeAndSingleObservationRemainReadable)
+TEST_F(PluginRuntimeRpcTest, QueryRemainsReadableAfterRuntimeStops)
 {
-    PluginTaskSubscriptionSnapshot subscription;
-    subscription.liveTransfers = 3;
-    subscription.pendingConfirmations = 1;
-    subscription.fetching = true;
-    m_rpc->ConfigureObservation({[] { return 2U; }, [subscription] { return subscription; }});
-    EXPECT_THROW(m_rpc->ConfigureObservation({}), std::logic_error);
     m_runtime->RequestStop();
-    const auto response = Probe();
-    EXPECT_TRUE(response.stopping());
-    EXPECT_EQ(response.outbound_rpc_tails(), 2U);
-    EXPECT_EQ(response.subscription_transfers(), 3U);
-    EXPECT_EQ(response.pending_result_confirmations(), 1U);
-    EXPECT_TRUE(response.fetching_task());
-    EXPECT_EQ(response.instance_id(), m_runtime->InstanceId());
+    ASSERT_TRUE(m_runtime->WaitStopped());
+    EXPECT_TRUE(m_runtime->Snapshot().stopping);
+    const auto response = Query(Control(GenerateUuidV4()));
+    EXPECT_TRUE(response.has_unknown());
+    EXPECT_TRUE(response.unknown());
 }
 }  // namespace
 }  // namespace dcp::plugin

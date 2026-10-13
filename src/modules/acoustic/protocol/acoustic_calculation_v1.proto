@@ -18,14 +18,14 @@ message SectionExecution {
   string plugin_instance_id = 6;
 }
 message CalculationSection {
-  double bearing_deg = 1;
-  double frequency_hz = 2;
-  repeated double source_depths_m = 3;
-  repeated double range_m = 4;
-  repeated double depth_m = 5;
-  repeated double tl_db = 6;
-  double min_tl_db = 7;
-  double display_min_tl_db = 8;
+  double bearing = 1; // 单位：度。
+  double frequency = 2; // 单位：Hz。
+  repeated double source_depths = 3; // 单位：m。
+  repeated double range = 4; // 单位：m。
+  repeated double depth = 5; // 单位：m。
+  repeated double tl = 6; // 单位：dB。
+  double min_tl = 7; // 单位：dB。
+  double display_min_tl = 8; // 单位：dB。
   repeated SolverParameters effective_parameters = 9;
   repeated DataSourceRecord provenance = 10;
   string preparation_rule = 11;

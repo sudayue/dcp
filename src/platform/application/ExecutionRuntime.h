@@ -10,7 +10,6 @@
 #include "execution/ExecutionControlClient.h"
 #include "execution/NodeExecutionRpc.h"
 #include "execution/NodeExecutionService.h"
-#include "execution/PluginClient.h"
 #include "execution/PluginDirectory.h"
 #include "execution/PluginInvocationRpc.h"
 #include "execution/PluginRegistrationRpc.h"
@@ -47,7 +46,9 @@ public:
     void BindControl(ExecutionControlPorts ports);
     /** @brief 启动前建立拥有型远端控制客户端、会话和子调用代理，只能绑定一次。 */
     void BindRemoteControl(const PlatformOptions& options);
-    void RegisterServices(brpc::Server& server);
+    void RegisterServices(brpc::Server& server, bool registerSharedTaskServices = true);
+    /** @brief 控制绑定完成后的装配借用，寿命覆盖整代通信排空。 */
+    PluginInvocationRpc& TaskTransport() noexcept;
     void StartPlugins();
     void StartTasks();
     void SetReady();
@@ -77,11 +78,10 @@ private:
 
     const std::string m_instanceId;
     const NodeSessionOptions m_sessionOptions;
-    const std::size_t m_maxInputBytes;
+    const std::size_t m_maxInputSize;
     bool m_controlBound = false;
     ExecutionControlChannels m_controlChannels{ExecutionControlDestination::kPlugin};
     PluginDirectory m_plugins;
-    PluginClient m_pluginClient;
     // 会话及代理先于其借用者声明，析构时晚于插件服务和任务服务释放。
     std::unique_ptr<RemoteControl> m_remoteControl;
     std::unique_ptr<NodeSession> m_nodeSession;

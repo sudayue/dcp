@@ -10,13 +10,13 @@ class RuntimeAdmissionLease;
 struct RuntimeAdmissionSnapshot
 {
     std::size_t sessions = 0;
-    std::size_t inputBytes = 0;
+    std::size_t inputSize = 0;  ///< 仍由会话或调用捕获持有的输入总容量，单位字节。
     bool stopping = false;
 };
 class RuntimeAdmission final
 {
 public:
-    RuntimeAdmission(std::size_t maxSessions, std::size_t maxInputBytes);
+    RuntimeAdmission(std::size_t maxSessions, std::size_t maxInputSize);
     std::shared_ptr<RuntimeAdmissionLease> AcquireSession(std::size_t bytes);
     std::shared_ptr<RuntimeAdmissionLease> AcquireInputs(std::size_t bytes);
     void Close();
@@ -41,7 +41,7 @@ private:
     friend class RuntimeAdmission;
     RuntimeAdmissionLease(std::shared_ptr<RuntimeAdmission::State> state, std::size_t bytes, bool session);
     std::shared_ptr<RuntimeAdmission::State> m_state;
-    std::size_t m_bytes;
+    std::size_t m_size;  ///< 本租约持有的输入容量，单位字节。
     bool m_session;
     bool m_reserved = false;
 };

@@ -26,9 +26,9 @@ protected:
     {
         m_directory = std::filesystem::temp_directory_path() / ("dcp-result-" + GenerateUuidV4());
         m_options.directory = m_directory;
-        m_options.maxTotalBytes = 1024;
-        m_options.maxFileBytes = 1024;
-        m_options.minFreeBytes = 0;
+        m_options.maxTotalSize = 1024;
+        m_options.maxFileSize = 1024;
+        m_options.minFreeSize = 0;
         m_options.maxReaders = 2;
         m_store = std::make_unique<JobResultStore>(m_options);
     }
@@ -78,8 +78,8 @@ TEST_F(JobResultStoreTest, BinaryBytesAndOffsetsRemainExactAfterAtomicPublicatio
         8
     );
     ASSERT_TRUE(Publish("job-a", data));
-    EXPECT_EQ(m_store->UsedBytes(), data.size());
-    EXPECT_EQ(m_store->Snapshot().reservedBytes, 0U);
+    EXPECT_EQ(m_store->UsedSize(), data.size());
+    EXPECT_EQ(m_store->Snapshot().reservedSize, 0U);
     auto result = m_store->Acquire("job-a");
     ASSERT_TRUE(std::holds_alternative<JobResultLease>(result));
     auto& lease = std::get<JobResultLease>(result);
@@ -94,7 +94,7 @@ TEST_F(JobResultStoreTest, BinaryBytesAndOffsetsRemainExactAfterAtomicPublicatio
 TEST_F(JobResultStoreTest, ReservationsRejectCapacityBeforeExecutionAndNeverEvictExistingResult)
 {
     ASSERT_FALSE(m_store->Reserve("pending", 800));
-    EXPECT_EQ(m_store->Snapshot().reservedBytes, 800U);
+    EXPECT_EQ(m_store->Snapshot().reservedSize, 800U);
     const auto failure = m_store->Reserve("second", 400);
     ASSERT_TRUE(failure);
     if (failure) {
@@ -118,12 +118,12 @@ TEST_F(JobResultStoreTest, RemovedLogicalEntryKeepsFileAndBytesUntilDownloadEnds
         auto lease = std::move(std::get<JobResultLease>(result));
         EXPECT_TRUE(m_store->Release("job-a"));
         EXPECT_EQ(m_store->EntryCount(), 0U);
-        EXPECT_EQ(m_store->UsedBytes(), data.size());
+        EXPECT_EQ(m_store->UsedSize(), data.size());
         EXPECT_TRUE(std::filesystem::exists(path));
         EXPECT_EQ(Read(lease), data);
         EXPECT_TRUE(m_store->Reserve("job-b", 400));
     }
-    EXPECT_EQ(m_store->UsedBytes(), 0U);
+    EXPECT_EQ(m_store->UsedSize(), 0U);
     EXPECT_FALSE(std::filesystem::exists(path));
     EXPECT_FALSE(m_store->Reserve("job-b", 400));
 }
@@ -146,14 +146,14 @@ TEST_F(JobResultStoreTest, OversizedOrFailedWriteReleasesReservationWithoutSucce
 {
     ASSERT_FALSE(m_store->Reserve("large", 3));
     EXPECT_TRUE(std::holds_alternative<ResultStoreFailure>(m_store->Publish("large", "four")));
-    EXPECT_EQ(m_store->UsedBytes(), 0U);
+    EXPECT_EQ(m_store->UsedSize(), 0U);
     EXPECT_EQ(m_store->EntryCount(), 0U);
     ASSERT_FALSE(m_store->Reserve("denied", 20));
     ASSERT_EQ(chmod(m_directory.c_str(), 0500), 0);
     const auto published = m_store->Publish("denied", "bytes");
     EXPECT_EQ(chmod(m_directory.c_str(), 0700), 0);
     EXPECT_TRUE(std::holds_alternative<ResultStoreFailure>(published));
-    EXPECT_EQ(m_store->UsedBytes(), 0U);
+    EXPECT_EQ(m_store->UsedSize(), 0U);
     EXPECT_FALSE(std::holds_alternative<JobResultLease>(m_store->Acquire("denied")));
 }
 
@@ -178,7 +178,7 @@ TEST_F(JobResultStoreTest, EmptySuccessfulResultAndNotReadyAreDistinct)
     auto result = m_store->Acquire("empty");
     ASSERT_TRUE(std::holds_alternative<JobResultLease>(result));
     EXPECT_EQ(Read(std::get<JobResultLease>(result)), "");
-    EXPECT_EQ(m_store->UsedBytes(), 0U);
+    EXPECT_EQ(m_store->UsedSize(), 0U);
 }
 
 TEST_F(JobResultStoreTest, DirectoryOwnerLivesUntilLastDownloadEvenAfterStoreDestruction)
@@ -215,14 +215,14 @@ TEST_F(JobResultStoreTest, RestartCleansOnlyRecognizedOwnedOrphansAndRejectsConc
 TEST_F(JobResultStoreTest, DiskSafetyWatermarkRefusesReservation)
 {
     m_store.reset();
-    m_options.minFreeBytes = std::numeric_limits<std::size_t>::max();
+    m_options.minFreeSize = std::numeric_limits<std::size_t>::max();
     m_store = std::make_unique<JobResultStore>(m_options);
     const auto failure = m_store->Reserve("job-a", 100);
     ASSERT_TRUE(failure);
     if (failure) {
         EXPECT_EQ(failure->code, ResultStoreCode::kCapacity);
     }
-    EXPECT_EQ(m_store->UsedBytes(), 0U);
+    EXPECT_EQ(m_store->UsedSize(), 0U);
 }
 
 TEST_F(JobResultStoreTest, FileDamageFailsReadingInsteadOfReturningTruncatedSuccess)
@@ -249,7 +249,7 @@ TEST_F(JobResultStoreTest, FailedPhysicalCleanupRetainsQuotaAndStopsNewAdmission
     EXPECT_TRUE(m_store->Release("saved"));
     EXPECT_EQ(chmod(m_directory.c_str(), 0700), 0);
     EXPECT_TRUE(std::filesystem::exists(path));
-    EXPECT_EQ(m_store->UsedBytes(), 5U);
+    EXPECT_EQ(m_store->UsedSize(), 5U);
     EXPECT_TRUE(m_store->Snapshot().cleanupFailed);
     EXPECT_EQ(m_store->Snapshot().cleanupFailures, 1U);
     const auto rejected = m_store->Reserve("new", 1);

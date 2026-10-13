@@ -1,6 +1,6 @@
 /**
  * @file NodeProbeClient.cpp
- * @brief 控制反向探测节点 v9 执行服务客户端实现
+ * @brief 控制反向探测节点 v10 执行服务客户端实现
  */
 
 #include "NodeProbeClient.h"
@@ -13,7 +13,7 @@
 
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
-#include "node_execution_v9.pb.h"
+#include "node_execution_v10.pb.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
@@ -21,8 +21,8 @@ namespace dcp {
 NodeProbeClient::NodeProbeClient(NodeProbeClientOptions options)
     : m_options(options)
 {
-    m_options.connectTimeoutMs = std::max(1, m_options.connectTimeoutMs);
-    m_options.timeoutMs = std::max(1, m_options.timeoutMs);
+    m_options.connectTimeout = std::max(1, m_options.connectTimeout);
+    m_options.timeout = std::max(1, m_options.timeout);
 }
 
 NodeProbeResult NodeProbeClient::Probe(const std::string& endpoint) const
@@ -34,26 +34,25 @@ NodeProbeResult NodeProbeClient::Probe(const std::string& endpoint) const
     }
     brpc::ChannelOptions options;
     options.protocol = "baidu_std";
-    options.connect_timeout_ms = m_options.connectTimeoutMs;
-    options.timeout_ms = m_options.timeoutMs;
+    options.connect_timeout_ms = m_options.connectTimeout;
+    options.timeout_ms = m_options.timeout;
     options.max_retry = 0;
     brpc::Channel channel;
     if (channel.Init(endpoint.c_str(), &options) != 0) {
         return {false, {}, 0, "Worker Probe 通道初始化失败"};
     }
-    node::v9::NodeExecutionService_Stub stub(&channel);
-    node::v9::WorkerProbeRequest request;
-    request.set_protocol_version(protocol::v9::kExecutionProtocolVersion);
-    node::v9::WorkerProbeResponse response;
+    node::v10::NodeExecutionService_Stub stub(&channel);
+    node::v10::WorkerProbeRequest request;
+
+    node::v10::WorkerProbeResponse response;
     brpc::Controller controller;
-    controller.set_timeout_ms(m_options.timeoutMs);
+    controller.set_timeout_ms(m_options.timeout);
     controller.set_max_retry(0);
     stub.WorkerProbe(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
         return {false, {}, 0, "Worker Probe RPC 失败：" + controller.ErrorText()};
     }
-    if (response.protocol_version() != protocol::v9::kExecutionProtocolVersion ||
-        !IsValidUuid(response.instance_id()) || response.capacity() == 0) {
+    if (!IsValidUuid(response.instance_id()) || response.capacity() == 0) {
         return {false, {}, 0, "Worker Probe 响应版本、实例或容量无效"};
     }
     return {true, response.instance_id(), response.capacity(), {}};

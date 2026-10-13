@@ -205,11 +205,11 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(const NodePluginReport&
 }
 
 std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
-    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, NodeServiceTimePoint now
+    const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize, NodeServiceTimePoint now
 )
 {
     const auto found = m_workersByRelease.find({selection.release.pluginId, selection.release.version});
-    if (found == m_workersByRelease.end() || maxResultBytes == 0) {
+    if (found == m_workersByRelease.end() || maxResultSize == 0) {
         return ReserveFailure::kNotFound;
     }
     std::vector<NodeLease> candidates;
@@ -222,7 +222,7 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
         }
         for (const auto& plugin : worker->second.reportedInstances) {
             const auto& advertisement = plugin->m_instance.advertisement;
-            if (!advertisement.Supports(selection, inputBytes, maxResultBytes)) {
+            if (!advertisement.Supports(selection, inputSize, maxResultSize)) {
                 continue;
             }
             eligible = true;
@@ -253,7 +253,7 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
 }
 
 NodeAdmission NodeDirectory::CheckAdmission(
-    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, NodeServiceTimePoint now
+    const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize, NodeServiceTimePoint now
 ) const
 {
     auto failure = NodeAdmissionFailure::kContractNotFound;
@@ -269,7 +269,7 @@ NodeAdmission NodeDirectory::CheckAdmission(
         for (const auto& plugin : worker->second.reportedInstances) {
             const auto& advertisement = plugin->m_instance.advertisement;
             auto matched = advertisement.definition.CheckCapabilities(
-                advertisement.capabilities.enabledOperations, selection, inputBytes, maxResultBytes
+                advertisement.capabilities.enabledOperations, selection, inputSize, maxResultSize
             );
             if (const auto* operation = std::get_if<const PluginOperation*>(&matched)) {
                 return **operation;
@@ -335,7 +335,7 @@ std::shared_ptr<const PluginReleaseSnapshot> NodeDirectory::FreezeReleases(NodeS
 }
 
 std::size_t NodeDirectory::PublicResultBudget(
-    const PluginSelection& selection, std::size_t inputBytes, std::size_t limit, NodeServiceTimePoint now
+    const PluginSelection& selection, std::size_t inputSize, std::size_t limit, NodeServiceTimePoint now
 ) const
 {
     std::size_t budget = 0;
@@ -356,8 +356,8 @@ std::size_t NodeDirectory::PublicResultBudget(
                 continue;
             }
             for (const auto& capability : advertisement.capabilities.enabledOperations) {
-                if (capability.operation == selection.operation && inputBytes <= capability.maxInputBytes) {
-                    budget = std::max(budget, std::min(limit, capability.maxResultBytes));
+                if (capability.operation == selection.operation && inputSize <= capability.maxInputSize) {
+                    budget = std::max(budget, std::min(limit, capability.maxResultSize));
                 }
             }
         }
@@ -384,8 +384,8 @@ std::vector<PluginDefinition> NodeDirectory::ListDescriptors(NodeServiceTimePoin
             const auto& descriptor = plugin->m_instance.advertisement.definition;
             const auto& limits = descriptor.limits;
             ProfileKey key{descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest,
-                           limits.maxRunning,           limits.maxQueued,           limits.maxQueuedBytes,
-                           limits.maxInputBytes,        limits.maxResultBytes};
+                           limits.maxRunning,           limits.maxQueued,           limits.maxQueuedSize,
+                           limits.maxInputSize,         limits.maxResultSize};
             auto published = descriptor;
             const auto& enabled = plugin->m_instance.advertisement.capabilities.enabledOperations;
             if (publicOnly) {

@@ -1,5 +1,5 @@
 /** @file NodeExecutionRpc.h
- * @brief v9 节点探测、任务发布及正文流边界。
+ * @brief v10 节点探测、任务发布及正文流边界。
  */
 #ifndef DCP_PLATFORM_EXECUTION_NODE_EXECUTION_RPC_H
 #define DCP_PLATFORM_EXECUTION_NODE_EXECUTION_RPC_H
@@ -14,20 +14,26 @@
 
 #include <bthread/mutex.h>
 
-#include "node_execution_v9.pb.h"
+#include "node_execution_v10.pb.h"
+#include "task_lifecycle_v10.pb.h"
 #include "transport/TaskStream.h"
 
+namespace brpc {
+class Server;
+}
 namespace dcp {
 class NodeExecutionService;
-class NodeExecutionRpc final : public node::v9::NodeExecutionService
+class NodeExecutionRpc final : public node::v10::NodeExecutionService, public execution::v10::ExecutionControlService
 {
 public:
+    /** @brief 注册本适配对象的功能服务，Server 不接管对象所有权。 */
+    bool RegisterServices(brpc::Server& server);
     /** @brief 借用 NodeExecutionService；调用方先关闭接纳并排空服务，再销毁适配器及业务服务。 */
     NodeExecutionRpc(
-        dcp::NodeExecutionService& tasks, std::string nodeInstanceId, std::size_t maxInputBytes = 16 * 1024 * 1024
+        dcp::NodeExecutionService& tasks, std::string nodeInstanceId, std::size_t maxInputSize = 16 * 1024 * 1024
     );
     void
-    PublishTask(google::protobuf::RpcController*, const task_stream::v9::TaskStreamOpenRequest*, task_stream::v9::TaskStreamOpenResponse*, google::protobuf::Closure*)
+    PublishTask(google::protobuf::RpcController*, const task::v10::BoundTaskHeader*, task::v10::BoundTaskResponse*, google::protobuf::Closure*)
         override;
     /** @brief combined 与分布式复用同一绑定发布；输入所有权保留到订阅方接管或取消。 */
     void PublishLocal(
@@ -35,23 +41,25 @@ public:
         std::chrono::steady_clock::time_point deadline, TaskStream& streams, TaskPayloadReceiverFactory receiveResult,
         TaskDone done
     );
-    std::optional<TaskReport> PublishRelay(
-        execution_contract::ExecutionAuthorization metadata, std::chrono::steady_clock::time_point deadline,
-        TaskRelay::Session& relay
+    /** @brief 本机中转发布使用冻结合同；保留任务到两端通信尾部，交付不推导算法退出。
+     * @return 已绑定合同或领取/握手失败；成功后由调用方 BindContract 并确认握手。
+     */
+    std::variant<TaskStreamContract, TaskReport> PublishRelay(
+        execution_contract::ExecutionAuthorization metadata, TaskRelay::Session& relay, TaskStreamContract contract
     );
     bool ConnectInput(const std::string& taskId, const std::string& pluginInstanceId, brpc::Controller& controller);
     void CloseStreams();
     bool WaitStreamsDrained(std::chrono::milliseconds timeout);
     void WorkerProbe(
-        google::protobuf::RpcController* controller, const node::v9::WorkerProbeRequest* request,
-        node::v9::WorkerProbeResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const node::v10::WorkerProbeRequest* request,
+        node::v10::WorkerProbeResponse* response, google::protobuf::Closure* done
     ) override;
     void SetReady(bool ready) noexcept;
     void
-    CancelExecution(google::protobuf::RpcController*, const execution::v9::ExecutionControlRequest*, execution::v9::ExecutionControlResponse*, google::protobuf::Closure*)
+    CancelExecution(google::protobuf::RpcController*, const execution::v10::CancelExecutionRequest*, execution::v10::ExecutionControlResponse*, google::protobuf::Closure*)
         override;
     void
-    QueryExecutionState(google::protobuf::RpcController*, const execution::v9::ExecutionControlRequest*, execution::v9::ExecutionStateResponse*, google::protobuf::Closure*)
+    QueryExecutionState(google::protobuf::RpcController*, const execution::v10::QueryExecutionStateRequest*, execution::v10::ExecutionStateResponse*, google::protobuf::Closure*)
         override;
 
 private:
@@ -64,7 +72,7 @@ private:
     TaskRelay m_relay;
     std::string m_nodeInstanceId;
     std::uint32_t m_capacity;
-    std::size_t m_maxInputBytes;
+    std::size_t m_maxInputSize;
     std::atomic<bool> m_ready{false};
 };
 }  // namespace dcp

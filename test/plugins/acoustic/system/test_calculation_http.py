@@ -49,17 +49,17 @@ def checked(arguments, directory):
 
 
 def input_request(mode="Single", depth=100.0, large=False):
-    sources = {"mode": mode, "source_depth_m": depth}
+    sources = {"mode": mode, "source_depth": depth}
     if mode != "Single":
-        sources = {"mode": mode, "transmit_depth_m": 100.0, "receive_depth_m": 150.0}
-    return {"longitude_deg": 150.0, "latitude_deg": 30.0, "frequency_hz": 500.0,
-        "bearings_deg": [90.0, 0.0, 90.0], "sources": sources, "max_range_m": 5000.0,
-        "range_step_m": 20.0 if large else 500.0, "depth_step_m": 50.0 if large else 200.0,
+        sources = {"mode": mode, "transmit_depth": 100.0, "receive_depth": 150.0}
+    return {"longitude": 150.0, "latitude": 30.0, "frequency": 500.0,
+        "bearings": [90.0, 0.0, 90.0], "sources": sources, "max_range": 5000.0,
+        "range_step": 20.0 if large else 500.0, "depth_step": 50.0 if large else 200.0,
         "solver": {"ray_count": 31},
         "environment": {"sound_speed": {"dataset_id": "sound"}, "bathymetry": {"dataset_id": "bottom"},
-            "bottom_range_m": [], "bottom_materials": [{"compressional_speed_mps": 1600.0,
-                "compressional_attenuation_db_per_wavelength": 0.5, "shear_speed_mps": 0.0,
-                "shear_attenuation_db_per_wavelength": 0.0, "density_g_per_cm3": 1.8}]}}
+            "bottom_range": [], "bottom_materials": [{"compressional_speed": 1600.0,
+                "compressional_attenuation": 0.5, "shear_speed": 0.0,
+                "shear_attenuation": 0.0, "density": 1.8}]}}
 
 
 class ContainerProcess:
@@ -178,14 +178,14 @@ def run(args):
         def platform_config(role, endpoint):
             return {"platform": {"role": role, "rpc_endpoint": endpoint, "http_port": http,
                 "control_endpoint": control_endpoint, "projection_path": "projection.db",
-                "results": {"directory": "results", "min_free_bytes": 0},
-                "registration": {"heartbeat_interval_ms": 100}, "plugin_heartbeat_timeout_ms": 5000}}
+                "results": {"directory": "results", "min_free_size": 0},
+                "registration": {"heartbeat_interval": 100}, "plugin_heartbeat_timeout": 5000}}
 
         def plugin_config(endpoint, node, operations):
             result = {"plugin_db": str(database), "listen_endpoint": endpoint, "advertise_endpoint": endpoint,
                 "platform_endpoint": node, "instance_name": "-".join(operations), "enabled_operations": operations,
-                "max_running": 1, "max_live_sessions": 64, "heartbeat_interval_ms": 100,
-                "solver_threads": args.threads, "execution_timeout_ms": 0, "shutdown_timeout_ms": 5000}
+                "max_running": 1, "max_live_sessions": 64, "heartbeat_interval": 100,
+                "solver_threads": args.threads, "execution_timeout": 0, "shutdown_timeout": 5000}
             if "calculate" in operations:
                 result["datasets"] = [
                     {"dataset_id": "sound", "layout": "DirectSoundSpeed", "path": str(dataset_directory / "sp_1.nc")},
@@ -243,12 +243,12 @@ def run(args):
                 assert status == 200, (status, body)
                 assert result_headers["DCP-Result-Encoding"] == "protobuf"
                 assert state["result_encoding"] == "protobuf"
-                assert int(result_headers["DCP-Result-Bytes"]) == len(body) == state["result_bytes"]
+                assert int(result_headers["DCP-Result-Size"]) == len(body) == state["result_size"]
                 output = root / f"{name}.pb"
                 output.write_bytes(body)
                 result = json.loads(checked([consumer, output], root))
                 assert result["calculation_id"] == job
-                assert [section["bearing_deg"] for section in result["sections"]] == [90.0, 0.0, 90.0]
+                assert [section["bearing"] for section in result["sections"]] == [90.0, 0.0, 90.0]
                 role_count = 1 if payload["sources"]["mode"] == "Single" else 2
                 assert len(result["executions"]) == 3 * role_count
                 for index, receipt in enumerate(result["executions"]):
@@ -263,14 +263,14 @@ def run(args):
                 if args.topology == "remote":
                     assert len({receipt["plugin_instance_id"] for receipt in result["executions"]}) == 2
                 for section in result["sections"]:
-                    assert section["range_m"][0] == section["depth_m"][0] == 0.0
-                    assert section["range_m"][-1] == 5000.0 and section["depth_m"][-1] > 150.0
-                    assert len(section["tl_db"]) == len(section["range_m"]) * len(section["depth_m"])
-                    assert all(math.isfinite(value) for value in section["tl_db"])
+                    assert section["range"][0] == section["depth"][0] == 0.0
+                    assert section["range"][-1] == 5000.0 and section["depth"][-1] > 150.0
+                    assert len(section["tl"]) == len(section["range"]) * len(section["depth"])
+                    assert all(math.isfinite(value) for value in section["tl"])
                     assert section["parameter_count"] == role_count and section["provenance_count"] == 3
                 wait(lambda: (metrics := json.loads(request(base, "/api/dcp/v4/metrics")[2]))
                     and metrics["tasks"]["records"] == 0 and metrics["tasks"]["compute_invocations"] == 0
-                    and metrics["payload"]["cached_bytes"] == 0 and metrics["payload"]["active_reads"] == 0)
+                    and metrics["payload"]["cached_size"] == 0 and metrics["payload"]["active_reads"] == 0)
                 return result, len(body)
 
             tx, _ = calculate(input_request(depth=100.0), "single-tx")
@@ -278,10 +278,10 @@ def run(args):
             for mode in ("ACT", "MIX"):
                 result, _ = calculate(input_request(mode=mode), mode)
                 for actual, transmit, receive in zip(result["sections"], tx["sections"], rx["sections"]):
-                    assert actual["range_m"] == transmit["range_m"] == receive["range_m"]
-                    assert actual["depth_m"] == transmit["depth_m"] == receive["depth_m"]
-                    assert actual["source_depths_m"] == [100.0, 150.0]
-                    for value, left, right in zip(actual["tl_db"], transmit["tl_db"], receive["tl_db"]):
+                    assert actual["range"] == transmit["range"] == receive["range"]
+                    assert actual["depth"] == transmit["depth"] == receive["depth"]
+                    assert actual["source_depths"] == [100.0, 150.0]
+                    for value, left, right in zip(actual["tl"], transmit["tl"], receive["tl"]):
                         assert abs(value - (left + right) / 2.0) <= 1e-10, "ACT/MIX未保持逐点dB算术平均"
             _, large_bytes = calculate(input_request(large=True), "large")
             assert large_bytes > 65536, "实际结果未覆盖大正文任务流"
@@ -290,7 +290,7 @@ def run(args):
             assert request(base, "/api/dcp/v3/plugins/dcp.acoustic/jobs", b"x",
                            {"Content-Type": "application/json"})[0] == 404
             invalid = input_request()
-            invalid["sources"]["source_depth_m"] = -1
+            invalid["sources"]["source_depth"] = -1
             status, _, body = request(base, "/api/dcp/v4/plugins/acoustic/calculate",
                                      json.dumps(invalid).encode(), {"Content-Type": "application/json"})
             assert status == 202, (status, body)
@@ -299,7 +299,7 @@ def run(args):
                            and state["state"] == "failed" and state)
             assert request(base, failed["result_url"])[0] != 200, failure
             print(json.dumps({"topology": args.topology, "workflow_pid": workflow.pid, "threads": args.threads,
-                              "modes": ["Single", "ACT", "MIX"], "large_result_bytes": large_bytes,
+                              "modes": ["Single", "ACT", "MIX"], "large_result_size": large_bytes,
                               "plugin_sha256": digest, "images": image_ids}, ensure_ascii=False))
         except Exception:
             for evidence in [root / "last-job.json", *root.glob("*/logs/*.log")]:

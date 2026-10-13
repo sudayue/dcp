@@ -21,6 +21,6 @@ RUN DCP_USE_OFFLINE_ENV=0 bash scripts/build/prepare_dependencies.sh \
         -o "openssl/*:no_asm=True" --build='*' --no-remote -c tools.build:jobs=4 \
     && cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_TOOLCHAIN_FILE=build/release/conan_toolchain.cmake -DBUILD_TESTING=ON \
-    && cmake --build build/release -j4 --target dcp_platform dcp_acoustic dcp_model dcp_plugin_probe \
+    && cmake --build build/release -j4 --target dcp_platform dcp_acoustic dcp_model \
         dcp_acoustic_result_consumer dcp_environment_fixture_tool dcp_test_algo \
     && python3 scripts/ci/check-aarch64-artifacts.py --build-dir build/release

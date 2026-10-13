@@ -12,8 +12,8 @@ namespace dcp::acoustic::test_support {
 struct AllocationStats
 {
     std::size_t allocationCount = 0;
-    std::size_t currentBytes = 0;
-    std::size_t peakBytes = 0;
+    std::size_t currentSize = 0; ///< 单位：字节。
+    std::size_t peakSize = 0; ///< 单位：字节。
     std::size_t currentAllocations = 0;
     std::size_t peakAllocations = 0;
     std::size_t cAllocationCount = 0;
@@ -26,7 +26,7 @@ struct AllocationStats
 /** @brief 仅供测试的全进程分配计量周期，记录器本身不分配堆内存。
  * @note 每次构造清空统计；只统计周期内创建的对象，已有 GTest/JSON 对象不计入。
  * 同时只允许一个周期，工作线程可并发分配；开始/结束时须已排空上一周期的工作线程。
- * 比较 currentBytes 是否归零前须先释放输入与结果。测试断言、日志也应在取得快照之后执行。
+ * 比较 currentSize 是否归零前须先释放输入与结果。测试断言、日志也应在取得快照之后执行。
  * 链接 AllocationTracker.cpp 时必须提供 --wrap=malloc/free/calloc/realloc/posix_memalign/aligned_alloc。
  * 全局 new/delete 由该实现提供；可观察静态链接数值代码与头内 Eigen 调用，不拦截共享库内部自调用。
  * GCC TSan 可直接链接；Clang TSan 使用 -shared-libsan，避免静态 runtime 的同名强符号冲突。

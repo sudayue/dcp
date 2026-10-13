@@ -12,7 +12,7 @@
 #include <gtest/gtest.h>
 #include <netcdf.h>
 
-#include "environment/EnvironmentReader.h"
+#include "environment/Environment.h"
 #include "support/EnvironmentFixture.h"
 
 namespace {
@@ -108,16 +108,16 @@ TEST(EnvironmentReaderTest, CacheSeparatesWoaLayoutsForSameFileAndVariable)
 TEST(SectionSamplingTest, GlobalFastZeroLongitudeSelectsFirstColumnAcrossEquivalentTurns)
 {
     DatasetInfo info;
-    info.longitudeDeg = {0.0, 90.0, 180.0, 270.0};
-    info.latitudeDeg = {-1.0, 0.0, 1.0};
+    info.longitude = {0.0, 90.0, 180.0, 270.0};
+    info.latitude = {-1.0, 0.0, 1.0};
     for (const double longitude : {-360.0, 0.0, 360.0}) {
         const auto outcome = SampleSection(info, {longitude, 0.0, 90.0, 0.0}, SamplingRule::kGlobalFast);
         ASSERT_TRUE(std::holds_alternative<GeographicSamples>(outcome));
         const auto& samples = std::get<GeographicSamples>(outcome);
-        EXPECT_EQ(samples.rangeM, std::vector<double>{0.0});
+        EXPECT_EQ(samples.range, std::vector<double>{0.0});
         EXPECT_EQ(samples.longitudeIndices, std::vector<std::size_t>{0});
     }
-    std::reverse(info.longitudeDeg.begin(), info.longitudeDeg.end());
+    std::reverse(info.longitude.begin(), info.longitude.end());
     const auto descending = SampleSection(info, {0.0, 0.0, 90.0, 0.0}, SamplingRule::kGlobalFast);
     ASSERT_TRUE(std::holds_alternative<GeographicSamples>(descending));
     EXPECT_EQ(std::get<GeographicSamples>(descending).longitudeIndices, std::vector<std::size_t>{3});
@@ -131,11 +131,11 @@ TEST(EnvironmentReaderTest, ReadsReorderedColumnsAndPreservesMissingBeforeScalin
     ASSERT_TRUE(std::holds_alternative<EnvironmentReadResult>(outcome));
     const auto& result = std::get<EnvironmentReadResult>(outcome);
     const auto& field = std::get<SoundSpeedSection>(result.field);
-    EXPECT_EQ(field.depthM, (std::vector<double>{0.0, 10.0, 20.0}));
-    ASSERT_EQ(field.speedMps.size(), 3U);
-    EXPECT_DOUBLE_EQ(field.speedMps[0], 1500.0);
-    EXPECT_TRUE(std::isnan(field.speedMps[1]));
-    EXPECT_DOUBLE_EQ(field.speedMps[2], 1500.0);
+    EXPECT_EQ(field.depth, (std::vector<double>{0.0, 10.0, 20.0}));
+    ASSERT_EQ(field.speed.size(), 3U);
+    EXPECT_DOUBLE_EQ(field.speed[0], 1500.0);
+    EXPECT_TRUE(std::isnan(field.speed[1]));
+    EXPECT_DOUBLE_EQ(field.speed[2], 1500.0);
     EXPECT_EQ(result.provenance.quantity, "sound_speed.m_per_s.layout_convention");
     EXPECT_FALSE(result.provenance.fingerprint.empty());
     EXPECT_EQ(result.provenance.datasetId, "合成环境");
@@ -152,8 +152,8 @@ TEST(EnvironmentReaderTest, ReadsAll102WoaLayersAndRejectsUnavailableTime)
         const auto& field = std::get<EnvironmentReadResult>(outcome).field;
         if (layout == DatasetLayout::kWoaTemperature) {
             const auto& temperature = std::get<TemperatureSection>(field);
-            EXPECT_EQ(temperature.depthM.size(), 102U);
-            EXPECT_EQ(temperature.temperatureC, std::vector<double>(102, 10.0));
+            EXPECT_EQ(temperature.depth.size(), 102U);
+            EXPECT_EQ(temperature.temperature, std::vector<double>(102, 10.0));
         } else {
             EXPECT_EQ(std::get<SalinitySection>(field).practicalSalinity, std::vector<double>(102, 10.0));
         }
@@ -178,7 +178,7 @@ TEST(EnvironmentReaderTest, ReadsActualNonzeroTimeIndexAcrossCachedWoaMetadata)
         const auto& result = std::get<EnvironmentReadResult>(selected);
         EXPECT_EQ(result.provenance.timeIndex, 1U);
         if (layout == DatasetLayout::kWoaTemperature) {
-            EXPECT_EQ(std::get<TemperatureSection>(result.field).temperatureC, std::vector<double>(102, 20.0));
+            EXPECT_EQ(std::get<TemperatureSection>(result.field).temperature, std::vector<double>(102, 20.0));
         } else {
             EXPECT_EQ(std::get<SalinitySection>(result.field).practicalSalinity, std::vector<double>(102, 20.0));
         }
@@ -187,7 +187,7 @@ TEST(EnvironmentReaderTest, ReadsActualNonzeroTimeIndexAcrossCachedWoaMetadata)
         ASSERT_TRUE(std::holds_alternative<EnvironmentReadResult>(first));
         if (layout == DatasetLayout::kWoaTemperature) {
             EXPECT_EQ(
-                std::get<TemperatureSection>(std::get<EnvironmentReadResult>(first).field).temperatureC,
+                std::get<TemperatureSection>(std::get<EnvironmentReadResult>(first).field).temperature,
                 std::vector<double>(102, 10.0)
             );
         } else {
@@ -206,8 +206,8 @@ TEST(EnvironmentReaderTest, WrapsLongitudeSupportsDescendingLatitudeAndBoundsCap
     const auto outcome = reader.ReadSection(fixture.Spec(), {359.9, 0.0, 90.0, 30000.0});
     ASSERT_TRUE(std::holds_alternative<EnvironmentReadResult>(outcome));
     const auto& field = std::get<ElevationSection>(std::get<EnvironmentReadResult>(outcome).field);
-    EXPECT_EQ(field.elevationM, std::vector<double>(2, -1000.0));
-    EXPECT_DOUBLE_EQ(field.rangeM.back(), 30000.0);
+    EXPECT_EQ(field.elevation, std::vector<double>(2, -1000.0));
+    EXPECT_DOUBLE_EQ(field.range.back(), 30000.0);
     EXPECT_TRUE(std::holds_alternative<EnvironmentReadFailure>(reader.ReadSection(fixture.Spec(), {0.0, 2.0, 0.0, 0.0}))
     );
     EnvironmentReader limited({1, 128, 1, 1});
@@ -234,7 +234,7 @@ TEST(EnvironmentReaderTest, InvalidatesReplacementAndSerializesDifferentReaderOb
                 return false;
             }
             const auto& field = std::get<ElevationSection>(std::get<EnvironmentReadResult>(outcome).field);
-            if (field.elevationM != std::vector<double>{-900.0}) {
+            if (field.elevation != std::vector<double>{-900.0}) {
                 return false;
             }
         }
@@ -272,10 +272,10 @@ TEST(EnvironmentReaderTest, InspectsAndReadsLocalWindowsFromFourRepositoryDatase
             << (std::get_if<EnvironmentReadFailure>(&result) ? std::get<EnvironmentReadFailure>(result).message : name);
         EXPECT_EQ(std::get<EnvironmentReadResult>(result).provenance.datasetId, name);
         if (layout == DatasetLayout::kDirectSoundSpeed) {
-            EXPECT_EQ(std::get<DatasetInfo>(info).depthM.size(), 78U);
+            EXPECT_EQ(std::get<DatasetInfo>(info).depth.size(), 78U);
         }
         if (layout == DatasetLayout::kWoaTemperature || layout == DatasetLayout::kWoaSalinity) {
-            EXPECT_EQ(std::get<DatasetInfo>(info).depthM.size(), 102U);
+            EXPECT_EQ(std::get<DatasetInfo>(info).depth.size(), 102U);
             EXPECT_EQ(std::get<DatasetInfo>(info).timeCount, 1U);
         }
     }
@@ -284,10 +284,10 @@ TEST(SectionSamplingTest, HugeFiniteBearingMatchesNormalizedAndPolarSectionsCove
 {
     DatasetInfo info;
     for (int index = -180; index <= 180; ++index) {
-        info.longitudeDeg.push_back(index);
+        info.longitude.push_back(index);
     }
     for (int index = -90; index <= 90; ++index) {
-        info.latitudeDeg.push_back(index);
+        info.latitude.push_back(index);
     }
     for (const auto rule : {SamplingRule::kNearest, SamplingRule::kGlobalFast}) {
         const auto huge = SampleSection(info, {0.0, 0.0, 1e308, 10000.0}, rule);
@@ -305,7 +305,7 @@ TEST(SectionSamplingTest, HugeFiniteBearingMatchesNormalizedAndPolarSectionsCove
         for (const auto bearing : {90.0, 180.0, 270.0}) {
             const auto outcome = SampleSection(info, {0.0, latitude, bearing, 1000000.0}, SamplingRule::kGlobalFast);
             ASSERT_TRUE(std::holds_alternative<GeographicSamples>(outcome));
-            EXPECT_GE(std::get<GeographicSamples>(outcome).rangeM.back(), 1000000.0);
+            EXPECT_GE(std::get<GeographicSamples>(outcome).range.back(), 1000000.0);
         }
     }
 }
@@ -351,7 +351,7 @@ TEST(EnvironmentReaderTest, RecognizesAllNumericDefaultFillTypesBeforeScalingEve
         EnvironmentReader reader;
         const auto outcome = reader.ReadSection(fixture.Spec(), {0.0, 0.0, 0.0, 0.0});
         ASSERT_TRUE(std::holds_alternative<EnvironmentReadResult>(outcome)) << "数值类型=" << type;
-        const auto& values = std::get<SoundSpeedSection>(std::get<EnvironmentReadResult>(outcome).field).speedMps;
+        const auto& values = std::get<SoundSpeedSection>(std::get<EnvironmentReadResult>(outcome).field).speed;
         EXPECT_TRUE(std::all_of(values.begin(), values.end(), [](double value) { return std::isnan(value); }));
     }
 }
@@ -372,11 +372,11 @@ TEST(EnvironmentReaderTest, ReadsRepeatedGridColumnOnlyOnceAndAllowsSameReaderCo
     const auto outcome = reader.ReadSection(fixture.Spec(), {0.0, 0.0, 90.0, 1000.0});
     ASSERT_TRUE(std::holds_alternative<EnvironmentReadResult>(outcome));
     const auto& field = std::get<SoundSpeedSection>(std::get<EnvironmentReadResult>(outcome).field);
-    ASSERT_EQ(field.rangeM.size(), 2U);
+    ASSERT_EQ(field.range.size(), 2U);
     EXPECT_EQ(g_columnReads.load(), 1U);
-    for (std::size_t depth = 0; depth < field.depthM.size(); ++depth) {
-        const auto first = field.speedMps[depth * 2];
-        const auto second = field.speedMps[depth * 2 + 1];
+    for (std::size_t depth = 0; depth < field.depth.size(); ++depth) {
+        const auto first = field.speed[depth * 2];
+        const auto second = field.speed[depth * 2 + 1];
         EXPECT_TRUE(first == second || (std::isnan(first) && std::isnan(second)));
     }
     auto first =

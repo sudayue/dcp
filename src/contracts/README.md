@@ -4,9 +4,7 @@ Platform、插件、通信适配共享同一份业务值，按完整功能集中
 
 | 入口 | 职责 |
 |---|---|
-| PluginContract | 发布身份、operation、完整定义、实际能力、广告和共同匹配规则 |
-| PluginId、BuiltinPlugins | 规范逻辑身份、Model 组合键及内置 HTTP 别名，不包含运行状态 |
-| PayloadContract | 明确编码与算法边界的拥有型内存字节 |
+| PluginContract | 发布身份、operation、编码、完整定义、实际能力、广告、Model 组合键和共同匹配规则 |
 | ExecutionContract | 调用、绑定、子调用、授权、正式结果、回执、进度和退出事实 |
 
 PluginDefinition 由 release、displayName、operations、limits 组成；PluginAdvertisement 组合定义与
@@ -15,18 +13,25 @@ PluginCapabilities。宿主、平台及 Codec 直接使用这些值，不另建�
 只比较发布身份和有序操作合同。目录租约、路由、负载、授权及冲突处理由业务服务维护。
 来源分类已删除；adapter 仅用于静态身份和具体加载，不进入公共合同、RPC、HTTP 或运维投影。
 
-ExecutionPayload 拥有明确编码与内存字节，采用移动语义。Bytes 借用正文，TakeBytes 转移所有权。
+逻辑身份使用拥有型 std::string；ValidatePluginRelease、ValueFormat 和 MakeModelPluginId
+集中维护字段校验、文本格式和 Model 组合身份。HTTP 的 acoustic 别名在入口转换为 dcp.acoustic。
+ExecutionRequest 的 inputEncoding/inputData 及 ExecutionSuccess 的 resultEncoding/resultData
+直接表达编码和拥有型原始字节；两者仅可移动，成功结果另持有实际实例回执。
 本地文件载荷属于 payload；纯值合同不持有路径、文件句柄或运行时消费权。
 ValueFormat 维护标识和 SHA-256 的共享文本格式；PluginVersion 维护简写、预发布及构建标记的语义排序。
 PluginOperation 唯一维护 inputEncoding/outputEncoding，缺失与未知编码拒绝；Payload 不拥有编码。
 PluginSelection 只保存发布与操作，PluginReleaseSnapshot 是根接纳时冻结的最高在线发布映射，整树共享。
 
-ExecutionRequest 只含 requestId、operation 和算法输入；未绑定调用、父来源申请和完整绑定分别表达。
+ExecutionRequest 只含 requestId、operation、inputEncoding 和 inputData；未绑定调用、父来源申请和完整绑定分别表达。
 执行授权只带身份、合同、预算和真实长度，不伪造零字节载荷。正式成功拥有有效载荷与实际实例回执，
 失败拥有错误码、诊断和执行事实；候选结果留在插件 framework。返回、取消和真正排空分别表达。
 TaskReport 只记录交付的编码、真实长度、回执或失败，TaskOutcome 在 transport 持有本地正文。
 任务树、状态更新、线程和生命周期不进入公共合同。
 
+数据成员不含单位后缀。inputSize、maxInputSize、maxQueuedSize 和 maxResultSize 使用字节，
+remainingTimeout 使用毫秒；字段注释维护单位及默认值，不通过名字推测换算。
+maxQueued 仍表示任务数量，与 maxQueuedSize 的排队输入容量分别约束。
+
 所有值仍属于单一 dcp_execution_contract 目标，不依赖 payload、transport 或宿主实现。
-公共 Proto 在 protocol 独立生成 RPC v9；Codec 属于 transport，生成头不传播到插件作者接口。
+公共 Proto 在 protocol 按登记、任务执行、生命周期和 Workflow 独立生成 RPC v10；Codec 属于 transport，生成头不传播到插件作者接口。
 不新增可安装 C++ SDK，不保留旧头文件或兼容别名。

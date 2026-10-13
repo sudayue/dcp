@@ -277,8 +277,9 @@ std::optional<ModelPackage> ModelPackage::Read(const fs::path& directory, std::s
         package.algorithms.erase(
             std::unique(package.algorithms.begin(), package.algorithms.end()), package.algorithms.end()
         );
-        package.maxPayloadBytes = ReadSize(metadata, "max_payload_bytes", package.maxPayloadBytes);
-        package.maxResultBytes = ReadSize(metadata, "max_result_bytes", package.maxResultBytes);
+        // 外部 Model 包保持既有文件格式；只在入口读取旧键，内部合同与公开描述使用不带单位的容量名。
+        package.maxPayloadSize = ReadSize(metadata, "max_payload_bytes", package.maxPayloadSize);
+        package.maxResultSize = ReadSize(metadata, "max_result_bytes", package.maxResultSize);
         package.maxRunning = ReadSize(metadata, "max_concurrency", package.maxRunning);
         package.maxQueued = ReadSize(metadata, "max_queue_depth", package.maxQueued, true);
         package.packageDigest = ComputeDigest(package.directory);

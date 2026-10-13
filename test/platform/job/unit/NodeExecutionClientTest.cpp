@@ -1,4 +1,4 @@
-/** @brief 控制端到节点的 v9 正式发布客户端与流所有权测试。 */
+/** @brief 控制端到节点的 v10 正式发布客户端与流所有权测试。 */
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -17,9 +17,10 @@
 #include <gtest/gtest.h>
 
 #include "job/NodeExecutionClient.h"
-#include "node_execution_v9.pb.h"
+#include "node_execution_v10.pb.h"
 #include "support/InvocationTestSupport.h"
 #include "support/WorkerTaskTestServer.h"
+#include "task_lifecycle_v10.pb.h"
 
 namespace dcp {
 using dcp::execution_contract::ExecutionFailure;
@@ -48,13 +49,18 @@ using execution_contract::ExecutionOutcome;
 using namespace std::chrono_literals;
 
 /** @brief 只注入已接纳发布的应答故障和原任务查询，不模拟调度或计算队列。 */
-class PublicationConfirmationService final : public node::v9::NodeExecutionService
+class PublicationConfirmationService final : public node::v10::NodeExecutionService,
+                                             public execution::v10::ExecutionControlService
 {
 public:
     explicit PublicationConfirmationService(std::shared_ptr<storage::FileStore> files)
         : m_streams(TaskStreamOptions{std::move(files)})
     {
-        if (m_server.AddService(this, brpc::SERVER_DOESNT_OWN_SERVICE) != 0 ||
+        if (m_server.AddService(static_cast<node::v10::NodeExecutionService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) !=
+                0 ||
+            m_server.AddService(
+                static_cast<execution::v10::ExecutionControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
+            ) != 0 ||
             m_server.Start("127.0.0.1:0", nullptr) != 0) {
             throw std::runtime_error("发布确认测试服务启动失败");
         }
@@ -68,67 +74,73 @@ public:
     }
     std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
     void PublishTask(
-        google::protobuf::RpcController* raw, const task_stream::v9::TaskStreamOpenRequest* request,
-        task_stream::v9::TaskStreamOpenResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const task::v10::BoundTaskHeader* request,
+        task::v10::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         ++publications;
         std::string error;
-        auto metadata = protocol::v9::ReadStreamAuthorization(request->invocation(), 16 * 1024 * 1024, error);
+        auto metadata = protocol::v10::ReadStreamAuthorization(*request, 16 * 1024 * 1024, error);
         if (!metadata) {
             raw->SetFailed(error);
             return;
         }
         publishedTaskId = metadata->binding.taskId;
-        TaskStreamContext context;
-        context.requestId = metadata->requestId;
-        context.selection = metadata->selection;
-        context.inputEncoding = metadata->inputEncoding;
-        context.outputEncoding = PayloadEncoding::kProtobuf;
-        context.pluginInstanceId = metadata->binding.pluginInstanceId;
-        context.inputBytes = metadata->inputBytes;
-        context.maxInputBytes = 16 * 1024 * 1024;
-        context.maxResultBytes = metadata->maxResultBytes;
-        context.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(metadata->remainingTimeoutMs);
-        auto session = m_streams.Accept(
-            *static_cast<brpc::Controller*>(raw), std::move(context),
-            [this](TaskRequest, const TaskDone& complete) {
-                ++executions;
-                complete(TaskOutcome::Failed(ExecutionCode::kInternal, "应答不确定时不应发送输入"));
-            }
-        );
+        TaskStreamContract contract;
+        contract.request.requestId = metadata->requestId;
+        contract.selection = metadata->selection;
+        contract.inputEncoding = metadata->inputEncoding;
+        contract.outputEncoding = PayloadEncoding::kProtobuf;
+        contract.pluginInstanceId = metadata->binding.pluginInstanceId;
+        contract.request.inputSize = metadata->inputSize;
+        contract.request.maxInputSize = 16 * 1024 * 1024;
+        contract.request.maxResultSize = metadata->maxResultSize;
+        contract.request.deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(metadata->remainingTimeout);
+        TaskStreamExecutorCallbacks callbacks;
+        callbacks.execute = [this](TaskRequest, const TaskDone& complete) {
+            ++executions;
+            complete(TaskOutcome::Failed(ExecutionCode::kInternal, "应答不确定时不应发送输入"));
+        };
+        auto session =
+            m_streams.Accept(*static_cast<brpc::Controller*>(raw), std::move(contract), std::move(callbacks));
         EXPECT_TRUE(session);
-        response->set_protocol_version(invalidPublicationResponse ? 99 : 9);
-        response->set_accepted(bool(session));
+
+        if (session && !invalidPublicationResponse) {
+            response->set_remaining_timeout(metadata->remainingTimeout);
+        }
         if (!invalidPublicationResponse) {
             static_cast<brpc::Controller*>(raw)->SetFailed(brpc::EEOF, "发布已接纳后丢失应答");
         }
     }
     void QueryExecutionState(
-        google::protobuf::RpcController*, const execution::v9::ExecutionControlRequest* request,
-        execution::v9::ExecutionStateResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const execution::v10::QueryExecutionStateRequest* request,
+        execution::v10::ExecutionStateResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         ++queries;
         queriedTaskId = request->task_id();
         queriedNodeId = request->expected_instance_id();
-        if (queryDelayMs > 0) {
-            bthread_usleep(static_cast<long long>(queryDelayMs) * 1000);
+        if (queryDelay > 0) {
+            bthread_usleep(static_cast<long long>(queryDelay) * 1000);
         }
         if (queryRelease.valid()) {
             queryEntered.set_value();
             queryRelease.wait();
         }
-        EXPECT_EQ(request->protocol_version(), 9U);
-        response->set_protocol_version(invalidQueryResponse ? 99 : 9);
-        response->set_known(known);
+
+        if (invalidQueryResponse) {
+            return;
+        }
         if (known) {
-            protocol::v9::WriteExecutionState(
+            protocol::v10::WriteExecutionState(
                 {wrongTask ? GenerateUuidV4() : publishedTaskId, phase, ExecutionCode::kNotDispatched, {}, {}},
                 response->mutable_state()
             );
+        } else {
+            response->set_unknown(true);
         }
     }
 
@@ -136,7 +148,7 @@ public:
     bool wrongTask = false;
     bool invalidQueryResponse = false;
     bool invalidPublicationResponse = false;
-    int queryDelayMs = 0;
+    int queryDelay = 0;
     execution_contract::ExecutionPhase phase = execution_contract::ExecutionPhase::kDrained;
     std::atomic<int> publications{0};
     std::atomic<int> queries{0};
@@ -161,7 +173,7 @@ protected:
         m_directory = std::filesystem::temp_directory_path() / ("dcp-node-client-" + GenerateUuidV4());
         storage::FileStoreOptions options;
         options.directory = m_directory;
-        options.minFreeBytes = 0;
+        options.minFreeSize = 0;
         m_files = std::make_shared<storage::FileStore>(options);
         m_streams = std::make_unique<TaskStream>(TaskStreamOptions{m_files});
     }
@@ -202,8 +214,7 @@ protected:
         };
         const auto metadata = test::Authorization(invocation);
         client.ExecuteTaskAsync(
-            target, metadata, payload::Payload(std::move(invocation.request.input).TakeBytes()), deadline, *m_streams,
-            {},
+            target, metadata, payload::Payload(std::move(invocation.request.inputData)), deadline, *m_streams, {},
             [done = std::move(done)](TaskOutcome outcome) mutable {
                 if (auto* success = std::get_if<TaskSuccess>(&outcome.value)) {
                     auto bytes = std::move(success->result).TakeBytes(64 * 1024 * 1024);
@@ -212,7 +223,7 @@ protected:
                         return;
                     }
                     done(ExecutionOutcome::Succeeded(
-                        {success->resultEncoding, std::get<std::string>(std::move(bytes))}, std::move(outcome.message),
+                        success->resultEncoding, std::get<std::string>(std::move(bytes)), std::move(outcome.message),
                         std::move(success->receipt)
                     ));
                 } else {
@@ -238,10 +249,10 @@ TEST_F(NodeExecutionClientTest, EvictionPreservesBorrowedChannelAndLateFailureCa
     ASSERT_NE(old, replacement);
     NodeExecutionClientTestPeer::Evict(client, Target(), old);
     EXPECT_EQ(replacement, NodeExecutionClientTestPeer::Acquire(client, Target()));
-    node::v9::NodeExecutionService_Stub stub(old.get());
-    node::v9::WorkerProbeRequest request;
-    request.set_protocol_version(9);
-    node::v9::WorkerProbeResponse response;
+    node::v10::NodeExecutionService_Stub stub(old.get());
+    node::v10::WorkerProbeRequest request;
+
+    node::v10::WorkerProbeResponse response;
     brpc::Controller controller;
     controller.set_max_retry(0);
     stub.WorkerProbe(&controller, &request, &response, nullptr);
@@ -256,8 +267,8 @@ TEST_F(NodeExecutionClientTest, BinaryInputAndStructuredAlgorithmFailureRemainSe
     const std::string bytes("a\0z", 3);
     const auto success = Start(client, bytes).get();
     EXPECT_TRUE(success.IsSucceeded());
-    EXPECT_EQ(std::get<ExecutionSuccess>(success.value).result.Bytes(), bytes);
-    EXPECT_EQ(std::get<ExecutionSuccess>(success.value).result.Encoding(), PayloadEncoding::kProtobuf);
+    EXPECT_EQ(std::get<ExecutionSuccess>(success.value).resultData, bytes);
+    EXPECT_EQ(std::get<ExecutionSuccess>(success.value).resultEncoding, PayloadEncoding::kProtobuf);
     m_server.code = ExecutionCode::kExecutionFailed;
     m_server.diagnostics = "原算法诊断";
     m_server.externalCode = 17;
@@ -283,6 +294,54 @@ TEST_F(NodeExecutionClientTest, AnotherValidPluginReceiptCannotSatisfyPinnedDest
     EXPECT_EQ(outcome.Code(), ExecutionCode::kTransportFailure);
     EXPECT_TRUE(outcome.ExecutionMayContinue());
     EXPECT_EQ(m_server.calls.load(), 1);
+}
+
+TEST_F(NodeExecutionClientTest, MismatchedNodeBindingIsRejectedBeforeOpeningRpc)
+{
+    NodeExecutionClient client;
+    auto invocation = test::TestInvocation();
+    const auto taskId = GenerateUuidV4();
+    invocation.binding = {taskId, taskId, GenerateUuidV4(), m_server.instanceId, m_server.instanceId};
+    const auto metadata = test::Authorization(invocation);
+    auto target = Target();
+    target.nodeInstanceId = GenerateUuidV4();
+    std::promise<TaskOutcome> completion;
+    auto result = completion.get_future();
+    client.ExecuteTaskAsync(
+        target, metadata, payload::Payload(invocation.request.inputData), std::chrono::steady_clock::now() + 1s,
+        *m_streams, {}, [&completion](TaskOutcome outcome) { completion.set_value(std::move(outcome)); }
+    );
+    ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
+    const auto refused = result.get();
+    EXPECT_EQ(refused.Code(), ExecutionCode::kInstanceMismatch);
+    EXPECT_TRUE(refused.WasNotStarted());
+    EXPECT_FALSE(refused.ExecutionMayContinue());
+    EXPECT_EQ(m_server.calls.load(), 0);
+    EXPECT_EQ(client.ChannelCount(), 0U);
+}
+
+TEST_F(NodeExecutionClientTest, MismatchedPinnedPluginBindingIsRejectedBeforeOpeningRpc)
+{
+    NodeExecutionClient client;
+    auto invocation = test::TestInvocation();
+    const auto taskId = GenerateUuidV4();
+    invocation.binding = {taskId, taskId, GenerateUuidV4(), m_server.instanceId, m_server.instanceId};
+    const auto metadata = test::Authorization(invocation);
+    auto target = Target();
+    target.pluginInstanceId = GenerateUuidV4();
+    std::promise<TaskOutcome> completion;
+    auto result = completion.get_future();
+    client.ExecuteTaskAsync(
+        target, metadata, payload::Payload(invocation.request.inputData), std::chrono::steady_clock::now() + 1s,
+        *m_streams, {}, [&completion](TaskOutcome outcome) { completion.set_value(std::move(outcome)); }
+    );
+    ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
+    const auto refused = result.get();
+    EXPECT_EQ(refused.Code(), ExecutionCode::kInstanceMismatch);
+    EXPECT_TRUE(refused.WasNotStarted());
+    EXPECT_FALSE(refused.ExecutionMayContinue());
+    EXPECT_EQ(m_server.calls.load(), 0);
+    EXPECT_EQ(client.ChannelCount(), 0U);
 }
 TEST_F(NodeExecutionClientTest, EveryStructuredExecutionFailureIsPreserved)
 {
@@ -325,7 +384,7 @@ TEST_F(NodeExecutionClientTest, CapacityAndRpcFailuresUseSingleAttemptAndCorrect
 TEST_F(NodeExecutionClientTest, TimeoutKeepsChannelAndMarksAlgorithmUncertainty)
 {
     NodeExecutionClient client({100, 20});
-    m_server.delayMs = 100;
+    m_server.delay = 100;
     const auto outcome = Start(client).get();
     EXPECT_EQ(outcome.Code(), ExecutionCode::kTimeout);
     EXPECT_TRUE(outcome.ExecutionMayContinue());
@@ -456,7 +515,7 @@ TEST_F(NodeExecutionClientTest, RetiredPublicationChannelLivesThroughQueryAndCli
 TEST_F(NodeExecutionClientTest, ConfirmationQueryUsesOriginalDeadlineAndCannotTreatItsTimeoutAsExit)
 {
     PublicationConfirmationService server(m_files);
-    server.queryDelayMs = 200;
+    server.queryDelay = 200;
     NodeExecutionClient client({100, 20});
     auto target = Target();
     target.endpoint = server.Endpoint();
@@ -486,7 +545,7 @@ TEST_F(NodeExecutionClientTest, ConflictingReceiptIsRejectedAndOldRemovalCannotE
     EXPECT_EQ(client.ChannelCount(), 1U);
     m_server.wrongRequestId = true;
     const auto malformed = Start(client).get();
-    EXPECT_EQ(malformed.Code(), ExecutionCode::kTransportFailure);
+    EXPECT_EQ(malformed.Code(), ExecutionCode::kInstanceMismatch);
     EXPECT_TRUE(malformed.ExecutionMayContinue());
 }
 TEST_F(NodeExecutionClientTest, RequestAndChannelSurviveClientDestructionAndReturnOnlyOnce)
@@ -499,7 +558,7 @@ TEST_F(NodeExecutionClientTest, RequestAndChannelSurviveClientDestructionAndRetu
     ASSERT_EQ(entered.wait_for(1s), std::future_status::ready);
     client.reset();
     release.set_value();
-    EXPECT_EQ(std::get<ExecutionSuccess>(result.get().value).result.Bytes(), std::string("owned\0input", 11));
+    EXPECT_EQ(std::get<ExecutionSuccess>(result.get().value).resultData, std::string("owned\0input", 11));
     EXPECT_EQ(m_server.calls.load(), 1);
 }
 TEST_F(NodeExecutionClientTest, InvalidTargetAndExpiredDeadlineAreRejectedBeforeSending)
@@ -530,10 +589,10 @@ TEST_F(NodeExecutionClientTest, InvalidTargetAndExpiredDeadlineAreRejectedBefore
 TEST(NodeExecutionClientOptionsTest, RejectsInvalidTimeoutsBeforeDispatch)
 {
     NodeExecutionClientOptions options;
-    options.connectTimeoutMs = 0;
+    options.connectTimeout = 0;
     EXPECT_THROW({ NodeExecutionClient client(options); }, std::invalid_argument);
     options = {};
-    options.timeoutMs = -1;
+    options.timeout = -1;
     EXPECT_THROW({ NodeExecutionClient client(options); }, std::invalid_argument);
 }
 

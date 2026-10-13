@@ -27,7 +27,7 @@ public:
     bool Start();
     /** @brief 接纳有界任务；失败不入队，接纳后的启动异常交付 complete */
     bool TrySubmit(
-        TaskStart start, TaskDone complete, std::function<void()> cancel, std::size_t payloadBytes,
+        TaskStart start, TaskDone complete, std::function<void()> cancel, std::size_t payloadSize,
         std::string jobId = {}
     );
     /** @brief 撤销指定未派发Job并锁外释放输入；已经派发返回false，实际执行由任务树取消。 */
@@ -37,7 +37,7 @@ public:
     /** @brief 排空完成尾部和派发设施；不得在自身启动或完成函数中调用 */
     void Stop();
     std::size_t QueuedTaskCount() const;
-    std::size_t QueuedPayloadBytes() const;
+    std::size_t QueuedPayloadSize() const;
     std::size_t InflightTaskCount() const;
 
 private:

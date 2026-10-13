@@ -14,7 +14,7 @@
 
 #include "ExecutorOutcome.h"
 #include "contracts/ExecutionContract.h"
-#include "contracts/PluginId.h"
+#include "contracts/PluginContract.h"
 
 namespace dcp::plugin {
 /** @brief 装配层注入的异步调用；拥有输入，完成可内联且完成责任只交付一次。 */
@@ -70,15 +70,15 @@ public:
         std::function<std::optional<CallFailure>(std::size_t, execution_contract::ExecutionOutcome&&)>;
 
     /** @brief 发起一个调用；等待让出父 activity，完整结果返回前恢复 activity。
-     * maxResultBytes 缺失时使用父预算；显式预算必须为正，仍由平台复核容量。
+     * maxResultSize 单位为字节；缺失时使用父预算，显式预算必须为正，仍由平台复核容量。
      */
     execution_contract::ExecutionOutcome Call(
-        std::string_view operation, std::string parameters, std::optional<std::size_t> maxResultBytes = std::nullopt
+        std::string_view operation, std::string parameters, std::optional<std::size_t> maxResultSize = std::nullopt
     ) const;
     /** @brief 有界小集合，结果保持输入顺序；所有参数所有权转移给运行时。 */
     std::vector<execution_contract::ExecutionOutcome> Call(
         std::string_view operation, std::vector<std::string> parameters, CallOptions options = {},
-        std::optional<std::size_t> maxResultBytes = std::nullopt
+        std::optional<std::size_t> maxResultSize = std::nullopt
     ) const;
     /** @brief 惰性窗口；准备和消费串行运行于父 activity，通信回调不保存业务闭包。
      * consume 返回失败或抛异常时记录该项；StopPending 阻止随后派发。
@@ -87,18 +87,18 @@ public:
     CallSummary Call(
         std::string_view operation, std::size_t count, InputPreparer prepare, ResultConsumer consume,
         CallOptions options = {4, CallFailurePolicy::kStopPending},
-        std::optional<std::size_t> maxResultBytes = std::nullopt
+        std::optional<std::size_t> maxResultSize = std::nullopt
     ) const;
 
 private:
     friend class WorkflowContext;
-    PluginCaller(const WorkflowContext& context, PluginId pluginId);
+    PluginCaller(const WorkflowContext& context, std::string pluginId);
     execution_contract::ExecutionCall MakeCall(
-        std::string_view operation, std::string parameters, std::size_t maxResultBytes
+        std::string_view operation, std::string parameters, std::size_t maxResultSize
     ) const;
     std::size_t ResultBudget(std::optional<std::size_t> requested) const;
     const WorkflowContext& m_context;
-    PluginId m_pluginId;
+    std::string m_pluginId;
 };
 
 /** @brief 仅借用当前工作流会话；不得跨线程共享或越过 ExecuteWorkflow 返回。
@@ -119,7 +119,7 @@ public:
     /** @brief Runtime 装配入口，插件作者从 ExecuteWorkflow 参数取得上下文。 */
     WorkflowContext(
         CallPort call, std::function<bool()> stopRequested, std::function<void(WorkflowProgress)> progress,
-        LazyCallPort lazyCall = {}, std::size_t maxResultBytes = 64 * 1024 * 1024, std::string rootTaskId = {},
+        LazyCallPort lazyCall = {}, std::size_t maxResultSize = 64 * 1024 * 1024, std::string rootTaskId = {},
         std::string taskId = {}
     );
     WorkflowContext(const WorkflowContext&) = delete;
@@ -128,12 +128,13 @@ public:
     WorkflowContext& operator=(WorkflowContext&&) = delete;
 
     /** @brief 获取逻辑插件调用入口；入口拥有插件 ID，借用当前上下文。 */
-    PluginCaller ForPlugin(const PluginId& pluginId) const;
+    PluginCaller ForPlugin(std::string_view pluginId) const;
     const std::string& RootTaskId() const noexcept { return m_rootTaskId; }
     const std::string& TaskId() const noexcept { return m_taskId; }
     bool StopRequested() const;
     /** @brief 本次调用已接纳的最终结果上限，业务分配/编码前据此预估。 */
-    std::size_t MaxResultBytes() const noexcept { return m_maxResultBytes; }
+    /** @brief 本工作流结果容量上限，单位字节。 */
+    std::size_t MaxResultSize() const noexcept { return m_maxResultSize; }
     void ReportProgress(WorkflowProgress progress) const;
 
 private:
@@ -148,7 +149,7 @@ private:
     LazyCallPort m_lazyCall;
     std::function<bool()> m_stopRequested;
     std::function<void(WorkflowProgress)> m_progress;
-    std::size_t m_maxResultBytes;
+    std::size_t m_maxResultSize;
 };
 
 /** @brief Workflow 与同步计算分别表达，装配层以操作定义选择执行器。 */

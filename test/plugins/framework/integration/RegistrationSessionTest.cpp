@@ -19,19 +19,19 @@
 #include <gtest/gtest.h>
 
 #include "contracts/PluginContract.h"
-#include "plugin_registration_v9.pb.h"
+#include "plugin_registration_v10.pb.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "plugins/framework/registration/RegistrationSession.h"
 
 namespace dcp {
 namespace {
 
-class FakeRegistry final : public dcp::node::v9::PluginRegistrationService
+class FakeRegistry final : public dcp::node::v10::PluginRegistrationService
 {
 public:
     void RegisterPlugin(
-        google::protobuf::RpcController*, const dcp::node::v9::RegisterPluginRequest*,
-        dcp::node::v9::RegisterPluginResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::common::v10::RegisterPluginRequest*,
+        dcp::common::v10::RegisterPluginResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -45,25 +45,25 @@ public:
         int failures = m_failuresRemaining.load(std::memory_order_relaxed);
         if (failures > 0) {
             m_failuresRemaining.fetch_sub(1, std::memory_order_relaxed);
-            response->set_protocol_version(9);
+
             response->set_success(false);
             response->set_message("模拟注册失败");
             return;
         }
         m_registered.store(true, std::memory_order_release);
-        response->set_protocol_version(9);
+
         response->set_success(true);
         response->set_message("ok");
     }
 
     void PluginHeartbeat(
-        google::protobuf::RpcController*, const dcp::node::v9::PluginHeartbeatRequest*,
-        dcp::node::v9::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::common::v10::PluginHeartbeatRequest*,
+        dcp::common::v10::PluginHeartbeatResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
         m_heartbeatCount.fetch_add(1, std::memory_order_relaxed);
-        response->set_protocol_version(9);
+
         response->set_registered(m_registered.exchange(true, std::memory_order_acq_rel));
     }
 
@@ -110,7 +110,7 @@ public:
     {
         brpc::ServiceOptions options;
         options.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-        return m_server.AddService(static_cast<dcp::node::v9::PluginRegistrationService*>(&m_service), options) == 0 &&
+        return m_server.AddService(static_cast<dcp::node::v10::PluginRegistrationService*>(&m_service), options) == 0 &&
                m_server.Start("127.0.0.1:0", nullptr) == 0;
     }
 

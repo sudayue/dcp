@@ -86,7 +86,8 @@ protected:
         };
         value.request.requestId = GenerateUuidV4();
         value.request.operation = operation;
-        value.request.input = {execution_contract::PayloadEncoding::kJson, {}};
+        value.request.inputEncoding = execution_contract::PayloadEncoding::kJson;
+        value.request.inputData = {};
         return value;
     }
     // 测试执行器只保存有界值回调；任务权限始终走正式根与子元数据准入。
@@ -103,8 +104,8 @@ protected:
     {
         execution_contract::ChildCallMetadata metadata{
             {execution_contract::MakePluginSelection(invocation), invocation.request.requestId,
-             invocation.request.input.ByteSize(), invocation.remainingTimeoutMs, invocation.maxResultBytes,
-             invocation.request.input.Encoding()},
+             invocation.request.inputData.size(), invocation.remainingTimeout, invocation.maxResultSize,
+             invocation.request.inputEncoding},
             invocation.callerTaskId,
             invocation.expectedNodeInstanceId,
             invocation.requesterInstanceId,
@@ -123,7 +124,7 @@ protected:
             throw std::logic_error("测试子任务转发权没有接纳");
         }
         BoundExecution bound{task->Metadata().selection.release, std::move(invocation.request),
-                             invocation.remainingTimeoutMs,      invocation.maxResultBytes,
+                             invocation.remainingTimeout,        invocation.maxResultSize,
                              task->Metadata().binding,           {}};
         auto delivered = std::make_shared<std::atomic<bool>>(false);
         m_issued.push_back(
@@ -172,7 +173,7 @@ protected:
         const auto invocation = Invocation("compute");
         return {
             {execution_contract::MakePluginSelection(invocation), invocation.request.requestId, 4096, 120000, 8192,
-             invocation.request.input.Encoding()},
+             invocation.request.inputEncoding},
             IssuedScope(0),
             m_nodeId,
             m_nodeId,
@@ -223,16 +224,16 @@ TEST_F(TaskCoordinatorTest, PreparedChildOwnsCreditBeforeBodyAndAbandonmentClose
     ASSERT_TRUE(std::holds_alternative<std::shared_ptr<TaskCoordinator::Task>>(prepared));
     auto task = std::get<std::shared_ptr<TaskCoordinator::Task>>(std::move(prepared));
     auto metadata = task->Metadata();
-    EXPECT_EQ(metadata.inputBytes, 4096U);
+    EXPECT_EQ(metadata.inputSize, 4096U);
     EXPECT_EQ(metadata.binding.rootTaskId, m_issued[0].invocation.binding.rootTaskId);
     EXPECT_EQ(m_tasks->Snapshot().activeCalls, 2U);
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 1U);
-    EXPECT_FALSE(m_tasks->AuthorizeExecution(metadata));
+    EXPECT_FALSE(m_tasks->ConfirmTaskBinding(metadata));
     task.reset();
     EXPECT_EQ(m_tasks->Snapshot().activeCalls, 1U);
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 0U);
     auto abandoned = metadata;
-    EXPECT_TRUE(m_tasks->AuthorizeExecution(abandoned));
+    EXPECT_TRUE(m_tasks->ConfirmTaskBinding(abandoned));
     EXPECT_EQ(m_issued.size(), 1U);
 }
 
@@ -272,7 +273,7 @@ TEST_F(TaskCoordinatorTest, InternalCrossPluginDeclarationContainsIdAndReusesRoo
     m_tasks = std::make_unique<TaskCoordinator>(
         GenerateUuidV4(), *m_nodes, std::move(port),
         std::vector<TaskDependencyPolicy>{
-            {PluginId(m_descriptor.release.pluginId), {PluginId(external.release.pluginId)}}
+            {std::string(m_descriptor.release.pluginId), {std::string(external.release.pluginId)}}
         }
     );
     StartRoot();
@@ -344,7 +345,7 @@ TEST_F(TaskCoordinatorTest, NextNativeChildWaitsForReturnedCreditBeforeAndAfterD
     first->ObserveReturned();
     EXPECT_EQ(m_tasks->Snapshot().returnedExecutions, 1U);
     auto unfinished = first->Metadata();
-    EXPECT_FALSE(m_tasks->AuthorizeExecution(unfinished));
+    EXPECT_FALSE(m_tasks->ConfirmTaskBinding(unfinished));
     auto metadata = ChildMetadata();
     auto next = std::async(std::launch::async, [this, metadata] {
         return m_tasks->PrepareChildTask(metadata, TaskTimePoint::clock::now() + 2s);
@@ -458,10 +459,10 @@ TEST_F(TaskCoordinatorTest, CancellingChildClosesDescendantsButPreservesRootAndS
     auto siblingMetadata = test::Authorization(m_issued[3].invocation);
     auto parentMetadata = test::Authorization(m_issued[1].invocation);
     auto leafMetadata = test::Authorization(m_issued[2].invocation);
-    EXPECT_FALSE(test::Authorize(*m_tasks, rootMetadata, 0));
-    EXPECT_FALSE(test::Authorize(*m_tasks, siblingMetadata, 0));
-    EXPECT_TRUE(test::Authorize(*m_tasks, parentMetadata, 0));
-    EXPECT_TRUE(test::Authorize(*m_tasks, leafMetadata, 0));
+    EXPECT_FALSE(test::ConfirmBinding(*m_tasks, rootMetadata, 0));
+    EXPECT_FALSE(test::ConfirmBinding(*m_tasks, siblingMetadata, 0));
+    EXPECT_TRUE(test::ConfirmBinding(*m_tasks, parentMetadata, 0));
+    EXPECT_TRUE(test::ConfirmBinding(*m_tasks, leafMetadata, 0));
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 1U);
     EXPECT_TRUE(m_tasks->ReportExecutionExited(leafScope));
     m_issued[2].done = {};
@@ -529,21 +530,21 @@ TEST_F(TaskCoordinatorTest, ChildCannotExtendShorterParentDeadline)
 {
     StartRoot();
     auto parent = test::Child(Invocation("workflow"));
-    parent.remainingTimeoutMs = 1000;
+    parent.remainingTimeout = 1000;
     parent.callerTaskId = m_issued[0].invocation.binding.taskId;
     const auto parentDeadline = TaskTimePoint::clock::now() + 1s;
     InvokeChild(std::move(parent), parentDeadline, [](ExecutionOutcome) {});
     ASSERT_EQ(m_issued.size(), 2U);
     auto child = test::Child(Invocation("compute"));
-    child.remainingTimeoutMs = 120000;
+    child.remainingTimeout = 120000;
     child.callerTaskId = m_issued[1].invocation.binding.taskId;
     InvokeChild(std::move(child), TaskTimePoint::clock::now() + 120s, [](ExecutionOutcome) {});
     ASSERT_EQ(m_issued.size(), 3U);
     EXPECT_LE(m_issued[2].deadline, parentDeadline);
     auto metadata = test::Authorization(m_issued[2].invocation);
-    metadata.remainingTimeoutMs = 120000;
-    EXPECT_FALSE(test::Authorize(*m_tasks, metadata, 0));
-    EXPECT_LE(metadata.remainingTimeoutMs, 1000U);
+    metadata.remainingTimeout = 120000;
+    EXPECT_FALSE(test::ConfirmBinding(*m_tasks, metadata, 0));
+    EXPECT_LE(metadata.remainingTimeout, 1000U);
 }
 TEST_F(TaskCoordinatorTest, ExpiredShortParentCannotCreateMoreChildren)
 {
@@ -593,15 +594,15 @@ TEST_F(TaskCoordinatorTest, RootAndChildKeepOwnBindingAndRetainCapacityUntilBoth
     const auto workflowScope = IssuedScope(0);
     auto child = test::Child(Invocation("compute"));
     child.callerTaskId = workflowScope;
-    child.request.input.Bytes() = "子";
-    child.maxResultBytes = 32;
+    child.request.inputData = "子";
+    child.maxResultSize = 32;
     int childCompletions = 0;
     const auto deadline = TaskTimePoint::clock::now() + 120s;
     InvokeChild(std::move(child), deadline, [&](ExecutionOutcome) { ++childCompletions; });
 
     auto root = Invocation("compute_public");
-    root.request.input.Bytes() = "root";
-    root.maxResultBytes = 64;
+    root.request.inputData = "root";
+    root.maxResultSize = 64;
     const auto rootId = GenerateUuidV4();
     ASSERT_FALSE(m_tasks->AdmitRoot(rootId, root, deadline));
     int rootCompletions = 0;
@@ -618,11 +619,11 @@ TEST_F(TaskCoordinatorTest, RootAndChildKeepOwnBindingAndRetainCapacityUntilBoth
         EXPECT_EQ(m_issued[index].invocation.binding.nodeInstanceId, m_nodeId);
         EXPECT_EQ(m_issued[index].invocation.binding.pluginInstanceId, m_pluginId);
         auto metadata = test::Authorization(m_issued[index].invocation);
-        const auto inputBytes = metadata.inputBytes;
-        EXPECT_FALSE(test::Authorize(*m_tasks, metadata, inputBytes));
-        EXPECT_TRUE(test::Authorize(*m_tasks, metadata, inputBytes + 1));
-        ++metadata.maxResultBytes;
-        EXPECT_TRUE(test::Authorize(*m_tasks, metadata, inputBytes));
+        const auto inputSize = metadata.inputSize;
+        EXPECT_FALSE(test::ConfirmBinding(*m_tasks, metadata, inputSize));
+        EXPECT_TRUE(test::ConfirmBinding(*m_tasks, metadata, inputSize + 1));
+        ++metadata.maxResultSize;
+        EXPECT_TRUE(test::ConfirmBinding(*m_tasks, metadata, inputSize));
     }
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 2U);
     EXPECT_EQ(m_tasks->Snapshot().activeCalls, 3U);

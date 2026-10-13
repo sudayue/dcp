@@ -18,11 +18,12 @@
 #include "job/TaskCoordinator.h"
 #include "node/NodeService.h"
 #include "node/TaskControlRpcBinding.h"
-#include "node_execution_v9.pb.h"
+#include "node_execution_v10.pb.h"
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
 #include "support/NativeTaskTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
 #include "support/PluginCapabilitiesTestSupport.h"
+#include "task_lifecycle_v10.pb.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskInvocationClient.h"
 #include "transport/TaskStream.h"
@@ -31,7 +32,7 @@ namespace dcp {
 namespace {
 using namespace std::chrono_literals;
 
-class ChildWorker final : public node::v9::NodeExecutionService
+class ChildWorker final : public node::v10::NodeExecutionService
 {
 public:
     explicit ChildWorker(TaskStream& streams)
@@ -39,40 +40,43 @@ public:
     {
     }
     void PublishTask(
-        google::protobuf::RpcController* raw, const task_stream::v9::TaskStreamOpenRequest* request,
-        task_stream::v9::TaskStreamOpenResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const task::v10::BoundTaskHeader* request,
+        task::v10::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard completion(done);
         std::string error;
-        const auto metadata =
-            protocol::v9::ReadStreamAuthorization(request->invocation(), 4 * payload::kChunkBytes, error);
+        const auto metadata = protocol::v10::ReadStreamAuthorization(*request, 4 * payload::kChunkBytes, error);
         if (!metadata) {
             raw->SetFailed(error);
             return;
         }
-        TaskStreamContext context;
-        context.requestId = metadata->requestId;
-        context.selection = metadata->selection;
-        context.inputEncoding = metadata->inputEncoding;
-        context.outputEncoding = metadata->inputEncoding;
-        context.pluginInstanceId = metadata->binding.pluginInstanceId;
-        context.inputBytes = metadata->inputBytes;
-        context.maxResultBytes = metadata->maxResultBytes;
-        context.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(metadata->remainingTimeoutMs);
+        TaskStreamContract contract;
+        contract.request.requestId = metadata->requestId;
+        contract.selection = metadata->selection;
+        contract.inputEncoding = metadata->inputEncoding;
+        contract.outputEncoding = metadata->inputEncoding;
+        contract.pluginInstanceId = metadata->binding.pluginInstanceId;
+        contract.request.inputSize = metadata->inputSize;
+        contract.request.maxResultSize = metadata->maxResultSize;
+        contract.request.deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(metadata->remainingTimeout);
         const execution_contract::ExecutionReceipt receipt{
             metadata->selection.release, metadata->selection.operation, metadata->binding.pluginInstanceId
         };
-        auto session = streams.Accept(
-            *static_cast<brpc::Controller*>(raw), context,
-            [this, receipt](TaskRequest input, TaskDone done) {
-                ++calls;
-                inputWasFile = !input.input.IsMemory();
-                done(TaskOutcome::Succeeded(input.inputEncoding, std::move(input.input), "子结果已回传", receipt));
-            }
-        );
-        response->set_protocol_version(9);
-        response->set_accepted(session != nullptr);
+        TaskStreamExecutorCallbacks callbacks;
+        callbacks.execute = [this, receipt](TaskRequest input, TaskDone done) {
+            ++calls;
+            inputWasFile = !input.input.IsMemory();
+            done(TaskOutcome::Succeeded(input.inputEncoding, std::move(input.input), "子结果已回传", receipt));
+        };
+        auto session = streams.Accept(*static_cast<brpc::Controller*>(raw), std::move(contract), std::move(callbacks));
+
+        if (session) {
+            response->set_remaining_timeout(metadata->remainingTimeout);
+        } else {
+            response->mutable_error()->set_code(execution::v10::ExecutionError::UNAVAILABLE);
+        }
     }
     TaskStream& streams;
     std::atomic<int> calls{0};
@@ -92,9 +96,9 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
     } cleanup{directory};
     storage::FileStoreOptions options;
     options.directory = directory / "caller";
-    options.maxTotalBytes = 16 * payload::kChunkBytes;
-    options.maxFileBytes = 4 * payload::kChunkBytes;
-    options.minFreeBytes = 0;
+    options.maxTotalSize = 16 * payload::kChunkBytes;
+    options.maxFileSize = 4 * payload::kChunkBytes;
+    options.minFreeSize = 0;
     auto callerFiles = std::make_shared<storage::FileStore>(options);
     options.directory = directory / "worker";
     auto workerFiles = std::make_shared<storage::FileStore>(options);
@@ -140,7 +144,7 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
     TaskCoordinator tasks(controlId, nodes, std::move(port));
     execution_contract::ExecutionCall root;
     root.target = definition.release;
-    root.request = {GenerateUuidV4(), "parent", execution_contract::ExecutionPayload(schema, "")};
+    root.request = {GenerateUuidV4(), "parent", schema, ""};
     const auto rootId = GenerateUuidV4();
     const auto deadline = std::chrono::steady_clock::now() + 3s;
     ASSERT_FALSE(tasks.AdmitRoot(rootId, root, deadline));
@@ -151,14 +155,14 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
     PluginService pluginService({}, pluginDirectory);
     ASSERT_TRUE(pluginService.Start());
     ASSERT_TRUE(pluginDirectory
-                    .ReplaceVerified(test::EnabledRegistration(
+                    .RegisterPlugin(test::EnabledRegistration(
                         node_execution::RegisterPluginCommand{pluginId, endpoint, definition, "父调用测试"}
                     ))
                     .IsSuccess());
     NodeExecutionService nodeTasks({64}, pluginService);
     nodeTasks.ConfigureTasks(
         nodeId, [controlId] { return controlId; },
-        [&tasks](execution_contract::ExecutionAuthorization& metadata) { return tasks.AuthorizeExecution(metadata); }
+        [&tasks](execution_contract::ExecutionAuthorization& metadata) { return tasks.ConfirmTaskBinding(metadata); }
     );
     ASSERT_TRUE(nodeTasks.Start());
     const execution_contract::ExecutionAuthorization parentMetadata{
@@ -183,20 +187,22 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
     ASSERT_TRUE(nodeTasks.ConnectTask(parent.binding.taskId, pluginId));
     auto parentAuthorization = parentMetadata;
     parentAuthorization.requesterInstanceId = pluginId;
-    ASSERT_FALSE(nodeTasks.AuthorizeExecution(parentAuthorization));
+    ASSERT_FALSE(nodeTasks.ClaimExecution(parentAuthorization));
     std::get<std::shared_ptr<NodeExecutionService::Task>>(offered).reset();
 
     std::string childTaskId;
     TaskControlRpc rpc(
         tasks, controlId, 4 * payload::kChunkBytes,
         [channel, &childTaskId](
-            const NodeDispatchTarget& target, execution_contract::ExecutionAuthorization metadata, TaskTimePoint
+            const NodeDispatchTarget& target, execution_contract::ExecutionAuthorization metadata,
+            TaskStreamContract contract
         ) -> std::variant<TaskControlRpc::Dispatch, TaskReport> {
             childTaskId = metadata.binding.taskId;
             metadata.requesterInstanceId = metadata.binding.nodeInstanceId;
             TaskControlRpc::Dispatch dispatch;
-            dispatch.open = [channel, target,
-                             metadata](TaskRelay::Session& relay, TaskStreamContext&) -> std::optional<TaskReport> {
+            dispatch.contract = contract;
+            dispatch.open = [channel, target, metadata,
+                             contract](TaskRelay::Session& relay) -> std::variant<TaskStreamContract, TaskReport> {
                 brpc::Controller controller;
                 controller.set_timeout_ms(2000);
                 if (!relay.Bind(controller)) {
@@ -210,15 +216,15 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
                         "中转已关闭"
                     };
                 }
-                task_stream::v9::TaskStreamOpenRequest request;
-                protocol::v9::WriteStreamAuthorization(metadata, target.nodeInstanceId, request.mutable_invocation());
-                request.set_protocol_version(9);
-                task_stream::v9::TaskStreamOpenResponse response;
+                task::v10::BoundTaskHeader request;
+                protocol::v10::WriteStreamAuthorization(metadata, target.nodeInstanceId, &request);
+
+                task::v10::BoundTaskResponse response;
                 channel->CallMethod(
-                    node::v9::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"), &controller,
+                    node::v10::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"), &controller,
                     &request, &response, nullptr
                 );
-                if (controller.Failed() || !response.accepted()) {
+                if (controller.Failed() || response.result_case() != task::v10::BoundTaskResponse::kRemainingTimeout) {
                     return TaskReport{
                         execution_contract::ExecutionFailure{
                             execution_contract::ExecutionCode::kTransportFailure,
@@ -229,13 +235,13 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
                         "下游握手失败：" + controller.ErrorText()
                     };
                 }
-                return std::nullopt;
+                return contract;
             };
             return dispatch;
         }
     );
     brpc::Server controlServer;
-    ASSERT_EQ(controlServer.AddService(&rpc, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+    ASSERT_TRUE(rpc.RegisterServices(controlServer));
     ASSERT_EQ(controlServer.Start("127.0.0.1:0", nullptr), 0);
     TaskInvocationClient controlProxy(
         "127.0.0.1:" + std::to_string(controlServer.listen_address().port), BindTaskControlRpc(), nodeId
@@ -243,19 +249,21 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
     PluginInvocationRpc parentRpc(
         nodeTasks, nodeId, 4 * payload::kChunkBytes, {},
         [&](execution_contract::ChildCallMetadata metadata,
-            TaskStreamContext& context) -> std::variant<TaskRelay::Dispatch, TaskReport> {
+            TaskStreamChildRequest child) -> std::variant<TaskRelay::Dispatch, TaskReport> {
             if (!GetParam()) {
-                return rpc.PrepareChildStream(std::move(metadata), context);
+                return rpc.PrepareChildStream(std::move(metadata), std::move(child));
             }
             TaskRelay::Dispatch dispatch;
-            dispatch.open = [&controlProxy, metadata](TaskRelay::Session& relay, TaskStreamContext& selected) {
-                return controlProxy.OpenChildStream(metadata, metadata.expectedControlInstanceId, relay, selected);
+            dispatch.contract = child;
+            dispatch.callbacks.complete = [](TaskReport) {};
+            dispatch.open = [&controlProxy, metadata, child](TaskRelay::Session& relay) {
+                return controlProxy.OpenChildStream(metadata, metadata.expectedControlInstanceId, relay, child);
             };
             return dispatch;
         }
     );
     brpc::Server parentServer;
-    ASSERT_EQ(parentServer.AddService(&parentRpc, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+    ASSERT_TRUE(parentRpc.RegisterServices(parentServer));
     ASSERT_EQ(parentServer.Start("127.0.0.1:0", nullptr), 0);
     TaskInvocationClient parentClient(
         "127.0.0.1:" + std::to_string(parentServer.listen_address().port), plugin::BindPluginTaskRpc(), pluginId
@@ -309,7 +317,7 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
     EXPECT_EQ(worker.calls, 1);
     auto rejectedChild = child;
     rejectedChild.call.requestId = GenerateUuidV4();
-    rejectedChild.expectedControlInstanceId = GenerateUuidV4();
+    rejectedChild.expectedNodeInstanceId = GenerateUuidV4();
     std::promise<TaskOutcome> rejection;
     auto rejected = rejection.get_future();
     auto cancelRejected = parentClient.InvokeTaskAsync(

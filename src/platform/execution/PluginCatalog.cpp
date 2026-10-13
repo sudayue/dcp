@@ -37,7 +37,7 @@ PluginCatalog::PluginCatalog(PluginCatalogOptions options)
 {
 }
 
-RegisterResult PluginCatalog::ReplaceVerified(
+RegisterResult PluginCatalog::RegisterPlugin(
     const node_execution::RegisterPluginCommand& command, node_execution::TimePoint now
 )
 {
@@ -182,12 +182,12 @@ std::optional<node_execution::PluginRemoved> PluginCatalog::Remove(
 }
 
 std::optional<node_execution::PluginTarget> PluginCatalog::Reserve(
-    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, node_execution::TimePoint now,
+    const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize, node_execution::TimePoint now,
     std::string_view expectedInstanceId
 )
 {
     const auto found = m_pluginsByRelease.find({selection.release.pluginId, selection.release.version});
-    if (found == m_pluginsByRelease.end() || maxResultBytes == 0) {
+    if (found == m_pluginsByRelease.end() || maxResultSize == 0) {
         return std::nullopt;
     }
     auto& bucket = found->second;
@@ -202,7 +202,7 @@ std::optional<node_execution::PluginTarget> PluginCatalog::Reserve(
         auto& instance = m_instances.at(bucket.instanceIds[(start + offset) % count]);
         if ((!expectedInstanceId.empty() && instance.instanceId != expectedInstanceId) ||
             instance.heartbeatDeadline <= now ||
-            !instance.descriptor.Supports(instance.policy, selection, inputBytes, maxResultBytes) ||
+            !instance.descriptor.Supports(instance.policy, selection, inputSize, maxResultSize) ||
             instance.activeInvocations >= instance.policy.maxLiveSessions) {
             continue;
         }

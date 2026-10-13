@@ -26,7 +26,7 @@ struct ExecutionRuntime::RemoteControl
     RemoteControl(const PlatformOptions& options, const std::string& instanceId)
         : endpoint(options.controlEndpoint)
         , nodes(MakeRemoteOptions(options))
-        , tasks(options.controlEndpoint, BindTaskControlRpc(), instanceId, options.nodeRpc.rpcTimeoutMs)
+        , tasks(options.controlEndpoint, BindTaskControlRpc(), instanceId, options.nodeRpc.rpcTimeout)
     {
     }
     const std::string endpoint;
@@ -40,9 +40,8 @@ ExecutionRuntime::ExecutionRuntime(const PlatformOptions& options, const std::st
           {options.rpcEndpoint, instanceId}, static_cast<std::uint32_t>(options.maxLiveSessions),
           options.registration.heartbeatInterval
       }
-    , m_maxInputBytes(options.maxInputBytes)
-    , m_plugins(PluginDirectoryOptions{options.pluginHeartbeatTimeout, {}, options.maxInputBytes})
-    , m_pluginClient(options.pluginProbeTimeout)
+    , m_maxInputSize(options.maxInputSize)
+    , m_plugins(PluginDirectoryOptions{options.pluginHeartbeatTimeout, {}, options.maxInputSize})
     , m_pluginService(MakeServiceOptions(), m_plugins)
     , m_tasks(
           NodeExecutionOptions{
@@ -51,10 +50,8 @@ ExecutionRuntime::ExecutionRuntime(const PlatformOptions& options, const std::st
           },
           m_pluginService
       )
-    , m_registrationRpc(
-          m_pluginService, [client = &m_pluginClient](const std::string& endpoint) { return client->Probe(endpoint); }
-      )
-    , m_executionRpc(m_tasks, instanceId, options.maxInputBytes)
+    , m_registrationRpc(m_pluginService)
+    , m_executionRpc(m_tasks, instanceId, options.maxInputSize)
 {
     m_registrationRpc.SetAllowedEndpointHosts(options.allowedPluginEndpointHosts);
 }
@@ -93,16 +90,20 @@ void ExecutionRuntime::BindRemoteControl(const PlatformOptions& options)
     ExecutionControlPorts ports;
     ports.controlIdentity = [session] { return session->ControlInstanceId(); };
     ports.authorize = [proxy](execution_contract::ExecutionAuthorization& invocation) {
-        return proxy->AuthorizeExecution(invocation, invocation.binding.controlInstanceId);
+        return proxy->ConfirmTaskBinding(invocation, invocation.binding.controlInstanceId);
     };
     ports.report = [proxy](const execution_contract::ExecutionState& state, const std::string& controlId) {
         return proxy->Report(state, controlId);
     };
-    ports.prepareChildStream = [proxy](execution_contract::ChildCallMetadata metadata, TaskStreamContext&)
-        -> std::variant<TaskRelay::Dispatch, TaskReport> {
+    ports.prepareChildStream = [proxy](
+                                   execution_contract::ChildCallMetadata metadata, TaskStreamChildRequest child
+                               ) -> std::variant<TaskRelay::Dispatch, TaskReport> {
         TaskRelay::Dispatch dispatch;
-        dispatch.open = [proxy, metadata = std::move(metadata)](TaskRelay::Session& relay, TaskStreamContext& context) {
-            return proxy->OpenChildStream(metadata, metadata.expectedControlInstanceId, relay, context);
+        dispatch.contract = child;
+        // 代理只转发，完整交付的权威任务由控制端维护。
+        dispatch.callbacks.complete = [](TaskReport) {};
+        dispatch.open = [proxy, metadata = std::move(metadata), child = std::move(child)](TaskRelay::Session& relay) {
+            return proxy->OpenChildStream(metadata, metadata.expectedControlInstanceId, relay, child);
         };
         return dispatch;
     };
@@ -139,7 +140,7 @@ void ExecutionRuntime::ConfigureControl(ExecutionControlPorts ports)
         std::move(ports.report)
     );
     m_childRpc = std::make_unique<PluginInvocationRpc>(
-        m_tasks, m_instanceId, m_maxInputBytes, std::move(ports.cancelChild), std::move(ports.prepareChildStream),
+        m_tasks, m_instanceId, m_maxInputSize, std::move(ports.cancelChild), std::move(ports.prepareChildStream),
         [this](const std::string& taskId, const std::string& pluginId, brpc::Controller& controller) {
             return m_executionRpc.ConnectInput(taskId, pluginId, controller);
         }
@@ -154,14 +155,19 @@ void ExecutionRuntime::RequireBound() const
     }
 }
 
-void ExecutionRuntime::RegisterServices(brpc::Server& server)
+PluginInvocationRpc& ExecutionRuntime::TaskTransport() noexcept
+{
+    return *m_childRpc;
+}
+
+void ExecutionRuntime::RegisterServices(brpc::Server& server, bool registerSharedTaskServices)
 {
     RequireBound();
     if (server.AddService(&m_registrationRpc, brpc::SERVER_DOESNT_OWN_SERVICE) != 0 ||
-        server.AddService(&m_executionRpc, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+        !m_executionRpc.RegisterServices(server)) {
         throw std::runtime_error("Platform 执行服务注册失败");
     }
-    if (server.AddService(m_childRpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+    if (!m_childRpc->RegisterServices(server, registerSharedTaskServices)) {
         throw std::runtime_error("Platform 本机子调用服务注册失败");
     }
 }

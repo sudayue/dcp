@@ -65,7 +65,7 @@ int main(int argc, char** argv)
         for (std::size_t instanceNumber = 0; instanceNumber < totalInstances; ++instanceNumber) {
             const std::int64_t pluginId =
                 instanceNumber < routeCandidates ? 1 : static_cast<std::int64_t>(instanceNumber - routeCandidates + 2);
-            if (!directory.ReplaceVerified(test::EnabledRegistration(MakeCommand(instanceNumber, pluginId)))
+            if (!directory.RegisterPlugin(test::EnabledRegistration(MakeCommand(instanceNumber, pluginId)))
                      .IsSuccess()) {
                 throw std::runtime_error("性能基准实例注册失败");
             }

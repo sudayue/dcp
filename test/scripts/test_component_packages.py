@@ -105,13 +105,14 @@ def run(args, temporary):
         manifest = json.loads((package / "package.json").read_text())
         assert manifest["build"]["arch"] == metadata["arch"]
         assert manifest["build"]["cxx_standard"] == 17
-        assert manifest["build"]["rpc_version"] == 9
+        assert manifest["build"]["rpc_version"] == 10
         assert not any(entry["path"].startswith("data/") for entry in manifest["files"])
         execute(["bash", package / "install.sh", "--prefix", prefix], timeout=30)
     assert len(list((prefix / "manifests").glob("*.json"))) == 3
     platform_manifest = json.loads((packages["platform"] / "package.json").read_text())
     installed_paths = {entry["path"] for entry in platform_manifest["files"]}
     assert "bin/dcp_platform" in installed_paths
+    assert "bin/dcp_plugin_probe" not in installed_paths
     assert not installed_paths & {"bin/dcp_master", "bin/dcp_worker", "bin/dcp_standalone"}
     for role in ("combined", "control", "execution"):
         assert f"conf/examples/platform/{role}.yaml" in installed_paths
@@ -140,10 +141,10 @@ def run(args, temporary):
   rpc_endpoint: 127.0.0.1:{worker}
   projection_path: data/platform_runtime_v8.db
   jobs:
-    result_retention_ms: 60000
+    result_retention: 60000
   results:
     directory: data/job_results
-    min_free_bytes: 0
+    min_free_size: 0
 """)
     acoustic_config = prefix / "conf/plugins/acoustic/native_node.yaml"
     acoustic_config.write_text(f"""instance_name: native_node
@@ -169,8 +170,12 @@ datasets:
         wait(lambda: request(base + "/api/dcp/v4/plugins/dcp.acoustic")[0] == 200)
         status = json.loads(execute([ctl, "status", "plugin", "native_node", "--format=json"], timeout=5))[0]
         assert status["status"] == "running" and status["program"] == "dcp_acoustic", status
-        assert status["runtime"]["plugin_id"] == "dcp.acoustic", status
-        assert status["runtime"]["running"] == 0 and status["runtime"]["queued"] == 0, status
+        assert status["pid"] is not None and status["config"] == str(acoustic_config), status
+        assert status["endpoint"] == f"127.0.0.1:{acoustic_port}", status
+        assert status["platform_endpoint"] == f"127.0.0.1:{worker}", status
+        assert status["projection"] == "available", status
+        assert {release["plugin_id"] for release in status["releases"]} == {"dcp.acoustic"}, status
+        assert "runtime" not in status, status
         external = temporary / "original-model"
         (external / "lib").mkdir(parents=True)
         shutil.copy2(build / "test/plugins/model/libtest_algo.so", external / "lib/libtest_algo.so")

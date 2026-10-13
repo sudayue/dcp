@@ -19,8 +19,8 @@ inline PluginDefinition MakeJobDescriptor()
     descriptor.operations = {
         {"binary.copy", execution_contract::PayloadEncoding::kProtobuf, execution_contract::PayloadEncoding::kProtobuf}
     };
-    descriptor.limits.maxInputBytes = 1024;
-    descriptor.limits.maxResultBytes = 1024;
+    descriptor.limits.maxInputSize = 1024;
+    descriptor.limits.maxResultSize = 1024;
     return descriptor;
 }
 inline execution_contract::ExecutionCall MakeJobInvocation(std::string bytes = "input", std::size_t budget = 32)
@@ -28,8 +28,8 @@ inline execution_contract::ExecutionCall MakeJobInvocation(std::string bytes = "
     const auto descriptor = MakeJobDescriptor();
     execution_contract::ExecutionCall value;
     value.target = {descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest};
-    value.request = {"request-1", "binary.copy", {execution_contract::PayloadEncoding::kProtobuf, std::move(bytes)}};
-    value.maxResultBytes = budget;
+    value.request = {"request-1", "binary.copy", execution_contract::PayloadEncoding::kProtobuf, std::move(bytes)};
+    value.maxResultSize = budget;
     return value;
 }
 inline execution_contract::ExecutionOutcome MakeJobResult(std::string bytes = "result")
@@ -39,7 +39,7 @@ inline execution_contract::ExecutionOutcome MakeJobResult(std::string bytes = "r
         invocation.target, invocation.request.operation, "00000000-0000-4000-8000-000000000001"
     };
     return execution_contract::ExecutionOutcome::Succeeded(
-        {execution_contract::PayloadEncoding::kProtobuf, std::move(bytes)}, {}, std::move(receipt)
+        execution_contract::PayloadEncoding::kProtobuf, std::move(bytes), {}, std::move(receipt)
     );
 }
 }  // namespace dcp::test

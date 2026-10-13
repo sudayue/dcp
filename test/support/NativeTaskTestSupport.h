@@ -17,8 +17,8 @@ inline TaskOutcome DeliverTaskResult(
         return {std::get<execution_contract::ExecutionFailure>(std::move(outcome.value)), std::move(outcome.message)};
     }
     auto& success = std::get<execution_contract::ExecutionSuccess>(outcome.value);
-    const auto encoding = success.result.Encoding();
-    auto bytes = std::move(success.result).TakeBytes();
+    const auto encoding = success.resultEncoding;
+    auto bytes = std::move(success.resultData);
     if (!receive) {
         return TaskOutcome::Succeeded(
             encoding, payload::Payload(std::move(bytes)), std::move(outcome.message), std::move(success.receipt)
@@ -61,9 +61,7 @@ inline execution_contract::ExecutionDone TaskResultAdapter(TaskDone done, TaskPa
 inline TaskReport DeliveredTaskReport(const execution_contract::ExecutionOutcome& outcome)
 {
     if (const auto* success = std::get_if<execution_contract::ExecutionSuccess>(&outcome.value)) {
-        return {
-            TaskDelivered{success->result.Encoding(), success->result.ByteSize(), success->receipt}, outcome.message
-        };
+        return {TaskDelivered{success->resultEncoding, success->resultData.size(), success->receipt}, outcome.message};
     }
     return {std::get<execution_contract::ExecutionFailure>(outcome.value), outcome.message};
 }
@@ -79,7 +77,7 @@ inline TaskDone ExecutionResultAdapter(execution_contract::ExecutionDone done)
                 return;
             }
             done(execution_contract::ExecutionOutcome::Succeeded(
-                {success->resultEncoding, std::get<std::string>(std::move(bytes))}, std::move(outcome.message),
+                success->resultEncoding, std::get<std::string>(std::move(bytes)), std::move(outcome.message),
                 std::move(success->receipt)
             ));
         } else {

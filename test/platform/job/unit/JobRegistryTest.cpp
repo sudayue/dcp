@@ -98,9 +98,9 @@ protected:
         m_directory = std::filesystem::temp_directory_path() / ("dcp-job-registry-" + GenerateUuidV4());
         JobResultStoreOptions storeOptions;
         storeOptions.directory = m_directory;
-        storeOptions.maxTotalBytes = 64;
-        storeOptions.maxFileBytes = 32;
-        storeOptions.minFreeBytes = 0;
+        storeOptions.maxTotalSize = 64;
+        storeOptions.maxFileSize = 32;
+        storeOptions.minFreeSize = 0;
         m_store = std::make_unique<JobResultStore>(storeOptions);
         m_options.resultRetention = 20ms;
         m_options.failureRetention = 10ms;
@@ -165,14 +165,14 @@ TEST_F(JobRegistryTest, BinaryResultIsSeparateFromStatusAndCarriesActualReceipt)
         ASSERT_TRUE(record->result);
         const auto& metadata = record->result;
         if (metadata) {
-            EXPECT_EQ(metadata->bytes, bytes.size());
+            EXPECT_EQ(metadata->size, bytes.size());
             EXPECT_EQ(metadata->receipt.pluginInstanceId, "00000000-0000-4000-8000-000000000001");
         }
     }
     auto result = m_jobs->AcquireResult("a");
     ASSERT_TRUE(std::holds_alternative<JobResultLease>(result));
     EXPECT_EQ(Read(std::get<JobResultLease>(result)), bytes);
-    EXPECT_EQ(m_store->UsedBytes(), bytes.size());
+    EXPECT_EQ(m_store->UsedSize(), bytes.size());
 }
 TEST_F(JobRegistryTest, CapacityRefusalPreservesUnexpiredResultsAndRollsBackPendingReservations)
 {
@@ -180,10 +180,10 @@ TEST_F(JobRegistryTest, CapacityRefusalPreservesUnexpiredResultsAndRollsBackPend
     ASSERT_TRUE(m_jobs->CompleteJob("a", test::MakeJobResult(std::string(32, 'a'))));
     ASSERT_TRUE(Create("b"));
     EXPECT_FALSE(Create("c"));
-    EXPECT_EQ(m_store->UsedBytes(), 64U);
+    EXPECT_EQ(m_store->UsedSize(), 64U);
     EXPECT_TRUE(std::holds_alternative<JobResultLease>(m_jobs->AcquireResult("a")));
     EXPECT_TRUE(m_jobs->RemovePendingJob("b"));
-    EXPECT_EQ(m_store->UsedBytes(), 32U);
+    EXPECT_EQ(m_store->UsedSize(), 32U);
     EXPECT_TRUE(Create("c"));
 }
 TEST_F(JobRegistryTest, ExpiredResultRejectsNewDownloadsWhileExistingLeaseRetainsPhysicalBytes)
@@ -198,12 +198,12 @@ TEST_F(JobRegistryTest, ExpiredResultRejectsNewDownloadsWhileExistingLeaseRetain
     EXPECT_EQ(std::get<JobResultFailure>(expired).code, JobResultCode::kExpired);
     m_jobs->CleanupTerminalJobs();
     EXPECT_EQ(Read(std::get<JobResultLease>(result)), std::string(32, 'a'));
-    EXPECT_EQ(m_store->UsedBytes(), 32U);
+    EXPECT_EQ(m_store->UsedSize(), 32U);
     m_elapsed = 30;
     m_jobs->CleanupTerminalJobs();
     EXPECT_FALSE(m_jobs->FindJob("a"));
     result = JobResultFailure{};
-    EXPECT_EQ(m_store->UsedBytes(), 0U);
+    EXPECT_EQ(m_store->UsedSize(), 0U);
 }
 TEST_F(JobRegistryTest, WallClockChangesDoNotChangePromisedRetention)
 {
@@ -224,19 +224,19 @@ TEST_F(JobRegistryTest, WrongEncodingOrReceiptAndOversizedSuccessBecomeFailures)
         auto outcome = test::MakeJobResult("bytes");
         if (index == 0) {
             outcome = execution_contract::ExecutionOutcome::Succeeded(
-                {execution_contract::PayloadEncoding::kJson, "ok"}, {},
+                execution_contract::PayloadEncoding::kJson, "ok", {},
                 execution_contract::ExecutionReceipt{
                     test::MakeJobInvocation().target, "binary.copy", "00000000-0000-4000-8000-000000000001"
                 }
             );
         } else if (index == 1) {
             outcome = {
-                execution_contract::ExecutionSuccess{{execution_contract::PayloadEncoding::kProtobuf, "ok"}, {}}, {}
+                execution_contract::ExecutionSuccess{execution_contract::PayloadEncoding::kProtobuf, "ok", {}}, {}
             };
         }
         EXPECT_TRUE(m_jobs->CompleteJob(id, std::move(outcome)));
         EXPECT_EQ(Find(id).state, JobState::kFailed);
-        EXPECT_EQ(m_store->UsedBytes(), 0U);
+        EXPECT_EQ(m_store->UsedSize(), 0U);
         m_elapsed.fetch_add(10);
         m_jobs->CleanupTerminalJobs();
     }
@@ -247,7 +247,7 @@ TEST_F(JobRegistryTest, RunningTimeoutRejectsLateSuccessAndReleasesReservation)
     ASSERT_TRUE(m_jobs->MarkRunning("a"));
     m_elapsed = 1;
     EXPECT_EQ(m_jobs->CleanupTerminalJobs().timedOutJobs, 1U);
-    EXPECT_EQ(m_store->UsedBytes(), 0U);
+    EXPECT_EQ(m_store->UsedSize(), 0U);
     EXPECT_TRUE(Find("a").executionMayContinue);
     EXPECT_FALSE(m_jobs->CompleteJob("a", test::MakeJobResult()));
     EXPECT_EQ(Find("a").state, JobState::kTimedOut);
@@ -261,7 +261,7 @@ TEST_F(JobRegistryTest, PublicationFailureHasStorageOriginAndNoReadableSuccess)
     ASSERT_TRUE(completed);
     EXPECT_EQ(Find("a").state, JobState::kFailed);
     EXPECT_EQ(Find("a").failureStage, JobFailureStage::kStorage);
-    EXPECT_EQ(m_store->UsedBytes(), 0U);
+    EXPECT_EQ(m_store->UsedSize(), 0U);
     EXPECT_EQ(std::get<JobResultFailure>(m_jobs->AcquireResult("a")).code, JobResultCode::kFailed);
 }
 TEST_F(JobRegistryTest, ConcurrentDuplicateCompletionsPublishExactlyOnce)
@@ -277,7 +277,7 @@ TEST_F(JobRegistryTest, ConcurrentDuplicateCompletionsPublishExactlyOnce)
     ASSERT_TRUE(std::holds_alternative<JobResultLease>(result));
     const auto bytes = Read(std::get<JobResultLease>(result));
     EXPECT_TRUE(bytes == "first" || bytes == "second");
-    EXPECT_EQ(m_store->UsedBytes(), bytes.size());
+    EXPECT_EQ(m_store->UsedSize(), bytes.size());
 }
 TEST_F(JobRegistryTest, SlowDiskWatermarkDoesNotBlockQueriesAndAdmissionResamplesDeadline)
 {
@@ -313,7 +313,7 @@ TEST_F(JobRegistryTest, SlowUnlinkDoesNotHoldJobTableLock)
     if (record) {
         EXPECT_TRUE(record->resultExpired);
     }
-    EXPECT_EQ(m_store->UsedBytes(), 0U);
+    EXPECT_EQ(m_store->UsedSize(), 0U);
 }
 
 TEST_F(JobRegistryTest, PublishingDeadlineIsVisibleWhileFsyncRemainsBlocked)
@@ -328,12 +328,12 @@ TEST_F(JobRegistryTest, PublishingDeadlineIsVisibleWhileFsyncRemainsBlocked)
     EXPECT_EQ(m_jobs->CleanupTerminalJobs().timedOutJobs, 1U);
     EXPECT_EQ(Find("a").state, JobState::kTimedOut);
     EXPECT_EQ(Find("a").failureStage, JobFailureStage::kDeadline);
-    EXPECT_EQ(m_store->UsedBytes(), 32U);
+    EXPECT_EQ(m_store->UsedSize(), 32U);
     storageGate.Release();
     completion.join();
     EXPECT_FALSE(accepted);
     EXPECT_EQ(Find("a").state, JobState::kTimedOut);
-    EXPECT_EQ(m_store->UsedBytes(), 0U);
+    EXPECT_EQ(m_store->UsedSize(), 0U);
 }
 
 TEST_F(JobRegistryTest, RootStreamWritesReservedFinalFileAndCompletesWithoutSecondPublication)
@@ -342,7 +342,7 @@ TEST_F(JobRegistryTest, RootStreamWritesReservedFinalFileAndCompletesWithoutSeco
     ASSERT_TRUE(m_jobs->MarkRunning("a"));
     auto reference = test::MakeJobResult("data");
     const auto& expected = std::get<ExecutionSuccess>(reference.value);
-    auto begun = m_jobs->ReceiveResult("a", expected.result.Encoding(), 4, payload::Payload("data").Digest());
+    auto begun = m_jobs->ReceiveResult("a", expected.resultEncoding, 4, payload::Payload("data").Digest());
     ASSERT_TRUE(std::holds_alternative<payload::PayloadReceiver>(begun));
     auto receiver = std::get<payload::PayloadReceiver>(std::move(begun));
     ASSERT_FALSE(receiver.Write("data"));
@@ -352,13 +352,13 @@ TEST_F(JobRegistryTest, RootStreamWritesReservedFinalFileAndCompletesWithoutSeco
     EXPECT_TRUE(body.IsStoredBy(*m_store, "a"));
     EXPECT_FALSE(body.IsMemory());
     EXPECT_EQ(m_store->EntryCount(), 1U);
-    EXPECT_EQ(m_store->UsedBytes(), 4U);
+    EXPECT_EQ(m_store->UsedSize(), 4U);
     EXPECT_EQ(m_store->Snapshot().activeReaders, 0U);
     ASSERT_TRUE(m_jobs->CompleteTask(
-        "a", TaskOutcome::Succeeded(expected.result.Encoding(), std::move(body), "", expected.receipt)
+        "a", TaskOutcome::Succeeded(expected.resultEncoding, std::move(body), "", expected.receipt)
     ));
     EXPECT_EQ(Find("a").state, JobState::kSucceeded);
-    EXPECT_EQ(Find("a").result->bytes, 4U);
+    EXPECT_EQ(Find("a").result->size, 4U);
     auto download = m_jobs->AcquireResult("a");
     ASSERT_TRUE(std::holds_alternative<JobResultLease>(download));
     EXPECT_EQ(Read(std::get<JobResultLease>(download)), "data");
@@ -374,10 +374,10 @@ TEST_F(JobRegistryTest, CancelledRootReceiverCannotPublishLateFile)
     auto receiver = std::get<payload::PayloadReceiver>(std::move(begun));
     ASSERT_FALSE(receiver.Write("da"));
     ASSERT_TRUE(m_jobs->CancelJob("a"));
-    EXPECT_EQ(m_store->UsedBytes(), 32U);
+    EXPECT_EQ(m_store->UsedSize(), 32U);
     ASSERT_FALSE(receiver.Write("ta"));
     EXPECT_TRUE(std::holds_alternative<storage::FileFailure>(receiver.Finish()));
-    EXPECT_EQ(m_store->UsedBytes(), 0U);
+    EXPECT_EQ(m_store->UsedSize(), 0U);
     EXPECT_EQ(Find("a").state, JobState::kCancelled);
 }
 
@@ -386,10 +386,10 @@ TEST_F(JobRegistryTest, NativeResultUsesSameSchemaBudgetAndTerminalRules)
     ASSERT_TRUE(Create("a", 3));
     auto expected = test::MakeJobResult("data");
     const auto& success = std::get<ExecutionSuccess>(expected.value);
-    auto task = TaskOutcome::Succeeded(success.result.Encoding(), payload::Payload("data"), "", success.receipt);
+    auto task = TaskOutcome::Succeeded(success.resultEncoding, payload::Payload("data"), "", success.receipt);
     EXPECT_TRUE(m_jobs->CompleteTask("a", std::move(task)));
     EXPECT_EQ(Find("a").state, JobState::kFailed);
-    EXPECT_EQ(m_store->UsedBytes(), 0U);
+    EXPECT_EQ(m_store->UsedSize(), 0U);
     EXPECT_FALSE(m_jobs->CompleteTask("a", TaskOutcome::Failed(execution_contract::ExecutionCode::kCancelled, "late")));
 }
 

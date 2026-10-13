@@ -51,7 +51,8 @@ struct PluginDirectoryOptions
 {
     std::chrono::milliseconds heartbeatTimeout{15000};
     std::function<node_execution::TimePoint()> clockNow;
-    std::size_t maxInputBytes = std::numeric_limits<std::size_t>::max();
+    /// 本节点输入上限，单位字节。
+    std::size_t maxInputSize = std::numeric_limits<std::size_t>::max();
 };
 
 /**
@@ -62,7 +63,7 @@ class PluginDirectory
 public:
     explicit PluginDirectory(PluginDirectoryOptions options = {});
 
-    RegisterResult ReplaceVerified(const node_execution::RegisterPluginCommand& command);
+    RegisterResult RegisterPlugin(const node_execution::RegisterPluginCommand& command);
     bool Touch(const node_execution::RuntimeToken& expected);
 
     std::optional<node_execution::PluginRemoved> Remove(
@@ -71,7 +72,7 @@ public:
 
     /** @brief 原子预留首次派发容量；按在途数/运行容量选择，预留覆盖完成与发起尾部。 */
     std::optional<PluginReservation> Reserve(
-        const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes,
+        const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize,
         std::string_view expectedInstanceId = {}
     );
     /** @brief 不复制描述地核对完整实例令牌及实时租约。 */

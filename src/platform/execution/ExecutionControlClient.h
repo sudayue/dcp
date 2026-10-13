@@ -20,7 +20,7 @@ enum class ExecutionControlDestination
 class ExecutionControlClient final
 {
 public:
-    ExecutionControlClient(std::string endpoint, ExecutionControlDestination destination, int timeoutMs = 200);
+    ExecutionControlClient(std::string endpoint, ExecutionControlDestination destination, int timeout = 200);
     ~ExecutionControlClient();
     std::optional<execution_contract::ExecutionState> Query(
         const std::string& taskId, const std::string& expectedInstanceId

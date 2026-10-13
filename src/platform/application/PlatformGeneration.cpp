@@ -15,6 +15,70 @@
 #include "infra/storage/FileStore.h"
 
 namespace dcp {
+/** @brief combined 共享 RPC 按本跳来源分发，业务校验和状态仍由正式角色适配器维护。 */
+class PlatformGeneration::SharedTaskServices final : public workflow::v10::WorkflowService,
+                                                     public execution::v10::ExecutionReportService
+{
+public:
+    SharedTaskServices(ControlRuntime& control, ExecutionRuntime& execution)
+        : m_controlWorkflow(control.TaskTransport())
+        , m_pluginWorkflow(execution.TaskTransport())
+        , m_controlReports(control.TaskTransport())
+        , m_pluginReports(execution.TaskTransport())
+        , m_tasks(execution.Tasks())
+    {
+    }
+
+    bool RegisterServices(brpc::Server& server)
+    {
+        return server.AddService(static_cast<workflow::v10::WorkflowService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) ==
+                   0 &&
+               server.AddService(
+                   static_cast<execution::v10::ExecutionReportService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
+               ) == 0;
+    }
+
+    void InvokeChildStream(
+        google::protobuf::RpcController* controller, const workflow::v10::ChildTaskHeader* request,
+        workflow::v10::ChildTaskResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        auto& destination = request && request->requester_instance_id() == request->caller_node_instance_id()
+                                ? m_controlWorkflow
+                                : m_pluginWorkflow;
+        destination.InvokeChildStream(controller, request, response, done);
+    }
+
+    void CancelChild(
+        google::protobuf::RpcController* controller, const workflow::v10::CancelChildRequest* request,
+        execution::v10::ExecutionControlResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        auto& destination = request && request->requester_instance_id() == request->caller_plugin_instance_id()
+                                ? m_pluginWorkflow
+                                : m_controlWorkflow;
+        destination.CancelChild(controller, request, response, done);
+    }
+
+    void ReportExecutionState(
+        google::protobuf::RpcController* controller, const execution::v10::ExecutionStateReport* request,
+        execution::v10::ExecutionControlResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        const bool reportsLocalPlugin =
+            request && m_tasks.QueryTask(request->state().task_id(), request->reporter_instance_id()).has_value();
+        auto& destination = reportsLocalPlugin ? m_pluginReports : m_controlReports;
+        destination.ReportExecutionState(controller, request, response, done);
+    }
+
+private:
+    workflow::v10::WorkflowService& m_controlWorkflow;
+    workflow::v10::WorkflowService& m_pluginWorkflow;
+    execution::v10::ExecutionReportService& m_controlReports;
+    execution::v10::ExecutionReportService& m_pluginReports;
+    NodeExecutionService& m_tasks;
+};
+
 PlatformGeneration::PlatformGeneration(const PlatformOptions& options)
     : m_options(options)
     , m_instanceId(GenerateUuidV4())
@@ -35,12 +99,13 @@ PlatformGeneration::~PlatformGeneration()
 
 void PlatformGeneration::Prepare()
 {
+    const bool registerSharedTaskServices = m_options.role != PlatformRole::kCombined;
     storage::FileStoreOptions fileOptions;
     fileOptions.directory = m_options.payloadDirectory / m_instanceId;
     fileOptions.cleanupInactiveGenerations = true;
-    fileOptions.maxTotalBytes = m_options.maxPayloadCacheBytes;
-    fileOptions.maxFileBytes = m_options.maxInputBytes;
-    fileOptions.minFreeBytes = m_options.results.minFreeBytes;
+    fileOptions.maxTotalSize = m_options.maxPayloadCacheSize;
+    fileOptions.maxFileSize = m_options.maxInputSize;
+    fileOptions.minFreeSize = m_options.results.minFreeSize;
     m_files = std::make_shared<storage::FileStore>(std::move(fileOptions));
     if (HasExecution(m_options.role)) {
         m_execution = std::make_unique<ExecutionRuntime>(m_options, m_instanceId);
@@ -50,7 +115,7 @@ void PlatformGeneration::Prepare()
         queries.payload = [files = m_files] {
             const auto stored = files->Snapshot();
             return PlatformPayloadStatistics{
-                stored.usedBytes, stored.reservedBytes, stored.entries, stored.activeReaders
+                stored.usedSize, stored.reservedSize, stored.entries, stored.activeReaders
             };
         };
         NodeExecutionService* localExecution = nullptr;
@@ -61,7 +126,7 @@ void PlatformGeneration::Prepare()
             m_options, m_instanceId, m_files, std::move(queries), localExecution,
             localExecution ? &m_execution->PublicationTransport() : nullptr
         );
-        m_control->RegisterServices(*m_rpc);
+        m_control->RegisterServices(*m_rpc, registerSharedTaskServices);
     }
     // 所有跨能力借用在开放 RPC、启动扫描和报告线程之前一次建立。
     if (m_options.role == PlatformRole::kCombined) {
@@ -70,7 +135,13 @@ void PlatformGeneration::Prepare()
         m_execution->BindRemoteControl(m_options);
     }
     if (m_execution) {
-        m_execution->RegisterServices(*m_rpc);
+        m_execution->RegisterServices(*m_rpc, registerSharedTaskServices);
+    }
+    if (m_options.role == PlatformRole::kCombined) {
+        m_sharedTaskServices = std::make_unique<SharedTaskServices>(*m_control, *m_execution);
+        if (!m_sharedTaskServices->RegisterServices(*m_rpc)) {
+            throw std::runtime_error("Platform combined 共享任务服务注册失败");
+        }
     }
 }
 

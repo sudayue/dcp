@@ -4,13 +4,13 @@
 #include <string>
 
 namespace dcp::plugin {
-ExecutorOutcome BoundCandidateResult(ExecutorOutcome result, std::size_t maxResultBytes)
+ExecutorOutcome BoundCandidateResult(ExecutorOutcome result, std::size_t maxResultSize)
 {
     using execution_contract::ExecutionCode;
     constexpr std::size_t kMaxCandidateMessageBytes = 4096;
     constexpr std::size_t kMaxCandidateDiagnosticsBytes = 64 * 1024;
     if (const auto* success = std::get_if<ExecutorSuccess>(&result.value)) {
-        if (success->result.size() > maxResultBytes) {
+        if (success->result.size() > maxResultSize) {
             return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "执行结果超过大小限制");
         }
     } else {
@@ -19,7 +19,7 @@ ExecutorOutcome BoundCandidateResult(ExecutorOutcome result, std::size_t maxResu
             failure.code = ExecutionCode::kInternal;
             result.message = "失败结果不能使用成功状态码";
         }
-        if (failure.diagnostics.size() > std::min(maxResultBytes, kMaxCandidateDiagnosticsBytes)) {
+        if (failure.diagnostics.size() > std::min(maxResultSize, kMaxCandidateDiagnosticsBytes)) {
             failure.diagnostics = std::string{};
         }
     }

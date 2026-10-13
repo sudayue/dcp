@@ -1,20 +1,20 @@
-dcp_compile_proto(node_control_v9 "${CMAKE_CURRENT_SOURCE_DIR}/node/protocol/node_control_v9.proto"
+dcp_compile_proto(node_control_v10 "${CMAKE_CURRENT_SOURCE_DIR}/node/protocol/node_control_v10.proto"
     IMPORT_DIRS "${PROJECT_SOURCE_DIR}/src/contracts/protocol"
-    DEPENDS "${PROJECT_SOURCE_DIR}/src/contracts/protocol/common_v9.proto")
-dcp_add_protocol_library(dcp_protocol_node_control_v9 SOURCES ${DCP_node_control_v9_PROTO_SRCS}
-    DEPENDENCIES dcp_protocol_common_v9)
+    DEPENDS "${PROJECT_SOURCE_DIR}/src/contracts/protocol/plugin_registration_messages_v10.proto" "${PROJECT_SOURCE_DIR}/src/contracts/protocol/execution_types_v10.proto")
+dcp_add_protocol_library(dcp_protocol_node_control_v10 SOURCES ${DCP_node_control_v10_PROTO_SRCS}
+    DEPENDENCIES dcp_protocol_plugin_registration_messages_v10 dcp_protocol_execution_types_v10)
 
-dcp_compile_proto(node_execution_v9 "${CMAKE_CURRENT_SOURCE_DIR}/execution/protocol/node_execution_v9.proto"
+dcp_compile_proto(node_execution_v10 "${CMAKE_CURRENT_SOURCE_DIR}/execution/protocol/node_execution_v10.proto"
     IMPORT_DIRS "${PROJECT_SOURCE_DIR}/src/contracts/protocol"
-    DEPENDS "${PROJECT_SOURCE_DIR}/src/contracts/protocol/execution_v9.proto" "${PROJECT_SOURCE_DIR}/src/contracts/protocol/common_v9.proto" "${PROJECT_SOURCE_DIR}/src/contracts/protocol/task_stream_v9.proto")
-dcp_add_protocol_library(dcp_protocol_node_execution_v9 SOURCES ${DCP_node_execution_v9_PROTO_SRCS}
-    DEPENDENCIES dcp_protocol_common_v9 dcp_protocol_task_stream_v9)
+    DEPENDS "${PROJECT_SOURCE_DIR}/src/contracts/protocol/task_execution_messages_v10.proto" "${PROJECT_SOURCE_DIR}/src/contracts/protocol/execution_types_v10.proto")
+dcp_add_protocol_library(dcp_protocol_node_execution_v10 SOURCES ${DCP_node_execution_v10_PROTO_SRCS}
+    DEPENDENCIES dcp_protocol_task_execution_messages_v10 dcp_protocol_execution_types_v10)
 
-dcp_compile_proto(task_control_v9 "${CMAKE_CURRENT_SOURCE_DIR}/job/protocol/task_control_v9.proto"
+dcp_compile_proto(task_control_v10 "${CMAKE_CURRENT_SOURCE_DIR}/job/protocol/task_control_v10.proto"
     IMPORT_DIRS "${PROJECT_SOURCE_DIR}/src/contracts/protocol"
-    DEPENDS "${PROJECT_SOURCE_DIR}/src/contracts/protocol/task_v9.proto" "${PROJECT_SOURCE_DIR}/src/contracts/protocol/execution_v9.proto" "${PROJECT_SOURCE_DIR}/src/contracts/protocol/common_v9.proto" "${PROJECT_SOURCE_DIR}/src/contracts/protocol/task_stream_v9.proto")
-dcp_add_protocol_library(dcp_protocol_task_control_v9 SOURCES ${DCP_task_control_v9_PROTO_SRCS}
-    DEPENDENCIES dcp_protocol_task_v9)
+    DEPENDS "${PROJECT_SOURCE_DIR}/src/contracts/protocol/task_execution_messages_v10.proto" "${PROJECT_SOURCE_DIR}/src/contracts/protocol/execution_types_v10.proto")
+dcp_add_protocol_library(dcp_protocol_task_control_v10 SOURCES ${DCP_task_control_v10_PROTO_SRCS}
+    DEPENDENCIES dcp_protocol_task_execution_messages_v10 dcp_protocol_execution_types_v10)
 
 # 按业务组织源文件，以目标职责隔离值规则、同步状态、协议和装配。
 function(dcp_platform_library name)
@@ -35,21 +35,21 @@ dcp_platform_library(dcp_platform_node node/NodeService.cpp node/NodeRegistratio
 target_link_libraries(dcp_platform_node PUBLIC dcp_platform_node_values dcp::brpc PRIVATE dcp::log dcp::identity)
 dcp_platform_library(dcp_platform_job job/JobService.cpp job/JobExecutor.cpp job/JobRegistry.cpp job/TaskCoordinator.cpp)
 target_link_libraries(dcp_platform_job PUBLIC dcp_platform_job_values dcp_platform_node dcp_payload dcp_task_runtime dcp::brpc PRIVATE dcp::log dcp::identity)
-dcp_platform_library(dcp_platform_execution execution/NodeExecutionService.cpp execution/PluginDirectory.cpp execution/PluginService.cpp execution/PluginRegistration.cpp)
+dcp_platform_library(dcp_platform_execution execution/NodeExecutionService.cpp execution/PluginDirectory.cpp execution/PluginService.cpp)
 target_link_libraries(dcp_platform_execution PUBLIC dcp_platform_execution_values dcp_task_runtime dcp::brpc PRIVATE dcp::log dcp::identity nlohmann_json::nlohmann_json)
 
 # Platform 内部的跨域 RPC 支持；不链接任何平台状态服务。
 dcp_platform_library(dcp_platform_execution_rpc_support execution/ExecutionControlClient.cpp execution/ExecutionTransportFailure.cpp)
-target_link_libraries(dcp_platform_execution_rpc_support PUBLIC dcp_execution_contract PRIVATE dcp_execution_codec dcp_protocol_node_execution_v9 dcp_protocol_plugin_v9 dcp::brpc dcp::net dcp::warnings)
+target_link_libraries(dcp_platform_execution_rpc_support PUBLIC dcp_execution_contract PRIVATE dcp_execution_codec dcp_protocol_node_execution_v10 dcp_protocol_task_lifecycle_v10 dcp::brpc dcp::net dcp::warnings)
 dcp_platform_library(dcp_platform_task_rpc_support job/TaskInvocationRpcSupport.cpp)
-target_link_libraries(dcp_platform_task_rpc_support PUBLIC dcp_execution_contract dcp_protocol_task_v9 PRIVATE dcp_execution_codec dcp::brpc dcp::log dcp::warnings)
+target_link_libraries(dcp_platform_task_rpc_support PUBLIC dcp_execution_contract dcp_protocol_task_execution_messages_v10 PRIVATE dcp_execution_codec dcp::brpc dcp::log dcp::warnings)
 
 dcp_platform_library(dcp_platform_node_transport node/NodeControlRpc.cpp node/NodeControlClient.cpp node/NodeProbeClient.cpp node/TaskControlRpcBinding.cpp)
-target_link_libraries(dcp_platform_node_transport PUBLIC dcp_platform_node dcp_protocol_node_control_v9 dcp_protocol_node_execution_v9 dcp_protocol_task_control_v9 PRIVATE dcp_execution_codec dcp::brpc dcp::net dcp::log dcp::identity)
+target_link_libraries(dcp_platform_node_transport PUBLIC dcp_platform_node dcp_protocol_node_control_v10 dcp_protocol_node_execution_v10 dcp_protocol_task_control_v10 PRIVATE dcp_protocol_workflow_v10 dcp_protocol_task_lifecycle_v10 dcp_execution_codec dcp::brpc dcp::net dcp::log dcp::identity)
 dcp_platform_library(dcp_platform_job_transport job/NodeExecutionClient.cpp job/TaskControlRpc.cpp)
-target_link_libraries(dcp_platform_job_transport PUBLIC dcp_platform_job dcp_protocol_node_execution_v9 dcp_protocol_task_v9 dcp_protocol_task_control_v9 dcp_execution_client dcp_platform_task_rpc_support dcp_platform_execution_rpc_support dcp_task_stream PRIVATE dcp_execution_codec dcp::brpc dcp::net dcp::log dcp::identity)
-dcp_platform_library(dcp_platform_execution_transport execution/NodeExecutionRpc.cpp execution/PluginInvocationRpc.cpp execution/PluginRegistrationRpc.cpp execution/PluginClient.cpp)
-target_link_libraries(dcp_platform_execution_transport PUBLIC dcp_platform_execution dcp_protocol_node_execution_v9 dcp_protocol_plugin_registration_v9 dcp_protocol_task_v9 dcp_execution_client dcp_platform_task_rpc_support dcp_platform_execution_rpc_support dcp_task_stream PRIVATE dcp_execution_codec dcp_protocol_plugin_v9 dcp::brpc dcp::net dcp::log dcp::identity)
+target_link_libraries(dcp_platform_job_transport PUBLIC dcp_platform_job dcp_protocol_node_execution_v10 dcp_protocol_task_execution_v10 dcp_protocol_task_control_v10 dcp_protocol_workflow_v10 dcp_protocol_task_lifecycle_v10 dcp_execution_client dcp_platform_task_rpc_support dcp_platform_execution_rpc_support dcp_task_stream PRIVATE dcp_execution_codec dcp::brpc dcp::net dcp::log dcp::identity)
+dcp_platform_library(dcp_platform_execution_transport execution/NodeExecutionRpc.cpp execution/PluginInvocationRpc.cpp execution/PluginRegistrationRpc.cpp)
+target_link_libraries(dcp_platform_execution_transport PUBLIC dcp_platform_execution dcp_protocol_node_execution_v10 dcp_protocol_plugin_registration_v10 dcp_protocol_task_execution_v10 dcp_protocol_workflow_v10 dcp_protocol_task_lifecycle_v10 dcp_execution_client dcp_platform_task_rpc_support dcp_platform_execution_rpc_support dcp_task_stream PRIVATE dcp_execution_codec dcp_protocol_task_lifecycle_v10 dcp::brpc dcp::net dcp::log dcp::identity)
 dcp_platform_library(dcp_platform_api api/HttpServer.cpp api/HttpGateway.cpp)
 target_link_libraries(dcp_platform_api PUBLIC dcp_platform_job dcp_platform_node dcp_platform_execution_values PRIVATE dcp::httplib dcp::net dcp::log nlohmann_json::nlohmann_json)
 dcp_platform_library(dcp_platform_application

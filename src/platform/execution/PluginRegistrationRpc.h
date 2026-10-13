@@ -1,5 +1,5 @@
 /** @file PluginRegistrationRpc.h
- * @brief v9 插件登记、反向探测和实例续租的 RPC 边界。
+ * @brief v10 插件登记、反向探测和实例续租的 RPC 边界。
  */
 #ifndef DCP_PLATFORM_EXECUTION_PLUGIN_REGISTRATION_RPC_H
 #define DCP_PLATFORM_EXECUTION_PLUGIN_REGISTRATION_RPC_H
@@ -9,35 +9,34 @@
 #include <string>
 #include <vector>
 
-#include "PluginRegistration.h"
 #include "PluginService.h"
-#include "plugin_registration_v9.pb.h"
+#include "PluginTypes.h"
+#include "plugin_registration_v10.pb.h"
 
 namespace dcp {
-class PluginRegistrationRpc final : public node::v9::PluginRegistrationService
+class PluginRegistrationRpc final : public node::v10::PluginRegistrationService
 {
 public:
-    PluginRegistrationRpc(PluginService& service, PluginProbeFunction probe);
+    explicit PluginRegistrationRpc(PluginService& service);
     ~PluginRegistrationRpc() override;
     /** @brief 发布允许反连的主机快照；空表允许全部已校验固定端点。 */
     void SetAllowedEndpointHosts(std::vector<std::string> allowedHosts);
     void RegisterPlugin(
-        google::protobuf::RpcController* controller, const node::v9::RegisterPluginRequest* request,
-        node::v9::RegisterPluginResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const common::v10::RegisterPluginRequest* request,
+        common::v10::RegisterPluginResponse* response, google::protobuf::Closure* done
     ) override;
     void PluginHeartbeat(
-        google::protobuf::RpcController* controller, const node::v9::PluginHeartbeatRequest* request,
-        node::v9::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const common::v10::PluginHeartbeatRequest* request,
+        common::v10::PluginHeartbeatResponse* response, google::protobuf::Closure* done
     ) override;
 
 private:
     struct EndpointPolicy;
     std::shared_ptr<const std::vector<std::string>> AllowedHosts() const;
     std::optional<node_execution::RegisterPluginCommand> Decode(
-        const node::v9::RegisterPluginRequest& request, std::string& error
+        const common::v10::RegisterPluginRequest& request, std::string& error
     ) const;
     PluginService& m_service;
-    PluginRegistration m_registration;
     std::unique_ptr<EndpointPolicy> m_endpointPolicy;
 };
 }  // namespace dcp

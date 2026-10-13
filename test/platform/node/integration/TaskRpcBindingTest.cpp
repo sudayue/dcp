@@ -1,9 +1,11 @@
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
 #include <future>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -16,9 +18,11 @@
 #include "platform/node/TaskControlRpcBinding.h"
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
 #include "support/InvocationTestSupport.h"
-#include "task_control_v9.pb.h"
-#include "task_v9.pb.h"
+#include "task_control_v10.pb.h"
+#include "task_execution_v10.pb.h"
+#include "task_lifecycle_v10.pb.h"
 #include "transport/TaskInvocationClient.h"
+#include "workflow_v10.pb.h"
 
 namespace dcp {
 namespace {
@@ -73,8 +77,10 @@ struct ControlState
     }
 };
 
-template <typename Service>
-class TaskService final : public Service
+class TaskService final : public task::v10::TaskControlService,
+                          public task::v10::PluginTaskService,
+                          public workflow::v10::WorkflowService,
+                          public execution::v10::ExecutionReportService
 {
 public:
     explicit TaskService(ControlState& state)
@@ -87,49 +93,55 @@ public:
         EXPECT_TRUE(m_rejections.WaitDrained(1s));
     }
     void InvokeChildStream(
-        google::protobuf::RpcController* raw, const task_stream::v9::TaskStreamOpenRequest* request,
-        task_stream::v9::TaskStreamOpenResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const workflow::v10::ChildTaskHeader* request,
+        workflow::v10::ChildTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
-        m_state.Receive(ControlState::BlockedMethod::kInvoke, request->child().expected_instance_id());
+        m_state.Receive(ControlState::BlockedMethod::kInvoke, request->expected_instance_id());
         m_rejections.AcceptRejected(*static_cast<brpc::Controller*>(raw), std::chrono::steady_clock::now() + 1s);
-        response->set_protocol_version(9);
-        response->set_accepted(false);
-        response->mutable_error()->set_code(execution::v9::ExecutionError::INVALID_ARGUMENT);
-        response->mutable_error()->set_execution_not_started(true);
+
+        response->mutable_error()->set_code(execution::v10::ExecutionError::INVALID_ARGUMENT);
+        response->mutable_error()->set_fact(execution::v10::ExecutionError::NOT_STARTED);
     }
-    void AuthorizeExecution(
-        google::protobuf::RpcController*, const task::v9::AuthorizeExecutionRequest* request,
-        task::v9::AuthorizeExecutionResponse* response, google::protobuf::Closure* done
+    void ConfirmTaskBinding(
+        google::protobuf::RpcController*, const task::v10::BoundTaskHeader* request,
+        task::v10::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
-        m_state.Receive(ControlState::BlockedMethod::kAuthorize, request->expected_instance_id());
-        response->set_protocol_version(9);
-        response->set_authorized(true);
-        response->set_remaining_timeout_ms(request->remaining_timeout_ms() / 2);
+        m_state.Receive(ControlState::BlockedMethod::kAuthorize, request->binding().control_instance_id());
+        response->set_remaining_timeout(request->call().remaining_timeout() / 2);
+    }
+    void ClaimExecution(
+        google::protobuf::RpcController*, const task::v10::BoundTaskHeader* request,
+        task::v10::BoundTaskResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        brpc::ClosureGuard guard(done);
+        m_state.Receive(ControlState::BlockedMethod::kAuthorize, request->binding().node_instance_id());
+        response->set_remaining_timeout(request->call().remaining_timeout() / 2);
     }
     void ReportExecutionState(
-        google::protobuf::RpcController*, const execution::v9::ExecutionStateReport* request,
-        execution::v9::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const execution::v10::ExecutionStateReport* request,
+        execution::v10::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         m_state.Receive(ControlState::BlockedMethod::kReport, request->expected_instance_id());
-        response->set_protocol_version(9);
+
         response->set_accepted(true);
     }
     void CancelChild(
-        google::protobuf::RpcController*, const task::v9::CancelChildRequest* request,
-        execution::v9::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const workflow::v10::CancelChildRequest* request,
+        execution::v10::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         m_state.Receive(
             ControlState::BlockedMethod::kCancel, request->expected_instance_id(), request->child_request_id()
         );
-        response->set_protocol_version(9);
+
         response->set_accepted(true);
     }
 
@@ -143,12 +155,26 @@ class TaskInvocationClientTest : public ::testing::TestWithParam<TaskBindingRole
 protected:
     void SetUp() override
     {
+        m_service = std::make_unique<TaskService>(m_state);
+        google::protobuf::Service* confirmation = nullptr;
         if (GetParam() == TaskBindingRole::kControl) {
-            m_service = std::make_unique<TaskService<task::v9::TaskControlService>>(m_state);
+            confirmation = static_cast<task::v10::TaskControlService*>(m_service.get());
         } else {
-            m_service = std::make_unique<TaskService<task::v9::TaskInvocationService>>(m_state);
+            confirmation = static_cast<task::v10::PluginTaskService*>(m_service.get());
         }
-        ASSERT_EQ(m_server.AddService(m_service.get(), brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+        ASSERT_EQ(m_server.AddService(confirmation, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+        ASSERT_EQ(
+            m_server.AddService(
+                static_cast<workflow::v10::WorkflowService*>(m_service.get()), brpc::SERVER_DOESNT_OWN_SERVICE
+            ),
+            0
+        );
+        ASSERT_EQ(
+            m_server.AddService(
+                static_cast<execution::v10::ExecutionReportService*>(m_service.get()), brpc::SERVER_DOESNT_OWN_SERVICE
+            ),
+            0
+        );
         ASSERT_EQ(m_server.Start("127.0.0.1:0", nullptr), 0);
         m_client = std::make_unique<TaskInvocationClient>(
             "127.0.0.1:" + std::to_string(m_server.listen_address().port),
@@ -158,7 +184,7 @@ protected:
         m_directory = std::filesystem::temp_directory_path() / ("dcp-binding-stream-" + GenerateUuidV4());
         storage::FileStoreOptions options;
         options.directory = m_directory;
-        options.minFreeBytes = 0;
+        options.minFreeSize = 0;
         m_streams = std::make_unique<TaskStream>(TaskStreamOptions{std::make_shared<storage::FileStore>(options)});
     }
     void TearDown() override
@@ -175,6 +201,13 @@ protected:
         m_streams.reset();
         std::filesystem::remove_all(m_directory);
     }
+    std::optional<execution_contract::ExecutionOutcome> Confirm(execution_contract::ExecutionAuthorization& metadata)
+    {
+        if (GetParam() == TaskBindingRole::kControl) {
+            return m_client->ConfirmTaskBinding(metadata, m_expectedId);
+        }
+        return m_client->ClaimExecution(metadata, m_expectedId);
+    }
     execution_contract::ExecutionState Report() const
     {
         return {
@@ -186,7 +219,7 @@ protected:
         };
     }
     ControlState m_state;
-    std::unique_ptr<google::protobuf::Service> m_service;
+    std::unique_ptr<TaskService> m_service;
     brpc::Server m_server;
     std::unique_ptr<TaskInvocationClient> m_client;
     std::filesystem::path m_directory;
@@ -206,14 +239,18 @@ TEST_P(TaskInvocationClientTest, KeepsFinalReportsAndCancellationAfterClosingInv
     EXPECT_EQ(m_state.expectedInstanceId, m_expectedId);
     execution_contract::BoundExecution invocation;
     invocation.target = {"test.model", "1.0", std::string(64, 'a')};
-    invocation.request = {"request", "solve", {execution_contract::PayloadEncoding::kJson, "{}"}};
+    invocation.request = {"request", "solve", execution_contract::PayloadEncoding::kJson, "{}"};
     invocation.binding.taskId = m_taskId;
     invocation.binding.rootTaskId = m_taskId;
-    invocation.binding.nodeInstanceId = m_expectedId;
+    if (GetParam() == TaskBindingRole::kControl) {
+        invocation.binding.nodeInstanceId = m_senderId;
+    } else {
+        invocation.binding.nodeInstanceId = m_expectedId;
+    }
     invocation.binding.controlInstanceId = m_expectedId;
     invocation.binding.pluginInstanceId = m_senderId;
     auto metadata = test::Authorization(invocation);
-    const auto failure = m_client->AuthorizeExecution(metadata, m_expectedId);
+    const auto failure = Confirm(metadata);
     EXPECT_TRUE(failure);
     if (failure) {
         EXPECT_EQ(failure->Code(), execution_contract::ExecutionCode::kUnavailable);
@@ -264,14 +301,14 @@ TEST_P(TaskInvocationClientTest, DispatchesInvocationAndAuthorizationWithExactRo
 {
     execution_contract::BoundExecution invocation;
     invocation.target = {"test.model", "1.0", std::string(64, 'a')};
-    invocation.request = {"request", "solve", {execution_contract::PayloadEncoding::kJson, "{}"}};
+    invocation.request = {"request", "solve", execution_contract::PayloadEncoding::kJson, "{}"};
     auto child = test::Child(test::CloneInvocation(invocation));
     child.callerTaskId = m_taskId;
     auto completion = std::make_shared<std::promise<TaskOutcome>>();
     auto result = completion->get_future();
     const execution_contract::ChildCallMetadata childMetadata{
-        {execution_contract::MakePluginSelection(child), child.request.requestId, child.request.input.ByteSize(),
-         child.remainingTimeoutMs, child.maxResultBytes, child.request.input.Encoding()},
+        {execution_contract::MakePluginSelection(child), child.request.requestId, child.request.inputData.size(),
+         child.remainingTimeout, child.maxResultSize, child.request.inputEncoding},
         m_taskId,
         m_expectedId,
         m_senderId,
@@ -279,9 +316,8 @@ TEST_P(TaskInvocationClientTest, DispatchesInvocationAndAuthorizationWithExactRo
         m_expectedId
     };
     m_client->InvokeTaskAsync(
-        childMetadata, payload::Payload(std::move(child.request.input).TakeBytes()),
-        std::chrono::steady_clock::now() + 5s, *m_streams, {},
-        [completion](TaskOutcome outcome) { completion->set_value(std::move(outcome)); }, m_expectedId
+        childMetadata, payload::Payload(std::move(child.request.inputData)), std::chrono::steady_clock::now() + 5s,
+        *m_streams, {}, [completion](TaskOutcome outcome) { completion->set_value(std::move(outcome)); }, m_expectedId
     );
     ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
     const auto outcome = result.get();
@@ -289,31 +325,67 @@ TEST_P(TaskInvocationClientTest, DispatchesInvocationAndAuthorizationWithExactRo
     EXPECT_TRUE(outcome.WasNotStarted());
     invocation.binding.taskId = m_taskId;
     invocation.binding.rootTaskId = m_taskId;
-    invocation.binding.nodeInstanceId = m_expectedId;
+    if (GetParam() == TaskBindingRole::kControl) {
+        invocation.binding.nodeInstanceId = m_senderId;
+    } else {
+        invocation.binding.nodeInstanceId = m_expectedId;
+    }
     invocation.binding.controlInstanceId = m_expectedId;
     invocation.binding.pluginInstanceId = m_senderId;
-    invocation.remainingTimeoutMs = 5000;
+    invocation.remainingTimeout = 5000;
     auto metadata = test::Authorization(invocation);
-    EXPECT_FALSE(m_client->AuthorizeExecution(metadata, m_expectedId));
-    EXPECT_GT(metadata.remainingTimeoutMs, 0U);
-    EXPECT_LE(metadata.remainingTimeoutMs, 2500U);
+    EXPECT_FALSE(Confirm(metadata));
+    EXPECT_GT(metadata.remainingTimeout, 0U);
+    EXPECT_LE(metadata.remainingTimeout, 2500U);
     EXPECT_EQ(m_state.requests, 2U);
     EXPECT_EQ(m_state.expectedInstanceId, m_expectedId);
 }
 
-TEST_P(TaskInvocationClientTest, RejectsMissingWrongMessageAndMixedServiceBindings)
+TEST_P(TaskInvocationClientTest, RejectsMissingWrongMessageAndAmbiguousRoleBindings)
 {
     const auto binding = GetParam() == TaskBindingRole::kControl ? BindTaskControlRpc() : plugin::BindPluginTaskRpc();
     auto missing = binding;
-    missing.authorizeExecution = nullptr;
+    missing.confirmTaskBinding = nullptr;
+    missing.claimExecution = nullptr;
     EXPECT_THROW(TaskInvocationClient("127.0.0.1:1", std::move(missing), m_senderId), std::invalid_argument);
     auto wrongMessage = binding;
     wrongMessage.invokeChildStream = binding.reportExecutionState;
     EXPECT_THROW(TaskInvocationClient("127.0.0.1:1", std::move(wrongMessage), m_senderId), std::invalid_argument);
     auto mixed = binding;
-    mixed.cancelChild = GetParam() == TaskBindingRole::kControl ? plugin::BindPluginTaskRpc().cancelChild
-                                                                : BindTaskControlRpc().cancelChild;
+    mixed.confirmTaskBinding = BindTaskControlRpc().confirmTaskBinding;
+    mixed.claimExecution = plugin::BindPluginTaskRpc().claimExecution;
     EXPECT_THROW(TaskInvocationClient("127.0.0.1:1", std::move(mixed), m_senderId), std::invalid_argument);
+}
+
+TEST_P(TaskInvocationClientTest, InlineInitiationFailureWithThrowingCompletionNotifiesOnlyOnce)
+{
+    m_streams->Close();
+    const execution_contract::ChildCallMetadata metadata{
+        {{{"test.model", "1.0", std::string(64, 'a')}, "solve"}, GenerateUuidV4(), 0, 1000, 1024, PayloadEncoding::kJson
+        },
+        m_taskId,
+        m_expectedId,
+        m_senderId,
+        m_senderId,
+        m_expectedId
+    };
+    std::atomic<int> completions{0};
+    auto code = execution_contract::ExecutionCode::kSucceeded;
+    EXPECT_NO_THROW(m_client->InvokeTaskAsync(
+        metadata, payload::Payload(std::string{}), std::chrono::steady_clock::now() + 1s, *m_streams, {},
+        [&](TaskOutcome outcome) {
+            ++completions;
+            code = outcome.Code();
+            throw std::runtime_error("测试业务完成通知异常");
+        },
+        m_expectedId
+    ));
+    EXPECT_TRUE(m_client->WaitDrained(1s));
+    EXPECT_TRUE(m_streams->WaitDrained(1s));
+    EXPECT_EQ(completions.load(), 1);
+    EXPECT_NE(code, execution_contract::ExecutionCode::kSucceeded);
+    EXPECT_EQ(m_state.requests, 0U);
+    EXPECT_EQ(m_client->ActiveCalls(), 0U);
 }
 
 INSTANTIATE_TEST_SUITE_P(

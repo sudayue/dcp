@@ -39,11 +39,11 @@ public:
     /** @brief 原子应用完整发布与实例容量 profile 集合，不合并互不相容的容量字段。 */
     NodePluginReportResult ApplyReleaseReport(const NodePluginReport& report, NodeServiceTimePoint now);
     std::variant<NodeLease, ReserveFailure> ReserveNode(
-        const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, NodeServiceTimePoint now
+        const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize, NodeServiceTimePoint now
     );
     /** @brief 查询在线精确合同及单实例字节容量，返回完整操作或失败原因；不占用执行槽位。 */
     NodeAdmission CheckAdmission(
-        const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes, NodeServiceTimePoint now
+        const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize, NodeServiceTimePoint now
     ) const;
     std::vector<PluginDefinition> ListPluginPublications(NodeServiceTimePoint now) const;
     std::vector<PluginDefinition> ListPublicPluginPublications(NodeServiceTimePoint now) const;
@@ -51,7 +51,7 @@ public:
     std::shared_ptr<const PluginReleaseSnapshot> FreezeReleases(NodeServiceTimePoint now) const;
     /** @brief 从选定发布的启用 Public 操作取得支持输入的最大结果预算。 */
     std::size_t PublicResultBudget(
-        const PluginSelection& selection, std::size_t inputBytes, std::size_t limit, NodeServiceTimePoint now
+        const PluginSelection& selection, std::size_t inputSize, std::size_t limit, NodeServiceTimePoint now
     ) const;
     void Release(const NodeLease& lease) noexcept;
     std::optional<NodeSessionIdentity> InvalidateSession(const NodeDispatchTarget& target);

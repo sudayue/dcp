@@ -25,7 +25,7 @@ using dcp::execution_contract::ExecutionOutcome;
 ExecutionOutcome Success(std::string bytes, std::string message = {})
 {
     return ExecutionOutcome::Succeeded(
-        {dcp::execution_contract::PayloadEncoding::kJson, std::move(bytes)}, std::move(message),
+        dcp::execution_contract::PayloadEncoding::kJson, std::move(bytes), std::move(message),
         {{"test.model", "1.0", std::string(64, 'a')}, "solve", "11111111-1111-4111-8111-111111111111"}
     );
 }
@@ -55,7 +55,7 @@ TEST(ExecutionContract, SuccessfulOutcomeOwnsOnlySuccessfulResult)
 
     EXPECT_TRUE(outcome.IsSucceeded());
     EXPECT_EQ(outcome.Code(), ExecutionCode::kSucceeded);
-    EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).result.Bytes(), R"({"result":1})");
+    EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).resultData, R"({"result":1})");
     EXPECT_EQ(outcome.message, "完成");
 }
 
@@ -102,6 +102,32 @@ TEST(ExecutionContract, NotStartedProofCannotCoexistWithSuccessOrPossibleContinu
     EXPECT_TRUE(rejected.WasNotStarted());
     EXPECT_FALSE(rejected.ExecutionMayContinue());
     EXPECT_FALSE(running.WasNotStarted());
+}
+
+TEST(ExecutionContract, DirectOwnedBytesMoveWithoutCopyingAndPreserveEncoding)
+{
+    using dcp::execution_contract::ExecutionRequest;
+    static_assert(!std::is_copy_constructible_v<ExecutionRequest>);
+    static_assert(!std::is_copy_constructible_v<ExecutionSuccess>);
+    static_assert(!std::is_copy_constructible_v<ExecutionOutcome>);
+    static_assert(std::is_nothrow_move_constructible_v<ExecutionRequest>);
+    ExecutionRequest request{"request", "solve", dcp::PayloadEncoding::kProtobuf, std::string("a\0b", 3)};
+    ExecutionRequest moved(std::move(request));
+    EXPECT_EQ(moved.inputEncoding, dcp::PayloadEncoding::kProtobuf);
+    EXPECT_EQ(moved.inputData, std::string("a\0b", 3));
+    auto outcome = Success(std::move(moved.inputData));
+    const auto& success = std::get<ExecutionSuccess>(outcome.value);
+    EXPECT_EQ(std::move(outcome).TakeResultData(), std::string("a\0b", 3));
+    EXPECT_TRUE(success.resultData.empty());
+    EXPECT_EQ(success.resultEncoding, dcp::PayloadEncoding::kJson);
+    EXPECT_FALSE(dcp::execution_contract::ValidateExecutionReceipt(success.receipt));
+}
+TEST(ExecutionContract, FormalSuccessRejectsUnspecifiedEncoding)
+{
+    const auto receipt = std::get<ExecutionSuccess>(Success("").value).receipt;
+    EXPECT_THROW(
+        ExecutionOutcome::Succeeded(dcp::PayloadEncoding::kUnspecified, "", "", receipt), std::invalid_argument
+    );
 }
 
 }  // namespace

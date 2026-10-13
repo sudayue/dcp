@@ -5,8 +5,12 @@
 | [architecture.md](architecture.md) | 当前模块、执行链、身份、生命周期与依赖 |
 | [reference.md](reference.md) | 构建、HTTP v4、配置、三组件打包和运维 |
 | [acoustic-sdk.md](acoustic-sdk.md) | 声学普通HTTP接入与旧SDK升级说明（保留历史文件名） |
+| [DCP_1012 统一实施计划](DCP_1012_统一实施计划.md) | 唯一实施和进度入口：公共合同、RPC v10、TaskStream、声学与 SDK，S0—S10 及完整技术合同 |
+| [声学重设计实施方案](acoustic-redesign-plan.md) | 已合并的历史来源：原设计、Proto 与编制证据；后续进度见统一计划 |
 | [verification.md](verification.md) | 实际验证命令、结果与未覆盖范围 |
 | [readability.md](readability.md) | 日常代码可理解性、状态、资源与审查标准 |
+| [公共合同与跨进程协议精简计划](DCP_1012_公共合同与跨进程协议精简实施计划.md) | 已合并的历史来源：原 C++/v10 设计与 S0/S1 检查点；后续进度见统一计划 |
+| [TaskStream 合同与角色回调调整方案](task-stream-contract-plan.md) | 已合并的历史来源：原合同、回调与通信尾部设计；后续进度见统一计划 |
 | [任务载荷与执行交付重构](DCP_1011_任务载荷与执行交付重构方案.md) | 本地载荷、输入推送、结果回传、生命周期及实施验收 |
 | [统一重构与整改实施计划](1011/DCP_统一重构与整改实施计划.md) | 基础设施、身份、HTTP v4/RPC v9、插件订阅与分阶段验收 |
 | [代码可理解性审查](reviews/readability-2026-10-05.md) | 2026-10-05 问题样例、跨模块关系、行为验收与未覆盖范围 |

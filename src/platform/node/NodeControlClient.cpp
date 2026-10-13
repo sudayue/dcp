@@ -14,13 +14,13 @@
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "infra/net/Endpoint.h"
-#include "node_control_v9.pb.h"
+#include "node_control_v10.pb.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
 void ValidateNodeControlClientOptions(const NodeControlClientOptions& options)
 {
-    if (options.rpcTimeoutMs <= 0 || options.connectTimeoutMs <= 0) {
+    if (options.rpcTimeout <= 0 || options.connectTimeout <= 0) {
         throw std::invalid_argument("节点控制通信期限必须大于零");
     }
 }
@@ -41,13 +41,13 @@ struct NodeControlClient::Impl
         net::RequireFixed("控制节点endpoint", options.controlEndpoint);
         brpc::ChannelOptions channelOptions;
         channelOptions.protocol = "baidu_std";
-        channelOptions.timeout_ms = options.rpcTimeoutMs;
-        channelOptions.connect_timeout_ms = options.connectTimeoutMs;
+        channelOptions.timeout_ms = options.rpcTimeout;
+        channelOptions.connect_timeout_ms = options.connectTimeout;
         channelOptions.max_retry = 0;
         if (channel.Init(options.controlEndpoint.c_str(), &channelOptions) != 0) {
             return false;
         }
-        stub = std::make_unique<node::v9::NodeControlService_Stub>(&channel);
+        stub = std::make_unique<node::v10::NodeControlService_Stub>(&channel);
         return true;
     }
 
@@ -56,18 +56,17 @@ struct NodeControlClient::Impl
         if (!InitChannel()) {
             return std::nullopt;
         }
-        node::v9::RegisterWorkerRequest request;
-        request.set_protocol_version(protocol::v9::kExecutionProtocolVersion);
+        node::v10::RegisterWorkerRequest request;
+
         request.set_endpoint(identity.endpoint);
         request.set_instance_id(identity.instanceId);
         request.set_capacity(capacity);
-        node::v9::RegisterWorkerResponse response;
+        node::v10::RegisterWorkerResponse response;
         brpc::Controller controller;
-        controller.set_timeout_ms(options.rpcTimeoutMs);
+        controller.set_timeout_ms(options.rpcTimeout);
         controller.set_max_retry(0);
         stub->RegisterWorker(&controller, &request, &response, nullptr);
-        if (controller.Failed() || response.protocol_version() != protocol::v9::kExecutionProtocolVersion ||
-            !response.success()) {
+        if (controller.Failed() || !response.success()) {
             WARNLOG("节点登记RPC失败：%s", response.message().c_str());
             return std::nullopt;
         }
@@ -76,41 +75,39 @@ struct NodeControlClient::Impl
 
     bool Heartbeat(const NodeSessionIdentity& identity)
     {
-        node::v9::WorkerHeartbeatRequest request;
-        request.set_protocol_version(protocol::v9::kExecutionProtocolVersion);
+        node::v10::WorkerHeartbeatRequest request;
+
         request.set_endpoint(identity.endpoint);
         request.set_instance_id(identity.instanceId);
-        node::v9::WorkerHeartbeatResponse response;
+        node::v10::WorkerHeartbeatResponse response;
         brpc::Controller controller;
-        controller.set_timeout_ms(options.rpcTimeoutMs);
+        controller.set_timeout_ms(options.rpcTimeout);
         controller.set_max_retry(0);
         stub->WorkerHeartbeat(&controller, &request, &response, nullptr);
-        return !controller.Failed() && response.protocol_version() == protocol::v9::kExecutionProtocolVersion &&
-               response.registered();
+        return !controller.Failed() && response.registered();
     }
 
     bool Report(const NodePluginReport& report)
     {
-        node::v9::ReportPluginsRequest request;
-        request.set_protocol_version(protocol::v9::kExecutionProtocolVersion);
+        node::v10::ReportPluginsRequest request;
+
         request.set_endpoint(report.session.endpoint);
         request.set_instance_id(report.session.instanceId);
         request.set_report_sequence(report.reportSequence);
         for (const auto& instance : report.instances) {
-            protocol::v9::WriteInstanceAdvertisement(instance, request.add_plugins());
+            protocol::v10::WriteInstanceAdvertisement(instance, request.add_plugins());
         }
-        node::v9::ReportPluginsResponse response;
+        node::v10::ReportPluginsResponse response;
         brpc::Controller controller;
-        controller.set_timeout_ms(options.rpcTimeoutMs);
+        controller.set_timeout_ms(options.rpcTimeout);
         controller.set_max_retry(0);
         stub->ReportPlugins(&controller, &request, &response, nullptr);
-        return !controller.Failed() && response.protocol_version() == protocol::v9::kExecutionProtocolVersion &&
-               response.success();
+        return !controller.Failed() && response.success();
     }
 
     NodeControlClientOptions options;
     brpc::Channel channel;
-    std::unique_ptr<node::v9::NodeControlService_Stub> stub;
+    std::unique_ptr<node::v10::NodeControlService_Stub> stub;
 };
 
 NodeControlClient::NodeControlClient(NodeControlClientOptions options)

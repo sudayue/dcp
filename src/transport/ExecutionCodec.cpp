@@ -10,32 +10,32 @@
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
 
-namespace dcp::protocol::v9 {
+namespace dcp::protocol::v10 {
 using dcp::execution_contract::ExecutionFailure;
 namespace {
 
 using execution_contract::ExecutionCode;
 using execution_contract::PayloadEncoding;
 
-common::v9::PayloadEncoding ToEncoding(PayloadEncoding encoding) noexcept
+execution::v10::PayloadEncoding ToEncoding(PayloadEncoding encoding) noexcept
 {
     switch (encoding) {
         case PayloadEncoding::kUnspecified:
-            return common::v9::PAYLOAD_ENCODING_UNSPECIFIED;
+            return execution::v10::PAYLOAD_ENCODING_UNSPECIFIED;
         case PayloadEncoding::kJson:
-            return common::v9::JSON;
+            return execution::v10::JSON;
         case PayloadEncoding::kProtobuf:
-            return common::v9::PROTOBUF;
+            return execution::v10::PROTOBUF;
     }
-    return common::v9::PAYLOAD_ENCODING_UNSPECIFIED;
+    return execution::v10::PAYLOAD_ENCODING_UNSPECIFIED;
 }
 
-std::optional<PayloadEncoding> ReadEncoding(common::v9::PayloadEncoding encoding) noexcept
+std::optional<PayloadEncoding> ReadEncoding(execution::v10::PayloadEncoding encoding) noexcept
 {
     switch (encoding) {
-        case common::v9::JSON:
+        case execution::v10::JSON:
             return PayloadEncoding::kJson;
-        case common::v9::PROTOBUF:
+        case execution::v10::PROTOBUF:
             return PayloadEncoding::kProtobuf;
         default:
             return std::nullopt;
@@ -61,9 +61,9 @@ std::string LimitMessage(std::string message)
     return message;
 }
 
-execution::v9::ExecutionError::Code ToCode(ExecutionCode code) noexcept
+execution::v10::ExecutionError::Code ToCode(ExecutionCode code) noexcept
 {
-    using Error = execution::v9::ExecutionError;
+    using Error = execution::v10::ExecutionError;
     switch (code) {
         case ExecutionCode::kInvalidArgument:
             return Error::INVALID_ARGUMENT;
@@ -86,16 +86,19 @@ execution::v9::ExecutionError::Code ToCode(ExecutionCode code) noexcept
         case ExecutionCode::kNotDispatched:
             return Error::NOT_DISPATCHED;
         case ExecutionCode::kSucceeded:
+            return Error::SUCCEEDED;
         case ExecutionCode::kInternal:
             return Error::INTERNAL;
     }
     return Error::INTERNAL;
 }
 
-std::optional<ExecutionCode> ReadCode(execution::v9::ExecutionError::Code code) noexcept
+std::optional<ExecutionCode> ReadCode(execution::v10::ExecutionError::Code code) noexcept
 {
-    using Error = execution::v9::ExecutionError;
+    using Error = execution::v10::ExecutionError;
     switch (code) {
+        case Error::SUCCEEDED:
+            return ExecutionCode::kSucceeded;
         case Error::INVALID_ARGUMENT:
             return ExecutionCode::kInvalidArgument;
         case Error::NOT_FOUND:
@@ -123,7 +126,7 @@ std::optional<ExecutionCode> ReadCode(execution::v9::ExecutionError::Code code) 
     }
 }
 
-bool MatchesTarget(const execution::v9::ExecutionTarget& target, const PluginSelection& selection) noexcept
+bool MatchesTarget(const execution::v10::ExecutionTarget& target, const PluginSelection& selection) noexcept
 {
     return target.plugin_id() == selection.release.pluginId && target.exact_version() == selection.release.version &&
            target.package_digest() == selection.release.packageDigest && target.operation() == selection.operation;
@@ -131,41 +134,41 @@ bool MatchesTarget(const execution::v9::ExecutionTarget& target, const PluginSel
 
 }  // namespace
 
-common::v9::PayloadEncoding WritePayloadEncoding(PayloadEncoding encoding)
+execution::v10::PayloadEncoding WritePayloadEncoding(PayloadEncoding encoding)
 {
     return ToEncoding(encoding);
 }
-std::optional<PayloadEncoding> ReadPayloadEncoding(common::v9::PayloadEncoding input)
+std::optional<PayloadEncoding> ReadPayloadEncoding(execution::v10::PayloadEncoding input)
 {
     return ReadEncoding(input);
 }
-execution::v9::ExecutionError::Code WriteExecutionCode(ExecutionCode code)
+execution::v10::ExecutionError::Code WriteExecutionCode(ExecutionCode code)
 {
     return ToCode(code);
 }
-std::optional<ExecutionCode> ReadExecutionCode(execution::v9::ExecutionError::Code code)
+std::optional<ExecutionCode> ReadExecutionCode(execution::v10::ExecutionError::Code code)
 {
     return ReadCode(code);
 }
 
-void WriteExecutionState(const execution_contract::ExecutionState& state, execution::v9::ExecutionState* output)
+void WriteExecutionState(const execution_contract::ExecutionState& state, execution::v10::ExecutionState* output)
 {
     output->Clear();
     output->set_task_id(state.taskId);
     switch (state.phase) {
         case execution_contract::ExecutionPhase::kAccepted:
-            output->set_phase(execution::v9::ExecutionState::ACCEPTED);
+            output->set_phase(execution::v10::ExecutionState::ACCEPTED);
             break;
         case execution_contract::ExecutionPhase::kReturned:
-            output->set_phase(execution::v9::ExecutionState::RETURNED);
+            output->set_phase(execution::v10::ExecutionState::RETURNED);
             break;
         case execution_contract::ExecutionPhase::kDrained:
-            output->set_phase(execution::v9::ExecutionState::DRAINED);
+            output->set_phase(execution::v10::ExecutionState::DRAINED);
             break;
     }
     if (state.terminalCode) {
         output->set_terminal_code(
-            *state.terminalCode == ExecutionCode::kSucceeded ? execution::v9::ExecutionError::CODE_UNSPECIFIED
+            *state.terminalCode == ExecutionCode::kSucceeded ? execution::v10::ExecutionError::SUCCEEDED
                                                              : ToCode(*state.terminalCode)
         );
     }
@@ -180,7 +183,7 @@ void WriteExecutionState(const execution_contract::ExecutionState& state, execut
     }
 }
 
-std::optional<execution_contract::ExecutionState> ReadExecutionState(const execution::v9::ExecutionState& input)
+std::optional<execution_contract::ExecutionState> ReadExecutionState(const execution::v10::ExecutionState& input)
 {
     const auto taskId = input.task_id();
     if (!IsValidUuid(taskId) || input.progress_stage().size() > 128 ||
@@ -193,19 +196,19 @@ std::optional<execution_contract::ExecutionState> ReadExecutionState(const execu
     }
     execution_contract::ExecutionState state{taskId, execution_contract::ExecutionPhase::kAccepted, {}, {}, {}};
     switch (input.phase()) {
-        case execution::v9::ExecutionState::ACCEPTED:
+        case execution::v10::ExecutionState::ACCEPTED:
             break;
-        case execution::v9::ExecutionState::RETURNED:
+        case execution::v10::ExecutionState::RETURNED:
             state.phase = execution_contract::ExecutionPhase::kReturned;
             break;
-        case execution::v9::ExecutionState::DRAINED:
+        case execution::v10::ExecutionState::DRAINED:
             state.phase = execution_contract::ExecutionPhase::kDrained;
             break;
         default:
             return std::nullopt;
     }
     if (input.has_terminal_code()) {
-        if (input.terminal_code() == execution::v9::ExecutionError::CODE_UNSPECIFIED) {
+        if (input.terminal_code() == execution::v10::ExecutionError::SUCCEEDED) {
             state.terminalCode = ExecutionCode::kSucceeded;
         } else {
             state.terminalCode = ReadCode(input.terminal_code());
@@ -231,7 +234,7 @@ std::optional<execution_contract::ExecutionState> ReadExecutionState(const execu
     return state;
 }
 
-void WritePublication(const PluginDefinition& publication, common::v9::PluginPublication* output)
+void WritePublication(const PluginDefinition& publication, common::v10::PluginPublication* output)
 {
     const auto& release = publication.release;
 
@@ -249,29 +252,29 @@ void WritePublication(const PluginDefinition& publication, common::v9::PluginPub
         encoded->set_input_encoding(ToEncoding(operation.inputEncoding));
         encoded->set_output_encoding(ToEncoding(operation.outputEncoding));
         encoded->set_kind(
-            operation.kind == PluginOperationKind::kWorkflow ? common::v9::PluginOperation::WORKFLOW
-                                                             : common::v9::PluginOperation::COMPUTE
+            operation.kind == PluginOperationKind::kWorkflow ? common::v10::PluginOperation::WORKFLOW
+                                                             : common::v10::PluginOperation::COMPUTE
         );
         encoded->set_visibility(
-            operation.visibility == PluginOperationVisibility::kInternal ? common::v9::PluginOperation::INTERNAL
-                                                                         : common::v9::PluginOperation::PUBLIC
+            operation.visibility == PluginOperationVisibility::kInternal ? common::v10::PluginOperation::INTERNAL
+                                                                         : common::v10::PluginOperation::PUBLIC
         );
     }
     auto* limits = output->mutable_limits();
     limits->set_max_running(capacity.maxRunning);
     limits->set_max_queued(capacity.maxQueued);
-    limits->set_max_queued_bytes(capacity.maxQueuedBytes);
-    limits->set_max_input_bytes(capacity.maxInputBytes);
-    limits->set_max_result_bytes(capacity.maxResultBytes);
+    limits->set_max_queued_size(capacity.maxQueuedSize);
+    limits->set_max_input_size(capacity.maxInputSize);
+    limits->set_max_result_size(capacity.maxResultSize);
 }
 
-std::optional<PluginDefinition> ReadPublication(const common::v9::PluginPublication& input, std::string& error)
+std::optional<PluginDefinition> ReadPublication(const common::v10::PluginPublication& input, std::string& error)
 {
     error.clear();
     if (!input.has_limits() || input.operations_size() > 64 ||
-        input.limits().max_queued_bytes() > std::numeric_limits<std::size_t>::max() ||
-        input.limits().max_input_bytes() > std::numeric_limits<std::size_t>::max() ||
-        input.limits().max_result_bytes() > std::numeric_limits<std::size_t>::max()) {
+        input.limits().max_queued_size() > std::numeric_limits<std::size_t>::max() ||
+        input.limits().max_input_size() > std::numeric_limits<std::size_t>::max() ||
+        input.limits().max_result_size() > std::numeric_limits<std::size_t>::max()) {
         error = "插件描述缺少容量或容量超出本平台范围";
         return std::nullopt;
     }
@@ -282,9 +285,9 @@ std::optional<PluginDefinition> ReadPublication(const common::v9::PluginPublicat
     descriptor.release.packageDigest = input.package_digest();
     descriptor.limits = {
         input.limits().max_running(), input.limits().max_queued(),
-        static_cast<std::size_t>(input.limits().max_queued_bytes()),
-        static_cast<std::size_t>(input.limits().max_input_bytes()),
-        static_cast<std::size_t>(input.limits().max_result_bytes())
+        static_cast<std::size_t>(input.limits().max_queued_size()),
+        static_cast<std::size_t>(input.limits().max_input_size()),
+        static_cast<std::size_t>(input.limits().max_result_size())
     };
     descriptor.operations.reserve(static_cast<std::size_t>(input.operations_size()));
     for (const auto& operation : input.operations()) {
@@ -295,15 +298,15 @@ std::optional<PluginDefinition> ReadPublication(const common::v9::PluginPublicat
             return std::nullopt;
         }
         PluginOperation decoded{operation.name(), *inputEncoding, *outputEncoding};
-        if (operation.kind() == common::v9::PluginOperation::WORKFLOW) {
+        if (operation.kind() == common::v10::PluginOperation::WORKFLOW) {
             decoded.kind = PluginOperationKind::kWorkflow;
-        } else if (operation.kind() != common::v9::PluginOperation::COMPUTE) {
+        } else if (operation.kind() != common::v10::PluginOperation::COMPUTE) {
             error = "插件操作执行类别未知";
             return std::nullopt;
         }
-        if (operation.visibility() == common::v9::PluginOperation::INTERNAL) {
+        if (operation.visibility() == common::v10::PluginOperation::INTERNAL) {
             decoded.visibility = PluginOperationVisibility::kInternal;
-        } else if (operation.visibility() != common::v9::PluginOperation::PUBLIC) {
+        } else if (operation.visibility() != common::v10::PluginOperation::PUBLIC) {
             error = "插件操作可见性未知";
             return std::nullopt;
         }
@@ -316,7 +319,7 @@ std::optional<PluginDefinition> ReadPublication(const common::v9::PluginPublicat
     return descriptor;
 }
 
-void WriteAdvertisement(const PluginAdvertisement& advertisement, common::v9::PluginAdvertisement* output)
+void WriteAdvertisement(const PluginAdvertisement& advertisement, common::v10::PluginAdvertisement* output)
 {
     output->Clear();
     WritePublication(advertisement.definition, output->mutable_definition());
@@ -327,12 +330,12 @@ void WriteAdvertisement(const PluginAdvertisement& advertisement, common::v9::Pl
     for (const auto& capability : operations) {
         auto* encoded = output->add_enabled_operations();
         encoded->set_operation(capability.operation);
-        encoded->set_max_input_bytes(capability.maxInputBytes);
-        encoded->set_max_result_bytes(capability.maxResultBytes);
+        encoded->set_max_input_size(capability.maxInputSize);
+        encoded->set_max_result_size(capability.maxResultSize);
     }
 }
 void WriteInstanceAdvertisement(
-    const PluginInstanceAdvertisement& instance, common::v9::PluginInstanceAdvertisement* output
+    const PluginInstanceAdvertisement& instance, common::v10::PluginInstanceAdvertisement* output
 )
 {
     output->Clear();
@@ -343,7 +346,7 @@ void WriteInstanceAdvertisement(
 }
 
 std::optional<PluginInstanceAdvertisement> ReadInstanceAdvertisement(
-    const common::v9::PluginInstanceAdvertisement& input, std::string& error
+    const common::v10::PluginInstanceAdvertisement& input, std::string& error
 )
 {
     auto advertisement = ReadAdvertisement(input.plugin(), error);
@@ -363,7 +366,7 @@ std::optional<PluginInstanceAdvertisement> ReadInstanceAdvertisement(
     };
 }
 
-std::optional<PluginAdvertisement> ReadAdvertisement(const common::v9::PluginAdvertisement& input, std::string& error)
+std::optional<PluginAdvertisement> ReadAdvertisement(const common::v10::PluginAdvertisement& input, std::string& error)
 {
     if (!input.has_definition() || input.enabled_operations_size() > 64) {
         error = "实例广告缺少发布定义或启用操作过多";
@@ -377,14 +380,14 @@ std::optional<PluginAdvertisement> ReadAdvertisement(const common::v9::PluginAdv
     advertisement.definition = std::move(*definition);
     advertisement.capabilities.maxLiveSessions = input.max_live_sessions();
     for (const auto& capability : input.enabled_operations()) {
-        if (capability.max_input_bytes() > std::numeric_limits<std::size_t>::max() ||
-            capability.max_result_bytes() > std::numeric_limits<std::size_t>::max()) {
+        if (capability.max_input_size() > std::numeric_limits<std::size_t>::max() ||
+            capability.max_result_size() > std::numeric_limits<std::size_t>::max()) {
             error = "实例操作容量超出本平台范围";
             return std::nullopt;
         }
         advertisement.capabilities.enabledOperations.push_back(
-            {capability.operation(), static_cast<std::size_t>(capability.max_input_bytes()),
-             static_cast<std::size_t>(capability.max_result_bytes())}
+            {capability.operation(), static_cast<std::size_t>(capability.max_input_size()),
+             static_cast<std::size_t>(capability.max_result_size())}
         );
     }
     if (const auto validation = advertisement.Validate()) {
@@ -395,7 +398,7 @@ std::optional<PluginAdvertisement> ReadAdvertisement(const common::v9::PluginAdv
 }
 
 namespace {
-void WriteBinding(const execution_contract::ExecutionBinding& binding, execution::v9::ExecutionBinding* output)
+void WriteBinding(const execution_contract::ExecutionBinding& binding, execution::v10::ExecutionBinding* output)
 {
     output->set_task_id(binding.taskId);
     output->set_root_task_id(binding.rootTaskId);
@@ -403,7 +406,7 @@ void WriteBinding(const execution_contract::ExecutionBinding& binding, execution
     output->set_node_instance_id(binding.nodeInstanceId);
     output->set_plugin_instance_id(binding.pluginInstanceId);
 }
-std::optional<execution_contract::ExecutionBinding> ReadBinding(const execution::v9::ExecutionBinding& input)
+std::optional<execution_contract::ExecutionBinding> ReadBinding(const execution::v10::ExecutionBinding& input)
 {
     if (!IsValidUuid(input.task_id()) || !IsValidUuid(input.root_task_id()) ||
         !IsValidUuid(input.control_instance_id()) || !IsValidUuid(input.node_instance_id()) ||
@@ -416,57 +419,9 @@ std::optional<execution_contract::ExecutionBinding> ReadBinding(const execution:
     };
 }
 }  // namespace
-void WriteAuthorization(
-    const execution_contract::ExecutionAuthorization& authorization, std::string_view receiver,
-    task::v9::AuthorizeExecutionRequest* output
-)
-{
-    output->Clear();
-    output->set_protocol_version(kExecutionProtocolVersion);
-    output->set_expected_instance_id(std::string(receiver));
-    output->set_request_id(authorization.requestId);
-    output->set_requester_instance_id(authorization.requesterInstanceId);
-    output->set_remaining_timeout_ms(authorization.remainingTimeoutMs);
-    output->set_max_result_bytes(authorization.maxResultBytes);
-    output->set_input_bytes(authorization.inputBytes);
-    WriteBinding(authorization.binding, output->mutable_binding());
-    auto* target = output->mutable_target();
-    target->set_plugin_id(authorization.selection.release.pluginId);
-    target->set_exact_version(authorization.selection.release.version);
-    target->set_package_digest(authorization.selection.release.packageDigest);
-    target->set_operation(authorization.selection.operation);
-    output->set_input_encoding(ToEncoding(authorization.inputEncoding));
-}
-std::optional<execution_contract::ExecutionAuthorization> ReadAuthorization(
-    const task::v9::AuthorizeExecutionRequest& input, std::size_t maxBytes, std::string& error
-)
-{
-    auto binding = ReadBinding(input.binding());
-    auto schema = ReadPayloadEncoding(input.input_encoding());
-    PluginRelease release{input.target().plugin_id(), input.target().exact_version(), input.target().package_digest()};
-    if (!binding || !schema || ValidatePluginRelease(release) || !IsValidIdentifier(input.target().operation()) ||
-        !IsValidRequestId(input.request_id()) || !IsValidUuid(input.requester_instance_id()) ||
-        !IsValidUuid(input.expected_instance_id()) || input.protocol_version() != kExecutionProtocolVersion ||
-        input.input_bytes() > maxBytes || input.max_result_bytes() == 0 ||
-        input.max_result_bytes() > std::numeric_limits<std::size_t>::max() || input.remaining_timeout_ms() == 0 ||
-        input.remaining_timeout_ms() > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
-        error = "执行确认合同、绑定、长度或期限非法";
-        return std::nullopt;
-    }
-    return execution_contract::ExecutionAuthorization{
-        {std::move(release), input.target().operation()},
-        std::move(*binding),
-        input.request_id(),
-        input.remaining_timeout_ms(),
-        static_cast<std::size_t>(input.max_result_bytes()),
-        static_cast<std::size_t>(input.input_bytes()),
-        input.requester_instance_id(),
-        *schema
-    };
-}
 
 namespace {
-void WriteCallHeader(const execution_contract::CallMetadata& call, task_stream::v9::CallHeader* output)
+void WriteCallHeader(const execution_contract::CallMetadata& call, task::v10::CallHeader* output)
 {
     output->Clear();
     const auto& release = call.selection.release;
@@ -477,112 +432,127 @@ void WriteCallHeader(const execution_contract::CallMetadata& call, task_stream::
     target->set_operation(call.selection.operation);
     output->set_input_encoding(ToEncoding(call.inputEncoding));
     output->set_request_id(call.requestId);
-    output->set_input_bytes(call.inputBytes);
-    output->set_remaining_timeout_ms(call.remainingTimeoutMs);
-    output->set_max_result_bytes(call.maxResultBytes);
+    output->set_input_size(call.inputSize);
+    output->set_remaining_timeout(call.remainingTimeout);
+    output->set_max_result_size(call.maxResultSize);
 }
 std::optional<execution_contract::CallMetadata> ReadCallHeader(
-    const task_stream::v9::CallHeader& input, std::size_t maxBytes, std::string& error, bool selecting = false
+    const task::v10::CallHeader& input, std::size_t maxSize, std::string& error, bool selecting = false
 )
 {
     auto schema = ReadPayloadEncoding(input.input_encoding());
     PluginRelease release{input.target().plugin_id(), input.target().exact_version(), input.target().package_digest()};
     const bool logicalTarget =
         selecting && IsValidIdentifier(release.pluginId) && release.version.empty() && release.packageDigest.empty();
-    const bool pendingEncoding = selecting && input.input_encoding() == common::v9::PAYLOAD_ENCODING_UNSPECIFIED;
+    const bool pendingEncoding = selecting && input.input_encoding() == execution::v10::PAYLOAD_ENCODING_UNSPECIFIED;
     if ((!schema && !pendingEncoding) || (!logicalTarget && ValidatePluginRelease(release)) ||
         !IsValidIdentifier(input.target().operation()) || !IsValidRequestId(input.request_id()) ||
-        input.input_bytes() > maxBytes || input.max_result_bytes() == 0 ||
-        input.max_result_bytes() > std::numeric_limits<std::size_t>::max() || input.remaining_timeout_ms() == 0 ||
-        input.remaining_timeout_ms() > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+        input.input_size() > maxSize || input.max_result_size() == 0 ||
+        input.max_result_size() > std::numeric_limits<std::size_t>::max() || input.remaining_timeout() == 0 ||
+        input.remaining_timeout() > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
         error = "流调用的合同、关联、长度或预算非法";
         return std::nullopt;
     }
     return execution_contract::CallMetadata{
-        {std::move(release), input.target().operation()},   input.request_id(),
-        static_cast<std::size_t>(input.input_bytes()),      input.remaining_timeout_ms(),
-        static_cast<std::size_t>(input.max_result_bytes()), schema.value_or(PayloadEncoding::kUnspecified)
+        {std::move(release), input.target().operation()},  input.request_id(),
+        static_cast<std::size_t>(input.input_size()),      input.remaining_timeout(),
+        static_cast<std::size_t>(input.max_result_size()), schema.value_or(PayloadEncoding::kUnspecified)
     };
 }
 }  // namespace
 void WriteStreamAuthorization(
     const execution_contract::ExecutionAuthorization& authorization, std::string_view receiver,
-    task_stream::v9::BoundTaskHeader* output
+    task::v10::BoundTaskHeader* output
 )
 {
+    if (!IsValidUuid(receiver)) {
+        throw std::invalid_argument("绑定接收实例无效");
+    }
     output->Clear();
     WriteCallHeader(
-        {authorization.selection, authorization.requestId, authorization.inputBytes, authorization.remainingTimeoutMs,
-         authorization.maxResultBytes, authorization.inputEncoding},
+        {authorization.selection, authorization.requestId, authorization.inputSize, authorization.remainingTimeout,
+         authorization.maxResultSize, authorization.inputEncoding},
         output->mutable_call()
     );
     WriteBinding(authorization.binding, output->mutable_binding());
-    output->set_requester_instance_id(authorization.requesterInstanceId);
-    output->set_expected_instance_id(std::string(receiver));
 }
 std::optional<execution_contract::ExecutionAuthorization> ReadStreamAuthorization(
-    const task_stream::v9::BoundTaskHeader& input, std::size_t maxBytes, std::string& error
+    const task::v10::BoundTaskHeader& input, std::size_t maxSize, std::string& error
 )
 {
-    auto call = ReadCallHeader(input.call(), maxBytes, error);
+    auto call = ReadCallHeader(input.call(), maxSize, error);
     auto binding = ReadBinding(input.binding());
-    if (!call || !binding || !IsValidUuid(input.requester_instance_id()) ||
-        !IsValidUuid(input.expected_instance_id())) {
+    if (!call || !binding) {
         if (error.empty()) {
             error = "流调用缺少完整执行绑定或本跳身份";
         }
         return std::nullopt;
     }
-    return execution_contract::ExecutionAuthorization{std::move(call->selection),    std::move(*binding),
-                                                      std::move(call->requestId),    call->remainingTimeoutMs,
-                                                      call->maxResultBytes,          call->inputBytes,
-                                                      input.requester_instance_id(), call->inputEncoding};
+    return execution_contract::ExecutionAuthorization{
+        std::move(call->selection),
+        std::move(*binding),
+        std::move(call->requestId),
+        call->remainingTimeout,
+        call->maxResultSize,
+        call->inputSize,
+        std::string{},
+        call->inputEncoding
+    };
 }
 void WriteChildMetadata(
     const execution_contract::ChildCallMetadata& metadata, std::string_view receiver,
-    task_stream::v9::ChildTaskHeader* output
+    workflow::v10::ChildTaskHeader* output
 )
 {
     output->Clear();
-    WriteCallHeader(metadata.call, output->mutable_call());
+    output->set_plugin_id(metadata.call.selection.release.pluginId);
+    output->set_operation(metadata.call.selection.operation);
+    output->set_request_id(metadata.call.requestId);
+    output->set_input_size(metadata.call.inputSize);
+    output->set_remaining_timeout(metadata.call.remainingTimeout);
+    output->set_max_result_size(metadata.call.maxResultSize);
     output->set_caller_task_id(metadata.callerTaskId);
-    output->set_expected_node_instance_id(metadata.expectedNodeInstanceId);
+    output->set_caller_node_instance_id(metadata.expectedNodeInstanceId);
     output->set_requester_instance_id(metadata.requesterInstanceId);
     output->set_caller_plugin_instance_id(metadata.callerPluginInstanceId);
-    output->set_expected_control_instance_id(metadata.expectedControlInstanceId);
     output->set_expected_instance_id(std::string(receiver));
 }
 std::optional<execution_contract::ChildCallMetadata> ReadChildMetadata(
-    const task_stream::v9::ChildTaskHeader& input, std::size_t maxBytes, std::string& error
+    const workflow::v10::ChildTaskHeader& input, std::size_t maxSize, std::string& error
 )
 {
-    auto call = ReadCallHeader(input.call(), maxBytes, error, true);
-    if (!call || !IsValidUuid(input.caller_task_id()) || !IsValidUuid(input.expected_node_instance_id()) ||
-        !IsValidUuid(input.requester_instance_id()) || !IsValidUuid(input.caller_plugin_instance_id()) ||
-        !IsValidUuid(input.expected_instance_id()) ||
-        (!input.expected_control_instance_id().empty() && !IsValidUuid(input.expected_control_instance_id()))) {
-        if (error.empty()) {
-            error = "子调用流缺少规范父任务及来源身份";
-        }
+    if (!IsValidIdentifier(input.plugin_id()) || !IsValidIdentifier(input.operation()) ||
+        !IsValidRequestId(input.request_id()) || !IsValidUuid(input.caller_task_id()) ||
+        !IsValidUuid(input.caller_node_instance_id()) || !IsValidUuid(input.requester_instance_id()) ||
+        !IsValidUuid(input.caller_plugin_instance_id()) || !IsValidUuid(input.expected_instance_id()) ||
+        input.input_size() > maxSize || input.max_result_size() == 0 ||
+        input.max_result_size() > std::numeric_limits<std::size_t>::max() || input.remaining_timeout() == 0 ||
+        input.remaining_timeout() > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+        error = "子调用缺少合法操作、父来源、关联或预算";
         return std::nullopt;
     }
     return execution_contract::ChildCallMetadata{
-        std::move(*call),
+        {{PluginRelease{input.plugin_id(), {}, {}}, input.operation()},
+         input.request_id(),
+         static_cast<std::size_t>(input.input_size()),
+         input.remaining_timeout(),
+         static_cast<std::size_t>(input.max_result_size()),
+         PayloadEncoding::kUnspecified},
         input.caller_task_id(),
-        input.expected_node_instance_id(),
+        input.caller_node_instance_id(),
         input.requester_instance_id(),
         input.caller_plugin_instance_id(),
-        input.expected_control_instance_id()
+        {}
     };
 }
 
 void WriteTaskReport(
     std::string_view requestId, const PluginSelection& selected, const PayloadEncoding& outputEncoding,
-    std::string_view localPluginInstanceId, const TaskReport& report, task_stream::v9::DeliveryOutcome* output
+    std::string_view localPluginInstanceId, const TaskReport& report, task::v10::DeliveryOutcome* output
 )
 {
     output->Clear();
-    output->set_protocol_version(kExecutionProtocolVersion);
+
     output->set_request_id(std::string(requestId));
     if (const auto* success = std::get_if<TaskDelivered>(&report.value)) {
         if (ValidatePayloadEncoding(success->encoding) ||
@@ -598,7 +568,7 @@ void WriteTaskReport(
         target->set_package_digest(success->receipt.target.packageDigest);
         target->set_operation(success->receipt.operation);
         delivered->set_encoding(ToEncoding(success->encoding));
-        delivered->set_length(success->bytes);
+        delivered->set_length(success->size);
         delivered->set_plugin_instance_id(success->receipt.pluginInstanceId);
         delivered->set_message(LimitMessage(report.message));
         return;
@@ -610,8 +580,19 @@ void WriteTaskReport(
     auto* error = output->mutable_error();
     error->set_code(ToCode(failure.code));
     error->set_message(LimitMessage(report.message));
-    error->set_execution_may_continue(report.ExecutionMayContinue());
-    error->set_execution_not_started(report.WasNotStarted());
+    switch (failure.fact) {
+        case execution_contract::ExecutionFact::kUnspecified:
+            error->set_fact(execution::v10::ExecutionError::FACT_UNSPECIFIED);
+            break;
+        case execution_contract::ExecutionFact::kNotStarted:
+            error->set_fact(execution::v10::ExecutionError::NOT_STARTED);
+            break;
+        case execution_contract::ExecutionFact::kMayContinue:
+            error->set_fact(execution::v10::ExecutionError::MAY_CONTINUE);
+            break;
+        default:
+            throw std::invalid_argument("错误执行事实非法");
+    }
     if (failure.externalCode) {
         error->set_external_code(*failure.externalCode);
     }
@@ -619,8 +600,8 @@ void WriteTaskReport(
 }
 
 TaskReport ReadTaskReport(
-    const task_stream::v9::DeliveryOutcome& input, std::string_view requestId, const PluginSelection& selected,
-    const PayloadEncoding& outputEncoding, std::size_t maxResultBytes, TaskReportReadStatus* status
+    const task::v10::DeliveryOutcome& input, std::string_view requestId, const PluginSelection& selected,
+    const PayloadEncoding& outputEncoding, std::size_t maxResultSize, TaskReportReadStatus* status
 )
 {
     if (status) {
@@ -634,14 +615,14 @@ TaskReport ReadTaskReport(
             std::move(message)
         };
     };
-    if (input.protocol_version() != kExecutionProtocolVersion || input.request_id() != requestId) {
+    if (input.request_id() != requestId) {
         return invalid("交付报告的版本或调用关联不一致");
     }
     if (input.has_error()) {
         const auto& error = input.error();
         const auto code = ReadCode(error.code());
         if (!code || error.message().size() > kMaxMessageBytes || error.diagnostics().size() > kMaxDiagnosticBytes ||
-            (error.execution_not_started() && error.execution_may_continue())) {
+            *code == ExecutionCode::kSucceeded || !execution::v10::ExecutionError_Fact_IsValid(error.fact())) {
             return invalid("交付报告的错误码、执行事实或诊断长度非法");
         }
         std::optional<int> externalCode;
@@ -649,9 +630,9 @@ TaskReport ReadTaskReport(
             externalCode = error.external_code();
         }
         auto fact = execution_contract::ExecutionFact::kUnspecified;
-        if (error.execution_may_continue()) {
+        if (error.fact() == execution::v10::ExecutionError::MAY_CONTINUE) {
             fact = execution_contract::ExecutionFact::kMayContinue;
-        } else if (error.execution_not_started()) {
+        } else if (error.fact() == execution::v10::ExecutionError::NOT_STARTED) {
             fact = execution_contract::ExecutionFact::kNotStarted;
         }
         if (status) {
@@ -665,7 +646,7 @@ TaskReport ReadTaskReport(
     const auto& delivered = input.delivered();
     const auto schema = ReadPayloadEncoding(delivered.encoding());
     if (!schema || *schema != outputEncoding || !MatchesTarget(delivered.target(), selected) ||
-        !IsValidUuid(delivered.plugin_instance_id()) || delivered.length() > maxResultBytes ||
+        !IsValidUuid(delivered.plugin_instance_id()) || delivered.length() > maxResultSize ||
         delivered.message().size() > kMaxMessageBytes) {
         return invalid("交付报告的输出、实际实例、长度或预算不匹配");
     }
@@ -682,4 +663,4 @@ TaskReport ReadTaskReport(
     };
 }
 
-}  // namespace dcp::protocol::v9
+}  // namespace dcp::protocol::v10

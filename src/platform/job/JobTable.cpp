@@ -17,7 +17,7 @@ JobTable::JobTable(JobTableOptions options)
     if (m_options.resultRetention.count() <= 0 || m_options.resultRetention > maxRetention ||
         m_options.failureRetention.count() <= 0 || m_options.failureRetention > maxRetention ||
         m_options.tombstoneRetention.count() <= 0 || m_options.tombstoneRetention > maxRetention ||
-        m_options.maxAdmittedJobs == 0 || m_options.maxErrorMessageBytes == 0 || m_options.maxDiagnosticBytes == 0 ||
+        m_options.maxAdmittedJobs == 0 || m_options.maxErrorMessageSize == 0 || m_options.maxDiagnosticSize == 0 ||
         m_options.cleanupBatchSize == 0) {
         throw std::invalid_argument("Job 保留期限必须显式配置为正值，期限及元数据容量必须有界");
     }
@@ -36,7 +36,7 @@ bool JobTable::CreatePendingJob(
     record.selection = execution_contract::MakePluginSelection(invocation);
     record.expectedOutputEncoding = expectedOutputEncoding;
     record.deadline = deadline;
-    record.maxResultBytes = invocation.maxResultBytes;
+    record.maxResultSize = invocation.maxResultSize;
     record.resultRetention = m_options.resultRetention;
     record.createdAt = wallNow;
     record.updatedAt = wallNow;
@@ -134,8 +134,8 @@ void JobTable::CommitTerminal(
     record.executionCode = outcome.Code();
     record.failureStage = stage;
     if (const auto* failure = std::get_if<ExecutionFailure>(&outcome.value)) {
-        record.errorMessage = outcome.message.substr(0, m_options.maxErrorMessageBytes);
-        record.diagnostics = failure->diagnostics.substr(0, m_options.maxDiagnosticBytes);
+        record.errorMessage = outcome.message.substr(0, m_options.maxErrorMessageSize);
+        record.diagnostics = failure->diagnostics.substr(0, m_options.maxDiagnosticSize);
         record.externalCode = failure->externalCode;
     } else {
         record.errorMessage.clear();
@@ -158,7 +158,7 @@ bool JobTable::CompleteJob(
     TaskReport report;
     if (const auto* success = std::get_if<execution_contract::ExecutionSuccess>(&outcome.value)) {
         report = {
-            TaskDelivered{success->result.Encoding(), success->result.ByteSize(), success->receipt}, outcome.message
+            TaskDelivered{success->resultEncoding, success->resultData.size(), success->receipt}, outcome.message
         };
     } else {
         report = {std::get<ExecutionFailure>(outcome.value), outcome.message};

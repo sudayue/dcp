@@ -1,0 +1,142 @@
+{
+  "selectedReader": "Global/1/1_libs/ncCommon",
+  "sourceFiles": [
+    {
+      "path": "/home/ss/workspace/Global/1/1_libs/ncCommon/NcCommon.cpp",
+      "sha256": "94b4847ccf9b2206a6bd84b260275c1652683a70b485d7d84e5ccebefc8154ad"
+    },
+    {
+      "path": "/home/ss/workspace/Global/1/1_libs/ncCommon/QuerySpace.cpp",
+      "sha256": "690a813557e809b939258e9f6922f0889b452224bead14358cae8c56088dfc0e"
+    },
+    {
+      "path": "/home/ss/workspace/Global/1/1_libs/ncCommon/NcQueryInternal.cpp",
+      "sha256": "ce90f0a3380942d2a3685e0fe3d811c0978defd470decf69c092ab454757e60d"
+    },
+    {
+      "path": "/home/ss/workspace/Global/1/1_libs/ncCommon/NcQueryInternal.h",
+      "sha256": "3cab5909789f907c4aec12b10baff93e63b959eef2c5560bfc712c8a119c619f"
+    },
+    {
+      "path": "/home/ss/workspace/Global/1/1_libs/ncCommon/NcDataReader.cpp",
+      "sha256": "7f1e0cab1e79538f790af7aad05e7b6e14da0166f6b5ae89934551d24b31172b"
+    },
+    {
+      "path": "/home/ss/workspace/Global/1/1_libs/ncCommon/NcMetadataCache.cpp",
+      "sha256": "35c4e829a2eb0d729ba342ef5fd36ce6e196f75494637f7a64b3ccd11dfc7687"
+    },
+    {
+      "path": "/home/ss/workspace/Global/ncCommon/NcCommon.cpp",
+      "sha256": "ea88cda5e8cb789f66a9820acae219025ca3e82e8b4946ce58948a348a33aea1"
+    },
+    {
+      "path": "/home/ss/workspace/Global/ncCommon/QuerySpace.cpp",
+      "sha256": "7d9272d094ae7190969b777eebbf0deeafcc04b21cdf14e829da1a19f5e89845"
+    },
+    {
+      "path": "/home/ss/workspace/Global/ncCommon/NcQueryInternal.cpp",
+      "sha256": "31ec12d566a3f32808e69220775ea452afd9695b9b2590d58cb9823ab7055251"
+    },
+    {
+      "path": "/home/ss/workspace/Global/ncCommon/NcQueryInternal.h",
+      "sha256": "d646712a93624becdf8a0fee23b543090f218d59f37b28c9ab70b5f87c0555ee"
+    },
+    {
+      "path": "/home/ss/workspace/Global/ncCommon/NcDataReader.cpp",
+      "sha256": "7f1e0cab1e79538f790af7aad05e7b6e14da0166f6b5ae89934551d24b31172b"
+    },
+    {
+      "path": "/home/ss/workspace/Global/ncCommon/NcMetadataCache.cpp",
+      "sha256": "a753598b68ea17576db2da6f815c5347097f4cc100a5da71303a7003de81fe39"
+    }
+  ],
+  "originalTraces": [
+    {
+      "path": "build/verification/unified-1012/s4-data-reader-first/global-gradient.jsonl",
+      "sha256": "90a6f42e07e10fc54442db7839e6cae778c0e2989355d0e56f580f9d74b1d09e"
+    },
+    {
+      "path": "build/verification/unified-1012/s4-data-reader-first/regional-gradient.jsonl",
+      "sha256": "fd1c7123eee6c04d315e001fa3ee2b87be3694716269f87994983b4f636b6772"
+    },
+    {
+      "path": "build/verification/unified-1012/s4-data-reader-first/regional-partial-fallback.jsonl",
+      "sha256": "9f3cbeeeadc00bbedd923d9b9b9a37cb7b974e33a1e0fa99cdb7431567f6be15"
+    },
+    {
+      "path": "build/verification/unified-1012/s4-data-reader-first/global-missing.jsonl",
+      "sha256": "58c2236ab80dc96581193b903b99b193f46da5dc867b4d36850ec61bfc20a7aa"
+    },
+    {
+      "path": "build/verification/unified-1012/s4-data-reader-first/regional-missing.jsonl",
+      "sha256": "9c775468e19404b0bf1b1bdef1b591216e540048075c934513fe74e7140f5ef9"
+    },
+    {
+      "path": "build/verification/unified-1012/s4-data-reader-first/bathy-gradient.jsonl",
+      "sha256": "6d020435dc02f59db8d8046676f21ed89670c3e7bcdd86a4ef17df5478eab598"
+    },
+    {
+      "path": "build/verification/unified-1012/s4-data-reader-first/bathy-boundaries.jsonl",
+      "sha256": "723a35ba9004a979c79a89d8381747e9b1bd1c608b39efff8c4b0f529f1476db"
+    },
+    {
+      "path": "build/verification/unified-1012/s4-data-reader-first/sss-january.jsonl",
+      "sha256": "a659a659aafce2ec7b03e7242f8457bc18a5bd5350f1951533fc128359f4734d"
+    },
+    {
+      "path": "build/verification/unified-1012/s4-data-reader-first/alpha-1000-january.jsonl",
+      "sha256": "8272117ec851d5e4e05610a3be5521fc7772f3eac704db1723c5473e652900d5"
+    },
+    {
+      "path": "build/verification/unified-1012/s4-data-reader-first/density-fixed.jsonl",
+      "sha256": "487f9132afdf0ffd302874dfd18df2d7ff02f9b3acfbb0917a137b4cbe30adb6"
+    },
+    {
+      "path": "build/verification/unified-1012/s4-data-reader-first/sss-december.jsonl",
+      "sha256": "42114fcd234d6613a8ddbe815ff4a3ed5fe4e24074fa4ab5799dfa5061af1442"
+    },
+    {
+      "path": "build/verification/unified-1012/s4-data-reader-first/alpha-12800-december.jsonl",
+      "sha256": "3500e54dee8d8a518e1f6478ef558142478348e8bf46cef14b04b908978162f2"
+    },
+    {
+      "path": "build/verification/unified-1012/s4-data-reader-first/sss-nan.jsonl",
+      "sha256": "e61c40e97240b5ddea3c8f434ac8db4d6803e2c0642746d9a236aca79fd61ea9"
+    },
+    {
+      "path": "build/verification/unified-1012/s4-data-reader-first/alpha-nan.jsonl",
+      "sha256": "b656bef3f7cfac437e88c136b6cf1f57bb14074c9733e472b3b40df27e6a34ca"
+    },
+    {
+      "path": "build/verification/unified-1012/s4-data-reader-first/density-nan.jsonl",
+      "sha256": "0760cc85848b4ce35148c253363a812ea09b142f9f91da1ff01746c0084834d7"
+    }
+  ],
+  "dataManifestSha256": "5e6fd52f6f99677b4c7a9c1f56e2cdbb4c8d973ff4fb68c2b9f2f0eb53549974",
+  "generatorSha256": "f7b2ae7b97f0733a3546f48f93db33ad6a318b2a10e66ae8d92b4972a16383ca",
+  "expectedSha256": "06cc87773c09984b877cabff3651fa98d417cfb9f352f4c63beac137f8f92488",
+  "adaptation": "仅将冻结输入和实际来源绝对路径转换为数据根相对路径；query和positions的原数值、矩阵、NaN标记未改写。",
+  "caseCount": 18,
+  "negativeExpectedSha256": "e515c9dc207c2985f5bd2c53169d877e31f545b958be91229b8b294a99ec4461",
+  "negativeOriginalTraces": [
+    {
+      "path": "/home/ss/workspace/dcp/build/verification/unified-1012/s6-original-material-negative-composite/sss-negative-index.jsonl",
+      "sha256": "dbcbdd3285ebf9aa5721fb964ec13fe86a6132bba246124984086eb6f81d8293"
+    },
+    {
+      "path": "/home/ss/workspace/dcp/build/verification/unified-1012/s6-original-material-negative-composite/alpha-negative-index.jsonl",
+      "sha256": "4b520ddd38d745c47051990afa4763f4b6a7b49ff1e9672e9d1b8244561aff3b"
+    },
+    {
+      "path": "/home/ss/workspace/dcp/build/verification/unified-1012/s6-original-material-negative-composite/density-negative-index.jsonl",
+      "sha256": "1964cdf04684deaf407426aac2f2969d29290f5ff4fc625b5b46a81b7c1e1ab5"
+    }
+  ],
+  "negativeOriginalProbe": {
+    "path": "/home/ss/workspace/dcp/build/verification/unified-1012/s4-original-full-v2/build/original_reader_probe",
+    "sha256": "872b7abd72d3fef492823306c5873a6d7d47c56fe69964406d67a16e93c7c8f2"
+  },
+  "negativeAdaptation": "复制原float材料，LAT轴减2度；原probe完整位置/索引/矩阵未改写；pointCount/Geo距离直接取冻结原bathy-gradient。",
+  "originalCaseCount": 15,
+  "negativeCaseCount": 3
+}

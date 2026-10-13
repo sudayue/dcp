@@ -58,8 +58,8 @@ protected:
     void WriteModelInfo(
         const std::string& name = "test_model", const std::string& modelVersion = "V1.5",
         const std::string& functionName = "SolveTestStringRef", const std::string& signature = "string_ref",
-        bool includeSignature = true, std::size_t maxPayloadBytes = 16 * 1024 * 1024,
-        std::size_t maxResultBytes = 32 * 1024 * 1024
+        bool includeSignature = true, std::size_t maxPayloadSize = 16 * 1024 * 1024,
+        std::size_t maxResultSize = 32 * 1024 * 1024
     )
     {
         std::ofstream file(m_modelDir / "model_info.json");
@@ -76,8 +76,8 @@ protected:
         if (includeSignature) {
             file << "  \"calc_func_signature\": \"" << signature << "\",\n";
         }
-        file << "  \"max_payload_bytes\": " << maxPayloadBytes << ",\n"
-             << "  \"max_result_bytes\": " << maxResultBytes << ",\n"
+        file << "  \"max_payload_bytes\": " << maxPayloadSize << ",\n"
+             << "  \"max_result_bytes\": " << maxResultSize << ",\n"
              << "  \"function\": [\"PROPOGATION_TL\"]\n"
              << "}\n";
     }
@@ -107,8 +107,8 @@ TEST_F(ModelExecutorTest, LoadedExecutorOwnsLibraryAndFrozenLimitsBeyondPackageL
     }
     auto executor = ModelExecutor::Load(*package, error);
     ASSERT_NE(executor, nullptr) << error;
-    package->maxPayloadBytes = 1;
-    package->maxResultBytes = 1;
+    package->maxPayloadSize = 1;
+    package->maxResultSize = 1;
     package.reset();
 
     const auto result = Execute(*executor, "{}");
@@ -278,9 +278,11 @@ TEST_F(ModelExecutorTest, RejectsUnsupportedOperationUnspecifiedAndMismatchedEnc
     request.operation = "acoustic.tl.section";
     EXPECT_EQ(executor->Execute(request, {}).Code(), execution_contract::ExecutionCode::kInvalidArgument);
     request.operation = "model.invoke";
-    request.input = {PayloadEncoding::kUnspecified, "{}"};
+    request.inputEncoding = PayloadEncoding::kUnspecified;
+    request.inputData = "{}";
     EXPECT_EQ(executor->Execute(request, {}).Code(), execution_contract::ExecutionCode::kInvalidArgument);
-    request.input = {PayloadEncoding::kProtobuf, "{}"};
+    request.inputEncoding = PayloadEncoding::kProtobuf;
+    request.inputData = "{}";
     EXPECT_EQ(executor->Execute(request, {}).Code(), execution_contract::ExecutionCode::kInvalidArgument);
 }
 

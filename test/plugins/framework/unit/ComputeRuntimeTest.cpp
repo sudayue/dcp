@@ -52,9 +52,7 @@ public:
         if (fail) {
             return dcp::plugin::ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "模拟执行失败");
         }
-        return dcp::plugin::ExecutorOutcome::Succeeded(
-            arrayResult ? "[]" : R"({"echo":)" + request.input.Bytes() + "}"
-        );
+        return dcp::plugin::ExecutorOutcome::Succeeded(arrayResult ? "[]" : R"({"echo":)" + request.inputData + "}");
     }
 
     void Block()
@@ -100,8 +98,8 @@ ComputeRuntimeOptions MakeOptions(
     options.instanceId = "plugin-instance";
     options.maxRunning = maxRunning;
     options.maxQueued = maxQueued;
-    options.maxPayloadBytes = 64;
-    options.maxResultBytes = 128;
+    options.maxPayloadSize = 64;
+    options.maxResultSize = 128;
     options.executionTimeout = executionTimeout;
     return options;
 }
@@ -322,7 +320,7 @@ TEST(ComputeRuntimeTest, StoppingCannotDeliverLateSuccessWhileQueuedCallbackDrai
     observer->Block();
     ComputeRuntime runtime(std::move(executor), MakeOptions(1, 1, 500ms));
     PluginExecutionBudget budget;
-    budget.maxResultBytes = 128;
+    budget.maxResultSize = 128;
     budget.deadline = std::chrono::steady_clock::now() + 500ms;
     std::promise<ExecutionOutcome> completed;
     auto result = completed.get_future();
@@ -617,7 +615,7 @@ TEST(ComputeRuntimeTest, PreservesResultLimitsAndFailureDiagnostics)
     auto executor = std::make_unique<ResultExecutor>();
     auto* observer = executor.get();
     auto options = MakeOptions();
-    options.maxResultBytes = 64;
+    options.maxResultSize = 64;
     ComputeRuntime runtime(std::move(executor), options);
     for (const auto& result : {std::string("{}"), std::string("[]"), std::string(""), std::string("x")}) {
         observer->result = ExecutionOutcome::Succeeded(result);
@@ -630,7 +628,7 @@ TEST(ComputeRuntimeTest, PreservesResultLimitsAndFailureDiagnostics)
     for (const auto& result : {std::string("not-json"), std::string(65, 'x')}) {
         observer->result = ExecutionOutcome::Failed(ExecutionCode::kExecutionFailed, "计算失败", result);
         const auto outcome = Calculate(runtime, "{}");
-        if (result.size() <= options.maxResultBytes) {
+        if (result.size() <= options.maxResultSize) {
             EXPECT_EQ(result, std::get<ExecutionFailure>(outcome.value).diagnostics);
         } else {
             EXPECT_TRUE(std::get<ExecutionFailure>(outcome.value).diagnostics.empty());
@@ -639,11 +637,11 @@ TEST(ComputeRuntimeTest, PreservesResultLimitsAndFailureDiagnostics)
     }
 }
 
-PluginExecutionBudget MakeBudget(std::chrono::milliseconds remaining, std::size_t maxResultBytes = 128)
+PluginExecutionBudget MakeBudget(std::chrono::milliseconds remaining, std::size_t maxResultSize = 128)
 {
     PluginExecutionBudget budget;
     budget.deadline = std::chrono::steady_clock::now() + remaining;
-    budget.maxResultBytes = maxResultBytes;
+    budget.maxResultSize = maxResultSize;
     return budget;
 }
 
@@ -671,8 +669,8 @@ TEST(ComputeRuntimeTest, QueuedCallerDeadlineReleasesBytesWithoutInvokingAlgorit
     auto* observer = executor.get();
     observer->Block();
     auto options = MakeOptions(1, 1, std::chrono::milliseconds::zero());
-    options.maxQueuedBytes = 2;
-    options.admission = std::make_shared<RuntimeAdmission>(2, options.maxPayloadBytes + options.maxQueuedBytes);
+    options.maxQueuedSize = 2;
+    options.admission = std::make_shared<RuntimeAdmission>(2, options.maxPayloadSize + options.maxQueuedSize);
     ComputeRuntime runtime(std::move(executor), options);
     auto first = StartCalculate(runtime, "{}");
     const bool entered = observer->WaitEntered();
@@ -699,7 +697,7 @@ TEST(ComputeRuntimeTest, QueuedCallerDeadlineReleasesBytesWithoutInvokingAlgorit
     const auto snapshot = runtime.Snapshot();
     EXPECT_EQ(snapshot.state, ComputeRuntimeState::kRunning);
     EXPECT_EQ(snapshot.queued, 0);
-    EXPECT_EQ(snapshot.queuedBytes, 0);
+    EXPECT_EQ(snapshot.queuedSize, 0);
     auto replacement = StartCalculate(runtime, "{}");
     observer->Release();
     EXPECT_TRUE(first.get().IsSucceeded());
@@ -757,7 +755,7 @@ TEST(ComputeRuntimeTest, QueueBytesAreBoundedIndependentlyOfRequestCount)
     auto* observer = executor.get();
     observer->Block();
     auto options = MakeOptions(1, 8, std::chrono::milliseconds::zero());
-    options.maxQueuedBytes = 4;
+    options.maxQueuedSize = 4;
     ComputeRuntime runtime(std::move(executor), options);
     auto first = StartCalculate(runtime, "{}");
     const bool entered = observer->WaitEntered();
@@ -772,12 +770,12 @@ TEST(ComputeRuntimeTest, QueueBytesAreBoundedIndependentlyOfRequestCount)
     const auto full = runtime.Snapshot();
     EXPECT_EQ(full.running, 1);
     EXPECT_EQ(full.queued, 1);
-    EXPECT_EQ(full.queuedBytes, 4);
+    EXPECT_EQ(full.queuedSize, 4);
     observer->Release();
     EXPECT_TRUE(first.get().IsSucceeded());
     EXPECT_TRUE(queued.get().IsSucceeded());
     runtime.Stop();
-    EXPECT_EQ(runtime.Snapshot().queuedBytes, 0);
+    EXPECT_EQ(runtime.Snapshot().queuedSize, 0);
     EXPECT_EQ(observer->calls.load(), 2);
 }
 
@@ -821,7 +819,7 @@ TEST(ComputeRuntimeTest, PerCallResultBudgetAndInvalidCapacityAreEnforced)
         ExecutionCode::kInvalidArgument
     );
     auto options = MakeOptions();
-    options.maxQueuedBytes = 0;
+    options.maxQueuedSize = 0;
     EXPECT_THROW(ComputeRuntime(std::make_unique<FakeExecutor>(), options), std::invalid_argument);
     options = MakeOptions();
     options.executionTimeout = std::chrono::milliseconds(-1);
@@ -935,13 +933,13 @@ TEST(ComputeRuntimeTest, ExpiredQueuedCallbackStillConsumesQueueCountAndBytesUnt
     });
     EXPECT_EQ(entered.get_future().wait_for(1s), std::future_status::ready);
     EXPECT_EQ(runtime.Snapshot().queued, 1U);
-    EXPECT_EQ(runtime.Snapshot().queuedBytes, 4U);
+    EXPECT_EQ(runtime.Snapshot().queuedSize, 4U);
     EXPECT_EQ(Calculate(runtime, "x").Code(), ExecutionCode::kUnavailable);
     release.set_value();
     observer->Release();
     EXPECT_TRUE(first.get().IsSucceeded());
     runtime.Stop();
-    EXPECT_EQ(runtime.Snapshot().queuedBytes, 0U);
+    EXPECT_EQ(runtime.Snapshot().queuedSize, 0U);
     EXPECT_EQ(observer->calls.load(), 1);
 }
 
@@ -953,9 +951,9 @@ protected:
         m_directory = std::filesystem::temp_directory_path() / ("dcp-task-input-" + GenerateUuidV4());
         storage::FileStoreOptions options;
         options.directory = m_directory;
-        options.maxTotalBytes = payload::kChunkBytes;
-        options.maxFileBytes = payload::kChunkBytes;
-        options.minFreeBytes = 0;
+        options.maxTotalSize = payload::kChunkBytes;
+        options.maxFileSize = payload::kChunkBytes;
+        options.minFreeSize = 0;
         m_files = std::make_unique<storage::FileStore>(options);
     }
     void TearDown() override
@@ -972,7 +970,7 @@ protected:
         EXPECT_FALSE(writer.Write(bytes));
         EXPECT_TRUE(std::holds_alternative<storage::FilePublication>(writer.Commit()));
         auto file = writer.TakeFile();
-        const auto encoding = test::MakePluginRequest("{}").input.Encoding();
+        const auto encoding = test::MakePluginRequest("{}").inputEncoding;
         return {id, "compute", encoding, payload::Payload(std::get<storage::FileLease>(std::move(file)))};
     }
     std::future<ExecutionOutcome> StartTask(ComputeRuntime& runtime, TaskRequest request, PluginExecutionBudget budget)
@@ -1001,10 +999,10 @@ TEST_F(CachedTaskInputTest, QueueOwnsInputUntilExecutionAndStoreMayExit)
     }
     ASSERT_TRUE(entered);
     auto queued = StartTask(runtime, MakeTask("1"), MakeBudget(std::chrono::seconds(1)));
-    EXPECT_EQ(runtime.Snapshot().queuedBytes, 1U);
+    EXPECT_EQ(runtime.Snapshot().queuedSize, 1U);
     EXPECT_EQ(observer->calls.load(), 1);
     EXPECT_EQ(m_files->Snapshot().activeReaders, 0U);
-    EXPECT_EQ(m_files->UsedBytes(), 1U);
+    EXPECT_EQ(m_files->UsedSize(), 1U);
     m_files.reset();
     observer->Release();
     EXPECT_TRUE(first.get().IsSucceeded());
@@ -1037,7 +1035,7 @@ TEST_F(CachedTaskInputTest, ExpiredQueuedFileNeverCallsAlgorithm)
     EXPECT_TRUE(first.get().IsSucceeded());
     runtime.Stop();
     EXPECT_EQ(observer->calls.load(), 1);
-    EXPECT_EQ(m_files->UsedBytes(), 0U);
+    EXPECT_EQ(m_files->UsedSize(), 0U);
 }
 
 TEST_F(CachedTaskInputTest, FileInputMemoryCopyRequiresSeparateBudget)
@@ -1051,8 +1049,8 @@ TEST_F(CachedTaskInputTest, FileInputMemoryCopyRequiresSeparateBudget)
     EXPECT_EQ(result.Code(), ExecutionCode::kUnavailable);
     EXPECT_EQ(observer->calls.load(), 0);
     runtime.Stop();
-    EXPECT_EQ(m_files->UsedBytes(), 0U);
-    EXPECT_EQ(options.admission->Snapshot().inputBytes, 0U);
+    EXPECT_EQ(m_files->UsedSize(), 0U);
+    EXPECT_EQ(options.admission->Snapshot().inputSize, 0U);
 }
 
 TEST_F(CachedTaskInputTest, CancellationNotificationRetainsFileUntilAlgorithmReallyExits)
@@ -1076,12 +1074,12 @@ TEST_F(CachedTaskInputTest, CancellationNotificationRetainsFileUntilAlgorithmRea
     if (ready == std::future_status::ready) {
         EXPECT_EQ(result.get().Code(), ExecutionCode::kCancelled);
         EXPECT_EQ(runtime.Snapshot().running, 1U);
-        EXPECT_EQ(m_files->UsedBytes(), 1U);
+        EXPECT_EQ(m_files->UsedSize(), 1U);
     }
     observer->Release();
     ASSERT_EQ(ready, std::future_status::ready);
     runtime.Stop();
-    EXPECT_EQ(m_files->UsedBytes(), 0U);
+    EXPECT_EQ(m_files->UsedSize(), 0U);
     EXPECT_EQ(observer->calls.load(), 1);
 }
 }  // namespace

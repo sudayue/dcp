@@ -1,0 +1,14 @@
+syntax = "proto3";
+package dcp.node.v10;
+import "task_execution_messages_v10.proto";
+option cc_enable_arenas = true;
+option cc_generic_services = true;
+service NodeExecutionService {
+    rpc WorkerProbe(WorkerProbeRequest) returns (WorkerProbeResponse);
+    rpc PublishTask(dcp.task.v10.BoundTaskHeader) returns (dcp.task.v10.BoundTaskResponse);
+}
+message WorkerProbeRequest {}
+message WorkerProbeResponse {
+    string instance_id = 1;
+    uint32 capacity = 2;
+}

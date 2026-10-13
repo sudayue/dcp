@@ -96,9 +96,9 @@ std::unique_ptr<ModelLibrary> ModelLibrary::Load(const ModelPackage& package, st
     return std::unique_ptr<ModelLibrary>(new ModelLibrary(std::move(impl)));
 }
 
-ExecutorOutcome ModelLibrary::Invoke(const std::string& input, std::size_t maxResultBytes) const
+ExecutorOutcome ModelLibrary::Invoke(const std::string& input, std::size_t maxResultSize) const
 {
-    if (maxResultBytes == 0 || maxResultBytes == std::numeric_limits<std::size_t>::max()) {
+    if (maxResultSize == 0 || maxResultSize == std::numeric_limits<std::size_t>::max()) {
         return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "模型结果上限无效");
     }
     std::string output;
@@ -120,8 +120,8 @@ ExecutorOutcome ModelLibrary::Invoke(const std::string& input, std::size_t maxRe
             }
             outputOwner.reset(deliveredOutput);
             if (outputOwner) {
-                const auto length = ::strnlen(outputOwner.get(), maxResultBytes + 1);
-                if (length > maxResultBytes) {
+                const auto length = ::strnlen(outputOwner.get(), maxResultSize + 1);
+                if (length > maxResultSize) {
                     return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "模型结果超过大小限制");
                 }
                 output.assign(outputOwner.get(), length);
@@ -129,7 +129,7 @@ ExecutorOutcome ModelLibrary::Invoke(const std::string& input, std::size_t maxRe
         } else {
             returnCode = reinterpret_cast<int (*)(const std::string&, std::string&)>(m_impl->function)(input, output);
         }
-        if (output.size() > maxResultBytes) {
+        if (output.size() > maxResultSize) {
             return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "模型结果超过大小限制");
         }
     } catch (const std::exception&) {

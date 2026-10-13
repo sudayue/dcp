@@ -4,12 +4,14 @@
 #include <stdexcept>
 #include <utility>
 
+#include "contracts/ValueFormat.h"
+
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionFailure;
 
 WorkflowContext::WorkflowContext(
     CallPort call, std::function<bool()> stopRequested, std::function<void(WorkflowProgress)> progress,
-    LazyCallPort lazyCall, std::size_t maxResultBytes, std::string rootTaskId, std::string taskId
+    LazyCallPort lazyCall, std::size_t maxResultSize, std::string rootTaskId, std::string taskId
 )
     : m_rootTaskId(std::move(rootTaskId))
     , m_taskId(std::move(taskId))
@@ -17,27 +19,30 @@ WorkflowContext::WorkflowContext(
     , m_lazyCall(std::move(lazyCall))
     , m_stopRequested(std::move(stopRequested))
     , m_progress(std::move(progress))
-    , m_maxResultBytes(maxResultBytes)
+    , m_maxResultSize(maxResultSize)
 {
-    if (!m_call || !m_stopRequested || m_maxResultBytes == 0) {
+    if (!m_call || !m_stopRequested || m_maxResultSize == 0) {
         throw std::invalid_argument("工作流调用与停止入口不得为空");
     }
 }
 
-PluginCaller::PluginCaller(const WorkflowContext& context, PluginId pluginId)
+PluginCaller::PluginCaller(const WorkflowContext& context, std::string pluginId)
     : m_context(context)
     , m_pluginId(std::move(pluginId))
 {
 }
 
-PluginCaller WorkflowContext::ForPlugin(const PluginId& pluginId) const
+PluginCaller WorkflowContext::ForPlugin(std::string_view pluginId) const
 {
-    return PluginCaller(*this, pluginId);
+    if (!IsValidIdentifier(pluginId)) {
+        throw std::invalid_argument("逻辑插件标识必须为规范小写标识");
+    }
+    return PluginCaller(*this, std::string(pluginId));
 }
 
 std::size_t PluginCaller::ResultBudget(std::optional<std::size_t> requested) const
 {
-    const auto budget = requested.value_or(m_context.MaxResultBytes());
+    const auto budget = requested.value_or(m_context.MaxResultSize());
     if (budget == 0) {
         throw std::invalid_argument("子调用结果预算必须为正");
     }
@@ -45,23 +50,24 @@ std::size_t PluginCaller::ResultBudget(std::optional<std::size_t> requested) con
 }
 
 execution_contract::ExecutionCall PluginCaller::MakeCall(
-    std::string_view operation, std::string parameters, std::size_t maxResultBytes
+    std::string_view operation, std::string parameters, std::size_t maxResultSize
 ) const
 {
     execution_contract::ExecutionCall invocation;
-    invocation.target.pluginId = m_pluginId.Value();
+    invocation.target.pluginId = m_pluginId;
     invocation.request.operation.assign(operation);
-    invocation.request.input = {PayloadEncoding::kUnspecified, std::move(parameters)};
-    invocation.maxResultBytes = maxResultBytes;
+    invocation.request.inputEncoding = PayloadEncoding::kUnspecified;
+    invocation.request.inputData = std::move(parameters);
+    invocation.maxResultSize = maxResultSize;
     return invocation;
 }
 
 execution_contract::ExecutionOutcome PluginCaller::Call(
-    std::string_view operation, std::string parameters, std::optional<std::size_t> maxResultBytes
+    std::string_view operation, std::string parameters, std::optional<std::size_t> maxResultSize
 ) const
 {
     std::vector<execution_contract::ExecutionCall> invocations;
-    invocations.push_back(MakeCall(operation, std::move(parameters), ResultBudget(maxResultBytes)));
+    invocations.push_back(MakeCall(operation, std::move(parameters), ResultBudget(maxResultSize)));
     CallOptions options;
     options.maxInFlight = 1;
     auto results = m_context.CallImpl(std::move(invocations), options, {});
@@ -70,10 +76,10 @@ execution_contract::ExecutionOutcome PluginCaller::Call(
 
 std::vector<execution_contract::ExecutionOutcome> PluginCaller::Call(
     std::string_view operation, std::vector<std::string> parameters, CallOptions options,
-    std::optional<std::size_t> maxResultBytes
+    std::optional<std::size_t> maxResultSize
 ) const
 {
-    const auto budget = ResultBudget(maxResultBytes);
+    const auto budget = ResultBudget(maxResultSize);
     std::vector<execution_contract::ExecutionCall> invocations;
     invocations.reserve(parameters.size());
     for (auto& parameter : parameters) {
@@ -84,7 +90,7 @@ std::vector<execution_contract::ExecutionOutcome> PluginCaller::Call(
 
 CallSummary PluginCaller::Call(
     std::string_view operation, std::size_t count, InputPreparer prepareInput, ResultConsumer consumeResult,
-    CallOptions options, std::optional<std::size_t> maxResultBytes
+    CallOptions options, std::optional<std::size_t> maxResultSize
 ) const
 {
     if (!m_context.m_lazyCall || !prepareInput || !consumeResult) {
@@ -94,7 +100,7 @@ CallSummary PluginCaller::Call(
                                      options.failurePolicy != CallFailurePolicy::kStopPending)) {
         throw std::invalid_argument("Call 集合窗口或失败策略非法");
     }
-    const auto budget = ResultBudget(maxResultBytes);
+    const auto budget = ResultBudget(maxResultSize);
     CallSummary summary;
     summary.items.assign(count, CallNotDispatched{});
     const auto prepare = [&](std::size_t index) -> CallResult<execution_contract::ExecutionCall> {

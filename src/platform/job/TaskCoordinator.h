@@ -86,7 +86,7 @@ public:
     /** @brief 按整代绝对期限等待；期限已过仍复核当前排空事实。 */
     bool WaitDrainedUntil(TaskTimePoint deadline);
     /** @brief 执行节点只确认控制已绑定的精确 taskId/合同/关联和预算，不复制业务输入。 */
-    std::optional<execution_contract::ExecutionOutcome> AuthorizeExecution(
+    std::optional<execution_contract::ExecutionOutcome> ConfirmTaskBinding(
         execution_contract::ExecutionAuthorization& metadata
     ) const;
     /** @brief 绑定根 taskId 后发布完整任务；成功结果直接写入调用方已预留的接收端口。 */

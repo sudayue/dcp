@@ -1,5 +1,5 @@
 /** @file PluginRegistrationClient.cpp
- * @brief v9 控制面字段和响应版本校验。
+ * @brief v10 控制面字段和响应版本校验。
  */
 
 #include "PluginRegistrationClient.h"
@@ -14,7 +14,7 @@
 #include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
-#include "plugin_registration_v9.pb.h"
+#include "plugin_registration_v10.pb.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
@@ -24,8 +24,8 @@ bool InitChannel(const PluginRegistrationClientOptions& options, brpc::Channel& 
 {
     brpc::ChannelOptions settings;
     settings.protocol = "baidu_std";
-    settings.connect_timeout_ms = options.timeoutMs;
-    settings.timeout_ms = options.timeoutMs;
+    settings.connect_timeout_ms = options.timeout;
+    settings.timeout_ms = options.timeout;
     settings.max_retry = 0;
     return channel.Init(options.platformEndpoint.c_str(), &settings) == 0;
 }
@@ -45,7 +45,7 @@ bool IsValidEndpoint(const std::string& endpoint)
 PluginRegistrationClient::PluginRegistrationClient(PluginRegistrationClientOptions options)
     : m_options(std::move(options))
 {
-    if (m_options.timeoutMs <= 0) {
+    if (m_options.timeout <= 0) {
         throw std::invalid_argument("插件注册 RPC 期限必须为正");
     }
     net::RequireFixed("Worker endpoint", m_options.platformEndpoint);
@@ -64,24 +64,22 @@ RegistrationAttempt PluginRegistrationClient::RegisterPlugin(
     if (!InitChannel(m_options, channel)) {
         return {false, false, "初始化 Worker 注册 Channel 失败"};
     }
-    node::v9::RegisterPluginRequest request;
-    protocol::v9::WriteAdvertisement(PluginAdvertisement{plugin, policy}, request.mutable_plugin());
+    common::v10::RegisterPluginRequest request;
+    protocol::v10::WriteAdvertisement(PluginAdvertisement{plugin, policy}, request.mutable_plugin());
     request.set_endpoint(endpoint);
     request.set_instance_id(instanceId);
     request.set_instance_name(instanceName);
-    request.set_protocol_version(protocol::v9::kExecutionProtocolVersion);
-    node::v9::RegisterPluginResponse response;
+
+    common::v10::RegisterPluginResponse response;
     brpc::Controller controller;
-    controller.set_timeout_ms(m_options.timeoutMs);
-    node::v9::PluginRegistrationService_Stub stub(&channel);
+    controller.set_timeout_ms(m_options.timeout);
+    node::v10::PluginRegistrationService_Stub stub(&channel);
     stub.RegisterPlugin(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
         return {false, false, controller.ErrorText()};
     }
-    if (response.protocol_version() != protocol::v9::kExecutionProtocolVersion) {
-        return {true, false, "Worker 注册响应协议版本不兼容"};
-    }
-    return {true, response.success(), response.message().substr(0, protocol::v9::kMaxMessageBytes)};
+
+    return {true, response.success(), response.message().substr(0, protocol::v10::kMaxMessageBytes)};
 }
 
 RegistrationAttempt PluginRegistrationClient::PluginHeartbeat(
@@ -95,21 +93,19 @@ RegistrationAttempt PluginRegistrationClient::PluginHeartbeat(
     if (!InitChannel(m_options, channel)) {
         return {false, false, "初始化 Worker 续租 Channel 失败"};
     }
-    node::v9::PluginHeartbeatRequest request;
+    common::v10::PluginHeartbeatRequest request;
     request.set_endpoint(endpoint);
     request.set_instance_id(instanceId);
-    request.set_protocol_version(protocol::v9::kExecutionProtocolVersion);
-    node::v9::PluginHeartbeatResponse response;
+
+    common::v10::PluginHeartbeatResponse response;
     brpc::Controller controller;
-    controller.set_timeout_ms(m_options.timeoutMs);
-    node::v9::PluginRegistrationService_Stub stub(&channel);
+    controller.set_timeout_ms(m_options.timeout);
+    node::v10::PluginRegistrationService_Stub stub(&channel);
     stub.PluginHeartbeat(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
         return {false, false, controller.ErrorText()};
     }
-    if (response.protocol_version() != protocol::v9::kExecutionProtocolVersion) {
-        return {true, false, "Worker 续租响应协议版本不兼容"};
-    }
+
     return {true, response.registered(), {}};
 }
 

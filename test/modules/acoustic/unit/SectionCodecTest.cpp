@@ -9,7 +9,7 @@
 
 #include <gtest/gtest.h>
 
-#include "acoustic/codec/SectionCodec.h"
+#include "acoustic_protocol/AcousticProtocol.h"
 #include "acoustic_section_v1.pb.h"
 #include "support/acoustic/AllocationTracker.h"
 
@@ -22,12 +22,12 @@ SectionTaskMessage ExampleTask()
     task.identity.taskId = "section.2";
     task.identity.sectionIndex = 2;
     task.identity.sourceRole = SourceRole::kTransmit;
-    task.identity.bearingDeg = 350.0;
-    task.input.frequencyHz = 1000.0;
-    task.input.sourceDepthM = 200.0;
+    task.identity.bearing = 350.0;
+    task.input.frequency = 1000.0;
+    task.input.sourceDepth = 200.0;
     task.input.grid = {0.0, 567.0, 8, 0.0, 500.0, 6};
-    task.input.solver.boxRangeM = 1567.0;
-    task.input.solver.boxDepthM = 1000.0;
+    task.input.solver.boxRange = 1567.0;
+    task.input.solver.boxDepth = 1000.0;
     task.input.medium.soundSpeed = {{}, {0.0, 1000.0}, {1499.25, 1520.123456789}};
     task.input.medium.bathymetry = {{}, {600.0}};
     task.input.medium.bottomMaterials = {{1650.0, 0.5, 0.0, 0.0, 1.8}};
@@ -40,13 +40,13 @@ SectionResultMessage ExampleResult()
     const auto task = ExampleTask();
     SectionResultMessage result;
     result.identity = task.identity;
-    result.output.frequencyHz = task.input.frequencyHz;
-    result.output.sourceDepthM = task.input.sourceDepthM;
-    result.output.field.rangeM = {0.0, 283.5, 567.0};
-    result.output.field.depthM = {0.0, 500.0};
-    result.output.field.tlDb = {std::nextafter(55.123456789, 60.0), 70.0, 80.0, 60.0, 55.0, 100.0};
-    result.output.field.minTlDb = 55.0;
-    result.output.field.displayMinTlDb = 10.0;
+    result.output.frequency = task.input.frequency;
+    result.output.sourceDepth = task.input.sourceDepth;
+    result.output.field.range = {0.0, 283.5, 567.0};
+    result.output.field.depth = {0.0, 500.0};
+    result.output.field.tl = {std::nextafter(55.123456789, 60.0), 70.0, 80.0, 60.0, 55.0, 100.0};
+    result.output.field.minTl = 55.0;
+    result.output.field.displayMinTl = 10.0;
     result.output.field.effectiveParameters = task.input.solver;
     result.output.preparation = task.preparation;
     return result;
@@ -84,8 +84,8 @@ TEST(SectionCodecTest, OwnsRoundTripIdentityParametersEnvironmentAndProvenance)
     const auto& output = std::get<SectionTaskMessage>(decoded);
     EXPECT_EQ(output.identity, task.identity);
     EXPECT_EQ(output.input.solver, task.input.solver);
-    EXPECT_EQ(output.input.medium.soundSpeed.speedMps, task.input.medium.soundSpeed.speedMps);
-    EXPECT_EQ(output.input.medium.bottomMaterials[0].densityGPerCm3, 1.8);
+    EXPECT_EQ(output.input.medium.soundSpeed.speed, task.input.medium.soundSpeed.speed);
+    EXPECT_EQ(output.input.medium.bottomMaterials[0].density, 1.8);
     EXPECT_EQ(output.preparation, task.preparation);
 }
 TEST(SectionCodecTest, KeepsAllDoubleValuesAndActualAxesWithoutJsonConversion)
@@ -96,13 +96,13 @@ TEST(SectionCodecTest, KeepsAllDoubleValuesAndActualAxesWithoutJsonConversion)
     const auto decoded = SectionCodec::DecodeResult(std::get<std::string>(encoded));
     ASSERT_TRUE(std::holds_alternative<SectionResultMessage>(decoded));
     const auto& output = std::get<SectionResultMessage>(decoded);
-    EXPECT_EQ(output.output.field.tlDb, result.output.field.tlDb);
-    EXPECT_EQ(output.output.field.rangeM, result.output.field.rangeM);
-    EXPECT_EQ(output.output.field.depthM, result.output.field.depthM);
+    EXPECT_EQ(output.output.field.tl, result.output.field.tl);
+    EXPECT_EQ(output.output.field.range, result.output.field.range);
+    EXPECT_EQ(output.output.field.depth, result.output.field.depth);
     EXPECT_EQ(output.identity, result.identity);
     EXPECT_EQ(output.output.field.effectiveParameters, result.output.field.effectiveParameters);
-    EXPECT_DOUBLE_EQ(output.output.field.minTlDb, result.output.field.minTlDb);
-    EXPECT_DOUBLE_EQ(output.output.field.displayMinTlDb, result.output.field.displayMinTlDb);
+    EXPECT_DOUBLE_EQ(output.output.field.minTl, result.output.field.minTl);
+    EXPECT_DOUBLE_EQ(output.output.field.displayMinTl, result.output.field.displayMinTl);
     EXPECT_EQ(output.output.preparation, result.output.preparation);
 }
 TEST(SectionCodecTest, RejectsUnknownVersionTruncationMissingFieldsAndEnum)
@@ -112,7 +112,7 @@ TEST(SectionCodecTest, RejectsUnknownVersionTruncationMissingFieldsAndEnum)
     const auto& bytes = std::get<std::string>(encoded);
     v1::SectionTask wire;
     ASSERT_TRUE(wire.ParseFromString(bytes));
-    wire.set_protocol_version(99);
+    wire.set_protocol_version(2);
     EXPECT_TRUE(std::holds_alternative<SectionCodecFailure>(SectionCodec::DecodeTask(wire.SerializeAsString())));
     wire.set_protocol_version(1);
     wire.mutable_solver()->set_beam_type(99);
@@ -126,7 +126,7 @@ TEST(SectionCodecTest, RejectsUnknownVersionTruncationMissingFieldsAndEnum)
 TEST(SectionCodecTest, RejectsIncorrectDimensionsStatisticsControlsAndOversizedFrame)
 {
     auto task = ExampleTask();
-    task.input.medium.soundSpeed.speedMps.pop_back();
+    task.input.medium.soundSpeed.speed.pop_back();
     EXPECT_TRUE(std::holds_alternative<SectionCodecFailure>(
         SectionCodec::EncodeTask(task.identity, task.preparation, task.input)
     ));
@@ -141,10 +141,10 @@ TEST(SectionCodecTest, RejectsIncorrectDimensionsStatisticsControlsAndOversizedF
         SectionCodec::EncodeTask(task.identity, task.preparation, task.input)
     ));
     auto result = ExampleResult();
-    result.output.field.minTlDb = 54.0;
+    result.output.field.minTl = 54.0;
     EXPECT_TRUE(std::holds_alternative<SectionCodecFailure>(SectionCodec::EncodeResult(result)));
     result = ExampleResult();
-    result.output.field.tlDb[1] = std::numeric_limits<double>::quiet_NaN();
+    result.output.field.tl[1] = std::numeric_limits<double>::quiet_NaN();
     EXPECT_TRUE(std::holds_alternative<SectionCodecFailure>(SectionCodec::EncodeResult(result)));
     const std::string tooLarge(kMaxSectionMessageBytes + 1, 'x');
     EXPECT_TRUE(std::holds_alternative<SectionCodecFailure>(SectionCodec::DecodeResult(tooLarge)));
@@ -202,7 +202,7 @@ TEST(SectionCodecTest, RejectsRepeatedEmptyMessagesBeforeAllocatingProtobufObjec
     }
     EXPECT_TRUE(rejected);
     EXPECT_TRUE(stats.complete);
-    EXPECT_LT(stats.peakBytes, 65536U);
+    EXPECT_LT(stats.peakSize, 65536U);
 }
 TEST(SectionCodecTest, AccumulatesLimitsAcrossMergedEnvironmentAndPackedOrUnpackedArrays)
 {

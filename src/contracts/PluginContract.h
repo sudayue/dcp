@@ -15,10 +15,26 @@
 #include <variant>
 #include <vector>
 
-#include "PayloadContract.h"
 #include "PluginVersion.h"
 
+namespace dcp::execution_contract {
+/** @brief 输入输出的业务编码；未绑定调用可待定，正式执行不得使用未指定值。 */
+enum class PayloadEncoding
+{
+    kUnspecified,
+    kJson,
+    kProtobuf,
+};
+}  // namespace dcp::execution_contract
+
 namespace dcp {
+using execution_contract::PayloadEncoding;
+/** @brief 校验正式边界编码，缺失或未知返回诊断。 */
+std::optional<std::string> ValidatePayloadEncoding(PayloadEncoding encoding);
+/** @brief 由目录组合键构造规范 Model 身份；无效字段返回缺失。
+ * 类型按 ASCII 转小写，ID 为去除前导零的正十进制；不改变既定类型拼写。
+ */
+std::optional<std::string> MakeModelPluginId(std::string_view functionType, std::string_view modelId);
 
 /** @brief 可被路由的业务操作及其输入输出合同。 */
 enum class PluginOperationKind
@@ -47,9 +63,9 @@ struct PluginCapacity
 {
     std::size_t maxRunning = 1;
     std::size_t maxQueued = 64;
-    std::size_t maxQueuedBytes = 64 * 1024 * 1024;
-    std::size_t maxInputBytes = 16 * 1024 * 1024;
-    std::size_t maxResultBytes = 64 * 1024 * 1024;
+    std::size_t maxQueuedSize = 64 * 1024 * 1024;  ///< 排队输入总量上限，字节。
+    std::size_t maxInputSize = 16 * 1024 * 1024;   ///< 单次输入上限，字节。
+    std::size_t maxResultSize = 64 * 1024 * 1024;  ///< 单次结果上限，字节。
 };
 
 /** @brief 精确发布身份，不包含展示、实例配置或运行负载。 */
@@ -66,8 +82,8 @@ using PluginReleaseSnapshot = std::map<std::string, PluginRelease>;
 struct PluginOperationCapability
 {
     std::string operation;
-    std::size_t maxInputBytes = 16 * 1024 * 1024;
-    std::size_t maxResultBytes = 64 * 1024 * 1024;
+    std::size_t maxInputSize = 16 * 1024 * 1024;   ///< 单次输入上限，字节。
+    std::size_t maxResultSize = 64 * 1024 * 1024;  ///< 单次结果上限，字节。
 };
 
 /** @brief 一次实例实际启用的操作和逻辑会话容量；默认策略由宿主明确建立。 */
@@ -119,13 +135,13 @@ struct PluginDefinition
     bool Matches(const PluginSelection& selection) const noexcept;
     /** @brief 目录根据已冻结实际能力解析一次操作，成功指针只借用当前发布记录。 */
     PluginCapabilityMatch CheckCapabilities(
-        const std::vector<PluginOperationCapability>& enabled, const PluginSelection& selection, std::size_t inputBytes,
-        std::size_t resultBytes
+        const std::vector<PluginOperationCapability>& enabled, const PluginSelection& selection, std::size_t inputSize,
+        std::size_t resultSize
     ) const noexcept;
     /** @brief 核对操作合同、启用状态和字节预算；不判断目录租约或实时负载。 */
     bool Supports(
-        const PluginCapabilities& capabilities, const PluginSelection& selection, std::size_t inputBytes,
-        std::size_t resultBytes
+        const PluginCapabilities& capabilities, const PluginSelection& selection, std::size_t inputSize,
+        std::size_t resultSize
     ) const noexcept;
     /** @brief 同发布业务合同一致；展示名与实例配置上限允许不同。 */
     bool HasSameDefinition(const PluginDefinition& other) const noexcept;
@@ -146,9 +162,9 @@ struct PluginAdvertisement
     /** @brief 验证发布与本实例启用子集、实际字节上限，默认值不会隐式启用操作。 */
     std::optional<std::string> Validate() const;
     /** @brief 核对操作合同、启用状态和字节预算；不判断目录租约或实时负载。 */
-    bool Supports(const PluginSelection& selection, std::size_t inputBytes, std::size_t resultBytes) const noexcept;
+    bool Supports(const PluginSelection& selection, std::size_t inputSize, std::size_t resultSize) const noexcept;
     /** @brief Runtime 已核对发布与编码后，只检查本实例的启用操作及真实字节预算。 */
-    bool AllowsOperation(std::string_view name, std::size_t inputBytes, std::size_t resultBytes) const noexcept;
+    bool AllowsOperation(std::string_view name, std::size_t inputSize, std::size_t resultSize) const noexcept;
 };
 /** @brief 节点目录报告的真实实例，身份与冻结发布、能力分别持有。 */
 struct PluginInstanceAdvertisement

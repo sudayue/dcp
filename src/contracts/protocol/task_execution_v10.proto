@@ -1,0 +1,15 @@
+syntax = "proto3";
+package dcp.task.v10;
+import "execution_types_v10.proto";
+import "task_execution_messages_v10.proto";
+option cc_enable_arenas = true;
+option cc_generic_services = true;
+
+service PluginTaskService {
+    rpc FetchTask(FetchTaskRequest) returns (FetchTaskResponse);
+    rpc QueryTaskOffer(QueryTaskOfferRequest) returns (FetchTaskResponse);
+    rpc FetchTaskStream(BoundTaskHeader) returns (BoundTaskResponse);
+    rpc ClaimExecution(BoundTaskHeader) returns (BoundTaskResponse);
+    rpc ReportTaskResult(ReportTaskResultRequest) returns (dcp.execution.v10.ExecutionControlResponse);
+    rpc QueryTaskDelivery(QueryTaskDeliveryRequest) returns (QueryTaskDeliveryResponse);
+}

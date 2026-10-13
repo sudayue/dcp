@@ -36,7 +36,7 @@ struct ComputeRuntimeSnapshot
     ComputeRuntimeState state;
     std::size_t running;
     std::size_t queued;
-    std::size_t queuedBytes;
+    std::size_t queuedSize;  ///< 排队正文占用容量，单位字节。
     std::size_t timedOutRunning = 0;
     std::size_t rejectedInputs = 0;
     std::size_t rejectedResults = 0;

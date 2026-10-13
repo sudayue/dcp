@@ -175,9 +175,9 @@ class ModelCliTest(unittest.TestCase):
                           "advertise_endpoint: 127.0.0.1:9000\n")
         valid = self.run_model(f"--config={config}", "--describe_config")
         self.assertEqual(valid.returncode, 0, valid.stderr)
-        for argument in ["--rpc_threads=2", "--max_running=1", "--max_queued=0", "--max_queued_bytes=1",
-                         "--max_input_bytes=1", "--max_result_bytes=1", "--heartbeat_interval_ms=50",
-                         "--registration_timeout_ms=50"]:
+        for argument in ["--rpc_threads=2", "--max_running=1", "--max_queued=0", "--max_queued_size=1",
+                         "--max_input_size=1", "--max_result_size=1", "--heartbeat_interval=50",
+                         "--registration_timeout=50"]:
             with self.subTest(argument=argument):
                 result = self.run_model(f"--config={config}", "--describe_config", argument)
                 self.assertNotEqual(result.returncode, 0)

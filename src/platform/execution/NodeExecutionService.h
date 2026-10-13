@@ -130,7 +130,7 @@ public:
     std::optional<execution_contract::ExecutionOutcome> PrepareChild(execution_contract::ChildCallMetadata& invocation
     ) const;
     /** @brief 核对本机绑定并领取一次执行权，拒绝同 taskId 重送；成功时缩短剩余期限。 */
-    std::optional<execution_contract::ExecutionOutcome> AuthorizeExecution(
+    std::optional<execution_contract::ExecutionOutcome> ClaimExecution(
         execution_contract::ExecutionAuthorization& metadata
     );
     /** @brief 关闭计算接纳，不等待已接纳计算 */

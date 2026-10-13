@@ -19,7 +19,8 @@
 ~~~
 
 插件类型由实际可执行程序可见；运维实例名在 conf/plugins 中全局唯一，不参与业务路由。
-只读投影不改变调度，在线发布不等于本机 PID 正在运行；实际 Probe 显示插件计数与实例身份。
+`dcpctl status` 分别报告本机进程状态/PID、配置文件、端点与只读目录投影；目录中登记的发布不等于本机进程正在运行。
+状态查询只解析本地配置并读取投影，不调用远端插件 RPC，也不返回远端实例统计。实时登记与租约以执行节点 PluginDirectory 为准。
 投影采用格式 8，默认 `data/platform_runtime_v8.db`；运维读取核对格式与受管标记，不重建未知数据库。
 Model 组合身份来自 `function_type + id`，保留目录中的 `propogation` 拼写；包导入明确提供插件 ID。
 模型 import 保留原包内容与 model_info.json，动态库 ABI 检查交给 dcp_model。
@@ -44,10 +45,10 @@ python3 /path/pkg-a/tools/component_manager.py install --source /path/pkg-a --so
 
 ## 停止期限和退出政策
 
-常规 dcpctl 仅发送 SIGTERM；插件默认等待 describe_config 的 shutdown_timeout_ms/1000 + 10 秒，平台默认 60 秒。stop/restart 支持 `--timeout <有限正秒数>`；届满报错且保留仍有效的进程记录，不发 SIGKILL。启动纳管失败仅对本次创建的未纳管子进程在清理期限后升级信号。
+常规 dcpctl 仅发送 SIGTERM；插件默认等待 describe_config 的 shutdown_timeout/1000 + 10 秒，平台默认 60 秒。stop/restart 支持 `--timeout <有限正秒数>`；届满报错且保留仍有效的进程记录，不发 SIGKILL。启动纳管失败仅对本次创建的未纳管子进程在清理期限后升级信号。
 
-插件 Runtime 自身超出 shutdown_timeout_ms 时，由独立 HostProcessExitGuard 以退出码 2 强制失败退出；这与 dcpctl 超期报错不同。systemd 模板采用有限 TimeoutStopSec=60、SendSIGKILL=yes；超出外层期限由 systemd 对 control-group 强制终止，这是明确的故障收敛政策。
+插件 Runtime 自身超出 shutdown_timeout 时，由独立 HostProcessExitGuard 以退出码 2 强制失败退出；这与 dcpctl 超期报错不同。systemd 模板采用有限 TimeoutStopSec=60、SendSIGKILL=yes；超出外层期限由 systemd 对 control-group 强制终止，这是明确的故障收敛政策。
 
-插件前台启动校验 shutdown_timeout_ms/1000 + 10 小于 DCP_SYSTEMD_STOP_TIMEOUT_SEC（模板 60），不满足时拒绝启动。需要更长排空时同步调整实例 YAML、服务 drop-in 的 TimeoutStopSec 和 Environment=DCP_SYSTEMD_STOP_TIMEOUT_SEC；平台长下载/排空也须由管理员按容量与连接行为选择外层期限。模板仅分发，本任务不写入或启用系统服务。
+插件前台启动校验 shutdown_timeout/1000 + 10 小于 DCP_SYSTEMD_STOP_TIMEOUT_SEC（模板 60），不满足时拒绝启动。需要更长排空时同步调整实例 YAML、服务 drop-in 的 TimeoutStopSec 和 Environment=DCP_SYSTEMD_STOP_TIMEOUT_SEC；平台长下载/排空也须由管理员按容量与连接行为选择外层期限。模板仅分发，本任务不写入或启用系统服务。
 
 插件实例使用 `platform_endpoint` 连接节点，旧 `worker_endpoint` 配置明确拒绝。声学 `enabled_operations` 可选 calculate、solve_section；仅启用 calculate 的实例需要 datasets。数据集路径相对实例 YAML，其他公共路径相对安装根。

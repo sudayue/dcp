@@ -1,0 +1,38 @@
+syntax = "proto3";
+package dcp.workflow.v10;
+import "execution_types_v10.proto";
+option cc_enable_arenas = true;
+
+message ChildTaskHeader {
+    string plugin_id = 1;
+    string operation = 2;
+    string request_id = 3;
+    uint64 input_size = 4; // 字节。
+    uint64 remaining_timeout = 5; // 毫秒。
+    uint64 max_result_size = 6; // 字节。
+    string caller_task_id = 7;
+    string caller_node_instance_id = 8;
+    string requester_instance_id = 9;
+    string caller_plugin_instance_id = 10;
+    string expected_instance_id = 11;
+}
+message SelectedOperation {
+    dcp.execution.v10.ExecutionTarget target = 1;
+    dcp.execution.v10.PayloadEncoding input_encoding = 2;
+    dcp.execution.v10.PayloadEncoding output_encoding = 3;
+    string plugin_instance_id = 4;
+    uint64 remaining_timeout = 5; // 毫秒。
+}
+message ChildTaskResponse {
+    oneof result {
+        SelectedOperation selected = 1;
+        dcp.execution.v10.ExecutionError error = 2;
+    }
+}
+message CancelChildRequest {
+    string caller_task_id = 1;
+    string requester_instance_id = 2;
+    string caller_plugin_instance_id = 3;
+    string child_request_id = 4;
+    string expected_instance_id = 5;
+}

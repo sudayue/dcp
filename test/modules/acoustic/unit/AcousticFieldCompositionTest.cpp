@@ -5,20 +5,20 @@
 
 #include <gtest/gtest.h>
 
-#include "acoustic/FieldComposition.h"
+#include "acoustic/Acoustic.h"
 
 namespace {
 using namespace dcp::acoustic;
 SectionOutput Output(double sourceDepthM = 100.0, double value = 10.0)
 {
     SectionOutput output;
-    output.frequencyHz = 500.0;
-    output.sourceDepthM = sourceDepthM;
-    output.field.rangeM = {0.0, 1000.0};
-    output.field.depthM = {0.0, 100.0};
-    output.field.tlDb = {value, value + 1.0, value + 2.0, value + 3.0};
-    output.field.minTlDb = value;
-    output.field.displayMinTlDb = value + 0.5;
+    output.frequency = 500.0;
+    output.sourceDepth = sourceDepthM;
+    output.field.range = {0.0, 1000.0};
+    output.field.depth = {0.0, 100.0};
+    output.field.tl = {value, value + 1.0, value + 2.0, value + 3.0};
+    output.field.minTl = value;
+    output.field.displayMinTl = value + 0.5;
     output.preparation.provenance = {
         {"sound", "speed", "digest", 7, true}, {"bottom", "elevation", "digest2", 0, false}
     };
@@ -28,27 +28,27 @@ SectionOutput Output(double sourceDepthM = 100.0, double value = 10.0)
 TEST(AcousticFieldCompositionTest, SingleMovesArraysAndPairReusesTransmitStorage)
 {
     auto single = Output();
-    const auto* payload = single.field.tlDb.data();
-    const auto* range = single.field.rangeM.data();
+    const auto* payload = single.field.tl.data();
+    const auto* range = single.field.range.data();
     const auto section = ComposeSection(90.0, std::move(single));
-    EXPECT_EQ(section.tlDb.data(), payload);
-    EXPECT_EQ(section.rangeM.data(), range);
+    EXPECT_EQ(section.tl.data(), payload);
+    EXPECT_EQ(section.range.data(), range);
     auto transmit = Output();
-    transmit.field.effectiveParameters.stepM = 10.0;
+    transmit.field.effectiveParameters.step = 10.0;
     auto receive = Output(150.0, 20.0);
-    receive.field.effectiveParameters.stepM = 15.0;
-    payload = transmit.field.tlDb.data();
+    receive.field.effectiveParameters.step = 15.0;
+    payload = transmit.field.tl.data();
     auto composed = ComposeSection(90.0, std::move(transmit), std::move(receive));
     ASSERT_TRUE(std::holds_alternative<TlSection>(composed));
     const auto& pair = std::get<TlSection>(composed);
-    EXPECT_EQ(pair.tlDb.data(), payload);
-    EXPECT_EQ(pair.tlDb, (std::vector<double>{15.0, 16.0, 17.0, 18.0}));
-    EXPECT_EQ(pair.minTlDb, 15.0);
-    EXPECT_EQ(pair.displayMinTlDb, 15.5);
-    EXPECT_EQ(pair.sourceDepthsM, (std::vector<double>{100.0, 150.0}));
+    EXPECT_EQ(pair.tl.data(), payload);
+    EXPECT_EQ(pair.tl, (std::vector<double>{15.0, 16.0, 17.0, 18.0}));
+    EXPECT_EQ(pair.minTl, 15.0);
+    EXPECT_EQ(pair.displayMinTl, 15.5);
+    EXPECT_EQ(pair.sourceDepths, (std::vector<double>{100.0, 150.0}));
     ASSERT_EQ(pair.effectiveParameters.size(), 2U);
-    EXPECT_EQ(pair.effectiveParameters[0].stepM, 10.0);
-    EXPECT_EQ(pair.effectiveParameters[1].stepM, 15.0);
+    EXPECT_EQ(pair.effectiveParameters[0].step, 10.0);
+    EXPECT_EQ(pair.effectiveParameters[1].step, 15.0);
 }
 TEST(AcousticFieldCompositionTest, StrictContractRejectsEveryParameterAndPreparationChange)
 {
@@ -58,11 +58,11 @@ TEST(AcousticFieldCompositionTest, StrictContractRejectsEveryParameterAndPrepara
     };
     ASSERT_FALSE(CheckSectionResult(output, expected));
     const std::vector<std::function<void(SectionOutput&)>> corruptions{
-        [](auto& value) { value.frequencyHz += 1.0; },
-        [](auto& value) { value.sourceDepthM += 1.0; },
-        [](auto& value) { value.field.tlDb.clear(); },
-        [](auto& value) { value.field.rangeM.back() += 1e-10; },
-        [](auto& value) { value.field.depthM.back() += 1e-10; },
+        [](auto& value) { value.frequency += 1.0; },
+        [](auto& value) { value.sourceDepth += 1.0; },
+        [](auto& value) { value.field.tl.clear(); },
+        [](auto& value) { value.field.range.back() += 1e-10; },
+        [](auto& value) { value.field.depth.back() += 1e-10; },
         [](auto& value) { value.field.effectiveParameters.fieldMode = FieldMode::kCoherent; },
         [](auto& value) { value.field.effectiveParameters.beamType = BeamType::kCervenyRayCentered; },
         [](auto& value) { value.field.effectiveParameters.beamWidth = BeamWidth::kSpaceFilling; },
@@ -75,16 +75,16 @@ TEST(AcousticFieldCompositionTest, StrictContractRejectsEveryParameterAndPrepara
             value.field.effectiveParameters.soundSpeedInterpolation = SoundSpeedInterpolation::kQuadratic;
         },
         [](auto& value) { ++value.field.effectiveParameters.rayCount; },
-        [](auto& value) { value.field.effectiveParameters.stepM += 1.0; },
-        [](auto& value) { value.field.effectiveParameters.minLaunchAngleDeg += 1.0; },
-        [](auto& value) { value.field.effectiveParameters.maxLaunchAngleDeg += 1.0; },
-        [](auto& value) { value.field.effectiveParameters.boxRangeM += 1.0; },
-        [](auto& value) { value.field.effectiveParameters.boxDepthM += 1.0; },
+        [](auto& value) { value.field.effectiveParameters.step += 1.0; },
+        [](auto& value) { value.field.effectiveParameters.minLaunchAngle += 1.0; },
+        [](auto& value) { value.field.effectiveParameters.maxLaunchAngle += 1.0; },
+        [](auto& value) { value.field.effectiveParameters.boxRange += 1.0; },
+        [](auto& value) { value.field.effectiveParameters.boxDepth += 1.0; },
         [](auto& value) { value.field.effectiveParameters.verticalArray.enabled = true; },
         [](auto& value) { ++value.field.effectiveParameters.verticalArray.elementCount; },
-        [](auto& value) { value.field.effectiveParameters.verticalArray.elementSpacingM += 1.0; },
-        [](auto& value) { value.field.effectiveParameters.verticalArray.elementDepthsM = {100.0}; },
-        [](auto& value) { value.field.effectiveParameters.verticalArray.steeringAngleDeg += 1.0; },
+        [](auto& value) { value.field.effectiveParameters.verticalArray.elementSpacing += 1.0; },
+        [](auto& value) { value.field.effectiveParameters.verticalArray.elementDepths = {100.0}; },
+        [](auto& value) { value.field.effectiveParameters.verticalArray.steeringAngle += 1.0; },
         [](auto& value) { value.field.effectiveParameters.verticalArray.normalizePower = false; },
         [](auto& value) { value.field.effectiveParameters.verticalArray.phaseSign = 1; },
         [](auto& value) { value.preparation.provenance.front().datasetId += "changed"; },
@@ -106,7 +106,7 @@ TEST(AcousticFieldCompositionTest, PairRejectsDifferentAxesAndPreparationWithout
 {
     const auto transmit = Output();
     auto receive = Output(150.0, 20.0);
-    receive.field.rangeM.back() += 1e-10;
+    receive.field.range.back() += 1e-10;
     EXPECT_TRUE(std::holds_alternative<ResultFailure>(ComposeSection(90.0, transmit, receive)));
     receive = Output(150.0, 20.0);
     receive.preparation.warnings.clear();
@@ -125,17 +125,17 @@ TEST(AcousticFieldCompositionTest, FixedParametersUseExactValuesWithoutTolerance
         500.0, 100.0, {0.0, 1000.0, 2, 0.0, 100.0, 2}, reference.field.effectiveParameters, reference.preparation
     };
     auto changed = reference;
-    changed.field.effectiveParameters.stepM = -0.0;
+    changed.field.effectiveParameters.step = -0.0;
     EXPECT_FALSE(CheckSectionResult(changed, expected));
-    changed.field.effectiveParameters.verticalArray.elementSpacingM =
-        std::nextafter(expected.effectiveParameters.verticalArray.elementSpacingM, 3.0);
+    changed.field.effectiveParameters.verticalArray.elementSpacing =
+        std::nextafter(expected.effectiveParameters.verticalArray.elementSpacing, 3.0);
     EXPECT_TRUE(CheckSectionResult(changed, expected));
     changed = reference;
-    changed.field.effectiveParameters.maxLaunchAngleDeg =
-        std::nextafter(expected.effectiveParameters.maxLaunchAngleDeg, 90.0);
+    changed.field.effectiveParameters.maxLaunchAngle =
+        std::nextafter(expected.effectiveParameters.maxLaunchAngle, 90.0);
     EXPECT_TRUE(CheckSectionResult(changed, expected));
     changed = reference;
-    changed.field.effectiveParameters.boxDepthM = std::numeric_limits<double>::quiet_NaN();
+    changed.field.effectiveParameters.boxDepth = std::numeric_limits<double>::quiet_NaN();
     auto invalidExpected = expected;
     invalidExpected.effectiveParameters = changed.field.effectiveParameters;
     EXPECT_TRUE(CheckSectionResult(changed, invalidExpected));

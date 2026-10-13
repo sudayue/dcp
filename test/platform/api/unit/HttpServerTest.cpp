@@ -411,7 +411,7 @@ TEST(HttpServerTest, SharedBodyBudgetRejectsConcurrentInputAndReturnsAfterHandle
     ASSERT_GT(port, 0);
     auto options = MakeOptions(3);
     options.payloadMaxLength = 64;
-    options.maxBufferedPayloadBytes = 64;
+    options.maxBufferedPayloadSize = 64;
     dcp::HttpServer server(options);
     std::promise<void> entered;
     std::promise<void> released;

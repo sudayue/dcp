@@ -52,8 +52,10 @@ enum class PlatformStartStage
 
 struct PlatformRpcOptions
 {
-    int connectTimeoutMs = 3000;
-    int rpcTimeoutMs = 120000;
+    /// 建立连接的最长等待，单位毫秒。
+    int connectTimeout = 3000;
+    /// 单次控制 RPC 期限，单位毫秒。
+    int rpcTimeout = 120000;
     std::chrono::milliseconds probeTimeout{3000};
 };
 
@@ -66,12 +68,13 @@ struct PlatformOptions
     int httpPort = 8710;
     std::size_t rpcThreads = 4;
     std::size_t maxLiveSessions = 64;
-    std::size_t maxInputBytes = 16 * 1024 * 1024;
+    /// 单次任务输入上限，单位字节。
+    std::size_t maxInputSize = 16 * 1024 * 1024;
     std::filesystem::path payloadDirectory = "data/platform_payload";
-    std::size_t maxPayloadCacheBytes = 1024 * 1024 * 1024;
+    /// 本地载荷缓存容量，单位字节。
+    std::size_t maxPayloadCacheSize = 1024 * 1024 * 1024;
     std::vector<std::string> allowedPluginEndpointHosts;
     std::chrono::milliseconds pluginHeartbeatTimeout{15000};
-    std::chrono::milliseconds pluginProbeTimeout{3000};
     PlatformRpcOptions nodeRpc = {3000, 120000, std::chrono::milliseconds(1000)};
     HttpServerOptions http;
     std::chrono::milliseconds invocationTimeout{120000};
@@ -84,7 +87,7 @@ struct PlatformOptions
     JobResultStoreOptions results = [] {
         JobResultStoreOptions value;
         value.directory = "data/job_results";
-        value.maxFileBytes = 256 * 1024 * 1024;
+        value.maxFileSize = 256 * 1024 * 1024;
         return value;
     }();
     JobServiceOptions dispatch = [] {

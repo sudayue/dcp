@@ -57,7 +57,7 @@ node_execution::TimePoint PluginDirectory::Now() const
     return m_options.clockNow();
 }
 
-RegisterResult PluginDirectory::ReplaceVerified(const node_execution::RegisterPluginCommand& command)
+RegisterResult PluginDirectory::RegisterPlugin(const node_execution::RegisterPluginCommand& command)
 {
     auto effective = command;
     if (!command.policy) {
@@ -66,12 +66,12 @@ RegisterResult PluginDirectory::ReplaceVerified(const node_execution::RegisterPl
     const PluginAdvertisement advertisement{command.descriptor, *command.policy};
     effective.policy = advertisement.capabilities;
     for (auto& capability : effective.policy->enabledOperations) {
-        capability.maxInputBytes = std::min(capability.maxInputBytes, m_options.maxInputBytes);
+        capability.maxInputSize = std::min(capability.maxInputSize, m_options.maxInputSize);
     }
     RegisterResult result;
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
-        result = m_catalog.ReplaceVerified(effective, Now());
+        result = m_catalog.RegisterPlugin(effective, Now());
     }
     if (result.IsChanged()) {
         INFOLOG(
@@ -103,12 +103,12 @@ std::optional<node_execution::PluginRemoved> PluginDirectory::Remove(
 }
 
 std::optional<PluginReservation> PluginDirectory::Reserve(
-    const PluginSelection& selection, std::size_t inputBytes, std::size_t maxResultBytes,
+    const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize,
     std::string_view expectedInstanceId
 )
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    auto target = m_catalog.Reserve(selection, inputBytes, maxResultBytes, Now(), expectedInstanceId);
+    auto target = m_catalog.Reserve(selection, inputSize, maxResultSize, Now(), expectedInstanceId);
     if (!target) {
         return std::nullopt;
     }

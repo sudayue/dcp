@@ -2,7 +2,7 @@
 #define DCP_TEST_SUPPORT_ACOUSTIC_MESSAGE_TEST_SUPPORT_H
 
 #include "SectionTestSupport.h"
-#include "acoustic/Contract/SectionMessages.h"
+#include "acoustic_protocol/AcousticProtocol.h"
 
 namespace dcp::acoustic::test_support {
 inline SectionTaskMessage TaskFromReference(const nlohmann::json& reference)

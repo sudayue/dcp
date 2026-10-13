@@ -1,7 +1,7 @@
 # DCP Docker 交付
 
 镜像使用正式 platform 组件安装清单。相同 `dcp_platform` 按配置启用 combined/control/execution，
-combined 本地直接派发；计算仍在独立的 `dcp_acoustic` 或 `dcp_model` 容器中通过 v5 RPC 完成。
+combined 本地直接派发；计算仍在独立的 `dcp_acoustic` 或 `dcp_model` 容器中通过 RPC v10 完成。
 容器不扫描 ZIP、不拉起子插件，也不创建路由旁路。
 
 ## 构建
@@ -31,7 +31,7 @@ docker build --platform linux/arm64 -f scripts/build/verify_aarch64.Dockerfile \
 
 x86_64宿主先准备支持arm64的binfmt/QEMU；本轮使用QEMU10.2.3，旧仿真器曾出现编译器随机崩溃。
 `arm_sources`阶段可单独构建为诊断环境，在保留容器内完成相同Conan/CMake命令，避免失败丢失编译现场。
-最终由check-aarch64-artifacts.py检查三个程序、Probe、协议消费者、环境夹具和Model测试库，
+最终由check-aarch64-artifacts.py检查三个正式程序、协议消费者、环境夹具和Model测试库，
 逐个核对aarch64 ELF及全部动态依赖，输出build/release/verification/aarch64-artifacts.json。
 构建验收不代表ARM实机性能、科学或多机器运行验收。
 2026-10-08本轮仿真已按用户要求停止，未完成正式目标验收；保留工具供ARM真实环境执行。
@@ -60,17 +60,18 @@ docker compose -f docker/docker-compose.platform.yml up -d
 容器使用隔离临时配置/身份库、当前用户和只读环境数据挂载，测试只管理自己生成的容器名。
 
 ```bash
-python3 test/acoustic/system/test_calculation_http.py \
-  --platform build/debug/src/platform/dcp_platform --plugin build/debug/bin/dcp_acoustic \
-  --fixture build/debug/test/environment/dcp_environment_fixture_tool \
-  --consumer build/debug/test/acoustic/dcp_acoustic_result_consumer --topology remote \
+python3 test/plugins/acoustic/system/test_calculation_http.py \
+  --platform build/debug/bin/dcp_platform --plugin build/debug/bin/dcp_acoustic \
+  --fixture build/debug/test/modules/environment/dcp_environment_fixture_tool \
+  --consumer build/debug/test/modules/acoustic/dcp_acoustic_result_consumer --topology remote \
   --platform-image dcp-remediation:consolidation-platform --plugin-image dcp-remediation:consolidation-plugin
 ```
 
-三个topology为same_instance、separate_operations和remote。2026-10-08当前整改业务快照
+三个topology为same_instance、separate_operations和remote。2026-10-08的整改业务快照
 实际构建两个正式Dockerfile，并通过三拓扑Single/ACT/MIX、真实回执、135109字节结果、
 非法源失败、Internal根拒绝及全部SIGTERM退出0。镜像摘要、插件实际摘要和命令见
 build/verification/consolidation/docker-*.log；镜像未发布，容器为本机隔离测试。
+以上是历史运行证据，不能替代当前 RPC v10 源码快照的镜像、三拓扑和停止验收。
 
 ## Model 包镜像
 
@@ -91,3 +92,5 @@ build/verification/consolidation/docker-*.log；镜像未发布，容器为本�
 ```
 
 旧 `dcp_plugin_host/dcp_model_host`、旧 Host 的 v2 插件 RPC 和自动扫描 ZIP 的入口已经退出交付范围。镜像构建与注册/计算烟测的实际结果见 docs/verification.md；缺少平台实测时不能由脚本合同推断镜像运行通过。
+插件主动登记与目录可见性通过真实 RPC/业务事件观察；不安装或调用已移除的插件探针。
+本机进程状态和目录登记分别报告，节点 WorkerProbe 继续用于节点管理。

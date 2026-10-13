@@ -10,8 +10,8 @@
 #include <brpc/controller.h>
 
 #include "infra/net/Endpoint.h"
-#include "node_execution_v9.pb.h"
-#include "plugin_runtime_v9.pb.h"
+#include "task_lifecycle_messages_v10.pb.h"
+#include "task_lifecycle_v10.pb.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
@@ -21,7 +21,7 @@ struct ExecutionControlClient::Impl
     ExecutionControlDestination destination;
 };
 ExecutionControlClient::ExecutionControlClient(
-    std::string endpoint, ExecutionControlDestination destination, int timeoutMs
+    std::string endpoint, ExecutionControlDestination destination, int timeout
 )
     : m_impl(std::make_unique<Impl>())
 {
@@ -29,13 +29,13 @@ ExecutionControlClient::ExecutionControlClient(
     if (destination != ExecutionControlDestination::kPlugin && destination != ExecutionControlDestination::kNode) {
         throw std::invalid_argument("执行控制客户端目的地必须为节点或插件");
     }
-    if (timeoutMs <= 0) {
+    if (timeout <= 0) {
         throw std::invalid_argument("执行状态RPC超时必须为正数");
     }
     m_impl->destination = destination;
     brpc::ChannelOptions options;
-    options.timeout_ms = timeoutMs;
-    options.connect_timeout_ms = timeoutMs;
+    options.timeout_ms = timeout;
+    options.connect_timeout_ms = timeout;
     options.max_retry = 0;
     options.backup_request_ms = -1;
     if (m_impl->channel.Init(endpoint.c_str(), &options) != 0) {
@@ -92,23 +92,23 @@ std::optional<execution_contract::ExecutionState> ExecutionControlClient::Query(
     const std::string& taskId, const std::string& expectedInstanceId
 ) const
 {
-    execution::v9::ExecutionControlRequest request;
+    execution::v10::QueryExecutionStateRequest request;
     request.set_task_id(taskId);
-    request.set_protocol_version(9);
+
     request.set_expected_instance_id(expectedInstanceId);
-    execution::v9::ExecutionStateResponse response;
+    execution::v10::ExecutionStateResponse response;
     brpc::Controller controller;
     if (m_impl->destination == ExecutionControlDestination::kPlugin) {
-        plugin::v9::PluginRuntimeService_Stub stub(&m_impl->channel);
+        execution::v10::ExecutionControlService_Stub stub(&m_impl->channel);
         stub.QueryExecutionState(&controller, &request, &response, nullptr);
     } else {
-        node::v9::NodeExecutionService_Stub stub(&m_impl->channel);
+        execution::v10::ExecutionControlService_Stub stub(&m_impl->channel);
         stub.QueryExecutionState(&controller, &request, &response, nullptr);
     }
-    if (controller.Failed() || response.protocol_version() != 9 || !response.known()) {
+    if (controller.Failed() || !response.has_state()) {
         return std::nullopt;
     }
-    auto state = protocol::v9::ReadExecutionState(response.state());
+    auto state = protocol::v10::ReadExecutionState(response.state());
     if (!state || state->taskId != taskId) {
         return std::nullopt;
     }
@@ -119,21 +119,21 @@ bool ExecutionControlClient::Cancel(
     const std::string& taskId, execution_contract::ExecutionCode reason, const std::string& expectedInstanceId
 ) const
 {
-    execution::v9::ExecutionControlRequest request;
+    execution::v10::CancelExecutionRequest request;
     request.set_task_id(taskId);
-    request.set_protocol_version(9);
+
     request.set_expected_instance_id(expectedInstanceId);
-    request.set_reason(protocol::v9::WriteExecutionCode(reason));
-    execution::v9::ExecutionControlResponse response;
+    request.set_reason(protocol::v10::WriteExecutionCode(reason));
+    execution::v10::ExecutionControlResponse response;
     brpc::Controller controller;
     if (m_impl->destination == ExecutionControlDestination::kPlugin) {
-        plugin::v9::PluginRuntimeService_Stub stub(&m_impl->channel);
+        execution::v10::ExecutionControlService_Stub stub(&m_impl->channel);
         stub.CancelExecution(&controller, &request, &response, nullptr);
     } else {
-        node::v9::NodeExecutionService_Stub stub(&m_impl->channel);
+        execution::v10::ExecutionControlService_Stub stub(&m_impl->channel);
         stub.CancelExecution(&controller, &request, &response, nullptr);
     }
-    return !controller.Failed() && response.protocol_version() == 9 && response.accepted();
+    return !controller.Failed() && response.accepted();
 }
 
 }  // namespace dcp

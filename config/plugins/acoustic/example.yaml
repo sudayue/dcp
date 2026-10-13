@@ -8,15 +8,15 @@ enabled_operations: [calculate, solve_section]
 max_running: 1
 max_live_sessions: 64
 max_call_window: 4
-max_retained_input_bytes: 67108864
-max_call_input_bytes: 67108864
-calculation_result_memory_bytes: 268435456
+max_retained_input_size: 67108864 # 字节。
+max_call_input_size: 67108864 # 字节。
+calculation_result_memory_size: 268435456 # 字节。
 rpc_threads: 4
 solver_threads: 1
-execution_timeout_ms: 120000
-shutdown_timeout_ms: 5000
+execution_timeout: 120000 # 毫秒。
+shutdown_timeout: 5000 # 毫秒。
 payload_directory: data/plugin_payload
-max_payload_cache_bytes: 1073741824
+max_payload_cache_size: 1073741824 # 字节。
 log_file: logs/plugins/acoustic_node01.log
 datasets:
   - dataset_id: sound

@@ -4,6 +4,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -16,8 +17,8 @@
 #include <gtest/gtest.h>
 
 #include "infra/identity/Uuid.h"
+#include "task_execution_messages_v10.pb.h"
 #include "task_stream_test.pb.h"
-#include "task_stream_v9.pb.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskStream.h"
 
@@ -27,18 +28,18 @@ using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 using execution_contract::ExecutionCode;
 
-TaskStreamContext SubscriptionContext(const std::string& id, const std::string& instance, std::size_t bytes)
+TaskStreamContract SubscriptionContract(const std::string& id, const std::string& instance, std::size_t bytes)
 {
-    TaskStreamContext context;
-    context.requestId = id;
+    TaskStreamContract context;
+    context.request.requestId = id;
     context.selection = {{"test.subscription", "1.0.0", std::string(64, 'a')}, "compute"};
     context.inputEncoding = PayloadEncoding::kJson;
     context.outputEncoding = PayloadEncoding::kJson;
     context.pluginInstanceId = instance;
-    context.inputBytes = bytes;
-    context.maxInputBytes = 4 * payload::kChunkBytes;
-    context.maxResultBytes = 4 * payload::kChunkBytes;
-    context.deadline = Clock::now() + 3s;
+    context.request.inputSize = bytes;
+    context.request.maxInputSize = 4 * payload::kChunkBytes;
+    context.request.maxResultSize = 4 * payload::kChunkBytes;
+    context.request.deadline = Clock::now() + 3s;
     return context;
 }
 
@@ -87,16 +88,24 @@ struct Completion
             }
         };
     }
+    TaskStreamSourceCallbacks Callbacks()
+    {
+        TaskStreamSourceCallbacks callbacks;
+        callbacks.complete = Done();
+        return callbacks;
+    }
 };
 
 class SourceService final : public test_stream::StreamTestService
 {
 public:
-    SourceService(TaskStream& streams, TaskStreamContext context, std::string bytes, TaskDone done)
+    SourceService(
+        TaskStream& streams, TaskStreamContract context, std::string bytes, TaskStreamSourceCallbacks callbacks
+    )
         : m_streams(streams)
         , m_context(std::move(context))
-        , m_bytes(std::move(bytes))
-        , m_done(std::move(done))
+        , m_size(std::move(bytes))
+        , m_callbacks(std::move(callbacks))
     {
     }
     void Open(
@@ -106,8 +115,9 @@ public:
     {
         brpc::ClosureGuard guard(done);
         auto session = m_streams.AcceptSource(
-            *static_cast<brpc::Controller*>(raw), m_context, payload::Payload(std::move(m_bytes)), m_done
+            *static_cast<brpc::Controller*>(raw), m_context, payload::Payload(std::move(m_size)), std::move(m_callbacks)
         );
+        retainedSession = session;
         response->set_accepted(session != nullptr);
         // brpc 先交付订阅握手，再开放正文；源端不主动发起执行 RPC。
         guard.release()->Run();
@@ -116,12 +126,13 @@ public:
             session->StartInput();
         }
     }
+    std::shared_ptr<TaskStream::Session> retainedSession;
 
 private:
     TaskStream& m_streams;
-    TaskStreamContext m_context;
-    std::string m_bytes;
-    TaskDone m_done;
+    TaskStreamContract m_context;
+    std::string m_size;
+    TaskStreamSourceCallbacks m_callbacks;
 };
 
 class RejectedService final : public test_stream::StreamTestService
@@ -146,9 +157,9 @@ protected:
         auto files = [&](const char* name) {
             storage::FileStoreOptions options;
             options.directory = m_directory / name;
-            options.minFreeBytes = 0;
-            options.maxTotalBytes = 16 * payload::kChunkBytes;
-            options.maxFileBytes = 4 * payload::kChunkBytes;
+            options.minFreeSize = 0;
+            options.maxTotalSize = 16 * payload::kChunkBytes;
+            options.maxFileSize = 4 * payload::kChunkBytes;
             return std::make_shared<storage::FileStore>(options);
         };
         m_sourceFiles = files("source");
@@ -170,13 +181,13 @@ protected:
         std::filesystem::remove_all(m_directory);
     }
     std::shared_ptr<TaskStream::Session> Fetch(
-        const std::string& endpoint, TaskStreamContext context, TaskStream::Execute execute
+        const std::string& endpoint, TaskStreamContract context, TaskStreamExecutorCallbacks callbacks
     )
     {
         brpc::Channel channel;
         Connect(channel, endpoint);
         brpc::Controller controller;
-        auto session = m_consumer->CreateReceiver(controller, std::move(context), std::move(execute));
+        auto session = m_consumer->CreateReceiver(controller, std::move(context), std::move(callbacks));
         if (!session) {
             return {};
         }
@@ -189,12 +200,13 @@ protected:
         }
         return session;
     }
-    TaskStream::Execute Echo(
-        TaskStreamContext context, std::shared_ptr<std::atomic<int>> calls, bool wrongInstance = false
+    TaskStreamExecutorCallbacks Echo(
+        TaskStreamContract context, std::shared_ptr<std::atomic<int>> calls, bool wrongInstance = false
     )
     {
-        return [context = std::move(context), calls = std::move(calls),
-                wrongInstance](TaskRequest request, TaskDone done) {
+        TaskStreamExecutorCallbacks callbacks;
+        callbacks.execute = [context = std::move(context), calls = std::move(calls),
+                             wrongInstance](TaskRequest request, TaskDone done) {
             ++*calls;
             auto receipt = execution_contract::ExecutionReceipt{
                 context.selection.release, context.selection.operation, context.pluginInstanceId
@@ -204,6 +216,7 @@ protected:
             }
             done(TaskOutcome::Succeeded(context.outputEncoding, std::move(request.input), "完成", receipt));
         };
+        return callbacks;
     }
     std::filesystem::path m_directory;
     std::shared_ptr<storage::FileStore> m_sourceFiles;
@@ -216,11 +229,11 @@ protected:
 TEST_F(SubscriptionStreamTest, ReverseSourceTransfersCompleteLargeInputAndResultExactlyOnce)
 {
     const std::string bytes(2 * payload::kChunkBytes + 17, 's');
-    const auto context = SubscriptionContext(GenerateUuidV4(), m_instance, bytes.size());
+    const auto context = SubscriptionContract(GenerateUuidV4(), m_instance, bytes.size());
     Completion completion;
     auto result = completion.outcome->get_future();
     auto calls = std::make_shared<std::atomic<int>>(0);
-    SourceService service(*m_source, context, bytes, completion.Done());
+    SourceService service(*m_source, context, bytes, completion.Callbacks());
     TestListener listener(service);
     auto session = Fetch(listener.Endpoint(), context, Echo(context, calls));
     ASSERT_TRUE(session);
@@ -236,31 +249,25 @@ TEST_F(SubscriptionStreamTest, ReverseSourceTransfersCompleteLargeInputAndResult
     EXPECT_EQ(completion.notifications->load(), 1);
 }
 
-TEST_F(SubscriptionStreamTest, ReverseReceiverRejectsEncodingBeforeExecution)
+TEST_F(SubscriptionStreamTest, ReverseReceiverRejectsUnspecifiedBoundEncodingBeforeExecution)
 {
-    auto source = SubscriptionContext(GenerateUuidV4(), m_instance, 2);
-    auto consumer = source;
-    source.inputEncoding = PayloadEncoding::kProtobuf;
-    Completion completion;
-    auto result = completion.outcome->get_future();
+    auto consumer = SubscriptionContract(GenerateUuidV4(), m_instance, 2);
+    consumer.inputEncoding = PayloadEncoding::kUnspecified;
     auto calls = std::make_shared<std::atomic<int>>(0);
-    SourceService service(*m_source, source, "{}", completion.Done());
-    TestListener listener(service);
-    auto session = Fetch(listener.Endpoint(), consumer, Echo(consumer, calls));
-    ASSERT_TRUE(session);
-    ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
-    EXPECT_FALSE(result.get().IsSucceeded());
+    brpc::Controller controller;
+    EXPECT_THROW(m_consumer->CreateReceiver(controller, consumer, Echo(consumer, calls)), std::invalid_argument);
     EXPECT_EQ(calls->load(), 0);
-    EXPECT_EQ(completion.notifications->load(), 1);
+    EXPECT_EQ(m_consumer->Snapshot().sessions, 0U);
+    EXPECT_EQ(m_consumer->Snapshot().receivers, 0U);
 }
 
 TEST_F(SubscriptionStreamTest, ReverseSourceRejectsResultFromAnotherInstance)
 {
-    const auto context = SubscriptionContext(GenerateUuidV4(), m_instance, 2);
+    const auto context = SubscriptionContract(GenerateUuidV4(), m_instance, 2);
     Completion completion;
     auto result = completion.outcome->get_future();
     auto calls = std::make_shared<std::atomic<int>>(0);
-    SourceService service(*m_source, context, "{}", completion.Done());
+    SourceService service(*m_source, context, "{}", completion.Callbacks());
     TestListener listener(service);
     auto session = Fetch(listener.Endpoint(), context, Echo(context, calls, true));
     ASSERT_TRUE(session);
@@ -278,7 +285,7 @@ public:
         kBadDigest,
         kMalformedFailure
     };
-    explicit CorruptResultConsumer(TaskStreamContext context, ResponseKind kind = ResponseKind::kBadDigest)
+    explicit CorruptResultConsumer(TaskStreamContract context, ResponseKind kind = ResponseKind::kBadDigest)
         : m_context(std::move(context))
         , m_kind(kind)
     {
@@ -290,7 +297,7 @@ public:
             if (bytes.empty() || bytes.front() != 1) {
                 continue;
             }
-            task_stream::v9::TaskStreamFrame frame;
+            task::v10::TaskStreamFrame frame;
             if (!frame.ParseFromArray(bytes.data() + 1, static_cast<int>(bytes.size() - 1))) {
                 continue;
             }
@@ -298,20 +305,20 @@ public:
                 ++acknowledgements;
             }
             if (frame.has_input_finished() && frame.input_finished()) {
-                task_stream::v9::TaskStreamFrame accepted;
+                task::v10::TaskStreamFrame accepted;
                 accepted.set_input_accepted(true);
                 Write(stream, std::move(accepted));
                 if (m_kind == ResponseKind::kMalformedFailure) {
-                    task_stream::v9::TaskStreamFrame outcome;
-                    outcome.mutable_outcome()->set_protocol_version(8);
-                    outcome.mutable_outcome()->set_request_id(m_context.requestId);
-                    outcome.mutable_outcome()->mutable_error()->set_code(execution::v9::ExecutionError::UNAVAILABLE);
+                    task::v10::TaskStreamFrame outcome;
+                    outcome.mutable_outcome()->set_request_id(m_context.request.requestId);
+                    outcome.mutable_outcome()->mutable_error()->set_code(
+                        execution::v10::ExecutionError::CODE_UNSPECIFIED
+                    );
                     outcome.mutable_outcome()->mutable_error()->set_message("模拟非法下游失败报告");
                     Write(stream, std::move(outcome));
                     continue;
                 }
-                task_stream::v9::TaskStreamFrame header;
-                header.mutable_result()->set_encoding(protocol::v9::WritePayloadEncoding(m_context.outputEncoding));
+                task::v10::TaskStreamFrame header;
                 header.mutable_result()->set_length(2);
                 header.mutable_result()->set_sha256(std::string(64, '0'));
                 Write(stream, std::move(header));
@@ -322,13 +329,14 @@ public:
                 if (brpc::StreamWrite(stream, body) != 0) {
                     ++writeFailures;
                 }
-                task_stream::v9::TaskStreamFrame outcome;
+                task::v10::TaskStreamFrame outcome;
                 const auto receipt = execution_contract::ExecutionReceipt{
                     m_context.selection.release, m_context.selection.operation, m_context.pluginInstanceId
                 };
-                protocol::v9::WriteTaskReport(
-                    m_context.requestId, m_context.selection, m_context.outputEncoding, m_context.pluginInstanceId,
-                    {TaskDelivered{m_context.outputEncoding, 2, receipt}, "模拟错误摘要"}, outcome.mutable_outcome()
+                protocol::v10::WriteTaskReport(
+                    m_context.request.requestId, m_context.selection, m_context.outputEncoding,
+                    m_context.pluginInstanceId, {TaskDelivered{m_context.outputEncoding, 2, receipt}, "模拟错误摘要"},
+                    outcome.mutable_outcome()
                 );
                 Write(stream, std::move(outcome));
             }
@@ -342,10 +350,8 @@ public:
     std::atomic<int> writeFailures{0};
 
 private:
-    void Write(brpc::StreamId stream, task_stream::v9::TaskStreamFrame frame)
+    void Write(brpc::StreamId stream, task::v10::TaskStreamFrame frame)
     {
-        frame.set_protocol_version(9);
-        frame.set_request_id(m_context.requestId);
         const unsigned char controlTag = 1;
         butil::IOBuf packet;
         packet.append(&controlTag, 1);
@@ -354,16 +360,16 @@ private:
             ++writeFailures;
         }
     }
-    TaskStreamContext m_context;
+    TaskStreamContract m_context;
     ResponseKind m_kind;
 };
 
 TEST_F(SubscriptionStreamTest, ReverseSourceRejectsBadResultDigestWithoutCompleteDeliveryAcknowledgement)
 {
-    const auto context = SubscriptionContext(GenerateUuidV4(), m_instance, 2);
+    const auto context = SubscriptionContract(GenerateUuidV4(), m_instance, 2);
     Completion completion;
     auto result = completion.outcome->get_future();
-    SourceService service(*m_source, context, "{}", completion.Done());
+    SourceService service(*m_source, context, "{}", completion.Callbacks());
     TestListener listener(service);
     brpc::Channel channel;
     Connect(channel, listener.Endpoint());
@@ -403,12 +409,14 @@ TEST_F(SubscriptionStreamTest, ReverseSourceRejectsBadResultDigestWithoutComplet
 
 TEST_F(SubscriptionStreamTest, FailedFetchHandshakeReleasesExecuteCaptureAndAllStreamResources)
 {
-    const auto context = SubscriptionContext(GenerateUuidV4(), m_instance, 2);
+    const auto context = SubscriptionContract(GenerateUuidV4(), m_instance, 2);
     RejectedService service;
     TestListener listener(service);
     auto capture = std::make_shared<int>(0);
     std::weak_ptr<int> released = capture;
-    auto session = Fetch(listener.Endpoint(), context, [capture](TaskRequest, TaskDone) { ++*capture; });
+    TaskStreamExecutorCallbacks callbacks;
+    callbacks.execute = [capture](TaskRequest, TaskDone) { ++*capture; };
+    auto session = Fetch(listener.Endpoint(), context, std::move(callbacks));
     capture.reset();
     ASSERT_TRUE(session);
     EXPECT_TRUE(m_consumer->WaitDrained(2s));
@@ -416,35 +424,94 @@ TEST_F(SubscriptionStreamTest, FailedFetchHandshakeReleasesExecuteCaptureAndAllS
     const auto snapshot = m_consumer->Snapshot();
     EXPECT_EQ(snapshot.sessions, 0U);
     EXPECT_EQ(snapshot.receivers, 0U);
-    EXPECT_EQ(snapshot.outgoingBytes, 0U);
+    EXPECT_EQ(snapshot.outgoingSize, 0U);
+}
+
+TEST_F(SubscriptionStreamTest, ClosedSessionsReleaseBothRoleCapturesAfterAcknowledgementTail)
+{
+    const auto contract = SubscriptionContract(GenerateUuidV4(), m_instance, 2);
+    auto capture = std::make_shared<int>(7);
+    std::weak_ptr<int> released = capture;
+    Completion completion;
+    auto result = completion.outcome->get_future();
+    auto received = std::make_shared<std::promise<void>>();
+    auto receiving = received->get_future();
+    std::promise<void> release;
+    auto allowed = release.get_future().share();
+    auto sourceCallbacks = completion.Callbacks();
+    sourceCallbacks.complete = [capture, done = completion.Done()](TaskOutcome outcome) {
+        EXPECT_EQ(*capture, 7);
+        done(std::move(outcome));
+    };
+    sourceCallbacks.resultReceived = [received, allowed](TaskReport) {
+        received->set_value();
+        allowed.wait();
+    };
+    auto calls = std::make_shared<std::atomic<int>>(0);
+    auto executorCallbacks = Echo(contract, calls);
+    executorCallbacks.resultReady = [capture](TaskReport report) {
+        EXPECT_EQ(*capture, 7);
+        EXPECT_TRUE(report.IsSucceeded());
+    };
+    executorCallbacks.closed = [capture] { EXPECT_EQ(*capture, 7); };
+    SourceService service(*m_source, contract, "{}", std::move(sourceCallbacks));
+    TestListener listener(service);
+    struct ReleaseOnExit
+    {
+        std::promise<void>& promise;
+        bool released = false;
+        void Complete()
+        {
+            if (!released) {
+                promise.set_value();
+                released = true;
+            }
+        }
+        ~ReleaseOnExit() { Complete(); }
+    } releaseOnExit{release};
+    auto session = Fetch(listener.Endpoint(), contract, std::move(executorCallbacks));
+    capture.reset();
+    ASSERT_TRUE(session);
+    ASSERT_EQ(receiving.wait_for(2s), std::future_status::ready);
+    EXPECT_FALSE(released.expired());
+    EXPECT_FALSE(m_source->WaitDrained(10ms));
+    EXPECT_FALSE(m_consumer->WaitDrained(10ms));
+    releaseOnExit.Complete();
+    ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+    EXPECT_TRUE(result.get().IsSucceeded());
+    EXPECT_TRUE(m_source->WaitDrained(2s));
+    EXPECT_TRUE(m_consumer->WaitDrained(2s));
+    EXPECT_TRUE(service.retainedSession);
+    EXPECT_TRUE(session);
+    EXPECT_TRUE(released.expired());
+    EXPECT_EQ(calls->load(), 1);
+    EXPECT_EQ(completion.notifications->load(), 1);
 }
 
 TEST_F(SubscriptionStreamTest, CompleteAcknowledgementAndRealCloseNotifyOnceDespiteCallbackExceptions)
 {
-    auto context = SubscriptionContext(GenerateUuidV4(), m_instance, 2);
+    auto context = SubscriptionContract(GenerateUuidV4(), m_instance, 2);
+    auto calls = std::make_shared<std::atomic<int>>(0);
+    auto callbacks = Echo(context, calls);
     auto confirmations = std::make_shared<std::atomic<int>>(0);
     auto closures = std::make_shared<std::atomic<int>>(0);
     auto acknowledged = std::make_shared<std::promise<void>>();
     auto acknowledgement = acknowledged->get_future();
-    context.resultConfirmed = [confirmations, acknowledged] {
+    callbacks.resultConfirmed = [confirmations, acknowledged] {
         if (++*confirmations == 1) {
             acknowledged->set_value();
         }
         throw std::runtime_error("模拟确认通知异常");
     };
-    context.closed = [closures] {
+    callbacks.closed = [closures] {
         ++*closures;
         throw std::runtime_error("模拟通信尾部通知异常");
     };
     Completion completion;
     auto result = completion.outcome->get_future();
-    auto calls = std::make_shared<std::atomic<int>>(0);
-    auto sourceContext = context;
-    sourceContext.resultConfirmed = {};
-    sourceContext.closed = {};
-    SourceService service(*m_source, sourceContext, "{}", completion.Done());
+    SourceService service(*m_source, context, "{}", completion.Callbacks());
     TestListener listener(service);
-    auto session = Fetch(listener.Endpoint(), context, Echo(context, calls));
+    auto session = Fetch(listener.Endpoint(), context, std::move(callbacks));
     ASSERT_TRUE(session);
     ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
     EXPECT_TRUE(result.get().IsSucceeded());
@@ -455,15 +522,63 @@ TEST_F(SubscriptionStreamTest, CompleteAcknowledgementAndRealCloseNotifyOnceDesp
     EXPECT_EQ(completion.notifications->load(), 1);
 }
 
+TEST_F(SubscriptionStreamTest, CompleteAcknowledgementAfterExecutionDeadlinePreservesSentResultMetadata)
+{
+    auto executor = SubscriptionContract(GenerateUuidV4(), m_instance, 2);
+    executor.request.deadline = Clock::now() + 200ms;
+    const auto executionDeadline = executor.request.deadline;
+    auto calls = std::make_shared<std::atomic<int>>(0);
+    auto executorCallbacks = Echo(executor, calls);
+    auto ready = std::make_shared<std::atomic<int>>(0);
+    auto failedMetadata = std::make_shared<std::atomic<int>>(0);
+    auto readyBeforeDeadline = std::make_shared<std::atomic<bool>>(false);
+    auto confirmed = std::make_shared<std::promise<void>>();
+    auto confirmation = confirmed->get_future();
+    executorCallbacks.resultReady = [ready, failedMetadata, readyBeforeDeadline, executionDeadline](TaskReport report) {
+        ++*ready;
+        if (report.IsSucceeded()) {
+            readyBeforeDeadline->store(Clock::now() < executionDeadline);
+        } else {
+            ++*failedMetadata;
+        }
+    };
+    executorCallbacks.resultConfirmed = [confirmed] { confirmed->set_value(); };
+
+    auto source = executor;
+    source.request.deadline = Clock::now() + 2s;
+    Completion completion;
+    auto sourceCallbacks = completion.Callbacks();
+    sourceCallbacks.resultReceived = [executionDeadline](TaskReport) {
+        // 模拟结果提交尾部跨过执行端期限；完整接管确认不能改写已经发出的终态。
+        std::promise<void> deadline;
+        deadline.get_future().wait_until(executionDeadline);
+    };
+    auto result = completion.outcome->get_future();
+    SourceService service(*m_source, source, "{}", std::move(sourceCallbacks));
+    TestListener listener(service);
+    auto session = Fetch(listener.Endpoint(), executor, std::move(executorCallbacks));
+    ASSERT_TRUE(session);
+    ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
+    ASSERT_TRUE(result.get().IsSucceeded());
+    ASSERT_EQ(confirmation.wait_for(1s), std::future_status::ready);
+    EXPECT_TRUE(m_consumer->WaitDrained(1s));
+    EXPECT_TRUE(readyBeforeDeadline->load());
+    EXPECT_EQ(ready->load(), 1);
+    EXPECT_EQ(failedMetadata->load(), 0);
+    EXPECT_EQ(calls->load(), 1);
+    EXPECT_EQ(completion.notifications->load(), 1);
+}
+
 class SubscribedRelay final
 {
 public:
-    explicit SubscribedRelay(TaskStreamContext context)
+    explicit SubscribedRelay(TaskStreamContract context)
         : context(std::move(context))
         , connected(consumerConnected.get_future())
     {
     }
-    TaskStreamContext context;
+    TaskStreamContract context;
+    TaskRelayCallbacks callbacks;
     TaskRelay relay;
     std::mutex mutex;
     std::shared_ptr<TaskRelay::Session> session;
@@ -488,15 +603,15 @@ public:
     ) override
     {
         brpc::ClosureGuard guard(done);
-        auto session = m_subscribed.relay.Accept(
-            *static_cast<brpc::Controller*>(raw), m_subscribed.context,
-            [&subscribed = m_subscribed](TaskReport report) {
-                if (++subscribed.reports == 1) {
-                    subscribed.delivery.set_value(std::move(report));
-                }
-                throw std::runtime_error("模拟原交付通知异常");
+        auto callbacks = std::move(m_subscribed.callbacks);
+        callbacks.complete = [&subscribed = m_subscribed](TaskReport report) {
+            if (++subscribed.reports == 1) {
+                subscribed.delivery.set_value(std::move(report));
             }
-        );
+            throw std::runtime_error("模拟原交付通知异常");
+        };
+        auto session =
+            m_subscribed.relay.Accept(*static_cast<brpc::Controller*>(raw), m_subscribed.context, std::move(callbacks));
         if (session && m_subscribed.observer) {
             EXPECT_TRUE(session->ObserveDelivery(std::move(m_subscribed.observer)));
         }
@@ -535,8 +650,8 @@ public:
             std::lock_guard<std::mutex> lock(m_subscribed.mutex);
             session = m_subscribed.session;
         }
-        const bool accepted =
-            session && session->AcceptConsumer(*static_cast<brpc::Controller*>(raw)) && session->ConfirmHandshake();
+        const bool accepted = session && session->AcceptConsumer(*static_cast<brpc::Controller*>(raw)) &&
+                              session->BindContract(m_subscribed.context) && session->ConfirmHandshake();
         response->set_accepted(accepted);
         guard.release()->Run();
         m_subscribed.consumerConnected.set_value(accepted);
@@ -549,7 +664,7 @@ private:
 TEST_F(SubscriptionStreamTest, ReverseRelayForwardsBoundedInputAndReportsOnlyCompleteResultAcknowledgement)
 {
     const std::string bytes(2 * payload::kChunkBytes + 31, 'r');
-    const auto context = SubscriptionContext(GenerateUuidV4(), m_instance, bytes.size());
+    const auto context = SubscriptionContract(GenerateUuidV4(), m_instance, bytes.size());
     SubscribedRelay subscribed(context);
     auto observers = std::make_shared<std::atomic<int>>(0);
     auto capture = std::make_shared<int>(1);
@@ -571,7 +686,7 @@ TEST_F(SubscriptionStreamTest, ReverseRelayForwardsBoundedInputAndReportsOnlyCom
     brpc::Channel channel;
     Connect(channel, publisher.Endpoint());
     brpc::Controller controller;
-    auto source = m_source->Create(controller, context, payload::Payload(bytes), completion.Done());
+    auto source = m_source->Create(controller, context, payload::Payload(bytes), completion.Callbacks());
     ASSERT_TRUE(source);
     test_stream::OpenRequest request;
     test_stream::OpenResponse response;
@@ -603,21 +718,21 @@ TEST_F(SubscriptionStreamTest, ReverseRelayForwardsBoundedInputAndReportsOnlyCom
     EXPECT_FALSE(subscribed.session->ObserveDelivery([](TaskReport) {}));
     const auto snapshot = subscribed.relay.Snapshot();
     EXPECT_EQ(snapshot.receivers, 0U);
-    EXPECT_EQ(snapshot.outgoingBytes, 0U);
+    EXPECT_EQ(snapshot.outgoingSize, 0U);
 }
 TEST_F(SubscriptionStreamTest, RelayNeverRewritesMalformedFailureIntoAConfirmedDelivery)
 {
-    auto context = SubscriptionContext(GenerateUuidV4(), m_instance, 2);
+    auto context = SubscriptionContract(GenerateUuidV4(), m_instance, 2);
     auto classified = std::make_shared<std::atomic<int>>(0);
     auto received = std::make_shared<std::atomic<int>>(0);
-    context.classifyFailure = [classified](TaskReport report) {
+    SubscribedRelay subscribed(context);
+    subscribed.callbacks.classifyFailure = [classified](TaskReport report) {
         if (report.Code() == ExecutionCode::kInstanceMismatch) {
             ++*classified;
         }
         return report;
     };
-    context.resultReceived = [received](TaskReport) { ++*received; };
-    SubscribedRelay subscribed(context);
+    subscribed.callbacks.resultReceived = [received](TaskReport) { ++*received; };
     auto published = subscribed.published.get_future();
     PublishRelayService publishService(subscribed);
     FetchRelayService fetchService(subscribed);
@@ -628,10 +743,8 @@ TEST_F(SubscriptionStreamTest, RelayNeverRewritesMalformedFailureIntoAConfirmedD
     brpc::Channel sourceChannel;
     Connect(sourceChannel, publisher.Endpoint());
     brpc::Controller sourceController;
-    auto sourceContext = context;
     // 调用方可收到中转生成的明确失败；这里只观测中转是否误确认插件原始非法报告。
-    sourceContext.resultReceived = {};
-    auto source = m_source->Create(sourceController, sourceContext, payload::Payload("{}"), completion.Done());
+    auto source = m_source->Create(sourceController, context, payload::Payload("{}"), completion.Callbacks());
     ASSERT_TRUE(source);
     test_stream::OpenRequest publishingRequest;
     test_stream::OpenResponse publishingResponse;

@@ -15,19 +15,19 @@ namespace test {
 /**
  * @brief 轮询条件直到满足或超时
  * @param predicate 待检查条件
- * @param timeoutMs 最大等待毫秒数
- * @param intervalMs 轮询间隔毫秒数
+ * @param timeout 最大等待毫秒数
+ * @param interval 轮询间隔毫秒数
  * @return 条件是否在超时前满足
  */
 template <typename TPredicate>
-bool PollUntil(TPredicate predicate, int timeoutMs = 5000, int intervalMs = 10)
+bool PollUntil(TPredicate predicate, int timeout = 5000, int interval = 10)
 {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout);
     while (std::chrono::steady_clock::now() < deadline) {
         if (predicate()) {
             return true;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(intervalMs));
+        std::this_thread::sleep_for(std::chrono::milliseconds(interval));
     }
     return predicate();
 }

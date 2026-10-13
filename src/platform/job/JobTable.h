@@ -20,8 +20,9 @@ struct JobTableOptions
     std::chrono::milliseconds failureRetention{60000};
     std::chrono::milliseconds tombstoneRetention{60000};
     std::size_t maxAdmittedJobs = 10000;
-    std::size_t maxErrorMessageBytes = 4096;
-    std::size_t maxDiagnosticBytes = 64 * 1024;
+    /// 错误消息和诊断分别限制字节长度。
+    std::size_t maxErrorMessageSize = 4096;
+    std::size_t maxDiagnosticSize = 64 * 1024;
     std::size_t cleanupBatchSize = 256;
 };
 struct JobSweepChange

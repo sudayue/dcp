@@ -81,13 +81,13 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
         {
             Binding(
                 NodeDispatchTarget selected, std::string request, PayloadEncoding encoding, std::size_t bytes,
-                std::size_t resultBytes, TaskTimePoint expiry
+                std::size_t resultSize, TaskTimePoint expiry
             )
                 : target(std::move(selected))
                 , requestId(std::move(request))
                 , inputEncoding(encoding)
-                , inputBytes(bytes)
-                , maxResultBytes(resultBytes)
+                , inputSize(bytes)
+                , maxResultSize(resultSize)
                 , deadline(expiry)
             {
             }
@@ -153,8 +153,8 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
             NodeDispatchTarget target;
             std::string requestId;
             PayloadEncoding inputEncoding;
-            std::size_t inputBytes;
-            std::size_t maxResultBytes;
+            std::size_t inputSize;
+            std::size_t maxResultSize;
             TaskTimePoint deadline;
             std::string taskId;
 
@@ -415,8 +415,7 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
         }
         call->taskId = taskId;
         Root::Binding binding{
-            target,  metadata.requestId, operation.inputEncoding, metadata.inputBytes, metadata.maxResultBytes,
-            deadline
+            target, metadata.requestId, operation.inputEncoding, metadata.inputSize, metadata.maxResultSize, deadline
         };
         binding.taskId = call->taskId;
         binding.RetainCall(call, call->reservation, operation.kind == PluginOperationKind::kCompute);
@@ -478,8 +477,8 @@ NodeAdmission TaskCoordinator::InspectRoot(execution_contract::ExecutionCall& in
     }
     invocation.target = release->second;
     return m_impl->nodes.CheckAdmission(
-        execution_contract::MakePluginSelection(invocation), invocation.request.input.ByteSize(),
-        invocation.maxResultBytes
+        execution_contract::MakePluginSelection(invocation), invocation.request.inputData.size(),
+        invocation.maxResultSize
     );
 }
 
@@ -494,12 +493,12 @@ std::optional<ExecutionOutcome> TaskCoordinator::AdmitRoot(
     const auto selection = execution_contract::MakePluginSelection(invocation);
     // Job 预留与任务树冻结之间目录可能变化，仍通过精确索引复核，不复制全目录。
     const auto admission =
-        m_impl->nodes.CheckAdmission(selection, invocation.request.input.ByteSize(), invocation.maxResultBytes);
+        m_impl->nodes.CheckAdmission(selection, invocation.request.inputData.size(), invocation.maxResultSize);
     const auto* operation = std::get_if<PluginOperation>(&admission);
     if (!operation || (expectedOutputEncoding && operation->outputEncoding != *expectedOutputEncoding)) {
         return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "根任务容量或已预留的输出合同发生变化");
     }
-    if (invocation.request.input.Encoding() != operation->inputEncoding) {
+    if (invocation.request.inputEncoding != operation->inputEncoding) {
         return ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "根输入编码与冻结操作不一致");
     }
     if (operation->visibility != PluginOperationVisibility::kPublic) {
@@ -766,7 +765,7 @@ bool TaskCoordinator::CancelChild(
     return true;
 }
 
-std::optional<ExecutionOutcome> TaskCoordinator::AuthorizeExecution(execution_contract::ExecutionAuthorization& metadata
+std::optional<ExecutionOutcome> TaskCoordinator::ConfirmTaskBinding(execution_contract::ExecutionAuthorization& metadata
 ) const
 {
     if (metadata.binding.taskId.empty()) {
@@ -798,7 +797,7 @@ std::optional<ExecutionOutcome> TaskCoordinator::AuthorizeExecution(execution_co
     }
     const auto selection = metadata.selection;
     if (binding.requestId != metadata.requestId || binding.inputEncoding != metadata.inputEncoding ||
-        metadata.inputBytes != binding.inputBytes || metadata.maxResultBytes > binding.maxResultBytes ||
+        metadata.inputSize != binding.inputSize || metadata.maxResultSize > binding.maxResultSize ||
         metadata.binding.rootTaskId != root.rootTaskId ||
         metadata.binding.nodeInstanceId != binding.target.nodeInstanceId ||
         (!metadata.requesterInstanceId.empty() && metadata.requesterInstanceId != binding.target.nodeInstanceId) ||
@@ -808,7 +807,7 @@ std::optional<ExecutionOutcome> TaskCoordinator::AuthorizeExecution(execution_co
             ExecutionCode::kInstanceMismatch, "执行关联、输入长度、预算或节点代次与控制绑定不符"
         );
     }
-    metadata.remainingTimeoutMs = std::min(metadata.remainingTimeoutMs, static_cast<std::uint64_t>(remaining.count()));
+    metadata.remainingTimeout = std::min(metadata.remainingTimeout, static_cast<std::uint64_t>(remaining.count()));
     return std::nullopt;
 }
 
@@ -829,8 +828,8 @@ void TaskCoordinator::ExecuteRoot(
         call = std::make_shared<Impl::Call>(m_impl, done);
         call->receiveResult = std::move(receiveResult);
         auto reserved = m_impl->nodes.ReserveNode(
-            execution_contract::MakePluginSelection(invocation), invocation.request.input.ByteSize(),
-            invocation.maxResultBytes
+            execution_contract::MakePluginSelection(invocation), invocation.request.inputData.size(),
+            invocation.maxResultSize
         );
         if (const auto* failure = std::get_if<ReserveFailure>(&reserved)) {
             call->Fail(ExecutionOutcome::Rejected(
@@ -844,7 +843,7 @@ void TaskCoordinator::ExecuteRoot(
         const auto& id = jobId;
         const auto* operation = FindPluginOperation(call->target.descriptor.operations, invocation.request.operation);
         if (!operation || !call->target.descriptor.Matches(execution_contract::MakePluginSelection(invocation)) ||
-            invocation.request.input.Encoding() != operation->inputEncoding) {
+            invocation.request.inputEncoding != operation->inputEncoding) {
             call->Fail(ExecutionOutcome::Rejected(ExecutionCode::kNotFound, "根任务派发合同不符"));
             return;
         }
@@ -863,8 +862,8 @@ void TaskCoordinator::ExecuteRoot(
                 m_impl->BindCall(
                     call,
                     {execution_contract::MakePluginSelection(invocation), invocation.request.requestId,
-                     invocation.request.input.ByteSize(), invocation.remainingTimeoutMs, invocation.maxResultBytes,
-                     invocation.request.input.Encoding()},
+                     invocation.request.inputData.size(), invocation.remainingTimeout, invocation.maxResultSize,
+                     invocation.request.inputEncoding},
                     *operation, deadline
                 );
             }
@@ -876,8 +875,8 @@ void TaskCoordinator::ExecuteRoot(
         BoundExecution execution{
             std::move(invocation.target),
             std::move(invocation.request),
-            invocation.remainingTimeoutMs,
-            invocation.maxResultBytes,
+            invocation.remainingTimeout,
+            invocation.maxResultSize,
             {call->taskId, call->root->rootTaskId, m_impl->controlInstanceId, call->target.nodeInstanceId,
              call->target.pluginInstanceId},
             {}
@@ -1004,7 +1003,7 @@ void TaskCoordinator::PrepareChildTaskRecord(
             return;
         }
         auto reserved =
-            m_impl->nodes.ReserveNode(metadata.call.selection, metadata.call.inputBytes, metadata.call.maxResultBytes);
+            m_impl->nodes.ReserveNode(metadata.call.selection, metadata.call.inputSize, metadata.call.maxResultSize);
         if (auto* failure = std::get_if<ReserveFailure>(&reserved)) {
             call->Fail(ExecutionOutcome::Rejected(
                 *failure == ReserveFailure::kNotFound ? ExecutionCode::kNotFound : ExecutionCode::kUnavailable,
@@ -1022,9 +1021,9 @@ void TaskCoordinator::PrepareChildTaskRecord(
             parentTarget.descriptor.release.pluginId != metadata.call.selection.release.pluginId) {
             const auto allowed =
                 std::any_of(m_impl->dependencies.begin(), m_impl->dependencies.end(), [&](const auto& policy) {
-                    return policy.root.Value() == parentTarget.descriptor.release.pluginId &&
+                    return policy.root == parentTarget.descriptor.release.pluginId &&
                            std::any_of(policy.dependencies.begin(), policy.dependencies.end(), [&](const auto& id) {
-                               return id.Value() == metadata.call.selection.release.pluginId;
+                               return id == metadata.call.selection.release.pluginId;
                            });
                 });
             if (!allowed) {
@@ -1119,9 +1118,9 @@ void TaskCoordinator::PrepareChildTaskRecord(
             {call->taskId, call->root->rootTaskId, m_impl->controlInstanceId, call->target.nodeInstanceId,
              call->target.pluginInstanceId},
             metadata.call.requestId,
-            metadata.call.remainingTimeoutMs,
-            metadata.call.maxResultBytes,
-            metadata.call.inputBytes,
+            metadata.call.remainingTimeout,
+            metadata.call.maxResultSize,
+            metadata.call.inputSize,
             {},
             operation.inputEncoding
         };

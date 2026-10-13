@@ -2,14 +2,19 @@
 
 ## 当前实现与验收边界
 
-正式 Compute/Workflow 调用链为 HTTP v4、平台 RPC v9 和声场业务 protobuf v1，项目 VERSION 为 5.0.0。
+当前工作区处于 [DCP_1012 统一实施计划](DCP_1012_统一实施计划.md) 的 S7 物理准备与场运算阶段。
+正式 Compute/Workflow 源码调用链采用 HTTP v4、平台及插件 RPC v10 和声场业务 protobuf v1，项目 VERSION 为 5.0.0。
+本章描述当前设计；S3 已有基础链路检查点，S4 已冻结完整原参考。
+S5 模块和字段迁移的两配置消费者、科学结果、依赖及内存验收通过，见验证记录。
+S6 原格式全方向预检、材料读取和文件身份会话已通过原读取严格对照、两配置消费者及内存验收。
+完整物理默认、无传播分支和北向 plan+task/v2 仍按 S7/S8 实施，阶段状态以统一计划为准。
 静态身份库与运维投影分别采用格式 8，投影默认受管路径为 `data/platform_runtime_v8.db`。
 旧数值身份、Host/IPlugin、旧协议转换与主动插件 Execute 网络入口已移除。
-`dcp_acoustic` 已通过普通 HTTP 客户端的完整 Single/ACT/MIX 计算，包含同实例 activity=1、
+前置 RPC v9 验收中，`dcp_acoustic` 已通过普通 HTTP 客户端的完整 Single/ACT/MIX 计算，包含同实例 activity=1、
 同节点分离操作和 control+两个 execution 三拓扑。平台组件已收敛为 platform；
 声学安装组件为 acoustic，旧 acoustic_tl 和客户端 SDK 已从正式构建与安装移除。
-组件清单为 platform/acoustic/model。本轮 RPC v9 的三种声学拓扑已通过完整运行及停止验证；
-安装包、最终 Debug/Release、ARM 和 Sanitizer 的覆盖范围仍以本轮验证记录为准，旧 M2 结果不替代本轮证据。
+组件清单为 platform/acoustic/model。历史 RPC v9 的三种声学拓扑已通过完整运行及停止验证，
+这些记录不替代当前 v10 验收；安装包、最终 Debug/Release、ARM 和 Sanitizer 的覆盖范围以本次验证记录为准。
 最终 Debug/Release、静态检查和内存检查的结论以 [verification.md](verification.md) 的本次记录为准。
 
 任务输入随调用推送，完整接收后归执行运行时。根结果直接写入控制端已预留的最终文件；
@@ -17,10 +22,11 @@
 combined 直接调用本机任务发布入口；分离控制角色通过正式 PublishTask RPC 发布，插件主动领取并连接输入。
 跨节点 Platform 只逐块中转并传播背压。旧远端引用、生产者发布/解析/读取/消费协议及 src/data 已删除。
 载荷迁移的前置证据见 [重构记录](DCP_1011_任务载荷与执行交付重构方案.md)，
-本轮实施范围见 [统一计划](1011/DCP_统一重构与整改实施计划.md)。
+前置重构范围见 [历史统一计划](1011/DCP_统一重构与整改实施计划.md)，当前实施范围见 DCP_1012 统一计划。
 
 原单断面的 18 组 TL、6 组采样和 21 个观测修正值有独立原源码对照。
-完整原 ScjsExeNew 的 TaskClient/底质自动查询部署流程没有执行；首期底质采用显式调用参数。
+完整 Global/1 参考已在隔离驱动消费同格式梯度数据并交付原文件；TaskClient 部署服务未接入生产。
+生产原格式会话从服务器数据家族自动读取三种材料，generic CF 原请求仍使用显式材料。
 一维 PCHIP 的端点越界与节点行初始化已修复，并由隔离插值性质及污染诊断覆盖；
 该缺陷修正不与旧未定义行为输出宣称等价。正式声学准备的二维环境走原 Quad 分支。
 温盐文件可读取，首期没有温盐生成声速公式。aarch64 仅有目标选择与 ELF 检查，未实机验收。
@@ -33,12 +39,12 @@ combined 直接调用本机任务发布入口；分离控制角色通过正式 P
 组合根直接装配 Job、节点目录、插件目录、NodeExecutionService 和 RPC/HTTP 适配器，
 不链接 MasterApp、WorkerApp 或 StandaloneApp。combined 的根任务通过本地 NodeExecutionService
 发布；分离角色通过节点 PublishTask RPC 发布。两种形式共用绑定、投递及退出机制，启动回滚和重启实例身份有集成测试。
-当前入口采用 HTTP v4/RPC v9 Compute/Workflow 合同，旧 HTTP 路由返回 404；安装、打包和启停入口使用 platform。
+当前入口采用 HTTP v4/RPC v10 Compute/Workflow 合同，旧 HTTP 路由返回 404；安装、打包和启停入口使用 platform。
 
 正式组件按 application/job/node/execution/api/projection 组织；业务域的值规则、有状态服务和 transport 分别编译。
 旧 MasterApp/WorkerApp/StandaloneApp 及三个程序入口已删除；正式调用者使用同一 PlatformApp。
 
-v9 线上合同和 codec 独立生成，明确 Compute/Workflow、Public/Internal、完整发布与实例
+v10 线上合同独立生成，codec 由 transport 维护，明确 Compute/Workflow、Public/Internal、完整发布与实例
 启用子集。TaskTree 维护一个根请求的冻结发布、任务执行绑定、期限、深度和总任务上限；
 该核心不包含锁、线程或 protobuf。Job 接纳时由 TaskCoordinator 冻结树；根/子共用执行端口，
 选择真实节点和插件后建立任务执行绑定。Job 仍由唯一 Registry/Executor 管理，子调用绕过 HTTP 根队列。
@@ -49,11 +55,11 @@ v9 线上合同和 codec 独立生成，明确 Compute/Workflow、Public/Interna
 Public 子调用共用该规则；跨插件 Internal 只按声明的 PluginId 授权，同插件 Internal 沿用树中冻结发布。
 HTTP 只发现已启用 Public，根提交拒绝 Internal；Compute 任务不能派生孩子。
 
-正式注册、Probe 和节点报告已携带完整发布及实例启用子集，每个插件进程保留真实 UUID 与端点。
+主动注册和节点报告携带完整发布及实例启用子集，每个插件进程保留真实 UUID 与端点。
 控制目录在发布前预留准确节点和插件实例，任务绑定固定目的插件 UUID；本地目录和响应回执
 再次核对，失效选择返回失败且不换实例。暂时撤销后同 UUID 再登记复用未排空的槽位容量。
 
-通用插件层的 WorkflowRuntime 通过 `WorkflowContext::ForPlugin(PluginId).Call(operation, rawParams)`
+通用插件层的 WorkflowRuntime 通过 `WorkflowContext::ForPlugin(std::string_view).Call(operation, rawParams)`
 提供单次、集合及惰性窗口调用。作者只传原始业务字节，自行编解码；发布与操作编码来自树的冻结选择。
 Workflow 在 bthread 上执行，等待期间归还共享 activity，正常恢复前重新取得；Compute
 仍在 std::thread 执行，完成回调及捕获对象释放后才归还 activity。逻辑会话另有有界准入。
@@ -61,15 +67,16 @@ Workflow 在 bthread 上执行，等待期间归还共享 activity，正常恢�
 PluginHostApp 支持 Compute、Workflow 或混合处理器；注册前装配共享 admission/activity/停止事实
 及拥有型 TaskInvocationClient。普通 HTTP 客户端已贯通独立 Workflow/Compute 插件进程。
 
-节点 PublishTask 接纳时登记本地任务绑定：combined 直接确认控制绑定，execution 经控制任务 RPC 确认。
+节点 PublishTask 接纳时登记本地任务绑定：combined 直接确认控制绑定，execution 经控制任务
+RPC ConfirmTaskBinding 确认；已有绑定核验与插件 ClaimExecution 的一次执行权领取分别维护。
 插件通过 FetchTask 领取，再以 FetchTaskStream 连接正文；接收前保留本机资源，长度和 SHA-256 完整校验后，
 才向本机确认精确任务绑定、操作、request_id、编码、长度和预算，并领取一次执行权。
 taskId 仅定位记录，执行确认须核对已选实例和合同，同 taskId 重送被拒绝。确认只传元数据和输入长度，不额外复制载荷；
 确认返回剩余期限并保守扣除往返耗时。控制、节点、插件 UUID 更换后旧授权不能复用。
 领取 RPC 使用稳定的 `fetch_id`；响应丢失后只以 QueryTaskOffer 查询同一实例、同一领取关联。
 原等待未结束时返回 fetch_pending，领取者继续查询；已连接输入的任务不再次交付。
-AuthorizeExecution 响应丢失后只查询原 taskId、插件实例和节点，只有 execution_authorized 且状态为 Authorized
-才继续同一已准备任务，并从原预算扣除授权及查询耗时；不再次授权或新建计算。
+ClaimExecution 响应丢失后只查询原 taskId、插件实例和节点，只有线上投递状态 AUTHORIZED
+才继续同一已准备任务，并从原预算扣除领取及查询耗时；不再次领取执行权或新建计算。
 InvokeChildStream 先经本机验证当前任务绑定和插件 token；combined 直接协调，execution 拥有代理到 control。
 发布、领取输入及执行授权不透明重试、不发备用请求；授权后失联不自动重投。
 发布握手确认丢失时，在原期限内对原 taskId、节点实例查询一次，最多 200 ms；未知或 Returned
@@ -89,11 +96,12 @@ Compute 的 RuntimeDrain 租约覆盖预算、输入、完成捕获及退出报�
 宿主还独立关闭并排空 TaskInvocationClient，包括零字节调用；没有可安装的业务客户端 SDK 新依赖。
 
 惰性 Call、本地结果槽与最终流式提交已经接线，HTTP v4 支持整树取消。
-声学完整 JSON 请求及计算 protobuf v1 已接通，业务值与结果关联归入 acoustic/Contract。
-calculate 通过惰性 ForPlugin 调用编排内部 solve_section。HTTP 进度、完整 Probe 及格式 8 实例/操作投影已接通。
+声学完整 JSON 请求及计算 protobuf v1 已接通；物理值集中在 AcousticTypes.h，结果关联集中在协议入口。
+calculate 通过惰性 ForPlugin 调用编排内部 solve_section。HTTP 进度及格式 8 实例/操作投影已接通。
 前置功能迁移的历史证据见 [实施记录](remediation/platform-4.0-functional.md)，本轮完成情况见统一计划和验证记录。
 
-ExecutionPayload 是纯业务内存字节；payload::Payload 拥有内存或本地文件，均采用移动语义。
+ExecutionRequest 的 inputData 和 ExecutionSuccess 的 resultData 是拥有型 std::string，编码分别保存于
+inputEncoding/resultEncoding；请求与成功结果仅可移动。payload::Payload 拥有内存或本地文件，采用移动语义。
 TaskOutcome 拥有完整本地结果，TaskReport 只报告编码、真实长度、实际回执或失败。
 操作定义维护输入和输出编码，未知编码明确拒绝；Payload 不拥有 schema 或业务编码。
 ExecutionFact 区分未启动和可能继续，不替代真实退出。RPC 边界校验合同、实例、预算和合法错误事实。
@@ -104,8 +112,25 @@ TaskStream 在一次调用内推送输入、回传结果，块上限 1 MiB；接
 TaskRelay 仅保留当前块和有界 brpc 缓冲，不创建中间文件；上游确认完整接收后提交交付报告。
 
 ClientCall 与 ServerCall 分别维护角色阶段。无资源阶段用枚举，待发送 Payload 和 Receiving
-使用互斥分支拥有正文或接收器/许可。流登记表保持回调对象到 on_closed，无 lifetime 自保活。
-握手、发送工作项、流回调及完成捕获均计入通信排空；业务结果、真实执行退出和通信关闭分别表达。
+使用互斥分支拥有正文或接收器/许可。TaskStreamRequest 保存关联、可选长度、预算与本地绝对期限，
+TaskStreamChildRequest 保存待选择约束，TaskStreamContract 保存完整发布、操作、编码及准确插件实例。
+会话用 variant 表达待选择/已绑定合同，inputSize 缺失与明确的零字节分别表达。
+子握手和 Dispatch.open 返回 variant<TaskStreamContract, TaskReport>；适配器通过 BindContract 安装后确认握手，
+没有外部 Context 回写。绑定保留原关联、长度、预算及已有发布/编码约束，期限只能收紧；
+已有绑定只允许精确匹配，正文开放后拒绝修改。握手剩余期限保守扣除本跳耗时，不刷新原绝对期限。
+
+| 正文角色 | 必需回调 | 事件与可选责任 |
+|---|---|---|
+| Source：发送输入、接管结果 | complete(TaskOutcome) | receiveResult、classifyFailure；resultReceived 只观察完整合法结果或远端失败；closed 表示本端真实关闭 |
+| Executor：接管输入、执行回传 | execute(TaskRequest, TaskDone) | admitInput；resultReady 观察待发有限元数据；resultConfirmed 观察完整 ACK；closed 表示本端真实关闭 |
+| Relay：双向中转 | complete(TaskReport) | classifyFailure；returned 仅观察合法成功元数据，resultReceived 观察上游完整合法 ACK |
+
+各入口按值接收所属回调组，必需回调缺失时拒绝建流；handshakeFailure 由拥有型 Invoke 的握手单独持有。
+锁内领取一次通知权，锁外执行和释放捕获，通知后保持稳定共享回调快照。
+单端捕获保留到真实 on_closed，活跃发送/回调独立保留快照；中转保留到两端实际关闭及最后转发/回调尾部结束。
+握手对象覆盖 Controller、消息、Channel、政策及发起/完成尾部；快照和借用资源释放后才归还排空计数。
+外部继续持有已关闭 Session 也释放业务捕获。WaitDrained 分别等待会话、握手、发送和回调尾部；
+通信关闭、接管确认和算法真实退出仍为独立事实，本地合成通信失败不触发 resultReceived。
 
 CallBatch 接收前预留真实结果字节，结果就绪后留在父插件。业务解码在父 activity 执行；
 文件读取先预留内存副本。完成通知不提前归还仍被执行或通信尾部使用的信用。
@@ -113,16 +138,16 @@ CallBatch 接收前预留真实结果字节，结果就绪后留在父插件。�
 
 FileStore 管理目录独占、容量、水位、增量写入、校验、提交和物理释放；FileWriter 析构回滚，
 FileLease 覆盖正在读取的物理文件寿命。缓存落盘不恢复任务、不重执行。
-控制最终结果独立预留、保留并下载，已有下载不会被 TTL 截断。HTTP/Probe 仅报告 payload 本地缓存指标。
+控制最终结果独立预留、保留并下载，已有下载不会被 TTL 截断。HTTP 仅报告平台 payload 本地缓存指标。
 
 ```text
-Client --HTTP v4--> Platform(control) --PublishTask v9--> Platform(execution) <-Fetch/Report v9-- Plugin Process
+Client --HTTP v4--> Platform(control) --PublishTask v10--> Platform(execution) <-Fetch/Report v10-- Plugin Process
 combined = 同进程控制与执行组件，本地 PublishLocal；算法仍为独立进程
-Workflow(context.ForPlugin(...).Call(...)) --InvokeChildStream v9--> Platform --任务发布/领取--> Compute --> Workflow 汇总
+Workflow(context.ForPlugin(...).Call(...)) --InvokeChildStream v10--> Platform --任务发布/领取--> Compute --> Workflow 汇总
 ```
 
 - Platform 控制能力处理根准入、任务树、选择、期限、终态和成功结果获取。
-- Platform 执行能力维护主动登记的插件实例，做反向 Probe、租约、任务绑定验证和有界转发。
+- Platform 执行能力维护主动登记的插件实例、租约、任务绑定验证和有界转发。
 - 算法在独立 Plugin Process 中执行；Runtime 管理 Compute/Workflow 执行与真实资源寿命。
 - `dcp_model` 把既定外部 Model ABI 封装为统一执行器。实际发布与 operation/encoding 确定执行选择。
 - Platform 不扫描包、不解压包、不加载算法库，也不拉起插件进程。
@@ -141,13 +166,12 @@ Workflow(context.ForPlugin(...).Call(...)) --InvokeChildStream v9--> Platform --
 | src/infra/file、crypto、storage | 独占 FD、统一 SHA-256 与有界文件存储事务 |
 | src/transport | 公共执行 codec、任务通信与请求保活 |
 | src/contracts | 跨 Platform/插件的公共业务值合同 |
-| src/contracts/protocol | 跨 Platform/插件的公共 v9 线上合同（独立生成目标） |
+| src/contracts/protocol | 跨 Platform/插件的公共 v10 线上合同（独立生成目标） |
 | src/modules/acoustic/protocol | 声学输入/结果 protobuf v1 |
 | src/plugins/framework | 作者接口、统一执行、Compute/Workflow、登记及进程装配 |
 | src/plugins/acoustic、src/plugins/model | 正式声学进程与 Model 包/ABI 接入进程 |
-| src/modules/environment、src/modules/acoustic | 环境读取、声学合同/准备/合成/codec 与私有数值引擎 |
+| src/modules/environment、src/modules/acoustic | environment/include 与 acoustic/include 公开值和计算；私有 src 读取、物理准备、求解和场运算；protocol 独立编码 |
 | src/infra | 配置、日志、身份和网络基础工具 |
-| src/tools/plugin_probe | 只读实例探测程序 |
 
 ### 职责模块与实现层
 
@@ -212,8 +236,9 @@ Publishing 是内部结果写入状态，对外显示 running，仍保留期限�
 
 ## 3. 执行节点与实时插件目录
 
-PluginDirectory 是实例、租约和可选执行目标的权威。注册先解码并校验完整描述，再反向 Probe；
-提交按端点登记票号和期望实例隔离，并在锁外通知快照变化。
+PluginDirectory 是实例、租约和可选执行目标的权威。注册先解码并校验完整描述、实例 UUID、端点与能力，
+再直接提交目录并在锁外通知快照变化；插件不接受反向 Probe。同 UUID 的重复登记要求冻结描述、
+实例名、端点和能力一致，成功时续租；声明冲突明确拒绝。节点 WorkerProbe 保留在内部节点协议。
 每次进程启动生成新的 UUID。旧心跳、旧调用失败及延迟完成都不能移除同端点的新实例。
 
 执行节点上报完整描述和每个独立容量配置；完全相同配置可去重，不能混合两个实例的输入/输出极值。
@@ -274,7 +299,8 @@ PluginHostGeneration 拥有整代执行器、动态库、运行机制、RPC、�
 状态/取消/退出报告能力保留到相关排空阶段结束，析构未排空时在任何组件析构之前失败退出。
 RegistrationSession 只维护冻结身份和能力的登记恢复；PluginIdentityResolver 独立编译，只读静态 plugin.db。
 
-PluginRuntimeRpc 仅提供 Probe、准确实例取消和真实执行状态查询，共用流池只用于只读观测。
+PluginRuntimeRpc 仅提供准确实例取消 CancelExecution 和真实执行状态查询 QueryExecutionState。
+插件反向探测、dcp_plugin_probe 和跨进程运行统计已移除，必要内部快照由所属对象维护。
 PluginTaskSubscription 在登记后启动，一个线程串行领取、查询和报告；每实例最多一个等待领取。
 空闲长轮询最多 30 秒，有活跃传输时缩短至 20 ms，让结果确认及时处理。
 正常 ACK/关闭通知只唤醒线程，不取消可能正在领取任务的 RPC；停止才取消领取/输入握手。
@@ -298,7 +324,8 @@ PluginHostApp 协调独立启动/停止尝试，PluginHostGeneration 组合加�
 负责失败回滚和停止排空；通信收尾线程随整代保留，并发 Stop 等待所参与尝试的完成事实。
 PluginProcessMain 维护两种正式进程的公共配置混用规则、日志/信号和退出保障；
 具体 Main 选择实现并保留 inspect/verify/describe_config，ModelContract 统一 Model 操作及 JSON 编码。
-逻辑身份由 PluginId 表达；内置声学为 `dcp.acoustic`，Model 为 `model.{function_type}.{id}`，
+逻辑身份由拥有型 std::string 表达；公共合同集中维护校验及 MakeModelPluginId 归一化。
+内置声学为 `dcp.acoustic`，HTTP acoustic 别名由入口归一化；Model 为 `model.{function_type}.{id}`，
 function_type 按规范小写，保留权威目录中的 `propogation` 拼写。名称仅供展示，不参与身份选择。
 
 Runtime 同时限制真实运行数、排队数和输入字节。完成权只能交付一次，回调在锁外执行。
@@ -332,6 +359,9 @@ PlatformApp 只维护整代所有权、准入事实及并发 Start/Close/Stop �
 RPC server 与跨能力绑定及排空顺序。ControlRuntime 完整拥有控制侧节点、任务协调、Job/结果、HTTP 和投影；
 ExecutionRuntime 完整拥有插件目录/客户端、本机执行及节点会话，execution 角色另拥有远端控制客户端和子调用代理。
 能力对象留在 application 装配目标，内部必要组件直接拥有；整项能力缺失表示角色不包含该能力。
+combined 的共享 WorkflowService 与 ExecutionReportService 由 PlatformGeneration 单次注册，
+按调用/取消的来源身份和报告的准确任务来源借用 ControlRuntime 或 ExecutionRuntime 的正式 RPC 适配器。
+共享适配器只负责来源分发；绑定校验、状态、完成权和业务仍由所属组件维护，单角色继续直接注册本角色服务。
 PlatformGeneration 首次停止冻结绝对期限，并拥有完整收尾线程。Job、任务树、执行、RPC/HTTP、会话和投影
 共用该期限；超期保留线程与借用组件，重试不刷新预算。App 启动、收尾及组件析构在生命周期锁外运行，
 并发等待者只读取所等待尝试的完成结果。
@@ -385,7 +415,7 @@ AcousticEnvironmentPreparer 成功创建时拥有本次计算的环境规格、�
 完整编码直接写一次最终缓冲，不创建完整protobuf TL副本；实际回执按原角色顺序保存。
 
 CalculationSession 唯一拥有稳定只读的 CalculationPlan；业务模块从 SourceConfiguration variant 派生模式、角色、深度与观测策略，计划不含文件选择、任务身份或网络预算。
-公开请求将数值配置与环境选择分开，删除旧 mode 与平铺深度字段；TlResult.mode 来自计划。
+公开请求将数值配置与环境选择分开，删除旧 mode 与平铺深度字段；CompletedResult.mode 来自插件计划。
 单源每方位一任务，ACT/MIX 按发射、接收顺序各一任务，逐点 dB 算术平均，不反转方位。
 声学准备按方位建立一份物理环境，先验证全部角色及阵元，各角色同步借用编码，最后一个角色编码后释放。
 准备对象借用 Reader、环境选择与计划，三者覆盖其生命周期；每个解码任务拥有自己的数值数组。
@@ -401,28 +431,37 @@ EnvironmentReader 按显式布局读取 GEBCO、直接声速、WOA 温度/盐度
 NetCDF 句柄通过 RAII 管理；底层 NetCDF 调用串行化，多个对象各自拥有缓存。
 数据以局部列/超切片读取，不加载整张全球数据。元数据缓存最多 8 项/8 MiB，
 文件设备号、inode、大小和纳秒修改/变化时间参与读取身份与缓存失效。
-尾部缺测、原点外推列、网格点数、默认传播箱体、阵列相干设置和观测修正归声学业务准备层。
+尾部缺测、原点外推列、网格点数、默认传播箱体、阵列相干设置和观测修正由 core 的 PrepareSection 管理；
+文件读取、选择、身份复核以及是否应用观测由插件业务准备对象管理。
 二维声速的有效 Quad 插值、实际轴、量化与自动步长归纯数值输入合同。
 合同成功值只含有效标量，Check 成功路径与 ApplyTo 不分配；求解器及声学工作流只复制一次参数并应用已算字段。
 环境模块内部持有四类 DatasetLayout 和 SourceRecord；共享 DatasetSelection 不含布局，不依赖声学类型。
 声学准备通过 MakeDatasetSpec 明确固定 DirectSoundSpeed/GEBCO，移动来源与数组，记录实际观测处理。
 Reader 的元数据、维度、单位与 WOA 时间均按 DatasetSpec.layout 选择，缓存身份仍包含 layout。
 
-声场身份属于声学领域值，SectionCodec 位于 modules/acoustic/codec，消息定义位于 modules/acoustic/protocol；SectionResultMessage 组合 SectionIdentity 与声学 SectionOutput。
-PreparationRecord 是声学纯值，不依赖协议。FieldComposition 严格比较物理合同与来源，并消费有效结果合成 TlSection；声学工作流保留身份、重复接收和槽位管理。
-ResultAssembler复用ResultFailure表示关联/物理/完整性失败，不承载远程HTTP Job或客户端会话。
+SectionIdentity 与 SectionResultMessage 属于 protocol/include/acoustic_protocol/AcousticProtocol.h，
+SectionCodec 的私有实现位于 modules/acoustic/protocol/src；SectionResultMessage 组合身份与物理 SectionOutput。
+PreparationRecord 是声学纯值，不依赖协议。core 的场运算严格比较物理合同与来源并合成 TlSection；
+插件工作流保留完整计划、任务身份、重复接收和结果槽位。插件私有 ResultAssembler 使用 ResultFailure
+表达关联、物理或完整性失败，不承载远程 HTTP Job 或客户端会话。
 物理网格上限由InputContract维护；线上请求、断面帧、断面结果、最终结果和元数据上限由
-modules/acoustic/codec/MessageLimits.h维护，宿主广告和执行器引用同值。Workflow元数据预留覆盖
+protocol/include/acoustic_protocol/AcousticProtocol.h 维护，宿主广告和执行器引用同值。Workflow元数据预留覆盖
 该元数据上限，数组、窗口、同时存活副本和传输缓冲仍按原峰值公式独立计费。
 SectionInput 按值交付 Solve；SectionField 自有实际轴、TL、统计和有效参数。
 一次求解由不可复制、不可移动的私有 SectionSolve 拥有输入、有效参数、原核存储、声压、线程状态和结果。
 引擎只借用其稳定内部地址，全部工作线程结束后才返回；Engine 继续是原核私有适配，没有新增算法后端。
-单个 maxWorkBytes 的公式留在实际分配者，按 input capacity、参数阵元副本、Eigen 转换临时量与对齐预留、
+单个 maxWorkSize（字节）的公式留在实际分配者，按 input capacity、参数阵元副本、Eigen 转换临时量与对齐预留、
 线程启动数据、线程及合并声压、阵列、TL/平滑/坐标、filtered 和实际 histogram 的同时存活量逐次检查。
 C++ 线程启动数据按实际调用元组与当前 libstdc++ 的实测上界预留，join 后释放；运行库升级须重验证。
 filtered 和 histogram 在各自分配前检查，保留统计顺序及桶数上限；不与声学工作流暂存、总结果或协议预算混用。
 求解器允许在本次调用内创建并回收线程，停止检查不读取墙上时钟。全部线程加入后，bad_alloc 优先于并发取消或线程启动异常传播到 Runtime。
-声学工作流、合同、求解器和编解码分别构建，内部目标保持 PIC/隐藏符号，通过具体插件交付。
+environment 的唯一公开入口为 environment/Environment.h，NetCDF 是私有依赖。
+声学公开 AcousticTypes.h 和 Acoustic.h，纯头 dcp_acoustic_types 不依赖 Eigen、协议或环境读取实现；
+dcp_acoustic_core 组合物理准备、数值求解和场运算，Eigen/Threads 私有，只借用环境值定义。
+dcp_acoustic_codec 只依赖值头和生成 v1 协议；插件私有 dcp_acoustic_execution 管理完整请求、计划、
+工况、文件选择和收集状态。Main 通过唯一公开 acoustic_plugin/AcousticPlugin.h 完成正式装配与配置核验。
+旧 contract/solver/preparation/request_codec/result_codec 目标和公开入口退出，无兼容转发头。
+内部实体目标保持 PIC/隐藏符号，通过具体插件交付。S5 的当前构建和科学验收见统一计划 8.8。
 
 0..360 经度的数据在经度 0 处规范化到首列；原函数曾映射到 360 再夹到末列。
 这项接缝修正与六组原采样对照分开说明，不声明所有边界与旧错误行为等价。
@@ -462,7 +501,7 @@ calculate 在插件 Workflow activity 内准备、编解码和消费；等待子
 - ComputeRuntime 的私有 Run 执行对象统一显式时间点的期限判断。交付完成权与算法真实返回分开记录，同一 Runtime 锁维护状态，回调在锁外执行。实际执行与回调尾部结束后才归还槽位，动态库仍由执行器共享生命周期保活。
 - EnvironmentReader 私有会话统一文件及元数据借用；RayTrace 在原 Trace 模块集中单射线状态，不改变任务分配和数值归约顺序。
 
-HTTP 为 v4、平台及插件 RPC 为 v9，配置使用 platform_endpoint；静态身份与运维投影均为格式 8，Model ABI 保持。
+HTTP 为 v4、平台及插件 RPC 为 v10，配置使用 platform_endpoint；静态身份与运维投影均为格式 8，Model ABI 保持。
 
 声学选项支持矩阵由 InputContract 提供给声学工作流、Codec 与求解器；阵列有效模式统一采用相干叠加。量化后的标量仍须满足有限值、角度次序和箱体覆盖；源深边界按 range=0 地形水深校验。非有限声压/强度属于 NumericalError，有限零值沿用 TL 显示下限。环境读会话仅在 NetCDF C API/元数据缓存访问时串行，地理采样和转换在锁外，重复栅格列复用本次输出。
 
@@ -494,28 +533,35 @@ ExecutionCodec 仅编码已有完整值或交付元数据，非法内部值抛�
 
 ExecutionControlClient 只查询/取消 Node/Plugin 的实际执行；TaskInvocationClient 面向本机任务入口或控制端，
 组合子调用、执行确认、状态报告与子取消。所有请求包含同步控制和零字节调用的发起/返回尾部。
+子调用 Call 在 Permit 之后直接拥有业务 done、通知权和通信阶段；完成权由同一锁领取，回调锁外执行。
+SourceCallbacks.complete 只捕获 Call，通知后仍保留 done；业务捕获析构、同步资源及通信尾部退出后 Permit 最后归还。
+发起异常使用同一完成权交付，保持一次通知；外部保留已关闭 Session 不会延长业务捕获的寿命。
 CloseInvocations 关闭业务发起，保持报告/取消通道；执行和最终退出报告结束后 Close 并 WaitDrained。
 TaskInvocationRpcSupport 构造时固定实例身份、输入限额及具名端口，单次方法只接收标准 RPC 参数，
 维护共同协议格式、请求关联与一次回复；授权仍由 TaskCoordinator/NodeExecutionService 决定。
 本机节点绑定父作用域校验，控制端由 TaskCoordinator 的子调用入口校验；异步回复不借用原请求或适配对象。
 
 NodeSession 拥有登记身份、容量、心跳及恢复；NodeControlClient 仅拥有控制地址和 RPC/connect 期限。
-配置 YAML 键仍保持不变，application 将旧 registration.rpc_timeout_ms 映射到通信配置。
+自有配置字段去除单位后缀；application 将 registration.rpc_timeout（毫秒）映射到通信配置。
 HTTP 的任务、数据、结果存储和投影健康通过所属对象只读端口获取，最终下载仍由 JobService/Registry 校验。
 
 ## 共同运行能力与专用通信边界
 
 infra 维护 config/log/identity/net/file/crypto/storage/payload；infra/json 已删除。storage 管理文件事务，payload 只拥有正文，transport
 拥有公共执行 codec 和唯一任务通信账本。contracts/protocol 独立生成公共线上合同，纯 C++ 合同目标不传播 protobuf。
-平台内部 node_control/node_execution/task_control 分别归 node/execution/job；共享 task_v9 声明插件到节点的任务服务。
+公共协议为登记、任务执行、执行生命周期和 Workflow 四组消息/服务加共享 execution_types，共九个文件。
+消息只依赖消息，服务复用窄消息目标；package/service 固定 v10，删除重复 protocol_version。
+平台内部 node_control/node_execution/task_control 同步 v10，分别归 node/execution/job。
+内部 TaskControlService 的 ConfirmTaskBinding 确认已有绑定；公共 PluginTaskService 的 ClaimExecution 领取一次执行权。
 PluginTaskRpcBinding 和 TaskControlRpcBinding 分别选择本跳服务 descriptor 及节点/控制 UUID，公共客户端
-在构造验证方法名、输入/输出类型和同服务约束后使用 CallMethod。生成 descriptor 覆盖进程寿命，实例规则返回拥有字符串。
+在构造逐项验证固定服务、方法全名及请求/响应类型后使用 CallMethod；不同职责的方法属于不同服务。
+生成 descriptor 覆盖进程寿命，实例规则返回拥有字符串。
 各 RPC 的请求/响应、Controller、Channel、完成权及零字节尾部仍由一个账本管理；关闭/排空和不重试政策不变。
 ExecutionControlClient、ExecutionTransportFailure、TaskInvocationRpcSupport 属于 Platform 专用窄通信目标；
 共同模块及插件不能包含或传递链接平台内部协议。
 载荷存储与通信组件提供自身快照，application 组合 HTTP 运维视图；运维采样不参与授权、调度或排空判断。
 
-## taskId 与 RPC v9 执行身份
+## taskId 与 RPC v10 执行身份
 
 一个任务只绑定一次真实执行，taskId 在控制进程内及跨进程调用中均是唯一执行身份。
 TaskTree 独占 std::list 节点，以 ID 索引迭代器，维护父子链接、冻结发布、继承期限和逻辑权限。
@@ -532,14 +578,14 @@ RPC 客户端固定本跳发送方 UUID，每次调用显式使用绑定中的�
 执行确认保留发布、操作、编码、关联、输入长度、结果预算、实例代次及一次领取校验。
 逻辑关闭不删除仍在执行的记录，真实退出和传输尾部继续独立收敛后释放信用与资源。
 
-## contracts/payload 与 RPC v9 边界
+## contracts/payload 与 RPC v10 边界
 
-公共值由 PluginContract、PayloadContract、ExecutionContract 按功能维护；平台、宿主和 Codec
+公共值由 PluginContract、ExecutionContract 按功能维护；平台、宿主和 Codec
 使用唯一 PluginDefinition 与组合 PluginCapabilities 的 PluginAdvertisement。没有来源枚举或
 公共 adapter 字段。共同格式、定义、能力和相等规则属于 contracts，目录、授权与生命周期属于服务。
 infra/payload 维护纯正文和完整接收，文件事务及读取租约归 infra/storage；通信归 transport，任务生命周期归运行时。
 返回通知、执行退出、通信尾部和物理文件释放保持独立。
 
-公共与平台内部 RPC 一并采用 v9，不与旧协议组件混用；HTTP v4 插件运维响应不含 source/adapter。
+公共与平台内部 RPC 一并采用 v10，不与旧协议组件混用；HTTP v4 插件运维响应不含 source/adapter。
 声学 protobuf v1 与 Model ABI 保持，项目 VERSION 为 5.0.0。静态 plugin.db 格式 8 保留加载侧 adapter、
 组合身份和实际发布信息；运维投影格式 8 保存实时实例和操作编码，默认使用 platform_runtime_v8.db。

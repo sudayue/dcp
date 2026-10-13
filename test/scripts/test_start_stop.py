@@ -126,7 +126,7 @@ class ProcessControlTest(unittest.TestCase):
         self.assertEqual(process.wait.call_count, 2)
 
     def test_plugin_stop_wait_covers_runtime_configuration_and_cli_override(self):
-        description = {"shutdown_timeout_ms": 30000}
+        description = {"shutdown_timeout": 30000}
         with mock.patch.object(control, "plugin_config", return_value=(None, None, description)):
             self.assertEqual(control.stop_timeout(self.prefix, "plugin", "node"), 40)
             self.assertEqual(control.stop_timeout(self.prefix, "plugin", "node", 90), 90)
@@ -172,11 +172,11 @@ class ProcessControlTest(unittest.TestCase):
                 self.assertIn("TimeoutStopSec=60", unit.read_text())
                 self.assertIn("SendSIGKILL=yes", unit.read_text())
         with mock.patch.dict(os.environ, {"DCP_SYSTEMD_STOP_TIMEOUT_SEC": "60"}):
-            control.validate_supervisor_deadline("plugin", {"shutdown_timeout_ms": 30000})
+            control.validate_supervisor_deadline("plugin", {"shutdown_timeout": 30000})
             with self.assertRaisesRegex(ValueError, "drop-in"):
-                control.validate_supervisor_deadline("plugin", {"shutdown_timeout_ms": 60000})
+                control.validate_supervisor_deadline("plugin", {"shutdown_timeout": 60000})
         with mock.patch.dict(os.environ, {"DCP_SYSTEMD_STOP_TIMEOUT_SEC": "120"}):
-            control.validate_supervisor_deadline("plugin", {"shutdown_timeout_ms": 60000})
+            control.validate_supervisor_deadline("plugin", {"shutdown_timeout": 60000})
 
 
 

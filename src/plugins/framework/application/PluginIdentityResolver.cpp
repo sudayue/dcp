@@ -13,7 +13,7 @@
 
 #include <sqlite3.h>
 
-#include "contracts/PluginId.h"
+#include "contracts/PluginContract.h"
 #include "contracts/ValueFormat.h"
 
 namespace dcp::plugin {
@@ -123,7 +123,7 @@ bool ReadRelease(sqlite3_stmt* statement, PluginReleaseIdentity& release, std::s
         }
         const auto identity = MakeModelPluginId(functionType, modelId);
         if (!identity || !IsValidIdentifier(functionType) || modelId.empty() || modelId.front() == '0' ||
-            identity->Value() != release.pluginId) {
+            identity.value() != release.pluginId) {
             error = "Model 组合身份与静态目录不一致";
             return false;
         }

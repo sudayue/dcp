@@ -50,16 +50,16 @@ public:
         override
     {
         ++m_gate->calls;
-        if (request.input.Bytes() == "block") {
+        if (request.inputData == "block") {
             std::unique_lock<std::mutex> lock(m_gate->mutex);
             m_gate->condition.wait(lock, [this] { return m_gate->release; });
         }
-        if (request.input.Bytes() == "fail") {
+        if (request.inputData == "fail") {
             return dcp::plugin::ExecutorOutcome::Failed(
                 ExecutionCode::kExecutionFailed, "模拟算法失败", "外部有限诊断", 17
             );
         }
-        return dcp::plugin::ExecutorOutcome::Succeeded(request.input.Bytes());
+        return dcp::plugin::ExecutorOutcome::Succeeded(request.inputData);
     }
 
 private:
@@ -78,13 +78,13 @@ protected:
         masterOptions.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
         masterOptions.projection.dbPath = m_directory / "runtime.db";
         masterOptions.results.directory = m_directory / "results";
-        masterOptions.results.minFreeBytes = 0;
-        masterOptions.results.maxFileBytes = 2 * 1024 * 1024;
-        masterOptions.results.maxTotalBytes = 8 * 1024 * 1024;
+        masterOptions.results.minFreeSize = 0;
+        masterOptions.results.maxFileSize = 2 * 1024 * 1024;
+        masterOptions.results.maxTotalSize = 8 * 1024 * 1024;
         masterOptions.jobs.resultRetention = 500ms;
         masterOptions.jobs.tombstoneRetention = 1s;
         masterOptions.dispatch.sweepInterval = 10ms;
-        masterOptions.dispatch.maxPayloadBytes = 2 * 1024 * 1024;
+        masterOptions.dispatch.maxPayloadSize = 2 * 1024 * 1024;
         masterOptions.invocationTimeout = m_invocationTimeout;
         masterOptions.http.payloadMaxLength = 2 * 1024 * 1024;
         m_master = std::make_unique<PlatformApp>(masterOptions);
@@ -255,7 +255,7 @@ TEST_F(PlatformHttpServiceTest, StorageMetricsObserveReservationsAndPublishedFil
     auto response = m_client->Get("/api/dcp/v4/metrics");
     ASSERT_TRUE(response);
     ASSERT_EQ(response->status, 200);
-    EXPECT_EQ(Json::parse(response->body).at("result_store").at("used_bytes"), 0);
+    EXPECT_EQ(Json::parse(response->body).at("result_store").at("used_size"), 0);
     const auto projection = Json::parse(response->body).at("worker_projection");
     EXPECT_TRUE(projection.at("available").is_boolean());
     EXPECT_TRUE(projection.at("converged").is_boolean());
@@ -265,8 +265,8 @@ TEST_F(PlatformHttpServiceTest, StorageMetricsObserveReservationsAndPublishedFil
     response = m_client->Get("/api/dcp/v4/metrics");
     ASSERT_TRUE(response);
     const auto pending = Json::parse(response->body).at("result_store");
-    EXPECT_EQ(pending.at("reserved_bytes"), 2 * 1024 * 1024);
-    EXPECT_EQ(pending.at("used_bytes"), 2 * 1024 * 1024);
+    EXPECT_EQ(pending.at("reserved_size"), 2 * 1024 * 1024);
+    EXPECT_EQ(pending.at("used_size"), 2 * 1024 * 1024);
     {
         std::lock_guard<std::mutex> lock(m_gate->mutex);
         m_gate->release = true;
@@ -276,8 +276,8 @@ TEST_F(PlatformHttpServiceTest, StorageMetricsObserveReservationsAndPublishedFil
     response = m_client->Get("/api/dcp/v4/metrics");
     ASSERT_TRUE(response);
     const auto published = Json::parse(response->body).at("result_store");
-    EXPECT_EQ(published.at("reserved_bytes"), 0);
-    EXPECT_EQ(published.at("used_bytes"), 5);
+    EXPECT_EQ(published.at("reserved_size"), 0);
+    EXPECT_EQ(published.at("used_size"), 5);
     EXPECT_EQ(published.at("cleanup_failures"), 0);
     const auto head = m_client->Head("/api/dcp/v4/metrics");
     const auto rejected = m_client->Post("/api/dcp/v4/metrics", "", "application/json");
@@ -294,13 +294,13 @@ TEST_F(PlatformHttpServiceTest, BinaryBodyCrossesBothFormalRpcHopsAndDownloadsWi
         bytes[index] = static_cast<char>(index % 256);
     }
     const auto accepted = Submit(bytes);
-    EXPECT_EQ(accepted.at("result_retention_ms"), 500);
+    EXPECT_EQ(accepted.at("result_retention"), 500);
     EXPECT_EQ(accepted.at("package_digest"), m_descriptor.release.packageDigest);
     const auto status = WaitState(accepted.at("status_url").get<std::string>(), "succeeded");
     EXPECT_FALSE(status.contains("result"));
     EXPECT_FALSE(status.contains("result_data"));
     EXPECT_LT(status.dump().size(), 2048U);
-    EXPECT_EQ(status.at("result_bytes"), bytes.size());
+    EXPECT_EQ(status.at("result_size"), bytes.size());
     const auto host = m_plugin->Status();
     ASSERT_TRUE(host);
     if (!host) {
@@ -313,7 +313,7 @@ TEST_F(PlatformHttpServiceTest, BinaryBodyCrossesBothFormalRpcHopsAndDownloadsWi
     EXPECT_EQ(result->body, bytes);
     EXPECT_EQ(result->get_header_value("Content-Type"), "application/x-protobuf");
     EXPECT_EQ(result->get_header_value("DCP-Plugin-Instance-Id"), host->instanceId);
-    EXPECT_EQ(result->get_header_value("DCP-Result-Bytes"), std::to_string(bytes.size()));
+    EXPECT_EQ(result->get_header_value("DCP-Result-Size"), std::to_string(bytes.size()));
     EXPECT_EQ(m_gate->calls.load(), 1);
 }
 TEST_F(PlatformHttpServiceTest, DiscoveryExposesOperationEncodingsAndWholeCapacityProfile)
@@ -379,7 +379,7 @@ TEST_F(PlatformHttpServiceTest, HighestPublicationInsufficientCapacityDoesNotExe
     auto newest = m_descriptor;
     newest.release.version = "2.0.0";
     newest.release.packageDigest.assign(64, 'b');
-    newest.limits.maxInputBytes = 1;
+    newest.limits.maxInputSize = 1;
     auto host = StartPublication(std::move(newest));
     const auto response =
         m_client->Post("/api/dcp/v4/plugins/test.binary/binary.copy", "input", "application/x-protobuf");
@@ -395,7 +395,7 @@ TEST_F(PlatformHttpServiceTest, FailurePreservesExternalCodeAndDiagnosticsAndHas
     EXPECT_EQ(status.at("error").at("external_code"), 17);
     EXPECT_EQ(status.at("error").at("diagnostics"), "外部有限诊断");
     EXPECT_FALSE(status.at("error").at("execution_may_continue").get<bool>());
-    EXPECT_FALSE(status.contains("result_bytes"));
+    EXPECT_FALSE(status.contains("result_size"));
     const auto result = m_client->Get(accepted.at("result_url").get<std::string>());
     ASSERT_TRUE(result);
     EXPECT_EQ(result->status, 409);
@@ -438,7 +438,7 @@ TEST_F(PlatformHttpDeadlineTest, DeadlineReportsPossibleContinuedAlgorithmAndNev
     m_gate->condition.notify_all();
     std::this_thread::sleep_for(30ms);
     const auto late = WaitState(accepted.at("status_url").get<std::string>(), "timed_out");
-    EXPECT_FALSE(late.contains("result_bytes"));
+    EXPECT_FALSE(late.contains("result_size"));
 }
 TEST_F(PlatformHttpServiceTest, MethodAndPathValidationIsSharedByGetAndHead)
 {

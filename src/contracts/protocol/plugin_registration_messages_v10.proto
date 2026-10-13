@@ -1,0 +1,79 @@
+syntax = "proto3";
+package dcp.common.v10;
+import "execution_types_v10.proto";
+option cc_enable_arenas = true;
+
+message PluginOperation {
+    enum Kind {
+        KIND_UNSPECIFIED = 0;
+        COMPUTE = 1;
+        WORKFLOW = 2;
+    }
+    enum Visibility {
+        VISIBILITY_UNSPECIFIED = 0;
+        PUBLIC = 1;
+        INTERNAL = 2;
+    }
+    string name = 1;
+    dcp.execution.v10.PayloadEncoding input_encoding = 6;
+    dcp.execution.v10.PayloadEncoding output_encoding = 7;
+    Kind kind = 4;
+    Visibility visibility = 5;
+}
+
+message PluginCapacity {
+    uint64 max_running = 1;
+    uint64 max_queued = 2;
+    uint64 max_queued_size = 3; // 字节；与 max_queued 的任务数量分别约束。
+    uint64 max_input_size = 4; // 字节。
+    uint64 max_result_size = 5; // 字节。
+}
+
+message PluginPublication {
+    string plugin_id = 1;
+    string display_name = 2;
+    string version = 5;
+    string package_digest = 6;
+    repeated PluginOperation operations = 7;
+    PluginCapacity limits = 8;
+}
+
+message PluginOperationCapability {
+    string operation = 1;
+    uint64 max_input_size = 2; // 字节。
+    uint64 max_result_size = 3; // 字节。
+}
+
+message PluginAdvertisement {
+    PluginPublication definition = 1;
+    repeated PluginOperationCapability enabled_operations = 2;
+    uint64 max_live_sessions = 3;
+}
+
+message PluginInstanceAdvertisement {
+    string instance_id = 1;
+    string endpoint = 2;
+    string instance_name = 3;
+    PluginAdvertisement plugin = 4;
+}
+
+message RegisterPluginRequest {
+    PluginAdvertisement plugin = 1;
+    string endpoint = 2;
+    string instance_id = 3;
+    string instance_name = 4;
+}
+
+message RegisterPluginResponse {
+    bool success = 1;
+    string message = 2;
+}
+
+message PluginHeartbeatRequest {
+    string endpoint = 1;
+    string instance_id = 2;
+}
+
+message PluginHeartbeatResponse {
+    bool registered = 1;
+}

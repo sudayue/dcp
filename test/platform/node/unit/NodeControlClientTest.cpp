@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <brpc/channel.h>
@@ -21,12 +22,11 @@
 #include <gtest/gtest.h>
 
 #include "contracts/PluginContract.h"
-#include "execution/PluginClient.h"
 #include "execution/PluginDirectory.h"
 #include "execution/PluginService.h"
 #include "infra/identity/Uuid.h"
 #include "node/NodeControlClient.h"
-#include "node_control_v9.pb.h"
+#include "node_control_v10.pb.h"
 
 namespace dcp {
 namespace {
@@ -43,12 +43,12 @@ bool WaitUntil(const std::function<bool()>& predicate, std::chrono::milliseconds
     return predicate();
 }
 
-class FakeMasterControl final : public dcp::node::v9::NodeControlService
+class FakeMasterControl final : public dcp::node::v10::NodeControlService
 {
 public:
     void RegisterWorker(
-        google::protobuf::RpcController*, const dcp::node::v9::RegisterWorkerRequest* request,
-        dcp::node::v9::RegisterWorkerResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::v10::RegisterWorkerRequest* request,
+        dcp::node::v10::RegisterWorkerResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -59,28 +59,28 @@ public:
         m_lastEndpoint = request->endpoint();
         m_lastInstanceId = request->instance_id();
         m_lastCapacity = request->capacity();
-        response->set_protocol_version(m_responseVersion);
+
         response->set_success(m_acceptRegister);
-        response->set_control_instance_id("11111111-1111-4111-8111-111111111111");
+        response->set_control_instance_id(m_controlInstanceId);
         response->set_message(m_acceptRegister ? "ok" : "拒绝注册");
     }
 
     void WorkerHeartbeat(
-        google::protobuf::RpcController*, const dcp::node::v9::WorkerHeartbeatRequest*,
-        dcp::node::v9::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::v10::WorkerHeartbeatRequest*,
+        dcp::node::v10::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
         std::lock_guard<std::mutex> lock(m_mutex);
         ++m_heartbeatCalls;
-        response->set_protocol_version(m_responseVersion);
+
         response->set_registered(m_registered);
         m_registered = true;
     }
 
     void ReportPlugins(
-        google::protobuf::RpcController*, const dcp::node::v9::ReportPluginsRequest* request,
-        dcp::node::v9::ReportPluginsResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::v10::ReportPluginsRequest* request,
+        dcp::node::v10::ReportPluginsResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -96,7 +96,7 @@ public:
             if (!request->plugins().empty()) {
                 m_lastPluginName = request->plugins(0).plugin().definition().display_name();
             }
-            response->set_protocol_version(m_responseVersion);
+
             response->set_success(!m_rejectReports);
             response->set_message(m_rejectReports ? "暂不可用" : "ok");
             callback = std::move(m_onReport);
@@ -110,7 +110,7 @@ public:
     {
         brpc::ServiceOptions options;
         options.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-        if (m_server.AddService(static_cast<dcp::node::v9::NodeControlService*>(this), options) != 0) {
+        if (m_server.AddService(static_cast<dcp::node::v10::NodeControlService*>(this), options) != 0) {
             return false;
         }
         return m_server.Start("127.0.0.1:0", nullptr) == 0;
@@ -189,12 +189,12 @@ public:
         m_blockRegister = false;
         m_condition.notify_all();
     }
-    void SetProtocolVersion(std::uint32_t version)
+    void SetControlInstanceId(std::string instanceId)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        m_responseVersion = version;
+        m_controlInstanceId = std::move(instanceId);
     }
-    std::vector<common::v9::PluginInstanceAdvertisement> LastProfiles() const
+    std::vector<common::v10::PluginInstanceAdvertisement> LastProfiles() const
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         return m_lastProfiles;
@@ -207,8 +207,8 @@ private:
     brpc::Server m_server;
     std::condition_variable m_condition;
     bool m_blockRegister = false;
-    std::uint32_t m_responseVersion = 9;
-    std::vector<common::v9::PluginInstanceAdvertisement> m_lastProfiles;
+    std::string m_controlInstanceId = "11111111-1111-4111-8111-111111111111";
+    std::vector<common::v10::PluginInstanceAdvertisement> m_lastProfiles;
     bool m_registered = true;
     bool m_rejectReports = false;
     int m_registerCalls = 0;
@@ -238,7 +238,7 @@ protected:
     }
 
     void AddPlugin(
-        std::size_t inputBytes = 1024, std::size_t resultBytes = 1024,
+        std::size_t inputSize = 1024, std::size_t resultSize = 1024,
         const std::string& instanceId = "22222222-2222-4222-8222-222222222222",
         const std::string& endpoint = "127.0.0.1:9200"
     )
@@ -250,11 +250,11 @@ protected:
         command.descriptor.release.packageDigest.assign(64, 'a');
         command.descriptor.operations = {{"model.calculate", PayloadEncoding::kJson, PayloadEncoding::kJson}};
         command.instanceName = "模型实例";
-        command.descriptor.limits.maxInputBytes = inputBytes;
-        command.descriptor.limits.maxResultBytes = resultBytes;
+        command.descriptor.limits.maxInputSize = inputSize;
+        command.descriptor.limits.maxResultSize = resultSize;
         command.instanceId = instanceId;
         command.rpcEndpoint = endpoint;
-        ASSERT_TRUE(m_directory.ReplaceVerified(test::EnabledRegistration(command)).IsSuccess());
+        ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
     }
 
     FakeMasterControl m_master;
@@ -454,7 +454,7 @@ TEST_F(NodeControlClientTest, ConcurrentStopWaitsForInitialRegistrationAndPreven
 {
     auto sessionOptions = SessionOptions();
     auto options = Options();
-    options.rpcTimeoutMs = 2000;
+    options.rpcTimeout = 2000;
     auto clientOptions = options;
     NodeControlClient client(clientOptions);
     NodeSession session(sessionOptions, client.Ports());
@@ -474,15 +474,15 @@ TEST_F(NodeControlClientTest, ConcurrentStopWaitsForInitialRegistrationAndPreven
     EXPECT_FALSE(session.Start([this] { return m_plugins.InstanceAdvertisements(); }));
 }
 
-TEST_F(NodeControlClientTest, WrongProtocolResponseFailsAndCanRetryAfterRollback)
+TEST_F(NodeControlClientTest, InvalidControlIdentityFailsAndCanRetryAfterRollback)
 {
     auto sessionOptions = SessionOptions();
     auto clientOptions = Options();
     NodeControlClient client(clientOptions);
     NodeSession session(sessionOptions, client.Ports());
-    m_master.SetProtocolVersion(2);
+    m_master.SetControlInstanceId("invalid-control-instance");
     EXPECT_FALSE(session.Start([this] { return m_plugins.InstanceAdvertisements(); }));
-    m_master.SetProtocolVersion(9);
+    m_master.SetControlInstanceId("11111111-1111-4111-8111-111111111111");
     EXPECT_TRUE(session.Start([this] { return m_plugins.InstanceAdvertisements(); }));
     EXPECT_TRUE(WaitUntil([this] { return m_master.PluginReportCalls() > 0; }));
     session.Stop();
@@ -505,10 +505,10 @@ TEST_F(NodeControlClientTest, ReportsAllActualInstancesEvenWithIdenticalDescript
         EXPECT_EQ(profile.plugin().definition().plugin_id(), "test.model");
         EXPECT_EQ(profile.plugin().definition().operations_size(), 1);
         EXPECT_TRUE(
-            (profile.plugin().enabled_operations(0).max_input_bytes() == 16 &&
-             profile.plugin().enabled_operations(0).max_result_bytes() == 4096) ||
-            (profile.plugin().enabled_operations(0).max_input_bytes() == 1024 &&
-             profile.plugin().enabled_operations(0).max_result_bytes() == 16)
+            (profile.plugin().enabled_operations(0).max_input_size() == 16 &&
+             profile.plugin().enabled_operations(0).max_result_size() == 4096) ||
+            (profile.plugin().enabled_operations(0).max_input_size() == 1024 &&
+             profile.plugin().enabled_operations(0).max_result_size() == 16)
         );
     }
     session.Stop();
@@ -517,10 +517,10 @@ TEST_F(NodeControlClientTest, ReportsAllActualInstancesEvenWithIdenticalDescript
 TEST(NodeControlClientOptionsTest, RejectsInvalidTransportAndSessionBudgetsAtTheirOwners)
 {
     NodeControlClientOptions transport;
-    transport.rpcTimeoutMs = -1;
+    transport.rpcTimeout = -1;
     EXPECT_THROW(NodeControlClient{transport}, std::invalid_argument);
     transport = {};
-    transport.connectTimeoutMs = 0;
+    transport.connectTimeout = 0;
     EXPECT_THROW(NodeControlClient{transport}, std::invalid_argument);
 
     NodeSessionOptions session{{"127.0.0.1:8720", "11111111-1111-4111-8111-111111111111"}, 0};

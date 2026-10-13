@@ -1,0 +1,54 @@
+syntax = "proto3";
+package dcp.execution.v10;
+option cc_enable_arenas = true;
+
+enum PayloadEncoding {
+    PAYLOAD_ENCODING_UNSPECIFIED = 0;
+    JSON = 1;
+    PROTOBUF = 2;
+}
+
+message ExecutionTarget {
+    string plugin_id = 1;
+    string exact_version = 2;
+    string package_digest = 3;
+    string operation = 4;
+}
+
+message ExecutionBinding {
+    string task_id = 1;
+    string root_task_id = 2;
+    string control_instance_id = 3;
+    string node_instance_id = 4;
+    string plugin_instance_id = 5;
+}
+
+message ExecutionError {
+    enum Code {
+        CODE_UNSPECIFIED = 0;
+        SUCCEEDED = 12;
+        INVALID_ARGUMENT = 1;
+        NOT_FOUND = 2;
+        UNAVAILABLE = 3;
+        EXECUTION_FAILED = 4;
+        TIMEOUT = 5;
+        TRANSPORT_FAILURE = 6;
+        INSTANCE_MISMATCH = 7;
+        INTERNAL = 8;
+        CANCELLED = 9;
+        STOPPING = 10;
+        NOT_DISPATCHED = 11;
+    }
+    Code code = 1;
+    string message = 2;
+    enum Fact {
+        FACT_UNSPECIFIED = 0;
+        NOT_STARTED = 1;
+        MAY_CONTINUE = 2;
+    }
+    Fact fact = 3;
+    optional int32 external_code = 4;
+    bytes diagnostics = 5;
+}
+
+message ExecutionControlResponse { bool accepted = 1; }

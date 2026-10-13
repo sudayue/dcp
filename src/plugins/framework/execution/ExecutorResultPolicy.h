@@ -10,6 +10,6 @@ namespace dcp::plugin {
  * 超大成功转为 execution_failed；超额诊断释放全部存储，消息最多保留 4KiB。
  * 两种机制与统一入口使用同一规则，线上 codec 继续独立复核封装预算。
  */
-ExecutorOutcome BoundCandidateResult(ExecutorOutcome result, std::size_t maxResultBytes);
+ExecutorOutcome BoundCandidateResult(ExecutorOutcome result, std::size_t maxResultSize);
 }  // namespace dcp::plugin
 #endif

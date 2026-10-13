@@ -4,10 +4,12 @@
 import argparse
 import json
 from pathlib import Path
+import random
 import shutil
 import socket
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
@@ -18,19 +20,38 @@ ROOT = Path(__file__).resolve().parents[2]
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def allocate_ports(count, first=None):
-    listeners = []
-    ports = []
+def reserve_ports(count, first=None):
+    """监听地址避开外出连接动态范围，预留保持到对应进程启动前。"""
+    if count <= 0:
+        raise ValueError("预留端口数量必须为正数")
+    dynamic_first, dynamic_last = map(int, Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split())
+    if first is not None and (not 0 < first <= 65535 or dynamic_first <= first <= dynamic_last):
+        raise ValueError("显式 HTTP 端口必须有效且位于外出连接动态范围之外")
+    candidates = list(range(10000, dynamic_first)) + list(range(max(10000, dynamic_last + 1), 65536))
+    random.SystemRandom().shuffle(candidates)
+    reservations = {}
     try:
-        for index in range(count):
+        if first is not None:
             listener = socket.socket()
-            listeners.append(listener)
-            listener.bind(("127.0.0.1", first if index == 0 and first else 0))
-            ports.append(listener.getsockname()[1])
-        return ports
-    finally:
-        for listener in listeners:
+            reservations[first] = listener
+            listener.bind(("127.0.0.1", first))
+            if count == 1:
+                return reservations
+        for port in candidates:
+            listener = socket.socket()
+            try:
+                listener.bind(("127.0.0.1", port))
+            except OSError:
+                listener.close()
+                continue
+            reservations[port] = listener
+            if len(reservations) == count:
+                return reservations
+        raise RuntimeError(f"无法在动态范围之外预留 {count} 个测试端口")
+    except Exception:
+        for listener in reservations.values():
             listener.close()
+        raise
 
 
 def request(base, path, data=None, headers=None):
@@ -86,7 +107,7 @@ def check_job(base, descriptor, expected_failure, deadline, processes):
                               b'{"value":9}', headers)
     assert status == 202, (status, body)
     submitted = json.loads(body)
-    assert submitted["result_retention_ms"] == 60000
+    assert submitted["result_retention"] == 60000
     assert submitted["package_digest"] == descriptor["package_digest"]
 
     def terminal():
@@ -107,7 +128,7 @@ def check_job(base, descriptor, expected_failure, deadline, processes):
     assert status == 200, (status, result)
     assert result == b'{"echo":{"value":9}}', result
     assert "result" not in record and "result_json" not in record
-    assert record["result_bytes"] == len(result)
+    assert record["result_size"] == len(result)
     assert record["result_expires_at"] > record["completed_at"]
     receipt = record["execution_receipt"]
     uuid.UUID(receipt["plugin_instance_id"])
@@ -128,9 +149,6 @@ def run(args, root):
     for path in required:
         if not path.is_file():
             raise RuntimeError(f"缺少正式进程测试文件：{path}")
-    http, control, worker, first, second, error_port, unknown = allocate_ports(7, args.port)
-    base = f"http://127.0.0.1:{http}"
-    endpoint = f"127.0.0.1:{worker}"
     database = root / "plugin.db"
     with sqlite3.connect(database) as connection:
         connection.executescript((ROOT / "resources/db/plugin_schema.sql").read_text())
@@ -139,45 +157,68 @@ def run(args, root):
                 [("model.string_ref.1", "string_ref", "SolveTestStringRef"),
                  ("model.cstr.1", "cstr", "SolveTestCstr"),
                  ("model.error.1", "cstr", "SolveErrorCstr")]]
+    extra_workers = args.workers - 1 if args.mode == "separated" else 0
+    port_reservations = reserve_ports(7 + 4 * extra_workers, args.port)
+    http, control, worker, first, second, error_port, unknown, *additional = port_reservations
+    worker_ports = [worker] + [additional[index * 4] for index in range(extra_workers)]
+    plugin_ports = [(first, second, error_port)] + [tuple(additional[index * 4 + 1:index * 4 + 4])
+                                                for index in range(extra_workers)]
+    base = f"http://127.0.0.1:{http}"
+    endpoint = f"127.0.0.1:{worker}"
     config = root / "dcp.yaml"
     role = "combined" if args.mode == "combined" else "control"
     node_endpoint = endpoint if role == "combined" else f"127.0.0.1:{control}"
-    config.write_text(f'''platform:
+    configuration = f'''platform:
   role: {role}
   http_port: {http}
   rpc_endpoint: "{node_endpoint}"
   projection_path: "{root}/runtime.db"
   jobs:
-    result_retention_ms: 60000
+    result_retention: 60000
   results:
     directory: "{root}/results"
-    min_free_bytes: 0
+    min_free_size: 0
 logging:
   level: "INFO"
   console: false
-''', encoding="utf-8")
+'''
     processes = []
+    primary_failure = None
 
-    def start(name, command):
+    def start(name, command, listen_ports):
         stream = (root / (name + ".log")).open("wb")
-        process = subprocess.Popen(command, cwd=root, stdout=stream, stderr=subprocess.STDOUT)
+        try:
+            for port in listen_ports:
+                port_reservations.pop(port).close()
+            process = subprocess.Popen(command, cwd=root, stdout=stream, stderr=subprocess.STDOUT)
+        except Exception:
+            stream.close()
+            raise
         processes.append((process, stream))
 
     try:
+        config.write_text(configuration, encoding="utf-8")
         platform_endpoints = [endpoint]
         if args.mode == "combined":
-            start("combined", [str(platform), "--config=" + str(config)])
+            start("combined", [str(platform), "--config=" + str(config)], [http, worker])
+            deadline = time.monotonic() + args.timeout
         else:
-            start("control", [str(platform), "--config=" + str(config)])
+            start("control", [str(platform), "--config=" + str(config)], [http, control])
             wait_until(lambda: request(base, "/status")[0] == 200, time.monotonic() + args.timeout, processes)
-            for index in range(args.workers):
-                port = worker if index == 0 else allocate_ports(1)[0]
+            deadline = time.monotonic() + args.timeout
+            for index, port in enumerate(worker_ports):
                 current_endpoint = f"127.0.0.1:{port}"
                 if index: platform_endpoints.append(current_endpoint)
                 worker_config = root / f"worker{index}.yaml"
                 worker_config.write_text(f'platform:\n  role: execution\n  rpc_endpoint: "{current_endpoint}"\n  control_endpoint: "127.0.0.1:{control}"\n  max_live_sessions: 4\n')
-                start(f"worker{index}", [str(platform), "--config=" + str(worker_config)])
-        deadline = time.monotonic() + args.timeout
+                start(f"worker{index}", [str(platform), "--config=" + str(worker_config)], [port])
+
+                def worker_registered():
+                    with sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True) as connection:
+                        return connection.execute("SELECT 1 FROM worker_runtime WHERE worker_endpoint=? "
+                                                  "AND status='ONLINE'", (current_endpoint,)).fetchone() is not None
+
+                wait_until(worker_registered, deadline, processes)
 
         def ready():
             status, _, _ = request(base, "/status")
@@ -191,11 +232,21 @@ logging:
 
         wait_until(ready, deadline, processes)
         for index, current_endpoint in enumerate(platform_endpoints):
-            ports = (first, second, error_port) if index == 0 else allocate_ports(3)
-            for (package, descriptor), port in zip(fixtures, ports):
+            for (package, descriptor), port in zip(fixtures, plugin_ports[index]):
                 start(descriptor["plugin_id"] + str(index), [str(model), f"--plugin_id={descriptor['plugin_id']}", f"--model_dir={package}", f"--plugin_db={database}",
                       f"--listen_endpoint=127.0.0.1:{port}", f"--advertise_endpoint=127.0.0.1:{port}",
-                      f"--platform_endpoint={current_endpoint}", "--heartbeat_interval_ms=100"])
+                      f"--platform_endpoint={current_endpoint}", "--heartbeat_interval=100"], [port])
+
+                def plugin_registered():
+                    with sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True) as connection:
+                        row = connection.execute("SELECT plugin_instance_id FROM plugin_runtime WHERE worker_endpoint=? "
+                                                 "AND plugin_endpoint=? AND plugin_id=?",
+                                                 (current_endpoint, f"127.0.0.1:{port}", descriptor["plugin_id"])).fetchone()
+                        if row is None:
+                            return False
+                    return request(base, "/api/dcp/v4/plugins/" + descriptor["plugin_id"])[0] == 200
+
+                wait_until(plugin_registered, deadline, processes)
 
         def discovered():
             with sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True) as connection:
@@ -220,6 +271,8 @@ logging:
         metadata = json.loads(metadata_path.read_text())
         metadata["name"] = "unknown_model"
         metadata_path.write_text(json.dumps(metadata))
+        # 未知身份必须在监听前拒绝，不能让测试自己的端口预留成为失败原因。
+        port_reservations.pop(unknown).close()
         rejected = subprocess.run([str(model), "--plugin_id=model.unknown.1", f"--model_dir={unknown_package}", f"--plugin_db={database}",
                     f"--listen_endpoint=127.0.0.1:{unknown}", f"--advertise_endpoint=127.0.0.1:{unknown}",
                     f"--platform_endpoint={endpoint}"], cwd=root, capture_output=True, timeout=5, check=False)
@@ -233,20 +286,46 @@ logging:
             assert len(seen) == len(platform_endpoints), ("未分发到所有在线 Worker", seen)
         assert request(base, "/status")[0] == 200
         print(f"正式 {args.mode} 进程链路通过：{len(platform_endpoints)} 个 Worker、两种 Model ABI、错误 17、精确发布、Job 与原始下载")
-    except Exception:
+    except Exception as error:
+        primary_failure = error
         for path in sorted(root.glob("*.log")):
-            print(f"进程日志 {path.name}:\n{path.read_text(errors='replace')[-5000:]}")
+            try:
+                print(f"进程日志 {path.name}:\n{path.read_text(errors='replace')[-5000:]}")
+            except OSError as log_error:
+                print(f"原失败后的日志读取问题：{path}，{log_error}", file=sys.stderr)
         raise
     finally:
+        cleanup_failures = []
         for process, stream in reversed(processes):
-            if process.poll() is None:
-                process.terminate()
+            try:
+                if process.poll() is None:
+                    try:
+                        process.terminate()
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        process.wait(timeout=8)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=5)
+                        cleanup_failures.append(f"正式进程停止超过 8 秒：{process.args}")
+                if process.returncode != 0:
+                    cleanup_failures.append(f"正式进程停止未排空：{process.args}，退出码 {process.returncode}")
+            except (OSError, subprocess.SubprocessError) as error:
+                cleanup_failures.append(f"正式进程清理失败：{process.args}，{error}")
+            finally:
                 try:
-                    process.wait(timeout=8)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=5)
-            stream.close()
+                    stream.close()
+                except OSError as error:
+                    cleanup_failures.append(f"进程日志关闭失败：{error}")
+        for listener in port_reservations.values():
+            listener.close()
+        if cleanup_failures:
+            cleanup_error = "\n".join(cleanup_failures)
+            if primary_failure is not None:
+                print("原失败后的清理问题：\n" + cleanup_error, file=sys.stderr)
+            else:
+                raise AssertionError(cleanup_error)
 
 
 def main():

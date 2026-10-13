@@ -1,0 +1,10 @@
+syntax = "proto3";
+package dcp.node.v10;
+import "plugin_registration_messages_v10.proto";
+option cc_enable_arenas = true;
+option cc_generic_services = true;
+
+service PluginRegistrationService {
+    rpc RegisterPlugin(dcp.common.v10.RegisterPluginRequest) returns (dcp.common.v10.RegisterPluginResponse);
+    rpc PluginHeartbeat(dcp.common.v10.PluginHeartbeatRequest) returns (dcp.common.v10.PluginHeartbeatResponse);
+}

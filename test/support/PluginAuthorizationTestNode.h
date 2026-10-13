@@ -48,7 +48,7 @@ private:
     {
         storage::FileStoreOptions options;
         options.directory = directory;
-        options.minFreeBytes = 0;
+        options.minFreeSize = 0;
         return std::make_shared<storage::FileStore>(options);
     }
     std::filesystem::path m_directory;

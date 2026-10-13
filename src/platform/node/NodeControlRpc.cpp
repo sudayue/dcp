@@ -15,11 +15,9 @@ namespace dcp {
 namespace {
 constexpr int kMaxReportedProfiles = 4096;
 
-bool ValidateSession(
-    std::uint32_t protocolVersion, const std::string& endpoint, const std::string& instanceId, std::string& error
-)
+bool ValidateSession(const std::string& endpoint, const std::string& instanceId, std::string& error)
 {
-    if (protocolVersion != protocol::v9::kExecutionProtocolVersion || !IsValidUuid(instanceId)) {
+    if (!IsValidUuid(instanceId)) {
         error = "Worker 控制协议版本或实例身份无效";
         return false;
     }
@@ -41,15 +39,13 @@ NodeControlRpc::NodeControlRpc(NodeService& workerService, NodeProbeFunction pro
 }
 
 void NodeControlRpc::RegisterWorker(
-    const node::v9::RegisterWorkerRequest& request, node::v9::RegisterWorkerResponse* response
+    const node::v10::RegisterWorkerRequest& request, node::v10::RegisterWorkerResponse* response
 )
 {
-    response->set_protocol_version(protocol::v9::kExecutionProtocolVersion);
     response->set_success(false);
     response->set_control_instance_id(m_controlInstanceId);
     std::string error;
-    if (!ValidateSession(request.protocol_version(), request.endpoint(), request.instance_id(), error) ||
-        request.capacity() == 0) {
+    if (!ValidateSession(request.endpoint(), request.instance_id(), error) || request.capacity() == 0) {
         response->set_message(error.empty() ? "Worker 计算容量必须大于零" : error);
         return;
     }
@@ -65,26 +61,24 @@ void NodeControlRpc::RegisterWorker(
 }
 
 void NodeControlRpc::WorkerHeartbeat(
-    const node::v9::WorkerHeartbeatRequest& request, node::v9::WorkerHeartbeatResponse* response
+    const node::v10::WorkerHeartbeatRequest& request, node::v10::WorkerHeartbeatResponse* response
 )
 {
-    response->set_protocol_version(protocol::v9::kExecutionProtocolVersion);
     response->set_registered(false);
     std::string error;
-    if (!ValidateSession(request.protocol_version(), request.endpoint(), request.instance_id(), error)) {
+    if (!ValidateSession(request.endpoint(), request.instance_id(), error)) {
         return;
     }
     response->set_registered(m_nodeService.TouchNode({request.endpoint(), request.instance_id()}));
 }
 
 void NodeControlRpc::ReportPlugins(
-    const node::v9::ReportPluginsRequest& request, node::v9::ReportPluginsResponse* response
+    const node::v10::ReportPluginsRequest& request, node::v10::ReportPluginsResponse* response
 )
 {
-    response->set_protocol_version(protocol::v9::kExecutionProtocolVersion);
     response->set_success(false);
     std::string error;
-    if (!ValidateSession(request.protocol_version(), request.endpoint(), request.instance_id(), error) ||
+    if (!ValidateSession(request.endpoint(), request.instance_id(), error) ||
         request.plugins_size() > kMaxReportedProfiles || request.report_sequence() == 0) {
         response->set_message(error.empty() ? "插件容量报告超过 4096 条或源序号为零" : error);
         return;
@@ -95,7 +89,7 @@ void NodeControlRpc::ReportPlugins(
         report.reportSequence = request.report_sequence();
         report.instances.reserve(static_cast<std::size_t>(request.plugins_size()));
         for (const auto& source : request.plugins()) {
-            auto instance = protocol::v9::ReadInstanceAdvertisement(source, error);
+            auto instance = protocol::v10::ReadInstanceAdvertisement(source, error);
             if (!instance) {
                 response->set_message(error);
                 return;
@@ -113,8 +107,8 @@ void NodeControlRpc::ReportPlugins(
 }
 
 void NodeControlRpc::RegisterWorker(
-    google::protobuf::RpcController*, const node::v9::RegisterWorkerRequest* request,
-    node::v9::RegisterWorkerResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const node::v10::RegisterWorkerRequest* request,
+    node::v10::RegisterWorkerResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard doneGuard(done);
@@ -122,8 +116,8 @@ void NodeControlRpc::RegisterWorker(
 }
 
 void NodeControlRpc::WorkerHeartbeat(
-    google::protobuf::RpcController*, const node::v9::WorkerHeartbeatRequest* request,
-    node::v9::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const node::v10::WorkerHeartbeatRequest* request,
+    node::v10::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard doneGuard(done);
@@ -131,8 +125,8 @@ void NodeControlRpc::WorkerHeartbeat(
 }
 
 void NodeControlRpc::ReportPlugins(
-    google::protobuf::RpcController*, const node::v9::ReportPluginsRequest* request,
-    node::v9::ReportPluginsResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const node::v10::ReportPluginsRequest* request,
+    node::v10::ReportPluginsResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard doneGuard(done);

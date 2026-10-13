@@ -6,14 +6,14 @@
 
 #include <nlohmann/json.hpp>
 
-#include "acoustic/SectionInput.h"
+#include "acoustic/AcousticTypes.h"
 
 namespace dcp::acoustic::test_support {
 inline SectionInput InputFromReference(const nlohmann::json& input)
 {
     SectionInput task;
-    task.frequencyHz = input.at("freq").get<double>();
-    task.sourceDepthM = input.at("SrcDepth").at(0).get<double>();
+    task.frequency = input.at("freq").get<double>();
+    task.sourceDepth = input.at("SrcDepth").at(0).get<double>();
     task.grid = {input.at("RecvRange").at("Start"), input.at("RecvRange").at("End"), input.at("RecvRange").at("NRr"),
                  input.at("RecvDepth").at("Start"), input.at("RecvDepth").at("End"), input.at("RecvDepth").at("NRz")};
     const std::map<std::string, FieldMode> modes{
@@ -52,15 +52,15 @@ inline SectionInput InputFromReference(const nlohmann::json& input)
     } else if (bottomType == "vacuum") {
         task.solver.bottomBoundary = BottomBoundary::kVacuum;
     }
-    task.solver.stepM = input.at("deltas").get<double>();
-    task.solver.boxRangeM = input.at("Box").at("r").get<double>() * 1000.0;
-    task.solver.boxDepthM = input.at("Box").at("z").get<double>();
+    task.solver.step = input.at("deltas").get<double>();
+    task.solver.boxRange = input.at("Box").at("r").get<double>() * 1000.0;
+    task.solver.boxDepth = input.at("Box").at("z").get<double>();
     task.solver.rayCount = input.at("Angles").at("NumRays");
-    task.solver.minLaunchAngleDeg = input.at("Angles").at("Start");
-    task.solver.maxLaunchAngleDeg = input.at("Angles").at("End");
+    task.solver.minLaunchAngle = input.at("Angles").at("Start");
+    task.solver.maxLaunchAngle = input.at("Angles").at("End");
     const auto& sound = input.at("SSP").at("Dim1");
-    task.medium.soundSpeed.depthM = sound.at("Depth").get<std::vector<double>>();
-    task.medium.soundSpeed.speedMps = sound.at("C").get<std::vector<double>>();
+    task.medium.soundSpeed.depth = sound.at("Depth").get<std::vector<double>>();
+    task.medium.soundSpeed.speed = sound.at("C").get<std::vector<double>>();
     const auto& bottom = input.at("Boudnary").at("Bottom").at("halfspace");
     task.medium.bathymetry = {{}, {bottom.at("Depth")}};
     task.medium.bottomMaterials = {
@@ -71,8 +71,8 @@ inline SectionInput InputFromReference(const nlohmann::json& input)
     if (task.solver.verticalArray.enabled) {
         auto& array = task.solver.verticalArray;
         array.elementCount = vertical.at("ElementCount");
-        array.elementSpacingM = vertical.at("ElementSpacing");
-        array.steeringAngleDeg = vertical.at("SteerAngleDeg");
+        array.elementSpacing = vertical.at("ElementSpacing");
+        array.steeringAngle = vertical.at("SteerAngleDeg");
         array.normalizePower = vertical.at("NormalizePower");
         array.phaseSign = vertical.at("PhaseSign");
     }

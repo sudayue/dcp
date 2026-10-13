@@ -16,14 +16,13 @@
 #include "PluginShutdown.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
-#include "task_v9.pb.h"
+#include "task_execution_v10.pb.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskStream.h"
 
 namespace dcp::plugin {
 namespace {
 using Clock = std::chrono::steady_clock;
-constexpr std::uint32_t kProtocolVersion = protocol::v9::kExecutionProtocolVersion;
 
 }  // namespace
 
@@ -44,6 +43,11 @@ struct PluginTaskSubscription::State final : std::enable_shared_from_this<State>
         kConnecting,
         kReporting
     };
+    enum class ConfirmationCandidate
+    {
+        kOriginal,
+        kFallback
+    };
     struct Transfer
     {
         execution_contract::ExecutionAuthorization metadata;
@@ -54,7 +58,11 @@ struct PluginTaskSubscription::State final : std::enable_shared_from_this<State>
         // 通信关闭独立于业务返回和结果确认；真实算法退出由 Runtime/Tracker 维护。
         bool closed = false;
         bool acknowledged = false;
+        // 合法组合只有无报告、原报告、原报告及一次 Fail 的备选报告；备选必须伴随原报告。
+        // ACK 不带报告内容，候选仅在节点明确拒绝后切换；响应不确定时查询原任务。
         std::optional<TaskReport> result;
+        std::optional<TaskReport> fallbackResult;
+        ConfirmationCandidate candidate = ConfirmationCandidate::kOriginal;
     };
 
     State(PluginRuntime& runtime, std::shared_ptr<TaskStream> streams, PluginTaskSubscriptionOptions options)
@@ -117,7 +125,13 @@ struct PluginTaskSubscription::State final : std::enable_shared_from_this<State>
             if (transfer->delivery == Delivery::kResolved || transfer->acknowledged) {
                 return;
             }
-            transfer->result = std::move(report);
+            if (!transfer->result) {
+                transfer->result = std::move(report);
+            } else if (!transfer->fallbackResult) {
+                // resultReady 早于实际发送，原结果可能已经接管，也可能被一次传输失败替代。
+                // 两份有限元数据均保留，由节点严格确认真实接管的报告，不重发正文或执行。
+                transfer->fallbackResult = std::move(report);
+            }
             transfer->delivery = transfer->closed ? Delivery::kQueryPending : Delivery::kAwaitAcknowledgement;
         }
         Wake();
@@ -162,34 +176,39 @@ struct PluginTaskSubscription::State final : std::enable_shared_from_this<State>
                 fetchWait = std::min(fetchWait, std::chrono::milliseconds(20));
             }
         }
-        task::v9::FetchTaskRequest request;
-        request.set_protocol_version(kProtocolVersion);
+        task::v10::FetchTaskRequest request;
+
         request.set_plugin_instance_id(options.instanceId);
         request.set_plugin_endpoint(options.pluginEndpoint);
         request.set_fetch_id(pendingFetchId.value());
         request.set_expected_node_instance_id(nodeInstanceId);
-        request.set_wait_timeout_ms(static_cast<std::uint32_t>(fetchWait.count()));
-        task::v9::FetchTaskResponse response;
+        request.set_wait_timeout(static_cast<std::uint32_t>(fetchWait.count()));
+        task::v10::FetchTaskResponse response;
         brpc::Controller controller;
         controller.set_timeout_ms(Timeout(fetchWait + options.rpcTimeout));
         if (!BeginRpc(controller, Rpc::kFetching)) {
             return;
         }
-        task::v9::TaskInvocationService_Stub stub(&channel);
+        task::v10::PluginTaskService_Stub stub(&channel);
         if (queryOffer) {
-            stub.QueryTaskOffer(&controller, &request, &response, nullptr);
+            task::v10::QueryTaskOfferRequest query;
+            query.set_plugin_instance_id(request.plugin_instance_id());
+            query.set_plugin_endpoint(request.plugin_endpoint());
+            query.set_expected_node_instance_id(request.expected_node_instance_id());
+            query.set_fetch_id(request.fetch_id());
+            stub.QueryTaskOffer(&controller, &query, &response, nullptr);
         } else {
             stub.FetchTask(&controller, &request, &response, nullptr);
         }
         EndRpc();
-        if (controller.Failed() || response.protocol_version() != kProtocolVersion ||
-            !IsValidUuid(response.node_instance_id())) {
+        if (controller.Failed() || !IsValidUuid(response.node_instance_id())) {
             Backoff();
             return;
         }
         nodeInstanceId = response.node_instance_id();
-        if ((response.has_error() && response.has_task()) ||
-            (response.fetch_pending() && (response.has_error() || response.has_task()))) {
+        if (response.result_case() == task::v10::FetchTaskResponse::RESULT_NOT_SET ||
+            (response.has_fetch_pending() && !response.fetch_pending()) ||
+            (response.has_no_task() && !response.no_task())) {
             Backoff();
             return;
         }
@@ -199,15 +218,15 @@ struct PluginTaskSubscription::State final : std::enable_shared_from_this<State>
             return;
         }
         if (response.has_error()) {
-            task_stream::v9::DeliveryOutcome encoded;
-            encoded.set_protocol_version(kProtocolVersion);
+            task::v10::DeliveryOutcome encoded;
+
             encoded.set_request_id(pendingFetchId.value());
             *encoded.mutable_error() = response.error();
-            auto status = protocol::v9::TaskReportReadStatus::kInvalid;
-            protocol::v9::ReadTaskReport(
+            auto status = protocol::v10::TaskReportReadStatus::kInvalid;
+            protocol::v10::ReadTaskReport(
                 encoded, pendingFetchId.value(), {}, PayloadEncoding::kUnspecified, 0, &status
             );
-            if (status == protocol::v9::TaskReportReadStatus::kValid) {
+            if (status == protocol::v10::TaskReportReadStatus::kValid) {
                 pendingFetchId.reset();
             }
             Backoff();
@@ -219,20 +238,17 @@ struct PluginTaskSubscription::State final : std::enable_shared_from_this<State>
             return;
         }
         std::string error;
-        const auto maxInputBytes = runtime.Advertisement().definition.limits.maxInputBytes;
-        auto metadata = protocol::v9::ReadStreamAuthorization(response.task(), maxInputBytes, error);
-        auto encoding = protocol::v9::ReadPayloadEncoding(response.output_encoding());
-        if (!metadata || !encoding || response.task().expected_instance_id() != options.instanceId ||
-            metadata->binding.pluginInstanceId != options.instanceId ||
-            metadata->binding.nodeInstanceId != nodeInstanceId || metadata->requesterInstanceId != nodeInstanceId) {
+        const auto maxInputSize = runtime.Advertisement().definition.limits.maxInputSize;
+        auto metadata = protocol::v10::ReadStreamAuthorization(response.task(), maxInputSize, error);
+        if (!metadata || metadata->binding.pluginInstanceId != options.instanceId ||
+            metadata->binding.nodeInstanceId != nodeInstanceId) {
             ERRLOG("插件领取的任务绑定或编码非法：%s", error.c_str());
             Backoff();
             return;
         }
         const auto* operation =
             FindPluginOperation(runtime.Advertisement().definition.operations, metadata->selection.operation);
-        if (!operation || operation->outputEncoding != *encoding ||
-            operation->inputEncoding != metadata->inputEncoding) {
+        if (!operation || operation->inputEncoding != metadata->inputEncoding) {
             ERRLOG("插件领取的操作编码与本实例发布不一致");
             Backoff();
             return;
@@ -240,9 +256,9 @@ struct PluginTaskSubscription::State final : std::enable_shared_from_this<State>
         pendingFetchId.reset();
         auto transfer = std::make_shared<Transfer>();
         transfer->metadata = std::move(*metadata);
-        transfer->outputEncoding = *encoding;
+        transfer->outputEncoding = operation->outputEncoding;
         // 长轮询等待不消耗尚未发布任务的预算；一次冻结本地期限，执行授权再核对节点权威期限。
-        transfer->deadline = Clock::now() + std::chrono::milliseconds(transfer->metadata.remainingTimeoutMs);
+        transfer->deadline = Clock::now() + std::chrono::milliseconds(transfer->metadata.remainingTimeout);
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (fetchClosed || !transfers.emplace(transfer->metadata.binding.taskId, transfer).second) {
@@ -261,61 +277,57 @@ struct PluginTaskSubscription::State final : std::enable_shared_from_this<State>
         } else {
             rejection = std::make_shared<TaskOutcome>(std::move(std::get<TaskOutcome>(prepared)));
         }
-        TaskStreamContext context;
-        context.requestId = transfer->metadata.requestId;
-        context.selection = transfer->metadata.selection;
-        context.inputEncoding = transfer->metadata.inputEncoding;
-        context.outputEncoding = transfer->outputEncoding;
-        context.pluginInstanceId = options.instanceId;
-        context.inputBytes = transfer->metadata.inputBytes;
-        context.maxInputBytes = transfer->metadata.inputBytes == 0 ? 1 : transfer->metadata.inputBytes;
-        context.maxResultBytes = transfer->metadata.maxResultBytes;
-        context.deadline = task ? task->Deadline() : transfer->deadline;
+        TaskStreamContract contract;
+        contract.request.requestId = transfer->metadata.requestId;
+        contract.selection = transfer->metadata.selection;
+        contract.inputEncoding = transfer->metadata.inputEncoding;
+        contract.outputEncoding = transfer->outputEncoding;
+        contract.pluginInstanceId = options.instanceId;
+        contract.request.inputSize = transfer->metadata.inputSize;
+        contract.request.maxInputSize = transfer->metadata.inputSize == 0 ? 1 : transfer->metadata.inputSize;
+        contract.request.maxResultSize = transfer->metadata.maxResultSize;
+        contract.request.deadline = task ? task->Deadline() : transfer->deadline;
+        TaskStreamExecutorCallbacks callbacks;
         if (rejection) {
-            context.admitInput = [rejection](std::size_t) -> std::optional<execution_contract::ExecutionFailure> {
+            callbacks.admitInput = [rejection](std::size_t) -> std::optional<execution_contract::ExecutionFailure> {
                 return std::get<execution_contract::ExecutionFailure>(rejection->value);
             };
         }
-        context.resultConfirmed = [state = shared_from_this(), transfer] { state->Acknowledged(transfer); };
-        context.resultReady = [state = shared_from_this(), transfer](TaskReport report) {
+        callbacks.resultConfirmed = [state = shared_from_this(), transfer] { state->Acknowledged(transfer); };
+        callbacks.resultReady = [state = shared_from_this(), transfer](TaskReport report) {
             state->Returned(transfer, std::move(report));
         };
-        context.closed = [state = shared_from_this(), transfer] { state->Closed(transfer); };
+        callbacks.closed = [state = shared_from_this(), transfer] { state->Closed(transfer); };
+        callbacks.execute = [task, rejection](TaskRequest input, TaskDone done) {
+            if (task) {
+                task->Execute(std::move(input.input), std::move(done));
+            } else {
+                done({std::get<execution_contract::ExecutionFailure>(rejection->value), rejection->message});
+            }
+        };
         brpc::Controller controller;
         controller.set_timeout_ms(
-            Timeout(std::chrono::duration_cast<std::chrono::milliseconds>(context.deadline - Clock::now()))
+            Timeout(std::chrono::duration_cast<std::chrono::milliseconds>(contract.request.deadline - Clock::now()))
         );
-        auto session = streams->CreateReceiver(
-            controller, std::move(context),
-            [task, rejection](TaskRequest input, TaskDone done) {
-                if (task) {
-                    task->Execute(std::move(input.input), std::move(done));
-                } else {
-                    done({std::get<execution_contract::ExecutionFailure>(rejection->value), rejection->message});
-                }
-            }
-        );
+        auto session = streams->CreateReceiver(controller, std::move(contract), std::move(callbacks));
         if (!session) {
             Closed(transfer);
             return;
         }
-        task_stream::v9::TaskStreamOpenRequest request;
-        request.set_protocol_version(kProtocolVersion);
+        task::v10::BoundTaskHeader request;
+
         auto invocation = transfer->metadata;
         invocation.requesterInstanceId = options.instanceId;
-        protocol::v9::WriteStreamAuthorization(
-            invocation, transfer->metadata.binding.nodeInstanceId, request.mutable_invocation()
-        );
-        task_stream::v9::TaskStreamOpenResponse response;
+        protocol::v10::WriteStreamAuthorization(invocation, transfer->metadata.binding.nodeInstanceId, &request);
+        task::v10::BoundTaskResponse response;
         if (!BeginRpc(controller, Rpc::kConnecting)) {
             session->FailHandshake("插件订阅正在停止输入握手");
             return;
         }
-        task::v9::TaskInvocationService_Stub stub(&channel);
+        task::v10::PluginTaskService_Stub stub(&channel);
         stub.FetchTaskStream(&controller, &request, &response, nullptr);
         EndRpc();
-        if (controller.Failed() || response.protocol_version() != kProtocolVersion || !response.accepted() ||
-            response.has_error()) {
+        if (controller.Failed() || !response.has_remaining_timeout() || response.has_error()) {
             session->FailHandshake("插件领取输入握手失败：" + controller.ErrorText());
         }
     }
@@ -324,52 +336,58 @@ struct PluginTaskSubscription::State final : std::enable_shared_from_this<State>
         bool resolved = false;
         bool retryReport = false;
         bool acknowledged = false;
+        bool reportRejected = false;
+        ConfirmationCandidate candidate;
         std::optional<TaskReport> result;
         {
             std::lock_guard<std::mutex> lock(mutex);
             acknowledged = transfer->acknowledged;
-            result = transfer->result;
+            candidate = transfer->candidate;
+            result = candidate == ConfirmationCandidate::kOriginal ? transfer->result : transfer->fallbackResult;
         }
         brpc::Controller controller;
         controller.set_timeout_ms(Timeout(options.rpcTimeout));
         BeginRpc(controller, Rpc::kReporting);
-        task::v9::TaskInvocationService_Stub stub(&channel);
+        task::v10::PluginTaskService_Stub stub(&channel);
         if (pending == Delivery::kReportPending) {
             if (!result) {
                 throw std::logic_error("结果确认记录缺少已返回的有限元数据");
             }
-            task::v9::ReportTaskResultRequest request;
-            request.set_protocol_version(kProtocolVersion);
+            task::v10::ReportTaskResultRequest request;
+
             request.set_task_id(transfer->metadata.binding.taskId);
             request.set_plugin_instance_id(options.instanceId);
             request.set_expected_node_instance_id(transfer->metadata.binding.nodeInstanceId);
-            protocol::v9::WriteTaskReport(
+            protocol::v10::WriteTaskReport(
                 transfer->metadata.requestId, transfer->metadata.selection, transfer->outputEncoding,
                 options.instanceId, *result, request.mutable_outcome()
             );
-            execution::v9::ExecutionControlResponse response;
+            execution::v10::ExecutionControlResponse response;
             stub.ReportTaskResult(&controller, &request, &response, nullptr);
-            resolved = !controller.Failed() && response.protocol_version() == kProtocolVersion && response.accepted();
+            resolved = !controller.Failed() && response.accepted();
+            reportRejected = !controller.Failed() && !response.accepted();
         } else {
-            task::v9::QueryTaskDeliveryRequest request;
-            request.set_protocol_version(kProtocolVersion);
+            task::v10::QueryTaskDeliveryRequest request;
+
             request.set_task_id(transfer->metadata.binding.taskId);
             request.set_plugin_instance_id(options.instanceId);
             request.set_expected_node_instance_id(transfer->metadata.binding.nodeInstanceId);
-            task::v9::QueryTaskDeliveryResponse response;
+            task::v10::QueryTaskDeliveryResponse response;
             stub.QueryTaskDelivery(&controller, &request, &response, nullptr);
-            if (!controller.Failed() && response.protocol_version() == kProtocolVersion) {
-                resolved = !response.found() || response.state() == task::v9::RESULT_CONFIRMED ||
-                           response.state() == task::v9::DELIVERY_CANCELLED;
-                retryReport = response.found() && (response.state() == task::v9::RESULT_RECEIVED ||
-                                                   (response.state() == task::v9::AUTHORIZED && acknowledged));
+            if (!controller.Failed()) {
+                resolved = (response.has_state() && response.state() == task::v10::UNKNOWN) ||
+                           response.state() == task::v10::RESULT_CONFIRMED ||
+                           response.state() == task::v10::DELIVERY_CANCELLED;
+                retryReport = response.has_state() && (response.state() == task::v10::RESULT_RECEIVED ||
+                                                       (response.state() == task::v10::AUTHORIZED && acknowledged));
             }
         }
         EndRpc();
         {
             std::lock_guard<std::mutex> lock(mutex);
             // 已完整交付后只重确认元数据；没有 ACK 时不能从失联推导交付成功。
-            const auto confirmationDeadline = std::min(transfer->deadline, options.shutdown->Deadline());
+            // 已接管结果的有限元数据确认独立于计算期限；占用有界槽直到确认或宿主停止期限。
+            const auto confirmationDeadline = options.shutdown->Deadline();
             if (resolved || Clock::now() >= confirmationDeadline) {
                 if (!resolved) {
                     WARNLOG(
@@ -379,6 +397,14 @@ struct PluginTaskSubscription::State final : std::enable_shared_from_this<State>
                 }
                 transfer->delivery = Delivery::kResolved;
             } else {
+                if (reportRejected) {
+                    if (candidate == ConfirmationCandidate::kOriginal && transfer->fallbackResult) {
+                        transfer->candidate = ConfirmationCandidate::kFallback;
+                        retryReport = true;
+                    } else {
+                        transfer->candidate = ConfirmationCandidate::kOriginal;
+                    }
+                }
                 transfer->delivery = retryReport ? Delivery::kReportPending : Delivery::kQueryPending;
                 transfer->retryAt = Clock::now() + options.retryBackoff;
             }
@@ -412,7 +438,7 @@ struct PluginTaskSubscription::State final : std::enable_shared_from_this<State>
                     auto retryAt = Clock::time_point::max();
                     for (const auto& [id, transfer] : transfers) {
                         (void)id;
-                        const auto confirmationDeadline = std::min(transfer->deadline, options.shutdown->Deadline());
+                        const auto confirmationDeadline = options.shutdown->Deadline();
                         if ((transfer->delivery == Delivery::kReportPending ||
                              transfer->delivery == Delivery::kQueryPending) &&
                             (transfer->retryAt <= Clock::now() || confirmationDeadline <= Clock::now())) {

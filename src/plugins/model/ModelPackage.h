@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-#include "contracts/PluginId.h"
+#include "contracts/PluginContract.h"
 
 namespace dcp::plugin {
 
@@ -35,12 +35,12 @@ struct ModelPackage
     std::string runtimeVersion;
     std::string normalizedName;
     std::string packageDigest;
-    std::optional<PluginId> declaredIdentity;
+    std::optional<std::string> declaredIdentity;
     std::string functionName;
     std::vector<std::string> algorithms;
     ModelAbi abi = ModelAbi::kStringRef;
-    std::size_t maxPayloadBytes = 16 * 1024 * 1024;
-    std::size_t maxResultBytes = 64 * 1024 * 1024;
+    std::size_t maxPayloadSize = 16 * 1024 * 1024;  ///< Model 单次输入正文容量上限，单位字节。
+    std::size_t maxResultSize = 64 * 1024 * 1024;   ///< Model 单次结果容量上限，单位字节。
     std::size_t maxRunning = 1;
     std::size_t maxQueued = 64;
 
