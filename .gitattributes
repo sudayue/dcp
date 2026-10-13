@@ -1,0 +1,3 @@
+# 固定外部快照及补丁上下文保持原始字节；手写代码继续使用默认空白检查。
+resources/fastaf/snapshot/** -text -whitespace
+resources/fastaf/patches/** -text -whitespace

@@ -6,3 +6,4 @@ target_include_directories(dcp_acoustic_types INTERFACE ${PROJECT_SOURCE_DIR}/sr
 add_subdirectory(environment)
 add_subdirectory(acoustic)
 add_subdirectory(prepared_field)
+include("${PROJECT_SOURCE_DIR}/cmake/DcpFastAfModel.cmake")
