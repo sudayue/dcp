@@ -67,7 +67,7 @@ suite 从当前 CTest 标签和统一测试命名动态生成；空匹配会失�
 
 ## 本地运行
 
-所有核心进程只接受一个配置参数：
+核心进程推荐通过实例配置文件启动：
 
 ```bash
 ./build/debug/bin/dcp_platform --config=config/platform.yaml
@@ -80,6 +80,11 @@ suite 从当前 CTest 标签和统一测试命名动态生成；空匹配会失�
 ./build/debug/bin/dcp_model --config=/path/to/model-instance.yaml
 ./build/debug/bin/dcp_acoustic --config=/path/to/acoustic-instance.yaml
 ```
+
+运行配置只保留部署地址、名称、路径和必要用户选择：Platform 的角色与插件依赖授权、Model 的开放操作和机器并发上限、
+声学求解线程、日志等级与终端输出。心跳、期限、RPC 线程、队列、输入/结果/缓存额度和日志滚动均由代码或模型包合同确定。
+调整静态策略应修改所属代码并验证对应行为；配置模板只写运行字段，旧模板删除不再读取的策略项。
+加载器忽略未读取的键，运行字段和固定策略见 [配置参考](docs/reference.md#3-配置)。
 
 ## 打包与安装
 

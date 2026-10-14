@@ -1,7 +1,6 @@
 /** @file ModelMain.cpp
  * @brief 外部 Model 包的正式 v10 插件进程入口。
  */
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -37,16 +36,7 @@ DEFINE_string(listen_endpoint, "", "本实例监听的固定 endpoint");
 DEFINE_string(advertise_endpoint, "", "Platform 执行节点可连接的本实例 endpoint");
 DEFINE_string(platform_endpoint, "", "接收登记和续租的 Platform 执行节点 endpoint");
 DEFINE_string(instance_name, "", "运维实例展示名，缺失时使用 plugin_id");
-DEFINE_uint64(rpc_threads, 4, "RPC 服务线程数");
 DEFINE_int64(max_running, -1, "执行槽上限，-1 继承包声明；只能降低");
-DEFINE_int64(max_queued, -1, "排队数量上限，-1 继承声明，0 禁止排队");
-DEFINE_int64(max_queued_size, -1, "排队输入总字节上限，-1 继承声明");
-DEFINE_int64(max_input_size, -1, "单次输入上限，单位字节；-1 继承声明");
-DEFINE_int64(max_result_size, -1, "单次结果上限，单位字节；-1 继承声明");
-DEFINE_int64(execution_timeout, 120000, "实际执行的故障看门狗期限，单位毫秒；0 禁用；独立于每次调用期限");
-DEFINE_int64(shutdown_timeout, 5000, "停止排空期限，单位毫秒");
-DEFINE_int64(heartbeat_interval, 5000, "登记续租周期，单位毫秒");
-DEFINE_int64(registration_timeout, 3000, "单次登记控制面 RPC 期限，单位毫秒");
 DEFINE_string(log_file, "./logs/model.log", "运行日志文件路径");
 
 namespace {
@@ -133,19 +123,7 @@ dcp::plugin::PluginProcessOptions ProcessOptions()
     options.advertiseEndpoint = FLAGS_advertise_endpoint;
     options.platformEndpoint = FLAGS_platform_endpoint;
     options.instanceName = FLAGS_instance_name;
-    if (FLAGS_rpc_threads > std::numeric_limits<std::size_t>::max()) {
-        throw std::invalid_argument("RPC 线程数超出本平台范围");
-    }
-    options.rpcThreads = static_cast<std::size_t>(FLAGS_rpc_threads);
-    options.executionTimeout = std::chrono::milliseconds(FLAGS_execution_timeout);
-    options.shutdownTimeout = std::chrono::milliseconds(FLAGS_shutdown_timeout);
-    options.heartbeatInterval = std::chrono::milliseconds(FLAGS_heartbeat_interval);
-    options.registrationTimeout = std::chrono::milliseconds(FLAGS_registration_timeout);
     options.maxRunning = ReadLimit(FLAGS_max_running);
-    options.maxQueued = ReadLimit(FLAGS_max_queued);
-    options.maxQueuedSize = ReadLimit(FLAGS_max_queued_size);
-    options.maxInputSize = ReadLimit(FLAGS_max_input_size);
-    options.maxResultSize = ReadLimit(FLAGS_max_result_size);
     return options;
 }
 
@@ -154,12 +132,11 @@ int Run()
     if (!FLAGS_config.empty()) {
         dcp::plugin::ApplyPluginProcessConfig(
             FLAGS_config,
-            {"listen_endpoint", "advertise_endpoint", "platform_endpoint", "instance_name", "execution_timeout",
-             "shutdown_timeout", "rpc_threads", "max_running", "max_queued", "max_queued_size", "max_input_size",
-             "max_result_size", "heartbeat_interval", "registration_timeout"},
+            {"listen_endpoint", "advertise_endpoint", "platform_endpoint", "instance_name", "max_running"},
             FLAGS_plugin_db, FLAGS_log_file
         );
         const dcp::YamlReader reader(FLAGS_config);
+        static_cast<void>(dcp::log::LoadLogConfig(reader));
         if (gflags::GetCommandLineFlagInfoOrDie("plugin_id").is_default) {
             reader.Fill("plugin_id", FLAGS_plugin_id);
         }

@@ -24,10 +24,7 @@ FastAcousticConfiguration ReadFastAcousticConfiguration(
     }
     if (!configPath.empty()) {
         const YamlReader reader(configPath);
-        reader.RequireKeys(
-            {"instance_name", "plugin_db", "listen_endpoint", "advertise_endpoint", "platform_endpoint",
-             "solver_threads", "payload_directory", "log_file", "snapshot_directory"}
-        );
+        reader.Fill("solver_threads", result.solverThreads);
         result.snapshots.directory =
             reader.GetOr<std::string>("snapshot_directory", result.snapshots.directory.string());
     }

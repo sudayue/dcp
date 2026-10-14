@@ -1,4 +1,5 @@
-/** @brief 插件实例 YAML 的公共参数、期限与容量校验。 */
+/** @brief 插件实例 YAML 的部署边界与内部策略校验。 */
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -12,19 +13,6 @@
 
 namespace dcp::plugin {
 namespace {
-constexpr auto kCurrentUnitOptions = R"yaml(max_retained_input_size: 1048576
-max_call_input_size: 524288
-max_payload_cache_size: 33554432
-max_queued_size: 4096
-max_input_size: 2048
-max_result_size: 8192
-heartbeat_interval: 11
-registration_retry_backoff: 7
-registration_timeout: 12
-execution_timeout: 0
-shutdown_timeout: 13
-)yaml";
-
 class PluginProcessOptionsTest : public ::testing::Test
 {
 protected:
@@ -42,74 +30,134 @@ protected:
     std::filesystem::path m_path;
 };
 
-TEST_F(PluginProcessOptionsTest, LoadsPayloadCacheAndRejectsLegacyDataKeys)
+TEST_F(PluginProcessOptionsTest, LoadsPayloadLocationWithoutReadingOldDataKeys)
 {
-    const auto options = Read("payload_directory: /tmp/payload\nmax_payload_cache_size: 33554432\n");
+    const auto options = Read("payload_directory: /tmp/payload\nplugin_db: db/plugin.db\nlog_file: model.log\n");
     EXPECT_EQ(options.payloadDirectory, "/tmp/payload");
-    EXPECT_EQ(options.maxPayloadCacheSize, 33554432U);
-    EXPECT_THROW(Read("temporary_data_directory: /tmp/old\n"), std::invalid_argument);
-    EXPECT_THROW(Read("max_temporary_data_bytes: 33554432\n"), std::invalid_argument);
+    EXPECT_EQ(options.maxPayloadCacheSize, 1024U * 1024 * 1024);
+    EXPECT_EQ(Read("temporary_data_directory: /tmp/old\n").payloadDirectory, "data/plugin_payload");
+    EXPECT_EQ(Read("max_temporary_data_bytes: 33554432\n").maxPayloadCacheSize, 1024U * 1024 * 1024);
 }
 
 TEST_F(PluginProcessOptionsTest, ExplicitEmptyOrNullEnabledOperationsFail)
 {
     EXPECT_THROW(Read("enabled_operations: []\n"), std::invalid_argument);
     EXPECT_THROW(Read("enabled_operations: null\n"), std::runtime_error);
-    const auto options = Read("enabled_operations: [echo.copy]\nmax_live_sessions: 3\n");
+    const auto options = Read("enabled_operations: [echo.copy]\n");
     EXPECT_EQ(options.enabledOperations, (std::vector<std::string>{"echo.copy"}));
-    EXPECT_EQ(options.maxLiveSessions, 3U);
+    EXPECT_EQ(options.maxLiveSessions, 64U);
 }
-TEST_F(PluginProcessOptionsTest, RejectsLegacyWorkerEndpoint)
+TEST_F(PluginProcessOptionsTest, KeepsPlatformEndpointWhenOldWorkerEndpointIsPresent)
 {
-    EXPECT_THROW(Read("worker_endpoint: 127.0.0.1:8000\n"), std::invalid_argument);
-    EXPECT_EQ(Read().platformEndpoint, "127.0.0.1:8000");
+    EXPECT_EQ(Read("worker_endpoint: 127.0.0.1:9999\n").platformEndpoint, "127.0.0.1:8000");
 }
-TEST_F(PluginProcessOptionsTest, LoadsLimitsAndCooperativeThreadBudget)
+TEST_F(PluginProcessOptionsTest, LoadsMachineRunningBudgetWithoutReadingSolverThreads)
 {
-    const auto value =
-        Read("solver_threads: 2\nmax_running: 1\nmax_queued: 0\nmax_input_size: 2048\nexecution_timeout: 0\n");
+    const auto value = Read("solver_threads: 2\nmax_running: 1\n");
     EXPECT_EQ(value.instanceName, "node01");
-    EXPECT_EQ(value.allowedThreads, 2U);
+    EXPECT_EQ(value.allowedThreads, 1U);
     EXPECT_EQ(value.maxRunning, 1U);
-    EXPECT_EQ(value.maxQueued, 0U);
-    EXPECT_EQ(value.maxInputSize, 2048U);
-    EXPECT_EQ(value.executionTimeout.count(), 0);
+    EXPECT_FALSE(value.maxQueued);
+    EXPECT_FALSE(value.maxInputSize);
+    EXPECT_EQ(value.executionTimeout, std::chrono::seconds(120));
 }
-TEST_F(PluginProcessOptionsTest, RejectsInvalidCapacityAndTimeout)
+TEST_F(PluginProcessOptionsTest, RejectsInvalidMachineBudgets)
 {
-    for (const auto* extra :
-         {"max_input_size: -1\n", "max_result_size: 0\n", "rpc_threads: 0\n", "shutdown_timeout: 0\n",
-          "execution_timeout: -1\n", "max_running: null\n"}) {
+    for (const auto* extra : {"max_running: -1\n", "max_running: 0\n", "max_running: null\n"}) {
         SCOPED_TRACE(extra);
         EXPECT_THROW(Read(extra), std::exception);
     }
 }
-TEST_F(PluginProcessOptionsTest, LoadsEveryRenamedCapacityAndDurationWithoutUsingDefaults)
+TEST_F(PluginProcessOptionsTest, KeepsProductionPoliciesWithoutYamlOverrides)
 {
-    const auto options = Read(kCurrentUnitOptions);
-    EXPECT_EQ(options.maxRetainedInputSize, 1048576U);
-    EXPECT_EQ(options.maxCallInputSize, 524288U);
-    EXPECT_EQ(options.maxPayloadCacheSize, 33554432U);
-    EXPECT_EQ(options.maxQueuedSize, 4096U);
-    EXPECT_EQ(options.maxInputSize, 2048U);
-    EXPECT_EQ(options.maxResultSize, 8192U);
-    EXPECT_EQ(options.heartbeatInterval.count(), 11);
-    EXPECT_EQ(options.registrationRetryBackoff.count(), 7);
-    EXPECT_EQ(options.registrationTimeout.count(), 12);
-    EXPECT_EQ(options.executionTimeout.count(), 0);
-    EXPECT_EQ(options.shutdownTimeout.count(), 13);
+    const auto options = Read();
+    EXPECT_EQ(options.rpcThreads, 4U);
+    EXPECT_EQ(options.maxLiveSessions, 64U);
+    EXPECT_EQ(options.maxRetainedInputSize, 64U * 1024 * 1024);
+    EXPECT_EQ(options.maxCallInputSize, 64U * 1024 * 1024);
+    EXPECT_EQ(options.maxCallWindow, 4U);
+    EXPECT_EQ(options.maxPayloadCacheSize, 1024U * 1024 * 1024);
+    EXPECT_FALSE(options.maxQueuedSize);
+    EXPECT_FALSE(options.maxInputSize);
+    EXPECT_FALSE(options.maxResultSize);
+    EXPECT_EQ(options.heartbeatInterval, std::chrono::seconds(5));
+    EXPECT_EQ(options.registrationRetryBackoff, std::chrono::seconds(1));
+    EXPECT_EQ(options.registrationTimeout, std::chrono::seconds(3));
+    EXPECT_EQ(options.executionTimeout, std::chrono::seconds(120));
+    EXPECT_EQ(options.shutdownTimeout, std::chrono::seconds(5));
 }
-TEST_F(PluginProcessOptionsTest, RejectsRemovedUnitKeysIncludingNullAndMixedCurrentKeys)
+TEST_F(PluginProcessOptionsTest, KeepsStaticDefaultsWhenUnusedPolicyKeysArePresent)
 {
-    for (const auto* legacyKey :
-         {"max_retained_input_bytes", "max_call_input_bytes", "max_payload_cache_bytes", "max_queued_bytes",
-          "max_input_bytes", "max_result_bytes", "heartbeat_interval_ms", "registration_retry_backoff_ms",
-          "registration_timeout_ms", "execution_timeout_ms", "shutdown_timeout_ms"}) {
-        SCOPED_TRACE(legacyKey);
-        EXPECT_THROW(Read(std::string(legacyKey) + ": 2048\n"), std::invalid_argument);
-        EXPECT_THROW(Read(std::string(legacyKey) + ": null\n"), std::invalid_argument);
-        // 同一份已验证的新配置含全部对应新键，避免其它容量关系无效替代旧键拒绝。
-        EXPECT_THROW(Read(std::string(legacyKey) + ": 2048\n" + kCurrentUnitOptions), std::invalid_argument);
+    for (const auto* key :
+         {"solver_threads",
+          "rpc_threads",
+          "max_live_sessions",
+          "max_retained_input_size",
+          "max_call_input_size",
+          "max_call_window",
+          "max_payload_cache_size",
+          "max_queued",
+          "max_queued_size",
+          "max_input_size",
+          "max_result_size",
+          "heartbeat_interval",
+          "registration_retry_backoff",
+          "registration_timeout",
+          "execution_timeout",
+          "shutdown_timeout",
+          "max_retained_input_bytes",
+          "max_call_input_bytes",
+          "max_payload_cache_bytes",
+          "max_queued_bytes",
+          "max_input_bytes",
+          "max_result_bytes",
+          "heartbeat_interval_ms",
+          "registration_retry_backoff_ms",
+          "registration_timeout_ms",
+          "execution_timeout_ms",
+          "shutdown_timeout_ms",
+          "solver_thread",
+          "plugin_id",
+          "model_dir",
+          "snapshot_directory"}) {
+        for (const auto* value : {"2048", "null"}) {
+            SCOPED_TRACE(std::string(key) + ": " + value);
+            const auto options = Read(std::string(key) + ": " + value + "\n");
+            EXPECT_EQ(options.rpcThreads, 4U);
+            EXPECT_EQ(options.allowedThreads, 1U);
+            EXPECT_EQ(options.maxLiveSessions, 64U);
+            EXPECT_EQ(options.maxRetainedInputSize, 64U * 1024 * 1024);
+            EXPECT_EQ(options.maxCallInputSize, 64U * 1024 * 1024);
+            EXPECT_EQ(options.maxCallWindow, 4U);
+            EXPECT_EQ(options.maxPayloadCacheSize, 1024U * 1024 * 1024);
+            EXPECT_EQ(options.heartbeatInterval, std::chrono::seconds(5));
+            EXPECT_EQ(options.registrationRetryBackoff, std::chrono::seconds(1));
+            EXPECT_EQ(options.registrationTimeout, std::chrono::seconds(3));
+            EXPECT_EQ(options.executionTimeout, std::chrono::seconds(120));
+            EXPECT_EQ(options.shutdownTimeout, std::chrono::seconds(5));
+            EXPECT_FALSE(options.maxQueued);
+            EXPECT_FALSE(options.maxQueuedSize);
+            EXPECT_FALSE(options.maxInputSize);
+            EXPECT_FALSE(options.maxResultSize);
+        }
+    }
+}
+TEST_F(PluginProcessOptionsTest, LeavesProcessSpecificFieldsToConcreteProgram)
+{
+    std::ofstream(m_path) << "instance_name: node01\nlisten_endpoint: 127.0.0.1:9000\n"
+                             "advertise_endpoint: 127.0.0.1:9000\nplugin_id: model.test.1\nmodel_dir: models/test\n";
+    EXPECT_EQ(ReadPluginProcessOptions(YamlReader(m_path)).instanceName, "node01");
+}
+TEST_F(PluginProcessOptionsTest, LoadsDiagnosticLoggingWithoutReadingRollingPolicies)
+{
+    const auto options = Read("logging:\n  level: DEBUG\n  console: true\n");
+    EXPECT_EQ(options.logging.level, "DEBUG");
+    EXPECT_TRUE(options.logging.console);
+    for (const auto* key : {"max_size", "max_files", "unknown"}) {
+        SCOPED_TRACE(key);
+        const auto defaults = Read("logging:\n  " + std::string(key) + ": null\n");
+        EXPECT_EQ(defaults.logging.maxSize, 50U * 1024 * 1024);
+        EXPECT_EQ(defaults.logging.maxFiles, 5U);
     }
 }
 TEST_F(PluginProcessOptionsTest, RejectsMissingRequiredIdentityAndEndpoint)

@@ -2,6 +2,9 @@
 
 一个 dcp_platform 程序支持 combined/control/execution；算法始终在独立插件进程中执行。
 PlatformOptions 的角色能力规则同时用于配置校验与 PlatformApp 装配。
+实例 YAML 只开放角色、地址、路径及插件主机/跨插件授权选择。
+期限、心跳、清理、诊断长度、接纳与存储额度采用代码中的固定策略，不从 YAML 读取。
+正文与结果等独立资源限额继续生效；移除 YAML 覆盖入口不会移除这些容量约束。
 
 | 目录 | 维护入口与职责 |
 |---|---|
@@ -19,8 +22,8 @@ HttpServer 拥有按值请求/响应处理器，借用 ControlRuntime 中先构�
 DCP 按原始 URL 分派，客户端 HTTP v4 路径不变，不使用 REST 映射。
 请求头阶段按 Plugins、Jobs、Download 入口组分别接纳，完整接收成功后才交付业务，探针不占业务额度。
 Download 的回调及首块准备结束后归还入口额度；FileLease 下载许可持续覆盖发送尾部，
-platform.results.max_downloads 默认 16，与入口组接纳上限分别控制容量。
-旧 HTTP 工作线程和待处理队列配置已移除；receive_timeout 恢复为从请求头进入 DCP 起算的正文接收绝对期限。
+结果下载上限固定为 16，与入口组接纳上限分别控制容量。
+正文接收绝对期限固定为 60 秒，从请求头进入 DCP 起算。
 两个 Server 共享进程 bthread 调度，rpc_threads 仅为提示，HTTP Server 不另行增加工作线程提示。
 单正文应用上限 64 MiB；已知长度头阶段校验并预留声明长度，chunked 按实际增量申请 256 MiB 共享逻辑正文预算。
 预算覆盖接收预留与 DCP 正文处理尾部，不含 brpc/socket 缓冲或字符串扩容暂态，不构成进程 RSS 硬上限。
@@ -68,7 +71,7 @@ PlatformApp、NodeSession、NodeProjection 和 ExecutionControlChannels 直接�
 启动/停止串行，失败回滚保留未排空整代，关闭新准入并拒绝重启；停止中保留取消、状态与退出报告接口。
 节点与插件替换按 endpoint+UUID 隔离，重新登记不重放计算。协议为 HTTP v4/RPC v10。
 插件主动登记经字段与完整广告校验后提交实时目录，冻结声明变化拒绝；没有插件反向 Probe。
-内部 WorkerProbe 与 platform.node_rpc.probe_timeout_ms 保留，用于节点管理。
+内部 WorkerProbe 保留，用于节点管理，其通信期限由代码维护。
 目录平铺不合并构建角色：每个域按实际需要拥有 values、状态和 transport 目标；application 装配所有端口。
 
 公共执行/身份/编码合同来自 contracts，纯正文与读取权来自 infra/payload、infra/storage，

@@ -60,11 +60,14 @@ Cerveny 波束只接受已实现的 Fill、Minimum、WKB 宽度。字段及数�
 代码固定队列 64 MiB、磁盘 1 GiB、保留 1 小时。
 停机丢弃尚未开始的快照，等待正在执行的 IO。
 
-实例 YAML 仅接受 `instance_name`、`plugin_db`、三个 endpoint、`solver_threads`（1–8）、
-`payload_directory`、`log_file` 和 `snapshot_directory`。单操作、`max_running=1`、执行/停止期限、
-工作与传输额度、快照开关/队列/磁盘/保留期都由代码定义，不提供客户覆盖。旧 `enabled_operations`、
-`max_*`、`solver_work_size`、`snapshot.*`、期限键及未知键明确报错；部署需删除这些旧配置，
-将原 `snapshot.directory` 迁移到 `snapshot_directory`。物理请求的 `NumThreads` 仍按实例和本次 Runtime 配额限幅。
+实例 YAML 的部署字段为 `instance_name`、`plugin_db`、三个 endpoint、`solver_threads`（1–8）、
+`payload_directory`、`log_file`、`snapshot_directory` 与 `logging.level/console`。单操作、`max_running=1`、执行/停止期限、
+工作与传输额度、快照开关/队列/磁盘/保留期都由代码定义，不提供客户覆盖。
+实例仍须满足固定操作与单求解并发合同，不支持 `enabled_operations` 或 `max_running` 覆盖。
+其他字段不读取；部署应删除旧策略字段，并将原 `snapshot.directory` 迁移到 `snapshot_directory`。
+物理请求的 `NumThreads` 仍按实例和本次 Runtime 配额限幅。
+具体入口只建立一次 FastAcousticConfiguration，将同一 solver_threads 交给宿主执行预算与常驻求解池。
+加载器捕获该配置值并交给 CreateFastAcousticPlugin，装配期间不再读取实例 YAML；快照目录仍由实例名与监听地址派生，或使用显式部署目录。
 
 插件耗时日志使用单调时钟，包含：
 

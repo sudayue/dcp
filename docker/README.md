@@ -42,7 +42,9 @@ build/release/verification/aarch64-artifacts.json。Python 脚本不作为 ELF �
 
 平台配置安装于 `/opt/dcp/conf/platform.yaml`；三角色样例位于 `conf/examples/platform/`。
 插件实例配置安装于 `/opt/dcp/conf/plugins/<组件>/`。示例需复制为实例 YAML，设置稳定的监听/
-公告/节点端点、唯一实例名、日志和停止期限。路径相对 `/opt/dcp`。host 网络须避免端口重复。
+公告/节点端点、唯一实例名和日志路径；内部容量、心跳、执行及停止期限由代码固定。
+Model 可按机器资源设置不超过包发布合同的 `max_running`；
+Model 的输入、结果和排队容量遵循包发布合同。路径相对 `/opt/dcp`。host 网络须避免端口重复。
 
 静态身份库必须由正式 `dcpctl`/`tools/register-plugin.py` 入口显式初始化、检查并登记实际产物；不能从 Model 名称或 ZIP 摘要推造 plugin_id。身份库挂载到 `/opt/dcp/db/plugin.db`。Builtin 摘要绑定镜像内实际程序，Model 包使用 `model_info.json + lib/`，按实际包摘要登记。登记流程见 [接口参考](../docs/reference.md)。
 

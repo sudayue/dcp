@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "contracts/PluginContract.h"
+#include "infra/log/LogConfig.h"
 
 namespace dcp {
 class YamlReader;
@@ -19,13 +20,14 @@ class YamlReader;
 
 namespace dcp::plugin {
 
-/** @brief 包路径和身份目录由具体 Main 使用；宿主只接收已确定的进程配置。 */
+/** @brief 宿主内部装配策略；YAML 仅覆盖部署参数，容量和期限默认由代码或发布声明确定。 */
 struct PluginProcessOptions
 {
     std::string listenEndpoint;
     std::string advertiseEndpoint;
     std::string platformEndpoint;
     std::string instanceName;
+    log::LogConfig logging;
     std::size_t rpcThreads = 4;
     std::size_t allowedThreads = 1;
     std::chrono::milliseconds heartbeatInterval{5000};
@@ -51,9 +53,11 @@ struct PluginProcessOptions
     std::optional<std::size_t> maxResultSize;  ///< 单次结果容量上限，单位字节。
 };
 
-/** @brief 读取实例 YAML 的公共启动配置；容量单位为字节，时长单位为毫秒。
- * @throws std::invalid_argument 出现已移除的公共配置键或值违反公共启动合同。
- * @note 数据路径和插件特有参数由具体进程读取，不能用旧公共键静默保留默认值。
+/** @brief 读取实例 YAML 的身份、地址、目录与操作选择。
+ * @throws std::invalid_argument 已读取的值违反公共启动合同。
+ * @note max_running 仅供 Model 按机器资源降低包并发。
+ * 心跳、期限、RPC 线程和会话、输入、结果、缓存、排队额度不能通过 YAML 覆盖。
+ * 其他字段不读取；具体进程自行读取专属部署参数。
  */
 PluginProcessOptions ReadPluginProcessOptions(const YamlReader& reader);
 

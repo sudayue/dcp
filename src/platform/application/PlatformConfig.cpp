@@ -1,9 +1,7 @@
-#include <array>
 #include <chrono>
 #include <limits>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <unordered_set>
 #include <utility>
 
@@ -32,13 +30,13 @@ void ValidatePlatformOptions(const PlatformOptions& options)
         throw std::invalid_argument("Platform 角色无效");
     }
     const auto endpoint = net::RequireFixed("Platform RPC endpoint", options.rpcEndpoint);
-    if (options.nodeName.empty() || options.nodeName.size() > 128 || options.rpcThreads < 4 ||
-        options.rpcThreads > 1024 || options.maxLiveSessions == 0 ||
+    if (options.logFile.empty() || options.rpcThreads < 4 || options.rpcThreads > 1024 ||
+        options.maxLiveSessions == 0 ||
         options.maxLiveSessions > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
         options.maxInputSize == 0 || options.maxInputSize > 256 * 1024 * 1024 || options.payloadDirectory.empty() ||
         options.maxPayloadCacheSize < options.maxInputSize ||
         options.maxPayloadCacheSize > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-        throw std::invalid_argument("Platform 名称、线程、会话或输入容量无效");
+        throw std::invalid_argument("Platform 日志位置、线程、会话或输入容量无效");
     }
     if (HasControl(options.role) && (options.httpPort <= 0 || options.httpPort > 65535)) {
         throw std::invalid_argument("Platform HTTP 端口无效");
@@ -107,16 +105,22 @@ void ValidatePlatformOptions(const PlatformOptions& options)
             throw std::invalid_argument("execution 节点的控制地址不能指向自身");
         }
     }
-    if (HasControl(options.role) && options.nodes.heartbeatTimeout <= std::chrono::seconds(1)) {
-        throw std::invalid_argument("节点租约须长于本地心跳间隔");
+    if (HasControl(options.role) &&
+        (options.nodes.heartbeatTimeout.count() <= 0 || options.nodes.expirySweepInterval.count() <= 0 ||
+         options.nodes.expirySweepInterval.count() > std::numeric_limits<int>::max())) {
+        throw std::invalid_argument("节点租约与扫描间隔必须为有效的正毫秒数");
+    }
+    if (options.role == PlatformRole::kCombined &&
+        options.nodes.heartbeatTimeout <= options.registration.heartbeatInterval) {
+        throw std::invalid_argument("本机节点租约须长于实际登记心跳间隔");
     }
     if (options.role == PlatformRole::kExecution) {
         ValidateNodeControlClientOptions(options.nodeControlRpc);
-        if (options.registration.heartbeatInterval.count() <= 0) {
-            throw std::invalid_argument("节点登记心跳间隔必须大于零");
-        }
     }
     if (HasExecution(options.role)) {
+        if (options.registration.heartbeatInterval.count() <= 0 || options.nodeRpc.rpcTimeout <= 0) {
+            throw std::invalid_argument("节点登记心跳与任务 RPC 期限必须大于零");
+        }
         if (options.pluginHeartbeatTimeout.count() <= 0) {
             throw std::invalid_argument("插件租约必须为正数");
         }
@@ -125,62 +129,9 @@ void ValidatePlatformOptions(const PlatformOptions& options)
 
 PlatformOptions LoadPlatformOptions(const std::filesystem::path& path)
 {
-    YamlReader reader(path);
-    if (!reader.Contains("platform") || reader.Contains("master") || reader.Contains("worker") ||
-        reader.Contains("standalone")) {
-        throw std::invalid_argument("统一节点必须使用 platform 配置块，不能混用旧进程配置");
-    }
-    // 自有字段已经改名，旧键不能被 Fill 静默忽略后退到默认值；数值仍为原毫秒/字节。
-    constexpr std::array<std::pair<std::string_view, std::string_view>, 25> kRetiredUnitKeys = {{
-        {"platform.max_input_bytes", "platform.max_input_size"},
-        {"platform.max_payload_cache_bytes", "platform.max_payload_cache_size"},
-        {"platform.max_temporary_data_bytes", "platform.max_payload_cache_size"},
-        {"platform.plugin_heartbeat_timeout_ms", "platform.plugin_heartbeat_timeout"},
-        {"platform.invocation.timeout_ms", "platform.invocation.timeout"},
-        {"platform.shutdown_timeout_ms", "platform.shutdown_timeout"},
-        {"platform.node_rpc.connect_timeout_ms", "platform.node_rpc.connect_timeout"},
-        {"platform.node_rpc.timeout_ms", "platform.node_rpc.timeout"},
-        {"platform.node_rpc.probe_timeout_ms", "platform.node_rpc.probe_timeout"},
-        {"platform.registration.rpc_timeout_ms", "platform.registration.rpc_timeout"},
-        {"platform.registration.heartbeat_interval_ms", "platform.registration.heartbeat_interval"},
-        {"platform.nodes.heartbeat_timeout_ms", "platform.nodes.heartbeat_timeout"},
-        {"platform.nodes.sweep_interval_ms", "platform.nodes.sweep_interval"},
-        {"platform.dispatch.queue_max_payload_bytes", "platform.dispatch.queue_max_payload_size"},
-        {"platform.jobs.result_retention_ms", "platform.jobs.result_retention"},
-        {"platform.jobs.failure_retention_ms", "platform.jobs.failure_retention"},
-        {"platform.jobs.tombstone_retention_ms", "platform.jobs.tombstone_retention"},
-        {"platform.jobs.sweep_interval_ms", "platform.jobs.sweep_interval"},
-        {"platform.jobs.max_error_message_bytes", "platform.jobs.max_error_message_size"},
-        {"platform.jobs.max_diagnostic_bytes", "platform.jobs.max_diagnostic_size"},
-        {"platform.results.max_total_bytes", "platform.results.max_total_size"},
-        {"platform.results.max_result_bytes", "platform.results.max_result_size"},
-        {"platform.results.min_free_bytes", "platform.results.min_free_size"},
-        {"platform.http.payload_max_bytes", "platform.http.payload_max_size"},
-        {"platform.http.max_buffered_payload_bytes", "platform.http.max_buffered_payload_size"},
-    }};
-    for (const auto& [oldKey, newKey] : kRetiredUnitKeys) {
-        if (reader.Contains(oldKey)) {
-            throw std::invalid_argument(
-                "配置字段已改名：" + std::string(oldKey) + "，请使用 " + std::string(newKey) +
-                "；数值仍按原毫秒或字节解释"
-            );
-        }
-    }
-    if (reader.Contains("platform.temporary_data_directory") || reader.Contains("platform.max_temporary_data_size")) {
-        throw std::invalid_argument(
-            "旧临时数据配置已移除，请使用 platform.payload_directory 和 platform.max_payload_cache_size"
-        );
-    }
-    if (reader.Contains("platform.plugin_rpc")) {
-        throw std::invalid_argument("插件反向探测已移除，请删除 platform.plugin_rpc 配置");
-    }
-    for (const auto* oldKey : {"platform.http.worker_threads", "platform.http.max_queued_requests"}) {
-        if (reader.Contains(oldKey)) {
-            throw std::invalid_argument(
-                "cpp-httplib 配置已移除：" + std::string(oldKey) +
-                "；请使用 platform.http.max_concurrency 控制应用接纳，原线程数或队列长度不能直接换算"
-            );
-        }
+    const YamlReader reader(path);
+    if (!reader.Contains("platform")) {
+        throw std::invalid_argument("统一节点必须使用 platform 部署配置块");
     }
     PlatformOptions options;
     const auto role = reader.GetOr<std::string>("platform.role", "combined");
@@ -193,18 +144,11 @@ PlatformOptions LoadPlatformOptions(const std::filesystem::path& path)
     }
     reader.Fill("platform.rpc_endpoint", options.rpcEndpoint);
     reader.Fill("platform.control_endpoint", options.controlEndpoint);
-    reader.Fill("platform.node_name", options.nodeName);
     reader.Fill("platform.http_port", options.httpPort);
-    reader.Fill("platform.rpc_threads", options.rpcThreads);
-    reader.Fill("platform.max_live_sessions", options.maxLiveSessions);
-    reader.Fill("platform.tasks.max_root_trees", options.taskLimits.maxRootTrees);
-    reader.Fill("platform.tasks.max_records", options.taskLimits.maxTaskRecords);
-    reader.Fill("platform.tasks.max_compute_inflight", options.taskLimits.maxComputeInvocations);
-    reader.Fill("platform.max_input_size", options.maxInputSize);
-    std::string temporaryDirectory = options.payloadDirectory.string();
-    reader.Fill("platform.payload_directory", temporaryDirectory);
-    options.payloadDirectory = std::move(temporaryDirectory);
-    reader.Fill("platform.max_payload_cache_size", options.maxPayloadCacheSize);
+    reader.Fill("platform.log_file", options.logFile);
+    auto payloadDirectory = options.payloadDirectory.string();
+    reader.Fill("platform.payload_directory", payloadDirectory);
+    options.payloadDirectory = std::move(payloadDirectory);
     reader.Fill("platform.allowed_plugin_endpoint_hosts", options.allowedPluginEndpointHosts);
     if (reader.Contains("platform.task_dependencies")) {
         const auto entries = reader.Get<YAML::Node>("platform.task_dependencies");
@@ -215,7 +159,7 @@ PlatformOptions LoadPlatformOptions(const std::filesystem::path& path)
             if (!entry.IsMap() || !entry["plugin_id"].IsScalar() || !entry["dependencies"].IsSequence()) {
                 throw std::invalid_argument("Internal 依赖须包含 plugin_id 与插件 ID 列表 dependencies");
             }
-            TaskDependencyPolicy policy{std::string(entry["plugin_id"].as<std::string>()), {}};
+            TaskDependencyPolicy policy{entry["plugin_id"].as<std::string>(), {}};
             for (const auto& dependency : entry["dependencies"]) {
                 if (!dependency.IsScalar()) {
                     throw std::invalid_argument("Internal 依赖只声明插件 ID，不接受精确发布");
@@ -225,58 +169,13 @@ PlatformOptions LoadPlatformOptions(const std::filesystem::path& path)
             options.taskDependencies.push_back(std::move(policy));
         }
     }
-    const auto fillMilliseconds = [&reader](const std::string& key, std::chrono::milliseconds& duration) {
-        auto milliseconds = duration.count();
-        reader.Fill(key, milliseconds);
-        duration = std::chrono::milliseconds(milliseconds);
-    };
-    fillMilliseconds("platform.plugin_heartbeat_timeout", options.pluginHeartbeatTimeout);
-    fillMilliseconds("platform.invocation.timeout", options.invocationTimeout);
-    fillMilliseconds("platform.shutdown_timeout", options.shutdownTimeout);
-    reader.Fill("platform.node_rpc.connect_timeout", options.nodeRpc.connectTimeout);
-    reader.Fill("platform.node_rpc.timeout", options.nodeRpc.rpcTimeout);
-    fillMilliseconds("platform.node_rpc.probe_timeout", options.nodeRpc.probeTimeout);
-    reader.Fill("platform.registration.rpc_timeout", options.nodeControlRpc.rpcTimeout);
-    fillMilliseconds("platform.registration.heartbeat_interval", options.registration.heartbeatInterval);
-    fillMilliseconds("platform.nodes.heartbeat_timeout", options.nodes.heartbeatTimeout);
-    fillMilliseconds("platform.nodes.sweep_interval", options.nodes.expirySweepInterval);
-    options.projection.dbPath = reader.GetOr<std::string>("platform.projection_path", kDefaultRuntimeDbPath);
-    options.projection.mode = "platform";
-    reader.Fill("platform.dispatch.max_inflight", options.dispatch.executor.maxInflight);
-    reader.Fill("platform.dispatch.queue_capacity", options.dispatch.executor.queueCapacity);
-    reader.Fill("platform.dispatch.queue_max_payload_size", options.dispatch.executor.queueMaxPayloadSize);
-    options.dispatch.maxPayloadSize = options.maxInputSize;
-    fillMilliseconds("platform.jobs.result_retention", options.jobs.resultRetention);
-    fillMilliseconds("platform.jobs.failure_retention", options.jobs.failureRetention);
-    fillMilliseconds("platform.jobs.tombstone_retention", options.jobs.tombstoneRetention);
-    fillMilliseconds("platform.jobs.sweep_interval", options.dispatch.sweepInterval);
-    reader.Fill("platform.jobs.max_admitted_jobs", options.jobs.maxAdmittedJobs);
-    reader.Fill("platform.jobs.max_error_message_size", options.jobs.maxErrorMessageSize);
-    reader.Fill("platform.jobs.max_diagnostic_size", options.jobs.maxDiagnosticSize);
-    reader.Fill("platform.jobs.cleanup_batch_size", options.jobs.cleanupBatchSize);
+    auto projectionPath = options.projection.dbPath.string();
+    reader.Fill("platform.projection_path", projectionPath);
+    options.projection.dbPath = std::move(projectionPath);
     auto resultDirectory = options.results.directory.string();
     reader.Fill("platform.results.directory", resultDirectory);
-    options.results.directory = resultDirectory;
-    reader.Fill("platform.results.max_total_size", options.results.maxTotalSize);
-    reader.Fill("platform.results.max_result_size", options.results.maxFileSize);
-    reader.Fill("platform.results.min_free_size", options.results.minFreeSize);
-    reader.Fill("platform.results.max_downloads", options.results.maxReaders);
-    reader.Fill("platform.http.max_concurrency", options.http.maxConcurrency);
+    options.results.directory = std::move(resultDirectory);
     reader.Fill("platform.http.listen_address", options.http.listenAddress);
-    reader.Fill("platform.http.payload_max_size", options.http.payloadMaxLength);
-    reader.Fill("platform.http.max_buffered_payload_size", options.http.maxBufferedPayloadSize);
-    if (reader.Contains("platform.http.receive_timeout")) {
-        if (!reader.Has("platform.http.receive_timeout")) {
-            throw std::invalid_argument("platform.http.receive_timeout 必须为有效的正 int 毫秒数，不能为 null");
-        }
-        options.http.receiveTimeout =
-            std::chrono::milliseconds(reader.Get<std::chrono::milliseconds::rep>("platform.http.receive_timeout"));
-        if (!HasControl(options.role)) {
-            ValidateReceiveTimeout(options.http.receiveTimeout);
-        }
-    }
-    fillMilliseconds("platform.http.idle_timeout", options.http.idleTimeout);
-    fillMilliseconds("platform.http.download_timeout", options.http.downloadTimeout);
     ValidatePlatformOptions(options);
     return options;
 }

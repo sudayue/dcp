@@ -24,11 +24,9 @@ PluginDefinition FastAcousticDescriptor(std::string digest)
     return descriptor;
 }
 
-LoadedPlugin CreateFastAcousticPlugin(
-    PluginDefinition descriptor, const PluginProcessOptions& options, const std::filesystem::path& configPath
-)
+LoadedPlugin CreateFastAcousticPlugin(PluginDefinition descriptor, FastAcousticConfiguration configuration)
 {
-    auto executor = std::make_unique<FastAcousticExecutor>(ReadFastAcousticConfiguration(options, configPath));
+    auto executor = std::make_unique<FastAcousticExecutor>(std::move(configuration));
     auto* ownedExecutor = executor.get();
     return LoadedPlugin{
         std::move(descriptor),

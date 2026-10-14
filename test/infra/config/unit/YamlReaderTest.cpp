@@ -96,15 +96,5 @@ TEST_F(YamlReaderTest, RejectsMissingFileAndNonMapRoot)
     EXPECT_THROW(YamlReader(WriteYaml("- item\n")), std::runtime_error);
 }
 
-TEST_F(YamlReaderTest, RejectsUnknownKeysIncludingNullWithoutChangingValues)
-{
-    const YamlReader reader(WriteYaml("instance_name: node01\nremoved_limit: null\n"));
-    EXPECT_THROW(reader.RequireKeys({"instance_name"}), std::invalid_argument);
-    EXPECT_NO_THROW(reader.RequireKeys({"instance_name", "removed_limit"}));
-    EXPECT_EQ(reader.Get<std::string>("instance_name"), "node01");
-    const YamlReader empty(WriteYaml("{}"));
-    EXPECT_NO_THROW(empty.RequireKeys({}));
-}
-
 }  // namespace
 }  // namespace dcp

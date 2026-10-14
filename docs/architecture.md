@@ -169,6 +169,16 @@ Workflow(context.ForPlugin(...).Call(...)) --InvokeChildStream v10--> Platform -
 | src/plugins/FastAcoustic | 唯一声场执行实现，私有结果值/BTL1 编码、常驻池和快照；原核由固定外部源码构建 |
 | src/infra | 配置、日志、身份和网络基础工具 |
 
+### 运行配置边界
+
+YAML 只保存确需按部署环境改变的地址、名称、文件路径、求解线程，以及用户选择的角色、插件操作子集、
+Model 并发上限、跨插件 Internal 依赖授权和日志诊断开关。Platform 和通用宿主的心跳、通信/执行/停止期限、
+扫描周期、RPC 线程和各项资源额度由代码默认策略维护；Options 保留进程装配与测试注入能力，不等于部署配置接口。
+Model 包的操作、ABI、编码和发布容量属于外部算法合同，继续保留；实例 max_running 仅能按机器资源降低包并发。
+FastAcoustic 的单操作和 max_running=1 固定，实例不开放操作或并发覆盖。日志滚动固定为每文件 50 MiB、5 份归档。
+配置文件只写必要运行字段，加载器仅按路径读取这些值，未读取的键不影响静态策略。
+修改静态策略须修改所属代码并验证相关行为；升级旧模板时删除不再读取的策略项。完整字段见 reference.md。
+
 ### 职责模块与实现层
 
 源码按业务归属组织，每个对象维护对应状态、不变量及失败处理。值规则、有状态服务、协议和装配通过
@@ -218,7 +228,7 @@ Publishing 是内部结果写入状态，对外显示 running，仍保留期限�
 
 ### 保留、下载和容量
 
-成功保留期必须显式配置，在接纳时冻结，从发布完成开始计算，并返回成功结果的到期时间。
+Platform 的成功保留期由代码固定为一小时，在接纳时冻结，从发布完成开始计算，并返回成功结果的到期时间。
 容量不足拒绝新任务；有效成功结果不会为新任务提前淘汰。
 单调时钟控制执行和保留期限，系统时钟只用于对外 Unix 毫秒时间展示。
 
@@ -249,8 +259,8 @@ NodeSession 的 Start/Stop 串行化，初始注册未完成时 Stop 可阻止�
 完整实例报告、同代递增序号和失败退避。App 装配本地值端口，远端 NodeControlClient 只适配节点 RPC；
 同UUID重登继续使用目录保留的容量槽，未排空计算不因失租恢复获得新信用。
 
-PlatformOptions 统一配置执行准入及广告容量，NodeSessionPolicy 仅承载心跳策略，NodeControlClientOptions 独立承载通信期限。runtime 构造拒绝无效数值，
-不静默修正配置。PluginCatalog 只有 Reserve 选择算法，PluginDirectory 将预留封装为 move-only
+PlatformOptions 统一维护代码中的执行准入及广告容量，NodeSessionPolicy 仅承载内部心跳策略，NodeControlClientOptions 独立承载通信期限。
+这些策略不从 YAML 读取；runtime 构造继续验证内部装配及测试注入的数值，不静默修正。PluginCatalog 只有 Reserve 选择算法，PluginDirectory 将预留封装为 move-only
 PluginReservation；NodeExecutionService 在上游捕获和发起尾部退出后释放预留，再归还节点准入额度。
 预留借用目录，因此应用必须先排空 NodeExecutionService 再销毁目录；旧实例迟到释放不会修改新实例。
 
@@ -351,14 +361,14 @@ HTTP 不注册内部 v10 服务和 brpc 内建页面。
 监听配置 enabled_protocols=http 以缩小原生 RPC 解析范围；brpc 1.18 仍自动启用 HTTP/2 等框架协议，
 业务回调拒绝非 HTTP/1 请求，不能把此配置解释为解析器只接受 HTTP/1。
 HttpServer 拥有按值请求/响应处理器，处理器借用同代 HttpGateway；Gateway 不包含 brpc 或其他 HTTP 库类型，
-HTTP 排空和析构完成后才能释放 Gateway。两个 Server 共享进程 bthread 调度，rpc_threads 是工作线程提示，
+HTTP 排空和析构完成后才能释放 Gateway。两个 Server 共享进程 bthread 调度，代码固定的 RPC 线程数是工作线程提示，
 不代表独占容量；HTTP Server 的 num_threads=0 不额外提高该提示。
 
 HTTP /status 消费正式 ready 状态，未就绪返回 503，探针不占业务接纳额度。
 brpc 在请求头阶段进入应用回调，校验协议、路由、方法与头后按 Plugins、Jobs、Download 各入口组接纳，
 取得许可并登记受管状态后安装渐进读取器。已解析路由拥有动作和标识，由 Server 与 Gateway 共用，不重复拆分路径。
 Download 的入口额度只覆盖回调及首块准备，在通知请求完成前归还；流式发送尾部继续持有 FileLease，
-受 platform.results.max_downloads（默认 16）限制，不能把入口组上限当成活动下载线程的全程上限。
+受代码固定的 16 个下载许可限制，不能把入口组上限当成活动下载线程的全程上限。
 单请求正文默认上限 64 MiB，已知长度在头阶段校验并预留声明长度、预分配正文缓冲；
 chunked 按实际接收增量检查与申请预算。默认 256 MiB 共享逻辑字节预算覆盖接收预留与 DCP 正文处理尾部，
 不包含 brpc/socket 缓冲和字符串扩容暂态，也不构成进程 RSS 硬上限。
@@ -454,8 +464,9 @@ LoadedPlugin 提供可选 drainOwnedResources(deadline)，在 Runtime 实际退�
 预算覆盖收到正文、DOM、原核数组、压力/速度、阵列、TL、平滑和编码的同时存活资源。
 HTTP 单请求应用上限 64 MiB、接收预留和 DCP 正文处理预算 256 MiB，平台默认派发窗口 4；
 brpc/socket 缓冲不在该预算内，实际执行容量仍由节点/插件准入控制。
-FastAcoustic 的操作、并发、期限、额度和诊断策略在代码中固定；实例配置只接受部署地址、名称、
-身份库/数据/日志/快照路径和 1–8 个求解线程。旧内部策略键及未知配置明确拒绝，不影响 Model 包的原有合同。
+FastAcoustic 的操作、并发、期限、额度和快照存储策略在代码中固定；实例配置只读取部署地址、名称、
+身份库/数据/日志/快照路径、1–8 个求解线程和 logging.level/console 诊断选择。
+内部策略不从 YAML 读取，不影响 Model 包的原有合同。
 
 插件使用单调时钟记录 parse/solve/encode/total、输入/结果字节与实际线程数，
 request_id 与 task_id/root_task_id 关联。普通 HTTP 消费者记录提交/查询/轮询/下载/解码/总耗时。
@@ -520,7 +531,7 @@ TaskInvocationRpcSupport 构造时固定实例身份、输入限额及具名端�
 本机节点绑定父作用域校验，控制端由 TaskCoordinator 的子调用入口校验；异步回复不借用原请求或适配对象。
 
 NodeSession 拥有登记身份、容量、心跳及恢复；NodeControlClient 仅拥有控制地址和 RPC/connect 期限。
-自有配置字段去除单位后缀；application 将 registration.rpc_timeout（毫秒）映射到通信配置。
+application 从代码中的默认策略装配会话与通信期限；YAML 只提供 control_endpoint 等部署参数。
 HTTP 的任务、数据、结果存储和投影健康通过所属对象只读端口获取，最终下载仍由 JobService/Registry 校验。
 
 ## 共同运行能力与专用通信边界

@@ -433,7 +433,9 @@ protected:
         EXPECT_FALSE(error) << error.message();
     }
 
-    void Register(const std::string& function, const std::string& abi, std::size_t resultSize = 1024)
+    void Register(
+        const std::string& function, const std::string& abi, std::size_t resultSize = 1024, std::size_t queueDepth = 64
+    )
     {
         std::ofstream metadata(m_package / "model_info.json");
         metadata << nlohmann::json{
@@ -442,7 +444,8 @@ protected:
             {"dynamic_link_lib_name", "libtest_algo.so"},
             {"calc_function_name", function},
             {"calc_func_signature", abi},
-            {"max_result_bytes", resultSize}
+            {"max_result_bytes", resultSize},
+            {"max_queue_depth", queueDepth}
         }.dump();
         metadata.close();
         std::string error;
@@ -499,7 +502,6 @@ protected:
                 ASSERT_TRUE(m_ownedWorker->Start());
             }
             arguments.push_back("--platform_endpoint=" + m_ownedWorker->Endpoint());
-            arguments.push_back("--heartbeat_interval=20");
             observeInstance = [this] { return m_ownedWorker->PluginInstance(m_endpoint); };
         }
         arguments.insert(arguments.end(), extra.begin(), extra.end());
@@ -555,10 +557,9 @@ protected:
         workerOptions.registration.heartbeatInterval = std::chrono::milliseconds(20);
         PlatformApp worker(workerOptions);
         ASSERT_TRUE(worker.Start());
-        ASSERT_NO_FATAL_FAILURE(Start(
-            {"--platform_endpoint=" + workerOptions.rpcEndpoint, "--heartbeat_interval=20"},
-            [&] { return ProjectedPluginInstance(masterOptions.projection.dbPath, m_endpoint); }
-        ));
+        ASSERT_NO_FATAL_FAILURE(Start({"--platform_endpoint=" + workerOptions.rpcEndpoint}, [&] {
+            return ProjectedPluginInstance(masterOptions.projection.dbPath, m_endpoint);
+        }));
         dcp::test::HttpClient client("127.0.0.1", masterOptions.httpPort);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
         bool discovered = false;
@@ -689,7 +690,7 @@ TEST_F(ModelProcessTest, StringRefExecutesThroughFormalBinaryWithExactReleaseRec
 TEST_F(ModelProcessTest, CstrExecutesThroughFormalBinary)
 {
     ASSERT_NO_FATAL_FAILURE(Register("SolveTestCstr", "cstr"));
-    ASSERT_NO_FATAL_FAILURE(Start({"--max_queued=0"}));
+    ASSERT_NO_FATAL_FAILURE(Start());
     EXPECT_EQ(m_descriptor.limits.maxQueued, 64U);
     EXPECT_EQ(std::get<ExecutionSuccess>(Execute(Invocation("{}"), m_instanceId).value).resultData, R"({"echo":{}})");
 }
@@ -721,8 +722,8 @@ TEST_F(ModelProcessTest, SuccessfulRestartChangesInstanceAndRejectsOldInstance)
 TEST_F(ModelProcessTest, CallerTimeoutKeepsActualSlotUntilAlgorithmFinishes)
 {
     m_invocationTimeout = std::chrono::milliseconds(1000);
-    ASSERT_NO_FATAL_FAILURE(Register("SolveGatedStringRef", "string_ref"));
-    ASSERT_NO_FATAL_FAILURE(Start({"--max_queued=0", "--execution_timeout=0"}));
+    ASSERT_NO_FATAL_FAILURE(Register("SolveGatedStringRef", "string_ref", 1024, 0));
+    ASSERT_NO_FATAL_FAILURE(Start());
     const auto gatePath = m_root / "execution-gate";
     struct ReleaseGate
     {
@@ -766,7 +767,7 @@ TEST_F(ModelProcessTest, FormalStringRefModelRegistersAndExecutesThroughRealWork
     ASSERT_NO_FATAL_FAILURE(Register("SolveTestStringRef", "string_ref"));
     ModelWorker worker;
     ASSERT_TRUE(worker.Start());
-    ASSERT_NO_FATAL_FAILURE(Start({"--platform_endpoint=" + worker.Endpoint(), "--heartbeat_interval=20"}, [&] {
+    ASSERT_NO_FATAL_FAILURE(Start({"--platform_endpoint=" + worker.Endpoint()}, [&] {
         return worker.PluginInstance(m_endpoint);
     }));
     ASSERT_TRUE(worker.WaitForPlugin());
@@ -814,7 +815,7 @@ TEST_F(ModelProcessTest, ExactReleaseAndActualPluginReceiptSurviveMasterAndForma
     options.registration.heartbeatInterval = std::chrono::milliseconds(20);
     PlatformApp worker(options);
     ASSERT_TRUE(worker.Start());
-    ASSERT_NO_FATAL_FAILURE(Start({"--platform_endpoint=" + options.rpcEndpoint, "--heartbeat_interval=20"}, [&] {
+    ASSERT_NO_FATAL_FAILURE(Start({"--platform_endpoint=" + options.rpcEndpoint}, [&] {
         return master.PluginInstance(m_endpoint);
     }));
     ASSERT_TRUE(master.WaitForPlugin());
@@ -862,7 +863,7 @@ TEST_F(ModelProcessTest, ExternalErrorAndDiagnosticSurviveBothRpcHops)
 
 TEST_F(ModelProcessTest, MasterTimeoutDoesNotReleasePluginActualRunningSlot)
 {
-    ASSERT_NO_FATAL_FAILURE(Register("SolveSleepStringRef", "string_ref"));
+    ASSERT_NO_FATAL_FAILURE(Register("SolveSleepStringRef", "string_ref", 1024, 0));
     ModelMaster master(m_root / "runtime.db");
     ASSERT_TRUE(master.Start());
     PlatformOptions options;
@@ -871,10 +872,9 @@ TEST_F(ModelProcessTest, MasterTimeoutDoesNotReleasePluginActualRunningSlot)
     options.rpcEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
     PlatformApp worker(options);
     ASSERT_TRUE(worker.Start());
-    ASSERT_NO_FATAL_FAILURE(Start(
-        {"--platform_endpoint=" + options.rpcEndpoint, "--max_queued=0", "--execution_timeout=0"},
-        [&] { return master.PluginInstance(m_endpoint); }
-    ));
+    ASSERT_NO_FATAL_FAILURE(Start({"--platform_endpoint=" + options.rpcEndpoint}, [&] {
+        return master.PluginInstance(m_endpoint);
+    }));
     ASSERT_TRUE(master.WaitForPlugin());
     auto invocation = Invocation(R"({"sleep_ms":250})");
     invocation.remainingTimeout = 40;

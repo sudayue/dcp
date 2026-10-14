@@ -1,5 +1,43 @@
 # DCP 验证约定
 
+## 2026-10-14：运行配置精简
+
+配置文件只保存确需用户选择或随部署环境变化的参数；心跳、期限、扫描、诊断、
+RPC 线程和各类内部容量由所属代码维护。规范与运行字段见 README 和 reference.md。
+YamlReader 仅提供基础读取与类型转换，不维护配置键白名单；不再读取的键自然忽略，模板删除旧策略项。
+Model 包的身份、ABI、操作及容量仍属于外部发布合同，构建与服务环境参数保留。
+
+Platform 移除无消费者的 node_name，默认派发窗口统一为原正式模板及 JobExecutor 的 4。
+Model 不暴露 ABI 未消费的线程选项；FastAcoustic 在具体入口读取线程和快照配置，
+保留一次读取结果，同步宿主线程预算，并按值交给执行器装配，不丢弃结果或在加载时重读文件。
+公共插件日志等级和终端输出实际进入初始化，滚动策略固定为 50 MiB / 5 份归档。
+节点租约复核实际本机心跳间隔，节点扫描间隔拒绝非正数与换算范围溢出。
+
+测试构建专用的 dcp_platform_timing_fixture 使用正式 PlatformApp，在代码中设置秒级测试期限。
+三拓扑测试使用 --check-timing 继续验证 timed_out、410 和真实求解池恢复；安装包消费者使用
+实际 dcp_platform，验证一小时结果保留及超过旧短保留期后仍可下载。测试宿主不安装到生产组件。
+
+| 实际命令 / 范围 | 结果 | 证据 |
+|---|---|---|
+| ./scripts/build.sh debug | 最终退出 0，三个正式进程构建通过 | build/verification/config-simplification/debug-build-final.log |
+| ./scripts/run_tests.sh debug --suite infra --suite platform --suite plugin_framework --suite model --suite fast_acoustic --suite scripts -- --parallel 2 | 最终 101/102；配置、声学装配、三拓扑计时及实际安装包通过；实例隔离目标停止超时一次 | debug-tests-final.log |
+| ./scripts/run_tests.sh debug --suite platform --regex '^dcp_platform_execution_instance_test$' -- --parallel 1 --repeat until-fail:3 | 同一目标隔离运行连续 3 次通过，未修改停止实现或放宽断言 | instance-repeat.log |
+| python3 scripts/ci/check-target-dependencies.py --build-dir build/debug | 退出 0，生产禁链、源码、实际头依赖和测试链接通过 | 当前 Debug 构建 |
+| LLVM 18 检查全部改动的手写 C++ 及新增测试宿主；改动 Python AST 检查；git diff --check | 均通过 | 当前源码 |
+
+以上日志均在 build/verification/config-simplification/。首轮 100/102 的失败来自旧配置拒绝期望与
+生产安装包仍等待秒级超时/过期，已按当前配置边界及两类测试策略修正，记录保留在 debug-tests.log。
+最终唯一批量失败是 ReusedWorkerAndPluginPortsCannotExecuteStaleTargets 的插件停止尾部未在既有 5 秒内排空。
+该测试直接构造内部 Options，不加载 YAML；相关运行默认值、测试及宿主停止实现未修改。
+隔离复验不能证明偶发问题已修复，具体等待阶段尚未定位；范围外 P2 问题影响端口复用场景的停止稳定性，
+建议另行诊断端点复用后的停止尾部。
+
+本轮只覆盖上述 x86_64 Debug 范围，未运行 Release、ARM 或 Sanitizer；验证阶段未提交、部署或发布，
+已有离线源码压缩包保持不变。
+收口时 PlatformGeneration.cpp 出现新的并行编辑，已原样保留；上表测试基于此前版本，不覆盖该编辑。
+最终格式检查与 source-state.json 摘要仅包含本轮拥有的改动文件，排除这处并行编辑。
+提交阶段依用户追加授权，仅提交本轮配置精简及配套文档、消费者和测试；并行编辑与离线缓存留在工作区。
+
 ## 2026-10-14：HTTP v4 普通服务注册与渐进接收
 
 本轮按用户确认恢复渐进接收：同一个独立 brpc 1.18.0 HTTP Server 普通注册 `api/status` 两个

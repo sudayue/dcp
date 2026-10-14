@@ -40,7 +40,7 @@ int RunPluginProcess(PluginProcessOptions options, PluginLoader loader, const st
 {
     constexpr std::uint64_t kRpcMaxBodyBytes = 512ULL * 1024 * 1024;
     brpc::FLAGS_max_body_size = kRpcMaxBodyBytes;
-    log::Init({}, logFile);
+    log::Init(options.logging, logFile);
     std::signal(SIGTERM, [](int) { brpc::AskToQuit(); });
     int exitCode = 0;
     {

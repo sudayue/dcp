@@ -48,7 +48,7 @@ build/debug/bin/dcp_platform --config=config/platform.yaml
 本地节点通过同一个发布入口接纳任务；control 提供 HTTP 和节点管理；execution 通过
 `platform.control_endpoint` 登记，提供插件登记和执行。`platform.rpc_endpoint` 是固定
 节点地址，必须可被控制节点及本机插件访问。execution 的控制地址不能指向自身。
-具体插件使用 `platform_endpoint` 配置连接该 RPC 地址，旧 worker_endpoint 配置拒绝。
+具体插件使用 `platform_endpoint` 配置连接该 RPC 地址，不再读取旧 worker_endpoint。
 当前 HTTP 路径为 `/api/dcp/v4/`，旧 v3/v2 路由返回 404。Compute/Workflow 的公共与内部 RPC 源码已迁移到 v10；
 VERSION 为 6.0.0；正式组件为 platform/acoustic/model，已准备 Bellhop 断面求解由 dcp_acoustic 承担。
 
@@ -75,55 +75,64 @@ src/plugins/FastAcoustic/src/   已准备断面执行、常驻求解池、快照
 
 ## 3. 配置
 
-三个角色使用同一 `dcp_platform --config=<platform.yaml>` 和 `platform` 配置块；旧角色块被拒绝，包括 null。
-模板为 `config/platform.yaml`，安装后位于 `conf/platform.yaml`。combined 使用两端口（HTTP、节点 RPC）；
-control 使用同样两端口；execution 只监听节点 RPC，并显式配置远端 control_endpoint。
-节点 RPC 地址须固定且可反连，控制角色的 HTTP 与 RPC 不能使用同一个端口。
-北向监听采用 brpc 1.18 原生 HTTP/1.1 普通服务注册与渐进接收；同一个独立 Server 登记 api/status 两个 default_method，
-DCP 按原始路径和方法分派，不使用 REST 映射，现有 HTTP v4 URL 不变。不注册内部 RPC 服务和内建页面。
-本轮实际验证范围见 verification.md。
-没有新增协议前置代理；两个 Server 共享进程 bthread 调度，platform.rpc_threads 只是工作线程提示，
-HTTP Server 不额外增加提示，不能将其解释为 HTTP/RPC 独占线程池或隔离容量。
+配置文件只保存环境相关参数和确需用户选择的行为。心跳、期限、扫描周期、RPC 线程、队列、输入/结果/缓存额度、
+保留期和日志滚动属于内部策略，在代码中统一维护；内部 Options 继续支持进程装配和测试注入。
+构建工具链、依赖来源、安装路径及服务管理器的环境参数继续按各自入口设置，不混入进程 YAML。
+Model 包元数据中的操作、ABI、编码和容量是外部算法发布合同，保持原格式。
+配置文件只写以下运行字段；加载器按路径读取需要的值，忽略未读取的键。
+修改静态策略时直接修改所属代码，并执行对应行为验证；升级旧模板时删除不再读取的内部策略项。
 
-`platform.jobs/results/dispatch/http` 分别控制作业保留、结果存储、根派发与北向请求容量；
-`platform.registration` 控制执行节点登记；`platform.plugin_rpc` 已随插件反向探测移除，
-整个旧配置块（含 null、空对象或任何旧字段）均拒绝加载。`platform.node_rpc` 控制控制到执行节点的连接、任务通信和节点 Probe 超时，
-`plugin_heartbeat_timeout` 控制插件租约。
-期限和容量必须正且有界，队列字节不少于单请求输入，单结果不超过总结果预算，
-HTTP 接收预留与应用处理预算不少于单请求上限。节点 Probe 超时超过 int 毫秒范围时拒绝配置并报告 platform.node_rpc。
-platform.http.max_concurrency 分别控制 Plugins、Jobs、Download 的应用接纳，探针不占业务额度；
+三个角色使用同一 `dcp_platform --config=<platform.yaml>` 和 `platform` 块，日志诊断使用 logging。
+模板为 `config/platform.yaml`，安装后位于 `conf/platform.yaml`。运行字段如下：
+
+| 字段 | 用途或默认值 |
+|---|---|
+| platform.role | combined/control/execution，默认 combined |
+| platform.rpc_endpoint / control_endpoint | 本节点固定 RPC 地址；execution 指定远端控制地址 |
+| platform.http_port / http.listen_address | HTTP 端口与绑定网卡，默认 8710 / 0.0.0.0 |
+| platform.payload_directory | 本地载荷目录，默认 data/platform_payload |
+| platform.results.directory | 最终结果目录，默认 data/job_results |
+| platform.projection_path | 运维投影路径，默认 data/platform_runtime_v8.db |
+| platform.log_file | 日志位置，默认 logs/platform.log |
+| platform.allowed_plugin_endpoint_hosts | 插件发布端点的主机允许列表；空列表沿用网络端点校验 |
+| platform.task_dependencies | 用户授权的跨插件 Internal 依赖 |
+| logging.level / console | 诊断等级和终端输出，默认 INFO / false |
+
+platform.http 仅读取 listen_address，platform.results 仅读取 directory；旧 jobs、dispatch、tasks、registration、
+node_rpc、invocation 等块及其内部策略项均不再读取。logging 仅读取 level/console，等级可为 DEBUG、INFO、WARN、
+WARNING 或 ERROR，大小写不敏感；非法等级加载失败。日志固定每文件 50 MiB，保留 5 份归档。
+
+combined/control 使用 HTTP 和节点 RPC 两个端口；execution 只监听节点 RPC，并显式配置 control_endpoint。
+节点 RPC 地址须固定且可反连，控制角色的 HTTP 与 RPC 不能使用同一端口。
+北向采用 brpc 1.18 原生 HTTP/1.1 普通服务注册和渐进接收；独立 Server 登记 api/status 两个 default_method，
+DCP 按原始路径和方法分派，不使用 REST 映射，不注册内部 RPC 和内建页面。两个 Server 共享进程 bthread 调度，
+代码固定的 RPC 线程数只是工作线程提示；HTTP Server 不额外增加提示，不表示独占线程池或隔离容量。
 brpc 在请求头阶段进入回调，先校验路径、方法与头，再取得入口许可并安装读取器；应用接纳不足返回 503。
-Download 的入口额度在回调及首块准备结束、通知请求完成前归还；实际流式发送期间由
-platform.results.max_downloads（默认 16）的 FileLease 许可持续限制，两者不是同一个容量。
-worker_threads、max_queued_requests 已移除，
-显式配置（包括 null）返回中文迁移错误，不把原线程数或排队长度直接换算为接纳上限。
-receive_timeout 为从请求头进入 DCP 起算的正文接收绝对期限，默认 60000 毫秒，持续收到字节不延长。
-所有角色的显式 receive_timeout 必须为正整数且不超过 int 范围，null 报中文错误；直接 Options 的 HTTP 数值策略按控制能力校验。
-idle_timeout、download_timeout 均以毫秒配置，必须为正且不超过 int 范围；
-idle_timeout 必须为整数秒。execution 不校验它不使用的其他 HTTP 数值策略。
+Download 的入口额度在回调和首块准备结束、通知请求完成前归还；实际发送继续占用独立 FileLease 下载许可。
 
-| 配置 | 默认 |
+| Platform 代码固定策略 | 数值 |
 |---|---:|
-| platform.max_input_size / http.payload_max_size | 64 MiB |
-| platform.http.max_concurrency | 每入口组 32 |
-| platform.http.max_buffered_payload_size | 256 MiB |
-| platform.http.receive_timeout / idle_timeout / download_timeout | 60000 / 60000 / 120000 毫秒 |
-| platform.jobs.max_admitted_jobs / result_retention | 10000 / 一小时 |
-| platform.results.max_total_size / max_result_size | 1 GiB / 256 MiB |
-| platform.results.min_free_size / max_downloads | 256 MiB / 16 |
-| platform.dispatch.max_inflight / queue_max_payload_size | 1 / 256 MiB |
-| platform.max_live_sessions | 64 |
+| 单次任务输入 / HTTP 正文上限 | 64 MiB |
+| HTTP 接纳 / 接收与处理共享预算 | 每入口组 32 / 256 MiB |
+| 正文接收绝对期限 / 连接空闲 / 下载发送期限 | 60 / 60 / 120 秒 |
+| Job 记录上限 / 成功结果保留期 | 10000 / 一小时 |
+| 总结果 / 单结果上限 | 1 GiB / 256 MiB |
+| 磁盘安全水位 / 下载许可 | 256 MiB / 16 |
+| 根派发窗口 / 待派发输入预算 | 4 / 256 MiB |
+| 执行会话上限 / 本地载荷缓存 | 64 / 1 GiB |
 
 插件实例使用独立的平坦 YAML；文件名必须与 instance_name 相同，在安装根内全局唯一。
 路径相对启动工作目录；dcpctl 与提供的 systemd 模板统一使用安装根。
+公共部署字段为 instance_name、listen_endpoint、advertise_endpoint、platform_endpoint、plugin_db、payload_directory、
+log_file，以及 logging.level/console。Model 另外使用 plugin_id、model_dir、enabled_operations 和 max_running；
+FastAcoustic 另外使用 snapshot_directory、solver_threads，并固定单操作及单求解并发。
+声学 solver_threads 按机器 CPU 资源设置，允许 1–8。内部 RPC 线程、心跳、期限及资源额度均不接受 YAML 覆盖。
 
-`enabled_operations` 缺失表示启用完整发布，显式配置须为非空、有效且无重复的操作子集。
-`max_live_sessions` 默认64，Compute实例还受实际运行/排队总容量限制。启用子集和每操作预算
-不改变发布定义；Node可进一步限制实例输入。主动登记与节点报告携带实际实例策略，完整发布值保持原样。
-
-混合宿主的 Compute/Workflow 共用一次 max_live_sessions 和 max_retained_input_size（默认64 MiB），
-不能把两个 Runtime 的容量相加。max_call_input_size 默认64 MiB且不超过总额，max_call_window 默认4。
-max_running 限制实际 activity；Workflow 等待 Call 时让出它，但继续占逻辑会话。
+Model 的 enabled_operations 缺失表示启用完整发布，显式配置须为非空、有效且无重复的操作子集。
+max_running 缺失继承包并发声明，显式值必须为正且只能降低并发。输入、结果及排队容量继续来自模型包。
+主动登记与节点报告携带实际实例能力，操作选择和机器并发不改写完整发布定义；节点还受代码中的输入上限约束。
+公共宿主的逻辑会话上限 64，Compute 还受实际运行/排队容量限制；Compute/Workflow 共用 64 MiB 保留输入预算，
+单次集合输入上限 64 MiB，集合窗口 4。Workflow 等待 Call 时让出实际 activity 槽，但继续占逻辑会话。
 
 根接纳冻结所有插件的最高在线语义版本，整树复用；最高发布缺操作、容量不足或失效明确失败，不回退。
 Public 操作共用规则；跨插件 Internal 只声明逻辑 PluginId，同插件 Internal 沿用根发布：
@@ -146,8 +155,8 @@ platform:
 正式根/子调用通过绑定流推送输入、返回完整结果；中间 Platform 有界中转，不存储完整正文。
 接收器在 64 KiB 以内使用内存，更大正文使用文件，块上限 1 MiB；按实际字节计费。
 插件 `payload_directory` 默认 `data/plugin_payload`，平台 `platform.payload_directory`
-默认 `data/platform_payload`，每代使用 UUID 子目录；`max_payload_cache_size` 默认 1 GiB。
-旧 temporary_data_directory/max_temporary_data_bytes 明确拒绝并提示新键，不自动迁移目录或恢复任务。
+默认 `data/platform_payload`，每代使用 UUID 子目录；本地载荷缓存代码固定为 1 GiB。
+不再读取旧 temporary_data_directory/max_temporary_data_bytes 及 max_payload_cache_size，不自动迁移目录或恢复任务。
 控制最终结果使用独立的 `platform.results` 存储和下载许可。
 HTTP /metrics 的 payload 对象包含平台本地 cached_size、reserved_size、registered_files、active_reads。
 插件跨进程统计和探针程序已移除；宿主保留收尾需要的内部订阅与通信快照。
@@ -171,16 +180,17 @@ listen_endpoint: 127.0.0.1:8730
 advertise_endpoint: 127.0.0.1:8730
 platform_endpoint: 127.0.0.1:8720
 solver_threads: 1
-rpc_threads: 4
-execution_timeout: 120000
-shutdown_timeout: 5000
+payload_directory: data/plugin_payload
 log_file: logs/plugins/acoustic_node01.log
+snapshot_directory: data/acoustic_snapshots/acoustic_node01
+logging:
+  level: INFO
+  console: false
 ```
 
-Model 实例以 `model_dir: models/<导入目录>` 替换声学专用 solver_threads，
+Model 实例使用 `model_dir: models/<导入目录>` 指定模型包，
 并显式配置组合身份，例如 `plugin_id: model.propogation.1`；名称不能代替 PluginId。
-可选 max_running/max_queued/max_queued_size/max_input_size/max_result_size 只能降低发布容量；
-缺失表示继承，显式 max_queued=0 表示不排队。
+Model 的外部 ABI 不接收线程预算，机器并发通过可选 max_running 降低包声明。
 使用 config 时禁止混入单独的公共启动参数，避免 CLI 覆盖被忽略；包路径、身份库和日志可显式指定。
 监听必须是固定端口；advertise/platform 端点须可反连，不能用通配地址。
 
@@ -216,7 +226,7 @@ POST /api/dcp/v4/plugins/{plugin}/{operation}
 | Content-Type | `application/x-protobuf` 或 `application/json` |
 
 旧提交元数据头已删除，发布选择和预算由平台建立。平台生成 request_id，
-`platform.invocation.timeout` 默认 120000；期限从完整正文进入业务处理时起计时，接收阶段不计入该应用期限。
+业务执行期限由代码固定为 120 秒；从完整正文进入业务处理时起计时，接收阶段不计入该期限。
 插件使用规范 PluginId，声学还支持 acoustic 别名；仅已启用 Public 操作可作为根调用。
 结果预算来自支持实际输入的最高发布实例容量，并受平台单结果上限约束。
 Content-Type 缺失或空值返回 400；合并重复值等无法解析成单一受支持类型，或与操作输入编码不匹配，返回 415。
@@ -227,13 +237,13 @@ Content-Type 缺失或空值返回 400；合并重复值等无法解析成单一
 错误响应为 `{"error":{"code":"...","message":"..."}}`。
 DCP 在请求头阶段检查单请求应用上限，已知 Content-Length 超限返回 413，预留声明长度并预分配正文缓冲；
 chunked 按实际接收增量检查与申请预算，不提前预留完整单请求上限。
-头阶段共享预算不足返回 503；platform.http.max_buffered_payload_size 默认 256 MiB，须不少于 payload_max_size。
+头阶段共享预算不足返回 503；代码中的接收与处理共享预算为 256 MiB，覆盖单次正文上限。
 回调先校验头，再渐进接收；请求体仅支持未压缩字节（identity），压缩编码返回 415。
 正文预算包含接收预留、DCP 正文与适配尾部，不包含 brpc/socket 缓冲和字符串扩容暂态，不构成进程 RSS 硬上限。
 进程 max_body_size 至少 512 MiB 以兼顾内部 RPC，brpc 1.18 解析器的有效限制由该全局值决定；
 它不等同于 HTTP 的 64 MiB 应用上限。完整正文结束、读取成功且长度匹配后才移动交付业务；
 读中超限、预算不足、截断、解析失败、接收超时或停止断连，不提交部分正文，也不保证完整 413/503 响应。
-receive_timeout 控制从请求头进入 DCP 起算的接收绝对期限，idle_timeout 只控制连接空闲；业务期限完整接收后起算。
+正文接收绝对期限为 60 秒，从请求头进入 DCP 起算，持续收到字节不延长；连接空闲期限为 60 秒，业务期限完整接收后起算。
 平台直接构建原始正文并移动交付，不解析业务字节、转成 Base64、重新序列化或自动重发计算。
 brpc 原生解析对未知方法或接收失败可能直接关闭连接，
 客户端不能以连接关闭证明提交未接纳，也不能盲目重试执行。
@@ -260,7 +270,7 @@ GET /api/dcp/v4/jobs/{job_id}/result
 成功返回 200 和原始业务字节；`Content-Type` 与结果编码一致。
 `DCP-Result-Encoding/Size`（长度为字节）、发布字段、请求标识及 `DCP-Plugin-Instance-Id` 回显实际合同。
 结果文件通过 chunked 编码按有限块发送，DCP-Result-Size 是完整业务字节长度；
-download_timeout 限制实际发送尾部，持续低速也会超时。首块读取错误可返回 500，
+实际发送尾部限定为 120 秒，持续低速也会超时。首块读取错误可返回 500，
 发送开始后的读取错误或下载超期可能断连，也可能正常结束 chunked 但只交付短正文。
 客户端必须按 DCP-Result-Size 核对完整业务字节长度，不能只凭 HTTP 200 或 chunked 结束解释为成功；
 读取租约及下载许可一直保留到真实发送尾部结束。
@@ -280,12 +290,12 @@ HEAD 可获取相同元数据，响应无主体。
 控制节点重启不恢复旧 Job；磁盘故障、人工破坏文件属于保留保证的明确边界。
 客户端不以超时推断算法已停止，也不自动重试执行不确定的请求。
 
-### 4.5 必需配置
+### 4.5 结果存储策略
 
-`platform.jobs.result_retention` 和 `platform.results.directory` 可显式覆盖默认值。
-默认发布样例为一小时保留、单结果 256 MiB、总结果 1 GiB、安全磁盘水位 256 MiB、下载并发 16。
-这些是当前平台配置值；声学最大支持规模还需实测冻结，不能直接视为数值模块容量声明。
-`max_admitted_jobs` 包含所有未清理记录；未到期结果不会因数量满而提前删除。
+仅 `platform.results.directory` 可按部署位置指定。成功保留一小时、单结果 256 MiB、总结果 1 GiB、
+安全磁盘水位 256 MiB、下载并发 16 均由代码固定；一小时保留期在接纳时冻结，从成功发布完成起计时。
+这些是平台资源策略，不能直接视为数值模块容量声明。
+Job 记录上限 10000 包含所有未清理记录；未到期结果不会因数量满而提前删除。
 
 三个角色读取同一 platform 配置合同；combined 不建立另一套 Job 或结果存储。
 旧同步入口、数值路由入口及旧结果预算配置不再属于正式 HTTP 合同。
@@ -365,10 +375,10 @@ Global 新内存 FastAcoustic 重载与方位共享窗口属于后续阶段，�
 旧 calculate/solve_section 和 plan+task/PB 正文不进入新操作。
 
 实例示例 conf/plugins/acoustic/example.yaml 仅暴露部署字段：instance_name、plugin_db、三个 endpoint、
-solver_threads（默认1，允许1–8）、payload_directory、log_file、snapshot_directory。
+solver_threads（默认1，允许1–8）、payload_directory、log_file、snapshot_directory，以及 logging.level/console 诊断选择。
 单操作和 max_running=1、工作256MiB、执行120s/停止5s、传输预算及快照开启/队列64MiB/磁盘1GiB/保留1h
 都在代码中定义，不接受 YAML/CLI 覆盖。删除旧 enabled_operations、max_*、rpc_threads、solver_work_size、
-期限和 snapshot.* 键，将 snapshot.directory 改为 snapshot_directory；未知键及 null 旧键也明确失败。
+期限和 snapshot.* 键，将 snapshot.directory 改为 snapshot_directory；未读取的键不改变代码中的固定策略。
 datasets、case_timeout、calculation_result_memory_size 已移除；外部 Model 的包声明和部署合同维持原行为。
 快照保存原JSON正文，异步失败只告警；request_id可用于查找插件计时与对应快照。
 有界 JSON 解析和 JSON/protobuf/Binary 正文快照由公共插件框架提供，物理字段与 BTL1 仍归 FastAcoustic。
@@ -456,7 +466,7 @@ Platform 与插件的公共及内部 RPC v10 要整套切换；当前 HTTP v4，
 
 Conan 版本固定于 `conan/CONAN_VERSION`（当前 2.29.1）；所有构建、源码缓存、CI coverage 和 Docker 入口先调用 `scripts/build/prepare_dependencies.sh`，登记 brpc/1.18.0、Eigen、HDF5 和 NetCDF 本地 recipes。缓存命名只读取并校验 VERSION，缓存保存使用 `*:*` 包含 recipe/源码及二进制；二进制仅在工具链与配置匹配时复用。`BUILD_TESTING=ON` 时缺少 Python/GTest 配置失败，不缩小测试集合。容器当前命令见 docker/README.md。
 
-Platform 的 `platform.max_input_size` 统一控制接收与发布广告上限（默认 16 MiB，范围 1 字节至 256 MiB）；实际每插件广告取本上限与插件上限较小值。Model 输入和成功结果允许任意合法 JSON 值，宣告成功前核对结果为合法 JSON，错误文本不包装成成功的 model.json。Runtime 期限/停止通知在有界通知线程中执行，回调尾部保留真实槽位及队列额度，停止等待遵守 shutdown_timeout。
+Platform 在代码中统一维护 64 MiB 接收与发布广告上限；实际每插件广告取本上限与插件上限较小值。Model 输入和成功结果允许任意合法 JSON 值，宣告成功前核对结果为合法 JSON，错误文本不包装成成功的 model.json。Runtime 期限/停止通知在有界通知线程中执行，回调尾部保留真实槽位及队列额度，停止等待遵守代码中的固定期限。
 
 /status：控制能力未就绪返回 503，就绪返回 200；combined 完成本地节点登记后才发布 ready。
 内部 v10 ReportPlugins 必须携带大于上次的非零 report_sequence；旧协议节点须同步升级。
@@ -469,7 +479,7 @@ contracts 的纯 C++ 目标包含跨 Platform/插件的业务值合同，公共 
 公共和平台内部 RPC 均为 v10。合同测试使用 `./scripts/run_tests.sh debug --suite contracts`，
 基础文件/正文测试使用 `--suite infra`，公共通信使用 `--suite transport`；先用 `--list` 确认选择非空。
 
-NodeSession 的身份、容量和心跳独立于 NodeControlClient 的地址与 RPC 参数；现行 YAML 键保持兼容。
+NodeSession 的身份、容量和心跳独立于 NodeControlClient 的地址与 RPC 参数；YAML 仅保留部署地址，心跳和通信策略由代码装配。
 公共身份采用 std::string，Model 组合归一化由 MakeModelPluginId 维护；ExecutionRequest/ExecutionSuccess
 直接保存编码和拥有型输入/结果字节，仅可移动。ForPlugin 接收 std::string_view 并在句柄内拥有插件 ID。
 TaskInvocationClient 的 CloseInvocations 保留最终报告，所有执行尾部退出后再 Close/WaitDrained；

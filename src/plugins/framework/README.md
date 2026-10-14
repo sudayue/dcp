@@ -11,6 +11,11 @@
 
 具体 Main 保留加载器与 inspect/verify/describe_config，公共配置混用政策和正式服务启动归 PluginProcessMain。
 公共服务入口统一传输预算、日志/信号、退出保障和启动/停止顺序，不扫描或启动其他插件。
+实例 YAML 只描述身份、端点、数据/日志位置、算法线程预算和开放操作；logging.level/console 可选择诊断输出。
+具体进程自行读取专属部署字段。
+Model 可按机器资源用 max_running 降低包并发，排队和输入/结果容量继承模型包合同。
+RPC 线程、登记心跳、期限、会话、集合及缓存额度由代码定义；内部 PluginProcessOptions 仍支持装配与测试注入。
+未列出的配置字段不读取；旧策略字段不会改变代码默认值，应从部署文件中删除以保持含义清晰。
 
 execution 的 `ParseJsonInput` 与 `InputSnapshotWriter` 是供具体插件使用的公共输入支持，编入现有
 `dcp_plugin_runtime`，不新增目标。前者先做 SAX DOM 预留，再仅构建一次 JSON，统一语法、嵌套、容量、

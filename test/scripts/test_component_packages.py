@@ -124,11 +124,9 @@ def run(args, temporary):
   http_port: {http}
   rpc_endpoint: 127.0.0.1:{worker}
   projection_path: data/platform_runtime_v8.db
-  jobs:
-    result_retention: 60000
+  log_file: logs/platform.log
   results:
     directory: data/job_results
-    min_free_size: 0
 """)
     acoustic_config = prefix / "conf/plugins/acoustic/native_node.yaml"
     acoustic_config.write_text(f"""instance_name: native_node

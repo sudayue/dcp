@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""普通 HTTP 验证单断面 Bellhop 的三拓扑、BTL1、取消/过期、耗时和异步快照。"""
+"""普通 HTTP 验证生产静态策略、三拓扑和 BTL1；测试计时夹具额外验证超时及结果到期。"""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -122,12 +122,7 @@ def run(args):
         def platform_config(role, endpoint):
             return {"platform": {"role": role, "rpc_endpoint": endpoint, "http_port": http,
                 "control_endpoint": control_endpoint, "projection_path": "projection.db",
-                "max_input_size": 64 * 1024 * 1024,
-                "http": {"payload_max_size": 64 * 1024 * 1024, "max_buffered_payload_size": 256 * 1024 * 1024},
-                "invocation": {"timeout": 3000}, "dispatch": {"max_inflight": 4},
-                "jobs": {"result_retention": 1500, "tombstone_retention": 10000, "sweep_interval": 20},
-                "results": {"directory": "results", "min_free_size": 0},
-                "registration": {"heartbeat_interval": 100}, "plugin_heartbeat_timeout": 15000}}
+                "log_file": "platform.log", "results": {"directory": "results"}}}
 
         def plugin_config(endpoint, node, name):
             work = root / name
@@ -144,6 +139,8 @@ def run(args):
             assert accepted["plugin_id"] == "dcp.acoustic" and accepted["operation"] == OPERATION
             assert accepted["status_url"] == "/api/dcp/v4/jobs/" + accepted["job_id"]
             assert accepted["result_url"] == accepted["status_url"] + "/result"
+            expected_retention = 1500 if args.check_timing else 60 * 60 * 1000
+            assert accepted["result_retention"] == expected_retention, accepted
             return accepted
 
         def state(accepted):
@@ -259,14 +256,21 @@ def run(args):
             assert request(base, cancelled["status_url"] + "/cancel", b"")[0] == 200
             assert terminal(cancelled)["state"] == "cancelled"
             assert solve(raw_input)[2] == baseline_bytes, "取消后求解池必须可继续使用"
-            timed_out = submit(long_body)
-            timeout_state = terminal(timed_out)
-            assert timeout_state["state"] == "timed_out", timeout_state
-            assert solve(raw_input)[2] == baseline_bytes, "期限后求解池必须可继续使用"
-
-            expire, _, _ = solve(raw_input)
-            wait(lambda: request(base, expire["result_url"])[0] == 410)
-            assert state(expire)["state"] == "succeeded" and state(expire)["result_expired"]
+            if args.check_timing:
+                timed_out = submit(long_body)
+                timeout_state = terminal(timed_out)
+                assert timeout_state["state"] == "timed_out", timeout_state
+                assert solve(raw_input)[2] == baseline_bytes, "期限后求解池必须可继续使用"
+                expire, _, _ = solve(raw_input)
+                wait(lambda: request(base, expire["result_url"])[0] == 410)
+                assert state(expire)["state"] == "succeeded" and state(expire)["result_expired"]
+            else:
+                retained, _, retained_bytes = solve(raw_input)
+                # 生产程序使用一小时留存策略，超过测试夹具的短期限后结果仍可读取。
+                time.sleep(2)
+                retained_state = state(retained)
+                assert retained_state["state"] == "succeeded" and not retained_state["result_expired"]
+                assert download(retained, retained_state) == retained_bytes
             snapshot_hash = hashlib.sha256(baseline["request_id"].encode()).hexdigest()
             snapshot = wait(lambda: next((path for work in plugin_work
                 for path in (work / "snapshots").glob(f"input-{snapshot_hash}-*.json")), None))
@@ -284,6 +288,7 @@ def run(args):
             wait(lambda: "异步正文快照写入失败" in plugin_logs())
             print(json.dumps({"topology": args.topology, "instances": len(nodes), "NRz": baseline_field["NRz"],
                               "NRr": baseline_field["NRr"], "result_bytes": len(baseline_bytes),
+                              "check_timing": args.check_timing,
                               "consumer_timings": consumed, "status": "通过"}, ensure_ascii=False))
         except Exception:
             for log in logs:
@@ -322,5 +327,7 @@ if __name__ == "__main__":
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--request", type=Path, default=ROOT / "test/FastAcoustic/reference/Request.json")
     parser.add_argument("--reference", type=Path)
+    parser.add_argument("--check-timing", action="store_true",
+                        help="使用测试 Platform 的固定短期限，验证执行超时、结果到期及求解池恢复")
     parser.add_argument("--topology", choices=("combined", "control_execution", "multi_node"), required=True)
     run(parser.parse_args())

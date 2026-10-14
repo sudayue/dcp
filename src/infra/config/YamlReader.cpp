@@ -5,7 +5,6 @@
 
 #include "YamlReader.h"
 
-#include <algorithm>
 #include <cstddef>
 #include <cstring>
 
@@ -50,16 +49,6 @@ bool YamlReader::Has(std::string_view path) const
 bool YamlReader::Contains(std::string_view path) const
 {
     return FindNode(path).IsDefined();
-}
-
-void YamlReader::RequireKeys(std::initializer_list<std::string_view> allowedKeys) const
-{
-    for (const auto& entry : m_root) {
-        const auto key = Convert<std::string>(entry.first, "根节点键");
-        if (std::find(allowedKeys.begin(), allowedKeys.end(), key) == allowedKeys.end()) {
-            throw std::invalid_argument("不支持的 YAML 配置项：" + key);
-        }
-    }
 }
 
 YAML::Node YamlReader::FindNode(std::string_view path) const

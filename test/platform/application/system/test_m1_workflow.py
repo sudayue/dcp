@@ -118,8 +118,7 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
         def platform_config(role, endpoint):
             return {"platform": {"role": role, "rpc_endpoint": endpoint, "http_port": http_port,
                 "control_endpoint": control_endpoint, "projection_path": "projection.db",
-                "results": {"directory": "results", "min_free_size": 0},
-                "registration": {"heartbeat_interval": 200}, "plugin_heartbeat_timeout": 5000}}
+                "log_file": "platform.log", "results": {"directory": "results"}}}
 
         compute_id = "test.m1" if topology == "same_instance" else "test.m1.compute"
         root_config = platform_config("control" if topology == "remote" else "combined", control_endpoint)
@@ -144,10 +143,8 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
                 return {"plugin_id": identity, "compute_plugin_id": compute_id,
                     "listen_endpoint": endpoint, "advertise_endpoint": endpoint, "platform_endpoint": node,
                     "instance_name": identity, "enabled_operations": operations,
-                    "max_live_sessions": 64, "max_running": 1, "heartbeat_interval": 100,
                     "gate_marker": str(gate_marker), "gate_release": str(gate_release),
-                    "gate_noncooperative": verify_cancellation,
-                    "execution_timeout": 0, "shutdown_timeout": 5000}
+                    "gate_noncooperative": verify_cancellation}
 
             workflow = start("workflow", plugin, plugin_config("test.m1", f"127.0.0.1:{plugin1_port}", node1,
                 ["split_sum", "double"] if topology == "same_instance" else ["split_sum"]))

@@ -4,7 +4,9 @@
 #include <chrono>
 #include <condition_variable>
 #include <exception>
+#include <limits>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 #include <utility>
 
@@ -17,6 +19,10 @@ NodeService::NodeService(NodeServiceOptions options)
     : m_options(std::move(options))
     , m_owner(std::make_shared<NodeDirectoryOwner>(m_options.heartbeatTimeout))
 {
+    if (m_options.expirySweepInterval.count() <= 0 ||
+        m_options.expirySweepInterval.count() > std::numeric_limits<int>::max()) {
+        throw std::invalid_argument("节点扫描间隔必须为有效的正 int 毫秒数");
+    }
     if (!m_options.clockNow) {
         m_options.clockNow = []() { return std::chrono::steady_clock::now(); };
     }

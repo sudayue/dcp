@@ -175,13 +175,22 @@ class ModelCliTest(unittest.TestCase):
                           "advertise_endpoint: 127.0.0.1:9000\n")
         valid = self.run_model(f"--config={config}", "--describe_config")
         self.assertEqual(valid.returncode, 0, valid.stderr)
-        for argument in ["--rpc_threads=2", "--max_running=1", "--max_queued=0", "--max_queued_size=1",
-                         "--max_input_size=1", "--max_result_size=1", "--heartbeat_interval=50",
-                         "--registration_timeout=50"]:
+        for argument in ["--max_running=1", "--instance_name=override",
+                         "--platform_endpoint=127.0.0.1:9001"]:
             with self.subTest(argument=argument):
                 result = self.run_model(f"--config={config}", "--describe_config", argument)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("公共启动参数不能混用", result.stderr)
+
+    def test_removed_runtime_flags_are_rejected(self):
+        for name in ("solver_threads", "rpc_threads", "max_live_sessions", "max_retained_input_size", "max_call_input_size",
+                     "max_call_window", "max_payload_cache_size", "max_queued", "max_queued_size", "max_input_size",
+                     "max_result_size", "heartbeat_interval", "registration_timeout", "registration_retry_backoff",
+                     "execution_timeout", "shutdown_timeout"):
+            with self.subTest(flag=name):
+                result = self.run_model("--describe_config", f"--{name}=1")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(name, result.stderr)
 
     def test_inspect_and_verify_are_exclusive(self):
         self.assertNotEqual(self.run_model("--inspect", "--verify").returncode, 0)

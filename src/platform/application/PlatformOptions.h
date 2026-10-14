@@ -61,10 +61,11 @@ struct PlatformRpcOptions
 
 struct PlatformOptions
 {
+    /// YAML 只覆盖部署位置和用户选择；期限与资源策略由下列代码默认值统一维护。
     PlatformRole role = PlatformRole::kCombined;
     std::string rpcEndpoint = "127.0.0.1:8720";
     std::string controlEndpoint;
-    std::string nodeName = "platform";
+    std::string logFile = "logs/platform.log";
     int httpPort = 8710;
     std::size_t rpcThreads = 4;
     std::size_t maxLiveSessions = 64;
@@ -92,7 +93,7 @@ struct PlatformOptions
     }();
     JobServiceOptions dispatch = [] {
         JobServiceOptions value;
-        value.executor.maxInflight = 1;
+        value.maxPayloadSize = 64 * 1024 * 1024;
         return value;
     }();
     NodeServiceOptions nodes;
@@ -110,6 +111,10 @@ struct PlatformOptions
 
 /** @brief 校验角色及各角色真正使用的配置；失败抛出 std::invalid_argument。 */
 void ValidatePlatformOptions(const PlatformOptions& options);
+/** @brief 读取部署地址、路径及插件授权选择；内部策略不从 YAML 读取。
+ * @throws std::invalid_argument 角色或部署合同无效。
+ * @throws std::runtime_error 文件不可读或已支持字段的类型错误。
+ */
 PlatformOptions LoadPlatformOptions(const std::filesystem::path& path);
 
 }  // namespace dcp

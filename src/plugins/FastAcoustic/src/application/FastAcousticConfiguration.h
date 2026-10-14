@@ -17,7 +17,7 @@ struct FastAcousticConfiguration
     InputSnapshotOptions snapshots;
 };
 
-/** @brief 读取部署路径和线程数；执行与诊断额度固定在代码，YAML 未知/退役项明确失败。 */
+/** @brief 读取部署路径和线程数；执行与诊断额度固定在代码，其他 YAML 字段不读取。 */
 FastAcousticConfiguration ReadFastAcousticConfiguration(
     const PluginProcessOptions& options, const std::filesystem::path& configPath
 );

@@ -107,7 +107,7 @@ def check_job(base, descriptor, expected_failure, deadline, processes):
                               b'{"value":9}', headers)
     assert status == 202, (status, body)
     submitted = json.loads(body)
-    assert submitted["result_retention"] == 60000
+    assert submitted["result_retention"] == 60 * 60 * 1000
     assert submitted["package_digest"] == descriptor["package_digest"]
 
     def terminal():
@@ -173,14 +173,9 @@ def run(args, root):
   http_port: {http}
   rpc_endpoint: "{node_endpoint}"
   projection_path: "{root}/runtime.db"
-  jobs:
-    result_retention: 60000
+  log_file: "{root}/platform.log"
   results:
     directory: "{root}/results"
-    min_free_size: 0
-logging:
-  level: "INFO"
-  console: false
 '''
     processes = []
     primary_failure = None
@@ -210,7 +205,7 @@ logging:
                 current_endpoint = f"127.0.0.1:{port}"
                 if index: platform_endpoints.append(current_endpoint)
                 worker_config = root / f"worker{index}.yaml"
-                worker_config.write_text(f'platform:\n  role: execution\n  rpc_endpoint: "{current_endpoint}"\n  control_endpoint: "127.0.0.1:{control}"\n  max_live_sessions: 4\n')
+                worker_config.write_text(f'platform:\n  role: execution\n  rpc_endpoint: "{current_endpoint}"\n  control_endpoint: "127.0.0.1:{control}"\n  log_file: "{root}/worker{index}.process.log"\n')
                 start(f"worker{index}", [str(platform), "--config=" + str(worker_config)], [port])
 
                 def worker_registered():
@@ -235,7 +230,7 @@ logging:
             for (package, descriptor), port in zip(fixtures, plugin_ports[index]):
                 start(descriptor["plugin_id"] + str(index), [str(model), f"--plugin_id={descriptor['plugin_id']}", f"--model_dir={package}", f"--plugin_db={database}",
                       f"--listen_endpoint=127.0.0.1:{port}", f"--advertise_endpoint=127.0.0.1:{port}",
-                      f"--platform_endpoint={current_endpoint}", "--heartbeat_interval=100"], [port])
+                      f"--platform_endpoint={current_endpoint}"], [port])
 
                 def plugin_registered():
                     with sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True) as connection:

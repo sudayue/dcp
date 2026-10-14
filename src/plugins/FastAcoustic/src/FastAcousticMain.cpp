@@ -71,30 +71,32 @@ bool VerifyIdentity(dcp::PluginDefinition& descriptor, std::string& error)
     return true;
 }
 std::optional<dcp::plugin::LoadedPlugin> Load(
-    dcp::PluginDefinition descriptor, const dcp::plugin::PluginProcessOptions& options, std::string& error
+    dcp::PluginDefinition descriptor, const dcp::plugin::FastAcousticConfiguration& configuration, std::string& error
 )
 {
     if (!VerifyIdentity(descriptor, error)) {
         return std::nullopt;
     }
-    return dcp::plugin::CreateFastAcousticPlugin(std::move(descriptor), options, FLAGS_config);
+    return dcp::plugin::CreateFastAcousticPlugin(std::move(descriptor), configuration);
 }
 int Run()
 {
+    dcp::plugin::PluginProcessOptions options;
+    // 无实例配置的 inspect/verify 只处理发布身份，正常缺失部署策略。
+    std::optional<dcp::plugin::FastAcousticConfiguration> configuration;
     if (!FLAGS_config.empty()) {
         dcp::plugin::ApplyPluginProcessConfig(
             FLAGS_config,
             {"listen_endpoint", "advertise_endpoint", "platform_endpoint", "instance_name", "solver_threads"},
             FLAGS_plugin_db, FLAGS_log_file
         );
+        options = dcp::plugin::ReadPluginProcessOptions(dcp::YamlReader(FLAGS_config));
+        configuration = dcp::plugin::ReadFastAcousticConfiguration(options, FLAGS_config);
     }
     if (FLAGS_describe_config) {
         if (FLAGS_config.empty()) {
             throw std::invalid_argument("describe_config 必须指定实例 config");
         }
-        const dcp::YamlReader reader(FLAGS_config);
-        const auto options = dcp::plugin::ReadPluginProcessOptions(reader);
-        static_cast<void>(dcp::plugin::ReadFastAcousticConfiguration(options, FLAGS_config));
         std::cout << nlohmann::json{{"instance_name", options.instanceName},
                                     {"endpoint", options.advertiseEndpoint},
                                     {"platform_endpoint", options.platformEndpoint},
@@ -156,31 +158,25 @@ int Run()
                   << '\n';
         return 0;
     }
-    if (FLAGS_solver_threads < 1 || FLAGS_solver_threads > 8) {
-        throw std::invalid_argument("solver_threads 必须在 1 至 8 范围内");
-    }
-    dcp::plugin::PluginProcessOptions options;
-    if (!FLAGS_config.empty()) {
-        options = dcp::plugin::ReadPluginProcessOptions(dcp::YamlReader(FLAGS_config));
-    } else {
+    if (!configuration) {
+        if (FLAGS_solver_threads < 1 || FLAGS_solver_threads > 8) {
+            throw std::invalid_argument("solver_threads 必须在 1 至 8 范围内");
+        }
         options.listenEndpoint = FLAGS_listen_endpoint;
         options.advertiseEndpoint = FLAGS_advertise_endpoint;
         options.platformEndpoint = FLAGS_platform_endpoint;
         options.instanceName = FLAGS_instance_name;
         options.allowedThreads = static_cast<std::size_t>(FLAGS_solver_threads);
+        configuration = dcp::plugin::ReadFastAcousticConfiguration(options, {});
     }
-    if (options.allowedThreads > 8) {
-        throw std::invalid_argument("solver_threads 必须在 1 至 8 范围内");
-    }
+    options.allowedThreads = configuration->solverThreads;
     options.operationCapabilities = {
         {std::string(dcp::fast_acoustic_plugin::kFastAcousticOperation),
          dcp::fast_acoustic_plugin::kMaxFastAcousticInputBytes, dcp::fast_acoustic::kMaxFieldResultBytes}
     };
     dcp::plugin::ValidatePluginProcessOptions(options);
-    static_cast<void>(dcp::plugin::ReadFastAcousticConfiguration(options, FLAGS_config));
-    auto loader = [descriptor = std::move(descriptor), loadingOptions = options](std::string& failure) {
-        return Load(descriptor, loadingOptions, failure);
-    };
+    auto loader = [descriptor = std::move(descriptor), configuration = std::move(*configuration)](std::string& failure
+                  ) { return Load(descriptor, configuration, failure); };
     return dcp::plugin::RunPluginProcess(std::move(options), std::move(loader), FLAGS_log_file);
 }
 }  // namespace

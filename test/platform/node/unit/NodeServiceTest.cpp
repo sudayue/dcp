@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -66,6 +67,15 @@ protected:
     std::filesystem::path m_dbPath;
     std::unique_ptr<RuntimeDb> m_runtimeDb;
 };
+
+TEST_F(NodeServiceTest, RejectsNonPositiveOrUnboundedSweepInterval)
+{
+    for (const auto interval : {0LL, -1LL, 2147483648LL}) {
+        NodeServiceOptions options;
+        options.expirySweepInterval = std::chrono::milliseconds(interval);
+        EXPECT_THROW(NodeService service(options), std::invalid_argument);
+    }
+}
 
 TEST_F(NodeServiceTest, ReservationSurvivesOwnerAndMoveAssignment)
 {

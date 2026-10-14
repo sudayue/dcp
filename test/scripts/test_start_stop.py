@@ -125,7 +125,7 @@ class ProcessControlTest(unittest.TestCase):
         process.kill.assert_called_once()
         self.assertEqual(process.wait.call_count, 2)
 
-    def test_plugin_stop_wait_covers_runtime_configuration_and_cli_override(self):
+    def test_plugin_stop_wait_covers_reported_runtime_policy_and_cli_override(self):
         description = {"shutdown_timeout": 30000}
         with mock.patch.object(control, "plugin_config", return_value=(None, None, description)):
             self.assertEqual(control.stop_timeout(self.prefix, "plugin", "node"), 40)

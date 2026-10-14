@@ -15,7 +15,7 @@
 namespace dcp {
 struct JobTableOptions
 {
-    /// 部署必须显式配置正值；冻结在每个接纳的 Job 中，从成功发布开始计时。
+    /// 装配提供正值（Platform 固定为一小时）；接纳时冻结，从成功发布开始计时。
     std::chrono::milliseconds resultRetention{0};
     std::chrono::milliseconds failureRetention{60000};
     std::chrono::milliseconds tombstoneRetention{60000};

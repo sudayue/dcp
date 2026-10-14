@@ -44,7 +44,7 @@ protected:
 
 TEST_F(LogConfigTest, UsesDefaultsWhenLoggingSectionMissing)
 {
-    const auto config = LoadFrom("master:\n  port: 8710\n");
+    const auto config = LoadFrom("platform: {}\n");
 
     EXPECT_EQ("INFO", config.level);
     EXPECT_EQ(50U * 1024 * 1024, config.maxSize);
@@ -52,27 +52,42 @@ TEST_F(LogConfigTest, UsesDefaultsWhenLoggingSectionMissing)
     EXPECT_FALSE(config.console);
 }
 
-TEST_F(LogConfigTest, ReadsAllFieldsFromYaml)
+TEST_F(LogConfigTest, ReadsUserDiagnosticChoicesAndKeepsRotationPolicy)
 {
     const auto config = LoadFrom(
         "logging:\n"
         "  level: \"debug\"\n"
-        "  max_size: 1048576\n"
-        "  max_files: 3\n"
         "  console: true\n"
     );
 
     EXPECT_EQ("debug", config.level);
-    EXPECT_EQ(1048576U, config.maxSize);
-    EXPECT_EQ(3U, config.maxFiles);
+    EXPECT_EQ(50U * 1024 * 1024, config.maxSize);
+    EXPECT_EQ(5U, config.maxFiles);
     EXPECT_TRUE(config.console);
 }
 
 TEST_F(LogConfigTest, RejectsInvalidType)
 {
     EXPECT_THROW(LoadFrom("logging:\n  level: [INFO]\n"), std::runtime_error);
-    EXPECT_THROW(LoadFrom("logging:\n  max_size: \"big\"\n"), std::runtime_error);
     EXPECT_THROW(LoadFrom("logging:\n  console: 3\n"), std::runtime_error);
+}
+
+TEST_F(LogConfigTest, RejectsInvalidLevelInsteadOfFallingBack)
+{
+    EXPECT_THROW(LoadFrom("logging:\n  level: trace\n"), std::runtime_error);
+    EXPECT_THROW(LoadFrom("logging:\n  level: \"\"\n"), std::runtime_error);
+    EXPECT_EQ("warning", LoadFrom("logging:\n  level: warning\n").level);
+}
+
+TEST_F(LogConfigTest, IgnoresUnrelatedFieldsAndKeepsRotationPolicy)
+{
+    for (const char* field : {"max_size", "max_files", "unknown"}) {
+        for (const char* value : {"1", "null", "[not, a, number]"}) {
+            const auto config = LoadFrom("logging:\n  " + std::string(field) + ": " + value + "\n");
+            EXPECT_EQ(50U * 1024 * 1024, config.maxSize);
+            EXPECT_EQ(5U, config.maxFiles);
+        }
+    }
 }
 
 }  // namespace

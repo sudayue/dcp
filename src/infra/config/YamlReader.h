@@ -7,7 +7,6 @@
 #define DCP_INFRA_CONFIG_YAML_READER_H
 
 #include <filesystem>
-#include <initializer_list>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -47,13 +46,8 @@ public:
      */
     bool Has(std::string_view path) const;
 
-    /** @brief 判断配置键是否显式出现，包括 null；用于拒绝已移除的配置项 */
+    /** @brief 判断配置键是否显式出现，包括 null；与缺失路径区分。 */
     bool Contains(std::string_view path) const;
-
-    /** @brief 要求根节点只包含明确允许的键；未知或退役配置抛出 invalid_argument。
-     * 不读取值或引入默认策略，允许键及其语义由所属配置边界确定。
-     */
-    void RequireKeys(std::initializer_list<std::string_view> allowedKeys) const;
 
     /**
      * @brief 读取指定路径并转换为目标类型

@@ -711,27 +711,27 @@ TEST_F(PlatformAppTest, ConcurrentStopsWaitForOldGenerationWhileRestartKeepsNewI
     app.Stop();
 }
 
-TEST_F(PlatformAppTest, ReadsPlatformConfigurationAndRejectsMixedLegacyRoles)
+TEST_F(PlatformAppTest, ReadsDeploymentConfigurationAndUsesCodePolicies)
 {
     std::filesystem::create_directories(m_directory);
     const auto path = m_directory / "platform.yaml";
     {
         std::ofstream output(path);
         output << "platform:\n  role: execution\n  rpc_endpoint: 127.0.0.1:8720\n"
-                  "  control_endpoint: 127.0.0.1:8721\n  max_live_sessions: 8\n";
+                  "  control_endpoint: 127.0.0.1:8721\n";
     }
     const auto options = LoadPlatformOptions(path);
     EXPECT_EQ(options.role, PlatformRole::kExecution);
     EXPECT_EQ(options.controlEndpoint, "127.0.0.1:8721");
-    EXPECT_EQ(options.maxLiveSessions, 8U);
+    EXPECT_EQ(options.maxLiveSessions, 64U);
     EXPECT_EQ(options.jobs.resultRetention, 1h);
-    EXPECT_EQ(options.dispatch.executor.maxInflight, 1U);
+    EXPECT_EQ(options.dispatch.executor.maxInflight, 4U);
     EXPECT_EQ(options.projection.mode, "platform");
     {
         std::ofstream output(path);
         output << "platform:\n  role: combined\nworker:\n  endpoint: 127.0.0.1:8720\n";
     }
-    EXPECT_THROW(LoadPlatformOptions(path), std::invalid_argument);
+    EXPECT_EQ(LoadPlatformOptions(path).role, PlatformRole::kCombined);
 }
 
 }  // namespace

@@ -1,5 +1,5 @@
 /** @file PluginProcessOptions.cpp
- * @brief 固定端点、容量覆盖与有界期限的启动校验。
+ * @brief 部署参数读取与内部启动策略校验。
  */
 
 #include "PluginProcessOptions.h"
@@ -19,30 +19,8 @@ namespace dcp::plugin {
 
 PluginProcessOptions ReadPluginProcessOptions(const YamlReader& reader)
 {
-    if (reader.Contains("worker_endpoint")) {
-        throw std::invalid_argument("worker_endpoint已移除，请使用本机platform_endpoint");
-    }
-    if (reader.Contains("temporary_data_directory") || reader.Contains("max_temporary_data_bytes")) {
-        throw std::invalid_argument("旧临时数据配置已移除，请使用 payload_directory 和 max_payload_cache_size");
-    }
-    // 公共加载器本身拒绝旧键，避免绕过 Main 后悄悄退回默认值；插件专用配置仍由具体程序读取。
-    for (const auto& [legacyKey, currentKey] :
-         {std::pair<const char*, const char*>{"max_retained_input_bytes", "max_retained_input_size"},
-          {"max_call_input_bytes", "max_call_input_size"},
-          {"max_payload_cache_bytes", "max_payload_cache_size"},
-          {"max_queued_bytes", "max_queued_size"},
-          {"max_input_bytes", "max_input_size"},
-          {"max_result_bytes", "max_result_size"},
-          {"heartbeat_interval_ms", "heartbeat_interval"},
-          {"registration_retry_backoff_ms", "registration_retry_backoff"},
-          {"registration_timeout_ms", "registration_timeout"},
-          {"execution_timeout_ms", "execution_timeout"},
-          {"shutdown_timeout_ms", "shutdown_timeout"}}) {
-        if (reader.Contains(legacyKey)) {
-            throw std::invalid_argument(std::string("旧插件配置键 ") + legacyKey + " 已移除，请使用 " + currentKey);
-        }
-    }
     PluginProcessOptions options;
+    options.logging = log::LoadLogConfig(reader);
     options.listenEndpoint = reader.Get<std::string>("listen_endpoint");
     options.advertiseEndpoint = reader.Get<std::string>("advertise_endpoint");
     reader.Fill("platform_endpoint", options.platformEndpoint);
@@ -50,46 +28,22 @@ PluginProcessOptions ReadPluginProcessOptions(const YamlReader& reader)
     if (options.instanceName.empty()) {
         throw std::invalid_argument("实例 YAML 必须指定非空 instance_name");
     }
-    reader.Fill("rpc_threads", options.rpcThreads);
-    reader.Fill("max_live_sessions", options.maxLiveSessions);
-    reader.Fill("max_retained_input_size", options.maxRetainedInputSize);
-    reader.Fill("max_call_input_size", options.maxCallInputSize);
-    reader.Fill("max_call_window", options.maxCallWindow);
     std::string temporaryDirectory = options.payloadDirectory.string();
     reader.Fill("payload_directory", temporaryDirectory);
     options.payloadDirectory = std::move(temporaryDirectory);
-    reader.Fill("max_payload_cache_size", options.maxPayloadCacheSize);
     if (reader.Contains("enabled_operations")) {
         options.enabledOperations = reader.Get<std::vector<std::string>>("enabled_operations");
         if (options.enabledOperations.empty()) {
             throw std::invalid_argument("enabled_operations 显式配置必须为非空操作子集");
         }
     }
-    reader.Fill("solver_threads", options.allowedThreads);
-    const auto readDuration = [&](const char* key, std::chrono::milliseconds& value) {
-        if (reader.Contains(key)) {
-            value = std::chrono::milliseconds(reader.Get<std::int64_t>(key));
+    if (reader.Contains("max_running")) {
+        const auto number = reader.Get<std::int64_t>("max_running");
+        if (number < 0 || static_cast<std::uint64_t>(number) > std::numeric_limits<std::size_t>::max()) {
+            throw std::invalid_argument("max_running 必须为本平台支持的正整数");
         }
-    };
-    readDuration("heartbeat_interval", options.heartbeatInterval);
-    readDuration("registration_retry_backoff", options.registrationRetryBackoff);
-    readDuration("registration_timeout", options.registrationTimeout);
-    readDuration("execution_timeout", options.executionTimeout);
-    readDuration("shutdown_timeout", options.shutdownTimeout);
-    const auto readLimit = [&](const char* key, std::optional<std::size_t>& value) {
-        if (reader.Contains(key)) {
-            const auto number = reader.Get<std::int64_t>(key);
-            if (number < 0 || static_cast<std::uint64_t>(number) > std::numeric_limits<std::size_t>::max()) {
-                throw std::invalid_argument("实例容量必须为本平台支持的非负整数");
-            }
-            value = static_cast<std::size_t>(number);
-        }
-    };
-    readLimit("max_running", options.maxRunning);
-    readLimit("max_queued", options.maxQueued);
-    readLimit("max_queued_size", options.maxQueuedSize);
-    readLimit("max_input_size", options.maxInputSize);
-    readLimit("max_result_size", options.maxResultSize);
+        options.maxRunning = static_cast<std::size_t>(number);
+    }
     ValidatePluginProcessOptions(options);
     return options;
 }

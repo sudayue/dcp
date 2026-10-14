@@ -15,7 +15,7 @@ int main(int argc, char* argv[])
     try {
         const auto path = dcp::ParseConfigPath(argc, argv, "config/platform.yaml");
         auto options = dcp::LoadPlatformOptions(path);
-        dcp::log::Init(dcp::log::LoadLogConfig(dcp::YamlReader(path)), "./logs/platform.log");
+        dcp::log::Init(dcp::log::LoadLogConfig(dcp::YamlReader(path)), options.logFile);
         dcp::PlatformApp app(std::move(options));
         std::string error;
         if (!app.Start(error)) {

@@ -26,6 +26,12 @@ target_compile_definitions(dcp_fast_acoustic_executor_test PRIVATE
     DCP_FAST_ACOUSTIC_FIXTURE_DIRECTORY="${PROJECT_SOURCE_DIR}/test/FastAcoustic/reference")
 
 set(DCP_FAST_ACOUSTIC_HTTP_CONSUMER ${PROJECT_SOURCE_DIR}/examples/FastAcoustic/HttpClientMain.py)
+
+# 超时和结果过期场景使用正式应用与代码内的短测试策略，生产 YAML 只接受部署字段。
+add_executable(dcp_platform_timing_fixture EXCLUDE_FROM_ALL
+    ${PROJECT_SOURCE_DIR}/test/platform/application/system/PlatformTimingMain.cpp)
+target_link_libraries(dcp_platform_timing_fixture PRIVATE
+    dcp_platform_application dcp::config dcp::log dcp::brpc dcp::warnings)
 dcp_add_script_test(NAME dcp_fast_acoustic_http_consumer_contract_test
     COMMAND ${DCP_PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/system/test_http_consumer_contract.py
         --consumer ${DCP_FAST_ACOUSTIC_HTTP_CONSUMER}
@@ -34,9 +40,9 @@ dcp_add_script_test(NAME dcp_fast_acoustic_http_consumer_contract_test
 foreach(topology combined control_execution multi_node)
     dcp_add_script_test(NAME dcp_fast_acoustic_http_${topology}_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/system/test_fast_acoustic_http.py
-            --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_fast_acoustic_plugin>
-            --consumer ${DCP_FAST_ACOUSTIC_HTTP_CONSUMER} --topology ${topology}
+            --platform $<TARGET_FILE:dcp_platform_timing_fixture> --plugin $<TARGET_FILE:dcp_fast_acoustic_plugin>
+            --consumer ${DCP_FAST_ACOUSTIC_HTTP_CONSUMER} --topology ${topology} --check-timing
             --reference $<TARGET_FILE:dcp_fast_acoustic_local_reference>
-        BUILD_TARGETS dcp_platform dcp_fast_acoustic_plugin dcp_fast_acoustic_local_reference
+        BUILD_TARGETS dcp_platform_timing_fixture dcp_fast_acoustic_plugin dcp_fast_acoustic_local_reference
         MODULE fast_acoustic LAYER system TIMEOUT 120)
 endforeach()

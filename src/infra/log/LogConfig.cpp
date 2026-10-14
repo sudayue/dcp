@@ -10,9 +10,7 @@
 #include "LogConfig.h"
 
 #include <cctype>
-#include <cerrno>
 #include <chrono>
-#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <vector>
@@ -21,14 +19,13 @@
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 
-#include "Log.h"
 #include "infra/config/YamlReader.h"
 
 namespace dcp::log {
 
 namespace {
 
-/// 等级字符串 → spdlog level（大小写不敏感，无法识别回退 INFO）
+/// 等级字符串 → spdlog level；仅在加载和初始化边界验证，大小写不敏感。
 spdlog::level::level_enum ParseLevel(const std::string& levelStr)
 {
     std::string upperStr;
@@ -48,8 +45,7 @@ spdlog::level::level_enum ParseLevel(const std::string& levelStr)
     if (upperStr == "ERROR") {
         return spdlog::level::err;
     }
-    WARNLOG("无法识别的日志等级 %s，回退 INFO", levelStr.c_str());
-    return spdlog::level::info;
+    throw std::runtime_error("logging.level 必须为 DEBUG、INFO、WARN、WARNING 或 ERROR: " + levelStr);
 }
 
 }  // namespace
@@ -95,16 +91,7 @@ LogConfig LoadLogConfig(const YamlReader& reader)
 {
     LogConfig config;
     reader.Fill("logging.level", config.level);
-    // int64 中转读取，避免 >2GB 的 max_size 无法表达
-    const std::int64_t maxSize =
-        reader.GetOr<std::int64_t>("logging.max_size", static_cast<std::int64_t>(config.maxSize));
-    const std::int64_t maxFiles =
-        reader.GetOr<std::int64_t>("logging.max_files", static_cast<std::int64_t>(config.maxFiles));
-    if (maxSize <= 0 || maxFiles < 0 || maxSize > std::numeric_limits<std::int64_t>::max() / 2) {
-        throw std::runtime_error("logging.max_size 必须大于 0，max_files 不能小于 0");
-    }
-    config.maxSize = static_cast<std::size_t>(maxSize);
-    config.maxFiles = static_cast<std::size_t>(maxFiles);
+    static_cast<void>(ParseLevel(config.level));
     reader.Fill("logging.console", config.console);
     return config;
 }
