@@ -1,5 +1,46 @@
 # DCP 验证约定
 
+## 2026-10-14：Platform 角色组合与共享 RPC
+
+PlatformGeneration 不再用两个可空能力成员隐式表达角色组合。variant 只持有一个完整的
+control、execution 或 combined 角色；combined 在同一所有者中组合执行、控制和共享 RPC。
+三个 StartRole/DrainRole 分别完整表达角色顺序，原启动故障边界、停止期限及失败保活仍然适用。
+SharedTaskServices 改为组合两个单继承协议适配器，来源判断及服务描述符保持原合同；
+完整角色进入整代所有权后才注册 RPC，部分注册失败仍保留全部借用。未新增依赖或运行时多态层。
+
+本次复用既有行为回归：三角色逐阶段启动失败、部分构造失败、真实执行和代理尾部未排空、
+同端口重启、并发停止，以及四拓扑的工作流、嵌套和取消。未添加仅检查实现结构的测试。
+
+| 实际命令 / 范围 | 结果 | 证据 |
+|---|---|---|
+| `./scripts/build.sh debug` | 退出 0，正式程序及当前 PlatformGeneration 编译通过 | `build/verification/platform-role-build.log` |
+| `./scripts/run_tests.sh debug --suite platform --regex '^dcp_platform_(application(_combined_lifecycle\|_end_to_end)?\|execution_lifecycle\|(m1\|nested\|cancellation)_(same_instance\|cross_plugin\|remote\|combined_remote))_test$' -- --parallel 1` | 16/16，19.02 秒 | `build/verification/platform-role-tests.log` |
+| `cmake --build build/asan --parallel 3 --target dcp_platform_application_test dcp_platform_application_combined_lifecycle_test dcp_platform_execution_lifecycle_test` | 退出 0，三个生命周期消费者重编通过 | `build/verification/platform-role-asan-build.log` |
+| 下列 ASan/UBSan 复验命令 | 3/3，共 31 个用例，9.33 秒 | `build/verification/platform-role-asan-final-tests.log` |
+| `./scripts/verify.sh format src/platform/application/PlatformGeneration.cpp src/platform/application/PlatformGeneration.h` | 通过，LLVM 18 | 当前所选文件 |
+| `./scripts/verify.sh tidy --mode debug src/platform/application/PlatformGeneration.cpp` | 无阻断，保留既有成员 const 命名及冗余初始化提示；新实现无诊断 | `build/verification/platform-role-tidy.log` |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug`；`git diff --check` | 目标依赖门禁及空白检查通过 | 当前 Debug 构建及补丁 |
+
+后续为 PlatformGeneration.h/.cpp 补充职责、RPC 来源、借用关系及收尾状态注释。
+与补注释前快照逐项比较，两文件代码标记完全一致；再次通过 LLVM 18 格式及 `git diff --check`，未重跑行为测试。
+
+```bash
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:strict_string_checks=1 \
+UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+LSAN_OPTIONS=suppressions=/home/ss/workspace/dcp/test/sanitizers/BrpcLeak.supp:print_suppressions=1 \
+ctest --test-dir build/asan --verbose --parallel 1 \
+  -R '^dcp_platform_(application(_combined_lifecycle)?|execution_lifecycle)_test$'
+```
+
+首轮 Sanitizer 未设置仓库既有的 `BrpcLeak.supp`，三个目标均仅因 brpc 的保留池泄漏报告失败，
+失败输出保留于 `build/verification/platform-role-asan-tests.log`。按既有配置复验后，实际抑制匹配为
+application 85 项 / 7480 字节、execution lifecycle 54 项 / 4752 字节、combined lifecycle 12 项 / 1056 字节，
+均为 `brpc::Server::StartInternal`；没有新增抑制或关闭 DCP 泄漏检查。
+
+当前证据仅覆盖 Linux/x86_64 Debug、上述集成/系统范围及三个 ASan/UBSan 生命周期消费者。
+未运行全量测试、Release、ARM 或 TSan，Conan 共享依赖未重新插桩。原有 HTTP 和离线缓存改动保留；
+验证阶段未提交、部署或发布；提交阶段依用户追加授权，仅提交角色组合、注释和相应文档，不部署或发布。
+
 ## 2026-10-14：运行配置精简
 
 配置文件只保存确需用户选择或随部署环境变化的参数；心跳、期限、扫描、诊断、

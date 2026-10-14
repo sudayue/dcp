@@ -53,13 +53,14 @@ FetchTask 的稳定 fetch_id 关联原领取；丢失响应后 QueryTaskOffer �
 与业务终态及真实执行退出分别维护。执行权领取事实在取消后仍独立保留，不能从投递取消推导未启动；线上状态用互斥枚举表达。
 授权后失联不自动重投；结果确认丢失查询原任务，迟到回报不改写已有终态。
 ControlRuntime 拥有节点、任务协调、Job/结果、HTTP 和投影，ExecutionRuntime 拥有插件、本机执行和节点会话。
-能力内部组件在构造时完整建立，跨能力端口由 PlatformGeneration 在启动线程和监听前绑定；
-控制/执行角色的缺失由整项能力的缺失表示；远端控制绑定整体拥有通信目标及客户端，
+能力内部组件在构造时完整建立。PlatformGeneration 用 variant 只拥有一个完整角色；combined 在同一对象中
+组合执行、控制和共享 RPC，构造时绑定本地端口。远端控制绑定整体拥有通信目标及客户端，
 回调借用具体服务或所属能力，不持有整代组件清单。
 combined 的本地会话也在启动前建立，插件变化通知直接使用同代稳定会话，不再晚绑定原子指针。
-combined 的 WorkflowService 和 ExecutionReportService 由 PlatformGeneration 单次注册；
-共享适配器按来源借用 ControlRuntime/ExecutionRuntime 的正式适配组件，权限、状态和业务仍由所属组件维护。
-PlatformGeneration 统一关闭准入并按依赖排空 Job、真实执行、RPC/HTTP 和客户端尾部，随后停止会话、目录和投影。
+完整角色建立后才注册 RPC，部分注册失败时仍由整代保活。combined 的共享服务组合两个单继承适配器并单次注册；
+适配器按来源借用 ControlRuntime/ExecutionRuntime 的正式适配组件，权限、状态和业务仍由所属组件维护。
+PlatformGeneration 分别完整表达三角色启动与排空顺序，关闭准入并按依赖排空 Job、真实执行、RPC/HTTP 和客户端尾部，
+随后停止会话、目录和投影；不以零散的能力判空决定生命周期，缺失能力的查询仍返回既有默认值。
 Close 只关闭北向及本机执行准入；Stop 另行关闭任务树、数据和代理准入，退出报告在实际执行排空前保持可用。
 整代首次 Stop 建立绝对期限，业务、通信、HTTP 和会话收尾共用该期限。
 阻塞收尾由整代拥有线程，超期保留线程及被借用组件；后续 Stop 观察同一收尾或复核已退出事实，不刷新预算。

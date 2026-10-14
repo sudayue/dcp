@@ -397,10 +397,14 @@ combined 直接登记本地节点，execution 向 control 登记；控制角色�
 PlatformApp 只维护整代所有权、准入事实及并发 Start/Close/Stop 协调；PlatformGeneration 维护公共数据资源、
 RPC server 与跨能力绑定及排空顺序。ControlRuntime 完整拥有控制侧节点、任务协调、Job/结果、HTTP 和投影；
 ExecutionRuntime 完整拥有插件目录/客户端、本机执行及节点会话，execution 角色另拥有远端控制客户端和子调用代理。
-能力对象留在 application 装配目标，内部必要组件直接拥有；整项能力缺失表示角色不包含该能力。
-combined 的共享 WorkflowService 与 ExecutionReportService 由 PlatformGeneration 单次注册，
+能力对象留在 application 装配目标，内部必要组件直接拥有。PlatformGeneration 用 variant 拥有一个完整的
+control、execution 或 combined 角色；准备期间的空状态仅表示角色尚未构造完成。combined 直接组合执行与
+控制能力，构造时完成本地端口绑定；完整角色进入整代所有权后才注册 RPC，注册失败仍保留所有服务借用。
+三角色各自完整表达启动与排空顺序，生命周期不逐项判断可空能力；缺失能力仅在查询时返回既有默认值。
+combined 的共享 WorkflowService 与 ExecutionReportService 由两个独立的单继承适配器组成，单次注册，
 按调用/取消的来源身份和报告的准确任务来源借用 ControlRuntime 或 ExecutionRuntime 的正式 RPC 适配器。
-共享适配器只负责来源分发；绑定校验、状态、完成权和业务仍由所属组件维护，单角色继续直接注册本角色服务。
+共享服务所有者使用组合，仅协议适配器实现对应的生成服务基类。适配器只负责来源分发；绑定校验、状态、
+完成权和业务仍由所属组件维护，单角色继续直接注册本角色服务。
 PlatformGeneration 首次停止冻结绝对期限，并拥有完整收尾线程。Job、任务树、执行、RPC/HTTP、会话和投影
 共用该期限；超期保留线程与借用组件，重试不刷新预算。App 启动、收尾及组件析构在生命周期锁外运行，
 并发等待者只读取所等待尝试的完成结果。
