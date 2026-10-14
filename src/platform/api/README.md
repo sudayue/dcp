@@ -17,6 +17,10 @@ protobuf 和 brpc 类型留在 HttpServer 实现侧，Gateway 不再负责网络
 Plugins、Jobs、Download 分别拥有应用接纳额度，默认各 32；`/status` 探针不占业务额度，未知入口返回 404。
 brpc 收到请求头后进入应用回调，校验头、路径与方法后按入口组接纳，再安装渐进读取器。
 已解析路由由 Server 和 Gateway 共用，避免重复拆分路径；许可持有至本次处理尾部。
+HttpRoute 用固定 URI 到 HttpAction 的只读 map 匹配目录、指标和探针；插件详情与操作路径解析
+plugin_id 后继续校验完整后缀，所有已匹配入口统一校验方法并保留 405 的 Allow 合同。
+Gateway 的指标入口由 GetMetrics 独立构造，各模块先声明局部 JSON，再汇总为现有五个指标分组；
+未装配查询保持零值或 false，各快照只用于运维展示，不建立跨模块原子快照。
 Download 入口额度只覆盖回调及首块准备，通知请求完成前归还；实际流式发送期间由 FileLease 的
 `platform.results.max_downloads`（默认 16）许可持续限制，不能把入口组 32 解释为整个发送期间的线程上限。
 

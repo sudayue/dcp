@@ -1,5 +1,6 @@
 #include "HttpRoute.h"
 
+#include <map>
 #include <utility>
 
 #include "contracts/ValueFormat.h"
@@ -7,9 +8,13 @@
 
 namespace dcp {
 namespace {
-constexpr std::string_view kPluginsPath = "/api/dcp/v4/plugins";
 constexpr std::string_view kPluginsPrefix = "/api/dcp/v4/plugins/";
 constexpr std::string_view kJobsPrefix = "/api/dcp/v4/jobs/";
+const std::map<std::string_view, HttpAction> kExactRoutes{
+    {"/status", HttpAction::kProbe},
+    {"/api/dcp/v4/metrics", HttpAction::kMetrics},
+    {"/api/dcp/v4/plugins", HttpAction::kListPlugins}
+};
 
 HttpRouteError NotFound()
 {
@@ -29,16 +34,9 @@ std::variant<HttpRoute, HttpRouteError> CheckMethod(HttpRoute route, std::string
 std::variant<HttpRoute, HttpRouteError> ResolveHttpRoute(std::string_view method, std::string_view path)
 {
     HttpRoute route;
-    if (path == "/status") {
-        route.action = HttpAction::kProbe;
-        return CheckMethod(std::move(route), method);
-    }
-    if (path == "/api/dcp/v4/metrics") {
-        route.action = HttpAction::kMetrics;
-        return CheckMethod(std::move(route), method);
-    }
-    if (path == kPluginsPath) {
-        route.action = HttpAction::kListPlugins;
+    const auto exact = kExactRoutes.find(path);
+    if (exact != kExactRoutes.end()) {
+        route.action = exact->second;
         return CheckMethod(std::move(route), method);
     }
     if (path.substr(0, kPluginsPrefix.size()) == kPluginsPrefix) {

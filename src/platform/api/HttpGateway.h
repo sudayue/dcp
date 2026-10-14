@@ -56,6 +56,8 @@ public:
     GatewayHttpResponse Handle(GatewayHttpRequest request);
 
 private:
+    /** @brief 汇总各模块的只读运维指标；未装配查询时返回零值或 false，不参与调度。 */
+    GatewayHttpResponse GetMetrics();
     GatewayHttpResponse SubmitJob(GatewayHttpRequest& request);
     GatewayHttpResponse SubmitInvocation(
         execution_contract::ExecutionCall invocation, std::chrono::steady_clock::time_point receivedAt

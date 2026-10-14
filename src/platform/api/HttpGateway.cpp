@@ -213,50 +213,8 @@ GatewayHttpResponse HttpGateway::Handle(GatewayHttpRequest request)
     try {
         const auto& route = request.route;
         switch (route.action) {
-            case HttpAction::kMetrics: {
-                const auto storage = (m_queries.results ? m_queries.results() : JobResultStoreSnapshot{});
-                const auto tasks = (m_queries.tasks ? m_queries.tasks() : TaskCoordinatorSnapshot{});
-                const auto payload = (m_queries.payload ? m_queries.payload() : PlatformPayloadStatistics{});
-                const auto delivery = m_queries.delivery ? m_queries.delivery() : NodeTaskDeliverySnapshot{};
-                return Reply(
-                    200, {{"tasks",
-                           {{"root_trees", tasks.rootTrees},
-                            {"records", tasks.taskRecords},
-                            {"active_calls", tasks.activeCalls},
-                            {"compute_invocations", tasks.computeInvocations},
-                            {"awaiting_execution_exit", tasks.awaitingExecutionExit},
-                            {"unknown_executions", tasks.unknownExecutions},
-                            {"returned_executions", tasks.returnedExecutions},
-                            {"cancelling_executions", tasks.cancellingExecutions}}},
-                          {"delivery",
-                           {{"queued", delivery.queued},
-                            {"offered", delivery.offered},
-                            {"receiving", delivery.receiving},
-                            {"authorized", delivery.authorized},
-                            {"execution_claimed", delivery.executionClaimed},
-                            {"cancelled", delivery.cancelled},
-                            {"result_received", delivery.resultReceived},
-                            {"reported", delivery.reported},
-                            {"pending_confirmations", delivery.pendingConfirmations},
-                            {"waiting_fetch", delivery.waitingFetch}}},
-                          {"payload",
-                           {{"cached_size", payload.cachedSize},
-                            {"reserved_size", payload.reservedSize},
-                            {"registered_files", payload.registeredFiles},
-                            {"active_reads", payload.activeReads}}},
-                          {"worker_projection",
-                           {{"available", (m_queries.projectionAvailable && m_queries.projectionAvailable())},
-                            {"converged", (m_queries.projectionConverged && m_queries.projectionConverged())}}},
-                          {"result_store",
-                           {{"used_size", storage.usedSize},
-                            {"reserved_size", storage.reservedSize},
-                            {"entries", storage.entries},
-                            {"active_downloads", storage.activeReaders},
-                            {"cleanup_failures", storage.cleanupFailures},
-                            {"download_failures", storage.readFailures},
-                            {"cleanup_failed", storage.cleanupFailed}}}}
-                );
-            }
+            case HttpAction::kMetrics:
+                return GetMetrics();
             case HttpAction::kListPlugins:
                 return ListPlugins({});
             case HttpAction::kDescribePlugin:
@@ -282,6 +240,63 @@ GatewayHttpResponse HttpGateway::Handle(GatewayHttpRequest request)
     } catch (...) {
         return Error(500, "internal_error", "HTTP 请求处理发生未知异常");
     }
+}
+GatewayHttpResponse HttpGateway::GetMetrics()
+{
+    const auto storage = m_queries.results ? m_queries.results() : JobResultStoreSnapshot{};
+    const auto tasks = m_queries.tasks ? m_queries.tasks() : TaskCoordinatorSnapshot{};
+    const auto payload = m_queries.payload ? m_queries.payload() : PlatformPayloadStatistics{};
+    const auto delivery = m_queries.delivery ? m_queries.delivery() : NodeTaskDeliverySnapshot{};
+
+    const Json taskMetrics{
+        {"root_trees", tasks.rootTrees},
+        {"records", tasks.taskRecords},
+        {"active_calls", tasks.activeCalls},
+        {"compute_invocations", tasks.computeInvocations},
+        {"awaiting_execution_exit", tasks.awaitingExecutionExit},
+        {"unknown_executions", tasks.unknownExecutions},
+        {"returned_executions", tasks.returnedExecutions},
+        {"cancelling_executions", tasks.cancellingExecutions}
+    };
+    const Json deliveryMetrics{
+        {"queued", delivery.queued},
+        {"offered", delivery.offered},
+        {"receiving", delivery.receiving},
+        {"authorized", delivery.authorized},
+        {"execution_claimed", delivery.executionClaimed},
+        {"cancelled", delivery.cancelled},
+        {"result_received", delivery.resultReceived},
+        {"reported", delivery.reported},
+        {"pending_confirmations", delivery.pendingConfirmations},
+        {"waiting_fetch", delivery.waitingFetch}
+    };
+    const Json payloadMetrics{
+        {"cached_size", payload.cachedSize},
+        {"reserved_size", payload.reservedSize},
+        {"registered_files", payload.registeredFiles},
+        {"active_reads", payload.activeReads}
+    };
+    const Json projectionMetrics{
+        {"available", m_queries.projectionAvailable && m_queries.projectionAvailable()},
+        {"converged", m_queries.projectionConverged && m_queries.projectionConverged()}
+    };
+    const Json resultStoreMetrics{
+        {"used_size", storage.usedSize},
+        {"reserved_size", storage.reservedSize},
+        {"entries", storage.entries},
+        {"active_downloads", storage.activeReaders},
+        {"cleanup_failures", storage.cleanupFailures},
+        {"download_failures", storage.readFailures},
+        {"cleanup_failed", storage.cleanupFailed}
+    };
+    const Json message{
+        {"tasks", taskMetrics},
+        {"delivery", deliveryMetrics},
+        {"payload", payloadMetrics},
+        {"worker_projection", projectionMetrics},
+        {"result_store", resultStoreMetrics}
+    };
+    return Reply(200, message);
 }
 GatewayHttpResponse HttpGateway::SubmitJob(GatewayHttpRequest& request)
 {
