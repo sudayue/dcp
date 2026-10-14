@@ -38,7 +38,7 @@ class DcpConan(ConanFile):
 
     # ========== 依赖声明 ==========
     requires = (
-        "brpc/1.17.0",
+        "brpc/1.18.0",
         "eigen/3.3.8",       # fastAfModel/Bellhop 固定原核使用的头库
         "protobuf/3.21.12",
         "gflags/2.2.2",

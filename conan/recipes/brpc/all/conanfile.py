@@ -1,4 +1,5 @@
 from conan import ConanFile
+from conan.errors import ConanException
 from conan.tools.cmake import CMake, CMakeToolchain, CMakeDeps
 from conan.tools.files import get, save
 from conan.tools.build import check_min_cppstd
@@ -8,16 +9,14 @@ import textwrap
 
 class BrpcConan(ConanFile):
     """
-    brpc 1.17.0 self-hosted Conan recipe.
+    brpc 1.18.0 本地 Conan recipe。
 
-    Strategy: instead of patching brpc's CMakeLists.txt to use CMakeDeps
-    variable names, we generate a bridge script that loads CMakeDeps data
-    files and sets the old-style variable names brpc expects. This avoids
-    fragile string-replacement on brpc's source.
+    只适配上游 CMake 依赖解析与 include 路径，不修改 brpc 实现源码。
+    桥接脚本把 CMakeDeps 目标和路径提供给上游保留的变量接口。
     """
 
     name = "brpc"
-    version = "1.17.0"
+    version = "1.18.0"
     package_type = "shared-library"
     license = "Apache-2.0"
     url = "https://github.com/apache/brpc"
@@ -33,53 +32,44 @@ class BrpcConan(ConanFile):
         self._patch_cmake_lists()
 
     def _patch_cmake_lists(self):
-        """Minimal patches to CMakeLists.txt: only replace find_package calls
-        with CONFIG mode, and fix the protoc include path. All old-style
-        variable names stay the same — they are set by a bridge script."""
+        """只修补 CMake；上游锚点变化时明确失败，避免静默使用系统库。"""
         cmake_file = os.path.join(self.source_folder, "CMakeLists.txt")
         with open(cmake_file, "r") as f:
             content = f.read()
 
-        # 1. find_package → CONFIG mode
-        content = content.replace(
-            "find_package(GFLAGS REQUIRED)",
-            "find_package(gflags CONFIG REQUIRED)")
-        content = content.replace(
-            "find_package(Protobuf REQUIRED)",
-            "find_package(protobuf CONFIG REQUIRED)")
-        content = content.replace(
-            "find_package(OpenSSL)",
-            "find_package(OpenSSL CONFIG)")
-
-        # 2. LevelDB + ZLIB
-        content = content.replace(
-            "find_path(LEVELDB_INCLUDE_PATH NAMES leveldb/db.h)\n"
-            "find_library(LEVELDB_LIB NAMES leveldb)\n"
-            'if ((NOT LEVELDB_INCLUDE_PATH) OR (NOT LEVELDB_LIB))\n'
-            '    message(FATAL_ERROR "Fail to find leveldb")\n'
-            "endif()",
-            "find_package(leveldb CONFIG REQUIRED)\n"
-            "find_package(ZLIB CONFIG REQUIRED)")
-
-        # 3. PROTOC_LIB find_library block
-        content = content.replace(
-            "find_library(PROTOC_LIB NAMES protoc)\n"
-            "if(NOT PROTOC_LIB)\n"
-            '    message(FATAL_ERROR "Fail to find protoc lib")\n'
-            "endif()",
-            "# PROTOC_LIB resolved via bridge script")
-
-        # 4. Replace bare "z)" in DYNAMIC_LIB — brpc links zlib as bare "z"
-        content = content.replace(
-            "    dl\n    z)",
-            "    dl\n    ${ZLIB_LIBRARIES})")
-
-        # 5. Include the bridge script before the include_directories block
-        content = content.replace(
-            'include_directories(\n        ${GFLAGS_INCLUDE_PATH}',
-            'include("${CMAKE_BINARY_DIR}/conan_brpc_bridge.cmake")\n'
-            'include_directories(\n        ${ZLIB_INCLUDE_DIR}\n'
-            '        ${GFLAGS_INCLUDE_PATH}')
+        replacements = [
+            ("find_package(GFLAGS REQUIRED)", "find_package(gflags CONFIG REQUIRED)"),
+            ("find_package(Protobuf REQUIRED)", "find_package(protobuf CONFIG REQUIRED)"),
+            ("find_package(ZLIB REQUIRED)", "find_package(ZLIB CONFIG REQUIRED)"),
+            ("find_package(OpenSSL REQUIRED)", "find_package(OpenSSL CONFIG REQUIRED)"),
+            (
+                "find_path(LEVELDB_INCLUDE_PATH NAMES leveldb/db.h)\n"
+                "find_library(LEVELDB_LIB NAMES leveldb)\n"
+                'if ((NOT LEVELDB_INCLUDE_PATH) OR (NOT LEVELDB_LIB))\n'
+                '    message(FATAL_ERROR "Fail to find leveldb")\n'
+                "endif()",
+                "find_package(leveldb CONFIG REQUIRED)"
+            ),
+            (
+                "find_library(PROTOC_LIB NAMES protoc)\n"
+                "if(NOT PROTOC_LIB)\n"
+                '    message(FATAL_ERROR "Fail to find protoc lib")\n'
+                "endif()",
+                "# protoc 库由 Conan 桥接脚本提供。"
+            ),
+            (
+                'list(APPEND BRPC_COMMON_INCLUDE_DIRS\n    ${GFLAGS_INCLUDE_PATH}',
+                'include("${CMAKE_BINARY_DIR}/conan_brpc_bridge.cmake")\n'
+                'list(APPEND BRPC_COMMON_INCLUDE_DIRS\n'
+                '    ${ZLIB_INCLUDE_DIR}\n'
+                '    ${OPENSSL_INCLUDE_DIR}\n'
+                '    ${GFLAGS_INCLUDE_PATH}'
+            ),
+        ]
+        for original, replacement in replacements:
+            if content.count(original) != 1:
+                raise ConanException("brpc CMake 适配入口不匹配：" + original.splitlines()[0])
+            content = content.replace(original, replacement, 1)
 
         with open(cmake_file, "w") as f:
             f.write(content)
@@ -92,7 +82,7 @@ class BrpcConan(ConanFile):
         self.requires("zlib/1.3.2")
 
     def validate(self):
-        check_min_cppstd(self, "11")
+        check_min_cppstd(self, "17")
 
     def generate(self):
         deps = CMakeDeps(self)
@@ -108,7 +98,7 @@ class BrpcConan(ConanFile):
         tc.variables["WITH_DEBUG_SYMBOLS"] = "ON"
         tc.variables["BUILD_UNIT_TESTS"] = "OFF"
         tc.variables["BUILD_BRPC_TOOLS"] = "OFF"
-        tc.variables["CMAKE_CXX_STANDARD"] = "11"
+        tc.variables["CMAKE_CXX_STANDARD"] = "17"
         tc.variables["CMAKE_POSITION_INDEPENDENT_CODE"] = "ON"
 
         # LevelDB's transitive deps (crc32c, snappy) are in separate Conan

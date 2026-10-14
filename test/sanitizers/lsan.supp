@@ -1,4 +1,4 @@
-# Conan brpc server.cpp:925 的 keytable pool 为设计保留分配。
+# Conan brpc 1.18.0 server.cpp:937 的 keytable pool 为设计保留分配。
 # 上游 StartInternal/Join 明确说明该生命周期；未插桩依赖的注解不生效。
 # 仅抑制该第三方服务启动栈，保留客户端 Channel 和其他分配的泄漏检查。
 leak:brpc::Server::StartInternal

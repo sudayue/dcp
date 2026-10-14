@@ -300,7 +300,9 @@ protected:
         options.max_retry = 0;
         options.backup_request_ms = -1;
         options.timeout_ms = 2000;
-        ASSERT_EQ(m_channel.Init(("127.0.0.1:" + std::to_string(m_server.listen_address().port)).c_str(), &options), 0);
+        ASSERT_EQ(
+            m_channel->Init(("127.0.0.1:" + std::to_string(m_server.listen_address().port)).c_str(), &options), 0
+        );
     }
     void TearDown() override
     {
@@ -371,7 +373,7 @@ protected:
         request.set_input_size(bytes);
         request.set_timeout(2000);
         test_stream::OpenResponse response;
-        test_stream::StreamTestService_Stub stub(&m_channel);
+        test_stream::StreamTestService_Stub stub(m_channel.get());
         stub.Open(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
         EXPECT_TRUE(response.accepted());
@@ -437,7 +439,7 @@ protected:
         request.set_input_size(*contract.request.inputSize);
         request.set_timeout(static_cast<std::uint64_t>(remaining.count()));
         test_stream::OpenResponse response;
-        test_stream::StreamTestService_Stub stub(&m_channel);
+        test_stream::StreamTestService_Stub stub(m_channel.get());
         stub.Open(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
         EXPECT_TRUE(response.accepted());
@@ -460,7 +462,8 @@ protected:
     std::unique_ptr<EchoService> m_service;
     std::string m_instance;
     brpc::Server m_server;
-    brpc::Channel m_channel;
+    // 更换测试端点时创建独立通道，不对已初始化的 Channel 再次 Init。
+    std::unique_ptr<brpc::Channel> m_channel = std::make_unique<brpc::Channel>();
 };
 
 TEST_F(TaskStreamTest, BinaryEncodingTransfersOpaqueInputAndResultAndReleasesSession)
@@ -635,7 +638,7 @@ TEST_F(TaskStreamTest, UnspecifiedInputLengthDoesNotRejectANonemptyBody)
     request.set_input_size(3);
     request.set_timeout(1000);
     test_stream::OpenResponse response;
-    test_stream::StreamTestService_Stub stub(&m_channel);
+    test_stream::StreamTestService_Stub stub(m_channel.get());
     stub.Open(&controller, &request, &response, nullptr);
     ASSERT_FALSE(controller.Failed()) << controller.ErrorText();
     ASSERT_TRUE(response.accepted());
@@ -886,7 +889,8 @@ TEST_F(TaskStreamTest, ChildContractBindsOnceWithoutChangingRequestOrExistingSel
     brpc::ChannelOptions options;
     options.protocol = "baidu_std";
     options.max_retry = 0;
-    ASSERT_EQ(m_channel.Init(hop.Endpoint().c_str(), &options), 0);
+    m_channel = std::make_unique<brpc::Channel>();
+    ASSERT_EQ(m_channel->Init(hop.Endpoint().c_str(), &options), 0);
     auto call = Open("abc");
     call.session->StartInput();
     ASSERT_EQ(call.result.wait_for(2s), std::future_status::ready);
@@ -906,7 +910,8 @@ TEST_F(TaskStreamTest, TwoRelayHopsForwardLargeBodiesWithoutIntermediateFiles)
     brpc::ChannelOptions options;
     options.protocol = "baidu_std";
     options.max_retry = 0;
-    ASSERT_EQ(m_channel.Init(second.Endpoint().c_str(), &options), 0);
+    m_channel = std::make_unique<brpc::Channel>();
+    ASSERT_EQ(m_channel->Init(second.Endpoint().c_str(), &options), 0);
     const std::string bytes(3 * payload::kChunkBytes + 23, 'r');
     auto call = Open(bytes);
     call.session->StartInput();
@@ -937,7 +942,8 @@ TEST_F(TaskStreamTest, RelayCancellationClosesBothDirectionsAndKeepsLateBusiness
     brpc::ChannelOptions options;
     options.protocol = "baidu_std";
     options.max_retry = 0;
-    ASSERT_EQ(m_channel.Init(hop.Endpoint().c_str(), &options), 0);
+    m_channel = std::make_unique<brpc::Channel>();
+    ASSERT_EQ(m_channel->Init(hop.Endpoint().c_str(), &options), 0);
     auto call = Open(std::string(payload::kInlineBytes + 1, 'c'));
     call.session->StartInput();
     ASSERT_EQ(entered.wait_for(2s), std::future_status::ready);

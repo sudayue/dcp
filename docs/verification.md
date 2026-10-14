@@ -1,5 +1,34 @@
 # DCP 验证约定
 
+## brpc 1.18.0 依赖升级专项（2026-10-14）
+
+本轮仅升级 brpc；HTTP 迁移草稿依用户要求保留，路由整改另行执行。
+验收使用 HEAD `4705e18e751d4a2bdb733f238f1e32b3ea9e6c7d` 的隔离源码，保留 cpp-httplib 服务、C++ 示例和原配置。
+升级更新 Conan 声明、源码摘要、CMake 适配、bootstrap 和版本注释；不修改 brpc 实现源码。
+TaskStream 测试切换端点时创建新 Channel，适配 1.18 不允许重复 Init 的约束，业务断言保持。
+
+| 检查 | 实际结果 |
+|---|---|
+| x86_64 Debug/Release 构建及实际链接 | 两模式通过，链接对应 brpc 1.18 新包 |
+| transport/platform/plugin_framework/model/fast_acoustic/scripts | Release 96/96；Debug 95/96 |
+| contracts 消费者与目标依赖门禁 | 两模式各 2/2；两模式门禁通过 |
+| 原 C++ 独立客户端、三拓扑、组件包及安装副本 | 两模式通过 |
+| ASan/UBSan | 6 目标、78 case 有效通过，首轮夹具失败和补编复验均保留 |
+| LLVM 18 格式/tidy、Python AST、bash -n、diff --check | 当前升级改动通过 |
+| ARM brpc 包/ELF/运行 | 未覆盖；附加编译已停止，无后台编译 |
+
+Debug 唯一失败为 UnclaimedTimeout。原 HEAD + brpc 1.17 的新构建在匹配完整10case组中复现同名失败，
+同样返回 EREQUEST/transport_failure；根期限、RPC整数毫秒期限和服务端关闭流存在到期竞争。
+此既有问题影响临界期限的失败分类及 execution_may_continue，留待另行定义到期合同，未放宽断言、未改生产期限。
+不能将 Debug 95/96 或一次定向通过描述为全绿。
+
+实际构建/测试命令、日志、独立升级补丁和文件摘要见仓库 `build/verification/dependency-upgrade-118/README.md`、
+`scope.json`、`results.json`；基线对照见 `build/verification/dependency-baseline-117/outcome-full-run01.log`。
+ASan 仅插桩 DCP，外部 Conan brpc 未插桩，保留唯一既有 Server::StartInternal 抑制及实际匹配数。
+brpc 源码完整性和 x86_64 离线缓存补充见 `build/verification/brpc-118-upgrade/`；旧同名缓存不能替代新包证据。
+本次升级不包含部署或发布；HTTP 草稿未提交。HTTP 草稿的验证结果不作为本次仅依赖升级的验收依据。
+
+
 ## 2026-10-14：公共输入支持与 FastAcoustic 配置收紧
 
 有界 JSON 解析与三编码原文快照已归公共插件框架，FastAcoustic 只保留部署配置，内部策略在代码固定。

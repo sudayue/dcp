@@ -1,3 +1,3 @@
-# brpc 1.17.0 在 Server::Join 中明确保留 keytable pool，供尚存 bthread 安全访问。
-# 源码 server.cpp:919-926、1322-1332；仅屏蔽这一个上游分配栈，DCP 分配仍接受泄漏检查。
+# brpc 1.18.0 在 Server::Join 中明确保留 keytable pool，供尚存 bthread 安全访问。
+# 源码 server.cpp:930-944、1337-1347；仅屏蔽这一个上游分配栈，DCP 分配仍接受泄漏检查。
 leak:brpc::Server::StartInternal

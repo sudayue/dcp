@@ -137,7 +137,7 @@ class BuildDeliveryTest(unittest.TestCase):
         calls = self.calls()
         self.assertEqual([Path(c[1]).relative_to(self.root / "conan/recipes").as_posix() for c in calls],
                          ["brpc/all", "eigen"])
-        self.assertEqual(calls[0][2:], ["--version=1.17.0"])
+        self.assertEqual(calls[0][2:], ["--version=1.18.0"])
 
     def test_wrong_version_and_missing_recipe_fail_before_any_export(self):
         self.prepare_bootstrap()

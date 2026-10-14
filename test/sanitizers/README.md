@@ -4,8 +4,8 @@
 旧自有声学原核、完整声学 Workflow、Proto 对照与其诊断目标已经删除。
 当前测试名以重新配置后的 CTest 清单为准；不能运行旧二进制作为当前源码证据。
 
-`BrpcLeak.supp` 只匹配 brpc 1.17.0 的 `brpc::Server::StartInternal`。
-其 `server.cpp:919-926` 标注池分配的有意保留，`Server::Join:1322-1332`
+`BrpcLeak.supp` 只匹配 brpc 1.18.0 的 `brpc::Server::StartInternal`。
+其 `server.cpp:930-944` 标注池分配的有意保留，`Server::Join:1337-1347`
 说明停止后仍存活的 bthread 可能访问池。Conan 共享依赖未重新插桩，抑制不包含 DCP 对象。
 保留 `detect_leaks=1`、`halt_on_error=1` 和 `print_suppressions=1`，日志必须列出实际匹配数量。
 

@@ -21,7 +21,7 @@ for recipe in "${recipes[@]}"; do
 done
 for recipe in "${recipes[@]}"; do
     if [[ "${recipe}" == brpc/all ]]; then
-        conan export "${ROOT_DIR}/conan/recipes/${recipe}" --version=1.17.0
+        conan export "${ROOT_DIR}/conan/recipes/${recipe}" --version=1.18.0
     else
         conan export "${ROOT_DIR}/conan/recipes/${recipe}"
     fi
