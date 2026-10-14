@@ -216,7 +216,7 @@ GatewayHttpResponse HttpGateway::GetMetrics()
     const auto payload = m_queries.payload ? m_queries.payload() : PlatformPayloadStatistics{};
     const auto delivery = m_queries.delivery ? m_queries.delivery() : NodeTaskDeliverySnapshot{};
 
-    const Json taskMetrics{
+    Json taskMetrics{
         {"root_trees", tasks.rootTrees},
         {"records", tasks.taskRecords},
         {"active_calls", tasks.activeCalls},
@@ -226,7 +226,7 @@ GatewayHttpResponse HttpGateway::GetMetrics()
         {"returned_executions", tasks.returnedExecutions},
         {"cancelling_executions", tasks.cancellingExecutions}
     };
-    const Json deliveryMetrics{
+    Json deliveryMetrics{
         {"queued", delivery.queued},
         {"offered", delivery.offered},
         {"receiving", delivery.receiving},
@@ -238,17 +238,17 @@ GatewayHttpResponse HttpGateway::GetMetrics()
         {"pending_confirmations", delivery.pendingConfirmations},
         {"waiting_fetch", delivery.waitingFetch}
     };
-    const Json payloadMetrics{
+    Json payloadMetrics{
         {"cached_size", payload.cachedSize},
         {"reserved_size", payload.reservedSize},
         {"registered_files", payload.registeredFiles},
         {"active_reads", payload.activeReads}
     };
-    const Json projectionMetrics{
+    Json projectionMetrics{
         {"available", m_queries.projectionAvailable && m_queries.projectionAvailable()},
         {"converged", m_queries.projectionConverged && m_queries.projectionConverged()}
     };
-    const Json resultStoreMetrics{
+    Json resultStoreMetrics{
         {"used_size", storage.usedSize},
         {"reserved_size", storage.reservedSize},
         {"entries", storage.entries},
@@ -258,11 +258,11 @@ GatewayHttpResponse HttpGateway::GetMetrics()
         {"cleanup_failed", storage.cleanupFailed}
     };
     const Json message{
-        {"tasks", taskMetrics},
-        {"delivery", deliveryMetrics},
-        {"payload", payloadMetrics},
-        {"worker_projection", projectionMetrics},
-        {"result_store", resultStoreMetrics}
+        {"tasks", std::move(taskMetrics)},
+        {"delivery", std::move(deliveryMetrics)},
+        {"payload", std::move(payloadMetrics)},
+        {"worker_projection", std::move(projectionMetrics)},
+        {"result_store", std::move(resultStoreMetrics)}
     };
     return Reply(200, message);
 }
