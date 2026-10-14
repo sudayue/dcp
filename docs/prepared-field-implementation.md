@@ -4,6 +4,11 @@
 新公开操作 `dcp.acoustic/solve_prepared_field` 接收原物理 JSON，返回 BTL1 二进制完整二维 TL。
 原环境读取、观测、来源回退和最终合成由原 CalTL/Scjs 负责；RAM/KRAKENC 不迁移。
 
+当前代码已收敛到 `src/plugins/FastAcoustic`：DCP 不再提供 environment，`src/modules` 已删除。
+私有结果值/BTL1 编码、物理请求执行、常驻池和装配归同一个插件；数值原核通过固定外部快照构建。
+有界 JSON 解析及正文快照现已归公共插件框架，内部策略固定在代码；当前设计以文末最新记录为准。
+下方此前实施/提交记录用于追溯，最终结构和本轮验证以文末收敛记录为准。
+
 ## 实施与验收
 
 - [x] BTL1 STL codec、公共 Binary 枚举、HTTP/RPC/投影及消费者回归。
@@ -27,9 +32,9 @@ BTL1 为 32 字节小端头加深度主序 IEEE754 double64；不增加业务 Pr
 本轮 DCP 阶段 1–3 的实际验证：
 
 - `./scripts/build.sh debug`：通过；Conan 离线依赖、CMake 配置和完整 Debug 构建成功，固定快照校验 52 个文件。
-- `ctest --test-dir build/debug --output-on-failure --parallel 1 -R '^(dcp_contracts_(execution_contract|plugin_contract)_test|dcp_transport_execution_codec_test|dcp_platform_(projection_runtime_db|execution_instance|execution_service|job_task_coordinator|execution_lifecycle|application_combined_lifecycle|execution_wire_contract)_test|dcp_prepared_field_.*_test)$'`：19/19 通过，覆盖 BTL1/Binary、插件/Platform 生命周期、combined/control-execution/multi-node HTTP。
-- 格式修正后的最终重建后，同范围加 5 个脚本合同再次合并复验：`ctest --test-dir build/debug --output-on-failure --parallel 1 -R '^(dcp_contracts_(execution_contract|plugin_contract)_test|dcp_transport_execution_codec_test|dcp_platform_(projection_runtime_db|execution_instance|execution_service|job_task_coordinator|execution_lifecycle|application_combined_lifecycle|execution_wire_contract)_test|dcp_prepared_field_.*_test|dcp_scripts_(verify|target_dependencies|offline_verify|run_tests_suites|prepare_fastaf_source)_test)$'`：24/24 通过。
-- `ctest --test-dir build/debug -R '^dcp_prepared_field_http_multi_node_test$' --repeat until-fail:5 --output-on-failure`：5/5 连续通过。
+- `ctest --test-dir build/debug --output-on-failure --parallel 1 -R '^(dcp_contracts_(execution_contract|plugin_contract)_test|dcp_transport_execution_codec_test|dcp_platform_(projection_runtime_db|execution_instance|execution_service|job_task_coordinator|execution_lifecycle|application_combined_lifecycle|execution_wire_contract)_test|dcp_fast_acoustic_.*_test)$'`：19/19 通过，覆盖 BTL1/Binary、插件/Platform 生命周期、combined/control-execution/multi-node HTTP。
+- 格式修正后的最终重建后，同范围加 5 个脚本合同再次合并复验：`ctest --test-dir build/debug --output-on-failure --parallel 1 -R '^(dcp_contracts_(execution_contract|plugin_contract)_test|dcp_transport_execution_codec_test|dcp_platform_(projection_runtime_db|execution_instance|execution_service|job_task_coordinator|execution_lifecycle|application_combined_lifecycle|execution_wire_contract)_test|dcp_fast_acoustic_.*_test|dcp_scripts_(verify|target_dependencies|offline_verify|run_tests_suites|prepare_fastaf_source)_test)$'`：24/24 通过。
+- `ctest --test-dir build/debug -R '^dcp_fast_acoustic_http_multi_node_test$' --repeat until-fail:5 --output-on-failure`：5/5 连续通过。
 - `ctest --test-dir build/debug -R '^dcp_scripts_component_packages_test$' --output-on-failure`：1/1 通过；安装包普通消费者测试约 92 秒。
 - 脚本合同 `dcp_scripts_verify_test`、`dcp_scripts_target_dependencies_test`、`dcp_scripts_offline_verify_test`、`dcp_scripts_run_tests_suites_test`、`dcp_scripts_prepare_fastaf_source_test`：5/5 通过。
 - `clang-format-18 --dry-run --Werror` 覆盖改动手写 C++，以及 `git diff --check`：通过。
@@ -40,7 +45,7 @@ BTL1 为 32 字节小端头加深度主序 IEEE754 double64；不增加业务 Pr
 ## 2026-10-14 退役清理
 
 按本轮明确要求，旧自有声学业务链直接删除，不留作科学或协议对照。删除旧模块与插件的空目录，
-以及 `test/modules/acoustic`、`test/plugins/acoustic`、`test/prepared_field/reference/legacy_acoustic`、
+以及 `test/modules/acoustic`、`test/plugins/acoustic`、`test/FastAcoustic/reference/legacy_acoustic`、
 旧分配观测辅助代码、完整业务示例与接入计划。旧 SDK 运行库安装模板和仅供旧安装消费者的环境夹具导出工具也删除。
 BTL1、当前 Bellhop 原核测试、原核直调与 HTTP 字节一致性验证、独立环境模块和通用插件框架继续使用。
 
@@ -80,3 +85,79 @@ BTL1、当前 Bellhop 原核测试、原核直调与 HTTP 字节一致性验证�
 见 `stage5-package-final.log`。这些验证配置只位于 build 证据目录，不改变生产源码。
 
 本阶段暂存快照验证：最终暂存快照环境/脚本 15 项通过；补齐快照安装前提后组件消费者 1/1 通过（89.89 秒），原核与 HTTP 9 项在上一阶段已通过；实际目标、头闭包、独立消费者依赖守卫通过，暂存 diff 检查通过。Pimpl 重构、AGENTS 和数据缓存未纳入提交；stage5-tests/package-final/dependencies.log。
+
+## FastAcoustic 收敛与环境删除
+
+本轮目标为删除 DCP 环境读取能力及其 NetCDF/HDF5 依赖，并将结果模块和具体插件统一命名为
+FastAcoustic。最终目录只有 `src/plugins/FastAcoustic`，`src/modules` 及独立结果目标删除。
+结果只保留完整 TL 值和无状态 BTL1 编码函数，归插件私有 execution；生产解码和单方法静态类删除。
+执行器直接独占常驻池，删除只转发求解与排空的
+BellhopSolver；实例配置、异步原文快照、阶段计时、预算和取消/截止行为保留。
+
+实施顺序为环境与依赖删除、目录/接口/消费者收敛、现行文档与构建测试验收。
+主要风险是安装/CI 的旧目标引用、线程池实际退出及 BTL1 字节兼容；通过脚本失败合同、正式执行器测试、
+三拓扑 HTTP、安装普通消费者和实际依赖守卫验证。公开程序 `dcp_acoustic`、组件 `acoustic`、
+插件 ID `dcp.acoustic`、操作 `solve_prepared_field`、原物理 JSON 与 BTL1 线上格式保持兼容。
+固定外部快照和 Global、用户数据不修改；暂停的其他重构改动保留。
+验收完成前不以旧的 25 项清理结果作为本轮通过证据。
+
+本轮实际结果：`./scripts/build.sh debug` 通过；Conan 图中没有 NetCDF/HDF5，正式声场目标为
+`dcp_fast_acoustic_plugin` 与 `dcp_fast_acoustic_core`，产物 `dcp_acoustic` 和线上身份保持兼容。
+`./scripts/run_tests.sh debug --suite fast_acoustic --suite scripts -- --parallel 3` 选择并通过 22/22，
+110.44 秒，包含原核/池、BTL1 黄金字节、正式执行器/快照、三拓扑 HTTP、安装消费者和 13 项脚本合同。
+实际依赖守卫通过；证据为 `build/fast-acoustic-refactor-{build,tests,dependencies}.log`。
+线程池、结果编码和正式执行器的 ASan/UBSan/泄漏专项 3/3 通过，0.77 秒；使用当前 Conan 工具链
+重新配置 `build/asan` 并构建三个新目标，保持 detect_leaks/错误即停，仅沿用明确的 BrpcLeak.supp。
+证据为 `build/fast-acoustic-refactor-asan-{config,build,tests}.log`。LLVM 18 格式和 `git diff --check` 通过。
+当前 CTest 已没有 environment/prepared_field 目标；源码、构建与依赖声明已没有它们的生产入口。
+本轮未验证 Release 全量、TSan、ARM 或新镜像实网；其他任务已有改动和用户缓存/数据继续保留。
+
+## 公共输入支持与配置收紧
+
+本轮目标为消除 FastAcoustic 中与算法无关的 JSON SAX 预留/解析及异步正文 IO 实现，并收回客户不需要
+调整的内部执行策略。原代码证据为 FastAcousticExecutor 中的 JsonMemoryPreflight 和依赖完整声学配置的
+FastAcousticSnapshotWriter；它们不解释物理字段，但被具体插件独占定义。实例示例曾同时暴露并发、
+传输、内存、期限和快照额度，扩大了部署配置面。
+
+第一阶段将 ParseJsonInput 和 InputSnapshotWriter 编入现有 dcp_plugin_runtime，不新增库、继承或转发层。
+JSON 边界保留有界 DOM 预留、单次 DOM 构建和取消/截止；快照支持三种编码的拥有原文，复用原有有界队列、
+原子发布、磁盘保留和实际停止机制。FastAcoustic 直接使用这些公共实现，保留物理输入、网格、原核池、
+模型预算、BTL1 与声学阶段耗时；外部 Model ABI 不增加解析或自动快照。
+
+第二阶段只保留 9 个 YAML 部署键：实例名、身份库、三个 endpoint、求解线程、载荷/日志/快照路径。
+操作、max_running、输入/结果/工作/传输额度、期限及快照策略在代码固定，删除对应 CLI 和 YAML 读取。
+旧键、未知键与 null 旧键明确失败；snapshot.directory 改为 snapshot_directory。HTTP/BTL1、公开身份、
+程序名及物理请求字段保持兼容。主要风险为配置迁移、公共目标依赖和 IO 停止超时保活。
+
+验收覆盖无声学字段的 JSON/标量/数组、容量/嵌套、两次解析中的取消；三种正文编码、原文所有权、
+写入失败、队列/磁盘额度、停止超时/丢弃未开始项；固定配置拒绝、声学原核直调与三拓扑 HTTP、
+Model 消费者、安装脚本与实际依赖检查。旧结果不作为本轮证据。
+
+实际验证：
+
+- `./scripts/build.sh debug` 退出 0，正式 Platform/FastAcoustic/Model 重建通过；
+  `build/plugin-input-support-build.log`。初轮 CMake Threads 作用域与完整编码枚举告警均已修正。
+- `./scripts/run_tests.sh debug --suite fast_acoustic --suite plugin_framework --suite model --suite infra --suite scripts -- --parallel 3`
+  实际选择 45 项，首次 41 通过，4 项在等待旧快照日志文本时失败（144.21 秒）；
+  `build/plugin-input-support-tests.log`。
+- 改为公共正文快照日志断言后，`ctest --test-dir build/debug --output-on-failure --parallel 3 -R '^(dcp_fast_acoustic_http_(combined|control_execution|multi_node)_test|dcp_scripts_component_packages_test)$'`
+  4/4 通过，99.03 秒；三拓扑与安装消费者最终通过，`build/plugin-input-support-http-recheck.log`。
+  其余 41 项的实现与断言未再修改，不重复执行。
+- 重新配置并构建 ASan/UBSan 树，保留泄漏检查、错误即停与既有 BrpcLeak.supp；
+  `dcp_plugin_json_input_test`、`dcp_plugin_input_snapshot_writer_test`、`dcp_fast_acoustic_executor_test`
+  3/3 通过，1.87 秒；`build/plugin-input-support-asan-{config,build,tests}.log`。
+- `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` 退出 0，公共框架未链接声学原核，
+  实际头依赖和消费者边界通过；`build/plugin-input-support-dependencies.log`。
+- LLVM 18 改动文件格式与 `git diff --check` 通过。未执行本轮 Release 全量、TSan、ARM 或多机实网。
+
+验证期间工作区出现了另一项 Platform HTTP 实现替换。上述三拓扑和安装结果对应本轮已构建的 Platform，
+不作为该并行 HTTP 重构的新源码验收；其文件、AGENTS、缓存和用户数据未覆盖。
+本次只提交声学收敛与公共输入/配置精简，未部署。
+
+提交前独立源码快照验证位于 `build/verification/fast-acoustic-commit-r61qyn__/`。
+共享 CMake/文档仅取本轮改动，原 C++ HTTP 消费者和 httplib 依赖继续保留；并行 HTTP/Python 迁移不纳入本提交。
+复用已配置 Conan 工具链，CMake Debug 配置与三个正式程序、原核及输入支持消费者构建均退出 0。
+定向 CTest 15 项初轮 13 通过；补齐快照 build/debug 目录约定与漏取的结果/原核禁链条件后，
+两项脚本复验 2/2 通过（`tests.log`、`script-recheck.log`）。实际依赖检查要求的八个独立核心消费者
+补建并执行 8/8 通过，最终依赖及 LLVM18 格式退出 0（`boundary-build/tests.log`、`dependencies.log`、`format.log`）。
+不扩大为并行 HTTP 重构或新 Release/ARM 验收，不修改工作区中的其他任务文件。

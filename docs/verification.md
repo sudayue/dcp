@@ -1,5 +1,28 @@
 # DCP 验证约定
 
+## 2026-10-14：公共输入支持与 FastAcoustic 配置收紧
+
+有界 JSON 解析与三编码原文快照已归公共插件框架，FastAcoustic 只保留部署配置，内部策略在代码固定。
+命令、失败与复验完整记录见 [声学实施记录](prepared-field-implementation.md#公共输入支持与配置收紧)。
+
+| 本轮实际命令 / 范围 | 结果 | 证据 |
+|---|---|---|
+| `./scripts/build.sh debug` | 退出 0，三个正式程序重建成功 | `build/plugin-input-support-build.log` |
+| `./scripts/run_tests.sh debug --suite fast_acoustic --suite plugin_framework --suite model --suite infra --suite scripts -- --parallel 3` | 45 项，首次 41 通过、4 项旧日志断言失败 | `build/plugin-input-support-tests.log` |
+| 修正公共快照日志断言后的三拓扑 HTTP 和安装消费者定向复验 | 4/4，99.03 秒；其余 41 项未受修正影响 | `build/plugin-input-support-http-recheck.log` |
+| ASan/UBSan/泄漏：公共 JSON、快照和声学执行器 | 3/3，1.87 秒，错误即停，只有既有 BrpcLeak.supp | `build/plugin-input-support-asan-{config,build,tests}.log` |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` 与 LLVM18 格式/差异 | 均通过 | `build/plugin-input-support-dependencies.log` |
+
+本轮未覆盖 Release 全量、TSan、ARM 或多机实网；未部署。本次仅提交声学收敛与公共输入/配置精简。
+验证期间另有 Platform HTTP 实现重构，
+三拓扑/安装证据对应本轮已构建平台，不替代该并行重构的新源码验收，其改动保留。
+
+提交前另对只含本轮修改的独立源码快照完成配置、三个正式程序与消费者构建、15 项定向检查
+（初轮 13 通过，两个快照准备问题修正后 2/2）、核心边界 8/8、实际依赖和 LLVM18 格式。
+证据为 `build/verification/fast-acoustic-commit-r61qyn__/`；保留既有 C++ 消费者/httplib，
+未取入并行的 HTTP 实现、Python 消费者、AGENTS 或格式配置改动。
+
+
 ## 2026-10-14：接口与固定策略精简
 
 前一阶段已提交为 `dafab5c1`。本阶段删除无效 ExecutionControlDestination 与重复 RPC 分支；

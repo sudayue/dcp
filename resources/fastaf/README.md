@@ -3,7 +3,7 @@
 本目录保存原始 fastAfModel 闭包：src 全量（18 个 cpp 与内部头）、include 五头、根 FastAcoustic.h/cpp。
 原始快照不修改；SourceManifest.json 对每个文件与受控补丁固定 SHA256。DCP 构建通过
 scripts/build/prepare_fastaf_source.py 验证闭包和补丁原位置，生成 build/external/fastaf/source，
-随后 dcp_fastaf_bellhop_core 仅链接 Eigen、nlohmann/json、Threads。不依赖 Global 继续存在。
+随后 dcp_fast_acoustic_core 仅链接 Eigen、nlohmann/json、Threads。不依赖 Global 继续存在。
 
 相同输入重复生成保持输出时间戳。源码缺失、额外文件、SHA 不符、补丁上下文偏移、输出被修改、
 非受管输出或符号链接均失败。新的源码版本应整体更新闭包、固定补丁及清单，不能容忍 fuzz。

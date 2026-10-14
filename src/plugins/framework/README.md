@@ -12,6 +12,13 @@
 具体 Main 保留加载器与 inspect/verify/describe_config，公共配置混用政策和正式服务启动归 PluginProcessMain。
 公共服务入口统一传输预算、日志/信号、退出保障和启动/停止顺序，不扫描或启动其他插件。
 
+execution 的 `ParseJsonInput` 与 `InputSnapshotWriter` 是供具体插件使用的公共输入支持，编入现有
+`dcp_plugin_runtime`，不新增目标。前者先做 SAX DOM 预留，再仅构建一次 JSON，统一语法、嵌套、容量、
+取消和截止边界，不解释业务字段；后者有界拥有 JSON/protobuf/Binary 原始正文并异步原子写入，支持额度、
+保留期和停止排空，不依赖声学配置或算法。作者在代码中选择额度与是否使用快照，实例目录由部署确定。
+使用者拥有写入器，在本代 `drainOwnedResources` 中等待真实 IO 退出；超时保留资源。
+公共能力不会自动改变外部 Model ABI 的原始参数或启动额外 IO 线程。纯作者值接口仍只依赖 contracts。
+
 PluginRuntimeRpc 提供准确实例的 CancelExecution/QueryExecutionState；PluginTaskSubscription 主动领取并建立输入流，先预留运行资源，
 输入长度和摘要完整校验后才向本机节点领取一次执行权。结果沿同一流交付，ReportTaskResult 只确认有限元数据。
 丢失确认查询原任务，不重执行。单个拥有线程串行领取/查询/报告，通信与待确认记录有界，满额停止领取。

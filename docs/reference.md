@@ -1,7 +1,7 @@
 # DCP 参考手册
 
 适用于当前源码；版本以 VERSION 为准。架构见 [architecture.md](architecture.md)，
-断面计算使用包内 examples/prepared_field/Request.json 和 BTL1 协议，验证结论见 [verification.md](verification.md)。
+断面计算使用包内 examples/FastAcoustic/Request.json 和 BTL1 协议，验证结论见 [verification.md](verification.md)。
 
 自有 C++、Proto、HTTP、SDK 和配置字段不含单位后缀。物理量的单位在字段注释中声明；
 容量采用 Size/size 名称并以字节计数，整数期限和保留期以毫秒计数，CLI `--timeout` 仍按秒接收。
@@ -10,7 +10,7 @@
 
 原格式环境读取能力保留在独立 environment 模块；新声学插件只接收已准备物理 JSON。
 环境、观测、来源回退和最终业务合成继续由原 CalTL 负责。配置见
-[声学插件](../src/plugins/acoustic/README.md) 与 [环境模块](../src/modules/environment/README.md)。
+[FastAcoustic 插件](../src/plugins/FastAcoustic/README.md)。
 本轮范围和验证状态见 [实施记录](prepared-field-implementation.md)，Global 接入为后续阶段。
 
 ## 1. 构建与检查
@@ -19,7 +19,7 @@
 ./scripts/build.sh debug
 ./scripts/build.sh release
 ./scripts/run_tests.sh debug -- --parallel 4
-./scripts/run_tests.sh release --suite acoustic
+./scripts/run_tests.sh release --suite fast_acoustic
 ./scripts/run_tests.sh debug --list --suite system
 python3 scripts/ci/check-target-dependencies.py --build-dir build/debug
 ./scripts/verify.sh format <本次修改的手写文件>
@@ -30,7 +30,7 @@ git diff --check
 C++17、CMake 3.16+、Ninja、Conan 2；格式与静态分析为 LLVM 18。
 正式程序均在 `build/<mode>/bin/`：dcp_platform、dcp_acoustic、dcp_model。
 默认构建不编译测试；run_tests 按选中的 CTest 标签增量构建对应消费者。
-模块 suite 为 contracts/infra/transport/platform/plugin_framework/model/acoustic/environment/scripts/http-e2e，
+模块 suite 为 contracts/infra/transport/platform/plugin_framework/model/fast_acoustic/scripts/http-e2e，
 层级为 unit/integration/system；all 选择全部当前注册测试。
 多 suite 取并集，再与 regex 取交集；未知选择和空命中报错，不算通过。
 
@@ -63,11 +63,9 @@ src/infra/     配置、日志、身份和网络基础工具
 src/infra/file、crypto、storage、payload/ 独占FD、唯一SHA-256、文件事务、纯正文所有权与完整接收
 src/transport/ 共同执行 codec 与任务通信
 src/platform/  application、job、node、execution、api、projection
-src/modules/   environment 独立读取与 prepared_field 结果协议
-src/plugins/   framework、acoustic、model 的独立进程装配及接入
-src/modules/environment/include/       环境值、读取与采样入口
-src/modules/prepared_field/include/     STL 结果和 BTL1 协议入口
-src/plugins/acoustic/src/   已准备断面执行、常驻求解池、快照与进程装配
+src/plugins/   framework、FastAcoustic、model 的独立进程装配及接入
+src/plugins/FastAcoustic/src/execution/   结果值/编码、内存求解、快照与实际排空
+src/plugins/FastAcoustic/src/   已准备断面执行、常驻求解池、快照与进程装配
 ```
 
 `PluginHostApp` 在具体进程内组合 Runtime、监听和登记；它不创建其他插件进程。
@@ -329,16 +327,19 @@ converged 表示当前权威变化已成功投影，两者不能互相替代。�
 提交202、状态、下载及取消沿用第4节，不新增短等待或批量接口，不支持客户端指定发布版本或请求ID。
 非法物理参数在插件校验后通过Job失败回报，202不证明物理输入有效。
 
-普通消费者与部署示例在 examples/prepared_field，不依赖 DCP 库或 protobuf，也没有独立 SDK。
+普通消费者与部署示例在 examples/FastAcoustic，不依赖 DCP 库或 protobuf，也没有独立 SDK。
 Global 新内存 FastAcoustic 重载与方位共享窗口属于后续阶段，本轮不修改 Global。
 插件支持 Coherent/Incoherent/SemiCoherent TL、垂直阵与粗糙海面；RAM/KRAKENC 留在原调用端。
 旧 calculate/solve_section 和 plan+task/PB 正文不进入新操作。
 
-实例示例 conf/plugins/acoustic/example.yaml 使用 enabled_operations=[solve_prepared_field]、
-max_running=1、solver_threads=1（允许1–8），solver_work_size默认256MiB。
-不再配置datasets、case_timeout、calculation_result_memory_size；旧配置应明确迁移而非忽略。
-snapshot.enabled默认true，queue_bytes上限64MiB、disk_bytes上限1GiB、retention_seconds上限3600。
+实例示例 conf/plugins/acoustic/example.yaml 仅暴露部署字段：instance_name、plugin_db、三个 endpoint、
+solver_threads（默认1，允许1–8）、payload_directory、log_file、snapshot_directory。
+单操作和 max_running=1、工作256MiB、执行120s/停止5s、传输预算及快照开启/队列64MiB/磁盘1GiB/保留1h
+都在代码中定义，不接受 YAML/CLI 覆盖。删除旧 enabled_operations、max_*、rpc_threads、solver_work_size、
+期限和 snapshot.* 键，将 snapshot.directory 改为 snapshot_directory；未知键及 null 旧键也明确失败。
+datasets、case_timeout、calculation_result_memory_size 已移除；外部 Model 的包声明和部署合同维持原行为。
 快照保存原JSON正文，异步失败只告警；request_id可用于查找插件计时与对应快照。
+有界 JSON 解析和 JSON/protobuf/Binary 正文快照由公共插件框架提供，物理字段与 BTL1 仍归 FastAcoustic。
 
 输入上限60MiB、结果32MiB、网格400万值；正文、DOM和原核工作共同服从256MiB预算。
 HTTP正文上限64MiB、总缓冲256MiB；平台默认派发窗口4，实际并发仍由执行准入决定。
@@ -414,7 +415,7 @@ Platform 与插件的公共及内部 RPC v10 要整套切换；当前 HTTP v4，
 
 ## 声场安装消费验收
 
-声学包交付 share/dcp/protocol/prepared-field-protocol.md 和 examples/prepared_field。
+声学包交付 share/dcp/protocol/prepared-field-protocol.md 和 examples/FastAcoustic。
 普通独立消费者直接使用 HTTP/JSON 与 BTL1，不链接 DCP 或 protobuf。
 安装测试覆盖三个拓扑、静态身份、实际结果与可控停止；本轮结果见 verification.md。
 
@@ -430,7 +431,7 @@ Platform 的 `platform.max_input_size` 统一控制接收与发布广告上限�
 ## 公共合同与协议开发
 
 contracts 的纯 C++ 目标包含跨 Platform/插件的业务值合同，公共 Proto 独立位于 contracts/protocol；
-共同通信在 transport，平台内部 Proto 归所属业务；声学 BTL1 业务协议在 modules/prepared_field。
+共同通信在 transport，平台内部 Proto 归所属业务；FastAcoustic 的 BTL1 编码为具体插件的私有实现。
 公共 Proto 生成共用 cmake/DcpProto.cmake，每个文件只生成一次；旧声学 Proto 只属于隔离测试参考；
 公共和平台内部 RPC 均为 v10。合同测试使用 `./scripts/run_tests.sh debug --suite contracts`，
 基础文件/正文测试使用 `--suite infra`，公共通信使用 `--suite transport`；先用 `--list` 确认选择非空。

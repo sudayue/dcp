@@ -49,8 +49,10 @@ python3 /path/pkg-a/tools/component_manager.py install --source /path/pkg-a --so
 
 插件 Runtime 自身超出 shutdown_timeout 时，由独立 HostProcessExitGuard 以退出码 2 强制失败退出；这与 dcpctl 超期报错不同。systemd 模板采用有限 TimeoutStopSec=60、SendSIGKILL=yes；超出外层期限由 systemd 对 control-group 强制终止，这是明确的故障收敛政策。
 
-插件前台启动校验 shutdown_timeout/1000 + 10 小于 DCP_SYSTEMD_STOP_TIMEOUT_SEC（模板 60），不满足时拒绝启动。需要更长排空时同步调整实例 YAML、服务 drop-in 的 TimeoutStopSec 和 Environment=DCP_SYSTEMD_STOP_TIMEOUT_SEC；平台长下载/排空也须由管理员按容量与连接行为选择外层期限。模板仅分发，本任务不写入或启用系统服务。
+插件前台启动校验 shutdown_timeout/1000 + 10 小于 DCP_SYSTEMD_STOP_TIMEOUT_SEC（模板 60），不满足时拒绝启动。Model 需要更长排空时同步调整实例 YAML、服务 drop-in 的 TimeoutStopSec 和 Environment=DCP_SYSTEMD_STOP_TIMEOUT_SEC；FastAcoustic 的内部停止期限在代码固定为 5 秒。平台长下载/排空也须由管理员按容量与连接行为选择外层期限。模板仅分发，本任务不写入或启用系统服务。
 
-插件实例使用 `platform_endpoint` 连接节点，旧 `worker_endpoint` 配置明确拒绝。声学
-`enabled_operations` 仅支持 `solve_prepared_field`，输入为已准备物理 JSON，不配置环境数据集。
+插件实例使用 `platform_endpoint` 连接节点，旧 `worker_endpoint` 配置明确拒绝。FastAcoustic 在代码中
+固定公开 `solve_prepared_field` 和单求解并发，输入为已准备物理 JSON，不配置环境数据集。
+它的实例 YAML 仅接受身份、三个 endpoint、求解线程、载荷/日志/快照路径；旧 `enabled_operations`、
+内部额度和期限键需删除，`snapshot.directory` 改为 `snapshot_directory`。
 公共路径相对安装根；快照目录按实例配置与启动工作目录解析，默认值见声学插件 README。

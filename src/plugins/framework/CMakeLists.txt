@@ -1,4 +1,5 @@
 # 作者接口、执行、登记、静态身份与进程装配分别编译。
+find_package(Threads REQUIRED)
 add_library(dcp_plugin_api STATIC execution/WorkflowContext.cpp)
 target_include_directories(dcp_plugin_api PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(dcp_plugin_api PUBLIC dcp_execution_contract PRIVATE dcp::warnings)
@@ -6,8 +7,8 @@ target_link_libraries(dcp_plugin_api PUBLIC dcp_execution_contract PRIVATE dcp::
 add_library(dcp_plugin_identity_resolver STATIC application/PluginIdentityResolver.cpp)
 target_link_libraries(dcp_plugin_identity_resolver PUBLIC dcp_execution_contract PRIVATE SQLite::SQLite3 dcp::warnings)
 
-add_library(dcp_plugin_runtime STATIC execution/PluginRuntime.cpp execution/ComputeRuntime.cpp execution/WorkflowRuntime.cpp execution/ExecutionTracker.cpp execution/ExecutorResultPolicy.cpp execution/RuntimeActivity.cpp execution/RuntimeAdmission.cpp execution/RuntimeDrain.cpp)
-target_link_libraries(dcp_plugin_runtime PUBLIC dcp_plugin_api dcp_task_runtime PRIVATE dcp::log dcp::brpc dcp::identity dcp::warnings)
+add_library(dcp_plugin_runtime STATIC execution/PluginRuntime.cpp execution/ComputeRuntime.cpp execution/WorkflowRuntime.cpp execution/ExecutionTracker.cpp execution/ExecutorResultPolicy.cpp execution/RuntimeActivity.cpp execution/RuntimeAdmission.cpp execution/RuntimeDrain.cpp execution/JsonInput.cpp execution/InputSnapshotWriter.cpp)
+target_link_libraries(dcp_plugin_runtime PUBLIC dcp_plugin_api dcp_task_runtime nlohmann_json::nlohmann_json PRIVATE dcp::log dcp::brpc dcp::identity dcp::crypto Threads::Threads dcp::warnings)
 
 add_library(dcp_plugin_registration STATIC registration/RegistrationSession.cpp)
 target_link_libraries(dcp_plugin_registration PUBLIC dcp_execution_contract PRIVATE dcp::log dcp::warnings)

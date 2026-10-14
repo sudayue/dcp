@@ -25,19 +25,19 @@ endif()
 message(STATUS "${DCP_FASTAF_PREPARE_OUTPUT}")
 
 file(GLOB_RECURSE DCP_FASTAF_CORE_SOURCES CONFIGURE_DEPENDS "${DCP_FASTAF_SOURCE_DIR}/src/*.cpp")
-add_library(dcp_fastaf_bellhop_core STATIC
+add_library(dcp_fast_acoustic_core STATIC
     ${DCP_FASTAF_CORE_SOURCES}
     "${DCP_FASTAF_SOURCE_DIR}/FastAcoustic.cpp")
-target_compile_features(dcp_fastaf_bellhop_core PUBLIC cxx_std_17)
-target_compile_definitions(dcp_fastaf_bellhop_core PUBLIC DCP_FASTAF_BELLHOP_ONLY=1)
-set_target_properties(dcp_fastaf_bellhop_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_features(dcp_fast_acoustic_core PUBLIC cxx_std_17)
+target_compile_definitions(dcp_fast_acoustic_core PUBLIC DCP_FASTAF_BELLHOP_ONLY=1)
+set_target_properties(dcp_fast_acoustic_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 # 外部原核头的告警豁免仅作用于其 include 根；自有消费者仍链接 dcp::warnings。
-target_include_directories(dcp_fastaf_bellhop_core SYSTEM PUBLIC
+target_include_directories(dcp_fast_acoustic_core SYSTEM PUBLIC
     "$<BUILD_INTERFACE:${DCP_FASTAF_SOURCE_DIR}>"
     "$<BUILD_INTERFACE:${DCP_FASTAF_SOURCE_DIR}/include>")
-target_include_directories(dcp_fastaf_bellhop_core PRIVATE
+target_include_directories(dcp_fast_acoustic_core PRIVATE
     "${DCP_FASTAF_SOURCE_DIR}/src/algorithm"
     "${DCP_FASTAF_SOURCE_DIR}/src/module"
     "${DCP_FASTAF_SOURCE_DIR}/src/util")
-target_link_libraries(dcp_fastaf_bellhop_core PUBLIC
+target_link_libraries(dcp_fast_acoustic_core PUBLIC
     Eigen3::Eigen nlohmann_json::nlohmann_json Threads::Threads)

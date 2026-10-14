@@ -9,7 +9,7 @@ import struct
 import subprocess
 
 TARGETS = ("bin/dcp_platform", "bin/dcp_acoustic", "bin/dcp_model",
-           "test/prepared_field/dcp_prepared_field_http_consumer",
+           "test/FastAcoustic/dcp_fast_acoustic_http_consumer",
            "test/plugins/model/libtest_algo.so")
 
 

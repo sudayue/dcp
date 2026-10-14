@@ -7,7 +7,7 @@ if(NOT DCP_PYTHON3_EXECUTABLE OR NOT EXISTS "${DCP_PYTHON3_EXECUTABLE}")
     message(FATAL_ERROR "BUILD_TESTING=ON 必须提供可用的 python3，不能缩小测试集合")
 endif()
 
-set(DCP_TEST_MODULES contracts infra transport platform plugin_framework model scripts acoustic environment)
+set(DCP_TEST_MODULES contracts infra transport platform plugin_framework model scripts fast_acoustic)
 set(DCP_TEST_LAYERS unit integration system)
 
 function(dcp_label_test test_name module layer)
@@ -66,7 +66,7 @@ if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(
         NAME dcp_scripts_dcpctl_status_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_dcpctl_status.py
-        BUILD_TARGETS dcp_platform dcp_model dcp_acoustic
+        BUILD_TARGETS dcp_platform dcp_model dcp_fast_acoustic_plugin
         MODULE scripts LAYER integration TIMEOUT 30
     )
     dcp_add_script_test(
@@ -81,7 +81,7 @@ if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(
         NAME dcp_scripts_start_stop_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_start_stop.py
-        BUILD_TARGETS dcp_platform dcp_model dcp_acoustic
+        BUILD_TARGETS dcp_platform dcp_model dcp_fast_acoustic_plugin
         MODULE scripts LAYER integration TIMEOUT 30
     )
     dcp_add_script_test(
@@ -92,7 +92,7 @@ if(DCP_PYTHON3_EXECUTABLE)
     dcp_add_script_test(
         NAME dcp_scripts_component_packages_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_component_packages.py --build-dir ${PROJECT_BINARY_DIR}
-        BUILD_TARGETS dcp_platform dcp_acoustic dcp_model dcp_test_algo
+        BUILD_TARGETS dcp_platform dcp_fast_acoustic_plugin dcp_model dcp_test_algo
         MODULE scripts LAYER system TIMEOUT 360 RUN_SERIAL
     )
 else()
@@ -153,10 +153,9 @@ if(GTest_FOUND)
     add_subdirectory(contracts)
     add_subdirectory(infra)
     add_subdirectory(transport)
-    add_subdirectory(modules)
     add_subdirectory(plugins)
     add_subdirectory(platform)
-    add_subdirectory(prepared_field)
+    add_subdirectory(FastAcoustic)
 
     if(DCP_PYTHON3_EXECUTABLE)
         dcp_add_script_test(

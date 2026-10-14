@@ -1,3 +1,5 @@
+find_package(Threads REQUIRED)
+
 dcp_add_gtest(dcp_plugin_runtime_test
     MODULE plugin_framework LAYER unit
     SOURCES unit/PluginRuntimeTest.cpp
@@ -117,3 +119,12 @@ dcp_add_gtest(dcp_plugin_process_options_test
     SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/framework/unit/PluginProcessOptionsTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/platform
     LIBS dcp_plugin_application dcp::config dcp::identity)
+
+dcp_add_gtest(dcp_plugin_json_input_test
+    MODULE plugin_framework LAYER unit
+    SOURCES unit/JsonInputTest.cpp
+    LIBS dcp_plugin_runtime)
+dcp_add_gtest(dcp_plugin_input_snapshot_writer_test
+    MODULE plugin_framework LAYER integration
+    SOURCES integration/InputSnapshotWriterTest.cpp
+    LIBS dcp_plugin_runtime dcp::log Threads::Threads)

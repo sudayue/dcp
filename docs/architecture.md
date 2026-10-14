@@ -164,10 +164,9 @@ Workflow(context.ForPlugin(...).Call(...)) --InvokeChildStream v10--> Platform -
 | src/transport | 公共执行 codec、任务通信与请求保活 |
 | src/contracts | 跨 Platform/插件的公共业务值合同 |
 | src/contracts/protocol | 跨 Platform/插件的公共 v10 线上合同（独立生成目标） |
-| src/modules/prepared_field | STL 结果与 BTL1 codec，无业务 Proto |
 | src/plugins/framework | 作者接口、统一执行、Compute/Workflow、登记及进程装配 |
-| src/plugins/acoustic、src/plugins/model | 正式声学进程与 Model 包/ABI 接入进程 |
-| src/modules/environment、src/modules/prepared_field | 独立环境能力与已准备断面结果协议；数值原核由固定外部源码构建 |
+| src/plugins/FastAcoustic、src/plugins/model | 正式声学进程与 Model 包/ABI 接入进程 |
+| src/plugins/FastAcoustic | 唯一声场执行实现，私有结果值/BTL1 编码、常驻池和快照；原核由固定外部源码构建 |
 | src/infra | 配置、日志、身份和网络基础工具 |
 
 ### 职责模块与实现层
@@ -330,8 +329,7 @@ RPC/Job 超时只结束等待，不能证明算法停止；实际执行槽、请
 外部 Model 支持 string_ref/cstr，包的元数据与 lib 内容参与摘要，加载器校验架构和 ABI。
 
 ModelPackage 的元数据由具体入口构造发布描述；执行器只保存输入/结果限制和库所有者。
-声学工作流先核对实际回执、编码及工况/方向/角色三元键，再将完整结果接管到对应工况槽位。
-汇总只检查已接管槽位的完整性并执行业务合成，保持原工况和方向顺序；双角色按索引做 dB 算术平均。
+FastAcoustic 单次返回完整断面；原 CalTL/Scjs 继续负责工况、方向、角色和统计合成。
 
 ## 5. 数据与依赖边界
 
@@ -390,7 +388,7 @@ query/cancel/report端口异常在锁外隔离并重试；未知查询不能推�
 ```text
 原 CalTL → FastAcoustic（后续内存 JSON HTTP 调用）
   → Platform Job → dcp_acoustic.solve_prepared_field
-  → PreparedFieldExecutor → BellhopSolver → 本地受控 bhc_interface
+  → FastAcousticExecutor（直接拥有常驻池）→ 本地受控 bhc_interface
   → BTL1 完整二维 TL → HTTP 下载 → 原 CalTL 业务合成
 ```
 
@@ -399,11 +397,14 @@ query/cancel/report端口异常在锁外隔离并重试；未知查询不能推�
 RAM/KRAKENC 保持 Global 本地路径。新操作为 Compute/Public，旧 calculate/solve_section 不发布。
 请求及二进制头见 [协议说明](prepared-field-protocol.md)。Platform 仅传输业务字节，不加载算法。
 
-生产目标收敛为 dcp_prepared_field、dcp_fastaf_bellhop_core、dcp_acoustic。
-准备场值及 BTL1 codec 只依赖 STL；外部原核只依赖 Eigen/JSON/Threads；插件 owns 执行和后台资源。
+声场生产目标只有 dcp_fast_acoustic_plugin 和 dcp_fast_acoustic_core；前者产物名为 dcp_acoustic。
+结果值及 BTL1 编码为插件私有纯 STL 实现；原核只依赖 Eigen/JSON/Threads；插件独占执行和后台资源。
+有界 JSON 输入解析和原始正文快照属于公共框架，编入现有 dcp_plugin_runtime，支持所有具体插件复用。
+解析统一语法、容量、嵌套、取消和截止；快照支持 JSON/protobuf/Binary，只保存拥有的原文。
+它们不依赖 FastAcoustic，声学执行器保留物理选项/网格、原核控制及数值工作预算，耗时阶段仍反映具体求解。
 固定源码快照、SHA-256 清单和补丁随源码/声学组件交付。构建只修副本，Global 原文件只读。
 已确认的 PCHIP 和小网格 Gaussian 安全修复不与未修补原核作错误的逐位等同承诺。
-独立 environment 模块继续提供既有读取能力，不参与该插件的生产求解路径。
+DCP 已删除 environment 与其专用 NetCDF/HDF5 构建依赖；环境处理归调用端。
 
 ## 8. 声学并发、资源和交付
 
@@ -418,6 +419,8 @@ LoadedPlugin 提供可选 drainOwnedResources(deadline)，在 Runtime 实际退�
 输入 60 MiB、结果 32 MiB、网格最多 400 万值、单请求工作预算 256 MiB。
 预算覆盖收到正文、DOM、原核数组、压力/速度、阵列、TL、平滑和编码的同时存活资源。
 HTTP 单请求 64 MiB、正文总预算 256 MiB，平台默认派发窗口 4；实际容量仍由节点/插件准入控制。
+FastAcoustic 的操作、并发、期限、额度和诊断策略在代码中固定；实例配置只接受部署地址、名称、
+身份库/数据/日志/快照路径和 1–8 个求解线程。旧内部策略键及未知配置明确拒绝，不影响 Model 包的原有合同。
 
 插件使用单调时钟记录 parse/solve/encode/total、输入/结果字节与实际线程数，
 request_id 与 task_id/root_task_id 关联。普通 HTTP 消费者记录提交/查询/轮询/下载/解码/总耗时。
@@ -436,20 +439,15 @@ HTTP 请求含服务端等待，轮询等待含排队和计算，均不称为纯
 
 ## 实现状态与资源归属补充
 
-- 声学一次完整计算由插件内 CalculationSession 拥有计划、冻结文件身份、准备缓存、结果槽位和真实回执。
+- FastAcousticExecutor 拥有实例常驻池和公共输入快照写入器；每次请求独立拥有 JSON、原核参数与完整 TL 结果。
 - Platform 的停止状态覆盖组件实际排空；同代 Stop 等待完成，后续 Start 才创建新一代。
 - 正常停止和失败启动共用第6节的组件排空路径，Close 的锁外组件借用结束后 Stop 才转移组件所有权。
 - JobService 接纳守卫持有 Pending 预留到队列接纳；私有 ResultWriter 队列直接拥有 outcome 与完成权，在拒绝和停止路径一次交付。
 - ComputeRuntime 的私有 Run 执行对象统一显式时间点的期限判断。交付完成权与算法真实返回分开记录，同一 Runtime 锁维护状态，回调在锁外执行。实际执行与回调尾部结束后才归还槽位，动态库仍由执行器共享生命周期保活。
-- EnvironmentReader 私有会话统一文件及元数据借用；RayTrace 在原 Trace 模块集中单射线状态，不改变任务分配和数值归约顺序。
 
 HTTP 为 v4、平台及插件 RPC 为 v10，配置使用 platform_endpoint；静态身份与运维投影均为格式 8，Model ABI 保持。
 
-声学选项支持矩阵由 InputContract 提供给工作流、codec 与求解器；阵列有效模式统一采用相干叠加。
-量化与二维 Quad 首末区间外推保留原规则，不以准备轴末点未覆盖传播箱体拒绝二维输入。
-声线起点在海面、海底或介质外时只终止该声线，其他阵元继续；源深0/负值不被额外改成无传播分支。
-最终后处理的非有限振幅按原1e-6产生120dB，有限小振幅取1e-8下限；S7新增系数窄化与整数转换安全保护另按异常边界处理。
-环境会话仅在 NetCDF C API/元数据缓存访问时串行，地理采样和转换在锁外，重复栅格列复用本次输出。
+声学物理选项与原核数值规则在受控 fastAfModel 副本维护，接收网格和 BTL1 结果边界由 FastAcoustic 维护。
 
 ComputeRuntime 的 Monitor 仅推进期限与故障状态，两个通知线程在锁外交付期限/停止回调；算法结束与回调尾部结束在同一 Run 状态中共同决定槽位释放。通知队列复用已接纳请求节点，阻塞通知仍消耗其原运行/排队名额与输入字节。执行节点首次发布时在目录中预留每实例在途计数并按运行容量分配，实际尾部释放；该计数不证明超时后的远端算法空闲。发布广告与任务输入接收共用配置上限；查询/取消的通道缓存命中时复核实时目录令牌，旧实例不能复活缓存。
 
@@ -459,7 +457,6 @@ contracts 维护完整共享业务值与基础校验；PluginDefinition、能力
 实例启用策略由宿主建立，发布兼容与准入由目录判断；JobRecord、预留和投影快照留在所属业务。
 完整发布身份、执行选择和实例广告的相等规则由对应值类型维护，消费者直接使用
 `==/!=` 或容器比较。发布定义兼容、实例启用容量和逻辑插件依赖授权仍是明确的匹配规则，不能替代完整值相等。
-声学来源、准备记录、求解配置和任务关联也按完整值精确比较；物理轴容差与原核近似规则另行维护。
 合同可以使用 UUID 格式等无状态基础校验，不依赖 payload、transport 或业务运行实现。
 infra/file、crypto、storage、payload 均不依赖业务合同、通信或宿主；FD 为 INTERFACE，其他三个为 STATIC，
 均保留目标告警，Crypto 启用 PIC。公共流校验复用合同格式规则，通信目标按职责显式依赖合同。

@@ -1,6 +1,6 @@
 # Sanitizer 验证范围
 
-使用 ASan/UBSan 检查当前 Bellhop 受控原核、BTL1、环境读取和插件生命周期。
+使用 ASan/UBSan 检查当前 Bellhop 受控原核、BTL1、公共输入支持和插件生命周期。
 旧自有声学原核、完整声学 Workflow、Proto 对照与其诊断目标已经删除。
 当前测试名以重新配置后的 CTest 清单为准；不能运行旧二进制作为当前源码证据。
 
@@ -18,14 +18,14 @@ cmake -S . -B build/asan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
   '-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer' \
   -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined \
   -DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address,undefined
-cmake --build build/asan -j2 --target dcp_prepared_field_fastacoustic_test \
-  dcp_prepared_field_thread_pool_test dcp_prepared_field_wire_format_test \
-  dcp_prepared_field_executor_test dcp_prepared_field_snapshot_writer_test
+cmake --build build/asan -j2 --target dcp_fast_acoustic_core_test \
+  dcp_fast_acoustic_thread_pool_test dcp_fast_acoustic_result_test \
+  dcp_fast_acoustic_executor_test dcp_plugin_json_input_test dcp_plugin_input_snapshot_writer_test
 ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:strict_string_checks=1 \
 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 LSAN_OPTIONS="suppressions=$PWD/test/sanitizers/BrpcLeak.supp:print_suppressions=1" \
 ctest --test-dir build/asan --output-on-failure --parallel 1 \
-  -R '^dcp_prepared_field_(fastacoustic|thread_pool|wire_format|executor|snapshot_writer)_test$'
+  -R '^(dcp_fast_acoustic_(core|thread_pool|result|executor)_test|dcp_plugin_(json_input|input_snapshot_writer)_test)$'
 ```
 
 ASan/UBSan 与 TSan 使用不同构建目录。Conan 依赖未插桩，bthread 栈切换和 brpc 同步不属于

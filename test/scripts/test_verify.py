@@ -153,7 +153,7 @@ class ActualToolContractTest(unittest.TestCase):
     def test_format_include_groups_braces_initializers_and_idempotence(self):
         source = """#include "Other.h"
 #include <sqlite3.h>
-#include <netcdf.h>
+#include <sys/socket.h>
 #include <vector>
 #include "Widget.h"
 #include <unistd.h>
@@ -172,7 +172,7 @@ int *Build(int &value) {return &value;}
         result = subprocess.run(command, input=source, capture_output=True, text=True, check=True).stdout
         self.assertTrue(result.startswith(
             '#include "Widget.h"\n\n#include <string>\n#include <vector>\n\n'
-            '#include <brpc/server.h>\n#include <netcdf.h>\n#include <sqlite3.h>\n#include <unistd.h>\n\n#include "Other.h"\n'
+            '#include <brpc/server.h>\n#include <sqlite3.h>\n#include <sys/socket.h>\n#include <unistd.h>\n\n#include "Other.h"\n'
         ), result)
         self.assertIn("namespace dcp {\nclass Widget\n{", result)
         self.assertIn("        : m_first(first)\n        , m_second(second)", result)

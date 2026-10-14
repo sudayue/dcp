@@ -105,7 +105,7 @@ class BuildDeliveryTest(unittest.TestCase):
             target = self.root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, target)
-        for name in ["brpc/all", "eigen", "hdf5", "netcdf"]:
+        for name in ["brpc/all", "eigen"]:
             target = self.root / "conan/recipes" / name / "conanfile.py"
             target.parent.mkdir(parents=True)
             target.touch()
@@ -130,13 +130,13 @@ class BuildDeliveryTest(unittest.TestCase):
         path = self.root / "calls.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
-    def test_all_four_recipes_and_brpc_version(self):
+    def test_current_recipes_and_brpc_version(self):
         self.prepare_bootstrap()
         result = self.bootstrap()
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.calls()
         self.assertEqual([Path(c[1]).relative_to(self.root / "conan/recipes").as_posix() for c in calls],
-                         ["brpc/all", "eigen", "hdf5", "netcdf"])
+                         ["brpc/all", "eigen"])
         self.assertEqual(calls[0][2:], ["--version=1.17.0"])
 
     def test_wrong_version_and_missing_recipe_fail_before_any_export(self):
@@ -145,7 +145,7 @@ class BuildDeliveryTest(unittest.TestCase):
         self.assertNotEqual(self.bootstrap().returncode, 0)
         self.assertEqual(self.calls(), [])
         self.env.pop("FAKE_VERSION")
-        (self.root / "conan/recipes/netcdf/conanfile.py").unlink()
+        (self.root / "conan/recipes/eigen/conanfile.py").unlink()
         self.assertNotEqual(self.bootstrap().returncode, 0)
         self.assertEqual(self.calls(), [])
 

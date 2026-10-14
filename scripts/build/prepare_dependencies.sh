@@ -12,7 +12,7 @@ actual="$(conan --version)"
     echo "错误：需要 Conan ${expected}，当前为 ${actual}" >&2
     exit 1
 }
-recipes=(brpc/all eigen hdf5 netcdf)
+recipes=(brpc/all eigen)
 for recipe in "${recipes[@]}"; do
     [[ -f "${ROOT_DIR}/conan/recipes/${recipe}/conanfile.py" ]] || {
         echo "错误：缺少本地 recipe：${recipe}" >&2

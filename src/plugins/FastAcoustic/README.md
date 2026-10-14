@@ -1,0 +1,86 @@
+# FastAcoustic 已准备断面插件
+
+`dcp_acoustic` 是独立插件进程，逻辑身份仍为 `dcp.acoustic`。6.0 发布仅提供公开 Compute 操作
+`solve_prepared_field`：输入为原 fastAfModel 物理 JSON，输出为 BTL1 二进制完整 TL 场。
+
+源码统一在本目录。声场只有 `dcp_fast_acoustic_plugin` 和 `dcp_fast_acoustic_core` 两个生产目标，
+插件产物保持 `dcp_acoustic`。DCP 已删除 environment、NetCDF/HDF5 和独立结果模块。
+`execution/FastAcousticResult.h/.cpp` 仅定义 NRz/NRr/NumThreads/TLout、必要额度/失败值与
+`EncodeFastAcousticResult`；解码由普通 HTTP 消费者负责，插件没有生产解码接口。
+
+原 CalTL 负责环境读取、观测修正、来源回退、参数准备与业务结果合成。本插件不读取环境数据集，
+不运行 Scjs 子进程，也不承担多方位、双角色或最终业务文件合成。旧 `calculate/solve_section`
+及声学 v2 生产链已退出，不接受旧请求或通过旧操作名改变语义。
+
+## 调用合同
+
+通过 Platform HTTP v4 提交：
+
+```http
+POST /api/dcp/v4/plugins/dcp.acoustic/solve_prepared_field
+Content-Type: application/json
+```
+
+正文直接保留原字段名称、大小写、嵌套、单位及 `Boudnary` 拼写。DCP 不再组装 `ConfigParams`，
+不量化或重新序列化调试原文。202 表示接纳，物理参数无效在 Job 中失败。
+
+一次请求对应一个水平方位断面；接收网格按深度主序返回。支持原核 Coherent、Incoherent、
+SemiCoherent TL、垂直发射阵和粗糙海面修正。RAM/KRAKENC、Ray、Arrivals、HFM 与混响事件不属于此操作。
+Cerveny 波束只接受已实现的 Fill、Minimum、WKB 宽度。字段及数值合法性由受控原核维护；
+本执行边界检查编码、正文额度、物理选项和结果网格额度；有界 JSON 解析复用公共框架。
+
+结果格式见 [协议说明](../../../docs/prepared-field-protocol.md)。Runtime 为结果绑定编码、请求和实际发布回执，
+插件不自行产生调度授权。提交后的查询、下载、取消继续使用 HTTP v4 Job 接口。
+
+## 执行与所有权
+
+`FastAcousticExecutor` 独占常驻池，直接将内存 JSON 交给受控 `FastAcousticLocal`。
+插件实例固定 `max_running=1`，启动时创建 1 至 8 个工作线程并长期复用。每次请求独立拥有
+`bhc_interface`、参数、输出和控制状态，借用本实例常驻池。受控原核排空本次任务组及捕获后返回，
+不会通过全池空闲判断单次请求已退出。多实例、多节点承担断面分布式并行。
+
+输入先经不建立 DOM 的 SAX 容量检查，再仅构建一次 JSON DOM；不读取调试文件。单请求默认工作上限
+256 MiB，接收正文 capacity、DOM、模型、数值临时值、TL 场和最终编码均计入工作边界。快照队列与
+常驻池使用独立实例额度。额度在代码中固定：输入 60 MiB、结果 32 MiB、网格 400 万值。
+
+取消／截止通过原核控制回调在任务和长追迹循环中检查。取消不关闭共享池。返回失败、客户端取消和
+远端资源实际退出是不同事实。Runtime 真正排空后，宿主调用本代 `drainOwnedResources`，
+关闭并等待线程池及快照 IO；失败保留整代对象，重启使用新资源。
+
+## 调试 JSON 与日志
+
+快照在代码中开启，复用公共框架 `InputSnapshotWriter`。独立 IO 线程有界复制并异步保存收到的原始正文，
+计算不等待或读取该文件。
+写入先生成临时文件，完成后原子发布；文件名使用请求 ID 的 SHA-256、单调时间及序号。
+队列额度包含排队和正在写入的正文、ID 与记录开销。额度不足或 IO 异常只告警，不改变求解结果。
+
+快照目录必须由一个插件实例独占。未配置目录时，默认在 `data/acoustic_snapshots/` 下按实例展示名
+和监听 endpoint 的摘要建立子目录；`snapshot_directory` 按启动工作目录解析。每次写入前清理过期快照，
+空闲时每分钟检查，并按最旧文件淘汰以满足磁盘上限；只处理本写入器命名的普通文件。
+代码固定队列 64 MiB、磁盘 1 GiB、保留 1 小时。
+停机丢弃尚未开始的快照，等待正在执行的 IO。
+
+实例 YAML 仅接受 `instance_name`、`plugin_db`、三个 endpoint、`solver_threads`（1–8）、
+`payload_directory`、`log_file` 和 `snapshot_directory`。单操作、`max_running=1`、执行/停止期限、
+工作与传输额度、快照开关/队列/磁盘/保留期都由代码定义，不提供客户覆盖。旧 `enabled_operations`、
+`max_*`、`solver_work_size`、`snapshot.*`、期限键及未知键明确报错；部署需删除这些旧配置，
+将原 `snapshot.directory` 迁移到 `snapshot_directory`。物理请求的 `NumThreads` 仍按实例和本次 Runtime 配额限幅。
+
+插件耗时日志使用单调时钟，包含：
+
+- `request_id/task_id/root_task_id` 关联身份。
+- `input_parse_ms/solve_ms/result_encode_ms/total_ms`。
+- `input_bytes/result_bytes/requested_threads/actual_threads`。
+
+解析计时包括容量检查及原核前的公共网格检查；求解计时包括原核物理校验、模型装配、数值计算和转换。
+失败路径保留已执行阶段耗时。日志不把这些时间与跨机器墙钟相减，不修改物理 JSON 或二进制头。
+
+## 构建与验证
+
+源码由固定清单导入构建副本并应用受控补丁；Global 原始源码保持只读。原核通过 Eigen、JSON、Threads
+窄目标依赖构建。Platform 不链接算法。正式产物只有 `dcp_acoustic`，未新增 execution 库或 DCP 客户端 SDK。
+
+`--inspect` 输出实际可执行文件摘要与单操作 JSON/Binary 发布；`--verify` 核对 Schema 8 静态身份；
+`--describe_config` 校验实例策略。默认配置见 `config/plugins/acoustic/example.yaml`。
+测试使用正式执行器源码，验证二进制与直接求解一致、容量／取消边界、线程复用、快照和资源排空。
+通过阶段 1 至 3 不代表后续 Global/Scjs 全链路已接入或验收。

@@ -37,7 +37,6 @@ find_package(SQLite3 CONFIG REQUIRED)
 find_package(stduuid CONFIG REQUIRED)
 find_package(httplib CONFIG REQUIRED)
 find_package(Eigen3 CONFIG REQUIRED)
-find_package(netCDF CONFIG REQUIRED)
 
 # protoc 由 Conan 的 protobuf::protoc 提供（CMakeDeps 生成器表达式）
 set(DCP_PROTOC_EXECUTABLE "$<TARGET_FILE:protobuf::protoc>")

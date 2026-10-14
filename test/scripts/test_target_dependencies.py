@@ -185,160 +185,61 @@ class TargetDependenciesTest(unittest.TestCase):
         ])))
 
 
-    def test_prepared_field_and_external_core_keep_protocol_and_runtime_boundaries(self):
-        pairs = [("dcp_prepared_field", dependency) for dependency in
+    def test_fast_acoustic_and_external_core_keep_protocol_and_runtime_boundaries(self):
+        pairs = [("dcp_fast_acoustic_result_test", dependency) for dependency in
                  ("protobuf::libprotobuf", "nlohmann_json::nlohmann_json", "Eigen3::Eigen",
-                  "dcp_fastaf_bellhop_core", "dcp_plugin_runtime")]
-        pairs += [("dcp_platform_job", "dcp_fastaf_bellhop_core"),
-                  ("dcp_plugin_runtime", "dcp_prepared_field"),
-                  ("dcp_fastaf_bellhop_core", "httplib::httplib")]
+                  "dcp_fast_acoustic_core", "dcp_plugin_runtime")]
+        pairs += [("dcp_platform_job", "dcp_fast_acoustic_core"),
+                  ("dcp_plugin_runtime", "dcp_fast_acoustic_result_test"),
+                  ("dcp_fast_acoustic_core", "httplib::httplib")]
         for source, dependency in pairs:
             with self.subTest(source=source, dependency=dependency):
                 self.assertTrue(CHECKER.check_graph(graph_with_edges([(source, dependency)])))
         self.assertEqual([], CHECKER.check_graph(graph_with_edges([
-            ("dcp_acoustic", "dcp_fastaf_bellhop_core"), ("dcp_acoustic", "dcp_prepared_field"),
-            ("dcp_fastaf_bellhop_core", "Eigen3::Eigen"),
-            ("dcp_fastaf_bellhop_core", "nlohmann_json::nlohmann_json")])))
+            ("dcp_fast_acoustic_plugin", "dcp_fast_acoustic_core"),
+            ("dcp_fast_acoustic_core", "Eigen3::Eigen"),
+            ("dcp_fast_acoustic_core", "nlohmann_json::nlohmann_json")])))
 
-
-    def test_environment_rejects_acoustic_types_aliases_and_direct_libraries(self):
-        for source in CHECKER.ENVIRONMENT:
-            for dependency in ("dcp_acoustic_types", "dcp_acoustic_types", "dcp_acoustic_core",
-                               "dcp_acoustic_execution", "dcp_acoustic_sdk", "dcp_protocol_acoustic_v1",
-                               "dcp::acoustic", "dcp::acoustic_core", "/opt/lib/libdcp_acoustic.so.0.2",
-                               "libdcp_acoustic_core.a", "-ldcp_acoustic",
-                               "/opt/lib/libdcp_protocol_acoustic_v1.a", "-ldcp_protocol_acoustic_v1"):
-                for transitive in (False, True):
-                    with self.subTest(source=source, dependency=dependency, transitive=transitive):
-                        edges = [(source, "bridge"), ("bridge", dependency)] if transitive else [(source, dependency)]
-                        errors = CHECKER.check_graph(graph_with_edges(edges))
-                        expected = " -> ".join([source, "bridge", dependency] if transitive else [source, dependency])
-                        self.assertTrue(any(expected in error for error in errors), errors)
-        graph = CHECKER.parse_graph(r'''digraph "dcp" {
-            "a" [ label = "custom_library\\n(dcp::acoustic)" ];
-            "b" [ label = "dcp_environment" ];
-            "b" -> "a";
-        }''')
-        graph.update({target: set() for target in CHECKER.REQUIRED - graph.keys()})
-        self.assertTrue(any("dcp::acoustic" in error for error in CHECKER.check_graph(graph)))
-        self.assertEqual([], CHECKER.check_graph(graph_with_edges([
-            ("dcp_environment", "netCDF::netcdf"),
-            ("dcp_environment_reader_test", "dcp_environment"),
-        ])))
 
     def test_eigen_plugin_subdirectory_is_not_a_dcp_plugin_dependency(self):
         eigen_root = Path("/opt/eigen/include/Eigen")
         for name in ("ArrayCwiseUnaryOps.h", "ArrayCwiseBinaryOps.h", "BlockMethods.h"):
             eigen_header = eigen_root / "src/plugins" / name
             with self.subTest(header=eigen_header):
-                self.assertEqual([], CHECKER.acoustic_header_errors("dcp_fastaf_bellhop_core", [eigen_header]))
-                self.assertTrue(CHECKER.acoustic_header_errors("dcp_prepared_field", [eigen_header]))
+                self.assertEqual([], CHECKER.acoustic_header_errors("dcp_fast_acoustic_core", [eigen_header]))
+                self.assertTrue(CHECKER.acoustic_header_errors("dcp_fast_acoustic_result_test", [eigen_header]))
         for header in (ROOT / "src/plugins/framework/execution/PluginRuntime.h",
-                       ROOT / "src/plugins/acoustic/src/execution/BellhopSolver.h",
-                       ROOT / "src/modules/environment/include/environment/Environment.h",
-                       ROOT / "src/modules/prepared_field/include/prepared_field/FastAcousticResult.h",
+                       ROOT / "src/plugins/FastAcoustic/src/execution/FastAcousticExecutor.h",
+                       Path("/usr/include/netcdf.h"),
+                       ROOT / "src/plugins/FastAcoustic/src/execution/FastAcousticResult.h",
                        Path("/usr/include/httplib.h")):
             with self.subTest(header=header):
-                self.assertTrue(CHECKER.acoustic_header_errors("dcp_fastaf_bellhop_core", [header]))
+                self.assertTrue(CHECKER.acoustic_header_errors("dcp_fast_acoustic_core", [header]))
 
-    def test_prepared_field_headers_and_plugin_private_headers_keep_current_boundaries(self):
-        private = ROOT / "src/plugins/acoustic/src/execution/BellhopSolver.h"
-        for target in CHECKER.ACOUSTIC_PLUGIN_CONSUMERS:
+    def test_fast_acoustic_headers_and_plugin_private_headers_keep_current_boundaries(self):
+        private = ROOT / "src/plugins/FastAcoustic/src/execution/FastAcousticExecutor.h"
+        for target in CHECKER.FAST_ACOUSTIC_PLUGIN_CONSUMERS - CHECKER.FAST_ACOUSTIC_RESULT:
             self.assertEqual([], CHECKER.acoustic_header_errors(target, [private]))
-        for target in ("custom_consumer", "dcp_prepared_field", "dcp_fastaf_bellhop_core"):
+        for target in ("custom_consumer", "dcp_fast_acoustic_result_test", "dcp_fast_acoustic_core"):
             self.assertTrue(CHECKER.acoustic_header_errors(target, [private]))
-        for header in (Path("/usr/include/nlohmann/json.hpp"), Path("/usr/include/thread"),
+        for header in (Path("/usr/include/nlohmann/json.hpp"),
                        ROOT / "build/external/fastaf/source/include/ThreadPool.h",
-                       ROOT / "src/modules/environment/include/environment/Environment.h"):
-            self.assertTrue(CHECKER.acoustic_header_errors("dcp_prepared_field", [header]))
+                       Path("/usr/include/netcdf.h")):
+            self.assertTrue(CHECKER.acoustic_header_errors("dcp_fast_acoustic_result_test", [header]))
         for header in (Path("/usr/include/mutex"), Path("/usr/include/condition_variable")):
-            self.assertTrue(CHECKER.acoustic_header_errors("dcp_prepared_field", [header]))
-            self.assertEqual([], CHECKER.acoustic_header_errors("dcp_prepared_field_wire_format_test", [header]))
-
-    def test_environment_actual_header_closure_rejects_bridged_acoustic_dependencies(self):
-        for target in CHECKER.ENVIRONMENT:
-            for header in ("include/dcp/acoustic/EnvironmentOptions.h",
-                           "src/sdk/acoustic/Preparation/EnvironmentSelection.h",
-                           "src/modules/prepared_field/include/prepared_field/FastAcousticResult.h",
-                           "src/platform/common/Protocol/Acoustic/SectionMessage.h",
-                           "build/generated/acoustic_section_v1.pb.h"):
-                with self.subTest(target=target, header=header):
-                    self.assertTrue(CHECKER.acoustic_header_errors(target, [ROOT / header]))
-            self.assertEqual([], CHECKER.acoustic_header_errors(target, [
-                ROOT / "src/modules/environment/include/environment/Environment.h",
-                ROOT / "test/support/EnvironmentFixture.h", Path("/usr/include/netcdf.h")
-            ]))
-
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            target = "dcp_environment"
-            output = root / f"CMakeFiles/{target}.dir/EnvironmentReader.cpp.o"
-            output.parent.mkdir(parents=True)
-            output.touch()
-            entry = {"file": str(root / "EnvironmentReader.cpp"), "command": f"c++ -o {output} -c source.cpp",
-                     "directory": directory, "output": str(output)}
-            dependencies = (f"{output}: #deps 2, deps mtime 1 (VALID)\n"
-                            f"    {root}/Bridge.h\n    {ROOT}/include/dcp/acoustic/EnvironmentOptions.h\n")
-            with mock.patch.object(CHECKER, "run_tool", return_value=dependencies):
-                errors = CHECKER.check_acoustic_headers([entry], root)
-            self.assertTrue(any("环境目标包含声场或协议依赖" in error for error in errors), errors)
-
-    def test_environment_consumer_source_does_not_weaken_header_ownership(self):
-        target = "dcp_environment_reader_test"
-        source = ROOT / "test/modules/environment/unit/EnvironmentReaderTest.cpp"
-        environment_header = ROOT / "src/modules/environment/include/environment/Environment.h"
-        acoustic_header = ROOT / "src/modules/prepared_field/include/prepared_field/FastAcousticResult.h"
-        self.assertIn(target, CHECKER.ENVIRONMENT)
-        self.assertIn("dcp_environment_native_session_test", CHECKER.ENVIRONMENT)
-        self.assertEqual([], CHECKER.acoustic_header_errors(
-            target, [source, environment_header], source_file=source))
-        self.assertTrue(CHECKER.acoustic_header_errors(
-            target, [source, environment_header, acoustic_header], source_file=source))
-        # 不能把来自别的 TU 的源文件借用成实现；自身源排除不按目录扩大。
-        self.assertTrue(CHECKER.acoustic_header_errors(
-            target, [ROOT / "test/prepared_field/reference/FastAcousticReferenceMain.cpp"], source_file=source))
-
-    def test_unconfigured_environment_tests_are_not_required(self):
-        graph = graph_with_edges([("dcp_environment", "netCDF::netcdf")])
-        self.assertEqual([], CHECKER.check_graph(graph))
-        with tempfile.TemporaryDirectory() as directory:
-            errors = CHECKER.check_acoustic_headers([], Path(directory), graph)
-        self.assertFalse(any("dcp_environment_reader_test" in error or
-                             "dcp_environment_public_header_test" in error for error in errors), errors)
-        self.assertTrue(any("缺少环境实际编译记录：dcp_environment" == error for error in errors))
+            self.assertEqual([], CHECKER.acoustic_header_errors("dcp_fast_acoustic_result_test", [header]))
 
 
     def test_removed_acoustic_targets_are_not_permitted_as_compatibility_libraries(self):
         for target in ("dcp_acoustic_contract", "dcp_acoustic_solver", "dcp_acoustic_preparation",
                        "dcp_acoustic_request_codec", "dcp_acoustic_result_codec", "dcp_environment_types", "dcp_acoustic_types",
                        "dcp_acoustic_core", "dcp_acoustic_codec", "dcp_acoustic_execution",
-                       "dcp_reference_acoustic_core", "dcp_reference_acoustic_types"):
+                       "dcp_reference_acoustic_core", "dcp_reference_acoustic_types", "dcp_environment",
+                       "dcp_prepared_field", "dcp_fastaf_bellhop_core"):
             with self.subTest(target=target):
                 self.assertIn(f"正式构建包含已移除目标：{target}",
                               CHECKER.check_graph(graph_with_edges([("custom_consumer", target)])))
 
-    def test_environment_missing_actual_evidence_fails_closed(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for target in CHECKER.ENVIRONMENT:
-                with self.subTest(target=target):
-                    absent = CHECKER.check_acoustic_headers([], root, CHECKER.ENVIRONMENT)
-                    self.assertTrue(any(f"缺少环境实际编译记录：{target}" in error for error in absent))
-                    output = root / f"CMakeFiles/{target}.dir/Environment.cpp.o"
-                    entry = {"file": str(root / "Environment.cpp"), "command": f"c++ -o {output} -c source.cpp",
-                             "directory": directory, "output": str(output)}
-                    missing = CHECKER.check_acoustic_headers([entry], root)
-                    self.assertTrue(any("缺少环境已编译对象" in error for error in missing))
-                    output.parent.mkdir(parents=True)
-                    output.touch()
-                    for dependencies in ("missing dependencies", f"{output}: #deps 0, deps mtime 1 (VALID)"):
-                        with mock.patch.object(CHECKER, "run_tool", return_value=dependencies):
-                            invalid = CHECKER.check_acoustic_headers([entry], root)
-                        self.assertTrue(any("缺少环境实际编译依赖" in error for error in invalid))
-                    incomplete = f"{output}: #deps 1, deps mtime 1 (VALID)\n    {root}/OnlyBridge.h\n"
-                    with mock.patch.object(CHECKER, "run_tool", return_value=incomplete):
-                        invalid = CHECKER.check_acoustic_headers([entry], root, CHECKER.ENVIRONMENT)
-                    self.assertTrue(any("环境实际编译依赖未包含源文件" in error for error in invalid))
 
     def test_standalone_and_cross_module_tests_are_allowed(self):
         graph = graph_with_edges([
@@ -442,27 +343,27 @@ class TargetDependenciesTest(unittest.TestCase):
                 CHECKER.check_build(Path(directory))
             (Path(directory) / "compile_commands.json").write_text("[]")
             errors = CHECKER.check_build(Path(directory))
-            prior = len(CHECKER.CORES | CHECKER.CORE_TESTS | CHECKER.PREPARED_FIELD | CHECKER.FASTAF_CORE |
-                        {"dcp_environment", "dcp_acoustic"})
+            prior = len(CHECKER.CORES | CHECKER.CORE_TESTS | CHECKER.FAST_ACOUSTIC_CORE |
+                        {"dcp_fast_acoustic_plugin"})
             production = sum(len(record["sources"]) for record in CHECKER.MODULE_ROLES.values())
             self.assertEqual(prior + production, len(errors))
             for target in CHECKER.CORES | CHECKER.CORE_TESTS:
                 self.assertIn(f"缺少核心实际编译记录：{target}", errors)
 
-    def test_prepared_field_missing_object_or_valid_dependencies_fails_closed(self):
+    def test_fast_acoustic_missing_object_or_valid_dependencies_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            target = "dcp_prepared_field"
+            target = "dcp_fast_acoustic_result_test"
             output = root / f"CMakeFiles/{target}.dir/InputContract.cpp.o"
             entry = {"file": str(root / "InputContract.cpp"), "command": f"c++ -o {output} -c InputContract.cpp",
                      "directory": directory, "output": str(output)}
             missing = CHECKER.check_acoustic_headers([entry], root)
-            self.assertTrue(any("缺少声学已编译对象" in error for error in missing))
+            self.assertTrue(any("缺少FastAcoustic已编译对象" in error for error in missing))
             output.parent.mkdir(parents=True)
             output.touch()
             with mock.patch.object(CHECKER, "run_tool", return_value="missing dependencies"):
                 invalid = CHECKER.check_acoustic_headers([entry], root)
-            self.assertTrue(any("缺少声学实际编译依赖" in error for error in invalid))
+            self.assertTrue(any("缺少FastAcoustic实际编译依赖" in error for error in invalid))
 
     def test_duplicate_production_source_ownership_fails(self):
         with tempfile.TemporaryDirectory() as directory:

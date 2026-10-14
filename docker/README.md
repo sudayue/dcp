@@ -58,12 +58,12 @@ docker compose -f docker/docker-compose.platform.yml up -d
 
 声学镜像运行 `solve_prepared_field`，通过 HTTP v4 提交原物理 JSON，下载 BTL1 完整 TL。
 插件配置与调用示例见 [已准备断面协议](../docs/prepared-field-protocol.md) 和
-[普通 HTTP 消费者](../examples/prepared_field/README.md)。
+[普通 HTTP 消费者](../examples/FastAcoustic/README.md)。
 
 源码进程的 combined、control/execution 和多节点回归使用当前入口：
 
 ```bash
-./scripts/run_tests.sh debug --suite acoustic --regex '^dcp_prepared_field_http_.*_test$'
+./scripts/run_tests.sh debug --suite fast_acoustic --regex '^dcp_fast_acoustic_http_.*_test$'
 ```
 
 上述测试使用本机进程，镜像的发布前验收须针对实际镜像另外执行；当前验证范围见

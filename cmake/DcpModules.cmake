@@ -1,24 +1,16 @@
 # 明确生产文件职责；外部原核的源码闭包由 SourceManifest 单独登记。
-dcp_register_module(dcp_acoustic plugins.acoustic assembly
+dcp_register_module(dcp_fast_acoustic_plugin plugins.fast_acoustic assembly
     SOURCES
-        src/plugins/acoustic/src/AcousticMain.cpp
-        src/plugins/acoustic/src/application/AcousticPlugin.cpp
-        src/plugins/acoustic/src/application/AcousticConfiguration.cpp
-        src/plugins/acoustic/src/execution/PreparedFieldExecutor.cpp
-        src/plugins/acoustic/src/execution/BellhopSolver.cpp
-        src/plugins/acoustic/src/execution/InputSnapshotWriter.cpp
-    HEADERS src/plugins/acoustic/include/acoustic_plugin/AcousticPlugin.h
+        src/plugins/FastAcoustic/src/FastAcousticMain.cpp
+        src/plugins/FastAcoustic/src/application/FastAcousticPlugin.cpp
+        src/plugins/FastAcoustic/src/application/FastAcousticConfiguration.cpp
+        src/plugins/FastAcoustic/src/execution/FastAcousticExecutor.cpp
+        src/plugins/FastAcoustic/src/execution/FastAcousticResult.cpp
+    HEADERS src/plugins/FastAcoustic/include/FastAcousticPlugin/FastAcousticPlugin.h
     PRIVATE_HEADERS
-        src/plugins/acoustic/src/application/AcousticConfiguration.h
-        src/plugins/acoustic/src/execution/PreparedFieldExecutor.h
-        src/plugins/acoustic/src/execution/BellhopSolver.h
-        src/plugins/acoustic/src/execution/InputSnapshotWriter.h
-)
-dcp_register_module(dcp_prepared_field modules.prepared_field transport
-    SOURCES src/modules/prepared_field/src/FieldWireFormat.cpp
-    HEADERS
-        src/modules/prepared_field/include/prepared_field/FastAcousticResult.h
-        src/modules/prepared_field/include/prepared_field/FieldWireFormat.h
+        src/plugins/FastAcoustic/src/application/FastAcousticConfiguration.h
+        src/plugins/FastAcoustic/src/execution/FastAcousticExecutor.h
+        src/plugins/FastAcoustic/src/execution/FastAcousticResult.h
 )
 
 dcp_register_module(dcp_config infra.config utility
@@ -43,17 +35,6 @@ dcp_register_module(dcp_payload infra.payload state
     HEADERS src/infra/payload/Payload.h
 )
 
-dcp_register_module(dcp_environment modules.environment domain
-    SOURCES
-        src/modules/environment/src/DatasetSpec.cpp
-        src/modules/environment/src/EnvironmentReader.cpp
-        src/modules/environment/src/sampling/NativeSectionSampling.cpp
-        src/modules/environment/src/sampling/SectionSampling.cpp
-    HEADERS
-        src/modules/environment/include/environment/Environment.h
-    PRIVATE_HEADERS
-        src/modules/environment/src/sampling/NativeSectionSampling.h
-)
 dcp_register_module(dcp_task_runtime transport state
     HEADERS
         src/transport/TaskExecution.h
@@ -313,6 +294,8 @@ dcp_register_module(dcp_plugin_rpc plugins.framework transport
 )
 dcp_register_module(dcp_plugin_runtime plugins.framework state
     SOURCES
+        src/plugins/framework/execution/JsonInput.cpp
+        src/plugins/framework/execution/InputSnapshotWriter.cpp
         src/plugins/framework/execution/ComputeRuntime.cpp
         src/plugins/framework/execution/ExecutionTracker.cpp
         src/plugins/framework/execution/ExecutorResultPolicy.cpp
@@ -322,6 +305,8 @@ dcp_register_module(dcp_plugin_runtime plugins.framework state
         src/plugins/framework/execution/RuntimeDrain.cpp
         src/plugins/framework/execution/WorkflowRuntime.cpp
     HEADERS
+        src/plugins/framework/execution/JsonInput.h
+        src/plugins/framework/execution/InputSnapshotWriter.h
         src/plugins/framework/execution/ComputeRuntime.h
         src/plugins/framework/execution/ExecutionTracker.h
         src/plugins/framework/execution/PluginExecutionLimits.h

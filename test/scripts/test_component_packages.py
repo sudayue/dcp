@@ -40,7 +40,7 @@ def ports(count):
 def build_consumer(prefix, build, temporary):
     """从安装包的独立示例构建普通 HTTP 消费者，不引用 DCP 库或 protobuf。"""
     source = temporary / "consumer"
-    shutil.copytree(prefix / "examples/prepared_field", source)
+    shutil.copytree(prefix / "examples/FastAcoustic", source)
     assert (source / "HttpClientMain.cpp").is_file()
     assert not list((prefix / "share/dcp/protocol").glob("*.proto"))
     assert (prefix / "share/dcp/protocol/prepared-field-protocol.md").is_file()
@@ -49,7 +49,7 @@ def build_consumer(prefix, build, temporary):
              f"-DCMAKE_TOOLCHAIN_FILE={build / 'conan_toolchain.cmake'}",
              f"-DCMAKE_BUILD_TYPE={build.name.capitalize()}"], timeout=30)
     execute(["cmake", "--build", target, "-j", "2"], timeout=60)
-    consumer = target / "dcp_prepared_field_http_consumer"
+    consumer = target / "dcp_fast_acoustic_http_consumer"
     linkage = execute(["ldd", consumer], timeout=5)
     assert "protobuf" not in linkage and "libdcp" not in linkage, linkage
     assert not list(target.rglob("*.pb.h")) and not list(target.rglob("*.pb.cc"))
@@ -117,7 +117,7 @@ def run(args, temporary):
     assert not (prefix / "include/dcp").exists()
     consumer = build_consumer(prefix, build, temporary)
     for topology in ("combined", "control_execution", "multi_node"):
-        print(execute(["python3", ROOT / "test/prepared_field/system/test_prepared_field_http.py",
+        print(execute(["python3", ROOT / "test/FastAcoustic/system/test_fast_acoustic_http.py",
             "--platform", prefix / "bin/dcp_platform", "--plugin", prefix / "plugins/acoustic/bin/dcp_acoustic",
             "--consumer", consumer, "--topology", topology], timeout=120).strip())
     http, worker, acoustic_port, model_port = ports(4)
@@ -140,11 +140,8 @@ listen_endpoint: 127.0.0.1:{acoustic_port}
 advertise_endpoint: 127.0.0.1:{acoustic_port}
 platform_endpoint: 127.0.0.1:{worker}
 log_file: logs/plugins/native_node.log
-enabled_operations: [solve_prepared_field]
 solver_threads: 1
-snapshot:
-  enabled: true
-  directory: data/acoustic_snapshots/native_node
+snapshot_directory: data/acoustic_snapshots/native_node
 """)
     ctl = prefix / "bin/dcpctl"
     try:

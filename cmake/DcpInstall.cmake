@@ -23,7 +23,7 @@ function(dcp_install_program target component binary_dir library_dir)
 endfunction()
 
 dcp_install_program(dcp_platform platform bin lib/platform)
-dcp_install_program(dcp_acoustic acoustic plugins/acoustic/bin plugins/acoustic/lib)
+dcp_install_program(dcp_fast_acoustic_plugin acoustic plugins/acoustic/bin plugins/acoustic/lib)
 dcp_install_program(dcp_model model plugins/model/bin plugins/model/lib)
 
 
@@ -73,8 +73,8 @@ install(FILES "${PROJECT_SOURCE_DIR}/docs/prepared-field-protocol.md"
     DESTINATION share/dcp/protocol COMPONENT acoustic)
 install(DIRECTORY "${PROJECT_SOURCE_DIR}/resources/fastaf/"
     DESTINATION share/dcp/fastaf COMPONENT acoustic)
-install(DIRECTORY "${PROJECT_SOURCE_DIR}/examples/prepared_field/"
-    DESTINATION examples/prepared_field COMPONENT acoustic)
+install(DIRECTORY "${PROJECT_SOURCE_DIR}/examples/FastAcoustic/"
+    DESTINATION examples/FastAcoustic COMPONENT acoustic)
 
 # 显式目录清单随每个组件交付；function_type 始终来自 JSON 正文。
 file(STRINGS "${PROJECT_SOURCE_DIR}/config/plugin_catalogs.json" DCP_CATALOG_ENTRIES

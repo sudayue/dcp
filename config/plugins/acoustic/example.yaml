@@ -1,26 +1,11 @@
-# 公共及快照路径相对进程启动工作目录。环境和物理参数由原 CalTL 准备。
+# 仅配置部署位置和求解线程预算，路径相对进程启动工作目录。
+# 操作、单求解并发、期限、工作/传输/快照额度固定在代码；物理参数由原 CalTL 准备。
 instance_name: acoustic_node01
 plugin_db: db/plugin.db
 listen_endpoint: 127.0.0.1:8730
 advertise_endpoint: 127.0.0.1:8730
 platform_endpoint: 127.0.0.1:8720
-enabled_operations: [solve_prepared_field]
-max_running: 1
-max_live_sessions: 64
-max_call_window: 4
-max_retained_input_size: 67108864 # 字节。
-max_call_input_size: 67108864 # 字节。
-rpc_threads: 4
 solver_threads: 1
-solver_work_size: 268435456 # 单请求总工作额度，字节；不可放宽此上限。
-execution_timeout: 120000 # 毫秒。
-shutdown_timeout: 5000 # 毫秒。
 payload_directory: data/plugin_payload
-max_payload_cache_size: 1073741824 # 字节。
 log_file: logs/plugins/acoustic_node01.log
-snapshot:
-  enabled: true
-  directory: data/acoustic_snapshots/node01
-  queue_bytes: 67108864
-  disk_bytes: 1073741824
-  retention_seconds: 3600
+snapshot_directory: data/acoustic_snapshots/node01
