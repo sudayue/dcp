@@ -1,7 +1,7 @@
 /** @brief 准确插件实例的任务取消和真实执行状态查询。 */
 #ifndef DCP_PLUGINS_FRAMEWORK_EXECUTION_PLUGIN_RUNTIME_RPC_H
 #define DCP_PLUGINS_FRAMEWORK_EXECUTION_PLUGIN_RUNTIME_RPC_H
-#include "task_lifecycle_v10.pb.h"
+#include "task_lifecycle.pb.h"
 namespace dcp::plugin {
 class PluginRuntime;
 class PluginRuntimeRpc final : public execution::v10::ExecutionControlService

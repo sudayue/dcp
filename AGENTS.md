@@ -58,7 +58,7 @@ Client --HTTP v4--> Platform(combined) <--Fetch/Report v10-- Plugin Process
   状态目标管理锁、线程和生命周期，协议类型留在 transport 目标。职责以 cmake/DcpModules.cmake 为准。
 - 公共 C++ 业务值合同属于 `contracts`；只有跨 Platform 与插件共享的合同上移，业务内部状态仍由所属模块维护。
   合同允许无状态基础校验，不依赖存储、协议通信或运行生命周期实现。
-- 公共能力通过 `dcp_protocol_*_v10`、声学protobuf v1、`dcp::config`、`dcp::log` 等窄目标传播。
+- 公共能力通过 `dcp_protocol_*`、声学protobuf v1、`dcp::config`、`dcp::log` 等窄目标传播。
   不为修复编译错误给值目标重新引入传输层依赖。
 - 公共 Proto 属于 `src/contracts/protocol/`，平台内部 Proto 归 node/execution/job/api 的 protocol 子目录；
   声学 Proto 属于 `src/modules/acoustic/protocol/`；

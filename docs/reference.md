@@ -499,7 +499,10 @@ Platform 与 Plugin Process 使用同一 RPC v10；插件探针已移除，不�
 不恢复或重放旧执行。HTTP 使用 `/api/dcp/v4/`；声学业务为 BTL1 v1，Model 算法 ABI 保持，
 静态身份库与运维投影分别采用格式 8，项目 VERSION 为 6.0.0。
 所有任务 RPC 通过 taskId 定位权威记录，删除了 TaskScope 消息及独立 scopeId。
-公共协议固定为登记、任务执行、生命周期、Workflow 四组消息/服务和一份 execution_types，共九个 Proto。
+公共协议收敛为六个无版本文件名：execution_types、plugin_registration_messages、
+plugin_registration_service、task_execution、task_lifecycle、workflow；后三个按功能合并消息及服务。
+RegisterPlugin 直接接收 PluginInstanceAdvertisement，旧登记线格式不兼容；保留 v10 并整套升级组件。
+投递和生命周期查询返回显式输入/实例错误，未知或错误均不能推导执行退出；子取消共用调用关联 ID 校验。
 版本由 v10 package/service 决定，无重复 protocol_version；流在握手绑定任务，头携带长度/SHA-256，编码来自冻结合同。
 公共客户端分别核对每个方法的固定服务、全名和请求/响应类型，不能要求所有方法属于同一服务。
 combined 的 WorkflowService/ExecutionReportService 由 PlatformGeneration 单次注册并按来源借用正式角色组件，

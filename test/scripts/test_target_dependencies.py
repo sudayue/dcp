@@ -59,7 +59,7 @@ class TargetDependenciesTest(unittest.TestCase):
 
     def test_runtime_rejects_direct_and_transitive_transport_dependencies(self):
         for source in ("dcp_platform_job", "dcp_payload", "dcp_plugin_runtime"):
-            for target in ("dcp_task_stream", "dcp_protocol_task_execution_v10", "dcp_execution_client", "dcp_execution_codec",
+            for target in ("dcp_task_stream", "dcp_protocol_task_execution", "dcp_execution_client", "dcp_execution_codec",
                            "protobuf::libprotobuf", "dcp_platform_application"):
                 with self.subTest(source=source, target=target):
                     self.assertTrue(CHECKER.check_graph(graph_with_edges([
@@ -71,7 +71,7 @@ class TargetDependenciesTest(unittest.TestCase):
     def test_layer_sources_reject_ownership_inversions_and_allow_value_ports(self):
         for path, include in (("src/platform/job/JobTypes.h", "job/JobService.h"),
                               ("src/platform/job/JobRegistry.h", "transport/TaskStream.h"),
-                              ("src/platform/execution/NodeExecutionService.cpp", "task_execution_v10.pb.h"),
+                              ("src/platform/execution/NodeExecutionService.cpp", "task_execution.pb.h"),
                               ("src/plugins/framework/execution/ComputeRuntime.h", "plugins/framework/execution/PluginRuntimeRpc.h"),
                               ("src/platform/execution/PluginInvocationRpc.h", "plugins/framework/PluginExecutor.h")):
             with self.subTest(path=path, include=include):
@@ -88,7 +88,7 @@ class TargetDependenciesTest(unittest.TestCase):
         self.assertTrue(CHECKER.check_graph(graph_with_edges(edges + [
             ("brpc::brpc", "dcp_task_stream")])))
         self.assertTrue(CHECKER.check_graph(graph_with_edges(edges + [
-            ("brpc::brpc", "dcp_protocol_task_execution_v10")])))
+            ("brpc::brpc", "dcp_protocol_task_execution")])))
 
     def test_layer_scan_covers_uncompiled_headers(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -102,7 +102,7 @@ class TargetDependenciesTest(unittest.TestCase):
 
     def test_runtime_actual_header_closure_rejects_protocol_bridge(self):
         for target in ("dcp_platform_job", "dcp_plugin_runtime", "dcp_payload"):
-            self.assertTrue(CHECKER.runtime_header_errors(target, [ROOT / "build/generated/task_execution_v10.pb.h"]))
+            self.assertTrue(CHECKER.runtime_header_errors(target, [ROOT / "build/generated/task_execution.pb.h"]))
             self.assertTrue(CHECKER.runtime_header_errors(target, [ROOT / "src/transport/TaskStream.h"]))
             self.assertEqual([], CHECKER.runtime_header_errors(target, [
                 ROOT / "src/transport/TaskExecution.h", Path("/usr/include/bthread/mutex.h")]))
@@ -112,7 +112,7 @@ class TargetDependenciesTest(unittest.TestCase):
             output.parent.mkdir(parents=True)
             output.touch()
             entry = {"directory": directory, "command": f"c++ -o {output} -c Job.cpp"}
-            dependencies = f"{output}: #deps 1, deps mtime 1 (VALID)\n    {ROOT}/build/generated/task_execution_v10.pb.h\n"
+            dependencies = f"{output}: #deps 1, deps mtime 1 (VALID)\n    {ROOT}/build/generated/task_execution.pb.h\n"
             with mock.patch.object(CHECKER, "run_tool", return_value=dependencies):
                 self.assertTrue(CHECKER.check_runtime_headers([entry], build_dir))
             output.unlink()
@@ -143,8 +143,8 @@ class TargetDependenciesTest(unittest.TestCase):
                 with self.subTest(source=source, header=header):
                     self.assertTrue(CHECKER.layer_source_errors(ROOT / source, f'#include "{header}"'))
         self.assertEqual([], CHECKER.check_graph(graph_with_edges([
-            ("dcp_execution_client", "dcp_protocol_task_execution_v10"),
-            ("dcp_plugin_rpc", "dcp_protocol_task_execution_v10"),
+            ("dcp_execution_client", "dcp_protocol_task_execution"),
+            ("dcp_plugin_rpc", "dcp_protocol_task_execution"),
             ("dcp_platform_node_transport", "dcp_protocol_task_control_v10")
         ])))
 
@@ -274,7 +274,7 @@ class TargetDependenciesTest(unittest.TestCase):
 
     def test_shared_protocols_and_contract_consumers_match_current_cmake_targets(self):
         protocols = {"dcp_protocol_" + path.stem for path in (ROOT / "src/contracts/protocol").glob("*.proto")}
-        self.assertEqual(len(protocols), 9)
+        self.assertEqual(len(protocols), 6)
         self.assertEqual(CHECKER.SHARED_PROTOCOL, protocols)
         self.assertTrue(protocols <= CHECKER.REQUIRED)
         self.assertTrue(all(name == name.strip() and not any(char.isspace() for char in name)

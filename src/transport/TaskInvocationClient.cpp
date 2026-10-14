@@ -17,9 +17,9 @@
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "infra/net/Endpoint.h"
-#include "task_execution_messages_v10.pb.h"
-#include "task_lifecycle_messages_v10.pb.h"
-#include "workflow_messages_v10.pb.h"
+#include "task_execution.pb.h"
+#include "task_lifecycle.pb.h"
+#include "workflow.pb.h"
 
 namespace dcp {
 namespace {
@@ -619,8 +619,16 @@ std::optional<ExecutionOutcome> TaskInvocationClient::Confirm(
             m_state->channel.CallMethod(
                 m_state->binding.queryTaskDelivery, &query.controller, &query.request, &query.response, nullptr
             );
-            if (!query.controller.Failed() && query.response.has_state() &&
-                query.response.state() == task::v10::AUTHORIZED) {
+            execution_contract::ExecutionFailure queryFailure;
+            std::string queryMessage;
+            const auto delivery =
+                query.controller.Failed()
+                    ? std::nullopt
+                    : protocol::v10::ReadTaskDeliveryResponse(query.response, queryFailure, queryMessage);
+            if (!query.controller.Failed() && !delivery) {
+                return ExecutionOutcome{std::move(queryFailure), std::move(queryMessage)};
+            }
+            if (delivery && *delivery == task::v10::AUTHORIZED) {
                 const auto totalElapsed =
                     std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - startedAt)
                         .count();

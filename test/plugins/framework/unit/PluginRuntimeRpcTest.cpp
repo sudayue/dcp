@@ -179,12 +179,18 @@ TEST_F(PluginRuntimeRpcTest, UnknownInvalidOrStaleTaskCannotChangeCurrentInstanc
     EXPECT_FALSE(Cancel(control).accepted());
 
     control.set_task_id("非法任务标识");
-    EXPECT_FALSE(Query(control).has_state());
+    const auto invalid = Query(control);
+    ASSERT_TRUE(invalid.has_error());
+    EXPECT_EQ(invalid.error().code(), execution::v10::ExecutionError::INVALID_ARGUMENT);
+    EXPECT_EQ(invalid.error().fact(), execution::v10::ExecutionError::MAY_CONTINUE);
     EXPECT_FALSE(Cancel(control).accepted());
 
     control.set_task_id(GenerateUuidV4());
     control.set_expected_instance_id(GenerateUuidV4());
-    EXPECT_FALSE(Query(control).has_state());
+    const auto stale = Query(control);
+    ASSERT_TRUE(stale.has_error());
+    EXPECT_EQ(stale.error().code(), execution::v10::ExecutionError::INSTANCE_MISMATCH);
+    EXPECT_EQ(stale.error().fact(), execution::v10::ExecutionError::MAY_CONTINUE);
     EXPECT_FALSE(Cancel(control).accepted());
     EXPECT_EQ(m_executor->calls.load(), 0);
 }

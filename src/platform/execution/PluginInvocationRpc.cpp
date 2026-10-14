@@ -8,6 +8,7 @@
 #include <brpc/server.h>
 
 #include "NodeExecutionService.h"
+#include "contracts/ValueFormat.h"
 #include "infra/identity/Uuid.h"
 #include "transport/ExecutionCodec.h"
 
@@ -351,8 +352,19 @@ void PluginInvocationRpc::QueryTaskDelivery(
 {
     brpc::ClosureGuard completion(done);
 
-    if (!request || request->expected_node_instance_id() != m_nodeInstanceId || !IsValidUuid(request->task_id()) ||
-        !IsValidUuid(request->plugin_instance_id())) {
+    if (!request || !IsValidUuid(request->task_id()) || !IsValidUuid(request->plugin_instance_id()) ||
+        !IsValidUuid(request->expected_node_instance_id())) {
+        protocol::v10::WriteExecutionError(
+            {ExecutionCode::kInvalidArgument, {}, {}, execution_contract::ExecutionFact::kMayContinue},
+            "投递查询缺少合法任务或实例 UUID", response->mutable_error()
+        );
+        return;
+    }
+    if (request->expected_node_instance_id() != m_nodeInstanceId) {
+        protocol::v10::WriteExecutionError(
+            {ExecutionCode::kInstanceMismatch, {}, {}, execution_contract::ExecutionFact::kMayContinue},
+            "投递查询的接收节点实例不匹配", response->mutable_error()
+        );
         return;
     }
 
@@ -418,7 +430,7 @@ void PluginInvocationRpc::CancelChild(
     const auto taskId = request && IsValidUuid(request->caller_task_id())
                             ? std::optional<std::string>(request->caller_task_id())
                             : std::nullopt;
-    if (!taskId || !IsValidUuid(request->requester_instance_id()) ||
+    if (!taskId || !IsValidRequestId(request->child_request_id()) || !IsValidUuid(request->requester_instance_id()) ||
         request->expected_instance_id() != m_nodeInstanceId ||
         m_tasks.ValidateCaller(*taskId, request->requester_instance_id()) || !m_cancelChild) {
         return;

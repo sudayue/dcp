@@ -1,6 +1,6 @@
 syntax = "proto3";
 package dcp.task.v10;
-import "task_execution_messages_v10.proto";
+import "task_execution.proto";
 option cc_enable_arenas = true;
 option cc_generic_services = true;
 service TaskControlService {

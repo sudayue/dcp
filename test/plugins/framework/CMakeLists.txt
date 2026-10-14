@@ -47,7 +47,7 @@ dcp_add_gtest(dcp_plugin_host_lifecycle_test
     MODULE plugin_framework LAYER unit
     SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/framework/unit/PluginHostLifecycleTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/platform
-    LIBS dcp_plugin_application dcp_plugin_rpc dcp_execution_codec dcp_protocol_plugin_registration_v10 dcp::brpc pthread
+    LIBS dcp_plugin_application dcp_plugin_rpc dcp_execution_codec dcp_protocol_plugin_registration_service dcp::brpc pthread
 )
 set_tests_properties(dcp_plugin_host_lifecycle_test PROPERTIES TIMEOUT 30)
 
@@ -76,21 +76,21 @@ dcp_add_gtest(dcp_plugin_registration_session_test
     MODULE plugin_framework LAYER integration
     SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/framework/integration/RegistrationSessionTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/platform ${PROJECT_SOURCE_DIR}/src
-    LIBS dcp_plugin_registration dcp_plugin_registration_rpc dcp_protocol_plugin_registration_v10 dcp::brpc
+    LIBS dcp_plugin_registration dcp_plugin_registration_rpc dcp_protocol_plugin_registration_service dcp::brpc
 )
 set_tests_properties(dcp_plugin_registration_session_test PROPERTIES TIMEOUT 30)
 dcp_add_gtest(dcp_plugin_task_subscription_test
     MODULE plugin_framework LAYER integration
     SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/framework/unit/PluginTaskSubscriptionTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/test
-    LIBS dcp_plugin_rpc dcp_execution_client dcp_execution_codec dcp_protocol_plugin_registration_v10 dcp::identity dcp::brpc pthread)
+    LIBS dcp_plugin_rpc dcp_execution_client dcp_execution_codec dcp_protocol_plugin_registration_service dcp::identity dcp::brpc pthread)
 set_tests_properties(dcp_plugin_task_subscription_test PROPERTIES TIMEOUT 40)
 
 dcp_add_gtest(dcp_plugin_registration_client_test
     MODULE plugin_framework LAYER integration
     SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/framework/integration/PluginRegistrationClientTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/src/platform
-    LIBS dcp_plugin_rpc dcp_plugin_registration_rpc dcp_protocol_plugin_registration_v10 dcp::brpc pthread
+    LIBS dcp_plugin_rpc dcp_plugin_registration_rpc dcp_protocol_plugin_registration_service dcp::brpc pthread
 )
 set_tests_properties(dcp_plugin_registration_client_test PROPERTIES TIMEOUT 30)
 

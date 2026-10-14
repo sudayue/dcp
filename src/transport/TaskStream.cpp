@@ -23,8 +23,8 @@
 #include "contracts/ValueFormat.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
-#include "task_execution_messages_v10.pb.h"
-#include "workflow_messages_v10.pb.h"
+#include "task_execution.pb.h"
+#include "workflow.pb.h"
 
 namespace dcp {
 namespace {

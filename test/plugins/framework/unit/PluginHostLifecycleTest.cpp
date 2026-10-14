@@ -23,10 +23,10 @@
 #include <gtest/gtest.h>
 
 #include "contracts/PluginContract.h"
-#include "plugin_registration_v10.pb.h"
+#include "plugin_registration_service.pb.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "support/InvocationTestSupport.h"
-#include "task_lifecycle_v10.pb.h"
+#include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp::plugin {
@@ -394,7 +394,7 @@ TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsLi
     {
     public:
         void RegisterPlugin(
-            google::protobuf::RpcController*, const common::v10::RegisterPluginRequest*,
+            google::protobuf::RpcController*, const common::v10::PluginInstanceAdvertisement*,
             common::v10::RegisterPluginResponse* response, google::protobuf::Closure* done
         ) override
         {

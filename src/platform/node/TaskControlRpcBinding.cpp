@@ -1,8 +1,8 @@
 #include "TaskControlRpcBinding.h"
 
 #include "task_control_v10.pb.h"
-#include "task_lifecycle_v10.pb.h"
-#include "workflow_v10.pb.h"
+#include "task_lifecycle.pb.h"
+#include "workflow.pb.h"
 namespace dcp {
 TaskRpcBinding BindTaskControlRpc()
 {

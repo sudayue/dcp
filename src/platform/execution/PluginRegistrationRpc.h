@@ -11,7 +11,7 @@
 
 #include "PluginService.h"
 #include "PluginTypes.h"
-#include "plugin_registration_v10.pb.h"
+#include "plugin_registration_service.pb.h"
 
 namespace dcp {
 class PluginRegistrationRpc final : public node::v10::PluginRegistrationService
@@ -22,7 +22,7 @@ public:
     /** @brief 发布允许反连的主机快照；空表允许全部已校验固定端点。 */
     void SetAllowedEndpointHosts(std::vector<std::string> allowedHosts);
     void RegisterPlugin(
-        google::protobuf::RpcController* controller, const common::v10::RegisterPluginRequest* request,
+        google::protobuf::RpcController* controller, const common::v10::PluginInstanceAdvertisement* request,
         common::v10::RegisterPluginResponse* response, google::protobuf::Closure* done
     ) override;
     void PluginHeartbeat(
@@ -34,7 +34,7 @@ private:
     struct EndpointPolicy;
     std::shared_ptr<const std::vector<std::string>> AllowedHosts() const;
     std::optional<node_execution::RegisterPluginCommand> Decode(
-        const common::v10::RegisterPluginRequest& request, std::string& error
+        const common::v10::PluginInstanceAdvertisement& request, std::string& error
     ) const;
     PluginService& m_service;
     std::unique_ptr<EndpointPolicy> m_endpointPolicy;

@@ -1,7 +1,8 @@
 syntax = "proto3";
 package dcp.task.v10;
-import "execution_types_v10.proto";
+import "execution_types.proto";
 option cc_enable_arenas = true;
+option cc_generic_services = true;
 
 message CallHeader {
     dcp.execution.v10.ExecutionTarget target = 1;
@@ -94,6 +95,13 @@ message FetchTaskResponse {
     }
 }
 
+message QueryTaskDeliveryResponse {
+    oneof result {
+        TaskDeliveryState state = 1;
+        dcp.execution.v10.ExecutionError error = 2;
+    }
+}
+
 enum TaskDeliveryState {
     DELIVERY_UNSPECIFIED = 0;
     UNKNOWN = 1;
@@ -104,9 +112,11 @@ enum TaskDeliveryState {
     DELIVERY_CANCELLED = 6;
 }
 
-message QueryTaskDeliveryResponse {
-    oneof result {
-        TaskDeliveryState state = 1;
-        dcp.execution.v10.ExecutionError error = 2;
-    }
+service PluginTaskService {
+    rpc FetchTask(FetchTaskRequest) returns (FetchTaskResponse);
+    rpc QueryTaskOffer(QueryTaskOfferRequest) returns (FetchTaskResponse);
+    rpc FetchTaskStream(BoundTaskHeader) returns (BoundTaskResponse);
+    rpc ClaimExecution(BoundTaskHeader) returns (BoundTaskResponse);
+    rpc ReportTaskResult(ReportTaskResultRequest) returns (dcp.execution.v10.ExecutionControlResponse);
+    rpc QueryTaskDelivery(QueryTaskDeliveryRequest) returns (QueryTaskDeliveryResponse);
 }

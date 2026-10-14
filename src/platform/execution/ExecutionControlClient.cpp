@@ -7,9 +7,9 @@
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 
+#include "infra/log/Log.h"
 #include "infra/net/Endpoint.h"
-#include "task_lifecycle_messages_v10.pb.h"
-#include "task_lifecycle_v10.pb.h"
+#include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
@@ -72,12 +72,13 @@ std::optional<execution_contract::ExecutionState> ExecutionControlClient::Query(
     brpc::Controller controller;
     execution::v10::ExecutionControlService_Stub stub(m_channel.get());
     stub.QueryExecutionState(&controller, &request, &response, nullptr);
-    if (controller.Failed() || !response.has_state()) {
+    if (controller.Failed()) {
         return std::nullopt;
     }
-    auto state = protocol::v10::ReadExecutionState(response.state());
-    if (!state || state->taskId != taskId) {
-        return std::nullopt;
+    std::string error;
+    auto state = protocol::v10::ReadExecutionStateResponse(response, taskId, error);
+    if (!error.empty()) {
+        WARNLOG("执行状态查询失败：taskId=%s，%s", taskId.c_str(), error.c_str());
     }
     return state;
 }

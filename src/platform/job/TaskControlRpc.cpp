@@ -9,6 +9,7 @@
 #include <brpc/server.h>
 
 #include "TaskCoordinator.h"
+#include "contracts/ValueFormat.h"
 #include "infra/identity/Uuid.h"
 #include "transport/ExecutionCodec.h"
 
@@ -271,7 +272,7 @@ void TaskControlRpc::CancelChild(
     const auto taskId = request && IsValidUuid(request->caller_task_id())
                             ? std::optional<std::string>(request->caller_task_id())
                             : std::nullopt;
-    if (!taskId || !IsValidUuid(request->requester_instance_id()) ||
+    if (!taskId || !IsValidRequestId(request->child_request_id()) || !IsValidUuid(request->requester_instance_id()) ||
         request->expected_instance_id() != m_controlInstanceId) {
         return;
     }

@@ -19,10 +19,10 @@
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
 #include "support/InvocationTestSupport.h"
 #include "task_control_v10.pb.h"
-#include "task_execution_v10.pb.h"
-#include "task_lifecycle_v10.pb.h"
+#include "task_execution.pb.h"
+#include "task_lifecycle.pb.h"
 #include "transport/TaskInvocationClient.h"
-#include "workflow_v10.pb.h"
+#include "workflow.pb.h"
 
 namespace dcp {
 namespace {

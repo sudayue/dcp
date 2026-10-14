@@ -542,8 +542,11 @@ HTTP 的任务、数据、结果存储和投影健康通过所属对象只读端
 
 infra 维护 config/log/identity/net/file/crypto/storage/payload；infra/json 已删除。storage 管理文件事务，payload 只拥有正文，transport
 拥有公共执行 codec 和唯一任务通信账本。contracts/protocol 独立生成公共线上合同，纯 C++ 合同目标不传播 protobuf。
-公共协议为登记、任务执行、执行生命周期和 Workflow 四组消息/服务加共享 execution_types，共九个文件。
-消息只依赖消息，服务复用窄消息目标；package/service 固定 v10，删除重复 protocol_version。
+公共协议按功能集中维护，共六个文件：独立 execution_types、登记 messages/service，以及合并的
+task_execution、task_lifecycle、workflow。文件及生成目标不带版本后缀，package/service 仍为 v10。
+RegisterPlugin 直接接收实例广告，与节点报告复用编解码；旧登记请求线格式不兼容，所有组件同批升级。
+投递和执行状态查询显式表达非法输入及接收实例失配，正常缺失独立表达；任何查询错误不证明真实退出。
+子调用和取消共用公共关联 ID 格式规则，非法取消不占用任务树的取消记录。
 平台内部 node_control/node_execution/task_control 同步 v10，分别归 node/execution/job。
 内部 TaskControlService 的 ConfirmTaskBinding 确认已有绑定；公共 PluginTaskService 的 ClaimExecution 领取一次执行权。
 PluginTaskRpcBinding 和 TaskControlRpcBinding 分别选择本跳服务 descriptor 及节点/控制 UUID，公共客户端

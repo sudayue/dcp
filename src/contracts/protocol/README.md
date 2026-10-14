@@ -1,20 +1,26 @@
 # 公共线上合同
 
 Platform 与插件共同遵循 RPC v10；package 和 service 唯一确定版本，消息不重复携带 protocol_version。
-公共协议由四组消息/服务文件及一份共享消息组成，共九个 Proto，分别生成 dcp_protocol_*_v10 窄目标。
+公共协议按功能集中维护，共六个 Proto，分别生成不带版本后缀的 dcp_protocol_<文件主名> 目标。
+共享类型独立；登记消息可单独复用，其他三个功能将消息和服务放在同一文件。
 
 | 功能 | 消息文件 | 服务文件与接口 |
 |---|---|---|
-| 共享值 | execution_types_v10 | 编码、执行选择、绑定、错误与必要确认，无服务 |
-| 插件登记 | plugin_registration_messages_v10 | plugin_registration_v10：RegisterPlugin、PluginHeartbeat |
-| 任务执行 | task_execution_messages_v10 | task_execution_v10：FetchTask、QueryTaskOffer、FetchTaskStream、ClaimExecution、ReportTaskResult、QueryTaskDelivery |
-| 执行生命周期 | task_lifecycle_messages_v10 | task_lifecycle_v10：ExecutionControlService 的 CancelExecution/QueryExecutionState，ExecutionReportService 的 ReportExecutionState |
-| 工作流 | workflow_messages_v10 | workflow_v10：InvokeChildStream、CancelChild |
+| 共享值 | execution_types.proto | 编码、执行选择、绑定、错误与必要确认，无服务 |
+| 插件登记 | plugin_registration_messages.proto | plugin_registration_service.proto：RegisterPlugin、PluginHeartbeat |
+| 任务执行 | task_execution.proto | 同文件：FetchTask、QueryTaskOffer、FetchTaskStream、ClaimExecution、ReportTaskResult、QueryTaskDelivery |
+| 执行生命周期 | task_lifecycle.proto | 同文件：ExecutionControlService 的 CancelExecution/QueryExecutionState，ExecutionReportService 的 ReportExecutionState |
+| 工作流 | workflow.proto | 同文件：InvokeChildStream、CancelChild |
 
 登记直接提交冻结发布与实例能力并续租，不向插件反向探测。Platform 内部 node_control、node_execution、
 task_control 同步 v10，分别归 node/execution/job；WorkerProbe 仍属于内部节点协议。
 ConfirmTaskBinding 由控制侧核对已有绑定，ClaimExecution 由执行节点交付一次执行权，语义和服务独立。
 所有运行组件整套升级，不混用旧公共或内部协议。
+RegisterPlugin 直接接收 PluginInstanceAdvertisement，登记与节点报告共用实例广告编解码。
+虽然 package/service 仍为 v10，旧 RegisterPluginRequest 的线格式已退出，旧登记进程不能混跑。
+查询的非法 UUID 返回 INVALID_ARGUMENT，本跳接收实例失配返回 INSTANCE_MISMATCH；正常缺失分别
+使用 UNKNOWN 或 unknown=true。查询错误保持 MAY_CONTINUE，不证明未启动、确认成功或真实退出。
+子调用及子取消的关联 ID 为 1～128 字节的 ASCII 33～126，非法取消不会占用任务树取消记录。
 
 自有字段不含单位后缀：input_size、max_input_size、max_result_size、max_queued_size 为字节，
 remaining_timeout 与 wait_timeout 为毫秒。单位写在 Proto 注释中；此次改名保留原字段编号、
@@ -31,4 +37,4 @@ RESULT_CONFIRMED 表示确认已经接纳。通信关闭或取消确认不能证
 成功交付摘要保存实际回执、编码与长度，正文由最终调用方拥有；结果分支采用 oneof，缺失分支明确拒绝。
 
 Proto 不包含 codec、Channel、线程、文件和生命周期实现，不由纯 C++ 值目标传播。
-各文件由 DcpProto.cmake 唯一生成，显式声明 import 与源依赖；消息目标只依赖消息目标。
+各文件由 DcpProto.cmake 唯一生成，显式声明 import 与源依赖；共享类型和登记消息不依赖服务文件。

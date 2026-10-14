@@ -194,9 +194,8 @@ class SuiteContractTest(unittest.TestCase):
         self.assertNotIn("uname -m", root_cmake)
         self.assertNotIn("link_libraries(dcp::warnings)", root_cmake)
         public_protocols = {
-            "execution_types_v10", "plugin_registration_messages_v10", "plugin_registration_v10",
-            "task_execution_messages_v10", "task_execution_v10", "task_lifecycle_messages_v10",
-            "task_lifecycle_v10", "workflow_messages_v10", "workflow_v10",
+            "execution_types", "plugin_registration_messages", "plugin_registration_service",
+            "task_execution", "task_lifecycle", "workflow",
         }
         self.assertEqual(public_protocols, {path.stem for path in
                          (self.source_dir / "src/contracts/protocol").glob("*.proto")})

@@ -13,6 +13,13 @@ bool IsValidIdentifier(std::string_view value) noexcept
                character == '_' || character == '-';
     });
 }
+bool IsValidRequestId(std::string_view value) noexcept
+{
+    return !value.empty() && value.size() <= 128 &&
+           std::all_of(value.begin(), value.end(), [](unsigned char character) {
+               return character >= 33 && character <= 126;
+           });
+}
 bool IsCanonicalSha256(std::string_view value) noexcept
 {
     return value.size() == 64 && std::all_of(value.begin(), value.end(), [](char character) {

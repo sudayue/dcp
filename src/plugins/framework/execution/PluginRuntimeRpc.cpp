@@ -41,7 +41,24 @@ void PluginRuntimeRpc::QueryExecutionState(
 
     const auto taskId =
         request && IsValidUuid(request->task_id()) ? std::optional<std::string>(request->task_id()) : std::nullopt;
-    if (!taskId || request->expected_instance_id() != m_runtime.InstanceId()) {
+    if (!taskId || !IsValidUuid(request->expected_instance_id())) {
+        protocol::v10::WriteExecutionError(
+            {execution_contract::ExecutionCode::kInvalidArgument,
+             {},
+             {},
+             execution_contract::ExecutionFact::kMayContinue},
+            "执行状态查询缺少合法任务或实例 UUID", response->mutable_error()
+        );
+        return;
+    }
+    if (request->expected_instance_id() != m_runtime.InstanceId()) {
+        protocol::v10::WriteExecutionError(
+            {execution_contract::ExecutionCode::kInstanceMismatch,
+             {},
+             {},
+             execution_contract::ExecutionFact::kMayContinue},
+            "执行状态查询的接收插件实例不匹配", response->mutable_error()
+        );
         return;
     }
     const auto state = m_runtime.Find(*taskId);

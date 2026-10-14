@@ -143,6 +143,9 @@ std::optional<TaskAdmissionFailure> TaskTree::ValidateChildCall(
     if (const auto failure = ValidateCaller(taskId, now)) {
         return failure;
     }
+    if (!IsValidRequestId(requestId)) {
+        return TaskAdmissionFailure::kInvalidCaller;
+    }
     if (m_cancelledCalls.count({taskId, requestId}) != 0) {
         return TaskAdmissionFailure::kCancelled;
     }
@@ -238,7 +241,7 @@ std::variant<std::vector<std::string>, TaskAdmissionFailure> TaskTree::CancelChi
     if (const auto failure = ValidateCaller(callerTaskId, now)) {
         return *failure;
     }
-    if (requestId.empty() || requestId.size() > 128) {
+    if (!IsValidRequestId(requestId)) {
         return TaskAdmissionFailure::kInvalidCaller;
     }
     const auto key = std::make_pair(callerTaskId, requestId);

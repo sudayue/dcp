@@ -1,5 +1,53 @@
 # DCP 验证约定
 
+## 2026-10-14：公共 Proto 六文件收敛与查询/登记整改
+
+公共协议按功能收敛为六个无版本后缀的文件和 `dcp_protocol_<文件主名>` 目标；内部三个 Proto 的文件名与
+package 保持不变。关联 ID 在调用和取消边界使用同一值规则，查询错误独立于正常缺失，正式消费者不从
+错误建立未启动、结果确认或真实退出事实。登记直接复用实例广告，服务端额外核对端点允许策略。
+package/RPC 保持 v10，旧登记线格式不兼容，Platform 和插件须同批升级，不提供转换层或旧目标别名。
+按用户追加要求移除所有未使用的 `reserved`；`src/test` 全部 11 个 Proto 均无此声明，现有编号不重排。
+
+声学失败来自原核并行原子累加 float 声压的顺序差异，未发现插件转换或序列化损坏。回归对齐已有核心
+测试的数值合同：BTL1 头部与单线程正文仍逐字节一致，并行固定夹具按 1e-3 dB 容差逐值比较；
+Coherent/Incoherent/SemiCoherent、1/2 线程各重复五次复用常驻池，检查长度、头部、有限数值及资源排空。
+本轮未修改求解器、固定原核快照或受控补丁，不宣称并行输出逐字节确定。
+
+以下证据位于 `build/verification/proto-consolidation-20261014/`，均基于本轮重新配置、编译的生成目标。
+
+| 实际命令 / 范围 | 结果 | 证据 |
+|---|---|---|
+| `./scripts/build.sh debug`；`./scripts/build.sh release` | 两配置退出 0；六个公共生成目标和正式消费者通过；最后协议分组调整后再次构建通过 | `debug-build-final.log`、`release-build-final.log`、`debug-build-layout.log`、`release-build-layout.log` |
+| 下列六套件命令，MODE 分别为 debug/release | 各 86/86，41.27 / 40.23 秒，退出 0 | `debug-tests-quiet.log`、`release-tests-quiet.log` |
+| `python3 test/scripts/test_target_dependencies.py` | 32/32，通过六文件清单及禁链回归 | `target-dependency-tests.log` |
+| `python3 test/scripts/test_run_tests_suites.py --source-dir . --build-dir build/debug` | 11/11，通过非空套件选择和公共目标识别 | `suite-script-tests.log` |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug`；同命令改为 build/release | 两配置实际生产图、头依赖和值目标禁链通过 | `debug-dependencies.log`、`release-dependencies.log` |
+| `./scripts/verify.sh format`，显式选择本轮 49 个 C++ 文件；另检查 FastAcousticPluginTest.cpp | 合计 50 个手写文件通过，LLVM 18 | `changed-cpp.txt`、`format.log`、`format-acoustic.log` |
+| `./scripts/verify.sh tidy --mode debug`，显式选择受影响实现及头消费者 | 18 个编译单元无阻断；有提示级诊断，不是零告警 | `tidy.log`、`tidy-consumers.log` |
+| `git diff --check`；源码/测试/构建旧公共引用与全部 Proto reserved 扫描 | 空白检查通过，无旧公共引用或 reserved 声明 | 当前补丁及 `source-checks.log` |
+
+```bash
+./scripts/run_tests.sh MODE --suite contracts --suite transport --suite platform \
+  --suite plugin_framework --suite model --suite fast_acoustic -- --parallel 3
+```
+
+初轮 Debug 82/86 中的新增测试清理与端点策略夹具已修正；专项复验 3/4 后只剩声学并行字节比较失败。
+Release 初轮 85/86 为同一声学失败。修正声学比较合同后，中间 Debug 批量 85/86、Release 84/86
+分别出现生命周期/实例停止超时，保留 `debug-tests-final.log`、`release-tests-final.log`；
+失败目标隔离复验均连续三次通过，日志为 `debug-lifecycle-recheck.log`、`release-lifecycle-recheck.log`。
+随后完整六套件两配置均通过。既有配置精简验证已记录同类实例停止超时；本轮未改停止机制或其断言，
+隔离与最终批量通过不能证明 P2 偶发问题已修复，具体确认尾部仍待单独定位。
+
+原计划套件脚本命令缺少必填 `--source-dir`，首次退出 2；上表为补齐参数后的实际成功命令。
+首次生产编译曾把查询错误处理误放在结果报告入口，编译阻断后已修正，原日志保留。
+验证范围为 Linux/x86_64 Debug/Release 和上述非空套件，未覆盖 ARM、Sanitizer 或其余套件。
+工作区基线三个未跟踪离线缓存包原样保留；实施与验证阶段未提交、部署或发布。
+提交阶段依用户追加授权，仅提交本轮协议整改、声学回归与配套文档；不部署或发布。
+
+收口时仅将 task_execution.proto 的顶层枚举移到消息与服务之间，两配置重新生成并构建。
+分组调整前后的 task_execution.pb.h/.cc SHA-256 完全相同，证据为 proto-layout-check.log；
+未重复扩大行为测试，以上六套件结果仍覆盖相同生成代码与实现。
+
 ## 2026-10-14：Platform 角色组合与共享 RPC
 
 PlatformGeneration 不再用两个可空能力成员隐式表达角色组合。variant 只持有一个完整的

@@ -23,7 +23,7 @@
 #include "infra/log/Log.h"
 #include "node_execution_v10.pb.h"
 #include "platform/execution/ExecutionTransportFailure.h"
-#include "task_lifecycle_v10.pb.h"
+#include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
@@ -129,10 +129,14 @@ TaskReport NodeExecutionClient::ConfirmFailedPublication(
         controller.set_backup_request_ms(-1);
         execution::v10::ExecutionControlService_Stub stub(channel.get());
         stub.QueryExecutionState(&controller, &request, &response, nullptr);
-        if (controller.Failed() || !response.has_state()) {
+        if (controller.Failed()) {
             return failure;
         }
-        const auto state = protocol::v10::ReadExecutionState(response.state());
+        std::string queryError;
+        const auto state = protocol::v10::ReadExecutionStateResponse(response, taskId, queryError);
+        if (!queryError.empty()) {
+            WARNLOG("发布确认状态查询失败：taskId=%s，%s", taskId.c_str(), queryError.c_str());
+        }
         if (state && state->taskId == taskId && state->phase == execution_contract::ExecutionPhase::kDrained) {
             // Drained 证明实际借用已退出，不证明从未执行，也不能补造成功正文或重新派发。
             fact = execution_contract::ExecutionFact::kUnspecified;

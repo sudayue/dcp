@@ -10,10 +10,10 @@
 
 #include "contracts/ExecutionContract.h"
 #include "platform/job/TaskInvocationRpcSupport.h"
-#include "task_execution_v10.pb.h"
-#include "task_lifecycle_v10.pb.h"
+#include "task_execution.pb.h"
+#include "task_lifecycle.pb.h"
 #include "transport/TaskStream.h"
-#include "workflow_v10.pb.h"
+#include "workflow.pb.h"
 
 namespace brpc {
 class Server;

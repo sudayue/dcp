@@ -86,4 +86,6 @@ Cerveny 波束只接受已实现的 Fill、Minimum、WKB 宽度。字段及数�
 `--inspect` 输出实际可执行文件摘要与单操作 JSON/Binary 发布；`--verify` 核对 Schema 8 静态身份；
 `--describe_config` 校验实例策略。默认配置见 `config/plugins/acoustic/example.yaml`。
 测试使用正式执行器源码，验证二进制与直接求解一致、容量／取消边界、线程复用、快照和资源排空。
+BTL1 头部和单线程正文逐字节核对；原核并行 float 原子累加的顺序随调度变化，固定参考夹具的
+并行 TL 比较沿用核心回归的 1e-3 dB 容差，并验证多次调用及常驻池复用，不要求并行末位字节一致。
 通过阶段 1 至 3 不代表后续 Global/Scjs 全链路已接入或验收。

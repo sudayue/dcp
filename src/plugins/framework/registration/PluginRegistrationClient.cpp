@@ -14,7 +14,7 @@
 #include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
-#include "plugin_registration_v10.pb.h"
+#include "plugin_registration_service.pb.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
@@ -64,11 +64,8 @@ RegistrationAttempt PluginRegistrationClient::RegisterPlugin(
     if (!InitChannel(m_options, channel)) {
         return {false, false, "初始化 Worker 注册 Channel 失败"};
     }
-    common::v10::RegisterPluginRequest request;
-    protocol::v10::WriteAdvertisement(PluginAdvertisement{plugin, policy}, request.mutable_plugin());
-    request.set_endpoint(endpoint);
-    request.set_instance_id(instanceId);
-    request.set_instance_name(instanceName);
+    common::v10::PluginInstanceAdvertisement request;
+    protocol::v10::WriteInstanceAdvertisement({instanceId, endpoint, instanceName, {plugin, policy}}, &request);
 
     common::v10::RegisterPluginResponse response;
     brpc::Controller controller;

@@ -47,11 +47,9 @@ WORKER = {"dcp_worker", "dcp_worker_app"}
 PLATFORM_PROTOCOL = {"dcp_protocol_node_control_v10", "dcp_protocol_node_execution_v10", "dcp_protocol_task_control_v10",
                      "dcp_protocol_platform_http"}
 SHARED_PROTOCOL = {
-    "dcp_protocol_execution_types_v10",
-    "dcp_protocol_plugin_registration_messages_v10", "dcp_protocol_plugin_registration_v10",
-    "dcp_protocol_task_execution_messages_v10", "dcp_protocol_task_execution_v10",
-    "dcp_protocol_task_lifecycle_messages_v10", "dcp_protocol_task_lifecycle_v10",
-    "dcp_protocol_workflow_messages_v10", "dcp_protocol_workflow_v10",
+    "dcp_protocol_execution_types",
+    "dcp_protocol_plugin_registration_messages", "dcp_protocol_plugin_registration_service",
+    "dcp_protocol_task_execution", "dcp_protocol_task_lifecycle", "dcp_protocol_workflow",
 }
 PLATFORM = PLATFORM_PROTOCOL | {target for target, record in MODULE_ROLES.items() if record["module"].startswith("platform.")}
 GENERIC_PLUGIN = {target for target, record in MODULE_ROLES.items() if record["module"] == "plugins.framework"}
@@ -117,6 +115,7 @@ def is_rpc(target):
         or re.fullmatch(r"-l(?:brpc|bthread|butil|protobuf|protobuf-lite)", lowered) is not None
         or re.search(r"(^|/)lib(brpc|bthread|butil|protobuf|protobuf-lite)\.(a|so|dylib)(\.|$)", lowered) is not None
         or re.fullmatch(r"dcp_protocol_[a-z0-9_]+_v[0-9]+", lowered) is not None
+        or any(is_module_link(lowered, target.removeprefix("dcp_")) for target in SHARED_PROTOCOL)
         or is_module_link(lowered, "protocol_platform_http")
         or lowered in {"dcp_execution_rpc_codec", "dcp::execution_rpc_codec", "dcp_execution_codec"}
     )

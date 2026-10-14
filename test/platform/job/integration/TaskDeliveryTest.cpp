@@ -23,7 +23,7 @@
 #include "support/NativeTaskTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
 #include "support/PluginCapabilitiesTestSupport.h"
-#include "task_lifecycle_v10.pb.h"
+#include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskInvocationClient.h"
 #include "transport/TaskStream.h"

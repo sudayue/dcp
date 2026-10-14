@@ -20,7 +20,7 @@
 #include <gtest/gtest.h>
 
 #include "infra/identity/Uuid.h"
-#include "task_execution_messages_v10.pb.h"
+#include "task_execution.pb.h"
 #include "task_stream_test.pb.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskStream.h"

@@ -1,6 +1,6 @@
 syntax = "proto3";
 package dcp.common.v10;
-import "execution_types_v10.proto";
+import "execution_types.proto";
 option cc_enable_arenas = true;
 
 message PluginOperation {
@@ -55,13 +55,6 @@ message PluginInstanceAdvertisement {
     string endpoint = 2;
     string instance_name = 3;
     PluginAdvertisement plugin = 4;
-}
-
-message RegisterPluginRequest {
-    PluginAdvertisement plugin = 1;
-    string endpoint = 2;
-    string instance_id = 3;
-    string instance_name = 4;
 }
 
 message RegisterPluginResponse {

@@ -20,7 +20,7 @@
 #include "node_execution_v10.pb.h"
 #include "support/InvocationTestSupport.h"
 #include "support/WorkerTaskTestServer.h"
-#include "task_lifecycle_v10.pb.h"
+#include "task_lifecycle.pb.h"
 
 namespace dcp {
 using dcp::execution_contract::ExecutionFailure;

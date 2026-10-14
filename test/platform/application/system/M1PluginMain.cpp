@@ -27,8 +27,8 @@
 #include "plugins/framework/application/HostProcessExitGuard.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
-#include "task_execution_v10.pb.h"
-#include "task_lifecycle_v10.pb.h"
+#include "task_execution.pb.h"
+#include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskInvocationClient.h"
 

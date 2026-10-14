@@ -17,8 +17,10 @@
 #include <gtest/gtest.h>
 
 #include "contracts/PluginContract.h"
+#include "execution/NodeExecutionRpc.h"
 #include "execution/NodeExecutionService.h"
 #include "execution/PluginInvocationRpc.h"
+#include "execution/PluginRegistrationRpc.h"
 #include "infra/identity/Uuid.h"
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
 #include "support/InvocationTestSupport.h"
@@ -386,5 +388,111 @@ TEST(TaskMonitorTest, SlowQueriesVisitRecordsBeyondFirstBatchAndRetryStop)
     plugins.Stop();
 }
 
+TEST_F(PluginInvocationRpcTest, DeliveryAndNodeStateQueriesReturnExplicitInputAndInstanceErrors)
+{
+    PluginInvocationRpc delivery(m_tasks, m_nodeId, 1024);
+    task::v10::QueryTaskDeliveryRequest request;
+    request.set_task_id(m_taskId);
+    request.set_plugin_instance_id(m_pluginId);
+    request.set_expected_node_instance_id(m_nodeId);
+    task::v10::QueryTaskDeliveryResponse response;
+    delivery.QueryTaskDelivery(nullptr, &request, &response, nullptr);
+    ASSERT_TRUE(response.has_state());
+    EXPECT_EQ(response.state(), task::v10::AUTHORIZED);
+    request.set_task_id("非法 UUID");
+    response.Clear();
+    delivery.QueryTaskDelivery(nullptr, &request, &response, nullptr);
+    ASSERT_TRUE(response.has_error());
+    EXPECT_EQ(response.error().code(), execution::v10::ExecutionError::INVALID_ARGUMENT);
+    EXPECT_EQ(response.error().fact(), execution::v10::ExecutionError::MAY_CONTINUE);
+    request.set_task_id(m_taskId);
+    request.set_expected_node_instance_id(GenerateUuidV4());
+    response.Clear();
+    delivery.QueryTaskDelivery(nullptr, &request, &response, nullptr);
+    EXPECT_EQ(response.error().code(), execution::v10::ExecutionError::INSTANCE_MISMATCH);
+    request.set_expected_node_instance_id(m_nodeId);
+    request.set_task_id(GenerateUuidV4());
+    response.Clear();
+    delivery.QueryTaskDelivery(nullptr, &request, &response, nullptr);
+    EXPECT_EQ(response.state(), task::v10::UNKNOWN);
+
+    NodeExecutionRpc state(m_tasks, m_nodeId, 1024);
+    execution::v10::QueryExecutionStateRequest stateRequest;
+    stateRequest.set_task_id(m_taskId);
+    stateRequest.set_expected_instance_id(m_nodeId);
+    execution::v10::ExecutionStateResponse stateResponse;
+    state.QueryExecutionState(nullptr, &stateRequest, &stateResponse, nullptr);
+    EXPECT_TRUE(stateResponse.has_state());
+    stateRequest.set_expected_instance_id(GenerateUuidV4());
+    stateResponse.Clear();
+    state.QueryExecutionState(nullptr, &stateRequest, &stateResponse, nullptr);
+    EXPECT_EQ(stateResponse.error().code(), execution::v10::ExecutionError::INSTANCE_MISMATCH);
+    stateRequest.clear_task_id();
+    stateResponse.Clear();
+    state.QueryExecutionState(nullptr, &stateRequest, &stateResponse, nullptr);
+    EXPECT_EQ(stateResponse.error().code(), execution::v10::ExecutionError::INVALID_ARGUMENT);
+}
+
+TEST_F(PluginInvocationRpcTest, InvalidChildCancellationIdsNeverReachBusinessPort)
+{
+    int cancellations = 0;
+    PluginInvocationRpc service(m_tasks, m_nodeId, 1024, [&](const std::string&, const std::string&) {
+        ++cancellations;
+        return true;
+    });
+    workflow::v10::CancelChildRequest request;
+    request.set_caller_task_id(m_taskId);
+    request.set_requester_instance_id(m_pluginId);
+    request.set_caller_plugin_instance_id(m_pluginId);
+    request.set_expected_instance_id(m_nodeId);
+    for (const auto& id :
+         std::vector<std::string>{"", std::string(129, 'a'), "has space", "a\nb", std::string("a\0b", 3), "非ASCII"}) {
+        request.set_child_request_id(id);
+        execution::v10::ExecutionControlResponse response;
+        static_cast<workflow::v10::WorkflowService&>(service).CancelChild(nullptr, &request, &response, nullptr);
+        EXPECT_FALSE(response.accepted());
+    }
+    EXPECT_EQ(cancellations, 0);
+    request.set_child_request_id("valid-child");
+    execution::v10::ExecutionControlResponse response;
+    static_cast<workflow::v10::WorkflowService&>(service).CancelChild(nullptr, &request, &response, nullptr);
+    EXPECT_TRUE(response.accepted());
+    EXPECT_EQ(cancellations, 1);
+}
+
+TEST_F(PluginInvocationRpcTest, RegistrationRejectsInvalidAdvertisementsBeforeUpdatingDirectory)
+{
+    PluginRegistrationRpc service(m_plugins);
+    common::v10::PluginInstanceAdvertisement valid;
+    protocol::v10::WriteInstanceAdvertisement(
+        {GenerateUuidV4(), "192.0.2.2:9200", "登记测试", {m_descriptor, test::EnabledCapabilities(m_descriptor)}},
+        &valid
+    );
+    const auto initialCount = m_plugins.InstanceAdvertisements().size();
+    const std::vector<std::function<void(common::v10::PluginInstanceAdvertisement&)>> changes{
+        [](auto& request) { request.clear_plugin(); }, [](auto& request) { request.set_instance_id("invalid"); },
+        [](auto& request) { request.set_endpoint("invalid"); },
+        [](auto& request) { request.set_instance_name("has\nnewline"); },
+        [](auto& request) { request.mutable_plugin()->mutable_enabled_operations(0)->set_operation("not.enabled"); }
+    };
+    for (const auto& change : changes) {
+        auto request = valid;
+        change(request);
+        common::v10::RegisterPluginResponse response;
+        service.RegisterPlugin(nullptr, &request, &response, nullptr);
+        EXPECT_FALSE(response.success());
+        EXPECT_EQ(m_plugins.InstanceAdvertisements().size(), initialCount);
+    }
+    service.SetAllowedEndpointHosts({"192.0.2.1"});
+    common::v10::RegisterPluginResponse denied;
+    service.RegisterPlugin(nullptr, &valid, &denied, nullptr);
+    EXPECT_FALSE(denied.success());
+    EXPECT_EQ(m_plugins.InstanceAdvertisements().size(), initialCount);
+    service.SetAllowedEndpointHosts({});
+    common::v10::RegisterPluginResponse accepted;
+    service.RegisterPlugin(nullptr, &valid, &accepted, nullptr);
+    EXPECT_TRUE(accepted.success()) << accepted.message();
+    EXPECT_EQ(m_plugins.InstanceAdvertisements().size(), initialCount + 1);
+}
 }  // namespace
 }  // namespace dcp

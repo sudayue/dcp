@@ -286,6 +286,43 @@ TEST_F(PluginTaskSubscriptionTest, UnconfirmedReportKeepsBoundedSlotAndReconfirm
     EXPECT_EQ(m_node->authorizations.load(), 1);
 }
 
+TEST_F(PluginTaskSubscriptionTest, QueryErrorKeepsConfirmationRecordWithoutReexecutingOrReporting)
+{
+    m_node->dropFirstReport = true;
+    m_node->queryError = true;
+    Publish("query-error");
+    auto result = m_node->result->get_future();
+    Start();
+    ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
+    EXPECT_TRUE(result.get().IsSucceeded());
+    ASSERT_TRUE(m_node->Wait([&] { return m_node->queries.load() >= 2; }));
+    EXPECT_EQ(m_subscription->Snapshot().liveTransfers, 1U);
+    EXPECT_EQ(m_node->reports.load(), 1);
+    EXPECT_EQ(m_calls->load(), 1);
+    EXPECT_EQ(m_node->authorizations.load(), 1);
+    m_node->queryError = false;
+    ASSERT_TRUE(m_node->Wait([&] { return m_subscription->Snapshot().liveTransfers == 0; }));
+    EXPECT_EQ(m_calls->load(), 1);
+}
+
+TEST_F(PluginTaskSubscriptionTest, LostAuthorizationAndQueryErrorCannotExecuteOrAuthorizeAgain)
+{
+    m_node->dropFirstAuthorization = true;
+    m_node->queryError = true;
+    Publish("query-denied");
+    auto result = m_node->result->get_future();
+    Start();
+    ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
+    const auto outcome = result.get();
+    EXPECT_FALSE(outcome.IsSucceeded());
+    EXPECT_EQ(outcome.Code(), execution_contract::ExecutionCode::kInstanceMismatch);
+    EXPECT_EQ(m_calls->load(), 0);
+    EXPECT_EQ(m_node->authorizations.load(), 1);
+    EXPECT_GE(m_node->queries.load(), 1);
+    m_node->queryError = false;
+    ASSERT_TRUE(m_node->Wait([&] { return m_subscription->Snapshot().liveTransfers == 0; }));
+}
+
 TEST_F(PluginTaskSubscriptionTest, ResultConfirmationSurvivesCalculationDeadlineWithoutReexecution)
 {
     m_node->rejectReports = true;

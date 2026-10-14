@@ -29,7 +29,7 @@
 #include "support/JobTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
 #include "support/PortUtils.h"
-#include "task_lifecycle_v10.pb.h"
+#include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {

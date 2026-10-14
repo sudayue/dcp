@@ -12,7 +12,7 @@
 #include <gtest/gtest.h>
 
 #include "contracts/PluginContract.h"
-#include "plugin_registration_v10.pb.h"
+#include "plugin_registration_service.pb.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 
 namespace dcp {
@@ -22,7 +22,7 @@ class RegistrationServiceFake final : public dcp::node::v10::PluginRegistrationS
 {
 public:
     void RegisterPlugin(
-        google::protobuf::RpcController* /*controller*/, const dcp::common::v10::RegisterPluginRequest* request,
+        google::protobuf::RpcController* /*controller*/, const dcp::common::v10::PluginInstanceAdvertisement* request,
         dcp::common::v10::RegisterPluginResponse* response, google::protobuf::Closure* done
     ) override
     {
@@ -45,7 +45,7 @@ public:
         response->set_registered(heartbeatRegistered);
     }
 
-    dcp::common::v10::RegisterPluginRequest lastRegisterRequest;
+    dcp::common::v10::PluginInstanceAdvertisement lastRegisterRequest;
     dcp::common::v10::PluginHeartbeatRequest lastHeartbeatRequest;
     int registerCalls = 0;
     bool registerSuccess = true;
@@ -172,7 +172,7 @@ TEST(PluginRegistrationClientTest, TransportFailureIsDistinctFromPeerRejection)
 
 TEST(PluginRegistrationClientTest, RegistrationMessagesDoNotCarryLegacyProtocolVersion)
 {
-    EXPECT_EQ(common::v10::RegisterPluginRequest::descriptor()->FindFieldByName("protocol_version"), nullptr);
+    EXPECT_EQ(common::v10::PluginInstanceAdvertisement::descriptor()->FindFieldByName("protocol_version"), nullptr);
     EXPECT_EQ(common::v10::RegisterPluginResponse::descriptor()->FindFieldByName("protocol_version"), nullptr);
     EXPECT_EQ(common::v10::PluginHeartbeatRequest::descriptor()->FindFieldByName("protocol_version"), nullptr);
     EXPECT_EQ(common::v10::PluginHeartbeatResponse::descriptor()->FindFieldByName("protocol_version"), nullptr);

@@ -14,10 +14,10 @@ add_library(dcp_plugin_registration STATIC registration/RegistrationSession.cpp)
 target_link_libraries(dcp_plugin_registration PUBLIC dcp_execution_contract PRIVATE dcp::log dcp::warnings)
 
 add_library(dcp_plugin_registration_rpc STATIC registration/PluginRegistrationClient.cpp)
-target_link_libraries(dcp_plugin_registration_rpc PUBLIC dcp_execution_contract PRIVATE dcp_execution_codec dcp_protocol_plugin_registration_v10 dcp::brpc dcp::net dcp::log dcp::warnings)
+target_link_libraries(dcp_plugin_registration_rpc PUBLIC dcp_execution_contract PRIVATE dcp_execution_codec dcp_protocol_plugin_registration_service dcp::brpc dcp::net dcp::log dcp::warnings)
 
 add_library(dcp_plugin_rpc STATIC execution/PluginRuntimeRpc.cpp execution/PluginTaskRpcBinding.cpp execution/PluginTaskSubscription.cpp)
-target_link_libraries(dcp_plugin_rpc PUBLIC dcp_plugin_runtime dcp_protocol_task_lifecycle_v10 dcp_protocol_task_execution_v10 dcp_protocol_workflow_v10 dcp_execution_codec dcp_task_stream PRIVATE dcp::brpc dcp::identity dcp::net dcp::log dcp::warnings)
+target_link_libraries(dcp_plugin_rpc PUBLIC dcp_plugin_runtime dcp_protocol_task_lifecycle dcp_protocol_task_execution dcp_protocol_workflow dcp_execution_codec dcp_task_stream PRIVATE dcp::brpc dcp::identity dcp::net dcp::log dcp::warnings)
 
 add_library(dcp_plugin_application STATIC application/PluginHostApp.cpp application/PluginHostGeneration.cpp application/PluginProcessMain.cpp application/PluginProcessOptions.cpp)
 target_link_libraries(dcp_plugin_application PUBLIC dcp_plugin_runtime PRIVATE dcp_plugin_rpc dcp_plugin_registration dcp_plugin_registration_rpc dcp_plugin_identity_resolver dcp_execution_client dcp::brpc dcp::config dcp::identity dcp::net dcp::log nlohmann_json::nlohmann_json dcp::warnings)

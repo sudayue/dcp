@@ -1,6 +1,6 @@
 syntax = "proto3";
 package dcp.node.v10;
-import "plugin_registration_messages_v10.proto";
+import "plugin_registration_messages.proto";
 option cc_enable_arenas = true;
 option cc_generic_services = true;
 

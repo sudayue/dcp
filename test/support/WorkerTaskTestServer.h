@@ -19,7 +19,7 @@
 #include "infra/identity/Uuid.h"
 #include "node_execution_v10.pb.h"
 #include "support/ExecutionResultTestSupport.h"
-#include "task_lifecycle_v10.pb.h"
+#include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskStream.h"
 

@@ -6,7 +6,7 @@
 
 #include "contracts/ValueFormat.h"
 #include "infra/identity/Uuid.h"
-#include "task_execution_v10.pb.h"
+#include "task_execution.pb.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp {
@@ -314,6 +314,68 @@ TEST(ExecutionCodecTest, ProgressPreservesRevisionAndRejectsInvalidStage)
     EXPECT_FALSE(protocol::v10::ReadExecutionState(wire));
     wire.set_progress_stage(std::string(129, 'x'));
     EXPECT_FALSE(protocol::v10::ReadExecutionState(wire));
+}
+TEST(ExecutionCodecTest, QueryFailuresRejectInvalidErrorsWithoutInventingExecutionFacts)
+{
+    task::v10::QueryTaskDeliveryResponse response;
+    execution_contract::ExecutionFailure failure;
+    std::string message;
+    EXPECT_FALSE(protocol::v10::ReadTaskDeliveryResponse(response, failure, message));
+    EXPECT_EQ(failure.fact, execution_contract::ExecutionFact::kMayContinue);
+    response.set_state(task::v10::AUTHORIZED);
+    EXPECT_EQ(protocol::v10::ReadTaskDeliveryResponse(response, failure, message), task::v10::AUTHORIZED);
+    response.set_state(static_cast<task::v10::TaskDeliveryState>(77));
+    EXPECT_FALSE(protocol::v10::ReadTaskDeliveryResponse(response, failure, message));
+    protocol::v10::WriteExecutionError(
+        {execution_contract::ExecutionCode::kInstanceMismatch, {}, 17, execution_contract::ExecutionFact::kNotStarted},
+        "旧接收实例", response.mutable_error()
+    );
+    EXPECT_FALSE(protocol::v10::ReadTaskDeliveryResponse(response, failure, message));
+    EXPECT_EQ(failure.code, execution_contract::ExecutionCode::kInstanceMismatch);
+    EXPECT_EQ(failure.fact, execution_contract::ExecutionFact::kMayContinue);
+    EXPECT_EQ(message, "旧接收实例");
+    const auto valid = response.error();
+    for (const auto code :
+         {execution::v10::ExecutionError::SUCCEEDED, execution::v10::ExecutionError::CODE_UNSPECIFIED,
+          static_cast<execution::v10::ExecutionError::Code>(77)}) {
+        *response.mutable_error() = valid;
+        response.mutable_error()->set_code(code);
+        EXPECT_FALSE(protocol::v10::ReadExecutionError(response.error(), failure, message));
+    }
+    *response.mutable_error() = valid;
+    response.mutable_error()->set_message(std::string(protocol::v10::kMaxMessageBytes + 1, 'm'));
+    EXPECT_FALSE(protocol::v10::ReadExecutionError(response.error(), failure, message));
+    *response.mutable_error() = valid;
+    response.mutable_error()->set_diagnostics(std::string(protocol::v10::kMaxDiagnosticBytes + 1, 'd'));
+    EXPECT_FALSE(protocol::v10::ReadExecutionError(response.error(), failure, message));
+}
+
+TEST(ExecutionCodecTest, StateQueriesDistinguishUnknownErrorsAndMalformedResponses)
+{
+    const auto taskId = GenerateUuidV4();
+    execution::v10::ExecutionStateResponse response;
+    std::string error;
+    EXPECT_FALSE(protocol::v10::ReadExecutionStateResponse(response, taskId, error));
+    EXPECT_FALSE(error.empty());
+    response.set_unknown(false);
+    EXPECT_FALSE(protocol::v10::ReadExecutionStateResponse(response, taskId, error));
+    EXPECT_FALSE(error.empty());
+    response.set_unknown(true);
+    EXPECT_FALSE(protocol::v10::ReadExecutionStateResponse(response, taskId, error));
+    EXPECT_TRUE(error.empty());
+    protocol::v10::WriteExecutionError(
+        {execution_contract::ExecutionCode::kInstanceMismatch, {}, {}, execution_contract::ExecutionFact::kMayContinue},
+        "实例已换代", response.mutable_error()
+    );
+    EXPECT_FALSE(protocol::v10::ReadExecutionStateResponse(response, taskId, error));
+    EXPECT_NE(error.find("INSTANCE_MISMATCH"), std::string::npos);
+    protocol::v10::WriteExecutionState(
+        {taskId, execution_contract::ExecutionPhase::kDrained, {}, {}, {}}, response.mutable_state()
+    );
+    EXPECT_TRUE(protocol::v10::ReadExecutionStateResponse(response, taskId, error));
+    EXPECT_TRUE(error.empty());
+    response.mutable_state()->set_task_id(GenerateUuidV4());
+    EXPECT_FALSE(protocol::v10::ReadExecutionStateResponse(response, taskId, error));
 }
 }  // namespace
 }  // namespace dcp

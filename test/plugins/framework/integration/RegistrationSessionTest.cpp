@@ -19,7 +19,7 @@
 #include <gtest/gtest.h>
 
 #include "contracts/PluginContract.h"
-#include "plugin_registration_v10.pb.h"
+#include "plugin_registration_service.pb.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "plugins/framework/registration/RegistrationSession.h"
 
@@ -30,7 +30,7 @@ class FakeRegistry final : public dcp::node::v10::PluginRegistrationService
 {
 public:
     void RegisterPlugin(
-        google::protobuf::RpcController*, const dcp::common::v10::RegisterPluginRequest*,
+        google::protobuf::RpcController*, const dcp::common::v10::PluginInstanceAdvertisement*,
         dcp::common::v10::RegisterPluginResponse* response, google::protobuf::Closure* done
     ) override
     {

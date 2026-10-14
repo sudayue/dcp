@@ -789,9 +789,6 @@ bool TaskCoordinator::CancelChild(
     const std::string& callerPluginInstanceId
 )
 {
-    if (requestId.empty() || requestId.size() > 128) {
-        return false;
-    }
     std::vector<std::pair<NodeDispatchTarget, std::string>> targets;
     std::vector<std::shared_ptr<Call>> calls;
     {

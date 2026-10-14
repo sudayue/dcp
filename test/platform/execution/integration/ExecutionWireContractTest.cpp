@@ -3,17 +3,19 @@
 #include <stdexcept>
 #include <string>
 
+#include <google/protobuf/io/coded_stream.h>
+#include <google/protobuf/io/zero_copy_stream_impl_lite.h>
 #include <gtest/gtest.h>
 
 #include "contracts/PluginContract.h"
 #include "node_control_v10.pb.h"
 #include "node_execution_v10.pb.h"
-#include "plugin_registration_v10.pb.h"
+#include "plugin_registration_service.pb.h"
 #include "task_control_v10.pb.h"
-#include "task_execution_v10.pb.h"
-#include "task_lifecycle_v10.pb.h"
+#include "task_execution.pb.h"
+#include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
-#include "workflow_v10.pb.h"
+#include "workflow.pb.h"
 
 namespace dcp::protocol::v10 {
 namespace {
@@ -274,6 +276,43 @@ TEST(ExecutionWireContractTest, RolesHaveSeparateServicesAndResponsesChooseExact
     offer.mutable_task();
     EXPECT_EQ(offer.result_case(), task::v10::FetchTaskResponse::kTask);
     EXPECT_FALSE(offer.no_task());
+}
+TEST(ExecutionWireContractTest, RegistrationUsesInstanceAdvertisementAndRejectsLegacyWire)
+{
+    EXPECT_EQ(
+        node::v10::PluginRegistrationService::descriptor()->FindMethodByName("RegisterPlugin")->input_type(),
+        common::v10::PluginInstanceAdvertisement::descriptor()
+    );
+    const auto definition = Definition();
+    const PluginAdvertisement advertisement{
+        definition, {{{"test.echo", definition.limits.maxInputSize, definition.limits.maxResultSize}}, 1}
+    };
+    const PluginInstanceAdvertisement instance{kInstanceId, "127.0.0.1:9200", "登记实例", advertisement};
+    common::v10::PluginInstanceAdvertisement request;
+    WriteInstanceAdvertisement(instance, &request);
+    std::string error;
+    ASSERT_TRUE(ReadInstanceAdvertisement(request, error)) << error;
+    common::v10::PluginAdvertisement oldPlugin;
+    WriteAdvertisement(advertisement, &oldPlugin);
+    std::string legacy;
+    {
+        google::protobuf::io::StringOutputStream stream(&legacy);
+        google::protobuf::io::CodedOutputStream output(&stream);
+        const auto field = [&output](int number, const std::string& value) {
+            output.WriteTag(static_cast<unsigned>(number * 8 + 2));
+            output.WriteVarint32(static_cast<unsigned>(value.size()));
+            output.WriteString(value);
+        };
+        // 旧请求字段：plugin=1、endpoint=2、instance_id=3、instance_name=4。
+        field(1, oldPlugin.SerializeAsString());
+        field(2, instance.rpcEndpoint);
+        field(3, instance.instanceId);
+        field(4, instance.instanceName);
+    }
+    common::v10::PluginInstanceAdvertisement oldRequest;
+    if (oldRequest.ParseFromString(legacy)) {
+        EXPECT_FALSE(ReadInstanceAdvertisement(oldRequest, error));
+    }
 }
 }  // namespace
 }  // namespace dcp::protocol::v10

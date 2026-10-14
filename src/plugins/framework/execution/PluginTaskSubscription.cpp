@@ -16,7 +16,7 @@
 #include "PluginShutdown.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
-#include "task_execution_v10.pb.h"
+#include "task_execution.pb.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskStream.h"
 
@@ -375,11 +375,21 @@ struct PluginTaskSubscription::State final : std::enable_shared_from_this<State>
             task::v10::QueryTaskDeliveryResponse response;
             stub.QueryTaskDelivery(&controller, &request, &response, nullptr);
             if (!controller.Failed()) {
-                resolved = (response.has_state() && response.state() == task::v10::UNKNOWN) ||
-                           response.state() == task::v10::RESULT_CONFIRMED ||
-                           response.state() == task::v10::DELIVERY_CANCELLED;
-                retryReport = response.has_state() && (response.state() == task::v10::RESULT_RECEIVED ||
-                                                       (response.state() == task::v10::AUTHORIZED && acknowledged));
+                execution_contract::ExecutionFailure queryFailure;
+                std::string queryMessage;
+                const auto state = protocol::v10::ReadTaskDeliveryResponse(response, queryFailure, queryMessage);
+                if (state) {
+                    resolved = *state == task::v10::UNKNOWN || *state == task::v10::RESULT_CONFIRMED ||
+                               *state == task::v10::DELIVERY_CANCELLED;
+                    retryReport =
+                        *state == task::v10::RESULT_RECEIVED || (*state == task::v10::AUTHORIZED && acknowledged);
+                } else {
+                    WARNLOG(
+                        "投递确认查询失败，保留原记录：taskId=%s，code=%d，%s",
+                        transfer->metadata.binding.taskId.c_str(), static_cast<int>(queryFailure.code),
+                        queryMessage.c_str()
+                    );
+                }
             }
         }
         EndRpc();

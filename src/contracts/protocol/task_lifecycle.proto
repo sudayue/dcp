@@ -1,7 +1,8 @@
 syntax = "proto3";
 package dcp.execution.v10;
-import "execution_types_v10.proto";
+import "execution_types.proto";
 option cc_enable_arenas = true;
+option cc_generic_services = true;
 
 message ExecutionState {
     enum Phase {
@@ -24,6 +25,7 @@ message ExecutionStateResponse {
     oneof result {
         ExecutionState state = 1;
         bool unknown = 2;
+        ExecutionError error = 3;
     }
 }
 
@@ -42,4 +44,12 @@ message CancelExecutionRequest {
 message QueryExecutionStateRequest {
     string task_id = 1;
     string expected_instance_id = 2;
+}
+
+service ExecutionControlService {
+    rpc CancelExecution(CancelExecutionRequest) returns (ExecutionControlResponse);
+    rpc QueryExecutionState(QueryExecutionStateRequest) returns (ExecutionStateResponse);
+}
+service ExecutionReportService {
+    rpc ReportExecutionState(ExecutionStateReport) returns (ExecutionControlResponse);
 }

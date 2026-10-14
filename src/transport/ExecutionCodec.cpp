@@ -46,12 +46,6 @@ std::optional<PayloadEncoding> ReadEncoding(execution::v10::PayloadEncoding enco
     }
 }
 
-bool IsValidRequestId(std::string_view id) noexcept
-{
-    return !id.empty() && id.size() <= 128 &&
-           std::all_of(id.begin(), id.end(), [](unsigned char character) { return character > 32 && character < 127; });
-}
-
 std::string LimitMessage(std::string message)
 {
     if (message.size() > kMaxMessageBytes) {
@@ -155,6 +149,76 @@ std::optional<ExecutionCode> ReadExecutionCode(execution::v10::ExecutionError::C
     return ReadCode(code);
 }
 
+void WriteExecutionError(const ExecutionFailure& failure, std::string message, execution::v10::ExecutionError* output)
+{
+    if (failure.code == ExecutionCode::kSucceeded || ReadCode(ToCode(failure.code)) != failure.code) {
+        throw std::invalid_argument("错误分支必须使用合法失败码");
+    }
+    execution::v10::ExecutionError::Fact fact;
+    switch (failure.fact) {
+        case execution_contract::ExecutionFact::kUnspecified:
+            fact = execution::v10::ExecutionError::FACT_UNSPECIFIED;
+            break;
+        case execution_contract::ExecutionFact::kNotStarted:
+            fact = execution::v10::ExecutionError::NOT_STARTED;
+            break;
+        case execution_contract::ExecutionFact::kMayContinue:
+            fact = execution::v10::ExecutionError::MAY_CONTINUE;
+            break;
+        default:
+            throw std::invalid_argument("错误执行事实非法");
+    }
+    output->Clear();
+    output->set_code(ToCode(failure.code));
+    output->set_message(LimitMessage(std::move(message)));
+    output->set_fact(fact);
+    if (failure.externalCode) {
+        output->set_external_code(*failure.externalCode);
+    }
+    output->set_diagnostics(failure.diagnostics.data(), std::min(kMaxDiagnosticBytes, failure.diagnostics.size()));
+}
+
+bool ReadExecutionError(const execution::v10::ExecutionError& input, ExecutionFailure& failure, std::string& message)
+{
+    const auto code = ReadCode(input.code());
+    if (!code || *code == ExecutionCode::kSucceeded || input.message().size() > kMaxMessageBytes ||
+        input.diagnostics().size() > kMaxDiagnosticBytes ||
+        !execution::v10::ExecutionError_Fact_IsValid(input.fact())) {
+        return false;
+    }
+    auto fact = execution_contract::ExecutionFact::kUnspecified;
+    if (input.fact() == execution::v10::ExecutionError::MAY_CONTINUE) {
+        fact = execution_contract::ExecutionFact::kMayContinue;
+    } else if (input.fact() == execution::v10::ExecutionError::NOT_STARTED) {
+        fact = execution_contract::ExecutionFact::kNotStarted;
+    }
+    std::optional<int> externalCode;
+    if (input.has_external_code()) {
+        externalCode = input.external_code();
+    }
+    failure = {*code, input.diagnostics(), externalCode, fact};
+    message = input.message();
+    return true;
+}
+
+std::optional<task::v10::TaskDeliveryState> ReadTaskDeliveryResponse(
+    const task::v10::QueryTaskDeliveryResponse& input, ExecutionFailure& failure, std::string& message
+)
+{
+    failure = {ExecutionCode::kTransportFailure, {}, {}, execution_contract::ExecutionFact::kMayContinue};
+    message = "投递查询响应分支、状态或错误非法";
+    if (input.has_state() && task::v10::TaskDeliveryState_IsValid(input.state()) &&
+        input.state() != task::v10::DELIVERY_UNSPECIFIED) {
+        message.clear();
+        return input.state();
+    }
+    if (input.has_error() && ReadExecutionError(input.error(), failure, message)) {
+        // 查询错误不能证明算法未启动，即使远端误带了 NOT_STARTED。
+        failure.fact = execution_contract::ExecutionFact::kMayContinue;
+    }
+    return std::nullopt;
+}
+
 void WriteExecutionState(const execution_contract::ExecutionState& state, execution::v10::ExecutionState* output)
 {
     output->Clear();
@@ -236,6 +300,34 @@ std::optional<execution_contract::ExecutionState> ReadExecutionState(const execu
         };
     }
     return state;
+}
+
+std::optional<execution_contract::ExecutionState> ReadExecutionStateResponse(
+    const execution::v10::ExecutionStateResponse& input, std::string_view taskId, std::string& error
+)
+{
+    error.clear();
+    if (input.has_state()) {
+        auto state = ReadExecutionState(input.state());
+        if (state && state->taskId == taskId) {
+            return state;
+        }
+        error = "执行状态查询响应的任务关联或状态非法";
+    } else if (input.has_unknown() && input.unknown()) {
+        return std::nullopt;
+    } else if (input.has_error()) {
+        ExecutionFailure failure;
+        std::string message;
+        if (ReadExecutionError(input.error(), failure, message)) {
+            error = "执行状态查询被拒绝，code=" + execution::v10::ExecutionError_Code_Name(input.error().code()) +
+                    "：" + message;
+        } else {
+            error = "执行状态查询错误分支非法";
+        }
+    } else {
+        error = "执行状态查询缺少有效响应分支";
+    }
+    return std::nullopt;
 }
 
 void WritePublication(const PluginDefinition& publication, common::v10::PluginPublication* output)
@@ -362,7 +454,7 @@ std::optional<PluginInstanceAdvertisement> ReadInstanceAdvertisement(
         std::any_of(input.instance_name().begin(), input.instance_name().end(), [](unsigned char value) {
             return value < 32 || value == 127;
         })) {
-        error = "节点报告的插件实例身份、端点或展示名称无效";
+        error = "插件实例广告的身份、端点或展示名称无效";
         return std::nullopt;
     }
     return PluginInstanceAdvertisement{
@@ -577,30 +669,7 @@ void WriteTaskReport(
         delivered->set_message(LimitMessage(report.message));
         return;
     }
-    const auto& failure = std::get<ExecutionFailure>(report.value);
-    if (failure.code == ExecutionCode::kSucceeded) {
-        throw std::invalid_argument("交付报告的错误分支不能使用成功码");
-    }
-    auto* error = output->mutable_error();
-    error->set_code(ToCode(failure.code));
-    error->set_message(LimitMessage(report.message));
-    switch (failure.fact) {
-        case execution_contract::ExecutionFact::kUnspecified:
-            error->set_fact(execution::v10::ExecutionError::FACT_UNSPECIFIED);
-            break;
-        case execution_contract::ExecutionFact::kNotStarted:
-            error->set_fact(execution::v10::ExecutionError::NOT_STARTED);
-            break;
-        case execution_contract::ExecutionFact::kMayContinue:
-            error->set_fact(execution::v10::ExecutionError::MAY_CONTINUE);
-            break;
-        default:
-            throw std::invalid_argument("错误执行事实非法");
-    }
-    if (failure.externalCode) {
-        error->set_external_code(*failure.externalCode);
-    }
-    error->set_diagnostics(failure.diagnostics.data(), std::min(kMaxDiagnosticBytes, failure.diagnostics.size()));
+    WriteExecutionError(std::get<ExecutionFailure>(report.value), report.message, output->mutable_error());
 }
 
 TaskReport ReadTaskReport(
@@ -623,26 +692,15 @@ TaskReport ReadTaskReport(
         return invalid("交付报告的版本或调用关联不一致");
     }
     if (input.has_error()) {
-        const auto& error = input.error();
-        const auto code = ReadCode(error.code());
-        if (!code || error.message().size() > kMaxMessageBytes || error.diagnostics().size() > kMaxDiagnosticBytes ||
-            *code == ExecutionCode::kSucceeded || !execution::v10::ExecutionError_Fact_IsValid(error.fact())) {
+        ExecutionFailure failure;
+        std::string message;
+        if (!ReadExecutionError(input.error(), failure, message)) {
             return invalid("交付报告的错误码、执行事实或诊断长度非法");
-        }
-        std::optional<int> externalCode;
-        if (error.has_external_code()) {
-            externalCode = error.external_code();
-        }
-        auto fact = execution_contract::ExecutionFact::kUnspecified;
-        if (error.fact() == execution::v10::ExecutionError::MAY_CONTINUE) {
-            fact = execution_contract::ExecutionFact::kMayContinue;
-        } else if (error.fact() == execution::v10::ExecutionError::NOT_STARTED) {
-            fact = execution_contract::ExecutionFact::kNotStarted;
         }
         if (status) {
             *status = TaskReportReadStatus::kValid;
         }
-        return {ExecutionFailure{*code, error.diagnostics(), externalCode, fact}, error.message()};
+        return {std::move(failure), std::move(message)};
     }
     if (!input.has_delivered()) {
         return invalid("交付报告缺少明确结果分支");

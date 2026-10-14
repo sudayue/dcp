@@ -21,12 +21,12 @@
 #include <gtest/gtest.h>
 
 #include "infra/identity/Uuid.h"
-#include "plugin_registration_v10.pb.h"
-#include "task_execution_v10.pb.h"
-#include "task_lifecycle_v10.pb.h"
+#include "plugin_registration_service.pb.h"
+#include "task_execution.pb.h"
+#include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskStream.h"
-#include "workflow_v10.pb.h"
+#include "workflow.pb.h"
 
 namespace dcp::test {
 using namespace std::chrono_literals;
@@ -84,7 +84,7 @@ public:
         changed.notify_all();
     }
     void RegisterPlugin(
-        google::protobuf::RpcController*, const common::v10::RegisterPluginRequest*,
+        google::protobuf::RpcController*, const common::v10::PluginInstanceAdvertisement*,
         common::v10::RegisterPluginResponse* response, google::protobuf::Closure* done
     ) override
     {
@@ -336,6 +336,17 @@ public:
         EXPECT_EQ(request->expected_node_instance_id(), instanceId);
 
         std::lock_guard<std::mutex> lock(mutex);
+        if (queryError.load()) {
+            protocol::v10::WriteExecutionError(
+                {execution_contract::ExecutionCode::kInstanceMismatch,
+                 {},
+                 {},
+                 execution_contract::ExecutionFact::kMayContinue},
+                "模拟查询实例失配", response->mutable_error()
+            );
+            changed.notify_all();
+            return;
+        }
         auto state = authorized ? task::v10::AUTHORIZED : task::v10::NOT_AUTHORIZED;
         if (reported) {
             state = task::v10::RESULT_CONFIRMED;
@@ -365,6 +376,7 @@ public:
     bool dropFirstFetch = false;
     bool dropFirstAuthorization = false;
     std::atomic<bool> rejectReports{false};
+    std::atomic<bool> queryError{false};
 
 private:
     static bool SameReport(const TaskReport& left, const TaskReport& right)

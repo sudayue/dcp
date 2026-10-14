@@ -1,7 +1,6 @@
 
 #include "PluginRegistrationRpc.h"
 
-#include <algorithm>
 #include <exception>
 #include <mutex>
 #include <utility>
@@ -42,39 +41,28 @@ std::shared_ptr<const std::vector<std::string>> PluginRegistrationRpc::AllowedHo
 }
 
 std::optional<node_execution::RegisterPluginCommand> PluginRegistrationRpc::Decode(
-    const common::v10::RegisterPluginRequest& request, std::string& error
+    const common::v10::PluginInstanceAdvertisement& request, std::string& error
 ) const
 {
-    if (!request.has_plugin()) {
-        error = "登记协议版本不受支持或缺少插件描述";
+    auto instance = protocol::v10::ReadInstanceAdvertisement(request, error);
+    if (!instance) {
         return std::nullopt;
     }
-    if (!IsValidUuid(request.instance_id()) || !net::IsValidAdvertisedEndpoint(request.endpoint()) ||
-        !net::IsAdvertisedEndpointAllowed(request.endpoint(), *AllowedHosts())) {
-        error = "实例 UUID 或端点无效、未在允许范围内";
-        return std::nullopt;
-    }
-    const auto& name = request.instance_name();
-    if (name.empty() || name.size() > 128 ||
-        std::any_of(name.begin(), name.end(), [](unsigned char value) { return value < 32 || value == 127; })) {
-        error = "实例展示名称无效";
-        return std::nullopt;
-    }
-    auto advertisement = protocol::v10::ReadAdvertisement(request.plugin(), error);
-    if (!advertisement) {
+    if (!net::IsAdvertisedEndpointAllowed(instance->rpcEndpoint, *AllowedHosts())) {
+        error = "插件实例端点未在允许范围内";
         return std::nullopt;
     }
     node_execution::RegisterPluginCommand command;
-    command.descriptor = std::move(advertisement->definition);
-    command.policy = std::move(advertisement->capabilities);
-    command.instanceId = request.instance_id();
-    command.instanceName = name;
-    command.rpcEndpoint = request.endpoint();
+    command.descriptor = std::move(instance->advertisement.definition);
+    command.policy = std::move(instance->advertisement.capabilities);
+    command.instanceId = std::move(instance->instanceId);
+    command.instanceName = std::move(instance->instanceName);
+    command.rpcEndpoint = std::move(instance->rpcEndpoint);
     return command;
 }
 
 void PluginRegistrationRpc::RegisterPlugin(
-    google::protobuf::RpcController*, const common::v10::RegisterPluginRequest* request,
+    google::protobuf::RpcController*, const common::v10::PluginInstanceAdvertisement* request,
     common::v10::RegisterPluginResponse* response, google::protobuf::Closure* done
 )
 {

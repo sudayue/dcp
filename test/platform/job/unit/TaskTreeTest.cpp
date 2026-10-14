@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include "contracts/ValueFormat.h"
 #include "job/TaskTree.h"
 
 namespace dcp::platform {
@@ -221,6 +222,32 @@ TEST(TaskTreeTest, EntireTreeSharesTheRootReleaseSnapshot)
         )),
         TaskAdmissionFailure::kReleaseMismatch
     );
+}
+TEST(TaskTreeTest, InvalidRequestIdsCannotOccupyCancellationCapacityOrAdmitChildren)
+{
+    TaskTree tree("root", Release(), {"workflow.run", PluginOperationKind::kWorkflow}, Snapshot(), kNow + 1s);
+    ASSERT_TRUE(tree.BindExecution("root", Destination()));
+    const std::vector<std::string> invalidIds{
+        "", std::string(129, 'a'), "has space", "line\nbreak", std::string("a\0b", 3), "非ASCII"
+    };
+    for (const auto& id : invalidIds) {
+        EXPECT_FALSE(IsValidRequestId(id));
+        EXPECT_EQ(tree.ValidateChildCall("root", id, kNow), TaskAdmissionFailure::kInvalidCaller);
+        EXPECT_EQ(
+            std::get<TaskAdmissionFailure>(tree.CancelChildCalls("root", id, kNow)),
+            TaskAdmissionFailure::kInvalidCaller
+        );
+    }
+    for (int index = 0; index < 1024; ++index) {
+        const auto invalid = "\n" + std::to_string(index);
+        EXPECT_TRUE(std::holds_alternative<TaskAdmissionFailure>(tree.CancelChildCalls("root", invalid, kNow)));
+    }
+    const std::string valid(128, '~');
+    EXPECT_TRUE(IsValidRequestId(valid));
+    EXPECT_TRUE(std::holds_alternative<std::vector<std::string>>(tree.CancelChildCalls("root", valid, kNow)));
+    EXPECT_TRUE(std::holds_alternative<std::vector<std::string>>(tree.CancelChildCalls("root", valid, kNow)));
+    EXPECT_EQ(tree.ValidateChildCall("root", valid, kNow), TaskAdmissionFailure::kCancelled);
+    EXPECT_FALSE(tree.ValidateChildCall("root", "!request-1", kNow));
 }
 }  // namespace
 }  // namespace dcp::platform

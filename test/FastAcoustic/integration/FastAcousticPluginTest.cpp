@@ -1,10 +1,14 @@
 #include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <limits>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -50,6 +54,17 @@ ExecutionRequest MakeRequest(std::string body)
         "prepared-test", std::string(fast_acoustic_plugin::kFastAcousticOperation), PayloadEncoding::kJson,
         std::move(body)
     };
+}
+
+double ReadFieldValue(std::string_view bytes, std::size_t offset)
+{
+    std::uint64_t bits = 0;
+    for (std::size_t index = 0; index < sizeof(bits); ++index) {
+        bits |= static_cast<std::uint64_t>(static_cast<unsigned char>(bytes[offset + index])) << (index * 8);
+    }
+    double value;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
 }
 
 TEST(FastAcousticPluginTest, PublishesOnePublicBinaryCompute)
@@ -123,7 +138,7 @@ TEST(FastAcousticPluginTest, StopsBeforeParsingAndDistinguishesDeadline)
     EXPECT_EQ(executor.Execute(MakeRequest("{"), context).Code(), ExecutionCode::kTimeout);
 }
 
-TEST(FastAcousticPluginTest, BinaryResultEqualsDirectSolverAcrossReusedPool)
+TEST(FastAcousticPluginTest, BinaryResultMatchesSerialBytesAndParallelNumericsAcrossReusedPool)
 {
     auto configuration = TestConfiguration();
     configuration.solverThreads = 2;
@@ -133,22 +148,44 @@ TEST(FastAcousticPluginTest, BinaryResultEqualsDirectSolverAcrossReusedPool)
     FastAcousticControl control;
     control.maxWorkBytes = configuration.maxWorkBytes;
     PluginExecutionContext context;
-    context.allowedThreads = 2;
     auto input = ReadFixture();
-    input["NumThreads"] = 2;
-    for (const auto* mode : {"Coherent", "Incoherent", "SemiCoherent"}) {
-        input["RunType"] = mode;
-        const auto expected = FastAcousticLocal(input, directPool, control);
-        auto outcome = loaded.executor->Execute(MakeRequest(input.dump()), context);
-        ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
-        const auto encoded = std::move(outcome).TakeResultData();
-        const fast_acoustic::FastAcousticResult expectedField{
-            expected.NRz, expected.NRr, expected.NumThreads, expected.TLout
-        };
-        const auto expectedBytes = fast_acoustic::EncodeFastAcousticResult(expectedField);
-        ASSERT_TRUE(std::holds_alternative<std::string>(expectedBytes));
-        EXPECT_EQ(expected.NumThreads, 2);
-        EXPECT_EQ(encoded, std::get<std::string>(expectedBytes));
+    // 原核按调度顺序原子累加 float 声压；并行数值沿用核心回归的 1e-3 dB 容差。
+    constexpr double kParallelToleranceDb = 1.0e-3;
+    for (const auto threads : {1, 2}) {
+        input["NumThreads"] = threads;
+        context.allowedThreads = threads;
+        for (const auto* mode : {"Coherent", "Incoherent", "SemiCoherent"}) {
+            SCOPED_TRACE(std::string(mode) + ",threads=" + std::to_string(threads));
+            input["RunType"] = mode;
+            const auto expected = FastAcousticLocal(input, directPool, control);
+            const fast_acoustic::FastAcousticResult expectedField{
+                expected.NRz, expected.NRr, expected.NumThreads, expected.TLout
+            };
+            const auto expectedBytes = fast_acoustic::EncodeFastAcousticResult(expectedField);
+            ASSERT_TRUE(std::holds_alternative<std::string>(expectedBytes));
+            const auto& reference = std::get<std::string>(expectedBytes);
+            EXPECT_EQ(expected.NumThreads, threads);
+            for (int repeat = 0; repeat < 5; ++repeat) {
+                SCOPED_TRACE(repeat);
+                auto outcome = loaded.executor->Execute(MakeRequest(input.dump()), context);
+                ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
+                const auto encoded = std::move(outcome).TakeResultData();
+                ASSERT_EQ(encoded.size(), reference.size());
+                ASSERT_EQ(
+                    encoded.substr(0, fast_acoustic::kFieldHeaderSize),
+                    reference.substr(0, fast_acoustic::kFieldHeaderSize)
+                );
+                if (threads == 1) {
+                    EXPECT_EQ(encoded, reference);
+                } else {
+                    for (std::size_t index = 0; index < expected.TLout.size(); ++index) {
+                        const auto value = ReadFieldValue(encoded, fast_acoustic::kFieldHeaderSize + index * 8);
+                        EXPECT_TRUE(std::isfinite(value));
+                        EXPECT_NEAR(value, expected.TLout[index], kParallelToleranceDb) << index;
+                    }
+                }
+            }
+        }
     }
     EXPECT_TRUE(loaded.drainOwnedResources(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
     EXPECT_TRUE(loaded.drainOwnedResources(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
