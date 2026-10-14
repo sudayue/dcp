@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "dependencies": [
+    {
+      "ref": "abseil/20260107.1#883e95a7be2b767999f64669ac642e5d",
+      "archive": "cache/sources/abseil-20260107.1.tgz"
+    },
+    {
+      "ref": "brpc/1.18.0#f3c1acf4cfedf8d4e498f370859cb9dc",
+      "archive": "cache/sources/brpc-1.18.0.tgz"
+    },
+    {
+      "ref": "eigen/3.3.8#d00f1e9fad24688f4599e03bd0cbb402",
+      "archive": "cache/sources/eigen-3.3.8.tgz"
+    },
+    {
+      "ref": "fmt/10.2.1#25441914a1da0c98628fb50c865639f8",
+      "archive": "cache/sources/fmt-10.2.1.tgz"
+    },
+    {
+      "ref": "gflags/2.2.2#db52a98bf67c45838412c7457e084d35",
+      "archive": "cache/sources/gflags-2.2.2.tgz"
+    },
+    {
+      "ref": "gtest/1.14.0#f8f0757a574a8dd747d16af62d6eb1b7",
+      "archive": "cache/sources/gtest-1.14.0.tgz"
+    },
+    {
+      "ref": "leveldb/1.23#4e79f90a895472fbdf61064efa0ad95b",
+      "archive": "cache/sources/leveldb-1.23.tgz"
+    },
+    {
+      "ref": "ms-gsl/4.0.0#057429d7a351a5819da5ddd19ee33665",
+      "archive": "cache/sources/ms-gsl-4.0.0.tgz"
+    },
+    {
+      "ref": "nlohmann_json/3.12.0#2d634ab0ec8d9f56353e5ccef6d6612c",
+      "archive": "cache/sources/nlohmann_json-3.12.0.tgz"
+    },
+    {
+      "ref": "openssl/3.0.14#14201325d5656f41936972cc398fbf45",
+      "archive": "cache/sources/openssl-3.0.14.tgz"
+    },
+    {
+      "ref": "protobuf/6.33.5#ca5ff466767b31a1b496ec60247e105c",
+      "archive": "cache/sources/protobuf-6.33.5.tgz"
+    },
+    {
+      "ref": "spdlog/1.14.0#4142f75f8a11e6a231c81d25472d4025",
+      "archive": "cache/sources/spdlog-1.14.0.tgz"
+    },
+    {
+      "ref": "sqlite3/3.45.0#3a7911478ffd14e7acc694ac113449b6",
+      "archive": "cache/sources/sqlite3-3.45.0.tgz"
+    },
+    {
+      "ref": "stduuid/1.2.3#6faafc03e1d59789d6304ed3f46b74d4",
+      "archive": "cache/sources/stduuid-1.2.3.tgz"
+    },
+    {
+      "ref": "yaml-cpp/0.8.0#1aa371213f0307605d88ad5445581aff",
+      "archive": "cache/sources/yaml-cpp-0.8.0.tgz"
+    },
+    {
+      "ref": "zlib/1.3.2#1cb806da49011867778ffb6ac7190fcb",
+      "archive": "cache/sources/zlib-1.3.2.tgz"
+    }
+  ]
+}

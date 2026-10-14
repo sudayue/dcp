@@ -1,0 +1,5 @@
+sources:
+  "1.18.0":
+    url: "https://github.com/apache/brpc/archive/refs/tags/1.18.0.tar.gz"
+    sha256: "763795b13309e353642105fe8b55583ebf5a19a0e3b398a5fb4f9268c728cafc"
+    # 离线构建复用 Conan 缓存中的 recipe、源码与匹配配置的二进制包。

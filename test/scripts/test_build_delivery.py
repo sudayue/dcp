@@ -398,6 +398,46 @@ else:
         self.assertIn("CONAN_FAILURE_export", result.stdout + result.stderr)
         self.assertFalse((self.root / "build/debug/conan-install.log").exists())
 
+    def test_fresh_build_bootstraps_and_consumes_offline_home_profiles(self):
+        """新目录没有缓存时，构建入口先调用自举并消费其导出的完整环境。"""
+        bootstrap = self.root / ".offline-env/bootstrap.sh"
+        bootstrap.parent.mkdir()
+        bootstrap.write_text('export CONAN_HOME="${ROOT_DIR}/.offline-env/conan-home-v2"\n'
+                             'export DCP_OFFLINE=1\n'
+                             'export DCP_CONAN_HOST_PROFILE="${CONAN_HOME}/profiles/dcp-offline"\n'
+                             'export DCP_CONAN_BUILD_PROFILE="${CONAN_HOME}/profiles/dcp-offline"\n'
+                             'printf \'%s\\n\' \'{"tool":"bootstrap"}\' >> "${BUILD_OUTPUT_CALLS}"\n')
+        self.env["DCP_USE_OFFLINE_ENV"] = "1"
+        self.assertFalse((bootstrap.parent / "conan-home-v2").exists())
+        result = self.run_build()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = self.calls()
+        self.assertEqual(calls[0]["tool"], "bootstrap")
+        install = next(call for call in calls if call.get("arguments", [])[:1] == ["install"])
+        profile = bootstrap.parent / "conan-home-v2/profiles/dcp-offline"
+        self.assertIn("--no-remote", install["arguments"])
+        self.assertIn(f"-pr:h={profile}", install["arguments"])
+        self.assertIn(f"-pr:b={profile}", install["arguments"])
+
+    def test_build_parallelism_applies_to_dependencies_and_project(self):
+        self.env["DCP_BUILD_JOBS"] = "3"
+        result = self.run_build()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        install = next(call for call in self.calls() if call["arguments"][:1] == ["install"])
+        self.assertIn("-c:h=tools.build:jobs=3", install["arguments"])
+        self.assertIn("-c:b=tools.build:jobs=3", install["arguments"])
+        compilation = next(call for call in self.calls() if "--build" in call["arguments"])
+        self.assertIn("-j3", compilation["arguments"])
+
+    def test_invalid_parallelism_fails_before_dependency_changes(self):
+        for value in ("0", "-1", "3.5", "abc"):
+            with self.subTest(value=value):
+                self.env["DCP_BUILD_JOBS"] = value
+                result = self.run_build()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("DCP_BUILD_JOBS", result.stderr)
+                self.assertEqual(self.calls(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

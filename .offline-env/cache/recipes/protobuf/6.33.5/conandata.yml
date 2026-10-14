@@ -1,0 +1,44 @@
+absl_deps:
+  6.33.5:
+  - absl_absl_check
+  - absl_absl_log
+  - absl_algorithm
+  - absl_base
+  - absl_bind_front
+  - absl_bits
+  - absl_btree
+  - absl_cleanup
+  - absl_cord
+  - absl_core_headers
+  - absl_debugging
+  - absl_die_if_null
+  - absl_dynamic_annotations
+  - absl_flags
+  - absl_flat_hash_map
+  - absl_flat_hash_set
+  - absl_function_ref
+  - absl_hash
+  - absl_layout
+  - absl_log_initialize
+  - absl_log_globals
+  - absl_log_severity
+  - absl_memory
+  - absl_node_hash_map
+  - absl_node_hash_set
+  - absl_random_distributions
+  - absl_random_random
+  - absl_span
+  - absl_status
+  - absl_statusor
+  - absl_strings
+  - absl_synchronization
+  - absl_time
+  - absl_type_traits
+  - absl_utility
+patches:
+  6.33.5:
+  - patch_file: patches/6.33.5-nvcc.patch
+sources:
+  6.33.5:
+    sha256: c6c7c27fadc19d40ab2eaa23ff35debfe01f6494a8345559b9bb285ce4144dd1
+    url: https://github.com/protocolbuffers/protobuf/releases/download/v33.5/protobuf-33.5.tar.gz

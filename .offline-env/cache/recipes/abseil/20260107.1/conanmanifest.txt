@@ -1,0 +1,4 @@
+1773137887
+conandata.yml: f1d791a73acdbb89ac832ece3b04a630
+conanfile.py: a2b3212635cb93f883fa3d99011da803
+export_source/patches/20260107.1-0001-fix-heterogeneous_lookup-flag.patch: 776f03d73e000440f369982da09f8069

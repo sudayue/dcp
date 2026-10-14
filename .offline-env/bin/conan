@@ -1,11 +1,20 @@
 #!/usr/bin/env bash
-# 从项目内离线 Python 目录启动 Conan。
+# 优先复用 bootstrap 选定的系统 Conan，备用安装只影响本项目。
 set -euo pipefail
 
-ENV_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-if [[ ! -f "${ENV_DIR}/python-site/conans/__init__.py" ]]; then
-    echo "错误: 项目内 Conan 尚未安装，请先运行 ./.offline-env/bootstrap.sh。" >&2
+envDir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ -n "${DCP_SYSTEM_CONAN:-}" ]]; then
+    if [[ "$(readlink -f "${DCP_SYSTEM_CONAN}")" == "${envDir}/bin/conan" ]]; then
+        echo "错误: DCP_SYSTEM_CONAN 不能指向本项目 Conan 入口。" >&2
+        exit 1
+    fi
+    exec "${DCP_SYSTEM_CONAN}" "$@"
+fi
+
+pythonSite="${DCP_OFFLINE_PYTHON_SITE:-${envDir}/python-site}"
+if [[ ! -f "${pythonSite}/conans/__init__.py" ]]; then
+    echo "错误: 未选定可用 Conan，请先 source .offline-env/bootstrap.sh，或由 scripts/build.sh 自动恢复。" >&2
     exit 1
 fi
-export PYTHONPATH="${ENV_DIR}/python-site${PYTHONPATH:+:${PYTHONPATH}}"
+export PYTHONPATH="${pythonSite}${PYTHONPATH:+:${PYTHONPATH}}"
 exec python3 -c 'import sys; from conans.conan import run; sys.argv[0] = "conan"; raise SystemExit(run())' "$@"

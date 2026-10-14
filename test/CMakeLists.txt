@@ -75,6 +75,16 @@ if(DCP_PYTHON3_EXECUTABLE)
         MODULE scripts LAYER unit TIMEOUT 60
     )
     dcp_add_script_test(
+        NAME dcp_scripts_offline_bootstrap_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_offline_bootstrap.py
+        MODULE scripts LAYER unit TIMEOUT 60
+    )
+    dcp_add_script_test(
+        NAME dcp_scripts_prepare_offline_bundle_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_prepare_offline_bundle.py
+        MODULE scripts LAYER unit TIMEOUT 60
+    )
+    dcp_add_script_test(
         NAME dcp_scripts_dev_entrypoints_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_dev_entrypoints.py
         MODULE scripts LAYER unit)

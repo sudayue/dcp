@@ -1,5 +1,3 @@
 /venv/
-/python-site/
-/conan-home/
-/conan-home.staging.*/
-/conan-home.old.*/
+/python-site*/
+/conan-home*/

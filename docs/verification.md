@@ -1,5 +1,40 @@
 # DCP 验证约定
 
+## 2026-10-14：可入库的完整离线依赖闭包
+
+分发沿现有 `.offline-env` 增量补齐，保持根 `conanfile.py` 的现行版本：16 个库/测试
+recipe/source 归档共 71,248,029 字节，受控分发（含 wheels、recipe 镜像及入口）
+共 78,227,867 字节。归档由 Conan 2.29.1 原生生成，包含完整源码与精确 recipe revision，
+不含 binary package；brpc/protobuf 更新到现行版本，并补齐 Abseil、Eigen、ms-gsl、stduuid。
+
+正式构建自动恢复，优先系统 Conan，系统 CMake 通过真实版本的 platform tool 提供。
+Manifest 生成的锁文件固定 host/build/test revision；本次本地 recipe 导出必须匹配分发。
+缺失、空或 dirty 源码可以恢复，已有 binary/default profile 与原缓存保留；分发生成器只
+复用 SHA 与 revision 均匹配的归档，缺源码或生成失败不发布部分资产。
+
+证据位于 `build/verification/offline-dependencies/`。验证副本先创建候选 Git 快照，
+仅复制其 `.git/` 到空目录后执行 `git reset --hard HEAD`，未复制用户历史 Conan cache、
+构建产物或 Global。全部实际依赖解析及编译通过 `unshare -Urn` 独立网络命名空间执行，
+构建并行数为 4。环境为 Linux x86_64、GCC 15.2、Python 3.14、CMake 4.2.3、Conan 2.29.1。
+
+| 实际命令/范围 | 结果 | 证据 |
+|---|---|---|
+| `.offline-env/verify.sh` | 16 个原生归档、实际源码、revision、禁止 binary 和完整 SHA 覆盖通过 | 分发清单及 `SHA256SUMS` |
+| 仅候选 `.git/` 恢复最终 683 个文件 | 成功；入口与归档正文均为普通 Git 文件 | `git-copy.json` |
+| `unshare -Urn bash .offline-env/verify-closure.sh` | 空缓存 Debug/Release 图均与 16 个精确 revision 一致 | `closure-final.log`、`closure-final-result.json` |
+| `DCP_BUILD_JOBS=4 unshare -Urn bash scripts/build.sh release` | 从空缓存编译全部依赖及三个正式程序成功，540.68 秒 | `release.log`、`release-result.json` |
+| 同入口 `debug` | Debug 依赖源码与三个正式程序成功，506.79 秒；仅复用通用头库与工具 | `debug.log`、`debug-result.json` |
+| 最终入口两配置复验 | 本地 export JSON、revision 锁及缓存复用通过，Ninja 无待编译目标 | `release-final.log`、`debug-final.log` |
+| `unshare -Urn bash scripts/run_tests.sh release --suite scripts --regex '(offline\|build_delivery\|prepare_offline_bundle)' -- --parallel 1` | CTest 4/4；内部 60 项全部通过，无跳过 | `tests.log`、候选 `LastTest.log` |
+| 真实隔离分发生成器及第二次刷新 | 当前 16 包全部通过，第二次 SHA 不变 | `real-generator.stdout` |
+| 修改 Bash 入口 `bash -n`、本轮文件 `git diff --check` | 通过 | 最终工作区限定检查 |
+
+验收期间出现并行的版本、启动与部署修改；一次同步误带其声明而未带新源码，导致候选配置
+失败。随后仅在自建验证副本恢复任务开始时的业务基线 `24e8027f`，叠加本轮离线文件，
+最终两配置与相关测试均通过。主工作区并行改动及三个原有未跟踪压缩包保持原样；不能据此
+宣称并行工作区全量通过。未覆盖 aarch64 实机、其他 GCC/CMake/Python 版本组合、全量
+业务测试、Sanitizer、部署或发布。提交前新增归档仍属于工作区，复制主仓 `.git/` 需先提交。
+
 ## 2026-10-14：calculate 单个同步 HTTP 接口
 
 所有公开计算统一为 `POST /api/dcp/v4/plugins/{plugin_id}/calculate`，同次响应直接交付原业务正文。

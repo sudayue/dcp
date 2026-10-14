@@ -1,7 +1,6 @@
-include(default)
+include(dcp-offline)
 
 [settings]
-arch=x86_64
 build_type=Release
 compiler.cppstd=17
 

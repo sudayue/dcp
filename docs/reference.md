@@ -419,7 +419,9 @@ Platform 与插件的公共及内部 RPC v10 要整套切换；当前 HTTP v4，
 
 ## 构建依赖准备
 
-Conan 版本固定于 `conan/CONAN_VERSION`（当前 2.29.1）；所有构建、源码缓存、CI coverage 和 Docker 入口先调用 `scripts/build/prepare_dependencies.sh`，登记 brpc/1.18.0 和 Eigen 本地 recipes。缓存命名只读取并校验 VERSION，缓存保存使用 `*:*` 包含 recipe/源码及二进制；二进制仅在工具链与配置匹配时复用。`BUILD_TESTING=ON` 时缺少 Python/GTest 配置失败，不缩小测试集合。容器当前命令见 docker/README.md。
+Conan 版本固定于 `conan/CONAN_VERSION`（当前 2.29.1）；所有构建、源码缓存、CI coverage 和 Docker 入口先调用 `scripts/build/prepare_dependencies.sh`，登记 brpc/1.18.0 和 Eigen 本地 recipes。该入口保留调用者的 Conan/cache/profile，不再覆盖 `CONAN_HOME`。普通构建默认通过 `.offline-env/bootstrap.sh` 校验并恢复已入库的 recipe/source 闭包，优先系统 Conan；host/build profile 按当前工具链生成，CMake 由系统准确版本提供，不额外下载工具包。设置 `DCP_USE_OFFLINE_ENV=0` 可使用调用者自己的环境。
+
+仓库分发归档仅保存精确 recipe revision、补丁和完整源码，不含预编译库；清单及 SHA-256 与当前依赖图一起验收，使用方式及工具前置条件见 [.offline-env/README.md](../.offline-env/README.md)。原 `prepare_source_cache.sh` 的外部缓存中转仍保存 `*:*`（recipe/源码及二进制），仅在匹配工具链与配置时复用二进制，不替代仓库受控分发。`BUILD_TESTING=ON` 时缺少 Python/GTest 配置失败，不缩小测试集合。容器当前命令见 docker/README.md。
 
 protobuf 固定为 6.33.5（protoc 33.5），brpc 与 DCP 的生成代码使用同一套编译器和运行库。
 Abseil 作为 protobuf 的传递依赖固定为 20260107.1，采用 PIC 静态库；其余已有编译型依赖默认保持共享。

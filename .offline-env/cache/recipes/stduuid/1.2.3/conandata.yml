@@ -1,0 +1,9 @@
+patches:
+  1.2.3:
+  - patch_description: Conditionally include span header based on compiler definition
+    patch_file: patches/1.2.3-handle-span-header.patch
+    patch_type: conan
+sources:
+  1.2.3:
+    sha256: b1176597e789531c38481acbbed2a6894ad419aab0979c10410d59eb0ebf40d3
+    url: https://github.com/mariusbancila/stduuid/archive/v1.2.3.tar.gz

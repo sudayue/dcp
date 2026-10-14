@@ -24,7 +24,9 @@ Plugin Process 由部署脚本、systemd 或外部编排系统管理，并主动
 
 ## 构建
 
-前置条件：CMake 3.16+、Ninja、GCC/G++ 9+、Conan 2。
+前置条件：Linux、Python 3.10+、CMake 3.16+、Ninja、GCC/G++ 9+、GNU make、Perl 5.10+，
+以及完整系统开发工具链。Conan 固定为 2.29.1；默认从仓库内源码包离线恢复依赖，
+详见 [.offline-env/README.md](.offline-env/README.md)。
 
 ```bash
 ./scripts/build.sh debug

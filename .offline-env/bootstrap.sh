@@ -1,135 +1,181 @@
 #!/usr/bin/env bash
-# DCP 离线构建环境自举脚本。
+# 恢复受控源码缓存；source 时把同一环境交给后续构建入口。
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ENV_DIR="${ROOT_DIR}/.offline-env"
-PYTHON_SITE_DIR="${ENV_DIR}/python-site"
-CONAN_COMMAND="${ENV_DIR}/bin/conan"
-OFFLINE_CONAN_HOME="${ENV_DIR}/conan-home"
-SOURCE_CACHE_DIR="${ENV_DIR}/cache/sources"
-ENV_CHECKSUM="${ENV_DIR}/SHA256SUMS"
-CACHE_MARKER="${OFFLINE_CONAN_HOME}/.offline-env-cache.sha256"
-EXPECTED_CONAN_VERSION="2.29.1"
+_DcpOfflineBootstrap()
+{
+    local envDir rootDir expectedConan candidate systemConan="" pythonSite=""
+    local cmakeVersion cacheDigest cacheHome stagingHome marker currentDigest=""
+    local quiet="${DCP_OFFLINE_QUIET:-0}"
+    envDir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || return 1
+    rootDir="$(cd "${envDir}/.." && pwd)" || return 1
+    expectedConan="$(cat "${rootDir}/conan/CONAN_VERSION")" || return 1
+    [[ "${1:-}" != "--quiet" ]] || quiet=1
 
-for requiredCommand in python3 cmake ninja gcc g++; do
-    if ! command -v "${requiredCommand}" >/dev/null 2>&1; then
-        echo "错误: 缺少系统工具 ${requiredCommand}。" >&2
-        return 1 2>/dev/null || exit 1
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "错误: 缺少系统工具 python3。" >&2
+        return 1
     fi
-done
-if ! python3 -m pip --version >/dev/null 2>&1; then
-    echo "错误: Python 缺少 pip，无法从离线 wheels 安装 Conan。" >&2
-    return 1 2>/dev/null || exit 1
-fi
+    cmakeVersion="$(python3 "${envDir}/runtime.py" tools)" || return 1
+    "${envDir}/verify.sh" >/dev/null || return 1
 
-case "$(uname -m)" in
-    x86_64|amd64) ;;
-    *)
-        echo "错误: 当前离线包仅包含 Linux x86_64 依赖，检测到架构 $(uname -m)。" >&2
-        return 1 2>/dev/null || exit 1
-        ;;
-esac
+    # PATH 中可能已有本项目 shim，不能把它选成系统 Conan 后递归调用。
+    while IFS= read -r candidate; do
+        [[ "$(readlink -f "${candidate}")" != "${envDir}/bin/conan" ]] || continue
+        if [[ "$("${candidate}" --version 2>/dev/null || true)" == "Conan version ${expectedConan}" ]]; then
+            systemConan="$(readlink -f "${candidate}")"
+            break
+        fi
+    done < <(type -a -p conan 2>/dev/null || true)
 
-PYTHON_VERSION="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
-case "${PYTHON_VERSION}" in
-    3.10|3.11|3.12|3.13|3.14) ;;
-    *)
-        echo "错误: 离线 wheels 支持 CPython 3.10-3.14，当前为 ${PYTHON_VERSION}。" >&2
-        return 1 2>/dev/null || exit 1
-        ;;
-esac
+    if [[ -z "${systemConan}" ]]; then
+        local pythonVersion pythonImplementation pythonArch pythonStaging
+        read -r pythonVersion pythonImplementation pythonArch < <(
+            python3 -c 'import platform, sys; print(f"{sys.version_info.major}.{sys.version_info.minor}", platform.python_implementation(), platform.machine())'
+        )
+        case "${pythonVersion}:${pythonImplementation}:${pythonArch}" in
+            3.1[0-4]:CPython:x86_64|3.1[0-4]:CPython:amd64) ;;
+            *)
+                echo "错误: 未找到 Conan ${expectedConan}；备用 wheels 仅支持 Linux x86_64 CPython 3.10-3.14。" >&2
+                return 1
+                ;;
+        esac
+        pythonSite="${envDir}/python-site-${pythonVersion}"
+        export DCP_SYSTEM_CONAN=""
+        export DCP_OFFLINE_PYTHON_SITE="${pythonSite}"
+        if [[ "$("${envDir}/bin/conan" --version 2>/dev/null || true)" != "Conan version ${expectedConan}" ]]; then
+            if ! python3 -m pip --version >/dev/null 2>&1; then
+                echo "错误: 未找到 Conan ${expectedConan}，且 Python 缺少备用安装所需的 pip。" >&2
+                return 1
+            fi
+            pythonStaging="$(mktemp -d "${pythonSite}.staging.XXXXXX")" || return 1
+            if ! python3 -m pip install --disable-pip-version-check --no-index \
+                --target="${pythonStaging}" --find-links="${envDir}/conan" \
+                --find-links="${envDir}/conan/python-deps" "conan==${expectedConan}"; then
+                echo "错误: 离线 Conan 安装失败，暂存目录保留在 ${pythonStaging}。" >&2
+                return 1
+            fi
+            if [[ "$(DCP_OFFLINE_PYTHON_SITE="${pythonStaging}" "${envDir}/bin/conan" --version)" != "Conan version ${expectedConan}" ]]; then
+                echo "错误: 备用 Conan 安装后的版本不匹配。" >&2
+                return 1
+            fi
+            if [[ -e "${pythonSite}" ]]; then
+                mv "${pythonSite}" "${pythonSite}.backup.${pythonStaging##*.}" || return 1
+            fi
+            mv "${pythonStaging}" "${pythonSite}" || return 1
+        fi
+    fi
+    export DCP_SYSTEM_CONAN="${systemConan}"
+    export DCP_OFFLINE_PYTHON_SITE="${pythonSite}"
+    export PATH="${envDir}/bin:${PATH}"
 
-if [[ ! -f "${ENV_CHECKSUM}" || ! -d "${SOURCE_CACHE_DIR}" ]]; then
-    echo "错误: Conan source cache 或校验文件缺失。" >&2
-    return 1 2>/dev/null || exit 1
-fi
-
-(
-    cd "${ENV_DIR}"
-    sha256sum -c --quiet "$(basename "${ENV_CHECKSUM}")"
-)
-
-if [[ ! -f "${PYTHON_SITE_DIR}/conans/__init__.py" ]] ||
-    ! "${CONAN_COMMAND}" --version 2>/dev/null | grep -q "Conan version ${EXPECTED_CONAN_VERSION}"; then
-    mkdir -p "${PYTHON_SITE_DIR}"
-    python3 -m pip install \
-        --disable-pip-version-check \
-        --no-index \
-        --upgrade \
-        --target="${PYTHON_SITE_DIR}" \
-        --find-links="${ENV_DIR}/conan" \
-        --find-links="${ENV_DIR}/conan/python-deps" \
-        "conan==${EXPECTED_CONAN_VERSION}"
-fi
-
-CACHE_SHA256="$(sha256sum "${ENV_CHECKSUM}" | awk '{print $1}')"
-INSTALLED_CACHE_SHA256=""
-if [[ -f "${CACHE_MARKER}" ]]; then
-    INSTALLED_CACHE_SHA256="$(tr -d '[:space:]' < "${CACHE_MARKER}")"
-fi
-
-if [[ "${DCP_OFFLINE_RESET:-0}" == "1" ||
-      "${CACHE_SHA256}" != "${INSTALLED_CACHE_SHA256}" ||
-      ! -f "${OFFLINE_CONAN_HOME}/p/cache.sqlite3" ||
-      ! -d "${OFFLINE_CONAN_HOME}/p" ]]; then
-    CACHE_STAGING_DIR="${ENV_DIR}/conan-home.staging.$$"
-    CACHE_OLD_DIR="${ENV_DIR}/conan-home.old.$$"
-
-    if [[ -e "${CACHE_STAGING_DIR}" || -e "${CACHE_OLD_DIR}" ]]; then
-        echo "错误: 临时 Conan 目录已存在，请先清理: ${CACHE_STAGING_DIR} / ${CACHE_OLD_DIR}" >&2
-        return 1 2>/dev/null || exit 1
+    if [[ -n "${CONAN_HOME:-}" ]]; then
+        cacheHome="$(python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "${CONAN_HOME}")" || return 1
+    else
+        # 不迁移或删除旧版 conan-home，保留已有本机缓存。
+        cacheHome="${envDir}/conan-home-v2"
+    fi
+    if [[ -L "${cacheHome}" || ( -e "${cacheHome}" && ! -d "${cacheHome}" ) ]]; then
+        echo "错误: Conan home 必须是普通目录: ${cacheHome}" >&2
+        return 1
+    fi
+    cacheDigest="$(python3 "${envDir}/runtime.py" digest "${envDir}/SHA256SUMS")" || return 1
+    marker="${cacheHome}/.offline-env-cache.sha256"
+    if [[ -f "${marker}" ]]; then
+        currentDigest="$(tr -d '[:space:]' < "${marker}")"
+    fi
+    if [[ "${DCP_OFFLINE_RESET:-0}" == 1 || "${currentDigest}" != "${cacheDigest}" ||
+          ! -f "${cacheHome}/p/cache.sqlite3" ]] ||
+        ! CONAN_HOME="${cacheHome}" python3 "${envDir}/runtime.py" cache \
+            "${envDir}/cache/Manifest.json" >/dev/null 2>&1; then
+        local sourceArchive archiveList backupHome
+        mkdir -p "$(dirname "${cacheHome}")" || return 1
+        stagingHome="$(mktemp -d "${cacheHome}.staging.XXXXXX")" || return 1
+        # 保留已有 binary 和 default profile；锁文件约束 recipe revision，失败不动原目录。
+        if [[ -d "${cacheHome}" ]]; then
+            cp -a --reflink=auto "${cacheHome}/." "${stagingHome}/" || return 1
+        fi
+        export CONAN_HOME="${stagingHome}"
+        if ! archiveList="$(python3 "${envDir}/runtime.py" archives "${envDir}/cache/Manifest.json")"; then
+            export CONAN_HOME="${cacheHome}"
+            return 1
+        fi
+        if [[ -z "${archiveList}" ]]; then
+            echo "错误: 受控 manifest 中没有 Conan source cache 归档。" >&2
+            export CONAN_HOME="${cacheHome}"
+            return 1
+        fi
+        while IFS= read -r sourceArchive; do
+            if ! conan cache restore "${sourceArchive}" >/dev/null; then
+                echo "错误: source cache 恢复失败，原 Conan home 保留；暂存目录为 ${stagingHome}。" >&2
+                export CONAN_HOME="${cacheHome}"
+                return 1
+            fi
+        done <<< "${archiveList}"
+        if [[ ! -f "${stagingHome}/p/cache.sqlite3" ]]; then
+            echo "错误: Conan source cache 恢复后缺少 p/cache.sqlite3。" >&2
+            export CONAN_HOME="${cacheHome}"
+            return 1
+        fi
+        if ! _DcpOfflinePrepareHome "${rootDir}" "${envDir}" "${cmakeVersion}"; then
+            export CONAN_HOME="${cacheHome}"
+            return 1
+        fi
+        if ! python3 "${envDir}/runtime.py" cache "${envDir}/cache/Manifest.json" --restored >/dev/null; then
+            export CONAN_HOME="${cacheHome}"
+            return 1
+        fi
+        printf '%s\n' "${cacheDigest}" > "${stagingHome}/.offline-env-cache.sha256" || return 1
+        if [[ -e "${cacheHome}" ]]; then
+            backupHome="${cacheHome}.backup.${stagingHome##*.}"
+            if [[ -e "${backupHome}" ]]; then
+                echo "错误: 缓存备份目录已存在: ${backupHome}" >&2
+                return 1
+            fi
+            mv "${cacheHome}" "${backupHome}" || return 1
+        fi
+        if ! mv "${stagingHome}" "${cacheHome}"; then
+            [[ -z "${backupHome:-}" ]] || mv "${backupHome}" "${cacheHome}"
+            export CONAN_HOME="${cacheHome}"
+            return 1
+        fi
+    else
+        export CONAN_HOME="${cacheHome}"
+        _DcpOfflinePrepareHome "${rootDir}" "${envDir}" "${cmakeVersion}" || return 1
     fi
 
-    mkdir -p "${CACHE_STAGING_DIR}"
-    export CONAN_HOME="${CACHE_STAGING_DIR}"
-    shopt -s nullglob
-    SOURCE_ARCHIVES=("${SOURCE_CACHE_DIR}"/*.tgz)
-    shopt -u nullglob
-    if [[ ${#SOURCE_ARCHIVES[@]} -eq 0 ]]; then
-        echo "错误: 未找到 Conan source cache 归档。" >&2
-        return 1 2>/dev/null || exit 1
+    export CONAN_HOME="${cacheHome}"
+    export DCP_OFFLINE=1
+    export DCP_CONAN_HOST_PROFILE="${cacheHome}/profiles/dcp-offline"
+    export DCP_CONAN_BUILD_PROFILE="${cacheHome}/profiles/dcp-offline"
+    export DCP_CONAN_LOCKFILE="${cacheHome}/dcp-offline.lock"
+    if [[ "${quiet}" != 1 ]]; then
+        echo "DCP 离线环境已就绪（Conan ${expectedConan}，系统 CMake ${cmakeVersion}）。"
+        echo "CONAN_HOME=${CONAN_HOME}"
     fi
-    for sourceArchive in "${SOURCE_ARCHIVES[@]}"; do
-        "${CONAN_COMMAND}" cache restore "${sourceArchive}" >/dev/null
-    done
+}
 
-    if [[ ! -f "${CACHE_STAGING_DIR}/p/cache.sqlite3" || ! -d "${CACHE_STAGING_DIR}/p" ]]; then
-        echo "错误: Conan source cache 恢复不完整。" >&2
-        return 1 2>/dev/null || exit 1
-    fi
+_DcpOfflinePrepareHome()
+{
+    local rootDir="$1" envDir="$2" cmakeVersion="$3"
+    CC=gcc CXX=g++ conan profile detect --force --name=dcp-offline-detected >/dev/null || return 1
+    python3 "${envDir}/runtime.py" profile "${CONAN_HOME}/profiles/dcp-offline-detected" \
+        "${CONAN_HOME}/profiles/dcp-offline" "${cmakeVersion}" || return 1
+    # 登记版本由现行 recipe 维护，子进程隔离其变量及 shell 选项。
+    DCP_RECIPE_REFS_DIR="${CONAN_HOME}/dcp-recipe-refs" \
+        bash "${rootDir}/scripts/build/prepare_dependencies.sh" >/dev/null || return 1
+    # 比较本次 export 的精确结果，避免锁文件静默选择修改前的本地 recipe。
+    python3 "${envDir}/runtime.py" exports "${envDir}/cache/Manifest.json" \
+        "${CONAN_HOME}/dcp-recipe-refs" || return 1
+    python3 "${envDir}/runtime.py" lock "${envDir}/cache/Manifest.json" \
+        "${CONAN_HOME}/dcp-offline.lock" || return 1
+    conan remote disable '*' >/dev/null || return 1
+}
 
-    if [[ -L "${OFFLINE_CONAN_HOME}" ]]; then
-        echo "错误: Conan home 不允许是符号链接: ${OFFLINE_CONAN_HOME}" >&2
-        return 1 2>/dev/null || exit 1
-    fi
-    if [[ -e "${OFFLINE_CONAN_HOME}" ]]; then
-        mv "${OFFLINE_CONAN_HOME}" "${CACHE_OLD_DIR}"
-    fi
-    mv "${CACHE_STAGING_DIR}" "${OFFLINE_CONAN_HOME}"
-    if [[ -e "${CACHE_OLD_DIR}" ]]; then
-        rm -rf "${CACHE_OLD_DIR}"
-    fi
-    printf '%s\n' "${CACHE_SHA256}" > "${OFFLINE_CONAN_HOME}/.offline-env-cache.sha256"
+_DcpOfflineBootstrap "$@"
+_dcpOfflineStatus=$?
+unset -f _DcpOfflineBootstrap _DcpOfflinePrepareHome
+if [[ "${_dcpOfflineStatus}" != 0 ]]; then
+    return "${_dcpOfflineStatus}" 2>/dev/null || exit "${_dcpOfflineStatus}"
 fi
-
-export PATH="${ENV_DIR}/bin:${PATH}"
-export CONAN_HOME="${OFFLINE_CONAN_HOME}"
-export DCP_OFFLINE=1
-
-conan profile detect --force --name=default >/dev/null
-conan export "${ROOT_DIR}/conan/recipes/brpc/all" --version=1.17.0 >/dev/null
-if conan remote list | grep '^conancenter:' >/dev/null; then
-    conan remote disable conancenter >/dev/null
-fi
-
-echo "=== DCP 离线构建环境已就绪 ==="
-conan --version
-conan profile list
-cmake --version | head -n 1
-gcc --version | head -n 1
-echo "CONAN_HOME=${CONAN_HOME}"
-echo "DCP_OFFLINE=${DCP_OFFLINE}"
-if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
-    echo "后续 build.sh 会自动复用该离线环境。"
-fi
+unset _dcpOfflineStatus
