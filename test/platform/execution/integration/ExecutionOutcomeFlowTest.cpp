@@ -1,4 +1,3 @@
-#include "support/PluginCapabilitiesTestSupport.h"
 /** @brief Plugin 错误经正式 Worker、Master Job 到 HTTP 状态的纵向合同。 */
 #include <algorithm>
 #include <atomic>
@@ -15,9 +14,9 @@
 #include <brpc/controller.h>
 #include <brpc/server.h>
 #include <gtest/gtest.h>
-#include <httplib.h>
 #include <nlohmann/json.hpp>
 
+#include "HttpClient.h"
 #include "application/PlatformApp.h"
 #include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
@@ -28,6 +27,7 @@
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/JobTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
+#include "support/PluginCapabilitiesTestSupport.h"
 #include "support/PortUtils.h"
 #include "task_lifecycle_v10.pb.h"
 #include "transport/ExecutionCodec.h"
@@ -119,8 +119,7 @@ protected:
             m_worker = std::make_unique<PlatformApp>(worker);
             ASSERT_TRUE(m_worker->Start());
         }
-        m_client = std::make_unique<httplib::Client>("127.0.0.1", master.httpPort);
-        m_client->set_read_timeout(3, 0);
+        m_client = std::make_unique<dcp::test::HttpClient>("127.0.0.1", master.httpPort);
         m_plugin.scenario = GetParam();
         storage::FileStoreOptions storage;
         storage.directory = m_directory / "plugin";
@@ -245,8 +244,8 @@ protected:
     {
         const auto limit = std::chrono::steady_clock::now() + 3s;
         while (std::chrono::steady_clock::now() < limit) {
-            const auto response = m_client->Get("/api/dcp/v4/plugins/test.binary");
-            if (response && response->status == expected) {
+            const auto response = m_client->Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins/test.binary");
+            if (response.response && response.response->statusCode == expected) {
                 return true;
             }
             std::this_thread::sleep_for(2ms);
@@ -257,9 +256,9 @@ protected:
     {
         const auto limit = std::chrono::steady_clock::now() + 3s;
         while (std::chrono::steady_clock::now() < limit) {
-            const auto response = m_client->Get(url);
-            if (response && response->status == 200) {
-                const auto status = Json::parse(response->body);
+            const auto response = m_client->Request(brpc::HTTP_METHOD_GET, url);
+            if (response.response && response.response->statusCode == 200) {
+                const auto status = Json::parse(response.response->body);
                 if (status.at("state") == "failed" || status.at("state") == "timed_out") {
                     return status;
                 }
@@ -274,7 +273,7 @@ protected:
     brpc::Server m_pluginServer;
     std::unique_ptr<PlatformApp> m_master;
     std::unique_ptr<PlatformApp> m_worker;
-    std::unique_ptr<httplib::Client> m_client;
+    std::unique_ptr<dcp::test::HttpClient> m_client;
 };
 TEST_P(ExecutionOutcomeFlowTest, FailureStatePreservesFactsAndOnlyInvalidatesFailedPluginInstance)
 {
@@ -283,11 +282,12 @@ TEST_P(ExecutionOutcomeFlowTest, FailureStatePreservesFactsAndOnlyInvalidatesFai
         m_pluginServer.Stop(0);
         m_pluginServer.Join();
     }
-    const auto response =
-        m_client->Post("/api/dcp/v4/plugins/test.binary/binary.copy", "input", "application/x-protobuf");
-    ASSERT_TRUE(response);
-    ASSERT_EQ(response->status, 202) << response->body;
-    const auto admitted = Json::parse(response->body);
+    const auto response = m_client->Request(
+        brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/binary.copy", "input", "application/x-protobuf"
+    );
+    ASSERT_TRUE(response.response) << response.transportError;
+    ASSERT_EQ(response.response->statusCode, 202) << response.response->body;
+    const auto admitted = Json::parse(response.response->body);
     const auto status = WaitTerminal(admitted.at("status_url").get<std::string>());
     SCOPED_TRACE(status.dump());
     EXPECT_EQ(status.at("error").at("code"), scenario.expectedCode);

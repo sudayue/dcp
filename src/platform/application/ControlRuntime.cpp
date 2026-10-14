@@ -46,7 +46,10 @@ ControlRuntime::ControlRuntime(
     , m_gateway(
           m_nodes, m_dispatcher, MakeQueries(std::move(queries)), options.invocationTimeout, options.results.maxFileSize
       )
-    , m_http(options.http)
+    , m_http(
+          options.http,
+          [gateway = &m_gateway](GatewayHttpRequest request) { return gateway->Handle(std::move(request)); }
+      )
     , m_controlRpc(m_nodes, MakeProbePort(), instanceId)
     , m_childControlRpc(m_coordinator, instanceId, options.maxInputSize, MakeChildDispatch())
 {
@@ -56,7 +59,6 @@ ControlRuntime::ControlRuntime(
         }
     );
     m_http.SetReady(false);
-    m_gateway.RegisterRoutes(m_http);
 }
 
 ControlRuntime::~ControlRuntime()

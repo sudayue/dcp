@@ -22,5 +22,6 @@ RUN DCP_USE_OFFLINE_ENV=0 bash scripts/build/prepare_dependencies.sh \
     && cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_TOOLCHAIN_FILE=build/release/conan_toolchain.cmake -DBUILD_TESTING=ON \
     && cmake --build build/release -j4 --target dcp_platform dcp_fast_acoustic_plugin dcp_model \
-        dcp_fast_acoustic_http_consumer dcp_test_algo \
-    && python3 scripts/ci/check-aarch64-artifacts.py --build-dir build/release
+        dcp_test_algo \
+    && python3 scripts/ci/check-aarch64-artifacts.py --build-dir build/release \
+        --consumer examples/FastAcoustic/HttpClientMain.py

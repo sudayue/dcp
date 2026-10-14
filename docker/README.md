@@ -31,8 +31,10 @@ docker build --platform linux/arm64 -f scripts/build/verify_aarch64.Dockerfile \
 
 x86_64宿主先准备支持arm64的binfmt/QEMU；本轮使用QEMU10.2.3，旧仿真器曾出现编译器随机崩溃。
 `arm_sources`阶段可单独构建为诊断环境，在保留容器内完成相同Conan/CMake命令，避免失败丢失编译现场。
-最终由check-aarch64-artifacts.py检查三个正式程序、协议消费者、环境夹具和Model测试库，
-逐个核对aarch64 ELF及全部动态依赖，输出build/release/verification/aarch64-artifacts.json。
+最终由check-aarch64-artifacts.py检查三个正式程序和Model测试库，逐个核对aarch64 ELF及全部动态依赖。
+独立 HTTP 消费者是 Python 标准库脚本，在同一 ARM 进程环境中以 `-I -S` 执行原 15 场景及网络期限等
+六项补充合同；脚本摘要、Python 版本、架构及合同结果与 ELF 证据一起输出到
+build/release/verification/aarch64-artifacts.json。Python 脚本不作为 ELF 检查，也无需编译消费者目标。
 构建验收不代表ARM实机性能、科学或多机器运行验收。
 2026-10-08本轮仿真已按用户要求停止，未完成正式目标验收；保留工具供ARM真实环境执行。
 

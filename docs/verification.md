@@ -1,5 +1,137 @@
 # DCP 验证约定
 
+## 2026-10-14：HTTP v4 普通服务注册与渐进接收
+
+本轮按用户确认恢复渐进接收：同一个独立 brpc 1.18.0 HTTP Server 普通注册 `api/status` 两个
+`default_method`，DCP 按原始路径及方法分派。HTTP v4 URL、字段、Content-Type 和原始业务正文不变；
+不修改 brpc、不增加代理、Base64、业务正文 DOM 或重新序列化。现行设计见 API README 与架构文档。
+原先完整缓冲及 REST 候选的记录保留为历史证据，不能作为本轮实现的完成证明。
+
+接收许可在请求头阶段取得，已知长度预留声明值，chunked 按实际字节增长；仅完整成功才调用 Gateway。
+默认接收绝对期限恢复为 60000 毫秒，调用期限仍从完整正文交付业务起算。读取器只记录状态和原字节，
+入口回调在 bthread 中等待，并在安装返回后保留唯一完成权。连接失败由公开 `NotifyOnCancel` 唤醒接收，
+避免 Controller 保活 RPA 时只等待读取器析构造成截断上传悬挂。下载入口许可与实际租约仍分别维护。
+
+本轮证据目录：`build/verification/http-progressive-v118/`。实现验收阶段未提交、部署或发布；
+提交阶段另获用户授权，仅提交 HTTP 实现及必要配套，保留无关工作区改动，不部署或发布。
+
+| 实际命令 / 范围 | 结果 | 证据 |
+|---|---|---|
+| 当前 Debug 工具链重新配置、编译独立普通服务探针并运行 `probe/verify.py` | 当前 brpc 1.18.0，最终 13/13；含三编码、chunked、头阶段拒绝、同步安装失败、分离头与正文、原路径和 HEAD | `probe-config.log`、`probe-build.log`、`probe-linked-libraries.log`、`probe-install-failure-{build,checks}.log`、`default-route-results.json` |
+| `./scripts/build.sh debug` | 退出 0；正式平台及私有 Proto 编译通过 | `debug-build.log` |
+| `./scripts/run_tests.sh debug --suite platform --regex '^dcp_platform_(api_.*\|application(_config\|_combined_lifecycle\|_end_to_end)?)_test$' -- --parallel 1` | 最终 8/8；包含 API 路由、服务端、正式集成、配置及应用生命周期 | `debug-platform-final.log` |
+| `./scripts/run_tests.sh debug --suite fast_acoustic --regex '^dcp_fast_acoustic_http_.*_test$' -- --parallel 1` | 4/4；消费者合同、combined、control_execution、multi_node | `debug-http-topologies.log` |
+
+首轮 Platform 选择 8 个目标，6 个通过、API server/service 失败。截断上传的取消通知已补齐；
+新增集成测试客户端已按 Content-Length/chunked 真实帧尾判定完整响应，不再错误等待连接 EOF。
+这两处修正后的 API 定向复验 2/2，随后完整相关选择 8/8。失败日志仍保留在 `debug-platform-tests.log`。
+普通注册路径隔离、头阶段准入、实际容量归还、完整前不建 Job、接收期限不侵占业务期限、
+Stop/Join 等待接收及已接纳业务尾部均由正式测试覆盖，既有下载/HEAD/背压/租约场景保留。
+
+| S3 实际命令 / 范围 | 结果 | 证据 |
+|---|---|---|
+| `./scripts/build.sh release` | 退出 0；正式平台及私有 Proto 编译通过 | `release-build.log` |
+| 上表两条测试命令将 `debug` 换为 `release`，其余参数不变 | Platform 8/8、fast_acoustic HTTP 4/4，均退出 0 | `release-platform-tests.log`、`release-http-topologies.log` |
+| 独立 ASan/UBSan 构建，API server/service、application、combined lifecycle | 4/4，退出 0；开启泄漏检测和错误即停 | `asan-config-final.log`、`asan-build.log`、`asan-tests-final.log`、`asan-details.log` |
+| 最后新增截止时间与最后一块正文竞争用例后，三配置重编并定向执行 API server | Debug、Release、ASan/UBSan 各 1/1 CTest 目标、28/28 case，均退出 0 | `deadline-race-{debug,release,asan}-{build,tests,details}.log` |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug`，以及 `build/release` | 两模式门禁通过，退出 0；私有 HTTP Proto 未传播到公共/插件/值目标 | `dependencies.log`、`release-dependencies-final.log` |
+| LLVM 18 格式检查本轮 13 个手写 C++ 文件；最后单测变更再次检查；`git diff --check` | 退出 0，完整文件范围及源码摘要另存证据 | `format.log`、`format-final.log`、`diff-check-final.log`、`source-state.json` |
+| `./scripts/verify.sh tidy --mode debug src/platform/api/HttpServer.cpp src/platform/api/HttpRoute.cpp src/platform/api/HttpGateway.cpp src/platform/application/PlatformConfig.cpp` | 退出 0；存在提示级诊断，不能描述为零告警 | `tidy.log` |
+| Release 接收性能探针：1/16/64 MiB × Content-Length/chunked × 并发 1/4，预热后每组 20 轮 | 12 组、600 次测量请求、60 次预热；原字节校验全部成功，失败 0，12 个服务进程正常退出 | `performance/summary.json`、`performance/results.json`、`performance/runner.log`、`performance/build_metadata.json` |
+
+S1 探针使用当前 Debug Conan 工具链重新构建，实际链接
+`.offline-env/conan-home/p/b/brpc34bda76199320/p/lib/libbrpc.so`；配置版本为 1.18.0。
+无 RPA 的独立 Controller 通过公开读取接口验证同步失败通知及读取器结束，未修改依赖或正式服务。
+探针复现命令如下，运行环境仅在执行独立探针时加载：
+
+```bash
+cmake -S build/verification/http-progressive-v118/probe \
+  -B build/verification/http-progressive-v118/probe/compiled -G Ninja \
+  -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_TOOLCHAIN_FILE=/home/ss/workspace/dcp/build/debug/conan_toolchain.cmake
+cmake --build build/verification/http-progressive-v118/probe/compiled --parallel 3
+source build/debug/conanrun.sh
+python3 build/verification/http-progressive-v118/probe/verify.py
+```
+
+Sanitizer 在新 shell 中配置和执行，不向系统 CMake/CTest 注入 Conan 的 OpenSSL 动态库路径：
+
+```bash
+cmake -S . -B build/asan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_TOOLCHAIN_FILE=/home/ss/workspace/dcp/build/debug/conan_toolchain.cmake \
+  -DBUILD_TESTING=ON \
+  '-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer' \
+  -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined \
+  -DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address,undefined
+cmake --build build/asan --parallel 3 --target dcp_platform_api_server_test \
+  dcp_platform_api_service_test dcp_platform_application_test \
+  dcp_platform_application_combined_lifecycle_test
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:strict_string_checks=1 \
+UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+LSAN_OPTIONS=suppressions=/home/ss/workspace/dcp/test/sanitizers/BrpcLeak.supp:print_suppressions=1 \
+ctest --test-dir build/asan --output-on-failure --parallel 1 \
+  -R '^dcp_platform_(api_(server|service)|application(_combined_lifecycle)?)_test$'
+```
+
+最初 Sanitizer 配置/CTest 因系统 libcurl 与被注入的 Conan OpenSSL 不匹配而未执行，
+对应 `asan-config.log`、`asan-tests.log` 保留，不能当作测试通过；清除该运行环境后才得到上表结果。
+仅插桩 DCP，外部 Conan 依赖未插桩。唯一既有 `brpc::Server::StartInternal` 泄漏抑制未修改；
+四目标实际匹配数分别为 service 19、server 6、application 85、combined lifecycle 12，详情保留在日志。
+Release 首次依赖门禁因未编译 FastAcoustic 两个测试对象而失败，补编
+`dcp_fast_acoustic_result_test`、`dcp_fast_acoustic_executor_test` 后门禁才通过；
+仅补编的两个目标不计为本轮执行测试。证据为 `release-dependencies.log` 和 `release-gate-prerequisites.log`。
+
+tidy 提示包括 `HttpServer::Impl::Dispatch` 认知复杂度 48（阈值 45）及函数大小、
+Platform 配置函数复杂度/大小、既有 NodeTypes 冗余初始化。入口接收的单一完成权与顺序仍集中维护，
+未为消除指标机械拆分、降低阈值或关闭告警；此项为可理解性后续建议，不是零诊断结果。
+
+性能探针复用当前 Release API 静态库及测试目标的实际编译、链接参数，执行命令为：
+
+```bash
+python3 build/verification/http-progressive-v118/performance/prepare_probe.py --build build/release --link
+python3 build/verification/http-progressive-v118/performance/run_performance.py
+```
+
+实际 Release brpc 为 `.offline-env/conan-home/p/b/brpccb059fdeebd08/p/lib/libbrpc.so`，
+版本 1.18.0，SHA-256 为 `b47346043260ca3b68c137817de1c09fad4ca639dfa716da6eef18b6f29e5d4b`。
+这与 S1 的 Debug 包不同；身份分别核对，不借用旧 1.17 探针或 Debug 库身份。
+性能范围为 WSL 回环、HTTP/1.1 短连接、接收后逐字节校验并返回短 ACK，不包含 Gateway/Job/插件执行。
+累计测量耗时 52.514 秒，服务进程 CPU 62.71 秒（含 1.335 秒正文校验）；64 MiB 观察如下：
+
+| 帧格式 / 并发 | p50 / p95（毫秒） | 10 ms 采样 RSS 峰值（MiB） |
+|---|---|---|
+| Content-Length / 1 | 289.516 / 322.868 | 96.609 |
+| Content-Length / 4 | 576.306 / 858.933 | 278.191 |
+| chunked / 1 | 356.812 / 379.155 | 418.387 |
+| chunked / 4 | 597.452 / 812.755 | 802.723 |
+
+包含预热的最高 VmHWM 为 837.648 MiB。逻辑正文预算不覆盖 brpc/socket 缓冲及字符串扩容暂态，
+不能据此宣称零拷贝、RSS 硬上限或相对旧实现的性能改善。接收直接追加最终拥有型正文并 move 转交，
+结构核对确认平台没有新增业务正文解析、编码转换、重新序列化或额外整正文副本。
+
+本轮 S1/S2/S3 的上述限定范围已完成。未执行全仓全量测试、ARM、TSan、多机实网、
+同版本 Conan 依赖内部插桩或旧实现性能对照；不以本轮相关测试通过替代这些范围。
+无关工作区改动保留，HTTP 实现及必要配套依用户追加授权提交；未部署或发布。
+
+提交收口时扩大到删除 cpp-httplib 所涉及的消费者和交付脚本：Debug/Release 的 build_delivery、
+target_dependencies、component_packages 三个脚本目标均通过；两个 C++ 消费者重新编译、链接后各 2/2 通过。
+命令如下，两模式分别执行；证据为 `commit-consumers-{debug,release}{,-rebuild,-final,-details}.log`：
+
+```bash
+ctest --test-dir build/debug --output-on-failure --parallel 1 \
+  -R '^(dcp_scripts_(build_delivery|target_dependencies|component_packages)_test|dcp_model_process_test|dcp_platform_execution_outcome_flow_test)$'
+cmake --build build/debug --parallel 3 --target dcp_model_process_test dcp_platform_execution_outcome_flow_test
+ctest --test-dir build/debug --output-on-failure --parallel 1 \
+  -R '^(dcp_model_process_test|dcp_platform_execution_outcome_flow_test)$'
+```
+
+首条辅助检查的两个 C++ 二进制仍链接旧 HTTP 实现，其结果不作为当前源码证据；其中 Debug 的
+UnclaimedTimeout 失败及 Release 通过均保留。随后重新编译并核对日志进入 ApiService/StatusService，
+才采用两个消费者的最终结果。本次定向通过不撤销依赖升级专项已记录的临界期限分类历史失败。
+LLVM 18 格式范围扩大到本次提交的 23 个手写 C++ 文件，Python AST 检查 9 个文件，均退出 0；
+证据为 `commit-format.log`、`commit-format-files.json`、`commit-python-syntax.log`。
+提交仅包含 HTTP 实现及必要迁移配套，通用重构规范、CalTL 文档改动、数据及离线缓存留在工作区。
+
 ## brpc 1.18.0 依赖升级专项（2026-10-14）
 
 本轮仅升级 brpc；HTTP 迁移草稿依用户要求保留，路由整改另行执行。
@@ -28,6 +160,68 @@ ASan 仅插桩 DCP，外部 Conan brpc 未插桩，保留唯一既有 Server::St
 brpc 源码完整性和 x86_64 离线缓存补充见 `build/verification/brpc-118-upgrade/`；旧同名缓存不能替代新包证据。
 本次升级不包含部署或发布；HTTP 草稿未提交。HTTP 草稿的验证结果不作为本次仅依赖升级的验收依据。
 
+
+## 2026-10-14：北向 HTTP 改用 brpc 原生实现（S1 阻塞）
+
+北向 HTTP 改用 brpc 1.17 原生渐进收发，删除 cpp-httplib 服务端、客户端与构建依赖。
+保持 HTTP v4、RPC v10、两个独立 Server/端口及现行整代生命周期，不增加协议前置代理。
+具体设计与资源归属见 [HTTP 模块说明](../src/platform/api/README.md)；
+正文预算限定应用接收与适配，不承诺 brpc/socket 缓冲或进程 RSS 硬上限。
+
+S1 原生能力验收发现固定 brpc 1.17.0 的 REST 映射分支没有传播 enable_progressive_read，
+MethodProperty::OpaqueParams 构造也没有初始化该字段；不能把本轮实测关闭解释为受保证的默认 false。
+源位置为 brpc `server.cpp` 的 OpaqueParams 构造和两处 REST AddMethod 参数构造，
+本轮 REST 提交未取得渐进附件，只有请求头的提交无法在头阶段进入应用回调。
+因此完整接收、应用预算和接收期限不能按适配设计成立，S1 未通过，后续阶段停止验收。
+不以改业务路由、默认服务名入口或新增协议代理绕过本次阻塞；实际命令与日志由本轮运行者补齐。
+
+验收须覆盖头阶段拒绝、Content-Length/chunked 完整接收、截断/接收期限/读取中超限断连、
+入口组过载时 Jobs/探针可用、结果 chunked/HEAD/读取失败、短正文长度核验、逻辑过期租约及实际停止尾部。
+新增内部 HTTP 服务注册 Proto 只允许平台适配层消费；公共/插件和值目标的直接、传递和头依赖均须检查。
+
+本轮证据保存在 `build/verification/http-brpc-migration/`。本地 brpc `RELEASE_VERSION` 为 1.17.0，
+`server.cpp` 与本轮直接下载的上游 1.17.0 源码 SHA-256 一致：
+`e500bf2210ad3328f7c6bba9e83e5cdb4a6537d1769921e6eae6112c5a6f2e94`。
+两处 REST 参数构造没有复制渐进接收选项，构造函数也未初始化它；完整提交的安装诊断是
+`ReadableProgressiveAttachment is NULL`。源码身份及实际诊断分别见
+`brpc-source-identity.json`、`dcp-http-post-debug.log`。
+
+| 本轮实际命令 / 范围 | 结果 | 证据 |
+|---|---|---|
+| `./scripts/build.sh debug` | 退出 0；当前 Debug 候选及新私有 Proto 可编译，不代表行为可用 | `debug-build.log` |
+| `cmake --build build/debug --parallel 3 --target dcp_platform dcp_platform_api_server_test dcp_platform_api_service_test` | 退出 0；最后所有权修正对应的候选编译通过 | `final-candidate-build.log` |
+| `ctest --test-dir build/debug -R '^dcp_platform_(api_(server\|service)_test\|application_config_test)$' --output-on-failure --parallel 1` | 退出 8；3 个目标中配置通过，HTTP 服务端与集成失败；Server 用例 8/16、集成用例 2/13 通过，S1 不通过 | `final-api-ctest.log` |
+| `python3 test/FastAcoustic/system/test_http_consumer_contract.py --consumer examples/FastAcoustic/HttpClientMain.py` | 退出 0；独立模拟服务驱动的 Python 合同 21/21，不替代正式 Platform 三拓扑 | `python-consumer-contract.log` |
+| `./scripts/run_tests.sh debug --suite scripts --regex 'build_delivery\|target_dependencies\|verify\|run_tests_suites' -- --parallel 1` | 退出 0；非空选择 5/5，包括构建交付、依赖、离线验证及套件选择合同 | `scripts-tests.log` |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` | 退出 0；生产禁链、当前目标/头闭包及动态库检查通过 | `dependencies.log` |
+| LLVM18 格式、本次 20 个手写 C++ 文件及 `git diff --check` | 退出 0；范围列于证据日志 | `format-diff.log` |
+
+当前源码是受阻的迁移候选，不能作为正式 HTTP 服务交付。按实施方案的阻塞条件停止 S1 和后续整体验收，
+保留全部失败测试，没有启用内部 API、补丁 brpc 生产源码、升级版本、关闭测试或扩大抑制范围。
+后续必须先修订 REST 注册方式或固定依赖约束，解决渐进接收能力后重新执行 S1，再执行 S2/S3。
+本次未执行 Release 全套、Platform 三拓扑、安装副本、API/生命周期 ASan/UBSan、同版本 brpc 插桩、
+ARM、TSan、多机实网及 LLVM18 tidy；先前声学、旧 HTTP 或未插桩依赖结果不能替代这些范围。
+HTTP 迁移没有提交、部署或发布，保留用户已有改动。
+
+
+### 同日补充：公开默认路由的隔离验证
+
+为回答阻塞是否可解决，构建独立 brpc 1.17.0 探针，仅注册 `api/default_method` 与
+`status/default_method`，不使用 REST 映射、不修改生产代码或 brpc、不访问内部 API。
+普通方法配置保留 `enable_progressive_read=true`，原始 `/api/dcp/v4/*` URI 可以进入该方法。
+
+实际命令：以 `build/debug/conan_toolchain.cmake` 配置并编译
+`build/verification/http-brpc-migration/default-route-probe/compiled`；
+加载 `build/debug/conanrun.sh` 后执行该目录的 `verify.py`。配置、编译、运行均退出 0。
+原先一次运行因隔离探针未加载 Conan 运行环境、缺少 gflags/leveldb 动态库而退出；补齐环境后才运行成功。
+
+探针 12/12：独立探针、三种编码的完整原始正文、chunked、只发头立即 400、分离头与正文渐进接收、
+四条 HTTP v4 原始路径保持，以及 HEAD 探针。头阶段 400 在本机实测约 0.00033 秒，
+此数值仅是该功能探针的观察，不是生产时延保证。
+证据：`default-route-{config,build,tests,server}.log` 与 `default-route-results.json`。
+
+这证明调整注册方式可以解决本轮 REST 接管阻塞；不证明正式 Gateway/Job 链、预算、下载及生命周期已通过。
+生产实现仍使用原方案 REST 注册，S1 仍未通过。用户正在确认注册方式的调整，未据此变更生产配置或推进发布。
 
 ## 2026-10-14：公共输入支持与 FastAcoustic 配置收紧
 

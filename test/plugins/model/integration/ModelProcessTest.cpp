@@ -21,12 +21,12 @@
 #include <brpc/controller.h>
 #include <brpc/server.h>
 #include <gtest/gtest.h>
-#include <httplib.h>
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "HttpClient.h"
 #include "application/PlatformApp.h"
 #include "contracts/PluginContract.h"
 #include "execution/ExecutionControlClient.h"
@@ -194,9 +194,9 @@ public:
     }
     std::size_t PluginCount() const
     {
-        httplib::Client client("127.0.0.1", m_options.httpPort);
-        const auto response = client.Get("/api/dcp/v4/plugins/model.test.1");
-        return response && response->status == 200 ? 1 : 0;
+        dcp::test::HttpClient client("127.0.0.1", m_options.httpPort);
+        const auto response = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins/model.test.1");
+        return response.response && response.response->statusCode == 200 ? 1 : 0;
     }
     bool WaitForPlugin() const
     {
@@ -211,12 +211,12 @@ public:
     }
     bool WaitForTaskDrain() const
     {
-        httplib::Client client("127.0.0.1", m_options.httpPort);
+        dcp::test::HttpClient client("127.0.0.1", m_options.httpPort);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
         while (std::chrono::steady_clock::now() < deadline) {
-            const auto response = client.Get("/api/dcp/v4/metrics");
-            if (response && response->status == 200 &&
-                nlohmann::json::parse(response->body).at("tasks").at("records") == 0) {
+            const auto response = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/metrics");
+            if (response.response && response.response->statusCode == 200 &&
+                nlohmann::json::parse(response.response->body).at("tasks").at("records") == 0) {
                 return true;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -225,33 +225,33 @@ public:
     }
     ExecutionOutcome Execute(const BoundExecution& invocation)
     {
-        httplib::Client client("127.0.0.1", m_options.httpPort);
-        client.set_read_timeout(3, 0);
-        const auto submitted = client.Post(
+        dcp::test::HttpClient client("127.0.0.1", m_options.httpPort);
+        const auto submitted = client.Request(
+            brpc::HTTP_METHOD_POST,
             "/api/dcp/v4/plugins/" + invocation.target.pluginId + "/" + invocation.request.operation,
             invocation.request.inputData, "application/json"
         );
-        if (!submitted || submitted->status != 202) {
-            if (submitted && submitted->status == 503) {
+        if (!submitted.response || submitted.response->statusCode != 202) {
+            if (submitted.response && submitted.response->statusCode == 503) {
                 return ExecutionOutcome::Rejected(ExecutionCode::kUnavailable, "正式 HTTP 接纳容量不足");
             }
             return ExecutionOutcome::Failed(ExecutionCode::kNotFound, "正式 HTTP 接纳失败");
         }
-        const auto admitted = nlohmann::json::parse(submitted->body);
+        const auto admitted = nlohmann::json::parse(submitted.response->body);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
         while (std::chrono::steady_clock::now() < deadline) {
-            const auto response = client.Get(admitted.at("status_url").get<std::string>());
-            if (!response || response->status != 200) {
+            const auto response = client.Request(brpc::HTTP_METHOD_GET, admitted.at("status_url").get<std::string>());
+            if (!response.response || response.response->statusCode != 200) {
                 continue;
             }
-            const auto status = nlohmann::json::parse(response->body);
+            const auto status = nlohmann::json::parse(response.response->body);
             if (status.at("state") == "succeeded") {
-                const auto result = client.Get(admitted.at("result_url").get<std::string>());
-                if (!result || result->status != 200) {
+                const auto result = client.Request(brpc::HTTP_METHOD_GET, admitted.at("result_url").get<std::string>());
+                if (!result.response || result.response->statusCode != 200) {
                     return ExecutionOutcome::Failed(ExecutionCode::kInternal, "正式结果下载失败");
                 }
                 return ExecutionOutcome::Succeeded(
-                    execution_contract::PayloadEncoding::kJson, result->body, {},
+                    execution_contract::PayloadEncoding::kJson, result.response->body, {},
                     {invocation.target, invocation.request.operation,
                      status.at("execution_receipt").at("plugin_instance_id")}
                 );
@@ -559,14 +559,13 @@ protected:
             {"--platform_endpoint=" + workerOptions.rpcEndpoint, "--heartbeat_interval=20"},
             [&] { return ProjectedPluginInstance(masterOptions.projection.dbPath, m_endpoint); }
         ));
-        httplib::Client client("127.0.0.1", masterOptions.httpPort);
-        client.set_read_timeout(3, 0);
+        dcp::test::HttpClient client("127.0.0.1", masterOptions.httpPort);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
         bool discovered = false;
         while (std::chrono::steady_clock::now() < deadline) {
-            const auto response = client.Get("/api/dcp/v4/plugins/model.test.1");
-            if (response && response->status == 200) {
-                const auto release = nlohmann::json::parse(response->body).at("releases").at(0);
+            const auto response = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins/model.test.1");
+            if (response.response && response.response->statusCode == 200) {
+                const auto release = nlohmann::json::parse(response.response->body).at("releases").at(0);
                 EXPECT_FALSE(release.contains("source"));
                 EXPECT_FALSE(release.contains("adapter"));
                 EXPECT_EQ(release.at("package_digest"), m_descriptor.release.packageDigest);
@@ -576,17 +575,19 @@ protected:
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
         ASSERT_TRUE(discovered);
-        const auto submitted =
-            client.Post("/api/dcp/v4/plugins/model.test.1/model.invoke", R"({"value":47})", "application/json");
-        ASSERT_TRUE(submitted);
-        ASSERT_EQ(submitted->status, 202) << submitted->body;
-        const auto admitted = nlohmann::json::parse(submitted->body);
+        const auto submitted = client.Request(
+            brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/model.test.1/model.invoke", R"({"value":47})",
+            "application/json"
+        );
+        ASSERT_TRUE(submitted.response) << submitted.transportError;
+        ASSERT_EQ(submitted.response->statusCode, 202) << submitted.response->body;
+        const auto admitted = nlohmann::json::parse(submitted.response->body);
         std::optional<nlohmann::json> terminal;
         const auto finishDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
         while (std::chrono::steady_clock::now() < finishDeadline) {
-            const auto response = client.Get(admitted.at("status_url").get<std::string>());
-            if (response && response->status == 200) {
-                auto status = nlohmann::json::parse(response->body);
+            const auto response = client.Request(brpc::HTTP_METHOD_GET, admitted.at("status_url").get<std::string>());
+            if (response.response && response.response->statusCode == 200) {
+                auto status = nlohmann::json::parse(response.response->body);
                 if (status.at("state") == "succeeded" || status.at("state") == "failed") {
                     terminal = std::move(status);
                     break;
@@ -598,21 +599,21 @@ protected:
         if (!terminal) {
             return;
         }
-        const auto result = client.Get(admitted.at("result_url").get<std::string>());
-        ASSERT_TRUE(result);
+        const auto result = client.Request(brpc::HTTP_METHOD_GET, admitted.at("result_url").get<std::string>());
+        ASSERT_TRUE(result.response) << result.transportError;
         if (expectedFailure) {
             EXPECT_EQ(terminal->at("state"), "failed");
             EXPECT_EQ(terminal->at("error").at("external_code"), 17);
             EXPECT_EQ(terminal->at("error").at("diagnostics"), R"({"diagnostic":"test"})");
-            EXPECT_EQ(result->status, 409);
+            EXPECT_EQ(result.response->statusCode, 409);
             EXPECT_FALSE(terminal->contains("result_bytes"));
         } else {
             EXPECT_EQ(terminal->at("state"), "succeeded");
             EXPECT_EQ(terminal->at("execution_receipt").at("plugin_instance_id"), m_instanceId);
-            EXPECT_EQ(result->status, 200);
-            EXPECT_EQ(result->body, R"({"echo":{"value":47}})");
-            EXPECT_EQ(result->get_header_value("DCP-Plugin-Instance-Id"), m_instanceId);
-            EXPECT_EQ(result->get_header_value("Content-Type"), "application/json");
+            EXPECT_EQ(result.response->statusCode, 200);
+            EXPECT_EQ(result.response->body, R"({"echo":{"value":47}})");
+            EXPECT_EQ(result.response->HeaderValue("DCP-Plugin-Instance-Id"), m_instanceId);
+            EXPECT_EQ(result.response->HeaderValue("Content-Type"), "application/json");
             EXPECT_FALSE(terminal->contains("result"));
         }
         m_process.SignalStop();

@@ -1,3 +1,8 @@
+add_library(dcp_test_http_client STATIC ${PROJECT_SOURCE_DIR}/test/support/HttpClient.cpp)
+target_include_directories(dcp_test_http_client PUBLIC ${PROJECT_SOURCE_DIR}/test/support)
+target_compile_features(dcp_test_http_client PUBLIC cxx_std_17)
+target_link_libraries(dcp_test_http_client PUBLIC dcp::brpc PRIVATE dcp::warnings)
+
 
 # Platform 业务域测试构建配置
 # 测试 Master 配置、Worker 状态权威、任务客户端、路由作业、HTTP 和高可用场景。
@@ -58,28 +63,35 @@ dcp_add_gtest(dcp_platform_api_service_test
     MODULE platform LAYER integration
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/api/integration/PlatformHttpServiceTest.cpp
     INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
-    LIBS dcp_platform_application dcp_platform_node_transport dcp_platform_job_transport dcp_platform_execution_transport dcp_platform_api dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_plugin_application dcp::identity dcp::httplib dcp::brpc nlohmann_json::nlohmann_json
+    LIBS dcp_platform_application dcp_platform_node_transport dcp_platform_job_transport dcp_platform_execution_transport dcp_platform_api dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_plugin_application dcp::identity dcp_test_http_client dcp::brpc nlohmann_json::nlohmann_json
+)
+
+dcp_add_gtest(dcp_platform_api_route_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/api/unit/HttpRouteTest.cpp
+    INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
+    LIBS dcp_platform_api
 )
 
 dcp_add_gtest(dcp_platform_api_server_test
     MODULE platform LAYER unit
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/api/unit/HttpServerTest.cpp
     INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
-    LIBS dcp_platform_api dcp::httplib
+    LIBS dcp_platform_api dcp_test_http_client
 )
 
 dcp_add_gtest(dcp_platform_api_dependency_test
     MODULE platform LAYER unit
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/api/unit/HttpDependencyTest.cpp
     INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
-    LIBS dcp::httplib
+    LIBS dcp_test_http_client
 )
 
 dcp_add_gtest(dcp_platform_application_end_to_end_test
     MODULE platform LAYER system
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/application/system/PlatformEndToEndTest.cpp
     INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
-    LIBS dcp_platform_application dcp_platform_node_transport dcp_platform_job_transport dcp_platform_execution_transport dcp_platform_api dcp_plugin_application dcp::identity dcp_execution_codec dcp_protocol_node_control_v10 dcp_protocol_node_execution_v10 dcp_protocol_plugin_registration_v10 dcp::httplib dcp::brpc nlohmann_json::nlohmann_json SQLite::SQLite3
+    LIBS dcp_platform_application dcp_platform_node_transport dcp_platform_job_transport dcp_platform_execution_transport dcp_platform_api dcp_plugin_application dcp::identity dcp_execution_codec dcp_protocol_node_control_v10 dcp_protocol_node_execution_v10 dcp_protocol_plugin_registration_v10 dcp_test_http_client dcp::brpc nlohmann_json::nlohmann_json SQLite::SQLite3
 )
 
 add_custom_command(TARGET dcp_platform_application_end_to_end_test POST_BUILD
@@ -109,7 +121,7 @@ dcp_add_gtest(dcp_platform_execution_outcome_flow_test
     MODULE platform LAYER integration
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/execution/integration/ExecutionOutcomeFlowTest.cpp
     INCLUDES ${DCP_PLATFORM_TEST_INCLUDES}
-    LIBS dcp_platform_application dcp_platform_node_transport dcp_platform_job_transport dcp_platform_execution_transport dcp_platform_api dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_plugin_rpc dcp_plugin_registration_rpc dcp::identity dcp::httplib dcp_execution_codec dcp::brpc nlohmann_json::nlohmann_json
+    LIBS dcp_platform_application dcp_platform_node_transport dcp_platform_job_transport dcp_platform_execution_transport dcp_platform_api dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_plugin_rpc dcp_plugin_registration_rpc dcp::identity dcp_test_http_client dcp_execution_codec dcp::brpc nlohmann_json::nlohmann_json
 )
 
 dcp_add_gtest(dcp_platform_job_values_test
@@ -229,7 +241,7 @@ dcp_add_gtest(dcp_platform_application_test
     MODULE platform LAYER integration
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/application/integration/PlatformAppTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/test/support
-    LIBS dcp_platform_application dcp_plugin_application dcp::httplib dcp::identity dcp::brpc
+    LIBS dcp_platform_application dcp_plugin_application dcp_test_http_client dcp::identity dcp::brpc
         dcp_plugin_registration_rpc dcp_protocol_task_lifecycle_v10 dcp_execution_codec nlohmann_json::nlohmann_json pthread
 )
 set_tests_properties(dcp_platform_application_test PROPERTIES TIMEOUT 45)
@@ -300,7 +312,7 @@ dcp_add_gtest(dcp_platform_application_combined_lifecycle_test
     MODULE platform LAYER integration
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/application/integration/PlatformCombinedLifecycleTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/test/support
-    LIBS dcp_platform_application dcp::httplib)
+    LIBS dcp_platform_application dcp_test_http_client)
 
 dcp_add_gtest(dcp_platform_job_task_rpc_support_test
     MODULE platform LAYER unit

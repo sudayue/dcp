@@ -8,15 +8,17 @@ import math
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 
 
 def run_case(consumer, mode, root):
     path = root / mode
     path.mkdir()
     source = path / "request.json"
-    raw_input = b'{"NumThreads":1,"Boudnary":{}}'
+    raw_input = b' { "NumThreads" : 1, "Boudnary" : {} }\n'
     source.write_bytes(raw_input)
     output = path / "result.btl"
     state = {"submissions": 0, "cancellations": 0, "downloads": 0, "body": None, "paths": []}
@@ -57,12 +59,28 @@ def run_case(consumer, mode, root):
             body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
             if self.path.endswith("/cancel"):
                 state["cancellations"] += 1
+                if mode == "stalled_cancel":
+                    time.sleep(2)
                 self.reply(200, json.dumps({**accepted, "state": "cancelled"}).encode())
                 return
             state["submissions"] += 1
             state["body"] = body
             if mode == "rejected":
                 self.reply(503, b'{"error":"resource_exhausted"}')
+            elif mode == "lost_acceptance":
+                self.connection.close()
+                self.close_connection = True
+            elif mode == "redirect":
+                self.reply(302, b"", headers={"Location": "http://example.invalid/foreign-job"})
+            elif mode == "oversized_chunked":
+                self.send_response(202)
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                try:
+                    body = b"x" * (64 * 1024 + 1)
+                    self.wfile.write(f"{len(body):x}\r\n".encode() + body + b"\r\n0\r\n\r\n")
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
             elif mode == "oversized_metadata":
                 self.reply(202, b"x" * (64 * 1024 + 1))
             elif mode == "wrong_acceptance":
@@ -79,12 +97,29 @@ def run_case(consumer, mode, root):
             if self.path.endswith("/result"):
                 state["downloads"] += 1
                 headers = {"DCP-Plugin-Id": "dcp.acoustic", "DCP-Plugin-Version": "6.0.0",
-                           "DCP-Package-Digest": "b" * 64 if mode == "wrong_receipt" else "a" * 64,
+                           "DCP-Package-Digest": "b" * 64 if mode in ("wrong_receipt", "stalled_cancel") else "a" * 64,
                            "DCP-Operation": "solve_prepared_field", "DCP-Request-Id": request_id,
                            "DCP-Result-Encoding": "binary", "DCP-Result-Size": str(result_size),
                            "DCP-Plugin-Instance-Id": instance_id}
-                self.reply(200, field, "application/octet-stream", headers)
+                if mode == "slow_body":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(len(field)))
+                    for key, value in headers.items():
+                        self.send_header(key, value)
+                    self.end_headers()
+                    try:
+                        for value in field:
+                            self.wfile.write(bytes([value]))
+                            self.wfile.flush()
+                            time.sleep(0.04)
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                else:
+                    self.reply(200, field, "application/octet-stream", headers)
                 return
+            if mode == "slow_headers":
+                time.sleep(2)
             receipt = {key: accepted[key] for key in ("plugin_id", "version", "package_digest", "operation")}
             receipt["plugin_instance_id"] = instance_id
             value = {**accepted, "state": "succeeded", "result_size": result_size, "result_encoding": "binary",
@@ -105,9 +140,16 @@ def run_case(consumer, mode, root):
     thread = threading.Thread(target=server.serve_forever)
     thread.start()
     try:
-        result = subprocess.run([str(consumer), "--endpoint", f"http://127.0.0.1:{server.server_port}",
-            "--input", str(source), "--output", str(output), "--timeout-ms", "60" if mode == "timeout" else "2000",
+        started = time.monotonic()
+        timeout_ms = "60" if mode == "timeout" else "2000"
+        if mode in ("slow_headers", "slow_body"):
+            timeout_ms = "200"
+        result = subprocess.run([sys.executable, "-I", "-S", str(consumer),
+            "--endpoint", f"http://127.0.0.1:{server.server_port}",
+            "--input", str(source), "--output", str(output),
+            "--timeout-ms", timeout_ms,
             "--poll-ms", "10"], capture_output=True, text=True, timeout=5, check=False)
+        elapsed = time.monotonic() - started
         assert state["submissions"] == 1 and state["body"] == raw_input, (mode, state)
         allowed_paths = {"/api/dcp/v4/plugins/dcp.acoustic/solve_prepared_field", job_path,
                          job_path + "/result", job_path + "/cancel"}
@@ -124,7 +166,15 @@ def run_case(consumer, mode, root):
         else:
             assert result.returncode == 1 and json.loads(result.stderr)["error"], (mode, result.stdout, result.stderr)
             assert not output.exists(), mode
-            assert state["cancellations"] == (0 if mode in ("rejected", "oversized_metadata", "unsafe_job") else 1), (mode, state)
+            no_known_job = ("rejected", "oversized_metadata", "oversized_chunked", "unsafe_job",
+                            "lost_acceptance", "redirect")
+            assert state["cancellations"] == (0 if mode in no_known_job else 1), (mode, state)
+            if mode in ("slow_headers", "slow_body"):
+                assert elapsed < 1.2 and "超时" in json.loads(result.stderr)["error"], (mode, elapsed, result.stderr)
+                if mode == "slow_body":
+                    assert state["downloads"] == 1, (mode, state)
+            elif mode == "stalled_cancel":
+                assert elapsed < 1.8, (mode, elapsed)
     finally:
         server.shutdown()
         server.server_close()
@@ -139,6 +189,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="dcp-http-consumer-contract-") as directory:
         for case in ("valid", "wrong_acceptance", "wrong_urls", "unsafe_job", "wrong_job", "wrong_receipt",
                      "bad_wire", "nonfinite", "truncated",
-                     "oversized_metadata", "oversized_result", "failed", "expired", "rejected", "timeout"):
+                     "oversized_metadata", "oversized_result", "failed", "expired", "rejected", "timeout",
+                     "slow_headers", "slow_body", "lost_acceptance", "redirect", "oversized_chunked", "stalled_cancel"):
             run_case(args.consumer.resolve(), case, Path(directory))
-    print("普通 HTTP 消费者 15 场景通过：原文下发、有界读取、关联校验、BTL1、取消与禁止盲目重提")
+    print("普通 HTTP 消费者 21 场景通过：原 15 场景、慢速头/正文总期限、丢失回执、禁止重定向、分块读取额度与取消期限")

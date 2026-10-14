@@ -1,14 +1,32 @@
-/**
- * @file HttpDependencyTest.cpp
- * @brief cpp-httplib Conan/CMake 编译合同测试
- */
+/** @brief 原生 brpc HTTP 测试客户端区分 HTTP 响应和传输失败。 */
 
+#include <brpc/server.h>
 #include <gtest/gtest.h>
-#include <httplib.h>
 
-TEST(HttpDependencyTest, ConanTargetProvidesServerApi)
+#include "HttpClient.h"
+
+TEST(HttpDependencyTest, NativeHttpPreservesErrorResponsesAndSeparatesTransportFailure)
 {
-    httplib::Server server;
+    brpc::Server server;
+    ASSERT_EQ(server.Start("127.0.0.1:0", nullptr), 0);
+    const auto port = server.listen_address().port;
+    dcp::test::HttpClient client("127.0.0.1", port);
+    const auto healthy = client.Request(brpc::HTTP_METHOD_GET, "/health");
+    ASSERT_TRUE(healthy.response) << healthy.transportError;
+    EXPECT_EQ(healthy.transportErrorCode, 0);
+    EXPECT_EQ(healthy.response->statusCode, 200);
 
-    EXPECT_TRUE(server.is_valid());
+    const auto absent = client.Request(brpc::HTTP_METHOD_GET, "/missing-http-test-method");
+    ASSERT_TRUE(absent.response) << absent.transportError;
+    EXPECT_EQ(absent.transportErrorCode, 0);
+    EXPECT_EQ(absent.response->statusCode, 404);
+    EXPECT_FALSE(absent.response->body.empty());
+    EXPECT_FALSE(absent.response->HeaderValue("content-type").empty());
+
+    ASSERT_EQ(server.Stop(0), 0);
+    ASSERT_EQ(server.Join(), 0);
+    const auto unavailable = client.Request(brpc::HTTP_METHOD_GET, "/health");
+    EXPECT_FALSE(unavailable.response);
+    EXPECT_NE(unavailable.transportErrorCode, 0);
+    EXPECT_FALSE(unavailable.transportError.empty());
 }

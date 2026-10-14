@@ -1,0 +1,13 @@
+syntax = "proto2";
+package dcp.platform.http;
+option cc_generic_services = true;
+
+// 仅作为 brpc HTTP 服务注册的私有协议；业务数据使用原始 HTTP 正文。
+message HttpRequest {}
+message HttpResponse {}
+service api {
+  rpc default_method(HttpRequest) returns (HttpResponse);
+}
+service status {
+  rpc default_method(HttpRequest) returns (HttpResponse);
+}

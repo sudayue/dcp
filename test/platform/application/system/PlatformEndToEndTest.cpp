@@ -14,11 +14,11 @@
 #include <brpc/controller.h>
 #include <brpc/server.h>
 #include <gtest/gtest.h>
-#include <httplib.h>
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
 #include <unistd.h>
 
+#include "HttpClient.h"
 #include "application/PlatformApp.h"
 #include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
@@ -190,10 +190,10 @@ TEST_F(PlatformEndToEndTest, RuntimeProjectionTracksExactReleaseAndRejectsSecond
     PlatformApp contender(other);
     EXPECT_FALSE(contender.Start());
     EXPECT_EQ(Query(db, "SELECT ready FROM runtime_meta"), "1");
-    httplib::Client client("127.0.0.1", m_options.httpPort);
-    const auto directory = client.Get("/api/dcp/v4/plugins");
-    ASSERT_TRUE(directory);
-    EXPECT_EQ(directory->status, 200);
+    dcp::test::HttpClient client("127.0.0.1", m_options.httpPort);
+    const auto directory = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins");
+    ASSERT_TRUE(directory.response) << directory.transportError;
+    EXPECT_EQ(directory.response->statusCode, 200);
     m_master->Stop();
     EXPECT_EQ(Query(db, "SELECT ready FROM runtime_meta"), "0");
 }
@@ -259,12 +259,12 @@ TEST_F(PlatformEndToEndTest, MasterRestartDoesNotPretendToRecoverOldJobMetadata)
     });
     std::string error;
     ASSERT_TRUE(host.Start(error)) << error;
-    httplib::Client client("127.0.0.1", m_options.httpPort);
+    dcp::test::HttpClient client("127.0.0.1", m_options.httpPort);
     const auto waitDiscovered = [&client] {
         const auto limit = std::chrono::steady_clock::now() + 3s;
         while (std::chrono::steady_clock::now() < limit) {
-            const auto response = client.Get("/api/dcp/v4/plugins/test.binary");
-            if (response && response->status == 200) {
+            const auto response = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins/test.binary");
+            if (response.response && response.response->statusCode == 200) {
                 return true;
             }
             std::this_thread::sleep_for(5ms);
@@ -272,31 +272,34 @@ TEST_F(PlatformEndToEndTest, MasterRestartDoesNotPretendToRecoverOldJobMetadata)
         return false;
     };
     ASSERT_TRUE(waitDiscovered());
-    const auto submit = client.Post("/api/dcp/v4/plugins/test.binary/binary.copy", "bytes", "application/x-protobuf");
-    ASSERT_TRUE(submit);
-    ASSERT_EQ(submit->status, 202);
-    const auto admitted = Json::parse(submit->body);
+    const auto submit = client.Request(
+        brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/binary.copy", "bytes", "application/x-protobuf"
+    );
+    ASSERT_TRUE(submit.response) << submit.transportError;
+    ASSERT_EQ(submit.response->statusCode, 202);
+    const auto admitted = Json::parse(submit.response->body);
     const auto url = admitted.at("status_url").get<std::string>();
     bool succeeded = false;
     const auto deadline = std::chrono::steady_clock::now() + 2s;
     while (std::chrono::steady_clock::now() < deadline) {
-        const auto response = client.Get(url);
-        if (response && response->status == 200 && Json::parse(response->body).at("state") == "succeeded") {
+        const auto response = client.Request(brpc::HTTP_METHOD_GET, url);
+        if (response.response && response.response->statusCode == 200 &&
+            Json::parse(response.response->body).at("state") == "succeeded") {
             succeeded = true;
             break;
         }
         std::this_thread::sleep_for(2ms);
     }
     ASSERT_TRUE(succeeded);
-    const auto result = client.Get(admitted.at("result_url").get<std::string>());
-    ASSERT_TRUE(result);
-    EXPECT_EQ(result->body, "bytes");
+    const auto result = client.Request(brpc::HTTP_METHOD_GET, admitted.at("result_url").get<std::string>());
+    ASSERT_TRUE(result.response) << result.transportError;
+    EXPECT_EQ(result.response->body, "bytes");
     bool exited = false;
     const auto exitDeadline = std::chrono::steady_clock::now() + 3s;
     while (std::chrono::steady_clock::now() < exitDeadline) {
-        const auto metrics = client.Get("/api/dcp/v4/metrics");
-        if (metrics && metrics->status == 200) {
-            const auto snapshot = Json::parse(metrics->body);
+        const auto metrics = client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/metrics");
+        if (metrics.response && metrics.response->statusCode == 200) {
+            const auto snapshot = Json::parse(metrics.response->body);
             if (snapshot.at("tasks").at("records") == 0 && execution.ExecutionStates().empty()) {
                 exited = true;
                 break;
@@ -307,12 +310,12 @@ TEST_F(PlatformEndToEndTest, MasterRestartDoesNotPretendToRecoverOldJobMetadata)
     ASSERT_TRUE(exited) << "重启前应确认控制与执行账本的真实退出、通信尾部和确认完成";
     m_master->Stop();
     ASSERT_TRUE(m_master->Start());
-    const auto old = client.Get(url);
-    ASSERT_TRUE(old);
-    EXPECT_EQ(old->status, 404);
-    const auto oldResult = client.Get(admitted.at("result_url").get<std::string>());
-    ASSERT_TRUE(oldResult);
-    EXPECT_EQ(oldResult->status, 404);
+    const auto old = client.Request(brpc::HTTP_METHOD_GET, url);
+    ASSERT_TRUE(old.response) << old.transportError;
+    EXPECT_EQ(old.response->statusCode, 404);
+    const auto oldResult = client.Request(brpc::HTTP_METHOD_GET, admitted.at("result_url").get<std::string>());
+    ASSERT_TRUE(oldResult.response) << oldResult.transportError;
+    EXPECT_EQ(oldResult.response->statusCode, 404);
     EXPECT_TRUE(waitDiscovered());
     EXPECT_TRUE(host.Stop());
     EXPECT_TRUE(execution.Stop());

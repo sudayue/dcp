@@ -139,7 +139,7 @@ class TargetDependenciesTest(unittest.TestCase):
                     self.assertTrue(errors)
         for source in ("src/transport/TaskInvocationClient.cpp", "src/transport/TaskStream.cpp",
                        "src/plugins/framework/execution/PluginRuntimeRpc.cpp"):
-            for header in ("node_control_v10.pb.h", "node_execution_v10.pb.h", "task_control_v10.pb.h"):
+            for header in ("node_control_v10.pb.h", "node_execution_v10.pb.h", "task_control_v10.pb.h", "http_gateway.pb.h"):
                 with self.subTest(source=source, header=header):
                     self.assertTrue(CHECKER.layer_source_errors(ROOT / source, f'#include "{header}"'))
         self.assertEqual([], CHECKER.check_graph(graph_with_edges([
@@ -147,6 +147,18 @@ class TargetDependenciesTest(unittest.TestCase):
             ("dcp_plugin_rpc", "dcp_protocol_task_execution_v10"),
             ("dcp_platform_node_transport", "dcp_protocol_task_control_v10")
         ])))
+
+    def test_http_service_registration_proto_stays_private_to_platform_api(self):
+        target = "dcp_protocol_platform_http"
+        self.assertIn(target, CHECKER.PLATFORM_PROTOCOL)
+        self.assertIn(target, CHECKER.REQUIRED)
+        self.assertNotIn(target, CHECKER.SHARED_PROTOCOL)
+        self.assertEqual([], CHECKER.check_graph(graph_with_edges([
+            ("dcp_platform_application", "dcp_platform_api"),
+            ("dcp_platform_api", target), (target, "protobuf::libprotobuf")
+        ])))
+        self.assertEqual([], CHECKER.layer_source_errors(
+            ROOT / "src/platform/api/HttpServer.cpp", '#include "http_gateway.pb.h"'))
 
     def test_platform_composes_components_and_rejects_old_apps_and_business(self):
         for dependency in ("dcp_master_app", "dcp_worker_app", "dcp_standalone_core",
@@ -309,6 +321,8 @@ class TargetDependenciesTest(unittest.TestCase):
             for dependency in ("dcp::brpc", "brpc::brpc", "CONAN_LIB::brpc_brpc_brpc_RELEASE",
                                "/opt/lib/libbrpc.a", "/opt/lib/libprotobuf.so.32", "protobuf::libprotobuf",
                                "bthread", "butil", "-lbrpc", "-lprotobuf", "dcp_protocol_worker_v2", "dcp_protocol_common_v3", "dcp_protocol_plugin_v3",
+                               "dcp_protocol_platform_http", "dcp::protocol_platform_http",
+                               "/opt/lib/libdcp_protocol_platform_http.a", "-ldcp_protocol_platform_http",
                                 "dcp_execution_rpc_codec", "dcp_master_runtime",
                                "dcp_worker_rpc", "dcp_plugin_application"):
                 with self.subTest(core=core, dependency=dependency):

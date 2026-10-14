@@ -1,3 +1,6 @@
+dcp_compile_proto(http_gateway "${CMAKE_CURRENT_SOURCE_DIR}/api/protocol/http_gateway.proto")
+dcp_add_protocol_library(dcp_protocol_platform_http SOURCES ${DCP_http_gateway_PROTO_SRCS})
+
 dcp_compile_proto(node_control_v10 "${CMAKE_CURRENT_SOURCE_DIR}/node/protocol/node_control_v10.proto"
     IMPORT_DIRS "${PROJECT_SOURCE_DIR}/src/contracts/protocol"
     DEPENDS "${PROJECT_SOURCE_DIR}/src/contracts/protocol/plugin_registration_messages_v10.proto" "${PROJECT_SOURCE_DIR}/src/contracts/protocol/execution_types_v10.proto")
@@ -50,8 +53,8 @@ dcp_platform_library(dcp_platform_job_transport job/NodeExecutionClient.cpp job/
 target_link_libraries(dcp_platform_job_transport PUBLIC dcp_platform_job dcp_protocol_node_execution_v10 dcp_protocol_task_execution_v10 dcp_protocol_task_control_v10 dcp_protocol_workflow_v10 dcp_protocol_task_lifecycle_v10 dcp_execution_client dcp_platform_task_rpc_support dcp_platform_execution_rpc_support dcp_task_stream PRIVATE dcp_execution_codec dcp::brpc dcp::net dcp::log dcp::identity)
 dcp_platform_library(dcp_platform_execution_transport execution/NodeExecutionRpc.cpp execution/PluginInvocationRpc.cpp execution/PluginRegistrationRpc.cpp)
 target_link_libraries(dcp_platform_execution_transport PUBLIC dcp_platform_execution dcp_protocol_node_execution_v10 dcp_protocol_plugin_registration_v10 dcp_protocol_task_execution_v10 dcp_protocol_workflow_v10 dcp_protocol_task_lifecycle_v10 dcp_execution_client dcp_platform_task_rpc_support dcp_platform_execution_rpc_support dcp_task_stream PRIVATE dcp_execution_codec dcp_protocol_task_lifecycle_v10 dcp::brpc dcp::net dcp::log dcp::identity)
-dcp_platform_library(dcp_platform_api api/HttpServer.cpp api/HttpGateway.cpp)
-target_link_libraries(dcp_platform_api PUBLIC dcp_platform_job dcp_platform_node dcp_platform_execution_values PRIVATE dcp::httplib dcp::net dcp::log nlohmann_json::nlohmann_json)
+dcp_platform_library(dcp_platform_api api/HttpServer.cpp api/HttpGateway.cpp api/HttpRoute.cpp)
+target_link_libraries(dcp_platform_api PUBLIC dcp_platform_job dcp_platform_node dcp_platform_execution_values PRIVATE dcp_protocol_platform_http dcp::brpc dcp::net dcp::log nlohmann_json::nlohmann_json)
 dcp_platform_library(dcp_platform_application
     application/ControlRuntime.cpp application/ExecutionRuntime.cpp
     application/PlatformApp.cpp application/PlatformConfig.cpp application/PlatformGeneration.cpp)

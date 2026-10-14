@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""核验实际ARM目标、普通协议消费者及其动态依赖闭包；不能以宿主构建替代。"""
+"""核验 ARM ELF 依赖闭包及本机 Python 消费者合同；不能以宿主构建替代。"""
 import argparse
 import hashlib
 import json
 from pathlib import Path
+import platform
 import re
 import struct
 import subprocess
+import sys
 
 TARGETS = ("bin/dcp_platform", "bin/dcp_acoustic", "bin/dcp_model",
-           "test/FastAcoustic/dcp_fast_acoustic_http_consumer",
            "test/plugins/model/libtest_algo.so")
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def require_aarch64(path):
@@ -21,10 +23,27 @@ def require_aarch64(path):
         raise ValueError(f"不是有效的64位小端aarch64 ELF：{path}")
 
 
-def verify(build):
+def verify_consumer(consumer):
+    consumer = consumer.resolve(strict=True)
+    if not consumer.is_file() or consumer.suffix != ".py":
+        raise ValueError(f"消费者不是独立 Python 脚本：{consumer}")
+    digest = hashlib.sha256(consumer.read_bytes()).hexdigest()
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", str(ROOT / "test/FastAcoustic/system/test_http_consumer_contract.py"),
+         "--consumer", str(consumer)], capture_output=True, text=True, timeout=60, check=True
+    )
+    if hashlib.sha256(consumer.read_bytes()).hexdigest() != digest:
+        raise ValueError("消费者在合同执行期间变化，不能冻结产物证据")
+    return {"path": str(consumer), "sha256": digest, "python": platform.python_version(),
+            "machine": platform.machine(), "contract_output": result.stdout.strip()}
+
+
+def verify(build, consumer):
     metadata = json.loads((build / "dcp-build-metadata.json").read_text())
     if metadata["arch"] != "aarch64":
         raise ValueError("CMake目标不是aarch64")
+    if platform.machine().lower() not in ("aarch64", "arm64"):
+        raise ValueError("ARM 验收必须在原生或仿真的 aarch64 进程中执行")
     objects = set()
     for relative in TARGETS:
         target = (build / relative).resolve(strict=True)
@@ -40,7 +59,7 @@ def verify(build):
             dependency = Path(name).resolve(strict=True)
             require_aarch64(dependency)
             objects.add(dependency)
-    evidence = {"build": metadata, "targets": list(TARGETS), "elfs": []}
+    evidence = {"build": metadata, "targets": list(TARGETS), "elfs": [], "consumer": verify_consumer(consumer)}
     for path in sorted(objects):
         digest = hashlib.sha256()
         with path.open("rb") as stream:
@@ -50,10 +69,12 @@ def verify(build):
     output = build / "verification/aarch64-artifacts.json"
     output.parent.mkdir(exist_ok=True)
     output.write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n")
-    print(f"aarch64正式程序与消费者核验通过：{len(TARGETS)}个目标，{len(objects)}个ELF，证据{output}")
+    print(f"aarch64正式程序与 Python 消费者核验通过：{len(TARGETS)}个目标，{len(objects)}个ELF，证据{output}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, required=True)
-    verify(parser.parse_args().build_dir.resolve())
+    parser.add_argument("--consumer", type=Path, default=ROOT / "examples/FastAcoustic/HttpClientMain.py")
+    args = parser.parse_args()
+    verify(args.build_dir.resolve(), args.consumer)

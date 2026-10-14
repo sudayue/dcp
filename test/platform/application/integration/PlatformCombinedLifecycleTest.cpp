@@ -14,8 +14,8 @@
 #include <utility>
 
 #include <gtest/gtest.h>
-#include <httplib.h>
 
+#include "HttpClient.h"
 #include "application/PlatformApp.h"
 #include "support/PortUtils.h"
 
@@ -72,10 +72,10 @@ TEST_F(PlatformCombinedLifecycleTest, SuccessfulStartServesStatusAndStopIsIdempo
     PlatformApp app(options);
     ASSERT_TRUE(app.Start());
 
-    httplib::Client client("127.0.0.1", options.httpPort);
-    const auto response = client.Get("/status");
-    ASSERT_TRUE(response);
-    EXPECT_EQ(200, response->status);
+    dcp::test::HttpClient client("127.0.0.1", options.httpPort);
+    const auto response = client.Request(brpc::HTTP_METHOD_GET, "/status");
+    ASSERT_TRUE(response.response) << response.transportError;
+    EXPECT_EQ(200, response.response->statusCode);
 
     app.Stop();
     app.Stop();  // Stop 幂等
@@ -117,10 +117,10 @@ TEST_F(PlatformCombinedLifecycleTest, ConcurrentStopAndRestartWaitForTheSameDrai
     first.get();
     second.get();
     EXPECT_TRUE(restart.get());
-    httplib::Client client("127.0.0.1", options.httpPort);
-    const auto response = client.Get("/status");
-    ASSERT_TRUE(response);
-    EXPECT_EQ(response->status, 200);
+    dcp::test::HttpClient client("127.0.0.1", options.httpPort);
+    const auto response = client.Request(brpc::HTTP_METHOD_GET, "/status");
+    ASSERT_TRUE(response.response) << response.transportError;
+    EXPECT_EQ(response.response->statusCode, 200);
     app.Stop();
 }
 

@@ -44,7 +44,8 @@ TRANSPORT = {target for target, record in MODULE_ROLES.items() if record["role"]
 ASSEMBLY = {target for target, record in MODULE_ROLES.items() if record["role"] == "assembly"}
 MASTER = {"dcp_master", "dcp_master_app"}
 WORKER = {"dcp_worker", "dcp_worker_app"}
-PLATFORM_PROTOCOL = {"dcp_protocol_node_control_v10", "dcp_protocol_node_execution_v10", "dcp_protocol_task_control_v10"}
+PLATFORM_PROTOCOL = {"dcp_protocol_node_control_v10", "dcp_protocol_node_execution_v10", "dcp_protocol_task_control_v10",
+                     "dcp_protocol_platform_http"}
 SHARED_PROTOCOL = {
     "dcp_protocol_execution_types_v10",
     "dcp_protocol_plugin_registration_messages_v10", "dcp_protocol_plugin_registration_v10",
@@ -116,6 +117,7 @@ def is_rpc(target):
         or re.fullmatch(r"-l(?:brpc|bthread|butil|protobuf|protobuf-lite)", lowered) is not None
         or re.search(r"(^|/)lib(brpc|bthread|butil|protobuf|protobuf-lite)\.(a|so|dylib)(\.|$)", lowered) is not None
         or re.fullmatch(r"dcp_protocol_[a-z0-9_]+_v[0-9]+", lowered) is not None
+        or is_module_link(lowered, "protocol_platform_http")
         or lowered in {"dcp_execution_rpc_codec", "dcp::execution_rpc_codec", "dcp_execution_codec"}
     )
 
@@ -301,7 +303,8 @@ def layer_source_errors(path, source):
                                 dep_role in {"transport", "assembly"} or re.search(r"(?:^|/)(?:rpc|app|Rpc|App)/", include)):
             errors.append(f"运行时禁止依赖协议或应用实现：{path}: {include}")
         if owner in DATA | GENERIC_PLUGIN and (dependency in PLATFORM or
-                Path(include).name in {"node_control_v10.pb.h", "node_execution_v10.pb.h", "task_control_v10.pb.h"}):
+                Path(include).name in {"node_control_v10.pb.h", "node_execution_v10.pb.h", "task_control_v10.pb.h",
+                                       "http_gateway.pb.h"}):
             errors.append(f"公共能力/插件禁止包含平台内部实现或协议：{path}: {include}")
         if owner in PLATFORM and dependency in GENERIC_PLUGIN:
             errors.append(f"平台禁止包含插件宿主实现：{path}: {include}")

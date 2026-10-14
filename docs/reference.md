@@ -79,18 +79,35 @@ src/plugins/FastAcoustic/src/   已准备断面执行、常驻求解池、快照
 模板为 `config/platform.yaml`，安装后位于 `conf/platform.yaml`。combined 使用两端口（HTTP、节点 RPC）；
 control 使用同样两端口；execution 只监听节点 RPC，并显式配置远端 control_endpoint。
 节点 RPC 地址须固定且可反连，控制角色的 HTTP 与 RPC 不能使用同一个端口。
+北向监听采用 brpc 1.18 原生 HTTP/1.1 普通服务注册与渐进接收；同一个独立 Server 登记 api/status 两个 default_method，
+DCP 按原始路径和方法分派，不使用 REST 映射，现有 HTTP v4 URL 不变。不注册内部 RPC 服务和内建页面。
+本轮实际验证范围见 verification.md。
+没有新增协议前置代理；两个 Server 共享进程 bthread 调度，platform.rpc_threads 只是工作线程提示，
+HTTP Server 不额外增加提示，不能将其解释为 HTTP/RPC 独占线程池或隔离容量。
 
 `platform.jobs/results/dispatch/http` 分别控制作业保留、结果存储、根派发与北向请求容量；
 `platform.registration` 控制执行节点登记；`platform.plugin_rpc` 已随插件反向探测移除，
 整个旧配置块（含 null、空对象或任何旧字段）均拒绝加载。`platform.node_rpc` 控制控制到执行节点的连接、任务通信和节点 Probe 超时，
 `plugin_heartbeat_timeout` 控制插件租约。
 期限和容量必须正且有界，队列字节不少于单请求输入，单结果不超过总结果预算，
-HTTP 读取预算不少于单请求上限。节点 Probe 超时超过 int 毫秒范围时拒绝配置并报告 platform.node_rpc。
+HTTP 接收预留与应用处理预算不少于单请求上限。节点 Probe 超时超过 int 毫秒范围时拒绝配置并报告 platform.node_rpc。
+platform.http.max_concurrency 分别控制 Plugins、Jobs、Download 的应用接纳，探针不占业务额度；
+brpc 在请求头阶段进入回调，先校验路径、方法与头，再取得入口许可并安装读取器；应用接纳不足返回 503。
+Download 的入口额度在回调及首块准备结束、通知请求完成前归还；实际流式发送期间由
+platform.results.max_downloads（默认 16）的 FileLease 许可持续限制，两者不是同一个容量。
+worker_threads、max_queued_requests 已移除，
+显式配置（包括 null）返回中文迁移错误，不把原线程数或排队长度直接换算为接纳上限。
+receive_timeout 为从请求头进入 DCP 起算的正文接收绝对期限，默认 60000 毫秒，持续收到字节不延长。
+所有角色的显式 receive_timeout 必须为正整数且不超过 int 范围，null 报中文错误；直接 Options 的 HTTP 数值策略按控制能力校验。
+idle_timeout、download_timeout 均以毫秒配置，必须为正且不超过 int 范围；
+idle_timeout 必须为整数秒。execution 不校验它不使用的其他 HTTP 数值策略。
 
 | 配置 | 默认 |
 |---|---:|
-| platform.max_input_size / http.payload_max_size | 16 MiB |
-| platform.http.worker_threads / max_queued_requests | 32 / 256 |
+| platform.max_input_size / http.payload_max_size | 64 MiB |
+| platform.http.max_concurrency | 每入口组 32 |
+| platform.http.max_buffered_payload_size | 256 MiB |
+| platform.http.receive_timeout / idle_timeout / download_timeout | 60000 / 60000 / 120000 毫秒 |
 | platform.jobs.max_admitted_jobs / result_retention | 10000 / 一小时 |
 | platform.results.max_total_size / max_result_size | 1 GiB / 256 MiB |
 | platform.results.min_free_size / max_downloads | 256 MiB / 16 |
@@ -199,16 +216,27 @@ POST /api/dcp/v4/plugins/{plugin}/{operation}
 | Content-Type | `application/x-protobuf` 或 `application/json` |
 
 旧提交元数据头已删除，发布选择和预算由平台建立。平台生成 request_id，
-`platform.invocation.timeout` 默认 120000；期限从 HTTP 入口开始。
+`platform.invocation.timeout` 默认 120000；期限从完整正文进入业务处理时起计时，接收阶段不计入该应用期限。
 插件使用规范 PluginId，声学还支持 acoustic 别名；仅已启用 Public 操作可作为根调用。
 结果预算来自支持实际输入的最高发布实例容量，并受平台单结果上限约束。
-Content-Type 缺失/重复返回400，不支持或与操作输入编码不匹配返回415。
+Content-Type 缺失或空值返回 400；合并重复值等无法解析成单一受支持类型，或与操作输入编码不匹配，返回 415。
 
 接纳返回 202，包含 `job_id/request_id/state`、冻结的发布/操作、`result_retention`、
 `status_url/result_url`。接纳前预留元数据和输出额度；队列满或容量不足回滚此次预留，
 返回 503，已有有效结果继续可用。输入非法为 400，无匹配在线发布为 404，内部错误为 500。
 错误响应为 `{"error":{"code":"...","message":"..."}}`。
-HTTP 读取体超限为 413，共享读取预算不足为 503；platform.http.max_buffered_payload_size 默认 64 MiB，须不少于 payload_max_size。提交头在 body 到达前校验；请求体仅支持未压缩字节（identity），压缩编码返回 415。平台不会解析业务字节、转成 Base64 或自动重发计算。
+DCP 在请求头阶段检查单请求应用上限，已知 Content-Length 超限返回 413，预留声明长度并预分配正文缓冲；
+chunked 按实际接收增量检查与申请预算，不提前预留完整单请求上限。
+头阶段共享预算不足返回 503；platform.http.max_buffered_payload_size 默认 256 MiB，须不少于 payload_max_size。
+回调先校验头，再渐进接收；请求体仅支持未压缩字节（identity），压缩编码返回 415。
+正文预算包含接收预留、DCP 正文与适配尾部，不包含 brpc/socket 缓冲和字符串扩容暂态，不构成进程 RSS 硬上限。
+进程 max_body_size 至少 512 MiB 以兼顾内部 RPC，brpc 1.18 解析器的有效限制由该全局值决定；
+它不等同于 HTTP 的 64 MiB 应用上限。完整正文结束、读取成功且长度匹配后才移动交付业务；
+读中超限、预算不足、截断、解析失败、接收超时或停止断连，不提交部分正文，也不保证完整 413/503 响应。
+receive_timeout 控制从请求头进入 DCP 起算的接收绝对期限，idle_timeout 只控制连接空闲；业务期限完整接收后起算。
+平台直接构建原始正文并移动交付，不解析业务字节、转成 Base64、重新序列化或自动重发计算。
+brpc 原生解析对未知方法或接收失败可能直接关闭连接，
+客户端不能以连接关闭证明提交未接纳，也不能盲目重试执行。
 
 ### 4.3 查询状态
 
@@ -231,7 +259,11 @@ GET /api/dcp/v4/jobs/{job_id}/result
 
 成功返回 200 和原始业务字节；`Content-Type` 与结果编码一致。
 `DCP-Result-Encoding/Size`（长度为字节）、发布字段、请求标识及 `DCP-Plugin-Instance-Id` 回显实际合同。
-结果文件按有限块发送，读取错误会中断传输，不能把截断数据解释为成功结果。
+结果文件通过 chunked 编码按有限块发送，DCP-Result-Size 是完整业务字节长度；
+download_timeout 限制实际发送尾部，持续低速也会超时。首块读取错误可返回 500，
+发送开始后的读取错误或下载超期可能断连，也可能正常结束 chunked 但只交付短正文。
+客户端必须按 DCP-Result-Size 核对完整业务字节长度，不能只凭 HTTP 200 或 chunked 结束解释为成功；
+读取租约及下载许可一直保留到真实发送尾部结束。
 HEAD 可获取相同元数据，响应无主体。
 
 | 情况 | HTTP |
@@ -239,7 +271,7 @@ HEAD 可获取相同元数据，响应无主体。
 | 未完成或失败 Job | 409，返回有限 Job 状态 |
 | 成功保留期已过，墓碑仍在 | 410 `result_expired` |
 | 下载并发已满 | 503 `resource_exhausted` |
-| 文件读取/存储故障 | 500 `storage_error`，或已开始下载后连接中断 |
+| 文件读取/存储故障 | 500 `storage_error`，或已开始下载后连接中断/短正文；长度核验失败 |
 | 未知 Job、墓碑已清理、控制节点重启后的旧 Job | 404 |
 
 成功保留期在接纳时固定，从发布完成计时；容量压力不会提前淘汰。
@@ -342,7 +374,8 @@ datasets、case_timeout、calculation_result_memory_size 已移除；外部 Mode
 有界 JSON 解析和 JSON/protobuf/Binary 正文快照由公共插件框架提供，物理字段与 BTL1 仍归 FastAcoustic。
 
 输入上限60MiB、结果32MiB、网格400万值；正文、DOM和原核工作共同服从256MiB预算。
-HTTP正文上限64MiB、总缓冲256MiB；平台默认派发窗口4，实际并发仍由执行准入决定。
+HTTP 单正文应用上限 64 MiB、接收预留与 DCP 正文处理预算 256 MiB；brpc/socket 缓冲不在该预算内。
+平台默认派发窗口4，实际并发仍由执行准入决定。
 插件计时包括input_parse_ms、solve_ms、result_encode_ms、total_ms与实际线程数。
 客户端HTTP耗时包含服务端等待；本轮只记录，不设置性能通过门槛。
 

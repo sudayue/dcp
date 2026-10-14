@@ -6,31 +6,27 @@
 #include <string>
 
 namespace dcp {
-/**
- * @brief 北向 HTTP 监听与资源上限配置
- *
- * 两项上限共同约束停机排空时延：cpp-httplib 的 `ThreadPool::shutdown()` 只置停止标志，
- * 工作线程仍会先排空已排队任务再退出，且未提供丢弃已排队任务的接口。因此 `Join()`
- * 的最坏时延只能由队列上限前置收敛：
- *
- *     Join() 最坏时延 ≈ maxQueuedRequests / workerThreads × 单请求最坏时延
- *
- * 请求读写受连接超时限制；下载分段读取，但持续低速传输可能延长排空时间。
+/** @brief 独立 brpc HTTP 监听及应用接纳、正文和实际传输尾部的资源策略。
+ * brpc 普通服务在请求头阶段进入回调，DCP 渐进接收原始正文，并在完整接收成功后交付业务处理器。
+ * 正文预算覆盖接收预留与 DCP 拥有的处理尾部，不包含框架/socket 缓冲，也不构成进程 RSS 硬上限。
+ * HTTP 与内部 RPC 共享进程 bthread 调度；接纳上限不表示独占线程或排队容量。
  */
 struct HttpServerOptions
 {
-    /// 请求处理线程池大小，必须大于 0；元数据处理与下载共享这一有限线程池。
-    int workerThreads = 32;
+    /// Plugins、Jobs、Download 各入口组的应用接纳上限；探针不占业务额度。
+    std::size_t maxConcurrency = 32;
     /// 监听地址；默认绑定全部网卡，隔离部署建议 127.0.0.1 配合反向代理/防火墙
     std::string listenAddress = "0.0.0.0";
-    /// 待处理请求上限；必须大于 0（cpp-httplib 中 0 表示不限制，会使 Join 排空无界）
-    std::size_t maxQueuedRequests = 256;
-    /// 单请求体字节上限；必须大于 0（cpp-httplib 默认 100 MiB，不是本项目的内存预算）
+    /// 单请求正文上限；已知长度在请求头阶段检查，chunked 按实际长度检查，不是框架解析上限。
     std::size_t payloadMaxLength = 64 * 1024 * 1024;
-    /// 监听线程就绪握手期限；失败后同步撤销绑定。
-    std::chrono::milliseconds listenReadyTimeout{5000};
-    /// 所有正在读取/适配的请求体共用的字节预算。
+    /// 接收预留和 DCP 正文处理共用的逻辑字节预算，持有至正文移交或处理尾部结束。
     std::size_t maxBufferedPayloadSize = 256 * 1024 * 1024;
+    /// 从请求头进入 DCP 回调起算的正文接收绝对期限，单位毫秒；持续收到数据不延长期限。
+    std::chrono::milliseconds receiveTimeout{60000};
+    /// 连接空闲期限，单位毫秒；必须为正整数秒，不保证持续低速上传的总时长。
+    std::chrono::milliseconds idleTimeout{60000};
+    /// 结果下载真实发送尾部的绝对期限，单位毫秒；读取租约保留到尾部结束。
+    std::chrono::milliseconds downloadTimeout{120000};
 };
 
 }  // namespace dcp

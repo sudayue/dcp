@@ -25,21 +25,18 @@ target_compile_definitions(dcp_fast_acoustic_executor_test PRIVATE
     DCP_FAST_ACOUSTIC_PLUGIN_VERSION="${PROJECT_VERSION}"
     DCP_FAST_ACOUSTIC_FIXTURE_DIRECTORY="${PROJECT_SOURCE_DIR}/test/FastAcoustic/reference")
 
-add_executable(dcp_fast_acoustic_http_consumer EXCLUDE_FROM_ALL
-    ${PROJECT_SOURCE_DIR}/examples/FastAcoustic/HttpClientMain.cpp)
-target_link_libraries(dcp_fast_acoustic_http_consumer PRIVATE
-    httplib::httplib nlohmann_json::nlohmann_json dcp::warnings)
+set(DCP_FAST_ACOUSTIC_HTTP_CONSUMER ${PROJECT_SOURCE_DIR}/examples/FastAcoustic/HttpClientMain.py)
 dcp_add_script_test(NAME dcp_fast_acoustic_http_consumer_contract_test
     COMMAND ${DCP_PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/system/test_http_consumer_contract.py
-        --consumer $<TARGET_FILE:dcp_fast_acoustic_http_consumer>
-    BUILD_TARGETS dcp_fast_acoustic_http_consumer MODULE fast_acoustic LAYER system TIMEOUT 60)
+        --consumer ${DCP_FAST_ACOUSTIC_HTTP_CONSUMER}
+    MODULE fast_acoustic LAYER system TIMEOUT 60)
 
 foreach(topology combined control_execution multi_node)
     dcp_add_script_test(NAME dcp_fast_acoustic_http_${topology}_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/system/test_fast_acoustic_http.py
             --platform $<TARGET_FILE:dcp_platform> --plugin $<TARGET_FILE:dcp_fast_acoustic_plugin>
-            --consumer $<TARGET_FILE:dcp_fast_acoustic_http_consumer> --topology ${topology}
+            --consumer ${DCP_FAST_ACOUSTIC_HTTP_CONSUMER} --topology ${topology}
             --reference $<TARGET_FILE:dcp_fast_acoustic_local_reference>
-        BUILD_TARGETS dcp_platform dcp_fast_acoustic_plugin dcp_fast_acoustic_http_consumer dcp_fast_acoustic_local_reference
+        BUILD_TARGETS dcp_platform dcp_fast_acoustic_plugin dcp_fast_acoustic_local_reference
         MODULE fast_acoustic LAYER system TIMEOUT 120)
 endforeach()

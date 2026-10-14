@@ -12,6 +12,23 @@ PlatformOptions 的角色能力规则同时用于配置校验与 PlatformApp 装
 | api | HttpServer/HttpGateway 处理 HTTP v4，直接读取各职责的只读快照 |
 | projection | NodeProjection 消费完整节点快照并重试 RuntimeDb 运维写入，数据库不参与调度 |
 
+北向 HTTP 使用独立 brpc HTTP Server，与内部 RPC 保持两端口和各自监听生命周期。
+HttpServer 拥有按值请求/响应处理器，借用 ControlRuntime 中先构造、后析构的 HttpGateway；
+空服务 Proto 仅在 api/protocol 适配层用于注册，Gateway 只处理业务值与 JSON。
+采用 brpc 1.18 普通服务注册和渐进接收，不增加协议代理。同一个 HTTP Server 登记 api/status 两个 default_method 入口，
+DCP 按原始 URL 分派，客户端 HTTP v4 路径不变，不使用 REST 映射。
+请求头阶段按 Plugins、Jobs、Download 入口组分别接纳，完整接收成功后才交付业务，探针不占业务额度。
+Download 的回调及首块准备结束后归还入口额度；FileLease 下载许可持续覆盖发送尾部，
+platform.results.max_downloads 默认 16，与入口组接纳上限分别控制容量。
+旧 HTTP 工作线程和待处理队列配置已移除；receive_timeout 恢复为从请求头进入 DCP 起算的正文接收绝对期限。
+两个 Server 共享进程 bthread 调度，rpc_threads 仅为提示，HTTP Server 不另行增加工作线程提示。
+单正文应用上限 64 MiB；已知长度头阶段校验并预留声明长度，chunked 按实际增量申请 256 MiB 共享逻辑正文预算。
+预算覆盖接收预留与 DCP 正文处理尾部，不含 brpc/socket 缓冲或字符串扩容暂态，不构成进程 RSS 硬上限。
+进程 max_body_size 至少 512 MiB，兼顾内部 RPC，是独立的框架解析限制，不能按 HTTP 应用上限降低。
+接收默认绝对期限 60 秒，持续收到数据不延长；超限、接收超时或停止不提交部分正文。
+原始正文直接构建并移动交付，无新增业务解析或格式转换；业务期限完整接收后起算。下载使用 chunked，并有实际发送期限。
+读取租约与下载许可覆盖真实发送尾部，停止仍等待实际尾部，不能以 brpc 完成回调证明下载排空。
+
 Job 先查询根合同、预留结果空间，再冻结任务树并复核，最后入队。JobService 直接调用同域 TaskCoordinator。
 合同查询明确返回完整操作、合同不存在或实例容量不支持；不预留槽位，也不把暂时忙碌解释为合同缺失。
 根/子任务共用目标绑定入口，统一建立 任务绑定、节点预留及 Compute 信用，预留都由任务 Binding 持有；

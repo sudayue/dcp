@@ -100,6 +100,32 @@ class BuildDeliveryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             checker.require_aarch64(target)
 
+    def test_arm_python_consumer_requires_existing_script(self):
+        checker = load_module("dcp_arm_consumer_missing", ROOT / "scripts/ci/check-aarch64-artifacts.py")
+        with self.assertRaises(FileNotFoundError):
+            checker.verify_consumer(self.root / "missing.py")
+        consumer = self.root / "consumer.cpp"
+        consumer.write_text("int main() {}")
+        with self.assertRaises(ValueError):
+            checker.verify_consumer(consumer)
+
+    def test_arm_python_consumer_records_isolated_execution_and_rejects_changes(self):
+        checker = load_module("dcp_arm_consumer", ROOT / "scripts/ci/check-aarch64-artifacts.py")
+        consumer = self.root / "consumer.py"
+        consumer.write_text("print('标准库消费者')")
+        with mock.patch.object(checker.subprocess, "run", return_value=mock.Mock(stdout="合同通过")) as runner:
+            evidence = checker.verify_consumer(consumer)
+            self.assertEqual(evidence["contract_output"], "合同通过")
+            self.assertEqual(len(evidence["sha256"]), 64)
+            self.assertEqual(runner.call_args.args[0][:3], [sys.executable, "-I", "-S"])
+
+        def change_consumer(*_args, **_kwargs):
+            consumer.write_text("print('变更后的消费者')")
+            return mock.Mock(stdout="合同通过")
+
+        with mock.patch.object(checker.subprocess, "run", side_effect=change_consumer), self.assertRaises(ValueError):
+            checker.verify_consumer(consumer)
+
     def prepare_bootstrap(self):
         for name in ["scripts/build/prepare_dependencies.sh", "conan/CONAN_VERSION"]:
             target = self.root / name

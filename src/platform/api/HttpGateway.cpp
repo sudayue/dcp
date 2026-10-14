@@ -1,22 +1,18 @@
-
 #include "HttpGateway.h"
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cstdint>
 #include <exception>
 #include <iterator>
 #include <map>
-#include <optional>
+#include <stdexcept>
+#include <string>
 #include <string_view>
 #include <utility>
 
-#include <httplib.h>
 #include <nlohmann/json.hpp>
 
-#include "HttpServer.h"
-#include "contracts/ValueFormat.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "job/JobService.h"
@@ -28,19 +24,8 @@ using Json = nlohmann::json;
 using execution_contract::ExecutionCall;
 using execution_contract::ExecutionCode;
 using execution_contract::PayloadEncoding;
-constexpr std::string_view kPluginsPath = "/api/dcp/v4/plugins";
 constexpr std::string_view kJobsPrefix = "/api/dcp/v4/jobs/";
-constexpr std::size_t kDownloadChunkBytes = 64 * 1024;
 
-std::string LowerAscii(std::string value)
-{
-    for (auto& character : value) {
-        if (character >= 'A' && character <= 'Z') {
-            character = static_cast<char>(character + ('a' - 'A'));
-        }
-    }
-    return value;
-}
 std::string Dump(const Json& value)
 {
     return value.dump(-1, ' ', false, Json::error_handler_t::replace);
@@ -55,12 +40,6 @@ GatewayHttpResponse Reply(int status, const Json& body)
 GatewayHttpResponse Error(int status, const std::string& code, const std::string& message)
 {
     return Reply(status, {{"error", {{"code", code}, {"message", message}}}});
-}
-GatewayHttpResponse MethodNotAllowed(const std::string& allowed)
-{
-    auto response = Error(405, "method_not_allowed", "该接口不支持此 HTTP 方法");
-    response.headers.emplace_back("Allow", allowed);
-    return response;
 }
 std::string_view EncodingName(PayloadEncoding encoding)
 {
@@ -213,63 +192,6 @@ Json JobJson(const JobRecord& record)
     return output;
 }
 
-std::variant<PayloadEncoding, GatewayHttpResponse> ReadContentEncoding(const GatewayHttpRequest& request)
-{
-    std::optional<std::string> contentType;
-    for (const auto& [name, value] : request.headers) {
-        if (LowerAscii(name) != "content-type") {
-            continue;
-        }
-        if (contentType || value.size() > 512) {
-            return Error(400, "invalid_argument", "Content-Type 重复或过长");
-        }
-        contentType = LowerAscii(value);
-    }
-    if (!contentType) {
-        return Error(400, "invalid_argument", "提交缺少 Content-Type");
-    }
-    if (*contentType == "application/json" || *contentType == "application/json; charset=utf-8") {
-        return PayloadEncoding::kJson;
-    }
-    if (*contentType == "application/x-protobuf") {
-        return PayloadEncoding::kProtobuf;
-    }
-    if (*contentType == "application/octet-stream") {
-        return PayloadEncoding::kBinary;
-    }
-    return Error(415, "unsupported_media_type", "Content-Type 不支持");
-}
-void WriteResponse(GatewayHttpResponse output, httplib::Response& response)
-{
-    response.status = output.status;
-    for (const auto& [name, value] : output.headers) {
-        response.set_header(name, value);
-    }
-    if (!output.result) {
-        response.set_content(std::move(output.body), output.contentType);
-        return;
-    }
-    auto lease = std::shared_ptr<JobResultLease>(std::move(output.result));
-    response.set_content_provider(
-        lease->Size(), output.contentType,
-        [lease](std::size_t offset, std::size_t length, httplib::DataSink& sink) {
-            std::array<char, kDownloadChunkBytes> buffer{};
-            std::size_t sent = 0;
-            while (sent < length) {
-                std::size_t read = 0;
-                std::string error;
-                if (!lease->Read(offset + sent, buffer.data(), std::min(buffer.size(), length - sent), read, error) ||
-                    read == 0 || !sink.write(buffer.data(), read)) {
-                    lease->MarkReadFailed();
-                    ERRLOG("结果下载未完成：%s", error.c_str());
-                    return false;
-                }
-                sent += read;
-            }
-            return true;
-        }
-    );
-}
 }  // namespace
 
 HttpGateway::HttpGateway(
@@ -286,142 +208,72 @@ HttpGateway::HttpGateway(
         throw std::invalid_argument("HTTP 调用期限和结果上限必须为正数");
     }
 }
-void HttpGateway::RegisterRoutes(HttpServer& server)
-{
-    server.HandlePost(
-        R"(/api/dcp/v4/plugins/[^/]+/[^/]+)",
-        [this](const httplib::Request& request, httplib::Response& response, const HttpServer::BodyReader& reader) {
-            GatewayHttpRequest input;
-            input.receivedAt = JobTimePoint::clock::now();
-            input.headers.assign(request.headers.begin(), request.headers.end());
-            input.method = request.method;
-            input.path = request.path;
-            auto encoding = ReadContentEncoding(input);
-            if (auto* error = std::get_if<GatewayHttpResponse>(&encoding)) {
-                WriteResponse(std::move(*error), response);
-                return;
-            }
-            auto body = reader();
-            if (!body) {
-                return;
-            }
-            input.body = *body;
-            WriteResponse(Handle(input), response);
-        }
-    );
-    server.HandleAllMethods(R"(/api/dcp/v4/.*)", [this](const httplib::Request& request, httplib::Response& response) {
-        GatewayHttpRequest input;
-        input.receivedAt = JobTimePoint::clock::now();
-        input.method = request.method;
-        input.path = request.path;
-        input.body = request.body;
-        input.headers.assign(request.headers.begin(), request.headers.end());
-        auto output = Handle(input);
-        WriteResponse(std::move(output), response);
-    });
-}
-GatewayHttpResponse HttpGateway::Handle(const GatewayHttpRequest& request)
+GatewayHttpResponse HttpGateway::Handle(GatewayHttpRequest request)
 {
     try {
-        const std::string_view path = request.path;
-        if (path == "/api/dcp/v4/metrics") {
-            if (request.method != "GET" && request.method != "HEAD") {
-                return MethodNotAllowed("GET, HEAD");
+        const auto& route = request.route;
+        switch (route.action) {
+            case HttpAction::kMetrics: {
+                const auto storage = (m_queries.results ? m_queries.results() : JobResultStoreSnapshot{});
+                const auto tasks = (m_queries.tasks ? m_queries.tasks() : TaskCoordinatorSnapshot{});
+                const auto payload = (m_queries.payload ? m_queries.payload() : PlatformPayloadStatistics{});
+                const auto delivery = m_queries.delivery ? m_queries.delivery() : NodeTaskDeliverySnapshot{};
+                return Reply(
+                    200, {{"tasks",
+                           {{"root_trees", tasks.rootTrees},
+                            {"records", tasks.taskRecords},
+                            {"active_calls", tasks.activeCalls},
+                            {"compute_invocations", tasks.computeInvocations},
+                            {"awaiting_execution_exit", tasks.awaitingExecutionExit},
+                            {"unknown_executions", tasks.unknownExecutions},
+                            {"returned_executions", tasks.returnedExecutions},
+                            {"cancelling_executions", tasks.cancellingExecutions}}},
+                          {"delivery",
+                           {{"queued", delivery.queued},
+                            {"offered", delivery.offered},
+                            {"receiving", delivery.receiving},
+                            {"authorized", delivery.authorized},
+                            {"execution_claimed", delivery.executionClaimed},
+                            {"cancelled", delivery.cancelled},
+                            {"result_received", delivery.resultReceived},
+                            {"reported", delivery.reported},
+                            {"pending_confirmations", delivery.pendingConfirmations},
+                            {"waiting_fetch", delivery.waitingFetch}}},
+                          {"payload",
+                           {{"cached_size", payload.cachedSize},
+                            {"reserved_size", payload.reservedSize},
+                            {"registered_files", payload.registeredFiles},
+                            {"active_reads", payload.activeReads}}},
+                          {"worker_projection",
+                           {{"available", (m_queries.projectionAvailable && m_queries.projectionAvailable())},
+                            {"converged", (m_queries.projectionConverged && m_queries.projectionConverged())}}},
+                          {"result_store",
+                           {{"used_size", storage.usedSize},
+                            {"reserved_size", storage.reservedSize},
+                            {"entries", storage.entries},
+                            {"active_downloads", storage.activeReaders},
+                            {"cleanup_failures", storage.cleanupFailures},
+                            {"download_failures", storage.readFailures},
+                            {"cleanup_failed", storage.cleanupFailed}}}}
+                );
             }
-            const auto storage = (m_queries.results ? m_queries.results() : JobResultStoreSnapshot{});
-            const auto tasks = (m_queries.tasks ? m_queries.tasks() : TaskCoordinatorSnapshot{});
-            const auto payload = (m_queries.payload ? m_queries.payload() : PlatformPayloadStatistics{});
-            const auto delivery = m_queries.delivery ? m_queries.delivery() : NodeTaskDeliverySnapshot{};
-            return Reply(
-                200, {{"tasks",
-                       {{"root_trees", tasks.rootTrees},
-                        {"records", tasks.taskRecords},
-                        {"active_calls", tasks.activeCalls},
-                        {"compute_invocations", tasks.computeInvocations},
-                        {"awaiting_execution_exit", tasks.awaitingExecutionExit},
-                        {"unknown_executions", tasks.unknownExecutions},
-                        {"returned_executions", tasks.returnedExecutions},
-                        {"cancelling_executions", tasks.cancellingExecutions}}},
-                      {"delivery",
-                       {{"queued", delivery.queued},
-                        {"offered", delivery.offered},
-                        {"receiving", delivery.receiving},
-                        {"authorized", delivery.authorized},
-                        {"execution_claimed", delivery.executionClaimed},
-                        {"cancelled", delivery.cancelled},
-                        {"result_received", delivery.resultReceived},
-                        {"reported", delivery.reported},
-                        {"pending_confirmations", delivery.pendingConfirmations},
-                        {"waiting_fetch", delivery.waitingFetch}}},
-                      {"payload",
-                       {{"cached_size", payload.cachedSize},
-                        {"reserved_size", payload.reservedSize},
-                        {"registered_files", payload.registeredFiles},
-                        {"active_reads", payload.activeReads}}},
-                      {"worker_projection",
-                       {{"available", (m_queries.projectionAvailable && m_queries.projectionAvailable())},
-                        {"converged", (m_queries.projectionConverged && m_queries.projectionConverged())}}},
-                      {"result_store",
-                       {{"used_size", storage.usedSize},
-                        {"reserved_size", storage.reservedSize},
-                        {"entries", storage.entries},
-                        {"active_downloads", storage.activeReaders},
-                        {"cleanup_failures", storage.cleanupFailures},
-                        {"download_failures", storage.readFailures},
-                        {"cleanup_failed", storage.cleanupFailed}}}}
-            );
-        }
-        if (path == kPluginsPath) {
-            return request.method == "GET" || request.method == "HEAD" ? ListPlugins({})
-                                                                       : MethodNotAllowed("GET, HEAD");
-        }
-        const auto pluginPrefix = std::string(kPluginsPath) + "/";
-        if (path.substr(0, pluginPrefix.size()) == pluginPrefix) {
-            auto pluginId = std::string(path.substr(pluginPrefix.size()));
-            const auto separator = pluginId.find('/');
-            if (separator != std::string::npos) {
-                const auto operation = pluginId.substr(separator + 1);
-                pluginId.resize(separator);
-                if (IsValidIdentifier(pluginId) && IsValidIdentifier(operation)) {
-                    return request.method == "POST" ? SubmitJob(request, pluginId, operation)
-                                                    : MethodNotAllowed("POST");
-                }
+            case HttpAction::kListPlugins:
+                return ListPlugins({});
+            case HttpAction::kDescribePlugin:
+                return ListPlugins(route.pluginId);
+            case HttpAction::kSubmitJob:
+                return SubmitJob(request);
+            case HttpAction::kQueryJob:
+                return QueryJob(route.jobId);
+            case HttpAction::kCancelJob: {
+                const auto record = m_jobService.CancelJob(route.jobId);
+                return record ? Reply(200, JobJson(*record)) : Error(404, "not_found", "Job不存在");
             }
-            if (pluginId == "acoustic") {
-                pluginId = "dcp.acoustic";
-            }
-            if (IsValidIdentifier(pluginId)) {
-                return request.method == "GET" || request.method == "HEAD" ? ListPlugins(pluginId)
-                                                                           : MethodNotAllowed("GET, HEAD");
-            }
-        }
-        if (path.substr(0, kJobsPrefix.size()) == kJobsPrefix) {
-            auto jobId = std::string(path.substr(kJobsPrefix.size()));
-            constexpr std::string_view kCancelSuffix = "/cancel";
-            if (jobId.size() > kCancelSuffix.size() &&
-                std::string_view(jobId).substr(jobId.size() - kCancelSuffix.size()) == kCancelSuffix) {
-                jobId.resize(jobId.size() - kCancelSuffix.size());
-                if (IsValidUuid(jobId)) {
-                    if (request.method != "POST") {
-                        return MethodNotAllowed("POST");
-                    }
-                    const auto record = m_jobService.CancelJob(jobId);
-                    return record ? Reply(200, JobJson(*record)) : Error(404, "not_found", "Job不存在");
-                }
-            }
-            bool result = false;
-            constexpr std::string_view kResultSuffix = "/result";
-            if (jobId.size() > kResultSuffix.size() &&
-                std::string_view(jobId).substr(jobId.size() - kResultSuffix.size()) == kResultSuffix) {
-                jobId.resize(jobId.size() - kResultSuffix.size());
-                result = true;
-            }
-            if (IsValidUuid(jobId)) {
-                if (request.method != "GET" && request.method != "HEAD") {
-                    return MethodNotAllowed("GET, HEAD");
-                }
-                return result ? ReadResult(jobId) : QueryJob(jobId);
-            }
+            case HttpAction::kDownloadResult:
+                return ReadResult(route.jobId);
+            case HttpAction::kProbe:
+                // 探针由 HttpServer 消费正式 ready 状态，不经过 Gateway。
+                break;
         }
         return Error(404, "not_found", "接口路径不存在");
     } catch (const std::exception& error) {
@@ -431,18 +283,13 @@ GatewayHttpResponse HttpGateway::Handle(const GatewayHttpRequest& request)
         return Error(500, "internal_error", "HTTP 请求处理发生未知异常");
     }
 }
-GatewayHttpResponse HttpGateway::SubmitJob(
-    const GatewayHttpRequest& request, const std::string& pluginName, const std::string& operation
-)
+GatewayHttpResponse HttpGateway::SubmitJob(GatewayHttpRequest& request)
 {
-    auto parsed = ReadContentEncoding(request);
-    if (auto* error = std::get_if<GatewayHttpResponse>(&parsed)) {
-        return std::move(*error);
+    if (!request.inputEncoding) {
+        return Error(400, "invalid_argument", "提交缺少输入编码");
     }
-    std::string pluginId = pluginName;
-    if (pluginName == "acoustic") {
-        pluginId = "dcp.acoustic";
-    }
+    const auto& pluginId = request.route.pluginId;
+    const auto& operation = request.route.operation;
     ExecutionCall invocation;
     invocation.frozenReleases = m_nodeService.FreezeReleases();
     const auto release = invocation.frozenReleases->find(pluginId);
@@ -463,7 +310,7 @@ GatewayHttpResponse HttpGateway::SubmitJob(
     if (selected->visibility != PluginOperationVisibility::kPublic) {
         return Error(404, "not_found", "根入口只允许公开操作");
     }
-    const auto encoding = std::get<PayloadEncoding>(parsed);
+    const auto encoding = *request.inputEncoding;
     if (selected->inputEncoding != encoding) {
         return Error(415, "unsupported_media_type", "Content-Type 与操作输入编码不匹配");
     }
@@ -474,7 +321,7 @@ GatewayHttpResponse HttpGateway::SubmitJob(
     invocation.remainingTimeout = static_cast<std::uint64_t>(m_timeout.count());
     invocation.request.requestId = GenerateUuidV4();
     invocation.request.inputEncoding = encoding;
-    invocation.request.inputData = std::string(request.body);
+    invocation.request.inputData = std::move(request.body);
     return SubmitInvocation(std::move(invocation), request.receivedAt);
 }
 

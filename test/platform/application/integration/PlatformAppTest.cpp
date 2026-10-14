@@ -11,9 +11,9 @@
 
 #include <brpc/server.h>
 #include <gtest/gtest.h>
-#include <httplib.h>
 #include <nlohmann/json.hpp>
 
+#include "HttpClient.h"
 #include "application/PlatformApp.h"
 #include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
@@ -122,13 +122,12 @@ protected:
         });
         std::string error;
         ASSERT_TRUE(host.Start(error)) << error;
-        httplib::Client http("127.0.0.1", options.httpPort);
-        http.set_read_timeout(3, 0);
+        dcp::test::HttpClient http("127.0.0.1", options.httpPort);
         const auto limit = std::chrono::steady_clock::now() + 3s;
         bool discovered = false;
         while (std::chrono::steady_clock::now() < limit) {
-            const auto response = http.Get("/api/dcp/v4/plugins/test.platform");
-            if (response && response->status == 200) {
+            const auto response = http.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins/test.platform");
+            if (response.response && response.response->statusCode == 200) {
                 discovered = true;
                 break;
             }
@@ -136,24 +135,26 @@ protected:
         }
         ASSERT_TRUE(discovered);
         const std::string payload("binary\0payload", 14);
-        auto submitted = http.Post("/api/dcp/v4/plugins/test.platform/echo", payload, "application/x-protobuf");
-        ASSERT_TRUE(submitted);
-        ASSERT_EQ(submitted->status, 202) << submitted->body;
-        const auto job = Json::parse(submitted->body).at("job_id").get<std::string>();
+        auto submitted = http.Request(
+            brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.platform/echo", payload, "application/x-protobuf"
+        );
+        ASSERT_TRUE(submitted.response) << submitted.transportError;
+        ASSERT_EQ(submitted.response->statusCode, 202) << submitted.response->body;
+        const auto job = Json::parse(submitted.response->body).at("job_id").get<std::string>();
         bool succeeded = false;
         while (std::chrono::steady_clock::now() < limit) {
-            const auto response = http.Get("/api/dcp/v4/jobs/" + job);
-            if (response && Json::parse(response->body).at("state") == "succeeded") {
+            const auto response = http.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/jobs/" + job);
+            if (response.response && Json::parse(response.response->body).at("state") == "succeeded") {
                 succeeded = true;
                 break;
             }
             std::this_thread::sleep_for(10ms);
         }
         ASSERT_TRUE(succeeded);
-        const auto result = http.Get("/api/dcp/v4/jobs/" + job + "/result");
-        ASSERT_TRUE(result);
-        EXPECT_EQ(result->status, 200);
-        EXPECT_EQ(result->body, payload);
+        const auto result = http.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/jobs/" + job + "/result");
+        ASSERT_TRUE(result.response) << result.transportError;
+        EXPECT_EQ(result.response->statusCode, 200);
+        EXPECT_EQ(result.response->body, payload);
         EXPECT_TRUE(control.IsRunning());
         EXPECT_TRUE(host.Stop());
     }
@@ -204,21 +205,22 @@ TEST_F(PlatformAppTest, FailedStopKeepsClosedComponentsAndRejectsRestartUntilAct
         ~ReleaseGate() { state->Release(); }
     } release{blocked};
     ASSERT_TRUE(host.Start(error));
-    httplib::Client http("127.0.0.1", options.httpPort);
+    dcp::test::HttpClient http("127.0.0.1", options.httpPort);
     const auto deadline = std::chrono::steady_clock::now() + 2s;
     bool discovered = false;
     while (std::chrono::steady_clock::now() < deadline) {
-        const auto response = http.Get("/api/dcp/v4/plugins/test.blocked");
-        if (response && response->status == 200) {
+        const auto response = http.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins/test.blocked");
+        if (response.response && response.response->statusCode == 200) {
             discovered = true;
             break;
         }
         std::this_thread::sleep_for(5ms);
     }
     ASSERT_TRUE(discovered);
-    const auto submitted = http.Post("/api/dcp/v4/plugins/test.blocked/run", "{}", "application/json");
-    ASSERT_TRUE(submitted);
-    ASSERT_EQ(submitted->status, 202);
+    const auto submitted =
+        http.Request(brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.blocked/run", "{}", "application/json");
+    ASSERT_TRUE(submitted.response) << submitted.transportError;
+    ASSERT_EQ(submitted.response->statusCode, 202);
     ASSERT_EQ(blocked->entered.get_future().wait_for(1s), std::future_status::ready);
     EXPECT_FALSE(app.Stop());
     EXPECT_FALSE(app.IsRunning());
@@ -270,22 +272,24 @@ TEST_F(PlatformAppTest, FailedStartRetainsUnfinishedExecutionUntilRollbackCanDra
         }
         std::string startError;
         EXPECT_TRUE(host.Start(startError)) << startError;
-        httplib::Client http("127.0.0.1", controlOptions.httpPort);
+        dcp::test::HttpClient http("127.0.0.1", controlOptions.httpPort);
         const auto deadline = std::chrono::steady_clock::now() + 2s;
         bool discovered = false;
         while (std::chrono::steady_clock::now() < deadline) {
-            const auto response = http.Get("/api/dcp/v4/plugins/test.start.rollback");
-            if (response && response->status == 200) {
+            const auto response = http.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins/test.start.rollback");
+            if (response.response && response.response->statusCode == 200) {
                 discovered = true;
                 break;
             }
             std::this_thread::sleep_for(5ms);
         }
         EXPECT_TRUE(discovered);
-        const auto submitted = http.Post("/api/dcp/v4/plugins/test.start.rollback/run", "{}", "application/json");
-        EXPECT_TRUE(submitted);
-        if (submitted) {
-            EXPECT_EQ(submitted->status, 202);
+        const auto submitted = http.Request(
+            brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.start.rollback/run", "{}", "application/json"
+        );
+        EXPECT_TRUE(submitted.response) << submitted.transportError;
+        if (submitted.response) {
+            EXPECT_EQ(submitted.response->statusCode, 202);
         }
         entered = blocked->entered.get_future().wait_for(1s) == std::future_status::ready;
         EXPECT_TRUE(entered);
@@ -448,13 +452,13 @@ TEST_F(PlatformAppTest, RegistersIdempotentlyWithoutReverseRpcAndRejectsFrozenDe
     EXPECT_TRUE(heartbeat.transportSucceeded);
     EXPECT_TRUE(heartbeat.accepted);
 
-    httplib::Client http("127.0.0.1", options.httpPort);
+    dcp::test::HttpClient http("127.0.0.1", options.httpPort);
     const auto deadline = std::chrono::steady_clock::now() + 2s;
     bool discovered = false;
     while (std::chrono::steady_clock::now() < deadline) {
-        const auto response = http.Get("/api/dcp/v4/plugins/test.registration");
-        if (response && response->status == 200) {
-            const auto plugin = Json::parse(response->body);
+        const auto response = http.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/plugins/test.registration");
+        if (response.response && response.response->statusCode == 200) {
+            const auto plugin = Json::parse(response.response->body);
             EXPECT_EQ(plugin.at("display_name"), definition.displayName);
             ASSERT_EQ(plugin.at("releases").size(), 1U);
             EXPECT_EQ(plugin.at("releases")[0].at("package_digest"), definition.release.packageDigest);
@@ -612,10 +616,10 @@ TEST_F(PlatformAppTest, EveryRoleRollsBackAtEachStartupBoundaryAndReusesItsPorts
             const auto instance = app.InstanceId();
             EXPECT_FALSE(instance.empty());
             if (HasControl(role)) {
-                httplib::Client http("127.0.0.1", options.httpPort);
-                const auto status = http.Get("/status");
-                ASSERT_TRUE(status);
-                EXPECT_EQ(status->status, 200);
+                dcp::test::HttpClient http("127.0.0.1", options.httpPort);
+                const auto status = http.Request(brpc::HTTP_METHOD_GET, "/status");
+                ASSERT_TRUE(status.response) << status.transportError;
+                EXPECT_EQ(status.response->statusCode, 200);
             } else {
                 EXPECT_TRUE(remoteControl->IsNodeRegistered(options.rpcEndpoint));
             }
@@ -651,10 +655,10 @@ TEST_F(PlatformAppTest, FailedCapabilityConstructionReleasesPartialResourcesBefo
     // 同一投影和端口能够重新建立，证明失败的能力构造没有留下活跃 owner 或监听。
     ASSERT_TRUE(app.Start(error)) << error;
     EXPECT_TRUE(app.IsNodeRegistered(options.rpcEndpoint));
-    httplib::Client http("127.0.0.1", options.httpPort);
-    const auto status = http.Get("/status");
-    ASSERT_TRUE(status);
-    EXPECT_EQ(status->status, 200);
+    dcp::test::HttpClient http("127.0.0.1", options.httpPort);
+    const auto status = http.Request(brpc::HTTP_METHOD_GET, "/status");
+    ASSERT_TRUE(status.response) << status.transportError;
+    EXPECT_EQ(status.response->statusCode, 200);
     EXPECT_TRUE(app.Stop());
 }
 

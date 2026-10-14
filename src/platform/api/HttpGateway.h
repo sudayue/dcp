@@ -10,32 +10,15 @@
 #include <utility>
 #include <vector>
 
+#include "HttpTypes.h"
 #include "contracts/ExecutionContract.h"
 #include "execution/ExecutionTypes.h"
 #include "job/JobResultStore.h"
 #include "job/TaskTypes.h"
 
 namespace dcp {
-class HttpServer;
 class JobService;
 class NodeService;
-struct GatewayHttpRequest
-{
-    std::string method;
-    std::string path;
-    std::string query;
-    std::string_view body;
-    std::vector<std::pair<std::string, std::string>> headers;
-    std::chrono::steady_clock::time_point receivedAt = std::chrono::steady_clock::now();
-};
-struct GatewayHttpResponse
-{
-    int status = 200;
-    std::string contentType = "application/json";
-    std::string body;
-    std::vector<std::pair<std::string, std::string>> headers;
-    std::unique_ptr<JobResultLease> result;
-};
 /** @brief 本地任务载荷缓存的运维值，不参与任务准入或路由。 */
 struct PlatformPayloadStatistics
 {
@@ -66,14 +49,14 @@ public:
         std::chrono::milliseconds timeout = std::chrono::milliseconds(120000),
         std::size_t maxResultSize = 256 * 1024 * 1024
     );
-    /** @brief 在 Server 启动前注册所有 v4 路由；下载持有读取租约。 */
-    void RegisterRoutes(HttpServer& server);
-    GatewayHttpResponse Handle(const GatewayHttpRequest& request);
+    /** @brief 处理已通过 HTTP 边界路由和编码校验的拥有型请求；接纳成功后将正文移交 Job。
+     * @details request.route 由 ResolveHttpRoute 建立，Gateway 不重复拆分路径或校验 HTTP 方法。
+     * 探针由 HttpServer 处理，不进入此业务端口。
+     */
+    GatewayHttpResponse Handle(GatewayHttpRequest request);
 
 private:
-    GatewayHttpResponse SubmitJob(
-        const GatewayHttpRequest& request, const std::string& pluginId, const std::string& operation
-    );
+    GatewayHttpResponse SubmitJob(GatewayHttpRequest& request);
     GatewayHttpResponse SubmitInvocation(
         execution_contract::ExecutionCall invocation, std::chrono::steady_clock::time_point receivedAt
     );

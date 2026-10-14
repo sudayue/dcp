@@ -7,6 +7,7 @@ from pathlib import Path, PurePosixPath
 import shutil
 import socket
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -37,22 +38,18 @@ def ports(count):
         for listener in listeners: listener.close()
 
 
-def build_consumer(prefix, build, temporary):
-    """从安装包的独立示例构建普通 HTTP 消费者，不引用 DCP 库或 protobuf。"""
+def prepare_consumer(prefix, temporary):
+    """在安装包之外运行其 Python 示例，隔离第三方包与仓库源码。"""
     source = temporary / "consumer"
     shutil.copytree(prefix / "examples/FastAcoustic", source)
-    assert (source / "HttpClientMain.cpp").is_file()
+    consumer = source / "HttpClientMain.py"
+    assert consumer.is_file()
+    assert not (source / "HttpClientMain.cpp").exists() and not (source / "CMakeLists.txt").exists()
     assert not list((prefix / "share/dcp/protocol").glob("*.proto"))
     assert (prefix / "share/dcp/protocol/prepared-field-protocol.md").is_file()
-    target = temporary / "consumer-build"
-    execute(["cmake", "-S", source, "-B", target, "-G", "Ninja",
-             f"-DCMAKE_TOOLCHAIN_FILE={build / 'conan_toolchain.cmake'}",
-             f"-DCMAKE_BUILD_TYPE={build.name.capitalize()}"], timeout=30)
-    execute(["cmake", "--build", target, "-j", "2"], timeout=60)
-    consumer = target / "dcp_fast_acoustic_http_consumer"
-    linkage = execute(["ldd", consumer], timeout=5)
-    assert "protobuf" not in linkage and "libdcp" not in linkage, linkage
-    assert not list(target.rglob("*.pb.h")) and not list(target.rglob("*.pb.cc"))
+    assert not list(source.rglob("*.pb.h")) and not list(source.rglob("*.pb.cc"))
+    print(execute([sys.executable, ROOT / "test/FastAcoustic/system/test_http_consumer_contract.py",
+                   "--consumer", consumer], cwd=temporary, timeout=60).strip())
     return consumer
 
 
@@ -115,7 +112,7 @@ def run(args, temporary):
         assert "not found" not in linkage and str(ROOT) not in linkage, linkage
     assert not (prefix / "lib/libdcp_acoustic.so").exists()
     assert not (prefix / "include/dcp").exists()
-    consumer = build_consumer(prefix, build, temporary)
+    consumer = prepare_consumer(prefix, temporary)
     for topology in ("combined", "control_execution", "multi_node"):
         print(execute(["python3", ROOT / "test/FastAcoustic/system/test_fast_acoustic_http.py",
             "--platform", prefix / "bin/dcp_platform", "--plugin", prefix / "plugins/acoustic/bin/dcp_acoustic",

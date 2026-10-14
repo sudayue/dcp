@@ -7,6 +7,8 @@ platform:
   rpc_threads: 4
   max_live_sessions: 64
   max_input_size: 67108864 # 字节。
+  http:
+    receive_timeout: 60000 # 毫秒；从请求头进入 DCP 起算的正文接收绝对期限。
   invocation:
     timeout: 120000 # 毫秒。
   dispatch:

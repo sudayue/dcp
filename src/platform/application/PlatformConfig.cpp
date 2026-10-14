@@ -13,6 +13,15 @@
 #include "infra/net/Endpoint.h"
 
 namespace dcp {
+namespace {
+void ValidateReceiveTimeout(std::chrono::milliseconds receiveTimeout)
+{
+    if (receiveTimeout.count() <= 0 || receiveTimeout.count() > std::numeric_limits<int>::max()) {
+        throw std::invalid_argument("platform.http.receive_timeout 必须为有效的正 int 毫秒数");
+    }
+}
+}  // namespace
+
 void ValidatePlatformOptions(const PlatformOptions& options)
 {
     if (options.shutdownTimeout.count() <= 0 || options.taskLimits.maxRootTrees == 0 ||
@@ -62,6 +71,7 @@ void ValidatePlatformOptions(const PlatformOptions& options)
         const auto& dispatch = options.dispatch;
         const auto& executor = dispatch.executor;
         const auto& http = options.http;
+        ValidateReceiveTimeout(http.receiveTimeout);
         if (jobs.resultRetention.count() <= 0 || jobs.resultRetention > maxRetention ||
             jobs.failureRetention.count() <= 0 || jobs.failureRetention > maxRetention ||
             jobs.tombstoneRetention.count() <= 0 || jobs.tombstoneRetention > maxRetention ||
@@ -74,10 +84,21 @@ void ValidatePlatformOptions(const PlatformOptions& options)
             results.maxReaders == 0 || dispatch.sweepInterval.count() <= 0 || executor.maxInflight == 0 ||
             executor.queueCapacity == 0 || executor.queueMaxPayloadSize < dispatch.maxPayloadSize ||
             dispatch.maxPayloadSize == 0 || dispatch.maxPayloadSize > http.payloadMaxLength ||
-            http.workerThreads == 0 || http.listenAddress.empty() || http.maxQueuedRequests == 0 ||
-            http.payloadMaxLength == 0 || http.maxBufferedPayloadSize < http.payloadMaxLength ||
-            http.listenReadyTimeout.count() <= 0 || options.projection.dbPath.empty()) {
+            http.maxConcurrency == 0 ||
+            http.maxConcurrency > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+            http.listenAddress.empty() || http.payloadMaxLength == 0 ||
+            http.payloadMaxLength > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+            http.maxBufferedPayloadSize < http.payloadMaxLength ||
+            http.maxBufferedPayloadSize > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+            options.projection.dbPath.empty()) {
             throw std::invalid_argument("Platform 控制能力的期限、存储、队列或 HTTP 预算无效");
+        }
+        if (http.idleTimeout.count() <= 0 || http.idleTimeout.count() > std::numeric_limits<int>::max() ||
+            http.idleTimeout.count() % 1000 != 0) {
+            throw std::invalid_argument("platform.http.idle_timeout 必须为正 int 毫秒数，且为整数秒");
+        }
+        if (http.downloadTimeout.count() <= 0 || http.downloadTimeout.count() > std::numeric_limits<int>::max()) {
+            throw std::invalid_argument("platform.http.download_timeout 必须为有效的正 int 毫秒数");
         }
     }
     if (options.role == PlatformRole::kExecution) {
@@ -152,6 +173,14 @@ PlatformOptions LoadPlatformOptions(const std::filesystem::path& path)
     }
     if (reader.Contains("platform.plugin_rpc")) {
         throw std::invalid_argument("插件反向探测已移除，请删除 platform.plugin_rpc 配置");
+    }
+    for (const auto* oldKey : {"platform.http.worker_threads", "platform.http.max_queued_requests"}) {
+        if (reader.Contains(oldKey)) {
+            throw std::invalid_argument(
+                "cpp-httplib 配置已移除：" + std::string(oldKey) +
+                "；请使用 platform.http.max_concurrency 控制应用接纳，原线程数或队列长度不能直接换算"
+            );
+        }
     }
     PlatformOptions options;
     const auto role = reader.GetOr<std::string>("platform.role", "combined");
@@ -232,11 +261,22 @@ PlatformOptions LoadPlatformOptions(const std::filesystem::path& path)
     reader.Fill("platform.results.max_result_size", options.results.maxFileSize);
     reader.Fill("platform.results.min_free_size", options.results.minFreeSize);
     reader.Fill("platform.results.max_downloads", options.results.maxReaders);
-    reader.Fill("platform.http.worker_threads", options.http.workerThreads);
+    reader.Fill("platform.http.max_concurrency", options.http.maxConcurrency);
     reader.Fill("platform.http.listen_address", options.http.listenAddress);
-    reader.Fill("platform.http.max_queued_requests", options.http.maxQueuedRequests);
     reader.Fill("platform.http.payload_max_size", options.http.payloadMaxLength);
     reader.Fill("platform.http.max_buffered_payload_size", options.http.maxBufferedPayloadSize);
+    if (reader.Contains("platform.http.receive_timeout")) {
+        if (!reader.Has("platform.http.receive_timeout")) {
+            throw std::invalid_argument("platform.http.receive_timeout 必须为有效的正 int 毫秒数，不能为 null");
+        }
+        options.http.receiveTimeout =
+            std::chrono::milliseconds(reader.Get<std::chrono::milliseconds::rep>("platform.http.receive_timeout"));
+        if (!HasControl(options.role)) {
+            ValidateReceiveTimeout(options.http.receiveTimeout);
+        }
+    }
+    fillMilliseconds("platform.http.idle_timeout", options.http.idleTimeout);
+    fillMilliseconds("platform.http.download_timeout", options.http.downloadTimeout);
     ValidatePlatformOptions(options);
     return options;
 }

@@ -111,11 +111,14 @@ dcp_register_module(dcp_platform platform.application assembly
 dcp_register_module(dcp_platform_api platform.api transport
     SOURCES
         src/platform/api/HttpGateway.cpp
+        src/platform/api/HttpRoute.cpp
         src/platform/api/HttpServer.cpp
     HEADERS
         src/platform/api/HttpGateway.h
+        src/platform/api/HttpRoute.h
         src/platform/api/HttpServer.h
         src/platform/api/HttpServerOptions.h
+        src/platform/api/HttpTypes.h
 )
 dcp_register_module(dcp_platform_application platform.application assembly
     SOURCES

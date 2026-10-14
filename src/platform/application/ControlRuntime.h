@@ -79,6 +79,7 @@ private:
     JobRegistry m_jobs;
     TaskCoordinator m_coordinator;
     JobService m_dispatcher;
+    // HTTP 处理器借用 Gateway；先排空并析构 HTTP，再释放业务服务与 Gateway。
     HttpGateway m_gateway;
     HttpServer m_http;
     NodeControlRpc m_controlRpc;

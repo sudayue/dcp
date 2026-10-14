@@ -231,7 +231,8 @@ def run(args):
             input_file = root / "input.json"
             input_file.write_bytes(raw_input)
             output_file = root / "consumer.btl"
-            consumed = json.loads(checked([consumer, "--endpoint", base, "--input", input_file,
+            consumed = json.loads(checked([sys.executable, "-I", "-S", consumer,
+                "--endpoint", base, "--input", input_file,
                 "--output", output_file, "--timeout-ms", "10000", "--poll-ms", "20"], root))
             assert output_file.read_bytes() == baseline_bytes
             assert consumed["NRz"] == baseline_field["NRz"] and consumed["NRr"] == baseline_field["NRr"]

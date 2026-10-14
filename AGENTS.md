@@ -60,10 +60,17 @@ Client --HTTP v4--> Platform(combined) <--Fetch/Report v10-- Plugin Process
   合同允许无状态基础校验，不依赖存储、协议通信或运行生命周期实现。
 - 公共能力通过 `dcp_protocol_*_v10`、声学protobuf v1、`dcp::config`、`dcp::log` 等窄目标传播。
   不为修复编译错误给值目标重新引入传输层依赖。
-- 公共 Proto 属于 `src/contracts/protocol/`，平台内部 Proto 归 node/execution/job 的 protocol 子目录；
+- 公共 Proto 属于 `src/contracts/protocol/`，平台内部 Proto 归 node/execution/job/api 的 protocol 子目录；
   声学 Proto 属于 `src/modules/acoustic/protocol/`；
   共用 `cmake/DcpProto.cmake`，各文件仅生成一次，protoc 来自 `protobuf::protoc`。
-  protobuf 类型停留在 RPC 适配层；北向 HTTP 使用 cpp-httplib + nlohmann/json。
+  protobuf 类型停留在协议适配层；北向 HTTP 使用独立 brpc 1.18 HTTP Server + nlohmann/json，
+  api/protocol 的空消息仅供服务注册，不作为北向业务合同。HTTP 与内部 RPC 保持独立监听和停止顺序。
+  同一个 HTTP Server 普通注册 api/status 两个 default_method 入口，由 DCP 按原始 URL 分派 HTTP v4，
+  不使用 REST 映射；请求头阶段按入口组接纳并安装渐进读取器，正文完整成功后才进入业务。
+  已知正文长度在头阶段校验并预留，共享字节预算覆盖接收预留与 DCP 正文处理尾部；chunked 按实际增量申请。
+  框架解析上限由进程 max_body_size 控制，至少 512 MiB 以兼顾内部 RPC，不等同于 HTTP 的 64 MiB 应用上限；
+  接收绝对期限从请求头进入 DCP 起算，读中超限、接收超时或停止断连且不提交部分正文；预算不是进程 RSS 硬上限。
+  原始正文直接构建并移动交付，不增加业务正文解析、格式转换或重新序列化；下载租约保留到实际发送尾部。
 - Platform与Plugin宿主不互相链接实现；combined在同一PlatformApp装配正式控制/执行组件，本地直接派发。
   三角色共用任务状态、会话恢复与故障合同，明确的跨模块集成测试可以组合正式组件。
 - 算法在独立 Plugin Process 中执行。Platform不直接加载算法库，也不扫描、解压或拉起插件进程。

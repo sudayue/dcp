@@ -339,12 +339,46 @@ FastAcoustic 单次返回完整断面；原 CalTL/Scjs 继续负责工况、方�
 - NodeProjection 消费 NodeService 的完整拥有型快照；使用变化合并、后台 SQLite 对账及每秒检查，失败退避重试，缺失会话转为离线。NodeService 不引用数据库或投影实现，控制/执行应答不等待 SQLite。连接可用与投影已收敛分别通过指标报告。运维投影故障不回滚注册、路由或计算。独占 owner 冲突须在写入前拒绝第二个控制实例。
 - application 装配业务服务与通信；状态目标管理同步和生命周期，协议目标负责边界转换，值目标保持无状态。
 - 公共合同和业务值目标不拥有锁、线程、后台任务，不依赖 brpc/bthread/butil、protobuf 或上层组件。
-- 公共 Proto 归 contracts/protocol，平台内部 Proto 归所属业务，使用同一 DcpProto.cmake 规则且每个文件只生成一次；protobuf 类型停留在协议适配层。声学业务 BTL1 codec 只使用 STL。
+- 公共 Proto 归 contracts/protocol，平台内部 Proto 归所属业务，使用同一 DcpProto.cmake 规则且每个文件只生成一次；protobuf 类型停留在协议适配层。api/protocol 的空消息仅用于 brpc HTTP 服务注册，不是北向业务正文合同。声学业务 BTL1 codec 只使用 STL。
 - Platform 库不链接插件宿主或算法；通用插件库不链接 Platform 实现。明确的消费者集成测试可组合正式组件。
 
 ## 6. 生命周期
 
-HTTP /status 消费正式 ready 状态，未就绪返回 503；头校验先于请求体读取，HTTP 全局字节预算覆盖读取/适配尾部，合法主体直接移动进入 Job。监听启动采用可撤销握手，失败回收绑定端口。
+北向 HTTP 由 ControlRuntime 独占的 brpc 1.18 HTTP Server 提供，普通注册 api/status 两个 default_method 服务，
+启用渐进接收，DCP 按原始 URL 与方法分派；不使用 REST 映射，不增加协议前置代理，客户端 HTTP v4 路径不变。
+HTTP 和内部 RPC 使用独立 Server 与端口；
+HTTP 不注册内部 v10 服务和 brpc 内建页面。
+监听配置 enabled_protocols=http 以缩小原生 RPC 解析范围；brpc 1.18 仍自动启用 HTTP/2 等框架协议，
+业务回调拒绝非 HTTP/1 请求，不能把此配置解释为解析器只接受 HTTP/1。
+HttpServer 拥有按值请求/响应处理器，处理器借用同代 HttpGateway；Gateway 不包含 brpc 或其他 HTTP 库类型，
+HTTP 排空和析构完成后才能释放 Gateway。两个 Server 共享进程 bthread 调度，rpc_threads 是工作线程提示，
+不代表独占容量；HTTP Server 的 num_threads=0 不额外提高该提示。
+
+HTTP /status 消费正式 ready 状态，未就绪返回 503，探针不占业务接纳额度。
+brpc 在请求头阶段进入应用回调，校验协议、路由、方法与头后按 Plugins、Jobs、Download 各入口组接纳，
+取得许可并登记受管状态后安装渐进读取器。已解析路由拥有动作和标识，由 Server 与 Gateway 共用，不重复拆分路径。
+Download 的入口额度只覆盖回调及首块准备，在通知请求完成前归还；流式发送尾部继续持有 FileLease，
+受 platform.results.max_downloads（默认 16）限制，不能把入口组上限当成活动下载线程的全程上限。
+单请求正文默认上限 64 MiB，已知长度在头阶段校验并预留声明长度、预分配正文缓冲；
+chunked 按实际接收增量检查与申请预算。默认 256 MiB 共享逻辑字节预算覆盖接收预留与 DCP 正文处理尾部，
+不包含 brpc/socket 缓冲和字符串扩容暂态，也不构成进程 RSS 硬上限。
+读取器直接构建拥有型原始正文，完整结束、读取成功且长度匹配后才移动给 Gateway，继而移动进入 Job；
+平台不增加业务正文解析、格式转换或重新序列化，非提交入口只允许实际空正文。
+平台进程的 max_body_size 至少为 512 MiB 以兼顾内部 RPC；brpc 1.18 解析器使用这个全局限制，
+不能把 HTTP 的 64 MiB 应用上限解释为框架解析上限。
+连接空闲、正文接收和下载实际发送分别有期限，正文接收默认 60 秒，从请求头进入 DCP 起算，持续数据不延长。
+HTTP 调用与 Job 期限从完整正文交付业务时开始，接收阶段不计入该业务期限。
+入口回调在 bthread 条件变量上等待结果；读取器只维护接收状态，不借用 Controller，不调用业务、完成回调或 Stop。
+读取器安装可能同步完成；安装调用返回后，由入口回调独占完成权，超时、停止与成功在同一同步边界竞争一次结果。
+下载使用 chunked 编码，并持有读取租约到实际发送尾部。
+brpc 解析未知方法或接收失败可能表现为连接关闭；客户端不能以连接关闭推断任务未接纳。
+下载开始后的读取失败或期限到达可能断连或留下短正文；PA 公开接口不提供发送后的强制断连，
+客户端必须按 DCP-Result-Size 核对完整长度，不能仅以 HTTP 200 或正常 chunked 结束推导成功。
+头阶段正文超限返回 413，准入或共享预算不足返回 503；读中超限、预算不足、截断、解析失败、接收超时或停止终止连接，
+不将部分正文交给业务，也不保证客户端收到完整错误响应。框架解析超限仍由 brpc 处理。
+Stop 先撤销 ready、关闭准入，再在登记锁外通知未完成接收和发送任务，随后停止原生 Server；
+Join 等待原生回调、接收读取器和实际发送尾部排空后才释放适配器及 Gateway，预算状态保活到最后使用者释放。
+监听使用 brpc 同步 Start，绑定失败不发布 ready 并回收监听资源，不另建监听线程和就绪握手。
 
 Platform 按角色装配执行目录/客户端/任务和控制投影/存储/Job/HTTP，启动运行时后监听节点 RPC，
 combined 直接登记本地节点，execution 向 control 登记；控制角色最后启动 HTTP 并发布 ready。
@@ -418,7 +452,8 @@ LoadedPlugin 提供可选 drainOwnedResources(deadline)，在 Runtime 实际退�
 队列满或写盘失败只告警，计算不读回文件。停机丢弃未开始项并等待正在写入的任务实际退出。
 输入 60 MiB、结果 32 MiB、网格最多 400 万值、单请求工作预算 256 MiB。
 预算覆盖收到正文、DOM、原核数组、压力/速度、阵列、TL、平滑和编码的同时存活资源。
-HTTP 单请求 64 MiB、正文总预算 256 MiB，平台默认派发窗口 4；实际容量仍由节点/插件准入控制。
+HTTP 单请求应用上限 64 MiB、接收预留和 DCP 正文处理预算 256 MiB，平台默认派发窗口 4；
+brpc/socket 缓冲不在该预算内，实际执行容量仍由节点/插件准入控制。
 FastAcoustic 的操作、并发、期限、额度和诊断策略在代码中固定；实例配置只接受部署地址、名称、
 身份库/数据/日志/快照路径和 1–8 个求解线程。旧内部策略键及未知配置明确拒绝，不影响 Model 包的原有合同。
 
