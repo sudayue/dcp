@@ -188,4 +188,27 @@ Client --HTTP v4--> Platform(combined) <--Fetch/Report v10-- Plugin Process
 - 提交采用 `<type>(<scope>): <中文描述>`；type 为 feat/fix/refactor/docs/test/chore/style，
   不附加 AI 署名或生成记录。仅在用户要求或当前交付流程明确包含时提交。
 
+## Architecture and refactoring rules
+
+- 优先消除真实缺陷、重复状态、不合理依赖和冗余逻辑。
+- 优先简化现有实现，不以增加抽象为默认解决方案。
+- 不为假设性扩展引入接口、继承层次或框架。
+- 不机械拆分函数、类、文件或目录。
+- 不引入仅转发调用的 Adapter、Manager、Wrapper。
+- 数据结构围绕真实业务不变量设计，避免无意义 getter/setter。
+- 参数校验只在可信边界进行，异常在合适位置处理。
+- 自有函数显式参数最多 5 个。
+- 使用 C++17，遵守项目 clang-format 和 clang-tidy 配置。
+- 修改必须保留业务能力，不要求保留历史实现细节。
+
+## Refactoring acceptance criteria
+
+每项重构必须回答：
+1. 原来的问题是什么？有何代码证据？
+2. 修改后改善了什么？
+3. 是否增加了不必要的抽象、状态、依赖或间接调用？
+4. 如何验证行为没有退化？
+
+无法回答上述问题时，不应实施该重构。
+
 常用命令和完整验证矩阵见 [docs/verification.md](docs/verification.md)。
