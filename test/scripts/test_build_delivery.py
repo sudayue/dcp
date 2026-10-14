@@ -285,5 +285,119 @@ class BuildDeliveryTest(unittest.TestCase):
             self.assertIn(message, result.stdout + result.stderr)
 
 
+class BuildOutputTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="dcp-build-output-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        for name in ("scripts/build.sh", "scripts/build/prepare_dependencies.sh", "conan/CONAN_VERSION"):
+            target = self.root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, target)
+        for name in ("brpc/all", "eigen"):
+            recipe = self.root / "conan/recipes" / name / "conanfile.py"
+            recipe.parent.mkdir(parents=True)
+            recipe.touch()
+        binary_dir = self.root / "bin"
+        binary_dir.mkdir()
+        self.record = self.root / "calls.jsonl"
+        version = (ROOT / "conan/CONAN_VERSION").read_text().strip()
+        self.env = dict(os.environ, PATH=str(binary_dir) + os.pathsep + os.environ["PATH"],
+                        DCP_USE_OFFLINE_ENV="0", BUILD_OUTPUT_CALLS=str(self.record),
+                        BUILD_OUTPUT_CONAN_VERSION=version, CONAN_LOG_LEVEL="trace")
+        fake = '''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+
+tool = Path(sys.argv[0]).name
+arguments = sys.argv[1:]
+if tool == "conan" and arguments == ["--version"]:
+    print("Conan version " + os.environ["BUILD_OUTPUT_CONAN_VERSION"])
+    sys.exit(0)
+level = os.environ.get("CONAN_LOG_LEVEL", "status")
+with open(os.environ["BUILD_OUTPUT_CALLS"], "a") as output:
+    output.write(json.dumps({"tool": tool, "arguments": arguments, "conan_level": level}) + "\\n")
+if tool == "conan":
+    action = arguments[0]
+    if level in ("trace", "debug", "verbose", "status", "notice"):
+        print("CONAN_INFO_" + action, file=sys.stderr)
+    print("CONAN_WARNING_" + action, file=sys.stderr)
+    if action == "install":
+        print("DEPENDENCY_COMPILER_WARNING", file=sys.stderr)
+    if action == os.environ.get("BUILD_OUTPUT_FAIL_CONAN"):
+        print("CONAN_FAILURE_" + action, file=sys.stderr)
+        sys.exit(7)
+elif "--build" in arguments:
+    print("CMAKE_BUILD_PROGRESS")
+    print("CMAKE_BUILD_WARNING", file=sys.stderr)
+    if "--verbose" in arguments:
+        print("CMAKE_BUILD_COMMAND")
+else:
+    if "--log-level=WARNING" not in arguments:
+        print("CMAKE_CONFIGURE_INFO")
+    print("CMAKE_CONFIGURE_WARNING", file=sys.stderr)
+'''
+        for name in ("conan", "cmake"):
+            binary = binary_dir / name
+            binary.write_text(fake)
+            binary.chmod(0o755)
+
+    def run_build(self, *arguments):
+        return subprocess.run(["bash", str(self.root / "scripts/build.sh"), "debug", *arguments],
+                              env=self.env, capture_output=True, text=True)
+
+    def calls(self):
+        return [json.loads(line) for line in self.record.read_text().splitlines()] if self.record.exists() else []
+
+    def test_default_output_suppresses_information_and_keeps_warnings(self):
+        result = self.run_build()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        output = result.stdout + result.stderr
+        self.assertNotIn("CONAN_INFO_", output)
+        self.assertNotIn("CMAKE_CONFIGURE_INFO", output)
+        self.assertNotIn("CMAKE_BUILD_COMMAND", output)
+        for warning in ("CONAN_WARNING_export", "CONAN_WARNING_install", "DEPENDENCY_COMPILER_WARNING",
+                        "CMAKE_CONFIGURE_WARNING", "CMAKE_BUILD_WARNING"):
+            self.assertIn(warning, output)
+        self.assertTrue(all(call["conan_level"] == "warning" for call in self.calls()))
+        log = (self.root / "build/debug/conan-install.log").read_text()
+        self.assertIn("CONAN_WARNING_install", log)
+        self.assertIn("DEPENDENCY_COMPILER_WARNING", log)
+        self.assertNotIn("CONAN_INFO_install", log)
+
+    def test_verbose_aliases_show_dependency_configuration_and_build_details(self):
+        for option in ("-v", "--verbose"):
+            with self.subTest(option=option):
+                self.record.unlink(missing_ok=True)
+                result = self.run_build(option)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                output = result.stdout + result.stderr
+                for detail in ("CONAN_INFO_export", "CONAN_INFO_install", "CMAKE_CONFIGURE_INFO",
+                               "CMAKE_BUILD_COMMAND"):
+                    self.assertIn(detail, output)
+                self.assertTrue(all(call["conan_level"] == "status" for call in self.calls()))
+                self.assertIn("CONAN_INFO_install", (self.root / "build/debug/conan-install.log").read_text())
+
+    def test_install_failure_preserves_log_and_stops_before_cmake(self):
+        self.env["BUILD_OUTPUT_FAIL_CONAN"] = "install"
+        result = self.run_build()
+        self.assertNotEqual(result.returncode, 0)
+        calls = self.calls()
+        self.assertTrue(any(call["arguments"][0] == "install" for call in calls))
+        self.assertTrue(all(call["tool"] == "conan" for call in calls))
+        log = (self.root / "build/debug/conan-install.log").read_text()
+        self.assertIn("CONAN_WARNING_install", log)
+        self.assertIn("CONAN_FAILURE_install", log)
+        self.assertIn("CONAN_FAILURE_install", result.stdout + result.stderr)
+
+    def test_export_failure_stops_before_install_and_cmake(self):
+        self.env["BUILD_OUTPUT_FAIL_CONAN"] = "export"
+        result = self.run_build()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([(call["tool"], call["arguments"][0]) for call in self.calls()], [("conan", "export")])
+        self.assertIn("CONAN_FAILURE_export", result.stdout + result.stderr)
+        self.assertFalse((self.root / "build/debug/conan-install.log").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

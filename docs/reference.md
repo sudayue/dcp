@@ -30,6 +30,9 @@ git diff --check
 C++17、CMake 3.16+、Ninja、Conan 2；格式与静态分析为 LLVM 18。
 正式程序均在 `build/<mode>/bin/`：dcp_platform、dcp_acoustic、dcp_model。
 默认构建不编译测试；run_tests 按选中的 CTest 标签增量构建对应消费者。
+默认构建输出保留阶段提示、编译进度、告警和错误，省略 Conan 依赖清单及 CMake 信息级消息。
+使用 `./scripts/build.sh release --verbose`（或 `-v`）查看依赖详情、配置消息和完整编译命令。
+当前等级的 Conan 安装输出实时显示并保存于 `build/<mode>/conan-install.log`；详细模式可获取完整依赖清单。
 模块 suite 为 contracts/infra/transport/platform/plugin_framework/model/fast_acoustic/scripts/http-e2e，
 层级为 unit/integration/system；all 选择全部当前注册测试。
 多 suite 取并集，再与 regex 取交集；未知选择和空命中报错，不算通过。

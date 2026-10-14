@@ -19,7 +19,7 @@ fi
 usage() {
     cat <<'USAGE'
 用法:
-  scripts/build.sh [debug|release|prod|clean] [--cache-restore <file>]
+  scripts/build.sh [debug|release|prod|clean] [--verbose] [--cache-restore <file>]
 
 命令:
   debug     编译 Debug 版本；登记测试，但默认不编译测试
@@ -28,6 +28,7 @@ usage() {
   clean     清理 build/ 和 test_reports/
 
 选项:
+  -v, --verbose          显示 Conan 依赖详情、CMake 配置信息和完整编译命令
   --cache-restore <file>  从 Conan cache tarball 恢复依赖缓存（离线构建用）
                           自动校验 sha256（如果 <file>.sha256 存在）
 
@@ -37,6 +38,7 @@ usage() {
   DCP_USE_OFFLINE_ENV=0    不自动使用已恢复的 .offline-env（默认自动使用）
 
 说明:
+  默认只显示阶段提示、编译进度、告警和错误；Conan 输出保存在 build/<mode>/conan-install.log。
   测试由 scripts/run_tests.sh 按所选范围增量编译后执行。
   prod 模式与 release 等同，额外关闭 BUILD_TESTING 并添加 -pthread 链接标志。
   Conan 模式下会自动执行 conan install 下载/编译依赖。
@@ -50,9 +52,14 @@ USAGE
 
 MODE="debug"
 CACHE_RESTORE_FILE=""
+VERBOSE=false
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        -v|--verbose)
+            VERBOSE=true
+            shift
+            ;;
         --cache-restore)
             CACHE_RESTORE_FILE="$2"
             shift 2
@@ -67,6 +74,16 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+# 使用工具原生等级收敛信息输出，保留诊断和依赖源码构建时的实时进度。
+export CONAN_LOG_LEVEL=warning
+CMAKE_LOG_LEVEL=WARNING
+CMAKE_BUILD_OUTPUT_ARGS=()
+if [[ "${VERBOSE}" == true ]]; then
+    export CONAN_LOG_LEVEL=status
+    CMAKE_LOG_LEVEL=STATUS
+    CMAKE_BUILD_OUTPUT_ARGS+=(--verbose)
+fi
 
 MODE="$(echo "${MODE}" | tr '[:upper:]' '[:lower:]')"
 
@@ -142,16 +159,15 @@ if ! command -v conan &> /dev/null; then
     exit 1
 fi
 
-source "${ROOT_DIR}/scripts/build/prepare_dependencies.sh"
-
 echo "=== Conan 模式：安装依赖 (arch=${DCP_ARCH}) ==="
+source "${ROOT_DIR}/scripts/build/prepare_dependencies.sh"
 # 离线模式：--cache-restore 或 DCP_OFFLINE=1 时添加 --no-remote
 CONAN_INSTALL_EXTRA=""
 if [[ -n "${CACHE_RESTORE_FILE}" ]] || [[ "${DCP_OFFLINE:-0}" == "1" ]]; then
     CONAN_INSTALL_EXTRA="--no-remote"
     echo "  (离线模式: --no-remote)"
 fi
-# Conan 首次离线构建可能需要长时间从源码编译依赖，必须实时输出并保留日志，避免看起来像“卡死”。
+# 原生等级不截断源码构建输出；告警、错误和当前等级的日志实时显示并保存。
 mkdir -p "${BUILD_DIR}"
 CONAN_INSTALL_LOG="${BUILD_DIR}/conan-install.log"
 if ! conan install "${ROOT_DIR}" \
@@ -168,11 +184,12 @@ echo "  依赖就绪（日志: ${CONAN_INSTALL_LOG}）"
 
 echo "=== CMake 配置（Conan 模式）==="
 cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" \
+    --log-level="${CMAKE_LOG_LEVEL}" \
     -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
     -DCMAKE_TOOLCHAIN_FILE="${BUILD_DIR}/conan_toolchain.cmake" \
     ${CMAKE_EXTRA_ARGS} \
     -DDCP_USE_CONAN=ON -G Ninja
 
-cmake --build "${BUILD_DIR}" -j"$(nproc)"
+cmake --build "${BUILD_DIR}" -j"$(nproc)" "${CMAKE_BUILD_OUTPUT_ARGS[@]}"
 
 echo "构建完成: Type=${BUILD_TYPE}, Dir=${BUILD_DIR}"

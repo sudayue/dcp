@@ -4,13 +4,16 @@
 
 | 入口 | 用法与职责 |
 |---|---|
-| build.sh | `./scripts/build.sh debug|release|prod`；Conan 2.29.1、Ninja、当前本地 recipes |
+| build.sh | `./scripts/build.sh debug|release|prod`；默认精简输出，`--verbose` 查看详情；Conan 2.29.1、Ninja、当前本地 recipes |
 | run_tests.sh | `./scripts/run_tests.sh debug --suite platform --xml`；动态 CTest 标签选择并构建消费者 |
 | verify.sh | format/tidy 选择文件或 --all，quick/full 组合验证；LLVM 18 |
 | build/package.sh | `platform [debug|release]`、`plugin acoustic|model [debug|release]` |
 | build/prepare_source_cache.sh | `[release|debug] [amd64|aarch64]`；VERSION 命名与完整 Conan 缓存 |
 
 组件包位于 `build/dist/dcp-<组件>-<VERSION>-linux-<架构>-<模式>.tar.gz`，确切名称以脚本输出为准。
+构建默认保留阶段提示、编译进度、告警和错误；当前等级的 Conan 安装输出保存于
+`build/<mode>/conan-install.log`。`./scripts/build.sh release --verbose`（或 `-v`）显示依赖清单、
+CMake 配置信息和完整编译命令；首次依赖源码构建的实时编译输出仍保留。
 在解包的组件目录执行 `./install.sh --prefix /opt/dcp`；prefix 是最终完整安装根，不追加目录名。
 多个组件共享该根，须以同内容资产或批量事务协调升级。
 
