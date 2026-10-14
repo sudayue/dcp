@@ -8,7 +8,7 @@
 改名不改变数值、默认值、Proto 字段编号或二进制编码。brpc 等外部 API、冻结参考数据和
 既有数据库持久化布局保持原合同，由边界适配到当前字段名。
 
-原格式环境读取能力保留在独立 environment 模块；新声学插件只接收已准备物理 JSON。
+环境读取和物理参数准备由 Global 的 CalTL 负责；DCP 只接收已准备物理 JSON。
 环境、观测、来源回退和最终业务合成继续由原 CalTL 负责。配置见
 [FastAcoustic 插件](../src/plugins/FastAcoustic/README.md)。
 本轮范围和验证状态见 [实施记录](prepared-field-implementation.md)，Global 接入为后续阶段。
