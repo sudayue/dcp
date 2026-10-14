@@ -419,7 +419,41 @@ Platform 与插件的公共及内部 RPC v10 要整套切换；当前 HTTP v4，
 
 ## 构建依赖准备
 
-Conan 版本固定于 `conan/CONAN_VERSION`（当前 2.29.1）；所有构建、源码缓存、CI coverage 和 Docker 入口先调用 `scripts/build/prepare_dependencies.sh`，登记 brpc/1.18.0、Eigen、HDF5 和 NetCDF 本地 recipes。缓存命名只读取并校验 VERSION，缓存保存使用 `*:*` 包含 recipe/源码及二进制；二进制仅在工具链与配置匹配时复用。`BUILD_TESTING=ON` 时缺少 Python/GTest 配置失败，不缩小测试集合。容器当前命令见 docker/README.md。
+Conan 版本固定于 `conan/CONAN_VERSION`（当前 2.29.1）；所有构建、源码缓存、CI coverage 和 Docker 入口先调用 `scripts/build/prepare_dependencies.sh`，登记 brpc/1.18.0 和 Eigen 本地 recipes。缓存命名只读取并校验 VERSION，缓存保存使用 `*:*` 包含 recipe/源码及二进制；二进制仅在工具链与配置匹配时复用。`BUILD_TESTING=ON` 时缺少 Python/GTest 配置失败，不缩小测试集合。容器当前命令见 docker/README.md。
+
+protobuf 固定为 6.33.5（protoc 33.5），brpc 与 DCP 的生成代码使用同一套编译器和运行库。
+Abseil 作为 protobuf 的传递依赖固定为 20260107.1，采用 PIC 静态库；其余已有编译型依赖默认保持共享。
+protobuf 的公共头和生成代码仍需要 Abseil 的头与链接使用要求，沿 `protobuf::libprotobuf` 和现有协议目标传播，
+不向 DCP 值目标追加 Abseil 依赖。brpc 自身的对象目标通过 `brpc_common_config` 消费同一 protobuf 目标。
+静态对象可能进入多个消费者；该配置减少独立 `libabsl*.so` 部署项，不承诺只嵌入一份实现。
+三个安装组件显式交付 Abseil 许可。升级后必须重新生成全部 Proto、重建 brpc 和正式进程，旧生成代码和二进制不能混用。
+
+当前非测试 Conan 图有 15 个库包：根声明 12 个，传递引入 Abseil、fmt 和 ms-gsl；另有 GTest 测试依赖。
+protobuf 的 CMake 工具要求只用于构建，不进入运行组件。主要引入链如下：
+
+```text
+DCP → brpc → protobuf → Abseil、zlib
+           → OpenSSL → zlib
+           → gflags、LevelDB、zlib
+DCP → spdlog → fmt
+DCP → stduuid → ms-gsl
+DCP → Eigen、yaml-cpp、SQLite、nlohmann_json（另直接声明上列既有库）
+```
+
+protobuf 6.33.5 共享包还提供 `libutf8_validity.so.33.5.0`，属于同包 UTF-8 校验组件，
+实际正式程序的运行闭包需要它，安装时按动态依赖收集；同包 `libutf8_range.so` 不在正式程序闭包中。
+Eigen、nlohmann_json、stduuid 和 ms-gsl 是头库，没有独立运行库需要合并。
+
+以下仅为后续链接方式建议；本轮只将 Abseil 改为静态。
+
+| 库 | 静态合并建议与约束 |
+|---|---|
+| LevelDB | 优先候选，静态 PIC 合入 brpc；DCP 无直接 LevelDB 调用，需同步核验 brpc 及安装闭包 |
+| fmt、yaml-cpp | 可合入消费者；日志格式接口和 `YAML::Node` 的公共头仍需传递，不能删去 CMake 使用要求 |
+| utf8_validity | 小型纯 UTF-8 校验实现，可考虑合入 protobuf；当前 recipe 无独立开关，需定向修补后重验 |
+| zlib | 可静态合入多个消费者；实现可能重复，需对照最终体积判断收益 |
+| SQLite | 可静态合入程序；当前 sqlite3 CLI 与工具复制约定依赖共享库，须同步调整交付 |
+| protobuf、brpc、gflags、OpenSSL、spdlog | 暂保持共享；涉及描述符、线程、标志注册、加密初始化或日志注册等进程状态，需跨动态库消费者整体评估 |
 
 Platform 在代码中统一维护 64 MiB 接收与发布广告上限；实际每插件广告取本上限与插件上限较小值。Model 输入和成功结果允许任意合法 JSON 值，宣告成功前核对结果为合法 JSON，错误文本不包装成成功的 model.json。Runtime 期限/停止通知在有界通知线程中执行，回调尾部保留真实槽位及队列额度，停止等待遵守代码中的固定期限。
 

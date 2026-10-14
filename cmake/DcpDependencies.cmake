@@ -37,9 +37,22 @@ find_package(SQLite3 CONFIG REQUIRED)
 find_package(stduuid CONFIG REQUIRED)
 find_package(Eigen3 CONFIG REQUIRED)
 
-# protoc 由 Conan 的 protobuf::protoc 提供（CMakeDeps 生成器表达式）
+# Conan 的导入脚本允许沿用外部 protoc 缓存；DCP 必须使用当前运行库同包的生成器。
+string(TOUPPER "${CMAKE_BUILD_TYPE}" DCP_BUILD_TYPE_UPPER)
+set(DCP_PROTOBUF_PACKAGE_DIR "${protobuf_PACKAGE_FOLDER_${DCP_BUILD_TYPE_UPPER}}")
+if(NOT DCP_PROTOBUF_PACKAGE_DIR)
+    message(FATAL_ERROR "未从 CMakeDeps 获取当前 protobuf 包目录")
+endif()
+set(DCP_PROTOC_PACKAGE_PATH "${DCP_PROTOBUF_PACKAGE_DIR}/bin/protoc${CMAKE_EXECUTABLE_SUFFIX}")
+if(NOT EXISTS "${DCP_PROTOC_PACKAGE_PATH}")
+    message(FATAL_ERROR "当前 Conan protobuf 包缺少 protoc：${DCP_PROTOC_PACKAGE_PATH}")
+endif()
+set_property(TARGET protobuf::protoc PROPERTY IMPORTED_LOCATION "${DCP_PROTOC_PACKAGE_PATH}")
+set(Protobuf_PROTOC_EXECUTABLE "${DCP_PROTOC_PACKAGE_PATH}" CACHE FILEPATH "当前 Conan protobuf 的 protoc" FORCE)
+
+# 协议生成仍通过 protobuf::protoc 目标获取工具路径。
 set(DCP_PROTOC_EXECUTABLE "$<TARGET_FILE:protobuf::protoc>")
-# protobuf 3.21.12 ≥ 3.15.0，无需 --experimental_allow_proto3_optional
+# protobuf 6.33.5（protoc 33.5）原生支持 proto3 optional，无需实验开关。
 set(DCP_PROTOC_EXTRA_ARGS "")
 
 # ========== sqlite3 CLI（运维工具） ==========
@@ -47,8 +60,7 @@ set(DCP_PROTOC_EXTRA_ARGS "")
 # （<pkg>/bin/sqlite3）。复制到构建树 tools/，作为开发环境 dcpctl 的约定位置；
 # scripts/build/package.sh 再将其收集进发布包 <PREFIX>/tools/sqlite3。
 # CLI 动态链接 libsqlite3.so，一并复制到 tools/ 同目录，dcpctl 调用时以
-# LD_LIBRARY_PATH 解析（根 conanfile.py 全图 shared=True，必有该库）。
-string(TOUPPER "${CMAKE_BUILD_TYPE}" DCP_BUILD_TYPE_UPPER)
+# LD_LIBRARY_PATH 解析（根 conanfile.py 保持 SQLite 共享构建，必有该库）。
 set(DCP_SQLITE3_PACKAGE_FOLDER "${sqlite3_PACKAGE_FOLDER_${DCP_BUILD_TYPE_UPPER}}")
 if(NOT DCP_SQLITE3_PACKAGE_FOLDER)
     message(FATAL_ERROR "未从 CMakeDeps 获取 sqlite3 包目录（sqlite3_PACKAGE_FOLDER_${DCP_BUILD_TYPE_UPPER}）")

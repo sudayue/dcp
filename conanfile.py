@@ -40,7 +40,7 @@ class DcpConan(ConanFile):
     requires = (
         "brpc/1.18.0",
         "eigen/3.3.8",       # fastAfModel/Bellhop 固定原核使用的头库
-        "protobuf/3.21.12",
+        "protobuf/6.33.5",
         "gflags/2.2.2",
         "openssl/3.0.14",     # 3.0.x ABI 兼容，soname libssl.so.3 不变
         "leveldb/1.23",
@@ -59,11 +59,17 @@ class DcpConan(ConanFile):
 
     # ========== 选项 ==========
     default_options = {
-        "*/*:shared": True,                       # 全图 dynamic linking
+        "*/*:shared": True,                       # 默认动态链接；Abseil 静态合入消费者
+        "abseil/*:shared": False,
+        "abseil/*:fPIC": True,                   # 静态对象也会链接进 protobuf/brpc 共享库
         "gflags/*:nothreads": False,              # brpc 需要标准版 libgflags.so
         "leveldb/*:with_crc32c": False,           # brpc 不需要 LevelDB 压缩校验
         "leveldb/*:with_snappy": False,           # brpc 不需要 LevelDB 块压缩
     }
+
+    def requirements(self):
+        # 固定 protobuf 的传递依赖，不新增 DCP 对 Abseil 的直接业务依赖。
+        self.requires("abseil/20260107.1", override=True)
 
     def configure(self):
         # 确保使用 libstdc++11 ABI（与根 CMakeLists.txt 的 _GLIBCXX_USE_CXX11_ABI=1 一致）

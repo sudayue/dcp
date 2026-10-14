@@ -24,9 +24,6 @@ class BrpcConan(ConanFile):
 
     settings = "os", "arch", "compiler", "build_type"
 
-    options = {"shared": [True, False]}
-    default_options = {"shared": True}
-
     def source(self):
         get(self, **self.conan_data["sources"][self.version], strip_root=True)
         self._patch_cmake_lists()
@@ -65,6 +62,12 @@ class BrpcConan(ConanFile):
                 '    ${OPENSSL_INCLUDE_DIR}\n'
                 '    ${GFLAGS_INCLUDE_PATH}'
             ),
+            (
+                "target_include_directories(brpc_common_config INTERFACE ${BRPC_COMMON_INCLUDE_DIRS})",
+                "target_include_directories(brpc_common_config INTERFACE ${BRPC_COMMON_INCLUDE_DIRS})\n"
+                "# 对象目标也消费 protobuf 公共头及其必要的传递依赖。\n"
+                "target_link_libraries(brpc_common_config INTERFACE protobuf::libprotobuf)"
+            ),
         ]
         for original, replacement in replacements:
             if content.count(original) != 1:
@@ -75,7 +78,7 @@ class BrpcConan(ConanFile):
             f.write(content)
 
     def requirements(self):
-        self.requires("protobuf/3.21.12")
+        self.requires("protobuf/6.33.5")
         self.requires("gflags/2.2.2", options={"nothreads": False})
         self.requires("openssl/3.0.14")
         self.requires("leveldb/1.23")
@@ -90,6 +93,8 @@ class BrpcConan(ConanFile):
 
         tc = CMakeToolchain(self)
         tc.cache_variables["CMAKE_POLICY_VERSION_MINIMUM"] = "3.5"
+        # package_type 固定为共享库；不依赖已移除的重复 shared 选项。
+        tc.variables["BUILD_SHARED_LIBS"] = "ON"
 
         for opt in ("WITH_GLOG", "WITH_THRIFT", "WITH_SNAPPY", "WITH_RDMA",
                      "WITH_MESALINK", "WITH_BORINGSSL", "WITH_BTHREAD_TRACER",
@@ -162,6 +167,9 @@ class BrpcConan(ConanFile):
     def package(self):
         cmake = CMake(self)
         cmake.install()
+        if self.settings.os == "Linux" and not os.path.isfile(
+                os.path.join(self.package_folder, "lib", "libbrpc.so")):
+            raise ConanException("brpc 共享库构建未产出 libbrpc.so")
 
         # DCP 同时使用两种 include 模式：
         #   #include <butil/logging.h>         → 需要 include/butil/...

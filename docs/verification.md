@@ -29,6 +29,62 @@
 首轮旧路由、元数据基线和 M1 错误分类断言失败均保留原日志，不能把它们当作通过。
 上述验收不包含全仓全量、ARM、TSan、多机器实网或 Conan 依赖内部插桩；未修改 Global，验收阶段未提交、部署或发布。
 
+## 2026-10-14：protobuf 6.33.5 与 Abseil 静态链接
+
+DCP 与本地 brpc 1.18.0 recipe 统一使用 protobuf 6.33.5；Abseil 作为传递依赖固定为
+20260107.1，采用 `shared=False/fPIC=True`，其余已有库保持共享。brpc 固定共享包类型，
+显式开启 `BUILD_SHARED_LIBS=ON` 并检查共享产物；其对象目标通过已有 common_config 消费
+protobuf 的公共使用要求。DCP 仍沿协议目标传递必要头与链接要求，不给值目标追加依赖。
+protoc 绑定当前 Conan protobuf 包，避免旧 CMakeCache 的 3.21 生成器与新运行库混用。
+
+初验工件原位于 `build/verification/protobuf-6335/`；平台为 Linux/x86_64、GCC 15、C++17。
+
+| 实际命令 / 范围 | 结果 | 证据 |
+|---|---|---|
+| `./scripts/build.sh debug`；`./scripts/build.sh release`，以 taskset 限制每配置 3 核 | 两配置退出 0；三个正式程序使用新生成代码和共享 brpc | `debug-build-final.log`、`release-build-final.log` |
+| `CONAN_HOME=/home/ss/workspace/dcp/.offline-env/conan-home ./.offline-env/bin/conan graph info . -pr=default -pr=conan/profiles/amd64 -s=build_type=MODE --no-remote -f=json`，MODE 为 Debug/Release | 两配置图解析成功，包均命中缓存；protobuf 共享、Abseil 静态 PIC；15 个非测试库包 | `debug-graph-final.json`、`release-graph-final.json` |
+| `./scripts/run_tests.sh debug -- --parallel 3`；同命令改为 release，以 taskset 限制每配置 3 核 | 初轮 101/107、103/107；并行业务/测试更新后复验 103/107、102/107；均不是全量通过 | `debug-tests-final.log`、`release-tests-final.log`、`debug-tests-recheck.log`、`release-tests-recheck.log` |
+| `./scripts/run_tests.sh release --suite platform --regex dcp_platform_api_service_test -- --parallel 1 --repeat until-fail:3` | 第一次即失败，未执行三次；目标 0/1、内部用例 12/15，当时下载响应头与新断言不符 | `release-api-recheck.log` |
+| `./scripts/run_tests.sh release --suite scripts --regex dcp_scripts_component_packages_test -- --parallel 1`，文档稳定后复验 | 目标 0/1；组合安装不再出现文档冲突，已安装程序的 E2E 在读取 Content-Length 时失败 | `release-components-recheck.log` |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug`；同命令改为 build/release | 两配置生产禁链、源码、实际头依赖、独立测试链接及动态库检查通过 | 当前两配置构建图 |
+| `cmake --install build/release --prefix build/verification/protobuf-6335/install/release/COMPONENT --component COMPONENT`，三个组件分别安装 | 均退出 0；各组件含 Abseil LICENSE 和完整运行库闭包 | `install-platform.log`、`install-acoustic.log`、`install-model.log` |
+| `python3 build/verification/protobuf-6335/VerifyRuntime.py debug`；同命令改为 release | 同包 protoc 均为 33.5；Abseil 包含 91 个静态归档、无共享库；两配置三个程序及 Release 三安装组件闭包均解析成功 | `debug-runtime.json`、`release-runtime.json` |
+| 修改的 Conan Python 文件 AST 检查；`git diff --check` 限定本轮六文件 | 通过；不覆盖并行业务改动 | 当前补丁 |
+
+Abseil 对象实际进入 protobuf、brpc 和程序；这减少独立 `.so` 部署项，不等于移除编译依赖或
+只嵌入一份实现。两个模式的运行闭包均无 `libabsl*.so` 和旧 protobuf 运行库；
+protobuf 6 额外需要同包 `libutf8_validity.so.33.5.0`，三个安装组件均已收集。
+brpc 重复 shared 选项告警与 protobuf 3.x 生命周期告警已消除；OpenSSL、SQLite、ms-gsl
+旧 recipes 的 Conan 接口弃用告警仍保留，未在本轮扩大版本升级或关闭告警。
+
+首轮依赖编译缺少 Abseil 头，通过 brpc 对象目标的 protobuf 目标传播修复；旧 protoc 缓存导致
+生成代码编译失败，通过同包工具绑定修复。移除 brpc 重复 shared 选项的中间版本遗漏共享开关，
+只产出静态库；显式开启并增加产物检查后重新构建两配置，最终记录确认 `libbrpc.so`。
+中间失败/诊断日志保留，不作为最终配置通过证据。
+
+测试期间工作区存在并行 HTTP/任务树整改。首轮 HTTP 路径与嵌套错误码断言已在该整改中更新，
+另有一次既有停止超时；后轮剩余三个声学 HTTP 拓扑失败为成功响应 chunked 与唯一
+Content-Length 断言不一致，Debug 组件包消费者同样拒绝该响应。此分帧路径由现有
+ProgressiveAttachment 决定，不涉及 protobuf/Abseil 生成类型，本轮未修改 HTTP 实现或断言。
+Release 另有一次 RPC 端口监听冲突，以及打包时本轮更新 reference.md 导致三个组件共享文档
+内容不一致而拒绝组合安装；这些失败均如实保留，不能据局部通过宣称全量测试通过。
+
+固定本轮文档后定向复验组件包，共享资产冲突不再出现；随后已安装程序 E2E 因成功响应没有
+Content-Length 而失败。API 服务串行复验没有重现端口冲突，但三个新用例仍要求固定长度、
+无 Transfer-Encoding 和 DCP 扩展头，与当时下载实现不一致。以上为当时记录的范围外 P2：HTTP
+整改在当时的实现与消费者合同尚未同步，阻断了该次全量验收；该整改的后续验收见上节。
+本轮保留其业务及测试改动，不修改这些断言，也不据隔离结果宣称端口或停止偶发问题已修复。
+
+当前新依赖的 recipes、源码及两配置二进制已进入活动 Conan 缓存；未重制旧 `.offline-env`
+分发包，其 sources 目录缺失及 brpc 1.17.0 旧导出脚本是既有问题。未覆盖 ARM、Sanitizer、
+任意外部 Model 自带的其他 protobuf/Abseil 或跨版本动态库符号绑定；验收阶段未提交、部署或发布。
+
+提交阶段依用户授权补交本轮依赖升级；此前日志精简已独立提交。补交前再次尝试两配置
+`./scripts/run_tests.sh MODE -- --parallel 3`，均退出 1；复验期间原构建目录及上述证据日志
+消失，随后出现新的 Release 构建树，清理来源未确认，未取得完整测试计数，不作为通过证据。
+以上历史命令、计数保留自当时实际结果，日志工件已不在本地。补交时 Conan Python AST 和
+六文件差异检查通过；本次仍不宣称工作区全量测试通过，不部署或发布。
+
 ## 2026-10-14：公共 Proto 六文件收敛与查询/登记整改
 
 公共协议按功能收敛为六个无版本后缀的文件和 `dcp_protocol_<文件主名>` 目标；内部三个 Proto 的文件名与

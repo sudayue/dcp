@@ -26,8 +26,15 @@ dcp_install_program(dcp_platform platform bin lib/platform)
 dcp_install_program(dcp_fast_acoustic_plugin acoustic plugins/acoustic/bin plugins/acoustic/lib)
 dcp_install_program(dcp_model model plugins/model/bin plugins/model/lib)
 
+# Abseil 静态对象随 protobuf 消费者交付，运行依赖扫描不会包含其许可。
+set(DCP_ABSEIL_PACKAGE_DIR "${abseil_PACKAGE_FOLDER_${DCP_BUILD_TYPE_UPPER}}")
+if(NOT IS_DIRECTORY "${DCP_ABSEIL_PACKAGE_DIR}/licenses")
+    message(FATAL_ERROR "无法定位 protobuf 静态依赖 Abseil 的许可目录")
+endif()
 
 foreach(component IN LISTS DCP_INSTALL_COMPONENTS)
+    install(DIRECTORY "${DCP_ABSEIL_PACKAGE_DIR}/licenses/"
+        DESTINATION share/licenses/abseil COMPONENT ${component})
     install(FILES "${CMAKE_BINARY_DIR}/dcp-build-metadata.json"
         DESTINATION share/dcp/build/${component} COMPONENT ${component})
     install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/deploy/install.sh"
