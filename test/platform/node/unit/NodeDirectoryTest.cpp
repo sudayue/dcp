@@ -398,6 +398,125 @@ TEST(WorkerReleaseDirectory, HighestSemanticVersionDoesNotFallBackForOperationOr
     EXPECT_EQ(frozen->at(lower.release.pluginId).version, "1.10.0");
 }
 
+TEST(WorkerReleaseDirectory, PublicCalculationReturnsSoleDeclaredOperationAcrossEnabledSubsets)
+{
+    for (const auto* operationName : {"model.invoke", "solve_prepared_field"}) {
+        NodeDirectory directory(std::chrono::seconds(10));
+        const NodeServiceTimePoint now{};
+        const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};
+        auto descriptor = Descriptor();
+        descriptor.operations.front().name = operationName;
+        descriptor.operations.push_back(
+            {"calculate", PayloadEncoding::kJson, PayloadEncoding::kJson, PluginOperationKind::kCompute,
+             PluginOperationVisibility::kInternal}
+        );
+        auto report = Report(session, {descriptor, descriptor});
+        report.instances.front().advertisement.capabilities.enabledOperations.erase(
+            report.instances.front().advertisement.capabilities.enabledOperations.begin()
+        );
+        ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
+        ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
+        const auto calculation = directory.PublicCalculation(descriptor.release, now);
+        ASSERT_TRUE(calculation);
+        if (calculation) {
+            EXPECT_EQ(*calculation, descriptor.operations.front());
+        }
+    }
+}
+
+TEST(WorkerReleaseDirectory, PublicCalculationPrefersCanonicalContractEvenWhenDisabled)
+{
+    NodeDirectory directory(std::chrono::seconds(10));
+    const NodeServiceTimePoint now{};
+    const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};
+    auto descriptor = Descriptor();
+    descriptor.operations.push_back(
+        {"calculate", PayloadEncoding::kBinary, PayloadEncoding::kBinary, PluginOperationKind::kWorkflow,
+         PluginOperationVisibility::kPublic}
+    );
+    auto report = Report(session, {descriptor});
+    report.instances.front().advertisement.capabilities.enabledOperations.pop_back();
+    ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
+    const auto calculation = directory.PublicCalculation(descriptor.release, now);
+    ASSERT_TRUE(calculation);
+    if (calculation) {
+        EXPECT_EQ(*calculation, descriptor.operations.back());
+    }
+    const auto admission = directory.CheckAdmission({descriptor.release, "calculate"}, 1, 1, now);
+    ASSERT_TRUE(std::holds_alternative<NodeAdmissionFailure>(admission));
+    EXPECT_EQ(std::get<NodeAdmissionFailure>(admission), NodeAdmissionFailure::kOperationDisabled);
+}
+
+TEST(WorkerReleaseDirectory, PublicCalculationRejectsMultipleNamesDespiteDisjointEnabledSubsets)
+{
+    NodeDirectory directory(std::chrono::seconds(10));
+    const NodeServiceTimePoint now{};
+    const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};
+    auto descriptor = Descriptor();
+    descriptor.operations.push_back({"echo.other", PayloadEncoding::kJson, PayloadEncoding::kBinary});
+    auto report = Report(session, {descriptor, descriptor});
+    report.instances.front().advertisement.capabilities.enabledOperations.pop_back();
+    report.instances.back().advertisement.capabilities.enabledOperations.erase(
+        report.instances.back().advertisement.capabilities.enabledOperations.begin()
+    );
+    ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(report, now).accepted);
+    EXPECT_FALSE(directory.PublicCalculation(descriptor.release, now));
+}
+
+TEST(WorkerReleaseDirectory, PublicCalculationRejectsInternalOnlyAndUnknownExactReleases)
+{
+    NodeDirectory directory(std::chrono::seconds(10));
+    const NodeServiceTimePoint now{};
+    const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};
+    auto internal = Descriptor();
+    internal.operations.front().name = "calculate";
+    internal.operations.front().visibility = PluginOperationVisibility::kInternal;
+    auto publicDefinition = Descriptor();
+    publicDefinition.release.pluginId = "test.public";
+    ASSERT_TRUE(directory.RegisterNode(session.endpoint, session.instanceId, 1, now).result.accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(session, {internal, publicDefinition}), now).accepted);
+    EXPECT_FALSE(directory.PublicCalculation(internal.release, now));
+    EXPECT_TRUE(directory.PublicCalculation(publicDefinition.release, now));
+    EXPECT_FALSE(directory.PublicCalculation(publicDefinition.release, now + std::chrono::seconds(11)));
+    auto wrongRelease = publicDefinition.release;
+    wrongRelease.packageDigest.assign(64, 'b');
+    EXPECT_FALSE(directory.PublicCalculation(wrongRelease, now));
+    wrongRelease = publicDefinition.release;
+    wrongRelease.version = "1.0.0";
+    EXPECT_FALSE(directory.PublicCalculation(wrongRelease, now));
+    wrongRelease = publicDefinition.release;
+    wrongRelease.pluginId = "test.missing";
+    EXPECT_FALSE(directory.PublicCalculation(wrongRelease, now));
+}
+
+TEST(WorkerReleaseDirectory, PublicCalculationDoesNotFallBackFromSelectedOrExpiredRelease)
+{
+    NodeDirectory directory(std::chrono::milliseconds(10));
+    const NodeServiceTimePoint now{};
+    const NodeSessionIdentity lowerSession{"127.0.0.1:1", "lower-node"};
+    const NodeSessionIdentity higherSession{"127.0.0.1:2", "higher-node"};
+    const auto lower = Descriptor();
+    auto higher = lower;
+    higher.release.version = "2.0";
+    higher.release.packageDigest.assign(64, 'b');
+    higher.operations.push_back({"echo.other", PayloadEncoding::kJson, PayloadEncoding::kJson});
+    ASSERT_TRUE(directory.RegisterNode(lowerSession.endpoint, lowerSession.instanceId, 1, now).result.accepted);
+    ASSERT_TRUE(directory.RegisterNode(higherSession.endpoint, higherSession.instanceId, 1, now).result.accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(lowerSession, {lower}), now).accepted);
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(higherSession, {higher}), now).accepted);
+    const auto frozen = directory.FreezeReleases(now);
+    ASSERT_EQ(frozen->at(lower.release.pluginId), higher.release);
+    EXPECT_FALSE(directory.PublicCalculation(frozen->at(lower.release.pluginId), now));
+    EXPECT_TRUE(directory.PublicCalculation(lower.release, now));
+    ASSERT_TRUE(directory.TouchNode(lowerSession, now + std::chrono::milliseconds(6)));
+    const auto expired = now + std::chrono::milliseconds(11);
+    EXPECT_FALSE(directory.PublicCalculation(frozen->at(lower.release.pluginId), expired));
+    EXPECT_TRUE(directory.PublicCalculation(lower.release, expired));
+    EXPECT_EQ(directory.FreezeReleases(expired)->at(lower.release.pluginId), lower.release);
+}
+
 TEST(WorkerReleaseDirectory, FrozenSnapshotSurvivesNewPublicationAndExpiredReleaseFails)
 {
     NodeDirectory directory(std::chrono::milliseconds(10));

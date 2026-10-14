@@ -20,8 +20,10 @@ HttpServer 拥有按值请求/响应处理器，借用 ControlRuntime 中先构�
 空服务 Proto 仅在 api/protocol 适配层用于注册，Gateway 只处理业务值与 JSON。
 采用 brpc 1.18 普通服务注册和渐进接收，不增加协议代理。同一个 HTTP Server 登记 api/status 两个 default_method 入口，
 DCP 按原始 URL 分派，客户端 HTTP v4 路径不变，不使用 REST 映射。
-请求头阶段按 Plugins、Jobs、Download 入口组分别接纳，完整接收成功后才交付业务，探针不占业务额度。
-Download 的回调及首块准备结束后归还入口额度；FileLease 下载许可持续覆盖发送尾部，
+请求头阶段按 Plugins、Metrics 入口组分别接纳，完整接收成功后才交付业务，探针不占业务额度。
+公开操作由一次同步 POST 返回原始正文，旧 Job 查询/结果/取消 HTTP 路由退役。
+Plugins 许可覆盖接收、Job 等待和首块准备；输入移入 Job 后归还 HTTP 正文字节预留。
+回调及首块准备结束后归还入口额度；FileLease 读取许可持续覆盖发送尾部，
 结果下载上限固定为 16，与入口组接纳上限分别控制容量。
 正文接收绝对期限固定为 60 秒，从请求头进入 DCP 起算。
 两个 Server 共享进程 bthread 调度，rpc_threads 仅为提示，HTTP Server 不另行增加工作线程提示。
@@ -29,7 +31,7 @@ Download 的回调及首块准备结束后归还入口额度；FileLease 下载�
 预算覆盖接收预留与 DCP 正文处理尾部，不含 brpc/socket 缓冲或字符串扩容暂态，不构成进程 RSS 硬上限。
 进程 max_body_size 至少 512 MiB，兼顾内部 RPC，是独立的框架解析限制，不能按 HTTP 应用上限降低。
 接收默认绝对期限 60 秒，持续收到数据不延长；超限、接收超时或停止不提交部分正文。
-原始正文直接构建并移动交付，无新增业务解析或格式转换；业务期限完整接收后起算。下载使用 chunked，并有实际发送期限。
+原始正文直接构建并移动交付，无新增业务解析或格式转换；业务期限完整接收后起算。完整结果在预算内准备，使用标准 Content-Length 返回。
 读取租约与下载许可覆盖真实发送尾部，停止仍等待实际尾部，不能以 brpc 完成回调证明下载排空。
 
 Job 先查询根合同、预留结果空间，再冻结任务树并复核，最后入队。JobService 直接调用同域 TaskCoordinator。
@@ -87,7 +89,7 @@ PluginCatalog 的同 UUID 重登记只比较冻结登记信息，心跳期限与
 接收方由 endpoint 与准确实例身份确定；未知查询不推导退出。
 ExecutionControlClient 直接独占前置声明的 brpc::Channel，析构实现留在 `.cpp`，无需单字段 Impl。
 NodeSession 拥有节点身份、容量、心跳与恢复；NodeControlClient 只拥有控制端地址和通信期限。
-HTTP 结果统计使用只读端口，下载经 JobService 校验状态与保留期。NodeProjection 只依赖节点快照值，
+HTTP 结果统计使用只读端口，同步结果经 JobService 等待完整发布并领取读取租约。NodeProjection 只依赖节点快照值，
 内部目录规则不暴露给投影；RuntimeDb 仍负责现有受管 Schema 的非权威对账。
 
 NodeDirectory 维护语义版本索引，根接纳冻结最高在线发布快照，整树共享。最高发布缺操作、容量不足或失效明确失败，不回退。

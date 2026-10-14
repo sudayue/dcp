@@ -4,7 +4,7 @@
 |---|---|
 | [architecture.md](architecture.md) | 当前模块、执行链、身份、生命周期与依赖 |
 | [reference.md](reference.md) | 构建、HTTP v4、配置、三组件打包和运维 |
-| [已准备断面协议](prepared-field-protocol.md) | 原物理 JSON、HTTP v4 Job 与 BTL1 完整 TL 结果 |
+| [已准备断面协议](prepared-field-protocol.md) | 原物理 JSON、同步 HTTP v4 与 BTL1 完整 TL 结果 |
 | [已准备断面实施记录](prepared-field-implementation.md) | 当前 Bellhop 接入、退役清理与实际验证范围 |
 | [DCP_1012 统一实施计划](DCP_1012_统一实施计划.md) | 公共合同、RPC v10 与 TaskStream 的历史阶段记录 |
 | [声学重设计实施方案](acoustic-redesign-plan.md) | 已合并的历史来源：原设计、Proto 与编制证据；后续进度见统一计划 |
@@ -23,7 +23,7 @@
 
 正式程序为dcp_platform、dcp_acoustic、dcp_model；安装组件为platform/acoustic/model。
 Platform按配置选择combined/control/execution，算法独立进程显式登记后启动。
-普通 HTTP 客户端向 `solve_prepared_field` 提交已准备物理 JSON，平台冻结最高在线发布，下载 BTL1 结果。
+普通 HTTP 客户端向 `solve_prepared_field` 同步提交已准备物理 JSON，平台冻结最高在线发布，在同次响应返回 BTL1。
 
 ~~~bash
 ./scripts/build.sh debug

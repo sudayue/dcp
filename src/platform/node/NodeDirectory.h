@@ -4,6 +4,7 @@
 #include <chrono>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <unordered_map>
 
@@ -49,6 +50,12 @@ public:
     std::vector<PluginDefinition> ListPublicPluginPublications(NodeServiceTimePoint now) const;
     /** @brief 按实时租约取得最高发布；相同内容复用不可变快照，绝不按操作或容量回退。 */
     std::shared_ptr<const PluginReleaseSnapshot> FreezeReleases(NodeServiceTimePoint now) const;
+    /**
+     * @brief 从在线精确发布取得公共计算合同，优先 Public calculate，否则要求唯一 Public 操作。
+     * @return 没有在线合同或存在多个无 calculate 的公共操作时返回缺失；不按启用子集选择或回退发布。
+     * @note 只读取声明，不预留容量；实例禁用与字节额度由后续 CheckAdmission 判断。
+     */
+    std::optional<PluginOperation> PublicCalculation(const PluginRelease& release, NodeServiceTimePoint now) const;
     /** @brief 从选定发布的启用 Public 操作取得支持输入的最大结果预算。 */
     std::size_t PublicResultBudget(
         const PluginSelection& selection, std::size_t inputSize, std::size_t limit, NodeServiceTimePoint now

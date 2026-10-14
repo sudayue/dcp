@@ -13,14 +13,11 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <utility>
 #include <vector>
 
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
-#include <brpc/errno.pb.h>
-#include <brpc/progressive_attachment.h>
 #include <brpc/progressive_reader.h>
 #include <brpc/server.h>
 #include <bthread/condition_variable.h>
@@ -33,13 +30,12 @@
 namespace dcp {
 namespace {
 using Clock = std::chrono::steady_clock;
-constexpr std::size_t kDownloadChunkBytes = 64 * 1024;
+constexpr std::size_t kResultReadChunkBytes = 64 * 1024;
 
 enum class EntryGroup : std::size_t
 {
     kPlugins,
-    kJobs,
-    kDownload,
+    kMetrics,
     kProbe,
     kReject
 };
@@ -91,14 +87,10 @@ EntryGroup GroupOf(HttpAction action)
     switch (action) {
         case HttpAction::kListPlugins:
         case HttpAction::kDescribePlugin:
-        case HttpAction::kSubmitJob:
+        case HttpAction::kInvokePlugin:
             return EntryGroup::kPlugins;
-        case HttpAction::kQueryJob:
-        case HttpAction::kCancelJob:
         case HttpAction::kMetrics:
-            return EntryGroup::kJobs;
-        case HttpAction::kDownloadResult:
-            return EntryGroup::kDownload;
+            return EntryGroup::kMetrics;
         case HttpAction::kProbe:
             return EntryGroup::kProbe;
     }
@@ -139,8 +131,6 @@ void ValidateOptions(const HttpServerOptions& options)
 
 struct HttpServer::Impl
 {
-    struct Download;
-
     class ApiService final : public platform::http::api
     {
     public:
@@ -184,7 +174,7 @@ struct HttpServer::Impl
     {
         std::mutex mutex;
         std::condition_variable drained;
-        std::array<std::size_t, 3> counts{};
+        std::array<std::size_t, 2> counts{};
         std::size_t reservedBytes = 0;
         std::size_t readers = 0;
         bool stopping = false;
@@ -228,6 +218,13 @@ struct HttpServer::Impl
         Admission(const Admission&) = delete;
         Admission& operator=(const Admission&) = delete;
         bool Granted() const { return m_granted; }
+        void ReleaseBody()
+        {
+            std::lock_guard<std::mutex> lock(m_ingress->mutex);
+            m_ingress->reservedBytes -= m_bytes;
+            m_bytes = 0;
+            m_ingress->drained.notify_all();
+        }
         bool Reserve(std::size_t bytes)
         {
             std::lock_guard<std::mutex> lock(m_ingress->mutex);
@@ -317,6 +314,7 @@ struct HttpServer::Impl
         void Stop()
         {
             std::lock_guard<bthread::Mutex> lock(m_mutex);
+            m_stopRequested = true;
             if (m_outcome == Outcome::kReceiving) {
                 Finish(Outcome::kStopped);
             }
@@ -324,9 +322,15 @@ struct HttpServer::Impl
         void Cancel()
         {
             std::lock_guard<bthread::Mutex> lock(m_mutex);
+            m_stopRequested = true;
             if (m_outcome == Outcome::kReceiving) {
                 Finish(Outcome::kFailed);
             }
+        }
+        bool StopRequested()
+        {
+            std::lock_guard<bthread::Mutex> lock(m_mutex);
+            return m_stopRequested;
         }
         bool Wait(std::string& output)
         {
@@ -362,6 +366,7 @@ struct HttpServer::Impl
         bthread::ConditionVariable m_changed;
         Outcome m_outcome = Outcome::kReceiving;
         bool m_readerEnded = false;
+        bool m_stopRequested = false;
     };
 
     class ReceiveCancelled final : public google::protobuf::Closure
@@ -412,171 +417,95 @@ struct HttpServer::Impl
         std::shared_ptr<Ingress> m_ingress;
     };
 
-    struct Download : std::enable_shared_from_this<Download>
+    /** @brief 完整固定长度正文及其所有权；IOBuf 最后引用退出后才归还文件与字节许可。 */
+    struct ResultBody
     {
-        enum class SendDecision
-        {
-            kPending,
-            kCommitted,
-            kAbandoned
-        };
-        class Stopped final : public google::protobuf::Closure
-        {
-        public:
-            explicit Stopped(std::weak_ptr<Download> task)
-                : m_task(std::move(task))
-            {
-            }
-            void Run() override
-            {
-                if (auto task = m_task.lock()) {
-                    task->Cancel();
-                }
-                delete this;
-            }
-
-        private:
-            std::weak_ptr<Download> m_task;
-        };
-
-        Download(Impl& ownerValue, std::unique_ptr<JobResultLease> leaseValue)
-            : owner(ownerValue)
-            , lease(std::move(leaseValue))
-            , deadline(Clock::now() + owner.options.downloadTimeout)
-        {
-        }
-        void Cancel()
-        {
-            std::lock_guard<bthread::Mutex> lock(mutex);
-            cancelled = true;
-            changed.notify_all();
-        }
-        void Expire(Clock::time_point now)
-        {
-            if (now >= deadline) {
-                Cancel();
-            }
-        }
-        bool Reapable()
-        {
-            std::lock_guard<bthread::Mutex> lock(mutex);
-            return finished;
-        }
-        bool WaitPrepared()
-        {
-            std::unique_lock<bthread::Mutex> lock(mutex);
-            changed.wait(lock, [this] { return prepared || cancelled; });
-            if (!prepared || !firstReadSucceeded || cancelled) {
-                return false;
-            }
-            // 响应准备已取得决定权；取消不能让线程先退出、再把 PA 交给已结束任务。
-            headersClaimed = true;
-            return true;
-        }
-        void Abandon()
-        {
-            std::lock_guard<bthread::Mutex> lock(mutex);
-            if (decision == SendDecision::kPending) {
-                decision = SendDecision::kAbandoned;
-                changed.notify_all();
-            }
-        }
-        bool Commit(butil::intrusive_ptr<brpc::ProgressiveAttachment> value)
-        {
-            std::lock_guard<bthread::Mutex> lock(mutex);
-            if (finished || decision != SendDecision::kPending) {
-                return false;
-            }
-            attachment = std::move(value);
-            decision = SendDecision::kCommitted;
-            changed.notify_all();
-            return true;
-        }
-        bool ShouldStop()
-        {
-            std::lock_guard<bthread::Mutex> lock(mutex);
-            return cancelled || Clock::now() >= deadline;
-        }
-        bool Transfer(butil::intrusive_ptr<brpc::ProgressiveAttachment>& output)
-        {
-            std::array<char, kDownloadChunkBytes> buffer{};
-            std::size_t bytes = 0;
-            std::size_t offset = 0;
-            std::string error;
-            bool succeeded = lease->Read(0, buffer.data(), buffer.size(), bytes, error);
-            {
-                std::unique_lock<bthread::Mutex> lock(mutex);
-                firstReadSucceeded = succeeded;
-                prepared = true;
-                changed.notify_all();
-                if (succeeded) {
-                    changed.wait(lock, [this] {
-                        return decision != SendDecision::kPending || (cancelled && !headersClaimed);
-                    });
-                    output = std::move(attachment);
-                    succeeded = decision == SendDecision::kCommitted && !cancelled;
-                }
-            }
-            while (succeeded && offset < lease->Size()) {
-                if (ShouldStop() || bytes == 0) {
-                    return false;
-                }
-                // 保留当前块；写队列拥塞时不能再次读文件或推进偏移。
-                while (output->Write(buffer.data(), bytes) != 0) {
-                    if (errno != brpc::EOVERCROWDED || ShouldStop()) {
-                        return false;
-                    }
-                    std::unique_lock<bthread::Mutex> lock(mutex);
-                    if (!cancelled) {
-                        changed.wait_for(lock, 10000);
-                    }
-                }
-                offset += bytes;
-                if (offset < lease->Size()) {
-                    succeeded = lease->Read(offset, buffer.data(), buffer.size(), bytes, error);
-                }
-            }
-            return succeeded;
-        }
-        void Run() noexcept
-        {
-            bool succeeded = false;
-            butil::intrusive_ptr<brpc::ProgressiveAttachment> output;
-            try {
-                succeeded = Transfer(output);
-            } catch (...) {
-                std::lock_guard<bthread::Mutex> lock(mutex);
-                firstReadSucceeded = false;
-                prepared = true;
-                changed.notify_all();
-            }
-            if (!succeeded) {
-                lease->MarkReadFailed();
-            }
-            // PA 在 done 后释放；中途错误可表现为短正文，客户端必须核对 DCP-Result-Size。
-            output.reset();
-            lease.reset();
-            {
-                std::lock_guard<bthread::Mutex> lock(mutex);
-                finished = true;
-            }
-            owner.wakeup.notify_all();
-        }
-
-        Impl& owner;
+        std::shared_ptr<Admission> admission;
         std::unique_ptr<JobResultLease> lease;
-        Clock::time_point deadline;
-        bthread::Mutex mutex;
-        bthread::ConditionVariable changed;
-        bool cancelled = false;
-        bool prepared = false;
-        bool firstReadSucceeded = false;
-        bool headersClaimed = false;
-        SendDecision decision = SendDecision::kPending;
-        bool finished = false;
-        butil::intrusive_ptr<brpc::ProgressiveAttachment> attachment;
-        std::thread thread;
+        std::vector<char> bytes;
     };
+
+    static void RejectResult(
+        brpc::Controller& controller, const GatewayHttpResponse& response, int status, const std::string& message
+    )
+    {
+        std::string code = "storage_error";
+        if (status == 503) {
+            code = "resource_exhausted";
+        } else if (status == 504) {
+            code = "timeout";
+        }
+        nlohmann::json error{
+            {"error", {{"code", code}, {"message", message}, {"stage", "storage"}, {"execution_may_continue", false}}}
+        };
+        if (response.invocation) {
+            error["job_id"] = response.invocation->jobId;
+            error["request_id"] = response.invocation->requestId;
+        }
+        GatewayHttpResponse failure;
+        failure.status = status;
+        failure.body = error.dump();
+        WriteResponse(controller, std::move(failure));
+    }
+
+    void WriteResult(
+        brpc::Controller& controller, GatewayHttpResponse response, std::shared_ptr<Admission> admission,
+        const std::shared_ptr<ReceiveState>& receive
+    )
+    {
+        const auto deadline = Clock::now() + options.downloadTimeout;
+        const auto size = response.result->Size();
+        if (!admission->Reserve(size)) {
+            RejectResult(controller, response, 503, "HTTP 结果正文预算不足");
+            return;
+        }
+        auto body = std::make_shared<ResultBody>();
+        body->admission = std::move(admission);
+        body->lease = std::move(response.result);
+        body->bytes.resize(size);
+        if (body->bytes.capacity() > size && !body->admission->Reserve(body->bytes.capacity() - size)) {
+            RejectResult(controller, response, 503, "HTTP 结果正文 capacity 超过预算");
+            return;
+        }
+        std::size_t offset = 0;
+        while (offset < size) {
+            if (receive->StopRequested()) {
+                controller.CloseConnection("HTTP 完整结果准备已断连或正在停止");
+                return;
+            }
+            if (Clock::now() >= deadline) {
+                RejectResult(controller, response, 504, "HTTP 完整结果准备超过期限");
+                return;
+            }
+            std::size_t bytes = 0;
+            std::string error;
+            const auto capacity = std::min(kResultReadChunkBytes, size - offset);
+            if (!body->lease->Read(offset, body->bytes.data() + offset, capacity, bytes, error) || bytes == 0) {
+                body->lease->MarkReadFailed();
+                RejectResult(controller, response, 500, "HTTP 完整结果读取失败");
+                return;
+            }
+            offset += bytes;
+        }
+        if (receive->StopRequested()) {
+            controller.CloseConnection("HTTP 完整结果交付前已断连或正在停止");
+            return;
+        }
+        if (Clock::now() >= deadline) {
+            RejectResult(controller, response, 504, "HTTP 完整结果准备超过期限");
+            return;
+        }
+        // 普通 HTTP 响应由 brpc 生成 Content-Length；不组合 chunked 与 Content-Length，也不增加业务头。
+        // IOBuf 的拥有型删除器保留正文、文件和许可到 socket 写入队列真正释放，不复制完整正文。
+        if (size != 0 && controller.response_attachment().append_user_data(
+                             body->bytes.data(), size, [body](void*) mutable { body.reset(); }
+                         ) != 0) {
+            RejectResult(controller, response, 500, "HTTP 完整结果缓冲交付失败");
+            return;
+        }
+        response.headers.emplace_back("Connection", "close");
+        WriteResponse(controller, std::move(response));
+    }
 
     Impl(HttpServerOptions optionsValue, Handler handlerValue)
         : options(std::move(optionsValue))
@@ -628,7 +557,6 @@ struct HttpServer::Impl
         std::shared_ptr<Admission> admission;
         std::shared_ptr<ReceiveState> receive;
         GatewayHttpRequest request;
-        std::shared_ptr<Download> task;
         try {
             const auto& header = controller->http_request();
             request.method = brpc::HttpMethod2Str(header.method());
@@ -656,7 +584,7 @@ struct HttpServer::Impl
                 Reject(*controller, 415, "请求正文仅支持 identity 编码");
                 return;
             }
-            const bool isSubmit = request.route.action == HttpAction::kSubmitJob;
+            const bool isSubmit = request.route.action == HttpAction::kInvokePlugin;
             std::optional<std::size_t> expectedLength{0};
             const auto* transferEncoding = header.GetHeader("Transfer-Encoding");
             const auto* contentLength = header.GetHeader("Content-Length");
@@ -716,6 +644,8 @@ struct HttpServer::Impl
                 return;
             }
             request.receivedAt = Clock::now();
+            request.stopRequested = [receive] { return receive->StopRequested(); };
+            request.inputTransferred = [admission] { admission->ReleaseBody(); };
             if (group == EntryGroup::kProbe) {
                 GatewayHttpResponse response;
                 const bool isReady = ready.load();
@@ -726,94 +656,18 @@ struct HttpServer::Impl
             }
             GatewayHttpResponse response =
                 handler ? handler(std::move(request)) : ErrorResponse(404, "HTTP 路径不存在");
+            if (receive->StopRequested()) {
+                controller->CloseConnection("HTTP 同步调用已断连或正在停止");
+                return;
+            }
             if (!response.result) {
                 WriteResponse(*controller, std::move(response));
                 return;
             }
-            if (header.method() == brpc::HTTP_METHOD_HEAD) {
-                response.headers.emplace_back("Content-Length", std::to_string(response.result->Size()));
-                response.result.reset();
-                response.body.clear();
-                WriteResponse(*controller, std::move(response));
-                return;
-            }
-            task = StartDownload(std::move(response.result));
-            if (!task || !task->WaitPrepared()) {
-                if (task) {
-                    task->Abandon();
-                }
-                Reject(*controller, 500, "结果发送任务或首块读取失败");
-                return;
-            }
-            WriteResponse(*controller, std::move(response));
-            auto stopped = std::make_unique<Download::Stopped>(task);
-            auto attachment = controller->CreateProgressiveAttachment(brpc::FORCE_STOP);
-            attachment->NotifyOnStopped(stopped.release());
-            // done 后发送线程才可写入；随后代码不再借用 Controller 或 Proto。
-            // Server::Join 按 done 排空；完成之前必须结束回调对 Impl 的最后借用。
-            request = GatewayHttpRequest{};
-            receive.reset();
-            admission.reset();
-            auto* finish = completion.release();
-            controller = nullptr;
-            finish->Run();
-            if (!task->Commit(std::move(attachment))) {
-                task->Abandon();
-            }
+            WriteResult(*controller, std::move(response), admission, receive);
         } catch (...) {
-            if (task) {
-                task->Abandon();
-            }
             if (controller) {
                 Reject(*controller, 500, "HTTP 业务处理异常");
-            }
-        }
-    }
-
-    std::shared_ptr<Download> StartDownload(std::unique_ptr<JobResultLease> lease)
-    {
-        auto task = std::make_shared<Download>(*this, std::move(lease));
-        std::lock_guard<std::mutex> lock(mutex);
-        if (stopping) {
-            return {};
-        }
-        downloads.push_back(task);
-        try {
-            task->thread = std::thread([task] { task->Run(); });
-        } catch (...) {
-            downloads.pop_back();
-            return {};
-        }
-        return task;
-    }
-
-    void Maintain()
-    {
-        for (;;) {
-            std::vector<std::shared_ptr<Download>> completed;
-            {
-                std::unique_lock<std::mutex> lock(mutex);
-                const auto now = Clock::now();
-                auto download = downloads.begin();
-                while (download != downloads.end()) {
-                    (*download)->Expire(now);
-                    if ((*download)->Reapable()) {
-                        completed.push_back(*download);
-                        download = downloads.erase(download);
-                    } else {
-                        ++download;
-                    }
-                }
-                if (completed.empty()) {
-                    if (stopping && downloads.empty()) {
-                        return;
-                    }
-                    wakeup.wait_for(lock, std::chrono::milliseconds(10));
-                }
-            }
-            // join 在注册锁外进行；结束任务立即回收，不积存至停机。
-            for (const auto& download : completed) {
-                download->thread.join();
             }
         }
     }
@@ -824,15 +678,12 @@ struct HttpServer::Impl
     std::mutex lifecycle;
     std::mutex joinMutex;
     std::mutex mutex;
-    std::condition_variable wakeup;
     std::vector<std::weak_ptr<ReceiveState>> receivers;
-    std::vector<std::shared_ptr<Download>> downloads;
-    std::thread maintenance;
     std::atomic<bool> ready{true};
     bool started = false;
     bool closed = false;
     bool stopping = false;
-    // Server 析构早于其借用的适配器；维护线程已在外层析构中排空。
+    // Server 析构早于其借用的适配器；HTTP 及正文尾部已在外层排空。
     ApiService apiService;
     StatusService statusService;
     brpc::Server server;
@@ -862,20 +713,8 @@ bool HttpServer::Start(int port)
     options.method_max_concurrency = 0;
     options.idle_timeout_sec = static_cast<int>(m_impl->options.idleTimeout.count() / 1000);
     // 渐进入口关闭原生限流；头阶段由 DCP 按业务组取得许可。
-    try {
-        m_impl->maintenance = std::thread([this] { m_impl->Maintain(); });
-    } catch (...) {
-        return false;
-    }
     const auto endpoint = m_impl->options.listenAddress + ":" + std::to_string(port);
     if (m_impl->server.Start(endpoint.c_str(), &options) != 0) {
-        {
-            std::lock_guard<std::mutex> stateLock(m_impl->mutex);
-            m_impl->stopping = true;
-            m_impl->wakeup.notify_all();
-        }
-        m_impl->maintenance.join();
-        m_impl->stopping = false;
         return false;
     }
     m_impl->started = true;
@@ -900,7 +739,6 @@ void HttpServer::Stop()
         m_impl->ingress->stopping = true;
     }
     std::vector<std::shared_ptr<Impl::ReceiveState>> receivers;
-    std::vector<std::shared_ptr<Impl::Download>> downloads;
     {
         std::lock_guard<std::mutex> stateLock(m_impl->mutex);
         m_impl->stopping = true;
@@ -909,15 +747,10 @@ void HttpServer::Stop()
                 receivers.push_back(std::move(receiver));
             }
         }
-        downloads = m_impl->downloads;
-        m_impl->wakeup.notify_all();
     }
-    // 不在登记锁内进入接收或下载状态锁，避免与回调资源归还形成锁环。
+    // 不在登记锁内进入请求状态锁，避免与回调资源归还形成锁环。
     for (const auto& receiver : receivers) {
         receiver->Stop();
-    }
-    for (const auto& download : downloads) {
-        download->Cancel();
     }
     if (m_impl->started) {
         m_impl->server.Stop(0);
@@ -937,9 +770,6 @@ void HttpServer::Join()
             return ingress.readers == 0 && ingress.reservedBytes == 0 &&
                    std::all_of(ingress.counts.begin(), ingress.counts.end(), [](auto count) { return count == 0; });
         });
-    }
-    if (m_impl->maintenance.joinable()) {
-        m_impl->maintenance.join();
     }
 }
 }  // namespace dcp

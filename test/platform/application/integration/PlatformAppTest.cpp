@@ -136,25 +136,15 @@ protected:
         ASSERT_TRUE(discovered);
         const std::string payload("binary\0payload", 14);
         auto submitted = http.Request(
-            brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.platform/echo", payload, "application/x-protobuf"
+            brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.platform/calculate", payload, "application/x-protobuf"
         );
         ASSERT_TRUE(submitted.response) << submitted.transportError;
-        ASSERT_EQ(submitted.response->statusCode, 202) << submitted.response->body;
-        const auto job = Json::parse(submitted.response->body).at("job_id").get<std::string>();
-        bool succeeded = false;
-        while (std::chrono::steady_clock::now() < limit) {
-            const auto response = http.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/jobs/" + job);
-            if (response.response && Json::parse(response.response->body).at("state") == "succeeded") {
-                succeeded = true;
-                break;
-            }
-            std::this_thread::sleep_for(10ms);
-        }
-        ASSERT_TRUE(succeeded);
-        const auto result = http.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/jobs/" + job + "/result");
-        ASSERT_TRUE(result.response) << result.transportError;
-        EXPECT_EQ(result.response->statusCode, 200);
-        EXPECT_EQ(result.response->body, payload);
+        ASSERT_EQ(submitted.response->statusCode, 200) << submitted.response->body;
+        EXPECT_EQ(submitted.response->body, payload);
+        EXPECT_EQ(submitted.response->HeaderValue("Content-Type"), "application/x-protobuf");
+        EXPECT_EQ(submitted.response->HeaderValue("Content-Length"), std::to_string(payload.size()));
+        EXPECT_TRUE(submitted.response->HeaderValue("DCP-Plugin-Instance-Id").empty());
+        EXPECT_TRUE(submitted.response->HeaderValue("DCP-Job-Id").empty());
         EXPECT_TRUE(control.IsRunning());
         EXPECT_TRUE(host.Stop());
     }
@@ -217,11 +207,17 @@ TEST_F(PlatformAppTest, FailedStopKeepsClosedComponentsAndRejectsRestartUntilAct
         std::this_thread::sleep_for(5ms);
     }
     ASSERT_TRUE(discovered);
-    const auto submitted =
-        http.Request(brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.blocked/run", "{}", "application/json");
-    ASSERT_TRUE(submitted.response) << submitted.transportError;
-    ASSERT_EQ(submitted.response->statusCode, 202);
-    ASSERT_EQ(blocked->entered.get_future().wait_for(1s), std::future_status::ready);
+    auto invocation = std::async(std::launch::async, [&http] {
+        return http.Request(
+            brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.blocked/calculate", "{}", "application/json"
+        );
+    });
+    const auto entered = blocked->entered.get_future().wait_for(1s);
+    if (entered != std::future_status::ready) {
+        blocked->Release();
+    }
+    ASSERT_EQ(entered, std::future_status::ready);
+    EXPECT_EQ(invocation.wait_for(20ms), std::future_status::timeout);
     EXPECT_FALSE(app.Stop());
     EXPECT_FALSE(app.IsRunning());
     EXPECT_EQ(app.InstanceId(), firstInstance);
@@ -232,6 +228,13 @@ TEST_F(PlatformAppTest, FailedStopKeepsClosedComponentsAndRejectsRestartUntilAct
         stopped = app.Stop();
     }
     EXPECT_TRUE(stopped);
+    ASSERT_EQ(invocation.wait_for(1s), std::future_status::ready);
+    const auto submitted = invocation.get();
+    if (submitted.response) {
+        EXPECT_EQ(submitted.response->statusCode, 503) << submitted.response->body;
+    } else {
+        EXPECT_NE(submitted.transportErrorCode, 0);
+    }
     EXPECT_TRUE(host.Stop());
     ASSERT_TRUE(app.Start(error));
     EXPECT_NE(app.InstanceId(), firstInstance);
@@ -266,6 +269,7 @@ TEST_F(PlatformAppTest, FailedStartRetainsUnfinishedExecutionUntilRollbackCanDra
         };
     });
     bool entered = false;
+    std::future<test::HttpCallResult> invocation;
     executionOptions.failStartStage = [&](PlatformStartStage stage) {
         if (stage != PlatformStartStage::kReady) {
             return false;
@@ -284,13 +288,12 @@ TEST_F(PlatformAppTest, FailedStartRetainsUnfinishedExecutionUntilRollbackCanDra
             std::this_thread::sleep_for(5ms);
         }
         EXPECT_TRUE(discovered);
-        const auto submitted = http.Request(
-            brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.start.rollback/run", "{}", "application/json"
-        );
-        EXPECT_TRUE(submitted.response) << submitted.transportError;
-        if (submitted.response) {
-            EXPECT_EQ(submitted.response->statusCode, 202);
-        }
+        invocation = std::async(std::launch::async, [port = controlOptions.httpPort] {
+            test::HttpClient caller("127.0.0.1", port);
+            return caller.Request(
+                brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.start.rollback/calculate", "{}", "application/json"
+            );
+        });
         entered = blocked->entered.get_future().wait_for(1s) == std::future_status::ready;
         EXPECT_TRUE(entered);
         return true;
@@ -313,6 +316,14 @@ TEST_F(PlatformAppTest, FailedStartRetainsUnfinishedExecutionUntilRollbackCanDra
         clean = execution.Stop();
     }
     EXPECT_TRUE(clean);
+    ASSERT_TRUE(invocation.valid());
+    ASSERT_EQ(invocation.wait_for(1s), std::future_status::ready);
+    const auto submitted = invocation.get();
+    if (submitted.response) {
+        EXPECT_EQ(submitted.response->statusCode, 503) << submitted.response->body;
+    } else {
+        EXPECT_NE(submitted.transportErrorCode, 0);
+    }
     EXPECT_TRUE(host.Stop());
     EXPECT_TRUE(control.Stop());
 }

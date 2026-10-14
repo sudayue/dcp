@@ -23,33 +23,20 @@ struct RouteCase
     std::string path;
     HttpAction action;
     std::string pluginId;
-    std::string operation;
-    std::string jobId;
 };
 
 TEST(HttpRouteTest, ResolvesEveryHttpV4ActionAndOwnsOnlyItsIdentifiers)
 {
-    const auto jobs = "/api/dcp/v4/jobs/" + std::string(kJobId);
     const std::vector<RouteCase> cases{
-        {"GET", "/api/dcp/v4/plugins", HttpAction::kListPlugins, {}, {}, {}},
-        {"HEAD", "/api/dcp/v4/plugins", HttpAction::kListPlugins, {}, {}, {}},
-        {"GET", "/api/dcp/v4/plugins/model.foo-1", HttpAction::kDescribePlugin, "model.foo-1", {}, {}},
-        {"HEAD", "/api/dcp/v4/plugins/dcp.acoustic", HttpAction::kDescribePlugin, "dcp.acoustic", {}, {}},
-        {"POST",
-         "/api/dcp/v4/plugins/dcp.acoustic/solve_prepared_field",
-         HttpAction::kSubmitJob,
-         "dcp.acoustic",
-         "solve_prepared_field",
-         {}},
-        {"GET", jobs, HttpAction::kQueryJob, {}, {}, std::string(kJobId)},
-        {"HEAD", jobs, HttpAction::kQueryJob, {}, {}, std::string(kJobId)},
-        {"POST", jobs + "/cancel", HttpAction::kCancelJob, {}, {}, std::string(kJobId)},
-        {"GET", jobs + "/result", HttpAction::kDownloadResult, {}, {}, std::string(kJobId)},
-        {"HEAD", jobs + "/result", HttpAction::kDownloadResult, {}, {}, std::string(kJobId)},
-        {"GET", "/api/dcp/v4/metrics", HttpAction::kMetrics, {}, {}, {}},
-        {"HEAD", "/api/dcp/v4/metrics", HttpAction::kMetrics, {}, {}, {}},
-        {"GET", "/status", HttpAction::kProbe, {}, {}, {}},
-        {"HEAD", "/status", HttpAction::kProbe, {}, {}, {}}
+        {"GET", "/api/dcp/v4/plugins", HttpAction::kListPlugins, {}},
+        {"HEAD", "/api/dcp/v4/plugins", HttpAction::kListPlugins, {}},
+        {"GET", "/api/dcp/v4/plugins/model.foo-1", HttpAction::kDescribePlugin, "model.foo-1"},
+        {"HEAD", "/api/dcp/v4/plugins/dcp.acoustic", HttpAction::kDescribePlugin, "dcp.acoustic"},
+        {"POST", "/api/dcp/v4/plugins/dcp.acoustic/calculate", HttpAction::kInvokePlugin, "dcp.acoustic"},
+        {"GET", "/api/dcp/v4/metrics", HttpAction::kMetrics, {}},
+        {"HEAD", "/api/dcp/v4/metrics", HttpAction::kMetrics, {}},
+        {"GET", "/status", HttpAction::kProbe, {}},
+        {"HEAD", "/status", HttpAction::kProbe, {}}
     };
     for (const auto& item : cases) {
         SCOPED_TRACE(item.method + " " + item.path);
@@ -58,8 +45,6 @@ TEST(HttpRouteTest, ResolvesEveryHttpV4ActionAndOwnsOnlyItsIdentifiers)
         const auto& route = std::get<HttpRoute>(result);
         EXPECT_EQ(route.action, item.action);
         EXPECT_EQ(route.pluginId, item.pluginId);
-        EXPECT_EQ(route.operation, item.operation);
-        EXPECT_EQ(route.jobId, item.jobId);
     }
 }
 
@@ -69,22 +54,17 @@ TEST(HttpRouteTest, NormalizesAcousticAliasOnceAtTheBoundary)
     ASSERT_TRUE(std::holds_alternative<HttpRoute>(detail));
     EXPECT_EQ(std::get<HttpRoute>(detail).pluginId, "dcp.acoustic");
 
-    const auto submit = ResolveHttpRoute("POST", "/api/dcp/v4/plugins/acoustic/solve_prepared_field");
+    const auto submit = ResolveHttpRoute("POST", "/api/dcp/v4/plugins/acoustic/calculate");
     ASSERT_TRUE(std::holds_alternative<HttpRoute>(submit));
     EXPECT_EQ(std::get<HttpRoute>(submit).pluginId, "dcp.acoustic");
-    EXPECT_EQ(std::get<HttpRoute>(submit).operation, "solve_prepared_field");
 }
 
 TEST(HttpRouteTest, RejectsMethodsOnKnownPathsWithTheExistingAllowContract)
 {
-    const auto jobs = "/api/dcp/v4/jobs/" + std::string(kJobId);
     const std::vector<std::pair<std::string, std::string>> cases{
         {"/api/dcp/v4/plugins", "GET, HEAD"},
         {"/api/dcp/v4/plugins/acoustic", "GET, HEAD"},
-        {"/api/dcp/v4/plugins/acoustic/solve_prepared_field", "POST"},
-        {jobs, "GET, HEAD"},
-        {jobs + "/cancel", "POST"},
-        {jobs + "/result", "GET, HEAD"},
+        {"/api/dcp/v4/plugins/acoustic/calculate", "POST"},
         {"/api/dcp/v4/metrics", "GET, HEAD"},
         {"/status", "GET, HEAD"}
     };
@@ -128,6 +108,12 @@ TEST(HttpRouteTest, RequiresCompletePathsAndDoesNotDecodeOrNormalizeThem)
         "/api/dcp/v4/plugins/Acoustic",
         "/api/dcp/v4/plugins/1acoustic",
         "/api/dcp/v4/plugins/acoustic/",
+        "/api/dcp/v4/plugins/acoustic/solve_prepared_field",
+        "/api/dcp/v4/plugins/model.foo/model.invoke",
+        "/api/dcp/v4/plugins/acoustic/calculate/",
+        "/api/dcp/v4/plugins/acoustic/calculate/extra",
+        "/api/dcp/v4/plugins/acoustic/Calculate",
+        "/api/dcp/v4/plugins/acoustic/%63alculate",
         "/api/dcp/v4/plugins/acoustic/solve_prepared_field/extra",
         "/api/dcp/v4/plugins/acoustic/../metrics",
         "/api/dcp/v4/plugins/acoustic/%73olve_prepared_field",
@@ -155,21 +141,15 @@ TEST(HttpRouteTest, RequiresCompletePathsAndDoesNotDecodeOrNormalizeThem)
     }
 }
 
-TEST(HttpRouteTest, ValidatesIdentifierAndCanonicalUuidBoundaries)
+TEST(HttpRouteTest, ValidatesPluginIdentifierBoundaries)
 {
     const auto maxIdentifier = "a" + std::string(127, 'b');
-    const auto valid = ResolveHttpRoute("POST", "/api/dcp/v4/plugins/" + maxIdentifier + "/" + maxIdentifier);
+    const auto valid = ResolveHttpRoute("POST", "/api/dcp/v4/plugins/" + maxIdentifier + "/calculate");
     ASSERT_TRUE(std::holds_alternative<HttpRoute>(valid));
     EXPECT_EQ(std::get<HttpRoute>(valid).pluginId, maxIdentifier);
-    EXPECT_EQ(std::get<HttpRoute>(valid).operation, maxIdentifier);
 
     const std::vector<std::string> paths{
-        "/api/dcp/v4/plugins/" + maxIdentifier + "b",
-        "/api/dcp/v4/plugins/acoustic/" + maxIdentifier + "b",
-        "/api/dcp/v4/jobs/12345678-1234-1234-8234-123456789abc",
-        "/api/dcp/v4/jobs/12345678-1234-4234-7234-123456789abc",
-        "/api/dcp/v4/jobs/12345678-1234-4234-8234-123456789ABC",
-        "/api/dcp/v4/jobs/12345678123442348234123456789abc"
+        "/api/dcp/v4/plugins/" + maxIdentifier + "b", "/api/dcp/v4/plugins/" + maxIdentifier + "b/calculate"
     };
     for (const auto& path : paths) {
         SCOPED_TRACE(path);
@@ -181,17 +161,26 @@ TEST(HttpRouteTest, ValidatesIdentifierAndCanonicalUuidBoundaries)
 
 TEST(HttpRouteTest, ParsedIdentifiersRemainValidAfterTheSourcePathChanges)
 {
-    std::string path = "/api/dcp/v4/plugins/model.foo/solve";
+    std::string path = "/api/dcp/v4/plugins/model.foo/calculate";
     auto result = ResolveHttpRoute("POST", path);
     ASSERT_TRUE(std::holds_alternative<HttpRoute>(result));
     path.assign(path.size(), 'x');
     EXPECT_EQ(std::get<HttpRoute>(result).pluginId, "model.foo");
-    EXPECT_EQ(std::get<HttpRoute>(result).operation, "solve");
+}
 
-    path = "/api/dcp/v4/jobs/" + std::string(kJobId) + "/result";
-    result = ResolveHttpRoute("HEAD", path);
-    ASSERT_TRUE(std::holds_alternative<HttpRoute>(result));
-    path.clear();
-    EXPECT_EQ(std::get<HttpRoute>(result).jobId, kJobId);
+TEST(HttpRouteTest, RetiredJobPathsReturnNotFoundForEveryMethod)
+{
+    const auto job = "/api/dcp/v4/jobs/" + std::string(kJobId);
+    for (const auto& path : {job, job + "/result", job + "/cancel"}) {
+        for (const auto method : {"GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS"}) {
+            SCOPED_TRACE(std::string(method) + " " + path);
+            const auto result = ResolveHttpRoute(method, path);
+            ASSERT_TRUE(std::holds_alternative<HttpRouteError>(result));
+            const auto& error = std::get<HttpRouteError>(result);
+            EXPECT_EQ(error.status, 404);
+            EXPECT_EQ(error.code, "not_found");
+            EXPECT_TRUE(error.allow.empty());
+        }
+    }
 }
 }  // namespace

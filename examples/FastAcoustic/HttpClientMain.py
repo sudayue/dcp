@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""仅用 Python 标准库提交原物理 JSON，下载并校验 HTTP v4 的完整 BTL1 结果。"""
+"""仅用 Python 标准库同步提交原物理 JSON，校验 HTTP v4 的完整 BTL1 响应。"""
 
 import argparse
 import http.client
@@ -7,7 +7,6 @@ import json
 import math
 import os
 from pathlib import Path
-import re
 import socket
 import struct
 import sys
@@ -21,7 +20,7 @@ INPUT_BYTES = 60 * 1024 * 1024
 RESULT_BYTES = 32 * 1024 * 1024
 HEADER_BYTES = 32
 MAX_CELLS = 4000000
-OPERATION = "solve_prepared_field"
+CALCULATE_PATH = "/api/dcp/v4/plugins/dcp.acoustic/calculate"
 
 
 def remaining_seconds(deadline):
@@ -63,7 +62,11 @@ class HttpSession:
             headers = {"Content-Type": "application/json"} if method == "POST" else {}
             connection.request(method, path, body=body, headers=headers)
             response = connection.getresponse()
-            advertised = response.getheader("Content-Length")
+            maximum = maximum if response.status == 200 else METADATA_BYTES
+            lengths = response.headers.get_all("Content-Length", [])
+            if response.status == 200 and (len(lengths) != 1 or response.getheader("Transfer-Encoding") is not None):
+                raise ValueError("成功响应必须提供唯一 Content-Length 和完整正文")
+            advertised = lengths[0] if len(lengths) == 1 else None
             if advertised is not None and (not advertised.isdecimal() or int(advertised) > maximum):
                 raise ValueError("HTTP 响应超过读取额度或长度无效")
             data = bytearray()
@@ -98,8 +101,15 @@ def reject_constant(value):
     raise ValueError("JSON 包含非有限数值：" + value)
 
 
+def finite_float(value):
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        raise ValueError("JSON 包含非有限数值：" + value)
+    return parsed
+
+
 def parse_json(body):
-    return json.loads(body, parse_constant=reject_constant)
+    return json.loads(body, parse_constant=reject_constant, parse_float=finite_float)
 
 
 def read_input(path):
@@ -111,12 +121,6 @@ def read_input(path):
     return body
 
 
-def check_identity(body, accepted):
-    for key in ("job_id", "request_id", "plugin_id", "version", "package_digest", "operation"):
-        if body[key] != accepted[key]:
-            raise ValueError("Job 状态与接纳回执关联不一致")
-
-
 def decode_field(body, deadline):
     if not HEADER_BYTES <= len(body) <= RESULT_BYTES:
         raise ValueError("BTL1 头不完整或容量无效")
@@ -124,7 +128,7 @@ def decode_field(body, deadline):
     if (magic, version, size, scalar, flags) != (b"BTL1", 1, HEADER_BYTES, 1, 0):
         raise ValueError("BTL1 头不支持")
     cells = nrz * nrr
-    if not nrz or not nrr or not threads or cells > MAX_CELLS or payload != cells * 8 or len(body) != size + payload:
+    if not nrz or not nrr or not 1 <= threads <= 8 or cells > MAX_CELLS or payload != cells * 8 or len(body) != size + payload:
         raise ValueError("BTL1 网格、线程数或完整场长度无效")
     for index, (value,) in enumerate(struct.iter_unpack("<d", memoryview(body)[HEADER_BYTES:])):
         if not math.isfinite(value):
@@ -153,71 +157,19 @@ def solve(options):
     body = read_input(options.input)
     input_ready = time.monotonic()
     client = HttpSession(options.endpoint, deadline)
-    job_path = None
-    try:
-        code, _, reply = client.call("POST", "/api/dcp/v4/plugins/dcp.acoustic/" + OPERATION, body, METADATA_BYTES)
-        if code != 202:
-            raise ValueError(f"DCP 未接纳断面：HTTP {code} {reply.decode('utf-8', errors='replace')}")
-        submitted = time.monotonic()
-        accepted = parse_json(reply)
-        job_id = accepted["job_id"]
-        if not isinstance(job_id, str) or re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", job_id) is None:
-            raise ValueError("接纳回执的 Job ID 无效；不会重复提交")
-        # 只由已验证 UUID 派生本 endpoint 的路径；后续身份失败仍能尽力取消这个已知 Job。
-        job_path = "/api/dcp/v4/jobs/" + job_id
-        if accepted["plugin_id"] != "dcp.acoustic" or accepted["operation"] != OPERATION:
-            raise ValueError("接纳回执的执行身份无效；不会重复提交")
-        if accepted["status_url"] != job_path or accepted["result_url"] != job_path + "/result":
-            raise ValueError("接纳回执的结果地址无效")
-        while True:
-            code, _, reply = client.call("GET", job_path, None, METADATA_BYTES)
-            if code != 200:
-                raise ValueError(f"查询 Job 失败：HTTP {code}")
-            status = parse_json(reply)
-            check_identity(status, accepted)
-            if status["state"] == "succeeded":
-                break
-            if status["state"] not in ("queued", "running"):
-                raise ValueError("远端求解未成功：" + json.dumps(status, ensure_ascii=False))
-            time.sleep(min(options.poll_ms / 1000, remaining_seconds(deadline)))
-        ready = time.monotonic()
-        result_size = status["result_size"]
-        if (type(result_size) is not int or not HEADER_BYTES <= result_size <= RESULT_BYTES or
-                status["result_encoding"] != "binary" or status["result_expired"] is not False):
-            raise ValueError("成功结果的编码、容量或有效期无效")
-        receipt = status["execution_receipt"]
-        for key in ("plugin_id", "version", "package_digest", "operation"):
-            if receipt[key] != accepted[key]:
-                raise ValueError("成功结果的执行回执与接纳发布不一致")
-        code, headers, result = client.call("GET", job_path + "/result", None, result_size)
-        expected_headers = {
-            "Content-Type": "application/octet-stream", "DCP-Result-Encoding": "binary",
-            "DCP-Result-Size": str(result_size), "DCP-Request-Id": accepted["request_id"],
-            "DCP-Plugin-Id": accepted["plugin_id"], "DCP-Plugin-Version": accepted["version"],
-            "DCP-Package-Digest": accepted["package_digest"], "DCP-Operation": OPERATION,
-            "DCP-Plugin-Instance-Id": receipt["plugin_instance_id"],
-        }
-        if (code != 200 or len(result) != result_size or
-                any(headers.get(key) != value for key, value in expected_headers.items())):
-            raise ValueError("结果长度或执行回执与成功状态不一致")
-        downloaded = time.monotonic()
-        field = decode_field(result, deadline)
-        decoded = time.monotonic()
-        save_result(options.output, result)
-        return {"job_id": job_id, "request_id": accepted["request_id"], **field,
-                "input_bytes": len(body), "result_bytes": result_size,
-                "input_read_ms": (input_ready - started) * 1000, "submit_ms": (submitted - input_ready) * 1000,
-                "wait_ms": (ready - submitted) * 1000, "download_ms": (downloaded - ready) * 1000,
-                "decode_ms": (decoded - downloaded) * 1000, "total_ms": (decoded - started) * 1000}
-    except Exception:
-        if job_path is not None:
-            # 取消使用独立的一秒期限；返回不代表算法退出，提交丢失回执时绝不盲目重提。
-            try:
-                cancellation = HttpSession(options.endpoint, time.monotonic() + 1)
-                cancellation.call("POST", job_path + "/cancel", b"", METADATA_BYTES)
-            except Exception:
-                pass
-        raise
+    code, headers, result = client.call("POST", CALCULATE_PATH, body, RESULT_BYTES)
+    if code != 200:
+        raise ValueError(f"DCP 求解失败：HTTP {code} {result.decode('utf-8', errors='replace')}")
+    received = time.monotonic()
+    if headers.get_all("Content-Type", []) != ["application/octet-stream"]:
+        raise ValueError("结果媒体类型无效")
+    field = decode_field(result, deadline)
+    decoded = time.monotonic()
+    save_result(options.output, result)
+    return {**field,
+            "input_bytes": len(body), "result_bytes": len(result),
+            "input_read_ms": (input_ready - started) * 1000, "call_ms": (received - input_ready) * 1000,
+            "decode_ms": (decoded - received) * 1000, "total_ms": (decoded - started) * 1000}
 
 
 class ArgumentParser(argparse.ArgumentParser):
@@ -231,14 +183,13 @@ def parse_options():
     parser.add_argument("--input", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--timeout-ms", default=120000, type=int)
-    parser.add_argument("--poll-ms", default=100, type=int)
     options = parser.parse_args()
     endpoint = urlsplit(options.endpoint)
     if (endpoint.scheme != "http" or not endpoint.hostname or endpoint.username is not None or
             endpoint.password is not None or endpoint.path not in ("", "/") or endpoint.query or endpoint.fragment or
-            options.timeout_ms <= 0 or options.poll_ms <= 0):
-        raise ValueError("需要 --endpoint http://HOST:PORT；期限与轮询间隔必须为正")
-    endpoint.port  # 提前校验端口，避免在已接纳 Job 后才发现 endpoint 无效。
+            options.timeout_ms <= 0):
+        raise ValueError("需要 --endpoint http://HOST:PORT；总期限必须为正")
+    endpoint.port  # 提前校验端口，避免发送请求后才发现 endpoint 无效。
     options.endpoint = endpoint
     return options
 

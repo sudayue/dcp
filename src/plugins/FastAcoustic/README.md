@@ -9,20 +9,21 @@
 `EncodeFastAcousticResult`；解码由普通 HTTP 消费者负责，插件没有生产解码接口。
 
 原 CalTL 负责环境读取、观测修正、来源回退、参数准备与业务结果合成。本插件不读取环境数据集，
-不运行 Scjs 子进程，也不承担多方位、双角色或最终业务文件合成。旧 `calculate/solve_section`
-及声学 v2 生产链已退出，不接受旧请求或通过旧操作名改变语义。
+不运行 Scjs 子进程，也不承担多方位、双角色或最终业务文件合成。旧完整业务 `calculate/solve_section`
+执行合同及声学 v2 生产链已退出，不接受旧请求正文。当前 HTTP `calculate` 是统一入口名称，
+映射现行已准备断面合同，不恢复旧完整业务语义。
 
 ## 调用合同
 
-通过 Platform HTTP v4 提交：
+通过 Platform HTTP v4 统一 calculate 入口同步调用；内部发布操作仍为 solve_prepared_field：
 
 ```http
-POST /api/dcp/v4/plugins/dcp.acoustic/solve_prepared_field
+POST /api/dcp/v4/plugins/dcp.acoustic/calculate
 Content-Type: application/json
 ```
 
 正文直接保留原字段名称、大小写、嵌套、单位及 `Boudnary` 拼写。DCP 不再组装 `ConfigParams`，
-不量化或重新序列化调试原文。202 表示接纳，物理参数无效在 Job 中失败。
+不量化或重新序列化调试原文。POST 同步等待完整结果，成功为 200 和 BTL1 正文；物理参数无效为 400 JSON 错误。
 
 一次请求对应一个水平方位断面；接收网格按深度主序返回。支持原核 Coherent、Incoherent、
 SemiCoherent TL、垂直发射阵和粗糙海面修正。RAM/KRAKENC、Ray、Arrivals、HFM 与混响事件不属于此操作。
@@ -30,7 +31,7 @@ Cerveny 波束只接受已实现的 Fill、Minimum、WKB 宽度。字段及数�
 本执行边界检查编码、正文额度、物理选项和结果网格额度；有界 JSON 解析复用公共框架。
 
 结果格式见 [协议说明](../../../docs/prepared-field-protocol.md)。Runtime 为结果绑定编码、请求和实际发布回执，
-插件不自行产生调度授权。提交后的查询、下载、取消继续使用 HTTP v4 Job 接口。
+插件不自行产生调度授权。调用端不再查询或单独下载；断连、期限及停止由服务端取消内部任务，真实退出另行排空。
 
 ## 执行与所有权
 

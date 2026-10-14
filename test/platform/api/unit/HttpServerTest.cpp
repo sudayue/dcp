@@ -48,7 +48,7 @@ using namespace std::chrono_literals;
 using dcp::GatewayHttpRequest;
 using dcp::GatewayHttpResponse;
 
-constexpr std::string_view kSubmitPath = "/api/dcp/v4/plugins/test.input/run";
+constexpr std::string_view kSubmitPath = "/api/dcp/v4/plugins/test.input/calculate";
 constexpr std::string_view kJobPath = "/api/dcp/v4/jobs/55a410eb-26c6-41f3-bd49-530618003594";
 constexpr std::string_view kResultPath = "/api/dcp/v4/jobs/55a410eb-26c6-41f3-bd49-530618003594/result";
 
@@ -494,12 +494,9 @@ TEST_F(HttpServerTest, OrdinaryServicesPreserveRoutesAndRejectDefaultMethodAlias
     server.SetReady(true);
     ASSERT_TRUE(server.Start(m_port));
     dcp::test::HttpClient client("127.0.0.1", m_port);
-    const std::array<std::string_view, 6> paths{"/api/dcp/v4/plugins",
-                                                "/api/dcp/v4/plugins/test.input",
-                                                kJobPath,
-                                                kResultPath,
-                                                "/api/dcp/v4/metrics",
-                                                "/status"};
+    const std::array<std::string_view, 4> paths{
+        "/api/dcp/v4/plugins", "/api/dcp/v4/plugins/test.input", "/api/dcp/v4/metrics", "/status"
+    };
     for (const auto path : paths) {
         SCOPED_TRACE(path);
         const auto get = client.Request(brpc::HTTP_METHOD_GET, std::string(path));
@@ -514,7 +511,8 @@ TEST_F(HttpServerTest, OrdinaryServicesPreserveRoutesAndRejectDefaultMethodAlias
     for (const auto* path :
          {"/api/default_method", "/status/default_method", "/status/extra", "/dcp.platform.http.api/default_method",
           "/dcp.platform.http.status/default_method", "/api/dcp/v3/plugins", "/api/dcp/v4/jobs/not-a-uuid",
-          "/api/dcp/v4/plugins/test.input/run/extra", "/api/dcp/v4/metrics/extra", "/api/dcp/v4/plugins/"}) {
+          kJobPath.data(), kResultPath.data(), "/api/dcp/v4/plugins/test.input/calculate/extra",
+          "/api/dcp/v4/metrics/extra", "/api/dcp/v4/plugins/"}) {
         SCOPED_TRACE(path);
         const auto result = client.Request(brpc::HTTP_METHOD_GET, path);
         ASSERT_TRUE(result.response) << result.transportError;
@@ -527,8 +525,7 @@ TEST_F(HttpServerTest, OrdinaryServicesPreserveRoutesAndRejectDefaultMethodAlias
     EXPECT_EQ(wrongSubmit.response->HeaderValue("Allow"), "POST");
     const auto wrongQuery = client.Request(brpc::HTTP_METHOD_POST, std::string(kJobPath));
     ASSERT_TRUE(wrongQuery.response) << wrongQuery.transportError;
-    EXPECT_EQ(wrongQuery.response->statusCode, 405);
-    EXPECT_EQ(wrongQuery.response->HeaderValue("Allow"), "GET, HEAD");
+    EXPECT_EQ(wrongQuery.response->statusCode, 404);
     const auto wrongProbe = client.Request(brpc::HTTP_METHOD_POST, "/status");
     ASSERT_TRUE(wrongProbe.response) << wrongProbe.transportError;
     EXPECT_EQ(wrongProbe.response->statusCode, 405);
@@ -815,6 +812,116 @@ TEST_F(HttpServerTest, HandlerFailureReleasesBodyBudgetAndAdmission)
     EXPECT_EQ(calls.load(), 2);
 }
 
+TEST_F(HttpServerTest, TransferredInputReturnsBodyBudgetWhileSynchronousCallStillWaits)
+{
+    auto options = Options();
+    options.maxConcurrency = 2;
+    options.payloadMaxLength = 4;
+    options.maxBufferedPayloadSize = 4;
+    HandlerGate gate;
+    std::atomic<int> calls{0};
+    dcp::HttpServer server(options, [&](GatewayHttpRequest request) {
+        auto ownedInput = std::move(request.body);
+        request.inputTransferred();
+        if (++calls == 1) {
+            gate.Wait();
+        }
+        return Reply(std::move(ownedInput));
+    });
+    ASSERT_TRUE(server.Start(m_port));
+    auto first = std::async(std::launch::async, [port = m_port] {
+        dcp::test::HttpClient client("127.0.0.1", port);
+        return client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "data", "application/json");
+    });
+    const bool entered = gate.WaitForEntry();
+    EXPECT_TRUE(entered);
+    if (entered) {
+        EXPECT_EQ(first.wait_for(20ms), std::future_status::timeout);
+        dcp::test::HttpClient client("127.0.0.1", m_port);
+        const auto second =
+            client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "next", "application/json");
+        EXPECT_TRUE(second.response);
+        if (second.response) {
+            EXPECT_EQ(second.response->statusCode, 200);
+            EXPECT_EQ(second.response->body, "next");
+        }
+    }
+    gate.Release();
+    const auto completed = first.get();
+    ASSERT_TRUE(completed.response);
+    EXPECT_EQ(completed.response->body, "data");
+    EXPECT_EQ(calls.load(), 2);
+}
+
+TEST_F(HttpServerTest, DisconnectedSynchronousWaitObservesStopAndReturnsAdmission)
+{
+    auto options = Options();
+    options.maxConcurrency = 1;
+    std::promise<void> entered;
+    auto entry = entered.get_future();
+    std::atomic<int> calls{0};
+    std::atomic<bool> interrupted{false};
+    dcp::HttpServer server(options, [&](GatewayHttpRequest request) {
+        if (++calls == 1) {
+            entered.set_value();
+            interrupted = dcp::test::PollUntil([&request] { return request.stopRequested(); }, 2000, 5);
+        }
+        return Reply(std::move(request.body));
+    });
+    ASSERT_TRUE(server.Start(m_port));
+    RawHttpConnection connection(m_port);
+    connection.Send(SubmitHeaders(4) + "data");
+    EXPECT_EQ(entry.wait_for(2s), std::future_status::ready);
+    EXPECT_FALSE(connection.HasIncomingData(20ms));
+    connection.Abort();
+    EXPECT_TRUE(dcp::test::PollUntil([&interrupted] { return interrupted.load(); }, 2000, 5));
+    dcp::test::HttpClient client("127.0.0.1", m_port);
+    const auto next = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "next", "application/json");
+    ASSERT_TRUE(next.response);
+    EXPECT_EQ(next.response->statusCode, 200);
+    EXPECT_EQ(next.response->body, "next");
+}
+
+TEST_F(HttpServerTest, StopWakesSynchronousWaitAndJoinDrainsWithoutClientAbort)
+{
+    std::promise<void> entered;
+    auto entry = entered.get_future();
+    std::atomic<bool> interrupted{false};
+    dcp::HttpServer server(Options(), [&](GatewayHttpRequest request) {
+        entered.set_value();
+        interrupted = dcp::test::PollUntil([&request] { return request.stopRequested(); }, 2000, 5);
+        return Reply(std::move(request.body));
+    });
+    ASSERT_TRUE(server.Start(m_port));
+    RawHttpConnection connection(m_port);
+    connection.Send(SubmitHeaders(4) + "data");
+    EXPECT_EQ(entry.wait_for(2s), std::future_status::ready);
+    auto stopped = std::async(std::launch::async, [&server] {
+        server.Stop();
+        server.Join();
+    });
+    EXPECT_EQ(stopped.wait_for(2s), std::future_status::ready);
+    EXPECT_EQ(connection.ReadUntilClosed().find(" 200 "), std::string::npos);
+    stopped.get();
+    EXPECT_TRUE(interrupted.load());
+}
+
+TEST_F(HttpServerTest, ActiveSynchronousCallCanWaitBeyondConnectionIdleTimeout)
+{
+    auto options = Options();
+    options.idleTimeout = 1s;
+    dcp::HttpServer server(options, [](GatewayHttpRequest request) {
+        std::this_thread::sleep_for(1200ms);
+        return Reply(std::move(request.body));
+    });
+    ASSERT_TRUE(server.Start(m_port));
+    dcp::test::HttpClient client("127.0.0.1", m_port);
+    const auto result = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "data", "application/json");
+    ASSERT_TRUE(result.response) << result.transportError;
+    EXPECT_EQ(result.response->statusCode, 200);
+    EXPECT_EQ(result.response->body, "data");
+}
+
 TEST_F(HttpServerTest, NonSubmitChunkedBodyMustBeActuallyEmpty)
 {
     std::atomic<int> calls{0};
@@ -825,7 +932,7 @@ TEST_F(HttpServerTest, NonSubmitChunkedBodyMustBeActuallyEmpty)
     });
     ASSERT_TRUE(server.Start(m_port));
     const std::string headers =
-        "POST /api/dcp/v4/jobs/55a410eb-26c6-41f3-bd49-530618003594/cancel HTTP/1.1\r\nHost: localhost\r\n"
+        "GET /api/dcp/v4/metrics HTTP/1.1\r\nHost: localhost\r\n"
         "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
     {
         RawHttpConnection connection(m_port);
@@ -841,7 +948,7 @@ TEST_F(HttpServerTest, NonSubmitChunkedBodyMustBeActuallyEmpty)
     EXPECT_EQ(calls.load(), 1);
 }
 
-TEST_F(HttpServerTest, SaturatedPluginsAdmissionKeepsJobsAndProbeAvailable)
+TEST_F(HttpServerTest, SaturatedPluginsAdmissionKeepsMetricsAndProbeAvailable)
 {
     auto options = Options();
     options.maxConcurrency = 1;
@@ -868,9 +975,7 @@ TEST_F(HttpServerTest, SaturatedPluginsAdmissionKeepsJobsAndProbeAvailable)
             if (rejected.response) {
                 EXPECT_EQ(rejected.response->statusCode, 503);
             }
-            for (const auto* path :
-                 {"/api/dcp/v4/jobs/55a410eb-26c6-41f3-bd49-530618003594",
-                  "/api/dcp/v4/jobs/55a410eb-26c6-41f3-bd49-530618003594/result", "/status"}) {
+            for (const auto* path : {"/api/dcp/v4/metrics", "/status"}) {
                 const auto metadata = client.Request(brpc::HTTP_METHOD_GET, path);
                 EXPECT_TRUE(metadata.response);
                 if (metadata.response) {
@@ -911,7 +1016,7 @@ TEST_F(HttpServerTest, IncompleteUploadConsumesAdmissionAndKeepsOtherGroupsAvail
     EXPECT_EQ(other.response->statusCode, 503);
     EXPECT_EQ(calls.load(), 0);
     server.SetReady(true);
-    for (const auto path : {kJobPath, kResultPath, std::string_view("/status")}) {
+    for (const auto path : {std::string_view("/api/dcp/v4/metrics"), std::string_view("/status")}) {
         const auto available = client.Request(brpc::HTTP_METHOD_GET, std::string(path));
         ASSERT_TRUE(available.response) << available.transportError;
         EXPECT_EQ(available.response->statusCode, 200);
@@ -1132,9 +1237,7 @@ TEST_F(HttpServerTest, JoinRetainsAcceptedHandlerUntilItsBodyTailCompletes)
     EXPECT_EQ(calls.load(), 1);
     gate.Release();
     const auto completed = request.get();
-    ASSERT_TRUE(completed.response) << completed.transportError;
-    EXPECT_EQ(completed.response->statusCode, 200);
-    EXPECT_EQ(completed.response->body, "data");
+    EXPECT_TRUE(!completed.response || completed.response->statusCode != 200);
     EXPECT_EQ(stopped.wait_for(2s), std::future_status::ready);
     stopped.get();
     EXPECT_EQ(calls.load(), 1);
@@ -1186,7 +1289,7 @@ TEST_F(HttpServerTest, UnsupportedCompressionIsRejectedBeforeBody)
     EXPECT_EQ(calls.load(), 0);
 }
 
-TEST_F(HttpServerTest, ChunkedDownloadKeepsLogicallyExpiredFileUntilSendingEnds)
+TEST_F(HttpServerTest, FixedLengthResponseKeepsLogicallyExpiredFileUntilSendingEnds)
 {
     const std::string body(256 * 1024, 'r');
     dcp::storage::FileStore store(ResultOptions());
@@ -1200,7 +1303,6 @@ TEST_F(HttpServerTest, ChunkedDownloadKeepsLogicallyExpiredFileUntilSendingEnds)
         }
         GatewayHttpResponse response;
         response.contentType = "application/octet-stream";
-        response.headers.emplace_back("DCP-Result-Size", std::to_string(body.size()));
         response.result = std::make_unique<dcp::JobResultLease>(std::get<dcp::storage::FileLease>(std::move(read)));
         // 模拟 TTL 清理的逻辑移除；现有 HTTP 读取必须仍持有文件和字节额度。
         store.Release("result");
@@ -1210,13 +1312,12 @@ TEST_F(HttpServerTest, ChunkedDownloadKeepsLogicallyExpiredFileUntilSendingEnds)
     });
     ASSERT_TRUE(server.Start(m_port));
     dcp::test::HttpClient client("127.0.0.1", m_port);
-    const auto result =
-        client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/jobs/55a410eb-26c6-41f3-bd49-530618003594/result");
+    const auto result = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
     ASSERT_TRUE(result.response);
     EXPECT_EQ(result.response->statusCode, 200);
     EXPECT_EQ(result.response->body, body);
-    EXPECT_EQ(result.response->HeaderValue("Transfer-Encoding"), "chunked");
-    EXPECT_EQ(result.response->HeaderValue("DCP-Result-Size"), std::to_string(body.size()));
+    EXPECT_TRUE(result.response->HeaderValue("Transfer-Encoding").empty());
+    EXPECT_EQ(result.response->HeaderValue("Content-Length"), std::to_string(body.size()));
     EXPECT_TRUE(retainedAfterRelease.load());
     server.Stop();
     server.Join();
@@ -1224,7 +1325,38 @@ TEST_F(HttpServerTest, ChunkedDownloadKeepsLogicallyExpiredFileUntilSendingEnds)
     EXPECT_EQ(store.UsedSize(), 0U);
 }
 
-TEST_F(HttpServerTest, BackpressuredDownloadExpiresAndReturnsReaderCapacityWithoutStop)
+TEST_F(HttpServerTest, ResultBodyBudgetFailureReturnsDiagnosticBodyWithoutBusinessHeaders)
+{
+    const std::string body(64, 'r');
+    dcp::storage::FileStore store(ResultOptions());
+    ASSERT_FALSE(store.Reserve("result", body.size()));
+    ASSERT_TRUE(std::holds_alternative<dcp::storage::FilePublication>(store.Publish("result", body)));
+    auto options = Options();
+    options.payloadMaxLength = 32;
+    options.maxBufferedPayloadSize = 32;
+    dcp::HttpServer server(options, [&](GatewayHttpRequest) {
+        auto read = store.Acquire("result");
+        GatewayHttpResponse response;
+        response.contentType = "application/octet-stream";
+        response.result = std::make_unique<dcp::JobResultLease>(std::get<dcp::storage::FileLease>(std::move(read)));
+        response.invocation = dcp::HttpInvocationContext{"diagnostic-job", "diagnostic-request"};
+        return response;
+    });
+    ASSERT_TRUE(server.Start(m_port));
+    dcp::test::HttpClient client("127.0.0.1", m_port);
+    const auto rejected = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
+    ASSERT_TRUE(rejected.response);
+    EXPECT_EQ(rejected.response->statusCode, 503);
+    EXPECT_EQ(rejected.response->HeaderValue("Content-Type"), "application/json");
+    EXPECT_TRUE(rejected.response->HeaderValue("DCP-Job-Id").empty());
+    EXPECT_TRUE(rejected.response->HeaderValue("DCP-Request-Id").empty());
+    EXPECT_NE(rejected.response->body.find("resource_exhausted"), std::string::npos);
+    EXPECT_NE(rejected.response->body.find("diagnostic-job"), std::string::npos);
+    EXPECT_NE(rejected.response->body.find("diagnostic-request"), std::string::npos);
+    EXPECT_EQ(store.Snapshot().activeReaders, 0U);
+}
+
+TEST_F(HttpServerTest, StopRetainsBackpressuredResponseUntilSocketActuallyDrains)
 {
     SocketWriteLimits writeLimits;
     const std::string body(4 * 1024 * 1024, 'r');
@@ -1236,7 +1368,8 @@ TEST_F(HttpServerTest, BackpressuredDownloadExpiresAndReturnsReaderCapacityWitho
     ASSERT_FALSE(store.Reserve("result", body.size()));
     ASSERT_TRUE(std::holds_alternative<dcp::storage::FilePublication>(store.Publish("result", body)));
     auto options = Options();
-    options.downloadTimeout = 150ms;
+    options.payloadMaxLength = body.size();
+    options.maxBufferedPayloadSize = body.size();
     dcp::HttpServer server(options, [&](GatewayHttpRequest) {
         auto read = store.Acquire("result");
         if (std::holds_alternative<dcp::storage::FileFailure>(read)) {
@@ -1246,37 +1379,32 @@ TEST_F(HttpServerTest, BackpressuredDownloadExpiresAndReturnsReaderCapacityWitho
         }
         GatewayHttpResponse response;
         response.contentType = "application/octet-stream";
-        response.headers.emplace_back("DCP-Result-Size", std::to_string(body.size()));
         response.result = std::make_unique<dcp::JobResultLease>(std::get<dcp::storage::FileLease>(std::move(read)));
         return response;
     });
     ASSERT_TRUE(server.Start(m_port));
     RawHttpConnection connection(m_port, 4096);
-    connection.Send(
-        "GET /api/dcp/v4/jobs/55a410eb-26c6-41f3-bd49-530618003594/result HTTP/1.1\r\nHost: localhost\r\nConnection: "
-        "close\r\n\r\n"
-    );
+    connection.Send(SubmitHeaders(0));
     ASSERT_TRUE(connection.HasIncomingData(1s));
-    // 客户端停读，真实 socket 队列达到阈值；发送期限必须主动归还租约，而非等 Stop 回收。
-    EXPECT_TRUE(dcp::test::PollUntil(
-        [&store] {
-            const auto snapshot = store.Snapshot();
-            return snapshot.activeReaders == 0 && snapshot.readFailures == 1;
-        },
-        2000, 5
-    ));
-    auto next = store.Acquire("result");
-    EXPECT_TRUE(std::holds_alternative<dcp::storage::FileLease>(next));
-    const auto response = connection.ReadResponse();
-    EXPECT_NE(response.find(" 200 "), std::string::npos);
-    EXPECT_NE(response.find("DCP-Result-Size: " + std::to_string(body.size())), std::string::npos);
-    EXPECT_LT(response.size(), body.size());
-    server.Stop();
-    server.Join();
-    EXPECT_EQ(store.Snapshot().readFailures, 1U);
+    // socket 队列仍拥有正文，不能提前释放读取权和结果正文预算。
+    EXPECT_EQ(store.Snapshot().activeReaders, 1U);
+    dcp::test::HttpClient client("127.0.0.1", m_port);
+    const auto blocked = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
+    ASSERT_TRUE(blocked.response);
+    EXPECT_EQ(blocked.response->statusCode, 503);
+    auto stopped = std::async(std::launch::async, [&server] {
+        server.Stop();
+        server.Join();
+    });
+    EXPECT_EQ(stopped.wait_for(100ms), std::future_status::timeout);
+    EXPECT_EQ(store.Snapshot().activeReaders, 1U);
+    connection.Abort();
+    EXPECT_EQ(stopped.wait_for(2s), std::future_status::ready);
+    stopped.get();
+    EXPECT_EQ(store.Snapshot().activeReaders, 0U);
 }
 
-TEST_F(HttpServerTest, DisconnectedDownloadReturnsReaderCapacityWithoutStop)
+TEST_F(HttpServerTest, DisconnectedFixedLengthResponseReturnsReaderCapacityWithoutStop)
 {
     SocketWriteLimits writeLimits;
     const std::string body(4 * 1024 * 1024, 'r');
@@ -1294,22 +1422,18 @@ TEST_F(HttpServerTest, DisconnectedDownloadReturnsReaderCapacityWithoutStop)
         }
         GatewayHttpResponse response;
         response.contentType = "application/octet-stream";
-        response.headers.emplace_back("DCP-Result-Size", std::to_string(body.size()));
         response.result = std::make_unique<dcp::JobResultLease>(std::get<dcp::storage::FileLease>(std::move(read)));
         return response;
     });
     ASSERT_TRUE(server.Start(m_port));
     RawHttpConnection connection(m_port, 4096);
-    connection.Send(
-        "GET /api/dcp/v4/jobs/55a410eb-26c6-41f3-bd49-530618003594/result HTTP/1.1\r\nHost: localhost\r\nConnection: "
-        "close\r\n\r\n"
-    );
+    connection.Send(SubmitHeaders(0));
     ASSERT_TRUE(connection.HasIncomingData(1s));
     connection.Abort();
     EXPECT_TRUE(dcp::test::PollUntil(
         [&store] {
             const auto snapshot = store.Snapshot();
-            return snapshot.activeReaders == 0 && snapshot.readFailures == 1;
+            return snapshot.activeReaders == 0;
         },
         2000, 5
     ));
@@ -1317,10 +1441,10 @@ TEST_F(HttpServerTest, DisconnectedDownloadReturnsReaderCapacityWithoutStop)
     EXPECT_TRUE(std::holds_alternative<dcp::storage::FileLease>(next));
     server.Stop();
     server.Join();
-    EXPECT_EQ(store.Snapshot().readFailures, 1U);
+    EXPECT_EQ(store.Snapshot().readFailures, 0U);
 }
 
-TEST_F(HttpServerTest, HeadDoesNotReadFileAndReadFailureCannotReturnCompleteSuccess)
+TEST_F(HttpServerTest, HeadCannotInvokeAndReadFailureCannotReturnCompleteSuccess)
 {
     const std::string body(128 * 1024, 'r');
     dcp::storage::FileStore store(ResultOptions());
@@ -1342,21 +1466,17 @@ TEST_F(HttpServerTest, HeadDoesNotReadFileAndReadFailureCannotReturnCompleteSucc
         }
         GatewayHttpResponse response;
         response.contentType = "application/octet-stream";
-        response.headers.emplace_back("DCP-Result-Size", std::to_string(body.size()));
         response.result = std::make_unique<dcp::JobResultLease>(std::get<dcp::storage::FileLease>(std::move(read)));
         return response;
     });
     ASSERT_TRUE(server.Start(m_port));
     dcp::test::HttpClient client("127.0.0.1", m_port);
-    const auto head =
-        client.Request(brpc::HTTP_METHOD_HEAD, "/api/dcp/v4/jobs/55a410eb-26c6-41f3-bd49-530618003594/result");
+    const auto head = client.Request(brpc::HTTP_METHOD_HEAD, std::string(kSubmitPath));
     ASSERT_TRUE(head.response);
-    EXPECT_EQ(head.response->statusCode, 200);
+    EXPECT_EQ(head.response->statusCode, 405);
     EXPECT_TRUE(head.response->body.empty());
-    EXPECT_EQ(head.response->HeaderValue("DCP-Result-Size"), std::to_string(body.size()));
     EXPECT_EQ(store.Snapshot().readFailures, 0U);
-    const auto downloaded =
-        client.Request(brpc::HTTP_METHOD_GET, "/api/dcp/v4/jobs/55a410eb-26c6-41f3-bd49-530618003594/result");
+    const auto downloaded = client.Request(brpc::HTTP_METHOD_POST, std::string(kSubmitPath), "", "application/json");
     EXPECT_TRUE(!downloaded.response || downloaded.response->statusCode != 200);
     server.Stop();
     server.Join();

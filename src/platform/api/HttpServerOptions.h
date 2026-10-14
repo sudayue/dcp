@@ -13,19 +13,19 @@ namespace dcp {
  */
 struct HttpServerOptions
 {
-    /// Plugins、Jobs、Download 各入口组的应用接纳上限；探针不占业务额度。
+    /// Plugins、Metrics 各入口组的应用接纳上限；同步调用等待期间继续占 Plugins 许可。
     std::size_t maxConcurrency = 32;
     /// 监听地址；默认绑定全部网卡，隔离部署建议 127.0.0.1 配合反向代理/防火墙
     std::string listenAddress = "0.0.0.0";
     /// 单请求正文上限；已知长度在请求头阶段检查，chunked 按实际长度检查，不是框架解析上限。
     std::size_t payloadMaxLength = 64 * 1024 * 1024;
-    /// 接收预留和 DCP 正文处理共用的逻辑字节预算，持有至正文移交或处理尾部结束。
+    /// 接收预留与拥有型请求/结果正文共用的逻辑字节预算；结果预留保持至 socket 队列释放正文。
     std::size_t maxBufferedPayloadSize = 256 * 1024 * 1024;
     /// 从请求头进入 DCP 回调起算的正文接收绝对期限，单位毫秒；持续收到数据不延长期限。
     std::chrono::milliseconds receiveTimeout{60000};
     /// 连接空闲期限，单位毫秒；必须为正整数秒，不保证持续低速上传的总时长。
     std::chrono::milliseconds idleTimeout{60000};
-    /// 结果下载真实发送尾部的绝对期限，单位毫秒；读取租约保留到尾部结束。
+    /// 完整结果读取准备的绝对期限，单位毫秒；读取租约仍由结果 IOBuf 保留到尾部结束。
     std::chrono::milliseconds downloadTimeout{120000};
 };
 

@@ -22,9 +22,9 @@ public:
     bool Start(int port);
     /** @brief 更新 /status；未就绪时返回 503。 */
     void SetReady(bool ready);
-    /** @brief 关闭应用准入、通知未完成接收和发送任务停止，再停止原生 Server；不取消已接纳 Job，幂等。 */
+    /** @brief 关闭准入并通知接收及同步等待停止；取消等待调用的 Job，实际执行和网络尾部另行排空，幂等。 */
     void Stop();
-    /** @brief Stop 后排空原生请求、接收读取器和实际发送尾部；不得从业务回调调用。 */
+    /** @brief Stop 后排空原生请求、接收读取器、同步等待和实际发送尾部；不得从业务回调调用。 */
     void Join();
 
 private:

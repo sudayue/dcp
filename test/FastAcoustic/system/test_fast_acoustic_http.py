@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""普通 HTTP 验证生产静态策略、三拓扑和 BTL1；测试计时夹具额外验证超时及结果到期。"""
+"""同步 HTTP 验证三拓扑、完整 BTL1 响应、断连取消及短期限后恢复。"""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -22,8 +22,8 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[3]
 OPERATION = "solve_prepared_field"
+CALCULATE_PATH = "/api/dcp/v4/plugins/dcp.acoustic/calculate"
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-TERMINAL = {"succeeded", "failed", "timed_out", "cancelled"}
 
 
 def request(base, path, body=None, media_type="application/json"):
@@ -57,7 +57,7 @@ def decode_field(body):
     assert 32 <= len(body) <= 32 * 1024 * 1024
     magic, version, size, nrz, nrr, threads, scalar, flags, payload = struct.unpack("<4sHHIIIHHQ", body[:32])
     assert (magic, version, size, scalar, flags) == (b"BTL1", 1, 32, 1, 0)
-    assert nrz > 0 and nrr > 0 and threads > 0 and nrz * nrr <= 4000000
+    assert nrz > 0 and nrr > 0 and 1 <= threads <= 8 and nrz * nrr <= 4000000
     assert payload == nrz * nrr * 8 and len(body) == 32 + payload
     values = struct.unpack(f"<{nrz * nrr}d", body[32:])
     assert all(math.isfinite(value) for value in values)
@@ -131,54 +131,21 @@ def run(args):
                 "solver_threads": 1, "log_file": str(work / "acoustic.log"),
                 "snapshot_directory": str(work / "snapshots")}
 
-        def submit(body, media_type="application/json"):
-            code, _, response = request(base, f"/api/dcp/v4/plugins/dcp.acoustic/{OPERATION}", body, media_type)
-            assert code == 202, (code, response)
-            accepted = json.loads(response)
-            uuid.UUID(accepted["job_id"])
-            assert accepted["plugin_id"] == "dcp.acoustic" and accepted["operation"] == OPERATION
-            assert accepted["status_url"] == "/api/dcp/v4/jobs/" + accepted["job_id"]
-            assert accepted["result_url"] == accepted["status_url"] + "/result"
-            expected_retention = 1500 if args.check_timing else 60 * 60 * 1000
-            assert accepted["result_retention"] == expected_retention, accepted
-            return accepted
-
-        def state(accepted):
-            code, _, response = request(base, accepted["status_url"])
-            assert code == 200, (code, response)
-            value = json.loads(response)
-            for key in ("job_id", "request_id", "plugin_id", "version", "package_digest", "operation"):
-                assert value[key] == accepted[key]
-            return value
-
-        def terminal(accepted):
-            return wait(lambda: (value := state(accepted))["state"] in TERMINAL and value)
-
-        def download(accepted, value):
-            code, headers, body = request(base, accepted["result_url"])
-            assert code == 200, (code, body)
-            assert headers["Content-Type"] == "application/octet-stream"
-            assert headers["DCP-Result-Encoding"] == value["result_encoding"] == "binary"
-            assert int(headers["DCP-Result-Size"]) == len(body) == value["result_size"]
-            for name, key in (("DCP-Plugin-Id", "plugin_id"), ("DCP-Plugin-Version", "version"),
-                              ("DCP-Package-Digest", "package_digest"), ("DCP-Operation", "operation"),
-                              ("DCP-Request-Id", "request_id")):
-                assert headers[name] == accepted[key]
-            assert headers["DCP-Plugin-Instance-Id"] == value["execution_receipt"]["plugin_instance_id"]
-            decode_field(body)
-            return body
-
         def solve(body):
-            accepted = submit(body)
-            value = terminal(accepted)
-            assert value["state"] == "succeeded", value
-            return accepted, value, download(accepted, value)
+            code, headers, result = request(base, CALCULATE_PATH, body)
+            assert code == 200, (code, result)
+            assert headers["Content-Type"] == "application/octet-stream"
+            assert headers.get_all("Content-Length") == [str(len(result))], headers
+            assert not any(name.lower().startswith("dcp-") for name in headers), headers
+            decode_field(result)
+            return headers, result
 
-        def expected_failure(body, code):
-            accepted = submit(body)
-            value = terminal(accepted)
-            assert value["state"] == "failed" and value["error"]["code"] == code, value
-            assert request(base, accepted["result_url"])[0] == 409
+        def expected_failure(body, status, code):
+            actual, headers, response = request(base, CALCULATE_PATH, body)
+            assert actual == status, (actual, response)
+            assert headers["Content-Type"] == "application/json"
+            value = json.loads(response)
+            assert value["error"]["code"] == code, value
 
         def plugin_logs():
             return "\n".join((work / "acoustic.log").read_text(errors="replace")
@@ -209,7 +176,7 @@ def run(args):
             discovery = json.loads(request(base, "/api/dcp/v4/plugins/dcp.acoustic")[2])
             assert discovery["releases"][0]["operations"] == [
                 {"name": OPERATION, "input_encoding": "json", "output_encoding": "binary"}]
-            baseline, baseline_state, baseline_bytes = solve(raw_input)
+            _, baseline_bytes = solve(raw_input)
             baseline_field = decode_field(baseline_bytes)
             assert baseline_field["NRz"] == physical["RecvDepth"]["NRz"]
             assert baseline_field["NRr"] == physical["RecvRange"]["NRr"]
@@ -220,63 +187,69 @@ def run(args):
                 assert reference_path.read_bytes() == baseline_bytes, "HTTP 完整场与本地受控原核不一致"
             with ThreadPoolExecutor(max_workers=4) as pool:
                 repeated = list(pool.map(solve, [raw_input] * 4))
-            assert all(item[2] == baseline_bytes for item in repeated), "重复或跨实例字段串用"
+            assert all(item[1] == baseline_bytes for item in repeated), "重复或跨实例字段串用"
             if args.topology == "multi_node":
-                instances = {item[1]["execution_receipt"]["plugin_instance_id"] for item in repeated}
-                assert len(instances) == 2, "两个正式节点应实际参与分布式断面计算"
+                # 业务响应只包含结果；各正式进程的执行日志证明两节点都实际参与求解。
+                wait(lambda: all((work / "acoustic.log").exists() and
+                                 "solve_ms=" in (work / "acoustic.log").read_text(errors="replace")
+                                 for work in plugin_work))
 
             input_file = root / "input.json"
             input_file.write_bytes(raw_input)
             output_file = root / "consumer.btl"
+            completed_before_consumer = plugin_logs().count("result_encode_ms=")
             consumed = json.loads(checked([sys.executable, "-I", "-S", consumer,
                 "--endpoint", base, "--input", input_file,
-                "--output", output_file, "--timeout-ms", "10000", "--poll-ms", "20"], root))
+                "--output", output_file, "--timeout-ms", "10000"], root))
             assert output_file.read_bytes() == baseline_bytes
             assert consumed["NRz"] == baseline_field["NRz"] and consumed["NRr"] == baseline_field["NRr"]
-            for name in ("input_read_ms", "submit_ms", "wait_ms", "download_ms", "decode_ms", "total_ms"):
+            for name in ("input_read_ms", "call_ms", "decode_ms", "total_ms"):
                 assert math.isfinite(consumed[name]) and consumed[name] >= 0
             assert consumed["input_bytes"] == len(raw_input) and consumed["result_bytes"] == len(baseline_bytes)
+            assert "job_id" not in consumed and "request_id" not in consumed
+            wait(lambda: plugin_logs().count("result_encode_ms=") > completed_before_consumer)
 
-            expected_failure(b"{", "invalid_argument")
+            expected_failure(b"{", 400, "invalid_argument")
             unsupported = copy.deepcopy(physical)
             unsupported["ModelCode"] = 19
-            expected_failure(json.dumps(unsupported).encode(), "invalid_argument")
+            expected_failure(json.dumps(unsupported).encode(), 400, "invalid_argument")
             oversized = copy.deepcopy(physical)
             oversized["RecvDepth"]["NRz"] = oversized["RecvRange"]["NRr"] = 2001
-            expected_failure(json.dumps(oversized).encode(), "unavailable")
-            assert request(base, f"/api/dcp/v4/plugins/dcp.acoustic/{OPERATION}", raw_input, "text/plain")[0] == 415
-            for old_operation in ("calculate", "solve_section"):
+            expected_failure(json.dumps(oversized).encode(), 503, "unavailable")
+            assert request(base, CALCULATE_PATH, raw_input, "text/plain")[0] == 415
+            for old_operation in ("solve_prepared_field", "solve_section"):
                 assert request(base, "/api/dcp/v4/plugins/dcp.acoustic/" + old_operation, raw_input)[0] == 404
+            old_job = "/api/dcp/v4/jobs/" + str(uuid.uuid4())
+            for old_path, old_body in ((old_job, None), (old_job + "/result", None), (old_job + "/cancel", b"")):
+                assert request(base, old_path, old_body)[0] == 404
 
             long_input = copy.deepcopy(physical)
             long_input["Angles"]["NumRays"] = 1000000
             long_body = json.dumps(long_input).encode()
-            cancelled = submit(long_body)
-            wait(lambda: state(cancelled)["state"] == "running")
-            assert request(base, cancelled["status_url"] + "/cancel", b"")[0] == 200
-            assert terminal(cancelled)["state"] == "cancelled"
-            assert solve(raw_input)[2] == baseline_bytes, "取消后求解池必须可继续使用"
+            # 客户端不需要知道内部 Job ID；关闭仍在等待求解的连接由服务端取消。
+            existing_snapshots = {path for work in plugin_work for path in (work / "snapshots").glob("input-*.json")}
+            long_connection = socket.create_connection(("127.0.0.1", http), timeout=5)
+            request_head = (f"POST {CALCULATE_PATH} HTTP/1.1\r\n"
+                            f"Host: 127.0.0.1:{http}\r\nContent-Type: application/json\r\n"
+                            f"Content-Length: {len(long_body)}\r\nConnection: close\r\n\r\n").encode()
+            try:
+                long_connection.sendall(request_head + long_body)
+                # 快照提交发生在执行器收到正文后；确认任务已进入真实执行，再关闭等待连接。
+                wait(lambda: any(path not in existing_snapshots for work in plugin_work
+                                 for path in (work / "snapshots").glob("input-*.json")))
+                long_connection.shutdown(socket.SHUT_RDWR)
+            finally:
+                long_connection.close()
+            assert solve(raw_input)[1] == baseline_bytes, "断连取消后求解池必须可继续使用"
             if args.check_timing:
-                timed_out = submit(long_body)
-                timeout_state = terminal(timed_out)
-                assert timeout_state["state"] == "timed_out", timeout_state
-                assert solve(raw_input)[2] == baseline_bytes, "期限后求解池必须可继续使用"
-                expire, _, _ = solve(raw_input)
-                wait(lambda: request(base, expire["result_url"])[0] == 410)
-                assert state(expire)["state"] == "succeeded" and state(expire)["result_expired"]
-            else:
-                retained, _, retained_bytes = solve(raw_input)
-                # 生产程序使用一小时留存策略，超过测试夹具的短期限后结果仍可读取。
-                time.sleep(2)
-                retained_state = state(retained)
-                assert retained_state["state"] == "succeeded" and not retained_state["result_expired"]
-                assert download(retained, retained_state) == retained_bytes
-            snapshot_hash = hashlib.sha256(baseline["request_id"].encode()).hexdigest()
+                expected_failure(long_body, 504, "timeout")
+                assert solve(raw_input)[1] == baseline_bytes, "期限后求解池必须可继续使用"
+            # 每次响应必须读到完整 BTL1 尾部，重复求解验证前次发送与内部读取权已可释放。
+            assert solve(raw_input)[1] == baseline_bytes
             snapshot = wait(lambda: next((path for work in plugin_work
-                for path in (work / "snapshots").glob(f"input-{snapshot_hash}-*.json")), None))
+                for path in (work / "snapshots").glob("input-*.json") if path.read_bytes() == raw_input), None))
             assert snapshot.read_bytes() == raw_input, "异步快照必须保存原始 JSON 正文"
-            wait(lambda: f"request_id={consumed['request_id']}" in plugin_logs())
-            assert all(name in plugin_logs() for name in ("input_parse_ms=", "solve_ms=", "result_encode_ms=",
+            assert all(name in plugin_logs() for name in ("request_id=", "input_parse_ms=", "solve_ms=", "result_encode_ms=",
                        "total_ms=", "input_bytes=", "result_bytes=", "requested_threads=", "actual_threads="))
             # 所有路径属于本测试临时目录；阻断调试写入后计算仍使用收到的内存正文。
             for work in plugin_work:
@@ -284,7 +257,7 @@ def run(args):
                 if snapshots.exists():
                     snapshots.rename(work / "snapshot-archive")
                 snapshots.write_text("模拟调试目录不可写", encoding="utf-8")
-            assert solve(raw_input)[2] == baseline_bytes
+            assert solve(raw_input)[1] == baseline_bytes
             wait(lambda: "异步正文快照写入失败" in plugin_logs())
             print(json.dumps({"topology": args.topology, "instances": len(nodes), "NRz": baseline_field["NRz"],
                               "NRr": baseline_field["NRr"], "result_bytes": len(baseline_bytes),
@@ -328,6 +301,6 @@ if __name__ == "__main__":
     parser.add_argument("--request", type=Path, default=ROOT / "test/FastAcoustic/reference/Request.json")
     parser.add_argument("--reference", type=Path)
     parser.add_argument("--check-timing", action="store_true",
-                        help="使用测试 Platform 的固定短期限，验证执行超时、结果到期及求解池恢复")
+                        help="使用测试 Platform 的固定短期限，验证同步 HTTP504 及求解池恢复")
     parser.add_argument("--topology", choices=("combined", "control_execution", "multi_node"), required=True)
     run(parser.parse_args())

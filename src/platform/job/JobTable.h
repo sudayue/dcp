@@ -60,8 +60,11 @@ public:
         JobFailureStage stage, JobTimePoint now, JobWallTimePoint wallNow
     );
     bool FailPendingJob(const std::string& jobId, JobTimePoint now, JobWallTimePoint wallNow);
-    /** @brief 仅终止非终态；Publishing也受取消约束，既有成功/失败结果保持原样。 */
-    bool CancelJob(const std::string& jobId, JobTimePoint now, JobWallTimePoint wallNow);
+    /** @brief 仅按取消、超时或停止终止非终态；Publishing 同样受约束，既有终态保持原样。 */
+    bool CancelJob(
+        const std::string& jobId, JobTimePoint now, JobWallTimePoint wallNow,
+        execution_contract::ExecutionCode reason = execution_contract::ExecutionCode::kCancelled
+    );
     std::optional<JobRecord> FindJob(const std::string& jobId, JobTimePoint now) const;
     std::size_t JobCount() const;
     /** @brief 有界清理截止任务、成功结果与墓碑；返回应释放的存储引用，不执行文件操作。 */

@@ -40,6 +40,7 @@
 #include "node/NodeControlRpc.h"
 #include "node/NodeProbeClient.h"
 #include "node/NodeService.h"
+#include "plugins/framework/ExecutorOutcome.h"
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "plugins/model/ModelPackage.h"
@@ -223,62 +224,48 @@ public:
         }
         return false;
     }
-    ExecutionOutcome Execute(const BoundExecution& invocation)
+    ExecutorOutcome Execute(const BoundExecution& invocation)
     {
         dcp::test::HttpClient client("127.0.0.1", m_options.httpPort);
         const auto submitted = client.Request(
-            brpc::HTTP_METHOD_POST,
-            "/api/dcp/v4/plugins/" + invocation.target.pluginId + "/" + invocation.request.operation,
+            brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/" + invocation.target.pluginId + "/calculate",
             invocation.request.inputData, "application/json"
         );
-        if (!submitted.response || submitted.response->statusCode != 202) {
-            if (submitted.response && submitted.response->statusCode == 503) {
-                return ExecutionOutcome::Rejected(ExecutionCode::kUnavailable, "正式 HTTP 接纳容量不足");
-            }
-            return ExecutionOutcome::Failed(ExecutionCode::kNotFound, "正式 HTTP 接纳失败");
+        if (!submitted.response) {
+            return ExecutorOutcome::Failed(ExecutionCode::kTransportFailure, "正式 HTTP 调用失败");
         }
-        const auto admitted = nlohmann::json::parse(submitted.response->body);
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-        while (std::chrono::steady_clock::now() < deadline) {
-            const auto response = client.Request(brpc::HTTP_METHOD_GET, admitted.at("status_url").get<std::string>());
-            if (!response.response || response.response->statusCode != 200) {
-                continue;
+        if (submitted.response->statusCode == 200) {
+            if (submitted.response->HeaderValue("Content-Length") != std::to_string(submitted.response->body.size())) {
+                return ExecutorOutcome::Failed(ExecutionCode::kTransportFailure, "正式 HTTP 结果长度不完整");
             }
-            const auto status = nlohmann::json::parse(response.response->body);
-            if (status.at("state") == "succeeded") {
-                const auto result = client.Request(brpc::HTTP_METHOD_GET, admitted.at("result_url").get<std::string>());
-                if (!result.response || result.response->statusCode != 200) {
-                    return ExecutionOutcome::Failed(ExecutionCode::kInternal, "正式结果下载失败");
-                }
-                return ExecutionOutcome::Succeeded(
-                    execution_contract::PayloadEncoding::kJson, result.response->body, {},
-                    {invocation.target, invocation.request.operation,
-                     status.at("execution_receipt").at("plugin_instance_id")}
-                );
-            }
-            if (status.contains("error")) {
-                const auto& failure = status.at("error");
-                const auto name = failure.at("code").get<std::string>();
-                auto code = ExecutionCode::kExecutionFailed;
-                if (name == "timeout") {
-                    code = ExecutionCode::kTimeout;
-                } else if (name == "unavailable") {
-                    code = ExecutionCode::kUnavailable;
-                } else if (name == "instance_mismatch") {
-                    code = ExecutionCode::kInstanceMismatch;
-                }
-                std::optional<int> externalCode;
-                if (failure.contains("external_code")) {
-                    externalCode = failure.at("external_code").get<int>();
-                }
-                return ExecutionOutcome::Failed(
-                    code, failure.at("message"), failure.value("diagnostics", ""), externalCode,
-                    failure.value("execution_may_continue", false)
-                );
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            return ExecutorOutcome::Succeeded(submitted.response->body);
         }
-        return ExecutionOutcome::Failed(ExecutionCode::kInternal, "正式 Job 完成超时");
+        const auto failure = nlohmann::json::parse(submitted.response->body).at("error");
+        const auto name = failure.at("code").get<std::string>();
+        auto code = ExecutionCode::kExecutionFailed;
+        if (name == "timeout") {
+            code = ExecutionCode::kTimeout;
+        } else if (name == "unavailable") {
+            code = ExecutionCode::kUnavailable;
+        } else if (name == "instance_mismatch") {
+            code = ExecutionCode::kInstanceMismatch;
+        } else if (name == "transport_failure") {
+            code = ExecutionCode::kTransportFailure;
+        } else if (name == "not_found") {
+            code = ExecutionCode::kNotFound;
+        } else if (name == "invalid_argument") {
+            code = ExecutionCode::kInvalidArgument;
+        } else if (name == "internal_error") {
+            code = ExecutionCode::kInternal;
+        }
+        std::optional<int> externalCode;
+        if (failure.contains("external_code")) {
+            externalCode = failure.at("external_code").get<int>();
+        }
+        return ExecutorOutcome::Failed(
+            code, failure.at("message"), failure.value("diagnostics", ""), externalCode,
+            failure.value("execution_may_continue", false)
+        );
     }
 
 private:
@@ -577,45 +564,28 @@ protected:
         }
         ASSERT_TRUE(discovered);
         const auto submitted = client.Request(
-            brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/model.test.1/model.invoke", R"({"value":47})",
-            "application/json"
+            brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/model.test.1/calculate", R"({"value":47})", "application/json"
         );
         ASSERT_TRUE(submitted.response) << submitted.transportError;
-        ASSERT_EQ(submitted.response->statusCode, 202) << submitted.response->body;
-        const auto admitted = nlohmann::json::parse(submitted.response->body);
-        std::optional<nlohmann::json> terminal;
-        const auto finishDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-        while (std::chrono::steady_clock::now() < finishDeadline) {
-            const auto response = client.Request(brpc::HTTP_METHOD_GET, admitted.at("status_url").get<std::string>());
-            if (response.response && response.response->statusCode == 200) {
-                auto status = nlohmann::json::parse(response.response->body);
-                if (status.at("state") == "succeeded" || status.at("state") == "failed") {
-                    terminal = std::move(status);
-                    break;
-                }
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        }
-        ASSERT_TRUE(terminal);
-        if (!terminal) {
-            return;
-        }
-        const auto result = client.Request(brpc::HTTP_METHOD_GET, admitted.at("result_url").get<std::string>());
-        ASSERT_TRUE(result.response) << result.transportError;
         if (expectedFailure) {
-            EXPECT_EQ(terminal->at("state"), "failed");
-            EXPECT_EQ(terminal->at("error").at("external_code"), 17);
-            EXPECT_EQ(terminal->at("error").at("diagnostics"), R"({"diagnostic":"test"})");
-            EXPECT_EQ(result.response->statusCode, 409);
-            EXPECT_FALSE(terminal->contains("result_bytes"));
+            ASSERT_EQ(submitted.response->statusCode, 502) << submitted.response->body;
+            const auto failure = nlohmann::json::parse(submitted.response->body);
+            EXPECT_EQ(failure.at("error").at("external_code"), 17);
+            EXPECT_EQ(failure.at("error").at("diagnostics"), R"({"diagnostic":"test"})");
+            EXPECT_FALSE(failure.contains("result_bytes"));
+            EXPECT_FALSE(failure.contains("status_url"));
+            EXPECT_FALSE(failure.contains("result_url"));
+            EXPECT_FALSE(failure.at("job_id").get<std::string>().empty());
         } else {
-            EXPECT_EQ(terminal->at("state"), "succeeded");
-            EXPECT_EQ(terminal->at("execution_receipt").at("plugin_instance_id"), m_instanceId);
-            EXPECT_EQ(result.response->statusCode, 200);
-            EXPECT_EQ(result.response->body, R"({"echo":{"value":47}})");
-            EXPECT_EQ(result.response->HeaderValue("DCP-Plugin-Instance-Id"), m_instanceId);
-            EXPECT_EQ(result.response->HeaderValue("Content-Type"), "application/json");
-            EXPECT_FALSE(terminal->contains("result"));
+            ASSERT_EQ(submitted.response->statusCode, 200) << submitted.response->body;
+            EXPECT_EQ(submitted.response->body, R"({"echo":{"value":47}})");
+            EXPECT_EQ(submitted.response->HeaderValue("Content-Type"), "application/json");
+            EXPECT_EQ(
+                submitted.response->HeaderValue("Content-Length"), std::to_string(submitted.response->body.size())
+            );
+            EXPECT_TRUE(submitted.response->HeaderValue("DCP-Plugin-Instance-Id").empty());
+            EXPECT_TRUE(submitted.response->HeaderValue("DCP-Package-Digest").empty());
+            EXPECT_EQ(ProjectedPluginInstance(masterOptions.projection.dbPath, m_endpoint), m_instanceId);
         }
         m_process.SignalStop();
         EXPECT_EQ(m_process.Wait(std::chrono::seconds(3)), 0);
@@ -637,7 +607,7 @@ protected:
         return invocation;
     }
 
-    ExecutionOutcome Execute(const BoundExecution& invocation, const std::string& instanceId)
+    ExecutorOutcome Execute(const BoundExecution& invocation, const std::string& instanceId)
     {
         if (m_ownedWorker && instanceId == m_instanceId) {
             return m_ownedWorker->Execute(invocation);
@@ -645,7 +615,7 @@ protected:
         auto stale = test::CloneInvocation(invocation);
         const auto root = GenerateUuidV4();
         if (!m_ownedWorker) {
-            return ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "旧实例授权验证需要所属执行节点");
+            return ExecutorOutcome::Rejected(ExecutionCode::kInvalidArgument, "旧实例授权验证需要所属执行节点");
         }
         stale.binding = {root, root, GenerateUuidV4(), m_ownedWorker->InstanceId(), instanceId};
         auto metadata = test::Authorization(stale);
@@ -653,9 +623,10 @@ protected:
         TaskInvocationClient client(m_ownedWorker->Endpoint(), BindPluginTaskRpc(), instanceId, 1500);
         auto rejection = client.ClaimExecution(metadata, m_ownedWorker->InstanceId());
         if (!rejection) {
-            return ExecutionOutcome::Failed(ExecutionCode::kInternal, "未登记的旧实例任务被错误授权");
+            return ExecutorOutcome::Failed(ExecutionCode::kInternal, "未登记的旧实例任务被错误授权");
         }
-        return std::move(rejection.value());
+        auto rejected = std::move(rejection.value());
+        return {std::get<ExecutionFailure>(std::move(rejected.value)), std::move(rejected.message)};
     }
 
     std::filesystem::path m_root;
@@ -670,7 +641,7 @@ protected:
     std::chrono::milliseconds m_invocationTimeout{120000};
 };
 
-TEST_F(ModelProcessTest, StringRefExecutesThroughFormalBinaryWithExactReleaseReceipt)
+TEST_F(ModelProcessTest, StringRefExecutesThroughFormalBinaryWithExpectedPublication)
 {
     ASSERT_NO_FATAL_FAILURE(Register("SolveTestStringRef", "string_ref"));
     ASSERT_NO_FATAL_FAILURE(Start());
@@ -678,13 +649,8 @@ TEST_F(ModelProcessTest, StringRefExecutesThroughFormalBinaryWithExactReleaseRec
     EXPECT_EQ(m_descriptor.release.version, "1.5");
     const auto result = Execute(Invocation(R"({"value":7})"), m_instanceId);
     ASSERT_TRUE(result.IsSucceeded()) << result.message;
-    EXPECT_EQ(std::get<ExecutionSuccess>(result.value).resultData, R"({"echo":{"value":7}})");
-    const auto& receipt = std::get<ExecutionSuccess>(result.value).receipt;
-    ASSERT_FALSE(receipt.pluginInstanceId.empty());
-    if (!receipt.pluginInstanceId.empty()) {
-        EXPECT_EQ(receipt.pluginInstanceId, m_instanceId);
-        EXPECT_EQ(receipt.target.packageDigest, m_descriptor.release.packageDigest);
-    }
+    EXPECT_EQ(std::get<ExecutorSuccess>(result.value).result, R"({"echo":{"value":7}})");
+    EXPECT_EQ(m_ownedWorker->PluginInstance(m_endpoint), m_instanceId);
 }
 
 TEST_F(ModelProcessTest, CstrExecutesThroughFormalBinary)
@@ -692,7 +658,7 @@ TEST_F(ModelProcessTest, CstrExecutesThroughFormalBinary)
     ASSERT_NO_FATAL_FAILURE(Register("SolveTestCstr", "cstr"));
     ASSERT_NO_FATAL_FAILURE(Start());
     EXPECT_EQ(m_descriptor.limits.maxQueued, 64U);
-    EXPECT_EQ(std::get<ExecutionSuccess>(Execute(Invocation("{}"), m_instanceId).value).resultData, R"({"echo":{}})");
+    EXPECT_EQ(std::get<ExecutorSuccess>(Execute(Invocation("{}"), m_instanceId).value).result, R"({"echo":{}})");
 }
 
 TEST_F(ModelProcessTest, ExternalErrorRetainsCodeAndDiagnosticsOutsideSuccessfulResult)
@@ -773,12 +739,8 @@ TEST_F(ModelProcessTest, FormalStringRefModelRegistersAndExecutesThroughRealWork
     ASSERT_TRUE(worker.WaitForPlugin());
     const auto outcome = worker.Execute(Invocation(R"({"value":9})"));
     ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
-    EXPECT_EQ(std::get<ExecutionSuccess>(outcome.value).resultData, R"({"echo":{"value":9}})");
-    const auto& receipt = std::get<ExecutionSuccess>(outcome.value).receipt;
-    ASSERT_FALSE(receipt.pluginInstanceId.empty());
-    if (!receipt.pluginInstanceId.empty()) {
-        EXPECT_EQ(receipt.pluginInstanceId, m_instanceId);
-    }
+    EXPECT_EQ(std::get<ExecutorSuccess>(outcome.value).result, R"({"echo":{"value":9}})");
+    EXPECT_EQ(worker.PluginInstance(m_endpoint), m_instanceId);
     std::this_thread::sleep_for(std::chrono::milliseconds(150));
     EXPECT_EQ(worker.PluginCount(), 1U);
     m_process.SignalStop();

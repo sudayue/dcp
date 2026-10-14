@@ -441,5 +441,172 @@ TEST_F(JobRegistryTest, RootReceiverRejectsWrongSchemaLengthAndDuplicateWriter)
     EXPECT_TRUE(std::holds_alternative<ResultStoreFailure>(m_jobs->ReceiveResult("a", schema, 4, {})));
 }
 
+TEST_F(JobRegistryTest, CompletionWaitReturnsOnlyAfterCompleteResultPublication)
+{
+    ASSERT_TRUE(Create("a"));
+    ASSERT_TRUE(m_jobs->MarkRunning("a"));
+    storageGate.Arm(SlowOperation::kSync);
+    bool committed = false;
+    std::thread completion([&] { committed = m_jobs->CompleteJob("a", test::MakeJobResult("data")); });
+    EXPECT_TRUE(storageGate.Wait());
+    auto waiting = std::async(std::launch::async, [&] {
+        return m_jobs->WaitForCompletion("a", JobTimePoint::clock::now() + 2s, {});
+    });
+    EXPECT_EQ(Find("a").state, JobState::kPublishing);
+    EXPECT_EQ(waiting.wait_for(50ms), std::future_status::timeout);
+    storageGate.Release();
+    completion.join();
+    EXPECT_TRUE(committed);
+    ASSERT_EQ(waiting.wait_for(500ms), std::future_status::ready);
+    auto result = waiting.get();
+    ASSERT_TRUE(std::holds_alternative<JobRecord>(result));
+    EXPECT_EQ(std::get<JobRecord>(result).state, JobState::kSucceeded);
+    auto published = m_jobs->AcquireResult("a");
+    ASSERT_TRUE(std::holds_alternative<JobResultLease>(published));
+    EXPECT_EQ(Read(std::get<JobResultLease>(published)), "data");
+}
+
+TEST_F(JobRegistryTest, CompletionWaitDistinguishesMissingDeadlineAndReentrantInterruption)
+{
+    auto missing = m_jobs->WaitForCompletion("missing", JobTimePoint::clock::now() + 1s, {});
+    ASSERT_TRUE(std::holds_alternative<JobWaitFailure>(missing));
+    EXPECT_EQ(std::get<JobWaitFailure>(missing).code, JobWaitCode::kNotFound);
+    ASSERT_TRUE(Create("a"));
+    auto timedOut = m_jobs->WaitForCompletion("a", JobTimePoint::clock::now() + 20ms, {});
+    ASSERT_TRUE(std::holds_alternative<JobWaitFailure>(timedOut));
+    EXPECT_EQ(std::get<JobWaitFailure>(timedOut).code, JobWaitCode::kTimedOut);
+    EXPECT_EQ(Find("a").state, JobState::kPending);
+    auto interrupted = m_jobs->WaitForCompletion("a", JobTimePoint::clock::now() + 1s, [&] {
+        EXPECT_EQ(Find("a").state, JobState::kPending);
+        return true;
+    });
+    ASSERT_TRUE(std::holds_alternative<JobWaitFailure>(interrupted));
+    EXPECT_EQ(std::get<JobWaitFailure>(interrupted).code, JobWaitCode::kInterrupted);
+    EXPECT_EQ(Find("a").state, JobState::kPending);
+    auto failedCheck = m_jobs->WaitForCompletion("a", JobTimePoint::clock::now() + 1s, []() -> bool {
+        throw std::runtime_error("中断检查失败");
+    });
+    ASSERT_TRUE(std::holds_alternative<JobWaitFailure>(failedCheck));
+    EXPECT_EQ(std::get<JobWaitFailure>(failedCheck).code, JobWaitCode::kInterrupted);
+}
+
+TEST_F(JobRegistryTest, CompletionWaitChecksInterruptionWithoutWaitingForJobDeadline)
+{
+    ASSERT_TRUE(Create("a"));
+    std::promise<void> checked;
+    std::atomic<bool> firstCheck{true};
+    std::atomic<bool> stopRequested{false};
+    auto waiting = std::async(std::launch::async, [&] {
+        return m_jobs->WaitForCompletion("a", JobTimePoint::clock::now() + 2s, [&] {
+            const bool stopped = stopRequested.load();
+            if (firstCheck.exchange(false)) {
+                checked.set_value();
+            }
+            return stopped;
+        });
+    });
+    checked.get_future().wait();
+    stopRequested.store(true);
+    ASSERT_EQ(waiting.wait_for(500ms), std::future_status::ready);
+    const auto result = waiting.get();
+    ASSERT_TRUE(std::holds_alternative<JobWaitFailure>(result));
+    EXPECT_EQ(std::get<JobWaitFailure>(result).code, JobWaitCode::kInterrupted);
+}
+
+TEST_F(JobRegistryTest, CompletionWaitReturnsExistingTerminalBeforeExpiredWaitDeadline)
+{
+    ASSERT_TRUE(Create("a"));
+    ASSERT_TRUE(m_jobs->CompleteJob("a", test::MakeJobResult("data")));
+    const auto result = m_jobs->WaitForCompletion("a", JobTimePoint::clock::now() - 1s, [] { return true; });
+    ASSERT_TRUE(std::holds_alternative<JobRecord>(result));
+    EXPECT_EQ(std::get<JobRecord>(result).state, JobState::kSucceeded);
+}
+
+TEST_F(JobRegistryTest, CompletionWaitObservesCancellationFailureRemovalAndSweepTimeout)
+{
+    for (int mutation = 0; mutation < 5; ++mutation) {
+        const auto jobId = std::to_string(mutation);
+        const auto businessDeadline = JobTimePoint{} + std::chrono::milliseconds(m_elapsed.load()) + 1s;
+        ASSERT_TRUE(Create(jobId, 32, businessDeadline));
+        std::promise<void> checked;
+        std::atomic<bool> firstCheck{true};
+        auto waiting = std::async(std::launch::async, [&] {
+            return m_jobs->WaitForCompletion(jobId, JobTimePoint::clock::now() + 2s, [&] {
+                if (firstCheck.exchange(false)) {
+                    checked.set_value();
+                }
+                return false;
+            });
+        });
+        checked.get_future().wait();
+        JobState expected = JobState::kFailed;
+        if (mutation == 0) {
+            EXPECT_TRUE(m_jobs->CancelJob(jobId));
+            expected = JobState::kCancelled;
+        } else if (mutation == 1) {
+            EXPECT_TRUE(m_jobs->FailPendingJob(jobId));
+        } else if (mutation == 2) {
+            EXPECT_TRUE(m_jobs->RemovePendingJob(jobId));
+        } else if (mutation == 3) {
+            EXPECT_TRUE(m_jobs->CompleteJob(
+                jobId,
+                execution_contract::ExecutionOutcome::Failed(execution_contract::ExecutionCode::kInternal, "失败")
+            ));
+        } else {
+            m_elapsed.fetch_add(1000);
+            EXPECT_EQ(m_jobs->CleanupTerminalJobs().timedOutJobs, 1U);
+            expected = JobState::kTimedOut;
+        }
+        ASSERT_EQ(waiting.wait_for(500ms), std::future_status::ready);
+        const auto result = waiting.get();
+        if (mutation == 2) {
+            ASSERT_TRUE(std::holds_alternative<JobWaitFailure>(result));
+            EXPECT_EQ(std::get<JobWaitFailure>(result).code, JobWaitCode::kNotFound);
+        } else {
+            ASSERT_TRUE(std::holds_alternative<JobRecord>(result));
+            EXPECT_EQ(std::get<JobRecord>(result).state, expected);
+        }
+        m_elapsed.fetch_add(100);
+        m_jobs->CleanupTerminalJobs();
+    }
+}
+
+TEST_F(JobRegistryTest, ExplicitTerminationReasonsKeepTimeoutAndShutdownFacts)
+{
+    using execution_contract::ExecutionCode;
+    int index = 0;
+    for (const auto reason : {ExecutionCode::kCancelled, ExecutionCode::kTimeout, ExecutionCode::kStopping}) {
+        const auto jobId = std::to_string(index++);
+        const auto businessDeadline = JobTimePoint{} + std::chrono::milliseconds(m_elapsed.load()) + 1s;
+        ASSERT_TRUE(Create(jobId, 32, businessDeadline));
+        ASSERT_TRUE(m_jobs->MarkRunning(jobId));
+        ASSERT_TRUE(m_jobs->CancelJob(jobId, reason));
+        auto expectedState = JobState::kCancelled;
+        auto expectedStage = JobFailureStage::kCancellation;
+        if (reason == ExecutionCode::kTimeout) {
+            expectedState = JobState::kTimedOut;
+            expectedStage = JobFailureStage::kDeadline;
+        } else if (reason == ExecutionCode::kStopping) {
+            expectedState = JobState::kFailed;
+            expectedStage = JobFailureStage::kShutdown;
+        }
+        const auto result = m_jobs->WaitForCompletion(jobId, JobTimePoint::clock::now() + 1s, {});
+        ASSERT_TRUE(std::holds_alternative<JobRecord>(result));
+        const auto& record = std::get<JobRecord>(result);
+        EXPECT_EQ(record.state, expectedState);
+        EXPECT_EQ(record.executionCode, reason);
+        EXPECT_EQ(record.failureStage, expectedStage);
+        EXPECT_TRUE(record.executionMayContinue);
+        EXPECT_FALSE(m_jobs->CancelJob(jobId));
+        EXPECT_EQ(Find(jobId).executionCode, reason);
+        EXPECT_EQ(m_store->UsedSize(), 0U);
+        m_elapsed.fetch_add(100);
+        m_jobs->CleanupTerminalJobs();
+    }
+    ASSERT_TRUE(Create("invalid", 32, JobTimePoint{} + 1s));
+    EXPECT_FALSE(m_jobs->CancelJob("invalid", ExecutionCode::kInternal));
+    EXPECT_EQ(Find("invalid").state, JobState::kPending);
+}
+
 }  // namespace
 }  // namespace dcp

@@ -1,5 +1,34 @@
 # DCP 验证约定
 
+## 2026-10-14：calculate 单个同步 HTTP 接口
+
+所有公开计算统一为 `POST /api/dcp/v4/plugins/{plugin_id}/calculate`，同次响应直接交付原业务正文。
+目录 GET/HEAD 及详情完整定义保留，旧 Job 和内部操作名 HTTP 路径退役。请求与成功响应均不增加业务参数头，
+成功使用标准 Content-Type/Content-Length；内部 Job、请求和实际回执仅参与调度、日志或错误正文诊断。
+完整结果在共享预算内读取，IOBuf 保活正文、FileLease 和 Admission 到 socket 队列最后引用释放。
+平台为 WSL Linux/x86_64、GCC15、C++17、brpc1.18；现有 protobuf/Abseil 并行改动原样保留。
+
+证据目录为 `build/verification/http-synchronous/`，当前源码摘要为 `final-source-state.json`。
+
+| 实际命令 / 范围 | 结果 | 证据 |
+|---|---|---|
+| `./scripts/build.sh debug`、`./scripts/build.sh release` | 正式程序两模式退出 0；最后截止复核后 Debug 再次退出 0 | `final-debug-build.log`、`final-debug-rebuild.log`、`release-build.log` |
+| `./scripts/run_tests.sh debug --suite platform --suite model --suite fast_acoustic --regex '(api_\|job_(registry\|values)\|node_directory\|application(_combined_lifecycle\|_end_to_end)?_test\|execution_(outcome_flow\|lifecycle)\|model_process\|fast_acoustic_http\|m1_\|nested_\|cancellation_)' -- --parallel 2` | 29 项初轮 20 通过；下述 9 项断言修正后定向 9/9，最终全部涉及范围通过 | `calculate-final-tests.log`、`m1-final-recheck.log` |
+| `ctest --test-dir build/debug --output-on-failure --parallel 2 -R '^dcp_platform_(m1\|nested\|cancellation)_(cross_plugin\|remote\|combined_remote)_test$'` | 9/9，4.76 秒；未启用公开 calculate 正式映射 503，未执行内部根任务 | `m1-final-recheck.log` |
+| `./scripts/run_tests.sh debug --suite http-e2e --suite scripts --regex '(e2e\|component_packages\|build_delivery\|target_dependencies)' -- --parallel 1` | 5/5，204.42 秒；安装独立普通消费者、Model 两 ABI、两节点分别真实执行、声学三拓扑及实际依赖门禁 | `delivery-tests.log` |
+| `./scripts/run_tests.sh debug --suite platform --regex '^dcp_platform_api_(server\|service)_test$' -- --parallel 1` | 最后准备截止复核后的 2/2，6.12 秒；server 33 个行为用例 | `final-api-recheck.log` |
+| `./scripts/run_tests.sh release --suite platform --suite model --suite fast_acoustic --regex '^dcp_(platform_(api_(server\|service\|route)\|job_registry\|node_directory\|m1_same_instance)_test\|model_process_test\|fast_acoustic_http_(combined\|control_execution\|multi_node)_test)$' -- --parallel 2` | 10/10，21.94 秒 | `release-tests.log` |
+| `python3 test/FastAcoustic/system/test_http_consumer_contract.py --consumer examples/FastAcoustic/HttpClientMain.py` | 36 场景通过；同脚本在正式 CTest 和安装副本消费者中再次通过 | 消费者合同及上述安装日志 |
+| `bash build/verification/http-synchronous/RunAsan.sh` | 独立配置、专项目标构建、API server/service 与 JobRegistry 3/3，7.20 秒；泄漏检查和错误即停，仅使用既有 BrpcLeak.supp | `asan-config.log`、`asan-build.log`、`asan-tests.log` |
+| `python3 build/verification/http-synchronous/FinalQa.py` | 28 个改动 C++ 格式、5 个 Python AST 与 git diff --check 通过 | `final-source-state.json` |
+| `./scripts/verify.sh tidy --mode debug src/platform/api/HttpServer.cpp src/platform/api/HttpGateway.cpp src/platform/job/JobRegistry.cpp src/platform/job/JobTable.cpp src/platform/node/NodeDirectory.cpp` | 退出 0，无阻断；保留函数大小、既有 move/成员初始化等提示，不称零告警 | `final-tidy.log` |
+
+本次最初保留 202 回执头的中间实现已按用户后续要求移除，不作为最终合同。普通 brpc HTTP 的标准定长响应
+需要完整正文准备，旧 ProgressiveAttachment 及其独立绝对发送期限退出；读取准备期限保留 120 秒，
+网络发送由 brpc 管理。背压未退出时 Stop/Join 保留文件、正文和预算直到真实队列释放；断连回收及停止保活已覆盖。
+首轮旧路由、元数据基线和 M1 错误分类断言失败均保留原日志，不能把它们当作通过。
+上述验收不包含全仓全量、ARM、TSan、多机器实网或 Conan 依赖内部插桩；未修改 Global，验收阶段未提交、部署或发布。
+
 ## 2026-10-14：公共 Proto 六文件收敛与查询/登记整改
 
 公共协议按功能收敛为六个无版本后缀的文件和 `dcp_protocol_<文件主名>` 目标；内部三个 Proto 的文件名与

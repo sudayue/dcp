@@ -24,7 +24,6 @@ using Json = nlohmann::json;
 using execution_contract::ExecutionCall;
 using execution_contract::ExecutionCode;
 using execution_contract::PayloadEncoding;
-constexpr std::string_view kJobsPrefix = "/api/dcp/v4/jobs/";
 
 std::string Dump(const Json& value)
 {
@@ -99,25 +98,6 @@ std::string_view CodeName(ExecutionCode code)
     }
     return "internal_error";
 }
-std::string_view StateName(JobState state)
-{
-    switch (state) {
-        case JobState::kPending:
-            return "queued";
-        case JobState::kRunning:
-        case JobState::kPublishing:
-            return "running";
-        case JobState::kSucceeded:
-            return "succeeded";
-        case JobState::kFailed:
-            return "failed";
-        case JobState::kTimedOut:
-            return "timed_out";
-        case JobState::kCancelled:
-            return "cancelled";
-    }
-    return "failed";
-}
 std::string_view FailureStageName(JobFailureStage stage)
 {
     switch (stage) {
@@ -136,60 +116,56 @@ std::string_view FailureStageName(JobFailureStage stage)
     }
     return "execution";
 }
-std::int64_t EpochMs(JobWallTimePoint time)
+GatewayHttpResponse InvocationError(const JobRecord& record, int status, Json error)
 {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(time.time_since_epoch()).count();
+    return Reply(status, {{"job_id", record.jobId}, {"request_id", record.requestId}, {"error", error}});
 }
-Json JobJson(const JobRecord& record)
+
+GatewayHttpResponse JobFailure(const JobRecord& record)
 {
-    Json output{
-        {"job_id", record.jobId},
-        {"request_id", record.requestId},
-        {"state", StateName(record.state)},
-        {"progress",
-         {{"stage", record.progress.stage}, {"completed", record.progress.completed}, {"total", record.progress.total}}
-        },
-        {"plugin_id", record.selection.release.pluginId},
-        {"version", record.selection.release.version},
-        {"package_digest", record.selection.release.packageDigest},
-        {"operation", record.selection.operation},
-        {"result_retention", record.resultRetention.count()},
-        {"created_at", EpochMs(record.createdAt)},
-        {"updated_at", EpochMs(record.updatedAt)}
+    const auto code = record.executionCode.value_or(ExecutionCode::kInternal);
+    int status = 500;
+    switch (code) {
+        case ExecutionCode::kInvalidArgument:
+            status = 400;
+            break;
+        case ExecutionCode::kNotFound:
+            status = 404;
+            break;
+        case ExecutionCode::kUnavailable:
+        case ExecutionCode::kCancelled:
+        case ExecutionCode::kStopping:
+        case ExecutionCode::kNotDispatched:
+            status = 503;
+            break;
+        case ExecutionCode::kTimeout:
+            status = 504;
+            break;
+        case ExecutionCode::kExecutionFailed:
+        case ExecutionCode::kTransportFailure:
+        case ExecutionCode::kInstanceMismatch:
+            status = 502;
+            break;
+        case ExecutionCode::kSucceeded:
+        case ExecutionCode::kInternal:
+            break;
+    }
+    Json error{
+        {"code", CodeName(code)},
+        {"message", record.errorMessage},
+        {"stage", FailureStageName(record.failureStage)},
+        {"execution_may_continue", record.executionMayContinue}
     };
-    if (record.finishedAt) {
-        output["completed_at"] = EpochMs(*record.finishedAt);
+    if (record.failureStage == JobFailureStage::kStorage) {
+        status = 500;
     }
-    if (record.result) {
-        const auto& result = *record.result;
-        output["result_size"] = result.size;
-        output["result_encoding"] = EncodingName(result.encoding);
-        output["result_expires_at"] = EpochMs(result.expiresAtWall);
-        output["result_expired"] = record.resultExpired;
-        output["execution_receipt"] = {
-            {"plugin_id", result.receipt.target.pluginId},
-            {"version", result.receipt.target.version},
-            {"package_digest", result.receipt.target.packageDigest},
-            {"operation", result.receipt.operation},
-            {"plugin_instance_id", result.receipt.pluginInstanceId}
-        };
+    if (record.externalCode) {
+        error["external_code"] = *record.externalCode;
     }
-    if (record.executionCode && *record.executionCode != ExecutionCode::kSucceeded) {
-        Json error{
-            {"code", CodeName(*record.executionCode)},
-            {"message", record.errorMessage},
-            {"stage", FailureStageName(record.failureStage)},
-            {"execution_may_continue", record.executionMayContinue}
-        };
-        if (record.externalCode) {
-            error["external_code"] = *record.externalCode;
-        }
-        if (!record.diagnostics.empty()) {
-            error["diagnostics"] = record.diagnostics;
-        }
-        output["error"] = std::move(error);
+    if (!record.diagnostics.empty()) {
+        error["diagnostics"] = record.diagnostics;
     }
-    return output;
+    return InvocationError(record, status, std::move(error));
 }
 
 }  // namespace
@@ -219,16 +195,8 @@ GatewayHttpResponse HttpGateway::Handle(GatewayHttpRequest request)
                 return ListPlugins({});
             case HttpAction::kDescribePlugin:
                 return ListPlugins(route.pluginId);
-            case HttpAction::kSubmitJob:
-                return SubmitJob(request);
-            case HttpAction::kQueryJob:
-                return QueryJob(route.jobId);
-            case HttpAction::kCancelJob: {
-                const auto record = m_jobService.CancelJob(route.jobId);
-                return record ? Reply(200, JobJson(*record)) : Error(404, "not_found", "Job不存在");
-            }
-            case HttpAction::kDownloadResult:
-                return ReadResult(route.jobId);
+            case HttpAction::kInvokePlugin:
+                return InvokePlugin(request);
             case HttpAction::kProbe:
                 // 探针由 HttpServer 消费正式 ready 状态，不经过 Gateway。
                 break;
@@ -298,13 +266,12 @@ GatewayHttpResponse HttpGateway::GetMetrics()
     };
     return Reply(200, message);
 }
-GatewayHttpResponse HttpGateway::SubmitJob(GatewayHttpRequest& request)
+GatewayHttpResponse HttpGateway::InvokePlugin(GatewayHttpRequest& request)
 {
     if (!request.inputEncoding) {
         return Error(400, "invalid_argument", "提交缺少输入编码");
     }
     const auto& pluginId = request.route.pluginId;
-    const auto& operation = request.route.operation;
     ExecutionCall invocation;
     invocation.frozenReleases = m_nodeService.FreezeReleases();
     const auto release = invocation.frozenReleases->find(pluginId);
@@ -312,8 +279,12 @@ GatewayHttpResponse HttpGateway::SubmitJob(GatewayHttpRequest& request)
         return Error(404, "not_found", "没有该插件的在线发布");
     }
     invocation.target = release->second;
-    invocation.request.operation = operation;
-    const PluginSelection selection{invocation.target, operation};
+    const auto calculation = m_nodeService.PublicCalculation(invocation.target);
+    if (!calculation) {
+        return Error(400, "invalid_argument", "最高在线发布没有唯一的公开计算入口");
+    }
+    invocation.request.operation = calculation->name;
+    const PluginSelection selection{invocation.target, calculation->name};
     const auto admission = m_nodeService.CheckAdmission(selection, request.body.size(), 1);
     const auto* selected = std::get_if<PluginOperation>(&admission);
     if (!selected) {
@@ -337,17 +308,20 @@ GatewayHttpResponse HttpGateway::SubmitJob(GatewayHttpRequest& request)
     invocation.request.requestId = GenerateUuidV4();
     invocation.request.inputEncoding = encoding;
     invocation.request.inputData = std::move(request.body);
-    return SubmitInvocation(std::move(invocation), request.receivedAt);
+    return ExecuteInvocation(std::move(invocation), request);
 }
 
-GatewayHttpResponse HttpGateway::SubmitInvocation(
-    execution_contract::ExecutionCall invocation, std::chrono::steady_clock::time_point receivedAt
-)
+GatewayHttpResponse HttpGateway::ExecuteInvocation(ExecutionCall invocation, GatewayHttpRequest& request)
 {
-    const auto selected = execution_contract::MakePluginSelection(invocation);
-    const auto requestId = invocation.request.requestId;
-    const auto deadline = receivedAt + std::chrono::milliseconds(invocation.remainingTimeout);
+    if (request.stopRequested && request.stopRequested()) {
+        return Error(503, "cancelled", "HTTP 请求已断连或正在停止，未接纳计算");
+    }
+    const auto deadline = request.receivedAt + std::chrono::milliseconds(invocation.remainingTimeout);
     const auto started = m_jobService.StartJob(std::move(invocation), deadline);
+    // StartJob 已接管正文或销毁接纳失败的输入；同步等待只占入口许可，不再重复预留正文。
+    if (request.inputTransferred) {
+        request.inputTransferred();
+    }
     if (started.code != JobStartCode::kOk) {
         switch (started.code) {
             case JobStartCode::kInvalidArgument:
@@ -364,66 +338,76 @@ GatewayHttpResponse HttpGateway::SubmitInvocation(
                 break;
         }
     }
-    const auto statusUrl = std::string(kJobsPrefix) + started.jobId;
-    return Reply(
-        202, {{"job_id", started.jobId},
-              {"request_id", requestId},
-              {"state", "queued"},
-              {"plugin_id", selected.release.pluginId},
-              {"version", selected.release.version},
-              {"package_digest", selected.release.packageDigest},
-              {"operation", selected.operation},
-              {"result_retention", started.resultRetention.count()},
-              {"status_url", statusUrl},
-              {"result_url", statusUrl + "/result"}}
-    );
-}
-GatewayHttpResponse HttpGateway::QueryJob(const std::string& jobId)
-{
-    const auto record = m_jobService.GetJob(jobId);
-    return record ? Reply(200, JobJson(*record)) : Error(404, "not_found", "Job 不存在或重启后无法识别");
-}
-GatewayHttpResponse HttpGateway::ReadResult(const std::string& jobId)
-{
-    const auto record = m_jobService.GetJob(jobId);
-    if (!record) {
-        return Error(404, "not_found", "Job 不存在或重启后无法识别");
-    }
-    if (record->state != JobState::kSucceeded) {
-        return Reply(409, JobJson(*record));
-    }
-    auto read = m_jobService.GetResult(jobId);
-    if (const auto* failure = std::get_if<JobResultFailure>(&read)) {
-        switch (failure->code) {
-            case JobResultCode::kNotFound:
-                return Error(404, "not_found", failure->message);
-            case JobResultCode::kNotReady:
-            case JobResultCode::kFailed:
-                return Reply(409, JobJson(*record));
-            case JobResultCode::kExpired:
-                return Error(410, "result_expired", failure->message);
-            case JobResultCode::kUnavailable:
-                return Error(503, "resource_exhausted", failure->message);
-            case JobResultCode::kStorageError:
-                return Error(500, "storage_error", failure->message);
+    try {
+        auto waited = m_jobService.WaitForCompletion(started.jobId, deadline, request.stopRequested);
+        if (const auto* failure = std::get_if<JobWaitFailure>(&waited)) {
+            const auto reason =
+                failure->code == JobWaitCode::kTimedOut ? ExecutionCode::kTimeout : ExecutionCode::kCancelled;
+            const auto cancelled = m_jobService.CancelJob(started.jobId, reason);
+            if (cancelled) {
+                if (cancelled->state == JobState::kSucceeded) {
+                    if (reason == ExecutionCode::kTimeout) {
+                        return ReadResult(*cancelled);
+                    }
+                    return InvocationError(
+                        *cancelled, 503,
+                        {{"code", "cancelled"},
+                         {"message", "HTTP 同步等待已断连或正在停止"},
+                         {"stage", "cancellation"},
+                         {"execution_may_continue", false}}
+                    );
+                }
+                return JobFailure(*cancelled);
+            }
+            return Error(500, "internal_error", failure->message);
         }
+        const auto& record = std::get<JobRecord>(waited);
+        if (record.state != JobState::kSucceeded) {
+            return JobFailure(record);
+        }
+        return ReadResult(record);
+    } catch (...) {
+        // HTTP 处理失败也撤销整树；逻辑取消不授权提前释放实际执行资源。
+        const auto cancelled = m_jobService.CancelJob(started.jobId);
+        if (cancelled) {
+            return InvocationError(
+                *cancelled, 500,
+                {{"code", "internal_error"},
+                 {"message", "HTTP 同步调用处理失败"},
+                 {"stage", "shutdown"},
+                 {"execution_may_continue", cancelled->executionMayContinue}}
+            );
+        }
+        throw;
     }
-    if (!record->result) {
-        return Error(500, "storage_error", "成功 Job 缺少结果元数据");
+}
+
+GatewayHttpResponse HttpGateway::ReadResult(const JobRecord& record)
+{
+    auto read = m_jobService.GetResult(record.jobId);
+    if (const auto* failure = std::get_if<JobResultFailure>(&read)) {
+        const bool unavailable = failure->code == JobResultCode::kUnavailable;
+        return InvocationError(
+            record, unavailable ? 503 : 500,
+            {{"code", unavailable ? "resource_exhausted" : "storage_error"},
+             {"message", failure->message},
+             {"stage", "storage"},
+             {"execution_may_continue", false}}
+        );
     }
-    const auto& result = *record->result;
+    if (!record.result) {
+        return InvocationError(
+            record, 500,
+            {{"code", "storage_error"},
+             {"message", "成功 Job 缺少结果元数据"},
+             {"stage", "storage"},
+             {"execution_may_continue", false}}
+        );
+    }
+    const auto& result = *record.result;
     GatewayHttpResponse response;
     response.contentType = ContentType(result.encoding);
-    response.headers = {
-        {"DCP-Plugin-Id", record->selection.release.pluginId},
-        {"DCP-Plugin-Version", record->selection.release.version},
-        {"DCP-Package-Digest", record->selection.release.packageDigest},
-        {"DCP-Operation", record->selection.operation},
-        {"DCP-Request-Id", record->requestId},
-        {"DCP-Result-Encoding", std::string(EncodingName(result.encoding))},
-        {"DCP-Result-Size", std::to_string(result.size)},
-        {"DCP-Plugin-Instance-Id", result.receipt.pluginInstanceId}
-    };
+    response.invocation = HttpInvocationContext{record.jobId, record.requestId};
     response.result = std::make_unique<JobResultLease>(std::get<JobResultLease>(std::move(read)));
     return response;
 }

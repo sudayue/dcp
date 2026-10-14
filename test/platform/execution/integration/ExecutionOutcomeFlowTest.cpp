@@ -1,4 +1,4 @@
-/** @brief Plugin 错误经正式 Worker、Master Job 到 HTTP 状态的纵向合同。 */
+/** @brief Plugin 错误经正式 Worker、Master Job 到同步 HTTP 响应的纵向合同。 */
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -252,21 +252,6 @@ protected:
         }
         return false;
     }
-    Json WaitTerminal(const std::string& url)
-    {
-        const auto limit = std::chrono::steady_clock::now() + 3s;
-        while (std::chrono::steady_clock::now() < limit) {
-            const auto response = m_client->Request(brpc::HTTP_METHOD_GET, url);
-            if (response.response && response.response->statusCode == 200) {
-                const auto status = Json::parse(response.response->body);
-                if (status.at("state") == "failed" || status.at("state") == "timed_out") {
-                    return status;
-                }
-            }
-            std::this_thread::sleep_for(2ms);
-        }
-        throw std::runtime_error("失败 Job 未收敛");
-    }
     std::filesystem::path m_directory;
     std::string m_workerEndpoint;
     FailingPlugin m_plugin;
@@ -283,12 +268,22 @@ TEST_P(ExecutionOutcomeFlowTest, FailureStatePreservesFactsAndOnlyInvalidatesFai
         m_pluginServer.Join();
     }
     const auto response = m_client->Request(
-        brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/binary.copy", "input", "application/x-protobuf"
+        brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", "input", "application/x-protobuf"
     );
     ASSERT_TRUE(response.response) << response.transportError;
-    ASSERT_EQ(response.response->statusCode, 202) << response.response->body;
-    const auto admitted = Json::parse(response.response->body);
-    const auto status = WaitTerminal(admitted.at("status_url").get<std::string>());
+    int expectedStatus = 502;
+    const std::string expectedCode = scenario.expectedCode;
+    if (expectedCode == "timeout") {
+        expectedStatus = 504;
+    } else if (expectedCode == "unavailable") {
+        expectedStatus = 503;
+    } else if (expectedCode == "invalid_argument") {
+        expectedStatus = 400;
+    } else if (expectedCode == "internal_error") {
+        expectedStatus = 500;
+    }
+    ASSERT_EQ(response.response->statusCode, expectedStatus) << response.response->body;
+    const auto status = Json::parse(response.response->body);
     SCOPED_TRACE(status.dump());
     EXPECT_EQ(status.at("error").at("code"), scenario.expectedCode);
     EXPECT_EQ(status.at("error").at("execution_may_continue"), scenario.mayContinue);
@@ -297,6 +292,10 @@ TEST_P(ExecutionOutcomeFlowTest, FailureStatePreservesFactsAndOnlyInvalidatesFai
         EXPECT_EQ(status.at("error").at("diagnostics"), "独立诊断");
     }
     EXPECT_FALSE(status.contains("result_size"));
+    EXPECT_FALSE(status.contains("status_url"));
+    EXPECT_FALSE(status.contains("result_url"));
+    EXPECT_FALSE(status.at("job_id").get<std::string>().empty());
+    EXPECT_FALSE(status.at("request_id").get<std::string>().empty());
     EXPECT_TRUE(WaitDirectory(scenario.removed ? 404 : 200));
     EXPECT_TRUE(m_master->IsNodeRegistered(m_workerEndpoint));
     EXPECT_EQ(m_plugin.calls.load(), scenario.stopBeforeExecution ? 0 : 1);

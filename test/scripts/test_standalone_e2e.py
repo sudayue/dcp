@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""通过正式进程验证统一 Platform 的 HTTP Job、发布身份与原始结果下载。"""
+"""通过正式进程验证统一 Platform 的同步 HTTP 调用、发布身份与原始结果。"""
 
 import argparse
 import json
@@ -54,10 +54,10 @@ def reserve_ports(count, first=None):
         raise
 
 
-def request(base, path, data=None, headers=None):
+def request(base, path, data=None, headers=None, timeout=2):
     req = urllib.request.Request(base + path, data=data, headers=headers or {})
     try:
-        with HTTP.open(req, timeout=2) as response:
+        with HTTP.open(req, timeout=timeout) as response:
             return response.status, response.headers, response.read()
     except urllib.error.HTTPError as response:
         return response.code, response.headers, response.read()
@@ -103,41 +103,27 @@ def prepare_package(root, model, library, database, plugin_id, abi, function):
 
 def check_job(base, descriptor, expected_failure, deadline, processes):
     headers = {"Content-Type": "application/json"}
-    status, _, body = request(base, "/api/dcp/v4/plugins/" + descriptor["plugin_id"] + "/model.invoke",
-                              b'{"value":9}', headers)
-    assert status == 202, (status, body)
-    submitted = json.loads(body)
-    assert submitted["result_retention"] == 60 * 60 * 1000
-    assert submitted["package_digest"] == descriptor["package_digest"]
-
-    def terminal():
-        status, _, body = request(base, submitted["status_url"])
-        assert status == 200, (status, body)
-        record = json.loads(body)
-        return record if record["state"] in ("succeeded", "failed", "timed_out") else None
-
-    record = wait_until(terminal, deadline, processes)
-    status, result_headers, result = request(base, submitted["result_url"])
+    for process, _ in processes:
+        assert process.poll() is None, (process.args, process.returncode)
+    status, result_headers, result = request(base, "/api/dcp/v4/plugins/" + descriptor["plugin_id"] + "/calculate",
+        b'{"value":9}', headers, timeout=max(0.1, deadline - time.monotonic()))
     if expected_failure:
-        assert record["state"] == "failed", record
+        record = json.loads(result)
+        assert status == 502 and record["error"]["code"] == "execution_failed", (status, record)
         assert record["error"]["external_code"] == 17, record
         assert "diagnostic" in record["error"]["diagnostics"], record
-        assert status == 409, (status, result)
+        assert record["error"]["stage"] == "execution" and not record["error"]["execution_may_continue"], record
+        uuid.UUID(record["job_id"])
+        uuid.UUID(record["request_id"])
+        assert request(base, f"/api/dcp/v4/jobs/{record['job_id']}")[0] == 404
+        assert request(base, f"/api/dcp/v4/jobs/{record['job_id']}/result")[0] == 404
+        assert request(base, f"/api/dcp/v4/jobs/{record['job_id']}/cancel", b"")[0] == 404
         return
-    assert record["state"] == "succeeded", record
     assert status == 200, (status, result)
     assert result == b'{"echo":{"value":9}}', result
-    assert "result" not in record and "result_json" not in record
-    assert record["result_size"] == len(result)
-    assert record["result_expires_at"] > record["completed_at"]
-    receipt = record["execution_receipt"]
-    uuid.UUID(receipt["plugin_instance_id"])
-    assert receipt["package_digest"] == descriptor["package_digest"]
-    assert result_headers["DCP-Plugin-Instance-Id"] == receipt["plugin_instance_id"]
-    assert result_headers["DCP-Request-Id"] == submitted["request_id"]
+    assert int(result_headers["Content-Length"]) == len(result)
     assert result_headers["Content-Type"] == "application/json"
-    assert record["result_encoding"] == "json"
-    return receipt["plugin_instance_id"]
+    assert not any(name.lower().startswith("dcp-") for name in result_headers)
 
 
 def run(args, root):
@@ -179,6 +165,7 @@ def run(args, root):
 '''
     processes = []
     primary_failure = None
+    route_processes = {}
 
     def start(name, command, listen_ports):
         stream = (root / (name + ".log")).open("wb")
@@ -190,6 +177,7 @@ def run(args, root):
             stream.close()
             raise
         processes.append((process, stream))
+        return process, stream
 
     try:
         config.write_text(configuration, encoding="utf-8")
@@ -228,9 +216,12 @@ def run(args, root):
         wait_until(ready, deadline, processes)
         for index, current_endpoint in enumerate(platform_endpoints):
             for (package, descriptor), port in zip(fixtures, plugin_ports[index]):
-                start(descriptor["plugin_id"] + str(index), [str(model), f"--plugin_id={descriptor['plugin_id']}", f"--model_dir={package}", f"--plugin_db={database}",
+                command = [str(model), f"--plugin_id={descriptor['plugin_id']}", f"--model_dir={package}", f"--plugin_db={database}",
                       f"--listen_endpoint=127.0.0.1:{port}", f"--advertise_endpoint=127.0.0.1:{port}",
-                      f"--platform_endpoint={current_endpoint}"], [port])
+                      f"--platform_endpoint={current_endpoint}"]
+                running = start(descriptor["plugin_id"] + str(index), command, [port])
+                if descriptor["plugin_id"] == fixtures[0][1]["plugin_id"]:
+                    route_processes[index] = (running, command, port)
 
                 def plugin_registered():
                     with sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True) as connection:
@@ -277,10 +268,48 @@ def run(args, root):
         for index, (_, descriptor) in enumerate(fixtures):
             check_job(base, descriptor, index == 2, deadline, processes)
         if len(platform_endpoints) > 1:
-            seen = {check_job(base, fixtures[0][1], False, deadline, processes) for _ in range(8)}
-            assert len(seen) == len(platform_endpoints), ("未分发到所有在线 Worker", seen)
+            for _ in range(8):
+                check_job(base, fixtures[0][1], False, deadline, processes)
+            seen_nodes = set()
+            # 原结果不含通用执行身份；每次只保留一个候选实例，证明两个节点都真实执行。
+            for excluded in range(len(platform_endpoints)):
+                running, command, port = route_processes[excluded]
+                process, stream = running
+                process.terminate()
+                process.wait(timeout=8)
+                assert process.returncode == 0, (process.args, process.returncode)
+                processes.remove(running)
+                stream.close()
+
+                def only_candidate():
+                    with sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True) as connection:
+                        rows = connection.execute("SELECT p.worker_endpoint,p.plugin_instance_id FROM plugin_runtime p "
+                            "JOIN worker_runtime w ON p.worker_endpoint=w.worker_endpoint "
+                            "WHERE p.plugin_id=? AND p.package_digest=? AND w.status='ONLINE'",
+                            (fixtures[0][1]["plugin_id"], fixtures[0][1]["package_digest"])).fetchall()
+                        return rows[0] if len(rows) == 1 and rows[0][0] != platform_endpoints[excluded] else None
+
+                node, instance = wait_until(only_candidate, time.monotonic() + args.timeout, processes)
+                uuid.UUID(instance)
+                check_job(base, fixtures[0][1], False, time.monotonic() + args.timeout, processes)
+                seen_nodes.add(node)
+                reservation = socket.socket()
+                reservation.bind(("127.0.0.1", port))
+                port_reservations[port] = reservation
+                restored = start(fixtures[0][1]["plugin_id"] + f"-restored{excluded}", command, [port])
+                route_processes[excluded] = (restored, command, port)
+
+                def both_candidates():
+                    with sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True) as connection:
+                        return connection.execute("SELECT count(DISTINCT p.worker_endpoint) FROM plugin_runtime p "
+                            "JOIN worker_runtime w ON p.worker_endpoint=w.worker_endpoint "
+                            "WHERE p.plugin_id=? AND p.package_digest=? AND w.status='ONLINE'",
+                            (fixtures[0][1]["plugin_id"], fixtures[0][1]["package_digest"])).fetchone()[0] == len(platform_endpoints)
+
+                wait_until(both_candidates, time.monotonic() + args.timeout, processes)
+            assert seen_nodes == set(platform_endpoints), ("两个 Worker 未分别完成真实调用", seen_nodes)
         assert request(base, "/status")[0] == 200
-        print(f"正式 {args.mode} 进程链路通过：{len(platform_endpoints)} 个 Worker、两种 Model ABI、错误 17、精确发布、Job 与原始下载")
+        print(f"正式 {args.mode} 进程链路通过：{len(platform_endpoints)} 个 Worker、两种 Model ABI、错误 17、精确发布与同步原始结果")
     except Exception as error:
         primary_failure = error
         for path in sorted(root.glob("*.log")):

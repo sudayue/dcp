@@ -1,7 +1,8 @@
 # 已准备 Bellhop 断面协议 v1
 
 公开操作：`dcp.acoustic/solve_prepared_field`，Compute/Public，JSON → Binary。
-HTTP 使用现有 v4 Job 提交、查询、下载、取消接口；202 只表示接纳。
+HTTP 入口为 `POST /api/dcp/v4/plugins/dcp.acoustic/calculate`，只需一次同步调用；服务端等待完整结果发布，成功返回 200 和 BTL1 响应正文。
+不返回 202，不需要查询、下载或取消接口；旧 `/api/dcp/v4/jobs/*` 路径返回 404。
 输入正文为原 fastAfModel 物理 JSON，不包装 plan/task，不更名 `Boudnary` 等原字段。
 原 CalTL 负责环境与观测准备、来源回退、无传播分支、统计、角色合成及文件输出。
 单请求为一个水平方位断面；垂直阵仍属于同一断面。RAM/KRAKENC 不进入此操作。
@@ -17,7 +18,8 @@ TL 模式为 Coherent、Incoherent、SemiCoherent；不支持的模型和事件�
 
 ## 成功结果
 
-`Content-Type: application/octet-stream`，`DCP-Result-Encoding: binary`。
+`Content-Type: application/octet-stream`；正文直接为 BTL1，不包装 JSON，不添加 DCP-* 响应头。
+标准 Content-Length 标识完整正文长度，调用端核对 HTTP 长度与 BTL1 自身的网格和载荷长度。
 头部与标量均为小端；32 字节头后连续存放 IEEE754 binary64。
 
 | 偏移 | 名称 | 类型和含义 |
@@ -40,11 +42,13 @@ TL 模式为 Coherent、Incoherent、SemiCoherent；不支持的模型和事件�
 
 ## 失败与耗时
 
-非法物理输入通过 Job 失败回报，资源不足为 Unavailable，期限/取消沿用公共执行合同。
-409 表示没有可下载的成功结果，410 表示结果过期。取消响应不证明底层线程已经退出。
-提交响应丢失不得盲目重提，已知 Job ID 的超时调用可以尽力取消。
+失败在同次 POST 返回非成功状态与有限 JSON 错误：非法物理输入为 400，资源不足为 503，
+业务期限为 504，算法/传输失败为 502，存储或内部错误为 500；编码不匹配仍为 415。
+错误包含稳定 code、message，已接纳调用还包含内部 job_id/request_id、失败阶段、实际执行可能继续的事实。
+断连或 HTTP 停止会结束同步等待并取消整树；取消不证明底层线程已经退出。
+响应丢失或截断不得盲目重提，客户端须按 Content-Length 核对完整字节，不能只凭 200 判断成功。
 插件记录 input_parse_ms/solve_ms/result_encode_ms/total_ms、请求/实际线程数和输入/结果字节数，
-以 request_id/task_id/root_task_id 关联；普通 HTTP 消费者记录提交、查询、等待、下载、解码和总耗时。
+以 request_id/task_id/root_task_id 关联；普通 HTTP 消费者记录调用、解码和总耗时。
 HTTP 请求包含服务端等待，不能称为纯网络耗时；不跨机器时间戳相减。
 
 ## 交付边界

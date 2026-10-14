@@ -2,6 +2,7 @@
 """普通 HTTP 客户端验证正式真实进程拓扑；不依赖业务 SDK 或模拟派发。"""
 import argparse
 import hashlib
+import http.client
 import json
 from pathlib import Path
 import random
@@ -43,10 +44,10 @@ def reserve_ports(count):
         raise
 
 
-def request(base, path, data=None, headers=None):
+def request(base, path, data=None, headers=None, timeout=2):
     value = urllib.request.Request(base + path, data=data, headers=headers or {})
     try:
-        with HTTP.open(value, timeout=2) as response:
+        with HTTP.open(value, timeout=timeout) as response:
             return response.status, response.headers, response.read()
     except urllib.error.HTTPError as response:
         return response.code, response.headers, response.read()
@@ -58,6 +59,7 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
     logs = []
     plugin_locations = {}
     primary_failure = None
+    held_connection = None
     with tempfile.TemporaryDirectory(prefix=f"dcp-m1-{topology}-") as directory:
         root = Path(directory)
         gate_marker = root / "running_compute.json"
@@ -138,7 +140,7 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
                 start("execution1", platform, platform_config("execution", node1))
 
             def plugin_config(identity, endpoint, node, operations):
-                if "split_sum" in operations:
+                if "calculate" in operations:
                     operations = [*operations, "nested_sum", "data_roundtrip"]
                 return {"plugin_id": identity, "compute_plugin_id": compute_id,
                     "listen_endpoint": endpoint, "advertise_endpoint": endpoint, "platform_endpoint": node,
@@ -147,7 +149,7 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
                     "gate_noncooperative": verify_cancellation}
 
             workflow = start("workflow", plugin, plugin_config("test.m1", f"127.0.0.1:{plugin1_port}", node1,
-                ["split_sum", "double"] if topology == "same_instance" else ["split_sum"]))
+                ["calculate", "double"] if topology == "same_instance" else ["calculate"]))
             compute_processes = [workflow]
             if topology != "same_instance":
                 compute_processes = [start("compute1", plugin, plugin_config(compute_id, f"127.0.0.1:{plugin2_port}", node2, ["double"]))]
@@ -155,7 +157,7 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
                 compute_processes.append(start("compute2", plugin, plugin_config(compute_id, f"127.0.0.1:{plugin3_port}", node1, ["double"])))
 
             discovery = wait(lambda: (reply := request(base, "/api/dcp/v4/plugins/test.m1"))[0] == 200 and json.loads(reply[2]))
-            assert {op["name"] for op in discovery["releases"][0]["operations"]} == {"split_sum", "nested_sum", "data_roundtrip"}
+            assert {op["name"] for op in discovery["releases"][0]["operations"]} == {"calculate"}
             assert request(base, "/api/dcp/v2/plugins")[0] == 404, "v2 正式入口仍存在"
             assert request(base, "/api/dcp/v3/plugins")[0] == 404, "v3 正式入口仍存在"
             headers = {"Content-Type": "application/json"}
@@ -168,33 +170,45 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
                         (compute_id, digest)).fetchone()[0]
                     return count == (2 if topology in ("remote", "combined_remote") else 1)
             wait(compute_advertised)
-            status, _, body = request(base, "/api/dcp/v4/plugins/test.m1/split_sum", b"[1,2,3]", headers)
-            assert status == 202, body
-            job = json.loads(body)["job_id"]
-            uuid.UUID(job)
 
-            def finished():
-                status, _, body = request(base, f"/api/dcp/v4/jobs/{job}")
-                assert status == 200, body
-                value = json.loads(body)
-                if value["state"] in ("failed", "timed_out"):
-                    raise AssertionError(value)
-                return value if value["state"] == "succeeded" else None
+            def check_result(status, response_headers, body):
+                assert status == 200, (status, body)
+                assert response_headers["Content-Type"] == "application/json"
+                assert int(response_headers["Content-Length"]) == len(body)
+                assert not any(name.lower().startswith("dcp-") for name in response_headers)
 
-            state = wait(finished)
-            status, _, body = request(base, f"/api/dcp/v4/jobs/{job}/result")
-            assert status == 200, body
+            def actual_instance(trace):
+                plugin_endpoint, node_endpoint = plugin_locations[trace["pid"]]
+                with sqlite3.connect(f"file:{root / 'control' / 'projection.db'}?mode=ro", uri=True) as database:
+                    row = database.execute("SELECT plugin_instance_id FROM plugin_runtime WHERE plugin_endpoint=? "
+                        "AND worker_endpoint=?", (plugin_endpoint, node_endpoint)).fetchone()
+                    assert row is not None, "业务 trace 的实际进程尚未进入运维投影"
+                    uuid.UUID(row[0])
+                    return row[0]
+
+            status, result_headers, body = request(base, "/api/dcp/v4/plugins/test.m1/calculate",
+                b"[1,2,3]", headers, timeout=12)
+            check_result(status, result_headers, body)
             result = json.loads(body)
             assert result["sum"] == 12 and [child["value"] for child in result["children"]] == [2, 4, 6], result
             root_trace = result["workflow"]
+            job = root_trace["root"]
+            uuid.UUID(job)
             assert root_trace["pid"] == workflow.pid and root_trace["task"] == root_trace["root"] == job
-            root_trace["plugin"] = state["execution_receipt"]["plugin_instance_id"]
+            uuid.UUID(root_trace["request_id"])
+            root_trace["plugin"] = actual_instance(root_trace)
+            assert request(base, f"/api/dcp/v4/jobs/{job}")[0] == 404
+            assert request(base, f"/api/dcp/v4/jobs/{job}/result")[0] == 404
+            assert request(base, f"/api/dcp/v4/jobs/{job}/cancel", b"")[0] == 404
+            for old_operation in ("split_sum", "nested_sum", "data_roundtrip"):
+                assert request(base, f"/api/dcp/v4/plugins/test.m1/{old_operation}", b"[]", headers)[0] == 404
             child_ids, request_ids, nodes = set(), set(), set()
             for child in result["children"]:
                 trace, receipt = child["trace"], child["receipt"]
                 assert trace["pid"] in {process.pid for process in compute_processes}
                 assert trace["root"] == job and trace["task"] != job
                 trace["plugin"] = receipt["plugin_instance_id"]
+                assert trace["plugin"] == actual_instance(trace)
                 assert receipt["plugin_id"] == compute_id and receipt["package_digest"] == digest
                 assert receipt["version"] == "1.0.0" and receipt["operation"] == "double"
                 assert trace["request_id"] != root_trace["request_id"]
@@ -221,13 +235,17 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
             assert rejection.returncode == 0, (rejection.stdout, rejection.stderr)
             rejected = json.loads(rejection.stdout.strip().splitlines()[-1])
             assert all(rejected.values()), rejected
-            status, _, body = request(base, "/api/dcp/v4/plugins/test.m1/split_sum", b"[900001]", headers)
-            assert status == 202, body
-            held_job = json.loads(body)["job_id"]
+            # request 只发送正文；先保留连接验证真实在途 scope，再领取同一个 POST 的结果。
+            held_connection = http.client.HTTPConnection("127.0.0.1", http_port, timeout=12)
+            held_connection.request("POST", "/api/dcp/v4/plugins/test.m1/calculate", b"[900001]", headers)
             running = wait(lambda: gate_marker.exists() and json.loads(gate_marker.read_text(encoding="utf-8")))
-            progress = wait(lambda: (snapshot := json.loads(request(base, f"/api/dcp/v4/jobs/{held_job}")[2]))
-                and snapshot["progress"]["stage"] == "Calling" and snapshot["progress"])
-            assert progress["completed"] == 0 and progress["total"] == 1, progress
+            held_job = running["root"]
+            uuid.UUID(held_job)
+            uuid.UUID(running["task"])
+            uuid.UUID(running["request_id"])
+            assert running["task"] != held_job
+            held_metrics = json.loads(request(base, "/api/dcp/v4/metrics")[2])["tasks"]
+            assert held_metrics["compute_invocations"] >= 1 and held_metrics["records"] >= 2, held_metrics
             duplicate_plugin, duplicate_node = plugin_locations[running["pid"]]
             with sqlite3.connect(f"file:{root / 'control' / 'projection.db'}?mode=ro", uri=True) as database:
                 row = database.execute("SELECT plugin_instance_id FROM plugin_runtime WHERE plugin_endpoint=? "
@@ -243,62 +261,72 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
             rejected.update(json.loads(duplicate.stdout.strip().splitlines()[-1]))
             assert all(rejected.values()), rejected
             if verify_cancellation:
-                status, _, body = request(base, f"/api/dcp/v4/jobs/{held_job}/cancel", b"")
-                assert status == 200 and json.loads(body)["state"] == "cancelled", body
-                assert json.loads(body)["progress"]["stage"] == "Cancelled", body
-                status, _, body = request(base, f"/api/dcp/v4/jobs/{held_job}/cancel", b"")
-                assert status == 200 and json.loads(body)["state"] == "cancelled", body
-                assert request(base, f"/api/dcp/v4/jobs/{held_job}/result")[0] == 409
+                assert held_connection.sock is not None
+                held_connection.sock.shutdown(socket.SHUT_RDWR)
+                held_connection.close()
+                held_connection = None
+                # HTTP 完成等待退出后，非协作 Compute 的实际槽仍需等 gate 释放才回收。
+                wait(lambda: json.loads(request(base, "/api/dcp/v4/metrics")[2])["tasks"]["awaiting_execution_exit"] >= 1)
                 held_metrics = json.loads(request(base, "/api/dcp/v4/metrics")[2])["tasks"]
                 assert held_metrics["compute_invocations"] >= 1 and held_metrics["records"] >= 2, held_metrics
                 gate_release.touch()
-                wait(lambda: json.loads(request(base, "/api/dcp/v4/metrics")[2])["tasks"]["compute_invocations"] == 0)
-                assert json.loads(request(base, f"/api/dcp/v4/jobs/{held_job}")[2])["state"] == "cancelled"
+                wait(lambda: (tasks := json.loads(request(base, "/api/dcp/v4/metrics")[2])["tasks"])
+                    and tasks["compute_invocations"] == 0 and tasks["records"] == 0)
             else:
                 gate_release.touch()
-                wait(lambda: json.loads(request(base, f"/api/dcp/v4/jobs/{held_job}")[2])["state"] == "succeeded")
-                status, _, body = request(base, f"/api/dcp/v4/jobs/{held_job}/result")
-                assert status == 200 and json.loads(body)["sum"] == 1800002, body
+                response = held_connection.getresponse()
+                body = response.read()
+                check_result(response.status, response.headers, body)
+                held_result = json.loads(body)
+                assert held_result["sum"] == 1800002 and held_result["workflow"]["root"] == held_job, body
+                held_connection.close()
+                held_connection = None
             if verify_nested:
                 for levels in (3, 8, 9):
                     wait(lambda: json.loads(request(base, "/api/dcp/v4/metrics")[2])["tasks"]["compute_invocations"] == 0)
-                    status, _, body = request(base, "/api/dcp/v4/plugins/test.m1/nested_sum",
-                        json.dumps({"levels": levels, "numbers": [1, 2, 3]}).encode(), headers)
-                    assert status == 202, body
-                    nested_job = json.loads(body)["job_id"]
-                    terminal = wait(lambda: (state := json.loads(request(base, f"/api/dcp/v4/jobs/{nested_job}")[2]))
-                        and state["state"] in ("succeeded", "failed", "timed_out") and state)
+                    status, nested_headers, body = request(base, "/api/dcp/v4/plugins/test.m1/calculate",
+                        json.dumps({"levels": levels, "numbers": [1, 2, 3]}).encode(), headers, timeout=12)
                     if levels == 9:
-                        assert terminal["state"] == "failed", terminal
+                        failure = json.loads(body)
+                        assert status == 400 and failure["error"]["code"] == "invalid_argument", (status, failure)
+                        assert failure["error"]["stage"] == "execution", failure
+                        uuid.UUID(failure["job_id"])
+                        uuid.UUID(failure["request_id"])
                     else:
-                        assert terminal["state"] == "succeeded", terminal
-                        status, _, body = request(base, f"/api/dcp/v4/jobs/{nested_job}/result")
+                        check_result(status, nested_headers, body)
                         nested = json.loads(body)
+                        nested_job = nested["workflow"]["root"]
+                        uuid.UUID(nested_job)
+                        uuid.UUID(nested["workflow"]["request_id"])
+                        assert nested["workflow"]["task"] == nested_job
                         assert status == 200 and nested["sum"] == 12 and len(nested["ancestors"]) == levels - 1, nested
                         assert all(child["trace"]["root"] == nested_job for child in nested["children"]), nested
             if verify_data:
                 padding = "数据引用" * (64 * 1024)
                 data_input = json.dumps({"numbers": [1, 2, 3, 4, 5, 6], "padding": padding}, ensure_ascii=False).encode()
-                status, _, body = request(base, "/api/dcp/v4/plugins/test.m1/data_roundtrip", data_input, headers)
-                assert status == 202, body
-                data_job = json.loads(body)["job_id"]
-                terminal = wait(lambda: (value := json.loads(request(base, f"/api/dcp/v4/jobs/{data_job}")[2]))
-                    and value["state"] in ("succeeded", "failed", "timed_out", "cancelled") and value)
-                assert terminal["state"] == "succeeded", terminal
-                status, _, body = request(base, f"/api/dcp/v4/jobs/{data_job}/result")
+                status, data_headers, body = request(base, "/api/dcp/v4/plugins/test.m1/calculate",
+                    data_input, headers, timeout=12)
+                check_result(status, data_headers, body)
                 assert status == 200 and len(body) > 64 * 1024, (status, len(body))
                 data_result = json.loads(body)
+                data_job = data_result["workflow"]["root"]
+                uuid.UUID(data_job)
                 assert data_result["sum"] == 42 and [child["value"] for child in data_result["children"]] == [2, 4, 6, 8, 10, 12]
                 assert all(child["padding"] == padding for child in data_result["children"])
-                assert terminal["result_size"] == len(body)
+                assert data_result["workflow"]["root"] == data_result["workflow"]["task"] == data_job
+                uuid.UUID(data_result["workflow"]["request_id"])
+                assert all(child["trace"]["root"] == data_job for child in data_result["children"])
                 wait(lambda: (metrics := json.loads(request(base, "/api/dcp/v4/metrics")[2]))
                     and metrics["tasks"]["compute_invocations"] == 0 and metrics["tasks"]["records"] == 0
                     and metrics["payload"]["cached_size"] == 0 and metrics["payload"]["active_reads"] == 0)
                 after = json.loads(request(base, "/api/dcp/v4/metrics")[2])
                 assert "data" not in after, after
                 assert after["payload"]["registered_files"] == 0 and after["payload"]["reserved_size"] == 0, after
-            status, _, body = request(base, f"/api/dcp/v4/plugins/{compute_id}/double", b"1", headers)
-            assert status in (400, 404), "内部操作被作为根 Job 接纳"
+            if compute_id != "test.m1":
+                status, _, body = request(base, f"/api/dcp/v4/plugins/{compute_id}/calculate", b"1", headers)
+                failure = json.loads(body)
+                assert status == 503 and failure["error"]["code"] == "resource_exhausted", (
+                    "实例未启用公开 calculate，不能改选内部 double 作为根计算", status, failure)
             print(json.dumps({"topology": topology, "sum": result["sum"], "job": job,
                 "workflow_pid": workflow.pid, "compute_pids": sorted({child["trace"]["pid"] for child in result["children"]}),
                 "child_tasks": sorted(child_ids), "execution_nodes": sorted(nodes), "rejections": rejected}, ensure_ascii=False))
@@ -311,6 +339,8 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
             raise
         finally:
             gate_release.touch()
+            if held_connection is not None:
+                held_connection.close()
             cleanup_failures = []
             for process in reversed(processes):
                 if process.poll() is None:

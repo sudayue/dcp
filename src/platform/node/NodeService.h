@@ -83,6 +83,8 @@ public:
     std::vector<PluginDefinition> ListPluginPublications() const;
     std::vector<PluginDefinition> ListPublicPluginPublications() const;
     std::shared_ptr<const PluginReleaseSnapshot> FreezeReleases() const;
+    /** @brief 读取在线精确发布的公共计算合同；calculate 优先，否则要求唯一 Public，不按实例启用或旧发布回退。 */
+    std::optional<PluginOperation> PublicCalculation(const PluginRelease& release) const;
     std::size_t PublicResultBudget(const PluginSelection& selection, std::size_t inputSize, std::size_t limit) const;
     // ==================== 会话失效 ====================
 

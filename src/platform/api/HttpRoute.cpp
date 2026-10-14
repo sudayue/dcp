@@ -4,12 +4,10 @@
 #include <utility>
 
 #include "contracts/ValueFormat.h"
-#include "infra/identity/Uuid.h"
 
 namespace dcp {
 namespace {
 constexpr std::string_view kPluginsPrefix = "/api/dcp/v4/plugins/";
-constexpr std::string_view kJobsPrefix = "/api/dcp/v4/jobs/";
 const std::map<std::string_view, HttpAction> kExactRoutes{
     {"/status", HttpAction::kProbe},
     {"/api/dcp/v4/metrics", HttpAction::kMetrics},
@@ -23,7 +21,7 @@ HttpRouteError NotFound()
 
 std::variant<HttpRoute, HttpRouteError> CheckMethod(HttpRoute route, std::string_view method)
 {
-    const bool post = route.action == HttpAction::kSubmitJob || route.action == HttpAction::kCancelJob;
+    const bool post = route.action == HttpAction::kInvokePlugin;
     if ((post && method == "POST") || (!post && (method == "GET" || method == "HEAD"))) {
         return route;
     }
@@ -49,36 +47,12 @@ std::variant<HttpRoute, HttpRouteError> ResolveHttpRoute(std::string_view method
         if (separator == std::string_view::npos) {
             route.action = HttpAction::kDescribePlugin;
         } else {
-            const auto operation = suffix.substr(separator + 1);
-            if (!IsValidIdentifier(operation)) {
+            if (suffix.substr(separator + 1) != "calculate") {
                 return NotFound();
             }
-            route.action = HttpAction::kSubmitJob;
-            route.operation = operation;
+            route.action = HttpAction::kInvokePlugin;
         }
         route.pluginId = pluginId == "acoustic" ? "dcp.acoustic" : std::string(pluginId);
-        return CheckMethod(std::move(route), method);
-    }
-    if (path.substr(0, kJobsPrefix.size()) == kJobsPrefix) {
-        const auto suffix = path.substr(kJobsPrefix.size());
-        const auto separator = suffix.find('/');
-        const auto jobId = suffix.substr(0, separator);
-        if (!IsValidUuid(jobId)) {
-            return NotFound();
-        }
-        if (separator == std::string_view::npos) {
-            route.action = HttpAction::kQueryJob;
-        } else {
-            const auto operation = suffix.substr(separator + 1);
-            if (operation == "cancel") {
-                route.action = HttpAction::kCancelJob;
-            } else if (operation == "result") {
-                route.action = HttpAction::kDownloadResult;
-            } else {
-                return NotFound();
-            }
-        }
-        route.jobId = jobId;
         return CheckMethod(std::move(route), method);
     }
     return NotFound();

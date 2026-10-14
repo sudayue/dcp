@@ -191,8 +191,25 @@ bool JobTable::FailPendingJob(const std::string& jobId, JobTimePoint now, JobWal
     return true;
 }
 
-bool JobTable::CancelJob(const std::string& jobId, JobTimePoint now, JobWallTimePoint wallNow)
+bool JobTable::CancelJob(const std::string& jobId, JobTimePoint now, JobWallTimePoint wallNow, ExecutionCode reason)
 {
+    auto stage = JobFailureStage::kCancellation;
+    std::string message;
+    switch (reason) {
+        case ExecutionCode::kCancelled:
+            message = "Job 已取消";
+            break;
+        case ExecutionCode::kTimeout:
+            message = "Job 执行期限已到";
+            stage = JobFailureStage::kDeadline;
+            break;
+        case ExecutionCode::kStopping:
+            message = "Job 服务正在停止";
+            stage = JobFailureStage::kShutdown;
+            break;
+        default:
+            return false;
+    }
     const auto found = m_jobs.find(jobId);
     if (found == m_jobs.end() ||
         (found->second.state != JobState::kPending && found->second.state != JobState::kRunning &&
@@ -201,10 +218,8 @@ bool JobTable::CancelJob(const std::string& jobId, JobTimePoint now, JobWallTime
     }
     CommitTerminal(
         found->second,
-        TaskReport::Failed(
-            ExecutionCode::kCancelled, "Job已取消", {}, std::nullopt, found->second.state != JobState::kPending
-        ),
-        std::nullopt, JobFailureStage::kCancellation, now, wallNow
+        TaskReport::Failed(reason, std::move(message), {}, std::nullopt, found->second.state != JobState::kPending),
+        std::nullopt, stage, now, wallNow
     );
     return true;
 }

@@ -9,6 +9,7 @@
 #include <string>
 #include <variant>
 
+#include <bthread/condition_variable.h>
 #include <bthread/mutex.h>
 
 #include "JobOptions.h"
@@ -33,6 +34,19 @@ struct JobResultFailure
 };
 using JobResultReadResult = std::variant<JobResultLease, JobResultFailure>;
 
+enum class JobWaitCode
+{
+    kNotFound,
+    kTimedOut,
+    kInterrupted
+};
+struct JobWaitFailure
+{
+    JobWaitCode code;
+    std::string message;
+};
+using JobWaitResult = std::variant<JobRecord, JobWaitFailure>;
+
 class JobRegistry
 {
 public:
@@ -55,8 +69,20 @@ public:
     /** @brief 完整本地结果提交；来自最终预留的文件不再复制，逻辑终态只提交一次。 */
     bool CompleteTask(const std::string& jobId, TaskOutcome outcome);
     bool FailPendingJob(const std::string& jobId);
-    bool CancelJob(const std::string& jobId);
+    bool CancelJob(
+        const std::string& jobId,
+        execution_contract::ExecutionCode reason = execution_contract::ExecutionCode::kCancelled
+    );
     std::optional<JobRecord> FindJob(const std::string& jobId) const;
+    /**
+     * @brief 等待逻辑终态；成功仅在完整结果发布并提交后可见，不等待实际执行退出。
+     * @param deadline 真实 steady_clock 等待期限，不使用可注入的业务时钟。
+     * @param stopRequested 锁外检查中断，检查间隔最多 100 毫秒；空回调表示不中断，异常视为中断。
+     * @return 终态副本，或不存在、等待期限已到、中断；等待失败不取消 Job。
+     */
+    JobWaitResult WaitForCompletion(
+        const std::string& jobId, JobTimePoint deadline, const std::function<bool()>& stopRequested
+    );
     JobResultReadResult AcquireResult(const std::string& jobId);
     std::size_t JobCount() const;
     JobSweepChange CleanupTerminalJobs();
@@ -64,6 +90,7 @@ public:
 
 private:
     mutable bthread::Mutex m_mutex;
+    bthread::ConditionVariable m_changed;
     std::function<JobTimePoint()> m_clockNow;
     std::function<JobWallTimePoint()> m_wallClockNow;
     std::chrono::milliseconds m_resultRetention;

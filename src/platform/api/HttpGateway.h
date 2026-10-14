@@ -19,6 +19,7 @@
 namespace dcp {
 class JobService;
 class NodeService;
+struct JobRecord;
 /** @brief 本地任务载荷缓存的运维值，不参与任务准入或路由。 */
 struct PlatformPayloadStatistics
 {
@@ -41,7 +42,7 @@ struct HttpGatewayQueries
 class HttpGateway final
 {
 public:
-    /** @brief 借用正式服务和只读端口；结果下载通过 JobService 校验状态与保留期。
+    /** @brief 借用正式服务和只读端口；同步调用等待完整发布并持有结果读取租约。
      * @param maxResultSize 完整成功结果的字节上限。
      */
     HttpGateway(
@@ -49,7 +50,7 @@ public:
         std::chrono::milliseconds timeout = std::chrono::milliseconds(120000),
         std::size_t maxResultSize = 256 * 1024 * 1024
     );
-    /** @brief 处理已通过 HTTP 边界路由和编码校验的拥有型请求；接纳成功后将正文移交 Job。
+    /** @brief 处理已通过 HTTP 边界路由和编码校验的拥有型请求；公开调用移交正文并等待终态。
      * @details request.route 由 ResolveHttpRoute 建立，Gateway 不重复拆分路径或校验 HTTP 方法。
      * 探针由 HttpServer 处理，不进入此业务端口。
      */
@@ -58,12 +59,9 @@ public:
 private:
     /** @brief 汇总各模块的只读运维指标；未装配查询时返回零值或 false，不参与调度。 */
     GatewayHttpResponse GetMetrics();
-    GatewayHttpResponse SubmitJob(GatewayHttpRequest& request);
-    GatewayHttpResponse SubmitInvocation(
-        execution_contract::ExecutionCall invocation, std::chrono::steady_clock::time_point receivedAt
-    );
-    GatewayHttpResponse QueryJob(const std::string& jobId);
-    GatewayHttpResponse ReadResult(const std::string& jobId);
+    GatewayHttpResponse InvokePlugin(GatewayHttpRequest& request);
+    GatewayHttpResponse ExecuteInvocation(execution_contract::ExecutionCall invocation, GatewayHttpRequest& request);
+    GatewayHttpResponse ReadResult(const JobRecord& record);
     GatewayHttpResponse ListPlugins(const std::string& pluginId);
     NodeService& m_nodeService;
     JobService& m_jobService;

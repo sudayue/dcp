@@ -1,6 +1,7 @@
 
 #include "JobRegistry.h"
 
+#include <algorithm>
 #include <chrono>
 #include <exception>
 #include <mutex>
@@ -81,6 +82,7 @@ bool JobRegistry::RemovePendingJob(const std::string& jobId)
         if (!m_table.RemovePendingJob(jobId)) {
             return false;
         }
+        m_changed.notify_all();
     }
     m_store.Release(jobId);
     return true;
@@ -93,13 +95,14 @@ bool JobRegistry::MarkRunning(const std::string& jobId)
     return m_table.MarkRunning(jobId, now, wallNow);
 }
 
-bool JobRegistry::CancelJob(const std::string& jobId)
+bool JobRegistry::CancelJob(const std::string& jobId, ExecutionCode reason)
 {
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
-        if (!m_table.CancelJob(jobId, m_clockNow(), m_wallClockNow())) {
+        if (!m_table.CancelJob(jobId, m_clockNow(), m_wallClockNow(), reason)) {
             return false;
         }
+        m_changed.notify_all();
     }
     m_store.Release(jobId);
     return true;
@@ -230,6 +233,9 @@ bool JobRegistry::CompleteTask(const std::string& jobId, TaskOutcome outcome)
         }
         committed = m_table.CompleteJob(jobId, status, std::move(metadata), stage, commitNow, commitWall);
         discard = discard || (!committed && status.IsSucceeded());
+        if (committed) {
+            m_changed.notify_all();
+        }
     }
     if (discard) {
         m_store.Release(jobId);
@@ -244,6 +250,7 @@ bool JobRegistry::FailPendingJob(const std::string& jobId)
         if (!m_table.FailPendingJob(jobId, m_clockNow(), m_wallClockNow())) {
             return false;
         }
+        m_changed.notify_all();
     }
     m_store.Release(jobId);
     return true;
@@ -253,6 +260,47 @@ std::optional<JobRecord> JobRegistry::FindJob(const std::string& jobId) const
     std::lock_guard<bthread::Mutex> lock(m_mutex);
     const auto now = m_clockNow();
     return m_table.FindJob(jobId, now);
+}
+JobWaitResult JobRegistry::WaitForCompletion(
+    const std::string& jobId, JobTimePoint deadline, const std::function<bool()>& stopRequested
+)
+{
+    std::unique_lock<bthread::Mutex> lock(m_mutex, std::defer_lock);
+    for (;;) {
+        // 中断回调可能查询或取消同一 Job，不能借用表锁调用外部代码。
+        bool interrupted = false;
+        try {
+            interrupted = stopRequested && stopRequested();
+        } catch (...) {
+            interrupted = true;
+        }
+        lock.lock();
+        auto record = m_table.FindJob(jobId, m_clockNow());
+        if (!record) {
+            return JobWaitFailure{JobWaitCode::kNotFound, "等待的 Job 不存在或已清理"};
+        }
+        switch (record->state) {
+            case JobState::kSucceeded:
+            case JobState::kFailed:
+            case JobState::kTimedOut:
+            case JobState::kCancelled:
+                return std::move(*record);
+            case JobState::kPending:
+            case JobState::kRunning:
+            case JobState::kPublishing:
+                break;
+        }
+        if (interrupted) {
+            return JobWaitFailure{JobWaitCode::kInterrupted, "等待 Job 完成已中断"};
+        }
+        const auto remaining =
+            std::chrono::duration_cast<std::chrono::microseconds>(deadline - JobTimePoint::clock::now());
+        if (remaining.count() <= 0) {
+            return JobWaitFailure{JobWaitCode::kTimedOut, "等待 Job 完成的期限已到"};
+        }
+        m_changed.wait_for(lock, static_cast<long>(std::min(remaining, std::chrono::microseconds(100000)).count()));
+        lock.unlock();
+    }
 }
 JobResultReadResult JobRegistry::AcquireResult(const std::string& jobId)
 {
@@ -298,6 +346,9 @@ JobSweepChange JobRegistry::CleanupTerminalJobs()
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
         change = m_table.Sweep(m_clockNow(), m_wallClockNow());
+        if (change.timedOutJobs != 0 || change.removedRecords != 0) {
+            m_changed.notify_all();
+        }
     }
     for (const auto& jobId : change.releaseResults) {
         m_store.Release(jobId);

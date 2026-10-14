@@ -229,7 +229,7 @@ TEST_F(PlatformEndToEndTest, ListenerFailureRollsBackReadyAndReleasesResultDirec
     EXPECT_TRUE(m_master->Start());
     m_master->Stop();
 }
-TEST_F(PlatformEndToEndTest, MasterRestartDoesNotPretendToRecoverOldJobMetadata)
+TEST_F(PlatformEndToEndTest, MasterRestartKeepsSynchronousResultsAndRetiredJobsOutOfPublicRoutes)
 {
     ASSERT_TRUE(m_master->Start());
     PlatformOptions executionOptions;
@@ -273,27 +273,18 @@ TEST_F(PlatformEndToEndTest, MasterRestartDoesNotPretendToRecoverOldJobMetadata)
     };
     ASSERT_TRUE(waitDiscovered());
     const auto submit = client.Request(
-        brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/binary.copy", "bytes", "application/x-protobuf"
+        brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", "bytes", "application/x-protobuf"
     );
     ASSERT_TRUE(submit.response) << submit.transportError;
-    ASSERT_EQ(submit.response->statusCode, 202);
-    const auto admitted = Json::parse(submit.response->body);
-    const auto url = admitted.at("status_url").get<std::string>();
-    bool succeeded = false;
-    const auto deadline = std::chrono::steady_clock::now() + 2s;
-    while (std::chrono::steady_clock::now() < deadline) {
-        const auto response = client.Request(brpc::HTTP_METHOD_GET, url);
-        if (response.response && response.response->statusCode == 200 &&
-            Json::parse(response.response->body).at("state") == "succeeded") {
-            succeeded = true;
-            break;
-        }
-        std::this_thread::sleep_for(2ms);
-    }
-    ASSERT_TRUE(succeeded);
-    const auto result = client.Request(brpc::HTTP_METHOD_GET, admitted.at("result_url").get<std::string>());
-    ASSERT_TRUE(result.response) << result.transportError;
-    EXPECT_EQ(result.response->body, "bytes");
+    ASSERT_EQ(submit.response->statusCode, 200) << submit.response->body;
+    EXPECT_EQ(submit.response->body, "bytes");
+    EXPECT_EQ(submit.response->HeaderValue("Content-Length"), "5");
+    EXPECT_TRUE(submit.response->HeaderValue("DCP-Job-Id").empty());
+    const auto job = GenerateUuidV4();
+    const auto url = "/api/dcp/v4/jobs/" + job;
+    const auto retired = client.Request(brpc::HTTP_METHOD_GET, url);
+    ASSERT_TRUE(retired.response) << retired.transportError;
+    EXPECT_EQ(retired.response->statusCode, 404);
     bool exited = false;
     const auto exitDeadline = std::chrono::steady_clock::now() + 3s;
     while (std::chrono::steady_clock::now() < exitDeadline) {
@@ -313,10 +304,18 @@ TEST_F(PlatformEndToEndTest, MasterRestartDoesNotPretendToRecoverOldJobMetadata)
     const auto old = client.Request(brpc::HTTP_METHOD_GET, url);
     ASSERT_TRUE(old.response) << old.transportError;
     EXPECT_EQ(old.response->statusCode, 404);
-    const auto oldResult = client.Request(brpc::HTTP_METHOD_GET, admitted.at("result_url").get<std::string>());
+    const auto oldResult = client.Request(brpc::HTTP_METHOD_GET, url + "/result");
     ASSERT_TRUE(oldResult.response) << oldResult.transportError;
     EXPECT_EQ(oldResult.response->statusCode, 404);
     EXPECT_TRUE(waitDiscovered());
+    const auto current = client.Request(
+        brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", "new", "application/x-protobuf"
+    );
+    ASSERT_TRUE(current.response) << current.transportError;
+    EXPECT_EQ(current.response->statusCode, 200) << current.response->body;
+    EXPECT_EQ(current.response->body, "new");
+    EXPECT_EQ(current.response->HeaderValue("Content-Length"), "3");
+    EXPECT_TRUE(current.response->HeaderValue("DCP-Job-Id").empty());
     EXPECT_TRUE(host.Stop());
     EXPECT_TRUE(execution.Stop());
 }

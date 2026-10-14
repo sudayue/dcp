@@ -108,13 +108,13 @@ combined/control 使用 HTTP 和节点 RPC 两个端口；execution 只监听节
 DCP 按原始路径和方法分派，不使用 REST 映射，不注册内部 RPC 和内建页面。两个 Server 共享进程 bthread 调度，
 代码固定的 RPC 线程数只是工作线程提示；HTTP Server 不额外增加提示，不表示独占线程池或隔离容量。
 brpc 在请求头阶段进入回调，先校验路径、方法与头，再取得入口许可并安装读取器；应用接纳不足返回 503。
-Download 的入口额度在回调和首块准备结束、通知请求完成前归还；实际发送继续占用独立 FileLease 下载许可。
+Plugins 许可覆盖同步调用；标准结果 IOBuf 持有读取许可与正文预算至真实发送尾部。
 
 | Platform 代码固定策略 | 数值 |
 |---|---:|
 | 单次任务输入 / HTTP 正文上限 | 64 MiB |
 | HTTP 接纳 / 接收与处理共享预算 | 每入口组 32 / 256 MiB |
-| 正文接收绝对期限 / 连接空闲 / 下载发送期限 | 60 / 60 / 120 秒 |
+| 正文接收绝对期限 / 连接空闲 / 结果读取准备期限 | 60 / 60 / 120 秒 |
 | Job 记录上限 / 成功结果保留期 | 10000 / 一小时 |
 | 总结果 / 单结果上限 | 1 GiB / 256 MiB |
 | 磁盘安全水位 / 下载许可 | 256 MiB / 16 |
@@ -196,133 +196,85 @@ Model 的外部 ABI 不接收线程预算，机器并发通过可选 max_running
 
 ## 4. HTTP v4 接口
 
-`POST /api/dcp/v4/jobs/{job_id}/cancel`幂等终止根任务树，返回当前Job快照；
-未知Job返回404，已成功/失败终态保持原样。新增`cancelled`状态与`cancellation`失败阶段；
-取消后下载仍返回409，实际执行和资源排空另由v4准确任务绑定状态收敛。
-`GET /api/dcp/v4/metrics`的tasks快照包含根树、保留记录、本地调用尾部与Compute信用，
-未知执行不能因逻辑取消或传输失败提前归还。
+所有公开插件计算统一使用单个同步接口；目录、详情、指标和探针仍完整保留。
 
-### 4.1 目录与精确发布
-
-```text
-GET /api/dcp/v4/plugins
-GET /api/dcp/v4/plugins/{plugin_id}
-```
-
-目录来自控制节点接收的实时执行节点报告，列出稳定 `plugin_id`、精确 `version/package_digest`、
-操作的 input_encoding/output_encoding，以及完整独立 `capacity_profiles`。
-容量配置不拼接不同实例的最大输入/输出值。HEAD 支持同一查询合同。
-
-### 4.2 提交 Job
-
-```text
-POST /api/dcp/v4/plugins/{plugin}/{operation}
-```
-
-主体为原始业务字节，唯一必需正文头 Content-Type 只出现一次，头名不区分大小写：
-
-| 头 | 说明 |
+| 接口 | 方法与行为 |
 |---|---|
-| Content-Type | `application/x-protobuf` 或 `application/json` |
+| `/api/dcp/v4/plugins` | GET/HEAD，在线插件目录及完整公开操作、编码和容量定义 |
+| `/api/dcp/v4/plugins/{plugin_id}` | GET/HEAD，指定插件的发布与接口定义 |
+| `/api/dcp/v4/plugins/{plugin_id}/calculate` | POST，原始业务输入，同次响应直接返回完整结果 |
+| `/api/dcp/v4/metrics` | GET/HEAD，平台本地资源与任务运维快照 |
+| `/status` | GET/HEAD，就绪探针 |
 
-旧提交元数据头已删除，发布选择和预算由平台建立。平台生成 request_id，
-业务执行期限由代码固定为 120 秒；从完整正文进入业务处理时起计时，接收阶段不计入该期限。
-插件使用规范 PluginId，声学还支持 acoustic 别名；仅已启用 Public 操作可作为根调用。
-结果预算来自支持实际输入的最高发布实例容量，并受平台单结果上限约束。
-Content-Type 缺失或空值返回 400；合并重复值等无法解析成单一受支持类型，或与操作输入编码不匹配，返回 415。
+旧 `/api/dcp/v4/jobs/*` 和按内部操作名拼接的 HTTP 计算地址全部返回 404。
+目录与详情的 HEAD 保留元数据、无正文；calculate 只支持 POST，GET/HEAD 返回 405。
 
-接纳返回 202，包含 `job_id/request_id/state`、冻结的发布/操作、`result_retention`、
-`status_url/result_url`。接纳前预留元数据和输出额度；队列满或容量不足回滚此次预留，
-返回 503，已有有效结果继续可用。输入非法为 400，无匹配在线发布为 404，内部错误为 500。
-错误响应为 `{"error":{"code":"...","message":"..."}}`。
-DCP 在请求头阶段检查单请求应用上限，已知 Content-Length 超限返回 413，预留声明长度并预分配正文缓冲；
-chunked 按实际接收增量检查与申请预算，不提前预留完整单请求上限。
-头阶段共享预算不足返回 503；代码中的接收与处理共享预算为 256 MiB，覆盖单次正文上限。
-回调先校验头，再渐进接收；请求体仅支持未压缩字节（identity），压缩编码返回 415。
-正文预算包含接收预留、DCP 正文与适配尾部，不包含 brpc/socket 缓冲和字符串扩容暂态，不构成进程 RSS 硬上限。
-进程 max_body_size 至少 512 MiB 以兼顾内部 RPC，brpc 1.18 解析器的有效限制由该全局值决定；
-它不等同于 HTTP 的 64 MiB 应用上限。完整正文结束、读取成功且长度匹配后才移动交付业务；
-读中超限、预算不足、截断、解析失败、接收超时或停止断连，不提交部分正文，也不保证完整 413/503 响应。
-正文接收绝对期限为 60 秒，从请求头进入 DCP 起算，持续收到字节不延长；连接空闲期限为 60 秒，业务期限完整接收后起算。
-平台直接构建原始正文并移动交付，不解析业务字节、转成 Base64、重新序列化或自动重发计算。
-brpc 原生解析对未知方法或接收失败可能直接关闭连接，
-客户端不能以连接关闭证明提交未接纳，也不能盲目重试执行。
+### 4.1 目录与接口定义
 
-### 4.3 查询状态
+目录来自控制节点接收的实时执行节点报告，包含稳定 `plugin_id`、精确 `version/package_digest`、
+公开操作的 input_encoding/output_encoding 以及完整独立 capacity_profiles；不合并不同实例的最大容量。
+发布及内部操作名仍是平台与插件的合同，HTTP 调用端固定使用 calculate。
+选定最高在线发布后，显式 Public calculate 优先，否则必须只有一个 Public 操作；多公开操作且没有
+calculate 时返回 400，不按输入编码、容量或旧版本猜测默认操作。Internal 操作不参与默认选择。
+已有 Model 的 model.invoke 与声学 solve_prepared_field 是各自唯一 Public 合同，不需要为 HTTP 改写 ABI。
 
-```text
-GET /api/dcp/v4/jobs/{job_id}
+### 4.2 同步计算
+
+```http
+POST /api/dcp/v4/plugins/{plugin_id}/calculate
+Content-Type: application/json
 ```
 
-存在记录返回 200，状态为 `queued/running/succeeded/failed/timed_out/cancelled`。
-`created_at/updated_at/completed_at/result_expires_at` 为 Unix 毫秒；内部期限使用单调时钟。
-成功状态包含 result_encoding、长度、到期时间及实际 `execution_receipt`，状态体不包含大结果。
-失败状态包含稳定 `error.code`、来源 `stage`、有限消息/诊断、可选 `external_code` 和
-`execution_may_continue`。查询 200 表示成功读取元数据，计算成功由 `state` 判定。
-迟到结果不能改写失败或超时终态。
+主体为原始业务字节，唯一必需正文头 Content-Type 只出现一次，支持 application/json、
+application/x-protobuf、application/octet-stream，并须与选定操作的输入编码一致。头名不区分大小写。
+不接受额外业务请求参数头，不包装 plan/task，不转 Base64 或重新序列化。声学 acoustic 别名归一为 dcp.acoustic。
+平台生成内部 request_id，冻结最高在线发布并预留结果和任务元数据，随后移交输入到 Job。
+正文被接管或销毁后归还 HTTP 请求字节预留；入口许可继续覆盖有界同步等待。
+业务期限固定为 120 秒，从完整正文交付业务起算；等待完整结果发布和终态提交，不能在算法回调时提前成功。
 
-### 4.4 获取结果和保留边界
+成功返回 HTTP 200，Content-Type 与结果编码一致，body 直接为原始 JSON/protobuf/Binary。
+不返回 202、状态/结果 URL 或 DCP-* 业务响应头。完整结果在预算内读取准备，再交给 brpc 普通 HTTP 响应，
+使用标准 Content-Length，不组合 chunked 与 Content-Length。IOBuf 拥有正文、文件读取租约和字节许可直到
+socket 写入队列最后引用释放；不增加完整正文复制。请求与结果正文共用 256 MiB 的 HTTP 逻辑预算，
+不包含 brpc/socket 缓冲或固定对象开销，不是 RSS 硬上限。结果预算不足返回 503，不能交付部分成功正文。
+读取准备默认期限为 120 秒，实际网络发送由 brpc 的连接管理完成，不再声明旧 ProgressiveAttachment 的
+独立绝对发送期限；停机、断连和 socket 发送失败仍保留所有权直到实际排空。
+调用端核对标准 Content-Length 及业务格式完整性，网络截断不得解释为成功或盲目重发计算。
 
-```text
-GET /api/dcp/v4/jobs/{job_id}/result
-```
+### 4.3 错误与取消
 
-成功返回 200 和原始业务字节；`Content-Type` 与结果编码一致。
-`DCP-Result-Encoding/Size`（长度为字节）、发布字段、请求标识及 `DCP-Plugin-Instance-Id` 回显实际合同。
-结果文件通过 chunked 编码按有限块发送，DCP-Result-Size 是完整业务字节长度；
-实际发送尾部限定为 120 秒，持续低速也会超时。首块读取错误可返回 500，
-发送开始后的读取错误或下载超期可能断连，也可能正常结束 chunked 但只交付短正文。
-客户端必须按 DCP-Result-Size 核对完整业务字节长度，不能只凭 HTTP 200 或 chunked 结束解释为成功；
-读取租约及下载许可一直保留到真实发送尾部结束。
-HEAD 可获取相同元数据，响应无主体。
-
-| 情况 | HTTP |
+| 情况 | HTTP 与错误 |
 |---|---|
-| 未完成或失败 Job | 409，返回有限 Job 状态 |
-| 成功保留期已过，墓碑仍在 | 410 `result_expired` |
-| 下载并发已满 | 503 `resource_exhausted` |
-| 文件读取/存储故障 | 500 `storage_error`，或已开始下载后连接中断/短正文；长度核验失败 |
-| 未知 Job、墓碑已清理、控制节点重启后的旧 Job | 404 |
+| 参数或物理输入非法、无唯一公开计算入口 | 400 invalid_argument |
+| 插件/公开合同不存在 | 404 not_found |
+| 编码缺失或不匹配、压缩输入 | 400 / 415 |
+| 单次输入正文超限 | 413 |
+| 准入、排队、正文/结果预算或读取许可不足 | 503 |
+| 执行期限已到 | 504 timeout |
+| 算法失败、最终传输或实例匹配失败 | 502；节点归一为 unavailable 的结果保持 503 |
+| 存储或内部故障 | 500 |
 
-成功保留期在接纳时固定，从发布完成计时；容量压力不会提前淘汰。
-保留结果不常驻 FD，下载首次读取时按文件身份打开，FD 受下载并发限制。过期后新获取拒绝，已有下载持有读取租约，文件与字节额度保留到下载结束。
+错误正文为有限 JSON：`{"error":{"code":"...","message":"..."}}`。已接纳任务的错误还包含
+内部 job_id/request_id、失败阶段、可选 external_code/diagnostics 和 execution_may_continue，便于故障诊断；
+成功业务正文不加入这些元数据。断连或 HTTP Stop 结束等待并取消整树；Publishing 期间同样可阻止发布，
+既有终态不改写。逻辑取消或超时不证明算法已退出，实际执行槽、动态库和通信资源继续按准确退出事实排空。
+
+### 4.4 渐进输入、存储与运维
+
+brpc 普通服务在请求头阶段校验路由、方法、编码并取得许可；已知 Content-Length 预留声明长度，
+chunked 按实际增量申请预算。正文接收绝对期限为 60 秒，持续收到数据不延长；连接空闲期限为 60 秒。
+完整正文结束、读取成功且长度匹配后才建立 Job；截断、超限、接收超时或停止不提交部分正文。
+进程 max_body_size 至少 512 MiB 以兼顾内部 RPC，不等于 HTTP 的 64 MiB 应用上限。
+
+内部结果存储策略仍为成功保留一小时、单结果 256 MiB、总结果 1 GiB、磁盘安全水位 256 MiB、
+读取许可 16；只有 platform.results.directory 是部署路径配置。Job 记录上限 10000，重启不恢复旧执行。
+内部保留不构成额外对外下载接口；已有读取租约在逻辑清理后仍保留文件和额度至最后引用释放。
 物理清理失败保留额度并拒绝新增结果，修复权限并重启可清理受管孤立文件。
-控制节点重启不恢复旧 Job；磁盘故障、人工破坏文件属于保留保证的明确边界。
-客户端不以超时推断算法已停止，也不自动重试执行不确定的请求。
 
-### 4.5 结果存储策略
-
-仅 `platform.results.directory` 可按部署位置指定。成功保留一小时、单结果 256 MiB、总结果 1 GiB、
-安全磁盘水位 256 MiB、下载并发 16 均由代码固定；一小时保留期在接纳时冻结，从成功发布完成起计时。
-这些是平台资源策略，不能直接视为数值模块容量声明。
-Job 记录上限 10000 包含所有未清理记录；未到期结果不会因数量满而提前删除。
-
-三个角色读取同一 platform 配置合同；combined 不建立另一套 Job 或结果存储。
-旧同步入口、数值路由入口及旧结果预算配置不再属于正式 HTTP 合同。
-
-### 4.6 取消
-
-`POST /api/dcp/v4/jobs/{job_id}/cancel` 对存在的Job返回200和当前状态，未知Job返回404。
-取消关闭根任务树的新调用权限并请求终止所有后代；重复取消幂等，已有成功或失败终态不改写。
-Publishing期间取消可以阻止最终发布；Complete只在结果原子发布成功后产生。
-逻辑cancelled不证明算法已经退出，实际Compute信用、动态库及传输借用由准确退出事实释放。
-
-### 4.7 运维快照
-
-HTTP Job状态包含 `progress={stage,completed,total}` 最新快照，阶段文本最多128字节；total=0
-表示总量未知。Publishing表示结果正在写入，Complete只在最终发布成功后出现。
-metrics的tasks还含awaiting_execution_exit、unknown_executions、returned_executions与
-cancelling_executions；真实Compute信用与逻辑状态分开，读指标不归还信用。
-metrics.delivery 另列 queued/offered/receiving/authorized、execution_claimed、cancelled、
-result_received/reported、pending_confirmations 和 waiting_fetch，用于观察投递与确认状态。
-插件主动登记提供冻结定义和实例启用子集，执行节点维护租约及准确实例状态。
-`dcpctl status` 读取本地进程记录、配置与只读运维投影，不查询远端插件或输出跨进程运行统计；
-各账本独立采样，指标不参与调度或证明真实退出。
-
-`GET/HEAD /api/dcp/v4/metrics` 返回 result_store 的 used_size、reserved_size、entries、
-active_downloads、cleanup_failures、download_failures 和 cleanup_failed。
-used_size 包含未完成输出预留以及下载持有的逻辑过期文件；reserved_size 是尚未发布的预留。
-清理失败保留占用并阻止新结果接纳；下载失败按租约计数一次。读取指标不改变任务或保留期。
+GET/HEAD metrics 的 tasks、delivery、payload、result_store 是独立采样的非权威运维快照。
+tasks 包含根树、任务记录、实际 Compute 信用与 awaiting_execution_exit；delivery 保留投递和确认状态。
+result_store 的 used_size/reserved_size/entries/active_downloads 等沿用内部资源字段，
+不表示另有公开下载接口。dcpctl status 读取本机账本与只读投影，不用投影参与调度或证明真实退出。
 
 ## 5. 插件、身份与 Model
 
@@ -363,16 +315,16 @@ converged 表示当前权威变化已成功投影，两者不能互相替代。�
 
 ## 6. 已准备 Bellhop 断面 HTTP 接口
 
-`POST /api/dcp/v4/plugins/dcp.acoustic/solve_prepared_field`，Content-Type 为 application/json。
+`POST /api/dcp/v4/plugins/dcp.acoustic/calculate`，Content-Type 为 application/json。
 正文直接为原 FastAcoustic 物理 JSON；一个水平方位返回完整二维 TL。原 CalTL 负责环境、观测和业务合成。
-成功下载为 application/octet-stream、BTL1 v1，详细格式见 [协议说明](prepared-field-protocol.md)。
-提交202、状态、下载及取消沿用第4节，不新增短等待或批量接口，不支持客户端指定发布版本或请求ID。
-非法物理参数在插件校验后通过Job失败回报，202不证明物理输入有效。
+成功响应正文为 application/octet-stream、BTL1 v1，详细格式见 [协议说明](prepared-field-protocol.md)。
+一次同步 POST 直接返回完整 BTL1，失败使用第4节错误合同，不提供状态/下载/取消接口或业务响应头。
+非法物理参数在同次响应返回400，完整发布后的200才表示计算成功。
 
 普通消费者与部署示例在 examples/FastAcoustic，不依赖 DCP 库或 protobuf，也没有独立 SDK。
 Global 新内存 FastAcoustic 重载与方位共享窗口属于后续阶段，本轮不修改 Global。
 插件支持 Coherent/Incoherent/SemiCoherent TL、垂直阵与粗糙海面；RAM/KRAKENC 留在原调用端。
-旧 calculate/solve_section 和 plan+task/PB 正文不进入新操作。
+旧声学业务协议、solve_section 和 plan+task/PB 正文不进入新操作；当前 HTTP calculate 使用原始物理 JSON。
 
 实例示例 conf/plugins/acoustic/example.yaml 仅暴露部署字段：instance_name、plugin_db、三个 endpoint、
 solver_threads（默认1，允许1–8）、payload_directory、log_file、snapshot_directory，以及 logging.level/console 诊断选择。

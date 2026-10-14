@@ -128,11 +128,13 @@ public:
     {
         auto input = Json::parse(request.inputData);
         std::string padding;
-        if (request.operation == "data_roundtrip") {
+        if (request.operation == "data_roundtrip" ||
+            (request.operation == "calculate" && input.is_object() && input.contains("padding"))) {
             padding = input.at("padding").get<std::string>();
             input = input.at("numbers");
         }
-        if (request.operation == "nested_sum") {
+        if (request.operation == "nested_sum" ||
+            (request.operation == "calculate" && input.is_object() && input.contains("levels"))) {
             const auto levels = input.at("levels").get<int>();
             if (levels < 1 || levels > 16) {
                 return dcp::plugin::ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "嵌套层数必须在1到16之间");
@@ -356,10 +358,10 @@ int main(int argc, char* argv[])
         descriptor.limits = {1, 64, 64 * 1024 * 1024, 16 * 1024 * 1024, 32 * 1024 * 1024};
         descriptor.operations = {
             {"data_roundtrip", PayloadEncoding::kJson, PayloadEncoding::kJson, dcp::PluginOperationKind::kWorkflow,
-             dcp::PluginOperationVisibility::kPublic},
+             dcp::PluginOperationVisibility::kInternal},
             {"nested_sum", PayloadEncoding::kJson, PayloadEncoding::kJson, dcp::PluginOperationKind::kWorkflow,
-             dcp::PluginOperationVisibility::kPublic},
-            {"split_sum", PayloadEncoding::kJson, PayloadEncoding::kJson, dcp::PluginOperationKind::kWorkflow,
+             dcp::PluginOperationVisibility::kInternal},
+            {"calculate", PayloadEncoding::kJson, PayloadEncoding::kJson, dcp::PluginOperationKind::kWorkflow,
              dcp::PluginOperationVisibility::kPublic},
             {"double", PayloadEncoding::kJson, PayloadEncoding::kJson, dcp::PluginOperationKind::kCompute,
              dcp::PluginOperationVisibility::kInternal}

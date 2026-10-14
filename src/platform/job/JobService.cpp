@@ -165,11 +165,11 @@ JobService::~JobService()
     Stop();
 }
 
-std::optional<JobRecord> JobService::CancelJob(const std::string& jobId)
+std::optional<JobRecord> JobService::CancelJob(const std::string& jobId, ExecutionCode reason)
 {
-    if (m_jobRegistry.CancelJob(jobId)) {
+    if (m_jobRegistry.CancelJob(jobId, reason)) {
         m_executor.Cancel(jobId);
-        m_coordinator.CancelRoot(jobId, ExecutionCode::kCancelled);
+        m_coordinator.CancelRoot(jobId, reason);
     }
     return m_jobRegistry.FindJob(jobId);
 }
@@ -336,6 +336,12 @@ std::optional<JobRecord> JobService::GetJob(const std::string& jobId)
 JobResultReadResult JobService::GetResult(const std::string& jobId)
 {
     return m_jobRegistry.AcquireResult(jobId);
+}
+JobWaitResult JobService::WaitForCompletion(
+    const std::string& jobId, JobTimePoint deadline, const std::function<bool()>& stopRequested
+)
+{
+    return m_jobRegistry.WaitForCompletion(jobId, deadline, stopRequested);
 }
 std::size_t JobService::JobCount() const
 {
