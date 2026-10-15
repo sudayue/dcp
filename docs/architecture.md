@@ -9,7 +9,14 @@
 本轮实施范围是协议、固定外部原核和 DCP 插件，Global 调用端后续接入；当前验证证据见
 [实施记录](prepared-field-implementation.md) 与 [verification.md](verification.md)，不复用历史通过结论。
 静态身份库与受管运维投影保持格式 8，投影仅扩展 binary 编码，默认路径为 data/platform_runtime_v8.db。
-发布使用一个全量包，内部保留 platform/acoustic/model 的组件清单和文件归属；不交付客户端 SDK。
+发布使用一个全量运行包。格式 4 根索引独占构建信息及完整文件摘要、权限、相对链接；格式 2 的
+platform/acoustic/model 清单仅保存组件名、所需文件的路径字符串列表及必要插件定位、登记字段。
+安装器兼容旧格式 2/3 的全量包。运行正文统一位于 bin/lib/tools/conf/share，共用工具和运行依赖只保存一份，
+库集中在 lib 并保持相对 RPATH；实体库权限为 0755，保留真实版本文件与运行必需的 SONAME 相对软链接，
+正文只保存一份，不补开发链接使用的无版本别名。原生 bin/sqlite3 通过 `$ORIGIN/../lib` 的 DT_RPATH 复用唯一 SQLite 共享库。
+包内保留运行配置与初装、重装需要的 Schema/catalog，安装使用根 install.sh，启停和组件装卸使用 dcpctl。
+开发文档、HTTP 示例、外部原核源码与迁移资料留在源码仓库；不交付客户端 SDK 或 share/licenses 目录，
+源码与依赖缓存中的许可原文保留。
 HTTP 计算统一为一次同步 POST /api/dcp/v4/plugins/{plugin_id}/calculate，目录与详情定义保留。
 成功直接返回原始正文和标准 Content-Length，无 DCP-* 业务响应头；旧 Job HTTP 路由退役。
 
@@ -391,7 +398,12 @@ combined 直接登记本地节点，execution 向 control 登记；控制角色�
 任一步失败走同一排空路径；已关闭准入的节点拒绝 Start，先 Stop 排空后才能启动新一代。
 
 部署生命周期由独立 Python 看门狗维护，PlatformApp 不拥有其他进程。systemd 只启动一个
-`dcp-watchdog.service`；manual 模式使用相同看门狗管理子进程。看门狗持有真实子进程句柄，先启动 Platform，
+`dcp-watchdog.service`；systemd 与 manual 均通过 `dcpctl watchdog run` 装配同一看门狗。
+`process_control.py` 维护命令、配置与部署编排，向 `watchdog.py` 注入配置读取、目标解析与维护操作；
+监督模块只依赖 `deployment_state.py` 的共享状态规则，不反向依赖命令模块。
+`component_manager.py` 管理文件、组件和 Model 包导入事务，`plugin_registry.py` 管理静态身份登记。
+安装意图与 PID 记录保留各自格式和生命周期，归并共享代码不合并持久化状态。
+看门狗持有真实子进程句柄，先启动 Platform，
 原生就绪管道确认正式启动完成后，再并发启动角色允许的启用实例；连接平台的插件就绪还要求首次登记成功。
 就绪绑定本次启动代次，单阶段 60 秒、项目首次启动总期限 120 秒；只有实际就绪后才向 systemd 发送 READY。
 
@@ -401,9 +413,15 @@ Unix socket 请求，不直接启动算法，不持文件事务锁等待 IPC。�
 再启动新平台和符合启用意图的实例，不重放旧任务。运行中的无响应不触发新的健康探测或强杀策略。
 
 首次全量安装默认 combined 并启用 acoustic_node01；Model 宿主等待导入实际模型，不创建空算法实例。
+`install.sh --prefix` 指定安装父目录，默认 `/opt`，实际安装根为 `<prefix>/dcp`。root 默认将
+`/usr/local/bin/dcpctl` 软链接到实际安装根的 `bin/dcpctl`，非 root 默认使用 `~/.local/bin/dcpctl`；
+`--command-dir` 可定制入口目录，升级沿用已有入口，冲突保护不覆盖其他程序或其他安装根。
+`dcpctl` 解析自身软链接后定位安装根。源码 `config/plugins/{acoustic,model}/plugin.yaml` 和包内
+`conf/plugins/{acoustic,model}/plugin.yaml` 是模板，旧 `example.yaml` 仍按模板兼容；实际实例使用独立 YAML 名称。
 角色、地址以 YAML 为准，组件文件归属以 manifests 为准，完整包身份与启用/卸载意图由
 `.dcp-installation.json` 保存；运行事实来自真实进程与启动身份。control 保留启用偏好但不运行本机算法；
 多台默认 combined 仍分别管理自己的任务，组成当前集群时显式配置 execution 的 control_endpoint。
+安装后的组件清单只保存组件名、实际文件归属及插件程序、配置根定位，不保存 build、registration 或 ABI 信息。
 
 角色切换先使用现有配置读取与校验生成候选，再暂停重启、停止旧代，确认真实退出后原子提交并启动新代。
 停止失败不修改配置；新代启动失败恢复配置和启用意图并尝试恢复旧部署，已取消的任务不恢复。
@@ -472,7 +490,7 @@ RAM/KRAKENC 保持 Global 本地路径。新操作为 Compute/Public，旧 calcu
 有界 JSON 输入解析和原始正文快照属于公共框架，编入现有 dcp_plugin_runtime，支持所有具体插件复用。
 解析统一语法、容量、嵌套、取消和截止；快照支持 JSON/protobuf/Binary，只保存拥有的原文。
 它们不依赖 FastAcoustic，声学执行器保留物理选项/网格、原核控制及数值工作预算，耗时阶段仍反映具体求解。
-固定源码快照、SHA-256 清单和补丁随源码/声学组件交付。构建只修副本，Global 原文件只读。
+固定源码快照、SHA-256 清单和补丁在源码仓库维护，仅用于构建与开发核验。构建只修副本，Global 原文件只读。
 已确认的 PCHIP 和小网格 Gaussian 安全修复不与未修补原核作错误的逐位等同承诺。
 DCP 已删除 environment 与其专用 NetCDF/HDF5 构建依赖；环境处理归调用端。
 
@@ -499,7 +517,8 @@ request_id 与 task_id/root_task_id 关联。普通 HTTP 消费者记录调用/�
 HTTP 调用含排队、计算和正文传输，不称为纯网络耗时；不作跨机器时钟相减。
 响应丢失不盲重提，取消不证明执行退出；实际回执仅用于内部RPC/调度，HTTP成功正文不含业务关联元数据。
 
-全量包内部声学组件交付协议说明、普通 HTTP 示例、固定外部源码与许可证，不安装声学业务 Proto/SDK。
+全量包的声学组件仅声明运行程序、配置和依赖，不交付 share/licenses；FastAf 许可原文保留在源码仓库。
+协议说明、普通 HTTP 示例、固定外部源码及补丁从源码仓库按需获取，不安装声学业务 Proto/SDK。
 部署先更新控制/执行节点的 Binary 支持，再发布声学操作；新 Binary 任务不经过旧版执行节点。
 
 ## 9. 验证与收尾

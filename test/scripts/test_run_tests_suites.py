@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""Validate run_tests.sh suite coverage and active documentation terminology."""
+"""验证测试入口的选择、消费者构建、失败传播及现行文档。"""
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
+import os
 import re
 import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
+from unittest import mock
 
 MODULES = {"contracts", "infra", "transport", "platform", "plugin_framework", "model", "scripts", "fast_acoustic"}
 LAYERS = {"unit", "integration", "system"}
@@ -78,12 +83,12 @@ class SuiteContractTest(unittest.TestCase):
             text=True,
         )
         cls.tests = json.loads(result.stdout).get("tests", [])
-        cls.run_tests = cls.source_dir / "scripts/run_tests.sh"
+        cls.run_tests = cls.source_dir / "scripts/run_tests.py"
 
     def run_list(self, *args: str) -> subprocess.CompletedProcess:
         mode = self.build_dir.name.lower()
         return subprocess.run(
-            [str(self.run_tests), "--mode", mode, "--list", *args],
+            [sys.executable, str(self.run_tests), "--mode", mode, "--list", *args],
             cwd=self.source_dir,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -178,13 +183,14 @@ class SuiteContractTest(unittest.TestCase):
     def test_empty_and_unknown_selection_fail(self) -> None:
         empty = self.run_list("--regex", "^__missing_test__$")
         self.assertNotEqual(empty.returncode, 0)
-        self.assertIn("No tests matched", empty.stderr)
+        self.assertIn("没有命中任何测试", empty.stderr)
 
         for suite in ("deleted-suite", "tools"):
             with self.subTest(suite=suite):
                 unknown = self.run_list("--suite", suite)
                 self.assertNotEqual(unknown.returncode, 0)
-                self.assertIn("Unknown suite", unknown.stderr)
+                self.assertIn("未知测试集合", unknown.stderr)
+
 
     def test_build_policy_uses_target_arch_and_target_scoped_warnings(self) -> None:
         root_cmake = (self.source_dir / "CMakeLists.txt").read_text(encoding="utf-8")
@@ -250,6 +256,95 @@ class SuiteContractTest(unittest.TestCase):
         architecture = (self.source_dir / "docs/architecture.md").read_text(encoding="utf-8")
         self.assertIn("job/TaskCoordinator.cpp", cmake)
         self.assertIn("TaskCoordinator", architecture)
+
+
+class TestEntryExecutionTest(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("dcp_run_tests", ARGS.source_dir / "scripts/run_tests.py")
+        self.runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.runner)
+        temporary = tempfile.TemporaryDirectory(prefix="dcp-test-entry-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        (self.root / "build/debug").mkdir(parents=True)
+        self.runner.ROOT = self.root
+        self.catalog = {"tests": [
+            {"name": "platform_config", "properties": [
+                {"name": "LABELS", "value": ["module:platform", "layer:unit"]},
+                {"name": "DCP_BUILD_TARGETS", "value": "platform_config;shared_consumer"}]},
+            {"name": "model_config", "properties": [
+                {"name": "LABELS", "value": ["module:model", "layer:integration"]},
+                {"name": "DCP_BUILD_TARGETS", "value": "model_config;shared_consumer"}]},
+        ]}
+
+    def test_passthrough_and_only_selected_consumers_are_built(self):
+        options = self.runner.parse_arguments(["--mode", "DEBUG", "--suite", "model", "--", "--repeat", "until-fail:3"])
+        catalog = subprocess.CompletedProcess([], 0, stdout=json.dumps(self.catalog))
+        with mock.patch.object(self.runner.subprocess, "run", side_effect=[catalog, None, None]) as run:
+            with mock.patch.object(self.runner.subprocess, "check_output", return_value="3\n"):
+                self.assertEqual(self.runner.run_tests(options), 0)
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(commands[1], ["cmake", "--build", str(self.root / "build/debug"), "--parallel", "3",
+                                      "--target", "model_config", "shared_consumer"])
+        for command in (commands[0], commands[2]):
+            self.assertEqual(command[:3], ["ctest", "--repeat", "until-fail:3"])
+        self.assertEqual(commands[2][-2:], ["-R", "^(model_config)$"])
+
+    def test_list_and_empty_selection_do_not_build_or_execute(self):
+        for pattern, expected in (("config", 0), ("^missing$", 1)):
+            options = self.runner.parse_arguments(["--list", "--regex", pattern])
+            catalog = subprocess.CompletedProcess([], 0, stdout=json.dumps(self.catalog))
+            with mock.patch.object(self.runner.subprocess, "run", return_value=catalog) as run:
+                self.assertEqual(self.runner.run_tests(options), expected)
+                self.assertEqual(run.call_count, 1)
+
+    def test_xml_clears_only_selected_reports_and_preserves_environment(self):
+        report_dir = self.root / "test_reports/debug"
+        report_dir.mkdir(parents=True)
+        selected = report_dir / "model_config.xml"
+        selected.write_text("过期报告")
+        other = report_dir / "platform_config.xml"
+        other.write_text("其他报告")
+        options = self.runner.parse_arguments(["--suite", "model", "--xml"])
+
+        def execute(command, **arguments):
+            if "--show-only=json-v1" in command:
+                return subprocess.CompletedProcess(command, 0, stdout=json.dumps(self.catalog))
+            if command[0] == "ctest":
+                self.assertFalse(selected.exists())
+                self.assertEqual(arguments["env"]["GTEST_OUTPUT"], "xml:" + str(report_dir) + "/")
+                self.assertEqual(arguments["env"]["DCP_TEST_EXISTING"], "保留")
+                selected.write_text("新报告")
+            return None
+
+        with mock.patch.dict(os.environ, DCP_TEST_EXISTING="保留"):
+            with mock.patch.object(self.runner.subprocess, "run", side_effect=execute):
+                with mock.patch.object(self.runner.subprocess, "check_output", return_value="1\n"):
+                    self.assertEqual(self.runner.run_tests(options), 0)
+        self.assertEqual(selected.read_text(), "新报告")
+        self.assertEqual(other.read_text(), "其他报告")
+
+    def test_each_subprocess_failure_propagates_and_stops_following_phases(self):
+        catalog = subprocess.CompletedProcess([], 0, stdout=json.dumps(self.catalog))
+        for preceding in ([], [catalog], [catalog, None]):
+            with self.subTest(phase=len(preceding)):
+                failure = subprocess.CalledProcessError(7, ["工具失败"])
+                with mock.patch.object(sys, "argv", ["run_tests.py", "debug"]):
+                    with mock.patch.object(self.runner.subprocess, "run", side_effect=[*preceding, failure]) as run:
+                        with mock.patch.object(self.runner.subprocess, "check_output", return_value="1\n"):
+                            self.assertEqual(self.runner.main(), 7)
+                self.assertEqual(run.call_count, len(preceding) + 1)
+
+    def test_invalid_arguments_catalog_and_regex_fail_before_consumer_build(self):
+        for arguments in (["--suite"], ["--mode", "unknown"], ["--regex", ""]):
+            with self.subTest(arguments=arguments), self.assertRaises(ValueError):
+                self.runner.parse_arguments(arguments)
+        for arguments in (["--suite", "unknown"], ["--regex", "["]):
+            with self.subTest(arguments=arguments), self.assertRaises(ValueError):
+                self.runner.select_tests(self.catalog, self.runner.parse_arguments(arguments))
+        self.catalog["tests"][0]["properties"][0]["value"] = ["module:platform"]
+        with self.assertRaises(ValueError):
+            self.runner.select_tests(self.catalog, self.runner.parse_arguments([]))
 
 
 ARGS = parse_args()

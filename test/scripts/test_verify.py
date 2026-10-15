@@ -104,7 +104,7 @@ class VerifyContractTest(unittest.TestCase):
             VERIFY.verify(args)
             self.assertEqual(runner.call_args_list[0].args[0], [self.root / "scripts/build.sh", "debug"])
             self.assertEqual(runner.call_args_list[-1].args[0], [
-                self.root / "scripts/run_tests.sh", "debug", "--suite", "master", "--suite", "worker",
+                sys.executable, self.root / "scripts/run_tests.py", "debug", "--suite", "master", "--suite", "worker",
                 "--regex", "config",
             ])
         with mock.patch.object(VERIFY, "run", side_effect=subprocess.CalledProcessError(7, ["tests"])):

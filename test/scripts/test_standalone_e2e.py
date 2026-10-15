@@ -95,7 +95,7 @@ def prepare_package(root, model, library, database, plugin_id, abi, function):
                            (plugin_id, plugin_id, plugin_id.split(".")[1]))
     path = root / (plugin_id + ".json")
     path.write_text(json.dumps(descriptor), encoding="utf-8")
-    subprocess.run(["python3", str(ROOT / "scripts/deploy/register-plugin.py"),
+    subprocess.run(["python3", str(ROOT / "scripts/deploy/plugin_registry.py"), "register",
                     "--database", str(database), "--descriptor", str(path)],
                    cwd=root, capture_output=True, text=True, timeout=5, check=True)
     return package, descriptor

@@ -107,13 +107,33 @@ class StatusContractTest(unittest.TestCase):
         program = self.prefix / "plugins/custom/bin/program"
         record = self.prefix / "run/plugin-node.pid"
         command = [str(program), "--config=" + str(self.prefix / "conf/node.yaml")]
+        current_record = mock.Mock()
+        current_record.is_managed.return_value = True
+        current_record.as_dict.return_value = {"pid": 123}
         with mock.patch.object(control, "target", return_value=(program, command, record, description)), \
-             mock.patch.object(control.ManagedProcess, "snapshot", return_value={"pid": 123}):
+             mock.patch.object(control.ProcessRecord, "read", return_value=current_record):
             rows = control.status(self.prefix, "plugin", "node")
         self.assertEqual(rows[0]["status"], "running")
         self.assertEqual(rows[0]["pid"], 123)
         self.assertEqual(rows[0]["projection"], "missing")
         self.assertEqual(rows[0]["releases"], [])
+
+    def test_status_enumerates_instances_without_current_or_legacy_templates(self):
+        manager.write_json(self.prefix / "manifests/custom.json", {
+            "plugin_executable": "plugins/custom/bin/program", "config_root": "conf/plugins/custom"})
+        root = self.prefix / "conf/plugins/custom"
+        root.mkdir(parents=True)
+        for name in ("plugin.yaml", "example.yaml", "node.yaml"):
+            (root / name).write_text(name + "\n")
+        program = self.prefix / "plugins/custom/bin/program"
+        record = self.prefix / "run/plugin-node.pid"
+        command = [str(program), "--config=" + str(root / "node.yaml")]
+        description = {"instance_name": "node", "endpoint": "127.0.0.1:9000", "platform_endpoint": "127.0.0.1:8000"}
+        with mock.patch.object(control, "target", return_value=(program, command, record, description)) as target:
+            rows = control.status(self.prefix, "plugins", None)
+        target.assert_called_once_with(self.prefix, "plugin", "node")
+        self.assertEqual([row["instance_name"] for row in rows], ["node"])
+        self.assertEqual(rows[0]["status"], "stopped")
 
 
 if __name__ == "__main__":

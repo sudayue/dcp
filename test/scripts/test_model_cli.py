@@ -69,7 +69,7 @@ class ModelCliTest(unittest.TestCase):
         with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.executescript((ROOT / "resources/db/plugin_schema.sql").read_text())
             connection.execute("INSERT INTO plugin VALUES('model.test.1','测试','model','test','1')")
-        result = subprocess.run(["python3", str(ROOT / "scripts/deploy/register-plugin.py"),
+        result = subprocess.run(["python3", str(ROOT / "scripts/deploy/plugin_registry.py"), "register",
                                  "--database", str(self.database), "--descriptor", str(path)],
                                 capture_output=True, text=True, timeout=5, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)

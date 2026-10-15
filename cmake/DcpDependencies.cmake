@@ -4,7 +4,7 @@
 # 依赖后端统一为 Conan 2：
 #   - CMakeDeps      生成 find_package(CONFIG) 所需的 *-config.cmake
 #   - CMakeToolchain 生成 conan_toolchain.cmake（传递 include/lib 路径给 CMake）
-#   - VirtualRunEnv  生成 conanrun.sh（设置 LD_LIBRARY_PATH，供 dev 脚本和 package.sh 使用）
+#   - VirtualRunEnv  生成 conanrun.sh（设置 LD_LIBRARY_PATH，供开发启动脚本使用）
 #   - VirtualBuildEnv 生成 conanbuild.sh（设置 PATH 以找到 protoc 等构建工具）
 # 依赖声明见 conanfile.py，brpc 自建 recipe 见 conan/recipes/brpc/。
 
@@ -57,10 +57,9 @@ set(DCP_PROTOC_EXTRA_ARGS "")
 
 # ========== sqlite3 CLI（运维工具） ==========
 # ConanCenter sqlite3 recipe 默认 build_executable=True，包内含受控 sqlite3 CLI
-# （<pkg>/bin/sqlite3）。复制到构建树 tools/，作为开发环境 dcpctl 的约定位置；
-# scripts/build/package.sh 再将其收集进发布包 <PREFIX>/tools/sqlite3。
-# CLI 动态链接 libsqlite3.so，一并复制到 tools/ 同目录，dcpctl 调用时以
-# LD_LIBRARY_PATH 解析（根 conanfile.py 保持 SQLite 共享构建，必有该库）。
+# （<pkg>/bin/sqlite3）。复制到构建树 tools/，也随平台组件交付用于生产查询。
+# CLI 动态链接 libsqlite3.so，开发环境复制到 tools/ 同目录；
+# 安装环境给原生 bin/sqlite3 写入相对 RPATH，复用 lib/ 中唯一的 SQLite 运行库。
 set(DCP_SQLITE3_PACKAGE_FOLDER "${sqlite3_PACKAGE_FOLDER_${DCP_BUILD_TYPE_UPPER}}")
 if(NOT DCP_SQLITE3_PACKAGE_FOLDER)
     message(FATAL_ERROR "未从 CMakeDeps 获取 sqlite3 包目录（sqlite3_PACKAGE_FOLDER_${DCP_BUILD_TYPE_UPPER}）")

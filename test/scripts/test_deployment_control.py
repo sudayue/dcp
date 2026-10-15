@@ -4,6 +4,7 @@
 import argparse
 import asyncio
 import errno
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -15,8 +16,8 @@ kRoot = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(kRoot / "scripts/deploy"))
 
 import component_manager
-import deployment_control as deployment
-from installation_state import load_state, save_state
+import process_control as deployment
+from deployment_state import load_state, process_stat, save_state
 import process_control
 from watchdog import WatchdogError
 
@@ -43,6 +44,24 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
         supervisor.start_instance = mock.AsyncMock(return_value={"phase": "running"})
         supervisor.status.return_value = {"phase": "running", "children": []}
         return supervisor
+
+    def test_discovery_skips_current_and_legacy_templates_without_changing_configuration(self):
+        root = self.prefix / "conf/plugins/acoustic"
+        templates = {root / name: (name + "\n").encode() for name in ("plugin.yaml", "example.yaml")}
+        for path, content in templates.items():
+            path.write_bytes(content)
+        manifest = self.prefix / "manifests/acoustic.json"
+        component_manager.write_json(manifest, {
+            "plugin_executable": "plugins/acoustic/bin/dcp_plugin_acoustic", "config_root": "conf/plugins/acoustic"})
+        expected = {"acoustic_node01": ("acoustic", root / "acoustic_node01.yaml")}
+        self.assertEqual(deployment.configured_instances(self.prefix), expected)
+        self.assertEqual(deployment.configured_instances(self.prefix, include_removed=True), expected)
+        manifest.unlink()
+        self.assertEqual(deployment.configured_instances(self.prefix), {})
+        self.assertEqual(deployment.configured_instances(self.prefix, include_removed=True), expected)
+        for path, content in templates.items():
+            self.assertEqual(path.read_bytes(), content)
+        self.assertEqual((root / "acoustic_node01.yaml").read_text(), "instance_name: acoustic_node01\n")
 
     def test_configuration_commit_failure_restores_all_previous_files(self):
         plugin = self.prefix / "conf/plugin.yaml"
@@ -124,7 +143,7 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
             if not release.wait(2):
                 raise AssertionError("事件循环未推进")
         with mock.patch.object(deployment, "configured_instances", return_value={}), \
-             mock.patch.object(component_manager, "uninstall", side_effect=uninstall):
+             mock.patch.object(deployment, "uninstall", side_effect=uninstall):
             operation = asyncio.create_task(deployment.handle_operation(supervisor, "plugin_uninstall", {"name": "model"}))
             try:
                 for _ in range(100):
@@ -143,6 +162,62 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
              mock.patch.object(deployment, "request", return_value={}) as request:
             deployment.run_cli(arguments)
         request.assert_called_once_with(self.prefix, "stop", timeout=240, kind="all", operation_timeout=7)
+
+    async def test_foreground_daemon_assembles_callbacks_and_signal_handlers(self):
+        supervisor = mock.Mock(serve=mock.AsyncMock())
+        loop = asyncio.get_running_loop()
+        with mock.patch.object(deployment, "Watchdog", return_value=supervisor) as factory, \
+             mock.patch.object(loop, "add_signal_handler") as signal_handler:
+            await deployment.run_watchdog(self.prefix)
+        factory.assert_called_once_with(self.prefix, deployment.daemon_state, deployment.target,
+                                        deployment.handle_operation)
+        supervisor.serve.assert_awaited_once()
+        self.assertEqual([call.args for call in signal_handler.call_args_list],
+                         [(deployment.signal.SIGTERM, supervisor.shutdown),
+                          (deployment.signal.SIGINT, supervisor.shutdown)])
+
+    def test_watchdog_run_cli_enters_foreground_without_ipc_start_recursion(self):
+        def run(awaitable):
+            awaitable.close()
+        with mock.patch.object(sys, "argv", ["dcpctl", "--prefix", str(self.prefix), "watchdog", "run"]), \
+             mock.patch.object(deployment.asyncio, "run", side_effect=run) as runner, \
+             mock.patch.object(deployment, "run_cli") as client:
+            self.assertEqual(deployment.main(), 0)
+        runner.assert_called_once()
+        client.assert_not_called()
+
+    def test_manual_start_uses_same_foreground_command_and_clears_parent_ready_environment(self):
+        program = self.prefix / "bin/dcpctl"
+        program.parent.mkdir()
+        program.write_text("#!/bin/sh\n")
+        program.chmod(0o755)
+        process = mock.Mock()
+        process.poll.return_value = None
+        with mock.patch.object(deployment, "online_status", side_effect=[None, {"phase": "running"}]), \
+             mock.patch.object(deployment.subprocess, "Popen", return_value=process) as spawn, \
+             mock.patch.dict(os.environ, {"NOTIFY_SOCKET": "parent", "DCP_READY_FD": "12"}):
+            result = deployment.watchdog_command(self.prefix, "start")
+        self.assertEqual(result["phase"], "running")
+        self.assertEqual(spawn.call_args.args[0], [str(program), "watchdog", "run"])
+        self.assertTrue(spawn.call_args.kwargs["start_new_session"])
+        self.assertNotIn("NOTIFY_SOCKET", spawn.call_args.kwargs["env"])
+        self.assertNotIn("DCP_READY_FD", spawn.call_args.kwargs["env"])
+
+    def test_manual_stop_does_not_signal_reused_or_mismatching_process_identity(self):
+        for ticks, executable, blocked in (("0", sys.executable, False),
+                                            (process_stat(os.getpid()), "/bin/false", True)):
+            record = deployment.ProcessRecord(os.getpid(), ticks, executable, "old")
+            with mock.patch.object(deployment.ProcessRecord, "read", return_value=record), \
+                 mock.patch.object(deployment, "online_status", return_value=None), \
+                 mock.patch.object(deployment, "alive_record", return_value=None), \
+                 mock.patch.object(deployment.os, "kill") as kill, \
+                 mock.patch.object(deployment.time, "monotonic", side_effect=[0, 71]):
+                if blocked:
+                    with self.assertRaisesRegex(WatchdogError, "仍未真实退出"):
+                        deployment.watchdog_command(self.prefix, "stop")
+                else:
+                    self.assertEqual(deployment.watchdog_command(self.prefix, "stop")["phase"], "stopped")
+            kill.assert_not_called()
 
     def test_offline_stop_is_idempotent_but_rejects_remaining_process(self):
         with mock.patch.object(deployment, "alive_record", return_value=None):

@@ -101,7 +101,7 @@ if ! docker image inspect "${BUILD_BASE_IMAGE}" &>/dev/null; then
         echo "已加载: ${BUILD_BASE_IMAGE}"
     else
         echo "⚠️  ${BUILD_BASE_IMAGE} 不可用，委托 build_base_image.sh 首次构建（需联网：宿主机生成 Conan cache 后构建镜像）..."
-        # build_base_image.sh 负责：宿主机 prepare_source_cache.sh 生成 cache →
+        # build_base_image.sh 负责：宿主机 dependencies.py source-cache 生成 cache →
         # docker build --build-arg CACHE_FILE 注入 → 导出 tar.gz。直接裸 docker build
         # 会因 Dockerfile.build-base 的 COPY ${CACHE_FILE} 失败（cache 文件不在上下文）。
         bash "${SCRIPT_DIR}/build_base_image.sh"

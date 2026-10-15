@@ -17,7 +17,7 @@ class DevEntryPointTest(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         (self.root / "scripts/dev").mkdir(parents=True)
-        for name in ("setup-host-env.sh", "run-platform.sh", "run-plugin.sh"):
+        for name in ("setup-host-env.sh", "run.sh"):
             shutil.copy2(ROOT / "scripts/dev" / name, self.root / "scripts/dev" / name)
         self.environment = dict(os.environ, LD_LIBRARY_PATH="/existing-library")
 
@@ -70,11 +70,10 @@ class DevEntryPointTest(unittest.TestCase):
         build, config = self.configure()
         self.program(build / "bin/dcp_platform")
         self.program(build / "bin/dcp_plugin_model")
-        commands = [(self.root / "scripts/dev/run-platform.sh", "debug", config),
-                    (self.root / "scripts/dev/run-plugin.sh", "dcp_plugin_model", config, "debug")]
-        for arguments in commands:
-            with self.subTest(script=arguments[0].name):
-                result = self.execute("bash", *arguments)
+        self.program(build / "bin/dcp_plugin_acoustic")
+        for program in ("dcp_platform", "dcp_plugin_model", "dcp_plugin_acoustic"):
+            with self.subTest(program=program):
+                result = self.execute("bash", self.root / "scripts/dev/run.sh", program, "debug", config)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("配置=--config=" + str(config), result.stdout)
                 self.assertIn("目录=" + str(self.root / "runtime"), result.stdout)
@@ -82,11 +81,61 @@ class DevEntryPointTest(unittest.TestCase):
     def test_old_program_and_missing_config_are_rejected(self):
         build, config = self.configure()
         self.program(build / "bin/dcp_plugin_model")
-        script = self.root / "scripts/dev/run-plugin.sh"
+        script = self.root / "scripts/dev/run.sh"
         for program in ("dcp_plugin_host", "dcp_acoustic", "dcp_model"):
-            self.assertEqual(self.execute("bash", script, program, config).returncode, 2)
-        self.assertEqual(self.execute("bash", script, "dcp_plugin_model", self.root / "missing.yaml").returncode, 1)
+            self.assertEqual(self.execute("bash", script, program, "debug", config).returncode, 2)
+        self.assertEqual(self.execute("bash", script, "dcp_plugin_model").returncode, 2)
+        self.assertEqual(self.execute("bash", script, "dcp_plugin_model", "unknown", config).returncode, 2)
+        self.assertEqual(self.execute("bash", script, "dcp_plugin_model", "debug", self.root / "missing.yaml").returncode, 1)
         self.assertFalse((self.root / "runtime").exists())
+
+    def test_omitted_mode_uses_debug_and_resolves_relative_config_for_each_program(self):
+        build, config = self.configure()
+        for program in ("dcp_platform", "dcp_plugin_acoustic", "dcp_plugin_model"):
+            with self.subTest(program=program):
+                self.program(build / "bin" / program)
+                result = self.execute("bash", self.root / "scripts/dev/run.sh", program, config.name)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("配置=--config=" + str(config), result.stdout)
+                self.assertIn("目录=" + str(self.root / "runtime"), result.stdout)
+
+    def test_excess_arguments_and_misplaced_or_invalid_modes_fail_before_runtime_creation(self):
+        _, config = self.configure()
+        script = self.root / "scripts/dev/run.sh"
+        for arguments in (("dcp_plugin_model", "unknown", config), ("dcp_plugin_model", config, "release"),
+                          ("dcp_plugin_model", "debug", config, "extra"), ()):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.execute("bash", script, *arguments).returncode, 2)
+                self.assertFalse((self.root / "runtime").exists())
+
+    def test_platform_defaults_and_release_mode(self):
+        config = self.root / "config/platform.yaml"
+        config.parent.mkdir()
+        config.write_text("默认 Platform 配置")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                build, _ = self.configure(mode)
+                self.program(build / "bin/dcp_platform")
+                arguments = [] if mode == "debug" else [mode]
+                result = self.execute("bash", self.root / "scripts/dev/run.sh", "dcp_platform", *arguments)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("配置=--config=" + str(config), result.stdout)
+                self.assertIn("目录=" + str(self.root / "runtime"), result.stdout)
+
+    def test_launcher_rejects_runtime_link_and_resolves_config_before_changing_directory(self):
+        build, config = self.configure()
+        self.program(build / "bin/dcp_plugin_model")
+        script = self.root / "scripts/dev/run.sh"
+        result = self.execute("bash", script, "dcp_plugin_model", "debug", config.name)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("配置=--config=" + str(config), result.stdout)
+        shutil.rmtree(self.root / "runtime")
+        external = self.root / "external"
+        external.mkdir()
+        (self.root / "runtime").symlink_to(external)
+        result = self.execute("bash", script, "dcp_plugin_model", "debug", config)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(list(external.iterdir()), [])
 
     def test_runtime_root_link_is_rejected_without_touching_external_data(self):
         self.configure()

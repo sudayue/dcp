@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""从已完整准备源码的 Conan 缓存刷新可入库的离线依赖分发，不联网或编译。"""
+"""统一依赖准备、全量缓存中转、受控离线源码分发及项目版本读取。"""
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -12,6 +13,77 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def read_version(root):
+    """校验版本后用于缓存文件名，不从 Conanfile 的代码表达式推断版本。"""
+    version = (root / "VERSION").read_text(encoding="utf-8").strip()
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?", version):
+        raise ValueError("VERSION 必须为有效的项目版本号")
+    return version
+
+
+def check_conan_version(root, conan, env):
+    expected = (root / "conan/CONAN_VERSION").read_text(encoding="utf-8").strip()
+    actual = subprocess.check_output([conan, "--version"], env=env, text=True).strip()
+    if actual != f"Conan version {expected}":
+        raise ValueError(f"需要 Conan {expected}，当前为 {actual}")
+
+
+def export_recipes(root, conan, env):
+    """先检查完整本地规则集合，再登记；保留调用者的工具、缓存及 profile。"""
+    recipes = ("brpc/all", "eigen")
+    for recipe in recipes:
+        if not (root / "conan/recipes" / recipe / "conanfile.py").is_file():
+            raise ValueError(f"缺少本地 recipe：{recipe}")
+    reference_dir = env.get("DCP_RECIPE_REFS_DIR")
+    if reference_dir:
+        Path(reference_dir).mkdir(parents=True, exist_ok=True)
+    for recipe in recipes:
+        command = [conan, "export", str(root / "conan/recipes" / recipe)]
+        if recipe == "brpc/all":
+            command.append("--version=1.18.0")
+        if reference_dir:
+            command.extend(["-f", "json", "--out-file", str(Path(reference_dir) / (recipe.split("/")[0] + ".json"))])
+        subprocess.run(command, env=env, check=True)
+
+
+def prepare_dependencies(root, conan="conan", env=None):
+    environment = os.environ if env is None else env
+    check_conan_version(root, conan, environment)
+    export_recipes(root, conan, environment)
+
+
+def prepare_source_cache(root, mode, arch):
+    """保留外部全量缓存合同：联网重编依赖并保存 recipe/source/binary。"""
+    version = read_version(root)
+    relative = Path(".cache/source") / f"dcp_source_cache_v{version}_{arch}_{mode}.tgz"
+    cache = root / relative
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    build = root / "build/cache-prep"
+    build_type = {"debug": "Debug", "release": "Release"}[mode]
+    print(f"=== DCP Conan 依赖缓存准备：版本={version}，架构={arch}，构建类型={build_type} ===", flush=True)
+    prepare_dependencies(root)
+    subprocess.run(["conan", "install", str(root), f"-of={build}", "-s", f"build_type={build_type}",
+                    "-pr=default", f"-pr={root / 'conan/profiles' / arch}", "--build=*"], check=True)
+    subprocess.run(["conan", "cache", "save", "*:*", f"--file={cache}"], check=True)
+    checksum = hashlib.sha256()
+    with cache.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            checksum.update(block)
+    cache.with_suffix(".tgz.sha256").write_text(
+        f"{checksum.hexdigest()}  {relative.as_posix()}\n", encoding="utf-8"
+    )
+    # 只清理这个入口拥有的固定临时目录，拒绝跟随被替换的目录链接。
+    if build.exists():
+        if build.is_symlink() or build.resolve() != root.resolve() / "build/cache-prep":
+            raise ValueError(f"缓存准备目录解析越界：{build}")
+        shutil.rmtree(build)
+    print(f"依赖缓存完成：{cache}\n离线机在仓库根执行：\n"
+          f"  sha256sum -c {relative.as_posix()}.sha256\n"
+          f"  conan cache restore {relative.as_posix()}\n  ./scripts/build.sh {mode}", flush=True)
 
 
 def command_output(command, env, root):
@@ -118,10 +190,7 @@ def prepare_bundle(root, conan_home, conan="conan"):
     env_dir = root / ".offline-env"
     verifier = load_verifier(root)
     env = dict(os.environ, CONAN_HOME=str(conan_home))
-    expected = (root / "conan/CONAN_VERSION").read_text(encoding="utf-8").strip()
-    actual = command_output([conan, "--version"], env, root)
-    if actual != f"Conan version {expected}":
-        raise ValueError(f"需要 Conan {expected}，当前为 {actual}。")
+    check_conan_version(root, conan, env)
     cmake_output = command_output(["cmake", "--version"], env, root)
     match = re.search(r"cmake version (\d+\.\d+\.\d+)", cmake_output)
     if not match:
@@ -142,8 +211,7 @@ def prepare_bundle(root, conan_home, conan="conan"):
             f"[platform_tool_requires]\ncmake/{cmake_version}\n", encoding="utf-8"
         )
         # 由 Conan 登记现行本地 recipe；新 revision 缺源码时仍在改分发前失败。
-        for recipe in ("brpc/all", "eigen"):
-            command_output([conan, "export", str(root / "conan/recipes" / recipe)], env, root)
+        export_recipes(root, conan, env)
         graph_path = staging_root / "graph.json"
         command_output(
             [conan, "graph", "info", str(root), "-pr:h", str(profile), "-pr:b", str(profile),
@@ -221,13 +289,31 @@ def prepare_bundle(root, conan_home, conan="conan"):
     print(f"已刷新 {len(refs)} 个精确 recipe/source 归档及 Manifest、SHA256SUMS。")
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conan-home", required=True, type=Path, help="已经完整准备当前依赖源码的 Conan 缓存")
-    parser.add_argument("--conan", default="conan", help="固定版本 Conan 可执行文件，默认使用 PATH 中的 conan")
-    args = parser.parse_args()
+    commands = parser.add_subparsers(dest="command", required=True)
+    prepare = commands.add_parser("prepare", help="校验固定 Conan 版本并登记全部本地 recipes")
+    prepare.add_argument("--conan", default="conan", help="Conan 可执行文件，默认使用 PATH 中的 conan")
+    source = commands.add_parser("source-cache", help="联网编译并导出含 binary 的外部全量 Conan 缓存")
+    source.add_argument("mode", nargs="?", type=str.lower, choices=("debug", "release"), default="release")
+    source.add_argument("arch", nargs="?", choices=("amd64", "aarch64"), default="amd64")
+    bundle = commands.add_parser("offline-bundle", help="从已准备缓存刷新精确 recipe/source 离线分发")
+    bundle.add_argument("--conan-home", required=True, type=Path, help="已经完整准备当前依赖源码的 Conan 缓存")
+    bundle.add_argument("--conan", default="conan", help="固定版本 Conan 可执行文件，默认使用 PATH 中的 conan")
+    commands.add_parser("version", help="读取并严格校验 VERSION")
+    arguments = parser.parse_args(argv)
     try:
-        prepare_bundle(Path(__file__).resolve().parents[2], args.conan_home, args.conan)
+        if arguments.command == "prepare":
+            prepare_dependencies(ROOT, arguments.conan)
+        elif arguments.command == "source-cache":
+            prepare_source_cache(ROOT, arguments.mode, arguments.arch)
+        elif arguments.command == "offline-bundle":
+            prepare_bundle(ROOT, arguments.conan_home, arguments.conan)
+        else:
+            print(read_version(ROOT))
+    except subprocess.CalledProcessError as error:
+        print(f"错误：依赖命令失败，退出码 {error.returncode}", file=sys.stderr)
+        return error.returncode
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError) as error:
         print(f"错误：{error}", file=sys.stderr)
         return 1

@@ -1,5 +1,63 @@
 # DCP 验证约定
 
+## 2026-10-15：脚本按功能归并为 21 文件
+
+已完成用户批准的结构，`scripts/` 从本阶段基线 34 文件减至 21 文件，部署目录为 10 文件。
+目标是减少重复入口、临时交接和模块间跳转，同时保留完整构建、测试、打包、安装和监督能力。
+非目标是改变 C++17、线上协议、数值算法、Schema 8 或安装包格式；已有格式 4、父目录 prefix、
+命令软链接、模板兼容、原生 SQLite 与插件产物命名等并行工作保留，不计为本轮成果。
+用户选择“本任务先处理其余模块”后先完成独立模块；确认并行任务结束、保存最新部署快照与旧实包后，
+继续完成部署归并。未提交、推送、发布或操作宿主安装与服务。
+
+五项改进的缺陷证据、结果与验收：
+
+| 项目 | Before 与实际维护成本 | After 与修改文件 | 验收及边界 |
+|---|---|---|---|
+| 依赖工具 | prepare_dependencies.sh、prepare_source_cache.sh、prepare_offline_bundle.py、read_version.py 分散维护 Conan 选择、缓存和版本调用 | 统一为 `build/dependencies.py` 的 prepare/source-cache/offline-bundle/version；同步 build/bootstrap/Docker/CI 和文本校验和 | build_delivery、离线校验/引导/分发合同及正式默认 Release 构建通过；原 profile/缓存语义保持 |
+| 构建、测试与质量入口 | verify.sh 纯转发，package.sh 重复校验；run_tests.sh 通过嵌入 Python 和三个临时文件交接选择结果 | 直接执行 `verify.py`、`build/package.py`、`run_tests.py`，删除三个旧 Bash 入口；同步 CI、AGENTS 和现行命令 | verify 15/15、选择合同 16/16、真实包与完整脚本集通过；保留原退出码、消费者选择和 XML 清理范围 |
+| 开发启动 | 两个启动器重复处理配置、环境、构建模式和前台执行 | 合为 `dev/run.sh`，调用既有 setup-host-env.sh；保留 Platform 默认配置和插件显式实例配置 | 开发入口 9/9，覆盖默认/Release、相对路径、参数拒绝和前台退出；不引入后台监督 |
+| 静态目录与迁移 | 生成器、登记器与现役 Schema 规则分散；v7 独立模块仅被迁移器使用 | `deploy/plugin_registry.py generate/register` 集中现役规则；v7 冻结规则并入 `migrate-plugin-db.py`，删除三个旧文件 | 目录/迁移 23/23，多来源 catalog、1 MiB 登记边界和失败事务均覆盖；不改 Schema |
+| 部署职责 | 安装意图/PID 文件、有效编排/CLI 分散；旧直接启停与 Watchdog 并存，daemon 另有包装 | `deployment_state.py` 合并共享规则、保留独立持久结构；Model 导入归 component_manager；有效命令/配置/维护及daemon装配归 process_control；watchdog 仅监督/IPC并接收注入，删除四个旧文件 | Watchdog 37/37、控制/身份/状态/安装 93/93；实包及消费者通过。运行包仅五个 Python 模块，迁移器不交付；新旧服务归属均识别 |
+
+部署依赖为 process_control → component_manager/watchdog → deployment_state，底层不反向导入命令层。
+PID 身份、短文件锁/安全路径/清单、安装关键行为与监督状态机逐函数 AST 核对，归并没有引入新状态、
+继承层或纯转发模块。systemd 和 manual 共用 `dcpctl watchdog run` 装配，仍分别维护安装意图与实际进程事实。
+源码入口文档的独特内容迁入 `docs/reference.md`，删除 scripts/README.md；部署专用 README 保留。
+
+证据位于 `build/verification/scripts-functional-consolidation/`。`before/` 与 `deploy-before/` 保存分阶段快照；
+`script-structure.json` 是准确的 34→21 清单，`workspace.diff` 是基线至当前完整工作区对比，可能包含并行修改，
+不作为本任务独占补丁。最终正式构建及测试：
+
+| 实际命令 / 范围 | 结果 | 证据文件 |
+|---|---|---|
+| `DCP_BUILD_JOBS=4 ./scripts/build.sh release` | 退出 0，24.01 秒；默认离线引导、依赖、CMake 与 Ninja 全链路成功 | `release-build.log` |
+| `unshare -Ucn --keep-caps -- bash build/verification/scripts-functional-consolidation/run-release-scripts-isolated.sh`，内部为 `./scripts/run_tests.py release --suite scripts -- --parallel 1` | 非空选择 17/17，137.64 秒；独立网络和临时安装，输入摘要无变化 | `release-scripts.log`、`release-scripts-LastTest.log`、`release-scripts-result.json` |
+| 完整集中的真实包消费 | 父目录/命令入口、五模块包边界、安装升级、SQLite、Model 导入、组件装卸、Model 进程链路及三种声学拓扑通过；82.29 秒 | 上述 LastTest 中 component_packages |
+| `./scripts/run_tests.py release --regex '^dcp_model_cli_test$' -- --parallel 1` | 1/1，0.64 秒 | `model-cli.log` |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/release` | 生产禁链、实际头依赖、独立测试链接及动态库检查通过 | `dependency-guard.log` |
+| Python AST、全部脚本 Bash 语法、`git diff --check` | 通过；新直接执行入口为 0755，Python 仅用标准库，无新增 pip 依赖 | 结构复审与最终静态核查 |
+| `./.offline-env/verify.sh` | 16 个 recipe/source 归档、78,227,880 字节通过；仅同步改动文本的校验项 | 静态分发复核 |
+
+真实 systemd 使用既有 `dcp-watchdog-systemd:26.04` 镜像和本次随机命名的独占容器，
+`--network=none --cgroupns=private`，结束后只回收本次容器，不操作宿主服务。
+
+| 实际命令 / 范围 | 结果 | 证据文件 |
+|---|---|---|
+| `python3 -B test/scripts/test_watchdog_systemd.py --package build/dist/dcp-1.6.1-linux-x86_64-release.tar.gz --evidence-dir build/verification/scripts-functional-consolidation/systemd` | 通过，16.90 秒；唯一 root 服务、真实声学计算、有限重启、READY、cgroup 实际收尾、systemd→manual 及无 flag 升级保留 | `systemd.log`、`systemd/report.json` |
+| 另一个同配置容器内 `python3 /evidence/consumer.py`，依次安装 deploy-before 旧实包和最终新实包 | 通过；旧七模块/daemon 包升级到五模块/dcpctl 包，旧代全部退出，退役模块及包装实际删除，命令软链接与就绪状态保留 | `old-to-new-upgrade/consumer.py`、`consumer.log`、`report.json`、`container.json` |
+
+此前独立模块 8 组最终复验覆盖 127 项：126 通过，1 项因缺少原有 Debug toolchain 的 CMake 故障注入跳过。
+完整 Release 集仍有这一内部跳过，不把它计为 Debug 已验证。逐组日志为 dev-entrypoints-final、verify-final、
+test-selection-final、build-delivery-final、offline-verify-final、offline-bootstrap-final、offline-bundle-final、registry-final。
+部署补充的 130 项日志为 deploy-watchdog-tests、deploy-control-install-tests；结构复审见 deploy-structure-review.json。
+最终包格式 4、36 项唯一资产、12,091,988 字节；五个运行模块与 ExecStart 模板已从实际归档复核，
+摘要及明细见 `final-package.json`。
+
+剩余边界：用户外部脚本如调用已授权退役的旧入口，需迁移到上表命令；仓库现行调用已同步。
+离线分发沿用发布前预检、末尾逐文件替换的边界，不声明整目录事务。构建仍输出现有 Conan profile detect
+及第三方 recipe 弃用提示，本轮未改变编译器/profile策略。未补建 Debug、aarch64、全仓 C++ 测试或 Sanitizer；
+这些结果不从历史记录继承。
+
 ## 2026-10-15：插件二进制统一使用 dcp_plugin_ 前缀
 
 首次构建和实包结果来自含其他未提交脚本改动的原工作区；独立提交快照的定向验证另记于本节末尾。
@@ -43,6 +101,198 @@ python3 build/verification/plugin-prefix/commit-source/test/scripts/test_dev_ent
 
 交付合同 22 项中 21 项通过、1 项按环境条件跳过；开发入口 5/5 通过，合计 26 项通过、1 项跳过。
 独立快照未重跑全量构建及安装回归，不将原工作区结果视为该快照的全量验证。
+
+
+## 2026-10-15：安装父目录、命令入口与运行库版本链接
+
+`install.sh --prefix` 改为安装父目录，默认 `/opt`，实际安装根为 `/opt/dcp`。root 默认创建
+`/usr/local/bin/dcpctl -> <安装根>/bin/dcpctl`，普通用户默认使用 `~/.local/bin/dcpctl`；支持
+`--command-dir` 并在升级时沿用。入口冲突在停旧服务前拒绝，链接更新与安装文件、状态、数据库一起回滚。
+命令入口解析自身软链接定位安装根。实例模板改为 `plugin.yaml`，发现逻辑兼容跳过旧 `example.yaml`。
+运行库保留真实版本实体与必要的 SONAME 相对链接，实体权限全部为 `0755`。
+
+证据位于 `build/verification/install-layout/`。当前 Release 实包测试在独立 user/network namespace 内
+保留普通用户 UID，临时目录安装、manual 看门狗及独立命令目录均与生产安装隔离。
+
+| 实际命令 / 范围 | 结果与证据 |
+|---|---|
+| `python3 scripts/run_tests.py release --regex '^dcp_scripts_(package_install\|component_packages\|deployment_control\|watchdog\|dcpctl_status\|start_stop\|plugin_db)_test$' -- --parallel 1`，首次隔离执行 | 目录、状态、启停、看门狗、部署编排 5 项通过；另外 2 项因 namespace 映射为 root 后不能访问宿主 systemd 而失败，未作为通过；`release-tests.log`、`initial-LastTest.log` |
+| `unshare -Ucn --keep-caps -- bash build/verification/install-layout/run-install-tests-isolated.sh` | 保留 UID 后，安装合同与真实包消费最终 2/2，88.68 秒；内部 57 项安装合同全部通过；`release-install-tests.log`、`final-LastTest.log` |
+| Release 实包消费 | 父目录只新增 `dcp/`，入口从含空格的独立 PATH 目录正确定位，升级沿用入口；默认端口冲突收尾、SQLite 只读查询、Model 导入、三拓扑计算及组件事务均通过 |
+| `python3 build/verification/install-layout/inspect_package.py` | 39 项唯一资产、37 个普通文件、12 个库实体全部 `0755`、6 个有效相对 SONAME 链接；无重复正文、旧模板及许可目录，SHA-256 匹配；`package-content.json` |
+| `git diff --check`、`bash -n scripts/deploy/install.sh scripts/deploy/dcpctl` | 退出 0 |
+
+最终 Release 归档为 12,095,176 字节。未在真实 `/usr/local/bin` 创建入口，未操作 `/opt/dcp`、
+宿主服务或发布；root 默认入口选择由合同测试覆盖，真实 systemd 安装未在本轮验证。
+未补建缺失工具链的 Debug，也未执行全仓或 aarch64 验证。
+
+## 2026-10-15：原生 CLI、紧凑组件清单与多源目录
+
+按用户确认，安装包只保留原生 `bin/sqlite3`，在安装副本设置 `$ORIGIN/../lib` DT_RPATH，
+移除启动脚本和 `tools/sqlite3`，共用唯一 SQLite 库。安装包移除整个 `share/licenses/`；
+源码与依赖缓存的许可原文不变。打包使用 patchelf 0.18.0，本次将官方 Ubuntu 包解压到
+`build/package-tools/usr/bin`，未修改宿主系统，工具不随运行包交付。
+
+全量包格式 4 的根索引独占 build 与文件摘要/权限；组件格式 2 只记录路径归属与必要插件信息。
+三份组件清单分别为 890、1327、683 字节，安装后的清单只保留归属和插件定位。
+旧格式 2/3 包继续可读，升级、共享文件保护、定向卸载重装与失败回滚合同保持。
+CMake 安装与构建/安装导入共用 catalog_paths，支持同一行多个 JSON 源，按名单精确安装。
+
+证据位于 `build/verification/compact-package/`，环境为 Linux x86_64、WSL Ubuntu 26.04。
+
+| 实际命令 / 范围 | 结果与证据 |
+|---|---|
+| `cmake -S . -B build/release` | 最终配置成功；`release-configure.log` |
+| `./scripts/run_tests.sh release --regex '^dcp_scripts_(package_install\|component_packages\|generate_plugin_db)_test$' -- --parallel 1` | 实际非空选择安装合同和实包消费 2/2，82.13 秒；`generate_plugin_db` 不是注册测试名，多源合同由下行正确选择独立覆盖；`release-tests.log` |
+| `./scripts/run_tests.sh release --regex '^dcp_scripts_(plugin_db\|package_install)_test$' -- --parallel 1` | 最终 2/2，5.16 秒；内部 20 项目录合同与 45 项安装合同通过，含真实 CMake 多源安装、未列源排除、patchelf 缺失/失败及旧包兼容；`final-contract-tests.log` |
+| Release 实包消费 | 单一原生 CLI、相对 RPATH、无预设库路径的数据库查询、许可目录不存在、精简已安装清单，以及三拓扑计算、安装升级和定向装卸全部通过 |
+| `python3 build/verification/compact-package/inspect_package.py` | 格式 4、33 项唯一资产、37 个普通文件、12 个运行库，无重复正文且 SHA-256 匹配；`package-content.json` |
+| `git diff --check` | 退出 0 |
+
+Release 归档为 12,092,461 字节。Debug 目录当前缺少 Conan 工具链与程序，本轮 Debug 配置失败，
+未将旧 Debug 结果作为新包证据；本轮生成的失败缓存保存在 `debug-failed-configure-cache.txt`，
+不占用后续 Ninja 配置。未执行全仓、aarch64 或 systemd 容器验收，未操作生产安装根或发布。
+
+## 2026-10-15：脚本精简与逐文件合理性审查
+
+本轮从当前工作区的 `scripts/` 42 文件、6041 物理行出发，删除用户明确授权的 7 个文件：
+`check-plugin-framework.sh`、`dev/run-all-plugins.sh`、`deploy/start.sh`、`deploy/stop.sh`、
+`deploy/uninstall.sh`、`deploy/systemd/dcp-platform.service`、`deploy/systemd/dcp-plugin@.service`。
+专项测试和依赖守卫的等价命令保留在 `scripts/README.md`；旧安装的服务停用迁移逻辑保留。
+本轮删除后为 35 文件，其中 31 个代码文件、2 个 README、1 个 Dockerfile、1 个 systemd unit；
+物理行数受并行修改影响，不作为最终精简量。
+35 是本轮删除后的数量，不是已经证明的最小必要数量。
+随后并行工作移除了 `deploy/sqlite3` 包装并改为直接安装原生 CLI，当前目录为 34 文件；
+这一次额外删除不计为本轮精简成果，以下仍逐项保留最初 35 个审查对象。
+
+另清理三处实际冗余：默认构建本地 recipe 导出从两轮共 4 次减到一轮 2 次；
+watchdog 直接延迟调用维护处理器，删除 CLI 模块纯转发和 `inspect`；删除打包器未使用的组件集合。
+除已授权退役的入口/模板外，现行命令参数、协议、持久结构、监督锁边界、数值算法和依赖保持；
+未新增运行模块或状态。
+用户已有及并行改动均保留。修改前副本与当前工作区的对比保存在
+`build/verification/scripts-simplification/workspace.diff`，其中可能包含并行变更，不作为本轮独占补丁。
+收尾时发现打包格式 4、安装器及数据库测试的并行更新；这些不属于本轮精简，不能用此前结果证明其通过。
+
+逐项审查的“保留”表示当前能力/边界有实际价值，不表示该文件永远必须独立；有消费者也不自动证明拆分合理。
+完整机器可读记录为同证据目录的 `audit.json`，已与实际 35 文件集合核对，无遗漏。
+
+| 文件（相对 scripts/） | 实际作用及消费者 | 判定 | 独立理由或后续处理 |
+|---|---|---|---|
+| `README.md` | 入口索引及开发命令；现行开发说明 | 可收敛 | 部署正文与 docs/reference.md 重复，可缩为索引；独特开发命令迁移后也可退役 |
+| `build.sh` | CI/verify 的 Conan→CMake→Ninja 构建入口 | 保留并已精简 | 环境和模式编排有独立职责；已消除自举后第二轮 recipe 导出 |
+| `run_tests.sh` | CI/verify 的测试选择、消费者构建、XML 与空选拒绝 | 保留职责，整理实现 | 内嵌 Python 与三份临时文件可统一到单程序，需保留现行参数及失败语义 |
+| `verify.sh` | CI 和文档使用的 Python 启动包装 | 可退役 | 仅 exec；verify.py 已可执行，迁移公开命令后可删，不是必须独立 |
+| `verify.py` | LLVM 版本、源码范围、编译数据库及 quick/full 质量政策 | 保留 | 维护真实检查政策，不能由简单 shell 转发替代 |
+| `build/generate_plugin_db.py` | 源码开发的静态库创建/更新、校验和原子替换 | 保留 | 安装器另管文件事务；登记器只修改既存库，身份规则已共享 |
+| `build/package.py` | 按 CMake 安装声明生成 ELF/资产清单及唯一全量归档 | 保留并已精简 | 制品生成与目标环境安装不同；已删未用 COMPONENTS 集合 |
+| `build/package.sh` | 公开打包命令及中文参数诊断 | 可变薄或退役 | 参数校验与 Python argparse 重复；统一中文帮助并迁移公开调用后可删除包装 |
+| `build/prepare_dependencies.sh` | 构建、自举、Docker、CI 共用 recipe 版本检查及登记 | 保留 | 独立共享规则避免各入口重复；尚有离线生成器 recipe 列表重复维护点 |
+| `build/prepare_fastaf_source.py` | CMake 配置时校验源码闭包、SHA 及精确补丁 | 保留 | 独立的外部源码边界；内联 CMake 或普通 patch 无法等价替代 |
+| `build/prepare_offline_bundle.py` | 指定缓存的精确依赖图→入库 recipe/source 清单 | 保留 | 不联网编译、不含 binary；与完整缓存中转输入输出不同 |
+| `build/prepare_source_cache.sh` | Docker 所用的完整依赖缓存编译、导出及校验和 | 保留 | 包含 binary 且可能联网编译，与入库源码分发不同；名称文案可澄清 |
+| `build/read_version.py` | 缓存和 Docker 两入口共用严格 VERSION 校验 | 保留 | 15 行包含实质文件名边界规则，内联两处会复制规则 |
+| `build/verify_aarch64.Dockerfile` | ARM 原生/仿真依赖重建及实际消费者验证环境 | 保留 | 区别于生产镜像；Conan 版本硬编码是待统一问题 |
+| `ci/check-aarch64-artifacts.py` | ARM Docker 调用的实际 ELF、ldd 与 HTTP 消费者核验 | 保留 | 验证目标机运行闭包，区别于打包时 ELF 元数据检查 |
+| `ci/check-target-dependencies.py` | CI/verify 的目标禁链、头依赖、独立测试链接守卫 | 保留 | 架构隔离规则与格式编排变化原因不同，不宜塞入 verify.py |
+| `deploy/README.md` | 安装事务、监督、升级及停止合同说明 | 保留 | 当前部署专门说明；与入口索引区分，重复正文宜单一维护 |
+| `deploy/component_manager.py` | 安装/在线组件维护的资产归属及文件/SQLite 回滚事务 | 保留 | 完整文件事务边界，与暂停进程和恢复的运维编排不同 |
+| `deploy/dcp-watchdog` | systemd/manual 启动长期运行监督器的入口 | 保留 | 稳定 daemon 进程入口，与发命令的 dcpctl 生命周期不同 |
+| `deploy/dcpctl` | 安装后管理命令入口，定位 prefix 并透传参数/退出码 | 保留 | 安装位置适配有实际意义；不复制管理实现 |
+| `deploy/deployment_control.py` | 在线/离线分派、角色/启用变更、维护暂停及恢复 | 保留，整理调用方向 | 与文件事务/进程监督不同；元数据发现反向调用仍可收敛 |
+| `deploy/install.sh` | 解包后安装前的自包含入口 | 保留 | 不能依赖尚未安装的 prefix/bin/dcpctl |
+| `deploy/installation_state.py` | 安装身份与启用/卸载意图的校验、原子保存 | 保留 | 安装/维护/监督共用持久不变量，不等同于 daemon 运行状态 |
+| `deploy/legacy_registry_v7.py` | 迁移器唯一使用的冻结 v7 旧结构校验 | 独立性弱 | 可内联迁移器但只减少文件和跳转；必须保留不同于 v8 的规则，单为计数不实施 |
+| `deploy/migrate-plugin-db.py` | 旧库审核映射、副本迁移、备份、原子替换与 WAL 收尾 | 保留 | 现行参考和回归覆盖的升级能力；取消属于持久化兼容决策 |
+| `deploy/plugin_registry.py` | 安装/Model 导入/生成/迁移/登记共用 v8 目录规则 | 保留 | 多消费者共用的身份和不可变发布规则，避免各入口自行校验 |
+| `deploy/process_control.py` | CLI、目标发现、只读投影及 Model 导入 | 保留，内部仍需收敛 | 已删纯转发；旧直接启停仅测试使用，应先迁移回归再删 |
+| `deploy/process_record.py` | 安装/管理/监督共用 PID、启动时间和程序身份值规则 | 保留 | 区分同一存活进程与允许发信号的受管进程，维护实际安全不变量 |
+| `deploy/register-plugin.py` | 指定既存库与 descriptor 的事务登记；Model/声学/系统测试使用 | 保留 | 支持 Builtin 和隔离库；不等同于包含复制/inspect 的 Model import |
+| `deploy/sqlite3` | 最初为原生 SQLite CLI 适配本进程 lib 路径 | 随后由并行工作移除 | 并行 CMake 已改为直接安装原生 CLI；本轮不恢复该包装 |
+| `deploy/systemd/dcp-watchdog.service` | OS 级 daemon READY、重启限流、cgroup 收敛 | 保留 | 声明式服务政策，与 Python 内部子进程监督互补 |
+| `deploy/watchdog.py` | 实际拥有子进程句柄、READY、退出、限流与 IPC | 保留并已精简 | 状态机集中维护所有权；已直达维护处理器，去掉无业务转发和 inspect |
+| `dev/run-platform.sh` | 前台运行 Platform，提供默认配置 | 可合并 | 与插件启动可统一，但需要迁移现行开发参数；不会凭空省掉行为 |
+| `dev/run-plugin.sh` | 前台运行明确插件与实例配置 | 可合并 | 可与 Platform 启动合一；不能移入拥有监督/持久意图的部署 dcpctl |
+| `dev/setup-host-env.sh` | 交互 shell 和两个开发入口共用构建运行环境 | 保留 | source 修改调用者环境/目录，独立 Python 子进程无法等价替代 |
+
+验证环境为 WSL Ubuntu 26.04、Linux x86_64、GCC 15.2、CMake 4.2.3、Conan 2.29.1、Python 3.14。
+实际证据均位于 `build/verification/scripts-simplification/`。
+
+| 实际命令 / 范围 | 结果 | 证据 |
+|---|---|---|
+| 新增 fresh-build 导出次数断言，清理前运行 | 实际 4 次而预期 2 次，断言失败；不作为通过 | `duplicate-export-before.log` |
+| `python3 -B test/scripts/test_build_delivery.py BuildOutputTest` | 8/8；覆盖默认、外部环境、显式 cache 恢复顺序和失败传播 | `build-output.log` |
+| `python3 -B test/scripts/test_offline_bootstrap.py` | 17/17；真实自举准备、精确 revision、隔离与回滚合同 | `offline-bootstrap.log` |
+| `python3 -B test/scripts/test_watchdog.py` | 34/34；READY、代次、限流、退出回收和维护并发 | `watchdog.log` |
+| `python3 -B test/scripts/test_deployment_control.py` | 14/14；维护与配置事务、在线/离线选择 | `deployment-control.log` |
+| 下列外部环境构建命令 | 退出 0，Release 正式生产构建 | `release-build-existing-environment.log` |
+| `./scripts/run_tests.sh release --suite scripts --regex '^dcp_scripts_(start_stop\|package_install\|component_packages\|dev_entrypoints)_test$' -- --parallel 1` | 并行变更前 4/4，83.06 秒；含真实完整包安装、三拓扑、Model 和维护消费者 | `release-consumers.log` |
+| 并行变更后的 `run_tests.sh release`，选择 `package_install` 与 `component_packages` | 未进入 CTest：CMake 再生成在 `cmake/DcpInstall.cmake:64` 报“无法解析插件目录清单”；执行中测试输入也发生修改，不能称当前工作区整体通过 | `release-package-current.log`、`parallel-consumer-state.json` |
+| `python3 -B scripts/ci/check-target-dependencies.py --build-dir build/release` | 补建当前缺失的 10 个测试目标后退出 0，实际对象、头依赖与独立链接守卫通过 | `guard-consumer-build.log`、`release-dependencies-final.log` |
+| 退役专项入口的等价 suite/regex，使用 `run_tests.sh release --list` | 非空精确选择 55 项；仅验证选择，没有运行这 55 项测试 | `plugin-selection.log` |
+| Python AST、Bash 语法、`git diff --check` | 通过；改动后再次复核 | `syntax.log`、`final-checks.log` |
+
+```bash
+CONAN_HOME="$PWD/.offline-env/conan-home-v2" \
+DCP_CONAN_HOST_PROFILE="$PWD/.offline-env/conan-home-v2/profiles/dcp-offline" \
+DCP_CONAN_BUILD_PROFILE="$PWD/.offline-env/conan-home-v2/profiles/dcp-offline" \
+DCP_CONAN_LOCKFILE="$PWD/.offline-env/conan-home-v2/dcp-offline.lock" \
+DCP_USE_OFFLINE_ENV=0 DCP_OFFLINE=1 DCP_BUILD_JOBS=4 ./scripts/build.sh release
+```
+
+未限定环境的 `./scripts/build.sh release` 首次被工作区已有 `.offline-env/bootstrap.sh` 与受控 SHA-256
+不一致阻断；本轮没有覆盖用户改动或更新校验和来消除提示。改用官方支持的外部环境选项并复用现有
+Conan home/profile/lock 完成离线构建。依赖守卫首次因当前测试对象未构建失败；补建 10 个明确缺失
+目标后通过，不把缺对象的输出当通过。未运行 Debug、全仓测试、ARM、Sanitizer 或 systemd 容器；
+真实包消费者仅使用测试临时安装根，没有部署宿主服务。本轮未提交或推送。
+随后出现的并行 CMake 配置阻断位于本轮未编辑的 `cmake/DcpInstall.cmake`；本轮不覆盖、回退或
+代替该项工作，当前整体包验证仍待其完成后重跑。前述 4/4 仅对应当时输入，不能覆盖后续格式 4 改动。
+
+后续审查边界：`verify.sh` 公开路径迁移、开发启动 CLI 合并、测试入口实现语言统一需要同步消费者与
+参数/失败合同；`legacy_registry_v7.py` 即使内联也必须保留旧格式规则，取消迁移能力需另行决定。
+旧直接启停的 PID/回收回归须迁到正式 watchdog 行为后再删除，不能只删实现和测试。
+
+
+## 2026-10-15：生产 SQLite CLI 交付补充
+
+按生产数据库查询需求，将 Conan 受控 sqlite3 CLI 纳入 platform 清单：`tools/sqlite3` 为原生程序，
+`bin/sqlite3` 入口只为当前 CLI 进程定位安装根 lib，复用唯一 `lib/libsqlite3.so`，保留参数、终端和退出码。
+Release 移除 CLI 安装副本的非必需符号，Debug 保留；其余最小全量包边界不变。
+证据位于 `build/verification/sqlite-cli/`，环境同下节。
+
+| 实际命令 / 范围 | 结果与证据 |
+|---|---|
+| `cmake -S . -B build/release`；同入口 `build/debug` | 两模式安装声明重新配置成功；`release-configure.log`、`debug-configure.log` |
+| `./scripts/run_tests.sh release --regex '^dcp_scripts_(package_install\|component_packages)_test$' -- --parallel 1` | 2/2，81.53 秒；`release-tests.log` |
+| `./scripts/run_tests.sh debug --regex '^dcp_scripts_component_packages_test$' -- --parallel 1` | 1/1，119.56 秒；`debug-tests.log` |
+| 两模式安装后的 CLI 消费 | 清空预设 LD_LIBRARY_PATH 后，从包外目录使用 `-readonly` 读取实际 plugin.db，返回 Schema 8 与 dcp.acoustic；不存在的数据库返回非零且不创建文件；各构建树 `Testing/Temporary/LastTest.log` |
+| `python3 build/verification/sqlite-cli/inspect_package.py` | 两模式 54 项唯一资产、12 个运行库；58 个普通文件无重复正文、SHA-256 匹配；`package-content.json` |
+| `bash -n scripts/deploy/sqlite3`；`git diff --check` | 均退出 0 |
+
+更新后 Release 归档为 12,137,091 字节，Debug 为 138,482,957 字节。实际包测试同时覆盖原安装、升级、
+定向装卸及三拓扑计算；未扩大到全仓测试、aarch64 或 systemd 容器验收，未操作生产数据库或宿主服务。
+
+## 2026-10-15：最小全量运行包
+
+全量包改用格式 3：三个组件清单共用包根正文，运行库集中在 lib；安装事务保留共享文件归属，
+继续读取格式 2 旧包。移除开发文档、示例、源码快照/补丁、旧库迁移资料、重复入口和元数据副本；
+运行配置、Schema/catalog、看门狗及依赖许可保留。Release 只对安装副本移除非必需符号，Debug 保留调试信息。
+本轮环境为 WSL Ubuntu 26.04、Linux x86_64，证据位于 `build/verification/minimal-package/`。
+
+| 实际命令 / 范围 | 结果与证据 |
+|---|---|
+| `DCP_BUILD_JOBS=4 ./scripts/build.sh release`；同入口 `debug` | 两模式生产构建退出 0；`release-build.log`、`debug-build.log` |
+| `./scripts/run_tests.sh release --regex '^dcp_scripts_(package_install\|component_packages\|watchdog\|deployment_control\|build_delivery)_test$' -- --parallel 1` | 非空选择 5/5，151.36 秒；安装 41、看门狗 34、配置控制 14、构建交付 22 项内部用例及实际包消费通过；`release-tests.log` |
+| `./scripts/run_tests.sh debug --regex '^dcp_scripts_component_packages_test$' -- --parallel 1` | 1/1，117.29 秒；`debug-tests.log` |
+| 两模式实际包安装与消费 | 默认声学、Model 原包导入、三拓扑计算、端口冲突收尾、角色切换与恢复、升级保留、插件卸载/重装全部通过；各构建树 `Testing/Temporary/LastTest.log` |
+| `python3 build/verification/minimal-package/inspect_package.py` | 两模式均为 52 项唯一资产、12 个运行库；全部 56 个普通文件无相同正文，归档 SHA-256 匹配；`package-content.json` |
+| `git diff --check` | 退出 0；仅本次涉及的脚本、安装声明及当前文档发生修改 |
+
+Release 归档为 12,005,446 字节（约 11.4 MiB），Debug 为 138,277,731 字节（保留调试信息）。
+运行包不再依赖仓库示例；测试将消费者从源码复制到包外独立目录运行。新增回归覆盖格式 2 兼容、
+共用库卸载保护、清单夹带/遗漏/重复/路径拒绝，以及共享正文或权限冲突时保留原归档并清理临时目录。
+本轮未执行全仓测试、aarch64 实机或 systemd 容器验收；未操作宿主服务或生产安装根，未执行发布。
+范围外 P2：现有 brpc Conan recipe 和构建包没有交付 licenses 目录，原运行包也缺少对应许可文件。
+建议单独补齐 recipe 的许可安装并刷新受控离线清单；本轮未扩大到依赖 recipe 和离线归档变更。
 
 ## 2026-10-15：隔离工作树代码质量优化
 

@@ -3,37 +3,65 @@
 部署入口用于已经解包的全量发布包，不自动下载算法。当前版本为 1.6.1，内部保留 platform、acoustic、model
 三个组件的独立清单，公开打包入口不再接受组件选择。
 
-- install.sh --prefix <完整安装根>：校验全量索引、组件摘要、架构、构建信息和共享资产后一次安装并启动。
-- component_manager.py：文件清单、共享资产、配置 .new、安装/卸载回滚与内置发布登记事务。
-- installation_state.py：完整包身份、服务管理方式、实例启用与显式卸载意图；不保存运行事实或重复角色配置。
-- plugin_registry.py / register-plugin.py：Schema 8 权威目录导入及按插件 ID 显式不可变发布登记，不整体覆盖静态库。
-- migrate-plugin-db.py：旧库按明确映射在副本迁移；启动/安装不自动迁移生产库。
-- dcp-watchdog / watchdog.py：独立进程持有 Platform、插件子进程句柄；单事件循环监督就绪、退出、停止和有限重启。
-- dcpctl / process_control.py：通过本地受权限保护 socket 管理看门狗；从组件清单与唯一实例 YAML 定位程序。
+`install.sh --prefix <安装父目录>` 是唯一安装入口，校验全量索引、组件摘要、架构、构建信息和共享资产后一次
+安装并启动。默认父目录 `/opt` 对应实际安装根 `/opt/dcp`；`--prefix /custom` 对应 `/custom/dcp`。
+`bin/dcpctl` 是统一命令入口；`dcpctl watchdog run` 在当前前台进程运行看门狗，systemd 和 manual
+都使用这一命令。管理客户端与常驻看门狗仍为独立进程；`tools/` 仅交付以下五个 Python 模块：
+
+| 文件 | 职责 |
+|---|---|
+| component_manager.py | 组件文件、共享资产、Model 导入和静态登记的安装事务，配置 `.new` 与失败回滚 |
+| deployment_state.py | 安装意图、PID 身份、安装根资产访问与短文件事务锁；各状态保留独立结构 |
+| plugin_registry.py | Schema 8 静态身份目录、实际包摘要绑定及 generate/register 工具入口 |
+| process_control.py | 命令解析、配置发现、状态查询、角色/组件维护及看门狗装配 |
+| watchdog.py | 常驻监督、受权限保护的本地 IPC、真实退出与有限重启 |
+
+全量包的格式 4 `package.json` 独占构建信息和完整文件摘要、权限、相对链接，并索引三个组件清单。
+格式 2 的 `manifests/{platform,acoustic,model}.json` 仅保留组件名、所需文件的路径字符串列表及必要插件定位、登记字段。
+安装器兼容旧格式 2/3 的全量包。安装后的组件清单只保存组件名、实际文件归属及插件程序、配置根定位，
+不保存构建、登记或 ABI 信息。运行正文平铺在唯一的 `bin/`、`lib/`、`tools/`、`conf/`、`share/` 下，
+共用工具和依赖库按内容共享。正式程序使用相对 RPATH 查找集中在 `lib/` 的运行依赖。
+实体库权限为 `0755`，使用真实版本文件与运行所需的 SONAME 相对软链接，正文只保存一份；不补开发链接使用的
+无版本别名，例如 `libfmt.so.10` 指向唯一的 `libfmt.so.10.2.1`。
+`bin/sqlite3` 是生产数据库查询使用的原生 CLI，通过 `$ORIGIN/../lib` 的 DT_RPATH
+与正式程序共用唯一的 `lib/libsqlite3.so`，其运行依赖一并纳入最小闭包。
+保留 `conf/platform.yaml`、声学/Model 实例配置及初装、重装需要的 Schema/catalog；角色变更由原生配置工具处理。
+开发文档、HTTP 示例、外部原核源码快照/补丁/SourceManifest、旧数据库迁移工具和数据不进入运行包。
+这些资料仍可在源码仓库使用；旧库迁移从仓库显式调用 `scripts/deploy/migrate-plugin-db.py`，先在副本演练。
+安装包不交付 `share/licenses/`，源码与依赖缓存中的许可原文保留。安装后的卸载、启停和登记操作统一使用
+`dcpctl`，不另外交付 `uninstall.sh`、`bin/start.sh`、`bin/stop.sh` 或 `register-plugin.py` 入口。
 
 ~~~bash
-./install.sh --prefix /opt/dcp
-/opt/dcp/bin/dcpctl watchdog status
-/opt/dcp/bin/dcpctl role show
-/opt/dcp/bin/dcpctl status all --format=json
-/opt/dcp/bin/dcpctl plugin disable acoustic_node01
-/opt/dcp/bin/dcpctl plugin uninstall acoustic
-/opt/dcp/bin/dcpctl plugin install acoustic --source /path/to/full-package
-/opt/dcp/bin/dcpctl plugin enable acoustic_node01
+sudo ./install.sh --prefix /opt
+dcpctl watchdog status
+dcpctl role show
+dcpctl status all --format=json
+/opt/dcp/bin/sqlite3 -readonly /opt/dcp/db/plugin.db '.tables'
+dcpctl plugin disable acoustic_node01
+dcpctl plugin uninstall acoustic
+dcpctl plugin install acoustic --source /path/to/full-package
+dcpctl plugin enable acoustic_node01
 ~~~
 
 首次默认安装要求 root，创建并开机启用唯一 `dcp-watchdog.service`，安装完成立即启动。首次安装全部组件，
 默认 combined，生成并启用 acoustic_node01。Model 宿主已安装时仍需导入实际模型并准备实例，不启动空实例。
+root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 root 默认使用 `~/.local/bin/dcpctl`；
+`--command-dir <目录>` 可指定入口目录。已有其他程序或指向其他安装根的入口会触发冲突错误，升级沿用已有入口。
+`dcpctl` 解析自身软链接以定位安装根；入口目录位于 PATH 时可直接运行命令。
 使用 `./install.sh --prefix <目录> --service-manager manual` 运行相同看门狗，不配置系统服务或开机启动。
 多台默认 combined 是独立节点；组建当前集群需将计算节点设为 execution 并指定控制地址。
 
 组件 install/uninstall 管理程序文件，实例 enable/disable 持久保存启动意图；start/stop/restart
 只改变当前运行状态。control 不运行本机插件，但保留启用偏好。插件类型由实际程序可见；
 运维实例名在 conf/plugins 中全局唯一，不参与业务路由。
+源码 `config/plugins/{acoustic,model}/plugin.yaml` 和包内 `conf/plugins/{acoustic,model}/plugin.yaml` 仅为模板，
+不计入实例；实例文件使用 `acoustic_node01.yaml` 等唯一名称。已有 `example.yaml` 仍按旧模板兼容处理。
 `dcpctl status` 在线读取看门狗持有的实际子进程状态/PID与重启额度，独立展示组件和实例管理意图。
 离线状态可读取本机配置、进程记录和只读投影；目录中登记的发布不等于本机进程正在运行。
 状态查询不调用远端插件 RPC，不返回远端实例统计。实时登记与租约以执行节点 PluginDirectory 为准。
 投影采用格式 8，默认 `data/platform_runtime_v8.db`；运维读取核对格式与受管标记，不重建未知数据库。
+生产库查看使用 `bin/sqlite3 -readonly <数据库路径>`；例如
+`/opt/dcp/bin/sqlite3 -readonly /opt/dcp/data/platform_runtime_v8.db '.tables'` 查看运维投影中的表。
 Model 组合身份来自 `function_type + id`，保留目录中的 `propogation` 拼写；包导入明确提供插件 ID。
 模型 import 保留原包内容与 model_info.json，动态库 ABI 检查交给 dcp_plugin_model。
 状态另行显示组件安装、实例启用、实际运行和失败/重启额度。组件与实例未运行时不伪造在线发布。
@@ -45,6 +73,7 @@ Model 组合身份来自 `function_type + id`，保留目录中的 `propogation`
 ComponentInstallation 在原组件管理工具内拥有安装计划、数据库事务和文件备份，文件与清单写入或数据库提交失败均回滚；暂存文件仅在本次独占创建的随机目录内清理，预存 `<文件>.pending` 文件、目录与链接均保留。配置 `.new`、共享资产归属及管理员配置保留规则不变。
 
 ProcessRecord 由安装和进程控制工具共用。PID、Linux 启动时间和实际程序路径共同验证允许操作的进程。
+安装意图与 PID 记录在 `deployment_state.py` 中分别维护；不把进程事实写入安装意图，既有持久化结构保持不变。
 看门狗持有子进程句柄并等待实际退出后回收记录，迟到退出不删除新代记录；旧记录仍存活时拒绝重复启动。
 离线组件维护仍须检查遗留受管进程，socket 不存在不能证明程序已经退出。
 打包检查汇总具名 ELF 架构、相对 RPATH 与运行库要求。
@@ -56,9 +85,9 @@ ProcessRecord 由安装和进程控制工具共用。PID、Linux 启动时间和
 未参与所有者仍受保护。卸载仅删除未修改且无其他所有者的资产，保留配置、数据库、模型、数据和日志。
 
 ~~~bash
-./install.sh --prefix /opt/dcp
-/opt/dcp/bin/dcpctl role set execution --rpc-endpoint 10.0.0.11:8720 --control-endpoint 10.0.0.10:8720
-/opt/dcp/bin/dcpctl role set combined --rpc-endpoint 127.0.0.1:8720 --http-port 8710
+sudo ./install.sh --prefix /opt
+dcpctl role set execution --rpc-endpoint 10.0.0.11:8720 --control-endpoint 10.0.0.10:8720
+dcpctl role set combined --rpc-endpoint 127.0.0.1:8720 --http-port 8710
 ~~~
 
 全量升级先校验完整包，再在锁外停止旧看门狗及子进程；实际退出后才更新文件、清单和登记事务。
@@ -89,6 +118,7 @@ HostProcessExitGuard 以退出码 2 失败退出。
 
 唯一服务采用 Type=notify、User=root、KillMode=mixed、TimeoutStartSec=150、TimeoutStopSec=90，
 Restart=on-failure、RestartSec=3、StartLimitIntervalSec=300、StartLimitBurst=3。
+ExecStart 使用 `bin/dcpctl watchdog run`；升级同时识别属于本安装根的旧 `bin/dcp-watchdog` 服务定义。
 systemd 先通知看门狗有序收尾，外层期限负责回收本服务 cgroup 残留；看门狗自身退出同样有限重启。
 manual 看门狗管理相同子进程，但没有 systemd 对看门狗自身的重启和最终 cgroup 回收。
 开发部署迁移只停用服务文件明确属于当前安装根的旧平台/插件服务，不修改其他安装根。

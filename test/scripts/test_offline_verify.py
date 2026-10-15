@@ -72,9 +72,9 @@ def make_bundle(root, dependencies=("alpha/1.0.0", "beta/2.0.0", "gamma/3.0.0"),
     version = root / "conan/CONAN_VERSION"
     version.parent.mkdir(parents=True)
     shutil.copy2(ROOT / "conan/CONAN_VERSION", version)
-    preparation = root / "scripts/build/prepare_dependencies.sh"
+    preparation = root / "scripts/build/dependencies.py"
     preparation.parent.mkdir(parents=True)
-    shutil.copy2(ROOT / "scripts/build/prepare_dependencies.sh", preparation)
+    shutil.copy2(ROOT / "scripts/build/dependencies.py", preparation)
     for name in ("brpc/all", "eigen"):
         recipe = root / "conan/recipes" / name / "conanfile.py"
         recipe.parent.mkdir(parents=True)

@@ -46,7 +46,10 @@ build/release/verification/aarch64-artifacts.json。Python 脚本不作为 ELF �
 Model 可按机器资源设置不超过包发布合同的 `max_running`；
 Model 的输入、结果和排队容量遵循包发布合同。路径相对 `/opt/dcp`。host 网络须避免端口重复。
 
-静态身份库必须由正式 `dcpctl`/`tools/register-plugin.py` 入口显式初始化、检查并登记实际产物；不能从 Model 名称或 ZIP 摘要推造 plugin_id。身份库挂载到 `/opt/dcp/db/plugin.db`。Builtin 摘要绑定镜像内实际程序，Model 包使用 `model_info.json + lib/`，按实际包摘要登记。登记流程见 [接口参考](../docs/reference.md)。
+静态身份库由安装器及正式 `dcpctl` 显式检查并登记实际产物；源码准备使用
+`scripts/deploy/plugin_registry.py generate` / `register`。不能从 Model 名称或 ZIP 摘要推造 plugin_id。
+身份库挂载到 `/opt/dcp/db/plugin.db`。Builtin 摘要绑定镜像内实际程序，Model 包使用
+`model_info.json + lib/`，按实际包摘要登记。登记流程见 [接口参考](../docs/reference.md)。
 
 ```bash
 # 先准备 docker/db/plugin.db 和 docker/instances/acoustic.yaml，再校验配置
@@ -67,7 +70,7 @@ docker compose -f docker/docker-compose.platform.yml up -d
 源码进程的 combined、control/execution 和多节点回归使用当前入口：
 
 ```bash
-./scripts/run_tests.sh debug --suite fast_acoustic --regex '^dcp_fast_acoustic_http_.*_test$'
+./scripts/run_tests.py debug --suite fast_acoustic --regex '^dcp_fast_acoustic_http_.*_test$'
 ```
 
 上述测试使用本机进程，镜像的发布前验收须针对实际镜像另外执行；当前验证范围见

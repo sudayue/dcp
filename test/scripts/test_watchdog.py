@@ -15,7 +15,10 @@ from unittest import mock
 kRoot = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(kRoot / "scripts/deploy"))
 
-from process_record import ProcessRecord, process_stat
+import component_manager
+import process_control
+from deployment_state import save_state
+from deployment_state import ProcessRecord, process_stat
 import watchdog
 
 kFakeProgram = r'''
@@ -49,6 +52,8 @@ def event(value):
 
 def stop(signum, frame):
     event("term")
+    if args.mode == "slow_stop":
+        time.sleep(.12)
     if args.mode not in {"stubborn", "bad_ready_stubborn"}:
         sys.exit(0)
 
@@ -171,6 +176,25 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
     async def test_model_not_enabled_does_not_start(self):
         await self.start()
         self.assertFalse(any(item["name"] == "model_node01" for item in self.events()))
+
+    async def test_default_discovery_starts_and_stops_real_instances_without_templates(self):
+        root = self.prefix / "conf/plugins/acoustic"
+        root.mkdir(parents=True)
+        configurations = ("plugin", "example", "acoustic_node01")
+        for name in configurations:
+            (root / (name + ".yaml")).write_text("instance_name: acoustic_node01\n")
+        component_manager.write_json(self.prefix / "manifests/acoustic.json", {
+            "plugin_executable": "plugins/acoustic/bin/dcp_plugin_acoustic", "config_root": "conf/plugins/acoustic"})
+        save_state(self.prefix, {"bundle_id": None, "bundle_components": {}, "service_manager": "manual",
+                                 "enabled_instances": list(configurations), "removed_components": []})
+        self.supervisor._state_reader = process_control.daemon_state
+        await self.start()
+        self.assertEqual([item["name"] for item in self.events() if item["event"] == "started"],
+                         ["platform", "acoustic_node01"])
+        await self.call("stop", kind="all")
+        self.assertEqual({item["name"] for item in self.events() if item["event"] == "term"},
+                         {"platform", "acoustic_node01"})
+        self.assertTrue(all((root / (name + ".yaml")).is_file() for name in configurations))
 
     async def test_stop_and_start_are_temporary_and_shutdown_signals_platform_first(self):
         await self.start()
@@ -363,15 +387,64 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_pid_record_write_failure_reaps_spawned_process(self):
         original = watchdog.write_json
+        processes = []
+        spawn = self.supervisor._spawn_owned
+        async def capture(*arguments, **options):
+            process = await spawn(*arguments, **options)
+            processes.append(process)
+            return process
         def write(path, value):
             if Path(path).name == "platform.pid":
                 raise OSError("注入记录写入失败")
             original(path, value)
-        with mock.patch.object(watchdog, "write_json", write):
+        with mock.patch.object(watchdog, "write_json", write), \
+             mock.patch.object(self.supervisor, "_spawn_owned", side_effect=capture):
             with self.assertRaises(OSError):
                 await self.supervisor.serve()
         self.assertIsNone(self.supervisor._children["platform"].process)
         self.assertFalse((self.prefix / "run/watchdog.sock").exists())
+        self.assertEqual(len(processes), 1)
+        self.assertIsNotNone(processes[0].returncode)
+        self.assertIsNone(process_stat(processes[0].pid))
+
+    async def test_cancelled_spawn_reaps_only_its_undelivered_child(self):
+        entered, release = asyncio.Event(), asyncio.Event()
+        processes = []
+        create = asyncio.create_subprocess_exec
+        unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+        async def delayed(*arguments, **options):
+            process = await create(*arguments, **options)
+            processes.append(process)
+            entered.set()
+            await release.wait()
+            return process
+        try:
+            with mock.patch.object(asyncio, "create_subprocess_exec", side_effect=delayed):
+                spawning = asyncio.create_task(self.supervisor._spawn_owned(
+                    [sys.executable, "-c", "import time; time.sleep(10)"]))
+                await asyncio.wait_for(entered.wait(), 2)
+                spawning.cancel()
+                release.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await spawning
+            self.assertEqual(processes[0].returncode, -9)
+            self.assertIsNone(process_stat(processes[0].pid))
+            self.assertIsNone(unrelated.poll())
+        finally:
+            unrelated.terminate()
+            unrelated.wait(timeout=2)
+
+    async def test_graceful_slow_stop_waits_for_actual_exit_and_removes_record(self):
+        self.modes["acoustic_node01"] = "slow_stop"
+        await self.start()
+        child = self.supervisor._children["plugin-acoustic_node01"]
+        process = child.process
+        started = time.monotonic()
+        await self.call("stop", kind="plugin", name=child.name)
+        self.assertGreaterEqual(time.monotonic() - started, .12)
+        self.assertEqual(process.returncode, 0)
+        self.assertIsNone(process_stat(process.pid))
+        self.assertFalse(child.record_path.exists())
 
     async def test_verify_timeout_reaps_verification_process(self):
         self.modes["acoustic_node01"] = "verify_hangs"
@@ -386,8 +459,10 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         await self.start()
         child = self.supervisor._children["plugin-acoustic_node01"]
         old_pid = child.process.pid
-        with self.assertRaises(watchdog.WatchdogError) as error:
-            await self.call("stop", kind="plugin", name=child.name)
+        with mock.patch.object(child.process, "kill") as kill:
+            with self.assertRaises(watchdog.WatchdogError) as error:
+                await self.call("stop", kind="plugin", name=child.name)
+            kill.assert_not_called()
         self.assertEqual(error.exception.code, "not_drained")
         self.assertEqual(child.process.pid, old_pid)
         self.assertEqual(child.phase, "stopping")

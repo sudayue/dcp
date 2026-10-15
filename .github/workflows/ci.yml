@@ -28,7 +28,7 @@ jobs:
         run: python3 test/scripts/test_verify.py
 
       - name: Check clang-format
-        run: ./scripts/verify.sh format --all
+        run: ./scripts/verify.py format --all
 
   build-and-test:
     name: Build & Test (${{ matrix.build_type }})
@@ -53,11 +53,11 @@ jobs:
         run: ./scripts/build.sh ${{ matrix.build_type }}
 
       - name: Run tests
-        run: ./scripts/run_tests.sh ${{ matrix.build_type }}
+        run: ./scripts/run_tests.py ${{ matrix.build_type }}
 
       - name: Check all Debug compilation units with clang-tidy 18
         if: matrix.build_type == 'debug'
-        run: ./scripts/verify.sh tidy --all --mode debug
+        run: ./scripts/verify.py tidy --all --mode debug
 
       - name: Check core source, compile and link isolation
         run: python3 scripts/ci/check-target-dependencies.py --build-dir build/${{ matrix.build_type }}
@@ -80,7 +80,7 @@ jobs:
 
       - name: Configure CMake with coverage (Conan)
         run: |
-          ./scripts/build/prepare_dependencies.sh
+          python3 scripts/build/dependencies.py prepare
           conan install . -of=build/debug -s build_type=Debug -pr=default -pr=conan/profiles/amd64 --build=missing
           cmake -S . -B build/debug -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug \
@@ -93,7 +93,7 @@ jobs:
         run: cmake --build build/debug -j$(nproc)
 
       - name: Run tests
-        run: ./scripts/run_tests.sh debug
+        run: ./scripts/run_tests.py debug
 
       - name: Generate coverage report
         run: cmake --build build/debug --target coverage-report

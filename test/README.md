@@ -4,26 +4,26 @@
 
 ```bash
 # 全量
-./scripts/run_tests.sh debug
-./scripts/run_tests.sh release
+./scripts/run_tests.py debug
+./scripts/run_tests.py release
 
 # 按模块
-./scripts/run_tests.sh debug --suite common
-./scripts/run_tests.sh debug --suite master
-./scripts/run_tests.sh debug --suite worker
-./scripts/run_tests.sh debug --suite plugin
-./scripts/run_tests.sh debug --suite standalone
-./scripts/run_tests.sh debug --suite scripts
+./scripts/run_tests.py debug --suite contracts
+./scripts/run_tests.py debug --suite platform
+./scripts/run_tests.py debug --suite platform
+./scripts/run_tests.py debug --suite plugin_framework
+./scripts/run_tests.py debug --suite platform --regex combined
+./scripts/run_tests.py debug --suite scripts
 
 # 按层级
-./scripts/run_tests.sh debug --suite unit
-./scripts/run_tests.sh debug --suite integration
-./scripts/run_tests.sh debug --suite system
+./scripts/run_tests.py debug --suite unit
+./scripts/run_tests.py debug --suite integration
+./scripts/run_tests.py debug --suite system
 
 # 列表、正则和 XML
-./scripts/run_tests.sh debug --list --suite integration
-./scripts/run_tests.sh debug --suite worker --regex plugin
-./scripts/run_tests.sh debug --suite plugin --xml
+./scripts/run_tests.py debug --list --suite integration
+./scripts/run_tests.py debug --suite platform --regex plugin
+./scripts/run_tests.py debug --suite plugin_framework --xml
 ```
 
 多个 `--suite` 取并集，`--regex` 与 suite 结果取交集。测试集合以 CTest 标签为权威，不维护独立测试名清单。
@@ -53,4 +53,4 @@ C++ 测试目标使用 `dcp_<module>_<name>_test` 命名，并由公共 CMake he
 - 优先通过公开接口、RPC、App 或 CLI seam 验证行为；
 - 覆盖边界、异常、并发和回滚，不测试私有实现细节；
 - 涉及端口的测试必须使用项目端口工具，避免同进程自碰撞；
-- 新增测试必须具有唯一 module/layer 标签，并能被 `run_tests.sh --list` 发现。
+- 新增测试必须具有唯一 module/layer 标签，并能被 `run_tests.py --list` 发现。

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""从三个 CMake 组件安装声明生成唯一全量发布包；不部署到运行环境。"""
+"""从 CMake 运行组件生成共用唯一资产的最小全量包；不部署到运行环境。"""
 
-import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -15,7 +14,6 @@ import tempfile
 from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
-COMPONENTS = {"platform", "acoustic", "model"}
 
 
 def digest(path):
@@ -59,8 +57,17 @@ def inspect_elf(path, architecture):
 
 
 def prepare_component(component, build, stage, metadata):
-    subprocess.run(["cmake", "--install", str(build), "--prefix", str(stage),
-                    "--component", component], check=True)
+    command = ["cmake", "--install", str(build), "--prefix", str(stage), "--component", component]
+    if metadata["build_mode"] == "release":
+        command.append("--strip")
+    log = build / f"package-install-{component}.log"
+    print(f"准备组件：{component}", flush=True)
+    try:
+        with log.open("w", encoding="utf-8") as stream:
+            subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, check=True)
+    except subprocess.CalledProcessError:
+        print(f"组件安装失败，完整日志：{log}\n{log.read_text(encoding='utf-8')[-6000:]}", file=sys.stderr)
+        raise
     manifest = {"format_version": 1, "component": component, "build": metadata, "files": []}
     if component in {"acoustic", "model"}:
         manifest["plugin_executable"] = f"plugins/{component}/bin/dcp_plugin_{component}"
@@ -69,23 +76,17 @@ def prepare_component(component, build, stage, metadata):
         result = subprocess.run([str(stage / manifest["plugin_executable"]), "--inspect"],
                                 check=True, text=True, capture_output=True)
         manifest["registration"] = json.loads(result.stdout)
-    requirements = {"glibc": (), "glibcxx": (), "cxxabi": ()}
-    dependencies = {}
     for path in sorted(stage.rglob("*")):
+        # 安装入口只属于包根引导资产，不作为运行组件安装到目标根。
+        if path.relative_to(stage).as_posix() == "install.sh":
+            continue
         if path.is_file() and not path.is_symlink():
-            inspection = inspect_elf(path, metadata["arch"])
-            if inspection is not None:
-                for label, version in inspection.requirements.items():
-                    requirements[label] = max(requirements[label], version)
-                dependencies[path.relative_to(stage).as_posix()] = inspection.dependencies
+            inspect_elf(path, metadata["arch"])
         if path.is_symlink():
             manifest["files"].append({"path": path.relative_to(stage).as_posix(), "link": path.readlink().as_posix()})
         elif path.is_file():
             manifest["files"].append({"path": path.relative_to(stage).as_posix(), "sha256": digest(path),
                                       "mode": path.stat().st_mode & 0o777})
-    manifest["runtime_requirements"] = {key: ".".join(map(str, value)) for key, value in requirements.items()}
-    manifest["elf_dependencies"] = dependencies
-    (stage / "package.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return manifest
 
 
@@ -100,25 +101,36 @@ def package(mode):
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="bundle-", dir=output) as temporary:
         stage = Path(temporary) / name
-        index = {"format_version": 2, "build": metadata, "components": [], "files": []}
+        index = {"format_version": 4, "build": metadata, "components": [], "files": []}
         shared = {}
         for component in ("platform", "acoustic", "model"):
-            path = stage / "components" / component
+            path = Path(temporary) / component
             manifest = prepare_component(component, build, path, metadata)
             for entry in manifest["files"]:
-                previous = shared.setdefault(entry["path"], entry)
-                if previous != entry:
+                asset_name = entry["path"]
+                previous = shared.get(asset_name)
+                if previous is not None and previous != entry:
                     raise ValueError(f"全量包的共享资产内容不一致：{entry['path']}")
-            index["components"].append({"component": component, "path": f"components/{component}",
-                                         "manifest_sha256": digest(path / "package.json")})
-        bootstrap = stage / "components/platform"
-        shutil.copytree(bootstrap / "tools", stage / "tools")
-        for helper in ("install.sh", "uninstall.sh"):
-            shutil.copy2(bootstrap / helper, stage / helper)
-        for path in sorted(stage.rglob("*")):
-            if path.is_file() and "components" not in path.relative_to(stage).parts:
-                index["files"].append({"path": path.relative_to(stage).as_posix(), "sha256": digest(path),
-                                        "mode": path.stat().st_mode & 0o777})
+                if previous is None:
+                    destination = stage / asset_name
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(path / asset_name, destination, follow_symlinks=False)
+                    shared[asset_name] = entry
+            manifest_path = stage / "manifests" / f"{component}.json"
+            manifest_path.parent.mkdir(parents=True, exist_ok=True)
+            ownership = {"format_version": 2, "component": component,
+                         "files": [entry["path"] for entry in manifest["files"]]}
+            for key in ("plugin_executable", "config_root", "registration"):
+                if key in manifest:
+                    ownership[key] = manifest[key]
+            manifest_path.write_text(json.dumps(ownership, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            index["components"].append({"component": component, "path": f"manifests/{component}.json",
+                                         "manifest_sha256": digest(manifest_path)})
+        bootstrap = stage / "install.sh"
+        shutil.copy2(ROOT / "scripts/deploy/install.sh", bootstrap)
+        shared["install.sh"] = {"path": "install.sh", "sha256": digest(bootstrap),
+                                "mode": bootstrap.stat().st_mode & 0o777}
+        index["files"] = [shared[name] for name in sorted(shared)]
         (stage / "package.json").write_text(json.dumps(index, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         archive = output / f"{name}.tar.gz"
         # 完整包先写临时文件，成功后原子替换同名构建产物。
@@ -127,16 +139,24 @@ def package(mode):
             stream.add(stage, arcname=name)
         pending.replace(archive)
         (output / f"{name}.tar.gz.sha256").write_text(digest(archive) + "  " + archive.name + "\n")
-    print(f"全量包完成：{archive}")
+    print(f"全量包完成：{archive}（{len(shared)} 项唯一资产，{archive.stat().st_size / 1024 / 1024:.1f} MiB）")
     return archive
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("debug", "release"), default="release", nargs="?")
-    args = parser.parse_args()
+def main(argv=None):
+    arguments = sys.argv[1:] if argv is None else argv
+    if arguments and arguments[0] in {"-h", "--help"}:
+        print("用法：package.py [debug|release]；默认 release，全量交付三个组件")
+        return 0
+    if len(arguments) > 1:
+        print("错误：只允许一个构建模式", file=sys.stderr)
+        return 2
+    mode = arguments[0] if arguments else "release"
+    if mode not in {"debug", "release"}:
+        print("错误：只支持 debug 或 release，不再生成公开分包", file=sys.stderr)
+        return 2
     try:
-        package(args.mode)
+        package(mode)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         print(f"错误：全量打包失败：{error}", file=sys.stderr)
         return 1

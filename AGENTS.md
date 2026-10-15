@@ -180,7 +180,7 @@ Client --HTTP v4--> Platform(combined) <--Fetch/Report v10-- Plugin Process
 - 测试必须验证具体行为：状态迁移、边界输入、失败、容量、回调重入、停止/重启等。
   头文件中的模板或 inline 行为通过消费者测试验证，不因实现位于头文件而跳过。
 - 行为变更增加必要回归；纯文档/格式修改不添加无意义测试。新增工具验证其失败路径和选择范围。
-- 使用 `./scripts/build.sh` 和 `./scripts/run_tests.sh` 作为构建/测试入口；
+- 使用 `./scripts/build.sh` 和 `./scripts/run_tests.py` 作为构建/测试入口；
   已配置环境中的专项目标或诊断可以使用底层 CMake/CTest，交付时说明范围。
 - 每阶段检查改动文件格式、必要编译和相关测试；公共接口、协议、生命周期、CMake 或依赖变更扩大到消费者/集成。
   合并、发布或明确要求时执行完整检查；Sanitizer 按内存/并发风险选择，不默认跑全部配置。

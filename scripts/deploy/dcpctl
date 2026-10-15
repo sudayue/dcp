@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # 运维入口；插件程序由组件清单定位。
 set -euo pipefail
-PREFIX="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CONTROL_PATH="$(readlink -f -- "${BASH_SOURCE[0]}")"
+PREFIX="$(cd "$(dirname "${CONTROL_PATH}")/.." && pwd)"
 exec python3 "${PREFIX}/tools/process_control.py" --prefix "${PREFIX}" "$@"

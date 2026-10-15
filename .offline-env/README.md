@@ -26,7 +26,7 @@ aarch64 应预装匹配版本的 Conan；本目录不提供 aarch64 Python wheel
 # 自动检测工具、校验、恢复源码缓存，并离线构建。
 ./scripts/build.sh release
 ./scripts/build.sh debug
-./scripts/run_tests.sh debug
+./scripts/run_tests.py debug
 
 # 可单独恢复；source 同时将环境变量交付当前 shell。
 source .offline-env/bootstrap.sh
@@ -79,7 +79,7 @@ DCP_BUILD_JOBS=4 ./scripts/build.sh release
 已在联网环境完整准备当前依赖源码后，可增量刷新受控分发：
 
 ```bash
-python3 scripts/build/prepare_offline_bundle.py --conan-home /path/to/prepared-conan-home
+python3 scripts/build/dependencies.py offline-bundle --conan-home /path/to/prepared-conan-home
 ```
 
 该工具不联网或编译，先检查完整图的源码，再由 Conan 原生打包；仅复用校验和和 revision

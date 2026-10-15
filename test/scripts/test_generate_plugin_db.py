@@ -2,6 +2,7 @@
 """权威目录导入、显式发布绑定及 v7→v8 无损迁移回归。"""
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -10,9 +11,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = ROOT / "resources/db/plugin_schema.sql"
 MANIFEST = ROOT / "config/plugin_catalogs.json"
-GENERATOR = ROOT / "scripts/build/generate_plugin_db.py"
+REGISTRY = ROOT / "scripts/deploy/plugin_registry.py"
 MIGRATOR = ROOT / "scripts/deploy/migrate-plugin-db.py"
-REGISTRAR = ROOT / "scripts/deploy/register-plugin.py"
 MIGRATIONS = ROOT / "resources/db/migrations"
 
 def run_tool(path, *args):
@@ -153,7 +153,7 @@ class PluginRegistryTest(unittest.TestCase):
         self.temporary.cleanup()
 
     def generate(self, manifest=MANIFEST):
-        return run_tool(GENERATOR, "--schema", SCHEMA, "--catalog-manifest", manifest, "--output", self.database)
+        return run_tool(REGISTRY, "generate", "--schema", SCHEMA, "--catalog-manifest", manifest, "--output", self.database)
 
     def release(self, digest="a" * 64, **changes):
         descriptor = {"plugin_id": "model.propogation.1", "display_name": "目录模型", "adapter": "model",
@@ -162,7 +162,7 @@ class PluginRegistryTest(unittest.TestCase):
         descriptor.update(changes)
         path = self.directory / "release.json"
         path.write_text(json.dumps(descriptor))
-        return run_tool(REGISTRAR, "--database", self.database, "--descriptor", path)
+        return run_tool(REGISTRY, "register", "--database", self.database, "--descriptor", path)
 
     def migrate(self, *args):
         return run_tool(MIGRATOR, "--database", self.database, "--migrations", MIGRATIONS, *args)
@@ -213,11 +213,133 @@ class PluginRegistryTest(unittest.TestCase):
         self.assertEqual(self.generate().returncode, 0)
         self.assertNotEqual(self.release(plugin_id="model.unknown.1").returncode, 0)
 
+    def test_register_requires_existing_database_and_bounded_descriptor(self):
+        self.assertNotEqual(self.release().returncode, 0)
+        self.assertFalse(self.database.exists())
+        self.assertEqual(self.generate().returncode, 0)
+        original = self.database.read_bytes()
+        descriptor = self.directory / "oversized.json"
+        descriptor.write_bytes(b" " * (1024 * 1024 + 1))
+        result = run_tool(REGISTRY, "register", "--database", self.database, "--descriptor", descriptor)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("1 MiB", result.stderr)
+        self.assertEqual(self.database.read_bytes(), original)
+
+    def test_registry_cli_rejects_missing_or_unknown_operation_without_creating_database(self):
+        for arguments in ((), ("unknown",), ("generate", "--output", self.database),
+                          ("register", "--database", self.database)):
+            with self.subTest(arguments=arguments):
+                result = run_tool(REGISTRY, *arguments)
+                self.assertEqual(result.returncode, 2)
+                self.assertFalse(self.database.exists())
+
+    def test_generate_cli_binds_each_explicit_component_manifest(self):
+        arguments = ["generate", "--schema", SCHEMA, "--catalog-manifest", MANIFEST,
+                     "--output", self.database]
+        for index in (1, 2):
+            descriptor = {"plugin_id": f"test.builtin.{index}", "display_name": "内置实现", "adapter": "",
+                          "version": "1.0", "package_digest": str(index) * 64}
+            manifest = self.directory / f"component-{index}.json"
+            manifest.write_text(json.dumps({"registration": descriptor}))
+            arguments.extend(("--manifest", manifest))
+        result = run_tool(REGISTRY, *arguments)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with sqlite3.connect(self.database) as connection:
+            self.assertEqual(connection.execute(
+                "SELECT plugin_id,package_digest FROM plugin_release WHERE plugin_id LIKE 'test.builtin.%' "
+                "ORDER BY plugin_id").fetchall(),
+                [("test.builtin.1", "1" * 64), ("test.builtin.2", "2" * 64)])
+
     def test_duplicate_normalized_combination_rejects_entire_import(self):
         row = {"id": "1", "function_type": "TYPE", "name": "名称", "model_version": "V1.5"}
         manifest = self.custom_catalog([row, {**row, "id": "001", "function_type": "type"}])
         self.assertNotEqual(self.generate(manifest).returncode, 0)
         self.assertFalse(self.database.exists())
+
+    def test_multiple_catalog_sources_import_all_identities_and_releases(self):
+        first = {"id": "001", "function_type": "TYPE_A", "name": "第一源模型", "model_version": "V1.5"}
+        second = {"id": "1", "function_type": "TYPE_B", "name": "第二源模型", "model_version": "2.0"}
+        manifest = self.custom_catalog([first])
+        (self.directory / "second.json").write_text(json.dumps({"models": [second]}))
+        manifest.write_text(json.dumps({"catalogs": ["catalog.json", "second.json"]}))
+        result = self.generate(manifest)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with sqlite3.connect(self.database) as connection:
+            self.assertEqual(connection.execute(
+                "SELECT plugin_id,function_type,model_id FROM plugin ORDER BY plugin_id").fetchall(),
+                [("model.type_a.1", "type_a", "1"), ("model.type_b.1", "type_b", "1")])
+            self.assertEqual(connection.execute(
+                "SELECT plugin_id,version,package_digest,external_name "
+                "FROM plugin_release ORDER BY plugin_id").fetchall(),
+                [("model.type_a.1", "1.5", None, "第一源模型"), ("model.type_b.1", "2.0", None, "第二源模型")])
+
+    def test_duplicate_combination_across_sources_preserves_existing_database(self):
+        self.assertEqual(self.generate().returncode, 0)
+        before = self.database.read_bytes()
+        first = {"id": "1", "function_type": "NEW_TYPE", "name": "第一源模型", "model_version": "1.0"}
+        manifest = self.custom_catalog([first])
+        second = {**first, "id": "001", "function_type": "new_type", "name": "冲突模型", "model_version": "2.0"}
+        (self.directory / "second.json").write_text(json.dumps({"models": [second]}))
+        manifest.write_text(json.dumps({"catalogs": ["catalog.json", "second.json"]}))
+        result = self.generate(manifest)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("归一化后组合键冲突", result.stderr)
+        self.assertEqual(before, self.database.read_bytes())
+
+    def test_repeated_and_outside_catalog_sources_preserve_existing_database(self):
+        self.assertEqual(self.generate().returncode, 0)
+        before = self.database.read_bytes()
+        row = {"id": "1", "function_type": "NEW_TYPE", "name": "新模型", "model_version": "1.0"}
+        manifest = self.custom_catalog([row])
+        for names, error in ((["catalog.json", "catalog.json"], "没有重复文件"),
+                             (["catalog.json", "../outside.json"], "同目录的显式文件名"),
+                             (["catalog.json", str(self.directory / "outside.json")], "同目录的显式文件名")):
+            with self.subTest(names=names):
+                manifest.write_text(json.dumps({"catalogs": names}))
+                result = self.generate(manifest)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+                self.assertEqual(before, self.database.read_bytes())
+
+    def test_cmake_component_install_includes_only_listed_catalog_sources(self):
+        source = self.directory / "source"
+        build = self.directory / "build"
+        installed = self.directory / "installed"
+        for relative in ("cmake/DcpBuildMetadata.json.in", "cmake/InstallComponentRuntime.cmake.in",
+                         "cmake/InstallSqliteCli.cmake.in", "scripts/deploy/plugin_registry.py",
+                         "config/plugins/model/plugin.yaml", "resources/db/plugin_schema.sql"):
+            destination = source / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / relative, destination)
+        (source / "main.cpp").write_text("int main() { return 0; }\n")
+        # 只安装 model，不执行 platform 的 CLI 安装；保留其声明所需的源路径。
+        (source / "sqlite3").write_text("#!/bin/sh\nexit 0\n")
+        (source / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.16)\n"
+            "project(CatalogInstallFixture VERSION 1.0 LANGUAGES CXX)\n"
+            "set(CMAKE_CXX_STANDARD 17)\n"
+            "set(DCP_TARGET_ARCH fixture)\n"
+            'set(DCP_SQLITE3_CLI "${CMAKE_CURRENT_SOURCE_DIR}/sqlite3")\n'
+            "foreach(target dcp_platform dcp_fast_acoustic_plugin dcp_model)\n"
+            "  add_executable(${target} main.cpp)\n"
+            "endforeach()\n"
+            f'include("{(ROOT / "cmake/DcpInstall.cmake").as_posix()}")\n')
+        catalogs = source / "config"
+        for name in ("first.json", "second.json", "unlisted.json"):
+            (catalogs / name).write_text(json.dumps({"models": []}))
+        (catalogs / "plugin_catalogs.json").write_text(
+            '{"catalogs": ["first.json", "second.json"]}\n')
+        commands = (["cmake", "-S", str(source), "-B", str(build), "-DCMAKE_BUILD_TYPE=Release"],
+                    ["cmake", "--build", str(build), "--target", "dcp_model", "--parallel", "2"],
+                    ["cmake", "--install", str(build), "--prefix", str(installed), "--component", "model"])
+        for command in commands:
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, f"{command}\n{result.stdout}\n{result.stderr}")
+        catalog_directory = installed / "share/dcp/catalog"
+        expected = {"plugin_catalogs.json", "first.json", "second.json"}
+        self.assertEqual({path.name for path in catalog_directory.iterdir()}, expected)
+        for name in expected:
+            self.assertEqual((catalog_directory / name).read_bytes(), (catalogs / name).read_bytes())
 
     def test_same_name_and_id_across_types_and_new_types_are_allowed(self):
         rows = [{"id": "1", "function_type": kind, "name": "重复名称", "model_version": "V1.5"}

@@ -203,7 +203,7 @@ def verify(args):
             check_format(files)
         run([ROOT / "scripts/build.sh", args.mode])
         # --list 提前验证范围；测试入口自身仍负责空匹配失败及增量构建。
-        test_command = [ROOT / "scripts/run_tests.sh", args.mode]
+        test_command = [sys.executable, ROOT / "scripts/run_tests.py", args.mode]
         for suite in args.suite:
             test_command.extend(["--suite", suite])
         if args.regex:
@@ -217,7 +217,7 @@ def verify(args):
         check_format(files)
         for mode in ("debug", "release"):
             run([ROOT / "scripts/build.sh", mode])
-            run([ROOT / "scripts/run_tests.sh", mode])
+            run([sys.executable, ROOT / "scripts/run_tests.py", mode])
             run([
                 sys.executable, ROOT / "scripts/ci/check-target-dependencies.py",
                 "--build-dir", ROOT / "build" / mode,

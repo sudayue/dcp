@@ -158,12 +158,12 @@ _DcpOfflineBootstrap()
 _DcpOfflinePrepareHome()
 {
     local rootDir="$1" envDir="$2" cmakeVersion="$3"
-    CC=gcc CXX=g++ conan profile detect --force --name=dcp-offline-detected >/dev/null || return 1
+    CC=gcc CXX=g++ conan profile detect --force --name=dcp-offline-detected 2>&1 >/dev/null || return 1
     python3 "${envDir}/runtime.py" profile "${CONAN_HOME}/profiles/dcp-offline-detected" \
         "${CONAN_HOME}/profiles/dcp-offline" "${cmakeVersion}" || return 1
     # 登记版本由现行 recipe 维护，子进程隔离其变量及 shell 选项。
     DCP_RECIPE_REFS_DIR="${CONAN_HOME}/dcp-recipe-refs" \
-        bash "${rootDir}/scripts/build/prepare_dependencies.sh" >/dev/null || return 1
+        python3 "${rootDir}/scripts/build/dependencies.py" prepare >/dev/null || return 1
     # 比较本次 export 的精确结果，避免锁文件静默选择修改前的本地 recipe。
     python3 "${envDir}/runtime.py" exports "${envDir}/cache/Manifest.json" \
         "${CONAN_HOME}/dcp-recipe-refs" || return 1

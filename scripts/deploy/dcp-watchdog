@@ -1,5 +1,0 @@
-#!/usr/bin/env bash
-# systemd 只启动这个项目监督入口；算法仍为独立子进程。
-set -euo pipefail
-PREFIX="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-exec python3 "${PREFIX}/tools/watchdog.py" --prefix "${PREFIX}" "$@"

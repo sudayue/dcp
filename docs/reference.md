@@ -1,7 +1,7 @@
 # DCP 参考手册
 
 适用于当前源码；版本以 VERSION 为准。架构见 [architecture.md](architecture.md)，
-断面计算使用包内 examples/FastAcoustic/Request.json 和 BTL1 协议，验证结论见 [verification.md](verification.md)。
+断面计算示例见源码仓库 examples/FastAcoustic/Request.json，结果采用 BTL1 协议，验证结论见 [verification.md](verification.md)。
 
 自有 C++、Proto、HTTP、SDK 和配置字段不含单位后缀。物理量的单位在字段注释中声明；
 容量采用 Size/size 名称并以字节计数，整数期限和保留期以毫秒计数，CLI `--timeout` 仍按秒接收。
@@ -18,12 +18,12 @@
 ```bash
 ./scripts/build.sh debug
 ./scripts/build.sh release
-./scripts/run_tests.sh debug -- --parallel 4
-./scripts/run_tests.sh release --suite fast_acoustic
-./scripts/run_tests.sh debug --list --suite system
+python3 scripts/run_tests.py debug -- --parallel 4
+python3 scripts/run_tests.py release --suite fast_acoustic
+python3 scripts/run_tests.py debug --list --suite system
 python3 scripts/ci/check-target-dependencies.py --build-dir build/debug
-./scripts/verify.sh format <本次修改的手写文件>
-./scripts/verify.sh tidy --mode debug <本次修改的编译单元>
+python3 scripts/verify.py format <本次修改的手写文件>
+python3 scripts/verify.py tidy --mode debug <本次修改的编译单元>
 git diff --check
 ```
 
@@ -38,6 +38,53 @@ C++17、CMake 3.16+、Ninja、Conan 2；格式与静态分析为 LLVM 18。
 层级为 unit/integration/system；all 选择全部当前注册测试。
 多 suite 取并集，再与 regex 取交集；未知选择和空命中报错，不算通过。
 
+### 依赖、开发与静态库工具
+
+依赖准备、全量缓存中转和入库源码分发统一由 `scripts/build/dependencies.py` 提供：
+
+```bash
+python3 scripts/build/dependencies.py prepare
+python3 scripts/build/dependencies.py source-cache release amd64
+python3 scripts/build/dependencies.py offline-bundle --conan-home /path/to/prepared-cache
+python3 scripts/build/dependencies.py version
+```
+
+`source-cache` 会编译并保存 recipe/source/binary 全量缓存；`offline-bundle` 从已准备缓存生成受控
+recipe/source 分发，不联网编译、不携带 binary。默认构建自动调用准备流程，无需手工重复登记。
+
+源码开发使用统一前台启动器；模式默认 debug，Platform 可使用仓库默认配置，插件必须显式提供实例配置：
+
+```bash
+source scripts/dev/setup-host-env.sh debug
+./scripts/dev/run.sh dcp_platform
+./scripts/dev/run.sh dcp_platform release /path/to/platform.yaml
+./scripts/dev/run.sh dcp_plugin_acoustic /path/to/acoustic.yaml
+./scripts/dev/run.sh dcp_plugin_model release /path/to/model.yaml
+```
+
+启动器准备运行库环境并进入 runtime/，相对配置在切换目录前解析；只创建 logs/data/run，
+保留已有文件和链接，不扫描算法包、不登记数据库、不重启进程。安装后批量运维按明确实例名调用 `dcpctl`。
+
+Schema 8 规则、静态库生成和发布登记集中在 `scripts/deploy/plugin_registry.py`；原子生成/更新与既存库登记
+保留各自事务，登记描述必须来自真实产物检查：
+
+```bash
+python3 scripts/deploy/plugin_registry.py generate --schema resources/db/plugin_schema.sql \
+  --catalog-manifest config/plugin_catalogs.json --output runtime/db/plugin.db
+python3 scripts/deploy/plugin_registry.py register --database runtime/db/plugin.db --descriptor checked-package.json
+```
+
+插件链路专项验证直接组合正式入口；需要全部 Debug 回归时将中间测试命令替换为 `run_tests.py debug`：
+
+```bash
+./scripts/build.sh debug
+./scripts/run_tests.py debug --suite plugin_framework --suite model --suite platform \
+  --regex 'plugin|model|execution|node_|task_|application|combined'
+python3 scripts/ci/check-target-dependencies.py --build-dir build/debug
+```
+
+跨 Debug/Release 的完整质量检查使用 `./scripts/verify.py full`，打包使用 `./scripts/build/package.py release`。
+
 ## 2. 运行与源码
 
 统一节点的迁移入口：
@@ -45,7 +92,7 @@ C++17、CMake 3.16+、Ninja、Conan 2；格式与静态分析为 LLVM 18。
 ```bash
 ./scripts/build.sh debug
 build/debug/bin/dcp_platform --config=config/platform.yaml
-./scripts/run_tests.sh debug --suite platform
+python3 scripts/run_tests.py debug --suite platform
 ```
 
 `platform.role` 选择 combined/control/execution。combined 同时提供 HTTP 和插件登记，
@@ -307,6 +354,15 @@ cstr 输出必须可用 free 释放。外部模型可能没有协作停止检查
 
 静态 `db/plugin.db` 为格式 8，只读身份解析；运行 `data/platform_runtime_v8.db` 为格式 8 单向投影。
 Model 目录由 config/plugin_catalogs.json 显式列出的权威 JSON 导入全部 14 条记录；构建与安装共用事务规则。
+清单的 `catalogs` 数组支持多个同目录 JSON 文件，CMake 安装与数据库导入共用 `plugin_registry.catalog_paths`
+解析，紧凑写在同一行也可使用。多源写法示例：
+
+```json
+{"catalogs": ["PROPOGATION.json", "MODEL_EXTRA.json"]}
+```
+
+`MODEL_EXTRA.json` 是示意文件名，实际增加来源时须先准备同目录中的权威文件并显式加入清单；
+当前清单仍只使用 `PROPOGATION.json`。文件名和归一化组合键均不得重复，不扫描其他 JSON。
 组合键 function_type + id 形成逻辑身份，名称不参与选择，保留 propogation 拼写。
 静态身份和发布没有 enabled；enabled_operations 属于一次运行实例的能力策略。
 worker_runtime保存准确节点身份，plugin_runtime保存插件UUID/端点/名称、完整发布与启用子集，
@@ -326,12 +382,12 @@ converged 表示当前权威变化已成功投影，两者不能互相替代。�
 一次同步 POST 直接返回完整 BTL1，失败使用第4节错误合同，不提供状态/下载/取消接口或业务响应头。
 非法物理参数在同次响应返回400，完整发布后的200才表示计算成功。
 
-普通消费者与部署示例在 examples/FastAcoustic，不依赖 DCP 库或 protobuf，也没有独立 SDK。
+普通消费者与部署示例在源码仓库 examples/FastAcoustic，不依赖 DCP 库或 protobuf，也没有独立 SDK。
 Global 新内存 FastAcoustic 重载与方位共享窗口属于后续阶段，本轮不修改 Global。
 插件支持 Coherent/Incoherent/SemiCoherent TL、垂直阵与粗糙海面；RAM/KRAKENC 留在原调用端。
 旧声学业务协议、solve_section 和 plan+task/PB 正文不进入新操作；当前 HTTP calculate 使用原始物理 JSON。
 
-实例示例 conf/plugins/acoustic/example.yaml 仅暴露部署字段：instance_name、plugin_db、三个 endpoint、
+实例模板 conf/plugins/acoustic/plugin.yaml 仅暴露部署字段：instance_name、plugin_db、三个 endpoint、
 solver_threads（默认1，允许1–8）、payload_directory、log_file、snapshot_directory，以及 logging.level/console 诊断选择。
 单操作和 max_running=1、工作256MiB、执行120s/停止5s、传输预算及快照开启/队列64MiB/磁盘1GiB/保留1h
 都在代码中定义，不接受 YAML/CLI 覆盖。删除旧 enabled_operations、max_*、rpc_threads、solver_work_size、
@@ -349,27 +405,67 @@ HTTP 单正文应用上限 64 MiB、接收预留与 DCP 正文处理预算 256 M
 ## 7. 发布包、安装与控制
 
 ```bash
-./scripts/build/package.sh release
+python3 scripts/build/package.py release
 # 省略模式也使用 release，旧 platform/plugin 分包入口不再接受
 ```
 
 唯一产物位于 build/dist，形如 `dcp-1.6.1-linux-x86_64-release.tar.gz`，同时生成 SHA-256 文件。
-完整索引下保留 platform/acoustic/model 三个组件，校验构建信息、组件摘要和共享资产一致性。
-组件记录目标架构、C++ ABI、最低 glibc/GLIBCXX/CXXABI、文件摘要及相对链接；不携带用户环境数据。
-运行依赖闭包放在组件私有 lib 中，相对 RPATH 不要求配置全局 LD_LIBRARY_PATH。
+格式 4 的根索引 `package.json` 独占构建信息和完整文件清单，包括文件摘要、权限与相对链接，
+并保存 platform/acoustic/model 三个组件索引，校验组件摘要和共享资产一致性。
+格式 2 的 `manifests/{platform,acoustic,model}.json` 仅保存组件名、所需文件的路径字符串列表及必要插件定位、登记字段，
+从根索引取得构建信息和文件校验信息。文件正文统一保存在 `bin/`、`lib/`、`tools/`、`conf/`、`share/` 下，
+公共部署工具和运行库只保留一份，不另外交付构建元数据文件，也不携带用户环境数据。
+安装器兼容旧格式 2/3 的全量包；安装后的组件清单仅记录组件名、实际文件归属与插件定位，
+不保存 build、registration 或 ABI 信息。
+`lib/` 仅包含正式程序和随包运维工具所需的运行依赖闭包，实体库权限为 `0755`，保留真实版本文件、运行必需的
+SONAME 相对软链接与 RPATH；例如 `libfmt.so.10 -> libfmt.so.10.2.1`，仅有一份正文，不补开发链接使用的无版本
+别名。不要求配置全局 LD_LIBRARY_PATH。包内 `bin/sqlite3` 是 Conan 受控依赖提供的原生 CLI，
+通过 `$ORIGIN/../lib` 的 DT_RPATH 与正式程序共用唯一的 `lib/libsqlite3.so`，用于生产环境数据库查询。
+运行包保留 `conf/platform.yaml`、声学与 Model 实例模板，以及初装、组件重装所需的 Schema/catalog。
+源码模板为 `config/plugins/{acoustic,model}/plugin.yaml`，包内为 `conf/plugins/{acoustic,model}/plugin.yaml`；
+模板不计入实例，实例使用 `acoustic_node01.yaml` 等唯一名称。已有 `example.yaml` 仍按旧模板兼容处理。
+角色变更通过原生配置工具修改并校验当前配置，不交付额外角色配置模板。
+开发文档、examples/FastAcoustic、外部原核源码快照、补丁、SourceManifest 和旧数据库迁移工具/数据保留在源码仓库。
+安装包不交付 `share/licenses/`，源码与依赖缓存中的许可原文保留。
+Release 对安装副本移除非必需符号，Debug 保留调试信息；不修改构建产物或 Conan 缓存。
+打包需要 `patchelf`，支持 PATH 中的工具或工作区 `build/package-tools/usr/bin/patchelf` 缓存；
+该工具仅用于安装副本的 ELF 路径处理，不进入安装包，也不修改宿主系统。
+打包默认显示组件进度和唯一资产数量、归档大小，逐文件详情见 `build/<mode>/package-install-<component>.log`；
+失败时显示日志位置和错误尾部。
 目标平台以 CMAKE_SYSTEM_PROCESSOR 为准；目前实际验收环境为 Linux x86_64/GCC 15.2。
 
-从解包目录安装，prefix 是完整安装根：
+从解包目录安装，`--prefix` 是安装父目录，默认 `/opt`；实际安装到其下的 `dcp/`，
+例如 `--prefix /custom` 对应 `/custom/dcp`：
 
 ```bash
-./install.sh --prefix /opt/dcp
-/opt/dcp/bin/dcpctl watchdog status
-/opt/dcp/bin/dcpctl role show
-/opt/dcp/bin/dcpctl plugin verify acoustic_node01
-/opt/dcp/bin/dcpctl status all --format=json
+sudo ./install.sh --prefix /opt
+dcpctl watchdog status
+dcpctl role show
+dcpctl plugin verify acoustic_node01
+dcpctl status all --format=json
+/opt/dcp/bin/sqlite3 -readonly /opt/dcp/db/plugin.db '.tables'
 # 不配置 systemd 或开机启动时，显式选择 manual，仍运行同一看门狗
-# ./install.sh --prefix /path/to/dcp --service-manager manual
+# ./install.sh --prefix /path/to/parent --service-manager manual
 ```
+
+根 `install.sh` 是唯一安装入口；安装后的卸载、启停、组件维护和实例管理使用 `bin/dcpctl`。
+root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 root 默认创建 `~/.local/bin/dcpctl`，
+可用 `--command-dir <目录>` 定制入口位置。已有其他程序或指向其他安装根的入口会触发冲突错误，升级沿用已有入口。
+`dcpctl` 解析自身软链接以定位实际安装根，入口目录位于 PATH 时可直接调用。
+运行包不再提供 `uninstall.sh`、`bin/start.sh`、`bin/stop.sh` 或 `register-plugin.py` 等重复入口。
+生产数据库查看使用 `bin/sqlite3 -readonly <数据库路径>`；实时实例与租约仍以 PluginDirectory 为准，
+`data/platform_runtime_v8.db` 只提供非权威运维投影。
+
+`bin/dcpctl` 同时承载交互命令和 `watchdog run` 前台监督入口，systemd 与 manual 使用同一装配。
+`tools/` 是安装和运维命令共用的五个实现模块：
+
+| 文件 | 职责 |
+|---|---|
+| component_manager.py | 文件、共享资产、组件清单及 Model 包导入的事务 |
+| deployment_state.py | 安装意图、资产访问与 PID 身份的共享规则；各持久结构保持独立 |
+| plugin_registry.py | 静态身份目录导入与不可变发布登记 |
+| process_control.py | 命令/配置/状态处理、部署维护编排与看门狗装配 |
+| watchdog.py | 常驻进程监督、本地 IPC、退出回收与有限重启；配置和维护行为由装配注入 |
 
 首次默认安装全部组件、选择 combined，生成并启用 acoustic_node01，使用现有默认端口；端口冲突明确失败。
 Model 宿主已安装，但未配置实际模型时显示待导入，不启动空实例。systemd 模式要求 root，安装器创建、
@@ -396,7 +492,8 @@ role set 使用现有 yaml-cpp 配置读取及校验生成候选；在线时先�
 未指定 --service-manager 时升级沿用已有管理方式；显式 systemd→manual 只停用属于当前安装根的看门狗服务。
 组件定向维护由在线看门狗暂停对应实例重启，确认实际退出后提交文件事务；离线仍检查遗留受管进程。
 重装必须显式提供与当前完整包身份、架构、构建模式匹配的 source，不自动下载或缓存完整包。
-`manifests/<组件>.json` 记录文件所有者，`.dcp-installation.json` 保存完整包身份、服务管理方式、启用/卸载意图。
+安装后的 `manifests/<组件>.json` 记录实际文件所有者、文件校验信息和插件定位；源包构建与登记信息用于安装校验，
+不重复存入已安装清单。`.dcp-installation.json` 保存完整包身份、服务管理方式、启用/卸载意图。
 文件、清单、静态登记及管理意图采用同一可回滚事务；共享资产变化要求全部既有所有者参与且内容/权限一致。
 维护事务使用 .dcp-lifecycle.lock，客户端不持该锁等待看门狗 IPC。
 配置保留，新模板写 `.new`；手工修改的自有文件保留。数据库、环境数据、models、日志和 run 均保留。
@@ -433,7 +530,8 @@ systemd 最终回收本服务 cgroup 的残留，manual 不提供对看门狗自
 
 平台没有调用者认证；实例 UUID 用于代际隔离，不是安全凭证。网络访问控制由部署环境提供。
 Platform 与插件的公共及内部 RPC v10 要整套切换；当前 HTTP v4，静态格式 8，不能与旧宿主/旧 RPC 混用。
-旧静态库使用 migrate-plugin-db.py 从 schema 7 事务迁移到 8；--check-only 在副本演练，未知 Model 站点身份要求显式组合映射。升级前停止静态库写入并保留备份。
+旧静态库使用源码仓库的 `scripts/deploy/migrate-plugin-db.py` 从 schema 7 事务迁移到 8；`--check-only` 在副本演练，
+未知 Model 站点身份要求显式组合映射。迁移工具和历史迁移数据不进入运行包，升级前停止静态库写入并保留备份。
 首期 Job 不持久恢复，控制节点重启后旧 Job 返回 404；正常 TTL 保证不覆盖磁盘故障或人工破坏。
 日志不记录完整业务 payload，关联使用 job_id/request_id/plugin_id/version/package_digest/instance_id。
 
@@ -445,22 +543,26 @@ Platform 与插件的公共及内部 RPC v10 要整套切换；当前 HTTP v4，
 
 ## 声场安装消费验收
 
-全量包内声学组件交付 share/dcp/protocol/prepared-field-protocol.md 和 examples/FastAcoustic。
+声学协议说明见源码仓库 docs/prepared-field-protocol.md，HTTP 示例见 examples/FastAcoustic，运行包只交付执行必需文件。
 普通独立消费者直接使用 HTTP/JSON 与 BTL1，不链接 DCP 或 protobuf。
 安装测试覆盖三个拓扑、静态身份、实际结果与可控停止；本轮结果见 verification.md。
 
 ## 构建依赖准备
 
-Conan 版本固定于 `conan/CONAN_VERSION`（当前 2.29.1）；所有构建、源码缓存、CI coverage 和 Docker 入口先调用 `scripts/build/prepare_dependencies.sh`，登记 brpc/1.18.0 和 Eigen 本地 recipes。该入口保留调用者的 Conan/cache/profile，不再覆盖 `CONAN_HOME`。普通构建默认通过 `.offline-env/bootstrap.sh` 校验并恢复已入库的 recipe/source 闭包，优先系统 Conan；host/build profile 按当前工具链生成，CMake 由系统准确版本提供，不额外下载工具包。设置 `DCP_USE_OFFLINE_ENV=0` 可使用调用者自己的环境。
+Conan 版本固定于 `conan/CONAN_VERSION`（当前 2.29.1）；构建、源码缓存、CI coverage 和 Docker 共用
+`scripts/build/dependencies.py prepare`，登记 brpc/1.18.0 和 Eigen 本地 recipes。该入口保留调用者的
+Conan/cache/profile，不覆盖 `CONAN_HOME`。默认构建通过 `.offline-env/bootstrap.sh` 校验并恢复受控
+recipe/source 闭包，自举已登记且核验精确 revision 后不重复导出；优先系统 Conan，host/build profile
+按当前工具链生成，CMake 由系统准确版本提供。`DCP_USE_OFFLINE_ENV=0` 使用调用者环境。
 
-仓库分发归档仅保存精确 recipe revision、补丁和完整源码，不含预编译库；清单及 SHA-256 与当前依赖图一起验收，使用方式及工具前置条件见 [.offline-env/README.md](../.offline-env/README.md)。原 `prepare_source_cache.sh` 的外部缓存中转仍保存 `*:*`（recipe/源码及二进制），仅在匹配工具链与配置时复用二进制，不替代仓库受控分发。`BUILD_TESTING=ON` 时缺少 Python/GTest 配置失败，不缩小测试集合。容器当前命令见 docker/README.md。
+仓库分发归档仅保存精确 recipe revision、补丁和完整源码，不含预编译库；清单及 SHA-256 与当前依赖图一起验收，使用方式及工具前置条件见 [.offline-env/README.md](../.offline-env/README.md)。`dependencies.py source-cache` 的外部缓存中转保存 `*:*`（recipe/源码及二进制），仅在匹配工具链与配置时复用二进制，不替代仓库受控分发。`BUILD_TESTING=ON` 时缺少 Python/GTest 配置失败，不缩小测试集合。容器当前命令见 docker/README.md。
 
 protobuf 固定为 6.33.5（protoc 33.5），brpc 与 DCP 的生成代码使用同一套编译器和运行库。
 Abseil 作为 protobuf 的传递依赖固定为 20260107.1，采用 PIC 静态库；其余已有编译型依赖默认保持共享。
 protobuf 的公共头和生成代码仍需要 Abseil 的头与链接使用要求，沿 `protobuf::libprotobuf` 和现有协议目标传播，
 不向 DCP 值目标追加 Abseil 依赖。brpc 自身的对象目标通过 `brpc_common_config` 消费同一 protobuf 目标。
 静态对象可能进入多个消费者；该配置减少独立 `libabsl*.so` 部署项，不承诺只嵌入一份实现。
-三个安装组件显式交付 Abseil 许可。升级后必须重新生成全部 Proto、重建 brpc 和正式进程，旧生成代码和二进制不能混用。
+Abseil 许可原文保留在源码与依赖缓存，安装包不交付许可目录。升级后必须重新生成全部 Proto、重建 brpc 和正式进程，旧生成代码和二进制不能混用。
 
 当前非测试 Conan 图有 15 个库包：根声明 12 个，传递引入 Abseil、fmt 和 ms-gsl；另有 GTest 测试依赖。
 protobuf 的 CMake 工具要求只用于构建，不进入运行组件。主要引入链如下：
@@ -486,7 +588,7 @@ Eigen、nlohmann_json、stduuid 和 ms-gsl 是头库，没有独立运行库需�
 | fmt、yaml-cpp | 可合入消费者；日志格式接口和 `YAML::Node` 的公共头仍需传递，不能删去 CMake 使用要求 |
 | utf8_validity | 小型纯 UTF-8 校验实现，可考虑合入 protobuf；当前 recipe 无独立开关，需定向修补后重验 |
 | zlib | 可静态合入多个消费者；实现可能重复，需对照最终体积判断收益 |
-| SQLite | 可静态合入程序；当前 sqlite3 CLI 与工具复制约定依赖共享库，须同步调整交付 |
+| SQLite | 正式程序和生产运维 sqlite3 CLI 共用一份共享库，按二者的运行依赖闭包收集 |
 | protobuf、brpc、gflags、OpenSSL、spdlog | 暂保持共享；涉及描述符、线程、标志注册、加密初始化或日志注册等进程状态，需跨动态库消费者整体评估 |
 
 Platform 在代码中统一维护 64 MiB 接收与发布广告上限；实际每插件广告取本上限与插件上限较小值。Model 输入和成功结果允许任意合法 JSON 值，宣告成功前核对结果为合法 JSON，错误文本不包装成成功的 model.json。Runtime 期限/停止通知在有界通知线程中执行，回调尾部保留真实槽位及队列额度，停止等待遵守代码中的固定期限。
@@ -499,7 +601,7 @@ Platform 在代码中统一维护 64 MiB 接收与发布广告上限；实际每
 contracts 的纯 C++ 目标包含跨 Platform/插件的业务值合同，公共 Proto 独立位于 contracts/protocol；
 共同通信在 transport，平台内部 Proto 归所属业务；FastAcoustic 的 BTL1 编码为具体插件的私有实现。
 公共 Proto 生成共用 cmake/DcpProto.cmake，每个文件只生成一次；旧声学 Proto 只属于隔离测试参考；
-公共和平台内部 RPC 均为 v10。合同测试使用 `./scripts/run_tests.sh debug --suite contracts`，
+公共和平台内部 RPC 均为 v10。合同测试使用 `python3 scripts/run_tests.py debug --suite contracts`，
 基础文件/正文测试使用 `--suite infra`，公共通信使用 `--suite transport`；先用 `--list` 确认选择非空。
 
 NodeSession 的身份、容量和心跳独立于 NodeControlClient 的地址与 RPC 参数；YAML 仅保留部署地址，心跳和通信策略由代码装配。
@@ -537,7 +639,7 @@ Platform、插件进程和运维脚本必须整套使用当前 RPC v10 和 HTTP 
 插件发现/运维投影不返回 source 或 adapter；静态包检查仍输出加载登记所需的 adapter。
 新登记 JSON 拒绝 source 字段。声学业务使用 BTL1 v1，Model 算法 ABI 保持。
 
-停止修改静态库的进程后，先对 plugin.db 执行 migrate-plugin-db.py --check-only，
+停止修改静态库的进程后，从源码仓库对 plugin.db 执行 `scripts/deploy/migrate-plugin-db.py --check-only`，
 再执行显式迁移并保存自动创建的备份；v2～v6 先按既有迁移链到 7，再执行 7→8 组合身份映射。
 7→8 保留显示、适配器、外部名称/版本、NULL 或已绑定摘要及摘要不可覆盖规则，删除静态 enabled。
 未知 Model 身份通过 `--identity-map` 提供 function_type + id；未知映射、组合或摘要冲突均拒绝，失败保留原库。

@@ -1,5 +1,5 @@
 plugin_id: model.propogation.1
-# 路径相对 DCP 安装根；将 example.yaml 复制为唯一实例名的 YAML 后调整端点。
+# 路径相对 DCP 安装根；将 plugin.yaml 复制为唯一实例名的 YAML 后调整端点。
 instance_name: model_node01
 plugin_db: db/plugin.db
 listen_endpoint: 127.0.0.1:8740

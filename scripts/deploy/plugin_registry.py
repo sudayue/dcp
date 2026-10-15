@@ -1,9 +1,14 @@
 """Schema v8 静态目录的值校验、权威 JSON 导入与摘要绑定。"""
+import argparse
+from contextlib import closing
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
 import uuid
+import sys
+import tempfile
 
 CURRENT_SCHEMA_VERSION = 8
 
@@ -224,3 +229,93 @@ def register_release(connection, descriptor):
         return changed
     connection.execute("UPDATE plugin_release SET package_digest=?,external_name=?,external_version=? WHERE plugin_id=? AND version=?", (*release[2:], *release[:2]))
     return True
+
+
+def fsync_file(path):
+    with open(path, "rb") as stream:
+        os.fsync(stream.fileno())
+
+
+def fsync_directory(path):
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def generate(schema_path, catalog_manifest, output_path, manifests=()):
+    schema_sql = Path(schema_path).read_text(encoding="utf-8")
+    output = Path(output_path).absolute()
+    if output.is_symlink() or (output.exists() and not output.is_file()):
+        raise RegistryError("输出静态库必须为普通文件")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=".plugin_db_v8_", suffix=".tmp", dir=output.parent)
+    os.close(descriptor)
+    try:
+        with sqlite3.connect(temporary) as connection:
+            connection.execute("PRAGMA foreign_keys=ON")
+            if output.exists():
+                with sqlite3.connect(output.as_uri() + "?mode=ro", uri=True) as source:
+                    source.backup(connection)
+                validate_registry(connection)
+            else:
+                connection.executescript(schema_sql)
+            import_catalogs(connection, catalog_paths(catalog_manifest))
+            for manifest in manifests:
+                document = json.loads(Path(manifest).read_text(encoding="utf-8"))
+                register_release(connection, document.get("registration", document))
+            validate_registry(connection)
+        fsync_file(temporary)
+        os.replace(temporary, output)
+        fsync_directory(output.parent)
+    finally:
+        if os.path.exists(temporary):
+            os.remove(temporary)
+
+def register(database, descriptor_path):
+    """只修改现存目录，绑定实际包描述；相同发布的不同正文不得覆盖。"""
+    path = Path(descriptor_path)
+    if path.stat().st_size > 1024 * 1024:
+        raise RegistryError("包登记描述超过 1 MiB")
+    descriptor = json.loads(path.read_text(encoding="utf-8"))
+    uri = Path(database).resolve().as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True)) as connection, connection:
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute("BEGIN IMMEDIATE")
+        validate_registry(connection)
+        changed = register_release(connection, descriptor)
+        if changed:
+            connection.commit()
+        else:
+            connection.rollback()
+    return changed
+
+
+def main():
+    parser = argparse.ArgumentParser(description="生成或显式登记 DCP Schema v8 静态目录")
+    commands = parser.add_subparsers(dest="action", required=True)
+    generation = commands.add_parser("generate", help="原子生成目录并保留已有发布绑定")
+    generation.add_argument("--schema", required=True)
+    generation.add_argument("--catalog-manifest", required=True)
+    generation.add_argument("--manifest", action="append", default=[])
+    generation.add_argument("--output", required=True)
+    registration = commands.add_parser("register", help="将实际包描述绑定到现有目录")
+    registration.add_argument("--database", required=True)
+    registration.add_argument("--descriptor", required=True)
+    args = parser.parse_args()
+    try:
+        if args.action == "generate":
+            generate(args.schema, args.catalog_manifest, args.output, args.manifest)
+            print(f"plugin.db Schema v8 生成成功: {args.output}；权威目录身份已导入，实际包摘要由组件/包显式绑定")
+        else:
+            changed = register(args.database, args.descriptor)
+            print("插件包登记完成" if changed else "插件包已经登记，内容一致")
+    except (OSError, sqlite3.Error, RegistryError, ValueError, KeyError, TypeError) as error:
+        print(f"错误: plugin.db {args.action} 失败: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

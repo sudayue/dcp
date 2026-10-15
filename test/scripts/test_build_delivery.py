@@ -2,7 +2,9 @@
 """构建准备、版本、必需测试依赖与正式容器入口的失败合同。"""
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -127,7 +129,7 @@ class BuildDeliveryTest(unittest.TestCase):
             checker.verify_consumer(consumer)
 
     def prepare_bootstrap(self):
-        for name in ["scripts/build/prepare_dependencies.sh", "conan/CONAN_VERSION"]:
+        for name in ["scripts/build/dependencies.py", "conan/CONAN_VERSION"]:
             target = self.root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, target)
@@ -149,7 +151,7 @@ class BuildDeliveryTest(unittest.TestCase):
                         DCP_USE_OFFLINE_ENV="0", RECORD=str(self.root / "calls.jsonl"))
 
     def bootstrap(self):
-        return subprocess.run(["bash", str(self.root / "scripts/build/prepare_dependencies.sh")],
+        return subprocess.run([sys.executable, str(self.root / "scripts/build/dependencies.py"), "prepare"],
                               env=self.env, capture_output=True, text=True)
 
     def calls(self):
@@ -183,15 +185,13 @@ class BuildDeliveryTest(unittest.TestCase):
 
     def test_source_cache_keeps_binary_selection_and_version_filename(self):
         self.prepare_bootstrap()
-        for name in ["prepare_source_cache.sh", "read_version.py"]:
-            shutil.copy2(ROOT / "scripts/build" / name, self.root / "scripts/build" / name)
         (self.root / "VERSION").write_text("2.2.0\n")
         binary = self.root / "bin/conan"
         with binary.open("a") as output:
             output.write('if sys.argv[1:3] == ["cache", "save"]:\n'
                          ' from pathlib import Path\n'
                          ' Path(next(a.split("=", 1)[1] for a in sys.argv if a.startswith("--file="))).write_bytes(b"fixture")\n')
-        result = subprocess.run(["bash", str(self.root / "scripts/build/prepare_source_cache.sh")],
+        result = subprocess.run([sys.executable, str(self.root / "scripts/build/dependencies.py"), "source-cache"],
                                 env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         save = [call for call in self.calls() if call[:2] == ["cache", "save"]]
@@ -212,7 +212,7 @@ class BuildDeliveryTest(unittest.TestCase):
         self.assertNotEqual(rejected.returncode, 0)
 
     def test_version_uses_version_file_and_rejects_empty_or_expression(self):
-        reader = load_module("dcp_read_version", ROOT / "scripts/build/read_version.py")
+        reader = load_module("dcp_dependencies_version", ROOT / "scripts/build/dependencies.py")
         (self.root / "conanfile.py").write_text("version = _read_version()")
         (self.root / "VERSION").write_text("2.2.0\n")
         self.assertEqual(reader.read_version(self.root), "2.2.0")
@@ -220,6 +220,83 @@ class BuildDeliveryTest(unittest.TestCase):
             (self.root / "VERSION").write_text(value)
             with self.assertRaises(ValueError):
                 reader.read_version(self.root)
+
+    def test_source_cache_failure_stops_and_preserves_preparation_directory(self):
+        self.prepare_bootstrap()
+        (self.root / "VERSION").write_text("2.2.0\n")
+        marker = self.root / "build/cache-prep/preserve-on-failure"
+        marker.parent.mkdir(parents=True)
+        marker.write_text("保留失败现场")
+        for failure, selection in (("install", str(self.root)), ("save", "save")):
+            with self.subTest(failure=failure):
+                self.env["FAIL_RECIPE"] = selection
+                (self.root / "calls.jsonl").unlink(missing_ok=True)
+                result = subprocess.run(
+                    [sys.executable, str(self.root / "scripts/build/dependencies.py"),
+                     "source-cache", "debug", "aarch64"], env=self.env, capture_output=True, text=True
+                )
+                self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+                install = next(call for call in self.calls() if call[0] == "install")
+                self.assertIn("build_type=Debug", install)
+                self.assertIn(f"-pr={self.root / 'conan/profiles/aarch64'}", install)
+                self.assertIn("--build=*", install)
+                if failure == "install":
+                    self.assertFalse(any(call[:2] == ["cache", "save"] for call in self.calls()))
+                self.assertEqual(marker.read_text(), "保留失败现场")
+                self.assertEqual(list((self.root / ".cache/source").iterdir()), [])
+
+    def test_dependencies_cli_selects_one_operation_and_rejects_incomplete_input(self):
+        dependencies = load_module("dcp_dependencies_cli", ROOT / "scripts/build/dependencies.py")
+        with mock.patch.object(dependencies, "ROOT", self.root), \
+             mock.patch.object(dependencies, "prepare_dependencies") as prepare, \
+             mock.patch.object(dependencies, "prepare_source_cache") as source, \
+             mock.patch.object(dependencies, "prepare_bundle") as bundle:
+            self.assertEqual(dependencies.main(["prepare", "--conan", "/selected/conan"]), 0)
+            prepare.assert_called_once_with(self.root, "/selected/conan")
+            source.assert_not_called()
+            bundle.assert_not_called()
+            self.assertEqual(dependencies.main(["source-cache", "DEBUG", "aarch64"]), 0)
+            source.assert_called_once_with(self.root, "debug", "aarch64")
+            self.assertEqual(dependencies.main(["offline-bundle", "--conan-home", "/prepared/cache"]), 0)
+            bundle.assert_called_once_with(self.root, Path("/prepared/cache"), "conan")
+            prepare.reset_mock()
+            source.reset_mock()
+            bundle.reset_mock()
+            for arguments in ([], ["unknown"], ["source-cache", "prod"],
+                              ["source-cache", "release", "unknown"], ["offline-bundle"]):
+                with self.subTest(arguments=arguments), contextlib.redirect_stderr(io.StringIO()), \
+                     self.assertRaises(SystemExit) as error:
+                    dependencies.main(arguments)
+                self.assertEqual(error.exception.code, 2)
+            prepare.assert_not_called()
+            source.assert_not_called()
+            bundle.assert_not_called()
+            (self.root / "VERSION").write_text("2.2.0\n")
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(dependencies.main(["version"]), 0)
+            self.assertEqual(output.getvalue(), "2.2.0\n")
+            prepare.assert_not_called()
+            source.assert_not_called()
+            bundle.assert_not_called()
+
+    def test_package_cli_keeps_modes_and_rejects_invalid_arguments_before_packaging(self):
+        package = load_module("dcp_package_cli", ROOT / "scripts/build/package.py")
+        with mock.patch.object(package, "package") as package_action:
+            for arguments, mode in (([], "release"), (["debug"], "debug"), (["release"], "release")):
+                with self.subTest(arguments=arguments):
+                    self.assertEqual(package.main(arguments), 0)
+                    package_action.assert_called_once_with(mode)
+                    package_action.reset_mock()
+            for arguments, status in ((["-h"], 0), (["--help"], 0), (["debug", "extra"], 2),
+                                      (["platform", "release"], 2), (["plugin", "acoustic", "release"], 2),
+                                      (["unknown"], 2), (["--unknown"], 2)):
+                output = io.StringIO()
+                with self.subTest(arguments=arguments), contextlib.redirect_stdout(output), \
+                     contextlib.redirect_stderr(output):
+                    self.assertEqual(package.main(arguments), status)
+                self.assertIn("用法" if status == 0 else "错误", output.getvalue())
+                package_action.assert_not_called()
 
     def test_plugin_entrypoint_executes_formal_binary_with_config_and_working_root(self):
         config = self.root / "instance.yaml"
@@ -291,7 +368,7 @@ class BuildOutputTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="dcp-build-output-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        for name in ("scripts/build.sh", "scripts/build/prepare_dependencies.sh", "conan/CONAN_VERSION"):
+        for name in ("scripts/build.sh", "scripts/build/dependencies.py", "conan/CONAN_VERSION"):
             target = self.root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, target)
@@ -360,6 +437,7 @@ else:
         for warning in ("CONAN_WARNING_export", "CONAN_WARNING_install", "DEPENDENCY_COMPILER_WARNING",
                         "CMAKE_CONFIGURE_WARNING", "CMAKE_BUILD_WARNING"):
             self.assertIn(warning, output)
+        self.assertEqual(sum(call["arguments"][:1] == ["export"] for call in self.calls()), 2)
         self.assertTrue(all(call["conan_level"] == "warning" for call in self.calls()))
         log = (self.root / "build/debug/conan-install.log").read_text()
         self.assertIn("CONAN_WARNING_install", log)
@@ -407,18 +485,30 @@ else:
                              'export DCP_OFFLINE=1\n'
                              'export DCP_CONAN_HOST_PROFILE="${CONAN_HOME}/profiles/dcp-offline"\n'
                              'export DCP_CONAN_BUILD_PROFILE="${CONAN_HOME}/profiles/dcp-offline"\n'
-                             'printf \'%s\\n\' \'{"tool":"bootstrap"}\' >> "${BUILD_OUTPUT_CALLS}"\n')
+                             'printf \'%s\\n\' \'{"tool":"bootstrap"}\' >> "${BUILD_OUTPUT_CALLS}"\n'
+                             'python3 "${ROOT_DIR}/scripts/build/dependencies.py" prepare\n')
         self.env["DCP_USE_OFFLINE_ENV"] = "1"
         self.assertFalse((bootstrap.parent / "conan-home-v2").exists())
         result = self.run_build()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = self.calls()
         self.assertEqual(calls[0]["tool"], "bootstrap")
+        self.assertEqual(sum(call.get("arguments", [])[:1] == ["export"] for call in calls), 2)
         install = next(call for call in calls if call.get("arguments", [])[:1] == ["install"])
         profile = bootstrap.parent / "conan-home-v2/profiles/dcp-offline"
         self.assertIn("--no-remote", install["arguments"])
         self.assertIn(f"-pr:h={profile}", install["arguments"])
         self.assertIn(f"-pr:b={profile}", install["arguments"])
+
+    def test_explicit_cache_restore_registers_recipes_once_after_restore(self):
+        cache = self.root / "dependencies.tgz"
+        cache.touch()
+        self.env["DCP_USE_OFFLINE_ENV"] = "1"
+        result = self.run_build("--cache-restore", str(cache))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        conan = [call["arguments"] for call in self.calls() if call["tool"] == "conan"]
+        self.assertEqual([arguments[0] for arguments in conan], ["cache", "export", "export", "install"])
+        self.assertEqual(conan[0], ["cache", "restore", str(cache)])
 
     def test_build_parallelism_applies_to_dependencies_and_project(self):
         self.env["DCP_BUILD_JOBS"] = "3"

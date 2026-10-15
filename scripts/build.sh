@@ -31,7 +31,7 @@ usage() {
 
 说明:
   默认只显示阶段提示、编译进度、告警和错误；Conan 输出保存在 build/<mode>/conan-install.log。
-  测试由 scripts/run_tests.sh 按所选范围增量编译后执行。
+  测试由 scripts/run_tests.py 按所选范围增量编译后执行。
   prod 模式与 release 等同，额外关闭 BUILD_TESTING 并添加 -pthread 链接标志。
   默认从仓库受控源码包离线构建依赖，优先使用系统 Conan 2.29.1。
   没有匹配系统 Conan 时，可在 Linux x86_64 用已入库 wheels 恢复 Conan。
@@ -172,7 +172,10 @@ if ! command -v conan &> /dev/null; then
 fi
 
 echo "=== Conan 模式：安装依赖 (arch=${DCP_ARCH}) ==="
-source "${ROOT_DIR}/scripts/build/prepare_dependencies.sh"
+# 默认自举已登记并核验精确 recipe revision；其他路径在 cache 恢复后登记一次。
+if [[ "${DCP_USE_OFFLINE_ENV:-1}" != "1" || -n "${CACHE_RESTORE_FILE}" ]]; then
+    python3 "${ROOT_DIR}/scripts/build/dependencies.py" prepare
+fi
 # 离线模式：--cache-restore 或 DCP_OFFLINE=1 时添加 --no-remote
 CONAN_INSTALL_EXTRA=""
 if [[ -n "${CACHE_RESTORE_FILE}" ]] || [[ "${DCP_OFFLINE:-0}" == "1" ]]; then

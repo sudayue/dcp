@@ -86,7 +86,7 @@ def run(args):
             connection.executescript((ROOT / "resources/db/plugin_schema.sql").read_text())
         metadata = root / "descriptor.json"
         metadata.write_text(json.dumps(descriptor), encoding="utf-8")
-        checked(["python3", ROOT / "scripts/deploy/register-plugin.py", "--database", database,
+        checked(["python3", ROOT / "scripts/deploy/plugin_registry.py", "register", "--database", database,
                  "--descriptor", metadata], root)
         verified = json.loads(checked([plugin, "--verify", f"--plugin_db={database}"], root))
         assert verified["valid"] and verified["package_digest"] == digest

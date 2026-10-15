@@ -13,8 +13,8 @@ COPY ${CACHE_FILE} /tmp/dcp_cache.tgz
 RUN conan cache restore /tmp/dcp_cache.tgz && rm /tmp/dcp_cache.tgz
 COPY VERSION conanfile.py ./
 COPY conan/ conan/
-COPY scripts/build/prepare_dependencies.sh scripts/build/prepare_dependencies.sh
-RUN ./scripts/build/prepare_dependencies.sh \
+COPY scripts/build/dependencies.py scripts/build/dependencies.py
+RUN python3 scripts/build/dependencies.py prepare \
     && case "$(uname -m)" in x86_64) profile=amd64 ;; aarch64) profile=aarch64 ;; *) exit 1 ;; esac \
     && conan install . -of=build/release -s build_type=Release -pr=default \
        -pr="conan/profiles/${profile}" --build=missing --no-remote

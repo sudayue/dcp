@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
 """独立监督 Platform 和插件；本地 IPC 只承载运维命令，不接管计算或重放任务。"""
 
-import argparse
 import asyncio
 from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import fcntl
-import importlib
-import inspect
 import json
 import math
 import os
@@ -20,8 +17,7 @@ import struct
 import sys
 import time
 
-from component_manager import lifecycle_lock, write_json
-from process_record import ProcessRecord, process_stat
+from deployment_state import ProcessRecord, lifecycle_lock, process_stat, write_json
 
 kRequestLimit = 64 * 1024
 kPhaseTimeout = 60.0
@@ -86,31 +82,6 @@ def notify_systemd(message):
         channel.sendto(message.encode(), address)
 
 
-def default_state_reader(prefix):
-    """安装状态的维护入口由安装工具提供，daemon 不建立另一份启用配置。"""
-    state = importlib.import_module("installation_state")
-    selected = state.load_state(prefix)
-    # 启用意图可以在组件卸载后保留；实际启动只选择仍有组件清单的实例。
-    from deployment_control import configured_instances
-    available = configured_instances(prefix)
-    selected["available_instances"] = sorted(available)
-    selected["enabled_instances"] = [name for name in selected["enabled_instances"] if name in available]
-    return selected
-
-
-def default_target_resolver(prefix, kind, name):
-    # CLI 导入 request 不会在模块加载时再次导入自身。
-    return importlib.import_module("process_control").target(prefix, kind, name)
-
-
-async def default_operation_handler(supervisor, operation, arguments):
-    handler = getattr(importlib.import_module("process_control"), "handle_watchdog_operation", None)
-    if handler is None:
-        raise WatchdogError("看门狗不支持此运维操作", "invalid_argument")
-    result = handler(supervisor, operation, arguments)
-    return await result if inspect.isawaitable(result) else result
-
-
 @dataclass
 class ChildProcess:
     """期望运行与实际进程分别表达；进程记录只覆盖同一次被监督的子进程。"""
@@ -134,11 +105,11 @@ class ChildProcess:
 class Watchdog:
     """单个事件循环拥有子进程状态；变更串行，status 不等待长时间排空。"""
 
-    def __init__(self, prefix, state_reader=None, target_resolver=None, operation_handler=None):
+    def __init__(self, prefix, state_reader, target_resolver, operation_handler=None):
         self.prefix = Path(prefix).resolve()
-        self._state_reader = state_reader or default_state_reader
-        self._target_resolver = target_resolver or default_target_resolver
-        self._operation_handler = operation_handler or default_operation_handler
+        self._state_reader = state_reader
+        self._target_resolver = target_resolver
+        self._operation_handler = operation_handler
         self._children = {"platform": ChildProcess("platform", "platform")}
         self._enabled_instances = set()
         self._available_instances = None
@@ -403,6 +374,8 @@ class Watchdog:
             if self._closing.is_set():
                 raise WatchdogError("看门狗正在停止", "busy")
             if operation in {"plugin_import", "plugin_verify", "role_show", "plugin_list"}:
+                if self._operation_handler is None:
+                    raise WatchdogError("看门狗不支持此运维操作", "invalid_argument")
                 return await self._operation_handler(self, operation, arguments)
             async with self._supervision_lock:
                 if self._closing.is_set():
@@ -412,6 +385,8 @@ class Watchdog:
     async def _handle_process_operation(self, operation, arguments):
         """调用方同时拥有用户命令顺序与进程代次变更权。"""
         if operation not in {"start", "stop", "restart"}:
+            if self._operation_handler is None:
+                raise WatchdogError("看门狗不支持此运维操作", "invalid_argument")
             return await self._operation_handler(self, operation, arguments)
         kind = arguments.get("kind", "all")
         name = arguments.get("name")
@@ -808,27 +783,3 @@ class Watchdog:
         if self._closing.is_set():
             raise WatchdogError("项目恢复被停止", "stopping")
         await self._start_child(child, deadline)
-
-
-async def run(prefix):
-    supervisor = Watchdog(prefix)
-    loop = asyncio.get_running_loop()
-    for signum in (signal.SIGTERM, signal.SIGINT):
-        loop.add_signal_handler(signum, supervisor.shutdown)
-    await supervisor.serve()
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--prefix", required=True, type=Path)
-    arguments = parser.parse_args()
-    try:
-        asyncio.run(run(arguments.prefix))
-    except (OSError, ValueError, RuntimeError) as error:
-        print("错误：看门狗运行失败：" + str(error), file=sys.stderr)
-        return 1
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

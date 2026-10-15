@@ -4,7 +4,9 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import socket
 import subprocess
@@ -38,14 +40,14 @@ def ports(count):
 
 
 def prepare_consumer(prefix, temporary):
-    """在安装包之外运行其 Python 示例，隔离第三方包与仓库源码。"""
+    """将仓库消费者复制到包外独立运行；最小运行包不携带开发示例。"""
     source = temporary / "consumer"
-    shutil.copytree(prefix / "examples/FastAcoustic", source)
+    shutil.copytree(ROOT / "examples/FastAcoustic", source)
     consumer = source / "HttpClientMain.py"
     assert consumer.is_file()
     assert not (source / "HttpClientMain.cpp").exists() and not (source / "CMakeLists.txt").exists()
     assert not list((prefix / "share/dcp/protocol").glob("*.proto"))
-    assert (prefix / "share/dcp/protocol/prepared-field-protocol.md").is_file()
+    assert not (prefix / "examples").exists() and not (prefix / "share/dcp/protocol").exists()
     assert not list(source.rglob("*.pb.h")) and not list(source.rglob("*.pb.cc"))
     print(execute([sys.executable, ROOT / "test/FastAcoustic/system/test_http_consumer_contract.py",
                    "--consumer", consumer], cwd=temporary, timeout=60).strip())
@@ -118,7 +120,7 @@ def run(args, temporary):
     metadata = json.loads((build / "dcp-build-metadata.json").read_text())
     prefix = temporary / "dcp"
     if not args.reuse_packages:
-        execute(["bash", ROOT / "scripts/build/package.sh", mode], cwd=ROOT, timeout=180)
+        execute([sys.executable, ROOT / "scripts/build/package.py", mode], cwd=ROOT, timeout=180)
     name = f"dcp-{metadata['version']}-linux-{metadata['arch']}-{mode}"
     archive = ROOT / "build/dist" / (name + ".tar.gz")
     expected = (archive.parent / (archive.name + ".sha256")).read_text().split()[0]
@@ -131,57 +133,109 @@ def run(args, temporary):
         stream.extractall(temporary / "packages", filter="data")
     package = temporary / "packages" / name
     index = json.loads((package / "package.json").read_text())
-    assert index["format_version"] == 2 and index["build"]["build_mode"] == mode
+    assert index["format_version"] == 4 and index["build"]["build_mode"] == mode
+    assert index["build"]["cxx_standard"] == 17 and index["build"]["rpc_version"] == 10
+    assert index["build"]["acoustic_schema_version"] == 1
+    assert index["build"]["acoustic_schema_encoding"] == "binary"
+    assert index["build"]["acoustic_schema_magic"] == "BTL1"
     assert {entry["component"] for entry in index["components"]} == {"platform", "acoustic", "model"}
-    packages = {entry["component"]: package / entry["path"] for entry in index["components"]}
-    for component, source in packages.items():
-        manifest = json.loads((source / "package.json").read_text())
-        assert manifest["format_version"] == 1 and manifest["component"] == component
-        assert manifest["build"]["arch"] == metadata["arch"]
-        assert manifest["build"]["cxx_standard"] == 17
-        assert manifest["build"]["rpc_version"] == 10
-        assert manifest["build"]["acoustic_schema_version"] == 1
-        assert manifest["build"]["acoustic_schema_encoding"] == "binary"
-        assert manifest["build"]["acoustic_schema_magic"] == "BTL1"
-        assert not any(entry["path"].startswith("data/") for entry in manifest["files"])
+    packages = {entry["component"]: json.loads((package / entry["path"]).read_text())
+                for entry in index["components"]}
+    for component, manifest in packages.items():
+        assert manifest["format_version"] == 2 and manifest["component"] == component
+        assert set(manifest) <= {"format_version", "component", "files", "plugin_executable", "config_root", "registration"}
+        assert all(isinstance(name, str) and not name.startswith("data/") for name in manifest["files"])
         if component in {"acoustic", "model"}:
             executable = f"plugins/{component}/bin/dcp_plugin_{component}"
             assert manifest["plugin_executable"] == executable
-            assert executable in {entry["path"] for entry in manifest["files"]}
-            assert (source / executable).is_file()
-            assert not (source / f"plugins/{component}/bin/dcp_{component}").exists()
-    platform_manifest = json.loads((packages["platform"] / "package.json").read_text())
-    installed_paths = {entry["path"] for entry in platform_manifest["files"]}
+            assert executable in manifest["files"] and (package / executable).is_file()
+            assert not (package / f"plugins/{component}/bin/dcp_{component}").exists()
+    platform_manifest = packages["platform"]
+    installed_paths = set(platform_manifest["files"])
     assert "bin/dcp_platform" in installed_paths
-    assert "bin/dcp-watchdog" in installed_paths
+    assert {name for name in installed_paths if name.startswith("tools/") and name.endswith(".py")} == {
+        "tools/component_manager.py", "tools/deployment_state.py", "tools/plugin_registry.py",
+        "tools/process_control.py", "tools/watchdog.py"}
+    assert "bin/dcp-watchdog" not in installed_paths
+    assert {"bin/sqlite3", "lib/libsqlite3.so"} <= installed_paths
+    assert not (package / "tools/sqlite3").exists()
+    assert (package / "bin/sqlite3").read_bytes().startswith(b"\x7fELF")
+    sqlite_dynamic = execute(["readelf", "-d", package / "bin/sqlite3"], timeout=5)
+    assert "(RPATH)" in sqlite_dynamic and "[$ORIGIN/../lib]" in sqlite_dynamic
+    assert not any("bin/sqlite3" in manifest["files"]
+                   for component, manifest in packages.items() if component != "platform")
     assert "systemd/dcp-watchdog.service" in installed_paths
     assert "systemd/dcp-platform.service" not in installed_paths
-    assert not any("systemd/dcp-plugin@.service" in {entry["path"] for entry in json.loads(
-        (source / "package.json").read_text())["files"]} for source in packages.values())
+    assert not any("systemd/dcp-plugin@.service" in manifest["files"]
+                   for manifest in packages.values())
     assert "bin/dcp_plugin_probe" not in installed_paths
     assert not installed_paths & {"bin/dcp_master", "bin/dcp_worker", "bin/dcp_standalone"}
-    for role in ("combined", "control", "execution"):
-        assert f"conf/examples/platform/{role}.yaml" in installed_paths
+    assets = {entry["path"] for entry in index["files"]}
+    assert not any(name.startswith(("docs/", "examples/", "components/", "conf/examples/", "share/dcp/build/",
+                                    "share/dcp/fastaf/", "share/dcp/migrations/", "share/dcp/protocol/"))
+                   for name in assets)
+    assert not assets & {"uninstall.sh", "bin/start.sh", "bin/stop.sh", "tools/register-plugin.py",
+                         "tools/legacy_registry_v7.py", "tools/migrate-plugin-db.py"}
+    assert not any(name.startswith("share/licenses/") for name in assets)
+    library_paths = {name for name in assets if name.startswith("lib/")}
+    assert library_paths and all(len(PurePosixPath(name).parts) == 2 for name in library_paths)
+    required_libraries = set()
+    for name in assets:
+        path = package / name
+        with path.open("rb") as stream:
+            if stream.read(4) != b"\x7fELF":
+                continue
+        dynamic = execute(["readelf", "-d", path], timeout=5)
+        required_libraries.update(re.findall(r"Shared library: \[(.*?)\]", dynamic))
+    library_entries = [entry for entry in index["files"] if entry["path"] in library_paths]
+    library_targets = {(PurePosixPath(entry["path"]).parent / entry["link"]).as_posix()
+                       for entry in library_entries if "link" in entry}
+    assert all(PurePosixPath(name).name in required_libraries or name in library_targets for name in library_paths)
+    for entry in library_entries:
+        if "link" in entry:
+            assert (package / entry["path"]).resolve().is_file()
+        else:
+            assert entry["mode"] == 0o755 and (package / entry["path"]).stat().st_mode & 0o777 == 0o755
+    assert library_targets, "版本库应保留必要的 SONAME 相对链接"
+    library_hashes = [entry["sha256"] for entry in library_entries if "link" not in entry]
+    assert len(library_hashes) == len(set(library_hashes)), "运行库正文不能重复"
+    print(f"最小包内容验收通过：{len(assets)} 项资产，{len(library_hashes)} 个运行库实体，"
+          f"{len(library_targets)} 个 SONAME 链接，归档 {archive.stat().st_size} 字节")
+    for component in ("acoustic", "model"):
+        assert f"conf/plugins/{component}/plugin.yaml" in assets
+        assert f"conf/plugins/{component}/example.yaml" not in assets
     config = prefix / "conf/platform.yaml"
     acoustic_config = prefix / "conf/plugins/acoustic/acoustic_node01.yaml"
     ctl = prefix / "bin/dcpctl"
+    command_dir = temporary / "command path"
     primary_failure = None
     try:
         # 默认端口被占用时文件事务保留，首次看门狗启动失败须真实收尾并返回非零。
-        failed_prefix = temporary / "port-conflict"
+        failed_parent = temporary / "port-conflict"
+        failed_prefix = failed_parent / "dcp"
         with socket.socket() as conflict:
             conflict.bind(("127.0.0.1", 8720))
             conflict.listen()
-            failure = subprocess.run(["bash", str(package / "install.sh"), "--prefix", str(failed_prefix),
-                                      "--service-manager", "manual"], capture_output=True, text=True, timeout=150)
+            failure = subprocess.run(["bash", str(package / "install.sh"), "--prefix", str(failed_parent),
+                                      "--command-dir", str(failed_parent / "commands"), "--service-manager", "manual"],
+                                     capture_output=True, text=True, timeout=150)
         assert failure.returncode != 0 and "文件安装已完成" in failure.stderr, failure
         assert {path.stem for path in (failed_prefix / "manifests").glob("*.json")} == {"platform", "acoustic", "model"}
         assert json.loads((failed_prefix / ".dcp-installation.json").read_text())["enabled_instances"] == ["acoustic_node01"]
         assert not any(process_alive(json.loads(path.read_text())) for path in (failed_prefix / "run").glob("*.pid"))
         print("真实默认端口冲突验收通过：非零退出、安装状态保留、受管进程全部退出")
         # 首次安装直接运行正式默认配置，不预写安装状态或跳过看门狗启动。
-        execute(["bash", package / "install.sh", "--prefix", prefix, "--service-manager", "manual"], timeout=150)
+        execute(["bash", package / "install.sh", "--prefix", prefix.parent, "--command-dir", command_dir,
+                 "--service-manager", "manual"], timeout=150)
+        command_link = command_dir / "dcpctl"
+        assert command_link.is_symlink() and command_link.resolve() == ctl
+        command_environment = {**os.environ, "PATH": str(command_dir) + os.pathsep + os.environ.get("PATH", "")}
+        assert json.loads(execute(["dcpctl", "role", "show"], env=command_environment, cwd=temporary))["role"] == "combined"
+        assert not (temporary / "conf").exists() and not (temporary / "lib").exists()
         assert len(list((prefix / "manifests").glob("*.json"))) == 3
+        for path in (prefix / "manifests").glob("*.json"):
+            owned = json.loads(path.read_text())
+            assert set(owned) <= {"component", "files", "plugin_executable", "config_root"}
         state_path = prefix / ".dcp-installation.json"
         state = json.loads(state_path.read_text())
         assert state["service_manager"] == "manual" and state["enabled_instances"] == ["acoustic_node01"]
@@ -194,6 +248,16 @@ def run(args, temporary):
         model = next(item for item in pending["components"] if item["component"] == "model")
         assert model["installed"] and "待导入" in model["message"], model
         assert not list((prefix / "conf/plugins/model").glob("model_node.yaml"))
+        sqlite = prefix / "bin/sqlite3"
+        clean_environment = {**os.environ, "LD_LIBRARY_PATH": ""}
+        query = "PRAGMA user_version; SELECT plugin_id FROM plugin WHERE plugin_id = 'dcp.acoustic';"
+        assert execute([sqlite, "-readonly", prefix / "db/plugin.db", query],
+                       env=clean_environment, cwd=temporary, timeout=5).splitlines() == ["8", "dcp.acoustic"]
+        missing_database = temporary / "missing.db"
+        failure = subprocess.run([sqlite, "-readonly", missing_database, ".tables"],
+                                 env=clean_environment, cwd=temporary, capture_output=True, timeout=5)
+        assert failure.returncode != 0 and not missing_database.exists(), failure
+        print("sqlite3 CLI 生产查询验收通过：无预设库路径、只读查询静态库、打开失败不创建数据库")
         for executable in [prefix / "bin/dcp_platform", prefix / "plugins/acoustic/bin/dcp_plugin_acoustic",
                            prefix / "plugins/model/bin/dcp_plugin_model"]:
             linkage = execute(["ldd", executable], timeout=5)
@@ -276,7 +340,8 @@ log_file: logs/plugins/model_node.log
         model_before = model_config.read_bytes()
         imported_before = (prefix / "models/external_model/model_info.json").read_bytes()
         # 用同一完整来源升级，不能补装显式卸载组件或重置实例启用选择。
-        execute(["bash", package / "install.sh", "--prefix", prefix], timeout=150)
+        execute(["bash", package / "install.sh", "--prefix", prefix.parent], timeout=150)
+        assert command_link.is_symlink() and command_link.resolve() == ctl
         assert config.read_bytes() == config_before and config.with_suffix(".yaml.new").exists()
         assert acoustic_config.read_bytes() == acoustic_before and model_config.read_bytes() == model_before
         assert (prefix / "models/external_model/model_info.json").read_bytes() == imported_before

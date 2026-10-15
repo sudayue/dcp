@@ -16,8 +16,8 @@ from test_offline_verify import REVISION, make_bundle, make_source_archive
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "scripts/build/prepare_offline_bundle.py"
-SPEC = importlib.util.spec_from_file_location("prepare_offline_bundle", SCRIPT)
+SCRIPT = ROOT / "scripts/build/dependencies.py"
+SPEC = importlib.util.spec_from_file_location("dependencies", SCRIPT)
 GENERATOR = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(GENERATOR)
 
@@ -260,7 +260,7 @@ class PrepareOfflineBundleTest(unittest.TestCase):
             GENERATOR.prepare_bundle(self.root, self.root / "missing-home", self.conan)
 
     def test_cli_requires_explicit_conan_home(self):
-        result = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True)
+        result = subprocess.run([sys.executable, str(SCRIPT), "offline-bundle"], capture_output=True, text=True)
         self.assertEqual(result.returncode, 2)
         self.assertIn("--conan-home", result.stderr)
 

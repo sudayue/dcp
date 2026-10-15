@@ -32,7 +32,7 @@ class DcpConan(ConanFile):
     # ========== 生成器 ==========
     # CMakeDeps:     生成 find_package 所需的 *-config.cmake 文件
     # CMakeToolchain: 生成 conan_toolchain.cmake（传递 include/lib 路径给 CMake）
-    # VirtualRunEnv:  生成 conanrun.sh（设置 LD_LIBRARY_PATH，供 dev 脚本和 package.sh 使用）
+    # VirtualRunEnv:  生成 conanrun.sh（设置 LD_LIBRARY_PATH，供开发启动脚本使用）
     # VirtualBuildEnv: 生成 conanbuild.sh（设置 PATH 以找到 protoc 等构建工具）
     generators = "CMakeDeps", "CMakeToolchain", "VirtualRunEnv", "VirtualBuildEnv"
 

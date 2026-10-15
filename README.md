@@ -20,7 +20,7 @@ Bellhop 已准备断面接收原物理 JSON 并在同次响应返回 BTL1 二进
 | `dcp_plugin_model` | `model_info.json + lib/` 模型包与既有两种 ABI |
 | `dcp_plugin_acoustic` | solve_prepared_field（Compute/Public），原物理JSON → BTL1完整二维TL |
 
-正式安装由独立 `dcp-watchdog` 管理 Platform 和 Plugin Process，插件主动注册；Platform 不扫描、解压或拉起插件。
+正式安装由独立看门狗进程（`dcpctl watchdog run`）管理 Platform 和 Plugin Process，插件主动注册；Platform 不扫描、解压或拉起插件。
 systemd 只管理一个 `dcp-watchdog.service`，也支持运行同一个看门狗的 manual 模式。
 
 ## 构建
@@ -34,7 +34,7 @@ systemd 只管理一个 `dcp-watchdog.service`，也支持运行同一个看门�
 ./scripts/build.sh release
 ```
 
-Debug/Release 默认只编译业务产物。`run_tests.sh` 会按所选测试增量编译所需目标；`--list` 不编译。
+Debug/Release 默认只编译业务产物。`run_tests.py` 会按所选测试增量编译所需目标；`--list` 不编译。
 
 主要产物：
 
@@ -48,23 +48,23 @@ build/<mode>/bin/dcp_plugin_acoustic
 
 ```bash
 # 当前构建目录的全部 CTest
-./scripts/run_tests.sh debug
+./scripts/run_tests.py debug
 
 # 模块集合
-./scripts/run_tests.sh debug --suite platform
-./scripts/run_tests.sh debug --suite platform
-./scripts/run_tests.sh debug --suite plugin_framework
+./scripts/run_tests.py debug --suite platform
+./scripts/run_tests.py debug --suite platform
+./scripts/run_tests.py debug --suite plugin_framework
 
 # 层级集合
-./scripts/run_tests.sh debug --suite unit
-./scripts/run_tests.sh debug --suite integration
-./scripts/run_tests.sh debug --suite system
+./scripts/run_tests.py debug --suite unit
+./scripts/run_tests.py debug --suite integration
+./scripts/run_tests.py debug --suite system
 
 # suite 取并集，regex 进一步缩小
-./scripts/run_tests.sh debug --suite platform --suite plugin_framework --regex config
+./scripts/run_tests.py debug --suite platform --suite plugin_framework --regex config
 
 # 仅列出
-./scripts/run_tests.sh release --suite scripts --list
+./scripts/run_tests.py release --suite scripts --list
 ```
 
 suite 从当前 CTest 标签和统一测试命名动态生成；空匹配会失败，避免静默漏测。
@@ -93,7 +93,7 @@ suite 从当前 CTest 标签和统一测试命名动态生成；空匹配会失�
 ## 打包与安装
 
 ```bash
-./scripts/build/package.sh release   # 省略模式时也是 release
+./scripts/build/package.py release   # 省略模式时也是 release
 ```
 
 在发布包目录中：

@@ -1,4 +1,4 @@
-# 仅配置部署位置和求解线程预算，路径相对进程启动工作目录。
+# 插件配置模板；实例配置以 instance_name 命名，路径相对进程启动工作目录。
 # 操作、单求解并发、期限、工作/传输/快照额度固定在代码；物理参数由原 CalTL 准备。
 instance_name: acoustic_node01
 plugin_db: db/plugin.db

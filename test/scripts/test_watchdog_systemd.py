@@ -122,11 +122,11 @@ def inside(args):
         assert len(packages) == 1 and packages[0].is_dir(), "发布包必须只有一个包根"
         package = packages[0]
         index = json.loads((package / "package.json").read_text())
-        assert index["format_version"] == 2 and index["build"]["version"] == "1.6.1", index
+        assert index["format_version"] == 4 and index["build"]["version"] == "1.6.1", index
         assert {entry["component"] for entry in index["components"]} == {"platform", "acoustic", "model"}
         report["package_build"] = index["build"]
         report["package_index_sha256"] = hashlib.sha256((package / "package.json").read_bytes()).hexdigest()
-        installation = execute(["bash", package / "install.sh", "--prefix", prefix], timeout=180)
+        installation = execute(["bash", package / "install.sh", "--prefix", prefix.parent], timeout=180)
         Path("/evidence/install.log").write_text(installation.stdout)
         control = prefix / "bin/dcpctl"
         sys.path.insert(0, str(prefix / "tools"))
@@ -218,7 +218,7 @@ def inside(args):
         events.append({"systemctl_stop": "全部受管进程及 cgroup 实际退出", "processes": old})
 
         # 同一实际全量包迁移为 manual，随后不带参数升级必须保持管理员已选模式。
-        from process_record import ProcessRecord
+        from deployment_state import ProcessRecord
 
         def manual_generation():
             status = watchdog_request(prefix, "status", timeout=5)
@@ -238,13 +238,13 @@ def inside(args):
             assert properties()["ActiveState"] == "inactive" and properties()["MainPID"] == "0"
             return identifiers
 
-        installed = execute(["bash", package / "install.sh", "--prefix", prefix,
+        installed = execute(["bash", package / "install.sh", "--prefix", prefix.parent,
                              "--service-manager", "manual"], timeout=180)
         Path("/evidence/manual-migration.log").write_text(installed.stdout)
         manual = manual_generation()
         events.append({"systemd_to_manual": "服务已停用，独立看门狗及默认实例已就绪",
                        "processes": manual, "calculation": acoustic_calculate(prefix, args.request)})
-        upgraded = execute(["bash", package / "install.sh", "--prefix", prefix], timeout=180)
+        upgraded = execute(["bash", package / "install.sh", "--prefix", prefix.parent], timeout=180)
         Path("/evidence/manual-upgrade.log").write_text(upgraded.stdout)
         retained = manual_generation()
         assert gone(manual), "升级必须先收敛旧 manual 代次"
