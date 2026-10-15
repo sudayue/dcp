@@ -1,0 +1,23 @@
+[Unit]
+Description=DCP 项目看门狗
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=notify
+User=root
+NotifyAccess=main
+WorkingDirectory=@PREFIX@
+ExecStart="@PREFIX@/bin/dcp-watchdog"
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStartSec=150
+TimeoutStopSec=90
+SendSIGKILL=yes
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

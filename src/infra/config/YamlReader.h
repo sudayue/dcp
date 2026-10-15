@@ -38,6 +38,8 @@ public:
      * @throws std::runtime_error 文件不可读或根节点不是映射时抛出
      */
     explicit YamlReader(const std::filesystem::path& path);
+    /** @brief 从完整候选配置建立独立读取器，不写临时文件；根节点必须为映射。 */
+    static YamlReader FromNode(const YAML::Node& root);
 
     /**
      * @brief 判断点分隔路径是否存在
@@ -99,6 +101,7 @@ public:
     }
 
 private:
+    YamlReader() = default;
     template <typename TValue>
     static TValue Convert(const YAML::Node& node, std::string_view path)
     {

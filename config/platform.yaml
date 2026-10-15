@@ -1,4 +1,4 @@
-# DCP 6.0 统一节点入口，HTTP v4 / RPC v10；任务由插件主动领取。
+# DCP 1.6.1 统一节点入口，HTTP v4 / RPC v10；任务由插件主动领取。
 platform:
   role: combined
   rpc_endpoint: 127.0.0.1:8720

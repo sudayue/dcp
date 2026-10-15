@@ -18,6 +18,7 @@
 #include "projection/RuntimeDbOptions.h"
 
 namespace dcp {
+class YamlReader;
 enum class PlatformRole
 {
     kCombined,
@@ -116,6 +117,8 @@ void ValidatePlatformOptions(const PlatformOptions& options);
  * @throws std::runtime_error 文件不可读或已支持字段的类型错误。
  */
 PlatformOptions LoadPlatformOptions(const std::filesystem::path& path);
+/** @brief 读取并校验内存候选配置，复用正式部署读取规则，不开启服务。 */
+PlatformOptions LoadPlatformOptions(const YamlReader& reader);
 
 }  // namespace dcp
 #endif

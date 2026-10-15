@@ -22,6 +22,10 @@ dcp_register_module(dcp_config infra.config utility
 dcp_register_module(dcp_file infra.file utility
     HEADERS src/infra/file/UniqueFileDescriptor.h
 )
+dcp_register_module(dcp_startup_readiness infra.process utility
+    SOURCES src/infra/process/StartupReadiness.cpp
+    HEADERS src/infra/process/StartupReadiness.h
+)
 dcp_register_module(dcp_crypto infra.crypto utility
     SOURCES src/infra/crypto/Sha256.cpp
     HEADERS src/infra/crypto/Sha256.h
@@ -126,10 +130,12 @@ dcp_register_module(dcp_platform_application platform.application assembly
         src/platform/application/ExecutionRuntime.cpp
         src/platform/application/PlatformApp.cpp
         src/platform/application/PlatformConfig.cpp
+        src/platform/application/PlatformConfigCommand.cpp
         src/platform/application/PlatformGeneration.cpp
     HEADERS
         src/platform/application/PlatformApp.h
         src/platform/application/PlatformOptions.h
+        src/platform/application/PlatformConfigCommand.h
     PRIVATE_HEADERS
         src/platform/application/ControlRuntime.h
         src/platform/application/ExecutionRuntime.h

@@ -1,8 +1,14 @@
 # 与业务无关的配置、日志、身份和端点基础工具。
+find_package(Threads REQUIRED)
 add_library(dcp_config STATIC config/YamlReader.cpp)
 add_library(dcp::config ALIAS dcp_config)
 target_include_directories(dcp_config PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(dcp_config PUBLIC dcp::yaml_cpp PRIVATE dcp::warnings)
+
+add_library(dcp_startup_readiness STATIC process/StartupReadiness.cpp)
+add_library(dcp::startup_readiness ALIAS dcp_startup_readiness)
+target_include_directories(dcp_startup_readiness PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(dcp_startup_readiness PRIVATE dcp::file Threads::Threads dcp::warnings)
 
 add_library(dcp_log STATIC log/LogConfig.cpp)
 add_library(dcp::log ALIAS dcp_log)

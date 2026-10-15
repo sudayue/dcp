@@ -11,6 +11,10 @@
 
 具体 Main 保留加载器与 inspect/verify/describe_config，公共配置混用政策和正式服务启动归 PluginProcessMain。
 公共服务入口统一传输预算、日志/信号、退出保障和启动/停止顺序，不扫描或启动其他插件。
+正式部署的独立看门狗通过 DCP_READY_FD 观察本次启动。宿主服务启动完成，且连接 Platform 的
+RegistrationSession 首次登记成功后才发送 READY；等待绑定当前代次，最多 60 秒并响应停止。
+未设置该变量时保留原生入口原有的异步登记行为。就绪观察失败仍在 HostProcessExitGuard 有效期内
+执行整代停止，不把就绪通知失败当作算法或通信已经退出。
 实例 YAML 只描述身份、端点、数据/日志位置、算法线程预算和开放操作；logging.level/console 可选择诊断输出。
 具体进程自行读取专属部署字段。
 Model 可按机器资源用 max_running 降低包并发，排队和输入/结果容量继承模型包合同。

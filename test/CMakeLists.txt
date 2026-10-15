@@ -100,6 +100,16 @@ if(DCP_PYTHON3_EXECUTABLE)
         MODULE scripts LAYER system TIMEOUT 120 RUN_SERIAL
     )
     dcp_add_script_test(
+        NAME dcp_scripts_watchdog_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_watchdog.py
+        MODULE scripts LAYER integration TIMEOUT 90
+    )
+    dcp_add_script_test(
+        NAME dcp_scripts_deployment_control_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_deployment_control.py
+        MODULE scripts LAYER integration TIMEOUT 60
+    )
+    dcp_add_script_test(
         NAME dcp_scripts_component_packages_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_component_packages.py --build-dir ${PROJECT_BINARY_DIR}
         BUILD_TARGETS dcp_platform dcp_fast_acoustic_plugin dcp_model dcp_test_algo

@@ -1,0 +1,673 @@
+#!/usr/bin/env python3
+"""以真实仿真子进程验证 READY、监督、IPC 与实际退出，不启动 DCP 或部署服务。"""
+
+import asyncio
+import json
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+kRoot = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(kRoot / "scripts/deploy"))
+
+from process_record import ProcessRecord, process_stat
+import watchdog
+
+kFakeProgram = r'''
+import argparse
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+import time
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--root", type=Path, required=True)
+parser.add_argument("--name", required=True)
+parser.add_argument("--mode", default="normal")
+parser.add_argument("--ready-delay", type=float, default=0.01)
+parser.add_argument("--barrier", default="")
+parser.add_argument("--verify", action="store_true")
+args = parser.parse_args()
+if args.verify:
+    if args.mode == "verify_hangs":
+        (args.root / "verifier.pid").write_text(str(os.getpid()))
+        time.sleep(10)
+    sys.exit(0)
+
+def event(value):
+    entry = {"event": value, "name": args.name, "pid": os.getpid(), "time": time.monotonic()}
+    descriptor = os.open(args.root / "events.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    os.write(descriptor, (json.dumps(entry) + "\n").encode())
+    os.close(descriptor)
+
+def stop(signum, frame):
+    event("term")
+    if args.mode not in {"stubborn", "bad_ready_stubborn"}:
+        sys.exit(0)
+
+signal.signal(signal.SIGTERM, stop)
+event("started")
+(args.root / (args.name + ".started")).touch()
+if args.mode == "exit_before_ready":
+    sys.exit(4)
+if args.mode != "no_ready":
+    time.sleep(args.ready_delay)
+    while args.barrier and not (args.root / (args.barrier + ".started")).exists():
+        time.sleep(0.005)
+    event("ready")
+    descriptor = int(os.environ["DCP_READY_FD"])
+    os.write(descriptor, b"READY\n" if args.mode not in {"bad_ready", "bad_ready_stubborn"} else b"BAD\n")
+    os.close(descriptor)
+
+while True:
+    flag = args.root / (args.name + ".crash")
+    if flag.exists():
+        time.sleep(0.03)
+        if args.mode == "crash_once":
+            flag.unlink(missing_ok=True)
+        event("crash")
+        sys.exit(7)
+    time.sleep(0.005)
+'''
+
+
+class WatchdogTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self._temporary = tempfile.TemporaryDirectory(prefix="dcp-watchdog-test-")
+        self.prefix = Path(self._temporary.name)
+        self.program = self.prefix / "fake_child.py"
+        self.program.write_text(kFakeProgram)
+        self.role = "combined"
+        self.enabled = ["acoustic_node01"]
+        self.modes = {}
+        self.barriers = {}
+        self.supervisor = self.make_supervisor()
+        self.task = None
+        self.notify = mock.patch.object(watchdog, "notify_systemd").start()
+
+    def make_supervisor(self):
+        supervisor = watchdog.Watchdog(self.prefix, lambda _: {"enabled_instances": list(self.enabled)}, self.target)
+        supervisor._phase_timeout = 0.6
+        supervisor._initial_timeout = 1.5
+        supervisor._shutdown_timeout = 0.5
+        supervisor._retry_delay = 0.02
+        supervisor._start_window = 10.0
+        return supervisor
+
+    def target(self, prefix, kind, name):
+        name = "platform" if kind == "platform" else name
+        command = [sys.executable, str(self.program), "--root", str(prefix), "--name", name,
+                   "--mode", self.modes.get(name, "normal"), "--barrier", self.barriers.get(name, "")]
+        path = prefix / "run" / ("platform.pid" if kind == "platform" else "plugin-" + name + ".pid")
+        return Path(sys.executable).resolve(), command, path, {"instance_name": name, "role": self.role}
+
+    async def asyncTearDown(self):
+        self.supervisor.shutdown()
+        if self.task is not None:
+            try:
+                await asyncio.wait_for(asyncio.shield(self.task), 2)
+            except (asyncio.TimeoutError, watchdog.WatchdogError):
+                for child in self.supervisor._children.values():
+                    if child.process is not None and child.process.returncode is None:
+                        child.process.kill()
+                await asyncio.gather(self.task, return_exceptions=True)
+        mock.patch.stopall()
+        self._temporary.cleanup()
+
+    def events(self):
+        path = self.prefix / "events.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    async def wait(self, predicate, timeout=2):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            if self.task is not None and self.task.done():
+                self.task.result()
+            await asyncio.sleep(0.005)
+        self.fail("仿真行为未在期限内收敛")
+
+    async def start(self):
+        self.task = asyncio.create_task(self.supervisor.serve())
+        await self.wait(lambda: self.supervisor.status()["phase"] == "running")
+
+    async def call(self, operation, **arguments):
+        return await asyncio.to_thread(watchdog.request, self.prefix, operation, 2, **arguments)
+
+    async def test_ready_order_parallel_plugins_and_standard_ipc(self):
+        self.enabled.append("model_node01")
+        self.barriers = {"acoustic_node01": "model_node01", "model_node01": "acoustic_node01"}
+        await self.start()
+        events = self.events()
+        ready = next(item["time"] for item in events if item["name"] == "platform" and item["event"] == "ready")
+        plugin_starts = [item["time"] for item in events if item["name"] != "platform" and item["event"] == "started"]
+        self.assertEqual(len(plugin_starts), 2)
+        self.assertTrue(all(value >= ready for value in plugin_starts))
+        status = await self.call("status")
+        self.assertEqual(status["phase"], "running")
+        self.assertEqual(len(status["children"]), 3)
+        self.assertEqual(stat.S_IMODE((self.prefix / "run/watchdog.sock").stat().st_mode), 0o600)
+        self.notify.assert_any_call("READY=1\nSTATUS=DCP 项目已就绪")
+
+    async def test_control_role_keeps_enabled_plugins_paused(self):
+        self.role = "control"
+        await self.start()
+        self.assertEqual([item["name"] for item in self.events() if item["event"] == "started"], ["platform"])
+        status = await self.call("status")
+        plugin = next(item for item in status["children"] if item["kind"] == "plugin")
+        self.assertTrue(plugin["enabled"])
+        self.assertEqual(plugin["phase"], "paused")
+        with self.assertRaises(watchdog.WatchdogError):
+            await self.call("start", kind="plugin", name="acoustic_node01")
+
+    async def test_model_not_enabled_does_not_start(self):
+        await self.start()
+        self.assertFalse(any(item["name"] == "model_node01" for item in self.events()))
+
+    async def test_stop_and_start_are_temporary_and_shutdown_signals_platform_first(self):
+        await self.start()
+        old_pid = self.supervisor._children["plugin-acoustic_node01"].process.pid
+        status = await self.call("stop", kind="plugin", name="acoustic_node01")
+        plugin = next(item for item in status["children"] if item["kind"] == "plugin")
+        self.assertTrue(plugin["enabled"])
+        self.assertFalse(plugin["desired_running"])
+        await asyncio.sleep(0.08)
+        self.assertIsNone(self.supervisor._children["plugin-acoustic_node01"].process)
+        await self.call("start", kind="plugin", name="acoustic_node01")
+        self.assertNotEqual(self.supervisor._children["plugin-acoustic_node01"].process.pid, old_pid)
+        order = []
+        original = self.supervisor._signal_child
+        def signal_child(child):
+            order.append(child.name)
+            original(child)
+        self.supervisor._signal_child = signal_child
+        await self.call("stop", kind="all")
+        self.assertEqual(order[0], "platform")
+        self.assertFalse(any(child.process is not None for child in self.supervisor._children.values()))
+        self.assertEqual(self.enabled, ["acoustic_node01"])
+
+    async def test_restart_limit_and_explicit_restart_reset(self):
+        await self.start()
+        flag = self.prefix / "acoustic_node01.crash"
+        flag.touch()
+        child = self.supervisor._children["plugin-acoustic_node01"]
+        await self.wait(lambda: child.phase == "blocked")
+        starts = [item for item in self.events() if item["name"] == child.name and item["event"] == "started"]
+        self.assertEqual(len(starts), 3)
+        self.assertEqual((await self.call("status"))["phase"], "degraded")
+        flag.unlink()
+        await self.call("restart", kind="plugin", name=child.name)
+        self.assertEqual(child.phase, "ready")
+        self.assertEqual(len(child.starts), 1)
+
+    async def test_exhaustion_survives_window_enable_control_and_maintenance_until_restart(self):
+        await self.start()
+        flag = self.prefix / "acoustic_node01.crash"
+        flag.touch()
+        child = self.supervisor._children["plugin-acoustic_node01"]
+        await self.wait(lambda: child.budget_exhausted)
+        flag.unlink()
+        starts = len([item for item in self.events() if item["name"] == child.name and item["event"] == "started"])
+        self.supervisor._start_window = .05
+        await asyncio.sleep(.12)
+        item = next(value for value in (await self.call("status"))["children"] if value["instance_name"] == child.name)
+        self.assertEqual(item["starts_in_window"], 0)
+        self.assertTrue(item["budget_exhausted"])
+        self.assertEqual(item["remaining_start_budget"], 0)
+        async def manage(supervisor, operation, arguments):
+            if operation == "enable_fixture":
+                return await supervisor.start_instance(child.name)
+            if operation == "role_fixture":
+                snapshot = await supervisor.pause_for_maintenance(include_platform=True)
+                self.role = arguments["role"]
+            else:
+                snapshot = await supervisor.pause_for_maintenance(instances=[child.name])
+            return await supervisor.restore_after_maintenance(snapshot)
+        self.supervisor._operation_handler = manage
+        with self.assertRaises(watchdog.WatchdogError) as error:
+            await self.call("enable_fixture")
+        self.assertEqual(error.exception.code, "start_limited")
+        await self.call("role_fixture", role="control")
+        self.assertEqual(child.phase, "paused")
+        self.assertTrue(child.budget_exhausted)
+        status = await self.call("role_fixture", role="combined")
+        self.assertEqual(status["phase"], "degraded")
+        await self.call("maintenance_fixture")
+        await asyncio.sleep(.08)
+        self.assertTrue(child.budget_exhausted)
+        self.assertIsNone(child.process)
+        self.assertEqual(len([item for item in self.events() if item["name"] == child.name and item["event"] == "started"]), starts)
+        await self.call("restart", kind="plugin", name=child.name)
+        self.assertEqual(child.phase, "ready")
+        self.assertFalse(child.budget_exhausted)
+
+    async def test_project_restart_resets_exhausted_platform_and_child_budgets(self):
+        await self.start()
+        flag = self.prefix / "platform.crash"
+        flag.touch()
+        platform = self.supervisor._children["platform"]
+        await self.wait(lambda: platform.budget_exhausted)
+        flag.unlink()
+        self.supervisor._start_window = .05
+        await asyncio.sleep(.12)
+        self.assertIsNone(platform.process)
+        self.assertTrue(platform.budget_exhausted)
+        await self.call("restart", kind="all")
+        self.assertEqual(platform.phase, "ready")
+        self.assertTrue(all(not child.budget_exhausted for child in self.supervisor._children.values()))
+
+    async def test_platform_crash_drains_plugins_before_new_generation(self):
+        self.modes["platform"] = "crash_once"
+        await self.start()
+        old_platform = self.supervisor._children["platform"].process.pid
+        old_plugin = self.supervisor._children["plugin-acoustic_node01"].process.pid
+        (self.prefix / "platform.crash").touch()
+        await self.wait(lambda: self.supervisor._children["platform"].phase == "ready" and
+                        self.supervisor._children["platform"].process.pid != old_platform and
+                        self.supervisor._children["plugin-acoustic_node01"].phase == "ready" and
+                        self.supervisor._children["plugin-acoustic_node01"].process.pid != old_plugin)
+        events = self.events()
+        stopped = next(item["time"] for item in events if item["pid"] == old_plugin and item["event"] == "term")
+        platform_started = next(item["time"] for item in events if item["name"] == "platform" and
+                                item["pid"] != old_platform and item["event"] == "started")
+        self.assertLess(stopped, platform_started)
+
+    async def test_failed_initial_plugin_ready_reaps_all_started_children(self):
+        self.modes["acoustic_node01"] = "bad_ready"
+        self.task = asyncio.create_task(self.supervisor.serve())
+        with self.assertRaises(watchdog.WatchdogError):
+            await self.task
+        self.assertFalse(any(child.process is not None for child in self.supervisor._children.values()))
+        self.assertFalse((self.prefix / "run/watchdog.sock").exists())
+        self.assertFalse(list((self.prefix / "run").glob("*.pid")))
+
+    async def test_ready_timeout_cleans_live_unready_child(self):
+        self.modes["platform"] = "no_ready"
+        self.task = asyncio.create_task(self.supervisor.serve())
+        with self.assertRaises(watchdog.WatchdogError):
+            await self.task
+        self.assertIsNone(self.supervisor._children["platform"].process)
+        self.assertFalse((self.prefix / "run/watchdog.sock").exists())
+
+    async def test_shutdown_during_startup_is_normal_and_reaps_unready_child(self):
+        self.modes["platform"] = "no_ready"
+        self.task = asyncio.create_task(self.supervisor.serve())
+        await self.wait(lambda: (self.prefix / "platform.started").exists())
+        self.supervisor.shutdown()
+        await self.task
+        self.assertIsNone(self.supervisor._children["platform"].process)
+        self.assertFalse((self.prefix / "run/watchdog.sock").exists())
+
+    async def test_initial_budget_includes_failure_cleanup_and_reaps_only_own_children(self):
+        self.modes["acoustic_node01"] = "bad_ready_stubborn"
+        self.supervisor._initial_timeout = 0.3
+        self.supervisor._shutdown_timeout = 1
+        before = time.monotonic()
+        with self.assertRaises(watchdog.WatchdogError):
+            await self.supervisor.serve()
+        self.assertLess(time.monotonic() - before, 0.8)
+        self.assertFalse(any(child.process is not None for child in self.supervisor._children.values()))
+        self.assertEqual(self.supervisor._children["plugin-acoustic_node01"].last_exit_code, -9)
+
+    async def test_singleton_and_old_live_pid_protect_against_duplicate_processes(self):
+        await self.start()
+        second = self.make_supervisor()
+        with self.assertRaises(watchdog.WatchdogError) as error:
+            await second.serve()
+        self.assertEqual(error.exception.code, "already_running")
+        starts = [item for item in self.events() if item["event"] == "started"]
+        self.assertEqual(len(starts), 2)
+
+    async def test_manual_restart_rejects_unreaped_old_process(self):
+        (self.prefix / "run").mkdir()
+        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+        try:
+            record = ProcessRecord(process.pid, process_stat(process.pid), str(Path(sys.executable).resolve()), "platform")
+            (self.prefix / "run/platform.pid").write_text(json.dumps(record.as_dict()))
+            with self.assertRaises(watchdog.WatchdogError) as error:
+                await self.supervisor.serve()
+            self.assertEqual(error.exception.code, "old_process_running")
+            self.assertFalse(self.events())
+            self.assertIsNone(process.poll())
+        finally:
+            process.terminate()
+            process.wait(timeout=2)
+
+    async def test_invalid_ipc_and_socket_path_are_rejected(self):
+        await self.start()
+        reader, writer = await asyncio.open_unix_connection(str(self.prefix / "run/watchdog.sock"))
+        writer.write(b'[]\n')
+        await writer.drain()
+        self.assertFalse(json.loads(await reader.readline())["ok"])
+        writer.close()
+        await writer.wait_closed()
+        with self.assertRaises(watchdog.WatchdogError):
+            await self.call("start", kind="plugin", name="../outside")
+
+    async def test_non_socket_file_is_preserved_and_no_child_starts(self):
+        (self.prefix / "run").mkdir()
+        path = self.prefix / "run/watchdog.sock"
+        path.write_text("保留管理员文件")
+        with self.assertRaises(watchdog.WatchdogError):
+            await self.supervisor.serve()
+        self.assertEqual(path.read_text(), "保留管理员文件")
+        self.assertFalse(self.events())
+
+    async def test_pid_record_write_failure_reaps_spawned_process(self):
+        original = watchdog.write_json
+        def write(path, value):
+            if Path(path).name == "platform.pid":
+                raise OSError("注入记录写入失败")
+            original(path, value)
+        with mock.patch.object(watchdog, "write_json", write):
+            with self.assertRaises(OSError):
+                await self.supervisor.serve()
+        self.assertIsNone(self.supervisor._children["platform"].process)
+        self.assertFalse((self.prefix / "run/watchdog.sock").exists())
+
+    async def test_verify_timeout_reaps_verification_process(self):
+        self.modes["acoustic_node01"] = "verify_hangs"
+        with self.assertRaises(watchdog.WatchdogError):
+            await self.supervisor.serve()
+        pid = int((self.prefix / "verifier.pid").read_text())
+        self.assertIsNone(process_stat(pid))
+        self.assertFalse(any(child.process is not None for child in self.supervisor._children.values()))
+
+    async def test_stopping_timeout_keeps_owned_process_and_rejects_duplicate_start(self):
+        self.modes["acoustic_node01"] = "stubborn"
+        await self.start()
+        child = self.supervisor._children["plugin-acoustic_node01"]
+        old_pid = child.process.pid
+        with self.assertRaises(watchdog.WatchdogError) as error:
+            await self.call("stop", kind="plugin", name=child.name)
+        self.assertEqual(error.exception.code, "not_drained")
+        self.assertEqual(child.process.pid, old_pid)
+        self.assertEqual(child.phase, "stopping")
+        with self.assertRaises(watchdog.WatchdogError):
+            await self.call("start", kind="plugin", name=child.name)
+        self.assertEqual(child.process.pid, old_pid)
+        self.assertFalse(child.desired_running)
+        child.process.kill()
+        await child.monitor
+        await asyncio.sleep(0.08)
+        self.assertIsNone(child.process)
+
+    async def test_maintenance_hook_preserves_temporary_intent_and_serializes_change(self):
+        await self.start()
+        async def manage(supervisor, operation, arguments):
+            snapshot = await supervisor.pause_for_maintenance(include_platform=True)
+            self.role = "control"
+            return await supervisor.restore_after_maintenance(snapshot)
+        self.supervisor._operation_handler = manage
+        status = await self.call("set_role")
+        self.assertEqual(status["role"], "control")
+        self.assertEqual(self.supervisor._children["platform"].phase, "ready")
+        self.assertEqual(self.supervisor._children["plugin-acoustic_node01"].phase, "paused")
+
+    async def test_maintenance_restores_plugins_concurrently_after_platform_ready(self):
+        self.enabled.append("model_node01")
+        await self.start()
+        async def manage(supervisor, operation, arguments):
+            snapshot = await supervisor.pause_for_maintenance(include_platform=True)
+            for name in self.enabled:
+                (self.prefix / (name + ".started")).unlink()
+            self.barriers = {"acoustic_node01": "model_node01", "model_node01": "acoustic_node01"}
+            return await supervisor.restore_after_maintenance(snapshot)
+        self.supervisor._operation_handler = manage
+        status = await self.call("maintenance_fixture")
+        self.assertEqual(status["phase"], "running")
+        events = self.events()
+        platform_ready = [item["time"] for item in events if item["name"] == "platform" and item["event"] == "ready"][-1]
+        for name in self.enabled:
+            started = [item["time"] for item in events if item["name"] == name and item["event"] == "started"][-1]
+            self.assertGreaterEqual(started, platform_ready)
+
+    async def test_failed_role_start_restores_old_target_after_backoff_without_reset(self):
+        await self.start()
+        platform = self.supervisor._children["platform"]
+        self.supervisor._retry_delay = .08
+        async def manage(supervisor, operation, arguments):
+            snapshot = await supervisor.pause_for_maintenance(include_platform=True)
+            self.modes["platform"] = "exit_before_ready"
+            try:
+                await supervisor.restore_after_maintenance(snapshot)
+            except watchdog.WatchdogError:
+                await supervisor.pause_for_maintenance(include_platform=True)
+                self.modes.pop("platform")
+                return await supervisor.restore_after_maintenance(snapshot)
+            self.fail("候选角色应启动失败")
+        self.supervisor._operation_handler = manage
+        status = await self.call("role_fixture")
+        self.assertEqual(status["phase"], "running")
+        self.assertEqual(platform.phase, "ready")
+        self.assertEqual(len(platform.starts), 3)
+        events = self.events()
+        starts = [item["time"] for item in events if item["name"] == "platform" and item["event"] == "started"]
+        self.assertEqual(len(starts), 3)
+        self.assertGreaterEqual(starts[2] - starts[1], .07)
+
+    async def test_maintenance_backoff_wait_responds_to_shutdown(self):
+        await self.start()
+        async def manage(supervisor, operation, arguments):
+            snapshot = await supervisor.pause_for_maintenance(include_platform=True)
+            supervisor._children["platform"].retry_at = time.monotonic() + 1
+            return await supervisor.restore_after_maintenance(snapshot)
+        self.supervisor._operation_handler = manage
+        operation = asyncio.create_task(self.call("maintenance_fixture"))
+        await self.wait(lambda: self.supervisor._children["platform"].process is None)
+        self.supervisor.shutdown()
+        with self.assertRaises(watchdog.WatchdogError) as error:
+            await operation
+        self.assertEqual(error.exception.code, "stopping")
+        await self.task
+        self.assertIsNone(self.supervisor._children["platform"].process)
+
+    async def test_pid_write_waits_for_short_transaction_without_hiding_owned_process(self):
+        await self.start()
+        await self.call("stop", kind="plugin", name="acoustic_node01")
+        child = self.supervisor._children["plugin-acoustic_node01"]
+        with watchdog.lifecycle_lock(self.prefix):
+            starting = asyncio.create_task(self.call("start", kind="plugin", name=child.name))
+            await self.wait(lambda: child.process is not None)
+            status = await self.call("status")
+            item = next(value for value in status["children"] if value["instance_name"] == child.name)
+            self.assertEqual(item["pid"], child.process.pid)
+            self.assertEqual(item["phase"], "starting")
+            self.assertFalse(starting.done())
+        await starting
+        self.assertEqual(child.phase, "ready")
+        self.assertEqual(ProcessRecord.read(child.record_path), child.record)
+
+    async def test_old_monitor_cleanup_does_not_overwrite_new_generation_state_or_record(self):
+        await self.start()
+        child = self.supervisor._children["plugin-acoustic_node01"]
+        old_process = child.process
+        old_monitor = child.monitor
+        with watchdog.lifecycle_lock(self.prefix):
+            old_process.kill()
+            await self.wait(lambda: child.process is not None and child.process is not old_process)
+            self.assertFalse(old_monitor.done())
+        await old_monitor
+        await self.wait(lambda: child.phase == "ready")
+        self.assertIsNot(child.process, old_process)
+        self.assertEqual(ProcessRecord.read(child.record_path), child.record)
+
+    async def test_shutdown_during_thread_transaction_keeps_daemon_record_until_children_exit(self):
+        await self.start()
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        async def manage(supervisor, operation, arguments):
+            def transaction():
+                with watchdog.lifecycle_lock(self.prefix):
+                    loop.call_soon_threadsafe(entered.set)
+                    asyncio.run_coroutine_threadsafe(release.wait(), loop).result(timeout=2)
+            await asyncio.to_thread(transaction)
+            return {"completed": True}
+        self.supervisor._operation_handler = manage
+        operation = asyncio.create_task(self.call("plugin_import"))
+        await asyncio.wait_for(entered.wait(), 1)
+        self.supervisor.shutdown()
+        await self.wait(lambda: all(child.process is None for child in self.supervisor._children.values()))
+        self.assertTrue((self.prefix / "run/watchdog.pid").is_file())
+        self.assertFalse(self.task.done())
+        release.set()
+        await operation
+        await self.task
+        self.assertFalse(any(child.process is not None for child in self.supervisor._children.values()))
+        self.assertFalse((self.prefix / "run/watchdog.pid").exists())
+
+    async def test_long_import_keeps_background_restart_active_and_user_commands_serial(self):
+        await self.start()
+        entered, release, verified = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        async def manage(supervisor, operation, arguments):
+            if operation == "plugin_import":
+                entered.set()
+                await release.wait()
+            else:
+                verified.set()
+            return {"completed": True}
+        self.supervisor._operation_handler = manage
+        importing = asyncio.create_task(self.call("plugin_import"))
+        await asyncio.wait_for(entered.wait(), 1)
+        verifying = asyncio.create_task(self.call("plugin_verify"))
+        child = self.supervisor._children["plugin-acoustic_node01"]
+        old_process = child.process
+        old_process.kill()
+        await self.wait(lambda: child.process is not None and child.process is not old_process and child.phase == "ready")
+        self.assertFalse(importing.done())
+        self.assertFalse(verified.is_set())
+        self.assertEqual(child.last_exit_code, -9)
+        self.assertEqual(len(child.starts), 2)
+        self.assertEqual((await self.call("status"))["phase"], "running")
+        release.set()
+        await asyncio.gather(importing, verifying)
+        self.assertTrue(verified.is_set())
+
+    async def test_socket_close_failure_still_reaps_children_before_daemon_exit(self):
+        await self.start()
+        original = self.supervisor._close_server
+        async def close():
+            await original()
+            raise OSError("模拟 socket 清理失败")
+        self.supervisor._close_server = close
+        self.supervisor.shutdown()
+        with self.assertRaisesRegex(OSError, "模拟 socket 清理失败"):
+            await self.task
+        self.task = None
+        self.assertFalse(any(child.process is not None for child in self.supervisor._children.values()))
+        self.assertFalse((self.prefix / "run/watchdog.pid").exists())
+
+    async def test_maintenance_preserves_unrelated_budget_and_temporary_disabled_instance(self):
+        await self.start()
+        await self.call("start", kind="plugin", name="model_node01")
+        unrelated = self.supervisor._children["plugin-model_node01"]
+        unrelated.starts.extend([time.monotonic(), time.monotonic()])
+        original_budget = list(unrelated.starts)
+        original_retry = unrelated.retry_at
+        original_process = unrelated.process
+        async def manage(supervisor, operation, arguments):
+            snapshot = await supervisor.pause_for_maintenance(instances=["acoustic_node01"])
+            return await supervisor.restore_after_maintenance(snapshot)
+        self.supervisor._operation_handler = manage
+        await self.call("maintain_acoustic")
+        self.assertNotIn(unrelated.name, self.supervisor._enabled_instances)
+        self.assertTrue(unrelated.desired_running)
+        self.assertIs(unrelated.process, original_process)
+        self.assertEqual(list(unrelated.starts), original_budget)
+        self.assertEqual(unrelated.retry_at, original_retry)
+        with self.assertRaises(watchdog.WatchdogError):
+            await self.supervisor.start_instance(unrelated.name, reset_failures=True)
+
+    async def test_maintenance_does_not_retry_or_reset_unrelated_blocked_instance(self):
+        self.enabled.append("model_node01")
+        await self.start()
+        unrelated = self.supervisor._children["plugin-model_node01"]
+        (self.prefix / "model_node01.crash").touch()
+        await self.wait(lambda: unrelated.phase == "blocked")
+        original_budget = list(unrelated.starts)
+        async def manage(supervisor, operation, arguments):
+            snapshot = await supervisor.pause_for_maintenance(instances=["acoustic_node01"])
+            return await supervisor.restore_after_maintenance(snapshot)
+        self.supervisor._operation_handler = manage
+        await self.call("maintain_acoustic")
+        self.assertEqual(unrelated.phase, "blocked")
+        self.assertEqual(list(unrelated.starts), original_budget)
+        self.assertIsNone(unrelated.process)
+
+    async def test_uninstalled_component_keeps_enable_preference_without_restoring_process(self):
+        await self.start()
+        available = ["acoustic_node01"]
+        self.supervisor._state_reader = lambda _: {"enabled_instances": list(self.enabled),
+                                                   "available_instances": list(available)}
+        async def manage(supervisor, operation, arguments):
+            snapshot = await supervisor.pause_for_maintenance(instances=["acoustic_node01"])
+            available.clear()
+            return await supervisor.restore_after_maintenance(snapshot)
+        self.supervisor._operation_handler = manage
+        await self.call("uninstall_fixture")
+        child = self.supervisor._children["plugin-acoustic_node01"]
+        self.assertIn(child.name, self.enabled)
+        self.assertFalse(child.desired_running)
+        self.assertIsNone(child.process)
+
+    async def test_per_operation_timeout_is_validated_and_does_not_start_duplicate_on_restart(self):
+        self.modes["acoustic_node01"] = "stubborn"
+        await self.start()
+        child = self.supervisor._children["plugin-acoustic_node01"]
+        old_process = child.process
+        for value in (0, -1, float("nan"), float("inf"), True):
+            with self.assertRaises(watchdog.WatchdogError) as error:
+                await self.call("stop", kind="plugin", name=child.name, operation_timeout=value)
+            self.assertEqual(error.exception.code, "invalid_argument")
+            self.assertIs(child.process, old_process)
+        before = time.monotonic()
+        with self.assertRaises(watchdog.WatchdogError) as error:
+            await self.call("restart", kind="plugin", name=child.name, operation_timeout=.03)
+        self.assertEqual(error.exception.code, "not_drained")
+        self.assertLess(time.monotonic() - before, .3)
+        self.assertIs(child.process, old_process)
+        self.assertEqual(child.phase, "stopping")
+        self.assertEqual(self.supervisor._shutdown_timeout, .5)
+        old_process.kill()
+        await child.monitor
+
+    async def test_start_operation_honors_custom_deadline(self):
+        await self.start()
+        await self.call("stop", kind="plugin", name="acoustic_node01")
+        self.modes["acoustic_node01"] = "no_ready"
+        before = time.monotonic()
+        with self.assertRaises(watchdog.WatchdogError):
+            await self.call("start", kind="plugin", name="acoustic_node01", operation_timeout=.08)
+        self.assertLess(time.monotonic() - before, .4)
+        await self.wait(lambda: self.supervisor._children["plugin-acoustic_node01"].process is None)
+        await self.call("stop", kind="plugin", name="acoustic_node01")
+
+    async def test_invalid_background_target_keeps_supervisor_and_limits_retries(self):
+        await self.start()
+        platform = self.supervisor._children["platform"].process
+        child = self.supervisor._children["plugin-acoustic_node01"]
+        original = self.supervisor._target_resolver
+        def target(prefix, kind, name):
+            if kind == "plugin":
+                raise ValueError("模拟插件配置已无效")
+            return original(prefix, kind, name)
+        self.supervisor._target_resolver = target
+        child.process.kill()
+        await self.wait(lambda: child.phase == "blocked")
+        self.assertFalse(self.task.done())
+        self.assertIs(self.supervisor._children["platform"].process, platform)
+        self.assertEqual(len(child.starts), 3)
+        self.assertEqual((await self.call("status"))["phase"], "degraded")
+
+
+if __name__ == "__main__":
+    unittest.main()

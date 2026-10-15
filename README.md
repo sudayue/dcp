@@ -8,7 +8,7 @@ Client -> Platform(combined) -> Plugin Process
 ```
 
 combined 在同一进程装配正式控制与执行组件，本地直接派发；算法仍在独立进程。
-6.0 使用 HTTP v4/RPC v10；所有公开插件操作由一次同步 POST 返回原始结果正文。
+1.6.1 使用 HTTP v4/RPC v10；所有公开插件操作由一次同步 POST 返回原始结果正文。
 Bellhop 已准备断面接收原物理 JSON 并在同次响应返回 BTL1 二进制场。
 本轮DCP侧实施和实际验证范围见[实施记录](docs/prepared-field-implementation.md)。
 
@@ -20,7 +20,8 @@ Bellhop 已准备断面接收原物理 JSON 并在同次响应返回 BTL1 二进
 | `dcp_model` | `model_info.json + lib/` 模型包与既有两种 ABI |
 | `dcp_acoustic` | solve_prepared_field（Compute/Public），原物理JSON → BTL1完整二维TL |
 
-Plugin Process 由部署脚本、systemd 或外部编排系统管理，并主动注册；Platform 不扫描、解压或拉起插件。
+正式安装由独立 `dcp-watchdog` 管理 Platform 和 Plugin Process，插件主动注册；Platform 不扫描、解压或拉起插件。
+systemd 只管理一个 `dcp-watchdog.service`，也支持运行同一个看门狗的 manual 模式。
 
 ## 构建
 
@@ -92,9 +93,7 @@ suite 从当前 CTest 标签和统一测试命名动态生成；空匹配会失�
 ## 打包与安装
 
 ```bash
-./scripts/build/package.sh platform release
-./scripts/build/package.sh plugin acoustic release
-./scripts/build/package.sh plugin model release
+./scripts/build/package.sh release   # 省略模式时也是 release
 ```
 
 在发布包目录中：
@@ -102,11 +101,14 @@ suite 从当前 CTest 标签和统一测试命名动态生成；空匹配会失�
 ```bash
 ./install.sh --prefix /opt/dcp
 /opt/dcp/bin/dcpctl status
-/opt/dcp/bin/dcpctl start platform
-/opt/dcp/bin/dcpctl start plugin model_node01
+/opt/dcp/bin/dcpctl role show
+/opt/dcp/bin/dcpctl plugin list
 ```
 
-插件启动示例要求另外安装 model 组件、导入外部算法并准备 conf/plugins/model/model_node01.yaml。部署目录、Schema v8、manual/systemd 和升级规则见 [部署合同](scripts/deploy/README.md)。
+唯一发布包包含 platform、acoustic 和 model。首次安装默认 combined，立即启动并设置开机自启，
+运行声学实例 `acoustic_node01`；Model 宿主已安装，实际模型通过 import 导入并配置、启用实例。
+使用 `--service-manager manual` 安装时不配置系统服务。角色、组件装卸、实例启用与升级规则见
+[部署合同](scripts/deploy/README.md)，实施和验收事实见 [实施记录](docs/full-bundle-watchdog-implementation.md)。
 
 ## 目录
 

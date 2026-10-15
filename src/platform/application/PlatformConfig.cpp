@@ -129,8 +129,12 @@ void ValidatePlatformOptions(const PlatformOptions& options)
 
 PlatformOptions LoadPlatformOptions(const std::filesystem::path& path)
 {
-    const YamlReader reader(path);
-    if (!reader.Contains("platform")) {
+    return LoadPlatformOptions(YamlReader(path));
+}
+
+PlatformOptions LoadPlatformOptions(const YamlReader& reader)
+{
+    if (!reader.Has("platform") || !reader.Get<YAML::Node>("platform").IsMap()) {
         throw std::invalid_argument("统一节点必须使用 platform 部署配置块");
     }
     PlatformOptions options;

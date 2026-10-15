@@ -40,6 +40,8 @@ public:
     PluginHostGeneration& operator=(const PluginHostGeneration&) = delete;
     /** @brief 新代装配、启动监听及登记；失败仍须 Drain，error 保存具体原因。 */
     bool Start(std::string& error);
+    /** @brief 监听已启动后等待本代登记；无 Platform 连接时即就绪，中断或期限返回 false。 */
+    bool WaitForReady(std::chrono::steady_clock::time_point deadline, std::function<bool()> interrupted);
     /** @brief 保留报告通道至退出确认，按首次绝对期限排空；false 保留整代。 */
     bool Drain();
     /** @brief 借用本代冻结状态；App 在生命周期锁内复制，不跨代保存引用。 */

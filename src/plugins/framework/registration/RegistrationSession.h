@@ -38,7 +38,7 @@ struct RegistrationSessionOptions
 class RegistrationSession final
 {
 public:
-    /** @brief 回调由会话拥有，须有界返回；回调可查询状态，不得等待自身会话停止。 */
+    /** @brief 回调由会话拥有，须有界返回；回调可查询状态，不得等待自身会话停止或登记就绪。 */
     RegistrationSession(RegistrationSessionOptions options, RegistrationTransport transport);
     ~RegistrationSession();
 
@@ -52,6 +52,10 @@ public:
     /** @brief 串行停止并排空在途控制面调用；重复调用幂等。 */
     void Stop();
     bool IsRegistered() const;
+    /** @brief 有界等待当前启动代次登记成功；停止、代次更换、期限或中断返回 false。
+     * 中断查询须有界返回，在内部锁外调用，不得等待自身会话停止；查询间隔最多 50ms。
+     */
+    bool WaitUntilRegistered(std::chrono::steady_clock::time_point deadline, std::function<bool()> interrupted = {});
 
 private:
     enum class State

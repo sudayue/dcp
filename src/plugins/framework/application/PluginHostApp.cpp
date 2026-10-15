@@ -103,6 +103,40 @@ bool PluginHostApp::Start(std::string& error)
     return succeeded;
 }
 
+bool PluginHostApp::WaitForReady(std::chrono::steady_clock::time_point deadline, std::function<bool()> interrupted)
+{
+    PluginHostGeneration* current;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_state != State::kRunning) {
+            return false;
+        }
+        current = m_components.get();
+        ++m_readinessWaiters;
+    }
+    const auto finish = [this] {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        --m_readinessWaiters;
+        m_condition.notify_all();
+    };
+    try {
+        const bool ready = current->WaitForReady(deadline, [this, &interrupted] {
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                if (m_state != State::kRunning) {
+                    return true;
+                }
+            }
+            return interrupted && interrupted();
+        });
+        finish();
+        return ready;
+    } catch (...) {
+        finish();
+        throw;
+    }
+}
+
 bool PluginHostApp::Stop()
 {
     std::shared_ptr<Transition> stopping;
@@ -132,6 +166,8 @@ bool PluginHostApp::Stop()
         stopping = m_stopTransition;
         m_transition = stopping;
         m_state = State::kStopping;
+        m_condition.notify_all();
+        m_condition.wait(lock, [this] { return m_readinessWaiters == 0; });
         signal = m_shutdown;
         closing = std::move(m_components);
     }

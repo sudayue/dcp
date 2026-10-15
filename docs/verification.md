@@ -1,5 +1,39 @@
 # DCP 验证约定
 
+## 2026-10-15：1.6.1 全量交付与单看门狗
+
+生产源码与公开 CLI 已实现完整包、首次 combined/acoustic_node01、Model 宿主待导入、单个 root
+dcp-watchdog.service 和显式 manual。管理操作通过受保护本机 socket；角色仍以 YAML 为准，
+组件文件以清单为准，启用/卸载意图独立保存，运行与重启额度来自看门狗真实子进程。
+完整行为和边界见 [实施记录](full-bundle-watchdog-implementation.md)。
+
+验证环境为 WSL Ubuntu 26.04、Linux x86_64、GCC 15.2、CMake 4.2.3、Conan 2.29.1、Python 3.14。
+证据位于 `build/verification/full-bundle-watchdog/`。
+
+| 实际命令 / 范围 | 结果 | 证据 |
+|---|---|---|
+| `./scripts/build.sh debug`、`./scripts/build.sh release`，各限制四核 | 正式程序两配置退出 0，配置生成与原生消费者编译完成 | `debug-build-final.log`、`release-build-final.log` |
+| `./scripts/run_tests.sh debug -- --parallel 1` | 完整 113 项，112 通过；Model 调用超时/实际槽位时序用例失败一次，以下定向复验通过；不称此轮 113/113 | `debug-tests-complete.log` |
+| `./scripts/run_tests.sh debug --regex '^dcp_model_process_test$' -- --parallel 1` | 1/1，4.01 秒，目标内 14 个真实 Model 进程用例通过 | `debug-model-process-recheck.log` |
+| `./scripts/run_tests.sh release -- --parallel 1` | 完整 113/113，332.26 秒 | `release-tests-complete.log` |
+| `python3 test/scripts/test_package_install.py` | 36 项通过；摘要、架构、路径、共享资产、批量事务与卸载回滚、完整来源匹配、升级保留选择 | `package-contract-final.log` |
+| `python3 test/scripts/test_watchdog.py` | 34 项通过；真实仿真子进程/READY/IPC/回收，额度耗尽锁存、窗口流逝不解锁、长 import 继续监督、并发恢复与退避 | `watchdog-contract-final.log` |
+| `python3 test/scripts/test_deployment_control.py` | 14 项通过；停止失败不改配置、角色失败回滚、启用意图与临时运行、离线遗留核验、事务线程和 IPC 参数 | `deployment-contract-final.log` |
+| 两配置 CTest 的 `dcp_scripts_component_packages_test` | 均通过；一次全量包真实安装、默认声学与端口冲突收尾、角色启动失败恢复、原 Model 包导入/计算、三拓扑及双执行节点、在线装卸和精确来源重装、保留配置地址迁移、升级保留模式/禁用/卸载 | 上述两配置完整日志 |
+| `python3 test/scripts/test_watchdog_systemd.py --package build/dist/dcp-1.6.1-linux-x86_64-release.tar.gz --evidence-dir build/verification/full-bundle-watchdog/systemd-release-recheck` | 独占 Ubuntu 26.04 systemd 容器通过：唯一服务/root/notify/开机启用、实际 BTL1、两次 3 秒重启、第三次拒绝、显式恢复、整 cgroup 停止、systemd→manual 和升级保留模式 | `systemd-release-recheck/report.json`、`journal.log`、`container.json` |
+| 两配置 `python3 scripts/ci/check-target-dependencies.py --build-dir build/<mode>` | 生产禁链、实际头依赖、独立测试链接与动态库检查通过 | `debug-dependencies.log`、`release-dependencies.log` |
+| LLVM 18 格式、Python AST、Bash 语法及 `git diff --check` | 20 个手写 C++、12 个 Python、4 个 Bash 通过；后续六个 Python 修改又完成 AST 复核 | `final-format.log`、`final-script-syntax.log` |
+| `./scripts/verify.sh tidy --mode debug`，限定 9 个修改的生产编译单元 | 前置检查退出 2：当前 CMakeCache 没有旧入口要求的 CXX 编译器字段；使用真实 CMake 编译器元数据并逐项核对编译数据库的等效 LLVM 18 检查，9/9 退出 0，19 条提示、0 error | `final-tidy.log`、`final-tidy-metadata.log` |
+
+真实 systemd 259 保留异常退出的 `Result=signal`；额度验收结合 failed/MainPID=0/NRestarts=3 和
+journal 的 `Start request repeated too quickly`，不只假定 Result 必须为 start-limit-hit。
+早期服务模板 WorkingDirectory 引号、维护回滚未等待退避和旧单元断言失败均已修正，旧日志保留。
+消费副本迁移至构建文件系统以避免 /tmp tmpfs 容量不足；三个本轮失败现场保存配置/清单/日志后，
+核验无活跃受管代次再回收，其他临时目录和用户缓存保持。
+
+随包文档冻结后再次组包并执行最终安装消费，最终摘要及复验结果写入上述实施记录和证据目录。
+本轮未覆盖 aarch64 实机、跨机器实网、其他系统/Python 组合、全仓 tidy 或新 Sanitizer；未部署用户现有环境。
+
 ## 2026-10-14：可入库的完整离线依赖闭包
 
 分发沿现有 `.offline-env` 增量补齐，保持根 `conanfile.py` 的现行版本：16 个库/测试

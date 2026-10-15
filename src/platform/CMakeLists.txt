@@ -57,8 +57,8 @@ dcp_platform_library(dcp_platform_api api/HttpServer.cpp api/HttpGateway.cpp api
 target_link_libraries(dcp_platform_api PUBLIC dcp_platform_job dcp_platform_node dcp_platform_execution_values PRIVATE dcp_protocol_platform_http dcp::brpc dcp::net dcp::log nlohmann_json::nlohmann_json)
 dcp_platform_library(dcp_platform_application
     application/ControlRuntime.cpp application/ExecutionRuntime.cpp
-    application/PlatformApp.cpp application/PlatformConfig.cpp application/PlatformGeneration.cpp)
-target_link_libraries(dcp_platform_application PUBLIC dcp_platform_job_values dcp_platform_node_values PRIVATE dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_platform_node_transport dcp_platform_job_transport dcp_platform_execution_transport dcp_platform_api dcp_execution_client dcp_platform_execution_rpc_support dcp::brpc dcp::config dcp::identity dcp::net dcp::log)
+    application/PlatformApp.cpp application/PlatformConfig.cpp application/PlatformConfigCommand.cpp application/PlatformGeneration.cpp)
+target_link_libraries(dcp_platform_application PUBLIC dcp_platform_job_values dcp_platform_node_values PRIVATE dcp_platform_job dcp_platform_node dcp_platform_execution dcp_platform_projection dcp_platform_node_transport dcp_platform_job_transport dcp_platform_execution_transport dcp_platform_api dcp_execution_client dcp_platform_execution_rpc_support dcp::brpc dcp::config dcp::identity dcp::net dcp::log nlohmann_json::nlohmann_json)
 add_executable(dcp_platform application/PlatformMain.cpp)
-target_link_libraries(dcp_platform PRIVATE dcp_platform_application dcp::config dcp::log dcp::brpc dcp::warnings)
+target_link_libraries(dcp_platform PRIVATE dcp_platform_application dcp::config dcp::log dcp::brpc dcp::startup_readiness dcp::warnings)
 set_target_properties(dcp_platform PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)

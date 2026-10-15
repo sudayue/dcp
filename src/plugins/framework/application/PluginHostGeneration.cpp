@@ -279,6 +279,19 @@ bool PluginHostGeneration::Start(std::string& error)
     return true;
 }
 
+bool PluginHostGeneration::WaitForReady(
+    std::chrono::steady_clock::time_point deadline, std::function<bool()> interrupted
+)
+{
+    const auto cancelled = [this, &interrupted] {
+        return m_shutdown->Deadline() != std::chrono::steady_clock::time_point::max() || (interrupted && interrupted());
+    };
+    if (!m_serverStarted || cancelled() || std::chrono::steady_clock::now() >= deadline) {
+        return false;
+    }
+    return !m_registration || m_registration->WaitUntilRegistered(deadline, cancelled);
+}
+
 bool PluginHostGeneration::Drain()
 {
     if (m_subscription) {

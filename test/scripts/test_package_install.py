@@ -15,6 +15,7 @@ import subprocess
 import struct
 import sys
 import tempfile
+import tarfile
 import unittest
 from unittest import mock
 
@@ -100,21 +101,22 @@ class ComponentContractTest(unittest.TestCase):
         self.assertEqual(config.read_text(), "用户旧配置")
         self.assertEqual(user_data.read_bytes(), b"user-data")
 
-    def test_platform_service_renders_nondefault_prefix_with_spaces(self):
+    def test_watchdog_service_renders_nondefault_prefix_with_spaces(self):
         package = self.package("platform")
-        name = "systemd/dcp-platform.service"
+        name = "systemd/dcp-watchdog.service"
         template = package / name
         template.parent.mkdir()
-        shutil.copy2(ROOT / "scripts/deploy/systemd/dcp-platform.service", template)
+        shutil.copy2(ROOT / "scripts/deploy/systemd/dcp-watchdog.service", template)
         manifest = json.loads((package / "package.json").read_text())
         manifest["files"].append({"path": name, "sha256": manager.hash_file(template), "mode": 0o644})
         (package / "package.json").write_text(json.dumps(manifest))
         prefix = self.root / "custom installation"
         manager.install(package, prefix)
         rendered = (prefix / name).read_text()
-        self.assertIn(f'WorkingDirectory="{prefix}"', rendered)
-        self.assertIn(f'ExecStart="{prefix}/bin/dcpctl" start platform --foreground', rendered)
-        self.assertIn(f'ExecStop="{prefix}/bin/dcpctl" stop platform', rendered)
+        self.assertIn(f'WorkingDirectory={prefix}', rendered)
+        self.assertIn(f'ExecStart="{prefix}/bin/dcp-watchdog"', rendered)
+        self.assertIn("Type=notify", rendered)
+        self.assertIn("KillMode=mixed", rendered)
         self.assertNotIn("@PREFIX@", rendered)
         self.assertNotIn("/opt/dcp", rendered)
 
@@ -451,6 +453,213 @@ class ComponentContractTest(unittest.TestCase):
         manager.install(self.package("model"), self.prefix)
         manager.uninstall("model", self.prefix)
         self.assertIsNotNone(control.process_stat(os.getpid()))
+
+
+class FullBundleContractTest(unittest.TestCase):
+    setUp = ComponentContractTest.setUp
+    package = ComponentContractTest.package
+
+    def bundle(self, tag="v1"):
+        root = self.root / ("bundle-" + tag)
+        root.mkdir()
+        build = {"version": "1.6.1", "system": platform.system(), "arch": platform.machine().lower(),
+                 "build_mode": "release"}
+        index = {"format_version": 2, "build": build, "components": [], "files": []}
+        for component in ("platform", "acoustic", "model"):
+            source = self.package(component, tag)
+            if component == "platform":
+                config_name, config = "conf/platform.yaml", ROOT / "config/platform.yaml"
+            else:
+                config_name = f"conf/plugins/{component}/example.yaml"
+                config = ROOT / f"config/plugins/{component}/example.yaml"
+            path = source / config_name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(config, path)
+            manifest = json.loads((source / "package.json").read_text())
+            manifest["files"] = [entry for entry in manifest["files"] if entry["path"] != config_name]
+            manifest["files"].append({"path": config_name, "sha256": manager.hash_file(path), "mode": 0o644})
+            manifest["build"] = build
+            (source / "package.json").write_text(json.dumps(manifest))
+            folder = root / "components" / component
+            folder.parent.mkdir(exist_ok=True)
+            source.rename(folder)
+            index["components"].append({"component": component, "path": f"components/{component}",
+                                        "manifest_sha256": manager.hash_file(folder / "package.json")})
+        (root / "install.sh").write_text("#!/bin/sh\n")
+        index["files"].append({"path": "install.sh", "sha256": manager.hash_file(root / "install.sh"), "mode": 0o755})
+        (root / "package.json").write_text(json.dumps(index))
+        return root
+
+    def install_bundle(self, source):
+        with mock.patch.object(manager, "_start_installed_watchdog"):
+            manager.install_bundle(source, self.prefix, "manual")
+
+    def test_index_and_components_have_one_identity(self):
+        source = self.bundle()
+        index, paths, identity = manager.load_bundle(source)
+        self.assertEqual(set(paths), manager.COMPONENTS)
+        self.assertEqual(identity, manager.hash_file(source / "package.json"))
+        self.assertEqual(index["build"]["build_mode"], "release")
+        with self.assertRaisesRegex(ValueError, "全量"):
+            manager.load_bundle(paths["acoustic"])
+
+    def test_tampering_and_incomplete_index_fail_before_stop_or_write(self):
+        source = self.bundle()
+        original = json.loads((source / "package.json").read_text())
+        malformed = []
+        value = copy.deepcopy(original)
+        value["components"].pop()
+        malformed.append(value)
+        value = copy.deepcopy(original)
+        value["components"][1]["path"] = "../outside"
+        malformed.append(value)
+        value = copy.deepcopy(original)
+        value["components"][1]["manifest_sha256"] = "0" * 64
+        malformed.append(value)
+        value = copy.deepcopy(original)
+        value["build"]["build_mode"] = "other"
+        malformed.append(value)
+        value = copy.deepcopy(original)
+        value["files"][0]["path"] = ""
+        malformed.append(value)
+        for value in malformed:
+            (source / "package.json").write_text(json.dumps(value))
+            with mock.patch.object(manager, "_stop_existing_installation") as stop:
+                with self.assertRaises(ValueError): manager.install_bundle(source, self.prefix, "manual")
+                stop.assert_not_called()
+            self.assertFalse((self.prefix / "db").exists())
+        (source / "package.json").write_text(json.dumps(original))
+        (source / "install.sh").write_text("篡改引导入口")
+        with self.assertRaisesRegex(ValueError, "摘要"):
+            manager.load_bundle(source)
+
+    def test_first_install_enables_acoustic_and_keeps_model_unconfigured(self):
+        source = self.bundle()
+        self.install_bundle(source)
+        self.assertEqual(set(manager.manifests(self.prefix)), manager.COMPONENTS)
+        state = manager.load_state(self.prefix)
+        self.assertEqual(state["enabled_instances"], ["acoustic_node01"])
+        self.assertEqual(state["service_manager"], "manual")
+        self.assertEqual(state["bundle_id"], manager.hash_file(source / "package.json"))
+        self.assertEqual((self.prefix / "conf/plugins/acoustic/acoustic_node01.yaml").read_bytes(),
+                         (ROOT / "config/plugins/acoustic/example.yaml").read_bytes())
+        self.assertIn("role: combined", (self.prefix / "conf/platform.yaml").read_text())
+        self.assertEqual([path.stem for path in (self.prefix / "conf/plugins/model").glob("*.yaml")], ["example"])
+
+    def test_upgrade_preserves_removed_components_disabled_intent_and_config(self):
+        self.install_bundle(self.bundle())
+        manager.uninstall("model", self.prefix)
+        state = manager.load_state(self.prefix)
+        state["enabled_instances"] = []
+        manager.save_state(self.prefix, state)
+        config = self.prefix / "conf/platform.yaml"
+        config.write_text("platform:\n  role: control\n  rpc_endpoint: 127.0.0.1:9720\n")
+        self.install_bundle(self.bundle("v2"))
+        self.assertEqual(set(manager.manifests(self.prefix)), {"platform", "acoustic"})
+        self.assertEqual(manager.load_state(self.prefix)["removed_components"], ["model"])
+        self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], [])
+        self.assertIn("role: control", config.read_text())
+        self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v2")
+
+    def test_component_reinstall_requires_exact_current_bundle(self):
+        source = self.bundle()
+        self.install_bundle(source)
+        manager.uninstall("model", self.prefix)
+        with self.assertRaisesRegex(ValueError, "完整包身份"):
+            manager.install_component(self.bundle("v2"), self.prefix, "model")
+        self.assertNotIn("model", manager.manifests(self.prefix))
+        manager.install_component(source, self.prefix, "model")
+        self.assertIn("model", manager.manifests(self.prefix))
+        self.assertEqual(manager.load_state(self.prefix)["removed_components"], [])
+        self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], ["acoustic_node01"])
+
+    def test_state_failure_rolls_back_files_default_instance_and_database(self):
+        with mock.patch.object(manager, "save_state", side_effect=OSError("注入状态提交失败")):
+            with self.assertRaises(OSError): self.install_bundle(self.bundle())
+        self.assertFalse((self.prefix / ".dcp-installation.json").exists())
+        self.assertFalse((self.prefix / "db/plugin.db").exists())
+        self.assertFalse((self.prefix / "conf/plugins/acoustic/acoustic_node01.yaml").exists())
+        self.assertEqual(manager.manifests(self.prefix), {})
+        self.assertFalse((self.prefix / "plugins/acoustic/bin/algorithm").exists())
+
+    def test_uninstall_state_failure_restores_assets_and_component_manifest(self):
+        self.install_bundle(self.bundle())
+        state = (self.prefix / ".dcp-installation.json").read_bytes()
+        manifest = (self.prefix / "manifests/acoustic.json").read_bytes()
+        with mock.patch.object(manager, "save_state", side_effect=OSError("注入卸载提交失败")):
+            with self.assertRaises(OSError): manager.uninstall("acoustic", self.prefix)
+        self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v1")
+        self.assertEqual((self.prefix / ".dcp-installation.json").read_bytes(), state)
+        self.assertEqual((self.prefix / "manifests/acoustic.json").read_bytes(), manifest)
+
+    def test_stop_and_start_happen_outside_file_transaction_lock(self):
+        source = self.bundle()
+        def assert_unlocked(*args):
+            with manager.lifecycle_lock(self.prefix): pass
+        with mock.patch.object(manager, "_stop_existing_installation", side_effect=assert_unlocked), \
+             mock.patch.object(manager, "_start_installed_watchdog", side_effect=assert_unlocked):
+            manager.install_bundle(source, self.prefix, "manual")
+
+    def test_systemd_prerequisite_fails_before_stopping_old_project(self):
+        with mock.patch.object(manager.os, "geteuid", return_value=1000), \
+             mock.patch.object(manager, "_stop_existing_installation") as stop:
+            with self.assertRaisesRegex(ValueError, "root"):
+                manager.install_bundle(self.bundle(), self.prefix)
+            stop.assert_not_called()
+        self.assertFalse((self.prefix / "db").exists())
+
+    def test_start_failure_keeps_installed_intent_and_stops_restart(self):
+        with mock.patch.object(manager, "_start_installed_watchdog", side_effect=subprocess.CalledProcessError(1, "start")), \
+             mock.patch.object(manager.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "文件安装已完成"):
+                manager.install_bundle(self.bundle(), self.prefix, "manual")
+            self.assertEqual(run.call_args.args[0][-2:], ["watchdog", "stop"])
+        self.assertEqual(set(manager.manifests(self.prefix)), manager.COMPONENTS)
+        self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], ["acoustic_node01"])
+
+    def test_public_package_entry_rejects_old_split_commands(self):
+        for arguments in (("platform", "release"), ("plugin", "acoustic", "release")):
+            result = subprocess.run(["bash", str(ROOT / "scripts/build/package.sh"), *arguments],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("不再生成公开分包", result.stderr)
+
+    def test_package_creates_one_full_archive_and_indexed_components(self):
+        workspace = self.root / "workspace"
+        build = workspace / "build/release"
+        build.mkdir(parents=True)
+        metadata = {"version": "1.6.1", "system": platform.system(), "arch": platform.machine().lower()}
+        (build / "dcp-build-metadata.json").write_text(json.dumps(metadata))
+        calls = []
+        def prepare(component, configured, stage, values):
+            self.assertEqual(configured, build)
+            stage.mkdir(parents=True)
+            calls.append(component)
+            files = {}
+            if component == "platform":
+                files = {"tools/component_manager.py": "print('工具')", "install.sh": "#!/bin/sh\n",
+                         "uninstall.sh": "#!/bin/sh\n"}
+            manifest = {"format_version": 1, "component": component, "build": values, "files": []}
+            for name, content in files.items():
+                path = stage / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
+                manifest["files"].append({"path": name, "sha256": manager.hash_file(path), "mode": 0o644})
+            (stage / "package.json").write_text(json.dumps(manifest))
+            return manifest
+        with mock.patch.object(packaging, "ROOT", workspace), \
+             mock.patch.object(packaging, "prepare_component", side_effect=prepare):
+            archive = packaging.package("release")
+        self.assertEqual(calls, ["platform", "acoustic", "model"])
+        self.assertEqual(archive.name, "dcp-1.6.1-linux-" + platform.machine().lower() + "-release.tar.gz")
+        self.assertEqual(set(path.name for path in archive.parent.iterdir()), {archive.name, archive.name + ".sha256"})
+        extracted = self.root / "extracted"
+        with tarfile.open(archive) as stream:
+            stream.extractall(extracted, filter="data")
+        index, sources, identity = manager.load_bundle(extracted / archive.name.removesuffix(".tar.gz"))
+        self.assertEqual(index["build"]["build_mode"], "release")
+        self.assertEqual(set(sources), manager.COMPONENTS)
+        self.assertEqual((archive.parent / (archive.name + ".sha256")).read_text().split()[0], manager.hash_file(archive))
 
 
 if __name__ == "__main__":

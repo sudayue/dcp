@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 只卸载指定组件拥有的未改动文件。
+# 插件组件装卸通过看门狗统一串行化；保留实例配置与用户数据。
 set -euo pipefail
 INSTALL_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec python3 "${INSTALL_ROOT}/tools/component_manager.py" uninstall --prefix "${INSTALL_ROOT}" "$@"
+exec "${INSTALL_ROOT}/bin/dcpctl" plugin uninstall "$@"

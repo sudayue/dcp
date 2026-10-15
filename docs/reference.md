@@ -53,7 +53,7 @@ build/debug/bin/dcp_platform --config=config/platform.yaml
 节点地址，必须可被控制节点及本机插件访问。execution 的控制地址不能指向自身。
 具体插件使用 `platform_endpoint` 配置连接该 RPC 地址，不再读取旧 worker_endpoint。
 当前 HTTP 路径为 `/api/dcp/v4/`，旧 v3/v2 路由返回 404。Compute/Workflow 的公共与内部 RPC 源码已迁移到 v10；
-VERSION 为 6.0.0；正式组件为 platform/acoustic/model，已准备 Bellhop 断面求解由 dcp_acoustic 承担。
+VERSION 为 1.6.1；正式组件为 platform/acoustic/model，已准备 Bellhop 断面求解由 dcp_acoustic 承担。
 
 ```text
 HTTP v4 -> Platform(control) -> PublishTask v10 Platform(execution) <- Fetch/Report v10 Plugin Process
@@ -72,7 +72,8 @@ src/plugins/FastAcoustic/src/   已准备断面执行、常驻求解池、快照
 ```
 
 `PluginHostApp` 在具体进程内组合 Runtime、监听和登记；它不创建其他插件进程。
-算法进程通过 dcpctl、systemd 或人工显式启动。Platform 不扫描、加载或启动算法。
+部署由独立看门狗管理算法进程，dcpctl 提供本地运维入口；源码开发仍可显式前台运行。
+systemd 只管理一个看门狗服务，Platform 不扫描、加载或启动算法。
 具体加载器统一接入 PluginExecutor 和 RPC v10，公共定义不携带来源分类。
 首期不提供通用可安装 Plugin SDK；后续 SDK 接入插件仍需明确业务适配和生命周期。
 
@@ -125,7 +126,7 @@ Plugins 许可覆盖同步调用；标准结果 IOBuf 持有读取许可与正�
 | 执行会话上限 / 本地载荷缓存 | 64 / 1 GiB |
 
 插件实例使用独立的平坦 YAML；文件名必须与 instance_name 相同，在安装根内全局唯一。
-路径相对启动工作目录；dcpctl 与提供的 systemd 模板统一使用安装根。
+路径相对启动工作目录；看门狗监督的所有子进程统一使用安装根。
 公共部署字段为 instance_name、listen_endpoint、advertise_endpoint、platform_endpoint、plugin_db、payload_directory、
 log_file，以及 logging.level/console。Model 另外使用 plugin_id、model_dir、enabled_operations 和 max_running；
 FastAcoustic 另外使用 snapshot_directory、solver_threads，并固定单操作及单求解并发。
@@ -293,7 +294,7 @@ result_store 的 used_size/reserved_size/entries/active_downloads 等沿用内�
 作者的同步 Execute/ExecuteWorkflow 返回拥有候选字节的 ExecutorOutcome，保留原错误码和有限诊断。
 PluginRuntime 从操作定义建立输出编码和真实回执，并与取消/期限竞争提交唯一结果。
 Runtime 负责真实执行槽、队列、线程、期限和回调；PluginRuntimeRpc 仅提供准确实例的 CancelExecution 与 QueryExecutionState。
-超时只结束等待，实际执行槽和动态库直到算法退出才释放。看门狗故障不自动恢复实例。
+超时只结束等待，实际执行槽和动态库直到算法退出才释放。部署看门狗有限重启进程，任务与算法活动不自动恢复。
 
 plugins/model 接收原 `model_info.json + lib/` 包，不要求改写外部元数据格式。
 `name/model_version/version` 保留原名称、模型和运行格式版本；`dynamic_link_lib_name` 指定 lib 内的动态库，
@@ -347,14 +348,13 @@ HTTP 单正文应用上限 64 MiB、接收预留与 DCP 正文处理预算 256 M
 ## 7. 发布包、安装与控制
 
 ```bash
-./scripts/build/package.sh platform release
-./scripts/build/package.sh plugin acoustic release
-./scripts/build/package.sh plugin model release
+./scripts/build/package.sh release
+# 省略模式也使用 release，旧 platform/plugin 分包入口不再接受
 ```
 
-产物位于 build/dist，形如 `dcp-plugin-acoustic-6.0.0-linux-x86_64-release.tar.gz`，
-其他前缀为 dcp-platform/dcp-plugin-model。
-包记录目标架构、C++ ABI、最低 glibc/GLIBCXX/CXXABI、文件摘要及相对链接；不携带用户环境数据。
+唯一产物位于 build/dist，形如 `dcp-1.6.1-linux-x86_64-release.tar.gz`，同时生成 SHA-256 文件。
+完整索引下保留 platform/acoustic/model 三个组件，校验构建信息、组件摘要和共享资产一致性。
+组件记录目标架构、C++ ABI、最低 glibc/GLIBCXX/CXXABI、文件摘要及相对链接；不携带用户环境数据。
 运行依赖闭包放在组件私有 lib 中，相对 RPATH 不要求配置全局 LD_LIBRARY_PATH。
 目标平台以 CMAKE_SYSTEM_PROCESSOR 为准；目前实际验收环境为 Linux x86_64/GCC 15.2。
 
@@ -362,17 +362,42 @@ HTTP 单正文应用上限 64 MiB、接收预留与 DCP 正文处理预算 256 M
 
 ```bash
 ./install.sh --prefix /opt/dcp
-/opt/dcp/bin/dcpctl start platform
-# 先复制 example.yaml 为 acoustic_node01.yaml，核对名称和端点
+/opt/dcp/bin/dcpctl watchdog status
+/opt/dcp/bin/dcpctl role show
 /opt/dcp/bin/dcpctl plugin verify acoustic_node01
-/opt/dcp/bin/dcpctl start plugin acoustic_node01
-/opt/dcp/bin/dcpctl status plugin acoustic_node01 --format=json
-/opt/dcp/bin/dcpctl stop plugin acoustic_node01
-/opt/dcp/uninstall.sh acoustic
+/opt/dcp/bin/dcpctl status all --format=json
+# 不配置 systemd 或开机启动时，显式选择 manual，仍运行同一看门狗
+# ./install.sh --prefix /path/to/dcp --service-manager manual
 ```
 
-组件升级/卸载前停掉拥有该组件程序的本地进程；无关组件可以继续运行。
-`manifests/<组件>.json` 记录文件所有者；共享同内容文件可有多个所有者；变更共享内容须用重复 --source 将全部所有者纳入同一个安装事务，批内冲突或遗漏所有者拒绝写入。安装与启停共用 .dcp-lifecycle.lock。
+首次默认安装全部组件、选择 combined，生成并启用 acoustic_node01，使用现有默认端口；端口冲突明确失败。
+Model 宿主已安装，但未配置实际模型时显示待导入，不启动空实例。systemd 模式要求 root，安装器创建、
+开机启用并立即启动唯一 dcp-watchdog.service；manual 运行相同监督进程，不写系统服务。
+多台默认 combined 各自管理任务，连接到当前集群需要显式配置 execution 及控制节点地址。
+
+| 操作 | 命令及含义 |
+|---|---|
+| 项目监督 | `dcpctl watchdog start/stop/restart/status` |
+| 角色配置 | `dcpctl role show`；`dcpctl role set combined/control/execution` |
+| 地址配置 | role set 支持 `--rpc-endpoint`、`--http-port`；execution 必须提供 `--control-endpoint` |
+| 组件重装 | `dcpctl plugin install acoustic/model --source <全量包解包目录>` |
+| 组件卸载 | `dcpctl plugin uninstall acoustic/model` |
+| 持久启用意图 | `dcpctl plugin enable/disable <instance_name>` |
+| 当前启停 | `dcpctl start/stop/restart platform`、`plugin <instance_name>` 或 `all`；不修改持久意图 |
+| 状态 | `dcpctl plugin list`、`dcpctl status all --format=json` |
+
+control 保留实例启用偏好但不运行本机插件；切回 combined/execution 后按偏好恢复。
+role set 使用现有 yaml-cpp 配置读取及校验生成候选；在线时先暂停重启并停止旧代，真实退出后原子提交并启动。
+停止失败不修改配置，新角色启动失败恢复旧配置和启用集合并尝试恢复旧部署；已取消任务不恢复。
+本机 RPC 地址修改同步更新原本绑定该地址的实例，显式连接其他节点的配置保留；离线修改下次启动生效。
+
+全量升级先停止旧看门狗和子进程，再更新共享工具和现存组件；保留角色、禁用及显式卸载，不自动补装。
+未指定 --service-manager 时升级沿用已有管理方式；显式 systemd→manual 只停用属于当前安装根的看门狗服务。
+组件定向维护由在线看门狗暂停对应实例重启，确认实际退出后提交文件事务；离线仍检查遗留受管进程。
+重装必须显式提供与当前完整包身份、架构、构建模式匹配的 source，不自动下载或缓存完整包。
+`manifests/<组件>.json` 记录文件所有者，`.dcp-installation.json` 保存完整包身份、服务管理方式、启用/卸载意图。
+文件、清单、静态登记及管理意图采用同一可回滚事务；共享资产变化要求全部既有所有者参与且内容/权限一致。
+维护事务使用 .dcp-lifecycle.lock，客户端不持该锁等待看门狗 IPC。
 配置保留，新模板写 `.new`；手工修改的自有文件保留。数据库、环境数据、models、日志和 run 均保留。
 内置登记事务不改变其他逻辑插件或管理员停用状态；同版本不同摘要拒绝升级，必须使用新的发布版本。
 
@@ -382,20 +407,26 @@ HTTP 单正文应用上限 64 MiB、接收预留与 DCP 正文处理预算 256 M
 dcpctl plugin import ocean_model --source /path/to/original-package --plugin-id model.propogation.1
 # 配置 conf/plugins/model/model_node01.yaml 的 model_dir 为 models/ocean_model
 dcpctl plugin verify model_node01
-dcpctl start plugin model_node01
+dcpctl plugin enable model_node01
 ```
 
 导入检查并复制包、事务登记后原子发布；不覆盖已存在导入目录、不改写原 model_info.json。
 启停使用 PID、启动时间和实际可执行路径校验，旧 PID 记录不会停止其他进程。
-`dcpctl status --format=json` 的 status/pid 表达本机进程事实，config/endpoint/platform_endpoint
-表达本地配置；projection 表达投影可用性，releases 是按实例端点和名称匹配的只读目录信息。
-本机状态与目录登记分别报告；投影里有能力不等于本机进程运行，也不证明实时租约仍有效。
-dcpctl 停止超过期限报错并保留 PID 记录，仅发 SIGTERM；插件默认等待 runtime 停止期限加 10 秒，平台 60 秒，可用 --timeout 覆盖。插件宿主自身超期以退出码 2 失败退出；systemd 外层 60 秒期限后可发 SIGKILL，插件启动前校验期限与余量匹配。完整调整方法见 scripts/deploy/README.md；失败请求不重放。
+`dcpctl status all --format=json` 在线提供 watchdog 状态与 children 的 phase/pid/starts_in_window/error，
+plugins 独立报告组件安装和实例 enabled；离线可通过本地记录、配置和只读投影提供进程诊断。
+配置端点和投影不代替实际进程状态；投影里有能力不等于本机进程运行，也不证明实时租约仍有效。
+看门狗持有真实子进程句柄，先等待 Platform 本次原生就绪，再启动允许的实例；插件需完成首次登记后就绪。
+单阶段最多 60 秒、首次项目总期限 120 秒，完成后向 systemd 发送 READY。每个进程异常退出后间隔 3 秒，
+300 秒内包括首次启动最多尝试三次，耗尽后锁存失败，窗口过去也不重试，显式 restart 重置对应额度。
+Platform 异常退出先收敛旧插件，再启动新平台和启用实例；旧任务不重放，不增加运行中健康探测。
 
-包内 systemd 模板仅供显式安装使用；不会写入 /etc、启用服务或部署生产环境。
-`dcp-platform.service` 使用同一程序及 `conf/platform.yaml`，安装器按实际前缀渲染路径；
-`dcp-plugin@<实例名>.service` 使用清单发现具体插件程序。
-manual dcpctl 不提供自动监督或自动重启；需要监督时由进程管理器承担。
+项目停止先通知 Platform 关闭准入并取消任务，再通知插件，等待真实退出和通信尾部，看门狗最后退出。
+常规只发 SIGTERM，stop/restart 的 --timeout 按秒接收；超期报错并保留有效记录，正常维护停止不自动重启。
+插件宿主自身超期以退出码 2 失败退出。唯一服务使用 root、Type=notify、KillMode=mixed，
+TimeoutStartSec=150、TimeoutStopSec=90；看门狗自身为 Restart=on-failure，3 秒间隔、300 秒最多三次启动。
+systemd 最终回收本服务 cgroup 的残留，manual 不提供对看门狗自身的外层恢复或最终 cgroup 回收。
+首次安装提交后启动失败保留已安装内容和诊断，并停止本次进程及自动重启。
+完整停止与故障政策见 [部署说明](../scripts/deploy/README.md)；真实 systemd 验收在隔离容器执行，不操作宿主服务。
 
 ## 8. 网络与版本边界
 
@@ -413,7 +444,7 @@ Platform 与插件的公共及内部 RPC v10 要整套切换；当前 HTTP v4，
 
 ## 声场安装消费验收
 
-声学包交付 share/dcp/protocol/prepared-field-protocol.md 和 examples/FastAcoustic。
+全量包内声学组件交付 share/dcp/protocol/prepared-field-protocol.md 和 examples/FastAcoustic。
 普通独立消费者直接使用 HTTP/JSON 与 BTL1，不链接 DCP 或 protobuf。
 安装测试覆盖三个拓扑、静态身份、实际结果与可控停止；本轮结果见 verification.md。
 
@@ -488,7 +519,7 @@ Platform 内部协议及 RPC 支持归所属业务，插件绑定归 framework/e
 Platform 与 Plugin Process 使用同一 RPC v10；插件探针已移除，不提供旧协议转换层，不与旧进程混跑。
 切换时先停止根接纳，按现有取消/排空流程结束旧任务，再停止旧插件与平台，按依赖顺序启动新组件。
 不恢复或重放旧执行。HTTP 使用 `/api/dcp/v4/`；声学业务为 BTL1 v1，Model 算法 ABI 保持，
-静态身份库与运维投影分别采用格式 8，项目 VERSION 为 6.0.0。
+静态身份库与运维投影分别采用格式 8，项目 VERSION 为 1.6.1。
 所有任务 RPC 通过 taskId 定位权威记录，删除了 TaskScope 消息及独立 scopeId。
 公共协议收敛为六个无版本文件名：execution_types、plugin_registration_messages、
 plugin_registration_service、task_execution、task_lifecycle、workflow；后三个按功能合并消息及服务。

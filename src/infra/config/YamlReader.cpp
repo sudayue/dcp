@@ -40,6 +40,19 @@ YamlReader::YamlReader(const std::filesystem::path& path)
     }
 }
 
+YamlReader YamlReader::FromNode(const YAML::Node& root)
+{
+    YamlReader reader;
+    reader.m_root = YAML::Clone(root);
+    if (reader.m_root.IsNull()) {
+        reader.m_root = YAML::Node(YAML::NodeType::Map);
+    }
+    if (!reader.m_root.IsMap()) {
+        throw std::runtime_error("候选 YAML 根节点必须是映射");
+    }
+    return reader;
+}
+
 bool YamlReader::Has(std::string_view path) const
 {
     const YAML::Node node = FindNode(path);

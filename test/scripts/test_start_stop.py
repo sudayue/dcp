@@ -169,8 +169,12 @@ class ProcessControlTest(unittest.TestCase):
     def test_systemd_deadline_is_finite_and_plugin_runtime_must_fit(self):
         for unit in (ROOT / "scripts/deploy/systemd").glob("*.service"):
             with self.subTest(unit=unit.name):
-                self.assertIn("TimeoutStopSec=60", unit.read_text())
+                self.assertIn("TimeoutStopSec=" + ("90" if unit.name == "dcp-watchdog.service" else "60"), unit.read_text())
                 self.assertIn("SendSIGKILL=yes", unit.read_text())
+        unit = (ROOT / "scripts/deploy/systemd/dcp-watchdog.service").read_text()
+        for setting in ("Type=notify", "User=root", "KillMode=mixed", "TimeoutStartSec=150", "RestartSec=3",
+                        "Restart=on-failure", "StartLimitIntervalSec=300", "StartLimitBurst=3"):
+            self.assertIn(setting, unit)
         with mock.patch.dict(os.environ, {"DCP_SYSTEMD_STOP_TIMEOUT_SEC": "60"}):
             control.validate_supervisor_deadline("plugin", {"shutdown_timeout": 30000})
             with self.assertRaisesRegex(ValueError, "drop-in"):

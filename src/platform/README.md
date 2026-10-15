@@ -101,3 +101,9 @@ node/TaskControlRpcBinding 绑定 ConfirmTaskBinding、共享 Workflow/Report �
 插件侧绑定 ClaimExecution、共享 Workflow/Report 方法及 QueryTaskDelivery；公共客户端逐项核对固定服务、方法和消息类型。
 HTTP 运维视图由 application 组合任务、载荷、结果及投影的独立只读快照，投递记录与真实执行退出分别观察。
 静态身份与运维投影分别使用格式 8，投影默认路径为 data/platform_runtime_v8.db；投影不参与发布选择。
+
+正式部署由独立看门狗拥有 Platform 进程。DCP_READY_FD 存在时，Main 在 PlatformApp 正式启动完成后
+通过本次继承管道发送 READY；停止信号在启动阶段即可撤销就绪交付。没有该变量时保留原生直接运行方式。
+配置描述、校验与候选生成由 PlatformConfigCommand 使用既有 yaml-cpp 和 Platform 校验规则完成，
+不启动业务服务或修改原文件。角色配置由部署事务在旧代真实退出后提交；插件绑定候选支持预期旧端点，
+只迁移原来连接本机 RPC 的配置，包含卸载保留的实例配置，显式远端或独立运行的正文保持原样。

@@ -44,6 +44,9 @@ foreach(component IN LISTS DCP_INSTALL_COMPONENTS)
         "${PROJECT_SOURCE_DIR}/scripts/deploy/legacy_registry_v7.py"
         "${PROJECT_SOURCE_DIR}/scripts/deploy/migrate-plugin-db.py"
         "${PROJECT_SOURCE_DIR}/scripts/deploy/process_record.py"
+        "${PROJECT_SOURCE_DIR}/scripts/deploy/installation_state.py"
+        "${PROJECT_SOURCE_DIR}/scripts/deploy/watchdog.py"
+        "${PROJECT_SOURCE_DIR}/scripts/deploy/deployment_control.py"
         "${PROJECT_SOURCE_DIR}/scripts/deploy/register-plugin.py"
         DESTINATION tools COMPONENT ${component})
     install(FILES "${PROJECT_SOURCE_DIR}/docs/architecture.md" "${PROJECT_SOURCE_DIR}/docs/reference.md"
@@ -61,13 +64,13 @@ install(FILES "${PROJECT_SOURCE_DIR}/config/platform.yaml"
 install(FILES "${PROJECT_SOURCE_DIR}/config/platform/control.yaml"
     "${PROJECT_SOURCE_DIR}/config/platform/execution.yaml"
     DESTINATION conf/examples/platform COMPONENT platform)
-install(FILES "${PROJECT_SOURCE_DIR}/scripts/deploy/systemd/dcp-platform.service"
+install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/deploy/dcp-watchdog"
+    DESTINATION bin COMPONENT platform)
+install(FILES "${PROJECT_SOURCE_DIR}/scripts/deploy/systemd/dcp-watchdog.service"
     DESTINATION systemd COMPONENT platform)
 foreach(component acoustic model)
     install(FILES "${PROJECT_SOURCE_DIR}/config/plugins/${component}/example.yaml"
         DESTINATION conf/plugins/${component} COMPONENT ${component})
-    install(FILES "${PROJECT_SOURCE_DIR}/scripts/deploy/systemd/dcp-plugin@.service"
-        DESTINATION systemd COMPONENT ${component})
 endforeach()
 
 # Eigen 是仅求解器使用的头库，运行依赖扫描不会包含其许可。

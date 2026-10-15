@@ -1,55 +1,107 @@
-# 组件安装与进程控制
+# 全量安装与看门狗控制
 
-部署入口用于已经解包的组件，不扫描或自动下载算法。
+部署入口用于已经解包的全量发布包，不自动下载算法。当前版本为 1.6.1，内部保留 platform、acoustic、model
+三个组件的独立清单，公开打包入口不再接受组件选择。
 
-- install.sh --prefix <完整安装根>：验证 package.json、目标架构、摘要与文件边界后安装。
-- uninstall.sh <组件>：仅处理本组件未修改且无其他所有者的资产，保留配置、数据库和用户数据。
-- component_manager.py：文件清单、共享资产、配置 .new、安装回滚与内置发布登记事务。
+- install.sh --prefix <完整安装根>：校验全量索引、组件摘要、架构、构建信息和共享资产后一次安装并启动。
+- component_manager.py：文件清单、共享资产、配置 .new、安装/卸载回滚与内置发布登记事务。
+- installation_state.py：完整包身份、服务管理方式、实例启用与显式卸载意图；不保存运行事实或重复角色配置。
 - plugin_registry.py / register-plugin.py：Schema 8 权威目录导入及按插件 ID 显式不可变发布登记，不整体覆盖静态库。
 - migrate-plugin-db.py：旧库按明确映射在副本迁移；启动/安装不自动迁移生产库。
-- dcpctl / process_control.py：从组件清单定位程序，按唯一实例 YAML 启停/检查；PID、启动时间和 executable 一起校验。
+- dcp-watchdog / watchdog.py：独立进程持有 Platform、插件子进程句柄；单事件循环监督就绪、退出、停止和有限重启。
+- dcpctl / process_control.py：通过本地受权限保护 socket 管理看门狗；从组件清单与唯一实例 YAML 定位程序。
 
 ~~~bash
 ./install.sh --prefix /opt/dcp
-/opt/dcp/bin/dcpctl start platform
-/opt/dcp/bin/dcpctl start plugin acoustic_node01
+/opt/dcp/bin/dcpctl watchdog status
+/opt/dcp/bin/dcpctl role show
 /opt/dcp/bin/dcpctl status all --format=json
-/opt/dcp/bin/dcpctl stop plugin acoustic_node01
-/opt/dcp/uninstall.sh acoustic
+/opt/dcp/bin/dcpctl plugin disable acoustic_node01
+/opt/dcp/bin/dcpctl plugin uninstall acoustic
+/opt/dcp/bin/dcpctl plugin install acoustic --source /path/to/full-package
+/opt/dcp/bin/dcpctl plugin enable acoustic_node01
 ~~~
 
-插件类型由实际可执行程序可见；运维实例名在 conf/plugins 中全局唯一，不参与业务路由。
-`dcpctl status` 分别报告本机进程状态/PID、配置文件、端点与只读目录投影；目录中登记的发布不等于本机进程正在运行。
-状态查询只解析本地配置并读取投影，不调用远端插件 RPC，也不返回远端实例统计。实时登记与租约以执行节点 PluginDirectory 为准。
+首次默认安装要求 root，创建并开机启用唯一 `dcp-watchdog.service`，安装完成立即启动。首次安装全部组件，
+默认 combined，生成并启用 acoustic_node01。Model 宿主已安装时仍需导入实际模型并准备实例，不启动空实例。
+使用 `./install.sh --prefix <目录> --service-manager manual` 运行相同看门狗，不配置系统服务或开机启动。
+多台默认 combined 是独立节点；组建当前集群需将计算节点设为 execution 并指定控制地址。
+
+组件 install/uninstall 管理程序文件，实例 enable/disable 持久保存启动意图；start/stop/restart
+只改变当前运行状态。control 不运行本机插件，但保留启用偏好。插件类型由实际程序可见；
+运维实例名在 conf/plugins 中全局唯一，不参与业务路由。
+`dcpctl status` 在线读取看门狗持有的实际子进程状态/PID与重启额度，独立展示组件和实例管理意图。
+离线状态可读取本机配置、进程记录和只读投影；目录中登记的发布不等于本机进程正在运行。
+状态查询不调用远端插件 RPC，不返回远端实例统计。实时登记与租约以执行节点 PluginDirectory 为准。
 投影采用格式 8，默认 `data/platform_runtime_v8.db`；运维读取核对格式与受管标记，不重建未知数据库。
 Model 组合身份来自 `function_type + id`，保留目录中的 `propogation` 拼写；包导入明确提供插件 ID。
 模型 import 保留原包内容与 model_info.json，动态库 ABI 检查交给 dcp_model。
-包内 systemd 模板不会被自动写入系统或启用；dcp-plugin@ 在前台 exec 具体进程。
+状态另行显示组件安装、实例启用、实际运行和失败/重启额度。组件与实例未运行时不伪造在线发布。
+唯一 systemd 服务启动独立看门狗；旧 platform/plugin 服务模板不再正式交付。
 完整配置、组件升级、摘要冲突及运维命令见 [reference.md](../../docs/reference.md)。
 
 ## 安装事务与进程记录
 
 ComponentInstallation 在原组件管理工具内拥有安装计划、数据库事务和文件备份，文件与清单写入或数据库提交失败均回滚；暂存文件仅在本次独占创建的随机目录内清理，预存 `<文件>.pending` 文件、目录与链接均保留。配置 `.new`、共享资产归属及管理员配置保留规则不变。
 
-ProcessRecord 由安装和进程控制工具共用。安装检查同一次进程是否仍存活，控制信号还要求实际程序路径匹配。ManagedProcess 负责启停、状态查询和纳管失败回收；常规停止仅发 SIGTERM，强制回收仅针对本次创建但尚未纳管的子进程，迟到停止不删除新一代记录。打包检查以具名 ELF 检查结果汇总架构、相对 RPATH 与运行库要求。
+ProcessRecord 由安装和进程控制工具共用。PID、Linux 启动时间和实际程序路径共同验证允许操作的进程。
+看门狗持有子进程句柄并等待实际退出后回收记录，迟到退出不删除新代记录；旧记录仍存活时拒绝重复启动。
+离线组件维护仍须检查遗留受管进程，socket 不存在不能证明程序已经退出。
+打包检查汇总具名 ELF 架构、相对 RPATH 与运行库要求。
 
-## 批量升级和共同锁
+## 全量升级、定向装卸与角色配置
 
-安装、卸载、Model 导入与进程启停共用安装根 `.dcp-lifecycle.lock`，竞争时立即失败；不跟随锁文件链接。共享资产内容改变时，所有既有所有者须在同一个批量安装中参与，批内内容/权限必须一致；未参与所有者仍受保护。
+文件和状态事务共用安装根 `.dcp-lifecycle.lock`，竞争时立即失败，不跟随锁文件链接。看门狗维护命令串行，
+客户端不能持文件锁等待 IPC。共享资产变更时全部既有所有者必须参加同一批量事务，内容/权限一致；
+未参与所有者仍受保护。卸载仅删除未修改且无其他所有者的资产，保留配置、数据库、模型、数据和日志。
 
 ~~~bash
-python3 /path/pkg-a/tools/component_manager.py install --source /path/pkg-a --source /path/pkg-b --prefix /opt/dcp
+./install.sh --prefix /opt/dcp
+/opt/dcp/bin/dcpctl role set execution --rpc-endpoint 10.0.0.11:8720 --control-endpoint 10.0.0.10:8720
+/opt/dcp/bin/dcpctl role set combined --rpc-endpoint 127.0.0.1:8720 --http-port 8710
 ~~~
 
-所有包先完成校验，再统一写文件、清单和静态登记事务；任何写入或提交失败恢复所有参与组件。`install.sh --source /path/pkg-b --prefix /opt/dcp` 可将当前解包组件与第二组件一起安装。
+全量升级先校验完整包，再在锁外停止旧看门狗及子进程；实际退出后才更新文件、清单和登记事务。
+升级保留角色、服务管理模式、禁用及显式卸载，不自动补装；仅显式 --service-manager 改变模式，切换 manual
+时停用属于本安装根的服务开机启动。组件重装必须提供匹配当前完整包身份、架构与构建模式的 source；
+不缓存完整包。卸载删除、清单和卸载意图属于同一可回滚事务，在线时先暂停对应重启并确认实际退出。
+首次文件提交后的启动失败返回非零，停止本次进程和自动重启，保留安装内容及诊断。
+
+role set 使用原生 yaml-cpp 配置工具生成并校验候选，不用 Python 正则修改 YAML。在线修改先暂停重启，
+停止旧代后原子提交并启动；停止失败不改配置，启动失败恢复旧配置和启用集合并尝试恢复旧部署。
+已取消任务不恢复。修改本机 RPC 地址时同步更新原来绑定该地址的实例，显式远端绑定保留。
+项目未运行时仅保存配置，下次启动生效。
 
 ## 停止期限和退出政策
 
-常规 dcpctl 仅发送 SIGTERM；插件默认等待 describe_config 的 shutdown_timeout/1000 + 10 秒，平台默认 60 秒。stop/restart 支持 `--timeout <有限正秒数>`；届满报错且保留仍有效的进程记录，不发 SIGKILL。启动纳管失败仅对本次创建的未纳管子进程在清理期限后升级信号。
+看门狗先启动 Platform，收到本次原生就绪通知后再并发启动允许的实例；连接平台的插件须完成首次登记。
+每阶段最多 60 秒，首次项目启动共用 120 秒截止；只有全体就绪才发送 systemd READY。端口冲突或配置失败报错，
+不自动更换默认端口。
 
-插件 Runtime 自身超出 shutdown_timeout 时，由独立 HostProcessExitGuard 以退出码 2 强制失败退出；这与 dcpctl 超期报错不同。systemd 模板采用有限 TimeoutStopSec=60、SendSIGKILL=yes；超出外层期限由 systemd 对 control-group 强制终止，这是明确的故障收敛政策。
+每个进程异常退出后等待 3 秒，300 秒内包括首次启动最多尝试三次；额度耗尽后锁存失败，时间窗口过去也不再自动尝试。
+显式 restart 重置对应额度，正常维护停止不重启；Platform 异常退出先收敛旧插件，再重建平台和启用实例。
+失败请求和旧任务不重放，运行中的无响应不增加健康检测或强杀。
 
-插件前台启动校验 shutdown_timeout/1000 + 10 小于 DCP_SYSTEMD_STOP_TIMEOUT_SEC（模板 60），不满足时拒绝启动。内部停止期限由代码固定，describe_config 继续输出该值供 dcpctl 计算等待期限。管理员按运行环境调整服务 drop-in 的 TimeoutStopSec 和 Environment=DCP_SYSTEMD_STOP_TIMEOUT_SEC，并确保外层期限覆盖内部排空。模板仅分发，本任务不写入或启用系统服务。
+项目停止先通知 Platform 关闭准入、取消任务，再通知插件停止；等待真实执行与通信尾部后看门狗最后退出。
+常规停止只发 SIGTERM，stop/restart 的 `--timeout` 按秒接收有限正数；超期报错并保留有效记录，不冒充退出。
+初次启动未交付就绪时，仅可强制回收本次持有的未纳管进程。插件 Runtime 自身超出停止期限仍由
+HostProcessExitGuard 以退出码 2 失败退出。
+
+唯一服务采用 Type=notify、User=root、KillMode=mixed、TimeoutStartSec=150、TimeoutStopSec=90，
+Restart=on-failure、RestartSec=3、StartLimitIntervalSec=300、StartLimitBurst=3。
+systemd 先通知看门狗有序收尾，外层期限负责回收本服务 cgroup 残留；看门狗自身退出同样有限重启。
+manual 看门狗管理相同子进程，但没有 systemd 对看门狗自身的重启和最终 cgroup 回收。
+开发部署迁移只停用服务文件明确属于当前安装根的旧平台/插件服务，不修改其他安装根。
+
+真实服务验收使用独占 Ubuntu 26.04 Docker 容器，PID 1 为 systemd，私有 cgroup v2，运行时无网络。
+脚本校验归档 SHA-256，消费实际完整包，验证默认声学计算、服务有限重启、整个 cgroup 停止、
+systemd 到 manual 的迁移及无 flag 升级保留 manual；证据写入 build/verification。
+不使用宿主安装根或宿主服务；Docker daemon、镜像构建及隔离容器权限需由验证环境提供。
+
+~~~bash
+python3 test/scripts/test_watchdog_systemd.py --build-image \
+  --package build/dist/dcp-1.6.1-linux-x86_64-release.tar.gz
+~~~
 
 插件实例使用 `platform_endpoint` 连接节点。FastAcoustic 在代码中
 固定公开 `solve_prepared_field` 和单求解并发，输入为已准备物理 JSON，不配置环境数据集。

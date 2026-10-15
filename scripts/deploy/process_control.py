@@ -57,7 +57,9 @@ def target(prefix, kind, name=None):
             raise ValueError("服务目标非法")
         program = prefix / "bin" / ("dcp_" + kind)
         command = [str(program), "--config=" + str(prefix / "conf/platform.yaml")]
-        description = {"instance_name": kind, "endpoint": "", "platform_endpoint": ""}
+        from deployment_control import platform_description
+        description = platform_description(prefix)
+        description.update({"instance_name": kind, "endpoint": description["rpc_endpoint"], "platform_endpoint": ""})
         key = kind
     if not program.is_file() or not os.access(program, os.X_OK):
         raise ValueError(f"程序不可执行：{program}")
@@ -255,7 +257,7 @@ def status(prefix, kind, name, database=None):
     return output
 
 
-def import_model(prefix, source, name, plugin_id):
+def import_model(prefix, source, name, plugin_id, offline=False):
     instance_name(name)
     if not valid_id(plugin_id):
         raise ValueError("plugin_id 非法")
@@ -274,18 +276,31 @@ def import_model(prefix, source, name, plugin_id):
         description = json.loads(subprocess.check_output([str(program), "--inspect", "--plugin_id=" + plugin_id, "--model_dir=" + str(pending)],
                                                         cwd=prefix, text=True, timeout=10))
         description["plugin_id"] = plugin_id
-        with closing(sqlite3.connect(prefix / "db/plugin.db")) as connection, connection:
-            connection.execute("PRAGMA foreign_keys=ON")
-            connection.execute("BEGIN IMMEDIATE")
-            validate_registry(connection)
-            register_release(connection, description)
-            pending.replace(destination)
-            try:
-                connection.commit()
-            except Exception:
-                destination.replace(pending)
-                raise
+        # 复制和原生 inspect 不持文件锁；只在最终目录/登记提交时保护安装资产。
+        with lifecycle_lock(prefix):
+            if offline:
+                from deployment_control import ensure_offline
+                ensure_offline(prefix)
+            if destination.exists() or destination.is_symlink():
+                raise ValueError("Model 安装目录已经存在；不覆盖外部算法包")
+            with closing(sqlite3.connect(prefix / "db/plugin.db", timeout=.1)) as connection, connection:
+                connection.execute("PRAGMA foreign_keys=ON")
+                connection.execute("BEGIN IMMEDIATE")
+                validate_registry(connection)
+                register_release(connection, description)
+                pending.replace(destination)
+                try:
+                    connection.commit()
+                except Exception:
+                    destination.replace(pending)
+                    raise
     print(f"Model 包已导入并登记：{plugin_id}，目录={destination}")
+
+
+async def handle_watchdog_operation(supervisor, operation, arguments):
+    """部署维护留在看门狗的串行命令边界，CLI 不另行拥有平台或算法进程。"""
+    from deployment_control import handle_operation
+    return await handle_operation(supervisor, operation, arguments)
 
 
 def main():
@@ -298,43 +313,38 @@ def main():
         command.add_argument("name", nargs="?")
         if action in {"start", "restart"}:
             command.add_argument("--foreground", action="store_true")
-        if action in {"stop", "restart"}:
+        if action in {"start", "stop", "restart"}:
             command.add_argument("--timeout", type=positive_seconds, help="等待正常退出的秒数；届满报错并保留记录，不发 SIGKILL")
         if action == "status":
             command.add_argument("--format", choices=("table", "json"), default="table")
             command.add_argument("--runtime-db", type=Path)
     command = commands.add_parser("plugin")
-    command.add_argument("operation", choices=("verify", "import"))
-    command.add_argument("name")
+    command.add_argument("operation", choices=("verify", "import", "install", "uninstall", "enable", "disable", "list"))
+    command.add_argument("name", nargs="?")
     command.add_argument("--source", type=Path)
     command.add_argument("--plugin-id")
+    command.add_argument("--format", choices=("table", "json"), default="table")
+    command = commands.add_parser("watchdog")
+    command.add_argument("operation", choices=("start", "stop", "restart", "status"))
+    command.add_argument("--format", choices=("table", "json"), default="table")
+    command = commands.add_parser("role")
+    command.add_argument("operation", choices=("show", "set"))
+    command.add_argument("role", choices=("combined", "control", "execution"), nargs="?")
+    command.add_argument("--rpc-endpoint")
+    command.add_argument("--control-endpoint")
+    command.add_argument("--http-port", type=int)
+    command.add_argument("--format", choices=("table", "json"), default="table")
     args = parser.parse_args()
-    prefix = args.prefix.resolve()
     try:
-        if args.action == "status":
-            output = status(prefix, args.kind, args.name, args.runtime_db)
-            if args.format == "json": print(json.dumps(output, ensure_ascii=False, indent=2))
-            else:
-                for row in output: print(f"{row['instance_name']}: {row['status']} {row.get('program', '')} PID={row.get('pid') or '-'} {row.get('endpoint', '')}")
-            return 0
-        (prefix / "run").mkdir(parents=True, exist_ok=True)
-        with lifecycle_lock(prefix):
-            if args.action == "plugin":
-                if args.operation == "import":
-                    if not args.source or not args.plugin_id: raise ValueError("导入必须指定 --source 和 --plugin-id")
-                    import_model(prefix, args.source, args.name, args.plugin_id)
-                else:
-                    _, command, _, _ = target(prefix, "plugin", args.name)
-                    subprocess.run([*command, "--verify"], cwd=prefix, check=True, timeout=10)
-            elif args.kind == "all":
-                if args.action != "stop": raise ValueError("只有 stop 支持 all；启动时需明确选择进程")
-                for record in sorted((prefix / "run").glob("plugin-*.pid")):
-                    stop(prefix, "plugin", record.stem.removeprefix("plugin-"), args.timeout)
-                stop(prefix, "platform", None, args.timeout)
-            else:
-                if args.kind == "plugins" or (args.kind == "plugin" and not args.name): raise ValueError("插件启停必须指定一个实例名")
-                if args.action in {"stop", "restart"}: stop(prefix, args.kind, args.name, args.timeout)
-                if args.action in {"start", "restart"}: start(prefix, args.kind, args.name, args.foreground)
+        if args.action == "plugin" and args.operation != "list" and not args.name:
+            raise ValueError("插件操作必须指定组件或实例名")
+        if args.action == "role" and args.operation == "set" and not args.role:
+            raise ValueError("role set 必须指定目标角色")
+        if args.action in {"start", "stop", "restart"} and args.kind == "plugin" and not args.name:
+            raise ValueError("插件进程操作必须指定实例名")
+        from deployment_control import run_cli
+        result = run_cli(args)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
     except (OSError, ValueError, KeyError, sqlite3.Error, RegistryError, subprocess.SubprocessError) as error:
         print(f"错误：进程操作失败：{error}", file=sys.stderr)
         return 1

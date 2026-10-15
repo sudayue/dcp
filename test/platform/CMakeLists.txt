@@ -272,6 +272,11 @@ dcp_add_gtest(dcp_platform_application_config_test
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/application/unit/PlatformConfigTest.cpp
     LIBS dcp_platform_application dcp::config dcp::identity)
 
+dcp_add_gtest(dcp_platform_application_config_command_test
+    MODULE platform LAYER unit
+    SOURCES ${PROJECT_SOURCE_DIR}/test/platform/application/unit/PlatformConfigCommandTest.cpp
+    LIBS dcp_platform_application dcp::config dcp::identity nlohmann_json::nlohmann_json)
+
 dcp_add_gtest(dcp_platform_execution_lifecycle_test
     MODULE platform LAYER integration
     SOURCES ${PROJECT_SOURCE_DIR}/test/platform/execution/integration/PlatformExecutionLifecycleTest.cpp

@@ -2,14 +2,14 @@
 
 ## 当前实现与验收边界
 
-当前生产设计为 DCP 6.0.0：HTTP v4、平台/插件 RPC v10，以及 Bellhop 已准备断面 BTL1 v1。
+当前生产设计为 DCP 1.6.1：HTTP v4、平台/插件 RPC v10，以及 Bellhop 已准备断面 BTL1 v1。
 具体插件 `dcp_acoustic` 只公开 `solve_prepared_field`（Compute/Public，JSON → Binary）。
 原完整 plan+task/业务 protobuf v2 链退出生产；历史科学参考保留在测试树。
 环境准备、观测修正、来源回退和最终业务合成仍由原 CalTL/Scjs 负责。
 本轮实施范围是协议、固定外部原核和 DCP 插件，Global 调用端后续接入；当前验证证据见
 [实施记录](prepared-field-implementation.md) 与 [verification.md](verification.md)，不复用历史通过结论。
 静态身份库与受管运维投影保持格式 8，投影仅扩展 binary 编码，默认路径为 data/platform_runtime_v8.db。
-三个程序及安装组件仍为 platform/acoustic/model；不交付客户端 SDK。
+发布使用一个全量包，内部保留 platform/acoustic/model 的组件清单和文件归属；不交付客户端 SDK。
 HTTP 计算统一为一次同步 POST /api/dcp/v4/plugins/{plugin_id}/calculate，目录与详情定义保留。
 成功直接返回原始正文和标准 Content-Length，无 DCP-* 业务响应头；旧 Job HTTP 路由退役。
 
@@ -29,13 +29,13 @@ combined 直接调用本机任务发布入口；分离控制角色通过正式 P
 
 ## 1. 总体结构
 
-### 6.0 统一调用与订阅交付
+### 统一调用与订阅交付
 
 `dcp_platform`（`src/platform/application`）支持 combined/control/execution 三种角色。
 组合根直接装配 Job、节点目录、插件目录、NodeExecutionService 和 RPC/HTTP 适配器，
 不链接 MasterApp、WorkerApp 或 StandaloneApp。combined 的根任务通过本地 NodeExecutionService
 发布；分离角色通过节点 PublishTask RPC 发布。两种形式共用绑定、投递及退出机制，启动回滚和重启实例身份有集成测试。
-当前入口采用 HTTP v4/RPC v10 Compute/Workflow 合同，旧 HTTP 路由返回 404；安装、打包和启停入口使用 platform。
+当前入口采用 HTTP v4/RPC v10 Compute/Workflow 合同，旧 HTTP 路由返回 404；全量安装与独立看门狗统一管理三个程序。
 
 正式组件按 application/job/node/execution/api/projection 组织；业务域的值规则、有状态服务和 transport 分别编译。
 旧 MasterApp/WorkerApp/StandaloneApp 及三个程序入口已删除；正式调用者使用同一 PlatformApp。
@@ -390,6 +390,32 @@ Platform 按角色装配执行目录/客户端/任务和控制投影/存储/Job/
 combined 直接登记本地节点，execution 向 control 登记；控制角色最后启动 HTTP 并发布 ready。
 任一步失败走同一排空路径；已关闭准入的节点拒绝 Start，先 Stop 排空后才能启动新一代。
 
+部署生命周期由独立 Python 看门狗维护，PlatformApp 不拥有其他进程。systemd 只启动一个
+`dcp-watchdog.service`；manual 模式使用相同看门狗管理子进程。看门狗持有真实子进程句柄，先启动 Platform，
+原生就绪管道确认正式启动完成后，再并发启动角色允许的启用实例；连接平台的插件就绪还要求首次登记成功。
+就绪绑定本次启动代次，单阶段 60 秒、项目首次启动总期限 120 秒；只有实际就绪后才向 systemd 发送 READY。
+
+看门狗在单事件循环中拥有进程状态，维护命令串行，退出和计时事件独立推进。`dcpctl` 经安装根受权限保护的
+Unix socket 请求，不直接启动算法，不持文件事务锁等待 IPC。每个进程异常退出后间隔 3 秒，300 秒内包括
+首次启动最多尝试三次；耗尽后锁存失败，窗口过去也不重试，显式 restart 重置相应额度。Platform 异常退出先收敛旧插件，
+再启动新平台和符合启用意图的实例，不重放旧任务。运行中的无响应不触发新的健康探测或强杀策略。
+
+首次全量安装默认 combined 并启用 acoustic_node01；Model 宿主等待导入实际模型，不创建空算法实例。
+角色、地址以 YAML 为准，组件文件归属以 manifests 为准，完整包身份与启用/卸载意图由
+`.dcp-installation.json` 保存；运行事实来自真实进程与启动身份。control 保留启用偏好但不运行本机算法；
+多台默认 combined 仍分别管理自己的任务，组成当前集群时显式配置 execution 的 control_endpoint。
+
+角色切换先使用现有配置读取与校验生成候选，再暂停重启、停止旧代，确认真实退出后原子提交并启动新代。
+停止失败不修改配置；新代启动失败恢复配置和启用意图并尝试恢复旧部署，已取消的任务不恢复。
+本机 RPC 地址变更同步更新原本绑定该地址的实例，显式连接其他节点的配置保留。
+全量升级先停止旧看门狗和子进程，保留管理员配置、禁用和显式卸载；未指定服务管理方式时沿用已有选择。
+显式 systemd→manual 只停用属于当前安装根的看门狗服务；组件装卸在文件与状态事务内维护共享归属。
+
+项目停止先通知平台撤销准入和取消任务，再通知插件，等待执行与通信尾部实际退出后才结束看门狗。
+停止期限到达仍保留有效进程记录，正常维护停止不自动重启。唯一 systemd 服务使用 root、Type=notify、
+KillMode=mixed，启动/停止外层期限分别 150/90 秒；看门狗自身也采用 3 秒间隔、300 秒三次启动上限。
+最终残留进程由 systemd 对本服务 cgroup 收敛；manual 模式没有 systemd 对看门狗自身的恢复和最终回收。
+
 PlatformApp 只维护整代所有权、准入事实及并发 Start/Close/Stop 协调；PlatformGeneration 维护公共数据资源、
 RPC server 与跨能力绑定及排空顺序。ControlRuntime 完整拥有控制侧节点、任务协调、Job/结果、HTTP 和投影；
 ExecutionRuntime 完整拥有插件目录/客户端、本机执行及节点会话，execution 角色另拥有远端控制客户端和子调用代理。
@@ -473,8 +499,8 @@ request_id 与 task_id/root_task_id 关联。普通 HTTP 消费者记录调用/�
 HTTP 调用含排队、计算和正文传输，不称为纯网络耗时；不作跨机器时钟相减。
 响应丢失不盲重提，取消不证明执行退出；实际回执仅用于内部RPC/调度，HTTP成功正文不含业务关联元数据。
 
-安装仍为三个组件，声学组件交付协议说明、普通 HTTP 示例、固定外部源码与许可证，不安装声学业务 Proto/SDK。
-部署先更新控制/执行节点的 Binary 支持，再发布 6.0 声学操作；新 Binary 任务不经过旧版执行节点。
+全量包内部声学组件交付协议说明、普通 HTTP 示例、固定外部源码与许可证，不安装声学业务 Proto/SDK。
+部署先更新控制/执行节点的 Binary 支持，再发布声学操作；新 Binary 任务不经过旧版执行节点。
 
 ## 9. 验证与收尾
 
@@ -579,5 +605,5 @@ infra/payload 维护纯正文和完整接收，文件事务及读取租约归 in
 返回通知、执行退出、通信尾部和物理文件释放保持独立。
 
 公共与平台内部 RPC 一并采用 v10，不与旧协议组件混用；HTTP v4 插件运维响应不含 source/adapter。
-声学业务使用 BTL1 v1，Model ABI 保持，项目 VERSION 为 6.0.0。静态 plugin.db 格式 8 保留加载侧 adapter、
+声学业务使用 BTL1 v1，Model ABI 保持，项目 VERSION 为 1.6.1。静态 plugin.db 格式 8 保留加载侧 adapter、
 组合身份和实际发布信息；运维投影格式 8 保存实时实例和操作编码，默认使用 platform_runtime_v8.db。
