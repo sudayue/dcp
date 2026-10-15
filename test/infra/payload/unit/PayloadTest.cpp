@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -115,6 +116,43 @@ TEST_F(PayloadTest, OversizedBlockAndTotalLengthAbortWrite)
         EXPECT_EQ(std::get<storage::FileFailure>(m_store->Acquire("length")).code, storage::FileCode::kNotFound);
     }
     EXPECT_EQ(m_store->UsedSize(), 0U);
+}
+
+TEST_F(PayloadTest, DamagedFileCommitReportsLengthMismatchAndRollsBack)
+{
+    for (const bool replaceTemporary : {false, true}) {
+        SCOPED_TRACE(replaceTemporary ? "替换临时名称" : "截短原文件");
+        {
+            auto writer = Begin("damaged", 3);
+            ASSERT_FALSE(writer.Write("abc"));
+            std::filesystem::path temporary;
+            for (const auto& entry : std::filesystem::directory_iterator(m_directory)) {
+                if (entry.path().extension() == ".tmp") {
+                    temporary = entry.path();
+                }
+            }
+            ASSERT_FALSE(temporary.empty());
+            if (replaceTemporary) {
+                ASSERT_TRUE(std::filesystem::remove(temporary));
+                std::ofstream(temporary, std::ios::binary) << "ab";
+            } else {
+                std::filesystem::resize_file(temporary, 2);
+            }
+            errno = 0;
+            const auto committed = writer.Commit();
+            ASSERT_TRUE(std::holds_alternative<storage::FileFailure>(committed));
+            const auto& failure = std::get<storage::FileFailure>(committed);
+            EXPECT_EQ(failure.code, storage::FileCode::kStorageError);
+            EXPECT_EQ(failure.message, replaceTemporary ? "已提交载荷长度与声明不一致" : "载荷长度与声明不一致");
+            EXPECT_EQ(std::get<storage::FileFailure>(m_store->Acquire("damaged")).code, storage::FileCode::kNotFound);
+        }
+        EXPECT_EQ(m_store->UsedSize(), 0U);
+        EXPECT_EQ(m_store->EntryCount(), 0U);
+        for (const auto& entry : std::filesystem::directory_iterator(m_directory)) {
+            EXPECT_NE(entry.path().extension(), ".tmp");
+            EXPECT_NE(entry.path().extension(), ".bin");
+        }
+    }
 }
 
 TEST_F(PayloadTest, RevokedWriterCannotPublishOrEraseReplacement)

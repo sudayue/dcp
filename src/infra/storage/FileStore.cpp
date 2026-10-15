@@ -480,9 +480,14 @@ FilePublishResult FileWriter::Commit()
         struct stat status
         {
         };
-        if (fstat(state.writer.Get(), &status) != 0 || status.st_size < 0 ||
-            static_cast<std::uint64_t>(status.st_size) != state.length || fsync(state.writer.Get()) != 0) {
-            return state.Fail(StorageError("校验或同步载荷失败"));
+        if (fstat(state.writer.Get(), &status) != 0) {
+            return state.Fail(StorageError("读取载荷属性失败"));
+        }
+        if (status.st_size < 0 || static_cast<std::uint64_t>(status.st_size) != state.length) {
+            return state.Fail("载荷长度与声明不一致");
+        }
+        if (fsync(state.writer.Get()) != 0) {
+            return state.Fail(StorageError("同步载荷失败"));
         }
         if (!state.writer.Close() ||
             linkat(directory, file.temporaryName.c_str(), directory, file.publishedName.c_str(), 0) != 0) {
@@ -496,9 +501,17 @@ FilePublishResult FileWriter::Commit()
         file::UniqueFileDescriptor reader(
             openat(directory, file.publishedName.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
         );
-        if (reader.Get() < 0 || fstat(reader.Get(), &status) != 0 || !S_ISREG(status.st_mode) || status.st_size < 0 ||
-            static_cast<std::uint64_t>(status.st_size) != state.length || fsync(directory) != 0) {
-            return state.Fail(StorageError("打开或同步已提交载荷失败"));
+        if (reader.Get() < 0 || fstat(reader.Get(), &status) != 0) {
+            return state.Fail(StorageError("打开已提交载荷或读取属性失败"));
+        }
+        if (!S_ISREG(status.st_mode)) {
+            return state.Fail("已提交载荷不是普通文件");
+        }
+        if (status.st_size < 0 || static_cast<std::uint64_t>(status.st_size) != state.length) {
+            return state.Fail("已提交载荷长度与声明不一致");
+        }
+        if (fsync(directory) != 0) {
+            return state.Fail(StorageError("同步载荷目录失败"));
         }
         file.device = status.st_dev;
         file.inode = status.st_ino;

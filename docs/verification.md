@@ -1,5 +1,61 @@
 # DCP 验证约定
 
+## 2026-10-15：隔离工作树代码质量优化
+
+基线为 `fce44aa5`；修改位于 `build/quality-evidence-20261015` 的
+`codex/quality-evidence-20261015` 分支。原检出 `v2.0.0` 及三个未跟踪离线缓存包保持原样。
+按架构和实际调用链审查后保留以下三项；没有修改接口签名、线上协议、持久化结构或数值算法，
+没有新增抽象、状态、依赖或间接调用。实施与验证阶段未提交、合并、推送、部署或发布；
+提交阶段按用户追加授权创建本地提交，不合并、推送、部署或发布。
+
+| 优先级与问题证据 | Before → After | 修改文件与行为验证 |
+|---|---|---|
+| P2：租约过期但未清扫时，旧 UUID 重登记绕过在线冲突；新增回归在旧实现中 2 项失败，目录在线数由 1 错增至 2 | 过期记录直接续租 → 重新核对在线发布与端点，无冲突才原地续租并保留在途计数 | `src/platform/execution/PluginCatalog.cpp`、`test/platform/execution/unit/PluginCatalogTest.cpp`、`src/platform/README.md`；覆盖版本别名、摘要、操作定义、端点冲突及无冲突恢复 |
+| P2：Conan 把编译器设为普通变量，缓存缺 `CMAKE_CXX_COMPILER`，正式 tidy 入口实际退出 2 | 只读缓存字段 → 缺失时精确读取当前 CMake 版本的编译器元数据；缺失或损坏仍失败 | `scripts/verify.py`、`test/scripts/test_verify.py`；15/15，含旧版本残留、缺文件和错误声明；真实 GCC 15/LLVM 18 入口恢复 |
+| P3：文件长度损坏不设置 errno，提交诊断实际为“失败: Success” | 系统调用和属性校验合并 → 分别报告属性、长度、类型及同步失败；错误码及回滚保持 | `src/infra/storage/FileStore.cpp`、`test/infra/payload/unit/PayloadTest.cpp`；截短原文件及替换临时名称均先复现，再验证具体诊断、不可读取及文件/容量释放 |
+
+环境为 WSL Ubuntu 26.04、Linux/x86_64、GCC 15.2、CMake 4.2.3、C++17、LLVM 18。
+独立配置复用原检出的 Conan toolchain 和只读依赖缓存，构建产物写入隔离树；
+使用已配置环境的底层 CMake 执行生产构建，测试使用正式入口。
+以下命令均在隔离工作树根目录运行，证据位于该树 `build/verification/quality-evidence/`。
+
+| 实际命令 / 范围 | 结果与证据 |
+|---|---|
+| `cmake -S . -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_TOOLCHAIN_FILE=/home/ss/workspace/dcp/build/debug/conan_toolchain.cmake` | 配置成功，独立编译数据库及当前编译器元数据有效 |
+| `cmake --build build/debug --parallel 4` | 完整生产构建及修改后的最终重新链接均退出 0；`debug-build.log`、`final-production-build.log` |
+| `python3 test/scripts/test_verify.py` | 15/15，无跳过；`01-tests.log` |
+| `./scripts/run_tests.sh debug --suite infra --regex '^dcp_infra_payload_test$' -- --parallel 1` | 1/1；`02-after.log`；旧实现的两个损坏场景见 `02-before.log` |
+| `./scripts/run_tests.sh debug --suite platform --regex '^dcp_platform_execution_plugin_release_catalog_test$' -- --parallel 1` | 最终 1/1；`03-final-test.log`；旧实现 3 个新增测试中 2 个失败，见 `03-before.log` |
+| 下列消费者命令，构建并行度为 4 | 16/16，4.39 秒，含目录/服务、节点目录、JobRegistry、结果流和 TaskStream；`final-consumer-tests.log` |
+| `./scripts/verify.sh format`，显式选择两实现与两个测试文件 | 4/4；`git diff --check` 通过 |
+| `./scripts/verify.sh tidy --mode debug`，分别选择 `FileStore.cpp`、`PluginCatalog.cpp`、`PluginCatalogTest.cpp` | 全文件检查均退出 0；提示级诊断保留；`02-production-tidy.log`、`03-tidy.log`、`03-final-test-tidy.log` |
+| `python3 build/verification/quality-evidence/CheckPayloadStatic.py` | 原基线 `PayloadTest.cpp` 全文件有 8 条阻断，当前全文件仍有同类 8 条；新增测试区域及生产实现均退出 0；准确命令、退出码和基线诊断见 `02-static-results.json` |
+
+```bash
+CMAKE_BUILD_PARALLEL_LEVEL=4 ./scripts/run_tests.sh debug \
+  --suite infra --suite platform --suite transport \
+  --regex '(infra_|plugin_release_catalog|plugin_directory|plugin_service|job_registry|node_directory|plugin_invocation_rpc|outcome_flow|task_stream)' \
+  -- --parallel 1
+```
+
+最初单独启动载荷测试时使用了错误的二进制目录，退出 127；改用 CTest 登记的
+`build/debug/test/infra/dcp_infra_payload_test` 后才取得旧实现失败证据。
+目录新增测试的第一轮 tidy 有 7 条 optional 阻断，补齐显式失败分支后，最终全文件检查退出 0。
+这些中间失败不作为通过证据。载荷测试的原有移动后对象与 optional 诊断没有扩大修改；
+其全文件 tidy 仍不通过，不能称全仓或全部测试源码静态检查通过。
+本轮未运行 Release、全仓测试、Sanitizer、aarch64 或多机器实网；系统调用失败未新增逐项故障注入。
+
+剩余候选与审批边界：
+
+- P2：`JobRegistry::CompleteTask` 领取完成权后，可能仍持有带 `kMayContinue` 的失败报告；
+  `JobTable::Sweep` 只从 Running 推导继续执行风险，Publishing 超时可能记录 false，最终用于 HTTP
+  `execution_may_continue`。先人工确认“一律保守为 true”或“保存原完成报告事实”的语义，
+  再补发布/超时竞争及 HTTP 消费者验证；本轮没有改变该对外状态政策。
+- P3，待核对：架构文档称 Model 有“加载前后变化复核”，当前摘要计算内部检查文件变化，
+  `ModelMain → ModelLibrary::Load` 未体现加载前后重算摘要。模块要求包运行时只读；
+  应先澄清该句的范围，再决定校正文档或单独批准包变更防护，不据此直接增加加载机制。
+- P3：载荷测试全文件的 8 条既有 tidy 阻断建议另行核对，区分有意验证移动后对象与真正缺少检查的访问。
+
 ## 2026-10-15：1.6.1 全量交付与单看门狗
 
 生产源码与公开 CLI 已实现完整包、首次 combined/acoustic_node01、Model 宿主待导入、单个 root

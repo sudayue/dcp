@@ -243,6 +243,89 @@ TEST(PluginReleaseCatalog, SameEndpointRestartIsProtectedFromOldHeartbeatsAndRem
     EXPECT_TRUE(catalog.Find(second.instanceId, now));
 }
 
+TEST(PluginReleaseCatalog, ExpiredReregistrationRechecksOnlineReleaseConflicts)
+{
+    const auto first = Command("first", "127.0.0.1:1");
+    auto versionConflict = Command("version-conflict", "127.0.0.1:2");
+    versionConflict.descriptor.release.version = "1.0.0";
+    auto digestConflict = Command("digest-conflict", "127.0.0.1:2");
+    digestConflict.descriptor.release.packageDigest.assign(64, 'b');
+    auto operationConflict = Command("operation-conflict", "127.0.0.1:2");
+    operationConflict.descriptor.operations.front().outputEncoding = PayloadEncoding::kProtobuf;
+    const node_execution::TimePoint now{};
+    const auto expired = now + std::chrono::milliseconds(20);
+    for (const auto& second : {versionConflict, digestConflict, operationConflict}) {
+        SCOPED_TRACE(second.instanceId);
+        PluginCatalog catalog({std::chrono::milliseconds(20)});
+        ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(first), now).IsSuccess());
+        ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(second), expired).IsSuccess());
+        const auto rejected = catalog.RegisterPlugin(test::EnabledRegistration(first), expired);
+        EXPECT_EQ(rejected.status, RegisterStatus::kConflict);
+        EXPECT_FALSE(rejected.replaced);
+        EXPECT_FALSE(catalog.Contains({first.rpcEndpoint, first.instanceId}, expired));
+        EXPECT_EQ(catalog.Count(expired), 1U);
+        const auto selected = catalog.Reserve(Selection(second), 1, 1, expired, second.instanceId);
+        if (!selected) {
+            FAIL() << "拒绝旧登记后新实例不可预留";
+            return;
+        }
+        EXPECT_EQ(selected->instanceId, second.instanceId);
+        catalog.Release(*selected);
+    }
+}
+
+TEST(PluginReleaseCatalog, ExpiredReregistrationCannotReviveAlongsideNewEndpointOwner)
+{
+    PluginCatalog catalog({std::chrono::milliseconds(20)});
+    const node_execution::TimePoint now{};
+    const auto expired = now + std::chrono::milliseconds(20);
+    const auto first = Command("old", "127.0.0.1:1");
+    const auto second = Command("new", first.rpcEndpoint);
+    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(first), now).IsSuccess());
+    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(second), expired).IsSuccess());
+    const auto rejected = catalog.RegisterPlugin(test::EnabledRegistration(first), expired);
+    EXPECT_EQ(rejected.status, RegisterStatus::kConflict);
+    EXPECT_FALSE(rejected.replaced);
+    EXPECT_FALSE(catalog.Contains({first.rpcEndpoint, first.instanceId}, expired));
+    EXPECT_TRUE(catalog.Contains({second.rpcEndpoint, second.instanceId}, expired));
+    EXPECT_EQ(catalog.Count(expired), 1U);
+    const auto selected = catalog.Reserve(Selection(second), 1, 1, expired, second.instanceId);
+    if (!selected) {
+        FAIL() << "拒绝旧登记后端点新实例不可预留";
+        return;
+    }
+    EXPECT_EQ(selected->instanceId, second.instanceId);
+    catalog.Release(*selected);
+}
+
+TEST(PluginReleaseCatalog, ExpiredReregistrationWithoutConflictKeepsOutstandingCapacity)
+{
+    PluginCatalog catalog({std::chrono::milliseconds(20)});
+    const node_execution::TimePoint now{};
+    const auto expired = now + std::chrono::milliseconds(20);
+    auto command = Command("first", "127.0.0.1:1");
+    command.policy = PluginCapabilities{{{"echo.copy", 1024, 4096}}, 1};
+    ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(command), now).IsSuccess());
+    const auto held = catalog.Reserve(Selection(command), 1, 1, now);
+    if (!held) {
+        FAIL() << "初始实例预留失败";
+        return;
+    }
+    const auto renewed = catalog.RegisterPlugin(test::EnabledRegistration(command), expired);
+    EXPECT_EQ(renewed.status, RegisterStatus::kIdempotent);
+    EXPECT_EQ(renewed.instance.activeInvocations, 1U);
+    EXPECT_GT(renewed.instance.heartbeatDeadline, expired);
+    EXPECT_FALSE(catalog.Reserve(Selection(command), 1, 1, expired));
+    catalog.Release(*held);
+    const auto available = catalog.Reserve(Selection(command), 1, 1, expired);
+    if (!available) {
+        FAIL() << "旧信用释放后实例不可预留";
+        return;
+    }
+    EXPECT_EQ(available->instanceId, command.instanceId);
+    catalog.Release(*available);
+}
+
 TEST(PluginReleaseCatalog, DuplicateInstanceCannotChangeCapacityOrEndpointAndOtherPluginCannotStealEndpoint)
 {
     PluginCatalog catalog;

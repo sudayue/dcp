@@ -57,8 +57,10 @@ RegisterResult PluginCatalog::RegisterPlugin(
         if (!MatchesRegistration(existing->second, command, policy)) {
             return {RegisterStatus::kConflict, "同一实例不能更换发布描述、容量或端点", existing->second};
         }
-        existing->second.heartbeatDeadline = now + m_options.heartbeatTimeout;
-        return {RegisterStatus::kIdempotent, "幂等重复注册", existing->second};
+        if (existing->second.heartbeatDeadline > now) {
+            existing->second.heartbeatDeadline = now + m_options.heartbeatTimeout;
+            return {RegisterStatus::kIdempotent, "幂等重复注册", existing->second};
+        }
     }
     std::optional<node_execution::PluginRemoved> replaced;
     for (const auto& [instanceId, instance] : m_instances) {
@@ -75,11 +77,19 @@ RegisterResult PluginCatalog::RegisterPlugin(
             return {RegisterStatus::kConflict, "同语义版本的发布文本、内容摘要或业务合同不一致", {}};
         }
         if (instance.rpcEndpoint == command.rpcEndpoint) {
+            // 过期实例恢复前必须复核当前端点归属，旧 UUID 不能续租后与新实例同时在线。
+            if (existing != m_instances.end()) {
+                return {RegisterStatus::kConflict, "过期实例端点已由新实例占用", {}};
+            }
             if (descriptor.release.pluginId != command.descriptor.release.pluginId) {
                 return {RegisterStatus::kConflict, "端点已由其他插件占用", {}};
             }
             replaced = node_execution::PluginRemoved{instance, node_execution::PluginRemovalReason::kRuntimeReplaced};
         }
+    }
+    if (existing != m_instances.end()) {
+        existing->second.heartbeatDeadline = now + m_options.heartbeatTimeout;
+        return {RegisterStatus::kIdempotent, "幂等重复注册", existing->second};
     }
     node_execution::PluginInstance instance;
     instance.descriptor = std::move(advertisement.definition);

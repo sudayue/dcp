@@ -134,6 +134,28 @@ class VerifyContractTest(unittest.TestCase):
                 self.assertIn("--Werror", command)
                 self.assertNotIn("-i", command)
 
+    def test_toolchain_compiler_uses_current_cmake_metadata(self):
+        self.write("build/debug/CMakeCache.txt", "\n".join([
+            "CMAKE_CACHE_MAJOR_VERSION:INTERNAL=4",
+            "CMAKE_CACHE_MINOR_VERSION:INTERNAL=2",
+            "CMAKE_CACHE_PATCH_VERSION:INTERNAL=3",
+        ]) + "\n")
+        self.write("build/debug/CMakeFiles/3.31.0/CMakeCXXCompiler.cmake", 'set(CMAKE_CXX_COMPILER "/stale/g++")\n')
+        metadata = self.write(
+            "build/debug/CMakeFiles/4.2.3/CMakeCXXCompiler.cmake", 'set(CMAKE_CXX_COMPILER "/tools/clang++")\n'
+        )
+        with mock.patch.object(VERIFY, "run", return_value=mock.Mock(stdout="clang version 18.1.8")) as runner:
+            self.assertEqual(VERIFY.compiler_arguments(self.root / "build/debug"), [])
+            self.assertEqual(runner.call_args.args[0], ["/tools/clang++", "--version"])
+        metadata.unlink()
+        with mock.patch.object(VERIFY, "run") as runner:
+            with self.assertRaises(VERIFY.VerificationError):
+                VERIFY.compiler_arguments(self.root / "build/debug")
+            runner.assert_not_called()
+        metadata.write_text('set(CMAKE_C_COMPILER "/tools/gcc")\n', encoding="utf-8")
+        with self.assertRaises(VERIFY.VerificationError):
+            VERIFY.compiler_arguments(self.root / "build/debug")
+
     def test_tidy_anchors_headers_and_passes_no_fix_flag(self):
         self.database({"directory": str(self.root), "file": str(self.source)})
         with mock.patch.object(VERIFY, "llvm_tool", return_value="/tools/clang-tidy-18"):

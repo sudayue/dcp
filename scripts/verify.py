@@ -116,11 +116,23 @@ def compiler_arguments(build_dir):
     cache = build_dir / "CMakeCache.txt"
     if not cache.is_file():
         raise VerificationError(f"缺少 {cache}；请先通过 build.sh 配置工程")
-    match = re.search(
-        r"^CMAKE_CXX_COMPILER:(?:FILEPATH|STRING)=(.+)$", cache.read_text(encoding="utf-8"), re.MULTILINE
-    )
+    cache_text = cache.read_text(encoding="utf-8")
+    match = re.search(r"^CMAKE_CXX_COMPILER:(?:FILEPATH|STRING)=(.+)$", cache_text, re.MULTILINE)
     if not match:
-        raise VerificationError("CMakeCache.txt 未记录 C++ 编译器")
+        # Conan 可以把编译器设为普通 CMake 变量；按当前缓存版本读取实际探测结果，避开旧版本残留。
+        version_parts = [
+            re.search(rf"^CMAKE_CACHE_{part}_VERSION:INTERNAL=(\d+)$", cache_text, re.MULTILINE)
+            for part in ("MAJOR", "MINOR", "PATCH")
+        ]
+        if not all(version_parts):
+            raise VerificationError("CMakeCache.txt 未记录 C++ 编译器或完整 CMake 版本")
+        cmake_version = ".".join(part.group(1) for part in version_parts)
+        metadata = build_dir / "CMakeFiles" / cmake_version / "CMakeCXXCompiler.cmake"
+        if not metadata.is_file():
+            raise VerificationError(f"缺少当前构建的 C++ 编译器元数据：{metadata}")
+        match = re.search(r'^set\(CMAKE_CXX_COMPILER "([^"\n]+)"\)$', metadata.read_text(encoding="utf-8"), re.MULTILINE)
+        if not match:
+            raise VerificationError(f"C++ 编译器元数据未记录编译器：{metadata}")
     compiler = match.group(1).strip()
     version = run([compiler, "--version"], stdout=subprocess.PIPE, text=True).stdout
     if "clang" in version.lower():
