@@ -373,6 +373,8 @@ HTTP 和内部 RPC 使用独立 Server 与端口；
 HTTP 不注册内部 v10 服务和 brpc 内建页面。
 监听配置 enabled_protocols=http 以缩小原生 RPC 解析范围；brpc 1.18 仍自动启用 HTTP/2 等框架协议，
 业务回调拒绝非 HTTP/1 请求，不能把此配置解释为解析器只接受 HTTP/1。
+HTTP/1.1 默认串行复用，显式 `Connection: close` 及 HTTP/1.0 默认模式在完整发送后关闭。
+服务端渐进读取状态逐请求复位，不复用客户端的完成握手；头阶段拒绝和接收失败关闭连接。空闲默认 5 秒。
 HttpServer 拥有按值请求/响应处理器，处理器借用同代 HttpGateway；Gateway 不包含 brpc 或其他 HTTP 库类型，
 HTTP 排空和析构完成后才能释放 Gateway。两个 Server 共享进程 bthread 调度，代码固定的 RPC 线程数是工作线程提示，
 不代表独占容量；HTTP Server 的 num_threads=0 不额外提高该提示。

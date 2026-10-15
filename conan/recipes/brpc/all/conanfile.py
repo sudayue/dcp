@@ -1,7 +1,7 @@
 from conan import ConanFile
 from conan.errors import ConanException
 from conan.tools.cmake import CMake, CMakeToolchain, CMakeDeps
-from conan.tools.files import get, save
+from conan.tools.files import get, save, patch
 from conan.tools.build import check_min_cppstd
 import os
 import textwrap
@@ -11,7 +11,7 @@ class BrpcConan(ConanFile):
     """
     brpc 1.18.0 本地 Conan recipe。
 
-    只适配上游 CMake 依赖解析与 include 路径，不修改 brpc 实现源码。
+    适配上游 CMake，并修正 HTTP 服务端渐进接收的逐请求状态和响应后关闭。
     桥接脚本把 CMakeDeps 目标和路径提供给上游保留的变量接口。
     """
 
@@ -22,11 +22,14 @@ class BrpcConan(ConanFile):
     url = "https://github.com/apache/brpc"
     description = "Apache bRPC - Industrial-grade RPC framework"
 
+    exports_sources = "patches/*.patch"
+
     settings = "os", "arch", "compiler", "build_type"
 
     def source(self):
         get(self, **self.conan_data["sources"][self.version], strip_root=True)
         self._patch_cmake_lists()
+        patch(self, patch_file="patches/http-server-connections.patch")
 
     def _patch_cmake_lists(self):
         """只修补 CMake；上游锚点变化时明确失败，避免静默使用系统库。"""

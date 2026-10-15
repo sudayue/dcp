@@ -23,6 +23,31 @@ SHA-256 为 `87a37dc706e7f8c159a750cddb8e718132290b54595d838cbb59ea85fea30da3`�
 须从新归档解包后执行 `sudo ./install.sh --prefix /opt`，旧解包目录不会自动获得修复。
 本轮未验证 Debug、aarch64 或全仓，未发布或提交。
 
+## 2026-10-15：HTTP 连接复用、短连接与 5 秒空闲回收
+
+目标为同一 HTTP 端口支持 HTTP/1.1 串行复用及显式关闭，默认空闲期限改为 5000 毫秒；
+正文接收绝对期限仍为 60000 毫秒。brpc 服务端渐进解析结束逐请求复位，客户端归池/短连接完成逻辑保留；
+关闭响应先释放监听引用，Controller 与写队列保持完整发送尾部。未读正文拒绝和接收失败关闭连接。
+Conan recipe 导出补丁，受控 source、精确 revision、Manifest 和 SHA256SUMS 同步刷新。
+不增加代理、不启用重试，不承诺 HTTP pipelining 顺序；未部署或重启既有安装。
+
+最终证据位于 `build/verification/http-keepalive/`，Release/Linux x86_64/GCC 15/brpc 1.18.0。
+
+| 实际命令 / 范围 | 最终结果与证据 |
+|---|---|
+| `DCP_BUILD_JOBS=4 bash scripts/build.sh release` | 正式程序构建成功，`build.log` |
+| `ctest --test-dir build/release --output-on-failure --parallel 1 -R '^(dcp_platform_api_(server\|service\|route)_test\|dcp_fast_acoustic_http_(combined\|control_execution\|multi_node)_test)$'` | API service/route 通过（`tests-final.log`）；server 最终通过 11.74 秒（`boundaries.log`）；声学三拓扑最终 3/3、31.51 秒（`acoustic-final.log`） |
+| 真实 TCP 连接回归 | 同 socket 20 次普通/业务拒绝请求、HEAD、默认/显式复用、分段与 chunked、框架路由混用、HTTP/1.0 keep-alive；256 KiB 完整短响应后真实 EOF；未读正文拒绝后 EOF；默认 5 秒空闲及活动刷新；原有接收预算、超时、Stop 和结果尾部回归一并通过 |
+| 真实声学复用 | 三种拓扑各在原始同一 TCP socket 上执行 12 次混合请求，其中 4 次真实计算，禁止重连，所有 BTL1 与基线逐字节相等 |
+| brpc 消费者 | pooled/short 渐进响应各 4 次完整接收；`scripts/run_tests.py release --regex` 选择 transport、登记、offline verify/prepare，7/7、4.63 秒，`consumers.log`；Platform 配置 2/2，`config.log` |
+| `python3 scripts/build/package.py release` | 生成全量 Release 包；包内 brpc 与修复 binary 的 .text 机器码段哈希一致（安装会 strip 并重写 RPATH），`package.log`、`package-report.json` |
+| `unshare -Ucn --keep-caps -- bash -lc 'ip link set lo up; python3 scripts/run_tests.py release --regex ^dcp_scripts_component_packages_test$ -- --parallel 1'` | 安装后真实进程及 HTTP 声学端到端测试 1/1、90.62 秒；独立网络/用户命名空间，`installed-e2e.log` |
+| `bash .offline-env/verify.sh`、`clang-format-18 --dry-run --Werror`、`git diff --check` | 通过；离线分发 16 个 recipe/source 归档，`offline-final.log` |
+| `node build/verification/http-keepalive/VerifyCollections.cjs` | 两个集合各 11 请求，JSON/脚本语法及默认复用、显式短连接检查通过；保留数值表格；该项不是 Postman 原生 UI 执行证据 |
+
+未执行 Debug、Sanitizer、全仓测试、aarch64 或跨机器验证；无发布、提交或既有安装变更。
+源码与安装包整改已完成，用户当前服务需升级到新包才生效。此前短连接声明整改由本节替代，旧节保留历史复现证据。
+
 ## 2026-10-15：CLI 可读输出、插件 ID 与列宽
 
 `dcpctl` 默认输出中文摘要和表格，操作只反馈结果；显式 `--format json` 保留原结果字段与层级，
@@ -74,6 +99,38 @@ user/network namespace 和临时安装根，真实 systemd 使用既有镜像创
 
 本轮 Release 归档为 12,093,719 字节；旧安装需使用新包升级后才有新命令。未执行真实生产卸载、
 Debug、aarch64、全仓测试、发布或提交；当前工作区中的 HTTP 修复及其独立验证记录均保留。
+
+## 2026-10-15：HTTP 短连接声明与 Postman 交替断连
+
+用户在正式安装的 HTTP v4 上观察到一次成功、一次 `socket hang up`。以 Node.js HTTP Agent
+向现有安装根之外的 `127.0.0.1:8710` 发起只读请求，保留连接时 8 次中 4 次 200、4 次
+`ECONNRESET`，失败均发生在复用 socket；显式 `Connection: close` 时 8/8 为 200。
+探针、目录、详情与指标均在同一主机复现；没有重复提交真实计算或重启现有安装。
+
+brpc 1.18 渐进接收按短连接管理 socket，DCP 先前只在计算结果、路由和头阶段拒绝时声明关闭，
+普通响应没有关闭声明。现在在 WriteResponse 统一写入关闭头，保持完整正文和实际发送尾部资源合同；
+不使用 Controller::CloseConnection 代替完整响应，也不声称该响应头会使服务端立即主动发送 FIN。
+Postman 集合同时显式发送关闭头，保留内嵌物理输入和数值表格，兼容尚未更新的安装程序。
+
+证据位于 `build/verification/http-connection-close/`。现有 Release 配置为 Linux/x86_64、GCC 15、brpc 1.18。
+
+| 实际命令 / 范围 | 结果与证据 |
+|---|---|
+| `node build/verification/http-connection-close/ProbeHttpConnections.cjs keep-alive 8710 build/verification/http-connection-close/installed-keep-alive.json` | 4/8 为 200，另外 4 项复用连接时 socket hang up；脚本退出 0 仅表示采样完成，不代表请求全部成功 |
+| 同脚本改为 `close`，输出 `installed-close.json` | 8/8 为 200，均不复用 socket，响应含关闭头；脚本退出 0 |
+| 新增 GTest `HttpServerTest.OrdinaryResponsesDeclareConnectionCloseForKeepAliveRequests`，在修复前二进制运行 | 退出 1；探针、目录、详情、指标及普通业务错误共 5 个缺头断言失败，见 `before-test.log` |
+| `cmake --build build/release --target dcp_platform_api_server_test dcp_platform_api_service_test dcp_platform_api_route_test dcp_platform_timing_fixture dcp_fast_acoustic_plugin dcp_fast_acoustic_local_reference --parallel 4` | 修改实现及相关消费者构建退出 0；随后正式 `dcp_platform` 重新链接退出 0 |
+| 下列 CTest 命令 | 6/6，32.47 秒；含新增回归、头阶段 415 关闭声明、完整 BTL1 与声学三拓扑，见 `after-tests.log` |
+| `clang-format-18 --dry-run --Werror src/platform/api/HttpServer.cpp test/platform/api/unit/HttpServerTest.cpp`、`git diff --check` | 均退出 0 |
+
+```bash
+ctest --test-dir build/release --output-on-failure --parallel 1 \
+  -R '^(dcp_platform_api_(server|service|route)_test|dcp_fast_acoustic_http_(combined|control_execution|multi_node)_test)$'
+```
+
+本轮没有替换或重启用户正在运行的安装。源码修复需要重新编译安装才生效；集合请求头可立即兼容现有服务。
+未运行 Debug、全仓测试、Sanitizer、跨机器网络或全仓静态分析。最初受限工具环境到 localhost 的连接超时，
+改用获准的宿主只读请求后才得到上述真实证据；最初 Bash 包装的退出码转义错误已以直接调用旧二进制重跑替代。
 
 ## 2026-10-15：脚本按功能归并为 21 文件
 

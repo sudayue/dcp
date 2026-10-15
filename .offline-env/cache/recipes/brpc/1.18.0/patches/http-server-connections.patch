@@ -1,0 +1,47 @@
+--- a/src/brpc/policy/http_rpc_protocol.cpp
++++ b/src/brpc/policy/http_rpc_protocol.cpp
+@@ -1047,6 +1047,16 @@
+         if (span) {
+             span->set_response_size(res_buf.size());
+         }
++        const std::string* connection = res_header->GetHeader(common->CONNECTION);
++        const bool close_connection = connection != nullptr &&
++            strcasecmp(connection->c_str(), "close") == 0;
++        const bool default_close = req_header->before_http_1_1() &&
++            (connection == nullptr || strcasecmp(connection->c_str(), "keep-alive") != 0);
++        if (close_connection || default_close) {
++            // 先释放监听持有的引用，当前 Controller 和写队列保活到完整响应发送结束。
++            // 不使用 SetFailed，避免截断正文；HTTP/2 的流生命周期不经过此分支。
++            socket->ReleaseAdditionalReference();
++        }
+         rc = socket->Write(&res_buf, &wopt);
+     }
+ 
+@@ -1262,7 +1272,12 @@
+                 // NOTE: calling http_imsg->Destroy() is wrong which can only
+                 // be called from ProcessHttpXXX
+                 http_imsg->RemoveOneRefForStage2();
+-                socket->OnProgressiveReadCompleted();
++                if (socket->CreatedByConnect()) {
++                    socket->OnProgressiveReadCompleted();
++                } else {
++                    // 服务端逐请求结束渐进解析，不进入客户端归池/短连接完成握手。
++                    socket->read_will_be_progressive(CONNECTION_TYPE_UNKNOWN);
++                }
+                 return MakeMessage(nullptr);
+             } else {
+                 return MakeParseError(PARSE_ERROR_NOT_ENOUGH_DATA);
+@@ -1282,7 +1297,12 @@
+             const ParseResult result = MakeMessage(http_imsg);
+             http_imsg->CheckProgressiveRead(arg, socket);
+             if (socket->is_read_progressive()) {
+-                socket->OnProgressiveReadCompleted();
++                if (socket->CreatedByConnect()) {
++                    socket->OnProgressiveReadCompleted();
++                } else {
++                    // 服务端逐请求结束渐进解析，不进入客户端归池/短连接完成握手。
++                    socket->read_will_be_progressive(CONNECTION_TYPE_UNKNOWN);
++                }
+             }
+             return result;
+         } else if (http_imsg->stage() >= HTTP_ON_HEADERS_COMPLETE) {

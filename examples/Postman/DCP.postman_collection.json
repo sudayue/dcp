@@ -1,0 +1,826 @@
+{
+  "info": {
+    "_postman_id": "9c917ee0-d398-47fd-a6d2-06d154eedcef",
+    "name": "DCP HTTP v4 安装后验收",
+    "description": "用于 DCP 1.6.1 安装后的真实 HTTP 验收。先运行 01 正常链路，再运行 02 错误边界。安装默认 combined + acoustic_node01，baseUrl 默认为 http://127.0.0.1:8710；远程部署修改 baseUrl。声学 POST 内嵌仓库 examples/FastAcoustic/Request.json 的完整物理请求，默认 3 × 5 网格、单线程，成功返回 152 字节 BTL1。Boudnary 为既有业务字段拼写。Box.r 单位 km，Box.z/RecvRange/RecvDepth/Shape.Distance 单位 m，Angles 为度。所有计算在同次响应返回结果；无需 Job 查询或额外下载。Model 默认等待导入真实模型，本集合不包含未配置 Model 的计算请求。建议客户端请求超时 130000 ms；超时/断连不自动重试。运行环境和操作顺序见同目录 README.md。 计算完成后点击响应区 Visualize 查看 TL 数值表；Raw 仍是原始二进制。 每个请求显式使用 Connection: close，兼容当前安装的渐进接收短连接策略，避免复用已结束的 socket。\nHTTP/1.1 默认复用，空闲 5 秒关闭；03 连接模式提供显式短连接。需更新服务端后使用。",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "noauth"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:8710",
+      "type": "string",
+      "description": "控制或 combined 节点的 HTTP 地址，不带尾部斜杠；不是 8720 RPC 端口。"
+    },
+    {
+      "key": "acousticPluginId",
+      "value": "dcp.acoustic",
+      "type": "string",
+      "description": "默认声学插件逻辑身份；acoustic_node01 是进程实例名，不用于此接口。"
+    }
+  ],
+  "item": [
+    {
+      "name": "01 正常链路",
+      "item": [
+        {
+          "name": "01 就绪探针",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", function () {",
+                  "    pm.expect(pm.response.code).to.equal(200);",
+                  "});",
+                  "pm.test(\"返回有效 JSON 和预期字段\", function () {",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json().status).to.equal(\"ok\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/status",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "status"
+              ]
+            },
+            "description": "确认 HTTP 服务就绪；声学插件是否在线由后续目录查询确认。"
+          },
+          "response": []
+        },
+        {
+          "name": "02 在线插件目录",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", function () {",
+                  "    pm.expect(pm.response.code).to.equal(200);",
+                  "});",
+                  "pm.test(\"返回有效 JSON 和预期字段\", function () {",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    const plugins = pm.response.json().plugins;",
+                  "    pm.expect(plugins).to.be.an(\"array\");",
+                  "    const id = pm.variables.get(\"acousticPluginId\");",
+                  "    pm.expect(plugins.some(function (plugin) { return plugin.plugin_id === id; })).to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/dcp/v4/plugins",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "dcp",
+                "v4",
+                "plugins"
+              ]
+            },
+            "description": "默认安装应能看到 dcp.acoustic 的在线发布。"
+          },
+          "response": []
+        },
+        {
+          "name": "03 声学接口定义",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", function () {",
+                  "    pm.expect(pm.response.code).to.equal(200);",
+                  "});",
+                  "pm.test(\"返回有效 JSON 和预期字段\", function () {",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    const descriptor = pm.response.json();",
+                  "    pm.expect(descriptor.plugin_id).to.equal(pm.variables.get(\"acousticPluginId\"));",
+                  "    pm.expect(descriptor.releases).to.be.an(\"array\").that.is.not.empty;",
+                  "    const supported = descriptor.releases.some(function (release) {",
+                  "        return release.operations.some(function (operation) {",
+                  "            return operation.name === \"solve_prepared_field\" &&",
+                  "                operation.input_encoding === \"json\" && operation.output_encoding === \"binary\";",
+                  "        });",
+                  "    });",
+                  "    pm.expect(supported).to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/dcp/v4/plugins/{{acousticPluginId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "dcp",
+                "v4",
+                "plugins",
+                "{{acousticPluginId}}"
+              ]
+            },
+            "description": "查询真实在线声学发布和 JSON → Binary 操作。"
+          },
+          "response": []
+        },
+        {
+          "name": "04 平台指标",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", function () {",
+                  "    pm.expect(pm.response.code).to.equal(200);",
+                  "});",
+                  "pm.test(\"返回有效 JSON 和预期字段\", function () {",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.include.all.keys(\"tasks\", \"delivery\", \"payload\", \"worker_projection\", \"result_store\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/dcp/v4/metrics",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "dcp",
+                "v4",
+                "metrics"
+              ]
+            },
+            "description": "运维快照用于排查任务和载荷状态。"
+          },
+          "response": []
+        },
+        {
+          "name": "05 真实声学计算并校验完整 BTL1",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "let acousticResultForDisplay = null;",
+                  "pm.test(\"HTTP 200\", function () {",
+                  "    pm.expect(pm.response.code).to.equal(200);",
+                  "});",
+                  "pm.test(\"成功结果为标准二进制正文\", function () {",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/octet-stream\");",
+                  "});",
+                  "pm.test(\"完整 BTL1 头、请求网格和所有 TL 数值均有效\", function () {",
+                  "    // 直接读取原始二进制，UTF-8 文本转换会破坏浮点载荷。",
+                  "    const stream = pm.response.stream;",
+                  "    let bytes;",
+                  "    if (stream instanceof ArrayBuffer) {",
+                  "        bytes = new Uint8Array(stream);",
+                  "    } else if (ArrayBuffer.isView(stream)) {",
+                  "        bytes = new Uint8Array(stream.buffer, stream.byteOffset, stream.byteLength);",
+                  "    } else if (stream && stream.type === \"Buffer\" && Array.isArray(stream.data)) {",
+                  "        bytes = new Uint8Array(stream.data);",
+                  "    } else {",
+                  "        throw new Error(\"当前运行器未提供原始响应字节，请用 Postman 桌面端或 Newman 执行\");",
+                  "    }",
+                  "    pm.expect(bytes.byteLength).to.be.at.least(32);",
+                  "    pm.expect(bytes.byteLength).to.be.at.most(32 * 1024 * 1024);",
+                  "    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);",
+                  "    const magic = String.fromCharCode.apply(null, bytes.subarray(0, 4));",
+                  "    pm.expect(magic).to.equal(\"BTL1\");",
+                  "    pm.expect(view.getUint16(4, true)).to.equal(1);",
+                  "    pm.expect(view.getUint16(6, true)).to.equal(32);",
+                  "    pm.expect(view.getUint16(20, true)).to.equal(1);",
+                  "    pm.expect(view.getUint16(22, true)).to.equal(0);",
+                  "    const nrz = view.getUint32(8, true);",
+                  "    const nrr = view.getUint32(12, true);",
+                  "    const threads = view.getUint32(16, true);",
+                  "    const input = JSON.parse(pm.variables.replaceIn(pm.request.body.raw));",
+                  "    pm.expect(nrz).to.equal(Array.isArray(input.RecvDepth) ? input.RecvDepth.length : input.RecvDepth.NRz);",
+                  "    pm.expect(nrr).to.equal(Array.isArray(input.RecvRange) ? input.RecvRange.length : input.RecvRange.NRr);",
+                  "    pm.expect(nrz).to.be.above(0);",
+                  "    pm.expect(nrr).to.be.above(0);",
+                  "    pm.expect(nrz * nrr).to.be.at.most(4000000);",
+                  "    const requestedThreads = input.NumThreads === undefined ? 1 : input.NumThreads;",
+                  "    pm.expect(threads).to.be.within(1, Math.min(requestedThreads, 8));",
+                  "    // 最大载荷为 32 MiB，uint64 的高 32 位必须为零。",
+                  "    pm.expect(view.getUint32(28, true)).to.equal(0);",
+                  "    const payloadBytes = view.getUint32(24, true);",
+                  "    pm.expect(payloadBytes).to.equal(nrz * nrr * 8);",
+                  "    pm.expect(bytes.byteLength).to.equal(32 + payloadBytes);",
+                  "    const declaredLength = pm.response.headers.get(\"Content-Length\");",
+                  "    pm.expect(declaredLength).to.match(/^[0-9]+$/);",
+                  "    pm.expect(Number(declaredLength)).to.equal(bytes.byteLength);",
+                  "    const preview = [];",
+                  "    for (let index = 0; index < nrz * nrr; ++index) {",
+                  "        const value = view.getFloat64(32 + index * 8, true);",
+                  "        if (!Number.isFinite(value)) {",
+                  "            throw new Error(\"TLout 含非有限数值，索引：\" + index);",
+                  "        }",
+                  "        if (index < 15) {",
+                  "            preview.push(value);",
+                  "        }",
+                  "    }",
+                  "    // 仅为预览构造最多 40 × 40 个格子；读取步长始终使用完整 NRr。",
+                  "    const rowsShown = Math.min(nrz, 40);",
+                  "    const columnsShown = Math.min(nrr, 40);",
+                  "    function axisCoordinate(axis, index, count) {",
+                  "        if (Array.isArray(axis)) {",
+                  "            return axis[index];",
+                  "        }",
+                  "        if (count === 1) {",
+                  "            return axis.Start;",
+                  "        }",
+                  "        if (index === count - 1) {",
+                  "            return axis.End;",
+                  "        }",
+                  "        return axis.Start + index * (axis.End - axis.Start) / (count - 1);",
+                  "    }",
+                  "    function coordinateLabel(value) {",
+                  "        return Number(value.toPrecision(10)).toString();",
+                  "    }",
+                  "    const columns = [];",
+                  "    const rows = [];",
+                  "    const ranges = [];",
+                  "    const depths = [];",
+                  "    const values = [];",
+                  "    for (let column = 0; column < columnsShown; ++column) {",
+                  "        const range = axisCoordinate(input.RecvRange, column, nrr);",
+                  "        ranges.push(range);",
+                  "        columns.push({ coordinate: coordinateLabel(range) });",
+                  "    }",
+                  "    for (let row = 0; row < rowsShown; ++row) {",
+                  "        const depth = axisCoordinate(input.RecvDepth, row, nrz);",
+                  "        depths.push(depth);",
+                  "        const cells = [];",
+                  "        const rowValues = [];",
+                  "        for (let column = 0; column < columnsShown; ++column) {",
+                  "            const value = view.getFloat64(32 + (row * nrr + column) * 8, true);",
+                  "            rowValues.push(value);",
+                  "            cells.push({ value: value.toPrecision(10), fullValue: String(value) });",
+                  "        }",
+                  "        values.push(rowValues);",
+                  "        rows.push({ depth: coordinateLabel(depth), cells: cells });",
+                  "    }",
+                  "    acousticResultForDisplay = {",
+                  "        NRz: nrz, NRr: nrr, NumThreads: threads, resultBytes: bytes.byteLength,",
+                  "        rowsShown: rowsShown, columnsShown: columnsShown,",
+                  "        truncated: rowsShown < nrz || columnsShown < nrr,",
+                  "        columns: columns, rows: rows,",
+                  "        json: JSON.stringify({",
+                  "            NRz: nrz, NRr: nrr, NumThreads: threads, result_bytes: bytes.byteLength,",
+                  "            preview: { depths_m: depths, ranges_m: ranges, TL_dB: values,",
+                  "                truncated: rowsShown < nrz || columnsShown < nrr }",
+                  "        }, null, 2)",
+                  "    };",
+                  "    console.log(\"BTL1 结果（TLout 按深度优先排列，预览最多 15 点）\", {",
+                  "        NRz: nrz, NRr: nrr, NumThreads: threads,",
+                  "        result_bytes: bytes.byteLength, TLout_preview: preview",
+                  "    });",
+                  "});",
+                  "// 在响应区点击 Visualize 查看已校验的数值结果。",
+                  "if (acousticResultForDisplay && pm.response.code === 200) {",
+                  "    pm.visualizer.set(\"<style>\\nbody{font-family:system-ui,sans-serif;color:#15283b;background:#fff;padding:20px;font-size:14px}\\nh2{margin:0 0 12px}.meta,.note{line-height:1.7}.note{color:#526273}\\n.grid{overflow:auto;max-height:520px;border:1px solid #cfdae5;margin:16px 0}\\ntable{border-collapse:collapse;font-variant-numeric:tabular-nums;white-space:nowrap}\\nth,td{padding:9px 12px;border:1px solid #dce4ec;text-align:right}\\nth{background:#eaf1f8}thead th{position:sticky;top:0}tbody th{position:sticky;left:0}\\npre{background:#f3f6f9;padding:14px;overflow:auto;max-height:360px}\\n</style>\\n<h2>声学计算结果：TL（dB）</h2>\\n<p class=\\\"meta\\\">接收网格：{{NRz}} 个深度 × {{NRr}} 个距离；实际线程：{{NumThreads}}；完整响应：{{resultBytes}} 字节。</p>\\n<p class=\\\"note\\\">每行是一个接收深度，每列是一个接收距离。悬停数值可查看完整精度。</p>\\n{{#if truncated}}<p class=\\\"note\\\">当前仅预览前 {{rowsShown}} 行 × 前 {{columnsShown}} 列；原始 BTL1 响应保留完整 {{NRz}} × {{NRr}} 网格。</p>{{/if}}\\n<div class=\\\"grid\\\"><table><thead><tr><th>深度（m） / 距离（m）</th>\\n{{#each columns}}<th>{{coordinate}}</th>{{/each}}</tr></thead><tbody>\\n{{#each rows}}<tr><th>{{depth}}</th>{{#each cells}}<td title=\\\"{{fullValue}}\\\">{{value}}</td>{{/each}}</tr>{{/each}}\\n</tbody></table></div>\\n<details><summary>复制当前显示区域的 JSON</summary><pre>{{json}}</pre></details>\", acousticResultForDisplay);",
+                  "} else {",
+                  "    pm.visualizer.set(\"<h3>未生成结果表</h3><p>HTTP {{status}}。请查看 Test Results 和响应正文，确认计算成功且 BTL1 完整有效。</p>\", { status: pm.response.code });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json, application/octet-stream"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/dcp/v4/plugins/{{acousticPluginId}}/calculate",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "dcp",
+                "v4",
+                "plugins",
+                "{{acousticPluginId}}",
+                "calculate"
+              ]
+            },
+            "description": "直接 Send。内嵌标准物理 JSON，无需选本地文件。默认返回 3 × 5 个 double64 TL 值，总长 152 字节。修改网格后断言按请求自动校验。响应为二进制，查看 Test Results 与 Postman Console 的解码预览；需要保存时将原始响应保存为 Result.btl。断言验证格式、完整性与有限数值，不代替科学数值基准验证。 发送后点击响应区 Visualize：自动显示深度×距离的 TL(dB) 数值表和可复制 JSON。默认3×5完整显示；大网格最多预览前40行×前40列。",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ModelCode\": 14,\n  \"NumThreads\": 1,\n  \"freq\": 1000,\n  \"RunType\": \"Coherent\",\n  \"BeamType\": \"B\",\n  \"BeamWidth\": \"None\",\n  \"CurvatureType\": \"Single\",\n  \"BeamShift\": \"None\",\n  \"SourceType\": \"Point\",\n  \"GridType\": \"Rectangular\",\n  \"is_Velocity\": false,\n  \"SrcDepth\": {\n    \"Start\": 50,\n    \"End\": 50,\n    \"NSz\": 1\n  },\n  \"RecvDepth\": {\n    \"Start\": 20,\n    \"End\": 80,\n    \"NRz\": 3\n  },\n  \"RecvRange\": {\n    \"Start\": 100,\n    \"End\": 900,\n    \"NRr\": 5\n  },\n  \"Angles\": {\n    \"Start\": -80,\n    \"End\": 80,\n    \"NumRays\": 81\n  },\n  \"deltas\": 5,\n  \"Box\": {\n    \"r\": 1,\n    \"z\": 100\n  },\n  \"SSP\": {\n    \"interpType\": \"cPCHIP\",\n    \"AttnUnit\": \"dB/lambda\",\n    \"Thorp\": false,\n    \"Dim1\": {\n      \"Depth\": [\n        0,\n        50,\n        100\n      ],\n      \"C\": [\n        1500,\n        1490,\n        1500\n      ],\n      \"AlphaI\": [\n        0,\n        0,\n        0\n      ],\n      \"BetaR\": [\n        0,\n        0,\n        0\n      ],\n      \"BetaI\": [\n        0,\n        0,\n        0\n      ],\n      \"Density\": [\n        1,\n        1,\n        1\n      ]\n    },\n    \"Dim2\": {\n      \"Distance\": [],\n      \"C2D\": []\n    }\n  },\n  \"Boudnary\": {\n    \"Surface\": {\n      \"type\": \"vacuum\",\n      \"InputType\": \"None\",\n      \"Shape\": {\n        \"Distance\": [],\n        \"Depth\": []\n      }\n    },\n    \"Bottom\": {\n      \"type\": \"halfspace\",\n      \"InputType\": \"Linear\",\n      \"halfspace\": {\n        \"Depth\": 100,\n        \"AlphaR\": 1800,\n        \"AlphaI\": 0.5,\n        \"BetaR\": 0,\n        \"BetaI\": 0,\n        \"Density\": 1.8\n      },\n      \"Shape\": {\n        \"Distance\": [\n          0,\n          1000\n        ],\n        \"Depth\": [\n          100,\n          100\n        ]\n      }\n    }\n  },\n  \"RoughSurfaceLoss\": {\n    \"Enable\": false,\n    \"RmsSurfaceHeightM\": 0\n  },\n  \"TxVerticalArray\": {\n    \"Enable\": false\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "06 HEAD 查询声学元数据",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", function () {",
+                  "    pm.expect(pm.response.code).to.equal(200);",
+                  "});",
+                  "pm.test(\"HEAD 无响应正文\", function () {",
+                  "    pm.expect(pm.response.text() || \"\").to.equal(\"\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "HEAD",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/dcp/v4/plugins/{{acousticPluginId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "dcp",
+                "v4",
+                "plugins",
+                "{{acousticPluginId}}"
+              ]
+            },
+            "description": "HEAD 返回元数据且无响应正文。"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "02 错误边界",
+      "description": "这些请求应返回非 2xx；Test Results 通过表示拒绝行为符合预期。建议正常声学计算通过后再运行。",
+      "item": [
+        {
+          "name": "01 非法 JSON → 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 400：按预期拒绝请求\", function () {",
+                  "    pm.expect(pm.response.code).to.equal(400);",
+                  "});",
+                  "pm.test(\"返回约定错误码 invalid_argument\", function () {",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json().error.code).to.equal(\"invalid_argument\");",
+                  "",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json, application/octet-stream"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/dcp/v4/plugins/{{acousticPluginId}}/calculate",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "dcp",
+                "v4",
+                "plugins",
+                "{{acousticPluginId}}",
+                "calculate"
+              ]
+            },
+            "description": "发送不完整 JSON，期望 invalid_argument。",
+            "body": {
+              "mode": "raw",
+              "raw": "{",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "02 不支持的 Content-Type → 415",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 415：按预期拒绝请求\", function () {",
+                  "    pm.expect(pm.response.code).to.equal(415);",
+                  "});",
+                  "pm.test(\"头阶段拒绝返回 JSON 错误说明\", function () {",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    const message = pm.response.json().error.message;",
+                  "    pm.expect(message).to.be.a(\"string\").that.is.not.empty;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json, application/octet-stream"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/dcp/v4/plugins/{{acousticPluginId}}/calculate",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "dcp",
+                "v4",
+                "plugins",
+                "{{acousticPluginId}}",
+                "calculate"
+              ]
+            },
+            "description": "声学入口需要 application/json；这里故意使用 text/plain。",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ModelCode\": 14,\n  \"NumThreads\": 1,\n  \"freq\": 1000,\n  \"RunType\": \"Coherent\",\n  \"BeamType\": \"B\",\n  \"BeamWidth\": \"None\",\n  \"CurvatureType\": \"Single\",\n  \"BeamShift\": \"None\",\n  \"SourceType\": \"Point\",\n  \"GridType\": \"Rectangular\",\n  \"is_Velocity\": false,\n  \"SrcDepth\": {\n    \"Start\": 50,\n    \"End\": 50,\n    \"NSz\": 1\n  },\n  \"RecvDepth\": {\n    \"Start\": 20,\n    \"End\": 80,\n    \"NRz\": 3\n  },\n  \"RecvRange\": {\n    \"Start\": 100,\n    \"End\": 900,\n    \"NRr\": 5\n  },\n  \"Angles\": {\n    \"Start\": -80,\n    \"End\": 80,\n    \"NumRays\": 81\n  },\n  \"deltas\": 5,\n  \"Box\": {\n    \"r\": 1,\n    \"z\": 100\n  },\n  \"SSP\": {\n    \"interpType\": \"cPCHIP\",\n    \"AttnUnit\": \"dB/lambda\",\n    \"Thorp\": false,\n    \"Dim1\": {\n      \"Depth\": [\n        0,\n        50,\n        100\n      ],\n      \"C\": [\n        1500,\n        1490,\n        1500\n      ],\n      \"AlphaI\": [\n        0,\n        0,\n        0\n      ],\n      \"BetaR\": [\n        0,\n        0,\n        0\n      ],\n      \"BetaI\": [\n        0,\n        0,\n        0\n      ],\n      \"Density\": [\n        1,\n        1,\n        1\n      ]\n    },\n    \"Dim2\": {\n      \"Distance\": [],\n      \"C2D\": []\n    }\n  },\n  \"Boudnary\": {\n    \"Surface\": {\n      \"type\": \"vacuum\",\n      \"InputType\": \"None\",\n      \"Shape\": {\n        \"Distance\": [],\n        \"Depth\": []\n      }\n    },\n    \"Bottom\": {\n      \"type\": \"halfspace\",\n      \"InputType\": \"Linear\",\n      \"halfspace\": {\n        \"Depth\": 100,\n        \"AlphaR\": 1800,\n        \"AlphaI\": 0.5,\n        \"BetaR\": 0,\n        \"BetaI\": 0,\n        \"Density\": 1.8\n      },\n      \"Shape\": {\n        \"Distance\": [\n          0,\n          1000\n        ],\n        \"Depth\": [\n          100,\n          100\n        ]\n      }\n    }\n  },\n  \"RoughSurfaceLoss\": {\n    \"Enable\": false,\n    \"RmsSurfaceHeightM\": 0\n  },\n  \"TxVerticalArray\": {\n    \"Enable\": false\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "03 calculate 使用 GET → 405",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 405：按预期拒绝请求\", function () {",
+                  "    pm.expect(pm.response.code).to.equal(405);",
+                  "});",
+                  "pm.test(\"返回约定错误码 method_not_allowed\", function () {",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json().error.code).to.equal(\"method_not_allowed\");",
+                  "    pm.expect(pm.response.headers.get(\"Allow\")).to.equal(\"POST\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/dcp/v4/plugins/{{acousticPluginId}}/calculate",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "dcp",
+                "v4",
+                "plugins",
+                "{{acousticPluginId}}",
+                "calculate"
+              ]
+            },
+            "description": "calculate 只接受 POST；Allow 应为 POST。"
+          },
+          "response": []
+        },
+        {
+          "name": "04 旧 Job 路径 → 404",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 404：按预期拒绝请求\", function () {",
+                  "    pm.expect(pm.response.code).to.equal(404);",
+                  "});",
+                  "pm.test(\"返回约定错误码 not_found\", function () {",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json().error.code).to.equal(\"not_found\");",
+                  "",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/dcp/v4/jobs/postman-example",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "dcp",
+                "v4",
+                "jobs",
+                "postman-example"
+              ]
+            },
+            "description": "旧 Job 查询接口已退役，结果由 calculate 同次响应返回。"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "03 连接模式",
+      "item": [
+        {
+          "name": "01 显式短连接声学计算（Connection close）",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "let acousticResultForDisplay = null;",
+                  "pm.test(\"HTTP 200\", function () {",
+                  "    pm.expect(pm.response.code).to.equal(200);",
+                  "});",
+                  "pm.test(\"成功结果为标准二进制正文\", function () {",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/octet-stream\");",
+                  "});",
+                  "pm.test(\"完整 BTL1 头、请求网格和所有 TL 数值均有效\", function () {",
+                  "    // 直接读取原始二进制，UTF-8 文本转换会破坏浮点载荷。",
+                  "    const stream = pm.response.stream;",
+                  "    let bytes;",
+                  "    if (stream instanceof ArrayBuffer) {",
+                  "        bytes = new Uint8Array(stream);",
+                  "    } else if (ArrayBuffer.isView(stream)) {",
+                  "        bytes = new Uint8Array(stream.buffer, stream.byteOffset, stream.byteLength);",
+                  "    } else if (stream && stream.type === \"Buffer\" && Array.isArray(stream.data)) {",
+                  "        bytes = new Uint8Array(stream.data);",
+                  "    } else {",
+                  "        throw new Error(\"当前运行器未提供原始响应字节，请用 Postman 桌面端或 Newman 执行\");",
+                  "    }",
+                  "    pm.expect(bytes.byteLength).to.be.at.least(32);",
+                  "    pm.expect(bytes.byteLength).to.be.at.most(32 * 1024 * 1024);",
+                  "    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);",
+                  "    const magic = String.fromCharCode.apply(null, bytes.subarray(0, 4));",
+                  "    pm.expect(magic).to.equal(\"BTL1\");",
+                  "    pm.expect(view.getUint16(4, true)).to.equal(1);",
+                  "    pm.expect(view.getUint16(6, true)).to.equal(32);",
+                  "    pm.expect(view.getUint16(20, true)).to.equal(1);",
+                  "    pm.expect(view.getUint16(22, true)).to.equal(0);",
+                  "    const nrz = view.getUint32(8, true);",
+                  "    const nrr = view.getUint32(12, true);",
+                  "    const threads = view.getUint32(16, true);",
+                  "    const input = JSON.parse(pm.variables.replaceIn(pm.request.body.raw));",
+                  "    pm.expect(nrz).to.equal(Array.isArray(input.RecvDepth) ? input.RecvDepth.length : input.RecvDepth.NRz);",
+                  "    pm.expect(nrr).to.equal(Array.isArray(input.RecvRange) ? input.RecvRange.length : input.RecvRange.NRr);",
+                  "    pm.expect(nrz).to.be.above(0);",
+                  "    pm.expect(nrr).to.be.above(0);",
+                  "    pm.expect(nrz * nrr).to.be.at.most(4000000);",
+                  "    const requestedThreads = input.NumThreads === undefined ? 1 : input.NumThreads;",
+                  "    pm.expect(threads).to.be.within(1, Math.min(requestedThreads, 8));",
+                  "    // 最大载荷为 32 MiB，uint64 的高 32 位必须为零。",
+                  "    pm.expect(view.getUint32(28, true)).to.equal(0);",
+                  "    const payloadBytes = view.getUint32(24, true);",
+                  "    pm.expect(payloadBytes).to.equal(nrz * nrr * 8);",
+                  "    pm.expect(bytes.byteLength).to.equal(32 + payloadBytes);",
+                  "    const declaredLength = pm.response.headers.get(\"Content-Length\");",
+                  "    pm.expect(declaredLength).to.match(/^[0-9]+$/);",
+                  "    pm.expect(Number(declaredLength)).to.equal(bytes.byteLength);",
+                  "    const preview = [];",
+                  "    for (let index = 0; index < nrz * nrr; ++index) {",
+                  "        const value = view.getFloat64(32 + index * 8, true);",
+                  "        if (!Number.isFinite(value)) {",
+                  "            throw new Error(\"TLout 含非有限数值，索引：\" + index);",
+                  "        }",
+                  "        if (index < 15) {",
+                  "            preview.push(value);",
+                  "        }",
+                  "    }",
+                  "    // 仅为预览构造最多 40 × 40 个格子；读取步长始终使用完整 NRr。",
+                  "    const rowsShown = Math.min(nrz, 40);",
+                  "    const columnsShown = Math.min(nrr, 40);",
+                  "    function axisCoordinate(axis, index, count) {",
+                  "        if (Array.isArray(axis)) {",
+                  "            return axis[index];",
+                  "        }",
+                  "        if (count === 1) {",
+                  "            return axis.Start;",
+                  "        }",
+                  "        if (index === count - 1) {",
+                  "            return axis.End;",
+                  "        }",
+                  "        return axis.Start + index * (axis.End - axis.Start) / (count - 1);",
+                  "    }",
+                  "    function coordinateLabel(value) {",
+                  "        return Number(value.toPrecision(10)).toString();",
+                  "    }",
+                  "    const columns = [];",
+                  "    const rows = [];",
+                  "    const ranges = [];",
+                  "    const depths = [];",
+                  "    const values = [];",
+                  "    for (let column = 0; column < columnsShown; ++column) {",
+                  "        const range = axisCoordinate(input.RecvRange, column, nrr);",
+                  "        ranges.push(range);",
+                  "        columns.push({ coordinate: coordinateLabel(range) });",
+                  "    }",
+                  "    for (let row = 0; row < rowsShown; ++row) {",
+                  "        const depth = axisCoordinate(input.RecvDepth, row, nrz);",
+                  "        depths.push(depth);",
+                  "        const cells = [];",
+                  "        const rowValues = [];",
+                  "        for (let column = 0; column < columnsShown; ++column) {",
+                  "            const value = view.getFloat64(32 + (row * nrr + column) * 8, true);",
+                  "            rowValues.push(value);",
+                  "            cells.push({ value: value.toPrecision(10), fullValue: String(value) });",
+                  "        }",
+                  "        values.push(rowValues);",
+                  "        rows.push({ depth: coordinateLabel(depth), cells: cells });",
+                  "    }",
+                  "    acousticResultForDisplay = {",
+                  "        NRz: nrz, NRr: nrr, NumThreads: threads, resultBytes: bytes.byteLength,",
+                  "        rowsShown: rowsShown, columnsShown: columnsShown,",
+                  "        truncated: rowsShown < nrz || columnsShown < nrr,",
+                  "        columns: columns, rows: rows,",
+                  "        json: JSON.stringify({",
+                  "            NRz: nrz, NRr: nrr, NumThreads: threads, result_bytes: bytes.byteLength,",
+                  "            preview: { depths_m: depths, ranges_m: ranges, TL_dB: values,",
+                  "                truncated: rowsShown < nrz || columnsShown < nrr }",
+                  "        }, null, 2)",
+                  "    };",
+                  "    console.log(\"BTL1 结果（TLout 按深度优先排列，预览最多 15 点）\", {",
+                  "        NRz: nrz, NRr: nrr, NumThreads: threads,",
+                  "        result_bytes: bytes.byteLength, TLout_preview: preview",
+                  "    });",
+                  "});",
+                  "// 在响应区点击 Visualize 查看已校验的数值结果。",
+                  "if (acousticResultForDisplay && pm.response.code === 200) {",
+                  "    pm.visualizer.set(\"<style>\\nbody{font-family:system-ui,sans-serif;color:#15283b;background:#fff;padding:20px;font-size:14px}\\nh2{margin:0 0 12px}.meta,.note{line-height:1.7}.note{color:#526273}\\n.grid{overflow:auto;max-height:520px;border:1px solid #cfdae5;margin:16px 0}\\ntable{border-collapse:collapse;font-variant-numeric:tabular-nums;white-space:nowrap}\\nth,td{padding:9px 12px;border:1px solid #dce4ec;text-align:right}\\nth{background:#eaf1f8}thead th{position:sticky;top:0}tbody th{position:sticky;left:0}\\npre{background:#f3f6f9;padding:14px;overflow:auto;max-height:360px}\\n</style>\\n<h2>声学计算结果：TL（dB）</h2>\\n<p class=\\\"meta\\\">接收网格：{{NRz}} 个深度 × {{NRr}} 个距离；实际线程：{{NumThreads}}；完整响应：{{resultBytes}} 字节。</p>\\n<p class=\\\"note\\\">每行是一个接收深度，每列是一个接收距离。悬停数值可查看完整精度。</p>\\n{{#if truncated}}<p class=\\\"note\\\">当前仅预览前 {{rowsShown}} 行 × 前 {{columnsShown}} 列；原始 BTL1 响应保留完整 {{NRz}} × {{NRr}} 网格。</p>{{/if}}\\n<div class=\\\"grid\\\"><table><thead><tr><th>深度（m） / 距离（m）</th>\\n{{#each columns}}<th>{{coordinate}}</th>{{/each}}</tr></thead><tbody>\\n{{#each rows}}<tr><th>{{depth}}</th>{{#each cells}}<td title=\\\"{{fullValue}}\\\">{{value}}</td>{{/each}}</tr>{{/each}}\\n</tbody></table></div>\\n<details><summary>复制当前显示区域的 JSON</summary><pre>{{json}}</pre></details>\", acousticResultForDisplay);",
+                  "} else {",
+                  "    pm.visualizer.set(\"<h3>未生成结果表</h3><p>HTTP {{status}}。请查看 Test Results 和响应正文，确认计算成功且 BTL1 完整有效。</p>\", { status: pm.response.code });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json, application/octet-stream"
+              },
+              {
+                "key": "Connection",
+                "value": "close",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/dcp/v4/plugins/{{acousticPluginId}}/calculate",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "dcp",
+                "v4",
+                "plugins",
+                "{{acousticPluginId}}",
+                "calculate"
+              ]
+            },
+            "description": "直接 Send。内嵌标准物理 JSON，无需选本地文件。默认返回 3 × 5 个 double64 TL 值，总长 152 字节。修改网格后断言按请求自动校验。响应为二进制，查看 Test Results 与 Postman Console 的解码预览；需要保存时将原始响应保存为 Result.btl。断言验证格式、完整性与有限数值，不代替科学数值基准验证。 发送后点击响应区 Visualize：自动显示深度×距离的 TL(dB) 数值表和可复制 JSON。默认3×5完整显示；大网格最多预览前40行×前40列。",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ModelCode\": 14,\n  \"NumThreads\": 1,\n  \"freq\": 1000,\n  \"RunType\": \"Coherent\",\n  \"BeamType\": \"B\",\n  \"BeamWidth\": \"None\",\n  \"CurvatureType\": \"Single\",\n  \"BeamShift\": \"None\",\n  \"SourceType\": \"Point\",\n  \"GridType\": \"Rectangular\",\n  \"is_Velocity\": false,\n  \"SrcDepth\": {\n    \"Start\": 50,\n    \"End\": 50,\n    \"NSz\": 1\n  },\n  \"RecvDepth\": {\n    \"Start\": 20,\n    \"End\": 80,\n    \"NRz\": 3\n  },\n  \"RecvRange\": {\n    \"Start\": 100,\n    \"End\": 900,\n    \"NRr\": 5\n  },\n  \"Angles\": {\n    \"Start\": -80,\n    \"End\": 80,\n    \"NumRays\": 81\n  },\n  \"deltas\": 5,\n  \"Box\": {\n    \"r\": 1,\n    \"z\": 100\n  },\n  \"SSP\": {\n    \"interpType\": \"cPCHIP\",\n    \"AttnUnit\": \"dB/lambda\",\n    \"Thorp\": false,\n    \"Dim1\": {\n      \"Depth\": [\n        0,\n        50,\n        100\n      ],\n      \"C\": [\n        1500,\n        1490,\n        1500\n      ],\n      \"AlphaI\": [\n        0,\n        0,\n        0\n      ],\n      \"BetaR\": [\n        0,\n        0,\n        0\n      ],\n      \"BetaI\": [\n        0,\n        0,\n        0\n      ],\n      \"Density\": [\n        1,\n        1,\n        1\n      ]\n    },\n    \"Dim2\": {\n      \"Distance\": [],\n      \"C2D\": []\n    }\n  },\n  \"Boudnary\": {\n    \"Surface\": {\n      \"type\": \"vacuum\",\n      \"InputType\": \"None\",\n      \"Shape\": {\n        \"Distance\": [],\n        \"Depth\": []\n      }\n    },\n    \"Bottom\": {\n      \"type\": \"halfspace\",\n      \"InputType\": \"Linear\",\n      \"halfspace\": {\n        \"Depth\": 100,\n        \"AlphaR\": 1800,\n        \"AlphaI\": 0.5,\n        \"BetaR\": 0,\n        \"BetaI\": 0,\n        \"Density\": 1.8\n      },\n      \"Shape\": {\n        \"Distance\": [\n          0,\n          1000\n        ],\n        \"Depth\": [\n          100,\n          100\n        ]\n      }\n    }\n  },\n  \"RoughSurfaceLoss\": {\n    \"Enable\": false,\n    \"RmsSurfaceHeightM\": 0\n  },\n  \"TxVerticalArray\": {\n    \"Enable\": false\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}

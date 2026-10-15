@@ -25,6 +25,8 @@
 #include <variant>
 
 #include <arpa/inet.h>
+#include <brpc/controller.h>
+#include <brpc/progressive_reader.h>
 #include <gflags/gflags.h>
 #include <gtest/gtest.h>
 #include <sys/socket.h>
@@ -52,7 +54,7 @@ constexpr std::string_view kSubmitPath = "/api/dcp/v4/plugins/test.input/calcula
 constexpr std::string_view kJobPath = "/api/dcp/v4/jobs/55a410eb-26c6-41f3-bd49-530618003594";
 constexpr std::string_view kResultPath = "/api/dcp/v4/jobs/55a410eb-26c6-41f3-bd49-530618003594/result";
 
-/** @brief 原始短连接用于表达半包与 chunked；析构关闭仍未结束的请求。 */
+/** @brief 原始 TCP 连接用于验证复用、半包与 chunked；不自动重试或重连。 */
 class RawHttpConnection final
 {
 public:
@@ -129,7 +131,7 @@ public:
         return result > 0;
     }
 
-    std::string ReadResponse()
+    std::string ReadResponse(bool headOnly = false)
     {
         std::string output;
         std::array<char, 4096> buffer{};
@@ -137,7 +139,7 @@ public:
             const auto received = recv(m_socket, buffer.data(), buffer.size(), 0);
             if (received > 0) {
                 output.append(buffer.data(), static_cast<std::size_t>(received));
-                if (ResponseComplete(output)) {
+                if ((headOnly && output.find("\r\n\r\n") != std::string::npos) || ResponseComplete(output)) {
                     return output;
                 }
                 continue;
@@ -531,6 +533,213 @@ TEST_F(HttpServerTest, OrdinaryServicesPreserveRoutesAndRejectDefaultMethodAlias
     EXPECT_EQ(wrongProbe.response->statusCode, 405);
     EXPECT_EQ(wrongProbe.response->HeaderValue("Allow"), "GET, HEAD");
     EXPECT_EQ(calls.load(), beforeInvalid);
+}
+
+TEST_F(HttpServerTest, SequentialRequestsReuseSameConnection)
+{
+    dcp::HttpServer server(Options(), [](GatewayHttpRequest request) {
+        auto response = Reply(request.path);
+        if (request.method == "POST") {
+            response.status = 400;
+            response.contentType = "application/json";
+            response.body = R"({"error":{"message":"测试拒绝"}})";
+        }
+        return response;
+    });
+    server.SetReady(true);
+    ASSERT_TRUE(server.Start(m_port));
+    struct RequestCase
+    {
+        std::string_view method;
+        std::string_view path;
+        int expectedStatus;
+    };
+    const std::array<RequestCase, 5> cases{
+        {{"GET", "/status", 200},
+         {"GET", "/api/dcp/v4/plugins", 200},
+         {"GET", "/api/dcp/v4/plugins/test.input", 200},
+         {"GET", "/api/dcp/v4/metrics", 200},
+         {"POST", kSubmitPath, 400}}
+    };
+    RawHttpConnection connection(m_port);
+    for (int iteration = 0; iteration < 4; ++iteration) {
+        for (const auto& item : cases) {
+            SCOPED_TRACE(item.path);
+            // 交替省略 Connection 和显式 keep-alive，整个循环只创建一次 socket。
+            const std::string connectionHeader = iteration % 2 == 0 ? "" : "Connection: keep-alive\r\n";
+            connection.Send(
+                std::string(item.method) + " " + std::string(item.path) +
+                " HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 0\r\n" +
+                connectionHeader + "\r\n"
+            );
+            const auto response = connection.ReadResponse();
+            EXPECT_NE(response.find(" " + std::to_string(item.expectedStatus) + " "), std::string::npos);
+            EXPECT_EQ(response.find("Connection: close"), std::string::npos) << response;
+        }
+    }
+    connection.Send("HEAD /status HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    EXPECT_NE(connection.ReadResponse(true).find(" 200 "), std::string::npos);
+    connection.Send("GET /status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    EXPECT_NE(connection.ReadResponse().find(" 200 "), std::string::npos);
+    EXPECT_TRUE(connection.ReadUntilClosed().empty());
+}
+
+TEST_F(HttpServerTest, SplitAndChunkedRequestsKeepConnectionReusable)
+{
+    dcp::HttpServer server(Options(), [](GatewayHttpRequest request) { return Reply(request.body); });
+    ASSERT_TRUE(server.Start(m_port));
+    RawHttpConnection connection(m_port);
+    for (int iteration = 0; iteration < 3; ++iteration) {
+        connection.Send(
+            "POST " + std::string(kSubmitPath) +
+            " HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 4\r\n\r\n"
+        );
+        EXPECT_FALSE(connection.HasIncomingData(20ms));
+        connection.Send("test");
+        EXPECT_NE(connection.ReadResponse().find("\r\n\r\ntest"), std::string::npos);
+        connection.Send(
+            "POST " + std::string(kSubmitPath) +
+            " HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+        );
+        EXPECT_FALSE(connection.HasIncomingData(20ms));
+        connection.Send("4\r\nbody\r\n0\r\n\r\n");
+        EXPECT_NE(connection.ReadResponse().find("\r\n\r\nbody"), std::string::npos);
+    }
+}
+
+TEST_F(HttpServerTest, ShortConnectionsSendCompleteResponseThenClose)
+{
+    const std::string body(256 * 1024, 'x');
+    dcp::HttpServer server(Options(), [&body](GatewayHttpRequest) { return Reply(body); });
+    ASSERT_TRUE(server.Start(m_port));
+    for (const std::string version : {"HTTP/1.0", "HTTP/1.1"}) {
+        RawHttpConnection connection(m_port);
+        const std::string closeHeader = version == "HTTP/1.1" ? "Connection: close\r\n" : "";
+        connection.Send("GET /api/dcp/v4/plugins " + version + "\r\nHost: localhost\r\n" + closeHeader + "\r\n");
+        const auto response = connection.ReadResponse();
+        const auto headerEnd = response.find("\r\n\r\n");
+        ASSERT_NE(headerEnd, std::string::npos);
+        EXPECT_EQ(response.substr(headerEnd + 4), body);
+        EXPECT_TRUE(connection.ReadUntilClosed().empty());
+    }
+}
+
+TEST_F(HttpServerTest, DefaultIdleTimeoutClosesUnusedConnection)
+{
+    const auto options = Options();
+    EXPECT_EQ(options.idleTimeout, 5s);
+    dcp::HttpServer server(options, [](GatewayHttpRequest) { return Reply("ok"); });
+    ASSERT_TRUE(server.Start(m_port));
+    RawHttpConnection connection(m_port, 0, 8s);
+    connection.Send("GET /status HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    EXPECT_NE(connection.ReadResponse().find(" 200 "), std::string::npos);
+    const auto begin = std::chrono::steady_clock::now();
+    EXPECT_TRUE(connection.ReadUntilClosed().empty());
+    EXPECT_GE(std::chrono::steady_clock::now() - begin, 4s);
+}
+
+TEST_F(HttpServerTest, MixedFrameworkRoutesAndHttp10KeepAlivePreserveRequestState)
+{
+    dcp::HttpServer server(Options(), [](GatewayHttpRequest request) { return Reply(request.path); });
+    ASSERT_TRUE(server.Start(m_port));
+    RawHttpConnection connection(m_port);
+    for (const std::string path : {"/status", "/missing-service", "/status"}) {
+        connection.Send("GET " + path + " HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        EXPECT_FALSE(connection.ReadResponse().empty());
+    }
+    for (int iteration = 0; iteration < 3; ++iteration) {
+        connection.Send("GET /status HTTP/1.0\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n");
+        EXPECT_NE(connection.ReadResponse().find(" 200 "), std::string::npos);
+    }
+}
+
+TEST_F(HttpServerTest, HeaderRejectionClosesWithoutWaitingForUnreadBody)
+{
+    std::atomic<int> calls{0};
+    dcp::HttpServer server(Options(), [&calls](GatewayHttpRequest) {
+        ++calls;
+        return Reply("unexpected");
+    });
+    ASSERT_TRUE(server.Start(m_port));
+    RawHttpConnection connection(m_port);
+    connection.Send(
+        "POST " + std::string(kSubmitPath) +
+        " HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\n"
+    );
+    EXPECT_NE(connection.ReadResponse().find(" 415 "), std::string::npos);
+    EXPECT_TRUE(connection.ReadUntilClosed().empty());
+    EXPECT_EQ(calls.load(), 0);
+}
+
+TEST_F(HttpServerTest, ActivityRefreshesConnectionIdleDeadline)
+{
+    auto options = Options();
+    options.idleTimeout = 1s;
+    dcp::HttpServer server(options, [](GatewayHttpRequest) { return Reply("ok"); });
+    ASSERT_TRUE(server.Start(m_port));
+    RawHttpConnection connection(m_port);
+    for (int iteration = 0; iteration < 4; ++iteration) {
+        connection.Send("GET /status HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        EXPECT_NE(connection.ReadResponse().find(" 200 "), std::string::npos);
+        EXPECT_FALSE(connection.HasIncomingData(600ms));
+    }
+    EXPECT_TRUE(connection.ReadUntilClosed().empty());
+}
+
+TEST_F(HttpServerTest, ClientProgressiveResponsesRetainPooledAndShortLifecycles)
+{
+    const std::string body(128 * 1024, 'p');
+    dcp::HttpServer server(Options(), [&body](GatewayHttpRequest) { return Reply(body); });
+    ASSERT_TRUE(server.Start(m_port));
+    class ResponseReader final : public brpc::ProgressiveReader
+    {
+    public:
+        explicit ResponseReader(std::shared_ptr<std::promise<std::string>> completion)
+            : m_completion(std::move(completion))
+        {
+        }
+        butil::Status OnReadOnePart(const void* bytes, std::size_t length) override
+        {
+            m_body.append(static_cast<const char*>(bytes), length);
+            return {};
+        }
+        void OnEndOfMessage(const butil::Status& status) override
+        {
+            if (status.ok()) {
+                m_completion->set_value(std::move(m_body));
+            } else {
+                m_completion->set_value(status.error_str());
+            }
+            delete this;
+        }
+
+    private:
+        std::shared_ptr<std::promise<std::string>> m_completion;
+        std::string m_body;
+    };
+    for (const auto mode : {brpc::CONNECTION_TYPE_POOLED, brpc::CONNECTION_TYPE_SHORT}) {
+        brpc::Channel channel;
+        brpc::ChannelOptions options;
+        options.protocol = brpc::PROTOCOL_HTTP;
+        options.connection_type = mode;
+        options.max_retry = 0;
+        options.timeout_ms = 3000;
+        ASSERT_EQ(channel.Init(("127.0.0.1:" + std::to_string(m_port)).c_str(), &options), 0);
+        for (int iteration = 0; iteration < 4; ++iteration) {
+            auto completion = std::make_shared<std::promise<std::string>>();
+            auto future = completion->get_future();
+            {
+                brpc::Controller controller;
+                controller.http_request().uri() = "/api/dcp/v4/plugins";
+                controller.response_will_be_read_progressively();
+                channel.CallMethod(nullptr, &controller, nullptr, nullptr, nullptr);
+                ASSERT_FALSE(controller.Failed()) << controller.ErrorText();
+                controller.ReadProgressiveAttachmentBy(new ResponseReader(completion));
+                ASSERT_EQ(future.wait_for(3s), std::future_status::ready);
+                EXPECT_EQ(future.get(), body);
+            }
+        }
+    }
 }
 
 TEST_F(HttpServerTest, PayloadEncodingsPreserveRawBytesWithoutBodyRouting)
@@ -1282,10 +1491,18 @@ TEST_F(HttpServerTest, UnsupportedCompressionIsRejectedBeforeBody)
     connection.Send(
         "POST " + std::string(kSubmitPath) +
         " HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\n"
-        "Content-Length: 4\r\nConnection: close\r\n\r\n"
+        "Content-Length: 4\r\nConnection: keep-alive\r\n\r\n"
     );
     ASSERT_TRUE(connection.HasIncomingData(1s));
-    EXPECT_NE(connection.ReadResponse().find(" 415 "), std::string::npos);
+    const auto response = connection.ReadResponse();
+    EXPECT_NE(response.find(" 415 "), std::string::npos);
+    const auto headerEnd = response.find("\r\n\r\n");
+    ASSERT_NE(headerEnd, std::string::npos);
+    auto headers = response.substr(0, headerEnd + 2);
+    std::transform(headers.begin(), headers.end(), headers.begin(), [](unsigned char value) {
+        return static_cast<char>(std::tolower(value));
+    });
+    EXPECT_NE(headers.find("\r\nconnection: close\r\n"), std::string::npos) << response;
     EXPECT_EQ(calls.load(), 0);
 }
 

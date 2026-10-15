@@ -3,8 +3,10 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import copy
 import hashlib
+from http.client import HTTPConnection
 import json
 import math
 from pathlib import Path
@@ -178,6 +180,25 @@ def run(args):
                 {"name": OPERATION, "input_encoding": "json", "output_encoding": "binary"}]
             _, baseline_bytes = solve(raw_input)
             baseline_field = decode_field(baseline_bytes)
+            # 一个真实 TCP socket 上混合探针、目录和重复声学求解；不允许重连掩盖断连。
+            with closing(HTTPConnection("127.0.0.1", http, timeout=5)) as persistent:
+                persistent.connect()
+                original_socket = persistent.sock
+                for iteration in range(4):
+                    for path in ("/status", "/api/dcp/v4/plugins", CALCULATE_PATH):
+                        headers = {"Content-Type": "application/json"}
+                        if iteration % 2:
+                            headers["Connection"] = "keep-alive"
+                        persistent.request("POST" if path == CALCULATE_PATH else "GET", path,
+                                           raw_input if path == CALCULATE_PATH else None, headers)
+                        response = persistent.getresponse()
+                        payload = response.read()
+                        assert response.status == 200 and not response.will_close
+                        assert persistent.sock is original_socket, "串行请求必须复用原始 TCP 连接"
+                        if path == CALCULATE_PATH:
+                            assert payload == baseline_bytes
+                            decode_field(payload)
+
             assert baseline_field["NRz"] == physical["RecvDepth"]["NRz"]
             assert baseline_field["NRr"] == physical["RecvRange"]["NRr"]
             assert baseline_field["NumThreads"] == 1

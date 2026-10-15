@@ -24,7 +24,7 @@ struct HttpServerOptions
     /// 从请求头进入 DCP 回调起算的正文接收绝对期限，单位毫秒；持续收到数据不延长期限。
     std::chrono::milliseconds receiveTimeout{60000};
     /// 连接空闲期限，单位毫秒；必须为正整数秒，不保证持续低速上传的总时长。
-    std::chrono::milliseconds idleTimeout{60000};
+    std::chrono::milliseconds idleTimeout{5000};
     /// 完整结果读取准备的绝对期限，单位毫秒；读取租约仍由结果 IOBuf 保留到尾部结束。
     std::chrono::milliseconds downloadTimeout{120000};
 };

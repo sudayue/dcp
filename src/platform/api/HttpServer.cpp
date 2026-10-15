@@ -77,9 +77,9 @@ void WriteResponse(brpc::Controller& controller, GatewayHttpResponse response)
 
 void Reject(brpc::Controller& controller, int status, const std::string& message)
 {
-    WriteResponse(controller, ErrorResponse(status, message));
-    // 声明关闭连接；读取中的失败由 CloseConnection 在完成路径终止 socket。
+    // 头阶段拒绝可能留下未消费正文，关闭连接以保持后续请求边界。
     controller.http_response().SetHeader("Connection", "close");
+    WriteResponse(controller, ErrorResponse(status, message));
 }
 
 EntryGroup GroupOf(HttpAction action)
@@ -503,7 +503,6 @@ struct HttpServer::Impl
             RejectResult(controller, response, 500, "HTTP 完整结果缓冲交付失败");
             return;
         }
-        response.headers.emplace_back("Connection", "close");
         WriteResponse(controller, std::move(response));
     }
 
@@ -570,7 +569,7 @@ struct HttpServer::Impl
                 if (!error->allow.empty()) {
                     response.headers.emplace_back("Allow", error->allow);
                 }
-                response.headers.emplace_back("Connection", "close");
+                controller->http_response().SetHeader("Connection", "close");
                 WriteResponse(*controller, std::move(response));
                 return;
             }
