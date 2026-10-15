@@ -3,7 +3,7 @@
 ## 当前实现与验收边界
 
 当前生产设计为 DCP 1.6.1：HTTP v4、平台/插件 RPC v10，以及 Bellhop 已准备断面 BTL1 v1。
-具体插件 `dcp_acoustic` 只公开 `solve_prepared_field`（Compute/Public，JSON → Binary）。
+具体插件 `dcp_plugin_acoustic` 只公开 `solve_prepared_field`（Compute/Public，JSON → Binary）。
 原完整 plan+task/业务 protobuf v2 链退出生产；历史科学参考保留在测试树。
 环境准备、观测修正、来源回退和最终业务合成仍由原 CalTL/Scjs 负责。
 本轮实施范围是协议、固定外部原核和 DCP 插件，Global 调用端后续接入；当前验证证据见
@@ -148,7 +148,7 @@ Workflow(context.ForPlugin(...).Call(...)) --InvokeChildStream v10--> Platform -
 - Platform 控制能力处理根准入、任务树、选择、期限、终态和成功结果获取。
 - Platform 执行能力维护主动登记的插件实例、租约、任务绑定验证和有界转发。
 - 算法在独立 Plugin Process 中执行；Runtime 管理 Compute/Workflow 执行与真实资源寿命。
-- `dcp_model` 把既定外部 Model ABI 封装为统一执行器。实际发布与 operation/encoding 确定执行选择。
+- `dcp_plugin_model` 把既定外部 Model ABI 封装为统一执行器。实际发布与 operation/encoding 确定执行选择。
 - Platform 不扫描包、不解压包、不加载算法库，也不拉起插件进程。
 
 ### 源码归属
@@ -457,7 +457,7 @@ query/cancel/report端口异常在锁外隔离并重试；未知查询不能推�
 
 ```text
 原 CalTL → FastAcoustic（后续内存 JSON HTTP 调用）
-  → Platform Job → dcp_acoustic.solve_prepared_field
+  → Platform Job → dcp_plugin_acoustic.solve_prepared_field
   → FastAcousticExecutor（直接拥有常驻池）→ 本地受控 bhc_interface
   → BTL1 完整二维 TL → 同次 calculate 响应正文 → 原 CalTL 业务合成
 ```
@@ -467,7 +467,7 @@ query/cancel/report端口异常在锁外隔离并重试；未知查询不能推�
 RAM/KRAKENC 保持 Global 本地路径。新操作为 Compute/Public，旧 calculate/solve_section 不发布。
 请求及二进制头见 [协议说明](prepared-field-protocol.md)。Platform 仅传输业务字节，不加载算法。
 
-声场生产目标只有 dcp_fast_acoustic_plugin 和 dcp_fast_acoustic_core；前者产物名为 dcp_acoustic。
+声场生产目标只有 dcp_fast_acoustic_plugin 和 dcp_fast_acoustic_core；前者产物名为 dcp_plugin_acoustic。
 结果值及 BTL1 编码为插件私有纯 STL 实现；原核只依赖 Eigen/JSON/Threads；插件独占执行和后台资源。
 有界 JSON 输入解析和原始正文快照属于公共框架，编入现有 dcp_plugin_runtime，支持所有具体插件复用。
 解析统一语法、容量、嵌套、取消和截止；快照支持 JSON/protobuf/Binary，只保存拥有的原文。

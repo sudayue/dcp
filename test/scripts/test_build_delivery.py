@@ -66,7 +66,7 @@ class BuildDeliveryTest(unittest.TestCase):
     def test_standalone_cleanup_does_not_replace_original_startup_failure(self):
         driver = load_module("dcp_standalone_cleanup", ROOT / "test/scripts/test_standalone_e2e.py")
         build = self.root / "build"
-        for name in ("bin/dcp_platform", "bin/dcp_model", "test/plugins/model/libtest_algo.so"):
+        for name in ("bin/dcp_platform", "bin/dcp_plugin_model", "test/plugins/model/libtest_algo.so"):
             path = build / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
@@ -225,7 +225,7 @@ class BuildDeliveryTest(unittest.TestCase):
         config = self.root / "instance.yaml"
         config.touch()
         output = self.root / "invocation.json"
-        for component, program in [("model", "dcp_model"), ("acoustic", "dcp_acoustic")]:
+        for component, program in [("model", "dcp_plugin_model"), ("acoustic", "dcp_plugin_acoustic")]:
             binary = self.root / "plugins" / component / "bin" / program
             binary.parent.mkdir(parents=True)
             binary.write_text('#!/usr/bin/env python3\nimport json, os, sys\n'
@@ -236,9 +236,10 @@ class BuildDeliveryTest(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(output.read_text()), [str(self.root), [f"--config={config}"]])
-        result = subprocess.run(["bash", str(ROOT / "docker/scripts/plugin-entrypoint.sh"), "dcp_model_host", str(config)],
-                                env=dict(os.environ, DCP_INSTALL_ROOT=str(self.root)), capture_output=True)
-        self.assertNotEqual(result.returncode, 0)
+        for program in ("dcp_model_host", "dcp_acoustic", "dcp_model"):
+            result = subprocess.run(["bash", str(ROOT / "docker/scripts/plugin-entrypoint.sh"), program, str(config)],
+                                    env=dict(os.environ, DCP_INSTALL_ROOT=str(self.root)), capture_output=True)
+            self.assertEqual(result.returncode, 2)
 
     def test_model_zip_rejects_escape_symlink_and_missing_layout(self):
         models = load_module("dcp_docker_models", ROOT / "docker/scripts/build_models.py")

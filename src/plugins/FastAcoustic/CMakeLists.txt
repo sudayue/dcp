@@ -18,4 +18,4 @@ target_link_libraries(dcp_fast_acoustic_plugin PRIVATE
 )
 target_compile_definitions(dcp_fast_acoustic_plugin PRIVATE DCP_FAST_ACOUSTIC_PLUGIN_VERSION="${PROJECT_VERSION}")
 set_target_properties(dcp_fast_acoustic_plugin PROPERTIES
-    OUTPUT_NAME dcp_acoustic RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    OUTPUT_NAME dcp_plugin_acoustic RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")

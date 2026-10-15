@@ -272,7 +272,7 @@ def import_model(prefix, source, name, plugin_id, offline=False):
     with tempfile.TemporaryDirectory(prefix=".import-", dir=destination.parent) as temporary:
         pending = Path(temporary) / "model"
         shutil.copytree(source, pending)
-        program = prefix / "plugins/model/bin/dcp_model"
+        program = prefix / "plugins/model/bin/dcp_plugin_model"
         description = json.loads(subprocess.check_output([str(program), "--inspect", "--plugin_id=" + plugin_id, "--model_dir=" + str(pending)],
                                                         cwd=prefix, text=True, timeout=10))
         description["plugin_id"] = plugin_id

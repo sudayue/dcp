@@ -1,10 +1,10 @@
 # FastAcoustic 已准备断面插件
 
-`dcp_acoustic` 是独立插件进程，逻辑身份仍为 `dcp.acoustic`。6.0 发布仅提供公开 Compute 操作
+`dcp_plugin_acoustic` 是独立插件进程，逻辑身份仍为 `dcp.acoustic`。6.0 发布仅提供公开 Compute 操作
 `solve_prepared_field`：输入为原 fastAfModel 物理 JSON，输出为 BTL1 二进制完整 TL 场。
 
 源码统一在本目录。声场只有 `dcp_fast_acoustic_plugin` 和 `dcp_fast_acoustic_core` 两个生产目标，
-插件产物保持 `dcp_acoustic`。DCP 已删除 environment、NetCDF/HDF5 和独立结果模块。
+插件产物名为 `dcp_plugin_acoustic`。DCP 已删除 environment、NetCDF/HDF5 和独立结果模块。
 `execution/FastAcousticResult.h/.cpp` 仅定义 NRz/NRr/NumThreads/TLout、必要额度/失败值与
 `EncodeFastAcousticResult`；解码由普通 HTTP 消费者负责，插件没有生产解码接口。
 
@@ -82,7 +82,7 @@ Cerveny 波束只接受已实现的 Fill、Minimum、WKB 宽度。字段及数�
 ## 构建与验证
 
 源码由固定清单导入构建副本并应用受控补丁；Global 原始源码保持只读。原核通过 Eigen、JSON、Threads
-窄目标依赖构建。Platform 不链接算法。正式产物只有 `dcp_acoustic`，未新增 execution 库或 DCP 客户端 SDK。
+窄目标依赖构建。Platform 不链接算法。正式产物只有 `dcp_plugin_acoustic`，未新增 execution 库或 DCP 客户端 SDK。
 
 `--inspect` 输出实际可执行文件摘要与单操作 JSON/Binary 发布；`--verify` 核对 Schema 8 静态身份；
 `--describe_config` 校验实例策略。默认配置见 `config/plugins/acoustic/example.yaml`。

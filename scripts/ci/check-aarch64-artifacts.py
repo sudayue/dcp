@@ -10,7 +10,7 @@ import struct
 import subprocess
 import sys
 
-TARGETS = ("bin/dcp_platform", "bin/dcp_acoustic", "bin/dcp_model",
+TARGETS = ("bin/dcp_platform", "bin/dcp_plugin_acoustic", "bin/dcp_plugin_model",
            "test/plugins/model/libtest_algo.so")
 ROOT = Path(__file__).resolve().parents[2]
 

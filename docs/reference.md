@@ -28,7 +28,8 @@ git diff --check
 ```
 
 C++17、CMake 3.16+、Ninja、Conan 2；格式与静态分析为 LLVM 18。
-正式程序均在 `build/<mode>/bin/`：dcp_platform、dcp_acoustic、dcp_model。
+正式程序均在 `build/<mode>/bin/`：dcp_platform、dcp_plugin_acoustic、dcp_plugin_model。
+插件二进制统一使用 `dcp_plugin_` 前缀；安装组件仍为 acoustic/model，逻辑插件身份不随程序名变化。
 默认构建不编译测试；run_tests 按选中的 CTest 标签增量构建对应消费者。
 默认构建输出保留阶段提示、编译进度、告警和错误，省略 Conan 依赖清单及 CMake 信息级消息。
 使用 `./scripts/build.sh release --verbose`（或 `-v`）查看依赖详情、配置消息和完整编译命令。
@@ -53,7 +54,7 @@ build/debug/bin/dcp_platform --config=config/platform.yaml
 节点地址，必须可被控制节点及本机插件访问。execution 的控制地址不能指向自身。
 具体插件使用 `platform_endpoint` 配置连接该 RPC 地址，不再读取旧 worker_endpoint。
 当前 HTTP 路径为 `/api/dcp/v4/`，旧 v3/v2 路由返回 404。Compute/Workflow 的公共与内部 RPC 源码已迁移到 v10；
-VERSION 为 1.6.1；正式组件为 platform/acoustic/model，已准备 Bellhop 断面求解由 dcp_acoustic 承担。
+VERSION 为 1.6.1；正式组件为 platform/acoustic/model，已准备 Bellhop 断面求解由 dcp_plugin_acoustic 承担。
 
 ```text
 HTTP v4 -> Platform(control) -> PublishTask v10 Platform(execution) <- Fetch/Report v10 Plugin Process

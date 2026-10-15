@@ -35,7 +35,7 @@
 状态查询不调用远端插件 RPC，不返回远端实例统计。实时登记与租约以执行节点 PluginDirectory 为准。
 投影采用格式 8，默认 `data/platform_runtime_v8.db`；运维读取核对格式与受管标记，不重建未知数据库。
 Model 组合身份来自 `function_type + id`，保留目录中的 `propogation` 拼写；包导入明确提供插件 ID。
-模型 import 保留原包内容与 model_info.json，动态库 ABI 检查交给 dcp_model。
+模型 import 保留原包内容与 model_info.json，动态库 ABI 检查交给 dcp_plugin_model。
 状态另行显示组件安装、实例启用、实际运行和失败/重启额度。组件与实例未运行时不伪造在线发布。
 唯一 systemd 服务启动独立看门狗；旧 platform/plugin 服务模板不再正式交付。
 完整配置、组件升级、摘要冲突及运维命令见 [reference.md](../../docs/reference.md)。

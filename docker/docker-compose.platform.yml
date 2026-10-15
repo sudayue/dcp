@@ -11,7 +11,7 @@ services:
   acoustic:
     image: dcp-plugin-base:latest
     network_mode: host
-    command: ["dcp_acoustic", "/opt/dcp/conf/plugins/acoustic/instance.yaml"]
+    command: ["dcp_plugin_acoustic", "/opt/dcp/conf/plugins/acoustic/instance.yaml"]
     volumes:
       - ./instances/acoustic.yaml:/opt/dcp/conf/plugins/acoustic/instance.yaml:ro
       - ./db:/opt/dcp/db:ro

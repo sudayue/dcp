@@ -17,8 +17,8 @@ Bellhop 已准备断面接收原物理 JSON 并在同次响应返回 BTL1 二进
 | 进程 | 说明 |
 |---|---|
 | `dcp_platform` | combined/control/execution；HTTP、Job、节点和插件目录、异步转发 |
-| `dcp_model` | `model_info.json + lib/` 模型包与既有两种 ABI |
-| `dcp_acoustic` | solve_prepared_field（Compute/Public），原物理JSON → BTL1完整二维TL |
+| `dcp_plugin_model` | `model_info.json + lib/` 模型包与既有两种 ABI |
+| `dcp_plugin_acoustic` | solve_prepared_field（Compute/Public），原物理JSON → BTL1完整二维TL |
 
 正式安装由独立 `dcp-watchdog` 管理 Platform 和 Plugin Process，插件主动注册；Platform 不扫描、解压或拉起插件。
 systemd 只管理一个 `dcp-watchdog.service`，也支持运行同一个看门狗的 manual 模式。
@@ -40,8 +40,8 @@ Debug/Release 默认只编译业务产物。`run_tests.sh` 会按所选测试增
 
 ```text
 build/<mode>/bin/dcp_platform
-build/<mode>/bin/dcp_model
-build/<mode>/bin/dcp_acoustic
+build/<mode>/bin/dcp_plugin_model
+build/<mode>/bin/dcp_plugin_acoustic
 ```
 
 ## 测试
@@ -81,8 +81,8 @@ suite 从当前 CTest 标签和统一测试命名动态生成；空匹配会失�
 声学实例接收已准备断面，无需环境文件；常驻线程池随实例复用：
 
 ```bash
-./build/debug/bin/dcp_model --config=/path/to/model-instance.yaml
-./build/debug/bin/dcp_acoustic --config=/path/to/acoustic-instance.yaml
+./build/debug/bin/dcp_plugin_model --config=/path/to/model-instance.yaml
+./build/debug/bin/dcp_plugin_acoustic --config=/path/to/acoustic-instance.yaml
 ```
 
 运行配置只保留部署地址、名称、路径和必要用户选择：Platform 的角色与插件依赖授权、Model 的开放操作和机器并发上限、

@@ -1,7 +1,7 @@
 # DCP Docker 交付
 
 镜像使用正式 platform 组件安装清单。相同 `dcp_platform` 按配置启用 combined/control/execution，
-combined 本地直接派发；计算仍在独立的 `dcp_acoustic` 或 `dcp_model` 容器中通过 RPC v10 完成。
+combined 本地直接派发；计算仍在独立的 `dcp_plugin_acoustic` 或 `dcp_plugin_model` 容器中通过 RPC v10 完成。
 容器不扫描 ZIP、不拉起子插件，也不创建路由旁路。
 
 ## 构建
@@ -56,7 +56,7 @@ docker compose -f docker/docker-compose.platform.yml config --quiet
 docker compose -f docker/docker-compose.platform.yml up -d
 ```
 
-独立插件镜像入口仅接收 `dcp_model|dcp_acoustic` 和实例 YAML，通过 `exec` 转交信号。没有实例配置时明确失败。静态身份库与 Model 目录由调用者准备和挂载。
+独立插件镜像入口仅接收 `dcp_plugin_model|dcp_plugin_acoustic` 和实例 YAML，通过 `exec` 转交信号。没有实例配置时明确失败。静态身份库与 Model 目录由调用者准备和挂载。
 
 ## 已准备断面求解验证
 
@@ -79,7 +79,7 @@ docker compose -f docker/docker-compose.platform.yml up -d
 ./docker/scripts/build-from-zips.sh /path/to/explicit-model-zips --runtime-base dcp-plugin-base:latest
 ```
 
-每个包在隔离构建上下文验证，只允许一个 `model_info.json + lib/`，拒绝越界路径和符号链接，最多 4096 文件/1 GiB 展开额度。包复制到 `/opt/dcp/models/default`，不会覆盖 `/opt/dcp/plugins/model/bin/dcp_model`。构建脚本不自动登记、不猜测端口、不生成实例 YAML，也不根据旧源码目录覆盖预编译算法。
+每个包在隔离构建上下文验证，只允许一个 `model_info.json + lib/`，拒绝越界路径和符号链接，最多 4096 文件/1 GiB 展开额度。包复制到 `/opt/dcp/models/default`，不会覆盖 `/opt/dcp/plugins/model/bin/dcp_plugin_model`。构建脚本不自动登记、不猜测端口、不生成实例 YAML，也不根据旧源码目录覆盖预编译算法。
 
 ## 归档与运维
 

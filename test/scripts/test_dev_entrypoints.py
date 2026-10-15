@@ -69,9 +69,9 @@ class DevEntryPointTest(unittest.TestCase):
     def test_explicit_platform_config_and_plugin_execute_formal_programs(self):
         build, config = self.configure()
         self.program(build / "bin/dcp_platform")
-        self.program(build / "bin/dcp_model")
+        self.program(build / "bin/dcp_plugin_model")
         commands = [(self.root / "scripts/dev/run-platform.sh", "debug", config),
-                    (self.root / "scripts/dev/run-plugin.sh", "dcp_model", config, "debug")]
+                    (self.root / "scripts/dev/run-plugin.sh", "dcp_plugin_model", config, "debug")]
         for arguments in commands:
             with self.subTest(script=arguments[0].name):
                 result = self.execute("bash", *arguments)
@@ -81,10 +81,11 @@ class DevEntryPointTest(unittest.TestCase):
 
     def test_old_program_and_missing_config_are_rejected(self):
         build, config = self.configure()
-        self.program(build / "bin/dcp_model")
+        self.program(build / "bin/dcp_plugin_model")
         script = self.root / "scripts/dev/run-plugin.sh"
-        self.assertEqual(self.execute("bash", script, "dcp_plugin_host", config).returncode, 2)
-        self.assertEqual(self.execute("bash", script, "dcp_model", self.root / "missing.yaml").returncode, 1)
+        for program in ("dcp_plugin_host", "dcp_acoustic", "dcp_model"):
+            self.assertEqual(self.execute("bash", script, program, config).returncode, 2)
+        self.assertEqual(self.execute("bash", script, "dcp_plugin_model", self.root / "missing.yaml").returncode, 1)
         self.assertFalse((self.root / "runtime").exists())
 
     def test_runtime_root_link_is_rejected_without_touching_external_data(self):

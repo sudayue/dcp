@@ -21,7 +21,7 @@
 | [infra 职责拆分实施记录](remediation/infra-boundary-split-2026-10-10.md) | 公共合同、共同运行机制与专用适配的拆分及本轮验证 |
 | [架构收口计划](remediation/architecture-consolidation-2026-10-08.md) | 生命周期、规则归属、容器与文档整改 |
 
-正式程序为dcp_platform、dcp_acoustic、dcp_model；安装组件为platform/acoustic/model。
+正式程序为dcp_platform、dcp_plugin_acoustic、dcp_plugin_model；安装组件为platform/acoustic/model。
 Platform按配置选择combined/control/execution，算法独立进程显式登记后启动。
 普通 HTTP 客户端向 `solve_prepared_field` 同步提交已准备物理 JSON，平台冻结最高在线发布，在同次响应返回 BTL1。
 

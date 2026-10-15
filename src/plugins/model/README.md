@@ -16,7 +16,7 @@ ModelLibrary 直接拥有动态库句柄、导出函数和 ABI；释放实现留
 文件名、8 字节大端文件长度和原始文件内容。时间、权限和绝对安装路径不参与摘要。
 文件符号链接必须指向包内文件，目录符号链接需要在打包时展开。发布包在运行时保持只读。
 
-当前程序为 `dcp_model`，通过 PluginHostApp/PluginRuntime 与 v10 RPC 订阅 Platform 执行节点任务；静态身份由 PluginIdentityResolver 从 Schema 8 plugin.db 解析。
+当前程序为 `dcp_plugin_model`，通过 PluginHostApp/PluginRuntime 与 v10 RPC 订阅 Platform 执行节点任务；静态身份由 PluginIdentityResolver 从 Schema 8 plugin.db 解析。
 实例 YAML 明确 model_dir、plugin_id、instance_name 和端点；plugin_id 必须选择权威目录组合身份，包版本来自实际元数据，instance_name 只用于展示。
 其余公开设置只有 plugin_db、payload_directory、log_file、enabled_operations 和 max_running。
 可选 logging.level/console 选择日志等级和终端输出，日志滚动容量与归档数量使用代码策略。
@@ -30,9 +30,9 @@ model.invoke 的描述及 JSON 执行校验共用 ModelContract；包格式和 s
 输入和成功输出都允许任意合法 JSON 值（对象、数组、字符串、数字、布尔值或 null），使用 kJson；外部函数宣告成功但返回非法 JSON 时映射为 execution_failed，不冒充成功。运行容量、期限和 Stop 由通用 Runtime 约束，ModelLibrary 的所有权覆盖实际执行尾部。
 
 ~~~bash
-./build/debug/bin/dcp_model --config=/path/to/model-instance.yaml --describe_config
-./build/debug/bin/dcp_model --config=/path/to/model-instance.yaml --verify
-./build/debug/bin/dcp_model --config=/path/to/model-instance.yaml
+./build/debug/bin/dcp_plugin_model --config=/path/to/model-instance.yaml --describe_config
+./build/debug/bin/dcp_plugin_model --config=/path/to/model-instance.yaml --verify
+./build/debug/bin/dcp_plugin_model --config=/path/to/model-instance.yaml
 ~~~
 
 实际包的登记、导入和安装见 [接口参考](../../../../docs/reference.md)。历史 P2 计划保留在整改归档，不作为当前设计依据。

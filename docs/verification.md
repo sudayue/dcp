@@ -1,5 +1,49 @@
 # DCP 验证约定
 
+## 2026-10-15：插件二进制统一使用 dcp_plugin_ 前缀
+
+首次构建和实包结果来自含其他未提交脚本改动的原工作区；独立提交快照的定向验证另记于本节末尾。
+
+正式产物为 `dcp_plugin_acoustic`、`dcp_plugin_model`；CMake 目标、安装组件和逻辑身份保持。
+构建输出、安装清单、Model 导入、开发/容器入口及现行文档使用新名称。真实包清单与文件均核对，
+不包含旧名称的插件程序；开发/容器入口同时验证旧名称被拒绝。
+
+实际命令：
+
+```bash
+cmake --build build/release --parallel 3 --target dcp_fast_acoustic_plugin dcp_model
+python3 scripts/run_tests.py release --regex '^(dcp_scripts_(build_delivery|dev_entrypoints|deployment_control|watchdog|package_install|component_packages|start_stop|dcpctl_status)_test|dcp_model_cli_test)$' -- --parallel 1
+```
+
+Release 两个插件构建成功；上述 9 项选择中 8 项通过，实包测试首次被宿主 `8720` 已有监听阻塞。
+补充旧名拒绝断言后，以 `--regex '^(dcp_scripts_(build_delivery|dev_entrypoints|component_packages)_test)$'`
+重跑时两个入口合同均通过；用户命名空间中的实包测试被 systemd 访问阻塞。
+随后以 root 只建立独立网络命名空间、启用其 loopback，再用 `runuser -u ss` 执行：
+
+```bash
+python3 scripts/run_tests.py release --regex '^dcp_scripts_component_packages_test$' -- --parallel 1
+python3 build/verification/plugin-prefix/smoke.py
+```
+
+完整实包测试仍未通过：60.91 秒，在 `test_standalone_e2e.py` 双执行节点的 `only_candidate`
+等待处超时，未修改该节点退出/投影逻辑。此前已通过实包安装、新名声学启动/计算和库依赖核验。
+针对改名的补充实包验证成功：声学 combined/control_execution/multi_node 三拓扑、Model
+combined/单执行节点的两种 ABI 与错误 17，以及 `dcpctl plugin import` 调用新程序 inspect、复制与登记。
+失败日志保留在 `build/verification/plugin-prefix/package-test.log`，补充脚本仅位于该临时证据目录。
+另有 9 个 Python 和 4 个 shell 文件语法检查及 `git diff --check` 通过。
+本轮未执行 Debug、aarch64 或 Docker 镜像运行验证，未操作生产安装根或发布。
+
+提交阶段以 HEAD 为基线，仅提取名称、路径、文档和对应断言；其他任务的脚本合并与包格式变更未纳入。
+隔离源码为 `build/verification/plugin-prefix/commit-source/`，实际执行：
+
+```bash
+python3 build/verification/plugin-prefix/commit-source/test/scripts/test_build_delivery.py
+python3 build/verification/plugin-prefix/commit-source/test/scripts/test_dev_entrypoints.py
+```
+
+交付合同 22 项中 21 项通过、1 项按环境条件跳过；开发入口 5/5 通过，合计 26 项通过、1 项跳过。
+独立快照未重跑全量构建及安装回归，不将原工作区结果视为该快照的全量验证。
+
 ## 2026-10-15：隔离工作树代码质量优化
 
 基线为 `fce44aa5`；修改位于 `build/quality-evidence-20261015` 的
