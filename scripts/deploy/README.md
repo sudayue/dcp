@@ -54,8 +54,8 @@ root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 
 组件 install/uninstall 管理程序文件，实例 enable/disable 持久保存启动意图；start/stop/restart
 只改变当前运行状态。control 不运行本机插件，但保留启用偏好。插件类型由实际程序可见；
 运维实例名在 conf/plugins 中全局唯一，不参与业务路由。
-源码 `config/plugins/{acoustic,model}/plugin.yaml` 和包内 `conf/plugins/{acoustic,model}/plugin.yaml` 仅为模板，
-不计入实例；实例文件使用 `acoustic_node01.yaml` 等唯一名称。已有 `example.yaml` 仍按旧模板兼容处理。
+源码 `config/plugins/{acoustic,model}/example.yaml` 和包内 `conf/plugins/{acoustic,model}/example.yaml` 仅为模板，
+不计入实例；实例文件使用 `acoustic_node01.yaml` 等唯一名称。已有 `plugin.yaml` 仍按旧模板兼容处理。
 `dcpctl status` 在线读取看门狗持有的实际子进程状态/PID与重启额度，独立展示组件和实例管理意图。
 离线状态可读取本机配置、进程记录和只读投影；目录中登记的发布不等于本机进程正在运行。
 状态查询不调用远端插件 RPC，不返回远端实例统计。实时登记与租约以执行节点 PluginDirectory 为准。

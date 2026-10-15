@@ -648,9 +648,9 @@ def install_bundle(source, prefix, service_manager=None, command_dir=None):
         generated = {}
         if fresh:
             folder = package_root(sources["acoustic"]) / "conf/plugins/acoustic"
-            template = folder / "plugin.yaml"
+            template = folder / "example.yaml"
             if not template.is_file():
-                template = folder / "example.yaml"
+                template = folder / "plugin.yaml"
             generated["conf/plugins/acoustic/acoustic_node01.yaml"] = template.read_bytes()
             state["enabled_instances"] = ["acoustic_node01"]
         elif state["bundle_id"] is None:

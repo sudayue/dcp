@@ -307,7 +307,7 @@ class PluginRegistryTest(unittest.TestCase):
         installed = self.directory / "installed"
         for relative in ("cmake/DcpBuildMetadata.json.in", "cmake/InstallComponentRuntime.cmake.in",
                          "cmake/InstallSqliteCli.cmake.in", "scripts/deploy/plugin_registry.py",
-                         "config/plugins/model/plugin.yaml", "resources/db/plugin_schema.sql"):
+                         "config/plugins/model/example.yaml", "resources/db/plugin_schema.sql"):
             destination = source / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, destination)

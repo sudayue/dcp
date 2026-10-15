@@ -416,8 +416,8 @@ Unix socket 请求，不直接启动算法，不持文件事务锁等待 IPC。�
 `install.sh --prefix` 指定安装父目录，默认 `/opt`，实际安装根为 `<prefix>/dcp`。root 默认将
 `/usr/local/bin/dcpctl` 软链接到实际安装根的 `bin/dcpctl`，非 root 默认使用 `~/.local/bin/dcpctl`；
 `--command-dir` 可定制入口目录，升级沿用已有入口，冲突保护不覆盖其他程序或其他安装根。
-`dcpctl` 解析自身软链接后定位安装根。源码 `config/plugins/{acoustic,model}/plugin.yaml` 和包内
-`conf/plugins/{acoustic,model}/plugin.yaml` 是模板，旧 `example.yaml` 仍按模板兼容；实际实例使用独立 YAML 名称。
+`dcpctl` 解析自身软链接后定位安装根。源码 `config/plugins/{acoustic,model}/example.yaml` 和包内
+`conf/plugins/{acoustic,model}/example.yaml` 是模板，旧 `plugin.yaml` 仍按模板兼容；实际实例使用独立 YAML 名称。
 角色、地址以 YAML 为准，组件文件归属以 manifests 为准，完整包身份与启用/卸载意图由
 `.dcp-installation.json` 保存；运行事实来自真实进程与启动身份。control 保留启用偏好但不运行本机算法；
 多台默认 combined 仍分别管理自己的任务，组成当前集群时显式配置 execution 的 control_endpoint。

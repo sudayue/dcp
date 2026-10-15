@@ -477,7 +477,7 @@ class FullBundleContractTest(unittest.TestCase):
     setUp = ComponentContractTest.setUp
     package = ComponentContractTest.package
 
-    def bundle(self, tag="v1", format_version=4):
+    def bundle(self, tag="v1", format_version=4, template_name="example.yaml"):
         root = self.root / ("bundle-" + tag)
         root.mkdir()
         build = {"version": "1.6.1", "system": platform.system(), "arch": platform.machine().lower(),
@@ -489,9 +489,8 @@ class FullBundleContractTest(unittest.TestCase):
             if component == "platform":
                 config_name, config = "conf/platform.yaml", ROOT / "config/platform.yaml"
             else:
-                template_name = "plugin.yaml" if format_version == 4 else "example.yaml"
                 config_name = f"conf/plugins/{component}/{template_name}"
-                config = ROOT / f"config/plugins/{component}/plugin.yaml"
+                config = ROOT / f"config/plugins/{component}/example.yaml"
                 if template_name != "example.yaml":
                     (source / f"conf/plugins/{component}/example.yaml").unlink()
             path = source / config_name
@@ -718,9 +717,15 @@ class FullBundleContractTest(unittest.TestCase):
         self.assertEqual(state["service_manager"], "manual")
         self.assertEqual(state["bundle_id"], manager.hash_file(source / "package.json"))
         self.assertEqual((self.prefix / "conf/plugins/acoustic/acoustic_node01.yaml").read_bytes(),
-                         (ROOT / "config/plugins/acoustic/plugin.yaml").read_bytes())
+                         (ROOT / "config/plugins/acoustic/example.yaml").read_bytes())
         self.assertIn("role: combined", (self.prefix / "conf/platform.yaml").read_text())
-        self.assertEqual([path.stem for path in (self.prefix / "conf/plugins/model").glob("*.yaml")], ["plugin"])
+        self.assertEqual([path.stem for path in (self.prefix / "conf/plugins/model").glob("*.yaml")], ["example"])
+
+    def test_first_install_accepts_legacy_plugin_template(self):
+        self.install_bundle(self.bundle(template_name="plugin.yaml"))
+        self.assertEqual((self.prefix / "conf/plugins/acoustic/acoustic_node01.yaml").read_bytes(),
+                         (ROOT / "config/plugins/acoustic/example.yaml").read_bytes())
+        self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], ["acoustic_node01"])
 
     def test_public_installer_uses_parent_directory_and_preserves_internal_root_semantics(self):
         source = self.root / "source"

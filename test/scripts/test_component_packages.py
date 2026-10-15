@@ -202,8 +202,8 @@ def run(args, temporary):
     print(f"最小包内容验收通过：{len(assets)} 项资产，{len(library_hashes)} 个运行库实体，"
           f"{len(library_targets)} 个 SONAME 链接，归档 {archive.stat().st_size} 字节")
     for component in ("acoustic", "model"):
-        assert f"conf/plugins/{component}/plugin.yaml" in assets
-        assert f"conf/plugins/{component}/example.yaml" not in assets
+        assert f"conf/plugins/{component}/example.yaml" in assets
+        assert f"conf/plugins/{component}/plugin.yaml" not in assets
     config = prefix / "conf/platform.yaml"
     acoustic_config = prefix / "conf/plugins/acoustic/acoustic_node01.yaml"
     ctl = prefix / "bin/dcpctl"

@@ -387,7 +387,7 @@ Global 新内存 FastAcoustic 重载与方位共享窗口属于后续阶段，�
 插件支持 Coherent/Incoherent/SemiCoherent TL、垂直阵与粗糙海面；RAM/KRAKENC 留在原调用端。
 旧声学业务协议、solve_section 和 plan+task/PB 正文不进入新操作；当前 HTTP calculate 使用原始物理 JSON。
 
-实例模板 conf/plugins/acoustic/plugin.yaml 仅暴露部署字段：instance_name、plugin_db、三个 endpoint、
+实例模板 conf/plugins/acoustic/example.yaml 仅暴露部署字段：instance_name、plugin_db、三个 endpoint、
 solver_threads（默认1，允许1–8）、payload_directory、log_file、snapshot_directory，以及 logging.level/console 诊断选择。
 单操作和 max_running=1、工作256MiB、执行120s/停止5s、传输预算及快照开启/队列64MiB/磁盘1GiB/保留1h
 都在代码中定义，不接受 YAML/CLI 覆盖。删除旧 enabled_operations、max_*、rpc_threads、solver_work_size、
@@ -422,8 +422,8 @@ SONAME 相对软链接与 RPATH；例如 `libfmt.so.10 -> libfmt.so.10.2.1`，�
 别名。不要求配置全局 LD_LIBRARY_PATH。包内 `bin/sqlite3` 是 Conan 受控依赖提供的原生 CLI，
 通过 `$ORIGIN/../lib` 的 DT_RPATH 与正式程序共用唯一的 `lib/libsqlite3.so`，用于生产环境数据库查询。
 运行包保留 `conf/platform.yaml`、声学与 Model 实例模板，以及初装、组件重装所需的 Schema/catalog。
-源码模板为 `config/plugins/{acoustic,model}/plugin.yaml`，包内为 `conf/plugins/{acoustic,model}/plugin.yaml`；
-模板不计入实例，实例使用 `acoustic_node01.yaml` 等唯一名称。已有 `example.yaml` 仍按旧模板兼容处理。
+源码模板为 `config/plugins/{acoustic,model}/example.yaml`，包内为 `conf/plugins/{acoustic,model}/example.yaml`；
+模板不计入实例，实例使用 `acoustic_node01.yaml` 等唯一名称。已有 `plugin.yaml` 仍按旧模板兼容处理。
 角色变更通过原生配置工具修改并校验当前配置，不交付额外角色配置模板。
 开发文档、examples/FastAcoustic、外部原核源码快照、补丁、SourceManifest 和旧数据库迁移工具/数据保留在源码仓库。
 安装包不交付 `share/licenses/`，源码与依赖缓存中的许可原文保留。
@@ -499,11 +499,17 @@ role set 使用现有 yaml-cpp 配置读取及校验生成候选；在线时先�
 配置保留，新模板写 `.new`；手工修改的自有文件保留。数据库、环境数据、models、日志和 run 均保留。
 内置登记事务不改变其他逻辑插件或管理员停用状态；同版本不同摘要拒绝升级，必须使用新的发布版本。
 
-原格式 Model 导入：
+原格式 Model 导入接收解压后的包目录，`--source` 必须直接包含 `model_info.json` 和 `lib/`，
+不接收 ZIP/TAR 压缩文件。源目录可放在安装根之外，导入后复制到 `<安装根>/models/<导入名>/`。
+Model 宿主程序和实例模板不包含实际算法；导入只复制并登记模型发布，不自动创建或启用实例。
+同一个导入包可由多个实例配置引用，各实例使用独立名称、端口和日志。
+
+在安装根目录执行：
 
 ```bash
 dcpctl plugin import ocean_model --source /path/to/original-package --plugin-id model.propogation.1
-# 配置 conf/plugins/model/model_node01.yaml 的 model_dir 为 models/ocean_model
+cp conf/plugins/model/example.yaml conf/plugins/model/model_node01.yaml
+# 修改 model_node01.yaml：model_dir 为 models/ocean_model，plugin_id 与导入一致；按部署调整名称、端点和日志。
 dcpctl plugin verify model_node01
 dcpctl plugin enable model_node01
 ```

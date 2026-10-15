@@ -46,7 +46,7 @@ install(FILES "${PROJECT_SOURCE_DIR}/config/platform.yaml" DESTINATION conf COMP
 install(FILES "${PROJECT_SOURCE_DIR}/scripts/deploy/systemd/dcp-watchdog.service"
     DESTINATION systemd COMPONENT platform)
 foreach(component acoustic model)
-    install(FILES "${PROJECT_SOURCE_DIR}/config/plugins/${component}/plugin.yaml"
+    install(FILES "${PROJECT_SOURCE_DIR}/config/plugins/${component}/example.yaml"
         DESTINATION conf/plugins/${component} COMPONENT ${component})
 endforeach()
 

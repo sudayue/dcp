@@ -103,12 +103,30 @@ python3 build/verification/plugin-prefix/commit-source/test/scripts/test_dev_ent
 独立快照未重跑全量构建及安装回归，不将原工作区结果视为该快照的全量验证。
 
 
+## 2026-10-15：实例模板恢复 example.yaml
+
+源码及交付包的 acoustic/model 模板统一恢复 `example.yaml`，安装器优先读取该模板，
+兼容只有 `plugin.yaml` 的旧包。两种文件名均不参与实例发现及旧部署启用意图迁移。
+Model 导入说明补充了解压目录输入、`models/<导入名>/` 落盘以及单独创建实例配置的步骤。
+
+实际命令：
+
+```bash
+python3 scripts/run_tests.py release --regex 'dcp_scripts_.*(package_install|deployment_control|dcpctl_status|plugin_db)_test' -- --parallel 1
+git diff --check
+```
+
+4/4 个 CTest 测试通过，18.43 秒；空白检查通过。安装合同包含新模板生成默认声学实例、旧模板回退、
+Model 不自动生成实例及两种模板名的发现排除。CMake 已重新生成，两类安装规则均指向 `example.yaml`。
+未重打完整交付包，未执行 `component_packages` 实包消费或完整回归；没有部署或发布。
+
 ## 2026-10-15：安装父目录、命令入口与运行库版本链接
 
 `install.sh --prefix` 改为安装父目录，默认 `/opt`，实际安装根为 `/opt/dcp`。root 默认创建
 `/usr/local/bin/dcpctl -> <安装根>/bin/dcpctl`，普通用户默认使用 `~/.local/bin/dcpctl`；支持
 `--command-dir` 并在升级时沿用。入口冲突在停旧服务前拒绝，链接更新与安装文件、状态、数据库一起回滚。
-命令入口解析自身软链接定位安装根。实例模板改为 `plugin.yaml`，发现逻辑兼容跳过旧 `example.yaml`。
+命令入口解析自身软链接定位安装根。当次验证的实例模板为 `plugin.yaml`，发现逻辑兼容跳过 `example.yaml`；
+当前模板命名已恢复为 `example.yaml`，验证范围见下文。
 运行库保留真实版本实体与必要的 SONAME 相对链接，实体权限全部为 `0755`。
 
 证据位于 `build/verification/install-layout/`。当前 Release 实包测试在独立 user/network namespace 内
