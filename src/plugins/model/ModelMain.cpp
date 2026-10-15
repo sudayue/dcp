@@ -150,6 +150,7 @@ int Run()
         }
         const auto options = dcp::plugin::ReadPluginProcessOptions(dcp::YamlReader(FLAGS_config));
         std::cout << nlohmann::json{{"instance_name", options.instanceName},
+                                    {"plugin_id", FLAGS_plugin_id},
                                     {"endpoint", options.advertiseEndpoint},
                                     {"platform_endpoint", options.platformEndpoint},
                                     {"shutdown_timeout", options.shutdownTimeout.count()},

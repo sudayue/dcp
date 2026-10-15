@@ -68,6 +68,67 @@ Model 组合身份来自 `function_type + id`，保留目录中的 `propogation`
 唯一 systemd 服务启动独立看门狗；旧 platform/plugin 服务模板不再正式交付。
 完整配置、组件升级、摘要冲突及运维命令见 [reference.md](../../docs/reference.md)。
 
+## 命令输出与插件身份
+
+交互命令默认输出中文摘要和表格；操作命令只反馈操作结果，不展开内部 JSON。
+自动化必须显式使用 `--format json`（也支持 `--format=json`），成功时 stdout 恰好一个完整 JSON 文档，
+保留现有结果字段与层级；提示和告警写 stderr。默认格式不随终端或管道改变。
+`status`、`watchdog status`、`plugin list`、`role show` 支持 `--verbose`；其他操作不接受详细模式。
+JSON 始终保留完整结果，`--verbose` 不改变其结构。`watchdog run` 保持前台日志，不接受展示选项。
+
+~~~bash
+sudo dcpctl status
+sudo dcpctl status plugin model_node01 --verbose
+sudo dcpctl plugin list
+sudo dcpctl role show
+sudo dcpctl status --format json
+sudo dcpctl start --format json
+~~~
+
+实例表固定列为“实例名、组件、插件 ID、启用、状态、PID”。同一个 `plugin_id` 的多个 Model 实例分别列行，
+不同 ID 不按组件合并。ID 取自正式程序 `--describe_config` 的当前配置选择，不从实例名、PID 或运维投影推测；
+配置错误、组件已卸载或旧程序不能描述 ID 时显示“未知”并给出原因。Platform 的插件 ID 和启用列显示 `-`。
+表格按中文及全角字符的显示宽度动态对齐，文本左对齐、PID 右对齐，列间两空格，不截断身份，不使用 Tab 或颜色。
+路径、启动额度和长错误在表外展开，剩余额度表达“当前窗口剩余启动次数”，包含首次启动。
+
+~~~text
+实例名           组件      插件 ID              启用  状态       PID
+acoustic_node01  acoustic  dcp.acoustic         否    已停止       -
+model_node       model     model.propogation.1  是    就绪    311538
+model_node02     model     model.propogation.1  是    就绪    311575
+~~~
+
+监督器在线和项目运行分别显示；`stop` 停止项目但保留监督器，`watchdog stop` 才退出监督器。
+离线状态依据已有 PID 身份检查，不凭配置默认值宣称进程已停止；无法确认的额度和运行事实显示未知。
+权限模型保持不变：root 安装需管理员操作，权限不足时提示准确的 sudo 命令，不绕过 IPC 执行离线维护。
+运行错误退出 1、参数错误退出 2；失败不输出成功 JSON。旧脚本依赖默认 JSON 的，升级前需补格式参数。
+
+各查询和操作的默认格式如下；状态值按真实结果替换，失败不会输出成功文案：
+
+| 命令 | 默认显示 |
+|---|---|
+| `status [all/platform/plugin <实例>/plugins]` | 安装目录、监督器在线情况、项目状态、角色、选定实例表；全量查询附 Model 待配置说明 |
+| `watchdog status` | 监督器在线情况、项目状态、角色、期望运行及启用实例，再列受管实例表 |
+| `plugin list` | 组件安装状态表、实例身份及启用/运行状态表 |
+| `role show` | 角色、本机 RPC、控制节点、HTTP；execution 的 HTTP 显示未启用 |
+| `start/stop [all/platform/plugin <实例>]` | `<对象>当前状态：<实际状态>。`，重复 start 不虚构新启动 |
+| `restart [all/platform/plugin <实例>]` | `<对象>重启操作完成；当前状态：<实际状态>。` |
+| `start/stop/restart plugins` | `插件<操作>操作完成。`，随后列各实例及插件 ID、当前状态 |
+| `watchdog start/restart` | 监督器在线或重启完成，并显示项目实际状态 |
+| `watchdog stop` | `项目监督器及全部受管进程已停止。` |
+| `role set <角色>` | `当前角色：<实际角色>。` |
+| `plugin enable/disable <实例>` | `实例 <实例名> 已启用/已禁用。`，不等同于运行成功 |
+| `plugin install <组件>` | `组件 <组件名> 安装完成。` |
+| `plugin uninstall <组件>` | `组件 <组件名> 卸载完成；配置和用户数据已保留。` |
+| `plugin import <模型目录名>` | `模型 <模型目录名> 导入完成。` |
+| `plugin verify <实例>` | `实例 <实例名> 校验通过。` |
+| `uninstall` | 卸载结果、安装目录、所属入口已清理，以及实际保留的顶层目录/文件 |
+| `uninstall --purge` | 卸载结果及实际清除的安装目录 |
+
+实例默认表头固定，中文状态和较长插件 ID 都参与列宽计算；没有 PID 时显示 `-`。
+`--verbose` 在表外逐实例显示配置、程序、端点、期望运行、当前窗口启动次数/剩余额度、退出码及投影等已有信息。
+错误默认可见；未知运行状态、配置错误、失败和降级不会因为未指定详细模式而隐藏。
+
 ## 安装事务与进程记录
 
 ComponentInstallation 在原组件管理工具内拥有安装计划、数据库事务和文件备份，文件与清单写入或数据库提交失败均回滚；暂存文件仅在本次独占创建的随机目录内清理，预存 `<文件>.pending` 文件、目录与链接均保留。配置 `.new`、共享资产归属及管理员配置保留规则不变。
@@ -95,6 +156,26 @@ dcpctl role set combined --rpc-endpoint 127.0.0.1:8720 --http-port 8710
 时停用属于本安装根的服务开机启动。组件重装必须提供匹配当前完整包身份、架构与构建模式的 source；
 不缓存完整包。卸载删除、清单和卸载意图属于同一可回滚事务，在线时先暂停对应重启并确认实际退出。
 首次文件提交后的启动失败返回非零，停止本次进程和自动重启，保留安装内容及诊断。
+
+整套卸载使用 `dcpctl uninstall`；`dcpctl plugin uninstall acoustic/model` 仅卸载指定插件组件，保留整套管理能力。
+以下为两种整套卸载方式，按需要选择一条：
+
+~~~bash
+sudo dcpctl uninstall
+sudo dcpctl uninstall --purge
+~~~
+
+默认整套卸载先停止看门狗及全部受管进程，停止失败不继续删除；随后取消属于本安装根的 systemd 自启并删除
+其服务定义、指向本安装根的命令软链接，以及全部组件清单中未修改的程序、共享库和工具。保留
+`conf/`、`db/`、`data/`、`models/`、`log/`、`logs/`、`run/`，同时保留改动过的受管文件及未登记文件；
+删除安装清单和安装状态，生命周期锁与看门狗单例锁可能保留为空文件。之后可重新安装并继续使用保留的配置与数据库。
+内置声学发布版本使用 `<工程版本>+sha256.<程序完整摘要>`，如 `1.6.1+sha256.<64 位摘要>`；
+`--inspect`、清单登记、`--verify` 和运行登记使用同一版本。同一构建重复安装幂等，不同构建新增发布，
+旧库中的裸版本和已绑定摘要原样保留。全量包版本仍取 `VERSION`；Model 包继续使用自身版本，冲突仍拒绝覆盖。
+遇到旧包的“同一发布的已绑定摘要或包元数据不同”时，使用含上述修复的新包重新执行安装，无须删除数据库。
+`--purge` 显式删除整个经验证的安装根，包含上述保留内容；删除不跟随内部软链接清理根外目标。
+清除时先隔离旧安装根，后续磁盘清理失败会返回非零并给出残留目录；此时项目已停机卸载，不回滚，也不影响同路径的新安装。
+两种方式均检查服务和命令入口归属，保护其他安装，不另作交互确认。旧已安装程序没有此命令，须先用新包升级。
 
 role set 使用原生 yaml-cpp 配置工具生成并校验候选，不用 Python 正则修改 YAML。在线修改先暂停重启，
 停止旧代后原子提交并启动；停止失败不改配置，启动失败恢复旧配置和启用集合并尝试恢复旧部署。

@@ -16,13 +16,14 @@ import time
 import urllib.request
 import uuid
 
+sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent.parent
 UNIT = "dcp-watchdog.service"
 
 
-def execute(arguments, timeout=30, check=True):
+def execute(arguments, timeout=30, check=True, cwd=None):
     result = subprocess.run(list(map(str, arguments)), text=True, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, timeout=timeout)
+                            stderr=subprocess.STDOUT, timeout=timeout, cwd=cwd)
     if check and result.returncode:
         raise RuntimeError(f"命令失败：{arguments}\n{result.stdout[-8000:]}")
     return result
@@ -160,11 +161,19 @@ def inside(args):
         status = watchdog_request(prefix, "status", timeout=5)
         assert status["role"] == "combined"
         assert {child["instance_name"] for child in status["children"]} == {"platform", "acoustic_node01"}
-        for command in (("status", "all", "--format=json"), ("role", "show"), ("plugin", "list")):
+        for command in (("status", "all", "--format=json"), ("role", "show", "--format=json"),
+                        ("plugin", "list", "--format=json")):
             value = execute([control, *command], timeout=10).stdout
-            if command[0] == "status":
-                json.loads(value)
+            json.loads(value)
             events.append({"cli": list(command), "output": value})
+        human = execute([control, "status"]).stdout
+        assert "插件 ID" in human and "dcp.acoustic" in human and "监督器：在线" in human, human
+        permission = subprocess.run([str(control), "status"], user=65534, group=65534,
+                                    cwd="/", capture_output=True, text=True, timeout=10)
+        assert permission.returncode == 1 and not permission.stdout, permission
+        assert "权限不足" in permission.stderr and "sudo /opt/dcp/bin/dcpctl status" in permission.stderr, permission
+        Path("/evidence/permission.txt").write_text(permission.stderr)
+        events.append({"human_status": human, "permission_error": permission.stderr})
         events.append({"default_calculation": acoustic_calculate(prefix, args.request)})
         report["unit_properties"] = state
         report["initial_cgroup_processes"] = initial
@@ -253,8 +262,33 @@ def inside(args):
         execute([control, "watchdog", "stop"], timeout=100)
         assert gone(retained) and not (prefix / "run/watchdog.sock").exists(), retained
         events.append({"manual_stop": "manual 看门狗及全部受管子进程实际退出"})
+        # 在 fixture 内恢复正式服务，再验证整套卸载收敛 cgroup 并移除系统入口。
+        execute(["bash", package / "install.sh", "--prefix", prefix.parent,
+                 "--service-manager", "systemd"], timeout=180)
+        installed = wait_until(ready)
+        old = cgroup_processes(installed["ControlGroup"])
+        assert len(old) >= 3, old
+        command_link = Path("/usr/local/bin/dcpctl")
+        assert command_link.is_symlink() and command_link.resolve() == control
+        preserved = {path: path.read_bytes() for path in (prefix / "conf/platform.yaml",
+                     prefix / "conf/plugins/acoustic/acoustic_node01.yaml", prefix / "db/plugin.db")}
+        uninstalled = execute(["dcpctl", "uninstall"], timeout=180, cwd="/")
+        Path("/evidence/uninstall.log").write_text(uninstalled.stdout)
+        assert gone(old) and not cgroup_processes(installed["ControlGroup"]), old
+        for path in (Path("/etc/systemd/system/dcp-watchdog.service"),
+                     Path("/etc/systemd/system/multi-user.target.wants/dcp-watchdog.service"), command_link):
+            assert not path.exists() and not path.is_symlink(), path
+        assert execute(["systemctl", "show", UNIT, "--property=LoadState", "--value"],
+                       check=False).stdout.strip() == "not-found"
+        for name in ("bin/dcpctl", "bin/dcp_platform", "lib", "tools", "manifests", ".dcp-installation.json"):
+            assert not (prefix / name).exists(), name
+        assert not (prefix / "run/watchdog.sock").exists()
+        for path, content in preserved.items():
+            assert path.read_bytes() == content, path
+        events.append({"systemd_uninstall": "全部进程实际退出，服务、开机链接及命令入口移除，配置和数据库保留",
+                       "processes": old})
         report["passed"] = True
-        print("真实 systemd 验收通过：唯一服务、root、默认声学计算、有限重启、cgroup 收尾及 manual 迁移/升级保留")
+        print("真实 systemd 验收通过：唯一服务、root、默认声学计算、有限重启、cgroup 收尾、manual 迁移/升级保留及整套卸载")
     except BaseException as error:
         report["error"] = str(error)
         raise

@@ -83,6 +83,26 @@ TEST(FastAcousticPluginTest, PublishesOnePublicBinaryCompute)
     EXPECT_EQ(descriptor.limits.maxResultSize, 32U * 1024 * 1024);
 }
 
+TEST(FastAcousticPluginTest, DistinguishesBuildsWithoutChangingProjectVersion)
+{
+    const std::string firstDigest(64, 'a');
+    const std::string secondDigest(64, 'b');
+    const auto first = FastAcousticDescriptor(firstDigest);
+    const auto repeated = FastAcousticDescriptor(firstDigest);
+    const auto second = FastAcousticDescriptor(secondDigest);
+    EXPECT_FALSE(first.Validate());
+    EXPECT_FALSE(second.Validate());
+    EXPECT_EQ(first.release.version, std::string(DCP_FAST_ACOUSTIC_PLUGIN_VERSION) + "+sha256." + firstDigest);
+    EXPECT_EQ(first.release.version, repeated.release.version);
+    EXPECT_NE(first.release.version, second.release.version);
+    EXPECT_EQ(first.release.packageDigest, firstDigest);
+    EXPECT_EQ(second.release.packageDigest, secondDigest);
+    const auto identityOnly = FastAcousticDescriptor({});
+    EXPECT_EQ(identityOnly.release.pluginId, first.release.pluginId);
+    EXPECT_EQ(identityOnly.release.version, DCP_FAST_ACOUSTIC_PLUGIN_VERSION);
+    EXPECT_TRUE(identityOnly.Validate());
+}
+
 TEST(FastAcousticPluginTest, RejectsWrongContractMalformedAndUnsupportedMode)
 {
     FastAcousticExecutor executor(TestConfiguration());

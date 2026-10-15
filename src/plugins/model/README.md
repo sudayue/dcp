@@ -18,6 +18,7 @@ ModelLibrary 直接拥有动态库句柄、导出函数和 ABI；释放实现留
 
 当前程序为 `dcp_plugin_model`，通过 PluginHostApp/PluginRuntime 与 v10 RPC 订阅 Platform 执行节点任务；静态身份由 PluginIdentityResolver 从 Schema 8 plugin.db 解析。
 实例 YAML 明确 model_dir、plugin_id、instance_name 和端点；plugin_id 必须选择权威目录组合身份，包版本来自实际元数据，instance_name 只用于展示。
+`--describe_config` 返回当前配置选择的 `plugin_id` 和 `instance_name`，不加载模型或访问静态登记库；运维表据此区分同插件多实例。
 其余公开设置只有 plugin_db、payload_directory、log_file、enabled_operations 和 max_running。
 可选 logging.level/console 选择日志等级和终端输出，日志滚动容量与归档数量使用代码策略。
 Model 的外部 ABI 不接收线程预算，实例不使用 solver_threads；max_running 可按机器资源降低包声明的并发。

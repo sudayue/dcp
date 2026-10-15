@@ -84,8 +84,11 @@ Cerveny 波束只接受已实现的 Fill、Minimum、WKB 宽度。字段及数�
 源码由固定清单导入构建副本并应用受控补丁；Global 原始源码保持只读。原核通过 Eigen、JSON、Threads
 窄目标依赖构建。Platform 不链接算法。正式产物只有 `dcp_plugin_acoustic`，未新增 execution 库或 DCP 客户端 SDK。
 
-`--inspect` 输出实际可执行文件摘要与单操作 JSON/Binary 发布；`--verify` 核对 Schema 8 静态身份；
+`--inspect` 输出实际可执行文件摘要与单操作 JSON/Binary 发布；`--verify` 核对 Schema 8 静态身份。
+发布版本使用 `<工程版本>+sha256.<程序完整摘要>`，同工程版本重编译后新增独立发布，不覆盖保留数据库中的旧摘要。
+构造描述统一维护此规则，检查、核验和实际运行的版本一致；全量包版本仍由 VERSION 决定。
 `--describe_config` 校验实例策略。配置模板见 `config/plugins/acoustic/plugin.yaml`。
+描述包含固定发布的 `plugin_id` 和配置的 `instance_name`，供运维表分别展示逻辑身份与进程实例。
 测试使用正式执行器源码，验证二进制与直接求解一致、容量／取消边界、线程复用、快照和资源排空。
 BTL1 头部和单线程正文逐字节核对；原核并行 float 原子累加的顺序随调度变化，固定参考夹具的
 并行 TL 比较沿用核心回归的 1e-3 dB 容差，并验证多次调用及常驻池复用，不要求并行末位字节一致。

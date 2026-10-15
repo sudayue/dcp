@@ -98,6 +98,7 @@ int Run()
             throw std::invalid_argument("describe_config 必须指定实例 config");
         }
         std::cout << nlohmann::json{{"instance_name", options.instanceName},
+                                    {"plugin_id", dcp::plugin::FastAcousticDescriptor({}).release.pluginId},
                                     {"endpoint", options.advertiseEndpoint},
                                     {"platform_endpoint", options.platformEndpoint},
                                     {"enabled_operations", {std::string(dcp::fast_acoustic_plugin::kFastAcousticOperation)}},

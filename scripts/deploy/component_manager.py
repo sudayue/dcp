@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import closing
+import errno
 import hashlib
 import json
 import os
@@ -20,8 +21,10 @@ from deployment_state import (
     manifests, safe_path, save_state, write_json,
 )
 from plugin_registry import RegistryError, register_release, validate_registry, import_catalogs, catalog_paths, valid_id
+from watchdog import singleton
 
 PROTECTED = {"conf", "db", "data", "models", "log", "logs", "run"}
+WATCHDOG_UNIT = Path("/etc/systemd/system/dcp-watchdog.service")
 
 
 def hash_file(path):
@@ -237,14 +240,12 @@ class ComponentInstallation:
             finally:
                 if self._connection:
                     self._connection.close()
-        print(f"组件安装完成：{self._component} -> {self._prefix}")
 
     def _validate(self):
         self._packages = [(package_root(source), load_package(source)) for source in self._sources]
         components = [manifest["component"] for _, manifest in self._packages]
         if len(set(components)) != len(components):
             raise ValueError("批量安装不能包含重复组件")
-        self._component = ", ".join(components)
         self._existing = manifests(self._prefix)
         self._old = {entry["path"]: entry for component in components
                      for entry in self._existing.get(component, {}).get("files", [])}
@@ -473,7 +474,7 @@ def uninstall(component, prefix):
         if matches(path, entry):
             deletions.append(path)
         elif path.exists() or path.is_symlink():
-            print(f"保留已改动的文件：{name}")
+            print(f"保留已改动的文件：{name}", file=sys.stderr)
     deletions.append(safe_path(prefix, f"manifests/{component}.json"))
     state = load_state(prefix)
     state_path = safe_path(prefix, STATE_FILE)
@@ -504,14 +505,272 @@ def uninstall(component, prefix):
                 raise OSError("卸载回滚未完成：" + "; ".join(failures))
             raise
     # 静态历史登记保留；实际路由由在线实例报告，卸载不会制造在线实例。
-    print(f"组件卸载完成：{component}；配置、静态登记与用户数据已保留")
+
+
+class BundleUninstallation:
+    """拥有整套卸载的安装身份、受管资产及外部入口事务；停机与文件锁分开。"""
+
+    def __init__(self, prefix, purge=False):
+        self._prefix = Path(prefix).expanduser().absolute()
+        self._purge = purge
+        self._saved = []
+        self._backup = None
+        self._unit = None
+        self._service_touched = False
+        self._service_enabled = False
+
+    def run(self):
+        self._validate()
+        # 先检测竞争，再在锁外等待监督器排空；持锁等待 IPC 会与监督器互锁。
+        with lifecycle_lock(self._prefix):
+            self._validate()
+        _stop_existing_installation(self._prefix)
+        quarantine = None
+        with singleton(self._prefix), lifecycle_lock(self._prefix):
+            self._validate()
+            active = alive_record(self._prefix)
+            if active:
+                raise ValueError(f"整套卸载前受管进程尚未实际退出：{active}")
+            with tempfile.TemporaryDirectory(prefix="dcp-uninstall-") as temporary:
+                self._backup = Path(temporary)
+                try:
+                    self._remove_service()
+                    if self._entry is not None and self._owned_command_entry() == self._entry:
+                        self._remove_file(self._entry)
+                    if self._purge:
+                        # 同文件系统原子移走整个安装根，锁 inode 一起保留；此后不再访问旧路径。
+                        quarantine = Path(tempfile.mkdtemp(prefix=".dcp-purge-", dir=self._prefix.parent))
+                        try:
+                            self._prefix.rename(quarantine / "installation")
+                        except Exception:
+                            quarantine.rmdir()
+                            raise
+                    else:
+                        for path in self._deletions:
+                            entry = self._assets.get(path)
+                            if entry is not None and not self._asset_unchanged(path, entry):
+                                self._modified.add(path.relative_to(self._prefix).as_posix())
+                                continue
+                            self._remove_file(path)
+                        self._remove_empty_directories()
+                except Exception:
+                    self._rollback()
+                    raise
+        if quarantine is not None:
+            try:
+                shutil.rmtree(quarantine)
+            except OSError as error:
+                raise OSError(f"安装已卸载并停止，隔离内容清理失败；请检查残留目录 {quarantine}：{error}") from error
+        if not self._purge:
+            for name in sorted(self._modified):
+                print(f"保留已改动的文件：{name}", file=sys.stderr)
+        preserved = [] if self._purge else sorted(path.name for path in self._prefix.iterdir()
+                                                if path.name not in {".dcp-lifecycle.lock", ".dcp-watchdog.lock"})
+        return {"uninstalled": True, "purged": self._purge, "prefix": str(self._prefix), "preserved": preserved}
+
+    def _validate(self):
+        prefix = self._prefix
+        protected_roots = {Path(value) for value in (
+            "/etc/opt", "/etc/systemd", "/etc/systemd/system", "/run/lock", "/run/user",
+            "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/lib64", "/usr/libexec", "/usr/include",
+            "/usr/share", "/usr/src", "/usr/local", "/usr/local/bin", "/usr/local/sbin",
+            "/usr/local/lib", "/usr/local/lib64", "/usr/local/libexec", "/usr/local/include",
+            "/usr/local/share", "/usr/local/src", "/var/cache", "/var/lib", "/var/log",
+            "/var/opt", "/var/run", "/var/spool", "/var/tmp",
+        )}
+        protected_roots.add(Path.home().resolve())
+        if (len(prefix.parts) < 3 or prefix in protected_roots or ".." in prefix.parts
+                or prefix.parent == Path("/home") or prefix.is_symlink() or prefix.resolve() != prefix
+                or not prefix.is_dir()):
+            raise ValueError(f"拒绝卸载系统目录、目录别名或不存在的安装根：{prefix}")
+        # mountinfo 同时覆盖同一文件系统的 bind mount，is_mount 无法完整识别此类挂载。
+        mountinfo = Path("/proc/self/mountinfo")
+        self._mounts = set()
+        if mountinfo.is_file():
+            for line in mountinfo.read_text().splitlines():
+                value = line.split()[4]
+                self._mounts.add(Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), value)))
+        if prefix.is_mount() or prefix in self._mounts:
+            raise ValueError("拒绝卸载挂载点本身，请先卸载挂载后处理安装内容")
+        if self._purge and any(path.is_relative_to(prefix) for path in self._mounts):
+            raise ValueError("安装根内包含挂载点，拒绝清除挂载内容；请先卸载挂载")
+        state_path = safe_path(prefix, STATE_FILE)
+        self._state = load_state(prefix)
+        if self._state["bundle_id"] is None or not state_path.is_file():
+            raise ValueError("整套卸载要求有效的已安装全量包状态，不能指定父目录或发布包目录")
+        folder = prefix / "manifests"
+        if folder.is_symlink() or not folder.is_dir():
+            raise ValueError("已安装组件清单目录必须是普通目录")
+        if folder in self._mounts or state_path in self._mounts:
+            raise ValueError("安装管理状态位于挂载点，拒绝卸载外部状态")
+        installed = manifests(prefix)
+        if "platform" not in installed:
+            raise ValueError("整套卸载要求已安装的 platform 组件清单")
+        assets = {}
+        for component, manifest in installed.items():
+            if (not isinstance(manifest, dict) or manifest.get("component") != component
+                    or not isinstance(manifest.get("files"), list)):
+                raise ValueError("已安装组件清单身份或文件列表非法")
+            for entry in manifest["files"]:
+                self._validate_asset(entry)
+                name = entry["path"]
+                previous = assets.setdefault(name, entry)
+                if previous != entry:
+                    raise ValueError(f"已安装共享资产清单不一致：{name}")
+        self._deletions = []
+        self._assets = {safe_path(prefix, name): entry for name, entry in assets.items()}
+        self._modified = set()
+        for name, entry in assets.items():
+            if name.split("/", 1)[0] in PROTECTED:
+                continue
+            path = safe_path(prefix, name)
+            if self._asset_unchanged(path, entry):
+                if any(mount == path or mount in path.parents for mount in self._mounts
+                       if mount.is_relative_to(prefix)):
+                    raise ValueError(f"待删除的运行资产不能经过挂载点：{name}")
+                self._deletions.append(path)
+            elif path.exists() or path.is_symlink():
+                self._modified.add(name)
+        self._deletions.extend(prefix / "manifests" / f"{name}.json" for name in installed)
+        self._deletions.append(state_path)
+        if (prefix / "run").is_symlink():
+            raise ValueError("进程记录目录不能是符号链接")
+        self._entry = self._owned_command_entry()
+        unit = WATCHDOG_UNIT
+        self._unit = None
+        if unit.exists() or unit.is_symlink():
+            owned = unit.is_file() and not unit.is_symlink() and _owns_watchdog_unit(prefix, unit)
+            if owned:
+                if os.geteuid() != 0:
+                    raise ValueError("卸载已安装的 systemd 服务必须使用 root")
+                self._unit = unit
+            elif self._state["service_manager"] == "systemd":
+                raise ValueError("dcp-watchdog.service 属于其他安装或不是普通文件，拒绝停止或删除")
+        elif self._state["service_manager"] == "systemd":
+            raise ValueError("systemd 服务定义缺失，无法确认所属安装，拒绝卸载")
+
+    def _validate_asset(self, entry):
+        if not isinstance(entry, dict):
+            raise ValueError("已安装资产清单条目必须是对象")
+        name = entry.get("path")
+        path = safe_path(self._prefix, name)
+        if (name in {STATE_FILE, ".dcp-lifecycle.lock", ".dcp-watchdog.lock"}
+                or PurePosixPath(name).as_posix() != name or name.split("/", 1)[0] == "manifests"
+                or path.parent.resolve() != path.parent):
+            raise ValueError(f"已安装资产不能覆盖管理状态或经过目录链接：{name}")
+        if "link" in entry:
+            link = entry["link"]
+            if (not isinstance(link, str) or not link or PurePosixPath(link).is_absolute()
+                    or not (path.parent / link).resolve().is_relative_to(self._prefix)):
+                raise ValueError(f"已安装资产链接超出安装根：{name}")
+        elif (not isinstance(entry.get("sha256"), str)
+              or re.fullmatch(r"[0-9a-f]{64}", entry["sha256"]) is None
+              or not isinstance(entry.get("mode"), int) or entry["mode"] & ~0o777):
+            raise ValueError(f"已安装资产摘要或权限非法：{name}")
+
+    def _owned_command_entry(self):
+        name = self._state.get("command_entry")
+        if name is None:
+            folder = Path("/usr/local/bin") if os.geteuid() == 0 else Path.home() / ".local/bin"
+            entry = folder.resolve() / "dcpctl"
+        else:
+            entry = Path(name)
+        if (entry.parent.resolve() == entry.parent and entry.is_symlink()
+                and entry.resolve() == (self._prefix / "bin/dcpctl").resolve()):
+            return entry
+        return None
+
+    def _asset_unchanged(self, path, entry):
+        # 卸载也保护管理员只修改权限的资产；链接权限没有独立可变的安装含义。
+        return matches(path, entry) and ("link" in entry or path.stat().st_mode & 0o777 == entry["mode"])
+
+    def _remember(self, path):
+        backup = self._backup / str(len(self._saved))
+        shutil.copy2(path, backup, follow_symlinks=False)
+        self._saved.append((path, backup))
+
+    def _remove_file(self, path):
+        self._remember(path)
+        path.unlink()
+
+    def _remove_service(self):
+        if self._unit is None:
+            return
+        result = subprocess.run(["systemctl", "is-enabled", "dcp-watchdog.service"],
+                                capture_output=True, text=True, timeout=20)
+        if result.returncode not in {0, 1}:
+            raise ValueError("无法读取 dcp-watchdog.service 的启用状态，未删除程序文件")
+        self._service_enabled = result.returncode == 0
+        if self._unit.is_symlink() or not self._unit.is_file() or not _owns_watchdog_unit(self._prefix, self._unit):
+            raise ValueError("读取启用状态期间服务定义已变化，拒绝停用其他安装的服务")
+        self._remember(self._unit)
+        self._service_touched = True
+        subprocess.run(["systemctl", "disable", "dcp-watchdog.service"], check=True, timeout=20, stdout=sys.stderr)
+        if self._unit.is_symlink() or not self._unit.is_file() or not _owns_watchdog_unit(self._prefix, self._unit):
+            raise ValueError("停止期间服务定义已变化，拒绝删除其他安装的服务")
+        self._unit.unlink()
+        subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=20, stdout=sys.stderr)
+
+    def _remove_empty_directories(self):
+        directories = set()
+        for deleted in self._deletions:
+            for parent in deleted.parents:
+                if parent == self._prefix:
+                    break
+                if parent.relative_to(self._prefix).parts[0] in PROTECTED:
+                    break
+                directories.add(parent)
+        for path in sorted(directories, key=lambda value: len(value.parts), reverse=True):
+            if (path.is_symlink() or path.parent.resolve() != path.parent or not path.is_dir()
+                    or path.is_mount() or path in self._mounts):
+                continue
+            try:
+                path.rmdir()
+            except OSError as error:
+                if error.errno not in {errno.ENOTEMPTY, errno.EEXIST}:
+                    raise
+
+    def _rollback(self):
+        failures = []
+        for path, backup in reversed(self._saved):
+            try:
+                if path == self._entry and (path.exists() or path.is_symlink()):
+                    if not path.is_symlink() or path.resolve() != (self._prefix / "bin/dcpctl").resolve():
+                        failures.append("命令入口已被其他程序占用，保留现有入口：" + str(path))
+                        continue
+                if path == self._unit and (path.exists() or path.is_symlink()):
+                    if path.is_symlink() or not path.is_file() or not _owns_watchdog_unit(self._prefix, path):
+                        failures.append("服务定义已被其他安装替换，保留现有定义：" + str(path))
+                        continue
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if path.exists() or path.is_symlink():
+                    path.unlink()
+                shutil.copy2(backup, path, follow_symlinks=False)
+            except OSError as error:
+                failures.append(str(error))
+        if (self._service_touched and self._unit.is_file() and not self._unit.is_symlink()
+                and _owns_watchdog_unit(self._prefix, self._unit)):
+            try:
+                subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=20, stdout=sys.stderr)
+                if self._service_enabled:
+                    subprocess.run(["systemctl", "enable", "dcp-watchdog.service"], check=True, timeout=20, stdout=sys.stderr)
+            except (OSError, subprocess.SubprocessError) as error:
+                failures.append(str(error))
+        if failures:
+            raise OSError("卸载回滚未完成，服务保持停止：" + "; ".join(failures))
+
+
+def uninstall_bundle(prefix, purge=False):
+    """卸载整套运行资产及其外部入口；默认保留用户内容，purge 清除整个已验证安装根。"""
+    return BundleUninstallation(prefix, purge).run()
 
 
 def _owns_watchdog_unit(prefix, path):
     """识别本安装根的新旧监督入口；升级不能覆盖其他安装的服务定义。"""
     commands = {f'ExecStart="{prefix}/bin/dcp-watchdog"',
                 f'ExecStart="{prefix}/bin/dcpctl" watchdog run'}
-    return any(line.strip() in commands for line in path.read_text().splitlines())
+    entries = [line.strip() for line in path.read_text().splitlines() if line.strip().startswith("ExecStart=")]
+    return len(entries) == 1 and entries[0] in commands
 
 
 def _validate_service_manager(prefix, service_manager):
@@ -551,7 +810,7 @@ def _stop_legacy_services(prefix):
             command = ["systemctl", "disable"]
             if name != "dcp-plugin@.service":
                 command.append("--now")
-            subprocess.run([*command, name], check=True, timeout=100)
+            subprocess.run([*command, name], check=True, timeout=100, stdout=sys.stderr)
 
 
 def _stop_existing_installation(prefix):
@@ -562,7 +821,7 @@ def _stop_existing_installation(prefix):
             arguments = ["watchdog", "stop"]
         else:
             arguments = ["stop", "all"]
-        subprocess.run([str(control), *arguments], check=True, timeout=100)
+        subprocess.run([str(control), *arguments], check=True, timeout=100, stdout=subprocess.DEVNULL)
     active = alive_record(prefix)
     if active:
         raise ValueError(f"安装前旧受管进程尚未实际退出：{active}")
@@ -580,15 +839,16 @@ def _start_installed_watchdog(prefix, service_manager):
             pending.replace(unit)
         finally:
             pending.unlink(missing_ok=True)
-        subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=20)
-        subprocess.run(["systemctl", "enable", "--now", "dcp-watchdog.service"], check=True, timeout=160)
+        subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=20, stdout=sys.stderr)
+        subprocess.run(["systemctl", "enable", "--now", "dcp-watchdog.service"], check=True, timeout=160, stdout=sys.stderr)
     else:
         # 显式切换为 manual 后，属于本安装根的旧单服务不能继续开机自启。
         unit = Path("/etc/systemd/system/dcp-watchdog.service")
         if os.geteuid() == 0 and Path("/run/systemd/system").is_dir() and unit.is_file() and not unit.is_symlink():
             if _owns_watchdog_unit(prefix, unit):
-                subprocess.run(["systemctl", "disable", "dcp-watchdog.service"], check=True, timeout=20)
-        subprocess.run([str(prefix / "bin/dcpctl"), "watchdog", "start"], check=True, timeout=130)
+                subprocess.run(["systemctl", "disable", "dcp-watchdog.service"], check=True, timeout=20, stdout=sys.stderr)
+        subprocess.run([str(prefix / "bin/dcpctl"), "watchdog", "start"],
+                       check=True, timeout=130, stdout=subprocess.DEVNULL)
 
 
 def validate_command_entry(prefix, entry):
@@ -651,7 +911,12 @@ def install_bundle(source, prefix, service_manager=None, command_dir=None):
             template = folder / "example.yaml"
             if not template.is_file():
                 template = folder / "plugin.yaml"
-            generated["conf/plugins/acoustic/acoustic_node01.yaml"] = template.read_bytes()
+            instance = "conf/plugins/acoustic/acoustic_node01.yaml"
+            destination = safe_path(prefix, instance)
+            if destination.is_symlink() or (destination.exists() and not destination.is_file()):
+                raise ValueError("默认声学实例配置必须是普通文件，保留内容未改动")
+            if not destination.exists():
+                generated[instance] = template.read_bytes()
             state["enabled_instances"] = ["acoustic_node01"]
         elif state["bundle_id"] is None:
             # 旧部署没有启用意图文件，以已存在的实例配置建立首次迁移偏好。
@@ -668,7 +933,8 @@ def install_bundle(source, prefix, service_manager=None, command_dir=None):
         _start_installed_watchdog(prefix, service_manager)
     except (OSError, subprocess.SubprocessError) as error:
         try:
-            subprocess.run([str(prefix / "bin/dcpctl"), "watchdog", "stop"], check=True, timeout=100)
+            subprocess.run([str(prefix / "bin/dcpctl"), "watchdog", "stop"],
+                           check=True, timeout=100, stdout=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError) as cleanup:
             raise ValueError(f"文件安装已完成，但项目启动及收尾失败：{error}；{cleanup}") from error
         raise ValueError(f"文件安装已完成，但项目启动失败；已停止自动重启，诊断和安装状态保留：{error}") from error
@@ -726,7 +992,6 @@ def import_model(prefix, source, name, plugin_id, offline=False):
                 except Exception:
                     destination.replace(pending)
                     raise
-    print(f"Model 包已导入并登记：{plugin_id}，目录={destination}")
 
 
 def main():
@@ -752,8 +1017,10 @@ def main():
             with lifecycle_lock(args.prefix):
                 if args.action == "install":
                     install(args.source, args.prefix)
+                    print(f"组件安装完成：{args.prefix}")
                 else:
                     uninstall(args.component, args.prefix)
+                    print(f"组件 {args.component} 卸载完成；配置和用户数据已保留")
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, RegistryError, subprocess.SubprocessError) as error:
         print(f"错误：组件{args.action}失败：{error}", file=sys.stderr)
         return 1

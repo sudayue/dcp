@@ -105,6 +105,10 @@ if(DCP_PYTHON3_EXECUTABLE)
         MODULE scripts LAYER integration TIMEOUT 90
     )
     dcp_add_script_test(
+        NAME dcp_scripts_dcpctl_output_test
+        COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_dcpctl_output.py
+        MODULE scripts LAYER unit)
+    dcp_add_script_test(
         NAME dcp_scripts_deployment_control_test
         COMMAND ${DCP_PYTHON3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/scripts/test_deployment_control.py
         MODULE scripts LAYER integration TIMEOUT 60

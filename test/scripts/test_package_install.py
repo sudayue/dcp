@@ -1048,6 +1048,382 @@ class FullBundleContractTest(unittest.TestCase):
                 self.assertEqual({path.name for path in output.iterdir()}, {archive.name, checksum.name})
 
 
+class BundleUninstallContractTest(unittest.TestCase):
+    package = ComponentContractTest.package
+    bundle = FullBundleContractTest.bundle
+    install_bundle = FullBundleContractTest.install_bundle
+
+    def setUp(self):
+        ComponentContractTest.setUp(self)
+        self.unit = self.root / "systemd/dcp-watchdog.service"
+        unit_patch = mock.patch.object(manager, "WATCHDOG_UNIT", self.unit)
+        unit_patch.start()
+        self.addCleanup(unit_patch.stop)
+        stop_patch = mock.patch.object(manager, "_stop_existing_installation")
+        self.stop = stop_patch.start()
+        self.addCleanup(stop_patch.stop)
+        self.source = self.bundle()
+        self.install_bundle(self.source)
+        self.stop.reset_mock()
+
+    def create_service(self, owner=None):
+        self.unit.parent.mkdir()
+        self.unit.write_text(f'[Service]\nExecStart="{owner or self.prefix}/bin/dcpctl" watchdog run\n')
+        return mock.patch.object(manager.os, "geteuid", return_value=0)
+
+    def test_default_uninstall_deduplicates_assets_preserves_data_and_reinstalls(self):
+        instance = self.prefix / "conf/plugins/acoustic/acoustic_node01.yaml"
+        instance.write_text(instance.read_text() + "\n# 用户配置\n")
+        database = (self.prefix / "db/plugin.db").read_bytes()
+        for name in ("data/environment.nc", "models/custom/model_info.json", "logs/kept.log", "run/old.pid"):
+            path = self.prefix / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("用户内容")
+        removed = []
+        original = Path.unlink
+        def record(path, *args, **kwargs):
+            if path.is_relative_to(self.prefix):
+                removed.append(path.relative_to(self.prefix).as_posix())
+            return original(path, *args, **kwargs)
+        with mock.patch.object(Path, "unlink", record):
+            result = manager.uninstall_bundle(self.prefix)
+        self.stop.assert_called_once_with(self.prefix)
+        self.assertEqual(removed.count("lib/libshared.so.1"), 1)
+        self.assertEqual(result["purged"], False)
+        self.assertIn("conf", result["preserved"])
+        self.assertFalse((self.command_dir / "dcpctl").is_symlink())
+        self.assertFalse((self.prefix / manager.STATE_FILE).exists())
+        self.assertFalse((self.prefix / "manifests").exists())
+        self.assertTrue((self.prefix / ".dcp-lifecycle.lock").is_file())
+        self.assertTrue((self.prefix / ".dcp-watchdog.lock").is_file())
+        self.assertFalse((self.prefix / "lib").exists())
+        self.assertFalse((self.prefix / "tools").exists())
+        self.assertEqual((self.prefix / "db/plugin.db").read_bytes(), database)
+        self.assertIn("用户配置", instance.read_text())
+        self.install_bundle(self.source)
+        self.assertIn("用户配置", instance.read_text())
+        self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], ["acoustic_node01"])
+        self.assertEqual(set(manager.manifests(self.prefix)), manager.COMPONENTS)
+
+    def test_default_preserves_modified_unregistered_files_and_directory_links(self):
+        modified = self.prefix / "tools/shared.txt"
+        modified.write_text("管理员改动")
+        extra = self.prefix / "tools/custom.py"
+        extra.write_text("自有工具")
+        empty = self.prefix / "tools/admin-empty"
+        empty.mkdir()
+        extra_empty = self.prefix / "admin-empty"
+        extra_empty.mkdir()
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "kept").write_text("外部数据")
+        (self.prefix / "external").symlink_to(outside, target_is_directory=True)
+        result = manager.uninstall_bundle(self.prefix)
+        self.assertEqual(modified.read_text(), "管理员改动")
+        self.assertEqual(extra.read_text(), "自有工具")
+        self.assertTrue(empty.is_dir())
+        self.assertTrue(extra_empty.is_dir())
+        self.assertTrue((self.prefix / "external").is_symlink())
+        self.assertEqual((outside / "kept").read_text(), "外部数据")
+        self.assertIn("external", result["preserved"])
+
+    def test_default_uninstall_preserves_permission_only_changes(self):
+        modified = self.prefix / "tools/shared.txt"
+        modified.chmod(0o755)
+        manager.uninstall_bundle(self.prefix)
+        self.assertEqual(modified.read_text(), "相同公共资产")
+        self.assertEqual(modified.stat().st_mode & 0o777, 0o755)
+
+    def test_purge_removes_root_and_data_without_following_directory_links(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "kept").write_text("外部数据")
+        (self.prefix / "external").symlink_to(outside, target_is_directory=True)
+        (self.prefix / "custom.txt").write_text("显式清理")
+        result = manager.uninstall_bundle(self.prefix, purge=True)
+        self.assertEqual(result, {"uninstalled": True, "purged": True, "prefix": str(self.prefix), "preserved": []})
+        self.assertFalse(self.prefix.exists())
+        self.assertEqual((outside / "kept").read_text(), "外部数据")
+        self.assertFalse((self.command_dir / "dcpctl").is_symlink())
+        self.assertEqual(list(self.root.glob(".dcp-purge-*")), [])
+
+    def test_purge_does_not_touch_concurrently_recreated_installation_root(self):
+        original = manager.shutil.rmtree
+        def remove_quarantine(path, *args, **kwargs):
+            if Path(path).name.startswith(".dcp-purge-"):
+                self.prefix.mkdir()
+                (self.prefix / "new-installation.txt").write_text("新安装")
+            return original(path, *args, **kwargs)
+        with mock.patch.object(manager.shutil, "rmtree", remove_quarantine):
+            manager.uninstall_bundle(self.prefix, purge=True)
+        self.assertEqual((self.prefix / "new-installation.txt").read_text(), "新安装")
+
+    def test_purge_cleanup_failure_reports_quarantine_and_keeps_external_data(self):
+        original = manager.shutil.rmtree
+        def reject_quarantine(path, *args, **kwargs):
+            if Path(path).name.startswith(".dcp-purge-"):
+                raise OSError("注入最终清理失败")
+            return original(path, *args, **kwargs)
+        with mock.patch.object(manager.shutil, "rmtree", reject_quarantine):
+            with self.assertRaisesRegex(OSError, "安装已卸载并停止.*残留目录"):
+                manager.uninstall_bundle(self.prefix, purge=True)
+        self.assertFalse(self.prefix.exists())
+        leftovers = list(self.root.glob(".dcp-purge-*/installation"))
+        self.assertEqual(len(leftovers), 1)
+        self.assertTrue((leftovers[0] / manager.STATE_FILE).exists())
+
+    def test_stop_failure_and_still_alive_record_leave_assets_untouched(self):
+        self.stop.side_effect = ValueError("仍在排空")
+        with self.assertRaisesRegex(ValueError, "仍在排空"):
+            manager.uninstall_bundle(self.prefix)
+        self.stop.side_effect = None
+        with mock.patch.object(manager, "alive_record", return_value=self.prefix / "run/live.pid"):
+            with self.assertRaisesRegex(ValueError, "尚未实际退出"):
+                manager.uninstall_bundle(self.prefix)
+        self.assertTrue((self.prefix / manager.STATE_FILE).exists())
+        self.assertEqual((self.prefix / "tools/shared.txt").read_text(), "相同公共资产")
+        self.assertTrue((self.command_dir / "dcpctl").is_symlink())
+
+    def test_lifecycle_lock_conflict_fails_before_stop(self):
+        with manager.lifecycle_lock(self.prefix):
+            with self.assertRaises(BlockingIOError):
+                manager.uninstall_bundle(self.prefix)
+        self.stop.assert_not_called()
+        self.assertTrue((self.prefix / manager.STATE_FILE).exists())
+
+    def test_watchdog_singleton_conflict_after_stop_prevents_file_deletion(self):
+        with manager.singleton(self.prefix):
+            with self.assertRaisesRegex(ValueError, "已有看门狗"):
+                manager.uninstall_bundle(self.prefix)
+        self.stop.assert_called_once_with(self.prefix)
+        self.assertTrue((self.prefix / manager.STATE_FILE).exists())
+
+    def test_stop_is_outside_file_lock_and_purge_holds_both_lock_inodes_until_commit(self):
+        def stop(prefix):
+            with manager.lifecycle_lock(prefix):
+                pass
+        self.stop.side_effect = stop
+        original = Path.rename
+        def rename(path, target):
+            if path == self.prefix:
+                with self.assertRaises(BlockingIOError):
+                    with manager.lifecycle_lock(path):
+                        pass
+                with self.assertRaisesRegex(ValueError, "已有看门狗"):
+                    with manager.singleton(path):
+                        pass
+            return original(path, target)
+        with mock.patch.object(Path, "rename", rename):
+            manager.uninstall_bundle(self.prefix, purge=True)
+
+    def test_wrong_roots_aliases_and_malicious_manifest_paths_are_rejected_before_stop(self):
+        alias = self.root / "alias"
+        alias.symlink_to(self.prefix, target_is_directory=True)
+        for path in (Path("/"), Path("/usr/local"), Path("/usr/bin"), Path("/usr/lib"),
+                     Path("/etc/systemd"), Path("/etc/systemd/system"), Path("/var/cache"),
+                     Path("/var/log"), Path("/opt"), self.root, self.source, alias):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                manager.uninstall_bundle(path, purge=True)
+        manifest_path = self.prefix / "manifests/platform.json"
+        manifest = json.loads(manifest_path.read_text())
+        original = copy.deepcopy(manifest)
+        for name in ("../outside", "/etc/passwd", ".dcp-lifecycle.lock", ".dcp-watchdog.lock"):
+            manifest["files"][0]["path"] = name
+            manifest_path.write_text(json.dumps(manifest))
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                manager.uninstall_bundle(self.prefix, purge=True)
+        manifest_path.write_text(json.dumps(original))
+        self.stop.assert_not_called()
+
+    def test_mountpoint_roots_and_nested_purge_mounts_are_rejected(self):
+        with mock.patch.object(Path, "is_mount", return_value=True):
+            with self.assertRaisesRegex(ValueError, "挂载点"):
+                manager.uninstall_bundle(self.prefix, purge=True)
+        mounted = self.prefix / "mounted"
+        (mounted / "empty-directory").mkdir(parents=True)
+        original = Path.read_text
+        def read(path, *args, **kwargs):
+            if path == Path("/proc/self/mountinfo"):
+                return f"1 0 0:1 / {mounted} rw - tmpfs tmpfs rw\n"
+            return original(path, *args, **kwargs)
+        with mock.patch.object(Path, "read_text", read):
+            with self.assertRaisesRegex(ValueError, "安装根内包含挂载点"):
+                manager.uninstall_bundle(self.prefix, purge=True)
+            self.stop.assert_not_called()
+            manager.uninstall_bundle(self.prefix)
+        self.assertTrue((mounted / "empty-directory").is_dir())
+
+    def test_default_uninstall_blocks_only_assets_it_would_delete_through_mounts(self):
+        mounted = self.prefix / "tools"
+        original = Path.read_text
+        def read(path, *args, **kwargs):
+            if path == Path("/proc/self/mountinfo"):
+                return f"1 0 0:1 / {mounted} rw - tmpfs tmpfs rw\n"
+            return original(path, *args, **kwargs)
+        with mock.patch.object(Path, "read_text", read):
+            with self.assertRaisesRegex(ValueError, "待删除的运行资产不能经过挂载点"):
+                manager.uninstall_bundle(self.prefix)
+            self.stop.assert_not_called()
+            (mounted / "shared.txt").write_text("外部挂载中的改动")
+            manager.uninstall_bundle(self.prefix)
+        self.assertEqual((mounted / "shared.txt").read_text(), "外部挂载中的改动")
+
+    def test_directory_link_in_asset_parent_is_rejected_without_touching_external_file(self):
+        tools = self.prefix / "tools"
+        outside = self.root / "external-tools"
+        tools.rename(outside)
+        tools.symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "超出安装前缀"):
+            manager.uninstall_bundle(self.prefix, purge=True)
+        self.stop.assert_not_called()
+        self.assertTrue((outside / "shared.txt").exists())
+
+    def test_foreign_or_plain_command_entry_is_preserved(self):
+        entry = self.command_dir / "dcpctl"
+        entry.unlink()
+        entry.write_text("其他程序")
+        manager.uninstall_bundle(self.prefix)
+        self.assertEqual(entry.read_text(), "其他程序")
+
+    def test_old_state_only_removes_default_link_owned_by_this_root(self):
+        state = manager.load_state(self.prefix)
+        state.pop("command_entry")
+        manager.save_state(self.prefix, state)
+        default_directory = self.root / ".local/bin"
+        default_directory.mkdir(parents=True)
+        default = default_directory / "dcpctl"
+        default.symlink_to(self.prefix / "bin/dcpctl")
+        with mock.patch.object(manager.os, "geteuid", return_value=1000), \
+             mock.patch.object(manager.Path, "home", return_value=self.root):
+            manager.uninstall_bundle(self.prefix)
+        self.assertFalse(default.is_symlink())
+        self.assertTrue((self.command_dir / "dcpctl").is_symlink())
+
+    def test_own_systemd_service_is_disabled_and_removed_for_manual_installation(self):
+        with self.create_service(), mock.patch.object(manager.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, "enabled\n", "")
+            manager.uninstall_bundle(self.prefix)
+        self.assertFalse(self.unit.exists())
+        self.assertEqual([call.args[0] for call in run.call_args_list], [
+            ["systemctl", "is-enabled", "dcp-watchdog.service"],
+            ["systemctl", "disable", "dcp-watchdog.service"], ["systemctl", "daemon-reload"]])
+
+    def test_foreign_unit_blocks_systemd_before_stop_but_manual_preserves_it(self):
+        with self.create_service(self.root / "other"):
+            state = manager.load_state(self.prefix)
+            state["service_manager"] = "systemd"
+            manager.save_state(self.prefix, state)
+            with self.assertRaisesRegex(ValueError, "属于其他安装"):
+                manager.uninstall_bundle(self.prefix)
+            self.stop.assert_not_called()
+            state["service_manager"] = "manual"
+            manager.save_state(self.prefix, state)
+            with mock.patch.object(manager.subprocess, "run") as run:
+                manager.uninstall_bundle(self.prefix)
+                run.assert_not_called()
+        self.assertTrue(self.unit.exists())
+
+    def test_ambiguous_or_missing_systemd_unit_does_not_stop_or_delete_installation(self):
+        state = manager.load_state(self.prefix)
+        state["service_manager"] = "systemd"
+        manager.save_state(self.prefix, state)
+        with self.assertRaisesRegex(ValueError, "服务定义缺失"):
+            manager.uninstall_bundle(self.prefix)
+        with self.create_service():
+            self.unit.write_text(self.unit.read_text() + 'ExecStart="/other/bin/dcpctl" watchdog run\n')
+            with self.assertRaisesRegex(ValueError, "属于其他安装"):
+                manager.uninstall_bundle(self.prefix)
+        self.stop.assert_not_called()
+        self.assertTrue((self.prefix / manager.STATE_FILE).exists())
+
+    def test_systemd_disable_failure_does_not_remove_programs_or_global_entry(self):
+        with self.create_service(), mock.patch.object(manager.subprocess, "run") as run:
+            def systemctl(command, **kwargs):
+                if command[1] == "disable":
+                    raise subprocess.CalledProcessError(1, command)
+                return subprocess.CompletedProcess(command, 0, "enabled\n", "")
+            run.side_effect = systemctl
+            with self.assertRaises(subprocess.CalledProcessError):
+                manager.uninstall_bundle(self.prefix)
+        self.assertTrue(self.unit.exists())
+        self.assertTrue((self.prefix / manager.STATE_FILE).exists())
+        self.assertTrue((self.command_dir / "dcpctl").is_symlink())
+
+    def test_unit_replaced_during_enabled_query_is_never_disabled_or_deleted(self):
+        foreign = 'ExecStart="/other/bin/dcpctl" watchdog run\n'
+        with self.create_service(), mock.patch.object(manager.subprocess, "run") as run:
+            def systemctl(command, **kwargs):
+                self.unit.write_text(foreign)
+                return subprocess.CompletedProcess(command, 0, "enabled\n", "")
+            run.side_effect = systemctl
+            with self.assertRaisesRegex(ValueError, "读取启用状态期间服务定义已变化"):
+                manager.uninstall_bundle(self.prefix)
+            self.assertEqual([call.args[0] for call in run.call_args_list], [
+                ["systemctl", "is-enabled", "dcp-watchdog.service"]])
+        self.assertEqual(self.unit.read_text(), foreign)
+        self.assertTrue((self.prefix / manager.STATE_FILE).exists())
+        self.assertTrue((self.command_dir / "dcpctl").is_symlink())
+
+    def test_file_removal_failure_restores_assets_state_link_and_service_without_restarting(self):
+        original = Path.unlink
+        blocked = self.prefix / "tools/shared.txt"
+        failed = False
+        def unlink(path, *args, **kwargs):
+            nonlocal failed
+            if path == blocked and not failed:
+                failed = True
+                raise OSError("注入文件删除失败")
+            return original(path, *args, **kwargs)
+        with self.create_service(), mock.patch.object(manager.subprocess, "run") as run, \
+             mock.patch.object(Path, "unlink", unlink):
+            run.return_value = subprocess.CompletedProcess([], 0, "enabled\n", "")
+            with self.assertRaisesRegex(OSError, "注入文件删除失败"):
+                manager.uninstall_bundle(self.prefix)
+            self.assertNotIn(["systemctl", "start", "dcp-watchdog.service"], [call.args[0] for call in run.call_args_list])
+        self.assertTrue(self.unit.exists())
+        self.assertEqual((self.prefix / "tools/shared.txt").read_text(), "相同公共资产")
+        self.assertTrue((self.prefix / manager.STATE_FILE).exists())
+        self.assertTrue((self.command_dir / "dcpctl").is_symlink())
+        self.assertEqual(set(manager.manifests(self.prefix)), manager.COMPONENTS)
+
+    def test_purge_rename_failure_restores_link_and_service_and_keeps_root(self):
+        original = Path.rename
+        def rename(path, target):
+            if path == self.prefix:
+                raise OSError("注入原子改名失败")
+            return original(path, target)
+        with self.create_service(), mock.patch.object(manager.subprocess, "run") as run, \
+             mock.patch.object(Path, "rename", rename):
+            run.return_value = subprocess.CompletedProcess([], 0, "enabled\n", "")
+            with self.assertRaisesRegex(OSError, "注入原子改名失败"):
+                manager.uninstall_bundle(self.prefix, purge=True)
+        self.assertTrue(self.unit.exists())
+        self.assertTrue((self.command_dir / "dcpctl").is_symlink())
+        self.assertTrue((self.prefix / manager.STATE_FILE).exists())
+        self.assertEqual(list(self.root.glob(".dcp-purge-*")), [])
+
+    def test_rollback_preserves_foreign_entry_created_after_owned_link_was_removed(self):
+        entry = self.command_dir / "dcpctl"
+        foreign = self.root / "other/bin/dcpctl"
+        blocked = self.prefix / "tools/shared.txt"
+        original = Path.unlink
+        failed = False
+        def unlink(path, *args, **kwargs):
+            nonlocal failed
+            if path == blocked and not failed:
+                failed = True
+                entry.symlink_to(foreign)
+                raise OSError("注入文件删除失败与入口竞争")
+            return original(path, *args, **kwargs)
+        with mock.patch.object(Path, "unlink", unlink):
+            with self.assertRaisesRegex(OSError, "卸载回滚未完成.*命令入口已被其他程序占用"):
+                manager.uninstall_bundle(self.prefix)
+        self.assertEqual(entry.readlink(), foreign)
+        self.assertTrue((self.prefix / manager.STATE_FILE).exists())
+        self.assertEqual((self.prefix / "tools/shared.txt").read_text(), "相同公共资产")
+        self.assertEqual(set(manager.manifests(self.prefix)), manager.COMPONENTS)
+
+
 class SqliteCliInstallContractTest(unittest.TestCase):
     setUp = ComponentContractTest.setUp
 

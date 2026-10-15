@@ -16,7 +16,10 @@ namespace dcp::plugin {
 struct LoadedPlugin;
 struct FastAcousticConfiguration;
 
-/** @brief 形成已准备 Bellhop 断面的 JSON → Binary 公开 Compute 发布。 */
+/** @brief 形成已准备 Bellhop 断面的 JSON → Binary 公开 Compute 发布。
+ * @param digest 实际程序的 SHA-256；完整摘要同时作为工程版本的构建元数据，区分同版本的不同构建。
+ *              空摘要仅供配置描述读取逻辑身份，所得描述不能作为有效发布登记或启动。
+ */
 PluginDefinition FastAcousticDescriptor(std::string digest);
 
 /** @brief 装配独占执行器、常驻求解池和独立快照线程。

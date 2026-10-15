@@ -417,6 +417,9 @@ python3 scripts/build/package.py release
 公共部署工具和运行库只保留一份，不另外交付构建元数据文件，也不携带用户环境数据。
 安装器兼容旧格式 2/3 的全量包；安装后的组件清单仅记录组件名、实际文件归属与插件定位，
 不保存 build、registration 或 ABI 信息。
+内置 acoustic 的发布版本为 `<工程版本>+sha256.<程序完整 SHA-256>`；不同构建各自登记，
+默认卸载后重新安装会保留旧发布与数据库内容，不覆盖旧版本的摘要。整套包名和 VERSION 不追加该摘要。
+Model 仍使用模型包提供的版本，同版本不同内容继续拒绝登记。
 `lib/` 仅包含正式程序和随包运维工具所需的运行依赖闭包，实体库权限为 `0755`，保留真实版本文件、运行必需的
 SONAME 相对软链接与 RPATH；例如 `libfmt.so.10 -> libfmt.so.10.2.1`，仅有一份正文，不补开发链接使用的无版本
 别名。不要求配置全局 LD_LIBRARY_PATH。包内 `bin/sqlite3` 是 Conan 受控依赖提供的原生 CLI，
@@ -479,9 +482,24 @@ Model 宿主已安装，但未配置实际模型时显示待导入，不启动�
 | 地址配置 | role set 支持 `--rpc-endpoint`、`--http-port`；execution 必须提供 `--control-endpoint` |
 | 组件重装 | `dcpctl plugin install acoustic/model --source <全量包解包目录>` |
 | 组件卸载 | `dcpctl plugin uninstall acoustic/model` |
+| 整套卸载 | `sudo dcpctl uninstall` 保留配置、数据库和用户文件；`sudo dcpctl uninstall --purge` 删除整个经验证的安装根 |
 | 持久启用意图 | `dcpctl plugin enable/disable <instance_name>` |
 | 当前启停 | `dcpctl start/stop/restart platform`、`plugin <instance_name>` 或 `all`；不修改持久意图 |
 | 状态 | `dcpctl plugin list`、`dcpctl status all --format=json` |
+
+命令默认面向终端用户：查询输出中文摘要及表格，操作输出简短反馈。脚本显式添加 `--format json`，
+沿用既有 JSON 成功结果字段与层级；stdout 只有一个完整结果，底层提示、告警及错误使用 stderr。
+格式不依据 TTY 自动切换。查询 `status`、`watchdog status`、`plugin list`、`role show` 可加 `--verbose`；
+JSON 始终完整，不受详细模式影响。`watchdog run` 使用守护进程日志，不接受展示选项。
+
+实例表各列为“实例名、组件、插件 ID、启用、状态、PID”，同插件多实例分别显示，不合并为 model 一行。
+插件 ID 由原生只读配置描述提供，表示当前实例配置选择的 `plugin_id`；不猜测实例名或使用非权威投影替代。
+无法描述时显示未知及原因，Platform 的插件 ID 为 `-`。按实际终端显示宽度排版，文本左对齐、PID 右对齐，
+列间固定两空格，完整保留长身份，路径和错误移到表外。详细模式增加配置、地址、启动额度及退出码等已有信息。
+监督器是否在线与项目是否运行分别表达；离线时不把未知状态或缺省额度当作运行事实。
+
+root 安装仍需管理员权限；权限不足给出对应 sudo 命令，不自动提权、不绕过受保护 IPC。
+运行错误退出 1、参数错误退出 2。依赖默认 JSON 的脚本须显式加格式参数；各操作文本及用法见部署 README。
 
 control 保留实例启用偏好但不运行本机插件；切回 combined/execution 后按偏好恢复。
 role set 使用现有 yaml-cpp 配置读取及校验生成候选；在线时先暂停重启并停止旧代，真实退出后原子提交并启动。
@@ -498,6 +516,22 @@ role set 使用现有 yaml-cpp 配置读取及校验生成候选；在线时先�
 维护事务使用 .dcp-lifecycle.lock，客户端不持该锁等待看门狗 IPC。
 配置保留，新模板写 `.new`；手工修改的自有文件保留。数据库、环境数据、models、日志和 run 均保留。
 内置登记事务不改变其他逻辑插件或管理员停用状态；同版本不同摘要拒绝升级，必须使用新的发布版本。
+
+整套卸载的两种方式按需选择一条：
+
+```bash
+sudo dcpctl uninstall
+sudo dcpctl uninstall --purge
+```
+
+`dcpctl plugin uninstall acoustic/model` 只删除指定组件，并维护其卸载意图及共享文件归属；整套 `uninstall`
+先停止看门狗和全部受管进程，停止失败不继续删除。停止后取消属于本安装根的 systemd 自启、删除其服务定义和
+指向本安装根的命令软链接，再删除所有组件清单中未修改的程序、共享库及工具。默认保留
+`conf/`、`db/`、`data/`、`models/`、`log/`、`logs/`、`run/`，以及改动过的受管文件和未登记文件；
+删除安装清单及安装状态，生命周期锁与看门狗单例锁可能保留为空文件。默认卸载后可重装并继续使用保留的配置与数据库。
+`--purge` 显式连同保留内容删除整个经验证的安装根，不跟随内部软链接删除根外目标。服务与命令入口均执行
+归属检查，保护其他安装；命令不进行交互确认，也不另设 `uninstall.sh`。旧已安装程序没有此命令，须先用新包升级。
+清除会先隔离旧安装根；后续磁盘清理失败返回非零并给出残留目录，此时已停机卸载，不回滚，也不影响同路径的新安装。
 
 原格式 Model 导入接收解压后的包目录，`--source` 必须直接包含 `model_info.json` 和 `lib/`，
 不接收 ZIP/TAR 压缩文件。源目录可放在安装根之外，导入后复制到 `<安装根>/models/<导入名>/`。

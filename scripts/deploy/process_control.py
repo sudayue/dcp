@@ -3,25 +3,27 @@
 
 import argparse
 import asyncio
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 import errno
 import json
 import math
 import os
 from pathlib import Path
+import shlex
 import signal
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
-from component_manager import import_model, install_component, uninstall
+from component_manager import import_model, install_component, uninstall, uninstall_bundle
 from deployment_state import (
     CONFIG_TEMPLATE_NAMES, ProcessRecord, alive_record, instance_name, lifecycle_lock, load_state,
     manifests, safe_path, save_state,
 )
-from plugin_registry import RegistryError
+from plugin_registry import RegistryError, valid_id
 from watchdog import Watchdog, WatchdogError, request
 
 def plugin_config(prefix, name):
@@ -183,8 +185,8 @@ def watchdog_status(prefix):
 
 def _systemctl(action):
     if os.geteuid() != 0:
-        raise ValueError("systemd 模式的服务管理必须以 root 执行")
-    subprocess.run(["systemctl", action, "dcp-watchdog.service"], check=True, timeout=160)
+        raise PermissionError(errno.EPERM, "systemd 模式的服务管理必须以 root 执行")
+    subprocess.run(["systemctl", action, "dcp-watchdog.service"], check=True, timeout=160, stdout=sys.stderr)
 
 
 def watchdog_command(prefix, action):
@@ -319,7 +321,8 @@ def prepare_role_change(prefix, arguments):
     with tempfile.TemporaryDirectory(prefix=".dcp-role-", dir=prefix) as temporary:
         candidate = Path(temporary) / "platform.yaml"
         candidate.write_bytes(replacement)
-        subprocess.run([str(program), "--check_config", "--config=" + str(candidate)], cwd=prefix, check=True, timeout=10)
+        subprocess.run([str(program), "--check_config", "--config=" + str(candidate)],
+                       cwd=prefix, check=True, timeout=10, stdout=subprocess.DEVNULL)
         selected = json.loads(subprocess.check_output(
             [str(program), "--describe_config", "--config=" + str(candidate)], cwd=prefix, text=True, timeout=10))
         if selected["rpc_endpoint"] != current["rpc_endpoint"]:
@@ -467,7 +470,8 @@ async def handle_operation(supervisor, operation, arguments):
                 import_model(prefix, Path(arguments["source"]), arguments.get("name"), arguments["plugin_id"])
             else:
                 program, config, _ = plugin_config(prefix, arguments.get("name"))
-                subprocess.run([str(program), "--config=" + str(config), "--verify"], cwd=prefix, check=True, timeout=10)
+                subprocess.run([str(program), "--config=" + str(config), "--verify"],
+                               cwd=prefix, check=True, timeout=10, stdout=subprocess.DEVNULL)
         await asyncio.to_thread(execute)
         return {"completed": True}
     raise WatchdogError("看门狗不支持此运维操作：" + operation, "invalid_argument")
@@ -509,7 +513,8 @@ def offline_operation(prefix, operation, arguments):
             uninstall(name, prefix)
         elif operation == "plugin_verify":
             program, config, _ = plugin_config(prefix, name)
-            subprocess.run([str(program), "--config=" + str(config), "--verify"], cwd=prefix, check=True, timeout=10)
+            subprocess.run([str(program), "--config=" + str(config), "--verify"],
+                           cwd=prefix, check=True, timeout=10, stdout=subprocess.DEVNULL)
         elif operation == "stop":
             return {"phase": "stopped", "children": [], "error": ""}
         else:
@@ -517,12 +522,19 @@ def offline_operation(prefix, operation, arguments):
     return {"completed": True}
 
 
-def run_cli(arguments):
+def run_cli(arguments, display=None):
+    if arguments.action == "uninstall":
+        return uninstall_bundle(arguments.prefix, purge=arguments.purge)
     prefix = arguments.prefix.resolve()
     if arguments.action == "watchdog":
-        return watchdog_command(prefix, arguments.operation)
+        result = watchdog_command(prefix, arguments.operation)
+        if display is not None:
+            display["online"] = "desired_running" in result
+        return result
     if arguments.action == "status":
         current = online_status(prefix)
+        if display is not None:
+            display["online"] = current is not None
         if current is None:
             return {"watchdog": watchdog_status(prefix), "processes": status(
                 prefix, arguments.kind, arguments.name, arguments.runtime_db), "plugins": plugin_list(prefix)}
@@ -532,7 +544,7 @@ def run_cli(arguments):
                                    and (not arguments.name or item["instance_name"] == arguments.name)]
         return {"watchdog": current, "plugins": plugin_list(prefix, current)}
     values = {key: value for key, value in vars(arguments).items()
-              if key not in {"prefix", "action", "operation", "format", "foreground"} and value is not None}
+              if key not in {"prefix", "action", "operation", "format", "verbose", "foreground"} and value is not None}
     if "source" in values:
         values["source"] = str(values["source"].resolve())
     if "timeout" in values:
@@ -546,6 +558,8 @@ def run_cli(arguments):
         if getattr(arguments, "foreground", False):
             raise ValueError("平台和插件由看门狗拥有；前台启动请直接使用原生程序")
     current = online_status(prefix)
+    if display is not None:
+        display["online"] = current is not None
     if current is None and operation in {"start", "restart"} and arguments.kind == "all":
         return watchdog_command(prefix, "start")
     if current is None:
@@ -571,10 +585,296 @@ async def run_watchdog(prefix):
     await supervisor.serve()
 
 
+def add_output_arguments(parser, detailed=False):
+    parser.add_argument("--format", choices=("table", "json"), help="输出格式，默认 table；脚本请显式选择 json")
+    if detailed:
+        parser.add_argument("--verbose", action="store_true", help="展开配置路径、启动额度和错误详情")
+
+
+def cell_text(value):
+    """单元格不含控制字符，避免名称、路径或错误破坏终端列布局。"""
+    if value is None or value == "":
+        return "-"
+    text = str(value)
+    return "".join(character if unicodedata.category(character) not in {"Cc", "Cs"}
+                   else character.encode("unicode_escape").decode("ascii") for character in text)
+
+
+def display_width(text):
+    width = 0
+    for character in text:
+        if unicodedata.combining(character) or unicodedata.category(character) in {"Mn", "Me", "Cf"}:
+            continue
+        if unicodedata.east_asian_width(character) in {"W", "F"}:
+            width += 2
+        else:
+            width += 1
+    return width
+
+
+def render_table(headers, rows, numeric=()):
+    """按显示宽度排版；身份完整保留，文本左对齐，数字右对齐，列间固定两空格。"""
+    values = [[cell_text(value) for value in row] for row in [headers, *rows]]
+    widths = [max(display_width(row[column]) for row in values) for column in range(len(headers))]
+    lines = []
+    for row in values:
+        cells = []
+        for column, value in enumerate(row):
+            padding = " " * (widths[column] - display_width(value))
+            cells.append(padding + value if column in numeric else value + padding)
+        lines.append("  ".join(cells).rstrip())
+    return "\n".join(lines)
+
+
+def phase_text(phase):
+    labels = {"running": "运行中", "ready": "就绪", "stopped": "已停止", "starting": "启动中",
+              "stopping": "停止中", "degraded": "降级运行", "failed": "失败", "paused": "暂停",
+              "blocked": "受阻", "unavailable": "不可用", "configuration_error": "配置错误",
+              "not_installed": "未安装", "unknown": "未知"}
+    if phase is None:
+        return "未知"
+    return labels.get(phase, "未知（" + cell_text(phase) + "）")
+
+
+def yes_no(value):
+    if value is None:
+        return "未知"
+    return "是" if value else "否"
+
+
+def display_instances(arguments, result, display):
+    """只构造人类视图，不修改 JSON 原结果；离线运行事实来自 PID 身份检查。"""
+    action = arguments.action
+    operation = getattr(arguments, "operation", None)
+    process_query = action == "status" or (action in {"start", "stop", "restart"}
+                                          and arguments.kind == "plugins")
+    if not process_query and (action, operation) not in {("plugin", "list"), ("watchdog", "status")}:
+        return []
+    plugins = result.get("plugins", {}) if action == "status" else {}
+    if action == "plugin":
+        plugins = result
+    runtime = result.get("watchdog", {}) if action == "status" else result
+    online = display.get("online", False)
+    rows = {}
+    for item in plugins.get("instances", []):
+        row = {**item, "kind": "plugin", "_runtime_known": False}
+        if not online:
+            row["phase"] = "unknown" if item.get("installed", True) else "not_installed"
+        elif action == "plugin":
+            row["_runtime_known"] = item.get("pid") is not None or item.get("phase") not in {None, "stopped"}
+        rows[item["instance_name"]] = row
+    for item in runtime.get("children", []):
+        name = item["instance_name"]
+        rows[name] = {**rows.get(name, {}), **item, "_runtime_known": True}
+    for item in result.get("processes", []):
+        name = item["instance_name"]
+        rows[name] = {**rows.get(name, {}), **item, "phase": item.get("status"),
+                      "kind": "platform" if name == "platform" else "plugin", "_runtime_known": False}
+    kind = getattr(arguments, "kind", "all")
+    name = getattr(arguments, "name", None)
+    selected = []
+    for row in rows.values():
+        if kind == "platform" and row.get("kind") != "platform":
+            continue
+        if kind in {"plugin", "plugins"} and row.get("kind") != "plugin":
+            continue
+        if kind == "plugin" and name != row["instance_name"]:
+            continue
+        selected.append(row)
+    return sorted(selected, key=lambda row: (row.get("kind") != "platform", row["instance_name"]))
+
+
+def instance_details(prefix, rows):
+    """从正式程序的只读配置描述取得选择的 plugin_id，不用运维投影或实例名猜身份。"""
+    details = {row["instance_name"]: {"program": str(prefix / "bin/dcp_platform"),
+                                     "config": str(prefix / "conf/platform.yaml")}
+               for row in rows if row.get("kind") == "platform"}
+    plugins = [row for row in rows if row.get("kind") != "platform"]
+    if not plugins:
+        return details
+    try:
+        configured = configured_instances(prefix, include_removed=True)
+    except (OSError, ValueError, KeyError) as error:
+        return {row["instance_name"]: {"identity_error": str(error)} for row in plugins}
+    for row in plugins:
+        name = row["instance_name"]
+        detail = {}
+        if name in configured:
+            component, path = configured[name]
+            detail.update(component=component, config=str(path))
+        try:
+            program, config, description = plugin_config(prefix, name)
+            detail.update(description, program=str(program), config=str(config))
+            if not valid_id(detail.get("plugin_id")):
+                detail.pop("plugin_id", None)
+                detail["identity_error"] = "配置描述未提供有效的 plugin_id"
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            detail["identity_error"] = str(error)
+        details[name] = detail
+    return details
+
+
+def instance_table(rows, details):
+    values = []
+    for row in rows:
+        platform = row.get("kind") == "platform"
+        detail = details.get(row["instance_name"], {})
+        component = "platform" if platform else row.get("component", detail.get("component", "未知"))
+        plugin_id = "-" if platform else detail.get("plugin_id", "未知")
+        enabled = "-" if platform else yes_no(row.get("enabled"))
+        values.append([row["instance_name"], component, plugin_id, enabled, phase_text(row.get("phase")), row.get("pid")])
+    if not values:
+        return "实例：无符合条件的实例。"
+    return render_table(["实例名", "组件", "插件 ID", "启用", "状态", "PID"], values, numeric=(5,))
+
+
+def result_errors(result, rows, details):
+    lines = []
+    runtime = result.get("watchdog", result)
+    if runtime.get("error"):
+        lines.append("错误：" + cell_text(runtime["error"]))
+    for row in rows or runtime.get("children", []):
+        detail = details.get(row["instance_name"], {})
+        for message in (row.get("error"), detail.get("identity_error")):
+            if message:
+                lines.append(cell_text(row["instance_name"]) + "：" + cell_text(message))
+    return lines
+
+
+def verbose_instances(rows, details):
+    lines = []
+    for row in rows:
+        detail = details.get(row["instance_name"], {})
+        known = row.get("_runtime_known", False)
+        lines.extend(["", "实例：" + cell_text(row["instance_name"]),
+                      "配置：" + cell_text(row.get("config", detail.get("config"))),
+                      "程序：" + cell_text(row.get("program", detail.get("program")))])
+        for key, label in (("endpoint", "实例地址"), ("platform_endpoint", "平台地址")):
+            lines.append(label + "：" + cell_text(row.get(key, detail.get(key))))
+        lines.append("期望运行：" + (yes_no(row.get("desired_running")) if known else "未知"))
+        for key, label in (("starts_in_window", "当前窗口启动次数"),
+                           ("remaining_start_budget", "当前窗口剩余启动次数"), ("last_exit_code", "最近退出码")):
+            lines.append(label + "：" + (cell_text(row.get(key)) if known else "未知"))
+        lines.append("启动额度耗尽：" + (yes_no(row.get("budget_exhausted")) if known else "未知"))
+        if "projection" in row:
+            lines.append("运维投影：" + cell_text(row["projection"]))
+        for release in row.get("releases", []):
+            lines.append("投影发布：" + cell_text(release.get("plugin_id")) + " " + cell_text(release.get("version")))
+    return lines
+
+
+def render_result(arguments, result, display, instances):
+    rows, details = instances
+    action = arguments.action
+    operation = getattr(arguments, "operation", None)
+    lines = []
+    if action == "status" or (action, operation) == ("watchdog", "status"):
+        runtime = result.get("watchdog", result)
+        online = "在线" if display.get("online") else "离线"
+        if not display.get("online") and runtime.get("phase") == "unavailable":
+            online = "不可用"
+        lines = ["安装目录：" + cell_text(arguments.prefix), "监督器：" + online,
+                 "项目：" + phase_text(runtime.get("phase")), "角色：" + cell_text(runtime.get("role", "未知"))]
+        if action == "watchdog":
+            lines.extend(["项目期望运行：" + yes_no(runtime.get("desired_running")),
+                          "启用实例：" + cell_text("、".join(runtime.get("enabled_instances", [])))])
+        lines.extend(["", instance_table(rows, details)])
+        if action == "status" and arguments.kind == "all":
+            for component in result.get("plugins", {}).get("components", []):
+                if component.get("message"):
+                    lines.extend(["", cell_text(component["component"]) + "：" + cell_text(component["message"])])
+    elif (action, operation) == ("plugin", "list"):
+        components = [[item["component"], "已安装" if item.get("installed") else "未安装",
+                       item.get("message")] for item in result.get("components", [])]
+        lines = [render_table(["组件", "安装状态", "说明"], components), "", instance_table(rows, details)]
+    elif (action, operation) == ("role", "show"):
+        role = result.get("role", result.get("platform_role", "未知"))
+        http = "未启用" if role == "execution" else cell_text(result.get("http_port"))
+        lines = ["角色：" + cell_text(role), "本机 RPC：" + cell_text(result.get("rpc_endpoint")),
+                 "控制节点：" + cell_text(result.get("control_endpoint")), "HTTP：" + http]
+        if arguments.verbose:
+            lines.append("配置：" + str(arguments.prefix / "conf/platform.yaml"))
+            for key, value in sorted(result.items()):
+                if key not in {"role", "platform_role", "rpc_endpoint", "control_endpoint", "http_port"}:
+                    lines.append(cell_text(key) + "：" + cell_text(value))
+    elif action == "uninstall":
+        lines = ["DCP 整套卸载完成。" if result.get("purged") else "DCP 整套程序卸载完成。",
+                 ("已清除安装目录：" if result.get("purged") else "安装目录：") + cell_text(result.get("prefix")),
+                 "所属系统服务和命令入口已清理。"]
+        if not result.get("purged"):
+            lines.append("保留内容：" + cell_text("、".join(result.get("preserved", []))))
+    elif action == "role":
+        lines = ["当前角色：" + cell_text(result.get("role", result.get("platform_role", "未知"))) + "。"]
+    elif action == "plugin":
+        name = cell_text(arguments.name)
+        messages = {"enable": f"实例 {name} 已启用。", "disable": f"实例 {name} 已禁用。",
+                    "install": f"组件 {name} 安装完成。", "uninstall": f"组件 {name} 卸载完成；配置和用户数据已保留。",
+                    "import": f"模型 {name} 导入完成。", "verify": f"实例 {name} 校验通过。"}
+        lines = [messages[operation]]
+    elif action == "watchdog":
+        if operation == "stop":
+            lines = ["项目监督器及全部受管进程已停止。"]
+        else:
+            label = "项目监督器重启完成" if operation == "restart" else "项目监督器在线"
+            lines = [label + "；项目当前状态：" + phase_text(result.get("phase")) + "。"]
+    elif arguments.kind == "plugins":
+        verb = {"start": "启动", "stop": "停止", "restart": "重启"}[action]
+        lines = ["插件" + verb + "操作完成。", "", instance_table(rows, details)]
+    else:
+        label = "项目"
+        if arguments.kind == "platform":
+            label = "平台"
+        elif arguments.kind == "plugin":
+            label = "实例 " + cell_text(arguments.name)
+        phase = result.get("phase")
+        if arguments.kind in {"platform", "plugin"}:
+            name = "platform" if arguments.kind == "platform" else arguments.name
+            phase = next((child.get("phase") for child in result.get("children", [])
+                          if child.get("instance_name") == name), phase)
+        prefix = "重启操作完成；当前状态：" if action == "restart" else "当前状态："
+        lines = [label + prefix + phase_text(phase) + "。"]
+    lines.extend(result_errors(result, rows, details))
+    if getattr(arguments, "verbose", False) and rows:
+        lines.extend(verbose_instances(rows, details))
+    return "\n".join(lines)
+
+
+def command_error(arguments, error):
+    if isinstance(error, OSError) and error.errno in {errno.EACCES, errno.EPERM}:
+        location = error.filename or "项目文件或管理通道"
+        lines = ["错误：权限不足，无法访问 " + cell_text(location) + "。"]
+        try:
+            root_managed = arguments.prefix.stat().st_uid == 0
+        except OSError:
+            root_managed = False
+        if os.geteuid() != 0 and root_managed:
+            remaining = iter(sys.argv[1:])
+            command = []
+            for word in remaining:
+                if word == "--prefix":
+                    next(remaining, None)
+                elif not word.startswith("--prefix="):
+                    command.append(word)
+            lines.append("请执行：" + shlex.join(["sudo", str(arguments.prefix / "bin/dcpctl"), *command]))
+        else:
+            lines.append("请检查该安装目录及管理通道的访问权限。")
+        return "\n".join(lines)
+    message = "错误：命令执行失败：" + cell_text(error)
+    diagnostic = getattr(error, "stderr", None)
+    if diagnostic:
+        if isinstance(diagnostic, bytes):
+            diagnostic = diagnostic.decode(errors="replace")
+        message += "\n原因：" + cell_text(diagnostic[-2048:])
+    return message
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--prefix", type=Path, required=True)
+    parser = argparse.ArgumentParser(prog="dcpctl", description="DCP 项目管理：启停、状态、插件、角色和整套卸载。")
+    parser.add_argument("--prefix", type=Path, required=True, help=argparse.SUPPRESS)
     commands = parser.add_subparsers(dest="action", required=True)
+    command = commands.add_parser("uninstall", help="卸载整套 DCP，默认保留配置、数据库、模型和日志")
+    command.add_argument("--purge", action="store_true", help="同时删除整个安装目录内的配置、数据库、模型、数据和日志")
+    add_output_arguments(command)
     for action in ("start", "stop", "restart", "status"):
         command = commands.add_parser(action)
         command.add_argument("kind", choices=("platform", "plugin", "plugins", "all"), default="all", nargs="?")
@@ -584,39 +884,54 @@ def main():
         if action in {"start", "stop", "restart"}:
             command.add_argument("--timeout", type=positive_seconds, help="等待正常退出的秒数；届满报错并保留记录，不发 SIGKILL")
         if action == "status":
-            command.add_argument("--format", choices=("table", "json"), default="table")
             command.add_argument("--runtime-db", type=Path)
+        add_output_arguments(command, detailed=action == "status")
     command = commands.add_parser("plugin")
     command.add_argument("operation", choices=("verify", "import", "install", "uninstall", "enable", "disable", "list"))
     command.add_argument("name", nargs="?")
     command.add_argument("--source", type=Path)
     command.add_argument("--plugin-id")
-    command.add_argument("--format", choices=("table", "json"), default="table")
+    add_output_arguments(command, detailed=True)
     command = commands.add_parser("watchdog")
     command.add_argument("operation", choices=("start", "stop", "restart", "status", "run"))
-    command.add_argument("--format", choices=("table", "json"), default="table")
+    add_output_arguments(command, detailed=True)
     command = commands.add_parser("role")
     command.add_argument("operation", choices=("show", "set"))
     command.add_argument("role", choices=("combined", "control", "execution"), nargs="?")
     command.add_argument("--rpc-endpoint")
     command.add_argument("--control-endpoint")
     command.add_argument("--http-port", type=int)
-    command.add_argument("--format", choices=("table", "json"), default="table")
+    add_output_arguments(command, detailed=True)
     args = parser.parse_args()
+    query = args.action == "status" or (args.action, getattr(args, "operation", None)) in {
+        ("plugin", "list"), ("watchdog", "status"), ("role", "show")}
+    if getattr(args, "verbose", False) and not query:
+        parser.error("--verbose 只适用于 status、watchdog status、plugin list、role show")
+    if args.action == "watchdog" and args.operation == "run" and args.format is not None:
+        parser.error("watchdog run 使用守护进程日志，不接受 --format")
+    if args.action == "plugin" and args.operation != "list" and not args.name:
+        parser.error("插件操作必须指定组件或实例名")
+    if args.action == "role" and args.operation == "set" and not args.role:
+        parser.error("role set 必须指定目标角色")
+    if args.action in {"start", "stop", "restart"} and args.kind == "plugin" and not args.name:
+        parser.error("插件进程操作必须指定实例名")
     try:
-        if args.action == "plugin" and args.operation != "list" and not args.name:
-            raise ValueError("插件操作必须指定组件或实例名")
-        if args.action == "role" and args.operation == "set" and not args.role:
-            raise ValueError("role set 必须指定目标角色")
-        if args.action in {"start", "stop", "restart"} and args.kind == "plugin" and not args.name:
-            raise ValueError("插件进程操作必须指定实例名")
         if args.action == "watchdog" and args.operation == "run":
             asyncio.run(run_watchdog(args.prefix))
             return 0
-        result = run_cli(args)
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        display = {}
+        # 底层提示不占用结果通道；JSON 成功时 stdout 只有一个完整文档。
+        with redirect_stdout(sys.stderr):
+            result = run_cli(args, display)
+            if args.format != "json":
+                rows = display_instances(args, result, display)
+                details = instance_details(args.prefix, rows)
+                output = render_result(args, result, display, (rows, details))
+        if args.format == "json":
+            output = json.dumps(result, ensure_ascii=False, indent=2)
+        print(output)
     except (OSError, ValueError, KeyError, sqlite3.Error, RegistryError, subprocess.SubprocessError, RuntimeError) as error:
-        print(f"错误：进程操作失败：{error}", file=sys.stderr)
+        print(command_error(args, error), file=sys.stderr)
         return 1
     return 0
 

@@ -88,6 +88,21 @@ class ModelCliTest(unittest.TestCase):
         (self.package / "dependency.txt").write_text("依赖变化")
         self.assertNotEqual(self.inspect()["package_digest"], descriptor["package_digest"])
 
+    def test_describe_config_reports_selected_plugin_id_for_each_instance_without_database(self):
+        for index, identity in enumerate(("model.propogation.1", "model.propogation.20"), 1):
+            with self.subTest(plugin_id=identity):
+                config = self.root / f"model_{index}.yaml"
+                config.write_text(f"instance_name: model_{index}\nplugin_id: {identity}\n"
+                                  "listen_endpoint: 127.0.0.1:8740\nadvertise_endpoint: 127.0.0.1:8740\n"
+                                  "platform_endpoint: 127.0.0.1:8720\n")
+                result = subprocess.run([ARGS.model, f"--config={config}", "--describe_config"],
+                                        cwd=self.root, capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                description = json.loads(result.stdout)
+                self.assertEqual(description["instance_name"], f"model_{index}")
+                self.assertEqual(description["plugin_id"], identity)
+                self.assertFalse(self.database.exists())
+
     def test_register_then_verify_both_abis_preserves_readonly_database(self):
         for abi, function in [("string_ref", "SolveTestStringRef"), ("cstr", "SolveTestCstr")]:
             with self.subTest(abi=abi):

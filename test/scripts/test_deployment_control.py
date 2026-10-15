@@ -4,6 +4,8 @@
 import argparse
 import asyncio
 import errno
+import io
+import json
 import os
 from pathlib import Path
 import sys
@@ -162,6 +164,32 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
              mock.patch.object(deployment, "request", return_value={}) as request:
             deployment.run_cli(arguments)
         request.assert_called_once_with(self.prefix, "stop", timeout=240, kind="all", operation_timeout=7)
+
+    def test_full_uninstall_cli_dispatches_both_modes_outside_watchdog_ipc(self):
+        for purge in (False, True):
+            with self.subTest(purge=purge):
+                result = {"uninstalled": True, "purged": purge}
+                arguments = ["dcpctl", "--prefix", str(self.prefix), "uninstall", "--format=json"]
+                if purge:
+                    arguments.append("--purge")
+                with mock.patch.object(sys, "argv", arguments), \
+                     mock.patch.object(deployment, "uninstall_bundle", return_value=result) as uninstall, \
+                     mock.patch.object(deployment, "online_status") as online, \
+                     mock.patch.object(deployment, "request") as request, \
+                     mock.patch.object(sys, "stdout", new_callable=io.StringIO) as output:
+                    self.assertEqual(deployment.main(), 0)
+                uninstall.assert_called_once_with(self.prefix, purge=purge)
+                online.assert_not_called()
+                request.assert_not_called()
+                self.assertEqual(json.loads(output.getvalue()), result)
+
+    def test_full_uninstall_failure_returns_nonzero_and_keeps_error_visible(self):
+        arguments = ["dcpctl", "--prefix", str(self.prefix), "uninstall", "--purge"]
+        with mock.patch.object(sys, "argv", arguments), \
+             mock.patch.object(deployment, "uninstall_bundle", side_effect=ValueError("受管进程尚未退出")), \
+             mock.patch.object(sys, "stderr", new_callable=io.StringIO) as output:
+            self.assertEqual(deployment.main(), 1)
+        self.assertIn("受管进程尚未退出", output.getvalue())
 
     async def test_foreground_daemon_assembles_callbacks_and_signal_handlers(self):
         supervisor = mock.Mock(serve=mock.AsyncMock())

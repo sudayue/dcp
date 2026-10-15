@@ -209,6 +209,24 @@ class PluginRegistryTest(unittest.TestCase):
         self.assertNotEqual(self.release("b" * 64).returncode, 0)
         self.assertEqual(before, self.database.read_bytes())
 
+    def test_builtin_build_versions_coexist_with_legacy_release_without_rebinding(self):
+        self.assertEqual(self.generate().returncode, 0)
+        versions = [("1.6.1", "a" * 64), ("1.6.1+sha256." + "b" * 64, "b" * 64),
+                    ("1.6.1+sha256." + "c" * 64, "c" * 64)]
+        for version, digest in versions + versions[1:]:
+            result = self.release(digest, plugin_id="dcp.acoustic", adapter="", version=version,
+                                  external_name=None, external_version=None)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        before = self.database.read_bytes()
+        result = self.release("d" * 64, plugin_id="dcp.acoustic", adapter="", version=versions[1][0],
+                              external_name=None, external_version=None)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(before, self.database.read_bytes())
+        with sqlite3.connect(self.database) as connection:
+            self.assertEqual(connection.execute(
+                "SELECT version,package_digest FROM plugin_release WHERE plugin_id='dcp.acoustic' ORDER BY version"
+            ).fetchall(), versions)
+
     def test_unknown_model_cannot_be_registered_by_name(self):
         self.assertEqual(self.generate().returncode, 0)
         self.assertNotEqual(self.release(plugin_id="model.unknown.1").returncode, 0)

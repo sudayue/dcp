@@ -12,7 +12,12 @@ namespace dcp::plugin {
 PluginDefinition FastAcousticDescriptor(std::string digest)
 {
     PluginDefinition descriptor;
-    descriptor.release = {"dcp.acoustic", DCP_FAST_ACOUSTIC_PLUGIN_VERSION, std::move(digest)};
+    std::string version = DCP_FAST_ACOUSTIC_PLUGIN_VERSION;
+    if (!digest.empty()) {
+        // 同一工程版本的不同二进制也是不同发布，保留数据库中的旧摘要绑定。
+        version += "+sha256." + digest;
+    }
+    descriptor.release = {"dcp.acoustic", std::move(version), std::move(digest)};
     descriptor.displayName = "Bellhop 已准备断面";
     descriptor.operations = {
         {std::string(fast_acoustic_plugin::kFastAcousticOperation), PayloadEncoding::kJson, PayloadEncoding::kBinary,

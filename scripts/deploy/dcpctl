@@ -3,4 +3,4 @@
 set -euo pipefail
 CONTROL_PATH="$(readlink -f -- "${BASH_SOURCE[0]}")"
 PREFIX="$(cd "$(dirname "${CONTROL_PATH}")/.." && pwd)"
-exec python3 "${PREFIX}/tools/process_control.py" --prefix "${PREFIX}" "$@"
+exec python3 -B "${PREFIX}/tools/process_control.py" --prefix "${PREFIX}" "$@"

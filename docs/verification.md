@@ -1,5 +1,80 @@
 # DCP 验证约定
 
+## 2026-10-15：保留数据库后的不同构建重装
+
+根因是内置 acoustic 使用工程版本作为完整发布版本，同为 1.6.1 的不同二进制在旧库中冲突。
+现在由声学描述构造处统一生成 `<工程版本>+sha256.<程序完整摘要>`，包版本不变；
+静态库保留旧发布并新增新构建，不改 Schema、不覆盖摘要或删除用户身份。Model 的发布规则不变。
+
+证据位于 `build/verification/reinstall-release/`，使用 Linux x86_64 Release；实际安装仅作用于临时根，
+看门狗测试在普通 UID 的独立 user/network namespace 内运行，未修改生产 `/opt/dcp` 或宿主服务。
+
+| 实际命令 / 范围 | 结果 |
+|---|---|
+| `python3 -B test/scripts/test_generate_plugin_db.py` | 24 项通过；旧裸版本和两个新构建共存、重复登记幂等、同发布换摘要失败且数据库不变；`registry.log` |
+| `python3 scripts/run_tests.py release --regex '^dcp_fast_acoustic_executor_test$' -- --parallel 1` | 构建并通过 1 个集成目标，新增不同构建版本及空摘要配置描述边界；`native-test.log` |
+| `unshare -Ucn --keep-caps -- bash build/verification/dcpctl-output/run-component-tests.sh` | 真实包 1/1、91.01 秒；旧 1.6.1 绑定不同摘要，安装保留旧发布与现场身份、新插件就绪；随后默认卸载/复装/purge 通过；`component.log`、`component-LastTest.log` |
+| `python3 scripts/run_tests.py release --regex '^dcp_platform_execution_plugin_release_catalog_test$' -- --parallel 1` | 1/1 通过；保留现有同语义版本不同构建不能同时在线的目录约束；`catalog.log` |
+| `python3 -B build/verification/reinstall-release/inspect_package.py` | 归档校验和匹配，清单摘要等于包内原生程序实际摘要，发布版本包含完整摘要；`package.json` |
+| `clang-format-18 --dry-run --Werror`（本次 3 个 C++ 文件）、`git diff --check` | 均退出 0 |
+
+新归档 `build/dist/dcp-1.6.1-linux-x86_64-release.tar.gz` 为 12,098,959 字节，
+SHA-256 为 `87a37dc706e7f8c159a750cddb8e718132290b54595d838cbb59ea85fea30da3`。
+须从新归档解包后执行 `sudo ./install.sh --prefix /opt`，旧解包目录不会自动获得修复。
+本轮未验证 Debug、aarch64 或全仓，未发布或提交。
+
+## 2026-10-15：CLI 可读输出、插件 ID 与列宽
+
+`dcpctl` 默认输出中文摘要和表格，操作只反馈结果；显式 `--format json` 保留原结果字段与层级，
+stdout 恰好一个 JSON 文档。展示参数不进入 IPC，底层普通成功输出归口到命令出口，告警与诊断使用 stderr。
+四类查询支持 `--verbose`；守护入口仍使用日志。权限策略保持不变，权限不足时给出正确引用参数的 sudo 命令。
+表格同时列实例名、组件、插件 ID、启用、状态、PID；中文/全角字符按显示宽度排版，数字右对齐、列间两空格，
+不截断长 ID。Model 和声学的原生 `--describe_config` 补充插件 ID，描述不加载模型或查询静态库，
+人类视图据此展示当前配置选择，不使用实例名或运维投影推测身份，不改变监督器协议或运行状态。
+
+证据位于 `build/verification/dcpctl-output/`，环境为 Linux x86_64、WSL Ubuntu 26.04、Python 3.14。
+真实包测试使用普通 UID 的独立 user/network namespace 与临时安装根；systemd 使用独占、无网络且完成后移除的容器。
+
+| 实际命令 / 范围 | 结果与证据 |
+|---|---|
+| `unshare -Ucn --keep-caps -- bash build/verification/dcpctl-output/run-tests-isolated.sh` | 选择 8 项，7 项通过；包括输出合同 15、部署合同 21、安装卸载合同 82 及原生 Model 描述测试；实包消费被并行新增 HTTP 测试的 `HTTPConnection` 上下文用法阻断，未作为通过；`release-tests.log`、`initial-LastTest.log` |
+| 首次实包复验 | HTTP 用法由原改动修正后，双 Model 显示通过，但停止新增实例后即时计算返回连接失败；保留现场及日志，不作为通过；`component-recheck.log`、`second-LastTest.log` |
+| `unshare -Ucn --keep-caps -- bash build/verification/dcpctl-output/run-component-tests.sh` | 多实例显示移至既有计算/维护场景之后，随后统一整套卸载；最终实包消费 1/1、90.87 秒；`component-final.log`、`final-LastTest.log` |
+| 真实双 Model 显示 | `model_node`、`model_node02` 同时运行并分别展示相同 `model.propogation.1`；状态和插件列表 ID 均正确、详细信息可读，默认卸载/复装/purge 通过 |
+| `python3 -B test/scripts/test_watchdog_systemd.py --package build/dist/dcp-1.6.1-linux-x86_64-release.tar.gz --evidence-dir build/verification/dcpctl-output/systemd` | 真实服务验收通过；默认表格含 `dcp.acoustic`，显式 JSON 可解析；UID/GID 65534 的状态命令退出 1、stdout 空、提示正确 sudo 命令；`systemd-tests.log`、`systemd/report.json`、`systemd/permission.txt` |
+| `python3 build/verification/dcpctl-output/inspect_package.py` | 归档 CLI/安装模块与最终源码一致，仍为 5 个 Python 工具模块，校验和匹配；`package-content.json` |
+| `clang-format-18 --dry-run --Werror src/plugins/model/ModelMain.cpp src/plugins/FastAcoustic/src/FastAcousticMain.cpp`、`git diff --check` | 均退出 0 |
+
+当前 Release 归档为 12,098,534 字节。未操作生产安装、宿主服务、发布或提交；未验证 Debug、aarch64 或全仓。
+范围外记录（P2）：新增多实例场景中，停止第二个同 ID Model 后的一次即时计算连接失败，可能涉及停止后的目录/连接收敛；
+本轮未诊断或修改此业务时序，也未通过重试计算掩盖。新增显示验收独立安排在整套卸载前，建议另行复现和评估。
+并行的 HTTP/brpc 改动均保留，不属于本次 CLI 整改。
+
+## 2026-10-15：整套卸载命令
+
+新增 `dcpctl uninstall [--purge]`。默认停止整套部署并确认真实退出，清理所属 systemd 服务、开机入口、
+命令软链接及所有组件清单中正文和权限均未修改的运行资产；保留配置、数据库、模型、数据、日志、run、
+改动或未登记文件及目录。删除安装清单与状态，保留两种锁文件，之后可重新安装并使用原有配置和数据库。
+`--purge` 显式清除整个已验证安装根，不跟随目录软链接，并拒绝系统目录、挂载点及内部挂载。
+停机在锁外等待，文件清理持看门狗单例锁与生命周期锁；服务和入口变化均复核归属，失败回滚不覆盖其他安装。
+purge 先隔离安装根再清理，最终清理失败报告残留目录，不把已卸载状态描述为回滚成功。
+
+证据位于 `build/verification/bundle-uninstall/`。未更改宿主安装或服务；真实包使用普通 UID 的独立
+user/network namespace 和临时安装根，真实 systemd 使用既有镜像创建的独占无网络容器，完成后移除容器。
+
+| 实际命令 / 范围 | 结果与证据 |
+|---|---|
+| `python3 -B test/scripts/test_package_install.py` | 最终 82/82；覆盖默认保留及重装、purge、外链/挂载/系统目录、双锁、其他安装接管入口、服务及文件失败回滚；`install-contract.log` |
+| `unshare -Ucn --keep-caps -- bash build/verification/bundle-uninstall/run-package-tests.sh` | 非空选择安装合同、部署合同和真实包消费，最终 3/3、98.90 秒；内部部署合同 21 项；`release-tests.log`、`final-LastTest.log` |
+| 真实 Release 包消费 | 从包外 PATH 入口默认卸载，旧 PID 全退出；配置、数据库、模型、改动资产、未登记文件及外链保留；复装成功后从入口 purge，安装根消失、根外哨兵不变 |
+| `python3 scripts/run_tests.py release --regex '^dcp_scripts_(dcpctl_status\|start_stop\|watchdog)_test$' -- --parallel 1` | 3/3、11.53 秒；`supervision-tests.log` |
+| `python3 -B test/scripts/test_watchdog_systemd.py --package build/dist/dcp-1.6.1-linux-x86_64-release.tar.gz --evidence-dir build/verification/bundle-uninstall/systemd` | 真实 systemd 通过；进程及 cgroup 收敛，服务定义、开机链接、命令入口消失，LoadState=not-found，配置和数据库保持；`systemd-tests.log`、`systemd/report.json` |
+| `python3 build/verification/bundle-uninstall/inspect_package.py` | 当前归档包含最终卸载实现，5 个工具模块、12 个库实体和 6 个 SONAME 链接；正文与当前源码一致、校验和匹配；`package-content.json` |
+| `git diff --check`、`bash -n scripts/deploy/dcpctl` | 退出 0 |
+
+本轮 Release 归档为 12,093,719 字节；旧安装需使用新包升级后才有新命令。未执行真实生产卸载、
+Debug、aarch64、全仓测试、发布或提交；当前工作区中的 HTTP 修复及其独立验证记录均保留。
+
 ## 2026-10-15：脚本按功能归并为 21 文件
 
 已完成用户批准的结构，`scripts/` 从本阶段基线 34 文件减至 21 文件，部署目录为 10 文件。
