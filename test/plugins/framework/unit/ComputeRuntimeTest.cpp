@@ -512,6 +512,7 @@ TEST(ComputeRuntimeTest, TimedOutExecutionRetainsFinalReportUntilDrainCompletes)
     std::atomic<bool> reporterReturned{false};
     tracker->SetExitReporter([&](execution_contract::ExecutionState state, const std::string&) {
         EXPECT_EQ(state.phase, execution_contract::ExecutionPhase::kDrained);
+        EXPECT_EQ(runtime.Snapshot().running, 0U);
         reportEntered.set_value();
         release.wait();
         reporterReturned = true;
@@ -536,11 +537,19 @@ TEST(ComputeRuntimeTest, TimedOutExecutionRetainsFinalReportUntilDrainCompletes)
     const bool reportIsRunning = entered.wait_for(1s) == std::future_status::ready;
     EXPECT_TRUE(reportIsRunning);
     runtime.RequestStop();
+    auto stopping = std::async(std::launch::async, [&] { return runtime.WaitStopped(); });
+    const bool stopReturned = stopping.wait_for(100ms) == std::future_status::ready;
     if (reportIsRunning) {
-        EXPECT_FALSE(runtime.WaitStopped());
+        EXPECT_TRUE(stopReturned);
         EXPECT_FALSE(reporterReturned.load());
     }
+    // 失败路径也先放行报告，避免测试自身因等待一个被它阻塞的 join 而挂死。
     releaseReport.set_value();
+    if (stopReturned && reportIsRunning) {
+        EXPECT_FALSE(stopping.get());
+    } else {
+        stopping.get();
+    }
     const auto drainedBy = std::chrono::steady_clock::now() + 1s;
     bool drained = false;
     do {

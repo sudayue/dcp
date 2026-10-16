@@ -546,6 +546,8 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             if (next) {
                 Launch(std::move(next));
             }
+            // 最后一个请求引用可触发阻塞的退出报告，必须在 Runtime 锁外释放。
+            notification.reset();
             lock.lock();
         }
     }
@@ -621,6 +623,8 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                 FailOutstanding();
                 return;
             }
+            // 监视引用可能是请求最后所有者，最终报告不能持有 Runtime 锁。
+            expired.reset();
             lock.lock();
         }
     }
@@ -682,9 +686,6 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                 return false;
             }
         }
-        if (monitor.joinable()) {
-            monitor.join();
-        }
         std::unique_lock<std::mutex> lock(mutex);
         if (!condition.wait_until(lock, options.shutdown->Deadline(), [this] {
                 return running.empty() && completingQueued.empty() && stopDrains == 0;
@@ -694,6 +695,10 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         lock.unlock();
         if (!drain.WaitUntil(options.shutdown->Deadline())) {
             return false;
+        }
+        // 监视线程可能仍在请求最终报告中；先等待有界排空，不能用 join 绕过停止期限。
+        if (monitor.joinable()) {
+            monitor.join();
         }
         lock.lock();
         state = ComputeRuntimeState::kStopped;
