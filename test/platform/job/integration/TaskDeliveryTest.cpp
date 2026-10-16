@@ -156,9 +156,9 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
     PluginService pluginService({}, pluginDirectory);
     ASSERT_TRUE(pluginService.Start());
     ASSERT_TRUE(pluginDirectory
-                    .RegisterPlugin(test::EnabledRegistration(
-                        node_execution::RegisterPluginCommand{pluginId, endpoint, definition, "父调用测试"}
-                    ))
+                    .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
+                        pluginId, endpoint, "父调用测试", {definition, test::EnabledCapabilities(definition)}
+                    }))
                     .IsSuccess());
     NodeExecutionService nodeTasks({64}, pluginService);
     nodeTasks.ConfigureTasks(

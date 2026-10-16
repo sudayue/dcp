@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -55,6 +56,7 @@ struct RegisterResult
 struct PluginCatalogOptions
 {
     std::chrono::milliseconds heartbeatTimeout{15000};
+    std::size_t maxInputSize = std::numeric_limits<std::size_t>::max();
 };
 
 /**
@@ -66,7 +68,7 @@ public:
     explicit PluginCatalog(PluginCatalogOptions options = {});
 
     /** @brief 校验完整冻结登记后提交实例及路由；拒绝或准备失败保留原目录和在途信用。 */
-    RegisterResult RegisterPlugin(const node_execution::RegisterPluginCommand& command, node_execution::TimePoint now);
+    RegisterResult RegisterPlugin(PluginInstanceAdvertisement command, node_execution::TimePoint now);
     bool Touch(const node_execution::RuntimeToken& expected, node_execution::TimePoint now);
 
     std::optional<node_execution::PluginRemoved> Remove(

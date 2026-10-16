@@ -55,25 +55,30 @@ TaskReport SuccessfulReport(std::size_t length = 4)
 TEST(ExecutionWireContractTest, DescriptorRoundTripValidatesFullOperationAndCapacity)
 {
     const auto definition = Definition();
-    common::v10::PluginPublication encoded;
-    WritePublication(definition, &encoded);
+    common::v10::PluginInstanceAdvertisement encoded;
+    WriteInstanceAdvertisement(
+        {kInstanceId, "127.0.0.1:9200", "线合同测试", {definition, {{{definition.operations.front().name, 1, 1}}, 1}}},
+        &encoded
+    );
     std::string error;
-    const auto decoded = ReadPublication(encoded, error);
+    const auto decoded = ReadInstanceAdvertisement(encoded, error);
     if (!decoded) {
         FAIL() << error;
         return;
     }
-    EXPECT_EQ(decoded->release, definition.release);
-    EXPECT_EQ(decoded->displayName, definition.displayName);
-    EXPECT_EQ(decoded->operations, definition.operations);
-    EXPECT_EQ(decoded->limits, definition.limits);
-    encoded.mutable_operations(0)->set_input_encoding(execution::v10::PAYLOAD_ENCODING_UNSPECIFIED);
-    EXPECT_FALSE(ReadPublication(encoded, error));
-    auto* operation = encoded.mutable_operations(0);
+    EXPECT_EQ(decoded->advertisement.definition.release, definition.release);
+    EXPECT_EQ(decoded->advertisement.definition.displayName, definition.displayName);
+    EXPECT_EQ(decoded->advertisement.definition.operations, definition.operations);
+    EXPECT_EQ(decoded->advertisement.definition.limits, definition.limits);
+    encoded.mutable_plugin()->mutable_definition()->mutable_operations(0)->set_input_encoding(
+        execution::v10::PAYLOAD_ENCODING_UNSPECIFIED
+    );
+    EXPECT_FALSE(ReadInstanceAdvertisement(encoded, error));
+    auto* operation = encoded.mutable_plugin()->mutable_definition()->mutable_operations(0);
     const auto* encodingField = operation->GetDescriptor()->FindFieldByName("input_encoding");
     ASSERT_NE(encodingField, nullptr);
     operation->GetReflection()->SetEnumValue(operation, encodingField, 100);
-    EXPECT_FALSE(ReadPublication(encoded, error));
+    EXPECT_FALSE(ReadInstanceAdvertisement(encoded, error));
 }
 
 TEST(ExecutionWireContractTest, BoundHeaderPreservesInputLengthEncodingDeadlineAndBudgetWithoutBody)
@@ -292,8 +297,7 @@ TEST(ExecutionWireContractTest, RegistrationUsesInstanceAdvertisementAndRejectsL
     WriteInstanceAdvertisement(instance, &request);
     std::string error;
     ASSERT_TRUE(ReadInstanceAdvertisement(request, error)) << error;
-    common::v10::PluginAdvertisement oldPlugin;
-    WriteAdvertisement(advertisement, &oldPlugin);
+    const auto& oldPlugin = request.plugin();
     std::string legacy;
     {
         google::protobuf::io::StringOutputStream stream(&legacy);

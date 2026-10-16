@@ -552,11 +552,13 @@ TEST_F(PlatformExecutionLifecycleTest, SubscriptionAndRegistrationRemainBoundedA
         const auto registeredPlugin = *status;
         EXPECT_TRUE(instances.insert(registeredPlugin.instanceId).second);
         // 准确新实例登记的 ACK 包含旧实例移除通知；下一任务前必须已经淘汰旧代次通道。
-        const PluginRegistrationClient registration({options.rpcEndpoint, 1000});
-        const auto registered = registration.RegisterPlugin(
-            registeredPlugin.descriptor, process.advertiseEndpoint, registeredPlugin.instanceId,
-            registeredPlugin.instanceName, registeredPlugin.policy
-        );
+        const PluginRegistrationClientOptions registration{options.rpcEndpoint, 1000};
+        const auto registered = PreparePluginRegistration(
+                                    registration, {registeredPlugin.instanceId,
+                                                   process.advertiseEndpoint,
+                                                   registeredPlugin.instanceName,
+                                                   {registeredPlugin.descriptor, registeredPlugin.policy}}
+        ).registerPlugin();
         ASSERT_TRUE(registered.transportSucceeded) << registered.message;
         ASSERT_TRUE(registered.accepted) << registered.message;
         EXPECT_EQ(app.PluginChannelCount(), 0U);

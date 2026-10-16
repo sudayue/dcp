@@ -661,3 +661,7 @@ infra/payload 维护纯正文和完整接收，文件事务及读取租约归 in
 根调用准备由 Platform 的 NodeService/NodeDirectory 维护：PreparePublicRoot 在同一同步边界和时间点
 选择最高在线发布、公开操作及支持输入的实例结果预算。PreparedRootCall 保持同一冻结表和绝对期限，
 Job 不再次解析公开入口；结果预留之后及实际派发前分别复核可变目录事实和实例槽位。
+
+登记与报告共用完整 PluginInstanceAdvertisement，不再维护同形 RegisterPluginCommand。Codec 检查线格式与身份，
+Catalog/NodeDirectory 接纳时各自校验一次完整领域值，再维护动态目录关系。登记先验证原声明后钳制实际能力。
+宿主以 PreparePluginRegistration 一次验证/编码固定实例，RegistrationSession 只复用登记和续租端口。

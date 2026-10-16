@@ -330,6 +330,7 @@ std::optional<execution_contract::ExecutionState> ReadExecutionStateResponse(
     return std::nullopt;
 }
 
+namespace {
 void WritePublication(const PluginDefinition& publication, common::v10::PluginPublication* output)
 {
     const auto& release = publication.release;
@@ -364,7 +365,7 @@ void WritePublication(const PluginDefinition& publication, common::v10::PluginPu
     limits->set_max_result_size(capacity.maxResultSize);
 }
 
-std::optional<PluginDefinition> ReadPublication(const common::v10::PluginPublication& input, std::string& error)
+std::optional<PluginDefinition> ReadPublicationFields(const common::v10::PluginPublication& input, std::string& error)
 {
     error.clear();
     if (!input.has_limits() || input.operations_size() > 64 ||
@@ -408,10 +409,6 @@ std::optional<PluginDefinition> ReadPublication(const common::v10::PluginPublica
         }
         descriptor.operations.push_back(std::move(decoded));
     }
-    if (const auto validation = descriptor.Validate()) {
-        error = *validation;
-        return std::nullopt;
-    }
     return descriptor;
 }
 
@@ -430,6 +427,34 @@ void WriteAdvertisement(const PluginAdvertisement& advertisement, common::v10::P
         encoded->set_max_result_size(capability.maxResultSize);
     }
 }
+std::optional<PluginAdvertisement> ReadAdvertisement(const common::v10::PluginAdvertisement& input, std::string& error)
+{
+    if (!input.has_definition() || input.enabled_operations_size() > 64) {
+        error = "实例广告缺少发布定义或启用操作过多";
+        return std::nullopt;
+    }
+    auto definition = ReadPublicationFields(input.definition(), error);
+    if (!definition) {
+        return std::nullopt;
+    }
+    PluginAdvertisement advertisement;
+    advertisement.definition = std::move(*definition);
+    advertisement.capabilities.maxLiveSessions = input.max_live_sessions();
+    for (const auto& capability : input.enabled_operations()) {
+        if (capability.max_input_size() > std::numeric_limits<std::size_t>::max() ||
+            capability.max_result_size() > std::numeric_limits<std::size_t>::max()) {
+            error = "实例操作容量超出本平台范围";
+            return std::nullopt;
+        }
+        advertisement.capabilities.enabledOperations.push_back(
+            {capability.operation(), static_cast<std::size_t>(capability.max_input_size()),
+             static_cast<std::size_t>(capability.max_result_size())}
+        );
+    }
+    return advertisement;
+}
+}  // namespace
+
 void WriteInstanceAdvertisement(
     const PluginInstanceAdvertisement& instance, common::v10::PluginInstanceAdvertisement* output
 )
@@ -460,37 +485,6 @@ std::optional<PluginInstanceAdvertisement> ReadInstanceAdvertisement(
     return PluginInstanceAdvertisement{
         input.instance_id(), input.endpoint(), input.instance_name(), std::move(*advertisement)
     };
-}
-
-std::optional<PluginAdvertisement> ReadAdvertisement(const common::v10::PluginAdvertisement& input, std::string& error)
-{
-    if (!input.has_definition() || input.enabled_operations_size() > 64) {
-        error = "实例广告缺少发布定义或启用操作过多";
-        return std::nullopt;
-    }
-    auto definition = ReadPublication(input.definition(), error);
-    if (!definition) {
-        return std::nullopt;
-    }
-    PluginAdvertisement advertisement;
-    advertisement.definition = std::move(*definition);
-    advertisement.capabilities.maxLiveSessions = input.max_live_sessions();
-    for (const auto& capability : input.enabled_operations()) {
-        if (capability.max_input_size() > std::numeric_limits<std::size_t>::max() ||
-            capability.max_result_size() > std::numeric_limits<std::size_t>::max()) {
-            error = "实例操作容量超出本平台范围";
-            return std::nullopt;
-        }
-        advertisement.capabilities.enabledOperations.push_back(
-            {capability.operation(), static_cast<std::size_t>(capability.max_input_size()),
-             static_cast<std::size_t>(capability.max_result_size())}
-        );
-    }
-    if (const auto validation = advertisement.Validate()) {
-        error = *validation;
-        return std::nullopt;
-    }
-    return advertisement;
 }
 
 namespace {

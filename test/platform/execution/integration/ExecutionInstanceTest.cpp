@@ -481,10 +481,12 @@ TEST(ExecutionResultConfirmationTest, StopConfirmsReceivedSuccessWhileExecutorAc
         FAIL() << "确认门控宿主未提供已启动实例";
         return;
     }
-    const PluginRegistrationClient registration({endpoint, 1000});
-    const auto registered = registration.RegisterPlugin(
-        definition, process.advertiseEndpoint, status->instanceId, status->instanceName, status->policy
-    );
+    const PluginRegistrationClientOptions registration{endpoint, 1000};
+    const auto registered =
+        PreparePluginRegistration(
+            registration,
+            {status->instanceId, process.advertiseEndpoint, status->instanceName, {definition, status->policy}}
+        ).registerPlugin();
     ASSERT_TRUE(registered.accepted) << registered.message;
     storage::FileStoreOptions files;
     files.directory = directory / "source";

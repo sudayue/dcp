@@ -389,9 +389,8 @@ TEST_F(PlatformAppTest, FailedChildProxyTailDrainRetainsComponentsUntilCaptureDe
             EXPECT_EQ(released.wait_for(3s), std::future_status::ready);
         }
     };
-    auto invocation = test::Child(test::TestInvocation(""));
+    auto invocation = test::TestInvocation("");
     const auto caller = GenerateUuidV4();
-    invocation.callerTaskId = caller;
     const auto streamDirectory = m_directory / "proxy-tail";
     storage::FileStoreOptions files;
     files.directory = streamDirectory;
@@ -445,22 +444,29 @@ TEST_F(PlatformAppTest, RegistersIdempotentlyWithoutReverseRpcAndRejectsFrozenDe
     std::string error;
     ASSERT_TRUE(app.Start(error)) << error;
     const auto platformInstance = app.InstanceId();
-    const PluginRegistrationClient client({options.rpcEndpoint, 2000});
-    const auto registered = client.RegisterPlugin(definition, endpoint, pluginInstance, "主动登记", capabilities);
+    const PluginRegistrationClientOptions client{options.rpcEndpoint, 2000};
+    const auto transport =
+        PreparePluginRegistration(client, {pluginInstance, endpoint, "主动登记", {definition, capabilities}});
+    const auto registered = transport.registerPlugin();
     ASSERT_TRUE(registered.transportSucceeded) << registered.message;
     ASSERT_TRUE(registered.accepted) << registered.message;
-    const auto repeated = client.RegisterPlugin(definition, endpoint, pluginInstance, "主动登记", capabilities);
+    const auto repeated = transport.registerPlugin();
     ASSERT_TRUE(repeated.transportSucceeded) << repeated.message;
     EXPECT_TRUE(repeated.accepted) << repeated.message;
     EXPECT_EQ(repeated.message, "幂等重复注册");
 
     auto changed = definition;
     changed.displayName = "改变冻结描述";
-    const auto rejected = client.RegisterPlugin(changed, endpoint, pluginInstance, "主动登记", capabilities);
+    const auto rejected = PreparePluginRegistration(
+                              client, {pluginInstance, endpoint, "主动登记", {changed, capabilities}}
+    ).registerPlugin();
     ASSERT_TRUE(rejected.transportSucceeded) << rejected.message;
     EXPECT_FALSE(rejected.accepted);
     EXPECT_FALSE(rejected.message.empty());
-    const auto heartbeat = client.PluginHeartbeat(endpoint, pluginInstance);
+    const auto heartbeat =
+        PreparePluginRegistration(
+            client, {pluginInstance, endpoint, "续租测试", {definition, test::EnabledCapabilities(definition)}}
+        ).heartbeat();
     EXPECT_TRUE(heartbeat.transportSucceeded);
     EXPECT_TRUE(heartbeat.accepted);
 

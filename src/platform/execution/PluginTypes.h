@@ -18,16 +18,6 @@ namespace dcp::node_execution {
 
 using TimePoint = std::chrono::steady_clock::time_point;
 
-struct RegisterPluginCommand
-{
-    std::string instanceId;
-    std::string rpcEndpoint;
-    PluginDefinition descriptor{};
-    std::string instanceName{};
-    /// 登记必须携带明确实例能力；缺失时拒绝，不隐式启用完整定义。
-    std::optional<PluginCapabilities> policy = std::nullopt;
-};
-
 struct PluginInstance
 {
     std::string instanceId;

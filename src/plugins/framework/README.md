@@ -7,7 +7,7 @@
 |---|---|
 | application | PluginHostApp 协调启动/停止尝试，PluginHostGeneration 拥有加载器、数据/通信和整代收尾；PluginIdentityResolver 独立窄目标读取静态身份 |
 | execution | PluginRuntime 统一授权、输入准备、分派、输出发布与最终结果；Compute/Workflow 维护不同运行机制 |
-| registration | RegistrationSession 维护登记/续租/失租恢复，PluginRegistrationClient 适配通信 |
+| registration | RegistrationSession 维护登记/续租/失租恢复，PreparePluginRegistration 一次准备不可变登记/续租消息 |
 
 具体 Main 保留加载器与 inspect/verify/describe_config，公共配置混用政策和正式服务启动归 PluginProcessMain。
 公共服务入口统一传输预算、日志/信号、退出保障和启动/停止顺序，不扫描或启动其他插件。
@@ -104,3 +104,6 @@ WorkflowService 的 InvokeChildStream/CancelChild 和 ExecutionReportService 的
 
 WorkflowContext 的 WorkflowCall 只拥有逻辑操作和输入字节，不能伪造缺版本的 PluginRelease。
 控制端以根冻结表选择完整发布；ExecutionRequest 仅用于已选择的实际执行。
+
+PreparePluginRegistration 在装配边界验证完整实例广告并编码固定消息，返回已有 RegistrationTransport。
+RegistrationSession 重登记和续租复用这些端口，单次通信仍有独立 Channel/Controller 和有界期限，不重放业务。

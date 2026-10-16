@@ -248,19 +248,10 @@ bool PluginHostGeneration::Start(std::string& error)
     }
     m_serverStarted = true;
     if (!m_options.platformEndpoint.empty()) {
-        const PluginRegistrationClient client(
-            {m_options.platformEndpoint, static_cast<int>(m_options.registrationTimeout.count())}
+        auto transport = PreparePluginRegistration(
+            {m_options.platformEndpoint, static_cast<int>(m_options.registrationTimeout.count())},
+            {status.instanceId, m_options.advertiseEndpoint, status.instanceName, {status.descriptor, status.policy}}
         );
-        RegistrationTransport transport;
-        const auto endpoint = m_options.advertiseEndpoint;
-        transport.registerPlugin = [client, endpoint, status] {
-            return client.RegisterPlugin(
-                status.descriptor, endpoint, status.instanceId, status.instanceName, status.policy
-            );
-        };
-        transport.heartbeat = [client, endpoint, instanceId = status.instanceId] {
-            return client.PluginHeartbeat(endpoint, instanceId);
-        };
         RegistrationSessionOptions registration;
         registration.heartbeatInterval = m_options.heartbeatInterval;
         registration.initialRetryBackoff = m_options.registrationRetryBackoff;

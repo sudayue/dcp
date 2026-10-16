@@ -29,8 +29,8 @@ inline PluginCapabilities EnabledCapabilities(const PluginDefinition& definition
 template <typename TCommand>
 TCommand EnabledRegistration(TCommand command)
 {
-    if (!command.policy) {
-        command.policy = EnabledCapabilities(command.descriptor);
+    if (command.advertisement.capabilities.maxLiveSessions == 0) {
+        command.advertisement.capabilities = EnabledCapabilities(command.advertisement.definition);
     }
     return command;
 }

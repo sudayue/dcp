@@ -63,7 +63,7 @@ class PluginDirectory
 public:
     explicit PluginDirectory(PluginDirectoryOptions options = {});
 
-    RegisterResult RegisterPlugin(const node_execution::RegisterPluginCommand& command);
+    RegisterResult RegisterPlugin(PluginInstanceAdvertisement command);
     bool Touch(const node_execution::RuntimeToken& expected);
 
     std::optional<node_execution::PluginRemoved> Remove(

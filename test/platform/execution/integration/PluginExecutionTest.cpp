@@ -314,14 +314,16 @@ TEST_F(PluginExecutionTest, RegistrationAndHeartbeatUseCompleteVerifiedDescripti
         EXPECT_EQ(instance->descriptor, m_descriptor);
         EXPECT_EQ(instance->instanceName, "echo-node");
     }
-    PluginRegistrationClient client({m_platformEndpoint, 500});
+    const PluginRegistrationClientOptions client{m_platformEndpoint, 500};
     auto forged = m_descriptor;
     forged.operations.front().outputEncoding = PayloadEncoding::kJson;
-    EXPECT_FALSE(client
-                     .RegisterPlugin(
-                         test::Definition(forged), m_pluginEndpoint, m_pluginId, "echo-node",
-                         dcp::test::EnabledCapabilities(forged)
-                     )
+    EXPECT_FALSE(PreparePluginRegistration(
+                     client, {m_pluginId,
+                              m_pluginEndpoint,
+                              "echo-node",
+                              {test::Definition(forged), dcp::test::EnabledCapabilities(forged)}}
+    )
+                     .registerPlugin()
                      .accepted);
     EXPECT_EQ(m_directory->Count(), 1U);
 }
@@ -404,8 +406,14 @@ TEST_F(PluginExecutionTest, OldFailureAndHeartbeatCannotAffectRestartedInstanceA
     }
     m_pluginId = status->instanceId;
     EXPECT_NE(m_pluginId, oldInstance);
-    PluginRegistrationClient registration({m_platformEndpoint, 500});
-    EXPECT_FALSE(registration.PluginHeartbeat(m_pluginEndpoint, oldInstance).accepted);
+    const PluginRegistrationClientOptions registration{m_platformEndpoint, 500};
+    EXPECT_FALSE(PreparePluginRegistration(
+                     registration,
+                     {oldInstance, m_pluginEndpoint, "续租测试", {m_descriptor, test::EnabledCapabilities(m_descriptor)}
+                     }
+    )
+                     .heartbeat()
+                     .accepted);
     auto stale = Invocation("{}");
     stale.binding.pluginInstanceId = oldInstance;
     const auto rejected = Execute(stale);

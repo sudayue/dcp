@@ -7,18 +7,17 @@
 
 #include <algorithm>
 #include <limits>
+#include <stdexcept>
 #include <utility>
 
 namespace dcp {
 namespace {
 // 已由实例 UUID 索引定位；登记一致性只比较冻结信息，不包含心跳或在途数量。
-bool MatchesRegistration(
-    const node_execution::PluginInstance& instance, const node_execution::RegisterPluginCommand& command,
-    const PluginCapabilities& policy
-)
+bool MatchesRegistration(const node_execution::PluginInstance& instance, const PluginInstanceAdvertisement& command)
 {
     return instance.rpcEndpoint == command.rpcEndpoint && instance.instanceName == command.instanceName &&
-           instance.descriptor == command.descriptor && instance.policy == policy;
+           instance.descriptor == command.advertisement.definition &&
+           instance.policy == command.advertisement.capabilities;
 }
 }  // namespace
 
@@ -35,26 +34,26 @@ bool RegisterResult::IsChanged() const
 PluginCatalog::PluginCatalog(PluginCatalogOptions options)
     : m_options(std::move(options))
 {
+    if (m_options.maxInputSize == 0) {
+        throw std::invalid_argument("插件目录输入上限必须为正");
+    }
 }
 
-RegisterResult PluginCatalog::RegisterPlugin(
-    const node_execution::RegisterPluginCommand& command, node_execution::TimePoint now
-)
+RegisterResult PluginCatalog::RegisterPlugin(PluginInstanceAdvertisement command, node_execution::TimePoint now)
 {
-    if (!command.policy) {
-        return {RegisterStatus::kInvalid, "登记必须交付明确实例能力", {}};
-    }
-    PluginAdvertisement advertisement{command.descriptor, *command.policy};
-    if (const auto error = advertisement.Validate()) {
+    if (const auto error = command.advertisement.Validate()) {
         return {RegisterStatus::kInvalid, *error, {}};
     }
     if (command.instanceId.empty() || command.rpcEndpoint.empty() || command.instanceName.empty()) {
         return {RegisterStatus::kInvalid, "实例标识、端点或展示名称为空", {}};
     }
-    auto policy = std::move(advertisement.capabilities);
+    // 完整原声明先校验，随后仅收紧实际输入能力，不能用钳制掩盖越界声明。
+    for (auto& capability : command.advertisement.capabilities.enabledOperations) {
+        capability.maxInputSize = std::min(capability.maxInputSize, m_options.maxInputSize);
+    }
     const auto existing = m_instances.find(command.instanceId);
     if (existing != m_instances.end()) {
-        if (!MatchesRegistration(existing->second, command, policy)) {
+        if (!MatchesRegistration(existing->second, command)) {
             return {RegisterStatus::kConflict, "同一实例不能更换发布描述、容量或端点", existing->second};
         }
         if (existing->second.heartbeatDeadline > now) {
@@ -69,11 +68,11 @@ RegisterResult PluginCatalog::RegisterPlugin(
             continue;
         }
         const auto& descriptor = instance.descriptor;
-        if (descriptor.release.pluginId == command.descriptor.release.pluginId &&
-            ComparePluginVersions(descriptor.release.version, command.descriptor.release.version) == 0 &&
-            (descriptor.release.version != command.descriptor.release.version ||
-             descriptor.release.packageDigest != command.descriptor.release.packageDigest ||
-             descriptor.operations != command.descriptor.operations)) {
+        if (descriptor.release.pluginId == command.advertisement.definition.release.pluginId &&
+            ComparePluginVersions(descriptor.release.version, command.advertisement.definition.release.version) == 0 &&
+            (descriptor.release.version != command.advertisement.definition.release.version ||
+             descriptor.release.packageDigest != command.advertisement.definition.release.packageDigest ||
+             descriptor.operations != command.advertisement.definition.operations)) {
             return {RegisterStatus::kConflict, "同语义版本的发布文本、内容摘要或业务合同不一致", {}};
         }
         if (instance.rpcEndpoint == command.rpcEndpoint) {
@@ -81,7 +80,7 @@ RegisterResult PluginCatalog::RegisterPlugin(
             if (existing != m_instances.end()) {
                 return {RegisterStatus::kConflict, "过期实例端点已由新实例占用", {}};
             }
-            if (descriptor.release.pluginId != command.descriptor.release.pluginId) {
+            if (descriptor.release.pluginId != command.advertisement.definition.release.pluginId) {
                 return {RegisterStatus::kConflict, "端点已由其他插件占用", {}};
             }
             replaced = node_execution::PluginRemoved{instance, node_execution::PluginRemovalReason::kRuntimeReplaced};
@@ -91,20 +90,19 @@ RegisterResult PluginCatalog::RegisterPlugin(
         existing->second.heartbeatDeadline = now + m_options.heartbeatTimeout;
         return {RegisterStatus::kIdempotent, "幂等重复注册", existing->second};
     }
-    node_execution::PluginInstance instance;
-    instance.descriptor = std::move(advertisement.definition);
-    instance.policy = std::move(policy);
-    instance.instanceId = command.instanceId;
-    instance.instanceName = command.instanceName;
-    instance.rpcEndpoint = command.rpcEndpoint;
-    instance.heartbeatDeadline = now + m_options.heartbeatTimeout;
     const auto retired = m_retiredInstances.find(command.instanceId);
+    if (retired != m_retiredInstances.end() && !MatchesRegistration(retired->second, command)) {
+        return {RegisterStatus::kConflict, "未排空的同一进程不能更换冻结实例能力", retired->second};
+    }
+    node_execution::PluginInstance instance;
+    instance.descriptor = std::move(command.advertisement.definition);
+    instance.policy = std::move(command.advertisement.capabilities);
+    instance.instanceId = std::move(command.instanceId);
+    instance.instanceName = std::move(command.instanceName);
+    instance.rpcEndpoint = std::move(command.rpcEndpoint);
+    instance.heartbeatDeadline = now + m_options.heartbeatTimeout;
     if (retired != m_retiredInstances.end()) {
-        const auto& previous = retired->second;
-        if (!MatchesRegistration(previous, command, instance.policy)) {
-            return {RegisterStatus::kConflict, "未排空的同一进程不能更换冻结实例能力", previous};
-        }
-        instance.activeInvocations = previous.activeInvocations;
+        instance.activeInvocations = retired->second.activeInvocations;
     }
     return CommitRegistration(std::move(instance), std::move(replaced));
 }

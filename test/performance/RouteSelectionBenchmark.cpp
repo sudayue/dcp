@@ -22,10 +22,10 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-dcp::node_execution::RegisterPluginCommand MakeCommand(std::size_t instanceNumber, std::int64_t pluginId)
+dcp::PluginInstanceAdvertisement MakeCommand(std::size_t instanceNumber, std::int64_t pluginId)
 {
-    dcp::node_execution::RegisterPluginCommand command;
-    command.descriptor = dcp::test::TestDescriptor("benchmark.model." + std::to_string(pluginId));
+    dcp::PluginInstanceAdvertisement command;
+    command.advertisement.definition = dcp::test::TestDescriptor("benchmark.model." + std::to_string(pluginId));
     command.instanceId = "instance-" + std::to_string(instanceNumber);
     command.instanceName = "路由基准-" + std::to_string(instanceNumber);
     command.rpcEndpoint = "127.0.0.1:" + std::to_string(10000 + instanceNumber);

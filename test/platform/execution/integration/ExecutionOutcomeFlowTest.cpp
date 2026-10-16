@@ -171,11 +171,15 @@ protected:
         ASSERT_EQ(m_pluginServer.AddService(m_plugin.rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE), 0);
         ASSERT_EQ(m_pluginServer.Start("127.0.0.1:0", nullptr), 0);
         const auto endpoint = "127.0.0.1:" + std::to_string(m_pluginServer.listen_address().port);
-        PluginRegistrationClient registration({worker.rpcEndpoint, 1000});
-        const auto registered = registration.RegisterPlugin(
-            test::Definition(m_plugin.descriptor), endpoint, m_plugin.instanceId, "failure-test",
-            dcp::test::EnabledCapabilities(m_plugin.descriptor)
-        );
+        const PluginRegistrationClientOptions registration{worker.rpcEndpoint, 1000};
+        const auto registered =
+            PreparePluginRegistration(
+                registration,
+                {m_plugin.instanceId,
+                 endpoint,
+                 "failure-test",
+                 {test::Definition(m_plugin.descriptor), dcp::test::EnabledCapabilities(m_plugin.descriptor)}}
+            ).registerPlugin();
         ASSERT_TRUE(registered.accepted) << registered.message;
         ASSERT_TRUE(WaitDirectory(200));
         plugin::PluginTaskSubscriptionOptions subscription;

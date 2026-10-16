@@ -226,22 +226,30 @@ TEST(ExecutionCodecTest, PublicationUsesSharedDefinitionAndRetiresSourceFields)
         {{"solve", PayloadEncoding::kJson, PayloadEncoding::kJson}},
         {}
     };
-    common::v10::PluginPublication wire;
-    protocol::v10::WritePublication(definition, &wire);
-    const auto* descriptor = wire.GetDescriptor();
+    common::v10::PluginInstanceAdvertisement wire;
+    protocol::v10::WriteInstanceAdvertisement(
+        {Bound().binding.pluginInstanceId,
+         "127.0.0.1:9200",
+         "编解码测试",
+         {definition, {{{definition.operations.front().name, 1, 1}}, 1}}},
+        &wire
+    );
+    const auto* descriptor = wire.plugin().definition().GetDescriptor();
     EXPECT_EQ(descriptor->FindFieldByName("source"), nullptr);
     EXPECT_EQ(descriptor->FindFieldByName("adapter"), nullptr);
     EXPECT_EQ(descriptor->FindFieldByNumber(3), nullptr);
     EXPECT_EQ(descriptor->FindFieldByNumber(4), nullptr);
     std::string error;
-    const auto decoded = protocol::v10::ReadPublication(wire, error);
+    const auto decoded = protocol::v10::ReadInstanceAdvertisement(wire, error);
     ASSERT_TRUE(decoded) << error;
     if (!decoded) {
         return;
     }
-    EXPECT_EQ(*decoded, definition);
-    wire.add_operations()->CopyFrom(wire.operations(0));
-    EXPECT_FALSE(protocol::v10::ReadPublication(wire, error));
+    EXPECT_EQ(decoded->advertisement.definition, definition);
+    wire.mutable_plugin()->mutable_definition()->add_operations()->CopyFrom(wire.plugin().definition().operations(0));
+    const auto duplicate = protocol::v10::ReadInstanceAdvertisement(wire, error);
+    ASSERT_TRUE(duplicate);
+    EXPECT_TRUE(duplicate->advertisement.Validate());
 }
 TEST(ExecutionCodecTest, ChildRequestDoesNotCarryAnExecutionBinding)
 {

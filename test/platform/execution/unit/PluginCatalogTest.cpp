@@ -13,13 +13,13 @@
 
 namespace dcp {
 namespace {
-node_execution::RegisterPluginCommand Command(const std::string& instanceId, const std::string& endpoint)
+PluginInstanceAdvertisement Command(const std::string& instanceId, const std::string& endpoint)
 {
-    node_execution::RegisterPluginCommand command;
+    PluginInstanceAdvertisement command;
     command.instanceId = instanceId;
     command.rpcEndpoint = endpoint;
     command.instanceName = "节点测试";
-    auto& descriptor = command.descriptor;
+    auto& descriptor = command.advertisement.definition;
     descriptor.release.pluginId = "test.echo";
     descriptor.displayName = "测试能力";
     descriptor.release.version = "1.0";
@@ -30,9 +30,9 @@ node_execution::RegisterPluginCommand Command(const std::string& instanceId, con
     return command;
 }
 
-PluginSelection Selection(const node_execution::RegisterPluginCommand& command)
+PluginSelection Selection(const PluginInstanceAdvertisement& command)
 {
-    const auto& descriptor = command.descriptor;
+    const auto& descriptor = command.advertisement.definition;
     return {{descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest}, "echo.copy"};
 }
 
@@ -42,9 +42,9 @@ TEST(PluginReleaseCatalog, DifferentInstanceCapacityAndDisplayNamesDoNotConflict
     const node_execution::TimePoint now{};
     auto first = Command("first", "127.0.0.1:1");
     auto second = Command("second", "127.0.0.1:2");
-    second.descriptor.limits.maxRunning = 2;
-    second.descriptor.limits.maxInputSize = 16;
-    second.descriptor.displayName = "可变展示名";
+    second.advertisement.definition.limits.maxRunning = 2;
+    second.advertisement.definition.limits.maxInputSize = 16;
+    second.advertisement.definition.displayName = "可变展示名";
     ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(first), now).IsSuccess());
     ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(second), now).IsSuccess());
     EXPECT_EQ(catalog.Count(now), 2U);
@@ -52,7 +52,7 @@ TEST(PluginReleaseCatalog, DifferentInstanceCapacityAndDisplayNamesDoNotConflict
     ASSERT_TRUE(selected);
     if (selected) {
         EXPECT_EQ(selected->instanceId, "first");
-        EXPECT_EQ(selected->descriptor.release.packageDigest, first.descriptor.release.packageDigest);
+        EXPECT_EQ(selected->descriptor.release.packageDigest, first.advertisement.definition.release.packageDigest);
     }
 }
 
@@ -64,7 +64,7 @@ TEST(PluginReleaseCatalog, EquivalentVersionTextConflictPreservesOriginalCapacit
     auto second = Command("second", "127.0.0.1:2");
     ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(first), now).IsSuccess());
     for (const auto* version : {"1.0.0", "v1.0", "1.0+build"}) {
-        second.descriptor.release.version = version;
+        second.advertisement.definition.release.version = version;
         EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(second), now).status, RegisterStatus::kConflict);
         EXPECT_EQ(catalog.Count(now), 1U);
     }
@@ -73,7 +73,7 @@ TEST(PluginReleaseCatalog, EquivalentVersionTextConflictPreservesOriginalCapacit
     if (reserved) {
         catalog.Release(*reserved);
     }
-    second.descriptor.release.version = first.descriptor.release.version;
+    second.advertisement.definition.release.version = first.advertisement.definition.release.version;
     EXPECT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(second), now).IsSuccess());
     EXPECT_EQ(catalog.Count(now), 2U);
 }
@@ -107,12 +107,12 @@ TEST(PluginReleaseCatalog, EnabledSubsetsRouteWithoutChangingCompleteRelease)
     PluginCatalog catalog;
     const node_execution::TimePoint now{};
     auto first = Command("first", "127.0.0.1:1");
-    first.descriptor.operations.push_back({"echo.other", PayloadEncoding::kJson, PayloadEncoding::kJson});
-    first.policy = PluginCapabilities{{{"echo.copy", 16, 32}}, 1};
+    first.advertisement.definition.operations.push_back({"echo.other", PayloadEncoding::kJson, PayloadEncoding::kJson});
+    first.advertisement.capabilities = PluginCapabilities{{{"echo.copy", 16, 32}}, 1};
     auto second = first;
     second.instanceId = "second";
     second.rpcEndpoint = "127.0.0.1:2";
-    second.policy = PluginCapabilities{{{"echo.other", 64, 128}}, 2};
+    second.advertisement.capabilities = PluginCapabilities{{{"echo.other", 64, 128}}, 2};
     ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(first), now).IsSuccess());
     ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(second), now).IsSuccess());
     EXPECT_FALSE(catalog.Reserve(Selection(first), 17, 32, now));
@@ -133,7 +133,7 @@ TEST(PluginReleaseCatalog, EnabledSubsetsRouteWithoutChangingCompleteRelease)
     }
     EXPECT_EQ(otherTarget->instanceId, "second");
     auto changed = first;
-    changed.policy->enabledOperations.front().maxInputSize = 8;
+    changed.advertisement.capabilities.enabledOperations.front().maxInputSize = 8;
     EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(changed), now).status, RegisterStatus::kConflict);
 }
 
@@ -144,14 +144,14 @@ TEST(PluginReleaseCatalog, SameVersionDifferentContentOrContractConflictsButOthe
     const auto first = Command("first", "127.0.0.1:1");
     ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(first), now).IsSuccess());
     auto changed = Command("second", "127.0.0.1:2");
-    changed.descriptor.release.packageDigest.assign(64, 'b');
+    changed.advertisement.definition.release.packageDigest.assign(64, 'b');
     EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(changed), now).status, RegisterStatus::kConflict);
     changed = Command("second", "127.0.0.1:2");
-    changed.descriptor.operations.front().outputEncoding = PayloadEncoding::kProtobuf;
+    changed.advertisement.definition.operations.front().outputEncoding = PayloadEncoding::kProtobuf;
     EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(changed), now).status, RegisterStatus::kConflict);
     changed = Command("second", "127.0.0.1:2");
-    changed.descriptor.release.version = "2.0";
-    changed.descriptor.release.packageDigest.assign(64, 'b');
+    changed.advertisement.definition.release.version = "2.0";
+    changed.advertisement.definition.release.packageDigest.assign(64, 'b');
     ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(changed), now).IsSuccess());
     const auto selected = catalog.Reserve(Selection(changed), 1, 1, now);
     ASSERT_TRUE(selected);
@@ -188,7 +188,7 @@ TEST(PluginReleaseCatalog, SameProcessReregistrationKeepsOutstandingCapacity)
     const node_execution::TimePoint now{};
     auto command = Command("first", "127.0.0.1:1");
     const PluginCapabilities policy{{{"echo.copy", 1024, 4096}}, 1};
-    command.policy = policy;
+    command.advertisement.capabilities = policy;
     ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(command), now).IsSuccess());
     const auto held = catalog.Reserve(Selection(command), 1, 1, now);
     ASSERT_TRUE(held);
@@ -209,7 +209,7 @@ TEST(PluginReleaseCatalog, SameProcessReregistrationKeepsOutstandingCapacity)
     changed = command;
     auto changedPolicy = policy;
     changedPolicy.enabledOperations.front().maxInputSize = 512;
-    changed.policy = std::move(changedPolicy);
+    changed.advertisement.capabilities = std::move(changedPolicy);
     EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(changed), now).status, RegisterStatus::kConflict);
     ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(command), now).IsSuccess());
     EXPECT_FALSE(catalog.Reserve(Selection(command), 1, 1, now));
@@ -247,11 +247,11 @@ TEST(PluginReleaseCatalog, ExpiredReregistrationRechecksOnlineReleaseConflicts)
 {
     const auto first = Command("first", "127.0.0.1:1");
     auto versionConflict = Command("version-conflict", "127.0.0.1:2");
-    versionConflict.descriptor.release.version = "1.0.0";
+    versionConflict.advertisement.definition.release.version = "1.0.0";
     auto digestConflict = Command("digest-conflict", "127.0.0.1:2");
-    digestConflict.descriptor.release.packageDigest.assign(64, 'b');
+    digestConflict.advertisement.definition.release.packageDigest.assign(64, 'b');
     auto operationConflict = Command("operation-conflict", "127.0.0.1:2");
-    operationConflict.descriptor.operations.front().outputEncoding = PayloadEncoding::kProtobuf;
+    operationConflict.advertisement.definition.operations.front().outputEncoding = PayloadEncoding::kProtobuf;
     const node_execution::TimePoint now{};
     const auto expired = now + std::chrono::milliseconds(20);
     for (const auto& second : {versionConflict, digestConflict, operationConflict}) {
@@ -304,7 +304,7 @@ TEST(PluginReleaseCatalog, ExpiredReregistrationWithoutConflictKeepsOutstandingC
     const node_execution::TimePoint now{};
     const auto expired = now + std::chrono::milliseconds(20);
     auto command = Command("first", "127.0.0.1:1");
-    command.policy = PluginCapabilities{{{"echo.copy", 1024, 4096}}, 1};
+    command.advertisement.capabilities = PluginCapabilities{{{"echo.copy", 1024, 4096}}, 1};
     ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(command), now).IsSuccess());
     const auto held = catalog.Reserve(Selection(command), 1, 1, now);
     if (!held) {
@@ -333,12 +333,12 @@ TEST(PluginReleaseCatalog, DuplicateInstanceCannotChangeCapacityOrEndpointAndOth
     auto command = Command("first", "127.0.0.1:1");
     ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(command), now).IsSuccess());
     EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(command), now).status, RegisterStatus::kIdempotent);
-    command.descriptor.limits.maxRunning = 2;
+    command.advertisement.definition.limits.maxRunning = 2;
     EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(command), now).status, RegisterStatus::kConflict);
     command = Command("first", "127.0.0.1:2");
     EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(command), now).status, RegisterStatus::kConflict);
     command = Command("second", "127.0.0.1:1");
-    command.descriptor.release.pluginId = "test.other";
+    command.advertisement.definition.release.pluginId = "test.other";
     EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(command), now).status, RegisterStatus::kConflict);
 }
 
@@ -374,10 +374,10 @@ TEST(PluginReleaseCatalog, ReservationsFollowHeterogeneousCapacityAndFenceLateRe
     const node_execution::TimePoint now{};
     auto first = Command("first", "127.0.0.1:1");
     auto second = Command("second", "127.0.0.1:2");
-    first.descriptor.limits.maxRunning = 1;
-    first.descriptor.limits.maxQueued = 0;
-    second.descriptor.limits.maxRunning = 3;
-    second.descriptor.limits.maxQueued = 0;
+    first.advertisement.definition.limits.maxRunning = 1;
+    first.advertisement.definition.limits.maxQueued = 0;
+    second.advertisement.definition.limits.maxRunning = 3;
+    second.advertisement.definition.limits.maxQueued = 0;
     ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(first), now).IsSuccess());
     ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(second), now).IsSuccess());
     std::vector<node_execution::PluginTarget> targets;
@@ -397,7 +397,7 @@ TEST(PluginReleaseCatalog, ReservationsFollowHeterogeneousCapacityAndFenceLateRe
         EXPECT_EQ(available->instanceId, first.instanceId);
     }
     auto replacement = Command("replacement", first.rpcEndpoint);
-    replacement.descriptor.limits = first.descriptor.limits;
+    replacement.advertisement.definition.limits = first.advertisement.definition.limits;
     ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(replacement), now).IsSuccess());
     ASSERT_TRUE(catalog.Reserve(Selection(first), 1, 1, now));
     catalog.Release({first.instanceId, first.rpcEndpoint});

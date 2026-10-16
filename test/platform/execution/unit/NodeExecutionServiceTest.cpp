@@ -56,11 +56,11 @@ class TaskServiceLifecycleTest : public ::testing::Test
 protected:
     void SetUp() override
     {
-        node_execution::RegisterPluginCommand registration;
+        PluginInstanceAdvertisement registration;
         registration.instanceId = test::kTestInstanceId;
         registration.instanceName = "生命周期测试";
         registration.rpcEndpoint = "127.0.0.1:9201";
-        registration.descriptor = test::TestDescriptor();
+        registration.advertisement.definition = test::TestDescriptor();
         ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(registration)).IsSuccess());
         m_taskId = GenerateUuidV4();
         m_nodeId = GenerateUuidV4();
@@ -327,8 +327,8 @@ TEST(ExecutionObservationTest, OneBlockedPluginDoesNotOccupyAllObservationWorker
     PluginDirectory directory;
     const auto slowId = GenerateUuidV4();
     const auto fastId = GenerateUuidV4();
-    auto command = node_execution::RegisterPluginCommand{};
-    command.descriptor = test::TestDescriptor();
+    auto command = PluginInstanceAdvertisement{};
+    command.advertisement.definition = test::TestDescriptor();
     command.instanceId = slowId;
     command.instanceName = "慢实例";
     command.rpcEndpoint = "127.0.0.1:9201";
@@ -452,9 +452,9 @@ protected:
         m_registration.instanceId = test::kTestInstanceId;
         m_registration.instanceName = "订阅实例";
         m_registration.rpcEndpoint = "127.0.0.1:9201";
-        m_registration.descriptor = test::TestDescriptor();
-        m_registration.descriptor.limits.maxRunning = 8;
-        m_registration.descriptor.limits.maxQueued = 8;
+        m_registration.advertisement.definition = test::TestDescriptor();
+        m_registration.advertisement.definition.limits.maxRunning = 8;
+        m_registration.advertisement.definition.limits.maxQueued = 8;
         ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(m_registration)).IsSuccess());
         m_tasks.ConfigureTasks(
             m_node, [this] { return m_control; },
@@ -521,7 +521,7 @@ protected:
     PluginDirectory m_directory;
     PluginService m_plugins{{}, m_directory};
     NodeExecutionService m_tasks{{8, 8, 16, std::chrono::milliseconds(50)}, m_plugins};
-    node_execution::RegisterPluginCommand m_registration;
+    PluginInstanceAdvertisement m_registration;
     std::vector<std::shared_ptr<NodeExecutionService::Task>> m_owned;
     std::string m_node = GenerateUuidV4();
     std::string m_control = GenerateUuidV4();

@@ -243,15 +243,17 @@ protected:
         const std::string& endpoint = "127.0.0.1:9200"
     )
     {
-        node_execution::RegisterPluginCommand command;
-        command.descriptor.release.pluginId = "test.model";
-        command.descriptor.displayName = "Bellhop 声场模型";
-        command.descriptor.release.version = "1.0";
-        command.descriptor.release.packageDigest.assign(64, 'a');
-        command.descriptor.operations = {{"model.calculate", PayloadEncoding::kJson, PayloadEncoding::kJson}};
+        PluginInstanceAdvertisement command;
+        command.advertisement.definition.release.pluginId = "test.model";
+        command.advertisement.definition.displayName = "Bellhop 声场模型";
+        command.advertisement.definition.release.version = "1.0";
+        command.advertisement.definition.release.packageDigest.assign(64, 'a');
+        command.advertisement.definition.operations = {
+            {"model.calculate", PayloadEncoding::kJson, PayloadEncoding::kJson}
+        };
         command.instanceName = "模型实例";
-        command.descriptor.limits.maxInputSize = inputSize;
-        command.descriptor.limits.maxResultSize = resultSize;
+        command.advertisement.definition.limits.maxInputSize = inputSize;
+        command.advertisement.definition.limits.maxResultSize = resultSize;
         command.instanceId = instanceId;
         command.rpcEndpoint = endpoint;
         ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());

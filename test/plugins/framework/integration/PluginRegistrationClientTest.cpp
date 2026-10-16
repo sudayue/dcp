@@ -98,12 +98,19 @@ TEST(PluginRegistrationClientTest, RegisterSendsExactReleaseOperationCapacityAnd
     RegistrationServiceFake service;
     RegistrationServer server;
     ASSERT_TRUE(server.Start(&service));
-    PluginRegistrationClient client({server.Endpoint(), 1000});
+    const PluginRegistrationClientOptions client{server.Endpoint(), 1000};
 
-    const auto result = client.RegisterPlugin(
-        MakePluginDefinition(), "127.0.0.1:9200", "123e4567-e89b-42d3-a456-426614174000", "bellhop-1",
-        dcp::test::EnabledCapabilities(MakePluginDefinition())
-    );
+    auto instance = PluginInstanceAdvertisement{
+        "123e4567-e89b-42d3-a456-426614174000",
+        "127.0.0.1:9200",
+        "bellhop-1",
+        {MakePluginDefinition(), test::EnabledCapabilities(MakePluginDefinition())}
+    };
+    const auto transport = PreparePluginRegistration(client, instance);
+    instance.instanceName = "原值已改变";
+    instance.advertisement.definition.release.packageDigest.assign(64, 'b');
+    const auto result = transport.registerPlugin();
+    ASSERT_TRUE(transport.registerPlugin().accepted);
 
     ASSERT_TRUE(result.transportSucceeded);
     EXPECT_TRUE(result.accepted);
@@ -116,7 +123,7 @@ TEST(PluginRegistrationClientTest, RegisterSendsExactReleaseOperationCapacityAnd
     EXPECT_EQ(service.lastRegisterRequest.plugin().definition().limits().max_running(), 1);
     ASSERT_EQ(service.lastRegisterRequest.plugin().enabled_operations_size(), 1);
     EXPECT_EQ(service.lastRegisterRequest.instance_name(), "bellhop-1");
-    EXPECT_EQ(service.registerCalls, 1);
+    EXPECT_EQ(service.registerCalls, 2);
     EXPECT_EQ(service.lastRegisterRequest.endpoint(), "127.0.0.1:9200");
     EXPECT_EQ(service.lastRegisterRequest.instance_id(), "123e4567-e89b-42d3-a456-426614174000");
 }
@@ -127,9 +134,14 @@ TEST(PluginRegistrationClientTest, HeartbeatReturnsRegisteredState)
     service.heartbeatRegistered = false;
     RegistrationServer server;
     ASSERT_TRUE(server.Start(&service));
-    PluginRegistrationClient client({server.Endpoint(), 1000});
+    const PluginRegistrationClientOptions client{server.Endpoint(), 1000};
 
-    const auto result = client.PluginHeartbeat("127.0.0.1:9200", "123e4567-e89b-42d3-a456-426614174000");
+    const auto result = PreparePluginRegistration(
+                            client, {"123e4567-e89b-42d3-a456-426614174000",
+                                     "127.0.0.1:9200",
+                                     "续租测试",
+                                     {MakePluginDefinition(), test::EnabledCapabilities(MakePluginDefinition())}}
+    ).heartbeat();
 
     ASSERT_TRUE(result.transportSucceeded);
     EXPECT_FALSE(result.accepted);
@@ -144,12 +156,14 @@ TEST(PluginRegistrationClientTest, PeerRejectionKeepsTransportSuccess)
     service.registerMessage = "相同实例的冻结声明发生变化";
     RegistrationServer server;
     ASSERT_TRUE(server.Start(&service));
-    PluginRegistrationClient client({server.Endpoint(), 1000});
+    const PluginRegistrationClientOptions client{server.Endpoint(), 1000};
 
-    const auto result = client.RegisterPlugin(
-        MakePluginDefinition(), "127.0.0.1:9200", "123e4567-e89b-42d3-a456-426614174000", "bellhop-1",
-        dcp::test::EnabledCapabilities(MakePluginDefinition())
-    );
+    const auto result = PreparePluginRegistration(
+                            client, {"123e4567-e89b-42d3-a456-426614174000",
+                                     "127.0.0.1:9200",
+                                     "bellhop-1",
+                                     {MakePluginDefinition(), dcp::test::EnabledCapabilities(MakePluginDefinition())}}
+    ).registerPlugin();
 
     EXPECT_TRUE(result.transportSucceeded);
     EXPECT_FALSE(result.accepted);
@@ -158,12 +172,14 @@ TEST(PluginRegistrationClientTest, PeerRejectionKeepsTransportSuccess)
 
 TEST(PluginRegistrationClientTest, TransportFailureIsDistinctFromPeerRejection)
 {
-    PluginRegistrationClient client({"127.0.0.1:1", 10});
+    const PluginRegistrationClientOptions client{"127.0.0.1:1", 10};
 
-    const auto result = client.RegisterPlugin(
-        MakePluginDefinition(), "127.0.0.1:9200", "123e4567-e89b-42d3-a456-426614174000", "bellhop-1",
-        dcp::test::EnabledCapabilities(MakePluginDefinition())
-    );
+    const auto result = PreparePluginRegistration(
+                            client, {"123e4567-e89b-42d3-a456-426614174000",
+                                     "127.0.0.1:9200",
+                                     "bellhop-1",
+                                     {MakePluginDefinition(), dcp::test::EnabledCapabilities(MakePluginDefinition())}}
+    ).registerPlugin();
 
     EXPECT_FALSE(result.transportSucceeded);
     EXPECT_FALSE(result.accepted);
@@ -183,26 +199,23 @@ TEST(PluginRegistrationClientTest, InvalidInputDoesNotDispatchControlRequests)
     RegistrationServiceFake service;
     RegistrationServer server;
     ASSERT_TRUE(server.Start(&service));
-    PluginRegistrationClient client({server.Endpoint(), 1000});
-    auto descriptor = MakePluginDefinition();
-    descriptor.release.packageDigest = "unbound";
-    EXPECT_FALSE(client
-                     .RegisterPlugin(
-                         descriptor, "127.0.0.1:9200", "123e4567-e89b-42d3-a456-426614174000", "bellhop-1",
-                         dcp::test::EnabledCapabilities(descriptor)
-                     )
-                     .transportSucceeded);
-    EXPECT_FALSE(client
-                     .RegisterPlugin(
-                         MakePluginDefinition(), "127.0.0.1:0", "123e4567-e89b-42d3-a456-426614174000", "bellhop-1",
-                         dcp::test::EnabledCapabilities(MakePluginDefinition())
-                     )
-                     .transportSucceeded);
-    EXPECT_FALSE(client.PluginHeartbeat("127.0.0.1:9200", "wrong-instance").transportSucceeded);
+    const PluginRegistrationClientOptions client{server.Endpoint(), 1000};
+    auto invalid = PluginInstanceAdvertisement{
+        "123e4567-e89b-42d3-a456-426614174000",
+        "127.0.0.1:9200",
+        "测试实例",
+        {MakePluginDefinition(), test::EnabledCapabilities(MakePluginDefinition())}
+    };
+    invalid.advertisement.definition.release.packageDigest = "unbound";
+    EXPECT_THROW(PreparePluginRegistration(client, invalid), std::invalid_argument);
+    invalid.advertisement.definition = MakePluginDefinition();
+    invalid.rpcEndpoint = "127.0.0.1:0";
+    EXPECT_THROW(PreparePluginRegistration(client, invalid), std::invalid_argument);
+    invalid.rpcEndpoint = "127.0.0.1:9200";
+    invalid.instanceId = "wrong-instance";
+    EXPECT_THROW(PreparePluginRegistration(client, invalid), std::invalid_argument);
     EXPECT_EQ(service.registerCalls, 0);
-    EXPECT_THROW(
-        PluginRegistrationClient((PluginRegistrationClientOptions{server.Endpoint(), 0})), std::invalid_argument
-    );
+    EXPECT_THROW(PreparePluginRegistration({server.Endpoint(), 0}, invalid), std::invalid_argument);
 }
 
 }  // namespace

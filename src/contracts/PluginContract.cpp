@@ -240,7 +240,7 @@ bool PluginDefinition::Supports(
     );
 }
 
-bool PluginDefinition::HasSameDefinition(const PluginDefinition& other) const noexcept
+bool PluginDefinition::HasSameReleaseContract(const PluginDefinition& other) const noexcept
 {
     return release == other.release && operations == other.operations;
 }

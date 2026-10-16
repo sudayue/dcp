@@ -9,7 +9,7 @@ Platform、插件、通信适配共享同一份业务值，按完整功能集中
 
 PluginDefinition 由 release、displayName、operations、limits 组成；PluginAdvertisement 组合定义与
 PluginCapabilities。宿主、平台及 Codec 直接使用这些值，不另建同形描述或字段快照。
-共同 Validate、完整相等和能力匹配只在这里维护；完整相等包含展示与容量，HasSameDefinition
+共同 Validate、完整相等和能力匹配只在这里维护；完整相等包含展示与容量，HasSameReleaseContract
 只比较发布身份和有序操作合同。目录租约、路由、负载、授权及冲突处理由业务服务维护。
 来源分类已删除；adapter 仅用于静态身份和具体加载，不进入公共合同、RPC、HTTP 或运维投影。
 

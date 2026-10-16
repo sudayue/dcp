@@ -40,7 +40,7 @@ std::shared_ptr<const std::vector<std::string>> PluginRegistrationRpc::AllowedHo
     return m_endpointPolicy->hosts;
 }
 
-std::optional<node_execution::RegisterPluginCommand> PluginRegistrationRpc::Decode(
+std::optional<PluginInstanceAdvertisement> PluginRegistrationRpc::Decode(
     const common::v10::PluginInstanceAdvertisement& request, std::string& error
 ) const
 {
@@ -52,13 +52,7 @@ std::optional<node_execution::RegisterPluginCommand> PluginRegistrationRpc::Deco
         error = "插件实例端点未在允许范围内";
         return std::nullopt;
     }
-    node_execution::RegisterPluginCommand command;
-    command.descriptor = std::move(instance->advertisement.definition);
-    command.policy = std::move(instance->advertisement.capabilities);
-    command.instanceId = std::move(instance->instanceId);
-    command.instanceName = std::move(instance->instanceName);
-    command.rpcEndpoint = std::move(instance->rpcEndpoint);
-    return command;
+    return instance;
 }
 
 void PluginRegistrationRpc::RegisterPlugin(
@@ -75,12 +69,12 @@ void PluginRegistrationRpc::RegisterPlugin(
             return;
         }
         std::string error;
-        const auto command = Decode(*request, error);
+        auto command = Decode(*request, error);
         if (!command) {
             response->set_message(error);
             return;
         }
-        const auto result = m_service.RegisterPlugin(*command);
+        const auto result = m_service.RegisterPlugin(std::move(*command));
         response->set_success(result.IsSuccess());
         response->set_message(result.message.substr(0, protocol::v10::kMaxMessageBytes));
     } catch (const std::exception& error) {

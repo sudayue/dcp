@@ -27,16 +27,16 @@ PluginSelection Route(std::string_view value)
     return test::TestSelection("test.model." + suffix);
 }
 
-node_execution::RegisterPluginCommand MakeCommand(
+PluginInstanceAdvertisement MakeCommand(
     const std::string& instanceId, const std::string& endpoint, const std::string& subtype = "acoustic",
     std::int64_t id = 12
 )
 {
-    node_execution::RegisterPluginCommand command;
-    command.descriptor = test::TestDescriptor(
+    PluginInstanceAdvertisement command;
+    command.advertisement.definition = test::TestDescriptor(
         "test.model." + (subtype.empty() ? std::string("default") : subtype) + "." + std::to_string(id)
     );
-    command.descriptor.displayName = "Bellhop 声场模型";
+    command.advertisement.definition.displayName = "Bellhop 声场模型";
     command.instanceName = "测试实例";
     command.instanceId = instanceId;
     command.rpcEndpoint = endpoint;
@@ -60,8 +60,8 @@ TEST(PluginDirectoryTest, ReservationMovesReleaseOnceAndFenceReplacement)
     static_assert(std::is_nothrow_move_assignable_v<PluginReservation>);
     PluginDirectory directory;
     auto command = MakeCommand("old", "127.0.0.1:9200");
-    command.descriptor.limits.maxRunning = 1;
-    command.descriptor.limits.maxQueued = 0;
+    command.advertisement.definition.limits.maxRunning = 1;
+    command.advertisement.definition.limits.maxQueued = 0;
     ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
     {
         auto first = directory.Reserve(Route("model/acoustic/12"), 1, 1);
@@ -90,8 +90,8 @@ TEST(PluginDirectoryTest, MoveAssignmentReleasesPreviousReservationAndUnwindingR
 {
     PluginDirectory directory;
     auto command = MakeCommand("first", "127.0.0.1:9200");
-    command.descriptor.limits.maxRunning = 1;
-    command.descriptor.limits.maxQueued = 0;
+    command.advertisement.definition.limits.maxRunning = 1;
+    command.advertisement.definition.limits.maxQueued = 0;
     ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
     command.instanceId = "second";
     command.rpcEndpoint = "127.0.0.1:9201";
@@ -211,11 +211,11 @@ TEST(PluginDirectoryTest, IncompleteIdentityIsRejected)
 {
     PluginDirectory directory;
     auto command = MakeCommand("instance-a", "127.0.0.1:9200");
-    command.descriptor.displayName.clear();
+    command.advertisement.definition.displayName.clear();
     EXPECT_EQ(RegisterStatus::kInvalid, directory.RegisterPlugin(test::EnabledRegistration(command)).status);
     EXPECT_FALSE(directory.Find("instance-a").has_value());
 
-    command.descriptor.displayName = "Bellhop 声场模型";
+    command.advertisement.definition.displayName = "Bellhop 声场模型";
     ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
 }
 
@@ -403,7 +403,7 @@ TEST(PluginDirectoryTest, SameReleaseDifferentDigestIsRejectedWithoutMutation)
     );
 
     auto conflicting = MakeCommand("instance-b", "127.0.0.1:9201");
-    conflicting.descriptor.release.packageDigest.assign(64, 'b');
+    conflicting.advertisement.definition.release.packageDigest.assign(64, 'b');
     EXPECT_EQ(RegisterStatus::kConflict, directory.RegisterPlugin(test::EnabledRegistration(conflicting)).status);
 
     const auto instance = directory.Find("instance-a");
@@ -507,7 +507,7 @@ TEST(PluginDirectoryTest, AdvertisesAndSelectsOnlyInputsAcceptedByWorkerTranspor
     options.maxInputSize = 16 * 1024 * 1024;
     PluginDirectory directory(options);
     auto command = MakeCommand("instance-a", "127.0.0.1:9200");
-    command.descriptor.limits.maxInputSize = 64 * 1024 * 1024;
+    command.advertisement.definition.limits.maxInputSize = 64 * 1024 * 1024;
     ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
     const auto projection = directory.Capture();
     ASSERT_EQ(projection.plugins.size(), 1U);
@@ -516,6 +516,18 @@ TEST(PluginDirectoryTest, AdvertisesAndSelectsOnlyInputsAcceptedByWorkerTranspor
     EXPECT_TRUE(directory.Reserve(Route("model/acoustic/12"), options.maxInputSize, 1));
     EXPECT_FALSE(directory.Reserve(Route("model/acoustic/12"), options.maxInputSize + 1, 1));
     EXPECT_EQ(directory.RegisterPlugin(test::EnabledRegistration(command)).status, RegisterStatus::kIdempotent);
+}
+
+TEST(PluginDirectoryTest, InputClampCannotHideInvalidCapabilityDeclaration)
+{
+    dcp::PluginDirectoryOptions options;
+    options.maxInputSize = 8;
+    dcp::PluginDirectory directory(options);
+    auto command = dcp::test::EnabledRegistration(MakeCommand("instance-invalid", "127.0.0.1:9200"));
+    command.advertisement.definition.limits.maxInputSize = 16;
+    command.advertisement.capabilities.enabledOperations.front().maxInputSize = 32;
+    EXPECT_EQ(directory.RegisterPlugin(std::move(command)).status, dcp::RegisterStatus::kInvalid);
+    EXPECT_EQ(directory.Count(), 0U);
 }
 
 }  // namespace dcp

@@ -33,7 +33,7 @@ public:
 private:
     struct EndpointPolicy;
     std::shared_ptr<const std::vector<std::string>> AllowedHosts() const;
-    std::optional<node_execution::RegisterPluginCommand> Decode(
+    std::optional<PluginInstanceAdvertisement> Decode(
         const common::v10::PluginInstanceAdvertisement& request, std::string& error
     ) const;
     PluginService& m_service;

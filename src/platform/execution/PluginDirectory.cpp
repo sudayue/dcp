@@ -45,7 +45,7 @@ const node_execution::PluginTarget& PluginReservation::Target() const noexcept
 
 PluginDirectory::PluginDirectory(PluginDirectoryOptions options)
     : m_options(std::move(options))
-    , m_catalog(PluginCatalogOptions{m_options.heartbeatTimeout})
+    , m_catalog(PluginCatalogOptions{m_options.heartbeatTimeout, m_options.maxInputSize})
 {
     if (!m_options.clockNow) {
         m_options.clockNow = [] { return std::chrono::steady_clock::now(); };
@@ -57,21 +57,12 @@ node_execution::TimePoint PluginDirectory::Now() const
     return m_options.clockNow();
 }
 
-RegisterResult PluginDirectory::RegisterPlugin(const node_execution::RegisterPluginCommand& command)
+RegisterResult PluginDirectory::RegisterPlugin(PluginInstanceAdvertisement command)
 {
-    auto effective = command;
-    if (!command.policy) {
-        return {RegisterStatus::kInvalid, "登记必须提供明确实例能力", {}};
-    }
-    const PluginAdvertisement advertisement{command.descriptor, *command.policy};
-    effective.policy = advertisement.capabilities;
-    for (auto& capability : effective.policy->enabledOperations) {
-        capability.maxInputSize = std::min(capability.maxInputSize, m_options.maxInputSize);
-    }
     RegisterResult result;
     {
         std::lock_guard<bthread::Mutex> lock(m_mutex);
-        result = m_catalog.RegisterPlugin(effective, Now());
+        result = m_catalog.RegisterPlugin(std::move(command), Now());
     }
     if (result.IsChanged()) {
         INFOLOG(

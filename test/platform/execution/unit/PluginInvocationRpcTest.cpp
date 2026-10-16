@@ -48,11 +48,13 @@ protected:
              PluginOperationKind::kWorkflow}
         };
         ASSERT_TRUE(m_plugins.Start());
-        ASSERT_TRUE(m_directory
-                        .RegisterPlugin(test::EnabledRegistration(
-                            node_execution::RegisterPluginCommand{m_pluginId, "127.0.0.1:9999", m_descriptor, "测试"}
-                        ))
-                        .IsSuccess());
+        ASSERT_TRUE(
+            m_directory
+                .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
+                    m_pluginId, "127.0.0.1:9999", "测试", {m_descriptor, test::EnabledCapabilities(m_descriptor)}
+                }))
+                .IsSuccess()
+        );
         m_tasks.ConfigureTasks(
             m_nodeId, [this] { return m_controlId; },
             [](execution_contract::ExecutionAuthorization&) -> std::optional<ExecutionOutcome> { return std::nullopt; }
@@ -299,9 +301,9 @@ TEST(TaskMonitorTest, SlowQueriesVisitRecordsBeyondFirstBatchAndRetryStop)
     descriptor.limits.maxQueued = 128;
     descriptor.operations = {{"run", PayloadEncoding::kJson, PayloadEncoding::kJson, PluginOperationKind::kWorkflow}};
     ASSERT_TRUE(directory
-                    .RegisterPlugin(test::EnabledRegistration(
-                        node_execution::RegisterPluginCommand{pluginId, "127.0.0.1:9998", descriptor, "测试"}
-                    ))
+                    .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
+                        pluginId, "127.0.0.1:9998", "测试", {descriptor, test::EnabledCapabilities(descriptor)}
+                    }))
                     .IsSuccess());
     std::vector<std::shared_ptr<NodeExecutionService::Task>> calls;
     PluginService plugins({}, directory);

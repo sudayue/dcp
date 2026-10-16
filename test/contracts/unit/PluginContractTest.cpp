@@ -141,7 +141,7 @@ TEST(PluginContractTest, FullInstanceAdvertisementsIncludeMetadataAndOrderedCapa
     EXPECT_FALSE(updated.front() != original);
     updated.front().instanceName = "更名实例";
     EXPECT_NE(updated, snapshot);
-    EXPECT_TRUE(updated.front().advertisement.definition.HasSameDefinition(definition));
+    EXPECT_TRUE(updated.front().advertisement.definition.HasSameReleaseContract(definition));
     updated = snapshot;
     updated.front().rpcEndpoint = "127.0.0.1:20001";
     EXPECT_NE(updated, snapshot);

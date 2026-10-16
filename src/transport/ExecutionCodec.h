@@ -48,13 +48,10 @@ std::optional<task::v10::TaskDeliveryState> ReadTaskDeliveryResponse(
 );
 
 /** @brief 编码已经建立的共同插件合同，不决定目录准入或实例默认策略。 */
-void WritePublication(const PluginDefinition& publication, common::v10::PluginPublication* output);
-void WriteAdvertisement(const PluginAdvertisement& advertisement, common::v10::PluginAdvertisement* output);
 void WriteInstanceAdvertisement(
     const PluginInstanceAdvertisement& instance, common::v10::PluginInstanceAdvertisement* output
 );
-std::optional<PluginDefinition> ReadPublication(const common::v10::PluginPublication& input, std::string& error);
-std::optional<PluginAdvertisement> ReadAdvertisement(const common::v10::PluginAdvertisement& input, std::string& error);
+/** @brief 校验线格式、枚举、计数及实例身份；完整广告领域规则由登记/报告核心入口校验。 */
 std::optional<PluginInstanceAdvertisement> ReadInstanceAdvertisement(
     const common::v10::PluginInstanceAdvertisement& input, std::string& error
 );

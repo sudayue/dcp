@@ -37,11 +37,11 @@ protected:
         m_db = std::make_unique<RuntimeDb>(RuntimeDbOptions{m_path / "runtime.db", "platform"});
         ASSERT_EQ(m_db->Initialize(getpid()), RuntimeDbInitResult::kReady);
         m_nodes = std::make_unique<NodeService>(NodeServiceOptions{});
-        node_execution::RegisterPluginCommand registration;
+        PluginInstanceAdvertisement registration;
         registration.instanceId = test::kTestInstanceId;
         registration.instanceName = "会话恢复测试";
         registration.rpcEndpoint = "127.0.0.1:9201";
-        registration.descriptor = test::TestDescriptor();
+        registration.advertisement.definition = test::TestDescriptor();
         ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(registration)).IsSuccess());
         NodeSessionPorts ports;
         ports.registerNode =
@@ -119,11 +119,11 @@ TEST_F(NodeSessionTest, RecoveryKeepsSameIdentitySequenceAndBorrowedCapacityWith
 TEST_F(NodeSessionTest, ReportRejectionRecoversRegistrationAndResendsCompleteInstances)
 {
     const auto registrations = m_registrations.load();
-    node_execution::RegisterPluginCommand replacement;
+    PluginInstanceAdvertisement replacement;
     replacement.instanceId = test::kReplacementInstanceId;
     replacement.instanceName = "替换实例";
     replacement.rpcEndpoint = "127.0.0.1:9201";
-    replacement.descriptor = test::TestDescriptor();
+    replacement.advertisement.definition = test::TestDescriptor();
     ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(replacement)).IsSuccess());
     m_dropOnReport = true;
     m_session->NotifyPluginsChanged();

@@ -13,9 +13,14 @@
 
 namespace dcp {
 namespace {
-node_execution::RegisterPluginCommand MakeCommand(const std::string& instanceId, const std::string& endpoint)
+PluginInstanceAdvertisement MakeCommand(const std::string& instanceId, const std::string& endpoint)
 {
-    return {instanceId, endpoint, test::TestDescriptor(), "测试实例"};
+    PluginInstanceAdvertisement command;
+    command.instanceId = instanceId;
+    command.rpcEndpoint = endpoint;
+    command.instanceName = "测试实例";
+    command.advertisement.definition = test::TestDescriptor();
+    return command;
 }
 
 TEST(PluginServiceTest, ReservationKeepsDirectoryAndRemovalCallbackAccessible)
@@ -112,8 +117,8 @@ TEST(PluginServiceTest, ReservationAndComputeCreditReturnAfterTheLastOwner)
     PluginDirectory directory;
     PluginService service({}, directory);
     auto command = MakeCommand("instance-a", "127.0.0.1:9001");
-    command.descriptor.limits.maxRunning = 1;
-    command.descriptor.limits.maxQueued = 0;
+    command.advertisement.definition.limits.maxRunning = 1;
+    command.advertisement.definition.limits.maxQueued = 0;
     ASSERT_TRUE(service.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
     auto reservation = service.ReserveTarget(test::TestSelection(), 1, 1);
     ASSERT_TRUE(reservation);

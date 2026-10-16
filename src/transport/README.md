@@ -89,3 +89,7 @@ Source.resultReceived 表示完整接管合法正文或远端失败，本地合�
 Relay.resultReceived 观察上游合法完整 ACK，returned 仅观察合法成功元数据，不证明完整接管。
 closed 只表示本端真实流关闭，不能证明算法退出。各事件不持有第二份结果正文。
 ObserveDelivery 在握手阶段追加中转观察者，分别隔离异常；完成权只有一次，捕获保持到两个 on_closed 的真实尾部结束。
+
+登记/节点报告的 Codec 只公开完整实例广告读写：分配前检查条目数、线枚举、整数范围及实例身份/端点。
+完整广告的领域规则由 Catalog 或 NodeDirectory 的接纳入口各执行一次；中间适配层移动同一广告，
+不拆字段重建或重复 Validate。Catalog 先校验原声明，再单向收紧平台输入上限，不能用钳制掩盖非法能力。

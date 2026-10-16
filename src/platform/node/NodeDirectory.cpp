@@ -149,7 +149,7 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(const NodePluginReport&
         const auto& definition = instance.advertisement.definition;
         const auto [found, inserted] =
             definitions[definition.release.pluginId].emplace(definition.release.version, definition);
-        if (!inserted && !found->second.HasSameDefinition(definition)) {
+        if (!inserted && !found->second.HasSameReleaseContract(definition)) {
             return {false, "同语义版本的发布文本、摘要或业务合同不一致"};
         }
         std::shared_ptr<NodePluginSlot> slot;
@@ -186,7 +186,7 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(const NodePluginReport&
                 continue;
             }
             const auto incoming = incomingPlugin->second.find(definition.release.version);
-            if (incoming != incomingPlugin->second.end() && !incoming->second.HasSameDefinition(definition)) {
+            if (incoming != incomingPlugin->second.end() && !incoming->second.HasSameReleaseContract(definition)) {
                 return {false, "在线节点同语义版本的发布文本、摘要或业务合同不一致"};
             }
         }

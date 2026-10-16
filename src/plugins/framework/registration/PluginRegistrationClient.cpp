@@ -4,6 +4,7 @@
 
 #include "PluginRegistrationClient.h"
 
+#include <algorithm>
 #include <exception>
 #include <stdexcept>
 #include <utility>
@@ -42,68 +43,59 @@ bool IsValidEndpoint(const std::string& endpoint)
 
 }  // namespace
 
-PluginRegistrationClient::PluginRegistrationClient(PluginRegistrationClientOptions options)
-    : m_options(std::move(options))
+RegistrationTransport PreparePluginRegistration(
+    PluginRegistrationClientOptions options, PluginInstanceAdvertisement instance
+)
 {
-    if (m_options.timeout <= 0) {
+    if (options.timeout <= 0) {
         throw std::invalid_argument("插件注册 RPC 期限必须为正");
     }
-    net::RequireFixed("Worker endpoint", m_options.platformEndpoint);
+    net::RequireFixed("Worker endpoint", options.platformEndpoint);
+    if (instance.advertisement.Validate() || !IsValidEndpoint(instance.rpcEndpoint) ||
+        !IsValidUuid(instance.instanceId) || instance.instanceName.empty() || instance.instanceName.size() > 128 ||
+        std::any_of(instance.instanceName.begin(), instance.instanceName.end(), [](unsigned char value) {
+            return value < 32 || value == 127;
+        })) {
+        throw std::invalid_argument("插件登记实例广告非法");
+    }
+    common::v10::PluginInstanceAdvertisement registration;
+    protocol::v10::WriteInstanceAdvertisement(instance, &registration);
+    common::v10::PluginHeartbeatRequest heartbeat;
+    heartbeat.set_endpoint(instance.rpcEndpoint);
+    heartbeat.set_instance_id(instance.instanceId);
+    RegistrationTransport transport;
+    transport.registerPlugin = [options, request = std::move(registration)] {
+        brpc::Channel channel;
+        if (!InitChannel(options, channel)) {
+            return RegistrationAttempt{false, false, "初始化 Worker 注册 Channel 失败"};
+        }
+        common::v10::RegisterPluginResponse response;
+        brpc::Controller controller;
+        controller.set_timeout_ms(options.timeout);
+        node::v10::PluginRegistrationService_Stub stub(&channel);
+        stub.RegisterPlugin(&controller, &request, &response, nullptr);
+        if (controller.Failed()) {
+            return RegistrationAttempt{false, false, controller.ErrorText()};
+        }
+        return RegistrationAttempt{
+            true, response.success(), response.message().substr(0, protocol::v10::kMaxMessageBytes)
+        };
+    };
+    transport.heartbeat = [options = std::move(options), request = std::move(heartbeat)] {
+        brpc::Channel channel;
+        if (!InitChannel(options, channel)) {
+            return RegistrationAttempt{false, false, "初始化 Worker 续租 Channel 失败"};
+        }
+        common::v10::PluginHeartbeatResponse response;
+        brpc::Controller controller;
+        controller.set_timeout_ms(options.timeout);
+        node::v10::PluginRegistrationService_Stub stub(&channel);
+        stub.PluginHeartbeat(&controller, &request, &response, nullptr);
+        if (controller.Failed()) {
+            return RegistrationAttempt{false, false, controller.ErrorText()};
+        }
+        return RegistrationAttempt{true, response.registered(), {}};
+    };
+    return transport;
 }
-
-RegistrationAttempt PluginRegistrationClient::RegisterPlugin(
-    const PluginDefinition& plugin, const std::string& endpoint, const std::string& instanceId,
-    const std::string& instanceName, const PluginCapabilities& policy
-) const
-{
-    if (plugin.Validate() || !IsValidEndpoint(endpoint) || !IsValidUuid(instanceId) || instanceName.empty() ||
-        instanceName.size() > 128 || instanceName.find('\0') != std::string::npos) {
-        return {false, false, "Plugin 注册请求字段非法"};
-    }
-    brpc::Channel channel;
-    if (!InitChannel(m_options, channel)) {
-        return {false, false, "初始化 Worker 注册 Channel 失败"};
-    }
-    common::v10::PluginInstanceAdvertisement request;
-    protocol::v10::WriteInstanceAdvertisement({instanceId, endpoint, instanceName, {plugin, policy}}, &request);
-
-    common::v10::RegisterPluginResponse response;
-    brpc::Controller controller;
-    controller.set_timeout_ms(m_options.timeout);
-    node::v10::PluginRegistrationService_Stub stub(&channel);
-    stub.RegisterPlugin(&controller, &request, &response, nullptr);
-    if (controller.Failed()) {
-        return {false, false, controller.ErrorText()};
-    }
-
-    return {true, response.success(), response.message().substr(0, protocol::v10::kMaxMessageBytes)};
-}
-
-RegistrationAttempt PluginRegistrationClient::PluginHeartbeat(
-    const std::string& endpoint, const std::string& instanceId
-) const
-{
-    if (!IsValidEndpoint(endpoint) || !IsValidUuid(instanceId)) {
-        return {false, false, "Plugin 续租请求字段非法"};
-    }
-    brpc::Channel channel;
-    if (!InitChannel(m_options, channel)) {
-        return {false, false, "初始化 Worker 续租 Channel 失败"};
-    }
-    common::v10::PluginHeartbeatRequest request;
-    request.set_endpoint(endpoint);
-    request.set_instance_id(instanceId);
-
-    common::v10::PluginHeartbeatResponse response;
-    brpc::Controller controller;
-    controller.set_timeout_ms(m_options.timeout);
-    node::v10::PluginRegistrationService_Stub stub(&channel);
-    stub.PluginHeartbeat(&controller, &request, &response, nullptr);
-    if (controller.Failed()) {
-        return {false, false, controller.ErrorText()};
-    }
-
-    return {true, response.registered(), {}};
-}
-
 }  // namespace dcp

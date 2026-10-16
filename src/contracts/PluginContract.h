@@ -157,7 +157,7 @@ struct PluginDefinition
         std::size_t resultSize
     ) const noexcept;
     /** @brief 同发布业务合同一致；展示名与实例配置上限允许不同。 */
-    bool HasSameDefinition(const PluginDefinition& other) const noexcept;
+    bool HasSameReleaseContract(const PluginDefinition& other) const noexcept;
 };
 struct PluginAdvertisement
 {

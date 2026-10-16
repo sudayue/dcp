@@ -111,3 +111,7 @@ HTTP 运维视图由 application 组合任务、载荷、结果及投影的独�
 配置描述、校验与候选生成由 PlatformConfigCommand 使用既有 yaml-cpp 和 Platform 校验规则完成，
 不启动业务服务或修改原文件。角色配置由部署事务在旧代真实退出后提交；插件绑定候选支持预期旧端点，
 只迁移原来连接本机 RPC 的配置，包含卸载保留的实例配置，显式远端或独立运行的正文保持原样。
+
+插件登记直接移动 PluginInstanceAdvertisement，经 PluginService/PluginDirectory 到 PluginCatalog。
+Catalog 校验完整原声明后应用平台输入上限，并在同一同步边界维护幂等、冲突和退役信用；
+NodeDirectory 在新的完整节点报告入口校验广告及报告关系，投影始终只消费事实。

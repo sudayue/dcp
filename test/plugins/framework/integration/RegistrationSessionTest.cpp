@@ -137,24 +137,19 @@ RegistrationSessionOptions MakeOptions()
 
 RegistrationTransport MakeTransport(const std::string& nodeEndpoint)
 {
-    const PluginRegistrationClient client({nodeEndpoint, 1000});
+    const PluginRegistrationClientOptions client{nodeEndpoint, 1000};
     PluginDefinition descriptor;
     descriptor.release.pluginId = "model.bellhop";
     descriptor.displayName = "Bellhop 声场模型";
     descriptor.release.version = "1.5";
     descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {{"model.invoke", PayloadEncoding::kJson, PayloadEncoding::kJson}};
-    RegistrationTransport transport;
-    transport.registerPlugin = [client, descriptor] {
-        return client.RegisterPlugin(
-            descriptor, "127.0.0.1:9001", "123e4567-e89b-42d3-a456-426614174000", "bellhop-test",
-            dcp::test::EnabledCapabilities(descriptor)
-        );
-    };
-    transport.heartbeat = [client] {
-        return client.PluginHeartbeat("127.0.0.1:9001", "123e4567-e89b-42d3-a456-426614174000");
-    };
-    return transport;
+    return PreparePluginRegistration(
+        client, {"123e4567-e89b-42d3-a456-426614174000",
+                 "127.0.0.1:9001",
+                 "bellhop-test",
+                 {descriptor, test::EnabledCapabilities(descriptor)}}
+    );
 }
 
 bool WaitUntil(const std::function<bool()>& predicate, std::chrono::milliseconds timeout)

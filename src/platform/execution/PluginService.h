@@ -59,7 +59,7 @@ public:
 
     bool Start();
     void Stop();
-    RegisterResult RegisterPlugin(const node_execution::RegisterPluginCommand& command);
+    RegisterResult RegisterPlugin(PluginInstanceAdvertisement command);
     bool Touch(const node_execution::RuntimeToken& token);
     /** @brief 预留首次派发目标；调用者持有预留到回调与发起尾部结束。 */
     std::optional<PluginReservation> ReserveTarget(
@@ -78,8 +78,6 @@ public:
     std::size_t PluginCount();
 
 private:
-    friend class PluginRegistration;
-    RegisterResult CommitRegistration(const node_execution::RegisterPluginCommand& command);
     void PublishRegistration(const RegisterResult& result);
     static void* ExpiryRoutine(void* argument);
     void RunExpiryLoop();

@@ -87,16 +87,11 @@ void PluginService::Stop()
     m_state.store(PluginServiceState::kStopped);
 }
 
-RegisterResult PluginService::RegisterPlugin(const node_execution::RegisterPluginCommand& command)
+RegisterResult PluginService::RegisterPlugin(PluginInstanceAdvertisement command)
 {
-    auto result = CommitRegistration(command);
+    auto result = m_directory.RegisterPlugin(std::move(command));
     PublishRegistration(result);
     return result;
-}
-
-RegisterResult PluginService::CommitRegistration(const node_execution::RegisterPluginCommand& command)
-{
-    return m_directory.RegisterPlugin(command);
 }
 
 void PluginService::PublishRegistration(const RegisterResult& result)
