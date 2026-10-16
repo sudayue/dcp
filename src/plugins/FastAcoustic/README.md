@@ -55,10 +55,13 @@ Cerveny 波束只接受已实现的 Fill、Minimum、WKB 宽度。字段及数�
 写入先生成临时文件，完成后原子发布；文件名使用请求 ID 的 SHA-256、单调时间及序号。
 队列额度包含排队和正在写入的正文、ID 与记录开销。额度不足或 IO 异常只告警，不改变求解结果。
 
-快照目录必须由一个插件实例独占。未配置目录时，默认在 `data/acoustic_snapshots/` 下按实例展示名
+快照目录必须由一个插件实例独占。未配置目录时，默认在 `plugins/acoustic/data/input_snapshots/` 下按实例展示名
 和监听 endpoint 的摘要建立子目录；`snapshot_directory` 按启动工作目录解析。每次写入前清理过期快照，
 空闲时每分钟检查，并按最旧文件淘汰以满足磁盘上限；只处理本写入器命名的普通文件。
 代码固定队列 64 MiB、磁盘 1 GiB、保留 1 小时。
+安装模板显式使用 `plugins/acoustic/data/acoustic_node01/input_snapshots`，载荷临时缓存位于同实例的
+`cache/`。快照是复现用的原始输入副本；计算不从快照目录取输入。DCP 滚动日志写入
+`plugins/acoustic/logs/acoustic_node01.log`，stdout/stderr 单独由看门狗捕获到顶层 `log/`。
 停机丢弃尚未开始的快照，等待正在执行的 IO。
 
 实例 YAML 的部署字段为 `instance_name`、`plugin_db`、三个 endpoint、`solver_threads`（1–8）、

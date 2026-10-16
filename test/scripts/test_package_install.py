@@ -44,10 +44,10 @@ class ComponentContractTest(unittest.TestCase):
         root = self.root / (component + "-" + text)
         root.mkdir()
         assets = {f"plugins/{component}/bin/algorithm": text,
-                  "tools/shared.txt": "相同公共资产", f"conf/plugins/{component}/example.yaml": text,
+                  "tools/shared.txt": "相同公共资产", f"plugins/{component}/conf/example.yaml": text,
                   "share/dcp/plugin_schema.sql": (ROOT / "resources/db/plugin_schema.sql").read_text(),
-                  "share/dcp/catalog/plugin_catalogs.json": (ROOT / "config/plugin_catalogs.json").read_text(),
-                  "share/dcp/catalog/PROPOGATION.json": (ROOT / "config/PROPOGATION.json").read_text()}
+                  "plugins/model/share/catalog/plugin_catalogs.json": (ROOT / "config/plugin_catalogs.json").read_text(),
+                  "plugins/model/share/catalog/PROPOGATION.json": (ROOT / "config/PROPOGATION.json").read_text()}
         files = []
         for name, value in assets.items():
             path = root / name
@@ -58,10 +58,80 @@ class ComponentContractTest(unittest.TestCase):
                     "build": {"system": platform.system(), "arch": platform.machine().lower()}, "files": files}
         if component in {"acoustic", "model"}:
             manifest["plugin_executable"] = f"plugins/{component}/bin/algorithm"
-            manifest["config_root"] = f"conf/plugins/{component}"
+            manifest["config_root"] = f"plugins/{component}/conf"
         if registration: manifest["registration"] = registration
         (root / "package.json").write_text(json.dumps(manifest))
         return root
+
+    def test_upgrade_copies_legacy_instance_config_and_preserves_explicit_paths(self):
+        source = self.package()
+        manager.install(source, self.prefix)
+        manifest_path = self.prefix / "manifests/acoustic.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["config_root"] = "conf/plugins/acoustic"
+        manager.write_json(manifest_path, manifest)
+        old = self.prefix / "conf/plugins/acoustic/custom.yaml"
+        old.parent.mkdir(parents=True)
+        content = b"instance_name: custom\npayload_directory: /custom/cache\n"
+        old.write_bytes(content)
+        manager.install(self.package(text="v2"), self.prefix)
+        self.assertEqual((self.prefix / "plugins/acoustic/conf/custom.yaml").read_bytes(), content)
+        self.assertEqual(old.read_bytes(), content)
+        self.assertEqual(manager.manifests(self.prefix)["acoustic"]["config_root"], "plugins/acoustic/conf")
+
+    def test_uninstall_preserves_plugin_configuration_data_and_results(self):
+        manager.install(self.package(), self.prefix)
+        names = ("plugins/acoustic/data/instance/cache/user.bin", "plugins/acoustic/logs/instance.log",
+                 "plugins/acoustic/conf/custom.yaml", "plugins/acoustic/models/custom/info.json", "result/kept.bin")
+        for name in names:
+            path = self.prefix / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("保留")
+        manager.uninstall("acoustic", self.prefix)
+        for name in names:
+            self.assertEqual((self.prefix / name).read_text(), "保留")
+
+    def test_legacy_config_migration_conflict_preserves_both_files_and_manifest(self):
+        manager.install(self.package(), self.prefix)
+        manifest_path = self.prefix / "manifests/acoustic.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["config_root"] = "conf/plugins/acoustic"
+        manager.write_json(manifest_path, manifest)
+        before = manifest_path.read_bytes()
+        old = self.prefix / "conf/plugins/acoustic/custom.yaml"
+        old.parent.mkdir(parents=True)
+        old.write_text("旧配置")
+        new = self.prefix / "plugins/acoustic/conf/custom.yaml"
+        new.write_text("新位置已有配置")
+        with self.assertRaisesRegex(ValueError, "同名冲突"):
+            manager.install(self.package(text="v2"), self.prefix)
+        self.assertEqual(old.read_text(), "旧配置")
+        self.assertEqual(new.read_text(), "新位置已有配置")
+        self.assertEqual(manifest_path.read_bytes(), before)
+
+    def test_legacy_config_migration_failure_rolls_back_copied_config_and_template(self):
+        manager.install(self.package(), self.prefix)
+        manifest_path = self.prefix / "manifests/acoustic.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["config_root"] = "conf/plugins/acoustic"
+        manager.write_json(manifest_path, manifest)
+        before = manifest_path.read_bytes()
+        old = self.prefix / "conf/plugins/acoustic/custom.yaml"
+        old.parent.mkdir(parents=True)
+        old.write_text("原配置")
+        new = self.prefix / "plugins/acoustic/conf/custom.yaml"
+        original = Path.chmod
+        def chmod(path, *args, **kwargs):
+            if path == new:
+                raise OSError("模拟迁移配置权限失败")
+            return original(path, *args, **kwargs)
+        with mock.patch.object(Path, "chmod", chmod):
+            with self.assertRaisesRegex(OSError, "模拟迁移配置权限失败"):
+                manager.install(self.package(text="v2"), self.prefix)
+        self.assertFalse(new.exists())
+        self.assertFalse((self.prefix / "plugins/acoustic/conf/example.yaml.new").exists())
+        self.assertEqual(old.read_text(), "原配置")
+        self.assertEqual(manifest_path.read_bytes(), before)
 
     def registration(self, digest="a" * 64):
         return {"plugin_id": "test.acoustic", "display_name": "声场测试", "adapter": "",
@@ -92,7 +162,7 @@ class ComponentContractTest(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(old / entry["path"], target)
         manager.write_json(self.prefix / "manifests/acoustic_tl.json", manifest)
-        config = self.prefix / "conf/plugins/acoustic_tl/example.yaml"
+        config = self.prefix / "plugins/acoustic_tl/conf/example.yaml"
         config.write_text("用户旧配置")
         user_data = self.prefix / "data/environment.nc"
         user_data.parent.mkdir()
@@ -140,7 +210,7 @@ class ComponentContractTest(unittest.TestCase):
     def test_upgrade_preserves_config_and_uninstall_retains_other_component_assets(self):
         first = self.package(registration=self.registration())
         manager.install(first, self.prefix)
-        config = self.prefix / "conf/plugins/acoustic/example.yaml"
+        config = self.prefix / "plugins/acoustic/conf/example.yaml"
         config.write_text("用户端点")
         manager.install(self.package("model"), self.prefix)
         manager.install(self.package(text="v2", registration=self.registration()), self.prefix)
@@ -163,7 +233,7 @@ class ComponentContractTest(unittest.TestCase):
         with self.assertRaises(manager.RegistryError):
             manager.install(self.package(text="v2", registration=self.registration("b" * 64)), self.prefix)
         self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v1")
-        self.assertFalse((self.prefix / "conf/plugins/acoustic/example.yaml.new").exists())
+        self.assertFalse((self.prefix / "plugins/acoustic/conf/example.yaml.new").exists())
         with closing(sqlite3.connect(database)) as connection, connection:
             self.assertEqual(connection.execute("SELECT display_name FROM plugin WHERE plugin_id='test.acoustic'").fetchone(), ("用户登记展示名",))
             self.assertEqual(connection.execute("SELECT count(*) FROM plugin WHERE plugin_id='test.other'").fetchone(), (1,))
@@ -217,7 +287,7 @@ class ComponentContractTest(unittest.TestCase):
                 manager.install(package, self.prefix)
         self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v1")
         self.assertEqual((self.prefix / "manifests/acoustic.json").read_bytes(), original)
-        self.assertFalse((self.prefix / "conf/plugins/acoustic/example.yaml.new").exists())
+        self.assertFalse((self.prefix / "plugins/acoustic/conf/example.yaml.new").exists())
         with closing(connect(self.prefix / "db/plugin.db")) as connection, connection:
             self.assertEqual(connection.execute("SELECT version FROM plugin_release WHERE plugin_id='test.acoustic'").fetchall(), [("1.0",)])
 
@@ -489,16 +559,16 @@ class FullBundleContractTest(unittest.TestCase):
             if component == "platform":
                 config_name, config = "conf/platform.yaml", ROOT / "config/platform.yaml"
             else:
-                config_name = f"conf/plugins/{component}/{template_name}"
+                config_name = f"plugins/{component}/conf/{template_name}"
                 config = ROOT / f"config/plugins/{component}/example.yaml"
                 if template_name != "example.yaml":
-                    (source / f"conf/plugins/{component}/example.yaml").unlink()
+                    (source / f"plugins/{component}/conf/example.yaml").unlink()
             path = source / config_name
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(config, path)
             manifest = json.loads((source / "package.json").read_text())
             manifest["files"] = [entry for entry in manifest["files"]
-                                 if entry["path"] not in {config_name, f"conf/plugins/{component}/example.yaml"}]
+                                 if entry["path"] not in {config_name, f"plugins/{component}/conf/example.yaml"}]
             manifest["files"].append({"path": config_name, "sha256": manager.hash_file(path), "mode": 0o644})
             library = source / "lib/libshared.so.1"
             library.parent.mkdir()
@@ -716,14 +786,14 @@ class FullBundleContractTest(unittest.TestCase):
         self.assertEqual(state["enabled_instances"], ["acoustic_node01"])
         self.assertEqual(state["service_manager"], "manual")
         self.assertEqual(state["bundle_id"], manager.hash_file(source / "package.json"))
-        self.assertEqual((self.prefix / "conf/plugins/acoustic/acoustic_node01.yaml").read_bytes(),
+        self.assertEqual((self.prefix / "plugins/acoustic/conf/acoustic_node01.yaml").read_bytes(),
                          (ROOT / "config/plugins/acoustic/example.yaml").read_bytes())
         self.assertIn("role: combined", (self.prefix / "conf/platform.yaml").read_text())
-        self.assertEqual([path.stem for path in (self.prefix / "conf/plugins/model").glob("*.yaml")], ["example"])
+        self.assertEqual([path.stem for path in (self.prefix / "plugins/model/conf").glob("*.yaml")], ["example"])
 
     def test_first_install_accepts_legacy_plugin_template(self):
         self.install_bundle(self.bundle(template_name="plugin.yaml"))
-        self.assertEqual((self.prefix / "conf/plugins/acoustic/acoustic_node01.yaml").read_bytes(),
+        self.assertEqual((self.prefix / "plugins/acoustic/conf/acoustic_node01.yaml").read_bytes(),
                          (ROOT / "config/plugins/acoustic/example.yaml").read_bytes())
         self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], ["acoustic_node01"])
 
@@ -854,7 +924,7 @@ class FullBundleContractTest(unittest.TestCase):
     def test_legacy_intent_migration_ignores_both_configuration_template_names(self):
         self.install_bundle(self.bundle(format_version=3))
         (self.prefix / manager.STATE_FILE).unlink()
-        (self.prefix / "conf/plugins/model/plugin.yaml").write_text("模板")
+        (self.prefix / "plugins/model/conf/plugin.yaml").write_text("模板")
         self.install_bundle(self.bundle("v2"))
         self.assertEqual(manager.load_state(self.prefix)["enabled_instances"], ["acoustic_node01"])
 
@@ -914,7 +984,7 @@ class FullBundleContractTest(unittest.TestCase):
             with self.assertRaises(OSError): self.install_bundle(self.bundle())
         self.assertFalse((self.prefix / ".dcp-installation.json").exists())
         self.assertFalse((self.prefix / "db/plugin.db").exists())
-        self.assertFalse((self.prefix / "conf/plugins/acoustic/acoustic_node01.yaml").exists())
+        self.assertFalse((self.prefix / "plugins/acoustic/conf/acoustic_node01.yaml").exists())
         self.assertEqual(manager.manifests(self.prefix), {})
         self.assertFalse((self.prefix / "plugins/acoustic/bin/algorithm").exists())
         self.assertFalse((self.command_dir / "dcpctl").is_symlink())
@@ -1072,7 +1142,7 @@ class BundleUninstallContractTest(unittest.TestCase):
         return mock.patch.object(manager.os, "geteuid", return_value=0)
 
     def test_default_uninstall_deduplicates_assets_preserves_data_and_reinstalls(self):
-        instance = self.prefix / "conf/plugins/acoustic/acoustic_node01.yaml"
+        instance = self.prefix / "plugins/acoustic/conf/acoustic_node01.yaml"
         instance.write_text(instance.read_text() + "\n# 用户配置\n")
         database = (self.prefix / "db/plugin.db").read_bytes()
         for name in ("data/environment.nc", "models/custom/model_info.json", "logs/kept.log", "run/old.pid"):
@@ -1436,7 +1506,7 @@ class SqliteCliInstallContractTest(unittest.TestCase):
         source.mkdir()
         tool_path = self.root / "isolated-tools"
         tool_path.mkdir()
-        cli = self.prefix / "bin/sqlite3"
+        cli = self.prefix / "tools/sqlite3"
         cli.parent.mkdir()
         cli.write_bytes(b"sqlite-cli-fixture\x00\xff")
         template = (ROOT / "cmake/InstallSqliteCli.cmake.in").read_text()

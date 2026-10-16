@@ -36,7 +36,7 @@ struct FileStoreOptions
     std::size_t maxFileSize = 128 * 1024 * 1024;    ///< 单文件容量上限，单位字节。
     std::size_t minFreeSize = 256 * 1024 * 1024;    ///< 必须保留的磁盘空闲容量，单位字节。
     std::size_t maxReaders = 16;
-    /// 用于 UUID 代次缓存目录；只清理同级已无独占持有者的受管文件，不恢复任务。
+    /// 用于 UUID 代次缓存目录；清理同级已无独占持有者的受管文件及空代次目录，不恢复任务。
     bool cleanupInactiveGenerations = false;
 };
 

@@ -1,5 +1,35 @@
 # DCP 验证约定
 
+## 2026-10-16：安装布局与独立日志通道
+
+本轮调整安装归属和默认路径：原生 CLI 为 `tools/sqlite3`，插件配置、DCP 文件日志、载荷缓存、
+声学输入快照、Model 包和 Model 身份目录归入 `plugins/<组件>/`；最终结果默认写入根目录 `result/`。
+顶层清单、静态身份库、Platform 运维投影、部署工具与共享运行库继续由框架管理。
+旧配置升级时原文复制到新配置目录，显式路径不改；冲突拒绝覆盖，失败回滚。普通卸载保留插件配置、
+数据、日志、模型及 result。未搬动或清理宿主 `/opt/dcp`。
+
+日志保持两条独立通道：各进程原有 spdlog 文件写入和轮转不变，插件模板日志位于自己的 logs；
+stdout/stderr 由看门狗直接追加到顶层 `log/*.console.log`，systemd 和 manual 的看门狗输出同样落在
+`log/watchdog.console.log`。未增加 sink、进程内捕获、转发线程、日志队列或看门狗轮转器。
+旧启动缓存取得独占清理权后删除受管文件及空目录，活动 FileLease、未知文件和非受管目录仍保留。
+
+证据位于 `build/verification/install-layout/`，环境为 Linux x86_64 Release。
+
+| 实际命令与验证范围 | 结果 |
+|---|---|
+| `python3 scripts/run_tests.py release --regex`，选择 package_install、watchdog、deployment_control、dcpctl_status、dcpctl_output、start_stop、infra payload/log_macro/log_config、plugin_process_options、fast_acoustic_executor，`-- --parallel 2` | 11/11 通过；消费者重新编译，含初始化前 stdout、stderr、退出尾部捕获与活动读取租约保护；`tests.log` |
+| `python3 scripts/run_tests.py release --regex '^(dcp_scripts_package_install_test\|dcp_platform_application_config(_command)?_test)$' -- --parallel 2` | 3/3 通过；包括新增配置迁移、同名冲突、迁移失败回滚及结果/插件目录保留；`config-and-migration.log` |
+| `python3 -B test/scripts/test_generate_plugin_db.py` | 24 项通过，含 CMake 安装仅交付清单明确列出的 Model catalog；`registry.log` |
+| `python3 scripts/build/package.py release` | 生成全量包，36 项唯一资产；`package.log` |
+| `unshare -Ucn --keep-caps -- bash -lc 'ip link set lo up && python3 scripts/run_tests.py release --regex ^dcp_scripts_component_packages_test$ -- --parallel 1'` | 1/1、90.91 秒；真实安装、目录归属、CLI、声学计算、Model 导入与多实例、角色调整、升级、卸载/复装/purge；`installed-e2e.log` |
+| `python3 test/scripts/test_watchdog_systemd.py --package build/dist/dcp-1.6.1-linux-x86_64-release.tar.gz --evidence-dir build/verification/install-layout/systemd` | 独占、无网络、私有 cgroup 容器中真实服务验收通过；含顶层 console 日志、有限重启、cgroup 收尾、manual 迁移和升级；`systemd.log`、`systemd/report.json` |
+| `clang-format-18 --dry-run --Werror`（本次 10 个手写 C++ 文件）、`git diff --check` | 通过 |
+
+首次实包测试把输入快照目录误认为启动时必建，断言失败；按首次输入时创建的实现，改为实际计算后等待快照，
+随后完整实包测试通过。未将初次失败或中途的统一日志采集方案作为最终通过证据。
+新包 SHA-256：`6d00bd8a6d0d9cdab037703fc750e8fa0fbc6fc241f28233273bbcd70688f71e`。
+未验证 Debug、aarch64、Sanitizer 或全仓；未提交、部署或发布。
+
 ## 2026-10-15：保留数据库后的不同构建重装
 
 根因是内置 acoustic 使用工程版本作为完整发布版本，同为 1.6.1 的不同二进制在旧库中冲突。

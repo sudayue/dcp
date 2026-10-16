@@ -17,7 +17,8 @@ FastAcousticConfiguration ReadFastAcousticConfiguration(
     crypto::Sha256 snapshotIdentity;
     snapshotIdentity.Update(options.instanceName.data(), options.instanceName.size());
     snapshotIdentity.Update(options.listenEndpoint.data(), options.listenEndpoint.size());
-    result.snapshots.directory = std::filesystem::path("data/acoustic_snapshots") / snapshotIdentity.Finish();
+    result.snapshots.directory =
+        std::filesystem::path("plugins/acoustic/data/input_snapshots") / snapshotIdentity.Finish();
     if (options.maxRunning || options.maxQueued || options.maxQueuedSize || options.maxInputSize ||
         options.maxResultSize || !options.enabledOperations.empty()) {
         throw std::invalid_argument("FastAcoustic 的操作、并发和输入/结果额度固定在代码，不接受实例覆盖");

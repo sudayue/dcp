@@ -52,12 +52,15 @@ def event(value):
 
 def stop(signum, frame):
     event("term")
+    print("退出尾部：" + args.name, file=sys.stderr, flush=True)
     if args.mode == "slow_stop":
         time.sleep(.12)
     if args.mode not in {"stubborn", "bad_ready_stubborn"}:
         sys.exit(0)
 
 signal.signal(signal.SIGTERM, stop)
+print("初始化前输出：" + args.name, flush=True)
+print("第三方错误：" + args.name, file=sys.stderr, flush=True)
 event("started")
 (args.root / (args.name + ".started")).touch()
 if args.mode == "exit_before_ready":
@@ -147,6 +150,16 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
     async def call(self, operation, **arguments):
         return await asyncio.to_thread(watchdog.request, self.prefix, operation, 2, **arguments)
 
+    async def test_console_logs_capture_startup_stderr_and_exit_tail(self):
+        await self.start()
+        await self.call("stop", kind="all")
+        for name, filename in (("platform", "platform.console.log"),
+                               ("acoustic_node01", "plugin-acoustic_node01.console.log")):
+            text = (self.prefix / "log" / filename).read_text()
+            for message in ("初始化前输出：", "第三方错误：", "退出尾部："):
+                self.assertEqual(text.count(message + name), 1)
+        self.assertFalse(list((self.prefix / "logs").glob("*.console.log")))
+
     async def test_ready_order_parallel_plugins_and_standard_ipc(self):
         self.enabled.append("model_node01")
         self.barriers = {"acoustic_node01": "model_node01", "model_node01": "acoustic_node01"}
@@ -178,13 +191,13 @@ class WatchdogTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(item["name"] == "model_node01" for item in self.events()))
 
     async def test_default_discovery_starts_and_stops_real_instances_without_templates(self):
-        root = self.prefix / "conf/plugins/acoustic"
+        root = self.prefix / "plugins/acoustic/conf"
         root.mkdir(parents=True)
         configurations = ("plugin", "example", "acoustic_node01")
         for name in configurations:
             (root / (name + ".yaml")).write_text("instance_name: acoustic_node01\n")
         component_manager.write_json(self.prefix / "manifests/acoustic.json", {
-            "plugin_executable": "plugins/acoustic/bin/dcp_plugin_acoustic", "config_root": "conf/plugins/acoustic"})
+            "plugin_executable": "plugins/acoustic/bin/dcp_plugin_acoustic", "config_root": "plugins/acoustic/conf"})
         save_state(self.prefix, {"bundle_id": None, "bundle_components": {}, "service_manager": "manual",
                                  "enabled_instances": list(configurations), "removed_components": []})
         self.supervisor._state_reader = process_control.daemon_state

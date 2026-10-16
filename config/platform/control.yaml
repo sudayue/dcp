@@ -5,4 +5,4 @@ platform:
   http_port: 8710
   projection_path: data/platform_runtime_v8.db
   results:
-    directory: data/job_results
+    directory: result

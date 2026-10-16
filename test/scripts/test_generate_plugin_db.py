@@ -353,7 +353,7 @@ class PluginRegistryTest(unittest.TestCase):
         for command in commands:
             result = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, f"{command}\n{result.stdout}\n{result.stderr}")
-        catalog_directory = installed / "share/dcp/catalog"
+        catalog_directory = installed / "plugins/model/share/catalog"
         expected = {"plugin_catalogs.json", "first.json", "second.json"}
         self.assertEqual({path.name for path in catalog_directory.iterdir()}, expected)
         for name in expected:

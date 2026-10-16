@@ -142,8 +142,8 @@ Model 包元数据中的操作、ABI、编码和容量是外部算法发布合�
 | platform.role | combined/control/execution，默认 combined |
 | platform.rpc_endpoint / control_endpoint | 本节点固定 RPC 地址；execution 指定远端控制地址 |
 | platform.http_port / http.listen_address | HTTP 端口与绑定网卡，默认 8710 / 0.0.0.0 |
-| platform.payload_directory | 本地载荷目录，默认 data/platform_payload |
-| platform.results.directory | 最终结果目录，默认 data/job_results |
+| platform.payload_directory | 计算期间的临时载荷缓存，默认 data/cache |
+| platform.results.directory | 最终结果目录，默认安装根下 result |
 | platform.projection_path | 运维投影路径，默认 data/platform_runtime_v8.db |
 | platform.log_file | 日志位置，默认 logs/platform.log |
 | platform.allowed_plugin_endpoint_hosts | 插件发布端点的主机允许列表；空列表沿用网络端点校验 |
@@ -153,6 +153,11 @@ Model 包元数据中的操作、ABI、编码和容量是外部算法发布合�
 platform.http 仅读取 listen_address，platform.results 仅读取 directory；旧 jobs、dispatch、tasks、registration、
 node_rpc、invocation 等块及其内部策略项均不再读取。logging 仅读取 level/console，等级可为 DEBUG、INFO、WARN、
 WARNING 或 ERROR，大小写不敏感；非法等级加载失败。日志固定每文件 50 MiB，保留 5 份归档。
+stdout/stderr 单独保存到安装根 `log/platform.console.log`、`log/plugin-<实例名>.console.log`；
+看门狗自身输出为 `log/watchdog.console.log`，manual 与 systemd 使用同一路径。
+这些捕获文件按追加方式写入，不使用 spdlog 的轮转。DCP 自身文件日志仍由各进程的 spdlog 管理，
+Platform 默认 `logs/platform.log`，插件模板使用 `plugins/<组件>/logs/<实例名>.log`。
+`logging.console` 默认 false，避免 DCP 日志同时出现在文件日志和 console 捕获文件中；显式开启用于调试。
 
 combined/control 使用 HTTP 和节点 RPC 两个端口；execution 只监听节点 RPC，并显式配置 control_endpoint。
 节点 RPC 地址须固定且可反连，控制角色的 HTTP 与 RPC 不能使用同一端口。
@@ -209,8 +214,12 @@ platform:
 
 正式根/子调用通过绑定流推送输入、返回完整结果；中间 Platform 有界中转，不存储完整正文。
 接收器在 64 KiB 以内使用内存，更大正文使用文件，块上限 1 MiB；按实际字节计费。
-插件 `payload_directory` 默认 `data/plugin_payload`，平台 `platform.payload_directory`
-默认 `data/platform_payload`，每代使用 UUID 子目录；本地载荷缓存代码固定为 1 GiB。
+平台的临时载荷缓存默认 `data/cache`，声学与 Model 程序默认各自的 `plugins/<组件>/data/cache`；
+安装模板进一步按实例使用 `plugins/<组件>/data/<实例名>/cache`。本地载荷缓存代码固定为 1 GiB。
+每次启动在缓存目录下创建一个 UUID 子目录，用于隔离本次进程使用的临时文件；UUID 不是任务 ID。
+旧启动目录在确认没有进程或读取租约持有后，清理受管文件并移除空目录，含未知文件的目录保留。
+缓存用完释放，不作为结果归档；最终结果独立写入根目录 `result/`，当前结果保留期为 1 小时。
+声学 `input_snapshots/` 是为了复现问题保存的原始输入副本，独立保留 1 小时，计算不依赖这些副本。
 不再读取旧 temporary_data_directory/max_temporary_data_bytes 及 max_payload_cache_size，不自动迁移目录或恢复任务。
 控制最终结果使用独立的 `platform.results` 存储和下载许可。
 HTTP /metrics 的 payload 对象包含平台本地 cached_size、reserved_size、registered_files、active_reads。
@@ -235,15 +244,15 @@ listen_endpoint: 127.0.0.1:8730
 advertise_endpoint: 127.0.0.1:8730
 platform_endpoint: 127.0.0.1:8720
 solver_threads: 1
-payload_directory: data/plugin_payload
-log_file: logs/plugins/acoustic_node01.log
-snapshot_directory: data/acoustic_snapshots/acoustic_node01
+payload_directory: plugins/acoustic/data/acoustic_node01/cache
+log_file: plugins/acoustic/logs/acoustic_node01.log
+snapshot_directory: plugins/acoustic/data/acoustic_node01/input_snapshots
 logging:
   level: INFO
   console: false
 ```
 
-Model 实例使用 `model_dir: models/<导入目录>` 指定模型包，
+Model 实例使用 `model_dir: plugins/model/models/<导入目录>` 指定模型包，
 并显式配置组合身份，例如 `plugin_id: model.propogation.1`；名称不能代替 PluginId。
 Model 的外部 ABI 不接收线程预算，机器并发通过可选 max_running 降低包声明。
 使用 config 时禁止混入单独的公共启动参数，避免 CLI 覆盖被忽略；包路径、身份库和日志可显式指定。
@@ -390,7 +399,7 @@ Global 新内存 FastAcoustic 重载与方位共享窗口属于后续阶段，�
 插件支持 Coherent/Incoherent/SemiCoherent TL、垂直阵与粗糙海面；RAM/KRAKENC 留在原调用端。
 旧声学业务协议、solve_section 和 plan+task/PB 正文不进入新操作；当前 HTTP calculate 使用原始物理 JSON。
 
-实例模板 conf/plugins/acoustic/example.yaml 仅暴露部署字段：instance_name、plugin_db、三个 endpoint、
+实例模板 plugins/acoustic/conf/example.yaml 仅暴露部署字段：instance_name、plugin_db、三个 endpoint、
 solver_threads（默认1，允许1–8）、payload_directory、log_file、snapshot_directory，以及 logging.level/console 诊断选择。
 单操作和 max_running=1、工作256MiB、执行120s/停止5s、传输预算及快照开启/队列64MiB/磁盘1GiB/保留1h
 都在代码中定义，不接受 YAML/CLI 覆盖。删除旧 enabled_operations、max_*、rpc_threads、solver_work_size、
@@ -416,7 +425,8 @@ python3 scripts/build/package.py release
 格式 4 的根索引 `package.json` 独占构建信息和完整文件清单，包括文件摘要、权限与相对链接，
 并保存 platform/acoustic/model 三个组件索引，校验组件摘要和共享资产一致性。
 格式 2 的 `manifests/{platform,acoustic,model}.json` 仅保存组件名、所需文件的路径字符串列表及必要插件定位、登记字段，
-从根索引取得构建信息和文件校验信息。文件正文统一保存在 `bin/`、`lib/`、`tools/`、`conf/`、`share/` 下，
+从根索引取得构建信息和文件校验信息。框架正文保存在 `bin/`、`lib/`、`tools/`、`conf/`、`share/` 下，
+插件程序、配置、数据、DCP 日志和 Model 包聚合到 `plugins/<组件>/`；Model 身份目录为 `plugins/model/share/catalog/`。
 公共部署工具和运行库只保留一份，不另外交付构建元数据文件，也不携带用户环境数据。
 安装器兼容旧格式 2/3 的全量包；安装后的组件清单仅记录组件名、实际文件归属与插件定位，
 不保存 build、registration 或 ABI 信息。
@@ -425,10 +435,10 @@ python3 scripts/build/package.py release
 Model 仍使用模型包提供的版本，同版本不同内容继续拒绝登记。
 `lib/` 仅包含正式程序和随包运维工具所需的运行依赖闭包，实体库权限为 `0755`，保留真实版本文件、运行必需的
 SONAME 相对软链接与 RPATH；例如 `libfmt.so.10 -> libfmt.so.10.2.1`，仅有一份正文，不补开发链接使用的无版本
-别名。不要求配置全局 LD_LIBRARY_PATH。包内 `bin/sqlite3` 是 Conan 受控依赖提供的原生 CLI，
+别名。不要求配置全局 LD_LIBRARY_PATH。包内 `tools/sqlite3` 是 Conan 受控依赖提供的原生 CLI，
 通过 `$ORIGIN/../lib` 的 DT_RPATH 与正式程序共用唯一的 `lib/libsqlite3.so`，用于生产环境数据库查询。
 运行包保留 `conf/platform.yaml`、声学与 Model 实例模板，以及初装、组件重装所需的 Schema/catalog。
-源码模板为 `config/plugins/{acoustic,model}/example.yaml`，包内为 `conf/plugins/{acoustic,model}/example.yaml`；
+源码模板为 `config/plugins/{acoustic,model}/example.yaml`，包内为 `plugins/{acoustic,model}/conf/example.yaml`；
 模板不计入实例，实例使用 `acoustic_node01.yaml` 等唯一名称。已有 `plugin.yaml` 仍按旧模板兼容处理。
 角色变更通过原生配置工具修改并校验当前配置，不交付额外角色配置模板。
 开发文档、examples/FastAcoustic、外部原核源码快照、补丁、SourceManifest 和旧数据库迁移工具/数据保留在源码仓库。
@@ -449,7 +459,7 @@ dcpctl watchdog status
 dcpctl role show
 dcpctl plugin verify acoustic_node01
 dcpctl status all --format=json
-/opt/dcp/bin/sqlite3 -readonly /opt/dcp/db/plugin.db '.tables'
+/opt/dcp/tools/sqlite3 -readonly /opt/dcp/db/plugin.db '.tables'
 # 不配置 systemd 或开机启动时，显式选择 manual，仍运行同一看门狗
 # ./install.sh --prefix /path/to/parent --service-manager manual
 ```
@@ -459,7 +469,7 @@ root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 
 可用 `--command-dir <目录>` 定制入口位置。已有其他程序或指向其他安装根的入口会触发冲突错误，升级沿用已有入口。
 `dcpctl` 解析自身软链接以定位实际安装根，入口目录位于 PATH 时可直接调用。
 运行包不再提供 `uninstall.sh`、`bin/start.sh`、`bin/stop.sh` 或 `register-plugin.py` 等重复入口。
-生产数据库查看使用 `bin/sqlite3 -readonly <数据库路径>`；实时实例与租约仍以 PluginDirectory 为准，
+生产数据库查看使用 `tools/sqlite3 -readonly <数据库路径>`；实时实例与租约仍以 PluginDirectory 为准，
 `data/platform_runtime_v8.db` 只提供非权威运维投影。
 
 `bin/dcpctl` 同时承载交互命令和 `watchdog run` 前台监督入口，systemd 与 manual 使用同一装配。
@@ -517,7 +527,10 @@ role set 使用现有 yaml-cpp 配置读取及校验生成候选；在线时先�
 不重复存入已安装清单。`.dcp-installation.json` 保存完整包身份、服务管理方式、启用/卸载意图。
 文件、清单、静态登记及管理意图采用同一可回滚事务；共享资产变化要求全部既有所有者参与且内容/权限一致。
 维护事务使用 .dcp-lifecycle.lock，客户端不持该锁等待看门狗 IPC。
-配置保留，新模板写 `.new`；手工修改的自有文件保留。数据库、环境数据、models、日志和 run 均保留。
+配置保留，新模板写 `.new`；手工修改的自有文件保留。数据库、环境数据、模型、日志和 run 均保留。
+旧安装升级时，将旧 `config_root` 下的实例 YAML 原文复制到新的插件配置目录，并纳入安装回滚；
+新旧位置已有同名且正文不同的配置时拒绝覆盖。用户显式配置的数据、日志和结果路径保持原样，
+旧目录保留；新目录默认值适用于新装及未指定路径的配置，不自动搬运已有业务数据。
 内置登记事务不改变其他逻辑插件或管理员停用状态；同版本不同摘要拒绝升级，必须使用新的发布版本。
 
 整套卸载的两种方式按需选择一条：
@@ -530,14 +543,15 @@ sudo dcpctl uninstall --purge
 `dcpctl plugin uninstall acoustic/model` 只删除指定组件，并维护其卸载意图及共享文件归属；整套 `uninstall`
 先停止看门狗和全部受管进程，停止失败不继续删除。停止后取消属于本安装根的 systemd 自启、删除其服务定义和
 指向本安装根的命令软链接，再删除所有组件清单中未修改的程序、共享库及工具。默认保留
-`conf/`、`db/`、`data/`、`models/`、`log/`、`logs/`、`run/`，以及改动过的受管文件和未登记文件；
+`conf/`、`db/`、`data/`、`result/`、`log/`、`logs/`、`run/`、旧 `models/`，
+以及插件内的 conf/data/logs/models 等配置数据目录、改动过的受管文件和未登记文件；
 删除安装清单及安装状态，生命周期锁与看门狗单例锁可能保留为空文件。默认卸载后可重装并继续使用保留的配置与数据库。
 `--purge` 显式连同保留内容删除整个经验证的安装根，不跟随内部软链接删除根外目标。服务与命令入口均执行
 归属检查，保护其他安装；命令不进行交互确认，也不另设 `uninstall.sh`。旧已安装程序没有此命令，须先用新包升级。
 清除会先隔离旧安装根；后续磁盘清理失败返回非零并给出残留目录，此时已停机卸载，不回滚，也不影响同路径的新安装。
 
 原格式 Model 导入接收解压后的包目录，`--source` 必须直接包含 `model_info.json` 和 `lib/`，
-不接收 ZIP/TAR 压缩文件。源目录可放在安装根之外，导入后复制到 `<安装根>/models/<导入名>/`。
+不接收 ZIP/TAR 压缩文件。源目录可放在安装根之外，导入后复制到 `<安装根>/plugins/model/models/<导入名>/`。
 Model 宿主程序和实例模板不包含实际算法；导入只复制并登记模型发布，不自动创建或启用实例。
 同一个导入包可由多个实例配置引用，各实例使用独立名称、端口和日志。
 
@@ -545,8 +559,8 @@ Model 宿主程序和实例模板不包含实际算法；导入只复制并登�
 
 ```bash
 dcpctl plugin import ocean_model --source /path/to/original-package --plugin-id model.propogation.1
-cp conf/plugins/model/example.yaml conf/plugins/model/model_node01.yaml
-# 修改 model_node01.yaml：model_dir 为 models/ocean_model，plugin_id 与导入一致；按部署调整名称、端点和日志。
+cp plugins/model/conf/example.yaml plugins/model/conf/model_node01.yaml
+# 修改 model_node01.yaml：model_dir 为 plugins/model/models/ocean_model，plugin_id 与导入一致；按部署调整名称、端点和日志。
 dcpctl plugin verify model_node01
 dcpctl plugin enable model_node01
 ```

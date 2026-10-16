@@ -148,7 +148,7 @@ def configured_instances(prefix, include_removed=False):
         manifest = installed.get(component, {})
         if "plugin_executable" not in manifest and not include_removed:
             continue
-        directory = safe_path(prefix, manifest.get("config_root", "conf/plugins/" + component))
+        directory = safe_path(prefix, manifest.get("config_root", "plugins/" + component + "/conf"))
         for path in sorted(directory.glob("*.yaml")):
             if path.name in CONFIG_TEMPLATE_NAMES:
                 continue
@@ -211,17 +211,17 @@ def watchdog_command(prefix, action):
         program = prefix / "bin/dcpctl"
         if not program.is_file() or not os.access(program, os.X_OK):
             raise ValueError("看门狗程序未安装：" + str(program))
-        (prefix / "logs").mkdir(parents=True, exist_ok=True)
+        (prefix / "log").mkdir(parents=True, exist_ok=True)
         environment = dict(os.environ)
         environment.pop("NOTIFY_SOCKET", None)
         environment.pop("DCP_READY_FD", None)
-        with (prefix / "logs/watchdog.console.log").open("ab") as output:
+        with (prefix / "log/watchdog.console.log").open("ab") as output:
             process = subprocess.Popen([str(program), "watchdog", "run"], cwd=prefix, stdin=subprocess.DEVNULL, stdout=output,
                                        stderr=subprocess.STDOUT, env=environment, start_new_session=True)
         deadline = time.monotonic() + 150
         while time.monotonic() < deadline:
             if process.poll() is not None:
-                raise WatchdogError("看门狗启动失败；查看 logs/watchdog.console.log", "startup_failed")
+                raise WatchdogError("看门狗启动失败；查看 log/watchdog.console.log", "startup_failed")
             current = online_status(prefix)
             if current is not None and current["phase"] == "running":
                 return current

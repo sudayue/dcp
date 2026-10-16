@@ -23,8 +23,15 @@ from deployment_state import (
 from plugin_registry import RegistryError, register_release, validate_registry, import_catalogs, catalog_paths, valid_id
 from watchdog import singleton
 
-PROTECTED = {"conf", "db", "data", "models", "log", "logs", "run"}
+PROTECTED = {"conf", "db", "data", "result", "models", "log", "logs", "run"}
 WATCHDOG_UNIT = Path("/etc/systemd/system/dcp-watchdog.service")
+
+
+def is_preserved_path(name):
+    """配置和运行数据随组件聚合后，仍不属于普通升级或卸载的删除范围。"""
+    parts = PurePosixPath(name).parts
+    return parts[0] in PROTECTED or (
+        len(parts) >= 3 and parts[0] == "plugins" and parts[2] in PROTECTED)
 
 
 def hash_file(path):
@@ -275,7 +282,10 @@ class ComponentInstallation:
                     rendered = (source / name).read_text().replace("@PREFIX@", str(self._prefix)).encode()
                     entry["sha256"] = hashlib.sha256(rendered).hexdigest()
                 destination = safe_path(self._prefix, name)
-                if name.split("/", 1)[0] == "conf" and (destination.exists() or destination.is_symlink()):
+                is_config = name.startswith("conf/") or (
+                    len(PurePosixPath(name).parts) >= 3 and PurePosixPath(name).parts[0] == "plugins"
+                    and PurePosixPath(name).parts[2] == "conf")
+                if is_config and (destination.exists() or destination.is_symlink()):
                     if matches(destination, entry):
                         installed.append(entry)
                         continue
@@ -306,6 +316,24 @@ class ComponentInstallation:
                     old_entry = validate_command_entry(self._prefix, old_entry)
                     if old_entry != self._command_entry:
                         self._old_command_entry = old_entry
+        for _, manifest in self._packages:
+            old_root = self._existing.get(manifest["component"], {}).get("config_root")
+            new_root = manifest.get("config_root")
+            if old_root and new_root and old_root != new_root:
+                for config in safe_path(self._prefix, old_root).glob("*.yaml"):
+                    if config.name in CONFIG_TEMPLATE_NAMES:
+                        continue
+                    safe_path(self._prefix, config.relative_to(self._prefix).as_posix())
+                    if config.is_symlink() or not config.is_file():
+                        raise ValueError("迁移的插件配置必须是普通文件")
+                    name = new_root + "/" + config.name
+                    destination = safe_path(self._prefix, name)
+                    if destination.exists() or destination.is_symlink():
+                        if destination.is_symlink() or destination.read_bytes() != config.read_bytes():
+                            raise ValueError("新旧插件配置目录存在同名冲突：" + config.name)
+                    else:
+                        # 只复制配置正文，不改用户的显式数据路径；文件写入纳入安装回滚。
+                        self._generated_files[name] = config.read_bytes()
         for name in self._generated_files:
             destination = safe_path(self._prefix, name)
             if destination.exists() or destination.is_symlink():
@@ -334,8 +362,14 @@ class ComponentInstallation:
             self._connection.executescript((packages[0][0] / "share/dcp/plugin_schema.sql").read_text())
         self._connection.execute("BEGIN IMMEDIATE")
         validate_registry(self._connection)
-        manifest = packages[0][0] / "share/dcp/catalog/plugin_catalogs.json"
-        import_catalogs(self._connection, catalog_paths(manifest))
+        for source, package in packages:
+            # 兼容旧包的公共目录；新包只由 Model 组件交付身份目录。
+            for name in ("plugins/model/share/catalog/plugin_catalogs.json",
+                         "share/dcp/catalog/plugin_catalogs.json"):
+                manifest = source / name
+                if any(entry["path"] == name for entry in package["files"]):
+                    import_catalogs(self._connection, catalog_paths(manifest))
+                    break
         for _, manifest in packages:
             if "registration" in manifest:
                 register_release(self._connection, manifest["registration"])
@@ -362,7 +396,7 @@ class ComponentInstallation:
         retained = {entry["path"] for entries in self._installed.values() for entry in entries}
         for name, entry in self._old.items():
             destination = safe_path(self._prefix, name)
-            if name not in retained and name not in self._owners and name.split("/", 1)[0] not in PROTECTED and matches(destination, entry):
+            if name not in retained and name not in self._owners and not is_preserved_path(name) and matches(destination, entry):
                 self._remember(destination)
                 destination.unlink()
 
@@ -468,7 +502,7 @@ def uninstall(component, prefix):
     deletions = []
     for entry in existing[component]["files"]:
         name = entry["path"]
-        if name in owned_elsewhere or name.split("/", 1)[0] in PROTECTED:
+        if name in owned_elsewhere or is_preserved_path(name):
             continue
         path = safe_path(prefix, name)
         if matches(path, entry):
@@ -621,7 +655,7 @@ class BundleUninstallation:
         self._assets = {safe_path(prefix, name): entry for name, entry in assets.items()}
         self._modified = set()
         for name, entry in assets.items():
-            if name.split("/", 1)[0] in PROTECTED:
+            if is_preserved_path(name):
                 continue
             path = safe_path(prefix, name)
             if self._asset_unchanged(path, entry):
@@ -717,7 +751,7 @@ class BundleUninstallation:
             for parent in deleted.parents:
                 if parent == self._prefix:
                     break
-                if parent.relative_to(self._prefix).parts[0] in PROTECTED:
+                if is_preserved_path(parent.relative_to(self._prefix).as_posix()):
                     break
                 directories.add(parent)
         for path in sorted(directories, key=lambda value: len(value.parts), reverse=True):
@@ -828,6 +862,7 @@ def _stop_existing_installation(prefix):
 
 
 def _start_installed_watchdog(prefix, service_manager):
+    safe_path(prefix, "log/watchdog.console.log").parent.mkdir(parents=True, exist_ok=True)
     if service_manager == "systemd":
         template = safe_path(prefix, "systemd/dcp-watchdog.service")
         unit = Path("/etc/systemd/system/dcp-watchdog.service")
@@ -907,11 +942,13 @@ def install_bundle(source, prefix, service_manager=None, command_dir=None):
             selected.add("platform")
         generated = {}
         if fresh:
-            folder = package_root(sources["acoustic"]) / "conf/plugins/acoustic"
+            acoustic_manifest = load_package(sources["acoustic"])
+            config_root = acoustic_manifest["config_root"]
+            folder = package_root(sources["acoustic"]) / config_root
             template = folder / "example.yaml"
             if not template.is_file():
                 template = folder / "plugin.yaml"
-            instance = "conf/plugins/acoustic/acoustic_node01.yaml"
+            instance = config_root + "/acoustic_node01.yaml"
             destination = safe_path(prefix, instance)
             if destination.is_symlink() or (destination.exists() and not destination.is_file()):
                 raise ValueError("默认声学实例配置必须是普通文件，保留内容未改动")
@@ -921,7 +958,7 @@ def install_bundle(source, prefix, service_manager=None, command_dir=None):
         elif state["bundle_id"] is None:
             # 旧部署没有启用意图文件，以已存在的实例配置建立首次迁移偏好。
             state["enabled_instances"] = sorted({path.stem for component in selected
-                for path in (prefix / f"conf/plugins/{component}").glob("*.yaml")
+                for path in (prefix / old.get(component, {}).get("config_root", f"plugins/{component}/conf")).glob("*.yaml")
                 if path.name not in CONFIG_TEMPLATE_NAMES})
         state["bundle_id"] = identity
         state["bundle_components"] = {entry["component"]: entry["manifest_sha256"] for entry in index["components"]}
@@ -958,7 +995,7 @@ def import_model(prefix, source, name, plugin_id, offline=False):
     instance_name(name)
     if not valid_id(plugin_id):
         raise ValueError("plugin_id 非法")
-    destination = prefix / "models" / name
+    destination = safe_path(prefix, f"plugins/model/models/{name}")
     if destination.exists() or destination.is_symlink():
         raise ValueError("Model 安装目录已经存在；不覆盖外部算法包")
     source = source.resolve()

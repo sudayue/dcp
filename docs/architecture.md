@@ -11,9 +11,14 @@
 静态身份库与受管运维投影保持格式 8，投影仅扩展 binary 编码，默认路径为 data/platform_runtime_v8.db。
 发布使用一个全量运行包。格式 4 根索引独占构建信息及完整文件摘要、权限、相对链接；格式 2 的
 platform/acoustic/model 清单仅保存组件名、所需文件的路径字符串列表及必要插件定位、登记字段。
-安装器兼容旧格式 2/3 的全量包。运行正文统一位于 bin/lib/tools/conf/share，共用工具和运行依赖只保存一份，
+安装器兼容旧格式 2/3 的全量包。框架正文位于 bin/lib/tools/conf/share，共用工具和运行依赖只保存一份，
+插件程序、配置、数据与 DCP 日志聚合于 plugins/<组件>，Model 包和身份目录也位于该插件目录下。
+顶层 manifests 是全局组件安装归属索引，db/plugin.db 是共用静态身份库，继续由框架管理。
+最终结果默认位于根目录 result，Platform 临时载荷位于 data/cache，各插件缓存和输入快照归各自 data。
+stdout/stderr 由看门狗直接捕获到顶层 log/*.console.log；DCP 文件日志仍由各进程的 spdlog 写入和轮转，
+插件日志默认 plugins/<组件>/logs/<实例名>.log。logging.console 默认关闭，避免在两种日志中重复输出。
 库集中在 lib 并保持相对 RPATH；实体库权限为 0755，保留真实版本文件与运行必需的 SONAME 相对软链接，
-正文只保存一份，不补开发链接使用的无版本别名。原生 bin/sqlite3 通过 `$ORIGIN/../lib` 的 DT_RPATH 复用唯一 SQLite 共享库。
+正文只保存一份，不补开发链接使用的无版本别名。原生 tools/sqlite3 通过 `$ORIGIN/../lib` 的 DT_RPATH 复用唯一 SQLite 共享库。
 包内保留运行配置与初装、重装需要的 Schema/catalog，安装使用根 install.sh，启停和组件装卸使用 dcpctl。
 开发文档、HTTP 示例、外部原核源码与迁移资料留在源码仓库；不交付客户端 SDK 或 share/licenses 目录，
 源码与依赖缓存中的许可原文保留。
@@ -427,7 +432,7 @@ Unix socket 请求，不直接启动算法，不持文件事务锁等待 IPC。�
 `/usr/local/bin/dcpctl` 软链接到实际安装根的 `bin/dcpctl`，非 root 默认使用 `~/.local/bin/dcpctl`；
 `--command-dir` 可定制入口目录，升级沿用已有入口，冲突保护不覆盖其他程序或其他安装根。
 `dcpctl` 解析自身软链接后定位安装根。源码 `config/plugins/{acoustic,model}/example.yaml` 和包内
-`conf/plugins/{acoustic,model}/example.yaml` 是模板，旧 `plugin.yaml` 仍按模板兼容；实际实例使用独立 YAML 名称。
+`plugins/{acoustic,model}/conf/example.yaml` 是模板，旧 `plugin.yaml` 仍按模板兼容；实际实例使用独立 YAML 名称。
 角色、地址以 YAML 为准，组件文件归属以 manifests 为准，完整包身份与启用/卸载意图由
 `.dcp-installation.json` 保存；运行事实来自真实进程与启动身份。control 保留启用偏好但不运行本机算法；
 多台默认 combined 仍分别管理自己的任务，组成当前集群时显式配置 execution 的 control_endpoint。

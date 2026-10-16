@@ -21,6 +21,9 @@ ModelLibrary 直接拥有动态库句柄、导出函数和 ABI；释放实现留
 `--describe_config` 返回当前配置选择的 `plugin_id` 和 `instance_name`，不加载模型或访问静态登记库；运维表据此区分同插件多实例。
 其余公开设置只有 plugin_db、payload_directory、log_file、enabled_operations 和 max_running。
 可选 logging.level/console 选择日志等级和终端输出，日志滚动容量与归档数量使用代码策略。
+安装模板位于 `plugins/model/conf/`，模型导入到 `plugins/model/models/`，Model 身份目录位于
+`plugins/model/share/catalog/`。实例临时载荷缓存位于 `plugins/model/data/model_node01/cache/`，
+DCP 滚动日志位于 `plugins/model/logs/model_node01.log`；stdout/stderr 由看门狗单独捕获到顶层 `log/`。
 Model 的外部 ABI 不接收线程预算，实例不使用 solver_threads；max_running 可按机器资源降低包声明的并发。
 排队、输入和结果容量继承模型包合同，
 RPC 线程、心跳、执行/停止期限及宿主会话、集合和缓存额度使用代码策略，不接受 YAML 或 CLI 覆盖。

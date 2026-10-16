@@ -29,7 +29,7 @@ dcp_install_program(dcp_fast_acoustic_plugin acoustic plugins/acoustic/bin)
 dcp_install_program(dcp_model model plugins/model/bin)
 
 foreach(component IN LISTS DCP_INSTALL_COMPONENTS)
-    # 初装和插件重装均导入权威目录；共享文件只有一份，各消费者保留归属。
+    # 各组件初装或重装均可创建共用登记库；Schema 只有一份，各消费者保留归属。
     install(FILES "${PROJECT_SOURCE_DIR}/resources/db/plugin_schema.sql" DESTINATION share/dcp COMPONENT ${component})
 endforeach()
 install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/deploy/install.sh" DESTINATION . COMPONENT platform)
@@ -40,14 +40,14 @@ install(FILES "${PROJECT_SOURCE_DIR}/scripts/deploy/component_manager.py"
     "${PROJECT_SOURCE_DIR}/scripts/deploy/process_control.py"
     DESTINATION tools COMPONENT platform)
 install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/deploy/dcpctl" DESTINATION bin COMPONENT platform)
-install(PROGRAMS "${DCP_SQLITE3_CLI}" DESTINATION bin COMPONENT platform)
+install(PROGRAMS "${DCP_SQLITE3_CLI}" DESTINATION tools COMPONENT platform)
 install(CODE "include(\"${CMAKE_BINARY_DIR}/InstallSqliteCli.cmake\")" COMPONENT platform)
 install(FILES "${PROJECT_SOURCE_DIR}/config/platform.yaml" DESTINATION conf COMPONENT platform)
 install(FILES "${PROJECT_SOURCE_DIR}/scripts/deploy/systemd/dcp-watchdog.service"
     DESTINATION systemd COMPONENT platform)
 foreach(component acoustic model)
     install(FILES "${PROJECT_SOURCE_DIR}/config/plugins/${component}/example.yaml"
-        DESTINATION conf/plugins/${component} COMPONENT ${component})
+        DESTINATION plugins/${component}/conf COMPONENT ${component})
 endforeach()
 
 # 与构建、安装导入共用 JSON 解析，不限制名单的换行方式，不扫描隐式来源。
@@ -62,7 +62,5 @@ if(NOT catalogResult EQUAL 0)
     message(FATAL_ERROR "无法解析插件目录清单：${catalogError}")
 endif()
 string(REPLACE "\n" ";" DCP_CATALOG_FILES "${catalogOutput}")
-foreach(component IN LISTS DCP_INSTALL_COMPONENTS)
-    install(FILES "${DCP_CATALOG_MANIFEST}" ${DCP_CATALOG_FILES}
-        DESTINATION share/dcp/catalog COMPONENT ${component})
-endforeach()
+install(FILES "${DCP_CATALOG_MANIFEST}" ${DCP_CATALOG_FILES}
+    DESTINATION plugins/model/share/catalog COMPONENT model)

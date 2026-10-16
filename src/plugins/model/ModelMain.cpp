@@ -37,7 +37,7 @@ DEFINE_string(advertise_endpoint, "", "Platform 执行节点可连接的本实�
 DEFINE_string(platform_endpoint, "", "接收登记和续租的 Platform 执行节点 endpoint");
 DEFINE_string(instance_name, "", "运维实例展示名，缺失时使用 plugin_id");
 DEFINE_int64(max_running, -1, "执行槽上限，-1 继承包声明；只能降低");
-DEFINE_string(log_file, "./logs/model.log", "运行日志文件路径");
+DEFINE_string(log_file, "plugins/model/logs/model.log", "运行日志文件路径");
 
 namespace {
 using dcp::plugin::LoadedPlugin;
@@ -116,9 +116,10 @@ std::optional<LoadedPlugin> LoadModel(
 dcp::plugin::PluginProcessOptions ProcessOptions()
 {
     if (!FLAGS_config.empty()) {
-        return dcp::plugin::ReadPluginProcessOptions(dcp::YamlReader(FLAGS_config));
+        return dcp::plugin::ReadPluginProcessOptions(dcp::YamlReader(FLAGS_config), "plugins/model/data/cache");
     }
     dcp::plugin::PluginProcessOptions options;
+    options.payloadDirectory = "plugins/model/data/cache";
     options.listenEndpoint = FLAGS_listen_endpoint;
     options.advertiseEndpoint = FLAGS_advertise_endpoint;
     options.platformEndpoint = FLAGS_platform_endpoint;

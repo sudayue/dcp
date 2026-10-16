@@ -78,12 +78,12 @@ class StatusContractTest(unittest.TestCase):
         with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute("INSERT INTO plugin_runtime VALUES('127.0.0.1:8000','test.other','1.0','other','[]','127.0.0.1:9001','other')")
         manager.write_json(self.prefix / "manifests/custom.json",
-                           {"plugin_executable": "plugins/custom/bin/custom_program", "config_root": "conf/plugins/custom"})
+                           {"plugin_executable": "plugins/custom/bin/custom_program", "config_root": "plugins/custom/conf"})
         program = self.prefix / "plugins/custom/bin/custom_program"
         program.parent.mkdir(parents=True)
         program.write_text("#!/bin/sh\n")
         program.chmod(0o755)
-        config = self.prefix / "conf/plugins/custom/node.yaml"
+        config = self.prefix / "plugins/custom/conf/node.yaml"
         config.parent.mkdir(parents=True)
         config.write_text("配置")
         description = {"instance_name": "node", "endpoint": "127.0.0.1:9000", "platform_endpoint": "127.0.0.1:8000"}
@@ -120,8 +120,8 @@ class StatusContractTest(unittest.TestCase):
 
     def test_status_enumerates_instances_without_current_or_legacy_templates(self):
         manager.write_json(self.prefix / "manifests/custom.json", {
-            "plugin_executable": "plugins/custom/bin/program", "config_root": "conf/plugins/custom"})
-        root = self.prefix / "conf/plugins/custom"
+            "plugin_executable": "plugins/custom/bin/program", "config_root": "plugins/custom/conf"})
+        root = self.prefix / "plugins/custom/conf"
         root.mkdir(parents=True)
         for name in ("plugin.yaml", "example.yaml", "node.yaml"):
             (root / name).write_text(name + "\n")

@@ -62,8 +62,8 @@ class ProcessControlTest(unittest.TestCase):
 
     def manifest(self, name, configuration="node"):
         manager.write_json(self.prefix / "manifests" / (name + ".json"),
-                           {"plugin_executable": f"plugins/{name}/bin/program", "config_root": f"conf/plugins/{name}"})
-        config = self.prefix / "conf/plugins" / name / (configuration + ".yaml")
+                           {"plugin_executable": f"plugins/{name}/bin/program", "config_root": f"plugins/{name}/conf"})
+        config = self.prefix / "plugins" / name / "conf" / (configuration + ".yaml")
         config.parent.mkdir(parents=True)
         config.write_text("配置由正式程序解析")
 

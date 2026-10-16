@@ -5,5 +5,6 @@ plugin_db: db/plugin.db
 listen_endpoint: 127.0.0.1:8740
 advertise_endpoint: 127.0.0.1:8740
 platform_endpoint: 127.0.0.1:8720
-log_file: logs/plugins/model_node01.log
-model_dir: models/replace_with_imported_model
+payload_directory: plugins/model/data/model_node01/cache
+log_file: plugins/model/logs/model_node01.log
+model_dir: plugins/model/models/replace_with_imported_model

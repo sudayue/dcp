@@ -59,7 +59,7 @@ set(DCP_PROTOC_EXTRA_ARGS "")
 # ConanCenter sqlite3 recipe 默认 build_executable=True，包内含受控 sqlite3 CLI
 # （<pkg>/bin/sqlite3）。复制到构建树 tools/，也随平台组件交付用于生产查询。
 # CLI 动态链接 libsqlite3.so，开发环境复制到 tools/ 同目录；
-# 安装环境给原生 bin/sqlite3 写入相对 RPATH，复用 lib/ 中唯一的 SQLite 运行库。
+# 安装环境给原生 tools/sqlite3 写入相对 RPATH，复用 lib/ 中唯一的 SQLite 运行库。
 set(DCP_SQLITE3_PACKAGE_FOLDER "${sqlite3_PACKAGE_FOLDER_${DCP_BUILD_TYPE_UPPER}}")
 if(NOT DCP_SQLITE3_PACKAGE_FOLDER)
     message(FATAL_ERROR "未从 CMakeDeps 获取 sqlite3 包目录（sqlite3_PACKAGE_FOLDER_${DCP_BUILD_TYPE_UPPER}）")

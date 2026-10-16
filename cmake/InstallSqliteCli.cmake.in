@@ -1,5 +1,5 @@
 # 仅修改安装副本，原生 CLI 通过相对 RPATH 直接复用安装根 lib。
-set(sqliteCli "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/bin/sqlite3")
+set(sqliteCli "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/tools/sqlite3")
 find_program(patchElf NAMES patchelf HINTS "@PROJECT_SOURCE_DIR@/build/package-tools/usr/bin")
 if(NOT patchElf)
     message(FATAL_ERROR "安装 sqlite3 CLI 需要打包工具 patchelf，请安装后重试")

@@ -130,17 +130,18 @@ def check_bundle_uninstall(prefix, package, temporary, command_environment):
     external_link.symlink_to(outside, target_is_directory=True)
     unmanaged = prefix / "operator-notes.txt"
     unmanaged.write_bytes(b"operator notes\n")
-    changed = prefix / "share/dcp/catalog/PROPOGATION.json"
+    changed = prefix / "plugins/model/share/catalog/PROPOGATION.json"
     changed.write_bytes(changed.read_bytes() + b"\n ")
     retained = {changed: changed.read_bytes(), unmanaged: unmanaged.read_bytes()}
-    for directory in ("conf", "db", "data", "models", "log", "logs", "run"):
+    for directory in ("conf", "db", "data", "result", "models", "log", "logs", "run",
+                      "plugins/acoustic/data", "plugins/acoustic/logs", "plugins/model/data"):
         sentinel = prefix / directory / "uninstall-preserved.txt"
         sentinel.parent.mkdir(parents=True, exist_ok=True)
         sentinel.write_bytes((directory + " preserved\n").encode())
         retained[sentinel] = sentinel.read_bytes()
-    for name in ("conf/platform.yaml", "conf/plugins/acoustic/acoustic_node01.yaml",
-                 "conf/plugins/model/model_node.yaml", "db/plugin.db",
-                 "models/external_model/model_info.json", "models/external_model/lib/libtest_algo.so"):
+    for name in ("conf/platform.yaml", "plugins/acoustic/conf/acoustic_node01.yaml",
+                 "plugins/model/conf/model_node.yaml", "db/plugin.db",
+                 "plugins/model/models/external_model/model_info.json", "plugins/model/models/external_model/lib/libtest_algo.so"):
         path = prefix / name
         retained[path] = path.read_bytes()
     records = [json.loads(path.read_text()) for path in (prefix / "run").glob("*.pid")]
@@ -148,7 +149,7 @@ def check_bundle_uninstall(prefix, package, temporary, command_environment):
     print(execute(["dcpctl", "uninstall"], env=command_environment, cwd=working, timeout=180).strip())
     assert all(not process_alive(record) for record in records), records
     assert not command_link.exists() and not command_link.is_symlink()
-    for name in ("bin/dcpctl", "bin/dcp_platform", "bin/sqlite3", "plugins/acoustic/bin/dcp_plugin_acoustic",
+    for name in ("bin/dcpctl", "bin/dcp_platform", "tools/sqlite3", "plugins/acoustic/bin/dcp_plugin_acoustic",
                  "plugins/model/bin/dcp_plugin_model", "lib", "tools", "manifests", ".dcp-installation.json"):
         path = prefix / name
         assert not path.exists() and not path.is_symlink(), path
@@ -221,12 +222,12 @@ def run(args, temporary):
         "tools/component_manager.py", "tools/deployment_state.py", "tools/plugin_registry.py",
         "tools/process_control.py", "tools/watchdog.py"}
     assert "bin/dcp-watchdog" not in installed_paths
-    assert {"bin/sqlite3", "lib/libsqlite3.so"} <= installed_paths
-    assert not (package / "tools/sqlite3").exists()
-    assert (package / "bin/sqlite3").read_bytes().startswith(b"\x7fELF")
-    sqlite_dynamic = execute(["readelf", "-d", package / "bin/sqlite3"], timeout=5)
+    assert {"tools/sqlite3", "lib/libsqlite3.so"} <= installed_paths
+    assert not (package / "bin/sqlite3").exists()
+    assert (package / "tools/sqlite3").read_bytes().startswith(b"\x7fELF")
+    sqlite_dynamic = execute(["readelf", "-d", package / "tools/sqlite3"], timeout=5)
     assert "(RPATH)" in sqlite_dynamic and "[$ORIGIN/../lib]" in sqlite_dynamic
-    assert not any("bin/sqlite3" in manifest["files"]
+    assert not any("tools/sqlite3" in manifest["files"]
                    for component, manifest in packages.items() if component != "platform")
     assert "systemd/dcp-watchdog.service" in installed_paths
     assert "systemd/dcp-platform.service" not in installed_paths
@@ -266,10 +267,14 @@ def run(args, temporary):
     print(f"最小包内容验收通过：{len(assets)} 项资产，{len(library_hashes)} 个运行库实体，"
           f"{len(library_targets)} 个 SONAME 链接，归档 {archive.stat().st_size} 字节")
     for component in ("acoustic", "model"):
-        assert f"conf/plugins/{component}/example.yaml" in assets
-        assert f"conf/plugins/{component}/plugin.yaml" not in assets
+        assert f"plugins/{component}/conf/example.yaml" in assets
+        assert f"plugins/{component}/conf/plugin.yaml" not in assets
+    catalog = "plugins/model/share/catalog/plugin_catalogs.json"
+    assert catalog in packages["model"]["files"]
+    assert all(catalog not in manifest["files"] for name, manifest in packages.items() if name != "model")
+    assert not any(name.startswith(("conf/plugins/", "share/dcp/catalog/")) for name in assets)
     config = prefix / "conf/platform.yaml"
-    acoustic_config = prefix / "conf/plugins/acoustic/acoustic_node01.yaml"
+    acoustic_config = prefix / "plugins/acoustic/conf/acoustic_node01.yaml"
     ctl = prefix / "bin/dcpctl"
     command_dir = temporary / "command path"
     primary_failure = None
@@ -306,6 +311,12 @@ def run(args, temporary):
         # 安装直接运行正式默认配置，不预写安装状态或跳过看门狗启动。
         execute(["bash", package / "install.sh", "--prefix", prefix.parent, "--command-dir", command_dir,
                  "--service-manager", "manual"], timeout=150)
+        for name in ("result", "data/cache", "plugins/acoustic/data/acoustic_node01/cache"):
+            assert (prefix / name).is_dir(), name
+        assert (prefix / "log/watchdog.console.log").is_file()
+        assert (prefix / "log/platform.console.log").is_file()
+        assert (prefix / "log/plugin-acoustic_node01.console.log").is_file()
+        assert (prefix / "plugins/acoustic/logs/acoustic_node01.log").is_file()
         with sqlite3.connect(database) as connection:
             releases = dict(connection.execute("SELECT version,package_digest FROM plugin_release WHERE plugin_id=?",
                                                ("dcp.acoustic",)))
@@ -334,8 +345,8 @@ def run(args, temporary):
         pending = json_command(ctl, "plugin", "list", "--format=json")
         model = next(item for item in pending["components"] if item["component"] == "model")
         assert model["installed"] and "待导入" in model["message"], model
-        assert not list((prefix / "conf/plugins/model").glob("model_node.yaml"))
-        sqlite = prefix / "bin/sqlite3"
+        assert not list((prefix / "plugins/model/conf").glob("model_node.yaml"))
+        sqlite = prefix / "tools/sqlite3"
         clean_environment = {**os.environ, "LD_LIBRARY_PATH": ""}
         query = "PRAGMA user_version; SELECT plugin_id FROM plugin WHERE plugin_id = 'dcp.acoustic';"
         assert execute([sqlite, "-readonly", prefix / "db/plugin.db", query],
@@ -353,6 +364,8 @@ def run(args, temporary):
         assert not (prefix / "include/dcp").exists()
         consumer = prepare_consumer(prefix, temporary)
         default_result = check_acoustic_result(consumer, "http://127.0.0.1:8710", temporary, "default-acoustic")
+        snapshots = prefix / "plugins/acoustic/data/acoustic_node01/input_snapshots"
+        wait(lambda: snapshots.is_dir() and any(snapshots.iterdir()))
         # 有效候选在实际绑定时失败，必须恢复旧正文和旧运行代；取消的任务不重放。
         previous_config = config.read_bytes()
         with socket.socket() as conflict:
@@ -394,16 +407,16 @@ def run(args, temporary):
         imported = json_command(ctl, "plugin", "import", "external_model", "--source", external,
                                 "--plugin-id", "model.propogation.1", "--format=json")
         assert imported == {"completed": True}
-        assert json.loads((prefix / "models/external_model/model_info.json").read_text()) == original
-        model_config = prefix / "conf/plugins/model/model_node.yaml"
+        assert json.loads((prefix / "plugins/model/models/external_model/model_info.json").read_text()) == original
+        model_config = prefix / "plugins/model/conf/model_node.yaml"
         model_config.write_text(f"""instance_name: model_node
 plugin_id: model.propogation.1
-model_dir: models/external_model
+model_dir: plugins/model/models/external_model
 plugin_db: db/plugin.db
 listen_endpoint: 127.0.0.1:{model_port}
 advertise_endpoint: 127.0.0.1:{model_port}
 platform_endpoint: 127.0.0.1:{worker}
-log_file: logs/plugins/model_node.log
+log_file: plugins/model/logs/model_node.log
 """)
         assert json_command(ctl, "plugin", "verify", "model_node", "--format=json") == {"completed": True}
         execute([ctl, "plugin", "enable", "model_node"], timeout=90)
@@ -424,17 +437,17 @@ log_file: logs/plugins/model_node.log
         assert child_status(ctl, "acoustic_node01")["phase"] == "stopped"
         execute([ctl, "plugin", "uninstall", "model"], timeout=90)
         assert not (prefix / "plugins/model/bin/dcp_plugin_model").exists()
-        assert (prefix / "models/external_model/model_info.json").is_file()
+        assert (prefix / "plugins/model/models/external_model/model_info.json").is_file()
         config_before = config.read_bytes()
         acoustic_before = acoustic_config.read_bytes()
         model_before = model_config.read_bytes()
-        imported_before = (prefix / "models/external_model/model_info.json").read_bytes()
+        imported_before = (prefix / "plugins/model/models/external_model/model_info.json").read_bytes()
         # 用同一完整来源升级，不能补装显式卸载组件或重置实例启用选择。
         execute(["bash", package / "install.sh", "--prefix", prefix.parent], timeout=150)
         assert command_link.is_symlink() and command_link.resolve() == ctl
         assert config.read_bytes() == config_before and config.with_suffix(".yaml.new").exists()
         assert acoustic_config.read_bytes() == acoustic_before and model_config.read_bytes() == model_before
-        assert (prefix / "models/external_model/model_info.json").read_bytes() == imported_before
+        assert (prefix / "plugins/model/models/external_model/model_info.json").read_bytes() == imported_before
         upgraded = json.loads(state_path.read_text())
         assert upgraded["service_manager"] == "manual"
         assert upgraded["removed_components"] == ["model"] and upgraded["enabled_instances"] == ["model_node"]
@@ -460,7 +473,7 @@ log_file: logs/plugins/model_node.log
         assert child_status(ctl, "model_node")["phase"] == "ready"
         check_model_result(base)
         # 既有计算/维护验收后独立检查多实例显示，再由整套卸载验证全部进程退出。
-        second_config = prefix / "conf/plugins/model/model_node02.yaml"
+        second_config = prefix / "plugins/model/conf/model_node02.yaml"
         second_port = ports(1)[0]
         second_config.write_text(model_config.read_text().replace("model_node", "model_node02")
                                  .replace(f":{model_port}", f":{second_port}"))
@@ -476,7 +489,7 @@ log_file: logs/plugins/model_node.log
         check_bundle_uninstall(prefix, package, temporary, command_environment)
     except Exception as error:
         primary_failure = error
-        for path in sorted((prefix / "logs").rglob("*.console.log")):
+        for path in sorted((prefix / "log").rglob("*.console.log")):
             print(path.name + ":\n" + path.read_text(errors="replace")[-2500:])
         raise
     finally:

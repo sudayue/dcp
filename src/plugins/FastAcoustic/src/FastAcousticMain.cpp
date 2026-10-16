@@ -33,7 +33,7 @@ DEFINE_string(advertise_endpoint, "", "Worker 可以访问的实例 endpoint");
 DEFINE_string(platform_endpoint, "", "接收注册和续租的 Worker endpoint");
 DEFINE_string(instance_name, "", "运维实例展示名");
 DEFINE_uint64(solver_threads, 1, "单次求解线程预算，支持 1 至 8");
-DEFINE_string(log_file, "./logs/acoustic.log", "实例日志文件");
+DEFINE_string(log_file, "plugins/acoustic/logs/acoustic.log", "实例日志文件");
 
 namespace {
 std::string ExecutableDigest()
@@ -82,6 +82,7 @@ std::optional<dcp::plugin::LoadedPlugin> Load(
 int Run()
 {
     dcp::plugin::PluginProcessOptions options;
+    options.payloadDirectory = "plugins/acoustic/data/cache";
     // 无实例配置的 inspect/verify 只处理发布身份，正常缺失部署策略。
     std::optional<dcp::plugin::FastAcousticConfiguration> configuration;
     if (!FLAGS_config.empty()) {
@@ -90,7 +91,7 @@ int Run()
             {"listen_endpoint", "advertise_endpoint", "platform_endpoint", "instance_name", "solver_threads"},
             FLAGS_plugin_db, FLAGS_log_file
         );
-        options = dcp::plugin::ReadPluginProcessOptions(dcp::YamlReader(FLAGS_config));
+        options = dcp::plugin::ReadPluginProcessOptions(dcp::YamlReader(FLAGS_config), options.payloadDirectory);
         configuration = dcp::plugin::ReadFastAcousticConfiguration(options, FLAGS_config);
     }
     if (FLAGS_describe_config) {

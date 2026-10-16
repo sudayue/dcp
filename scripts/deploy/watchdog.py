@@ -516,7 +516,7 @@ class Watchdog:
             environment = dict(os.environ)
             environment.pop("NOTIFY_SOCKET", None)
             environment["DCP_READY_FD"] = str(write_descriptor)
-            log = self.prefix / "logs" / (Path(record_path).stem + ".console.log")
+            log = self.prefix / "log" / (Path(record_path).stem + ".console.log")
             log.parent.mkdir(parents=True, exist_ok=True)
             with log.open("ab") as output:
                 process = await self._spawn_owned(command, cwd=self.prefix, env=environment,

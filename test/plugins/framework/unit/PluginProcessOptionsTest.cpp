@@ -35,8 +35,21 @@ TEST_F(PluginProcessOptionsTest, LoadsPayloadLocationWithoutReadingOldDataKeys)
     const auto options = Read("payload_directory: /tmp/payload\nplugin_db: db/plugin.db\nlog_file: model.log\n");
     EXPECT_EQ(options.payloadDirectory, "/tmp/payload");
     EXPECT_EQ(options.maxPayloadCacheSize, 1024U * 1024 * 1024);
-    EXPECT_EQ(Read("temporary_data_directory: /tmp/old\n").payloadDirectory, "data/plugin_payload");
+    EXPECT_EQ(Read("temporary_data_directory: /tmp/old\n").payloadDirectory, "data/cache");
     EXPECT_EQ(Read("max_temporary_data_bytes: 33554432\n").maxPayloadCacheSize, 1024U * 1024 * 1024);
+}
+
+TEST_F(PluginProcessOptionsTest, UsesPluginCacheDefaultAndKeepsExplicitConfiguration)
+{
+    Read();
+    EXPECT_EQ(
+        ReadPluginProcessOptions(YamlReader(m_path), "plugins/model/data/cache").payloadDirectory,
+        "plugins/model/data/cache"
+    );
+    Read("payload_directory: /custom/cache\n");
+    EXPECT_EQ(
+        ReadPluginProcessOptions(YamlReader(m_path), "plugins/model/data/cache").payloadDirectory, "/custom/cache"
+    );
 }
 
 TEST_F(PluginProcessOptionsTest, ExplicitEmptyOrNullEnabledOperationsFail)

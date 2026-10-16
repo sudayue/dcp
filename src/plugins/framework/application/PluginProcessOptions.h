@@ -39,7 +39,7 @@ struct PluginProcessOptions
     std::size_t maxRetainedInputSize = 64 * 1024 * 1024;  ///< 所有根/子调用仍持有的输入总容量，单位字节。
     std::size_t maxCallInputSize = 64 * 1024 * 1024;  ///< 单次集合输入容量上限，单位字节。
     std::size_t maxCallWindow = 4;
-    std::filesystem::path payloadDirectory = "data/plugin_payload";
+    std::filesystem::path payloadDirectory = "data/cache";
     std::size_t maxPayloadCacheSize = 1024 * 1024 * 1024;  ///< 本地正文文件缓存容量上限，单位字节。
     /// 空列表表示启用完整定义；非空列表须为发布的有效非重复子集。
     std::vector<std::string> enabledOperations;
@@ -54,12 +54,16 @@ struct PluginProcessOptions
 };
 
 /** @brief 读取实例 YAML 的身份、地址、目录与操作选择。
+ * @param reader 实例配置。
+ * @param defaultPayloadDirectory 具体插件提供的默认临时载荷缓存目录，显式 YAML 路径优先。
  * @throws std::invalid_argument 已读取的值违反公共启动合同。
  * @note max_running 仅供 Model 按机器资源降低包并发。
  * 心跳、期限、RPC 线程和会话、输入、结果、缓存、排队额度不能通过 YAML 覆盖。
  * 其他字段不读取；具体进程自行读取专属部署参数。
  */
-PluginProcessOptions ReadPluginProcessOptions(const YamlReader& reader);
+PluginProcessOptions ReadPluginProcessOptions(
+    const YamlReader& reader, const std::filesystem::path& defaultPayloadDirectory = "data/cache"
+);
 
 /** @brief 校验独立标量和固定端点；与发布容量的关系由宿主装配时验证。 */
 void ValidatePluginProcessOptions(const PluginProcessOptions& options);

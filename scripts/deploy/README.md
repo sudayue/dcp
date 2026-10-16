@@ -19,12 +19,23 @@
 全量包的格式 4 `package.json` 独占构建信息和完整文件摘要、权限、相对链接，并索引三个组件清单。
 格式 2 的 `manifests/{platform,acoustic,model}.json` 仅保留组件名、所需文件的路径字符串列表及必要插件定位、登记字段。
 安装器兼容旧格式 2/3 的全量包。安装后的组件清单只保存组件名、实际文件归属及插件程序、配置根定位，
-不保存构建、登记或 ABI 信息。运行正文平铺在唯一的 `bin/`、`lib/`、`tools/`、`conf/`、`share/` 下，
+不保存构建、登记或 ABI 信息。框架正文位于 `bin/`、`lib/`、`tools/`、`conf/`、`share/` 下，
+插件程序、配置、数据和 DCP 日志聚合于 `plugins/<组件>/`，Model 包与身份目录也归 Model 插件。
 共用工具和依赖库按内容共享。正式程序使用相对 RPATH 查找集中在 `lib/` 的运行依赖。
 实体库权限为 `0755`，使用真实版本文件与运行所需的 SONAME 相对软链接，正文只保存一份；不补开发链接使用的
 无版本别名，例如 `libfmt.so.10` 指向唯一的 `libfmt.so.10.2.1`。
-`bin/sqlite3` 是生产数据库查询使用的原生 CLI，通过 `$ORIGIN/../lib` 的 DT_RPATH
+`tools/sqlite3` 是生产数据库查询使用的原生 CLI，通过 `$ORIGIN/../lib` 的 DT_RPATH
 与正式程序共用唯一的 `lib/libsqlite3.so`，其运行依赖一并纳入最小闭包。
+最终结果默认写入根目录 `result/`；Platform 的处理临时文件位于 `data/cache/`。
+插件模板使用 `plugins/<组件>/data/<实例名>/cache/`，声学复现用的原始输入副本位于同实例的
+`input_snapshots/`，模型包导入到 `plugins/model/models/`，Model 身份目录位于 `plugins/model/share/catalog/`。
+缓存中的 UUID 子目录只是一次启动的隔离空间，不是任务目录；旧代无持有者后清理受管文件和空目录。
+顶层 `manifests/` 和 `db/plugin.db` 仍由框架维护，记录全局组件归属和插件静态身份。
+
+DCP 文件日志保留原有 spdlog 写入及轮转：Platform 默认 `logs/platform.log`，插件模板使用
+`plugins/<组件>/logs/<实例名>.log`。stdout/stderr 单独追加到顶层 `log/<进程>.console.log`，
+看门狗自身输出为 `log/watchdog.console.log`，manual 与 systemd 一致。console 捕获文件不使用
+spdlog 轮转；`logging.console` 默认 false，显式开启时 DCP 日志也会出现在 console 捕获文件中。
 保留 `conf/platform.yaml`、声学/Model 实例配置及初装、重装需要的 Schema/catalog；角色变更由原生配置工具处理。
 开发文档、HTTP 示例、外部原核源码快照/补丁/SourceManifest、旧数据库迁移工具和数据不进入运行包。
 这些资料仍可在源码仓库使用；旧库迁移从仓库显式调用 `scripts/deploy/migrate-plugin-db.py`，先在副本演练。
@@ -36,7 +47,7 @@ sudo ./install.sh --prefix /opt
 dcpctl watchdog status
 dcpctl role show
 dcpctl status all --format=json
-/opt/dcp/bin/sqlite3 -readonly /opt/dcp/db/plugin.db '.tables'
+/opt/dcp/tools/sqlite3 -readonly /opt/dcp/db/plugin.db '.tables'
 dcpctl plugin disable acoustic_node01
 dcpctl plugin uninstall acoustic
 dcpctl plugin install acoustic --source /path/to/full-package
@@ -53,15 +64,15 @@ root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 
 
 组件 install/uninstall 管理程序文件，实例 enable/disable 持久保存启动意图；start/stop/restart
 只改变当前运行状态。control 不运行本机插件，但保留启用偏好。插件类型由实际程序可见；
-运维实例名在 conf/plugins 中全局唯一，不参与业务路由。
-源码 `config/plugins/{acoustic,model}/example.yaml` 和包内 `conf/plugins/{acoustic,model}/example.yaml` 仅为模板，
+运维实例名在各插件 conf 中全局唯一，不参与业务路由。
+源码 `config/plugins/{acoustic,model}/example.yaml` 和包内 `plugins/{acoustic,model}/conf/example.yaml` 仅为模板，
 不计入实例；实例文件使用 `acoustic_node01.yaml` 等唯一名称。已有 `plugin.yaml` 仍按旧模板兼容处理。
 `dcpctl status` 在线读取看门狗持有的实际子进程状态/PID与重启额度，独立展示组件和实例管理意图。
 离线状态可读取本机配置、进程记录和只读投影；目录中登记的发布不等于本机进程正在运行。
 状态查询不调用远端插件 RPC，不返回远端实例统计。实时登记与租约以执行节点 PluginDirectory 为准。
 投影采用格式 8，默认 `data/platform_runtime_v8.db`；运维读取核对格式与受管标记，不重建未知数据库。
-生产库查看使用 `bin/sqlite3 -readonly <数据库路径>`；例如
-`/opt/dcp/bin/sqlite3 -readonly /opt/dcp/data/platform_runtime_v8.db '.tables'` 查看运维投影中的表。
+生产库查看使用 `tools/sqlite3 -readonly <数据库路径>`；例如
+`/opt/dcp/tools/sqlite3 -readonly /opt/dcp/data/platform_runtime_v8.db '.tables'` 查看运维投影中的表。
 Model 组合身份来自 `function_type + id`，保留目录中的 `propogation` 拼写；包导入明确提供插件 ID。
 模型 import 保留原包内容与 model_info.json，动态库 ABI 检查交给 dcp_plugin_model。
 状态另行显示组件安装、实例启用、实际运行和失败/重启额度。组件与实例未运行时不伪造在线发布。
@@ -167,7 +178,8 @@ sudo dcpctl uninstall --purge
 
 默认整套卸载先停止看门狗及全部受管进程，停止失败不继续删除；随后取消属于本安装根的 systemd 自启并删除
 其服务定义、指向本安装根的命令软链接，以及全部组件清单中未修改的程序、共享库和工具。保留
-`conf/`、`db/`、`data/`、`models/`、`log/`、`logs/`、`run/`，同时保留改动过的受管文件及未登记文件；
+`conf/`、`db/`、`data/`、`result/`、旧 `models/`、`log/`、`logs/`、`run/`，
+以及插件内的 conf/data/logs/models 配置数据目录，同时保留改动过的受管文件及未登记文件；
 删除安装清单和安装状态，生命周期锁与看门狗单例锁可能保留为空文件。之后可重新安装并继续使用保留的配置与数据库。
 内置声学发布版本使用 `<工程版本>+sha256.<程序完整摘要>`，如 `1.6.1+sha256.<64 位摘要>`；
 `--inspect`、清单登记、`--verify` 和运行登记使用同一版本。同一构建重复安装幂等，不同构建新增发布，

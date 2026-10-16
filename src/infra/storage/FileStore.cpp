@@ -107,7 +107,7 @@ bool IsManagedName(std::string_view name)
     return (suffix == ".tmp" || suffix == ".bin") && IsValidUuid(name.substr(kResultPrefix.size(), 36));
 }
 
-void CleanupOrphans(int directoryDescriptor)
+bool CleanupOrphans(int directoryDescriptor)
 {
     const int duplicate = dup(directoryDescriptor);
     if (duplicate < 0) {
@@ -120,6 +120,7 @@ void CleanupOrphans(int directoryDescriptor)
     }
     const auto closeDirectory = [](DIR* directory) { return closedir(directory); };
     const std::unique_ptr<DIR, decltype(closeDirectory)> directory(rawDirectory, closeDirectory);
+    bool onlyManagedEntries = true;
     while (true) {
         errno = 0;
         const auto* entry = readdir(directory.get());
@@ -130,6 +131,10 @@ void CleanupOrphans(int directoryDescriptor)
             break;
         }
         if (!IsManagedName(entry->d_name)) {
+            const std::string_view name(entry->d_name);
+            if (name != "." && name != ".." && name != ".DcpResultOwner") {
+                onlyManagedEntries = false;
+            }
             continue;
         }
         struct stat status
@@ -142,7 +147,11 @@ void CleanupOrphans(int directoryDescriptor)
             unlinkat(directoryDescriptor, entry->d_name, 0) != 0) {
             throw std::runtime_error(StorageError("清理孤立结果失败"));
         }
+        if (!S_ISREG(status.st_mode) && !S_ISLNK(status.st_mode)) {
+            onlyManagedEntries = false;
+        }
     }
+    return onlyManagedEntries;
 }
 
 void CleanupInactiveGenerations(const std::filesystem::path& current)
@@ -175,7 +184,17 @@ void CleanupInactiveGenerations(const std::filesystem::path& current)
             continue;
         }
         // FileLease 也持有独占锁，只有实际使用期已结束的代次才能取得清理权。
-        CleanupOrphans(directory.Get());
+        if (CleanupOrphans(directory.Get())) {
+            // UUID 代次不会复用；锁持有至目录移除完成，普通文件或未知子目录始终保留。
+            // 清理器竞争时可能已有持锁者移除了同一目录，此时 ENOENT 等同于清理完成。
+            if (unlinkat(directory.Get(), ".DcpResultOwner", 0) != 0 && errno != ENOENT) {
+                throw std::runtime_error(StorageError("清理旧代次标记失败"));
+            }
+            if (unlinkat(parentDirectory.Get(), name.c_str(), AT_REMOVEDIR) != 0 && errno != ENOENT &&
+                errno != ENOTEMPTY) {
+                throw std::runtime_error(StorageError("清理旧代次目录失败"));
+            }
+        }
     }
 }
 

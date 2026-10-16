@@ -6,6 +6,6 @@ listen_endpoint: 127.0.0.1:8730
 advertise_endpoint: 127.0.0.1:8730
 platform_endpoint: 127.0.0.1:8720
 solver_threads: 1
-payload_directory: data/plugin_payload
-log_file: logs/plugins/acoustic_node01.log
-snapshot_directory: data/acoustic_snapshots/node01
+payload_directory: plugins/acoustic/data/acoustic_node01/cache
+log_file: plugins/acoustic/logs/acoustic_node01.log
+snapshot_directory: plugins/acoustic/data/acoustic_node01/input_snapshots

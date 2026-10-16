@@ -34,7 +34,7 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
         self.config.write_bytes(b"old configuration\n")
         save_state(self.prefix, {"bundle_id": None, "bundle_components": {}, "service_manager": "manual",
                                  "enabled_instances": ["acoustic_node01"], "removed_components": []})
-        acoustic = self.prefix / "conf/plugins/acoustic/acoustic_node01.yaml"
+        acoustic = self.prefix / "plugins/acoustic/conf/acoustic_node01.yaml"
         acoustic.parent.mkdir(parents=True)
         acoustic.write_text("instance_name: acoustic_node01\n")
 
@@ -48,13 +48,13 @@ class DeploymentTest(unittest.IsolatedAsyncioTestCase):
         return supervisor
 
     def test_discovery_skips_current_and_legacy_templates_without_changing_configuration(self):
-        root = self.prefix / "conf/plugins/acoustic"
+        root = self.prefix / "plugins/acoustic/conf"
         templates = {root / name: (name + "\n").encode() for name in ("plugin.yaml", "example.yaml")}
         for path, content in templates.items():
             path.write_bytes(content)
         manifest = self.prefix / "manifests/acoustic.json"
         component_manager.write_json(manifest, {
-            "plugin_executable": "plugins/acoustic/bin/dcp_plugin_acoustic", "config_root": "conf/plugins/acoustic"})
+            "plugin_executable": "plugins/acoustic/bin/dcp_plugin_acoustic", "config_root": "plugins/acoustic/conf"})
         expected = {"acoustic_node01": ("acoustic", root / "acoustic_node01.yaml")}
         self.assertEqual(deployment.configured_instances(self.prefix), expected)
         self.assertEqual(deployment.configured_instances(self.prefix, include_removed=True), expected)

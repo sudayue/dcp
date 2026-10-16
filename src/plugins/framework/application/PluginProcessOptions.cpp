@@ -17,9 +17,12 @@
 
 namespace dcp::plugin {
 
-PluginProcessOptions ReadPluginProcessOptions(const YamlReader& reader)
+PluginProcessOptions ReadPluginProcessOptions(
+    const YamlReader& reader, const std::filesystem::path& defaultPayloadDirectory
+)
 {
     PluginProcessOptions options;
+    options.payloadDirectory = defaultPayloadDirectory;
     options.logging = log::LoadLogConfig(reader);
     options.listenEndpoint = reader.Get<std::string>("listen_endpoint");
     options.advertiseEndpoint = reader.Get<std::string>("advertise_endpoint");

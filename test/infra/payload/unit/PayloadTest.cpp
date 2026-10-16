@@ -259,6 +259,8 @@ TEST_F(PayloadTest, GenerationCleanupSkipsActiveLeasesUnmanagedDirectoriesAndSym
     nextOptions.directory = m_directory / GenerateUuidV4();
     storage::FileStore subsequent(nextOptions);
     EXPECT_FALSE(std::filesystem::exists(activeOptions.directory / managedName));
+    EXPECT_FALSE(std::filesystem::exists(activeOptions.directory));
+    EXPECT_TRUE(std::filesystem::exists(stale / "keep.txt"));
 }
 
 TEST_F(PayloadTest, FileReadRequiresBudgetAndSupportsBoundaries)

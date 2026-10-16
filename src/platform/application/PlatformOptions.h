@@ -72,7 +72,7 @@ struct PlatformOptions
     std::size_t maxLiveSessions = 64;
     /// 单次任务输入上限，单位字节。
     std::size_t maxInputSize = 64 * 1024 * 1024;
-    std::filesystem::path payloadDirectory = "data/platform_payload";
+    std::filesystem::path payloadDirectory = "data/cache";
     /// 本地载荷缓存容量，单位字节。
     std::size_t maxPayloadCacheSize = 1024 * 1024 * 1024;
     std::vector<std::string> allowedPluginEndpointHosts;
@@ -88,7 +88,7 @@ struct PlatformOptions
     }();
     JobResultStoreOptions results = [] {
         JobResultStoreOptions value;
-        value.directory = "data/job_results";
+        value.directory = "result";
         value.maxFileSize = 256 * 1024 * 1024;
         return value;
     }();

@@ -38,7 +38,7 @@ class OutputContractTest(unittest.TestCase):
                      "remaining_start_budget": 2, "budget_exhausted": False, "last_exit_code": None, "error": ""}
             self.runtime["children"].append(child)
             self.instances.append({**child, "component": "model", "installed": True,
-                                   "config": str(self.prefix / f"conf/plugins/model/{name}.yaml")})
+                                   "config": str(self.prefix / f"plugins/model/conf/{name}.yaml")})
             self.details[name] = {"plugin_id": identity, "component": "model"}
         self.plugins = {"components": [{"component": "model", "installed": True}], "instances": self.instances}
         self.status = {"watchdog": self.runtime, "plugins": self.plugins}
