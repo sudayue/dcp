@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -20,24 +22,62 @@
 #include <spdlog/spdlog.h>
 
 #include "FastAcoustic.h"
-#include "FastAcousticPlugin/FastAcousticPlugin.h"
+#include "FastAcousticPlugin.h"
 #include "ThreadPool.h"
-#include "application/FastAcousticConfiguration.h"
-#include "execution/FastAcousticExecutor.h"
-#include "execution/FastAcousticResult.h"
-#include "infra/config/YamlReader.h"
 #include "plugins/framework/application/PluginHostApp.h"
-#include "plugins/framework/application/PluginProcessOptions.h"
 
-namespace dcp::plugin {
+namespace dcp::fast_acoustic_plugin {
 namespace {
 using execution_contract::ExecutionCode;
 
-FastAcousticConfiguration TestConfiguration()
+using execution_contract::PayloadEncoding;
+using plugin::ExecutionRequest;
+using plugin::PluginExecutionContext;
+
+constexpr std::size_t kFieldHeaderSize = 32;
+
+class FastAcousticPluginTest : public ::testing::Test
 {
-    FastAcousticConfiguration configuration;
-    configuration.snapshots.enabled = false;
-    return configuration;
+protected:
+    void SetUp() override
+    {
+        m_directory =
+            std::filesystem::temp_directory_path() /
+            ("dcp-acoustic-plugin-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        m_plugin = CreatePlugin(Descriptor(std::string(64, 'a')), Configuration{2, m_directory});
+    }
+    void TearDown() override
+    {
+        EXPECT_TRUE(m_plugin.drainOwnedResources(std::chrono::steady_clock::now() + std::chrono::seconds(5)));
+        m_plugin = {};
+        std::filesystem::remove_all(m_directory);
+    }
+    std::filesystem::path m_directory;
+    plugin::LoadedPlugin m_plugin;
+};
+
+std::uint64_t ReadUnsigned(std::string_view bytes, std::size_t offset, std::size_t width)
+{
+    std::uint64_t value = 0;
+    for (std::size_t index = 0; index < width; ++index) {
+        value |= static_cast<std::uint64_t>(static_cast<unsigned char>(bytes[offset + index])) << (index * 8);
+    }
+    return value;
+}
+
+void ExpectHeader(std::string_view bytes, const FastAcousticLocalResult& expected)
+{
+    ASSERT_EQ(bytes.size(), kFieldHeaderSize + expected.TLout.size() * 8);
+    const std::array<unsigned char, 8> prefix{'B', 'T', 'L', '1', 1, 0, 32, 0};
+    for (std::size_t index = 0; index < prefix.size(); ++index) {
+        EXPECT_EQ(static_cast<unsigned char>(bytes[index]), prefix[index]);
+    }
+    EXPECT_EQ(ReadUnsigned(bytes, 8, 4), expected.NRz);
+    EXPECT_EQ(ReadUnsigned(bytes, 12, 4), expected.NRr);
+    EXPECT_EQ(ReadUnsigned(bytes, 16, 4), expected.NumThreads);
+    EXPECT_EQ(ReadUnsigned(bytes, 20, 2), 1U);
+    EXPECT_EQ(ReadUnsigned(bytes, 22, 2), 0U);
+    EXPECT_EQ(ReadUnsigned(bytes, 24, 8), expected.TLout.size() * 8);
 }
 
 nlohmann::json ReadFixture()
@@ -51,10 +91,7 @@ nlohmann::json ReadFixture()
 
 ExecutionRequest MakeRequest(std::string body)
 {
-    return {
-        "prepared-test", std::string(fast_acoustic_plugin::kFastAcousticOperation), PayloadEncoding::kJson,
-        std::move(body)
-    };
+    return {"prepared-test", std::string("calculate"), PayloadEncoding::kJson, std::move(body)};
 }
 
 double ReadFieldValue(std::string_view bytes, std::size_t offset)
@@ -68,9 +105,9 @@ double ReadFieldValue(std::string_view bytes, std::size_t offset)
     return value;
 }
 
-TEST(FastAcousticPluginTest, PublishesOnePublicBinaryCompute)
+TEST_F(FastAcousticPluginTest, PublishesOnePublicBinaryCompute)
 {
-    const auto descriptor = FastAcousticDescriptor(std::string(64, 'a'));
+    const auto descriptor = Descriptor(std::string(64, 'a'));
     ASSERT_FALSE(descriptor.Validate());
     ASSERT_EQ(descriptor.operations.size(), 1);
     const auto& operation = descriptor.operations.front();
@@ -84,13 +121,13 @@ TEST(FastAcousticPluginTest, PublishesOnePublicBinaryCompute)
     EXPECT_EQ(descriptor.limits.maxResultSize, 32U * 1024 * 1024);
 }
 
-TEST(FastAcousticPluginTest, DistinguishesBuildsWithoutChangingProjectVersion)
+TEST_F(FastAcousticPluginTest, DistinguishesBuildsWithoutChangingProjectVersion)
 {
     const std::string firstDigest(64, 'a');
     const std::string secondDigest(64, 'b');
-    const auto first = FastAcousticDescriptor(firstDigest);
-    const auto repeated = FastAcousticDescriptor(firstDigest);
-    const auto second = FastAcousticDescriptor(secondDigest);
+    const auto first = Descriptor(firstDigest);
+    const auto repeated = Descriptor(firstDigest);
+    const auto second = Descriptor(secondDigest);
     EXPECT_FALSE(first.Validate());
     EXPECT_FALSE(second.Validate());
     EXPECT_EQ(first.release.version, std::string(DCP_FAST_ACOUSTIC_PLUGIN_VERSION) + "+sha256." + firstDigest);
@@ -98,15 +135,15 @@ TEST(FastAcousticPluginTest, DistinguishesBuildsWithoutChangingProjectVersion)
     EXPECT_NE(first.release.version, second.release.version);
     EXPECT_EQ(first.release.packageDigest, firstDigest);
     EXPECT_EQ(second.release.packageDigest, secondDigest);
-    const auto identityOnly = FastAcousticDescriptor({});
+    const auto identityOnly = Descriptor({});
     EXPECT_EQ(identityOnly.release.pluginId, first.release.pluginId);
     EXPECT_EQ(identityOnly.release.version, DCP_FAST_ACOUSTIC_PLUGIN_VERSION);
     EXPECT_TRUE(identityOnly.Validate());
 }
 
-TEST(FastAcousticPluginTest, RejectsWrongContractMalformedAndUnsupportedMode)
+TEST_F(FastAcousticPluginTest, RejectsWrongContractMalformedAndUnsupportedMode)
 {
-    FastAcousticExecutor executor(TestConfiguration());
+    auto& executor = *m_plugin.executor;
     PluginExecutionContext context;
     auto wrong = MakeRequest("{}");
     wrong.operation = "unsupported";
@@ -122,13 +159,13 @@ TEST(FastAcousticPluginTest, RejectsWrongContractMalformedAndUnsupportedMode)
     input = ReadFixture();
     input["ModelCode"] = 19;
     EXPECT_EQ(executor.Execute(MakeRequest(input.dump()), context).Code(), ExecutionCode::kInvalidArgument);
-    EXPECT_TRUE(executor.Drain(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
+    EXPECT_TRUE(m_plugin.drainOwnedResources(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
 }
 
-TEST(FastAcousticPluginTest, EnforcesGridResultWorkAndDomLimits)
+TEST_F(FastAcousticPluginTest, EnforcesGridResultWorkAndDomLimits)
 {
     PluginExecutionContext context;
-    FastAcousticExecutor executor(TestConfiguration());
+    auto& executor = *m_plugin.executor;
     auto input = ReadFixture();
     input["RecvDepth"] = {{"Start", 1}, {"End", 2000}, {"NRz", 2001}};
     input["RecvRange"] = {{"Start", 1}, {"End", 2000}, {"NRr", 2000}};
@@ -137,21 +174,27 @@ TEST(FastAcousticPluginTest, EnforcesGridResultWorkAndDomLimits)
     context.maxResultSize = 32;
     EXPECT_EQ(executor.Execute(MakeRequest(input.dump()), context).Code(), ExecutionCode::kUnavailable);
 
-    auto constrained = TestConfiguration();
-    constrained.maxWorkBytes = 1024;
-    FastAcousticExecutor small(constrained);
-    auto body = MakeRequest("{\"Extra\":[" + std::string(500, ' ') + "0,0,0,0,0,0,0,0]}");
-    const auto rejectedDom = small.Execute(body, context);
+    // 小正文的大 capacity 也必须占用固定的工作预算。
+    auto oversizedCapacity = MakeRequest("{}");
+    oversizedCapacity.inputData.reserve(256U * 1024 * 1024);
+    EXPECT_EQ(executor.Execute(oversizedCapacity, context).Code(), ExecutionCode::kUnavailable);
+
+    // 正文约 4 MiB，SAX 按节点预留会超过 256 MiB，拒绝时尚未建立 DOM。
+    std::string dense = "{\"Extra\":[";
+    dense.reserve(5U * 1024 * 1024);
+    for (std::size_t index = 0; index < 2U * 1024 * 1024; ++index) {
+        dense += "0,";
+    }
+    dense.back() = ']';
+    dense += '}';
+    const auto rejectedDom = executor.Execute(MakeRequest(std::move(dense)), context);
     EXPECT_EQ(rejectedDom.Code(), ExecutionCode::kUnavailable);
     EXPECT_NE(rejectedDom.message.find("DOM"), std::string::npos);
-    constrained.maxWorkBytes = 1;
-    FastAcousticExecutor noCapacity(constrained);
-    EXPECT_EQ(noCapacity.Execute(MakeRequest("{}"), context).Code(), ExecutionCode::kUnavailable);
 }
 
-TEST(FastAcousticPluginTest, StopsBeforeParsingAndDistinguishesDeadline)
+TEST_F(FastAcousticPluginTest, StopsBeforeParsingAndDistinguishesDeadline)
 {
-    FastAcousticExecutor executor(TestConfiguration());
+    auto& executor = *m_plugin.executor;
     PluginExecutionContext context;
     context.stopRequested = [] { return true; };
     EXPECT_EQ(executor.Execute(MakeRequest("{"), context).Code(), ExecutionCode::kCancelled);
@@ -159,15 +202,12 @@ TEST(FastAcousticPluginTest, StopsBeforeParsingAndDistinguishesDeadline)
     EXPECT_EQ(executor.Execute(MakeRequest("{"), context).Code(), ExecutionCode::kTimeout);
 }
 
-TEST(FastAcousticPluginTest, BinaryResultMatchesSerialBytesAndParallelNumericsAcrossReusedPool)
+TEST_F(FastAcousticPluginTest, BinaryResultMatchesSerialBytesAndParallelNumericsAcrossReusedPool)
 {
-    auto configuration = TestConfiguration();
-    configuration.solverThreads = 2;
-    auto loaded = CreateFastAcousticPlugin(FastAcousticDescriptor(std::string(64, 'a')), configuration);
+    auto& loaded = m_plugin;
     ASSERT_TRUE(loaded.executor);
     ThreadPool directPool(2);
     FastAcousticControl control;
-    control.maxWorkBytes = configuration.maxWorkBytes;
     PluginExecutionContext context;
     auto input = ReadFixture();
     // 原核按调度顺序原子累加 float 声压；并行数值沿用核心回归的 1e-3 dB 容差。
@@ -182,28 +222,22 @@ TEST(FastAcousticPluginTest, BinaryResultMatchesSerialBytesAndParallelNumericsAc
             std::string message;
             ASSERT_EQ(FastAcousticLocal(input, directPool, control, expected, message), FastAcousticStatus::kSucceeded)
                 << message;
-            const fast_acoustic::FastAcousticResult expectedField{
-                expected.NRz, expected.NRr, expected.NumThreads, expected.TLout
-            };
-            const auto expectedBytes = fast_acoustic::EncodeFastAcousticResult(expectedField);
-            ASSERT_TRUE(std::holds_alternative<std::string>(expectedBytes));
-            const auto& reference = std::get<std::string>(expectedBytes);
             EXPECT_EQ(expected.NumThreads, threads);
             for (int repeat = 0; repeat < 5; ++repeat) {
                 SCOPED_TRACE(repeat);
                 auto outcome = loaded.executor->Execute(MakeRequest(input.dump()), context);
                 ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
                 const auto encoded = std::move(outcome).TakeResultData();
-                ASSERT_EQ(encoded.size(), reference.size());
-                ASSERT_EQ(
-                    encoded.substr(0, fast_acoustic::kFieldHeaderSize),
-                    reference.substr(0, fast_acoustic::kFieldHeaderSize)
-                );
-                if (threads == 1) {
-                    EXPECT_EQ(encoded, reference);
-                } else {
-                    for (std::size_t index = 0; index < expected.TLout.size(); ++index) {
-                        const auto value = ReadFieldValue(encoded, fast_acoustic::kFieldHeaderSize + index * 8);
+                ASSERT_EQ(encoded.size(), kFieldHeaderSize + expected.TLout.size() * 8);
+                ExpectHeader(encoded, expected);
+                for (std::size_t index = 0; index < expected.TLout.size(); ++index) {
+                    const auto offset = kFieldHeaderSize + index * 8;
+                    if (threads == 1) {
+                        std::uint64_t bits = 0;
+                        std::memcpy(&bits, &expected.TLout[index], sizeof(bits));
+                        EXPECT_EQ(ReadUnsigned(encoded, offset, 8), bits) << index;
+                    } else {
+                        const auto value = ReadFieldValue(encoded, offset);
                         EXPECT_TRUE(std::isfinite(value));
                         EXPECT_NEAR(value, expected.TLout[index], kParallelToleranceDb) << index;
                     }
@@ -216,11 +250,9 @@ TEST(FastAcousticPluginTest, BinaryResultMatchesSerialBytesAndParallelNumericsAc
     EXPECT_TRUE(directPool.CloseAndDrainUntil(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
 }
 
-TEST(FastAcousticPluginTest, MapsSolverFailureValuesAndReusesPoolAfterWorkerCancellation)
+TEST_F(FastAcousticPluginTest, MapsSolverFailureValuesAndReusesPoolAfterWorkerCancellation)
 {
-    auto configuration = TestConfiguration();
-    configuration.solverThreads = 2;
-    FastAcousticExecutor executor(configuration);
+    auto& executor = *m_plugin.executor;
     PluginExecutionContext context;
     context.allowedThreads = 2;
     auto input = ReadFixture();
@@ -236,10 +268,10 @@ TEST(FastAcousticPluginTest, MapsSolverFailureValuesAndReusesPoolAfterWorkerCanc
     EXPECT_GE(checks.load(), 101);
     context.stopRequested = {};
     EXPECT_TRUE(executor.Execute(MakeRequest(ReadFixture().dump()), context).IsSucceeded());
-    EXPECT_TRUE(executor.Drain(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
+    EXPECT_TRUE(m_plugin.drainOwnedResources(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
 }
 
-TEST(FastAcousticPluginTest, LogsMonotonicStagesAndRequestIdentity)
+TEST_F(FastAcousticPluginTest, LogsMonotonicStagesAndRequestIdentity)
 {
     std::ostringstream captured;
     auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(captured);
@@ -247,7 +279,7 @@ TEST(FastAcousticPluginTest, LogsMonotonicStagesAndRequestIdentity)
     const auto previous = spdlog::default_logger();
     spdlog::set_default_logger(logger);
     {
-        FastAcousticExecutor executor(TestConfiguration());
+        auto& executor = *m_plugin.executor;
         PluginExecutionContext context;
         context.taskId = "task-prepared";
         context.rootTaskId = "root-prepared";
@@ -265,152 +297,34 @@ TEST(FastAcousticPluginTest, LogsMonotonicStagesAndRequestIdentity)
     }
 }
 
-TEST(FastAcousticPluginTest, ConfigurationRejectsOverridesAndFactoryOwnsResources)
+TEST_F(FastAcousticPluginTest, FactoryRejectsInvalidDeploymentAndOwnsResources)
 {
-    PluginProcessOptions options;
-    options.maxRunning = 2;
-    EXPECT_THROW(ReadFastAcousticConfiguration(options, {}), std::invalid_argument);
-    options.maxRunning.reset();
-    options.enabledOperations = {"calculate"};
-    EXPECT_THROW(ReadFastAcousticConfiguration(options, {}), std::invalid_argument);
-    options.enabledOperations.clear();
-    options.allowedThreads = 9;
-    EXPECT_THROW(ReadFastAcousticConfiguration(options, {}), std::invalid_argument);
-    options.allowedThreads = 1;
-    auto loaded = CreateFastAcousticPlugin(
-        FastAcousticDescriptor(std::string(64, 'b')), ReadFastAcousticConfiguration(options, {})
-    );
-    EXPECT_FALSE(loaded.workflow);
-    ASSERT_TRUE(loaded.drainOwnedResources);
-    EXPECT_TRUE(loaded.drainOwnedResources(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
-}
-
-class FastAcousticConfigurationTest : public ::testing::Test
-{
-protected:
-    void SetUp() override
-    {
-        m_path = std::filesystem::temp_directory_path() /
-                 ("dcp-fast-acoustic-config-" +
-                  std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".yaml");
-    }
-    void TearDown() override { std::filesystem::remove(m_path); }
-    void Write(const std::string& content)
-    {
-        std::ofstream stream(m_path);
-        stream << content;
-        stream.close();
-    }
-    std::filesystem::path m_path;
-};
-
-TEST_F(FastAcousticConfigurationTest, ReadsDeploymentFieldsAndKeepsFixedPolicies)
-{
-    Write(
-        "instance_name: node01\nlisten_endpoint: 127.0.0.1:8730\nadvertise_endpoint: 127.0.0.1:8730\n"
-        "platform_endpoint: 127.0.0.1:8720\nplugin_db: db/plugin.db\nlog_file: acoustic.log\n"
-        "solver_threads: 4\npayload_directory: payload\nsnapshot_directory: snapshots/node01\n"
-    );
-    const auto options = ReadPluginProcessOptions(YamlReader(m_path));
-    EXPECT_EQ(options.allowedThreads, 1U);
-    const auto configuration = ReadFastAcousticConfiguration(options, m_path);
-    EXPECT_EQ(configuration.solverThreads, 4U);
-    EXPECT_EQ(configuration.maxWorkBytes, 256U * 1024 * 1024);
-    EXPECT_EQ(configuration.snapshots.directory, "snapshots/node01");
-    EXPECT_TRUE(configuration.snapshots.enabled);
-    EXPECT_EQ(configuration.snapshots.queueBytes, 64U * 1024 * 1024);
-    EXPECT_EQ(configuration.snapshots.diskBytes, 1024U * 1024 * 1024);
-    EXPECT_EQ(configuration.snapshots.retention, std::chrono::hours(1));
-    EXPECT_FALSE(options.maxRunning);
-    EXPECT_TRUE(options.enabledOperations.empty());
-    EXPECT_EQ(options.executionTimeout, std::chrono::seconds(120));
-    EXPECT_EQ(options.shutdownTimeout, std::chrono::seconds(5));
-    EXPECT_EQ(options.payloadDirectory, "payload");
-}
-
-TEST_F(FastAcousticConfigurationTest, AssemblesYamlSolverBudgetIntoActualExecution)
-{
-    for (const auto threads : {1U, 2U}) {
-        SCOPED_TRACE(threads);
-        Write(
-            "instance_name: node01\nlisten_endpoint: 127.0.0.1:8730\n"
-            "advertise_endpoint: 127.0.0.1:8730\nsolver_threads: " +
-            std::to_string(threads) + "\n"
+    EXPECT_FALSE(m_plugin.workflow);
+    ASSERT_TRUE(m_plugin.drainOwnedResources);
+    for (const auto threads : {0U, 9U}) {
+        EXPECT_THROW(
+            CreatePlugin(Descriptor(std::string(64, 'b')), (Configuration{threads, m_directory})), std::invalid_argument
         );
-        auto options = ReadPluginProcessOptions(YamlReader(m_path));
-        auto configuration = ReadFastAcousticConfiguration(options, m_path);
-        options.allowedThreads = configuration.solverThreads;
-        // 本测试只验证求解装配，避免额外发布诊断文件。
-        configuration.snapshots.enabled = false;
-        auto loaded = CreateFastAcousticPlugin(FastAcousticDescriptor(std::string(64, 'c')), std::move(configuration));
-        ASSERT_TRUE(loaded.executor);
-        PluginExecutionContext context;
-        context.allowedThreads = options.allowedThreads;
-        auto input = ReadFixture();
-        input["NumThreads"] = 8;
-        const auto outcome = loaded.executor->Execute(MakeRequest(input.dump()), context);
-        ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
-        const auto& bytes = std::get<ExecutorSuccess>(outcome.value).result;
-        ASSERT_GE(bytes.size(), fast_acoustic::kFieldHeaderSize);
-        // BTL1 第 16 至 19 字节为实际求解线程数的小端 uint32。
-        EXPECT_EQ(static_cast<unsigned char>(bytes[16]), threads);
-        EXPECT_EQ(bytes.substr(17, 3), std::string(3, '\0'));
-        EXPECT_TRUE(loaded.drainOwnedResources(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
     }
-    for (const auto* value : {"0", "9"}) {
-        Write("solver_threads: " + std::string(value) + "\n");
-        EXPECT_THROW(ReadFastAcousticConfiguration(PluginProcessOptions{}, m_path), std::invalid_argument);
-    }
+    EXPECT_THROW(CreatePlugin(Descriptor(std::string(64, 'b')), Configuration{}), std::invalid_argument);
 }
 
-TEST_F(FastAcousticConfigurationTest, KeepsFixedPoliciesWhenUnusedYamlKeysArePresent)
+TEST_F(FastAcousticPluginTest, RestrictsRequestedThreadsToInstanceAndRuntimeBudgets)
 {
-    const PluginProcessOptions options;
-    for (const auto* key :
-         {"max_queued",
-          "max_queued_size",
-          "max_input_size",
-          "max_result_size",
-          "rpc_threads",
-          "max_live_sessions",
-          "max_retained_input_size",
-          "max_call_input_size",
-          "max_call_window",
-          "max_payload_cache_size",
-          "solver_work_size",
-          "heartbeat_interval",
-          "registration_retry_backoff",
-          "registration_timeout",
-          "execution_timeout",
-          "shutdown_timeout",
-          "snapshot",
-          "datasets",
-          "case_timeout",
-          "calculation_result_memory_size",
-          "solver_thread"}) {
-        SCOPED_TRACE(key);
-        Write(std::string(key) + ": null\n");
-        const auto configuration = ReadFastAcousticConfiguration(options, m_path);
-        EXPECT_EQ(configuration.solverThreads, options.allowedThreads);
-        EXPECT_EQ(configuration.maxWorkBytes, 256U * 1024 * 1024);
-        EXPECT_TRUE(configuration.snapshots.enabled);
-        EXPECT_EQ(configuration.snapshots.queueBytes, 64U * 1024 * 1024);
-        EXPECT_EQ(configuration.snapshots.diskBytes, 1024U * 1024 * 1024);
-        EXPECT_EQ(configuration.snapshots.retention, std::chrono::hours(1));
+    auto input = ReadFixture();
+    input["NumThreads"] = 8;
+    PluginExecutionContext context;
+    for (const auto allowed : {1U, 2U, 8U}) {
+        context.allowedThreads = allowed;
+        auto outcome = m_plugin.executor->Execute(MakeRequest(input.dump()), context);
+        ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
+        const auto bytes = std::move(outcome).TakeResultData();
+        ASSERT_GE(bytes.size(), kFieldHeaderSize);
+        EXPECT_EQ(ReadUnsigned(bytes, 16, 4), std::min(allowed, 2U));
     }
-    Write("snapshot_directory: ''\n");
-    EXPECT_THROW(ReadFastAcousticConfiguration(options, m_path), std::invalid_argument);
-    Write("{}\n");
-    auto first = options;
-    first.instanceName = "node01";
-    first.listenEndpoint = "127.0.0.1:8730";
-    auto second = first;
-    second.listenEndpoint = "127.0.0.1:8731";
-    EXPECT_NE(
-        ReadFastAcousticConfiguration(first, m_path).snapshots.directory,
-        ReadFastAcousticConfiguration(second, m_path).snapshots.directory
-    );
+    context.allowedThreads = 0;
+    EXPECT_EQ(m_plugin.executor->Execute(MakeRequest(input.dump()), context).Code(), ExecutionCode::kUnavailable);
 }
 
 }  // namespace
-}  // namespace dcp::plugin
+}  // namespace dcp::fast_acoustic_plugin

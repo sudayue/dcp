@@ -214,3 +214,38 @@ Model 消费者、安装脚本与实际依赖检查。旧结果不作为本轮�
 两项脚本复验 2/2 通过（`tests.log`、`script-recheck.log`）。实际依赖检查要求的八个独立核心消费者
 补建并执行 8/8 通过，最终依赖及 LLVM18 格式退出 0（`boundary-build/tests.log`、`dependencies.log`、`format.log`）。
 不扩大为并行 HTTP 重构或新 Release/ARM 验收，不修改工作区中的其他任务文件。
+
+
+## 2026-10-16：FastAcoustic 三文件收敛
+
+目标：生产源码收敛为 FastAcousticMain.cpp、FastAcousticPlugin.h/.cpp，统一
+dcp::fast_acoustic_plugin 及 Descriptor/CreatePlugin/Configuration 装配接口。
+Main 解析线程数和快照目录；插件内部维护执行器、固定策略、原核调用、BTL1 与实际排空。
+删除重复结果类型，测试通过正式加载结果执行，不外露编码或执行器接口。
+
+更新基线：原核已采用 FastAcousticStatus 状态返回、完整场和错误说明出参。本轮保留主动失败直接返回、
+取消后池复用及失败保持原核结果的合同。原核、公共 framework、Platform 和 Global 实现不修改。
+衔接 test/FastAcoustic/CMakeLists.txt 已有的旧结果测试退役改动；HTTP v4/RPC v10、calculate、BTL1、
+程序名、部署配置、数值和容量策略不变；按用户追加要求提交，不部署或发布。
+
+阶段：生产源码与构建收敛 → 正式工厂/进程测试和依赖守卫迁移 → 现行文档与 Debug/Release/Sanitizer 验证。
+风险：原核状态映射遗漏、容量检查弱化、取消后的真实资源寿命、检查器旧路径失效。
+验收：三个生产文件、最小接口、完整单断面行为和实际非空测试证据。
+基线：正式执行器 CTest 1/1 通过（1.13 秒），依赖守卫 33 个正反例通过。
+最终结构与接口：
+
+- FastAcousticMain.cpp：CLI/YAML、默认快照目录派生、身份核验与 inspect/verify/describe_config；
+  Configuration 只含 solverThreads 和 snapshotDirectory，同一线程选择交给宿主和求解池。
+- FastAcousticPlugin.h：只声明 Configuration、Descriptor 和 CreatePlugin，不传播原核或框架执行实现头。
+- FastAcousticPlugin.cpp：内部 Executor 独占池/快照及同步边界，保留原核状态逐项映射，直接借用
+  FastAcousticLocalResult 编码 BTL1；固定额度和编码失败使用既有 ExecutorOutcome，不新增结果包装。
+- CMake 只登记两个实现和一个头；测试编译同一正式实现，通过 LoadedPlugin 调用和排空；依赖守卫
+  按当前装配头检查消费者，删除已退役 Result 消费者特例，保留原核与公共层禁链。
+- 配置校验转为正式进程回归；单线程原核 double 位模式、BTL1 固定头及并行数值由独立测试核对，
+  不再用生产编码器生成期望。未注册的旧 Result 单测文件删除，不新增测试专用生产接口。
+
+状态：三个阶段已完成。Debug 正式构建、声学 7/7（含三种 HTTP 拓扑）、公共消费者/脚本 12/12、
+实际依赖守卫、Release 执行器 1/1、独立 ASan/UBSan 执行器 1/1 均通过。
+LLVM18 格式/tidy 和最终差异检查见 docs/verification.md 本次记录；提示级 GTest 宏复杂度及
+既有框架诊断保留，不机械拆分。证据目录为 build/verification/fast-acoustic-three-files/。
+未运行全仓全量、TSan、ARM、多机实网或正式 Global/Scjs 业务链验收。

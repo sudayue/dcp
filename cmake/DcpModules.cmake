@@ -1,16 +1,9 @@
 # 明确生产文件职责；外部原核源码由 DcpFastAfModel.cmake 明确登记。
 dcp_register_module(dcp_fast_acoustic_plugin plugins.fast_acoustic assembly
     SOURCES
-        src/plugins/FastAcoustic/src/FastAcousticMain.cpp
-        src/plugins/FastAcoustic/src/application/FastAcousticPlugin.cpp
-        src/plugins/FastAcoustic/src/application/FastAcousticConfiguration.cpp
-        src/plugins/FastAcoustic/src/execution/FastAcousticExecutor.cpp
-        src/plugins/FastAcoustic/src/execution/FastAcousticResult.cpp
-    HEADERS src/plugins/FastAcoustic/include/FastAcousticPlugin/FastAcousticPlugin.h
-    PRIVATE_HEADERS
-        src/plugins/FastAcoustic/src/application/FastAcousticConfiguration.h
-        src/plugins/FastAcoustic/src/execution/FastAcousticExecutor.h
-        src/plugins/FastAcoustic/src/execution/FastAcousticResult.h
+        src/plugins/FastAcoustic/FastAcousticMain.cpp
+        src/plugins/FastAcoustic/FastAcousticPlugin.cpp
+    HEADERS src/plugins/FastAcoustic/FastAcousticPlugin.h
 )
 
 dcp_register_module(dcp_config infra.config utility

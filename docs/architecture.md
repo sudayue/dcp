@@ -498,7 +498,7 @@ query/cancel/report端口异常在锁外隔离并重试；未知查询不能推�
 ```text
 原 CalTL → DcpFastAcoustic（示例，正式 Global 尚未切换）
   → Platform Job → dcp_plugin_acoustic.calculate
-  → FastAcousticExecutor（直接拥有常驻池）→ 本地受控 bhc_interface
+  → fast_acoustic_plugin::Executor（直接拥有常驻池）→ 本地受控 bhc_interface
   → BTL1 完整二维 TL → 同次 calculate 响应正文 → 原 CalTL 业务合成
 ```
 
@@ -508,7 +508,8 @@ RAM/KRAKENC 保持 Global 本地路径。新操作为 Compute/Public，旧完整
 请求及二进制头见 [协议说明](prepared-field-protocol.md)。Platform 仅传输业务字节，不加载算法。
 
 声场生产目标只有 dcp_fast_acoustic_plugin 和 dcp_fast_acoustic_core；前者产物名为 dcp_plugin_acoustic。
-结果值及 BTL1 编码为插件私有纯 STL 实现；原核只依赖 Eigen/JSON/Threads；插件独占执行和后台资源。
+插件仅保留 Main、最小装配头和完整实现三个源码文件，统一归属 dcp::fast_acoustic_plugin。
+内部 Executor 直接使用原核结果编码 BTL1，拥有常驻池及快照写入器；原核只依赖 Eigen/JSON/Threads。
 有界 JSON 输入解析和原始正文快照属于公共框架，编入现有 dcp_plugin_runtime，支持所有具体插件复用。
 解析统一语法、容量、嵌套、取消和截止；快照支持 JSON/protobuf/Binary，只保存拥有的原文。
 它们不依赖 FastAcoustic，声学执行器协调交付网格、原核控制及数值工作预算，耗时阶段仍反映具体求解。
@@ -552,7 +553,7 @@ HTTP 调用含排队、计算和正文传输，不称为纯网络耗时；不作
 
 ## 实现状态与资源归属补充
 
-- FastAcousticExecutor 拥有实例常驻池和公共输入快照写入器；每次请求独立拥有 JSON、原核参数与完整 TL 结果。
+- fast_acoustic_plugin::Executor 拥有实例常驻池和公共输入快照写入器；每次请求独立拥有 JSON、原核参数与完整 TL 结果。
 - Platform 的停止状态覆盖组件实际排空；同代 Stop 等待完成，后续 Start 才创建新一代。
 - 正常停止和失败启动共用第6节的组件排空路径，Close 的锁外组件借用结束后 Stop 才转移组件所有权。
 - JobService 接纳守卫持有 Pending 预留到队列接纳；私有 ResultWriter 队列直接拥有 outcome 与完成权，在拒绝和停止路径一次交付。

@@ -115,8 +115,7 @@ src/infra/file、crypto、storage、payload/ 独占FD、唯一SHA-256、文件�
 src/transport/ 共同执行 codec 与任务通信
 src/platform/  application、job、node、execution、api、projection
 src/plugins/   framework、FastAcoustic、model 的独立进程装配及接入
-src/plugins/FastAcoustic/src/execution/   结果值/编码、内存求解、快照与实际排空
-src/plugins/FastAcoustic/src/   已准备断面执行、常驻求解池、快照与进程装配
+src/plugins/FastAcoustic/   三文件插件：进程入口、最小装配接口、完整执行/BTL1/资源排空实现
 ```
 
 `PluginHostApp` 在具体进程内组合 Runtime、监听和登记；它不创建其他插件进程。

@@ -37,7 +37,7 @@ Box.z、RecvRange/RecvDepth 和边界距离为 m。保留 float 声强、Gaussia
 | 维护部分 | 明确职责 |
 | --- | --- |
 | examples/FastAcoustic/DcpFastAcoustic.h/.cpp | 外部调用端示例；文件 JSON -> 现有 Global HTTP 桥 -> BTL1 -> 原数组；不进入算法库 |
-| FastAcousticExecutor 与同目录结果编码 | 输入正文/编码、公共有界 JSON 解析、发布容量、线程配额、快照/日志和错误转换、BTL1 |
+| FastAcousticPlugin.cpp 内部 Executor/BTL1 编码 | 输入正文/编码、公共有界 JSON 解析、发布容量、线程配额、快照/日志和错误转换、BTL1 |
 | 本目录外部原核 | 物理和数值合法性、实际分配安全检查、计算、取消/截止、完整数值结果 |
 
 正文与 DOM 的接收/解析预算由插件维护；算法的 MeasureDom 是估计同时存活的模型/复制开销，
@@ -47,7 +47,7 @@ Box.z、RecvRange/RecvDepth 和边界距离为 m。保留 float 声强、Gaussia
 
 ## 插件生命周期常驻池与每次任务组
 
-PluginHostGeneration -> LoadedPlugin -> FastAcousticExecutor -> unique_ptr<ThreadPool>。
+PluginHostGeneration -> LoadedPlugin -> fast_acoustic_plugin::Executor -> unique_ptr<ThreadPool>。
 构造执行器时创建一次 1–8 条工作线程；每个请求只建立独占参数、模型、输出、控制、future 和 TaskGroup。
 请求完成/取消不关闭池；下一请求复用同一批线程。插件实例 max_running=1，算法接口保留安全共享池能力。
 
@@ -70,7 +70,7 @@ DCP 插件文件和 HTTP 客户端适配另列，不与原核修改混记。
   声场为深度主序；失败保持声场出参原值。
 - 新增 FastAcousticControl：取消回调、绝对截止时间、工作内存额度；算法仅借用到本次真实退出。
 - FastAcousticStatus 明确区分成功、参数无效、资源不足、取消、超时和执行失败；不定义自有异常类。
-  FastAcousticExecutor 只将该状态显式映射为 ExecutionCode，原核不引用 DCP 合同。
+  插件内部 Executor 只将该状态显式映射为 ExecutionCode，原核不引用 DCP 合同。
 - 删除 JSON 正文字符串重载；正文解析归插件，原核仅接收 JSON 对象，不把文件路径当作正文。
 - 删除旧文件入口及 RAM/KRAKENC/HFM 根入口的条件声明；保留 Gaussian 函数。它们不是本副本的正式根调用入口。
 

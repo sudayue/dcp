@@ -27,13 +27,13 @@ cmake -S . -B build/asan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
   -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined \
   -DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address,undefined
 cmake --build build/asan -j2 --target dcp_fast_acoustic_core_test \
-  dcp_fast_acoustic_thread_pool_test dcp_fast_acoustic_result_test \
+  dcp_fast_acoustic_thread_pool_test \
   dcp_fast_acoustic_executor_test dcp_plugin_json_input_test dcp_plugin_input_snapshot_writer_test
 ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:strict_string_checks=1 \
 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 LSAN_OPTIONS="suppressions=$PWD/test/sanitizers/BrpcLeak.supp:print_suppressions=1" \
 ctest --test-dir build/asan --output-on-failure --parallel 1 \
-  -R '^(dcp_fast_acoustic_(core|thread_pool|result|executor)_test|dcp_plugin_(json_input|input_snapshot_writer)_test)$'
+  -R '^(dcp_fast_acoustic_(core|thread_pool|executor)_test|dcp_plugin_(json_input|input_snapshot_writer)_test)$'
 ```
 
 HTTP 专项另行构建并运行，不能用上述声学测试替代：

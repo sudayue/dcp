@@ -1,5 +1,29 @@
 # DCP 验证约定
 
+## 2026-10-16：FastAcoustic 三文件收敛
+
+现有原核 FastAcousticStatus/出参合同作为基线，封装收敛为 Main、最小装配头和完整实现。
+统一 dcp::fast_acoustic_plugin::Descriptor/CreatePlugin/Configuration，删除重复结果值和私有头依赖。
+原核、公共 framework、Platform、Global 实现未修改；未部署或发布。
+方案及完成状态见 [实施记录](prepared-field-implementation.md#2026-10-16fastacoustic-三文件收敛)。
+证据目录：`build/verification/fast-acoustic-three-files/`，Linux x86_64。
+
+| 实际命令与范围 | 结果及证据 |
+| --- | --- |
+| `DCP_BUILD_JOBS=4 ./scripts/build.sh debug` | 正式程序构建通过；debug-build.log |
+| `./scripts/run_tests.py debug --suite fast_acoustic -- --parallel 3` | 7/7、19.40 秒；原核/池、正式执行器、普通消费者及三种 HTTP 拓扑；debug-tests.log |
+| 正式测试入口精确选择 json_input/input_snapshot_writer、依赖守卫/身份库脚本及八个独立值消费者 | 12/12、4.73 秒；consumers.log。守卫包含 33 个正反例 |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` | 生产禁链、源码唯一归属、实际头闭包及链接检查通过；dependencies.log |
+| `cmake --build build/release --target dcp_fast_acoustic_plugin dcp_fast_acoustic_executor_test -j4`；`./scripts/run_tests.py release --regex '^dcp_fast_acoustic_executor_test$' -- --parallel 1` | 构建通过，执行器 1/1、0.09 秒；release-build/tests.log |
+| 按 Sanitizer 指南配置 build/fast-acoustic-asan，使用当前 Debug Conan 工具链和 address,undefined 编译/链接参数，重建执行器目标并定向 CTest | 1/1、5.85 秒；asan-config/build/tests.log，保留 detect_leaks、错误即停和既有 BrpcLeak.supp；Conan 共享依赖未重新插桩 |
+| `scripts/verify.py format` 与 `tidy --mode debug`，显式选择两个生产实现、装配头及执行器测试（tidy 仅编译单元） | LLVM18 通过；format.log、tidy.log。提示级显式初始化及 GTest 宏复杂度诊断保留，未扩大框架整改 |
+
+新增/迁移覆盖包括：合法输入配未知操作、固定工作额度与 SAX 预留、原核取消返回后复用池、独立 BTL1
+头/单线程位模式及三种 TL 模式的并行 1e-3 dB 比较；正式 Main 的线程 1/2 配额、0/9 及空目录/策略
+覆盖拒绝、忽略字段保持、默认目录按同名不同 endpoint 隔离、原文快照及写盘失败。
+最终源码与空白/语法审查见 final-audit.log。提交衔接旧结果测试注册的退役，避免引用已删除实现。
+未执行全仓全量、TSan、ARM、多机实网、安装包或正式 Global/Scjs 业务链验收。
+
 ## 2026-10-16：fastaf 状态码、出参与直接停止
 
 FastAcousticLocal 改为返回 FastAcousticStatus，完整声场与错误信息分别通过 result/message 出参交付。

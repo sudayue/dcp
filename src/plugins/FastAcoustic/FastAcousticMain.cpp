@@ -12,10 +12,8 @@
 #include <gflags/gflags.h>
 #include <nlohmann/json.hpp>
 
-#include "FastAcousticPlugin/FastAcousticPlugin.h"
-#include "application/FastAcousticConfiguration.h"
+#include "FastAcousticPlugin.h"
 #include "contracts/PluginContract.h"
-#include "execution/FastAcousticResult.h"
 #include "infra/config/YamlReader.h"
 #include "infra/crypto/Sha256.h"
 #include "infra/log/LogConfig.h"
@@ -36,6 +34,37 @@ DEFINE_uint64(solver_threads, 1, "单次求解线程预算，支持 1 至 8");
 DEFINE_string(log_file, "plugins/acoustic/logs/acoustic.log", "实例日志文件");
 
 namespace {
+namespace acoustic = dcp::fast_acoustic_plugin;
+
+acoustic::Configuration ReadConfiguration(
+    const dcp::plugin::PluginProcessOptions& options, const std::filesystem::path& configPath
+)
+{
+    acoustic::Configuration result;
+    result.solverThreads = options.allowedThreads;
+    dcp::crypto::Sha256 snapshotIdentity;
+    snapshotIdentity.Update(options.instanceName.data(), options.instanceName.size());
+    snapshotIdentity.Update(options.listenEndpoint.data(), options.listenEndpoint.size());
+    result.snapshotDirectory =
+        std::filesystem::path("plugins/acoustic/data/input_snapshots") / snapshotIdentity.Finish();
+    if (options.maxRunning || options.maxQueued || options.maxQueuedSize || options.maxInputSize ||
+        options.maxResultSize || !options.enabledOperations.empty()) {
+        throw std::invalid_argument("FastAcoustic 的操作、并发和输入/结果额度固定在代码，不接受实例覆盖");
+    }
+    if (!configPath.empty()) {
+        const dcp::YamlReader reader(configPath);
+        reader.Fill("solver_threads", result.solverThreads);
+        result.snapshotDirectory = reader.GetOr<std::string>("snapshot_directory", result.snapshotDirectory.string());
+    }
+    if (result.solverThreads < 1 || result.solverThreads > 8) {
+        throw std::invalid_argument("solver_threads 必须在 1 至 8 范围内");
+    }
+    if (result.snapshotDirectory.empty()) {
+        throw std::invalid_argument("snapshot_directory 必须为非空的实例独占目录");
+    }
+    return result;
+}
+
 std::string ExecutableDigest()
 {
     dcp::crypto::Sha256 digest;
@@ -71,20 +100,20 @@ bool VerifyIdentity(dcp::PluginDefinition& descriptor, std::string& error)
     return true;
 }
 std::optional<dcp::plugin::LoadedPlugin> Load(
-    dcp::PluginDefinition descriptor, const dcp::plugin::FastAcousticConfiguration& configuration, std::string& error
+    dcp::PluginDefinition descriptor, const acoustic::Configuration& configuration, std::string& error
 )
 {
     if (!VerifyIdentity(descriptor, error)) {
         return std::nullopt;
     }
-    return dcp::plugin::CreateFastAcousticPlugin(std::move(descriptor), configuration);
+    return acoustic::CreatePlugin(std::move(descriptor), configuration);
 }
 int Run()
 {
     dcp::plugin::PluginProcessOptions options;
     options.payloadDirectory = "plugins/acoustic/data/cache";
     // 无实例配置的 inspect/verify 只处理发布身份，正常缺失部署策略。
-    std::optional<dcp::plugin::FastAcousticConfiguration> configuration;
+    std::optional<acoustic::Configuration> configuration;
     if (!FLAGS_config.empty()) {
         dcp::plugin::ApplyPluginProcessConfig(
             FLAGS_config,
@@ -92,17 +121,18 @@ int Run()
             FLAGS_plugin_db, FLAGS_log_file
         );
         options = dcp::plugin::ReadPluginProcessOptions(dcp::YamlReader(FLAGS_config), options.payloadDirectory);
-        configuration = dcp::plugin::ReadFastAcousticConfiguration(options, FLAGS_config);
+        configuration = ReadConfiguration(options, FLAGS_config);
     }
     if (FLAGS_describe_config) {
         if (FLAGS_config.empty()) {
             throw std::invalid_argument("describe_config 必须指定实例 config");
         }
+        const auto descriptor = acoustic::Descriptor({});
         std::cout << nlohmann::json{{"instance_name", options.instanceName},
-                                    {"plugin_id", dcp::plugin::FastAcousticDescriptor({}).release.pluginId},
+                                    {"plugin_id", descriptor.release.pluginId},
                                     {"endpoint", options.advertiseEndpoint},
                                     {"platform_endpoint", options.platformEndpoint},
-                                    {"enabled_operations", {std::string(dcp::fast_acoustic_plugin::kFastAcousticOperation)}},
+                                    {"enabled_operations", {descriptor.operations.front().name}},
                                     {"shutdown_timeout", options.shutdownTimeout.count()},
                                     {"log_file", FLAGS_log_file}}
                          .dump()
@@ -112,7 +142,7 @@ int Run()
     if (FLAGS_inspect && FLAGS_verify) {
         throw std::invalid_argument("inspect 与 verify 不能同时启用");
     }
-    auto descriptor = dcp::plugin::FastAcousticDescriptor(ExecutableDigest());
+    auto descriptor = acoustic::Descriptor(ExecutableDigest());
     if (FLAGS_inspect) {
         const auto& limits = descriptor.limits;
         nlohmann::json operations = nlohmann::json::array();
@@ -169,12 +199,11 @@ int Run()
         options.platformEndpoint = FLAGS_platform_endpoint;
         options.instanceName = FLAGS_instance_name;
         options.allowedThreads = static_cast<std::size_t>(FLAGS_solver_threads);
-        configuration = dcp::plugin::ReadFastAcousticConfiguration(options, {});
+        configuration = ReadConfiguration(options, {});
     }
     options.allowedThreads = configuration->solverThreads;
     options.operationCapabilities = {
-        {std::string(dcp::fast_acoustic_plugin::kFastAcousticOperation),
-         dcp::fast_acoustic_plugin::kMaxFastAcousticInputBytes, dcp::fast_acoustic::kMaxFieldResultBytes}
+        {descriptor.operations.front().name, descriptor.limits.maxInputSize, descriptor.limits.maxResultSize}
     };
     dcp::plugin::ValidatePluginProcessOptions(options);
     auto loader = [descriptor = std::move(descriptor), configuration = std::move(*configuration)](std::string& failure

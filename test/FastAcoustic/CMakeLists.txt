@@ -8,14 +8,9 @@ dcp_add_gtest(dcp_fast_acoustic_thread_pool_test MODULE fast_acoustic LAYER unit
     SOURCES unit/ThreadPoolTest.cpp LIBS dcp_fast_acoustic_core)
 add_executable(dcp_fast_acoustic_local_reference EXCLUDE_FROM_ALL reference/FastAcousticReferenceMain.cpp)
 target_link_libraries(dcp_fast_acoustic_local_reference PRIVATE dcp_fast_acoustic_core dcp::warnings)
-dcp_add_gtest(dcp_fast_acoustic_result_test MODULE fast_acoustic LAYER unit
-    SOURCES unit/FastAcousticResultTest.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugins/FastAcoustic/src/execution/FastAcousticResult.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/src/plugins/FastAcoustic/src)
-
 dcp_add_gtest(dcp_fast_acoustic_executor_test MODULE fast_acoustic LAYER integration
     SOURCES integration/FastAcousticPluginTest.cpp ${DCP_FAST_ACOUSTIC_IMPLEMENTATION_SOURCES}
-    INCLUDES ${PROJECT_SOURCE_DIR}/src/plugins/FastAcoustic/include ${PROJECT_SOURCE_DIR}/src/plugins/FastAcoustic/src
+    INCLUDES ${PROJECT_SOURCE_DIR}/src/plugins/FastAcoustic
     LIBS dcp_fast_acoustic_core dcp_plugin_application dcp::config dcp::crypto dcp::log
          nlohmann_json::nlohmann_json)
 target_compile_definitions(dcp_fast_acoustic_executor_test PRIVATE

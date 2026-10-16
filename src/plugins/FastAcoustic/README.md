@@ -5,8 +5,10 @@
 
 源码统一在本目录。声场只有 `dcp_fast_acoustic_plugin` 和 `dcp_fast_acoustic_core` 两个生产目标，
 插件产物名为 `dcp_plugin_acoustic`。DCP 已删除 environment、NetCDF/HDF5 和独立结果模块。
-`execution/FastAcousticResult.h/.cpp` 仅定义 NRz/NRr/NumThreads/TLout、必要额度/失败值与
-`EncodeFastAcousticResult`；解码由普通 HTTP 消费者负责，插件没有生产解码接口。
+生产源码只有 `FastAcousticMain.cpp`、`FastAcousticPlugin.h/.cpp` 三个文件，统一使用
+`dcp::fast_acoustic_plugin`。Main 解析部署配置并启动公共宿主；头文件只暴露 Configuration、
+Descriptor 和 CreatePlugin；实现内部集中维护 Executor、固定策略、求解、BTL1 编码与实际排空。
+编码直接借用原核完整结果，不再建立重复结果类型；解码由普通 HTTP 消费者负责。
 
 原 CalTL 负责环境读取、观测修正、来源回退、参数准备与业务结果合成。本插件不读取环境数据集，
 不运行 Scjs 子进程，也不承担多方位、双角色或最终业务文件合成。旧完整业务协议与 `solve_section`
@@ -35,7 +37,7 @@ Cerveny 波束只接受已实现的 Fill、Minimum、WKB 宽度。字段及数�
 
 ## 执行与所有权
 
-`FastAcousticExecutor` 独占常驻池，直接将内存 JSON 交给受控 `FastAcousticLocal`。
+`Executor` 独占常驻池，直接将内存 JSON 交给受控 `FastAcousticLocal`。
 插件实例固定 `max_running=1`，启动时创建 1 至 8 个工作线程并长期复用。每次请求独立拥有
 `bhc_interface`、参数、输出和控制状态，借用本实例常驻池。受控原核排空本次任务组及捕获后返回，
 不会通过全池空闲判断单次请求已退出。多实例、多节点承担断面分布式并行。
@@ -73,8 +75,8 @@ FastAcousticLocal 返回 FastAcousticStatus，完整 TL 与错误信息用出参
 实例仍须满足固定操作与单求解并发合同，不支持 `enabled_operations` 或 `max_running` 覆盖。
 其他字段不读取；部署应删除旧策略字段，并将原 `snapshot.directory` 迁移到 `snapshot_directory`。
 物理请求的 `NumThreads` 仍按实例和本次 Runtime 配额限幅。
-具体入口只建立一次 FastAcousticConfiguration，将同一 solver_threads 交给宿主执行预算与常驻求解池。
-加载器捕获该配置值并交给 CreateFastAcousticPlugin，装配期间不再读取实例 YAML；快照目录仍由实例名与监听地址派生，或使用显式部署目录。
+具体入口只建立一次 Configuration，将同一 solver_threads 交给宿主执行预算与常驻求解池。
+加载器捕获该配置值并交给 CreatePlugin，装配期间不再读取实例 YAML；快照目录仍由实例名与监听地址派生，或使用显式部署目录。
 
 插件耗时日志使用单调时钟，包含：
 

@@ -198,12 +198,10 @@ class TargetDependenciesTest(unittest.TestCase):
 
 
     def test_fast_acoustic_and_external_core_keep_protocol_and_runtime_boundaries(self):
-        pairs = [("dcp_fast_acoustic_result_test", dependency) for dependency in
-                 ("protobuf::libprotobuf", "nlohmann_json::nlohmann_json", "Eigen3::Eigen",
-                  "dcp_fast_acoustic_core", "dcp_plugin_runtime")]
-        pairs += [("dcp_platform_job", "dcp_fast_acoustic_core"),
-                  ("dcp_plugin_runtime", "dcp_fast_acoustic_result_test"),
-                  ("dcp_fast_acoustic_core", "httplib::httplib")]
+        pairs = [("dcp_platform_job", "dcp_fast_acoustic_core"),
+                 ("dcp_plugin_runtime", "dcp_fast_acoustic_core"),
+                 ("dcp_fast_acoustic_core", "dcp_plugin_runtime"),
+                 ("dcp_fast_acoustic_core", "httplib::httplib")]
         for source, dependency in pairs:
             with self.subTest(source=source, dependency=dependency):
                 self.assertTrue(CHECKER.check_graph(graph_with_edges([(source, dependency)])))
@@ -219,27 +217,19 @@ class TargetDependenciesTest(unittest.TestCase):
             eigen_header = eigen_root / "src/plugins" / name
             with self.subTest(header=eigen_header):
                 self.assertEqual([], CHECKER.acoustic_header_errors("dcp_fast_acoustic_core", [eigen_header]))
-                self.assertTrue(CHECKER.acoustic_header_errors("dcp_fast_acoustic_result_test", [eigen_header]))
         for header in (ROOT / "src/plugins/framework/execution/PluginRuntime.h",
-                       ROOT / "src/plugins/FastAcoustic/src/execution/FastAcousticExecutor.h",
+                       ROOT / "src/plugins/FastAcoustic/FastAcousticPlugin.h",
                        Path("/usr/include/netcdf.h"),
-                       ROOT / "src/plugins/FastAcoustic/src/execution/FastAcousticResult.h",
                        Path("/usr/include/httplib.h")):
             with self.subTest(header=header):
                 self.assertTrue(CHECKER.acoustic_header_errors("dcp_fast_acoustic_core", [header]))
 
     def test_fast_acoustic_headers_and_plugin_private_headers_keep_current_boundaries(self):
-        private = ROOT / "src/plugins/FastAcoustic/src/execution/FastAcousticExecutor.h"
-        for target in CHECKER.FAST_ACOUSTIC_PLUGIN_CONSUMERS - CHECKER.FAST_ACOUSTIC_RESULT:
+        private = ROOT / "src/plugins/FastAcoustic/FastAcousticPlugin.h"
+        for target in CHECKER.FAST_ACOUSTIC_PLUGIN_CONSUMERS:
             self.assertEqual([], CHECKER.acoustic_header_errors(target, [private]))
-        for target in ("custom_consumer", "dcp_fast_acoustic_result_test", "dcp_fast_acoustic_core"):
+        for target in ("custom_consumer", "dcp_plugin_runtime", "dcp_fast_acoustic_core"):
             self.assertTrue(CHECKER.acoustic_header_errors(target, [private]))
-        for header in (Path("/usr/include/nlohmann/json.hpp"),
-                       ROOT / "resources/fastaf/include/ThreadPool.h",
-                       Path("/usr/include/netcdf.h")):
-            self.assertTrue(CHECKER.acoustic_header_errors("dcp_fast_acoustic_result_test", [header]))
-        for header in (Path("/usr/include/mutex"), Path("/usr/include/condition_variable")):
-            self.assertEqual([], CHECKER.acoustic_header_errors("dcp_fast_acoustic_result_test", [header]))
 
     def test_fast_acoustic_core_requires_directly_maintained_source(self):
         self.assertEqual([], CHECKER.acoustic_source_errors(
@@ -247,7 +237,7 @@ class TargetDependenciesTest(unittest.TestCase):
         self.assertTrue(CHECKER.acoustic_source_errors(
             "dcp_fast_acoustic_core", ROOT / "build/external/fastaf/source/FastAcoustic.cpp"))
         self.assertEqual([], CHECKER.acoustic_source_errors(
-            "dcp_fast_acoustic_result_test", ROOT / "test/FastAcoustic/unit/FastAcousticResultTest.cpp"))
+            "dcp_fast_acoustic_executor_test", ROOT / "test/FastAcoustic/integration/FastAcousticPluginTest.cpp"))
 
 
     def test_removed_acoustic_targets_are_not_permitted_as_compatibility_libraries(self):
@@ -375,7 +365,7 @@ class TargetDependenciesTest(unittest.TestCase):
     def test_fast_acoustic_missing_object_or_valid_dependencies_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            target = "dcp_fast_acoustic_result_test"
+            target = "dcp_fast_acoustic_executor_test"
             output = root / f"CMakeFiles/{target}.dir/InputContract.cpp.o"
             entry = {"file": str(root / "InputContract.cpp"), "command": f"c++ -o {output} -c InputContract.cpp",
                      "directory": directory, "output": str(output)}
