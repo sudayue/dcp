@@ -17,6 +17,7 @@
 #include "plugins/framework/execution/PluginRuntime.h"
 #include "plugins/framework/execution/PluginRuntimeRpc.h"
 #include "support/ExecutionFixture.h"
+#include "support/PluginCapabilitiesTestSupport.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp::plugin {
@@ -64,11 +65,21 @@ protected:
         options.executionTimeout = 0ms;
         auto executor = std::make_unique<GatedExecutor>();
         m_executor = executor.get();
+        PluginRuntimeOptions runtime;
+        runtime.descriptor = m_descriptor;
+        runtime.instanceId = options.instanceId;
+        runtime.instanceName = "echo-test-1";
+        runtime.policy = test::EnabledCapabilities(m_descriptor);
+        runtime.policy.maxLiveSessions = 2;
+        runtime.executions = std::make_shared<ExecutionTracker>();
+        runtime.admission = std::make_shared<RuntimeAdmission>(2, 128 * 1024 * 1024);
+        runtime.activity = std::make_shared<RuntimeActivity>(1);
+        runtime.shutdown = options.shutdown;
+        runtime.authorize = [](auto&) { return std::optional<execution_contract::ExecutionOutcome>{}; };
+        options.admission = runtime.admission;
+        options.activity = runtime.activity;
         m_runtime = std::make_unique<PluginRuntime>(
-            std::move(executor), options, m_descriptor, "echo-test-1",
-            [](execution_contract::ExecutionAuthorization&) {
-                return std::optional<execution_contract::ExecutionOutcome>{};
-            }
+            std::make_unique<ComputeRuntime>(std::move(executor), options), nullptr, std::move(runtime)
         );
         m_rpc = std::make_unique<PluginRuntimeRpc>(*m_runtime);
         ASSERT_EQ(m_server.AddService(m_rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE), 0);
@@ -133,10 +144,16 @@ protected:
         metadata.requesterInstanceId = metadata.binding.nodeInstanceId;
         m_completed = std::make_shared<std::promise<TaskOutcome>>();
         m_result = m_completed->get_future();
-        m_runtime->ExecuteTask(
-            std::move(metadata), payload::Payload("opaque"), std::chrono::steady_clock::now() + 3s,
-            [completed = m_completed](TaskOutcome outcome) { completed->set_value(std::move(outcome)); }
-        );
+        auto prepared = m_runtime->PrepareTask(std::move(metadata), std::chrono::steady_clock::now() + 3s);
+        EXPECT_TRUE(std::holds_alternative<std::shared_ptr<PluginRuntime::Task>>(prepared));
+        if (auto* failure = std::get_if<TaskOutcome>(&prepared)) {
+            m_completed->set_value(std::move(*failure));
+        } else {
+            std::get<std::shared_ptr<PluginRuntime::Task>>(prepared)->Execute(
+                payload::Payload("opaque"),
+                [completed = m_completed](TaskOutcome outcome) { completed->set_value(std::move(outcome)); }
+            );
+        }
         return task;
     }
     PluginDefinition m_descriptor;

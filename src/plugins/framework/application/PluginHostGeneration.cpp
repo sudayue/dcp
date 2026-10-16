@@ -198,9 +198,7 @@ bool PluginHostGeneration::Start(std::string& error)
                 nodeInstanceId
             );
         };
-        workflowRuntime = std::make_unique<WorkflowRuntime>(
-            std::move(loaded->workflow), WorkflowInvokePort{}, activity, std::move(workflow)
-        );
+        workflowRuntime = std::make_unique<WorkflowRuntime>(std::move(loaded->workflow), activity, std::move(workflow));
     }
     execution_contract::TaskExecutionAuthorizer authorize;
     if (m_subtasks) {

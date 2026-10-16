@@ -21,6 +21,8 @@ ExecutionRequest 的 inputEncoding/inputData 及 ExecutionSuccess 的 resultEnco
 ValueFormat 维护标识和 SHA-256 的共享文本格式；PluginVersion 维护简写、预发布及构建标记的语义排序。
 ValueFormat 同时维护 1～128 字节、ASCII 33～126 的调用关联 ID，子调用和取消复用同一规则。
 PluginOperation 唯一维护 inputEncoding/outputEncoding，缺失与未知编码拒绝；Payload 不拥有编码。
+operation.kind 选择 Compute/Workflow，visibility 约束根入口与内部子调用，实例 enabledOperations 单独维护实际启用能力。
+Public 可由根入口或子调用访问；Internal 需有效 Workflow 父任务，跨插件还须声明依赖，不能用启用列表替代该边界。
 PluginSelection 只保存发布与操作，PluginReleaseSnapshot 是根接纳时冻结的最高在线发布映射，整树共享。
 
 ExecutionRequest 只含 requestId、operation、inputEncoding 和 inputData；未绑定调用、父来源申请和完整绑定分别表达。

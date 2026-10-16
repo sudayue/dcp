@@ -44,6 +44,9 @@ enum class PluginOperationKind
     kWorkflow,
 };
 
+/** @brief 操作调用边界，不表示实例是否启用操作。
+ * Public 可作为根入口或子调用；Internal 仅允许有效 Workflow 父任务的子调用，跨插件还须声明依赖。
+ */
 enum class PluginOperationVisibility
 {
     kPublic,

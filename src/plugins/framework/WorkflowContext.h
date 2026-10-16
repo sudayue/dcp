@@ -18,10 +18,8 @@
 #include "contracts/PluginContract.h"
 
 namespace dcp::plugin {
-/** @brief 装配层注入的异步调用；拥有输入，完成可内联且完成责任只交付一次。 */
+/** @brief 运行时持有的子调用取消动作。 */
 using WorkflowCancellation = std::function<void()>;
-using WorkflowInvokePort =
-    std::function<WorkflowCancellation(execution_contract::ChildInvocation, execution_contract::ExecutionDone)>;
 
 /** @brief 有限进度快照；total=0 表示当前阶段总量未知。 */
 struct WorkflowProgress

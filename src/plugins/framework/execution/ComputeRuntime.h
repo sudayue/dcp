@@ -86,7 +86,7 @@ public:
     bool SharesState(const RuntimeAdmission& admission, const RuntimeActivity& activity, const PluginShutdown& shutdown)
         const noexcept;
     void RequestStop();
-    /** @brief 只请求准确scope结束；可先交付取消结果，算法/回调尾部仍持有实际槽。 */
+    /** @brief 只请求准确任务结束；可先交付取消结果，算法/回调尾部仍持有实际槽。 */
     bool Cancel(const std::string& taskId, execution_contract::ExecutionCode reason);
     bool WaitStopped();
     void Stop();

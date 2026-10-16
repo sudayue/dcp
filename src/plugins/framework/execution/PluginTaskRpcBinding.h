@@ -5,7 +5,7 @@
 #include "transport/TaskRpcBinding.h"
 
 namespace dcp::plugin {
-/** @brief 使用公共 PluginTaskService 和 scope 中的准确节点实例身份。 */
+/** @brief 使用公共 PluginTaskService 和任务绑定中的准确节点实例身份。 */
 TaskRpcBinding BindPluginTaskRpc();
 }  // namespace dcp::plugin
 #endif  // DCP_PLUGIN_EXECUTION_PLUGIN_TASK_RPC_BINDING_H

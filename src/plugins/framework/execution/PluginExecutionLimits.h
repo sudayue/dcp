@@ -32,12 +32,10 @@ struct PluginExecutionBudget
     std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max();
     std::size_t maxResultSize = 64 * 1024 * 1024;  ///< 本次调用结果容量上限，单位字节。
     std::optional<execution_contract::ExecutionBinding> binding;
-    /// 本次作用域的取消事实；只采样状态，不结束实际执行的资源寿命。
+    /// 本次任务的取消事实；只采样状态，不结束实际执行的资源寿命。
     std::function<bool()> stopRequested = {};
-    /// 真实请求资源之后才析构的退出租约；没有scope的独立消费者正常缺失。
+    /// 真实请求资源之后才析构的退出租约；独立机制消费者正常缺失。
     std::shared_ptr<ExecutionExitLease> executionLease{};
-    /// RPC直取输入时先预留拥有字节，Runtime以零输入的会话准入接管，避免重复计费。
-    std::shared_ptr<RuntimeAdmissionLease> preparedInputLease{};
     /// 接收输入前已保留的逻辑任务名额及输入额度，由执行机制接管，不能再次计费。
     std::shared_ptr<RuntimeAdmissionLease> preparedSessionLease{};
 };

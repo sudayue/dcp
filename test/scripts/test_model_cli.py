@@ -40,7 +40,8 @@ class ModelCliTest(unittest.TestCase):
         (self.package / "model_info.json").write_text(json.dumps(self.metadata, ensure_ascii=False), encoding="utf-8")
 
     def run_model(self, *arguments):
-        return subprocess.run([ARGS.model, "--plugin_id=model.test.1", f"--model_dir={self.package}", *map(str, arguments)],
+        return subprocess.run([ARGS.model, "--plugin_id=model.test.1", f"--model_dir={self.package}",
+                               f"--log_file={self.root / 'logs/model.log'}", *map(str, arguments)],
                               cwd=self.root, capture_output=True, text=True, timeout=5, check=False)
 
     def inspect(self):

@@ -98,12 +98,24 @@ protected:
         options.maxResultSize = m_descriptor.limits.maxResultSize;
         options.shutdown = m_shutdown;
         options.executionTimeout = 0ms;
-        m_runtime = std::make_unique<PluginRuntime>(
-            std::make_unique<SubscriptionExecutor>(m_calls, m_gate), options, m_descriptor, "订阅测试",
-            [client = m_client](execution_contract::ExecutionAuthorization& metadata) {
-                return client->ClaimExecution(metadata, metadata.binding.nodeInstanceId);
-            }
-        );
+        PluginRuntimeOptions runtime;
+        runtime.descriptor = m_descriptor;
+        runtime.instanceId = m_instance;
+        runtime.instanceName = "订阅测试";
+        runtime.policy.maxLiveSessions = 2;
+        runtime.policy.enabledOperations = {{"echo.copy", options.maxPayloadSize, options.maxResultSize}};
+        runtime.executions = std::make_shared<ExecutionTracker>();
+        runtime.admission = std::make_shared<RuntimeAdmission>(2, 8 * payload::kChunkBytes);
+        runtime.activity = std::make_shared<RuntimeActivity>(1);
+        runtime.shutdown = m_shutdown;
+        runtime.authorize = [client = m_client](execution_contract::ExecutionAuthorization& metadata) {
+            return client->ClaimExecution(metadata, metadata.binding.nodeInstanceId);
+        };
+        options.admission = runtime.admission;
+        options.activity = runtime.activity;
+        auto compute =
+            std::make_unique<ComputeRuntime>(std::make_unique<SubscriptionExecutor>(m_calls, m_gate), options);
+        m_runtime = std::make_unique<PluginRuntime>(std::move(compute), nullptr, std::move(runtime));
     }
     void TearDown() override
     {

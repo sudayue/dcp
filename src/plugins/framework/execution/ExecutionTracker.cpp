@@ -68,12 +68,10 @@ ExecutionTrackerSnapshot ExecutionTracker::Snapshot() const
     return snapshot;
 }
 
-std::shared_ptr<ExecutionExitLease> ExecutionTracker::Admit(
-    std::string taskId, std::string rootTaskId, std::string nodeInstanceId
-)
+std::shared_ptr<ExecutionExitLease> ExecutionTracker::Admit(std::string taskId, std::string nodeInstanceId)
 {
     auto lease = std::shared_ptr<ExecutionExitLease>(
-        new ExecutionExitLease(shared_from_this(), taskId, std::move(rootTaskId), std::move(nodeInstanceId))
+        new ExecutionExitLease(shared_from_this(), taskId, std::move(nodeInstanceId))
     );
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_records.count(taskId) != 0) {
@@ -85,38 +83,23 @@ std::shared_ptr<ExecutionExitLease> ExecutionTracker::Admit(
             return entry.second.CanReclaim();
         });
         if (drained != m_records.end()) {
-            m_leases.erase(drained->first);
             m_records.erase(drained);
         }
     }
     if (m_records.size() >= m_capacity) {
-        // 失败租约不持有已登记scope，析构不能把重复scope标成已排空。
+        // 失败租约不持有已登记任务，析构不能把重复任务标成已排空。
         lease->m_owner.reset();
         return {};
     }
-    const auto recordId = taskId;
     try {
         m_records.emplace(
-            recordId, Record{ExecutionState{taskId, ExecutionPhase::kAccepted, {}, {}, {}}, lease->NodeInstanceId()}
+            taskId, Record{ExecutionState{taskId, ExecutionPhase::kAccepted, {}, {}, {}}, lease->NodeInstanceId()}
         );
-        m_leases.emplace(recordId, lease);
     } catch (...) {
         lease->m_owner.reset();
-        m_records.erase(recordId);
         throw;
     }
     return lease;
-}
-
-std::shared_ptr<ExecutionExitLease> ExecutionTracker::Retain(const std::string& taskId) const
-{
-    std::lock_guard<std::mutex> lock(m_mutex);
-    const auto found = m_records.find(taskId);
-    const auto lease = m_leases.find(taskId);
-    if (found == m_records.end() || lease == m_leases.end()) {
-        return {};
-    }
-    return lease->second.lock();
 }
 
 bool ExecutionTracker::Cancel(const std::string& taskId, ExecutionCode reason)
@@ -323,11 +306,10 @@ void ExecutionTracker::Progress(const std::string& taskId, ExecutionProgress pro
 }
 
 ExecutionExitLease::ExecutionExitLease(
-    std::shared_ptr<ExecutionTracker> owner, std::string taskId, std::string rootTaskId, std::string nodeInstanceId
+    std::shared_ptr<ExecutionTracker> owner, std::string taskId, std::string nodeInstanceId
 )
     : m_owner(std::move(owner))
     , m_taskId(std::move(taskId))
-    , m_rootTaskId(std::move(rootTaskId))
     , m_nodeInstanceId(std::move(nodeInstanceId))
 {
 }

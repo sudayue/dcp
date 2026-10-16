@@ -68,7 +68,6 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             std::shared_ptr<RuntimeAdmissionLease> admissionLease, RuntimeDrain::Lease drainLease)
             : m_drainLease(std::move(drainLease))
             , m_executionLease(budget.executionLease)
-            , m_preparedInputLease(budget.preparedInputLease)
             , m_admissionLease(std::move(admissionLease))
             , m_request(std::move(request))
             , m_done(std::move(done))
@@ -140,7 +139,6 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
         // 成员逆序析构：输入与捕获先退出，最终报告返回后才释放排空租约。
         RuntimeDrain::Lease m_drainLease;
         std::shared_ptr<ExecutionExitLease> m_executionLease;
-        std::shared_ptr<RuntimeAdmissionLease> m_preparedInputLease;
         // 预算、完成捕获及请求先释放，再归还实例准入额度；执行退出租约仍保留到最终报告。
         std::shared_ptr<RuntimeAdmissionLease> m_admissionLease;
         TaskRequest m_request;
@@ -263,10 +261,9 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                 return;
             }
             budget.maxResultSize = std::min(options.maxResultSize, budget.maxResultSize);
-            auto admissionLease =
-                budget.preparedSessionLease
-                    ? budget.preparedSessionLease
-                    : options.admission->AcquireSession(budget.preparedInputLease ? 0 : request.input.ByteSize());
+            auto admissionLease = budget.preparedSessionLease
+                                      ? std::move(budget.preparedSessionLease)
+                                      : options.admission->AcquireSession(request.input.ByteSize());
             if (!admissionLease) {
                 Deliver(
                     std::move(done),

@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <functional>
 #include <memory>
 
 #include "PluginExecutionLimits.h"
@@ -19,7 +20,7 @@ namespace dcp::plugin {
 
 struct WorkflowRuntimeOptions
 {
-    /// 正文与结果由本机流交付，接收工厂先取得结果槽预算；正式宿主优先使用此端口。
+    /// 正文与结果由本机流交付；接收工厂先取得结果槽预算，完成可内联且只交付一次。
     std::function<WorkflowCancellation(
         execution_contract::ChildCallMetadata, payload::Payload, std::chrono::steady_clock::time_point,
         TaskPayloadReceiverFactory, TaskDone
@@ -41,11 +42,6 @@ struct WorkflowRuntimeOptions
     std::chrono::milliseconds shutdownTimeout{5000};
     std::shared_ptr<PluginShutdown> shutdown = std::make_shared<PluginShutdown>();
     std::function<void(const std::string&, WorkflowProgress)> progress;
-    /// 完成通道只做有界数据直取/校验，回调拥有运行状态；业务codec仍在父activity串行执行。
-    std::function<execution_contract::ExecutionOutcome(
-        execution_contract::ExecutionOutcome, const std::string&, std::chrono::steady_clock::time_point
-    )>
-        materializeResult;
 };
 
 struct WorkflowRuntimeSnapshot
@@ -64,8 +60,8 @@ public:
 
     /** @brief app 在注册前注入调用端口；activity 与同步 Compute Runtime 共享。 */
     WorkflowRuntime(
-        std::unique_ptr<PluginWorkflowExecutor> executor, WorkflowInvokePort invoke,
-        std::shared_ptr<RuntimeActivity> activity, WorkflowRuntimeOptions options = {}
+        std::unique_ptr<PluginWorkflowExecutor> executor, std::shared_ptr<RuntimeActivity> activity,
+        WorkflowRuntimeOptions options
     );
     ~WorkflowRuntime();
     WorkflowRuntime(const WorkflowRuntime&) = delete;

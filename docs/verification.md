@@ -1,5 +1,52 @@
 # DCP 验证约定
 
+## 2026-10-16：插件框架冗余代码整改
+
+PF01～PF07 删除无消费者的预留入口、退出租约查询索引及根身份副本；Workflow 子调用统一经 invokeTask，
+Runtime 统一经 PrepareTask/Task::Execute 交付 TaskOutcome，会话与输入预留由同一个租约接管。
+Public/Internal、Compute/Workflow、实例启用能力、HTTP v4、RPC v10 及 Model ABI 的语义保持。
+完整问题、实施范围和验收见 [整改方案](reviews/plugin-framework-unused-code-2026-10-16.md)。
+
+证据目录：`build/verification/plugin-framework-cleanup/`，Linux x86_64。
+整体验收通过子进程 CPU affinity 限制为四个 CPU，测试入口仍使用当前 scripts/run_tests.py 选择及构建消费者。
+`validation-results.json` 保存各阶段实际展开的命令、退出码、耗时及日志路径。
+
+| 实际命令与范围 | 结果及日志 |
+| --- | --- |
+| `DCP_BUILD_JOBS=4 ./scripts/build.sh debug` | 三个正式程序构建通过；`debug-build.log` |
+| `./scripts/run_tests.py debug --suite plugin_framework -- --parallel 3` | 12/12，2.31 秒；`s3-framework-final.log` |
+| `./scripts/run_tests.py debug --suite contracts --suite model --suite fast_acoustic -- --parallel 3`；随后精确复验 `^dcp_model_cli_test$` | 首次 12/13，修正 Model CLI 测试日志路径后失败项 1/1，1.06 秒；其余已通过项未重复运行。日志 `debug-consumers.log`、`debug-model-cli-final.log` |
+| `./scripts/run_tests.py debug --regex "$systemPattern" -- --parallel 3`，下方定义完整选择范围 | 21/21，6.61 秒；`debug-system.log` |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` | 生产禁链、源码归属、实际头依赖、独立测试链接和动态库检查通过；`dependencies.log` |
+| `DCP_BUILD_JOBS=4 ./scripts/build.sh release` | 三个正式程序构建通过；`release-build.log` |
+| `./scripts/run_tests.py release --suite contracts --suite plugin_framework --suite model --suite fast_acoustic -- --parallel 3` | 25/25，24.32 秒；`release-consumers.log` |
+| `./scripts/run_tests.py release --regex "$systemPattern" -- --parallel 3` | 21/21，5.01 秒；`release-system.log` |
+| `python3 scripts/verify.py format`，显式选择本轮 18 个手写 C++ 文件 | LLVM 18 通过；`format.log` |
+| `python3 scripts/verify.py tidy --mode debug`，显式选择 9 个改动编译单元；修正测试 optional 访问后精确复验 `test/plugins/framework/unit/PluginRuntimeTest.cpp` | 9 个单元完成分析，最终无阻断错误；`tidy.log`、`tidy-runtime-final.log`。保留范围外命名、复杂度及无效 move 等提示，无新增抑制 |
+| `cmake --build build/fast-acoustic-asan --target dcp_plugin_runtime_test dcp_plugin_compute_runtime_test dcp_plugin_workflow_runtime_test dcp_plugin_task_subscription_test dcp_plugin_host_lifecycle_test --parallel 2`，再定向 CTest 运行这五项 | ASan/UBSan 5/5，3.59 秒；`asan-build.log`、`asan-tests.log` |
+| 最后仅补测试 optional 的显式缺失分支后，精确重建并复验 `^dcp_plugin_runtime_test$` | Debug/Release/ASan 各 1/1，0.50/0.48/0.58 秒；`debug-runtime-final.log`、`release-runtime-final.log`、`asan-runtime-final.log`，该文件最终格式也通过 |
+| 旧符号、退出租约根副本、双完成类型、Python 语法、方案相对链接及 `git diff --check` | 通过，最终 43 个相对链接有效；`audit-final.log` |
+
+```bash
+systemPattern='^dcp_(transport_(task_stream|subscription_stream|execution_codec)_test|platform_(job_task_coordinator|node_directory)_test|platform_(m1|data|cancellation|nested)_(same_instance|cross_plugin|remote|combined_remote)_test)$'
+```
+
+回归保留结果接收前额度拒绝、恢复 activity 后读取文件、乱序与窗口、惰性期限、零字节捕获尾部、
+退出报告确认及首次停止期限；补充错误实例在预留前拒绝、单次会话/输入计费、完成回调异常后的排空。
+阻塞退出报告测试使用异步提交，避免测试线程等待只有自身才能放行的报告。
+Model CLI 两项失败来自既有测试假设 `logs/model.log`，基线默认值已经是 `plugins/model/logs/model.log`；
+测试现显式指定临时日志文件，继续校验启动前拒绝的原因，不修改 Model 日志默认值或启动行为。
+
+Sanitizer 复用已有 `build/fast-acoustic-asan`，保持 `-fsanitize=address,undefined -fno-omit-frame-pointer`，
+`ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:strict_string_checks=1`、
+`UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`；LSan 只使用
+`test/sanitizers/BrpcLeak.supp`，保留 `print_suppressions=1`，无新增抑制。Conan 共享依赖未重新插桩。
+
+首次 Workflow 迁移中的超额结果错误码断言、Runtime 测试调度及空绑定测试入口失败均已修正，失败日志保留，
+阶段结论使用最终复验日志。clang-tidy 的两处 optional 解引用阻断项已经补齐显式检查；最后仅修改该测试，
+只重新验证 Runtime、对应静态分析及格式，其余通过结论不受影响。
+未执行全仓全量、TSan、aarch64、多机实网、安装包或正式 Global 业务链验收。本次按追加授权提交整改，未部署或发布。
+
 ## 2026-10-16：FastAcoustic 三文件收敛
 
 现有原核 FastAcousticStatus/出参合同作为基线，封装收敛为 Main、最小装配头和完整实现。

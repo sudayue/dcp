@@ -1,10 +1,8 @@
-
 #include "PluginRuntime.h"
 
 #include <algorithm>
 #include <chrono>
 #include <exception>
-#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <utility>
@@ -37,7 +35,7 @@ struct PluginRuntime::Request
     std::string instanceId;
     std::chrono::steady_clock::time_point deadline;
     std::size_t maxResultSize = 0;
-    Completion done;
+    TaskDone done;
     std::mutex mutex;
     enum class Phase
     {
@@ -58,7 +56,7 @@ struct PluginRuntime::Request
         }
     }
 
-    explicit Request(RuntimeDrain::Lease lease, Completion completion)
+    explicit Request(RuntimeDrain::Lease lease, TaskDone completion)
         : drainLease(std::move(lease))
         , done(std::move(completion))
     {
@@ -127,27 +125,19 @@ struct PluginRuntime::Request
         }
         // 完成权在输出处理之前已领取，任何回调异常都不能再次交付。
         try {
-            if (auto* legacy = std::get_if<execution_contract::ExecutionDone>(&done)) {
-                if (*legacy) {
-                    (*legacy)(std::move(outcome));
-                }
+            if (!done) {
+                return;
+            }
+            if (auto* success = std::get_if<ExecutionSuccess>(&outcome.value)) {
+                done(TaskOutcome::Succeeded(
+                    success->resultEncoding, payload::Payload(std::move(success->resultData)),
+                    std::move(outcome.message), std::move(success->receipt)
+                ));
             } else {
-                auto& native = std::get<TaskDone>(done);
-                if (!native) {
-                    return;
-                }
-                if (auto* success = std::get_if<ExecutionSuccess>(&outcome.value)) {
-                    auto schema = success->resultEncoding;
-                    native(TaskOutcome::Succeeded(
-                        std::move(schema), payload::Payload(std::move(success->resultData)), std::move(outcome.message),
-                        std::move(success->receipt)
-                    ));
-                } else {
-                    native(
-                        {std::get<execution_contract::ExecutionFailure>(std::move(outcome.value)),
-                         std::move(outcome.message)}
-                    );
-                }
+                done(
+                    {std::get<execution_contract::ExecutionFailure>(std::move(outcome.value)),
+                     std::move(outcome.message)}
+                );
             }
         } catch (...) {
             ERRLOG("插件统一执行入口完成通知异常");
@@ -171,37 +161,6 @@ PluginRuntime::PluginRuntime(
     , m_options(std::move(options))
     , m_advertisement{m_options.descriptor, m_options.policy}
 {
-    ValidateMechanisms();
-}
-
-PluginRuntime::PluginRuntime(
-    std::unique_ptr<PluginExecutor> executor, ComputeRuntimeOptions options, PluginDefinition descriptor,
-    std::string instanceName, execution_contract::TaskExecutionAuthorizer authorize
-)
-{
-    m_options.descriptor = std::move(descriptor);
-    m_options.instanceId = options.instanceId;
-    m_options.instanceName = std::move(instanceName);
-    m_options.authorize = std::move(authorize);
-    if (options.maxRunning > std::numeric_limits<std::size_t>::max() - options.maxQueued) {
-        throw std::invalid_argument("实例运行与排队会话容量相加越界");
-    }
-    m_options.policy.maxLiveSessions = options.maxRunning + options.maxQueued;
-    for (const auto& operation : m_options.descriptor.operations) {
-        m_options.policy.enabledOperations.push_back({operation.name, options.maxPayloadSize, options.maxResultSize});
-    }
-    m_options.admission = options.admission ? options.admission
-                                            : std::make_shared<RuntimeAdmission>(
-                                                  m_options.policy.maxLiveSessions,
-                                                  options.maxQueuedSize + options.maxPayloadSize * options.maxRunning
-                                              );
-    m_options.activity = options.activity ? options.activity : std::make_shared<RuntimeActivity>(options.maxRunning);
-    m_options.executions = std::make_shared<ExecutionTracker>();
-    m_options.shutdown = options.shutdown;
-    options.admission = m_options.admission;
-    options.activity = m_options.activity;
-    m_compute = std::make_unique<ComputeRuntime>(std::move(executor), std::move(options));
-    m_advertisement = {m_options.descriptor, m_options.policy};
     ValidateMechanisms();
 }
 
@@ -256,47 +215,6 @@ void PluginRuntime::ValidateMechanisms() const
     }
 }
 
-void PluginRuntime::Execute(
-    std::string expectedInstanceId, execution_contract::BoundExecution invocation,
-    std::chrono::steady_clock::time_point deadline, execution_contract::ExecutionDone done
-)
-{
-    execution_contract::ExecutionAuthorization metadata{
-        execution_contract::MakePluginSelection(invocation),
-        std::move(invocation.binding),
-        std::move(invocation.request.requestId),
-        invocation.remainingTimeout,
-        invocation.maxResultSize,
-        invocation.request.inputData.size(),
-        std::move(invocation.requesterInstanceId),
-        invocation.request.inputEncoding
-    };
-    ExecuteInput(
-        std::move(expectedInstanceId), std::move(metadata), payload::Payload(std::move(invocation.request.inputData)),
-        deadline, std::move(done)
-    );
-}
-
-void PluginRuntime::ExecuteTask(
-    execution_contract::ExecutionAuthorization metadata, payload::Payload input,
-    std::chrono::steady_clock::time_point deadline, TaskDone done
-)
-{
-    if (!done) {
-        throw std::invalid_argument("任务完成函数不得为空");
-    }
-    auto prepared = PrepareTask(std::move(metadata), deadline);
-    if (auto* failure = std::get_if<TaskOutcome>(&prepared)) {
-        try {
-            done(std::move(*failure));
-        } catch (...) {
-            ERRLOG("插件任务拒绝通知异常");
-        }
-        return;
-    }
-    std::get<std::shared_ptr<Task>>(prepared)->Execute(std::move(input), std::move(done));
-}
-
 std::variant<std::shared_ptr<PluginRuntime::Task>, TaskOutcome> PluginRuntime::PrepareTask(
     execution_contract::ExecutionAuthorization metadata, std::chrono::steady_clock::time_point deadline
 )
@@ -305,8 +223,7 @@ std::variant<std::shared_ptr<PluginRuntime::Task>, TaskOutcome> PluginRuntime::P
     auto request = std::make_shared<Request>(m_drain.Acquire(), TaskDone{[rejected](TaskOutcome result) {
                                                  rejected->emplace(std::move(result));
                                              }});
-    const auto expectedInstanceId = metadata.binding.pluginInstanceId;
-    PrepareRequest(request, expectedInstanceId, std::move(metadata), deadline);
+    PrepareRequest(request, std::move(metadata), deadline);
     auto& rejection = *rejected;
     if (rejection) {
         return std::move(*rejection);
@@ -349,30 +266,16 @@ void PluginRuntime::Task::Execute(payload::Payload input, TaskDone done)
     m_owner.DispatchInput(m_request, std::move(input));
 }
 
-void PluginRuntime::ExecuteInput(
-    std::string expectedInstanceId, execution_contract::ExecutionAuthorization metadata, payload::Payload input,
-    std::chrono::steady_clock::time_point deadline, Completion done
-)
-{
-    auto request = std::make_shared<Request>(m_drain.Acquire(), std::move(done));
-    PrepareRequest(request, expectedInstanceId, std::move(metadata), deadline);
-    if (request->phase == Request::Phase::kCompleted) {
-        return;
-    }
-    request->phase = Request::Phase::kExecuting;
-    DispatchInput(request, std::move(input));
-}
-
 void PluginRuntime::PrepareRequest(
-    const std::shared_ptr<Request>& request, const std::string& expectedInstanceId,
-    execution_contract::ExecutionAuthorization metadata, std::chrono::steady_clock::time_point deadline
+    const std::shared_ptr<Request>& request, execution_contract::ExecutionAuthorization metadata,
+    std::chrono::steady_clock::time_point deadline
 )
 {
     request->deadline = deadline;
     request->executions = m_options.executions;
     request->maxResultSize = metadata.maxResultSize;
     try {
-        if (expectedInstanceId != m_options.instanceId) {
+        if (metadata.binding.pluginInstanceId != m_options.instanceId) {
             request->Reject(ExecutionCode::kInstanceMismatch, "Plugin 执行实例失配");
             return;
         }
@@ -405,18 +308,14 @@ void PluginRuntime::PrepareRequest(
             request->Reject(ExecutionCode::kInvalidArgument, "统一执行入口缺少完整控制任务绑定");
             return;
         }
-        if (metadata.binding.pluginInstanceId != m_options.instanceId) {
-            request->Reject(ExecutionCode::kInstanceMismatch, "插件执行 taskId 的身份或类别不符");
-            return;
-        }
         {
             if (!m_options.authorize) {
                 request->Reject(ExecutionCode::kInvalidArgument, "插件宿主未装配本机执行确认");
                 return;
             }
-            request->executionLease = m_options.executions->Admit(taskId, request->rootTaskId, request->nodeInstanceId);
+            request->executionLease = m_options.executions->Admit(taskId, request->nodeInstanceId);
             if (!request->executionLease) {
-                request->Reject(ExecutionCode::kNotDispatched, "执行记录容量不足或scope重复");
+                request->Reject(ExecutionCode::kNotDispatched, "执行记录容量不足或任务重复");
                 return;
             }
         }
@@ -430,7 +329,6 @@ void PluginRuntime::PrepareRequest(
         budget.maxResultSize = metadata.maxResultSize;
         budget.binding = metadata.binding;
         budget.executionLease = request->executionLease;
-        budget.preparedInputLease = request->inputLease;
         budget.preparedSessionLease = request->inputLease;
         budget.stopRequested = [lease = request->executionLease, shutdown = m_options.shutdown] {
             return (lease && lease->StopRequested()) || shutdown->Deadline() != Clock::time_point::max();
@@ -450,7 +348,7 @@ void PluginRuntime::DispatchInput(const std::shared_ptr<Request>& request, paylo
     try {
         const auto& metadata = request->metadata;
         auto deadline = request->deadline;
-        auto budget = request->budget;
+        auto budget = std::move(request->budget);
         if (input.ByteSize() != metadata.inputSize) {
             request->Reject(ExecutionCode::kInvalidArgument, "执行输入与绑定元数据的 schema 或长度不一致");
             return;
@@ -484,10 +382,6 @@ void PluginRuntime::DispatchInput(const std::shared_ptr<Request>& request, paylo
     }
 }
 
-std::shared_ptr<RuntimeAdmissionLease> PluginRuntime::AcquireWireInput(std::size_t bytes)
-{
-    return m_options.admission->AcquireInputs(bytes);
-}
 bool PluginRuntime::Cancel(const std::string& taskId, ExecutionCode reason)
 {
     const bool accepted = m_options.executions->Cancel(taskId, reason);

@@ -305,11 +305,18 @@ PluginRuntime 请求和 ComputeRuntime 调用分别拥有 RuntimeDrain 排空账
 Drained 记录只有在上游确认后才能回收，报告失败由 ExecutionTracker 拥有的后台线程重试，
 不重新执行业务。无业务输入的借用也必须归还退出租约，报告排空等待同时核对所有记录的真实退出。
 统一入口核对注入的 Compute/Workflow 使用相同 admission/activity/shutdown，实际容量支持冻结广告。
+PluginRuntime 只有机制与共享账本的装配入口，任务统一经 PrepareTask/Task::Execute 提交，完成交付 TaskOutcome。
+接收前的 preparedSessionLease 同时预留逻辑名额和输入额度，机制取得后不重复准入；文件读取的内存副本另行计费。
+ExecutionTracker 只索引任务记录，不通过弱引用表查询退出租约；请求与通信捕获直接共享租约到真实尾部。
+退出租约只保存 taskId 和报告所需节点身份，rootTaskId 留在执行绑定和作者只读上下文中。
 两种机制及统一入口共用 ExecutorResultPolicy 的候选字节、有限诊断和消息规则；最终发布仍由统一入口提交。
 进度阶段必须非空且至多 128 字节，作者上下文和账本复用合同值校验，版本由账本生成。
 
 WorkflowRuntime 协调子输入交付、来源保活、取消复核、调用与结果读取。业务 codec、惰性准备及消费继续
 在父工作流的 activity 内运行。零字节子调用也持有父退出租约，逻辑回包不能提前归还真实通信捕获。
+子调用统一经 invokeTask 交付，接收正文前先通过结果接收工厂取得槽位预算；不存在旧值回包和结果直取分支。
+kind 选择 Compute/Workflow 机制，visibility 约束 Public 根入口与 Internal 子调用，enabledOperations 约束实例实际能力。
+Internal 只允许有效 Workflow 父任务调用；同插件允许，跨插件按直接父插件声明的依赖核对。
 
 CallBatch 将每个子调用的结果、阶段和保留字节放在同一槽位，在锁外消费结果。
 父会话独占取消责任，异步回复只保活 Replies，不持有取消闭包，避免客户端与回复状态形成拥有环。

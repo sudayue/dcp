@@ -1,4 +1,4 @@
-/** @brief 混合宿主共享的准确scope状态；退出租约独立于Runtime对象。 */
+/** @brief 混合宿主共享的准确任务状态；退出租约独立于 Runtime 对象。 */
 #ifndef DCP_PLUGINS_FRAMEWORK_EXECUTION_EXECUTION_TRACKER_H
 #define DCP_PLUGINS_FRAMEWORK_EXECUTION_EXECUTION_TRACKER_H
 
@@ -37,7 +37,6 @@ public:
     void Returned();
     /** @brief 借用本租约已经固定的准确任务身份。 */
     const std::string& TaskId() const noexcept { return m_taskId; }
-    const std::string& RootTaskId() const noexcept { return m_rootTaskId; }
     const std::string& NodeInstanceId() const noexcept { return m_nodeInstanceId; }
     /** @brief 唯一最终提交边界；已有取消事实在同一锁内胜出，返回实际提交的结果。 */
     execution_contract::ExecutionCode Complete(execution_contract::ExecutionCode code);
@@ -46,12 +45,9 @@ public:
 
 private:
     friend class ExecutionTracker;
-    ExecutionExitLease(
-        std::shared_ptr<ExecutionTracker> owner, std::string taskId, std::string rootTaskId, std::string nodeInstanceId
-    );
+    ExecutionExitLease(std::shared_ptr<ExecutionTracker> owner, std::string taskId, std::string nodeInstanceId);
     std::shared_ptr<ExecutionTracker> m_owner;
     std::string m_taskId;
-    std::string m_rootTaskId;
     std::string m_nodeInstanceId;
 };
 
@@ -64,12 +60,8 @@ public:
     ExecutionTracker& operator=(const ExecutionTracker&) = delete;
     ExecutionTracker(ExecutionTracker&&) = delete;
     ExecutionTracker& operator=(ExecutionTracker&&) = delete;
-    /** @brief 准入准确scope且只准入一次；容量满或重复返回空，不覆盖旧实例。 */
-    std::shared_ptr<ExecutionExitLease> Admit(
-        std::string taskId, std::string rootTaskId = {}, std::string nodeInstanceId = {}
-    );
-    /** @brief 数据发布延续准确scope的真实退出租约；已退出/错代次返回空。 */
-    std::shared_ptr<ExecutionExitLease> Retain(const std::string& taskId) const;
+    /** @brief 准入准确任务且只准入一次；容量满或重复返回空，不覆盖旧记录。 */
+    std::shared_ptr<ExecutionExitLease> Admit(std::string taskId, std::string nodeInstanceId = {});
     bool Cancel(const std::string& taskId, execution_contract::ExecutionCode reason);
     std::optional<execution_contract::ExecutionState> Find(const std::string& taskId) const;
     ExecutionTrackerSnapshot Snapshot() const;
@@ -101,7 +93,6 @@ private:
     mutable std::mutex m_mutex;
     mutable std::condition_variable m_condition;
     std::unordered_map<std::string, Record> m_records;
-    std::unordered_map<std::string, std::weak_ptr<ExecutionExitLease>> m_leases;
     std::function<bool(execution_contract::ExecutionState, const std::string&)> m_reporter;
     std::thread m_reporterThread;
     bool m_stopping = false;
