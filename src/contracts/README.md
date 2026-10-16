@@ -25,7 +25,9 @@ operation.kind 选择 Compute/Workflow，visibility 约束根入口与内部子�
 Public 可由根入口或子调用访问；Internal 需有效 Workflow 父任务，跨插件还须声明依赖，不能用启用列表替代该边界。
 PluginSelection 只保存发布与操作，PluginReleaseSnapshot 是根接纳时冻结的最高在线发布映射，整树共享。
 
-ExecutionRequest 只含 requestId、operation、inputEncoding 和 inputData；未绑定调用、父来源申请和完整绑定分别表达。
+ExecutionRequest 只含 requestId、operation、inputEncoding 和 inputData，供已选择的正式执行使用。
+PluginOperationRef 表达逻辑插件与操作；ChildRequestMetadata 使用该引用和可选输入编码，CallMetadata 使用精确 PluginSelection。
+WorkflowCall 属于插件 framework，直接拥有待选择子调用字节；父来源申请和完整绑定分别表达。
 执行授权只带身份、合同、预算和真实长度，不伪造零字节载荷。正式成功拥有有效载荷与实际实例回执，
 失败拥有错误码、诊断和执行事实；候选结果留在插件 framework。返回、取消和真正排空分别表达。
 TaskReport 只记录交付的编码、真实长度、回执或失败，TaskOutcome 在 transport 持有本地正文。

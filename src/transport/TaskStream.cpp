@@ -85,10 +85,11 @@ void ValidateContract(const TaskStreamContract& contract, Clock::time_point now)
 void ValidateChildRequest(const TaskStreamChildRequest& child, Clock::time_point now)
 {
     ValidateRequest(child.request, now);
-    const auto& selection = child.requestedSelection;
-    const bool hasRelease = !selection.release.version.empty() || !selection.release.packageDigest.empty();
-    if (!IsValidIdentifier(selection.release.pluginId) || !IsValidIdentifier(selection.operation) ||
-        (hasRelease && ValidatePluginRelease(selection.release)) ||
+    const auto* exact = std::get_if<PluginSelection>(&child.requestedOperation);
+    const auto logical = exact ? PluginOperationRef{exact->release.pluginId, exact->operation}
+                               : std::get<PluginOperationRef>(child.requestedOperation);
+    if (!IsValidIdentifier(logical.pluginId) || !IsValidIdentifier(logical.operation) ||
+        (exact && ValidatePluginRelease(exact->release)) ||
         (child.inputEncoding && ValidatePayloadEncoding(*child.inputEncoding))) {
         throw std::invalid_argument("子调用的逻辑操作、已有发布或输入编码约束无效");
     }
@@ -129,7 +130,8 @@ public:
         if (const auto* bound = std::get_if<TaskStreamContract>(value.get())) {
             return bound->selection;
         }
-        return std::get<TaskStreamChildRequest>(*value).requestedSelection;
+        // 未绑定时只可能编码/读取失败，失败分支不使用精确选择。
+        return {};
     }
     PayloadEncoding InputEncoding() const
     {
@@ -178,10 +180,7 @@ public:
         auto request = bound.request;
         request.deadline = child.request.deadline;
         if (!SameRequest(child.request, request) || bound.request.deadline > child.request.deadline ||
-            bound.selection.release.pluginId != child.requestedSelection.release.pluginId ||
-            bound.selection.operation != child.requestedSelection.operation ||
-            (!child.requestedSelection.release.version.empty() &&
-             bound.selection.release != child.requestedSelection.release) ||
+            !MatchesOperationRequest(child.requestedOperation, bound.selection) ||
             (child.inputEncoding && *child.inputEncoding != bound.inputEncoding)) {
             return false;
         }

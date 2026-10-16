@@ -354,10 +354,8 @@ std::function<void()> TaskInvocationClient::InvokeTaskAsync(
         metadata.callerPluginInstanceId = m_state->callerInstanceId;
         TaskStreamChildRequest child;
         child.request.requestId = metadata.call.requestId;
-        child.requestedSelection = metadata.call.selection;
-        if (metadata.call.inputEncoding != PayloadEncoding::kUnspecified) {
-            child.inputEncoding = metadata.call.inputEncoding;
-        }
+        child.requestedOperation = metadata.call.operation;
+        child.inputEncoding = metadata.call.inputEncoding;
         child.request.inputSize = metadata.call.inputSize;
         child.request.maxInputSize = std::max<std::size_t>(1, metadata.call.inputSize);
         child.request.maxResultSize = metadata.call.maxResultSize;
@@ -472,7 +470,7 @@ std::variant<TaskStreamContract, TaskReport> TaskInvocationClient::OpenChildStre
             encoded.set_request_id(metadata.call.requestId);
             *encoded.mutable_error() = call.response.error();
             auto failure = protocol::v10::ReadTaskReport(
-                std::move(encoded), metadata.call.requestId, metadata.call.selection, {}, metadata.call.maxResultSize
+                std::move(encoded), metadata.call.requestId, {}, {}, metadata.call.maxResultSize
             );
             return TaskReport{
                 std::get<execution_contract::ExecutionFailure>(std::move(failure.value)), std::move(failure.message)
@@ -486,12 +484,7 @@ std::variant<TaskStreamContract, TaskReport> TaskInvocationClient::OpenChildStre
             selected.target().operation()
         };
         if (!outputEncoding || !inputEncoding || ValidatePluginRelease(selection.release) ||
-            selection.release.pluginId != child.requestedSelection.release.pluginId ||
-            selection.operation != child.requestedSelection.operation ||
-            (!child.requestedSelection.release.version.empty() &&
-             selection.release.version != child.requestedSelection.release.version) ||
-            (!child.requestedSelection.release.packageDigest.empty() &&
-             selection.release.packageDigest != child.requestedSelection.release.packageDigest) ||
+            !MatchesOperationRequest(child.requestedOperation, selection) ||
             (child.inputEncoding && *inputEncoding != *child.inputEncoding) ||
             !IsValidUuid(selected.plugin_instance_id()) || selected.remaining_timeout() == 0 ||
             selected.remaining_timeout() > metadata.call.remainingTimeout) {

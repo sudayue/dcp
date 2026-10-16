@@ -101,3 +101,6 @@ WorkflowService 的 InvokeChildStream/CancelChild 和 ExecutionReportService 的
 共同通信账本归 transport，
 本地正文载荷及文件缓存归 infra/payload、infra/storage；插件不包含/链接 Platform 内部协议或 RPC 支持。
 宿主收尾读取必要订阅与通信快照，观测不修改任务、调度或退出事实。
+
+WorkflowContext 的 WorkflowCall 只拥有逻辑操作和输入字节，不能伪造缺版本的 PluginRelease。
+控制端以根冻结表选择完整发布；ExecutionRequest 仅用于已选择的实际执行。

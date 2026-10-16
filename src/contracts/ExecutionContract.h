@@ -69,19 +69,6 @@ struct BoundExecution
     ExecutionBinding binding;
     std::string requesterInstanceId;
 };
-/** @brief 子调用申请只能表达父来源，不包含尚未选择的执行绑定。 */
-struct ChildInvocation
-{
-    PluginRelease target;
-    ExecutionRequest request;
-    std::uint64_t remainingTimeout = 120000;       ///< 剩余调用期限，毫秒。
-    std::size_t maxResultSize = 64 * 1024 * 1024;  ///< 成功正文上限，字节。
-    std::string callerTaskId;
-    std::string expectedNodeInstanceId;
-    std::string requesterInstanceId;
-    std::string callerPluginInstanceId;
-    std::string expectedControlInstanceId;
-};
 /** @brief 执行确认仅传绑定、合同和长度，不拥有或伪造零字节输入载荷。 */
 struct ExecutionAuthorization
 {
@@ -105,10 +92,20 @@ struct CallMetadata
     std::size_t maxResultSize = 0;       ///< 成功正文上限，字节。
     PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
 };
+/** @brief 子调用待选择请求；输入编码可以不指定，不能冒充冻结调用。 */
+struct ChildRequestMetadata
+{
+    PluginOperationRef operation;
+    std::string requestId;
+    std::size_t inputSize = 0;
+    std::uint64_t remainingTimeout = 0;  ///< 毫秒。
+    std::size_t maxResultSize = 0;       ///< 字节。
+    std::optional<PayloadEncoding> inputEncoding;
+};
 /** @brief 子任务申请的父来源；具体执行绑定由控制端选择后建立。 */
 struct ChildCallMetadata
 {
-    CallMetadata call;
+    ChildRequestMetadata call;
     std::string callerTaskId;
     std::string expectedNodeInstanceId;
     std::string requesterInstanceId;
@@ -126,12 +123,6 @@ struct ExecutionReceipt
 /** @brief 校验实际发布、操作及进程回执，不构造载荷或管理运行生命周期。 */
 std::optional<std::string> ValidateExecutionReceipt(const ExecutionReceipt& receipt);
 
-/** @brief 提取各阶段已经校验的发布、操作与输入合同，不复制业务字节或消费权。 */
-template <typename TInvocation>
-PluginSelection MakePluginSelection(const TInvocation& invocation)
-{
-    return {invocation.target, invocation.request.operation};
-}
 /** @brief 跨内部层级共享的执行结果码 */
 enum class ExecutionCode
 {
@@ -270,7 +261,6 @@ struct ExecutionState
 
 /** @brief 成功时缩短本跳剩余期限；本机插件端同时领取 scope 的一次执行权。 */
 using TaskExecutionAuthorizer = std::function<std::optional<ExecutionOutcome>(ExecutionAuthorization&)>;
-using ChildInvokePort = std::function<void(ChildInvocation, std::chrono::steady_clock::time_point, ExecutionDone)>;
 
 }  // namespace dcp::execution_contract
 

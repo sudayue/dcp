@@ -53,7 +53,7 @@ struct TaskStreamRequest
 struct TaskStreamChildRequest
 {
     TaskStreamRequest request;
-    PluginSelection requestedSelection;
+    PluginOperationRequest requestedOperation;
     std::optional<PayloadEncoding> inputEncoding;
 };
 /** @brief RPC 适配器确认的完整合同；正文不能改变发布、编码或准确执行实例。 */

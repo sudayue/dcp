@@ -49,15 +49,12 @@ std::size_t PluginCaller::ResultBudget(std::optional<std::size_t> requested) con
     return budget;
 }
 
-execution_contract::ExecutionCall PluginCaller::MakeCall(
-    std::string_view operation, std::string parameters, std::size_t maxResultSize
-) const
+WorkflowCall PluginCaller::MakeCall(std::string_view operation, std::string parameters, std::size_t maxResultSize) const
 {
-    execution_contract::ExecutionCall invocation;
+    WorkflowCall invocation;
     invocation.target.pluginId = m_pluginId;
-    invocation.request.operation.assign(operation);
-    invocation.request.inputEncoding = PayloadEncoding::kUnspecified;
-    invocation.request.inputData = std::move(parameters);
+    invocation.target.operation.assign(operation);
+    invocation.inputData = std::move(parameters);
     invocation.maxResultSize = maxResultSize;
     return invocation;
 }
@@ -66,7 +63,7 @@ execution_contract::ExecutionOutcome PluginCaller::Call(
     std::string_view operation, std::string parameters, std::optional<std::size_t> maxResultSize
 ) const
 {
-    std::vector<execution_contract::ExecutionCall> invocations;
+    std::vector<WorkflowCall> invocations;
     invocations.push_back(MakeCall(operation, std::move(parameters), ResultBudget(maxResultSize)));
     CallOptions options;
     options.maxInFlight = 1;
@@ -74,9 +71,8 @@ execution_contract::ExecutionOutcome PluginCaller::Call(
     return std::move(results.front());
 }
 
-execution_contract::ExecutionCall PluginCaller::MakeCall(
-    std::string_view operation, PreparedChildCall parameters, std::size_t maxResultSize
-) const
+WorkflowCall PluginCaller::MakeCall(std::string_view operation, PreparedChildCall parameters, std::size_t maxResultSize)
+    const
 {
     if (parameters.remainingTimeout && *parameters.remainingTimeout == 0) {
         throw std::invalid_argument("子调用剩余期限必须为正");
@@ -92,7 +88,7 @@ execution_contract::ExecutionOutcome PluginCaller::Call(
     std::string_view operation, PreparedChildCall parameters, std::optional<std::size_t> maxResultSize
 ) const
 {
-    std::vector<execution_contract::ExecutionCall> invocations;
+    std::vector<WorkflowCall> invocations;
     invocations.push_back(MakeCall(operation, std::move(parameters), ResultBudget(maxResultSize)));
     CallOptions options;
     options.maxInFlight = 1;
@@ -105,7 +101,7 @@ std::vector<execution_contract::ExecutionOutcome> PluginCaller::Call(
 ) const
 {
     const auto budget = ResultBudget(options.maxResultSize);
-    std::vector<execution_contract::ExecutionCall> invocations;
+    std::vector<WorkflowCall> invocations;
     invocations.reserve(parameters.size());
     for (auto& parameter : parameters) {
         invocations.push_back(MakeCall(operation, std::move(parameter), budget));
@@ -192,7 +188,7 @@ CallFailure WorkflowContext::Failure(const execution_contract::ExecutionOutcome&
 }
 
 std::vector<execution_contract::ExecutionOutcome> WorkflowContext::CallImpl(
-    std::vector<execution_contract::ExecutionCall> invocations, CallOptions options, CallObserver observer
+    std::vector<WorkflowCall> invocations, CallOptions options, CallObserver observer
 ) const
 {
     if (options.maxInFlight == 0 || (options.failurePolicy != CallFailurePolicy::kCollectAll &&

@@ -34,7 +34,7 @@ TEST(TaskTreeTest, FrozenReleaseAndStableNodesSurviveInsertion)
     for (int index = 0; index < 100; ++index) {
         const auto id = "child-" + std::to_string(index);
         const auto admitted = tree.AdmitChild(
-            "root", id, id, {"test.workflow", {}, {}}, {"compute.run", PluginOperationKind::kCompute}, kNow + 2s, kNow
+            {"root", id, id, Release(), {"compute.run", PluginOperationKind::kCompute}, kNow + 2s}, kNow
         );
         ASSERT_TRUE(std::holds_alternative<ChildTaskAdmission>(admitted));
         EXPECT_EQ(std::get<ChildTaskAdmission>(admitted).target, Release());
@@ -47,8 +47,13 @@ TEST(TaskTreeTest, FrozenReleaseAndStableNodesSurviveInsertion)
     EXPECT_TRUE(tree.Subtree("unknown").empty());
     EXPECT_EQ(
         std::get<TaskAdmissionFailure>(tree.AdmitChild(
-            "root", "unknown", "request", Release("test.unknown"), {"compute.run", PluginOperationKind::kCompute},
-            kNow + 1s, kNow
+            {"root",
+             "unknown",
+             "request",
+             Release("test.unknown"),
+             {"compute.run", PluginOperationKind::kCompute},
+             kNow + 1s},
+            kNow
         )),
         TaskAdmissionFailure::kReleaseMismatch
     );
@@ -56,7 +61,7 @@ TEST(TaskTreeTest, FrozenReleaseAndStableNodesSurviveInsertion)
     changed.packageDigest.assign(64, 'b');
     EXPECT_EQ(
         std::get<TaskAdmissionFailure>(tree.AdmitChild(
-            "root", "bad", "request", changed, {"compute.run", PluginOperationKind::kCompute}, kNow + 1s, kNow
+            {"root", "bad", "request", changed, {"compute.run", PluginOperationKind::kCompute}, kNow + 1s}, kNow
         )),
         TaskAdmissionFailure::kReleaseMismatch
     );
@@ -96,14 +101,14 @@ TEST(TaskTreeTest, DiscardUnboundLeafRestoresCapacityWithoutRemovingBoundTasks)
     TaskTree tree("root", Release(), {"workflow.run", PluginOperationKind::kWorkflow}, Snapshot(), kNow + 1s, {8, 2});
     ASSERT_TRUE(tree.BindExecution("root", Destination()));
     ASSERT_TRUE(std::holds_alternative<ChildTaskAdmission>(tree.AdmitChild(
-        "root", "pending", "request", Release(), {"compute.run", PluginOperationKind::kCompute}, kNow + 1s, kNow
+        {"root", "pending", "request", Release(), {"compute.run", PluginOperationKind::kCompute}, kNow + 1s}, kNow
     )));
     EXPECT_FALSE(tree.DiscardUnboundTask("root"));
     EXPECT_TRUE(tree.DiscardUnboundTask("pending"));
     EXPECT_EQ(tree.CreatedTasks(), 1U);
     EXPECT_EQ(tree.Find("pending"), tree.End());
     ASSERT_TRUE(std::holds_alternative<ChildTaskAdmission>(tree.AdmitChild(
-        "root", "bound", "request", Release(), {"compute.run", PluginOperationKind::kCompute}, kNow + 1s, kNow
+        {"root", "bound", "request", Release(), {"compute.run", PluginOperationKind::kCompute}, kNow + 1s}, kNow
     )));
     ASSERT_TRUE(tree.BindExecution("bound", Destination()));
     EXPECT_FALSE(tree.DiscardUnboundTask("bound"));
@@ -114,7 +119,7 @@ TEST(TaskTreeTest, FinishedNodesStillCountAndComputeCannotSpawn)
     TaskTree tree("root", Release(), {"workflow.run", PluginOperationKind::kWorkflow}, Snapshot(), kNow + 1s, {8, 2});
     ASSERT_TRUE(tree.BindExecution("root", Destination()));
     ASSERT_TRUE(std::holds_alternative<ChildTaskAdmission>(tree.AdmitChild(
-        "root", "child", "request", Release(), {"compute.run", PluginOperationKind::kCompute}, kNow + 1s, kNow
+        {"root", "child", "request", Release(), {"compute.run", PluginOperationKind::kCompute}, kNow + 1s}, kNow
     )));
     EXPECT_FALSE(tree.BindExecution("child", {"other-control", "node", "plugin"}));
     ASSERT_TRUE(tree.BindExecution("child", Destination()));
@@ -123,7 +128,7 @@ TEST(TaskTreeTest, FinishedNodesStillCountAndComputeCannotSpawn)
     EXPECT_EQ(tree.CreatedTasks(), 2U);
     EXPECT_EQ(
         std::get<TaskAdmissionFailure>(tree.AdmitChild(
-            "root", "second", "request2", Release(), {"compute.run", PluginOperationKind::kCompute}, kNow + 1s, kNow
+            {"root", "second", "request2", Release(), {"compute.run", PluginOperationKind::kCompute}, kNow + 1s}, kNow
         )),
         TaskAdmissionFailure::kCapacity
     );
@@ -135,18 +140,19 @@ TEST(TaskTreeTest, DeadlineDepthDuplicateAndCloseDoNotPartiallyAdmit)
     );
     ASSERT_TRUE(tree.BindExecution("root", Destination()));
     ASSERT_TRUE(std::holds_alternative<ChildTaskAdmission>(tree.AdmitChild(
-        "root", "child", "request", Release(), {"workflow.run", PluginOperationKind::kWorkflow}, kNow + 500ms, kNow
+        {"root", "child", "request", Release(), {"workflow.run", PluginOperationKind::kWorkflow}, kNow + 500ms}, kNow
     )));
     ASSERT_TRUE(tree.BindExecution("child", Destination()));
     EXPECT_EQ(
         std::get<TaskAdmissionFailure>(tree.AdmitChild(
-            "child", "grandchild", "request", Release(), {"compute.run", PluginOperationKind::kCompute}, kNow + 1s, kNow
+            {"child", "grandchild", "request", Release(), {"compute.run", PluginOperationKind::kCompute}, kNow + 1s},
+            kNow
         )),
         TaskAdmissionFailure::kDepth
     );
     EXPECT_EQ(
         std::get<TaskAdmissionFailure>(tree.AdmitChild(
-            "root", "child", "again", Release(), {"compute.run", PluginOperationKind::kCompute}, kNow + 1s, kNow
+            {"root", "child", "again", Release(), {"compute.run", PluginOperationKind::kCompute}, kNow + 1s}, kNow
         )),
         TaskAdmissionFailure::kDuplicateTask
     );
@@ -164,12 +170,12 @@ TEST(TaskTreeTest, CancellationTraversesOnlyMatchingSubtreesAndPreventsLaterAdmi
     ASSERT_TRUE(tree.BindExecution("root", Destination()));
     for (const auto& id : {"branch", "sibling"}) {
         ASSERT_TRUE(std::holds_alternative<ChildTaskAdmission>(tree.AdmitChild(
-            "root", id, id, Release(), {"workflow.run", PluginOperationKind::kWorkflow}, kNow + 1s, kNow
+            {"root", id, id, Release(), {"workflow.run", PluginOperationKind::kWorkflow}, kNow + 1s}, kNow
         )));
         ASSERT_TRUE(tree.BindExecution(id, Destination()));
     }
     ASSERT_TRUE(std::holds_alternative<ChildTaskAdmission>(tree.AdmitChild(
-        "branch", "leaf", "leaf-request", Release(), {"compute.run", PluginOperationKind::kCompute}, kNow + 1s, kNow
+        {"branch", "leaf", "leaf-request", Release(), {"compute.run", PluginOperationKind::kCompute}, kNow + 1s}, kNow
     )));
     ASSERT_TRUE(tree.BindExecution("leaf", Destination()));
     ASSERT_TRUE(tree.CloseTask("leaf"));
@@ -182,7 +188,7 @@ TEST(TaskTreeTest, CancellationTraversesOnlyMatchingSubtreesAndPreventsLaterAdmi
     EXPECT_TRUE(std::holds_alternative<std::vector<std::string>>(tree.CancelChildCalls("root", "future", kNow)));
     EXPECT_EQ(
         std::get<TaskAdmissionFailure>(tree.AdmitChild(
-            "root", "new", "future", Release(), {"compute.run", PluginOperationKind::kCompute}, kNow + 1s, kNow
+            {"root", "new", "future", Release(), {"compute.run", PluginOperationKind::kCompute}, kNow + 1s}, kNow
         )),
         TaskAdmissionFailure::kCancelled
     );
@@ -201,15 +207,19 @@ TEST(TaskTreeTest, EntireTreeSharesTheRootReleaseSnapshot)
     TaskTree tree("root", Release(), {"workflow.run", PluginOperationKind::kWorkflow}, snapshot, kNow + 1s);
     ASSERT_TRUE(tree.BindExecution("root", Destination()));
     const auto admitted = tree.AdmitChild(
-        "root", "child", "request", {childRelease.pluginId, {}, {}}, {"workflow.run", PluginOperationKind::kWorkflow},
-        kNow + 1s, kNow
+        {"root", "child", "request", childRelease, {"workflow.run", PluginOperationKind::kWorkflow}, kNow + 1s}, kNow
     );
     ASSERT_TRUE(std::holds_alternative<ChildTaskAdmission>(admitted));
     EXPECT_EQ(std::get<ChildTaskAdmission>(admitted).target, childRelease);
     ASSERT_TRUE(tree.BindExecution("child", Destination()));
     const auto grandchild = tree.AdmitChild(
-        "child", "grandchild", "grandchild-request", {childRelease.pluginId, {}, {}},
-        {"compute.run", PluginOperationKind::kCompute}, kNow + 1s, kNow
+        {"child",
+         "grandchild",
+         "grandchild-request",
+         childRelease,
+         {"compute.run", PluginOperationKind::kCompute},
+         kNow + 1s},
+        kNow
     );
     ASSERT_TRUE(std::holds_alternative<ChildTaskAdmission>(grandchild));
     EXPECT_EQ(std::get<ChildTaskAdmission>(grandchild).target, childRelease);
@@ -217,7 +227,7 @@ TEST(TaskTreeTest, EntireTreeSharesTheRootReleaseSnapshot)
     changed.version = "6.0.0";
     EXPECT_EQ(
         std::get<TaskAdmissionFailure>(tree.AdmitChild(
-            "root", "changed", "changed-request", changed, {"compute.run", PluginOperationKind::kCompute}, kNow + 1s,
+            {"root", "changed", "changed-request", changed, {"compute.run", PluginOperationKind::kCompute}, kNow + 1s},
             kNow
         )),
         TaskAdmissionFailure::kReleaseMismatch

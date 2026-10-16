@@ -90,9 +90,9 @@ protected:
         EXPECT_TRUE(m_tasks.Stop());
         m_plugins.Stop();
     }
-    execution_contract::ChildInvocation Invocation()
+    execution_contract::BoundExecution Invocation()
     {
-        execution_contract::ChildInvocation invocation;
+        execution_contract::BoundExecution invocation;
         invocation.target = {
             m_descriptor.release.pluginId, m_descriptor.release.version, m_descriptor.release.packageDigest
         };
@@ -100,7 +100,6 @@ protected:
         invocation.request.operation = "run";
         invocation.request.inputEncoding = execution_contract::PayloadEncoding::kJson;
         invocation.request.inputData = {};
-        invocation.callerTaskId = m_taskId;
         invocation.requesterInstanceId = m_pluginId;
         invocation.remainingTimeout = 2000;
         return invocation;
@@ -108,7 +107,7 @@ protected:
     execution_contract::ChildCallMetadata ChildMetadata() const
     {
         return {
-            {{m_descriptor.release, "run"}, GenerateUuidV4(), 0, 2000, 1024, PayloadEncoding::kJson},
+            {{m_descriptor.release.pluginId, "run"}, GenerateUuidV4(), 0, 2000, 1024, PayloadEncoding::kJson},
             m_taskId,
             m_nodeId,
             m_pluginId,

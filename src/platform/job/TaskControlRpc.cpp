@@ -109,8 +109,8 @@ void TaskControlRpc::InvokeChildStream(
             metadata->call.requestId, metadata->call.inputSize, m_maxInputSize, metadata->call.maxResultSize,
             receivedAt + std::chrono::milliseconds(metadata->call.remainingTimeout)
         };
-        child.requestedSelection = metadata->call.selection;
-        if (metadata->call.inputEncoding != PayloadEncoding::kUnspecified) {
+        child.requestedOperation = metadata->call.operation;
+        if (metadata->call.inputEncoding.has_value()) {
             child.inputEncoding = metadata->call.inputEncoding;
         }
         auto prepared = PrepareChildStream(*metadata, std::move(child));

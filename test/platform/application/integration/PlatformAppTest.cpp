@@ -399,8 +399,9 @@ TEST_F(PlatformAppTest, FailedChildProxyTailDrainRetainsComponentsUntilCaptureDe
     auto store = std::make_shared<storage::FileStore>(files);
     TaskStream streams({store});
     const execution_contract::ChildCallMetadata metadata{
-        {execution_contract::MakePluginSelection(invocation), invocation.request.requestId, 0,
-         invocation.remainingTimeout, invocation.maxResultSize, invocation.request.inputEncoding},
+        {dcp::PluginOperationRef{invocation.target.pluginId, invocation.request.operation},
+         invocation.request.requestId, 0, invocation.remainingTimeout, invocation.maxResultSize,
+         invocation.request.inputEncoding},
         caller,
         execution.InstanceId(),
         {},

@@ -601,8 +601,8 @@ void WriteChildMetadata(
 )
 {
     output->Clear();
-    output->set_plugin_id(metadata.call.selection.release.pluginId);
-    output->set_operation(metadata.call.selection.operation);
+    output->set_plugin_id(metadata.call.operation.pluginId);
+    output->set_operation(metadata.call.operation.operation);
     output->set_request_id(metadata.call.requestId);
     output->set_input_size(metadata.call.inputSize);
     output->set_remaining_timeout(metadata.call.remainingTimeout);
@@ -628,12 +628,12 @@ std::optional<execution_contract::ChildCallMetadata> ReadChildMetadata(
         return std::nullopt;
     }
     return execution_contract::ChildCallMetadata{
-        {{PluginRelease{input.plugin_id(), {}, {}}, input.operation()},
+        {{input.plugin_id(), input.operation()},
          input.request_id(),
          static_cast<std::size_t>(input.input_size()),
          input.remaining_timeout(),
          static_cast<std::size_t>(input.max_result_size()),
-         PayloadEncoding::kUnspecified},
+         std::nullopt},
         input.caller_task_id(),
         input.caller_node_instance_id(),
         input.requester_instance_id(),

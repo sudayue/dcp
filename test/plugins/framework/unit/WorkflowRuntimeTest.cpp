@@ -26,10 +26,9 @@
 namespace {
 using dcp::execution_contract::ExecutionSuccess;
 using namespace std::chrono_literals;
+using dcp::execution_contract::BoundExecution;
 using dcp::execution_contract::ExecutionCode;
 using dcp::execution_contract::ExecutionDone;
-using BoundExecution = dcp::execution_contract::ChildInvocation;
-using dcp::execution_contract::ExecutionCall;
 using dcp::execution_contract::ExecutionOutcome;
 using dcp::execution_contract::ExecutionRequest;
 using dcp::plugin::CallFailurePolicy;
@@ -37,6 +36,7 @@ using dcp::plugin::CallOptions;
 using dcp::plugin::ExecutorOutcome;
 using dcp::plugin::PluginExecutionBudget;
 using dcp::plugin::RuntimeActivity;
+using dcp::plugin::WorkflowCall;
 ExecutionOutcome Success(dcp::PayloadEncoding encoding, std::string bytes, std::string message = {})
 {
     return ExecutionOutcome::Succeeded(
@@ -105,17 +105,20 @@ dcp::plugin::WorkflowRuntimeOptions WithChildCalls(
         if (const auto* failure = std::get_if<dcp::storage::FileFailure>(&bytes)) {
             throw std::runtime_error(failure->message);
         }
+        // 桩模拟控制端选择完整发布后交付正式执行输入。
         BoundExecution invocation{
-            std::move(metadata.call.selection.release),
-            {std::move(metadata.call.requestId), std::move(metadata.call.selection.operation),
-             metadata.call.inputEncoding, std::get<std::string>(std::move(bytes))},
+            {metadata.call.operation.pluginId, "1.0", std::string(64, 'a')},
+            {std::move(metadata.call.requestId), std::move(metadata.call.operation.operation),
+             metadata.call.inputEncoding.value_or(dcp::PayloadEncoding::kJson),
+             std::get<std::string>(std::move(bytes))},
             metadata.call.remainingTimeout,
             metadata.call.maxResultSize,
-            std::move(metadata.callerTaskId),
-            std::move(metadata.expectedNodeInstanceId),
-            std::move(metadata.requesterInstanceId),
-            std::move(metadata.callerPluginInstanceId),
-            std::move(metadata.expectedControlInstanceId)
+            {std::move(metadata.callerTaskId),
+             {},
+             std::move(metadata.expectedControlInstanceId),
+             std::move(metadata.expectedNodeInstanceId),
+             std::move(metadata.callerPluginInstanceId)},
+            std::move(metadata.requesterInstanceId)
         };
         return invoke(std::move(invocation), dcp::test::TaskResultAdapter(std::move(done), std::move(receive)));
     };
@@ -192,16 +195,14 @@ TEST(WorkflowContextTest, PluginCallerPreservesRawBytesAndLeavesReleaseSelection
 {
     std::size_t calls = 0;
     WorkflowContext context(
-        [&calls](std::vector<ExecutionCall> invocations, CallOptions options, WorkflowContext::CallObserver) {
+        [&calls](std::vector<WorkflowCall> invocations, CallOptions options, WorkflowContext::CallObserver) {
             EXPECT_EQ(options.maxInFlight, 1U);
             EXPECT_EQ(invocations.size(), 1U);
             auto& invocation = invocations.front();
             EXPECT_EQ(invocation.target.pluginId, "test.raw");
-            EXPECT_TRUE(invocation.target.version.empty());
-            EXPECT_TRUE(invocation.target.packageDigest.empty());
-            EXPECT_EQ(invocation.request.operation, "calculate");
-            EXPECT_EQ(invocation.request.inputEncoding, dcp::PayloadEncoding::kUnspecified);
-            EXPECT_EQ(invocation.request.inputData, std::string("a\0b", 3));
+            EXPECT_EQ(invocation.target.operation, "calculate");
+            EXPECT_EQ(invocation.target.pluginId, "test.raw");
+            EXPECT_EQ(invocation.inputData, std::string("a\0b", 3));
             EXPECT_EQ(invocation.maxResultSize, calls == 0 ? 8192U : 123U);
             ++calls;
             std::vector<ExecutionOutcome> outcomes;
@@ -219,7 +220,7 @@ TEST(WorkflowContextTest, PluginCallerPreservesRawBytesAndLeavesReleaseSelection
 TEST(WorkflowContextTest, LazyConsumerExceptionBecomesFailureAndDoesNotRetainResultBody)
 {
     WorkflowContext context(
-        [](std::vector<ExecutionCall>, CallOptions, WorkflowContext::CallObserver) {
+        [](std::vector<WorkflowCall>, CallOptions, WorkflowContext::CallObserver) {
             return std::vector<ExecutionOutcome>{};
         },
         [] { return false; }, {},
@@ -256,7 +257,7 @@ TEST(WorkflowContextTest, BatchAndLazyCallsUseOnlyOptionsBudgetOrInheritParentAn
     std::size_t batchCalls = 0;
     std::size_t lazyCalls = 0;
     WorkflowContext context(
-        [&batchCalls](std::vector<ExecutionCall> invocations, CallOptions, WorkflowContext::CallObserver) {
+        [&batchCalls](std::vector<WorkflowCall> invocations, CallOptions, WorkflowContext::CallObserver) {
             EXPECT_EQ(invocations.size(), 2U);
             const auto expectedBudget = batchCalls == 0 ? 123U : 8192U;
             ++batchCalls;
@@ -312,9 +313,9 @@ TEST(WorkflowContextTest, PreparedChildOwnsRawBytesAndPreservesMissingTimeoutDef
 {
     std::vector<std::uint64_t> remaining;
     WorkflowContext context(
-        [&remaining](std::vector<ExecutionCall> inputs, CallOptions, WorkflowContext::CallObserver) {
+        [&remaining](std::vector<WorkflowCall> inputs, CallOptions, WorkflowContext::CallObserver) {
             EXPECT_EQ(inputs.size(), 1U);
-            EXPECT_EQ(inputs.front().request.inputData, std::string("a\0b", 3));
+            EXPECT_EQ(inputs.front().inputData, std::string("a\0b", 3));
             remaining.push_back(inputs.front().remainingTimeout);
             std::vector<ExecutionOutcome> outcomes;
             outcomes.push_back(Success("完成"));
@@ -333,7 +334,7 @@ TEST(WorkflowContextTest, PreparedChildOwnsRawBytesAndPreservesMissingTimeoutDef
 TEST(WorkflowContextTest, LazyBridgeDistinguishesExplicitDefaultTimeoutFromMissingTimeout)
 {
     WorkflowContext context(
-        [](std::vector<ExecutionCall>, CallOptions, WorkflowContext::CallObserver) {
+        [](std::vector<WorkflowCall>, CallOptions, WorkflowContext::CallObserver) {
             return std::vector<ExecutionOutcome>{};
         },
         [] { return false; }, {},
@@ -877,7 +878,7 @@ TEST(WorkflowRuntimeTest, NestedSameInstanceWithOneActivity)
                 budget.deadline =
                     std::chrono::steady_clock::now() + std::chrono::milliseconds(invocation.remainingTimeout);
                 if (invocation.request.operation == "compute") {
-                    const auto selection = dcp::execution_contract::MakePluginSelection(invocation);
+                    const auto selection = dcp::PluginSelection{invocation.target, invocation.request.operation};
                     compute.CalculateAsync(
                         std::move(invocation.request), std::move(budget),
                         [done = std::move(done), selection](ExecutorOutcome result) mutable {
@@ -888,7 +889,7 @@ TEST(WorkflowRuntimeTest, NestedSameInstanceWithOneActivity)
                         }
                     );
                 } else {
-                    const auto selection = dcp::execution_contract::MakePluginSelection(invocation);
+                    const auto selection = dcp::PluginSelection{invocation.target, invocation.request.operation};
                     current->CalculateAsync(
                         std::move(invocation.request), std::move(budget),
                         [done = std::move(done), selection](ExecutorOutcome result) mutable {
@@ -943,7 +944,7 @@ TEST(WorkflowRuntimeTest, ChildCallerBindingComesFromCurrentSession)
         std::make_shared<RuntimeActivity>(1),
         WithChildCalls(
             [seen](BoundExecution invocation, ExecutionDone done) {
-                seen->set_value(invocation.callerTaskId);
+                seen->set_value(invocation.binding.taskId);
                 done(Success("bound"));
                 return dcp::plugin::WorkflowCancellation{};
             },
@@ -1850,7 +1851,7 @@ TEST(WorkflowRuntimeTest, NativeFileResultWaitsForParentActivityBeforeBusinessCo
         done(dcp::TaskOutcome::Succeeded(
             encoding, std::move(resultPayload), "子任务已交付",
             {{"test.workflow", "1.0", std::string(64, 'a')},
-             metadata.call.selection.operation,
+             metadata.call.operation.operation,
              "11111111-1111-4111-8111-111111111111"}
         ));
         received.set_value();

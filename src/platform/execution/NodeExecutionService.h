@@ -124,12 +124,11 @@ public:
     /** @brief 运维读取当前尚保留的执行事实；结果拥有全部字段，不参与授权或调度。 */
     std::vector<execution_contract::ExecutionState> ExecutionStates() const;
     bool CancelExecution(const std::string& taskId, execution_contract::ExecutionCode reason);
-    std::optional<execution_contract::ExecutionOutcome> ValidateCaller(
+    /** @brief 校验父任务调用权并返回其真实绑定；不构造业务输入或子调用。 */
+    std::variant<execution_contract::ExecutionBinding, execution_contract::ExecutionOutcome> ResolveCaller(
         const std::string& taskId, const std::string& requesterInstanceId = {}
     ) const;
     /** @brief 校验真实父实例后填写本跳及控制转发身份，阻塞边界后仍须复核。 */
-    std::optional<execution_contract::ExecutionOutcome> PrepareChild(execution_contract::ChildInvocation& invocation
-    ) const;
     std::optional<execution_contract::ExecutionOutcome> PrepareChild(execution_contract::ChildCallMetadata& invocation
     ) const;
     /** @brief 核对本机绑定并领取一次执行权，拒绝同 taskId 重送；成功时缩短剩余期限。 */

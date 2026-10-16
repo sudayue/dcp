@@ -33,7 +33,7 @@ bool JobTable::CreatePendingJob(
     JobRecord record;
     record.jobId = jobId;
     record.requestId = invocation.request.requestId;
-    record.selection = execution_contract::MakePluginSelection(invocation);
+    record.selection = dcp::PluginSelection{invocation.target, invocation.request.operation};
     record.expectedOutputEncoding = expectedOutputEncoding;
     record.deadline = deadline;
     record.maxResultSize = invocation.maxResultSize;

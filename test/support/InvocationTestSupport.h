@@ -20,12 +20,6 @@ TInvocation CloneInvocation(const TInvocation& value)
     if constexpr (std::is_same_v<TInvocation, execution_contract::BoundExecution>) {
         clone.binding = value.binding;
         clone.requesterInstanceId = value.requesterInstanceId;
-    } else if constexpr (std::is_same_v<TInvocation, execution_contract::ChildInvocation>) {
-        clone.callerTaskId = value.callerTaskId;
-        clone.expectedNodeInstanceId = value.expectedNodeInstanceId;
-        clone.expectedControlInstanceId = value.expectedControlInstanceId;
-        clone.requesterInstanceId = value.requesterInstanceId;
-        clone.callerPluginInstanceId = value.callerPluginInstanceId;
     }
     return clone;
 }
@@ -38,27 +32,37 @@ execution_contract::ExecutionCall Call(TInvocation value)
 {
     return {std::move(value.target), std::move(value.request), value.remainingTimeout, value.maxResultSize, {}};
 }
-template <typename TInvocation>
-execution_contract::ChildInvocation Child(TInvocation value)
+struct ChildInput
 {
-    execution_contract::ChildInvocation child;
-    child.target = std::move(value.target);
+    execution_contract::ChildCallMetadata metadata;
+    execution_contract::ExecutionRequest request;
+};
+template <typename TInvocation>
+ChildInput Child(TInvocation value)
+{
+    ChildInput child;
+    child.metadata.call = {
+        {value.target.pluginId, value.request.operation},
+        value.request.requestId,
+        value.request.inputData.size(),
+        value.remainingTimeout,
+        value.maxResultSize,
+        value.request.inputEncoding
+    };
     child.request = std::move(value.request);
-    child.remainingTimeout = value.remainingTimeout;
-    child.maxResultSize = value.maxResultSize;
     if constexpr (std::is_same_v<TInvocation, execution_contract::BoundExecution>) {
-        child.callerTaskId = value.binding.taskId;
-        child.expectedNodeInstanceId = value.binding.nodeInstanceId;
-        child.expectedControlInstanceId = value.binding.controlInstanceId;
-        child.callerPluginInstanceId = value.binding.pluginInstanceId;
-        child.requesterInstanceId = value.requesterInstanceId;
+        child.metadata.callerTaskId = value.binding.taskId;
+        child.metadata.expectedNodeInstanceId = value.binding.nodeInstanceId;
+        child.metadata.expectedControlInstanceId = value.binding.controlInstanceId;
+        child.metadata.callerPluginInstanceId = value.binding.pluginInstanceId;
+        child.metadata.requesterInstanceId = value.requesterInstanceId;
     }
     return child;
 }
 inline execution_contract::ExecutionAuthorization Authorization(const execution_contract::BoundExecution& value)
 {
     return {
-        execution_contract::MakePluginSelection(value),
+        dcp::PluginSelection{value.target, value.request.operation},
         value.binding,
         value.request.requestId,
         value.remainingTimeout,

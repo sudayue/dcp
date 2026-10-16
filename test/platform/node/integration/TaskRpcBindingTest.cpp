@@ -307,8 +307,8 @@ TEST_P(TaskInvocationClientTest, DispatchesInvocationAndAuthorizationWithExactRo
     auto completion = std::make_shared<std::promise<TaskOutcome>>();
     auto result = completion->get_future();
     const execution_contract::ChildCallMetadata childMetadata{
-        {execution_contract::MakePluginSelection(child), child.request.requestId, child.request.inputData.size(),
-         child.remainingTimeout, child.maxResultSize, child.request.inputEncoding},
+        {dcp::PluginOperationRef{child.target.pluginId, child.request.operation}, child.request.requestId,
+         child.request.inputData.size(), child.remainingTimeout, child.maxResultSize, child.request.inputEncoding},
         m_taskId,
         m_expectedId,
         m_senderId,

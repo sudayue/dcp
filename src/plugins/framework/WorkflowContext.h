@@ -64,6 +64,16 @@ struct PreparedChildCall
     std::optional<std::uint64_t> remainingTimeout = std::nullopt;
 };
 
+/** @brief 工作流拥有的待选择子调用；不包含精确发布或执行绑定。 */
+struct WorkflowCall
+{
+    PluginOperationRef target;
+    std::string requestId;
+    std::string inputData;
+    std::uint64_t remainingTimeout = 120000;       ///< 毫秒。
+    std::size_t maxResultSize = 64 * 1024 * 1024;  ///< 字节。
+};
+
 class WorkflowContext;
 /** @brief 固定逻辑插件的调用入口；仅借用父上下文，不得越过 ExecuteWorkflow 返回。
  * 参数为业务自行编码的原始正文；平台从根接纳时冻结的发布选择操作和编码。
@@ -109,12 +119,8 @@ public:
 private:
     friend class WorkflowContext;
     PluginCaller(const WorkflowContext& context, std::string pluginId);
-    execution_contract::ExecutionCall MakeCall(
-        std::string_view operation, std::string parameters, std::size_t maxResultSize
-    ) const;
-    execution_contract::ExecutionCall MakeCall(
-        std::string_view operation, PreparedChildCall parameters, std::size_t maxResultSize
-    ) const;
+    WorkflowCall MakeCall(std::string_view operation, std::string parameters, std::size_t maxResultSize) const;
+    WorkflowCall MakeCall(std::string_view operation, PreparedChildCall parameters, std::size_t maxResultSize) const;
     std::size_t ResultBudget(std::optional<std::size_t> requested) const;
     const WorkflowContext& m_context;
     std::string m_pluginId;
@@ -129,13 +135,12 @@ class WorkflowContext final
 public:
     /** @brief Runtime 在父 activity 内消费已就绪结果；false 请求停止后续派发。 */
     using CallObserver = std::function<bool(std::size_t, execution_contract::ExecutionOutcome&)>;
-    using CallPort = std::function<std::vector<execution_contract::ExecutionOutcome>(
-        std::vector<execution_contract::ExecutionCall>, CallOptions, CallObserver
-    )>;
+    using CallPort = std::function<
+        std::vector<execution_contract::ExecutionOutcome>(std::vector<WorkflowCall>, CallOptions, CallObserver)>;
     /** @brief Runtime装配值；缺失准备期限保留派发时的原默认行为，不持有本地时钟。 */
     struct PreparedInvocation
     {
-        execution_contract::ExecutionCall invocation;
+        WorkflowCall invocation;
         std::optional<std::uint64_t> remainingTimeout = std::nullopt;
     };
     using InputPreparer = std::function<CallResult<PreparedInvocation>(std::size_t)>;
@@ -166,7 +171,7 @@ private:
     friend class PluginCaller;
     static CallFailure Failure(const execution_contract::ExecutionOutcome& outcome);
     std::vector<execution_contract::ExecutionOutcome> CallImpl(
-        std::vector<execution_contract::ExecutionCall> invocations, CallOptions options, CallObserver observer
+        std::vector<WorkflowCall> invocations, CallOptions options, CallObserver observer
     ) const;
     std::string m_rootTaskId;
     std::string m_taskId;

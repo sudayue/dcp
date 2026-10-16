@@ -589,7 +589,8 @@ Release 的 DBGLOG 编译消除保持，来源位置和日志文件能力复用 
 
 PluginRuntime 在业务提交前校验 ExecutorOutcome 候选字节，从操作定义建立输出编码并提供实际插件实例回执；
 PluginRuntime 完成预算和数据发布后与取消/超时竞争并提交同一个结果。
-ExecutionCall、ChildInvocation、BoundExecution 与 ExecutionAuthorization 分别表达调用、父来源、完整绑定与纯元数据确认。
+ExecutionCall、ChildRequestMetadata/ChildCallMetadata、BoundExecution 与 ExecutionAuthorization 分别表达精确调用、逻辑请求及父来源、完整绑定与纯元数据确认。
+工作流待选择字节由 framework 的 WorkflowCall 拥有；PluginRelease 不再用空版本/摘要表达逻辑目标。
 ExecutionRequest 不携带任务身份；Compute/Workflow 的上下文由 Runtime 提供只读溯源身份。
 惰性消费后仅返回 CallItemSummary 回执/失败摘要，不构造空载荷正式结果。
 ExecutionCodec 仅编码已有完整值或交付元数据，非法内部值抛出编码错误，RPC Controller 报告传输失败；

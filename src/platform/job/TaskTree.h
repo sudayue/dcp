@@ -54,6 +54,16 @@ struct ChildTaskAdmission
     std::string taskId;
     dcp::PluginRelease target;
 };
+/** @brief 在外围同步边界提交的完整子任务准入请求；发布已由控制端选择。 */
+struct ChildTaskRequest
+{
+    std::string callerTaskId;
+    std::string taskId;
+    std::string requestId;
+    PluginRelease release;
+    TaskOperation operation;
+    TaskTimePoint deadline;
+};
 /** @brief 节点保留至整树回收；关闭逻辑调用权限不证明算法和传输已排空。
  * 所有操作由外围同一个锁串行化；迭代器仅在树存活及该同步边界内借用。
  */
@@ -116,10 +126,7 @@ public:
         const std::string& taskId, const dcp::PluginRelease& release, const TaskOperation& operation, TaskTimePoint now
     ) const;
     /** @brief 校验父权限、取消记录、期限、深度和总量后原子建立孩子。 */
-    std::variant<ChildTaskAdmission, TaskAdmissionFailure> AdmitChild(
-        const std::string& callerTaskId, std::string taskId, std::string requestId,
-        const dcp::PluginRelease& requestedRelease, TaskOperation operation, TaskTimePoint deadline, TaskTimePoint now
-    );
+    std::variant<ChildTaskAdmission, TaskAdmissionFailure> AdmitChild(ChildTaskRequest request, TaskTimePoint now);
     /** @brief 关闭匹配请求的孩子及后代；同时阻止该父请求随后准入，返回全部绑定 ID。
      * 已逻辑关闭但尚未真实退出的绑定也返回，供外围继续传播取消。
      */

@@ -179,10 +179,10 @@ public:
         if (awaitSelection) {
             TaskStreamChildRequest child;
             child.request = contract.request;
-            child.requestedSelection = contract.selection;
+            child.requestedOperation = contract.selection;
             if (!exactChildRelease) {
-                child.requestedSelection.release.version.clear();
-                child.requestedSelection.release.packageDigest.clear();
+                child.requestedOperation =
+                    PluginOperationRef{contract.selection.release.pluginId, contract.selection.operation};
             }
             child.inputEncoding = contract.inputEncoding;
             session = relay.AcceptChild(*static_cast<brpc::Controller*>(raw), std::move(child), std::move(callbacks));

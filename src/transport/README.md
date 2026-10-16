@@ -8,8 +8,8 @@ TaskStream 实现有界输入推送、结果回传和完整接收确认，TaskRe
 正式宿主和父结果槽保有完整输入/结果；旧引用协议及主动插件 Execute 网络链已移除。
 
 TaskStreamRequest 保存 requestId、可选 inputSize、maxInputSize、maxResultSize 和本地绝对 deadline；
-缺失长度与明确的零字节正文分别表达。TaskStreamChildRequest 组合请求、requestedSelection 和可选 inputEncoding，
-保留尚待选择的子调用约束；TaskStreamContract 组合请求、完整 selection、输入/输出编码和准确 pluginInstanceId。
+缺失长度与明确的零字节正文分别表达。TaskStreamChildRequest 组合请求、requestedOperation 和可选 inputEncoding，
+requestedOperation 用 variant 区分逻辑操作引用与完整精确选择，保留子调用约束；TaskStreamContract 组合请求、完整 selection、输入/输出编码和准确 pluginInstanceId。
 会话用 variant 保存待选择/已绑定合同，合同值不承载回调、同步或完成状态。
 
 子调用握手只携带输入合同、真实长度、预算及父来源。控制端先准备任务并冻结输出合同和实际插件身份，

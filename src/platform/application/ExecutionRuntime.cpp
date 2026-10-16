@@ -108,12 +108,12 @@ void ExecutionRuntime::BindRemoteControl(const PlatformOptions& options)
         return dispatch;
     };
     ports.cancelChild = [proxy, tasks = &m_tasks](const std::string& taskId, const std::string& requestId) {
-        execution_contract::ChildInvocation caller;
-        caller.callerTaskId = taskId;
-        if (tasks->PrepareChild(caller)) {
+        auto caller = tasks->ResolveCaller(taskId);
+        const auto* binding = std::get_if<execution_contract::ExecutionBinding>(&caller);
+        if (!binding) {
             return false;
         }
-        return proxy->CancelChild(taskId, requestId, caller.expectedControlInstanceId, caller.callerPluginInstanceId);
+        return proxy->CancelChild(taskId, requestId, binding->controlInstanceId, binding->pluginInstanceId);
     };
     ConfigureControl(std::move(ports));
 }

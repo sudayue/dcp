@@ -77,6 +77,18 @@ bool operator==(const PluginCapabilities& left, const PluginCapabilities& right)
 {
     return left.maxLiveSessions == right.maxLiveSessions && left.enabledOperations == right.enabledOperations;
 }
+bool operator==(const PluginOperationRef& left, const PluginOperationRef& right) noexcept
+{
+    return left.pluginId == right.pluginId && left.operation == right.operation;
+}
+bool MatchesOperationRequest(const PluginOperationRequest& request, const PluginSelection& selection) noexcept
+{
+    if (const auto* exact = std::get_if<PluginSelection>(&request)) {
+        return *exact == selection;
+    }
+    const auto& logical = std::get<PluginOperationRef>(request);
+    return logical.pluginId == selection.release.pluginId && logical.operation == selection.operation;
+}
 bool operator==(const PluginRelease& left, const PluginRelease& right) noexcept
 {
     return std::tie(left.pluginId, left.version, left.packageDigest) ==

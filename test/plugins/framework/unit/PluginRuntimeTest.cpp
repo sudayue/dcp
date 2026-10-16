@@ -153,7 +153,7 @@ protected:
     execution_contract::ExecutionAuthorization Metadata(const execution_contract::BoundExecution& invocation)
     {
         return {
-            execution_contract::MakePluginSelection(invocation),
+            dcp::PluginSelection{invocation.target, invocation.request.operation},
             invocation.binding,
             invocation.request.requestId,
             invocation.remainingTimeout,

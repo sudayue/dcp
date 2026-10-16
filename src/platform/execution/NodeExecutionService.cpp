@@ -1048,7 +1048,7 @@ void NodeExecutionService::ConfigureTasks(
     m_impl->authorize = std::move(authorize);
 }
 
-std::optional<ExecutionOutcome> NodeExecutionService::ValidateCaller(
+std::variant<execution_contract::ExecutionBinding, ExecutionOutcome> NodeExecutionService::ResolveCaller(
     const std::string& taskId, const std::string& requesterInstanceId
 ) const
 {
@@ -1071,23 +1071,9 @@ std::optional<ExecutionOutcome> NodeExecutionService::ValidateCaller(
         !m_impl->plugins.IsCurrent(binding.token)) {
         return ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "父插件或控制进程代次已失效");
     }
-    return std::nullopt;
-}
-std::optional<ExecutionOutcome> NodeExecutionService::PrepareChild(execution_contract::ChildInvocation& invocation
-) const
-{
-    execution_contract::ChildCallMetadata source;
-    source.callerTaskId = invocation.callerTaskId;
-    source.requesterInstanceId = invocation.requesterInstanceId;
-    source.callerPluginInstanceId = invocation.callerPluginInstanceId;
-    if (auto failure = PrepareChild(source)) {
-        return failure;
-    }
-    invocation.expectedControlInstanceId = source.expectedControlInstanceId;
-    invocation.expectedNodeInstanceId = source.expectedNodeInstanceId;
-    invocation.callerPluginInstanceId = source.callerPluginInstanceId;
-    invocation.requesterInstanceId = source.requesterInstanceId;
-    return std::nullopt;
+    return execution_contract::ExecutionBinding{
+        binding.taskId, binding.rootTaskId, binding.controlInstanceId, m_impl->nodeInstanceId, binding.token.instanceId
+    };
 }
 std::optional<ExecutionOutcome> NodeExecutionService::PrepareChild(execution_contract::ChildCallMetadata& invocation
 ) const
@@ -1095,8 +1081,9 @@ std::optional<ExecutionOutcome> NodeExecutionService::PrepareChild(execution_con
     if (invocation.callerTaskId.empty()) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "缺少父任务");
     }
-    if (auto failure = ValidateCaller(invocation.callerTaskId, invocation.requesterInstanceId)) {
-        return failure;
+    auto caller = ResolveCaller(invocation.callerTaskId, invocation.requesterInstanceId);
+    if (auto* failure = std::get_if<ExecutionOutcome>(&caller)) {
+        return std::move(*failure);
     }
     std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
     const auto found = m_impl->tasks.find(invocation.callerTaskId);

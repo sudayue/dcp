@@ -29,8 +29,6 @@ using dcp::execution_contract::ExecutionSuccess;
 namespace {
 using execution_contract::ExecutionCode;
 
-using execution_contract::ChildInvocation;
-using execution_contract::ExecutionCall;
 using execution_contract::ExecutionOutcome;
 using execution_contract::ExecutionRequest;
 using Clock = std::chrono::steady_clock;
@@ -419,7 +417,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
     struct InputBatch
     {
         std::shared_ptr<InputReservation> reservation;
-        std::vector<ExecutionCall> invocations;
+        std::vector<WorkflowCall> invocations;
     };
 
     struct Session
@@ -499,7 +497,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
         }
 
         std::vector<ExecutionOutcome> Call(
-            std::vector<ExecutionCall> invocations, CallOptions options, WorkflowContext::CallObserver consume,
+            std::vector<WorkflowCall> invocations, CallOptions options, WorkflowContext::CallObserver consume,
             std::shared_ptr<InputReservation> preparedReservation = {},
             std::vector<std::optional<Clock::time_point>> preparedDeadlines = {}
         )
@@ -519,10 +517,10 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             }
             std::size_t inputSize = 0;
             for (const auto& invocation : invocations) {
-                if (invocation.request.inputData.size() > owner->options.maxCallInputSize - inputSize) {
+                if (invocation.inputData.size() > owner->options.maxCallInputSize - inputSize) {
                     throw std::invalid_argument("Call 集合持有的输入超过单次调用限制");
                 }
-                inputSize += invocation.request.inputData.size();
+                inputSize += invocation.inputData.size();
             }
             const bool alreadyReserved = static_cast<bool>(preparedReservation);
             InputBatch inputs{
@@ -580,14 +578,13 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                         );
                         continue;
                     }
-                    invocation.request.requestId = GenerateUuidV4();
+                    invocation.requestId = GenerateUuidV4();
                     const auto maxResultSize = invocation.maxResultSize;
                     const auto callDeadline = dispatchTime + std::chrono::milliseconds(invocation.remainingTimeout);
                     try {
                         execution_contract::ChildCallMetadata metadata{
-                            {execution_contract::MakePluginSelection(invocation), invocation.request.requestId,
-                             invocation.request.inputData.size(), invocation.remainingTimeout, invocation.maxResultSize,
-                             invocation.request.inputEncoding},
+                            {invocation.target, invocation.requestId, invocation.inputData.size(),
+                             invocation.remainingTimeout, invocation.maxResultSize, std::nullopt},
                             budget.binding->taskId,
                             budget.binding->nodeInstanceId,
                             budget.binding->pluginInstanceId,
@@ -613,8 +610,8 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                             return payload::PayloadReceiver::Begin(bytes, maxResultSize, *files, std::move(digest));
                         };
                         auto cancel = owner->options.invokeTask(
-                            std::move(metadata), payload::Payload(std::move(invocation.request.inputData)),
-                            callDeadline, std::move(receive),
+                            std::move(metadata), payload::Payload(std::move(invocation.inputData)), callDeadline,
+                            std::move(receive),
                             [completionState, index, inputReservation = inputs.reservation](TaskOutcome result) {
                                 completionState->CompleteDelivered(index, std::move(result));
                             }
@@ -709,7 +706,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                 if (StopRequested()) {
                     Terminate();
                 }
-                std::vector<ExecutionCall> inputs;
+                std::vector<WorkflowCall> inputs;
                 std::vector<std::size_t> indices;
                 std::vector<std::optional<Clock::time_point>> deadlines;
                 auto reservation = std::make_shared<InputReservation>(owner, 0, executionLease);
@@ -729,7 +726,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                     }();
                     const auto preparedAt = Clock::now();
                     if (auto* input = std::get_if<WorkflowContext::PreparedInvocation>(&prepared)) {
-                        const auto bytes = input->invocation.request.inputData.size();
+                        const auto bytes = input->invocation.inputData.size();
                         if (bytes > owner->options.maxCallInputSize - reservation->size ||
                             !reservation->Extend(bytes)) {
                             prepared = CallFailure{ExecutionCode::kUnavailable, "惰性Call当前窗口输入容量已满", {}};
@@ -818,7 +815,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             };
             WorkflowContext context(
                 [this](
-                    std::vector<ExecutionCall> invocations, CallOptions options, WorkflowContext::CallObserver consume
+                    std::vector<WorkflowCall> invocations, CallOptions options, WorkflowContext::CallObserver consume
                 ) { return Call(std::move(invocations), options, std::move(consume)); },
                 [this] { return StopRequested(); },
                 [this](WorkflowProgress progress) {

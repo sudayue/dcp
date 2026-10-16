@@ -385,7 +385,9 @@ TEST_F(PluginExecutionTest, CandidateBytesUseDeclaredOperationOutputEncoding)
 
 TEST_F(PluginExecutionTest, OldFailureAndHeartbeatCannotAffectRestartedInstanceAtSameEndpoint)
 {
-    auto target = m_directory->Reserve(execution_contract::MakePluginSelection(Invocation("{}")), 2, 1024);
+    auto target = m_directory->Reserve(
+        dcp::PluginSelection{Invocation("{}").target, Invocation("{}").request.operation}, 2, 1024
+    );
     ASSERT_TRUE(target);
     if (!target) {
         return;
@@ -415,7 +417,9 @@ TEST_F(PluginExecutionTest, OldFailureAndHeartbeatCannotAffectRestartedInstanceA
 
 TEST_F(PluginExecutionTest, ExpiredBeforeDispatchDoesNotReachAlgorithm)
 {
-    auto target = m_directory->Reserve(execution_contract::MakePluginSelection(Invocation("{}")), 2, 1024);
+    auto target = m_directory->Reserve(
+        dcp::PluginSelection{Invocation("{}").target, Invocation("{}").request.operation}, 2, 1024
+    );
     ASSERT_TRUE(target);
     if (!target) {
         return;

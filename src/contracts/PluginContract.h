@@ -97,12 +97,25 @@ struct PluginCapabilities
     std::size_t maxLiveSessions = 64;
 };
 
+/** @brief 申请某个逻辑插件的操作，版本尚由平台冻结表选择。 */
+struct PluginOperationRef
+{
+    std::string pluginId;
+    std::string operation;
+};
+bool operator==(const PluginOperationRef& left, const PluginOperationRef& right) noexcept;
+
 /** @brief 一次调用冻结的精确发布和操作；编码由操作定义维护。 */
 struct PluginSelection
 {
     PluginRelease release;
     std::string operation;
 };
+
+/** @brief 流来源允许逻辑请求或精确选择；不会用缺字段的发布表达请求。 */
+using PluginOperationRequest = std::variant<PluginOperationRef, PluginSelection>;
+/** @brief 已绑定选择是否满足来源的逻辑操作或完整精确约束。 */
+bool MatchesOperationRequest(const PluginOperationRequest& request, const PluginSelection& selection) noexcept;
 
 bool operator==(const PluginRelease& left, const PluginRelease& right) noexcept;
 bool operator!=(const PluginRelease& left, const PluginRelease& right) noexcept;

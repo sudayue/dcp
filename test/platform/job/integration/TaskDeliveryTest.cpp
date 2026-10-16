@@ -166,7 +166,7 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
     );
     ASSERT_TRUE(nodeTasks.Start());
     const execution_contract::ExecutionAuthorization parentMetadata{
-        execution_contract::MakePluginSelection(parent),
+        dcp::PluginOperationRef{parent.target.pluginId, parent.request.operation},
         parent.binding,
         parent.request.requestId,
         2000,

@@ -33,7 +33,9 @@ inline execution_contract::BoundExecution TestInvocation(std::string data = "{}"
 }
 inline PluginSelection TestSelection(std::string pluginId = "test.echo")
 {
-    return execution_contract::MakePluginSelection(TestInvocation({}, std::move(pluginId)));
+    return dcp::PluginSelection{
+        TestInvocation({}, std::move(pluginId)).target, TestInvocation({}, std::move(pluginId)).request.operation
+    };
 }
 }  // namespace dcp::test
 #endif  // DCP_TEST_SUPPORT_EXECUTION_FIXTURE_H

@@ -164,11 +164,14 @@ std::optional<TaskAdmissionFailure> TaskTree::ValidateExecution(
     }
     return std::nullopt;
 }
-std::variant<ChildTaskAdmission, TaskAdmissionFailure> TaskTree::AdmitChild(
-    const std::string& callerTaskId, std::string taskId, std::string requestId,
-    const dcp::PluginRelease& requestedRelease, TaskOperation operation, TaskTimePoint deadline, TaskTimePoint now
-)
+std::variant<ChildTaskAdmission, TaskAdmissionFailure> TaskTree::AdmitChild(ChildTaskRequest request, TaskTimePoint now)
 {
+    const auto& callerTaskId = request.callerTaskId;
+    auto& taskId = request.taskId;
+    auto& requestId = request.requestId;
+    const auto& requestedRelease = request.release;
+    auto& operation = request.operation;
+    auto deadline = request.deadline;
     if (const auto failure = ValidateChildCall(callerTaskId, requestId, now)) {
         return *failure;
     }
@@ -186,9 +189,7 @@ std::variant<ChildTaskAdmission, TaskAdmissionFailure> TaskTree::AdmitChild(
         return TaskAdmissionFailure::kCapacity;
     }
     const auto* frozen = FrozenRelease(requestedRelease.pluginId);
-    if (!frozen || (!requestedRelease.version.empty() && requestedRelease.version != frozen->version) ||
-        (!requestedRelease.packageDigest.empty() && requestedRelease.packageDigest != frozen->packageDigest) ||
-        !IsValidIdentifier(operation.name) ||
+    if (!frozen || requestedRelease != *frozen || !IsValidIdentifier(operation.name) ||
         (operation.kind != PluginOperationKind::kCompute && operation.kind != PluginOperationKind::kWorkflow)) {
         return TaskAdmissionFailure::kReleaseMismatch;
     }

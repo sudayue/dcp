@@ -252,7 +252,7 @@ int VerifyRejection(const dcp::YamlReader& reader)
     options.timeout_ms = 2000;
     options.max_retry = 0;
     const dcp::execution_contract::ExecutionAuthorization metadata{
-        dcp::execution_contract::MakePluginSelection(invocation),
+        dcp::PluginSelection{invocation.target, invocation.request.operation},
         invocation.binding,
         invocation.request.requestId,
         invocation.remainingTimeout,
@@ -292,10 +292,10 @@ int VerifyRejection(const dcp::YamlReader& reader)
         return nodeRejected && pluginRejected ? 0 : 1;
     }
     const auto root = Json::parse(reader.Get<std::string>("workflow_scope_json"));
-    dcp::execution_contract::ChildInvocation child;
+    dcp::execution_contract::BoundExecution child;
     child.target = {reader.Get<std::string>("plugin_id"), "1.0.0", Digest()};
     child.request = {dcp::GenerateUuidV4(), "double", PayloadEncoding::kJson, "1"};
-    child.callerTaskId = root.at("task").get<std::string>();
+    child.binding.taskId = root.at("task").get<std::string>();
     const auto workflowNodeId = nodeIdentity(reader.Get<std::string>("workflow_node_endpoint"));
     dcp::TaskInvocationClient client(
         reader.Get<std::string>("workflow_node_endpoint"), dcp::plugin::BindPluginTaskRpc(), dcp::GenerateUuidV4()
@@ -309,9 +309,9 @@ int VerifyRejection(const dcp::YamlReader& reader)
     auto complete = std::make_shared<std::promise<dcp::TaskOutcome>>();
     auto result = complete->get_future();
     const dcp::execution_contract::ChildCallMetadata childMetadata{
-        {dcp::execution_contract::MakePluginSelection(child), child.request.requestId, child.request.inputData.size(),
-         child.remainingTimeout, child.maxResultSize, child.request.inputEncoding},
-        child.callerTaskId,
+        {dcp::PluginOperationRef{child.target.pluginId, child.request.operation}, child.request.requestId,
+         child.request.inputData.size(), child.remainingTimeout, child.maxResultSize, child.request.inputEncoding},
+        child.binding.taskId,
         workflowNodeId,
         {},
         root.at("plugin").get<std::string>(),

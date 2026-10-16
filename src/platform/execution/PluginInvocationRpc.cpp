@@ -141,10 +141,8 @@ void PluginInvocationRpc::InvokeChildStream(
             metadata->call.requestId, metadata->call.inputSize, m_maxInputSize, metadata->call.maxResultSize,
             receivedAt + std::chrono::milliseconds(metadata->call.remainingTimeout)
         };
-        child.requestedSelection = metadata->call.selection;
-        if (metadata->call.inputEncoding != PayloadEncoding::kUnspecified) {
-            child.inputEncoding = metadata->call.inputEncoding;
-        }
+        child.requestedOperation = metadata->call.operation;
+        child.inputEncoding = metadata->call.inputEncoding;
         auto prepared = m_prepareChildStream(*metadata, std::move(child));
         if (auto* rejected = std::get_if<TaskReport>(&prepared)) {
             reject(std::move(*rejected));
@@ -432,7 +430,10 @@ void PluginInvocationRpc::CancelChild(
                             : std::nullopt;
     if (!taskId || !IsValidRequestId(request->child_request_id()) || !IsValidUuid(request->requester_instance_id()) ||
         request->expected_instance_id() != m_nodeInstanceId ||
-        m_tasks.ValidateCaller(*taskId, request->requester_instance_id()) || !m_cancelChild) {
+        std::holds_alternative<execution_contract::ExecutionOutcome>(
+            m_tasks.ResolveCaller(*taskId, request->requester_instance_id())
+        ) ||
+        !m_cancelChild) {
         return;
     }
     response->set_accepted(m_cancelChild(*taskId, request->child_request_id()));

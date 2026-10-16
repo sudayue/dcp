@@ -28,7 +28,7 @@ execution_contract::BoundExecution Bound()
 TEST(ExecutionCodecTest, DeliveryReportHasOnlyMetadataAndRejectsLengthOrTargetMismatch)
 {
     const auto bound = Bound();
-    const auto selection = execution_contract::MakePluginSelection(bound);
+    const auto selection = dcp::PluginSelection{bound.target, bound.request.operation};
     const auto encoding = PayloadEncoding::kJson;
     const auto instance = GenerateUuidV4();
     const TaskReport report{
@@ -94,7 +94,7 @@ TEST(ExecutionCodecTest, UnspecifiedUnknownEncodingAndSchemaFieldsAreRejectedOrR
 {
     const auto bound = Bound();
     execution_contract::ExecutionAuthorization metadata{
-        execution_contract::MakePluginSelection(bound),
+        dcp::PluginSelection{bound.target, bound.request.operation},
         bound.binding,
         bound.request.requestId,
         1000,
@@ -130,7 +130,7 @@ TEST(ExecutionCodecTest, StreamMetadataCarriesLengthAndBindingWithoutBodyOrRefer
 {
     const auto bound = Bound();
     const execution_contract::ExecutionAuthorization authorization{
-        execution_contract::MakePluginSelection(bound),
+        dcp::PluginSelection{bound.target, bound.request.operation},
         bound.binding,
         bound.request.requestId,
         1000,
@@ -161,9 +161,9 @@ TEST(ExecutionCodecTest, StreamMetadataCarriesLengthAndBindingWithoutBodyOrRefer
 TEST(ExecutionCodecTest, ChildMetadataFreezesParentSourceAndRejectsInvalidIdentity)
 {
     const auto bound = Bound();
-    const PluginSelection selection{{bound.target.pluginId, {}, {}}, bound.request.operation};
+    const PluginOperationRef selection{bound.target.pluginId, bound.request.operation};
     const execution_contract::ChildCallMetadata metadata{
-        {selection, bound.request.requestId, 4096, 1000, 8192, PayloadEncoding::kUnspecified},
+        {selection, bound.request.requestId, 4096, 1000, 8192, std::nullopt},
         bound.binding.taskId,
         bound.binding.nodeInstanceId,
         bound.binding.nodeInstanceId,
@@ -177,7 +177,7 @@ TEST(ExecutionCodecTest, ChildMetadataFreezesParentSourceAndRejectsInvalidIdenti
     if (!decoded) {
         FAIL() << error;
     }
-    EXPECT_EQ(decoded->call.selection, metadata.call.selection);
+    EXPECT_EQ(decoded->call.operation, metadata.call.operation);
     EXPECT_EQ(decoded->call.inputSize, metadata.call.inputSize);
     EXPECT_EQ(decoded->callerTaskId, metadata.callerTaskId);
     EXPECT_EQ(decoded->callerPluginInstanceId, metadata.callerPluginInstanceId);
@@ -193,7 +193,7 @@ TEST(ExecutionCodecTest, BoundExecutionRequiresCompleteBindingAndRejectsInvalidI
     const auto binding = bound.binding;
     task::v10::BoundTaskHeader wire;
     const execution_contract::ExecutionAuthorization metadata{
-        execution_contract::MakePluginSelection(bound),
+        dcp::PluginSelection{bound.target, bound.request.operation},
         binding,
         bound.request.requestId,
         bound.remainingTimeout,
@@ -246,7 +246,7 @@ TEST(ExecutionCodecTest, PublicationUsesSharedDefinitionAndRetiresSourceFields)
 TEST(ExecutionCodecTest, ChildRequestDoesNotCarryAnExecutionBinding)
 {
     execution_contract::ChildCallMetadata child;
-    child.call = {{{"test.plugin", {}, {}}, "solve"}, "child-1", 2, 1000, 8192, PayloadEncoding::kUnspecified};
+    child.call = {{"test.plugin", "solve"}, "child-1", 2, 1000, 8192, std::nullopt};
     child.callerTaskId = GenerateUuidV4();
     child.requesterInstanceId = GenerateUuidV4();
     child.expectedNodeInstanceId = GenerateUuidV4();
@@ -262,7 +262,8 @@ TEST(ExecutionCodecTest, ChildRequestDoesNotCarryAnExecutionBinding)
     }
     EXPECT_EQ(decoded->callerTaskId, parent);
     EXPECT_EQ(decoded->call.inputSize, 2U);
-    EXPECT_TRUE(decoded->call.selection.release.version.empty());
+    EXPECT_EQ(decoded->call.operation.pluginId, wire.plugin_id());
+    EXPECT_FALSE(decoded->call.inputEncoding);
     EXPECT_EQ(wire.GetDescriptor()->FindFieldByName("binding"), nullptr);
     wire.clear_caller_task_id();
     EXPECT_FALSE(protocol::v10::ReadChildMetadata(wire, 1024, error));
@@ -271,7 +272,7 @@ TEST(ExecutionCodecTest, AuthorizationContainsLengthAndEncodingWithoutPayload)
 {
     auto bound = Bound();
     execution_contract::ExecutionAuthorization authorization{
-        execution_contract::MakePluginSelection(bound),
+        dcp::PluginSelection{bound.target, bound.request.operation},
         bound.binding,
         bound.request.requestId,
         bound.remainingTimeout,
