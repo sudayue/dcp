@@ -1,4 +1,5 @@
 #include "trace.h"
+#include "FastAcoustic.h"
 
 // 线程池变量锁
 thread_local std::complex<double> tem_top_cp;
@@ -781,8 +782,13 @@ bool MainFieldMode(RayID &rinit, std::complex<float> *uAllSource, std::complex<f
     int32_t Nsteps = 0; // not actually needed in TL mode, debugging only
 
     // 声压计算
+    std::string controlMessage;
     while (true)
     {
+        if (CheckFastAcousticControl(params.executionControl, controlMessage) != FastAcousticStatus::kSucceeded)
+        {
+            return false;
+        }
         bool isRefl = RayUpdate(point0, point1, point2, gradc,
                                 IsegTop, IsegBot,
                                 rTopSeg, rBotSeg,
@@ -853,15 +859,12 @@ bool MainFieldMode(RayID &rinit, std::complex<float> *uAllSource, std::complex<f
     return BounceFlag; // 若反射，返回true，否则返回false
 }
 
-int findroot(VectorXd &SBP_theta, double SrcDeclAngle) //// findroot logic goes here
+int findroot(VectorXd &SBP_theta, double SrcDeclAngle)
 {
-    // findroot logic goes here
-    for (size_t i = 0; i < SBP_theta.size(); i++)
-    {
-        if (SrcDeclAngle < SBP_theta[i])
-        {
-            return i - 1;
-        }
-    }
-    return 0;
+    if (SBP_theta.size() < 2)
+        throw std::invalid_argument("Bellhop 指向性至少需要两个角度");
+    const auto end = SBP_theta.data() + SBP_theta.size();
+    const auto upper = std::upper_bound(SBP_theta.data(), end, SrcDeclAngle);
+    const auto index = static_cast<int>(upper - SBP_theta.data()) - 1;
+    return std::max(0, std::min(index, static_cast<int>(SBP_theta.size()) - 2));
 }

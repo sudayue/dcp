@@ -120,4 +120,43 @@ TEST(PreparedFieldThreadPool, PartialSubmissionAndDeadlineKeepAcceptedTasksAlive
     EXPECT_TRUE(pool.CloseAndDrainUntil(Clock::now() + std::chrono::seconds(1)));
     EXPECT_TRUE(pool.CloseAndDrainUntil(Clock::now() + std::chrono::seconds(1)));
 }
+
+TEST(PreparedFieldThreadPool, CompletedGroupDoesNotWaitForAnotherBlockedGroup)
+{
+    ThreadPool pool(2);
+    ThreadPool::TaskGroup firstGroup;
+    ThreadPool::TaskGroup blockedGroup;
+    std::promise<void> blockedStarted;
+    auto started = blockedStarted.get_future();
+    std::promise<void> release;
+    auto blocked = pool.Enqueue(blockedGroup, [&, gate = release.get_future().share()] {
+        blockedStarted.set_value();
+        gate.wait();
+    });
+    EXPECT_EQ(started.wait_for(std::chrono::seconds(1)), std::future_status::ready);
+    auto first = pool.Enqueue(firstGroup, [] { return 42; });
+    EXPECT_EQ(first.wait_for(std::chrono::seconds(1)), std::future_status::ready);
+    EXPECT_TRUE(firstGroup.WaitUntil(Clock::now() + std::chrono::seconds(1)));
+    EXPECT_FALSE(blockedGroup.WaitUntil(Clock::now()));
+    // 无论前面断言是否成功，都解除测试屏障，避免失败时析构池发生死锁。
+    release.set_value();
+    EXPECT_EQ(first.get(), 42);
+    blocked.get();
+    blockedGroup.Wait();
+}
+
+TEST(PreparedFieldThreadPool, FailedTaskDoesNotCompleteOtherAcceptedTasks)
+{
+    ThreadPool pool(2);
+    ThreadPool::TaskGroup group;
+    std::promise<void> release;
+    auto accepted = pool.Enqueue(group, [gate = release.get_future().share()] { gate.wait(); });
+    auto failure = pool.Enqueue(group, [] { throw std::runtime_error("模拟同组任务失败"); });
+    EXPECT_THROW(failure.get(), std::runtime_error);
+    EXPECT_FALSE(group.WaitUntil(Clock::now()));
+    release.set_value();
+    accepted.get();
+    group.Wait();
+    EXPECT_EQ(pool.enqueue([] { return 7; }).get(), 7);
+}
 }  // namespace

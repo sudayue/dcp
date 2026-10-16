@@ -130,7 +130,7 @@
                   "    pm.expect(descriptor.releases).to.be.an(\"array\").that.is.not.empty;",
                   "    const supported = descriptor.releases.some(function (release) {",
                   "        return release.operations.some(function (operation) {",
-                  "            return operation.name === \"solve_prepared_field\" &&",
+                  "            return operation.name === \"calculate\" &&",
                   "                operation.input_encoding === \"json\" && operation.output_encoding === \"binary\";",
                   "        });",
                   "    });",

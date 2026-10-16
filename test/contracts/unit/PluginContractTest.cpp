@@ -16,7 +16,7 @@ TEST(PluginContractTest, BinaryIsAnExplicitSupportedPayloadEncoding)
 {
     EXPECT_FALSE(ValidatePayloadEncoding(PayloadEncoding::kBinary));
     const PluginOperation operation{
-        "solve_prepared_field", PayloadEncoding::kJson, PayloadEncoding::kBinary, PluginOperationKind::kCompute,
+        "calculate", PayloadEncoding::kJson, PayloadEncoding::kBinary, PluginOperationKind::kCompute,
         PluginOperationVisibility::kPublic
     };
     EXPECT_FALSE(ValidatePluginOperation(operation));

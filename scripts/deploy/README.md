@@ -37,7 +37,7 @@ DCP 文件日志保留原有 spdlog 写入及轮转：Platform 默认 `logs/plat
 看门狗自身输出为 `log/watchdog.console.log`，manual 与 systemd 一致。console 捕获文件不使用
 spdlog 轮转；`logging.console` 默认 false，显式开启时 DCP 日志也会出现在 console 捕获文件中。
 保留 `conf/platform.yaml`、声学/Model 实例配置及初装、重装需要的 Schema/catalog；角色变更由原生配置工具处理。
-开发文档、HTTP 示例、外部原核源码快照/补丁/SourceManifest、旧数据库迁移工具和数据不进入运行包。
+开发文档、HTTP 示例、外部原核维护源码与修改清单、旧数据库迁移工具和数据不进入运行包。
 这些资料仍可在源码仓库使用；旧库迁移从仓库显式调用 `scripts/deploy/migrate-plugin-db.py`，先在副本演练。
 安装包不交付 `share/licenses/`，源码与依赖缓存中的许可原文保留。安装后的卸载、启停和登记操作统一使用
 `dcpctl`，不另外交付 `uninstall.sh`、`bin/start.sh`、`bin/stop.sh` 或 `register-plugin.py` 入口。
@@ -227,7 +227,7 @@ python3 test/scripts/test_watchdog_systemd.py --build-image \
 ~~~
 
 插件实例使用 `platform_endpoint` 连接节点。FastAcoustic 在代码中
-固定公开 `solve_prepared_field` 和单求解并发，输入为已准备物理 JSON，不配置环境数据集。
+固定公开 `calculate` 和单求解并发，输入为已准备物理 JSON，不配置环境数据集。
 它的实例 YAML 配置身份、三个 endpoint、求解线程、载荷/日志/快照路径，快照路径使用
 `snapshot_directory`；内部额度和期限由代码维护。
 公共路径相对安装根；快照目录按实例配置与启动工作目录解析，默认值见声学插件 README。

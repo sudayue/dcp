@@ -400,7 +400,7 @@ TEST(WorkerReleaseDirectory, HighestSemanticVersionDoesNotFallBackForOperationOr
 
 TEST(WorkerReleaseDirectory, PublicCalculationReturnsSoleDeclaredOperationAcrossEnabledSubsets)
 {
-    for (const auto* operationName : {"model.invoke", "solve_prepared_field"}) {
+    for (const auto* operationName : {"model.invoke", "single_public"}) {
         NodeDirectory directory(std::chrono::seconds(10));
         const NodeServiceTimePoint now{};
         const NodeSessionIdentity session{"127.0.0.1:1", "worker-1"};

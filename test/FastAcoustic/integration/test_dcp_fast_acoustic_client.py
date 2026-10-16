@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""以实际 C++ HTTP 消费者验证回填原子性、BTL1 边界和现有 HTTP 桥；无需运行 DCP。"""
+
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+
+OPTIONS = None
+
+
+def field(**changes):
+    header = dict(magic=b"BTL1", version=1, size=32, nz=2, nr=3, threads=1,
+                  scalar=1, flags=0, payload=48)
+    header.update(changes)
+    return struct.pack("<4sHHIIIHHQ", *header.values()) + struct.pack("<6d", *range(10, 16))
+
+
+class ClientTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.input = Path(self.temporary.name) / "input.json"
+        self.body = b'{ "RecvDepth": {"NRz":2}, "RecvRange":{"NRr":3}, "RunType":"Coherent" }\n'
+        self.input.write_bytes(self.body)
+        self.reply = field()
+        self.status = 200
+        self.headers = {}
+        self.delay = 0
+        self.calls = 0
+        self.active = 0
+        self.peak = 0
+        self.lock = threading.Lock()
+        case = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                with case.lock:
+                    case.calls += 1
+                    case.active += 1
+                    case.peak = max(case.peak, case.active)
+                try:
+                    case.assertEqual(self.path, "/api/dcp/v4/plugins/dcp.acoustic/calculate")
+                    case.assertEqual(self.headers["Content-Type"], "application/json")
+                    case.assertEqual(json.loads(body), json.loads(case.input.read_bytes()))
+                    time.sleep(case.delay)
+                    self.send_response(case.status)
+                    headers = {"Content-Type": "application/octet-stream", "Content-Length": str(len(case.reply))}
+                    headers.update(case.headers)
+                    for key, value in headers.items():
+                        if value is not None:
+                            self.send_header(key, value)
+                    self.end_headers()
+                    if case.headers.get("Transfer-Encoding") == "chunked":
+                        self.wfile.write(b"0\r\n\r\n")
+                    else:
+                        self.wfile.write(case.reply)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                finally:
+                    with case.lock:
+                        case.active -= 1
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 8710), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
+        self.thread.start()
+        self.env = dict(os.environ)
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+        self.temporary.cleanup()
+
+    def run_client(self, mode="failure"):
+        result = subprocess.run([OPTIONS.client, str(self.input), mode], env=self.env,
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_success_preserves_json_and_depth_major_values(self):
+        self.run_client("success")
+        self.assertEqual(self.calls, 1)
+
+    def test_wire_headers_and_finite_values(self):
+        for changes in ({"magic": b"BAD!"}, {"version": 2}, {"size": 31}, {"nz": 3},
+                        {"nr": 2}, {"threads": 0}, {"threads": 9}, {"scalar": 2},
+                        {"flags": 1}, {"payload": 40}):
+            with self.subTest(changes=changes):
+                self.reply = field(**changes)
+                self.run_client()
+        for value in (float("nan"), float("inf")):
+            with self.subTest(value=value):
+                self.reply = field()[:32] + struct.pack("<6d", 10, 11, 12, 13, 14, value)
+                self.run_client()
+
+    def test_truncated_trailing_and_wrong_http_headers(self):
+        for headers, reply in (({"Content-Length": "80"}, field()[:-1]),
+                               ({}, field() + b"x"),
+                               ({"Content-Type": "application/json"}, field()),
+                               ({"Content-Length": None}, field()),
+                               ({"Content-Length": "999999999999999999999999"}, field()),
+                               ({"Transfer-Encoding": "chunked"}, field()),
+                               ({"Content-Encoding": "gzip"}, field())):
+            with self.subTest(headers=headers, length=len(reply)):
+                self.headers, self.reply = headers, reply
+                self.run_client()
+
+    def test_errors_never_retry_or_modify_outputs(self):
+        for status in (302, 400, 415, 500, 502, 503, 504):
+            with self.subTest(status=status):
+                self.status = status
+                self.reply = b'{"code":"test_error","message":"test"}'
+                before = self.calls
+                self.run_client()
+                self.assertEqual(self.calls, before + 1)
+        self.reply = b"x" * (64 * 1024 + 1)
+        self.run_client()
+
+    def test_invalid_local_inputs_do_not_call_server(self):
+        for config in ({"ModelCode": 19}, {"ModelCode": 20}, {"RunType": "Ray"},
+                       {"RecvDepth": {"NRz": 4000000}}, {"RecvRange": {"NRr": 0}}):
+            with self.subTest(config=config):
+                value = json.loads(self.body)
+                value.update(config)
+                self.input.write_text(json.dumps(value))
+                self.run_client()
+        self.assertEqual(self.calls, 0)
+
+    def test_bridge_total_timeout(self):
+        self.delay = 0.2
+        self.run_client("bridge-timeout")
+
+    def test_bridge_supports_binary_over_default_eight_mib(self):
+        self.reply = b"x" * (8 * 1024 * 1024 + 1)
+        self.run_client("bridge-large")
+
+    def test_invalid_json_and_missing_file(self):
+        self.input.write_text("invalid json")
+        self.run_client()
+        self.input.unlink()
+        self.run_client()
+        self.assertEqual(self.calls, 0)
+
+    def test_concurrent_calls(self):
+        self.delay = 0.08
+        self.run_client("parallel")
+        self.assertEqual(self.calls, 8)
+        self.assertGreater(self.peak, 1)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--client", required=True, help="已编译的 DcpFastAcousticClientTest 路径")
+    OPTIONS, remaining = parser.parse_known_args()
+    unittest.main(argv=[__file__, *remaining])

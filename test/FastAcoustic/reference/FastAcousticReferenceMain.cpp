@@ -33,7 +33,12 @@ int main(int argc, char** argv)
         ThreadPool pool(1);
         FastAcousticControl control;
         control.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-        const auto field = FastAcousticLocal(request, pool, control);
+        FastAcousticLocalResult field;
+        std::string message;
+        if (FastAcousticLocal(request, pool, control, field, message) != FastAcousticStatus::kSucceeded) {
+            std::cerr << message << '\n';
+            return 1;
+        }
         std::ofstream output(argv[2], std::ios::binary);
         output.write("BTL1", 4);
         WriteLittleEndian(output, 1, 2);

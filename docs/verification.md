@@ -1,5 +1,58 @@
 # DCP 验证约定
 
+## 2026-10-16：fastaf 状态码、出参与直接停止
+
+FastAcousticLocal 改为返回 FastAcousticStatus，完整声场与错误信息分别通过 result/message 出参交付。
+FastAcousticLocalResult 仅保存声场；失败保持 result 原值。删除取消/期限自定义异常类，物理校验、额度、
+取消和超时不再主动抛出异常。CheckFastAcousticControl 使用 std::string&；追迹、任务提交、工作循环和
+Gaussian 根据返回状态直接退出，所有已接收 future 与本次 TaskGroup 仍收敛后才报告失败。
+库与原核自身的标准异常仍在入口转换，HTTP v4、RPC v10、BTL1 和常驻池所有权不变。
+
+证据目录：`build/verification/fastaf-error-results/`，Linux x86_64。之前接口迭代的日志保留，以下以最终
+状态码/出参及字符串引用版本为验收；最后的纯写法调整后另重建核心消费者。
+
+| 实际命令与范围 | 结果及日志 |
+| --- | --- |
+| `./scripts/run_tests.py debug --suite fast_acoustic -- --parallel 3` | 7/7，19.48 秒；debug-final.log，含三种真实 HTTP 拓扑 |
+| `./scripts/run_tests.py debug --regex ^dcp_fast_acoustic_core_test$ -- --parallel 1` | 状态赋值/判断分开后核心 1/1，4.42 秒；debug-style-final.log |
+| `./scripts/run_tests.py release --suite fast_acoustic -- --parallel 3` | 7/7，19.47 秒；release-final.log，含核心、线程池、执行器、协议及三种真实 HTTP 拓扑 |
+| `cmake --build build/verification/fastaf-consolidation/asan --target dcp_fast_acoustic_core_test dcp_fast_acoustic_thread_pool_test dcp_fast_acoustic_executor_test --parallel 2`；相同树 CTest 精确选择这三个目标 | ASan/UBSan 3/3，15.18 秒；asan-final-build/tests.log。开启泄漏与错误即停，沿用既有 BrpcLeak.supp；Conan 共享依赖未重新插桩 |
+| `unshare --user --map-root-user --net bash -c "ip link set lo up && python3 test/FastAcoustic/system/run_external_acoustic_tests.py --global-root /home/ss/workspace/Global/models/fastAfModel --json-include /home/ss/.conan2/p/nlohmd014ef7748f4b/p/include --build-dir build/release --output build/verification/fastaf-error-results/external"` | 协议 9 项、combined/control_execution 各 13 场景通过；external-tests.log 与 external/。仅调用入口打桩，DCP 与算法为真实进程；固定端口位于独立网络 |
+| 原核参考工具生成 after.btl，再与 fastaf-consolidation/baseline.btl 比较；`sha256sum -c` 既有 Global 五文件清单 | 152 字节串行 BTL1 完全一致，Global 五个文件摘要未变；summary.json、global-check.log |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` | 生产禁链、直接源码、实际头、独立消费者与动态库门禁通过；dependencies.log |
+
+新增回归覆盖非有限/非法物理值、状态与错误文本、失败声场出参保持、库/线程池失败、工作中仅一次报告取消、
+部分任务提交时取消、取消后复用，以及控制检查直接返回取消/超时。保留 A/B 任务组隔离、捕获析构及故障排空回归。
+最后检查中发现 Windows 写入引入 CRLF，已仅在本轮编辑文件恢复 LF；最终格式与差异检查另记 format-and-diff.log。
+本轮未全仓全量、TSan、ARM 或正式 Global/Scjs 业务验收；没有提交、部署或发布。
+
+## 2026-10-16：fastaf 直接源码与 calculate 收敛
+
+证据目录：`build/verification/fastaf-consolidation/`。Linux x86_64，保留已有算法数值修复；
+正式 Global 源码未修改，未部署或发布。内部操作改为 calculate，HTTP v4、RPC v10 与 BTL1 不变。
+
+| 实际命令与范围 | 结果及日志 |
+| --- | --- |
+| `DCP_BUILD_JOBS=4 ./scripts/build.sh debug`、同入口 `release` | 两种正式构建通过；debug-build.log、release-build.log |
+| `./scripts/run_tests.py debug --suite fast_acoustic --suite scripts -- --parallel 3` | 首次 23/24 通过；组件包用例遇到现有 8720 端口占用，未计通过；debug-tests.log |
+| `unshare -Ucn --keep-caps -- bash -lc "ip link set lo up && ./scripts/run_tests.py debug --regex ^dcp_scripts_component_packages_test$ -- --parallel 1"` | 组件包最终 1/1 通过，137.23 秒；debug-package-final.log。与首次未受修改影响的 23 项合并，原选择 24 项全部通过 |
+| `./scripts/run_tests.py release --suite fast_acoustic -- --parallel 3` | 7/7 通过，含三种真实 HTTP 拓扑；release-tests.log |
+| `./scripts/run_tests.py debug --regex '^(dcp_contracts_plugin_contract_test\|dcp_platform_node_directory_test\|dcp_platform_api_route_test\|dcp_platform_api_service_test)$' -- --parallel 3` | 4/4 通过；consumers-tests.log |
+| `./scripts/run_tests.py debug --regex` 精确选择公共 json_input、input_snapshot_writer，`-- --parallel 2` | 2/2 通过，覆盖正文语法、嵌套、DOM 与快照边界；input-consumers.log |
+| 正式入口选择执行合同、执行准入、发布目录、任务树、Job 值及节点类型六个独立消费者 | 6/6 通过；boundary-consumers.log |
+| `python3 test/scripts/test_target_dependencies.py`；`python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` | 33 个正反例及实际生产目标、头闭包、链接、动态库检查通过；dependencies-final.log。初次缺少六个尚未构建的消费者，补建并执行后复验通过 |
+| `run_external_acoustic_tests.py --global-root /home/ss/workspace/Global/models/fastAfModel --json-include /home/ss/.conan2/p/nlohmd014ef7748f4b/p/include --build-dir build/release --output build/verification/fastaf-consolidation/external-final`（隔离网络） | 新位置适配与入口桩重新编译；9 项协议测试、combined/control_execution 各 13 场景通过；external-tests.log 和 external-final/。新发布 inspect/verify 与真实 calculate 合同通过 |
+| 独立 ASan/UBSan 树构建 core/thread_pool/executor；保留 detect_leaks、错误即停及原 BrpcLeak.supp | 3/3 通过，15.78 秒；asan-config/build/tests.log。Conan 共享依赖没有重新插桩 |
+| 原核参考工具对迁移前后同一 Request.json 结果比较；读取两种 compile_commands.json；Global 五个关键文件摘要复核 | BTL1 逐字节一致；两构建均为 19 个直接源码、无 Global 构建依赖；50 个原核内部文件未变；Global 摘要相同。source-report.json、baseline.btl、after.btl、global-before.sha256 |
+| LLVM18 改动入口及测试、Python 语法、`git diff --check` | 通过。外部桥原有两处符号比较诊断保留；DCP 适配及消费者按 -Werror 编译 |
+
+组件包首次遇到现有端口占用；第二次使用映射 root 的隔离方式排除了端口占用，但导致 systemctl
+只读查询失败，该次没有计为通过；debug-package-recheck.log 保留。最终采用仓库既有
+`unshare -Ucn --keep-caps` 方式保持凭据，完整复验通过，未修改用户现有服务。
+
+本轮没有全仓全量、TSan、ARM、多机实网或正式 Global/Scjs 业务验收；串行小网格精确比较不能替代生产数据全集验证。
+
+
 ## 2026-10-16：安装布局与独立日志通道
 
 本轮调整安装归属和默认路径：原生 CLI 为 `tools/sqlite3`，插件配置、DCP 文件日志、载荷缓存、

@@ -8,7 +8,7 @@
 #include "contracts/PluginContract.h"
 
 namespace dcp::fast_acoustic_plugin {
-inline constexpr std::string_view kFastAcousticOperation = "solve_prepared_field";
+inline constexpr std::string_view kFastAcousticOperation = "calculate";
 inline constexpr std::size_t kMaxFastAcousticInputBytes = 60 * 1024 * 1024;
 }  // namespace dcp::fast_acoustic_plugin
 

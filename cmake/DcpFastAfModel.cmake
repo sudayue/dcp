@@ -1,37 +1,31 @@
-# 固定源码闭包与补丁只在构建树装配；不依赖 Global 原路径。
-find_package(Python3 COMPONENTS Interpreter REQUIRED)
+# 直接编译外部 fastAfModel 的维护副本；无配置期复制、补丁或生成源码。
 find_package(Threads REQUIRED)
+set(DCP_FASTAF_SOURCE_DIR "${PROJECT_SOURCE_DIR}/resources/fastaf")
 
-set(DCP_FASTAF_RESOURCE_DIR "${PROJECT_SOURCE_DIR}/resources/fastaf")
-set(DCP_FASTAF_SOURCE_DIR "${PROJECT_BINARY_DIR}/external/fastaf/source")
-file(GLOB_RECURSE DCP_FASTAF_RESOURCE_FILES CONFIGURE_DEPENDS
-    "${DCP_FASTAF_RESOURCE_DIR}/snapshot/*"
-    "${DCP_FASTAF_RESOURCE_DIR}/patches/*.patch")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    ${DCP_FASTAF_RESOURCE_FILES}
-    "${DCP_FASTAF_RESOURCE_DIR}/SourceManifest.json"
-    "${PROJECT_SOURCE_DIR}/scripts/build/prepare_fastaf_source.py")
-
-execute_process(
-    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/scripts/build/prepare_fastaf_source.py"
-        --manifest "${DCP_FASTAF_RESOURCE_DIR}/SourceManifest.json"
-        --output "${DCP_FASTAF_SOURCE_DIR}"
-    RESULT_VARIABLE DCP_FASTAF_PREPARE_RESULT
-    OUTPUT_VARIABLE DCP_FASTAF_PREPARE_OUTPUT
-    ERROR_VARIABLE DCP_FASTAF_PREPARE_ERROR)
-if(NOT DCP_FASTAF_PREPARE_RESULT EQUAL 0)
-    message(FATAL_ERROR "fastAfModel 源码准备失败：${DCP_FASTAF_PREPARE_ERROR}")
-endif()
-message(STATUS "${DCP_FASTAF_PREPARE_OUTPUT}")
-
-file(GLOB_RECURSE DCP_FASTAF_CORE_SOURCES CONFIGURE_DEPENDS "${DCP_FASTAF_SOURCE_DIR}/src/*.cpp")
 add_library(dcp_fast_acoustic_core STATIC
-    ${DCP_FASTAF_CORE_SOURCES}
-    "${DCP_FASTAF_SOURCE_DIR}/FastAcoustic.cpp")
+    "${DCP_FASTAF_SOURCE_DIR}/FastAcoustic.cpp"
+    "${DCP_FASTAF_SOURCE_DIR}/src/algorithm/AttenMod.cpp"
+    "${DCP_FASTAF_SOURCE_DIR}/src/algorithm/arr.cpp"
+    "${DCP_FASTAF_SOURCE_DIR}/src/algorithm/bisection_arrivals.cpp"
+    "${DCP_FASTAF_SOURCE_DIR}/src/algorithm/boundry.cpp"
+    "${DCP_FASTAF_SOURCE_DIR}/src/algorithm/fast_ray_preview.cpp"
+    "${DCP_FASTAF_SOURCE_DIR}/src/algorithm/influence.cpp"
+    "${DCP_FASTAF_SOURCE_DIR}/src/algorithm/pchipMod.cpp"
+    "${DCP_FASTAF_SOURCE_DIR}/src/algorithm/run.cpp"
+    "${DCP_FASTAF_SOURCE_DIR}/src/algorithm/splinec.cpp"
+    "${DCP_FASTAF_SOURCE_DIR}/src/algorithm/sspMod.cpp"
+    "${DCP_FASTAF_SOURCE_DIR}/src/algorithm/step.cpp"
+    "${DCP_FASTAF_SOURCE_DIR}/src/algorithm/trace.cpp"
+    "${DCP_FASTAF_SOURCE_DIR}/src/algorithm/tx_vertical_array.cpp"
+    "${DCP_FASTAF_SOURCE_DIR}/src/convergence/ray_region_analyzer.cpp"
+    "${DCP_FASTAF_SOURCE_DIR}/src/module/bhc_interface.cpp"
+    "${DCP_FASTAF_SOURCE_DIR}/src/module/fast_ray_preview_interface.cpp"
+    "${DCP_FASTAF_SOURCE_DIR}/src/module/json_in_out.cpp"
+    "${DCP_FASTAF_SOURCE_DIR}/src/util/util.cpp"
+)
 target_compile_features(dcp_fast_acoustic_core PUBLIC cxx_std_17)
-target_compile_definitions(dcp_fast_acoustic_core PUBLIC DCP_FASTAF_BELLHOP_ONLY=1)
 set_target_properties(dcp_fast_acoustic_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
-# 外部原核头的告警豁免仅作用于其 include 根；自有消费者仍链接 dcp::warnings。
+# 外部模型头只向其消费者传播；平台和公共框架不得依赖原核。
 target_include_directories(dcp_fast_acoustic_core SYSTEM PUBLIC
     "$<BUILD_INTERFACE:${DCP_FASTAF_SOURCE_DIR}>"
     "$<BUILD_INTERFACE:${DCP_FASTAF_SOURCE_DIR}/include>")

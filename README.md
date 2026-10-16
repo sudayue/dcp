@@ -18,7 +18,7 @@ Bellhop 已准备断面接收原物理 JSON 并在同次响应返回 BTL1 二进
 |---|---|
 | `dcp_platform` | combined/control/execution；HTTP、Job、节点和插件目录、异步转发 |
 | `dcp_plugin_model` | `model_info.json + lib/` 模型包与既有两种 ABI |
-| `dcp_plugin_acoustic` | solve_prepared_field（Compute/Public），原物理JSON → BTL1完整二维TL |
+| `dcp_plugin_acoustic` | calculate（Compute/Public），原物理JSON → BTL1完整二维TL |
 
 正式安装由独立看门狗进程（`dcpctl watchdog run`）管理 Platform 和 Plugin Process，插件主动注册；Platform 不扫描、解压或拉起插件。
 systemd 只管理一个 `dcp-watchdog.service`，也支持运行同一个看门狗的 manual 模式。

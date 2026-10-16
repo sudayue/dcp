@@ -20,15 +20,16 @@ void PCHIP(VectorXd& x, VectorXcd& y, int N, MatrixXcd &PolyCoef,MatrixXcd &csWo
         {
             PolyCoef(0,ix) = y(ix);
         }
-        h_del(x, y, 2, h1, h2, del1, del2);
+        h_del(x, y, 1, h1, h2, del1, del2);
         fprimeT = ((2.0 * h1 + h2) * del1 - h1 * del2) / (h1 + h2);
         PolyCoef(1,0) = fprime_left_end_Cmplx(del1, del2, fprimeT);
-        h_del(x, y, N - 1, h1, h2, del1, del2);
+        h_del(x, y, N - 2, h1, h2, del1, del2);
         fprimeT = (-h2 * del1 + (h1 + 2.0 * h2) * del2) / (h1 + h2);
         PolyCoef(1,N - 1) = fprime_right_end_Cmplx(del1, del2, fprimeT);
         iBCBeg = 1;
         iBCEnd = 1;
-        csWork.col(0) = PolyCoef.col(0);
+        csWork.setZero();
+        csWork.row(0) = PolyCoef.row(0);
         csWork(1,0) = PolyCoef(1,0);
         csWork(1,N - 1) = PolyCoef(1,N - 1);
         CSpline(x, csWork, N, iBCBeg, iBCEnd, N);
@@ -157,7 +158,3 @@ double fprime_right_end(double del1, double del2, double fprime)
 
         return fprime_right_end;
 }
-
-
-
-

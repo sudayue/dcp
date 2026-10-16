@@ -31,3 +31,30 @@ python3 HttpClientMain.py \
 
 安装包中本目录可直接运行，无需 Conan、CMake 或生成业务协议代码。测试使用
 `python3 -I -S HttpClientMain.py ...` 验证隔离的标准库运行方式。
+
+## Global 风格 C++ 调用端适配
+
+本目录 DcpFastAcoustic.h/.cpp 保留外部原函数参数：JSON 文件路径、TL 缓冲、维度引用及兼容参数。
+声明和定义都直接可读；后续可纳入 Global 的 FastAcoustic.h/.cpp，再显式替换目标 Bellhop 调用。
+本轮不修改正式 Global 调用点，原 RAM/KRAKENC 继续本地执行。
+
+示例复用外部 AcousticHttpBridge.h/.cpp 的 post_json，固定访问同机 127.0.0.1:8710；
+不引入新的 HTTP 库、SDK、重试、回退或线程池。文件由 nlohmann/json 解析再 dump，字段和值保持，
+不承诺原文件字节原样；BTL1 的版本、完整长度、请求网格及有限值全部通过后才回填。
+调用者必须按同一 JSON 的网格分配足够 double；原指针签名不能独立验证真实容量。
+
+外部桥不进入 DCP 默认构建。显式验收入口如下，路径变量应指向实际已有依赖：
+
+```sh
+python3 test/FastAcoustic/system/run_external_acoustic_tests.py \
+  --global-root /home/ss/workspace/Global/models/fastAfModel \
+  --json-include "$JSON_INCLUDE" \
+  --build-dir build/release --output build/verification/external-acoustic-final
+```
+
+缺少桥、JSON 头或正式程序即失败，不静默跳过。先用正式测试入口构建 fast_acoustic 套件以生成参考工具。
+固定端口被现有服务占用时，使用独立网络命名空间运行上述命令（unshare --user --map-root-user --net，
+命名空间内先 ip link set lo up），不要停止现有服务。
+入口会重编译适配和两个消费者，运行 HTTP 错误/协议边界，再运行 combined 与 control/execution 真进程测试。
+外部桥保留既有诊断；DCP 适配及消费者按 C++17、-Wall -Wextra -Werror 编译。
+它不代替 Scjs 的环境准备及最终文件业务验收。

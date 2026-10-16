@@ -1,4 +1,4 @@
-# 明确生产文件职责；外部原核的源码闭包由 SourceManifest 单独登记。
+# 明确生产文件职责；外部原核源码由 DcpFastAfModel.cmake 明确登记。
 dcp_register_module(dcp_fast_acoustic_plugin plugins.fast_acoustic assembly
     SOURCES
         src/plugins/FastAcoustic/src/FastAcousticMain.cpp

@@ -373,6 +373,16 @@ def acoustic_header_errors(target, headers, source_file=None):
     return errors
 
 
+def acoustic_source_errors(target, source_file):
+    """原核必须直接编译维护源码，拒绝重新引入配置期生成副本。"""
+    if target not in FAST_ACOUSTIC_CORE:
+        return []
+    source = Path(source_file).resolve()
+    if not source.is_relative_to((ROOT / "resources/fastaf").resolve()):
+        return [f"原核未直接编译维护源码：{target} -> {source}"]
+    return []
+
+
 def check_acoustic_headers(entries, build_dir, configured_targets=()):
     """已编译消费者按实际依赖检查，所有源码再检查显式私有路径，防止转接头绕过。"""
     errors = []
@@ -385,6 +395,7 @@ def check_acoustic_headers(entries, build_dir, configured_targets=()):
             continue
         target = match[1]
         recorded.add(target)
+        errors.extend(acoustic_source_errors(target, entry["file"]))
         if not output.is_absolute():
             output = Path(entry["directory"]) / output
         if not output.is_file():

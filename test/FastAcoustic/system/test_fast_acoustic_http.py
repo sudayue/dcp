@@ -23,7 +23,7 @@ import urllib.request
 import uuid
 
 ROOT = Path(__file__).resolve().parents[3]
-OPERATION = "solve_prepared_field"
+OPERATION = "calculate"
 CALCULATE_PATH = "/api/dcp/v4/plugins/dcp.acoustic/calculate"
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 

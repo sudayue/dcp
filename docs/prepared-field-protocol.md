@@ -1,6 +1,6 @@
 # 已准备 Bellhop 断面协议 v1
 
-公开操作：`dcp.acoustic/solve_prepared_field`，Compute/Public，JSON → Binary。
+公开操作：`dcp.acoustic/calculate`，Compute/Public，JSON → Binary。
 HTTP 入口为 `POST /api/dcp/v4/plugins/dcp.acoustic/calculate`，只需一次同步调用；服务端等待完整结果发布，成功返回 200 和 BTL1 响应正文。
 不返回 202，不需要查询、下载或取消接口；旧 `/api/dcp/v4/jobs/*` 路径返回 404。
 输入正文为原 fastAfModel 物理 JSON，不包装 plan/task，不更名 `Boudnary` 等原字段。
@@ -53,6 +53,6 @@ HTTP 请求包含服务端等待，不能称为纯网络耗时；不跨机器时
 
 ## 交付边界
 
-DCP 6.0.0 使用 HTTP v4、公共 RPC v10（新增 BINARY=3）和 BTL1 v1。
-不提供客户端 SDK 或声学业务 protobuf。旧 calculate/solve_section 已退出新生产接口，不能混用请求正文。
-Global HTTP 接入属于后续阶段，当前只读引入固定原核源码快照。
+当前 DCP 使用 HTTP v4、公共 RPC v10（新增 BINARY=3）和 BTL1 v1。
+不提供客户端 SDK 或声学业务 protobuf。旧完整业务协议及 solve_section 已退出新生产接口，不能混用请求正文。
+Global 正式接入属于后续阶段；原核在 resources/fastaf 直接维护，C++ HTTP 适配示例在 examples/FastAcoustic。

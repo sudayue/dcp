@@ -1,4 +1,5 @@
 #include "bhc_interface.h"
+#include "FastAcoustic.h"
 
 #include "util.h"
 #include "trace.h"
@@ -730,6 +731,7 @@ void bhc_interface::runField()  // 计算声压
     // auto start = std::chrono::high_resolution_clock::now(); // 计时开始
     auto &paramsRef = this->getParams_const(); // 获取参数的常量引用
     auto &outputRef = this->getOutput();       // 获取输出的引用
+    std::string controlMessage;
     outputRef.allRayCollsions.clear();
     if (paramsRef.legacyRayCollisionOutput)
     {
@@ -742,29 +744,67 @@ void bhc_interface::runField()  // 计算声压
         outputRef.allReverbEventsFromTL.resize(this->totalTasks);
     }
     if (threadPool)
-    { // 如果有线程池
-        for (size_t threadId = 0; threadId < this->NumThreads; ++threadId)
+    {
+        ThreadPool::TaskGroup group;
+        std::vector<std::future<void>> tasks;
+        tasks.reserve(this->NumThreads);
+        std::exception_ptr failure;
+        try
         {
-            // 把任务放入线程池中
-            threadPool->enqueue([this, &paramsRef, &outputRef, threadId]
-                                {
-                // 当前线程处理的任务 ID 满足 taskID % NumThreads == threadId
-                for (size_t taskID = threadId; taskID < this->totalTasks; taskID += this->NumThreads) {
-                    FieldWorker(paramsRef, outputRef, taskID, outputRef.u_AllSources, outputRef.v_AllSources, outputRef.h_AllSources);
-                } });
+            for (size_t threadId = 0; threadId < this->NumThreads; ++threadId)
+            {
+                if (CheckFastAcousticControl(paramsRef.executionControl, controlMessage) !=
+                    FastAcousticStatus::kSucceeded)
+                {
+                    break;
+                }
+                tasks.push_back(threadPool->Enqueue(group, [this, &paramsRef, &outputRef, threadId]
+                {
+                    std::string workerMessage;
+                    for (size_t taskID = threadId; taskID < this->totalTasks; taskID += this->NumThreads)
+                    {
+                        if (CheckFastAcousticControl(paramsRef.executionControl, workerMessage) !=
+                            FastAcousticStatus::kSucceeded)
+                        {
+                            return;
+                        }
+                        FieldWorker(paramsRef, outputRef, taskID, outputRef.u_AllSources,
+                            outputRef.v_AllSources, outputRef.h_AllSources);
+                    }
+                }));
+            }
         }
-
-        threadPool->wait_completion(); // 等待所有任务完成
+        catch (...)
+        {
+            failure = std::current_exception();
+        }
+        // 一次失败仍收集全部已接收任务；不得提早释放 this/params/output。
+        for (auto& task : tasks)
+        {
+            try { task.get(); }
+            catch (...) { if (!failure) failure = std::current_exception(); }
+        }
+        group.Wait();
+        if (failure) std::rethrow_exception(failure);
     }
     else
     { // 如果没有线程池
         // 单线程模式：直接依次执行所有任务
         for (int i = 0; i < this->totalTasks; i++)
         {
+            if (CheckFastAcousticControl(paramsRef.executionControl, controlMessage) !=
+                FastAcousticStatus::kSucceeded)
+            {
+                return;
+            }
             FieldWorker(paramsRef, outputRef, i, outputRef.u_AllSources, outputRef.v_AllSources, outputRef.h_AllSources);
         }
     }
 
+    if (CheckFastAcousticControl(paramsRef.executionControl, controlMessage) != FastAcousticStatus::kSucceeded)
+    {
+        return;
+    }
     impl->OUTPUT_FIELD.PostProcessTL(paramsRef, outputRef);
     CombineTxVerticalArrayPressure(paramsRef, outputRef);
     // auto end = std::chrono::high_resolution_clock::now(); // 计时结束

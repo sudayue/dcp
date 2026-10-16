@@ -280,7 +280,7 @@ Model 的外部 ABI 不接收线程预算，机器并发通过可选 max_running
 发布及内部操作名仍是平台与插件的合同，HTTP 调用端固定使用 calculate。
 选定最高在线发布后，显式 Public calculate 优先，否则必须只有一个 Public 操作；多公开操作且没有
 calculate 时返回 400，不按输入编码、容量或旧版本猜测默认操作。Internal 操作不参与默认选择。
-已有 Model 的 model.invoke 与声学 solve_prepared_field 是各自唯一 Public 合同，不需要为 HTTP 改写 ABI。
+已有 Model 的 model.invoke 与声学 calculate 是各自唯一 Public 合同，不需要为 HTTP 改写 ABI。
 
 ### 4.2 同步计算
 
@@ -346,7 +346,7 @@ result_store 的 used_size/reserved_size/entries/active_downloads 等沿用内�
 |---|---|
 | plugin_id | 稳定实现标识，内置声学为 dcp.acoustic |
 | version/package_digest | 精确发布，摘要为 SHA-256，同版本不同内容拒绝登记 |
-| operation/encoding | 操作及输入输出编码；声学为 solve_prepared_field，JSON → Binary |
+| operation/encoding | 操作及输入输出编码；声学为 calculate，JSON → Binary |
 | adapter（仅静态登记） | 具体加载适配信息，不进入公共定义和运维发现 |
 | instance_name | 本机运维选择的展示名 |
 | instance_id | 每次启动全新的 UUID，隔离旧响应/续租 |
@@ -441,7 +441,7 @@ SONAME 相对软链接与 RPATH；例如 `libfmt.so.10 -> libfmt.so.10.2.1`，�
 源码模板为 `config/plugins/{acoustic,model}/example.yaml`，包内为 `plugins/{acoustic,model}/conf/example.yaml`；
 模板不计入实例，实例使用 `acoustic_node01.yaml` 等唯一名称。已有 `plugin.yaml` 仍按旧模板兼容处理。
 角色变更通过原生配置工具修改并校验当前配置，不交付额外角色配置模板。
-开发文档、examples/FastAcoustic、外部原核源码快照、补丁、SourceManifest 和旧数据库迁移工具/数据保留在源码仓库。
+开发文档、examples/FastAcoustic、外部原核维护源码与修改清单 和旧数据库迁移工具/数据保留在源码仓库。
 安装包不交付 `share/licenses/`，源码与依赖缓存中的许可原文保留。
 Release 对安装副本移除非必需符号，Debug 保留调试信息；不修改构建产物或 Conan 缓存。
 打包需要 `patchelf`，支持 PATH 中的工具或工作区 `build/package-tools/usr/bin/patchelf` 缓存；

@@ -3,7 +3,7 @@
 ## 当前实现与验收边界
 
 当前生产设计为 DCP 1.6.1：HTTP v4、平台/插件 RPC v10，以及 Bellhop 已准备断面 BTL1 v1。
-具体插件 `dcp_plugin_acoustic` 只公开 `solve_prepared_field`（Compute/Public，JSON → Binary）。
+具体插件 `dcp_plugin_acoustic` 只公开 `calculate`（Compute/Public，JSON → Binary）。
 原完整 plan+task/业务 protobuf v2 链退出生产；历史科学参考保留在测试树。
 环境准备、观测修正、来源回退和最终业务合成仍由原 CalTL/Scjs 负责。
 本轮实施范围是协议、固定外部原核和 DCP 插件，Global 调用端后续接入；当前验证证据见
@@ -106,7 +106,7 @@ Compute 的 RuntimeDrain 租约覆盖预算、输入、完成捕获及退出报�
 宿主还独立关闭并排空 TaskInvocationClient，包括零字节调用；没有可安装的业务客户端 SDK 新依赖。
 
 惰性 Call、本地结果槽与最终流式提交已经接线，HTTP v4 支持整树取消。
-声学改为单公开 Compute 操作 solve_prepared_field，原物理 JSON 输入、BTL1 完整 TL 输出。
+声学改为单公开 Compute 操作 calculate，原物理 JSON 输入、BTL1 完整 TL 输出。
 原核在具体 acoustic 进程中通过固定外部源码构建，Platform 和通用插件框架不链接它。
 HTTP 进度及格式 8 实例/操作投影继续使用通用合同，投影扩展 binary 编码。
 前置功能迁移的历史证据见 [实施记录](remediation/platform-4.0-functional.md)，本轮完成情况见统一计划和验证记录。
@@ -496,23 +496,23 @@ query/cancel/report端口异常在锁外隔离并重试；未知查询不能推�
 ## 7. Bellhop 已准备断面
 
 ```text
-原 CalTL → FastAcoustic（后续内存 JSON HTTP 调用）
-  → Platform Job → dcp_plugin_acoustic.solve_prepared_field
+原 CalTL → DcpFastAcoustic（示例，正式 Global 尚未切换）
+  → Platform Job → dcp_plugin_acoustic.calculate
   → FastAcousticExecutor（直接拥有常驻池）→ 本地受控 bhc_interface
   → BTL1 完整二维 TL → 同次 calculate 响应正文 → 原 CalTL 业务合成
 ```
 
 每次请求为一个水平方位断面，输入直接保持原物理 JSON 的名称、单位、层级和 fixed-six 边界。
 垂直阵多个阵元仍在同一断面内计算。插件不读取环境文件、不构造业务工况、不平均或裁剪 TL；
-RAM/KRAKENC 保持 Global 本地路径。新操作为 Compute/Public，旧 calculate/solve_section 不发布。
+RAM/KRAKENC 保持 Global 本地路径。新操作为 Compute/Public，旧完整业务协议及 solve_section 不发布。
 请求及二进制头见 [协议说明](prepared-field-protocol.md)。Platform 仅传输业务字节，不加载算法。
 
 声场生产目标只有 dcp_fast_acoustic_plugin 和 dcp_fast_acoustic_core；前者产物名为 dcp_plugin_acoustic。
 结果值及 BTL1 编码为插件私有纯 STL 实现；原核只依赖 Eigen/JSON/Threads；插件独占执行和后台资源。
 有界 JSON 输入解析和原始正文快照属于公共框架，编入现有 dcp_plugin_runtime，支持所有具体插件复用。
 解析统一语法、容量、嵌套、取消和截止；快照支持 JSON/protobuf/Binary，只保存拥有的原文。
-它们不依赖 FastAcoustic，声学执行器保留物理选项/网格、原核控制及数值工作预算，耗时阶段仍反映具体求解。
-固定源码快照、SHA-256 清单和补丁在源码仓库维护，仅用于构建与开发核验。构建只修副本，Global 原文件只读。
+它们不依赖 FastAcoustic，声学执行器协调交付网格、原核控制及数值工作预算，耗时阶段仍反映具体求解。
+外部 fastAfModel 的维护副本在 resources/fastaf 直接编译，源码定义可直接阅读；Global 原文件不修改。
 已确认的 PCHIP 和小网格 Gaussian 安全修复不与未修补原核作错误的逐位等同承诺。
 DCP 已删除 environment 与其专用 NetCDF/HDF5 构建依赖；环境处理归调用端。
 

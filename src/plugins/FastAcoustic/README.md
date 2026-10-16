@@ -1,7 +1,7 @@
 # FastAcoustic 已准备断面插件
 
-`dcp_plugin_acoustic` 是独立插件进程，逻辑身份仍为 `dcp.acoustic`。6.0 发布仅提供公开 Compute 操作
-`solve_prepared_field`：输入为原 fastAfModel 物理 JSON，输出为 BTL1 二进制完整 TL 场。
+`dcp_plugin_acoustic` 是独立插件进程，逻辑身份仍为 `dcp.acoustic`。当前仅提供公开 Compute 操作
+`calculate`：输入为原 fastAfModel 物理 JSON，输出为 BTL1 二进制完整 TL 场。
 
 源码统一在本目录。声场只有 `dcp_fast_acoustic_plugin` 和 `dcp_fast_acoustic_core` 两个生产目标，
 插件产物名为 `dcp_plugin_acoustic`。DCP 已删除 environment、NetCDF/HDF5 和独立结果模块。
@@ -9,13 +9,13 @@
 `EncodeFastAcousticResult`；解码由普通 HTTP 消费者负责，插件没有生产解码接口。
 
 原 CalTL 负责环境读取、观测修正、来源回退、参数准备与业务结果合成。本插件不读取环境数据集，
-不运行 Scjs 子进程，也不承担多方位、双角色或最终业务文件合成。旧完整业务 `calculate/solve_section`
+不运行 Scjs 子进程，也不承担多方位、双角色或最终业务文件合成。旧完整业务协议与 `solve_section`
 执行合同及声学 v2 生产链已退出，不接受旧请求正文。当前 HTTP `calculate` 是统一入口名称，
 映射现行已准备断面合同，不恢复旧完整业务语义。
 
 ## 调用合同
 
-通过 Platform HTTP v4 统一 calculate 入口同步调用；内部发布操作仍为 solve_prepared_field：
+通过 Platform HTTP v4 统一 calculate 入口同步调用；内部发布操作统一为 calculate：
 
 ```http
 POST /api/dcp/v4/plugins/dcp.acoustic/calculate
@@ -28,7 +28,7 @@ Content-Type: application/json
 一次请求对应一个水平方位断面；接收网格按深度主序返回。支持原核 Coherent、Incoherent、
 SemiCoherent TL、垂直发射阵和粗糙海面修正。RAM/KRAKENC、Ray、Arrivals、HFM 与混响事件不属于此操作。
 Cerveny 波束只接受已实现的 Fill、Minimum、WKB 宽度。字段及数值合法性由受控原核维护；
-本执行边界检查编码、正文额度、物理选项和结果网格额度；有界 JSON 解析复用公共框架。
+本执行边界检查编码、正文额度、线程配额和结果网格额度；有界 JSON 解析复用公共框架。
 
 结果格式见 [协议说明](../../../docs/prepared-field-protocol.md)。Runtime 为结果绑定编码、请求和实际发布回执，
 插件不自行产生调度授权。调用端不再查询或单独下载；断连、期限及停止由服务端取消内部任务，真实退出另行排空。
@@ -39,6 +39,9 @@ Cerveny 波束只接受已实现的 Fill、Minimum、WKB 宽度。字段及数�
 插件实例固定 `max_running=1`，启动时创建 1 至 8 个工作线程并长期复用。每次请求独立拥有
 `bhc_interface`、参数、输出和控制状态，借用本实例常驻池。受控原核排空本次任务组及捕获后返回，
 不会通过全池空闲判断单次请求已退出。多实例、多节点承担断面分布式并行。
+FastAcousticLocal 返回 FastAcousticStatus，完整 TL 与错误信息用出参，执行器按状态映射 ExecutionCode。
+物理校验、网格、额度、取消和期限主动失败直接返回；追迹循环停止后排空已接收任务，失败保持声场出参原值。
+入口的异常捕获只处理公共 JSON 解析、库分配及原核自身的异常。
 
 输入先经不建立 DOM 的 SAX 容量检查，再仅构建一次 JSON DOM；不读取调试文件。单请求默认工作上限
 256 MiB，接收正文 capacity、DOM、模型、数值临时值、TL 场和最终编码均计入工作边界。快照队列与
@@ -84,13 +87,13 @@ Cerveny 波束只接受已实现的 Fill、Minimum、WKB 宽度。字段及数�
 
 ## 构建与验证
 
-源码由固定清单导入构建副本并应用受控补丁；Global 原始源码保持只读。原核通过 Eigen、JSON、Threads
+源码在 resources/fastaf 直接维护和编译；Global 原始源码保持只读。原核通过 Eigen、JSON、Threads
 窄目标依赖构建。Platform 不链接算法。正式产物只有 `dcp_plugin_acoustic`，未新增 execution 库或 DCP 客户端 SDK。
 
 `--inspect` 输出实际可执行文件摘要与单操作 JSON/Binary 发布；`--verify` 核对 Schema 8 静态身份。
 发布版本使用 `<工程版本>+sha256.<程序完整摘要>`，同工程版本重编译后新增独立发布，不覆盖保留数据库中的旧摘要。
 构造描述统一维护此规则，检查、核验和实际运行的版本一致；全量包版本仍由 VERSION 决定。
-`--describe_config` 校验实例策略。配置模板见 `config/plugins/acoustic/plugin.yaml`。
+`--describe_config` 校验实例策略。配置模板见 `config/plugins/acoustic/example.yaml`。
 描述包含固定发布的 `plugin_id` 和配置的 `instance_name`，供运维表分别展示逻辑身份与进程实例。
 测试使用正式执行器源码，验证二进制与直接求解一致、容量／取消边界、线程复用、快照和资源排空。
 BTL1 头部和单线程正文逐字节核对；原核并行 float 原子累加的顺序随调度变化，固定参考夹具的

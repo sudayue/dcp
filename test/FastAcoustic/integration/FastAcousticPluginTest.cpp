@@ -1,3 +1,4 @@
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -73,7 +74,7 @@ TEST(FastAcousticPluginTest, PublishesOnePublicBinaryCompute)
     ASSERT_FALSE(descriptor.Validate());
     ASSERT_EQ(descriptor.operations.size(), 1);
     const auto& operation = descriptor.operations.front();
-    EXPECT_EQ(operation.name, "solve_prepared_field");
+    EXPECT_EQ(operation.name, "calculate");
     EXPECT_EQ(operation.kind, PluginOperationKind::kCompute);
     EXPECT_EQ(operation.visibility, PluginOperationVisibility::kPublic);
     EXPECT_EQ(operation.inputEncoding, PayloadEncoding::kJson);
@@ -108,7 +109,7 @@ TEST(FastAcousticPluginTest, RejectsWrongContractMalformedAndUnsupportedMode)
     FastAcousticExecutor executor(TestConfiguration());
     PluginExecutionContext context;
     auto wrong = MakeRequest("{}");
-    wrong.operation = "calculate";
+    wrong.operation = "unsupported";
     EXPECT_EQ(executor.Execute(wrong, context).Code(), ExecutionCode::kInvalidArgument);
     wrong = MakeRequest("{}");
     wrong.inputEncoding = PayloadEncoding::kProtobuf;
@@ -177,7 +178,10 @@ TEST(FastAcousticPluginTest, BinaryResultMatchesSerialBytesAndParallelNumericsAc
         for (const auto* mode : {"Coherent", "Incoherent", "SemiCoherent"}) {
             SCOPED_TRACE(std::string(mode) + ",threads=" + std::to_string(threads));
             input["RunType"] = mode;
-            const auto expected = FastAcousticLocal(input, directPool, control);
+            FastAcousticLocalResult expected;
+            std::string message;
+            ASSERT_EQ(FastAcousticLocal(input, directPool, control, expected, message), FastAcousticStatus::kSucceeded)
+                << message;
             const fast_acoustic::FastAcousticResult expectedField{
                 expected.NRz, expected.NRr, expected.NumThreads, expected.TLout
             };
@@ -210,6 +214,29 @@ TEST(FastAcousticPluginTest, BinaryResultMatchesSerialBytesAndParallelNumericsAc
     EXPECT_TRUE(loaded.drainOwnedResources(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
     EXPECT_TRUE(loaded.drainOwnedResources(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
     EXPECT_TRUE(directPool.CloseAndDrainUntil(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
+}
+
+TEST(FastAcousticPluginTest, MapsSolverFailureValuesAndReusesPoolAfterWorkerCancellation)
+{
+    auto configuration = TestConfiguration();
+    configuration.solverThreads = 2;
+    FastAcousticExecutor executor(configuration);
+    PluginExecutionContext context;
+    context.allowedThreads = 2;
+    auto input = ReadFixture();
+    input["SSP"]["Dim1"]["C"] = {1500.0};
+    EXPECT_EQ(executor.Execute(MakeRequest(input.dump()), context).Code(), ExecutionCode::kInvalidArgument);
+
+    input = ReadFixture();
+    input["NumThreads"] = 2;
+    input["Angles"]["NumRays"] = 10000;
+    std::atomic<int> checks{0};
+    context.stopRequested = [&] { return checks.fetch_add(1) == 100; };
+    EXPECT_EQ(executor.Execute(MakeRequest(input.dump()), context).Code(), ExecutionCode::kCancelled);
+    EXPECT_GE(checks.load(), 101);
+    context.stopRequested = {};
+    EXPECT_TRUE(executor.Execute(MakeRequest(ReadFixture().dump()), context).IsSucceeded());
+    EXPECT_TRUE(executor.Drain(std::chrono::steady_clock::now() + std::chrono::seconds(1)));
 }
 
 TEST(FastAcousticPluginTest, LogsMonotonicStagesAndRequestIdentity)

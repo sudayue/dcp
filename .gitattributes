@@ -1,6 +1,6 @@
-# 固定外部快照及补丁上下文保持原始字节；手写代码继续使用默认空白检查。
-resources/fastaf/snapshot/** -text -whitespace
-resources/fastaf/patches/** -text -whitespace
+# 外部模型内部文件保留导入格式；入口与 DCP 手写代码使用正常格式检查。
+resources/fastaf/include/** -text -whitespace
+resources/fastaf/src/** -text -whitespace
 
 # Conan 原生归档导出的 recipe/补丁镜像保持上游原始字节与校验和。
 .offline-env/cache/recipes/** -text -whitespace

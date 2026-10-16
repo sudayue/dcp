@@ -1,5 +1,22 @@
 # Bellhop 已准备断面实施记录
 
+## 2026-10-16：fastaf 直接源码与 calculate 收敛
+
+按已确认计划，仅修改 DCP 仓库；Global 正式源码、调用点及部署未改。
+
+- 已完成：将现有补丁结果展开为 resources/fastaf 的 52 份直接维护源码；删除快照、摘要、补丁及配置期源码生成。
+  CMake 明确编译 19 个 cpp，Debug/Release 的实际编译记录均指向维护目录；内部 50 文件与迁移基线逐字节相同。
+- 已完成：只保留 JSON 对象求解入口，删除字符串重载和重复 TL 模式校验；保留物理/分配检查与既有预算公式。
+- 已完成：插件常驻池及 future + TaskGroup 保留；新增跨组不互等、失败不提前完成同组其他任务的条件同步回归。
+- 已完成：内部发布统一 calculate，更新合同、发现、HTTP 系统测试、Postman 示例及当前文档。
+  HTTP URL、BTL1 和数值单位不变；不新增旧操作别名，不原地重写历史数据库。
+- 已完成：调用端适配移至 examples/FastAcoustic，正式算法不包含 HTTP 代码；外部桥作为显式验收依赖，缺失即失败。
+- 修改清单直接位于 resources/fastaf/README.md，逐文件记录问题、行为、必要性、数值影响与维护边界。
+
+本轮构建、失败记录和验证证据在 build/verification/fastaf-consolidation/，最终结果见 verification.md 文首同名记录。
+Global 正式接入、业务重试、NC/观测与 Scjs 文件全链路、生产部署、发布和提交不在本轮范围。
+
+
 ## 2026-10-14：公开插件调用统一同步整改（已验收）
 
 目标：所有公开插件计算统一通过一次 `POST /api/dcp/v4/plugins/{plugin_id}/calculate` 调用，

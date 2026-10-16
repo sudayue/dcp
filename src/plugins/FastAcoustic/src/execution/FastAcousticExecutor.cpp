@@ -1,10 +1,12 @@
 #include "FastAcousticExecutor.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -37,52 +39,81 @@ ExecutionCode StopCode(const PluginExecutionContext& context)
     return ExecutionCode::kCancelled;
 }
 
-std::size_t AxisCount(const nlohmann::json& input, const char* axis, const char* count)
+ExecutionCode SolverCode(FastAcousticStatus status)
 {
-    if (!input.contains(axis)) {
-        throw std::invalid_argument(std::string("物理 JSON 缺少 ") + axis);
+    switch (status) {
+        case FastAcousticStatus::kSucceeded:
+            return ExecutionCode::kSucceeded;
+        case FastAcousticStatus::kInvalidArgument:
+            return ExecutionCode::kInvalidArgument;
+        case FastAcousticStatus::kUnavailable:
+            return ExecutionCode::kUnavailable;
+        case FastAcousticStatus::kCancelled:
+            return ExecutionCode::kCancelled;
+        case FastAcousticStatus::kTimeout:
+            return ExecutionCode::kTimeout;
+        case FastAcousticStatus::kExecutionFailed:
+            return ExecutionCode::kExecutionFailed;
     }
-    const auto& values = input.at(axis);
-    if (values.is_array()) {
-        if (values.empty()) {
-            throw std::invalid_argument(std::string(axis) + " 不能为空");
-        }
-        return values.size();
-    }
-    if (!values.is_object() || !values.contains(count) || !values.at(count).is_number_integer()) {
-        throw std::invalid_argument(std::string(axis) + " 必须为数组或含整数 " + count + " 的对象");
-    }
-    const auto number = values.at(count).get<std::int64_t>();
-    if (number <= 0 || static_cast<std::uint64_t>(number) > fast_acoustic::kMaxFieldCells) {
-        throw std::invalid_argument(std::string(axis) + " 网格数量必须在 1 至 4000000 范围内");
-    }
-    return static_cast<std::size_t>(number);
+    return ExecutionCode::kExecutionFailed;
 }
 
-std::size_t CheckPublicInput(const nlohmann::json& input, std::size_t maxResultBytes)
+// 仅对 CheckPublicInput 已校验的同一 DOM 读取维度。
+std::size_t AxisCount(const nlohmann::json& input, const char* axis, const char* count)
+{
+    const auto& values = input.at(axis);
+    return values.is_array() ? values.size() : values.at(count).get<std::size_t>();
+}
+
+std::optional<ExecutorOutcome> CheckPublicInput(
+    const nlohmann::json& input, std::size_t maxResultBytes, std::size_t& resultBytes
+)
 {
     if (!input.is_object()) {
-        throw std::invalid_argument("已准备断面物理 JSON 根节点必须为对象");
-    }
-    const auto runType = input.value("RunType", std::string("Coherent"));
-    if (runType != "Coherent" && runType != "Incoherent" && runType != "SemiCoherent") {
-        throw std::invalid_argument("已准备断面仅支持 Coherent、Incoherent、SemiCoherent TL");
+        return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "已准备断面物理 JSON 根节点必须为对象");
     }
     if (input.contains("NumThreads")) {
         if (!input.at("NumThreads").is_number_integer() || input.at("NumThreads").get<std::int64_t>() <= 0) {
-            throw std::invalid_argument("NumThreads 必须为正整数");
+            return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "NumThreads 必须为正整数");
         }
     }
-    const auto depthCount = AxisCount(input, "RecvDepth", "NRz");
-    const auto rangeCount = AxisCount(input, "RecvRange", "NRr");
-    if (depthCount > fast_acoustic::kMaxFieldCells / rangeCount) {
-        throw std::length_error("TL 网格超过 4000000 个值");
+    std::array<std::size_t, 2> counts{};
+    constexpr std::array<const char*, 2> kAxes{"RecvDepth", "RecvRange"};
+    constexpr std::array<const char*, 2> kCounts{"NRz", "NRr"};
+    for (std::size_t index = 0; index < counts.size(); ++index) {
+        const auto* axis = kAxes[index];
+        const auto* count = kCounts[index];
+        if (!input.contains(axis)) {
+            return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, std::string("物理 JSON 缺少 ") + axis);
+        }
+        const auto& values = input.at(axis);
+        if (values.is_array()) {
+            if (values.empty()) {
+                return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, std::string(axis) + " 不能为空");
+            }
+        } else {
+            if (!values.is_object() || !values.contains(count) || !values.at(count).is_number_integer()) {
+                return ExecutorOutcome::Failed(
+                    ExecutionCode::kInvalidArgument, std::string(axis) + " 必须为数组或含整数 " + count + " 的对象"
+                );
+            }
+            const auto number = values.at(count).get<std::int64_t>();
+            if (number <= 0 || static_cast<std::uint64_t>(number) > fast_acoustic::kMaxFieldCells) {
+                return ExecutorOutcome::Failed(
+                    ExecutionCode::kInvalidArgument, std::string(axis) + " 网格数量必须在 1 至 4000000 范围内"
+                );
+            }
+        }
+        counts[index] = AxisCount(input, axis, count);
     }
-    const auto resultBytes = 32 + depthCount * rangeCount * sizeof(double);
+    if (counts[0] > fast_acoustic::kMaxFieldCells / counts[1]) {
+        return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "TL 网格超过 4000000 个值");
+    }
+    resultBytes = 32 + counts[0] * counts[1] * sizeof(double);
     if (resultBytes > maxResultBytes) {
-        throw std::length_error("请求 TL 网格超过结果额度");
+        return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "请求 TL 网格超过结果额度");
     }
-    return resultBytes;
+    return std::nullopt;
 }
 
 double ElapsedMs(std::chrono::steady_clock::time_point start)
@@ -195,7 +226,10 @@ ExecutorOutcome FastAcousticExecutor::Execute(const ExecutionRequest& request, c
         auto parsed = ParseJsonInput(request.inputData, remainingWorkBytes, context);
         auto& input = parsed.value;
         const auto publicationMaximum = std::min(context.maxResultSize, fast_acoustic::kMaxFieldResultBytes);
-        const auto requiredResultBytes = CheckPublicInput(input, publicationMaximum);
+        std::size_t requiredResultBytes = 0;
+        if (auto failure = CheckPublicInput(input, publicationMaximum, requiredResultBytes)) {
+            return std::move(*failure);
+        }
         const auto requestedThreads = input.value("NumThreads", std::int64_t(1));
         timings.requestedThreads = static_cast<std::uint32_t>(
             std::min<std::int64_t>(requestedThreads, std::numeric_limits<std::uint32_t>::max())
@@ -205,7 +239,7 @@ ExecutorOutcome FastAcousticExecutor::Execute(const ExecutionRequest& request, c
             static_cast<std::size_t>(requestedThreads), std::min(context.allowedThreads, m_configuration.solverThreads)
         );
         if (input["NumThreads"].get<std::size_t>() == 0) {
-            throw std::length_error("本次执行没有求解线程配额");
+            return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "本次执行没有求解线程配额");
         }
         timings.Finish();
         if (StopRequested(context)) {
@@ -216,7 +250,12 @@ ExecutorOutcome FastAcousticExecutor::Execute(const ExecutionRequest& request, c
         control.cancelRequested = context.stopRequested;
         control.deadline = context.deadline;
         control.maxWorkBytes = remainingWorkBytes;
-        auto solved = FastAcousticLocal(input, *m_threadPool, control);
+        FastAcousticLocalResult solved;
+        std::string message;
+        const auto status = FastAcousticLocal(input, *m_threadPool, control, solved, message);
+        if (status != FastAcousticStatus::kSucceeded) {
+            return ExecutorOutcome::Failed(SolverCode(status), std::move(message));
+        }
         fast_acoustic::FastAcousticResult result{solved.NRz, solved.NRr, solved.NumThreads, std::move(solved.TLout)};
         timings.Finish();
         timings.actualThreads = result.NumThreads;
@@ -228,7 +267,7 @@ ExecutorOutcome FastAcousticExecutor::Execute(const ExecutionRequest& request, c
         const auto resultCapacity = result.TLout.capacity() * sizeof(double);
         if (parsed.reservedBytes > remainingWorkBytes || resultCapacity > remainingWorkBytes - parsed.reservedBytes ||
             requiredResultBytes + 1 > remainingWorkBytes - parsed.reservedBytes - resultCapacity) {
-            throw std::length_error("原核结果及最终编码超过实际剩余工作额度");
+            return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "原核结果及最终编码超过实际剩余工作额度");
         }
         if (result.NRz != AxisCount(input, "RecvDepth", "NRz") || result.NRr != AxisCount(input, "RecvRange", "NRr")) {
             return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "原核返回维度与请求不一致");
@@ -244,7 +283,7 @@ ExecutorOutcome FastAcousticExecutor::Execute(const ExecutionRequest& request, c
         }
         auto bytes = std::get<std::string>(std::move(encoded));
         if (bytes.capacity() + 1 > remainingWorkBytes - parsed.reservedBytes - resultCapacity) {
-            throw std::length_error("最终编码 capacity 超过实际剩余工作额度");
+            return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "最终编码 capacity 超过实际剩余工作额度");
         }
         if (bytes.size() != requiredResultBytes) {
             return ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "原核返回网格与请求不一致");
@@ -254,18 +293,10 @@ ExecutorOutcome FastAcousticExecutor::Execute(const ExecutionRequest& request, c
         return ExecutorOutcome::Succeeded(std::move(bytes));
     } catch (const JsonInputError& error) {
         return ExecutorOutcome::Failed(error.code, error.what());
-    } catch (const FastAcousticDeadlineExceeded& error) {
-        return ExecutorOutcome::Failed(ExecutionCode::kTimeout, error.what());
-    } catch (const FastAcousticCancelled& error) {
-        return ExecutorOutcome::Failed(StopCode(context), error.what());
     } catch (const nlohmann::json::exception& error) {
         return ExecutorOutcome::Failed(
             ExecutionCode::kInvalidArgument, std::string("物理 JSON 字段无效：") + error.what()
         );
-    } catch (const std::invalid_argument& error) {
-        return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, error.what());
-    } catch (const std::length_error& error) {
-        return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, error.what());
     } catch (const std::bad_alloc&) {
         return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "Bellhop 断面内存分配失败");
     } catch (const std::exception& error) {

@@ -235,11 +235,19 @@ class TargetDependenciesTest(unittest.TestCase):
         for target in ("custom_consumer", "dcp_fast_acoustic_result_test", "dcp_fast_acoustic_core"):
             self.assertTrue(CHECKER.acoustic_header_errors(target, [private]))
         for header in (Path("/usr/include/nlohmann/json.hpp"),
-                       ROOT / "build/external/fastaf/source/include/ThreadPool.h",
+                       ROOT / "resources/fastaf/include/ThreadPool.h",
                        Path("/usr/include/netcdf.h")):
             self.assertTrue(CHECKER.acoustic_header_errors("dcp_fast_acoustic_result_test", [header]))
         for header in (Path("/usr/include/mutex"), Path("/usr/include/condition_variable")):
             self.assertEqual([], CHECKER.acoustic_header_errors("dcp_fast_acoustic_result_test", [header]))
+
+    def test_fast_acoustic_core_requires_directly_maintained_source(self):
+        self.assertEqual([], CHECKER.acoustic_source_errors(
+            "dcp_fast_acoustic_core", ROOT / "resources/fastaf/FastAcoustic.cpp"))
+        self.assertTrue(CHECKER.acoustic_source_errors(
+            "dcp_fast_acoustic_core", ROOT / "build/external/fastaf/source/FastAcoustic.cpp"))
+        self.assertEqual([], CHECKER.acoustic_source_errors(
+            "dcp_fast_acoustic_result_test", ROOT / "test/FastAcoustic/unit/FastAcousticResultTest.cpp"))
 
 
     def test_removed_acoustic_targets_are_not_permitted_as_compatibility_libraries(self):
