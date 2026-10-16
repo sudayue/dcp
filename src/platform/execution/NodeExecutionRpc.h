@@ -14,6 +14,7 @@
 
 #include <bthread/mutex.h>
 
+#include "contracts/ExecutionCall.h"
 #include "node_execution_v10.pb.h"
 #include "task_lifecycle.pb.h"
 #include "transport/TaskStream.h"

@@ -4,7 +4,6 @@
 #include <cstddef>
 #include <vector>
 
-#include "contracts/ExecutionContract.h"
 #include "contracts/PluginContract.h"
 namespace dcp {
 /** @brief 跨插件 Internal 操作的逻辑依赖；Public 操作共用整树冻结的在线发布。 */

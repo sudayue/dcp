@@ -7,6 +7,7 @@
 #include <string>
 #include <variant>
 
+#include "contracts/ExecutionCall.h"
 #include "node/NodeTypes.h"
 #include "platform/job/TaskInvocationRpcSupport.h"
 #include "task_control_v10.pb.h"

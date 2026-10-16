@@ -16,7 +16,8 @@
 #include "PluginShutdown.h"
 #include "RuntimeActivity.h"
 #include "RuntimeAdmission.h"
-#include "contracts/ExecutionContract.h"
+#include "contracts/ExecutionCall.h"
+#include "contracts/ExecutionOutcome.h"
 #include "plugins/framework/PluginExecutor.h"
 #include "transport/TaskExecution.h"
 

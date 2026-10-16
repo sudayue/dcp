@@ -8,7 +8,7 @@
 #include <utility>
 #include <variant>
 
-#include "contracts/ExecutionContract.h"
+#include "contracts/ExecutionOutcome.h"
 #include "infra/payload/Payload.h"
 
 namespace dcp {

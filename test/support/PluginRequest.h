@@ -5,7 +5,7 @@
 #include <string>
 #include <utility>
 
-#include "contracts/ExecutionContract.h"
+#include "contracts/ExecutionCall.h"
 
 namespace dcp::test {
 

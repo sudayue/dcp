@@ -1,5 +1,44 @@
 # DCP 验证约定
 
+## 2026-10-17：公共合同与执行链精简
+
+计划、阶段提交、首次失败及修复记录见 [实施计划](DCP_1017_公共合同与执行链精简实施计划.md)。
+基线 `05f809c5`，Linux x86_64；证据目录 `build/verification/contracts-2026-10-17/`。
+结果仅覆盖本表与分阶段记录，不引用旧整改结果作为本轮通过证据。
+
+| 命令/范围 | 实际结果 | 日志 |
+|---|---|---|
+| `./scripts/build.sh release` 配置，随后 `cmake --build build/release --parallel 4` | 三个正式程序构建通过；拆头导致的直接依赖遗漏已修正 | release-build.log |
+| `python3 scripts/run_tests.py release --suite contracts --suite transport --suite platform --suite plugin_framework --suite model --suite fast_acoustic -- --parallel 3` | 86/86，67.60 秒；含跨进程/多节点/HTTP 与 Model/声学消费者 | release-tests.log |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/release` | 生产禁链、唯一归属、实际头闭包、独立值测试链接、动态库检查通过 | dependencies.log |
+| `python3 scripts/verify.py tidy --mode release`，计划列出的 11 个关键生产单元 | 无阻断；保留长度/复杂度、多参数及命名等提示，按值完成回调仍负责捕获寿命 | tidy.log |
+| 最终只删除 Codec 的 taskId 临时复制后，定向 Release Codec、对应 tidy、正式程序重链接 | 1/1、静态分析和重链接均通过；其他已通过结果不受影响 | release-codec-final.log、tidy-codec-final.log、release-relink.log |
+| ComputeRuntime 最终报告竞争用例 `--gtest_filter=ComputeRuntimeTest.TimedOutExecutionRetainsFinalReportUntilDrainCompletes --gtest_repeat=50` | 修复后连续 50 次通过 | compute-final-report-repeat.log |
+| ASan/UBSan 复用现有树，下面五项 | 5/5，4.79 秒 | asan-build.log、asan-tests.log |
+| 全部本轮 C++ 文件的 LLVM 18 格式、`git diff --check` | 通过；最终 10 个 C++ 合同文件，六个公共 Proto 与基线相同 | 本轮补丁 |
+
+首次 S4 完整运行为 15/16，ComputeRuntime 在最终报告等待中超时，阶段提交曾误记全通过，已更正。
+单独重跑曾通过，但审查仍定位到监视/通知引用可能持锁析构、join 可能绕过停止期限的真实竞争。
+修复将最后引用释放移至锁外、先有界排空后 join；增加报告回调重入与停止期限验证后，
+相同 16 目标最终全部通过，再做上述 50 次竞争及 Sanitizer 验证。
+
+```bash
+cmake --build build/fast-acoustic-asan --parallel 2 --target \
+  dcp_plugin_compute_runtime_test dcp_plugin_host_lifecycle_test \
+  dcp_plugin_registration_client_test dcp_plugin_registration_session_test \
+  dcp_platform_application_combined_lifecycle_test
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:strict_string_checks=1 \
+UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+LSAN_OPTIONS=suppressions=/home/ss/workspace/dcp/test/sanitizers/BrpcLeak.supp:print_suppressions=1 \
+ctest --test-dir build/fast-acoustic-asan --output-on-failure --parallel 1 \
+  -R '^dcp_(plugin_(compute_runtime|host_lifecycle|registration_client|registration_session)|platform_application_combined_lifecycle)_test$'
+```
+
+Sanitizer 编译参数为 `-fsanitize=address,undefined -fno-omit-frame-pointer`，链接保持 address,undefined；
+没有新增抑制，Conan 共享依赖未重新插桩。未做全仓无关模块、TSan、aarch64、多机实网、部署/发布或性能基准。
+不由结构精简推断吞吐、时延或 RSS 改善。
+
+
 ## 2026-10-16：插件框架冗余代码整改
 
 PF01～PF07 删除无消费者的预留入口、退出租约查询索引及根身份副本；Workflow 子调用统一经 invokeTask，

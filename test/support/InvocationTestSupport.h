@@ -4,7 +4,7 @@
 
 #include <type_traits>
 
-#include "contracts/ExecutionContract.h"
+#include "contracts/ExecutionCall.h"
 
 namespace dcp::test {
 template <typename TInvocation>

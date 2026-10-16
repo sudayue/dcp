@@ -8,7 +8,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "contracts/ExecutionContract.h"
+#include "contracts/ExecutionOutcome.h"
 #include "plugins/framework/PluginExecutionContext.h"
 
 namespace dcp::plugin {

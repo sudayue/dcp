@@ -11,7 +11,9 @@
 
 #include "TaskRpcBinding.h"
 #include "TaskStream.h"
-#include "contracts/ExecutionContract.h"
+#include "contracts/ExecutionCall.h"
+#include "contracts/ExecutionOutcome.h"
+#include "contracts/ExecutionState.h"
 
 namespace dcp {
 class TaskInvocationClient final

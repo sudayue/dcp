@@ -14,7 +14,7 @@
 #include <variant>
 #include <vector>
 
-#include "contracts/ExecutionContract.h"
+#include "contracts/PluginContract.h"
 #include "node/NodeTypes.h"
 
 namespace dcp::platform {

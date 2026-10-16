@@ -5,7 +5,10 @@ Platform、插件、通信适配共享同一份业务值，按完整功能集中
 | 入口 | 职责 |
 |---|---|
 | PluginContract | 发布身份、operation、编码、完整定义、实际能力、广告、Model 组合键和共同匹配规则 |
-| ExecutionContract | 调用、绑定、子调用、授权、正式结果、回执、进度和退出事实 |
+| ExecutionCall | 精确调用与正式输入、绑定、授权元数据、逻辑子请求与父来源 |
+| ExecutionOutcome | 正式结果、失败构造/事实、实际回执和只含元数据的 TaskReport |
+| ExecutionState | 返回/退出阶段、停止原因、有限进度及版本规则 |
+| PluginVersion / ValueFormat | 发布版本排序及共同文本格式规则 |
 
 PluginDefinition 由 release、displayName、operations、limits 组成；PluginAdvertisement 组合定义与
 PluginCapabilities。宿主、平台及 Codec 直接使用这些值，不另建同形描述或字段快照。
@@ -45,3 +48,7 @@ maxQueued 仍表示任务数量，与 maxQueuedSize 的排队输入容量分别�
 ExecutionFailure::Create 与 ConfirmNotStarted 集中维护失败码/执行事实的构造和冲突规则。
 ExecutionOutcome、TaskReport、transport 的 TaskOutcome 和 framework 的 ExecutorOutcome 直接组合该失败值，
 各自保留成功正文/交付元数据的所有权，不能互相冒充。RPC 错误直接读写 ExecutionError。
+
+当前共 10 个 C++ 文件；调用和状态只有声明/值内联，无额外 cpp。唯一实现目标仍为 dcp_execution_contract，
+ExecutionCall 需要失败/授权结果，因此依赖 ExecutionOutcome；ExecutionState 复用其中的 ExecutionCode。
+没有旧聚合头或兼容转发，也不按每个值类型创建独立目标。现有六个公共 Proto 保持不变。

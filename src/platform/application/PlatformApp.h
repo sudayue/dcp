@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "PlatformOptions.h"
-#include "contracts/ExecutionContract.h"
+#include "contracts/ExecutionState.h"
 
 namespace dcp {
 class PlatformGeneration;

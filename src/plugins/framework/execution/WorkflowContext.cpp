@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "contracts/ExecutionState.h"
 #include "contracts/ValueFormat.h"
 
 namespace dcp::plugin {

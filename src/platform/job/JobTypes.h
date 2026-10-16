@@ -8,7 +8,8 @@
 #include <optional>
 #include <string>
 
-#include "contracts/ExecutionContract.h"
+#include "contracts/ExecutionOutcome.h"
+#include "contracts/ExecutionState.h"
 
 namespace dcp {
 using JobTimePoint = std::chrono::steady_clock::time_point;

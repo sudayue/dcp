@@ -9,7 +9,6 @@
 #include <unordered_map>
 
 #include "NodeTypes.h"
-#include "contracts/ExecutionContract.h"
 #include "contracts/PluginContract.h"
 
 namespace dcp {

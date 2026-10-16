@@ -22,6 +22,7 @@
 
 #include "ExecutionAdmission.h"
 #include "ExecutionTypes.h"
+#include "contracts/ExecutionState.h"
 #include "infra/log/Log.h"
 
 namespace dcp {

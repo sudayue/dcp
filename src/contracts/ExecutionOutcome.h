@@ -1,117 +1,20 @@
-/**
- * @file ExecutionContract.h
- * @brief Platform 与 Plugin 的共同执行值合同
+/** @file ExecutionOutcome.h
+ * @brief 实际回执、失败事实、拥有正文的结果及交付报告。
  */
+#ifndef DCP_CONTRACTS_EXECUTION_OUTCOME_H
+#define DCP_CONTRACTS_EXECUTION_OUTCOME_H
 
-#ifndef DCP_CONTRACTS_EXECUTION_CONTRACT_H
-#define DCP_CONTRACTS_EXECUTION_CONTRACT_H
-
-#include <chrono>
 #include <cstddef>
-#include <cstdint>
 #include <functional>
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <string_view>
+#include <utility>
 #include <variant>
 
 #include "PluginContract.h"
 
 namespace dcp::execution_contract {
-
-/** @brief 已由平台适配层校验的单次业务执行输入。 */
-struct ExecutionRequest
-{
-    std::string requestId;
-    std::string operation;
-    PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
-    std::string inputData;
-    ExecutionRequest() = default;
-    ExecutionRequest(ExecutionRequest&&) noexcept = default;
-    ExecutionRequest& operator=(ExecutionRequest&&) noexcept = default;
-    ExecutionRequest(const ExecutionRequest&) = delete;
-    ExecutionRequest& operator=(const ExecutionRequest&) = delete;
-    /** @brief 接管原始输入字节；编码在绑定或执行边界校验，零字节是合法正文。 */
-    ExecutionRequest(std::string requestId, std::string operation, PayloadEncoding inputEncoding, std::string inputData)
-        : requestId(std::move(requestId))
-        , operation(std::move(operation))
-        , inputEncoding(inputEncoding)
-        , inputData(std::move(inputData))
-    {
-    }
-};
-
-/** @brief 未绑定的业务调用；不表达执行实例或父任务权限。 */
-struct ExecutionCall
-{
-    PluginRelease target;
-    ExecutionRequest request;
-    std::uint64_t remainingTimeout = 120000;       ///< 剩余调用期限，毫秒。
-    std::size_t maxResultSize = 64 * 1024 * 1024;  ///< 成功正文上限，字节。
-};
-/** @brief 控制端冻结的完整执行绑定；线上请求必须包含全部身份。 */
-struct ExecutionBinding
-{
-    std::string taskId;
-    std::string rootTaskId;
-    std::string controlInstanceId;
-    std::string nodeInstanceId;
-    std::string pluginInstanceId;
-};
-struct BoundExecution
-{
-    PluginRelease target;
-    ExecutionRequest request;
-    std::uint64_t remainingTimeout = 120000;       ///< 剩余调用期限，毫秒。
-    std::size_t maxResultSize = 64 * 1024 * 1024;  ///< 成功正文上限，字节。
-    ExecutionBinding binding;
-    std::string requesterInstanceId;
-};
-/** @brief 执行确认仅传绑定、合同和长度，不拥有或伪造零字节输入载荷。 */
-struct ExecutionAuthorization
-{
-    PluginSelection selection;
-    ExecutionBinding binding;
-    std::string requestId;
-    std::uint64_t remainingTimeout = 0;  ///< 剩余调用期限，毫秒。
-    std::size_t maxResultSize = 0;       ///< 成功正文上限，字节。
-    std::size_t inputSize = 0;           ///< 完整输入正文长度，字节。
-    std::string requesterInstanceId;
-    PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
-};
-
-/** @brief 调用的冻结合同、关联及正文长度，不包含输入或执行实例。 */
-struct CallMetadata
-{
-    PluginSelection selection;
-    std::string requestId;
-    std::size_t inputSize = 0;           ///< 完整输入正文长度，字节。
-    std::uint64_t remainingTimeout = 0;  ///< 剩余调用期限，毫秒。
-    std::size_t maxResultSize = 0;       ///< 成功正文上限，字节。
-    PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
-};
-/** @brief 子调用待选择请求；输入编码可以不指定，不能冒充冻结调用。 */
-struct ChildRequestMetadata
-{
-    PluginOperationRef operation;
-    std::string requestId;
-    std::size_t inputSize = 0;
-    std::uint64_t remainingTimeout = 0;  ///< 毫秒。
-    std::size_t maxResultSize = 0;       ///< 字节。
-    std::optional<PayloadEncoding> inputEncoding;
-};
-/** @brief 子任务申请的父来源；具体执行绑定由控制端选择后建立。 */
-struct ChildCallMetadata
-{
-    ChildRequestMetadata call;
-    std::string callerTaskId;
-    std::string expectedNodeInstanceId;
-    std::string requesterInstanceId;
-    std::string callerPluginInstanceId;
-    std::string expectedControlInstanceId;
-};
-
 /** @brief 成功执行的实际实现和进程实例回执。 */
 struct ExecutionReceipt
 {
@@ -214,58 +117,6 @@ struct ExecutionOutcome
  */
 using ExecutionDone = std::function<void(ExecutionOutcome)>;
 
-/** @brief Returned只证明业务返回，Drained另证明请求和完成捕获已销毁。 */
-enum class ExecutionPhase
-{
-    kAccepted,
-    kReturned,
-    kDrained,
-};
-
-struct ExecutionProgress
-{
-    std::string stage;
-    std::size_t completed = 0;
-    std::size_t total = 0;
-    /// 宿主按准确scope生成；0为尚未赋予版本的独立业务值，插件不能指定宿主版本。
-    std::uint64_t revision = 0;
-};
-/** @brief 单份最新快照的共同边界；不接纳空阶段，total=0表示总量尚未知。 */
-inline bool IsValidExecutionProgress(std::string_view stage, std::size_t completed, std::size_t total) noexcept
-{
-    return !stage.empty() && stage.size() <= 128 && (total == 0 || completed <= total);
-}
-inline bool IsValidExecutionProgress(const ExecutionProgress& progress) noexcept
-{
-    return IsValidExecutionProgress(progress.stage, progress.completed, progress.total);
-}
-/** @brief 仅比较共享版本合同；零版本本地值不能覆盖已赋版本值，不应用或修改任何状态。 */
-inline bool IsNewerProgressRevision(
-    const ExecutionProgress& incoming, const std::optional<ExecutionProgress>& current
-) noexcept
-{
-    if (!current) {
-        return true;
-    }
-    if (incoming.revision == 0) {
-        return current->revision == 0;
-    }
-    return incoming.revision > current->revision;
-}
-struct ExecutionState
-{
-    std::string taskId;
-    ExecutionPhase phase = ExecutionPhase::kAccepted;
-    /// 正常缺失表示尚未交付逻辑结果；后续真实退出不改写该结果。
-    std::optional<ExecutionCode> terminalCode;
-    /// 与业务返回独立；请求取消不表示已退出。
-    std::optional<ExecutionCode> stopReason;
-    std::optional<ExecutionProgress> progress;
-};
-
-/** @brief 成功时缩短本跳剩余期限；本机插件端同时领取 scope 的一次执行权。 */
-using TaskExecutionAuthorizer = std::function<std::optional<ExecutionOutcome>(ExecutionAuthorization&)>;
-
 }  // namespace dcp::execution_contract
 
 namespace dcp {
@@ -322,4 +173,4 @@ struct TaskReport
 using TaskReportDone = std::function<void(TaskReport)>;
 }  // namespace dcp
 
-#endif  // DCP_CONTRACTS_EXECUTION_CONTRACT_H
+#endif  // DCP_CONTRACTS_EXECUTION_OUTCOME_H

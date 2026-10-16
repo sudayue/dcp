@@ -13,7 +13,7 @@
 #include <vector>
 
 #include "PlatformOptions.h"
-#include "contracts/ExecutionContract.h"
+#include "contracts/ExecutionState.h"
 
 namespace brpc {
 class Server;

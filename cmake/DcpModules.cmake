@@ -57,12 +57,14 @@ dcp_register_module(dcp_execution_codec transport transport
 )
 dcp_register_module(dcp_execution_contract contracts values
     SOURCES
-        src/contracts/ExecutionContract.cpp
+        src/contracts/ExecutionOutcome.cpp
         src/contracts/PluginContract.cpp
         src/contracts/PluginVersion.cpp
         src/contracts/ValueFormat.cpp
     HEADERS
-        src/contracts/ExecutionContract.h
+        src/contracts/ExecutionCall.h
+        src/contracts/ExecutionOutcome.h
+        src/contracts/ExecutionState.h
         src/contracts/PluginContract.h
         src/contracts/PluginVersion.h
         src/contracts/ValueFormat.h

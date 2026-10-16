@@ -17,6 +17,7 @@
 #include "JobOptions.h"
 #include "JobRegistry.h"
 #include "TaskCoordinator.h"
+#include "contracts/ExecutionCall.h"
 
 namespace dcp {
 struct JobStartResult

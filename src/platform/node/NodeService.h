@@ -28,7 +28,6 @@
 #include "NodeOptions.h"
 #include "NodeReservation.h"
 #include "NodeTypes.h"
-#include "contracts/ExecutionContract.h"
 #include "contracts/PluginContract.h"
 
 namespace dcp {

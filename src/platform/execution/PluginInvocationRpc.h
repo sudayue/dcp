@@ -8,7 +8,8 @@
 #include <string>
 #include <variant>
 
-#include "contracts/ExecutionContract.h"
+#include "contracts/ExecutionCall.h"
+#include "contracts/ExecutionOutcome.h"
 #include "platform/job/TaskInvocationRpcSupport.h"
 #include "task_execution.pb.h"
 #include "task_lifecycle.pb.h"

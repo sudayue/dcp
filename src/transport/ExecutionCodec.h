@@ -10,7 +10,9 @@
 #include <string>
 #include <string_view>
 
-#include "contracts/ExecutionContract.h"
+#include "contracts/ExecutionCall.h"
+#include "contracts/ExecutionOutcome.h"
+#include "contracts/ExecutionState.h"
 #include "contracts/PluginContract.h"
 #include "plugin_registration_messages.pb.h"
 #include "task_execution.pb.h"

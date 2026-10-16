@@ -1,9 +1,9 @@
 /**
- * @file ExecutionContract.cpp
+ * @file ExecutionOutcome.cpp
  * @brief 跨 Master、Worker 与 Plugin 的统一内部执行合同实现
  */
 
-#include "ExecutionContract.h"
+#include "ExecutionOutcome.h"
 
 #include <stdexcept>
 #include <utility>

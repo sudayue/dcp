@@ -12,7 +12,8 @@
 #include <string>
 #include <utility>
 
-#include "contracts/ExecutionContract.h"
+#include "contracts/ExecutionCall.h"
+#include "contracts/ExecutionOutcome.h"
 #include "node/NodeTypes.h"
 #include "transport/TaskStream.h"
 

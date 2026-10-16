@@ -7,7 +7,7 @@
 
 #include "ExecutorOutcome.h"
 #include "PluginExecutionContext.h"
-#include "contracts/ExecutionContract.h"
+#include "contracts/ExecutionCall.h"
 
 namespace dcp::plugin {
 

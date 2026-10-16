@@ -13,7 +13,8 @@
 #include <thread>
 #include <unordered_map>
 
-#include "contracts/ExecutionContract.h"
+#include "contracts/ExecutionOutcome.h"
+#include "contracts/ExecutionState.h"
 
 namespace dcp::plugin {
 

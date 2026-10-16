@@ -7,7 +7,7 @@
 #include <type_traits>
 #include <utility>
 
-#include "contracts/ExecutionContract.h"
+#include "contracts/ExecutionOutcome.h"
 
 namespace dcp::test {
 template <typename TService, typename = void>

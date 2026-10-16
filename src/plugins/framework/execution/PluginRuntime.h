@@ -13,7 +13,9 @@
 #include "ExecutionTracker.h"
 #include "RuntimeDrain.h"
 #include "WorkflowRuntime.h"
-#include "contracts/ExecutionContract.h"
+#include "contracts/ExecutionCall.h"
+#include "contracts/ExecutionOutcome.h"
+#include "contracts/ExecutionState.h"
 #include "contracts/PluginContract.h"
 
 namespace dcp::plugin {

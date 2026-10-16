@@ -7,6 +7,8 @@
 #include <vector>
 
 #include "PlatformOptions.h"
+#include "contracts/ExecutionCall.h"
+#include "contracts/ExecutionState.h"
 #include "execution/ExecutionControlClient.h"
 #include "execution/NodeExecutionRpc.h"
 #include "execution/NodeExecutionService.h"

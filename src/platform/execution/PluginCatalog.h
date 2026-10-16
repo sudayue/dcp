@@ -18,7 +18,7 @@
 #include <vector>
 
 #include "PluginTypes.h"
-#include "contracts/ExecutionContract.h"
+#include "contracts/PluginContract.h"
 
 namespace dcp {
 

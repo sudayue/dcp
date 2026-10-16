@@ -15,6 +15,8 @@
 #include "JobOptions.h"
 #include "JobResultStore.h"
 #include "JobTable.h"
+#include "contracts/ExecutionCall.h"
+#include "contracts/ExecutionState.h"
 #include "transport/TaskExecution.h"
 
 namespace dcp {

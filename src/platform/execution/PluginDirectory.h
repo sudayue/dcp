@@ -19,7 +19,7 @@
 #include <bthread/mutex.h>
 
 #include "PluginCatalog.h"
-#include "contracts/ExecutionContract.h"
+#include "contracts/PluginContract.h"
 
 namespace dcp {
 class PluginDirectory;

@@ -10,7 +10,7 @@
 #include <vector>
 
 #include "HttpRoute.h"
-#include "contracts/ExecutionContract.h"
+#include "contracts/PluginContract.h"
 #include "job/JobResultStore.h"
 
 namespace dcp {

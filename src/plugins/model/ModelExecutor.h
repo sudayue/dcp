@@ -11,6 +11,7 @@
 #include <string>
 
 #include "ModelPackage.h"
+#include "contracts/ExecutionCall.h"
 #include "plugins/framework/PluginExecutor.h"
 
 namespace dcp::plugin {

@@ -8,7 +8,7 @@
 #include <string>
 
 #include "JobOptions.h"
-#include "contracts/ExecutionContract.h"
+#include "contracts/PluginContract.h"
 #include "transport/TaskExecution.h"
 
 namespace dcp {

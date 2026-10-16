@@ -7,6 +7,7 @@
 #include <string>
 
 #include "SubscriptionNode.h"
+#include "contracts/ExecutionCall.h"
 
 namespace dcp::test {
 inline const std::string kAuthorizationNodeId = "11111111-1111-4111-8111-111111111111";

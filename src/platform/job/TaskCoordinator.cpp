@@ -14,6 +14,7 @@
 #include <bthread/mutex.h>
 
 #include "TaskTree.h"
+#include "contracts/ExecutionState.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "node/NodeService.h"

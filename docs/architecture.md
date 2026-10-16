@@ -648,7 +648,7 @@ RPC 客户端固定本跳发送方 UUID，每次调用显式使用绑定中的�
 
 ## contracts/payload 与 RPC v10 边界
 
-公共值由 PluginContract、ExecutionContract 按功能维护；平台、宿主和 Codec
+公共值由 PluginContract、ExecutionCall、ExecutionOutcome、ExecutionState 按消费者职责维护；平台、宿主和 Codec
 使用唯一 PluginDefinition 与组合 PluginCapabilities 的 PluginAdvertisement。没有来源枚举或
 公共 adapter 字段。共同格式、定义、能力和相等规则属于 contracts，目录、授权与生命周期属于服务。
 infra/payload 维护纯正文和完整接收，文件事务及读取租约归 infra/storage；通信归 transport，任务生命周期归运行时。

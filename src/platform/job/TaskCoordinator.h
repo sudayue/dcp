@@ -12,7 +12,9 @@
 #include "TaskCoordinatorOptions.h"
 #include "TaskExecutionPort.h"
 #include "TaskTypes.h"
-#include "contracts/ExecutionContract.h"
+#include "contracts/ExecutionCall.h"
+#include "contracts/ExecutionOutcome.h"
+#include "contracts/ExecutionState.h"
 #include "node/NodeTypes.h"
 
 namespace dcp {

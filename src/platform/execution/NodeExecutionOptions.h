@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <vector>
 
-#include "contracts/ExecutionContract.h"
+#include "contracts/PluginContract.h"
 namespace dcp {
 /** @brief 执行运行时的容量与停止等待策略；核心准入只消费实际任务容量。 */
 struct NodeExecutionOptions

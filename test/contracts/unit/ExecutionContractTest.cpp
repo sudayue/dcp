@@ -14,7 +14,8 @@
 
 #include <gtest/gtest.h>
 
-#include "contracts/ExecutionContract.h"
+#include "contracts/ExecutionCall.h"
+#include "contracts/ExecutionOutcome.h"
 
 namespace {
 using dcp::execution_contract::ExecutionFact;

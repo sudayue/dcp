@@ -345,7 +345,7 @@ std::variant<RootSelection, RootSelectionFailure> NodeDirectory::PreparePublicRo
         return RootSelectionFailure::kReleaseNotFound;
     }
     const auto& routes = m_workersByRelease.at({pluginId, release->second.version});
-    std::optional<PluginOperation> selected;
+    const PluginOperation* selected = nullptr;
     std::size_t budget = 0;
     for (const auto& node : routes.workers) {
         const auto worker = m_workers.find(node->m_endpoint);
@@ -381,7 +381,7 @@ std::variant<RootSelection, RootSelectionFailure> NodeDirectory::PreparePublicRo
                 if (!operation) {
                     return RootSelectionFailure::kNoPublicOperation;
                 }
-                selected = *operation;
+                selected = operation;
             }
             for (const auto& capability : advertisement.capabilities.enabledOperations) {
                 if (capability.operation == selected->name && inputSize <= capability.maxInputSize) {

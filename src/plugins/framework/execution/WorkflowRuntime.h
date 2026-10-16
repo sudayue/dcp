@@ -13,6 +13,7 @@
 #include "PluginShutdown.h"
 #include "RuntimeActivity.h"
 #include "RuntimeAdmission.h"
+#include "contracts/ExecutionCall.h"
 #include "plugins/framework/WorkflowContext.h"
 #include "transport/TaskExecution.h"
 

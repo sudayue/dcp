@@ -9,7 +9,7 @@
 #include <chrono>
 #include <cstddef>
 
-#include "contracts/ExecutionContract.h"
+#include "contracts/ExecutionCall.h"
 #include "node/NodeTypes.h"
 
 namespace dcp {

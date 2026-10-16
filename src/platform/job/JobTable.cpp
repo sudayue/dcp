@@ -5,6 +5,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "contracts/ExecutionState.h"
+
 namespace dcp {
 using dcp::execution_contract::ExecutionFailure;
 using execution_contract::ExecutionCode;

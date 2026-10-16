@@ -702,3 +702,7 @@ Platform、插件进程和运维脚本必须整套使用当前 RPC v10 和 HTTP 
 回退须恢复旧整套程序及对应静态库备份，不能混用不同格式的程序与身份库。
 运维投影默认路径为 `data/platform_runtime_v8.db`；显式复用路径时，只自动重建格式和受管标记一致的 v7/v8 投影。
 未知或混合标记的库保留并降级投影，实时目录继续参与路由和授权，投影始终不参与。
+
+公共 C++ 值头按用途引用：`contracts/PluginContract.h` 为发布/能力，`contracts/ExecutionCall.h` 为正式输入、
+绑定与逻辑子请求，`contracts/ExecutionOutcome.h` 为结果/回执/失败事实，`contracts/ExecutionState.h` 为进度与退出状态。
+冻结版本表和 PreparedRootCall 为 Platform 内部值；插件作者使用 WorkflowContext，不能填部分发布模拟子请求。

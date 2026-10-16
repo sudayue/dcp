@@ -303,18 +303,11 @@ TEST_P(TaskInvocationClientTest, DispatchesInvocationAndAuthorizationWithExactRo
     invocation.target = {"test.model", "1.0", std::string(64, 'a')};
     invocation.request = {"request", "solve", execution_contract::PayloadEncoding::kJson, "{}"};
     auto child = test::Child(test::CloneInvocation(invocation));
-    child.callerTaskId = m_taskId;
+    child.metadata.callerTaskId = m_taskId;
     auto completion = std::make_shared<std::promise<TaskOutcome>>();
     auto result = completion->get_future();
-    const execution_contract::ChildCallMetadata childMetadata{
-        {dcp::PluginOperationRef{child.target.pluginId, child.request.operation}, child.request.requestId,
-         child.request.inputData.size(), child.remainingTimeout, child.maxResultSize, child.request.inputEncoding},
-        m_taskId,
-        m_expectedId,
-        m_senderId,
-        m_senderId,
-        m_expectedId
-    };
+    const execution_contract::ChildCallMetadata childMetadata{child.metadata.call, m_taskId,   m_expectedId,
+                                                              m_senderId,          m_senderId, m_expectedId};
     m_client->InvokeTaskAsync(
         childMetadata, payload::Payload(std::move(child.request.inputData)), std::chrono::steady_clock::now() + 5s,
         *m_streams, {}, [completion](TaskOutcome outcome) { completion->set_value(std::move(outcome)); }, m_expectedId
@@ -361,8 +354,7 @@ TEST_P(TaskInvocationClientTest, InlineInitiationFailureWithThrowingCompletionNo
 {
     m_streams->Close();
     const execution_contract::ChildCallMetadata metadata{
-        {{{"test.model", "1.0", std::string(64, 'a')}, "solve"}, GenerateUuidV4(), 0, 1000, 1024, PayloadEncoding::kJson
-        },
+        {{"test.model", "solve"}, GenerateUuidV4(), 0, 1000, 1024, PayloadEncoding::kJson},
         m_taskId,
         m_expectedId,
         m_senderId,

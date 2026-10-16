@@ -20,6 +20,7 @@
 #include <brpc/server.h>
 #include <gtest/gtest.h>
 
+#include "contracts/ExecutionCall.h"
 #include "infra/identity/Uuid.h"
 #include "plugin_registration_service.pb.h"
 #include "task_execution.pb.h"

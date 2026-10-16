@@ -8,7 +8,8 @@
 
 #include <google/protobuf/service.h>
 
-#include "contracts/ExecutionContract.h"
+#include "contracts/ExecutionCall.h"
+#include "contracts/ExecutionOutcome.h"
 #include "task_execution.pb.h"
 
 namespace dcp::task_rpc {

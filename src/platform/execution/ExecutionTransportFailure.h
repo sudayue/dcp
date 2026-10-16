@@ -4,7 +4,7 @@
 #include <string>
 #include <string_view>
 
-#include "contracts/ExecutionContract.h"
+#include "contracts/ExecutionOutcome.h"
 
 namespace dcp {
 struct ExecutionTransportFailure

@@ -9,7 +9,7 @@
 #include <utility>
 #include <variant>
 
-#include "contracts/ExecutionContract.h"
+#include "contracts/ExecutionOutcome.h"
 
 namespace dcp::plugin {
 struct ExecutorSuccess

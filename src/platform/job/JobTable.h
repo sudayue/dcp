@@ -11,6 +11,8 @@
 #include <vector>
 
 #include "JobTypes.h"
+#include "contracts/ExecutionCall.h"
+#include "contracts/ExecutionState.h"
 
 namespace dcp {
 struct JobTableOptions

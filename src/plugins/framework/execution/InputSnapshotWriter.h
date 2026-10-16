@@ -11,7 +11,7 @@
 #include <string>
 #include <thread>
 
-#include "contracts/ExecutionContract.h"
+#include "contracts/PluginContract.h"
 
 namespace dcp::plugin {
 /** @brief 作者在代码中选择的诊断策略；部署配置只提供实例独占目录。 */

@@ -254,7 +254,7 @@ void WriteExecutionState(const execution_contract::ExecutionState& state, execut
 
 std::optional<execution_contract::ExecutionState> ReadExecutionState(const execution::v10::ExecutionState& input)
 {
-    const auto taskId = input.task_id();
+    const auto& taskId = input.task_id();
     if (!IsValidUuid(taskId) || input.progress_stage().size() > 128 ||
         (input.progress_stage().empty() &&
          (input.progress_completed() != 0 || input.progress_total() != 0 || input.progress_revision() != 0)) ||

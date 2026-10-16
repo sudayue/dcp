@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "HttpTypes.h"
-#include "contracts/ExecutionContract.h"
+#include "contracts/PluginContract.h"
 #include "execution/ExecutionTypes.h"
 #include "job/JobResultStore.h"
 #include "job/TaskTypes.h"
