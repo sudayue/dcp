@@ -22,6 +22,7 @@
 #include "support/InvocationTestSupport.h"
 #include "support/NativeTaskTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
+#include "support/RootCallTestSupport.h"
 
 namespace dcp {
 namespace {
@@ -132,7 +133,7 @@ protected:
         auto invocation = Invocation("workflow");
         const auto deadline = TaskTimePoint::clock::now() + 120s;
         const auto id = GenerateUuidV4();
-        ASSERT_FALSE(m_tasks->AdmitRoot(id, invocation, deadline));
+        ASSERT_FALSE(m_tasks->AdmitRoot(id, test::PrepareRootCall(*m_nodes, invocation, deadline)));
         ExecuteRoot(id, std::move(invocation), deadline, [](ExecutionOutcome) {});
         ASSERT_EQ(m_issued.size(), 1U);
     }
@@ -594,7 +595,7 @@ TEST_F(TaskCoordinatorTest, RootAndChildKeepOwnBindingAndRetainCapacityUntilBoth
     root.request.inputData = "root";
     root.maxResultSize = 64;
     const auto rootId = GenerateUuidV4();
-    ASSERT_FALSE(m_tasks->AdmitRoot(rootId, root, deadline));
+    ASSERT_FALSE(m_tasks->AdmitRoot(rootId, test::PrepareRootCall(*m_nodes, root, deadline)));
     int rootCompletions = 0;
     ExecuteRoot(rootId, std::move(root), deadline, [&](ExecutionOutcome) { ++rootCompletions; });
     ASSERT_EQ(m_issued.size(), 3U);
@@ -671,14 +672,17 @@ TEST_F(TaskCoordinatorTest, UnknownExecutionKeepsGlobalRecordAdmissionClosed)
     completion = {};
     EXPECT_FALSE(m_tasks->WaitDrained(1ms));
     auto next = Invocation("workflow");
-    auto rejected = m_tasks->AdmitRoot(GenerateUuidV4(), next, TaskTimePoint::clock::now() + 120s);
+    auto rejected =
+        m_tasks->AdmitRoot(GenerateUuidV4(), test::PrepareRootCall(*m_nodes, next, TaskTimePoint::clock::now() + 120s));
     if (!rejected) {
         FAIL() << "必须返回拒绝结果";
         return;
     }
     EXPECT_EQ(rejected->Code(), execution_contract::ExecutionCode::kUnavailable);
     EXPECT_TRUE(m_tasks->ReportExecutionExited(taskId));
-    EXPECT_FALSE(m_tasks->AdmitRoot(GenerateUuidV4(), next, TaskTimePoint::clock::now() + 120s));
+    EXPECT_FALSE(
+        m_tasks->AdmitRoot(GenerateUuidV4(), test::PrepareRootCall(*m_nodes, next, TaskTimePoint::clock::now() + 120s))
+    );
 }
 
 TEST_F(TaskCoordinatorTest, LateNotStartedProofAfterCancellationReturnsCredit)
@@ -826,7 +830,7 @@ TEST_F(TaskCoordinatorTest, RetiredConfirmationWindowIsBoundedAndDoesNotHoldLive
         auto invocation = Invocation("compute_public");
         const auto deadline = TaskTimePoint::clock::now() + 1s;
         const auto taskId = GenerateUuidV4();
-        ASSERT_FALSE(m_tasks->AdmitRoot(taskId, invocation, deadline));
+        ASSERT_FALSE(m_tasks->AdmitRoot(taskId, test::PrepareRootCall(*m_nodes, invocation, deadline)));
         ExecuteRoot(taskId, std::move(invocation), deadline, [](ExecutionOutcome) {});
         ASSERT_EQ(m_issued.size(), index + 1);
         m_tasks->FinishRoot(taskId);
@@ -846,7 +850,8 @@ TEST_F(TaskCoordinatorTest, RetiredConfirmationWindowIsBoundedAndDoesNotHoldLive
     EXPECT_TRUE(report(scopes[1]));
     EXPECT_TRUE(report(scopes[2]));
     auto reused = Invocation("compute_public");
-    EXPECT_TRUE(m_tasks->AdmitRoot(scopes[2], reused, TaskTimePoint::clock::now() + 1s));
+    EXPECT_TRUE(m_tasks->AdmitRoot(scopes[2], test::PrepareRootCall(*m_nodes, reused, TaskTimePoint::clock::now() + 1s))
+    );
     EXPECT_TRUE(m_tasks->WaitDrained(0ms));
 }
 
@@ -879,7 +884,7 @@ TEST_F(TaskCoordinatorTest, CompletionCapturePreparationFailurePreservesDelivery
     auto invocation = Invocation("compute_public");
     const auto deadline = TaskTimePoint::clock::now() + 1s;
     const auto id = GenerateUuidV4();
-    ASSERT_FALSE(m_tasks->AdmitRoot(id, invocation, deadline));
+    ASSERT_FALSE(m_tasks->AdmitRoot(id, test::PrepareRootCall(*m_nodes, invocation, deadline)));
     auto rejectCopy = std::make_shared<bool>(false);
     int notifications = 0;
     execution_contract::ExecutionDone done = Completion(rejectCopy, notifications);
@@ -902,7 +907,7 @@ TEST_F(TaskCoordinatorTest, DispatchBoundaryExceptionKeepsUnknownExecutionUntilA
     auto invocation = Invocation("compute_public");
     const auto deadline = TaskTimePoint::clock::now() + 1s;
     const auto id = GenerateUuidV4();
-    ASSERT_FALSE(m_tasks->AdmitRoot(id, invocation, deadline));
+    ASSERT_FALSE(m_tasks->AdmitRoot(id, test::PrepareRootCall(*m_nodes, invocation, deadline)));
     bool delivered = false;
     ExecuteRoot(id, std::move(invocation), deadline, [&](ExecutionOutcome outcome) {
         delivered = true;

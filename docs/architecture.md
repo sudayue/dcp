@@ -657,3 +657,7 @@ infra/payload 维护纯正文和完整接收，文件事务及读取租约归 in
 公共与平台内部 RPC 一并采用 v10，不与旧协议组件混用；HTTP v4 插件运维响应不含 source/adapter。
 声学业务使用 BTL1 v1，Model ABI 保持，项目 VERSION 为 1.6.1。静态 plugin.db 格式 8 保留加载侧 adapter、
 组合身份和实际发布信息；运维投影格式 8 保存实时实例和操作编码，默认使用 platform_runtime_v8.db。
+
+根调用准备由 Platform 的 NodeService/NodeDirectory 维护：PreparePublicRoot 在同一同步边界和时间点
+选择最高在线发布、公开操作及支持输入的实例结果预算。PreparedRootCall 保持同一冻结表和绝对期限，
+Job 不再次解析公开入口；结果预留之后及实际派发前分别复核可变目录事实和实例槽位。

@@ -23,6 +23,7 @@
 #include "support/JobTestSupport.h"
 #include "support/NativeTaskTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
+#include "support/RootCallTestSupport.h"
 
 namespace dcp {
 namespace {
@@ -134,7 +135,9 @@ protected:
     }
     JobStartResult Submit(std::string bytes = "input", std::chrono::milliseconds timeout = 3s)
     {
-        return m_service->StartJob(test::MakeJobInvocation(std::move(bytes)), JobTimePoint::clock::now() + timeout);
+        return m_service->StartJob(test::PrepareRootCall(
+            *m_workers, test::MakeJobInvocation(std::move(bytes)), JobTimePoint::clock::now() + timeout
+        ));
     }
     JobRecord WaitState(const std::string& id, JobState state)
     {
@@ -186,14 +189,16 @@ TEST_F(JobServiceTest, ReservesOutputBeforeDispatchAndPreservesOpaqueOwnedInput)
     EXPECT_EQ(m_store->UsedSize(), bytes.size());
     EXPECT_TRUE(std::holds_alternative<JobResultLease>(m_service->GetResult(accepted.jobId)));
 }
-TEST_F(JobServiceTest, AdmissionNeverCombinesDifferentCapacityProfiles)
+TEST_F(JobServiceTest, CapacityChangeAfterPreparationRollsBackResultReservation)
 {
+    const auto preparedCall = test::MakeJobInvocation(std::string(32, 'i'));
+    auto prepared = test::PrepareRootCall(*m_workers, preparedCall, JobTimePoint::clock::now() + 1s);
     auto inputSmall = test::MakeJobDescriptor();
     inputSmall.limits.maxInputSize = 16;
     auto outputSmall = test::MakeJobDescriptor();
     outputSmall.limits.maxResultSize = 16;
     Report({inputSmall, outputSmall});
-    EXPECT_EQ(Submit(std::string(32, 'i')).code, JobStartCode::kInvalidArgument);
+    EXPECT_EQ(m_service->StartJob(std::move(prepared)).code, JobStartCode::kUnavailable);
     EXPECT_EQ(m_calls.load(), 0);
     EXPECT_EQ(m_store->EntryCount(), 0U);
 }
@@ -269,7 +274,7 @@ TEST_F(JobServiceTest, InvalidOrExpiredSubmissionDoesNotReserveOrExecute)
     auto invocation = test::MakeJobInvocation();
     invocation.target.packageDigest.assign(64, 'b');
     EXPECT_EQ(
-        m_service->StartJob(dcp::test::CloneInvocation(invocation), JobTimePoint::clock::now() + 1s).code,
+        m_service->StartJob(test::PrepareRootCall(*m_workers, invocation, JobTimePoint::clock::now() + 1s)).code,
         JobStartCode::kNotFound
     );
     EXPECT_EQ(m_calls.load(), 0);

@@ -334,80 +334,69 @@ std::shared_ptr<const PluginReleaseSnapshot> NodeDirectory::FreezeReleases(NodeS
     return m_releaseSnapshot;
 }
 
-std::optional<PluginOperation> NodeDirectory::PublicCalculation(const PluginRelease& release, NodeServiceTimePoint now)
-    const
-{
-    const auto routes = m_workersByRelease.find({release.pluginId, release.version});
-    if (routes == m_workersByRelease.end()) {
-        return std::nullopt;
-    }
-    const PluginOperation* canonical = nullptr;
-    const PluginOperation* solePublic = nullptr;
-    bool multiplePublicNames = false;
-    for (const auto& node : routes->second.workers) {
-        const auto worker = m_workers.find(node->m_endpoint);
-        if (worker == m_workers.end() || worker->second.slot != node || IsExpired(worker->second, now)) {
-            continue;
-        }
-        for (const auto& slot : worker->second.reportedInstances) {
-            const auto& definition = slot->m_instance.advertisement.definition;
-            if (definition.release != release) {
-                continue;
-            }
-            // 登记保证同发布合同一致；统计完整声明，不能从实例启用子集任意选出计算入口。
-            for (const auto& operation : definition.operations) {
-                if (operation.visibility != PluginOperationVisibility::kPublic) {
-                    continue;
-                }
-                if (operation.name == "calculate") {
-                    canonical = &operation;
-                }
-                if (solePublic == nullptr) {
-                    solePublic = &operation;
-                } else if (solePublic->name != operation.name) {
-                    multiplePublicNames = true;
-                }
-            }
-        }
-    }
-    if (canonical != nullptr) {
-        return *canonical;
-    }
-    if (solePublic != nullptr && !multiplePublicNames) {
-        return *solePublic;
-    }
-    return std::nullopt;
-}
-
-std::size_t NodeDirectory::PublicResultBudget(
-    const PluginSelection& selection, std::size_t inputSize, std::size_t limit, NodeServiceTimePoint now
+std::variant<RootSelection, RootSelectionFailure> NodeDirectory::PreparePublicRoot(
+    const std::string& pluginId, PayloadEncoding inputEncoding, std::size_t inputSize, std::size_t maxResultSize,
+    NodeServiceTimePoint now
 ) const
 {
-    std::size_t budget = 0;
-    const auto routes = m_workersByRelease.find({selection.release.pluginId, selection.release.version});
-    if (routes == m_workersByRelease.end()) {
-        return budget;
+    auto releases = FreezeReleases(now);
+    const auto release = releases->find(pluginId);
+    if (release == releases->end()) {
+        return RootSelectionFailure::kReleaseNotFound;
     }
-    for (const auto& node : routes->second.workers) {
+    const auto& routes = m_workersByRelease.at({pluginId, release->second.version});
+    std::optional<PluginOperation> selected;
+    std::size_t budget = 0;
+    for (const auto& node : routes.workers) {
         const auto worker = m_workers.find(node->m_endpoint);
         if (worker == m_workers.end() || worker->second.slot != node || IsExpired(worker->second, now)) {
             continue;
         }
         for (const auto& slot : worker->second.reportedInstances) {
             const auto& advertisement = slot->m_instance.advertisement;
-            const auto* operation = FindPluginOperation(advertisement.definition.operations, selection.operation);
-            if (advertisement.definition.release != selection.release || !operation ||
-                operation->visibility != PluginOperationVisibility::kPublic) {
+            if (advertisement.definition.release != release->second) {
                 continue;
             }
+            if (!selected) {
+                const PluginOperation* sole = nullptr;
+                const PluginOperation* canonical = nullptr;
+                bool multiple = false;
+                for (const auto& operation : advertisement.definition.operations) {
+                    if (operation.visibility != PluginOperationVisibility::kPublic) {
+                        continue;
+                    }
+                    if (operation.name == "calculate") {
+                        canonical = &operation;
+                    }
+                    if (sole) {
+                        multiple = true;
+                    } else {
+                        sole = &operation;
+                    }
+                }
+                const auto* operation = canonical;
+                if (!operation && !multiple) {
+                    operation = sole;
+                }
+                if (!operation) {
+                    return RootSelectionFailure::kNoPublicOperation;
+                }
+                selected = *operation;
+            }
             for (const auto& capability : advertisement.capabilities.enabledOperations) {
-                if (capability.operation == selection.operation && inputSize <= capability.maxInputSize) {
-                    budget = std::max(budget, std::min(limit, capability.maxResultSize));
+                if (capability.operation == selected->name && inputSize <= capability.maxInputSize) {
+                    budget = std::max(budget, std::min(maxResultSize, capability.maxResultSize));
                 }
             }
         }
     }
-    return budget;
+    if (budget == 0) {
+        return RootSelectionFailure::kCapacityUnsupported;
+    }
+    if (selected->inputEncoding != inputEncoding) {
+        return RootSelectionFailure::kEncodingMismatch;
+    }
+    return RootSelection{std::move(releases), {release->second, selected->name}, *selected, budget};
 }
 
 std::vector<PluginDefinition> NodeDirectory::ListPublicPluginPublications(NodeServiceTimePoint now) const

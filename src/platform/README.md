@@ -34,7 +34,9 @@ Plugins 许可覆盖接收、Job 等待和首块准备；输入移入 Job 后归
 原始正文直接构建并移动交付，无新增业务解析或格式转换；业务期限完整接收后起算。完整结果在预算内准备，使用标准 Content-Length 返回。
 读取租约与下载许可覆盖真实发送尾部，停止仍等待实际尾部，不能以 brpc 完成回调证明下载排空。
 
-Job 先查询根合同、预留结果空间，再冻结任务树并复核，最后入队。JobService 直接调用同域 TaskCoordinator。
+HTTP 通过 NodeService.PreparePublicRoot 在同一目录锁和时点冻结版本、选择公开合同及结果预算；
+PreparedRootCall 由 Platform 拥有，携带同一冻结映射、输入、操作与绝对期限。
+Job 预留结果空间后复核可变目录事实、接纳任务树，最后入队，不再重复 InspectRoot。JobService 直接调用同域 TaskCoordinator。
 合同查询明确返回完整操作、合同不存在或实例容量不支持；不预留槽位，也不把暂时忙碌解释为合同缺失。
 根/子任务共用目标绑定入口，统一建立 任务绑定、节点预留及 Compute 信用，预留都由任务 Binding 持有；
 准确执行退出与本地传输尾部均结束才释放，明确未启动证明可以收敛。

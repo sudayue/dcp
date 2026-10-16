@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -20,6 +21,24 @@
 #include "contracts/PluginContract.h"
 
 namespace dcp {
+
+/** @brief 控制端在根准备时冻结最高在线发布；整树共享，不属于插件公共合同。 */
+using PluginReleaseSnapshot = std::map<std::string, PluginRelease>;
+/** @brief 同一次目录读取准备的公开根选择；不持有槽位或执行权。 */
+struct RootSelection
+{
+    std::shared_ptr<const PluginReleaseSnapshot> releases;
+    PluginSelection selection;
+    PluginOperation operation;
+    std::size_t maxResultSize = 0;
+};
+enum class RootSelectionFailure
+{
+    kReleaseNotFound,
+    kNoPublicOperation,
+    kCapacityUnsupported,
+    kEncodingMismatch,
+};
 
 /** @brief Worker Probe 归一化结果 */
 struct NodeProbeResult

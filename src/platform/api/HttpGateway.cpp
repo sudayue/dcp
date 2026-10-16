@@ -21,7 +21,6 @@
 namespace dcp {
 namespace {
 using Json = nlohmann::json;
-using execution_contract::ExecutionCall;
 using execution_contract::ExecutionCode;
 using execution_contract::PayloadEncoding;
 
@@ -271,53 +270,41 @@ GatewayHttpResponse HttpGateway::InvokePlugin(GatewayHttpRequest& request)
     if (!request.inputEncoding) {
         return Error(400, "invalid_argument", "提交缺少输入编码");
     }
-    const auto& pluginId = request.route.pluginId;
-    ExecutionCall invocation;
-    invocation.frozenReleases = m_nodeService.FreezeReleases();
-    const auto release = invocation.frozenReleases->find(pluginId);
-    if (release == invocation.frozenReleases->end()) {
-        return Error(404, "not_found", "没有该插件的在线发布");
-    }
-    invocation.target = release->second;
-    const auto calculation = m_nodeService.PublicCalculation(invocation.target);
-    if (!calculation) {
-        return Error(400, "invalid_argument", "最高在线发布没有唯一的公开计算入口");
-    }
-    invocation.request.operation = calculation->name;
-    const PluginSelection selection{invocation.target, calculation->name};
-    const auto admission = m_nodeService.CheckAdmission(selection, request.body.size(), 1);
-    const auto* selected = std::get_if<PluginOperation>(&admission);
-    if (!selected) {
-        if (std::get<NodeAdmissionFailure>(admission) == NodeAdmissionFailure::kContractNotFound) {
-            return Error(404, "not_found", "最高在线发布没有请求的操作");
+    auto selection = m_nodeService.PreparePublicRoot(
+        request.route.pluginId, *request.inputEncoding, request.body.size(), m_maxResultSize
+    );
+    if (const auto* failure = std::get_if<RootSelectionFailure>(&selection)) {
+        switch (*failure) {
+            case RootSelectionFailure::kReleaseNotFound:
+                return Error(404, "not_found", "没有该插件的在线发布");
+            case RootSelectionFailure::kNoPublicOperation:
+                return Error(400, "invalid_argument", "最高在线发布没有唯一的公开计算入口");
+            case RootSelectionFailure::kCapacityUnsupported:
+                return Error(503, "resource_exhausted", "最高在线发布的操作未启用或不支持输入容量");
+            case RootSelectionFailure::kEncodingMismatch:
+                return Error(415, "unsupported_media_type", "Content-Type 与操作输入编码不匹配");
         }
-        return Error(503, "resource_exhausted", "最高在线发布的操作未启用或不支持输入容量");
     }
-    if (selected->visibility != PluginOperationVisibility::kPublic) {
-        return Error(404, "not_found", "根入口只允许公开操作");
-    }
-    const auto encoding = *request.inputEncoding;
-    if (selected->inputEncoding != encoding) {
-        return Error(415, "unsupported_media_type", "Content-Type 与操作输入编码不匹配");
-    }
-    invocation.maxResultSize = m_nodeService.PublicResultBudget(selection, request.body.size(), m_maxResultSize);
-    if (invocation.maxResultSize == 0) {
-        return Error(503, "resource_exhausted", "没有支持本次输入的结果容量");
-    }
+    PreparedRootCall prepared;
+    prepared.selected = std::get<RootSelection>(std::move(selection));
+    auto& invocation = prepared.invocation;
+    invocation.target = prepared.selected.selection.release;
+    invocation.maxResultSize = prepared.selected.maxResultSize;
     invocation.remainingTimeout = static_cast<std::uint64_t>(m_timeout.count());
-    invocation.request.requestId = GenerateUuidV4();
-    invocation.request.inputEncoding = encoding;
-    invocation.request.inputData = std::move(request.body);
-    return ExecuteInvocation(std::move(invocation), request);
+    invocation.request = {
+        GenerateUuidV4(), prepared.selected.selection.operation, *request.inputEncoding, std::move(request.body)
+    };
+    prepared.deadline = request.receivedAt + m_timeout;
+    return ExecuteInvocation(std::move(prepared), request);
 }
 
-GatewayHttpResponse HttpGateway::ExecuteInvocation(ExecutionCall invocation, GatewayHttpRequest& request)
+GatewayHttpResponse HttpGateway::ExecuteInvocation(PreparedRootCall prepared, GatewayHttpRequest& request)
 {
     if (request.stopRequested && request.stopRequested()) {
         return Error(503, "cancelled", "HTTP 请求已断连或正在停止，未接纳计算");
     }
-    const auto deadline = request.receivedAt + std::chrono::milliseconds(invocation.remainingTimeout);
-    const auto started = m_jobService.StartJob(std::move(invocation), deadline);
+    const auto deadline = prepared.deadline;
+    const auto started = m_jobService.StartJob(std::move(prepared));
     // StartJob 已接管正文或销毁接纳失败的输入；同步等待只占入口许可，不再重复预留正文。
     if (request.inputTransferred) {
         request.inputTransferred();

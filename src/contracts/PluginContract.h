@@ -6,8 +6,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <map>
-#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -79,8 +77,6 @@ struct PluginRelease
     std::string version;
     std::string packageDigest;
 };
-/** @brief 根接纳时冻结所有在线插件的最高发布，整棵任务树共享同一不可变值。 */
-using PluginReleaseSnapshot = std::map<std::string, PluginRelease>;
 
 /** @brief 已启用操作的实际输入输出上限；不能超出发布允许的实例上限。 */
 struct PluginOperationCapability

@@ -57,12 +57,9 @@ public:
         std::vector<TaskDependencyPolicy> dependencies = {}, TaskCoordinatorOptions options = {}
     );
     ~TaskCoordinator();
-    /** @brief 查询根合同及单个实际实例预算，不预留节点或任务树。 */
-    NodeAdmission InspectRoot(execution_contract::ExecutionCall& invocation) const;
-    /** @brief 根 Job 接纳时冻结发布、操作和期限；复核结果空间已预留的输出合同。 */
+    /** @brief 结果空间预留后，复核可变目录事实并接纳准备时的冻结任务树。 */
     std::optional<execution_contract::ExecutionOutcome> AdmitRoot(
-        const std::string& jobId, execution_contract::ExecutionCall& invocation, TaskTimePoint deadline,
-        std::optional<PayloadEncoding> expectedOutputEncoding = std::nullopt
+        const std::string& jobId, const PreparedRootCall& prepared
     );
     /** @brief 由 Job 的唯一终态通知封口；不表示实际执行和 RPC 已退出。 */
     void FinishRoot(const std::string& jobId);

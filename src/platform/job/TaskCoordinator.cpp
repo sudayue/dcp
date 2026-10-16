@@ -181,13 +181,13 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
         std::size_t activeCalls = 0;
         bool finished = false;
 
-        Root(
-            const std::string& id, const execution_contract::ExecutionCall& invocation,
-            const PluginOperation& operation, TaskTimePoint expiry
-        )
+        Root(const std::string& id, const PreparedRootCall& prepared)
             : rootTaskId(id)
-            , tree(id, invocation.target, {operation.name, operation.kind}, invocation.frozenReleases, expiry)
-            , deadline(expiry)
+            , tree(
+                  id, prepared.invocation.target, {prepared.selected.operation.name, prepared.selected.operation.kind},
+                  prepared.selected.releases, prepared.deadline
+              )
+            , deadline(prepared.deadline)
         {
         }
 
@@ -520,37 +520,20 @@ TaskCoordinator::TaskCoordinator(
 
 TaskCoordinator::~TaskCoordinator() = default;
 
-NodeAdmission TaskCoordinator::InspectRoot(execution_contract::ExecutionCall& invocation) const
+std::optional<ExecutionOutcome> TaskCoordinator::AdmitRoot(const std::string& jobId, const PreparedRootCall& prepared)
 {
-    if (!invocation.frozenReleases) {
-        invocation.frozenReleases = m_impl->nodes.FreezeReleases();
-    }
-    const auto release = invocation.frozenReleases->find(invocation.target.pluginId);
-    if (release == invocation.frozenReleases->end() ||
-        (!invocation.target.version.empty() && invocation.target != release->second)) {
-        return NodeAdmissionFailure::kContractNotFound;
-    }
-    invocation.target = release->second;
-    return m_impl->nodes.CheckAdmission(
-        dcp::PluginSelection{invocation.target, invocation.request.operation}, invocation.request.inputData.size(),
-        invocation.maxResultSize
-    );
-}
-
-std::optional<ExecutionOutcome> TaskCoordinator::AdmitRoot(
-    const std::string& jobId, execution_contract::ExecutionCall& invocation, TaskTimePoint deadline,
-    std::optional<PayloadEncoding> expectedOutputEncoding
-)
-{
-    if (!invocation.frozenReleases && std::holds_alternative<NodeAdmissionFailure>(InspectRoot(invocation))) {
-        return ExecutionOutcome::Rejected(ExecutionCode::kNotFound, "没有可冻结的最高在线发布");
+    const auto& invocation = prepared.invocation;
+    const auto& frozen = *prepared.selected.releases;
+    const auto release = frozen.find(invocation.target.pluginId);
+    if (release == frozen.end() || release->second != invocation.target) {
+        return ExecutionOutcome::Rejected(ExecutionCode::kNotFound, "根调用不属于准备时冻结的最高在线发布");
     }
     const auto selection = dcp::PluginSelection{invocation.target, invocation.request.operation};
     // Job 预留与任务树冻结之间目录可能变化，仍通过精确索引复核，不复制全目录。
     const auto admission =
         m_impl->nodes.CheckAdmission(selection, invocation.request.inputData.size(), invocation.maxResultSize);
     const auto* operation = std::get_if<PluginOperation>(&admission);
-    if (!operation || (expectedOutputEncoding && operation->outputEncoding != *expectedOutputEncoding)) {
+    if (!operation || !(*operation == prepared.selected.operation)) {
         return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "根任务容量或已预留的输出合同发生变化");
     }
     if (invocation.request.inputEncoding != operation->inputEncoding) {
@@ -559,7 +542,7 @@ std::optional<ExecutionOutcome> TaskCoordinator::AdmitRoot(
     if (operation->visibility != PluginOperationVisibility::kPublic) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "根任务只允许公开操作且不能携带作用域");
     }
-    auto root = std::make_shared<Impl::Root>(jobId, invocation, *operation, deadline);
+    auto root = std::make_shared<Impl::Root>(jobId, prepared);
     std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
     if (m_impl->closed || m_impl->roots.size() >= m_impl->options.maxRootTrees ||
         m_impl->taskRecords >= m_impl->options.maxTaskRecords || m_impl->taskRoots.count(jobId) != 0 ||

@@ -23,6 +23,7 @@
 #include "support/NativeTaskTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
 #include "support/PluginCapabilitiesTestSupport.h"
+#include "support/RootCallTestSupport.h"
 #include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskInvocationClient.h"
@@ -147,7 +148,7 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
     root.request = {GenerateUuidV4(), "parent", schema, ""};
     const auto rootId = GenerateUuidV4();
     const auto deadline = std::chrono::steady_clock::now() + 3s;
-    ASSERT_FALSE(tasks.AdmitRoot(rootId, root, deadline));
+    ASSERT_FALSE(tasks.AdmitRoot(rootId, test::PrepareRootCall(nodes, root, deadline)));
     tasks.ExecuteRoot(rootId, std::move(root), deadline, {}, [](TaskOutcome) {});
     ASSERT_TRUE(parentDone);
 
@@ -166,7 +167,7 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
     );
     ASSERT_TRUE(nodeTasks.Start());
     const execution_contract::ExecutionAuthorization parentMetadata{
-        dcp::PluginOperationRef{parent.target.pluginId, parent.request.operation},
+        dcp::PluginSelection{parent.target, parent.request.operation},
         parent.binding,
         parent.request.requestId,
         2000,
@@ -270,7 +271,7 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
     );
     const std::string body(payload::kChunkBytes + 77, 'x');
     const execution_contract::ChildCallMetadata child{
-        {{definition.release, "child"}, GenerateUuidV4(), body.size(), 2000, 4 * payload::kChunkBytes, schema},
+        {{definition.release.pluginId, "child"}, GenerateUuidV4(), body.size(), 2000, 4 * payload::kChunkBytes, schema},
         parent.binding.taskId,
         nodeId,
         pluginId,

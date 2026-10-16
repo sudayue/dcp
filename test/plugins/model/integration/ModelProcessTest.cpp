@@ -48,6 +48,7 @@
 #include "support/InvocationTestSupport.h"
 #include "support/PluginCapabilitiesTestSupport.h"
 #include "support/PortUtils.h"
+#include "support/RootCallTestSupport.h"
 #include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskInvocationClient.h"
@@ -352,15 +353,9 @@ public:
     ExecutionOutcome Execute(BoundExecution invocation)
     {
         auto call = test::Call(std::move(invocation));
-        const auto admission = m_tasks->InspectRoot(call);
-        if (const auto* failure = std::get_if<NodeAdmissionFailure>(&admission)) {
-            const auto code = *failure == NodeAdmissionFailure::kContractNotFound ? ExecutionCode::kNotFound
-                                                                                  : ExecutionCode::kUnavailable;
-            return ExecutionOutcome::Failed(code, "测试控制节点没有支持本次合同和预算的实例");
-        }
         const auto rootId = GenerateUuidV4();
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(call.remainingTimeout);
-        if (auto failure = m_tasks->AdmitRoot(rootId, call, deadline)) {
+        if (auto failure = m_tasks->AdmitRoot(rootId, test::PrepareRootCall(m_workers, call, deadline))) {
             return std::move(*failure);
         }
         auto promise = std::make_shared<std::promise<ExecutionOutcome>>();

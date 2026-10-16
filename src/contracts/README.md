@@ -23,7 +23,8 @@ ValueFormat 同时维护 1～128 字节、ASCII 33～126 的调用关联 ID，�
 PluginOperation 唯一维护 inputEncoding/outputEncoding，缺失与未知编码拒绝；Payload 不拥有编码。
 operation.kind 选择 Compute/Workflow，visibility 约束根入口与内部子调用，实例 enabledOperations 单独维护实际启用能力。
 Public 可由根入口或子调用访问；Internal 需有效 Workflow 父任务，跨插件还须声明依赖，不能用启用列表替代该边界。
-PluginSelection 只保存发布与操作，PluginReleaseSnapshot 是根接纳时冻结的最高在线发布映射，整树共享。
+PluginSelection 只保存完整发布与操作。最高在线发布的冻结映射及 PreparedRootCall 属于 Platform，
+公共调用不携带任务树策略；HTTP 准备到树接纳使用同一份映射。
 
 ExecutionRequest 只含 requestId、operation、inputEncoding 和 inputData，供已选择的正式执行使用。
 PluginOperationRef 表达逻辑插件与操作；ChildRequestMetadata 使用该引用和可选输入编码，CallMetadata 使用精确 PluginSelection。

@@ -174,8 +174,10 @@ std::optional<JobRecord> JobService::CancelJob(const std::string& jobId, Executi
     return m_jobRegistry.FindJob(jobId);
 }
 
-JobStartResult JobService::StartJob(ExecutionCall invocation, JobTimePoint deadline)
+JobStartResult JobService::StartJob(PreparedRootCall prepared)
 {
+    auto& invocation = prepared.invocation;
+    const auto deadline = prepared.deadline;
     if (invocation.request.inputData.size() > m_options.maxPayloadSize || deadline <= JobTimePoint::clock::now()) {
         return {
             JobStartCode::kInvalidArgument,
@@ -190,40 +192,7 @@ JobStartResult JobService::StartJob(ExecutionCall invocation, JobTimePoint deadl
             return {JobStartCode::kUnavailable, "Job 服务尚未启动或正在停止", {}, std::chrono::milliseconds::zero()};
         }
     }
-    const auto admission = m_coordinator.InspectRoot(invocation);
-    if (const auto* failure = std::get_if<NodeAdmissionFailure>(&admission)) {
-        switch (*failure) {
-            case NodeAdmissionFailure::kContractNotFound:
-                return {
-                    JobStartCode::kNotFound,
-                    "没有匹配精确发布与操作合同的在线实现",
-                    {},
-                    std::chrono::milliseconds::zero()
-                };
-            case NodeAdmissionFailure::kOperationDisabled:
-                return {
-                    JobStartCode::kInvalidArgument, "当前没有实例启用所请求操作", {}, std::chrono::milliseconds::zero()
-                };
-            case NodeAdmissionFailure::kBudgetUnsupported:
-            case NodeAdmissionFailure::kCapacityUnsupported:
-                return {
-                    JobStartCode::kInvalidArgument,
-                    "没有单个插件容量配置支持本次输入与结果预算",
-                    {},
-                    std::chrono::milliseconds::zero()
-                };
-        }
-    }
-    const auto& operation = std::get<PluginOperation>(admission);
-    if (operation.visibility != PluginOperationVisibility::kPublic) {
-        return {
-            JobStartCode::kInvalidArgument,
-            "内部操作只能由有效 Workflow taskId 调用",
-            {},
-            std::chrono::milliseconds::zero()
-        };
-    }
-    const auto& outputEncoding = operation.outputEncoding;
+    const auto outputEncoding = prepared.selected.operation.outputEncoding;
     constexpr std::size_t kMaxIdAttempts = 3;
     for (std::size_t attempt = 0; attempt < kMaxIdAttempts; ++attempt) {
         const auto jobId = m_jobIdGenerator();
@@ -250,10 +219,10 @@ JobStartResult JobService::StartJob(ExecutionCall invocation, JobTimePoint deadl
         AdmissionGuard pendingAdmission(m_jobRegistry, jobId);
         {
             try {
-                if (auto failure = m_coordinator.AdmitRoot(jobId, invocation, deadline, outputEncoding)) {
+                if (auto failure = m_coordinator.AdmitRoot(jobId, prepared)) {
                     return {
-                        failure->Code() == ExecutionCode::kUnavailable ? JobStartCode::kUnavailable
-                                                                       : JobStartCode::kInvalidArgument,
+                        failure->Code() == ExecutionCode::kNotFound ? JobStartCode::kNotFound
+                                                                    : JobStartCode::kUnavailable,
                         failure->message,
                         {},
                         std::chrono::milliseconds::zero()

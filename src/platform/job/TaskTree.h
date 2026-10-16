@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "contracts/ExecutionContract.h"
+#include "node/NodeTypes.h"
 
 namespace dcp::platform {
 using TaskTimePoint = std::chrono::steady_clock::time_point;

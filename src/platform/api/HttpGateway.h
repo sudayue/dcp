@@ -60,7 +60,7 @@ private:
     /** @brief 汇总各模块的只读运维指标；未装配查询时返回零值或 false，不参与调度。 */
     GatewayHttpResponse GetMetrics();
     GatewayHttpResponse InvokePlugin(GatewayHttpRequest& request);
-    GatewayHttpResponse ExecuteInvocation(execution_contract::ExecutionCall invocation, GatewayHttpRequest& request);
+    GatewayHttpResponse ExecuteInvocation(PreparedRootCall prepared, GatewayHttpRequest& request);
     GatewayHttpResponse ReadResult(const JobRecord& record);
     GatewayHttpResponse ListPlugins(const std::string& pluginId);
     NodeService& m_nodeService;

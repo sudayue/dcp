@@ -49,7 +49,6 @@ struct ExecutionCall
     ExecutionRequest request;
     std::uint64_t remainingTimeout = 120000;       ///< 剩余调用期限，毫秒。
     std::size_t maxResultSize = 64 * 1024 * 1024;  ///< 成功正文上限，字节。
-    std::shared_ptr<const PluginReleaseSnapshot> frozenReleases;
 };
 /** @brief 控制端冻结的完整执行绑定；线上请求必须包含全部身份。 */
 struct ExecutionBinding

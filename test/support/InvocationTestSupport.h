@@ -30,7 +30,7 @@ inline execution_contract::ExecutionRequest CloneRequest(const execution_contrac
 template <typename TInvocation>
 execution_contract::ExecutionCall Call(TInvocation value)
 {
-    return {std::move(value.target), std::move(value.request), value.remainingTimeout, value.maxResultSize, {}};
+    return {std::move(value.target), std::move(value.request), value.remainingTimeout, value.maxResultSize};
 }
 struct ChildInput
 {

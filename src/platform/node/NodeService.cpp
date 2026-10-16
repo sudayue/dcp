@@ -193,17 +193,14 @@ std::shared_ptr<const PluginReleaseSnapshot> NodeService::FreezeReleases() const
     return m_owner->directory.FreezeReleases(m_options.clockNow());
 }
 
-std::optional<PluginOperation> NodeService::PublicCalculation(const PluginRelease& release) const
+std::variant<RootSelection, RootSelectionFailure> NodeService::PreparePublicRoot(
+    const std::string& pluginId, PayloadEncoding inputEncoding, std::size_t inputSize, std::size_t maxResultSize
+) const
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
-    return m_owner->directory.PublicCalculation(release, m_options.clockNow());
-}
-
-std::size_t NodeService::PublicResultBudget(const PluginSelection& selection, std::size_t inputSize, std::size_t limit)
-    const
-{
-    std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
-    return m_owner->directory.PublicResultBudget(selection, inputSize, limit, m_options.clockNow());
+    return m_owner->directory.PreparePublicRoot(
+        pluginId, inputEncoding, inputSize, maxResultSize, m_options.clockNow()
+    );
 }
 
 bool NodeService::InvalidateSession(const NodeDispatchTarget& target)
