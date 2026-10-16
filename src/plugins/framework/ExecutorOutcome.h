@@ -25,25 +25,26 @@ struct ExecutorOutcome
     {
         return {ExecutorSuccess{std::move(bytes)}, std::move(message)};
     }
-    static ExecutorOutcome Failed(execution_contract::ExecutionCode code, std::string message)
-    {
-        return Failed(code, std::move(message), {});
-    }
     static ExecutorOutcome Failed(
-        execution_contract::ExecutionCode code, std::string message, std::string diagnostics,
+        execution_contract::ExecutionCode code, std::string message, std::string diagnostics = {},
         std::optional<int> externalCode = std::nullopt, bool executionMayContinue = false
     )
     {
-        auto failure = execution_contract::ExecutionOutcome::Failed(
-            code, std::move(message), std::move(diagnostics), externalCode, executionMayContinue
-        );
-        return {std::get<execution_contract::ExecutionFailure>(std::move(failure.value)), std::move(failure.message)};
+        const auto fact = executionMayContinue ? execution_contract::ExecutionFact::kMayContinue
+                                               : execution_contract::ExecutionFact::kUnspecified;
+        return {
+            execution_contract::ExecutionFailure::Create(code, std::move(diagnostics), externalCode, fact),
+            std::move(message)
+        };
     }
     static ExecutorOutcome Rejected(execution_contract::ExecutionCode code, std::string message)
     {
-        auto result = Failed(code, std::move(message));
-        result.ConfirmNotStarted();
-        return result;
+        return {
+            execution_contract::ExecutionFailure::Create(
+                code, {}, std::nullopt, execution_contract::ExecutionFact::kNotStarted
+            ),
+            std::move(message)
+        };
     }
     bool IsSucceeded() const noexcept { return std::holds_alternative<ExecutorSuccess>(value); }
     execution_contract::ExecutionCode Code() const noexcept
@@ -55,11 +56,11 @@ struct ExecutorOutcome
     }
     void ConfirmNotStarted()
     {
-        auto& failure = std::get<execution_contract::ExecutionFailure>(value);
-        if (failure.fact == execution_contract::ExecutionFact::kMayContinue) {
-            throw std::invalid_argument("未执行证明与继续执行事实冲突");
+        auto* failure = std::get_if<execution_contract::ExecutionFailure>(&value);
+        if (!failure) {
+            throw std::invalid_argument("成功结果不能证明未启动");
         }
-        failure.fact = execution_contract::ExecutionFact::kNotStarted;
+        failure->ConfirmNotStarted();
     }
     bool WasNotStarted() const noexcept
     {

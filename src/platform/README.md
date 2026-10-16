@@ -115,3 +115,6 @@ HTTP 运维视图由 application 组合任务、载荷、结果及投影的独�
 插件登记直接移动 PluginInstanceAdvertisement，经 PluginService/PluginDirectory 到 PluginCatalog。
 Catalog 校验完整原声明后应用平台输入上限，并在同一同步边界维护幂等、冲突和退役信用；
 NodeDirectory 在新的完整节点报告入口校验广告及报告关系，投影始终只消费事实。
+
+执行角色完整绑定只在服务登记边界检查实际适配器，后续启动使用同一固定装配；不另存 controlBound 派生标记。
+返回通知、结果确认和真实退出仍独立维护；未覆盖所有外部变化的有界复核等待继续保留。

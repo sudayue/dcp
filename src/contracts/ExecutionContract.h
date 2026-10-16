@@ -171,6 +171,13 @@ struct ExecutionFailure
     std::string diagnostics;
     std::optional<int> externalCode = std::nullopt;
     ExecutionFact fact = ExecutionFact::kUnspecified;
+    /** @brief 建立失败分支；成功码或未知执行事实抛出 std::invalid_argument。 */
+    static ExecutionFailure Create(
+        ExecutionCode code, std::string diagnostics = {}, std::optional<int> externalCode = std::nullopt,
+        ExecutionFact fact = ExecutionFact::kUnspecified
+    );
+    /** @brief 确认未启动，不能覆盖可能继续的事实。 */
+    void ConfirmNotStarted();
 };
 /** @brief 成功/失败由互斥值分支表达；共同说明及对应分支字段直接读取。 */
 struct ExecutionOutcome
@@ -182,11 +189,9 @@ struct ExecutionOutcome
     static ExecutionOutcome Succeeded(
         PayloadEncoding resultEncoding, std::string resultData, std::string message, ExecutionReceipt receipt
     );
-    /** @brief 建立失败值；code 为 kSucceeded 时抛出 std::invalid_argument。 */
-    static ExecutionOutcome Failed(ExecutionCode code, std::string message);
     /** @brief 建立带诊断与外部码的失败值；可能继续只报告事实，不证明真实退出。 */
     static ExecutionOutcome Failed(
-        ExecutionCode code, std::string message, std::string diagnostics,
+        ExecutionCode code, std::string message, std::string diagnostics = {},
         std::optional<int> externalCode = std::nullopt, bool executionMayContinue = false
     );
     /** @brief 可信适配层尚未发送执行时拒绝；保留失败码及未启动证明。 */
@@ -278,18 +283,20 @@ struct TaskReport
         std::optional<int> externalCode = std::nullopt, bool executionMayContinue = false
     )
     {
-        auto checked = execution_contract::ExecutionOutcome::Failed(
-            code, std::move(message), std::move(diagnostics), externalCode, executionMayContinue
-        );
-        return {std::get<execution_contract::ExecutionFailure>(std::move(checked.value)), std::move(checked.message)};
+        const auto fact = executionMayContinue ? execution_contract::ExecutionFact::kMayContinue
+                                               : execution_contract::ExecutionFact::kUnspecified;
+        return {
+            execution_contract::ExecutionFailure::Create(code, std::move(diagnostics), externalCode, fact),
+            std::move(message)
+        };
     }
     void ConfirmNotStarted()
     {
         auto* failure = std::get_if<execution_contract::ExecutionFailure>(&value);
-        if (!failure || ExecutionMayContinue()) {
+        if (!failure) {
             throw std::invalid_argument("已交付或可能继续的任务不能证明未启动");
         }
-        failure->fact = execution_contract::ExecutionFact::kNotStarted;
+        failure->ConfirmNotStarted();
     }
     std::variant<TaskDelivered, execution_contract::ExecutionFailure> value = execution_contract::ExecutionFailure{};
     std::string message;

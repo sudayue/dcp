@@ -70,14 +70,10 @@ void TaskInvocationRpcSupport::Confirm(
         if (!failure && metadata) {
             response->set_remaining_timeout(metadata->remainingTimeout);
         } else if (failure) {
-            task::v10::DeliveryOutcome encoded;
-            protocol::v10::WriteTaskReport(
-                {}, {}, {}, {},
-                {std::get<execution_contract::ExecutionFailure>(std::move(failure->value)), std::move(failure->message)
-                },
-                &encoded
+            protocol::v10::WriteExecutionError(
+                std::get<execution_contract::ExecutionFailure>(failure->value), std::move(failure->message),
+                response->mutable_error()
             );
-            *response->mutable_error() = encoded.error();
         }
     } catch (...) {
         if (controller) {

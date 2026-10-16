@@ -145,14 +145,6 @@ void ExecutionRuntime::ConfigureControl(ExecutionControlPorts ports)
             return m_executionRpc.ConnectInput(taskId, pluginId, controller);
         }
     );
-    m_controlBound = true;
-}
-
-void ExecutionRuntime::RequireBound() const
-{
-    if (!m_controlBound) {
-        throw std::logic_error("执行能力尚未完成控制端绑定");
-    }
 }
 
 PluginInvocationRpc& ExecutionRuntime::TaskTransport() noexcept
@@ -162,7 +154,9 @@ PluginInvocationRpc& ExecutionRuntime::TaskTransport() noexcept
 
 void ExecutionRuntime::RegisterServices(brpc::Server& server, bool registerSharedTaskServices)
 {
-    RequireBound();
+    if (!m_childRpc) {
+        throw std::logic_error("执行能力必须先完成控制绑定");
+    }
     if (server.AddService(&m_registrationRpc, brpc::SERVER_DOESNT_OWN_SERVICE) != 0 ||
         !m_executionRpc.RegisterServices(server)) {
         throw std::runtime_error("Platform 执行服务注册失败");
@@ -174,7 +168,6 @@ void ExecutionRuntime::RegisterServices(brpc::Server& server, bool registerShare
 
 void ExecutionRuntime::StartPlugins()
 {
-    RequireBound();
     if (!m_pluginService.Start()) {
         throw std::runtime_error("Platform 插件目录启动失败");
     }
@@ -182,7 +175,6 @@ void ExecutionRuntime::StartPlugins()
 
 void ExecutionRuntime::StartTasks()
 {
-    RequireBound();
     if (!m_tasks.Start()) {
         throw std::runtime_error("Platform 执行能力启动失败");
     }
@@ -195,7 +187,6 @@ void ExecutionRuntime::SetReady()
 
 void ExecutionRuntime::StartSession()
 {
-    RequireBound();
     if (!m_nodeSession->Start([service = &m_pluginService] { return service->InstanceAdvertisements(); })) {
         throw std::runtime_error("Platform 节点会话登记失败");
     }

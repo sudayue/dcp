@@ -74,12 +74,10 @@ private:
     struct RemoteControl;
     PluginServiceOptions MakeServiceOptions();
     void ConfigureControl(ExecutionControlPorts ports);
-    void RequireBound() const;
 
     const std::string m_instanceId;
     const NodeSessionOptions m_sessionOptions;
     const std::size_t m_maxInputSize;
-    bool m_controlBound = false;
     ExecutionControlChannels m_controlChannels;
     PluginDirectory m_plugins;
     // 会话及代理先于其借用者声明，析构时晚于插件服务和任务服务释放。

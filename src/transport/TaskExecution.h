@@ -49,12 +49,7 @@ struct TaskOutcome
         execution_contract::ExecutionFact fact = execution_contract::ExecutionFact::kMayContinue
     )
     {
-        auto checked = execution_contract::ExecutionOutcome::Failed(
-            code, {}, {}, std::nullopt, fact == execution_contract::ExecutionFact::kMayContinue
-        );
-        auto failure = std::get<execution_contract::ExecutionFailure>(std::move(checked.value));
-        failure.fact = fact;
-        return {std::move(failure), std::move(message)};
+        return {execution_contract::ExecutionFailure::Create(code, {}, std::nullopt, fact), std::move(message)};
     }
     bool WasNotStarted() const noexcept
     {
@@ -69,10 +64,10 @@ struct TaskOutcome
     void ConfirmNotStarted()
     {
         auto* failure = std::get_if<execution_contract::ExecutionFailure>(&value);
-        if (!failure || ExecutionMayContinue()) {
+        if (!failure) {
             throw std::invalid_argument("成功或可能继续的任务不能证明未启动");
         }
-        failure->fact = execution_contract::ExecutionFact::kNotStarted;
+        failure->ConfirmNotStarted();
     }
     bool IsSucceeded() const noexcept { return std::holds_alternative<TaskSuccess>(value); }
     execution_contract::ExecutionCode Code() const noexcept

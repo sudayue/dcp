@@ -465,16 +465,15 @@ std::variant<TaskStreamContract, TaskReport> TaskInvocationClient::OpenChildStre
             );
         }
         if (call.response.has_error()) {
-            task::v10::DeliveryOutcome encoded;
-
-            encoded.set_request_id(metadata.call.requestId);
-            *encoded.mutable_error() = call.response.error();
-            auto failure = protocol::v10::ReadTaskReport(
-                std::move(encoded), metadata.call.requestId, {}, {}, metadata.call.maxResultSize
-            );
-            return TaskReport{
-                std::get<execution_contract::ExecutionFailure>(std::move(failure.value)), std::move(failure.message)
-            };
+            execution_contract::ExecutionFailure failure;
+            std::string message;
+            if (!protocol::v10::ReadExecutionError(call.response.error(), failure, message)) {
+                return rejected(
+                    ExecutionCode::kInstanceMismatch, "子调用握手错误分支非法",
+                    execution_contract::ExecutionFact::kMayContinue
+                );
+            }
+            return TaskReport{std::move(failure), std::move(message)};
         }
         const auto& selected = call.response.selected();
         const auto outputEncoding = protocol::v10::ReadPayloadEncoding(selected.output_encoding());

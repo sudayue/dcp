@@ -41,3 +41,7 @@ maxQueued 仍表示任务数量，与 maxQueuedSize 的排队输入容量分别�
 所有值仍属于单一 dcp_execution_contract 目标，不依赖 payload、transport 或宿主实现。
 公共 Proto 在 protocol 按登记、任务执行、生命周期和 Workflow 独立生成 RPC v10；Codec 属于 transport，生成头不传播到插件作者接口。
 不新增可安装 C++ SDK，不保留旧头文件或兼容别名。
+
+ExecutionFailure::Create 与 ConfirmNotStarted 集中维护失败码/执行事实的构造和冲突规则。
+ExecutionOutcome、TaskReport、transport 的 TaskOutcome 和 framework 的 ExecutorOutcome 直接组合该失败值，
+各自保留成功正文/交付元数据的所有权，不能互相冒充。RPC 错误直接读写 ExecutionError。

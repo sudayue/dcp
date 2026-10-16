@@ -17,6 +17,7 @@
 #include "contracts/ExecutionContract.h"
 
 namespace {
+using dcp::execution_contract::ExecutionFact;
 using dcp::execution_contract::ExecutionFailure;
 using dcp::execution_contract::ExecutionSuccess;
 
@@ -128,6 +129,23 @@ TEST(ExecutionContract, FormalSuccessRejectsUnspecifiedEncoding)
     EXPECT_THROW(
         ExecutionOutcome::Succeeded(dcp::PayloadEncoding::kUnspecified, "", "", receipt), std::invalid_argument
     );
+}
+
+TEST(ExecutionContractTest, FailureConstructionPreservesDiagnosticsAndRejectsConflictingFacts)
+{
+    auto failure = ExecutionFailure::Create(ExecutionCode::kExecutionFailed, "诊断", 42, ExecutionFact::kMayContinue);
+    EXPECT_EQ(failure.diagnostics, "诊断");
+    EXPECT_EQ(failure.externalCode, 42);
+    EXPECT_THROW(failure.ConfirmNotStarted(), std::invalid_argument);
+    EXPECT_EQ(failure.fact, ExecutionFact::kMayContinue);
+    EXPECT_THROW(ExecutionFailure::Create(ExecutionCode::kSucceeded), std::invalid_argument);
+    EXPECT_THROW(
+        ExecutionFailure::Create(ExecutionCode::kInternal, {}, std::nullopt, static_cast<ExecutionFact>(999)),
+        std::invalid_argument
+    );
+    auto rejected = ExecutionFailure::Create(ExecutionCode::kCancelled);
+    rejected.ConfirmNotStarted();
+    EXPECT_EQ(rejected.fact, ExecutionFact::kNotStarted);
 }
 
 }  // namespace

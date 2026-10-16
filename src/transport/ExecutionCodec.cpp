@@ -59,7 +59,7 @@ std::string LimitMessage(std::string message)
     return message;
 }
 
-execution::v10::ExecutionError::Code ToCode(ExecutionCode code) noexcept
+execution::v10::ExecutionError::Code ToCode(ExecutionCode code)
 {
     using Error = execution::v10::ExecutionError;
     switch (code) {
@@ -88,7 +88,7 @@ execution::v10::ExecutionError::Code ToCode(ExecutionCode code) noexcept
         case ExecutionCode::kInternal:
             return Error::INTERNAL;
     }
-    return Error::INTERNAL;
+    throw std::invalid_argument("执行状态码无效");
 }
 
 std::optional<ExecutionCode> ReadCode(execution::v10::ExecutionError::Code code) noexcept
@@ -151,7 +151,7 @@ std::optional<ExecutionCode> ReadExecutionCode(execution::v10::ExecutionError::C
 
 void WriteExecutionError(const ExecutionFailure& failure, std::string message, execution::v10::ExecutionError* output)
 {
-    if (failure.code == ExecutionCode::kSucceeded || ReadCode(ToCode(failure.code)) != failure.code) {
+    if (failure.code == ExecutionCode::kSucceeded) {
         throw std::invalid_argument("错误分支必须使用合法失败码");
     }
     execution::v10::ExecutionError::Fact fact;
@@ -168,8 +168,9 @@ void WriteExecutionError(const ExecutionFailure& failure, std::string message, e
         default:
             throw std::invalid_argument("错误执行事实非法");
     }
+    const auto code = ToCode(failure.code);
     output->Clear();
-    output->set_code(ToCode(failure.code));
+    output->set_code(code);
     output->set_message(LimitMessage(std::move(message)));
     output->set_fact(fact);
     if (failure.externalCode) {
@@ -527,17 +528,13 @@ void WriteCallHeader(const execution_contract::CallMetadata& call, task::v10::Ca
     output->set_max_result_size(call.maxResultSize);
 }
 std::optional<execution_contract::CallMetadata> ReadCallHeader(
-    const task::v10::CallHeader& input, std::size_t maxSize, std::string& error, bool selecting = false
+    const task::v10::CallHeader& input, std::size_t maxSize, std::string& error
 )
 {
     auto schema = ReadPayloadEncoding(input.input_encoding());
     PluginRelease release{input.target().plugin_id(), input.target().exact_version(), input.target().package_digest()};
-    const bool logicalTarget =
-        selecting && IsValidIdentifier(release.pluginId) && release.version.empty() && release.packageDigest.empty();
-    const bool pendingEncoding = selecting && input.input_encoding() == execution::v10::PAYLOAD_ENCODING_UNSPECIFIED;
-    if ((!schema && !pendingEncoding) || (!logicalTarget && ValidatePluginRelease(release)) ||
-        !IsValidIdentifier(input.target().operation()) || !IsValidRequestId(input.request_id()) ||
-        input.input_size() > maxSize || input.max_result_size() == 0 ||
+    if (!schema || ValidatePluginRelease(release) || !IsValidIdentifier(input.target().operation()) ||
+        !IsValidRequestId(input.request_id()) || input.input_size() > maxSize || input.max_result_size() == 0 ||
         input.max_result_size() > std::numeric_limits<std::size_t>::max() || input.remaining_timeout() == 0 ||
         input.remaining_timeout() > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
         error = "流调用的合同、关联、长度或预算非法";
@@ -546,7 +543,7 @@ std::optional<execution_contract::CallMetadata> ReadCallHeader(
     return execution_contract::CallMetadata{
         {std::move(release), input.target().operation()},  input.request_id(),
         static_cast<std::size_t>(input.input_size()),      input.remaining_timeout(),
-        static_cast<std::size_t>(input.max_result_size()), schema.value_or(PayloadEncoding::kUnspecified)
+        static_cast<std::size_t>(input.max_result_size()), *schema
     };
 }
 }  // namespace

@@ -103,13 +103,10 @@ void PluginInvocationRpc::InvokeChildStream(
                 return;
             }
         }
-        task::v10::DeliveryOutcome encoded;
-        protocol::v10::WriteTaskReport(
-            "", {}, {}, {},
-            {std::get<execution_contract::ExecutionFailure>(std::move(report.value)), std::move(report.message)},
-            &encoded
+        protocol::v10::WriteExecutionError(
+            std::get<execution_contract::ExecutionFailure>(report.value), std::move(report.message),
+            response->mutable_error()
         );
-        *response->mutable_error() = std::move(*encoded.mutable_error());
     };
     try {
         auto* transport = dynamic_cast<brpc::Controller*>(controller);
@@ -211,13 +208,10 @@ void PluginInvocationRpc::FetchTask(
 
     response->set_node_instance_id(m_nodeInstanceId);
     const auto fail = [&](execution_contract::ExecutionOutcome failure) {
-        task::v10::DeliveryOutcome encoded;
-        protocol::v10::WriteTaskReport(
-            "", {}, {}, {},
-            {std::get<execution_contract::ExecutionFailure>(std::move(failure.value)), std::move(failure.message)},
-            &encoded
+        protocol::v10::WriteExecutionError(
+            std::get<execution_contract::ExecutionFailure>(failure.value), std::move(failure.message),
+            response->mutable_error()
         );
-        *response->mutable_error() = encoded.error();
     };
     if (!request || !IsValidUuid(request->plugin_instance_id()) || !IsValidUuid(request->fetch_id()) ||
         request->wait_timeout() == 0 || request->wait_timeout() > 30000 ||

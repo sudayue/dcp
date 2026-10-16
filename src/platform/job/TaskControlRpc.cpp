@@ -78,13 +78,10 @@ void TaskControlRpc::InvokeChildStream(
                 return;
             }
         }
-        task::v10::DeliveryOutcome encoded;
-        protocol::v10::WriteTaskReport(
-            "", {}, {}, {},
-            {std::get<execution_contract::ExecutionFailure>(std::move(report.value)), std::move(report.message)},
-            &encoded
+        protocol::v10::WriteExecutionError(
+            std::get<execution_contract::ExecutionFailure>(report.value), std::move(report.message),
+            response->mutable_error()
         );
-        *response->mutable_error() = std::move(*encoded.mutable_error());
     };
     try {
         auto* transport = dynamic_cast<brpc::Controller*>(controller);

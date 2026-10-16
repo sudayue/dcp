@@ -387,4 +387,14 @@ TEST(ExecutionCodecTest, StateQueriesDistinguishUnknownErrorsAndMalformedRespons
     EXPECT_FALSE(protocol::v10::ReadExecutionStateResponse(response, taskId, error));
 }
 }  // namespace
+TEST(ExecutionCodecTest, ErrorWriterRejectsUnknownCodeWithoutEnumRoundTrip)
+{
+    execution::v10::ExecutionError wire;
+    execution_contract::ExecutionFailure invalid;
+    invalid.code = static_cast<execution_contract::ExecutionCode>(999);
+    EXPECT_THROW(protocol::v10::WriteExecutionError(invalid, "错误", &wire), std::invalid_argument);
+    invalid.code = execution_contract::ExecutionCode::kSucceeded;
+    EXPECT_THROW(protocol::v10::WriteExecutionError(invalid, "错误", &wire), std::invalid_argument);
+}
+
 }  // namespace dcp

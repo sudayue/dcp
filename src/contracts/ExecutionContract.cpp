@@ -21,13 +21,33 @@ std::optional<std::string> ValidateExecutionReceipt(const ExecutionReceipt& rece
     }
     return std::nullopt;
 }
+ExecutionFailure ExecutionFailure::Create(
+    ExecutionCode code, std::string diagnostics, std::optional<int> externalCode, ExecutionFact fact
+)
+{
+    if (code == ExecutionCode::kSucceeded) {
+        throw std::invalid_argument("失败结果不能使用成功状态码");
+    }
+    if (fact != ExecutionFact::kUnspecified && fact != ExecutionFact::kNotStarted &&
+        fact != ExecutionFact::kMayContinue) {
+        throw std::invalid_argument("失败执行事实无效");
+    }
+    return {code, std::move(diagnostics), externalCode, fact};
+}
+void ExecutionFailure::ConfirmNotStarted()
+{
+    if (fact == ExecutionFact::kMayContinue) {
+        throw std::invalid_argument("未执行证明与继续执行事实冲突");
+    }
+    fact = ExecutionFact::kNotStarted;
+}
 void ExecutionOutcome::ConfirmNotStarted()
 {
     auto* failure = std::get_if<ExecutionFailure>(&value);
-    if (!failure || failure->fact == ExecutionFact::kMayContinue) {
+    if (!failure) {
         throw std::invalid_argument("未执行证明与结果事实冲突");
     }
-    failure->fact = ExecutionFact::kNotStarted;
+    failure->ConfirmNotStarted();
 }
 bool ExecutionOutcome::WasNotStarted() const noexcept
 {
@@ -41,9 +61,7 @@ bool ExecutionOutcome::ExecutionMayContinue() const noexcept
 }
 ExecutionOutcome ExecutionOutcome::Rejected(ExecutionCode code, std::string message)
 {
-    auto failure = Failed(code, std::move(message));
-    failure.ConfirmNotStarted();
-    return failure;
+    return {ExecutionFailure::Create(code, {}, std::nullopt, ExecutionFact::kNotStarted), std::move(message)};
 }
 ExecutionOutcome ExecutionOutcome::Succeeded(
     PayloadEncoding resultEncoding, std::string resultData, std::string message, ExecutionReceipt receipt
@@ -54,33 +72,20 @@ ExecutionOutcome ExecutionOutcome::Succeeded(
     }
     return {ExecutionSuccess{resultEncoding, std::move(resultData), std::move(receipt)}, std::move(message)};
 }
-ExecutionOutcome ExecutionOutcome::Failed(ExecutionCode code, std::string message)
-{
-    return Failed(code, std::move(message), {});
-}
 ExecutionOutcome ExecutionOutcome::Failed(
     ExecutionCode code, std::string message, std::string diagnostics, std::optional<int> externalCode,
     bool executionMayContinue
 )
 {
-    if (code == ExecutionCode::kSucceeded) {
-        throw std::invalid_argument("失败结果不能使用成功状态码");
-    }
-    auto fact = ExecutionFact::kUnspecified;
-    if (executionMayContinue) {
-        fact = ExecutionFact::kMayContinue;
-    }
-    return {ExecutionFailure{code, std::move(diagnostics), externalCode, fact}, std::move(message)};
+    const auto fact = executionMayContinue ? ExecutionFact::kMayContinue : ExecutionFact::kUnspecified;
+    return {ExecutionFailure::Create(code, std::move(diagnostics), externalCode, fact), std::move(message)};
 }
 ExecutionCode ExecutionOutcome::Code() const noexcept
 {
     if (const auto* failure = std::get_if<ExecutionFailure>(&value)) {
         return failure->code;
     }
-    if (IsSucceeded()) {
-        return ExecutionCode::kSucceeded;
-    }
-    return ExecutionCode::kInternal;
+    return ExecutionCode::kSucceeded;
 }
 bool ExecutionOutcome::IsSucceeded() const noexcept
 {

@@ -201,16 +201,13 @@ TaskReport Metadata(const TaskOutcome& outcome)
         };
     }
     const auto& failure = std::get<ExecutionFailure>(outcome.value);
-    // 复用业务错误合法组合检查，再保留原始有限诊断及执行事实。
-    auto checked = ExecutionOutcome::Failed(
-        failure.code, outcome.message.substr(0, protocol::v10::kMaxMessageBytes),
-        failure.diagnostics.substr(0, protocol::v10::kMaxDiagnosticBytes), failure.externalCode,
-        failure.fact == ExecutionFact::kMayContinue
-    );
-    if (failure.fact == ExecutionFact::kNotStarted) {
-        checked.ConfirmNotStarted();
-    }
-    return {std::get<ExecutionFailure>(std::move(checked.value)), std::move(checked.message)};
+    return {
+        ExecutionFailure::Create(
+            failure.code, failure.diagnostics.substr(0, protocol::v10::kMaxDiagnosticBytes), failure.externalCode,
+            failure.fact
+        ),
+        outcome.message.substr(0, protocol::v10::kMaxMessageBytes)
+    };
 }
 timespec WallDeadline(Clock::time_point deadline)
 {
