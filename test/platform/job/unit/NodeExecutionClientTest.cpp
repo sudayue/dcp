@@ -568,7 +568,7 @@ TEST_F(NodeExecutionClientTest, InvalidTargetAndExpiredDeadlineAreRejectedBefore
     NodeExecutionClient client;
     auto invocation = test::TestInvocation();
     auto target = Target();
-    target.descriptor.release.packageDigest.assign(64, 'b');
+    target.descriptor.release.version += "+other";
     std::promise<ExecutionOutcome> result;
     Publish(
         client, target, dcp::test::CloneInvocation(invocation), std::chrono::steady_clock::now() + 1s,

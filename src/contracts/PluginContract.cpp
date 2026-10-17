@@ -83,8 +83,7 @@ bool operator==(const PluginOperationRef& left, const PluginOperationRef& right)
 }
 bool operator==(const PluginRelease& left, const PluginRelease& right) noexcept
 {
-    return std::tie(left.pluginId, left.version, left.packageDigest) ==
-           std::tie(right.pluginId, right.version, right.packageDigest);
+    return std::tie(left.pluginId, left.version) == std::tie(right.pluginId, right.version);
 }
 bool operator!=(const PluginRelease& left, const PluginRelease& right) noexcept
 {
@@ -106,9 +105,6 @@ std::optional<std::string> ValidatePluginRelease(const PluginRelease& release)
     }
     if (!IsValidPluginVersion(release.version)) {
         return "version 必须为合法语义版本，核心版本可省略次版本和修订号";
-    }
-    if (!IsCanonicalSha256(release.packageDigest)) {
-        return "package_digest 必须为小写 SHA-256";
     }
     return std::nullopt;
 }

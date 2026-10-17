@@ -54,7 +54,6 @@ def request(base, path, data=None, headers=None, timeout=2):
 
 
 def run(platform, plugin, topology, verify_cancellation=False, verify_nested=False, verify_data=False):
-    digest = hashlib.sha256(plugin.read_bytes()).hexdigest()
     processes = []
     logs = []
     plugin_locations = {}
@@ -166,8 +165,8 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
                 with sqlite3.connect(f"file:{root / 'control' / 'projection.db'}?mode=ro", uri=True) as database:
                     count = database.execute("SELECT count(DISTINCT p.worker_endpoint) FROM plugin_runtime p "
                         "JOIN worker_runtime w ON p.worker_endpoint=w.worker_endpoint "
-                        "WHERE p.plugin_id=? AND p.version='1.0.0' AND p.package_digest=? AND w.status='ONLINE'",
-                        (compute_id, digest)).fetchone()[0]
+                        "WHERE p.plugin_id=? AND p.version='1.0.0' AND w.status='ONLINE'",
+                        (compute_id,)).fetchone()[0]
                     return count == (2 if topology in ("remote", "combined_remote") else 1)
             wait(compute_advertised)
 
@@ -209,7 +208,7 @@ def run(platform, plugin, topology, verify_cancellation=False, verify_nested=Fal
                 assert trace["root"] == job and trace["task"] != job
                 trace["plugin"] = receipt["plugin_instance_id"]
                 assert trace["plugin"] == actual_instance(trace)
-                assert receipt["plugin_id"] == compute_id and receipt["package_digest"] == digest
+                assert receipt["plugin_id"] == compute_id and "package_digest" not in receipt
                 assert receipt["version"] == "1.0.0" and receipt["operation"] == "double"
                 assert trace["request_id"] != root_trace["request_id"]
                 uuid.UUID(trace["request_id"])

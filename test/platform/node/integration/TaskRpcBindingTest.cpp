@@ -242,7 +242,7 @@ TEST_P(TaskInvocationClientTest, KeepsFinalReportsAndCancellationAfterClosingInv
     EXPECT_EQ(m_state.expectedChildId, "child");
     EXPECT_EQ(m_state.expectedInstanceId, m_expectedId);
     dcp::BoundExecution invocation;
-    invocation.assignment.selection.release = {"test.model", "1.0", std::string(64, 'a')};
+    invocation.assignment.selection.release = {"test.model", "1.0"};
     invocation.assignment.requestId = "request";
     invocation.assignment.selection.operation = "solve";
     invocation.input = payload::Payload("{}");
@@ -307,7 +307,7 @@ TEST_P(TaskInvocationClientTest, WaitsForBlockedCancellationTail)
 TEST_P(TaskInvocationClientTest, DispatchesInvocationAndAuthorizationWithExactRoleIdentity)
 {
     dcp::BoundExecution invocation;
-    invocation.assignment.selection.release = {"test.model", "1.0", std::string(64, 'a')};
+    invocation.assignment.selection.release = {"test.model", "1.0"};
     invocation.assignment.requestId = "request";
     invocation.assignment.selection.operation = "solve";
     invocation.input = payload::Payload("{}");

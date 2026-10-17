@@ -28,27 +28,22 @@ ExecutionOutcome Success(std::string bytes, std::string message = {})
 {
     return ExecutionOutcome::Succeeded(
         dcp::execution_contract::PayloadEncoding::kJson, std::move(bytes), std::move(message),
-        {{"test.model", "1.0", std::string(64, 'a')}, "solve", "11111111-1111-4111-8111-111111111111"}
+        {{"test.model", "1.0"}, "solve", "11111111-1111-4111-8111-111111111111"}
     );
 }
 
 TEST(ExecutionContract, FrozenTargetsSelectExactReleaseWithoutWildcardMatching)
 {
     using dcp::PluginRelease;
-    const PluginRelease selected{"test.model", "2.0", std::string(64, 'b')};
-    const std::vector<PluginRelease> releases{
-        {"test.model", "1.0", std::string(64, 'a')},
-        {"test.model", "2.0", std::string(64, 'a')},
-        {"other.model", "2.0", std::string(64, 'b')},
-        selected
-    };
+    const PluginRelease selected{"test.model", "2.0"};
+    const std::vector<PluginRelease> releases{{"test.model", "1.0"}, {"other.model", "2.0"}, selected};
     const auto found = std::find(releases.begin(), releases.end(), selected);
     ASSERT_NE(found, releases.end());
-    EXPECT_EQ(std::distance(releases.begin(), found), 3);
+    EXPECT_EQ(std::distance(releases.begin(), found), 2);
     EXPECT_FALSE(*found != selected);
     EXPECT_TRUE(releases.front() != selected);
     // 空字段只在显式依赖规则中有通配含义，完整值比较不能接受未冻结的发布。
-    EXPECT_EQ(std::find(releases.begin(), releases.end(), PluginRelease{"test.model", {}, {}}), releases.end());
+    EXPECT_EQ(std::find(releases.begin(), releases.end(), PluginRelease{"test.model", {}}), releases.end());
 }
 
 TEST(ExecutionContract, SuccessfulOutcomeOwnsOnlySuccessfulResult)

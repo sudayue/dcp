@@ -171,9 +171,9 @@ TEST_F(PlatformEndToEndTest, RuntimeProjectionTracksExactReleaseAndRejectsSecond
         ASSERT_EQ(sqlite3_exec(blocker.get(), "COMMIT", nullptr, nullptr, nullptr), SQLITE_OK);
     }
     const std::string projectionSql =
-        "SELECT w.status || '|' || w.worker_instance_id || '|' || p.plugin_id || '|' || p.package_digest "
+        "SELECT w.status || '|' || w.worker_instance_id || '|' || p.plugin_id "
         "FROM worker_runtime w JOIN plugin_runtime p ON p.worker_endpoint = w.worker_endpoint";
-    const auto expectedProjection = "ONLINE|" + worker.instanceId + "|test.binary|" + std::string(64, 'a');
+    const auto expectedProjection = "ONLINE|" + worker.instanceId + "|test.binary";
     std::optional<std::string> projected;
     const auto deadline = std::chrono::steady_clock::now() + 2s;
     do {

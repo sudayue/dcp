@@ -403,7 +403,7 @@ TEST(PluginDirectoryTest, SameReleaseDifferentDigestIsRejectedWithoutMutation)
     );
 
     auto conflicting = MakeCommand("instance-b", "127.0.0.1:9201");
-    conflicting.advertisement.definition.release.packageDigest.assign(64, 'b');
+    conflicting.advertisement.definition.release.version += "+other";
     EXPECT_EQ(RegisterStatus::kConflict, directory.RegisterPlugin(test::EnabledRegistration(conflicting)).status);
 
     const auto instance = directory.Find("instance-a");

@@ -75,10 +75,10 @@ Client --HTTP v4--> Platform(combined) <--Fetch/Report v12-- Plugin Process
   三角色共用任务状态、会话恢复与故障合同，明确的跨模块集成测试可以组合正式组件。
 - 算法在独立 Plugin Process 中执行。Platform不直接加载算法库，也不扫描、解压或拉起插件进程。
   Model 包使用 `model_info.json + lib/`；Builtin 由具体程序和执行器组成。
-- `plugin_id` 是逻辑实现身份，`version/package_digest + operation/encoding` 确定执行选择，
+- `plugin_id` 是逻辑实现身份，`version + operation/encoding` 确定执行选择，
   `instance_id` 是一次进程实例身份，`instance_name` 仅用于运维展示。
   旧实例的延迟回调不得修改同 endpoint 上的新实例。
-- `PluginDirectory` 是执行节点实时实例/租约/路由的权威；受管`platform_runtime_v8.db`仅是单向运维投影。
+- `PluginDirectory` 是执行节点实时实例/租约/路由的权威；受管`platform_runtime_v9.db`仅是单向运维投影。
   `plugin.db` 的静态身份访问集中在 `PluginIdentityResolver`，不得用运维投影参与调度。
 - CMake 使用目标级依赖和告警；手写目标保持 `dcp::warnings`，不得全局关闭 `-Werror`。
   生成 Proto 的豁免只作用于生成目标。目标平台以 `CMAKE_SYSTEM_PROCESSOR` 为准，支持 x86_64/aarch64。

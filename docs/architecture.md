@@ -8,7 +8,7 @@
 环境准备、观测修正、来源回退和最终业务合成仍由原 CalTL/Scjs 负责。
 本轮实施范围是协议、固定外部原核和 DCP 插件，Global 调用端后续接入；当前验证证据见
 [实施记录](prepared-field-implementation.md) 与 [verification.md](verification.md)，不复用历史通过结论。
-静态身份库与受管运维投影保持格式 8，投影仅扩展 binary 编码，默认路径为 data/platform_runtime_v8.db。
+静态身份库与受管运维投影保持格式 9，投影仅扩展 binary 编码，默认路径为 data/platform_runtime_v9.db。
 发布使用一个全量运行包。格式 4 根索引独占构建信息及完整文件摘要、权限、相对链接；格式 2 的
 platform/acoustic/model 清单仅保存组件名、所需文件的路径字符串列表及必要插件定位、登记字段。
 安装器兼容旧格式 2/3 的全量包。框架正文位于 bin/lib/tools/conf/share，共用工具和运行依赖只保存一份，
@@ -108,7 +108,7 @@ Compute 的 RuntimeDrain 租约覆盖预算、输入、完成捕获及退出报�
 惰性 Call、本地结果槽与最终流式提交已经接线，HTTP v4 支持整树取消。
 声学改为单公开 Compute 操作 calculate，原物理 JSON 输入、BTL1 完整 TL 输出。
 原核在具体 acoustic 进程中通过固定外部源码构建，Platform 和通用插件框架不链接它。
-HTTP 进度及格式 8 实例/操作投影继续使用通用合同，投影扩展 binary 编码。
+HTTP 进度及格式 9 实例/操作投影继续使用通用合同，投影扩展 binary 编码。
 前置功能迁移的历史证据见 [实施记录](remediation/platform-4.0-functional.md)，本轮完成情况见统一计划和验证记录。
 
 ExecutionRequest 的 inputData 和 ExecutionSuccess 的 resultData 是拥有型 std::string，编码分别保存于
@@ -263,7 +263,7 @@ PluginDirectory 是实例、租约和可选执行目标的权威。注册先解�
 
 执行节点上报完整描述和每个独立容量配置；完全相同配置可去重，不能混合两个实例的输入/输出极值。
 控制节点按根接纳时冻结的 PluginId、version、package_digest、operation 和编码选择执行节点并保留调度槽。
-同一版本的不同摘要或业务合同是冲突；展示名和实例容量不构成发布定义冲突。
+同一版本的不同业务合同是冲突；展示名和实例容量不构成发布定义冲突。
 
 执行边界按本跳剩余期限传递，执行节点本地排队使用原截止时间。
 算法错误不会使正常节点离线；插件传输或实例失配只失效对应插件实例，并向上返回不可用事实。
@@ -354,23 +354,22 @@ PluginProcessMain 维护两种正式进程的公共配置混用规则、日志/�
 逻辑身份由拥有型 std::string 表达；公共合同集中维护校验及 MakeModelPluginId 归一化。
 内置声学为 `dcp.acoustic`，HTTP acoustic 别名由入口归一化；Model 为 `model.{function_type}.{id}`，
 function_type 按规范小写，保留权威目录中的 `propogation` 拼写。名称仅供展示，不参与身份选择。
-内置声学发布版本为 `<工程版本>+sha256.<实际可执行文件完整摘要>`，在描述构造处统一生成，
-inspect、安装清单、静态库核验与运行登记保持一致。同一工程版本的不同构建新增发布，
-保留旧裸版本及其摘要；不重绑历史发布。全量包版本仍来自 VERSION，Model 发布沿用模型包版本与不可变摘要合同。
-构建元数据不改变语义版本排序；实时目录继续拒绝同语义版本的不同构建同时在线，未放宽原有混部约束。
+内置声学发布版本直接使用工程 VERSION；Model 发布使用实际模型包版本。
+发布身份为 pluginId + version，同版本内容一致性由发布流程维护。
+实时目录仍拒绝同语义版本的不同版本文本或操作合同，展示名和实例容量不构成发布合同冲突。
 
 Runtime 同时限制真实运行数、排队数和输入字节。完成权只能交付一次，回调在锁外执行。
 RPC/Job 超时只结束等待，不能证明算法停止；实际执行槽、请求资源和动态库保留至真实算法退出。
-外部 Model 支持 string_ref/cstr，包的元数据与 lib 内容参与摘要，加载器校验架构和 ABI。
+外部 Model 支持 string_ref/cstr，加载器校验算法路径、架构、ABI 和导出符号。
 
 ModelPackage 的元数据由具体入口构造发布描述；执行器只保存输入/结果限制和库所有者。
 FastAcoustic 单次返回完整断面；原 CalTL/Scjs 继续负责工况、方向、角色和统计合成。
 
 ## 5. 数据与依赖边界
 
-- plugin.db 格式 8 保存静态组合身份与发布；权威 JSON 导入全部 14 条 Model，构建与安装共用事务规则。
-  Model 按明确身份、包版本及摘要读取，不按名称反查；静态身份没有 enabled，实例启用策略由实时广告提供。
-- 控制/执行实时目录在内存中拥有状态。platform_runtime_v8.db 仅为格式 8 单向运维投影。
+- plugin.db 格式 9 保存静态组合身份与发布；权威 JSON 导入全部 14 条 Model，构建与安装共用事务规则。
+  Model 按明确身份与包版本读取，不按名称反查；静态身份没有 enabled，实例启用策略由实时广告提供。
+- 控制/执行实时目录在内存中拥有状态。platform_runtime_v9.db 仅为格式 9 单向运维投影。
 - NodeProjection 消费 NodeService 的完整拥有型快照；使用变化合并、后台 SQLite 对账及每秒检查，失败退避重试，缺失会话转为离线。NodeService 不引用数据库或投影实现，控制/执行应答不等待 SQLite。连接可用与投影已收敛分别通过指标报告。运维投影故障不回滚注册、路由或计算。独占 owner 冲突须在写入前拒绝第二个控制实例。
 - application 装配业务服务与通信；状态目标管理同步和生命周期，协议目标负责边界转换，值目标保持无状态。
 - 公共合同和业务值目标不拥有锁、线程、后台任务，不依赖 brpc/bthread/butil、protobuf 或上层组件。
@@ -566,7 +565,7 @@ HTTP 调用含排队、计算和正文传输，不称为纯网络耗时；不作
 - JobService 接纳守卫持有 Pending 预留到队列接纳；私有 ResultWriter 队列直接拥有 outcome 与完成权，在拒绝和停止路径一次交付。
 - ComputeRuntime 的私有 Run 执行对象统一显式时间点的期限判断。交付完成权与算法真实返回分开记录，同一 Runtime 锁维护状态，回调在锁外执行。实际执行与回调尾部结束后才归还槽位，动态库仍由执行器共享生命周期保活。
 
-HTTP 为 v4、平台及插件 RPC 为 v12，配置使用 platform_endpoint；静态身份与运维投影均为格式 8，Model ABI 保持。
+HTTP 为 v4、平台及插件 RPC 为 v12，配置使用 platform_endpoint；静态身份与运维投影均为格式 9，Model ABI 保持。
 
 声学物理选项与原核数值规则在受控 fastAfModel 副本维护，接收网格和 BTL1 结果边界由 FastAcoustic 维护。
 
@@ -584,13 +583,13 @@ infra/file、crypto、storage、payload 均不依赖业务合同、通信或宿�
 目标分别为 dcp_file、dcp_crypto、dcp_storage、dcp_payload，并提供对应 `dcp::file`、`dcp::crypto`、
 `dcp::storage`、`dcp::payload` 别名。
 SHA-256 只有一份流式实现，接口为 `Update(const void*, std::size_t)`、`Finish()` 和 `Calculate(std::string_view)`；
-Model 摘要域、路径排序、长度计入及加载前后变化复核保持。日志在计算参数前检查等级或 backtrace，
+它仅用于输入快照命名等独立用途，不参与发布身份、任务正文接收或文件提交。日志在计算参数前检查等级或 backtrace，
 Release 的 DBGLOG 编译消除保持，来源位置和日志文件能力复用 spdlog。
 
 PluginRuntime 在业务提交前校验 ExecutorOutcome 候选字节，从操作定义建立输出编码并提供实际插件实例回执；
 PluginRuntime 完成预算和数据发布后与取消/超时竞争并提交同一个结果。
 ExecutionRequest 表达关联、操作和正文；ExecutionAssignment 表达首次下发的冻结事实，ExecutionReference 表达后续连接和领取引用。Transport 的 BoundExecution 拥有 Assignment、Payload 和本地期限，TaskStreamChildRequest 表达待选择的逻辑目标与父来源。
-工作流待选择字节由 framework 的 WorkflowCall 拥有；PluginRelease 不再用空版本/摘要表达逻辑目标。
+工作流待选择字节由 framework 的 WorkflowCall 拥有；PluginRelease 不再用空版本表达逻辑目标。
 ExecutionRequest 不携带任务身份；Compute/Workflow 的上下文由 Runtime 提供只读溯源身份。
 惰性消费后仅返回 CallItemSummary 回执/失败摘要，不构造空载荷正式结果。
 ExecutionCodec 仅编码已有完整值或交付元数据，非法内部值抛出编码错误，RPC Controller 报告传输失败；
@@ -655,8 +654,8 @@ infra/payload 维护纯正文和完整接收，文件事务及读取租约归 in
 返回通知、执行退出、通信尾部和物理文件释放保持独立。
 
 公共与平台内部 RPC 一并采用 v12，不与旧协议组件混用；HTTP v4 插件运维响应不含 source/adapter。
-声学业务使用 BTL1 v1，Model ABI 保持，项目 VERSION 为 1.6.1。静态 plugin.db 格式 8 保留加载侧 adapter、
-组合身份和实际发布信息；运维投影格式 8 保存实时实例和操作编码，默认使用 platform_runtime_v8.db。
+声学业务使用 BTL1 v1，Model ABI 保持，项目 VERSION 为 1.6.1。静态 plugin.db 格式 9 保留加载侧 adapter、
+组合身份和实际发布信息；运维投影格式 9 保存实时实例和操作编码，默认使用 platform_runtime_v9.db。
 
 根调用准备由 Platform 的 NodeService/NodeDirectory 维护：PreparePublicRoot 在同一同步边界和时间点
 选择最高在线发布、公开操作及支持输入的实例结果预算。PreparedRootCall 保持同一冻结表和绝对期限，

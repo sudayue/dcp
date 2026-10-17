@@ -166,8 +166,8 @@ TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionEight)
 
     ReadOnlyDb reader(m_dbPath);
     ASSERT_TRUE(reader.IsOpen());
-    EXPECT_EQ(8, reader.Int64("PRAGMA user_version"));
-    EXPECT_EQ("dcp.platform.runtime.v8", reader.Text("SELECT projection_kind FROM runtime_meta WHERE singleton=1"));
+    EXPECT_EQ(9, reader.Int64("PRAGMA user_version"));
+    EXPECT_EQ("dcp.platform.runtime.v9", reader.Text("SELECT projection_kind FROM runtime_meta WHERE singleton=1"));
     EXPECT_EQ(getpid(), reader.Int64("SELECT owner_pid FROM runtime_meta WHERE singleton=1"));
     EXPECT_EQ("master", reader.Text("SELECT mode FROM runtime_meta WHERE singleton=1"));
     EXPECT_EQ(0, reader.Int64("SELECT ready FROM runtime_meta WHERE singleton=1"));
@@ -176,9 +176,9 @@ TEST_F(RuntimeDbTest, InitializeCreatesReadyZeroMetaWithVersionEight)
     EXPECT_FALSE(db.IsAvailable());
 }
 
-TEST_F(RuntimeDbTest, RebuildsManagedVersionSevenAndEightOnlyWithMatchingMarker)
+TEST_F(RuntimeDbTest, RebuildsManagedVersionsOnlyWithMatchingMarker)
 {
-    for (const int version : {7, 8}) {
+    for (const int version : {7, 8, 9}) {
         RemoveFiles();
         sqlite3* raw = nullptr;
         ASSERT_EQ(SQLITE_OK, sqlite3_open(m_dbPath.c_str(), &raw));
@@ -195,8 +195,8 @@ TEST_F(RuntimeDbTest, RebuildsManagedVersionSevenAndEightOnlyWithMatchingMarker)
         RuntimeDb projection(MakeOptions());
         ASSERT_EQ(RuntimeDbInitResult::kReady, projection.Initialize(getpid()));
         ReadOnlyDb reader(m_dbPath);
-        EXPECT_EQ(8, reader.Int64("PRAGMA user_version"));
-        EXPECT_EQ("dcp.platform.runtime.v8", reader.Text("SELECT projection_kind FROM runtime_meta"));
+        EXPECT_EQ(9, reader.Int64("PRAGMA user_version"));
+        EXPECT_EQ("dcp.platform.runtime.v9", reader.Text("SELECT projection_kind FROM runtime_meta"));
         EXPECT_EQ(0, reader.Int64("SELECT COUNT(*) FROM sqlite_master WHERE name='stale_data'"));
     }
 }
@@ -296,9 +296,9 @@ TEST_F(RuntimeDbTest, SchemaIncludesCompleteReleaseAndIndependentCapacityProfile
     );
     EXPECT_EQ(
         (std::set<std::string>{
-            "worker_endpoint", "plugin_id", "version", "package_digest", "plugin_instance_id", "plugin_endpoint",
-            "instance_name", "display_name", "operations_json", "max_running", "max_queued", "max_queued_bytes",
-            "max_input_bytes", "max_result_bytes", "enabled_operations_json", "max_live_sessions"
+            "worker_endpoint", "plugin_id", "version", "plugin_instance_id", "plugin_endpoint", "instance_name",
+            "display_name", "operations_json", "max_running", "max_queued", "max_queued_bytes", "max_input_bytes",
+            "max_result_bytes", "enabled_operations_json", "max_live_sessions"
         }),
         std::set(pluginColumns.begin(), pluginColumns.end())
     );
@@ -610,7 +610,6 @@ TEST_F(RuntimeDbTest, DescriptorProfilesRemainIndependentAndRetainFullReleaseAnd
     first.release.pluginId = "test.echo";
     first.displayName = "字节计算";
     first.release.version = "1.0";
-    first.release.packageDigest.assign(64, 'a');
     first.operations = {{"echo.copy", PayloadEncoding::kJson, PayloadEncoding::kProtobuf}};
     first.limits.maxInputSize = 16;
     first.limits.maxResultSize = 4096;
@@ -633,11 +632,9 @@ TEST_F(RuntimeDbTest, DescriptorProfilesRemainIndependentAndRetainFullReleaseAnd
         reader.Text("SELECT version FROM plugin_runtime WHERE plugin_instance_id='" + firstInstance + "'"), "1.0"
     );
     EXPECT_EQ(
-        reader.Text("SELECT package_digest FROM plugin_runtime WHERE plugin_instance_id='" + firstInstance + "'"),
-        first.release.packageDigest
-    );
-    EXPECT_EQ(
-        reader.Int64("SELECT count(*) FROM pragma_table_info('plugin_runtime') WHERE name IN ('source','adapter')"), 0
+        reader.Int64("SELECT count(*) FROM pragma_table_info('plugin_runtime') WHERE name IN "
+                     "('source','adapter','package_digest')"),
+        0
     );
 
     EXPECT_EQ(
@@ -669,7 +666,6 @@ TEST_F(RuntimeDbTest, FailedDescriptorWriteRollsBackWorkerAndEntireProfileSnapsh
     valid.release.pluginId = "test.echo";
     valid.displayName = "原数据";
     valid.release.version = "1.0";
-    valid.release.packageDigest.assign(64, 'a');
     valid.operations = {{"echo.copy", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     auto original = MakeWorker("worker-a", 1, {valid}, true);
     original.session.instanceId = "original-instance";

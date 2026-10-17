@@ -71,9 +71,8 @@ RegisterResult PluginCatalog::RegisterPlugin(PluginInstanceAdvertisement command
         if (descriptor.release.pluginId == command.advertisement.definition.release.pluginId &&
             ComparePluginVersions(descriptor.release.version, command.advertisement.definition.release.version) == 0 &&
             (descriptor.release.version != command.advertisement.definition.release.version ||
-             descriptor.release.packageDigest != command.advertisement.definition.release.packageDigest ||
              descriptor.operations != command.advertisement.definition.operations)) {
-            return {RegisterStatus::kConflict, "同语义版本的发布文本、内容摘要或业务合同不一致", {}};
+            return {RegisterStatus::kConflict, "同语义版本的发布文本或业务合同不一致", {}};
         }
         if (instance.rpcEndpoint == command.rpcEndpoint) {
             // 过期实例恢复前必须复核当前端点归属，旧 UUID 不能续租后与新实例同时在线。

@@ -17,7 +17,6 @@ inline PluginDefinition MakeJobDescriptor()
     descriptor.release.pluginId = "test.binary";
     descriptor.displayName = "二进制作业验证";
     descriptor.release.version = "1.0";
-    descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {
         {"binary.copy", execution_contract::PayloadEncoding::kProtobuf, execution_contract::PayloadEncoding::kProtobuf}
     };

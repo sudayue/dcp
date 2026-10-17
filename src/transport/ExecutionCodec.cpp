@@ -127,7 +127,7 @@ std::optional<ExecutionCode> ReadCode(execution::v12::ExecutionError::Code code)
 bool MatchesTarget(const execution::v12::ExecutionTarget& target, const PluginSelection& selection) noexcept
 {
     return target.plugin_id() == selection.release.pluginId && target.exact_version() == selection.release.version &&
-           target.package_digest() == selection.release.packageDigest && target.operation() == selection.operation;
+           target.operation() == selection.operation;
 }
 
 }  // namespace
@@ -343,7 +343,6 @@ void WritePublication(const PluginDefinition& publication, common::v12::PluginPu
     output->set_plugin_id(release.pluginId);
     output->set_display_name(publication.displayName);
     output->set_version(release.version);
-    output->set_package_digest(release.packageDigest);
     for (const auto& operation : operations) {
         auto* encoded = output->add_operations();
         encoded->set_name(operation.name);
@@ -380,7 +379,6 @@ std::optional<PluginDefinition> ReadPublicationFields(const common::v12::PluginP
     descriptor.release.pluginId = input.plugin_id();
     descriptor.displayName = input.display_name();
     descriptor.release.version = input.version();
-    descriptor.release.packageDigest = input.package_digest();
     descriptor.limits = {
         input.limits().max_running(), input.limits().max_queued(),
         static_cast<std::size_t>(input.limits().max_queued_size()),
@@ -521,7 +519,6 @@ void WriteAssignment(
     auto* target = output->mutable_target();
     target->set_plugin_id(release.pluginId);
     target->set_exact_version(release.version);
-    target->set_package_digest(release.packageDigest);
     target->set_operation(assignment.selection.operation);
     WriteBinding(assignment.binding, output->mutable_binding());
     output->set_request_id(assignment.requestId);
@@ -535,7 +532,7 @@ std::optional<execution_contract::ExecutionAssignment> ReadAssignment(
     const task::v12::TaskAssignment& input, std::size_t maxSize, std::string& error
 )
 {
-    PluginRelease release{input.target().plugin_id(), input.target().exact_version(), input.target().package_digest()};
+    PluginRelease release{input.target().plugin_id(), input.target().exact_version()};
     auto binding = ReadBinding(input.binding());
     if (!binding || ValidatePluginRelease(release) || !IsValidIdentifier(input.target().operation()) ||
         !IsValidRequestId(input.request_id()) || input.input_size() > maxSize || input.max_result_size() == 0 ||
@@ -621,7 +618,6 @@ void WriteTaskReport(
         auto* target = delivered->mutable_target();
         target->set_plugin_id(success->receipt.target.pluginId);
         target->set_exact_version(success->receipt.target.version);
-        target->set_package_digest(success->receipt.target.packageDigest);
         target->set_operation(success->receipt.operation);
         delivered->set_encoding(ToEncoding(success->encoding));
         delivered->set_length(success->size);

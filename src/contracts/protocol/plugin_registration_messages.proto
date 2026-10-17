@@ -33,7 +33,7 @@ message PluginPublication {
     string plugin_id = 1;
     string display_name = 2;
     string version = 5;
-    string package_digest = 6;
+    reserved 6;
     repeated PluginOperation operations = 7;
     PluginCapacity limits = 8;
 }

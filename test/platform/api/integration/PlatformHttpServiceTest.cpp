@@ -688,7 +688,7 @@ TEST_F(PlatformHttpServiceTest, HighestPublicationWithoutDefaultRejectsAmbiguous
 {
     auto newest = m_descriptor;
     newest.release.version = "2.0.0";
-    newest.release.packageDigest.assign(64, 'b');
+    newest.release.version += "+other";
     newest.operations.pop_back();
     auto host = StartPublication(std::move(newest));
     const auto response = m_client->Request(
@@ -703,7 +703,7 @@ TEST_F(PlatformHttpServiceTest, HighestPublicationInsufficientCapacityDoesNotExe
 {
     auto newest = m_descriptor;
     newest.release.version = "2.0.0";
-    newest.release.packageDigest.assign(64, 'b');
+    newest.release.version += "+other";
     newest.limits.maxInputSize = 1;
     auto host = StartPublication(std::move(newest));
     const auto response = m_client->Request(

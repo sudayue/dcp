@@ -247,7 +247,6 @@ protected:
         command.advertisement.definition.release.pluginId = "test.model";
         command.advertisement.definition.displayName = "Bellhop 声场模型";
         command.advertisement.definition.release.version = "1.0";
-        command.advertisement.definition.release.packageDigest.assign(64, 'a');
         command.advertisement.definition.operations = {
             {"model.calculate", PayloadEncoding::kJson, PayloadEncoding::kJson}
         };

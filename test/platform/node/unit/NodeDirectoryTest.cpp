@@ -22,7 +22,6 @@ PluginDefinition Descriptor()
     descriptor.release.pluginId = "test.echo";
     descriptor.displayName = "测试能力";
     descriptor.release.version = "1.0";
-    descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {{"echo.copy", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     descriptor.limits.maxInputSize = 1024;
     descriptor.limits.maxResultSize = 4096;
@@ -43,7 +42,7 @@ NodePluginReport Report(const NodeSessionIdentity& session, const std::vector<Pl
 
 PluginSelection Selection(const PluginDefinition& descriptor)
 {
-    return {{descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest}, "echo.copy"};
+    return {{descriptor.release.pluginId, descriptor.release.version}, "echo.copy"};
 }
 
 TEST(WorkerReleaseDirectory, SelectionDoesNotCombineByteMaximaFromDifferentInstanceProfiles)
@@ -211,7 +210,7 @@ TEST(WorkerReleaseDirectory, DefinitionConflictRejectsWholeReportAndPreservesExi
     auto descriptor = Descriptor();
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(first, {descriptor}), now).accepted);
     auto changed = descriptor;
-    changed.release.packageDigest.assign(64, 'b');
+    changed.release.version += "+other";
     EXPECT_FALSE(directory.ApplyReleaseReport(Report(second, {changed}), now).accepted);
     changed = descriptor;
     changed.operations.front().outputEncoding = PayloadEncoding::kProtobuf;
@@ -238,7 +237,6 @@ TEST(WorkerReleaseDirectory, DifferentVersionsAndCapacityProfilesRemainVisibleWh
     renamed.displayName = "Alpha";
     auto anotherVersion = original;
     anotherVersion.release.version = "2.0";
-    anotherVersion.release.packageDigest.assign(64, 'b');
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(first, {original, anotherVersion}), now).accepted);
     ASSERT_TRUE(directory.ApplyReleaseReport(Report(second, {renamed}), now).accepted);
     const auto available = directory.ListPluginPublications(now);
@@ -433,7 +431,6 @@ TEST(WorkerReleaseDirectory, HighestSemanticVersionDoesNotFallBackForOperationOr
     lower.release.version = "1.9.0";
     auto higher = lower;
     higher.release.version = "1.10.0";
-    higher.release.packageDigest.assign(64, 'b');
     higher.operations.front().name = "echo.other";
     const NodeSessionIdentity lowerSession{"127.0.0.1:1", "lower-node"};
     const NodeSessionIdentity higherSession{"127.0.0.1:2", "higher-node"};
@@ -454,7 +451,6 @@ TEST(WorkerReleaseDirectory, HighestSemanticVersionDoesNotFallBackForOperationOr
 
     auto newest = lower;
     newest.release.version = "2.0.0";
-    newest.release.packageDigest.assign(64, 'c');
     newest.limits.maxInputSize = 1;
     const NodeSessionIdentity newestSession{"127.0.0.1:3", "newest-node"};
     ASSERT_TRUE(directory.RegisterNode(newestSession.endpoint, newestSession.instanceId, 1, now).result.accepted);
@@ -597,7 +593,6 @@ TEST(WorkerReleaseDirectory, PreparePublicRootDoesNotFallBackFromSelectedOrExpir
     const auto lower = Descriptor();
     auto higher = lower;
     higher.release.version = "2.0";
-    higher.release.packageDigest.assign(64, 'b');
     higher.operations.push_back({"echo.other", PayloadEncoding::kJson, PayloadEncoding::kJson});
     ASSERT_TRUE(directory.RegisterNode(lowerSession.endpoint, lowerSession.instanceId, 1, now).result.accepted);
     ASSERT_TRUE(directory.RegisterNode(higherSession.endpoint, higherSession.instanceId, 1, now).result.accepted);

@@ -55,7 +55,6 @@ protected:
         m_descriptor.release.pluginId = "test.workflow";
         m_descriptor.displayName = "子调用边界测试";
         m_descriptor.release.version = "1.0.0";
-        m_descriptor.release.packageDigest.assign(64, 'a');
         m_descriptor.operations = {
             {"run", execution_contract::PayloadEncoding::kJson, execution_contract::PayloadEncoding::kJson,
              PluginOperationKind::kWorkflow}
@@ -105,9 +104,7 @@ protected:
     dcp::BoundExecution Invocation()
     {
         dcp::BoundExecution invocation;
-        invocation.assignment.selection.release = {
-            m_descriptor.release.pluginId, m_descriptor.release.version, m_descriptor.release.packageDigest
-        };
+        invocation.assignment.selection.release = {m_descriptor.release.pluginId, m_descriptor.release.version};
         invocation.assignment.requestId = GenerateUuidV4();
         invocation.assignment.selection.operation = "run";
         invocation.input = payload::Payload(std::string{});
@@ -319,7 +316,6 @@ TEST(TaskMonitorTest, SlowQueriesVisitRecordsBeyondFirstBatchAndRetryStop)
     descriptor.release.pluginId = "test.monitor";
     descriptor.displayName = "退出收敛测试";
     descriptor.release.version = "1.0.0";
-    descriptor.release.packageDigest.assign(64, 'a');
     descriptor.limits.maxQueued = 128;
     descriptor.operations = {{"run", PayloadEncoding::kJson, PayloadEncoding::kJson, PluginOperationKind::kWorkflow}};
     ASSERT_TRUE(directory
@@ -365,9 +361,7 @@ TEST(TaskMonitorTest, SlowQueriesVisitRecordsBeyondFirstBatchAndRetryStop)
     for (std::size_t index = 0; index < 65; ++index) {
         const auto rootId = GenerateUuidV4();
         dcp::BoundExecution invocation;
-        invocation.assignment.selection.release = {
-            descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest
-        };
+        invocation.assignment.selection.release = {descriptor.release.pluginId, descriptor.release.version};
         invocation.assignment.requestId = GenerateUuidV4();
         invocation.assignment.selection.operation = "run";
         invocation.input = payload::Payload(std::string{});

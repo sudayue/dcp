@@ -21,7 +21,6 @@
 
 #include "contracts/PluginContract.h"
 #include "infra/config/YamlReader.h"
-#include "infra/crypto/Sha256.h"
 #include "infra/identity/Uuid.h"
 #include "node_execution_v12.pb.h"
 #include "plugins/framework/application/HostProcessExitGuard.h"
@@ -39,21 +38,6 @@ using Json = nlohmann::json;
 using dcp::execution_contract::ExecutionCode;
 using dcp::execution_contract::ExecutionOutcome;
 using dcp::execution_contract::PayloadEncoding;
-
-std::string Digest()
-{
-    dcp::crypto::Sha256 hash;
-    std::ifstream executable("/proc/self/exe", std::ios::binary);
-    std::array<char, 65536> buffer{};
-    while (executable) {
-        executable.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-        hash.Update(buffer.data(), static_cast<std::size_t>(executable.gcount()));
-    }
-    if (!executable.eof()) {
-        throw std::runtime_error("测试插件摘要计算失败");
-    }
-    return hash.Finish();
-}
 
 Json TaskJson(
     const dcp::execution_contract::ExecutionRequest& request, const std::string& rootTaskId, const std::string& taskId
@@ -192,7 +176,6 @@ public:
             child["receipt"] = {
                 {"plugin_id", receipt.target.pluginId},
                 {"version", receipt.target.version},
-                {"package_digest", receipt.target.packageDigest},
                 {"operation", receipt.operation},
                 {"plugin_instance_id", receipt.pluginInstanceId}
             };
@@ -235,7 +218,7 @@ int VerifyRejection(const dcp::YamlReader& reader)
         return response.instance_id();
     };
     dcp::BoundExecution invocation;
-    invocation.assignment.selection.release = {reader.Get<std::string>("plugin_id"), "1.0.0", Digest()};
+    invocation.assignment.selection.release = {reader.Get<std::string>("plugin_id"), "1.0.0"};
     invocation.assignment.requestId = duplicate ? saved.at("request_id").get<std::string>() : dcp::GenerateUuidV4();
     invocation.assignment.selection.operation = "double";
     invocation.input = dcp::payload::Payload(duplicate ? saved.at("input").dump() : "1");
@@ -333,12 +316,10 @@ int main(int argc, char* argv[])
             return VerifyRejection(reader);
         }
         auto options = dcp::plugin::ReadPluginProcessOptions(reader);
-        const auto digest = Digest();
         dcp::PluginDefinition descriptor;
         descriptor.release.pluginId = reader.Get<std::string>("plugin_id");
         descriptor.displayName = "M1 独立进程验收插件";
         descriptor.release.version = "1.0.0";
-        descriptor.release.packageDigest = digest;
         descriptor.limits = {1, 64, 64 * 1024 * 1024, 16 * 1024 * 1024, 32 * 1024 * 1024};
         descriptor.operations = {
             {"data_roundtrip", PayloadEncoding::kJson, PayloadEncoding::kJson, dcp::PluginOperationKind::kWorkflow,
@@ -354,15 +335,12 @@ int main(int argc, char* argv[])
         const auto marker = reader.GetOr<std::string>("gate_marker", {});
         const auto release = reader.GetOr<std::string>("gate_release", {});
         const bool cooperative = !reader.GetOr<bool>("gate_noncooperative", false);
-        dcp::plugin::PluginHostApp host(
-            options,
-            [descriptor, computeId, digest, marker, release, cooperative](std::string&) {
-                return std::optional<dcp::plugin::LoadedPlugin>{
-                    {descriptor, std::make_unique<Double>(marker, release, cooperative),
-                     std::make_unique<SplitSum>(std::string(computeId), std::string(descriptor.release.pluginId))}
-                };
-            }
-        );
+        dcp::plugin::PluginHostApp host(options, [descriptor, computeId, marker, release, cooperative](std::string&) {
+            return std::optional<dcp::plugin::LoadedPlugin>{
+                {descriptor, std::make_unique<Double>(marker, release, cooperative),
+                 std::make_unique<SplitSum>(std::string(computeId), std::string(descriptor.release.pluginId))}
+            };
+        });
         dcp::plugin::HostProcessExitGuard exitGuard(host.ShutdownSignal());
         std::string error;
         if (!host.Start(error)) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""权威目录导入、显式发布绑定及 v7→v8 无损迁移回归。"""
+"""权威目录导入、发布登记及 v7/v8→v9 无损迁移回归。"""
 import json
 from pathlib import Path
 import shutil
@@ -155,9 +155,9 @@ class PluginRegistryTest(unittest.TestCase):
     def generate(self, manifest=MANIFEST):
         return run_tool(REGISTRY, "generate", "--schema", SCHEMA, "--catalog-manifest", manifest, "--output", self.database)
 
-    def release(self, digest="a" * 64, **changes):
+    def release(self, **changes):
         descriptor = {"plugin_id": "model.propogation.1", "display_name": "目录模型", "adapter": "model",
-                      "version": "1.5", "package_digest": digest,
+                      "version": "1.5",
                       "external_name": "am_bellhop_kylin_lib_IOA", "external_version": "1.5"}
         descriptor.update(changes)
         path = self.directory / "release.json"
@@ -184,48 +184,41 @@ class PluginRegistryTest(unittest.TestCase):
         result = self.generate()
         self.assertEqual(result.returncode, 0, result.stderr)
         with sqlite3.connect(self.database) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 8)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 9)
             self.assertEqual(connection.execute("SELECT count(*) FROM plugin").fetchone()[0], 14)
             expected = {f"model.propogation.{number}" for number in range(1, 15)}
             self.assertEqual({r[0] for r in connection.execute("SELECT plugin_id FROM plugin")}, expected)
-            self.assertTrue(all(r[0] is None for r in connection.execute("SELECT package_digest FROM plugin_release")))
+            self.assertNotIn("package_digest", {r[1] for r in connection.execute("PRAGMA table_info(plugin_release)")})
             for table in ("plugin", "plugin_release"):
                 self.assertNotIn("enabled", {r[1] for r in connection.execute(f"PRAGMA table_info({table})")})
 
-    def test_duplicate_import_preserves_bound_digest_and_unrelated_release(self):
+    def test_duplicate_import_preserves_registered_metadata_and_unrelated_release(self):
         self.assertEqual(self.generate().returncode, 0)
         self.assertEqual(self.release().returncode, 0)
-        self.assertEqual(self.release("b" * 64, version="2.0", external_version="2.0").returncode, 0)
+        self.assertEqual(self.release(version="2.0", external_version="2.0").returncode, 0)
         self.assertEqual(self.generate().returncode, 0)
         with sqlite3.connect(self.database) as connection:
-            rows = connection.execute("SELECT version,package_digest FROM plugin_release WHERE plugin_id='model.propogation.1' ORDER BY version").fetchall()
-            self.assertEqual(rows, [("1.5", "a" * 64), ("2.0", "b" * 64)])
+            rows = connection.execute("SELECT version,external_version FROM plugin_release WHERE plugin_id='model.propogation.1' ORDER BY version").fetchall()
+            self.assertEqual(rows, [("1.5", "1.5"), ("2.0", "2.0")])
 
-    def test_binding_is_explicit_idempotent_and_conflicting_content_is_rejected(self):
+    def test_binding_is_explicit_idempotent_and_conflicting_metadata_is_rejected(self):
         self.assertEqual(self.generate().returncode, 0)
         self.assertEqual(self.release().returncode, 0)
         self.assertEqual(self.release().returncode, 0)
         before = self.database.read_bytes()
-        self.assertNotEqual(self.release("b" * 64).returncode, 0)
+        self.assertNotEqual(self.release(external_name="另一个包").returncode, 0)
         self.assertEqual(before, self.database.read_bytes())
 
-    def test_builtin_build_versions_coexist_with_legacy_release_without_rebinding(self):
+    def test_builtin_versions_coexist_without_content_binding(self):
         self.assertEqual(self.generate().returncode, 0)
-        versions = [("1.6.1", "a" * 64), ("1.6.1+sha256." + "b" * 64, "b" * 64),
-                    ("1.6.1+sha256." + "c" * 64, "c" * 64)]
-        for version, digest in versions + versions[1:]:
-            result = self.release(digest, plugin_id="dcp.acoustic", adapter="", version=version,
+        for version in ("1.6.1", "1.6.2"):
+            result = self.release(plugin_id="dcp.acoustic", adapter="", version=version,
                                   external_name=None, external_version=None)
             self.assertEqual(result.returncode, 0, result.stderr)
-        before = self.database.read_bytes()
-        result = self.release("d" * 64, plugin_id="dcp.acoustic", adapter="", version=versions[1][0],
-                              external_name=None, external_version=None)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(before, self.database.read_bytes())
         with sqlite3.connect(self.database) as connection:
             self.assertEqual(connection.execute(
-                "SELECT version,package_digest FROM plugin_release WHERE plugin_id='dcp.acoustic' ORDER BY version"
-            ).fetchall(), versions)
+                "SELECT version FROM plugin_release WHERE plugin_id='dcp.acoustic' ORDER BY version"
+            ).fetchall(), [("1.6.1",), ("1.6.2",)])
 
     def test_unknown_model_cannot_be_registered_by_name(self):
         self.assertEqual(self.generate().returncode, 0)
@@ -256,7 +249,7 @@ class PluginRegistryTest(unittest.TestCase):
                      "--output", self.database]
         for index in (1, 2):
             descriptor = {"plugin_id": f"test.builtin.{index}", "display_name": "内置实现", "adapter": "",
-                          "version": "1.0", "package_digest": str(index) * 64}
+                          "version": "1.0"}
             manifest = self.directory / f"component-{index}.json"
             manifest.write_text(json.dumps({"registration": descriptor}))
             arguments.extend(("--manifest", manifest))
@@ -264,9 +257,9 @@ class PluginRegistryTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         with sqlite3.connect(self.database) as connection:
             self.assertEqual(connection.execute(
-                "SELECT plugin_id,package_digest FROM plugin_release WHERE plugin_id LIKE 'test.builtin.%' "
+                "SELECT plugin_id,version FROM plugin_release WHERE plugin_id LIKE 'test.builtin.%' "
                 "ORDER BY plugin_id").fetchall(),
-                [("test.builtin.1", "1" * 64), ("test.builtin.2", "2" * 64)])
+                [("test.builtin.1", "1.0"), ("test.builtin.2", "1.0")])
 
     def test_duplicate_normalized_combination_rejects_entire_import(self):
         row = {"id": "1", "function_type": "TYPE", "name": "名称", "model_version": "V1.5"}
@@ -287,9 +280,9 @@ class PluginRegistryTest(unittest.TestCase):
                 "SELECT plugin_id,function_type,model_id FROM plugin ORDER BY plugin_id").fetchall(),
                 [("model.type_a.1", "type_a", "1"), ("model.type_b.1", "type_b", "1")])
             self.assertEqual(connection.execute(
-                "SELECT plugin_id,version,package_digest,external_name "
+                "SELECT plugin_id,version,external_name "
                 "FROM plugin_release ORDER BY plugin_id").fetchall(),
-                [("model.type_a.1", "1.5", None, "第一源模型"), ("model.type_b.1", "2.0", None, "第二源模型")])
+                [("model.type_a.1", "1.5", "第一源模型"), ("model.type_b.1", "2.0", "第二源模型")])
 
     def test_duplicate_combination_across_sources_preserves_existing_database(self):
         self.assertEqual(self.generate().returncode, 0)
@@ -375,12 +368,12 @@ class PluginRegistryTest(unittest.TestCase):
 
     def test_invalid_registration_preserves_database(self):
         self.assertEqual(self.generate().returncode, 0)
-        for change in ({"plugin_id": "../x"}, {"package_digest": "A" * 64}, {"display_name": "invalid\0name"}, {"source": "external"}):
+        for change in ({"plugin_id": "../x"}, {"display_name": "invalid\0name"}, {"source": "external"}):
             before = self.database.read_bytes()
             self.assertNotEqual(self.release(**change).returncode, 0)
             self.assertEqual(before, self.database.read_bytes())
 
-    def test_v7_migration_keeps_digest_and_removes_static_disabled_flags(self):
+    def test_v7_migration_removes_digest_and_removes_static_disabled_flags(self):
         self.create_v7()
         before = self.database.read_bytes()
         result = self.migrate("--check-only")
@@ -391,17 +384,33 @@ class PluginRegistryTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(list(self.directory.glob("*.bak"))), 1)
         with sqlite3.connect(self.database) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 8)
-            self.assertEqual(connection.execute("SELECT plugin_id,package_digest FROM plugin_release").fetchone(), ("model.propogation.1", "a" * 64))
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(connection.execute("SELECT plugin_id,version FROM plugin_release").fetchone(), ("model.propogation.1", "1.5"))
         self.assertEqual(self.migrate().returncode, 0)
         self.assertEqual(len(list(self.directory.glob("*.bak"))), 1)
 
-    def test_unbound_digest_stays_unbound(self):
+    def test_legacy_null_digest_does_not_block_migration(self):
         self.create_v7(digest=None)
         result = self.migrate()
         self.assertEqual(result.returncode, 0, result.stderr)
         with sqlite3.connect(self.database) as connection:
-            self.assertIsNone(connection.execute("SELECT package_digest FROM plugin_release").fetchone()[0])
+            self.assertEqual(connection.execute("SELECT version FROM plugin_release").fetchone()[0], "1.5")
+
+    def test_v8_migration_preserves_version_text_and_metadata(self):
+        version = "1.6.1+sha256." + "a" * 64
+        with sqlite3.connect(self.database) as connection:
+            connection.executescript((ROOT / "test/fixtures/model/LegacyPluginSchemaV8.sql").read_text())
+            connection.execute("INSERT INTO plugin VALUES('dcp.acoustic','声场','',NULL,NULL)")
+            connection.execute("INSERT INTO plugin_release VALUES(?,?,?,NULL,NULL)", ("dcp.acoustic", version, "a" * 64))
+        before = self.database.read_bytes()
+        result = self.migrate("--check-only")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.database.read_bytes(), before)
+        result = self.migrate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with sqlite3.connect(self.database) as connection:
+            self.assertEqual(connection.execute("SELECT * FROM plugin_release").fetchall(), [("dcp.acoustic", version, None, None)])
+            self.assertNotIn("package_digest", {r[1] for r in connection.execute("PRAGMA table_info(plugin_release)")})
 
     def test_unknown_site_identity_requires_explicit_mapping(self):
         self.create_v7(identity="model.site")
@@ -419,7 +428,7 @@ class PluginRegistryTest(unittest.TestCase):
         self.create_v7(identity="model.site_a")
         with sqlite3.connect(self.database) as connection:
             connection.execute("INSERT INTO plugin VALUES('model.site_b','旧目录模型','model',1)")
-            connection.execute("INSERT INTO plugin_release VALUES('model.site_b','1.5',?,'原始模型','1.5',1)", ("b" * 64,))
+            connection.execute("INSERT INTO plugin_release VALUES('model.site_b','1.5',?,'冲突元数据','1.5',1)", ("b" * 64,))
         mapping = self.directory / "mapping.json"
         mapping.write_text(json.dumps([{"old_plugin_id": old, "function_type": "CUSTOM", "model_id": 1}
                                       for old in ("model.site_a", "model.site_b")]))
@@ -436,14 +445,13 @@ class PluginRegistryTest(unittest.TestCase):
         self.assertNotEqual(self.migrate().returncode, 0)
         self.assertEqual(before, self.database.read_bytes())
 
-    def test_schema_rejects_inconsistent_model_fields_and_digest_overwrite(self):
+    def test_schema_rejects_inconsistent_model_fields(self):
         self.assertEqual(self.generate().returncode, 0)
         self.assertEqual(self.release().returncode, 0)
         with sqlite3.connect(self.database) as connection:
             connection.execute("PRAGMA foreign_keys=ON")
             for sql in ("INSERT INTO plugin VALUES('model.type.1','错误','model','other','1')",
-                        "INSERT INTO plugin VALUES('dcp.native','错误','', 'type','1')",
-                        "UPDATE plugin_release SET package_digest='" + "b" * 64 + "' WHERE plugin_id='model.propogation.1'"):
+                        "INSERT INTO plugin VALUES('dcp.native','错误','', 'type','1')"):
                 with self.assertRaises(sqlite3.IntegrityError):
                     connection.execute(sql)
 
@@ -460,7 +468,7 @@ class PluginRegistryTest(unittest.TestCase):
                 self.assertEqual(self.database.read_bytes(), before)
                 self.assertEqual(list(self.directory.glob("*.bak")), [])
 
-    def test_known_v5_identity_reaches_v8_without_overwriting_previous_backup(self):
+    def test_known_v5_identity_reaches_v9_without_overwriting_previous_backup(self):
         with sqlite3.connect(self.database) as connection:
             connection.executescript((ROOT / "test/fixtures/model/LegacyPluginSchemaV5.sql").read_text())
             connection.execute("INSERT INTO plugin VALUES('model','',1,'am_bellhop_kylin_lib_IOA','1.5',0)")
@@ -474,7 +482,7 @@ class PluginRegistryTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sentinel.read_bytes(), b"previous backup")
         with sqlite3.connect(self.database) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 8)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 9)
             self.assertEqual(connection.execute("SELECT plugin_id FROM plugin").fetchone()[0], "model.propogation.1")
 
 if __name__ == "__main__":

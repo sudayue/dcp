@@ -48,7 +48,6 @@ protected:
         m_descriptor.release.pluginId = "test.task";
         m_descriptor.displayName = "任务授权测试";
         m_descriptor.release.version = "1.0.0";
-        m_descriptor.release.packageDigest.assign(64, 'a');
         constexpr auto schema = execution_contract::PayloadEncoding::kJson;
         m_descriptor.operations = {
             {"workflow", schema, schema, PluginOperationKind::kWorkflow},
@@ -89,9 +88,7 @@ protected:
     dcp::PreparedRootCall Invocation(const std::string& operation)
     {
         dcp::PreparedRootCall value;
-        value.selected.selection.release = {
-            m_descriptor.release.pluginId, m_descriptor.release.version, m_descriptor.release.packageDigest
-        };
+        value.selected.selection.release = {m_descriptor.release.pluginId, m_descriptor.release.version};
         value.requestId = GenerateUuidV4();
         value.selected.selection.operation = operation;
         value.selected.maxResultSize = 64 * 1024 * 1024;
@@ -303,7 +300,7 @@ TEST_F(TaskCoordinatorTest, InternalCrossPluginDeclarationContainsIdAndReusesRoo
     task.reset();
     auto changed = external;
     changed.release.version = "2.0.0";
-    changed.release.packageDigest.assign(64, 'b');
+    changed.release.version += "+other";
     RegisterExternal(changed, 2);
     auto unavailable = m_tasks->PrepareChildTask(child);
     ASSERT_TRUE(std::holds_alternative<TaskReport>(unavailable));

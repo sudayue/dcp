@@ -133,15 +133,15 @@ class ComponentContractTest(unittest.TestCase):
         self.assertEqual(old.read_text(), "原配置")
         self.assertEqual(manifest_path.read_bytes(), before)
 
-    def registration(self, digest="a" * 64):
+    def registration(self):
         return {"plugin_id": "test.acoustic", "display_name": "声场测试", "adapter": "",
-                "version": "1.0", "package_digest": digest}
+                "version": "1.0"}
 
     def test_install_imports_all_catalog_identities_and_repeat_preserves_unrelated_rows(self):
         manager.install(self.package("model"), self.prefix)
         database = self.prefix / "db/plugin.db"
         with closing(sqlite3.connect(database)) as connection, connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone(), (8,))
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone(), (9,))
             self.assertEqual(connection.execute("SELECT count(*) FROM plugin WHERE adapter='model'").fetchone(), (14,))
             self.assertEqual(connection.execute("SELECT count(*) FROM plugin WHERE plugin_id='model.propogation.1'").fetchone(), (1,))
             columns = {row[1] for row in connection.execute("PRAGMA table_info(plugin)")}
@@ -231,7 +231,7 @@ class ComponentContractTest(unittest.TestCase):
             connection.execute("UPDATE plugin SET display_name='用户登记展示名' WHERE plugin_id='test.acoustic'")
             connection.execute("INSERT INTO plugin VALUES('test.other','其他','',NULL,NULL)")
         with self.assertRaises(manager.RegistryError):
-            manager.install(self.package(text="v2", registration=self.registration("b" * 64)), self.prefix)
+            manager.install(self.package(text="v2", registration={**self.registration(), "adapter": "other"}), self.prefix)
         self.assertEqual((self.prefix / "plugins/acoustic/bin/algorithm").read_text(), "v1")
         self.assertFalse((self.prefix / "plugins/acoustic/conf/example.yaml.new").exists())
         with closing(sqlite3.connect(database)) as connection, connection:

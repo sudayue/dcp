@@ -20,10 +20,5 @@ bool IsValidRequestId(std::string_view value) noexcept
                return character >= 33 && character <= 126;
            });
 }
-bool IsCanonicalSha256(std::string_view value) noexcept
-{
-    return value.size() == 64 && std::all_of(value.begin(), value.end(), [](char character) {
-               return (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f');
-           });
-}
+
 }  // namespace dcp

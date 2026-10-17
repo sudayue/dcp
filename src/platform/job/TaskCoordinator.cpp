@@ -466,9 +466,7 @@ void TaskCoordinator::Impl::BindCall(
     const auto& target = call->target;
     const std::string taskId = child ? child->taskId : root.rootTaskId;
     const auto task = root.tree.Find(taskId);
-    const dcp::PluginRelease selectedRelease{
-        target.descriptor.release.pluginId, target.descriptor.release.version, target.descriptor.release.packageDigest
-    };
+    const dcp::PluginRelease selectedRelease{target.descriptor.release.pluginId, target.descriptor.release.version};
     if (task == root.tree.End() || task->release != selectedRelease ||
         task->operation != platform::TaskOperation{operation.name, operation.kind}) {
         throw std::runtime_error("选择的发布和操作与已准入任务不符");

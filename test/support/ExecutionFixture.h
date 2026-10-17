@@ -18,7 +18,6 @@ inline PluginDefinition TestDescriptor(std::string pluginId = "test.echo")
     descriptor.release.pluginId = std::move(pluginId);
     descriptor.displayName = "测试计算";
     descriptor.release.version = "1.0";
-    descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {
         {"echo.copy", execution_contract::PayloadEncoding::kProtobuf, execution_contract::PayloadEncoding::kProtobuf}
     };

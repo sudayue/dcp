@@ -75,7 +75,6 @@ struct PluginRelease
 {
     std::string pluginId;
     std::string version;
-    std::string packageDigest;
 };
 
 /** @brief 已启用操作的实际输入输出上限；不能超出发布允许的实例上限。 */

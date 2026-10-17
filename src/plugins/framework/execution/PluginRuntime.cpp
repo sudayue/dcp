@@ -86,9 +86,7 @@ struct PluginRuntime::Request
                     outcome = ExecutionOutcome::Failed(ExecutionCode::kInternal, "执行结果缺少本进程实际身份");
                 } else {
                     execution_contract::ExecutionReceipt receipt{
-                        {selected.release.pluginId, selected.release.version, selected.release.packageDigest},
-                        selected.operation,
-                        instanceId
+                        {selected.release.pluginId, selected.release.version}, selected.operation, instanceId
                     };
                     outcome = ExecutionOutcome::Succeeded(
                         outputEncoding, std::move(result), std::move(candidate.message), std::move(receipt)
@@ -282,8 +280,7 @@ void PluginRuntime::PrepareRequest(
         }
         const auto& target = metadata.selection.release;
         if (target.pluginId != m_advertisement.definition.release.pluginId ||
-            target.version != m_advertisement.definition.release.version ||
-            target.packageDigest != m_advertisement.definition.release.packageDigest) {
+            target.version != m_advertisement.definition.release.version) {
             request->Reject(ExecutionCode::kNotFound, "固定实现或发布与当前插件不一致");
             return;
         }

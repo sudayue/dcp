@@ -1,5 +1,5 @@
--- DCP 静态插件登记 Schema v8；Model 身份来自目录组合键。
--- 未知包内容的旧登记保留 NULL 摘要，必须经显式登记绑定后才允许启动。
+-- DCP 静态插件登记 Schema v9；Model 身份来自目录组合键。
+-- 发布按 plugin_id 与 version 登记；内容一致性由发布流程维护。
 PRAGMA foreign_keys = ON;
 BEGIN IMMEDIATE;
 
@@ -34,9 +34,6 @@ CREATE TABLE plugin_release (
     version TEXT NOT NULL
         CHECK (length(version) BETWEEN 1 AND 128 AND version NOT GLOB '*[^!-~]*'
             AND instr(version, '/') = 0 AND instr(version, char(92)) = 0 AND instr(version, char(0)) = 0),
-    package_digest TEXT
-        CHECK (package_digest IS NULL OR (length(package_digest) = 64
-            AND package_digest NOT GLOB '*[^0-9a-f]*' AND instr(package_digest, char(0)) = 0)),
     external_name TEXT
         CHECK (external_name IS NULL OR (length(external_name) BETWEEN 1 AND 512
             AND external_name = trim(external_name) AND instr(external_name, char(0)) = 0)),
@@ -48,12 +45,5 @@ CREATE TABLE plugin_release (
     CHECK ((external_name IS NULL) = (external_version IS NULL))
 );
 
-CREATE TRIGGER plugin_release_digest_immutable
-BEFORE UPDATE OF package_digest ON plugin_release
-WHEN OLD.package_digest IS NOT NULL AND (NEW.package_digest IS NULL OR NEW.package_digest != OLD.package_digest)
-BEGIN
-    SELECT RAISE(ABORT, '同一插件版本的包摘要不能覆盖');
-END;
-
-PRAGMA user_version = 8;
+PRAGMA user_version = 9;
 COMMIT;

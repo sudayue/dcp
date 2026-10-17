@@ -247,7 +247,7 @@ def run(args, root):
                     return False
                 release = row["releases"][0]
                 assert "source" not in release and "adapter" not in release, release
-                assert release["package_digest"] == descriptor["package_digest"], release
+                assert "package_digest" not in release, release
             return True
 
         wait_until(discovered, deadline, processes)
@@ -285,8 +285,8 @@ def run(args, root):
                     with sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True) as connection:
                         rows = connection.execute("SELECT p.worker_endpoint,p.plugin_instance_id FROM plugin_runtime p "
                             "JOIN worker_runtime w ON p.worker_endpoint=w.worker_endpoint "
-                            "WHERE p.plugin_id=? AND p.package_digest=? AND w.status='ONLINE'",
-                            (fixtures[0][1]["plugin_id"], fixtures[0][1]["package_digest"])).fetchall()
+                            "WHERE p.plugin_id=? AND w.status='ONLINE'",
+                            (fixtures[0][1]["plugin_id"],)).fetchall()
                         return rows[0] if len(rows) == 1 and rows[0][0] != platform_endpoints[excluded] else None
 
                 node, instance = wait_until(only_candidate, time.monotonic() + args.timeout, processes)
@@ -303,8 +303,8 @@ def run(args, root):
                     with sqlite3.connect((root / "runtime.db").as_uri() + "?mode=ro", uri=True) as connection:
                         return connection.execute("SELECT count(DISTINCT p.worker_endpoint) FROM plugin_runtime p "
                             "JOIN worker_runtime w ON p.worker_endpoint=w.worker_endpoint "
-                            "WHERE p.plugin_id=? AND p.package_digest=? AND w.status='ONLINE'",
-                            (fixtures[0][1]["plugin_id"], fixtures[0][1]["package_digest"])).fetchone()[0] == len(platform_endpoints)
+                            "WHERE p.plugin_id=? AND w.status='ONLINE'",
+                            (fixtures[0][1]["plugin_id"],)).fetchone()[0] == len(platform_endpoints)
 
                 wait_until(both_candidates, time.monotonic() + args.timeout, processes)
             assert seen_nodes == set(platform_endpoints), ("两个 Worker 未分别完成真实调用", seen_nodes)

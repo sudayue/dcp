@@ -12,7 +12,7 @@ enum PayloadEncoding {
 message ExecutionTarget {
     string plugin_id = 1;
     string exact_version = 2;
-    string package_digest = 3;
+    reserved 3;
     string operation = 4;
 }
 

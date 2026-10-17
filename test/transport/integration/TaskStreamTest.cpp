@@ -38,7 +38,7 @@ TaskStreamContract Contract(
 {
     TaskStreamContract result;
     result.request.requestId = id;
-    result.selection = {{"test.echo", "1.0.0", std::string(64, 'a')}, "compute"};
+    result.selection = {{"test.echo", "1.0.0"}, "compute"};
 
     result.inputEncoding = PayloadEncoding::kJson;
     result.outputEncoding = PayloadEncoding::kJson;
@@ -125,8 +125,7 @@ public:
         }
         if (done) {
             done(TaskOutcome::Succeeded(
-                encoding, payload::Payload("late"), "",
-                {{"test.echo", "1.0.0", std::string(64, 'a')}, "compute", m_instance}
+                encoding, payload::Payload("late"), "", {{"test.echo", "1.0.0"}, "compute", m_instance}
             ));
         }
     }

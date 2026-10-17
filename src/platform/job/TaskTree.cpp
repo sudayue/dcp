@@ -25,7 +25,7 @@ TaskTree::TaskTree(
     }
     for (const auto& [pluginId, release] : *m_releases) {
         if (!IsValidIdentifier(release.pluginId) || !IsValidPluginVersion(release.version) ||
-            !IsCanonicalSha256(release.packageDigest) || pluginId != release.pluginId) {
+            pluginId != release.pluginId) {
             throw std::invalid_argument("任务树冻结发布身份无效");
         }
     }

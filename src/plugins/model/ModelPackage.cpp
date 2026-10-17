@@ -2,26 +2,20 @@
 #include "ModelPackage.h"
 
 #include <algorithm>
-#include <array>
 #include <cctype>
 #include <cstdint>
 #include <fstream>
 #include <limits>
-#include <memory>
 #include <stdexcept>
-#include <string_view>
 #include <utility>
 
 #include <nlohmann/json.hpp>
-
-#include "infra/crypto/Sha256.h"
 
 namespace dcp::plugin {
 namespace {
 
 namespace fs = std::filesystem;
 constexpr std::size_t kMaxMetadataBytes = 1024 * 1024;
-constexpr std::size_t kDigestReadBytes = 64 * 1024;
 
 bool IsContained(const fs::path& root, const fs::path& candidate)
 {
@@ -37,7 +31,7 @@ bool IsContained(const fs::path& root, const fs::path& candidate)
 
 void ValidateMetadataText(const std::string& value, const char* key)
 {
-    // 动态库路径与符号将进入 C 接口，嵌入 NUL 会让实际加载对象与摘要描述分离。
+    // 动态库路径与符号将进入 C 接口，嵌入 NUL 会让实际加载对象与路径/符号声明分离。
     if (value.find('\0') != std::string::npos) {
         throw std::invalid_argument(std::string(key) + " 禁止包含 NUL 字节");
     }
@@ -136,65 +130,6 @@ std::string ReadMetadata(const fs::path& path)
     return content;
 }
 
-std::string ComputeDigest(const fs::path& root)
-{
-    std::vector<fs::path> files;
-    for (const auto& entry : fs::recursive_directory_iterator(root)) {
-        if (entry.is_symlink() && entry.is_directory()) {
-            throw std::invalid_argument("Model 包不支持目录符号链接: " + entry.path().string());
-        }
-        if (entry.is_regular_file()) {
-            if (!IsContained(root, fs::canonical(entry.path()))) {
-                throw std::invalid_argument("Model 包文件越界: " + entry.path().string());
-            }
-            files.push_back(entry.path().lexically_relative(root));
-        } else if (!entry.is_directory()) {
-            throw std::invalid_argument("Model 包包含无法读取的文件: " + entry.path().string());
-        }
-    }
-    std::sort(files.begin(), files.end(), [](const fs::path& left, const fs::path& right) {
-        return left.generic_string() < right.generic_string();
-    });
-    crypto::Sha256 digest;
-    const auto update = [&digest](const void* bytes, std::size_t length) { digest.Update(bytes, length); };
-    const auto updateLength = [&update](std::uint64_t length) {
-        std::array<unsigned char, 8> bytes{};
-        for (std::size_t index = 0; index < bytes.size(); ++index) {
-            bytes[bytes.size() - index - 1] = static_cast<unsigned char>(length & 0xff);
-            length >>= 8;
-        }
-        update(bytes.data(), bytes.size());
-    };
-    constexpr std::string_view kDigestDomain = "dcp.model.package.v1";
-    update(kDigestDomain.data(), kDigestDomain.size());
-    std::array<char, kDigestReadBytes> buffer{};
-    for (const auto& relative : files) {
-        const auto path = root / relative;
-        const auto filename = relative.generic_string();
-        const auto expectedSize = fs::file_size(path);
-        const auto expectedTime = fs::last_write_time(path);
-        updateLength(filename.size());
-        update(filename.data(), filename.size());
-        updateLength(expectedSize);
-        std::ifstream stream(path, std::ios::binary);
-        if (!stream) {
-            throw std::runtime_error("无法读取 Model 包文件: " + path.string());
-        }
-        std::uintmax_t actualSize = 0;
-        while (stream) {
-            stream.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-            const auto readSize = stream.gcount();
-            update(buffer.data(), static_cast<std::size_t>(readSize));
-            actualSize += static_cast<std::uintmax_t>(readSize);
-        }
-        if (!stream.eof() || actualSize != expectedSize || fs::file_size(path) != expectedSize ||
-            fs::last_write_time(path) != expectedTime) {
-            throw std::runtime_error("计算摘要时 Model 包发生变化或读取失败: " + path.string());
-        }
-    }
-    return digest.Finish();
-}
-
 }  // namespace
 
 std::optional<ModelPackage> ModelPackage::Read(const fs::path& directory, std::string& error)
@@ -282,7 +217,6 @@ std::optional<ModelPackage> ModelPackage::Read(const fs::path& directory, std::s
         package.maxResultSize = ReadSize(metadata, "max_result_bytes", package.maxResultSize);
         package.maxRunning = ReadSize(metadata, "max_concurrency", package.maxRunning);
         package.maxQueued = ReadSize(metadata, "max_queue_depth", package.maxQueued, true);
-        package.packageDigest = ComputeDigest(package.directory);
         return package;
     } catch (const nlohmann::json::exception& fieldError) {
         error = "model_info.json 格式或字段类型无效: " + std::string(fieldError.what());

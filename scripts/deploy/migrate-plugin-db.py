@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""安全迁移 DCP plugin.db 到 Schema v8。
+"""安全迁移 DCP plugin.db 到 Schema v9。
 
 使用 v2 -> v3 -> v4 -> v5 -> v6 -> v7 的明确迁移链；v5 身份通过审核映射转录。
 未知登记要求显式映射，禁止生成包摘要；迁移前应停止修改静态库的进程。
@@ -15,11 +15,11 @@ import sqlite3
 import sys
 import tempfile
 
-from plugin_registry import RegistryError, validate_registry, valid_id, valid_text, valid_version, valid_digest, model_identity, normalize_version
+from plugin_registry import RegistryError, validate_registry, valid_id, valid_text, valid_version, model_identity, normalize_version
 import uuid
 
 
-CURRENT_SCHEMA_VERSION = 8
+CURRENT_SCHEMA_VERSION = 9
 MIGRATION_FILES = {
     2: "002_to_003.sql",
     3: "003_to_004.sql",
@@ -29,12 +29,16 @@ MIGRATION_FILES = {
 }
 
 
+def valid_digest(value):
+    """仅校验历史 v6/v7 数据格式，不参与 v9 发布登记。"""
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
 class MigrationError(RuntimeError):
     """迁移合同错误。"""
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="迁移已有 plugin.db 到 Schema v8")
+    parser = argparse.ArgumentParser(description="迁移已有 plugin.db 到 Schema v9")
     parser.add_argument("--database", required=True, help="待迁移 plugin.db 路径")
     parser.add_argument(
         "--migrations",
@@ -49,7 +53,7 @@ def parse_args():
     parser.add_argument(
         "--require-current",
         action="store_true",
-        help="要求数据库已经是严格合法的 Schema v8，不执行迁移",
+        help="要求数据库已经是严格合法的 Schema v9，不执行迁移",
     )
     parser.add_argument("--identity-map", help="站点旧身份到新 plugin_id 的显式 JSON 映射")
     return parser.parse_args()
@@ -611,7 +615,7 @@ def validate_source(connection, version):
     elif version == 7:
         _v7_validate_registry(connection)
     else:
-        raise MigrationError(f"不支持从 Schema v{version} 迁移到 v8")
+        raise MigrationError(f"不支持从 Schema v{version} 迁移到 v9")
 
 
 
@@ -643,28 +647,34 @@ def transcript_v7(connection, migration_directory, explicit_mapping=None):
         plugins[identity] = plugin
         identities[old_id] = identity
     for old_id, version, digest, name, external_version, _ in old_releases:
-        release = (identities[old_id], normalize_version(version), digest, name, external_version)
+        release = (identities[old_id], normalize_version(version), name, external_version)
         key = release[:2]
         previous = releases.get(key)
-        if previous:
-            if previous[3:] != release[3:] or (previous[2] and digest and previous[2] != digest):
-                raise MigrationError("归并发布的摘要或外部元数据冲突")
-            if previous[2]:
-                release = previous
+        if previous and previous != release:
+            raise MigrationError("归并发布的外部元数据冲突")
         releases[key] = release
     connection.execute("DROP TABLE plugin_release")
     connection.execute("DROP TABLE plugin")
     connection.executescript((Path(migration_directory).parent / "plugin_schema.sql").read_text())
     connection.executemany("INSERT INTO plugin VALUES(?,?,?,?,?)", plugins.values())
-    connection.executemany("INSERT INTO plugin_release VALUES(?,?,?,?,?)", releases.values())
+    connection.executemany("INSERT INTO plugin_release VALUES(?,?,?,?)", releases.values())
     validate_registry(connection)
 
 def migrate_copy(database_path, migration_directory, explicit_mapping=None):
     with sqlite3.connect(database_path) as connection:
         source_version = schema_version(connection)
-        if source_version == 8:
+        if source_version == 9:
             validate_registry(connection)
             return source_version, False
+        if source_version == 8:
+            # 只转换离线副本；v9 校验完整覆盖保留下来的身份、映射、约束与外键。
+            before_plugins = list(connection.execute("SELECT * FROM plugin ORDER BY plugin_id"))
+            before_releases = list(connection.execute("SELECT plugin_id,version,external_name,external_version FROM plugin_release ORDER BY plugin_id,version"))
+            connection.executescript((Path(migration_directory) / "008_to_009.sql").read_text())
+            validate_registry(connection)
+            if before_plugins != list(connection.execute("SELECT * FROM plugin ORDER BY plugin_id")) or before_releases != list(connection.execute("SELECT * FROM plugin_release ORDER BY plugin_id,version")):
+                raise MigrationError("v9 迁移未完整保留身份和发布元数据")
+            return source_version, True
         validate_source(connection, source_version)
         original_identities = identity_set(connection, source_version) if source_version < 6 else set()
     mappings = read_mapping(Path(migration_directory) / "005_to_006.json") if source_version < 6 else {}
@@ -756,19 +766,19 @@ def main():
     try:
         if args.require_current:
             validate_current_database(args.database)
-            print(f"plugin.db Schema v8 严格校验通过: {Path(args.database).absolute()}")
+            print(f"plugin.db Schema v9 严格校验通过: {Path(args.database).absolute()}")
             return 0
         source_version, migrated, backup_path = migrate_database(args.database, args.migrations, args.check_only, args.identity_map)
     except (OSError, sqlite3.Error, MigrationError, RegistryError, ValueError, KeyError, TypeError) as error:
         print(f"错误: plugin.db 迁移失败: {error}", file=sys.stderr)
         return 1
     if args.check_only:
-        print(f"plugin.db v{source_version}->v8 迁移预检通过" if migrated else "plugin.db Schema v8 校验通过")
+        print(f"plugin.db v{source_version}->v9 迁移预检通过" if migrated else "plugin.db Schema v9 校验通过")
     elif migrated:
-        print(f"plugin.db 已从 v{source_version} 迁移到 v8: {Path(args.database).absolute()}")
+        print(f"plugin.db 已从 v{source_version} 迁移到 v9: {Path(args.database).absolute()}")
         print(f"迁移前备份: {backup_path}")
     else:
-        print("plugin.db 已是 Schema v8，校验通过")
+        print("plugin.db 已是 Schema v9，校验通过")
     return 0
 
 

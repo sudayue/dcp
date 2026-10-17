@@ -43,7 +43,7 @@ ExecutionOutcome Success(dcp::PayloadEncoding encoding, std::string bytes, std::
 {
     return ExecutionOutcome::Succeeded(
         encoding, std::move(bytes), std::move(message),
-        {{"test.workflow", "1.0", std::string(64, 'a')}, "solve", "11111111-1111-4111-8111-111111111111"}
+        {{"test.workflow", "1.0"}, "solve", "11111111-1111-4111-8111-111111111111"}
     );
 }
 ExecutionOutcome Success(std::string bytes, std::string message = {})
@@ -103,7 +103,7 @@ dcp::plugin::WorkflowRuntimeOptions WithChildCalls(
                           )](dcp::TaskStreamChildRequest child, dcp::payload::Payload input,
                              dcp::TaskPayloadReceiverFactory receive, dcp::TaskDone done) {
         dcp::execution_contract::ExecutionAssignment assignment{
-            {{child.operation.pluginId, "1.0", std::string(64, 'a')}, child.operation.operation},
+            {{child.operation.pluginId, "1.0"}, child.operation.operation},
             {child.caller.taskId,
              {},
              child.controlInstanceId,
@@ -183,7 +183,7 @@ std::future<ExecutorOutcome> Submit(
     return result;
 }
 
-const dcp::PluginRelease kIntegerRelease{"test.integer", "1.0.0", std::string(64, 'a')};
+const dcp::PluginRelease kIntegerRelease{"test.integer", "1.0.0"};
 
 TEST(WorkflowContextTest, PluginCallerPreservesRawBytesAndLeavesReleaseSelectionToPlatform)
 {
@@ -680,7 +680,7 @@ TEST(WorkflowRuntimeTest, NestedSameInstanceWithOneActivity)
         WithChildCalls(
             [&compute, &current](BoundExecution invocation, ExecutionDone done) {
                 // 模拟控制端在根冻结目录中将逻辑插件选择为正式发布。
-                invocation.assignment.selection.release = {"test.workflow", "1.0", std::string(64, 'a')};
+                invocation.assignment.selection.release = {"test.workflow", "1.0"};
                 auto budget = Budget();
                 budget.deadline = invocation.deadline;
                 if (invocation.assignment.selection.operation == "compute") {
@@ -1659,9 +1659,7 @@ TEST(WorkflowRuntimeTest, NativeFileResultWaitsForParentActivityBeforeBusinessCo
         EXPECT_TRUE(activity->Enter([] { return false; }));
         done(dcp::TaskOutcome::Succeeded(
             encoding, std::move(resultPayload), "子任务已交付",
-            {{"test.workflow", "1.0", std::string(64, 'a')},
-             metadata.operation.operation,
-             "11111111-1111-4111-8111-111111111111"}
+            {{"test.workflow", "1.0"}, metadata.operation.operation, "11111111-1111-4111-8111-111111111111"}
         ));
         received.set_value();
         released.wait();

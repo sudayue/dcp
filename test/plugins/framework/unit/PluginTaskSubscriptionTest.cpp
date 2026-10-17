@@ -487,7 +487,7 @@ TEST_F(PluginTaskSubscriptionTest, RejectsZeroResultBudgetBeforeInputOrAuthoriza
 TEST_F(PluginTaskSubscriptionTest, RejectsDifferentReleaseBeforeReadingCompleteBodyOrAuthorizing)
 {
     auto metadata = Publish("opaque");
-    metadata.selection.release.packageDigest.assign(64, 'b');
+    metadata.selection.release.version += "+other";
     m_node->Publish(metadata, "opaque");
     auto result = m_node->result->get_future();
     Start();

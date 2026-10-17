@@ -73,7 +73,6 @@ PluginDefinition MakeDescriptor(const std::string& displayName)
     descriptor.release.pluginId = "test.lifecycle";
     descriptor.displayName = displayName;
     descriptor.release.version = "1.0";
-    descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {{"echo.copy", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     descriptor.limits.maxInputSize = 1024;
     descriptor.limits.maxResultSize = 1024;

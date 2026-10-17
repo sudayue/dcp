@@ -24,11 +24,11 @@ TEST(PluginContractTest, BinaryIsAnExplicitSupportedPayloadEncoding)
 
 TEST(PluginContractTest, ReleaseAndSelectionUseCanonicalIdentity)
 {
-    const PluginRelease release{"test.plugin", "1.0", std::string(64, 'a')};
+    const PluginRelease release{"test.plugin", "1.0"};
     EXPECT_FALSE(ValidatePluginRelease(release));
     const PluginSelection selected{release, "solve"};
     auto changed = selected;
-    changed.release.packageDigest = std::string(64, 'b');
+    changed.release.version += "+other";
     EXPECT_NE(changed, selected);
     changed = selected;
     changed.operation = "other";
@@ -41,7 +41,6 @@ PluginDefinition MakeDescriptor()
     descriptor.release.pluginId = "model.fast_tl";
     descriptor.displayName = "外部声场模型";
     descriptor.release.version = "1.5";
-    descriptor.release.packageDigest = std::string(64, 'a');
     descriptor.operations = {{"model.invoke", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     return descriptor;
 }
@@ -57,16 +56,6 @@ TEST(PluginContractTest, PluginIdRejectsPathAmbiguityAndInvalidBytes)
           std::string("../model"), std::string("model%2ftl"), std::string("model tl"), std::string("模型"),
           std::string("model\0tl", 8), std::string(129, 'a')}) {
         EXPECT_FALSE(IsValidIdentifier(id));
-    }
-}
-
-TEST(PluginContractTest, DigestHasOneCanonicalSha256Representation)
-{
-    EXPECT_TRUE(IsCanonicalSha256(std::string(64, 'a')));
-    EXPECT_TRUE(IsCanonicalSha256(std::string(64, '0')));
-    for (const auto& digest :
-         {std::string(), std::string(63, 'a'), std::string(65, 'a'), std::string(64, 'A'), std::string(64, 'g')}) {
-        EXPECT_FALSE(IsCanonicalSha256(digest));
     }
 }
 
@@ -97,16 +86,11 @@ TEST(PluginContractTest, ValidatesDisplayContractsAndCapacityAtTheBoundary)
 TEST(PluginContractTest, SelectsOnlyExactReleaseAndSupportedOperation)
 {
     const auto descriptor = MakeDescriptor();
-    PluginSelection selection{
-        {descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest}, "model.invoke"
-    };
+    PluginSelection selection{{descriptor.release.pluginId, descriptor.release.version}, "model.invoke"};
     EXPECT_TRUE(descriptor.Matches(selection));
     selection.release.version = "2.0";
     EXPECT_FALSE(descriptor.Matches(selection));
     selection.release.version = descriptor.release.version;
-    selection.release.packageDigest = std::string(64, 'b');
-    EXPECT_FALSE(descriptor.Matches(selection));
-    selection.release.packageDigest = descriptor.release.packageDigest;
     selection.operation = "acoustic.tl.section";
     EXPECT_FALSE(descriptor.Matches(selection));
     selection.operation = "model.invoke";
@@ -124,7 +108,7 @@ TEST(PluginContractTest, ContentAndCapacityChangesAreObservableDuringRegistratio
     changed.operations.front().outputEncoding = PayloadEncoding::kProtobuf;
     EXPECT_NE(changed, descriptor);
     changed = descriptor;
-    changed.release.packageDigest = std::string(64, 'b');
+    changed.release.version += "+other";
     EXPECT_NE(changed, descriptor);
 }
 
@@ -162,7 +146,7 @@ TEST(PluginContractTest, FullInstanceAdvertisementsIncludeMetadataAndOrderedCapa
 
 TEST(PluginContractTest, FrozenSelectionIncludesOperationAndCompleteRelease)
 {
-    const PluginSelection selected{{"test.model", "1.0", std::string(64, 'a')}, "model.invoke"};
+    const PluginSelection selected{{"test.model", "1.0"}, "model.invoke"};
     auto changed = selected;
     EXPECT_EQ(changed, selected);
     changed.operation = "model.other";
@@ -171,7 +155,7 @@ TEST(PluginContractTest, FrozenSelectionIncludesOperationAndCompleteRelease)
     changed.release.version = "2.0";
     EXPECT_NE(changed, selected);
     changed = selected;
-    changed.release.packageDigest.assign(64, 'b');
+    changed.release.version += "+other";
     EXPECT_NE(changed, selected);
     changed = selected;
     changed.release.pluginId = "other.model";

@@ -311,12 +311,11 @@ TEST_F(NodeServiceTest, ReleaseDiscoveryAndContractConflictUseCompleteIdentity)
     ASSERT_TRUE(service.RegisterNode("worker-b", "instance-b", 2).accepted);
     EXPECT_TRUE(service.ApplyReleaseReport(MakeReport("worker-b", "instance-b", 7, "模型B")).accepted);
     auto conflicting = MakeReport("worker-b", "instance-b", 7);
-    conflicting.instances.front().advertisement.definition.release.packageDigest.assign(64, 'b');
+    conflicting.instances.front().advertisement.definition.release.version += "+other";
     EXPECT_FALSE(service.ApplyReleaseReport(conflicting).accepted);
     const auto plugins = service.ListPluginPublications();
     ASSERT_EQ(1U, plugins.size());
     EXPECT_EQ("test.model.7", plugins.front().release.pluginId);
-    EXPECT_EQ(std::string(64, 'a'), plugins.front().release.packageDigest);
 }
 
 TEST_F(NodeServiceTest, ConditionalInvalidationPreservesReplacement)

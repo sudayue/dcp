@@ -34,7 +34,7 @@ protected:
     task::v12::TaskAssignment AuthorizationRequest() const
     {
         execution_contract::ExecutionAssignment assignment;
-        assignment.selection = {{"test.workflow", "1.0.0", std::string(64, 'a')}, "run"};
+        assignment.selection = {{"test.workflow", "1.0.0"}, "run"};
         const auto rootId = GenerateUuidV4();
         assignment.binding = {rootId, rootId, m_instanceId, GenerateUuidV4(), GenerateUuidV4()};
         assignment.requestId = GenerateUuidV4();

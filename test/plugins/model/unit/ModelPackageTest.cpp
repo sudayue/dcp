@@ -90,7 +90,6 @@ TEST_F(ModelPackageTest, PreservesExternalNameAndNormalizesActualVersions)
     EXPECT_EQ(package->externalVersion, "1.5");
     EXPECT_EQ(package->runtimeVersion, "1.1");
     EXPECT_EQ(package->maxQueued, 0U);
-    EXPECT_EQ(package->packageDigest.size(), 64U);
 }
 
 TEST_F(ModelPackageTest, ParsedMetadataOwnsNameVersionAndCapacity)
@@ -115,42 +114,16 @@ TEST_F(ModelPackageTest, ParsedMetadataOwnsNameVersionAndCapacity)
     EXPECT_EQ(package->maxQueued, 64U);
 }
 
-TEST_F(ModelPackageTest, DigestIncludesMetadataAndDependencyContent)
+TEST_F(ModelPackageTest, DependencyContentDoesNotChangeReleaseVersion)
 {
     std::string error;
     const auto first = ModelPackage::Read(m_directory, error);
-    if (!first) {
-        ADD_FAILURE() << error;
-        return;
-    }
-    std::ofstream(m_directory / "lib/dependency.dat") << "same-size-A";
-    const auto second = ModelPackage::Read(m_directory, error);
-    if (!second) {
-        ADD_FAILURE() << error;
-        return;
-    }
-    EXPECT_NE(first->packageDigest, second->packageDigest);
-    const auto stable = ModelPackage::Read(m_directory, error);
-    if (!stable) {
-        ADD_FAILURE() << error;
-        return;
-    }
-    EXPECT_EQ(second->packageDigest, stable->packageDigest);
-    std::ofstream(m_directory / "lib/dependency.dat") << "same-size-B";
+    ASSERT_TRUE(first) << error;
+    std::ofstream(m_directory / "lib/dependency.dat") << "new-content";
     const auto changed = ModelPackage::Read(m_directory, error);
-    if (!changed) {
-        ADD_FAILURE() << error;
-        return;
-    }
-    EXPECT_NE(second->packageDigest, changed->packageDigest);
-    m_metadata["name"] = "另一模型";
-    WriteMetadata();
-    const auto metadataChanged = ModelPackage::Read(m_directory, error);
-    if (!metadataChanged) {
-        ADD_FAILURE() << error;
-        return;
-    }
-    EXPECT_NE(changed->packageDigest, metadataChanged->packageDigest);
+    ASSERT_TRUE(changed) << error;
+    EXPECT_EQ(first->externalVersion, changed->externalVersion);
+    EXPECT_EQ(first->libraryPath, changed->libraryPath);
 }
 
 TEST_F(ModelPackageTest, RejectsParentLibraryPath)

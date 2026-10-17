@@ -430,8 +430,8 @@ std::vector<PluginDefinition> NodeDirectory::ListPublicPluginPublications(NodeSe
 
 std::vector<PluginDefinition> NodeDirectory::ListDescriptors(NodeServiceTimePoint now, bool publicOnly) const
 {
-    using ProfileKey = std::tuple<
-        std::string, std::string, std::string, std::size_t, std::size_t, std::size_t, std::size_t, std::size_t>;
+    using ProfileKey =
+        std::tuple<std::string, std::string, std::size_t, std::size_t, std::size_t, std::size_t, std::size_t>;
     std::map<ProfileKey, PluginDefinition> profiles;
     for (const auto& [endpoint, state] : m_workers) {
         (void)endpoint;
@@ -441,9 +441,10 @@ std::vector<PluginDefinition> NodeDirectory::ListDescriptors(NodeServiceTimePoin
         for (const auto& plugin : state.reportedInstances) {
             const auto& descriptor = plugin->m_instance.advertisement.definition;
             const auto& limits = descriptor.limits;
-            ProfileKey key{descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest,
-                           limits.maxRunning,           limits.maxQueued,           limits.maxQueuedSize,
-                           limits.maxInputSize,         limits.maxResultSize};
+            ProfileKey key{descriptor.release.pluginId, descriptor.release.version,
+                           limits.maxRunning,           limits.maxQueued,
+                           limits.maxQueuedSize,        limits.maxInputSize,
+                           limits.maxResultSize};
             auto published = descriptor;
             const auto& enabled = plugin->m_instance.advertisement.capabilities.enabledOperations;
             if (publicOnly) {

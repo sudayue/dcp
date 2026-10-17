@@ -121,7 +121,7 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
     const std::string endpoint = "127.0.0.1:9990";
     constexpr auto schema = execution_contract::PayloadEncoding::kProtobuf;
     const PluginDefinition definition{
-        {"test.child", "1.0", std::string(64, 'a')},
+        {"test.child", "1.0"},
         "子任务交付测试",
         {{"parent", schema, schema, PluginOperationKind::kWorkflow},
          {"child", schema, schema, PluginOperationKind::kCompute, PluginOperationVisibility::kInternal}},

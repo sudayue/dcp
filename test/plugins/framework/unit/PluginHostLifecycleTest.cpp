@@ -71,7 +71,6 @@ PluginDefinition Descriptor()
     descriptor.displayName = "回显插件";
 
     descriptor.release.version = "1.0";
-    descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {{"echo.copy", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf}};
     descriptor.limits = {1, 8, 8192, 1024, 1024};
     return descriptor;
@@ -129,9 +128,7 @@ PluginLoader Loader(
 ExecutionOutcome Invoke(const PluginProcessOptions& options, const PluginHostStatus& status)
 {
     dcp::BoundExecution invocation;
-    invocation.assignment.selection.release = {
-        status.descriptor.release.pluginId, status.descriptor.release.version, status.descriptor.release.packageDigest
-    };
+    invocation.assignment.selection.release = {status.descriptor.release.pluginId, status.descriptor.release.version};
     invocation.assignment.requestId = "host-request";
     invocation.assignment.selection.operation = "echo.copy";
     invocation.input = payload::Payload("opaque");

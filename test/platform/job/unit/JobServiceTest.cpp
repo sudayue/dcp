@@ -181,7 +181,6 @@ TEST_F(JobServiceTest, ReservesOutputBeforeDispatchAndPreservesOpaqueOwnedInput)
     ASSERT_EQ(accepted.code, JobStartCode::kOk);
     auto call = WaitCall();
     EXPECT_EQ(test::PayloadBytes(call.invocation.input), bytes);
-    EXPECT_EQ(call.target.descriptor.release.packageDigest, std::string(64, 'a'));
     EXPECT_EQ(m_store->UsedSize(), 32U);
     EXPECT_EQ(std::get<JobResultFailure>(m_service->GetResult(accepted.jobId)).code, JobResultCode::kNotReady);
     Finish(call, test::MakeJobResult(bytes));
@@ -273,7 +272,7 @@ TEST_F(JobServiceTest, InvalidOrExpiredSubmissionDoesNotReserveOrExecute)
     EXPECT_EQ(Submit(std::string(65, 'i')).code, JobStartCode::kInvalidArgument);
     EXPECT_EQ(Submit("input", 0ms).code, JobStartCode::kInvalidArgument);
     auto invocation = test::MakeJobInvocation();
-    invocation.selected.selection.release.packageDigest.assign(64, 'b');
+    invocation.selected.selection.release.version += "+other";
     EXPECT_EQ(
         m_service->StartJob(test::PrepareRootCall(*m_workers, invocation, JobTimePoint::clock::now() + 1s)).code,
         JobStartCode::kNotFound

@@ -12,7 +12,7 @@
 |---|---|
 | component_manager.py | 组件文件、共享资产、Model 导入和静态登记的安装事务，配置 `.new` 与失败回滚 |
 | deployment_state.py | 安装意图、PID 身份、安装根资产访问与短文件事务锁；各状态保留独立结构 |
-| plugin_registry.py | Schema 8 静态身份目录、实际包摘要绑定及 generate/register 工具入口 |
+| plugin_registry.py | Schema 9 静态身份目录、发布登记及 generate/register 工具入口 |
 | process_control.py | 命令解析、配置发现、状态查询、角色/组件维护及看门狗装配 |
 | watchdog.py | 常驻监督、受权限保护的本地 IPC、真实退出与有限重启 |
 
@@ -70,14 +70,14 @@ root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 
 `dcpctl status` 在线读取看门狗持有的实际子进程状态/PID与重启额度，独立展示组件和实例管理意图。
 离线状态可读取本机配置、进程记录和只读投影；目录中登记的发布不等于本机进程正在运行。
 状态查询不调用远端插件 RPC，不返回远端实例统计。实时登记与租约以执行节点 PluginDirectory 为准。
-投影采用格式 8，默认 `data/platform_runtime_v8.db`；运维读取核对格式与受管标记，不重建未知数据库。
+投影采用格式 8，默认 `data/platform_runtime_v9.db`；运维读取核对格式与受管标记，不重建未知数据库。
 生产库查看使用 `tools/sqlite3 -readonly <数据库路径>`；例如
-`/opt/dcp/tools/sqlite3 -readonly /opt/dcp/data/platform_runtime_v8.db '.tables'` 查看运维投影中的表。
+`/opt/dcp/tools/sqlite3 -readonly /opt/dcp/data/platform_runtime_v9.db '.tables'` 查看运维投影中的表。
 Model 组合身份来自 `function_type + id`，保留目录中的 `propogation` 拼写；包导入明确提供插件 ID。
 模型 import 保留原包内容与 model_info.json，动态库 ABI 检查交给 dcp_plugin_model。
 状态另行显示组件安装、实例启用、实际运行和失败/重启额度。组件与实例未运行时不伪造在线发布。
 唯一 systemd 服务启动独立看门狗；旧 platform/plugin 服务模板不再正式交付。
-完整配置、组件升级、摘要冲突及运维命令见 [reference.md](../../docs/reference.md)。
+完整配置、组件升级、发布元数据冲突及运维命令见 [reference.md](../../docs/reference.md)。
 
 ## 命令输出与插件身份
 
@@ -181,10 +181,10 @@ sudo dcpctl uninstall --purge
 `conf/`、`db/`、`data/`、`result/`、旧 `models/`、`log/`、`logs/`、`run/`，
 以及插件内的 conf/data/logs/models 配置数据目录，同时保留改动过的受管文件及未登记文件；
 删除安装清单和安装状态，生命周期锁与看门狗单例锁可能保留为空文件。之后可重新安装并继续使用保留的配置与数据库。
-内置声学发布版本使用 `<工程版本>+sha256.<程序完整摘要>`，如 `1.6.1+sha256.<64 位摘要>`；
-`--inspect`、清单登记、`--verify` 和运行登记使用同一版本。同一构建重复安装幂等，不同构建新增发布，
-旧库中的裸版本和已绑定摘要原样保留。全量包版本仍取 `VERSION`；Model 包继续使用自身版本，冲突仍拒绝覆盖。
-遇到旧包的“同一发布的已绑定摘要或包元数据不同”时，使用含上述修复的新包重新执行安装，无须删除数据库。
+内置声学发布版本直接使用工程 `VERSION`；`--inspect`、清单登记、`--verify` 和运行登记使用同一版本。
+Model 使用自身包版本。发布只按 `plugin_id + version` 登记，不计算或绑定包内容摘要。
+已有静态库先使用 `migrate-plugin-db.py --check-only` 预检，再显式升级到 Schema 9 并保留备份；
+v8 仅删除摘要列与触发器，旧版本文本与外部映射保持。安装归档和全量索引的文件完整性校验仍保留。
 `--purge` 显式删除整个经验证的安装根，包含上述保留内容；删除不跟随内部软链接清理根外目标。
 清除时先隔离旧安装根，后续磁盘清理失败会返回非零并给出残留目录；此时项目已停机卸载，不回滚，也不影响同路径的新安装。
 两种方式均检查服务和命令入口归属，保护其他安装，不另作交互确认。旧已安装程序没有此命令，须先用新包升级。

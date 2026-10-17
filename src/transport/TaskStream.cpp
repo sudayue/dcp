@@ -1472,9 +1472,7 @@ std::shared_ptr<TaskStream::Session> TaskStream::InvokeOwned(
                 bound.request.deadline =
                     std::min(bound.request.deadline, startedAt + std::chrono::milliseconds(remaining));
                 bound.selection = {
-                    {selected->target().plugin_id(), selected->target().exact_version(),
-                     selected->target().package_digest()},
-                    selected->target().operation()
+                    {selected->target().plugin_id(), selected->target().exact_version()}, selected->target().operation()
                 };
                 bound.inputEncoding = *inputEncoding;
                 bound.outputEncoding = *outputEncoding;

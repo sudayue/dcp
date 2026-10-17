@@ -107,7 +107,6 @@ protected:
         descriptor.release.pluginId = "test.platform";
         descriptor.displayName = "平台行为测试";
         descriptor.release.version = "1.0";
-        descriptor.release.packageDigest.assign(64, 'a');
         descriptor.operations = {
             {"echo", execution_contract::PayloadEncoding::kProtobuf, execution_contract::PayloadEncoding::kProtobuf}
         };
@@ -175,7 +174,6 @@ TEST_F(PlatformAppTest, FailedStopKeepsClosedComponentsAndRejectsRestartUntilAct
     descriptor.release.pluginId = "test.blocked";
     descriptor.displayName = "实际退出测试";
     descriptor.release.version = "1.0.0";
-    descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {{"run", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     plugin::PluginProcessOptions process;
     process.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
@@ -254,7 +252,6 @@ TEST_F(PlatformAppTest, FailedStartRetainsUnfinishedExecutionUntilRollbackCanDra
     descriptor.release.pluginId = "test.start.rollback";
     descriptor.displayName = "启动回滚实际退出测试";
     descriptor.release.version = "1.0.0";
-    descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {{"run", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     plugin::PluginProcessOptions process;
     process.listenEndpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
@@ -428,7 +425,7 @@ TEST_F(PlatformAppTest, FailedChildProxyTailDrainRetainsComponentsUntilCaptureDe
 TEST_F(PlatformAppTest, RegistersIdempotentlyWithoutReverseRpcAndRejectsFrozenDeclarationChanges)
 {
     PluginDefinition definition;
-    definition.release = {"test.registration", "1.0", std::string(64, 'a')};
+    definition.release = {"test.registration", "1.0"};
     definition.displayName = "主动登记";
     definition.operations = {{"echo", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     const PluginCapabilities capabilities{{{"echo", 1024, 1024}}, 1};
@@ -476,7 +473,7 @@ TEST_F(PlatformAppTest, RegistersIdempotentlyWithoutReverseRpcAndRejectsFrozenDe
             const auto plugin = Json::parse(response.response->body);
             EXPECT_EQ(plugin.at("display_name"), definition.displayName);
             ASSERT_EQ(plugin.at("releases").size(), 1U);
-            EXPECT_EQ(plugin.at("releases")[0].at("package_digest"), definition.release.packageDigest);
+            EXPECT_FALSE(plugin.at("releases")[0].contains("package_digest"));
             discovered = true;
             break;
         }

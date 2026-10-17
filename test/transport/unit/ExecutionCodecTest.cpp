@@ -12,16 +12,29 @@
 
 namespace dcp {
 namespace {
-TEST(ExecutionCodecTest, BinaryEncodingRoundTripsThroughThePublicV11Contract)
+TEST(ExecutionCodecTest, BinaryEncodingRoundTripsThroughThePublicV12Contract)
 {
     EXPECT_EQ(protocol::v12::WritePayloadEncoding(PayloadEncoding::kBinary), execution::v12::BINARY);
     EXPECT_EQ(protocol::v12::ReadPayloadEncoding(execution::v12::BINARY), PayloadEncoding::kBinary);
 }
 
+TEST(ExecutionCodecTest, PublicV12RetiresReleaseAndBodyDigestFields)
+{
+    const auto* target = execution::v12::ExecutionTarget::descriptor();
+    EXPECT_EQ(target->FindFieldByName("package_digest"), nullptr);
+    EXPECT_TRUE(target->IsReservedNumber(3));
+    const auto* publication = common::v12::PluginPublication::descriptor();
+    EXPECT_EQ(publication->FindFieldByName("package_digest"), nullptr);
+    EXPECT_TRUE(publication->IsReservedNumber(6));
+    const auto* body = task::v12::PayloadHeader::descriptor();
+    EXPECT_EQ(body->FindFieldByName("sha256"), nullptr);
+    EXPECT_TRUE(body->IsReservedNumber(3));
+}
+
 execution_contract::ExecutionAssignment Assignment()
 {
     return {
-        {{"test.plugin", "1.0", std::string(64, 'a')}, "solve"},
+        {{"test.plugin", "1.0"}, "solve"},
         {GenerateUuidV4(), GenerateUuidV4(), GenerateUuidV4(), GenerateUuidV4(), GenerateUuidV4()},
         "request-1",
         2,
@@ -142,10 +155,7 @@ TEST(ExecutionCodecTest, ChildHeaderCarriesParentReferenceAndDerivedTransferLimi
 TEST(ExecutionCodecTest, PublicationUsesSharedDefinitionAndRetiresSourceFields)
 {
     const PluginDefinition definition{
-        {"test.plugin", "1.0", std::string(64, 'a')},
-        "测试插件",
-        {{"solve", PayloadEncoding::kJson, PayloadEncoding::kJson}},
-        {}
+        {"test.plugin", "1.0"}, "测试插件", {{"solve", PayloadEncoding::kJson, PayloadEncoding::kJson}}, {}
     };
     common::v12::PluginInstanceAdvertisement wire;
     protocol::v12::WriteInstanceAdvertisement(

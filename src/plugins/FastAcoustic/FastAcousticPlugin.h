@@ -21,10 +21,9 @@ struct Configuration
 };
 
 /** @brief 形成单断面 calculate 的 JSON → Binary 公开 Compute 发布。
- * @param digest 实际程序 SHA-256，同时作为工程版本的构建元数据。
  *              空摘要仅供配置展示逻辑身份，不能用于登记或启动。
  */
-PluginDefinition Descriptor(std::string digest);
+PluginDefinition Descriptor();
 
 /** @brief 装配独占执行器、常驻求解池及原文快照写入器。
  * @param descriptor 已由加载器核验静态身份的声学发布。

@@ -34,7 +34,7 @@ public:
 
     /**
      * @brief 接收已校验包并加载动态库；身份登记由具体 Main 的装配层负责。
-     * @param package 由 ModelPackage::Read 建立的包及实际摘要，只在本次加载期间借用。
+     * @param package 由 ModelPackage::Read 建立的包，只在本次加载期间借用。
      * @param error 加载失败时填写中文原因，成功时为空。
      * @return 独立拥有动态库及容量上限的执行器，不保留 package 引用；失败返回空。
      */

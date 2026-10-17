@@ -38,7 +38,6 @@ protected:
         m_descriptor.release.pluginId = "test.echo";
         m_descriptor.displayName = "测试计算";
         m_descriptor.release.version = "1.0";
-        m_descriptor.release.packageDigest.assign(64, 'a');
         m_descriptor.operations = {{"echo.copy", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     }
     ~NodeControlRpcTest() override
@@ -122,7 +121,7 @@ TEST_F(NodeControlRpcTest, InvalidAndConflictingReportLeavePreviousFullSnapshot)
     node::v12::ReportPluginsResponse response;
     m_rpc.ReportPlugins(request, &response);
     ASSERT_TRUE(response.success()) << response.message();
-    request.mutable_plugins(0)->mutable_plugin()->mutable_definition()->set_package_digest(std::string(64, 'b'));
+    request.mutable_plugins(0)->mutable_plugin()->mutable_definition()->set_version("2.0");
     m_rpc.ReportPlugins(request, &response);
     EXPECT_FALSE(response.success());
     request = MakeReport();
@@ -131,7 +130,6 @@ TEST_F(NodeControlRpcTest, InvalidAndConflictingReportLeavePreviousFullSnapshot)
     EXPECT_FALSE(response.success());
     const auto current = m_service.ListPluginPublications();
     ASSERT_EQ(current.size(), 1U);
-    EXPECT_EQ(current.front().release.packageDigest, m_descriptor.release.packageDigest);
     request = MakeReport();
     request.clear_plugins();
     m_rpc.ReportPlugins(request, &response);
@@ -153,9 +151,7 @@ TEST_F(NodeControlRpcTest, CapacityProfilesAreNeverCombined)
     node::v12::ReportPluginsResponse response;
     m_rpc.ReportPlugins(request, &response);
     ASSERT_TRUE(response.success()) << response.message();
-    const PluginSelection selection{
-        {m_descriptor.release.pluginId, m_descriptor.release.version, m_descriptor.release.packageDigest}, "echo.copy"
-    };
+    const PluginSelection selection{{m_descriptor.release.pluginId, m_descriptor.release.version}, "echo.copy"};
     const auto unavailable = m_service.ReserveNode(selection, 100, 100);
     ASSERT_TRUE(std::holds_alternative<ReserveFailure>(unavailable));
     EXPECT_EQ(std::get<ReserveFailure>(unavailable), ReserveFailure::kNotFound);
@@ -192,9 +188,7 @@ TEST_F(NodeControlRpcTest, UnavailableProjectionDoesNotPreventRegistrationOrRout
     node::v12::ReportPluginsResponse response;
     m_rpc.ReportPlugins(MakeReport(), &response);
     ASSERT_TRUE(response.success()) << response.message();
-    const PluginSelection selection{
-        {m_descriptor.release.pluginId, m_descriptor.release.version, m_descriptor.release.packageDigest}, "echo.copy"
-    };
+    const PluginSelection selection{{m_descriptor.release.pluginId, m_descriptor.release.version}, "echo.copy"};
     EXPECT_TRUE(std::holds_alternative<NodeReservation>(m_service.ReserveNode(selection, 10, 10)));
 }
 

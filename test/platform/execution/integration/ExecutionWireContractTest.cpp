@@ -26,7 +26,7 @@ constexpr char kInstanceId[] = "00000000-0000-4000-8000-000000000001";
 PluginDefinition Definition()
 {
     PluginDefinition value;
-    value.release = {"dcp.binary_echo", "1.0", std::string(64, 'a')};
+    value.release = {"dcp.binary_echo", "1.0"};
     value.displayName = "二进制合同验证";
     value.operations = {{"test.echo", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf}};
     return value;
@@ -183,7 +183,7 @@ TEST(ExecutionWireContractTest, ChangedReleaseCorrelationMissingResultAndOversiz
     const auto read = [&](const task::v12::DeliveryOutcome& value, std::size_t budget = 1024) {
         return ReadTaskReport(value, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, budget);
     };
-    response.mutable_delivered()->mutable_target()->set_package_digest(std::string(64, 'b'));
+    response.mutable_delivered()->mutable_target()->set_exact_version("2.0");
     EXPECT_FALSE(read(response).IsSucceeded());
     response = valid;
     response.set_request_id("unrelated-request");

@@ -9,7 +9,7 @@ YamlReader 的 Get/GetOr/Fill 共用类型转换与错误约定；缺失或 null
 YamlReader 只提供路径读取和类型转换，不拥有业务默认值、网络目的地或实例生命周期，也不检查未读取的配置键。
 
 UniqueFileDescriptor 独占 FD，移动转移所有权，Close 撤销所有权并报告关闭结果；排他锁策略归使用者。
-crypto::Sha256 是唯一 OpenSSL EVP 适配，流式更新并一次结束，输出固定小写摘要；Model 的包规则和声学映像选择归各自消费者。
+crypto::Sha256 是唯一 OpenSSL EVP 适配，流式更新并一次结束，输出固定小写摘要；用于输入快照命名等独立用途；发布身份和任务正文链不依赖摘要。
 storage::FileStore 管理文件预留、写入事务、校验提交、读取权和物理释放。读取名额使用 maxReaders，内部缓存移交不占读取名额；FileLease 保持文件及目录锁到真实读取结束。
 日志宏只在当前等级或 backtrace 启用时求值，Release 的 DBGLOG 编译期消除；spdlog 维护来源文件名与日志父目录创建。
 logging 仅读取 level（DEBUG/INFO/WARN/WARNING/ERROR，大小写不敏感）和 console；无效等级在加载时失败。

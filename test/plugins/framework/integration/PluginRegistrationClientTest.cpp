@@ -88,7 +88,6 @@ PluginDefinition MakePluginDefinition()
     descriptor.release.pluginId = "model.bellhop";
     descriptor.displayName = "Bellhop 声场模型";
     descriptor.release.version = "1.5";
-    descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {{"model.invoke", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     return descriptor;
 }
@@ -108,7 +107,7 @@ TEST(PluginRegistrationClientTest, RegisterSendsExactReleaseOperationCapacityAnd
     };
     const auto transport = PreparePluginRegistration(client, instance);
     instance.instanceName = "原值已改变";
-    instance.advertisement.definition.release.packageDigest.assign(64, 'b');
+    instance.advertisement.definition.release.version += "+other";
     const auto result = transport.registerPlugin();
     ASSERT_TRUE(transport.registerPlugin().accepted);
 
@@ -117,7 +116,6 @@ TEST(PluginRegistrationClientTest, RegisterSendsExactReleaseOperationCapacityAnd
     EXPECT_EQ(result.message, "注册成功");
     EXPECT_EQ(service.lastRegisterRequest.plugin().definition().plugin_id(), "model.bellhop");
     EXPECT_EQ(service.lastRegisterRequest.plugin().definition().version(), "1.5");
-    EXPECT_EQ(service.lastRegisterRequest.plugin().definition().package_digest(), std::string(64, 'a'));
     ASSERT_EQ(service.lastRegisterRequest.plugin().definition().operations_size(), 1);
     EXPECT_EQ(service.lastRegisterRequest.plugin().definition().operations(0).name(), "model.invoke");
     EXPECT_EQ(service.lastRegisterRequest.plugin().definition().limits().max_running(), 1);
@@ -206,7 +204,7 @@ TEST(PluginRegistrationClientTest, InvalidInputDoesNotDispatchControlRequests)
         "测试实例",
         {MakePluginDefinition(), test::EnabledCapabilities(MakePluginDefinition())}
     };
-    invalid.advertisement.definition.release.packageDigest = "unbound";
+    invalid.advertisement.definition.release.version = "invalid";
     EXPECT_THROW(PreparePluginRegistration(client, invalid), std::invalid_argument);
     invalid.advertisement.definition = MakePluginDefinition();
     invalid.rpcEndpoint = "127.0.0.1:0";

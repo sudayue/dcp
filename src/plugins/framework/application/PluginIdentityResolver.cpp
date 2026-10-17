@@ -36,9 +36,9 @@ struct StatementFinalizer
 
 using DatabaseOwner = std::unique_ptr<sqlite3, DatabaseCloser>;
 using StatementOwner = std::unique_ptr<sqlite3_stmt, StatementFinalizer>;
-constexpr int kReleaseSchemaVersion = 8;
+constexpr int kReleaseSchemaVersion = 9;
 constexpr std::string_view kReleaseColumns =
-    "SELECT p.plugin_id,p.display_name,p.adapter,r.version,r.package_digest,"
+    "SELECT p.plugin_id,p.display_name,p.adapter,r.version,"
     "r.external_name,r.external_version,p.function_type,p.model_id "
     "FROM plugin p JOIN plugin_release r ON r.plugin_id=p.plugin_id ";
 
@@ -94,13 +94,8 @@ bool ReadRelease(sqlite3_stmt* statement, PluginReleaseIdentity& release, std::s
         error = "插件静态目录身份字段非法";
         return false;
     }
-    if (sqlite3_column_type(statement, 4) != SQLITE_NULL &&
-        (!ReadText(statement, 4, 64, release.packageDigest, error) || !IsCanonicalSha256(release.packageDigest))) {
-        error = "插件静态目录包摘要非法";
-        return false;
-    }
-    const bool hasExternalName = sqlite3_column_type(statement, 5) != SQLITE_NULL;
-    const bool hasExternalVersion = sqlite3_column_type(statement, 6) != SQLITE_NULL;
+    const bool hasExternalName = sqlite3_column_type(statement, 4) != SQLITE_NULL;
+    const bool hasExternalVersion = sqlite3_column_type(statement, 5) != SQLITE_NULL;
     if (hasExternalName != hasExternalVersion || (release.adapter.empty() && hasExternalName) ||
         (release.adapter == "model" && !hasExternalName)) {
         error = "插件静态目录外部模型映射不完整";
@@ -109,7 +104,7 @@ bool ReadRelease(sqlite3_stmt* statement, PluginReleaseIdentity& release, std::s
     if (hasExternalName) {
         std::string name;
         std::string version;
-        if (!ReadText(statement, 5, 512, name, error) || !ReadText(statement, 6, 128, version, error) ||
+        if (!ReadText(statement, 4, 512, name, error) || !ReadText(statement, 5, 128, version, error) ||
             !IsValidRegistryText(name, 512) || !IsValidPluginVersion(version)) {
             error = "插件静态目录外部模型映射非法";
             return false;
@@ -118,7 +113,7 @@ bool ReadRelease(sqlite3_stmt* statement, PluginReleaseIdentity& release, std::s
     if (release.adapter == "model") {
         std::string functionType;
         std::string modelId;
-        if (!ReadText(statement, 7, 128, functionType, error) || !ReadText(statement, 8, 128, modelId, error)) {
+        if (!ReadText(statement, 6, 128, functionType, error) || !ReadText(statement, 7, 128, modelId, error)) {
             return false;
         }
         const auto identity = MakeModelPluginId(functionType, modelId);
@@ -127,7 +122,7 @@ bool ReadRelease(sqlite3_stmt* statement, PluginReleaseIdentity& release, std::s
             error = "Model 组合身份与静态目录不一致";
             return false;
         }
-    } else if (sqlite3_column_type(statement, 7) != SQLITE_NULL || sqlite3_column_type(statement, 8) != SQLITE_NULL) {
+    } else if (sqlite3_column_type(statement, 6) != SQLITE_NULL || sqlite3_column_type(statement, 7) != SQLITE_NULL) {
         error = "非 Model 身份携带了组合字段";
         return false;
     }
@@ -135,7 +130,7 @@ bool ReadRelease(sqlite3_stmt* statement, PluginReleaseIdentity& release, std::s
 }
 
 PluginReleaseResolveResult QueryRelease(
-    const std::filesystem::path& path, std::string_view first, std::string_view second, std::string_view digest
+    const std::filesystem::path& path, std::string_view first, std::string_view second
 )
 {
     PluginReleaseResolveResult result;
@@ -150,7 +145,7 @@ PluginReleaseResolveResult QueryRelease(
     auto version = PrepareStatement(database.get(), "PRAGMA user_version;", result.message);
     if (!version || sqlite3_step(version.get()) != SQLITE_ROW ||
         sqlite3_column_int(version.get(), 0) != kReleaseSchemaVersion) {
-        result.message = "插件静态目录 Schema 版本不兼容，期望 8";
+        result.message = "插件静态目录 Schema 版本不兼容，期望 9";
         return result;
     }
     version.reset();
@@ -188,16 +183,6 @@ PluginReleaseResolveResult QueryRelease(
                              : "插件静态目录查询结束检查失败：" + std::string(sqlite3_errmsg(database.get()));
         return result;
     }
-    if (release.packageDigest.empty()) {
-        result.status = IdentityResolveStatus::kDigestUnbound;
-        result.message = "指定发布尚未登记实际包摘要";
-        return result;
-    }
-    if (release.packageDigest != digest) {
-        result.status = IdentityResolveStatus::kDigestMismatch;
-        result.message = "实际包摘要与登记发布不一致";
-        return result;
-    }
     result.status = IdentityResolveStatus::kFound;
     result.release = std::move(release);
     return result;
@@ -205,14 +190,12 @@ PluginReleaseResolveResult QueryRelease(
 
 }  // namespace
 
-PluginReleaseResolveResult PluginIdentityResolver::Resolve(
-    std::string_view pluginId, std::string_view version, std::string_view packageDigest
-) const
+PluginReleaseResolveResult PluginIdentityResolver::Resolve(std::string_view pluginId, std::string_view version) const
 {
-    if (!IsValidIdentifier(pluginId) || !IsValidPluginVersion(version) || !IsCanonicalSha256(packageDigest)) {
-        return {IdentityResolveStatus::kInvalidArgument, std::nullopt, "插件标识、版本或包摘要非法"};
+    if (!IsValidIdentifier(pluginId) || !IsValidPluginVersion(version)) {
+        return {IdentityResolveStatus::kInvalidArgument, std::nullopt, "插件标识或版本非法"};
     }
-    return QueryRelease(m_databasePath, pluginId, version, packageDigest);
+    return QueryRelease(m_databasePath, pluginId, version);
 }
 
 }  // namespace dcp::plugin

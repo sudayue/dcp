@@ -32,7 +32,7 @@ TaskStreamContract SubscriptionContract(const std::string& id, const std::string
 {
     TaskStreamContract context;
     context.request.requestId = id;
-    context.selection = {{"test.subscription", "1.0.0", std::string(64, 'a')}, "compute"};
+    context.selection = {{"test.subscription", "1.0.0"}, "compute"};
 
     context.inputEncoding = PayloadEncoding::kJson;
     context.outputEncoding = PayloadEncoding::kJson;

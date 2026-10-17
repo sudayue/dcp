@@ -36,11 +36,8 @@ protected:
         WriteSql(
             "INSERT INTO plugin VALUES('dcp.acoustic_tl','内置声场','',NULL,NULL);"
             "INSERT INTO plugin VALUES('model.propogation.1','外部声场','model','propogation','1');"
-            "INSERT INTO plugin_release VALUES('dcp.acoustic_tl','2.3.0','" +
-            m_digest +
-            "',NULL,NULL);"
-            "INSERT INTO plugin_release VALUES('model.propogation.1','2026.10','" +
-            m_digest + "','外部模型 Bellhop','1.5');"
+            "INSERT INTO plugin_release VALUES('dcp.acoustic_tl','2.3.0',NULL,NULL);"
+            "INSERT INTO plugin_release VALUES('model.propogation.1','2026.10','外部模型 Bellhop','1.5');"
         );
     }
 
@@ -64,13 +61,12 @@ protected:
 
     fs::path m_releaseTempDir;
     fs::path m_releaseDatabasePath;
-    const std::string m_digest = std::string(64, 'a');
 };
 
 TEST_F(PluginReleaseResolverTest, ResolvesExactBuiltinReleaseAndOriginalModelMetadata)
 {
     PluginIdentityResolver resolver(m_releaseDatabasePath);
-    const auto native = resolver.Resolve("dcp.acoustic_tl", "2.3.0", m_digest);
+    const auto native = resolver.Resolve("dcp.acoustic_tl", "2.3.0");
     ASSERT_EQ(native.status, IdentityResolveStatus::kFound);
     ASSERT_TRUE(native.release);
     if (!native.release) {
@@ -80,8 +76,7 @@ TEST_F(PluginReleaseResolverTest, ResolvesExactBuiltinReleaseAndOriginalModelMet
     EXPECT_EQ(native.release->displayName, "内置声场");
     EXPECT_TRUE(native.release->adapter.empty());
     EXPECT_EQ(native.release->version, "2.3.0");
-    EXPECT_EQ(native.release->packageDigest, m_digest);
-    const auto model = resolver.Resolve("model.propogation.1", "2026.10", m_digest);
+    const auto model = resolver.Resolve("model.propogation.1", "2026.10");
     ASSERT_EQ(model.status, IdentityResolveStatus::kFound);
     ASSERT_TRUE(model.release);
     if (!model.release) {
@@ -95,44 +90,40 @@ TEST_F(PluginReleaseResolverTest, ResolvesExactBuiltinReleaseAndOriginalModelMet
 TEST_F(PluginReleaseResolverTest, DoesNotGuessUnregisteredIdentityOrVersion)
 {
     PluginIdentityResolver resolver(m_releaseDatabasePath);
-    EXPECT_EQ(resolver.Resolve("unknown", "2.3.0", m_digest).status, IdentityResolveStatus::kNotFound);
-    EXPECT_EQ(resolver.Resolve("dcp.acoustic_tl", "1.0", m_digest).status, IdentityResolveStatus::kNotFound);
-    EXPECT_EQ(resolver.Resolve("model.other.1", "2026.10", m_digest).status, IdentityResolveStatus::kNotFound);
-    EXPECT_EQ(resolver.Resolve("model.propogation.1", "1.0", m_digest).status, IdentityResolveStatus::kNotFound);
+    EXPECT_EQ(resolver.Resolve("unknown", "2.3.0").status, IdentityResolveStatus::kNotFound);
+    EXPECT_EQ(resolver.Resolve("dcp.acoustic_tl", "1.0").status, IdentityResolveStatus::kNotFound);
+    EXPECT_EQ(resolver.Resolve("model.other.1", "2026.10").status, IdentityResolveStatus::kNotFound);
+    EXPECT_EQ(resolver.Resolve("model.propogation.1", "1.0").status, IdentityResolveStatus::kNotFound);
 }
 
-TEST_F(PluginReleaseResolverTest, DistinguishesUnboundAndMismatchedDigest)
+TEST_F(PluginReleaseResolverTest, RegisteredReleaseDoesNotRequireContentFingerprint)
 {
+    WriteSql("INSERT INTO plugin_release VALUES('dcp.acoustic_tl','2.4.0',NULL,NULL);");
     PluginIdentityResolver resolver(m_releaseDatabasePath);
-    const auto wrong = resolver.Resolve("dcp.acoustic_tl", "2.3.0", std::string(64, 'b'));
-    EXPECT_EQ(wrong.status, IdentityResolveStatus::kDigestMismatch);
-    EXPECT_FALSE(wrong.release);
-    WriteSql("INSERT INTO plugin_release VALUES('dcp.acoustic_tl','2.4.0',NULL,NULL,NULL);");
-    const auto unbound = resolver.Resolve("dcp.acoustic_tl", "2.4.0", m_digest);
-    EXPECT_EQ(unbound.status, IdentityResolveStatus::kDigestUnbound);
-    EXPECT_FALSE(unbound.release);
+    const auto result = resolver.Resolve("dcp.acoustic_tl", "2.4.0");
+    EXPECT_EQ(result.status, IdentityResolveStatus::kFound);
+    ASSERT_TRUE(result.release);
+    EXPECT_EQ(result.release->version, "2.4.0");
 }
 
 TEST_F(PluginReleaseResolverTest, SameExternalMetadataAcrossTypesIsNotAnIdentityConflict)
 {
     WriteSql(
         "INSERT INTO plugin VALUES('model.other.1','重复外部模型','model','other','1');"
-        "INSERT INTO plugin_release VALUES('model.other.1','2026.10','" +
-        m_digest + "','外部模型 Bellhop','1.5');"
+        "INSERT INTO plugin_release VALUES('model.other.1','2026.10','外部模型 Bellhop','1.5');"
     );
     PluginIdentityResolver resolver(m_releaseDatabasePath);
-    EXPECT_EQ(resolver.Resolve("model.propogation.1", "2026.10", m_digest).status, IdentityResolveStatus::kFound);
-    EXPECT_EQ(resolver.Resolve("model.other.1", "2026.10", m_digest).status, IdentityResolveStatus::kFound);
+    EXPECT_EQ(resolver.Resolve("model.propogation.1", "2026.10").status, IdentityResolveStatus::kFound);
+    EXPECT_EQ(resolver.Resolve("model.other.1", "2026.10").status, IdentityResolveStatus::kFound);
 }
 
 TEST_F(PluginReleaseResolverTest, RejectsInvalidExternalInputBeforeOpeningDatabase)
 {
     PluginIdentityResolver resolver(m_releaseTempDir / "absent.db");
-    EXPECT_EQ(resolver.Resolve("model/acoustic/12", "1.0", m_digest).status, IdentityResolveStatus::kInvalidArgument);
-    EXPECT_EQ(resolver.Resolve("dcp.acoustic_tl", " ", m_digest).status, IdentityResolveStatus::kInvalidArgument);
-    EXPECT_EQ(resolver.Resolve("dcp.acoustic_tl", "1.0", "fake").status, IdentityResolveStatus::kInvalidArgument);
+    EXPECT_EQ(resolver.Resolve("model/acoustic/12", "1.0").status, IdentityResolveStatus::kInvalidArgument);
+    EXPECT_EQ(resolver.Resolve("dcp.acoustic_tl", " ").status, IdentityResolveStatus::kInvalidArgument);
     const std::string embeddedNull("Bellhop\0other", 13);
-    EXPECT_EQ(resolver.Resolve(embeddedNull, "1.5", m_digest).status, IdentityResolveStatus::kInvalidArgument);
+    EXPECT_EQ(resolver.Resolve(embeddedNull, "1.5").status, IdentityResolveStatus::kInvalidArgument);
     EXPECT_FALSE(fs::exists(m_releaseTempDir / "absent.db"));
 }
 
@@ -140,13 +131,13 @@ TEST_F(PluginReleaseResolverTest, QueriesAreReadOnlyAndMissingDatabaseIsNotCreat
 {
     PluginIdentityResolver resolver(m_releaseDatabasePath);
     const auto before = ReadBytes();
-    EXPECT_EQ(resolver.Resolve("dcp.acoustic_tl", "2.3.0", m_digest).status, IdentityResolveStatus::kFound);
-    EXPECT_EQ(resolver.Resolve("model.propogation.1", "2026.10", m_digest).status, IdentityResolveStatus::kFound);
-    EXPECT_EQ(resolver.Resolve("dcp.acoustic_tl", "9.9.9", m_digest).status, IdentityResolveStatus::kNotFound);
+    EXPECT_EQ(resolver.Resolve("dcp.acoustic_tl", "2.3.0").status, IdentityResolveStatus::kFound);
+    EXPECT_EQ(resolver.Resolve("model.propogation.1", "2026.10").status, IdentityResolveStatus::kFound);
+    EXPECT_EQ(resolver.Resolve("dcp.acoustic_tl", "9.9.9").status, IdentityResolveStatus::kNotFound);
     EXPECT_EQ(before, ReadBytes());
     const auto missing = m_releaseTempDir / "missing.db";
     EXPECT_EQ(
-        PluginIdentityResolver(missing).Resolve("dcp.acoustic_tl", "2.3.0", m_digest).status,
+        PluginIdentityResolver(missing).Resolve("dcp.acoustic_tl", "2.3.0").status,
         IdentityResolveStatus::kDatabaseError
     );
     EXPECT_FALSE(fs::exists(missing));
@@ -156,12 +147,12 @@ TEST_F(PluginReleaseResolverTest, DoesNotAcceptOlderSchemaOrMalformedStoredIdent
 {
     PluginIdentityResolver resolver(m_releaseDatabasePath);
     WriteSql("PRAGMA user_version=5;");
-    EXPECT_EQ(resolver.Resolve("dcp.acoustic_tl", "2.3.0", m_digest).status, IdentityResolveStatus::kDatabaseError);
+    EXPECT_EQ(resolver.Resolve("dcp.acoustic_tl", "2.3.0").status, IdentityResolveStatus::kDatabaseError);
     WriteSql(
-        "PRAGMA user_version=8;PRAGMA ignore_check_constraints=ON;"
+        "PRAGMA user_version=9;PRAGMA ignore_check_constraints=ON;"
         "UPDATE plugin SET adapter='Invalid' WHERE plugin_id='dcp.acoustic_tl';"
     );
-    const auto result = resolver.Resolve("dcp.acoustic_tl", "2.3.0", m_digest);
+    const auto result = resolver.Resolve("dcp.acoustic_tl", "2.3.0");
     EXPECT_EQ(result.status, IdentityResolveStatus::kDatabaseError);
     EXPECT_FALSE(result.release);
 }

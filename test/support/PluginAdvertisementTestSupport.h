@@ -24,9 +24,8 @@ inline PluginInstanceAdvertisement AdvertisePlugin(
 )
 {
     const auto processIdentity = identity + ":" + std::to_string(index) + ":" + descriptor.release.pluginId + ":" +
-                                 descriptor.release.version + ":" + descriptor.release.packageDigest + ":" +
-                                 std::to_string(descriptor.limits.maxInputSize) + ":" +
-                                 std::to_string(descriptor.limits.maxResultSize);
+                                 descriptor.release.version + ":" + std::to_string(descriptor.limits.maxInputSize) +
+                                 ":" + std::to_string(descriptor.limits.maxResultSize);
     const auto hash = std::hash<std::string>{}(processIdentity);
     std::ostringstream uuid;
     uuid << std::hex << std::setfill('0') << std::setw(8) << static_cast<std::uint32_t>(hash) << "-0000-4000-8000-"

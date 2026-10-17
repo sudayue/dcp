@@ -1,4 +1,4 @@
-"""Schema v8 静态目录的值校验、权威 JSON 导入与摘要绑定。"""
+"""Schema v9 静态目录的值校验、权威 JSON 导入与发布登记。"""
 import argparse
 from contextlib import closing
 import json
@@ -10,10 +10,10 @@ import uuid
 import sys
 import tempfile
 
-CURRENT_SCHEMA_VERSION = 8
+CURRENT_SCHEMA_VERSION = 9
 
 class RegistryError(RuntimeError):
-    """目录格式、组合身份、发布或包内容冲突。"""
+    """目录格式、组合身份或发布元数据冲突。"""
 
 def valid_id(value):
     return isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9._-]{0,127}", value) is not None
@@ -34,9 +34,6 @@ def normalize_version(value):
     if not valid_version(value):
         raise RegistryError("发布版本非法")
     return value[1:] if value.startswith(("V", "v")) else value
-
-def valid_digest(value):
-    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
 
 def model_identity(function_type, model_id):
     if not isinstance(function_type, str) or isinstance(model_id, bool):
@@ -63,11 +60,9 @@ def validate_plugin(row):
         raise RegistryError("非 Model 身份不能携带 Model 组合字段")
 
 def validate_release(row):
-    plugin_id, version, digest, name, external_version = row
+    plugin_id, version, name, external_version = row
     if not valid_id(plugin_id) or not valid_version(version):
         raise RegistryError("插件发布身份非法")
-    if digest is not None and not valid_digest(digest):
-        raise RegistryError("包摘要必须为 64 字符小写 SHA-256")
     if (name is None) != (external_version is None):
         raise RegistryError("外部名称及版本必须同时给出")
     if name is not None and (not valid_text(name) or not valid_version(external_version)):
@@ -80,7 +75,7 @@ def expect_constraint_failure(connection, sql, parameters):
             connection.execute(sql, parameters)
         except sqlite3.IntegrityError:
             return
-        raise RegistryError("Schema v8 数据约束未生效")
+        raise RegistryError("Schema v9 数据约束未生效")
     finally:
         connection.execute("ROLLBACK TO registry_constraint_probe")
         connection.execute("RELEASE registry_constraint_probe")
@@ -94,15 +89,13 @@ def validate_constraints(connection):
     connection.execute("SAVEPOINT registry_release_probe")
     try:
         connection.execute(insert_plugin, (probe, "验证用插件", "", None, None))
-        insert_release = "INSERT INTO plugin_release VALUES(?,?,?,?,?)"
-        for row in [(probe, "", None, None, None), (probe, "1.0", "A" * 64, None, None),
-                    (probe, "1.0", "a" * 63, None, None), (probe, "1.0", None, "模型", None),
-                    (probe + "_absent", "1.0", None, None, None)]:
+        insert_release = "INSERT INTO plugin_release VALUES(?,?,?,?)"
+        for row in [(probe, "", None, None), (probe, "1.0", "模型", None),
+                    (probe + "_absent", "1.0", None, None)]:
             expect_constraint_failure(connection, insert_release, row)
-        row = (probe, "1.0", "a" * 64, None, None)
+        row = (probe, "1.0", None, None)
         connection.execute(insert_release, row)
         expect_constraint_failure(connection, insert_release, row)
-        expect_constraint_failure(connection, "UPDATE plugin_release SET package_digest=? WHERE plugin_id=?", ("b" * 64, probe))
         connection.execute("DELETE FROM plugin WHERE plugin_id=?", (probe,))
         if connection.execute("SELECT count(*) FROM plugin_release WHERE plugin_id=?", (probe,)).fetchone()[0]:
             raise RegistryError("发布外键级联约束未生效")
@@ -122,13 +115,13 @@ def validate_registry(connection):
         "plugin": (("plugin_id", "TEXT", 1, 1), ("display_name", "TEXT", 1, 0), ("adapter", "TEXT", 1, 0),
                    ("function_type", "TEXT", 0, 0), ("model_id", "TEXT", 0, 0)),
         "plugin_release": (("plugin_id", "TEXT", 1, 1), ("version", "TEXT", 1, 2),
-                           ("package_digest", "TEXT", 0, 0), ("external_name", "TEXT", 0, 0),
+                           ("external_name", "TEXT", 0, 0),
                            ("external_version", "TEXT", 0, 0))
     }
     for table, columns in expected.items():
         actual = tuple((r[1], r[2].upper(), r[3], r[5]) for r in connection.execute(f"PRAGMA table_info({table})"))
         if actual != columns:
-            raise RegistryError(f"Schema v8 {table} 列合同不匹配")
+            raise RegistryError(f"Schema v9 {table} 列合同不匹配")
     if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok" or connection.execute("PRAGMA foreign_key_check").fetchall():
         raise RegistryError("静态目录完整性或外键检查失败")
     for row in connection.execute("SELECT * FROM plugin"):
@@ -167,7 +160,7 @@ def import_catalogs(connection, paths):
             seen.add(identity)
             plugin = (identity, value["name"], "model", function_type, model_id)
             version = normalize_version(value["model_version"])
-            release = (identity, version, None, value["name"], version)
+            release = (identity, version, value["name"], version)
             validate_plugin(plugin)
             validate_release(release)
             records.append((plugin, release))
@@ -178,8 +171,8 @@ def import_catalogs(connection, paths):
             if existing and existing[2:] != plugin[2:]:
                 raise RegistryError("权威目录与已有逻辑身份组合冲突")
             connection.execute("INSERT INTO plugin VALUES(?,?,?,?,?) ON CONFLICT(plugin_id) DO UPDATE SET display_name=excluded.display_name", plugin)
-            # 目录只建立未绑定发布；已取得包内容的发布及摘要保持原样。
-            connection.execute("INSERT OR IGNORE INTO plugin_release VALUES(?,?,?,?,?)", release)
+            # 目录只补充缺失发布，已有发布元数据保持原样。
+            connection.execute("INSERT OR IGNORE INTO plugin_release VALUES(?,?,?,?)", release)
         connection.execute("RELEASE catalog_import")
     except Exception:
         connection.execute("ROLLBACK TO catalog_import")
@@ -188,7 +181,7 @@ def import_catalogs(connection, paths):
     return len(records)
 
 def register_release(connection, descriptor):
-    if not isinstance(descriptor, dict) or "source" in descriptor or not {"plugin_id", "display_name", "adapter", "version", "package_digest"} <= descriptor.keys():
+    if not isinstance(descriptor, dict) or "source" in descriptor or not {"plugin_id", "display_name", "adapter", "version"} <= descriptor.keys():
         raise RegistryError("登记描述缺少身份字段或包含废弃 source")
     if not valid_text(descriptor["display_name"]):
         raise RegistryError("登记展示名非法")
@@ -205,13 +198,11 @@ def register_release(connection, descriptor):
                 raise RegistryError("Model 包组合信息与选定目录身份不一致")
     else:
         plugin = (identity, descriptor["display_name"], adapter, None, None)
-    release = (identity, normalize_version(descriptor["version"]), descriptor["package_digest"],
+    release = (identity, normalize_version(descriptor["version"]),
                descriptor.get("external_name"), descriptor.get("external_version"))
     validate_plugin(plugin)
     validate_release(release)
-    if release[2] is None:
-        raise RegistryError("显式包登记必须提供实际摘要")
-    if (adapter == "model") != (release[3] is not None):
+    if (adapter == "model") != (release[2] is not None):
         raise RegistryError("加载适配器与外部包元数据不一致")
     changed = False
     if existing is None:
@@ -221,14 +212,11 @@ def register_release(connection, descriptor):
         raise RegistryError("已有逻辑身份及加载方式不能覆盖")
     previous = connection.execute("SELECT * FROM plugin_release WHERE plugin_id=? AND version=?", release[:2]).fetchone()
     if previous is None:
-        connection.execute("INSERT INTO plugin_release VALUES(?,?,?,?,?)", release)
+        connection.execute("INSERT INTO plugin_release VALUES(?,?,?,?)", release)
         return True
-    if previous[2] is not None:
-        if previous[2:] != release[2:]:
-            raise RegistryError("同一发布的已绑定摘要或包元数据不同，不能覆盖")
-        return changed
-    connection.execute("UPDATE plugin_release SET package_digest=?,external_name=?,external_version=? WHERE plugin_id=? AND version=?", (*release[2:], *release[:2]))
-    return True
+    if previous[2:] != release[2:]:
+        raise RegistryError("同一发布的外部包元数据不同，不能覆盖")
+    return changed
 
 
 def fsync_file(path):
@@ -250,7 +238,7 @@ def generate(schema_path, catalog_manifest, output_path, manifests=()):
     if output.is_symlink() or (output.exists() and not output.is_file()):
         raise RegistryError("输出静态库必须为普通文件")
     output.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(prefix=".plugin_db_v8_", suffix=".tmp", dir=output.parent)
+    descriptor, temporary = tempfile.mkstemp(prefix=".plugin_db_v9_", suffix=".tmp", dir=output.parent)
     os.close(descriptor)
     try:
         with sqlite3.connect(temporary) as connection:
@@ -293,9 +281,9 @@ def register(database, descriptor_path):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="生成或显式登记 DCP Schema v8 静态目录")
+    parser = argparse.ArgumentParser(description="生成或显式登记 DCP Schema v9 静态目录")
     commands = parser.add_subparsers(dest="action", required=True)
-    generation = commands.add_parser("generate", help="原子生成目录并保留已有发布绑定")
+    generation = commands.add_parser("generate", help="原子生成目录并保留已有发布")
     generation.add_argument("--schema", required=True)
     generation.add_argument("--catalog-manifest", required=True)
     generation.add_argument("--manifest", action="append", default=[])
@@ -307,10 +295,10 @@ def main():
     try:
         if args.action == "generate":
             generate(args.schema, args.catalog_manifest, args.output, args.manifest)
-            print(f"plugin.db Schema v8 生成成功: {args.output}；权威目录身份已导入，实际包摘要由组件/包显式绑定")
+            print(f"plugin.db Schema v9 生成成功: {args.output}；权威目录身份已导入，发布按逻辑身份和版本登记")
         else:
             changed = register(args.database, args.descriptor)
-            print("插件包登记完成" if changed else "插件包已经登记，内容一致")
+            print("插件包登记完成" if changed else "插件包已经登记，元数据一致")
     except (OSError, sqlite3.Error, RegistryError, ValueError, KeyError, TypeError) as error:
         print(f"错误: plugin.db {args.action} 失败: {error}", file=sys.stderr)
         return 1

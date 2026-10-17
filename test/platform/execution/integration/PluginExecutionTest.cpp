@@ -102,7 +102,6 @@ protected:
         m_descriptor.release.pluginId = "test.echo";
         m_descriptor.displayName = "字节测试插件";
         m_descriptor.release.version = "1.0";
-        m_descriptor.release.packageDigest.assign(64, 'a');
         m_descriptor.operations = {{"echo.copy", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf}};
         m_descriptor.limits.maxQueued = 0;
         m_descriptor.limits.maxQueuedSize = 0;
@@ -219,9 +218,7 @@ protected:
     BoundExecution Invocation(std::string input) const
     {
         BoundExecution invocation;
-        invocation.assignment.selection.release = {
-            m_descriptor.release.pluginId, m_descriptor.release.version, m_descriptor.release.packageDigest
-        };
+        invocation.assignment.selection.release = {m_descriptor.release.pluginId, m_descriptor.release.version};
         invocation.assignment.requestId = "test.request-1";
         invocation.assignment.selection.operation = "echo.copy";
         invocation.input = payload::Payload(std::move(input));
@@ -335,7 +332,7 @@ TEST_F(PluginExecutionTest, RegistrationAndHeartbeatUseCompleteVerifiedDescripti
 TEST_F(PluginExecutionTest, ExactTargetAndInputBudgetsRejectBeforeAlgorithmExecution)
 {
     auto invocation = Invocation("{}");
-    invocation.assignment.selection.release.packageDigest.assign(64, 'b');
+    invocation.assignment.selection.release.version += "+other";
     EXPECT_EQ(Execute(dcp::test::CloneInvocation(invocation)).Code(), ExecutionCode::kNotFound);
     invocation = Invocation("{}");
     invocation.assignment.selection.operation = "echo.other";

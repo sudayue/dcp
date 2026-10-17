@@ -29,7 +29,7 @@ execution 的 `ParseJsonInput` 与 `InputSnapshotWriter` 是供具体插件使�
 公共能力不会自动改变外部 Model ABI 的原始参数或启动额外 IO 线程。纯作者值接口仍只依赖 contracts。
 
 PluginRuntimeRpc 提供准确实例的 CancelExecution/QueryExecutionState；PluginTaskSubscription 主动领取并建立输入流，先预留运行资源，
-输入长度和摘要完整校验后才向本机节点领取一次执行权。结果沿同一流交付，ReportTaskResult 只确认有限元数据。
+输入长度和接收完成状态核对后才向本机节点领取一次执行权。结果沿同一流交付，ReportTaskResult 只确认有限元数据。
 丢失确认查询原任务，不重执行。单个拥有线程串行领取/查询/报告，通信与待确认记录有界，满额停止领取。
 领取响应丢失保留 fetch_id，并用 QueryTaskOffer 查询同一 offer；fetch_pending 表示原等待尚未结束，
 此时不发起新领取，已连接输入的任务不重新交付。执行授权响应丢失只查询原 taskId、插件实例与节点，

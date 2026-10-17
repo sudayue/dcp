@@ -104,8 +104,7 @@ def run(args):
         base = f"http://127.0.0.1:{http}"
         control_endpoint = f"127.0.0.1:{control}"
         descriptor = json.loads(checked([plugin, "--inspect"], root))
-        digest = hashlib.sha256(plugin.read_bytes()).hexdigest()
-        assert descriptor["plugin_id"] == "dcp.acoustic" and descriptor["package_digest"] == digest
+        assert descriptor["plugin_id"] == "dcp.acoustic" and "package_digest" not in descriptor
         assert descriptor["operations"] == [{"name": OPERATION, "kind": "Compute", "visibility": "Public",
                                              "input_encoding": "json", "output_encoding": "binary"}]
         database = root / "plugin.db"
@@ -116,7 +115,7 @@ def run(args):
         checked(["python3", ROOT / "scripts/deploy/plugin_registry.py", "register", "--database", database,
                  "--descriptor", metadata], root)
         verified = json.loads(checked([plugin, "--verify", f"--plugin_db={database}"], root))
-        assert verified["valid"] and verified["package_digest"] == digest
+        assert verified["valid"] and "package_digest" not in verified
 
         def wait(predicate, timeout=20):
             deadline = time.monotonic() + timeout
@@ -209,7 +208,7 @@ def run(args):
                 with sqlite3.connect(f"file:{root / 'control/projection.db'}?mode=ro", uri=True) as connection:
                     count = connection.execute("SELECT count(*) FROM plugin_runtime p JOIN worker_runtime w "
                         "ON p.worker_endpoint=w.worker_endpoint WHERE p.plugin_id='dcp.acoustic' "
-                        "AND p.package_digest=? AND w.status='ONLINE'", (digest,)).fetchone()[0]
+                        "AND w.status='ONLINE'").fetchone()[0]
                     return count == len(nodes)
             wait(advertised)
             discovery = json.loads(request(base, "/api/dcp/v4/plugins/dcp.acoustic")[2])

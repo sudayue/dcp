@@ -3,7 +3,6 @@
 
 import argparse
 from contextlib import closing
-import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -49,17 +48,6 @@ class ModelCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
-    def expected_digest(self):
-        digest = hashlib.sha256(b"dcp.model.package.v1")
-        for path in sorted(p for p in self.package.rglob("*") if p.is_file()):
-            name = path.relative_to(self.package).as_posix().encode("utf-8")
-            data = path.read_bytes()
-            digest.update(len(name).to_bytes(8, "big"))
-            digest.update(name)
-            digest.update(len(data).to_bytes(8, "big"))
-            digest.update(data)
-        return digest.hexdigest()
-
     def register(self):
         descriptor = self.inspect()
         descriptor["plugin_id"] = "model.test.1"
@@ -79,15 +67,15 @@ class ModelCliTest(unittest.TestCase):
     def verify(self):
         return self.run_model(f"--plugin_db={self.database}", "--verify")
 
-    def test_inspect_has_actual_stable_digest_and_separate_versions(self):
+    def test_inspect_has_release_and_separate_versions(self):
         descriptor = self.inspect()
-        self.assertEqual(descriptor["package_digest"], self.expected_digest())
+        self.assertNotIn("package_digest", descriptor)
         self.assertEqual(descriptor["external_name"], "外部测试模型")
         self.assertEqual(descriptor["external_version"], "1.5")
         self.assertEqual(descriptor["runtime_version"], "1.1")
         self.assertFalse(self.database.exists())
         (self.package / "dependency.txt").write_text("依赖变化")
-        self.assertNotEqual(self.inspect()["package_digest"], descriptor["package_digest"])
+        self.assertEqual(self.inspect()["version"], descriptor["version"])
 
     def test_describe_config_reports_selected_plugin_id_for_each_instance_without_database(self):
         for index, identity in enumerate(("model.propogation.1", "model.propogation.20"), 1):
@@ -118,28 +106,16 @@ class ModelCliTest(unittest.TestCase):
                 report = json.loads(result.stdout)
                 self.assertEqual(report["plugin_id"], "model.test.1")
                 self.assertEqual(report["version"], "1.5")
-                self.assertEqual(report["package_digest"], descriptor["package_digest"])
+                self.assertNotIn("package_digest", report)
                 self.assertEqual(self.database.read_bytes(), before)
 
-    def test_changed_contents_rejected_before_service_listens(self):
+    def test_changed_non_library_content_does_not_require_reregistration(self):
         self.register()
         (self.package / "changed.txt").write_text("内容变化")
-        with socket.socket() as socket_guard:
-            socket_guard.bind(("127.0.0.1", 0))
-            endpoint = f"127.0.0.1:{socket_guard.getsockname()[1]}"
-            result = self.run_model(f"--plugin_db={self.database}", f"--listen_endpoint={endpoint}",
-                                    f"--advertise_endpoint={endpoint}")
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("摘要", result.stdout + result.stderr + (self.root / "logs/model.log").read_text())
-
-    def test_unbound_release_rejected(self):
-        with closing(sqlite3.connect(self.database)) as connection, connection:
-            connection.executescript((ROOT / "resources/db/plugin_schema.sql").read_text())
-            connection.execute("INSERT INTO plugin VALUES('model.test.1','测试','model','test','1')")
-            connection.execute("INSERT INTO plugin_release VALUES('model.test.1','1.5',NULL,?, '1.5')", (self.metadata["name"],))
+        before = self.database.read_bytes()
         result = self.verify()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("尚未登记实际包摘要", result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.database.read_bytes(), before)
 
     def test_declared_combination_must_match_selected_identity(self):
         self.metadata.update({"function_type": "OTHER", "id": 1})

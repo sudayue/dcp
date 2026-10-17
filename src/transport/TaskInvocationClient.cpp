@@ -469,8 +469,7 @@ std::variant<TaskStreamContract, TaskReport> TaskInvocationClient::OpenChildStre
         const auto outputEncoding = protocol::v12::ReadPayloadEncoding(selected.output_encoding());
         const auto inputEncoding = protocol::v12::ReadPayloadEncoding(selected.input_encoding());
         const PluginSelection selection{
-            {selected.target().plugin_id(), selected.target().exact_version(), selected.target().package_digest()},
-            selected.target().operation()
+            {selected.target().plugin_id(), selected.target().exact_version()}, selected.target().operation()
         };
         if (!outputEncoding || !inputEncoding || ValidatePluginRelease(selection.release) ||
             (child.operation.pluginId != selection.release.pluginId || child.operation.operation != selection.operation

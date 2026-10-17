@@ -23,7 +23,6 @@ PluginInstanceAdvertisement Command(const std::string& instanceId, const std::st
     descriptor.release.pluginId = "test.echo";
     descriptor.displayName = "测试能力";
     descriptor.release.version = "1.0";
-    descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {{"echo.copy", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     descriptor.limits.maxInputSize = 1024;
     descriptor.limits.maxResultSize = 4096;
@@ -33,7 +32,7 @@ PluginInstanceAdvertisement Command(const std::string& instanceId, const std::st
 PluginSelection Selection(const PluginInstanceAdvertisement& command)
 {
     const auto& descriptor = command.advertisement.definition;
-    return {{descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest}, "echo.copy"};
+    return {{descriptor.release.pluginId, descriptor.release.version}, "echo.copy"};
 }
 
 TEST(PluginReleaseCatalog, DifferentInstanceCapacityAndDisplayNamesDoNotConflictWithRelease)
@@ -52,7 +51,6 @@ TEST(PluginReleaseCatalog, DifferentInstanceCapacityAndDisplayNamesDoNotConflict
     ASSERT_TRUE(selected);
     if (selected) {
         EXPECT_EQ(selected->instanceId, "first");
-        EXPECT_EQ(selected->descriptor.release.packageDigest, first.advertisement.definition.release.packageDigest);
     }
 }
 
@@ -78,7 +76,7 @@ TEST(PluginReleaseCatalog, EquivalentVersionTextConflictPreservesOriginalCapacit
     EXPECT_EQ(catalog.Count(now), 2U);
 }
 
-TEST(PluginReleaseCatalog, ExactVersionDigestOperationAndByteBudgetsAllParticipateInSelection)
+TEST(PluginReleaseCatalog, ExactVersionOperationAndByteBudgetsAllParticipateInSelection)
 {
     PluginCatalog catalog;
     const node_execution::TimePoint now{};
@@ -95,7 +93,7 @@ TEST(PluginReleaseCatalog, ExactVersionDigestOperationAndByteBudgetsAllParticipa
     selection.release.version = "2.0";
     EXPECT_FALSE(catalog.Reserve(selection, 1, 1, now));
     selection = Selection(command);
-    selection.release.packageDigest.assign(64, 'b');
+    selection.release.version += "+other";
     EXPECT_FALSE(catalog.Reserve(selection, 1, 1, now));
     selection = Selection(command);
     selection.operation = "echo.other";
@@ -137,21 +135,20 @@ TEST(PluginReleaseCatalog, EnabledSubsetsRouteWithoutChangingCompleteRelease)
     EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(changed), now).status, RegisterStatus::kConflict);
 }
 
-TEST(PluginReleaseCatalog, SameVersionDifferentContentOrContractConflictsButOtherVersionCoexists)
+TEST(PluginReleaseCatalog, SameSemanticVersionDifferentTextOrContractConflictsButOtherVersionCoexists)
 {
     PluginCatalog catalog;
     const node_execution::TimePoint now{};
     const auto first = Command("first", "127.0.0.1:1");
     ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(first), now).IsSuccess());
     auto changed = Command("second", "127.0.0.1:2");
-    changed.advertisement.definition.release.packageDigest.assign(64, 'b');
+    changed.advertisement.definition.release.version += "+other";
     EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(changed), now).status, RegisterStatus::kConflict);
     changed = Command("second", "127.0.0.1:2");
     changed.advertisement.definition.operations.front().outputEncoding = PayloadEncoding::kProtobuf;
     EXPECT_EQ(catalog.RegisterPlugin(test::EnabledRegistration(changed), now).status, RegisterStatus::kConflict);
     changed = Command("second", "127.0.0.1:2");
     changed.advertisement.definition.release.version = "2.0";
-    changed.advertisement.definition.release.packageDigest.assign(64, 'b');
     ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(changed), now).IsSuccess());
     const auto selected = catalog.Reserve(Selection(changed), 1, 1, now);
     ASSERT_TRUE(selected);
@@ -248,13 +245,13 @@ TEST(PluginReleaseCatalog, ExpiredReregistrationRechecksOnlineReleaseConflicts)
     const auto first = Command("first", "127.0.0.1:1");
     auto versionConflict = Command("version-conflict", "127.0.0.1:2");
     versionConflict.advertisement.definition.release.version = "1.0.0";
-    auto digestConflict = Command("digest-conflict", "127.0.0.1:2");
-    digestConflict.advertisement.definition.release.packageDigest.assign(64, 'b');
+    auto buildTextConflict = Command("build-text-conflict", "127.0.0.1:2");
+    buildTextConflict.advertisement.definition.release.version += "+other";
     auto operationConflict = Command("operation-conflict", "127.0.0.1:2");
     operationConflict.advertisement.definition.operations.front().outputEncoding = PayloadEncoding::kProtobuf;
     const node_execution::TimePoint now{};
     const auto expired = now + std::chrono::milliseconds(20);
-    for (const auto& second : {versionConflict, digestConflict, operationConflict}) {
+    for (const auto& second : {versionConflict, buildTextConflict, operationConflict}) {
         SCOPED_TRACE(second.instanceId);
         PluginCatalog catalog({std::chrono::milliseconds(20)});
         ASSERT_TRUE(catalog.RegisterPlugin(test::EnabledRegistration(first), now).IsSuccess());

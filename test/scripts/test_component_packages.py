@@ -293,19 +293,19 @@ def run(args, temporary):
         assert json.loads((failed_prefix / ".dcp-installation.json").read_text())["enabled_instances"] == ["acoustic_node01"]
         assert not any(process_alive(json.loads(path.read_text())) for path in (failed_prefix / "run").glob("*.pid"))
         print("真实默认端口冲突验收通过：非零退出、安装状态保留、受管进程全部退出")
-        # 模拟旧版本默认卸载后保留的静态库：旧发布摘要及用户身份都不可被覆盖。
+        # 模拟旧版本默认卸载后保留的静态库：旧发布文本及用户身份都不可被覆盖。
         database = prefix / "db/plugin.db"
         database.parent.mkdir(parents=True)
         registration = packages["acoustic"]["registration"]
-        current_digest = registration["package_digest"]
-        assert registration["version"] == metadata["version"] + "+sha256." + current_digest
-        old_digest = "a" * 64 if current_digest != "a" * 64 else "b" * 64
+        assert "package_digest" not in registration
+        assert registration["version"] == metadata["version"]
+        old_version = "0.1.0+sha256." + "a" * 64
         with sqlite3.connect(database) as connection:
             connection.executescript((package / "share/dcp/plugin_schema.sql").read_text())
             connection.execute("INSERT INTO plugin(plugin_id,display_name,adapter) VALUES(?,?,?)",
                                ("dcp.acoustic", "旧声学发布", ""))
-            connection.execute("INSERT INTO plugin_release(plugin_id,version,package_digest) VALUES(?,?,?)",
-                               ("dcp.acoustic", metadata["version"], old_digest))
+            connection.execute("INSERT INTO plugin_release(plugin_id,version) VALUES(?,?)",
+                               ("dcp.acoustic", old_version))
             connection.execute("INSERT INTO plugin(plugin_id,display_name,adapter) VALUES(?,?,?)",
                                ("site.retained", "现场保留身份", ""))
         # 安装直接运行正式默认配置，不预写安装状态或跳过看门狗启动。
@@ -318,12 +318,12 @@ def run(args, temporary):
         assert (prefix / "log/plugin-acoustic_node01.console.log").is_file()
         assert (prefix / "plugins/acoustic/logs/acoustic_node01.log").is_file()
         with sqlite3.connect(database) as connection:
-            releases = dict(connection.execute("SELECT version,package_digest FROM plugin_release WHERE plugin_id=?",
+            releases = set(connection.execute("SELECT version FROM plugin_release WHERE plugin_id=?",
                                                ("dcp.acoustic",)))
-            assert releases == {metadata["version"]: old_digest, registration["version"]: current_digest}, releases
+            assert releases == {(old_version,), (registration["version"],)}, releases
             assert connection.execute("SELECT display_name FROM plugin WHERE plugin_id='site.retained'").fetchone() == (
                 "现场保留身份",)
-        print("旧库重装验收通过：旧裸版本摘要、现场身份完整保留，新构建单独登记且原生插件启动就绪")
+        print("旧库重装验收通过：旧版本文本、现场身份完整保留，当前发布登记且原生插件启动就绪")
         command_link = command_dir / "dcpctl"
         assert command_link.is_symlink() and command_link.resolve() == ctl
         command_environment = {**os.environ, "PATH": str(command_dir) + os.pathsep + os.environ.get("PATH", "")}

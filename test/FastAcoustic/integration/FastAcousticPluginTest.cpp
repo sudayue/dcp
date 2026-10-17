@@ -44,7 +44,7 @@ protected:
         m_directory =
             std::filesystem::temp_directory_path() /
             ("dcp-acoustic-plugin-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-        m_plugin = CreatePlugin(Descriptor(std::string(64, 'a')), Configuration{2, m_directory});
+        m_plugin = CreatePlugin(Descriptor(), Configuration{2, m_directory});
     }
     void TearDown() override
     {
@@ -107,7 +107,7 @@ double ReadFieldValue(std::string_view bytes, std::size_t offset)
 
 TEST_F(FastAcousticPluginTest, PublishesOnePublicBinaryCompute)
 {
-    const auto descriptor = Descriptor(std::string(64, 'a'));
+    const auto descriptor = Descriptor();
     ASSERT_FALSE(descriptor.Validate());
     ASSERT_EQ(descriptor.operations.size(), 1);
     const auto& operation = descriptor.operations.front();
@@ -121,24 +121,12 @@ TEST_F(FastAcousticPluginTest, PublishesOnePublicBinaryCompute)
     EXPECT_EQ(descriptor.limits.maxResultSize, 32U * 1024 * 1024);
 }
 
-TEST_F(FastAcousticPluginTest, DistinguishesBuildsWithoutChangingProjectVersion)
+TEST_F(FastAcousticPluginTest, UsesProjectVersionAsReleaseVersion)
 {
-    const std::string firstDigest(64, 'a');
-    const std::string secondDigest(64, 'b');
-    const auto first = Descriptor(firstDigest);
-    const auto repeated = Descriptor(firstDigest);
-    const auto second = Descriptor(secondDigest);
-    EXPECT_FALSE(first.Validate());
-    EXPECT_FALSE(second.Validate());
-    EXPECT_EQ(first.release.version, std::string(DCP_FAST_ACOUSTIC_PLUGIN_VERSION) + "+sha256." + firstDigest);
-    EXPECT_EQ(first.release.version, repeated.release.version);
-    EXPECT_NE(first.release.version, second.release.version);
-    EXPECT_EQ(first.release.packageDigest, firstDigest);
-    EXPECT_EQ(second.release.packageDigest, secondDigest);
-    const auto identityOnly = Descriptor({});
-    EXPECT_EQ(identityOnly.release.pluginId, first.release.pluginId);
-    EXPECT_EQ(identityOnly.release.version, DCP_FAST_ACOUSTIC_PLUGIN_VERSION);
-    EXPECT_TRUE(identityOnly.Validate());
+    const auto descriptor = Descriptor();
+    EXPECT_FALSE(descriptor.Validate());
+    EXPECT_EQ(descriptor.release.pluginId, "dcp.acoustic");
+    EXPECT_EQ(descriptor.release.version, DCP_FAST_ACOUSTIC_PLUGIN_VERSION);
 }
 
 TEST_F(FastAcousticPluginTest, RejectsWrongContractMalformedAndUnsupportedMode)
@@ -302,11 +290,9 @@ TEST_F(FastAcousticPluginTest, FactoryRejectsInvalidDeploymentAndOwnsResources)
     EXPECT_FALSE(m_plugin.workflow);
     ASSERT_TRUE(m_plugin.drainOwnedResources);
     for (const auto threads : {0U, 9U}) {
-        EXPECT_THROW(
-            CreatePlugin(Descriptor(std::string(64, 'b')), (Configuration{threads, m_directory})), std::invalid_argument
-        );
+        EXPECT_THROW(CreatePlugin(Descriptor(), (Configuration{threads, m_directory})), std::invalid_argument);
     }
-    EXPECT_THROW(CreatePlugin(Descriptor(std::string(64, 'b')), Configuration{}), std::invalid_argument);
+    EXPECT_THROW(CreatePlugin(Descriptor(), Configuration{}), std::invalid_argument);
 }
 
 TEST_F(FastAcousticPluginTest, RestrictsRequestedThreadsToInstanceAndRuntimeBudgets)

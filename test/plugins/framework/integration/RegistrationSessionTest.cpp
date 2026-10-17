@@ -142,7 +142,6 @@ RegistrationTransport MakeTransport(const std::string& nodeEndpoint)
     descriptor.release.pluginId = "model.bellhop";
     descriptor.displayName = "Bellhop 声场模型";
     descriptor.release.version = "1.5";
-    descriptor.release.packageDigest.assign(64, 'a');
     descriptor.operations = {{"model.invoke", PayloadEncoding::kJson, PayloadEncoding::kJson}};
     return PreparePluginRegistration(
         client, {"123e4567-e89b-42d3-a456-426614174000",

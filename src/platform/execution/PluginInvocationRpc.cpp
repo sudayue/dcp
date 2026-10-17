@@ -166,7 +166,6 @@ void PluginInvocationRpc::InvokeChildStream(
         }
         response->mutable_selected()->mutable_target()->set_plugin_id(contract.selection.release.pluginId);
         response->mutable_selected()->mutable_target()->set_exact_version(contract.selection.release.version);
-        response->mutable_selected()->mutable_target()->set_package_digest(contract.selection.release.packageDigest);
         response->mutable_selected()->mutable_target()->set_operation(contract.selection.operation);
         response->mutable_selected()->set_input_encoding(protocol::v12::WritePayloadEncoding(contract.inputEncoding));
         response->mutable_selected()->set_output_encoding(protocol::v12::WritePayloadEncoding(contract.outputEncoding));

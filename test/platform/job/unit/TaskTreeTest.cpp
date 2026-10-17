@@ -14,7 +14,7 @@ namespace {
 using namespace std::chrono_literals;
 dcp::PluginRelease Release(std::string pluginId = "test.workflow")
 {
-    return {std::move(pluginId), "4.0.0", std::string(64, 'a')};
+    return {std::move(pluginId), "4.0.0"};
 }
 TaskDestination Destination()
 {
@@ -60,7 +60,7 @@ TEST(TaskTreeTest, FrozenReleaseAndStableNodesSurviveInsertion)
         TaskAdmissionFailure::kReleaseMismatch
     );
     auto changed = Release();
-    changed.packageDigest.assign(64, 'b');
+    changed.version += "+other";
     EXPECT_EQ(
         std::get<TaskAdmissionFailure>(tree.AdmitChild(
             {"root", "bad", "request", changed, {"compute.run", PluginOperationKind::kCompute}, kNow + 1s}, kNow
@@ -87,8 +87,7 @@ TEST(TaskTreeTest, OneBindingAndExactExecutionContract)
         TaskAdmissionFailure::kReleaseMismatch
     );
     EXPECT_EQ(
-        tree.ValidateExecution("root", {"test.workflow", {}, {}}, operation, kNow),
-        TaskAdmissionFailure::kReleaseMismatch
+        tree.ValidateExecution("root", {"test.workflow", {}}, operation, kNow), TaskAdmissionFailure::kReleaseMismatch
     );
     EXPECT_FALSE(tree.CloseTask("unknown"));
     ASSERT_TRUE(tree.CloseTask("root"));
@@ -212,7 +211,7 @@ TEST(TaskTreeTest, EntireTreeSharesTheRootReleaseSnapshot)
     releases->emplace("test.workflow", Release());
     auto childRelease = Release("test.other");
     childRelease.version = "5.0.0";
-    childRelease.packageDigest.assign(64, 'b');
+    childRelease.version += "+other";
     releases->emplace(childRelease.pluginId, childRelease);
     const std::shared_ptr<const PluginReleaseSnapshot> snapshot = releases;
     TaskTree tree(

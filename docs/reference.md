@@ -65,7 +65,7 @@ source scripts/dev/setup-host-env.sh debug
 启动器准备运行库环境并进入 runtime/，相对配置在切换目录前解析；只创建 logs/data/run，
 保留已有文件和链接，不扫描算法包、不登记数据库、不重启进程。安装后批量运维按明确实例名调用 `dcpctl`。
 
-Schema 8 规则、静态库生成和发布登记集中在 `scripts/deploy/plugin_registry.py`；原子生成/更新与既存库登记
+Schema 9 规则、静态库生成和发布登记集中在 `scripts/deploy/plugin_registry.py`；原子生成/更新与既存库登记
 保留各自事务，登记描述必须来自真实产物检查：
 
 ```bash
@@ -143,7 +143,7 @@ Model 包元数据中的操作、ABI、编码和容量是外部算法发布合�
 | platform.http_port / http.listen_address | HTTP 端口与绑定网卡，默认 8710 / 0.0.0.0 |
 | platform.payload_directory | 计算期间的临时载荷缓存，默认 data/cache |
 | platform.results.directory | 最终结果目录，默认安装根下 result |
-| platform.projection_path | 运维投影路径，默认 data/platform_runtime_v8.db |
+| platform.projection_path | 运维投影路径，默认 data/platform_runtime_v9.db |
 | platform.log_file | 日志位置，默认 logs/platform.log |
 | platform.allowed_plugin_endpoint_hosts | 插件发布端点的主机允许列表；空列表沿用网络端点校验 |
 | platform.task_dependencies | 用户授权的跨插件 Internal 依赖 |
@@ -344,7 +344,7 @@ result_store 的 used_size/reserved_size/entries/active_downloads 等沿用内�
 | 字段 | 职责 |
 |---|---|
 | plugin_id | 稳定实现标识，内置声学为 dcp.acoustic |
-| version/package_digest | 精确发布，摘要为 SHA-256，同版本不同内容拒绝登记 |
+| version | 与 plugin_id 确定精确发布，同版本内容一致性由发布流程维护 |
 | operation/encoding | 操作及输入输出编码；声学为 calculate，JSON → Binary |
 | adapter（仅静态登记） | 具体加载适配信息，不进入公共定义和运维发现 |
 | instance_name | 本机运维选择的展示名 |
@@ -360,10 +360,10 @@ plugins/model 接收原 `model_info.json + lib/` 包，不要求改写外部元�
 `calc_function_name` 指定实际导出符号，`calc_func_signature` 为 string_ref 或 cstr（缺省 string_ref）。
 签名 string_ref 为 `int(const std::string&, std::string&)`；cstr 为 `int(const char*, char**)`，
 cstr 输出必须可用 free 释放。外部模型可能没有协作停止检查点，不承诺强制取消。
-包元数据及所有普通文件参与摘要；校验架构、动态库及声明符号后再登记和执行。
+读取包元数据，校验架构、动态库及声明符号后再登记和执行。
 通用 Model 接入不自动把其他 JSON 算法认作声场 protobuf；业务语义转换须独立实现并数值验收。
 
-静态 `db/plugin.db` 为格式 8，只读身份解析；运行 `data/platform_runtime_v8.db` 为格式 8 单向投影。
+静态 `db/plugin.db` 为格式 9，只读身份解析；运行 `data/platform_runtime_v9.db` 为格式 9 单向投影。
 Model 目录由 config/plugin_catalogs.json 显式列出的权威 JSON 导入全部 14 条记录；构建与安装共用事务规则。
 清单的 `catalogs` 数组支持多个同目录 JSON 文件，CMake 安装与数据库导入共用 `plugin_registry.catalog_paths`
 解析，紧凑写在同一行也可使用。多源写法示例：
@@ -429,9 +429,8 @@ python3 scripts/build/package.py release
 公共部署工具和运行库只保留一份，不另外交付构建元数据文件，也不携带用户环境数据。
 安装器兼容旧格式 2/3 的全量包；安装后的组件清单仅记录组件名、实际文件归属与插件定位，
 不保存 build、registration 或 ABI 信息。
-内置 acoustic 的发布版本为 `<工程版本>+sha256.<程序完整 SHA-256>`；不同构建各自登记，
-默认卸载后重新安装会保留旧发布与数据库内容，不覆盖旧版本的摘要。整套包名和 VERSION 不追加该摘要。
-Model 仍使用模型包提供的版本，同版本不同内容继续拒绝登记。
+内置 acoustic 的发布版本直接使用工程 VERSION，Model 使用模型包提供的版本。
+重复安装相同发布幂等，已有版本文本和静态身份保留；不计算、绑定或核对发布摘要。
 `lib/` 仅包含正式程序和随包运维工具所需的运行依赖闭包，实体库权限为 `0755`，保留真实版本文件、运行必需的
 SONAME 相对软链接与 RPATH；例如 `libfmt.so.10 -> libfmt.so.10.2.1`，仅有一份正文，不补开发链接使用的无版本
 别名。不要求配置全局 LD_LIBRARY_PATH。包内 `tools/sqlite3` 是 Conan 受控依赖提供的原生 CLI，
@@ -469,7 +468,7 @@ root 默认创建 `/usr/local/bin/dcpctl -> <实际安装根>/bin/dcpctl`，非 
 `dcpctl` 解析自身软链接以定位实际安装根，入口目录位于 PATH 时可直接调用。
 运行包不再提供 `uninstall.sh`、`bin/start.sh`、`bin/stop.sh` 或 `register-plugin.py` 等重复入口。
 生产数据库查看使用 `tools/sqlite3 -readonly <数据库路径>`；实时实例与租约仍以 PluginDirectory 为准，
-`data/platform_runtime_v8.db` 只提供非权威运维投影。
+`data/platform_runtime_v9.db` 只提供非权威运维投影。
 
 `bin/dcpctl` 同时承载交互命令和 `watchdog run` 前台监督入口，systemd 与 manual 使用同一装配。
 `tools/` 是安装和运维命令共用的五个实现模块：
@@ -530,7 +529,7 @@ role set 使用现有 yaml-cpp 配置读取及校验生成候选；在线时先�
 旧安装升级时，将旧 `config_root` 下的实例 YAML 原文复制到新的插件配置目录，并纳入安装回滚；
 新旧位置已有同名且正文不同的配置时拒绝覆盖。用户显式配置的数据、日志和结果路径保持原样，
 旧目录保留；新目录默认值适用于新装及未指定路径的配置，不自动搬运已有业务数据。
-内置登记事务不改变其他逻辑插件或管理员停用状态；同版本不同摘要拒绝升级，必须使用新的发布版本。
+内置登记事务不改变其他逻辑插件或管理员停用状态；发布按逻辑身份与版本登记，同版本内容一致性由发布流程维护。
 
 整套卸载的两种方式按需选择一条：
 
@@ -585,7 +584,7 @@ systemd 最终回收本服务 cgroup 的残留，manual 不提供对看门狗自
 ## 8. 网络与版本边界
 
 平台没有调用者认证；实例 UUID 用于代际隔离，不是安全凭证。网络访问控制由部署环境提供。
-Platform 与插件的公共及内部 RPC v12 要整套切换；当前 HTTP v4，静态格式 8，不能与旧宿主/旧 RPC 混用。
+Platform 与插件的公共及内部 RPC v12 要整套切换；当前 HTTP v4，静态格式 9，不能与旧宿主/旧 RPC 混用。
 旧静态库使用源码仓库的 `scripts/deploy/migrate-plugin-db.py` 从 schema 7 事务迁移到 8；`--check-only` 在副本演练，
 未知 Model 站点身份要求显式组合映射。迁移工具和历史迁移数据不进入运行包，升级前停止静态库写入并保留备份。
 首期 Job 不持久恢复，控制节点重启后旧 Job 返回 404；正常 TTL 保证不覆盖磁盘故障或人工破坏。
@@ -678,7 +677,7 @@ Platform 内部协议及 RPC 支持归所属业务，插件绑定归 framework/e
 Platform 与 Plugin Process 使用同一 RPC v12；插件探针已移除，不提供旧协议转换层，不与旧进程混跑。
 切换时先停止根接纳，按现有取消/排空流程结束旧任务，再停止旧插件与平台，按依赖顺序启动新组件。
 不恢复或重放旧执行。HTTP 使用 `/api/dcp/v4/`；声学业务为 BTL1 v1，Model 算法 ABI 保持，
-静态身份库与运维投影分别采用格式 8，项目 VERSION 为 1.6.1。
+静态身份库与运维投影分别采用格式 9，项目 VERSION 为 1.6.1。
 所有任务 RPC 通过 taskId 定位权威记录，删除了 TaskScope 消息及独立 scopeId。
 公共协议收敛为六个无版本文件名：execution_types、plugin_registration_messages、
 plugin_registration_service、task_execution、task_lifecycle、workflow；后三个按功能合并消息及服务。
@@ -689,18 +688,19 @@ RegisterPlugin 直接接收 PluginInstanceAdvertisement，旧登记线格式不�
 combined 的 WorkflowService/ExecutionReportService 由 PlatformGeneration 单次注册并按来源借用正式角色组件，
 对应组件继续维护权限、状态和完成权。完整协议入口见 [公共协议说明](../src/contracts/protocol/README.md)。
 
-### 数据库格式 8 切换与回退
+### 数据库格式 9 切换与回退
 
 Platform、插件进程和运维脚本必须整套使用当前 RPC v12 和 HTTP v4，
 插件发现/运维投影不返回 source 或 adapter；静态包检查仍输出加载登记所需的 adapter。
 新登记 JSON 拒绝 source 字段。声学业务使用 BTL1 v1，Model 算法 ABI 保持。
 
 停止修改静态库的进程后，从源码仓库对 plugin.db 执行 `scripts/deploy/migrate-plugin-db.py --check-only`，
-再执行显式迁移并保存自动创建的备份；v2～v6 先按既有迁移链到 7，再执行 7→8 组合身份映射。
-7→8 保留显示、适配器、外部名称/版本、NULL 或已绑定摘要及摘要不可覆盖规则，删除静态 enabled。
-未知 Model 身份通过 `--identity-map` 提供 function_type + id；未知映射、组合或摘要冲突均拒绝，失败保留原库。
+再执行显式迁移并保存自动创建的备份；v2～v6 先按既有迁移链到 7，再直接转录到格式 9 组合身份。
+v7 转录保留展示名、适配器和外部名称/版本，删除静态 enabled 与发布摘要。
+v8→v9 只删除发布摘要列及其触发器，已有版本文本（包括历史构建元数据）原样保留。
+未知 Model 身份通过 `--identity-map` 提供 function_type + id；未知映射、组合或外部元数据冲突均拒绝，失败保留原库。
 回退须恢复旧整套程序及对应静态库备份，不能混用不同格式的程序与身份库。
-运维投影默认路径为 `data/platform_runtime_v8.db`；显式复用路径时，只自动重建格式和受管标记一致的 v7/v8 投影。
+运维投影默认路径为 `data/platform_runtime_v9.db`；显式复用路径时，只自动重建格式和受管标记一致的 v7/v8/v9 投影。
 未知或混合标记的库保留并降级投影，实时目录继续参与路由和授权，投影始终不参与。
 
 公共 C++ 值头按用途引用：`contracts/PluginContract.h` 为发布/能力，`contracts/ExecutionCall.h` 为正式输入、

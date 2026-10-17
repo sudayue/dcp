@@ -21,7 +21,7 @@ inline execution_contract::ExecutionOutcome Succeeded(std::string bytes, std::st
 {
     return execution_contract::ExecutionOutcome::Succeeded(
         execution_contract::PayloadEncoding::kJson, std::move(bytes), std::move(message),
-        {{"test.plugin", "1.0", std::string(64, 'a')}, "test.execute", "11111111-1111-4111-8111-111111111111"}
+        {{"test.plugin", "1.0"}, "test.execute", "11111111-1111-4111-8111-111111111111"}
     );
 }
 }  // namespace dcp::test

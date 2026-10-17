@@ -1,7 +1,5 @@
 #include <algorithm>
-#include <array>
 #include <chrono>
-#include <fstream>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -23,8 +21,8 @@
 
 DEFINE_string(config, "", "实例 YAML 文件；公共启动参数从此文件读取，路径相对启动工作目录");
 DEFINE_bool(describe_config, false, "校验实例配置并输出运维字段，随后退出");
-DEFINE_string(plugin_db, "", "schema 8 静态身份库文件");
-DEFINE_bool(inspect, false, "输出运行中可执行文件的实际摘要和登记描述");
+DEFINE_string(plugin_db, "", "schema 9 静态身份库文件");
+DEFINE_bool(inspect, false, "输出插件登记描述");
 DEFINE_bool(verify, false, "核验固定发布与静态登记后退出");
 DEFINE_string(listen_endpoint, "", "本进程固定监听 endpoint");
 DEFINE_string(advertise_endpoint, "", "Worker 可以访问的实例 endpoint");
@@ -65,29 +63,10 @@ acoustic::Configuration ReadConfiguration(
     return result;
 }
 
-std::string ExecutableDigest()
-{
-    dcp::crypto::Sha256 digest;
-    // /proc/self/exe 绑定已启动映像，磁盘文件被替换后仍描述本进程的实际实现。
-    std::ifstream stream("/proc/self/exe", std::ios::binary);
-    if (!stream) {
-        throw std::runtime_error("无法读取内置插件实际映像");
-    }
-    std::array<char, 65536> buffer{};
-    while (stream) {
-        stream.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-        digest.Update(buffer.data(), static_cast<std::size_t>(stream.gcount()));
-    }
-    if (!stream.eof()) {
-        throw std::runtime_error("读取内置插件实际映像失败");
-    }
-    return digest.Finish();
-}
 bool VerifyIdentity(dcp::PluginDefinition& descriptor, std::string& error)
 {
     const dcp::plugin::PluginIdentityResolver resolver(FLAGS_plugin_db);
-    const auto identity =
-        resolver.Resolve(descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest);
+    const auto identity = resolver.Resolve(descriptor.release.pluginId, descriptor.release.version);
     if (identity.status != dcp::plugin::IdentityResolveStatus::kFound || !identity.release) {
         error = "内置声学发布身份校验失败：" + identity.message;
         return false;
@@ -127,7 +106,7 @@ int Run()
         if (FLAGS_config.empty()) {
             throw std::invalid_argument("describe_config 必须指定实例 config");
         }
-        const auto descriptor = acoustic::Descriptor({});
+        const auto descriptor = acoustic::Descriptor();
         std::cout << nlohmann::json{{"instance_name", options.instanceName},
                                     {"plugin_id", descriptor.release.pluginId},
                                     {"endpoint", options.advertiseEndpoint},
@@ -142,7 +121,7 @@ int Run()
     if (FLAGS_inspect && FLAGS_verify) {
         throw std::invalid_argument("inspect 与 verify 不能同时启用");
     }
-    auto descriptor = acoustic::Descriptor(ExecutableDigest());
+    auto descriptor = acoustic::Descriptor();
     if (FLAGS_inspect) {
         const auto& limits = descriptor.limits;
         nlohmann::json operations = nlohmann::json::array();
@@ -160,7 +139,6 @@ int Run()
                                     {"display_name", descriptor.displayName},
                                     {"adapter", ""},
                                     {"version", descriptor.release.version},
-                                    {"package_digest", descriptor.release.packageDigest},
                                     {"operations", std::move(operations)},
                                     {"limits",
                                      {{"max_running", limits.maxRunning},
@@ -173,7 +151,7 @@ int Run()
         return 0;
     }
     if (FLAGS_plugin_db.empty()) {
-        throw std::invalid_argument("必须指定 Schema 8 的 plugin_db");
+        throw std::invalid_argument("必须指定 Schema 9 的 plugin_db");
     }
     std::string error;
     if (FLAGS_verify) {
@@ -185,7 +163,7 @@ int Run()
         std::cout << nlohmann::json{{"valid", true},
                                     {"plugin_id", release.release.pluginId},
                                     {"version", release.release.version},
-                                    {"package_digest", release.release.packageDigest}}
+}
                          .dump()
                   << '\n';
         return 0;

@@ -411,8 +411,7 @@ GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)
         (void)inserted;
         auto& releases = found->second["releases"];
         auto release = std::find_if(releases.begin(), releases.end(), [&](const Json& item) {
-            return item["version"] == descriptor.release.version &&
-                   item["package_digest"] == descriptor.release.packageDigest;
+            return item["version"] == descriptor.release.version;
         });
         if (release == releases.end()) {
             Json operations = Json::array();
@@ -425,7 +424,6 @@ GatewayHttpResponse HttpGateway::ListPlugins(const std::string& pluginId)
             }
             releases.push_back(
                 {{"version", descriptor.release.version},
-                 {"package_digest", descriptor.release.packageDigest},
                  {"operations", std::move(operations)},
                  {"capacity_profiles", Json::array()}}
             );

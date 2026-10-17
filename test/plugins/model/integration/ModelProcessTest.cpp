@@ -453,10 +453,9 @@ protected:
             ),
             SQLITE_OK
         );
-        const auto sql = "INSERT INTO plugin_release VALUES('model.test.1','1.5','" + package->packageDigest +
-                         "','进程测试模型','1.5');";
+        const std::string sql = "INSERT INTO plugin_release VALUES('model.test.1','1.5','进程测试模型','1.5');";
         ASSERT_EQ(sqlite3_exec(database.get(), sql.c_str(), nullptr, nullptr, nullptr), SQLITE_OK);
-        m_descriptor.release = {"model.test.1", "1.5", package->packageDigest};
+        m_descriptor.release = {"model.test.1", "1.5"};
         m_descriptor.displayName = "进程测试模型";
         m_descriptor.operations = {{"model.invoke", PayloadEncoding::kJson, PayloadEncoding::kJson}};
         m_descriptor.limits.maxRunning = package->maxRunning;
@@ -554,7 +553,7 @@ protected:
                 const auto release = nlohmann::json::parse(response.response->body).at("releases").at(0);
                 EXPECT_FALSE(release.contains("source"));
                 EXPECT_FALSE(release.contains("adapter"));
-                EXPECT_EQ(release.at("package_digest"), m_descriptor.release.packageDigest);
+                EXPECT_FALSE(release.contains("package_digest"));
                 discovered = true;
                 break;
             }
@@ -594,9 +593,7 @@ protected:
     BoundExecution Invocation(std::string input) const
     {
         BoundExecution invocation;
-        invocation.assignment.selection.release = {
-            m_descriptor.release.pluginId, m_descriptor.release.version, m_descriptor.release.packageDigest
-        };
+        invocation.assignment.selection.release = {m_descriptor.release.pluginId, m_descriptor.release.version};
         invocation.assignment.requestId = GenerateUuidV4();
         invocation.assignment.selection.operation = "model.invoke";
         invocation.input = payload::Payload(std::move(input));
@@ -790,12 +787,11 @@ TEST_F(ModelProcessTest, ExactReleaseAndActualPluginReceiptSurviveMasterAndForma
     const auto& receipt = std::get<ExecutionSuccess>(outcome.value).receipt;
     ASSERT_FALSE(receipt.pluginInstanceId.empty());
     if (!receipt.pluginInstanceId.empty()) {
-        EXPECT_EQ(receipt.target.packageDigest, m_descriptor.release.packageDigest);
         EXPECT_EQ(receipt.target.version, "1.5");
         EXPECT_EQ(receipt.pluginInstanceId, m_instanceId);
     }
     auto different = Invocation("{}");
-    different.assignment.selection.release.packageDigest.assign(64, 'b');
+    different.assignment.selection.release.version += "+other";
     EXPECT_EQ(master.Execute(dcp::test::CloneInvocation(different)).Code(), ExecutionCode::kNotFound);
     m_process.Stop();
     worker.Stop();

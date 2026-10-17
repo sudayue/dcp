@@ -29,7 +29,7 @@ DEFINE_string(plugin_id, "", "权威目录中明确选择的 Model 组合身份"
 DEFINE_string(model_dir, "", "外部模型包目录，含 model_info.json 和 lib/");
 DEFINE_string(config, "", "实例 YAML 文件；公共启动参数从此文件读取，路径相对启动工作目录");
 DEFINE_bool(describe_config, false, "校验实例配置并输出运维字段，随后退出");
-DEFINE_string(plugin_db, "", "schema 8 插件静态身份目录文件");
+DEFINE_string(plugin_db, "", "schema 9 插件静态身份目录文件");
 DEFINE_bool(inspect, false, "检查包元数据并输出实际摘要，供显式登记使用");
 DEFINE_bool(verify, false, "验证已登记身份、发布摘要和动态库 ABI，随后退出");
 DEFINE_string(listen_endpoint, "", "本实例监听的固定 endpoint");
@@ -63,7 +63,6 @@ json PackageDescription(const ModelPackage& package)
         {"external_version", package.externalVersion},
         {"display_name", package.externalName},
         {"version", package.externalVersion},
-        {"package_digest", package.packageDigest},
         {"runtime_version", package.runtimeVersion},
         {"abi", package.abi == dcp::plugin::ModelAbi::kStringRef ? "string_ref" : "cstr"},
         {"limits",
@@ -88,7 +87,7 @@ std::optional<LoadedPlugin> LoadModel(
         error = "Model 包声明与明确选择的目录组合身份不一致";
         return std::nullopt;
     }
-    auto identity = resolver.Resolve(pluginId, package->externalVersion, package->packageDigest);
+    auto identity = resolver.Resolve(pluginId, package->externalVersion);
     if (identity.status != dcp::plugin::IdentityResolveStatus::kFound || !identity.release) {
         error = "Model 发布身份解析失败：" + identity.message;
         return std::nullopt;
@@ -98,7 +97,6 @@ std::optional<LoadedPlugin> LoadModel(
     descriptor.release.pluginId = std::move(release.pluginId);
     descriptor.displayName = std::move(release.displayName);
     descriptor.release.version = std::move(release.version);
-    descriptor.release.packageDigest = std::move(release.packageDigest);
     descriptor.operations = {
         {std::string(dcp::plugin::kModelOperation), dcp::plugin::ModelEncoding(), dcp::plugin::ModelEncoding()}
     };
@@ -184,7 +182,7 @@ int Run()
         return 0;
     }
     if (FLAGS_plugin_db.empty()) {
-        std::cerr << "服务或 verify 模式必须指定 schema 8 的 plugin_db\n";
+        std::cerr << "服务或 verify 模式必须指定 schema 9 的 plugin_db\n";
         return 1;
     }
     const std::string pluginId(FLAGS_plugin_id);
@@ -199,7 +197,6 @@ int Run()
         std::cout << json{{"valid", true},
                           {"plugin_id", descriptor.release.pluginId},
                           {"version", descriptor.release.version},
-                          {"package_digest", descriptor.release.packageDigest},
                           {"adapter", "model"}}
                          .dump()
                   << '\n';
