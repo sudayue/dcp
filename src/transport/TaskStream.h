@@ -43,6 +43,8 @@ struct TaskStreamOptions
 struct TaskStreamSourceCallbacks
 {
     TaskDone complete;
+    /// 单次握手失败政策；不重试任务，捕获保持到握手真实尾部。
+    std::function<TaskOutcome(int, std::string)> handshakeFailure;
     /// 根结果可装配已有预留；为空时完整结果进入调用方的本地缓存。
     TaskPayloadReceiverFactory receiveResult;
     /// 本地通信失败和合法远端失败的既有政策；不得制造成功正文。
@@ -95,6 +97,12 @@ public:
     TaskStream(const TaskStream&) = delete;
     TaskStream& operator=(const TaskStream&) = delete;
 
+    /** @brief 从建流 RPC 的唯一输入头读取长度；缺失头不同于明确零长度。
+     * 适配入口校验一次后缓存到 TaskStreamRequest，后续会话只消费该缓存。
+     */
+    static std::optional<std::size_t> ReadInputSize(
+        const brpc::Controller& controller, std::size_t maxInputSize, std::string& error
+    );
     /** @brief 创建客户端流并拥有输入；握手 RPC 成功后调用 Session::StartInput。
      * complete 只在完整校验和本地提交后交付成功，允许同步失败且只交付一次。
      */
@@ -105,20 +113,20 @@ public:
     /** @brief 拥有单次握手 RPC 的 Channel、Controller、消息及回调尾部；握手后才推送正文。 */
     std::shared_ptr<Session> Invoke(
         std::shared_ptr<brpc::Channel> channel, const google::protobuf::MethodDescriptor& method,
-        task::v12::TaskAssignment request, TaskStreamContract contract, payload::Payload input,
-        TaskStreamSourceCallbacks callbacks, std::function<TaskOutcome(int, std::string)> handshakeFailure = {}
+        BoundExecution execution, TaskStreamContract contract, TaskStreamSourceCallbacks callbacks
     );
-    /** @brief 拥有未绑定子任务握手，冻结选择后才允许正文。 */
+    /** @brief 拥有未绑定子任务握手，输入头由拥有正文建立，选择后才允许正文。 */
     std::shared_ptr<Session> Invoke(
         std::shared_ptr<brpc::Channel> channel, const google::protobuf::MethodDescriptor& method,
-        workflow::v12::ChildTaskHeader request, TaskStreamChildRequest child, payload::Payload input,
-        TaskStreamSourceCallbacks callbacks, std::function<TaskOutcome(int, std::string)> handshakeFailure = {}
+        workflow::v12::ChildTaskHeader request, payload::Payload input, TaskStreamSourceCallbacks callbacks
     );
     /** @brief 接受当前 RPC 的流；只有完整输入才调用 execute。返回后 RPC 必须完成握手。
      * 不保存 Controller/response 指针；execute 的捕获须覆盖实际业务尾部。
+     * 返回空会话时，rejection 保留接收准入的原始失败，调用方通过握手错误回复。
      */
     std::shared_ptr<Session> Accept(
-        brpc::Controller& controller, TaskStreamContract contract, TaskStreamExecutorCallbacks callbacks
+        brpc::Controller& controller, TaskStreamContract contract, TaskStreamExecutorCallbacks callbacks,
+        TaskReport* rejection = nullptr
     );
     /** @brief 拒绝握手时保留有界流身份，供对端先读取错误回复；不接纳正文或执行。 */
     bool AcceptRejected(brpc::Controller& controller, std::chrono::steady_clock::time_point deadline);
@@ -129,8 +137,10 @@ public:
 
 private:
     using RoleCallbacks = std::variant<TaskStreamSourceCallbacks, TaskStreamExecutorCallbacks>;
-    std::shared_ptr<Session>
-    InvokeOwned(std::shared_ptr<brpc::Channel>, const google::protobuf::MethodDescriptor&, std::unique_ptr<google::protobuf::Message>, std::variant<TaskStreamChildRequest, TaskStreamContract>, payload::Payload, TaskStreamSourceCallbacks, std::function<TaskOutcome(int, std::string)>);
+    struct Handshake;
+    std::shared_ptr<Session> InvokeOwned(
+        std::shared_ptr<Handshake> handshake, payload::Payload input, TaskStreamSourceCallbacks callbacks
+    );
     enum class StreamAttachment
     {
         kCreate,
@@ -143,7 +153,7 @@ private:
     );
     std::shared_ptr<Session> CreateExecutor(
         brpc::Controller& controller, TaskStreamContract contract, TaskStreamExecutorCallbacks callbacks,
-        StreamAttachment attachment
+        StreamAttachment attachment, TaskReport* rejection
     );
     struct State;
     std::shared_ptr<State> m_state;
@@ -152,7 +162,7 @@ private:
 class TaskStream::Session final
 {
 public:
-    /** @brief 握手期安装完整合同，核对关联、长度、预算和原约束且不扩大期限。
+    /** @brief 握手期安装完整合同，核对关联、输入头缓存和固定结果上限且不扩大期限。
      * 已绑定合同只允许精确匹配；正文开放后拒绝修改。
      */
     bool BindContract(TaskStreamContract contract);

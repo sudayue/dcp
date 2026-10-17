@@ -259,13 +259,26 @@ TEST_F(JobServiceTest, CapacityChangeAfterPreparationRollsBackResultReservation)
     auto prepared = test::PrepareRootCall(*m_workers, preparedCall, JobTimePoint::clock::now() + 1s);
     auto inputSmall = test::MakeJobDescriptor();
     inputSmall.limits.maxInputSize = 16;
-    auto outputSmall = test::MakeJobDescriptor();
-    outputSmall.limits.maxResultSize = 16;
-    Report({inputSmall, outputSmall});
+    Report({inputSmall});
     EXPECT_EQ(m_service->StartJob(std::move(prepared)).code, JobStartCode::kUnavailable);
     EXPECT_EQ(m_calls.load(), 0);
     EXPECT_EQ(m_store->EntryCount(), 0U);
 }
+TEST_F(JobServiceTest, SmallerFixedResultConfigurationDoesNotRejectPreparedRoot)
+{
+    const auto input = test::MakeJobInvocation(std::string(32, 'i'));
+    auto prepared = test::PrepareRootCall(*m_workers, input, JobTimePoint::clock::now() + 1s);
+    auto smallerResult = test::MakeJobDescriptor();
+    smallerResult.limits.maxResultSize = 16;
+    Report({smallerResult});
+    const auto started = m_service->StartJob(std::move(prepared));
+    ASSERT_EQ(started.code, JobStartCode::kOk);
+    auto call = WaitCall();
+    Finish(call, test::MakeJobResult());
+    EXPECT_EQ(WaitState(started.jobId, JobState::kSucceeded).state, JobState::kSucceeded);
+    EXPECT_EQ(m_calls.load(), 1);
+}
+
 TEST_F(JobServiceTest, FullQueueRollsBackNewReservationAndCloseCancelsOnlyQueuedWork)
 {
     const auto first = Submit();

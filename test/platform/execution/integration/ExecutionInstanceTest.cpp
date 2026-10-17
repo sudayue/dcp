@@ -89,7 +89,7 @@ public:
     {
         brpc::ClosureGuard completion(done);
         std::string error;
-        auto metadata = protocol::v12::ReadAssignment(*request, 1024 * 1024, error);
+        auto metadata = protocol::v12::ReadAssignment(*request, error);
         if (!metadata) {
             raw->SetFailed(error);
             return;
@@ -99,7 +99,12 @@ public:
         // 本跳准入缩短请求期限；与算法自身预算分别表达，交付握手使用这个实际期限。
         const auto deadline =
             std::min(receivedAt + std::chrono::milliseconds(request->remaining_timeout()), receivedAt + 250ms);
-        auto prepared = m_tasks.PrepareTask(*metadata, deadline);
+        const auto inputSize = TaskStream::ReadInputSize(*static_cast<brpc::Controller*>(raw), 1024 * 1024, error);
+        if (!inputSize) {
+            raw->SetFailed(error);
+            return;
+        }
+        auto prepared = m_tasks.PrepareTask(*metadata, *inputSize, deadline);
         if (const auto* failure = std::get_if<TaskReport>(&prepared)) {
             raw->SetFailed(failure->message);
             return;
@@ -112,13 +117,7 @@ public:
             raw->SetFailed("门控发布没有冻结的操作合同");
             return;
         }
-        TaskStreamContract contract{
-            {metadata->requestId, metadata->inputSize, 1024 * 1024, metadata->maxResultSize, task->Deadline()},
-            metadata->selection,
-            PayloadEncoding::kProtobuf,
-            operation->outputEncoding,
-            task->Target().instanceId
-        };
+        auto contract = task->Contract();
         TaskRelayCallbacks callbacks;
         callbacks.classifyFailure = [task](TaskReport report) { return task->ClassifyFailure(std::move(report)); };
         callbacks.resultReceived = [task, gate = m_gate](TaskReport report) {
@@ -321,8 +320,8 @@ TEST(ExecutionDeadlineHandshakeTest, ZeroOrExpandedPluginDeadlineCannotOpenInput
         std::promise<TaskOutcome> completion;
         auto result = completion.get_future();
         client.ExecuteTaskAsync(
-            {endpoint, node.id, definition, instance, pluginEndpoint}, invocation.assignment, payload::Payload("{}"),
-            invocation.deadline, streams, {},
+            {endpoint, node.id, definition, instance, pluginEndpoint, test::EnabledCapabilities(definition)},
+            std::move(invocation), streams, {},
             [&completion](TaskOutcome outcome) { completion.set_value(std::move(outcome)); }
         );
         ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
@@ -393,8 +392,9 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
         auto completed = std::make_shared<std::promise<TaskOutcome>>();
         auto result = completed->get_future();
         client.ExecuteTaskAsync(
-            {nodeEndpoint, expectedNode, definition, expectedPlugin, pluginEndpoint}, metadata,
-            payload::Payload(std::string("{}")), std::chrono::steady_clock::now() + 2s, streams, {},
+            {nodeEndpoint, expectedNode, definition, expectedPlugin, pluginEndpoint,
+             test::EnabledCapabilities(definition)},
+            BoundExecution{metadata, payload::Payload("{}"), std::chrono::steady_clock::now() + 2s}, streams, {},
             [completed](TaskOutcome outcome) { completed->set_value(std::move(outcome)); }
         );
         EXPECT_EQ(result.wait_for(3s), std::future_status::ready);
@@ -515,8 +515,9 @@ TEST(ExecutionResultConfirmationTest, StopConfirmsReceivedSuccessWhileExecutorAc
     std::future<bool> stopped;
     ReleaseOnExit releaseOnExit{gate};
     client.ExecuteTaskAsync(
-        {endpoint, node.id, definition, status->instanceId, process.advertiseEndpoint}, test::Assignment(invocation),
-        payload::Payload("{}"), std::chrono::steady_clock::now() + 2s, streams, {},
+        {endpoint, node.id, definition, status->instanceId, process.advertiseEndpoint,
+         test::EnabledCapabilities(definition)},
+        std::move(invocation), streams, {},
         [&completion, &completed](TaskOutcome outcome) {
             if (++completed == 1) {
                 completion.set_value(std::move(outcome));

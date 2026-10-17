@@ -12,17 +12,16 @@ using dcp::execution_contract::ExecutionFailure;
 
 WorkflowContext::WorkflowContext(
     CallPort call, std::function<bool()> stopRequested, std::function<void(WorkflowProgress)> progress,
-    LazyCallPort lazyCall, std::size_t maxResultSize, std::string rootTaskId, std::string taskId
+    LazyCallPort lazyCall, execution_contract::ExecutionBinding binding
 )
-    : m_rootTaskId(std::move(rootTaskId))
-    , m_taskId(std::move(taskId))
+    : m_rootTaskId(std::move(binding.rootTaskId))
+    , m_taskId(std::move(binding.taskId))
     , m_call(std::move(call))
     , m_lazyCall(std::move(lazyCall))
     , m_stopRequested(std::move(stopRequested))
     , m_progress(std::move(progress))
-    , m_maxResultSize(maxResultSize)
 {
-    if (!m_call || !m_stopRequested || m_maxResultSize == 0) {
+    if (!m_call || !m_stopRequested) {
         throw std::invalid_argument("工作流调用与停止入口不得为空");
     }
 }

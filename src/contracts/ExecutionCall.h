@@ -4,8 +4,6 @@
 #ifndef DCP_CONTRACTS_EXECUTION_CALL_H
 #define DCP_CONTRACTS_EXECUTION_CALL_H
 
-#include <cstddef>
-#include <cstdint>
 #include <string>
 #include <utility>
 
@@ -47,8 +45,6 @@ struct ExecutionAssignment
     PluginSelection selection;
     ExecutionBinding binding;
     std::string requestId;
-    std::size_t inputSize = 0;      ///< 完整输入正文长度，字节。
-    std::size_t maxResultSize = 0;  ///< 本任务冻结的成功正文上限，字节。
 };
 
 /** @brief 已建立任务的准确引用；节点与插件实例身份共同隔离进程代次。 */

@@ -29,8 +29,6 @@ inline dcp::BoundExecution TestInvocation(std::string data = "{}", std::string p
     BoundExecution invocation;
     invocation.assignment.selection = {descriptor.release, "echo.copy"};
     invocation.assignment.requestId = "test-request";
-    invocation.assignment.inputSize = data.size();
-    invocation.assignment.maxResultSize = 64 * 1024 * 1024;
     invocation.input = payload::Payload(std::move(data));
     invocation.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
     return invocation;

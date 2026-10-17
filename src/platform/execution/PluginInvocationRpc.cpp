@@ -91,11 +91,18 @@ void PluginInvocationRpc::InvokeChildStream(
             return;
         }
         std::string error;
-        auto metadata = protocol::v12::ReadChildMetadata(*request, m_maxInputSize, receivedAt, error);
+        auto metadata = protocol::v12::ReadChildMetadata(*request, receivedAt, error);
         if (!metadata) {
             reject(failure(ExecutionCode::kInvalidArgument, std::move(error)));
             return;
         }
+        const auto inputSize = TaskStream::ReadInputSize(*transport, m_maxInputSize, error);
+        if (!inputSize) {
+            reject(failure(execution_contract::ExecutionCode::kInvalidArgument, "输入流头非法：" + error));
+            return;
+        }
+        metadata->request.inputSize = *inputSize;
+
         if (request->expected_instance_id() != m_nodeInstanceId ||
             metadata->caller.nodeInstanceId != m_nodeInstanceId ||
             request->requester_instance_id() != metadata->caller.pluginInstanceId) {
@@ -220,9 +227,8 @@ void PluginInvocationRpc::ReportTaskResult(
         return;
     }
     auto readStatus = protocol::v12::TaskReportReadStatus::kInvalid;
-    auto report = protocol::v12::ReadTaskReport(
-        outcome, metadata->requestId, metadata->selection, *encoding, metadata->maxResultSize, &readStatus
-    );
+    auto report =
+        protocol::v12::ReadTaskReport(outcome, metadata->requestId, metadata->selection, *encoding, &readStatus);
     if (readStatus != protocol::v12::TaskReportReadStatus::kValid) {
         return;
     }

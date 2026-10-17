@@ -52,23 +52,6 @@ NodeExecutionRpc::NodeExecutionRpc(
 }
 
 namespace {
-TaskStreamContract MakeContract(const NodeExecutionService::Task& task, std::size_t maxInputSize)
-{
-    const auto& metadata = task.Metadata();
-    const auto* operation = FindPluginOperation(task.Target().descriptor.operations, metadata.selection.operation);
-    TaskStreamContract contract;
-    contract.request.requestId = metadata.requestId;
-    contract.selection = metadata.selection;
-    contract.inputEncoding = operation->inputEncoding;
-    contract.outputEncoding = operation->outputEncoding;
-    contract.pluginInstanceId = task.Target().instanceId;
-    contract.request.inputSize = metadata.inputSize;
-    contract.request.maxInputSize = maxInputSize;
-    contract.request.maxResultSize = metadata.maxResultSize;
-    contract.request.deadline = task.Deadline();
-    return contract;
-}
-
 // 发起 RPC 与安装会话取消端口可能交错；取消先到时记住事实，安装后立即关闭同一会话。
 struct DeliveryCancellation
 {
@@ -244,7 +227,7 @@ void NodeExecutionRpc::PublishTask(
         );
     };
     std::string error;
-    auto metadata = request ? protocol::v12::ReadAssignment(*request, m_maxInputSize, error) : std::nullopt;
+    auto metadata = request ? protocol::v12::ReadAssignment(*request, error) : std::nullopt;
     if (!transport || !request || !metadata) {
         fail(ExecutionCode::kInvalidArgument, "交付协议、身份或绑定非法：" + error);
         return;
@@ -257,14 +240,19 @@ void NodeExecutionRpc::PublishTask(
         fail(ExecutionCode::kUnavailable, "节点未就绪或正在停止交付");
         return;
     }
+    const auto inputSize = TaskStream::ReadInputSize(*transport, m_maxInputSize, error);
+    if (!inputSize) {
+        fail(ExecutionCode::kInvalidArgument, "输入流头非法：" + error);
+        return;
+    }
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(request->remaining_timeout());
-    auto prepared = m_tasks.PrepareTask(*metadata, deadline);
+    auto prepared = m_tasks.PrepareTask(*metadata, *inputSize, deadline);
     if (auto* failure = std::get_if<TaskReport>(&prepared)) {
         reject(std::move(*failure));
         return;
     }
     auto task = std::get<std::shared_ptr<dcp::NodeExecutionService::Task>>(std::move(prepared));
-    auto contract = MakeContract(*task, m_maxInputSize);
+    auto contract = task->Contract();
     TaskRelayCallbacks callbacks;
     callbacks.complete = [](TaskReport) {};
     session = m_relay.Accept(*transport, contract, std::move(callbacks));
@@ -297,7 +285,7 @@ void NodeExecutionRpc::ExecuteLocal(
     BoundExecution execution, TaskStream& streams, TaskPayloadReceiverFactory receiveResult, TaskDone done
 )
 {
-    auto prepared = m_tasks.PrepareTask(execution.assignment, execution.deadline);
+    auto prepared = m_tasks.PrepareTask(execution.assignment, execution.input.ByteSize(), execution.deadline);
     if (auto* failure = std::get_if<TaskReport>(&prepared)) {
         done({std::get<execution_contract::ExecutionFailure>(std::move(failure->value)), std::move(failure->message)});
         return;
@@ -329,11 +317,10 @@ void NodeExecutionRpc::ExecuteLocal(
         ));
         return;
     }
-    task::v12::TaskAssignment request;
-    protocol::v12::WriteAssignment(execution.assignment, task->Deadline(), &request);
+    execution.deadline = task->Deadline();
     auto session = streams.Invoke(
         std::move(channel), *task::v12::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"),
-        std::move(request), MakeContract(*task, m_maxInputSize), std::move(execution.input), std::move(callbacks)
+        std::move(execution), task->Contract(), std::move(callbacks)
     );
     if (session) {
         cancellation->Install(session->Cancellation());
@@ -344,7 +331,8 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionRpc::ExecuteRelay(
     execution_contract::ExecutionAssignment metadata, TaskRelay::Session& relay, TaskStreamContract contract
 )
 {
-    auto prepared = m_tasks.PrepareTask(std::move(metadata), contract.request.deadline);
+    auto prepared =
+        m_tasks.PrepareTask(std::move(metadata), contract.request.inputSize.value(), contract.request.deadline);
     if (auto* failure = std::get_if<TaskReport>(&prepared)) {
         return std::move(*failure);
     }

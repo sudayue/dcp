@@ -287,17 +287,18 @@ TaskOutcome PublishNative(
     invocation.assignment.requestId = GenerateUuidV4();
     invocation.assignment.selection.operation = "echo.copy";
     invocation.input = payload::Payload("{}");
-    invocation.assignment.inputSize = invocation.input.ByteSize();
+
     invocation.assignment.binding = {
         id, id, "11111111-1111-4111-8111-111111111111", app.InstanceId(), plugin.instanceId
     };
     invocation.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
-    invocation.assignment.maxResultSize = 1024;
+
     auto completed = std::make_shared<std::promise<TaskOutcome>>();
     auto ready = completed->get_future();
     client.ExecuteTaskAsync(
-        {options.rpcEndpoint, app.InstanceId(), plugin.descriptor, plugin.instanceId, ""}, test::Assignment(invocation),
-        payload::Payload("{}"), std::chrono::steady_clock::now() + std::chrono::seconds(5), streams, {},
+        {options.rpcEndpoint, app.InstanceId(), plugin.descriptor, plugin.instanceId, "",
+         test::EnabledCapabilities(plugin.descriptor)},
+        std::move(invocation), streams, {},
         [completed](TaskOutcome outcome) { completed->set_value(std::move(outcome)); }
     );
     return ready.get();

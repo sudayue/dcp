@@ -110,11 +110,10 @@ bool PluginService::Touch(const node_execution::RuntimeToken& token)
 }
 
 std::optional<PluginReservation> PluginService::ReserveTarget(
-    const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize,
-    std::string_view expectedInstanceId
+    const PluginSelection& selection, std::size_t inputSize, std::string_view expectedInstanceId
 )
 {
-    return m_directory.Reserve(selection, inputSize, maxResultSize, expectedInstanceId);
+    return m_directory.Reserve(selection, inputSize, expectedInstanceId);
 }
 node_execution::PluginProjection PluginService::CaptureProjection()
 {

@@ -116,7 +116,8 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         }
     }
     std::shared_ptr<Call> PrepareExecution(
-        execution_contract::ExecutionAssignment metadata, node_execution::TimePoint deadline, TaskReportDone done
+        execution_contract::ExecutionAssignment metadata, std::size_t inputSize, node_execution::TimePoint deadline,
+        TaskReportDone done
     );
 
     void Close()
@@ -189,23 +190,20 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
     {
         LocalTask() = default;
         LocalTask(
-            std::string id, std::string control, std::string root, PluginOperationKind operationKind,
-            node_execution::RuntimeToken plugin, node_execution::TimePoint expiry, PluginSelection selected,
-            std::string request, std::size_t bytes, std::size_t resultSize, PayloadEncoding input,
-            PayloadEncoding output
+            const execution_contract::ExecutionAssignment& metadata, const node_execution::PluginTarget& target,
+            const PluginOperation& operation, node_execution::TimePoint expiry
         )
-            : taskId(std::move(id))
-            , controlInstanceId(std::move(control))
-            , rootTaskId(std::move(root))
-            , kind(operationKind)
-            , token(std::move(plugin))
+            : taskId(metadata.binding.taskId)
+            , controlInstanceId(metadata.binding.controlInstanceId)
+            , rootTaskId(metadata.binding.rootTaskId)
+            , kind(operation.kind)
+            , token{target.rpcEndpoint, target.instanceId}
             , deadline(expiry)
-            , selection(std::move(selected))
-            , requestId(std::move(request))
-            , inputSize(bytes)
-            , maxResultSize(resultSize)
-            , inputEncoding(input)
-            , outputEncoding(output)
+            , selection(metadata.selection)
+            , requestId(metadata.requestId)
+            , maxResultSize(target.capabilities.FindOperation(metadata.selection.operation)->maxResultSize)
+            , inputEncoding(operation.inputEncoding)
+            , outputEncoding(operation.outputEncoding)
         {
         }
         void RetainReservation(std::shared_ptr<PluginReservation> reservation, bool compute)
@@ -364,7 +362,6 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         node_execution::TimePoint deadline;
         PluginSelection selection;
         std::string requestId;
-        std::size_t inputSize = 0;
         std::size_t maxResultSize = 0;
         PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
         PayloadEncoding outputEncoding = PayloadEncoding::kUnspecified;
@@ -854,13 +851,15 @@ struct NodeExecutionService::Call
     std::shared_ptr<PluginReservation> reservation;
     TaskReportDone done;
     execution_contract::ExecutionAssignment metadata;
+    std::size_t inputSize = 0;  ///< 唯一流头的本地缓存，用于下游建流，不作为第二份输入声明。
     node_execution::TimePoint deadline;
     std::mutex completionMutex;
     bool executionSent = false;
 };
 
 std::shared_ptr<NodeExecutionService::Call> NodeExecutionService::Impl::PrepareExecution(
-    execution_contract::ExecutionAssignment metadata, node_execution::TimePoint deadline, TaskReportDone done
+    execution_contract::ExecutionAssignment metadata, std::size_t inputSize, node_execution::TimePoint deadline,
+    TaskReportDone done
 )
 {
     if (!done) {
@@ -880,9 +879,7 @@ std::shared_ptr<NodeExecutionService::Call> NodeExecutionService::Impl::PrepareE
             return {};
         }
         const auto selection = metadata.selection;
-        auto reservation = plugins.ReserveTarget(
-            selection, metadata.inputSize, metadata.maxResultSize, metadata.binding.pluginInstanceId
-        );
+        auto reservation = plugins.ReserveTarget(selection, inputSize, metadata.binding.pluginInstanceId);
         if (!reservation) {
             call->Reject(ExecutionOutcome::Failed(ExecutionCode::kNotFound, "没有符合精确发布、合同和容量的插件"));
             return {};
@@ -934,25 +931,7 @@ std::shared_ptr<NodeExecutionService::Call> NodeExecutionService::Impl::PrepareE
                 registered = admission.State() == NodeExecutionState::kRunning &&
                              tasks.size() < limits.maxTaskRecords &&
                              (!compute || computeInvocations < limits.maxComputeTasks) &&
-                             tasks
-                                 .emplace(
-                                     taskId,
-                                     LocalTask{
-                                         taskId,
-                                         metadata.binding.controlInstanceId,
-                                         metadata.binding.rootTaskId,
-                                         operation->kind,
-                                         {reserved.Target().rpcEndpoint, reserved.Target().instanceId},
-                                         deadline,
-                                         metadata.selection,
-                                         metadata.requestId,
-                                         metadata.inputSize,
-                                         metadata.maxResultSize,
-                                         operation->inputEncoding,
-                                         operation->outputEncoding
-                                     }
-                                 )
-                                 .second;
+                             tasks.emplace(taskId, LocalTask{metadata, reserved.Target(), *operation, deadline}).second;
                 if (registered) {
                     call->taskId = taskId;
                     auto& record = tasks.at(taskId);
@@ -967,6 +946,7 @@ std::shared_ptr<NodeExecutionService::Call> NodeExecutionService::Impl::PrepareE
                 return {};
             }
         }
+        call->inputSize = inputSize;
         call->metadata = std::move(metadata);
         call->deadline = deadline;
         return call;
@@ -1061,7 +1041,6 @@ std::optional<ExecutionOutcome> NodeExecutionService::PrepareChild(dcp::TaskStre
         return ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "子调用父节点或所属控制代次不符");
     }
     invocation.request.deadline = std::min(invocation.request.deadline, found->second.deadline);
-    invocation.request.maxResultSize = std::min(invocation.request.maxResultSize, found->second.maxResultSize);
     if (node_execution::TimePoint::clock::now() >= invocation.request.deadline) {
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "子调用准备结束前父期限已到");
     }
@@ -1218,6 +1197,22 @@ node_execution::TimePoint NodeExecutionService::Task::Deadline() const noexcept
 {
     return m_call->deadline;
 }
+TaskStreamContract NodeExecutionService::Task::Contract() const
+{
+    const auto& metadata = Metadata();
+    const auto& target = Target();
+    const auto* operation = FindPluginOperation(target.descriptor.operations, metadata.selection.operation);
+    const auto& capability = *target.capabilities.FindOperation(metadata.selection.operation);
+    TaskStreamContract contract;
+    contract.request = {
+        metadata.requestId, m_call->inputSize, capability.maxInputSize, capability.maxResultSize, Deadline()
+    };
+    contract.selection = metadata.selection;
+    contract.inputEncoding = operation->inputEncoding;
+    contract.outputEncoding = operation->outputEncoding;
+    contract.pluginInstanceId = target.instanceId;
+    return contract;
+}
 bool NodeExecutionService::Task::Begin()
 {
     return m_call->Begin();
@@ -1273,13 +1268,14 @@ void NodeExecutionService::Task::RecordDelivery(TaskReport report)
     owner->condition.notify_all();
 }
 std::variant<std::shared_ptr<NodeExecutionService::Task>, TaskReport> NodeExecutionService::PrepareTask(
-    execution_contract::ExecutionAssignment metadata, node_execution::TimePoint deadline
+    execution_contract::ExecutionAssignment metadata, std::size_t inputSize, node_execution::TimePoint deadline
 )
 {
     auto rejected = std::make_shared<std::optional<TaskReport>>();
-    auto call = m_impl->PrepareExecution(std::move(metadata), deadline, TaskReportDone{[rejected](TaskReport report) {
-                                             rejected->emplace(std::move(report));
-                                         }});
+    auto call = m_impl->PrepareExecution(
+        std::move(metadata), inputSize, deadline,
+        TaskReportDone{[rejected](TaskReport report) { rejected->emplace(std::move(report)); }}
+    );
     auto& rejection = *rejected;
     if (rejection) {
         return std::move(*rejection);
@@ -1407,9 +1403,7 @@ std::optional<execution_contract::ExecutionAssignment> NodeExecutionService::Que
     return execution_contract::ExecutionAssignment{
         record.selection,
         {record.taskId, record.rootTaskId, record.controlInstanceId, m_impl->nodeInstanceId, record.token.instanceId},
-        record.requestId,
-        record.inputSize,
-        record.maxResultSize
+        record.requestId
     };
 }
 

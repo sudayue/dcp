@@ -143,7 +143,7 @@ protected:
         invocation.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(10000);
         m_authorization = test::Assignment(invocation);
         auto prepared =
-            m_tasks.PrepareTask(m_authorization, node_execution::TimePoint::clock::now() + std::chrono::seconds(10));
+            m_tasks.PrepareTask(m_authorization, 0, node_execution::TimePoint::clock::now() + std::chrono::seconds(10));
         ASSERT_TRUE(std::holds_alternative<std::shared_ptr<NodeExecutionService::Task>>(prepared));
         auto task = std::get<std::shared_ptr<NodeExecutionService::Task>>(std::move(prepared));
         ASSERT_TRUE(m_tasks.BeginDelivery(task));
@@ -384,7 +384,7 @@ TEST(ExecutionObservationTest, OneBlockedPluginDoesNotOccupyAllObservationWorker
         const auto id = GenerateUuidV4();
         invocation.assignment.binding = {id, id, controlId, nodeId, pluginId};
         auto metadata = test::Assignment(invocation);
-        auto prepared = tasks.PrepareTask(metadata, Deadline());
+        auto prepared = tasks.PrepareTask(metadata, invocation.input.ByteSize(), Deadline());
         if (!std::holds_alternative<std::shared_ptr<NodeExecutionService::Task>>(prepared)) {
             ADD_FAILURE() << "正式任务准备失败";
             return id;
@@ -492,7 +492,7 @@ protected:
         const auto id = GenerateUuidV4();
         invocation.assignment.binding = {id, id, m_control, m_node, test::kTestInstanceId};
         auto metadata = test::Assignment(invocation);
-        auto prepared = m_tasks.PrepareTask(metadata, Deadline());
+        auto prepared = m_tasks.PrepareTask(metadata, invocation.input.ByteSize(), Deadline());
         if (const auto* failure = std::get_if<TaskReport>(&prepared)) {
             ADD_FAILURE() << failure->message;
             return {};
@@ -568,7 +568,8 @@ TEST_F(TaskDeliveryTest, DirectDeliveryStartsOnceBeforeTheOneExecutionGrant)
     const auto metadata = m_tasks.QueryTask(id, test::kTestInstanceId);
     ASSERT_TRUE(metadata);
     EXPECT_EQ(metadata->selection, task->Metadata().selection);
-    EXPECT_EQ(metadata->inputSize, 2U);
+    EXPECT_EQ(task->Contract().request.inputSize, std::optional<std::size_t>{2});
+    EXPECT_EQ(task->Contract().request.maxResultSize, m_registration.advertisement.definition.limits.maxResultSize);
     EXPECT_FALSE(m_tasks.QueryTask(id, GenerateUuidV4()));
 }
 
@@ -790,8 +791,7 @@ TEST_F(TaskDeliveryTest, AdmissionRejectsBeforeInvalidOrOversizedInputCanConsume
         ASSERT_TRUE(Prepare());
     }
     execution_contract::ExecutionAssignment invalid;
-    invalid.inputSize = 1024 * 1024 * 1024;
-    const auto prepared = m_tasks.PrepareTask(invalid, Deadline());
+    const auto prepared = m_tasks.PrepareTask(invalid, 1024 * 1024 * 1024, Deadline());
     ASSERT_TRUE(std::holds_alternative<TaskReport>(prepared));
     const auto& rejected = std::get<TaskReport>(prepared);
     EXPECT_EQ(rejected.Code(), ExecutionCode::kUnavailable);

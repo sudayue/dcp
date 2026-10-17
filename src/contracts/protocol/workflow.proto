@@ -8,9 +8,9 @@ message ChildTaskHeader {
     string plugin_id = 1;
     string operation = 2;
     string request_id = 3;
-    uint64 input_size = 4; // 字节。
+    reserved 4;
     uint64 remaining_timeout = 5; // 毫秒。
-    uint64 max_result_size = 6; // 字节。
+    reserved 6;
     string caller_task_id = 7;
     string caller_node_instance_id = 8;
     string requester_instance_id = 9;
@@ -23,7 +23,7 @@ message SelectedOperation {
     dcp.execution.v12.PayloadEncoding output_encoding = 3;
     string plugin_instance_id = 4;
     uint64 remaining_timeout = 5; // 毫秒。
-    uint64 max_result_size = 6; // 字节。
+    uint64 max_result_size = 6; // 所选实例操作固定结果上限，字节。
 }
 message ChildTaskResponse {
     oneof result {

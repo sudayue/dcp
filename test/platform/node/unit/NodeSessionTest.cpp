@@ -96,7 +96,7 @@ protected:
 
 TEST_F(NodeSessionTest, RecoveryKeepsSameIdentitySequenceAndBorrowedCapacityWithoutExecutionReplay)
 {
-    auto reserved = m_nodes->ReserveNode(test::TestSelection(), 0, 1024);
+    auto reserved = m_nodes->ReserveNode(test::TestSelection(), 0);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(reserved));
     std::optional<NodeReservation> retained(std::move(std::get<NodeReservation>(reserved)));
     const auto firstSequence = m_lastSequence.load();
@@ -108,12 +108,10 @@ TEST_F(NodeSessionTest, RecoveryKeepsSameIdentitySequenceAndBorrowedCapacityWith
     }));
     EXPECT_EQ(m_session->InstanceId(), m_identity.instanceId);
     EXPECT_EQ(m_session->ControlInstanceId(), m_controlId);
-    EXPECT_EQ(
-        std::get<ReserveFailure>(m_nodes->ReserveNode(test::TestSelection(), 0, 1024)), ReserveFailure::kCapacity
-    );
+    EXPECT_EQ(std::get<ReserveFailure>(m_nodes->ReserveNode(test::TestSelection(), 0)), ReserveFailure::kCapacity);
     EXPECT_FALSE(m_nodes->InvalidateSession({m_identity.endpoint, GenerateUuidV4()}));
     retained.reset();
-    EXPECT_TRUE(std::holds_alternative<NodeReservation>(m_nodes->ReserveNode(test::TestSelection(), 0, 1024)));
+    EXPECT_TRUE(std::holds_alternative<NodeReservation>(m_nodes->ReserveNode(test::TestSelection(), 0)));
 }
 
 TEST_F(NodeSessionTest, ReportRejectionRecoversRegistrationAndResendsCompleteInstances)
@@ -128,7 +126,7 @@ TEST_F(NodeSessionTest, ReportRejectionRecoversRegistrationAndResendsCompleteIns
     m_dropOnReport = true;
     m_session->NotifyPluginsChanged();
     ASSERT_TRUE(WaitFor([&] { return m_registrations > registrations && !m_nodes->ListPluginPublications().empty(); }));
-    auto reserved = m_nodes->ReserveNode(test::TestSelection(), 0, 1024);
+    auto reserved = m_nodes->ReserveNode(test::TestSelection(), 0);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(reserved));
     EXPECT_EQ(std::get<NodeReservation>(reserved).Target().pluginInstanceId, test::kReplacementInstanceId);
 }

@@ -36,7 +36,7 @@ TEST(PluginServiceTest, ReservationKeepsDirectoryAndRemovalCallbackAccessible)
     ASSERT_TRUE(
         service.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9001"))).IsSuccess()
     );
-    auto reservation = service.ReserveTarget(test::TestSelection(), 1, 1);
+    auto reservation = service.ReserveTarget(test::TestSelection(), 1);
     ASSERT_TRUE(reservation);
     EXPECT_TRUE(service.Touch({"127.0.0.1:9001", "instance-a"}));
     EXPECT_TRUE(service.Remove({"127.0.0.1:9001", "instance-a"}, node_execution::PluginRemovalReason::kRuntimeReplaced)
@@ -65,7 +65,7 @@ TEST(PluginServiceTest, VerifiedRuntimeIsSelectableAndReported)
     ASSERT_TRUE(
         service.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9001"))).IsSuccess()
     );
-    const auto target = service.ReserveTarget(test::TestSelection(), 1, 1);
+    const auto target = service.ReserveTarget(test::TestSelection(), 1);
     ASSERT_TRUE(target);
     EXPECT_EQ(target->Target().instanceId, "instance-a");
     EXPECT_EQ(service.CaptureProjection().plugins.size(), 1U);
@@ -109,7 +109,7 @@ TEST(PluginServiceTest, StaleTouchAndRemovalCannotAffectReplacement)
     EXPECT_FALSE(service.Remove(
         {"127.0.0.1:9001", "instance-old"}, node_execution::PluginRemovalReason::kCalculateTransportFailed
     ));
-    EXPECT_TRUE(service.ReserveTarget(test::TestSelection(), 1, 1));
+    EXPECT_TRUE(service.ReserveTarget(test::TestSelection(), 1));
 }
 
 TEST(PluginServiceTest, ReservationAndComputeCreditReturnAfterTheLastOwner)
@@ -120,11 +120,11 @@ TEST(PluginServiceTest, ReservationAndComputeCreditReturnAfterTheLastOwner)
     command.advertisement.definition.limits.maxRunning = 1;
     command.advertisement.definition.limits.maxQueued = 0;
     ASSERT_TRUE(service.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
-    auto reservation = service.ReserveTarget(test::TestSelection(), 1, 1);
+    auto reservation = service.ReserveTarget(test::TestSelection(), 1);
     ASSERT_TRUE(reservation);
-    EXPECT_FALSE(service.ReserveTarget(test::TestSelection(), 1, 1));
+    EXPECT_FALSE(service.ReserveTarget(test::TestSelection(), 1));
     reservation.reset();
-    EXPECT_TRUE(service.ReserveTarget(test::TestSelection(), 1, 1));
+    EXPECT_TRUE(service.ReserveTarget(test::TestSelection(), 1));
 }
 
 TEST(PluginServiceTest, ThrowingRemovalAndChangeNotificationsCannotPreventDirectoryCommit)

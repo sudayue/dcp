@@ -94,12 +94,11 @@ std::optional<node_execution::PluginRemoved> PluginDirectory::Remove(
 }
 
 std::optional<PluginReservation> PluginDirectory::Reserve(
-    const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize,
-    std::string_view expectedInstanceId
+    const PluginSelection& selection, std::size_t inputSize, std::string_view expectedInstanceId
 )
 {
     std::lock_guard<bthread::Mutex> lock(m_mutex);
-    auto target = m_catalog.Reserve(selection, inputSize, maxResultSize, Now(), expectedInstanceId);
+    auto target = m_catalog.Reserve(selection, inputSize, Now(), expectedInstanceId);
     if (!target) {
         return std::nullopt;
     }

@@ -569,7 +569,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                         continue;
                     }
                     const auto requestId = GenerateUuidV4();
-                    const auto maxResultSize = std::min(budget.maxResultSize, owner->options.maxBatchResultSize);
+                    const auto receiveCapacity = owner->options.maxBatchResultSize;
                     const auto callDeadline = budget.deadline;
                     try {
                         TaskStreamChildRequest child;
@@ -580,10 +580,10 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                         child.controlInstanceId = budget.binding->controlInstanceId;
                         child.request = {
                             requestId, invocation.inputData.size(),
-                            std::max<std::size_t>(1, invocation.inputData.size()), maxResultSize, callDeadline
+                            std::max<std::size_t>(1, invocation.inputData.size()), 0, callDeadline
                         };
                         TaskPayloadReceiverFactory receive =
-                            [completionState, index, maxResultSize, files = owner->options.files](
+                            [completionState, index, receiveCapacity, files = owner->options.files](
                                 PayloadEncoding, std::size_t bytes
                             ) -> std::variant<payload::PayloadReceiver, storage::FileFailure> {
                             const auto admitted = completionState->AdmitResult(index, bytes);
@@ -598,7 +598,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                                 );
                                 return storage::FileFailure{storage::FileCode::kCapacity, "结果槽容量不足"};
                             }
-                            return payload::PayloadReceiver::Begin(bytes, maxResultSize, *files);
+                            return payload::PayloadReceiver::Begin(bytes, receiveCapacity, *files);
                         };
                         auto cancel = owner->options.invokeTask(
                             std::move(child), payload::Payload(std::move(invocation.inputData)), std::move(receive),
@@ -804,8 +804,9 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                     std::size_t count, WorkflowContext::InputPreparer prepare, CallOptions options,
                     WorkflowContext::CallObserver consume
                 ) { return CallLazy(count, std::move(prepare), options, std::move(consume)); },
-                budget.maxResultSize, budget.binding ? budget.binding->rootTaskId : request.requestId,
-                budget.binding ? budget.binding->taskId : request.requestId
+                budget.binding.value_or(
+                    execution_contract::ExecutionBinding{request.requestId, request.requestId, {}, {}, {}}
+                )
             );
             return owner->executor->ExecuteWorkflow(algorithmRequest, context);
         }
@@ -833,7 +834,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
             } catch (...) {
                 result = ExecutorOutcome::Failed(ExecutionCode::kExecutionFailed, "工作流发生未知异常");
             }
-            result = BoundCandidateResult(std::move(result), budget.maxResultSize);
+            result = BoundCandidateResult(std::move(result), owner->ResultLimit(request.operation));
             if (executionLease) {
                 executionLease->Returned();
             }
@@ -874,19 +875,26 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
         }
     }
 
+    std::size_t ResultLimit(std::string_view operation) const
+    {
+        const auto found =
+            std::find_if(options.enabledOperations.begin(), options.enabledOperations.end(), [&](const auto& enabled) {
+                return enabled.operation == operation;
+            });
+        return found == options.enabledOperations.end() ? options.maxResultSize : found->maxResultSize;
+    }
+
     void CalculateTaskAsync(TaskRequest request, PluginExecutionBudget budget, ExecutorDone done)
     {
         if (!done) {
             throw std::invalid_argument("工作流完成函数不得为空");
         }
-        if (request.input.ByteSize() > options.maxInputSize || budget.maxResultSize == 0) {
+        if (request.input.ByteSize() > options.maxInputSize) {
             Deliver(
-                std::move(done),
-                ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "工作流输入、结果预算或作用域类别非法")
+                std::move(done), ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "工作流输入超过固定容量")
             );
             return;
         }
-        budget.maxResultSize = std::min(budget.maxResultSize, options.maxResultSize);
         auto admissionLease = budget.preparedSessionLease ? std::move(budget.preparedSessionLease)
                                                           : options.admission->AcquireSession(request.input.ByteSize());
         if (!admissionLease) {

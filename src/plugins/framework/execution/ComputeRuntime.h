@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "PluginExecutionLimits.h"
 #include "PluginShutdown.h"
@@ -47,6 +48,8 @@ struct ComputeRuntimeSnapshot
 struct ComputeRuntimeOptions : PluginExecutionLimits
 {
     std::string instanceId;
+    /// 生产装配的固定操作容量；独立机制消费者为空时使用本机制固定总上限。
+    std::vector<PluginOperationCapability> enabledOperations;
     std::size_t allowedThreads = 1;
     /// 0 表示禁用执行看门狗；执行仍由持有共享所有权的线程管理。
     std::chrono::milliseconds executionTimeout{120000};

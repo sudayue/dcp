@@ -55,7 +55,7 @@ struct CallNotDispatched
 using CallItemSummary = std::variant<execution_contract::ExecutionReceipt, CallFailure, CallNotDispatched>;
 using CallSummary = std::vector<CallItemSummary>;
 
-/** @brief 工作流拥有的待选择请求；关联与执行预算由 Runtime 派发时建立。 */
+/** @brief 工作流拥有的待选择请求；关联和父任务绑定由 Runtime 派发时建立。 */
 struct WorkflowCall
 {
     PluginOperationRef target;
@@ -73,7 +73,7 @@ public:
     using ResultConsumer =
         std::function<std::optional<CallFailure>(std::size_t, execution_contract::ExecutionOutcome&&)>;
 
-    /** @brief 发起一次原始字节调用，期限和结果上限继承父执行上下文。 */
+    /** @brief 发起一次原始字节调用，继承父期限，结果受目标操作固定上限约束。 */
     execution_contract::ExecutionOutcome Call(std::string_view operation, std::string parameters) const;
     /** @brief 有界小集合，结果保持输入顺序；所有参数所有权转移给运行时。 */
     std::vector<execution_contract::ExecutionOutcome> Call(
@@ -113,8 +113,7 @@ public:
     /** @brief Runtime 装配入口，插件作者从 ExecuteWorkflow 参数取得上下文。 */
     WorkflowContext(
         CallPort call, std::function<bool()> stopRequested, std::function<void(WorkflowProgress)> progress,
-        LazyCallPort lazyCall = {}, std::size_t maxResultSize = 64 * 1024 * 1024, std::string rootTaskId = {},
-        std::string taskId = {}
+        LazyCallPort lazyCall = {}, execution_contract::ExecutionBinding binding = {}
     );
     WorkflowContext(const WorkflowContext&) = delete;
     WorkflowContext& operator=(const WorkflowContext&) = delete;
@@ -126,9 +125,6 @@ public:
     const std::string& RootTaskId() const noexcept { return m_rootTaskId; }
     const std::string& TaskId() const noexcept { return m_taskId; }
     bool StopRequested() const;
-    /** @brief 本次调用已接纳的最终结果上限，业务分配/编码前据此预估。 */
-    /** @brief 本工作流结果容量上限，单位字节。 */
-    std::size_t MaxResultSize() const noexcept { return m_maxResultSize; }
     void ReportProgress(WorkflowProgress progress) const;
 
 private:
@@ -143,7 +139,6 @@ private:
     LazyCallPort m_lazyCall;
     std::function<bool()> m_stopRequested;
     std::function<void(WorkflowProgress)> m_progress;
-    std::size_t m_maxResultSize;
 };
 
 /** @brief Workflow 与同步计算分别表达，装配层以操作定义选择执行器。 */

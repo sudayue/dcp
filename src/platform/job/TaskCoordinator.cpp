@@ -85,10 +85,8 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
     {
         struct Binding
         {
-            Binding(NodeDispatchTarget selected, std::size_t bytes, std::size_t resultSize)
+            explicit Binding(NodeDispatchTarget selected)
                 : target(std::move(selected))
-                , inputSize(bytes)
-                , maxResultSize(resultSize)
             {
             }
             void RetainCall(
@@ -144,8 +142,6 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
             }
 
             NodeDispatchTarget target;
-            std::size_t inputSize;
-            std::size_t maxResultSize;
             std::string taskId;
 
         private:
@@ -281,8 +277,8 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
     // 调用方持有账本锁并完成各自准入；子任务身份来自已接纳结果，缺失时绑定根任务。
     // taskId、预留和计数作为同一次接管安装，之后由 Call 的真实尾部与退出报告共同归还。
     void BindCall(
-        const std::shared_ptr<Call>& call, std::size_t inputSize, std::size_t maxResultSize,
-        const PluginOperation& operation, const platform::ChildTaskAdmission* child = nullptr
+        const std::shared_ptr<Call>& call, const PluginOperation& operation,
+        const platform::ChildTaskAdmission* child = nullptr
     );
 
     std::string controlInstanceId;
@@ -314,6 +310,7 @@ struct TaskCoordinator::Call
     Completion done;
     TaskPayloadReceiverFactory receiveResult;
     execution_contract::ExecutionAssignment boundMetadata;
+    std::size_t inputSize = 0;  ///< 仅子任务建流使用的正文长度缓存，不参与控制授权。
     TaskTimePoint deadline;
     // 完成函数可以移出自己的捕获；副本在接管前建立，独立覆盖真实传输尾部。
     Completion completionLifetime;
@@ -451,8 +448,7 @@ void TaskCoordinator::Impl::ExecuteBound(const std::shared_ptr<Call>& call, payl
 }
 
 void TaskCoordinator::Impl::BindCall(
-    const std::shared_ptr<Call>& call, std::size_t inputSize, std::size_t maxResultSize,
-    const PluginOperation& operation, const platform::ChildTaskAdmission* child
+    const std::shared_ptr<Call>& call, const PluginOperation& operation, const platform::ChildTaskAdmission* child
 )
 {
     auto& root = *call->root;
@@ -465,7 +461,7 @@ void TaskCoordinator::Impl::BindCall(
         throw std::runtime_error("选择的发布和操作与已准入任务不符");
     }
     call->taskId = taskId;
-    Root::Binding binding{target, inputSize, maxResultSize};
+    Root::Binding binding{target};
     binding.taskId = call->taskId;
     binding.RetainCall(call, call->reservation, operation.kind == PluginOperationKind::kCompute);
     const auto [installed, inserted] = root.destinations.emplace(call->taskId, std::move(binding));
@@ -487,9 +483,7 @@ void TaskCoordinator::Impl::BindCall(
     call->boundMetadata = {
         {task->release, operation.name},
         {taskId, root.rootTaskId, controlInstanceId, target.nodeInstanceId, target.pluginInstanceId},
-        task->requestId,
-        inputSize,
-        maxResultSize
+        task->requestId
     };
     ++root.activeCalls;
     call->ownsCall = true;
@@ -517,11 +511,10 @@ std::optional<ExecutionOutcome> TaskCoordinator::AdmitRoot(const std::string& jo
     const auto selection =
         dcp::PluginSelection{prepared.selected.selection.release, prepared.selected.selection.operation};
     // Job 预留与任务树冻结之间目录可能变化，仍通过精确索引复核，不复制全目录。
-    const auto admission =
-        m_impl->nodes.CheckAdmission(selection, prepared.inputData.size(), prepared.selected.maxResultSize);
+    const auto admission = m_impl->nodes.CheckAdmission(selection, prepared.inputData.size());
     const auto* operation = std::get_if<PluginOperation>(&admission);
     if (!operation || !(*operation == prepared.selected.operation)) {
-        return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "根任务容量或已预留的输出合同发生变化");
+        return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "根任务输入容量或操作合同发生变化");
     }
     if (operation->visibility != PluginOperationVisibility::kPublic) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "根任务只允许公开操作且不能携带作用域");
@@ -839,14 +832,11 @@ std::optional<ExecutionOutcome> TaskCoordinator::ConfirmTaskBinding(
     if (remaining.count() <= 0) {
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "该任务的绑定期限已到");
     }
-    if (root.tree.Find(taskId)->requestId != metadata.requestId || metadata.inputSize != binding.inputSize ||
-        metadata.maxResultSize != binding.maxResultSize || metadata.binding.rootTaskId != root.rootTaskId ||
+    if (root.tree.Find(taskId)->requestId != metadata.requestId || metadata.binding.rootTaskId != root.rootTaskId ||
         metadata.binding.nodeInstanceId != binding.target.nodeInstanceId ||
         metadata.binding.pluginInstanceId != binding.target.pluginInstanceId ||
         !m_impl->nodes.IsCurrent({binding.target.endpoint, binding.target.nodeInstanceId})) {
-        return ExecutionOutcome::Failed(
-            ExecutionCode::kInstanceMismatch, "执行关联、输入长度、预算或节点代次与控制绑定不符"
-        );
+        return ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "执行关联或节点代次与控制绑定不符");
     }
     deadline = std::min(deadline, root.tree.Find(taskId)->deadline);
     return std::nullopt;
@@ -872,7 +862,7 @@ bool TaskCoordinator::TryExecuteRoot(
             }
         }
         const auto& selected = root->selected;
-        auto reserved = m_impl->nodes.ReserveNode(selected.selection, input.ByteSize(), selected.maxResultSize);
+        auto reserved = m_impl->nodes.ReserveNode(selected.selection, input.ByteSize());
         if (const auto* failure = std::get_if<ReserveFailure>(&reserved)) {
             if (*failure != ReserveFailure::kNotFound) {
                 return false;
@@ -900,7 +890,7 @@ bool TaskCoordinator::TryExecuteRoot(
                 rootTask->deadline <= TaskTimePoint::clock::now()) {
                 throw std::runtime_error("根任务在预留期间关闭或期限已到");
             }
-            m_impl->BindCall(call, input.ByteSize(), selected.maxResultSize, selected.operation);
+            m_impl->BindCall(call, selected.operation);
         }
         m_impl->ExecuteBound(call, std::move(input));
     } catch (const std::exception& error) {
@@ -939,6 +929,22 @@ const execution_contract::ExecutionAssignment& TaskCoordinator::Task::Metadata()
 TaskTimePoint TaskCoordinator::Task::Deadline() const noexcept
 {
     return m_call->deadline;
+}
+TaskStreamContract TaskCoordinator::Task::Contract() const
+{
+    const auto& target = m_call->target;
+    const auto& selected = m_call->boundMetadata.selection;
+    const auto* operation = FindPluginOperation(target.descriptor.operations, selected.operation);
+    const auto* capability = target.capabilities.FindOperation(selected.operation);
+    // Task 只能由目录成功预留创建；操作和能力在同一次选择中已经核对并冻结。
+    return {
+        {m_call->boundMetadata.requestId, m_call->inputSize, capability->maxInputSize, capability->maxResultSize,
+         m_call->deadline},
+        selected,
+        operation->inputEncoding,
+        operation->outputEncoding,
+        target.pluginInstanceId
+    };
 }
 bool TaskCoordinator::Task::Begin()
 {
@@ -1017,7 +1023,6 @@ void TaskCoordinator::PrepareChildTaskRecord(const std::shared_ptr<Task>& task, 
                     parentFailure = ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "父调用实例与绑定不符");
                 }
                 deadline = std::min(deadline, root->tree.Find(caller)->deadline);
-                metadata.request.maxResultSize = std::min(metadata.request.maxResultSize, parent.maxResultSize);
             }
         }
         if (parentFailure) {
@@ -1065,7 +1070,7 @@ void TaskCoordinator::PrepareChildTaskRecord(const std::shared_ptr<Task>& task, 
                 if (parentFailure) {
                     break;
                 }
-                reserved = m_impl->nodes.ReserveChildNode(selected, *inputSize, metadata.request.maxResultSize);
+                reserved = m_impl->nodes.ReserveNode(selected, *inputSize);
                 const auto* failure = std::get_if<ReserveFailure>(&reserved);
                 if (!failure || *failure != ReserveFailure::kUnavailable) {
                     break;
@@ -1089,7 +1094,7 @@ void TaskCoordinator::PrepareChildTaskRecord(const std::shared_ptr<Task>& task, 
         call->reservation = std::make_shared<NodeReservation>(std::get<NodeReservation>(std::move(reserved)));
         const auto& selectedReservation = *call->reservation;
         call->target = selectedReservation.Target();
-        metadata.request.maxResultSize = selectedReservation.MaxResultSize();
+        call->inputSize = *inputSize;
         const auto& operation = *FindPluginOperation(call->target.descriptor.operations, selected.operation);
         if (operation.visibility == PluginOperationVisibility::kInternal &&
             parentTarget.descriptor.release.pluginId != selected.release.pluginId) {
@@ -1149,7 +1154,7 @@ void TaskCoordinator::PrepareChildTaskRecord(const std::shared_ptr<Task>& task, 
                 const auto& child = std::get<platform::ChildTaskAdmission>(admitted);
                 ++m_impl->taskRecords;
                 try {
-                    m_impl->BindCall(call, *inputSize, metadata.request.maxResultSize, operation, &child);
+                    m_impl->BindCall(call, operation, &child);
                 } catch (...) {
                     root->tree.DiscardUnboundTask(childId);
                     m_impl->taskRoots.erase(childId);

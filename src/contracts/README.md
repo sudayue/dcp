@@ -30,8 +30,9 @@ PluginSelection 只保存完整发布与操作。最高在线发布的冻结映�
 公共调用不携带任务树策略；HTTP 准备到树接纳使用同一份映射。
 
 ExecutionRequest 只含 requestId、operation 和 inputData，供已选择的正式执行使用。
-ExecutionAssignment 只含精确选择、完整绑定、关联 ID、输入长度和最终结果预算；本地 deadline 不进入公共值。
-ExecutionReference 只含任务、插件实例和节点实例 ID，连接输入与领取一次执行权直接引用已有任务记录。
+ExecutionAssignment 只含精确选择、完整绑定和关联 ID；本地 deadline 与正文由拥有型任务维护。
+输入长度只存在于建流 RPC 附件的 PayloadHeader，本地流上下文缓存解析值；结果上限来自实际实例的固定操作配置。
+ExecutionReference 只含任务、插件实例和节点实例 ID，领取一次执行权引用已有任务记录。
 PluginOperationRef 表达逻辑插件与操作；待选择的子调用传输请求属于 transport 的 TaskStreamChildRequest。
 WorkflowCall 属于插件 framework，直接拥有待选择子调用字节；父来源申请和完整绑定分别表达。
 首次下发交付建立任务所需事实；后续领取使用任务引用。正式成功拥有有效载荷与实际实例回执，

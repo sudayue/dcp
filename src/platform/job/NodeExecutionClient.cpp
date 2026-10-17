@@ -240,14 +240,15 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionClient::OpenStream(
 }
 
 void NodeExecutionClient::ExecuteTaskAsync(
-    const NodeDispatchTarget& target, execution_contract::ExecutionAssignment metadata, payload::Payload input,
-    std::chrono::steady_clock::time_point deadline, TaskStream& streams, TaskPayloadReceiverFactory receiveResult,
-    TaskDone done
+    const NodeDispatchTarget& target, BoundExecution execution, TaskStream& streams,
+    TaskPayloadReceiverFactory receiveResult, TaskDone done
 )
 {
     if (!done) {
         throw std::invalid_argument("任务完成函数不得为空");
     }
+    const auto& metadata = execution.assignment;
+    const auto deadline = execution.deadline;
     try {
         if (!MatchesBinding(target, metadata.binding)) {
             done(TaskOutcome::Failed(
@@ -278,18 +279,16 @@ void NodeExecutionClient::ExecuteTaskAsync(
             ));
             return;
         }
-        task::v12::TaskAssignment request;
-
-        protocol::v12::WriteAssignment(metadata, deadline, &request);
         TaskStreamContract contract;
         contract.request.requestId = metadata.requestId;
         contract.selection = metadata.selection;
         contract.inputEncoding = operation->inputEncoding;
         contract.outputEncoding = operation->outputEncoding;
         contract.pluginInstanceId = metadata.binding.pluginInstanceId;
-        contract.request.inputSize = metadata.inputSize;
-        contract.request.maxInputSize = target.descriptor.limits.maxInputSize;
-        contract.request.maxResultSize = metadata.maxResultSize;
+        contract.request.inputSize = execution.input.ByteSize();
+        const auto& capability = *target.capabilities.FindOperation(metadata.selection.operation);
+        contract.request.maxInputSize = capability.maxInputSize;
+        contract.request.maxResultSize = capability.maxResultSize;
         contract.request.deadline = deadline;
         TaskStreamSourceCallbacks callbacks;
         callbacks.receiveResult = std::move(receiveResult);
@@ -321,10 +320,11 @@ void NodeExecutionClient::ExecuteTaskAsync(
             }
             done(std::move(outcome));
         };
+        callbacks.handshakeFailure = std::move(handshakeFailure);
         auto channel = entry;
         streams.Invoke(
             std::move(channel), *node::v12::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"),
-            std::move(request), std::move(contract), std::move(input), std::move(callbacks), std::move(handshakeFailure)
+            std::move(execution), std::move(contract), std::move(callbacks)
         );
     } catch (const std::exception& error) {
         if (done) {

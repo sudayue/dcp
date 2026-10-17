@@ -64,10 +64,15 @@ public:
     ) override
     {
         brpc::ClosureGuard guard(done);
-        auto contract = Contract(
-            request->request_id(), m_instance, static_cast<std::size_t>(request->input_size()),
-            std::chrono::milliseconds(request->timeout())
-        );
+        std::string error;
+        const auto size =
+            TaskStream::ReadInputSize(*static_cast<brpc::Controller*>(raw), 8 * payload::kChunkBytes, error);
+        if (!size) {
+            raw->SetFailed(error);
+            return;
+        }
+        auto contract =
+            Contract(request->request_id(), m_instance, *size, std::chrono::milliseconds(request->timeout()));
 
         contract.inputEncoding = encoding;
         contract.outputEncoding = encoding;
@@ -110,8 +115,12 @@ public:
                 done(makeResult());
             }
         };
+        const auto deadline = contract.request.deadline;
         auto session =
             m_streams.Accept(*static_cast<brpc::Controller*>(raw), std::move(contract), std::move(callbacks));
+        if (!session) {
+            m_streams.AcceptRejected(*static_cast<brpc::Controller*>(raw), deadline);
+        }
         response->set_accepted(session != nullptr);
     }
     std::future<void> Entered() { return m_entered.get_future(); }
@@ -167,10 +176,15 @@ public:
     ) override
     {
         brpc::ClosureGuard guard(done);
-        auto contract = Contract(
-            request->request_id(), m_instance, static_cast<std::size_t>(request->input_size()),
-            std::chrono::milliseconds(request->timeout())
-        );
+        std::string error;
+        const auto size =
+            TaskStream::ReadInputSize(*static_cast<brpc::Controller*>(raw), 8 * payload::kChunkBytes, error);
+        if (!size) {
+            raw->SetFailed(error);
+            return;
+        }
+        auto contract =
+            Contract(request->request_id(), m_instance, *size, std::chrono::milliseconds(request->timeout()));
         TaskRelayCallbacks callbacks;
         callbacks.complete = [this](TaskReport report) {
             std::lock_guard<std::mutex> lock(m_mutex);
@@ -180,6 +194,7 @@ public:
         if (awaitSelection) {
             TaskStreamChildRequest child;
             child.request = contract.request;
+            child.request.maxResultSize = 0;
             child.operation = {contract.selection.release.pluginId, contract.selection.operation};
             session = relay.AcceptChild(*static_cast<brpc::Controller*>(raw), std::move(child), std::move(callbacks));
         } else {
@@ -365,7 +380,9 @@ protected:
         EXPECT_EQ(brpc::StreamCreate(&call.id, controller, &options), 0);
         test_stream::OpenRequest request;
         request.set_request_id(call.requestId);
-        request.set_input_size(bytes);
+        task::v12::TaskStreamFrame header;
+        header.mutable_input()->set_length(bytes);
+        controller.request_attachment().append(header.SerializeAsString());
         request.set_timeout(2000);
         test_stream::OpenResponse response;
         test_stream::StreamTestService_Stub stub(m_channel.get());
@@ -426,20 +443,18 @@ protected:
         }
         test_stream::OpenRequest request;
         request.set_request_id(id);
-        if (!contract.request.inputSize) {
-            ADD_FAILURE() << "测试握手必须提供明确的输入长度";
-            call.session->FailHandshake("测试握手缺少输入长度");
-            return call;
-        }
-        request.set_input_size(*contract.request.inputSize);
         request.set_timeout(static_cast<std::uint64_t>(remaining.count()));
         test_stream::OpenResponse response;
         test_stream::StreamTestService_Stub stub(m_channel.get());
         stub.Open(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
-        EXPECT_TRUE(response.accepted());
-        if (controller.Failed() || !response.accepted()) {
+        EXPECT_EQ(response.accepted(), !m_service->denyInput);
+        if (controller.Failed()) {
             call.session->FailHandshake(controller.ErrorText());
+        } else if (!response.accepted()) {
+            call.session->RejectHandshake(
+                TaskOutcome::Failed(ExecutionCode::kUnavailable, "测试接纳拒绝", ExecutionFact::kNotStarted)
+            );
         }
         return call;
     }
@@ -460,6 +475,30 @@ protected:
     // 更换测试端点时创建独立通道，不对已初始化的 Channel 再次 Init。
     std::unique_ptr<brpc::Channel> m_channel = std::make_unique<brpc::Channel>();
 };
+
+TEST(TaskStreamInputHeaderTest, MissingMalformedAndOversizedHeaderAreDistinctFromExplicitEmptyInput)
+{
+    brpc::Controller controller;
+    std::string error;
+    EXPECT_FALSE(TaskStream::ReadInputSize(controller, 16, error));
+    task::v12::TaskStreamFrame header;
+    header.mutable_input()->set_length(0);
+    controller.request_attachment().append(header.SerializeAsString());
+    EXPECT_EQ(TaskStream::ReadInputSize(controller, 16, error), 0U);
+    EXPECT_TRUE(error.empty());
+    header.mutable_input()->set_length(17);
+    controller.request_attachment().clear();
+    controller.request_attachment().append(header.SerializeAsString());
+    EXPECT_FALSE(TaskStream::ReadInputSize(controller, 16, error));
+    controller.request_attachment().clear();
+    controller.request_attachment().append("非法编码");
+    EXPECT_FALSE(TaskStream::ReadInputSize(controller, 16, error));
+    header.Clear();
+    header.mutable_result()->set_length(0);
+    controller.request_attachment().clear();
+    controller.request_attachment().append(header.SerializeAsString());
+    EXPECT_FALSE(TaskStream::ReadInputSize(controller, 16, error));
+}
 
 TEST_F(TaskStreamTest, BinaryEncodingTransfersOpaqueInputAndResultAndReleasesSession)
 {
@@ -554,10 +593,10 @@ TEST_F(TaskStreamTest, RejectedOwnedHandshakeNotifiesAndReleasesSourceCaptureOnc
     capture.reset();
     const auto* unsupportedMethod = test_stream::StreamTestService::descriptor()->FindMethodByName("Open");
     ASSERT_NE(unsupportedMethod, nullptr);
-    task::v12::TaskAssignment request;
+    BoundExecution execution;
+    execution.deadline = Clock::now() + 1s;
     auto session = m_client->Invoke(
-        {}, *unsupportedMethod, std::move(request), Contract(GenerateUuidV4(), m_instance, 0), payload::Payload{},
-        std::move(callbacks)
+        {}, *unsupportedMethod, std::move(execution), Contract(GenerateUuidV4(), m_instance, 0), std::move(callbacks)
     );
     EXPECT_FALSE(session);
     EXPECT_EQ(calls->load(), 1);
@@ -617,10 +656,10 @@ TEST_F(TaskStreamTest, ClosedSessionReleasesCompleteCaptureAfterClosedCallbackTa
     EXPECT_FALSE(session->BindContract(contract));
 }
 
-TEST_F(TaskStreamTest, UnspecifiedInputLengthDoesNotRejectANonemptyBody)
+TEST_F(TaskStreamTest, SourceBuildsTheOnlyInputHeaderFromItsOwnedPayload)
 {
     auto contract = Contract(GenerateUuidV4(), m_instance, 3);
-    contract.request.inputSize.reset();
+    contract.request.inputSize = 999;
     auto completed = std::make_shared<std::promise<TaskOutcome>>();
     auto result = completed->get_future();
     TaskStreamSourceCallbacks callbacks;
@@ -628,9 +667,10 @@ TEST_F(TaskStreamTest, UnspecifiedInputLengthDoesNotRejectANonemptyBody)
     brpc::Controller controller;
     auto session = m_client->Create(controller, contract, payload::Payload("abc"), std::move(callbacks));
     ASSERT_TRUE(session);
+    std::string error;
+    EXPECT_EQ(TaskStream::ReadInputSize(controller, 8 * payload::kChunkBytes, error), 3U);
     test_stream::OpenRequest request;
     request.set_request_id(contract.request.requestId);
-    request.set_input_size(3);
     request.set_timeout(1000);
     test_stream::OpenResponse response;
     test_stream::StreamTestService_Stub stub(m_channel.get());
@@ -707,6 +747,68 @@ TEST_F(TaskStreamTest, RejectedInputDoesNotExecute)
     EXPECT_EQ(m_service->calls.load(), 0);
     EXPECT_TRUE(m_serverStreams->WaitDrained(2s));
     EXPECT_EQ(m_serverFiles->UsedSize(), 0U);
+}
+
+TEST_F(TaskStreamTest, InputFileReservationFailureKeepsItsDiagnosticWithoutExecution)
+{
+    storage::FileStoreOptions options;
+    options.directory = m_directory / "limited";
+    options.minFreeSize = 0;
+    options.maxTotalSize = payload::kInlineBytes + 1;
+    options.maxFileSize = options.maxTotalSize;
+    auto files = std::make_shared<storage::FileStore>(options);
+    ASSERT_FALSE(files->Reserve("occupied", options.maxFileSize));
+    TaskStream streams(TaskStreamOptions{files});
+    int executions = 0;
+    int reports = 0;
+    TaskStreamExecutorCallbacks callbacks;
+    callbacks.execute = [&](TaskRequest, TaskDone) { ++executions; };
+    callbacks.resultReady = [&](TaskReport) { ++reports; };
+    brpc::Controller controller;
+    TaskReport rejection;
+    auto session = streams.Accept(
+        controller, Contract(GenerateUuidV4(), m_instance, payload::kInlineBytes + 1), std::move(callbacks), &rejection
+    );
+    EXPECT_FALSE(session);
+    EXPECT_EQ(rejection.Code(), ExecutionCode::kUnavailable);
+    EXPECT_TRUE(rejection.WasNotStarted());
+    EXPECT_EQ(std::get<execution_contract::ExecutionFailure>(rejection.value).diagnostics, "结果存储总额度不足");
+    EXPECT_EQ(executions, 0);
+    EXPECT_EQ(reports, 0);
+    EXPECT_EQ(files->UsedSize(), options.maxFileSize);
+    files->Release("occupied");
+    EXPECT_EQ(files->UsedSize(), 0U);
+    EXPECT_EQ(streams.Snapshot().receivers, 0U);
+    EXPECT_TRUE(streams.WaitDrained(20ms));
+}
+
+TEST_F(TaskStreamTest, InputFileCreationFailureKeepsItsCodeAndReleasesReservation)
+{
+    // 存储仍持有目录 FD；移除本测试专属空目录，使后续 openat 确定失败，不依赖执行用户权限。
+    ASSERT_TRUE(std::filesystem::remove(m_directory / "server" / ".DcpResultOwner"));
+    ASSERT_TRUE(std::filesystem::remove(m_directory / "server"));
+    int executions = 0;
+    int reports = 0;
+    TaskStreamExecutorCallbacks callbacks;
+    callbacks.execute = [&](TaskRequest, TaskDone) { ++executions; };
+    callbacks.resultReady = [&](TaskReport) { ++reports; };
+    brpc::Controller controller;
+    TaskReport rejection;
+    auto session = m_serverStreams->Accept(
+        controller, Contract(GenerateUuidV4(), m_instance, payload::kInlineBytes + 1), std::move(callbacks), &rejection
+    );
+    EXPECT_FALSE(session);
+    EXPECT_EQ(rejection.Code(), ExecutionCode::kExecutionFailed);
+    EXPECT_TRUE(rejection.WasNotStarted());
+    EXPECT_FALSE(std::get<execution_contract::ExecutionFailure>(rejection.value).diagnostics.empty());
+    EXPECT_EQ(executions, 0);
+    EXPECT_EQ(reports, 0);
+    const auto snapshot = m_serverFiles->Snapshot();
+    EXPECT_EQ(snapshot.usedSize, 0U);
+    EXPECT_EQ(snapshot.reservedSize, 0U);
+    EXPECT_EQ(snapshot.entries, 0U);
+    EXPECT_EQ(m_serverStreams->Snapshot().receivers, 0U);
+    EXPECT_TRUE(m_serverStreams->WaitDrained(20ms));
 }
 
 TEST_F(TaskStreamTest, CancelKeepsLateCallbackSafeAndDoesNotRepeatCompletion)
@@ -846,9 +948,6 @@ TEST_F(TaskStreamTest, ChildContractBindsOnceWithoutChangingRequestOrExistingSel
         changed.request.inputSize = std::nullopt;
         EXPECT_FALSE(session.BindContract(changed));
         changed = contract;
-        ++changed.request.maxResultSize;
-        EXPECT_FALSE(session.BindContract(changed));
-        changed = contract;
         changed.request.deadline += 1ms;
         EXPECT_FALSE(session.BindContract(changed));
         changed = contract;
@@ -904,6 +1003,30 @@ TEST_F(TaskStreamTest, ChildContractBindsOnceWithoutChangingRequestOrExistingSel
     ASSERT_EQ(hop.service.Reports().size(), 1U);
     EXPECT_TRUE(hop.service.Reports().front().IsSucceeded());
     EXPECT_EQ(m_service->calls.load(), 1);
+}
+
+TEST_F(TaskStreamTest, FirstChildBindingUsesInstanceLimitWithoutAParentBudgetCeiling)
+{
+    RelayHop hop("127.0.0.1:" + std::to_string(m_server.listen_address().port), m_instance);
+    hop.service.awaitSelection = true;
+    auto bound = std::make_shared<std::atomic<bool>>(false);
+    hop.service.beforeBinding = [bound](TaskRelay::Session& session, TaskStreamContract& contract) {
+        // 所选实例的固定配置可同时收紧输入容量、放宽结果上限，实际输入仍为3字节。
+        contract.request.maxInputSize /= 2;
+        contract.request.maxResultSize *= 2;
+        bound->store(session.BindContract(contract));
+    };
+    brpc::ChannelOptions options;
+    options.max_retry = 0;
+    m_channel = std::make_unique<brpc::Channel>();
+    ASSERT_EQ(m_channel->Init(hop.Endpoint().c_str(), &options), 0);
+    auto call = Open("abc");
+    call.session->StartInput();
+    ASSERT_EQ(call.result.wait_for(2s), std::future_status::ready);
+    EXPECT_EQ(Bytes(call.result.get()), "abc");
+    EXPECT_TRUE(bound->load());
+    hop.service.relay.Close();
+    EXPECT_TRUE(hop.service.relay.WaitDrained(2s));
 }
 
 TEST_F(TaskStreamTest, ResultAboveFinalChildBudgetIsRejectedBeforeReceiverAllocation)
@@ -991,7 +1114,6 @@ TEST_F(TaskStreamTest, RelayCancellationClosesBothDirectionsAndKeepsLateBusiness
 TEST_F(TaskStreamTest, ShortInputNeverExecutesOrPublishesPartialInput)
 {
     auto call = OpenRaw(3);
-    RawHeader(call, 3);
     RawData(call, "ab");
     task::v12::TaskStreamFrame end;
     end.set_input_finished(true);
@@ -1007,7 +1129,6 @@ TEST_F(TaskStreamTest, DuplicateInputHeaderDoesNotCreateAnotherReceiver)
     const auto bytes = payload::kInlineBytes + 1;
     auto call = OpenRaw(bytes);
     RawHeader(call, bytes);
-    RawHeader(call, bytes);
     ASSERT_EQ(call.closed.wait_for(2s), std::future_status::ready);
     EXPECT_TRUE(m_serverStreams->WaitDrained(2s));
     EXPECT_EQ(m_service->calls.load(), 0);
@@ -1018,7 +1139,6 @@ TEST_F(TaskStreamTest, DuplicateInputHeaderDoesNotCreateAnotherReceiver)
 TEST_F(TaskStreamTest, OversizedBlockRollsBackReservedInput)
 {
     auto call = OpenRaw(payload::kChunkBytes + 1);
-    RawHeader(call, payload::kChunkBytes + 1);
     RawData(call, std::string(payload::kChunkBytes + 1, 'x'));
     ASSERT_EQ(call.closed.wait_for(2s), std::future_status::ready);
     EXPECT_TRUE(m_serverStreams->WaitDrained(2s));

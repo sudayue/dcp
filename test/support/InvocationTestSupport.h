@@ -34,8 +34,8 @@ inline ChildInput Child(BoundExecution value)
     ChildInput child;
     child.metadata.operation = {value.assignment.selection.release.pluginId, value.assignment.selection.operation};
     child.metadata.request = {
-        value.assignment.requestId, value.input.ByteSize(), std::max<std::size_t>(1, value.input.ByteSize()),
-        value.assignment.maxResultSize, value.deadline
+        value.assignment.requestId, value.input.ByteSize(), std::max<std::size_t>(1, value.input.ByteSize()), 0,
+        value.deadline
     };
     child.metadata.caller = {
         value.assignment.binding.taskId, value.assignment.binding.pluginInstanceId,
@@ -50,9 +50,8 @@ inline execution_contract::ExecutionAssignment Assignment(const BoundExecution& 
     return value.assignment;
 }
 template <typename TService>
-auto ConfirmBinding(TService& service, execution_contract::ExecutionAssignment& metadata, std::size_t inputSize)
+auto ConfirmBinding(TService& service, execution_contract::ExecutionAssignment& metadata)
 {
-    metadata.inputSize = inputSize;
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
     return service.ConfirmTaskBinding(metadata, deadline);
 }

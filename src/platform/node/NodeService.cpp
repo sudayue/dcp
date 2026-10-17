@@ -173,36 +173,20 @@ NodePluginReportResult NodeService::ApplyReleaseReport(const NodePluginReport& r
     return result;
 }
 
-ReserveResult NodeService::ReserveNode(
-    const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize
-)
+ReserveResult NodeService::ReserveNode(const PluginSelection& selection, std::size_t inputSize)
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
-    auto result = m_owner->directory.ReserveNode(selection, inputSize, maxResultSize, m_options.clockNow());
+    auto result = m_owner->directory.ReserveNode(selection, inputSize, m_options.clockNow());
     if (const auto* failure = std::get_if<ReserveFailure>(&result)) {
         return *failure;
     }
     return NodeReservation(m_owner, std::get<NodeLease>(std::move(result)));
 }
 
-ReserveResult NodeService::ReserveChildNode(
-    const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize
-)
+NodeAdmission NodeService::CheckAdmission(const PluginSelection& selection, std::size_t inputSize) const
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
-    auto result = m_owner->directory.ReserveChildNode(selection, inputSize, maxResultSize, m_options.clockNow());
-    if (const auto* failure = std::get_if<ReserveFailure>(&result)) {
-        return *failure;
-    }
-    return NodeReservation(m_owner, std::get<NodeLease>(std::move(result)));
-}
-
-NodeAdmission NodeService::CheckAdmission(
-    const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize
-) const
-{
-    std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
-    return m_owner->directory.CheckAdmission(selection, inputSize, maxResultSize, m_options.clockNow());
+    return m_owner->directory.CheckAdmission(selection, inputSize, m_options.clockNow());
 }
 
 std::vector<PluginDefinition> NodeService::ListPluginPublications() const

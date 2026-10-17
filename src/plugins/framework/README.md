@@ -29,13 +29,13 @@ execution 的 `ParseJsonInput` 与 `InputSnapshotWriter` 是供具体插件使�
 公共能力不会自动改变外部 Model ABI 的原始参数或启动额外 IO 线程。纯作者值接口仍只依赖 contracts。
 
 PluginRuntimeRpc 提供准确实例的 CancelExecution/QueryExecutionState；PluginTaskDelivery 接收执行节点直接指派的输入流，先预留运行资源，
-输入长度和接收完成状态核对后才向本机节点领取一次执行权。结果沿同一流交付，ReportTaskResult 只确认有限元数据。
+输入长度仅从建流 RPC attachment 中的 PayloadHeader 解析，正文只发送字节和完成标记；完整接收后才向本机节点领取一次执行权。结果沿同一流交付，ReportTaskResult 只确认有限元数据。
 丢失确认查询原任务，不重执行。单个拥有线程串行查询/报告，通信与待确认记录有界，满额拒绝新任务接纳。
 执行节点直接调用插件 ExecuteTask 交付任务，插件先核对冻结合同并预留本地输入和执行记录。
 执行授权响应丢失只查询原 taskId、插件实例与节点，
 仅 AUTHORIZED 投递状态才在原预算扣除总耗时后继续同一已准备任务，不重新领取执行权或计算。
 停止接纳后保留既有结果确认通道至真实尾部结束；普通 ACK/closed 只推进对应投递事实。
-PluginTaskDelivery 从派发任务建立 TaskStreamContract，request 中保存关联、明确正文长度、预算和本地期限。
+PluginTaskDelivery 从派发任务及唯一输入头建立 TaskStreamContract；长度是已解析头缓存，输入和结果上限来自当前启用操作的固定配置。
 TaskStream::Accept 按值接收 TaskStreamExecutorCallbacks，execute 拥有准备任务；拒绝发生在正文接收之前。
 resultReady 保存原编码报告及最多一份后续发送失败报告；观察成功早于实际发送，缺少 ACK 不能抹去原报告。
 节点严格确认实际接管的一份，明确拒绝才切换候选，响应不确定仍查询原任务；不重发正文或计算。
@@ -51,9 +51,9 @@ ExecutionTracker 直接维护账本与报告线程；ExecutionExitLease 共享�
 PluginRuntime 请求和 ComputeRuntime 调用各自使用 RuntimeDrain 租约等待真实尾部；成员逆序释放保证
 完成捕获、输入及执行退出报告先结束，最后归还排空租约。该租约不代替准入、活动信用或执行状态账本。
 
-Compute/Workflow 只提供候选字节，PluginRuntime 从操作定义建立输出编码、核对预算与实际回执并提交唯一终态，
+Compute/Workflow 只提供候选字节，PluginRuntime 从操作定义建立输出编码、核对固定容量与实际回执并提交唯一终态，
 再交付同一结果。发布期间取消与最终提交在账本同步边界内竞争，迟到成功不覆盖取消。
-两种机制及统一入口共用候选结果规则：成功字节受调用预算限制，诊断超额释放，消息保留至多4KiB。
+两种机制及统一入口共用候选结果规则：成功字节受当前操作固定结果上限限制，诊断超额释放，消息保留至多4KiB。
 机制注入入口核对共享准入、活动和停止对象及实际容量；统一入口只接纳完整任务绑定。
 作者进度与执行账本复用非空、128字节阶段名的同一值规则，版本仍由账本生成。
 WorkflowRuntime 协调子输入交付、来源保活、取消复核与结果获取；codec、准备及消费仍在父工作流活动期间。
@@ -64,7 +64,7 @@ PluginHostApp 串行协调每次启动/停止尝试，PluginHostGeneration 完�
 失败保留整代、拒绝重启，重复停止不延长首次期限；析构未排空时在组件析构之前失败退出。
 状态、取消和真实退出能力保留到对应排空阶段结束，正式 Main 继续使用 HostProcessExitGuard。
 共用 TaskStream 由 HostGeneration 直接关闭/排空，PluginRuntimeRpc 不管理该生命周期。
-订阅、运行时、结果报告和通信收尾继续使用首次停止的同一个绝对期限，后续 Stop 不刷新预算。
+任务交付、运行时、结果报告和通信收尾继续使用首次停止的同一个绝对期限，后续 Stop 不刷新预算。
 退出账本分别维护本机 Drained 与上游接管确认；确认失败保留事实并重试，未确认事实占满容量时拒绝新准入。
 运行时确认报告排空后，整代所有者才关闭报告通道；确认不等待控制端整树回收。
 
@@ -75,7 +75,7 @@ Public 可作为根入口或子调用；Internal 只能由有效 Workflow 父任
 公共 RPC 为 v12，插件反向 Probe 和跨进程运行统计已移除；本机诊断继续使用所属对象的必要快照。
 WorkflowContext::ForPlugin(std::string_view) 返回拥有逻辑插件 ID、借用当前上下文的 PluginCaller，Call(operation, rawParams) 支持单次、集合和惰性窗口。
 业务自己编解码，输入所有权、结果索引、窗口额度及失败策略保持；句柄不得跨线程或越过工作流返回。
-普通、集合与惰性调用均继承父执行期限和结果预算，不再提供按次覆盖参数。CallOptions 只控制窗口与失败策略。
+普通、集合与惰性调用只继承父执行期限；各子操作使用自身固定结果上限，不继承父结果限制，也不提供按次覆盖参数。CallOptions 只控制窗口与失败策略。
 惰性准备直接返回原始正文；准备、排队和窗口等待消耗同一父期限，不创建默认的子调用执行窗口。
 期限结束可以完成失败通知，真实子调用和通信捕获仍按既有排空合同释放。
 上下文提供 Runtime 赋予的 taskId/rootTaskId，只用于业务溯源；算法输入不包含任务授权身份。

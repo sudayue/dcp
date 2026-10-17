@@ -63,8 +63,7 @@ public:
     bool Touch(const node_execution::RuntimeToken& token);
     /** @brief 预留首次派发目标；调用者持有预留到回调与发起尾部结束。 */
     std::optional<PluginReservation> ReserveTarget(
-        const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize,
-        std::string_view expectedInstanceId = {}
+        const PluginSelection& selection, std::size_t inputSize, std::string_view expectedInstanceId = {}
     );
 
     node_execution::PluginProjection CaptureProjection();

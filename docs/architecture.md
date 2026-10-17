@@ -77,7 +77,9 @@ PluginHostApp 支持 Compute、Workflow 或混合处理器；注册前装配共�
 
 节点 PublishTask 接纳时登记本地任务绑定：combined 直接确认控制绑定，execution 经控制任务
 RPC ConfirmTaskBinding 确认；已有绑定核验与插件 ClaimExecution 的一次执行权领取分别维护。
-执行节点主动调用插件 ExecuteTask，TaskAssignment 交付冻结选择、绑定、关联、输入长度、结果上限与剩余期限。
+执行节点主动调用插件 ExecuteTask，TaskAssignment 交付冻结选择、绑定、关联与剩余期限。
+输入长度唯一声明在同次建流 RPC 附件中的 PayloadHeader；来源从拥有型 Payload 计算，适配入口解析一次并缓存。
+结果上限来自所选实例已登记操作的固定配置，不是逐任务参数。
 插件先保留本机会话和输入额度，再用同次 RPC 建立的 TaskStream 接收正文；完整长度及接收完成状态核对后，
 仅以 ExecutionReference 向执行节点 ClaimExecution。该原子授权与取消竞争，防止完整输入前或重复执行。
 taskId 定位现存记录，节点从记录读取合同和期限，控制、节点、插件 UUID 更换后旧授权不能复用。
@@ -95,7 +97,7 @@ InvokeChildStream 先经本机验证当前任务绑定和插件 token；combined
 观察器取消未授权任务时须在账本锁内复核当前授权事实，迟到取消不能抹去已有完整接管事实。
 
 集合 Call 使用 CallOptions 配置并发窗口和失败策略，与单次 Call 共用一个调用端口。
-惰性准备直接返回原始字节，全部子调用继承父执行期限和结果预算，不提供按次覆盖参数。
+惰性准备直接返回原始字节，全部子调用继承父执行期限，不提供按次覆盖参数；结果按所选插件固定操作配置限制。
 惰性摘要直接使用 CallItemSummary 的向量（CallSummary 别名），不增加单字段对象或保留已消费的正文。
 混合实例只有一份 RuntimeAdmission，会话及 maxRetainedInputBytes 同时计入 Compute、Workflow 根输入和集合输入，预留保持到集合及回调捕获
 释放；单集合 maxCallInputBytes 不能替代全局预留。停止查询异常隔离；恢复排队时的根终止也须
@@ -122,11 +124,11 @@ TaskStream 在一次调用内推送输入、回传结果，块上限 1 MiB；接
 TaskRelay 仅保留当前块和有界 brpc 缓冲，不创建中间文件；上游确认完整接收后提交交付报告。
 
 ClientCall 与 ServerCall 分别维护角色阶段。无资源阶段用枚举，待发送 Payload 和 Receiving
-使用互斥分支拥有正文或接收器/许可。TaskStreamRequest 保存关联、可选长度、预算与本地绝对期限，
+使用互斥分支拥有正文或接收器/许可。TaskStreamRequest 保存关联、已解析流头长度、固定操作容量与本地绝对期限，
 TaskStreamChildRequest 保存待选择约束，TaskStreamContract 保存完整发布、操作、编码及准确插件实例。
 会话用 variant 表达待选择/已绑定合同，inputSize 缺失与明确的零字节分别表达。
 子握手和 Dispatch.open 返回 variant<TaskStreamContract, TaskReport>；适配器通过 BindContract 安装后确认握手，
-没有外部 Context 回写。绑定保留原关联、长度、预算及已有发布/编码约束，期限只能收紧；
+没有外部 Context 回写。首次绑定保留原关联、流头长度及已有发布/编码约束，并安装所选实例的固定结果上限，期限只能收紧；
 已有绑定只允许精确匹配，正文开放后拒绝修改。握手剩余期限保守扣除本跳耗时，不刷新原绝对期限。
 
 | 正文角色 | 必需回调 | 事件与可选责任 |
@@ -216,7 +218,7 @@ cmake/DcpModules.cmake 声明所有生产源文件及公开/私有头的唯一�
 ### 准入和派发
 
 1. HTTP 适配层校验 URI 的 PluginId/operation 和唯一 Content-Type，拥有原始字节，并记录入口的绝对单调期限。
-2. 目录确认至少一个完整容量配置同时支持输入和输出预算；不拼接不同实例的最大值。
+2. 目录确认至少一个实例支持完整输入，并冻结根结果存储预留；存储预留不参与实例筛选，不向插件下发。
 3. Registry 在接纳前预留元数据名额、输出总额和磁盘水位；队列数量或字节满时回滚预留。
 4. Executor 保留有界待调度队列，逐轮尝试原子预留；计算或会话暂满的根任务保持 Pending，跳过它继续尝试其他目标。
    容量释放和目录变化合并唤醒，无可派发项时休眠。成功预留后才 MarkRunning、移动正文并交付，不为等待项创建执行线程。
@@ -643,7 +645,8 @@ rootTaskId 留在执行绑定和 Runtime 只读上下文中供科学来源及整
 
 RPC 客户端固定本跳发送方 UUID，每次调用显式使用绑定中的接收方 UUID。Plugin 到 Node、Node
 到 control 的父调用、授权和状态报告分别核对冻结的插件/节点实例；会话换代不重定向旧执行。
-执行确认保留发布、操作、编码、关联、输入长度、结果预算、实例代次及一次领取校验。
+控制绑定确认核对发布、操作、关联、期限和实例代次；执行权领取核对任务引用与现存状态。
+输入长度在流头入口校验，结果在流和结果提交边界按固定操作上限校验，不在授权请求中重复传递。
 逻辑关闭不删除仍在执行的记录，真实退出和传输尾部继续独立收敛后释放信用与资源。
 
 ## contracts/payload 与 RPC v12 边界
@@ -659,7 +662,7 @@ infra/payload 维护纯正文和完整接收，文件事务及读取租约归 in
 组合身份和实际发布信息；运维投影格式 9 保存实时实例和操作编码，默认使用 platform_runtime_v9.db。
 
 根调用准备由 Platform 的 NodeService/NodeDirectory 维护：PreparePublicRoot 在同一同步边界和时间点
-选择最高在线发布、公开操作及支持输入的实例结果预算。PreparedRootCall 保持同一冻结表和绝对期限，
+选择最高在线发布、公开操作及支持输入的实例，并计算平台根结果存储预留。PreparedRootCall 保持同一冻结表和绝对期限，
 Job 不再次解析公开入口；结果预留之后及实际派发前分别复核可变目录事实和实例槽位。
 
 登记与报告共用完整 PluginInstanceAdvertisement，不再维护同形 RegisterPluginCommand。Codec 检查线格式与身份，
@@ -673,15 +676,19 @@ Workflow 普通、集合和惰性调用不再支持按次期限或结果上限�
 惰性准备返回原始正文，窗口准备和等待消耗父期限；不维护独立准备期限数组。
 
 
-### 子任务有效结果预算（RPC v12）
+### 固定操作结果上限与流头（RPC v12）
 
 Workflow 从父执行上下文取得绝对期限，排队、惰性准备和等待信用均消耗该期限。
-接收上限为父预算与集合固定接收容量的较小值；控制端再与父绑定预算及实际预留实例操作能力取较小值。
-NodeDirectory 的 ReserveChildNode 与根任务严格 ReserveNode 共用既有负载比较与轮转，
-候选输入和输出能力来自同一个实例；槽位、实例身份和有效上限作为一次预留冻结。
-NodeReservation 保留最终上限，目录变化不会扩大旧预留或触发重新选择。
-SelectedOperation 在首次握手返回最终结果上限。待选择到已绑定可缩小，已绑定或正文开放后不可修改。
-各接收端在申请实际结果空间之前检查最终上限，集合仍按真实结果字节计费。
+父任务最终结果上限不限制子任务中间结果。根子目录预留统一只按实际输入长度、操作与执行容量选择实例，
+同一同步边界冻结实例身份及其固定能力，不拼接不同实例的输入/输出容量。
+SelectedOperation 向不了解远端定义的来源返回实际实例固定 max_result_size，首次绑定安装，之后不变。
+插件 Runtime 从本机同一登记配置取得固定上限；流在分配或业务交付前拒绝超过该上限的结果。
+Workflow 集合与平台存储独立按真实结果字节申请资源，可因总容量不足拒绝接收，不改写插件固定合同。
+
+TaskAssignment 与 ChildTaskHeader 不携带输入长度或结果预算，已删除字段号保留，v12 组件须整套更新。
+唯一 PayloadHeader 放在建流 RPC 的 request_attachment；零字节也必须有显式头。适配入口先解析长度，
+按实际操作上限和本地资源接纳，再建流接收正文。中转转交同一头；后续流只传正文块和 input_finished，
+重复输入头、短正文、超长及乱序都不能进入算法或领取执行权。不增加正文副本或目录查询 RPC。
 
 ### 实际容量与待调度边界
 

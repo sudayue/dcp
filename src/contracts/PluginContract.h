@@ -91,6 +91,8 @@ struct PluginCapabilities
     std::vector<PluginOperationCapability> enabledOperations;
     std::size_t maxLiveSessions = 64;
     std::size_t maxRunning = 1;  ///< 实例实际配置的计算活动容量，不是逻辑会话数。
+    /** @brief 查询本实例固定启用操作，返回借用不越过本配置生命周期。 */
+    const PluginOperationCapability* FindOperation(std::string_view name) const noexcept;
 };
 
 /** @brief 申请某个逻辑插件的操作，版本尚由平台冻结表选择。 */
@@ -128,7 +130,7 @@ enum class PluginCapabilityFailure
 {
     kContractNotFound,
     kOperationDisabled,
-    kBudgetUnsupported
+    kInputTooLarge
 };
 using PluginCapabilityMatch = std::variant<const PluginOperation*, PluginCapabilityFailure>;
 struct PluginDefinition
@@ -143,14 +145,11 @@ struct PluginDefinition
     bool Matches(const PluginSelection& selection) const noexcept;
     /** @brief 目录根据已冻结实际能力解析一次操作，成功指针只借用当前发布记录。 */
     PluginCapabilityMatch CheckCapabilities(
-        const std::vector<PluginOperationCapability>& enabled, const PluginSelection& selection, std::size_t inputSize,
-        std::size_t resultSize
+        const std::vector<PluginOperationCapability>& enabled, const PluginSelection& selection, std::size_t inputSize
     ) const noexcept;
-    /** @brief 核对操作合同、启用状态和字节预算；不判断目录租约或实时负载。 */
-    bool Supports(
-        const PluginCapabilities& capabilities, const PluginSelection& selection, std::size_t inputSize,
-        std::size_t resultSize
-    ) const noexcept;
+    /** @brief 核对操作合同、启用状态和实际输入长度；不判断目录租约或实时负载。 */
+    bool Supports(const PluginCapabilities& capabilities, const PluginSelection& selection, std::size_t inputSize)
+        const noexcept;
     /** @brief 同发布业务合同一致；展示名与实例配置上限允许不同。 */
     bool HasSameReleaseContract(const PluginDefinition& other) const noexcept;
 };
@@ -169,10 +168,10 @@ struct PluginAdvertisement
 
     /** @brief 验证发布与本实例启用子集、实际字节上限，默认值不会隐式启用操作。 */
     std::optional<std::string> Validate() const;
-    /** @brief 核对操作合同、启用状态和字节预算；不判断目录租约或实时负载。 */
-    bool Supports(const PluginSelection& selection, std::size_t inputSize, std::size_t resultSize) const noexcept;
+    /** @brief 核对操作合同、启用状态和实际输入长度；不判断目录租约或实时负载。 */
+    bool Supports(const PluginSelection& selection, std::size_t inputSize) const noexcept;
     /** @brief Runtime 已核对发布与编码后，只检查本实例的启用操作及真实字节预算。 */
-    bool AllowsOperation(std::string_view name, std::size_t inputSize, std::size_t resultSize) const noexcept;
+    bool AllowsOperation(std::string_view name, std::size_t inputSize) const noexcept;
 };
 /** @brief 节点目录报告的真实实例，身份与冻结发布、能力分别持有。 */
 struct PluginInstanceAdvertisement

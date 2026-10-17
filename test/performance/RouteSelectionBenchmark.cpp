@@ -1,4 +1,3 @@
-#include "support/PluginCapabilitiesTestSupport.h"
 /**
  * @file RouteSelectionBenchmark.cpp
  * @brief Worker 路由选择的可重复 Release 微基准
@@ -17,6 +16,7 @@
 
 #include "execution/PluginDirectory.h"
 #include "support/ExecutionFixture.h"
+#include "support/PluginCapabilitiesTestSupport.h"
 
 namespace {
 
@@ -65,7 +65,7 @@ int main(int argc, char** argv)
         for (std::size_t instanceNumber = 0; instanceNumber < totalInstances; ++instanceNumber) {
             const std::int64_t pluginId =
                 instanceNumber < routeCandidates ? 1 : static_cast<std::int64_t>(instanceNumber - routeCandidates + 2);
-            if (!directory.RegisterPlugin(test::EnabledRegistration(MakeCommand(instanceNumber, pluginId)))
+            if (!directory.RegisterPlugin(dcp::test::EnabledRegistration(MakeCommand(instanceNumber, pluginId)))
                      .IsSuccess()) {
                 throw std::runtime_error("性能基准实例注册失败");
             }
@@ -77,7 +77,7 @@ int main(int argc, char** argv)
         std::size_t checksum = 0;
         for (std::size_t iteration = 0; iteration < iterations; ++iteration) {
             const auto startedAt = Clock::now();
-            auto selected = directory.Reserve(selection, 1, 1);
+            auto selected = directory.Reserve(selection, 1);
             if (!selected.has_value()) {
                 throw std::runtime_error("性能基准未选中目标实例");
             }

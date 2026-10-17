@@ -12,15 +12,12 @@ namespace dcp::task_rpc {
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
 
-TaskInvocationRpcSupport::TaskInvocationRpcSupport(
-    std::string instanceId, std::size_t maxInputSize, ExecutionAuthorizer authorize
-)
+TaskInvocationRpcSupport::TaskInvocationRpcSupport(std::string instanceId, ExecutionAuthorizer authorize)
     : m_instanceId(std::move(instanceId))
-    , m_maxInputSize(maxInputSize)
     , m_authorize(std::move(authorize))
 {
-    if (!IsValidUuid(m_instanceId) || m_maxInputSize == 0 || !m_authorize) {
-        throw std::invalid_argument("执行授权 RPC 的进程身份、输入上限或端口无效");
+    if (!IsValidUuid(m_instanceId) || !m_authorize) {
+        throw std::invalid_argument("执行授权 RPC 的进程身份或端口无效");
     }
 }
 
@@ -34,7 +31,7 @@ void TaskInvocationRpcSupport::ConfirmTaskBinding(
     try {
         const auto receivedAt = std::chrono::steady_clock::now();
         std::string error;
-        auto metadata = request ? protocol::v12::ReadAssignment(*request, m_maxInputSize, error) : std::nullopt;
+        auto metadata = request ? protocol::v12::ReadAssignment(*request, error) : std::nullopt;
         std::optional<ExecutionOutcome> failure;
         if (!metadata) {
             failure = ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "任务确认元数据非法：" + error);

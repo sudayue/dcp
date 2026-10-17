@@ -524,31 +524,24 @@ void WriteAssignment(
     target->set_operation(assignment.selection.operation);
     WriteBinding(assignment.binding, output->mutable_binding());
     output->set_request_id(assignment.requestId);
-    output->set_input_size(assignment.inputSize);
-    output->set_max_result_size(assignment.maxResultSize);
     const auto remaining =
         std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
     output->set_remaining_timeout(static_cast<std::uint64_t>(std::max<std::int64_t>(0, remaining)));
 }
 std::optional<execution_contract::ExecutionAssignment> ReadAssignment(
-    const task::v12::TaskAssignment& input, std::size_t maxSize, std::string& error
+    const task::v12::TaskAssignment& input, std::string& error
 )
 {
     PluginRelease release{input.target().plugin_id(), input.target().exact_version()};
     auto binding = ReadBinding(input.binding());
     if (!binding || ValidatePluginRelease(release) || !IsValidIdentifier(input.target().operation()) ||
-        !IsValidRequestId(input.request_id()) || input.input_size() > maxSize || input.max_result_size() == 0 ||
-        input.max_result_size() > std::numeric_limits<std::size_t>::max() || input.remaining_timeout() == 0 ||
+        !IsValidRequestId(input.request_id()) || input.remaining_timeout() == 0 ||
         input.remaining_timeout() > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
-        error = "首次任务下发的绑定、发布、关联、长度或预算非法";
+        error = "首次任务下发的绑定、发布、关联或期限非法";
         return std::nullopt;
     }
     return execution_contract::ExecutionAssignment{
-        {std::move(release), input.target().operation()},
-        std::move(*binding),
-        input.request_id(),
-        static_cast<std::size_t>(input.input_size()),
-        static_cast<std::size_t>(input.max_result_size())
+        {std::move(release), input.target().operation()}, std::move(*binding), input.request_id()
     };
 }
 void WriteChildMetadata(
@@ -560,15 +553,10 @@ void WriteChildMetadata(
     output->set_plugin_id(child.operation.pluginId);
     output->set_operation(child.operation.operation);
     output->set_request_id(child.request.requestId);
-    if (!child.request.inputSize) {
-        throw std::invalid_argument("子任务线格式要求完整输入长度");
-    }
-    output->set_input_size(*child.request.inputSize);
     const auto remaining =
         std::chrono::duration_cast<std::chrono::milliseconds>(child.request.deadline - std::chrono::steady_clock::now())
             .count();
     output->set_remaining_timeout(static_cast<std::uint64_t>(std::max<std::int64_t>(0, remaining)));
-    output->set_max_result_size(child.request.maxResultSize);
     output->set_caller_task_id(child.caller.taskId);
     output->set_caller_node_instance_id(child.caller.nodeInstanceId);
     output->set_requester_instance_id(std::string(requester));
@@ -576,28 +564,24 @@ void WriteChildMetadata(
     output->set_expected_instance_id(std::string(receiver));
 }
 std::optional<TaskStreamChildRequest> ReadChildMetadata(
-    const workflow::v12::ChildTaskHeader& input, std::size_t maxSize, std::chrono::steady_clock::time_point receivedAt,
-    std::string& error
+    const workflow::v12::ChildTaskHeader& input, std::chrono::steady_clock::time_point receivedAt, std::string& error
 )
 {
     if (!IsValidIdentifier(input.plugin_id()) || !IsValidIdentifier(input.operation()) ||
         !IsValidRequestId(input.request_id()) || !IsValidUuid(input.caller_task_id()) ||
         !IsValidUuid(input.caller_node_instance_id()) || !IsValidUuid(input.requester_instance_id()) ||
         !IsValidUuid(input.caller_plugin_instance_id()) || !IsValidUuid(input.expected_instance_id()) ||
-        input.input_size() > maxSize || input.max_result_size() == 0 ||
-        input.max_result_size() > std::numeric_limits<std::size_t>::max() || input.remaining_timeout() == 0 ||
+        input.remaining_timeout() == 0 ||
         input.remaining_timeout() > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
-        error = "子调用缺少合法操作、父来源、关联或预算";
+        error = "子调用缺少合法操作、父来源、关联或期限";
         return std::nullopt;
     }
     TaskStreamChildRequest child;
     child.operation = {input.plugin_id(), input.operation()};
     child.caller = {input.caller_task_id(), input.caller_plugin_instance_id(), input.caller_node_instance_id()};
-    child.request = {
-        input.request_id(), static_cast<std::size_t>(input.input_size()), maxSize,
-        static_cast<std::size_t>(input.max_result_size()),
-        receivedAt + std::chrono::milliseconds(input.remaining_timeout())
-    };
+    child.request.requestId = input.request_id();
+    child.request.maxResultSize = 0;
+    child.request.deadline = receivedAt + std::chrono::milliseconds(input.remaining_timeout());
     return child;
 }
 
@@ -632,7 +616,7 @@ void WriteTaskReport(
 
 TaskReport ReadTaskReport(
     const task::v12::DeliveryOutcome& input, std::string_view requestId, const PluginSelection& selected,
-    const PayloadEncoding& outputEncoding, std::size_t maxResultSize, TaskReportReadStatus* status
+    const PayloadEncoding& outputEncoding, TaskReportReadStatus* status
 )
 {
     if (status) {
@@ -666,9 +650,9 @@ TaskReport ReadTaskReport(
     const auto& delivered = input.delivered();
     const auto schema = ReadPayloadEncoding(delivered.encoding());
     if (!schema || *schema != outputEncoding || !MatchesTarget(delivered.target(), selected) ||
-        !IsValidUuid(delivered.plugin_instance_id()) || delivered.length() > maxResultSize ||
+        !IsValidUuid(delivered.plugin_instance_id()) || delivered.length() > std::numeric_limits<std::size_t>::max() ||
         delivered.message().size() > kMaxMessageBytes) {
-        return invalid("交付报告的输出、实际实例、长度或预算不匹配");
+        return invalid("交付报告的输出、实际实例或长度非法");
     }
     if (status) {
         *status = TaskReportReadStatus::kValid;

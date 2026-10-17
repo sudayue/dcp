@@ -164,6 +164,17 @@ TEST_F(ModelExecutorTest, ExecuteWithStringRef)
     EXPECT_EQ(std::get<ExecutionSuccess>(result.value).result, R"({"echo":{"value":42}})");
 }
 
+TEST_F(ModelExecutorTest, FixedCstrResultLimitRejectsOversizedOutput)
+{
+    WriteModelInfo("test_model", "V1.5", "SolveTestCstr", "cstr", true, 16, 10);
+    std::string error;
+    auto executor = LoadExecutor(m_modelDir, error);
+    ASSERT_NE(executor, nullptr) << error;
+    const auto result = Execute(*executor, "{}");
+    EXPECT_EQ(result.Code(), execution_contract::ExecutionCode::kExecutionFailed);
+    EXPECT_EQ(result.message, "模型结果超过大小限制");
+}
+
 TEST_F(ModelExecutorTest, ExecuteWithCstr)
 {
     WriteModelInfo("test_model", "V1.5", "SolveTestCstr", "cstr");

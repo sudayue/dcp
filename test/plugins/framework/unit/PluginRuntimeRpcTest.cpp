@@ -137,13 +137,10 @@ protected:
         const auto task = GenerateUuidV4();
         metadata.binding = {task, task, GenerateUuidV4(), GenerateUuidV4(), m_runtime->InstanceId()};
         metadata.requestId = GenerateUuidV4();
-        metadata.inputSize = 6;
-
-        metadata.maxResultSize = 1024;
 
         m_completed = std::make_shared<std::promise<TaskOutcome>>();
         m_result = m_completed->get_future();
-        auto prepared = m_runtime->PrepareTask(std::move(metadata), std::chrono::steady_clock::now() + 3s);
+        auto prepared = m_runtime->PrepareTask(std::move(metadata), 6, std::chrono::steady_clock::now() + 3s);
         EXPECT_TRUE(std::holds_alternative<std::shared_ptr<PluginRuntime::Task>>(prepared));
         if (auto* failure = std::get_if<TaskOutcome>(&prepared)) {
             m_completed->set_value(std::move(*failure));

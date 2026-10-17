@@ -19,6 +19,7 @@
 #include "job/NodeExecutionClient.h"
 #include "node_execution_v12.pb.h"
 #include "support/InvocationTestSupport.h"
+#include "support/PluginCapabilitiesTestSupport.h"
 #include "support/WorkerTaskTestServer.h"
 #include "task_lifecycle.pb.h"
 #include "transport/TaskExecution.h"
@@ -54,8 +55,11 @@ class PublicationConfirmationService final : public node::v12::NodeExecutionServ
                                              public execution::v12::ExecutionControlService
 {
 public:
-    explicit PublicationConfirmationService(std::shared_ptr<storage::FileStore> files)
-        : m_streams(TaskStreamOptions{std::move(files)})
+    explicit PublicationConfirmationService(
+        std::shared_ptr<storage::FileStore> files, PluginDefinition definition = test::TestDescriptor()
+    )
+        : m_definition(std::move(definition))
+        , m_streams(TaskStreamOptions{std::move(files)})
     {
         if (m_server.AddService(static_cast<node::v12::NodeExecutionService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) !=
                 0 ||
@@ -82,7 +86,7 @@ public:
         brpc::ClosureGuard guard(done);
         ++publications;
         std::string error;
-        auto metadata = protocol::v12::ReadAssignment(*request, 16 * 1024 * 1024, error);
+        auto metadata = protocol::v12::ReadAssignment(*request, error);
         if (!metadata) {
             raw->SetFailed(error);
             return;
@@ -95,9 +99,14 @@ public:
         contract.inputEncoding = PayloadEncoding::kProtobuf;
         contract.outputEncoding = PayloadEncoding::kProtobuf;
         contract.pluginInstanceId = metadata->binding.pluginInstanceId;
-        contract.request.inputSize = metadata->inputSize;
-        contract.request.maxInputSize = 16 * 1024 * 1024;
-        contract.request.maxResultSize = metadata->maxResultSize;
+        contract.request.inputSize =
+            TaskStream::ReadInputSize(*static_cast<brpc::Controller*>(raw), m_definition.limits.maxInputSize, error);
+        if (!contract.request.inputSize) {
+            raw->SetFailed(error);
+            return;
+        }
+        contract.request.maxInputSize = m_definition.limits.maxInputSize;
+        contract.request.maxResultSize = m_definition.limits.maxResultSize;
         contract.request.deadline =
             std::chrono::steady_clock::now() + std::chrono::milliseconds(request->remaining_timeout());
         TaskStreamExecutorCallbacks callbacks;
@@ -162,6 +171,7 @@ public:
     std::shared_future<void> queryRelease;
 
 private:
+    PluginDefinition m_definition;
     TaskStream m_streams;
     brpc::Server m_server;
 };
@@ -192,9 +202,8 @@ protected:
     }
     NodeDispatchTarget Target() const
     {
-        return {
-            m_server.Endpoint(), m_server.instanceId, m_server.descriptor, m_server.instanceId, m_server.Endpoint()
-        };
+        return {m_server.Endpoint(), m_server.instanceId, m_server.descriptor,
+                m_server.instanceId, m_server.Endpoint(), test::EnabledCapabilities(m_server.descriptor)};
     }
     std::future<ExecutionOutcome> Start(NodeExecutionClient& client, std::string data = "{}")
     {
@@ -214,9 +223,9 @@ protected:
         invocation.assignment.binding = {
             m_server.instanceId, m_server.instanceId, m_server.instanceId, m_server.instanceId, target.pluginInstanceId
         };
-        const auto metadata = test::Assignment(invocation);
+        invocation.deadline = deadline;
         client.ExecuteTaskAsync(
-            target, metadata, std::move(invocation.input), deadline, *m_streams, {},
+            target, std::move(invocation), *m_streams, {},
             [done = std::move(done)](TaskOutcome outcome) mutable {
                 if (auto* success = std::get_if<TaskSuccess>(&outcome.value)) {
                     auto bytes = std::move(success->result).TakeBytes(64 * 1024 * 1024);
@@ -304,15 +313,14 @@ TEST_F(NodeExecutionClientTest, MismatchedNodeBindingIsRejectedBeforeOpeningRpc)
     auto invocation = test::TestInvocation();
     const auto taskId = GenerateUuidV4();
     invocation.assignment.binding = {taskId, taskId, GenerateUuidV4(), m_server.instanceId, m_server.instanceId};
-    const auto metadata = test::Assignment(invocation);
+    invocation.deadline = std::chrono::steady_clock::now() + 1s;
     auto target = Target();
     target.nodeInstanceId = GenerateUuidV4();
     std::promise<TaskOutcome> completion;
     auto result = completion.get_future();
-    client.ExecuteTaskAsync(
-        target, metadata, payload::Payload(test::PayloadBytes(invocation.input)), std::chrono::steady_clock::now() + 1s,
-        *m_streams, {}, [&completion](TaskOutcome outcome) { completion.set_value(std::move(outcome)); }
-    );
+    client.ExecuteTaskAsync(target, std::move(invocation), *m_streams, {}, [&completion](TaskOutcome outcome) {
+        completion.set_value(std::move(outcome));
+    });
     ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
     const auto refused = result.get();
     EXPECT_EQ(refused.Code(), ExecutionCode::kInstanceMismatch);
@@ -328,15 +336,14 @@ TEST_F(NodeExecutionClientTest, MismatchedPinnedPluginBindingIsRejectedBeforeOpe
     auto invocation = test::TestInvocation();
     const auto taskId = GenerateUuidV4();
     invocation.assignment.binding = {taskId, taskId, GenerateUuidV4(), m_server.instanceId, m_server.instanceId};
-    const auto metadata = test::Assignment(invocation);
+    invocation.deadline = std::chrono::steady_clock::now() + 1s;
     auto target = Target();
     target.pluginInstanceId = GenerateUuidV4();
     std::promise<TaskOutcome> completion;
     auto result = completion.get_future();
-    client.ExecuteTaskAsync(
-        target, metadata, payload::Payload(test::PayloadBytes(invocation.input)), std::chrono::steady_clock::now() + 1s,
-        *m_streams, {}, [&completion](TaskOutcome outcome) { completion.set_value(std::move(outcome)); }
-    );
+    client.ExecuteTaskAsync(target, std::move(invocation), *m_streams, {}, [&completion](TaskOutcome outcome) {
+        completion.set_value(std::move(outcome));
+    });
     ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
     const auto refused = result.get();
     EXPECT_EQ(refused.Code(), ExecutionCode::kInstanceMismatch);

@@ -64,26 +64,26 @@ TEST(PluginDirectoryTest, ReservationMovesReleaseOnceAndFenceReplacement)
     command.advertisement.definition.limits.maxQueued = 0;
     ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
     {
-        auto first = directory.Reserve(Route("model/acoustic/12"), 1, 1);
+        auto first = directory.Reserve(Route("model/acoustic/12"), 1);
         if (!first) {
             FAIL() << "预留失败";
             return;
         }
         auto moved = std::move(*first);
         first.reset();
-        EXPECT_FALSE(directory.Reserve(Route("model/acoustic/12"), 1, 1));
+        EXPECT_FALSE(directory.Reserve(Route("model/acoustic/12"), 1));
         EXPECT_EQ(ActiveInvocations(directory, "old"), 1U);
     }
-    auto old = directory.Reserve(Route("model/acoustic/12"), 1, 1);
+    auto old = directory.Reserve(Route("model/acoustic/12"), 1);
     ASSERT_TRUE(old);
     command.instanceId = "new";
     ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
-    auto current = directory.Reserve(Route("model/acoustic/12"), 1, 1);
+    auto current = directory.Reserve(Route("model/acoustic/12"), 1);
     ASSERT_TRUE(current);
     old.reset();
-    EXPECT_FALSE(directory.Reserve(Route("model/acoustic/12"), 1, 1));
+    EXPECT_FALSE(directory.Reserve(Route("model/acoustic/12"), 1));
     current.reset();
-    EXPECT_TRUE(directory.Reserve(Route("model/acoustic/12"), 1, 1));
+    EXPECT_TRUE(directory.Reserve(Route("model/acoustic/12"), 1));
 }
 
 TEST(PluginDirectoryTest, MoveAssignmentReleasesPreviousReservationAndUnwindingRestoresCapacity)
@@ -97,8 +97,8 @@ TEST(PluginDirectoryTest, MoveAssignmentReleasesPreviousReservationAndUnwindingR
     command.rpcEndpoint = "127.0.0.1:9201";
     ASSERT_TRUE(directory.RegisterPlugin(test::EnabledRegistration(command)).IsSuccess());
     {
-        auto first = directory.Reserve(Route("model/acoustic/12"), 1, 1);
-        auto second = directory.Reserve(Route("model/acoustic/12"), 1, 1);
+        auto first = directory.Reserve(Route("model/acoustic/12"), 1);
+        auto second = directory.Reserve(Route("model/acoustic/12"), 1);
         if (!first || !second) {
             FAIL() << "双实例预留失败";
             return;
@@ -111,7 +111,7 @@ TEST(PluginDirectoryTest, MoveAssignmentReleasesPreviousReservationAndUnwindingR
     }
     bool caught = false;
     try {
-        auto reserved = directory.Reserve(Route("model/acoustic/12"), 1, 1);
+        auto reserved = directory.Reserve(Route("model/acoustic/12"), 1);
         ASSERT_TRUE(reserved);
         throw std::runtime_error("模拟发起异常");
     } catch (const std::runtime_error& error) {
@@ -130,7 +130,7 @@ TEST(PluginDirectoryTest, VerifiedRuntimeCanBeSelectedAndTouched)
         directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-a", "127.0.0.1:9200"))).IsSuccess()
     );
 
-    const auto target = directory.Reserve(Route("model/acoustic/12"), 1, 1);
+    const auto target = directory.Reserve(Route("model/acoustic/12"), 1);
     if (!target) {
         FAIL() << "已登记实例没有可执行目标";
         return;
@@ -247,8 +247,8 @@ TEST(PluginDirectoryTest, RoundRobinSelectsLiveInstances)
         directory.RegisterPlugin(test::EnabledRegistration(MakeCommand("instance-b", "127.0.0.1:9201"))).IsSuccess()
     );
 
-    const auto first = directory.Reserve(Route("model/acoustic/12"), 1, 1);
-    const auto second = directory.Reserve(Route("model/acoustic/12"), 1, 1);
+    const auto first = directory.Reserve(Route("model/acoustic/12"), 1);
+    const auto second = directory.Reserve(Route("model/acoustic/12"), 1);
     if (!first || !second) {
         FAIL() << "在线轮转目录返回空目标";
         return;
@@ -270,9 +270,9 @@ TEST(PluginDirectoryTest, RouteBucketsRemainIsolatedAcrossRemoveAndClear)
             .IsSuccess()
     );
 
-    const auto first = directory.Reserve(Route("model/acoustic/12"), 1, 1);
-    const auto second = directory.Reserve(Route("model/acoustic/12"), 1, 1);
-    const auto isolated = directory.Reserve(Route("model/acoustic/99"), 1, 1);
+    const auto first = directory.Reserve(Route("model/acoustic/12"), 1);
+    const auto second = directory.Reserve(Route("model/acoustic/12"), 1);
+    const auto isolated = directory.Reserve(Route("model/acoustic/99"), 1);
     if (!first || !second || !isolated) {
         FAIL() << "发布隔离目录丢失在线目标";
         return;
@@ -283,15 +283,15 @@ TEST(PluginDirectoryTest, RouteBucketsRemainIsolatedAcrossRemoveAndClear)
 
     ASSERT_TRUE(directory.Remove({"127.0.0.1:9201", "instance-b"}, node_execution::PluginRemovalReason::kWorkerStopping)
                     .has_value());
-    const auto remaining = directory.Reserve(Route("model/acoustic/12"), 1, 1);
+    const auto remaining = directory.Reserve(Route("model/acoustic/12"), 1);
     if (!remaining) {
         FAIL() << "删除其他实例后丢失仍在线目标";
         return;
     }
     EXPECT_EQ("instance-a", remaining->Target().instanceId);
     EXPECT_EQ(2U, directory.Clear(node_execution::PluginRemovalReason::kWorkerStopping).size());
-    EXPECT_FALSE(directory.Reserve(Route("model/acoustic/12"), 1, 1).has_value());
-    EXPECT_FALSE(directory.Reserve(Route("model/acoustic/99"), 1, 1).has_value());
+    EXPECT_FALSE(directory.Reserve(Route("model/acoustic/12"), 1).has_value());
+    EXPECT_FALSE(directory.Reserve(Route("model/acoustic/99"), 1).has_value());
 }
 
 TEST(PluginDirectoryTest, UnsweptExpiredMemberIsIgnoredDuringRoundRobin)
@@ -310,8 +310,8 @@ TEST(PluginDirectoryTest, UnsweptExpiredMemberIsIgnoredDuringRoundRobin)
     );
 
     now += std::chrono::milliseconds(6);
-    const auto first = directory.Reserve(Route("model/acoustic/12"), 1, 1);
-    const auto second = directory.Reserve(Route("model/acoustic/12"), 1, 1);
+    const auto first = directory.Reserve(Route("model/acoustic/12"), 1);
+    const auto second = directory.Reserve(Route("model/acoustic/12"), 1);
     if (!first || !second) {
         FAIL() << "忽略过期实例时丢失有效目标";
         return;
@@ -319,7 +319,7 @@ TEST(PluginDirectoryTest, UnsweptExpiredMemberIsIgnoredDuringRoundRobin)
     EXPECT_EQ("instance-b", first->Target().instanceId);
     EXPECT_EQ("instance-b", second->Target().instanceId);
     ASSERT_EQ(1U, directory.Expire().size());
-    const auto afterSweep = directory.Reserve(Route("model/acoustic/12"), 1, 1);
+    const auto afterSweep = directory.Reserve(Route("model/acoustic/12"), 1);
     if (!afterSweep) {
         FAIL() << "过期清理丢失有效实例";
         return;
@@ -336,7 +336,7 @@ TEST(PluginDirectoryTest, SelectionAndEndpointReplacementRemainAtomic)
     std::atomic<bool> observedInvalidTarget{false};
     std::thread selector([&]() {
         while (!finished.load(std::memory_order_acquire)) {
-            const auto target = directory.Reserve(Route("model/acoustic/12"), 1, 1);
+            const auto target = directory.Reserve(Route("model/acoustic/12"), 1);
             if (!target.has_value() || target->Target().rpcEndpoint != endpoint ||
                 target->Target().instanceId.empty()) {
                 observedInvalidTarget.store(true, std::memory_order_release);
@@ -361,7 +361,7 @@ TEST(PluginDirectoryTest, SelectionAndEndpointReplacementRemainAtomic)
 
     EXPECT_TRUE(replacementsSucceeded);
     EXPECT_FALSE(observedInvalidTarget.load(std::memory_order_acquire));
-    const auto finalTarget = directory.Reserve(Route("model/acoustic/12"), 1, 1);
+    const auto finalTarget = directory.Reserve(Route("model/acoustic/12"), 1);
     if (!finalTarget) {
         FAIL() << "原子替换完成后未找到最终目标";
         return;
@@ -513,8 +513,8 @@ TEST(PluginDirectoryTest, AdvertisesAndSelectsOnlyInputsAcceptedByWorkerTranspor
     ASSERT_EQ(projection.plugins.size(), 1U);
     EXPECT_EQ(projection.plugins.front().descriptor.limits.maxInputSize, 64U * 1024 * 1024);
     EXPECT_EQ(projection.plugins.front().policy.enabledOperations.front().maxInputSize, options.maxInputSize);
-    EXPECT_TRUE(directory.Reserve(Route("model/acoustic/12"), options.maxInputSize, 1));
-    EXPECT_FALSE(directory.Reserve(Route("model/acoustic/12"), options.maxInputSize + 1, 1));
+    EXPECT_TRUE(directory.Reserve(Route("model/acoustic/12"), options.maxInputSize));
+    EXPECT_FALSE(directory.Reserve(Route("model/acoustic/12"), options.maxInputSize + 1));
     EXPECT_EQ(directory.RegisterPlugin(test::EnabledRegistration(command)).status, RegisterStatus::kIdempotent);
 }
 

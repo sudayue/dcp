@@ -132,8 +132,6 @@ ExecutionOutcome Invoke(const PluginProcessOptions& options, const PluginHostSta
     invocation.assignment.requestId = "host-request";
     invocation.assignment.selection.operation = "echo.copy";
     invocation.input = payload::Payload("opaque");
-    invocation.assignment.inputSize = invocation.input.ByteSize();
-    invocation.assignment.maxResultSize = status.policy.enabledOperations.front().maxResultSize;
     invocation.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
     const auto rootId = GenerateUuidV4();
     invocation.assignment.binding = {rootId, rootId, GenerateUuidV4(), test::kAuthorizationNodeId, status.instanceId};
@@ -151,7 +149,7 @@ ExecutionOutcome Invoke(const PluginProcessOptions& options, const PluginHostSta
     }
     EXPECT_TRUE(AuthorizationNode().WaitReported(reports));
     auto& success = std::get<TaskSuccess>(outcome.value);
-    auto bytes = std::move(success.result).TakeBytes(invocation.assignment.maxResultSize);
+    auto bytes = std::move(success.result).TakeBytes(status.policy.enabledOperations.front().maxResultSize);
     if (const auto* failure = std::get_if<storage::FileFailure>(&bytes)) {
         return ExecutionOutcome::Failed(ExecutionCode::kInternal, failure->message);
     }

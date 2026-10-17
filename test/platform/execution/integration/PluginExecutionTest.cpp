@@ -219,8 +219,7 @@ protected:
         invocation.assignment.requestId = "test.request-1";
         invocation.assignment.selection.operation = "echo.copy";
         invocation.input = payload::Payload(std::move(input));
-        invocation.assignment.inputSize = invocation.input.ByteSize();
-        invocation.assignment.maxResultSize = 1024;
+
         invocation.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
         const auto root = GenerateUuidV4();
         invocation.assignment.binding = {root, root, m_controlId, m_workerId, m_pluginId};
@@ -242,8 +241,8 @@ protected:
         const auto deadline = suppliedDeadline.value_or(invocation.deadline);
         m_nodeClient.ExecuteTaskAsync(
             {m_platformEndpoint, workerId.empty() ? m_workerId : workerId, m_descriptor,
-             invocation.assignment.binding.pluginInstanceId, m_pluginEndpoint},
-            metadata, payload::Payload(test::PayloadBytes(invocation.input)), deadline, *m_streams, {},
+             invocation.assignment.binding.pluginInstanceId, m_pluginEndpoint, test::EnabledCapabilities(m_descriptor)},
+            BoundExecution{metadata, payload::Payload(test::PayloadBytes(invocation.input)), deadline}, *m_streams, {},
             [completed](TaskOutcome result) { completed->set_value(std::move(result)); }
         );
         if (ready.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
@@ -256,7 +255,7 @@ protected:
             };
         }
         auto& success = std::get<TaskSuccess>(outcome.value);
-        auto body = std::move(success.result).TakeBytes(invocation.assignment.maxResultSize);
+        auto body = std::move(success.result).TakeBytes(m_descriptor.limits.maxResultSize);
         if (const auto* failure = std::get_if<storage::FileFailure>(&body)) {
             return ExecutionOutcome::Failed(ExecutionCode::kInternal, failure->message);
         }
@@ -378,8 +377,9 @@ TEST_F(PluginExecutionTest, AcceptedExecutionKeepsTaskDeadlineAfterRpcWaitEnds)
     auto completed = std::make_shared<std::promise<TaskOutcome>>();
     auto result = completed->get_future();
     client.ExecuteTaskAsync(
-        {m_platformEndpoint, m_workerId, m_descriptor, m_pluginId, m_pluginEndpoint}, invocation.assignment,
-        std::move(invocation.input), invocation.deadline, *m_streams, {},
+        {m_platformEndpoint, m_workerId, m_descriptor, m_pluginId, m_pluginEndpoint,
+         test::EnabledCapabilities(m_descriptor)},
+        std::move(invocation), *m_streams, {},
         [completed](TaskOutcome outcome) { completed->set_value(std::move(outcome)); }
     );
     ASSERT_TRUE(WaitUntil([this] { return m_observer->calls.load() == 1; }));
@@ -406,7 +406,7 @@ TEST_F(PluginExecutionTest, OldFailureAndHeartbeatCannotAffectRestartedInstanceA
         dcp::PluginSelection{
             Invocation("{}").assignment.selection.release, Invocation("{}").assignment.selection.operation
         },
-        2, 1024
+        2
     );
     ASSERT_TRUE(target);
     if (!target) {
@@ -447,7 +447,7 @@ TEST_F(PluginExecutionTest, ExpiredBeforeDispatchDoesNotReachAlgorithm)
         dcp::PluginSelection{
             Invocation("{}").assignment.selection.release, Invocation("{}").assignment.selection.operation
         },
-        2, 1024
+        2
     );
     ASSERT_TRUE(target);
     if (!target) {

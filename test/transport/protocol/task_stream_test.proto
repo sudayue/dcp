@@ -3,7 +3,7 @@ package dcp.test_stream;
 option cc_generic_services = true;
 message OpenRequest {
     string request_id = 1;
-    uint64 input_size = 2; // 字节。
+    reserved 2; // 输入长度只来自建流附件头。
     uint64 timeout = 3; // 毫秒。
 }
 message OpenResponse {

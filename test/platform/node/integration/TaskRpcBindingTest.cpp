@@ -246,7 +246,6 @@ TEST_P(TaskInvocationClientTest, KeepsFinalReportsAndCancellationAfterClosingInv
     invocation.assignment.requestId = "request";
     invocation.assignment.selection.operation = "solve";
     invocation.input = payload::Payload("{}");
-    invocation.assignment.inputSize = invocation.input.ByteSize();
     invocation.assignment.binding.taskId = m_taskId;
     invocation.assignment.binding.rootTaskId = m_taskId;
     if (GetParam() == TaskBindingRole::kControl) {
@@ -311,8 +310,6 @@ TEST_P(TaskInvocationClientTest, DispatchesInvocationAndAuthorizationWithExactRo
     invocation.assignment.requestId = "request";
     invocation.assignment.selection.operation = "solve";
     invocation.input = payload::Payload("{}");
-    invocation.assignment.inputSize = invocation.input.ByteSize();
-    invocation.assignment.maxResultSize = 1024;
     invocation.deadline = std::chrono::steady_clock::now() + 5s;
     auto child = test::Child(test::CloneInvocation(invocation));
     child.metadata.caller.taskId = m_taskId;

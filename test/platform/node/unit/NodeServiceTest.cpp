@@ -86,11 +86,11 @@ TEST_F(NodeServiceTest, ReservationSurvivesOwnerAndMoveAssignment)
         auto& service = serviceFixture.Nodes();
         ASSERT_TRUE(service.RegisterNode("localhost:9000", "old", 2).accepted);
         ASSERT_TRUE(service.ApplyReleaseReport(MakeReport("localhost:9000", "old")).accepted);
-        auto first = service.ReserveNode(Route("model/7"), 1, 1);
-        auto second = service.ReserveNode(Route("model/7"), 1, 1);
+        auto first = service.ReserveNode(Route("model/7"), 1);
+        auto second = service.ReserveNode(Route("model/7"), 1);
         reservation.emplace(std::get<NodeReservation>(std::move(first)));
         *reservation = std::get<NodeReservation>(std::move(second));
-        EXPECT_TRUE(std::holds_alternative<NodeReservation>(service.ReserveNode(Route("model/7"), 1, 1)));
+        EXPECT_TRUE(std::holds_alternative<NodeReservation>(service.ReserveNode(Route("model/7"), 1)));
     }
     EXPECT_EQ("old", reservation->Target().nodeInstanceId);
     reservation.reset();
@@ -109,7 +109,7 @@ TEST_F(NodeServiceTest, ProjectionWriteFailureDoesNotChangeBusinessRouting)
     EXPECT_TRUE(serviceFixture.Projection().Wait(std::chrono::seconds(2)));
     EXPECT_TRUE(m_runtimeDb->IsAvailable());
     EXPECT_TRUE(service.ApplyReleaseReport(MakeReport("worker-a", "instance-a")).accepted);
-    EXPECT_TRUE(std::holds_alternative<NodeReservation>(service.ReserveNode(Route("model/7"), 1, 1)));
+    EXPECT_TRUE(std::holds_alternative<NodeReservation>(service.ReserveNode(Route("model/7"), 1)));
 }
 
 TEST_F(NodeServiceTest, RegistrationReplacesEndpointOwner)
@@ -136,14 +136,14 @@ TEST_F(NodeServiceTest, PluginReportDrivesReservationAndCapacity)
     ASSERT_TRUE(service.RegisterNode("worker-a", "instance-a", 1).accepted);
     ASSERT_TRUE(service.ApplyReleaseReport(MakeReport("worker-a", "instance-a")).accepted);
 
-    auto first = service.ReserveNode(Route("model/7"), 1, 1);
+    auto first = service.ReserveNode(Route("model/7"), 1);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(first));
     EXPECT_EQ("worker-a", std::get<NodeReservation>(first).Target().endpoint);
-    const auto full = service.ReserveNode(Route("model/7"), 1, 1);
+    const auto full = service.ReserveNode(Route("model/7"), 1);
     ASSERT_TRUE(std::holds_alternative<ReserveFailure>(full));
     EXPECT_EQ(ReserveFailure::kCapacity, std::get<ReserveFailure>(full));
     first = ReserveFailure::kUnavailable;
-    EXPECT_TRUE(std::holds_alternative<NodeReservation>(service.ReserveNode(Route("model/7"), 1, 1)));
+    EXPECT_TRUE(std::holds_alternative<NodeReservation>(service.ReserveNode(Route("model/7"), 1)));
 }
 
 TEST_F(NodeServiceTest, ConcurrentReservationsNeverExceedCapacity)
@@ -162,7 +162,7 @@ TEST_F(NodeServiceTest, ConcurrentReservationsNeverExceedCapacity)
             while (!start.load(std::memory_order_acquire)) {
                 std::this_thread::yield();
             }
-            auto result = service.ReserveNode(Route("model/7"), 1, 1);
+            auto result = service.ReserveNode(Route("model/7"), 1);
             attempted.fetch_add(1, std::memory_order_release);
             if (std::holds_alternative<NodeReservation>(result)) {
                 reserved.fetch_add(1, std::memory_order_relaxed);
@@ -178,7 +178,7 @@ TEST_F(NodeServiceTest, ConcurrentReservationsNeverExceedCapacity)
     }
 
     EXPECT_EQ(4, reserved.load(std::memory_order_relaxed));
-    ASSERT_TRUE(std::holds_alternative<NodeReservation>(service.ReserveNode(Route("model/7"), 1, 1)));
+    ASSERT_TRUE(std::holds_alternative<NodeReservation>(service.ReserveNode(Route("model/7"), 1)));
 }
 
 TEST_F(NodeServiceTest, OldReservationReleasesOnlyItsOwnSlot)
@@ -187,7 +187,7 @@ TEST_F(NodeServiceTest, OldReservationReleasesOnlyItsOwnSlot)
     auto& service = serviceFixture.Nodes();
     ASSERT_TRUE(service.RegisterNode("worker-a", "instance-old", 1).accepted);
     ASSERT_TRUE(service.ApplyReleaseReport(MakeReport("worker-a", "instance-old")).accepted);
-    auto oldReservation = service.ReserveNode(Route("model/7"), 1, 1);
+    auto oldReservation = service.ReserveNode(Route("model/7"), 1);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(oldReservation));
 
     // 同一 endpoint 由新实例替换后，旧实例 slot 不再参与调度。
@@ -196,14 +196,14 @@ TEST_F(NodeServiceTest, OldReservationReleasesOnlyItsOwnSlot)
     ASSERT_TRUE(service.RegisterNode("worker-b", "instance-b", 1).accepted);
     ASSERT_TRUE(service.ApplyReleaseReport(MakeReport("worker-b", "instance-b")).accepted);
 
-    auto first = service.ReserveNode(Route("model/7"), 1, 1);
-    auto second = service.ReserveNode(Route("model/7"), 1, 1);
+    auto first = service.ReserveNode(Route("model/7"), 1);
+    auto second = service.ReserveNode(Route("model/7"), 1);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(first));
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(second));
 
     // 释放旧 reservation 不得误减新实例 slot：两个新 slot 均满载，再次预留应失败。
     oldReservation = ReserveFailure::kUnavailable;
-    const auto overflow = service.ReserveNode(Route("model/7"), 1, 1);
+    const auto overflow = service.ReserveNode(Route("model/7"), 1);
     ASSERT_TRUE(std::holds_alternative<ReserveFailure>(overflow));
     EXPECT_EQ(ReserveFailure::kCapacity, std::get<ReserveFailure>(overflow));
 }
@@ -215,7 +215,7 @@ TEST_F(NodeServiceTest, ReservationDistinguishesMissingRoute)
     ASSERT_TRUE(service.RegisterNode("worker-a", "instance-a", 1).accepted);
     ASSERT_TRUE(service.ApplyReleaseReport(MakeReport("worker-a", "instance-a")).accepted);
 
-    const auto missing = service.ReserveNode(Route("model/99"), 1, 1);
+    const auto missing = service.ReserveNode(Route("model/99"), 1);
     ASSERT_TRUE(std::holds_alternative<ReserveFailure>(missing));
     EXPECT_EQ(ReserveFailure::kNotFound, std::get<ReserveFailure>(missing));
 }
@@ -226,16 +226,16 @@ TEST_F(NodeServiceTest, PluginReportReplacementAndClearUpdateRouteIndex)
     auto& service = serviceFixture.Nodes();
     ASSERT_TRUE(service.RegisterNode("worker-a", "instance-a", 1).accepted);
     ASSERT_TRUE(service.ApplyReleaseReport(MakeReport("worker-a", "instance-a", 7)).accepted);
-    ASSERT_TRUE(std::holds_alternative<NodeReservation>(service.ReserveNode(Route("model/7"), 1, 1)));
+    ASSERT_TRUE(std::holds_alternative<NodeReservation>(service.ReserveNode(Route("model/7"), 1)));
 
     ASSERT_TRUE(service.ApplyReleaseReport(MakeReport("worker-a", "instance-a", 8)).accepted);
-    EXPECT_EQ(ReserveFailure::kNotFound, std::get<ReserveFailure>(service.ReserveNode(Route("model/7"), 1, 1)));
-    ASSERT_TRUE(std::holds_alternative<NodeReservation>(service.ReserveNode(Route("model/8"), 1, 1)));
+    EXPECT_EQ(ReserveFailure::kNotFound, std::get<ReserveFailure>(service.ReserveNode(Route("model/7"), 1)));
+    ASSERT_TRUE(std::holds_alternative<NodeReservation>(service.ReserveNode(Route("model/8"), 1)));
 
     auto emptyReport = MakeReport("worker-a", "instance-a");
     emptyReport.instances.clear();
     ASSERT_TRUE(service.ApplyReleaseReport(emptyReport).accepted);
-    EXPECT_EQ(ReserveFailure::kNotFound, std::get<ReserveFailure>(service.ReserveNode(Route("model/8"), 1, 1)));
+    EXPECT_EQ(ReserveFailure::kNotFound, std::get<ReserveFailure>(service.ReserveNode(Route("model/8"), 1)));
 }
 
 TEST_F(NodeServiceTest, EqualLoadUsesEndpointRoundRobinAndCapacityUsesNormalizedLoad)
@@ -248,11 +248,11 @@ TEST_F(NodeServiceTest, EqualLoadUsesEndpointRoundRobinAndCapacityUsesNormalized
     }
     std::string firstEndpoint;
     {
-        auto first = equalService.ReserveNode(Route("model/7"), 1, 1);
+        auto first = equalService.ReserveNode(Route("model/7"), 1);
         ASSERT_TRUE(std::holds_alternative<NodeReservation>(first));
         firstEndpoint = std::get<NodeReservation>(first).Target().endpoint;
     }
-    auto second = equalService.ReserveNode(Route("model/7"), 1, 1);
+    auto second = equalService.ReserveNode(Route("model/7"), 1);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(second));
     EXPECT_EQ("worker-a", firstEndpoint);
     EXPECT_EQ("worker-b", std::get<NodeReservation>(second).Target().endpoint);
@@ -263,9 +263,9 @@ TEST_F(NodeServiceTest, EqualLoadUsesEndpointRoundRobinAndCapacityUsesNormalized
     ASSERT_TRUE(normalizedService.ApplyReleaseReport(MakeReport("worker-a", "instance-a")).accepted);
     ASSERT_TRUE(normalizedService.RegisterNode("worker-b", "instance-b", 2).accepted);
     ASSERT_TRUE(normalizedService.ApplyReleaseReport(MakeReport("worker-b", "instance-b")).accepted);
-    auto first = normalizedService.ReserveNode(Route("model/7"), 1, 1);
-    auto secondNormalized = normalizedService.ReserveNode(Route("model/7"), 1, 1);
-    auto third = normalizedService.ReserveNode(Route("model/7"), 1, 1);
+    auto first = normalizedService.ReserveNode(Route("model/7"), 1);
+    auto secondNormalized = normalizedService.ReserveNode(Route("model/7"), 1);
+    auto third = normalizedService.ReserveNode(Route("model/7"), 1);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(first));
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(secondNormalized));
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(third));
@@ -286,7 +286,7 @@ TEST_F(NodeServiceTest, UnsweptExpiredWorkerIsIgnoredByRouteIndex)
     ASSERT_TRUE(service.ApplyReleaseReport(MakeReport("worker-a", "instance-a")).accepted);
 
     now += std::chrono::milliseconds(11);
-    const auto result = service.ReserveNode(Route("model/7"), 1, 1);
+    const auto result = service.ReserveNode(Route("model/7"), 1);
     ASSERT_TRUE(std::holds_alternative<ReserveFailure>(result));
     EXPECT_EQ(ReserveFailure::kNotFound, std::get<ReserveFailure>(result));
     EXPECT_EQ(1U, service.ExpireSessions());
@@ -399,7 +399,7 @@ TEST_F(NodeServiceTest, SelectionReplacementReportsAndExpiryRemainAtomicUnderCon
     std::thread selector([&]() {
         while (!updateFinished.load(std::memory_order_acquire)) {
             for (const auto& routeKey : {Route("model/7"), Route("model/8")}) {
-                auto result = service.ReserveNode(routeKey, 1, 1);
+                auto result = service.ReserveNode(routeKey, 1);
                 if (std::holds_alternative<NodeReservation>(result) &&
                     std::get<NodeReservation>(result).Target().endpoint != "worker-a") {
                     invalidSelection.store(true, std::memory_order_release);
@@ -428,11 +428,11 @@ TEST_F(NodeServiceTest, SelectionReplacementReportsAndExpiryRemainAtomicUnderCon
     const std::string finalInstance = "instance-final";
     ASSERT_TRUE(service.RegisterNode("worker-a", finalInstance, 1).accepted);
     ASSERT_TRUE(service.ApplyReleaseReport(MakeReport("worker-a", finalInstance, 7)).accepted);
-    EXPECT_TRUE(std::holds_alternative<NodeReservation>(service.ReserveNode(Route("model/7"), 1, 1)));
+    EXPECT_TRUE(std::holds_alternative<NodeReservation>(service.ReserveNode(Route("model/7"), 1)));
 
     nowMilliseconds.fetch_add(6, std::memory_order_acq_rel);
     service.ExpireSessions();
-    const auto expired = service.ReserveNode(Route("model/7"), 1, 1);
+    const auto expired = service.ReserveNode(Route("model/7"), 1);
     ASSERT_TRUE(std::holds_alternative<ReserveFailure>(expired));
     EXPECT_EQ(ReserveFailure::kNotFound, std::get<ReserveFailure>(expired));
 }
@@ -555,13 +555,13 @@ TEST_F(NodeServiceTest, CapacityNotificationsRunOutsideDirectoryLockAndCanBeDisc
     ASSERT_TRUE(service.RegisterNode("worker-a", "instance-a", 64, 1).accepted);
     ASSERT_TRUE(service.ApplyReleaseReport(MakeReport("worker-a", "instance-a")).accepted);
     const auto before = notifications.load();
-    auto reservation = service.ReserveNode(Route("model/7"), 1, 1);
+    auto reservation = service.ReserveNode(Route("model/7"), 1);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(reservation));
     EXPECT_EQ(notifications.load(), before);
-    EXPECT_EQ(std::get<ReserveFailure>(service.ReserveNode(Route("model/7"), 1, 1)), ReserveFailure::kUnavailable);
+    EXPECT_EQ(std::get<ReserveFailure>(service.ReserveNode(Route("model/7"), 1)), ReserveFailure::kUnavailable);
     reservation = ReserveFailure::kUnavailable;
     EXPECT_EQ(notifications.load(), before + 1);
-    auto next = service.ReserveNode(Route("model/7"), 1, 1);
+    auto next = service.ReserveNode(Route("model/7"), 1);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(next));
     service.SetCapacityChanged({});
     next = ReserveFailure::kUnavailable;
@@ -573,17 +573,17 @@ TEST_F(NodeServiceTest, OldReservationReleaseNotifiesWithoutFreeingNewInstanceSl
     NodeService service;
     ASSERT_TRUE(service.RegisterNode("worker-a", "old", 1, 1).accepted);
     ASSERT_TRUE(service.ApplyReleaseReport(MakeReport("worker-a", "old")).accepted);
-    auto old = service.ReserveNode(Route("model/7"), 1, 1);
+    auto old = service.ReserveNode(Route("model/7"), 1);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(old));
     ASSERT_TRUE(service.RegisterNode("worker-a", "new", 1, 1).accepted);
     ASSERT_TRUE(service.ApplyReleaseReport(MakeReport("worker-a", "new")).accepted);
-    auto current = service.ReserveNode(Route("model/7"), 1, 1);
+    auto current = service.ReserveNode(Route("model/7"), 1);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(current));
     std::atomic<int> notifications{0};
     service.SetCapacityChanged([&] { ++notifications; });
     old = ReserveFailure::kUnavailable;
     EXPECT_EQ(notifications.load(), 1);
-    EXPECT_EQ(std::get<ReserveFailure>(service.ReserveNode(Route("model/7"), 1, 1)), ReserveFailure::kCapacity);
+    EXPECT_EQ(std::get<ReserveFailure>(service.ReserveNode(Route("model/7"), 1)), ReserveFailure::kCapacity);
     current = ReserveFailure::kUnavailable;
     EXPECT_EQ(notifications.load(), 2);
     service.SetCapacityChanged({});

@@ -395,8 +395,7 @@ TEST_F(PlatformAppTest, FailedChildProxyTailDrainRetainsComponentsUntilCaptureDe
     auto store = std::make_shared<storage::FileStore>(files);
     TaskStream streams({store});
     const TaskStreamChildRequest metadata{
-        {invocation.assignment.requestId, 0, 1, invocation.assignment.maxResultSize,
-         std::chrono::steady_clock::now() + 1s},
+        {invocation.assignment.requestId, 0, 1, 0, std::chrono::steady_clock::now() + 1s},
         {invocation.assignment.selection.release.pluginId, invocation.assignment.selection.operation},
         {caller, GenerateUuidV4(), execution.InstanceId()},
         control.InstanceId()

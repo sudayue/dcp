@@ -89,25 +89,25 @@ int main(int argc, char** argv)
         for (std::size_t iteration = 0; iteration < iterations; ++iteration) {
             const auto startedAt = Clock::now();
             if (operation == "reserve") {
-                auto selected = service.ReserveNode(selection, 1, 1);
+                auto selected = service.ReserveNode(selection, 1);
                 if (!std::holds_alternative<dcp::NodeReservation>(selected)) {
                     throw std::runtime_error("性能基准未选中目标 Worker");
                 }
                 checksum += std::get<dcp::NodeReservation>(selected).Target().endpoint.size();
             } else if (operation == "admission") {
-                const auto admission = service.CheckAdmission(selection, 1, 1);
+                const auto admission = service.CheckAdmission(selection, 1);
                 const auto* contract = std::get_if<dcp::PluginOperation>(&admission);
                 if (!contract) {
                     throw std::runtime_error("性能基准合同准入失败");
                 }
-                checksum += contract->output.id.size();
+                checksum += static_cast<std::size_t>(contract->outputEncoding);
             } else {
                 bool found = false;
                 for (const auto& descriptor : service.ListPluginPublications()) {
-                    if (dcp::descriptor.Matches(selection)) {
+                    if (descriptor.Matches(selection)) {
                         const auto* schema = dcp::FindPluginOperation(descriptor.operations, selection.operation);
-                        if (schema && descriptor.limits.maxInputSize >= 1 && descriptor.limits.maxResultSize >= 1) {
-                            checksum += schema->output.id.size();
+                        if (schema && descriptor.limits.maxInputSize >= 1) {
+                            checksum += static_cast<std::size_t>(schema->outputEncoding);
                             found = true;
                             break;
                         }

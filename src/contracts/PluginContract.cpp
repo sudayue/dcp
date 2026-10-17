@@ -39,8 +39,7 @@ std::optional<std::string> MakeModelPluginId(std::string_view functionType, std:
 namespace {
 /** 实际启用与字节预算由同一规则判断，发布/编码匹配仍由定义维护。 */
 std::optional<PluginCapabilityFailure> CheckOperationCapability(
-    const std::vector<PluginOperationCapability>& enabled, std::string_view name, std::size_t inputSize,
-    std::size_t resultSize
+    const std::vector<PluginOperationCapability>& enabled, std::string_view name, std::size_t inputSize
 ) noexcept
 {
     const auto capability =
@@ -48,12 +47,19 @@ std::optional<PluginCapabilityFailure> CheckOperationCapability(
     if (capability == enabled.end()) {
         return PluginCapabilityFailure::kOperationDisabled;
     }
-    if (resultSize == 0 || inputSize > capability->maxInputSize || resultSize > capability->maxResultSize) {
-        return PluginCapabilityFailure::kBudgetUnsupported;
+    if (inputSize > capability->maxInputSize) {
+        return PluginCapabilityFailure::kInputTooLarge;
     }
     return std::nullopt;
 }
 }  // namespace
+const PluginOperationCapability* PluginCapabilities::FindOperation(std::string_view name) const noexcept
+{
+    const auto found = std::find_if(enabledOperations.begin(), enabledOperations.end(), [name](const auto& value) {
+        return value.operation == name;
+    });
+    return found == enabledOperations.end() ? nullptr : &*found;
+}
 bool operator==(const PluginOperation& left, const PluginOperation& right) noexcept
 {
     return left.name == right.name && left.inputEncoding == right.inputEncoding &&
@@ -202,8 +208,7 @@ bool PluginDefinition::Matches(const PluginSelection& selection) const noexcept
 }
 
 PluginCapabilityMatch PluginDefinition::CheckCapabilities(
-    const std::vector<PluginOperationCapability>& enabled, const PluginSelection& selection, std::size_t inputSize,
-    std::size_t resultSize
+    const std::vector<PluginOperationCapability>& enabled, const PluginSelection& selection, std::size_t inputSize
 ) const noexcept
 {
     if (release != selection.release) {
@@ -213,19 +218,18 @@ PluginCapabilityMatch PluginDefinition::CheckCapabilities(
     if (!operation) {
         return PluginCapabilityFailure::kContractNotFound;
     }
-    if (auto failure = CheckOperationCapability(enabled, selection.operation, inputSize, resultSize)) {
+    if (auto failure = CheckOperationCapability(enabled, selection.operation, inputSize)) {
         return *failure;
     }
     return operation;
 }
 
 bool PluginDefinition::Supports(
-    const PluginCapabilities& capabilities, const PluginSelection& selection, std::size_t inputSize,
-    std::size_t resultSize
+    const PluginCapabilities& capabilities, const PluginSelection& selection, std::size_t inputSize
 ) const noexcept
 {
     return std::holds_alternative<const PluginOperation*>(
-        CheckCapabilities(capabilities.enabledOperations, selection, inputSize, resultSize)
+        CheckCapabilities(capabilities.enabledOperations, selection, inputSize)
     );
 }
 
@@ -256,18 +260,16 @@ std::optional<std::string> PluginAdvertisement::Validate() const
     return std::nullopt;
 }
 
-bool PluginAdvertisement::Supports(const PluginSelection& selection, std::size_t inputSize, std::size_t resultSize)
-    const noexcept
+bool PluginAdvertisement::Supports(const PluginSelection& selection, std::size_t inputSize) const noexcept
 {
     return std::holds_alternative<const PluginOperation*>(
-        definition.CheckCapabilities(capabilities.enabledOperations, selection, inputSize, resultSize)
+        definition.CheckCapabilities(capabilities.enabledOperations, selection, inputSize)
     );
 }
 
-bool PluginAdvertisement::AllowsOperation(std::string_view name, std::size_t inputSize, std::size_t resultSize)
-    const noexcept
+bool PluginAdvertisement::AllowsOperation(std::string_view name, std::size_t inputSize) const noexcept
 {
-    return !CheckOperationCapability(capabilities.enabledOperations, name, inputSize, resultSize);
+    return !CheckOperationCapability(capabilities.enabledOperations, name, inputSize);
 }
 
 }  // namespace dcp

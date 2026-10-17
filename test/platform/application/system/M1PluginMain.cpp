@@ -229,13 +229,13 @@ int VerifyRejection(const dcp::YamlReader& reader)
     invocation.assignment.requestId = duplicate ? saved.at("request_id").get<std::string>() : dcp::GenerateUuidV4();
     invocation.assignment.selection.operation = "double";
     invocation.input = dcp::payload::Payload(duplicate ? saved.at("input").dump() : "1");
-    invocation.assignment.inputSize = invocation.input.ByteSize();
+
     invocation.assignment.binding.taskId = taskId;
     invocation.assignment.binding.rootTaskId = saved.at("root");
     invocation.assignment.binding.pluginInstanceId = saved.at("plugin").get<std::string>();
     invocation.assignment.binding.nodeInstanceId = nodeIdentity(nodeEndpoint);
     invocation.assignment.binding.controlInstanceId = dcp::GenerateUuidV4();
-    invocation.assignment.maxResultSize = 4096;
+
     invocation.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
     brpc::ChannelOptions options;
     options.protocol = "baidu_std";

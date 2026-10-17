@@ -1,5 +1,5 @@
 /** @file PluginExecutionContext.h
- * @brief 同步执行器借用的本地期限与资源预算。
+ * @brief 同步执行器借用的本地期限与固定执行配置。
  */
 #ifndef DCP_PLUGINS_FRAMEWORK_PLUGIN_EXECUTION_CONTEXT_H
 #define DCP_PLUGINS_FRAMEWORK_PLUGIN_EXECUTION_CONTEXT_H
@@ -21,7 +21,7 @@ struct PluginExecutionContext
     std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max();
     std::function<bool()> stopRequested;
     std::size_t allowedThreads = 1;
-    std::size_t maxResultSize = std::numeric_limits<std::size_t>::max();  ///< 本次结果容量上限，单位字节。
+    std::size_t maxResultSize = std::numeric_limits<std::size_t>::max();  ///< 当前操作固定结果容量上限，单位字节。
 };
 
 }  // namespace dcp::plugin

@@ -88,11 +88,21 @@ protected:
         m_node = std::make_unique<DirectDeliveryNode>(m_sourceStreams);
         m_instance = GenerateUuidV4();
         m_client = std::make_shared<TaskInvocationClient>(m_node->Endpoint(), BindPluginTaskRpc(), m_instance);
-        m_shutdown = std::make_shared<PluginShutdown>();
         m_calls = std::make_shared<std::atomic<int>>(0);
         m_gate = std::make_shared<ExecutionGate>();
         m_descriptor = test::TestDescriptor();
         m_descriptor.limits = {1, 1, 4 * payload::kChunkBytes, 4 * payload::kChunkBytes, 4 * payload::kChunkBytes};
+        ConfigureRuntime(4 * payload::kChunkBytes);
+    }
+    void ConfigureRuntime(std::size_t resultLimit)
+    {
+        if (m_runtime) {
+            m_runtime->RequestStop();
+            EXPECT_TRUE(m_runtime->WaitStopped());
+            m_runtime.reset();
+        }
+        m_shutdown = std::make_shared<PluginShutdown>();
+        m_node->maxResultSize = resultLimit;
         ComputeRuntimeOptions options;
         options.instanceId = m_instance;
         options.maxRunning = 1;
@@ -108,7 +118,8 @@ protected:
         runtime.instanceName = "直接交付测试";
         runtime.policy.maxRunning = options.maxRunning;
         runtime.policy.maxLiveSessions = 2;
-        runtime.policy.enabledOperations = {{"echo.copy", options.maxPayloadSize, options.maxResultSize}};
+        runtime.policy.enabledOperations = {{"echo.copy", options.maxPayloadSize, resultLimit}};
+        options.enabledOperations = runtime.policy.enabledOperations;
         runtime.executions = std::make_shared<ExecutionTracker>();
         runtime.admission = std::make_shared<RuntimeAdmission>(2, 8 * payload::kChunkBytes);
         runtime.activity = std::make_shared<RuntimeActivity>(1);
@@ -155,17 +166,13 @@ protected:
         m_sourceStreams.reset();
         std::filesystem::remove_all(m_directory);
     }
-    execution_contract::ExecutionAssignment Publish(
-        std::string bytes, std::size_t maxResultSize = 4 * payload::kChunkBytes, std::uint64_t timeout = 3000
-    )
+    execution_contract::ExecutionAssignment Publish(std::string bytes, std::uint64_t timeout = 3000)
     {
         execution_contract::ExecutionAssignment metadata;
         metadata.selection = {m_descriptor.release, "echo.copy"};
         const auto task = GenerateUuidV4();
         metadata.binding = {task, task, GenerateUuidV4(), m_node->instanceId, m_instance};
         metadata.requestId = GenerateUuidV4();
-        metadata.maxResultSize = maxResultSize;
-        metadata.inputSize = bytes.size();
         m_node->taskTimeout = std::chrono::milliseconds(timeout);
         m_node->Publish(metadata, std::move(bytes));
         return metadata;
@@ -204,15 +211,15 @@ protected:
         contract.pluginInstanceId = assignment.binding.pluginInstanceId;
         contract.request.inputSize = bytes.size();
         contract.request.maxInputSize = m_descriptor.limits.maxInputSize;
-        contract.request.maxResultSize = assignment.maxResultSize;
+        contract.request.maxResultSize =
+            m_runtime->Advertisement().capabilities.FindOperation(assignment.selection.operation)->maxResultSize;
         contract.request.deadline = Clock::now() + 1s;
-        task::v12::TaskAssignment request;
-        protocol::v12::WriteAssignment(assignment, contract.request.deadline, &request);
+        BoundExecution execution{std::move(assignment), payload::Payload(std::move(bytes)), contract.request.deadline};
         TaskStreamSourceCallbacks callbacks;
         callbacks.complete = [completed](TaskOutcome outcome) { completed->set_value(std::move(outcome)); };
         m_sourceStreams->Invoke(
             m_channel, *task::v12::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"),
-            std::move(request), std::move(contract), payload::Payload(std::move(bytes)), std::move(callbacks)
+            std::move(execution), std::move(contract), std::move(callbacks)
         );
         return result;
     }
@@ -368,7 +375,7 @@ TEST_F(PluginTaskDeliveryTest, LostAuthorizationAndQueryErrorCannotExecuteOrAuth
 TEST_F(PluginTaskDeliveryTest, ResultConfirmationSurvivesCalculationDeadlineWithoutReexecution)
 {
     m_node->rejectReports = true;
-    Publish("complete-before-deadline", 4 * payload::kChunkBytes, 300);
+    Publish("complete-before-deadline", 300);
     auto result = m_node->result->get_future();
     Start();
     ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
@@ -407,7 +414,7 @@ TEST_F(PluginTaskDeliveryTest, ReceivedSuccessSurvivesLostAcknowledgementAndTran
         received.set_value();
         allowed.wait();
     };
-    Publish("success-before-ack", 4 * payload::kChunkBytes, 300);
+    Publish("success-before-ack", 300);
     auto result = m_node->result->get_future();
     Start();
     ASSERT_EQ(accepting.wait_for(2s), std::future_status::ready);
@@ -480,8 +487,6 @@ TEST_F(PluginTaskDeliveryTest, OrdinaryRpcWithoutBodyStreamCannotReserveOrExecut
     const auto taskId = GenerateUuidV4();
     assignment.binding = {taskId, taskId, GenerateUuidV4(), m_node->instanceId, m_instance};
     assignment.requestId = GenerateUuidV4();
-    assignment.inputSize = 6;
-    assignment.maxResultSize = 1024;
     task::v12::TaskAssignment request;
     protocol::v12::WriteAssignment(assignment, Clock::now() + 1s, &request);
     task::v12::BoundTaskResponse response;
@@ -507,21 +512,6 @@ TEST_F(PluginTaskDeliveryTest, RejectsWrongInstanceBeforeInputOrAuthorization)
     ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
     const auto outcome = result.get();
     EXPECT_EQ(outcome.Code(), ExecutionCode::kInstanceMismatch);
-    EXPECT_TRUE(outcome.WasNotStarted());
-    EXPECT_EQ(m_calls->load(), 0);
-    EXPECT_EQ(m_node->authorizations.load(), 0);
-    EXPECT_EQ(m_streams->Snapshot().receivers, 0U);
-}
-
-TEST_F(PluginTaskDeliveryTest, RejectsZeroResultBudgetBeforeInputOrAuthorization)
-{
-    m_node->invalidAssignment = true;
-    Publish("opaque");
-    auto result = m_node->result->get_future();
-    Start();
-    ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
-    const auto outcome = result.get();
-    EXPECT_EQ(outcome.Code(), ExecutionCode::kInvalidArgument);
     EXPECT_TRUE(outcome.WasNotStarted());
     EXPECT_EQ(m_calls->load(), 0);
     EXPECT_EQ(m_node->authorizations.load(), 0);
@@ -569,7 +559,7 @@ TEST_F(PluginTaskDeliveryTest, DuplicateTaskCannotBeAcceptedWhileItsExecutionIsR
 TEST_F(PluginTaskDeliveryTest, AuthorizationDenialNeverManufacturesSuccess)
 {
     m_node->denyAuthorization = true;
-    Publish("opaque", 5);
+    Publish("opaque");
     auto result = m_node->result->get_future();
     Start();
     ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
@@ -580,9 +570,10 @@ TEST_F(PluginTaskDeliveryTest, AuthorizationDenialNeverManufacturesSuccess)
     EXPECT_EQ(m_node->authorizations.load(), 1);
 }
 
-TEST_F(PluginTaskDeliveryTest, ActualResultOverBudgetIsDeliveredAsFailure)
+TEST_F(PluginTaskDeliveryTest, ActualResultBeyondFixedOperationLimitIsDeliveredAsFailure)
 {
-    Publish("opaque", 5);
+    ConfigureRuntime(5);
+    Publish("opaque");
     auto result = m_node->result->get_future();
     Start();
     ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
@@ -595,7 +586,7 @@ TEST_F(PluginTaskDeliveryTest, ActualResultOverBudgetIsDeliveredAsFailure)
 TEST_F(PluginTaskDeliveryTest, DeadlineClosesCommunicationButKeepsNonCooperativeExecutionAlive)
 {
     m_gate->blocked = true;
-    Publish("opaque", 1024, 100);
+    Publish("opaque", 100);
     auto result = m_node->result->get_future();
     Start();
     ASSERT_EQ(result.wait_for(3s), std::future_status::ready);

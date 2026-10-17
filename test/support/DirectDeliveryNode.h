@@ -175,7 +175,7 @@ public:
         contract.pluginInstanceId = metadata.binding.pluginInstanceId;
         contract.request.inputSize = body.size();
         contract.request.maxInputSize = 4 * payload::kChunkBytes;
-        contract.request.maxResultSize = metadata.maxResultSize;
+        contract.request.maxResultSize = maxResultSize;
         contract.request.deadline = taskDeadline;
         TaskStreamSourceCallbacks callbacks;
         callbacks.resultReceived = [this, beforeAck = beforeResultAcknowledgement](TaskReport report) {
@@ -209,19 +209,20 @@ public:
             callbacks.complete(TaskOutcome::Failed(ExecutionCode::kUnavailable, "测试直接交付通道失败"));
             return;
         }
-        task::v12::TaskAssignment request;
-        protocol::v12::WriteAssignment(metadata, taskDeadline, &request);
+        auto wireAssignment = metadata;
         if (invalidAssignment) {
-            request.set_max_result_size(0);
+            wireAssignment.requestId.clear();
         }
         if (wrongPluginInstance) {
-            request.mutable_binding()->set_plugin_instance_id(GenerateUuidV4());
+            wireAssignment.binding.pluginInstanceId = GenerateUuidV4();
         }
+        BoundExecution execution{std::move(wireAssignment), payload::Payload(std::move(body)), taskDeadline};
         streams->Invoke(
             std::move(channel), *task::v12::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"),
-            std::move(request), std::move(contract), payload::Payload(std::move(body)), std::move(callbacks)
+            std::move(execution), std::move(contract), std::move(callbacks)
         );
     }
+
     void ClaimExecution(
         google::protobuf::RpcController* controller, const task::v12::TaskReference* request,
         task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
@@ -265,8 +266,7 @@ public:
             EXPECT_EQ(request->expected_node_instance_id(), instanceId);
             auto status = protocol::v12::TaskReportReadStatus::kInvalid;
             const auto report = protocol::v12::ReadTaskReport(
-                request->outcome(), metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf,
-                metadata.maxResultSize, &status
+                request->outcome(), metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, &status
             );
             if (status != protocol::v12::TaskReportReadStatus::kValid || !receivedReport ||
                 !SameReport(receivedReport.value(), report)) {
@@ -336,6 +336,7 @@ public:
     std::function<void(const TaskReport&)> beforeResultAcknowledgement;
     bool invalidAssignment = false;
     std::chrono::milliseconds taskTimeout{3000};
+    std::size_t maxResultSize = 4 * payload::kChunkBytes;  ///< 测试选定操作的固定结果配置。
     bool wrongPluginInstance = false;
     bool denyAuthorization = false;
     bool dropFirstReport = false;

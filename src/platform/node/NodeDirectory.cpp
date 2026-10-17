@@ -37,8 +37,12 @@ NodeDispatchTarget NodeLease::Target() const
         return {};
     }
     return {
-        slot->m_endpoint, slot->m_instanceId, pluginSlot->m_instance.advertisement.definition,
-        pluginSlot->m_instance.instanceId, pluginSlot->m_instance.rpcEndpoint
+        slot->m_endpoint,
+        slot->m_instanceId,
+        pluginSlot->m_instance.advertisement.definition,
+        pluginSlot->m_instance.instanceId,
+        pluginSlot->m_instance.rpcEndpoint,
+        pluginSlot->m_instance.advertisement.capabilities
     };
 }
 
@@ -213,24 +217,11 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(const NodePluginReport&
 }
 
 std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
-    const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize, NodeServiceTimePoint now
-)
-{
-    return Reserve(selection, inputSize, maxResultSize, now, ResultBudgetRule::kRequireFullBudget);
-}
-std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveChildNode(
-    const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize, NodeServiceTimePoint now
-)
-{
-    return Reserve(selection, inputSize, maxResultSize, now, ResultBudgetRule::kLimitToCapability);
-}
-std::variant<NodeLease, ReserveFailure> NodeDirectory::Reserve(
-    const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize, NodeServiceTimePoint now,
-    ResultBudgetRule budgetRule
+    const PluginSelection& selection, std::size_t inputSize, NodeServiceTimePoint now
 )
 {
     const auto found = m_workersByRelease.find({selection.release.pluginId, selection.release.version});
-    if (found == m_workersByRelease.end() || maxResultSize == 0) {
+    if (found == m_workersByRelease.end()) {
         return ReserveFailure::kNotFound;
     }
     std::vector<NodeLease> candidates;
@@ -244,18 +235,7 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::Reserve(
         }
         for (const auto& plugin : worker->second.reportedInstances) {
             const auto& advertisement = plugin->m_instance.advertisement;
-            auto effectiveResultSize = maxResultSize;
-            if (budgetRule == ResultBudgetRule::kLimitToCapability) {
-                const auto& enabled = advertisement.capabilities.enabledOperations;
-                const auto capability = std::find_if(enabled.begin(), enabled.end(), [&](const auto& operation) {
-                    return operation.operation == selection.operation;
-                });
-                if (capability == enabled.end()) {
-                    continue;
-                }
-                effectiveResultSize = std::min(maxResultSize, capability->maxResultSize);
-            }
-            if (!advertisement.Supports(selection, inputSize, effectiveResultSize)) {
+            if (!advertisement.Supports(selection, inputSize)) {
                 continue;
             }
             eligible = true;
@@ -300,7 +280,7 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::Reserve(
                     }
                 }
             }
-            candidates.push_back({node, plugin, compute, effectiveResultSize});
+            candidates.push_back({node, plugin, compute});
         }
     }
     if (candidates.empty()) {
@@ -320,7 +300,7 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::Reserve(
 }
 
 NodeAdmission NodeDirectory::CheckAdmission(
-    const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize, NodeServiceTimePoint now
+    const PluginSelection& selection, std::size_t inputSize, NodeServiceTimePoint now
 ) const
 {
     auto failure = NodeAdmissionFailure::kContractNotFound;
@@ -336,7 +316,7 @@ NodeAdmission NodeDirectory::CheckAdmission(
         for (const auto& plugin : worker->second.reportedInstances) {
             const auto& advertisement = plugin->m_instance.advertisement;
             auto matched = advertisement.definition.CheckCapabilities(
-                advertisement.capabilities.enabledOperations, selection, inputSize, maxResultSize
+                advertisement.capabilities.enabledOperations, selection, inputSize
             );
             if (const auto* operation = std::get_if<const PluginOperation*>(&matched)) {
                 return **operation;
@@ -347,8 +327,8 @@ NodeAdmission NodeDirectory::CheckAdmission(
                 case PluginCapabilityFailure::kOperationDisabled:
                     failure = NodeAdmissionFailure::kOperationDisabled;
                     break;
-                case PluginCapabilityFailure::kBudgetUnsupported:
-                    failure = NodeAdmissionFailure::kBudgetUnsupported;
+                case PluginCapabilityFailure::kInputTooLarge:
+                    failure = NodeAdmissionFailure::kCapacityUnsupported;
                     break;
             }
         }

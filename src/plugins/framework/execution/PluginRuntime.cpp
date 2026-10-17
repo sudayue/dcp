@@ -45,7 +45,6 @@ struct PluginRuntime::Request
     };
     Phase phase = Phase::kPrepared;
     std::string requestId;
-    std::size_t inputSize = 0;
     PluginExecutionBudget budget;
     PluginOperationKind operationKind = PluginOperationKind::kCompute;
 
@@ -216,14 +215,15 @@ void PluginRuntime::ValidateMechanisms() const
 }
 
 std::variant<std::shared_ptr<PluginRuntime::Task>, TaskOutcome> PluginRuntime::PrepareTask(
-    execution_contract::ExecutionAssignment metadata, std::chrono::steady_clock::time_point deadline
+    execution_contract::ExecutionAssignment metadata, std::size_t inputSize,
+    std::chrono::steady_clock::time_point deadline
 )
 {
     auto rejected = std::make_shared<std::optional<TaskOutcome>>();
     auto request = std::make_shared<Request>(m_drain.Acquire(), TaskDone{[rejected](TaskOutcome result) {
                                                  rejected->emplace(std::move(result));
                                              }});
-    PrepareRequest(request, std::move(metadata), deadline);
+    PrepareRequest(request, std::move(metadata), inputSize, deadline);
     auto& rejection = *rejected;
     if (rejection) {
         return std::move(*rejection);
@@ -267,13 +267,12 @@ void PluginRuntime::Task::Execute(payload::Payload input, TaskDone done)
 }
 
 void PluginRuntime::PrepareRequest(
-    const std::shared_ptr<Request>& request, execution_contract::ExecutionAssignment metadata,
+    const std::shared_ptr<Request>& request, execution_contract::ExecutionAssignment metadata, std::size_t inputSize,
     std::chrono::steady_clock::time_point deadline
 )
 {
     request->deadline = deadline;
     request->executions = m_options.executions;
-    request->maxResultSize = metadata.maxResultSize;
     try {
         if (metadata.binding.pluginInstanceId != m_options.instanceId) {
             request->Reject(ExecutionCode::kInstanceMismatch, "Plugin 执行实例失配");
@@ -293,10 +292,12 @@ void PluginRuntime::PrepareRequest(
             request->Reject(ExecutionCode::kInvalidArgument, "操作或输入 schema 与登记合同不一致");
             return;
         }
-        if (!m_advertisement.AllowsOperation(selected.operation, metadata.inputSize, metadata.maxResultSize)) {
-            request->Reject(ExecutionCode::kUnavailable, "操作未启用或超过本实例实际字节预算");
+        const auto* capability = m_advertisement.capabilities.FindOperation(selected.operation);
+        if (!capability || inputSize > capability->maxInputSize) {
+            request->Reject(ExecutionCode::kUnavailable, "操作未启用或输入超过本实例固定容量");
             return;
         }
+        request->maxResultSize = capability->maxResultSize;
         request->outputEncoding = operation->outputEncoding;
         request->taskId = metadata.binding.taskId;
         request->rootTaskId = metadata.binding.rootTaskId;
@@ -318,14 +319,13 @@ void PluginRuntime::PrepareRequest(
                 return;
             }
         }
-        request->inputLease = m_options.admission->AcquireSession(metadata.inputSize);
+        request->inputLease = m_options.admission->AcquireSession(inputSize);
         if (!request->inputLease) {
             request->Reject(ExecutionCode::kUnavailable, "插件输入真实副本容量不足或正在停止");
             return;
         }
         PluginExecutionBudget budget;
         budget.deadline = deadline;
-        budget.maxResultSize = metadata.maxResultSize;
         budget.binding = metadata.binding;
         budget.executionLease = request->executionLease;
         budget.preparedSessionLease = request->inputLease;
@@ -333,7 +333,6 @@ void PluginRuntime::PrepareRequest(
             return (lease && lease->StopRequested()) || shutdown->Deadline() != Clock::time_point::max();
         };
         request->requestId = std::move(metadata.requestId);
-        request->inputSize = metadata.inputSize;
         request->budget = std::move(budget);
         request->operationKind = operation->kind;
     } catch (const std::exception& error) {
@@ -348,10 +347,6 @@ void PluginRuntime::DispatchInput(const std::shared_ptr<Request>& request, paylo
     try {
         auto deadline = request->deadline;
         auto budget = std::move(request->budget);
-        if (input.ByteSize() != request->inputSize) {
-            request->Reject(ExecutionCode::kInvalidArgument, "执行输入与绑定元数据的 schema 或长度不一致");
-            return;
-        }
         // 输入已完整接管并核对实际长度，才向本机节点领取一次执行权。
         const execution_contract::ExecutionReference reference{
             request->taskId, request->instanceId, request->nodeInstanceId

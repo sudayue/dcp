@@ -294,12 +294,8 @@ public:
                                      NodeDispatchTarget target, BoundExecution invocation,
                                      TaskPayloadReceiverFactory receiveResult, TaskDone done
                                  ) {
-            const auto deadline = invocation.deadline;
-            auto metadata = test::Assignment(invocation);
-            auto input = std::move(invocation.input);
             m_client.ExecuteTaskAsync(
-                target, std::move(metadata), std::move(input), deadline, *m_streams, std::move(receiveResult),
-                std::move(done)
+                target, std::move(invocation), *m_streams, std::move(receiveResult), std::move(done)
             );
         };
         m_tasks = std::make_unique<TaskCoordinator>(m_controlId, m_workers, std::move(port));
@@ -618,9 +614,9 @@ protected:
         invocation.assignment.requestId = GenerateUuidV4();
         invocation.assignment.selection.operation = "model.invoke";
         invocation.input = payload::Payload(std::move(input));
-        invocation.assignment.inputSize = invocation.input.ByteSize();
+
         invocation.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
-        invocation.assignment.maxResultSize = m_descriptor.limits.maxResultSize;
+
         return invocation;
     }
 

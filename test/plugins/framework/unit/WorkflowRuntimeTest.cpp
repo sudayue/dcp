@@ -109,9 +109,7 @@ dcp::plugin::WorkflowRuntimeOptions WithChildCalls(
              child.controlInstanceId,
              child.caller.nodeInstanceId,
              child.caller.pluginInstanceId},
-            child.request.requestId,
-            input.ByteSize(),
-            child.request.maxResultSize
+            child.request.requestId
         };
         BoundExecution invocation{std::move(assignment), std::move(input), child.request.deadline};
         return invoke(std::move(invocation), dcp::test::TaskResultAdapter(std::move(done), std::move(receive)));
@@ -202,7 +200,7 @@ TEST(WorkflowContextTest, PluginCallerPreservesRawBytesAndLeavesReleaseSelection
             outcomes.push_back(Success("result"));
             return outcomes;
         },
-        [] { return false; }, {}, {}, 8192
+        [] { return false; }, {}, {}
     );
     const auto caller = context.ForPlugin(std::string("test.raw"));
     EXPECT_TRUE(caller.Call("calculate", std::string("a\0b", 3)).IsSucceeded());
@@ -1123,31 +1121,65 @@ TEST(WorkflowRuntimeTest, CompletionTailRetainsActivityAndLogicalSession)
     EXPECT_TRUE(second.get().IsSucceeded());
 }
 
-TEST(WorkflowRuntimeTest, RejectsOversizedChildResultAndBatchInput)
+TEST(WorkflowRuntimeTest, ParentFinalResultLimitDoesNotRestrictTheChildIntermediateResult)
+{
+    dcp::plugin::WorkflowRuntimeOptions options;
+    options.maxResultSize = 128;
+    options.enabledOperations = {{"root", 1024, 2}, {"overflow", 1024, 2}};
+    options.maxBatchResultSize = 64;
+    auto files = std::make_shared<WorkflowFiles>();
+    options.files = std::shared_ptr<dcp::storage::FileStore>(files, files->store.get());
+    options.invokeTask = [](dcp::TaskStreamChildRequest child, dcp::payload::Payload,
+                            dcp::TaskPayloadReceiverFactory receive, dcp::TaskDone done) {
+        EXPECT_EQ(child.request.maxResultSize, 0U);
+        dcp::test::TaskResultAdapter(std::move(done), std::move(receive))(Success(std::string(40, 'x')));
+        return dcp::plugin::WorkflowCancellation{};
+    };
+    WorkflowRuntime runtime(
+        std::make_unique<Workflow>([](const ExecutionRequest& request, const WorkflowContext& context) {
+            if (request.operation == "overflow") {
+                return Success("bad");
+            }
+            auto intermediate = context.ForPlugin("test.workflow").Call("child", std::string{});
+            EXPECT_TRUE(intermediate.IsSucceeded()) << intermediate.message;
+            if (!intermediate.IsSucceeded()) {
+                return intermediate;
+            }
+            EXPECT_EQ(std::get<ExecutionSuccess>(intermediate.value).resultData.size(), 40U);
+            return Success("ok");
+        }),
+        std::make_shared<RuntimeActivity>(1), options
+    );
+    EXPECT_TRUE(Submit(runtime, "root").get().IsSucceeded());
+    EXPECT_EQ(Submit(runtime, "overflow").get().Code(), ExecutionCode::kExecutionFailed);
+}
+
+TEST(WorkflowRuntimeTest, RejectsChildResultBeyondBatchCapacityAndOversizedBatchInput)
 {
     dcp::plugin::WorkflowRuntimeOptions options;
     options.maxCallInputSize = 3;
+    options.maxBatchResultSize = 2;
     auto files = std::make_shared<WorkflowFiles>();
     options.files = std::shared_ptr<dcp::storage::FileStore>(files, files->store.get());
     options.invokeTask = [files](
                              dcp::TaskStreamChildRequest metadata, dcp::payload::Payload,
                              dcp::TaskPayloadReceiverFactory receive, dcp::TaskDone done
                          ) {
-        EXPECT_EQ(metadata.request.maxResultSize, 2U);
+        EXPECT_EQ(metadata.request.maxResultSize, 0U);
         dcp::payload::Payload result(std::string("123"));
         auto begun = receive(dcp::PayloadEncoding::kJson, result.ByteSize());
         const auto* failure = std::get_if<dcp::storage::FileFailure>(&begun);
         EXPECT_NE(failure, nullptr);
         EXPECT_EQ(files->store->Snapshot().usedSize, 0U);
         done(dcp::TaskOutcome::Failed(
-            ExecutionCode::kExecutionFailed, failure ? failure->message : "测试结果超出请求预算"
+            ExecutionCode::kExecutionFailed, failure ? failure->message : "测试结果超出集合容量"
         ));
         return dcp::plugin::WorkflowCancellation{};
     };
     WorkflowRuntime runtime(
         std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
             const auto caller = context.ForPlugin(std::string("test.workflow"));
-            EXPECT_EQ(caller.Call("large-result", std::string{}).Code(), ExecutionCode::kExecutionFailed);
+            EXPECT_EQ(caller.Call("large-result", std::string{}).Code(), ExecutionCode::kUnavailable);
             EXPECT_THROW(caller.Call("large-input", std::string("1234")), std::invalid_argument);
             EXPECT_THROW(caller.Call("empty", std::vector<std::string>{}, CallOptions{0}), std::invalid_argument);
             return Success("ok");
@@ -1155,7 +1187,6 @@ TEST(WorkflowRuntimeTest, RejectsOversizedChildResultAndBatchInput)
         std::make_shared<RuntimeActivity>(1), options
     );
     auto budget = Budget();
-    budget.maxResultSize = 2;
     auto result = Submit(runtime, "root", budget);
     ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
     EXPECT_TRUE(result.get().IsSucceeded());

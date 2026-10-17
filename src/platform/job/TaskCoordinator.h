@@ -19,6 +19,7 @@
 
 namespace dcp {
 struct TaskStreamChildRequest;
+struct TaskStreamContract;
 class NodeService;
 
 class TaskCoordinator final
@@ -36,6 +37,8 @@ public:
         const NodeDispatchTarget& Target() const noexcept;
         const execution_contract::ExecutionAssignment& Metadata() const noexcept;
         TaskTimePoint Deadline() const noexcept;
+        /** @brief 从所选实例固定能力及建流长度缓存建立正文合同，不继承父结果预算。 */
+        TaskStreamContract Contract() const;
         /** @brief 领取一次转发权；已完成或重复领取返回 false。 */
         bool Begin();
         /** @brief 合法回执元数据证明业务返回，完整交付及真实排空仍由各自事实确认。 */
@@ -89,7 +92,7 @@ public:
     bool WaitDrained(std::chrono::milliseconds timeout);
     /** @brief 按整代绝对期限等待；期限已过仍复核当前排空事实。 */
     bool WaitDrainedUntil(TaskTimePoint deadline);
-    /** @brief 执行节点只确认控制已绑定的精确 taskId/合同/关联和预算，不复制业务输入。 */
+    /** @brief 执行节点只确认控制已绑定的精确 taskId/合同/关联，不复制业务输入。 */
     std::optional<execution_contract::ExecutionOutcome> ConfirmTaskBinding(
         const execution_contract::ExecutionAssignment& metadata, TaskTimePoint& deadline
     ) const;

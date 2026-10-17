@@ -85,6 +85,7 @@ struct NodeDispatchTarget
     PluginDefinition descriptor{};
     std::string pluginInstanceId{};
     std::string pluginEndpoint{};
+    PluginCapabilities capabilities{};  ///< 与准确插件实例一起冻结的实际配置。
 };
 
 /** @brief 精确发布的调度预留失败原因。 */
@@ -117,13 +118,12 @@ struct NodeSnapshot
     std::vector<PluginInstanceAdvertisement> instances{};
     bool online = false;
 };
-/** @brief 精确合同查询失败；操作未启用与预算不支持分别表达，不表示当前执行槽位已满。 */
+/** @brief 精确合同查询失败；操作未启用与输入容量不支持分别表达，不表示当前执行槽位已满。 */
 enum class NodeAdmissionFailure
 {
     kContractNotFound,
     kCapacityUnsupported,
     kOperationDisabled,
-    kBudgetUnsupported,
 };
 
 /** @brief 成功返回单个实例容量配置支持的完整操作合同；查询不预留执行槽位。 */

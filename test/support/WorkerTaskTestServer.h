@@ -36,6 +36,7 @@ public:
 
         response->set_instance_id(instanceId);
         response->set_capacity(4);
+        response->set_compute_capacity(4);
     }
     void PublishTask(
         google::protobuf::RpcController* raw, const task::v12::TaskAssignment* request,
@@ -46,7 +47,7 @@ public:
         ++calls;
         auto* controller = static_cast<brpc::Controller*>(raw);
         std::string error;
-        const auto metadata = protocol::v12::ReadAssignment(*request, 16 * 1024 * 1024, error);
+        const auto metadata = protocol::v12::ReadAssignment(*request, error);
         if (!metadata) {
             controller->SetFailed(error);
             return;
@@ -70,9 +71,13 @@ public:
         contract.inputEncoding = descriptor.operations.front().inputEncoding;
         contract.outputEncoding = descriptor.operations.front().outputEncoding;
         contract.pluginInstanceId = instanceId;
-        contract.request.inputSize = metadata->inputSize;
+        contract.request.inputSize = TaskStream::ReadInputSize(*controller, descriptor.limits.maxInputSize, error);
+        if (!contract.request.inputSize) {
+            controller->SetFailed(error);
+            return;
+        }
         contract.request.maxInputSize = descriptor.limits.maxInputSize;
-        contract.request.maxResultSize = metadata->maxResultSize;
+        contract.request.maxResultSize = descriptor.limits.maxResultSize;
         contract.request.deadline =
             std::chrono::steady_clock::now() + std::chrono::milliseconds(request->remaining_timeout());
         const execution_contract::ExecutionReceipt receipt{

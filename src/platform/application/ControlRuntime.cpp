@@ -102,8 +102,7 @@ TaskExecutionPort ControlRuntime::MakeExecutionPort()
             );
         } else {
             m_nodeClient.ExecuteTaskAsync(
-                target, std::move(invocation.assignment), std::move(invocation.input), invocation.deadline, m_streams,
-                std::move(receiveResult), std::move(done)
+                target, std::move(invocation), m_streams, std::move(receiveResult), std::move(done)
             );
         }
     };

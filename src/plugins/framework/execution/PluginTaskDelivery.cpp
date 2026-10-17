@@ -378,7 +378,7 @@ void PluginTaskDelivery::ExecuteTask(
     };
     std::string error;
     const auto& definition = state->runtime.Advertisement().definition;
-    auto metadata = protocol::v12::ReadAssignment(request, definition.limits.maxInputSize, error);
+    auto metadata = protocol::v12::ReadAssignment(request, error);
     if (!metadata) {
         reject(TaskOutcome::Failed(
             ExecutionCode::kInvalidArgument, "直接交付任务合同非法：" + error, ExecutionFact::kNotStarted
@@ -387,6 +387,13 @@ void PluginTaskDelivery::ExecuteTask(
     }
     if (!controller.has_remote_stream()) {
         reject(TaskOutcome::Failed(ExecutionCode::kInvalidArgument, "任务交付缺少正文流", ExecutionFact::kNotStarted));
+        return;
+    }
+    const auto inputSize = TaskStream::ReadInputSize(controller, definition.limits.maxInputSize, error);
+    if (!inputSize) {
+        reject(
+            TaskOutcome::Failed(ExecutionCode::kInvalidArgument, "任务输入头非法：" + error, ExecutionFact::kNotStarted)
+        );
         return;
     }
     auto transfer = std::make_shared<State::Transfer>();
@@ -415,7 +422,7 @@ void PluginTaskDelivery::ExecuteTask(
     }
     try {
         const auto deadline = receivedAt + std::chrono::milliseconds(request.remaining_timeout());
-        auto prepared = state->runtime.PrepareTask(*metadata, deadline);
+        auto prepared = state->runtime.PrepareTask(*metadata, *inputSize, deadline);
         if (auto* failure = std::get_if<TaskOutcome>(&prepared)) {
             state->Closed(transfer);
             reject(std::move(*failure));
@@ -424,6 +431,8 @@ void PluginTaskDelivery::ExecuteTask(
         auto task = std::get<std::shared_ptr<PluginRuntime::Task>>(std::move(prepared));
         // Runtime 已核对发布和操作，编码直接取该不可变操作定义，不再重复执行接纳校验。
         const auto* operation = FindPluginOperation(definition.operations, metadata->selection.operation);
+        const auto* capability =
+            state->runtime.Advertisement().capabilities.FindOperation(metadata->selection.operation);
         transfer->outputEncoding = operation->outputEncoding;
         const auto remaining =
             std::chrono::duration_cast<std::chrono::milliseconds>(task->Deadline() - Clock::now()).count();
@@ -438,9 +447,9 @@ void PluginTaskDelivery::ExecuteTask(
         contract.inputEncoding = operation->inputEncoding;
         contract.outputEncoding = operation->outputEncoding;
         contract.pluginInstanceId = state->options.instanceId;
-        contract.request.inputSize = metadata->inputSize;
-        contract.request.maxInputSize = definition.limits.maxInputSize;
-        contract.request.maxResultSize = metadata->maxResultSize;
+        contract.request.inputSize = *inputSize;
+        contract.request.maxInputSize = capability->maxInputSize;
+        contract.request.maxResultSize = capability->maxResultSize;
         contract.request.deadline = task->Deadline();
         TaskStreamExecutorCallbacks callbacks;
         callbacks.resultConfirmed = [state, transfer] { state->Acknowledged(transfer); };
@@ -449,10 +458,14 @@ void PluginTaskDelivery::ExecuteTask(
         callbacks.execute = [task](TaskRequest input, TaskDone done) {
             task->Execute(std::move(input.input), std::move(done));
         };
-        auto session = state->streams->Accept(controller, std::move(contract), std::move(callbacks));
+        TaskReport rejection;
+        auto session = state->streams->Accept(controller, std::move(contract), std::move(callbacks), &rejection);
         if (!session) {
             state->Closed(transfer);
-            reject(TaskOutcome::Failed(ExecutionCode::kUnavailable, "插件输入流容量不足", ExecutionFact::kNotStarted));
+            reject(
+                {std::get<execution_contract::ExecutionFailure>(std::move(rejection.value)),
+                 std::move(rejection.message)}
+            );
             return;
         }
         response.set_remaining_timeout(static_cast<std::uint64_t>(remaining));

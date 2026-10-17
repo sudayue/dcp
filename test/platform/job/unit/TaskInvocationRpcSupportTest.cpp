@@ -38,8 +38,6 @@ protected:
         const auto rootId = GenerateUuidV4();
         assignment.binding = {rootId, rootId, m_instanceId, GenerateUuidV4(), GenerateUuidV4()};
         assignment.requestId = GenerateUuidV4();
-        assignment.inputSize = 17;
-        assignment.maxResultSize = 64;
         task::v12::TaskAssignment request;
         protocol::v12::WriteAssignment(
             assignment, std::chrono::steady_clock::now() + std::chrono::seconds(1), &request
@@ -61,22 +59,22 @@ protected:
 
 TEST_F(TaskInvocationRpcSupportTest, MissingRequiredPortRejectsConstruction)
 {
-    EXPECT_THROW(TaskInvocationRpcSupport(m_instanceId, 64, {}), std::invalid_argument);
-    EXPECT_THROW(TaskInvocationRpcSupport("invalid", 64, Authorizer()), std::invalid_argument);
-    EXPECT_THROW(TaskInvocationRpcSupport(m_instanceId, 0, Authorizer()), std::invalid_argument);
+    EXPECT_THROW(TaskInvocationRpcSupport(m_instanceId, {}), std::invalid_argument);
+    EXPECT_THROW(TaskInvocationRpcSupport("invalid", Authorizer()), std::invalid_argument);
 }
 
-TEST_F(TaskInvocationRpcSupportTest, AuthorizationPreservesShortenedDeadlineAndInputByteCount)
+TEST_F(TaskInvocationRpcSupportTest, AuthorizationPreservesTaskIdentityAndShortenedDeadline)
 {
     auto authorize = [this](
                          const execution_contract::ExecutionAssignment& metadata, auto& deadline
                      ) -> std::optional<ExecutionOutcome> {
         ++m_authorizations;
-        EXPECT_EQ(metadata.inputSize, 17U);
+        EXPECT_EQ(metadata.selection.operation, "run");
+        EXPECT_FALSE(metadata.requestId.empty());
         deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(37);
         return std::nullopt;
     };
-    TaskInvocationRpcSupport rpc(m_instanceId, 64, std::move(authorize));
+    TaskInvocationRpcSupport rpc(m_instanceId, std::move(authorize));
     const auto request = AuthorizationRequest();
     task::v12::BoundTaskResponse response;
     brpc::Controller controller;
@@ -92,11 +90,11 @@ TEST_F(TaskInvocationRpcSupportTest, AuthorizationPreservesShortenedDeadlineAndI
 
 TEST_F(TaskInvocationRpcSupportTest, InvalidAuthorizationCannotReachBusinessPort)
 {
-    TaskInvocationRpcSupport rpc(m_instanceId, 64, Authorizer());
+    TaskInvocationRpcSupport rpc(m_instanceId, Authorizer());
     const std::vector<std::function<void(task::v12::TaskAssignment&)>> changes{
         [](auto& request) { request.mutable_binding()->clear_task_id(); },
         [](auto& request) { request.mutable_binding()->set_root_task_id("invalid"); },
-        [](auto& request) { request.set_input_size(65); },
+        [](auto& request) { request.set_remaining_timeout(0); },
         [](auto& request) { request.mutable_binding()->set_control_instance_id(GenerateUuidV4()); },
     };
     for (const auto& change : changes) {
@@ -120,7 +118,7 @@ TEST_F(TaskInvocationRpcSupportTest, AuthorizationFailurePreservesBusinessReason
     auto authorize = [](const execution_contract::ExecutionAssignment&, auto&) -> std::optional<ExecutionOutcome> {
         return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "执行绑定已失效");
     };
-    TaskInvocationRpcSupport rpc(m_instanceId, 64, std::move(authorize));
+    TaskInvocationRpcSupport rpc(m_instanceId, std::move(authorize));
     const auto request = AuthorizationRequest();
     task::v12::BoundTaskResponse response;
     Completion completion;
@@ -136,7 +134,7 @@ TEST_F(TaskInvocationRpcSupportTest, AuthorizationExceptionFailsControllerAndCom
     auto authorize = [](const execution_contract::ExecutionAssignment&, auto&) -> std::optional<ExecutionOutcome> {
         throw std::runtime_error("授权端口异常");
     };
-    TaskInvocationRpcSupport rpc(m_instanceId, 64, std::move(authorize));
+    TaskInvocationRpcSupport rpc(m_instanceId, std::move(authorize));
     const auto request = AuthorizationRequest();
     task::v12::BoundTaskResponse response;
     brpc::Controller controller;

@@ -74,7 +74,8 @@ public:
      * 未提交即释放的记录报告未派发并归还资源；不自动恢复或重执行。
      */
     std::variant<std::shared_ptr<Task>, TaskOutcome> PrepareTask(
-        execution_contract::ExecutionAssignment metadata, std::chrono::steady_clock::time_point deadline
+        execution_contract::ExecutionAssignment metadata, std::size_t inputSize,
+        std::chrono::steady_clock::time_point deadline
     );
     /** @brief 接管运行机制；它们必须与 options 使用同一实例及共享账本。 */
     PluginRuntime(
@@ -97,7 +98,7 @@ public:
 private:
     void PrepareRequest(
         const std::shared_ptr<Request>& request, execution_contract::ExecutionAssignment metadata,
-        std::chrono::steady_clock::time_point deadline
+        std::size_t inputSize, std::chrono::steady_clock::time_point deadline
     );
     void DispatchInput(const std::shared_ptr<Request>& request, payload::Payload input);
     void ValidateMechanisms() const;

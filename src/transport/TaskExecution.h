@@ -15,14 +15,15 @@
 #include "infra/payload/Payload.h"
 
 namespace dcp {
-/** @brief 单次请求的关联、正文长度、预算及本地绝对期限。缺失长度与明确空正文分别表达。 */
+/** @brief 本地流上下文；输入长度缓存唯一握手头，结果上限缓存所选实例固定配置。 */
 struct TaskStreamRequest
 {
     std::string requestId;
-    /// 预期输入长度与输入/结果上限，单位字节；缺失长度不同于明确0。
+    /// 已解析握手头的长度，单位字节；缺失头不同于明确0。
     std::optional<std::size_t> inputSize;
     std::size_t maxInputSize = 64 * 1024 * 1024;
-    std::size_t maxResultSize = 64 * 1024 * 1024;
+    /// 选择前为0；绑定后为实际实例的固定成功结果上限。
+    std::size_t maxResultSize = 0;
     std::chrono::steady_clock::time_point deadline;
 };
 /** @brief 尚待选择的子调用传输上下文；业务作者不填写期限或预算。 */

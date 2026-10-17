@@ -34,7 +34,7 @@ Plugins 许可覆盖接收、Job 等待和首块准备；输入移入 Job 后归
 原始正文直接构建并移动交付，无新增业务解析或格式转换；业务期限完整接收后起算。完整结果在预算内准备，使用标准 Content-Length 返回。
 读取租约与下载许可覆盖真实发送尾部，停止仍等待实际尾部，不能以 brpc 完成回调证明下载排空。
 
-HTTP 通过 NodeService.PreparePublicRoot 在同一目录锁和时点冻结版本、选择公开合同及结果预算；
+HTTP 通过 NodeService.PreparePublicRoot 在同一目录锁和时点冻结版本、选择公开合同及根结果存储预留；
 PreparedRootCall 由 Platform 拥有，携带同一冻结映射、输入、操作与绝对期限。
 Job 预留结果空间后复核可变目录事实、接纳任务树，最后入队，不再重复 InspectRoot。JobService 直接调用同域 TaskCoordinator。
 合同查询明确返回完整操作、合同不存在或实例容量不支持；不预留槽位，也不把暂时忙碌解释为合同缺失。
@@ -46,10 +46,11 @@ Job 完成捕获保持到真实调用尾部，结果写入由 JobRegistry 直接
 TaskExecutionPort 是接管本地载荷的单个函数端口。combined 经它直接调用本机 ExecuteLocal；
 control 通过 NodeExecutionClient 的正式 PublishTask 发往节点，根/子任务都使用同一发布和完整结果机制。
 端口接收目标、BoundExecution、结果接收工厂和完成回调。BoundExecution 组合首次 Assignment、Payload 与本地期限。
-TaskTree 维护任务关联、父子关系、冻结发布、操作和期限；Coordinator 绑定记录维护目的地、长度、有效预算与资源事实。
-根执行只提交 Job 身份和正文，从已接纳记录取得合同。子任务 ReserveChildNode 在同一目录锁内冻结实例、槽位和较小预算，
-根任务 ReserveNode 保持严格预算；已有预留不会因后续目录变化扩大预算或重新选择。
-RPC v12 首次下发 TaskAssignment，完整接收后领取执行权使用 TaskReference；HTTP v4、Model ABI 和正文格式保持。
+TaskTree 维护任务关联、父子关系、冻结发布、操作和期限；Coordinator 绑定记录维护目的地、固定实例能力与资源事实，流调用缓存已解析的唯一输入头长度。
+根执行只提交 Job 身份和正文，从已接纳记录取得合同。根子任务统一 ReserveNode，在同一目录锁内按输入和执行容量冻结实例、槽位及其固定操作配置；
+结果不继承父上限，不参与实例预算筛选。平台存储及 Workflow 集合按真实字节独立接纳结果。
+RPC v12 首次下发 TaskAssignment 只含选择、绑定、关联及剩余期限；输入长度只在建流附件 PayloadHeader 中声明。
+完整接收后领取执行权使用 TaskReference；HTTP v4、Model ABI 和正文格式保持。
 流请求、已绑定合同和角色回调分别表达；控制端准备完整 TaskStreamContract，远端子代理保留
 TaskStreamChildRequest。握手按值返回合同或失败，适配器通过 BindContract 冻结合同后确认正文开放，
 不回写调用方的上下文。Source/Executor/Relay 回调组持有业务捕获至本端或两端真实关闭尾部；

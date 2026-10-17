@@ -41,6 +41,13 @@ constexpr std::int64_t kDeadlinePollMs = 20;
 // 只延续超时失败通知的通信尾部，不延长执行或成功交付期限；外部 Close 可立即结束。
 constexpr auto kFailureDrainGrace = std::chrono::milliseconds(50);
 
+void WriteInputHeader(brpc::Controller& controller, std::size_t size)
+{
+    Frame header;
+    header.mutable_input()->set_length(size);
+    controller.request_attachment().clear();
+    controller.request_attachment().append(header.SerializeAsString());
+}
 void Deliver(TaskDone done, TaskOutcome outcome) noexcept
 {
     if (!done) {
@@ -65,9 +72,8 @@ void Deliver(const TaskReportDone& done, TaskReport report) noexcept
 }
 void ValidateRequest(const TaskStreamRequest& request, Clock::time_point now)
 {
-    if (request.requestId.empty() || request.requestId.size() > 128 || request.maxInputSize == 0 ||
-        request.maxResultSize == 0) {
-        throw std::invalid_argument("流式调用的关联、正文长度或预算无效");
+    if (request.requestId.empty() || request.requestId.size() > 128 || request.maxInputSize == 0) {
+        throw std::invalid_argument("流式调用的关联或输入接收上限无效");
     }
     if (request.deadline > now + std::chrono::milliseconds(std::numeric_limits<int>::max())) {
         throw std::invalid_argument("流式调用期限超过通信支持范围");
@@ -76,7 +82,8 @@ void ValidateRequest(const TaskStreamRequest& request, Clock::time_point now)
 void ValidateContract(const TaskStreamContract& contract, Clock::time_point now)
 {
     ValidateRequest(contract.request, now);
-    if (ValidatePluginRelease(contract.selection.release) || !IsValidIdentifier(contract.selection.operation) ||
+    if (contract.request.maxResultSize == 0 || !contract.request.inputSize ||
+        ValidatePluginRelease(contract.selection.release) || !IsValidIdentifier(contract.selection.operation) ||
         ValidatePayloadEncoding(contract.inputEncoding) || ValidatePayloadEncoding(contract.outputEncoding) ||
         !IsValidUuid(contract.pluginInstanceId)) {
         throw std::invalid_argument("流式调用的绑定发布、编码或插件实例无效");
@@ -151,6 +158,7 @@ public:
     }
     bool IsBound() const { return std::holds_alternative<TaskStreamContract>(*Snapshot()); }
     TaskStreamContract Bound() const { return std::get<TaskStreamContract>(*Snapshot()); }
+    Value Copy() const { return *Snapshot(); }
     void Validate(Clock::time_point now) const
     {
         const auto value = Snapshot();
@@ -173,13 +181,10 @@ public:
             return SameContract(*current, bound);
         }
         const auto& child = std::get<TaskStreamChildRequest>(*value);
-        auto request = bound.request;
-        request.deadline = child.request.deadline;
-        request.maxResultSize = child.request.maxResultSize;
-        if (!SameRequest(child.request, request) || bound.request.deadline > child.request.deadline ||
-            bound.request.maxResultSize > child.request.maxResultSize ||
-            (child.operation.pluginId != bound.selection.release.pluginId ||
-             child.operation.operation != bound.selection.operation)) {
+        if (bound.request.requestId != child.request.requestId || bound.request.inputSize != child.request.inputSize ||
+            bound.request.deadline > child.request.deadline ||
+            child.operation.pluginId != bound.selection.release.pluginId ||
+            child.operation.operation != bound.selection.operation) {
             return false;
         }
         std::atomic_store(&m_value, std::make_shared<const Value>(std::move(bound)));
@@ -708,7 +713,7 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
         Close();
     }
 
-    std::optional<ExecutionFailure> ReceiveHeader(const task::v12::PayloadHeader& header)
+    std::optional<ExecutionFailure> BeginReceive(std::uint64_t length)
     {
         PayloadEncoding expected;
         {
@@ -722,16 +727,16 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
         const auto schema = expected;
         const auto request = contract.Request();
         const auto limit = IsClient() ? request.maxResultSize : request.maxInputSize;
-        if (ValidatePayloadEncoding(schema) || header.length() > limit ||
-            (!IsClient() && request.inputSize && header.length() != *request.inputSize)) {
-            throw std::invalid_argument("载荷头的 schema、真实长度或摘要无效");
+        // 输入长度已在建流 RPC 边界解析；只有线上新到达的结果头需要校验长度。
+        if (IsClient() && (length > limit || length > std::numeric_limits<std::size_t>::max())) {
+            throw std::invalid_argument("结果头超过实例固定上限");
         }
         // 快照覆盖可重入的准入及接收工厂，真实关闭不清空正在使用的函数对象。
         CallbackTail tail(*this);
         const auto* executor = tail.Executor();
         const auto* source = tail.Source();
         if (executor && executor->admitInput) {
-            if (auto rejection = executor->admitInput(static_cast<std::size_t>(header.length()))) {
+            if (auto rejection = executor->admitInput(static_cast<std::size_t>(length))) {
                 return rejection;
             }
         }
@@ -744,11 +749,10 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             permit = std::make_shared<ReceivePermit>(state);
             ++state->receivers;
         }
-        auto started = (source && source->receiveResult)
-                           ? source->receiveResult(std::move(schema), static_cast<std::size_t>(header.length()))
-                           : payload::PayloadReceiver::Begin(
-                                 static_cast<std::size_t>(header.length()), limit, *state->options.files
-                             );
+        auto started =
+            (source && source->receiveResult)
+                ? source->receiveResult(std::move(schema), static_cast<std::size_t>(length))
+                : payload::PayloadReceiver::Begin(static_cast<std::size_t>(length), limit, *state->options.files);
         if (const auto* failure = std::get_if<storage::FileFailure>(&started)) {
             const auto code = failure->code == storage::FileCode::kCapacity ? ExecutionCode::kUnavailable
                                                                             : ExecutionCode::kExecutionFailed;
@@ -784,27 +788,6 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
         return std::get<payload::Payload>(std::move(result));
     }
 
-    void RejectInput(ExecutionFailure failure)
-    {
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            std::get<ServerCall>(call).RejectInput();
-        }
-        auto frame = Control();
-        // 输入发送端可能仍有有限正文在途；等对端收到拒绝后关闭，避免覆盖明确的业务错误。
-        failure.fact = ExecutionFact::kNotStarted;
-        TaskOutcome rejected{std::move(failure), "流输入准入拒绝"};
-        const auto report = Metadata(rejected);
-        protocol::v12::WriteTaskReport(
-            contract.Request().requestId, contract.Selection(), contract.OutputEncoding(), {}, report,
-            frame.mutable_outcome()
-        );
-        ObserveResult(report);
-        if (!WriteControl(frame)) {
-            Fail("输入拒绝通知写出失败");
-        }
-    }
-
     void Send(TaskOutcome outcome)
     {
         CallbackTail tail(*this);
@@ -831,7 +814,7 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             }
             auto& success = std::get<TaskSuccess>(outcome.value);
             if (success.result.ByteSize() > contract.Request().maxResultSize) {
-                Fail("结果超过单次预算", ExecutionCode::kExecutionFailed);
+                Fail("结果超过实例固定上限", ExecutionCode::kExecutionFailed);
                 return;
             }
             ObserveResult(report);
@@ -900,12 +883,12 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
                 ++state->senders;
                 sender = true;
             }
-            auto header = Control();
-            auto* body = IsClient() ? header.mutable_input() : header.mutable_result();
-
-            body->set_length(output->payload.ByteSize());
-            if (!WriteControl(header)) {
-                throw std::runtime_error("发送载荷头失败");
+            if (!IsClient()) {
+                auto header = Control();
+                header.mutable_result()->set_length(output->payload.ByteSize());
+                if (!WriteControl(header)) {
+                    throw std::runtime_error("发送结果头失败");
+                }
             }
             std::vector<char> buffer(std::min(payload::kChunkBytes, output->payload.ByteSize()));
             std::size_t offset = 0;
@@ -1034,15 +1017,11 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
         if (!frame.ParseFromString(bytes)) {
             throw std::invalid_argument("流控制帧的版本或调用关联不匹配");
         }
-        if ((!IsClient() && frame.has_input()) || (IsClient() && frame.has_result())) {
-            if (auto rejected = ReceiveHeader(!IsClient() ? frame.input() : frame.result())) {
-                if (IsClient()) {
-                    auto message = rejected->diagnostics;
-                    Complete({std::move(*rejected), std::move(message)});
-                    Close();
-                } else {
-                    RejectInput(std::move(*rejected));
-                }
+        if (IsClient() && frame.has_result()) {
+            if (auto rejected = BeginReceive(frame.result().length())) {
+                auto message = rejected->diagnostics;
+                Complete({std::move(*rejected), std::move(message)});
+                Close();
             }
             return;
         }
@@ -1103,8 +1082,7 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             const auto& encoded = frame.outcome();
             auto reportStatus = protocol::v12::TaskReportReadStatus::kInvalid;
             auto metadata = protocol::v12::ReadTaskReport(
-                encoded, contract.Request().requestId, contract.Selection(), selectedOutput,
-                contract.Request().maxResultSize, &reportStatus
+                encoded, contract.Request().requestId, contract.Selection(), selectedOutput, &reportStatus
             );
             if (!metadata.IsSucceeded()) {
                 metadata = ClassifyFailure(std::move(metadata));
@@ -1293,6 +1271,7 @@ std::shared_ptr<TaskStream::Session> TaskStream::Create(
     TaskStreamSourceCallbacks callbacks
 )
 {
+    contract.request.inputSize = input.ByteSize();
     auto snapshot =
         std::make_shared<const RoleCallbacks>(std::in_place_type<TaskStreamSourceCallbacks>, std::move(callbacks));
     return CreateClient(controller, std::move(contract), std::move(input), std::move(snapshot));
@@ -1309,11 +1288,11 @@ std::shared_ptr<TaskStream::Session> TaskStream::CreateClient(
         throw std::invalid_argument("流式来源缺少完成责任");
     }
     const auto request = contract.Request();
-    if (input.ByteSize() > request.maxInputSize || (request.inputSize && *request.inputSize != input.ByteSize()) ||
-        Clock::now() >= request.deadline) {
+    if (input.ByteSize() > request.maxInputSize || Clock::now() >= request.deadline) {
         const auto code = Clock::now() >= request.deadline ? ExecutionCode::kTimeout : ExecutionCode::kInvalidArgument;
         Deliver(
-            callbacks.complete, TaskOutcome::Failed(code, "输入长度、预算或本跳期限无效", ExecutionFact::kNotStarted)
+            callbacks.complete,
+            TaskOutcome::Failed(code, "输入长度超过接收上限或本跳期限已到", ExecutionFact::kNotStarted)
         );
         return {};
     }
@@ -1325,6 +1304,11 @@ std::shared_ptr<TaskStream::Session> TaskStream::CreateClient(
         );
         Session::Impl::CallbackTail tail(*impl);
         failureComplete = {};
+        const auto inputSize = request.inputSize;
+        if (!inputSize.has_value()) {
+            throw std::invalid_argument("来源流缺少输入长度缓存");
+        }
+        WriteInputHeader(controller, *inputSize);
         if (!impl->Attach(controller, attachment)) {
             return {};
         }
@@ -1341,33 +1325,7 @@ std::shared_ptr<TaskStream::Session> TaskStream::CreateClient(
         return {};
     }
 }
-std::shared_ptr<TaskStream::Session> TaskStream::Invoke(
-    std::shared_ptr<brpc::Channel> channel, const google::protobuf::MethodDescriptor& method,
-    task::v12::TaskAssignment request, TaskStreamContract contract, payload::Payload input,
-    TaskStreamSourceCallbacks callbacks, std::function<TaskOutcome(int, std::string)> handshakeFailure
-)
-{
-    return InvokeOwned(
-        std::move(channel), method, std::make_unique<task::v12::TaskAssignment>(std::move(request)),
-        std::move(contract), std::move(input), std::move(callbacks), std::move(handshakeFailure)
-    );
-}
-std::shared_ptr<TaskStream::Session> TaskStream::Invoke(
-    std::shared_ptr<brpc::Channel> channel, const google::protobuf::MethodDescriptor& method,
-    workflow::v12::ChildTaskHeader request, TaskStreamChildRequest child, payload::Payload input,
-    TaskStreamSourceCallbacks callbacks, std::function<TaskOutcome(int, std::string)> handshakeFailure
-)
-{
-    return InvokeOwned(
-        std::move(channel), method, std::make_unique<workflow::v12::ChildTaskHeader>(std::move(request)),
-        std::move(child), std::move(input), std::move(callbacks), std::move(handshakeFailure)
-    );
-}
-std::shared_ptr<TaskStream::Session> TaskStream::InvokeOwned(
-    std::shared_ptr<brpc::Channel> channel, const google::protobuf::MethodDescriptor& method,
-    std::unique_ptr<google::protobuf::Message> request, StreamContract::Value contractValue, payload::Payload input,
-    TaskStreamSourceCallbacks callbacks, std::function<TaskOutcome(int, std::string)> handshakeFailure
-)
+struct TaskStream::Handshake
 {
     struct HandshakePermit
     {
@@ -1390,105 +1348,160 @@ std::shared_ptr<TaskStream::Session> TaskStream::InvokeOwned(
         std::shared_ptr<State> state;
         std::uint64_t key;
     };
-    struct Handshake
+
+    explicit Handshake(StreamContract::Value value)
+        : contract(std::move(value))
     {
-        explicit Handshake(StreamContract::Value value)
-            : contract(std::move(value))
+    }
+    // 逆序析构先释放消息、Channel、政策和角色快照，最后归还真实握手计数。
+    std::unique_ptr<HandshakePermit> rpcTail;
+    const google::protobuf::MethodDescriptor* method = nullptr;
+    std::shared_ptr<const Session::Impl::RoleCallbacks> callbackTail;
+    std::shared_ptr<brpc::Channel> channel;
+    brpc::Controller controller;
+    std::unique_ptr<google::protobuf::Message> request;
+    std::unique_ptr<google::protobuf::Message> response;
+    StreamContract contract;
+    std::function<TaskOutcome(int, std::string)> handshakeFailure;
+    std::shared_ptr<Session> session;
+    Clock::time_point startedAt;
+    std::uint64_t requestedTimeout = 0;
+    void Finish()
+    {
+        struct FinishTail
         {
-        }
-        // 逆序析构先释放消息、Channel、政策和角色快照，最后归还真实握手计数。
-        std::unique_ptr<HandshakePermit> rpcTail;
-        std::shared_ptr<const Session::Impl::RoleCallbacks> callbackTail;
-        std::shared_ptr<brpc::Channel> channel;
-        brpc::Controller controller;
-        std::unique_ptr<google::protobuf::Message> request;
-        std::unique_ptr<google::protobuf::Message> response;
-        StreamContract contract;
-        std::function<TaskOutcome(int, std::string)> handshakeFailure;
-        std::shared_ptr<Session> session;
-        Clock::time_point startedAt;
-        std::uint64_t requestedTimeout = 0;
-        void Finish()
-        {
-            struct FinishTail
+            std::shared_ptr<Session> session;
+            ~FinishTail()
             {
-                std::shared_ptr<Session> session;
-                ~FinishTail()
-                {
-                    std::lock_guard<std::mutex> lock(session->m_impl->mutex);
-                    std::get<Session::Impl::ClientCall>(session->m_impl->call).FinishHandshake();
-                }
-            } finishTail{session};
-            if (controller.Failed()) {
-                if (Clock::now() >= contract.Request().deadline) {
-                    session->RejectHandshake(TaskOutcome::Failed(ExecutionCode::kTimeout, "任务流握手超过冻结期限"));
-                } else if (handshakeFailure) {
-                    session->RejectHandshake(handshakeFailure(controller.ErrorCode(), controller.ErrorText()));
-                } else {
-                    session->FailHandshake("任务流握手 RPC 失败：" + controller.ErrorText());
-                }
-                return;
+                std::lock_guard<std::mutex> lock(session->m_impl->mutex);
+                std::get<Session::Impl::ClientCall>(session->m_impl->call).FinishHandshake();
             }
-            const execution::v12::ExecutionError* error = nullptr;
-            const workflow::v12::SelectedOperation* selected = nullptr;
-            std::uint64_t remaining = 0;
-            if (const auto* child = dynamic_cast<const workflow::v12::ChildTaskResponse*>(response.get())) {
-                if (child->has_error()) {
-                    error = &child->error();
-                } else if (child->has_selected()) {
-                    selected = &child->selected();
-                    remaining = selected->remaining_timeout();
-                }
+        } finishTail{session};
+        if (controller.Failed()) {
+            if (Clock::now() >= contract.Request().deadline) {
+                session->RejectHandshake(TaskOutcome::Failed(ExecutionCode::kTimeout, "任务流握手超过冻结期限"));
+            } else if (handshakeFailure) {
+                session->RejectHandshake(handshakeFailure(controller.ErrorCode(), controller.ErrorText()));
             } else {
-                const auto& bound = static_cast<const task::v12::BoundTaskResponse&>(*response);
-                if (bound.has_error()) {
-                    error = &bound.error();
-                } else if (bound.has_remaining_timeout()) {
-                    remaining = bound.remaining_timeout();
-                }
+                session->FailHandshake("任务流握手 RPC 失败：" + controller.ErrorText());
             }
-            if (error) {
-                ExecutionFailure failure;
-                std::string message;
-                if (!protocol::v12::ReadExecutionError(*error, failure, message)) {
-                    session->FailHandshake("任务流握手返回非法错误");
-                    return;
-                }
-                session->RejectHandshake({std::move(failure), std::move(message)});
-                return;
-            }
-            if (remaining == 0 || remaining > requestedTimeout ||
-                remaining > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
-                session->FailHandshake("握手缺少有效的剩余期限或扩大了原预算");
-                return;
-            }
-            auto bound = selected ? TaskStreamContract{} : contract.Bound();
-            if (selected) {
-                const auto inputEncoding = protocol::v12::ReadPayloadEncoding(selected->input_encoding());
-                const auto outputEncoding = protocol::v12::ReadPayloadEncoding(selected->output_encoding());
-                if (!inputEncoding || !outputEncoding || selected->max_result_size() == 0 ||
-                    selected->max_result_size() > contract.Request().maxResultSize) {
-                    session->FailHandshake("子调用握手编码无效或结果预算扩大");
-                    return;
-                }
-                bound.request = contract.Request();
-                bound.request.maxResultSize = static_cast<std::size_t>(selected->max_result_size());
-                bound.request.deadline =
-                    std::min(bound.request.deadline, startedAt + std::chrono::milliseconds(remaining));
-                bound.selection = {
-                    {selected->target().plugin_id(), selected->target().exact_version()}, selected->target().operation()
-                };
-                bound.inputEncoding = *inputEncoding;
-                bound.outputEncoding = *outputEncoding;
-                bound.pluginInstanceId = selected->plugin_instance_id();
-            }
-            if (!session->BindContract(std::move(bound))) {
-                session->FailHandshake("握手合同与原请求或流阶段不一致");
-                return;
-            }
-            session->StartInput();
+            return;
         }
-    };
+        const execution::v12::ExecutionError* error = nullptr;
+        const workflow::v12::SelectedOperation* selected = nullptr;
+        std::uint64_t remaining = 0;
+        if (const auto* child = dynamic_cast<const workflow::v12::ChildTaskResponse*>(response.get())) {
+            if (child->has_error()) {
+                error = &child->error();
+            } else if (child->has_selected()) {
+                selected = &child->selected();
+                remaining = selected->remaining_timeout();
+            }
+        } else {
+            const auto& bound = static_cast<const task::v12::BoundTaskResponse&>(*response);
+            if (bound.has_error()) {
+                error = &bound.error();
+            } else if (bound.has_remaining_timeout()) {
+                remaining = bound.remaining_timeout();
+            }
+        }
+        if (error) {
+            ExecutionFailure failure;
+            std::string message;
+            if (!protocol::v12::ReadExecutionError(*error, failure, message)) {
+                session->FailHandshake("任务流握手返回非法错误");
+                return;
+            }
+            session->RejectHandshake({std::move(failure), std::move(message)});
+            return;
+        }
+        if (remaining == 0 || remaining > requestedTimeout ||
+            remaining > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+            session->FailHandshake("握手缺少有效剩余期限或延长了原期限");
+            return;
+        }
+        auto bound = selected ? TaskStreamContract{} : contract.Bound();
+        if (selected) {
+            const auto inputEncoding = protocol::v12::ReadPayloadEncoding(selected->input_encoding());
+            const auto outputEncoding = protocol::v12::ReadPayloadEncoding(selected->output_encoding());
+            if (!inputEncoding || !outputEncoding || selected->max_result_size() == 0 ||
+                selected->max_result_size() > std::numeric_limits<std::size_t>::max()) {
+                session->FailHandshake("子调用握手编码或实例固定结果上限无效");
+                return;
+            }
+            bound.request = contract.Request();
+            bound.request.maxResultSize = static_cast<std::size_t>(selected->max_result_size());
+            bound.request.deadline = std::min(bound.request.deadline, startedAt + std::chrono::milliseconds(remaining));
+            bound.selection = {
+                {selected->target().plugin_id(), selected->target().exact_version()}, selected->target().operation()
+            };
+            bound.inputEncoding = *inputEncoding;
+            bound.outputEncoding = *outputEncoding;
+            bound.pluginInstanceId = selected->plugin_instance_id();
+        }
+        if (!session->BindContract(std::move(bound))) {
+            session->FailHandshake("握手合同与原请求或流阶段不一致");
+            return;
+        }
+        session->StartInput();
+    }
+};
+
+std::optional<std::size_t> TaskStream::ReadInputSize(
+    const brpc::Controller& controller, std::size_t maxInputSize, std::string& error
+)
+{
+    const auto& attachment = controller.request_attachment();
+    Frame header;
+    if (attachment.empty() || attachment.size() > kMaxControlBytes || !header.ParseFromString(attachment.to_string()) ||
+        !header.has_input() || header.input().length() > maxInputSize ||
+        header.input().length() > std::numeric_limits<std::size_t>::max()) {
+        error = "建流请求缺少合法输入头或正文长度超过接收上限";
+        return std::nullopt;
+    }
+    error.clear();
+    return static_cast<std::size_t>(header.input().length());
+}
+
+std::shared_ptr<TaskStream::Session> TaskStream::Invoke(
+    std::shared_ptr<brpc::Channel> channel, const google::protobuf::MethodDescriptor& method, BoundExecution execution,
+    TaskStreamContract contract, TaskStreamSourceCallbacks callbacks
+)
+{
+    contract.request.inputSize = execution.input.ByteSize();
+    auto handshake = std::make_shared<Handshake>(std::move(contract));
+    handshake->channel = std::move(channel);
+    handshake->method = &method;
+    auto request = std::make_unique<task::v12::TaskAssignment>();
+    protocol::v12::WriteAssignment(execution.assignment, execution.deadline, request.get());
+    handshake->request = std::move(request);
+    return InvokeOwned(std::move(handshake), std::move(execution.input), std::move(callbacks));
+}
+std::shared_ptr<TaskStream::Session> TaskStream::Invoke(
+    std::shared_ptr<brpc::Channel> channel, const google::protobuf::MethodDescriptor& method,
+    workflow::v12::ChildTaskHeader request, payload::Payload input, TaskStreamSourceCallbacks callbacks
+)
+{
+    std::string error;
+    auto child = protocol::v12::ReadChildMetadata(request, Clock::now(), error);
+    if (!child) {
+        Deliver(
+            callbacks.complete,
+            TaskOutcome::Failed(ExecutionCode::kInvalidArgument, std::move(error), ExecutionFact::kNotStarted)
+        );
+        return {};
+    }
+    child->request.inputSize = input.ByteSize();
+    auto handshake = std::make_shared<Handshake>(std::move(*child));
+    handshake->channel = std::move(channel);
+    handshake->method = &method;
+    handshake->request = std::make_unique<workflow::v12::ChildTaskHeader>(std::move(request));
+    return InvokeOwned(std::move(handshake), std::move(input), std::move(callbacks));
+}
+std::shared_ptr<TaskStream::Session> TaskStream::InvokeOwned(
+    std::shared_ptr<Handshake> handshake, payload::Payload input, TaskStreamSourceCallbacks callbacks
+)
+{
     struct Completion final : google::protobuf::Closure
     {
         explicit Completion(std::shared_ptr<Handshake> handshake)
@@ -1507,25 +1520,22 @@ std::shared_ptr<TaskStream::Session> TaskStream::InvokeOwned(
         std::shared_ptr<Handshake> handshake;
     };
     auto failureComplete = callbacks.complete;
-    std::shared_ptr<Handshake> handshake;
     try {
+        auto contractValue = handshake->contract.Copy();
+        const auto& method = *handshake->method;
         const bool child = std::holds_alternative<TaskStreamChildRequest>(contractValue);
         const auto* inputType =
             child ? workflow::v12::ChildTaskHeader::descriptor() : task::v12::TaskAssignment::descriptor();
         const auto* responseType =
             child ? workflow::v12::ChildTaskResponse::descriptor() : task::v12::BoundTaskResponse::descriptor();
-        if (!channel || !request || request->GetDescriptor() != inputType || method.input_type() != inputType ||
-            method.output_type() != responseType ||
+        if (!handshake->channel || !handshake->request || handshake->request->GetDescriptor() != inputType ||
+            method.input_type() != inputType || method.output_type() != responseType ||
             (!child && method.full_name() != "dcp.node.v12.NodeExecutionService.PublishTask" &&
              method.full_name() != "dcp.task.v12.PluginExecutionService.ExecuteTask") ||
             (child && method.full_name() != "dcp.workflow.v12.WorkflowService.InvokeChildStream")) {
             throw std::invalid_argument("任务流握手 Channel、方法或消息合同无效");
         }
-        handshake = std::make_shared<Handshake>(contractValue);
-        handshake->contract.Validate(Clock::now());
-        handshake->rpcTail = std::make_unique<HandshakePermit>(m_state, handshake->controller.call_id());
-        handshake->channel = std::move(channel);
-        handshake->request = std::move(request);
+        handshake->rpcTail = std::make_unique<Handshake::HandshakePermit>(m_state, handshake->controller.call_id());
         if (child) {
             handshake->response = std::make_unique<workflow::v12::ChildTaskResponse>();
             handshake->requestedTimeout =
@@ -1535,7 +1545,7 @@ std::shared_ptr<TaskStream::Session> TaskStream::InvokeOwned(
             handshake->requestedTimeout =
                 static_cast<const task::v12::TaskAssignment&>(*handshake->request).remaining_timeout();
         }
-        handshake->handshakeFailure = std::move(handshakeFailure);
+        handshake->handshakeFailure = std::exchange(callbacks.handshakeFailure, {});
         handshake->startedAt = Clock::now();
         const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
                                    handshake->contract.Request().deadline - handshake->startedAt
@@ -1579,25 +1589,54 @@ std::shared_ptr<TaskStream::Session> TaskStream::InvokeOwned(
     return {};
 }
 std::shared_ptr<TaskStream::Session> TaskStream::Accept(
-    brpc::Controller& controller, TaskStreamContract contract, TaskStreamExecutorCallbacks callbacks
+    brpc::Controller& controller, TaskStreamContract contract, TaskStreamExecutorCallbacks callbacks,
+    TaskReport* rejection
 )
 {
-    return CreateExecutor(controller, std::move(contract), std::move(callbacks), StreamAttachment::kAccept);
+    return CreateExecutor(controller, std::move(contract), std::move(callbacks), StreamAttachment::kAccept, rejection);
 }
 std::shared_ptr<TaskStream::Session> TaskStream::CreateExecutor(
     brpc::Controller& controller, TaskStreamContract contract, TaskStreamExecutorCallbacks callbacks,
-    StreamAttachment attachment
+    StreamAttachment attachment, TaskReport* rejection
 )
 {
     ValidateContract(contract, Clock::now());
     if (!callbacks.execute) {
         throw std::invalid_argument("执行流缺少完整输入的执行责任");
     }
+    if (rejection) {
+        *rejection = TaskReport::Failed(ExecutionCode::kUnavailable, "执行流容量不足或建立失败");
+        rejection->ConfirmNotStarted();
+    }
     if (Clock::now() >= contract.request.deadline) {
+        if (rejection) {
+            *rejection = TaskReport::Failed(ExecutionCode::kTimeout, "执行流接纳时期限已到");
+            rejection->ConfirmNotStarted();
+        }
         return {};
     }
     auto impl = std::make_shared<Session::Impl>(m_state, std::move(contract), std::move(callbacks));
     Session::Impl::CallbackTail tail(*impl);
+    try {
+        const auto inputSize = impl->contract.Request().inputSize;
+        if (!inputSize.has_value()) {
+            throw std::invalid_argument("执行流缺少输入长度缓存");
+        }
+        if (auto failure = impl->BeginReceive(*inputSize)) {
+            if (rejection) {
+                failure->fact = ExecutionFact::kNotStarted;
+                *rejection = {std::move(*failure), "流输入准入拒绝"};
+            }
+            return {};
+        }
+    } catch (const std::exception& error) {
+        if (rejection) {
+            *rejection =
+                TaskReport::Failed(ExecutionCode::kTransportFailure, "流接收失败：" + std::string(error.what()));
+            rejection->ConfirmNotStarted();
+        }
+        return {};
+    }
     if (!impl->Attach(controller, attachment)) {
         return {};
     }
@@ -1784,7 +1823,6 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
     };
     enum class InputPhase
     {
-        kAwaitHeader,
         kReceiving,
         kSent,
         kAccepted
@@ -1968,8 +2006,7 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
         }
         auto readStatus = protocol::v12::TaskReportReadStatus::kInvalid;
         auto failed = protocol::v12::ReadTaskReport(
-            frame.outcome(), contract.Request().requestId, contract.Selection(), contract.OutputEncoding(), 0,
-            &readStatus
+            frame.outcome(), contract.Request().requestId, contract.Selection(), contract.OutputEncoding(), &readStatus
         );
         if (readStatus != protocol::v12::TaskReportReadStatus::kValid) {
             throw std::invalid_argument("下游失败报告非法，不能改写成可确认终态");
@@ -1996,14 +2033,14 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
         if (phase != Phase::kForwarding || Clock::now() >= request.deadline) {
             throw std::invalid_argument("中转会话已经关闭或过期");
         }
-        if (!request.inputSize) {
-            throw std::invalid_argument("中转输入缺少冻结长度");
+        const auto inputSize = request.inputSize;
+        if (!inputSize.has_value()) {
+            throw std::invalid_argument("中转缺少输入长度缓存");
         }
-        const auto inputSize = request.inputSize.value();
         if (tag == kDataTag) {
             const auto bytes = packet.size() - 1;
             if (side == Side::kUpstream) {
-                if (inputPhase != InputPhase::kReceiving || bytes > inputSize - inputReceived) {
+                if (inputPhase != InputPhase::kReceiving || bytes > *inputSize - inputReceived) {
                     throw std::invalid_argument("输入块超出已声明阶段或长度");
                 }
                 inputReceived += bytes;
@@ -2025,15 +2062,8 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
             throw std::invalid_argument("控制帧版本或关联不匹配");
         }
         if (side == Side::kUpstream) {
-            if (frame.has_input()) {
-                const auto schema = contract.InputEncoding();
-                if (inputPhase != InputPhase::kAwaitHeader || ValidatePayloadEncoding(schema) ||
-                    frame.input().length() != inputSize) {
-                    throw std::invalid_argument("输入头与冻结合同不符或重复");
-                }
-                inputPhase = InputPhase::kReceiving;
-            } else if (frame.has_input_finished() && frame.input_finished()) {
-                if (inputPhase != InputPhase::kReceiving || inputReceived != inputSize) {
+            if (frame.has_input_finished() && frame.input_finished()) {
+                if (inputPhase != InputPhase::kReceiving || inputReceived != *inputSize) {
                     throw std::invalid_argument("输入尚未完整传递");
                 }
                 inputPhase = InputPhase::kSent;
@@ -2052,11 +2082,9 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
             }
             inputPhase = InputPhase::kAccepted;
         } else if (frame.has_result()) {
-            const auto schema = contract.OutputEncoding();
             if (inputPhase != InputPhase::kAccepted || !std::holds_alternative<std::monostate>(result) ||
-                ValidatePayloadEncoding(schema) || schema != contract.OutputEncoding() ||
-                frame.result().length() > contract.Request().maxResultSize) {
-                throw std::invalid_argument("结果头与阶段、schema 或预算不符");
+                frame.result().length() > request.maxResultSize) {
+                throw std::invalid_argument("结果头与阶段或实例固定上限不符");
             }
             result = ResultTransfer{static_cast<std::size_t>(frame.result().length())};
         } else if (frame.has_outcome()) {
@@ -2064,7 +2092,7 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
             auto reportStatus = protocol::v12::TaskReportReadStatus::kInvalid;
             auto metadata = protocol::v12::ReadTaskReport(
                 frame.outcome(), contract.Request().requestId, contract.Selection(), contract.OutputEncoding(),
-                contract.Request().maxResultSize, &reportStatus
+                &reportStatus
             );
             if (reportStatus != protocol::v12::TaskReportReadStatus::kValid) {
                 throw std::invalid_argument("下游交付报告非法，不能确认完整交付");
@@ -2220,8 +2248,7 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
             std::lock_guard<bthread::Mutex> lock(mutex);
             reported = delivery == Delivery::kReported;
             if (!reported) {
-                if (phase == Phase::kForwarding && inputPhase != InputPhase::kAwaitHeader &&
-                    upstream.connection == Connection::kOpen) {
+                if (phase == Phase::kForwarding && upstream.connection == Connection::kOpen) {
                     responseStream = upstream.stream;
                 }
             }
@@ -2335,7 +2362,7 @@ struct TaskRelay::Session::Impl : std::enable_shared_from_this<Impl>
     std::uint64_t registrationId = 0;
     bthread::Mutex mutex;
     Phase phase = Phase::kHandshaking;
-    InputPhase inputPhase = InputPhase::kAwaitHeader;
+    InputPhase inputPhase = InputPhase::kReceiving;
     std::size_t inputReceived = 0;
     std::variant<std::monostate, ResultTransfer, TaskReport> result;
     Delivery delivery = Delivery::kWaiting;
@@ -2380,7 +2407,7 @@ std::shared_ptr<TaskRelay::Session> TaskRelay::AcceptCall(
         throw std::invalid_argument("中转流缺少完成责任");
     }
     const auto request = contract.Request();
-    if (!request.inputSize || *request.inputSize > request.maxInputSize || Clock::now() >= request.deadline) {
+    if (Clock::now() >= request.deadline) {
         return {};
     }
     auto impl = std::make_shared<Session::Impl>(m_state, std::move(contractValue), std::move(callbacks));
@@ -2465,6 +2492,11 @@ TaskRelay::Session::Session(std::shared_ptr<Impl> impl)
 }
 bool TaskRelay::Session::Bind(brpc::Controller& downstream)
 {
+    const auto inputSize = m_impl->contract.Request().inputSize;
+    if (!inputSize.has_value()) {
+        return false;
+    }
+    WriteInputHeader(downstream, *inputSize);
     return m_impl->Attach(Impl::Side::kDownstream, downstream, Impl::StreamAttachment::kCreate);
 }
 bool TaskRelay::Session::ObserveResultReceived(TaskReportDone observer)

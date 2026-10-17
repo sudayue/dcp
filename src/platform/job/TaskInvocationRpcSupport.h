@@ -31,7 +31,7 @@ public:
      * @param authorize 执行授权端口，必须覆盖本对象使用期。
      * @throws std::invalid_argument 身份、输入上限或执行授权端口无效。
      */
-    TaskInvocationRpcSupport(std::string instanceId, std::size_t maxInputSize, ExecutionAuthorizer authorize);
+    TaskInvocationRpcSupport(std::string instanceId, ExecutionAuthorizer authorize);
 
     /** @brief 同步复核执行授权元数据，回复授权结果及业务端口缩短的期限；返回前运行 done。
      * request/response/controller 仅在本方法及 done 中借用；协议或业务异常通过 controller 报告。
@@ -43,7 +43,6 @@ public:
 
 private:
     std::string m_instanceId;
-    std::size_t m_maxInputSize;
     ExecutionAuthorizer m_authorize;
 };
 

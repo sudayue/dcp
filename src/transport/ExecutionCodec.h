@@ -65,15 +65,14 @@ void WriteAssignment(
     task::v12::TaskAssignment* output
 );
 std::optional<execution_contract::ExecutionAssignment> ReadAssignment(
-    const task::v12::TaskAssignment& input, std::size_t maxSize, std::string& error
+    const task::v12::TaskAssignment& input, std::string& error
 );
 void WriteChildMetadata(
     const dcp::TaskStreamChildRequest& child, std::string_view requester, std::string_view receiver,
     workflow::v12::ChildTaskHeader* output
 );
 std::optional<dcp::TaskStreamChildRequest> ReadChildMetadata(
-    const workflow::v12::ChildTaskHeader& input, std::size_t maxSize, std::chrono::steady_clock::time_point receivedAt,
-    std::string& error
+    const workflow::v12::ChildTaskHeader& input, std::chrono::steady_clock::time_point receivedAt, std::string& error
 );
 
 /** @brief 流交付报告只有真实长度、编码、回执或错误；不构造空正文成功结果。 */
@@ -89,7 +88,7 @@ enum class TaskReportReadStatus
 };
 TaskReport ReadTaskReport(
     const task::v12::DeliveryOutcome& input, std::string_view requestId, const PluginSelection& selected,
-    const PayloadEncoding& outputEncoding, std::size_t maxResultSize, TaskReportReadStatus* status = nullptr
+    const PayloadEncoding& outputEncoding, TaskReportReadStatus* status = nullptr
 );
 
 }  // namespace dcp::protocol::v12

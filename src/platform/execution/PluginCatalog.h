@@ -77,8 +77,8 @@ public:
 
     /** @brief 按精确发布、合同与字节预算原子预留活实例；完成尾部须 Release。 */
     std::optional<node_execution::PluginTarget> Reserve(
-        const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize,
-        node_execution::TimePoint now, std::string_view expectedInstanceId = {}
+        const PluginSelection& selection, std::size_t inputSize, node_execution::TimePoint now,
+        std::string_view expectedInstanceId = {}
     );
     /** @brief 准确实例的在途派发完成；已删除实例的迟到释放无效。 */
     void Release(const node_execution::PluginTarget& target) noexcept;

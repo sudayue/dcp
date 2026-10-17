@@ -2,6 +2,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -95,6 +96,48 @@ TEST(PluginContractTest, SelectsOnlyExactReleaseAndSupportedOperation)
     EXPECT_FALSE(descriptor.Matches(selection));
     selection.operation = "model.invoke";
     EXPECT_TRUE(descriptor.Matches(selection));
+}
+
+TEST(PluginContractTest, InputSelectionPreservesTheInstancesFixedResultLimit)
+{
+    auto advertisement = test::AdvertisePublication(MakeDescriptor());
+    auto& configured = advertisement.capabilities.enabledOperations.front();
+    configured.maxInputSize = 16;
+    configured.maxResultSize = 32;
+    ASSERT_FALSE(advertisement.Validate());
+    const PluginSelection selected{advertisement.definition.release, "model.invoke"};
+    EXPECT_TRUE(advertisement.Supports(selected, 16));
+    EXPECT_TRUE(advertisement.AllowsOperation("model.invoke", 16));
+    EXPECT_FALSE(advertisement.Supports(selected, 17));
+    EXPECT_FALSE(advertisement.AllowsOperation("model.invoke", 17));
+    const auto* fixed = advertisement.capabilities.FindOperation("model.invoke");
+    ASSERT_NE(fixed, nullptr);
+    EXPECT_EQ(fixed, &configured);
+    EXPECT_EQ(fixed->maxResultSize, 32U);
+    EXPECT_EQ(advertisement.capabilities.FindOperation("missing"), nullptr);
+}
+
+TEST(PluginContractTest, AdmissionDistinguishesInputCapacityDisabledOperationAndRelease)
+{
+    auto definition = MakeDescriptor();
+    definition.operations.push_back({"model.other", PayloadEncoding::kJson, PayloadEncoding::kJson});
+    const std::vector<PluginOperationCapability> enabled{{"model.invoke", 16, 32}};
+    PluginSelection selected{definition.release, "model.invoke"};
+    EXPECT_TRUE(std::holds_alternative<const PluginOperation*>(definition.CheckCapabilities(enabled, selected, 16)));
+    EXPECT_EQ(
+        std::get<PluginCapabilityFailure>(definition.CheckCapabilities(enabled, selected, 17)),
+        PluginCapabilityFailure::kInputTooLarge
+    );
+    selected.operation = "model.other";
+    EXPECT_EQ(
+        std::get<PluginCapabilityFailure>(definition.CheckCapabilities(enabled, selected, 1)),
+        PluginCapabilityFailure::kOperationDisabled
+    );
+    selected.release.version = "2.0";
+    EXPECT_EQ(
+        std::get<PluginCapabilityFailure>(definition.CheckCapabilities(enabled, selected, 1)),
+        PluginCapabilityFailure::kContractNotFound
+    );
 }
 
 TEST(PluginContractTest, ContentAndCapacityChangesAreObservableDuringRegistration)

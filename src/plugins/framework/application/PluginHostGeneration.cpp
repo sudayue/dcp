@@ -146,6 +146,7 @@ bool PluginHostGeneration::Start(std::string& error)
     }
     ComputeRuntimeOptions execution;
     execution.instanceId = status.instanceId;
+    execution.enabledOperations = status.policy.enabledOperations;
     execution.maxRunning = limits.maxRunning;
     execution.maxQueued = limits.maxQueued;
     execution.maxQueuedSize = limits.maxQueuedSize;
@@ -179,6 +180,7 @@ bool PluginHostGeneration::Start(std::string& error)
         }
         WorkflowRuntimeOptions workflow;
         workflow.maxLiveSessions = status.policy.maxLiveSessions;
+        workflow.enabledOperations = status.policy.enabledOperations;
         workflow.admission = admission;
         workflow.maxInputSize = limits.maxInputSize;
         workflow.maxResultSize = limits.maxResultSize;

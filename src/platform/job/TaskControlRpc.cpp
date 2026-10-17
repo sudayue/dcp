@@ -33,7 +33,7 @@ TaskControlRpc::TaskControlRpc(
     : m_tasks(tasks)
     , m_controlInstanceId(std::move(controlInstanceId))
     , m_invocationRpc(
-          m_controlInstanceId, maxInputSize,
+          m_controlInstanceId,
           [&tasks](const execution_contract::ExecutionAssignment& metadata, TaskTimePoint& deadline) {
               return tasks.ConfirmTaskBinding(metadata, deadline);
           }
@@ -92,11 +92,18 @@ void TaskControlRpc::InvokeChildStream(
             return;
         }
         std::string error;
-        auto metadata = protocol::v12::ReadChildMetadata(*request, m_maxInputSize, receivedAt, error);
+        auto metadata = protocol::v12::ReadChildMetadata(*request, receivedAt, error);
         if (!metadata) {
             reject(failure(execution_contract::ExecutionCode::kInvalidArgument, std::move(error)));
             return;
         }
+        const auto inputSize = TaskStream::ReadInputSize(*transport, m_maxInputSize, error);
+        if (!inputSize) {
+            reject(failure(execution_contract::ExecutionCode::kInvalidArgument, "输入流头非法：" + error));
+            return;
+        }
+        metadata->request.inputSize = *inputSize;
+
         if (request->expected_instance_id() != m_controlInstanceId ||
             request->requester_instance_id() != metadata->caller.nodeInstanceId) {
             reject(failure(execution_contract::ExecutionCode::kInstanceMismatch, "子任务流的控制代次或父节点来源不符"));
@@ -167,18 +174,7 @@ std::variant<TaskControlRpc::Dispatch, TaskReport> TaskControlRpc::PrepareChildS
         return std::move(*failure);
     }
     auto task = std::get<std::shared_ptr<TaskCoordinator::Task>>(std::move(prepared));
-    const auto* operation =
-        FindPluginOperation(task->Target().descriptor.operations, task->Metadata().selection.operation);
-    TaskStreamContract contract;
-    contract.request = std::move(child.request);
-    contract.request.requestId = task->Metadata().requestId;
-    contract.selection = task->Metadata().selection;
-    contract.inputEncoding = operation->inputEncoding;
-    contract.request.inputSize = task->Metadata().inputSize;
-    contract.request.maxResultSize = task->Metadata().maxResultSize;
-    contract.outputEncoding = operation->outputEncoding;
-    contract.pluginInstanceId = task->Metadata().binding.pluginInstanceId;
-    contract.request.deadline = task->Deadline();
+    auto contract = task->Contract();
     auto dispatching = m_prepareDispatch(task->Target(), task->Metadata(), contract);
     if (auto* failure = std::get_if<TaskReport>(&dispatching)) {
         task->Complete(*failure);

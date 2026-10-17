@@ -1,5 +1,5 @@
 /** @file PluginExecutionLimits.h
- * @brief 插件实例容量与一次调用的期限、结果预算。
+ * @brief 插件实例固定容量与一次调用的期限和生命周期。
  */
 #ifndef DCP_PLUGINS_FRAMEWORK_EXECUTION_PLUGIN_EXECUTION_LIMITS_H
 #define DCP_PLUGINS_FRAMEWORK_EXECUTION_PLUGIN_EXECUTION_LIMITS_H
@@ -26,11 +26,10 @@ struct PluginExecutionLimits
     std::size_t maxResultSize = 64 * 1024 * 1024;   ///< 单次结果容量上限，单位字节。
 };
 
-/** @brief 单次调用预算，期限从接纳前计时，覆盖排队与实际执行。 */
+/** @brief 单次执行上下文，期限从接纳前计时，覆盖排队与实际执行。 */
 struct PluginExecutionBudget
 {
     std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max();
-    std::size_t maxResultSize = 64 * 1024 * 1024;  ///< 本次调用结果容量上限，单位字节。
     std::optional<execution_contract::ExecutionBinding> binding;
     /// 本次任务的取消事实；只采样状态，不结束实际执行的资源寿命。
     std::function<bool()> stopRequested = {};

@@ -15,8 +15,8 @@ Compute 的内部任务记录现在拥有协议无关 TaskRequest，输入可以
 排队按真实字节计费，取得执行槽后读取文件，并为算法内存副本单独预留额度。
 排队超时不读取输入、不调用算法；运行取消通知不释放仍在使用的文件及实际槽。
 Workflow 根会话同样拥有 TaskRequest，文件只在取得父 activity 后读取，为真实内存副本另行预留。
-PluginRuntime.PrepareTask 在接收正文前核对实例与冻结合同，保留任务名额和输入额度；
-完整长度和接收完成状态核对后才取得一次执行授权，并将同一份预留交给执行机制，未提交记录释放时报告 NotDispatched/Drained。
+PluginTaskDelivery 在建流 RPC 边界解析唯一输入头；PluginRuntime.PrepareTask 使用该长度核对实例、冻结合同和固定操作容量，保留任务名额和输入额度；
+流按已解析长度完整接收后才取得一次执行授权，并将同一份预留交给执行机制，未提交记录释放时报告 NotDispatched/Drained。
 preparedSessionLease 同时拥有会话名额和输入额度；执行机制接管该租约，不额外申请零字节会话或重复计费。
 独立机制消费者未提供预留时，按真实输入长度申请会话；文件读取的额外内存副本仍单独计费。
 正式任务通过节点 PublishTask 和插件 ExecuteTask 正向交付完整输入和结果，子调用通过 InvokeChildStream 回传。
@@ -31,6 +31,8 @@ preparedSessionLease 同时拥有会话名额和输入额度；执行机制接�
 租约声明在输入、完成捕获和执行退出租约之前，最后析构；最终退出报告返回后才能确认排空。
 等待沿用首次停止的绝对期限，不将准入额度、业务终态或已发送完成通知当作尾部退出。
 
+Compute/Workflow 从静态 enabledOperations 配置取得当前操作的固定结果上限，PluginExecutionBudget 只维护期限、绑定和生命周期。
+子调用不携带结果接收预算；远端按自身固定操作上限返回，中间结果不受父最终结果上限限制。
 工作流结果槽在就绪时拥有 TaskOutcome，在父 activity 消费后保存 ExecutionOutcome。
 无正文阶段用 Stage 枚举表示，不使用阶段与多个 optional 拼接结果状态。
 接收头到达时先预留集合结果真实长度；大结果成为本地文件，取得父 activity 后先记入内存副本额度再读取。

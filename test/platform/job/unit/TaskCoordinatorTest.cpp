@@ -181,7 +181,7 @@ protected:
         const auto invocation = Invocation("compute");
         TaskStreamChildRequest child;
         child.operation = {invocation.selected.selection.release.pluginId, invocation.selected.selection.operation};
-        child.request = {invocation.requestId, 4096, 4096, 8192, TaskTimePoint::clock::now() + 120s};
+        child.request = {invocation.requestId, 4096, 4096, 0, TaskTimePoint::clock::now() + 120s};
         child.caller = {IssuedScope(0), m_pluginId, m_nodeId};
         child.controlInstanceId = m_issued[0].invocation.assignment.binding.controlInstanceId;
         return child;
@@ -281,7 +281,7 @@ TEST_F(TaskCoordinatorTest, AdmissionCancellationAfterReservationPreventsBinding
     EXPECT_EQ(m_tasks->Snapshot().activeCalls, 0U);
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 0U);
     EXPECT_TRUE(
-        std::holds_alternative<NodeReservation>(m_nodes->ReserveNode({m_descriptor.release, "compute_public"}, 0, 64))
+        std::holds_alternative<NodeReservation>(m_nodes->ReserveNode({m_descriptor.release, "compute_public"}, 0))
     );
     m_tasks->FinishRoot(id);
 }
@@ -346,17 +346,59 @@ TEST_F(TaskCoordinatorTest, PreparedChildOwnsCreditBeforeBodyAndAbandonmentClose
     ASSERT_TRUE(std::holds_alternative<std::shared_ptr<TaskCoordinator::Task>>(prepared));
     auto task = std::get<std::shared_ptr<TaskCoordinator::Task>>(std::move(prepared));
     auto metadata = task->Metadata();
-    EXPECT_EQ(metadata.inputSize, 4096U);
+    EXPECT_EQ(task->Contract().request.inputSize, 4096U);
     EXPECT_EQ(metadata.binding.rootTaskId, m_issued[0].invocation.assignment.binding.rootTaskId);
     EXPECT_EQ(m_tasks->Snapshot().activeCalls, 2U);
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 1U);
-    EXPECT_FALSE(test::ConfirmBinding(*m_tasks, metadata, metadata.inputSize));
+    EXPECT_FALSE(test::ConfirmBinding(*m_tasks, metadata));
     task.reset();
     EXPECT_EQ(m_tasks->Snapshot().activeCalls, 1U);
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 0U);
     auto abandoned = metadata;
-    EXPECT_TRUE(test::ConfirmBinding(*m_tasks, abandoned, abandoned.inputSize));
+    EXPECT_TRUE(test::ConfirmBinding(*m_tasks, abandoned));
     EXPECT_EQ(m_issued.size(), 1U);
+}
+
+TEST_F(TaskCoordinatorTest, ChildUsesFixedInstanceLimitsDespiteSmallerParentFinalResultReservation)
+{
+    auto advertisement = test::AdvertisePublication(m_descriptor);
+    for (auto& operation : advertisement.capabilities.enabledOperations) {
+        if (operation.operation == "compute") {
+            operation.maxInputSize = 128;
+            operation.maxResultSize = 1024;
+        }
+    }
+    m_pluginId = GenerateUuidV4();
+    ASSERT_TRUE(
+        m_nodes
+            ->ApplyReleaseReport(
+                {{m_endpoint, m_nodeId}, {{m_pluginId, "127.0.0.1:9501", "固定容量测试", std::move(advertisement)}}, 2}
+            )
+            .accepted
+    );
+    auto invocation = Invocation("workflow");
+    invocation.selected.maxResultSize = 16;  // 只预留父任务最终结果，与子操作固定容量无关。
+    const auto id = GenerateUuidV4();
+    const auto deadline = TaskTimePoint::clock::now() + 2s;
+    ASSERT_FALSE(m_tasks->AdmitRoot(id, test::PrepareRootCall(*m_nodes, invocation, deadline)));
+    ExecuteRoot(id, std::move(invocation), deadline, [](ExecutionOutcome) {});
+    ASSERT_EQ(m_issued.size(), 1U);
+    auto child = ChildMetadata();
+    child.request.inputSize = 64;
+    auto prepared = m_tasks->PrepareChildTask(std::move(child));
+    ASSERT_TRUE(std::holds_alternative<std::shared_ptr<TaskCoordinator::Task>>(prepared));
+    auto task = std::get<std::shared_ptr<TaskCoordinator::Task>>(std::move(prepared));
+    const auto contract = task->Contract();
+    EXPECT_EQ(contract.request.inputSize, 64U);
+    EXPECT_EQ(contract.request.maxInputSize, 128U);
+    EXPECT_EQ(contract.request.maxResultSize, 1024U);
+    EXPECT_EQ(task->Target().descriptor.limits.maxResultSize, 64U * 1024 * 1024);
+    ASSERT_TRUE(task->Begin());
+    task->Complete(
+        {TaskDelivered{PayloadEncoding::kJson, 512, {m_descriptor.release, "compute", m_pluginId}},
+         "子结果大于父最终结果预留，仍符合自己的固定操作容量"}
+    );
+    EXPECT_EQ(m_tasks->Snapshot().activeCalls, 2U);
 }
 
 TEST_F(TaskCoordinatorTest, MissingChildInputLengthCannotReserveOrCreateTask)
@@ -612,10 +654,10 @@ TEST_F(TaskCoordinatorTest, CancellingChildClosesDescendantsButPreservesRootAndS
     auto siblingMetadata = test::Assignment(m_issued[3].invocation);
     auto parentMetadata = test::Assignment(m_issued[1].invocation);
     auto leafMetadata = test::Assignment(m_issued[2].invocation);
-    EXPECT_FALSE(test::ConfirmBinding(*m_tasks, rootMetadata, 0));
-    EXPECT_FALSE(test::ConfirmBinding(*m_tasks, siblingMetadata, 0));
-    EXPECT_TRUE(test::ConfirmBinding(*m_tasks, parentMetadata, 0));
-    EXPECT_TRUE(test::ConfirmBinding(*m_tasks, leafMetadata, 0));
+    EXPECT_FALSE(test::ConfirmBinding(*m_tasks, rootMetadata));
+    EXPECT_FALSE(test::ConfirmBinding(*m_tasks, siblingMetadata));
+    EXPECT_TRUE(test::ConfirmBinding(*m_tasks, parentMetadata));
+    EXPECT_TRUE(test::ConfirmBinding(*m_tasks, leafMetadata));
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 1U);
     EXPECT_TRUE(m_tasks->ReportExecutionExited(leafScope));
     m_issued[2].done = {};
@@ -748,7 +790,6 @@ TEST_F(TaskCoordinatorTest, RootAndChildKeepOwnBindingAndRetainCapacityUntilBoth
     auto child = test::Child(Invocation("compute"));
     child.metadata.caller.taskId = workflowScope;
     child.input = payload::Payload(std::string("子"));
-    child.metadata.request.maxResultSize = 32;
     int childCompletions = 0;
     const auto deadline = TaskTimePoint::clock::now() + 120s;
     InvokeChild(std::move(child), deadline, [&](ExecutionOutcome) { ++childCompletions; });
@@ -774,11 +815,9 @@ TEST_F(TaskCoordinatorTest, RootAndChildKeepOwnBindingAndRetainCapacityUntilBoth
         EXPECT_EQ(m_issued[index].invocation.assignment.binding.nodeInstanceId, m_nodeId);
         EXPECT_EQ(m_issued[index].invocation.assignment.binding.pluginInstanceId, m_pluginId);
         auto metadata = test::Assignment(m_issued[index].invocation);
-        const auto inputSize = metadata.inputSize;
-        EXPECT_FALSE(test::ConfirmBinding(*m_tasks, metadata, inputSize));
-        EXPECT_TRUE(test::ConfirmBinding(*m_tasks, metadata, inputSize + 1));
-        ++metadata.maxResultSize;
-        EXPECT_TRUE(test::ConfirmBinding(*m_tasks, metadata, inputSize));
+        EXPECT_FALSE(test::ConfirmBinding(*m_tasks, metadata));
+        metadata.requestId += "-changed";
+        EXPECT_TRUE(test::ConfirmBinding(*m_tasks, metadata));
     }
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 2U);
     EXPECT_EQ(m_tasks->Snapshot().activeCalls, 3U);
@@ -786,7 +825,7 @@ TEST_F(TaskCoordinatorTest, RootAndChildKeepOwnBindingAndRetainCapacityUntilBoth
         m_issued[2].invocation.assignment.selection.release, m_issued[2].invocation.assignment.selection.operation
     };
     const auto hasNodeCapacity = [&] {
-        return std::holds_alternative<NodeReservation>(m_nodes->ReserveNode(selection, 0, 64));
+        return std::holds_alternative<NodeReservation>(m_nodes->ReserveNode(selection, 0));
     };
     EXPECT_FALSE(hasNodeCapacity());
 
@@ -801,7 +840,7 @@ TEST_F(TaskCoordinatorTest, RootAndChildKeepOwnBindingAndRetainCapacityUntilBoth
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 1U);
     EXPECT_EQ(m_tasks->Snapshot().rootTrees, 1U);
     EXPECT_TRUE(hasNodeCapacity());
-    auto freeSlot = m_nodes->ReserveNode(selection, 0, 64);
+    auto freeSlot = m_nodes->ReserveNode(selection, 0);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(freeSlot));
 
     // 子调用先清理传输尾部；准确执行退出到来后才归还剩余 Compute 信用。
@@ -966,7 +1005,7 @@ TEST_F(TaskCoordinatorTest, RetiredSourceCannotChangeReplacementNodeOrAuthorizeO
     execution_contract::ExecutionAssignment metadata;
     metadata.binding = m_issued[0].invocation.assignment.binding;
     metadata.binding.taskId = oldScope;
-    EXPECT_TRUE(test::ConfirmBinding(*m_tasks, metadata, metadata.inputSize));
+    EXPECT_TRUE(test::ConfirmBinding(*m_tasks, metadata));
     auto child = ChildMetadata();
     child.caller.taskId = oldScope;
     const auto prepared = m_tasks->PrepareChildTask(WithDeadline(std::move(child), TaskTimePoint::clock::now() + 1s));

@@ -1,4 +1,4 @@
-/** @brief RPC v12 的绑定、编码、交付摘要及业务失败合同；正文由正式任务流验证。 */
+/** @brief RPC v12 的绑定、编码、交付说明及业务失败合同；正文由正式任务流验证。 */
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -36,9 +36,7 @@ execution_contract::ExecutionAssignment Authorization()
     return {
         {Definition().release, "test.echo"},
         {kInstanceId, kInstanceId, kInstanceId, kInstanceId, kInstanceId},
-        "request-1",
-        4,
-        1024
+        "request-1"
     };
 }
 TaskReport SuccessfulReport(std::size_t length = 4)
@@ -78,7 +76,7 @@ TEST(ExecutionWireContractTest, DescriptorRoundTripValidatesFullOperationAndCapa
     EXPECT_FALSE(ReadInstanceAdvertisement(encoded, error));
 }
 
-TEST(ExecutionWireContractTest, BoundHeaderPreservesInputLengthEncodingDeadlineAndBudgetWithoutBody)
+TEST(ExecutionWireContractTest, AssignmentPreservesSelectionBindingAndDeadlineWithoutPayloadMetadata)
 {
     const auto metadata = Authorization();
     task::v12::TaskAssignment encoded;
@@ -86,23 +84,22 @@ TEST(ExecutionWireContractTest, BoundHeaderPreservesInputLengthEncodingDeadlineA
     task::v12::TaskAssignment parsed;
     ASSERT_TRUE(parsed.ParseFromString(encoded.SerializeAsString()));
     std::string error;
-    const auto decoded = ReadAssignment(parsed, 4, error);
+    const auto decoded = ReadAssignment(parsed, error);
     if (!decoded) {
         FAIL() << error;
         return;
     }
     EXPECT_EQ(decoded->selection, metadata.selection);
-    EXPECT_EQ(decoded->inputSize, 4U);
     EXPECT_GT(parsed.remaining_timeout(), 0U);
     EXPECT_LE(parsed.remaining_timeout(), 1000U);
-    EXPECT_EQ(decoded->maxResultSize, 1024U);
     EXPECT_EQ(decoded->binding.pluginInstanceId, kInstanceId);
-    EXPECT_FALSE(ReadAssignment(parsed, 3, error));
+    EXPECT_EQ(task::v12::TaskAssignment::descriptor()->FindFieldByName("input_size"), nullptr);
+    EXPECT_EQ(task::v12::TaskAssignment::descriptor()->FindFieldByName("max_result_size"), nullptr);
     EXPECT_EQ(task::v12::TaskAssignment::descriptor()->FindFieldByName("input_payload"), nullptr);
     EXPECT_EQ(task::v12::TaskAssignment::descriptor()->FindFieldByName("input_schema"), nullptr);
 }
 
-TEST(ExecutionWireContractTest, InvalidCallIdentityEncodingAndBudgetsAreRejected)
+TEST(ExecutionWireContractTest, InvalidCallIdentityAndRemainingDeadlineAreRejected)
 {
     task::v12::TaskAssignment request;
     WriteAssignment(Authorization(), std::chrono::steady_clock::now() + std::chrono::seconds(1), &request);
@@ -110,25 +107,35 @@ TEST(ExecutionWireContractTest, InvalidCallIdentityEncodingAndBudgetsAreRejected
     std::string error;
 
     request.clear_target();
-    EXPECT_FALSE(ReadAssignment(request, 4, error));
+    EXPECT_FALSE(ReadAssignment(request, error));
     request = valid;
     request.mutable_binding()->set_node_instance_id("reused-invalid-instance");
-    EXPECT_FALSE(ReadAssignment(request, 4, error));
+    EXPECT_FALSE(ReadAssignment(request, error));
     request = valid;
     request.mutable_binding()->clear_task_id();
-    EXPECT_FALSE(ReadAssignment(request, 4, error));
+    EXPECT_FALSE(ReadAssignment(request, error));
     request = valid;
     request.set_remaining_timeout(0);
-    EXPECT_FALSE(ReadAssignment(request, 4, error));
+    EXPECT_FALSE(ReadAssignment(request, error));
     request = valid;
     request.set_remaining_timeout(std::numeric_limits<std::uint64_t>::max());
-    EXPECT_FALSE(ReadAssignment(request, 4, error));
-    request = valid;
-    request.set_max_result_size(0);
-    EXPECT_FALSE(ReadAssignment(request, 4, error));
+    EXPECT_FALSE(ReadAssignment(request, error));
     request = valid;
     request.mutable_target()->set_plugin_id("model/7");
-    EXPECT_FALSE(ReadAssignment(request, 4, error));
+    EXPECT_FALSE(ReadAssignment(request, error));
+}
+
+TEST(ExecutionWireContractTest, InputHeaderSeparatelyEncodesExplicitEmptyAndNonEmptyLengths)
+{
+    for (const std::uint64_t length : {0U, 4U}) {
+        task::v12::TaskStreamFrame encoded;
+        encoded.mutable_input()->set_length(length);
+        task::v12::TaskStreamFrame parsed;
+        ASSERT_TRUE(parsed.ParseFromString(encoded.SerializeAsString()));
+        ASSERT_TRUE(parsed.has_input());
+        EXPECT_EQ(parsed.input().length(), length);
+    }
+    EXPECT_EQ(task::v12::PayloadHeader::descriptor()->FindFieldByName("max_result_size"), nullptr);
 }
 
 TEST(ExecutionWireContractTest, DeliveredSummaryPreservesLengthEncodingAndActualReceipt)
@@ -140,8 +147,7 @@ TEST(ExecutionWireContractTest, DeliveredSummaryPreservesLengthEncodingAndActual
     );
     EXPECT_TRUE(response.has_delivered());
     EXPECT_FALSE(response.has_error());
-    const auto result =
-        ReadTaskReport(response, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, 1024);
+    const auto result = ReadTaskReport(response, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf);
     ASSERT_TRUE(result.IsSucceeded()) << result.message;
     const auto& delivered = std::get<TaskDelivered>(result.value);
     EXPECT_EQ(delivered.size, 4U);
@@ -164,15 +170,14 @@ TEST(ExecutionWireContractTest, FailurePreservesExternalCodeUncertaintyAndBinary
         metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, kInstanceId, failure, &response
     );
     EXPECT_FALSE(response.has_delivered());
-    const auto result =
-        ReadTaskReport(response, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, 1024);
+    const auto result = ReadTaskReport(response, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf);
     EXPECT_EQ(result.Code(), ExecutionCode::kTimeout);
     EXPECT_EQ(std::get<execution_contract::ExecutionFailure>(result.value).externalCode, 17);
     EXPECT_EQ(std::get<execution_contract::ExecutionFailure>(result.value).diagnostics, diagnostics);
     EXPECT_TRUE(result.ExecutionMayContinue());
 }
 
-TEST(ExecutionWireContractTest, ChangedReleaseCorrelationMissingResultAndOversizedSummaryAreRejected)
+TEST(ExecutionWireContractTest, ChangedReleaseCorrelationMissingResultEncodingAndInstanceAreRejected)
 {
     const auto metadata = Authorization();
     task::v12::DeliveryOutcome response;
@@ -180,8 +185,8 @@ TEST(ExecutionWireContractTest, ChangedReleaseCorrelationMissingResultAndOversiz
         metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, kInstanceId, SuccessfulReport(), &response
     );
     const auto valid = response;
-    const auto read = [&](const task::v12::DeliveryOutcome& value, std::size_t budget = 1024) {
-        return ReadTaskReport(value, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, budget);
+    const auto read = [&](const task::v12::DeliveryOutcome& value) {
+        return ReadTaskReport(value, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf);
     };
     response.mutable_delivered()->mutable_target()->set_exact_version("2.0");
     EXPECT_FALSE(read(response).IsSucceeded());
@@ -197,7 +202,6 @@ TEST(ExecutionWireContractTest, ChangedReleaseCorrelationMissingResultAndOversiz
     response = valid;
     response.mutable_delivered()->set_plugin_instance_id("old-instance");
     EXPECT_FALSE(read(response).IsSucceeded());
-    EXPECT_FALSE(read(valid, 3).IsSucceeded());
 }
 
 TEST(ExecutionWireContractTest, WrongEncodingCannotBecomeReportedSuccessOrChangeBusinessValue)

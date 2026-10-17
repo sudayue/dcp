@@ -189,12 +189,12 @@ std::optional<node_execution::PluginRemoved> PluginCatalog::Remove(
 }
 
 std::optional<node_execution::PluginTarget> PluginCatalog::Reserve(
-    const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize, node_execution::TimePoint now,
+    const PluginSelection& selection, std::size_t inputSize, node_execution::TimePoint now,
     std::string_view expectedInstanceId
 )
 {
     const auto found = m_pluginsByRelease.find({selection.release.pluginId, selection.release.version});
-    if (found == m_pluginsByRelease.end() || maxResultSize == 0) {
+    if (found == m_pluginsByRelease.end()) {
         return std::nullopt;
     }
     auto& bucket = found->second;
@@ -208,8 +208,7 @@ std::optional<node_execution::PluginTarget> PluginCatalog::Reserve(
     for (std::size_t offset = 0; offset < count; ++offset) {
         auto& instance = m_instances.at(bucket.instanceIds[(start + offset) % count]);
         if ((!expectedInstanceId.empty() && instance.instanceId != expectedInstanceId) ||
-            instance.heartbeatDeadline <= now ||
-            !instance.descriptor.Supports(instance.policy, selection, inputSize, maxResultSize) ||
+            instance.heartbeatDeadline <= now || !instance.descriptor.Supports(instance.policy, selection, inputSize) ||
             instance.activeInvocations >= instance.policy.maxLiveSessions) {
             continue;
         }
@@ -222,7 +221,9 @@ std::optional<node_execution::PluginTarget> PluginCatalog::Reserve(
     if (!selected) {
         return std::nullopt;
     }
-    node_execution::PluginTarget target{selected->instanceId, selected->rpcEndpoint, selected->descriptor};
+    node_execution::PluginTarget target{
+        selected->instanceId, selected->rpcEndpoint, selected->descriptor, selected->policy
+    };
     ++selected->activeInvocations;
     return target;
 }

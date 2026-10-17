@@ -24,7 +24,7 @@ inline PreparedRootCall Call(BoundExecution value)
     call.inputData = PayloadBytes(value.input);
     call.selected.selection = value.assignment.selection;
     call.selected.operation.name = value.assignment.selection.operation;
-    call.selected.maxResultSize = value.assignment.maxResultSize;
+    call.selected.maxResultSize = 64 * 1024 * 1024;  // 测试根结果存储预留，未向插件发送。
     call.deadline = value.deadline;
     return call;
 }
@@ -35,9 +35,7 @@ inline PreparedRootCall Call(PreparedRootCall value)
 inline ChildInput Child(PreparedRootCall value)
 {
     BoundExecution bound{
-        {value.selected.selection, {}, value.requestId, value.inputData.size(), value.selected.maxResultSize},
-        payload::Payload(std::move(value.inputData)),
-        value.deadline
+        {value.selected.selection, {}, value.requestId}, payload::Payload(std::move(value.inputData)), value.deadline
     };
     return Child(std::move(bound));
 }
@@ -46,8 +44,7 @@ inline PreparedRootCall PrepareRootCall(
 )
 {
     auto prepared = CloneInvocation(call);
-    const auto admission =
-        nodes.CheckAdmission(call.selected.selection, call.inputData.size(), call.selected.maxResultSize);
+    const auto admission = nodes.CheckAdmission(call.selected.selection, call.inputData.size());
     if (const auto* operation = std::get_if<PluginOperation>(&admission)) {
         prepared.selected.operation = *operation;
     }

@@ -112,6 +112,14 @@ public:
     ) override
     {
         brpc::ClosureGuard guard(done);
+        std::string error;
+        const auto size =
+            TaskStream::ReadInputSize(*static_cast<brpc::Controller*>(raw), m_contract.request.maxInputSize, error);
+        if (!size) {
+            raw->SetFailed(error);
+            return;
+        }
+        m_contract.request.inputSize = *size;
         retainedSession = m_streams.Accept(*static_cast<brpc::Controller*>(raw), m_contract, std::move(m_callbacks));
         response->set_accepted(retainedSession != nullptr);
     }
@@ -598,6 +606,14 @@ public:
                 delivery.set_value(std::move(report));
             throw std::runtime_error("模拟原交付通知异常");
         };
+        std::string error;
+        const auto size =
+            TaskStream::ReadInputSize(*static_cast<brpc::Controller*>(raw), contract.request.maxInputSize, error);
+        if (!size) {
+            raw->SetFailed(error);
+            return;
+        }
+        contract.request.inputSize = *size;
         session = relay.Accept(*static_cast<brpc::Controller*>(raw), contract, std::move(installed));
         if (session && observer) {
             EXPECT_TRUE(session->ObserveDelivery(std::move(observer)));

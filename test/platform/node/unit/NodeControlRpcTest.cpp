@@ -152,10 +152,10 @@ TEST_F(NodeControlRpcTest, CapacityProfilesAreNeverCombined)
     m_rpc.ReportPlugins(request, &response);
     ASSERT_TRUE(response.success()) << response.message();
     const PluginSelection selection{{m_descriptor.release.pluginId, m_descriptor.release.version}, "echo.copy"};
-    const auto unavailable = m_service.ReserveNode(selection, 100, 100);
+    const auto unavailable = m_service.ReserveNode(selection, 1025);
     ASSERT_TRUE(std::holds_alternative<ReserveFailure>(unavailable));
     EXPECT_EQ(std::get<ReserveFailure>(unavailable), ReserveFailure::kNotFound);
-    auto reserved = m_service.ReserveNode(selection, 100, 16);
+    auto reserved = m_service.ReserveNode(selection, 100);
     ASSERT_TRUE(std::holds_alternative<NodeReservation>(reserved));
     EXPECT_EQ(std::get<NodeReservation>(reserved).Target().descriptor.limits.maxResultSize, 16U);
 }
@@ -189,7 +189,7 @@ TEST_F(NodeControlRpcTest, UnavailableProjectionDoesNotPreventRegistrationOrRout
     m_rpc.ReportPlugins(MakeReport(), &response);
     ASSERT_TRUE(response.success()) << response.message();
     const PluginSelection selection{{m_descriptor.release.pluginId, m_descriptor.release.version}, "echo.copy"};
-    EXPECT_TRUE(std::holds_alternative<NodeReservation>(m_service.ReserveNode(selection, 10, 10)));
+    EXPECT_TRUE(std::holds_alternative<NodeReservation>(m_service.ReserveNode(selection, 10)));
 }
 
 TEST_F(NodeControlRpcTest, SourceSequenceFencesDelayedSameInstanceReport)

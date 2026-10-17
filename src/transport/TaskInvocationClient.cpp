@@ -374,8 +374,8 @@ std::function<void()> TaskInvocationClient::InvokeTaskAsync(
         const auto caller = child.caller;
         const auto requestId = child.request.requestId;
         auto session = streams.Invoke(
-            std::move(channel), *m_state->binding.invokeChildStream, std::move(request), std::move(child),
-            std::move(input), std::move(callbacks)
+            std::move(channel), *m_state->binding.invokeChildStream, std::move(request), std::move(input),
+            std::move(callbacks)
         );
         call->Attach(session);
         if (!session) {
@@ -475,7 +475,7 @@ std::variant<TaskStreamContract, TaskReport> TaskInvocationClient::OpenChildStre
             (child.operation.pluginId != selection.release.pluginId || child.operation.operation != selection.operation
             ) ||
             !IsValidUuid(selected.plugin_instance_id()) || selected.remaining_timeout() == 0 ||
-            selected.max_result_size() == 0 || selected.max_result_size() > child.request.maxResultSize ||
+            selected.max_result_size() == 0 || selected.max_result_size() > std::numeric_limits<std::size_t>::max() ||
             selected.remaining_timeout() > static_cast<std::uint64_t>(remaining)) {
             return rejected(
                 ExecutionCode::kTransportFailure, "子调用握手缺少有效输出选择或扩大了期限",

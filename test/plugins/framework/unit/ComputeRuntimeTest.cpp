@@ -320,7 +320,6 @@ TEST(ComputeRuntimeTest, StoppingCannotDeliverLateSuccessWhileQueuedCallbackDrai
     observer->Block();
     ComputeRuntime runtime(std::move(executor), MakeOptions(1, 1, 500ms));
     PluginExecutionBudget budget;
-    budget.maxResultSize = 128;
     budget.deadline = std::chrono::steady_clock::now() + 500ms;
     std::promise<ExecutionOutcome> completed;
     auto result = completed.get_future();
@@ -610,11 +609,13 @@ TEST(ComputeRuntimeTest, RejectsZeroRunningLimit)
 class ResultExecutor final : public PluginExecutor
 {
 public:
-    dcp::plugin::ExecutorOutcome Execute(const ExecutionRequest&, const PluginExecutionContext&) override
+    dcp::plugin::ExecutorOutcome Execute(const ExecutionRequest&, const PluginExecutionContext& context) override
     {
+        observedLimit = context.maxResultSize;
         return result;
     }
     ExecutionOutcome result = ExecutionOutcome::Failed(ExecutionCode::kInternal, "尚未配置结果");
+    std::size_t observedLimit = 0;
 
 private:
 };
@@ -646,11 +647,10 @@ TEST(ComputeRuntimeTest, PreservesResultLimitsAndFailureDiagnostics)
     }
 }
 
-PluginExecutionBudget MakeBudget(std::chrono::milliseconds remaining, std::size_t maxResultSize = 128)
+PluginExecutionBudget MakeBudget(std::chrono::milliseconds remaining)
 {
     PluginExecutionBudget budget;
     budget.deadline = std::chrono::steady_clock::now() + remaining;
-    budget.maxResultSize = maxResultSize;
     return budget;
 }
 
@@ -813,20 +813,20 @@ TEST(ComputeRuntimeTest, HardWatchdogStillFaultsAfterCallerTimeout)
     EXPECT_EQ(observer->calls.load(), 1);
 }
 
-TEST(ComputeRuntimeTest, PerCallResultBudgetAndInvalidCapacityAreEnforced)
+TEST(ComputeRuntimeTest, FixedOperationResultLimitAndInvalidCapacityAreEnforced)
 {
     auto executor = std::make_unique<ResultExecutor>();
     auto* observer = executor.get();
-    ComputeRuntime runtime(std::move(executor), MakeOptions());
+    auto fixed = MakeOptions();
+    fixed.enabledOperations = {{"model.invoke", fixed.maxPayloadSize, 5}};
+    ComputeRuntime runtime(std::move(executor), fixed);
     observer->result = ExecutionOutcome::Succeeded(std::string(6, 'x'));
-    const auto oversized = StartWithBudget(runtime, "{}", MakeBudget(std::chrono::seconds(1), 5)).get();
+    const auto oversized = StartWithBudget(runtime, "{}", MakeBudget(std::chrono::seconds(1))).get();
     EXPECT_EQ(oversized.Code(), ExecutionCode::kExecutionFailed);
     EXPECT_FALSE(oversized.IsSucceeded());
-    EXPECT_TRUE(StartWithBudget(runtime, "{}", MakeBudget(std::chrono::seconds(1), 6)).get().IsSucceeded());
-    EXPECT_EQ(
-        StartWithBudget(runtime, "{}", MakeBudget(std::chrono::seconds(1), 0)).get().Code(),
-        ExecutionCode::kInvalidArgument
-    );
+    EXPECT_EQ(observer->observedLimit, 5U);
+    observer->result = ExecutionOutcome::Succeeded(std::string(5, 'x'));
+    EXPECT_TRUE(StartWithBudget(runtime, "{}", MakeBudget(std::chrono::seconds(1))).get().IsSucceeded());
     auto options = MakeOptions();
     options.maxQueuedSize = 0;
     EXPECT_THROW(ComputeRuntime(std::make_unique<FakeExecutor>(), options), std::invalid_argument);

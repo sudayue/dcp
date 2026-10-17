@@ -34,6 +34,7 @@ struct PluginTarget
     std::string instanceId;
     std::string rpcEndpoint;
     PluginDefinition descriptor{};
+    PluginCapabilities capabilities;
 };
 
 struct RuntimeToken

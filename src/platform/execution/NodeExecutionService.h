@@ -50,6 +50,8 @@ public:
         const node_execution::PluginTarget& Target() const noexcept;
         const execution_contract::ExecutionAssignment& Metadata() const noexcept;
         node_execution::TimePoint Deadline() const noexcept;
+        /** @brief 由已解析流头与准确实例固定配置构造传输合同。 */
+        TaskStreamContract Contract() const;
         /** @brief 按准确插件实例收敛传输故障，保留原诊断与执行事实。 */
         TaskReport ClassifyFailure(TaskReport report);
         /** @brief 来源已完整校验结果，或中转已收到可信ACK时记录唯一交付元数据。
@@ -67,7 +69,7 @@ public:
     };
     /** @brief 正文接收前预留并确认固定执行绑定；中转关闭之前保留成功记录。 */
     std::variant<std::shared_ptr<Task>, TaskReport> PrepareTask(
-        execution_contract::ExecutionAssignment metadata, node_execution::TimePoint deadline
+        execution_contract::ExecutionAssignment metadata, std::size_t inputSize, node_execution::TimePoint deadline
     );
     /** @brief 同锁登记一次正向投递并消费下游派发权；失败时不得发出请求。
      * cancelDelivery 在锁外调用，捕获不得强拥有任务形成账本循环。

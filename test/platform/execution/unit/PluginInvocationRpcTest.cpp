@@ -82,7 +82,8 @@ protected:
         invocation.assignment.binding.controlInstanceId = m_controlId;
         invocation.assignment.binding.pluginInstanceId = m_pluginId;
         m_metadata = test::Assignment(invocation);
-        auto prepared = m_tasks.PrepareTask(m_metadata, std::chrono::steady_clock::now() + 10s);
+        auto prepared =
+            m_tasks.PrepareTask(m_metadata, invocation.input.ByteSize(), std::chrono::steady_clock::now() + 10s);
         ASSERT_TRUE(std::holds_alternative<std::shared_ptr<NodeExecutionService::Task>>(prepared));
         m_parentTask = std::get<std::shared_ptr<NodeExecutionService::Task>>(std::move(prepared));
         ASSERT_TRUE(m_tasks.BeginDelivery(m_parentTask));
@@ -105,7 +106,6 @@ protected:
         invocation.assignment.requestId = GenerateUuidV4();
         invocation.assignment.selection.operation = "run";
         invocation.input = payload::Payload(std::string{});
-        invocation.assignment.maxResultSize = 1024;
 
         invocation.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
         return invocation;
@@ -113,7 +113,7 @@ protected:
     dcp::TaskStreamChildRequest ChildMetadata() const
     {
         TaskStreamChildRequest child;
-        child.request = {GenerateUuidV4(), 0, 1024, 1024, std::chrono::steady_clock::now() + 2s};
+        child.request = {GenerateUuidV4(), 0, 1024, 0, std::chrono::steady_clock::now() + 2s};
         child.operation = {m_descriptor.release.pluginId, "run"};
         child.caller = {m_taskId, m_pluginId, m_nodeId};
         child.controlInstanceId = m_controlId;
@@ -362,15 +362,14 @@ TEST(TaskMonitorTest, SlowQueriesVisitRecordsBeyondFirstBatchAndRetryStop)
         invocation.assignment.requestId = GenerateUuidV4();
         invocation.assignment.selection.operation = "run";
         invocation.input = payload::Payload(std::string{});
-        invocation.assignment.inputSize = invocation.input.ByteSize();
-        invocation.assignment.maxResultSize = 1024;
         invocation.assignment.binding.taskId = std::string{rootId};
         invocation.assignment.binding.pluginInstanceId = pluginId;
         invocation.assignment.binding.rootTaskId = rootId;
         invocation.assignment.binding.controlInstanceId = controlId;
         invocation.assignment.binding.nodeInstanceId = nodeId;
         auto metadata = test::Assignment(invocation);
-        auto prepared = tasks.PrepareTask(metadata, node_execution::TimePoint::clock::now() + 10s);
+        auto prepared =
+            tasks.PrepareTask(metadata, invocation.input.ByteSize(), node_execution::TimePoint::clock::now() + 10s);
         ASSERT_TRUE(std::holds_alternative<std::shared_ptr<NodeExecutionService::Task>>(prepared));
         auto task = std::get<std::shared_ptr<NodeExecutionService::Task>>(std::move(prepared));
         ASSERT_TRUE(tasks.BeginDelivery(task));

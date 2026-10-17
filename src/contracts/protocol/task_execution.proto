@@ -8,9 +8,9 @@ message TaskAssignment {
     dcp.execution.v12.ExecutionTarget target = 1;
     dcp.execution.v12.ExecutionBinding binding = 2;
     string request_id = 3;
-    uint64 input_size = 4; // 字节。
+    reserved 4;
     uint64 remaining_timeout = 5; // 毫秒。
-    uint64 max_result_size = 6; // 字节。
+    reserved 6;
 }
 
 message TaskReference {

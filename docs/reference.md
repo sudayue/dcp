@@ -205,7 +205,7 @@ platform:
 
 插件作者使用 `context.ForPlugin("example.compute").Call(operation, rawParams)`，返回 ExecutionOutcome；
 集合输入为 vector<string>，大型集合使用数量、按索引准备原始字节和消费完整结果的惰性闭包。
-窗口默认4，惰性重载默认StopPending。CallOptions 只控制并发窗口和失败策略；子调用统一继承父执行期限和结果预算。
+窗口默认4，惰性重载默认StopPending。CallOptions 只控制并发窗口和失败策略；子调用统一继承父执行期限；结果采用所选实例固定操作上限，父结果上限不限制子结果。
 业务自己编解码，惰性准备直接返回原始字节；准备/消费在父activity串行，取得完整结果与实际回执，
 可返回业务失败；CallSummary 是 vector<CallItemSummary> 的语义别名，保留原索引并区分成功、失败和未派发。
 内部调用使用本机任务 RPC，不能调用 HTTP 根队列；任务绑定必须来自当前控制绑定，
@@ -707,14 +707,16 @@ v8→v9 只删除发布摘要列及其触发器，已有版本文本（包括历
 
 
 调用与任务上下文（RPC v12）：作者调用只提交逻辑目标、操作和输入；CallOptions 只控制窗口和失败策略。
-任务在首次 PublishTask／ExecuteTask 描述中接收精确选择、完整绑定、关联 ID、真实输入长度、有效结果上限，
+任务在首次 PublishTask／ExecuteTask 描述中接收精确选择、完整绑定和关联 ID，
 跨进程剩余期限由本地绝对 deadline 计算。ClaimExecution 只发送任务、插件实例、节点实例引用，
 节点从已有记录读取合同与期限。ConfirmTaskBinding 仍向控制端确认首次绑定有效性；授权响应丢失查询原任务状态，
 不重新授权或发布。输入编码由自身发布的操作定义确定；跨插件调用的远端编码仍由 SelectedOperation 返回。
 
-子任务结果上限为接收上限、控制端父任务预算和实际预留实例操作上限的最小值；
-接收上限来自父预算与本地集合固定容量，不使用瞬时空闲字节改变任务合同。
-首次 SelectedOperation 返回最终 max_result_size，绑定后不允许再缩小或扩大。
+输入长度只由建流 RPC 附件中的 PayloadHeader 声明，来源从拥有型正文生成；适配入口解析一次并缓存。
+正文流随后仅发送数据块及结束帧，短正文、超长、缺头、重复头和乱序拒绝。
+子任务结果采用实际预留实例已登记操作的固定上限，首次 SelectedOperation 返回该 max_result_size，绑定后不变。
+父最终结果上限不向子任务传递；平台存储与 Workflow 集合总字节容量仍独立按真实结果计费。
+TaskAssignment/ChildTaskHeader 已删除的长度和结果预算字段号保留，v12 程序必须整套更新。
 
 直接交付与调度：现有 v12 服务删除领取接口并增加 ExecuteTask，Platform/插件必须整套更新，不与旧二进制混跑。
 根队列按数量和真实输入字节限制，暂满保持 Pending 并尝试其他可执行目标；容量释放/目录变化唤醒，派发前取消/过期释放正文。

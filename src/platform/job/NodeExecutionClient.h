@@ -46,9 +46,8 @@ public:
      * 发布确认不确定时只查询原任务；未知保留可能继续，不重新发布或发送输入。
      */
     void ExecuteTaskAsync(
-        const NodeDispatchTarget& target, execution_contract::ExecutionAssignment metadata, payload::Payload input,
-        std::chrono::steady_clock::time_point deadline, TaskStream& streams, TaskPayloadReceiverFactory receiveResult,
-        TaskDone done
+        const NodeDispatchTarget& target, BoundExecution execution, TaskStream& streams,
+        TaskPayloadReceiverFactory receiveResult, TaskDone done
     );
     /** @brief 中转只建立下游握手，不拥有完整输入或结果；正文由 relay 传播背压。
      * @param contract 已由控制端冻结的合同，成功时按值原样交回，保留本地预算和期限。

@@ -20,7 +20,6 @@ struct NodeLease
     std::shared_ptr<NodeSlot> slot;
     std::shared_ptr<NodePluginSlot> pluginSlot;
     bool compute = false;
-    std::size_t maxResultSize = 0;  ///< 本次实际预留实例冻结的结果上限，字节。
     /** @brief 按需复制固定实例目标；目标字段在槽位创建后不再改变 */
     NodeDispatchTarget Target() const;
 };
@@ -41,17 +40,13 @@ public:
     bool TouchNode(const NodeSessionIdentity& session, NodeServiceTimePoint now);
     /** @brief 原子应用完整发布与实例容量 profile 集合，不合并互不相容的容量字段。 */
     NodePluginReportResult ApplyReleaseReport(const NodePluginReport& report, NodeServiceTimePoint now);
+    /** @brief 原子选择支持实际输入的实例并预留容量，结果上限由该实例固定能力维护。 */
     std::variant<NodeLease, ReserveFailure> ReserveNode(
-        const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize, NodeServiceTimePoint now
+        const PluginSelection& selection, std::size_t inputSize, NodeServiceTimePoint now
     );
-    /** @brief 子任务按候选实例能力缩小结果上限，与目标及槽位原子冻结。 */
-    std::variant<NodeLease, ReserveFailure> ReserveChildNode(
-        const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize, NodeServiceTimePoint now
-    );
-    /** @brief 查询在线精确合同及单实例字节容量，返回完整操作或失败原因；不占用执行槽位。 */
-    NodeAdmission CheckAdmission(
-        const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize, NodeServiceTimePoint now
-    ) const;
+    /** @brief 查询在线精确合同及单实例输入容量；不预留执行槽位。 */
+    NodeAdmission CheckAdmission(const PluginSelection& selection, std::size_t inputSize, NodeServiceTimePoint now)
+        const;
     std::vector<PluginDefinition> ListPluginPublications(NodeServiceTimePoint now) const;
     std::vector<PluginDefinition> ListPublicPluginPublications(NodeServiceTimePoint now) const;
     /** @brief 按实时租约取得最高发布；相同内容复用不可变快照，绝不按操作或容量回退。 */
@@ -71,15 +66,6 @@ public:
     bool IsCurrent(const NodeSessionIdentity& session, NodeServiceTimePoint now) const;
 
 private:
-    enum class ResultBudgetRule
-    {
-        kRequireFullBudget,
-        kLimitToCapability
-    };
-    std::variant<NodeLease, ReserveFailure> Reserve(
-        const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize, NodeServiceTimePoint now,
-        ResultBudgetRule budgetRule
-    );
     std::vector<PluginDefinition> ListDescriptors(NodeServiceTimePoint now, bool publicOnly) const;
     struct WorkerState
     {

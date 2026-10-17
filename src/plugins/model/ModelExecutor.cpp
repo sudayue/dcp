@@ -50,6 +50,7 @@ ExecutorOutcome ModelExecutor::Execute(const ExecutionRequest& request, const Pl
     if (context.stopRequested && context.stopRequested()) {
         return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "模型调用前已请求停止");
     }
+    // 包上限与实例启用操作上限均为固定配置；较小实例配置也约束 cstr 的扫描范围。
     auto result = m_library->Invoke(request.inputData, std::min(m_maxResultSize, context.maxResultSize));
     if (!result.IsSucceeded()) {
         return result;

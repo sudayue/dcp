@@ -7,16 +7,18 @@ TaskStream 实现有界输入推送、结果回传和完整接收确认，TaskRe
 子调用使用 InvokeChildStream，父节点/控制端逐块中转；公共及内部服务统一使用 RPC v12。
 正式宿主和父结果槽保有完整输入/结果；旧领取与反向正文连接已移除。
 
-TaskStreamRequest 保存 requestId、可选 inputSize、maxInputSize、maxResultSize 和本地绝对 deadline；
-缺失长度与明确的零字节正文分别表达。TaskStreamChildRequest 组合传输请求、逻辑目标、父执行引用与控制端身份，
+TaskStreamRequest 保存 requestId、本地输入长度缓存、接收上限、已选实例固定结果上限和本地绝对 deadline；
+输入长度唯一来自建流 RPC request_attachment 的 TaskStreamFrame.input。缺失头与明确的零字节正文分别表达。TaskStreamChildRequest 组合传输请求、逻辑目标、父执行引用与控制端身份，
 固定客户端身份由装配维护；TaskStreamContract 组合已选请求、完整 selection、输入/输出编码和准确 pluginInstanceId。
 BoundExecution 组合 ExecutionAssignment、拥有型 Payload 和本地绝对 deadline；执行端口不重复传期限。
 会话用 variant 保存待选择/已绑定合同，合同值不承载回调、同步或完成状态。
 
-子调用握手只携带输入合同、真实长度、预算及父来源。控制端先准备任务并冻结输出合同和实际插件身份，
+任务及子调用元数据不携带输入长度或按次结果预算。来源按拥有的 Payload 写一次输入头到建流 RPC 附件；
+适配入口解析后缓存长度，接收器在正文前建立，中转 Bind 把同一长度转交下游附件，流内不重复发输入头。
+控制端先准备任务并冻结输出合同和实际插件身份，
 OpenChildStream 和 TaskRelay::Dispatch::open 返回 variant<TaskStreamContract, TaskReport>，
-适配器安装成功合同后确认握手；没有外部 Context 回写。BindContract 核对原请求的关联和长度，首次绑定只允许缩小接收预算与期限；
-已有绑定的预算、发布、编码、实例和期限只接受精确匹配，正文开放后拒绝修改。
+适配器安装成功合同后确认握手；没有外部 Context 回写。BindContract 核对原请求关联和输入头缓存，首次绑定接纳所选实例固定结果上限并只允许缩短期限；
+已有绑定的固定结果上限、发布、编码、实例和期限只接受精确匹配，正文开放后拒绝修改。
 返回剩余期限以握手开始时间扣除本跳耗时，并与原绝对期限取较小值；不刷新执行窗口。
 TaskCoordinator 的准备记录拥有节点预留及通信尾部，尚未转发就释放时关闭任务并归还信用，转发权只能领取一次。
 同进程父节点直接复用准备逻辑，远程父节点使用拥有型握手客户端；两者都只逐块中转正文。
@@ -32,7 +34,7 @@ TaskStream 的 ClientCall、ServerCall 分别维护本端阶段和完成权。�
 
 | 角色回调组 | 必需回调 | 可选回调 |
 |---|---|---|
-| TaskStreamSourceCallbacks：发送输入并接管结果 | complete(TaskOutcome) | receiveResult、classifyFailure、resultReceived(TaskReport)、closed |
+| TaskStreamSourceCallbacks：发送输入并接管结果 | complete(TaskOutcome) | receiveResult、handshakeFailure、classifyFailure、resultReceived(TaskReport)、closed |
 | TaskStreamExecutorCallbacks：接管输入并执行回传 | execute(TaskRequest, TaskDone) | admitInput、resultReady(TaskReport)、resultConfirmed、closed |
 | TaskRelayCallbacks：双向中转 | complete(TaskReport) | classifyFailure、returned、resultReceived(TaskReport) |
 
@@ -44,12 +46,14 @@ TaskStream 的 ClientCall、ServerCall 分别维护本端阶段和完成权。�
 通信排空不能证明远端算法已经退出。
 
 流握手 RPC 独立登记 CallId，关闭时取消，并在 Controller、消息、Channel、政策和角色快照销毁后移除。
-handshakeFailure 是 Invoke 的可选参数，由拥有型握手单独持有；发起者和完成闭包共同覆盖立即/异步回调尾部。
+handshakeFailure 属于 SourceCallbacks，由拥有型握手单独持有；发起者和完成闭包共同覆盖立即/异步回调尾部。
+输入接收器在握手前建立，失败通过握手回复保留原始错误码和诊断，不触发执行或结果确认记录。
 拒绝握手同样接受并保留流身份，等待调用方处理拒绝后关闭，期限兜底回收；提前关闭会使 brpc
 将具体拒绝覆盖为 EREQUEST。TaskReport 仅报告交付事实，正文仍由最终消费者的 TaskOutcome 拥有。
 中转只有两端握手成功后才允许正文；完成通知保留捕获到两端实际关闭，并计入 WaitDrained。
 
-ExecutionCodec 负责 contracts 普通值与公共 RPC v12 线上合同之间的字段转换、限额和边界校验。
+ExecutionCodec 负责 contracts 普通值与公共 RPC v12 线上合同之间的字段转换和线上边界校验。
+结果报告只解码长度、身份、编码与有限诊断，不重复决定结果容量；流头及节点权威记录按固定实例配置校验。
 错误编解码共用失败码、执行事实和有界说明/诊断校验；状态查询正常未知与协议错误分别处理。
 查询错误不授予执行权、不确认结果、不证明未启动或 Drained，确认记录按既有退避及停止期限收敛。
 正文在 64 KiB 以内使用内存，更大正文用文件完整接收，单块上限 1 MiB；所有根/子调用共用绑定流。
@@ -62,7 +66,7 @@ TaskRpcBinding 按角色选择 ConfirmTaskBinding 或 ClaimExecution，并绑定
 发布确认丢失在原期限内仅查询原 taskId 和节点实例，未知不推导退出；不重新发布计算。
 Source 与 Relay 在锁外应用装配的失败政策；本地子发布在正文开放前冻结一次政策，合法 ACK 与政策结果分别维护。
 ClaimExecution 响应丢失时查询原任务、插件和节点；仅线上状态 AUTHORIZED
-允许继续同一已准备任务，领取及查询耗时从原预算扣除，不重发领取或新建计算。
+允许继续同一已准备任务，领取及查询耗时从原期限扣除，不重发领取或新建计算。
 descriptor 来自进程生命周期稳定的生成协议；客户端固定发送方 UUID，每次调用显式提供绑定的接收方 UUID。
 
 插件的 PluginTaskRpcBinding 使用公共 PluginTaskService 的 ClaimExecution/QueryTaskDelivery、
@@ -93,7 +97,6 @@ ObserveDelivery 在握手阶段追加中转观察者，分别隔离异常；完�
 完整广告的领域规则由 Catalog 或 NodeDirectory 的接纳入口各执行一次；中间适配层移动同一广告，
 不拆字段重建或重复 Validate。Catalog 先校验原声明，再单向收紧平台输入上限，不能用钳制掩盖非法能力。
 
-子任务结果预算由父执行预算、固定接收容量、控制端父预算和实际预留实例的操作能力共同取较小值。
-ReserveChildNode 在目录同一同步边界选择实例、预留槽位并冻结预算；NodeReservation 返回该预算，不再查询目录。
-SelectedOperation 把最终 max_result_size 逐跳回传；来源、中转和执行端安装同一上限。
-根任务继续 ReserveNode 严格满足已准入预算。接收仍按真实字节申请，不按冻结上限提前分配内存。
+子任务结果上限来自实际预留实例的固定操作配置，不按父任务或来源调用裁剪。
+SelectedOperation 把固定 max_result_size 逐跳回传；来源、中转和执行端缓存同一上限。
+本地集合与文件资源继续按真实字节独立申请，不按固定结果上限预先分配内存。

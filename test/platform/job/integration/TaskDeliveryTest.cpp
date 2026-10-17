@@ -49,7 +49,7 @@ public:
     {
         brpc::ClosureGuard completion(done);
         std::string error;
-        const auto metadata = protocol::v12::ReadAssignment(*request, 4 * payload::kChunkBytes, error);
+        const auto metadata = protocol::v12::ReadAssignment(*request, error);
         if (!metadata) {
             raw->SetFailed(error);
             return;
@@ -61,8 +61,14 @@ public:
         contract.inputEncoding = PayloadEncoding::kProtobuf;
         contract.outputEncoding = PayloadEncoding::kProtobuf;
         contract.pluginInstanceId = metadata->binding.pluginInstanceId;
-        contract.request.inputSize = metadata->inputSize;
-        contract.request.maxResultSize = metadata->maxResultSize;
+        contract.request.inputSize =
+            TaskStream::ReadInputSize(*static_cast<brpc::Controller*>(raw), capability.maxInputSize, error);
+        if (!contract.request.inputSize) {
+            raw->SetFailed(error);
+            return;
+        }
+        contract.request.maxInputSize = capability.maxInputSize;
+        contract.request.maxResultSize = capability.maxResultSize;
         contract.request.deadline =
             std::chrono::steady_clock::now() + std::chrono::milliseconds(request->remaining_timeout());
         const execution_contract::ExecutionReceipt receipt{
@@ -82,6 +88,7 @@ public:
             response->mutable_error()->set_code(execution::v12::ExecutionError::UNAVAILABLE);
         }
     }
+    PluginOperationCapability capability{"child", 4 * payload::kChunkBytes, 2 * payload::kChunkBytes};
     TaskStream& streams;
     std::atomic<int> calls{0};
     std::atomic<bool> inputWasFile{false};
@@ -90,7 +97,7 @@ public:
 class TaskDeliveryTest : public ::testing::TestWithParam<bool>
 {
 };
-TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOwningPayload)
+TEST_P(TaskDeliveryTest, ParentNodeRelaysChildUsingItsFixedLimitWithoutTheParentResultCeiling)
 {
     const auto directory = std::filesystem::temp_directory_path() / ("dcp-child-delivery-" + GenerateUuidV4());
     struct Cleanup
@@ -131,7 +138,8 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
     ASSERT_TRUE(nodes.Start());
     ASSERT_TRUE(nodes.RegisterNode(endpoint, nodeId, 64).accepted);
     auto advertised = test::AdvertisePublication(definition);
-    advertised.capabilities.enabledOperations.at(1).maxResultSize = 2 * payload::kChunkBytes;
+    advertised.capabilities.enabledOperations.at(0).maxResultSize = payload::kInlineBytes;
+    advertised.capabilities.enabledOperations.at(1) = worker.capability;
     ASSERT_TRUE(
         nodes.ApplyReleaseReport({{endpoint, nodeId}, {{pluginId, endpoint, "测试实例", advertised}}, 1}).accepted
     );
@@ -160,7 +168,7 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
     ASSERT_TRUE(pluginService.Start());
     ASSERT_TRUE(pluginDirectory
                     .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
-                        pluginId, endpoint, "父调用测试", {definition, test::EnabledCapabilities(definition)}
+                        pluginId, endpoint, "父调用测试", {definition, advertised.capabilities}
                     }))
                     .IsSuccess());
     NodeExecutionService nodeTasks({64}, pluginService);
@@ -172,7 +180,7 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
     );
     ASSERT_TRUE(nodeTasks.Start());
     const auto parentMetadata = parent.assignment;
-    auto preparedParent = nodeTasks.PrepareTask(parentMetadata, deadline);
+    auto preparedParent = nodeTasks.PrepareTask(parentMetadata, parent.input.ByteSize(), deadline);
     if (const auto* failure = std::get_if<TaskReport>(&preparedParent)) {
         ADD_FAILURE() << failure->message;
     }
@@ -196,8 +204,14 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
             TaskStreamContract contract
         ) -> std::variant<TaskControlRpc::Dispatch, TaskReport> {
             childTaskId = metadata.binding.taskId;
-            EXPECT_EQ(metadata.maxResultSize, 2 * payload::kChunkBytes);
-            EXPECT_EQ(contract.request.maxResultSize, metadata.maxResultSize);
+            const auto* capability = target.capabilities.FindOperation("child");
+            if (!capability) {
+                ADD_FAILURE() << "选中实例缺少冻结的 child 操作配置";
+                return TaskReport::Failed(execution_contract::ExecutionCode::kInternal, "测试选择缺少实例配置");
+            }
+            EXPECT_EQ(capability->maxResultSize, 2 * payload::kChunkBytes);
+            EXPECT_EQ(contract.request.maxResultSize, capability->maxResultSize);
+            EXPECT_GT(contract.request.maxResultSize, payload::kInlineBytes);
 
             TaskControlRpc::Dispatch dispatch;
             dispatch.contract = contract;
@@ -269,7 +283,7 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
     );
     const std::string body(payload::kChunkBytes + 77, 'x');
     const TaskStreamChildRequest child{
-        {GenerateUuidV4(), body.size(), body.size(), 4 * payload::kChunkBytes, deadline},
+        {GenerateUuidV4(), std::nullopt, 4 * payload::kChunkBytes, 0, deadline},
         {definition.release.pluginId, "child"},
         {parent.assignment.binding.taskId, pluginId, nodeId},
         controlId

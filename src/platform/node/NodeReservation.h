@@ -26,8 +26,6 @@ public:
 
     /** @brief 返回本次预留固定的 Worker 调用目标 */
     NodeDispatchTarget Target() const;
-    /** @brief 返回同一次实例预留冻结的结果字节上限，不再查询目录。 */
-    std::size_t MaxResultSize() const noexcept { return m_lease.maxResultSize; }
 
 private:
     friend class NodeService;
