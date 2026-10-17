@@ -108,11 +108,6 @@ struct PluginSelection
     std::string operation;
 };
 
-/** @brief 流来源允许逻辑请求或精确选择；不会用缺字段的发布表达请求。 */
-using PluginOperationRequest = std::variant<PluginOperationRef, PluginSelection>;
-/** @brief 已绑定选择是否满足来源的逻辑操作或完整精确约束。 */
-bool MatchesOperationRequest(const PluginOperationRequest& request, const PluginSelection& selection) noexcept;
-
 bool operator==(const PluginRelease& left, const PluginRelease& right) noexcept;
 bool operator!=(const PluginRelease& left, const PluginRelease& right) noexcept;
 bool operator==(const PluginOperation& left, const PluginOperation& right) noexcept;

@@ -100,7 +100,7 @@ struct NodeRegisterResult
     std::optional<NodeSessionIdentity> replacedSession;
 };
 
-/** @brief 执行节点 v10 控制面提交的完整发布描述及独立容量配置。 */
+/** @brief 执行节点 v11 控制面提交的完整发布描述及独立容量配置。 */
 struct NodePluginReport
 {
     NodeSessionIdentity session;

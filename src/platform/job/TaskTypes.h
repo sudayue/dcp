@@ -17,9 +17,16 @@ namespace dcp {
 /** @brief 根调用准备结果；不代表结果空间、任务树或执行槽位已经接纳。 */
 struct PreparedRootCall
 {
-    execution_contract::ExecutionCall invocation;
+    std::string requestId;
+    std::string inputData;
     RootSelection selected;
     std::chrono::steady_clock::time_point deadline;
+
+    PreparedRootCall() = default;
+    PreparedRootCall(PreparedRootCall&&) noexcept = default;
+    PreparedRootCall& operator=(PreparedRootCall&&) noexcept = default;
+    PreparedRootCall(const PreparedRootCall&) = delete;
+    PreparedRootCall& operator=(const PreparedRootCall&) = delete;
 };
 
 /** @brief 控制端同一同步边界采样的任务记录与真实信用。 */

@@ -1,5 +1,5 @@
 /** @file PluginRegistrationClient.cpp
- * @brief v10 控制面字段和响应版本校验。
+ * @brief v11 控制面字段和响应版本校验。
  */
 
 #include "PluginRegistrationClient.h"
@@ -58,9 +58,9 @@ RegistrationTransport PreparePluginRegistration(
         })) {
         throw std::invalid_argument("插件登记实例广告非法");
     }
-    common::v10::PluginInstanceAdvertisement registration;
-    protocol::v10::WriteInstanceAdvertisement(instance, &registration);
-    common::v10::PluginHeartbeatRequest heartbeat;
+    common::v11::PluginInstanceAdvertisement registration;
+    protocol::v11::WriteInstanceAdvertisement(instance, &registration);
+    common::v11::PluginHeartbeatRequest heartbeat;
     heartbeat.set_endpoint(instance.rpcEndpoint);
     heartbeat.set_instance_id(instance.instanceId);
     RegistrationTransport transport;
@@ -69,16 +69,16 @@ RegistrationTransport PreparePluginRegistration(
         if (!InitChannel(options, channel)) {
             return RegistrationAttempt{false, false, "初始化 Worker 注册 Channel 失败"};
         }
-        common::v10::RegisterPluginResponse response;
+        common::v11::RegisterPluginResponse response;
         brpc::Controller controller;
         controller.set_timeout_ms(options.timeout);
-        node::v10::PluginRegistrationService_Stub stub(&channel);
+        node::v11::PluginRegistrationService_Stub stub(&channel);
         stub.RegisterPlugin(&controller, &request, &response, nullptr);
         if (controller.Failed()) {
             return RegistrationAttempt{false, false, controller.ErrorText()};
         }
         return RegistrationAttempt{
-            true, response.success(), response.message().substr(0, protocol::v10::kMaxMessageBytes)
+            true, response.success(), response.message().substr(0, protocol::v11::kMaxMessageBytes)
         };
     };
     transport.heartbeat = [options = std::move(options), request = std::move(heartbeat)] {
@@ -86,10 +86,10 @@ RegistrationTransport PreparePluginRegistration(
         if (!InitChannel(options, channel)) {
             return RegistrationAttempt{false, false, "初始化 Worker 续租 Channel 失败"};
         }
-        common::v10::PluginHeartbeatResponse response;
+        common::v11::PluginHeartbeatResponse response;
         brpc::Controller controller;
         controller.set_timeout_ms(options.timeout);
-        node::v10::PluginRegistrationService_Stub stub(&channel);
+        node::v11::PluginRegistrationService_Stub stub(&channel);
         stub.PluginHeartbeat(&controller, &request, &response, nullptr);
         if (controller.Failed()) {
             return RegistrationAttempt{false, false, controller.ErrorText()};

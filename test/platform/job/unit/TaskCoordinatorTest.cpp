@@ -18,16 +18,23 @@
 #include "infra/identity/Uuid.h"
 #include "job/TaskCoordinator.h"
 #include "node/NodeService.h"
+#include "platform/job/TaskTypes.h"
 #include "support/ExecutionResultTestSupport.h"
 #include "support/InvocationTestSupport.h"
 #include "support/NativeTaskTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
 #include "support/RootCallTestSupport.h"
+#include "transport/TaskExecution.h"
 
 namespace dcp {
 namespace {
 using namespace std::chrono_literals;
-using execution_contract::BoundExecution;
+TaskStreamChildRequest WithDeadline(TaskStreamChildRequest child, TaskTimePoint deadline)
+{
+    child.request.deadline = deadline;
+    return child;
+}
+using dcp::BoundExecution;
 using execution_contract::ExecutionOutcome;
 
 class TaskCoordinatorTest : public ::testing::Test
@@ -58,10 +65,10 @@ protected:
                         )
                         .accepted);
         TaskExecutionPort port;
-        port = [this](
-                   NodeDispatchTarget, BoundExecution invocation, TaskTimePoint deadline, TaskPayloadReceiverFactory,
-                   TaskDone done
-               ) { m_issued.push_back({std::move(invocation), deadline, test::TaskResultAdapter(std::move(done))}); };
+        port = [this](NodeDispatchTarget, BoundExecution invocation, TaskPayloadReceiverFactory, TaskDone done) {
+            const auto deadline = invocation.deadline;
+            m_issued.push_back({std::move(invocation), deadline, test::TaskResultAdapter(std::move(done))});
+        };
         m_tasks = std::make_unique<TaskCoordinator>(GenerateUuidV4(), *m_nodes, std::move(port));
     }
     void TearDown() override
@@ -79,31 +86,44 @@ protected:
         m_nodes.reset();
         std::filesystem::remove_all(m_directory);
     }
-    execution_contract::ExecutionCall Invocation(const std::string& operation)
+    dcp::PreparedRootCall Invocation(const std::string& operation)
     {
-        execution_contract::ExecutionCall value;
-        value.target = {
+        dcp::PreparedRootCall value;
+        value.selected.selection.release = {
             m_descriptor.release.pluginId, m_descriptor.release.version, m_descriptor.release.packageDigest
         };
-        value.request.requestId = GenerateUuidV4();
-        value.request.operation = operation;
-        value.request.inputEncoding = execution_contract::PayloadEncoding::kJson;
-        value.request.inputData = {};
+        value.requestId = GenerateUuidV4();
+        value.selected.selection.operation = operation;
+        value.selected.maxResultSize = 64 * 1024 * 1024;
+        value.inputData = {};
         return value;
     }
     // 测试执行器只保存有界值回调；任务权限始终走正式根与子元数据准入。
     void ExecuteRoot(
-        const std::string& id, execution_contract::ExecutionCall call, TaskTimePoint deadline,
+        const std::string& id, dcp::PreparedRootCall call, TaskTimePoint deadline,
         execution_contract::ExecutionDone done
     )
     {
-        m_tasks->ExecuteRoot(id, std::move(call), deadline, {}, test::ExecutionResultAdapter(std::move(done)));
+        (void)deadline;
+        m_tasks->ExecuteRoot(
+            id, payload::Payload(std::move(call.inputData)), {}, test::ExecutionResultAdapter(std::move(done))
+        );
     }
     void InvokeChild(test::ChildInput invocation, TaskTimePoint deadline, execution_contract::ExecutionDone done)
     {
         auto metadata = std::move(invocation.metadata);
-        metadata.call.inputSize = invocation.request.inputData.size();
-        auto prepared = m_tasks->PrepareChildTask(std::move(metadata), deadline);
+        metadata.request.deadline = deadline;
+        const auto parent = std::find_if(m_issued.begin(), m_issued.end(), [&](const auto& issued) {
+            return issued.invocation.assignment.binding.taskId == metadata.caller.taskId;
+        });
+        if (parent != m_issued.end()) {
+            const auto& binding = parent->invocation.assignment.binding;
+            metadata.caller.pluginInstanceId = binding.pluginInstanceId;
+            metadata.caller.nodeInstanceId = binding.nodeInstanceId;
+            metadata.controlInstanceId = binding.controlInstanceId;
+        }
+        (*metadata.request.inputSize) = invocation.input.ByteSize();
+        auto prepared = m_tasks->PrepareChildTask(std::move(metadata));
         if (auto* failure = std::get_if<TaskReport>(&prepared)) {
             done(
                 {std::get<execution_contract::ExecutionFailure>(std::move(failure->value)), std::move(failure->message)}
@@ -114,9 +134,7 @@ protected:
         if (!task->Begin()) {
             throw std::logic_error("测试子任务转发权没有接纳");
         }
-        BoundExecution bound{task->Metadata().selection.release, std::move(invocation.request),
-                             task->Metadata().remainingTimeout,  task->Metadata().maxResultSize,
-                             task->Metadata().binding,           {}};
+        BoundExecution bound{task->Metadata(), std::move(invocation.input), task->Deadline()};
         auto delivered = std::make_shared<std::atomic<bool>>(false);
         m_issued.push_back(
             {std::move(bound), task->Deadline(),
@@ -153,32 +171,29 @@ protected:
     }
     std::string IssuedScope(std::size_t index) const
     {
-        const auto& taskId = m_issued.at(index).invocation.binding.taskId;
+        const auto& taskId = m_issued.at(index).invocation.assignment.binding.taskId;
         if (taskId.empty()) {
             throw std::logic_error("测试执行没有产生绑定scope");
         }
         return taskId;
     }
-    execution_contract::ChildCallMetadata ChildMetadata()
+    dcp::TaskStreamChildRequest ChildMetadata()
     {
         const auto invocation = Invocation("compute");
-        return {
-            {dcp::PluginOperationRef{invocation.target.pluginId, invocation.request.operation},
-             invocation.request.requestId, 4096, 120000, 8192, invocation.request.inputEncoding},
-            IssuedScope(0),
-            m_nodeId,
-            m_nodeId,
-            m_pluginId,
-            m_issued[0].invocation.binding.controlInstanceId
-        };
+        TaskStreamChildRequest child;
+        child.operation = {invocation.selected.selection.release.pluginId, invocation.selected.selection.operation};
+        child.request = {invocation.requestId, 4096, 4096, 8192, TaskTimePoint::clock::now() + 120s};
+        child.caller = {IssuedScope(0), m_pluginId, m_nodeId};
+        child.controlInstanceId = m_issued[0].invocation.assignment.binding.controlInstanceId;
+        return child;
     }
     void LimitComputeCredit()
     {
         TaskExecutionPort port;
-        port = [this](
-                   NodeDispatchTarget, BoundExecution invocation, TaskTimePoint deadline, TaskPayloadReceiverFactory,
-                   TaskDone done
-               ) { m_issued.push_back({std::move(invocation), deadline, test::TaskResultAdapter(std::move(done))}); };
+        port = [this](NodeDispatchTarget, BoundExecution invocation, TaskPayloadReceiverFactory, TaskDone done) {
+            const auto deadline = invocation.deadline;
+            m_issued.push_back({std::move(invocation), deadline, test::TaskResultAdapter(std::move(done))});
+        };
         TaskCoordinatorOptions options;
         options.maxComputeInvocations = 1;
         m_tasks = std::make_unique<TaskCoordinator>(
@@ -211,20 +226,20 @@ protected:
 TEST_F(TaskCoordinatorTest, PreparedChildOwnsCreditBeforeBodyAndAbandonmentClosesItsScope)
 {
     StartRoot();
-    auto prepared = m_tasks->PrepareChildTask(ChildMetadata(), TaskTimePoint::clock::now() + 120s);
+    auto prepared = m_tasks->PrepareChildTask(ChildMetadata());
     ASSERT_TRUE(std::holds_alternative<std::shared_ptr<TaskCoordinator::Task>>(prepared));
     auto task = std::get<std::shared_ptr<TaskCoordinator::Task>>(std::move(prepared));
     auto metadata = task->Metadata();
     EXPECT_EQ(metadata.inputSize, 4096U);
-    EXPECT_EQ(metadata.binding.rootTaskId, m_issued[0].invocation.binding.rootTaskId);
+    EXPECT_EQ(metadata.binding.rootTaskId, m_issued[0].invocation.assignment.binding.rootTaskId);
     EXPECT_EQ(m_tasks->Snapshot().activeCalls, 2U);
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 1U);
-    EXPECT_FALSE(m_tasks->ConfirmTaskBinding(metadata));
+    EXPECT_FALSE(test::ConfirmBinding(*m_tasks, metadata, metadata.inputSize));
     task.reset();
     EXPECT_EQ(m_tasks->Snapshot().activeCalls, 1U);
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 0U);
     auto abandoned = metadata;
-    EXPECT_TRUE(m_tasks->ConfirmTaskBinding(abandoned));
+    EXPECT_TRUE(test::ConfirmBinding(*m_tasks, abandoned, abandoned.inputSize));
     EXPECT_EQ(m_issued.size(), 1U);
 }
 
@@ -235,17 +250,15 @@ TEST_F(TaskCoordinatorTest, PublicCrossPluginCallUsesFrozenReleaseAndInternalReq
     RegisterExternal(external);
     StartRoot();
     auto publicCall = ChildMetadata();
-    publicCall.call.operation = {external.release.pluginId, "compute_public"};
-    publicCall.call.inputEncoding = std::nullopt;
-    auto prepared = m_tasks->PrepareChildTask(publicCall, TaskTimePoint::clock::now() + 120s);
+    publicCall.operation = {external.release.pluginId, "compute_public"};
+    auto prepared = m_tasks->PrepareChildTask(publicCall);
     ASSERT_TRUE(std::holds_alternative<std::shared_ptr<TaskCoordinator::Task>>(prepared));
     auto task = std::get<std::shared_ptr<TaskCoordinator::Task>>(std::move(prepared));
     EXPECT_EQ(task->Metadata().selection.release, external.release);
-    EXPECT_EQ(task->Metadata().inputEncoding, PayloadEncoding::kJson);
     task.reset();
 
-    publicCall.call.operation.operation = "compute";
-    auto denied = m_tasks->PrepareChildTask(publicCall, TaskTimePoint::clock::now() + 120s);
+    publicCall.operation.operation = "compute";
+    auto denied = m_tasks->PrepareChildTask(publicCall);
     ASSERT_TRUE(std::holds_alternative<TaskReport>(denied));
     EXPECT_EQ(std::get<TaskReport>(denied).Code(), execution_contract::ExecutionCode::kInvalidArgument);
     EXPECT_EQ(m_issued.size(), 1U);
@@ -257,10 +270,10 @@ TEST_F(TaskCoordinatorTest, InternalCrossPluginDeclarationContainsIdAndReusesRoo
     external.release.pluginId = "test.other";
     RegisterExternal(external);
     TaskExecutionPort port;
-    port = [this](
-               NodeDispatchTarget, BoundExecution invocation, TaskTimePoint deadline, TaskPayloadReceiverFactory,
-               TaskDone done
-           ) { m_issued.push_back({std::move(invocation), deadline, test::TaskResultAdapter(std::move(done))}); };
+    port = [this](NodeDispatchTarget, BoundExecution invocation, TaskPayloadReceiverFactory, TaskDone done) {
+        const auto deadline = invocation.deadline;
+        m_issued.push_back({std::move(invocation), deadline, test::TaskResultAdapter(std::move(done))});
+    };
     m_tasks = std::make_unique<TaskCoordinator>(
         GenerateUuidV4(), *m_nodes, std::move(port),
         std::vector<TaskDependencyPolicy>{
@@ -269,8 +282,8 @@ TEST_F(TaskCoordinatorTest, InternalCrossPluginDeclarationContainsIdAndReusesRoo
     );
     StartRoot();
     auto child = ChildMetadata();
-    child.call.operation = {external.release.pluginId, "compute"};
-    auto prepared = m_tasks->PrepareChildTask(child, TaskTimePoint::clock::now() + 120s);
+    child.operation = {external.release.pluginId, "compute"};
+    auto prepared = m_tasks->PrepareChildTask(child);
     ASSERT_TRUE(std::holds_alternative<std::shared_ptr<TaskCoordinator::Task>>(prepared));
     auto task = std::get<std::shared_ptr<TaskCoordinator::Task>>(std::move(prepared));
     EXPECT_EQ(task->Metadata().selection.release, external.release);
@@ -279,7 +292,7 @@ TEST_F(TaskCoordinatorTest, InternalCrossPluginDeclarationContainsIdAndReusesRoo
     changed.release.version = "2.0.0";
     changed.release.packageDigest.assign(64, 'b');
     RegisterExternal(changed, 2);
-    auto unavailable = m_tasks->PrepareChildTask(child, TaskTimePoint::clock::now() + 120s);
+    auto unavailable = m_tasks->PrepareChildTask(child);
     ASSERT_TRUE(std::holds_alternative<TaskReport>(unavailable));
     EXPECT_EQ(std::get<TaskReport>(unavailable).Code(), execution_contract::ExecutionCode::kNotFound);
 }
@@ -287,7 +300,7 @@ TEST_F(TaskCoordinatorTest, InternalCrossPluginDeclarationContainsIdAndReusesRoo
 TEST_F(TaskCoordinatorTest, PreparedChildCanForwardOnlyOnceAndKeepsCreditUntilActualTail)
 {
     StartRoot();
-    auto prepared = m_tasks->PrepareChildTask(ChildMetadata(), TaskTimePoint::clock::now() + 120s);
+    auto prepared = m_tasks->PrepareChildTask(ChildMetadata());
     ASSERT_TRUE(std::holds_alternative<std::shared_ptr<TaskCoordinator::Task>>(prepared));
     auto task = std::get<std::shared_ptr<TaskCoordinator::Task>>(std::move(prepared));
     EXPECT_TRUE(task->Begin());
@@ -312,8 +325,8 @@ TEST_F(TaskCoordinatorTest, PreparedChildRejectsStaleControlBeforeReservingCredi
 {
     StartRoot();
     auto metadata = ChildMetadata();
-    metadata.expectedControlInstanceId = GenerateUuidV4();
-    auto prepared = m_tasks->PrepareChildTask(std::move(metadata), TaskTimePoint::clock::now() + 120s);
+    metadata.controlInstanceId = GenerateUuidV4();
+    auto prepared = m_tasks->PrepareChildTask(std::move(metadata));
     ASSERT_TRUE(std::holds_alternative<TaskReport>(prepared));
     EXPECT_EQ(std::get<TaskReport>(prepared).Code(), execution_contract::ExecutionCode::kInstanceMismatch);
     EXPECT_EQ(m_tasks->Snapshot().activeCalls, 1U);
@@ -325,21 +338,21 @@ TEST_F(TaskCoordinatorTest, NextNativeChildWaitsForReturnedCreditBeforeAndAfterD
 {
     LimitComputeCredit();
     StartRoot();
-    auto prepared = m_tasks->PrepareChildTask(ChildMetadata(), TaskTimePoint::clock::now() + 2s);
+    auto prepared = m_tasks->PrepareChildTask(WithDeadline(ChildMetadata(), TaskTimePoint::clock::now() + 2s));
     ASSERT_TRUE(std::holds_alternative<std::shared_ptr<TaskCoordinator::Task>>(prepared));
     auto first = std::get<std::shared_ptr<TaskCoordinator::Task>>(std::move(prepared));
     const auto taskId = first->Metadata().binding.taskId;
     ASSERT_TRUE(first->Begin());
-    auto runningCapacity = m_tasks->PrepareChildTask(ChildMetadata(), TaskTimePoint::clock::now() + 2s);
+    auto runningCapacity = m_tasks->PrepareChildTask(WithDeadline(ChildMetadata(), TaskTimePoint::clock::now() + 2s));
     ASSERT_TRUE(std::holds_alternative<TaskReport>(runningCapacity));
     EXPECT_EQ(std::get<TaskReport>(runningCapacity).Code(), execution_contract::ExecutionCode::kUnavailable);
     first->ObserveReturned();
     EXPECT_EQ(m_tasks->Snapshot().returnedExecutions, 1U);
     auto unfinished = first->Metadata();
-    EXPECT_FALSE(m_tasks->ConfirmTaskBinding(unfinished));
+    EXPECT_FALSE(test::ConfirmBinding(*m_tasks, unfinished, unfinished.inputSize));
     auto metadata = ChildMetadata();
     auto next = std::async(std::launch::async, [this, metadata] {
-        return m_tasks->PrepareChildTask(metadata, TaskTimePoint::clock::now() + 2s);
+        return m_tasks->PrepareChildTask(WithDeadline(metadata, TaskTimePoint::clock::now() + 2s));
     });
     EXPECT_EQ(next.wait_for(20ms), std::future_status::timeout);
     EXPECT_EQ(m_tasks->Snapshot().taskRecords, 2U);
@@ -358,13 +371,13 @@ TEST_F(TaskCoordinatorTest, NativeCreditWaitHonorsOriginalDeadlineWithoutAdmitti
 {
     LimitComputeCredit();
     StartRoot();
-    auto prepared = m_tasks->PrepareChildTask(ChildMetadata(), TaskTimePoint::clock::now() + 2s);
+    auto prepared = m_tasks->PrepareChildTask(WithDeadline(ChildMetadata(), TaskTimePoint::clock::now() + 2s));
     ASSERT_TRUE(std::holds_alternative<std::shared_ptr<TaskCoordinator::Task>>(prepared));
     auto first = std::get<std::shared_ptr<TaskCoordinator::Task>>(std::move(prepared));
     const auto taskId = first->Metadata().binding.taskId;
     ASSERT_TRUE(first->Begin());
     first->Complete(DeliveredChild());
-    auto rejected = m_tasks->PrepareChildTask(ChildMetadata(), TaskTimePoint::clock::now() + 30ms);
+    auto rejected = m_tasks->PrepareChildTask(WithDeadline(ChildMetadata(), TaskTimePoint::clock::now() + 30ms));
     ASSERT_TRUE(std::holds_alternative<TaskReport>(rejected));
     EXPECT_EQ(std::get<TaskReport>(rejected).Code(), execution_contract::ExecutionCode::kTimeout);
     EXPECT_TRUE(std::get<TaskReport>(rejected).WasNotStarted());
@@ -376,7 +389,7 @@ TEST_F(TaskCoordinatorTest, ParentCancellationWakesNativeCreditWaitBeforeItsDead
 {
     LimitComputeCredit();
     StartRoot();
-    auto prepared = m_tasks->PrepareChildTask(ChildMetadata(), TaskTimePoint::clock::now() + 2s);
+    auto prepared = m_tasks->PrepareChildTask(WithDeadline(ChildMetadata(), TaskTimePoint::clock::now() + 2s));
     ASSERT_TRUE(std::holds_alternative<std::shared_ptr<TaskCoordinator::Task>>(prepared));
     auto first = std::get<std::shared_ptr<TaskCoordinator::Task>>(std::move(prepared));
     const auto taskId = first->Metadata().binding.taskId;
@@ -384,12 +397,12 @@ TEST_F(TaskCoordinatorTest, ParentCancellationWakesNativeCreditWaitBeforeItsDead
     first->Complete(DeliveredChild());
     auto metadata = ChildMetadata();
     auto next = std::async(std::launch::async, [this, metadata] {
-        return m_tasks->PrepareChildTask(metadata, TaskTimePoint::clock::now() + 2s);
+        return m_tasks->PrepareChildTask(WithDeadline(metadata, TaskTimePoint::clock::now() + 2s));
     });
     EXPECT_EQ(next.wait_for(20ms), std::future_status::timeout);
-    EXPECT_TRUE(
-        m_tasks->CancelRoot(m_issued[0].invocation.binding.rootTaskId, execution_contract::ExecutionCode::kCancelled)
-    );
+    EXPECT_TRUE(m_tasks->CancelRoot(
+        m_issued[0].invocation.assignment.binding.rootTaskId, execution_contract::ExecutionCode::kCancelled
+    ));
     ASSERT_EQ(next.wait_for(200ms), std::future_status::ready);
     auto rejected = next.get();
     ASSERT_TRUE(std::holds_alternative<TaskReport>(rejected));
@@ -409,8 +422,8 @@ TEST_F(TaskCoordinatorTest, CancellingChildClosesDescendantsButPreservesRootAndS
                                 ) {
         cancelled->push_back(taskId);
         const auto issued = std::find_if(m_issued.begin(), m_issued.end(), [&](const auto& call) {
-            return call.invocation.binding.taskId == taskId &&
-                   call.invocation.binding.nodeInstanceId == target.nodeInstanceId;
+            return call.invocation.assignment.binding.taskId == taskId &&
+                   call.invocation.assignment.binding.nodeInstanceId == target.nodeInstanceId;
         });
         if (issued == m_issued.end() || !issued->done) {
             return false;
@@ -423,22 +436,22 @@ TEST_F(TaskCoordinatorTest, CancellingChildClosesDescendantsButPreservesRootAndS
     const auto root = IssuedScope(0);
     std::vector<execution_contract::ExecutionCode> outcomes;
     auto parent = test::Child(Invocation("workflow"));
-    const auto requestId = parent.request.requestId;
-    parent.metadata.callerTaskId = root;
+    const auto requestId = parent.metadata.request.requestId;
+    parent.metadata.caller.taskId = root;
     InvokeChild(std::move(parent), TaskTimePoint::clock::now() + 120s, [&](ExecutionOutcome result) {
         outcomes.push_back(result.Code());
     });
     ASSERT_EQ(m_issued.size(), 2U);
     const auto parentTaskId = IssuedScope(1);
     auto leaf = test::Child(Invocation("compute"));
-    leaf.metadata.callerTaskId = parentTaskId;
+    leaf.metadata.caller.taskId = parentTaskId;
     InvokeChild(std::move(leaf), TaskTimePoint::clock::now() + 120s, [&](ExecutionOutcome result) {
         outcomes.push_back(result.Code());
     });
     ASSERT_EQ(m_issued.size(), 3U);
     const auto leafScope = IssuedScope(2);
     auto sibling = test::Child(Invocation("workflow"));
-    sibling.metadata.callerTaskId = root;
+    sibling.metadata.caller.taskId = root;
     InvokeChild(std::move(sibling), TaskTimePoint::clock::now() + 120s, [](ExecutionOutcome) {});
     ASSERT_EQ(m_issued.size(), 4U);
     EXPECT_TRUE(m_tasks->CancelChild(root, requestId));
@@ -446,10 +459,10 @@ TEST_F(TaskCoordinatorTest, CancellingChildClosesDescendantsButPreservesRootAndS
     EXPECT_EQ(
         outcomes, (std::vector<execution_contract::ExecutionCode>(2, execution_contract::ExecutionCode::kCancelled))
     );
-    auto rootMetadata = test::Authorization(m_issued[0].invocation);
-    auto siblingMetadata = test::Authorization(m_issued[3].invocation);
-    auto parentMetadata = test::Authorization(m_issued[1].invocation);
-    auto leafMetadata = test::Authorization(m_issued[2].invocation);
+    auto rootMetadata = test::Assignment(m_issued[0].invocation);
+    auto siblingMetadata = test::Assignment(m_issued[3].invocation);
+    auto parentMetadata = test::Assignment(m_issued[1].invocation);
+    auto leafMetadata = test::Assignment(m_issued[2].invocation);
     EXPECT_FALSE(test::ConfirmBinding(*m_tasks, rootMetadata, 0));
     EXPECT_FALSE(test::ConfirmBinding(*m_tasks, siblingMetadata, 0));
     EXPECT_TRUE(test::ConfirmBinding(*m_tasks, parentMetadata, 0));
@@ -472,7 +485,7 @@ TEST_F(TaskCoordinatorTest, OnlyExactRootScopeCanUpdateLatestProgressAndLateVers
         execution_contract::ExecutionProgress{"Calculating", 2, 3, 2}
     };
     EXPECT_TRUE(m_tasks->ReportExecutionState(state));
-    auto progress = m_tasks->RootProgress(m_issued[0].invocation.binding.rootTaskId);
+    auto progress = m_tasks->RootProgress(m_issued[0].invocation.assignment.binding.rootTaskId);
     ASSERT_TRUE(progress);
     if (!progress) {
         return;
@@ -480,7 +493,7 @@ TEST_F(TaskCoordinatorTest, OnlyExactRootScopeCanUpdateLatestProgressAndLateVers
     EXPECT_EQ(progress->completed, 2U);
     state.progress = execution_contract::ExecutionProgress{"Preparing", 0, 3, 1};
     EXPECT_TRUE(m_tasks->ReportExecutionState(state));
-    progress = m_tasks->RootProgress(m_issued[0].invocation.binding.rootTaskId);
+    progress = m_tasks->RootProgress(m_issued[0].invocation.assignment.binding.rootTaskId);
     ASSERT_TRUE(progress);
     if (!progress) {
         return;
@@ -491,13 +504,13 @@ TEST_F(TaskCoordinatorTest, OnlyExactRootScopeCanUpdateLatestProgressAndLateVers
     old.progress = execution_contract::ExecutionProgress{"other", 0, 0, 9};
     EXPECT_FALSE(m_tasks->ReportExecutionState(old));
     auto child = test::Child(Invocation("compute"));
-    child.metadata.callerTaskId = taskId;
+    child.metadata.caller.taskId = taskId;
     InvokeChild(std::move(child), TaskTimePoint::clock::now() + 1s, [](ExecutionOutcome) {});
     ASSERT_EQ(m_issued.size(), 2U);
     state.taskId = IssuedScope(1);
     state.progress = execution_contract::ExecutionProgress{"leaf", 1, 1, 10};
     EXPECT_TRUE(m_tasks->ReportExecutionState(state));
-    progress = m_tasks->RootProgress(m_issued[0].invocation.binding.rootTaskId);
+    progress = m_tasks->RootProgress(m_issued[0].invocation.assignment.binding.rootTaskId);
     ASSERT_TRUE(progress);
     if (!progress) {
         return;
@@ -521,32 +534,32 @@ TEST_F(TaskCoordinatorTest, ChildCannotExtendShorterParentDeadline)
 {
     StartRoot();
     auto parent = test::Child(Invocation("workflow"));
-    parent.metadata.call.remainingTimeout = 1000;
-    parent.metadata.callerTaskId = m_issued[0].invocation.binding.taskId;
+    parent.metadata.request.deadline = TaskTimePoint::clock::now() + 1s;
+    parent.metadata.caller.taskId = m_issued[0].invocation.assignment.binding.taskId;
     const auto parentDeadline = TaskTimePoint::clock::now() + 1s;
     InvokeChild(std::move(parent), parentDeadline, [](ExecutionOutcome) {});
     ASSERT_EQ(m_issued.size(), 2U);
     auto child = test::Child(Invocation("compute"));
-    child.metadata.call.remainingTimeout = 120000;
-    child.metadata.callerTaskId = m_issued[1].invocation.binding.taskId;
+    child.metadata.request.deadline = TaskTimePoint::clock::now() + 120s;
+    child.metadata.caller.taskId = m_issued[1].invocation.assignment.binding.taskId;
     InvokeChild(std::move(child), TaskTimePoint::clock::now() + 120s, [](ExecutionOutcome) {});
     ASSERT_EQ(m_issued.size(), 3U);
     EXPECT_LE(m_issued[2].deadline, parentDeadline);
-    auto metadata = test::Authorization(m_issued[2].invocation);
-    metadata.remainingTimeout = 120000;
-    EXPECT_FALSE(test::ConfirmBinding(*m_tasks, metadata, 0));
-    EXPECT_LE(metadata.remainingTimeout, 1000U);
+    auto metadata = test::Assignment(m_issued[2].invocation);
+    auto deadline = TaskTimePoint::clock::now() + 120s;
+    EXPECT_FALSE(m_tasks->ConfirmTaskBinding(metadata, deadline));
+    EXPECT_LE(deadline, TaskTimePoint::clock::now() + 1s);
 }
 TEST_F(TaskCoordinatorTest, ExpiredShortParentCannotCreateMoreChildren)
 {
     StartRoot();
     auto parent = test::Child(Invocation("workflow"));
-    parent.metadata.callerTaskId = m_issued[0].invocation.binding.taskId;
+    parent.metadata.caller.taskId = m_issued[0].invocation.assignment.binding.taskId;
     InvokeChild(std::move(parent), TaskTimePoint::clock::now() + 20ms, [](ExecutionOutcome) {});
     ASSERT_EQ(m_issued.size(), 2U);
     std::this_thread::sleep_for(30ms);
     auto child = test::Child(Invocation("compute"));
-    child.metadata.callerTaskId = m_issued[1].invocation.binding.taskId;
+    child.metadata.caller.taskId = m_issued[1].invocation.assignment.binding.taskId;
     std::optional<ExecutionOutcome> rejected;
     InvokeChild(std::move(child), TaskTimePoint::clock::now() + 120s, [&rejected](ExecutionOutcome result) {
         rejected = std::move(result);
@@ -563,7 +576,7 @@ TEST_F(TaskCoordinatorTest, RootCompletionRetainsRecordsUntilExecutionAndCallbac
 {
     StartRoot();
     const auto taskId = IssuedScope(0);
-    m_tasks->FinishRoot(m_issued[0].invocation.binding.rootTaskId);
+    m_tasks->FinishRoot(m_issued[0].invocation.assignment.binding.rootTaskId);
     EXPECT_EQ(m_tasks->Snapshot().taskRecords, 1U);
     m_issued[0].done(test::Succeeded("完成"));
     EXPECT_EQ(m_tasks->Snapshot().taskRecords, 1U);
@@ -584,16 +597,16 @@ TEST_F(TaskCoordinatorTest, RootAndChildKeepOwnBindingAndRetainCapacityUntilBoth
     StartRoot();
     const auto workflowScope = IssuedScope(0);
     auto child = test::Child(Invocation("compute"));
-    child.metadata.callerTaskId = workflowScope;
-    child.request.inputData = "子";
-    child.metadata.call.maxResultSize = 32;
+    child.metadata.caller.taskId = workflowScope;
+    child.input = payload::Payload(std::string("子"));
+    child.metadata.request.maxResultSize = 32;
     int childCompletions = 0;
     const auto deadline = TaskTimePoint::clock::now() + 120s;
     InvokeChild(std::move(child), deadline, [&](ExecutionOutcome) { ++childCompletions; });
 
     auto root = Invocation("compute_public");
-    root.request.inputData = "root";
-    root.maxResultSize = 64;
+    root.inputData = "root";
+    root.selected.maxResultSize = 64;
     const auto rootId = GenerateUuidV4();
     ASSERT_FALSE(m_tasks->AdmitRoot(rootId, test::PrepareRootCall(*m_nodes, root, deadline)));
     int rootCompletions = 0;
@@ -602,14 +615,16 @@ TEST_F(TaskCoordinatorTest, RootAndChildKeepOwnBindingAndRetainCapacityUntilBoth
 
     const auto childScope = IssuedScope(1);
     const auto rootScope = IssuedScope(2);
-    EXPECT_EQ(m_issued[1].invocation.binding.rootTaskId, m_issued[0].invocation.binding.rootTaskId);
-    EXPECT_EQ(m_issued[2].invocation.binding.rootTaskId, rootId);
+    EXPECT_EQ(
+        m_issued[1].invocation.assignment.binding.rootTaskId, m_issued[0].invocation.assignment.binding.rootTaskId
+    );
+    EXPECT_EQ(m_issued[2].invocation.assignment.binding.rootTaskId, rootId);
     EXPECT_EQ(rootScope, rootId);
     EXPECT_NE(rootScope, childScope);
     for (const auto index : {1U, 2U}) {
-        EXPECT_EQ(m_issued[index].invocation.binding.nodeInstanceId, m_nodeId);
-        EXPECT_EQ(m_issued[index].invocation.binding.pluginInstanceId, m_pluginId);
-        auto metadata = test::Authorization(m_issued[index].invocation);
+        EXPECT_EQ(m_issued[index].invocation.assignment.binding.nodeInstanceId, m_nodeId);
+        EXPECT_EQ(m_issued[index].invocation.assignment.binding.pluginInstanceId, m_pluginId);
+        auto metadata = test::Assignment(m_issued[index].invocation);
         const auto inputSize = metadata.inputSize;
         EXPECT_FALSE(test::ConfirmBinding(*m_tasks, metadata, inputSize));
         EXPECT_TRUE(test::ConfirmBinding(*m_tasks, metadata, inputSize + 1));
@@ -618,8 +633,9 @@ TEST_F(TaskCoordinatorTest, RootAndChildKeepOwnBindingAndRetainCapacityUntilBoth
     }
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 2U);
     EXPECT_EQ(m_tasks->Snapshot().activeCalls, 3U);
-    const auto selection =
-        dcp::PluginSelection{m_issued[2].invocation.target, m_issued[2].invocation.request.operation};
+    const auto selection = dcp::PluginSelection{
+        m_issued[2].invocation.assignment.selection.release, m_issued[2].invocation.assignment.selection.operation
+    };
     const auto hasNodeCapacity = [&] {
         return std::holds_alternative<NodeReservation>(m_nodes->ReserveNode(selection, 0, 64));
     };
@@ -654,17 +670,17 @@ TEST_F(TaskCoordinatorTest, RootAndChildKeepOwnBindingAndRetainCapacityUntilBoth
 TEST_F(TaskCoordinatorTest, UnknownExecutionKeepsGlobalRecordAdmissionClosed)
 {
     TaskExecutionPort port;
-    port = [this](
-               NodeDispatchTarget, BoundExecution invocation, TaskTimePoint deadline, TaskPayloadReceiverFactory,
-               TaskDone done
-           ) { m_issued.push_back({std::move(invocation), deadline, test::TaskResultAdapter(std::move(done))}); };
+    port = [this](NodeDispatchTarget, BoundExecution invocation, TaskPayloadReceiverFactory, TaskDone done) {
+        const auto deadline = invocation.deadline;
+        m_issued.push_back({std::move(invocation), deadline, test::TaskResultAdapter(std::move(done))});
+    };
     m_tasks = std::make_unique<TaskCoordinator>(
         GenerateUuidV4(), *m_nodes, std::move(port), std::vector<TaskDependencyPolicy>{},
         TaskCoordinatorOptions{1, 1, 4}
     );
     StartRoot();
     const auto taskId = IssuedScope(0);
-    m_tasks->FinishRoot(m_issued[0].invocation.binding.rootTaskId);
+    m_tasks->FinishRoot(m_issued[0].invocation.assignment.binding.rootTaskId);
     auto completion = std::move(m_issued[0].done);
     completion(
         ExecutionOutcome::Failed(execution_contract::ExecutionCode::kTimeout, "执行尚未退出", {}, std::nullopt, true)
@@ -689,13 +705,13 @@ TEST_F(TaskCoordinatorTest, LateNotStartedProofAfterCancellationReturnsCredit)
 {
     StartRoot();
     auto child = test::Child(Invocation("compute"));
-    child.metadata.callerTaskId = m_issued[0].invocation.binding.taskId;
+    child.metadata.caller.taskId = m_issued[0].invocation.assignment.binding.taskId;
     InvokeChild(std::move(child), TaskTimePoint::clock::now() + 120s, [](ExecutionOutcome) {});
     ASSERT_EQ(m_issued.size(), 2U);
     const auto taskId = IssuedScope(1);
-    ASSERT_TRUE(
-        m_tasks->CancelRoot(m_issued[0].invocation.binding.rootTaskId, execution_contract::ExecutionCode::kCancelled)
-    );
+    ASSERT_TRUE(m_tasks->CancelRoot(
+        m_issued[0].invocation.assignment.binding.rootTaskId, execution_contract::ExecutionCode::kCancelled
+    ));
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 1U);
     auto rejected = ExecutionOutcome::Failed(execution_contract::ExecutionCode::kInvalidArgument, "未发送执行");
     rejected.ConfirmNotStarted();
@@ -709,7 +725,7 @@ TEST_F(TaskCoordinatorTest, QueryExitBeforeSourceReportKeepsExactRetiredConfirma
 {
     StartRoot();
     const auto taskId = IssuedScope(0);
-    const auto rootId = m_issued[0].invocation.binding.rootTaskId;
+    const auto rootId = m_issued[0].invocation.assignment.binding.rootTaskId;
     m_tasks->FinishRoot(rootId);
     auto completed = std::move(m_issued[0].done);
     completed(test::Succeeded("业务结果已完成"));
@@ -799,13 +815,13 @@ TEST_F(TaskCoordinatorTest, RetiredSourceCannotChangeReplacementNodeOrAuthorizeO
     EXPECT_EQ(after.activeCalls, before.activeCalls);
     EXPECT_EQ(after.awaitingExecutionExit, before.awaitingExecutionExit);
 
-    execution_contract::ExecutionAuthorization metadata;
-    metadata.binding = m_issued[0].invocation.binding;
+    execution_contract::ExecutionAssignment metadata;
+    metadata.binding = m_issued[0].invocation.assignment.binding;
     metadata.binding.taskId = oldScope;
-    EXPECT_TRUE(m_tasks->ConfirmTaskBinding(metadata));
+    EXPECT_TRUE(test::ConfirmBinding(*m_tasks, metadata, metadata.inputSize));
     auto child = ChildMetadata();
-    child.callerTaskId = oldScope;
-    const auto prepared = m_tasks->PrepareChildTask(std::move(child), TaskTimePoint::clock::now() + 1s);
+    child.caller.taskId = oldScope;
+    const auto prepared = m_tasks->PrepareChildTask(WithDeadline(std::move(child), TaskTimePoint::clock::now() + 1s));
     EXPECT_TRUE(std::holds_alternative<TaskReport>(prepared));
     EXPECT_FALSE(m_tasks->CancelChild(oldScope, GenerateUuidV4()));
     ASSERT_TRUE(m_tasks->ReportExecutionExited(newScope));
@@ -813,12 +829,11 @@ TEST_F(TaskCoordinatorTest, RetiredSourceCannotChangeReplacementNodeOrAuthorizeO
 
 TEST_F(TaskCoordinatorTest, RetiredConfirmationWindowIsBoundedAndDoesNotHoldLiveCredit)
 {
-    TaskExecutionPort port = [this](
-                                 NodeDispatchTarget, BoundExecution invocation, TaskTimePoint deadline,
-                                 TaskPayloadReceiverFactory, TaskDone done
-                             ) {
-        m_issued.push_back({std::move(invocation), deadline, test::TaskResultAdapter(std::move(done))});
-    };
+    TaskExecutionPort port =
+        [this](NodeDispatchTarget, BoundExecution invocation, TaskPayloadReceiverFactory, TaskDone done) {
+            const auto deadline = invocation.deadline;
+            m_issued.push_back({std::move(invocation), deadline, test::TaskResultAdapter(std::move(done))});
+        };
     TaskCoordinatorOptions options;
     options.maxTaskRecords = 2;
     options.maxRootTrees = 1;
@@ -900,7 +915,7 @@ TEST_F(TaskCoordinatorTest, CompletionCapturePreparationFailurePreservesDelivery
 TEST_F(TaskCoordinatorTest, DispatchBoundaryExceptionKeepsUnknownExecutionUntilAccurateExit)
 {
     TaskExecutionPort port;
-    port = [](NodeDispatchTarget, BoundExecution, TaskTimePoint, TaskPayloadReceiverFactory, TaskDone) {
+    port = [](NodeDispatchTarget, BoundExecution, TaskPayloadReceiverFactory, TaskDone) {
         throw std::runtime_error("交付边界异常，无法证明执行是否开始");
     };
     m_tasks = std::make_unique<TaskCoordinator>(GenerateUuidV4(), *m_nodes, std::move(port));
@@ -926,17 +941,17 @@ TEST_F(TaskCoordinatorTest, DispatchBoundaryExceptionKeepsUnknownExecutionUntilA
 TEST_F(TaskCoordinatorTest, ComputeCreditRemainsUntilAccurateActualExit)
 {
     TaskExecutionPort port;
-    port = [this](
-               NodeDispatchTarget, BoundExecution invocation, TaskTimePoint deadline, TaskPayloadReceiverFactory,
-               TaskDone done
-           ) { m_issued.push_back({std::move(invocation), deadline, test::TaskResultAdapter(std::move(done))}); };
+    port = [this](NodeDispatchTarget, BoundExecution invocation, TaskPayloadReceiverFactory, TaskDone done) {
+        const auto deadline = invocation.deadline;
+        m_issued.push_back({std::move(invocation), deadline, test::TaskResultAdapter(std::move(done))});
+    };
     m_tasks = std::make_unique<TaskCoordinator>(
         GenerateUuidV4(), *m_nodes, std::move(port), std::vector<TaskDependencyPolicy>{},
         TaskCoordinatorOptions{2, 8, 1}
     );
     StartRoot();
     auto child = test::Child(Invocation("compute"));
-    child.metadata.callerTaskId = m_issued[0].invocation.binding.taskId;
+    child.metadata.caller.taskId = m_issued[0].invocation.assignment.binding.taskId;
     InvokeChild(std::move(child), TaskTimePoint::clock::now() + 120s, [](ExecutionOutcome) {});
     ASSERT_EQ(m_issued.size(), 2U);
     const auto taskId = IssuedScope(1);
@@ -948,7 +963,7 @@ TEST_F(TaskCoordinatorTest, ComputeCreditRemainsUntilAccurateActualExit)
     EXPECT_EQ(m_tasks->Snapshot().computeInvocations, 1U);
     std::optional<ExecutionOutcome> rejected;
     auto second = test::Child(Invocation("compute"));
-    second.metadata.callerTaskId = m_issued[0].invocation.binding.taskId;
+    second.metadata.caller.taskId = m_issued[0].invocation.assignment.binding.taskId;
     InvokeChild(std::move(second), TaskTimePoint::clock::now() + 120s, [&rejected](ExecutionOutcome value) {
         rejected = std::move(value);
     });

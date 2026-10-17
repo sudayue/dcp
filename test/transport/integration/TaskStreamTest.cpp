@@ -39,6 +39,7 @@ TaskStreamContract Contract(
     TaskStreamContract result;
     result.request.requestId = id;
     result.selection = {{"test.echo", "1.0.0", std::string(64, 'a')}, "compute"};
+
     result.inputEncoding = PayloadEncoding::kJson;
     result.outputEncoding = PayloadEncoding::kJson;
     result.pluginInstanceId = instance;
@@ -67,6 +68,7 @@ public:
             request->request_id(), m_instance, static_cast<std::size_t>(request->input_size()),
             std::chrono::milliseconds(request->timeout())
         );
+
         contract.inputEncoding = encoding;
         contract.outputEncoding = encoding;
         TaskStreamExecutorCallbacks callbacks;
@@ -179,12 +181,7 @@ public:
         if (awaitSelection) {
             TaskStreamChildRequest child;
             child.request = contract.request;
-            child.requestedOperation = contract.selection;
-            if (!exactChildRelease) {
-                child.requestedOperation =
-                    PluginOperationRef{contract.selection.release.pluginId, contract.selection.operation};
-            }
-            child.inputEncoding = contract.inputEncoding;
+            child.operation = {contract.selection.release.pluginId, contract.selection.operation};
             session = relay.AcceptChild(*static_cast<brpc::Controller*>(raw), std::move(child), std::move(callbacks));
         } else {
             session = relay.Accept(*static_cast<brpc::Controller*>(raw), contract, std::move(callbacks));
@@ -237,7 +234,6 @@ public:
     }
     TaskRelay relay;
     bool awaitSelection = false;
-    bool exactChildRelease = false;
     std::function<void(TaskRelay::Session&, TaskStreamContract&)> beforeBinding;
     std::function<void(TaskRelay::Session&, const TaskStreamContract&)> afterHandshake;
 
@@ -379,7 +375,7 @@ protected:
         EXPECT_TRUE(response.accepted());
         return call;
     }
-    void RawControl(RawCall& call, task::v10::TaskStreamFrame frame)
+    void RawControl(RawCall& call, task::v11::TaskStreamFrame frame)
     {
         butil::IOBuf packet;
         const unsigned char tag = 1;
@@ -389,7 +385,7 @@ protected:
     }
     void RawHeader(RawCall& call, std::size_t bytes, std::string digest)
     {
-        task::v10::TaskStreamFrame frame;
+        task::v11::TaskStreamFrame frame;
         frame.mutable_input()->set_length(bytes);
         frame.mutable_input()->set_sha256(std::move(digest));
         RawControl(call, std::move(frame));
@@ -412,6 +408,7 @@ protected:
         call.result = promise->get_future();
         call.notifications = std::make_shared<std::atomic<int>>(0);
         auto contract = Contract(id, m_instance, bytes.size(), remaining);
+
         contract.inputEncoding = m_service->encoding;
         contract.outputEncoding = m_service->encoding;
         TaskStreamSourceCallbacks callbacks;
@@ -559,7 +556,7 @@ TEST_F(TaskStreamTest, RejectedOwnedHandshakeNotifiesAndReleasesSourceCaptureOnc
     capture.reset();
     const auto* unsupportedMethod = test_stream::StreamTestService::descriptor()->FindMethodByName("Open");
     ASSERT_NE(unsupportedMethod, nullptr);
-    task::v10::BoundTaskHeader request;
+    task::v11::TaskAssignment request;
     auto session = m_client->Invoke(
         {}, *unsupportedMethod, std::move(request), Contract(GenerateUuidV4(), m_instance, 0), payload::Payload{},
         std::move(callbacks)
@@ -841,7 +838,6 @@ TEST_F(TaskStreamTest, ChildContractBindsOnceWithoutChangingRequestOrExistingSel
 {
     RelayHop hop("127.0.0.1:" + std::to_string(m_server.listen_address().port), m_instance);
     hop.service.awaitSelection = true;
-    hop.service.exactChildRelease = true;
     auto checked = std::make_shared<std::atomic<int>>(0);
     hop.service.beforeBinding = [checked](TaskRelay::Session& session, TaskStreamContract& contract) {
         // 两端均已连接，但待选合同不能开放正文。
@@ -859,15 +855,16 @@ TEST_F(TaskStreamTest, ChildContractBindsOnceWithoutChangingRequestOrExistingSel
         changed.request.deadline += 1ms;
         EXPECT_FALSE(session.BindContract(changed));
         changed = contract;
-        changed.selection.release.version = "2.0.0";
+        changed.selection.release.pluginId = "different.plugin";
         EXPECT_FALSE(session.BindContract(changed));
         changed = contract;
         changed.selection.operation = "different";
         EXPECT_FALSE(session.BindContract(changed));
         changed = contract;
-        changed.inputEncoding = PayloadEncoding::kProtobuf;
+        changed.inputEncoding = PayloadEncoding::kUnspecified;
         EXPECT_FALSE(session.BindContract(changed));
         changed = contract;
+        changed.inputEncoding = PayloadEncoding::kProtobuf;
         changed.outputEncoding = PayloadEncoding::kUnspecified;
         EXPECT_FALSE(session.BindContract(changed));
 
@@ -964,7 +961,7 @@ TEST_F(TaskStreamTest, IncorrectChecksumNeverExecutesOrPublishesPartialInput)
     auto call = OpenRaw(3);
     RawHeader(call, 3, std::string(64, '0'));
     RawData(call, "abc");
-    task::v10::TaskStreamFrame end;
+    task::v11::TaskStreamFrame end;
     end.set_input_finished(true);
     RawControl(call, std::move(end));
     ASSERT_EQ(call.closed.wait_for(2s), std::future_status::ready);

@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "JobTypes.h"
-#include "contracts/ExecutionCall.h"
+#include "TaskTypes.h"
 #include "contracts/ExecutionState.h"
 
 namespace dcp {
@@ -40,8 +40,7 @@ public:
     explicit JobTable(JobTableOptions options);
     /** @brief 原子预留元数据名额；容量不足时不淘汰尚在保留期内的终态。 */
     bool CreatePendingJob(
-        const std::string& jobId, const execution_contract::ExecutionCall& invocation,
-        const PayloadEncoding& expectedOutputEncoding, JobTimePoint deadline, JobTimePoint now, JobWallTimePoint wallNow
+        const std::string& jobId, const PreparedRootCall& prepared, JobTimePoint now, JobWallTimePoint wallNow
     );
     bool RemovePendingJob(const std::string& jobId);
     bool MarkRunning(const std::string& jobId, JobTimePoint now, JobWallTimePoint wallNow);

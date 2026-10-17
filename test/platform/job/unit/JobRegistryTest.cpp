@@ -119,9 +119,9 @@ protected:
     }
     bool Create(const std::string& id, std::size_t budget = 32, JobTimePoint deadline = JobTimePoint{} + 1s)
     {
-        return !m_jobs->CreatePendingJob(
-            id, test::MakeJobInvocation("input", budget), execution_contract::PayloadEncoding::kProtobuf, deadline
-        );
+        auto prepared = test::MakeJobInvocation("input", budget);
+        prepared.deadline = deadline;
+        return !m_jobs->CreatePendingJob(id, prepared);
     }
     JobRecord Find(const std::string& id)
     {
@@ -226,7 +226,8 @@ TEST_F(JobRegistryTest, WrongEncodingOrReceiptAndOversizedSuccessBecomeFailures)
             outcome = execution_contract::ExecutionOutcome::Succeeded(
                 execution_contract::PayloadEncoding::kJson, "ok", {},
                 execution_contract::ExecutionReceipt{
-                    test::MakeJobInvocation().target, "binary.copy", "00000000-0000-4000-8000-000000000001"
+                    test::MakeJobInvocation().selected.selection.release, "binary.copy",
+                    "00000000-0000-4000-8000-000000000001"
                 }
             );
         } else if (index == 1) {

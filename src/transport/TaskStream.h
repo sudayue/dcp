@@ -19,10 +19,10 @@ class Channel;
 namespace google::protobuf {
 class MethodDescriptor;
 }
-namespace dcp::task::v10 {
-class BoundTaskHeader;
+namespace dcp::task::v11 {
+class TaskAssignment;
 }
-namespace dcp::workflow::v10 {
+namespace dcp::workflow::v11 {
 class ChildTaskHeader;
 }
 namespace google::protobuf {
@@ -37,33 +37,6 @@ struct TaskStreamOptions
     std::size_t maxTransfers = 4;
     /// 全部流发送队列共用的容量，单位字节。
     std::size_t maxOutgoingSize = 256 * 1024 * 1024;
-};
-
-/** @brief 单次请求的关联、正文长度、预算及本地绝对期限。缺失长度与明确空正文分别表达。 */
-struct TaskStreamRequest
-{
-    std::string requestId;
-    /// 预期输入长度与输入/结果上限，单位字节；缺失长度不同于明确0。
-    std::optional<std::size_t> inputSize;
-    std::size_t maxInputSize = 64 * 1024 * 1024;
-    std::size_t maxResultSize = 64 * 1024 * 1024;
-    std::chrono::steady_clock::time_point deadline;
-};
-/** @brief 尚待选择的子调用；已有发布或编码约束必须由后续绑定保留。 */
-struct TaskStreamChildRequest
-{
-    TaskStreamRequest request;
-    PluginOperationRequest requestedOperation;
-    std::optional<PayloadEncoding> inputEncoding;
-};
-/** @brief RPC 适配器确认的完整合同；正文不能改变发布、编码或准确执行实例。 */
-struct TaskStreamContract
-{
-    TaskStreamRequest request;
-    PluginSelection selection;
-    PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
-    PayloadEncoding outputEncoding = PayloadEncoding::kUnspecified;
-    std::string pluginInstanceId;
 };
 
 /** @brief 发送输入并接管结果的来源责任；所有捕获由会话保持至真实关闭尾部。 */
@@ -139,13 +112,13 @@ public:
     /** @brief 拥有单次握手 RPC 的 Channel、Controller、消息及回调尾部；握手后才推送正文。 */
     std::shared_ptr<Session> Invoke(
         std::shared_ptr<brpc::Channel> channel, const google::protobuf::MethodDescriptor& method,
-        task::v10::BoundTaskHeader request, TaskStreamContract contract, payload::Payload input,
+        task::v11::TaskAssignment request, TaskStreamContract contract, payload::Payload input,
         TaskStreamSourceCallbacks callbacks, std::function<TaskOutcome(int, std::string)> handshakeFailure = {}
     );
     /** @brief 拥有未绑定子任务握手，冻结选择后才允许正文。 */
     std::shared_ptr<Session> Invoke(
         std::shared_ptr<brpc::Channel> channel, const google::protobuf::MethodDescriptor& method,
-        workflow::v10::ChildTaskHeader request, TaskStreamChildRequest child, payload::Payload input,
+        workflow::v11::ChildTaskHeader request, TaskStreamChildRequest child, payload::Payload input,
         TaskStreamSourceCallbacks callbacks, std::function<TaskOutcome(int, std::string)> handshakeFailure = {}
     );
     /** @brief 接受当前 RPC 的流；只有完整输入才调用 execute。返回后 RPC 必须完成握手。

@@ -50,7 +50,7 @@ struct PluginTaskSubscription::State final : std::enable_shared_from_this<State>
     };
     struct Transfer
     {
-        execution_contract::ExecutionAuthorization metadata;
+        execution_contract::ExecutionAssignment metadata;
         PayloadEncoding outputEncoding;
         Clock::time_point deadline;
         Clock::time_point retryAt = Clock::time_point::min();
@@ -176,22 +176,22 @@ struct PluginTaskSubscription::State final : std::enable_shared_from_this<State>
                 fetchWait = std::min(fetchWait, std::chrono::milliseconds(20));
             }
         }
-        task::v10::FetchTaskRequest request;
+        task::v11::FetchTaskRequest request;
 
         request.set_plugin_instance_id(options.instanceId);
         request.set_plugin_endpoint(options.pluginEndpoint);
         request.set_fetch_id(pendingFetchId.value());
         request.set_expected_node_instance_id(nodeInstanceId);
         request.set_wait_timeout(static_cast<std::uint32_t>(fetchWait.count()));
-        task::v10::FetchTaskResponse response;
+        task::v11::FetchTaskResponse response;
         brpc::Controller controller;
         controller.set_timeout_ms(Timeout(fetchWait + options.rpcTimeout));
         if (!BeginRpc(controller, Rpc::kFetching)) {
             return;
         }
-        task::v10::PluginTaskService_Stub stub(&channel);
+        task::v11::PluginTaskService_Stub stub(&channel);
         if (queryOffer) {
-            task::v10::QueryTaskOfferRequest query;
+            task::v11::QueryTaskOfferRequest query;
             query.set_plugin_instance_id(request.plugin_instance_id());
             query.set_plugin_endpoint(request.plugin_endpoint());
             query.set_expected_node_instance_id(request.expected_node_instance_id());
@@ -206,7 +206,7 @@ struct PluginTaskSubscription::State final : std::enable_shared_from_this<State>
             return;
         }
         nodeInstanceId = response.node_instance_id();
-        if (response.result_case() == task::v10::FetchTaskResponse::RESULT_NOT_SET ||
+        if (response.result_case() == task::v11::FetchTaskResponse::RESULT_NOT_SET ||
             (response.has_fetch_pending() && !response.fetch_pending()) ||
             (response.has_no_task() && !response.no_task())) {
             Backoff();
@@ -218,15 +218,15 @@ struct PluginTaskSubscription::State final : std::enable_shared_from_this<State>
             return;
         }
         if (response.has_error()) {
-            task::v10::DeliveryOutcome encoded;
+            task::v11::DeliveryOutcome encoded;
 
             encoded.set_request_id(pendingFetchId.value());
             *encoded.mutable_error() = response.error();
-            auto status = protocol::v10::TaskReportReadStatus::kInvalid;
-            protocol::v10::ReadTaskReport(
+            auto status = protocol::v11::TaskReportReadStatus::kInvalid;
+            protocol::v11::ReadTaskReport(
                 encoded, pendingFetchId.value(), {}, PayloadEncoding::kUnspecified, 0, &status
             );
-            if (status == protocol::v10::TaskReportReadStatus::kValid) {
+            if (status == protocol::v11::TaskReportReadStatus::kValid) {
                 pendingFetchId.reset();
             }
             Backoff();
@@ -239,7 +239,7 @@ struct PluginTaskSubscription::State final : std::enable_shared_from_this<State>
         }
         std::string error;
         const auto maxInputSize = runtime.Advertisement().definition.limits.maxInputSize;
-        auto metadata = protocol::v10::ReadStreamAuthorization(response.task(), maxInputSize, error);
+        auto metadata = protocol::v11::ReadAssignment(response.task(), maxInputSize, error);
         if (!metadata || metadata->binding.pluginInstanceId != options.instanceId ||
             metadata->binding.nodeInstanceId != nodeInstanceId) {
             ERRLOG("插件领取的任务绑定或编码非法：%s", error.c_str());
@@ -248,7 +248,7 @@ struct PluginTaskSubscription::State final : std::enable_shared_from_this<State>
         }
         const auto* operation =
             FindPluginOperation(runtime.Advertisement().definition.operations, metadata->selection.operation);
-        if (!operation || operation->inputEncoding != metadata->inputEncoding) {
+        if (!operation) {
             ERRLOG("插件领取的操作编码与本实例发布不一致");
             Backoff();
             return;
@@ -258,7 +258,7 @@ struct PluginTaskSubscription::State final : std::enable_shared_from_this<State>
         transfer->metadata = std::move(*metadata);
         transfer->outputEncoding = operation->outputEncoding;
         // 长轮询等待不消耗尚未发布任务的预算；一次冻结本地期限，执行授权再核对节点权威期限。
-        transfer->deadline = Clock::now() + std::chrono::milliseconds(transfer->metadata.remainingTimeout);
+        transfer->deadline = Clock::now() + std::chrono::milliseconds(response.task().remaining_timeout());
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (fetchClosed || !transfers.emplace(transfer->metadata.binding.taskId, transfer).second) {
@@ -280,7 +280,9 @@ struct PluginTaskSubscription::State final : std::enable_shared_from_this<State>
         TaskStreamContract contract;
         contract.request.requestId = transfer->metadata.requestId;
         contract.selection = transfer->metadata.selection;
-        contract.inputEncoding = transfer->metadata.inputEncoding;
+        contract.inputEncoding =
+            FindPluginOperation(runtime.Advertisement().definition.operations, transfer->metadata.selection.operation)
+                ->inputEncoding;
         contract.outputEncoding = transfer->outputEncoding;
         contract.pluginInstanceId = options.instanceId;
         contract.request.inputSize = transfer->metadata.inputSize;
@@ -314,17 +316,16 @@ struct PluginTaskSubscription::State final : std::enable_shared_from_this<State>
             Closed(transfer);
             return;
         }
-        task::v10::BoundTaskHeader request;
-
-        auto invocation = transfer->metadata;
-        invocation.requesterInstanceId = options.instanceId;
-        protocol::v10::WriteStreamAuthorization(invocation, transfer->metadata.binding.nodeInstanceId, &request);
-        task::v10::BoundTaskResponse response;
+        task::v11::TaskReference request;
+        request.set_task_id(transfer->metadata.binding.taskId);
+        request.set_plugin_instance_id(options.instanceId);
+        request.set_expected_node_instance_id(transfer->metadata.binding.nodeInstanceId);
+        task::v11::BoundTaskResponse response;
         if (!BeginRpc(controller, Rpc::kConnecting)) {
             session->FailHandshake("插件订阅正在停止输入握手");
             return;
         }
-        task::v10::PluginTaskService_Stub stub(&channel);
+        task::v11::PluginTaskService_Stub stub(&channel);
         stub.FetchTaskStream(&controller, &request, &response, nullptr);
         EndRpc();
         if (controller.Failed() || !response.has_remaining_timeout() || response.has_error()) {
@@ -348,41 +349,41 @@ struct PluginTaskSubscription::State final : std::enable_shared_from_this<State>
         brpc::Controller controller;
         controller.set_timeout_ms(Timeout(options.rpcTimeout));
         BeginRpc(controller, Rpc::kReporting);
-        task::v10::PluginTaskService_Stub stub(&channel);
+        task::v11::PluginTaskService_Stub stub(&channel);
         if (pending == Delivery::kReportPending) {
             if (!result) {
                 throw std::logic_error("结果确认记录缺少已返回的有限元数据");
             }
-            task::v10::ReportTaskResultRequest request;
+            task::v11::ReportTaskResultRequest request;
 
             request.set_task_id(transfer->metadata.binding.taskId);
             request.set_plugin_instance_id(options.instanceId);
             request.set_expected_node_instance_id(transfer->metadata.binding.nodeInstanceId);
-            protocol::v10::WriteTaskReport(
+            protocol::v11::WriteTaskReport(
                 transfer->metadata.requestId, transfer->metadata.selection, transfer->outputEncoding,
                 options.instanceId, *result, request.mutable_outcome()
             );
-            execution::v10::ExecutionControlResponse response;
+            execution::v11::ExecutionControlResponse response;
             stub.ReportTaskResult(&controller, &request, &response, nullptr);
             resolved = !controller.Failed() && response.accepted();
             reportRejected = !controller.Failed() && !response.accepted();
         } else {
-            task::v10::QueryTaskDeliveryRequest request;
+            task::v11::QueryTaskDeliveryRequest request;
 
             request.set_task_id(transfer->metadata.binding.taskId);
             request.set_plugin_instance_id(options.instanceId);
             request.set_expected_node_instance_id(transfer->metadata.binding.nodeInstanceId);
-            task::v10::QueryTaskDeliveryResponse response;
+            task::v11::QueryTaskDeliveryResponse response;
             stub.QueryTaskDelivery(&controller, &request, &response, nullptr);
             if (!controller.Failed()) {
                 execution_contract::ExecutionFailure queryFailure;
                 std::string queryMessage;
-                const auto state = protocol::v10::ReadTaskDeliveryResponse(response, queryFailure, queryMessage);
+                const auto state = protocol::v11::ReadTaskDeliveryResponse(response, queryFailure, queryMessage);
                 if (state) {
-                    resolved = *state == task::v10::UNKNOWN || *state == task::v10::RESULT_CONFIRMED ||
-                               *state == task::v10::DELIVERY_CANCELLED;
+                    resolved = *state == task::v11::UNKNOWN || *state == task::v11::RESULT_CONFIRMED ||
+                               *state == task::v11::DELIVERY_CANCELLED;
                     retryReport =
-                        *state == task::v10::RESULT_RECEIVED || (*state == task::v10::AUTHORIZED && acknowledged);
+                        *state == task::v11::RESULT_RECEIVED || (*state == task::v11::AUTHORIZED && acknowledged);
                 } else {
                     WARNLOG(
                         "投递确认查询失败，保留原记录：taskId=%s，code=%d，%s",

@@ -14,6 +14,7 @@
 #include "support/ExecutionFixture.h"
 #include "support/NativeTaskTestSupport.h"
 #include "support/PluginCapabilitiesTestSupport.h"
+#include "transport/TaskExecution.h"
 
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionSuccess;
@@ -71,7 +72,7 @@ protected:
         m_options.admission = std::make_shared<RuntimeAdmission>(64, 2 * 1024 * 1024);
         m_options.activity = std::make_shared<RuntimeActivity>(1);
         m_options.shutdown = std::make_shared<PluginShutdown>();
-        m_options.authorize = [](auto&) { return std::optional<ExecutionOutcome>{}; };
+        m_options.authorize = [](const auto&, auto&) { return std::optional<ExecutionOutcome>{}; };
         m_directory = std::filesystem::temp_directory_path() / ("dcp-unified-runtime-" + GenerateUuidV4());
         storage::FileStoreOptions storage;
         storage.directory = m_directory;
@@ -110,7 +111,7 @@ protected:
         workflow.shutdown = m_options.shutdown;
         workflow.shutdownTimeout = 40ms;
         workflow.files = m_options.files;
-        workflow.invokeTask = [](auto, auto, auto, auto, auto done) {
+        workflow.invokeTask = [](auto, auto, auto, auto done) {
             done(TaskOutcome::Failed(ExecutionCode::kUnavailable, "测试未装配子调用"));
             return WorkflowCancellation{};
         };
@@ -127,43 +128,31 @@ protected:
             std::move(computeRuntime), std::move(workflowRuntime), supplied ? *supplied : m_options
         );
     }
-    execution_contract::BoundExecution Invocation()
+    dcp::BoundExecution Invocation()
     {
         auto value = test::TestInvocation("{}");
-        value.maxResultSize = 1024 * 1024;
-        value.remainingTimeout = 1000;
+        value.assignment.maxResultSize = 1024 * 1024;
+        value.deadline = std::chrono::steady_clock::now() + 1s;
         m_taskId = GenerateUuidV4();
-        value.binding.taskId = m_taskId;
-        value.binding.rootTaskId = m_taskId;
-        value.binding.pluginInstanceId = m_options.instanceId;
-        value.binding.nodeInstanceId = "11111111-1111-4111-8111-111111111111";
-        value.binding.controlInstanceId = "22222222-2222-4222-8222-222222222222";
+        value.assignment.binding.taskId = m_taskId;
+        value.assignment.binding.rootTaskId = m_taskId;
+        value.assignment.binding.pluginInstanceId = m_options.instanceId;
+        value.assignment.binding.nodeInstanceId = "11111111-1111-4111-8111-111111111111";
+        value.assignment.binding.controlInstanceId = "22222222-2222-4222-8222-222222222222";
         return value;
     }
-    ExecutionOutcome Execute(execution_contract::BoundExecution invocation)
+    ExecutionOutcome Execute(dcp::BoundExecution invocation)
     {
         std::promise<ExecutionOutcome> result;
         auto future = result.get_future();
         auto metadata = Metadata(invocation);
         auto done =
             test::ExecutionResultAdapter([&result](ExecutionOutcome outcome) { result.set_value(std::move(outcome)); });
-        done(ExecuteTask(std::move(metadata), payload::Payload(std::move(invocation.request.inputData))));
+        done(ExecuteTask(std::move(metadata), std::move(invocation.input)));
         return future.get();
     }
-    execution_contract::ExecutionAuthorization Metadata(const execution_contract::BoundExecution& invocation)
-    {
-        return {
-            dcp::PluginSelection{invocation.target, invocation.request.operation},
-            invocation.binding,
-            invocation.request.requestId,
-            invocation.remainingTimeout,
-            invocation.maxResultSize,
-            invocation.request.inputData.size(),
-            {},
-            invocation.request.inputEncoding
-        };
-    }
-    TaskOutcome ExecuteTask(execution_contract::ExecutionAuthorization metadata, payload::Payload input)
+    execution_contract::ExecutionAssignment Metadata(const BoundExecution& invocation) { return invocation.assignment; }
+    TaskOutcome ExecuteTask(execution_contract::ExecutionAssignment metadata, payload::Payload input)
     {
         std::promise<TaskOutcome> result;
         auto future = result.get_future();
@@ -359,7 +348,7 @@ TEST_P(PluginRuntimeTest, InlineBoundaryKeepsPreparedResultWithoutPublishingData
     const std::string bytes(payload::kInlineBytes, 'x');
     Build([bytes] { return ExecutorOutcome::Succeeded(bytes, "内联结果消息"); });
     auto invocation = Invocation();
-    const auto target = invocation.target;
+    const auto target = invocation.assignment.selection.release;
     const auto result = Execute(std::move(invocation));
     ASSERT_TRUE(result.IsSucceeded()) << result.message;
     EXPECT_EQ(std::get<ExecutionSuccess>(result.value).resultData, bytes);
@@ -431,8 +420,8 @@ TEST_P(PluginRuntimeTest, EmptyMandatoryBindingNeverEntersBusiness)
         return ExecutorOutcome::Succeeded("{}");
     });
     auto invocation = Invocation();
-    invocation.binding = {};
-    invocation.binding.pluginInstanceId = m_options.instanceId;
+    invocation.assignment.binding = {};
+    invocation.assignment.binding.pluginInstanceId = m_options.instanceId;
     const auto outcome = Execute(std::move(invocation));
     EXPECT_EQ(outcome.Code(), ExecutionCode::kInvalidArgument);
     EXPECT_TRUE(outcome.WasNotStarted());
@@ -468,8 +457,8 @@ TEST(ExecutionTrackerTest, ReturnedLeaseDoesNotAllowClosingTheReportChannel)
 TEST_P(PluginRuntimeTest, AuthorizationShortenedDeadlineNeverEntersBusiness)
 {
     std::atomic<int> calls{0};
-    m_options.authorize = [](auto& invocation) {
-        invocation.remainingTimeout = 0;
+    m_options.authorize = [](const auto&, auto& deadline) {
+        deadline = std::chrono::steady_clock::now();
         return std::optional<ExecutionOutcome>{};
     };
     Build([&calls] {

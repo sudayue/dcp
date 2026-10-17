@@ -108,9 +108,9 @@ protected:
         runtime.admission = std::make_shared<RuntimeAdmission>(2, 8 * payload::kChunkBytes);
         runtime.activity = std::make_shared<RuntimeActivity>(1);
         runtime.shutdown = m_shutdown;
-        runtime.authorize = [client = m_client](execution_contract::ExecutionAuthorization& metadata) {
-            return client->ClaimExecution(metadata, metadata.binding.nodeInstanceId);
-        };
+        runtime.authorize = [client = m_client](
+                                const execution_contract::ExecutionReference& metadata, auto& deadline
+                            ) { return client->ClaimExecution(metadata, deadline); };
         options.admission = runtime.admission;
         options.activity = runtime.activity;
         auto compute =
@@ -147,20 +147,18 @@ protected:
         m_sourceStreams.reset();
         std::filesystem::remove_all(m_directory);
     }
-    execution_contract::ExecutionAuthorization Publish(
+    execution_contract::ExecutionAssignment Publish(
         std::string bytes, std::size_t maxResultSize = 4 * payload::kChunkBytes, std::uint64_t timeout = 3000
     )
     {
-        execution_contract::ExecutionAuthorization metadata;
+        execution_contract::ExecutionAssignment metadata;
         metadata.selection = {m_descriptor.release, "echo.copy"};
         const auto task = GenerateUuidV4();
         metadata.binding = {task, task, GenerateUuidV4(), m_node->instanceId, m_instance};
         metadata.requestId = GenerateUuidV4();
-        metadata.remainingTimeout = timeout;
+        m_node->taskTimeout = std::chrono::milliseconds(timeout);
         metadata.maxResultSize = maxResultSize;
         metadata.inputSize = bytes.size();
-        metadata.inputEncoding = PayloadEncoding::kProtobuf;
-        metadata.requesterInstanceId = m_node->instanceId;
         m_node->Publish(metadata, std::move(bytes));
         return metadata;
     }
@@ -475,9 +473,9 @@ TEST_F(PluginTaskSubscriptionTest, RejectsWrongInstanceBeforeInputOrAuthorizatio
     EXPECT_EQ(m_node->connections.load(), 0);
 }
 
-TEST_F(PluginTaskSubscriptionTest, RejectsUnknownInputEncodingBeforeInputOrAuthorization)
+TEST_F(PluginTaskSubscriptionTest, RejectsZeroResultBudgetBeforeInputOrAuthorization)
 {
-    m_node->unknownInputEncoding = 255;
+    m_node->invalidAssignment = true;
     Publish("opaque");
     Start();
     ASSERT_TRUE(m_node->Wait([&] { return m_node->offerQueries.load() >= 1; }));

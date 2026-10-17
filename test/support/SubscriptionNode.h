@@ -33,24 +33,24 @@ namespace dcp::test {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 using execution_contract::ExecutionCode;
-class SubscriptionNode final : public task::v10::PluginTaskService,
-                               public node::v10::PluginRegistrationService,
-                               public execution::v10::ExecutionReportService,
-                               public workflow::v10::WorkflowService
+class SubscriptionNode final : public task::v11::PluginTaskService,
+                               public node::v11::PluginRegistrationService,
+                               public execution::v11::ExecutionReportService,
+                               public workflow::v11::WorkflowService
 {
 public:
     explicit SubscriptionNode(std::shared_ptr<TaskStream> streams, std::string nodeId = GenerateUuidV4())
         : streams(std::move(streams))
     {
         instanceId = std::move(nodeId);
-        if (server.AddService(static_cast<task::v10::PluginTaskService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) != 0 ||
+        if (server.AddService(static_cast<task::v11::PluginTaskService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) != 0 ||
             server.AddService(
-                static_cast<node::v10::PluginRegistrationService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
+                static_cast<node::v11::PluginRegistrationService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
             ) != 0 ||
             server.AddService(
-                static_cast<execution::v10::ExecutionReportService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
+                static_cast<execution::v11::ExecutionReportService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
             ) != 0 ||
-            server.AddService(static_cast<workflow::v10::WorkflowService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) !=
+            server.AddService(static_cast<workflow::v11::WorkflowService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) !=
                 0 ||
             server.Start("127.0.0.1:0", nullptr) != 0) {
             throw std::runtime_error("测试订阅节点启动失败");
@@ -67,10 +67,11 @@ public:
         server.Join();
     }
     std::string Endpoint() const { return "127.0.0.1:" + std::to_string(server.listen_address().port); }
-    void Publish(execution_contract::ExecutionAuthorization value, std::string body)
+    void Publish(execution_contract::ExecutionAssignment value, std::string body)
     {
         std::lock_guard<std::mutex> lock(mutex);
         metadata = std::move(value);
+        taskDeadline = Clock::now() + taskTimeout;
         bytes = std::move(body);
         offered = false;
         published = true;
@@ -85,8 +86,8 @@ public:
         changed.notify_all();
     }
     void RegisterPlugin(
-        google::protobuf::RpcController*, const common::v10::PluginInstanceAdvertisement*,
-        common::v10::RegisterPluginResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const common::v11::PluginInstanceAdvertisement*,
+        common::v11::RegisterPluginResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -94,8 +95,8 @@ public:
         response->set_success(true);
     }
     void PluginHeartbeat(
-        google::protobuf::RpcController*, const common::v10::PluginHeartbeatRequest*,
-        common::v10::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const common::v11::PluginHeartbeatRequest*,
+        common::v11::PluginHeartbeatResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -103,8 +104,8 @@ public:
         response->set_registered(true);
     }
     void ReportExecutionState(
-        google::protobuf::RpcController*, const execution::v10::ExecutionStateReport*,
-        execution::v10::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const execution::v11::ExecutionStateReport*,
+        execution::v11::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -112,8 +113,8 @@ public:
         response->set_accepted(true);
     }
     void CancelChild(
-        google::protobuf::RpcController*, const workflow::v10::CancelChildRequest*,
-        execution::v10::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const workflow::v11::CancelChildRequest*,
+        execution::v11::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -131,8 +132,8 @@ public:
         return confirmedReport;
     }
     void FetchTask(
-        google::protobuf::RpcController* controller, const task::v10::FetchTaskRequest* request,
-        task::v10::FetchTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v11::FetchTaskRequest* request,
+        task::v11::FetchTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -165,8 +166,8 @@ public:
         }
     }
     void QueryTaskOffer(
-        google::protobuf::RpcController*, const task::v10::QueryTaskOfferRequest* request,
-        task::v10::FetchTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const task::v11::QueryTaskOfferRequest* request,
+        task::v11::FetchTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -190,32 +191,32 @@ public:
         changed.notify_all();
     }
     void FetchTaskStream(
-        google::protobuf::RpcController* raw, const task::v10::BoundTaskHeader* request,
-        task::v10::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const task::v11::TaskReference* request,
+        task::v11::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         ++connections;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if (!offered || connected || request->binding().task_id() != metadata.binding.taskId) {
+            if (!offered || connected || request->task_id() != metadata.binding.taskId) {
                 return;
             }
             connected = true;
         }
-        EXPECT_EQ(request->binding().plugin_instance_id(), metadata.binding.pluginInstanceId);
-        EXPECT_EQ(request->binding().node_instance_id(), instanceId);
+        EXPECT_EQ(request->plugin_instance_id(), metadata.binding.pluginInstanceId);
+        EXPECT_EQ(request->expected_node_instance_id(), instanceId);
 
         TaskStreamContract contract;
         contract.request.requestId = metadata.requestId;
         contract.selection = metadata.selection;
-        contract.inputEncoding = metadata.inputEncoding;
+        contract.inputEncoding = PayloadEncoding::kProtobuf;
         contract.outputEncoding = PayloadEncoding::kProtobuf;
         contract.pluginInstanceId = metadata.binding.pluginInstanceId;
         contract.request.inputSize = bytes.size();
         contract.request.maxInputSize = 4 * payload::kChunkBytes;
         contract.request.maxResultSize = metadata.maxResultSize;
-        contract.request.deadline = Clock::now() + std::chrono::milliseconds(metadata.remainingTimeout);
+        contract.request.deadline = taskDeadline;
         TaskStreamSourceCallbacks callbacks;
         callbacks.resultReceived = [this, beforeAck = beforeResultAcknowledgement](TaskReport report) {
             {
@@ -245,9 +246,9 @@ public:
             std::move(callbacks)
         );
         if (session) {
-            response->set_remaining_timeout(metadata.remainingTimeout);
+            response->set_remaining_timeout(RemainingTimeout());
         } else {
-            response->mutable_error()->set_code(execution::v10::ExecutionError::UNAVAILABLE);
+            response->mutable_error()->set_code(execution::v11::ExecutionError::UNAVAILABLE);
         }
         guard.release()->Run();
         if (session) {
@@ -255,8 +256,8 @@ public:
         }
     }
     void ClaimExecution(
-        google::protobuf::RpcController* controller, const task::v10::BoundTaskHeader* request,
-        task::v10::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v11::TaskReference* request,
+        task::v11::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -264,28 +265,27 @@ public:
         bool allowed = false;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            allowed = connected && !authorized && !denyAuthorization &&
-                      request->binding().task_id() == metadata.binding.taskId;
+            allowed = connected && !authorized && !denyAuthorization && request->task_id() == metadata.binding.taskId;
             authorized = authorized || allowed;
         }
-        EXPECT_EQ(request->binding().plugin_instance_id(), metadata.binding.pluginInstanceId);
-        EXPECT_EQ(request->call().input_size(), metadata.inputSize);
+        EXPECT_EQ(request->plugin_instance_id(), metadata.binding.pluginInstanceId);
+        EXPECT_EQ(request->expected_node_instance_id(), instanceId);
 
         if (allowed) {
-            response->set_remaining_timeout(request->call().remaining_timeout());
+            response->set_remaining_timeout(RemainingTimeout());
         }
         if (allowed && dropFirstAuthorization && !authorizationResponseDropped) {
             authorizationResponseDropped = true;
             controller->SetFailed("模拟授权响应丢失");
         }
         if (!allowed) {
-            response->mutable_error()->set_code(execution::v10::ExecutionError::NOT_DISPATCHED);
-            response->mutable_error()->set_fact(execution::v10::ExecutionError::NOT_STARTED);
+            response->mutable_error()->set_code(execution::v11::ExecutionError::NOT_DISPATCHED);
+            response->mutable_error()->set_fact(execution::v11::ExecutionError::NOT_STARTED);
         }
     }
     void ReportTaskResult(
-        google::protobuf::RpcController* controller, const task::v10::ReportTaskResultRequest* request,
-        execution::v10::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v11::ReportTaskResultRequest* request,
+        execution::v11::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -296,12 +296,12 @@ public:
             EXPECT_EQ(request->task_id(), metadata.binding.taskId);
             EXPECT_EQ(request->plugin_instance_id(), metadata.binding.pluginInstanceId);
             EXPECT_EQ(request->expected_node_instance_id(), instanceId);
-            auto status = protocol::v10::TaskReportReadStatus::kInvalid;
-            const auto report = protocol::v10::ReadTaskReport(
+            auto status = protocol::v11::TaskReportReadStatus::kInvalid;
+            const auto report = protocol::v11::ReadTaskReport(
                 request->outcome(), metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf,
                 metadata.maxResultSize, &status
             );
-            if (status != protocol::v10::TaskReportReadStatus::kValid || !receivedReport ||
+            if (status != protocol::v11::TaskReportReadStatus::kValid || !receivedReport ||
                 !SameReport(receivedReport.value(), report)) {
                 ++mismatchedReports;
                 changed.notify_all();
@@ -327,8 +327,8 @@ public:
         response->set_accepted(true);
     }
     void QueryTaskDelivery(
-        google::protobuf::RpcController*, const task::v10::QueryTaskDeliveryRequest* request,
-        task::v10::QueryTaskDeliveryResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const task::v11::QueryTaskDeliveryRequest* request,
+        task::v11::QueryTaskDeliveryResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -338,7 +338,7 @@ public:
 
         std::lock_guard<std::mutex> lock(mutex);
         if (queryError.load()) {
-            protocol::v10::WriteExecutionError(
+            protocol::v11::WriteExecutionError(
                 {execution_contract::ExecutionCode::kInstanceMismatch,
                  {},
                  {},
@@ -348,13 +348,13 @@ public:
             changed.notify_all();
             return;
         }
-        auto state = authorized ? task::v10::AUTHORIZED : task::v10::NOT_AUTHORIZED;
+        auto state = authorized ? task::v11::AUTHORIZED : task::v11::NOT_AUTHORIZED;
         if (reported) {
-            state = task::v10::RESULT_CONFIRMED;
+            state = task::v11::RESULT_CONFIRMED;
         } else if (deliveryCancelled) {
-            state = task::v10::DELIVERY_CANCELLED;
+            state = task::v11::DELIVERY_CANCELLED;
         } else if (received) {
-            state = task::v10::RESULT_RECEIVED;
+            state = task::v11::RESULT_RECEIVED;
         }
         response->set_state(state);
         changed.notify_all();
@@ -369,7 +369,8 @@ public:
     std::atomic<int> offerQueries{0};
     std::atomic<int> mismatchedReports{0};
     std::function<void(const TaskReport&)> beforeResultAcknowledgement;
-    std::optional<int> unknownInputEncoding;
+    bool invalidAssignment = false;
+    std::chrono::milliseconds taskTimeout{3000};
     bool wrongPluginInstance = false;
     bool denyAuthorization = false;
     bool dropFirstReport = false;
@@ -397,24 +398,28 @@ private:
         return failure.code == repeated.code && failure.fact == repeated.fact &&
                failure.diagnostics == repeated.diagnostics && failure.externalCode == repeated.externalCode;
     }
-    void WriteOffer(task::v10::FetchTaskResponse& response) const
+    void WriteOffer(task::v11::FetchTaskResponse& response) const
     {
-        protocol::v10::WriteStreamAuthorization(metadata, metadata.binding.pluginInstanceId, response.mutable_task());
-        if (unknownInputEncoding) {
-            auto* call = response.mutable_task()->mutable_call();
-            call->GetReflection()->SetEnumValue(
-                call, call->GetDescriptor()->FindFieldByName("input_encoding"), *unknownInputEncoding
-            );
+        protocol::v11::WriteAssignment(metadata, taskDeadline, response.mutable_task());
+        if (invalidAssignment) {
+            response.mutable_task()->set_max_result_size(0);
         }
         if (wrongPluginInstance) {
             response.mutable_task()->mutable_binding()->set_plugin_instance_id(GenerateUuidV4());
         }
     }
+    std::uint64_t RemainingTimeout() const
+    {
+        const auto remaining =
+            std::chrono::duration_cast<std::chrono::milliseconds>(taskDeadline - Clock::now()).count();
+        return remaining > 0 ? static_cast<std::uint64_t>(remaining) : 0;
+    }
+    Clock::time_point taskDeadline;
     std::shared_ptr<TaskStream> streams;
     brpc::Server server;
     std::mutex mutex;
     std::condition_variable changed;
-    execution_contract::ExecutionAuthorization metadata;
+    execution_contract::ExecutionAssignment metadata;
     std::string bytes;
     bool published = false;
     bool offered = false;

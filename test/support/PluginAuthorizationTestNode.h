@@ -30,7 +30,7 @@ public:
     }
     std::string Endpoint() const { return m_node.Endpoint(); }
     /** @brief 拥有原始输入，返回的是已完整接收的唯一结果未来值；每次调用只发布一次。 */
-    std::future<TaskOutcome> Publish(execution_contract::ExecutionAuthorization metadata, std::string bytes)
+    std::future<TaskOutcome> Publish(execution_contract::ExecutionAssignment metadata, std::string bytes)
     {
         m_node.result = std::make_shared<std::promise<TaskOutcome>>();
         auto result = m_node.result->get_future();

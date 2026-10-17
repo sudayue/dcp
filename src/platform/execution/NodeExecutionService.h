@@ -20,6 +20,10 @@
 #include "transport/TaskExecution.h"
 
 namespace dcp {
+struct TaskStreamChildRequest;
+using TaskBindingConfirmer = std::function<std::optional<
+    execution_contract::
+        ExecutionOutcome>(const execution_contract::ExecutionAssignment&, std::chrono::steady_clock::time_point&)>;
 
 /** @brief 以 RAII permit 约束 Worker 异步 Calculate 在途请求 */
 class NodeExecutionService
@@ -47,7 +51,7 @@ public:
     {
     public:
         const node_execution::PluginTarget& Target() const noexcept;
-        const execution_contract::ExecutionAuthorization& Metadata() const noexcept;
+        const execution_contract::ExecutionAssignment& Metadata() const noexcept;
         node_execution::TimePoint Deadline() const noexcept;
         /** @brief 领取一次下游派发权；真实尾部仍由本任务记录持有。 */
         bool Begin();
@@ -66,7 +70,7 @@ public:
     };
     /** @brief 正文接收前预留并确认固定执行绑定；中转关闭之前保留成功记录。 */
     std::variant<std::shared_ptr<Task>, TaskReport> PrepareTask(
-        execution_contract::ExecutionAuthorization metadata, node_execution::TimePoint deadline
+        execution_contract::ExecutionAssignment metadata, node_execution::TimePoint deadline
     );
     /** @brief 发布已预留任务；账本仅借用任务，调用方须拥有任务与传输连接至真实尾部。
      * cancelDelivery 在锁外调用，闭包不得强拥有任务形成账本循环。
@@ -94,7 +98,7 @@ public:
         const std::string& taskId, const std::string& pluginInstanceId, bool* executionAuthorized = nullptr
     ) const;
     /** @brief 返回冻结的绑定与业务元数据，剩余期限按当前时刻缩短；不拥有任何正文。 */
-    std::optional<execution_contract::ExecutionAuthorization> QueryTask(
+    std::optional<execution_contract::ExecutionAssignment> QueryTask(
         const std::string& taskId, const std::string& pluginInstanceId
     ) const;
     /** 判断执行状态报告是否属于本机插件，包括近期已确认的 Drained 重试。 */
@@ -108,8 +112,7 @@ public:
     bool Start();
     /** @brief 启动前装配节点及当前控制代次；生产 taskId 必须在本地登记后才能派生子调用。 */
     void ConfigureTasks(
-        std::string nodeInstanceId, std::function<std::string()> controlInstanceId,
-        execution_contract::TaskExecutionAuthorizer authorize
+        std::string nodeInstanceId, std::function<std::string()> controlInstanceId, TaskBindingConfirmer authorize
     );
     using ExecutionQueryPort = std::function<
         std::optional<execution_contract::ExecutionState>(const node_execution::RuntimeToken&, const std::string&)>;
@@ -131,11 +134,10 @@ public:
         const std::string& taskId, const std::string& requesterInstanceId = {}
     ) const;
     /** @brief 校验真实父实例后填写本跳及控制转发身份，阻塞边界后仍须复核。 */
-    std::optional<execution_contract::ExecutionOutcome> PrepareChild(execution_contract::ChildCallMetadata& invocation
-    ) const;
+    std::optional<execution_contract::ExecutionOutcome> PrepareChild(dcp::TaskStreamChildRequest& invocation) const;
     /** @brief 核对本机绑定并领取一次执行权，拒绝同 taskId 重送；成功时缩短剩余期限。 */
     std::optional<execution_contract::ExecutionOutcome> ClaimExecution(
-        execution_contract::ExecutionAuthorization& metadata
+        const execution_contract::ExecutionReference& reference, node_execution::TimePoint& deadline
     );
     /** @brief 关闭计算接纳，不等待已接纳计算 */
     void Close();

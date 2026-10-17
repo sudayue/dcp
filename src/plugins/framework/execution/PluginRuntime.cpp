@@ -44,7 +44,8 @@ struct PluginRuntime::Request
         kCompleted
     };
     Phase phase = Phase::kPrepared;
-    execution_contract::ExecutionAuthorization metadata;
+    std::string requestId;
+    std::size_t inputSize = 0;
     PluginExecutionBudget budget;
     PluginOperationKind operationKind = PluginOperationKind::kCompute;
 
@@ -216,7 +217,7 @@ void PluginRuntime::ValidateMechanisms() const
 }
 
 std::variant<std::shared_ptr<PluginRuntime::Task>, TaskOutcome> PluginRuntime::PrepareTask(
-    execution_contract::ExecutionAuthorization metadata, std::chrono::steady_clock::time_point deadline
+    execution_contract::ExecutionAssignment metadata, std::chrono::steady_clock::time_point deadline
 )
 {
     auto rejected = std::make_shared<std::optional<TaskOutcome>>();
@@ -267,7 +268,7 @@ void PluginRuntime::Task::Execute(payload::Payload input, TaskDone done)
 }
 
 void PluginRuntime::PrepareRequest(
-    const std::shared_ptr<Request>& request, execution_contract::ExecutionAuthorization metadata,
+    const std::shared_ptr<Request>& request, execution_contract::ExecutionAssignment metadata,
     std::chrono::steady_clock::time_point deadline
 )
 {
@@ -290,7 +291,7 @@ void PluginRuntime::PrepareRequest(
         const auto& selected = request->selected;
         request->instanceId = m_options.instanceId;
         const auto* operation = FindPluginOperation(m_advertisement.definition.operations, selected.operation);
-        if (!operation || operation->inputEncoding != metadata.inputEncoding) {
+        if (!operation) {
             request->Reject(ExecutionCode::kInvalidArgument, "操作或输入 schema 与登记合同不一致");
             return;
         }
@@ -333,7 +334,8 @@ void PluginRuntime::PrepareRequest(
         budget.stopRequested = [lease = request->executionLease, shutdown = m_options.shutdown] {
             return (lease && lease->StopRequested()) || shutdown->Deadline() != Clock::time_point::max();
         };
-        request->metadata = std::move(metadata);
+        request->requestId = std::move(metadata.requestId);
+        request->inputSize = metadata.inputSize;
         request->budget = std::move(budget);
         request->operationKind = operation->kind;
     } catch (const std::exception& error) {
@@ -346,24 +348,23 @@ void PluginRuntime::PrepareRequest(
 void PluginRuntime::DispatchInput(const std::shared_ptr<Request>& request, payload::Payload input)
 {
     try {
-        const auto& metadata = request->metadata;
         auto deadline = request->deadline;
         auto budget = std::move(request->budget);
-        if (input.ByteSize() != metadata.inputSize) {
+        if (input.ByteSize() != request->inputSize) {
             request->Reject(ExecutionCode::kInvalidArgument, "执行输入与绑定元数据的 schema 或长度不一致");
             return;
         }
         // 输入已完整接管并核对实际长度，才向本机节点领取一次执行权。
-        const auto authorizationStarted = Clock::now();
-        auto authorization = metadata;
-        if (auto failure = m_options.authorize(authorization)) {
+        const execution_contract::ExecutionReference reference{
+            request->taskId, request->instanceId, request->nodeInstanceId
+        };
+        if (auto failure = m_options.authorize(reference, deadline)) {
             request->Reject(failure->Code(), failure->message);
             return;
         }
-        deadline = std::min(deadline, authorizationStarted + std::chrono::milliseconds(authorization.remainingTimeout));
         request->deadline = deadline;
         budget.deadline = deadline;
-        TaskRequest task{metadata.requestId, metadata.selection.operation, metadata.inputEncoding, std::move(input)};
+        TaskRequest task{request->requestId, request->selected.operation, std::move(input)};
         if (Clock::now() >= deadline || budget.stopRequested()) {
             const auto code = Clock::now() >= deadline ? ExecutionCode::kTimeout : ExecutionCode::kCancelled;
             request->Reject(code, "输入准备期间已请求结束");

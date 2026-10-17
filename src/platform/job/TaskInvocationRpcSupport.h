@@ -14,15 +14,16 @@
 
 namespace dcp::task_rpc {
 
-/** @brief 绑定本进程身份、输入限额和执行授权的 v10 同步协议边界。 */
+/** @brief 绑定本进程身份、输入限额和执行授权的 v11 同步协议边界。 */
 class TaskInvocationRpcSupport final
 {
 public:
     /** @brief 同步复核执行元数据及实际输入字节数；返回 std::nullopt 表示授权通过。
-     * 成功时可缩短 metadata.remainingTimeout，响应保留该期限；失败时返回拒绝原因。
+     * 成功时可缩短本地 deadline，响应由该期限计算剩余时长；失败时返回拒绝原因。
      */
-    using ExecutionAuthorizer = std::function<
-        std::optional<execution_contract::ExecutionOutcome>(execution_contract::ExecutionAuthorization& metadata)>;
+    using ExecutionAuthorizer = std::function<std::optional<
+        execution_contract::
+            ExecutionOutcome>(const execution_contract::ExecutionAssignment&, std::chrono::steady_clock::time_point&)>;
 
     /** @brief 构造时固定配置并拥有端口；端口借用的业务服务须覆盖本对象的使用期。
      * @param instanceId 接收请求的本进程实例身份。
@@ -36,24 +37,11 @@ public:
      * request/response/controller 仅在本方法及 done 中借用；协议或业务异常通过 controller 报告。
      */
     void ConfirmTaskBinding(
-        google::protobuf::RpcController* controller, const task::v10::BoundTaskHeader* request,
-        task::v10::BoundTaskResponse* response, google::protobuf::Closure* done
-    ) const;
-    void ClaimExecution(
-        google::protobuf::RpcController* controller, const task::v10::BoundTaskHeader* request,
-        task::v10::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v11::TaskAssignment* request,
+        task::v11::BoundTaskResponse* response, google::protobuf::Closure* done
     ) const;
 
 private:
-    enum class Purpose
-    {
-        kBindingConfirmation,
-        kExecutionPermit
-    };
-    void Confirm(
-        google::protobuf::RpcController*, const task::v10::BoundTaskHeader*, task::v10::BoundTaskResponse*,
-        google::protobuf::Closure*, Purpose
-    ) const;
     std::string m_instanceId;
     std::size_t m_maxInputSize;
     ExecutionAuthorizer m_authorize;

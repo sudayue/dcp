@@ -1,21 +1,22 @@
 syntax = "proto3";
-package dcp.task.v10;
+package dcp.task.v11;
 import "execution_types.proto";
 option cc_enable_arenas = true;
 option cc_generic_services = true;
 
-message CallHeader {
-    dcp.execution.v10.ExecutionTarget target = 1;
-    dcp.execution.v10.PayloadEncoding input_encoding = 7;
+message TaskAssignment {
+    dcp.execution.v11.ExecutionTarget target = 1;
+    dcp.execution.v11.ExecutionBinding binding = 2;
     string request_id = 3;
     uint64 input_size = 4; // 字节。
     uint64 remaining_timeout = 5; // 毫秒。
     uint64 max_result_size = 6; // 字节。
 }
 
-message BoundTaskHeader {
-    CallHeader call = 1;
-    dcp.execution.v10.ExecutionBinding binding = 2;
+message TaskReference {
+    string task_id = 1;
+    string plugin_instance_id = 2;
+    string expected_node_instance_id = 3;
 }
 
 message PayloadHeader {
@@ -24,8 +25,8 @@ message PayloadHeader {
 }
 
 message DeliveredResult {
-    dcp.execution.v10.ExecutionTarget target = 1;
-    dcp.execution.v10.PayloadEncoding encoding = 6;
+    dcp.execution.v11.ExecutionTarget target = 1;
+    dcp.execution.v11.PayloadEncoding encoding = 6;
     uint64 length = 3;
     string plugin_instance_id = 4;
     string message = 5;
@@ -35,7 +36,7 @@ message DeliveryOutcome {
     string request_id = 1;
     oneof result {
         DeliveredResult delivered = 2;
-        dcp.execution.v10.ExecutionError error = 3;
+        dcp.execution.v11.ExecutionError error = 3;
     }
 }
 
@@ -53,7 +54,7 @@ message TaskStreamFrame {
 message BoundTaskResponse {
     oneof result {
         uint64 remaining_timeout = 1; // 毫秒。
-        dcp.execution.v10.ExecutionError error = 2;
+        dcp.execution.v11.ExecutionError error = 2;
     }
 }
 
@@ -88,8 +89,8 @@ message QueryTaskOfferRequest {
 message FetchTaskResponse {
     string node_instance_id = 1;
     oneof result {
-        BoundTaskHeader task = 2;
-        dcp.execution.v10.ExecutionError error = 3;
+        TaskAssignment task = 2;
+        dcp.execution.v11.ExecutionError error = 3;
         bool fetch_pending = 4;
         bool no_task = 5;
     }
@@ -98,7 +99,7 @@ message FetchTaskResponse {
 message QueryTaskDeliveryResponse {
     oneof result {
         TaskDeliveryState state = 1;
-        dcp.execution.v10.ExecutionError error = 2;
+        dcp.execution.v11.ExecutionError error = 2;
     }
 }
 
@@ -115,8 +116,8 @@ enum TaskDeliveryState {
 service PluginTaskService {
     rpc FetchTask(FetchTaskRequest) returns (FetchTaskResponse);
     rpc QueryTaskOffer(QueryTaskOfferRequest) returns (FetchTaskResponse);
-    rpc FetchTaskStream(BoundTaskHeader) returns (BoundTaskResponse);
-    rpc ClaimExecution(BoundTaskHeader) returns (BoundTaskResponse);
-    rpc ReportTaskResult(ReportTaskResultRequest) returns (dcp.execution.v10.ExecutionControlResponse);
+    rpc FetchTaskStream(TaskReference) returns (BoundTaskResponse);
+    rpc ClaimExecution(TaskReference) returns (BoundTaskResponse);
+    rpc ReportTaskResult(ReportTaskResultRequest) returns (dcp.execution.v11.ExecutionControlResponse);
     rpc QueryTaskDelivery(QueryTaskDeliveryRequest) returns (QueryTaskDeliveryResponse);
 }

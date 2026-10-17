@@ -293,8 +293,8 @@ ExecutorOutcome Executor::Execute(const ExecutionRequest& request, const PluginE
     if (!executionLock.owns_lock()) {
         return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "本实例已有 Bellhop 断面在执行");
     }
-    if (request.operation != kOperation || request.inputEncoding != PayloadEncoding::kJson) {
-        return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "已准备断面操作或输入编码不匹配");
+    if (request.operation != kOperation) {
+        return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "已准备断面操作不匹配");
     }
     if (request.inputData.size() > kMaxInputBytes) {
         return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "物理 JSON 正文超过 60 MiB");
@@ -306,7 +306,7 @@ ExecutorOutcome Executor::Execute(const ExecutionRequest& request, const PluginE
     if (receivedBytes >= kMaxWorkBytes) {
         return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "收到正文 capacity 耗尽工作额度");
     }
-    static_cast<void>(m_snapshots.TrySubmit(request.requestId, request.inputData, request.inputEncoding));
+    static_cast<void>(m_snapshots.TrySubmit(request.requestId, request.inputData, PayloadEncoding::kJson));
     try {
         timings.Start(Timings::Stage::kParse);
         const auto remainingWorkBytes = kMaxWorkBytes - receivedBytes;

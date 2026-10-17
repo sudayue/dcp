@@ -65,7 +65,7 @@ struct ReceivedAcknowledgementGate
 };
 
 /** @brief 使用正式发布合同及任务服务，在接管 ACK 后、转发 ACK 前门控真实中转。 */
-class GatedPublication final : public node::v10::NodeExecutionService
+class GatedPublication final : public node::v11::NodeExecutionService
 {
     enum class Connection
     {
@@ -85,29 +85,29 @@ public:
     {
     }
     void WorkerProbe(
-        google::protobuf::RpcController* controller, const node::v10::WorkerProbeRequest* request,
-        node::v10::WorkerProbeResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const node::v11::WorkerProbeRequest* request,
+        node::v11::WorkerProbeResponse* response, google::protobuf::Closure* done
     ) override
     {
         m_control.WorkerProbe(controller, request, response, done);
     }
     void PublishTask(
-        google::protobuf::RpcController* raw, const task::v10::BoundTaskHeader* request,
-        task::v10::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const task::v11::TaskAssignment* request,
+        task::v11::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard completion(done);
         std::string error;
-        auto metadata = protocol::v10::ReadStreamAuthorization(*request, 1024 * 1024, error);
+        auto metadata = protocol::v11::ReadAssignment(*request, 1024 * 1024, error);
         if (!metadata) {
             raw->SetFailed(error);
             return;
         }
-        metadata->requesterInstanceId = metadata->binding.controlInstanceId;
+
         const auto receivedAt = std::chrono::steady_clock::now();
         // 本跳准入缩短请求期限；与算法自身预算分别表达，领取及握手都使用这个实际期限。
         const auto deadline =
-            std::min(receivedAt + std::chrono::milliseconds(metadata->remainingTimeout), receivedAt + 250ms);
+            std::min(receivedAt + std::chrono::milliseconds(request->remaining_timeout()), receivedAt + 250ms);
         auto prepared = m_tasks.PrepareTask(*metadata, deadline);
         if (const auto* failure = std::get_if<TaskReport>(&prepared)) {
             raw->SetFailed(failure->message);
@@ -124,7 +124,7 @@ public:
         TaskStreamContract contract{
             {metadata->requestId, metadata->inputSize, 1024 * 1024, metadata->maxResultSize, task->Deadline()},
             metadata->selection,
-            metadata->inputEncoding,
+            PayloadEncoding::kProtobuf,
             operation->outputEncoding,
             task->Target().instanceId
         };
@@ -152,6 +152,7 @@ public:
             m_taskId = metadata->binding.taskId;
             m_pluginId = metadata->binding.pluginInstanceId;
             m_session = session;
+            m_taskDeadline = deadline;
         }
         if (!m_tasks.PublishTask(task, [this] { ClosePublication(); })) {
             ClosePublication();
@@ -180,13 +181,15 @@ public:
         }
         response->set_remaining_timeout(static_cast<std::uint64_t>(remaining));
     }
-    bool ConnectInput(const std::string& taskId, const std::string& pluginId, brpc::Controller& controller)
+    std::optional<std::chrono::steady_clock::time_point> ConnectInput(
+        const std::string& taskId, const std::string& pluginId, brpc::Controller& controller
+    )
     {
         std::shared_ptr<TaskRelay::Session> session;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             if (taskId != m_taskId || pluginId != m_pluginId || m_connection != Connection::kQueued) {
-                return false;
+                return std::nullopt;
             }
             m_connection = Connection::kConnecting;
             session = m_session;
@@ -213,7 +216,10 @@ public:
             }
             m_tasks.CancelExecution(taskId, ExecutionCode::kNotDispatched);
         }
-        return connected;
+        if (connected) {
+            return m_taskDeadline;
+        }
+        return std::nullopt;
     }
     void Close()
     {
@@ -248,6 +254,7 @@ private:
     std::shared_ptr<TaskRelay::Session> m_session;
     std::string m_taskId;
     std::string m_pluginId;
+    std::chrono::steady_clock::time_point m_taskDeadline;
     Connection m_connection = Connection::kQueued;
 };
 
@@ -272,7 +279,7 @@ public:
     {
         tasks.ConfigureTasks(
             this->id, [this] { return control; },
-            [](auto&) { return std::optional<execution_contract::ExecutionOutcome>{}; }
+            [](const auto&, auto&) { return std::optional<execution_contract::ExecutionOutcome>{}; }
         );
         tasks.ConfigureLifecycle(
             [](const auto& token, const auto& task) {
@@ -291,7 +298,7 @@ public:
             EXPECT_EQ(server.AddService(gatedPublication.get(), brpc::SERVER_DOESNT_OWN_SERVICE), 0);
             EXPECT_EQ(
                 server.AddService(
-                    static_cast<execution::v10::ExecutionControlService*>(&rpc), brpc::SERVER_DOESNT_OWN_SERVICE
+                    static_cast<execution::v11::ExecutionControlService*>(&rpc), brpc::SERVER_DOESNT_OWN_SERVICE
                 ),
                 0
             );
@@ -373,11 +380,11 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
     const auto publish = [&](const std::string& expectedNode, const std::string& expectedPlugin,
                              const PluginDefinition& definition) {
         auto value = test::TestInvocation("{}", definition.release.pluginId);
-        value.target = definition.release;
+        value.assignment.selection.release = definition.release;
         const auto root = GenerateUuidV4();
-        value.binding = {root, root, node->control, expectedNode, expectedPlugin};
-        auto metadata = test::Authorization(value);
-        metadata.requesterInstanceId = node->control;
+        value.assignment.binding = {root, root, node->control, expectedNode, expectedPlugin};
+        auto metadata = test::Assignment(value);
+
         auto completed = std::make_shared<std::promise<TaskOutcome>>();
         auto result = completed->get_future();
         client.ExecuteTaskAsync(
@@ -495,15 +502,15 @@ TEST(ExecutionResultConfirmationTest, StopConfirmsReceivedSuccessWhileExecutorAc
     NodeExecutionClient client;
     auto invocation = test::TestInvocation("{}");
     const auto taskId = GenerateUuidV4();
-    invocation.binding = {taskId, taskId, node.control, node.id, status->instanceId};
-    invocation.remainingTimeout = 2000;
+    invocation.assignment.binding = {taskId, taskId, node.control, node.id, status->instanceId};
+    invocation.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
     std::promise<TaskOutcome> completion;
     auto result = completion.get_future();
     std::atomic<int> completed{0};
     std::future<bool> stopped;
     ReleaseOnExit releaseOnExit{gate};
     client.ExecuteTaskAsync(
-        {endpoint, node.id, definition, status->instanceId, process.advertiseEndpoint}, test::Authorization(invocation),
+        {endpoint, node.id, definition, status->instanceId, process.advertiseEndpoint}, test::Assignment(invocation),
         payload::Payload("{}"), std::chrono::steady_clock::now() + 2s, streams, {},
         [&completion, &completed](TaskOutcome outcome) {
             if (++completed == 1) {

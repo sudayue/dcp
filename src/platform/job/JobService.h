@@ -70,9 +70,7 @@ private:
         kClosed,
         kDraining
     };
-    void Dispatch(
-        const std::string& jobId, execution_contract::ExecutionCall invocation, JobTimePoint deadline, TaskDone done
-    );
+    void Dispatch(const std::string& jobId, payload::Payload input, TaskDone done);
     static void* SweepRoutine(void* argument);
     JobRegistry& m_jobRegistry;
     TaskCoordinator& m_coordinator;

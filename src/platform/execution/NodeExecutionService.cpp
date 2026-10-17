@@ -24,6 +24,7 @@
 #include "ExecutionTypes.h"
 #include "contracts/ExecutionState.h"
 #include "infra/log/Log.h"
+#include "transport/TaskExecution.h"
 
 namespace dcp {
 using execution_contract::ExecutionCode;
@@ -115,7 +116,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         }
     }
     std::shared_ptr<Call> PrepareExecution(
-        execution_contract::ExecutionAuthorization metadata, node_execution::TimePoint deadline, TaskReportDone done
+        execution_contract::ExecutionAssignment metadata, node_execution::TimePoint deadline, TaskReportDone done
     );
 
     void Close()
@@ -192,7 +193,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             std::string id, std::string control, std::string root, PluginOperationKind operationKind,
             node_execution::RuntimeToken plugin, node_execution::TimePoint expiry, PluginSelection selected,
             std::string request, std::size_t bytes, std::size_t resultSize, PayloadEncoding input,
-            PayloadEncoding output, std::string requester
+            PayloadEncoding output
         )
             : taskId(std::move(id))
             , controlInstanceId(std::move(control))
@@ -206,7 +207,6 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
             , maxResultSize(resultSize)
             , inputEncoding(input)
             , outputEncoding(output)
-            , requesterInstanceId(std::move(requester))
         {
         }
         void RetainReservation(std::shared_ptr<PluginReservation> reservation, bool compute)
@@ -387,7 +387,6 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         std::size_t maxResultSize = 0;
         PayloadEncoding inputEncoding = PayloadEncoding::kUnspecified;
         PayloadEncoding outputEncoding = PayloadEncoding::kUnspecified;
-        std::string requesterInstanceId;
         node_execution::TimePoint lastChecked = node_execution::TimePoint::min();
 
     private:
@@ -767,7 +766,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
     }
     std::string nodeInstanceId;
     std::function<std::string()> controlInstanceId;
-    execution_contract::TaskExecutionAuthorizer authorize;
+    TaskBindingConfirmer authorize;
     std::unordered_map<std::string, LocalTask> tasks;
     std::unordered_map<std::string, std::string> retiredPluginReports;
     std::deque<std::pair<std::string, std::string>> retiredPluginReportOrder;
@@ -881,14 +880,14 @@ struct NodeExecutionService::Call
     std::optional<std::string> taskId;
     std::shared_ptr<PluginReservation> reservation;
     TaskReportDone done;
-    execution_contract::ExecutionAuthorization metadata;
+    execution_contract::ExecutionAssignment metadata;
     node_execution::TimePoint deadline;
     std::mutex completionMutex;
     bool executionSent = false;
 };
 
 std::shared_ptr<NodeExecutionService::Call> NodeExecutionService::Impl::PrepareExecution(
-    execution_contract::ExecutionAuthorization metadata, node_execution::TimePoint deadline, TaskReportDone done
+    execution_contract::ExecutionAssignment metadata, node_execution::TimePoint deadline, TaskReportDone done
 )
 {
     if (!done) {
@@ -919,7 +918,7 @@ std::shared_ptr<NodeExecutionService::Call> NodeExecutionService::Impl::PrepareE
         const auto& reserved = *call->reservation;
         const auto* operation =
             FindPluginOperation(reserved.Target().descriptor.operations, metadata.selection.operation);
-        if (!operation || metadata.inputEncoding != operation->inputEncoding) {
+        if (!operation) {
             call->Reject(ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行操作或调用封装非法"));
             return {};
         }
@@ -944,14 +943,10 @@ std::shared_ptr<NodeExecutionService::Call> NodeExecutionService::Impl::PrepareE
                 call->Reject(ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "节点未装配控制执行授权"));
                 return {};
             }
-            const auto authorizationStarted = node_execution::TimePoint::clock::now();
-            auto authorization = metadata;
-            if (auto failure = authorize(authorization)) {
+            if (auto failure = authorize(metadata, deadline)) {
                 call->Reject(std::move(*failure));
                 return {};
             }
-            deadline =
-                std::min(deadline, authorizationStarted + std::chrono::milliseconds(authorization.remainingTimeout));
             // 控制确认是阻塞边界，随后再次核对当前代次和真实插件 token。
             if (metadata.binding.controlInstanceId != controlInstanceId() ||
                 !plugins.IsCurrent({reserved.Target().rpcEndpoint, reserved.Target().instanceId})) {
@@ -980,9 +975,8 @@ std::shared_ptr<NodeExecutionService::Call> NodeExecutionService::Impl::PrepareE
                                          metadata.requestId,
                                          metadata.inputSize,
                                          metadata.maxResultSize,
-                                         metadata.inputEncoding,
-                                         operation->outputEncoding,
-                                         metadata.requesterInstanceId
+                                         operation->inputEncoding,
+                                         operation->outputEncoding
                                      }
                                  )
                                  .second;
@@ -1000,10 +994,6 @@ std::shared_ptr<NodeExecutionService::Call> NodeExecutionService::Impl::PrepareE
                 return {};
             }
         }
-        metadata.remainingTimeout = static_cast<std::uint64_t>(std::max<std::int64_t>(
-            1, std::chrono::duration_cast<std::chrono::milliseconds>(deadline - node_execution::TimePoint::clock::now())
-                   .count()
-        ));
         call->metadata = std::move(metadata);
         call->deadline = deadline;
         return call;
@@ -1036,8 +1026,7 @@ NodeExecutionService::~NodeExecutionService()
 }
 
 void NodeExecutionService::ConfigureTasks(
-    std::string nodeInstanceId, std::function<std::string()> controlInstanceId,
-    execution_contract::TaskExecutionAuthorizer authorize
+    std::string nodeInstanceId, std::function<std::string()> controlInstanceId, TaskBindingConfirmer authorize
 )
 {
     std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
@@ -1076,97 +1065,71 @@ std::variant<execution_contract::ExecutionBinding, ExecutionOutcome> NodeExecuti
         binding.taskId, binding.rootTaskId, binding.controlInstanceId, m_impl->nodeInstanceId, binding.token.instanceId
     };
 }
-std::optional<ExecutionOutcome> NodeExecutionService::PrepareChild(execution_contract::ChildCallMetadata& invocation
-) const
+std::optional<ExecutionOutcome> NodeExecutionService::PrepareChild(dcp::TaskStreamChildRequest& invocation) const
 {
-    if (invocation.callerTaskId.empty()) {
+    if (invocation.caller.taskId.empty()) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "缺少父任务");
     }
-    auto caller = ResolveCaller(invocation.callerTaskId, invocation.requesterInstanceId);
+    auto caller = ResolveCaller(invocation.caller.taskId, invocation.caller.pluginInstanceId);
     if (auto* failure = std::get_if<ExecutionOutcome>(&caller)) {
         return std::move(*failure);
     }
     std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
-    const auto found = m_impl->tasks.find(invocation.callerTaskId);
+    const auto found = m_impl->tasks.find(invocation.caller.taskId);
     if (found == m_impl->tasks.end() || found->second.IsClosed()) {
         return ExecutionOutcome::Failed(ExecutionCode::kCancelled, "父任务在准备转发期间关闭");
     }
-    if (!invocation.callerPluginInstanceId.empty() &&
-        invocation.callerPluginInstanceId != found->second.token.instanceId) {
+    if (!invocation.caller.pluginInstanceId.empty() &&
+        invocation.caller.pluginInstanceId != found->second.token.instanceId) {
         return ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "子调用来源插件与父绑定不符");
     }
-    if ((!invocation.expectedControlInstanceId.empty() &&
-         invocation.expectedControlInstanceId != found->second.controlInstanceId) ||
-        (!invocation.expectedNodeInstanceId.empty() && invocation.expectedNodeInstanceId != m_impl->nodeInstanceId)) {
+    if ((!invocation.controlInstanceId.empty() && invocation.controlInstanceId != found->second.controlInstanceId) ||
+        (!invocation.caller.nodeInstanceId.empty() && invocation.caller.nodeInstanceId != m_impl->nodeInstanceId)) {
         return ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "子调用父节点或所属控制代次不符");
     }
-    if (invocation.call.remainingTimeout != 0) {
-        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                   found->second.deadline - node_execution::TimePoint::clock::now()
-        )
-                                   .count();
-        if (remaining <= 0) {
-            return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "子调用准备结束前父期限已到");
-        }
-        invocation.call.remainingTimeout =
-            std::min(invocation.call.remainingTimeout, static_cast<std::uint64_t>(remaining));
+    invocation.request.deadline = std::min(invocation.request.deadline, found->second.deadline);
+    invocation.request.maxResultSize = std::min(invocation.request.maxResultSize, found->second.maxResultSize);
+    if (node_execution::TimePoint::clock::now() >= invocation.request.deadline) {
+        return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "子调用准备结束前父期限已到");
     }
-    invocation.expectedControlInstanceId = found->second.controlInstanceId;
-    invocation.expectedNodeInstanceId = m_impl->nodeInstanceId;
-    invocation.callerPluginInstanceId = found->second.token.instanceId;
-    invocation.requesterInstanceId = m_impl->nodeInstanceId;
+    invocation.controlInstanceId = found->second.controlInstanceId;
+    invocation.caller.nodeInstanceId = m_impl->nodeInstanceId;
+    invocation.caller.pluginInstanceId = found->second.token.instanceId;
     return std::nullopt;
 }
 
 std::optional<ExecutionOutcome> NodeExecutionService::ClaimExecution(
-    execution_contract::ExecutionAuthorization& metadata
+    const execution_contract::ExecutionReference& reference, node_execution::TimePoint& deadline
 )
 {
-    if (metadata.binding.taskId.empty()) {
-        return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "插件执行缺少唯一控制 taskId");
-    }
-    const auto& taskId = metadata.binding.taskId;
-    Impl::LocalTask binding;
+    const auto& taskId = reference.taskId;
+    node_execution::RuntimeToken token;
+    std::string control;
     {
         std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
         const auto found = m_impl->tasks.find(taskId);
         if (m_impl->admission.State() != NodeExecutionState::kRunning || found == m_impl->tasks.end() ||
-            found->second.taskId != taskId || found->second.IsClosed()) {
-            return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "插件执行 taskId 没有本机控制登记");
+            found->second.IsClosed() || reference.nodeInstanceId != m_impl->nodeInstanceId ||
+            reference.pluginInstanceId != found->second.token.instanceId) {
+            return ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "执行引用没有当前本机任务绑定");
         }
-        binding = found->second;
+        token = found->second.token;
+        control = found->second.controlInstanceId;
     }
-    const auto selected = metadata.selection;
-    if (selected != binding.selection || metadata.requestId != binding.requestId ||
-        metadata.inputSize != binding.inputSize || metadata.inputEncoding != binding.inputEncoding ||
-        metadata.maxResultSize > binding.maxResultSize || metadata.binding.rootTaskId != binding.rootTaskId ||
-        metadata.binding.nodeInstanceId != m_impl->nodeInstanceId ||
-        metadata.binding.controlInstanceId != binding.controlInstanceId ||
-        (!metadata.requesterInstanceId.empty() && metadata.requesterInstanceId != binding.token.instanceId) ||
-        metadata.binding.pluginInstanceId != binding.token.instanceId) {
-        return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "插件执行合同、关联或预算与本机登记不符");
-    }
-    if (node_execution::TimePoint::clock::now() >= binding.deadline) {
-        return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "本机执行期限已到");
-    }
-    if (!m_impl->controlInstanceId || binding.controlInstanceId != m_impl->controlInstanceId() ||
-        !m_impl->plugins.IsCurrent(binding.token)) {
+    if (!m_impl->controlInstanceId || control != m_impl->controlInstanceId() || !m_impl->plugins.IsCurrent(token)) {
         return ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "执行所属控制或插件实例代次已失效");
     }
-    // 当前实例检查在锁外进行；领取时再核对登记未关闭，保证竞争请求只能领取一次。
+    // 目录检查在锁外；领取与取消在同一账本同步边界竞争。
     std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
     const auto current = m_impl->tasks.find(taskId);
     if (m_impl->admission.State() != NodeExecutionState::kRunning || current == m_impl->tasks.end() ||
-        current->second.taskId != taskId || current->second.IsClosed() || current->second.ExecutionClaimed()) {
-        return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行 taskId 已关闭或执行权已领取");
+        current->second.IsClosed() || current->second.ExecutionClaimed()) {
+        return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行任务已关闭或执行权已领取");
     }
-    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
-        binding.deadline - node_execution::TimePoint::clock::now()
-    );
-    if (remaining.count() <= 0) {
+    deadline = std::min(deadline, current->second.deadline);
+    if (node_execution::TimePoint::clock::now() >= deadline) {
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "领取执行权前绑定期限已到");
     }
-    metadata.remainingTimeout = std::min(metadata.remainingTimeout, static_cast<std::uint64_t>(remaining.count()));
     if (!current->second.ClaimExecution()) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行权已经被领取或作用域已关闭");
     }
@@ -1274,7 +1237,7 @@ const node_execution::PluginTarget& NodeExecutionService::Task::Target() const n
 {
     return m_call->reservation->Target();
 }
-const execution_contract::ExecutionAuthorization& NodeExecutionService::Task::Metadata() const noexcept
+const execution_contract::ExecutionAssignment& NodeExecutionService::Task::Metadata() const noexcept
 {
     return m_call->metadata;
 }
@@ -1337,7 +1300,7 @@ void NodeExecutionService::Task::RecordDelivery(TaskReport report)
     owner->condition.notify_all();
 }
 std::variant<std::shared_ptr<NodeExecutionService::Task>, TaskReport> NodeExecutionService::PrepareTask(
-    execution_contract::ExecutionAuthorization metadata, node_execution::TimePoint deadline
+    execution_contract::ExecutionAssignment metadata, node_execution::TimePoint deadline
 )
 {
     auto rejected = std::make_shared<std::optional<TaskReport>>();
@@ -1608,7 +1571,7 @@ bool NodeExecutionService::ReportTaskResult(
     return true;
 }
 
-std::optional<execution_contract::ExecutionAuthorization> NodeExecutionService::QueryTask(
+std::optional<execution_contract::ExecutionAssignment> NodeExecutionService::QueryTask(
     const std::string& taskId, const std::string& pluginInstanceId
 ) const
 {
@@ -1618,20 +1581,12 @@ std::optional<execution_contract::ExecutionAuthorization> NodeExecutionService::
         return std::nullopt;
     }
     const auto& record = found->second;
-    const auto remaining = std::max<std::int64_t>(
-        0,
-        std::chrono::duration_cast<std::chrono::milliseconds>(record.deadline - node_execution::TimePoint::clock::now())
-            .count()
-    );
-    return execution_contract::ExecutionAuthorization{
+    return execution_contract::ExecutionAssignment{
         record.selection,
         {record.taskId, record.rootTaskId, record.controlInstanceId, m_impl->nodeInstanceId, record.token.instanceId},
         record.requestId,
-        static_cast<std::uint64_t>(remaining),
-        record.maxResultSize,
         record.inputSize,
-        record.requesterInstanceId,
-        record.inputEncoding
+        record.maxResultSize
     };
 }
 

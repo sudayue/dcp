@@ -4,7 +4,7 @@ HttpServer 使用 brpc 1.18 原生 HTTP/1.1 渐进接收，完整结果由标准
 同一个 HTTP Server 普通注册 `api`、`status` 两个服务，各提供 `default_method`，均启用接收渐进读取。
 `/api/dcp/v4/...`、`/status` 仍为原客户端 URL；DCP 按原始完整路径和 HTTP 方法分派，不使用 REST 映射。
 默认方法地址和全限定服务名地址不作为业务入口，内部路由名称不改变客户端合同。
-HTTP 与内部 RPC 分别拥有 Server、监听端口和停止阶段，不增加协议前置代理，也不注册内部 v10 服务或 brpc 内建页面。
+HTTP 与内部 RPC 分别拥有 Server、监听端口和停止阶段，不增加协议前置代理，也不注册内部 v11 服务或 brpc 内建页面。
 监听配置 `enabled_protocols=http` 以缩小原生 RPC 解析范围；brpc 1.18 仍自动启用 HTTP/2 等框架协议，
 应用回调拒绝非 HTTP/1 请求。这个配置不能保证解析器只接受 HTTP/1。
 `api/protocol` 的空消息只满足 brpc 服务注册，业务正文继续是 HTTP 原始字节，元数据使用 JSON。

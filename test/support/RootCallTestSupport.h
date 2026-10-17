@@ -8,21 +8,52 @@
 #include "platform/job/TaskTypes.h"
 #include "platform/node/NodeService.h"
 namespace dcp::test {
+inline PreparedRootCall CloneInvocation(const PreparedRootCall& value)
+{
+    PreparedRootCall clone;
+    clone.requestId = value.requestId;
+    clone.inputData = value.inputData;
+    clone.selected = value.selected;
+    clone.deadline = value.deadline;
+    return clone;
+}
+inline PreparedRootCall Call(BoundExecution value)
+{
+    PreparedRootCall call;
+    call.requestId = value.assignment.requestId;
+    call.inputData = PayloadBytes(value.input);
+    call.selected.selection = value.assignment.selection;
+    call.selected.operation.name = value.assignment.selection.operation;
+    call.selected.maxResultSize = value.assignment.maxResultSize;
+    call.deadline = value.deadline;
+    return call;
+}
+inline PreparedRootCall Call(PreparedRootCall value)
+{
+    return value;
+}
+inline ChildInput Child(PreparedRootCall value)
+{
+    BoundExecution bound{
+        {value.selected.selection, {}, value.requestId, value.inputData.size(), value.selected.maxResultSize},
+        payload::Payload(std::move(value.inputData)),
+        value.deadline
+    };
+    return Child(std::move(bound));
+}
 inline PreparedRootCall PrepareRootCall(
-    NodeService& nodes, const execution_contract::ExecutionCall& call, std::chrono::steady_clock::time_point deadline
+    NodeService& nodes, const dcp::PreparedRootCall& call, std::chrono::steady_clock::time_point deadline
 )
 {
+    auto prepared = CloneInvocation(call);
     const auto admission =
-        nodes.CheckAdmission({call.target, call.request.operation}, call.request.inputData.size(), call.maxResultSize);
-    PluginOperation operation;
-    if (const auto* found = std::get_if<PluginOperation>(&admission)) {
-        operation = *found;
+        nodes.CheckAdmission(call.selected.selection, call.inputData.size(), call.selected.maxResultSize);
+    if (const auto* operation = std::get_if<PluginOperation>(&admission)) {
+        prepared.selected.operation = *operation;
     }
-    return {
-        CloneInvocation(call),
-        {nodes.FreezeReleases(), {call.target, call.request.operation}, operation, call.maxResultSize},
-        deadline
-    };
+    prepared.selected.releases = nodes.FreezeReleases();
+    prepared.deadline = deadline;
+    return prepared;
 }
 }  // namespace dcp::test
 #endif

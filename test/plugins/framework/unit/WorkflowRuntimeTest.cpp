@@ -21,12 +21,14 @@
 #include "plugins/framework/execution/ExecutionTracker.h"
 #include "plugins/framework/execution/WorkflowRuntime.h"
 #include "support/ExecutionResultTestSupport.h"
+#include "support/InvocationTestSupport.h"
 #include "support/NativeTaskTestSupport.h"
+#include "transport/TaskExecution.h"
 
 namespace {
 using dcp::execution_contract::ExecutionSuccess;
 using namespace std::chrono_literals;
-using dcp::execution_contract::BoundExecution;
+using dcp::BoundExecution;
 using dcp::execution_contract::ExecutionCode;
 using dcp::execution_contract::ExecutionDone;
 using dcp::execution_contract::ExecutionOutcome;
@@ -98,28 +100,20 @@ dcp::plugin::WorkflowRuntimeOptions WithChildCalls(
         options.files = std::shared_ptr<dcp::storage::FileStore>(files, files->store.get());
     }
     options.invokeTask = [invoke = std::move(invoke
-                          )](dcp::execution_contract::ChildCallMetadata metadata, dcp::payload::Payload input,
-                             std::chrono::steady_clock::time_point, dcp::TaskPayloadReceiverFactory receive,
-                             dcp::TaskDone done) {
-        auto bytes = std::move(input).TakeBytes(metadata.call.inputSize);
-        if (const auto* failure = std::get_if<dcp::storage::FileFailure>(&bytes)) {
-            throw std::runtime_error(failure->message);
-        }
-        // 桩模拟控制端选择完整发布后交付正式执行输入。
-        BoundExecution invocation{
-            {metadata.call.operation.pluginId, "1.0", std::string(64, 'a')},
-            {std::move(metadata.call.requestId), std::move(metadata.call.operation.operation),
-             metadata.call.inputEncoding.value_or(dcp::PayloadEncoding::kJson),
-             std::get<std::string>(std::move(bytes))},
-            metadata.call.remainingTimeout,
-            metadata.call.maxResultSize,
-            {std::move(metadata.callerTaskId),
+                          )](dcp::TaskStreamChildRequest child, dcp::payload::Payload input,
+                             dcp::TaskPayloadReceiverFactory receive, dcp::TaskDone done) {
+        dcp::execution_contract::ExecutionAssignment assignment{
+            {{child.operation.pluginId, "1.0", std::string(64, 'a')}, child.operation.operation},
+            {child.caller.taskId,
              {},
-             std::move(metadata.expectedControlInstanceId),
-             std::move(metadata.expectedNodeInstanceId),
-             std::move(metadata.callerPluginInstanceId)},
-            std::move(metadata.requesterInstanceId)
+             child.controlInstanceId,
+             child.caller.nodeInstanceId,
+             child.caller.pluginInstanceId},
+            child.request.requestId,
+            input.ByteSize(),
+            child.request.maxResultSize
         };
+        BoundExecution invocation{std::move(assignment), std::move(input), child.request.deadline};
         return invoke(std::move(invocation), dcp::test::TaskResultAdapter(std::move(done), std::move(receive)));
     };
     return options;
@@ -275,12 +269,16 @@ PreparedDeadlineObservation ObservePreparedDeadlines(
     options.files = std::make_shared<dcp::storage::FileStore>(fileOptions);
     PreparedDeadlineObservation observation;
     options.invokeTask = [&observation](
-                             dcp::execution_contract::ChildCallMetadata metadata, dcp::payload::Payload,
-                             std::chrono::steady_clock::time_point deadline, dcp::TaskPayloadReceiverFactory receive,
-                             dcp::TaskDone done
+                             dcp::TaskStreamChildRequest metadata, dcp::payload::Payload,
+                             dcp::TaskPayloadReceiverFactory receive, dcp::TaskDone done
                          ) {
-        observation.deadlines.push_back(deadline);
-        observation.remaining.push_back(metadata.call.remainingTimeout);
+        observation.deadlines.push_back(metadata.request.deadline);
+        observation.remaining.push_back(
+            static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                           metadata.request.deadline - std::chrono::steady_clock::now()
+            )
+                                           .count())
+        );
         done(dcp::test::DeliverTaskResult(Success("子结果"), receive));
         return dcp::plugin::WorkflowCancellation{};
     };
@@ -407,7 +405,7 @@ TEST(WorkflowRuntimeTest, LazyCallStopsPreparationAtFirstConsumptionFailure)
             [&](BoundExecution invocation, ExecutionDone done) {
                 EXPECT_EQ(gate->Active(), 0U);
                 ++issued;
-                const int value = std::stoi(invocation.request.inputData);
+                const int value = std::stoi(dcp::test::PayloadBytes(invocation.input));
                 done(ExecutionOutcome::Succeeded(
                     dcp::execution_contract::PayloadEncoding::kJson, std::to_string(value * 2), {},
                     dcp::execution_contract::ExecutionReceipt{
@@ -509,7 +507,7 @@ TEST(WorkflowRuntimeTest, LazyCollectAllPreservesOutOfOrderReceiptsWithoutAccumu
         WithChildCalls(
             [&](BoundExecution invocation, ExecutionDone done) {
                 EXPECT_EQ(gate->Active(), 0U);
-                const auto value = std::stoi(invocation.request.inputData);
+                const auto value = std::stoi(dcp::test::PayloadBytes(invocation.input));
                 ++issued;
                 pending.emplace_back(value, std::move(done));
                 if (pending.size() == 2 || value == 4) {
@@ -599,9 +597,8 @@ TEST(WorkflowRuntimeTest, ResultReceptionBeforeActivityResumeRetainsZeroByteTask
     auto files = std::make_shared<WorkflowFiles>();
     options.files = std::shared_ptr<dcp::storage::FileStore>(files, files->store.get());
     options.invokeTask = [activity, &entered, released, &submitted](
-                             dcp::execution_contract::ChildCallMetadata, dcp::payload::Payload input,
-                             std::chrono::steady_clock::time_point, dcp::TaskPayloadReceiverFactory receive,
-                             dcp::TaskDone done
+                             dcp::TaskStreamChildRequest, dcp::payload::Payload input,
+                             dcp::TaskPayloadReceiverFactory receive, dcp::TaskDone done
                          ) {
         EXPECT_EQ(input.ByteSize(), 0U);
         submitted.set_value([activity, &entered, released, receive = std::move(receive), done = std::move(done)] {
@@ -683,14 +680,15 @@ TEST(WorkflowRuntimeTest, NestedSameInstanceWithOneActivity)
         WithChildCalls(
             [&compute, &current](BoundExecution invocation, ExecutionDone done) {
                 // 模拟控制端在根冻结目录中将逻辑插件选择为正式发布。
-                invocation.target = {"test.workflow", "1.0", std::string(64, 'a')};
+                invocation.assignment.selection.release = {"test.workflow", "1.0", std::string(64, 'a')};
                 auto budget = Budget();
-                budget.deadline =
-                    std::chrono::steady_clock::now() + std::chrono::milliseconds(invocation.remainingTimeout);
-                if (invocation.request.operation == "compute") {
-                    const auto selection = dcp::PluginSelection{invocation.target, invocation.request.operation};
+                budget.deadline = invocation.deadline;
+                if (invocation.assignment.selection.operation == "compute") {
+                    const auto selection = dcp::PluginSelection{
+                        invocation.assignment.selection.release, invocation.assignment.selection.operation
+                    };
                     compute.CalculateAsync(
-                        std::move(invocation.request), std::move(budget),
+                        dcp::test::AlgorithmRequest(std::move(invocation)), std::move(budget),
                         [done = std::move(done), selection](ExecutorOutcome result) mutable {
                             done(dcp::test::CompleteExecutorResult(
                                 std::move(result), selection, dcp::PayloadEncoding::kJson,
@@ -699,9 +697,11 @@ TEST(WorkflowRuntimeTest, NestedSameInstanceWithOneActivity)
                         }
                     );
                 } else {
-                    const auto selection = dcp::PluginSelection{invocation.target, invocation.request.operation};
+                    const auto selection = dcp::PluginSelection{
+                        invocation.assignment.selection.release, invocation.assignment.selection.operation
+                    };
                     current->CalculateAsync(
-                        std::move(invocation.request), std::move(budget),
+                        dcp::test::AlgorithmRequest(std::move(invocation)), std::move(budget),
                         [done = std::move(done), selection](ExecutorOutcome result) mutable {
                             done(dcp::test::CompleteExecutorResult(
                                 std::move(result), selection, dcp::PayloadEncoding::kJson,
@@ -754,7 +754,7 @@ TEST(WorkflowRuntimeTest, ChildCallerBindingComesFromCurrentSession)
         std::make_shared<RuntimeActivity>(1),
         WithChildCalls(
             [seen](BoundExecution invocation, ExecutionDone done) {
-                seen->set_value(invocation.binding.taskId);
+                seen->set_value(invocation.assignment.binding.taskId);
                 done(Success("bound"));
                 return dcp::plugin::WorkflowCancellation{};
             },
@@ -881,7 +881,7 @@ TEST(WorkflowRuntimeTest, SessionExhaustionRejectsNestedCallWithoutDeadlock)
         WithChildCalls(
             [&current](BoundExecution invocation, ExecutionDone done) {
                 current->CalculateAsync(
-                    std::move(invocation.request), Budget(),
+                    dcp::test::AlgorithmRequest(std::move(invocation)), Budget(),
                     [done = std::move(done)](ExecutorOutcome result) mutable {
                         if (result.IsSucceeded()) {
                             done(Success(std::move(result).TakeResultData()));
@@ -940,7 +940,7 @@ TEST(WorkflowRuntimeTest, StopUnwindsParentWhileNonCooperativeComputeKeepsActivi
         WithChildCalls(
             [&compute](BoundExecution invocation, ExecutionDone done) {
                 compute.CalculateAsync(
-                    std::move(invocation.request), Budget(),
+                    dcp::test::AlgorithmRequest(std::move(invocation)), Budget(),
                     [done = std::move(done)](ExecutorOutcome result) mutable {
                         if (result.IsSucceeded()) {
                             done(Success(std::move(result).TakeResultData()));
@@ -992,7 +992,7 @@ TEST(WorkflowRuntimeTest, DeadlineCancelsWaitAndLateCallbackOnlyOwnsCompletionCe
         std::make_shared<RuntimeActivity>(1),
         WithChildCalls(
             [callback, cancelled](BoundExecution invocation, ExecutionDone done) {
-                EXPECT_LE(invocation.remainingTimeout, 50U);
+                EXPECT_LE(invocation.deadline, std::chrono::steady_clock::now() + 50ms);
                 callback->set_value(std::move(done));
                 return [cancelled] { cancelled->store(true); };
             },
@@ -1034,7 +1034,7 @@ TEST(WorkflowRuntimeTest, RawCallPreparesAndChecksBusinessResultWithActivity)
         gate,
         WithChildCalls(
             [](BoundExecution invocation, ExecutionDone done) {
-                EXPECT_EQ(invocation.request.inputData, "7");
+                EXPECT_EQ(dcp::test::PayloadBytes(invocation.input), "7");
                 done(Success("encoded-result"));
                 return dcp::plugin::WorkflowCancellation{};
             },
@@ -1130,11 +1130,10 @@ TEST(WorkflowRuntimeTest, RejectsOversizedChildResultAndBatchInput)
     auto files = std::make_shared<WorkflowFiles>();
     options.files = std::shared_ptr<dcp::storage::FileStore>(files, files->store.get());
     options.invokeTask = [files](
-                             dcp::execution_contract::ChildCallMetadata metadata, dcp::payload::Payload,
-                             std::chrono::steady_clock::time_point, dcp::TaskPayloadReceiverFactory receive,
-                             dcp::TaskDone done
+                             dcp::TaskStreamChildRequest metadata, dcp::payload::Payload,
+                             dcp::TaskPayloadReceiverFactory receive, dcp::TaskDone done
                          ) {
-        EXPECT_EQ(metadata.call.maxResultSize, 2U);
+        EXPECT_EQ(metadata.request.maxResultSize, 2U);
         dcp::payload::Payload result(std::string("123"));
         auto begun = receive(dcp::PayloadEncoding::kJson, result.ByteSize(), result.Digest());
         const auto* failure = std::get_if<dcp::storage::FileFailure>(&begun);
@@ -1237,7 +1236,7 @@ TEST(WorkflowRuntimeTest, WaitingParentAndNewRootCannotEachSpendTheSameInputQuot
         WithChildCalls(
             [callback, invoked](BoundExecution invocation, ExecutionDone done) {
                 ++*invoked;
-                if (invocation.request.operation == "first") {
+                if (invocation.assignment.selection.operation == "first") {
                     callback->set_value(std::move(done));
                 } else {
                     done(Success("unexpected"));
@@ -1380,7 +1379,7 @@ TEST(WorkflowRuntimeTest, StopWhileQueuedForActivityCancelsOutstandingChildrenAn
         gate,
         WithChildCalls(
             [gate, callback, cancelled](BoundExecution invocation, ExecutionDone done) {
-                if (invocation.request.inputData == "first") {
+                if (dcp::test::PayloadBytes(invocation.input) == "first") {
                     done(Success("first-done"));
                     return dcp::plugin::WorkflowCancellation{};
                 }
@@ -1494,7 +1493,7 @@ TEST(WorkflowRuntimeTest, RawCollectionPreservesIndicesWithInlineOutOfOrderCompl
         WithChildCalls(
             [&](BoundExecution invocation, ExecutionDone done) {
                 EXPECT_EQ(activity->Active(), 0U);
-                pending.emplace_back(invocation.request.inputData, std::move(done));
+                pending.emplace_back(dcp::test::PayloadBytes(invocation.input), std::move(done));
                 if (pending.size() == 3) {
                     for (const auto index : {2U, 0U, 1U}) {
                         pending[index].second(Success(std::to_string(std::stoi(pending[index].first) * 2)));
@@ -1644,12 +1643,11 @@ TEST(WorkflowRuntimeTest, NativeFileResultWaitsForParentActivityBeforeBusinessCo
     dcp::plugin::WorkflowRuntimeOptions options;
     options.files = files;
     options.invokeTask = [activity, &bytes, &received, released](
-                             dcp::execution_contract::ChildCallMetadata metadata, dcp::payload::Payload input,
-                             std::chrono::steady_clock::time_point, dcp::TaskPayloadReceiverFactory receive,
-                             dcp::TaskDone done
+                             dcp::TaskStreamChildRequest metadata, dcp::payload::Payload input,
+                             dcp::TaskPayloadReceiverFactory receive, dcp::TaskDone done
                          ) {
         EXPECT_EQ(activity->Active(), 0U);
-        EXPECT_EQ(metadata.call.inputSize, input.ByteSize());
+        EXPECT_EQ((*metadata.request.inputSize), input.ByteSize());
         dcp::payload::Payload candidate(bytes);
         auto started = receive(encoding, bytes.size(), candidate.Digest());
         auto& receiver = std::get<dcp::payload::PayloadReceiver>(started);
@@ -1662,7 +1660,7 @@ TEST(WorkflowRuntimeTest, NativeFileResultWaitsForParentActivityBeforeBusinessCo
         done(dcp::TaskOutcome::Succeeded(
             encoding, std::move(resultPayload), "子任务已交付",
             {{"test.workflow", "1.0", std::string(64, 'a')},
-             metadata.call.operation.operation,
+             metadata.operation.operation,
              "11111111-1111-4111-8111-111111111111"}
         ));
         received.set_value();
@@ -1709,8 +1707,7 @@ TEST(WorkflowRuntimeTest, NativeResultCapacityIsRejectedBeforeReceiverAllocation
     dcp::plugin::WorkflowRuntimeOptions options;
     options.files = files;
     options.maxBatchResultSize = 3;
-    options.invokeTask = [](dcp::execution_contract::ChildCallMetadata, dcp::payload::Payload,
-                            std::chrono::steady_clock::time_point, dcp::TaskPayloadReceiverFactory receive,
+    options.invokeTask = [](dcp::TaskStreamChildRequest, dcp::payload::Payload, dcp::TaskPayloadReceiverFactory receive,
                             dcp::TaskDone done) {
         const auto encoding = dcp::PayloadEncoding::kJson;
         dcp::payload::Payload result(std::string("1234"));

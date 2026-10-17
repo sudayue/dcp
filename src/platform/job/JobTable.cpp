@@ -25,24 +25,24 @@ JobTable::JobTable(JobTableOptions options)
     }
 }
 bool JobTable::CreatePendingJob(
-    const std::string& jobId, const execution_contract::ExecutionCall& invocation,
-    const PayloadEncoding& expectedOutputEncoding, JobTimePoint deadline, JobTimePoint now, JobWallTimePoint wallNow
+    const std::string& jobId, const PreparedRootCall& prepared, JobTimePoint now, JobWallTimePoint wallNow
 )
 {
-    if (jobId.empty() || m_jobs.count(jobId) != 0 || m_jobs.size() >= m_options.maxAdmittedJobs || deadline <= now) {
+    if (jobId.empty() || m_jobs.count(jobId) != 0 || m_jobs.size() >= m_options.maxAdmittedJobs ||
+        prepared.deadline <= now) {
         return false;
     }
     JobRecord record;
     record.jobId = jobId;
-    record.requestId = invocation.request.requestId;
-    record.selection = dcp::PluginSelection{invocation.target, invocation.request.operation};
-    record.expectedOutputEncoding = expectedOutputEncoding;
-    record.deadline = deadline;
-    record.maxResultSize = invocation.maxResultSize;
+    record.requestId = prepared.requestId;
+    record.selection = prepared.selected.selection;
+    record.expectedOutputEncoding = prepared.selected.operation.outputEncoding;
+    record.deadline = prepared.deadline;
+    record.maxResultSize = prepared.selected.maxResultSize;
     record.resultRetention = m_options.resultRetention;
     record.createdAt = wallNow;
     record.updatedAt = wallNow;
-    const auto inserted = m_deadlines.emplace(deadline, jobId);
+    const auto inserted = m_deadlines.emplace(prepared.deadline, jobId);
     try {
         m_jobs.emplace(jobId, std::move(record));
     } catch (...) {

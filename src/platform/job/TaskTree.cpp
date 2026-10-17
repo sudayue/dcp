@@ -9,14 +9,14 @@
 
 namespace dcp::platform {
 TaskTree::TaskTree(
-    std::string rootTaskId, dcp::PluginRelease rootRelease, TaskOperation rootOperation,
-    std::shared_ptr<const PluginReleaseSnapshot> releases, TaskTimePoint deadline, TaskTreeLimits limits
+    RootTaskRequest request, std::shared_ptr<const PluginReleaseSnapshot> releases, TaskTreeLimits limits
 )
     : m_releases(std::move(releases))
     , m_limits(limits)
 {
-    if (rootTaskId.empty() || !IsValidIdentifier(rootOperation.name) ||
-        (rootOperation.kind != PluginOperationKind::kCompute && rootOperation.kind != PluginOperationKind::kWorkflow) ||
+    if (request.taskId.empty() || !IsValidRequestId(request.requestId) || !IsValidIdentifier(request.operation.name) ||
+        (request.operation.kind != PluginOperationKind::kCompute &&
+         request.operation.kind != PluginOperationKind::kWorkflow) ||
         m_limits.maxDepth > 8 || m_limits.maxTasks == 0 || m_limits.maxTasks > 1024) {
         throw std::invalid_argument("任务树根身份、深度或数量上限无效");
     }
@@ -29,15 +29,16 @@ TaskTree::TaskTree(
             throw std::invalid_argument("任务树冻结发布身份无效");
         }
     }
-    const auto* frozenRoot = FrozenRelease(rootRelease.pluginId);
-    if (!frozenRoot || *frozenRoot != rootRelease) {
+    const auto* frozenRoot = FrozenRelease(request.release.pluginId);
+    if (!frozenRoot || *frozenRoot != request.release) {
         throw std::invalid_argument("根发布不在冻结快照内");
     }
     TaskNode root;
-    root.taskId = std::move(rootTaskId);
-    root.release = std::move(rootRelease);
-    root.operation = std::move(rootOperation);
-    root.deadline = deadline;
+    root.taskId = std::move(request.taskId);
+    root.requestId = std::move(request.requestId);
+    root.release = std::move(request.release);
+    root.operation = std::move(request.operation);
+    root.deadline = request.deadline;
     m_nodes.push_back(std::move(root));
     m_tasks.emplace(m_nodes.front().taskId, m_nodes.begin());
 }

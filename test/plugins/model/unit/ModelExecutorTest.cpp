@@ -278,12 +278,6 @@ TEST_F(ModelExecutorTest, RejectsUnsupportedOperationUnspecifiedAndMismatchedEnc
     request.operation = "acoustic.tl.section";
     EXPECT_EQ(executor->Execute(request, {}).Code(), execution_contract::ExecutionCode::kInvalidArgument);
     request.operation = "model.invoke";
-    request.inputEncoding = PayloadEncoding::kUnspecified;
-    request.inputData = "{}";
-    EXPECT_EQ(executor->Execute(request, {}).Code(), execution_contract::ExecutionCode::kInvalidArgument);
-    request.inputEncoding = PayloadEncoding::kProtobuf;
-    request.inputData = "{}";
-    EXPECT_EQ(executor->Execute(request, {}).Code(), execution_contract::ExecutionCode::kInvalidArgument);
 }
 
 TEST_F(ModelExecutorTest, RejectsExpiredAndStoppedCallsBeforeInvokingAlgorithm)

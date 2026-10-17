@@ -46,11 +46,10 @@ JobRegistry::JobRegistry(JobRegistryOptions options, JobResultStore& store)
 {
 }
 std::optional<ResultStoreFailure> JobRegistry::CreatePendingJob(
-    const std::string& jobId, const execution_contract::ExecutionCall& invocation,
-    const PayloadEncoding& expectedOutputEncoding, JobTimePoint deadline
+    const std::string& jobId, const PreparedRootCall& prepared
 )
 {
-    if (auto failure = m_store.Reserve(jobId, invocation.maxResultSize)) {
+    if (auto failure = m_store.Reserve(jobId, prepared.selected.maxResultSize)) {
         return failure;
     }
     std::optional<ResultStoreFailure> failure;
@@ -58,11 +57,11 @@ std::optional<ResultStoreFailure> JobRegistry::CreatePendingJob(
         std::lock_guard<bthread::Mutex> lock(m_mutex);
         const auto now = m_clockNow();
         const auto wallNow = m_wallClockNow();
-        if (deadline <= now) {
+        if (prepared.deadline <= now) {
             failure = ResultStoreFailure{ResultStoreCode::kInvalidArgument, "Job 接纳前执行期限已到"};
         } else if (m_table.FindJob(jobId, now)) {
             failure = ResultStoreFailure{ResultStoreCode::kDuplicate, "Job 标识重复"};
-        } else if (!m_table.CreatePendingJob(jobId, invocation, expectedOutputEncoding, deadline, now, wallNow)) {
+        } else if (!m_table.CreatePendingJob(jobId, prepared, now, wallNow)) {
             failure = ResultStoreFailure{ResultStoreCode::kCapacity, "Job 元数据容量已满，未到期结果保持可用"};
         }
     } catch (...) {

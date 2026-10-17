@@ -572,14 +572,15 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                     const auto maxResultSize = std::min(budget.maxResultSize, owner->options.maxBatchResultSize);
                     const auto callDeadline = budget.deadline;
                     try {
-                        execution_contract::ChildCallMetadata metadata{
-                            {invocation.target, requestId, invocation.inputData.size(),
-                             static_cast<std::uint64_t>(remaining.count()), maxResultSize, std::nullopt},
-                            budget.binding->taskId,
-                            budget.binding->nodeInstanceId,
-                            budget.binding->pluginInstanceId,
-                            budget.binding->pluginInstanceId,
-                            budget.binding->controlInstanceId
+                        TaskStreamChildRequest child;
+                        child.operation = invocation.target;
+                        child.caller = {
+                            budget.binding->taskId, budget.binding->pluginInstanceId, budget.binding->nodeInstanceId
+                        };
+                        child.controlInstanceId = budget.binding->controlInstanceId;
+                        child.request = {
+                            requestId, invocation.inputData.size(),
+                            std::max<std::size_t>(1, invocation.inputData.size()), maxResultSize, callDeadline
                         };
                         TaskPayloadReceiverFactory receive =
                             [completionState, index, maxResultSize, files = owner->options.files](
@@ -600,8 +601,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                             return payload::PayloadReceiver::Begin(bytes, maxResultSize, *files, std::move(digest));
                         };
                         auto cancel = owner->options.invokeTask(
-                            std::move(metadata), payload::Payload(std::move(invocation.inputData)), callDeadline,
-                            std::move(receive),
+                            std::move(child), payload::Payload(std::move(invocation.inputData)), std::move(receive),
                             [completionState, index, inputReservation = inputs.reservation](TaskOutcome result) {
                                 completionState->CompleteDelivered(index, std::move(result));
                             }
@@ -772,7 +772,6 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                     return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "文件输入转为工作流字节的容量不足");
                 }
             }
-            const auto schema = request.inputEncoding;
             auto input = std::move(request.input).TakeBytes(owner->options.maxInputSize);
             if (const auto* failure = std::get_if<storage::FileFailure>(&input)) {
                 return ExecutorOutcome::Failed(
@@ -783,7 +782,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                 Terminate();
             }
             ExecutionRequest algorithmRequest{
-                request.requestId, request.operation, schema, std::get<std::string>(std::move(input))
+                request.requestId, request.operation, std::get<std::string>(std::move(input))
             };
             WorkflowContext context(
                 [this](
@@ -985,10 +984,8 @@ WorkflowRuntime::~WorkflowRuntime()
 
 void WorkflowRuntime::CalculateAsync(ExecutionRequest request, PluginExecutionBudget budget, ExecutorDone done)
 {
-    auto schema = request.inputEncoding;
     TaskRequest task{
-        std::move(request.requestId), std::move(request.operation), std::move(schema),
-        payload::Payload(std::move(request.inputData))
+        std::move(request.requestId), std::move(request.operation), payload::Payload(std::move(request.inputData))
     };
     CalculateTaskAsync(std::move(task), std::move(budget), std::move(done));
 }

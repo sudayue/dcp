@@ -1,5 +1,5 @@
 /** @file ModelProcessTest.cpp
- * @brief 正式 Model 子进程的 v10 订阅执行、实际实例和停止行为。
+ * @brief 正式 Model 子进程的 v11 订阅执行、实际实例和停止行为。
  */
 #include <algorithm>
 #include <cerrno>
@@ -51,13 +51,14 @@
 #include "support/RootCallTestSupport.h"
 #include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
+#include "transport/TaskExecution.h"
 #include "transport/TaskInvocationClient.h"
 
 namespace dcp::plugin {
 using dcp::execution_contract::ExecutionFailure;
 using dcp::execution_contract::ExecutionSuccess;
 namespace {
-using execution_contract::BoundExecution;
+using dcp::BoundExecution;
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
 
@@ -229,8 +230,9 @@ public:
     {
         dcp::test::HttpClient client("127.0.0.1", m_options.httpPort);
         const auto submitted = client.Request(
-            brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/" + invocation.target.pluginId + "/calculate",
-            invocation.request.inputData, "application/json"
+            brpc::HTTP_METHOD_POST,
+            "/api/dcp/v4/plugins/" + invocation.assignment.selection.release.pluginId + "/calculate",
+            test::PayloadBytes(invocation.input), "application/json"
         );
         if (!submitted.response) {
             return ExecutorOutcome::Failed(ExecutionCode::kTransportFailure, "正式 HTTP 调用失败");
@@ -288,11 +290,12 @@ public:
         storage.minFreeSize = 0;
         m_streams = std::make_unique<TaskStream>(TaskStreamOptions{std::make_shared<storage::FileStore>(storage)});
         TaskExecutionPort port = [this](
-                                     NodeDispatchTarget target, BoundExecution invocation, TaskTimePoint deadline,
+                                     NodeDispatchTarget target, BoundExecution invocation,
                                      TaskPayloadReceiverFactory receiveResult, TaskDone done
                                  ) {
-            auto metadata = test::Authorization(invocation);
-            auto input = payload::Payload(std::move(invocation.request.inputData));
+            const auto deadline = invocation.deadline;
+            auto metadata = test::Assignment(invocation);
+            auto input = std::move(invocation.input);
             m_client.ExecuteTaskAsync(
                 target, std::move(metadata), std::move(input), deadline, *m_streams, std::move(receiveResult),
                 std::move(done)
@@ -354,15 +357,15 @@ public:
     {
         auto call = test::Call(std::move(invocation));
         const auto rootId = GenerateUuidV4();
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(call.remainingTimeout);
+        const auto deadline = call.deadline;
         if (auto failure = m_tasks->AdmitRoot(rootId, test::PrepareRootCall(m_workers, call, deadline))) {
             return std::move(*failure);
         }
         auto promise = std::make_shared<std::promise<ExecutionOutcome>>();
         auto future = promise->get_future();
-        const auto maxResultSize = call.maxResultSize;
+        const auto maxResultSize = call.selected.maxResultSize;
         m_tasks->ExecuteRoot(
-            rootId, std::move(call), deadline, {},
+            rootId, payload::Payload(std::move(call.inputData)), {},
             [this, promise, rootId, maxResultSize](TaskOutcome outcome) {
                 promise->set_value(ConsumeTask(std::move(outcome), maxResultSize));
                 m_tasks->FinishRoot(rootId);
@@ -392,7 +395,7 @@ class ModelProcessTest : public ::testing::Test
 protected:
     void SetUp() override
     {
-        m_root = std::filesystem::temp_directory_path() / ("dcp-model-v10-" + GenerateUuidV4());
+        m_root = std::filesystem::temp_directory_path() / ("dcp-model-v11-" + GenerateUuidV4());
         m_package = m_root / "model";
         m_database = m_root / "plugin.db";
         std::filesystem::create_directories(m_package / "lib");
@@ -499,12 +502,12 @@ protected:
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 continue;
             }
-            execution::v10::QueryExecutionStateRequest request;
+            execution::v11::QueryExecutionStateRequest request;
             request.set_task_id(GenerateUuidV4());
             request.set_expected_instance_id(*observedInstance);
-            execution::v10::ExecutionStateResponse response;
+            execution::v11::ExecutionStateResponse response;
             brpc::Controller controller;
-            execution::v10::ExecutionControlService_Stub stub(&m_channel);
+            execution::v11::ExecutionControlService_Stub stub(&m_channel);
             stub.QueryExecutionState(&controller, &request, &response, nullptr);
             startupDiagnostic = controller.Failed() ? controller.ErrorText() : response.DebugString();
             if (!controller.Failed() && response.has_unknown() && response.unknown()) {
@@ -591,14 +594,15 @@ protected:
     BoundExecution Invocation(std::string input) const
     {
         BoundExecution invocation;
-        invocation.target = {
+        invocation.assignment.selection.release = {
             m_descriptor.release.pluginId, m_descriptor.release.version, m_descriptor.release.packageDigest
         };
-        invocation.request = {
-            GenerateUuidV4(), "model.invoke", execution_contract::PayloadEncoding::kJson, std::move(input)
-        };
-        invocation.remainingTimeout = 1000;
-        invocation.maxResultSize = m_descriptor.limits.maxResultSize;
+        invocation.assignment.requestId = GenerateUuidV4();
+        invocation.assignment.selection.operation = "model.invoke";
+        invocation.input = payload::Payload(std::move(input));
+        invocation.assignment.inputSize = invocation.input.ByteSize();
+        invocation.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
+        invocation.assignment.maxResultSize = m_descriptor.limits.maxResultSize;
         return invocation;
     }
 
@@ -612,11 +616,14 @@ protected:
         if (!m_ownedWorker) {
             return ExecutorOutcome::Rejected(ExecutionCode::kInvalidArgument, "旧实例授权验证需要所属执行节点");
         }
-        stale.binding = {root, root, GenerateUuidV4(), m_ownedWorker->InstanceId(), instanceId};
-        auto metadata = test::Authorization(stale);
-        metadata.requesterInstanceId = instanceId;
+        stale.assignment.binding = {root, root, GenerateUuidV4(), m_ownedWorker->InstanceId(), instanceId};
+        auto metadata = test::Assignment(stale);
+
         TaskInvocationClient client(m_ownedWorker->Endpoint(), BindPluginTaskRpc(), instanceId, 1500);
-        auto rejection = client.ClaimExecution(metadata, m_ownedWorker->InstanceId());
+        auto rejection = client.ClaimExecution(
+            {metadata.binding.taskId, metadata.binding.pluginInstanceId, metadata.binding.nodeInstanceId},
+            stale.deadline
+        );
         if (!rejection) {
             return ExecutorOutcome::Failed(ExecutionCode::kInternal, "未登记的旧实例任务被错误授权");
         }
@@ -676,7 +683,7 @@ TEST_F(ModelProcessTest, SuccessfulRestartChangesInstanceAndRejectsOldInstance)
     EXPECT_EQ(m_process.Wait(std::chrono::seconds(3)), 0);
     ASSERT_NO_FATAL_FAILURE(Start());
     EXPECT_NE(originalInstance, m_instanceId);
-    EXPECT_EQ(Execute(Invocation("{}"), originalInstance).Code(), ExecutionCode::kInvalidArgument);
+    EXPECT_EQ(Execute(Invocation("{}"), originalInstance).Code(), ExecutionCode::kInstanceMismatch);
     EXPECT_TRUE(Execute(Invocation("{}"), m_instanceId).IsSucceeded());
 }
 
@@ -788,7 +795,7 @@ TEST_F(ModelProcessTest, ExactReleaseAndActualPluginReceiptSurviveMasterAndForma
         EXPECT_EQ(receipt.pluginInstanceId, m_instanceId);
     }
     auto different = Invocation("{}");
-    different.target.packageDigest.assign(64, 'b');
+    different.assignment.selection.release.packageDigest.assign(64, 'b');
     EXPECT_EQ(master.Execute(dcp::test::CloneInvocation(different)).Code(), ExecutionCode::kNotFound);
     m_process.Stop();
     worker.Stop();
@@ -834,7 +841,7 @@ TEST_F(ModelProcessTest, MasterTimeoutDoesNotReleasePluginActualRunningSlot)
     }));
     ASSERT_TRUE(master.WaitForPlugin());
     auto invocation = Invocation(R"({"sleep_ms":250})");
-    invocation.remainingTimeout = 40;
+    invocation.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(40);
     const auto timeout = master.Execute(dcp::test::CloneInvocation(invocation));
     EXPECT_EQ(timeout.Code(), ExecutionCode::kTimeout);
     EXPECT_TRUE(timeout.ExecutionMayContinue());

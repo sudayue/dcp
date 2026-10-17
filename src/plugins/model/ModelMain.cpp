@@ -1,5 +1,5 @@
 /** @file ModelMain.cpp
- * @brief 外部 Model 包的正式 v10 插件进程入口。
+ * @brief 外部 Model 包的正式 v11 插件进程入口。
  */
 #include <cstddef>
 #include <cstdint>
@@ -220,7 +220,7 @@ int Run()
 
 int main(int argc, char** argv)
 {
-    gflags::SetUsageMessage("外部 Model v10 插件：先 inspect 并登记实际摘要，再 verify 或启动服务。");
+    gflags::SetUsageMessage("外部 Model v11 插件：先 inspect 并登记实际摘要，再 verify 或启动服务。");
     gflags::ParseCommandLineFlags(&argc, &argv, true);
     try {
         return Run();

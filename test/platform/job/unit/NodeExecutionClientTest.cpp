@@ -1,4 +1,4 @@
-/** @brief 控制端到节点的 v10 正式发布客户端与流所有权测试。 */
+/** @brief 控制端到节点的 v11 正式发布客户端与流所有权测试。 */
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -17,10 +17,11 @@
 #include <gtest/gtest.h>
 
 #include "job/NodeExecutionClient.h"
-#include "node_execution_v10.pb.h"
+#include "node_execution_v11.pb.h"
 #include "support/InvocationTestSupport.h"
 #include "support/WorkerTaskTestServer.h"
 #include "task_lifecycle.pb.h"
+#include "transport/TaskExecution.h"
 
 namespace dcp {
 using dcp::execution_contract::ExecutionFailure;
@@ -49,17 +50,17 @@ using execution_contract::ExecutionOutcome;
 using namespace std::chrono_literals;
 
 /** @brief 只注入已接纳发布的应答故障和原任务查询，不模拟调度或计算队列。 */
-class PublicationConfirmationService final : public node::v10::NodeExecutionService,
-                                             public execution::v10::ExecutionControlService
+class PublicationConfirmationService final : public node::v11::NodeExecutionService,
+                                             public execution::v11::ExecutionControlService
 {
 public:
     explicit PublicationConfirmationService(std::shared_ptr<storage::FileStore> files)
         : m_streams(TaskStreamOptions{std::move(files)})
     {
-        if (m_server.AddService(static_cast<node::v10::NodeExecutionService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) !=
+        if (m_server.AddService(static_cast<node::v11::NodeExecutionService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) !=
                 0 ||
             m_server.AddService(
-                static_cast<execution::v10::ExecutionControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
+                static_cast<execution::v11::ExecutionControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
             ) != 0 ||
             m_server.Start("127.0.0.1:0", nullptr) != 0) {
             throw std::runtime_error("发布确认测试服务启动失败");
@@ -74,14 +75,14 @@ public:
     }
     std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
     void PublishTask(
-        google::protobuf::RpcController* raw, const task::v10::BoundTaskHeader* request,
-        task::v10::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const task::v11::TaskAssignment* request,
+        task::v11::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         ++publications;
         std::string error;
-        auto metadata = protocol::v10::ReadStreamAuthorization(*request, 16 * 1024 * 1024, error);
+        auto metadata = protocol::v11::ReadAssignment(*request, 16 * 1024 * 1024, error);
         if (!metadata) {
             raw->SetFailed(error);
             return;
@@ -90,14 +91,15 @@ public:
         TaskStreamContract contract;
         contract.request.requestId = metadata->requestId;
         contract.selection = metadata->selection;
-        contract.inputEncoding = metadata->inputEncoding;
+
+        contract.inputEncoding = PayloadEncoding::kProtobuf;
         contract.outputEncoding = PayloadEncoding::kProtobuf;
         contract.pluginInstanceId = metadata->binding.pluginInstanceId;
         contract.request.inputSize = metadata->inputSize;
         contract.request.maxInputSize = 16 * 1024 * 1024;
         contract.request.maxResultSize = metadata->maxResultSize;
         contract.request.deadline =
-            std::chrono::steady_clock::now() + std::chrono::milliseconds(metadata->remainingTimeout);
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(request->remaining_timeout());
         TaskStreamExecutorCallbacks callbacks;
         callbacks.execute = [this](TaskRequest, const TaskDone& complete) {
             ++executions;
@@ -108,15 +110,15 @@ public:
         EXPECT_TRUE(session);
 
         if (session && !invalidPublicationResponse) {
-            response->set_remaining_timeout(metadata->remainingTimeout);
+            response->set_remaining_timeout(request->remaining_timeout());
         }
         if (!invalidPublicationResponse) {
             static_cast<brpc::Controller*>(raw)->SetFailed(brpc::EEOF, "发布已接纳后丢失应答");
         }
     }
     void QueryExecutionState(
-        google::protobuf::RpcController*, const execution::v10::QueryExecutionStateRequest* request,
-        execution::v10::ExecutionStateResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const execution::v11::QueryExecutionStateRequest* request,
+        execution::v11::ExecutionStateResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -135,7 +137,7 @@ public:
             return;
         }
         if (known) {
-            protocol::v10::WriteExecutionState(
+            protocol::v11::WriteExecutionState(
                 {wrongTask ? GenerateUuidV4() : publishedTaskId, phase, ExecutionCode::kNotDispatched, {}, {}},
                 response->mutable_state()
             );
@@ -205,16 +207,16 @@ protected:
         return future;
     }
     void Publish(
-        NodeExecutionClient& client, const NodeDispatchTarget& target, execution_contract::BoundExecution invocation,
+        NodeExecutionClient& client, const NodeDispatchTarget& target, dcp::BoundExecution invocation,
         std::chrono::steady_clock::time_point deadline, execution_contract::ExecutionDone done
     )
     {
-        invocation.binding = {
+        invocation.assignment.binding = {
             m_server.instanceId, m_server.instanceId, m_server.instanceId, m_server.instanceId, target.pluginInstanceId
         };
-        const auto metadata = test::Authorization(invocation);
+        const auto metadata = test::Assignment(invocation);
         client.ExecuteTaskAsync(
-            target, metadata, payload::Payload(std::move(invocation.request.inputData)), deadline, *m_streams, {},
+            target, metadata, std::move(invocation.input), deadline, *m_streams, {},
             [done = std::move(done)](TaskOutcome outcome) mutable {
                 if (auto* success = std::get_if<TaskSuccess>(&outcome.value)) {
                     auto bytes = std::move(success->result).TakeBytes(64 * 1024 * 1024);
@@ -249,10 +251,10 @@ TEST_F(NodeExecutionClientTest, EvictionPreservesBorrowedChannelAndLateFailureCa
     ASSERT_NE(old, replacement);
     NodeExecutionClientTestPeer::Evict(client, Target(), old);
     EXPECT_EQ(replacement, NodeExecutionClientTestPeer::Acquire(client, Target()));
-    node::v10::NodeExecutionService_Stub stub(old.get());
-    node::v10::WorkerProbeRequest request;
+    node::v11::NodeExecutionService_Stub stub(old.get());
+    node::v11::WorkerProbeRequest request;
 
-    node::v10::WorkerProbeResponse response;
+    node::v11::WorkerProbeResponse response;
     brpc::Controller controller;
     controller.set_max_retry(0);
     stub.WorkerProbe(&controller, &request, &response, nullptr);
@@ -301,14 +303,14 @@ TEST_F(NodeExecutionClientTest, MismatchedNodeBindingIsRejectedBeforeOpeningRpc)
     NodeExecutionClient client;
     auto invocation = test::TestInvocation();
     const auto taskId = GenerateUuidV4();
-    invocation.binding = {taskId, taskId, GenerateUuidV4(), m_server.instanceId, m_server.instanceId};
-    const auto metadata = test::Authorization(invocation);
+    invocation.assignment.binding = {taskId, taskId, GenerateUuidV4(), m_server.instanceId, m_server.instanceId};
+    const auto metadata = test::Assignment(invocation);
     auto target = Target();
     target.nodeInstanceId = GenerateUuidV4();
     std::promise<TaskOutcome> completion;
     auto result = completion.get_future();
     client.ExecuteTaskAsync(
-        target, metadata, payload::Payload(invocation.request.inputData), std::chrono::steady_clock::now() + 1s,
+        target, metadata, payload::Payload(test::PayloadBytes(invocation.input)), std::chrono::steady_clock::now() + 1s,
         *m_streams, {}, [&completion](TaskOutcome outcome) { completion.set_value(std::move(outcome)); }
     );
     ASSERT_EQ(result.wait_for(1s), std::future_status::ready);
@@ -325,14 +327,14 @@ TEST_F(NodeExecutionClientTest, MismatchedPinnedPluginBindingIsRejectedBeforeOpe
     NodeExecutionClient client;
     auto invocation = test::TestInvocation();
     const auto taskId = GenerateUuidV4();
-    invocation.binding = {taskId, taskId, GenerateUuidV4(), m_server.instanceId, m_server.instanceId};
-    const auto metadata = test::Authorization(invocation);
+    invocation.assignment.binding = {taskId, taskId, GenerateUuidV4(), m_server.instanceId, m_server.instanceId};
+    const auto metadata = test::Assignment(invocation);
     auto target = Target();
     target.pluginInstanceId = GenerateUuidV4();
     std::promise<TaskOutcome> completion;
     auto result = completion.get_future();
     client.ExecuteTaskAsync(
-        target, metadata, payload::Payload(invocation.request.inputData), std::chrono::steady_clock::now() + 1s,
+        target, metadata, payload::Payload(test::PayloadBytes(invocation.input)), std::chrono::steady_clock::now() + 1s,
         *m_streams, {}, [&completion](TaskOutcome outcome) { completion.set_value(std::move(outcome)); }
     );
     ASSERT_EQ(result.wait_for(1s), std::future_status::ready);

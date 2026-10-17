@@ -22,10 +22,8 @@ namespace dcp::plugin {
 struct WorkflowRuntimeOptions
 {
     /// 正文与结果由本机流交付；接收工厂先取得结果槽预算，完成可内联且只交付一次。
-    std::function<WorkflowCancellation(
-        execution_contract::ChildCallMetadata, payload::Payload, std::chrono::steady_clock::time_point,
-        TaskPayloadReceiverFactory, TaskDone
-    )>
+    std::function<
+        WorkflowCancellation(dcp::TaskStreamChildRequest, payload::Payload, TaskPayloadReceiverFactory, TaskDone)>
         invokeTask;
     std::shared_ptr<storage::FileStore> files;
     std::size_t maxLiveSessions = 64;

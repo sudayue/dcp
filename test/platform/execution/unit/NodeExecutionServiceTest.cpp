@@ -36,6 +36,15 @@ namespace dcp {
 using dcp::execution_contract::ExecutionCode;
 using dcp::execution_contract::ExecutionSuccess;
 namespace {
+std::optional<execution_contract::ExecutionOutcome> Claim(
+    NodeExecutionService& tasks, const execution_contract::ExecutionAssignment& assignment
+)
+{
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+    return tasks.ClaimExecution(
+        {assignment.binding.taskId, assignment.binding.pluginInstanceId, assignment.binding.nodeInstanceId}, deadline
+    );
+}
 
 node_execution::TimePoint Deadline()
 {
@@ -67,7 +76,7 @@ protected:
         m_controlId = GenerateUuidV4();
         m_tasks.ConfigureTasks(
             m_nodeId, [this] { return m_controlId; },
-            [](const auto&) -> std::optional<execution_contract::ExecutionOutcome> { return std::nullopt; }
+            [](const auto&, auto&) -> std::optional<execution_contract::ExecutionOutcome> { return std::nullopt; }
         );
         m_tasks.ConfigureLifecycle(
             [this](const auto&, const auto&) -> std::optional<execution_contract::ExecutionState> {
@@ -126,13 +135,13 @@ protected:
     {
         ASSERT_TRUE(m_tasks.Start());
         auto invocation = test::TestInvocation("");
-        invocation.binding.taskId = m_taskId;
-        invocation.binding.rootTaskId = m_taskId;
-        invocation.binding.pluginInstanceId = test::kTestInstanceId;
-        invocation.binding.nodeInstanceId = m_nodeId;
-        invocation.binding.controlInstanceId = m_controlId;
-        invocation.remainingTimeout = 10000;
-        m_authorization = test::Authorization(invocation);
+        invocation.assignment.binding.taskId = m_taskId;
+        invocation.assignment.binding.rootTaskId = m_taskId;
+        invocation.assignment.binding.pluginInstanceId = test::kTestInstanceId;
+        invocation.assignment.binding.nodeInstanceId = m_nodeId;
+        invocation.assignment.binding.controlInstanceId = m_controlId;
+        invocation.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(10000);
+        m_authorization = test::Assignment(invocation);
         auto prepared =
             m_tasks.PrepareTask(m_authorization, node_execution::TimePoint::clock::now() + std::chrono::seconds(10));
         ASSERT_TRUE(std::holds_alternative<std::shared_ptr<NodeExecutionService::Task>>(prepared));
@@ -141,8 +150,8 @@ protected:
         auto fetched = m_tasks.FetchTask({task->Target().rpcEndpoint, task->Target().instanceId}, Deadline());
         ASSERT_TRUE(std::holds_alternative<std::shared_ptr<NodeExecutionService::Task>>(fetched));
         ASSERT_TRUE(m_tasks.ConnectTask(m_taskId, test::kTestInstanceId));
-        m_authorization.requesterInstanceId = test::kTestInstanceId;
-        ASSERT_FALSE(m_tasks.ClaimExecution(m_authorization));
+
+        ASSERT_FALSE(Claim(m_tasks, m_authorization));
         task->RecordDelivery(
             {TaskDelivered{
                  PayloadEncoding::kProtobuf,
@@ -186,7 +195,7 @@ protected:
     std::string m_taskId;
     std::string m_nodeId;
     std::string m_controlId;
-    execution_contract::ExecutionAuthorization m_authorization;
+    execution_contract::ExecutionAssignment m_authorization;
     std::function<void()> m_tail;
     std::atomic<int> m_queryAttempts{0};
     std::atomic<int> m_cancelAttempts{0};
@@ -204,7 +213,7 @@ protected:
 TEST_F(TaskServiceLifecycleTest, QueriedExitRetainsReceiptUntilDelayedPluginReport)
 {
     Launch();
-    EXPECT_TRUE(m_tasks.ClaimExecution(m_authorization));
+    EXPECT_TRUE(Claim(m_tasks, m_authorization));
     m_acknowledged = true;
     m_tail = {};
     m_queryDrained = true;
@@ -345,7 +354,7 @@ TEST(ExecutionObservationTest, OneBlockedPluginDoesNotOccupyAllObservationWorker
     const auto controlId = GenerateUuidV4();
     tasks.ConfigureTasks(
         nodeId, [controlId] { return controlId; },
-        [](auto&) { return std::optional<execution_contract::ExecutionOutcome>{}; }
+        [](const auto&, auto&) { return std::optional<execution_contract::ExecutionOutcome>{}; }
     );
     std::promise<void> slowEntered;
     auto slowReady = slowEntered.get_future();
@@ -376,8 +385,8 @@ TEST(ExecutionObservationTest, OneBlockedPluginDoesNotOccupyAllObservationWorker
     const auto launch = [&](const std::string& pluginId) {
         auto invocation = test::TestInvocation("");
         const auto id = GenerateUuidV4();
-        invocation.binding = {id, id, controlId, nodeId, pluginId};
-        auto metadata = test::Authorization(invocation);
+        invocation.assignment.binding = {id, id, controlId, nodeId, pluginId};
+        auto metadata = test::Assignment(invocation);
         auto prepared = tasks.PrepareTask(metadata, Deadline());
         if (!std::holds_alternative<std::shared_ptr<NodeExecutionService::Task>>(prepared)) {
             ADD_FAILURE() << "正式任务准备失败";
@@ -388,8 +397,8 @@ TEST(ExecutionObservationTest, OneBlockedPluginDoesNotOccupyAllObservationWorker
         auto fetched = tasks.FetchTask({task->Target().rpcEndpoint, pluginId}, Deadline());
         EXPECT_TRUE(std::holds_alternative<std::shared_ptr<NodeExecutionService::Task>>(fetched));
         EXPECT_TRUE(tasks.ConnectTask(id, pluginId));
-        metadata.requesterInstanceId = pluginId;
-        EXPECT_FALSE(tasks.ClaimExecution(metadata));
+
+        EXPECT_FALSE(Claim(tasks, metadata));
         task->RecordDelivery(
             {TaskDelivered{
                  PayloadEncoding::kProtobuf, 0, {metadata.selection.release, metadata.selection.operation, pluginId}
@@ -458,7 +467,7 @@ protected:
         ASSERT_TRUE(m_directory.RegisterPlugin(test::EnabledRegistration(m_registration)).IsSuccess());
         m_tasks.ConfigureTasks(
             m_node, [this] { return m_control; },
-            [](auto&) { return std::optional<execution_contract::ExecutionOutcome>{}; }
+            [](const auto&, auto&) { return std::optional<execution_contract::ExecutionOutcome>{}; }
         );
         m_tasks.ConfigureLifecycle({}, {}, [](auto, auto) { return true; });
         ASSERT_TRUE(m_tasks.Start());
@@ -487,8 +496,8 @@ protected:
     {
         auto invocation = test::TestInvocation("{}");
         const auto id = GenerateUuidV4();
-        invocation.binding = {id, id, m_control, m_node, test::kTestInstanceId};
-        auto metadata = test::Authorization(invocation);
+        invocation.assignment.binding = {id, id, m_control, m_node, test::kTestInstanceId};
+        auto metadata = test::Assignment(invocation);
         auto prepared = m_tasks.PrepareTask(metadata, Deadline());
         if (const auto* failure = std::get_if<TaskReport>(&prepared)) {
             ADD_FAILURE() << failure->message;
@@ -502,8 +511,8 @@ protected:
     std::optional<execution_contract::ExecutionOutcome> Authorize(const NodeExecutionService::Task& task)
     {
         auto metadata = task.Metadata();
-        metadata.requesterInstanceId = test::kTestInstanceId;
-        return m_tasks.ClaimExecution(metadata);
+
+        return Claim(m_tasks, metadata);
     }
     TaskReport Report(const NodeExecutionService::Task& task) const
     {
@@ -623,7 +632,7 @@ TEST_F(TaskSubscriptionTest, CancelledOrOldInstanceOfferIsNeverRecovered)
     EXPECT_FALSE(granted);
 }
 
-TEST_F(TaskSubscriptionTest, PublishBeforeWaitingAndSingleExecutionAuthorization)
+TEST_F(TaskSubscriptionTest, PublishBeforeWaitingAndSingleExecutionAssignment)
 {
     auto task = Prepare();
     ASSERT_TRUE(task);
@@ -640,10 +649,10 @@ TEST_F(TaskSubscriptionTest, PublishBeforeWaitingAndSingleExecutionAuthorization
     EXPECT_TRUE(Authorize(*task));
     EXPECT_TRUE(m_tasks.ConnectTask(id, test::kTestInstanceId));
     EXPECT_FALSE(m_tasks.ConnectTask(id, test::kTestInstanceId));
-    auto wrongInput = task->Metadata();
-    wrongInput.requesterInstanceId = test::kTestInstanceId;
-    ++wrongInput.inputSize;
-    EXPECT_TRUE(m_tasks.ClaimExecution(wrongInput));
+    auto wrongInstance = task->Metadata();
+
+    wrongInstance.binding.pluginInstanceId = GenerateUuidV4();
+    EXPECT_TRUE(Claim(m_tasks, wrongInstance));
     EXPECT_EQ(m_tasks.QueryDelivery(id, test::kTestInstanceId), Delivery::kReceiving);
     EXPECT_FALSE(Authorize(*task));
     EXPECT_TRUE(Authorize(*task));
@@ -655,7 +664,6 @@ TEST_F(TaskSubscriptionTest, PublishBeforeWaitingAndSingleExecutionAuthorization
         return;
     }
     EXPECT_EQ(metadata->selection, task->Metadata().selection);
-    EXPECT_EQ(metadata->inputEncoding, task->Metadata().inputEncoding);
     EXPECT_EQ(metadata->inputSize, 2U);
     EXPECT_FALSE(m_tasks.QueryTask(id, GenerateUuidV4()));
 }
@@ -950,7 +958,7 @@ TEST_F(TaskSubscriptionTest, AdmissionRejectsBeforeInvalidOrOversizedInputCanCon
     for (std::size_t index = 0; index < m_tasks.MaxTaskCount(); ++index) {
         ASSERT_TRUE(Prepare());
     }
-    execution_contract::ExecutionAuthorization invalid;
+    execution_contract::ExecutionAssignment invalid;
     invalid.inputSize = 1024 * 1024 * 1024;
     const auto prepared = m_tasks.PrepareTask(invalid, Deadline());
     ASSERT_TRUE(std::holds_alternative<TaskReport>(prepared));

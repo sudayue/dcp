@@ -1,6 +1,7 @@
 #include "infra/identity/Uuid.h"
 #include "support/PluginAuthorizationTestNode.h"
 #include "support/PluginCapabilitiesTestSupport.h"
+#include "transport/TaskExecution.h"
 /** @file PluginHostLifecycleTest.cpp
  * @brief 组合宿主的真实 RPC、容量覆盖、失败回滚与停止重入验证。
  */
@@ -127,20 +128,23 @@ PluginLoader Loader(
 
 ExecutionOutcome Invoke(const PluginProcessOptions& options, const PluginHostStatus& status)
 {
-    execution_contract::BoundExecution invocation;
-    invocation.target = {
+    dcp::BoundExecution invocation;
+    invocation.assignment.selection.release = {
         status.descriptor.release.pluginId, status.descriptor.release.version, status.descriptor.release.packageDigest
     };
-    invocation.request = {"host-request", "echo.copy", PayloadEncoding::kProtobuf, "opaque"};
-    invocation.maxResultSize = status.policy.enabledOperations.front().maxResultSize;
-    invocation.remainingTimeout = 1000;
+    invocation.assignment.requestId = "host-request";
+    invocation.assignment.selection.operation = "echo.copy";
+    invocation.input = payload::Payload("opaque");
+    invocation.assignment.inputSize = invocation.input.ByteSize();
+    invocation.assignment.maxResultSize = status.policy.enabledOperations.front().maxResultSize;
+    invocation.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
     const auto rootId = GenerateUuidV4();
-    invocation.binding = {rootId, rootId, GenerateUuidV4(), test::kAuthorizationNodeId, status.instanceId};
+    invocation.assignment.binding = {rootId, rootId, GenerateUuidV4(), test::kAuthorizationNodeId, status.instanceId};
     EXPECT_EQ(options.platformEndpoint, AuthorizationNode().Endpoint());
-    auto metadata = test::Authorization(invocation);
-    metadata.requesterInstanceId = test::kAuthorizationNodeId;
+    auto metadata = test::Assignment(invocation);
+
     const auto reports = AuthorizationNode().ReportCount();
-    auto result = AuthorizationNode().Publish(metadata, invocation.request.inputData);
+    auto result = AuthorizationNode().Publish(metadata, test::PayloadBytes(invocation.input));
     if (result.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "测试发布结果尚未完整到达", {}, {}, true);
     }
@@ -150,7 +154,7 @@ ExecutionOutcome Invoke(const PluginProcessOptions& options, const PluginHostSta
     }
     EXPECT_TRUE(AuthorizationNode().WaitReported(reports));
     auto& success = std::get<TaskSuccess>(outcome.value);
-    auto bytes = std::move(success.result).TakeBytes(invocation.maxResultSize);
+    auto bytes = std::move(success.result).TakeBytes(invocation.assignment.maxResultSize);
     if (const auto* failure = std::get_if<storage::FileFailure>(&bytes)) {
         return ExecutionOutcome::Failed(ExecutionCode::kInternal, failure->message);
     }
@@ -456,12 +460,12 @@ TEST(PluginHostLifecycleTest, ConcurrentStartSharesOneLoadAndStopIsIdempotent)
 
 TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsListeningGeneration)
 {
-    class RegistrationGate final : public node::v10::PluginRegistrationService
+    class RegistrationGate final : public node::v11::PluginRegistrationService
     {
     public:
         void RegisterPlugin(
-            google::protobuf::RpcController*, const common::v10::PluginInstanceAdvertisement*,
-            common::v10::RegisterPluginResponse* response, google::protobuf::Closure* done
+            google::protobuf::RpcController*, const common::v11::PluginInstanceAdvertisement*,
+            common::v11::RegisterPluginResponse* response, google::protobuf::Closure* done
         ) override
         {
             brpc::ClosureGuard guard(done);
@@ -469,8 +473,8 @@ TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsLi
             response->set_success(true);
         }
         void PluginHeartbeat(
-            google::protobuf::RpcController*, const common::v10::PluginHeartbeatRequest*,
-            common::v10::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+            google::protobuf::RpcController*, const common::v11::PluginHeartbeatRequest*,
+            common::v11::PluginHeartbeatResponse* response, google::protobuf::Closure* done
         ) override
         {
             brpc::ClosureGuard guard(done);
@@ -512,11 +516,11 @@ TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsLi
             EXPECT_EQ(channel.Init(options.listenEndpoint.c_str(), nullptr), 0);
             brpc::Controller controller;
             controller.set_timeout_ms(500);
-            execution::v10::ExecutionControlService_Stub stub(&channel);
-            execution::v10::QueryExecutionStateRequest request;
+            execution::v11::ExecutionControlService_Stub stub(&channel);
+            execution::v11::QueryExecutionStateRequest request;
             request.set_task_id(GenerateUuidV4());
             request.set_expected_instance_id(status ? status->instanceId : std::string{});
-            execution::v10::ExecutionStateResponse response;
+            execution::v11::ExecutionStateResponse response;
             stub.QueryExecutionState(&controller, &request, &response, nullptr);
             EXPECT_FALSE(controller.Failed());
             EXPECT_TRUE(response.has_unknown());

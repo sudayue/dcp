@@ -87,20 +87,12 @@ bool ControlRuntime::MatchesLocalTarget(const NodeDispatchTarget& target) const
 TaskExecutionPort ControlRuntime::MakeExecutionPort()
 {
     TaskExecutionPort execution = [this](
-                                      NodeDispatchTarget target, execution_contract::BoundExecution invocation,
-                                      JobTimePoint deadline, TaskPayloadReceiverFactory receiveResult, TaskDone done
+                                      NodeDispatchTarget target, BoundExecution invocation,
+                                      TaskPayloadReceiverFactory receiveResult, TaskDone done
                                   ) {
-        execution_contract::ExecutionAuthorization metadata{
-            dcp::PluginSelection{invocation.target, invocation.request.operation},
-            invocation.binding,
-            invocation.request.requestId,
-            invocation.remainingTimeout,
-            invocation.maxResultSize,
-            invocation.request.inputData.size(),
-            {},
-            invocation.request.inputEncoding
-        };
-        payload::Payload input(std::move(invocation.request.inputData));
+        auto metadata = std::move(invocation.assignment);
+        auto input = std::move(invocation.input);
+        const auto deadline = invocation.deadline;
         if (MatchesLocalTarget(target)) {
             ++m_localDispatches;
             m_localPublication->PublishLocal(
@@ -119,7 +111,7 @@ TaskExecutionPort ControlRuntime::MakeExecutionPort()
 TaskControlRpc::PrepareDispatch ControlRuntime::MakeChildDispatch()
 {
     return [this](
-               const NodeDispatchTarget& target, execution_contract::ExecutionAuthorization metadata,
+               const NodeDispatchTarget& target, execution_contract::ExecutionAssignment metadata,
                TaskStreamContract contract
            ) -> std::variant<TaskControlRpc::Dispatch, TaskReport> {
         TaskControlRpc::Dispatch dispatch;
@@ -273,15 +265,15 @@ ExecutionControlPorts ControlRuntime::ExecutionPorts()
     };
     auto* coordinator = &m_coordinator;
     ports.controlIdentity = [instanceId = m_instanceId] { return instanceId; };
-    ports.authorize = [coordinator](execution_contract::ExecutionAuthorization& invocation) {
-        return coordinator->ConfirmTaskBinding(invocation);
-    };
+    ports.authorize = [coordinator](
+                          const execution_contract::ExecutionAssignment& invocation, TaskTimePoint& deadline
+                      ) { return coordinator->ConfirmTaskBinding(invocation, deadline); };
     ports.report = [coordinator](
                        const execution_contract::ExecutionState& state, const std::string& reporterInstanceId
                    ) { return coordinator->ReportExecutionState(state, reporterInstanceId); };
-    ports.prepareChildStream = [rpc = &m_childControlRpc](
-                                   execution_contract::ChildCallMetadata metadata, TaskStreamChildRequest child
-                               ) { return rpc->PrepareChildStream(std::move(metadata), std::move(child)); };
+    ports.prepareChildStream = [rpc = &m_childControlRpc](TaskStreamChildRequest child) {
+        return rpc->PrepareChildStream(std::move(child));
+    };
     ports.cancelChild = [coordinator](const std::string& taskId, const std::string& requestId) {
         return coordinator->CancelChild(taskId, requestId);
     };

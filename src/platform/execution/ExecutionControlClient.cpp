@@ -64,19 +64,19 @@ std::optional<execution_contract::ExecutionState> ExecutionControlClient::Query(
     const std::string& taskId, const std::string& expectedInstanceId
 ) const
 {
-    execution::v10::QueryExecutionStateRequest request;
+    execution::v11::QueryExecutionStateRequest request;
     request.set_task_id(taskId);
 
     request.set_expected_instance_id(expectedInstanceId);
-    execution::v10::ExecutionStateResponse response;
+    execution::v11::ExecutionStateResponse response;
     brpc::Controller controller;
-    execution::v10::ExecutionControlService_Stub stub(m_channel.get());
+    execution::v11::ExecutionControlService_Stub stub(m_channel.get());
     stub.QueryExecutionState(&controller, &request, &response, nullptr);
     if (controller.Failed()) {
         return std::nullopt;
     }
     std::string error;
-    auto state = protocol::v10::ReadExecutionStateResponse(response, taskId, error);
+    auto state = protocol::v11::ReadExecutionStateResponse(response, taskId, error);
     if (!error.empty()) {
         WARNLOG("执行状态查询失败：taskId=%s，%s", taskId.c_str(), error.c_str());
     }
@@ -87,14 +87,14 @@ bool ExecutionControlClient::Cancel(
     const std::string& taskId, execution_contract::ExecutionCode reason, const std::string& expectedInstanceId
 ) const
 {
-    execution::v10::CancelExecutionRequest request;
+    execution::v11::CancelExecutionRequest request;
     request.set_task_id(taskId);
 
     request.set_expected_instance_id(expectedInstanceId);
-    request.set_reason(protocol::v10::WriteExecutionCode(reason));
-    execution::v10::ExecutionControlResponse response;
+    request.set_reason(protocol::v11::WriteExecutionCode(reason));
+    execution::v11::ExecutionControlResponse response;
     brpc::Controller controller;
-    execution::v10::ExecutionControlService_Stub stub(m_channel.get());
+    execution::v11::ExecutionControlService_Stub stub(m_channel.get());
     stub.CancelExecution(&controller, &request, &response, nullptr);
     return !controller.Failed() && response.accepted();
 }

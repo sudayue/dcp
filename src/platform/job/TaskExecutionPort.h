@@ -13,8 +13,7 @@ namespace dcp {
 using TaskTimePoint = std::chrono::steady_clock::time_point;
 
 /** @brief 完成可内联；端口及其借用目标必须覆盖任务协调器的实际排空。 */
-using TaskExecutionPort = std::function<
-    void(NodeDispatchTarget, execution_contract::BoundExecution, TaskTimePoint, TaskPayloadReceiverFactory, TaskDone)>;
+using TaskExecutionPort = std::function<void(NodeDispatchTarget, BoundExecution, TaskPayloadReceiverFactory, TaskDone)>;
 }  // namespace dcp
 
 #endif

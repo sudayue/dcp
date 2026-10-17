@@ -1,6 +1,6 @@
 /**
  * @file NodeExecutionClient.h
- * @brief 控制到执行节点的 v10 任务发布客户端
+ * @brief 控制到执行节点的 v11 任务发布客户端
  */
 
 #ifndef DCP_PLATFORM_JOB_NODE_EXECUTION_CLIENT_H
@@ -23,7 +23,7 @@ class Channel;
 
 namespace dcp {
 
-/** @brief 节点 v10 客户端配置。 */
+/** @brief 节点 v11 客户端配置。 */
 struct NodeExecutionClientOptions
 {
     /// 建立连接及单次请求的最长等待，单位毫秒。
@@ -46,7 +46,7 @@ public:
      * 发布确认不确定时只查询原任务；未知保留可能继续，不重新发布或发送输入。
      */
     void ExecuteTaskAsync(
-        const NodeDispatchTarget& target, execution_contract::ExecutionAuthorization metadata, payload::Payload input,
+        const NodeDispatchTarget& target, execution_contract::ExecutionAssignment metadata, payload::Payload input,
         std::chrono::steady_clock::time_point deadline, TaskStream& streams, TaskPayloadReceiverFactory receiveResult,
         TaskDone done
     );
@@ -55,8 +55,8 @@ public:
      * @return 已绑定合同或握手失败；调用方绑定返回合同后才能开放正文。
      */
     std::variant<TaskStreamContract, TaskReport> OpenStream(
-        const NodeDispatchTarget& target, execution_contract::ExecutionAuthorization metadata,
-        TaskRelay::Session& relay, TaskStreamContract contract
+        const NodeDispatchTarget& target, execution_contract::ExecutionAssignment metadata, TaskRelay::Session& relay,
+        TaskStreamContract contract
     );
     /** @brief 按 endpoint 与实例身份移除缓存；在途调用继续持有 Channel，旧事件不影响新实例。 */
     bool RemoveChannel(const NodeDispatchTarget& target);

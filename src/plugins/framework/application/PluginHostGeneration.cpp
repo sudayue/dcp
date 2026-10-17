@@ -188,23 +188,21 @@ bool PluginHostGeneration::Start(std::string& error)
         workflow.shutdown = m_shutdown;
         workflow.files = m_files;
         workflow.invokeTask = [client = m_subtasks, streams = m_streams](
-                                  execution_contract::ChildCallMetadata metadata, payload::Payload input,
-                                  std::chrono::steady_clock::time_point deadline,
+                                  TaskStreamChildRequest child, payload::Payload input,
                                   TaskPayloadReceiverFactory receiveResult, TaskDone done
                               ) {
-            const auto nodeInstanceId = metadata.expectedNodeInstanceId;
             return client->InvokeTaskAsync(
-                std::move(metadata), std::move(input), deadline, *streams, std::move(receiveResult), std::move(done),
-                nodeInstanceId
+                std::move(child), std::move(input), *streams, std::move(receiveResult), std::move(done)
             );
         };
         workflowRuntime = std::make_unique<WorkflowRuntime>(std::move(loaded->workflow), activity, std::move(workflow));
     }
-    execution_contract::TaskExecutionAuthorizer authorize;
+    decltype(PluginRuntimeOptions::authorize) authorize;
     if (m_subtasks) {
-        authorize = [client = m_subtasks](execution_contract::ExecutionAuthorization& invocation) {
-            return client->ClaimExecution(invocation, invocation.binding.nodeInstanceId);
-        };
+        authorize = [client = m_subtasks](
+                        const execution_contract::ExecutionReference& reference,
+                        std::chrono::steady_clock::time_point& deadline
+                    ) { return client->ClaimExecution(reference, deadline); };
     }
     PluginRuntimeOptions runtimeOptions;
     runtimeOptions.descriptor = status.descriptor;
@@ -236,7 +234,7 @@ bool PluginHostGeneration::Start(std::string& error)
     m_rpc = std::make_unique<PluginRuntimeRpc>(*m_runtime);
     m_server = std::make_unique<brpc::Server>();
     if (m_server->AddService(m_rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        error = "向插件 Server 添加 v10 执行控制服务失败";
+        error = "向插件 Server 添加 v11 执行控制服务失败";
         return false;
     }
     brpc::ServerOptions serverOptions;

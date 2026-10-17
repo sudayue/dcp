@@ -113,9 +113,8 @@ TEST(ExecutionContract, DirectOwnedBytesMoveWithoutCopyingAndPreserveEncoding)
     static_assert(!std::is_copy_constructible_v<ExecutionSuccess>);
     static_assert(!std::is_copy_constructible_v<ExecutionOutcome>);
     static_assert(std::is_nothrow_move_constructible_v<ExecutionRequest>);
-    ExecutionRequest request{"request", "solve", dcp::PayloadEncoding::kProtobuf, std::string("a\0b", 3)};
+    ExecutionRequest request{"request", "solve", std::string("a\0b", 3)};
     ExecutionRequest moved(std::move(request));
-    EXPECT_EQ(moved.inputEncoding, dcp::PayloadEncoding::kProtobuf);
     EXPECT_EQ(moved.inputData, std::string("a\0b", 3));
     auto outcome = Success(std::move(moved.inputData));
     const auto& success = std::get<ExecutionSuccess>(outcome.value);

@@ -30,7 +30,7 @@ struct ExecutionControlPorts
 {
     NodeSessionPorts registration;
     std::function<std::string()> controlIdentity;
-    execution_contract::TaskExecutionAuthorizer authorize;
+    TaskBindingConfirmer authorize;
     NodeExecutionService::ExecutionReportPort report;
     PluginInvocationRpc::PrepareChildStream prepareChildStream;
     std::function<bool(const std::string&, const std::string&)> cancelChild;

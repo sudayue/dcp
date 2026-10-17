@@ -1,4 +1,4 @@
-/** @brief 本机子调用及节点代理共用的拥有型 v10 客户端，关闭与字节数无关。 */
+/** @brief 本机子调用及节点代理共用的拥有型 v11 客户端，关闭与字节数无关。 */
 #ifndef DCP_TRANSPORT_TASK_INVOCATION_CLIENT_H
 #define DCP_TRANSPORT_TASK_INVOCATION_CLIENT_H
 
@@ -30,24 +30,22 @@ public:
     TaskInvocationClient& operator=(const TaskInvocationClient&) = delete;
     /** @brief 代理子调用建立下游流并返回完整绑定或失败；调用方安装合同后才开放正文。 */
     std::variant<TaskStreamContract, TaskReport> OpenChildStream(
-        execution_contract::ChildCallMetadata metadata, const std::string& expectedInstanceId,
-        TaskRelay::Session& relay, TaskStreamChildRequest child
+        TaskStreamChildRequest child, TaskRelay::Session& relay
     );
     /** @brief 父插件拥有输入及完整本地结果；取消及尾部纳入本客户端账本，不重执行。 */
     std::function<void()> InvokeTaskAsync(
-        execution_contract::ChildCallMetadata metadata, payload::Payload input,
-        std::chrono::steady_clock::time_point deadline, TaskStream& streams, TaskPayloadReceiverFactory receiveResult,
-        TaskDone done, const std::string& expectedInstanceId
+        TaskStreamChildRequest child, payload::Payload input, TaskStream& streams,
+        TaskPayloadReceiverFactory receiveResult, TaskDone done
     );
     /** @brief 确认控制/本机已有绑定；只发送输入长度及合同，不复制载荷。
      * 公共一次授权响应丢失时只查询原任务；确认原授权仍有效后继续，绝不再次授权。
      * 同步 RPC 使用拥有状态并计入 Close/WaitDrained，调用方须在自身锁外调用。
      */
     std::optional<execution_contract::ExecutionOutcome> ConfirmTaskBinding(
-        execution_contract::ExecutionAuthorization& invocation, const std::string& expectedInstanceId
+        const execution_contract::ExecutionAssignment& invocation, std::chrono::steady_clock::time_point& deadline
     );
     std::optional<execution_contract::ExecutionOutcome> ClaimExecution(
-        execution_contract::ExecutionAuthorization& invocation, const std::string& expectedInstanceId
+        const execution_contract::ExecutionReference& reference, std::chrono::steady_clock::time_point& deadline
     );
     /** @brief 报告准确执行事实；短 RPC 和通信尾部计入排空，不重试或重放执行。 */
     bool Report(const execution_contract::ExecutionState& state, const std::string& expectedInstanceId) const;
@@ -66,9 +64,6 @@ public:
     std::size_t ActiveCalls() const;
 
 private:
-    std::optional<execution_contract::ExecutionOutcome> Confirm(
-        execution_contract::ExecutionAuthorization&, const std::string&, bool claimExecution
-    );
     struct State;
     std::shared_ptr<State> m_state;
 };

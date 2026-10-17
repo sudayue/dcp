@@ -39,7 +39,7 @@ NodeControlRpc::NodeControlRpc(NodeService& workerService, NodeProbeFunction pro
 }
 
 void NodeControlRpc::RegisterWorker(
-    const node::v10::RegisterWorkerRequest& request, node::v10::RegisterWorkerResponse* response
+    const node::v11::RegisterWorkerRequest& request, node::v11::RegisterWorkerResponse* response
 )
 {
     response->set_success(false);
@@ -61,7 +61,7 @@ void NodeControlRpc::RegisterWorker(
 }
 
 void NodeControlRpc::WorkerHeartbeat(
-    const node::v10::WorkerHeartbeatRequest& request, node::v10::WorkerHeartbeatResponse* response
+    const node::v11::WorkerHeartbeatRequest& request, node::v11::WorkerHeartbeatResponse* response
 )
 {
     response->set_registered(false);
@@ -73,7 +73,7 @@ void NodeControlRpc::WorkerHeartbeat(
 }
 
 void NodeControlRpc::ReportPlugins(
-    const node::v10::ReportPluginsRequest& request, node::v10::ReportPluginsResponse* response
+    const node::v11::ReportPluginsRequest& request, node::v11::ReportPluginsResponse* response
 )
 {
     response->set_success(false);
@@ -89,7 +89,7 @@ void NodeControlRpc::ReportPlugins(
         report.reportSequence = request.report_sequence();
         report.instances.reserve(static_cast<std::size_t>(request.plugins_size()));
         for (const auto& source : request.plugins()) {
-            auto instance = protocol::v10::ReadInstanceAdvertisement(source, error);
+            auto instance = protocol::v11::ReadInstanceAdvertisement(source, error);
             if (!instance) {
                 response->set_message(error);
                 return;
@@ -107,8 +107,8 @@ void NodeControlRpc::ReportPlugins(
 }
 
 void NodeControlRpc::RegisterWorker(
-    google::protobuf::RpcController*, const node::v10::RegisterWorkerRequest* request,
-    node::v10::RegisterWorkerResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const node::v11::RegisterWorkerRequest* request,
+    node::v11::RegisterWorkerResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard doneGuard(done);
@@ -116,8 +116,8 @@ void NodeControlRpc::RegisterWorker(
 }
 
 void NodeControlRpc::WorkerHeartbeat(
-    google::protobuf::RpcController*, const node::v10::WorkerHeartbeatRequest* request,
-    node::v10::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const node::v11::WorkerHeartbeatRequest* request,
+    node::v11::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard doneGuard(done);
@@ -125,8 +125,8 @@ void NodeControlRpc::WorkerHeartbeat(
 }
 
 void NodeControlRpc::ReportPlugins(
-    google::protobuf::RpcController*, const node::v10::ReportPluginsRequest* request,
-    node::v10::ReportPluginsResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const node::v11::ReportPluginsRequest* request,
+    node::v11::ReportPluginsResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard doneGuard(done);

@@ -35,7 +35,7 @@ ExecutorOutcome ModelExecutor::Execute(const ExecutionRequest& request, const Pl
 {
     using execution_contract::ExecutionCode;
 
-    if (request.operation != kModelOperation || request.inputEncoding != execution_contract::PayloadEncoding::kJson) {
+    if (request.operation != kModelOperation) {
         return ExecutorOutcome::Failed(ExecutionCode::kInvalidArgument, "不支持的模型执行合同");
     }
     if (request.inputData.size() > m_maxPayloadSize) {

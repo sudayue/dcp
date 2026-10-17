@@ -7,6 +7,7 @@
 
 #include "contracts/ExecutionCall.h"
 #include "contracts/PluginContract.h"
+#include "transport/TaskExecution.h"
 
 namespace dcp::test {
 inline const std::string kTestInstanceId = "00000000-0000-4000-8000-000000000007";
@@ -23,19 +24,21 @@ inline PluginDefinition TestDescriptor(std::string pluginId = "test.echo")
     };
     return descriptor;
 }
-inline execution_contract::BoundExecution TestInvocation(std::string data = "{}", std::string pluginId = "test.echo")
+inline dcp::BoundExecution TestInvocation(std::string data = "{}", std::string pluginId = "test.echo")
 {
     const auto descriptor = TestDescriptor(std::move(pluginId));
-    execution_contract::BoundExecution invocation;
-    invocation.target = {descriptor.release.pluginId, descriptor.release.version, descriptor.release.packageDigest};
-    invocation.request = {"test-request", "echo.copy", execution_contract::PayloadEncoding::kProtobuf, std::move(data)};
+    BoundExecution invocation;
+    invocation.assignment.selection = {descriptor.release, "echo.copy"};
+    invocation.assignment.requestId = "test-request";
+    invocation.assignment.inputSize = data.size();
+    invocation.assignment.maxResultSize = 64 * 1024 * 1024;
+    invocation.input = payload::Payload(std::move(data));
+    invocation.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
     return invocation;
 }
 inline PluginSelection TestSelection(std::string pluginId = "test.echo")
 {
-    return dcp::PluginSelection{
-        TestInvocation({}, std::move(pluginId)).target, TestInvocation({}, std::move(pluginId)).request.operation
-    };
+    return {TestDescriptor(std::move(pluginId)).release, "echo.copy"};
 }
 }  // namespace dcp::test
 #endif  // DCP_TEST_SUPPORT_EXECUTION_FIXTURE_H

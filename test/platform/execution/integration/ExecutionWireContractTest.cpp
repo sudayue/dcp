@@ -1,4 +1,4 @@
-/** @brief RPC v10 的绑定、编码、交付摘要及业务失败合同；正文由正式任务流验证。 */
+/** @brief RPC v11 的绑定、编码、交付摘要及业务失败合同；正文由正式任务流验证。 */
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -8,16 +8,16 @@
 #include <gtest/gtest.h>
 
 #include "contracts/PluginContract.h"
-#include "node_control_v10.pb.h"
-#include "node_execution_v10.pb.h"
+#include "node_control_v11.pb.h"
+#include "node_execution_v11.pb.h"
 #include "plugin_registration_service.pb.h"
-#include "task_control_v10.pb.h"
+#include "task_control_v11.pb.h"
 #include "task_execution.pb.h"
 #include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
 #include "workflow.pb.h"
 
-namespace dcp::protocol::v10 {
+namespace dcp::protocol::v11 {
 namespace {
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionFact;
@@ -31,17 +31,14 @@ PluginDefinition Definition()
     value.operations = {{"test.echo", PayloadEncoding::kProtobuf, PayloadEncoding::kProtobuf}};
     return value;
 }
-execution_contract::ExecutionAuthorization Authorization()
+execution_contract::ExecutionAssignment Authorization()
 {
     return {
         {Definition().release, "test.echo"},
         {kInstanceId, kInstanceId, kInstanceId, kInstanceId, kInstanceId},
         "request-1",
-        1000,
-        1024,
         4,
-        kInstanceId,
-        PayloadEncoding::kProtobuf
+        1024
     };
 }
 TaskReport SuccessfulReport(std::size_t length = 4)
@@ -55,7 +52,7 @@ TaskReport SuccessfulReport(std::size_t length = 4)
 TEST(ExecutionWireContractTest, DescriptorRoundTripValidatesFullOperationAndCapacity)
 {
     const auto definition = Definition();
-    common::v10::PluginInstanceAdvertisement encoded;
+    common::v11::PluginInstanceAdvertisement encoded;
     WriteInstanceAdvertisement(
         {kInstanceId, "127.0.0.1:9200", "线合同测试", {definition, {{{definition.operations.front().name, 1, 1}}, 1}}},
         &encoded
@@ -71,7 +68,7 @@ TEST(ExecutionWireContractTest, DescriptorRoundTripValidatesFullOperationAndCapa
     EXPECT_EQ(decoded->advertisement.definition.operations, definition.operations);
     EXPECT_EQ(decoded->advertisement.definition.limits, definition.limits);
     encoded.mutable_plugin()->mutable_definition()->mutable_operations(0)->set_input_encoding(
-        execution::v10::PAYLOAD_ENCODING_UNSPECIFIED
+        execution::v11::PAYLOAD_ENCODING_UNSPECIFIED
     );
     EXPECT_FALSE(ReadInstanceAdvertisement(encoded, error));
     auto* operation = encoded.mutable_plugin()->mutable_definition()->mutable_operations(0);
@@ -84,63 +81,60 @@ TEST(ExecutionWireContractTest, DescriptorRoundTripValidatesFullOperationAndCapa
 TEST(ExecutionWireContractTest, BoundHeaderPreservesInputLengthEncodingDeadlineAndBudgetWithoutBody)
 {
     const auto metadata = Authorization();
-    task::v10::BoundTaskHeader encoded;
-    WriteStreamAuthorization(metadata, kInstanceId, &encoded);
-    task::v10::BoundTaskHeader parsed;
+    task::v11::TaskAssignment encoded;
+    WriteAssignment(metadata, std::chrono::steady_clock::now() + std::chrono::seconds(1), &encoded);
+    task::v11::TaskAssignment parsed;
     ASSERT_TRUE(parsed.ParseFromString(encoded.SerializeAsString()));
     std::string error;
-    const auto decoded = ReadStreamAuthorization(parsed, 4, error);
+    const auto decoded = ReadAssignment(parsed, 4, error);
     if (!decoded) {
         FAIL() << error;
         return;
     }
     EXPECT_EQ(decoded->selection, metadata.selection);
     EXPECT_EQ(decoded->inputSize, 4U);
-    EXPECT_EQ(decoded->inputEncoding, PayloadEncoding::kProtobuf);
-    EXPECT_EQ(decoded->remainingTimeout, 1000U);
+    EXPECT_GT(parsed.remaining_timeout(), 0U);
+    EXPECT_LE(parsed.remaining_timeout(), 1000U);
     EXPECT_EQ(decoded->maxResultSize, 1024U);
     EXPECT_EQ(decoded->binding.pluginInstanceId, kInstanceId);
-    EXPECT_FALSE(ReadStreamAuthorization(parsed, 3, error));
-    EXPECT_EQ(task::v10::CallHeader::descriptor()->FindFieldByName("input_payload"), nullptr);
-    EXPECT_EQ(task::v10::CallHeader::descriptor()->FindFieldByName("input_schema"), nullptr);
+    EXPECT_FALSE(ReadAssignment(parsed, 3, error));
+    EXPECT_EQ(task::v11::TaskAssignment::descriptor()->FindFieldByName("input_payload"), nullptr);
+    EXPECT_EQ(task::v11::TaskAssignment::descriptor()->FindFieldByName("input_schema"), nullptr);
 }
 
 TEST(ExecutionWireContractTest, InvalidCallIdentityEncodingAndBudgetsAreRejected)
 {
-    task::v10::BoundTaskHeader request;
-    WriteStreamAuthorization(Authorization(), kInstanceId, &request);
+    task::v11::TaskAssignment request;
+    WriteAssignment(Authorization(), std::chrono::steady_clock::now() + std::chrono::seconds(1), &request);
     const auto valid = request;
     std::string error;
 
-    request.clear_call();
-    EXPECT_FALSE(ReadStreamAuthorization(request, 4, error));
+    request.clear_target();
+    EXPECT_FALSE(ReadAssignment(request, 4, error));
     request = valid;
     request.mutable_binding()->set_node_instance_id("reused-invalid-instance");
-    EXPECT_FALSE(ReadStreamAuthorization(request, 4, error));
+    EXPECT_FALSE(ReadAssignment(request, 4, error));
     request = valid;
     request.mutable_binding()->clear_task_id();
-    EXPECT_FALSE(ReadStreamAuthorization(request, 4, error));
+    EXPECT_FALSE(ReadAssignment(request, 4, error));
     request = valid;
-    request.mutable_call()->set_remaining_timeout(0);
-    EXPECT_FALSE(ReadStreamAuthorization(request, 4, error));
+    request.set_remaining_timeout(0);
+    EXPECT_FALSE(ReadAssignment(request, 4, error));
     request = valid;
-    request.mutable_call()->set_remaining_timeout(std::numeric_limits<std::uint64_t>::max());
-    EXPECT_FALSE(ReadStreamAuthorization(request, 4, error));
+    request.set_remaining_timeout(std::numeric_limits<std::uint64_t>::max());
+    EXPECT_FALSE(ReadAssignment(request, 4, error));
     request = valid;
-    request.mutable_call()->set_max_result_size(0);
-    EXPECT_FALSE(ReadStreamAuthorization(request, 4, error));
+    request.set_max_result_size(0);
+    EXPECT_FALSE(ReadAssignment(request, 4, error));
     request = valid;
-    request.mutable_call()->set_input_encoding(execution::v10::PAYLOAD_ENCODING_UNSPECIFIED);
-    EXPECT_FALSE(ReadStreamAuthorization(request, 4, error));
-    request = valid;
-    request.mutable_call()->mutable_target()->set_plugin_id("model/7");
-    EXPECT_FALSE(ReadStreamAuthorization(request, 4, error));
+    request.mutable_target()->set_plugin_id("model/7");
+    EXPECT_FALSE(ReadAssignment(request, 4, error));
 }
 
 TEST(ExecutionWireContractTest, DeliveredSummaryPreservesLengthEncodingAndActualReceipt)
 {
     const auto metadata = Authorization();
-    task::v10::DeliveryOutcome response;
+    task::v11::DeliveryOutcome response;
     WriteTaskReport(
         metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, kInstanceId, SuccessfulReport(), &response
     );
@@ -154,7 +148,7 @@ TEST(ExecutionWireContractTest, DeliveredSummaryPreservesLengthEncodingAndActual
     EXPECT_EQ(delivered.encoding, PayloadEncoding::kProtobuf);
     EXPECT_EQ(delivered.receipt.pluginInstanceId, kInstanceId);
     EXPECT_EQ(delivered.receipt.target, metadata.selection.release);
-    EXPECT_EQ(task::v10::DeliveredResult::descriptor()->FindFieldByName("data"), nullptr);
+    EXPECT_EQ(task::v11::DeliveredResult::descriptor()->FindFieldByName("data"), nullptr);
 }
 
 TEST(ExecutionWireContractTest, FailurePreservesExternalCodeUncertaintyAndBinaryDiagnostics)
@@ -165,7 +159,7 @@ TEST(ExecutionWireContractTest, FailurePreservesExternalCodeUncertaintyAndBinary
         execution_contract::ExecutionFailure{ExecutionCode::kTimeout, diagnostics, 17, ExecutionFact::kMayContinue},
         "算法仍可能继续"
     };
-    task::v10::DeliveryOutcome response;
+    task::v11::DeliveryOutcome response;
     WriteTaskReport(
         metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, kInstanceId, failure, &response
     );
@@ -181,12 +175,12 @@ TEST(ExecutionWireContractTest, FailurePreservesExternalCodeUncertaintyAndBinary
 TEST(ExecutionWireContractTest, ChangedReleaseCorrelationMissingResultAndOversizedSummaryAreRejected)
 {
     const auto metadata = Authorization();
-    task::v10::DeliveryOutcome response;
+    task::v11::DeliveryOutcome response;
     WriteTaskReport(
         metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, kInstanceId, SuccessfulReport(), &response
     );
     const auto valid = response;
-    const auto read = [&](const task::v10::DeliveryOutcome& value, std::size_t budget = 1024) {
+    const auto read = [&](const task::v11::DeliveryOutcome& value, std::size_t budget = 1024) {
         return ReadTaskReport(value, metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, budget);
     };
     response.mutable_delivered()->mutable_target()->set_package_digest(std::string(64, 'b'));
@@ -198,7 +192,7 @@ TEST(ExecutionWireContractTest, ChangedReleaseCorrelationMissingResultAndOversiz
     response.clear_result();
     EXPECT_FALSE(read(response).IsSucceeded());
     response = valid;
-    response.mutable_delivered()->set_encoding(execution::v10::PAYLOAD_ENCODING_UNSPECIFIED);
+    response.mutable_delivered()->set_encoding(execution::v11::PAYLOAD_ENCODING_UNSPECIFIED);
     EXPECT_FALSE(read(response).IsSucceeded());
     response = valid;
     response.mutable_delivered()->set_plugin_instance_id("old-instance");
@@ -211,7 +205,7 @@ TEST(ExecutionWireContractTest, WrongEncodingCannotBecomeReportedSuccessOrChange
     const auto metadata = Authorization();
     auto report = SuccessfulReport();
     std::get<TaskDelivered>(report.value).encoding = PayloadEncoding::kJson;
-    task::v10::DeliveryOutcome response;
+    task::v11::DeliveryOutcome response;
     EXPECT_THROW(
         WriteTaskReport(
             metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, kInstanceId, report, &response
@@ -225,13 +219,13 @@ TEST(ExecutionWireContractTest, WrongEncodingCannotBecomeReportedSuccessOrChange
 
 TEST(ExecutionWireContractTest, PluginUsesSubscriptionAndNodeHasOnlyPublication)
 {
-    const auto* pluginService = execution::v10::ExecutionControlService::descriptor();
-    const auto* nodeService = node::v10::NodeExecutionService::descriptor();
+    const auto* pluginService = execution::v11::ExecutionControlService::descriptor();
+    const auto* nodeService = node::v11::NodeExecutionService::descriptor();
     EXPECT_EQ(pluginService->FindMethodByName("Execute"), nullptr);
     EXPECT_EQ(pluginService->FindMethodByName("ExecuteStream"), nullptr);
     EXPECT_EQ(nodeService->FindMethodByName("Execute"), nullptr);
     ASSERT_NE(nodeService->FindMethodByName("PublishTask"), nullptr);
-    const auto* subscriber = task::v10::PluginTaskService::descriptor();
+    const auto* subscriber = task::v11::PluginTaskService::descriptor();
     EXPECT_NE(subscriber->FindMethodByName("FetchTask"), nullptr);
     EXPECT_NE(subscriber->FindMethodByName("FetchTaskStream"), nullptr);
     EXPECT_NE(subscriber->FindMethodByName("ClaimExecution"), nullptr);
@@ -245,7 +239,7 @@ TEST(ExecutionWireContractTest, MissingReceiptFailsEncodingWithoutChangingDelive
 {
     const auto metadata = Authorization();
     TaskReport report{TaskDelivered{PayloadEncoding::kProtobuf, 6, {}}, "业务已返回"};
-    task::v10::DeliveryOutcome response;
+    task::v11::DeliveryOutcome response;
     EXPECT_THROW(
         WriteTaskReport(
             metadata.requestId, metadata.selection, PayloadEncoding::kProtobuf, kInstanceId, report, &response
@@ -259,41 +253,41 @@ TEST(ExecutionWireContractTest, MissingReceiptFailsEncodingWithoutChangingDelive
 
 TEST(ExecutionWireContractTest, RolesHaveSeparateServicesAndResponsesChooseExactlyOneBranch)
 {
-    const auto* confirmation = task::v10::TaskControlService::descriptor();
+    const auto* confirmation = task::v11::TaskControlService::descriptor();
     EXPECT_NE(confirmation->FindMethodByName("ConfirmTaskBinding"), nullptr);
     EXPECT_EQ(confirmation->FindMethodByName("ClaimExecution"), nullptr);
     EXPECT_EQ(confirmation->FindMethodByName("InvokeChildStream"), nullptr);
-    EXPECT_NE(workflow::v10::WorkflowService::descriptor()->FindMethodByName("InvokeChildStream"), nullptr);
-    EXPECT_NE(execution::v10::ExecutionReportService::descriptor()->FindMethodByName("ReportExecutionState"), nullptr);
-    EXPECT_EQ(execution::v10::ExecutionControlService::descriptor()->FindMethodByName("Probe"), nullptr);
-    EXPECT_EQ(task::v10::BoundTaskHeader::descriptor()->FindFieldByName("protocol_version"), nullptr);
-    EXPECT_EQ(task::v10::QueryTaskDeliveryResponse::descriptor()->FindFieldByName("execution_authorized"), nullptr);
+    EXPECT_NE(workflow::v11::WorkflowService::descriptor()->FindMethodByName("InvokeChildStream"), nullptr);
+    EXPECT_NE(execution::v11::ExecutionReportService::descriptor()->FindMethodByName("ReportExecutionState"), nullptr);
+    EXPECT_EQ(execution::v11::ExecutionControlService::descriptor()->FindMethodByName("Probe"), nullptr);
+    EXPECT_EQ(task::v11::TaskAssignment::descriptor()->FindFieldByName("protocol_version"), nullptr);
+    EXPECT_EQ(task::v11::QueryTaskDeliveryResponse::descriptor()->FindFieldByName("execution_authorized"), nullptr);
 
-    task::v10::BoundTaskResponse confirmationResponse;
-    EXPECT_EQ(confirmationResponse.result_case(), task::v10::BoundTaskResponse::RESULT_NOT_SET);
+    task::v11::BoundTaskResponse confirmationResponse;
+    EXPECT_EQ(confirmationResponse.result_case(), task::v11::BoundTaskResponse::RESULT_NOT_SET);
     confirmationResponse.set_remaining_timeout(100);
-    confirmationResponse.mutable_error()->set_code(execution::v10::ExecutionError::NOT_DISPATCHED);
-    EXPECT_EQ(confirmationResponse.result_case(), task::v10::BoundTaskResponse::kError);
+    confirmationResponse.mutable_error()->set_code(execution::v11::ExecutionError::NOT_DISPATCHED);
+    EXPECT_EQ(confirmationResponse.result_case(), task::v11::BoundTaskResponse::kError);
     EXPECT_EQ(confirmationResponse.remaining_timeout(), 0U);
 
-    task::v10::FetchTaskResponse offer;
+    task::v11::FetchTaskResponse offer;
     offer.set_no_task(true);
     offer.mutable_task();
-    EXPECT_EQ(offer.result_case(), task::v10::FetchTaskResponse::kTask);
+    EXPECT_EQ(offer.result_case(), task::v11::FetchTaskResponse::kTask);
     EXPECT_FALSE(offer.no_task());
 }
 TEST(ExecutionWireContractTest, RegistrationUsesInstanceAdvertisementAndRejectsLegacyWire)
 {
     EXPECT_EQ(
-        node::v10::PluginRegistrationService::descriptor()->FindMethodByName("RegisterPlugin")->input_type(),
-        common::v10::PluginInstanceAdvertisement::descriptor()
+        node::v11::PluginRegistrationService::descriptor()->FindMethodByName("RegisterPlugin")->input_type(),
+        common::v11::PluginInstanceAdvertisement::descriptor()
     );
     const auto definition = Definition();
     const PluginAdvertisement advertisement{
         definition, {{{"test.echo", definition.limits.maxInputSize, definition.limits.maxResultSize}}, 1}
     };
     const PluginInstanceAdvertisement instance{kInstanceId, "127.0.0.1:9200", "登记实例", advertisement};
-    common::v10::PluginInstanceAdvertisement request;
+    common::v11::PluginInstanceAdvertisement request;
     WriteInstanceAdvertisement(instance, &request);
     std::string error;
     ASSERT_TRUE(ReadInstanceAdvertisement(request, error)) << error;
@@ -313,10 +307,10 @@ TEST(ExecutionWireContractTest, RegistrationUsesInstanceAdvertisementAndRejectsL
         field(3, instance.instanceId);
         field(4, instance.instanceName);
     }
-    common::v10::PluginInstanceAdvertisement oldRequest;
+    common::v11::PluginInstanceAdvertisement oldRequest;
     if (oldRequest.ParseFromString(legacy)) {
         EXPECT_FALSE(ReadInstanceAdvertisement(oldRequest, error));
     }
 }
 }  // namespace
-}  // namespace dcp::protocol::v10
+}  // namespace dcp::protocol::v11

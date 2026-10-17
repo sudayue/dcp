@@ -287,13 +287,8 @@ GatewayHttpResponse HttpGateway::InvokePlugin(GatewayHttpRequest& request)
     }
     PreparedRootCall prepared;
     prepared.selected = std::get<RootSelection>(std::move(selection));
-    auto& invocation = prepared.invocation;
-    invocation.target = prepared.selected.selection.release;
-    invocation.maxResultSize = prepared.selected.maxResultSize;
-    invocation.remainingTimeout = static_cast<std::uint64_t>(m_timeout.count());
-    invocation.request = {
-        GenerateUuidV4(), prepared.selected.selection.operation, *request.inputEncoding, std::move(request.body)
-    };
+    prepared.requestId = GenerateUuidV4();
+    prepared.inputData = std::move(request.body);
     prepared.deadline = request.receivedAt + m_timeout;
     return ExecuteInvocation(std::move(prepared), request);
 }

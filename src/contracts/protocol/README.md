@@ -1,6 +1,6 @@
 # 公共线上合同
 
-Platform 与插件共同遵循 RPC v10；package 和 service 唯一确定版本，消息不重复携带 protocol_version。
+Platform 与插件共同遵循 RPC v11；package 和 service 唯一确定版本，消息不重复携带 protocol_version。
 公共协议按功能集中维护，共六个 Proto，分别生成不带版本后缀的 dcp_protocol_<文件主名> 目标。
 共享类型独立；登记消息可单独复用，其他三个功能将消息和服务放在同一文件。
 
@@ -13,11 +13,11 @@ Platform 与插件共同遵循 RPC v10；package 和 service 唯一确定版本�
 | 工作流 | workflow.proto | 同文件：InvokeChildStream、CancelChild |
 
 登记直接提交冻结发布与实例能力并续租，不向插件反向探测。Platform 内部 node_control、node_execution、
-task_control 同步 v10，分别归 node/execution/job；WorkerProbe 仍属于内部节点协议。
+task_control 同步 v11，分别归 node/execution/job；WorkerProbe 仍属于内部节点协议。
 ConfirmTaskBinding 由控制侧核对已有绑定，ClaimExecution 由执行节点交付一次执行权，语义和服务独立。
 所有运行组件整套升级，不混用旧公共或内部协议。
 RegisterPlugin 直接接收 PluginInstanceAdvertisement，登记与节点报告共用实例广告编解码。
-虽然 package/service 仍为 v10，旧 RegisterPluginRequest 的线格式已退出，旧登记进程不能混跑。
+虽然 package/service 仍为 v11，旧 RegisterPluginRequest 的线格式已退出，旧登记进程不能混跑。
 查询的非法 UUID 返回 INVALID_ARGUMENT，本跳接收实例失配返回 INSTANCE_MISMATCH；正常缺失分别
 使用 UNKNOWN 或 unknown=true。查询错误保持 MAY_CONTINUE，不证明未启动、确认成功或真实退出。
 子调用及子取消的关联 ID 为 1～128 字节的 ASCII 33～126，非法取消不会占用任务树取消记录。

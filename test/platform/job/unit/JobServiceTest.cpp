@@ -24,11 +24,12 @@
 #include "support/NativeTaskTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
 #include "support/RootCallTestSupport.h"
+#include "transport/TaskExecution.h"
 
 namespace dcp {
 namespace {
 using namespace std::chrono_literals;
-using execution_contract::BoundExecution;
+using dcp::BoundExecution;
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionDone;
 using execution_contract::ExecutionOutcome;
@@ -64,12 +65,12 @@ protected:
         Report({test::MakeJobDescriptor()});
         TaskExecutionPort port;
         port = [this](
-                   NodeDispatchTarget target, BoundExecution invocation, JobTimePoint,
-                   TaskPayloadReceiverFactory receiver, TaskDone done
+                   NodeDispatchTarget target, BoundExecution invocation, TaskPayloadReceiverFactory receiver,
+                   TaskDone done
                ) {
             ++m_calls;
             std::lock_guard<std::mutex> lock(m_mutex);
-            const auto taskId = invocation.binding.taskId;
+            const auto taskId = invocation.assignment.binding.taskId;
             auto completion = [this, taskId, done = std::move(done),
                                receiver = std::move(receiver)](ExecutionOutcome outcome) mutable {
                 done(test::DeliverTaskResult(std::move(outcome), receiver));
@@ -179,7 +180,7 @@ TEST_F(JobServiceTest, ReservesOutputBeforeDispatchAndPreservesOpaqueOwnedInput)
     const auto accepted = Submit(bytes);
     ASSERT_EQ(accepted.code, JobStartCode::kOk);
     auto call = WaitCall();
-    EXPECT_EQ(call.invocation.request.inputData, bytes);
+    EXPECT_EQ(test::PayloadBytes(call.invocation.input), bytes);
     EXPECT_EQ(call.target.descriptor.release.packageDigest, std::string(64, 'a'));
     EXPECT_EQ(m_store->UsedSize(), 32U);
     EXPECT_EQ(std::get<JobResultFailure>(m_service->GetResult(accepted.jobId)).code, JobResultCode::kNotReady);
@@ -272,7 +273,7 @@ TEST_F(JobServiceTest, InvalidOrExpiredSubmissionDoesNotReserveOrExecute)
     EXPECT_EQ(Submit(std::string(65, 'i')).code, JobStartCode::kInvalidArgument);
     EXPECT_EQ(Submit("input", 0ms).code, JobStartCode::kInvalidArgument);
     auto invocation = test::MakeJobInvocation();
-    invocation.target.packageDigest.assign(64, 'b');
+    invocation.selected.selection.release.packageDigest.assign(64, 'b');
     EXPECT_EQ(
         m_service->StartJob(test::PrepareRootCall(*m_workers, invocation, JobTimePoint::clock::now() + 1s)).code,
         JobStartCode::kNotFound

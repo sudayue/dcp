@@ -15,23 +15,22 @@
 namespace dcp {
 bool PluginInvocationRpc::RegisterServices(brpc::Server& server, bool registerSharedTaskServices)
 {
-    if (server.AddService(static_cast<task::v10::PluginTaskService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+    if (server.AddService(static_cast<task::v11::PluginTaskService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         return false;
     }
     return !registerSharedTaskServices ||
-           (server.AddService(static_cast<workflow::v10::WorkflowService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) ==
+           (server.AddService(static_cast<workflow::v11::WorkflowService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) ==
                 0 &&
             server.AddService(
-                static_cast<execution::v10::ExecutionReportService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
+                static_cast<execution::v11::ExecutionReportService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
             ) == 0);
 }
 
 namespace {
-using execution_contract::BoundExecution;
 using execution_contract::ExecutionCode;
 bool WriteOffer(
-    const NodeExecutionService::Task& task, const std::string& nodeInstanceId, const std::string& pluginInstanceId,
-    task::v10::FetchTaskResponse& response
+    const NodeExecutionService::Task& task, const std::string&, const std::string&,
+    task::v11::FetchTaskResponse& response
 )
 {
     auto metadata = task.Metadata();
@@ -41,9 +40,7 @@ bool WriteOffer(
     if (remaining <= 0) {
         return false;
     }
-    metadata.remainingTimeout = static_cast<std::uint64_t>(remaining);
-    metadata.requesterInstanceId = nodeInstanceId;
-    protocol::v10::WriteStreamAuthorization(metadata, pluginInstanceId, response.mutable_task());
+    protocol::v11::WriteAssignment(metadata, task.Deadline(), response.mutable_task());
     return true;
 }
 }  // namespace
@@ -55,10 +52,6 @@ PluginInvocationRpc::PluginInvocationRpc(
 )
     : m_tasks(tasks)
     , m_nodeInstanceId(std::move(nodeInstanceId))
-    , m_invocationRpc(
-          m_nodeInstanceId, maxInputSize,
-          [&tasks](execution_contract::ExecutionAuthorization& metadata) { return tasks.ClaimExecution(metadata); }
-      )
     , m_cancelChild(std::move(cancelChild))
     , m_maxInputSize(maxInputSize)
     , m_prepareChildStream(std::move(prepareChildStream))
@@ -75,8 +68,8 @@ bool PluginInvocationRpc::WaitStreamsDrained(std::chrono::milliseconds timeout)
     return m_relay.WaitDrained(timeout);
 }
 void PluginInvocationRpc::InvokeChildStream(
-    google::protobuf::RpcController* controller, const workflow::v10::ChildTaskHeader* request,
-    workflow::v10::ChildTaskResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const workflow::v11::ChildTaskHeader* request,
+    workflow::v11::ChildTaskResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard completion(done);
@@ -103,7 +96,7 @@ void PluginInvocationRpc::InvokeChildStream(
                 return;
             }
         }
-        protocol::v10::WriteExecutionError(
+        protocol::v11::WriteExecutionError(
             std::get<execution_contract::ExecutionFailure>(report.value), std::move(report.message),
             response->mutable_error()
         );
@@ -115,14 +108,14 @@ void PluginInvocationRpc::InvokeChildStream(
             return;
         }
         std::string error;
-        auto metadata = protocol::v10::ReadChildMetadata(*request, m_maxInputSize, error);
+        auto metadata = protocol::v11::ReadChildMetadata(*request, m_maxInputSize, receivedAt, error);
         if (!metadata) {
             reject(failure(ExecutionCode::kInvalidArgument, std::move(error)));
             return;
         }
         if (request->expected_instance_id() != m_nodeInstanceId ||
-            metadata->expectedNodeInstanceId != m_nodeInstanceId ||
-            metadata->requesterInstanceId != metadata->callerPluginInstanceId) {
+            metadata->caller.nodeInstanceId != m_nodeInstanceId ||
+            request->requester_instance_id() != metadata->caller.pluginInstanceId) {
             reject(failure(ExecutionCode::kInstanceMismatch, "父节点子调用流目的地或插件来源不符"));
             return;
         }
@@ -133,14 +126,7 @@ void PluginInvocationRpc::InvokeChildStream(
             reject({std::move(rejectedFailure), std::move(rejected->message)});
             return;
         }
-        TaskStreamChildRequest child;
-        child.request = {
-            metadata->call.requestId, metadata->call.inputSize, m_maxInputSize, metadata->call.maxResultSize,
-            receivedAt + std::chrono::milliseconds(metadata->call.remainingTimeout)
-        };
-        child.requestedOperation = metadata->call.operation;
-        child.inputEncoding = metadata->call.inputEncoding;
-        auto prepared = m_prepareChildStream(*metadata, std::move(child));
+        auto prepared = m_prepareChildStream(std::move(*metadata));
         if (auto* rejected = std::get_if<TaskReport>(&prepared)) {
             reject(std::move(*rejected));
             return;
@@ -182,33 +168,63 @@ void PluginInvocationRpc::InvokeChildStream(
         response->mutable_selected()->mutable_target()->set_exact_version(contract.selection.release.version);
         response->mutable_selected()->mutable_target()->set_package_digest(contract.selection.release.packageDigest);
         response->mutable_selected()->mutable_target()->set_operation(contract.selection.operation);
-        response->mutable_selected()->set_input_encoding(protocol::v10::WritePayloadEncoding(contract.inputEncoding));
-        response->mutable_selected()->set_output_encoding(protocol::v10::WritePayloadEncoding(contract.outputEncoding));
+        response->mutable_selected()->set_input_encoding(protocol::v11::WritePayloadEncoding(contract.inputEncoding));
+        response->mutable_selected()->set_output_encoding(protocol::v11::WritePayloadEncoding(contract.outputEncoding));
         response->mutable_selected()->set_plugin_instance_id(contract.pluginInstanceId);
         response->mutable_selected()->set_remaining_timeout(static_cast<std::uint64_t>(remaining));
+        response->mutable_selected()->set_max_result_size(contract.request.maxResultSize);
     } catch (...) {
         reject(failure(ExecutionCode::kInternal, "父节点子调用流握手发生异常"));
     }
 }
 
 void PluginInvocationRpc::ClaimExecution(
-    google::protobuf::RpcController* controller, const task::v10::BoundTaskHeader* request,
-    task::v10::BoundTaskResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const task::v11::TaskReference* request, task::v11::BoundTaskResponse* response,
+    google::protobuf::Closure* done
 )
 {
-    m_invocationRpc.ClaimExecution(controller, request, response, done);
+    brpc::ClosureGuard completion(done);
+    response->Clear();
+    if (!request || request->expected_node_instance_id() != m_nodeInstanceId || !IsValidUuid(request->task_id()) ||
+        !IsValidUuid(request->plugin_instance_id())) {
+        protocol::v11::WriteExecutionError(
+            execution_contract::ExecutionFailure::Create(ExecutionCode::kInvalidArgument), "执行引用或节点代次非法",
+            response->mutable_error()
+        );
+        return;
+    }
+    auto deadline = std::chrono::steady_clock::time_point::max();
+    const execution_contract::ExecutionReference reference{
+        request->task_id(), request->plugin_instance_id(), request->expected_node_instance_id()
+    };
+    if (auto failure = m_tasks.ClaimExecution(reference, deadline)) {
+        protocol::v11::WriteExecutionError(
+            std::get<execution_contract::ExecutionFailure>(failure->value), failure->message, response->mutable_error()
+        );
+        return;
+    }
+    const auto remaining =
+        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+    if (remaining <= 0) {
+        protocol::v11::WriteExecutionError(
+            execution_contract::ExecutionFailure::Create(ExecutionCode::kTimeout), "执行授权返回前期限已到",
+            response->mutable_error()
+        );
+        return;
+    }
+    response->set_remaining_timeout(static_cast<std::uint64_t>(remaining));
 }
 
 void PluginInvocationRpc::FetchTask(
-    google::protobuf::RpcController* controller, const task::v10::FetchTaskRequest* request,
-    task::v10::FetchTaskResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const task::v11::FetchTaskRequest* request,
+    task::v11::FetchTaskResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard completion(done);
 
     response->set_node_instance_id(m_nodeInstanceId);
     const auto fail = [&](execution_contract::ExecutionOutcome failure) {
-        protocol::v10::WriteExecutionError(
+        protocol::v11::WriteExecutionError(
             std::get<execution_contract::ExecutionFailure>(failure.value), std::move(failure.message),
             response->mutable_error()
         );
@@ -243,8 +259,8 @@ void PluginInvocationRpc::FetchTask(
 }
 
 void PluginInvocationRpc::QueryTaskOffer(
-    google::protobuf::RpcController*, const task::v10::QueryTaskOfferRequest* request,
-    task::v10::FetchTaskResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const task::v11::QueryTaskOfferRequest* request,
+    task::v11::FetchTaskResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard completion(done);
@@ -252,7 +268,7 @@ void PluginInvocationRpc::QueryTaskOffer(
     response->set_node_instance_id(m_nodeInstanceId);
     if (!request || !IsValidUuid(request->fetch_id()) || !IsValidUuid(request->plugin_instance_id()) ||
         (!request->expected_node_instance_id().empty() && request->expected_node_instance_id() != m_nodeInstanceId)) {
-        response->mutable_error()->set_code(execution::v10::ExecutionError::INSTANCE_MISMATCH);
+        response->mutable_error()->set_code(execution::v11::ExecutionError::INSTANCE_MISMATCH);
         response->mutable_error()->set_message("领取查询的关联或节点代次失配");
         return;
     }
@@ -271,43 +287,34 @@ void PluginInvocationRpc::QueryTaskOffer(
 }
 
 void PluginInvocationRpc::FetchTaskStream(
-    google::protobuf::RpcController* controller, const task::v10::BoundTaskHeader* request,
-    task::v10::BoundTaskResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const task::v11::TaskReference* request,
+    task::v11::BoundTaskResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard completion(done);
-
     auto* transport = dynamic_cast<brpc::Controller*>(controller);
-    std::string error;
-    auto metadata = request ? protocol::v10::ReadStreamAuthorization(*request, m_maxInputSize, error) : std::nullopt;
-    if (metadata) {
-        // 本接口固定由绑定插件领取输入，发送方身份从完整绑定取得。
-        metadata->requesterInstanceId = metadata->binding.pluginInstanceId;
-    }
-    if (!transport || !request || !metadata || !m_connectInput ||
-        request->binding().node_instance_id() != m_nodeInstanceId || metadata->binding.pluginInstanceId.empty()) {
-        if (controller) {
-            controller->SetFailed("领取输入的协议、实例或连接能力非法");
-        }
+    if (!transport || !request || request->expected_node_instance_id() != m_nodeInstanceId ||
+        !IsValidUuid(request->task_id()) || !IsValidUuid(request->plugin_instance_id()) || !m_connectInput) {
+        controller->SetFailed("输入连接的任务引用或节点代次非法");
         return;
     }
-    const auto expected = m_tasks.QueryTask(metadata->binding.taskId, metadata->requesterInstanceId);
-    if (!expected || expected->selection != metadata->selection || expected->inputSize != metadata->inputSize ||
-        expected->requestId != metadata->requestId || expected->maxResultSize != metadata->maxResultSize ||
-        expected->inputEncoding != metadata->inputEncoding ||
-        metadata->binding.controlInstanceId != expected->binding.controlInstanceId ||
-        metadata->binding.nodeInstanceId != m_nodeInstanceId ||
-        metadata->binding.rootTaskId != expected->binding.rootTaskId ||
-        !m_connectInput(metadata->binding.taskId, metadata->requesterInstanceId, *transport)) {
-        controller->SetFailed("输入连接已消费、绑定失配或任务已关闭");
+    const auto deadline = m_connectInput(request->task_id(), request->plugin_instance_id(), *transport);
+    if (!deadline) {
+        controller->SetFailed("输入连接已消费、实例失配或任务已关闭");
         return;
     }
-    response->set_remaining_timeout(metadata->remainingTimeout);
+    const auto remaining =
+        std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - std::chrono::steady_clock::now()).count();
+    if (remaining <= 0) {
+        controller->SetFailed("输入连接期间任务期限已到");
+        return;
+    }
+    response->set_remaining_timeout(static_cast<std::uint64_t>(remaining));
 }
 
 void PluginInvocationRpc::ReportTaskResult(
-    google::protobuf::RpcController*, const task::v10::ReportTaskResultRequest* request,
-    execution::v10::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const task::v11::ReportTaskResultRequest* request,
+    execution::v11::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard completion(done);
@@ -322,38 +329,38 @@ void PluginInvocationRpc::ReportTaskResult(
     }
     // 成功结果由调用方完整校验后确认；该 RPC 只确认既有结果元数据，不再次发送正文。
     const auto& outcome = request->outcome();
-    auto encoding = outcome.has_delivered() ? protocol::v10::ReadPayloadEncoding(outcome.delivered().encoding())
+    auto encoding = outcome.has_delivered() ? protocol::v11::ReadPayloadEncoding(outcome.delivered().encoding())
                                             : std::optional<PayloadEncoding>{PayloadEncoding::kUnspecified};
     if (!encoding) {
         return;
     }
-    auto readStatus = protocol::v10::TaskReportReadStatus::kInvalid;
-    auto report = protocol::v10::ReadTaskReport(
+    auto readStatus = protocol::v11::TaskReportReadStatus::kInvalid;
+    auto report = protocol::v11::ReadTaskReport(
         outcome, metadata->requestId, metadata->selection, *encoding, metadata->maxResultSize, &readStatus
     );
-    if (readStatus != protocol::v10::TaskReportReadStatus::kValid) {
+    if (readStatus != protocol::v11::TaskReportReadStatus::kValid) {
         return;
     }
     response->set_accepted(m_tasks.ReportTaskResult(request->task_id(), request->plugin_instance_id(), report));
 }
 
 void PluginInvocationRpc::QueryTaskDelivery(
-    google::protobuf::RpcController*, const task::v10::QueryTaskDeliveryRequest* request,
-    task::v10::QueryTaskDeliveryResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const task::v11::QueryTaskDeliveryRequest* request,
+    task::v11::QueryTaskDeliveryResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard completion(done);
 
     if (!request || !IsValidUuid(request->task_id()) || !IsValidUuid(request->plugin_instance_id()) ||
         !IsValidUuid(request->expected_node_instance_id())) {
-        protocol::v10::WriteExecutionError(
+        protocol::v11::WriteExecutionError(
             {ExecutionCode::kInvalidArgument, {}, {}, execution_contract::ExecutionFact::kMayContinue},
             "投递查询缺少合法任务或实例 UUID", response->mutable_error()
         );
         return;
     }
     if (request->expected_node_instance_id() != m_nodeInstanceId) {
-        protocol::v10::WriteExecutionError(
+        protocol::v11::WriteExecutionError(
             {ExecutionCode::kInstanceMismatch, {}, {}, execution_contract::ExecutionFact::kMayContinue},
             "投递查询的接收节点实例不匹配", response->mutable_error()
         );
@@ -362,49 +369,49 @@ void PluginInvocationRpc::QueryTaskDelivery(
 
     const auto state = m_tasks.QueryDelivery(request->task_id(), request->plugin_instance_id());
     if (!state) {
-        response->set_state(task::v10::UNKNOWN);
+        response->set_state(task::v11::UNKNOWN);
         return;
     }
     using State = NodeExecutionService::TaskDeliveryState;
     switch (*state) {
         case State::kPrepared:
-            response->set_state(task::v10::NOT_AUTHORIZED);
+            response->set_state(task::v11::NOT_AUTHORIZED);
             break;
         case State::kQueued:
-            response->set_state(task::v10::NOT_AUTHORIZED);
+            response->set_state(task::v11::NOT_AUTHORIZED);
             break;
         case State::kOffered:
-            response->set_state(task::v10::NOT_AUTHORIZED);
+            response->set_state(task::v11::NOT_AUTHORIZED);
             break;
         case State::kReceiving:
-            response->set_state(task::v10::NOT_AUTHORIZED);
+            response->set_state(task::v11::NOT_AUTHORIZED);
             break;
         case State::kInputReady:
-            response->set_state(task::v10::NOT_AUTHORIZED);
+            response->set_state(task::v11::NOT_AUTHORIZED);
             break;
         case State::kAuthorized:
-            response->set_state(task::v10::AUTHORIZED);
+            response->set_state(task::v11::AUTHORIZED);
             break;
         case State::kReported:
-            response->set_state(task::v10::RESULT_CONFIRMED);
+            response->set_state(task::v11::RESULT_CONFIRMED);
             break;
         case State::kResultReceived:
-            response->set_state(task::v10::RESULT_RECEIVED);
+            response->set_state(task::v11::RESULT_RECEIVED);
             break;
         case State::kCancelled:
-            response->set_state(task::v10::DELIVERY_CANCELLED);
+            response->set_state(task::v11::DELIVERY_CANCELLED);
             break;
     }
 }
 
 void PluginInvocationRpc::ReportExecutionState(
-    google::protobuf::RpcController*, const execution::v10::ExecutionStateReport* request,
-    execution::v10::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const execution::v11::ExecutionStateReport* request,
+    execution::v11::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
 
-    const auto state = request ? protocol::v10::ReadExecutionState(request->state()) : std::nullopt;
+    const auto state = request ? protocol::v11::ReadExecutionState(request->state()) : std::nullopt;
     if (!state || !IsValidUuid(request->reporter_instance_id()) ||
         request->expected_instance_id() != m_nodeInstanceId) {
         return;
@@ -413,8 +420,8 @@ void PluginInvocationRpc::ReportExecutionState(
 }
 
 void PluginInvocationRpc::CancelChild(
-    google::protobuf::RpcController*, const workflow::v10::CancelChildRequest* request,
-    execution::v10::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const workflow::v11::CancelChildRequest* request,
+    execution::v11::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);

@@ -4,12 +4,13 @@ TaskExecution 是不依赖 brpc/protobuf 的任务交付接口，TaskRequest 拥
 它通过独立目标 dcp_task_runtime 供计算运行时和 JobRegistry 使用，不将本地文件句柄引入 contracts。
 TaskStream 实现有界输入推送、结果回传和完整接收确认，TaskRelay 按块双向中转并传播背压。
 根任务通过 PublishTask 发布，插件通过 FetchTask/FetchTaskStream 主动领取和连接输入。
-子调用使用 InvokeChildStream，父节点/控制端逐块中转；公共及内部服务统一使用 RPC v10。
+子调用使用 InvokeChildStream，父节点/控制端逐块中转；公共及内部服务统一使用 RPC v11。
 正式宿主和父结果槽保有完整输入/结果；旧引用协议及主动插件 Execute 网络链已移除。
 
 TaskStreamRequest 保存 requestId、可选 inputSize、maxInputSize、maxResultSize 和本地绝对 deadline；
-缺失长度与明确的零字节正文分别表达。TaskStreamChildRequest 组合请求、requestedOperation 和可选 inputEncoding，
-requestedOperation 用 variant 区分逻辑操作引用与完整精确选择，保留子调用约束；TaskStreamContract 组合请求、完整 selection、输入/输出编码和准确 pluginInstanceId。
+缺失长度与明确的零字节正文分别表达。TaskStreamChildRequest 组合传输请求、逻辑目标、父执行引用与控制端身份，
+固定客户端身份由装配维护；TaskStreamContract 组合已选请求、完整 selection、输入/输出编码和准确 pluginInstanceId。
+BoundExecution 组合 ExecutionAssignment、拥有型 Payload 和本地绝对 deadline；执行端口不重复传期限。
 会话用 variant 保存待选择/已绑定合同，合同值不承载回调、同步或完成状态。
 
 子调用握手只携带输入合同、真实长度、预算及父来源。控制端先准备任务并冻结输出合同和实际插件身份，
@@ -48,7 +49,7 @@ handshakeFailure 是 Invoke 的可选参数，由拥有型握手单独持有；�
 将具体拒绝覆盖为 EREQUEST。TaskReport 仅报告交付事实，正文仍由最终消费者的 TaskOutcome 拥有。
 中转只有两端握手成功后才允许正文；完成通知保留捕获到两端实际关闭，并计入 WaitDrained。
 
-ExecutionCodec 负责 contracts 普通值与公共 RPC v10 线上合同之间的字段转换、限额和边界校验。
+ExecutionCodec 负责 contracts 普通值与公共 RPC v11 线上合同之间的字段转换、限额和边界校验。
 错误编解码共用失败码、执行事实和有界说明/诊断校验；状态查询正常未知与协议错误分别处理。
 查询错误不授予执行权、不确认结果、不证明未启动或 Drained，确认记录按既有退避及停止期限收敛。
 正文在 64 KiB 以内使用内存，更大正文用文件完整接收，单块上限 1 MiB；所有根/子调用共用绑定流。

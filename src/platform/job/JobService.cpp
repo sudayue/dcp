@@ -18,7 +18,6 @@
 #include "infra/log/Log.h"
 
 namespace dcp {
-using execution_contract::ExecutionCall;
 using execution_contract::ExecutionCode;
 
 class JobService::ResultWriter
@@ -176,9 +175,8 @@ std::optional<JobRecord> JobService::CancelJob(const std::string& jobId, Executi
 
 JobStartResult JobService::StartJob(PreparedRootCall prepared)
 {
-    auto& invocation = prepared.invocation;
     const auto deadline = prepared.deadline;
-    if (invocation.request.inputData.size() > m_options.maxPayloadSize || deadline <= JobTimePoint::clock::now()) {
+    if (prepared.inputData.size() > m_options.maxPayloadSize || deadline <= JobTimePoint::clock::now()) {
         return {
             JobStartCode::kInvalidArgument,
             "输入超过平台大小上限，或接纳前执行期限已到",
@@ -192,7 +190,6 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared)
             return {JobStartCode::kUnavailable, "Job 服务尚未启动或正在停止", {}, std::chrono::milliseconds::zero()};
         }
     }
-    const auto outputEncoding = prepared.selected.operation.outputEncoding;
     constexpr std::size_t kMaxIdAttempts = 3;
     for (std::size_t attempt = 0; attempt < kMaxIdAttempts; ++attempt) {
         const auto jobId = m_jobIdGenerator();
@@ -204,7 +201,7 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared)
                 std::chrono::milliseconds::zero()
             };
         }
-        if (auto failure = m_jobRegistry.CreatePendingJob(jobId, invocation, outputEncoding, deadline)) {
+        if (auto failure = m_jobRegistry.CreatePendingJob(jobId, prepared)) {
             if (failure->code == ResultStoreCode::kDuplicate) {
                 continue;
             }
@@ -233,12 +230,12 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared)
                 return {JobStartCode::kInternalError, "无法冻结根任务树", {}, std::chrono::milliseconds::zero()};
             }
         }
-        const auto inputSize = invocation.request.inputData.size();
+        const auto inputSize = prepared.inputData.size();
         bool accepted = false;
         try {
             accepted = m_executor.TrySubmit(
-                [this, jobId, deadline,
-                 pending = std::make_shared<ExecutionCall>(std::move(invocation))](TaskDone done) mutable {
+                [this, jobId,
+                 pending = std::make_shared<payload::Payload>(std::move(prepared.inputData))](TaskDone done) mutable {
                     if (!m_jobRegistry.MarkRunning(jobId)) {
                         done(TaskOutcome::Failed(
                             ExecutionCode::kTimeout, "排队期间 Job 执行期限已到",
@@ -246,12 +243,9 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared)
                         ));
                         return;
                     }
-                    Dispatch(
-                        jobId, std::move(*pending), deadline,
-                        [this, done = std::move(done)](TaskOutcome outcome) mutable {
-                            m_resultWriter->Submit(std::move(outcome), std::move(done));
-                        }
-                    );
+                    Dispatch(jobId, std::move(*pending), [this, done = std::move(done)](TaskOutcome outcome) mutable {
+                        m_resultWriter->Submit(std::move(outcome), std::move(done));
+                    });
                 },
                 [this, jobId](TaskOutcome outcome) {
                     if (outcome.Code() == ExecutionCode::kTimeout || outcome.Code() == ExecutionCode::kCancelled ||
@@ -285,10 +279,10 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared)
     }
     return {JobStartCode::kInternalError, "无法生成唯一 Job 标识", {}, std::chrono::milliseconds::zero()};
 }
-void JobService::Dispatch(const std::string& jobId, ExecutionCall invocation, JobTimePoint deadline, TaskDone done)
+void JobService::Dispatch(const std::string& jobId, payload::Payload input, TaskDone done)
 {
     m_coordinator.ExecuteRoot(
-        jobId, std::move(invocation), deadline,
+        jobId, std::move(input),
         [registry = &m_jobRegistry, jobId](PayloadEncoding encoding, std::size_t bytes, std::string_view digest) {
             return registry->ReceiveResult(jobId, encoding, bytes, digest);
         },

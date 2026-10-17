@@ -18,6 +18,7 @@
 #include "node/NodeTypes.h"
 
 namespace dcp {
+struct TaskStreamChildRequest;
 class NodeService;
 
 class TaskCoordinator final
@@ -33,7 +34,7 @@ public:
         Task(const Task&) = delete;
         Task& operator=(const Task&) = delete;
         const NodeDispatchTarget& Target() const noexcept;
-        const execution_contract::ExecutionAuthorization& Metadata() const noexcept;
+        const execution_contract::ExecutionAssignment& Metadata() const noexcept;
         TaskTimePoint Deadline() const noexcept;
         /** @brief 领取一次转发权；已完成或重复领取返回 false。 */
         bool Begin();
@@ -50,9 +51,7 @@ public:
      * 已交付子结果的执行/通信尾部尚占信用时，元数据准备受原期限与父取消约束等待归还。
      * 等待不接纳任务、不接收正文或重试执行；普通运行中容量不足仍直接拒绝。
      */
-    std::variant<std::shared_ptr<Task>, TaskReport> PrepareChildTask(
-        execution_contract::ChildCallMetadata metadata, TaskTimePoint deadline
-    );
+    std::variant<std::shared_ptr<Task>, TaskReport> PrepareChildTask(dcp::TaskStreamChildRequest metadata);
     /** @brief 借用节点目录及执行端口至实际排空；不保管或发布任务正文。 */
     TaskCoordinator(
         std::string controlInstanceId, NodeService& nodes, TaskExecutionPort execution,
@@ -92,21 +91,18 @@ public:
     bool WaitDrainedUntil(TaskTimePoint deadline);
     /** @brief 执行节点只确认控制已绑定的精确 taskId/合同/关联和预算，不复制业务输入。 */
     std::optional<execution_contract::ExecutionOutcome> ConfirmTaskBinding(
-        execution_contract::ExecutionAuthorization& metadata
+        const execution_contract::ExecutionAssignment& metadata, TaskTimePoint& deadline
     ) const;
     /** @brief 绑定根 taskId 后发布完整任务；成功结果直接写入调用方已预留的接收端口。 */
     void ExecuteRoot(
-        const std::string& jobId, execution_contract::ExecutionCall invocation, TaskTimePoint deadline,
-        TaskPayloadReceiverFactory receiveResult, TaskDone done
+        const std::string& jobId, payload::Payload input, TaskPayloadReceiverFactory receiveResult, TaskDone done
     );
     void Close();
 
 private:
     using Completion = std::variant<TaskDone, TaskReportDone>;
     struct Impl;
-    void PrepareChildTaskRecord(
-        const std::shared_ptr<Task>& task, execution_contract::ChildCallMetadata metadata, TaskTimePoint deadline
-    );
+    void PrepareChildTaskRecord(const std::shared_ptr<Task>& task, dcp::TaskStreamChildRequest metadata);
     std::shared_ptr<Impl> m_impl;
 };
 

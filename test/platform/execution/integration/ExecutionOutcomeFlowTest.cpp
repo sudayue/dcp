@@ -158,8 +158,8 @@ protected:
         runtime.admission = admission;
         runtime.shutdown = m_plugin.shutdown;
         runtime.files = files;
-        runtime.authorize = [client = m_plugin.lifecycle](auto& metadata) {
-            return client->ClaimExecution(metadata, metadata.binding.nodeInstanceId);
+        runtime.authorize = [client = m_plugin.lifecycle](const auto& metadata, auto& deadline) {
+            return client->ClaimExecution(metadata, deadline);
         };
         m_plugin.runtime = std::make_unique<plugin::PluginRuntime>(
             std::make_unique<plugin::ComputeRuntime>(

@@ -18,11 +18,11 @@
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
 #include "node/NodeService.h"
+#include "transport/TaskExecution.h"
 
 namespace dcp {
 namespace {
 
-using execution_contract::BoundExecution;
 using execution_contract::ExecutionCode;
 using execution_contract::ExecutionOutcome;
 
@@ -85,16 +85,10 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
     {
         struct Binding
         {
-            Binding(
-                NodeDispatchTarget selected, std::string request, PayloadEncoding encoding, std::size_t bytes,
-                std::size_t resultSize, TaskTimePoint expiry
-            )
+            Binding(NodeDispatchTarget selected, std::size_t bytes, std::size_t resultSize)
                 : target(std::move(selected))
-                , requestId(std::move(request))
-                , inputEncoding(encoding)
                 , inputSize(bytes)
                 , maxResultSize(resultSize)
-                , deadline(expiry)
             {
             }
             void RetainCall(
@@ -157,11 +151,8 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
             }
 
             NodeDispatchTarget target;
-            std::string requestId;
-            PayloadEncoding inputEncoding;
             std::size_t inputSize;
             std::size_t maxResultSize;
-            TaskTimePoint deadline;
             std::string taskId;
 
         private:
@@ -177,7 +168,7 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
         };
         std::string rootTaskId;
         platform::TaskTree tree;
-        TaskTimePoint deadline;
+        const RootSelection selected;
         std::unordered_map<std::string, Binding> destinations;
         std::size_t activeCalls = 0;
         bool finished = false;
@@ -185,10 +176,14 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
         Root(const std::string& id, const PreparedRootCall& prepared)
             : rootTaskId(id)
             , tree(
-                  id, prepared.invocation.target, {prepared.selected.operation.name, prepared.selected.operation.kind},
-                  prepared.selected.releases, prepared.deadline
+                  {id,
+                   prepared.requestId,
+                   prepared.selected.selection.release,
+                   {prepared.selected.operation.name, prepared.selected.operation.kind},
+                   prepared.deadline},
+                  prepared.selected.releases
               )
-            , deadline(prepared.deadline)
+            , selected(prepared.selected)
         {
         }
 
@@ -205,7 +200,7 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
             if (bound == destinations.end()) {
                 return ExecutionOutcome::Failed(ExecutionCode::kInternal, "父任务缺少已绑定目的地");
             }
-            if (now >= bound->second.deadline) {
+            if (now >= tree.Find(caller)->deadline) {
                 return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "父任务的较短期限已到");
             }
             return std::nullopt;
@@ -231,7 +226,7 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
         retiredExitOrder.resize(options.maxTaskRecords);
     }
 
-    void ExecuteBound(const std::shared_ptr<Call>& call, BoundExecution invocation, TaskTimePoint deadline);
+    void ExecuteBound(const std::shared_ptr<Call>& call, payload::Payload input);
 
     std::shared_ptr<Root> ActiveRoot(const std::string& taskId) const
     {
@@ -294,8 +289,8 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
     // 调用方持有账本锁并完成各自准入；子任务身份来自已接纳结果，缺失时绑定根任务。
     // taskId、预留和计数作为同一次接管安装，之后由 Call 的真实尾部与退出报告共同归还。
     void BindCall(
-        const std::shared_ptr<Call>& call, const execution_contract::CallMetadata& metadata,
-        const PluginOperation& operation, TaskTimePoint deadline, const platform::ChildTaskAdmission* child = nullptr
+        const std::shared_ptr<Call>& call, const TaskStreamRequest& request, const PluginOperation& operation,
+        const platform::ChildTaskAdmission* child = nullptr
     );
 
     std::string controlInstanceId;
@@ -325,7 +320,7 @@ struct TaskCoordinator::Call
     std::mutex mutex;
     Completion done;
     TaskPayloadReceiverFactory receiveResult;
-    execution_contract::ExecutionAuthorization boundMetadata;
+    execution_contract::ExecutionAssignment boundMetadata;
     TaskTimePoint deadline;
     // 完成函数可以移出自己的捕获；副本在接管前建立，独立覆盖真实传输尾部。
     Completion completionLifetime;
@@ -450,27 +445,21 @@ struct TaskCoordinator::Call
     }
 };
 
-void TaskCoordinator::Impl::ExecuteBound(
-    const std::shared_ptr<Call>& call, BoundExecution invocation, TaskTimePoint deadline
-)
+void TaskCoordinator::Impl::ExecuteBound(const std::shared_ptr<Call>& call, payload::Payload input)
 {
-    if (invocation.binding.taskId.empty()) {
-        call->Fail(ExecutionOutcome::Rejected(ExecutionCode::kInternal, "任务派发缺少已绑定身份"));
-        return;
-    }
-    // 目的地拥有副本和闭包在交付前建立；交付后异常只能保留未知执行，不能伪造未启动证明。
     auto target = call->target;
     if (!call->MarkForwarded()) {
         return;
     }
-    execution(std::move(target), std::move(invocation), deadline, call->receiveResult, [call](TaskOutcome result) {
+    BoundExecution executionInput{call->boundMetadata, std::move(input), call->deadline};
+    execution(std::move(target), std::move(executionInput), call->receiveResult, [call](TaskOutcome result) {
         call->Complete(std::move(result));
     });
 }
 
 void TaskCoordinator::Impl::BindCall(
-    const std::shared_ptr<Call>& call, const execution_contract::CallMetadata& metadata,
-    const PluginOperation& operation, TaskTimePoint deadline, const platform::ChildTaskAdmission* child
+    const std::shared_ptr<Call>& call, const TaskStreamRequest& request, const PluginOperation& operation,
+    const platform::ChildTaskAdmission* child
 )
 {
     auto& root = *call->root;
@@ -485,9 +474,7 @@ void TaskCoordinator::Impl::BindCall(
         throw std::runtime_error("选择的发布和操作与已准入任务不符");
     }
     call->taskId = taskId;
-    Root::Binding binding{
-        target, metadata.requestId, operation.inputEncoding, metadata.inputSize, metadata.maxResultSize, deadline
-    };
+    Root::Binding binding{target, request.inputSize.value(), request.maxResultSize};
     binding.taskId = call->taskId;
     binding.RetainCall(call, call->reservation, operation.kind == PluginOperationKind::kCompute);
     const auto [installed, inserted] = root.destinations.emplace(call->taskId, std::move(binding));
@@ -505,6 +492,14 @@ void TaskCoordinator::Impl::BindCall(
     if (operation.kind == PluginOperationKind::kCompute) {
         ++computeInvocations;
     }
+    call->deadline = task->deadline;
+    call->boundMetadata = {
+        {task->release, operation.name},
+        {taskId, root.rootTaskId, controlInstanceId, target.nodeInstanceId, target.pluginInstanceId},
+        task->requestId,
+        request.inputSize.value(),
+        request.maxResultSize
+    };
     ++root.activeCalls;
     call->ownsCall = true;
 }
@@ -523,22 +518,19 @@ TaskCoordinator::~TaskCoordinator() = default;
 
 std::optional<ExecutionOutcome> TaskCoordinator::AdmitRoot(const std::string& jobId, const PreparedRootCall& prepared)
 {
-    const auto& invocation = prepared.invocation;
     const auto& frozen = *prepared.selected.releases;
-    const auto release = frozen.find(invocation.target.pluginId);
-    if (release == frozen.end() || release->second != invocation.target) {
+    const auto release = frozen.find(prepared.selected.selection.release.pluginId);
+    if (release == frozen.end() || release->second != prepared.selected.selection.release) {
         return ExecutionOutcome::Rejected(ExecutionCode::kNotFound, "根调用不属于准备时冻结的最高在线发布");
     }
-    const auto selection = dcp::PluginSelection{invocation.target, invocation.request.operation};
+    const auto selection =
+        dcp::PluginSelection{prepared.selected.selection.release, prepared.selected.selection.operation};
     // Job 预留与任务树冻结之间目录可能变化，仍通过精确索引复核，不复制全目录。
     const auto admission =
-        m_impl->nodes.CheckAdmission(selection, invocation.request.inputData.size(), invocation.maxResultSize);
+        m_impl->nodes.CheckAdmission(selection, prepared.inputData.size(), prepared.selected.maxResultSize);
     const auto* operation = std::get_if<PluginOperation>(&admission);
     if (!operation || !(*operation == prepared.selected.operation)) {
         return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "根任务容量或已预留的输出合同发生变化");
-    }
-    if (invocation.request.inputEncoding != operation->inputEncoding) {
-        return ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "根输入编码与冻结操作不一致");
     }
     if (operation->visibility != PluginOperationVisibility::kPublic) {
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "根任务只允许公开操作且不能携带作用域");
@@ -825,7 +817,8 @@ bool TaskCoordinator::CancelChild(
     return true;
 }
 
-std::optional<ExecutionOutcome> TaskCoordinator::ConfirmTaskBinding(execution_contract::ExecutionAuthorization& metadata
+std::optional<ExecutionOutcome> TaskCoordinator::ConfirmTaskBinding(
+    const execution_contract::ExecutionAssignment& metadata, TaskTimePoint& deadline
 ) const
 {
     if (metadata.binding.taskId.empty()) {
@@ -849,47 +842,43 @@ std::optional<ExecutionOutcome> TaskCoordinator::ConfirmTaskBinding(execution_co
         return ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "执行目的地没有绑定");
     }
     const auto& binding = bound->second;
-    const auto remaining =
-        std::chrono::duration_cast<std::chrono::milliseconds>(binding.deadline - TaskTimePoint::clock::now());
+    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+        root.tree.Find(taskId)->deadline - TaskTimePoint::clock::now()
+    );
     if (remaining.count() <= 0) {
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "该任务的绑定期限已到");
     }
-    const auto selection = metadata.selection;
-    if (binding.requestId != metadata.requestId || binding.inputEncoding != metadata.inputEncoding ||
-        metadata.inputSize != binding.inputSize || metadata.maxResultSize > binding.maxResultSize ||
-        metadata.binding.rootTaskId != root.rootTaskId ||
+    if (root.tree.Find(taskId)->requestId != metadata.requestId || metadata.inputSize != binding.inputSize ||
+        metadata.maxResultSize != binding.maxResultSize || metadata.binding.rootTaskId != root.rootTaskId ||
         metadata.binding.nodeInstanceId != binding.target.nodeInstanceId ||
-        (!metadata.requesterInstanceId.empty() && metadata.requesterInstanceId != binding.target.nodeInstanceId) ||
         metadata.binding.pluginInstanceId != binding.target.pluginInstanceId ||
         !m_impl->nodes.IsCurrent({binding.target.endpoint, binding.target.nodeInstanceId})) {
         return ExecutionOutcome::Failed(
             ExecutionCode::kInstanceMismatch, "执行关联、输入长度、预算或节点代次与控制绑定不符"
         );
     }
-    metadata.remainingTimeout = std::min(metadata.remainingTimeout, static_cast<std::uint64_t>(remaining.count()));
+    deadline = std::min(deadline, root.tree.Find(taskId)->deadline);
     return std::nullopt;
 }
 
 void TaskCoordinator::ExecuteRoot(
-    const std::string& jobId, execution_contract::ExecutionCall invocation, TaskTimePoint deadline,
-    TaskPayloadReceiverFactory receiveResult, TaskDone done
+    const std::string& jobId, payload::Payload input, TaskPayloadReceiverFactory receiveResult, TaskDone done
 )
 {
     std::shared_ptr<Call> call;
     std::optional<ExecutionOutcome> capacityFailure;
     try {
-        if (jobId.empty()) {
-            DeliverRoot(
-                std::move(done), ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "根任务缺少控制准入")
-            );
-            return;
-        }
         call = std::make_shared<Call>(m_impl, done);
         call->receiveResult = std::move(receiveResult);
-        auto reserved = m_impl->nodes.ReserveNode(
-            dcp::PluginSelection{invocation.target, invocation.request.operation}, invocation.request.inputData.size(),
-            invocation.maxResultSize
-        );
+        {
+            std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
+            call->root = m_impl->ActiveRoot(jobId);
+            if (m_impl->closed || !call->root) {
+                throw std::runtime_error("根任务已关闭或没有控制准入");
+            }
+        }
+        const auto& selected = call->root->selected;
+        auto reserved = m_impl->nodes.ReserveNode(selected.selection, input.ByteSize(), selected.maxResultSize);
         if (const auto* failure = std::get_if<ReserveFailure>(&reserved)) {
             call->Fail(ExecutionOutcome::Rejected(
                 *failure == ReserveFailure::kNotFound ? ExecutionCode::kNotFound : ExecutionCode::kUnavailable,
@@ -899,49 +888,29 @@ void TaskCoordinator::ExecuteRoot(
         }
         call->reservation = std::make_shared<NodeReservation>(std::get<NodeReservation>(std::move(reserved)));
         call->target = call->reservation->Target();
-        const auto& id = jobId;
-        const auto* operation = FindPluginOperation(call->target.descriptor.operations, invocation.request.operation);
-        if (!operation ||
-            !call->target.descriptor.Matches(dcp::PluginSelection{invocation.target, invocation.request.operation}) ||
-            invocation.request.inputEncoding != operation->inputEncoding) {
-            call->Fail(ExecutionOutcome::Rejected(ExecutionCode::kNotFound, "根任务派发合同不符"));
-            return;
-        }
         {
             std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
-            const auto root = m_impl->roots.find(id);
-            if (root == m_impl->roots.end() || m_impl->closed || deadline <= TaskTimePoint::clock::now()) {
-                throw std::runtime_error("根任务已关闭或期限已到");
+            const auto rootTask = call->root->tree.Find(jobId);
+            if (m_impl->closed || rootTask == call->root->tree.End() || rootTask->callsClosed ||
+                rootTask->deadline <= TaskTimePoint::clock::now()) {
+                throw std::runtime_error("根任务在预留期间关闭或期限已到");
             }
-            call->root = root->second;
-            if (operation->kind == PluginOperationKind::kCompute &&
+            if (selected.operation.kind == PluginOperationKind::kCompute &&
                 m_impl->computeInvocations >= m_impl->options.maxComputeInvocations) {
-                capacityFailure = ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "控制端Compute信用已满");
+                capacityFailure = ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "控制端 Compute 信用已满");
             } else {
-                deadline = std::min(deadline, call->root->deadline);
-                m_impl->BindCall(
-                    call,
-                    {dcp::PluginSelection{invocation.target, invocation.request.operation},
-                     invocation.request.requestId, invocation.request.inputData.size(), invocation.remainingTimeout,
-                     invocation.maxResultSize, invocation.request.inputEncoding},
-                    *operation, deadline
-                );
+                const TaskStreamRequest request{
+                    rootTask->requestId, input.ByteSize(), std::max<std::size_t>(1, input.ByteSize()),
+                    selected.maxResultSize, rootTask->deadline
+                };
+                m_impl->BindCall(call, request, selected.operation);
             }
         }
         if (capacityFailure) {
             call->Fail(std::move(*capacityFailure));
             return;
         }
-        BoundExecution execution{
-            std::move(invocation.target),
-            std::move(invocation.request),
-            invocation.remainingTimeout,
-            invocation.maxResultSize,
-            {call->taskId, call->root->rootTaskId, m_impl->controlInstanceId, call->target.nodeInstanceId,
-             call->target.pluginInstanceId},
-            {}
-        };
-        m_impl->ExecuteBound(call, std::move(execution), deadline);
+        m_impl->ExecuteBound(call, std::move(input));
     } catch (const std::exception& error) {
         auto failure = ExecutionOutcome::Failed(
             ExecutionCode::kInternal, "根任务绑定或派发异常：" + std::string(error.what()), {}, std::nullopt,
@@ -964,7 +933,7 @@ const NodeDispatchTarget& TaskCoordinator::Task::Target() const noexcept
 {
     return m_call->target;
 }
-const execution_contract::ExecutionAuthorization& TaskCoordinator::Task::Metadata() const noexcept
+const execution_contract::ExecutionAssignment& TaskCoordinator::Task::Metadata() const noexcept
 {
     return m_call->boundMetadata;
 }
@@ -993,18 +962,16 @@ void TaskCoordinator::Task::ObserveReturned()
         call->owner->condition.notify_all();
     }
 }
-void TaskCoordinator::PrepareChildTaskRecord(
-    const std::shared_ptr<Task>& task, execution_contract::ChildCallMetadata metadata, TaskTimePoint deadline
-)
+void TaskCoordinator::PrepareChildTaskRecord(const std::shared_ptr<Task>& task, dcp::TaskStreamChildRequest metadata)
 {
     const auto& call = task->m_call;
+    auto deadline = metadata.request.deadline;
     try {
-        if (!metadata.expectedControlInstanceId.empty() &&
-            metadata.expectedControlInstanceId != m_impl->controlInstanceId) {
+        if (!metadata.controlInstanceId.empty() && metadata.controlInstanceId != m_impl->controlInstanceId) {
             call->Fail(ExecutionOutcome::Rejected(ExecutionCode::kInstanceMismatch, "父任务所属控制代次已失效"));
             return;
         }
-        const auto& callerTaskId = metadata.callerTaskId;
+        const auto& callerTaskId = metadata.caller.taskId;
         if (callerTaskId.empty()) {
             call->Fail(ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "子调用必须只携带父作用域"));
             return;
@@ -1012,7 +979,7 @@ void TaskCoordinator::PrepareChildTaskRecord(
         const auto caller = callerTaskId;
         std::shared_ptr<Impl::Root> root;
         NodeDispatchTarget parentTarget;
-        execution_contract::CallMetadata selected;
+        PluginSelection selected;
         std::optional<ExecutionOutcome> parentFailure;
         {
             std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
@@ -1023,7 +990,7 @@ void TaskCoordinator::PrepareChildTaskRecord(
             const auto now = TaskTimePoint::clock::now();
             parentFailure = root->ValidateParentDestination(caller, now);
             if (!parentFailure) {
-                if (const auto failure = root->tree.ValidateChildCall(caller, metadata.call.requestId, now)) {
+                if (const auto failure = root->tree.ValidateChildCall(caller, metadata.request.requestId, now)) {
                     parentFailure = AdmissionFailure(*failure);
                 }
             }
@@ -1035,24 +1002,18 @@ void TaskCoordinator::PrepareChildTaskRecord(
             if (!parentFailure) {
                 const auto& parent = root->destinations.at(caller);
                 parentTarget = parent.target;
-                const auto* frozen = root->tree.FrozenRelease(metadata.call.operation.pluginId);
+                const auto* frozen = root->tree.FrozenRelease(metadata.operation.pluginId);
                 if (!frozen) {
                     parentFailure = ExecutionOutcome::Rejected(ExecutionCode::kNotFound, "目标不在根接纳的冻结发布中");
                 } else {
-                    selected = {
-                        {*frozen, metadata.call.operation.operation},
-                        metadata.call.requestId,
-                        metadata.call.inputSize,
-                        metadata.call.remainingTimeout,
-                        metadata.call.maxResultSize
-                    };
+                    selected = {*frozen, metadata.operation.operation};
                 }
-                if (!metadata.requesterInstanceId.empty() &&
-                    (metadata.requesterInstanceId != parentTarget.nodeInstanceId ||
-                     metadata.callerPluginInstanceId != parentTarget.pluginInstanceId)) {
+                if (metadata.caller.nodeInstanceId != parentTarget.nodeInstanceId ||
+                    metadata.caller.pluginInstanceId != parentTarget.pluginInstanceId) {
                     parentFailure = ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "父调用实例与绑定不符");
                 }
-                deadline = std::min(deadline, parent.deadline);
+                deadline = std::min(deadline, root->tree.Find(caller)->deadline);
+                metadata.request.maxResultSize = std::min(metadata.request.maxResultSize, parent.maxResultSize);
             }
         }
         if (parentFailure) {
@@ -1064,7 +1025,7 @@ void TaskCoordinator::PrepareChildTaskRecord(
             return;
         }
         auto reserved =
-            m_impl->nodes.ReserveNode(selected.selection, metadata.call.inputSize, metadata.call.maxResultSize);
+            m_impl->nodes.ReserveNode(selected, (*metadata.request.inputSize), metadata.request.maxResultSize);
         if (auto* failure = std::get_if<ReserveFailure>(&reserved)) {
             call->Fail(ExecutionOutcome::Rejected(
                 *failure == ReserveFailure::kNotFound ? ExecutionCode::kNotFound : ExecutionCode::kUnavailable,
@@ -1076,14 +1037,14 @@ void TaskCoordinator::PrepareChildTaskRecord(
         call->reservation = std::make_shared<NodeReservation>(std::get<NodeReservation>(std::move(reserved)));
         const auto& selectedReservation = *call->reservation;
         call->target = selectedReservation.Target();
-        const auto& operation = *FindPluginOperation(call->target.descriptor.operations, selected.selection.operation);
+        const auto& operation = *FindPluginOperation(call->target.descriptor.operations, selected.operation);
         if (operation.visibility == PluginOperationVisibility::kInternal &&
-            parentTarget.descriptor.release.pluginId != selected.selection.release.pluginId) {
+            parentTarget.descriptor.release.pluginId != selected.release.pluginId) {
             const auto allowed =
                 std::any_of(m_impl->dependencies.begin(), m_impl->dependencies.end(), [&](const auto& policy) {
                     return policy.root == parentTarget.descriptor.release.pluginId &&
                            std::any_of(policy.dependencies.begin(), policy.dependencies.end(), [&](const auto& id) {
-                               return id == selected.selection.release.pluginId;
+                               return id == selected.release.pluginId;
                            });
                 });
             if (!allowed) {
@@ -1091,11 +1052,6 @@ void TaskCoordinator::PrepareChildTaskRecord(
                 return;
             }
         }
-        if (metadata.call.inputEncoding.has_value() && *metadata.call.inputEncoding != operation.inputEncoding) {
-            call->Fail(ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "子调用输入编码与冻结操作不一致"));
-            return;
-        }
-        selected.inputEncoding = operation.inputEncoding;
         {
             std::unique_lock<bthread::Mutex> lock(m_impl->mutex);
             const bool nativeDelivery = std::holds_alternative<TaskReportDone>(call->done);
@@ -1141,8 +1097,8 @@ void TaskCoordinator::PrepareChildTaskRecord(
                     admitted = root->tree.AdmitChild(
                         {caller,
                          childId,
-                         metadata.call.requestId,
-                         selected.selection.release,
+                         metadata.request.requestId,
+                         selected.release,
                          {operation.name, operation.kind},
                          deadline},
                         TaskTimePoint::clock::now()
@@ -1156,9 +1112,10 @@ void TaskCoordinator::PrepareChildTaskRecord(
                 }
                 const auto& child = std::get<platform::ChildTaskAdmission>(admitted);
                 ++m_impl->taskRecords;
-                deadline = std::min(deadline, root->deadline);
+                deadline = std::min(deadline, root->tree.Find(root->rootTaskId)->deadline);
                 try {
-                    m_impl->BindCall(call, selected, operation, deadline, &child);
+                    metadata.request.deadline = deadline;
+                    m_impl->BindCall(call, metadata.request, operation, &child);
                 } catch (...) {
                     root->tree.DiscardUnboundTask(childId);
                     m_impl->taskRoots.erase(childId);
@@ -1171,18 +1128,7 @@ void TaskCoordinator::PrepareChildTaskRecord(
             call->Fail(std::move(*parentFailure));
             return;
         }
-        call->deadline = deadline;
-        call->boundMetadata = {
-            selected.selection,
-            {call->taskId, call->root->rootTaskId, m_impl->controlInstanceId, call->target.nodeInstanceId,
-             call->target.pluginInstanceId},
-            metadata.call.requestId,
-            metadata.call.remainingTimeout,
-            metadata.call.maxResultSize,
-            metadata.call.inputSize,
-            {},
-            operation.inputEncoding
-        };
+
     } catch (const std::exception& error) {
         call->Fail(ExecutionOutcome::Rejected(
             ExecutionCode::kInvalidArgument, "子调用授权或绑定失败：" + std::string(error.what())
@@ -1190,14 +1136,14 @@ void TaskCoordinator::PrepareChildTaskRecord(
     }
 }
 std::variant<std::shared_ptr<TaskCoordinator::Task>, TaskReport> TaskCoordinator::PrepareChildTask(
-    execution_contract::ChildCallMetadata metadata, TaskTimePoint deadline
+    dcp::TaskStreamChildRequest metadata
 )
 {
     auto rejected = std::make_shared<std::optional<TaskReport>>();
     TaskReportDone completion = [rejected](TaskReport report) { rejected->emplace(std::move(report)); };
     auto call = std::make_shared<Call>(m_impl, completion);
     auto task = std::shared_ptr<Task>(new Task(std::move(call)));
-    PrepareChildTaskRecord(task, std::move(metadata), deadline);
+    PrepareChildTaskRecord(task, std::move(metadata));
     auto& failure = *rejected;
     if (failure) {
         return std::move(*failure);

@@ -74,7 +74,7 @@ PlatformApp、NodeSession、NodeProjection 和 ExecutionControlChannels 直接�
 通信客户端仍在实现侧隔离协议依赖，异步调用通过实际共享状态保持资源至回调结束。
 
 启动/停止串行，失败回滚保留未排空整代，关闭新准入并拒绝重启；停止中保留取消、状态与退出报告接口。
-节点与插件替换按 endpoint+UUID 隔离，重新登记不重放计算。协议为 HTTP v4/RPC v10。
+节点与插件替换按 endpoint+UUID 隔离，重新登记不重放计算。协议为 HTTP v4/RPC v11。
 插件主动登记经字段与完整广告校验后提交实时目录，冻结声明变化拒绝；没有插件反向 Probe。
 内部 WorkerProbe 保留，用于节点管理，其通信期限由代码维护。
 目录平铺不合并构建角色：每个域按实际需要拥有 values、状态和 transport 目标；application 装配所有端口。

@@ -65,6 +65,15 @@ struct ChildTaskRequest
     TaskOperation operation;
     TaskTimePoint deadline;
 };
+/** @brief 根任务建立时已经确定的身份、操作和期限。 */
+struct RootTaskRequest
+{
+    std::string taskId;
+    std::string requestId;
+    PluginRelease release;
+    TaskOperation operation;
+    TaskTimePoint deadline;
+};
 /** @brief 节点保留至整树回收；关闭逻辑调用权限不证明算法和传输已排空。
  * 所有操作由外围同一个锁串行化；迭代器仅在树存活及该同步边界内借用。
  */
@@ -94,10 +103,7 @@ public:
         std::optional<Iterator> m_parent = std::nullopt;
         std::vector<Iterator> m_children;
     };
-    TaskTree(
-        std::string rootTaskId, dcp::PluginRelease rootRelease, TaskOperation rootOperation,
-        std::shared_ptr<const PluginReleaseSnapshot> releases, TaskTimePoint deadline, TaskTreeLimits limits = {}
-    );
+    TaskTree(RootTaskRequest root, std::shared_ptr<const PluginReleaseSnapshot> releases, TaskTreeLimits limits = {});
     TaskTree(const TaskTree&) = delete;
     TaskTree& operator=(const TaskTree&) = delete;
     TaskTree(TaskTree&&) = delete;

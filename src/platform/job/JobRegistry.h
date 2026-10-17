@@ -15,7 +15,7 @@
 #include "JobOptions.h"
 #include "JobResultStore.h"
 #include "JobTable.h"
-#include "contracts/ExecutionCall.h"
+#include "TaskTypes.h"
 #include "contracts/ExecutionState.h"
 #include "transport/TaskExecution.h"
 
@@ -55,10 +55,7 @@ public:
     /** @brief 借用最终文件存储至结果写入和 HTTP 读取尾部排空；不读取远端生产者。 */
     JobRegistry(JobRegistryOptions options, JobResultStore& store);
     /** @brief 接纳前原子预留元数据与输出容量；不解释业务字节，不保留完整输入。 */
-    std::optional<ResultStoreFailure> CreatePendingJob(
-        const std::string& jobId, const execution_contract::ExecutionCall& invocation,
-        const PayloadEncoding& expectedOutputEncoding, JobTimePoint deadline
-    );
+    std::optional<ResultStoreFailure> CreatePendingJob(const std::string& jobId, const PreparedRootCall& prepared);
     bool RemovePendingJob(const std::string& jobId);
     bool MarkRunning(const std::string& jobId);
     bool UpdateProgress(const std::string& jobId, execution_contract::ExecutionProgress progress);

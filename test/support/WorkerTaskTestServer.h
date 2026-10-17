@@ -17,19 +17,19 @@
 #include "ExecutionFixture.h"
 #include "contracts/PluginContract.h"
 #include "infra/identity/Uuid.h"
-#include "node_execution_v10.pb.h"
+#include "node_execution_v11.pb.h"
 #include "support/ExecutionResultTestSupport.h"
 #include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskStream.h"
 
 namespace dcp::test {
-class WorkerTaskTestServer final : public dcp::node::v10::NodeExecutionService
+class WorkerTaskTestServer final : public dcp::node::v11::NodeExecutionService
 {
 public:
     void WorkerProbe(
-        google::protobuf::RpcController*, const node::v10::WorkerProbeRequest*,
-        node::v10::WorkerProbeResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const node::v11::WorkerProbeRequest*,
+        node::v11::WorkerProbeResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -38,15 +38,15 @@ public:
         response->set_capacity(4);
     }
     void PublishTask(
-        google::protobuf::RpcController* raw, const task::v10::BoundTaskHeader* request,
-        task::v10::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const task::v11::TaskAssignment* request,
+        task::v11::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         ++calls;
         auto* controller = static_cast<brpc::Controller*>(raw);
         std::string error;
-        const auto metadata = protocol::v10::ReadStreamAuthorization(*request, 16 * 1024 * 1024, error);
+        const auto metadata = protocol::v11::ReadAssignment(*request, 16 * 1024 * 1024, error);
         if (!metadata) {
             controller->SetFailed(error);
             return;
@@ -67,14 +67,14 @@ public:
         TaskStreamContract contract;
         contract.request.requestId = wrongRequestId ? "other-request" : metadata->requestId;
         contract.selection = metadata->selection;
-        contract.inputEncoding = metadata->inputEncoding;
+        contract.inputEncoding = descriptor.operations.front().inputEncoding;
         contract.outputEncoding = descriptor.operations.front().outputEncoding;
         contract.pluginInstanceId = instanceId;
         contract.request.inputSize = metadata->inputSize;
         contract.request.maxInputSize = descriptor.limits.maxInputSize;
         contract.request.maxResultSize = metadata->maxResultSize;
         contract.request.deadline =
-            std::chrono::steady_clock::now() + std::chrono::milliseconds(metadata->remainingTimeout);
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(request->remaining_timeout());
         const execution_contract::ExecutionReceipt receipt{
             metadata->selection.release, metadata->selection.operation, instanceId
         };
@@ -104,9 +104,9 @@ public:
         const auto session = m_streams->Accept(*controller, std::move(contract), std::move(callbacks));
 
         if (session) {
-            response->set_remaining_timeout(metadata->remainingTimeout);
+            response->set_remaining_timeout(request->remaining_timeout());
         } else {
-            response->mutable_error()->set_code(execution::v10::ExecutionError::UNAVAILABLE);
+            response->mutable_error()->set_code(execution::v11::ExecutionError::UNAVAILABLE);
         }
     }
     bool Start()

@@ -33,6 +33,7 @@ TaskStreamContract SubscriptionContract(const std::string& id, const std::string
     TaskStreamContract context;
     context.request.requestId = id;
     context.selection = {{"test.subscription", "1.0.0", std::string(64, 'a')}, "compute"};
+
     context.inputEncoding = PayloadEncoding::kJson;
     context.outputEncoding = PayloadEncoding::kJson;
     context.pluginInstanceId = instance;
@@ -252,6 +253,7 @@ TEST_F(SubscriptionStreamTest, ReverseSourceTransfersCompleteLargeInputAndResult
 TEST_F(SubscriptionStreamTest, ReverseReceiverRejectsUnspecifiedBoundEncodingBeforeExecution)
 {
     auto consumer = SubscriptionContract(GenerateUuidV4(), m_instance, 2);
+
     consumer.inputEncoding = PayloadEncoding::kUnspecified;
     auto calls = std::make_shared<std::atomic<int>>(0);
     brpc::Controller controller;
@@ -297,7 +299,7 @@ public:
             if (bytes.empty() || bytes.front() != 1) {
                 continue;
             }
-            task::v10::TaskStreamFrame frame;
+            task::v11::TaskStreamFrame frame;
             if (!frame.ParseFromArray(bytes.data() + 1, static_cast<int>(bytes.size() - 1))) {
                 continue;
             }
@@ -305,20 +307,20 @@ public:
                 ++acknowledgements;
             }
             if (frame.has_input_finished() && frame.input_finished()) {
-                task::v10::TaskStreamFrame accepted;
+                task::v11::TaskStreamFrame accepted;
                 accepted.set_input_accepted(true);
                 Write(stream, std::move(accepted));
                 if (m_kind == ResponseKind::kMalformedFailure) {
-                    task::v10::TaskStreamFrame outcome;
+                    task::v11::TaskStreamFrame outcome;
                     outcome.mutable_outcome()->set_request_id(m_context.request.requestId);
                     outcome.mutable_outcome()->mutable_error()->set_code(
-                        execution::v10::ExecutionError::CODE_UNSPECIFIED
+                        execution::v11::ExecutionError::CODE_UNSPECIFIED
                     );
                     outcome.mutable_outcome()->mutable_error()->set_message("模拟非法下游失败报告");
                     Write(stream, std::move(outcome));
                     continue;
                 }
-                task::v10::TaskStreamFrame header;
+                task::v11::TaskStreamFrame header;
                 header.mutable_result()->set_length(2);
                 header.mutable_result()->set_sha256(std::string(64, '0'));
                 Write(stream, std::move(header));
@@ -329,11 +331,11 @@ public:
                 if (brpc::StreamWrite(stream, body) != 0) {
                     ++writeFailures;
                 }
-                task::v10::TaskStreamFrame outcome;
+                task::v11::TaskStreamFrame outcome;
                 const auto receipt = execution_contract::ExecutionReceipt{
                     m_context.selection.release, m_context.selection.operation, m_context.pluginInstanceId
                 };
-                protocol::v10::WriteTaskReport(
+                protocol::v11::WriteTaskReport(
                     m_context.request.requestId, m_context.selection, m_context.outputEncoding,
                     m_context.pluginInstanceId, {TaskDelivered{m_context.outputEncoding, 2, receipt}, "模拟错误摘要"},
                     outcome.mutable_outcome()
@@ -350,7 +352,7 @@ public:
     std::atomic<int> writeFailures{0};
 
 private:
-    void Write(brpc::StreamId stream, task::v10::TaskStreamFrame frame)
+    void Write(brpc::StreamId stream, task::v11::TaskStreamFrame frame)
     {
         const unsigned char controlTag = 1;
         butil::IOBuf packet;

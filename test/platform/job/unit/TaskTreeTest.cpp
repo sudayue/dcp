@@ -27,7 +27,9 @@ std::shared_ptr<const PluginReleaseSnapshot> Snapshot()
 constexpr TaskTimePoint kNow{};
 TEST(TaskTreeTest, FrozenReleaseAndStableNodesSurviveInsertion)
 {
-    TaskTree tree("root", Release(), {"workflow.run", PluginOperationKind::kWorkflow}, Snapshot(), kNow + 1s);
+    TaskTree tree(
+        {"root", "root-request", Release(), {"workflow.run", PluginOperationKind::kWorkflow}, kNow + 1s}, Snapshot()
+    );
     ASSERT_TRUE(tree.BindExecution("root", Destination()));
     const auto root = tree.Find("root");
     ASSERT_NE(root, tree.End());
@@ -69,7 +71,7 @@ TEST(TaskTreeTest, FrozenReleaseAndStableNodesSurviveInsertion)
 TEST(TaskTreeTest, OneBindingAndExactExecutionContract)
 {
     const TaskOperation operation{"workflow.run", PluginOperationKind::kWorkflow};
-    TaskTree tree("root", Release(), operation, Snapshot(), kNow + 1s);
+    TaskTree tree({"root", "root-request", Release(), operation, kNow + 1s}, Snapshot());
     EXPECT_EQ(tree.ValidateCaller("root", kNow), TaskAdmissionFailure::kInvalidCaller);
     EXPECT_FALSE(tree.BindExecution("unknown", Destination()));
     EXPECT_FALSE(tree.BindExecution("root", {"", "node", "plugin"}));
@@ -98,7 +100,10 @@ TEST(TaskTreeTest, OneBindingAndExactExecutionContract)
 
 TEST(TaskTreeTest, DiscardUnboundLeafRestoresCapacityWithoutRemovingBoundTasks)
 {
-    TaskTree tree("root", Release(), {"workflow.run", PluginOperationKind::kWorkflow}, Snapshot(), kNow + 1s, {8, 2});
+    TaskTree tree(
+        {"root", "root-request", Release(), {"workflow.run", PluginOperationKind::kWorkflow}, kNow + 1s}, Snapshot(),
+        {8, 2}
+    );
     ASSERT_TRUE(tree.BindExecution("root", Destination()));
     ASSERT_TRUE(std::holds_alternative<ChildTaskAdmission>(tree.AdmitChild(
         {"root", "pending", "request", Release(), {"compute.run", PluginOperationKind::kCompute}, kNow + 1s}, kNow
@@ -116,7 +121,10 @@ TEST(TaskTreeTest, DiscardUnboundLeafRestoresCapacityWithoutRemovingBoundTasks)
 }
 TEST(TaskTreeTest, FinishedNodesStillCountAndComputeCannotSpawn)
 {
-    TaskTree tree("root", Release(), {"workflow.run", PluginOperationKind::kWorkflow}, Snapshot(), kNow + 1s, {8, 2});
+    TaskTree tree(
+        {"root", "root-request", Release(), {"workflow.run", PluginOperationKind::kWorkflow}, kNow + 1s}, Snapshot(),
+        {8, 2}
+    );
     ASSERT_TRUE(tree.BindExecution("root", Destination()));
     ASSERT_TRUE(std::holds_alternative<ChildTaskAdmission>(tree.AdmitChild(
         {"root", "child", "request", Release(), {"compute.run", PluginOperationKind::kCompute}, kNow + 1s}, kNow
@@ -136,7 +144,8 @@ TEST(TaskTreeTest, FinishedNodesStillCountAndComputeCannotSpawn)
 TEST(TaskTreeTest, DeadlineDepthDuplicateAndCloseDoNotPartiallyAdmit)
 {
     TaskTree tree(
-        "root", Release(), {"workflow.run", PluginOperationKind::kWorkflow}, Snapshot(), kNow + 1s, {1, 1024}
+        {"root", "root-request", Release(), {"workflow.run", PluginOperationKind::kWorkflow}, kNow + 1s}, Snapshot(),
+        {1, 1024}
     );
     ASSERT_TRUE(tree.BindExecution("root", Destination()));
     ASSERT_TRUE(std::holds_alternative<ChildTaskAdmission>(tree.AdmitChild(
@@ -166,7 +175,9 @@ TEST(TaskTreeTest, DeadlineDepthDuplicateAndCloseDoNotPartiallyAdmit)
 }
 TEST(TaskTreeTest, CancellationTraversesOnlyMatchingSubtreesAndPreventsLaterAdmission)
 {
-    TaskTree tree("root", Release(), {"workflow.run", PluginOperationKind::kWorkflow}, Snapshot(), kNow + 1s);
+    TaskTree tree(
+        {"root", "root-request", Release(), {"workflow.run", PluginOperationKind::kWorkflow}, kNow + 1s}, Snapshot()
+    );
     ASSERT_TRUE(tree.BindExecution("root", Destination()));
     for (const auto& id : {"branch", "sibling"}) {
         ASSERT_TRUE(std::holds_alternative<ChildTaskAdmission>(tree.AdmitChild(
@@ -204,7 +215,9 @@ TEST(TaskTreeTest, EntireTreeSharesTheRootReleaseSnapshot)
     childRelease.packageDigest.assign(64, 'b');
     releases->emplace(childRelease.pluginId, childRelease);
     const std::shared_ptr<const PluginReleaseSnapshot> snapshot = releases;
-    TaskTree tree("root", Release(), {"workflow.run", PluginOperationKind::kWorkflow}, snapshot, kNow + 1s);
+    TaskTree tree(
+        {"root", "root-request", Release(), {"workflow.run", PluginOperationKind::kWorkflow}, kNow + 1s}, snapshot
+    );
     ASSERT_TRUE(tree.BindExecution("root", Destination()));
     const auto admitted = tree.AdmitChild(
         {"root", "child", "request", childRelease, {"workflow.run", PluginOperationKind::kWorkflow}, kNow + 1s}, kNow
@@ -235,7 +248,9 @@ TEST(TaskTreeTest, EntireTreeSharesTheRootReleaseSnapshot)
 }
 TEST(TaskTreeTest, InvalidRequestIdsCannotOccupyCancellationCapacityOrAdmitChildren)
 {
-    TaskTree tree("root", Release(), {"workflow.run", PluginOperationKind::kWorkflow}, Snapshot(), kNow + 1s);
+    TaskTree tree(
+        {"root", "root-request", Release(), {"workflow.run", PluginOperationKind::kWorkflow}, kNow + 1s}, Snapshot()
+    );
     ASSERT_TRUE(tree.BindExecution("root", Destination()));
     const std::vector<std::string> invalidIds{
         "", std::string(129, 'a'), "has space", "line\nbreak", std::string("a\0b", 3), "非ASCII"

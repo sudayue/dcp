@@ -139,13 +139,13 @@ class TargetDependenciesTest(unittest.TestCase):
                     self.assertTrue(errors)
         for source in ("src/transport/TaskInvocationClient.cpp", "src/transport/TaskStream.cpp",
                        "src/plugins/framework/execution/PluginRuntimeRpc.cpp"):
-            for header in ("node_control_v10.pb.h", "node_execution_v10.pb.h", "task_control_v10.pb.h", "http_gateway.pb.h"):
+            for header in ("node_control_v11.pb.h", "node_execution_v11.pb.h", "task_control_v11.pb.h", "http_gateway.pb.h"):
                 with self.subTest(source=source, header=header):
                     self.assertTrue(CHECKER.layer_source_errors(ROOT / source, f'#include "{header}"'))
         self.assertEqual([], CHECKER.check_graph(graph_with_edges([
             ("dcp_execution_client", "dcp_protocol_task_execution"),
             ("dcp_plugin_rpc", "dcp_protocol_task_execution"),
-            ("dcp_platform_node_transport", "dcp_protocol_task_control_v10")
+            ("dcp_platform_node_transport", "dcp_protocol_task_control_v11")
         ])))
 
     def test_http_service_registration_proto_stays_private_to_platform_api(self):

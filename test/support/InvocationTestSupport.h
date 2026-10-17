@@ -1,82 +1,64 @@
-/** @brief 测试重复发送使用独立输入副本，不复制消费权或生产完成责任。 */
+/** @brief 新任务值与独立载荷副本的测试构造；所有执行仍走正式接纳入口。 */
 #ifndef DCP_TEST_SUPPORT_INVOCATION_TEST_SUPPORT_H
 #define DCP_TEST_SUPPORT_INVOCATION_TEST_SUPPORT_H
+#include <stdexcept>
 
-#include <type_traits>
-
-#include "contracts/ExecutionCall.h"
-
+#include "transport/TaskExecution.h"
+#include "transport/TaskStream.h"
 namespace dcp::test {
-template <typename TInvocation>
-TInvocation CloneInvocation(const TInvocation& value)
+inline std::string PayloadBytes(const payload::Payload& input)
 {
-    TInvocation clone;
-    clone.target = value.target;
-    clone.request = {
-        value.request.requestId, value.request.operation, value.request.inputEncoding, value.request.inputData
-    };
-    clone.remainingTimeout = value.remainingTimeout;
-    clone.maxResultSize = value.maxResultSize;
-    if constexpr (std::is_same_v<TInvocation, execution_contract::BoundExecution>) {
-        clone.binding = value.binding;
-        clone.requesterInstanceId = value.requesterInstanceId;
+    std::string bytes(input.ByteSize(), '\0');
+    std::size_t read = 0;
+    std::string error;
+    if (!input.Read(0, bytes.data(), bytes.size(), read, error) || read != bytes.size()) {
+        throw std::runtime_error("测试读取载荷失败：" + error);
     }
-    return clone;
+    return bytes;
+}
+inline BoundExecution CloneInvocation(const BoundExecution& value)
+{
+    return {value.assignment, payload::Payload(PayloadBytes(value.input)), value.deadline};
 }
 inline execution_contract::ExecutionRequest CloneRequest(const execution_contract::ExecutionRequest& value)
 {
-    return {value.requestId, value.operation, value.inputEncoding, value.inputData};
-}
-template <typename TInvocation>
-execution_contract::ExecutionCall Call(TInvocation value)
-{
-    return {std::move(value.target), std::move(value.request), value.remainingTimeout, value.maxResultSize};
+    return {value.requestId, value.operation, value.inputData};
 }
 struct ChildInput
 {
-    execution_contract::ChildCallMetadata metadata;
-    execution_contract::ExecutionRequest request;
+    TaskStreamChildRequest metadata;
+    payload::Payload input;
 };
-template <typename TInvocation>
-ChildInput Child(TInvocation value)
+inline ChildInput Child(BoundExecution value)
 {
     ChildInput child;
-    child.metadata.call = {
-        {value.target.pluginId, value.request.operation},
-        value.request.requestId,
-        value.request.inputData.size(),
-        value.remainingTimeout,
-        value.maxResultSize,
-        value.request.inputEncoding
+    child.metadata.operation = {value.assignment.selection.release.pluginId, value.assignment.selection.operation};
+    child.metadata.request = {
+        value.assignment.requestId, value.input.ByteSize(), std::max<std::size_t>(1, value.input.ByteSize()),
+        value.assignment.maxResultSize, value.deadline
     };
-    child.request = std::move(value.request);
-    if constexpr (std::is_same_v<TInvocation, execution_contract::BoundExecution>) {
-        child.metadata.callerTaskId = value.binding.taskId;
-        child.metadata.expectedNodeInstanceId = value.binding.nodeInstanceId;
-        child.metadata.expectedControlInstanceId = value.binding.controlInstanceId;
-        child.metadata.callerPluginInstanceId = value.binding.pluginInstanceId;
-        child.metadata.requesterInstanceId = value.requesterInstanceId;
-    }
+    child.metadata.caller = {
+        value.assignment.binding.taskId, value.assignment.binding.pluginInstanceId,
+        value.assignment.binding.nodeInstanceId
+    };
+    child.metadata.controlInstanceId = value.assignment.binding.controlInstanceId;
+    child.input = std::move(value.input);
     return child;
 }
-inline execution_contract::ExecutionAuthorization Authorization(const execution_contract::BoundExecution& value)
+inline execution_contract::ExecutionAssignment Assignment(const BoundExecution& value)
 {
-    return {
-        dcp::PluginSelection{value.target, value.request.operation},
-        value.binding,
-        value.request.requestId,
-        value.remainingTimeout,
-        value.maxResultSize,
-        value.request.inputData.size(),
-        value.requesterInstanceId,
-        value.request.inputEncoding
-    };
+    return value.assignment;
 }
 template <typename TService>
-auto ConfirmBinding(TService& service, execution_contract::ExecutionAuthorization& metadata, std::size_t inputSize)
+auto ConfirmBinding(TService& service, execution_contract::ExecutionAssignment& metadata, std::size_t inputSize)
 {
     metadata.inputSize = inputSize;
-    return service.ConfirmTaskBinding(metadata);
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+    return service.ConfirmTaskBinding(metadata, deadline);
+}
+inline execution_contract::ExecutionRequest AlgorithmRequest(BoundExecution value)
+{
+    return {value.assignment.requestId, value.assignment.selection.operation, PayloadBytes(value.input)};
 }
 }  // namespace dcp::test
 #endif

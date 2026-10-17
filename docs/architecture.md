@@ -2,7 +2,7 @@
 
 ## 当前实现与验收边界
 
-当前生产设计为 DCP 1.6.1：HTTP v4、平台/插件 RPC v10，以及 Bellhop 已准备断面 BTL1 v1。
+当前生产设计为 DCP 1.6.1：HTTP v4、平台/插件 RPC v11，以及 Bellhop 已准备断面 BTL1 v1。
 具体插件 `dcp_plugin_acoustic` 只公开 `calculate`（Compute/Public，JSON → Binary）。
 原完整 plan+task/业务 protobuf v2 链退出生产；历史科学参考保留在测试树。
 环境准备、观测修正、来源回退和最终业务合成仍由原 CalTL/Scjs 负责。
@@ -47,12 +47,12 @@ combined 直接调用本机任务发布入口；分离控制角色通过正式 P
 组合根直接装配 Job、节点目录、插件目录、NodeExecutionService 和 RPC/HTTP 适配器，
 不链接 MasterApp、WorkerApp 或 StandaloneApp。combined 的根任务通过本地 NodeExecutionService
 发布；分离角色通过节点 PublishTask RPC 发布。两种形式共用绑定、投递及退出机制，启动回滚和重启实例身份有集成测试。
-当前入口采用 HTTP v4/RPC v10 Compute/Workflow 合同，旧 HTTP 路由返回 404；全量安装与独立看门狗统一管理三个程序。
+当前入口采用 HTTP v4/RPC v11 Compute/Workflow 合同，旧 HTTP 路由返回 404；全量安装与独立看门狗统一管理三个程序。
 
 正式组件按 application/job/node/execution/api/projection 组织；业务域的值规则、有状态服务和 transport 分别编译。
 旧 MasterApp/WorkerApp/StandaloneApp 及三个程序入口已删除；正式调用者使用同一 PlatformApp。
 
-v10 线上合同独立生成，codec 由 transport 维护，明确 Compute/Workflow、Public/Internal、完整发布与实例
+v11 线上合同独立生成，codec 由 transport 维护，明确 Compute/Workflow、Public/Internal、完整发布与实例
 启用子集。TaskTree 维护一个根请求的冻结发布、任务执行绑定、期限、深度和总任务上限；
 该核心不包含锁、线程或 protobuf。Job 接纳时由 TaskCoordinator 冻结树；根/子共用执行端口，
 选择真实节点和插件后建立任务执行绑定。Job 仍由唯一 Registry/Executor 管理，子调用绕过 HTTP 根队列。
@@ -112,7 +112,7 @@ HTTP 进度及格式 8 实例/操作投影继续使用通用合同，投影扩�
 前置功能迁移的历史证据见 [实施记录](remediation/platform-4.0-functional.md)，本轮完成情况见统一计划和验证记录。
 
 ExecutionRequest 的 inputData 和 ExecutionSuccess 的 resultData 是拥有型 std::string，编码分别保存于
-inputEncoding/resultEncoding；请求与成功结果仅可移动。payload::Payload 拥有内存或本地文件，采用移动语义。
+结果保留 resultEncoding，输入编码由已登记操作确定；请求与成功结果仅可移动。payload::Payload 拥有内存或本地文件，采用移动语义。
 TaskOutcome 拥有完整本地结果，TaskReport 只报告编码、真实长度、实际回执或失败。
 操作定义维护输入和输出编码，未知编码明确拒绝；Payload 不拥有 schema 或业务编码。
 ExecutionFact 区分未启动和可能继续，不替代真实退出。RPC 边界校验合同、实例、预算和合法错误事实。
@@ -152,9 +152,9 @@ FileLease 覆盖正在读取的物理文件寿命。缓存落盘不恢复任务�
 控制最终结果独立预留、保留并在同次同步响应返回，已有下载不会被 TTL 截断。HTTP 仅报告平台 payload 本地缓存指标。
 
 ```text
-Client --HTTP v4--> Platform(control) --PublishTask v10--> Platform(execution) <-Fetch/Report v10-- Plugin Process
+Client --HTTP v4--> Platform(control) --PublishTask v11--> Platform(execution) <-Fetch/Report v11-- Plugin Process
 combined = 同进程控制与执行组件，本地 PublishLocal；算法仍为独立进程
-Workflow(context.ForPlugin(...).Call(...)) --InvokeChildStream v10--> Platform --任务发布/领取--> Compute --> Workflow 汇总
+Workflow(context.ForPlugin(...).Call(...)) --InvokeChildStream v11--> Platform --任务发布/领取--> Compute --> Workflow 汇总
 ```
 
 - Platform 控制能力处理根准入、任务树、选择、期限、终态和成功结果获取。
@@ -177,7 +177,7 @@ Workflow(context.ForPlugin(...).Call(...)) --InvokeChildStream v10--> Platform -
 | src/infra/file、crypto、storage | 独占 FD、统一 SHA-256 与有界文件存储事务 |
 | src/transport | 公共执行 codec、任务通信与请求保活 |
 | src/contracts | 跨 Platform/插件的公共业务值合同 |
-| src/contracts/protocol | 跨 Platform/插件的公共 v10 线上合同（独立生成目标） |
+| src/contracts/protocol | 跨 Platform/插件的公共 v11 线上合同（独立生成目标） |
 | src/plugins/framework | 作者接口、统一执行、Compute/Workflow、登记及进程装配 |
 | src/plugins/FastAcoustic、src/plugins/model | 正式声学进程与 Model 包/ABI 接入进程 |
 | src/plugins/FastAcoustic | 唯一声场执行实现，私有结果值/BTL1 编码、常驻池和快照；原核由固定外部源码构建 |
@@ -382,7 +382,7 @@ FastAcoustic 单次返回完整断面；原 CalTL/Scjs 继续负责工况、方�
 北向 HTTP 由 ControlRuntime 独占的 brpc 1.18 HTTP Server 提供，普通注册 api/status 两个 default_method 服务，
 启用渐进接收，DCP 按原始 URL 与方法分派；不使用 REST 映射，不增加协议前置代理，客户端 HTTP v4 路径不变。
 HTTP 和内部 RPC 使用独立 Server 与端口；
-HTTP 不注册内部 v10 服务和 brpc 内建页面。
+HTTP 不注册内部 v11 服务和 brpc 内建页面。
 监听配置 enabled_protocols=http 以缩小原生 RPC 解析范围；brpc 1.18 仍自动启用 HTTP/2 等框架协议，
 业务回调拒绝非 HTTP/1 请求，不能把此配置解释为解析器只接受 HTTP/1。
 HTTP/1.1 默认串行复用，显式 `Connection: close` 及 HTTP/1.0 默认模式在完整发送后关闭。
@@ -566,7 +566,7 @@ HTTP 调用含排队、计算和正文传输，不称为纯网络耗时；不作
 - JobService 接纳守卫持有 Pending 预留到队列接纳；私有 ResultWriter 队列直接拥有 outcome 与完成权，在拒绝和停止路径一次交付。
 - ComputeRuntime 的私有 Run 执行对象统一显式时间点的期限判断。交付完成权与算法真实返回分开记录，同一 Runtime 锁维护状态，回调在锁外执行。实际执行与回调尾部结束后才归还槽位，动态库仍由执行器共享生命周期保活。
 
-HTTP 为 v4、平台及插件 RPC 为 v10，配置使用 platform_endpoint；静态身份与运维投影均为格式 8，Model ABI 保持。
+HTTP 为 v4、平台及插件 RPC 为 v11，配置使用 platform_endpoint；静态身份与运维投影均为格式 8，Model ABI 保持。
 
 声学物理选项与原核数值规则在受控 fastAfModel 副本维护，接收网格和 BTL1 结果边界由 FastAcoustic 维护。
 
@@ -589,7 +589,7 @@ Release 的 DBGLOG 编译消除保持，来源位置和日志文件能力复用 
 
 PluginRuntime 在业务提交前校验 ExecutorOutcome 候选字节，从操作定义建立输出编码并提供实际插件实例回执；
 PluginRuntime 完成预算和数据发布后与取消/超时竞争并提交同一个结果。
-ExecutionCall、ChildRequestMetadata/ChildCallMetadata、BoundExecution 与 ExecutionAuthorization 分别表达精确调用、逻辑请求及父来源、完整绑定与纯元数据确认。
+ExecutionRequest 表达关联、操作和正文；ExecutionAssignment 表达首次下发的冻结事实，ExecutionReference 表达后续连接和领取引用。Transport 的 BoundExecution 拥有 Assignment、Payload 和本地期限，TaskStreamChildRequest 表达待选择的逻辑目标与父来源。
 工作流待选择字节由 framework 的 WorkflowCall 拥有；PluginRelease 不再用空版本/摘要表达逻辑目标。
 ExecutionRequest 不携带任务身份；Compute/Workflow 的上下文由 Runtime 提供只读溯源身份。
 惰性消费后仅返回 CallItemSummary 回执/失败摘要，不构造空载荷正式结果。
@@ -615,11 +615,11 @@ HTTP 的任务、数据、结果存储和投影健康通过所属对象只读端
 infra 维护 config/log/identity/net/file/crypto/storage/payload；infra/json 已删除。storage 管理文件事务，payload 只拥有正文，transport
 拥有公共执行 codec 和唯一任务通信账本。contracts/protocol 独立生成公共线上合同，纯 C++ 合同目标不传播 protobuf。
 公共协议按功能集中维护，共六个文件：独立 execution_types、登记 messages/service，以及合并的
-task_execution、task_lifecycle、workflow。文件及生成目标不带版本后缀，package/service 仍为 v10。
+task_execution、task_lifecycle、workflow。文件及生成目标不带版本后缀，package/service 仍为 v11。
 RegisterPlugin 直接接收实例广告，与节点报告复用编解码；旧登记请求线格式不兼容，所有组件同批升级。
 投递和执行状态查询显式表达非法输入及接收实例失配，正常缺失独立表达；任何查询错误不证明真实退出。
 子调用和取消共用公共关联 ID 格式规则，非法取消不占用任务树的取消记录。
-平台内部 node_control/node_execution/task_control 同步 v10，分别归 node/execution/job。
+平台内部 node_control/node_execution/task_control 同步 v11，分别归 node/execution/job。
 内部 TaskControlService 的 ConfirmTaskBinding 确认已有绑定；公共 PluginTaskService 的 ClaimExecution 领取一次执行权。
 PluginTaskRpcBinding 和 TaskControlRpcBinding 分别选择本跳服务 descriptor 及节点/控制 UUID，公共客户端
 在构造逐项验证固定服务、方法全名及请求/响应类型后使用 CallMethod；不同职责的方法属于不同服务。
@@ -629,7 +629,7 @@ ExecutionControlClient、ExecutionTransportFailure、TaskInvocationRpcSupport �
 共同模块及插件不能包含或传递链接平台内部协议。
 载荷存储与通信组件提供自身快照，application 组合 HTTP 运维视图；运维采样不参与授权、调度或排空判断。
 
-## taskId 与 RPC v10 执行身份
+## taskId 与 RPC v11 执行身份
 
 一个任务只绑定一次真实执行，taskId 在控制进程内及跨进程调用中均是唯一执行身份。
 TaskTree 独占 std::list 节点，以 ID 索引迭代器，维护父子链接、冻结发布、继承期限和逻辑权限。
@@ -646,7 +646,7 @@ RPC 客户端固定本跳发送方 UUID，每次调用显式使用绑定中的�
 执行确认保留发布、操作、编码、关联、输入长度、结果预算、实例代次及一次领取校验。
 逻辑关闭不删除仍在执行的记录，真实退出和传输尾部继续独立收敛后释放信用与资源。
 
-## contracts/payload 与 RPC v10 边界
+## contracts/payload 与 RPC v11 边界
 
 公共值由 PluginContract、ExecutionCall、ExecutionOutcome、ExecutionState 按消费者职责维护；平台、宿主和 Codec
 使用唯一 PluginDefinition 与组合 PluginCapabilities 的 PluginAdvertisement。没有来源枚举或
@@ -654,7 +654,7 @@ RPC 客户端固定本跳发送方 UUID，每次调用显式使用绑定中的�
 infra/payload 维护纯正文和完整接收，文件事务及读取租约归 infra/storage；通信归 transport，任务生命周期归运行时。
 返回通知、执行退出、通信尾部和物理文件释放保持独立。
 
-公共与平台内部 RPC 一并采用 v10，不与旧协议组件混用；HTTP v4 插件运维响应不含 source/adapter。
+公共与平台内部 RPC 一并采用 v11，不与旧协议组件混用；HTTP v4 插件运维响应不含 source/adapter。
 声学业务使用 BTL1 v1，Model ABI 保持，项目 VERSION 为 1.6.1。静态 plugin.db 格式 8 保留加载侧 adapter、
 组合身份和实际发布信息；运维投影格式 8 保存实时实例和操作编码，默认使用 platform_runtime_v8.db。
 

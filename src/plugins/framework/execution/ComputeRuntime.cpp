@@ -220,9 +220,8 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
             throw std::invalid_argument("计算完成函数不得为空");
         }
         try {
-            auto schema = request.inputEncoding;
             TaskRequest task{
-                std::move(request.requestId), std::move(request.operation), std::move(schema),
+                std::move(request.requestId), std::move(request.operation),
                 payload::Payload(std::move(request.inputData))
             };
             CalculateTaskAsync(std::move(task), std::move(budget), std::move(done));
@@ -383,7 +382,6 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                     return ExecutorOutcome::Failed(ExecutionCode::kUnavailable, "文件输入转为算法字节的容量不足");
                 }
             }
-            auto schema = run->Request().inputEncoding;
             auto input = run->TakeInput(options.maxPayloadSize);
             if (const auto* failure = std::get_if<storage::FileFailure>(&input)) {
                 return ExecutorOutcome::Failed(
@@ -394,8 +392,7 @@ struct ComputeRuntime::Impl : std::enable_shared_from_this<Impl>
                 return ExecutorOutcome::Failed(ExecutionCode::kCancelled, "读取任务输入后已请求结束");
             }
             ExecutionRequest algorithmRequest{
-                run->Request().requestId, run->Request().operation, std::move(schema),
-                std::get<std::string>(std::move(input))
+                run->Request().requestId, run->Request().operation, std::get<std::string>(std::move(input))
             };
             auto result = executor->Execute(algorithmRequest, context);
             if (result.IsSucceeded() &&

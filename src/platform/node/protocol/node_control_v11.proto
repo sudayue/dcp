@@ -1,5 +1,5 @@
 syntax = "proto3";
-package dcp.node.v10;
+package dcp.node.v11;
 import "plugin_registration_messages.proto";
 option cc_enable_arenas = true;
 option cc_generic_services = true;
@@ -30,7 +30,7 @@ message WorkerHeartbeatResponse {
 message ReportPluginsRequest {
     string endpoint = 1;
     string instance_id = 2;
-    repeated dcp.common.v10.PluginInstanceAdvertisement plugins = 3;
+    repeated dcp.common.v11.PluginInstanceAdvertisement plugins = 3;
     // 同一进程实例每次发送递增，重试也使用新序号；零值无效。
     uint64 report_sequence = 4;
 }

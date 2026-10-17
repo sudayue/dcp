@@ -979,8 +979,7 @@ protected:
         EXPECT_FALSE(writer.Write(bytes));
         EXPECT_TRUE(std::holds_alternative<storage::FilePublication>(writer.Commit()));
         auto file = writer.TakeFile();
-        const auto encoding = test::MakePluginRequest("{}").inputEncoding;
-        return {id, "compute", encoding, payload::Payload(std::get<storage::FileLease>(std::move(file)))};
+        return {id, "compute", payload::Payload(std::get<storage::FileLease>(std::move(file)))};
     }
     std::future<ExecutionOutcome> StartTask(ComputeRuntime& runtime, TaskRequest request, PluginExecutionBudget budget)
     {

@@ -26,7 +26,7 @@
 #include "execution/PluginService.h"
 #include "infra/identity/Uuid.h"
 #include "node/NodeControlClient.h"
-#include "node_control_v10.pb.h"
+#include "node_control_v11.pb.h"
 
 namespace dcp {
 namespace {
@@ -43,12 +43,12 @@ bool WaitUntil(const std::function<bool()>& predicate, std::chrono::milliseconds
     return predicate();
 }
 
-class FakeMasterControl final : public dcp::node::v10::NodeControlService
+class FakeMasterControl final : public dcp::node::v11::NodeControlService
 {
 public:
     void RegisterWorker(
-        google::protobuf::RpcController*, const dcp::node::v10::RegisterWorkerRequest* request,
-        dcp::node::v10::RegisterWorkerResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::v11::RegisterWorkerRequest* request,
+        dcp::node::v11::RegisterWorkerResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -66,8 +66,8 @@ public:
     }
 
     void WorkerHeartbeat(
-        google::protobuf::RpcController*, const dcp::node::v10::WorkerHeartbeatRequest*,
-        dcp::node::v10::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::v11::WorkerHeartbeatRequest*,
+        dcp::node::v11::WorkerHeartbeatResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -79,8 +79,8 @@ public:
     }
 
     void ReportPlugins(
-        google::protobuf::RpcController*, const dcp::node::v10::ReportPluginsRequest* request,
-        dcp::node::v10::ReportPluginsResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::node::v11::ReportPluginsRequest* request,
+        dcp::node::v11::ReportPluginsResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -110,7 +110,7 @@ public:
     {
         brpc::ServiceOptions options;
         options.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-        if (m_server.AddService(static_cast<dcp::node::v10::NodeControlService*>(this), options) != 0) {
+        if (m_server.AddService(static_cast<dcp::node::v11::NodeControlService*>(this), options) != 0) {
             return false;
         }
         return m_server.Start("127.0.0.1:0", nullptr) == 0;
@@ -194,7 +194,7 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         m_controlInstanceId = std::move(instanceId);
     }
-    std::vector<common::v10::PluginInstanceAdvertisement> LastProfiles() const
+    std::vector<common::v11::PluginInstanceAdvertisement> LastProfiles() const
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         return m_lastProfiles;
@@ -208,7 +208,7 @@ private:
     std::condition_variable m_condition;
     bool m_blockRegister = false;
     std::string m_controlInstanceId = "11111111-1111-4111-8111-111111111111";
-    std::vector<common::v10::PluginInstanceAdvertisement> m_lastProfiles;
+    std::vector<common::v11::PluginInstanceAdvertisement> m_lastProfiles;
     bool m_registered = true;
     bool m_rejectReports = false;
     int m_registerCalls = 0;

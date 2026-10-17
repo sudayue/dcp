@@ -397,19 +397,16 @@ TEST_F(PlatformAppTest, FailedChildProxyTailDrainRetainsComponentsUntilCaptureDe
     files.minFreeSize = 0;
     auto store = std::make_shared<storage::FileStore>(files);
     TaskStream streams({store});
-    const execution_contract::ChildCallMetadata metadata{
-        {dcp::PluginOperationRef{invocation.target.pluginId, invocation.request.operation},
-         invocation.request.requestId, 0, invocation.remainingTimeout, invocation.maxResultSize,
-         invocation.request.inputEncoding},
-        caller,
-        execution.InstanceId(),
-        {},
-        GenerateUuidV4(),
+    const TaskStreamChildRequest metadata{
+        {invocation.assignment.requestId, 0, 1, invocation.assignment.maxResultSize,
+         std::chrono::steady_clock::now() + 1s},
+        {invocation.assignment.selection.release.pluginId, invocation.assignment.selection.operation},
+        {caller, GenerateUuidV4(), execution.InstanceId()},
         control.InstanceId()
     };
     proxy.InvokeTaskAsync(
-        metadata, payload::Payload(std::string{}), std::chrono::steady_clock::now() + 1s, streams, {},
-        [capture = std::make_shared<TailCapture>(entered, released)](TaskOutcome) {}, control.InstanceId()
+        metadata, payload::Payload(std::string{}), streams, {},
+        [capture = std::make_shared<TailCapture>(entered, released)](TaskOutcome) {}
     );
     ASSERT_EQ(entered.get_future().wait_for(2s), std::future_status::ready);
     EXPECT_EQ(proxy.ActiveCalls(), 1U);

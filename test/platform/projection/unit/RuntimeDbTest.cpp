@@ -208,7 +208,7 @@ TEST_F(RuntimeDbTest, PreservesMismatchedAndUnknownProjectionMarkers)
         {8, "dcp.platform.runtime.v7"},
         {8, "other.runtime.v8"},
         {8, ""},
-        {9, "dcp.platform.runtime.v10"}
+        {9, "dcp.platform.runtime.v11"}
     };
     for (const auto& [version, marker] : markers) {
         RemoveFiles();
@@ -263,6 +263,7 @@ TEST_F(RuntimeDbTest, ProjectsFullOperationDefinitionAndEnabledSubsetForActualIn
     internal.name = "solve";
     internal.kind = PluginOperationKind::kCompute;
     internal.visibility = PluginOperationVisibility::kInternal;
+
     internal.inputEncoding = PayloadEncoding::kBinary;
     descriptor.operations.push_back(internal);
     auto worker = MakeWorker("worker-a", 1, {descriptor}, true);

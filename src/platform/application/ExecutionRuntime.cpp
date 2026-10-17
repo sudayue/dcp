@@ -89,21 +89,20 @@ void ExecutionRuntime::BindRemoteControl(const PlatformOptions& options)
     auto* proxy = &m_remoteControl->tasks;
     ExecutionControlPorts ports;
     ports.controlIdentity = [session] { return session->ControlInstanceId(); };
-    ports.authorize = [proxy](execution_contract::ExecutionAuthorization& invocation) {
-        return proxy->ConfirmTaskBinding(invocation, invocation.binding.controlInstanceId);
-    };
+    ports.authorize = [proxy](
+                          const execution_contract::ExecutionAssignment& invocation,
+                          std::chrono::steady_clock::time_point& deadline
+                      ) { return proxy->ConfirmTaskBinding(invocation, deadline); };
     ports.report = [proxy](const execution_contract::ExecutionState& state, const std::string& controlId) {
         return proxy->Report(state, controlId);
     };
-    ports.prepareChildStream = [proxy](
-                                   execution_contract::ChildCallMetadata metadata, TaskStreamChildRequest child
-                               ) -> std::variant<TaskRelay::Dispatch, TaskReport> {
+    ports.prepareChildStream = [proxy](TaskStreamChildRequest child) -> std::variant<TaskRelay::Dispatch, TaskReport> {
         TaskRelay::Dispatch dispatch;
         dispatch.contract = child;
         // 代理只转发，完整交付的权威任务由控制端维护。
         dispatch.callbacks.complete = [](TaskReport) {};
-        dispatch.open = [proxy, metadata = std::move(metadata), child = std::move(child)](TaskRelay::Session& relay) {
-            return proxy->OpenChildStream(metadata, metadata.expectedControlInstanceId, relay, child);
+        dispatch.open = [proxy, child = std::move(child)](TaskRelay::Session& relay) {
+            return proxy->OpenChildStream(child, relay);
         };
         return dispatch;
     };

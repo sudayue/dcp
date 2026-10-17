@@ -100,11 +100,11 @@ python3 scripts/run_tests.py debug --suite platform
 `platform.control_endpoint` 登记，提供插件登记和执行。`platform.rpc_endpoint` 是固定
 节点地址，必须可被控制节点及本机插件访问。execution 的控制地址不能指向自身。
 具体插件使用 `platform_endpoint` 配置连接该 RPC 地址，不再读取旧 worker_endpoint。
-当前 HTTP 路径为 `/api/dcp/v4/`，旧 v3/v2 路由返回 404。Compute/Workflow 的公共与内部 RPC 源码已迁移到 v10；
+当前 HTTP 路径为 `/api/dcp/v4/`，旧 v3/v2 路由返回 404。Compute/Workflow 的公共与内部 RPC 源码已迁移到 v11；
 VERSION 为 1.6.1；正式组件为 platform/acoustic/model，已准备 Bellhop 断面求解由 dcp_plugin_acoustic 承担。
 
 ```text
-HTTP v4 -> Platform(control) -> PublishTask v10 Platform(execution) <- Fetch/Report v10 Plugin Process
+HTTP v4 -> Platform(control) -> PublishTask v11 Platform(execution) <- Fetch/Report v11 Plugin Process
 combined = 同进程控制与执行组件，本地发布，插件主动领取
 ```
 
@@ -121,7 +121,7 @@ src/plugins/FastAcoustic/   三文件插件：进程入口、最小装配接口�
 `PluginHostApp` 在具体进程内组合 Runtime、监听和登记；它不创建其他插件进程。
 部署由独立看门狗管理算法进程，dcpctl 提供本地运维入口；源码开发仍可显式前台运行。
 systemd 只管理一个看门狗服务，Platform 不扫描、加载或启动算法。
-具体加载器统一接入 PluginExecutor 和 RPC v10，公共定义不携带来源分类。
+具体加载器统一接入 PluginExecutor 和 RPC v11，公共定义不携带来源分类。
 首期不提供通用可安装 Plugin SDK；后续 SDK 接入插件仍需明确业务适配和生命周期。
 
 ## 3. 配置
@@ -585,7 +585,7 @@ systemd 最终回收本服务 cgroup 的残留，manual 不提供对看门狗自
 ## 8. 网络与版本边界
 
 平台没有调用者认证；实例 UUID 用于代际隔离，不是安全凭证。网络访问控制由部署环境提供。
-Platform 与插件的公共及内部 RPC v10 要整套切换；当前 HTTP v4，静态格式 8，不能与旧宿主/旧 RPC 混用。
+Platform 与插件的公共及内部 RPC v11 要整套切换；当前 HTTP v4，静态格式 8，不能与旧宿主/旧 RPC 混用。
 旧静态库使用源码仓库的 `scripts/deploy/migrate-plugin-db.py` 从 schema 7 事务迁移到 8；`--check-only` 在副本演练，
 未知 Model 站点身份要求显式组合映射。迁移工具和历史迁移数据不进入运行包，升级前停止静态库写入并保留备份。
 首期 Job 不持久恢复，控制节点重启后旧 Job 返回 404；正常 TTL 保证不覆盖磁盘故障或人工破坏。
@@ -650,14 +650,14 @@ Eigen、nlohmann_json、stduuid 和 ms-gsl 是头库，没有独立运行库需�
 Platform 在代码中统一维护 64 MiB 接收与发布广告上限；实际每插件广告取本上限与插件上限较小值。Model 输入和成功结果允许任意合法 JSON 值，宣告成功前核对结果为合法 JSON，错误文本不包装成成功的 model.json。Runtime 期限/停止通知在有界通知线程中执行，回调尾部保留真实槽位及队列额度，停止等待遵守代码中的固定期限。
 
 /status：控制能力未就绪返回 503，就绪返回 200；combined 完成本地节点登记后才发布 ready。
-内部 v10 ReportPlugins 必须携带大于上次的非零 report_sequence；旧协议节点须同步升级。
+内部 v11 ReportPlugins 必须携带大于上次的非零 report_sequence；旧协议节点须同步升级。
 
 ## 公共合同与协议开发
 
 contracts 的纯 C++ 目标包含跨 Platform/插件的业务值合同，公共 Proto 独立位于 contracts/protocol；
 共同通信在 transport，平台内部 Proto 归所属业务；FastAcoustic 的 BTL1 编码为具体插件的私有实现。
 公共 Proto 生成共用 cmake/DcpProto.cmake，每个文件只生成一次；旧声学 Proto 只属于隔离测试参考；
-公共和平台内部 RPC 均为 v10。合同测试使用 `python3 scripts/run_tests.py debug --suite contracts`，
+公共和平台内部 RPC 均为 v11。合同测试使用 `python3 scripts/run_tests.py debug --suite contracts`，
 基础文件/正文测试使用 `--suite infra`，公共通信使用 `--suite transport`；先用 `--list` 确认选择非空。
 
 NodeSession 的身份、容量和心跳独立于 NodeControlClient 的地址与 RPC 参数；YAML 仅保留部署地址，心跳和通信策略由代码装配。
@@ -673,25 +673,25 @@ Platform 内部协议及 RPC 支持归所属业务，插件绑定归 framework/e
 测试入口使用 infra、transport suite，旧 payload suite 已合并到 infra；
 生成入口必须显式声明 IMPORT_DIRS/DEPENDS，重复文件或生成名配置失败。
 
-### HTTP v4 / RPC v10 切换
+### HTTP v4 / RPC v11 切换
 
-Platform 与 Plugin Process 使用同一 RPC v10；插件探针已移除，不提供旧协议转换层，不与旧进程混跑。
+Platform 与 Plugin Process 使用同一 RPC v11；插件探针已移除，不提供旧协议转换层，不与旧进程混跑。
 切换时先停止根接纳，按现有取消/排空流程结束旧任务，再停止旧插件与平台，按依赖顺序启动新组件。
 不恢复或重放旧执行。HTTP 使用 `/api/dcp/v4/`；声学业务为 BTL1 v1，Model 算法 ABI 保持，
 静态身份库与运维投影分别采用格式 8，项目 VERSION 为 1.6.1。
 所有任务 RPC 通过 taskId 定位权威记录，删除了 TaskScope 消息及独立 scopeId。
 公共协议收敛为六个无版本文件名：execution_types、plugin_registration_messages、
 plugin_registration_service、task_execution、task_lifecycle、workflow；后三个按功能合并消息及服务。
-RegisterPlugin 直接接收 PluginInstanceAdvertisement，旧登记线格式不兼容；保留 v10 并整套升级组件。
+RegisterPlugin 直接接收 PluginInstanceAdvertisement，旧登记线格式不兼容；保留 v11 并整套升级组件。
 投递和生命周期查询返回显式输入/实例错误，未知或错误均不能推导执行退出；子取消共用调用关联 ID 校验。
-版本由 v10 package/service 决定，无重复 protocol_version；流在握手绑定任务，头携带长度/SHA-256，编码来自冻结合同。
+版本由 v11 package/service 决定，无重复 protocol_version；流在握手绑定任务，头携带长度/SHA-256，编码来自冻结合同。
 公共客户端分别核对每个方法的固定服务、全名和请求/响应类型，不能要求所有方法属于同一服务。
 combined 的 WorkflowService/ExecutionReportService 由 PlatformGeneration 单次注册并按来源借用正式角色组件，
 对应组件继续维护权限、状态和完成权。完整协议入口见 [公共协议说明](../src/contracts/protocol/README.md)。
 
 ### 数据库格式 8 切换与回退
 
-Platform、插件进程和运维脚本必须整套使用当前 RPC v10 和 HTTP v4，
+Platform、插件进程和运维脚本必须整套使用当前 RPC v11 和 HTTP v4，
 插件发现/运维投影不返回 source 或 adapter；静态包检查仍输出加载登记所需的 adapter。
 新登记 JSON 拒绝 source 字段。声学业务使用 BTL1 v1，Model 算法 ABI 保持。
 
@@ -704,5 +704,12 @@ Platform、插件进程和运维脚本必须整套使用当前 RPC v10 和 HTTP 
 未知或混合标记的库保留并降级投影，实时目录继续参与路由和授权，投影始终不参与。
 
 公共 C++ 值头按用途引用：`contracts/PluginContract.h` 为发布/能力，`contracts/ExecutionCall.h` 为正式输入、
-绑定与逻辑子请求，`contracts/ExecutionOutcome.h` 为结果/回执/失败事实，`contracts/ExecutionState.h` 为进度与退出状态。
+首次下发 Assignment 与已有任务 Reference，`contracts/ExecutionOutcome.h` 为结果/回执/失败事实，`contracts/ExecutionState.h` 为进度与退出状态。
 冻结版本表和 PreparedRootCall 为 Platform 内部值；插件作者使用 WorkflowContext，不能填部分发布模拟子请求。
+
+
+调用与任务上下文（RPC v11）：作者调用只提交逻辑目标、操作和输入；CallOptions 只控制窗口和失败策略。
+任务在首次 PublishTask／FetchTask 描述中接收精确选择、完整绑定、关联 ID、真实输入长度、有效结果上限，
+跨进程剩余期限由本地绝对 deadline 计算。FetchTaskStream 和 ClaimExecution 只发送任务、插件实例、节点实例引用，
+节点从已有记录读取合同与期限。ConfirmTaskBinding 仍向控制端确认首次绑定有效性；授权响应丢失查询原任务状态，
+不重新授权或发布。输入编码由自身发布的操作定义确定；跨插件调用的远端编码仍由 SelectedOperation 返回。

@@ -91,7 +91,7 @@ nlohmann::json ReadFixture()
 
 ExecutionRequest MakeRequest(std::string body)
 {
-    return {"prepared-test", std::string("calculate"), PayloadEncoding::kJson, std::move(body)};
+    return {"prepared-test", std::string("calculate"), std::move(body)};
 }
 
 double ReadFieldValue(std::string_view bytes, std::size_t offset)
@@ -149,7 +149,7 @@ TEST_F(FastAcousticPluginTest, RejectsWrongContractMalformedAndUnsupportedMode)
     wrong.operation = "unsupported";
     EXPECT_EQ(executor.Execute(wrong, context).Code(), ExecutionCode::kInvalidArgument);
     wrong = MakeRequest("{}");
-    wrong.inputEncoding = PayloadEncoding::kProtobuf;
+
     EXPECT_EQ(executor.Execute(wrong, context).Code(), ExecutionCode::kInvalidArgument);
     EXPECT_EQ(executor.Execute(MakeRequest("{"), context).Code(), ExecutionCode::kInvalidArgument);
     EXPECT_EQ(executor.Execute(MakeRequest("[]"), context).Code(), ExecutionCode::kInvalidArgument);
