@@ -21,7 +21,7 @@ PluginCapabilities。宿主、平台及 Codec 直接使用这些值，不另建�
 ExecutionRequest 的 inputData 及 ExecutionSuccess 的 resultEncoding/resultData
 表达拥有型原始字节与结果编码；两者仅可移动，成功结果另持有实际实例回执。
 本地文件载荷属于 payload；纯值合同不持有路径、文件句柄或运行时消费权。
-ValueFormat 维护标识和 SHA-256 的共享文本格式；PluginVersion 维护简写、预发布及构建标记的语义排序。
+ValueFormat 维护标识的共享文本格式；PluginVersion 维护简写、预发布及构建标记的语义排序。
 ValueFormat 同时维护 1～128 字节、ASCII 33～126 的调用关联 ID，子调用和取消复用同一规则。
 PluginOperation 唯一维护 inputEncoding/outputEncoding，缺失与未知编码拒绝；Payload 不拥有编码。
 operation.kind 选择 Compute/Workflow，visibility 约束根入口与内部子调用，实例 enabledOperations 单独维护实际启用能力。

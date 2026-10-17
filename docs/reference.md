@@ -274,7 +274,7 @@ Model 的外部 ABI 不接收线程预算，机器并发通过可选 max_running
 
 ### 4.1 目录与接口定义
 
-目录来自控制节点接收的实时执行节点报告，包含稳定 `plugin_id`、精确 `version/package_digest`、
+目录来自控制节点接收的实时执行节点报告，包含稳定 `plugin_id`、精确 `version`、
 公开操作的 input_encoding/output_encoding 以及完整独立 capacity_profiles；不合并不同实例的最大容量。
 发布及内部操作名仍是平台与插件的合同，HTTP 调用端固定使用 calculate。
 选定最高在线发布后，显式 Public calculate 优先，否则必须只有一个 Public 操作；多公开操作且没有
@@ -588,7 +588,7 @@ Platform 与插件的公共及内部 RPC v12 要整套切换；当前 HTTP v4，
 旧静态库使用源码仓库的 `scripts/deploy/migrate-plugin-db.py` 从 schema 7 事务迁移到 8；`--check-only` 在副本演练，
 未知 Model 站点身份要求显式组合映射。迁移工具和历史迁移数据不进入运行包，升级前停止静态库写入并保留备份。
 首期 Job 不持久恢复，控制节点重启后旧 Job 返回 404；正常 TTL 保证不覆盖磁盘故障或人工破坏。
-日志不记录完整业务 payload，关联使用 job_id/request_id/plugin_id/version/package_digest/instance_id。
+日志不记录完整业务 payload，关联使用 job_id/request_id/plugin_id/version/instance_id。
 
 ## 实现整改的开发约定
 

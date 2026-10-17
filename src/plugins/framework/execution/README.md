@@ -16,7 +16,7 @@ Compute 的内部任务记录现在拥有协议无关 TaskRequest，输入可以
 排队超时不读取输入、不调用算法；运行取消通知不释放仍在使用的文件及实际槽。
 Workflow 根会话同样拥有 TaskRequest，文件只在取得父 activity 后读取，为真实内存副本另行预留。
 PluginRuntime.PrepareTask 在接收正文前核对实例与冻结合同，保留任务名额和输入额度；
-完整长度和摘要校验后才取得一次执行授权，并将同一份预留交给执行机制，未提交记录释放时报告 NotDispatched/Drained。
+完整长度和接收完成状态核对后才取得一次执行授权，并将同一份预留交给执行机制，未提交记录释放时报告 NotDispatched/Drained。
 preparedSessionLease 同时拥有会话名额和输入额度；执行机制接管该租约，不额外申请零字节会话或重复计费。
 独立机制消费者未提供预留时，按真实输入长度申请会话；文件读取的额外内存副本仍单独计费。
 正式任务通过 PublishTask/FetchTask/FetchTaskStream 交付完整输入和结果，子调用通过 InvokeChildStream 回传。

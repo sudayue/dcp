@@ -1,5 +1,56 @@
 # DCP 验证约定
 
+## 2026-10-17：发布/正文双摘要删除与 RPC v12（D0～D3）
+
+基线 `64d877ae`，Linux x86_64。实施提交为 `bed34397`（D0）、`20ad6db0`（D1）、
+`0f4de7a0`（D2）；完整记录见 [实施计划第 8 节](DCP_1017_公共合同与执行链精简实施计划.md)。
+本轮证据目录：`build/verification/digests-v12-2026-10-17/`，以下旧阶段记录保持历史含义。
+
+| 实际命令/范围 | 结果 | 日志 |
+|---|---|---|
+| `DCP_BUILD_JOBS=4 ./scripts/build.sh debug`，七集合消费者按 CTest 目录选择后以 `cmake --build build/debug --parallel 4 --target ...` 构建 | 最终全部消费者可构建；首轮修复旧接收器参数/聚合字段/SQL绑定等迁移遗漏 | dcp-d3-debug-build.log、dcp-d1-consumers.log、dcp-d2-consumers.log |
+| `./scripts/run_tests.py debug --suite infra --suite contracts --suite transport --suite platform --suite plugin_framework --suite model --suite fast_acoustic -- --parallel 3` | D1 94/95，端口占用导致 flow 测试启动失败后崩溃，单独复核通过；D2 93/95，旧摘要测试维度删除后的候选/版本预期修复，合同/目录/codec 定向 4/4 | dcp-d1-tests.log、dcp-d1-flow.log、dcp-d2-tests.log、dcp-d2-fixed.log |
+| 数据库、安装、CLI、协议脚本（精确命令见下文） | 6/6，19.31 秒；其中数据库 25 个用例、安装 87 个用例，含失败回滚、旧库迁移、只读解析和登记幂等 | dcp-d2-fixed-scripts.log |
+| `DCP_BUILD_JOBS=4 ./scripts/build.sh release`；同样按目录以 4 并发构建七集合消费者 | 正式程序及全部选定测试目标构建通过 | dcp-d3-release-build.log、dcp-d3-release-consumers.log |
+| `./scripts/run_tests.py release --suite infra --suite contracts --suite transport --suite platform --suite plugin_framework --suite model --suite fast_acoustic -- --parallel 3` | **95/95，57.44 秒**；覆盖本地/远程 Workflow、正式 Model/FastAcoustic、HTTP v4、取消及确认恢复 | dcp-d3-release-tests.log |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug` 及 `build/release` | 两配置均通过生产禁链、实际头闭包、独立测试链接及动态库检查 | dcp-d3-debug-guard.log、dcp-d3-release-guard.log |
+| ASan/UBSan 重建并执行 Payload、TaskStream、WorkflowRuntime、PluginTaskSubscription 四目标 | **4/4，4.76 秒**；沿用既有 brpc 泄漏抑制，不关闭 DCP 检查，未覆盖未重新插桩的 Conan 依赖 | dcp-d3-asan-build.log、dcp-d3-asan-tests.log |
+| `python3 scripts/verify.py tidy --mode debug`，下述 9 单元 | 无阻断错误，保留复杂度、已有冗余初始化等提示；未扩大为全仓整理 | dcp-d3-tidy.log |
+| `clang-format-18 --dry-run --Werror` 本轮 112 个修改后仍存在的手写 C++ 文件；`git diff --check`；`nm -C` 三个正式 Release 程序 | 格式及差异检查通过；只有当前 v12 实现，未链接 v10/v11；六个公共 Proto 保持 | dcp-d3-structure.log |
+
+Tidy 精确范围：`Payload.cpp`、`FileStore.cpp`、`TaskStream.cpp`、`ExecutionCodec.cpp`、
+`PluginContract.cpp`、`PluginIdentityResolver.cpp`、`RuntimeDb.cpp`、`ModelPackage.cpp`、`FastAcousticMain.cpp`。
+
+脚本精确选择命令：
+
+```bash
+./scripts/run_tests.py debug --suite scripts \
+  --regex '(plugin_db|package_install|dcpctl|proto_generation|target_dependencies)' \
+  -- --parallel 2
+```
+
+Sanitizer 实际命令：
+
+```bash
+cmake --build build/fast-acoustic-asan --parallel 2 --target \
+  dcp_infra_payload_test dcp_plugin_workflow_runtime_test \
+  dcp_plugin_task_subscription_test dcp_transport_task_stream_test
+LSAN_OPTIONS=suppressions=/home/ss/workspace/dcp/test/sanitizers/BrpcLeak.supp \
+ctest --test-dir build/fast-acoustic-asan --output-on-failure \
+  -R '^(dcp_infra_payload_test|dcp_plugin_workflow_runtime_test|dcp_plugin_task_subscription_test|dcp_transport_task_stream_test)$'
+```
+
+未覆盖/环境限制：`dcp_scripts_component_packages_test` 实际完成全量包生成、索引与文件资产检查，
+在显式绑定默认 `127.0.0.1:8720` 的负例准备阶段被端口占用阻断。只读检查显示已有 root 所有的
+`/opt/dcp/bin/dcp_platform` 与声学进程；未停止或修改这些运行实例。后续默认端口安装、重装与卸载场景未通过，
+不能用安装单元测试代替其系统覆盖；失败现场保留于 `build/debug/bundle-consumer-5bgd4sgd/`。
+P2 测试风险：flow fixture 在启动断言失败后仍进入依赖未就绪对象的测试体，可能继发段错误，
+本轮未扩展为端口分配/测试 fixture 重构。当前生产 Release 95 项不包含完整组件包安装系统测试。
+
+发布身份和任务正文不再计算、传播或比较摘要；传输依靠长度、接收状态和结束帧完成接收判定。
+归档/安装索引完整性与输入快照命名的 SHA-256 保留。未迁移用户实际静态库，未部署、发布或推送。
+
+
 ## 2026-10-17：调用上下文归位与 RPC v11（N0～N4）
 
 本轮基线 `34fd2e1f`，Linux x86_64；阶段记录见
