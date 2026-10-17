@@ -1,5 +1,5 @@
 syntax = "proto3";
-package dcp.common.v11;
+package dcp.common.v12;
 import "execution_types.proto";
 option cc_enable_arenas = true;
 
@@ -15,8 +15,8 @@ message PluginOperation {
         INTERNAL = 2;
     }
     string name = 1;
-    dcp.execution.v11.PayloadEncoding input_encoding = 6;
-    dcp.execution.v11.PayloadEncoding output_encoding = 7;
+    dcp.execution.v12.PayloadEncoding input_encoding = 6;
+    dcp.execution.v12.PayloadEncoding output_encoding = 7;
     Kind kind = 4;
     Visibility visibility = 5;
 }

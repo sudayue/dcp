@@ -17,7 +17,6 @@
 
 namespace dcp::payload {
 namespace {
-constexpr std::string_view kAbcSha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
 class PayloadTest : public ::testing::Test
 {
@@ -38,10 +37,10 @@ protected:
         m_store.reset();
         std::filesystem::remove_all(m_directory);
     }
-    storage::FileWriter Begin(std::string id, std::size_t length, std::string_view digest = {})
+    storage::FileWriter Begin(std::string id, std::size_t length)
     {
         EXPECT_FALSE(m_store->Reserve(id, std::max<std::size_t>(length, 1)));
-        auto begun = m_store->BeginWrite(id, length, digest);
+        auto begun = m_store->BeginWrite(id, length);
         EXPECT_TRUE(std::holds_alternative<storage::FileWriter>(begun));
         return std::get<storage::FileWriter>(std::move(begun));
     }
@@ -57,13 +56,13 @@ protected:
 
 TEST_F(PayloadTest, IncrementalCommitIsInvisibleUntilComplete)
 {
-    auto writer = Begin("input", 3, kAbcSha256);
+    auto writer = Begin("input", 3);
     EXPECT_FALSE(writer.Write("a"));
     EXPECT_EQ(std::get<storage::FileFailure>(m_store->Acquire("input")).code, storage::FileCode::kNotReady);
     EXPECT_FALSE(writer.Write("bc"));
     auto committed = writer.Commit();
     ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(committed));
-    EXPECT_EQ(std::get<storage::FilePublication>(committed).sha256, kAbcSha256);
+    EXPECT_EQ(std::get<storage::FilePublication>(committed).length, 3U);
     EXPECT_EQ(m_store->Snapshot().reservedSize, 0U);
     Payload payload(Acquire("input"));
     EXPECT_FALSE(payload.IsMemory());
@@ -86,19 +85,13 @@ TEST_F(PayloadTest, AbandonedWriteReturnsCapacityAndLeavesNoFile)
     }
 }
 
-TEST_F(PayloadTest, ShortCommitAndHashMismatchNeverPublish)
+TEST_F(PayloadTest, ShortCommitNeverPublishes)
 {
     {
         auto shortWriter = Begin("short", 3);
         ASSERT_FALSE(shortWriter.Write("a"));
         EXPECT_EQ(std::get<storage::FileFailure>(shortWriter.Commit()).code, storage::FileCode::kInvalidArgument);
         EXPECT_EQ(std::get<storage::FileFailure>(m_store->Acquire("short")).code, storage::FileCode::kNotFound);
-    }
-    {
-        auto badHash = Begin("bad", 3, std::string(64, '0'));
-        ASSERT_FALSE(badHash.Write("abc"));
-        EXPECT_EQ(std::get<storage::FileFailure>(badHash.Commit()).code, storage::FileCode::kInvalidArgument);
-        EXPECT_EQ(std::get<storage::FileFailure>(m_store->Acquire("bad")).code, storage::FileCode::kNotFound);
     }
     EXPECT_EQ(m_store->UsedSize(), 0U);
 }
@@ -300,7 +293,7 @@ TEST_F(PayloadTest, PullPublicationUsesSameLengthAndRollbackRules)
     ASSERT_FALSE(m_store->Reserve("pull", 3));
     auto published = m_store->Publish("pull", "abc");
     ASSERT_TRUE(std::holds_alternative<storage::FilePublication>(published));
-    EXPECT_EQ(std::get<storage::FilePublication>(published).sha256, kAbcSha256);
+    EXPECT_EQ(std::get<storage::FilePublication>(published).length, 3U);
     ASSERT_FALSE(m_store->Reserve("short", 3));
     auto failed = m_store->Publish("short", 3, [](std::size_t, char*, std::size_t, std::size_t& count, std::string&) {
         count = 0;
@@ -339,13 +332,13 @@ TEST_F(PayloadTest, ReceiverChoosesMemoryAtThresholdAndFileAboveThreshold)
     EXPECT_EQ(m_store->UsedSize(), 0U);
 }
 
-TEST_F(PayloadTest, ReceiverRejectsBudgetShortInputAndIncorrectHash)
+TEST_F(PayloadTest, ReceiverRejectsBudgetAndShortInput)
 {
     auto oversized = PayloadReceiver::Begin(4, 3, *m_store);
     EXPECT_EQ(std::get<storage::FileFailure>(oversized).code, storage::FileCode::kCapacity);
-    auto begun = PayloadReceiver::Begin(3, 3, *m_store, kAbcSha256);
+    auto begun = PayloadReceiver::Begin(3, 3, *m_store);
     auto receiver = std::get<PayloadReceiver>(std::move(begun));
-    ASSERT_FALSE(receiver.Write("bad"));
+    ASSERT_FALSE(receiver.Write("ab"));
     EXPECT_TRUE(std::holds_alternative<storage::FileFailure>(receiver.Finish()));
     auto shortInput = PayloadReceiver::Begin(kInlineBytes + 1, kChunkBytes, *m_store);
     auto shortReceiver = std::get<PayloadReceiver>(std::move(shortInput));
@@ -359,8 +352,7 @@ TEST_F(PayloadTest, ReceiverMoveTransfersPartialInputAndRejectsMovedSource)
     const std::array<std::size_t, 2> lengths{3, kInlineBytes + 1};
     for (const auto length : lengths) {
         const auto bytes = length == 3 ? std::string("abc") : std::string(length, 'x');
-        const auto digest = length == 3 ? kAbcSha256 : std::string_view{};
-        auto begun = PayloadReceiver::Begin(length, kChunkBytes, *m_store, digest);
+        auto begun = PayloadReceiver::Begin(length, kChunkBytes, *m_store);
         ASSERT_TRUE(std::holds_alternative<PayloadReceiver>(begun));
         auto source = std::get<PayloadReceiver>(std::move(begun));
         ASSERT_FALSE(source.Write(std::string_view(bytes).substr(0, 1)));

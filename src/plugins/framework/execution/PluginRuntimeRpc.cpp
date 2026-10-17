@@ -18,23 +18,23 @@ PluginRuntimeRpc::PluginRuntimeRpc(PluginRuntime& runtime)
 {
 }
 void PluginRuntimeRpc::CancelExecution(
-    google::protobuf::RpcController*, const execution::v11::CancelExecutionRequest* request,
-    execution::v11::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const execution::v12::CancelExecutionRequest* request,
+    execution::v12::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
 
     const auto taskId =
         request && IsValidUuid(request->task_id()) ? std::optional<std::string>(request->task_id()) : std::nullopt;
-    const auto reason = request ? protocol::v11::ReadExecutionCode(request->reason()) : std::nullopt;
+    const auto reason = request ? protocol::v12::ReadExecutionCode(request->reason()) : std::nullopt;
     if (!taskId || !reason || request->expected_instance_id() != m_runtime.InstanceId()) {
         return;
     }
     response->set_accepted(m_runtime.Cancel(*taskId, *reason));
 }
 void PluginRuntimeRpc::QueryExecutionState(
-    google::protobuf::RpcController*, const execution::v11::QueryExecutionStateRequest* request,
-    execution::v11::ExecutionStateResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const execution::v12::QueryExecutionStateRequest* request,
+    execution::v12::ExecutionStateResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
@@ -42,7 +42,7 @@ void PluginRuntimeRpc::QueryExecutionState(
     const auto taskId =
         request && IsValidUuid(request->task_id()) ? std::optional<std::string>(request->task_id()) : std::nullopt;
     if (!taskId || !IsValidUuid(request->expected_instance_id())) {
-        protocol::v11::WriteExecutionError(
+        protocol::v12::WriteExecutionError(
             {execution_contract::ExecutionCode::kInvalidArgument,
              {},
              {},
@@ -52,7 +52,7 @@ void PluginRuntimeRpc::QueryExecutionState(
         return;
     }
     if (request->expected_instance_id() != m_runtime.InstanceId()) {
-        protocol::v11::WriteExecutionError(
+        protocol::v12::WriteExecutionError(
             {execution_contract::ExecutionCode::kInstanceMismatch,
              {},
              {},
@@ -66,7 +66,7 @@ void PluginRuntimeRpc::QueryExecutionState(
         response->set_unknown(true);
     }
     if (state) {
-        protocol::v11::WriteExecutionState(*state, response->mutable_state());
+        protocol::v12::WriteExecutionState(*state, response->mutable_state());
     }
 }
 }  // namespace dcp::plugin

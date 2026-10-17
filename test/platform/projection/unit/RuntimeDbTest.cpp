@@ -208,7 +208,7 @@ TEST_F(RuntimeDbTest, PreservesMismatchedAndUnknownProjectionMarkers)
         {8, "dcp.platform.runtime.v7"},
         {8, "other.runtime.v8"},
         {8, ""},
-        {9, "dcp.platform.runtime.v11"}
+        {9, "dcp.platform.runtime.v12"}
     };
     for (const auto& [version, marker] : markers) {
         RemoveFiles();

@@ -5,7 +5,6 @@
 #include <string>
 #include <utility>
 
-#include "infra/crypto/Sha256.h"
 #include "transport/TaskExecution.h"
 
 namespace dcp::test {
@@ -24,7 +23,7 @@ inline TaskOutcome DeliverTaskResult(
             encoding, payload::Payload(std::move(bytes)), std::move(outcome.message), std::move(success.receipt)
         );
     }
-    auto begun = receive(encoding, bytes.size(), crypto::Sha256::Calculate(bytes));
+    auto begun = receive(encoding, bytes.size());
     if (const auto* failure = std::get_if<storage::FileFailure>(&begun)) {
         return TaskOutcome::Failed(
             execution_contract::ExecutionCode::kInternal, failure->message,

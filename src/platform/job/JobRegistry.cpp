@@ -124,7 +124,7 @@ bool JobRegistry::CompleteJob(const std::string& jobId, ExecutionOutcome outcome
 }
 
 std::variant<payload::PayloadReceiver, ResultStoreFailure> JobRegistry::ReceiveResult(
-    const std::string& jobId, PayloadEncoding schema, std::size_t bytes, std::string_view expectedSha256
+    const std::string& jobId, PayloadEncoding schema, std::size_t bytes
 )
 {
     {
@@ -138,7 +138,7 @@ std::variant<payload::PayloadReceiver, ResultStoreFailure> JobRegistry::ReceiveR
         }
     }
     // 取消可撤销预留；写入者在提交时再次核对同一物理对象，不能恢复已结束任务。
-    return payload::PayloadReceiver::BeginReserved(bytes, m_store, jobId, expectedSha256);
+    return payload::PayloadReceiver::BeginReserved(bytes, m_store, jobId);
 }
 
 bool JobRegistry::CompleteTask(const std::string& jobId, TaskOutcome outcome)
@@ -185,8 +185,7 @@ bool JobRegistry::CompleteTask(const std::string& jobId, TaskOutcome outcome)
                     [&body](
                         std::size_t offset, char* buffer, std::size_t length, std::size_t& received,
                         std::string& message
-                    ) { return body.Read(offset, buffer, length, received, message); },
-                    body.Digest()
+                    ) { return body.Read(offset, buffer, length, received, message); }
                 );
                 if (const auto* failure = std::get_if<ResultStoreFailure>(&published)) {
                     stage = JobFailureStage::kStorage;

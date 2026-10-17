@@ -1,5 +1,5 @@
 /** @file ModelProcessTest.cpp
- * @brief 正式 Model 子进程的 v11 订阅执行、实际实例和停止行为。
+ * @brief 正式 Model 子进程的 v12 订阅执行、实际实例和停止行为。
  */
 #include <algorithm>
 #include <cerrno>
@@ -395,7 +395,7 @@ class ModelProcessTest : public ::testing::Test
 protected:
     void SetUp() override
     {
-        m_root = std::filesystem::temp_directory_path() / ("dcp-model-v11-" + GenerateUuidV4());
+        m_root = std::filesystem::temp_directory_path() / ("dcp-model-v12-" + GenerateUuidV4());
         m_package = m_root / "model";
         m_database = m_root / "plugin.db";
         std::filesystem::create_directories(m_package / "lib");
@@ -502,12 +502,12 @@ protected:
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 continue;
             }
-            execution::v11::QueryExecutionStateRequest request;
+            execution::v12::QueryExecutionStateRequest request;
             request.set_task_id(GenerateUuidV4());
             request.set_expected_instance_id(*observedInstance);
-            execution::v11::ExecutionStateResponse response;
+            execution::v12::ExecutionStateResponse response;
             brpc::Controller controller;
-            execution::v11::ExecutionControlService_Stub stub(&m_channel);
+            execution::v12::ExecutionControlService_Stub stub(&m_channel);
             stub.QueryExecutionState(&controller, &request, &response, nullptr);
             startupDiagnostic = controller.Failed() ? controller.ErrorText() : response.DebugString();
             if (!controller.Failed() && response.has_unknown() && response.unknown()) {

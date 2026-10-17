@@ -234,7 +234,7 @@ bool PluginHostGeneration::Start(std::string& error)
     m_rpc = std::make_unique<PluginRuntimeRpc>(*m_runtime);
     m_server = std::make_unique<brpc::Server>();
     if (m_server->AddService(m_rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        error = "向插件 Server 添加 v11 执行控制服务失败";
+        error = "向插件 Server 添加 v12 执行控制服务失败";
         return false;
     }
     brpc::ServerOptions serverOptions;

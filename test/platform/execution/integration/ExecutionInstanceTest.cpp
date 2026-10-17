@@ -65,7 +65,7 @@ struct ReceivedAcknowledgementGate
 };
 
 /** @brief 使用正式发布合同及任务服务，在接管 ACK 后、转发 ACK 前门控真实中转。 */
-class GatedPublication final : public node::v11::NodeExecutionService
+class GatedPublication final : public node::v12::NodeExecutionService
 {
     enum class Connection
     {
@@ -85,20 +85,20 @@ public:
     {
     }
     void WorkerProbe(
-        google::protobuf::RpcController* controller, const node::v11::WorkerProbeRequest* request,
-        node::v11::WorkerProbeResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const node::v12::WorkerProbeRequest* request,
+        node::v12::WorkerProbeResponse* response, google::protobuf::Closure* done
     ) override
     {
         m_control.WorkerProbe(controller, request, response, done);
     }
     void PublishTask(
-        google::protobuf::RpcController* raw, const task::v11::TaskAssignment* request,
-        task::v11::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const task::v12::TaskAssignment* request,
+        task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard completion(done);
         std::string error;
-        auto metadata = protocol::v11::ReadAssignment(*request, 1024 * 1024, error);
+        auto metadata = protocol::v12::ReadAssignment(*request, 1024 * 1024, error);
         if (!metadata) {
             raw->SetFailed(error);
             return;
@@ -298,7 +298,7 @@ public:
             EXPECT_EQ(server.AddService(gatedPublication.get(), brpc::SERVER_DOESNT_OWN_SERVICE), 0);
             EXPECT_EQ(
                 server.AddService(
-                    static_cast<execution::v11::ExecutionControlService*>(&rpc), brpc::SERVER_DOESNT_OWN_SERVICE
+                    static_cast<execution::v12::ExecutionControlService*>(&rpc), brpc::SERVER_DOESNT_OWN_SERVICE
                 ),
                 0
             );

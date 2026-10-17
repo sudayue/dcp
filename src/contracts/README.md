@@ -44,7 +44,7 @@ TaskReport 只记录交付的编码、真实长度、回执或失败，TaskOutco
 maxQueued 仍表示任务数量，与 maxQueuedSize 的排队输入容量分别约束。
 
 所有值仍属于单一 dcp_execution_contract 目标，不依赖 payload、transport 或宿主实现。
-公共 Proto 在 protocol 按登记、任务执行、生命周期和 Workflow 独立生成 RPC v11；Codec 属于 transport，生成头不传播到插件作者接口。
+公共 Proto 在 protocol 按登记、任务执行、生命周期和 Workflow 独立生成 RPC v12；Codec 属于 transport，生成头不传播到插件作者接口。
 不新增可安装 C++ SDK，不保留旧头文件或兼容别名。
 
 ExecutionFailure::Create 与 ConfirmNotStarted 集中维护失败码/执行事实的构造和冲突规则。
@@ -53,4 +53,4 @@ ExecutionOutcome、TaskReport、transport 的 TaskOutcome 和 framework 的 Exec
 
 当前共 10 个 C++ 文件；调用和状态只有声明/值内联，无额外 cpp。唯一实现目标仍为 dcp_execution_contract，
 ExecutionCall 只依赖 PluginContract；ExecutionState 复用 ExecutionOutcome 的 ExecutionCode。
-没有旧聚合头或兼容转发，也不按每个值类型创建独立目标。保留六个公共 Proto 文件，包与服务统一为 v11。
+没有旧聚合头或兼容转发，也不按每个值类型创建独立目标。保留六个公共 Proto 文件，包与服务统一为 v12。

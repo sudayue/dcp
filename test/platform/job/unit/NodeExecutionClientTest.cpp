@@ -1,4 +1,4 @@
-/** @brief 控制端到节点的 v11 正式发布客户端与流所有权测试。 */
+/** @brief 控制端到节点的 v12 正式发布客户端与流所有权测试。 */
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -17,7 +17,7 @@
 #include <gtest/gtest.h>
 
 #include "job/NodeExecutionClient.h"
-#include "node_execution_v11.pb.h"
+#include "node_execution_v12.pb.h"
 #include "support/InvocationTestSupport.h"
 #include "support/WorkerTaskTestServer.h"
 #include "task_lifecycle.pb.h"
@@ -50,17 +50,17 @@ using execution_contract::ExecutionOutcome;
 using namespace std::chrono_literals;
 
 /** @brief 只注入已接纳发布的应答故障和原任务查询，不模拟调度或计算队列。 */
-class PublicationConfirmationService final : public node::v11::NodeExecutionService,
-                                             public execution::v11::ExecutionControlService
+class PublicationConfirmationService final : public node::v12::NodeExecutionService,
+                                             public execution::v12::ExecutionControlService
 {
 public:
     explicit PublicationConfirmationService(std::shared_ptr<storage::FileStore> files)
         : m_streams(TaskStreamOptions{std::move(files)})
     {
-        if (m_server.AddService(static_cast<node::v11::NodeExecutionService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) !=
+        if (m_server.AddService(static_cast<node::v12::NodeExecutionService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) !=
                 0 ||
             m_server.AddService(
-                static_cast<execution::v11::ExecutionControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
+                static_cast<execution::v12::ExecutionControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
             ) != 0 ||
             m_server.Start("127.0.0.1:0", nullptr) != 0) {
             throw std::runtime_error("发布确认测试服务启动失败");
@@ -75,14 +75,14 @@ public:
     }
     std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
     void PublishTask(
-        google::protobuf::RpcController* raw, const task::v11::TaskAssignment* request,
-        task::v11::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const task::v12::TaskAssignment* request,
+        task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         ++publications;
         std::string error;
-        auto metadata = protocol::v11::ReadAssignment(*request, 16 * 1024 * 1024, error);
+        auto metadata = protocol::v12::ReadAssignment(*request, 16 * 1024 * 1024, error);
         if (!metadata) {
             raw->SetFailed(error);
             return;
@@ -117,8 +117,8 @@ public:
         }
     }
     void QueryExecutionState(
-        google::protobuf::RpcController*, const execution::v11::QueryExecutionStateRequest* request,
-        execution::v11::ExecutionStateResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const execution::v12::QueryExecutionStateRequest* request,
+        execution::v12::ExecutionStateResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -137,7 +137,7 @@ public:
             return;
         }
         if (known) {
-            protocol::v11::WriteExecutionState(
+            protocol::v12::WriteExecutionState(
                 {wrongTask ? GenerateUuidV4() : publishedTaskId, phase, ExecutionCode::kNotDispatched, {}, {}},
                 response->mutable_state()
             );
@@ -251,10 +251,10 @@ TEST_F(NodeExecutionClientTest, EvictionPreservesBorrowedChannelAndLateFailureCa
     ASSERT_NE(old, replacement);
     NodeExecutionClientTestPeer::Evict(client, Target(), old);
     EXPECT_EQ(replacement, NodeExecutionClientTestPeer::Acquire(client, Target()));
-    node::v11::NodeExecutionService_Stub stub(old.get());
-    node::v11::WorkerProbeRequest request;
+    node::v12::NodeExecutionService_Stub stub(old.get());
+    node::v12::WorkerProbeRequest request;
 
-    node::v11::WorkerProbeResponse response;
+    node::v12::WorkerProbeResponse response;
     brpc::Controller controller;
     controller.set_max_retry(0);
     stub.WorkerProbe(&controller, &request, &response, nullptr);

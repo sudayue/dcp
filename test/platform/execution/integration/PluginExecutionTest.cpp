@@ -3,7 +3,7 @@
 #include "support/PluginCapabilitiesTestSupport.h"
 #include "transport/TaskExecution.h"
 /** @file PluginExecutionTest.cpp
- * @brief 真实执行节点与通用插件运行组件的 v11 订阅消费测试。
+ * @brief 真实执行节点与通用插件运行组件的 v12 订阅消费测试。
  */
 #include <atomic>
 #include <chrono>

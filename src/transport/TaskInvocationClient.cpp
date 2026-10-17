@@ -37,31 +37,31 @@ void ValidateTaskRpcBinding(const TaskRpcBinding& binding)
     if ((binding.confirmTaskBinding != nullptr) == (binding.claimExecution != nullptr)) {
         throw std::invalid_argument("任务 RPC 必须明确选择绑定确认或执行权领取");
     }
-    const auto* header = task::v11::TaskAssignment::descriptor();
-    const auto* response = task::v11::BoundTaskResponse::descriptor();
+    const auto* header = task::v12::TaskAssignment::descriptor();
+    const auto* response = task::v12::BoundTaskResponse::descriptor();
     if ((binding.confirmTaskBinding &&
-         !check(binding.confirmTaskBinding, "dcp.task.v11.TaskControlService.ConfirmTaskBinding", header, response)) ||
+         !check(binding.confirmTaskBinding, "dcp.task.v12.TaskControlService.ConfirmTaskBinding", header, response)) ||
         (binding.claimExecution && !check(
-                                       binding.claimExecution, "dcp.task.v11.PluginTaskService.ClaimExecution",
-                                       task::v11::TaskReference::descriptor(), response
+                                       binding.claimExecution, "dcp.task.v12.PluginTaskService.ClaimExecution",
+                                       task::v12::TaskReference::descriptor(), response
                                    )) ||
         !check(
-            binding.reportExecutionState, "dcp.execution.v11.ExecutionReportService.ReportExecutionState",
-            execution::v11::ExecutionStateReport::descriptor(), execution::v11::ExecutionControlResponse::descriptor()
+            binding.reportExecutionState, "dcp.execution.v12.ExecutionReportService.ReportExecutionState",
+            execution::v12::ExecutionStateReport::descriptor(), execution::v12::ExecutionControlResponse::descriptor()
         ) ||
         !check(
-            binding.cancelChild, "dcp.workflow.v11.WorkflowService.CancelChild",
-            workflow::v11::CancelChildRequest::descriptor(), execution::v11::ExecutionControlResponse::descriptor()
+            binding.cancelChild, "dcp.workflow.v12.WorkflowService.CancelChild",
+            workflow::v12::CancelChildRequest::descriptor(), execution::v12::ExecutionControlResponse::descriptor()
         ) ||
         !check(
-            binding.invokeChildStream, "dcp.workflow.v11.WorkflowService.InvokeChildStream",
-            workflow::v11::ChildTaskHeader::descriptor(), workflow::v11::ChildTaskResponse::descriptor()
+            binding.invokeChildStream, "dcp.workflow.v12.WorkflowService.InvokeChildStream",
+            workflow::v12::ChildTaskHeader::descriptor(), workflow::v12::ChildTaskResponse::descriptor()
         ) ||
         (binding.queryTaskDelivery &&
          (!binding.claimExecution ||
           !check(
-              binding.queryTaskDelivery, "dcp.task.v11.PluginTaskService.QueryTaskDelivery",
-              task::v11::QueryTaskDeliveryRequest::descriptor(), task::v11::QueryTaskDeliveryResponse::descriptor()
+              binding.queryTaskDelivery, "dcp.task.v12.PluginTaskService.QueryTaskDelivery",
+              task::v12::QueryTaskDeliveryRequest::descriptor(), task::v12::QueryTaskDeliveryResponse::descriptor()
           )))) {
         throw std::invalid_argument("任务 RPC 方法所属服务或消息合同不匹配");
     }
@@ -117,14 +117,14 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
     {
         Permit permit;
         Request request;
-        task::v11::BoundTaskResponse response;
+        task::v12::BoundTaskResponse response;
         brpc::Controller controller;
     };
     struct AuthorizationQuery
     {
         Permit permit;
-        task::v11::QueryTaskDeliveryRequest request;
-        task::v11::QueryTaskDeliveryResponse response;
+        task::v12::QueryTaskDeliveryRequest request;
+        task::v12::QueryTaskDeliveryResponse response;
         brpc::Controller controller;
     };
 
@@ -134,7 +134,7 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
         // 同步控制 RPC 也拥有完整请求与尾部；Permit 最后归还。
         Permit permit;
         Request request;
-        execution::v11::ExecutionControlResponse response;
+        execution::v12::ExecutionControlResponse response;
         brpc::Controller controller;
     };
 
@@ -177,9 +177,9 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
 
     bool Report(const execution_contract::ExecutionState& state, const std::string& expectedInstanceId)
     {
-        ControlCall<execution::v11::ExecutionStateReport> call;
+        ControlCall<execution::v12::ExecutionStateReport> call;
         call.permit.state = shared_from_this();
-        protocol::v11::WriteExecutionState(state, call.request.mutable_state());
+        protocol::v12::WriteExecutionState(state, call.request.mutable_state());
         call.request.set_reporter_instance_id(callerInstanceId);
 
         call.request.set_expected_instance_id(expectedInstanceId);
@@ -197,7 +197,7 @@ struct TaskInvocationClient::State : std::enable_shared_from_this<State>
         const std::string& callerPluginInstanceId
     )
     {
-        ControlCall<workflow::v11::CancelChildRequest> call;
+        ControlCall<workflow::v12::CancelChildRequest> call;
         call.permit.state = shared_from_this();
         call.request.set_caller_task_id(caller);
         call.request.set_requester_instance_id(callerInstanceId);
@@ -353,8 +353,8 @@ std::function<void()> TaskInvocationClient::InvokeTaskAsync(
         }
         TaskStreamSourceCallbacks callbacks;
         callbacks.receiveResult = std::move(receiveResult);
-        workflow::v11::ChildTaskHeader request;
-        protocol::v11::WriteChildMetadata(child, m_state->callerInstanceId, child.caller.nodeInstanceId, &request);
+        workflow::v12::ChildTaskHeader request;
+        protocol::v12::WriteChildMetadata(child, m_state->callerInstanceId, child.caller.nodeInstanceId, &request);
 
         call = std::make_shared<Call>();
         call->permit.state = m_state;
@@ -418,8 +418,8 @@ std::variant<TaskStreamContract, TaskReport> TaskInvocationClient::OpenChildStre
         struct Handshake
         {
             State::Permit permit;
-            workflow::v11::ChildTaskHeader request;
-            workflow::v11::ChildTaskResponse response;
+            workflow::v12::ChildTaskHeader request;
+            workflow::v12::ChildTaskResponse response;
             brpc::Controller controller;
         } call;
         call.permit.state = m_state;
@@ -431,7 +431,7 @@ std::variant<TaskStreamContract, TaskReport> TaskInvocationClient::OpenChildStre
         }
         const auto rpcTimeout = std::min(remaining, static_cast<std::int64_t>(m_state->timeout));
 
-        protocol::v11::WriteChildMetadata(child, m_state->callerInstanceId, child.controlInstanceId, &call.request);
+        protocol::v12::WriteChildMetadata(child, m_state->callerInstanceId, child.controlInstanceId, &call.request);
 
         call.controller.set_timeout_ms(static_cast<int>(rpcTimeout));
         call.controller.set_max_retry(0);
@@ -457,7 +457,7 @@ std::variant<TaskStreamContract, TaskReport> TaskInvocationClient::OpenChildStre
         if (call.response.has_error()) {
             execution_contract::ExecutionFailure failure;
             std::string message;
-            if (!protocol::v11::ReadExecutionError(call.response.error(), failure, message)) {
+            if (!protocol::v12::ReadExecutionError(call.response.error(), failure, message)) {
                 return rejected(
                     ExecutionCode::kInstanceMismatch, "子调用握手错误分支非法",
                     execution_contract::ExecutionFact::kMayContinue
@@ -466,8 +466,8 @@ std::variant<TaskStreamContract, TaskReport> TaskInvocationClient::OpenChildStre
             return TaskReport{std::move(failure), std::move(message)};
         }
         const auto& selected = call.response.selected();
-        const auto outputEncoding = protocol::v11::ReadPayloadEncoding(selected.output_encoding());
-        const auto inputEncoding = protocol::v11::ReadPayloadEncoding(selected.input_encoding());
+        const auto outputEncoding = protocol::v12::ReadPayloadEncoding(selected.output_encoding());
+        const auto inputEncoding = protocol::v12::ReadPayloadEncoding(selected.input_encoding());
         const PluginSelection selection{
             {selected.target().plugin_id(), selected.target().exact_version(), selected.target().package_digest()},
             selected.target().operation()
@@ -544,9 +544,9 @@ std::optional<ExecutionOutcome> TaskInvocationClient::ConfirmTaskBinding(
     if (!m_state->binding.confirmTaskBinding || invocation.binding.nodeInstanceId != m_state->callerInstanceId) {
         return ExecutionOutcome::Rejected(ExecutionCode::kInstanceMismatch, "绑定确认端口或实例不符");
     }
-    auto call = std::make_shared<State::Authorization<task::v11::TaskAssignment>>();
+    auto call = std::make_shared<State::Authorization<task::v12::TaskAssignment>>();
     call->permit.state = m_state;
-    protocol::v11::WriteAssignment(invocation, deadline, &call->request);
+    protocol::v12::WriteAssignment(invocation, deadline, &call->request);
     call->controller.set_timeout_ms(
         static_cast<int>(std::min(static_cast<std::uint64_t>(remaining), static_cast<std::uint64_t>(m_state->timeout)))
     );
@@ -568,7 +568,7 @@ std::optional<ExecutionOutcome> TaskInvocationClient::ConfirmTaskBinding(
     if (call->response.has_error()) {
         execution_contract::ExecutionFailure failure;
         std::string message;
-        if (!protocol::v11::ReadExecutionError(call->response.error(), failure, message)) {
+        if (!protocol::v12::ReadExecutionError(call->response.error(), failure, message)) {
             return ExecutionOutcome::Failed(ExecutionCode::kInternal, "绑定确认错误非法");
         }
         return ExecutionOutcome{std::move(failure), std::move(message)};
@@ -596,7 +596,7 @@ std::optional<ExecutionOutcome> TaskInvocationClient::ClaimExecution(
     if (remaining <= 0) {
         return ExecutionOutcome::Failed(ExecutionCode::kTimeout, "领取执行权前期限已到");
     }
-    auto call = std::make_shared<State::Authorization<task::v11::TaskReference>>();
+    auto call = std::make_shared<State::Authorization<task::v12::TaskReference>>();
     call->permit.state = m_state;
     call->request.set_task_id(reference.taskId);
     call->request.set_plugin_instance_id(reference.pluginInstanceId);
@@ -631,11 +631,11 @@ std::optional<ExecutionOutcome> TaskInvocationClient::ClaimExecution(
             if (!query.controller.Failed()) {
                 execution_contract::ExecutionFailure failure;
                 std::string message;
-                const auto state = protocol::v11::ReadTaskDeliveryResponse(query.response, failure, message);
+                const auto state = protocol::v12::ReadTaskDeliveryResponse(query.response, failure, message);
                 if (!state) {
                     return ExecutionOutcome{std::move(failure), std::move(message)};
                 }
-                if (*state == task::v11::AUTHORIZED && std::chrono::steady_clock::now() < deadline) {
+                if (*state == task::v12::AUTHORIZED && std::chrono::steady_clock::now() < deadline) {
                     return std::nullopt;
                 }
             }
@@ -648,7 +648,7 @@ std::optional<ExecutionOutcome> TaskInvocationClient::ClaimExecution(
     if (call->response.has_error()) {
         execution_contract::ExecutionFailure failure;
         std::string message;
-        if (!protocol::v11::ReadExecutionError(call->response.error(), failure, message)) {
+        if (!protocol::v12::ReadExecutionError(call->response.error(), failure, message)) {
             return ExecutionOutcome::Failed(ExecutionCode::kInternal, "执行权领取错误非法");
         }
         return ExecutionOutcome{std::move(failure), std::move(message)};

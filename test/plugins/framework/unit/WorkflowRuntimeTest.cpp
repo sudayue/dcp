@@ -1135,7 +1135,7 @@ TEST(WorkflowRuntimeTest, RejectsOversizedChildResultAndBatchInput)
                          ) {
         EXPECT_EQ(metadata.request.maxResultSize, 2U);
         dcp::payload::Payload result(std::string("123"));
-        auto begun = receive(dcp::PayloadEncoding::kJson, result.ByteSize(), result.Digest());
+        auto begun = receive(dcp::PayloadEncoding::kJson, result.ByteSize());
         const auto* failure = std::get_if<dcp::storage::FileFailure>(&begun);
         EXPECT_NE(failure, nullptr);
         EXPECT_EQ(files->store->Snapshot().usedSize, 0U);
@@ -1649,7 +1649,7 @@ TEST(WorkflowRuntimeTest, NativeFileResultWaitsForParentActivityBeforeBusinessCo
         EXPECT_EQ(activity->Active(), 0U);
         EXPECT_EQ((*metadata.request.inputSize), input.ByteSize());
         dcp::payload::Payload candidate(bytes);
-        auto started = receive(encoding, bytes.size(), candidate.Digest());
+        auto started = receive(encoding, bytes.size());
         auto& receiver = std::get<dcp::payload::PayloadReceiver>(started);
         EXPECT_FALSE(receiver.Write(std::string_view(bytes).substr(0, dcp::payload::kChunkBytes)));
         EXPECT_FALSE(receiver.Write(std::string_view(bytes).substr(dcp::payload::kChunkBytes)));
@@ -1711,7 +1711,7 @@ TEST(WorkflowRuntimeTest, NativeResultCapacityIsRejectedBeforeReceiverAllocation
                             dcp::TaskDone done) {
         const auto encoding = dcp::PayloadEncoding::kJson;
         dcp::payload::Payload result(std::string("1234"));
-        auto started = receive(encoding, 4, result.Digest());
+        auto started = receive(encoding, 4);
         EXPECT_TRUE(std::holds_alternative<dcp::storage::FileFailure>(started));
         done(dcp::TaskOutcome::Failed(ExecutionCode::kTransportFailure, "接收端拒绝后关闭"));
         return dcp::plugin::WorkflowCancellation{};

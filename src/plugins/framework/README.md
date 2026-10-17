@@ -73,7 +73,7 @@ LoadedPlugin 支持 Compute、Workflow 和混合实例。登记使用冻结身�
 操作 kind 选择运行机制，visibility 约束调用入口，enabledOperations 声明本实例实际启用的操作及字节上限。
 Public 可作为根入口或子调用；Internal 只能由有效 Workflow 父任务调用，同插件直接允许，跨插件须声明依赖。
 三者分别维护运行方式、调用边界和实际能力，不互相替代。
-公共 RPC 为 v11，插件反向 Probe 和跨进程运行统计已移除；本机诊断继续使用所属对象的必要快照。
+公共 RPC 为 v12，插件反向 Probe 和跨进程运行统计已移除；本机诊断继续使用所属对象的必要快照。
 WorkflowContext::ForPlugin(std::string_view) 返回拥有逻辑插件 ID、借用当前上下文的 PluginCaller，Call(operation, rawParams) 支持单次、集合和惰性窗口。
 业务自己编解码，输入所有权、结果索引、窗口额度及失败策略保持；句柄不得跨线程或越过工作流返回。
 普通、集合与惰性调用均继承父执行期限和结果预算，不再提供按次覆盖参数。CallOptions 只控制窗口与失败策略。
@@ -92,7 +92,7 @@ RPC 编码失败作为传输事实报告，不改变已提交的业务结果。T
 子调用 Call 直接拥有业务 done；Source 完成回调只持有 Call，通知后保持业务捕获，Permit 在捕获析构后最后归还。
 握手返回完整合同或失败，由 BindContract 核对原请求约束并安装；通信和算法运行时各自等待真实尾部。
 
-PluginTaskRpcBinding 只依赖公共 v11 合同，分别绑定 PluginTaskService 的 ClaimExecution/QueryTaskDelivery、
+PluginTaskRpcBinding 只依赖公共 v12 合同，分别绑定 PluginTaskService 的 ClaimExecution/QueryTaskDelivery、
 WorkflowService 的 InvokeChildStream/CancelChild 和 ExecutionReportService 的 ReportExecutionState，接收方为本机节点 UUID。
 执行权领取与控制侧 ConfirmTaskBinding 采用独立方法，公共客户端逐项验证服务、方法及请求/响应。
 共同通信账本归 transport，

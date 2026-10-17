@@ -49,7 +49,7 @@ control 通过 NodeExecutionClient 的正式 PublishTask 发往节点，根/子�
 TaskTree 维护任务关联、父子关系、冻结发布、操作和期限；Coordinator 绑定记录维护目的地、长度、有效预算与资源事实。
 根执行只提交 Job 身份和正文，从已接纳记录取得合同。子任务 ReserveChildNode 在同一目录锁内冻结实例、槽位和较小预算，
 根任务 ReserveNode 保持严格预算；已有预留不会因后续目录变化扩大预算或重新选择。
-RPC v11 首次下发 TaskAssignment，连接输入和领取执行权使用 TaskReference；HTTP v4、Model ABI 和正文格式保持。
+RPC v12 首次下发 TaskAssignment，连接输入和领取执行权使用 TaskReference；HTTP v4、Model ABI 和正文格式保持。
 流请求、已绑定合同和角色回调分别表达；控制端准备完整 TaskStreamContract，远端子代理保留
 TaskStreamChildRequest。握手按值返回合同或失败，适配器通过 BindContract 冻结合同后确认正文开放，
 不回写调用方的上下文。Source/Executor/Relay 回调组持有业务捕获至本端或两端真实关闭尾部；
@@ -79,7 +79,7 @@ PlatformApp、NodeSession、NodeProjection 和 ExecutionControlChannels 直接�
 通信客户端仍在实现侧隔离协议依赖，异步调用通过实际共享状态保持资源至回调结束。
 
 启动/停止串行，失败回滚保留未排空整代，关闭新准入并拒绝重启；停止中保留取消、状态与退出报告接口。
-节点与插件替换按 endpoint+UUID 隔离，重新登记不重放计算。协议为 HTTP v4/RPC v11。
+节点与插件替换按 endpoint+UUID 隔离，重新登记不重放计算。协议为 HTTP v4/RPC v12。
 插件主动登记经字段与完整广告校验后提交实时目录，冻结声明变化拒绝；没有插件反向 Probe。
 内部 WorkerProbe 保留，用于节点管理，其通信期限由代码维护。
 目录平铺不合并构建角色：每个域按实际需要拥有 values、状态和 transport 目标；application 装配所有端口。

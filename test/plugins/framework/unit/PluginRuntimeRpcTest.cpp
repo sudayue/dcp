@@ -1,4 +1,4 @@
-/** @brief 插件 v11 生命周期 RPC 的实例隔离、只读状态与取消验证。 */
+/** @brief 插件 v12 生命周期 RPC 的实例隔离、只读状态与取消验证。 */
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -100,32 +100,32 @@ protected:
         m_rpc.reset();
         m_runtime.reset();
     }
-    execution::v11::CancelExecutionRequest Control(const std::string& taskId) const
+    execution::v12::CancelExecutionRequest Control(const std::string& taskId) const
     {
-        execution::v11::CancelExecutionRequest request;
+        execution::v12::CancelExecutionRequest request;
 
         request.set_task_id(taskId);
         request.set_expected_instance_id(m_runtime->InstanceId());
-        request.set_reason(execution::v11::ExecutionError::CANCELLED);
+        request.set_reason(execution::v12::ExecutionError::CANCELLED);
         return request;
     }
-    execution::v11::ExecutionStateResponse Query(const execution::v11::CancelExecutionRequest& request)
+    execution::v12::ExecutionStateResponse Query(const execution::v12::CancelExecutionRequest& request)
     {
-        execution::v11::QueryExecutionStateRequest query;
+        execution::v12::QueryExecutionStateRequest query;
         query.set_task_id(request.task_id());
         query.set_expected_instance_id(request.expected_instance_id());
-        execution::v11::ExecutionStateResponse response;
+        execution::v12::ExecutionStateResponse response;
         brpc::Controller controller;
-        execution::v11::ExecutionControlService_Stub stub(&m_channel);
+        execution::v12::ExecutionControlService_Stub stub(&m_channel);
         stub.QueryExecutionState(&controller, &query, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
         return response;
     }
-    execution::v11::ExecutionControlResponse Cancel(const execution::v11::CancelExecutionRequest& request)
+    execution::v12::ExecutionControlResponse Cancel(const execution::v12::CancelExecutionRequest& request)
     {
-        execution::v11::ExecutionControlResponse response;
+        execution::v12::ExecutionControlResponse response;
         brpc::Controller controller;
-        execution::v11::ExecutionControlService_Stub stub(&m_channel);
+        execution::v12::ExecutionControlService_Stub stub(&m_channel);
         stub.CancelExecution(&controller, &request, &response, nullptr);
         EXPECT_FALSE(controller.Failed()) << controller.ErrorText();
         return response;
@@ -177,7 +177,7 @@ TEST_F(PluginRuntimeRpcTest, LocalSnapshotAndAdvertisementRemainAvailable)
 
 TEST_F(PluginRuntimeRpcTest, ServiceExposesOnlyQueryAndCancel)
 {
-    const auto* service = execution::v11::ExecutionControlService::descriptor();
+    const auto* service = execution::v12::ExecutionControlService::descriptor();
     EXPECT_EQ(service->method_count(), 2);
     EXPECT_EQ(service->FindMethodByName("Execute"), nullptr);
     EXPECT_EQ(service->FindMethodByName("ExecuteStream"), nullptr);
@@ -197,16 +197,16 @@ TEST_F(PluginRuntimeRpcTest, UnknownInvalidOrStaleTaskCannotChangeCurrentInstanc
     control.set_task_id("非法任务标识");
     const auto invalid = Query(control);
     ASSERT_TRUE(invalid.has_error());
-    EXPECT_EQ(invalid.error().code(), execution::v11::ExecutionError::INVALID_ARGUMENT);
-    EXPECT_EQ(invalid.error().fact(), execution::v11::ExecutionError::MAY_CONTINUE);
+    EXPECT_EQ(invalid.error().code(), execution::v12::ExecutionError::INVALID_ARGUMENT);
+    EXPECT_EQ(invalid.error().fact(), execution::v12::ExecutionError::MAY_CONTINUE);
     EXPECT_FALSE(Cancel(control).accepted());
 
     control.set_task_id(GenerateUuidV4());
     control.set_expected_instance_id(GenerateUuidV4());
     const auto stale = Query(control);
     ASSERT_TRUE(stale.has_error());
-    EXPECT_EQ(stale.error().code(), execution::v11::ExecutionError::INSTANCE_MISMATCH);
-    EXPECT_EQ(stale.error().fact(), execution::v11::ExecutionError::MAY_CONTINUE);
+    EXPECT_EQ(stale.error().code(), execution::v12::ExecutionError::INSTANCE_MISMATCH);
+    EXPECT_EQ(stale.error().fact(), execution::v12::ExecutionError::MAY_CONTINUE);
     EXPECT_FALSE(Cancel(control).accepted());
     EXPECT_EQ(m_executor->calls.load(), 0);
 }
@@ -225,20 +225,20 @@ TEST_F(PluginRuntimeRpcTest, QueryAndCancelSeparateBusinessResultFromActualExecu
     const auto before = Query(control);
     ASSERT_TRUE(before.has_state());
     EXPECT_EQ(before.state().task_id(), task);
-    EXPECT_EQ(before.state().phase(), execution::v11::ExecutionState::ACCEPTED);
+    EXPECT_EQ(before.state().phase(), execution::v12::ExecutionState::ACCEPTED);
     EXPECT_TRUE(Cancel(control).accepted());
     ASSERT_EQ(m_result.wait_for(1s), std::future_status::ready);
     EXPECT_EQ(m_result.get().Code(), ExecutionCode::kCancelled);
     EXPECT_EQ(m_runtime->Snapshot().compute.running, 1U);
     const auto cancelled = Query(control);
     ASSERT_TRUE(cancelled.has_state());
-    EXPECT_EQ(cancelled.state().stop_reason(), execution::v11::ExecutionError::CANCELLED);
+    EXPECT_EQ(cancelled.state().stop_reason(), execution::v12::ExecutionError::CANCELLED);
     m_executor->Release();
     m_runtime->RequestStop();
     ASSERT_TRUE(m_runtime->WaitStopped());
     const auto drained = Query(control);
     ASSERT_TRUE(drained.has_state());
-    EXPECT_EQ(drained.state().phase(), execution::v11::ExecutionState::DRAINED);
+    EXPECT_EQ(drained.state().phase(), execution::v12::ExecutionState::DRAINED);
 }
 
 TEST_F(PluginRuntimeRpcTest, QueryRemainsReadableAfterRuntimeStops)

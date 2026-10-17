@@ -41,10 +41,10 @@ std::shared_ptr<const std::vector<std::string>> PluginRegistrationRpc::AllowedHo
 }
 
 std::optional<PluginInstanceAdvertisement> PluginRegistrationRpc::Decode(
-    const common::v11::PluginInstanceAdvertisement& request, std::string& error
+    const common::v12::PluginInstanceAdvertisement& request, std::string& error
 ) const
 {
-    auto instance = protocol::v11::ReadInstanceAdvertisement(request, error);
+    auto instance = protocol::v12::ReadInstanceAdvertisement(request, error);
     if (!instance) {
         return std::nullopt;
     }
@@ -56,8 +56,8 @@ std::optional<PluginInstanceAdvertisement> PluginRegistrationRpc::Decode(
 }
 
 void PluginRegistrationRpc::RegisterPlugin(
-    google::protobuf::RpcController*, const common::v11::PluginInstanceAdvertisement* request,
-    common::v11::RegisterPluginResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const common::v12::PluginInstanceAdvertisement* request,
+    common::v12::RegisterPluginResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
@@ -76,7 +76,7 @@ void PluginRegistrationRpc::RegisterPlugin(
         }
         const auto result = m_service.RegisterPlugin(std::move(*command));
         response->set_success(result.IsSuccess());
-        response->set_message(result.message.substr(0, protocol::v11::kMaxMessageBytes));
+        response->set_message(result.message.substr(0, protocol::v12::kMaxMessageBytes));
     } catch (const std::exception& error) {
         response->set_message(std::string("插件登记异常：") + error.what());
     } catch (...) {
@@ -85,8 +85,8 @@ void PluginRegistrationRpc::RegisterPlugin(
 }
 
 void PluginRegistrationRpc::PluginHeartbeat(
-    google::protobuf::RpcController*, const common::v11::PluginHeartbeatRequest* request,
-    common::v11::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const common::v12::PluginHeartbeatRequest* request,
+    common::v12::PluginHeartbeatResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);

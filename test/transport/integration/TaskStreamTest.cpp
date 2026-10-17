@@ -375,7 +375,7 @@ protected:
         EXPECT_TRUE(response.accepted());
         return call;
     }
-    void RawControl(RawCall& call, task::v11::TaskStreamFrame frame)
+    void RawControl(RawCall& call, task::v12::TaskStreamFrame frame)
     {
         butil::IOBuf packet;
         const unsigned char tag = 1;
@@ -383,11 +383,10 @@ protected:
         packet.append(frame.SerializeAsString());
         EXPECT_EQ(brpc::StreamWrite(call.id, packet), 0);
     }
-    void RawHeader(RawCall& call, std::size_t bytes, std::string digest)
+    void RawHeader(RawCall& call, std::size_t bytes)
     {
-        task::v11::TaskStreamFrame frame;
+        task::v12::TaskStreamFrame frame;
         frame.mutable_input()->set_length(bytes);
-        frame.mutable_input()->set_sha256(std::move(digest));
         RawControl(call, std::move(frame));
     }
     void RawData(RawCall& call, std::string_view bytes)
@@ -556,7 +555,7 @@ TEST_F(TaskStreamTest, RejectedOwnedHandshakeNotifiesAndReleasesSourceCaptureOnc
     capture.reset();
     const auto* unsupportedMethod = test_stream::StreamTestService::descriptor()->FindMethodByName("Open");
     ASSERT_NE(unsupportedMethod, nullptr);
-    task::v11::TaskAssignment request;
+    task::v12::TaskAssignment request;
     auto session = m_client->Invoke(
         {}, *unsupportedMethod, std::move(request), Contract(GenerateUuidV4(), m_instance, 0), payload::Payload{},
         std::move(callbacks)
@@ -732,8 +731,7 @@ TEST_F(TaskStreamTest, LocalResultCapacityRejectsAsUnavailableAndPreservesSingle
 {
     auto call = Open(
         "abc", 2s,
-        [](PayloadEncoding, std::size_t,
-           std::string_view) -> std::variant<payload::PayloadReceiver, storage::FileFailure> {
+        [](PayloadEncoding, std::size_t) -> std::variant<payload::PayloadReceiver, storage::FileFailure> {
             return storage::FileFailure{storage::FileCode::kCapacity, "调用方结果缓存容量不足"};
         }
     );
@@ -750,9 +748,9 @@ TEST_F(TaskStreamTest, LocalResultCapacityRejectsAsUnavailableAndPreservesSingle
 
 TEST_F(TaskStreamTest, ResultFactoryMayCancelImmediatelyWithoutSessionLockDeadlock)
 {
-    auto call = Open("abc", 2s, [this](PayloadEncoding, std::size_t bytes, std::string_view digest) {
+    auto call = Open("abc", 2s, [this](PayloadEncoding, std::size_t bytes) {
         m_client->Close();
-        return payload::PayloadReceiver::Begin(bytes, bytes, *m_clientFiles, digest);
+        return payload::PayloadReceiver::Begin(bytes, bytes, *m_clientFiles);
     });
     call.session->StartInput();
     ASSERT_EQ(call.result.wait_for(2s), std::future_status::ready);
@@ -922,9 +920,9 @@ TEST_F(TaskStreamTest, ResultAboveFinalChildBudgetIsRejectedBeforeReceiverAlloca
     m_channel = std::make_unique<brpc::Channel>();
     ASSERT_EQ(m_channel->Init(hop.Endpoint().c_str(), &options), 0);
     std::atomic<int> allocations{0};
-    auto call = Open("abc", 2s, [&](PayloadEncoding, std::size_t bytes, std::string_view digest) {
+    auto call = Open("abc", 2s, [&](PayloadEncoding, std::size_t bytes) {
         ++allocations;
-        return payload::PayloadReceiver::Begin(bytes, bytes, *m_clientFiles, digest);
+        return payload::PayloadReceiver::Begin(bytes, bytes, *m_clientFiles);
     });
     call.session->StartInput();
     ASSERT_EQ(call.result.wait_for(2s), std::future_status::ready);
@@ -991,12 +989,12 @@ TEST_F(TaskStreamTest, RelayCancellationClosesBothDirectionsAndKeepsLateBusiness
     EXPECT_EQ(call.notifications->load(), 1);
 }
 
-TEST_F(TaskStreamTest, IncorrectChecksumNeverExecutesOrPublishesPartialInput)
+TEST_F(TaskStreamTest, ShortInputNeverExecutesOrPublishesPartialInput)
 {
     auto call = OpenRaw(3);
-    RawHeader(call, 3, std::string(64, '0'));
-    RawData(call, "abc");
-    task::v11::TaskStreamFrame end;
+    RawHeader(call, 3);
+    RawData(call, "ab");
+    task::v12::TaskStreamFrame end;
     end.set_input_finished(true);
     RawControl(call, std::move(end));
     ASSERT_EQ(call.closed.wait_for(2s), std::future_status::ready);
@@ -1009,8 +1007,8 @@ TEST_F(TaskStreamTest, DuplicateInputHeaderDoesNotCreateAnotherReceiver)
 {
     const auto bytes = payload::kInlineBytes + 1;
     auto call = OpenRaw(bytes);
-    RawHeader(call, bytes, std::string(64, '0'));
-    RawHeader(call, bytes, std::string(64, '0'));
+    RawHeader(call, bytes);
+    RawHeader(call, bytes);
     ASSERT_EQ(call.closed.wait_for(2s), std::future_status::ready);
     EXPECT_TRUE(m_serverStreams->WaitDrained(2s));
     EXPECT_EQ(m_service->calls.load(), 0);
@@ -1021,7 +1019,7 @@ TEST_F(TaskStreamTest, DuplicateInputHeaderDoesNotCreateAnotherReceiver)
 TEST_F(TaskStreamTest, OversizedBlockRollsBackReservedInput)
 {
     auto call = OpenRaw(payload::kChunkBytes + 1);
-    RawHeader(call, payload::kChunkBytes + 1, std::string(64, '0'));
+    RawHeader(call, payload::kChunkBytes + 1);
     RawData(call, std::string(payload::kChunkBytes + 1, 'x'));
     ASSERT_EQ(call.closed.wait_for(2s), std::future_status::ready);
     EXPECT_TRUE(m_serverStreams->WaitDrained(2s));

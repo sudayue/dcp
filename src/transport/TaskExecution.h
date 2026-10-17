@@ -118,8 +118,8 @@ struct TaskOutcome
 };
 using TaskDone = std::function<void(TaskOutcome)>;
 
-using TaskPayloadReceiverFactory = std::function<
-    std::variant<payload::PayloadReceiver, storage::FileFailure>(PayloadEncoding, std::size_t, std::string_view)>;
+using TaskPayloadReceiverFactory =
+    std::function<std::variant<payload::PayloadReceiver, storage::FileFailure>(PayloadEncoding, std::size_t)>;
 
 }  // namespace dcp
 

@@ -26,12 +26,12 @@
 namespace dcp {
 namespace {
 
-class FakeRegistry final : public dcp::node::v11::PluginRegistrationService
+class FakeRegistry final : public dcp::node::v12::PluginRegistrationService
 {
 public:
     void RegisterPlugin(
-        google::protobuf::RpcController*, const dcp::common::v11::PluginInstanceAdvertisement*,
-        dcp::common::v11::RegisterPluginResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::common::v12::PluginInstanceAdvertisement*,
+        dcp::common::v12::RegisterPluginResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -57,8 +57,8 @@ public:
     }
 
     void PluginHeartbeat(
-        google::protobuf::RpcController*, const dcp::common::v11::PluginHeartbeatRequest*,
-        dcp::common::v11::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const dcp::common::v12::PluginHeartbeatRequest*,
+        dcp::common::v12::PluginHeartbeatResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -110,7 +110,7 @@ public:
     {
         brpc::ServiceOptions options;
         options.ownership = brpc::SERVER_DOESNT_OWN_SERVICE;
-        return m_server.AddService(static_cast<dcp::node::v11::PluginRegistrationService*>(&m_service), options) == 0 &&
+        return m_server.AddService(static_cast<dcp::node::v12::PluginRegistrationService*>(&m_service), options) == 0 &&
                m_server.Start("127.0.0.1:0", nullptr) == 0;
     }
 

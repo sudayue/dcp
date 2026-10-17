@@ -283,8 +283,8 @@ void JobService::Dispatch(const std::string& jobId, payload::Payload input, Task
 {
     m_coordinator.ExecuteRoot(
         jobId, std::move(input),
-        [registry = &m_jobRegistry, jobId](PayloadEncoding encoding, std::size_t bytes, std::string_view digest) {
-            return registry->ReceiveResult(jobId, encoding, bytes, digest);
+        [registry = &m_jobRegistry, jobId](PayloadEncoding encoding, std::size_t bytes) {
+            return registry->ReceiveResult(jobId, encoding, bytes);
         },
         std::move(done)
     );

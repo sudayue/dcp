@@ -25,8 +25,8 @@ TaskInvocationRpcSupport::TaskInvocationRpcSupport(
 }
 
 void TaskInvocationRpcSupport::ConfirmTaskBinding(
-    google::protobuf::RpcController* controller, const task::v11::TaskAssignment* request,
-    task::v11::BoundTaskResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const task::v12::TaskAssignment* request,
+    task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
 ) const
 {
     brpc::ClosureGuard guard(done);
@@ -34,7 +34,7 @@ void TaskInvocationRpcSupport::ConfirmTaskBinding(
     try {
         const auto receivedAt = std::chrono::steady_clock::now();
         std::string error;
-        auto metadata = request ? protocol::v11::ReadAssignment(*request, m_maxInputSize, error) : std::nullopt;
+        auto metadata = request ? protocol::v12::ReadAssignment(*request, m_maxInputSize, error) : std::nullopt;
         std::optional<ExecutionOutcome> failure;
         if (!metadata) {
             failure = ExecutionOutcome::Failed(ExecutionCode::kInvalidArgument, "任务确认元数据非法：" + error);
@@ -56,7 +56,7 @@ void TaskInvocationRpcSupport::ConfirmTaskBinding(
             }
         }
         if (failure) {
-            protocol::v11::WriteExecutionError(
+            protocol::v12::WriteExecutionError(
                 std::get<execution_contract::ExecutionFailure>(failure->value), std::move(failure->message),
                 response->mutable_error()
             );

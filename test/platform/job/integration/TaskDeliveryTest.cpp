@@ -18,7 +18,7 @@
 #include "job/TaskCoordinator.h"
 #include "node/NodeService.h"
 #include "node/TaskControlRpcBinding.h"
-#include "node_execution_v11.pb.h"
+#include "node_execution_v12.pb.h"
 #include "platform/job/TaskTypes.h"
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
 #include "support/NativeTaskTestSupport.h"
@@ -35,7 +35,7 @@ namespace dcp {
 namespace {
 using namespace std::chrono_literals;
 
-class ChildWorker final : public node::v11::NodeExecutionService
+class ChildWorker final : public node::v12::NodeExecutionService
 {
 public:
     explicit ChildWorker(TaskStream& streams)
@@ -43,13 +43,13 @@ public:
     {
     }
     void PublishTask(
-        google::protobuf::RpcController* raw, const task::v11::TaskAssignment* request,
-        task::v11::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const task::v12::TaskAssignment* request,
+        task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard completion(done);
         std::string error;
-        const auto metadata = protocol::v11::ReadAssignment(*request, 4 * payload::kChunkBytes, error);
+        const auto metadata = protocol::v12::ReadAssignment(*request, 4 * payload::kChunkBytes, error);
         if (!metadata) {
             raw->SetFailed(error);
             return;
@@ -79,7 +79,7 @@ public:
         if (session) {
             response->set_remaining_timeout(request->remaining_timeout());
         } else {
-            response->mutable_error()->set_code(execution::v11::ExecutionError::UNAVAILABLE);
+            response->mutable_error()->set_code(execution::v12::ExecutionError::UNAVAILABLE);
         }
     }
     TaskStream& streams;
@@ -219,15 +219,15 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
                         "中转已关闭"
                     };
                 }
-                task::v11::TaskAssignment request;
-                protocol::v11::WriteAssignment(metadata, contract.request.deadline, &request);
+                task::v12::TaskAssignment request;
+                protocol::v12::WriteAssignment(metadata, contract.request.deadline, &request);
 
-                task::v11::BoundTaskResponse response;
+                task::v12::BoundTaskResponse response;
                 channel->CallMethod(
-                    node::v11::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"), &controller,
+                    node::v12::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"), &controller,
                     &request, &response, nullptr
                 );
-                if (controller.Failed() || response.result_case() != task::v11::BoundTaskResponse::kRemainingTimeout) {
+                if (controller.Failed() || response.result_case() != task::v12::BoundTaskResponse::kRemainingTimeout) {
                     return TaskReport{
                         execution_contract::ExecutionFailure{
                             execution_contract::ExecutionCode::kTransportFailure,

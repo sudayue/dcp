@@ -14,7 +14,7 @@
 
 namespace dcp::task_rpc {
 
-/** @brief 绑定本进程身份、输入限额和执行授权的 v11 同步协议边界。 */
+/** @brief 绑定本进程身份、输入限额和执行授权的 v12 同步协议边界。 */
 class TaskInvocationRpcSupport final
 {
 public:
@@ -37,8 +37,8 @@ public:
      * request/response/controller 仅在本方法及 done 中借用；协议或业务异常通过 controller 报告。
      */
     void ConfirmTaskBinding(
-        google::protobuf::RpcController* controller, const task::v11::TaskAssignment* request,
-        task::v11::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v12::TaskAssignment* request,
+        task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
     ) const;
 
 private:

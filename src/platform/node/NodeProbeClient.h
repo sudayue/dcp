@@ -1,6 +1,6 @@
 /**
  * @file NodeProbeClient.h
- * @brief 控制反向探测节点 v11 执行服务客户端
+ * @brief 控制反向探测节点 v12 执行服务客户端
  */
 
 #ifndef DCP_PLATFORM_NODE_NODE_PROBE_CLIENT_H
@@ -21,14 +21,14 @@ struct NodeProbeClientOptions
     int timeout = 1000;
 };
 
-/** @brief 对固定节点 endpoint 发起一次无自动重试的 v11 Probe。 */
+/** @brief 对固定节点 endpoint 发起一次无自动重试的 v12 Probe。 */
 class NodeProbeClient final
 {
 public:
     explicit NodeProbeClient(NodeProbeClientOptions options = {});
 
     /** @brief 探测 endpoint 当前实际 Worker instance 与 capacity */
-    /** @brief 校验 v11 版本、实际 UUID 与容量；每次探测禁用自动重试。 */
+    /** @brief 校验 v12 版本、实际 UUID 与容量；每次探测禁用自动重试。 */
     NodeProbeResult Probe(const std::string& endpoint) const;
 
 private:

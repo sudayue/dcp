@@ -4,7 +4,6 @@
 #include <exception>
 #include <utility>
 
-#include "infra/crypto/Sha256.h"
 #include "infra/identity/Uuid.h"
 
 namespace dcp::payload {
@@ -26,13 +25,6 @@ std::size_t Payload::ByteSize() const noexcept
 bool Payload::IsMemory() const noexcept
 {
     return std::holds_alternative<std::string>(m_body);
-}
-std::string Payload::Digest() const
-{
-    if (const auto* bytes = std::get_if<std::string>(&m_body)) {
-        return crypto::Sha256::Calculate(*bytes);
-    }
-    return std::get<storage::FileLease>(m_body).Sha256();
 }
 bool Payload::IsStoredBy(const storage::FileStore& store, const std::string& objectId) const
 {
@@ -78,16 +70,14 @@ std::variant<std::string, storage::FileFailure> Payload::TakeBytes(std::size_t m
     return bytes;
 }
 
-PayloadReceiver::PayloadReceiver(std::size_t length, std::string_view expectedSha256, FileRetention retention)
+PayloadReceiver::PayloadReceiver(std::size_t length, FileRetention retention)
     : m_length(length)
-    , m_expectedSha256(expectedSha256)
     , m_retention(retention)
 {
 }
 PayloadReceiver::PayloadReceiver(PayloadReceiver&& other) noexcept
     : m_length(other.m_length)
     , m_received(other.m_received)
-    , m_expectedSha256(std::move(other.m_expectedSha256))
     , m_retention(other.m_retention)
     , m_body(std::move(other.m_body))
 {
@@ -98,7 +88,6 @@ PayloadReceiver& PayloadReceiver::operator=(PayloadReceiver&& other) noexcept
     if (this != &other) {
         m_length = other.m_length;
         m_received = other.m_received;
-        m_expectedSha256 = std::move(other.m_expectedSha256);
         m_retention = other.m_retention;
         m_body = std::move(other.m_body);
         other.m_body = std::monostate{};
@@ -114,13 +103,13 @@ storage::FileFailure PayloadReceiver::Fail(storage::FileFailure failure)
 }
 
 std::variant<PayloadReceiver, storage::FileFailure> PayloadReceiver::Begin(
-    std::size_t length, std::size_t maxBytes, storage::FileStore& store, std::string_view expectedSha256
+    std::size_t length, std::size_t maxBytes, storage::FileStore& store
 )
 {
     if (length > maxBytes) {
         return storage::FileFailure{storage::FileCode::kCapacity, "接收载荷超过任务字节上限"};
     }
-    PayloadReceiver receiver(length, expectedSha256, FileRetention::kTemporary);
+    PayloadReceiver receiver(length, FileRetention::kTemporary);
     if (length <= kInlineBytes) {
         std::get<std::string>(receiver.m_body).reserve(length);
         return receiver;
@@ -130,7 +119,7 @@ std::variant<PayloadReceiver, storage::FileFailure> PayloadReceiver::Begin(
         return *failure;
     }
     try {
-        auto started = store.BeginWrite(objectId, length, expectedSha256);
+        auto started = store.BeginWrite(objectId, length);
         if (const auto* failure = std::get_if<storage::FileFailure>(&started)) {
             store.Release(objectId);
             return *failure;
@@ -170,11 +159,11 @@ std::optional<storage::FileFailure> PayloadReceiver::Write(std::string_view byte
 }
 
 std::variant<PayloadReceiver, storage::FileFailure> PayloadReceiver::BeginReserved(
-    std::size_t length, storage::FileStore& store, const std::string& objectId, std::string_view expectedSha256
+    std::size_t length, storage::FileStore& store, const std::string& objectId
 )
 {
-    PayloadReceiver receiver(length, expectedSha256, FileRetention::kRetained);
-    auto begun = store.BeginWrite(objectId, length, expectedSha256);
+    PayloadReceiver receiver(length, FileRetention::kRetained);
+    auto begun = store.BeginWrite(objectId, length);
     if (const auto* failure = std::get_if<storage::FileFailure>(&begun)) {
         return *failure;
     }
@@ -195,9 +184,6 @@ std::variant<Payload, storage::FileFailure> PayloadReceiver::Finish()
     }
     try {
         if (auto* memory = std::get_if<std::string>(&m_body)) {
-            if (!m_expectedSha256.empty() && crypto::Sha256::Calculate(*memory) != m_expectedSha256) {
-                return Fail({storage::FileCode::kInvalidArgument, "内存载荷 SHA-256 不一致"});
-            }
             Payload payload(std::move(*memory));
             m_body = std::monostate{};
             return payload;

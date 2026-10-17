@@ -7,12 +7,12 @@ namespace dcp::plugin {
 TaskRpcBinding BindPluginTaskRpc()
 {
     TaskRpcBinding binding;
-    binding.claimExecution = task::v11::PluginTaskService::descriptor()->FindMethodByName("ClaimExecution");
+    binding.claimExecution = task::v12::PluginTaskService::descriptor()->FindMethodByName("ClaimExecution");
     binding.reportExecutionState =
-        execution::v11::ExecutionReportService::descriptor()->FindMethodByName("ReportExecutionState");
-    binding.cancelChild = workflow::v11::WorkflowService::descriptor()->FindMethodByName("CancelChild");
-    binding.invokeChildStream = workflow::v11::WorkflowService::descriptor()->FindMethodByName("InvokeChildStream");
-    binding.queryTaskDelivery = task::v11::PluginTaskService::descriptor()->FindMethodByName("QueryTaskDelivery");
+        execution::v12::ExecutionReportService::descriptor()->FindMethodByName("ReportExecutionState");
+    binding.cancelChild = workflow::v12::WorkflowService::descriptor()->FindMethodByName("CancelChild");
+    binding.invokeChildStream = workflow::v12::WorkflowService::descriptor()->FindMethodByName("InvokeChildStream");
+    binding.queryTaskDelivery = task::v12::PluginTaskService::descriptor()->FindMethodByName("QueryTaskDelivery");
     return binding;
 }
 }  // namespace dcp::plugin

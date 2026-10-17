@@ -33,7 +33,7 @@ HttpGatewayQueries MakePayloadQueries(const std::shared_ptr<storage::FileStore>&
  * 本类不认证请求或建立任务绑定；身份、权限、输入及完成权仍由选中的适配器处理。
  * 单继承仅实现 protobuf 要求的协议接口；两个共享服务的所有权由 SharedTaskServices 组合。
  */
-class SharedWorkflowRpc final : public workflow::v11::WorkflowService
+class SharedWorkflowRpc final : public workflow::v12::WorkflowService
 {
 public:
     SharedWorkflowRpc(ControlRuntime& control, ExecutionRuntime& execution)
@@ -43,8 +43,8 @@ public:
     }
 
     void InvokeChildStream(
-        google::protobuf::RpcController* controller, const workflow::v11::ChildTaskHeader* request,
-        workflow::v11::ChildTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const workflow::v12::ChildTaskHeader* request,
+        workflow::v12::ChildTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         // 节点验证插件父任务后转发到控制端，本跳 requester 已换成父节点 UUID，应进入控制任务树。
@@ -57,8 +57,8 @@ public:
     }
 
     void CancelChild(
-        google::protobuf::RpcController* controller, const workflow::v11::CancelChildRequest* request,
-        execution::v11::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const workflow::v12::CancelChildRequest* request,
+        execution::v12::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         // CancelChild 没有 caller_node 字段，以 requester 是否为父插件区分本机插件入口和控制入口。
@@ -71,8 +71,8 @@ public:
     }
 
 private:
-    workflow::v11::WorkflowService& m_controlWorkflow;
-    workflow::v11::WorkflowService& m_pluginWorkflow;
+    workflow::v12::WorkflowService& m_controlWorkflow;
+    workflow::v12::WorkflowService& m_pluginWorkflow;
 };
 
 /** @brief combined 共享的退出报告入口，根据本机拥有的准确任务来源选择适配器。
@@ -80,7 +80,7 @@ private:
  * combined 的本机执行向控制任务树报告时使用已绑定的本地端口，不绕回共享 RPC。
  * 两端的报告校验与状态迁移不同，本类只路由，不合并其业务状态或完成权。
  */
-class SharedExecutionReportRpc final : public execution::v11::ExecutionReportService
+class SharedExecutionReportRpc final : public execution::v12::ExecutionReportService
 {
 public:
     SharedExecutionReportRpc(ControlRuntime& control, ExecutionRuntime& execution)
@@ -91,8 +91,8 @@ public:
     }
 
     void ReportExecutionState(
-        google::protobuf::RpcController* controller, const execution::v11::ExecutionStateReport* request,
-        execution::v11::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const execution::v12::ExecutionStateReport* request,
+        execution::v12::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         // taskId 与 reporter 插件 UUID 必须同时匹配本机活动任务或已回收报告的幂等记录。
@@ -106,8 +106,8 @@ public:
     }
 
 private:
-    execution::v11::ExecutionReportService& m_controlReports;
-    execution::v11::ExecutionReportService& m_pluginReports;
+    execution::v12::ExecutionReportService& m_controlReports;
+    execution::v12::ExecutionReportService& m_pluginReports;
     NodeExecutionService& m_tasks;
 };
 

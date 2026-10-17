@@ -584,7 +584,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                         };
                         TaskPayloadReceiverFactory receive =
                             [completionState, index, maxResultSize, files = owner->options.files](
-                                PayloadEncoding, std::size_t bytes, std::string_view digest
+                                PayloadEncoding, std::size_t bytes
                             ) -> std::variant<payload::PayloadReceiver, storage::FileFailure> {
                             const auto admitted = completionState->AdmitResult(index, bytes);
                             if (admitted == CallBatch::Replies::Admission::kDuplicate) {
@@ -598,7 +598,7 @@ struct WorkflowRuntime::Impl : std::enable_shared_from_this<Impl>
                                 );
                                 return storage::FileFailure{storage::FileCode::kCapacity, "结果槽容量不足"};
                             }
-                            return payload::PayloadReceiver::Begin(bytes, maxResultSize, *files, std::move(digest));
+                            return payload::PayloadReceiver::Begin(bytes, maxResultSize, *files);
                         };
                         auto cancel = owner->options.invokeTask(
                             std::move(child), payload::Payload(std::move(invocation.inputData)), std::move(receive),

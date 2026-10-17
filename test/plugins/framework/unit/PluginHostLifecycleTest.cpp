@@ -460,12 +460,12 @@ TEST(PluginHostLifecycleTest, ConcurrentStartSharesOneLoadAndStopIsIdempotent)
 
 TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsListeningGeneration)
 {
-    class RegistrationGate final : public node::v11::PluginRegistrationService
+    class RegistrationGate final : public node::v12::PluginRegistrationService
     {
     public:
         void RegisterPlugin(
-            google::protobuf::RpcController*, const common::v11::PluginInstanceAdvertisement*,
-            common::v11::RegisterPluginResponse* response, google::protobuf::Closure* done
+            google::protobuf::RpcController*, const common::v12::PluginInstanceAdvertisement*,
+            common::v12::RegisterPluginResponse* response, google::protobuf::Closure* done
         ) override
         {
             brpc::ClosureGuard guard(done);
@@ -473,8 +473,8 @@ TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsLi
             response->set_success(true);
         }
         void PluginHeartbeat(
-            google::protobuf::RpcController*, const common::v11::PluginHeartbeatRequest*,
-            common::v11::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+            google::protobuf::RpcController*, const common::v12::PluginHeartbeatRequest*,
+            common::v12::PluginHeartbeatResponse* response, google::protobuf::Closure* done
         ) override
         {
             brpc::ClosureGuard guard(done);
@@ -516,11 +516,11 @@ TEST(PluginHostLifecycleTest, StopDeadlineAlsoCoversRegistrationTailAndRetainsLi
             EXPECT_EQ(channel.Init(options.listenEndpoint.c_str(), nullptr), 0);
             brpc::Controller controller;
             controller.set_timeout_ms(500);
-            execution::v11::ExecutionControlService_Stub stub(&channel);
-            execution::v11::QueryExecutionStateRequest request;
+            execution::v12::ExecutionControlService_Stub stub(&channel);
+            execution::v12::QueryExecutionStateRequest request;
             request.set_task_id(GenerateUuidV4());
             request.set_expected_instance_id(status ? status->instanceId : std::string{});
-            execution::v11::ExecutionStateResponse response;
+            execution::v12::ExecutionStateResponse response;
             stub.QueryExecutionState(&controller, &request, &response, nullptr);
             EXPECT_FALSE(controller.Failed());
             EXPECT_TRUE(response.has_unknown());

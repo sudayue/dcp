@@ -374,7 +374,7 @@ TEST_F(JobRegistryTest, RootStreamWritesReservedFinalFileAndCompletesWithoutSeco
     ASSERT_TRUE(m_jobs->MarkRunning("a"));
     auto reference = test::MakeJobResult("data");
     const auto& expected = std::get<ExecutionSuccess>(reference.value);
-    auto begun = m_jobs->ReceiveResult("a", expected.resultEncoding, 4, payload::Payload("data").Digest());
+    auto begun = m_jobs->ReceiveResult("a", expected.resultEncoding, 4);
     ASSERT_TRUE(std::holds_alternative<payload::PayloadReceiver>(begun));
     auto receiver = std::get<payload::PayloadReceiver>(std::move(begun));
     ASSERT_FALSE(receiver.Write("data"));
@@ -405,7 +405,7 @@ TEST_F(JobRegistryTest, CancelledRootReceiverCannotPublishLateFile)
     ASSERT_TRUE(Create("a"));
     ASSERT_TRUE(m_jobs->MarkRunning("a"));
     constexpr auto schema = execution_contract::PayloadEncoding::kProtobuf;
-    auto begun = m_jobs->ReceiveResult("a", schema, 4, {});
+    auto begun = m_jobs->ReceiveResult("a", schema, 4);
     ASSERT_TRUE(std::holds_alternative<payload::PayloadReceiver>(begun));
     auto receiver = std::get<payload::PayloadReceiver>(std::move(begun));
     ASSERT_FALSE(receiver.Write("da"));
@@ -434,12 +434,12 @@ TEST_F(JobRegistryTest, RootReceiverRejectsWrongSchemaLengthAndDuplicateWriter)
     ASSERT_TRUE(Create("a"));
     ASSERT_TRUE(m_jobs->MarkRunning("a"));
     constexpr auto schema = execution_contract::PayloadEncoding::kProtobuf;
-    auto wrong = m_jobs->ReceiveResult("a", execution_contract::PayloadEncoding::kJson, 4, {});
+    auto wrong = m_jobs->ReceiveResult("a", execution_contract::PayloadEncoding::kJson, 4);
     EXPECT_TRUE(std::holds_alternative<ResultStoreFailure>(wrong));
-    EXPECT_TRUE(std::holds_alternative<ResultStoreFailure>(m_jobs->ReceiveResult("a", schema, 33, {})));
-    auto first = m_jobs->ReceiveResult("a", schema, 4, {});
+    EXPECT_TRUE(std::holds_alternative<ResultStoreFailure>(m_jobs->ReceiveResult("a", schema, 33)));
+    auto first = m_jobs->ReceiveResult("a", schema, 4);
     EXPECT_TRUE(std::holds_alternative<payload::PayloadReceiver>(first));
-    EXPECT_TRUE(std::holds_alternative<ResultStoreFailure>(m_jobs->ReceiveResult("a", schema, 4, {})));
+    EXPECT_TRUE(std::holds_alternative<ResultStoreFailure>(m_jobs->ReceiveResult("a", schema, 4)));
 }
 
 TEST_F(JobRegistryTest, CompletionWaitReturnsOnlyAfterCompleteResultPublication)

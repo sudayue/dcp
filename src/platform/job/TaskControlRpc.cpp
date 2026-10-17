@@ -16,14 +16,14 @@
 namespace dcp {
 bool TaskControlRpc::RegisterServices(brpc::Server& server, bool registerSharedTaskServices)
 {
-    if (server.AddService(static_cast<task::v11::TaskControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+    if (server.AddService(static_cast<task::v12::TaskControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         return false;
     }
     return !registerSharedTaskServices ||
-           (server.AddService(static_cast<workflow::v11::WorkflowService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) ==
+           (server.AddService(static_cast<workflow::v12::WorkflowService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) ==
                 0 &&
             server.AddService(
-                static_cast<execution::v11::ExecutionReportService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
+                static_cast<execution::v12::ExecutionReportService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
             ) == 0);
 }
 
@@ -52,8 +52,8 @@ bool TaskControlRpc::WaitStreamsDrained(std::chrono::milliseconds timeout)
     return m_relay.WaitDrained(timeout);
 }
 void TaskControlRpc::InvokeChildStream(
-    google::protobuf::RpcController* controller, const workflow::v11::ChildTaskHeader* request,
-    workflow::v11::ChildTaskResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const workflow::v12::ChildTaskHeader* request,
+    workflow::v12::ChildTaskResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard completion(done);
@@ -80,7 +80,7 @@ void TaskControlRpc::InvokeChildStream(
                 return;
             }
         }
-        protocol::v11::WriteExecutionError(
+        protocol::v12::WriteExecutionError(
             std::get<execution_contract::ExecutionFailure>(report.value), std::move(report.message),
             response->mutable_error()
         );
@@ -92,7 +92,7 @@ void TaskControlRpc::InvokeChildStream(
             return;
         }
         std::string error;
-        auto metadata = protocol::v11::ReadChildMetadata(*request, m_maxInputSize, receivedAt, error);
+        auto metadata = protocol::v12::ReadChildMetadata(*request, m_maxInputSize, receivedAt, error);
         if (!metadata) {
             reject(failure(execution_contract::ExecutionCode::kInvalidArgument, std::move(error)));
             return;
@@ -132,8 +132,8 @@ void TaskControlRpc::InvokeChildStream(
         response->mutable_selected()->mutable_target()->set_exact_version(contract.selection.release.version);
         response->mutable_selected()->mutable_target()->set_package_digest(contract.selection.release.packageDigest);
         response->mutable_selected()->mutable_target()->set_operation(contract.selection.operation);
-        response->mutable_selected()->set_input_encoding(protocol::v11::WritePayloadEncoding(contract.inputEncoding));
-        response->mutable_selected()->set_output_encoding(protocol::v11::WritePayloadEncoding(contract.outputEncoding));
+        response->mutable_selected()->set_input_encoding(protocol::v12::WritePayloadEncoding(contract.inputEncoding));
+        response->mutable_selected()->set_output_encoding(protocol::v12::WritePayloadEncoding(contract.outputEncoding));
         response->mutable_selected()->set_plugin_instance_id(contract.pluginInstanceId);
         const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
                                    contract.request.deadline - TaskTimePoint::clock::now()
@@ -229,21 +229,21 @@ std::variant<TaskControlRpc::Dispatch, TaskReport> TaskControlRpc::PrepareChildS
 }
 
 void TaskControlRpc::ConfirmTaskBinding(
-    google::protobuf::RpcController* controller, const task::v11::TaskAssignment* request,
-    task::v11::BoundTaskResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const task::v12::TaskAssignment* request,
+    task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
 )
 {
     m_invocationRpc.ConfirmTaskBinding(controller, request, response, done);
 }
 
 void TaskControlRpc::ReportExecutionState(
-    google::protobuf::RpcController*, const execution::v11::ExecutionStateReport* request,
-    execution::v11::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const execution::v12::ExecutionStateReport* request,
+    execution::v12::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
 
-    const auto state = request ? protocol::v11::ReadExecutionState(request->state()) : std::nullopt;
+    const auto state = request ? protocol::v12::ReadExecutionState(request->state()) : std::nullopt;
     if (!state || !IsValidUuid(request->reporter_instance_id()) ||
         request->expected_instance_id() != m_controlInstanceId) {
         return;
@@ -252,8 +252,8 @@ void TaskControlRpc::ReportExecutionState(
 }
 
 void TaskControlRpc::CancelChild(
-    google::protobuf::RpcController*, const workflow::v11::CancelChildRequest* request,
-    execution::v11::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const workflow::v12::CancelChildRequest* request,
+    execution::v12::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);

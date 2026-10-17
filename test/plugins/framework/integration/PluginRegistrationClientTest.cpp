@@ -1,7 +1,7 @@
 #include "support/PluginCapabilitiesTestSupport.h"
 /**
  * @file PluginRegistrationClientTest.cpp
- * @brief Plugin v11 注册与 Heartbeat 客户端集成测试
+ * @brief Plugin v12 注册与 Heartbeat 客户端集成测试
  */
 
 #include <stdexcept>
@@ -18,12 +18,12 @@
 namespace dcp {
 namespace {
 
-class RegistrationServiceFake final : public dcp::node::v11::PluginRegistrationService
+class RegistrationServiceFake final : public dcp::node::v12::PluginRegistrationService
 {
 public:
     void RegisterPlugin(
-        google::protobuf::RpcController* /*controller*/, const dcp::common::v11::PluginInstanceAdvertisement* request,
-        dcp::common::v11::RegisterPluginResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* /*controller*/, const dcp::common::v12::PluginInstanceAdvertisement* request,
+        dcp::common::v12::RegisterPluginResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -35,8 +35,8 @@ public:
     }
 
     void PluginHeartbeat(
-        google::protobuf::RpcController* /*controller*/, const dcp::common::v11::PluginHeartbeatRequest* request,
-        dcp::common::v11::PluginHeartbeatResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* /*controller*/, const dcp::common::v12::PluginHeartbeatRequest* request,
+        dcp::common::v12::PluginHeartbeatResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard doneGuard(done);
@@ -45,8 +45,8 @@ public:
         response->set_registered(heartbeatRegistered);
     }
 
-    dcp::common::v11::PluginInstanceAdvertisement lastRegisterRequest;
-    dcp::common::v11::PluginHeartbeatRequest lastHeartbeatRequest;
+    dcp::common::v12::PluginInstanceAdvertisement lastRegisterRequest;
+    dcp::common::v12::PluginHeartbeatRequest lastHeartbeatRequest;
     int registerCalls = 0;
     bool registerSuccess = true;
     std::string registerMessage = "注册成功";
@@ -188,10 +188,10 @@ TEST(PluginRegistrationClientTest, TransportFailureIsDistinctFromPeerRejection)
 
 TEST(PluginRegistrationClientTest, RegistrationMessagesDoNotCarryLegacyProtocolVersion)
 {
-    EXPECT_EQ(common::v11::PluginInstanceAdvertisement::descriptor()->FindFieldByName("protocol_version"), nullptr);
-    EXPECT_EQ(common::v11::RegisterPluginResponse::descriptor()->FindFieldByName("protocol_version"), nullptr);
-    EXPECT_EQ(common::v11::PluginHeartbeatRequest::descriptor()->FindFieldByName("protocol_version"), nullptr);
-    EXPECT_EQ(common::v11::PluginHeartbeatResponse::descriptor()->FindFieldByName("protocol_version"), nullptr);
+    EXPECT_EQ(common::v12::PluginInstanceAdvertisement::descriptor()->FindFieldByName("protocol_version"), nullptr);
+    EXPECT_EQ(common::v12::RegisterPluginResponse::descriptor()->FindFieldByName("protocol_version"), nullptr);
+    EXPECT_EQ(common::v12::PluginHeartbeatRequest::descriptor()->FindFieldByName("protocol_version"), nullptr);
+    EXPECT_EQ(common::v12::PluginHeartbeatResponse::descriptor()->FindFieldByName("protocol_version"), nullptr);
 }
 
 TEST(PluginRegistrationClientTest, InvalidInputDoesNotDispatchControlRequests)

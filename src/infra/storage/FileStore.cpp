@@ -18,7 +18,6 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 
-#include "infra/crypto/Sha256.h"
 #include "infra/file/UniqueFileDescriptor.h"
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
@@ -93,7 +92,6 @@ struct StoredFile
     std::size_t accountedSize = 0;  ///< 本文件计入总额的逻辑容量，单位字节。
     std::size_t unwrittenSize = 0;  ///< 本文件尚未写入的预留容量，单位字节。
     std::size_t size = 0;
-    std::string sha256;
     bool temporaryCreated = false;
     bool publishedCreated = false;
 };
@@ -251,11 +249,7 @@ std::size_t FileLease::Size() const noexcept
 {
     return m_impl ? m_impl->file->size : 0;
 }
-const std::string& FileLease::Sha256() const noexcept
-{
-    static const std::string kEmpty;
-    return m_impl ? m_impl->file->sha256 : kEmpty;
-}
+
 bool FileLease::Read(std::size_t offset, char* buffer, std::size_t length, std::size_t& bytesRead, std::string& error)
     const
 {
@@ -415,8 +409,6 @@ struct FileWriter::Impl
     std::shared_ptr<StoredFile> file;
     std::string objectId;
     file::UniqueFileDescriptor writer;
-    crypto::Sha256 digest;
-    std::string expectedSha256;
     std::size_t length = 0;
     std::size_t written = 0;
     bool committed = false;
@@ -470,7 +462,6 @@ std::optional<FileFailure> FileWriter::Write(std::string_view bytes)
             }
             offset += static_cast<std::size_t>(count);
         }
-        state.digest.Update(bytes.data(), bytes.size());
         state.written += bytes.size();
         return std::nullopt;
     } catch (const std::exception& error) {
@@ -492,10 +483,6 @@ FilePublishResult FileWriter::Commit()
     auto& file = *state.file;
     const auto directory = file.resources->directory.Get();
     try {
-        file.sha256 = state.digest.Finish();
-        if (!state.expectedSha256.empty() && file.sha256 != state.expectedSha256) {
-            return state.Fail("载荷 SHA-256 不一致", FileCode::kInvalidArgument);
-        }
         struct stat status
         {
         };
@@ -548,12 +535,12 @@ FilePublishResult FileWriter::Commit()
         file.size = state.length;
         file.phase = FilePhase::kReady;
         state.committed = true;
-        return FilePublication{file.size, file.sha256};
+        return FilePublication{file.size};
     } catch (const std::exception& error) {
         return state.Fail("载荷提交异常：" + std::string(error.what()));
     }
 }
-FileWriteResult FileStore::BeginWrite(const std::string& objectId, std::size_t length, std::string_view expectedSha256)
+FileWriteResult FileStore::BeginWrite(const std::string& objectId, std::size_t length)
 {
     std::shared_ptr<StoredFile> file;
     {
@@ -571,7 +558,6 @@ FileWriteResult FileStore::BeginWrite(const std::string& objectId, std::size_t l
         writer->objectId = objectId;
         writer->file = file;
         writer->length = length;
-        writer->expectedSha256 = expectedSha256;
         if (length > file->accountedSize) {
             return writer->Fail("载荷长度超过已预留容量", FileCode::kInvalidArgument);
         }
@@ -647,11 +633,9 @@ bool FileStore::Owns(const std::string& objectId, const FileLease& lease) const
            found->second == lease.m_impl->file;
 }
 
-FilePublishResult FileStore::Publish(
-    const std::string& objectId, std::size_t length, const FileReadPort& read, std::string_view expectedSha256
-)
+FilePublishResult FileStore::Publish(const std::string& objectId, std::size_t length, const FileReadPort& read)
 {
-    auto started = BeginWrite(objectId, length, expectedSha256);
+    auto started = BeginWrite(objectId, length);
     if (const auto* failure = std::get_if<FileFailure>(&started)) {
         return *failure;
     }

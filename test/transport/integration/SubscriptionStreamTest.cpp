@@ -284,10 +284,10 @@ class CorruptResultConsumer final : public brpc::StreamInputHandler
 public:
     enum class ResponseKind
     {
-        kBadDigest,
+        kShortResult,
         kMalformedFailure
     };
-    explicit CorruptResultConsumer(TaskStreamContract context, ResponseKind kind = ResponseKind::kBadDigest)
+    explicit CorruptResultConsumer(TaskStreamContract context, ResponseKind kind = ResponseKind::kShortResult)
         : m_context(std::move(context))
         , m_kind(kind)
     {
@@ -299,7 +299,7 @@ public:
             if (bytes.empty() || bytes.front() != 1) {
                 continue;
             }
-            task::v11::TaskStreamFrame frame;
+            task::v12::TaskStreamFrame frame;
             if (!frame.ParseFromArray(bytes.data() + 1, static_cast<int>(bytes.size() - 1))) {
                 continue;
             }
@@ -307,37 +307,36 @@ public:
                 ++acknowledgements;
             }
             if (frame.has_input_finished() && frame.input_finished()) {
-                task::v11::TaskStreamFrame accepted;
+                task::v12::TaskStreamFrame accepted;
                 accepted.set_input_accepted(true);
                 Write(stream, std::move(accepted));
                 if (m_kind == ResponseKind::kMalformedFailure) {
-                    task::v11::TaskStreamFrame outcome;
+                    task::v12::TaskStreamFrame outcome;
                     outcome.mutable_outcome()->set_request_id(m_context.request.requestId);
                     outcome.mutable_outcome()->mutable_error()->set_code(
-                        execution::v11::ExecutionError::CODE_UNSPECIFIED
+                        execution::v12::ExecutionError::CODE_UNSPECIFIED
                     );
                     outcome.mutable_outcome()->mutable_error()->set_message("模拟非法下游失败报告");
                     Write(stream, std::move(outcome));
                     continue;
                 }
-                task::v11::TaskStreamFrame header;
+                task::v12::TaskStreamFrame header;
                 header.mutable_result()->set_length(2);
-                header.mutable_result()->set_sha256(std::string(64, '0'));
                 Write(stream, std::move(header));
                 butil::IOBuf body;
                 const unsigned char dataTag = 0;
                 body.append(&dataTag, 1);
-                body.append("{}", 2);
+                body.append("{", 1);
                 if (brpc::StreamWrite(stream, body) != 0) {
                     ++writeFailures;
                 }
-                task::v11::TaskStreamFrame outcome;
+                task::v12::TaskStreamFrame outcome;
                 const auto receipt = execution_contract::ExecutionReceipt{
                     m_context.selection.release, m_context.selection.operation, m_context.pluginInstanceId
                 };
-                protocol::v11::WriteTaskReport(
+                protocol::v12::WriteTaskReport(
                     m_context.request.requestId, m_context.selection, m_context.outputEncoding,
-                    m_context.pluginInstanceId, {TaskDelivered{m_context.outputEncoding, 2, receipt}, "模拟错误摘要"},
+                    m_context.pluginInstanceId, {TaskDelivered{m_context.outputEncoding, 2, receipt}, "模拟截断结果"},
                     outcome.mutable_outcome()
                 );
                 Write(stream, std::move(outcome));
@@ -352,7 +351,7 @@ public:
     std::atomic<int> writeFailures{0};
 
 private:
-    void Write(brpc::StreamId stream, task::v11::TaskStreamFrame frame)
+    void Write(brpc::StreamId stream, task::v12::TaskStreamFrame frame)
     {
         const unsigned char controlTag = 1;
         butil::IOBuf packet;
@@ -366,7 +365,7 @@ private:
     ResponseKind m_kind;
 };
 
-TEST_F(SubscriptionStreamTest, ReverseSourceRejectsBadResultDigestWithoutCompleteDeliveryAcknowledgement)
+TEST_F(SubscriptionStreamTest, ReverseSourceRejectsShortResultWithoutCompleteDeliveryAcknowledgement)
 {
     const auto context = SubscriptionContract(GenerateUuidV4(), m_instance, 2);
     Completion completion;

@@ -44,7 +44,6 @@ struct FileStoreOptions
 struct FilePublication
 {
     std::size_t length;
-    std::string sha256;
 };
 using FilePublishResult = std::variant<FilePublication, FileFailure>;
 
@@ -70,7 +69,6 @@ public:
     FileLease(const FileLease&) = delete;
     FileLease& operator=(const FileLease&) = delete;
     std::size_t Size() const noexcept;
-    const std::string& Sha256() const noexcept;
     /** @brief 首次读取时打开且验证结果文件，租约结束关闭；保留结果不常驻 FD。
      * 按显式偏移读取不超过 length 字节；借用 buffer 仅持续到返回。
      * @return 完整读取或到已知结果边界时为 true；存储故障返回 false，不报告截断成功。
@@ -101,7 +99,7 @@ public:
     FileWriter& operator=(const FileWriter&) = delete;
     /** @brief 顺序追加不超过单块上限的字节；错误撤销本次写入，不能再次提交。 */
     std::optional<FileFailure> Write(std::string_view bytes);
-    /** @brief 完整长度及摘要匹配后原子提交；失败或销毁自动回滚。 */
+    /** @brief 完整长度匹配后原子提交；失败或销毁自动回滚。 */
     FilePublishResult Commit();
     /** @brief 提交后把文件独占转交给本地载荷，移除存储登记。
      * 不占用 HTTP 下载名额；转交只能成功一次，文件字节计费保持到最后读取者退出。
@@ -134,15 +132,13 @@ public:
     /** @brief 接管已预留的对象并开始增量写入；同一对象只能有一个写入者。
      * 写入者可独立于 Store 存活，持有目录和预算至提交或回滚。
      */
-    FileWriteResult BeginWrite(const std::string& objectId, std::size_t length, std::string_view expectedSha256 = {});
+    FileWriteResult BeginWrite(const std::string& objectId, std::size_t length);
     /** @brief 同步写入、长度核对与原子发布；失败释放本次预留，不覆盖新的同名登记。 */
     FilePublishResult Publish(const std::string& objectId, std::string_view bytes);
-    /** @brief 有界流式写入；完整长度与可选SHA-256核对通过后原子发布。
-     * 输入读取/校验失败或撤销预留时不发布；读函数不得重入本对象的发布方法。
+    /** @brief 按已知长度读取并原子发布；读取失败或撤销预留时不发布。
+     * 读函数不得重入本对象的发布方法。
      */
-    FilePublishResult Publish(
-        const std::string& objectId, std::size_t length, const FileReadPort& read, std::string_view expectedSha256 = {}
-    );
+    FilePublishResult Publish(const std::string& objectId, std::size_t length, const FileReadPort& read);
     /** @brief 删除逻辑引用；正在写入或下载的文件占用保留到最后使用者退出。 */
     bool Release(const std::string& objectId);
     /** @brief 获取有界读取租约；业务有效期限由调用方在其同步边界内判断。 */

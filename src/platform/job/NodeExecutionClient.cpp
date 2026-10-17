@@ -1,6 +1,6 @@
 /**
  * @file NodeExecutionClient.cpp
- * @brief 控制到执行节点的 v11 任务发布客户端实现
+ * @brief 控制到执行节点的 v12 任务发布客户端实现
  */
 
 #include "NodeExecutionClient.h"
@@ -21,7 +21,7 @@
 
 #include "infra/identity/Uuid.h"
 #include "infra/log/Log.h"
-#include "node_execution_v11.pb.h"
+#include "node_execution_v12.pb.h"
 #include "platform/execution/ExecutionTransportFailure.h"
 #include "task_lifecycle.pb.h"
 #include "transport/ExecutionCodec.h"
@@ -83,7 +83,7 @@ std::shared_ptr<brpc::Channel> NodeExecutionClient::GetChannel(const NodeDispatc
     options.timeout_ms = m_impl->m_options.timeout;
     options.max_retry = 0;
     if (entry->Init(target.endpoint.c_str(), &options) != 0) {
-        ERRLOG("无法初始化节点 v11 Channel: endpoint=%s", target.endpoint.c_str());
+        ERRLOG("无法初始化节点 v12 Channel: endpoint=%s", target.endpoint.c_str());
         return nullptr;
     }
 
@@ -118,22 +118,22 @@ TaskReport NodeExecutionClient::ConfirmFailedPublication(
         return failure;
     }
     try {
-        execution::v11::QueryExecutionStateRequest request;
+        execution::v12::QueryExecutionStateRequest request;
 
         request.set_task_id(taskId);
         request.set_expected_instance_id(nodeInstanceId);
-        execution::v11::ExecutionStateResponse response;
+        execution::v12::ExecutionStateResponse response;
         brpc::Controller controller;
         controller.set_timeout_ms(static_cast<int>(std::min<std::int64_t>(remaining, kConfirmationTimeoutMs)));
         controller.set_max_retry(0);
         controller.set_backup_request_ms(-1);
-        execution::v11::ExecutionControlService_Stub stub(channel.get());
+        execution::v12::ExecutionControlService_Stub stub(channel.get());
         stub.QueryExecutionState(&controller, &request, &response, nullptr);
         if (controller.Failed()) {
             return failure;
         }
         std::string queryError;
-        const auto state = protocol::v11::ReadExecutionStateResponse(response, taskId, queryError);
+        const auto state = protocol::v12::ReadExecutionStateResponse(response, taskId, queryError);
         if (!queryError.empty()) {
             WARNLOG("发布确认状态查询失败：taskId=%s，%s", taskId.c_str(), queryError.c_str());
         }
@@ -176,10 +176,10 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionClient::OpenStream(
                 ExecutionCode::kTimeout, "执行节点流握手前期限已过", execution_contract::ExecutionFact::kNotStarted
             );
         }
-        task::v11::TaskAssignment request;
+        task::v12::TaskAssignment request;
 
-        protocol::v11::WriteAssignment(metadata, deadline, &request);
-        task::v11::BoundTaskResponse response;
+        protocol::v12::WriteAssignment(metadata, deadline, &request);
+        task::v12::BoundTaskResponse response;
         brpc::Controller controller;
         controller.set_timeout_ms(
             static_cast<int>(std::min(remaining, static_cast<std::int64_t>(m_impl->m_options.timeout)))
@@ -193,7 +193,7 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionClient::OpenStream(
             );
         }
         channel->CallMethod(
-            node::v11::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"), &controller, &request,
+            node::v12::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"), &controller, &request,
             &response, nullptr
         );
         if (controller.Failed()) {
@@ -218,7 +218,7 @@ std::variant<TaskStreamContract, TaskReport> NodeExecutionClient::OpenStream(
         if (response.has_error()) {
             execution_contract::ExecutionFailure rejected;
             std::string message;
-            if (!protocol::v11::ReadExecutionError(response.error(), rejected, message)) {
+            if (!protocol::v12::ReadExecutionError(response.error(), rejected, message)) {
                 return ConfirmFailedPublication(
                     channel, metadata.binding.taskId, target.nodeInstanceId, deadline,
                     failure(
@@ -277,9 +277,9 @@ void NodeExecutionClient::ExecuteTaskAsync(
             ));
             return;
         }
-        task::v11::TaskAssignment request;
+        task::v12::TaskAssignment request;
 
-        protocol::v11::WriteAssignment(metadata, deadline, &request);
+        protocol::v12::WriteAssignment(metadata, deadline, &request);
         TaskStreamContract contract;
         contract.request.requestId = metadata.requestId;
         contract.selection = metadata.selection;
@@ -322,7 +322,7 @@ void NodeExecutionClient::ExecuteTaskAsync(
         };
         auto channel = entry;
         streams.Invoke(
-            std::move(channel), *node::v11::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"),
+            std::move(channel), *node::v12::NodeExecutionService::descriptor()->FindMethodByName("PublishTask"),
             std::move(request), std::move(contract), std::move(input), std::move(callbacks), std::move(handshakeFailure)
         );
     } catch (const std::exception& error) {

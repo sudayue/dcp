@@ -31,7 +31,7 @@ struct Completion final : google::protobuf::Closure
 class TaskInvocationRpcSupportTest : public ::testing::Test
 {
 protected:
-    task::v11::TaskAssignment AuthorizationRequest() const
+    task::v12::TaskAssignment AuthorizationRequest() const
     {
         execution_contract::ExecutionAssignment assignment;
         assignment.selection = {{"test.workflow", "1.0.0", std::string(64, 'a')}, "run"};
@@ -40,8 +40,8 @@ protected:
         assignment.requestId = GenerateUuidV4();
         assignment.inputSize = 17;
         assignment.maxResultSize = 64;
-        task::v11::TaskAssignment request;
-        protocol::v11::WriteAssignment(
+        task::v12::TaskAssignment request;
+        protocol::v12::WriteAssignment(
             assignment, std::chrono::steady_clock::now() + std::chrono::seconds(1), &request
         );
         return request;
@@ -78,11 +78,11 @@ TEST_F(TaskInvocationRpcSupportTest, AuthorizationPreservesShortenedDeadlineAndI
     };
     TaskInvocationRpcSupport rpc(m_instanceId, 64, std::move(authorize));
     const auto request = AuthorizationRequest();
-    task::v11::BoundTaskResponse response;
+    task::v12::BoundTaskResponse response;
     brpc::Controller controller;
     Completion completion;
     rpc.ConfirmTaskBinding(&controller, &request, &response, &completion);
-    EXPECT_EQ(response.result_case(), task::v11::BoundTaskResponse::kRemainingTimeout);
+    EXPECT_EQ(response.result_case(), task::v12::BoundTaskResponse::kRemainingTimeout);
     EXPECT_GT(response.remaining_timeout(), 0U);
     EXPECT_LE(response.remaining_timeout(), 37U);
     EXPECT_EQ(m_authorizations, 1);
@@ -93,7 +93,7 @@ TEST_F(TaskInvocationRpcSupportTest, AuthorizationPreservesShortenedDeadlineAndI
 TEST_F(TaskInvocationRpcSupportTest, InvalidAuthorizationCannotReachBusinessPort)
 {
     TaskInvocationRpcSupport rpc(m_instanceId, 64, Authorizer());
-    const std::vector<std::function<void(task::v11::TaskAssignment&)>> changes{
+    const std::vector<std::function<void(task::v12::TaskAssignment&)>> changes{
         [](auto& request) { request.mutable_binding()->clear_task_id(); },
         [](auto& request) { request.mutable_binding()->set_root_task_id("invalid"); },
         [](auto& request) { request.set_input_size(65); },
@@ -102,11 +102,11 @@ TEST_F(TaskInvocationRpcSupportTest, InvalidAuthorizationCannotReachBusinessPort
     for (const auto& change : changes) {
         auto request = AuthorizationRequest();
         change(request);
-        task::v11::BoundTaskResponse response;
+        task::v12::BoundTaskResponse response;
         brpc::Controller controller;
         Completion completion;
         rpc.ConfirmTaskBinding(&controller, &request, &response, &completion);
-        EXPECT_NE(response.result_case(), task::v11::BoundTaskResponse::kRemainingTimeout);
+        EXPECT_NE(response.result_case(), task::v12::BoundTaskResponse::kRemainingTimeout);
         EXPECT_TRUE(response.has_error());
         EXPECT_EQ(response.remaining_timeout(), 0U);
         EXPECT_EQ(completion.calls, 1);
@@ -122,10 +122,10 @@ TEST_F(TaskInvocationRpcSupportTest, AuthorizationFailurePreservesBusinessReason
     };
     TaskInvocationRpcSupport rpc(m_instanceId, 64, std::move(authorize));
     const auto request = AuthorizationRequest();
-    task::v11::BoundTaskResponse response;
+    task::v12::BoundTaskResponse response;
     Completion completion;
     rpc.ConfirmTaskBinding(nullptr, &request, &response, &completion);
-    EXPECT_NE(response.result_case(), task::v11::BoundTaskResponse::kRemainingTimeout);
+    EXPECT_NE(response.result_case(), task::v12::BoundTaskResponse::kRemainingTimeout);
     EXPECT_EQ(response.error().message(), "执行绑定已失效");
     EXPECT_EQ(response.remaining_timeout(), 0U);
     EXPECT_EQ(completion.calls, 1);
@@ -138,12 +138,12 @@ TEST_F(TaskInvocationRpcSupportTest, AuthorizationExceptionFailsControllerAndCom
     };
     TaskInvocationRpcSupport rpc(m_instanceId, 64, std::move(authorize));
     const auto request = AuthorizationRequest();
-    task::v11::BoundTaskResponse response;
+    task::v12::BoundTaskResponse response;
     brpc::Controller controller;
     Completion completion;
     rpc.ConfirmTaskBinding(&controller, &request, &response, &completion);
     EXPECT_TRUE(controller.Failed());
-    EXPECT_NE(response.result_case(), task::v11::BoundTaskResponse::kRemainingTimeout);
+    EXPECT_NE(response.result_case(), task::v12::BoundTaskResponse::kRemainingTimeout);
     EXPECT_EQ(completion.calls, 1);
 }
 

@@ -4,16 +4,16 @@
 #include "task_lifecycle.pb.h"
 namespace dcp::plugin {
 class PluginRuntime;
-class PluginRuntimeRpc final : public execution::v11::ExecutionControlService
+class PluginRuntimeRpc final : public execution::v12::ExecutionControlService
 {
 public:
     /** @brief 借用统一入口至所有 RPC 尾部结束，不拥有运行机制。 */
     explicit PluginRuntimeRpc(PluginRuntime& runtime);
     void
-    CancelExecution(google::protobuf::RpcController*, const execution::v11::CancelExecutionRequest*, execution::v11::ExecutionControlResponse*, google::protobuf::Closure*)
+    CancelExecution(google::protobuf::RpcController*, const execution::v12::CancelExecutionRequest*, execution::v12::ExecutionControlResponse*, google::protobuf::Closure*)
         override;
     void
-    QueryExecutionState(google::protobuf::RpcController*, const execution::v11::QueryExecutionStateRequest*, execution::v11::ExecutionStateResponse*, google::protobuf::Closure*)
+    QueryExecutionState(google::protobuf::RpcController*, const execution::v12::QueryExecutionStateRequest*, execution::v12::ExecutionStateResponse*, google::protobuf::Closure*)
         override;
 
 private:

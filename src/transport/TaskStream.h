@@ -19,10 +19,10 @@ class Channel;
 namespace google::protobuf {
 class MethodDescriptor;
 }
-namespace dcp::task::v11 {
+namespace dcp::task::v12 {
 class TaskAssignment;
 }
-namespace dcp::workflow::v11 {
+namespace dcp::workflow::v12 {
 class ChildTaskHeader;
 }
 namespace google::protobuf {
@@ -112,13 +112,13 @@ public:
     /** @brief 拥有单次握手 RPC 的 Channel、Controller、消息及回调尾部；握手后才推送正文。 */
     std::shared_ptr<Session> Invoke(
         std::shared_ptr<brpc::Channel> channel, const google::protobuf::MethodDescriptor& method,
-        task::v11::TaskAssignment request, TaskStreamContract contract, payload::Payload input,
+        task::v12::TaskAssignment request, TaskStreamContract contract, payload::Payload input,
         TaskStreamSourceCallbacks callbacks, std::function<TaskOutcome(int, std::string)> handshakeFailure = {}
     );
     /** @brief 拥有未绑定子任务握手，冻结选择后才允许正文。 */
     std::shared_ptr<Session> Invoke(
         std::shared_ptr<brpc::Channel> channel, const google::protobuf::MethodDescriptor& method,
-        workflow::v11::ChildTaskHeader request, TaskStreamChildRequest child, payload::Payload input,
+        workflow::v12::ChildTaskHeader request, TaskStreamChildRequest child, payload::Payload input,
         TaskStreamSourceCallbacks callbacks, std::function<TaskOutcome(int, std::string)> handshakeFailure = {}
     );
     /** @brief 接受当前 RPC 的流；只有完整输入才调用 execute。返回后 RPC 必须完成握手。

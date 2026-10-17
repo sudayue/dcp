@@ -1,12 +1,12 @@
 syntax = "proto3";
-package dcp.task.v11;
+package dcp.task.v12;
 import "execution_types.proto";
 option cc_enable_arenas = true;
 option cc_generic_services = true;
 
 message TaskAssignment {
-    dcp.execution.v11.ExecutionTarget target = 1;
-    dcp.execution.v11.ExecutionBinding binding = 2;
+    dcp.execution.v12.ExecutionTarget target = 1;
+    dcp.execution.v12.ExecutionBinding binding = 2;
     string request_id = 3;
     uint64 input_size = 4; // 字节。
     uint64 remaining_timeout = 5; // 毫秒。
@@ -21,12 +21,12 @@ message TaskReference {
 
 message PayloadHeader {
     uint64 length = 2;
-    string sha256 = 3;
+    reserved 3;
 }
 
 message DeliveredResult {
-    dcp.execution.v11.ExecutionTarget target = 1;
-    dcp.execution.v11.PayloadEncoding encoding = 6;
+    dcp.execution.v12.ExecutionTarget target = 1;
+    dcp.execution.v12.PayloadEncoding encoding = 6;
     uint64 length = 3;
     string plugin_instance_id = 4;
     string message = 5;
@@ -36,7 +36,7 @@ message DeliveryOutcome {
     string request_id = 1;
     oneof result {
         DeliveredResult delivered = 2;
-        dcp.execution.v11.ExecutionError error = 3;
+        dcp.execution.v12.ExecutionError error = 3;
     }
 }
 
@@ -54,7 +54,7 @@ message TaskStreamFrame {
 message BoundTaskResponse {
     oneof result {
         uint64 remaining_timeout = 1; // 毫秒。
-        dcp.execution.v11.ExecutionError error = 2;
+        dcp.execution.v12.ExecutionError error = 2;
     }
 }
 
@@ -90,7 +90,7 @@ message FetchTaskResponse {
     string node_instance_id = 1;
     oneof result {
         TaskAssignment task = 2;
-        dcp.execution.v11.ExecutionError error = 3;
+        dcp.execution.v12.ExecutionError error = 3;
         bool fetch_pending = 4;
         bool no_task = 5;
     }
@@ -99,7 +99,7 @@ message FetchTaskResponse {
 message QueryTaskDeliveryResponse {
     oneof result {
         TaskDeliveryState state = 1;
-        dcp.execution.v11.ExecutionError error = 2;
+        dcp.execution.v12.ExecutionError error = 2;
     }
 }
 
@@ -118,6 +118,6 @@ service PluginTaskService {
     rpc QueryTaskOffer(QueryTaskOfferRequest) returns (FetchTaskResponse);
     rpc FetchTaskStream(TaskReference) returns (BoundTaskResponse);
     rpc ClaimExecution(TaskReference) returns (BoundTaskResponse);
-    rpc ReportTaskResult(ReportTaskResultRequest) returns (dcp.execution.v11.ExecutionControlResponse);
+    rpc ReportTaskResult(ReportTaskResultRequest) returns (dcp.execution.v12.ExecutionControlResponse);
     rpc QueryTaskDelivery(QueryTaskDeliveryRequest) returns (QueryTaskDeliveryResponse);
 }

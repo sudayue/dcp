@@ -10,36 +10,36 @@
 #include "infra/identity/Uuid.h"
 #include "infra/net/Endpoint.h"
 
-namespace dcp::protocol::v11 {
+namespace dcp::protocol::v12 {
 using dcp::execution_contract::ExecutionFailure;
 namespace {
 
 using execution_contract::ExecutionCode;
 using execution_contract::PayloadEncoding;
 
-execution::v11::PayloadEncoding ToEncoding(PayloadEncoding encoding) noexcept
+execution::v12::PayloadEncoding ToEncoding(PayloadEncoding encoding) noexcept
 {
     switch (encoding) {
         case PayloadEncoding::kUnspecified:
-            return execution::v11::PAYLOAD_ENCODING_UNSPECIFIED;
+            return execution::v12::PAYLOAD_ENCODING_UNSPECIFIED;
         case PayloadEncoding::kJson:
-            return execution::v11::JSON;
+            return execution::v12::JSON;
         case PayloadEncoding::kProtobuf:
-            return execution::v11::PROTOBUF;
+            return execution::v12::PROTOBUF;
         case PayloadEncoding::kBinary:
-            return execution::v11::BINARY;
+            return execution::v12::BINARY;
     }
-    return execution::v11::PAYLOAD_ENCODING_UNSPECIFIED;
+    return execution::v12::PAYLOAD_ENCODING_UNSPECIFIED;
 }
 
-std::optional<PayloadEncoding> ReadEncoding(execution::v11::PayloadEncoding encoding) noexcept
+std::optional<PayloadEncoding> ReadEncoding(execution::v12::PayloadEncoding encoding) noexcept
 {
     switch (encoding) {
-        case execution::v11::JSON:
+        case execution::v12::JSON:
             return PayloadEncoding::kJson;
-        case execution::v11::PROTOBUF:
+        case execution::v12::PROTOBUF:
             return PayloadEncoding::kProtobuf;
-        case execution::v11::BINARY:
+        case execution::v12::BINARY:
             return PayloadEncoding::kBinary;
         default:
             return std::nullopt;
@@ -59,9 +59,9 @@ std::string LimitMessage(std::string message)
     return message;
 }
 
-execution::v11::ExecutionError::Code ToCode(ExecutionCode code)
+execution::v12::ExecutionError::Code ToCode(ExecutionCode code)
 {
-    using Error = execution::v11::ExecutionError;
+    using Error = execution::v12::ExecutionError;
     switch (code) {
         case ExecutionCode::kInvalidArgument:
             return Error::INVALID_ARGUMENT;
@@ -91,9 +91,9 @@ execution::v11::ExecutionError::Code ToCode(ExecutionCode code)
     throw std::invalid_argument("执行状态码无效");
 }
 
-std::optional<ExecutionCode> ReadCode(execution::v11::ExecutionError::Code code) noexcept
+std::optional<ExecutionCode> ReadCode(execution::v12::ExecutionError::Code code) noexcept
 {
-    using Error = execution::v11::ExecutionError;
+    using Error = execution::v12::ExecutionError;
     switch (code) {
         case Error::SUCCEEDED:
             return ExecutionCode::kSucceeded;
@@ -124,7 +124,7 @@ std::optional<ExecutionCode> ReadCode(execution::v11::ExecutionError::Code code)
     }
 }
 
-bool MatchesTarget(const execution::v11::ExecutionTarget& target, const PluginSelection& selection) noexcept
+bool MatchesTarget(const execution::v12::ExecutionTarget& target, const PluginSelection& selection) noexcept
 {
     return target.plugin_id() == selection.release.pluginId && target.exact_version() == selection.release.version &&
            target.package_digest() == selection.release.packageDigest && target.operation() == selection.operation;
@@ -132,38 +132,38 @@ bool MatchesTarget(const execution::v11::ExecutionTarget& target, const PluginSe
 
 }  // namespace
 
-execution::v11::PayloadEncoding WritePayloadEncoding(PayloadEncoding encoding)
+execution::v12::PayloadEncoding WritePayloadEncoding(PayloadEncoding encoding)
 {
     return ToEncoding(encoding);
 }
-std::optional<PayloadEncoding> ReadPayloadEncoding(execution::v11::PayloadEncoding input)
+std::optional<PayloadEncoding> ReadPayloadEncoding(execution::v12::PayloadEncoding input)
 {
     return ReadEncoding(input);
 }
-execution::v11::ExecutionError::Code WriteExecutionCode(ExecutionCode code)
+execution::v12::ExecutionError::Code WriteExecutionCode(ExecutionCode code)
 {
     return ToCode(code);
 }
-std::optional<ExecutionCode> ReadExecutionCode(execution::v11::ExecutionError::Code code)
+std::optional<ExecutionCode> ReadExecutionCode(execution::v12::ExecutionError::Code code)
 {
     return ReadCode(code);
 }
 
-void WriteExecutionError(const ExecutionFailure& failure, std::string message, execution::v11::ExecutionError* output)
+void WriteExecutionError(const ExecutionFailure& failure, std::string message, execution::v12::ExecutionError* output)
 {
     if (failure.code == ExecutionCode::kSucceeded) {
         throw std::invalid_argument("错误分支必须使用合法失败码");
     }
-    execution::v11::ExecutionError::Fact fact;
+    execution::v12::ExecutionError::Fact fact;
     switch (failure.fact) {
         case execution_contract::ExecutionFact::kUnspecified:
-            fact = execution::v11::ExecutionError::FACT_UNSPECIFIED;
+            fact = execution::v12::ExecutionError::FACT_UNSPECIFIED;
             break;
         case execution_contract::ExecutionFact::kNotStarted:
-            fact = execution::v11::ExecutionError::NOT_STARTED;
+            fact = execution::v12::ExecutionError::NOT_STARTED;
             break;
         case execution_contract::ExecutionFact::kMayContinue:
-            fact = execution::v11::ExecutionError::MAY_CONTINUE;
+            fact = execution::v12::ExecutionError::MAY_CONTINUE;
             break;
         default:
             throw std::invalid_argument("错误执行事实非法");
@@ -179,18 +179,18 @@ void WriteExecutionError(const ExecutionFailure& failure, std::string message, e
     output->set_diagnostics(failure.diagnostics.data(), std::min(kMaxDiagnosticBytes, failure.diagnostics.size()));
 }
 
-bool ReadExecutionError(const execution::v11::ExecutionError& input, ExecutionFailure& failure, std::string& message)
+bool ReadExecutionError(const execution::v12::ExecutionError& input, ExecutionFailure& failure, std::string& message)
 {
     const auto code = ReadCode(input.code());
     if (!code || *code == ExecutionCode::kSucceeded || input.message().size() > kMaxMessageBytes ||
         input.diagnostics().size() > kMaxDiagnosticBytes ||
-        !execution::v11::ExecutionError_Fact_IsValid(input.fact())) {
+        !execution::v12::ExecutionError_Fact_IsValid(input.fact())) {
         return false;
     }
     auto fact = execution_contract::ExecutionFact::kUnspecified;
-    if (input.fact() == execution::v11::ExecutionError::MAY_CONTINUE) {
+    if (input.fact() == execution::v12::ExecutionError::MAY_CONTINUE) {
         fact = execution_contract::ExecutionFact::kMayContinue;
-    } else if (input.fact() == execution::v11::ExecutionError::NOT_STARTED) {
+    } else if (input.fact() == execution::v12::ExecutionError::NOT_STARTED) {
         fact = execution_contract::ExecutionFact::kNotStarted;
     }
     std::optional<int> externalCode;
@@ -202,14 +202,14 @@ bool ReadExecutionError(const execution::v11::ExecutionError& input, ExecutionFa
     return true;
 }
 
-std::optional<task::v11::TaskDeliveryState> ReadTaskDeliveryResponse(
-    const task::v11::QueryTaskDeliveryResponse& input, ExecutionFailure& failure, std::string& message
+std::optional<task::v12::TaskDeliveryState> ReadTaskDeliveryResponse(
+    const task::v12::QueryTaskDeliveryResponse& input, ExecutionFailure& failure, std::string& message
 )
 {
     failure = {ExecutionCode::kTransportFailure, {}, {}, execution_contract::ExecutionFact::kMayContinue};
     message = "投递查询响应分支、状态或错误非法";
-    if (input.has_state() && task::v11::TaskDeliveryState_IsValid(input.state()) &&
-        input.state() != task::v11::DELIVERY_UNSPECIFIED) {
+    if (input.has_state() && task::v12::TaskDeliveryState_IsValid(input.state()) &&
+        input.state() != task::v12::DELIVERY_UNSPECIFIED) {
         message.clear();
         return input.state();
     }
@@ -220,24 +220,24 @@ std::optional<task::v11::TaskDeliveryState> ReadTaskDeliveryResponse(
     return std::nullopt;
 }
 
-void WriteExecutionState(const execution_contract::ExecutionState& state, execution::v11::ExecutionState* output)
+void WriteExecutionState(const execution_contract::ExecutionState& state, execution::v12::ExecutionState* output)
 {
     output->Clear();
     output->set_task_id(state.taskId);
     switch (state.phase) {
         case execution_contract::ExecutionPhase::kAccepted:
-            output->set_phase(execution::v11::ExecutionState::ACCEPTED);
+            output->set_phase(execution::v12::ExecutionState::ACCEPTED);
             break;
         case execution_contract::ExecutionPhase::kReturned:
-            output->set_phase(execution::v11::ExecutionState::RETURNED);
+            output->set_phase(execution::v12::ExecutionState::RETURNED);
             break;
         case execution_contract::ExecutionPhase::kDrained:
-            output->set_phase(execution::v11::ExecutionState::DRAINED);
+            output->set_phase(execution::v12::ExecutionState::DRAINED);
             break;
     }
     if (state.terminalCode) {
         output->set_terminal_code(
-            *state.terminalCode == ExecutionCode::kSucceeded ? execution::v11::ExecutionError::SUCCEEDED
+            *state.terminalCode == ExecutionCode::kSucceeded ? execution::v12::ExecutionError::SUCCEEDED
                                                              : ToCode(*state.terminalCode)
         );
     }
@@ -252,7 +252,7 @@ void WriteExecutionState(const execution_contract::ExecutionState& state, execut
     }
 }
 
-std::optional<execution_contract::ExecutionState> ReadExecutionState(const execution::v11::ExecutionState& input)
+std::optional<execution_contract::ExecutionState> ReadExecutionState(const execution::v12::ExecutionState& input)
 {
     const auto& taskId = input.task_id();
     if (!IsValidUuid(taskId) || input.progress_stage().size() > 128 ||
@@ -265,19 +265,19 @@ std::optional<execution_contract::ExecutionState> ReadExecutionState(const execu
     }
     execution_contract::ExecutionState state{taskId, execution_contract::ExecutionPhase::kAccepted, {}, {}, {}};
     switch (input.phase()) {
-        case execution::v11::ExecutionState::ACCEPTED:
+        case execution::v12::ExecutionState::ACCEPTED:
             break;
-        case execution::v11::ExecutionState::RETURNED:
+        case execution::v12::ExecutionState::RETURNED:
             state.phase = execution_contract::ExecutionPhase::kReturned;
             break;
-        case execution::v11::ExecutionState::DRAINED:
+        case execution::v12::ExecutionState::DRAINED:
             state.phase = execution_contract::ExecutionPhase::kDrained;
             break;
         default:
             return std::nullopt;
     }
     if (input.has_terminal_code()) {
-        if (input.terminal_code() == execution::v11::ExecutionError::SUCCEEDED) {
+        if (input.terminal_code() == execution::v12::ExecutionError::SUCCEEDED) {
             state.terminalCode = ExecutionCode::kSucceeded;
         } else {
             state.terminalCode = ReadCode(input.terminal_code());
@@ -304,7 +304,7 @@ std::optional<execution_contract::ExecutionState> ReadExecutionState(const execu
 }
 
 std::optional<execution_contract::ExecutionState> ReadExecutionStateResponse(
-    const execution::v11::ExecutionStateResponse& input, std::string_view taskId, std::string& error
+    const execution::v12::ExecutionStateResponse& input, std::string_view taskId, std::string& error
 )
 {
     error.clear();
@@ -320,7 +320,7 @@ std::optional<execution_contract::ExecutionState> ReadExecutionStateResponse(
         ExecutionFailure failure;
         std::string message;
         if (ReadExecutionError(input.error(), failure, message)) {
-            error = "执行状态查询被拒绝，code=" + execution::v11::ExecutionError_Code_Name(input.error().code()) +
+            error = "执行状态查询被拒绝，code=" + execution::v12::ExecutionError_Code_Name(input.error().code()) +
                     "：" + message;
         } else {
             error = "执行状态查询错误分支非法";
@@ -332,7 +332,7 @@ std::optional<execution_contract::ExecutionState> ReadExecutionStateResponse(
 }
 
 namespace {
-void WritePublication(const PluginDefinition& publication, common::v11::PluginPublication* output)
+void WritePublication(const PluginDefinition& publication, common::v12::PluginPublication* output)
 {
     const auto& release = publication.release;
 
@@ -350,12 +350,12 @@ void WritePublication(const PluginDefinition& publication, common::v11::PluginPu
         encoded->set_input_encoding(ToEncoding(operation.inputEncoding));
         encoded->set_output_encoding(ToEncoding(operation.outputEncoding));
         encoded->set_kind(
-            operation.kind == PluginOperationKind::kWorkflow ? common::v11::PluginOperation::WORKFLOW
-                                                             : common::v11::PluginOperation::COMPUTE
+            operation.kind == PluginOperationKind::kWorkflow ? common::v12::PluginOperation::WORKFLOW
+                                                             : common::v12::PluginOperation::COMPUTE
         );
         encoded->set_visibility(
-            operation.visibility == PluginOperationVisibility::kInternal ? common::v11::PluginOperation::INTERNAL
-                                                                         : common::v11::PluginOperation::PUBLIC
+            operation.visibility == PluginOperationVisibility::kInternal ? common::v12::PluginOperation::INTERNAL
+                                                                         : common::v12::PluginOperation::PUBLIC
         );
     }
     auto* limits = output->mutable_limits();
@@ -366,7 +366,7 @@ void WritePublication(const PluginDefinition& publication, common::v11::PluginPu
     limits->set_max_result_size(capacity.maxResultSize);
 }
 
-std::optional<PluginDefinition> ReadPublicationFields(const common::v11::PluginPublication& input, std::string& error)
+std::optional<PluginDefinition> ReadPublicationFields(const common::v12::PluginPublication& input, std::string& error)
 {
     error.clear();
     if (!input.has_limits() || input.operations_size() > 64 ||
@@ -396,15 +396,15 @@ std::optional<PluginDefinition> ReadPublicationFields(const common::v11::PluginP
             return std::nullopt;
         }
         PluginOperation decoded{operation.name(), *inputEncoding, *outputEncoding};
-        if (operation.kind() == common::v11::PluginOperation::WORKFLOW) {
+        if (operation.kind() == common::v12::PluginOperation::WORKFLOW) {
             decoded.kind = PluginOperationKind::kWorkflow;
-        } else if (operation.kind() != common::v11::PluginOperation::COMPUTE) {
+        } else if (operation.kind() != common::v12::PluginOperation::COMPUTE) {
             error = "插件操作执行类别未知";
             return std::nullopt;
         }
-        if (operation.visibility() == common::v11::PluginOperation::INTERNAL) {
+        if (operation.visibility() == common::v12::PluginOperation::INTERNAL) {
             decoded.visibility = PluginOperationVisibility::kInternal;
-        } else if (operation.visibility() != common::v11::PluginOperation::PUBLIC) {
+        } else if (operation.visibility() != common::v12::PluginOperation::PUBLIC) {
             error = "插件操作可见性未知";
             return std::nullopt;
         }
@@ -413,7 +413,7 @@ std::optional<PluginDefinition> ReadPublicationFields(const common::v11::PluginP
     return descriptor;
 }
 
-void WriteAdvertisement(const PluginAdvertisement& advertisement, common::v11::PluginAdvertisement* output)
+void WriteAdvertisement(const PluginAdvertisement& advertisement, common::v12::PluginAdvertisement* output)
 {
     output->Clear();
     WritePublication(advertisement.definition, output->mutable_definition());
@@ -428,7 +428,7 @@ void WriteAdvertisement(const PluginAdvertisement& advertisement, common::v11::P
         encoded->set_max_result_size(capability.maxResultSize);
     }
 }
-std::optional<PluginAdvertisement> ReadAdvertisement(const common::v11::PluginAdvertisement& input, std::string& error)
+std::optional<PluginAdvertisement> ReadAdvertisement(const common::v12::PluginAdvertisement& input, std::string& error)
 {
     if (!input.has_definition() || input.enabled_operations_size() > 64) {
         error = "实例广告缺少发布定义或启用操作过多";
@@ -457,7 +457,7 @@ std::optional<PluginAdvertisement> ReadAdvertisement(const common::v11::PluginAd
 }  // namespace
 
 void WriteInstanceAdvertisement(
-    const PluginInstanceAdvertisement& instance, common::v11::PluginInstanceAdvertisement* output
+    const PluginInstanceAdvertisement& instance, common::v12::PluginInstanceAdvertisement* output
 )
 {
     output->Clear();
@@ -468,7 +468,7 @@ void WriteInstanceAdvertisement(
 }
 
 std::optional<PluginInstanceAdvertisement> ReadInstanceAdvertisement(
-    const common::v11::PluginInstanceAdvertisement& input, std::string& error
+    const common::v12::PluginInstanceAdvertisement& input, std::string& error
 )
 {
     auto advertisement = ReadAdvertisement(input.plugin(), error);
@@ -489,7 +489,7 @@ std::optional<PluginInstanceAdvertisement> ReadInstanceAdvertisement(
 }
 
 namespace {
-void WriteBinding(const execution_contract::ExecutionBinding& binding, execution::v11::ExecutionBinding* output)
+void WriteBinding(const execution_contract::ExecutionBinding& binding, execution::v12::ExecutionBinding* output)
 {
     output->set_task_id(binding.taskId);
     output->set_root_task_id(binding.rootTaskId);
@@ -497,7 +497,7 @@ void WriteBinding(const execution_contract::ExecutionBinding& binding, execution
     output->set_node_instance_id(binding.nodeInstanceId);
     output->set_plugin_instance_id(binding.pluginInstanceId);
 }
-std::optional<execution_contract::ExecutionBinding> ReadBinding(const execution::v11::ExecutionBinding& input)
+std::optional<execution_contract::ExecutionBinding> ReadBinding(const execution::v12::ExecutionBinding& input)
 {
     if (!IsValidUuid(input.task_id()) || !IsValidUuid(input.root_task_id()) ||
         !IsValidUuid(input.control_instance_id()) || !IsValidUuid(input.node_instance_id()) ||
@@ -513,7 +513,7 @@ std::optional<execution_contract::ExecutionBinding> ReadBinding(const execution:
 
 void WriteAssignment(
     const execution_contract::ExecutionAssignment& assignment, std::chrono::steady_clock::time_point deadline,
-    task::v11::TaskAssignment* output
+    task::v12::TaskAssignment* output
 )
 {
     output->Clear();
@@ -532,7 +532,7 @@ void WriteAssignment(
     output->set_remaining_timeout(static_cast<std::uint64_t>(std::max<std::int64_t>(0, remaining)));
 }
 std::optional<execution_contract::ExecutionAssignment> ReadAssignment(
-    const task::v11::TaskAssignment& input, std::size_t maxSize, std::string& error
+    const task::v12::TaskAssignment& input, std::size_t maxSize, std::string& error
 )
 {
     PluginRelease release{input.target().plugin_id(), input.target().exact_version(), input.target().package_digest()};
@@ -554,7 +554,7 @@ std::optional<execution_contract::ExecutionAssignment> ReadAssignment(
 }
 void WriteChildMetadata(
     const TaskStreamChildRequest& child, std::string_view requester, std::string_view receiver,
-    workflow::v11::ChildTaskHeader* output
+    workflow::v12::ChildTaskHeader* output
 )
 {
     output->Clear();
@@ -577,7 +577,7 @@ void WriteChildMetadata(
     output->set_expected_instance_id(std::string(receiver));
 }
 std::optional<TaskStreamChildRequest> ReadChildMetadata(
-    const workflow::v11::ChildTaskHeader& input, std::size_t maxSize, std::chrono::steady_clock::time_point receivedAt,
+    const workflow::v12::ChildTaskHeader& input, std::size_t maxSize, std::chrono::steady_clock::time_point receivedAt,
     std::string& error
 )
 {
@@ -604,7 +604,7 @@ std::optional<TaskStreamChildRequest> ReadChildMetadata(
 
 void WriteTaskReport(
     std::string_view requestId, const PluginSelection& selected, const PayloadEncoding& outputEncoding,
-    std::string_view localPluginInstanceId, const TaskReport& report, task::v11::DeliveryOutcome* output
+    std::string_view localPluginInstanceId, const TaskReport& report, task::v12::DeliveryOutcome* output
 )
 {
     output->Clear();
@@ -633,7 +633,7 @@ void WriteTaskReport(
 }
 
 TaskReport ReadTaskReport(
-    const task::v11::DeliveryOutcome& input, std::string_view requestId, const PluginSelection& selected,
+    const task::v12::DeliveryOutcome& input, std::string_view requestId, const PluginSelection& selected,
     const PayloadEncoding& outputEncoding, std::size_t maxResultSize, TaskReportReadStatus* status
 )
 {
@@ -685,4 +685,4 @@ TaskReport ReadTaskReport(
     };
 }
 
-}  // namespace dcp::protocol::v11
+}  // namespace dcp::protocol::v12

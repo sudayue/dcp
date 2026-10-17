@@ -23,10 +23,10 @@
 namespace dcp {
 bool NodeExecutionRpc::RegisterServices(brpc::Server& server)
 {
-    return server.AddService(static_cast<node::v11::NodeExecutionService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) ==
+    return server.AddService(static_cast<node::v12::NodeExecutionService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) ==
                0 &&
            server.AddService(
-               static_cast<execution::v11::ExecutionControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
+               static_cast<execution::v12::ExecutionControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
            ) == 0;
 }
 
@@ -213,8 +213,8 @@ std::optional<std::chrono::steady_clock::time_point> NodeExecutionRpc::ConnectIn
 }
 
 void NodeExecutionRpc::PublishTask(
-    google::protobuf::RpcController* controller, const task::v11::TaskAssignment* request,
-    task::v11::BoundTaskResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController* controller, const task::v12::TaskAssignment* request,
+    task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard completion(done);
@@ -242,12 +242,12 @@ void NodeExecutionRpc::PublishTask(
                 return;
             }
         }
-        protocol::v11::WriteExecutionError(
+        protocol::v12::WriteExecutionError(
             std::get<execution_contract::ExecutionFailure>(rejected.value), rejected.message, response->mutable_error()
         );
     };
     std::string error;
-    auto metadata = request ? protocol::v11::ReadAssignment(*request, m_maxInputSize, error) : std::nullopt;
+    auto metadata = request ? protocol::v12::ReadAssignment(*request, m_maxInputSize, error) : std::nullopt;
     if (!transport || !request || !metadata) {
         reject(ExecutionCode::kInvalidArgument, "发布协议、身份或绑定非法：" + error);
         return;
@@ -448,7 +448,7 @@ void NodeExecutionRpc::SetReady(bool ready) noexcept
 }
 
 void NodeExecutionRpc::WorkerProbe(
-    google::protobuf::RpcController*, const node::v11::WorkerProbeRequest*, node::v11::WorkerProbeResponse* response,
+    google::protobuf::RpcController*, const node::v12::WorkerProbeRequest*, node::v12::WorkerProbeResponse* response,
     google::protobuf::Closure* done
 )
 {
@@ -459,15 +459,15 @@ void NodeExecutionRpc::WorkerProbe(
 }
 
 void NodeExecutionRpc::CancelExecution(
-    google::protobuf::RpcController*, const execution::v11::CancelExecutionRequest* request,
-    execution::v11::ExecutionControlResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const execution::v12::CancelExecutionRequest* request,
+    execution::v12::ExecutionControlResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
 
     const auto taskId =
         request && IsValidUuid(request->task_id()) ? std::optional<std::string>(request->task_id()) : std::nullopt;
-    const auto reason = request ? protocol::v11::ReadExecutionCode(request->reason()) : std::nullopt;
+    const auto reason = request ? protocol::v12::ReadExecutionCode(request->reason()) : std::nullopt;
     if (!taskId || !reason || request->expected_instance_id() != m_nodeInstanceId) {
         return;
     }
@@ -475,8 +475,8 @@ void NodeExecutionRpc::CancelExecution(
 }
 
 void NodeExecutionRpc::QueryExecutionState(
-    google::protobuf::RpcController*, const execution::v11::QueryExecutionStateRequest* request,
-    execution::v11::ExecutionStateResponse* response, google::protobuf::Closure* done
+    google::protobuf::RpcController*, const execution::v12::QueryExecutionStateRequest* request,
+    execution::v12::ExecutionStateResponse* response, google::protobuf::Closure* done
 )
 {
     brpc::ClosureGuard guard(done);
@@ -484,14 +484,14 @@ void NodeExecutionRpc::QueryExecutionState(
     const auto taskId =
         request && IsValidUuid(request->task_id()) ? std::optional<std::string>(request->task_id()) : std::nullopt;
     if (!taskId || !IsValidUuid(request->expected_instance_id())) {
-        protocol::v11::WriteExecutionError(
+        protocol::v12::WriteExecutionError(
             {ExecutionCode::kInvalidArgument, {}, {}, execution_contract::ExecutionFact::kMayContinue},
             "执行状态查询缺少合法任务或实例 UUID", response->mutable_error()
         );
         return;
     }
     if (request->expected_instance_id() != m_nodeInstanceId) {
-        protocol::v11::WriteExecutionError(
+        protocol::v12::WriteExecutionError(
             {ExecutionCode::kInstanceMismatch, {}, {}, execution_contract::ExecutionFact::kMayContinue},
             "执行状态查询的接收节点实例不匹配", response->mutable_error()
         );
@@ -502,7 +502,7 @@ void NodeExecutionRpc::QueryExecutionState(
         response->set_unknown(true);
     }
     if (state) {
-        protocol::v11::WriteExecutionState(*state, response->mutable_state());
+        protocol::v12::WriteExecutionState(*state, response->mutable_state());
     }
 }
 }  // namespace dcp

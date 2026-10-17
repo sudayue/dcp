@@ -21,9 +21,9 @@ class Server;
 namespace dcp {
 class NodeExecutionService;
 
-class PluginInvocationRpc final : public task::v11::PluginTaskService,
-                                  public workflow::v11::WorkflowService,
-                                  public execution::v11::ExecutionReportService
+class PluginInvocationRpc final : public task::v12::PluginTaskService,
+                                  public workflow::v12::WorkflowService,
+                                  public execution::v12::ExecutionReportService
 {
 public:
     /** @brief 注册功能服务，Server 不接管对象；combined 的共享功能由装配层统一注册。 */
@@ -38,39 +38,39 @@ public:
         PrepareChildStream prepareChildStream = {}, InputConnector connectInput = {}
     );
     void
-    FetchTask(google::protobuf::RpcController*, const task::v11::FetchTaskRequest*, task::v11::FetchTaskResponse*, google::protobuf::Closure*)
+    FetchTask(google::protobuf::RpcController*, const task::v12::FetchTaskRequest*, task::v12::FetchTaskResponse*, google::protobuf::Closure*)
         override;
     void
-    QueryTaskOffer(google::protobuf::RpcController*, const task::v11::QueryTaskOfferRequest*, task::v11::FetchTaskResponse*, google::protobuf::Closure*)
+    QueryTaskOffer(google::protobuf::RpcController*, const task::v12::QueryTaskOfferRequest*, task::v12::FetchTaskResponse*, google::protobuf::Closure*)
         override;
     void
-    FetchTaskStream(google::protobuf::RpcController*, const task::v11::TaskReference*, task::v11::BoundTaskResponse*, google::protobuf::Closure*)
+    FetchTaskStream(google::protobuf::RpcController*, const task::v12::TaskReference*, task::v12::BoundTaskResponse*, google::protobuf::Closure*)
         override;
     void
-    ReportTaskResult(google::protobuf::RpcController*, const task::v11::ReportTaskResultRequest*, execution::v11::ExecutionControlResponse*, google::protobuf::Closure*)
+    ReportTaskResult(google::protobuf::RpcController*, const task::v12::ReportTaskResultRequest*, execution::v12::ExecutionControlResponse*, google::protobuf::Closure*)
         override;
     void
-    QueryTaskDelivery(google::protobuf::RpcController*, const task::v11::QueryTaskDeliveryRequest*, task::v11::QueryTaskDeliveryResponse*, google::protobuf::Closure*)
+    QueryTaskDelivery(google::protobuf::RpcController*, const task::v12::QueryTaskDeliveryRequest*, task::v12::QueryTaskDeliveryResponse*, google::protobuf::Closure*)
         override;
     void ClaimExecution(
-        google::protobuf::RpcController* controller, const task::v11::TaskReference* request,
-        task::v11::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const task::v12::TaskReference* request,
+        task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override;
     void InvokeChildStream(
-        google::protobuf::RpcController* controller, const workflow::v11::ChildTaskHeader* request,
-        workflow::v11::ChildTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const workflow::v12::ChildTaskHeader* request,
+        workflow::v12::ChildTaskResponse* response, google::protobuf::Closure* done
     ) override;
     void CloseStreams();
     bool WaitStreamsDrained(std::chrono::milliseconds timeout);
 
 private:
     void ReportExecutionState(
-        google::protobuf::RpcController* controller, const execution::v11::ExecutionStateReport* request,
-        execution::v11::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const execution::v12::ExecutionStateReport* request,
+        execution::v12::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override;
     void CancelChild(
-        google::protobuf::RpcController* controller, const workflow::v11::CancelChildRequest* request,
-        execution::v11::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* controller, const workflow::v12::CancelChildRequest* request,
+        execution::v12::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override;
 
     NodeExecutionService& m_tasks;

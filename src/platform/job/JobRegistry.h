@@ -63,7 +63,7 @@ public:
     bool CompleteJob(const std::string& jobId, execution_contract::ExecutionOutcome outcome);
     /** @brief 为已接纳根任务接收结果，复用最终文件预留；不领取业务终态完成权。 */
     std::variant<payload::PayloadReceiver, ResultStoreFailure> ReceiveResult(
-        const std::string& jobId, PayloadEncoding schema, std::size_t bytes, std::string_view expectedSha256
+        const std::string& jobId, PayloadEncoding schema, std::size_t bytes
     );
     /** @brief 完整本地结果提交；来自最终预留的文件不再复制，逻辑终态只提交一次。 */
     bool CompleteTask(const std::string& jobId, TaskOutcome outcome);

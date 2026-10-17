@@ -18,7 +18,7 @@
 #include "platform/node/TaskControlRpcBinding.h"
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
 #include "support/InvocationTestSupport.h"
-#include "task_control_v11.pb.h"
+#include "task_control_v12.pb.h"
 #include "task_execution.pb.h"
 #include "task_lifecycle.pb.h"
 #include "transport/TaskExecution.h"
@@ -78,10 +78,10 @@ struct ControlState
     }
 };
 
-class TaskService final : public task::v11::TaskControlService,
-                          public task::v11::PluginTaskService,
-                          public workflow::v11::WorkflowService,
-                          public execution::v11::ExecutionReportService
+class TaskService final : public task::v12::TaskControlService,
+                          public task::v12::PluginTaskService,
+                          public workflow::v12::WorkflowService,
+                          public execution::v12::ExecutionReportService
 {
 public:
     explicit TaskService(ControlState& state)
@@ -94,20 +94,20 @@ public:
         EXPECT_TRUE(m_rejections.WaitDrained(1s));
     }
     void InvokeChildStream(
-        google::protobuf::RpcController* raw, const workflow::v11::ChildTaskHeader* request,
-        workflow::v11::ChildTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController* raw, const workflow::v12::ChildTaskHeader* request,
+        workflow::v12::ChildTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
         m_state.Receive(ControlState::BlockedMethod::kInvoke, request->expected_instance_id());
         m_rejections.AcceptRejected(*static_cast<brpc::Controller*>(raw), std::chrono::steady_clock::now() + 1s);
 
-        response->mutable_error()->set_code(execution::v11::ExecutionError::INVALID_ARGUMENT);
-        response->mutable_error()->set_fact(execution::v11::ExecutionError::NOT_STARTED);
+        response->mutable_error()->set_code(execution::v12::ExecutionError::INVALID_ARGUMENT);
+        response->mutable_error()->set_fact(execution::v12::ExecutionError::NOT_STARTED);
     }
     void ConfirmTaskBinding(
-        google::protobuf::RpcController*, const task::v11::TaskAssignment* request,
-        task::v11::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const task::v12::TaskAssignment* request,
+        task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -115,8 +115,8 @@ public:
         response->set_remaining_timeout(request->remaining_timeout() / 2);
     }
     void ClaimExecution(
-        google::protobuf::RpcController*, const task::v11::TaskReference* request,
-        task::v11::BoundTaskResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const task::v12::TaskReference* request,
+        task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -124,8 +124,8 @@ public:
         response->set_remaining_timeout(2000);
     }
     void ReportExecutionState(
-        google::protobuf::RpcController*, const execution::v11::ExecutionStateReport* request,
-        execution::v11::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const execution::v12::ExecutionStateReport* request,
+        execution::v12::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -134,8 +134,8 @@ public:
         response->set_accepted(true);
     }
     void CancelChild(
-        google::protobuf::RpcController*, const workflow::v11::CancelChildRequest* request,
-        execution::v11::ExecutionControlResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const workflow::v12::CancelChildRequest* request,
+        execution::v12::ExecutionControlResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
@@ -159,20 +159,20 @@ protected:
         m_service = std::make_unique<TaskService>(m_state);
         google::protobuf::Service* confirmation = nullptr;
         if (GetParam() == TaskBindingRole::kControl) {
-            confirmation = static_cast<task::v11::TaskControlService*>(m_service.get());
+            confirmation = static_cast<task::v12::TaskControlService*>(m_service.get());
         } else {
-            confirmation = static_cast<task::v11::PluginTaskService*>(m_service.get());
+            confirmation = static_cast<task::v12::PluginTaskService*>(m_service.get());
         }
         ASSERT_EQ(m_server.AddService(confirmation, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
         ASSERT_EQ(
             m_server.AddService(
-                static_cast<workflow::v11::WorkflowService*>(m_service.get()), brpc::SERVER_DOESNT_OWN_SERVICE
+                static_cast<workflow::v12::WorkflowService*>(m_service.get()), brpc::SERVER_DOESNT_OWN_SERVICE
             ),
             0
         );
         ASSERT_EQ(
             m_server.AddService(
-                static_cast<execution::v11::ExecutionReportService*>(m_service.get()), brpc::SERVER_DOESNT_OWN_SERVICE
+                static_cast<execution::v12::ExecutionReportService*>(m_service.get()), brpc::SERVER_DOESNT_OWN_SERVICE
             ),
             0
         );

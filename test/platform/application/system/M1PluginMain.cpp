@@ -23,7 +23,7 @@
 #include "infra/config/YamlReader.h"
 #include "infra/crypto/Sha256.h"
 #include "infra/identity/Uuid.h"
-#include "node_execution_v11.pb.h"
+#include "node_execution_v12.pb.h"
 #include "plugins/framework/application/HostProcessExitGuard.h"
 #include "plugins/framework/application/PluginHostApp.h"
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
@@ -223,10 +223,10 @@ int VerifyRejection(const dcp::YamlReader& reader)
         if (channel.Init(endpoint.c_str(), nullptr) != 0) {
             throw std::runtime_error("节点探测通道失败");
         }
-        dcp::node::v11::NodeExecutionService_Stub stub(&channel);
-        dcp::node::v11::WorkerProbeRequest request;
+        dcp::node::v12::NodeExecutionService_Stub stub(&channel);
+        dcp::node::v12::WorkerProbeRequest request;
 
-        dcp::node::v11::WorkerProbeResponse response;
+        dcp::node::v12::WorkerProbeResponse response;
         brpc::Controller controller;
         stub.WorkerProbe(&controller, &request, &response, nullptr);
         if (controller.Failed()) {
@@ -256,23 +256,23 @@ int VerifyRejection(const dcp::YamlReader& reader)
     if (channel.Init(nodeEndpoint.c_str(), &options) != 0) {
         throw std::runtime_error("拒绝测试无法连接正式节点");
     }
-    dcp::task::v11::TaskAssignment publish;
+    dcp::task::v12::TaskAssignment publish;
 
-    dcp::protocol::v11::WriteAssignment(metadata, invocation.deadline, &publish);
-    dcp::task::v11::BoundTaskResponse published;
+    dcp::protocol::v12::WriteAssignment(metadata, invocation.deadline, &publish);
+    dcp::task::v12::BoundTaskResponse published;
     brpc::Controller publication;
     publication.set_max_retry(0);
-    dcp::node::v11::NodeExecutionService_Stub node(&channel);
+    dcp::node::v12::NodeExecutionService_Stub node(&channel);
     node.PublishTask(&publication, &publish, &published, nullptr);
     const bool nodeRejected = !publication.Failed() && published.has_error();
-    dcp::task::v11::TaskReference request;
+    dcp::task::v12::TaskReference request;
     request.set_task_id(metadata.binding.taskId);
     request.set_plugin_instance_id(metadata.binding.pluginInstanceId);
     request.set_expected_node_instance_id(metadata.binding.nodeInstanceId);
-    dcp::task::v11::BoundTaskResponse response;
+    dcp::task::v12::BoundTaskResponse response;
     brpc::Controller execution;
     execution.set_max_retry(0);
-    dcp::task::v11::PluginTaskService_Stub subscriber(&channel);
+    dcp::task::v12::PluginTaskService_Stub subscriber(&channel);
     subscriber.ClaimExecution(&execution, &request, &response, nullptr);
     const bool pluginRejected = !execution.Failed() && response.has_error();
     if (duplicate) {

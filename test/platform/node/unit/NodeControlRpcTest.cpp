@@ -12,7 +12,7 @@
 #include "node/NodeControlRpc.h"
 #include "node/NodeProbeClient.h"
 #include "node/NodeService.h"
-#include "node_execution_v11.pb.h"
+#include "node_execution_v12.pb.h"
 #include "projection/RuntimeDb.h"
 #include "support/PluginAdvertisementTestSupport.h"
 #include "task_lifecycle.pb.h"
@@ -48,9 +48,9 @@ protected:
         std::filesystem::remove(m_path + "-wal");
         std::filesystem::remove(m_path + "-shm");
     }
-    node::v11::RegisterWorkerRequest MakeRegister() const
+    node::v12::RegisterWorkerRequest MakeRegister() const
     {
-        node::v11::RegisterWorkerRequest request;
+        node::v12::RegisterWorkerRequest request;
 
         request.set_endpoint("127.0.0.1:19001");
         request.set_instance_id(m_instanceId);
@@ -59,18 +59,18 @@ protected:
     }
     bool Register()
     {
-        node::v11::RegisterWorkerResponse response;
+        node::v12::RegisterWorkerResponse response;
         m_rpc.RegisterWorker(MakeRegister(), &response);
         return response.success();
     }
-    node::v11::ReportPluginsRequest MakeReport() const
+    node::v12::ReportPluginsRequest MakeReport() const
     {
-        node::v11::ReportPluginsRequest request;
+        node::v12::ReportPluginsRequest request;
         request.set_report_sequence(++m_reportSequence);
 
         request.set_endpoint("127.0.0.1:19001");
         request.set_instance_id(m_instanceId);
-        protocol::v11::WriteInstanceAdvertisement(
+        protocol::v12::WriteInstanceAdvertisement(
             test::AdvertisePlugin(m_descriptor, m_instanceId), request.add_plugins()
         );
         return request;
@@ -89,7 +89,7 @@ protected:
 TEST_F(NodeControlRpcTest, InvalidUuidAndEndpointAreRejectedBeforeProbe)
 {
     auto request = MakeRegister();
-    node::v11::RegisterWorkerResponse response;
+    node::v12::RegisterWorkerResponse response;
 
     request.set_instance_id("worker-a");
     m_rpc.RegisterWorker(request, &response);
@@ -119,7 +119,7 @@ TEST_F(NodeControlRpcTest, InvalidAndConflictingReportLeavePreviousFullSnapshot)
 {
     ASSERT_TRUE(Register());
     auto request = MakeReport();
-    node::v11::ReportPluginsResponse response;
+    node::v12::ReportPluginsResponse response;
     m_rpc.ReportPlugins(request, &response);
     ASSERT_TRUE(response.success()) << response.message();
     request.mutable_plugins(0)->mutable_plugin()->mutable_definition()->set_package_digest(std::string(64, 'b'));
@@ -149,8 +149,8 @@ TEST_F(NodeControlRpcTest, CapacityProfilesAreNeverCombined)
     second.displayName = "另一展示名称";
     second.limits.maxInputSize = 1024;
     second.limits.maxResultSize = 16;
-    protocol::v11::WriteInstanceAdvertisement(test::AdvertisePlugin(second, m_instanceId, 1), request.add_plugins());
-    node::v11::ReportPluginsResponse response;
+    protocol::v12::WriteInstanceAdvertisement(test::AdvertisePlugin(second, m_instanceId, 1), request.add_plugins());
+    node::v12::ReportPluginsResponse response;
     m_rpc.ReportPlugins(request, &response);
     ASSERT_TRUE(response.success()) << response.message();
     const PluginSelection selection{
@@ -172,14 +172,14 @@ TEST_F(NodeControlRpcTest, ReplacementRejectsOldHeartbeatAndFullReport)
     m_instanceId = GenerateUuidV4();
     m_probe.instanceId = m_instanceId;
     ASSERT_TRUE(Register());
-    node::v11::WorkerHeartbeatRequest request;
+    node::v12::WorkerHeartbeatRequest request;
 
     request.set_endpoint("127.0.0.1:19001");
     request.set_instance_id(oldInstance);
-    node::v11::WorkerHeartbeatResponse heartbeat;
+    node::v12::WorkerHeartbeatResponse heartbeat;
     m_rpc.WorkerHeartbeat(request, &heartbeat);
     EXPECT_FALSE(heartbeat.registered());
-    node::v11::ReportPluginsResponse response;
+    node::v12::ReportPluginsResponse response;
     m_rpc.ReportPlugins(oldReport, &response);
     EXPECT_FALSE(response.success());
     EXPECT_TRUE(m_service.ListPluginPublications().empty());
@@ -189,7 +189,7 @@ TEST_F(NodeControlRpcTest, UnavailableProjectionDoesNotPreventRegistrationOrRout
 {
     m_db.Close();
     ASSERT_TRUE(Register());
-    node::v11::ReportPluginsResponse response;
+    node::v12::ReportPluginsResponse response;
     m_rpc.ReportPlugins(MakeReport(), &response);
     ASSERT_TRUE(response.success()) << response.message();
     const PluginSelection selection{
@@ -202,7 +202,7 @@ TEST_F(NodeControlRpcTest, SourceSequenceFencesDelayedSameInstanceReport)
 {
     ASSERT_TRUE(Register());
     auto oldReport = MakeReport();
-    node::v11::ReportPluginsResponse response;
+    node::v12::ReportPluginsResponse response;
     m_rpc.ReportPlugins(oldReport, &response);
     ASSERT_TRUE(response.success());
     auto latest = MakeReport();
@@ -217,12 +217,12 @@ TEST_F(NodeControlRpcTest, SourceSequenceFencesDelayedSameInstanceReport)
     EXPECT_TRUE(m_service.ListPluginPublications().empty());
 }
 
-class ProbeWorker final : public node::v11::NodeExecutionService
+class ProbeWorker final : public node::v12::NodeExecutionService
 {
 public:
     void WorkerProbe(
-        google::protobuf::RpcController*, const node::v11::WorkerProbeRequest*,
-        node::v11::WorkerProbeResponse* response, google::protobuf::Closure* done
+        google::protobuf::RpcController*, const node::v12::WorkerProbeRequest*,
+        node::v12::WorkerProbeResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);

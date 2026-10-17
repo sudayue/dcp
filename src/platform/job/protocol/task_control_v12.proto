@@ -1,5 +1,5 @@
 syntax = "proto3";
-package dcp.task.v11;
+package dcp.task.v12;
 import "task_execution.proto";
 option cc_enable_arenas = true;
 option cc_generic_services = true;

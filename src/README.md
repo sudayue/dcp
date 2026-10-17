@@ -12,7 +12,7 @@
 | infra | 配置、日志、身份和网络基础工具 |
 
 公共 Proto 属于 contracts/protocol，平台内部 Proto 归所属业务，声学 Proto 属于 modules/acoustic/protocol；共用生成规则，各文件只生成一次。
-配置顺序为 infra、contracts、transport、modules、plugins、platform。公共及内部 RPC 使用 v11，声学业务 protobuf 保持 v1。
+配置顺序为 infra、contracts、transport、modules、plugins、platform。公共及内部 RPC 使用 v12，声学业务 protobuf 保持 v1。
 插件主动登记并续租，节点 WorkerProbe 保留；插件反向探测与独立探针程序已移除。目录按业务组织；值规则、同步状态、
 协议和装配通过独立目标及显式文件职责清单隔离，详情见 [系统架构](../docs/architecture.md)。
 完整声学计划、工况、环境选择和结果槽位属于 plugins/acoustic 私有业务，不进入数值公开入口。

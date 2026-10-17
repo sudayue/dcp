@@ -27,8 +27,6 @@ public:
 
     std::size_t ByteSize() const noexcept;
     bool IsMemory() const noexcept;
-    /** @brief 完整本地载荷的 SHA-256；文件分支复用提交时校验的摘要，不分配整份正文。 */
-    std::string Digest() const;
     bool IsStoredBy(const storage::FileStore& store, const std::string& objectId) const;
     /** @brief 按偏移读取至已知边界；借用缓冲仅持续到返回，失败不返回截断成功。 */
     bool Read(std::size_t offset, char* buffer, std::size_t length, std::size_t& bytesRead, std::string& error) const;
@@ -52,13 +50,13 @@ public:
      * 文件写入者拥有 Store 的必要资源，Begin 返回后可独立于 Store 存活。
      */
     static std::variant<PayloadReceiver, storage::FileFailure> Begin(
-        std::size_t length, std::size_t maxBytes, storage::FileStore& store, std::string_view expectedSha256 = {}
+        std::size_t length, std::size_t maxBytes, storage::FileStore& store
     );
     /** @brief 直接写入调用方已预留的最终对象；提交后保留登记，由业务保留期管理。
      * 小结果也直接写文件，避免缓存文件与最终文件重复写入；失败不发布完整结果。
      */
     static std::variant<PayloadReceiver, storage::FileFailure> BeginReserved(
-        std::size_t length, storage::FileStore& store, const std::string& objectId, std::string_view expectedSha256 = {}
+        std::size_t length, storage::FileStore& store, const std::string& objectId
     );
     /** @brief 转交接收责任；移后对象的 Write/Finish 返回 kNotReady，赋值回滚原有未完成正文。 */
     PayloadReceiver(PayloadReceiver&&) noexcept;
@@ -76,12 +74,11 @@ private:
         kTemporary,
         kRetained
     };
-    PayloadReceiver(std::size_t length, std::string_view expectedSha256, FileRetention retention);
+    PayloadReceiver(std::size_t length, FileRetention retention);
     storage::FileFailure Fail(storage::FileFailure failure);
 
     std::size_t m_length;
     std::size_t m_received = 0;
-    std::string m_expectedSha256;
     FileRetention m_retention;
     // string/FileWriter 表示接收中；FileFailure 表示失败；monostate 表示已转交或已移动。
     std::variant<std::string, storage::FileWriter, storage::FileFailure, std::monostate> m_body;
