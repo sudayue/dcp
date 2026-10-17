@@ -561,9 +561,10 @@ TEST_F(DirectDeliveryStreamTest, CompleteAcknowledgementAfterExecutionDeadlinePr
     Completion completion;
     auto sourceCallbacks = completion.Callbacks();
     sourceCallbacks.resultReceived = [executionDeadline](TaskReport) {
-        // 模拟结果提交尾部跨过执行端期限；完整接管确认不能改写已经发出的终态。
+        // 跨过执行期限后再等待一次20ms空闲轮询，确保检查等待确认状态；
+        // 仍处于既有50ms确认尾部内，不延长执行期限或结果发送窗口。
         std::promise<void> deadline;
-        deadline.get_future().wait_until(executionDeadline);
+        deadline.get_future().wait_until(executionDeadline + 25ms);
     };
     auto result = completion.outcome->get_future();
     ExecutorService service(*m_consumer, executor, std::move(executorCallbacks));

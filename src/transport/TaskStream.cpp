@@ -421,6 +421,7 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             kWaitingInput,
             kWaitingOutcome,
             kReturningResult,
+            kWaitingConfirmation,
             kReturningFailure,
             kCompleted
         };
@@ -449,9 +450,16 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             m_phase = Stage::kReturningResult;
             return true;
         }
+        void ResultSent()
+        {
+            if (HasStage(Stage::kReturningResult)) {
+                m_phase = Stage::kWaitingConfirmation;
+            }
+        }
+        bool IsWaitingConfirmation() const { return HasStage(Stage::kWaitingConfirmation); }
         void ConfirmResult()
         {
-            if (!HasStage(Stage::kReturningResult) && !HasStage(Stage::kReturningFailure)) {
+            if (!IsWaitingConfirmation() && !HasStage(Stage::kReturningFailure)) {
                 throw std::invalid_argument("结果交付确认与服务端阶段不匹配");
             }
             m_phase = Stage::kCompleted;
@@ -605,10 +613,23 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
 
         return frame;
     }
-    bool Write(const butil::IOBuf& packet)
+    bool Write(const butil::IOBuf& packet, bool completeResult = false)
     {
         while (!IsClosing() && Clock::now() < contract.Request().deadline) {
-            const auto result = brpc::StreamWrite(streamId.load(), packet);
+            int result;
+            if (completeResult) {
+                // 终态写入是非阻塞操作；写成功与等待确认同锁迁移，期限检查不能插入两者之间。
+                std::lock_guard<std::mutex> lock(mutex);
+                if (IsClosing() || Clock::now() >= contract.Request().deadline) {
+                    return false;
+                }
+                result = brpc::StreamWrite(streamId.load(), packet);
+                if (result == 0) {
+                    std::get<ServerCall>(call).ResultSent();
+                }
+            } else {
+                result = brpc::StreamWrite(streamId.load(), packet);
+            }
             if (result == 0) {
                 return true;
             }
@@ -633,7 +654,7 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
         packet.append(bytes);
         return packet;
     }
-    bool WriteControl(const Frame& frame) { return Write(Packet(frame)); }
+    bool WriteControl(const Frame& frame, bool completeResult = false) { return Write(Packet(frame), completeResult); }
 
     void Complete(TaskOutcome outcome)
     {
@@ -668,9 +689,11 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             code = ExecutionCode::kTimeout;
         }
         bool confirmTimeout = false;
+        bool preserveSentResult = false;
         {
             std::lock_guard<std::mutex> lock(mutex);
             confirmTimeout = !IsClient() && code == ExecutionCode::kTimeout;
+            preserveSentResult = confirmTimeout && std::get<ServerCall>(call).IsWaitingConfirmation();
             const auto next = confirmTimeout ? TransportPhase::kFailing : TransportPhase::kClosing;
             failureDrainDeadline = Clock::now() + kFailureDrainGrace;
             auto expected = TransportPhase::kOpen;
@@ -679,6 +702,10 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             }
         }
         state->changed.notify_all();
+        if (preserveSentResult) {
+            // 完整终态已写出，期限只收敛有限确认尾部，不能改写为新的失败候选。
+            return;
+        }
         if (!IsClient() && streamId.load() != brpc::INVALID_STREAM_ID) {
             try {
                 ExecutionFact fact;
@@ -807,7 +834,7 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             );
             if (!outcome.IsSucceeded()) {
                 ObserveResult(report);
-                if (!WriteControl(frame)) {
+                if (!WriteControl(frame, /*完整终态=*/true)) {
                     Fail("失败结果写出失败");
                 }
                 return;
@@ -909,7 +936,7 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             }
             const auto& terminal = output->terminal;
             if (terminal) {
-                if (!WriteControl(*terminal)) {
+                if (!WriteControl(*terminal, /*完整终态=*/true)) {
                     throw std::runtime_error("发送完整结果通知失败");
                 }
             } else {

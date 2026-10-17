@@ -46,7 +46,7 @@ struct ExecutionFlowScenario
     const char* expectedCode;
     bool removed = false;
     bool mayContinue = false;
-    bool stopBeforeExecution = false;
+    bool rejectBeforeExecution = false;
     bool executorException = false;
     bool combined = false;
 };
@@ -80,6 +80,7 @@ struct FailingPlugin
     std::shared_ptr<TaskStream> streams;
     std::shared_ptr<plugin::ExecutionTracker> tracker;
     std::shared_ptr<TaskInvocationClient> lifecycle;
+    std::shared_ptr<plugin::RuntimeAdmission> admission;
     std::shared_ptr<plugin::PluginShutdown> shutdown = std::make_shared<plugin::PluginShutdown>();
     std::unique_ptr<plugin::PluginRuntime> runtime;
     std::unique_ptr<plugin::PluginRuntimeRpc> rpc;
@@ -134,7 +135,7 @@ protected:
             return client->Report(state, node);
         });
         const auto policy = test::EnabledCapabilities(m_plugin.descriptor);
-        auto admission = std::make_shared<plugin::RuntimeAdmission>(policy.maxLiveSessions, 1024 * 1024);
+        m_plugin.admission = std::make_shared<plugin::RuntimeAdmission>(policy.maxLiveSessions, 1024 * 1024);
         auto activity = std::make_shared<plugin::RuntimeActivity>(m_plugin.descriptor.limits.maxRunning);
         plugin::ComputeRuntimeOptions compute;
         compute.instanceId = m_plugin.instanceId;
@@ -146,7 +147,7 @@ protected:
         compute.executionTimeout = 0ms;
         compute.shutdownTimeout = 1s;
         compute.activity = activity;
-        compute.admission = admission;
+        compute.admission = m_plugin.admission;
         compute.shutdown = m_plugin.shutdown;
         plugin::PluginRuntimeOptions runtime;
         runtime.descriptor = m_plugin.descriptor;
@@ -155,7 +156,7 @@ protected:
         runtime.policy = policy;
         runtime.executions = m_plugin.tracker;
         runtime.activity = activity;
-        runtime.admission = admission;
+        runtime.admission = m_plugin.admission;
         runtime.shutdown = m_plugin.shutdown;
         runtime.files = files;
         runtime.authorize = [client = m_plugin.lifecycle](const auto& metadata, auto& deadline) {
@@ -261,9 +262,9 @@ protected:
 TEST_P(ExecutionOutcomeFlowTest, FailureStatePreservesFactsAndOnlyInvalidatesFailedPluginInstance)
 {
     const auto& scenario = GetParam();
-    if (scenario.stopBeforeExecution) {
-        m_pluginServer.Stop(0);
-        m_pluginServer.Join();
+    if (scenario.rejectBeforeExecution) {
+        // 保留建流服务，通过正式准入账本明确拒绝任务，避免网络断开竞争改变错误语义。
+        m_plugin.admission->Close();
     }
     const auto response = m_client->Request(
         brpc::HTTP_METHOD_POST, "/api/dcp/v4/plugins/test.binary/calculate", "input", "application/x-protobuf"
@@ -285,7 +286,7 @@ TEST_P(ExecutionOutcomeFlowTest, FailureStatePreservesFactsAndOnlyInvalidatesFai
     SCOPED_TRACE(status.dump());
     EXPECT_EQ(status.at("error").at("code"), scenario.expectedCode);
     EXPECT_EQ(status.at("error").at("execution_may_continue"), scenario.mayContinue);
-    if (!scenario.stopBeforeExecution && !scenario.executorException) {
+    if (!scenario.rejectBeforeExecution && !scenario.executorException) {
         EXPECT_EQ(status.at("error").at("external_code"), 17);
         EXPECT_EQ(status.at("error").at("diagnostics"), "独立诊断");
     }
@@ -296,7 +297,7 @@ TEST_P(ExecutionOutcomeFlowTest, FailureStatePreservesFactsAndOnlyInvalidatesFai
     EXPECT_FALSE(status.at("request_id").get<std::string>().empty());
     EXPECT_TRUE(WaitDirectory(scenario.removed ? 404 : 200));
     EXPECT_TRUE(m_master->IsNodeRegistered(m_workerEndpoint));
-    EXPECT_EQ(m_plugin.calls.load(), scenario.stopBeforeExecution ? 0 : 1);
+    EXPECT_EQ(m_plugin.calls.load(), scenario.rejectBeforeExecution ? 0 : 1);
 }
 INSTANTIATE_TEST_SUITE_P(
     ErrorPropagation, ExecutionOutcomeFlowTest,
@@ -310,7 +311,7 @@ INSTANTIATE_TEST_SUITE_P(
             "ExecutorException", ExecutionCode::kInternal, "execution_failed", false, false, false, true
         },
         ExecutionFlowScenario{
-            "DirectDeliveryUnavailable", ExecutionCode::kUnavailable, "unavailable", true, false, true
+            "DirectDeliveryUnavailable", ExecutionCode::kUnavailable, "unavailable", false, false, true
         },
         ExecutionFlowScenario{"InstanceMismatch", ExecutionCode::kInstanceMismatch, "unavailable", true, true},
         ExecutionFlowScenario{

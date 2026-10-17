@@ -1,5 +1,57 @@
 # DCP 验证约定
 
+## 2026-10-18：唯一输入流头与固定结果上限（L0～L2）
+
+基线 `9aee1038`，计划提交 `5fbcecdb`，完整实现 `1466fcfc`；Linux x86_64。
+完整范围见[实施计划第10节](DCP_1017_公共合同与执行链精简实施计划.md)。
+证据目录 `build/verification/fixed-contracts-2026-10-18/`，以下历史验证不作为本轮证据。
+
+| 实际命令/范围 | 结果 | 日志 |
+|---|---|---|
+| `DCP_BUILD_JOBS=4 ./scripts/build.sh debug`，按当前CTest目录选取七模块消费者并以`cmake --build ... --parallel 4 --target ...`预构建 | 正式程序、95项测试对应的78个消费者目标全部可构建；首轮旧API遗漏已修复 | dcp-fixed-debug.log、dcp-fixed-final-debug-build.log |
+| `./scripts/run_tests.py debug --suite infra --suite contracts --suite transport --suite platform --suite plugin_framework --suite model --suite fast_acoustic -- --parallel 3`；随后精确重跑下述4个失败目标 | 首轮91/95；修正后的4/4，2.11秒。未把首轮失败描述为整套通过 | dcp-fixed-debug-tests.log、dcp-fixed-debug-recheck.log |
+| `DCP_BUILD_JOBS=4 ./scripts/build.sh release`，同样预构建95项/78个目标 | 正式程序和全部消费者可构建 | dcp-fixed-release-build.log、dcp-fixed-release-consumers.log |
+| `./scripts/run_tests.py release --suite infra --suite contracts --suite transport --suite platform --suite plugin_framework --suite model --suite fast_acoustic -- --parallel 3` | **95/95，53.54秒**；涵盖combined、本地/远程Workflow、正式Model/FastAcoustic、取消、结果确认和真实退出；关键终态状态修复后整套复验 | dcp-fixed-final-release-tests.log |
+| `./scripts/run_tests.py release --regex '^dcp_platform_execution_outcome_flow_test$' -- --parallel 1` | 最末测试注入变更后 **1/1，1.11秒**；生产实现未再次变化 | dcp-fixed-release-flow-final.log |
+| `./scripts/run_tests.py debug --suite scripts --regex '^dcp_scripts_(proto_generation\|target_dependencies)_test$' -- --parallel 2` | **2/2**，公共Proto唯一生成与依赖规则通过 | dcp-fixed-scripts.log |
+| `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug`，以及`build/release` | 两配置生产禁链、真实头依赖、独立测试链接及动态库检查通过 | dcp-fixed-debug-guard.log、dcp-fixed-release-guard.log |
+| `python3 scripts/verify.py format <88个本轮手写C++文件>`，`git diff --check` | LLVM18通过；仅排除用户已有ExecutionCall.h构造格式，字段及无用include删除精确入提交 | dcp-fixed-format-acceptance.log、dcp-fixed-format-files.txt |
+| `python3 scripts/verify.py tidy --mode debug`：PluginContract.cpp、NodeDirectory.cpp、TaskCoordinator.cpp、NodeExecutionService.cpp、WorkflowRuntime.cpp、TaskStream.cpp | 六个实现单元冻结源码复验通过，无阻断；保留既有复杂度、回调参数等提示，未扩大为全仓静态分析 | dcp-fixed-final-tidy.log；终态竞争修复后仅TaskStream再次分析：dcp-fixed-ack-tidy.log |
+| `cmake --build build/fast-acoustic-asan --parallel 2 --target <下述八目标>`，随后带既有LSan抑制执行精确CTest正则 | 最终 **8/8，12.97秒**，ASan/UBSan；未关闭DCP检查，未覆盖未重新插桩Conan依赖 | dcp-fixed-asan-build.log、dcp-fixed-final-asan-build.log、dcp-fixed-asan-flow-build.log、dcp-fixed-asan-acceptance.log |
+
+Debug定向复验正则为 `^(dcp_transport_task_stream_test|dcp_plugin_workflow_runtime_test|dcp_plugin_task_delivery_test|dcp_platform_job_service_test)$`。
+失败修复包括：集合总接收容量不足采用资源不足错误，Job回滚场景改为实际输入能力失效，
+测试重建generation刷新停止信号，建流前拒绝保留原错误码与诊断并保留拒绝流身份。
+首轮编译和tidy诊断日志保留；旧预算参数及新增optional访问阻断均已修复，最终检查基于冻结源码。
+
+新增行为回归覆盖：零字节及缺失/非法/越界流头、正文和缓存长度由拥有Payload建立、文件接收预留/创建失败释放、
+所选实例固定能力与目录原子预留、首次绑定接纳不同输入容量配置且绑定后不可变、小父最终结果消费大子中间结果、
+固定操作结果超限和集合总真实字节耗尽。TaskAssignment/ChildTaskHeader不再声明长度与结果预算；
+SelectedOperation仅交付所选实例固定结果配置，平台根结果存储预留不向算法传播。
+
+
+Sanitizer精确目标：`dcp_plugin_task_delivery_test`、`dcp_transport_direct_delivery_stream_test`、
+`dcp_platform_job_task_coordinator_test`、`dcp_platform_job_task_delivery_test`、`dcp_plugin_workflow_runtime_test`、
+`dcp_transport_task_stream_test`、`dcp_platform_execution_instance_test`、`dcp_platform_execution_outcome_flow_test`。
+CTest使用上述名字组成的`^(...|...)$`正则，环境为
+`LSAN_OPTIONS=suppressions=/home/ss/workspace/dcp/test/sanitizers/BrpcLeak.supp`。
+
+Sanitizer首轮7/8：已发送完整终态后等待ACK跨期限，idle超时再次发布失败元数据。
+修复为完整终态非阻塞写出与“等待确认”阶段在同一锁内迁移；期限只收敛现有50ms确认尾部，
+不改写原报告、不刷新执行窗口。部分正文和写失败仍沿原失败路径；回归保留元数据只通知一次的断言，
+将ACK放到期限后25ms以明确跨过20ms空闲检查。修复后的单元和整套Release重新验证。
+后续拒绝场景暴露测试把断网当作明确Unavailable：改用现有RuntimeAdmission关闭接纳，Server保持在线，
+验证503、NotStarted、零次执行且目录保留，不改生产错误映射。
+
+P2待观察：端口复用测试曾出现一次`PluginHostApp::Stop()`超时；独立两目标复验及最终八目标集合均通过，
+尚无组件级快照证明根因，不能宣称该间歇停止问题已修复。再现时应采集各阶段排空/确认快照；本轮未延长停止期限。
+日志保留于dcp-fixed-final-asan-tests.log、dcp-fixed-asan-two-diagnostic.log及最终验收日志。
+工作期间另有身份解析等并发改动，本轮不修改、不纳入提交；docs/architecture.md同文件只精确暂存本任务的期限说明。
+
+本轮未执行全仓安装/部署/打包系统测试及性能基准运行。两份受API影响的性能探针仅做消费者迁移与语法核对，
+不作为性能或链接验证证据。用户已有构造格式和未跟踪架构审查文档保留；未推送、部署或修改用户静态数据库。
+
+
 ## 2026-10-17：发布/正文双摘要删除与 RPC v12（D0～D3）
 
 基线 `64d877ae`，Linux x86_64。实施提交为 `bed34397`（D0）、`20ad6db0`（D1）、

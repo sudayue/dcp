@@ -42,7 +42,7 @@ public:
     NodeExecutionClient& operator=(const NodeExecutionClient&) = delete;
 
     /** @brief 发布本地输入，完整结果直接写入调用方接收端口；完成可同步执行且只执行一次。
-     * @param deadline 本地稳态时钟期限，发起前扣除已消耗时间；超时不承诺算法已停止。
+     * @param execution 接管首次任务描述、正文和本地绝对期限；发起前扣除已消耗时间，超时不承诺算法已停止。
      * 发布确认不确定时只查询原任务；未知保留可能继续，不重新发布或发送输入。
      */
     void ExecuteTaskAsync(
@@ -50,7 +50,7 @@ public:
         TaskPayloadReceiverFactory receiveResult, TaskDone done
     );
     /** @brief 中转只建立下游握手，不拥有完整输入或结果；正文由 relay 传播背压。
-     * @param contract 已由控制端冻结的合同，成功时按值原样交回，保留本地预算和期限。
+     * @param contract 已由控制端冻结的合同，成功时按值原样交回，保留实例固定配置和本地期限。
      * @return 已绑定合同或握手失败；调用方绑定返回合同后才能开放正文。
      */
     std::variant<TaskStreamContract, TaskReport> OpenStream(
