@@ -41,56 +41,19 @@ PluginCaller WorkflowContext::ForPlugin(std::string_view pluginId) const
     return PluginCaller(*this, std::string(pluginId));
 }
 
-std::size_t PluginCaller::ResultBudget(std::optional<std::size_t> requested) const
-{
-    const auto budget = requested.value_or(m_context.MaxResultSize());
-    if (budget == 0) {
-        throw std::invalid_argument("子调用结果预算必须为正");
-    }
-    return budget;
-}
-
-WorkflowCall PluginCaller::MakeCall(std::string_view operation, std::string parameters, std::size_t maxResultSize) const
+WorkflowCall PluginCaller::MakeCall(std::string_view operation, std::string parameters) const
 {
     WorkflowCall invocation;
     invocation.target.pluginId = m_pluginId;
     invocation.target.operation.assign(operation);
     invocation.inputData = std::move(parameters);
-    invocation.maxResultSize = maxResultSize;
     return invocation;
 }
 
-execution_contract::ExecutionOutcome PluginCaller::Call(
-    std::string_view operation, std::string parameters, std::optional<std::size_t> maxResultSize
-) const
+execution_contract::ExecutionOutcome PluginCaller::Call(std::string_view operation, std::string parameters) const
 {
     std::vector<WorkflowCall> invocations;
-    invocations.push_back(MakeCall(operation, std::move(parameters), ResultBudget(maxResultSize)));
-    CallOptions options;
-    options.maxInFlight = 1;
-    auto results = m_context.CallImpl(std::move(invocations), options, {});
-    return std::move(results.front());
-}
-
-WorkflowCall PluginCaller::MakeCall(std::string_view operation, PreparedChildCall parameters, std::size_t maxResultSize)
-    const
-{
-    if (parameters.remainingTimeout && *parameters.remainingTimeout == 0) {
-        throw std::invalid_argument("子调用剩余期限必须为正");
-    }
-    auto invocation = MakeCall(operation, std::move(parameters.inputData), maxResultSize);
-    if (parameters.remainingTimeout) {
-        invocation.remainingTimeout = *parameters.remainingTimeout;
-    }
-    return invocation;
-}
-
-execution_contract::ExecutionOutcome PluginCaller::Call(
-    std::string_view operation, PreparedChildCall parameters, std::optional<std::size_t> maxResultSize
-) const
-{
-    std::vector<WorkflowCall> invocations;
-    invocations.push_back(MakeCall(operation, std::move(parameters), ResultBudget(maxResultSize)));
+    invocations.push_back(MakeCall(operation, std::move(parameters)));
     CallOptions options;
     options.maxInFlight = 1;
     auto results = m_context.CallImpl(std::move(invocations), options, {});
@@ -101,36 +64,16 @@ std::vector<execution_contract::ExecutionOutcome> PluginCaller::Call(
     std::string_view operation, std::vector<std::string> parameters, CallOptions options
 ) const
 {
-    const auto budget = ResultBudget(options.maxResultSize);
     std::vector<WorkflowCall> invocations;
     invocations.reserve(parameters.size());
     for (auto& parameter : parameters) {
-        invocations.push_back(MakeCall(operation, std::move(parameter), budget));
+        invocations.push_back(MakeCall(operation, std::move(parameter)));
     }
     return m_context.CallImpl(std::move(invocations), options, {});
 }
 
 CallSummary PluginCaller::Call(
     std::string_view operation, std::size_t count, InputPreparer prepareInput, ResultConsumer consumeResult,
-    CallOptions options
-) const
-{
-    if (!prepareInput) {
-        throw std::invalid_argument("惰性调用准备入口不得为空");
-    }
-    PreparedInputPreparer prepare = [prepareInput =
-                                         std::move(prepareInput)](std::size_t index) -> CallResult<PreparedChildCall> {
-        auto input = prepareInput(index);
-        if (auto* failure = std::get_if<CallFailure>(&input)) {
-            return std::move(*failure);
-        }
-        return PreparedChildCall{std::get<std::string>(std::move(input)), std::nullopt};
-    };
-    return Call(operation, count, std::move(prepare), std::move(consumeResult), options);
-}
-
-CallSummary PluginCaller::Call(
-    std::string_view operation, std::size_t count, PreparedInputPreparer prepareInput, ResultConsumer consumeResult,
     CallOptions options
 ) const
 {
@@ -141,17 +84,14 @@ CallSummary PluginCaller::Call(
                                      options.failurePolicy != CallFailurePolicy::kStopPending)) {
         throw std::invalid_argument("Call 集合窗口或失败策略非法");
     }
-    const auto budget = ResultBudget(options.maxResultSize);
     CallSummary summary;
     summary.assign(count, CallNotDispatched{});
-    const auto prepare = [&](std::size_t index) -> CallResult<WorkflowContext::PreparedInvocation> {
+    const auto prepare = [&](std::size_t index) -> CallResult<WorkflowCall> {
         auto parameters = prepareInput(index);
         if (auto* failure = std::get_if<CallFailure>(&parameters)) {
             return std::move(*failure);
         }
-        auto input = std::get<PreparedChildCall>(std::move(parameters));
-        const auto remaining = input.remainingTimeout;
-        return WorkflowContext::PreparedInvocation{MakeCall(operation, std::move(input), budget), remaining};
+        return MakeCall(operation, std::get<std::string>(std::move(parameters)));
     };
     const auto consume = [&](std::size_t index, execution_contract::ExecutionOutcome& outcome) {
         if (outcome.IsSucceeded()) {

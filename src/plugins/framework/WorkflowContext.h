@@ -38,7 +38,6 @@ struct CallOptions
 {
     std::size_t maxInFlight = 4;
     CallFailurePolicy failurePolicy = CallFailurePolicy::kCollectAll;
-    std::optional<std::size_t> maxResultSize = std::nullopt;  ///< 每个子调用结果上限，单位字节；缺失沿用父预算。
 };
 struct CallFailure
 {
@@ -56,23 +55,11 @@ struct CallNotDispatched
 using CallItemSummary = std::variant<execution_contract::ExecutionReceipt, CallFailure, CallNotDispatched>;
 using CallSummary = std::vector<CallItemSummary>;
 
-/** @brief 拥有型子调用正文；显式剩余期限从准备返回开始计时，单位毫秒。
- * 缺失期限保留旧调用默认值；期限为零拒绝调用。
- */
-struct PreparedChildCall
-{
-    std::string inputData;
-    std::optional<std::uint64_t> remainingTimeout = std::nullopt;
-};
-
-/** @brief 工作流拥有的待选择子调用；不包含精确发布或执行绑定。 */
+/** @brief 工作流拥有的待选择请求；关联与执行预算由 Runtime 派发时建立。 */
 struct WorkflowCall
 {
     PluginOperationRef target;
-    std::string requestId;
     std::string inputData;
-    std::uint64_t remainingTimeout = 120000;       ///< 毫秒。
-    std::size_t maxResultSize = 64 * 1024 * 1024;  ///< 字节。
 };
 
 class WorkflowContext;
@@ -83,21 +70,11 @@ class PluginCaller final
 {
 public:
     using InputPreparer = std::function<CallResult<std::string>(std::size_t)>;
-    using PreparedInputPreparer = std::function<CallResult<PreparedChildCall>(std::size_t)>;
     using ResultConsumer =
         std::function<std::optional<CallFailure>(std::size_t, execution_contract::ExecutionOutcome&&)>;
 
-    /** @brief 发起一个调用；等待让出父 activity，完整结果返回前恢复 activity。
-     * maxResultSize 单位为字节；缺失时使用父预算，显式预算必须为正，仍由平台复核容量。
-     */
-    execution_contract::ExecutionOutcome Call(
-        std::string_view operation, std::string parameters, std::optional<std::size_t> maxResultSize = std::nullopt
-    ) const;
-    /** @brief 发起拥有型调用，显式期限仍受父期限约束。 */
-    execution_contract::ExecutionOutcome Call(
-        std::string_view operation, PreparedChildCall parameters,
-        std::optional<std::size_t> maxResultSize = std::nullopt
-    ) const;
+    /** @brief 发起一次原始字节调用，期限和结果上限继承父执行上下文。 */
+    execution_contract::ExecutionOutcome Call(std::string_view operation, std::string parameters) const;
     /** @brief 有界小集合，结果保持输入顺序；所有参数所有权转移给运行时。 */
     std::vector<execution_contract::ExecutionOutcome> Call(
         std::string_view operation, std::vector<std::string> parameters, CallOptions options = {}
@@ -111,18 +88,10 @@ public:
         CallOptions options = {4, CallFailurePolicy::kStopPending}
     ) const;
 
-    /** @brief 惰性拥有型准备；窗口中其他准备和派发等待均计入显式剩余期限。 */
-    CallSummary Call(
-        std::string_view operation, std::size_t count, PreparedInputPreparer prepare, ResultConsumer consume,
-        CallOptions options = {4, CallFailurePolicy::kStopPending}
-    ) const;
-
 private:
     friend class WorkflowContext;
     PluginCaller(const WorkflowContext& context, std::string pluginId);
-    WorkflowCall MakeCall(std::string_view operation, std::string parameters, std::size_t maxResultSize) const;
-    WorkflowCall MakeCall(std::string_view operation, PreparedChildCall parameters, std::size_t maxResultSize) const;
-    std::size_t ResultBudget(std::optional<std::size_t> requested) const;
+    WorkflowCall MakeCall(std::string_view operation, std::string parameters) const;
     const WorkflowContext& m_context;
     std::string m_pluginId;
 };
@@ -138,13 +107,7 @@ public:
     using CallObserver = std::function<bool(std::size_t, execution_contract::ExecutionOutcome&)>;
     using CallPort = std::function<
         std::vector<execution_contract::ExecutionOutcome>(std::vector<WorkflowCall>, CallOptions, CallObserver)>;
-    /** @brief Runtime装配值；缺失准备期限保留派发时的原默认行为，不持有本地时钟。 */
-    struct PreparedInvocation
-    {
-        WorkflowCall invocation;
-        std::optional<std::uint64_t> remainingTimeout = std::nullopt;
-    };
-    using InputPreparer = std::function<CallResult<PreparedInvocation>(std::size_t)>;
+    using InputPreparer = std::function<CallResult<WorkflowCall>(std::size_t)>;
     using LazyCallPort =
         std::function<std::vector<CallItemSummary>(std::size_t, InputPreparer, CallOptions, CallObserver)>;
     /** @brief Runtime 装配入口，插件作者从 ExecuteWorkflow 参数取得上下文。 */

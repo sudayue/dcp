@@ -76,11 +76,8 @@ Public 可作为根入口或子调用；Internal 只能由有效 Workflow 父任
 公共 RPC 为 v10，插件反向 Probe 和跨进程运行统计已移除；本机诊断继续使用所属对象的必要快照。
 WorkflowContext::ForPlugin(std::string_view) 返回拥有逻辑插件 ID、借用当前上下文的 PluginCaller，Call(operation, rawParams) 支持单次、集合和惰性窗口。
 业务自己编解码，输入所有权、结果索引、窗口额度及失败策略保持；句柄不得跨线程或越过工作流返回。
-PreparedChildCall 拥有 inputData 与可选 remainingTimeout（毫秒）；直接和惰性 Call 重载保留原 string 入口。
-集合与惰性 Call 统一通过 CallOptions.maxResultSize 设置每个子调用的结果上限，与窗口和失败策略一起传入；
-缺失时沿用父预算，显式零预算拒绝调用。单次 Call 保留独立的结果上限参数。
-显式零期限拒绝调用；缺失期限保留原默认值。Runtime 在准备返回时安装私有绝对期限，
-窗口中的准备及派发等待消耗该期限；最终派发同时受父期限限制，不刷新已准备期限。
+普通、集合与惰性调用均继承父执行期限和结果预算，不再提供按次覆盖参数。CallOptions 只控制窗口与失败策略。
+惰性准备直接返回原始正文；准备、排队和窗口等待消耗同一父期限，不创建默认的子调用执行窗口。
 期限结束可以完成失败通知，真实子调用和通信捕获仍按既有排空合同释放。
 上下文提供 Runtime 赋予的 taskId/rootTaskId，只用于业务溯源；算法输入不包含任务授权身份。
 惰性消费返回 CallSummary（vector<CallItemSummary> 的语义别名），按原索引保存回执、失败或未派发状态，

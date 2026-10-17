@@ -95,8 +95,8 @@ InvokeChildStream 先经本机验证当前任务绑定和插件 token；combined
 任务记录保存政策改写前的失败码，原实例确认须匹配这一原码及全部其他元数据；确认不改写业务终态。
 观察器取消未授权任务时须在账本锁内复核当前授权事实，迟到取消不能抹去已有完整接管事实。
 
-集合 Call 使用 CallOptions 配置并发窗口、失败策略和每叶结果上限，与单次 Call 共用一个调用端口。
-string 与 PreparedChildCall 的惰性重载均使用五个显式参数，结果上限只由 CallOptions.maxResultSize 提供。
+集合 Call 使用 CallOptions 配置并发窗口和失败策略，与单次 Call 共用一个调用端口。
+惰性准备直接返回原始字节，全部子调用继承父执行期限和结果预算，不提供按次覆盖参数。
 惰性摘要直接使用 CallItemSummary 的向量（CallSummary 别名），不增加单字段对象或保留已消费的正文。
 混合实例只有一份 RuntimeAdmission，会话及 maxRetainedInputBytes 同时计入 Compute、Workflow 根输入和集合输入，预留保持到集合及回调捕获
 释放；单集合 maxCallInputBytes 不能替代全局预留。停止查询异常隔离；恢复排队时的根终止也须
@@ -665,3 +665,9 @@ Job 不再次解析公开入口；结果预留之后及实际派发前分别复�
 登记与报告共用完整 PluginInstanceAdvertisement，不再维护同形 RegisterPluginCommand。Codec 检查线格式与身份，
 Catalog/NodeDirectory 接纳时各自校验一次完整领域值，再维护动态目录关系。登记先验证原声明后钳制实际能力。
 宿主以 PreparePluginRegistration 一次验证/编码固定实例，RegistrationSession 只复用登记和续租端口。
+
+
+### 2026-10-17 后续 N1：作者调用约束归位
+
+Workflow 普通、集合和惰性调用不再支持按次期限或结果上限；仅继承父执行上下文。
+惰性准备返回原始正文，窗口准备和等待消耗父期限；不维护独立准备期限数组。

@@ -205,8 +205,8 @@ platform:
 
 插件作者使用 `context.ForPlugin("example.compute").Call(operation, rawParams)`，返回 ExecutionOutcome；
 集合输入为 vector<string>，大型集合使用数量、按索引准备原始字节和消费完整结果的惰性闭包。
-窗口默认4，惰性重载默认StopPending。集合及两种惰性重载统一通过 CallOptions.maxResultSize
-设置每叶结果预算（字节）；缺失时沿用父预算，显式零预算拒绝调用。业务自己编解码，准备/消费在父activity串行，取得完整结果与实际回执，
+窗口默认4，惰性重载默认StopPending。CallOptions 只控制并发窗口和失败策略；子调用统一继承父执行期限和结果预算。
+业务自己编解码，惰性准备直接返回原始字节；准备/消费在父activity串行，取得完整结果与实际回执，
 可返回业务失败；CallSummary 是 vector<CallItemSummary> 的语义别名，保留原索引并区分成功、失败和未派发。
 内部调用使用本机任务 RPC，不能调用 HTTP 根队列；任务绑定必须来自当前控制绑定，
 插件向本机领取一次执行权，重复 任务绑定 不重试。各任务自己的剩余期限逐跳收紧。

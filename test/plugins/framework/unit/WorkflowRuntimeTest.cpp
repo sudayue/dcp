@@ -203,7 +203,6 @@ TEST(WorkflowContextTest, PluginCallerPreservesRawBytesAndLeavesReleaseSelection
             EXPECT_EQ(invocation.target.operation, "calculate");
             EXPECT_EQ(invocation.target.pluginId, "test.raw");
             EXPECT_EQ(invocation.inputData, std::string("a\0b", 3));
-            EXPECT_EQ(invocation.maxResultSize, calls == 0 ? 8192U : 123U);
             ++calls;
             std::vector<ExecutionOutcome> outcomes;
             outcomes.push_back(Success("result"));
@@ -213,8 +212,7 @@ TEST(WorkflowContextTest, PluginCallerPreservesRawBytesAndLeavesReleaseSelection
     );
     const auto caller = context.ForPlugin(std::string("test.raw"));
     EXPECT_TRUE(caller.Call("calculate", std::string("a\0b", 3)).IsSucceeded());
-    EXPECT_TRUE(caller.Call("calculate", std::string("a\0b", 3), 123).IsSucceeded());
-    EXPECT_EQ(calls, 2U);
+    EXPECT_EQ(calls, 1U);
 }
 
 TEST(WorkflowContextTest, LazyConsumerExceptionBecomesFailureAndDoesNotRetainResultBody)
@@ -228,8 +226,8 @@ TEST(WorkflowContextTest, LazyConsumerExceptionBecomesFailureAndDoesNotRetainRes
            WorkflowContext::CallObserver consume) {
             EXPECT_EQ(count, 2U);
             auto prepared = prepare(0);
-            EXPECT_TRUE(std::holds_alternative<WorkflowContext::PreparedInvocation>(prepared));
-            EXPECT_EQ(std::get<WorkflowContext::PreparedInvocation>(prepared).invocation.maxResultSize, 123U);
+            EXPECT_TRUE(std::holds_alternative<WorkflowCall>(prepared));
+            EXPECT_EQ(std::get<WorkflowCall>(prepared).inputData, "parameters");
             auto outcome = Success("owned-result");
             EXPECT_FALSE(consume(0, outcome));
             return std::vector<dcp::plugin::CallItemSummary>(count, dcp::plugin::CallNotDispatched{});
@@ -243,134 +241,13 @@ TEST(WorkflowContextTest, LazyConsumerExceptionBecomesFailureAndDoesNotRetainRes
                 [](std::size_t, ExecutionOutcome&&) -> std::optional<dcp::plugin::CallFailure> {
                     throw std::runtime_error("业务消费失败");
                 },
-                CallOptions{2, CallFailurePolicy::kStopPending, 123}
+                CallOptions{2, CallFailurePolicy::kStopPending}
             );
     ASSERT_EQ(summary.size(), 2U);
     const auto& failure = std::get<dcp::plugin::CallFailure>(summary[0]);
     EXPECT_EQ(failure.code, ExecutionCode::kExecutionFailed);
     EXPECT_NE(failure.message.find("业务消费失败"), std::string::npos);
     EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(summary[1]));
-}
-
-TEST(WorkflowContextTest, BatchAndLazyCallsUseOnlyOptionsBudgetOrInheritParentAndRejectZero)
-{
-    std::size_t batchCalls = 0;
-    std::size_t lazyCalls = 0;
-    WorkflowContext context(
-        [&batchCalls](std::vector<WorkflowCall> invocations, CallOptions, WorkflowContext::CallObserver) {
-            EXPECT_EQ(invocations.size(), 2U);
-            const auto expectedBudget = batchCalls == 0 ? 123U : 8192U;
-            ++batchCalls;
-            std::vector<ExecutionOutcome> outcomes;
-            for (const auto& invocation : invocations) {
-                EXPECT_EQ(invocation.maxResultSize, expectedBudget);
-                outcomes.push_back(Success("子结果"));
-            }
-            return outcomes;
-        },
-        [] { return false; }, {},
-        [&lazyCalls](
-            std::size_t count, WorkflowContext::InputPreparer prepare, CallOptions,
-            WorkflowContext::CallObserver consume
-        ) {
-            EXPECT_EQ(count, 2U);
-            const auto expectedBudget = lazyCalls == 0 ? 123U : 8192U;
-            ++lazyCalls;
-            for (std::size_t index = 0; index < count; ++index) {
-                auto prepared = prepare(index);
-                EXPECT_TRUE(std::holds_alternative<WorkflowContext::PreparedInvocation>(prepared));
-                const auto& invocation = std::get<WorkflowContext::PreparedInvocation>(prepared).invocation;
-                EXPECT_EQ(invocation.maxResultSize, expectedBudget);
-                auto output = Success("子结果");
-                EXPECT_TRUE(consume(index, output));
-            }
-            return std::vector<dcp::plugin::CallItemSummary>(count, dcp::plugin::CallNotDispatched{});
-        },
-        8192
-    );
-    const auto caller = context.ForPlugin("test.raw");
-    const CallOptions explicitBudget{2, CallFailurePolicy::kCollectAll, 123};
-    const CallOptions inheritedBudget{2, CallFailurePolicy::kCollectAll};
-    const CallOptions zeroBudget{2, CallFailurePolicy::kCollectAll, 0};
-    EXPECT_EQ(caller.Call("calculate", std::vector<std::string>{"first", "second"}, explicitBudget).size(), 2U);
-    EXPECT_EQ(caller.Call("calculate", std::vector<std::string>{"first", "second"}, inheritedBudget).size(), 2U);
-    EXPECT_THROW(
-        caller.Call("calculate", std::vector<std::string>{"first", "second"}, zeroBudget), std::invalid_argument
-    );
-
-    const auto prepare = [](std::size_t) -> dcp::plugin::CallResult<std::string> { return std::string("参数"); };
-    const auto consume = [](std::size_t, ExecutionOutcome&&) -> std::optional<dcp::plugin::CallFailure> {
-        return std::nullopt;
-    };
-    EXPECT_EQ(caller.Call("calculate", 2, prepare, consume, explicitBudget).size(), 2U);
-    EXPECT_EQ(caller.Call("calculate", 2, prepare, consume, inheritedBudget).size(), 2U);
-    EXPECT_THROW(caller.Call("calculate", 2, prepare, consume, zeroBudget), std::invalid_argument);
-    EXPECT_EQ(batchCalls, 2U);
-    EXPECT_EQ(lazyCalls, 2U);
-}
-
-TEST(WorkflowContextTest, PreparedChildOwnsRawBytesAndPreservesMissingTimeoutDefault)
-{
-    std::vector<std::uint64_t> remaining;
-    WorkflowContext context(
-        [&remaining](std::vector<WorkflowCall> inputs, CallOptions, WorkflowContext::CallObserver) {
-            EXPECT_EQ(inputs.size(), 1U);
-            EXPECT_EQ(inputs.front().inputData, std::string("a\0b", 3));
-            remaining.push_back(inputs.front().remainingTimeout);
-            std::vector<ExecutionOutcome> outcomes;
-            outcomes.push_back(Success("完成"));
-            return outcomes;
-        },
-        [] { return false; }, {}
-    );
-    const auto caller = context.ForPlugin("test.raw");
-    EXPECT_TRUE(caller.Call("solve", dcp::plugin::PreparedChildCall{std::string("a\0b", 3), 321}).IsSucceeded());
-    EXPECT_TRUE(caller.Call("solve", dcp::plugin::PreparedChildCall{std::string("a\0b", 3), std::nullopt}).IsSucceeded()
-    );
-    EXPECT_THROW(caller.Call("solve", dcp::plugin::PreparedChildCall{"无效期限", 0}), std::invalid_argument);
-    EXPECT_EQ(remaining, (std::vector<std::uint64_t>{321, 120000}));
-}
-
-TEST(WorkflowContextTest, LazyBridgeDistinguishesExplicitDefaultTimeoutFromMissingTimeout)
-{
-    WorkflowContext context(
-        [](std::vector<WorkflowCall>, CallOptions, WorkflowContext::CallObserver) {
-            return std::vector<ExecutionOutcome>{};
-        },
-        [] { return false; }, {},
-        [](std::size_t count, WorkflowContext::InputPreparer prepare, CallOptions,
-           WorkflowContext::CallObserver consume) {
-            EXPECT_EQ(count, 2U);
-            for (std::size_t index = 0; index < count; ++index) {
-                auto input = prepare(index);
-                const auto& value = std::get<WorkflowContext::PreparedInvocation>(input);
-                EXPECT_EQ(value.remainingTimeout.has_value(), index == 0);
-                EXPECT_EQ(value.invocation.remainingTimeout, 120000U);
-                EXPECT_EQ(value.invocation.maxResultSize, 123U);
-                auto output = Success("完成");
-                EXPECT_TRUE(consume(index, output));
-            }
-            return std::vector<dcp::plugin::CallItemSummary>(count, dcp::plugin::CallNotDispatched{});
-        }
-    );
-    const auto summary =
-        context.ForPlugin("test.raw")
-            .Call(
-                "solve", 2,
-                [](std::size_t index) -> dcp::plugin::CallResult<dcp::plugin::PreparedChildCall> {
-                    std::optional<std::uint64_t> timeout;
-                    if (index == 0) {
-                        timeout = 120000;
-                    }
-                    return dcp::plugin::PreparedChildCall{"输入", timeout};
-                },
-                [](std::size_t, ExecutionOutcome&&) -> std::optional<dcp::plugin::CallFailure> { return std::nullopt; },
-                CallOptions{4, CallFailurePolicy::kStopPending, 123}
-            );
-    EXPECT_EQ(summary.size(), 2U);
-    for (const auto& item : summary) {
-        EXPECT_TRUE(std::holds_alternative<dcp::execution_contract::ExecutionReceipt>(item));
-    }
 }
 
 struct PreparedDeadlineObservation
@@ -381,7 +258,7 @@ struct PreparedDeadlineObservation
 };
 
 PreparedDeadlineObservation ObservePreparedDeadlines(
-    dcp::plugin::PluginCaller::PreparedInputPreparer prepare, PluginExecutionBudget budget = Budget(),
+    dcp::plugin::PluginCaller::InputPreparer prepare, PluginExecutionBudget budget = Budget(),
     CallFailurePolicy failurePolicy = CallFailurePolicy::kStopPending
 )
 {
@@ -433,93 +310,26 @@ PreparedDeadlineObservation ObservePreparedDeadlines(
     return observation;
 }
 
-TEST(WorkflowRuntimeTest, PreparedWindowTimeDoesNotRenewFirstLeafDeadline)
+TEST(WorkflowRuntimeTest, LazyPreparationInheritsOneParentDeadlineWithoutDefaultTimeout)
 {
-    std::chrono::steady_clock::time_point secondStarted;
+    auto budget = Budget();
+    budget.deadline = std::chrono::steady_clock::now() + 130s;
+    const auto parentDeadline = budget.deadline;
     const auto result = ObservePreparedDeadlines(
-        [&secondStarted](std::size_t index) -> dcp::plugin::CallResult<dcp::plugin::PreparedChildCall> {
-            if (index == 1) {
-                secondStarted = std::chrono::steady_clock::now();
-                std::this_thread::sleep_for(60ms);
-            }
-            return dcp::plugin::PreparedChildCall{std::to_string(index), 1000};
-        }
-    );
-    ASSERT_EQ(result.deadlines.size(), 2U);
-    EXPECT_LE(result.deadlines[0], secondStarted + 1000ms);
-    EXPECT_LT(result.remaining[0], 950U);
-    EXPECT_GT(result.deadlines[1], result.deadlines[0]);
-}
-
-TEST(WorkflowRuntimeTest, PreparedDeadlineExhaustedBeforeDispatchDoesNotInvokeOrContinuePending)
-{
-    const auto result =
-        ObservePreparedDeadlines([](std::size_t index) -> dcp::plugin::CallResult<dcp::plugin::PreparedChildCall> {
+        [](std::size_t index) -> dcp::plugin::CallResult<std::string> {
             if (index == 1) {
                 std::this_thread::sleep_for(20ms);
             }
-            return dcp::plugin::PreparedChildCall{std::to_string(index), 5};
-        });
-    EXPECT_TRUE(result.deadlines.empty());
-    ASSERT_EQ(result.items.size(), 2U);
-    ASSERT_TRUE(std::holds_alternative<dcp::plugin::CallFailure>(result.items[0]));
-    EXPECT_EQ(std::get<dcp::plugin::CallFailure>(result.items[0]).code, ExecutionCode::kTimeout);
-    EXPECT_TRUE(std::holds_alternative<dcp::plugin::CallNotDispatched>(result.items[1]));
-}
-
-TEST(WorkflowRuntimeTest, CollectAllDispatchesLaterPreparedLeafAfterFirstDeadlineExpires)
-{
-    const auto result = ObservePreparedDeadlines(
-        [](std::size_t index) -> dcp::plugin::CallResult<dcp::plugin::PreparedChildCall> {
-            if (index == 0) {
-                return dcp::plugin::PreparedChildCall{"首项", 5};
-            }
-            std::this_thread::sleep_for(20ms);
-            return dcp::plugin::PreparedChildCall{"后项", 1000};
-        },
-        Budget(), CallFailurePolicy::kCollectAll
-    );
-    ASSERT_EQ(result.deadlines.size(), 1U);
-    ASSERT_EQ(result.items.size(), 2U);
-    ASSERT_TRUE(std::holds_alternative<dcp::plugin::CallFailure>(result.items[0]));
-    EXPECT_EQ(std::get<dcp::plugin::CallFailure>(result.items[0]).code, ExecutionCode::kTimeout);
-    EXPECT_TRUE(std::holds_alternative<dcp::execution_contract::ExecutionReceipt>(result.items[1]));
-}
-
-TEST(WorkflowRuntimeTest, PreparedLeafDeadlineCannotExceedShorterParentDeadline)
-{
-    auto budget = Budget();
-    const auto parentDeadline = budget.deadline;
-    const auto result = ObservePreparedDeadlines(
-        [](std::size_t index) -> dcp::plugin::CallResult<dcp::plugin::PreparedChildCall> {
-            return dcp::plugin::PreparedChildCall{std::to_string(index), std::numeric_limits<std::uint64_t>::max()};
+            return std::to_string(index);
         },
         budget
     );
     ASSERT_EQ(result.deadlines.size(), 2U);
     for (const auto deadline : result.deadlines) {
-        EXPECT_LE(deadline, parentDeadline);
+        EXPECT_EQ(deadline, parentDeadline);
     }
-}
-
-TEST(WorkflowRuntimeTest, MissingPreparedTimeoutKeepsDispatchDefaultAfterSlowPreparation)
-{
-    auto budget = Budget();
-    budget.deadline = std::chrono::steady_clock::now() + 130s;
-    std::chrono::steady_clock::time_point secondFinished;
-    const auto result = ObservePreparedDeadlines(
-        [&secondFinished](std::size_t index) -> dcp::plugin::CallResult<dcp::plugin::PreparedChildCall> {
-            if (index == 1) {
-                std::this_thread::sleep_for(30ms);
-                secondFinished = std::chrono::steady_clock::now();
-            }
-            return dcp::plugin::PreparedChildCall{std::to_string(index), std::nullopt};
-        },
-        budget
-    );
-    ASSERT_EQ(result.deadlines.size(), 2U);
-    EXPECT_GE(result.deadlines[0], secondFinished + 120s);
-    EXPECT_EQ(result.remaining, (std::vector<std::uint64_t>{120000, 120000}));
+    EXPECT_GT(result.remaining.front(), 120000U);
+    EXPECT_LE(result.remaining.back(), result.remaining.front());
 }
 
 TEST(WorkflowRuntimeTest, InlineFailureKeepsPreparedUnsentItemNotDispatched)
@@ -1338,15 +1148,16 @@ TEST(WorkflowRuntimeTest, RejectsOversizedChildResultAndBatchInput)
     WorkflowRuntime runtime(
         std::make_unique<Workflow>([](const ExecutionRequest&, const WorkflowContext& context) {
             const auto caller = context.ForPlugin(std::string("test.workflow"));
-            EXPECT_EQ(caller.Call("large-result", std::string{}, 2).Code(), ExecutionCode::kExecutionFailed);
+            EXPECT_EQ(caller.Call("large-result", std::string{}).Code(), ExecutionCode::kExecutionFailed);
             EXPECT_THROW(caller.Call("large-input", std::string("1234")), std::invalid_argument);
             EXPECT_THROW(caller.Call("empty", std::vector<std::string>{}, CallOptions{0}), std::invalid_argument);
-            EXPECT_THROW(caller.Call("empty", std::string{}, 0), std::invalid_argument);
             return Success("ok");
         }),
         std::make_shared<RuntimeActivity>(1), options
     );
-    auto result = Submit(runtime, "root");
+    auto budget = Budget();
+    budget.maxResultSize = 2;
+    auto result = Submit(runtime, "root", budget);
     ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
     EXPECT_TRUE(result.get().IsSucceeded());
 }
