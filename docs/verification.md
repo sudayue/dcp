@@ -3351,3 +3351,43 @@ ASan/UBSan 复用 `build/asan` 的 `-fsanitize=address,undefined -fno-omit-frame
 - 五个涉及实现单元 LLVM18 tidy 无阻断：`workflow-native-tidy-first.log`。
 - ASan/UBSan/泄漏专项十八目标初次 17/18；回调构造回滚整改后协调目标复验通过，`workflow-native-asan-tests.log`、`workflow-completion-asan-tests.log`。
 - 未覆盖本阶段 Release、完整 TSan、ARM 实机或多机实网；未部署、发布或提交。
+
+
+## 2026-10-17：直接交付与容量驱动调度验收
+
+实现提交 `5e1e98bb`，基线 `408a6242`，计划提交 `4d63c964`。不把旧阶段的结果作为本轮通过证据。
+
+| 检查 | 本轮命令与范围 | 结果 |
+|---|---|---|
+| Debug 生产构建 | `DCP_BUILD_JOBS=4 ./scripts/build.sh debug` | 通过 |
+| Debug 消费者 | `./scripts/run_tests.py debug --suite infra --suite contracts --suite transport --suite platform --suite plugin_framework --suite model --suite fast_acoustic -- --parallel 3` | 95目标首轮86通过，9失败；具体修复及复验见下文 |
+| Debug 修复复验 | 正式入口按正则选择 multi_node_e2e、model_process、application_end_to_end、execution_instance、execution_outcome_flow、node_control_rpc、node_session、execution_lifecycle、nested_cross_plugin 九个目标 | 9/9通过，36.29秒 |
+| Release 生产构建 | `DCP_BUILD_JOBS=4 ./scripts/build.sh release` | 通过 |
+| Release 消费者 | `./scripts/run_tests.py release --suite infra --suite contracts --suite transport --suite platform --suite plugin_framework --suite model --suite fast_acoustic -- --parallel 3` | 95/95通过，54.06秒；含正式Model、声学、combined与分离节点链 |
+| 脚本合同 | `./scripts/run_tests.py debug --suite scripts --regex '^dcp_scripts_(proto_generation|target_dependencies)_test$' -- --parallel 2` | 2/2通过，0.23秒 |
+| 实际依赖 | `python3 scripts/ci/check-target-dependencies.py --build-dir build/debug`，及同命令 `build/release` | 两配置通过，含生产禁链、实际头文件、独立测试链接与动态库 |
+| 格式 | LLVM18 `clang-format-18 --dry-run --Werror`，实际修改且仍存在的73个手写C++文件 | 通过；明确排除用户已有 `ExecutionCall.h` 改动 |
+| 静态分析 | `python3 scripts/verify.py tidy --mode debug src/platform/job/JobExecutor.cpp src/platform/job/TaskCoordinator.cpp src/platform/node/NodeDirectory.cpp src/platform/execution/NodeExecutionRpc.cpp src/plugins/framework/execution/PluginTaskDelivery.cpp src/transport/TaskStream.cpp` | 通过，未降低项目检查；提示级复杂度、值参数复制等已检查，未为指标机械拆分；流中既有StreamClose返回值提示不作为新的成功证据 |
+| diff | `git diff --check` 与提交前 `git diff --cached --check` | 通过 |
+
+为限制本机编译峰值，消费者先从当前CTest JSON目录和 `scripts/run_tests.py::select_tests` 取得目标，以 `cmake --build ... --parallel 4 --target ...` 预构建，再执行正式测试入口；没有维护另一份固定目标清单或跳过命中测试。
+
+定向Sanitizer复用 `build/fast-acoustic-asan` 的ASan/UBSan配置，以 `cmake --build ... --parallel 2 --target ...` 构建后执行：
+
+```bash
+LSAN_OPTIONS=suppressions=/home/ss/workspace/dcp/test/sanitizers/BrpcLeak.supp ctest --test-dir build/fast-acoustic-asan --output-on-failure --parallel 2   -R '^(dcp_plugin_task_delivery_test|dcp_transport_direct_delivery_stream_test|dcp_platform_job_task_coordinator_test|dcp_platform_job_executor_test|dcp_plugin_workflow_runtime_test|dcp_transport_task_stream_test|dcp_platform_execution_instance_test|dcp_platform_execution_outcome_flow_test)$'
+```
+
+8/8通过，7.92秒。只使用仓库既有brpc泄漏抑制，不关闭DCP检查；未重新插桩的Conan依赖不属于覆盖范围。
+
+本轮具体发现并修复：
+
+- 交付失败后重复取消同一流会在RPC错误回复前关闭上游；删除重复取消，主动取消仍由任务账本统一发出。
+- 同端口插件换代需要按实例设置brpc connection_group，单独新建Channel不足以隔离底层池连接；不以重试计算恢复。
+- 探测测试补实际计算容量；Model桥接夹具接入正式有界JobExecutor，暂满调用等待释放后成功。
+- 多节点测试退出旧进程后预留同端口使用SO_REUSEADDR；M1集合优先传播原始失败，避免次生兄弟取消掩盖深度错误。
+- 早期一次接收/关闭段错误未取得确定栈；统一刷新二进制后专属测试通过，最终ASan/UBSan与Release消费者全部通过，不将未复现当成已定位根因。
+
+边界：当前检查覆盖上述模块与脚本合同，未运行全量安装/部署、全部性能探针或跨机压测；未修改用户静态数据库，不停止已有 `/opt/dcp` 服务，不推送或发布。等待队列按数量/字节有界；根记录与执行容量分开；子调用计算暂满等待，会话/记录硬满明确失败。调度基于真实配置和未归还预留，不声称采集远端瞬时CPU负载。
+
+公共及内部继续使用现有v12包名，删除旧Fetch接口并新增直接ExecuteTask，组件必须整套更新。自动审批拒绝额外v13迁移及修改AGENTS.md，两者未执行；现行设计已同步 architecture/reference 和模块README。
