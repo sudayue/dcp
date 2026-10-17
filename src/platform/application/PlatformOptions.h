@@ -70,6 +70,7 @@ struct PlatformOptions
     int httpPort = 8710;
     std::size_t rpcThreads = 4;
     std::size_t maxLiveSessions = 64;
+    std::size_t maxComputeTasks = 4;  ///< 本执行节点的计算槽，与控制端根记录数分开。
     /// 单次任务输入上限，单位字节。
     std::size_t maxInputSize = 64 * 1024 * 1024;
     std::filesystem::path payloadDirectory = "data/cache";

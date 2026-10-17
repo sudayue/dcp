@@ -79,6 +79,7 @@ std::shared_ptr<brpc::Channel> NodeExecutionClient::GetChannel(const NodeDispatc
     auto entry = std::make_shared<brpc::Channel>();
     brpc::ChannelOptions options;
     options.connection_type = brpc::CONNECTION_TYPE_POOLED;
+    options.connection_group = target.nodeInstanceId;
     options.connect_timeout_ms = m_impl->m_options.connectTimeout;
     options.timeout_ms = m_impl->m_options.timeout;
     options.max_retry = 0;

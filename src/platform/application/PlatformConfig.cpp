@@ -23,7 +23,7 @@ void ValidateReceiveTimeout(std::chrono::milliseconds receiveTimeout)
 void ValidatePlatformOptions(const PlatformOptions& options)
 {
     if (options.shutdownTimeout.count() <= 0 || options.taskLimits.maxRootTrees == 0 ||
-        options.taskLimits.maxTaskRecords == 0 || options.taskLimits.maxComputeInvocations == 0) {
+        options.taskLimits.maxTaskRecords == 0 || options.maxComputeTasks == 0) {
         throw std::invalid_argument("任务树、全局记录与Compute信用必须为正数");
     }
     if (!HasControl(options.role) && !HasExecution(options.role)) {
@@ -79,10 +79,9 @@ void ValidatePlatformOptions(const PlatformOptions& options)
             results.directory.empty() || results.maxTotalSize == 0 || results.maxFileSize == 0 ||
             results.maxFileSize > results.maxTotalSize ||
             results.maxFileSize > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
-            results.maxReaders == 0 || dispatch.sweepInterval.count() <= 0 || executor.maxInflight == 0 ||
-            executor.queueCapacity == 0 || executor.queueMaxPayloadSize < dispatch.maxPayloadSize ||
-            dispatch.maxPayloadSize == 0 || dispatch.maxPayloadSize > http.payloadMaxLength ||
-            http.maxConcurrency == 0 ||
+            results.maxReaders == 0 || dispatch.sweepInterval.count() <= 0 || executor.queueCapacity == 0 ||
+            executor.queueMaxPayloadSize < dispatch.maxPayloadSize || dispatch.maxPayloadSize == 0 ||
+            dispatch.maxPayloadSize > http.payloadMaxLength || http.maxConcurrency == 0 ||
             http.maxConcurrency > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
             http.listenAddress.empty() || http.payloadMaxLength == 0 ||
             http.payloadMaxLength > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||

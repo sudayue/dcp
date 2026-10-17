@@ -48,8 +48,8 @@ public:
         std::shared_ptr<Call> m_call;
     };
     /** @brief 正文前核对父来源、选择并绑定子任务；失败不保留新任务或预留。
-     * 已交付子结果的执行/通信尾部尚占信用时，元数据准备受原期限与父取消约束等待归还。
-     * 等待不接纳任务、不接收正文或重试执行；普通运行中容量不足仍直接拒绝。
+     * 计算槽暂满时在父期限内等待容量通知；会话和记录硬上限不足仍明确拒绝。
+     * 等待只占有界准备记录，不绑定任务、不接收正文或重试执行。
      */
     std::variant<std::shared_ptr<Task>, TaskReport> PrepareChildTask(dcp::TaskStreamChildRequest metadata);
     /** @brief 借用节点目录及执行端口至实际排空；不保管或发布任务正文。 */
@@ -93,10 +93,15 @@ public:
     std::optional<execution_contract::ExecutionOutcome> ConfirmTaskBinding(
         const execution_contract::ExecutionAssignment& metadata, TaskTimePoint& deadline
     ) const;
-    /** @brief 绑定根 taskId 后发布完整任务；成功结果直接写入调用方已预留的接收端口。 */
-    void ExecuteRoot(
-        const std::string& jobId, payload::Payload input, TaskPayloadReceiverFactory receiveResult, TaskDone done
+    /** @brief 尝试原子预留根执行容量。false 表示暂满，输入和完成权仍归队列。
+     * true 表示已派发或终结；onDispatch 仅在预留成功后、实际执行前调用，false 阻止执行。
+     */
+    bool TryExecuteRoot(
+        const std::string& jobId, payload::Payload& input, TaskPayloadReceiverFactory receiveResult, TaskDone done,
+        std::function<bool()> onDispatch = {}
     );
+    /** @brief 可用目录或计算槽变化后唤醒尚未绑定的子调用准备。 */
+    void NotifyCapacityChanged();
     void Close();
 
 private:

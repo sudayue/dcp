@@ -30,22 +30,11 @@ public:
     bool RegisterServices(brpc::Server& server, bool registerSharedTaskServices = true);
     /** @brief 按值准备父节点中转；本地返回已绑定合同，远端代理保留待选择请求。 */
     using PrepareChildStream = std::function<std::variant<TaskRelay::Dispatch, TaskReport>(TaskStreamChildRequest)>;
-    using InputConnector = std::function<std::optional<
-        std::chrono::steady_clock::time_point>(const std::string&, const std::string&, brpc::Controller&)>;
     PluginInvocationRpc(
         NodeExecutionService& tasks, std::string nodeInstanceId, std::size_t maxInputSize,
         std::function<bool(const std::string&, const std::string&)> cancelChild = {},
-        PrepareChildStream prepareChildStream = {}, InputConnector connectInput = {}
+        PrepareChildStream prepareChildStream = {}
     );
-    void
-    FetchTask(google::protobuf::RpcController*, const task::v12::FetchTaskRequest*, task::v12::FetchTaskResponse*, google::protobuf::Closure*)
-        override;
-    void
-    QueryTaskOffer(google::protobuf::RpcController*, const task::v12::QueryTaskOfferRequest*, task::v12::FetchTaskResponse*, google::protobuf::Closure*)
-        override;
-    void
-    FetchTaskStream(google::protobuf::RpcController*, const task::v12::TaskReference*, task::v12::BoundTaskResponse*, google::protobuf::Closure*)
-        override;
     void
     ReportTaskResult(google::protobuf::RpcController*, const task::v12::ReportTaskResultRequest*, execution::v12::ExecutionControlResponse*, google::protobuf::Closure*)
         override;
@@ -78,7 +67,6 @@ private:
     std::function<bool(const std::string&, const std::string&)> m_cancelChild;
     std::size_t m_maxInputSize;
     PrepareChildStream m_prepareChildStream;
-    InputConnector m_connectInput;
     TaskRelay m_relay;
 };
 

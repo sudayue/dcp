@@ -309,6 +309,7 @@ TEST(PluginHostLifecycleTest, ExplicitZeroDisablesQueueAndCapacityCannotExceedRe
     EXPECT_EQ(status->descriptor.limits.maxQueued, 8);
     EXPECT_EQ(status->descriptor.limits.maxQueuedSize, 8192);
     EXPECT_EQ(status->descriptor.limits.maxResultSize, 1024);
+    EXPECT_EQ(status->policy.maxRunning, 1U);
     EXPECT_EQ(status->policy.maxLiveSessions, 1U);
     EXPECT_EQ(status->policy.enabledOperations.front().maxResultSize, 32U);
     EXPECT_TRUE(Invoke(options, *status).IsSucceeded());
@@ -317,6 +318,29 @@ TEST(PluginHostLifecycleTest, ExplicitZeroDisablesQueueAndCapacityCannotExceedRe
     PluginHostApp overCapacity(options, Loader(loads));
     EXPECT_FALSE(overCapacity.Start(error));
     EXPECT_FALSE(overCapacity.Status());
+}
+
+TEST(PluginHostLifecycleTest, AdvertisementUsesConfiguredRunningCapacityWithinTheReleaseLimit)
+{
+    auto options = Options();
+    options.maxRunning = 2;
+    options.maxQueued = 0;
+    auto descriptor = Descriptor();
+    descriptor.limits.maxRunning = 4;
+    std::atomic<int> loads{0};
+    PluginHostApp app(options, Loader(loads, std::move(descriptor)));
+    std::string error;
+    ASSERT_TRUE(app.Start(error)) << error;
+    const auto status = app.Status();
+    ASSERT_TRUE(status);
+    if (!status) {
+        return;
+    }
+    EXPECT_EQ(status->descriptor.limits.maxRunning, 4U);
+    EXPECT_EQ(status->policy.maxRunning, 2U);
+    EXPECT_EQ(status->policy.maxLiveSessions, 2U);
+    EXPECT_TRUE(Invoke(options, *status).IsSucceeded());
+    EXPECT_TRUE(app.Stop());
 }
 
 TEST(PluginHostLifecycleTest, OperationCapabilityUsesSmallerInstanceBudgetAndRejectsInvalidProfile)

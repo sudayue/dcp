@@ -7,15 +7,46 @@
 
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
+#include <brpc/server.h>
 
 #include "PluginRuntime.h"
+#include "PluginTaskDelivery.h"
 #include "infra/identity/Uuid.h"
 #include "transport/ExecutionCodec.h"
 
 namespace dcp::plugin {
-PluginRuntimeRpc::PluginRuntimeRpc(PluginRuntime& runtime)
+PluginRuntimeRpc::PluginRuntimeRpc(PluginRuntime& runtime, PluginTaskDelivery* delivery)
     : m_runtime(runtime)
+    , m_delivery(delivery)
 {
+}
+bool PluginRuntimeRpc::RegisterServices(brpc::Server& server)
+{
+    if (server.AddService(
+            static_cast<execution::v12::ExecutionControlService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE
+        ) != 0) {
+        return false;
+    }
+    return !m_delivery ||
+           server.AddService(static_cast<task::v12::PluginExecutionService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) ==
+               0;
+}
+void PluginRuntimeRpc::ExecuteTask(
+    google::protobuf::RpcController* controller, const task::v12::TaskAssignment* request,
+    task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
+)
+{
+    brpc::ClosureGuard guard(done);
+    auto* transport = dynamic_cast<brpc::Controller*>(controller);
+    if (!m_delivery || !transport || !request) {
+        protocol::v12::WriteExecutionError(
+            {execution_contract::ExecutionCode::kInvalidArgument, {}, {}, execution_contract::ExecutionFact::kNotStarted
+            },
+            "插件未装配任务交付或接收协议非法", response->mutable_error()
+        );
+        return;
+    }
+    m_delivery->ExecuteTask(*transport, *request, *response);
 }
 void PluginRuntimeRpc::CancelExecution(
     google::protobuf::RpcController*, const execution::v12::CancelExecutionRequest* request,

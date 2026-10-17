@@ -419,6 +419,7 @@ void WriteAdvertisement(const PluginAdvertisement& advertisement, common::v12::P
     const auto maxLiveSessions = advertisement.capabilities.maxLiveSessions;
 
     output->set_max_live_sessions(maxLiveSessions);
+    output->set_max_running(advertisement.capabilities.maxRunning);
     for (const auto& capability : operations) {
         auto* encoded = output->add_enabled_operations();
         encoded->set_operation(capability.operation);
@@ -439,6 +440,7 @@ std::optional<PluginAdvertisement> ReadAdvertisement(const common::v12::PluginAd
     PluginAdvertisement advertisement;
     advertisement.definition = std::move(*definition);
     advertisement.capabilities.maxLiveSessions = input.max_live_sessions();
+    advertisement.capabilities.maxRunning = input.max_running();
     for (const auto& capability : input.enabled_operations()) {
         if (capability.max_input_size() > std::numeric_limits<std::size_t>::max() ||
             capability.max_result_size() > std::numeric_limits<std::size_t>::max()) {

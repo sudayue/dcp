@@ -16,7 +16,7 @@ target_link_libraries(dcp_plugin_registration PUBLIC dcp_execution_contract PRIV
 add_library(dcp_plugin_registration_rpc STATIC registration/PluginRegistrationClient.cpp)
 target_link_libraries(dcp_plugin_registration_rpc PUBLIC dcp_execution_contract PRIVATE dcp_execution_codec dcp_protocol_plugin_registration_service dcp::brpc dcp::net dcp::log dcp::warnings)
 
-add_library(dcp_plugin_rpc STATIC execution/PluginRuntimeRpc.cpp execution/PluginTaskRpcBinding.cpp execution/PluginTaskSubscription.cpp)
+add_library(dcp_plugin_rpc STATIC execution/PluginRuntimeRpc.cpp execution/PluginTaskRpcBinding.cpp execution/PluginTaskDelivery.cpp)
 target_link_libraries(dcp_plugin_rpc PUBLIC dcp_plugin_runtime dcp_protocol_task_lifecycle dcp_protocol_task_execution dcp_protocol_workflow dcp_execution_codec dcp_task_stream PRIVATE dcp::brpc dcp::identity dcp::net dcp::log dcp::warnings)
 
 add_library(dcp_plugin_application STATIC application/PluginHostApp.cpp application/PluginHostGeneration.cpp application/PluginProcessMain.cpp application/PluginProcessOptions.cpp)

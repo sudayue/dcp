@@ -79,12 +79,12 @@ dcp_add_gtest(dcp_plugin_registration_session_test
     LIBS dcp_plugin_registration dcp_plugin_registration_rpc dcp_protocol_plugin_registration_service dcp::brpc
 )
 set_tests_properties(dcp_plugin_registration_session_test PROPERTIES TIMEOUT 30)
-dcp_add_gtest(dcp_plugin_task_subscription_test
+dcp_add_gtest(dcp_plugin_task_delivery_test
     MODULE plugin_framework LAYER integration
-    SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/framework/unit/PluginTaskSubscriptionTest.cpp
+    SOURCES ${PROJECT_SOURCE_DIR}/test/plugins/framework/unit/PluginTaskDeliveryTest.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/test
     LIBS dcp_plugin_rpc dcp_execution_client dcp_execution_codec dcp_protocol_plugin_registration_service dcp::identity dcp::brpc pthread)
-set_tests_properties(dcp_plugin_task_subscription_test PROPERTIES TIMEOUT 40)
+set_tests_properties(dcp_plugin_task_delivery_test PROPERTIES TIMEOUT 40)
 
 dcp_add_gtest(dcp_plugin_registration_client_test
     MODULE plugin_framework LAYER integration

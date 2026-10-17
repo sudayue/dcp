@@ -3,9 +3,9 @@
 TaskExecution 是不依赖 brpc/protobuf 的任务交付接口，TaskRequest 拥有输入 Payload，TaskOutcome 拥有结果或失败。
 它通过独立目标 dcp_task_runtime 供计算运行时和 JobRegistry 使用，不将本地文件句柄引入 contracts。
 TaskStream 实现有界输入推送、结果回传和完整接收确认，TaskRelay 按块双向中转并传播背压。
-根任务通过 PublishTask 发布，插件通过 FetchTask/FetchTaskStream 主动领取和连接输入。
+根任务通过 PublishTask 交给执行节点，再由执行节点调用插件 ExecuteTask 直接交付。
 子调用使用 InvokeChildStream，父节点/控制端逐块中转；公共及内部服务统一使用 RPC v12。
-正式宿主和父结果槽保有完整输入/结果；旧引用协议及主动插件 Execute 网络链已移除。
+正式宿主和父结果槽保有完整输入/结果；旧领取与反向正文连接已移除。
 
 TaskStreamRequest 保存 requestId、可选 inputSize、maxInputSize、maxResultSize 和本地绝对 deadline；
 缺失长度与明确的零字节正文分别表达。TaskStreamChildRequest 组合传输请求、逻辑目标、父执行引用与控制端身份，
@@ -24,7 +24,7 @@ TaskCoordinator 的准备记录拥有节点预留及通信尾部，尚未转发�
 单次取消同时关闭流并取消仍在途的握手 CallId，不借用 Controller，也不宣称远端算法已退出。
 
 TaskStream 的 ClientCall、ServerCall 分别维护本端阶段和完成权。无正文阶段用各自 Stage 枚举表达；
-AcceptSource/CreateReceiver 把输入/结果角色与 brpc 建流方向分开，AcceptConsumer 支持订阅方反向连接中转。
+来源 Create/Invoke 建流推送，插件 Accept 接收，中转 Bind 连接下游；不保留反向领取建流接口。
 待发送输入由 Payload 分支拥有，接收阶段由 Receiving 分支共同拥有接收器和容量许可。
 同一 variant 只激活一个分支，避免用阶段枚举与多个独立 optional 拼出不合法组合。
 发送工作项拥有发送正文；发送结束即可释放正文，交付确认仅保留状态。
@@ -69,8 +69,6 @@ descriptor 来自进程生命周期稳定的生成协议；客户端固定发送
 WorkflowService 的 InvokeChildStream/CancelChild、ExecutionReportService 的 ReportExecutionState 和节点 UUID。
 Platform 的 TaskControlRpcBinding 使用内部 TaskControlService 的 ConfirmTaskBinding、公共 Workflow/Report 方法和控制 UUID。
 公共实现不包含平台内部协议或角色专用实现。
-FetchTask 的稳定 fetch_id 关联原领取；响应丢失后 QueryTaskOffer 只查询这一关联，原等待仍在时继续查询，
-已经连接输入的任务不再次交付。
 所有请求共用一个账本，包括零字节调用及同步报告/取消。CloseInvocations 关闭业务发起并取消在途业务，
 保留退出控制通道；最终报告结束后 Close 全部通信并 WaitDrained。通知结束不证明远端算法退出。
 子调用的 Call 直接拥有业务 done 与一次完成权，SourceCallbacks.complete 只捕获 Call。

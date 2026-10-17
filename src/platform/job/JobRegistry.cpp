@@ -40,6 +40,7 @@ JobRegistry::JobRegistry(JobRegistryOptions options, JobResultStore& store)
           options.wallClockNow ? std::move(options.wallClockNow) : [] { return JobWallTimePoint::clock::now(); }
       )
     , m_resultRetention(options.resultRetention)
+    , m_maxAdmittedJobs(options.maxAdmittedJobs)
     , m_table(options)
     , m_store(store)
 {

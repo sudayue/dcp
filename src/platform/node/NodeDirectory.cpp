@@ -16,6 +16,8 @@ class NodeSlot
     std::string m_instanceId;
     std::uint32_t m_capacity = 0;
     std::uint32_t m_active = 0;
+    std::uint32_t m_computeCapacity = 0;
+    std::uint32_t m_computeActive = 0;
 };
 
 /** @brief 一个插件代次的逻辑预留；新报告和迟到释放始终持有同一不可复用槽。 */
@@ -26,6 +28,7 @@ class NodePluginSlot
     PluginInstanceAdvertisement m_instance;
     std::string m_nodeInstanceId;
     std::size_t m_active = 0;
+    std::size_t m_computeActive = 0;
 };
 
 NodeDispatchTarget NodeLease::Target() const
@@ -44,7 +47,7 @@ NodeDirectory::NodeDirectory(std::chrono::milliseconds heartbeatTimeout)
 {
 }
 std::shared_ptr<NodeSlot> NodeDirectory::MakeWorkerSlot(
-    const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity
+    const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity, std::uint32_t computeCapacity
 )
 {
     const auto key = std::make_pair(endpoint, instanceId);
@@ -65,15 +68,17 @@ std::shared_ptr<NodeSlot> NodeDirectory::MakeWorkerSlot(
     slot->m_endpoint = endpoint;
     slot->m_instanceId = instanceId;
     slot->m_capacity = capacity;
+    slot->m_computeCapacity = computeCapacity;
     m_nodeSlots[key] = slot;
     return slot;
 }
 
 NodeRegistrationChange NodeDirectory::RegisterNode(
-    const std::string& endpoint, const std::string& nodeInstanceId, std::uint32_t capacity, NodeServiceTimePoint now
+    const std::string& endpoint, const std::string& nodeInstanceId, std::uint32_t capacity, NodeServiceTimePoint now,
+    std::uint32_t computeCapacity
 )
 {
-    if (endpoint.empty() || nodeInstanceId.empty() || capacity == 0) {
+    if (endpoint.empty() || nodeInstanceId.empty() || capacity == 0 || computeCapacity == 0) {
         return {};
     }
 
@@ -82,12 +87,15 @@ NodeRegistrationChange NodeDirectory::RegisterNode(
     if (workerIterator != m_workers.end() && workerIterator->second.instanceId == nodeInstanceId) {
         WorkerState& state = workerIterator->second;
         state.lastHeartbeatAt = now;
+        const bool capacityChanged =
+            !state.slot || state.slot->m_capacity != capacity || state.slot->m_computeCapacity != computeCapacity;
         if (state.slot == nullptr) {
-            state.slot = MakeWorkerSlot(endpoint, nodeInstanceId, capacity);
+            state.slot = MakeWorkerSlot(endpoint, nodeInstanceId, capacity, computeCapacity);
         } else {
             state.slot->m_capacity = capacity;
+            state.slot->m_computeCapacity = computeCapacity;
         }
-        return {{true, std::nullopt}, false};
+        return {{true, std::nullopt}, capacityChanged};
     }
 
     if (workerIterator != m_workers.end()) {
@@ -98,7 +106,7 @@ NodeRegistrationChange NodeDirectory::RegisterNode(
     WorkerState state;
     state.instanceId = nodeInstanceId;
     state.lastHeartbeatAt = now;
-    state.slot = MakeWorkerSlot(endpoint, nodeInstanceId, capacity);
+    state.slot = MakeWorkerSlot(endpoint, nodeInstanceId, capacity, computeCapacity);
     ++m_projectionSequence;
     m_workers[endpoint] = std::move(state);
 
@@ -150,7 +158,7 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(const NodePluginReport&
         const auto [found, inserted] =
             definitions[definition.release.pluginId].emplace(definition.release.version, definition);
         if (!inserted && !found->second.HasSameReleaseContract(definition)) {
-            return {false, "同语义版本的发布文本、摘要或业务合同不一致"};
+            return {false, "同语义版本的发布文本或业务合同不一致"};
         }
         std::shared_ptr<NodePluginSlot> slot;
         const auto existingSlot = m_pluginSlots.find(instance.instanceId);
@@ -187,7 +195,7 @@ NodePluginReportResult NodeDirectory::ApplyReleaseReport(const NodePluginReport&
             }
             const auto incoming = incomingPlugin->second.find(definition.release.version);
             if (incoming != incomingPlugin->second.end() && !incoming->second.HasSameReleaseContract(definition)) {
-                return {false, "在线节点同语义版本的发布文本、摘要或业务合同不一致"};
+                return {false, "在线节点同语义版本的发布文本或业务合同不一致"};
             }
         }
     }
@@ -227,6 +235,7 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::Reserve(
     }
     std::vector<NodeLease> candidates;
     bool eligible = false;
+    bool hasSessionCapacity = false;
     auto& bucket = found->second;
     for (const auto& node : bucket.workers) {
         const auto worker = m_workers.find(node->m_endpoint);
@@ -253,26 +262,60 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::Reserve(
             if (node->m_active >= node->m_capacity || plugin->m_active >= advertisement.capabilities.maxLiveSessions) {
                 continue;
             }
+            hasSessionCapacity = true;
+            const bool compute = FindPluginOperation(advertisement.definition.operations, selection.operation)->kind ==
+                                 PluginOperationKind::kCompute;
+            if (compute && (node->m_computeActive >= node->m_computeCapacity ||
+                            plugin->m_computeActive >= advertisement.capabilities.maxRunning)) {
+                continue;
+            }
             if (!candidates.empty()) {
                 const auto& minimum = candidates.front();
-                const auto load = static_cast<std::uint64_t>(node->m_active) * minimum.slot->m_capacity;
-                const auto minimumLoad = static_cast<std::uint64_t>(minimum.slot->m_active) * node->m_capacity;
+                // 先比较所选插件的实际执行占用，再比较节点，避免把任务堆到低容量实例。
+                const auto active = compute ? plugin->m_computeActive : plugin->m_active;
+                const auto capacity =
+                    compute ? advertisement.capabilities.maxRunning : advertisement.capabilities.maxLiveSessions;
+                const auto& minimumCapabilities = minimum.pluginSlot->m_instance.advertisement.capabilities;
+                const auto minimumActive = compute ? minimum.pluginSlot->m_computeActive : minimum.pluginSlot->m_active;
+                const auto minimumCapacity =
+                    compute ? minimumCapabilities.maxRunning : minimumCapabilities.maxLiveSessions;
+                const auto load = static_cast<long double>(active) / capacity;
+                const auto minimumLoad = static_cast<long double>(minimumActive) / minimumCapacity;
                 if (load > minimumLoad) {
                     continue;
                 }
                 if (load < minimumLoad) {
                     candidates.clear();
+                } else {
+                    const auto nodeLoad = static_cast<long double>(compute ? node->m_computeActive : node->m_active) /
+                                          (compute ? node->m_computeCapacity : node->m_capacity);
+                    const auto minimumNodeLoad =
+                        static_cast<long double>(compute ? minimum.slot->m_computeActive : minimum.slot->m_active) /
+                        (compute ? minimum.slot->m_computeCapacity : minimum.slot->m_capacity);
+                    if (nodeLoad > minimumNodeLoad) {
+                        continue;
+                    }
+                    if (nodeLoad < minimumNodeLoad) {
+                        candidates.clear();
+                    }
                 }
             }
-            candidates.push_back({node, plugin, effectiveResultSize});
+            candidates.push_back({node, plugin, compute, effectiveResultSize});
         }
     }
     if (candidates.empty()) {
-        return eligible ? ReserveFailure::kUnavailable : ReserveFailure::kNotFound;
+        if (!eligible) {
+            return ReserveFailure::kNotFound;
+        }
+        return hasSessionCapacity ? ReserveFailure::kUnavailable : ReserveFailure::kCapacity;
     }
     auto selected = candidates[bucket.roundRobinCursor++ % candidates.size()];
     ++selected.slot->m_active;
     ++selected.pluginSlot->m_active;
+    if (selected.compute) {
+        ++selected.slot->m_computeActive;
+        ++selected.pluginSlot->m_computeActive;
+    }
     return selected;
 }
 
@@ -634,6 +677,10 @@ void NodeDirectory::RemoveWorkerRoutes(const WorkerState& state)
 
 void NodeDirectory::Release(const NodeLease& lease) noexcept
 {
+    if (lease.compute) {
+        --lease.slot->m_computeActive;
+        --lease.pluginSlot->m_computeActive;
+    }
     if (lease.slot && lease.slot->m_active != 0) {
         --lease.slot->m_active;
     }

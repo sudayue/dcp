@@ -37,10 +37,7 @@ public:
     enum class TaskDeliveryState
     {
         kPrepared,
-        kQueued,
-        kOffered,
         kReceiving,
-        kInputReady,
         kAuthorized,
         kResultReceived,
         kReported,
@@ -53,8 +50,6 @@ public:
         const node_execution::PluginTarget& Target() const noexcept;
         const execution_contract::ExecutionAssignment& Metadata() const noexcept;
         node_execution::TimePoint Deadline() const noexcept;
-        /** @brief 领取一次下游派发权；真实尾部仍由本任务记录持有。 */
-        bool Begin();
         /** @brief 按准确插件实例收敛传输故障，保留原诊断与执行事实。 */
         TaskReport ClassifyFailure(TaskReport report);
         /** @brief 来源已完整校验结果，或中转已收到可信ACK时记录唯一交付元数据。
@@ -66,29 +61,18 @@ public:
     private:
         friend class NodeExecutionService;
         explicit Task(std::shared_ptr<Call> call);
+        // 仅由 BeginDelivery 在账本同步边界消费派发权。
+        bool Begin();
         std::shared_ptr<Call> m_call;
     };
     /** @brief 正文接收前预留并确认固定执行绑定；中转关闭之前保留成功记录。 */
     std::variant<std::shared_ptr<Task>, TaskReport> PrepareTask(
         execution_contract::ExecutionAssignment metadata, node_execution::TimePoint deadline
     );
-    /** @brief 发布已预留任务；账本仅借用任务，调用方须拥有任务与传输连接至真实尾部。
-     * cancelDelivery 在锁外调用，闭包不得强拥有任务形成账本循环。
+    /** @brief 同锁登记一次正向投递并消费下游派发权；失败时不得发出请求。
+     * cancelDelivery 在锁外调用，捕获不得强拥有任务形成账本循环。
      */
-    bool PublishTask(std::shared_ptr<Task> task, std::function<void()> cancelDelivery = {});
-    /** @brief 当前准确实例领取一次任务；每实例至多一个等待，期限最多为当前时刻后30秒。
-     * 超时、停止或实例失效返回明确失败；领取后失联不恢复为待领取。
-     */
-    std::variant<std::shared_ptr<Task>, execution_contract::ExecutionOutcome> FetchTask(
-        const node_execution::RuntimeToken& plugin, node_execution::TimePoint deadline,
-        std::function<bool()> cancelled = {}, const std::string& fetchId = {}
-    );
-    /** @brief 查询原领取请求；同锁返回未连接的原任务或原等待仍在进行的事实，不创建投递。 */
-    std::optional<std::shared_ptr<Task>> QueryTaskOffer(
-        const node_execution::RuntimeToken& plugin, const std::string& fetchId, bool* fetchPending = nullptr
-    ) const;
-    /** @brief 精确实例一次建立输入传输；只允许已经领取的任务。 */
-    bool ConnectTask(const std::string& taskId, const std::string& pluginInstanceId);
+    bool BeginDelivery(std::shared_ptr<Task> task, std::function<void()> cancelDelivery = {});
     /** @brief 已完整交付结果的元数据确认；同一报告重复确认，冲突和旧实例拒绝。
      * 迟到报告可取得确认，但不能覆盖已经确定的取消或失败终态。
      */
@@ -149,11 +133,11 @@ public:
     bool StopUntil(node_execution::TimePoint deadline);
     NodeExecutionState GetState() const;
     std::size_t ActiveTaskCount() const;
-    /** @brief 当前持有实例领取权的请求数量，供长轮询容量观测。 */
-    std::size_t WaitingFetchCount() const;
     /** @brief 同一账本同步边界采样的投递事实，只用于运维。 */
     NodeTaskDeliverySnapshot CaptureDeliverySnapshot() const;
     std::size_t MaxTaskCount() const;
+    /** @brief 本机 Compute 的实际并发容量，独立于通信会话数。 */
+    std::size_t MaxComputeTaskCount() const;
 
 private:
     struct Impl;

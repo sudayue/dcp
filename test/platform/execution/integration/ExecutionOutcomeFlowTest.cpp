@@ -22,8 +22,8 @@
 #include "infra/identity/Uuid.h"
 #include "plugins/framework/execution/PluginRuntime.h"
 #include "plugins/framework/execution/PluginRuntimeRpc.h"
+#include "plugins/framework/execution/PluginTaskDelivery.h"
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
-#include "plugins/framework/execution/PluginTaskSubscription.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "support/JobTestSupport.h"
 #include "support/PluginAdvertisementTestSupport.h"
@@ -83,7 +83,7 @@ struct FailingPlugin
     std::shared_ptr<plugin::PluginShutdown> shutdown = std::make_shared<plugin::PluginShutdown>();
     std::unique_ptr<plugin::PluginRuntime> runtime;
     std::unique_ptr<plugin::PluginRuntimeRpc> rpc;
-    std::unique_ptr<plugin::PluginTaskSubscription> subscription;
+    std::unique_ptr<plugin::PluginTaskDelivery> delivery;
     PluginDefinition descriptor = test::MakeJobDescriptor();
     std::string instanceId = GenerateUuidV4();
     ExecutionFlowScenario scenario{"ExecutionFailed", ExecutionCode::kExecutionFailed, "execution_failed"};
@@ -167,8 +167,18 @@ protected:
             ),
             nullptr, std::move(runtime)
         );
-        m_plugin.rpc = std::make_unique<plugin::PluginRuntimeRpc>(*m_plugin.runtime);
-        ASSERT_EQ(m_pluginServer.AddService(m_plugin.rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+        plugin::PluginTaskDeliveryOptions delivery;
+        delivery.platformEndpoint = worker.rpcEndpoint;
+        delivery.instanceId = m_plugin.instanceId;
+        delivery.maxLiveSessions = policy.maxLiveSessions;
+        delivery.retryBackoff = 2ms;
+        delivery.rpcTimeout = 500ms;
+        delivery.shutdown = m_plugin.shutdown;
+        m_plugin.delivery =
+            std::make_unique<plugin::PluginTaskDelivery>(*m_plugin.runtime, m_plugin.streams, std::move(delivery));
+        ASSERT_TRUE(m_plugin.delivery->Start());
+        m_plugin.rpc = std::make_unique<plugin::PluginRuntimeRpc>(*m_plugin.runtime, m_plugin.delivery.get());
+        ASSERT_TRUE(m_plugin.rpc->RegisterServices(m_pluginServer));
         ASSERT_EQ(m_pluginServer.Start("127.0.0.1:0", nullptr), 0);
         const auto endpoint = "127.0.0.1:" + std::to_string(m_pluginServer.listen_address().port);
         const PluginRegistrationClientOptions registration{worker.rpcEndpoint, 1000};
@@ -182,22 +192,6 @@ protected:
             ).registerPlugin();
         ASSERT_TRUE(registered.accepted) << registered.message;
         ASSERT_TRUE(WaitDirectory(200));
-        plugin::PluginTaskSubscriptionOptions subscription;
-        subscription.platformEndpoint = worker.rpcEndpoint;
-        subscription.pluginEndpoint = endpoint;
-        subscription.instanceId = m_plugin.instanceId;
-        subscription.maxLiveSessions = policy.maxLiveSessions;
-        subscription.fetchWait = 50ms;
-        subscription.retryBackoff = 2ms;
-        subscription.rpcTimeout = 500ms;
-        subscription.shutdown = m_plugin.shutdown;
-        subscription.registered = [] { return true; };
-        m_plugin.subscription = std::make_unique<plugin::PluginTaskSubscription>(
-            *m_plugin.runtime, m_plugin.streams, std::move(subscription)
-        );
-        if (!m_plugin.scenario.stopBeforeExecution) {
-            ASSERT_TRUE(m_plugin.subscription->Start());
-        }
     }
     void TearDown() override
     {
@@ -211,8 +205,8 @@ protected:
         if (m_master) {
             m_master->Close();
         }
-        if (m_plugin.subscription) {
-            m_plugin.subscription->CloseFetch();
+        if (m_plugin.delivery) {
+            m_plugin.delivery->CloseAdmission();
         }
         if (m_plugin.runtime) {
             m_plugin.runtime->RequestStop();
@@ -222,8 +216,8 @@ protected:
         if (m_plugin.runtime) {
             EXPECT_TRUE(m_plugin.runtime->WaitStopped());
         }
-        if (m_plugin.subscription) {
-            EXPECT_TRUE(m_plugin.subscription->WaitDrained(remaining()));
+        if (m_plugin.delivery) {
+            EXPECT_TRUE(m_plugin.delivery->WaitDrained(remaining()));
         }
         m_pluginServer.Stop(0);
         m_pluginServer.Join();
@@ -236,7 +230,7 @@ protected:
         m_client.reset();
         m_worker.reset();
         m_master.reset();
-        m_plugin.subscription.reset();
+        m_plugin.delivery.reset();
         m_plugin.runtime.reset();
         m_plugin.rpc.reset();
         m_plugin.lifecycle.reset();
@@ -315,8 +309,9 @@ INSTANTIATE_TEST_SUITE_P(
         ExecutionFlowScenario{
             "ExecutorException", ExecutionCode::kInternal, "execution_failed", false, false, false, true
         },
-        // 控制根期限先确定业务终态；尚无节点未启动证明时保持保守事实，与最终calls=0独立。
-        ExecutionFlowScenario{"UnclaimedTimeout", ExecutionCode::kTimeout, "timeout", false, true, true},
+        ExecutionFlowScenario{
+            "DirectDeliveryUnavailable", ExecutionCode::kUnavailable, "unavailable", true, false, true
+        },
         ExecutionFlowScenario{"InstanceMismatch", ExecutionCode::kInstanceMismatch, "unavailable", true, true},
         ExecutionFlowScenario{
             "CombinedInstanceMismatch", ExecutionCode::kInstanceMismatch, "unavailable", true, true, false, false, true

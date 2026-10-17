@@ -109,7 +109,7 @@ TEST_F(NodeSessionTest, RecoveryKeepsSameIdentitySequenceAndBorrowedCapacityWith
     EXPECT_EQ(m_session->InstanceId(), m_identity.instanceId);
     EXPECT_EQ(m_session->ControlInstanceId(), m_controlId);
     EXPECT_EQ(
-        std::get<ReserveFailure>(m_nodes->ReserveNode(test::TestSelection(), 0, 1024)), ReserveFailure::kUnavailable
+        std::get<ReserveFailure>(m_nodes->ReserveNode(test::TestSelection(), 0, 1024)), ReserveFailure::kCapacity
     );
     EXPECT_FALSE(m_nodes->InvalidateSession({m_identity.endpoint, GenerateUuidV4()}));
     retained.reset();

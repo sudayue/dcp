@@ -84,6 +84,8 @@ public:
     );
     JobResultReadResult AcquireResult(const std::string& jobId);
     std::size_t JobCount() const;
+    /** @brief 返回接纳时固定的根记录硬上限，结果写入尾部复用同一容量来源。 */
+    std::size_t MaxAdmittedJobs() const noexcept { return m_maxAdmittedJobs; }
     JobSweepChange CleanupTerminalJobs();
     std::chrono::milliseconds ResultRetention() const noexcept;
 
@@ -93,6 +95,7 @@ private:
     std::function<JobTimePoint()> m_clockNow;
     std::function<JobWallTimePoint()> m_wallClockNow;
     std::chrono::milliseconds m_resultRetention;
+    const std::size_t m_maxAdmittedJobs;
     JobTable m_table;
     JobResultStore& m_store;
 };

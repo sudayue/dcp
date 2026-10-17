@@ -76,7 +76,8 @@ TEST(ExecutionCodecTest, DeliveryProtocolHasNoSecondBodyOrLegacyExecutionMethods
     EXPECT_EQ(task::v12::TaskStreamFrame::descriptor()->FindFieldByName("request_id"), nullptr);
     EXPECT_EQ(task::v12::PayloadHeader::descriptor()->FindFieldByName("encoding"), nullptr);
     EXPECT_EQ(task::v12::PluginTaskService::descriptor()->FindMethodByName("InvokeChild"), nullptr);
-    EXPECT_NE(task::v12::PluginTaskService::descriptor()->FindMethodByName("FetchTask"), nullptr);
+    EXPECT_EQ(task::v12::PluginTaskService::descriptor()->FindMethodByName("FetchTask"), nullptr);
+    EXPECT_NE(task::v12::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"), nullptr);
 }
 
 TEST(ExecutionCodecTest, DeliveryFailurePreservesFactsAndRejectsUnknownFact)
@@ -200,7 +201,7 @@ TEST(ExecutionCodecTest, ExistingTaskCommandsContainOnlyReferences)
     EXPECT_NE(fields->FindFieldByName("plugin_instance_id"), nullptr);
     EXPECT_NE(fields->FindFieldByName("expected_node_instance_id"), nullptr);
     const auto* service = task::v12::PluginTaskService::descriptor();
-    EXPECT_EQ(service->FindMethodByName("FetchTaskStream")->input_type(), fields);
+    EXPECT_EQ(service->FindMethodByName("FetchTaskStream"), nullptr);
     EXPECT_EQ(service->FindMethodByName("ClaimExecution")->input_type(), fields);
 }
 

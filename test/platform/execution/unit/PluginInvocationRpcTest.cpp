@@ -85,10 +85,7 @@ protected:
         auto prepared = m_tasks.PrepareTask(m_metadata, std::chrono::steady_clock::now() + 10s);
         ASSERT_TRUE(std::holds_alternative<std::shared_ptr<NodeExecutionService::Task>>(prepared));
         m_parentTask = std::get<std::shared_ptr<NodeExecutionService::Task>>(std::move(prepared));
-        ASSERT_TRUE(m_tasks.PublishTask(m_parentTask));
-        auto offered = m_tasks.FetchTask({"127.0.0.1:9999", m_pluginId}, std::chrono::steady_clock::now() + 1s);
-        ASSERT_TRUE(std::holds_alternative<std::shared_ptr<NodeExecutionService::Task>>(offered));
-        ASSERT_TRUE(m_tasks.ConnectTask(m_taskId, m_pluginId));
+        ASSERT_TRUE(m_tasks.BeginDelivery(m_parentTask));
 
         ASSERT_FALSE(Claim(m_tasks, m_metadata));
     }
@@ -376,10 +373,7 @@ TEST(TaskMonitorTest, SlowQueriesVisitRecordsBeyondFirstBatchAndRetryStop)
         auto prepared = tasks.PrepareTask(metadata, node_execution::TimePoint::clock::now() + 10s);
         ASSERT_TRUE(std::holds_alternative<std::shared_ptr<NodeExecutionService::Task>>(prepared));
         auto task = std::get<std::shared_ptr<NodeExecutionService::Task>>(std::move(prepared));
-        ASSERT_TRUE(tasks.PublishTask(task));
-        auto offered = tasks.FetchTask({"127.0.0.1:9998", pluginId}, node_execution::TimePoint::clock::now() + 1s);
-        ASSERT_TRUE(std::holds_alternative<std::shared_ptr<NodeExecutionService::Task>>(offered));
-        ASSERT_TRUE(tasks.ConnectTask(rootId, pluginId));
+        ASSERT_TRUE(tasks.BeginDelivery(task));
 
         ASSERT_FALSE(Claim(tasks, metadata));
         calls.push_back(std::move(task));

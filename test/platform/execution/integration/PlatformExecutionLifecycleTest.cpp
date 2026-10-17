@@ -519,7 +519,7 @@ TEST_F(PlatformExecutionLifecycleTest, RejectsDynamicOrWildcardEndpoint)
  * 注册入口要求 instance_id 为 36 位小写十六进制 UUID，且 version 位（下标 14）为 '4'、
  * variant 位（下标 19）为 '8'～'b'（见 common/Identity/Uuid.cpp），因此不能直接用序号拼接。
  */
-TEST_F(PlatformExecutionLifecycleTest, SubscriptionAndRegistrationRemainBoundedAcrossInstanceChurn)
+TEST_F(PlatformExecutionLifecycleTest, DirectDeliveryAndRegistrationRemainBoundedAcrossInstanceChurn)
 {
     auto options = Options();
     options.maxLiveSessions = 1;

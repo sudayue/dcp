@@ -224,8 +224,10 @@ public:
 
         response->set_instance_id(instanceId);
         response->set_capacity(capacity);
+        response->set_compute_capacity(computeCapacity);
     }
     std::uint32_t capacity = 2;
+    std::uint32_t computeCapacity = 2;
     std::string instanceId = GenerateUuidV4();
     int calls = 0;
 };
@@ -242,9 +244,12 @@ TEST(WorkerProbeTest, RejectsZeroCapacityAndMalformedIdentityWithoutRetries)
     service.capacity = 0;
     EXPECT_FALSE(client.Probe(endpoint).succeeded);
     service.capacity = 2;
+    service.computeCapacity = 0;
+    EXPECT_FALSE(client.Probe(endpoint).succeeded);
+    service.computeCapacity = 2;
     service.instanceId = "bad-instance";
     EXPECT_FALSE(client.Probe(endpoint).succeeded);
-    EXPECT_EQ(service.calls, 3);
+    EXPECT_EQ(service.calls, 4);
     server.Stop(0);
     server.Join();
 }

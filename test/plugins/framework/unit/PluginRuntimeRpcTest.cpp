@@ -81,8 +81,8 @@ protected:
         m_runtime = std::make_unique<PluginRuntime>(
             std::make_unique<ComputeRuntime>(std::move(executor), options), nullptr, std::move(runtime)
         );
-        m_rpc = std::make_unique<PluginRuntimeRpc>(*m_runtime);
-        ASSERT_EQ(m_server.AddService(m_rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+        m_rpc = std::make_unique<PluginRuntimeRpc>(*m_runtime, nullptr);
+        ASSERT_TRUE(m_rpc->RegisterServices(m_server));
         ASSERT_EQ(m_server.Start("127.0.0.1:0", nullptr), 0);
         brpc::ChannelOptions channel;
         channel.protocol = "baidu_std";
@@ -175,7 +175,7 @@ TEST_F(PluginRuntimeRpcTest, LocalSnapshotAndAdvertisementRemainAvailable)
     EXPECT_EQ(snapshot.activity, 0U);
 }
 
-TEST_F(PluginRuntimeRpcTest, ServiceExposesOnlyQueryAndCancel)
+TEST_F(PluginRuntimeRpcTest, ControlServiceSeparatesQueryAndCancelFromDelivery)
 {
     const auto* service = execution::v12::ExecutionControlService::descriptor();
     EXPECT_EQ(service->method_count(), 2);
@@ -184,6 +184,9 @@ TEST_F(PluginRuntimeRpcTest, ServiceExposesOnlyQueryAndCancel)
     EXPECT_EQ(service->FindMethodByName("Probe"), nullptr);
     EXPECT_NE(service->FindMethodByName("QueryExecutionState"), nullptr);
     EXPECT_NE(service->FindMethodByName("CancelExecution"), nullptr);
+    const auto* delivery = task::v12::PluginExecutionService::descriptor();
+    EXPECT_EQ(delivery->method_count(), 1);
+    EXPECT_NE(delivery->FindMethodByName("ExecuteTask"), nullptr);
 }
 
 TEST_F(PluginRuntimeRpcTest, UnknownInvalidOrStaleTaskCannotChangeCurrentInstance)

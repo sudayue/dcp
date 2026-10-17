@@ -226,16 +226,13 @@ GatewayHttpResponse HttpGateway::GetMetrics()
         {"cancelling_executions", tasks.cancellingExecutions}
     };
     Json deliveryMetrics{
-        {"queued", delivery.queued},
-        {"offered", delivery.offered},
         {"receiving", delivery.receiving},
         {"authorized", delivery.authorized},
         {"execution_claimed", delivery.executionClaimed},
         {"cancelled", delivery.cancelled},
         {"result_received", delivery.resultReceived},
         {"reported", delivery.reported},
-        {"pending_confirmations", delivery.pendingConfirmations},
-        {"waiting_fetch", delivery.waitingFetch}
+        {"pending_confirmations", delivery.pendingConfirmations}
     };
     Json payloadMetrics{
         {"cached_size", payload.cachedSize},

@@ -1,8 +1,7 @@
-/** @brief 两级真实端口复用时的发布与订阅实例隔离测试。 */
+/** @brief 两级真实端口复用时的直接交付实例隔离测试。 */
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <future>
@@ -67,14 +66,6 @@ struct ReceivedAcknowledgementGate
 /** @brief 使用正式发布合同及任务服务，在接管 ACK 后、转发 ACK 前门控真实中转。 */
 class GatedPublication final : public node::v12::NodeExecutionService
 {
-    enum class Connection
-    {
-        kQueued,
-        kConnecting,
-        kConnected,
-        kClosed
-    };
-
 public:
     GatedPublication(
         dcp::NodeExecutionService& tasks, NodeExecutionRpc& control, std::shared_ptr<ReceivedAcknowledgementGate> gate
@@ -105,7 +96,7 @@ public:
         }
 
         const auto receivedAt = std::chrono::steady_clock::now();
-        // 本跳准入缩短请求期限；与算法自身预算分别表达，领取及握手都使用这个实际期限。
+        // 本跳准入缩短请求期限；与算法自身预算分别表达，交付握手使用这个实际期限。
         const auto deadline =
             std::min(receivedAt + std::chrono::milliseconds(request->remaining_timeout()), receivedAt + 250ms);
         auto prepared = m_tasks.PrepareTask(*metadata, deadline);
@@ -147,115 +138,51 @@ public:
             raw->SetFailed("门控发布无法接纳中转流");
             return;
         }
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            m_taskId = metadata->binding.taskId;
-            m_pluginId = metadata->binding.pluginInstanceId;
-            m_session = session;
-            m_taskDeadline = deadline;
-        }
-        if (!m_tasks.PublishTask(task, [this] { ClosePublication(); })) {
-            ClosePublication();
-            raw->SetFailed("门控发布未进入待领取状态");
+        brpc::Channel channel;
+        brpc::ChannelOptions options;
+        options.max_retry = 0;
+        options.timeout_ms = 1000;
+        if (channel.Init(task->Target().rpcEndpoint.c_str(), &options) != 0) {
+            raw->SetFailed("门控交付无法建立插件通道");
             return;
         }
-        std::unique_lock<std::mutex> lock(m_mutex);
-        const bool finished = m_changed.wait_until(lock, deadline, [this] {
-            return m_connection == Connection::kConnected || m_connection == Connection::kClosed;
-        });
-        if (!finished || m_connection != Connection::kConnected) {
-            lock.unlock();
-            ClosePublication();
-            m_tasks.CancelExecution(metadata->binding.taskId, ExecutionCode::kNotDispatched);
-            raw->SetFailed("门控发布等待输入连接超时");
+        brpc::Controller downstream;
+        downstream.set_timeout_ms(1000);
+        downstream.set_max_retry(0);
+        downstream.set_backup_request_ms(-1);
+        if (!session->Bind(downstream) || !m_tasks.BeginDelivery(task, session->Cancellation())) {
+            raw->SetFailed("门控任务已关闭或已交付");
+            return;
+        }
+        task::v12::TaskAssignment assignment;
+        protocol::v12::WriteAssignment(*metadata, task->Deadline(), &assignment);
+        task::v12::BoundTaskResponse accepted;
+        channel.CallMethod(
+            task::v12::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"), &downstream, &assignment,
+            &accepted, nullptr
+        );
+        if (downstream.Failed() || !accepted.has_remaining_timeout() || !session->ConfirmHandshake()) {
+            session->Cancel();
+            raw->SetFailed("门控交付插件握手失败");
             return;
         }
         const auto remaining =
             std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
         if (remaining <= 0) {
-            lock.unlock();
             session->Cancel();
-            m_tasks.CancelExecution(metadata->binding.taskId, ExecutionCode::kTimeout);
-            raw->SetFailed("门控发布握手结束时本跳期限已到");
+            raw->SetFailed("门控交付握手期限已到");
             return;
         }
         response->set_remaining_timeout(static_cast<std::uint64_t>(remaining));
     }
-    std::optional<std::chrono::steady_clock::time_point> ConnectInput(
-        const std::string& taskId, const std::string& pluginId, brpc::Controller& controller
-    )
-    {
-        std::shared_ptr<TaskRelay::Session> session;
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            if (taskId != m_taskId || pluginId != m_pluginId || m_connection != Connection::kQueued) {
-                return std::nullopt;
-            }
-            m_connection = Connection::kConnecting;
-            session = m_session;
-        }
-        // 与正式 NodeExecutionRpc 一样，连接前领取唯一输入权，使 ClaimExecution 看到 Receiving。
-        bool connected = false;
-        try {
-            connected = session && m_tasks.ConnectTask(taskId, pluginId) && session->AcceptConsumer(controller) &&
-                        session->ConfirmHandshake();
-        } catch (...) {
-            ADD_FAILURE() << "门控输入连接发生异常";
-        }
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            if (m_connection == Connection::kConnecting) {
-                m_connection = connected ? Connection::kConnected : Connection::kClosed;
-            }
-            connected = m_connection == Connection::kConnected;
-            m_changed.notify_all();
-        }
-        if (!connected) {
-            if (session) {
-                session->Cancel();
-            }
-            m_tasks.CancelExecution(taskId, ExecutionCode::kNotDispatched);
-        }
-        if (connected) {
-            return m_taskDeadline;
-        }
-        return std::nullopt;
-    }
-    void Close()
-    {
-        ClosePublication();
-        m_relay.Close();
-    }
+    void Close() { m_relay.Close(); }
     bool WaitDrained(std::chrono::milliseconds timeout) { return m_relay.WaitDrained(timeout); }
 
 private:
-    void ClosePublication()
-    {
-        std::shared_ptr<TaskRelay::Session> closing;
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            if (m_connection == Connection::kClosed || m_connection == Connection::kConnected) {
-                return;
-            }
-            m_connection = Connection::kClosed;
-            closing = m_session;
-            m_changed.notify_all();
-        }
-        if (closing) {
-            closing->Cancel();
-        }
-    }
     dcp::NodeExecutionService& m_tasks;
     NodeExecutionRpc& m_control;
     std::shared_ptr<ReceivedAcknowledgementGate> m_gate;
     TaskRelay m_relay;
-    std::mutex m_mutex;
-    std::condition_variable m_changed;
-    std::shared_ptr<TaskRelay::Session> m_session;
-    std::string m_taskId;
-    std::string m_pluginId;
-    std::chrono::steady_clock::time_point m_taskDeadline;
-    Connection m_connection = Connection::kQueued;
 };
 
 class NativeNode
@@ -267,15 +194,7 @@ public:
         , tasks({}, plugins)
         , registration(plugins)
         , rpc(tasks, this->id)
-        , invocation(
-              tasks, this->id, 1024 * 1024, {}, {},
-              [this](const auto& task, const auto& instance, auto& controller) {
-                  if (gatedPublication) {
-                      return gatedPublication->ConnectInput(task, instance, controller);
-                  }
-                  return rpc.ConnectInput(task, instance, controller);
-              }
-          )
+        , invocation(tasks, this->id, 1024 * 1024)
     {
         tasks.ConfigureTasks(
             this->id, [this] { return control; },
@@ -335,6 +254,92 @@ public:
     brpc::Server server;
 };
 
+/** @brief 只注入错误握手期限，不读取正文或建立执行事实。 */
+class InvalidDeadlinePlugin final : public task::v12::PluginExecutionService
+{
+public:
+    explicit InvalidDeadlinePlugin(bool enlarge)
+        : m_enlarge(enlarge)
+    {
+    }
+    void ExecuteTask(
+        google::protobuf::RpcController* raw, const task::v12::TaskAssignment* request,
+        task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
+    ) override
+    {
+        brpc::ClosureGuard guard(done);
+        ++calls;
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(request->remaining_timeout());
+        if (!relay.AcceptRejected(*static_cast<brpc::Controller*>(raw), deadline)) {
+            raw->SetFailed("错误期限测试无法接纳握手流身份");
+            return;
+        }
+        response->set_remaining_timeout(m_enlarge ? request->remaining_timeout() + 1 : 0);
+    }
+    std::atomic<int> calls{0};
+    TaskRelay relay;
+
+private:
+    bool m_enlarge;
+};
+
+TEST(ExecutionDeadlineHandshakeTest, ZeroOrExpandedPluginDeadlineCannotOpenInputOrGrantExecution)
+{
+    const auto directory = std::filesystem::temp_directory_path() / ("dcp-invalid-handshake-" + GenerateUuidV4());
+    struct Cleanup
+    {
+        std::filesystem::path directory;
+        ~Cleanup() { std::filesystem::remove_all(directory); }
+    } cleanup{directory};
+    storage::FileStoreOptions files;
+    files.directory = directory;
+    files.minFreeSize = 0;
+    TaskStream streams(TaskStreamOptions{std::make_shared<storage::FileStore>(files)});
+    NodeExecutionClient client;
+    for (const bool enlarge : {false, true}) {
+        const auto endpoint = "127.0.0.1:" + std::to_string(test::AllocateAvailablePort());
+        NativeNode node(GenerateUuidV4(), endpoint);
+        InvalidDeadlinePlugin plugin(enlarge);
+        brpc::Server server;
+        ASSERT_EQ(server.AddService(&plugin, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+        ASSERT_EQ(server.Start("127.0.0.1:0", nullptr), 0);
+        const auto pluginEndpoint = "127.0.0.1:" + std::to_string(server.listen_address().port);
+        const auto instance = GenerateUuidV4();
+        const auto definition = test::TestDescriptor();
+        ASSERT_TRUE(
+            node.directory
+                .RegisterPlugin(test::EnabledRegistration(PluginInstanceAdvertisement{
+                    instance, pluginEndpoint, "错误握手期限", {definition, test::EnabledCapabilities(definition)}
+                }))
+                .IsSuccess()
+        );
+        auto invocation = test::TestInvocation("{}");
+        const auto id = GenerateUuidV4();
+        invocation.assignment.binding = {id, id, node.control, node.id, instance};
+        invocation.deadline = std::chrono::steady_clock::now() + 2s;
+        std::promise<TaskOutcome> completion;
+        auto result = completion.get_future();
+        client.ExecuteTaskAsync(
+            {endpoint, node.id, definition, instance, pluginEndpoint}, invocation.assignment, payload::Payload("{}"),
+            invocation.deadline, streams, {},
+            [&completion](TaskOutcome outcome) { completion.set_value(std::move(outcome)); }
+        );
+        ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
+        const auto rejected = result.get();
+        EXPECT_FALSE(rejected.IsSucceeded());
+        EXPECT_TRUE(rejected.WasNotStarted());
+        EXPECT_EQ(plugin.calls.load(), 1);
+        EXPECT_EQ(node.tasks.CaptureDeliverySnapshot().executionClaimed, 0U);
+        plugin.relay.Close();
+        EXPECT_TRUE(plugin.relay.WaitDrained(2s));
+        server.Stop(0);
+        server.Join();
+    }
+    streams.Close();
+    EXPECT_TRUE(streams.WaitDrained(2s));
+}
+
 class ExecutionInstanceTest : public ::testing::TestWithParam<bool>
 {
 };
@@ -366,7 +371,7 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
             return plugin::LoadedPlugin{test::Definition(definition), std::make_unique<CountingExecutor>(calls)};
         });
     };
-    const auto waitForSubscription = [&](const std::string& instanceId) {
+    const auto waitForRegistration = [&](const std::string& instanceId) {
         const auto deadline = std::chrono::steady_clock::now() + 5s;
         while (std::chrono::steady_clock::now() < deadline) {
             if (node->plugins.IsCurrent({pluginEndpoint, instanceId})) {
@@ -404,7 +409,7 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
         return;
     }
     const auto oldPluginId = oldStatus->instanceId;
-    ASSERT_TRUE(waitForSubscription(oldPluginId));
+    ASSERT_TRUE(waitForRegistration(oldPluginId));
     const auto initial = publish(oldNodeId, oldPluginId, descriptor);
     EXPECT_EQ(initial.Code(), ExecutionCode::kSucceeded) << initial.message;
     EXPECT_TRUE(app->Stop());
@@ -422,7 +427,7 @@ TEST_P(ExecutionInstanceTest, ReusedWorkerAndPluginPortsCannotExecuteStaleTarget
         return;
     }
     const auto newPluginId = newStatus->instanceId;
-    ASSERT_TRUE(waitForSubscription(newPluginId));
+    ASSERT_TRUE(waitForRegistration(newPluginId));
     calls = 0;
     EXPECT_NE(newPluginId, oldPluginId);
     const auto wrongNode = publish(oldNodeId, newPluginId, descriptor);

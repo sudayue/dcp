@@ -48,6 +48,7 @@ message PluginAdvertisement {
     PluginPublication definition = 1;
     repeated PluginOperationCapability enabled_operations = 2;
     uint64 max_live_sessions = 3;
+    uint64 max_running = 4; // 实例实际计算活动容量。
 }
 
 message PluginInstanceAdvertisement {

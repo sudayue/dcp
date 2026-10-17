@@ -151,7 +151,8 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
     const auto rootId = GenerateUuidV4();
     const auto deadline = std::chrono::steady_clock::now() + 3s;
     ASSERT_FALSE(tasks.AdmitRoot(rootId, test::PrepareRootCall(nodes, root, deadline)));
-    tasks.ExecuteRoot(rootId, payload::Payload(std::move(root.inputData)), {}, [](TaskOutcome) {});
+    payload::Payload rootInput(std::move(root.inputData));
+    ASSERT_TRUE(tasks.TryExecuteRoot(rootId, rootInput, {}, [](TaskOutcome) {}));
     ASSERT_TRUE(parentDone);
 
     PluginDirectory pluginDirectory;
@@ -177,10 +178,7 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
     }
     ASSERT_TRUE(std::holds_alternative<std::shared_ptr<NodeExecutionService::Task>>(preparedParent));
     auto parentTask = std::get<std::shared_ptr<NodeExecutionService::Task>>(std::move(preparedParent));
-    ASSERT_TRUE(nodeTasks.PublishTask(parentTask));
-    auto offered = nodeTasks.FetchTask({endpoint, pluginId}, deadline);
-    ASSERT_TRUE(std::holds_alternative<std::shared_ptr<NodeExecutionService::Task>>(offered));
-    ASSERT_TRUE(nodeTasks.ConnectTask(parent.assignment.binding.taskId, pluginId));
+    ASSERT_TRUE(nodeTasks.BeginDelivery(parentTask));
     auto parentAuthorization = parentMetadata;
     auto claimDeadline = deadline;
 
@@ -189,7 +187,6 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
          parentAuthorization.binding.nodeInstanceId},
         claimDeadline
     ));
-    std::get<std::shared_ptr<NodeExecutionService::Task>>(offered).reset();
 
     std::string childTaskId;
     TaskControlRpc rpc(

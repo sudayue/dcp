@@ -33,6 +33,23 @@ NodeService::~NodeService()
     Stop();
 }
 
+void NodeDirectoryOwner::NotifyCapacityChanged() noexcept
+{
+    std::lock_guard<bthread::Mutex> lock(notificationMutex);
+    if (capacityChanged) {
+        try {
+            capacityChanged();
+        } catch (...) {
+            ERRLOG("容量变化通知异常，保留目录状态");
+        }
+    }
+}
+void NodeService::SetCapacityChanged(std::function<void()> notify)
+{
+    std::lock_guard<bthread::Mutex> lock(m_owner->notificationMutex);
+    m_owner->capacityChanged = std::move(notify);
+}
+
 bool NodeService::Start()
 {
     std::lock_guard<bthread::Mutex> lifecycleLock(m_lifecycleMutex);
@@ -71,6 +88,7 @@ std::vector<NodeSnapshot> NodeService::CaptureSnapshot() const
 }
 void NodeService::NotifyDirectoryChanged() const
 {
+    m_owner->NotifyCapacityChanged();
     if (m_options.directoryChangedCallback) {
         try {
             m_options.directoryChangedCallback();
@@ -116,20 +134,20 @@ void* NodeService::ExpiryRoutine(void* argument)
 }
 
 NodeRegisterResult NodeService::RegisterNode(
-    const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity
+    const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity, std::uint32_t computeCapacity
 )
 {
-    auto change = CommitRegistration(endpoint, instanceId, capacity);
+    auto change = CommitRegistration(endpoint, instanceId, capacity, computeCapacity);
     PublishRegistration(change);
     return change.result;
 }
 
 NodeRegistrationChange NodeService::CommitRegistration(
-    const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity
+    const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity, std::uint32_t computeCapacity
 )
 {
     std::lock_guard<bthread::Mutex> lock(m_owner->mutex);
-    return m_owner->directory.RegisterNode(endpoint, instanceId, capacity, m_options.clockNow());
+    return m_owner->directory.RegisterNode(endpoint, instanceId, capacity, m_options.clockNow(), computeCapacity);
 }
 
 void NodeService::PublishRegistration(const NodeRegistrationChange& change)

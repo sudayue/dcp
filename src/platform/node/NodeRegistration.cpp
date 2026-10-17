@@ -81,7 +81,9 @@ NodeRegistrationResult NodeRegistration::Impl::Register(const NodeRegistrationRe
         if (ticketIterator == m_latestTicket.end() || ticketIterator->second != ticket) {
             return {false, "Worker 注册已被更新实例取代"};
         }
-        change = m_nodeService.CommitRegistration(request.endpoint, request.instanceId, request.capacity);
+        change = m_nodeService.CommitRegistration(
+            request.endpoint, request.instanceId, request.capacity, probeResult.computeCapacity
+        );
         m_latestTicket.erase(ticketIterator);
     }
     // 顺序投影与会话移除回调都在票号锁外；过时投影由单调 sequence 拒绝。

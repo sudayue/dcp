@@ -53,6 +53,8 @@ public:
     JobResultReadResult GetResult(const std::string& jobId);
     std::size_t JobCount() const;
     bool Start();
+    /** @brief 节点目录或可用执行容量变化后合并唤醒待调度队列。 */
+    void NotifyCapacityChanged();
     /** @brief 停止新增派发，锁外取消排队项；已在途任务由完成通知收敛。 */
     void Close();
     /** @brief 等待在途 RPC、文件写入和完成闭包排空；禁止从这些完成闭包内调用。 */
@@ -70,7 +72,7 @@ private:
         kClosed,
         kDraining
     };
-    void Dispatch(const std::string& jobId, payload::Payload input, TaskDone done);
+    bool Dispatch(const std::string& jobId, payload::Payload& input, TaskDone done);
     static void* SweepRoutine(void* argument);
     JobRegistry& m_jobRegistry;
     TaskCoordinator& m_coordinator;

@@ -45,7 +45,7 @@ ExecutionRuntime::ExecutionRuntime(const PlatformOptions& options, const std::st
     , m_pluginService(MakeServiceOptions(), m_plugins)
     , m_tasks(
           NodeExecutionOptions{
-              options.maxLiveSessions, options.taskLimits.maxComputeInvocations, options.taskLimits.maxTaskRecords,
+              options.maxLiveSessions, options.maxComputeTasks, options.taskLimits.maxTaskRecords,
               options.shutdownTimeout
           },
           m_pluginService
@@ -139,10 +139,7 @@ void ExecutionRuntime::ConfigureControl(ExecutionControlPorts ports)
         std::move(ports.report)
     );
     m_childRpc = std::make_unique<PluginInvocationRpc>(
-        m_tasks, m_instanceId, m_maxInputSize, std::move(ports.cancelChild), std::move(ports.prepareChildStream),
-        [this](const std::string& taskId, const std::string& pluginId, brpc::Controller& controller) {
-            return m_executionRpc.ConnectInput(taskId, pluginId, controller);
-        }
+        m_tasks, m_instanceId, m_maxInputSize, std::move(ports.cancelChild), std::move(ports.prepareChildStream)
     );
 }
 

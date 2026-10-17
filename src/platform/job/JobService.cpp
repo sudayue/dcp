@@ -148,10 +148,10 @@ JobService::JobService(
     , m_options(options)
     , m_jobIdGenerator(idGenerator ? std::move(idGenerator) : JobIdGenerator([] { return GenerateUuidV4(); }))
     , m_executor(m_options.executor)
-    , m_resultWriter(std::make_unique<ResultWriter>(m_options.executor.maxInflight))
+    , m_resultWriter(std::make_unique<ResultWriter>(m_jobRegistry.MaxAdmittedJobs()))
 {
-    if (m_options.executor.maxInflight == 0 || m_options.executor.queueCapacity == 0 ||
-        m_options.executor.queueMaxPayloadSize < m_options.maxPayloadSize || m_options.maxPayloadSize == 0) {
+    if (m_options.executor.queueCapacity == 0 || m_options.executor.queueMaxPayloadSize < m_options.maxPayloadSize ||
+        m_options.maxPayloadSize == 0) {
         throw std::invalid_argument("Job 执行端口、数量与字节容量无效");
     }
     m_options.sweepInterval = std::clamp(
@@ -236,14 +236,7 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared)
             accepted = m_executor.TrySubmit(
                 [this, jobId,
                  pending = std::make_shared<payload::Payload>(std::move(prepared.inputData))](TaskDone done) mutable {
-                    if (!m_jobRegistry.MarkRunning(jobId)) {
-                        done(TaskOutcome::Failed(
-                            ExecutionCode::kTimeout, "排队期间 Job 执行期限已到",
-                            execution_contract::ExecutionFact::kNotStarted
-                        ));
-                        return;
-                    }
-                    Dispatch(jobId, std::move(*pending), [this, done = std::move(done)](TaskOutcome outcome) mutable {
+                    return Dispatch(jobId, *pending, [this, done = std::move(done)](TaskOutcome outcome) mutable {
                         m_resultWriter->Submit(std::move(outcome), std::move(done));
                     });
                 },
@@ -279,15 +272,19 @@ JobStartResult JobService::StartJob(PreparedRootCall prepared)
     }
     return {JobStartCode::kInternalError, "无法生成唯一 Job 标识", {}, std::chrono::milliseconds::zero()};
 }
-void JobService::Dispatch(const std::string& jobId, payload::Payload input, TaskDone done)
+bool JobService::Dispatch(const std::string& jobId, payload::Payload& input, TaskDone done)
 {
-    m_coordinator.ExecuteRoot(
-        jobId, std::move(input),
+    return m_coordinator.TryExecuteRoot(
+        jobId, input,
         [registry = &m_jobRegistry, jobId](PayloadEncoding encoding, std::size_t bytes) {
             return registry->ReceiveResult(jobId, encoding, bytes);
         },
-        std::move(done)
+        std::move(done), [this, jobId] { return m_jobRegistry.MarkRunning(jobId); }
     );
+}
+void JobService::NotifyCapacityChanged()
+{
+    m_executor.Wake();
 }
 std::optional<JobRecord> JobService::GetJob(const std::string& jobId)
 {
@@ -392,7 +389,9 @@ void* JobService::SweepRoutine(void* argument)
         try {
             const auto expired = service.m_jobRegistry.CleanupTerminalJobs();
             for (const auto& id : expired.timedOutJobIds) {
+                service.m_executor.Cancel(id);
                 service.m_coordinator.CancelRoot(id, ExecutionCode::kTimeout);
+                service.m_coordinator.FinishRoot(id);
             }
         } catch (...) {
             ERRLOG("Job 期限清理异常");

@@ -1,5 +1,5 @@
 /** @file ModelProcessTest.cpp
- * @brief 正式 Model 子进程的 v12 订阅执行、实际实例和停止行为。
+ * @brief 正式 Model 子进程的 v12 直接交付、实际实例和停止行为。
  */
 #include <algorithm>
 #include <cerrno>
@@ -34,6 +34,7 @@
 #include "execution/NodeExecutionService.h"
 #include "execution/PluginRegistrationRpc.h"
 #include "infra/identity/Uuid.h"
+#include "job/JobExecutor.h"
 #include "job/NodeExecutionClient.h"
 #include "job/TaskControlRpc.h"
 #include "job/TaskCoordinator.h"
@@ -308,22 +309,29 @@ public:
             return control.Cancel(taskId, reason, target.nodeInstanceId);
         });
         m_taskRpc = std::make_unique<TaskControlRpc>(*m_tasks, m_controlId, 1024 * 1024);
+        m_workers.SetCapacityChanged([this] {
+            m_tasks->NotifyCapacityChanged();
+            m_executor.Wake();
+        });
     }
     ~ModelMaster()
     {
+        m_executor.Close();
         m_tasks->Close();
         m_streams->Close();
         EXPECT_TRUE(m_streams->WaitDrained(std::chrono::seconds(2)));
         EXPECT_TRUE(m_tasks->WaitDrained(std::chrono::seconds(2)));
+        m_executor.Stop();
         m_server.Stop(0);
         m_server.Join();
         m_workers.Stop();
+        m_workers.SetCapacityChanged({});
         m_database.Close();
     }
     bool Start()
     {
         return m_database.Initialize(getpid()) == RuntimeDbInitResult::kReady && m_workers.Start() &&
-               m_server.AddService(&m_rpc, brpc::SERVER_DOESNT_OWN_SERVICE) == 0 &&
+               m_executor.Start() && m_server.AddService(&m_rpc, brpc::SERVER_DOESNT_OWN_SERVICE) == 0 &&
                m_taskRpc->RegisterServices(m_server) && m_server.Start("127.0.0.1:0", nullptr) == 0;
     }
     std::string Endpoint() const { return "127.0.0.1:" + std::to_string(m_server.listen_address().port); }
@@ -364,13 +372,25 @@ public:
         auto promise = std::make_shared<std::promise<ExecutionOutcome>>();
         auto future = promise->get_future();
         const auto maxResultSize = call.selected.maxResultSize;
-        m_tasks->ExecuteRoot(
-            rootId, payload::Payload(std::move(call.inputData)), {},
+        auto input = std::make_shared<payload::Payload>(std::move(call.inputData));
+        const bool accepted = m_executor.TrySubmit(
+            [this, rootId, input](TaskDone done) {
+                return m_tasks->TryExecuteRoot(rootId, *input, {}, std::move(done));
+            },
             [this, promise, rootId, maxResultSize](TaskOutcome outcome) {
                 promise->set_value(ConsumeTask(std::move(outcome), maxResultSize));
                 m_tasks->FinishRoot(rootId);
-            }
+            },
+            [this, promise, rootId] {
+                promise->set_value(ExecutionOutcome::Rejected(ExecutionCode::kStopping, "测试调度停止"));
+                m_tasks->FinishRoot(rootId);
+            },
+            input->ByteSize(), rootId
         );
+        if (!accepted) {
+            m_tasks->FinishRoot(rootId);
+            return ExecutionOutcome::Rejected(ExecutionCode::kUnavailable, "测试待调度队列已满");
+        }
         if (future.wait_for(std::chrono::seconds(3)) != std::future_status::ready) {
             return ExecutionOutcome::Failed(ExecutionCode::kInternal, "测试 Master 未收到执行完成");
         }
@@ -385,6 +405,7 @@ private:
     NodeControlRpc m_rpc;
     NodeExecutionClient m_client;
     std::unique_ptr<TaskCoordinator> m_tasks;
+    JobExecutor m_executor;
     std::unique_ptr<TaskControlRpc> m_taskRpc;
     std::unique_ptr<TaskStream> m_streams;
     brpc::Server m_server;
@@ -712,10 +733,11 @@ TEST_F(ModelProcessTest, CallerTimeoutKeepsActualSlotUntilAlgorithmFinishes)
     const auto timedOut = running.get();
     EXPECT_EQ(timedOut.Code(), ExecutionCode::kTimeout);
     EXPECT_TRUE(timedOut.ExecutionMayContinue());
-    EXPECT_EQ(Execute(slow, m_instanceId).Code(), ExecutionCode::kUnavailable);
+    auto pending = std::async(std::launch::async, [&] { return Execute(slow, m_instanceId); });
+    EXPECT_EQ(pending.wait_for(std::chrono::milliseconds(20)), std::future_status::timeout);
     std::ofstream(gatePath.string() + ".release") << "退出\n";
+    EXPECT_TRUE(pending.get().IsSucceeded());
     ASSERT_TRUE(m_ownedWorker->WaitForTaskDrain());
-    EXPECT_TRUE(Execute(slow, m_instanceId).IsSucceeded());
 }
 
 TEST_F(ModelProcessTest, ExcessiveResultIsRejectedByRealAdapter)
@@ -841,10 +863,9 @@ TEST_F(ModelProcessTest, MasterTimeoutDoesNotReleasePluginActualRunningSlot)
     const auto timeout = master.Execute(dcp::test::CloneInvocation(invocation));
     EXPECT_EQ(timeout.Code(), ExecutionCode::kTimeout);
     EXPECT_TRUE(timeout.ExecutionMayContinue());
-    const auto rejected = master.Execute(Invocation(R"({"sleep_ms":1})"));
-    EXPECT_EQ(rejected.Code(), ExecutionCode::kUnavailable);
-    std::this_thread::sleep_for(std::chrono::milliseconds(260));
-    EXPECT_TRUE(master.Execute(Invocation(R"({"sleep_ms":1})")).IsSucceeded());
+    auto pending = std::async(std::launch::async, [&] { return master.Execute(Invocation(R"({"sleep_ms":1})")); });
+    EXPECT_EQ(pending.wait_for(std::chrono::milliseconds(20)), std::future_status::timeout);
+    EXPECT_TRUE(pending.get().IsSucceeded());
     m_process.Stop();
     worker.Stop();
 }

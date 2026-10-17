@@ -1,8 +1,6 @@
-
 #include "NodeExecutionRpc.h"
 
 #include <chrono>
-#include <ctime>
 #include <exception>
 #include <limits>
 #include <memory>
@@ -10,10 +8,10 @@
 #include <stdexcept>
 #include <utility>
 
+#include <brpc/channel.h>
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
 #include <brpc/server.h>
-#include <bthread/condition_variable.h>
 
 #include "NodeExecutionService.h"
 #include "infra/identity/Uuid.h"
@@ -47,169 +45,167 @@ NodeExecutionRpc::NodeExecutionRpc(
     , m_maxInputSize(maxInputSize)
 {
     if (!IsValidUuid(m_nodeInstanceId) || tasks.MaxTaskCount() > std::numeric_limits<std::uint32_t>::max() ||
-        maxInputSize == 0 || maxInputSize > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        tasks.MaxComputeTaskCount() > std::numeric_limits<std::uint32_t>::max() || maxInputSize == 0 ||
+        maxInputSize > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         throw std::invalid_argument("Worker 实例、计算容量或输入字节上限无效");
     }
 }
 
-struct NodeExecutionRpc::Publication
+namespace {
+TaskStreamContract MakeContract(const NodeExecutionService::Task& task, std::size_t maxInputSize)
 {
-    enum class State
-    {
-        kQueued,
-        kConnecting,
-        kConnected,
-        kClosed
-    };
-    std::shared_ptr<dcp::NodeExecutionService::Task> task;
-    std::function<bool(brpc::Controller&)> connect;
-    std::function<void()> cancel;
-    bthread::Mutex mutex;
-    bthread::ConditionVariable changed;
-    State state = State::kQueued;
+    const auto& metadata = task.Metadata();
+    const auto* operation = FindPluginOperation(task.Target().descriptor.operations, metadata.selection.operation);
+    TaskStreamContract contract;
+    contract.request.requestId = metadata.requestId;
+    contract.selection = metadata.selection;
+    contract.inputEncoding = operation->inputEncoding;
+    contract.outputEncoding = operation->outputEncoding;
+    contract.pluginInstanceId = task.Target().instanceId;
+    contract.request.inputSize = metadata.inputSize;
+    contract.request.maxInputSize = maxInputSize;
+    contract.request.maxResultSize = metadata.maxResultSize;
+    contract.request.deadline = task.Deadline();
+    return contract;
+}
 
-    void Close()
+// 发起 RPC 与安装会话取消端口可能交错；取消先到时记住事实，安装后立即关闭同一会话。
+struct DeliveryCancellation
+{
+    std::mutex mutex;
+    bool cancelled = false;
+    std::function<void()> cancel;
+    void Cancel()
     {
         std::function<void()> closing;
-        std::function<bool(brpc::Controller&)> releasing;
         {
-            std::lock_guard<bthread::Mutex> lock(mutex);
-            if (state == State::kClosed || state == State::kConnected) {
-                return;
-            }
-            state = State::kClosed;
-            closing = std::move(cancel);
-            releasing = std::move(connect);
-            changed.notify_all();
+            std::lock_guard<std::mutex> lock(mutex);
+            cancelled = true;
+            closing = cancel;
         }
-        releasing = {};
         if (closing) {
-            try {
-                closing();
-            } catch (...) {
-                ERRLOG("发布取消通知异常，保留退出账本");
-            }
+            closing();
         }
     }
-    bool Connect(brpc::Controller& controller)
+    bool IsCancelled()
     {
-        std::function<bool(brpc::Controller&)> opening;
-        {
-            std::lock_guard<bthread::Mutex> lock(mutex);
-            if (state != State::kQueued || !connect) {
-                return false;
-            }
-            state = State::kConnecting;
-            opening = std::move(connect);
-        }
-        bool connected = false;
-        try {
-            connected = opening(controller);
-        } catch (...) {
-            connected = false;
-        }
-        {
-            std::lock_guard<bthread::Mutex> lock(mutex);
-            if (state == State::kConnecting) {
-                state = connected ? State::kConnected : State::kClosed;
-            }
-            connected = state == State::kConnected;
-            changed.notify_all();
-        }
-        return connected;
+        std::lock_guard<std::mutex> lock(mutex);
+        return cancelled;
     }
-    bool Wait()
+    void Install(std::function<void()> closing)
     {
-        const auto deadline = task->Deadline();
-        std::unique_lock<bthread::Mutex> lock(mutex);
-        while ((state == State::kQueued || state == State::kConnecting) && std::chrono::steady_clock::now() < deadline
-        ) {
-            const auto remaining =
-                std::max(deadline - std::chrono::steady_clock::now(), std::chrono::steady_clock::duration::zero());
-            const auto due = std::chrono::system_clock::now() + remaining;
-            const auto seconds = std::chrono::time_point_cast<std::chrono::seconds>(due);
-            const timespec expiry{
-                static_cast<time_t>(seconds.time_since_epoch().count()),
-                static_cast<long>(std::chrono::duration_cast<std::chrono::nanoseconds>(due - seconds).count())
-            };
-            changed.wait_until(lock, expiry);
+        bool closeNow;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            cancel = closing;
+            closeNow = cancelled;
         }
-        return state == State::kConnected;
+        if (closeNow && closing) {
+            closing();
+        }
     }
 };
+}  // namespace
 
 void NodeExecutionRpc::CloseStreams()
 {
-    std::map<std::string, std::shared_ptr<Publication>> closing;
-    {
-        std::lock_guard<bthread::Mutex> lock(m_publicationMutex);
-        closing.swap(m_publications);
-    }
-    for (auto& [id, publication] : closing) {
-        (void)id;
-        publication->Close();
-    }
     m_relay.Close();
 }
 bool NodeExecutionRpc::WaitStreamsDrained(std::chrono::milliseconds timeout)
 {
     return m_relay.WaitDrained(timeout);
 }
-bool NodeExecutionRpc::Publish(const std::shared_ptr<Publication>& publication)
+
+std::shared_ptr<brpc::Channel> NodeExecutionRpc::GetChannel(const std::string& endpoint, const std::string& instanceId)
 {
-    const auto& id = publication->task->Metadata().binding.taskId;
     {
-        std::lock_guard<bthread::Mutex> lock(m_publicationMutex);
-        if (!m_ready.load(std::memory_order_acquire) || m_publications.size() >= m_capacity ||
-            !m_publications.emplace(id, publication).second) {
-            return false;
+        std::lock_guard<bthread::Mutex> lock(m_channelMutex);
+        const auto found = m_channels.find(endpoint);
+        if (found != m_channels.end() && found->second.first == instanceId) {
+            return found->second.second;
         }
     }
-    std::weak_ptr<Publication> pending = publication;
-    // 发布只进入待领取状态；一次输入连接权由 ConnectTask 在领取后消费。
-    if (!m_tasks.PublishTask(publication->task, [this, id, pending] {
-            if (auto current = pending.lock()) {
-                current->Close();
-                RemovePublication(id, current);
-            }
-        })) {
-        RemovePublication(id, publication);
-        return false;
+    auto channel = std::make_shared<brpc::Channel>();
+    brpc::ChannelOptions options;
+    options.connection_type = brpc::CONNECTION_TYPE_POOLED;
+    // brpc 的底层池独立于 Channel 对象，代次隔离还必须作用于真实连接。
+    options.connection_group = instanceId;
+    options.connect_timeout_ms = 1000;
+    options.timeout_ms = 3000;
+    options.max_retry = 0;
+    if (channel->Init(endpoint.c_str(), &options) != 0) {
+        return {};
     }
-    return true;
+    std::lock_guard<bthread::Mutex> lock(m_channelMutex);
+    auto& cached = m_channels[endpoint];
+    if (cached.first != instanceId || !cached.second) {
+        cached = {instanceId, std::move(channel)};
+    }
+    return cached.second;
 }
 
-void NodeExecutionRpc::RemovePublication(const std::string& taskId, const std::shared_ptr<Publication>& publication)
-{
-    std::lock_guard<bthread::Mutex> lock(m_publicationMutex);
-    const auto found = m_publications.find(taskId);
-    if (found != m_publications.end() && found->second == publication) {
-        m_publications.erase(found);
-    }
-}
-
-std::optional<std::chrono::steady_clock::time_point> NodeExecutionRpc::ConnectInput(
-    const std::string& taskId, const std::string& pluginInstanceId, brpc::Controller& controller
+std::variant<TaskStreamContract, TaskReport> NodeExecutionRpc::OpenTask(
+    const std::shared_ptr<dcp::NodeExecutionService::Task>& task, TaskRelay::Session& relay, TaskStreamContract contract
 )
 {
-    std::shared_ptr<Publication> publication;
-    {
-        std::lock_guard<bthread::Mutex> lock(m_publicationMutex);
-        const auto found = m_publications.find(taskId);
-        if (found == m_publications.end()) {
-            return std::nullopt;
+    const auto reject = [](ExecutionCode code, std::string message) {
+        return TaskReport{
+            execution_contract::ExecutionFailure{
+                code, {}, std::nullopt, execution_contract::ExecutionFact::kNotStarted
+            },
+            std::move(message)
+        };
+    };
+    if (!relay.ObserveDelivery([task](TaskReport report) { task->Complete(std::move(report)); }) ||
+        !relay.ObserveResultReceived([task](TaskReport report) { task->RecordDelivery(std::move(report)); }) ||
+        !relay.SetFailurePolicy([task](TaskReport report) { return task->ClassifyFailure(std::move(report)); })) {
+        return reject(ExecutionCode::kInternal, "任务中转已开放正文或重复设置交付责任");
+    }
+    auto channel = GetChannel(task->Target().rpcEndpoint, task->Target().instanceId);
+    if (!channel) {
+        return reject(ExecutionCode::kUnavailable, "无法建立准确插件实例的任务通道");
+    }
+    brpc::Controller controller;
+    const auto started = std::chrono::steady_clock::now();
+    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(task->Deadline() - started).count();
+    if (remaining <= 0) {
+        return reject(ExecutionCode::kTimeout, "插件任务交付前期限已到");
+    }
+    controller.set_timeout_ms(static_cast<int>(std::min<std::int64_t>(remaining, 3000)));
+    controller.set_max_retry(0);
+    controller.set_backup_request_ms(-1);
+    if (!relay.Bind(controller) || !m_ready.load(std::memory_order_acquire) ||
+        !m_tasks.BeginDelivery(task, relay.Cancellation())) {
+        return reject(ExecutionCode::kNotDispatched, "任务已取消、关闭或已交付");
+    }
+    task::v12::TaskAssignment request;
+    protocol::v12::WriteAssignment(task->Metadata(), task->Deadline(), &request);
+    task::v12::BoundTaskResponse response;
+    channel->CallMethod(
+        task::v12::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"), &controller, &request,
+        &response, nullptr
+    );
+    // 上游握手尚未开放正文，插件不能取得完整输入或执行权，失败具有未启动证明。
+    if (controller.Failed()) {
+        return task->ClassifyFailure(
+            reject(ExecutionCode::kTransportFailure, "插件任务握手失败：" + controller.ErrorText())
+        );
+    }
+    if (response.has_error() == response.has_remaining_timeout()) {
+        return task->ClassifyFailure(reject(ExecutionCode::kTransportFailure, "插件任务握手响应组合非法"));
+    }
+    if (response.has_error()) {
+        execution_contract::ExecutionFailure failure;
+        std::string message;
+        if (!protocol::v12::ReadExecutionError(response.error(), failure, message)) {
+            return task->ClassifyFailure(reject(ExecutionCode::kTransportFailure, "插件任务握手错误非法"));
         }
-        publication = found->second;
+        return TaskReport{std::move(failure), std::move(message)};
     }
-    if (!m_tasks.ConnectTask(taskId, pluginInstanceId)) {
-        return std::nullopt;
+    if (response.remaining_timeout() == 0 || response.remaining_timeout() > static_cast<std::uint64_t>(remaining)) {
+        return task->ClassifyFailure(reject(ExecutionCode::kTransportFailure, "插件任务握手期限非法"));
     }
-    const bool connected = publication->Connect(controller);
-    RemovePublication(taskId, publication);
-    if (!connected) {
-        return std::nullopt;
-    }
-    return publication->task->Deadline();
+    return contract;
 }
 
 void NodeExecutionRpc::PublishTask(
@@ -219,16 +215,9 @@ void NodeExecutionRpc::PublishTask(
 {
     brpc::ClosureGuard completion(done);
     response->Clear();
-
     auto* transport = dynamic_cast<brpc::Controller*>(controller);
     std::shared_ptr<TaskRelay::Session> session;
-    const auto reject = [&](ExecutionCode code, std::string message) {
-        const TaskReport rejected{
-            execution_contract::ExecutionFailure{
-                code, {}, std::nullopt, execution_contract::ExecutionFact::kNotStarted
-            },
-            std::move(message)
-        };
+    const auto reject = [&](TaskReport rejected) {
         if (session) {
             session->RejectHandshake(rejected);
         } else if (transport && transport->has_remote_stream()) {
@@ -238,7 +227,7 @@ void NodeExecutionRpc::PublishTask(
                                                                        1, std::min<std::uint64_t>(remaining, 120000)
                                                                    ))
                 )) {
-                transport->SetFailed(brpc::EOVERCROWDED, "发布拒绝流容量已满");
+                transport->SetFailed(brpc::EOVERCROWDED, "交付拒绝流容量已满");
                 return;
             }
         }
@@ -246,132 +235,79 @@ void NodeExecutionRpc::PublishTask(
             std::get<execution_contract::ExecutionFailure>(rejected.value), rejected.message, response->mutable_error()
         );
     };
+    const auto fail = [&](ExecutionCode code, std::string message) {
+        reject(
+            {execution_contract::ExecutionFailure{
+                 code, {}, std::nullopt, execution_contract::ExecutionFact::kNotStarted
+             },
+             std::move(message)}
+        );
+    };
     std::string error;
     auto metadata = request ? protocol::v12::ReadAssignment(*request, m_maxInputSize, error) : std::nullopt;
     if (!transport || !request || !metadata) {
-        reject(ExecutionCode::kInvalidArgument, "发布协议、身份或绑定非法：" + error);
+        fail(ExecutionCode::kInvalidArgument, "交付协议、身份或绑定非法：" + error);
         return;
     }
     if (metadata->binding.nodeInstanceId != m_nodeInstanceId) {
-        reject(ExecutionCode::kInstanceMismatch, "发布目的节点代次失配");
+        fail(ExecutionCode::kInstanceMismatch, "交付目的节点代次失配");
         return;
     }
     if (!m_ready.load(std::memory_order_acquire)) {
-        reject(ExecutionCode::kUnavailable, "节点未就绪或正在停止发布");
+        fail(ExecutionCode::kUnavailable, "节点未就绪或正在停止交付");
         return;
     }
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(request->remaining_timeout());
     auto prepared = m_tasks.PrepareTask(*metadata, deadline);
     if (auto* failure = std::get_if<TaskReport>(&prepared)) {
-        reject(failure->Code(), failure->message);
+        reject(std::move(*failure));
         return;
     }
     auto task = std::get<std::shared_ptr<dcp::NodeExecutionService::Task>>(std::move(prepared));
-    const auto* operation = FindPluginOperation(task->Target().descriptor.operations, metadata->selection.operation);
-    TaskStreamContract contract;
-    contract.request.requestId = metadata->requestId;
-    contract.selection = metadata->selection;
-    contract.inputEncoding = operation->inputEncoding;
-    contract.outputEncoding = operation->outputEncoding;
-    contract.pluginInstanceId = task->Target().instanceId;
-    contract.request.inputSize = metadata->inputSize;
-    contract.request.maxInputSize = m_maxInputSize;
-    contract.request.maxResultSize = metadata->maxResultSize;
-    contract.request.deadline = task->Deadline();
+    auto contract = MakeContract(*task, m_maxInputSize);
     TaskRelayCallbacks callbacks;
-    callbacks.classifyFailure = [task](TaskReport report) { return task->ClassifyFailure(std::move(report)); };
-    callbacks.complete = [task](TaskReport report) { task->Complete(std::move(report)); };
-    callbacks.resultReceived = [task](TaskReport report) { task->RecordDelivery(std::move(report)); };
+    callbacks.complete = [](TaskReport) {};
     session = m_relay.Accept(*transport, contract, std::move(callbacks));
     if (!session) {
-        reject(ExecutionCode::kUnavailable, "发布流容量不足");
+        fail(ExecutionCode::kUnavailable, "交付流容量不足");
         return;
     }
-    auto publication = std::make_shared<Publication>();
-    publication->task = task;
-    publication->connect = [session, contract](brpc::Controller& consumer) {
-        return session->BindContract(contract) && session->AcceptConsumer(consumer) && session->ConfirmHandshake();
-    };
-    publication->cancel = [session] { session->Cancel(); };
-    if (!Publish(publication) || !publication->Wait()) {
-        publication->Close();
-        RemovePublication(metadata->binding.taskId, publication);
-        reject(ExecutionCode::kNotDispatched, "发布未接纳或领取前已取消/超期");
+    auto opened = OpenTask(task, *session, std::move(contract));
+    if (auto* failure = std::get_if<TaskReport>(&opened)) {
+        reject(std::move(*failure));
         return;
     }
-    const auto remaining =
-        std::chrono::duration_cast<std::chrono::milliseconds>(task->Deadline() - std::chrono::steady_clock::now())
-            .count();
+    contract = std::get<TaskStreamContract>(std::move(opened));
+    if (!session->BindContract(contract) || !session->ConfirmHandshake()) {
+        fail(ExecutionCode::kNotDispatched, "交付合同绑定或两端握手失败");
+        return;
+    }
+    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               contract.request.deadline - std::chrono::steady_clock::now()
+    )
+                               .count();
     if (remaining <= 0) {
-        reject(ExecutionCode::kTimeout, "发布握手期限已到");
+        fail(ExecutionCode::kTimeout, "交付握手期限已到");
         return;
     }
     response->set_remaining_timeout(static_cast<std::uint64_t>(remaining));
 }
 
-void NodeExecutionRpc::PublishLocal(
-    execution_contract::ExecutionAssignment metadata, payload::Payload input,
-    std::chrono::steady_clock::time_point deadline, TaskStream& streams, TaskPayloadReceiverFactory receiveResult,
-    TaskDone done
+void NodeExecutionRpc::ExecuteLocal(
+    BoundExecution execution, TaskStream& streams, TaskPayloadReceiverFactory receiveResult, TaskDone done
 )
 {
-    struct Source
-    {
-        std::mutex mutex;
-        std::optional<payload::Payload> input;
-        TaskDone done;
-        bool completed = false;
-        std::optional<payload::Payload> TakeInput()
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            return std::exchange(input, std::nullopt);
-        }
-        void Complete(TaskOutcome outcome)
-        {
-            TaskDone completion;
-            std::optional<payload::Payload> releasing;
-            {
-                std::lock_guard<std::mutex> lock(mutex);
-                if (completed) {
-                    return;
-                }
-                completed = true;
-                releasing = std::exchange(input, std::nullopt);
-                // 完成权独立于回调捕获；源会话仍借用这些资源到真实通信尾部。
-                completion = done;
-            }
-            releasing.reset();
-            if (completion) {
-                completion(std::move(outcome));
-            }
-        }
-    };
-    auto prepared = m_tasks.PrepareTask(metadata, deadline);
+    auto prepared = m_tasks.PrepareTask(execution.assignment, execution.deadline);
     if (auto* failure = std::get_if<TaskReport>(&prepared)) {
         done({std::get<execution_contract::ExecutionFailure>(std::move(failure->value)), std::move(failure->message)});
         return;
     }
     auto task = std::get<std::shared_ptr<dcp::NodeExecutionService::Task>>(std::move(prepared));
-    auto source = std::make_shared<Source>();
-    source->input.emplace(std::move(input));
-    source->done = std::move(done);
-    TaskStreamContract contract;
-    contract.request.requestId = metadata.requestId;
-    contract.selection = metadata.selection;
-    contract.inputEncoding =
-        FindPluginOperation(task->Target().descriptor.operations, metadata.selection.operation)->inputEncoding;
-    contract.outputEncoding =
-        FindPluginOperation(task->Target().descriptor.operations, metadata.selection.operation)->outputEncoding;
-    contract.pluginInstanceId = task->Target().instanceId;
-    contract.request.inputSize = metadata.inputSize;
-    contract.request.maxInputSize = m_maxInputSize;
-    contract.request.maxResultSize = metadata.maxResultSize;
-    contract.request.deadline = task->Deadline();
     TaskStreamSourceCallbacks callbacks;
     callbacks.receiveResult = std::move(receiveResult);
     callbacks.classifyFailure = [task](TaskReport report) { return task->ClassifyFailure(std::move(report)); };
     callbacks.resultReceived = [task](TaskReport report) { task->RecordDelivery(std::move(report)); };
-    callbacks.complete = [task, source](TaskOutcome outcome) {
+    callbacks.complete = [task, done = std::move(done)](TaskOutcome outcome) {
         TaskReport report;
         if (const auto* success = std::get_if<TaskSuccess>(&outcome.value)) {
             report = {
@@ -381,65 +317,39 @@ void NodeExecutionRpc::PublishLocal(
             report = {std::get<execution_contract::ExecutionFailure>(outcome.value), outcome.message};
         }
         task->Complete(std::move(report));
-        source->Complete(std::move(outcome));
+        done(std::move(outcome));
     };
-    auto publication = std::make_shared<Publication>();
-    publication->task = task;
-    publication->connect = [source, contract, callbacks = std::move(callbacks),
-                            &streams](brpc::Controller& consumer) mutable {
-        auto input = source->TakeInput();
-        if (!input) {
-            return false;
-        }
-        auto session = streams.AcceptSource(consumer, contract, std::move(*input), callbacks);
-        if (!session) {
-            return false;
-        }
-        session->StartInput();
-        return true;
-    };
-    publication->cancel = [task, source] {
-        auto failed = TaskOutcome::Failed(
-            ExecutionCode::kNotDispatched, "领取前发布已取消或关闭", execution_contract::ExecutionFact::kNotStarted
-        );
-        task->Complete({std::get<execution_contract::ExecutionFailure>(failed.value), failed.message});
-        source->Complete(std::move(failed));
-    };
-    if (!Publish(publication)) {
-        publication->Close();
+    auto channel = GetChannel(task->Target().rpcEndpoint, task->Target().instanceId);
+    auto cancellation = std::make_shared<DeliveryCancellation>();
+    if (!channel || !m_ready.load(std::memory_order_acquire) ||
+        !m_tasks.BeginDelivery(task, [cancellation] { cancellation->Cancel(); }) || cancellation->IsCancelled()) {
+        callbacks.complete(TaskOutcome::Failed(
+            ExecutionCode::kNotDispatched, "任务已取消、关闭或通道不可用",
+            execution_contract::ExecutionFact::kNotStarted
+        ));
+        return;
+    }
+    task::v12::TaskAssignment request;
+    protocol::v12::WriteAssignment(execution.assignment, task->Deadline(), &request);
+    auto session = streams.Invoke(
+        std::move(channel), *task::v12::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"),
+        std::move(request), MakeContract(*task, m_maxInputSize), std::move(execution.input), std::move(callbacks)
+    );
+    if (session) {
+        cancellation->Install(session->Cancellation());
     }
 }
 
-std::variant<TaskStreamContract, TaskReport> NodeExecutionRpc::PublishRelay(
+std::variant<TaskStreamContract, TaskReport> NodeExecutionRpc::ExecuteRelay(
     execution_contract::ExecutionAssignment metadata, TaskRelay::Session& relay, TaskStreamContract contract
 )
 {
-    const auto deadline = contract.request.deadline;
-    auto prepared = m_tasks.PrepareTask(metadata, deadline);
+    auto prepared = m_tasks.PrepareTask(std::move(metadata), contract.request.deadline);
     if (auto* failure = std::get_if<TaskReport>(&prepared)) {
         return std::move(*failure);
     }
     auto task = std::get<std::shared_ptr<dcp::NodeExecutionService::Task>>(std::move(prepared));
-    auto publication = std::make_shared<Publication>();
-    publication->task = task;
-    relay.ObserveDelivery([task](TaskReport report) { task->Complete(std::move(report)); });
-    relay.ObserveResultReceived([task](TaskReport report) { task->RecordDelivery(std::move(report)); });
-    if (!relay.SetFailurePolicy([task](TaskReport report) { return task->ClassifyFailure(std::move(report)); })) {
-        return TaskReport::Failed(ExecutionCode::kInternal, "本机子发布不能重复设置失败政策");
-    }
-    publication->connect = [&relay](brpc::Controller& consumer) { return relay.AcceptConsumer(consumer); };
-    // 接纳方保持 relay 到本次有界等待结束；不捕获外部 Controller 或响应指针。
-    if (!Publish(publication) || !publication->Wait()) {
-        publication->Close();
-        RemovePublication(metadata.binding.taskId, publication);
-        return TaskReport{
-            execution_contract::ExecutionFailure{
-                ExecutionCode::kNotDispatched, {}, std::nullopt, execution_contract::ExecutionFact::kNotStarted
-            },
-            "子发布领取前已关闭或超期"
-        };
-    }
-    return contract;
+    return OpenTask(task, relay, std::move(contract));
 }
 
 void NodeExecutionRpc::SetReady(bool ready) noexcept
@@ -456,6 +366,7 @@ void NodeExecutionRpc::WorkerProbe(
 
     response->set_instance_id(m_nodeInstanceId);
     response->set_capacity(m_capacity);
+    response->set_compute_capacity(static_cast<std::uint32_t>(m_tasks.MaxComputeTaskCount()));
 }
 
 void NodeExecutionRpc::CancelExecution(

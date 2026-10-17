@@ -290,10 +290,10 @@ dcp_register_module(dcp_plugin_rpc plugins.framework transport
     SOURCES
         src/plugins/framework/execution/PluginRuntimeRpc.cpp
         src/plugins/framework/execution/PluginTaskRpcBinding.cpp
-        src/plugins/framework/execution/PluginTaskSubscription.cpp
+        src/plugins/framework/execution/PluginTaskDelivery.cpp
     HEADERS
         src/plugins/framework/execution/PluginRuntimeRpc.h
-        src/plugins/framework/execution/PluginTaskSubscription.h
+        src/plugins/framework/execution/PluginTaskDelivery.h
         src/plugins/framework/execution/PluginTaskRpcBinding.h
 )
 dcp_register_module(dcp_plugin_runtime plugins.framework state

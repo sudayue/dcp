@@ -16,16 +16,12 @@ enum class NodeExecutionState
 struct NodeTaskDeliverySnapshot
 {
     std::size_t prepared = 0;
-    std::size_t queued = 0;
-    std::size_t offered = 0;
     std::size_t receiving = 0;
-    std::size_t inputReady = 0;
     std::size_t authorized = 0;
     std::size_t resultReceived = 0;
     std::size_t cancelled = 0;
     std::size_t reported = 0;
     std::size_t pendingConfirmations = 0;
-    std::size_t waitingFetch = 0;
     /// 已授予的执行权独立保留；Cancelled 投递也可能计入此数。
     std::size_t executionClaimed = 0;
 };

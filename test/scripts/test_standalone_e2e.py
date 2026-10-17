@@ -294,6 +294,7 @@ def run(args, root):
                 check_job(base, fixtures[0][1], False, time.monotonic() + args.timeout, processes)
                 seen_nodes.add(node)
                 reservation = socket.socket()
+                reservation.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 reservation.bind(("127.0.0.1", port))
                 port_reservations[port] = reservation
                 restored = start(fixtures[0][1]["plugin_id"] + f"-restored{excluded}", command, [port])

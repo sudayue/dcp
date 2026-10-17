@@ -77,6 +77,7 @@ public:
 
         response->set_instance_id(instanceId);
         response->set_capacity(1);
+        response->set_compute_capacity(1);
     }
     bool Register(int controlPort)
     {

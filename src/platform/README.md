@@ -11,7 +11,7 @@ PlatformOptions 的角色能力规则同时用于配置校验与 PlatformApp 装
 | application | PlatformApp 串行生命周期；PlatformGeneration 拥有整代资源，ControlRuntime/ExecutionRuntime 封装角色能力 |
 | job | JobTable/Registry/Service/Executor 与结果存储；TaskTree/Coordinator 统一根/子目标选择和退出跟踪 |
 | node | NodeDirectory 的纯值规则，NodeService 的同步/租约，NodeSession 的登记恢复和完整报告 |
-| execution | NodeExecutionService 的绑定、发布/领取/一次执行权、结果确认及真实退出；PluginDirectory/Service 管理本机插件实例 |
+| execution | NodeExecutionService 的绑定、直接交付/一次执行权、结果确认及真实退出；PluginDirectory/Service 管理本机插件实例 |
 | api | HttpServer/HttpGateway 处理 HTTP v4，直接读取各职责的只读快照 |
 | projection | NodeProjection 消费完整节点快照并重试 RuntimeDb 运维写入，数据库不参与调度 |
 
@@ -43,23 +43,21 @@ Job 预留结果空间后复核可变目录事实、接纳任务树，最后入�
 Job 完成捕获保持到真实调用尾部，结果写入由 JobRegistry 直接协调原子发布与终态提交；
 存储操作在表锁外执行，发布后重新核对期限和取消，已写入最终预留的正文不重复发布。
 
-TaskExecutionPort 是接管本地载荷的单个函数端口。combined 经它直接调用本机 PublishLocal；
+TaskExecutionPort 是接管本地载荷的单个函数端口。combined 经它直接调用本机 ExecuteLocal；
 control 通过 NodeExecutionClient 的正式 PublishTask 发往节点，根/子任务都使用同一发布和完整结果机制。
 端口接收目标、BoundExecution、结果接收工厂和完成回调。BoundExecution 组合首次 Assignment、Payload 与本地期限。
 TaskTree 维护任务关联、父子关系、冻结发布、操作和期限；Coordinator 绑定记录维护目的地、长度、有效预算与资源事实。
 根执行只提交 Job 身份和正文，从已接纳记录取得合同。子任务 ReserveChildNode 在同一目录锁内冻结实例、槽位和较小预算，
 根任务 ReserveNode 保持严格预算；已有预留不会因后续目录变化扩大预算或重新选择。
-RPC v12 首次下发 TaskAssignment，连接输入和领取执行权使用 TaskReference；HTTP v4、Model ABI 和正文格式保持。
+RPC v12 首次下发 TaskAssignment，完整接收后领取执行权使用 TaskReference；HTTP v4、Model ABI 和正文格式保持。
 流请求、已绑定合同和角色回调分别表达；控制端准备完整 TaskStreamContract，远端子代理保留
 TaskStreamChildRequest。握手按值返回合同或失败，适配器通过 BindContract 冻结合同后确认正文开放，
 不回写调用方的上下文。Source/Executor/Relay 回调组持有业务捕获至本端或两端真实关闭尾部；
 业务通知以独立完成标记领取一次责任，不以清空回调提前释放捕获。完整结果确认与算法退出仍分别维护。
-插件主动 FetchTask 并建立反向输入流，完整校验后才领取一次执行权。每实例一个等待，长轮询最多30秒。
-FetchTask 的稳定 fetch_id 关联原领取；丢失响应后 QueryTaskOffer 返回原 offer 或 fetch_pending，
-已连接输入的任务不重新交付。ClaimExecution 响应丢失只查询原任务的 AUTHORIZED 投递事实，
-插件继续同一已准备任务并扣除总耗时，不重发领取或重建计算。
-投递记录只保存有限元数据和传输会话，Queued/Offered/Receiving/InputReady/Authorized/ResultReceived/Reported
-与业务终态及真实执行退出分别维护。执行权领取事实在取消后仍独立保留，不能从投递取消推导未启动；线上状态用互斥枚举表达。
+执行节点向插件 ExecuteTask 直接交付，完整接收后插件以 TaskReference 领取一次执行权。
+没有等待领取队列或 Fetch 接口。ClaimExecution 应答丢失只查询原 AUTHORIZED 事实，不重新交付或执行。
+投递记录只保存有限元数据和通信端口，Prepared/Receiving/Authorized/ResultReceived/Reported/Cancelled
+与业务终态及真实退出分别维护。流完成不再次调用自己的取消端口，避免拒绝回复被提前断流覆盖。
 授权后失联不自动重投；结果确认丢失查询原任务，迟到回报不改写已有终态。
 ControlRuntime 拥有节点、任务协调、Job/结果、HTTP 和投影，ExecutionRuntime 拥有插件、本机执行和节点会话。
 能力内部组件在构造时完整建立。PlatformGeneration 用 variant 只拥有一个完整角色；combined 在同一对象中
@@ -123,3 +121,8 @@ NodeDirectory 在新的完整节点报告入口校验广告及报告关系，投
 
 执行角色完整绑定只在服务登记边界检查实际适配器，后续启动使用同一固定装配；不另存 controlBound 派生标记。
 返回通知、结果确认和真实退出仍独立维护；未覆盖所有外部变化的有界复核等待继续保留。
+
+待调度根任务保留在数量/字节有界的 JobExecutor；尝试预留暂满时保持 Pending，扫描继续尝试其他目标，容量事件合并唤醒。
+移除全局根在途窗口和跨节点Compute硬上限，根记录存活量仍受原Job/任务树额度约束。
+目录预留同时核对节点compute_capacity、实例实际maxRunning与会话硬上限；结果返回不提前归还未退出的槽。
+子调用计算暂满只等待有界准备元数据，会话/记录硬满明确失败；父取消、父节点换代及期限唤醒后复核。

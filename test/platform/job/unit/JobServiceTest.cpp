@@ -61,7 +61,7 @@ protected:
         NodeServiceOptions workerOptions;
         workerOptions.heartbeatTimeout = 10s;
         m_workers = std::make_unique<NodeService>(workerOptions);
-        ASSERT_TRUE(m_workers->RegisterNode(m_session.endpoint, m_session.instanceId, 4).accepted);
+        ASSERT_TRUE(m_workers->RegisterNode(m_session.endpoint, m_session.instanceId, 64, 1).accepted);
         Report({test::MakeJobDescriptor()});
         TaskExecutionPort port;
         port = [this](
@@ -80,11 +80,15 @@ protected:
             m_condition.notify_all();
         };
         JobServiceOptions options;
-        options.executor = {1, 1, 64};
+        options.executor = {4, 64};
         options.maxPayloadSize = 64;
         options.sweepInterval = 1ms;
         m_coordinator = std::make_unique<TaskCoordinator>(GenerateUuidV4(), *m_workers, std::move(port));
         m_service = std::make_unique<JobService>(*m_jobs, *m_coordinator, options);
+        m_workers->SetCapacityChanged([this] {
+            m_coordinator->NotifyCapacityChanged();
+            m_service->NotifyCapacityChanged();
+        });
         ASSERT_TRUE(m_service->Start());
     }
     void TearDown() override
@@ -104,6 +108,7 @@ protected:
             }
             m_service->Stop();
         }
+        m_workers->SetCapacityChanged({});
         m_service.reset();
         m_coordinator.reset();
         m_workers.reset();
@@ -189,6 +194,65 @@ TEST_F(JobServiceTest, ReservesOutputBeforeDispatchAndPreservesOpaqueOwnedInput)
     EXPECT_EQ(m_store->UsedSize(), bytes.size());
     EXPECT_TRUE(std::holds_alternative<JobResultLease>(m_service->GetResult(accepted.jobId)));
 }
+TEST_F(JobServiceTest, BusyBackendKeepsJobPendingUntilActualCapacityReturns)
+{
+    const auto first = Submit();
+    ASSERT_EQ(first.code, JobStartCode::kOk);
+    auto running = WaitCall();
+    const auto second = Submit("second");
+    ASSERT_EQ(second.code, JobStartCode::kOk);
+    EXPECT_EQ(WaitState(second.jobId, JobState::kPending).state, JobState::kPending);
+    EXPECT_EQ(m_calls.load(), 1);
+    Finish(running, test::MakeJobResult());
+    auto next = WaitCall();
+    EXPECT_EQ(test::PayloadBytes(next.invocation.input), "second");
+    Finish(next, test::MakeJobResult());
+    EXPECT_EQ(WaitState(second.jobId, JobState::kSucceeded).state, JobState::kSucceeded);
+    EXPECT_EQ(m_calls.load(), 2);
+}
+
+TEST_F(JobServiceTest, PendingTimeoutReleasesQueueAndResultReservationWithoutDispatch)
+{
+    const auto first = Submit();
+    ASSERT_EQ(first.code, JobStartCode::kOk);
+    auto running = WaitCall();
+    const auto expired = Submit("expires", 30ms);
+    ASSERT_EQ(expired.code, JobStartCode::kOk);
+    const auto timedOut = WaitState(expired.jobId, JobState::kTimedOut);
+    EXPECT_FALSE(timedOut.executionMayContinue);
+    EXPECT_EQ(m_store->UsedSize(), 32U);
+    // 过期项释放结果预留，后续任务仍可接纳并使用返回的执行容量。
+    const auto replacement = Submit("replacement");
+    ASSERT_EQ(replacement.code, JobStartCode::kOk);
+    Finish(running, test::MakeJobResult());
+    auto next = WaitCall();
+    EXPECT_EQ(test::PayloadBytes(next.invocation.input), "replacement");
+    Finish(next, test::MakeJobResult());
+    EXPECT_EQ(WaitState(expired.jobId, JobState::kTimedOut).state, JobState::kTimedOut);
+    EXPECT_EQ(WaitState(replacement.jobId, JobState::kSucceeded).state, JobState::kSucceeded);
+    EXPECT_EQ(m_calls.load(), 2);
+}
+
+TEST_F(JobServiceTest, PendingCancellationReleasesQueueWithoutCancellingOtherJobs)
+{
+    const auto first = Submit();
+    ASSERT_EQ(first.code, JobStartCode::kOk);
+    auto running = WaitCall();
+    const auto second = Submit("cancelled");
+    ASSERT_EQ(second.code, JobStartCode::kOk);
+    const auto cancelled = m_service->CancelJob(second.jobId);
+    ASSERT_TRUE(cancelled);
+    EXPECT_FALSE(cancelled->executionMayContinue);
+    const auto replacement = Submit("replacement");
+    ASSERT_EQ(replacement.code, JobStartCode::kOk);
+    Finish(running, test::MakeJobResult());
+    auto next = WaitCall();
+    EXPECT_EQ(test::PayloadBytes(next.invocation.input), "replacement");
+    Finish(next, test::MakeJobResult());
+    EXPECT_EQ(WaitState(replacement.jobId, JobState::kSucceeded).state, JobState::kSucceeded);
+    EXPECT_EQ(m_calls.load(), 2);
+}
+
 TEST_F(JobServiceTest, CapacityChangeAfterPreparationRollsBackResultReservation)
 {
     const auto preparedCall = test::MakeJobInvocation(std::string(32, 'i'));
@@ -207,15 +271,27 @@ TEST_F(JobServiceTest, FullQueueRollsBackNewReservationAndCloseCancelsOnlyQueued
     const auto first = Submit();
     ASSERT_EQ(first.code, JobStartCode::kOk);
     auto call = WaitCall();
-    const auto second = Submit();
-    ASSERT_EQ(second.code, JobStartCode::kOk);
-    EXPECT_EQ(Submit().code, JobStartCode::kUnavailable);
-    EXPECT_EQ(m_jobs->JobCount(), 2U);
-    EXPECT_EQ(m_store->UsedSize(), 64U);
+    std::vector<std::string> queued;
+    bool full = false;
+    for (std::size_t index = 0; index < 5; ++index) {
+        const auto next = Submit();
+        if (next.code == JobStartCode::kUnavailable) {
+            full = true;
+            break;
+        }
+        ASSERT_EQ(next.code, JobStartCode::kOk);
+        queued.push_back(next.jobId);
+    }
+    ASSERT_TRUE(full);
+    ASSERT_FALSE(queued.empty());
+    EXPECT_EQ(m_jobs->JobCount(), queued.size() + 1);
+    EXPECT_EQ(m_store->UsedSize(), (queued.size() + 1) * 32);
     m_service->Close();
-    const auto queued = WaitState(second.jobId, JobState::kFailed);
-    EXPECT_EQ(queued.failureStage, JobFailureStage::kShutdown);
-    EXPECT_FALSE(queued.executionMayContinue);
+    for (const auto& id : queued) {
+        const auto record = WaitState(id, JobState::kFailed);
+        EXPECT_EQ(record.failureStage, JobFailureStage::kShutdown);
+        EXPECT_FALSE(record.executionMayContinue);
+    }
     EXPECT_EQ(m_store->UsedSize(), 32U);
     auto stopped = std::async(std::launch::async, [this] { m_service->Stop(); });
     EXPECT_EQ(stopped.wait_for(20ms), std::future_status::timeout);

@@ -532,7 +532,7 @@ TEST_F(TaskStreamTest, MissingRoleResponsibilityRejectsBeforeAnyStreamIsRegister
     const auto contract = Contract(GenerateUuidV4(), m_instance, 0);
     brpc::Controller controller;
     EXPECT_THROW(m_client->Create(controller, contract, payload::Payload{}, {}), std::invalid_argument);
-    EXPECT_THROW(m_serverStreams->CreateReceiver(controller, contract, {}), std::invalid_argument);
+    EXPECT_THROW(m_serverStreams->Accept(controller, contract, {}), std::invalid_argument);
     TaskRelay relay;
     EXPECT_THROW(relay.Accept(controller, contract, {}), std::invalid_argument);
     EXPECT_EQ(m_client->Snapshot().sessions, 0U);

@@ -11,7 +11,6 @@
 namespace dcp {
 struct JobExecutorOptions
 {
-    std::size_t maxInflight = 4;
     std::size_t queueCapacity = 1024;
     /// 所有待派发任务输入的总容量，单位字节。
     std::size_t queueMaxPayloadSize = 256 * 1024 * 1024;

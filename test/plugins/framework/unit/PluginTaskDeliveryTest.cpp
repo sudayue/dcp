@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -6,10 +7,12 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
 
+#include <brpc/channel.h>
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
 #include <brpc/server.h>
@@ -17,10 +20,11 @@
 
 #include "infra/identity/Uuid.h"
 #include "plugins/framework/execution/PluginRuntime.h"
+#include "plugins/framework/execution/PluginRuntimeRpc.h"
+#include "plugins/framework/execution/PluginTaskDelivery.h"
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
-#include "plugins/framework/execution/PluginTaskSubscription.h"
+#include "support/DirectDeliveryNode.h"
 #include "support/ExecutionFixture.h"
-#include "support/SubscriptionNode.h"
 #include "transport/ExecutionCodec.h"
 #include "transport/TaskInvocationClient.h"
 #include "transport/TaskStream.h"
@@ -31,7 +35,7 @@ using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 using execution_contract::ExecutionCode;
 
-using test::SubscriptionNode;
+using test::DirectDeliveryNode;
 
 struct ExecutionGate
 {
@@ -41,10 +45,10 @@ struct ExecutionGate
     bool throwOnExecution = false;
 };
 
-class SubscriptionExecutor final : public PluginExecutor
+class DeliveryExecutor final : public PluginExecutor
 {
 public:
-    SubscriptionExecutor(std::shared_ptr<std::atomic<int>> calls, std::shared_ptr<ExecutionGate> gate)
+    DeliveryExecutor(std::shared_ptr<std::atomic<int>> calls, std::shared_ptr<ExecutionGate> gate)
         : m_calls(std::move(calls))
         , m_gate(std::move(gate))
     {
@@ -65,12 +69,12 @@ private:
     std::shared_ptr<ExecutionGate> m_gate;
 };
 
-class PluginTaskSubscriptionTest : public ::testing::Test
+class PluginTaskDeliveryTest : public ::testing::Test
 {
 protected:
     void SetUp() override
     {
-        m_directory = std::filesystem::temp_directory_path() / ("dcp-subscriber-" + GenerateUuidV4());
+        m_directory = std::filesystem::temp_directory_path() / ("dcp-delivery-" + GenerateUuidV4());
         auto files = [&](const char* name) {
             storage::FileStoreOptions options;
             options.directory = m_directory / name;
@@ -81,7 +85,7 @@ protected:
         };
         m_sourceStreams = std::make_shared<TaskStream>(TaskStreamOptions{files("source")});
         m_streams = std::make_shared<TaskStream>(TaskStreamOptions{files("plugin")});
-        m_node = std::make_unique<SubscriptionNode>(m_sourceStreams);
+        m_node = std::make_unique<DirectDeliveryNode>(m_sourceStreams);
         m_instance = GenerateUuidV4();
         m_client = std::make_shared<TaskInvocationClient>(m_node->Endpoint(), BindPluginTaskRpc(), m_instance);
         m_shutdown = std::make_shared<PluginShutdown>();
@@ -101,7 +105,8 @@ protected:
         PluginRuntimeOptions runtime;
         runtime.descriptor = m_descriptor;
         runtime.instanceId = m_instance;
-        runtime.instanceName = "订阅测试";
+        runtime.instanceName = "直接交付测试";
+        runtime.policy.maxRunning = options.maxRunning;
         runtime.policy.maxLiveSessions = 2;
         runtime.policy.enabledOperations = {{"echo.copy", options.maxPayloadSize, options.maxResultSize}};
         runtime.executions = std::make_shared<ExecutionTracker>();
@@ -109,12 +114,11 @@ protected:
         runtime.activity = std::make_shared<RuntimeActivity>(1);
         runtime.shutdown = m_shutdown;
         runtime.authorize = [client = m_client](
-                                const execution_contract::ExecutionReference& metadata, auto& deadline
-                            ) { return client->ClaimExecution(metadata, deadline); };
+                                const execution_contract::ExecutionReference& reference, auto& deadline
+                            ) { return client->ClaimExecution(reference, deadline); };
         options.admission = runtime.admission;
         options.activity = runtime.activity;
-        auto compute =
-            std::make_unique<ComputeRuntime>(std::make_unique<SubscriptionExecutor>(m_calls, m_gate), options);
+        auto compute = std::make_unique<ComputeRuntime>(std::make_unique<DeliveryExecutor>(m_calls, m_gate), options);
         m_runtime = std::make_unique<PluginRuntime>(std::move(compute), nullptr, std::move(runtime));
     }
     void TearDown() override
@@ -125,8 +129,8 @@ protected:
             m_gate->changed.notify_all();
         }
         m_shutdown->Request(2s);
-        if (m_subscription) {
-            m_subscription->CloseFetch();
+        if (m_delivery) {
+            m_delivery->CloseAdmission();
         }
         m_runtime->RequestStop();
         m_streams->Close();
@@ -134,12 +138,16 @@ protected:
         EXPECT_TRUE(m_streams->WaitDrained(2s));
         EXPECT_TRUE(m_sourceStreams->WaitDrained(2s));
         EXPECT_TRUE(m_runtime->WaitStopped());
-        if (m_subscription) {
-            EXPECT_TRUE(m_subscription->WaitDrained(2s));
-            m_subscription.reset();
+        if (m_delivery) {
+            EXPECT_TRUE(m_delivery->WaitDrained(2s));
         }
         m_client->Close();
         EXPECT_TRUE(m_client->WaitDrained(2s));
+        m_server.Stop(0);
+        m_server.Join();
+        m_rpc.reset();
+        m_delivery.reset();
+        m_channel.reset();
         m_runtime.reset();
         m_client.reset();
         m_node.reset();
@@ -156,28 +164,62 @@ protected:
         const auto task = GenerateUuidV4();
         metadata.binding = {task, task, GenerateUuidV4(), m_node->instanceId, m_instance};
         metadata.requestId = GenerateUuidV4();
-        m_node->taskTimeout = std::chrono::milliseconds(timeout);
         metadata.maxResultSize = maxResultSize;
         metadata.inputSize = bytes.size();
+        m_node->taskTimeout = std::chrono::milliseconds(timeout);
         m_node->Publish(metadata, std::move(bytes));
         return metadata;
     }
     void Start(std::size_t maxLiveSessions = 1)
     {
-        PluginTaskSubscriptionOptions options;
+        PluginTaskDeliveryOptions options;
         options.platformEndpoint = m_node->Endpoint();
-        options.pluginEndpoint = "127.0.0.1:19999";
         options.instanceId = m_instance;
         options.maxLiveSessions = maxLiveSessions;
         options.shutdown = m_shutdown;
         options.retryBackoff = 10ms;
-        m_subscription = std::make_unique<PluginTaskSubscription>(*m_runtime, m_streams, std::move(options));
-        ASSERT_TRUE(m_subscription->Start());
+        m_delivery = std::make_unique<PluginTaskDelivery>(*m_runtime, m_streams, std::move(options));
+        ASSERT_TRUE(m_delivery->Start());
+        m_rpc = std::make_unique<PluginRuntimeRpc>(*m_runtime, m_delivery.get());
+        ASSERT_TRUE(m_rpc->RegisterServices(m_server));
+        ASSERT_EQ(m_server.Start("127.0.0.1:0", nullptr), 0);
+        m_channel = std::make_shared<brpc::Channel>();
+        brpc::ChannelOptions channel;
+        channel.max_retry = 0;
+        channel.timeout_ms = 3000;
+        ASSERT_EQ(
+            m_channel->Init(("127.0.0.1:" + std::to_string(m_server.listen_address().port)).c_str(), &channel), 0
+        );
+        m_node->SetPluginEndpoint("127.0.0.1:" + std::to_string(m_server.listen_address().port));
+    }
+    std::future<TaskOutcome> Attempt(execution_contract::ExecutionAssignment assignment, std::string bytes)
+    {
+        auto completed = std::make_shared<std::promise<TaskOutcome>>();
+        auto result = completed->get_future();
+        TaskStreamContract contract;
+        contract.request.requestId = assignment.requestId;
+        contract.selection = assignment.selection;
+        contract.inputEncoding = PayloadEncoding::kProtobuf;
+        contract.outputEncoding = PayloadEncoding::kProtobuf;
+        contract.pluginInstanceId = assignment.binding.pluginInstanceId;
+        contract.request.inputSize = bytes.size();
+        contract.request.maxInputSize = m_descriptor.limits.maxInputSize;
+        contract.request.maxResultSize = assignment.maxResultSize;
+        contract.request.deadline = Clock::now() + 1s;
+        task::v12::TaskAssignment request;
+        protocol::v12::WriteAssignment(assignment, contract.request.deadline, &request);
+        TaskStreamSourceCallbacks callbacks;
+        callbacks.complete = [completed](TaskOutcome outcome) { completed->set_value(std::move(outcome)); };
+        m_sourceStreams->Invoke(
+            m_channel, *task::v12::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"),
+            std::move(request), std::move(contract), payload::Payload(std::move(bytes)), std::move(callbacks)
+        );
+        return result;
     }
     std::filesystem::path m_directory;
     std::shared_ptr<TaskStream> m_streams;
     std::shared_ptr<TaskStream> m_sourceStreams;
-    std::unique_ptr<SubscriptionNode> m_node;
+    std::unique_ptr<DirectDeliveryNode> m_node;
     std::shared_ptr<TaskInvocationClient> m_client;
     std::shared_ptr<PluginShutdown> m_shutdown;
     std::shared_ptr<std::atomic<int>> m_calls;
@@ -185,10 +227,13 @@ protected:
     std::string m_instance;
     PluginDefinition m_descriptor;
     std::unique_ptr<PluginRuntime> m_runtime;
-    std::unique_ptr<PluginTaskSubscription> m_subscription;
+    std::unique_ptr<PluginTaskDelivery> m_delivery;
+    std::unique_ptr<PluginRuntimeRpc> m_rpc;
+    brpc::Server m_server;
+    std::shared_ptr<brpc::Channel> m_channel;
 };
 
-TEST_F(PluginTaskSubscriptionTest, FetchesCompleteLargeBodyAuthorizesOnceAndReportsOwnedResult)
+TEST_F(PluginTaskDeliveryTest, ReceivesCompleteLargeBodyAuthorizesOnceAndReportsOwnedResult)
 {
     const std::string bytes(payload::kChunkBytes + 19, 's');
     Publish(bytes);
@@ -208,62 +253,46 @@ TEST_F(PluginTaskSubscriptionTest, FetchesCompleteLargeBodyAuthorizesOnceAndRepo
     EXPECT_EQ(m_node->connections.load(), 1);
 }
 
-TEST_F(PluginTaskSubscriptionTest, ExplicitEmptyInputKeepsBoundContractAndExecutesOnce)
+TEST_F(PluginTaskDeliveryTest, EmptyAndEmbeddedNullInputsKeepExactBytes)
 {
-    Publish(std::string{});
-    auto result = m_node->result->get_future();
-    Start();
-    ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
-    auto outcome = result.get();
-    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
-    auto& success = std::get<TaskSuccess>(outcome.value);
-    EXPECT_EQ(success.result.ByteSize(), 0U);
-    EXPECT_EQ(success.resultEncoding, PayloadEncoding::kProtobuf);
-    EXPECT_EQ(success.receipt.pluginInstanceId, m_instance);
-    ASSERT_TRUE(m_node->Wait([&] { return m_node->reports.load() == 1; }));
-    EXPECT_EQ(m_calls->load(), 1);
-    EXPECT_EQ(m_node->authorizations.load(), 1);
-    EXPECT_EQ(m_node->connections.load(), 1);
+    for (const auto& bytes : {std::string{}, std::string("A\0\xffZ", 4)}) {
+        m_node->result = std::make_shared<std::promise<TaskOutcome>>();
+        auto result = m_node->result->get_future();
+        Publish(bytes);
+        if (!m_delivery) {
+            Start();
+        }
+        ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
+        auto outcome = result.get();
+        ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
+        auto& success = std::get<TaskSuccess>(outcome.value);
+        EXPECT_EQ(success.resultEncoding, PayloadEncoding::kProtobuf);
+        EXPECT_EQ(success.receipt.pluginInstanceId, m_instance);
+        auto actual = std::move(success.result).TakeBytes(bytes.size());
+        ASSERT_TRUE(std::holds_alternative<std::string>(actual));
+        EXPECT_EQ(std::get<std::string>(actual), bytes);
+        ASSERT_TRUE(m_node->Wait([&] { return m_delivery->Snapshot().liveTransfers == 0; }));
+    }
+    EXPECT_EQ(m_calls->load(), 2);
+    EXPECT_EQ(m_node->authorizations.load(), 2);
 }
 
-TEST_F(PluginTaskSubscriptionTest, LostReportConfirmationQueriesOriginalTaskWithoutReexecuting)
+TEST_F(PluginTaskDeliveryTest, LostReportConfirmationQueriesOriginalTaskWithoutReexecuting)
 {
     m_node->dropFirstReport = true;
     m_node->applyDroppedReport = true;
-    Publish(std::string("A\0\xffZ", 4));
+    Publish("lost-report");
     auto result = m_node->result->get_future();
     Start();
     ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
-    auto outcome = result.get();
-    ASSERT_TRUE(outcome.IsSucceeded());
-    auto bytes = std::move(std::get<TaskSuccess>(outcome.value).result).TakeBytes(4);
-    ASSERT_TRUE(std::holds_alternative<std::string>(bytes));
-    EXPECT_EQ(std::get<std::string>(bytes), std::string("A\0\xffZ", 4));
+    ASSERT_TRUE(result.get().IsSucceeded());
     ASSERT_TRUE(m_node->Wait([&] { return m_node->queries.load() >= 1; }));
     EXPECT_EQ(m_calls->load(), 1);
     EXPECT_EQ(m_node->reports.load(), 1);
     EXPECT_EQ(m_node->authorizations.load(), 1);
 }
 
-TEST_F(PluginTaskSubscriptionTest, LostFetchReplyQueriesSameOfferAndExecutesOnlyOnce)
-{
-    m_node->dropFirstFetch = true;
-    Publish("original-offer");
-    auto result = m_node->result->get_future();
-    Start();
-    ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
-    auto outcome = result.get();
-    ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
-    auto bytes = std::move(std::get<TaskSuccess>(outcome.value).result).TakeBytes(64);
-    ASSERT_TRUE(std::holds_alternative<std::string>(bytes));
-    EXPECT_EQ(std::get<std::string>(bytes), "original-offer");
-    EXPECT_GE(m_node->offerQueries.load(), 1);
-    EXPECT_EQ(m_node->connections.load(), 1);
-    EXPECT_EQ(m_node->authorizations.load(), 1);
-    EXPECT_EQ(m_calls->load(), 1);
-}
-
-TEST_F(PluginTaskSubscriptionTest, LostAuthorizationReplyQueriesOriginalGrantWithoutAuthorizingAgain)
+TEST_F(PluginTaskDeliveryTest, LostAuthorizationReplyQueriesOriginalGrantWithoutAuthorizingAgain)
 {
     m_node->dropFirstAuthorization = true;
     Publish("original-authorization");
@@ -273,30 +302,36 @@ TEST_F(PluginTaskSubscriptionTest, LostAuthorizationReplyQueriesOriginalGrantWit
     auto outcome = result.get();
     ASSERT_TRUE(outcome.IsSucceeded()) << outcome.message;
     EXPECT_GE(m_node->queries.load(), 1);
-    EXPECT_EQ(m_node->connections.load(), 1);
     EXPECT_EQ(m_node->authorizations.load(), 1);
     EXPECT_EQ(m_calls->load(), 1);
 }
 
-TEST_F(PluginTaskSubscriptionTest, UnconfirmedReportKeepsBoundedSlotAndReconfirmsReceivedResult)
+TEST_F(PluginTaskDeliveryTest, UnconfirmedReportKeepsBoundedSlotAndRejectsAnotherTask)
 {
     m_node->rejectReports = true;
-    Publish("opaque");
+    auto metadata = Publish("opaque");
     auto result = m_node->result->get_future();
     Start();
     ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
-    EXPECT_TRUE(result.get().IsSucceeded());
+    ASSERT_TRUE(result.get().IsSucceeded());
     ASSERT_TRUE(m_node->Wait([&] { return m_node->queries.load() >= 1; }));
-    EXPECT_EQ(m_subscription->Snapshot().liveTransfers, 1U);
-    EXPECT_EQ(m_node->fetches.load(), 1);
+    EXPECT_EQ(m_delivery->Snapshot().liveTransfers, 1U);
+    metadata.binding.taskId = GenerateUuidV4();
+    metadata.binding.rootTaskId = metadata.binding.taskId;
+    metadata.requestId = GenerateUuidV4();
+    auto rejected = Attempt(metadata, "opaque");
+    ASSERT_EQ(rejected.wait_for(3s), std::future_status::ready);
+    const auto failure = rejected.get();
+    EXPECT_EQ(failure.Code(), ExecutionCode::kUnavailable);
+    EXPECT_TRUE(failure.WasNotStarted());
     m_node->rejectReports = false;
-    ASSERT_TRUE(m_node->Wait([&] { return m_subscription->Snapshot().liveTransfers == 0; }));
+    ASSERT_TRUE(m_node->Wait([&] { return m_delivery->Snapshot().liveTransfers == 0; }));
     EXPECT_GE(m_node->reports.load(), 2);
     EXPECT_EQ(m_calls->load(), 1);
     EXPECT_EQ(m_node->authorizations.load(), 1);
 }
 
-TEST_F(PluginTaskSubscriptionTest, QueryErrorKeepsConfirmationRecordWithoutReexecutingOrReporting)
+TEST_F(PluginTaskDeliveryTest, QueryErrorKeepsConfirmationRecordWithoutReexecutingOrReporting)
 {
     m_node->dropFirstReport = true;
     m_node->queryError = true;
@@ -304,18 +339,17 @@ TEST_F(PluginTaskSubscriptionTest, QueryErrorKeepsConfirmationRecordWithoutReexe
     auto result = m_node->result->get_future();
     Start();
     ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
-    EXPECT_TRUE(result.get().IsSucceeded());
+    ASSERT_TRUE(result.get().IsSucceeded());
     ASSERT_TRUE(m_node->Wait([&] { return m_node->queries.load() >= 2; }));
-    EXPECT_EQ(m_subscription->Snapshot().liveTransfers, 1U);
+    EXPECT_EQ(m_delivery->Snapshot().liveTransfers, 1U);
     EXPECT_EQ(m_node->reports.load(), 1);
     EXPECT_EQ(m_calls->load(), 1);
-    EXPECT_EQ(m_node->authorizations.load(), 1);
     m_node->queryError = false;
-    ASSERT_TRUE(m_node->Wait([&] { return m_subscription->Snapshot().liveTransfers == 0; }));
+    ASSERT_TRUE(m_node->Wait([&] { return m_delivery->Snapshot().liveTransfers == 0; }));
     EXPECT_EQ(m_calls->load(), 1);
 }
 
-TEST_F(PluginTaskSubscriptionTest, LostAuthorizationAndQueryErrorCannotExecuteOrAuthorizeAgain)
+TEST_F(PluginTaskDeliveryTest, LostAuthorizationAndQueryErrorCannotExecuteOrAuthorizeAgain)
 {
     m_node->dropFirstAuthorization = true;
     m_node->queryError = true;
@@ -324,16 +358,14 @@ TEST_F(PluginTaskSubscriptionTest, LostAuthorizationAndQueryErrorCannotExecuteOr
     Start();
     ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
     const auto outcome = result.get();
-    EXPECT_FALSE(outcome.IsSucceeded());
-    EXPECT_EQ(outcome.Code(), execution_contract::ExecutionCode::kInstanceMismatch);
+    EXPECT_EQ(outcome.Code(), ExecutionCode::kInstanceMismatch);
     EXPECT_EQ(m_calls->load(), 0);
     EXPECT_EQ(m_node->authorizations.load(), 1);
-    EXPECT_GE(m_node->queries.load(), 1);
     m_node->queryError = false;
-    ASSERT_TRUE(m_node->Wait([&] { return m_subscription->Snapshot().liveTransfers == 0; }));
+    ASSERT_TRUE(m_node->Wait([&] { return m_delivery->Snapshot().liveTransfers == 0; }));
 }
 
-TEST_F(PluginTaskSubscriptionTest, ResultConfirmationSurvivesCalculationDeadlineWithoutReexecution)
+TEST_F(PluginTaskDeliveryTest, ResultConfirmationSurvivesCalculationDeadlineWithoutReexecution)
 {
     m_node->rejectReports = true;
     Publish("complete-before-deadline", 4 * payload::kChunkBytes, 300);
@@ -342,21 +374,16 @@ TEST_F(PluginTaskSubscriptionTest, ResultConfirmationSurvivesCalculationDeadline
     ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
     ASSERT_TRUE(result.get().IsSucceeded());
     ASSERT_TRUE(m_node->Wait([&] { return m_node->reports.load() >= 1; }));
-
-    // 已接管结果的有限元数据独立收口，计算期限不撤销这一确认责任。
     const auto afterCalculationDeadline = Clock::now() + 350ms;
     ASSERT_TRUE(m_node->Wait([&] { return Clock::now() >= afterCalculationDeadline; }));
-    EXPECT_EQ(m_subscription->Snapshot().liveTransfers, 1U);
-    EXPECT_EQ(m_node->fetches.load(), 1);
+    EXPECT_EQ(m_delivery->Snapshot().liveTransfers, 1U);
     m_node->rejectReports = false;
-    ASSERT_TRUE(m_node->Wait([&] { return m_subscription->Snapshot().liveTransfers == 0; }));
-    EXPECT_GE(m_node->reports.load(), 2);
+    ASSERT_TRUE(m_node->Wait([&] { return m_delivery->Snapshot().liveTransfers == 0; }));
     EXPECT_EQ(m_calls->load(), 1);
     EXPECT_EQ(m_node->authorizations.load(), 1);
-    EXPECT_EQ(m_node->connections.load(), 1);
 }
 
-TEST_F(PluginTaskSubscriptionTest, ReceivedSuccessSurvivesLostAcknowledgementAndTransportFailure)
+TEST_F(PluginTaskDeliveryTest, ReceivedSuccessSurvivesLostAcknowledgementAndTransportFailure)
 {
     std::promise<void> received;
     auto accepting = received.get_future();
@@ -384,42 +411,31 @@ TEST_F(PluginTaskSubscriptionTest, ReceivedSuccessSurvivesLostAcknowledgementAnd
     auto result = m_node->result->get_future();
     Start();
     ASSERT_EQ(accepting.wait_for(2s), std::future_status::ready);
-    // ACK 保持阻塞；执行流自身超期经 Fail 产生第二份元数据，不能用直接 Close 代替这条竞争。
     EXPECT_TRUE(m_streams->WaitDrained(2s));
-    EXPECT_TRUE(m_node->Wait([&] { return m_subscription->Snapshot().liveTransfers == 0; }));
-    m_shutdown->Request(2s);
-    m_subscription->CloseFetch();
-    m_runtime->RequestStop();
-    m_streams->Close();
-    EXPECT_TRUE(m_streams->WaitDrained(2s));
-    EXPECT_TRUE(m_runtime->WaitStopped());
-    EXPECT_TRUE(m_subscription->WaitDrained(2s));
+    ASSERT_TRUE(m_node->Wait([&] { return m_delivery->Snapshot().liveTransfers == 0; }));
     EXPECT_GE(m_node->queries.load(), 1);
     EXPECT_EQ(m_node->mismatchedReports.load(), 0);
     const auto confirmed = m_node->ConfirmedReport();
     if (!confirmed) {
-        FAIL() << "已接管的成功报告未确认";
+        FAIL() << "已接管成功的报告尚未确认";
         return;
     }
     EXPECT_TRUE(confirmed->IsSucceeded());
-    EXPECT_EQ(m_node->reports.load(), 1);
     releaseOnExit.Complete();
     ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
     EXPECT_TRUE(result.get().IsSucceeded());
     EXPECT_TRUE(m_sourceStreams->WaitDrained(2s));
     EXPECT_EQ(m_calls->load(), 1);
     EXPECT_EQ(m_node->authorizations.load(), 1);
-    EXPECT_EQ(m_node->connections.load(), 1);
 }
 
-TEST_F(PluginTaskSubscriptionTest, RejectedOriginalSuccessConfirmsTheReceivedSendingFailure)
+TEST_F(PluginTaskDeliveryTest, RejectedOriginalSuccessConfirmsTheReceivedSendingFailure)
 {
     storage::FileStoreOptions files;
     files.directory = m_directory / "small-outgoing";
     files.minFreeSize = 0;
     TaskStreamOptions options;
     options.files = std::make_shared<storage::FileStore>(files);
-    // 接收输入正常；Send 已观察成功元数据后，Queue 因真实发送字节预算拒绝它。
     options.maxOutgoingSize = 1;
     m_streams = std::make_shared<TaskStream>(std::move(options));
     Publish("unsent-success");
@@ -428,63 +444,91 @@ TEST_F(PluginTaskSubscriptionTest, RejectedOriginalSuccessConfirmsTheReceivedSen
     ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
     const auto outcome = result.get();
     EXPECT_EQ(outcome.Code(), ExecutionCode::kInternal);
-    EXPECT_FALSE(outcome.IsSucceeded());
-    ASSERT_TRUE(m_node->Wait([&] { return m_subscription->Snapshot().liveTransfers == 0; }));
+    ASSERT_TRUE(m_node->Wait([&] { return m_delivery->Snapshot().liveTransfers == 0; }));
     EXPECT_EQ(m_node->mismatchedReports.load(), 1);
     EXPECT_EQ(m_node->reports.load(), 2);
     const auto confirmed = m_node->ConfirmedReport();
     if (!confirmed) {
-        FAIL() << "节点接管的发送失败报告未确认";
+        FAIL() << "已接管发送失败的报告尚未确认";
         return;
     }
     EXPECT_EQ(confirmed->Code(), ExecutionCode::kInternal);
-    m_shutdown->Request(2s);
-    m_subscription->CloseFetch();
-    m_runtime->RequestStop();
-    m_streams->Close();
-    EXPECT_TRUE(m_subscription->WaitDrained(2s));
-    EXPECT_TRUE(m_streams->WaitDrained(2s));
-    EXPECT_TRUE(m_runtime->WaitStopped());
     EXPECT_EQ(m_calls->load(), 1);
     EXPECT_EQ(m_node->authorizations.load(), 1);
-    EXPECT_EQ(m_node->connections.load(), 1);
 }
 
-TEST_F(PluginTaskSubscriptionTest, StopCancelsThirtySecondFetchWithoutWaitingForLongPoll)
+TEST_F(PluginTaskDeliveryTest, StopRejectsNewTaskBeforeInputOrAuthorization)
 {
     Start();
-    ASSERT_TRUE(m_node->Wait([&] { return m_node->fetches.load() == 1; }));
-    const auto started = Clock::now();
-    m_shutdown->Request(1s);
-    m_subscription->CloseFetch();
-    EXPECT_TRUE(m_subscription->WaitDrained(500ms));
-    EXPECT_LT(Clock::now() - started, 1s);
+    m_delivery->CloseAdmission();
+    Publish("closed");
+    auto result = m_node->result->get_future();
+    ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
+    const auto outcome = result.get();
+    EXPECT_EQ(outcome.Code(), ExecutionCode::kStopping);
+    EXPECT_TRUE(outcome.WasNotStarted());
+    EXPECT_TRUE(m_delivery->WaitDrained(500ms));
     EXPECT_EQ(m_calls->load(), 0);
+    EXPECT_EQ(m_node->authorizations.load(), 0);
 }
 
-TEST_F(PluginTaskSubscriptionTest, RejectsWrongInstanceBeforeInputOrAuthorization)
+TEST_F(PluginTaskDeliveryTest, OrdinaryRpcWithoutBodyStreamCannotReserveOrExecuteTask)
+{
+    Start();
+    execution_contract::ExecutionAssignment assignment;
+    assignment.selection = {m_descriptor.release, "echo.copy"};
+    const auto taskId = GenerateUuidV4();
+    assignment.binding = {taskId, taskId, GenerateUuidV4(), m_node->instanceId, m_instance};
+    assignment.requestId = GenerateUuidV4();
+    assignment.inputSize = 6;
+    assignment.maxResultSize = 1024;
+    task::v12::TaskAssignment request;
+    protocol::v12::WriteAssignment(assignment, Clock::now() + 1s, &request);
+    task::v12::BoundTaskResponse response;
+    brpc::Controller controller;
+    task::v12::PluginExecutionService_Stub stub(m_channel.get());
+    stub.ExecuteTask(&controller, &request, &response, nullptr);
+    ASSERT_FALSE(controller.Failed()) << controller.ErrorText();
+    ASSERT_TRUE(response.has_error());
+    EXPECT_EQ(response.error().code(), execution::v12::ExecutionError::INVALID_ARGUMENT);
+    EXPECT_EQ(response.error().fact(), execution::v12::ExecutionError::NOT_STARTED);
+    EXPECT_EQ(m_runtime->Snapshot().admission.sessions, 0U);
+    EXPECT_EQ(m_delivery->Snapshot().liveTransfers, 0U);
+    EXPECT_EQ(m_calls->load(), 0);
+    EXPECT_EQ(m_node->authorizations.load(), 0);
+}
+
+TEST_F(PluginTaskDeliveryTest, RejectsWrongInstanceBeforeInputOrAuthorization)
 {
     m_node->wrongPluginInstance = true;
     Publish("opaque");
+    auto result = m_node->result->get_future();
     Start();
-    ASSERT_TRUE(m_node->Wait([&] { return m_node->offerQueries.load() >= 1; }));
+    ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
+    const auto outcome = result.get();
+    EXPECT_EQ(outcome.Code(), ExecutionCode::kInstanceMismatch);
+    EXPECT_TRUE(outcome.WasNotStarted());
     EXPECT_EQ(m_calls->load(), 0);
     EXPECT_EQ(m_node->authorizations.load(), 0);
-    EXPECT_EQ(m_node->connections.load(), 0);
+    EXPECT_EQ(m_streams->Snapshot().receivers, 0U);
 }
 
-TEST_F(PluginTaskSubscriptionTest, RejectsZeroResultBudgetBeforeInputOrAuthorization)
+TEST_F(PluginTaskDeliveryTest, RejectsZeroResultBudgetBeforeInputOrAuthorization)
 {
     m_node->invalidAssignment = true;
     Publish("opaque");
+    auto result = m_node->result->get_future();
     Start();
-    ASSERT_TRUE(m_node->Wait([&] { return m_node->offerQueries.load() >= 1; }));
+    ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
+    const auto outcome = result.get();
+    EXPECT_EQ(outcome.Code(), ExecutionCode::kInvalidArgument);
+    EXPECT_TRUE(outcome.WasNotStarted());
     EXPECT_EQ(m_calls->load(), 0);
     EXPECT_EQ(m_node->authorizations.load(), 0);
-    EXPECT_EQ(m_node->connections.load(), 0);
+    EXPECT_EQ(m_streams->Snapshot().receivers, 0U);
 }
 
-TEST_F(PluginTaskSubscriptionTest, RejectsDifferentReleaseBeforeReadingCompleteBodyOrAuthorizing)
+TEST_F(PluginTaskDeliveryTest, RejectsDifferentReleaseBeforeBodyOrAuthorization)
 {
     auto metadata = Publish("opaque");
     metadata.selection.release.version += "+other";
@@ -498,35 +542,31 @@ TEST_F(PluginTaskSubscriptionTest, RejectsDifferentReleaseBeforeReadingCompleteB
     EXPECT_EQ(m_calls->load(), 0);
     EXPECT_EQ(m_node->authorizations.load(), 0);
     EXPECT_EQ(m_streams->Snapshot().receivers, 0U);
-    EXPECT_TRUE(m_node->Wait([&] { return m_node->reports.load() >= 1; }));
+    EXPECT_EQ(m_node->reports.load(), 0);
 }
 
-TEST_F(PluginTaskSubscriptionTest, AcknowledgementDuringFetchDoesNotLoseTheNextPublishedTask)
+TEST_F(PluginTaskDeliveryTest, DuplicateTaskCannotBeAcceptedWhileItsExecutionIsRunning)
 {
     m_gate->blocked = true;
-    Publish("first");
-    auto firstResult = m_node->result->get_future();
+    const auto metadata = Publish("opaque");
+    auto result = m_node->result->get_future();
     Start(2);
-    ASSERT_TRUE(m_node->Wait([&] { return m_node->fetches.load() >= 2; }));
+    ASSERT_TRUE(m_node->Wait([&] { return m_calls->load() == 1; }));
+    auto duplicate = Attempt(metadata, "opaque");
+    ASSERT_EQ(duplicate.wait_for(3s), std::future_status::ready);
+    EXPECT_EQ(duplicate.get().Code(), ExecutionCode::kNotDispatched);
     {
         std::lock_guard<std::mutex> lock(m_gate->mutex);
         m_gate->blocked = false;
         m_gate->changed.notify_all();
     }
-    ASSERT_EQ(firstResult.wait_for(3s), std::future_status::ready);
-    EXPECT_TRUE(firstResult.get().IsSucceeded());
-    ASSERT_TRUE(m_node->Wait([&] { return m_node->reports.load() >= 1; }));
-    m_node->result = std::make_shared<std::promise<TaskOutcome>>();
-    auto secondResult = m_node->result->get_future();
-    Publish("second");
-    ASSERT_EQ(secondResult.wait_for(3s), std::future_status::ready);
-    EXPECT_TRUE(secondResult.get().IsSucceeded());
-    EXPECT_EQ(m_calls->load(), 2);
-    EXPECT_EQ(m_node->authorizations.load(), 2);
-    EXPECT_EQ(m_node->connections.load(), 2);
+    ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
+    EXPECT_TRUE(result.get().IsSucceeded());
+    EXPECT_EQ(m_calls->load(), 1);
+    EXPECT_EQ(m_node->authorizations.load(), 1);
 }
 
-TEST_F(PluginTaskSubscriptionTest, AuthorizationDenialAndResultBudgetNeverManufactureSuccess)
+TEST_F(PluginTaskDeliveryTest, AuthorizationDenialNeverManufacturesSuccess)
 {
     m_node->denyAuthorization = true;
     Publish("opaque", 5);
@@ -540,7 +580,7 @@ TEST_F(PluginTaskSubscriptionTest, AuthorizationDenialAndResultBudgetNeverManufa
     EXPECT_EQ(m_node->authorizations.load(), 1);
 }
 
-TEST_F(PluginTaskSubscriptionTest, ActualResultOverBudgetIsDeliveredAsFailure)
+TEST_F(PluginTaskDeliveryTest, ActualResultOverBudgetIsDeliveredAsFailure)
 {
     Publish("opaque", 5);
     auto result = m_node->result->get_future();
@@ -548,12 +588,11 @@ TEST_F(PluginTaskSubscriptionTest, ActualResultOverBudgetIsDeliveredAsFailure)
     ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
     const auto outcome = result.get();
     EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
-    EXPECT_FALSE(outcome.IsSucceeded());
     EXPECT_EQ(m_calls->load(), 1);
     EXPECT_EQ(m_node->authorizations.load(), 1);
 }
 
-TEST_F(PluginTaskSubscriptionTest, DeadlineClosesCommunicationButKeepsNonCooperativeExecutionAlive)
+TEST_F(PluginTaskDeliveryTest, DeadlineClosesCommunicationButKeepsNonCooperativeExecutionAlive)
 {
     m_gate->blocked = true;
     Publish("opaque", 1024, 100);
@@ -565,9 +604,6 @@ TEST_F(PluginTaskSubscriptionTest, DeadlineClosesCommunicationButKeepsNonCoopera
     EXPECT_TRUE(outcome.ExecutionMayContinue());
     EXPECT_EQ(m_runtime->Snapshot().compute.running, 1U);
     EXPECT_GT(m_runtime->Snapshot().admission.sessions, 0U);
-    EXPECT_EQ(m_calls->load(), 1);
-    EXPECT_EQ(m_node->authorizations.load(), 1);
-    // 流和角色回调捕获排空后，非协作算法仍由 Runtime 保留实际槽位与请求资源。
     EXPECT_TRUE(m_streams->WaitDrained(2s));
     EXPECT_EQ(m_runtime->Snapshot().compute.running, 1U);
     EXPECT_GT(m_runtime->Snapshot().admission.sessions, 0U);
@@ -578,21 +614,19 @@ TEST_F(PluginTaskSubscriptionTest, DeadlineClosesCommunicationButKeepsNonCoopera
     }
 }
 
-TEST_F(PluginTaskSubscriptionTest, AlgorithmExceptionBecomesFailureWithOneExecutionAndAuthorization)
+TEST_F(PluginTaskDeliveryTest, AlgorithmExceptionBecomesFailureWithOneExecutionAndAuthorization)
 {
     m_gate->throwOnExecution = true;
     Publish("opaque");
     auto result = m_node->result->get_future();
     Start();
     ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
-    const auto outcome = result.get();
-    EXPECT_FALSE(outcome.IsSucceeded());
-    EXPECT_EQ(outcome.Code(), ExecutionCode::kExecutionFailed);
+    EXPECT_EQ(result.get().Code(), ExecutionCode::kExecutionFailed);
     EXPECT_EQ(m_calls->load(), 1);
     EXPECT_EQ(m_node->authorizations.load(), 1);
 }
 
-TEST_F(PluginTaskSubscriptionTest, OptionalAuthorizationQueryBindingMustMatchTheExplicitDescriptorContract)
+TEST_F(PluginTaskDeliveryTest, OptionalAuthorizationQueryBindingMustMatchTheExplicitDescriptorContract)
 {
     auto binding = BindPluginTaskRpc();
     binding.queryTaskDelivery = binding.claimExecution;

@@ -148,8 +148,7 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         std::unique_lock<bthread::Mutex> lock(mutex);
         const auto isClean = [this] {
             // 已确认任务也可能有较早查询仍借用端口，Join 前必须等工作线程的真实尾部。
-            return admission.IsDrained() && waitingPlugins.empty() && observingPlugins.empty() &&
-                   (!report || tasks.empty()) &&
+            return admission.IsDrained() && observingPlugins.empty() && (!report || tasks.empty()) &&
                    std::all_of(tasks.begin(), tasks.end(), [](const auto& entry) { return entry.second.IsDrained(); });
         };
         while (!isClean()) {
@@ -248,36 +247,18 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
                 return false;
             }
             // 只有完整输入的可信授权入口可跨越此状态；与取消在同一个账本锁下竞争。
-            m_delivery = TaskDeliveryState::kInputReady;
             m_executionClaimed = true;
             m_delivery = TaskDeliveryState::kAuthorized;
             return true;
         }
         TaskDeliveryState Delivery() const { return m_delivery; }
-        void Publish(const std::shared_ptr<Task>& task, std::function<void()> cancelDelivery, std::uint64_t sequence)
+        void BeginDelivery(const std::shared_ptr<Task>& task, std::function<void()> cancelDelivery)
         {
             m_task = task;
             m_cancelDelivery = std::move(cancelDelivery);
-            m_publishSequence = sequence;
-            m_delivery = TaskDeliveryState::kQueued;
-        }
-        std::uint64_t PublishSequence() const { return m_publishSequence; }
-        bool HasTask() const { return !m_task.expired(); }
-        std::shared_ptr<Task> LockTask() const { return m_task.lock(); }
-        void Offer(const std::string& fetchId)
-        {
-            m_fetchId = fetchId;
-            m_delivery = TaskDeliveryState::kOffered;
-        }
-        const std::string& FetchId() const { return m_fetchId; }
-        bool Connect()
-        {
-            if (m_delivery != TaskDeliveryState::kOffered || IsClosed()) {
-                return false;
-            }
             m_delivery = TaskDeliveryState::kReceiving;
-            return true;
         }
+        std::shared_ptr<Task> LockTask() const { return m_task.lock(); }
         std::function<void()> TakeDeliveryCancel() { return std::exchange(m_cancelDelivery, {}); }
         const TaskReport* ResultReport() const
         {
@@ -404,8 +385,6 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
         TaskDeliveryState m_delivery = TaskDeliveryState::kPrepared;
         std::weak_ptr<Task> m_task;
         std::function<void()> m_cancelDelivery;
-        std::uint64_t m_publishSequence = 0;
-        std::string m_fetchId;
         std::optional<TaskReport> m_deliveredReport;
         // 本任务正式错误政策改写前的原码；结果确认不能凭相似的其他失败码推导同一报告。
         std::optional<ExecutionCode> m_classifiedFailureCode;
@@ -784,8 +763,6 @@ struct NodeExecutionService::Impl : std::enable_shared_from_this<Impl>
     std::array<std::thread, kObservationWorkers> observationWorkers;
     std::deque<ExecutionObservation> observations;
     std::unordered_set<std::string> observingPlugins;
-    std::unordered_map<std::string, std::string> waitingPlugins;
-    std::uint64_t publishSequence = 0;
     bool monitorStopped = false;
     std::mutex stopMutex;
     std::optional<node_execution::TimePoint> stopDeadline;
@@ -827,7 +804,7 @@ struct NodeExecutionService::Call
     void CompleteReport(TaskReport report)
     {
         TaskReportDone completion;
-        std::function<void()> cancelDelivery;
+        std::function<void()> deliveryCapture;
         {
             std::lock_guard<std::mutex> lock(completionMutex);
             completion = std::exchange(done, {});
@@ -843,7 +820,7 @@ struct NodeExecutionService::Call
                     // 本机账本证明从未授予执行权，流失联也不能保留可能运行的事实。
                     std::get<execution_contract::ExecutionFailure>(report.value).fact =
                         execution_contract::ExecutionFact::kNotStarted;
-                    cancelDelivery = found->second.TakeDeliveryCancel();
+                    deliveryCapture = found->second.TakeDeliveryCancel();
                 }
                 found->second.Complete(report.Code(), report.WasNotStarted());
                 if (!found->second.DeliveredReport()) {
@@ -852,13 +829,9 @@ struct NodeExecutionService::Call
                 owner->condition.notify_all();
             }
         }
-        if (cancelDelivery) {
-            try {
-                cancelDelivery();
-            } catch (...) {
-                WARNLOG("未授权任务交付结束时取消捕获异常，保留真实尾部");
-            }
-        }
+        // 本通知来自流自身的交付收口；再次取消会在握手拒绝回复前关闭上游流。
+        // 主动取消由 CancelTask 发出，这里只在锁外释放已结束的取消捕获。
+        deliveryCapture = {};
         try {
             completion(std::move(report));
         } catch (...) {
@@ -1323,7 +1296,7 @@ std::variant<std::shared_ptr<NodeExecutionService::Task>, TaskReport> NodeExecut
     return std::shared_ptr<Task>(new Task(std::move(call)));
 }
 
-bool NodeExecutionService::PublishTask(std::shared_ptr<Task> task, std::function<void()> cancelDelivery)
+bool NodeExecutionService::BeginDelivery(std::shared_ptr<Task> task, std::function<void()> cancelDelivery)
 {
     if (!task) {
         return false;
@@ -1338,161 +1311,11 @@ bool NodeExecutionService::PublishTask(std::shared_ptr<Task> task, std::function
     if (m_impl->admission.State() != NodeExecutionState::kRunning || found == m_impl->tasks.end() ||
         found->second.IsClosed() || found->second.Delivery() != TaskDeliveryState::kPrepared ||
         found->second.token.instanceId != target.instanceId ||
-        node_execution::TimePoint::clock::now() >= found->second.deadline) {
+        node_execution::TimePoint::clock::now() >= found->second.deadline || !task->Begin()) {
         return false;
     }
-    found->second.Publish(task, std::move(cancelDelivery), ++m_impl->publishSequence);
-    m_impl->condition.notify_all();
+    found->second.BeginDelivery(task, std::move(cancelDelivery));
     return true;
-}
-
-std::variant<std::shared_ptr<NodeExecutionService::Task>, ExecutionOutcome> NodeExecutionService::FetchTask(
-    const node_execution::RuntimeToken& plugin, node_execution::TimePoint deadline, std::function<bool()> cancelled,
-    const std::string& fetchId
-)
-{
-    const auto impl = m_impl;
-    deadline = std::min(deadline, node_execution::TimePoint::clock::now() + std::chrono::seconds(30));
-    if (!impl->plugins.IsCurrent(plugin)) {
-        return ExecutionOutcome::Rejected(ExecutionCode::kInstanceMismatch, "领取插件实例已失效");
-    }
-    std::unique_lock<bthread::Mutex> lock(impl->mutex);
-    if (!impl->waitingPlugins.emplace(plugin.instanceId, fetchId).second) {
-        return ExecutionOutcome::Rejected(ExecutionCode::kUnavailable, "本插件实例已有等待领取请求");
-    }
-    struct Waiter
-    {
-        Impl& owner;
-        std::unique_lock<bthread::Mutex>& lock;
-        const std::string& instanceId;
-        ~Waiter()
-        {
-            if (!lock.owns_lock()) {
-                lock.lock();
-            }
-            owner.waitingPlugins.erase(instanceId);
-            owner.condition.notify_all();
-        }
-    } waiter{*impl, lock, plugin.instanceId};
-    const auto callerIsCancelled = [&] {
-        try {
-            return cancelled && cancelled();
-        } catch (...) {
-            WARNLOG("领取取消查询异常，按取消收敛本次请求");
-            return true;
-        }
-    };
-    while (true) {
-        lock.unlock();
-        const bool current = impl->plugins.IsCurrent(plugin);
-        bool callerCancelled = callerIsCancelled();
-        lock.lock();
-        if (callerCancelled) {
-            return ExecutionOutcome::Rejected(ExecutionCode::kCancelled, "领取调用方已取消");
-        }
-        if (!current) {
-            return ExecutionOutcome::Rejected(ExecutionCode::kInstanceMismatch, "领取插件实例已失效");
-        }
-        if (impl->admission.State() != NodeExecutionState::kRunning) {
-            return ExecutionOutcome::Rejected(ExecutionCode::kStopping, "节点已停止任务投递");
-        }
-        const auto now = node_execution::TimePoint::clock::now();
-        Impl::LocalTask* candidate = nullptr;
-        for (auto& [id, record] : impl->tasks) {
-            static_cast<void>(id);
-            if (record.token.instanceId != plugin.instanceId || record.token.rpcEndpoint != plugin.rpcEndpoint ||
-                record.IsClosed() || record.Delivery() != TaskDeliveryState::kQueued || record.deadline <= now ||
-                !record.HasTask()) {
-                continue;
-            }
-            if (!candidate || record.PublishSequence() < candidate->PublishSequence()) {
-                candidate = &record;
-            }
-        }
-        if (candidate) {
-            const auto taskId = candidate->taskId;
-            lock.unlock();
-            callerCancelled = callerIsCancelled();
-            lock.lock();
-            if (callerCancelled) {
-                return ExecutionOutcome::Rejected(ExecutionCode::kCancelled, "领取回复前调用方已取消");
-            }
-            if (impl->admission.State() != NodeExecutionState::kRunning) {
-                return ExecutionOutcome::Rejected(ExecutionCode::kStopping, "领取回复前节点已停止");
-            }
-            const auto confirmedAt = node_execution::TimePoint::clock::now();
-            if (confirmedAt >= deadline) {
-                return ExecutionOutcome::Rejected(ExecutionCode::kTimeout, "领取回复前期限已到");
-            }
-            const auto found = impl->tasks.find(taskId);
-            if (found == impl->tasks.end() || found->second.IsClosed() ||
-                found->second.Delivery() != TaskDeliveryState::kQueued || found->second.deadline <= confirmedAt) {
-                continue;
-            }
-            auto task = found->second.LockTask();
-            if (task) {
-                found->second.Offer(fetchId);
-                return task;
-            }
-            continue;
-        }
-        if (now >= deadline) {
-            return ExecutionOutcome::Rejected(ExecutionCode::kTimeout, "长轮询领取期限已到");
-        }
-        // 插件目录有独立寿命，20ms重查租约；所有等待均重复校验谓词，不依赖通知次数。
-        impl->condition.wait_until(lock, WallDeadline(std::min(deadline, now + std::chrono::milliseconds(20))));
-    }
-}
-
-std::optional<std::shared_ptr<NodeExecutionService::Task>> NodeExecutionService::QueryTaskOffer(
-    const node_execution::RuntimeToken& plugin, const std::string& fetchId, bool* fetchPending
-) const
-{
-    if (fetchPending) {
-        *fetchPending = false;
-    }
-    if (fetchId.empty() || !m_impl->plugins.IsCurrent(plugin)) {
-        return std::nullopt;
-    }
-    std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
-    if (m_impl->admission.State() != NodeExecutionState::kRunning) {
-        return std::nullopt;
-    }
-    const auto now = node_execution::TimePoint::clock::now();
-    for (const auto& [id, record] : m_impl->tasks) {
-        static_cast<void>(id);
-        if (record.token.instanceId == plugin.instanceId && record.token.rpcEndpoint == plugin.rpcEndpoint &&
-            record.FetchId() == fetchId && record.Delivery() == TaskDeliveryState::kOffered && !record.IsClosed() &&
-            record.deadline > now) {
-            if (auto task = record.LockTask()) {
-                return task;
-            }
-        }
-    }
-    const auto waiting = m_impl->waitingPlugins.find(plugin.instanceId);
-    if (fetchPending && waiting != m_impl->waitingPlugins.end() && waiting->second == fetchId) {
-        *fetchPending = true;
-    }
-    return std::nullopt;
-}
-
-bool NodeExecutionService::ConnectTask(const std::string& taskId, const std::string& pluginInstanceId)
-{
-    std::unique_lock<bthread::Mutex> lock(m_impl->mutex);
-    const auto found = m_impl->tasks.find(taskId);
-    if (m_impl->admission.State() != NodeExecutionState::kRunning || found == m_impl->tasks.end() ||
-        found->second.token.instanceId != pluginInstanceId ||
-        found->second.deadline <= node_execution::TimePoint::clock::now()) {
-        return false;
-    }
-    auto task = found->second.LockTask();
-    if (!task || found->second.Delivery() != TaskDeliveryState::kOffered || !task->Begin()) {
-        lock.unlock();
-        return false;
-    }
-    const bool connected = found->second.Connect();
-    lock.unlock();
-    return connected;
 }
 
 std::optional<NodeExecutionService::TaskDeliveryState> NodeExecutionService::QueryDelivery(
@@ -1618,16 +1441,14 @@ std::size_t NodeExecutionService::MaxTaskCount() const
 {
     return m_impl->admission.Capacity();
 }
-std::size_t NodeExecutionService::WaitingFetchCount() const
+std::size_t NodeExecutionService::MaxComputeTaskCount() const
 {
-    std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
-    return m_impl->waitingPlugins.size();
+    return m_impl->limits.maxComputeTasks;
 }
 NodeTaskDeliverySnapshot NodeExecutionService::CaptureDeliverySnapshot() const
 {
     std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
     NodeTaskDeliverySnapshot snapshot;
-    snapshot.waitingFetch = m_impl->waitingPlugins.size();
     for (const auto& [id, record] : m_impl->tasks) {
         static_cast<void>(id);
         if (record.ExecutionClaimed()) {
@@ -1640,17 +1461,8 @@ NodeTaskDeliverySnapshot NodeExecutionService::CaptureDeliverySnapshot() const
             case TaskDeliveryState::kPrepared:
                 ++snapshot.prepared;
                 break;
-            case TaskDeliveryState::kQueued:
-                ++snapshot.queued;
-                break;
-            case TaskDeliveryState::kOffered:
-                ++snapshot.offered;
-                break;
             case TaskDeliveryState::kReceiving:
                 ++snapshot.receiving;
-                break;
-            case TaskDeliveryState::kInputReady:
-                ++snapshot.inputReady;
                 break;
             case TaskDeliveryState::kAuthorized:
                 ++snapshot.authorized;

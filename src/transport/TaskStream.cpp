@@ -1177,6 +1177,21 @@ struct TaskStream::Session::Impl final : brpc::StreamInputHandler, std::enable_s
             ERRLOG("完整结果接管观察异常，仍交付原始结果");
         }
     }
+    void Cancel()
+    {
+        CallbackTail tail(*this);
+        std::optional<brpc::CallId> handshake;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (const auto* client = std::get_if<ClientCall>(&call)) {
+                handshake = client->PendingHandshake();
+            }
+        }
+        Fail("流式调用已取消", ExecutionCode::kCancelled);
+        if (handshake) {
+            brpc::StartCancel(*handshake);
+        }
+    }
     int on_received_messages(brpc::StreamId, butil::IOBuf* const messages[], std::size_t count) override
     {
         CallbackTail tail(*this);
@@ -1281,17 +1296,6 @@ std::shared_ptr<TaskStream::Session> TaskStream::Create(
     auto snapshot =
         std::make_shared<const RoleCallbacks>(std::in_place_type<TaskStreamSourceCallbacks>, std::move(callbacks));
     return CreateClient(controller, std::move(contract), std::move(input), std::move(snapshot));
-}
-std::shared_ptr<TaskStream::Session> TaskStream::AcceptSource(
-    brpc::Controller& controller, TaskStreamContract contract, payload::Payload input,
-    TaskStreamSourceCallbacks callbacks
-)
-{
-    auto snapshot =
-        std::make_shared<const RoleCallbacks>(std::in_place_type<TaskStreamSourceCallbacks>, std::move(callbacks));
-    return CreateClient(
-        controller, std::move(contract), std::move(input), std::move(snapshot), StreamAttachment::kAccept
-    );
 }
 std::shared_ptr<TaskStream::Session> TaskStream::CreateClient(
     brpc::Controller& controller, StreamContract::Value contractValue, payload::Payload input,
@@ -1511,8 +1515,10 @@ std::shared_ptr<TaskStream::Session> TaskStream::InvokeOwned(
         const auto* responseType =
             child ? workflow::v12::ChildTaskResponse::descriptor() : task::v12::BoundTaskResponse::descriptor();
         if (!channel || !request || request->GetDescriptor() != inputType || method.input_type() != inputType ||
-            method.output_type() != responseType || (!child && method.name() != "PublishTask") ||
-            (child && method.name() != "InvokeChildStream")) {
+            method.output_type() != responseType ||
+            (!child && method.full_name() != "dcp.node.v12.NodeExecutionService.PublishTask" &&
+             method.full_name() != "dcp.task.v12.PluginExecutionService.ExecuteTask") ||
+            (child && method.full_name() != "dcp.workflow.v12.WorkflowService.InvokeChildStream")) {
             throw std::invalid_argument("任务流握手 Channel、方法或消息合同无效");
         }
         handshake = std::make_shared<Handshake>(contractValue);
@@ -1578,12 +1584,6 @@ std::shared_ptr<TaskStream::Session> TaskStream::Accept(
 {
     return CreateExecutor(controller, std::move(contract), std::move(callbacks), StreamAttachment::kAccept);
 }
-std::shared_ptr<TaskStream::Session> TaskStream::CreateReceiver(
-    brpc::Controller& controller, TaskStreamContract contract, TaskStreamExecutorCallbacks callbacks
-)
-{
-    return CreateExecutor(controller, std::move(contract), std::move(callbacks), StreamAttachment::kCreate);
-}
 std::shared_ptr<TaskStream::Session> TaskStream::CreateExecutor(
     brpc::Controller& controller, TaskStreamContract contract, TaskStreamExecutorCallbacks callbacks,
     StreamAttachment attachment
@@ -1602,6 +1602,25 @@ std::shared_ptr<TaskStream::Session> TaskStream::CreateExecutor(
         return {};
     }
     return std::shared_ptr<Session>(new Session(std::move(impl)));
+}
+bool TaskStream::AcceptRejected(brpc::Controller& controller, std::chrono::steady_clock::time_point deadline)
+{
+    TaskStreamContract contract;
+    contract.request.deadline = deadline;
+    auto impl = std::make_shared<Session::Impl>(m_state, std::move(contract), TaskStreamExecutorCallbacks{});
+    Session::Impl::CallbackTail tail(*impl);
+    if (!impl->Attach(controller, StreamAttachment::kAccept)) {
+        return false;
+    }
+    // RPC 回复携带拒绝原因；这里只保活流身份，直到来源读取回复后关闭，或原期限到达。
+    // 复用失败排空阶段，所有后续帧均不能建立正文接收器或进入 execute。
+    {
+        std::lock_guard<std::mutex> lock(impl->mutex);
+        std::get<Session::Impl::ServerCall>(impl->call).RejectInput();
+        impl->failureDrainDeadline = deadline;
+        impl->transport.store(Session::Impl::TransportPhase::kFailing);
+    }
+    return true;
 }
 void TaskStream::Close()
 {
@@ -1723,18 +1742,7 @@ void TaskStream::Session::RejectHandshake(TaskOutcome failure)
 
 void TaskStream::Session::Cancel()
 {
-    Impl::CallbackTail tail(*m_impl);
-    std::optional<brpc::CallId> handshake;
-    {
-        std::lock_guard<std::mutex> lock(m_impl->mutex);
-        if (const auto* client = std::get_if<Impl::ClientCall>(&m_impl->call)) {
-            handshake = client->PendingHandshake();
-        }
-    }
-    m_impl->Fail("流式调用已取消", ExecutionCode::kCancelled);
-    if (handshake) {
-        brpc::StartCancel(*handshake);
-    }
+    m_impl->Cancel();
 }
 struct TaskRelay::State
 {
@@ -2459,10 +2467,6 @@ bool TaskRelay::Session::Bind(brpc::Controller& downstream)
 {
     return m_impl->Attach(Impl::Side::kDownstream, downstream, Impl::StreamAttachment::kCreate);
 }
-bool TaskRelay::Session::AcceptConsumer(brpc::Controller& downstream)
-{
-    return m_impl->Attach(Impl::Side::kDownstream, downstream, Impl::StreamAttachment::kAccept);
-}
 bool TaskRelay::Session::ObserveResultReceived(TaskReportDone observer)
 {
     if (!observer) {
@@ -2545,4 +2549,21 @@ void TaskRelay::Session::Cancel()
     m_impl->Fail("流中转已取消", ExecutionCode::kCancelled);
 }
 
+std::function<void()> TaskRelay::Session::Cancellation() const
+{
+    return [weak = std::weak_ptr<Impl>(m_impl)] {
+        if (const auto impl = weak.lock()) {
+            Impl::Tail tail(*impl);
+            impl->Fail("中转任务已取消", execution_contract::ExecutionCode::kCancelled);
+        }
+    };
+}
+std::function<void()> TaskStream::Session::Cancellation() const
+{
+    return [weak = std::weak_ptr<Impl>(m_impl)] {
+        if (const auto impl = weak.lock()) {
+            impl->Cancel();
+        }
+    };
+}
 }  // namespace dcp

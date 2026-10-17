@@ -19,6 +19,7 @@ struct NodeLease
 {
     std::shared_ptr<NodeSlot> slot;
     std::shared_ptr<NodePluginSlot> pluginSlot;
+    bool compute = false;
     std::size_t maxResultSize = 0;  ///< 本次实际预留实例冻结的结果上限，字节。
     /** @brief 按需复制固定实例目标；目标字段在槽位创建后不再改变 */
     NodeDispatchTarget Target() const;
@@ -34,7 +35,8 @@ class NodeDirectory
 public:
     explicit NodeDirectory(std::chrono::milliseconds heartbeatTimeout);
     NodeRegistrationChange RegisterNode(
-        const std::string& endpoint, const std::string& nodeInstanceId, std::uint32_t capacity, NodeServiceTimePoint now
+        const std::string& endpoint, const std::string& nodeInstanceId, std::uint32_t capacity,
+        NodeServiceTimePoint now, std::uint32_t computeCapacity = 4
     );
     bool TouchNode(const NodeSessionIdentity& session, NodeServiceTimePoint now);
     /** @brief 原子应用完整发布与实例容量 profile 集合，不合并互不相容的容量字段。 */
@@ -100,7 +102,8 @@ private:
     bool IsExpired(const WorkerState& state, NodeServiceTimePoint now) const;
     static bool HasElapsed(NodeServiceTimePoint start, std::chrono::milliseconds timeout, NodeServiceTimePoint now);
     std::shared_ptr<NodeSlot> MakeWorkerSlot(
-        const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity
+        const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity,
+        std::uint32_t computeCapacity
     );
     std::chrono::milliseconds m_heartbeatTimeout;
     std::unordered_map<std::string, WorkerState> m_workers;

@@ -104,8 +104,8 @@ python3 scripts/run_tests.py debug --suite platform
 VERSION 为 1.6.1；正式组件为 platform/acoustic/model，已准备 Bellhop 断面求解由 dcp_plugin_acoustic 承担。
 
 ```text
-HTTP v4 -> Platform(control) -> PublishTask v12 Platform(execution) <- Fetch/Report v12 Plugin Process
-combined = 同进程控制与执行组件，本地发布，插件主动领取
+HTTP v4 -> Platform(control) -> PublishTask v12 Platform(execution) -- ExecuteTask v12 --> Plugin Process
+combined = 同进程控制与执行组件，本地派发，执行节点直接交付准确插件实例
 ```
 
 ```text
@@ -222,16 +222,14 @@ platform:
 不再读取旧 temporary_data_directory/max_temporary_data_bytes 及 max_payload_cache_size，不自动迁移目录或恢复任务。
 控制最终结果使用独立的 `platform.results` 存储和下载许可。
 HTTP /metrics 的 payload 对象包含平台本地 cached_size、reserved_size、registered_files、active_reads。
-插件跨进程统计和探针程序已移除；宿主保留收尾需要的内部订阅与通信快照。
+插件跨进程统计和探针程序已移除；宿主保留收尾需要的内部交付与通信快照。
 
-正式交付顺序为 PublishTask/ConfirmTaskBinding → FetchTask/FetchTaskStream → 完整输入校验 → ClaimExecution → ReportTaskResult。
-ConfirmTaskBinding 核对控制端已有绑定；ClaimExecution 在执行节点领取一次执行权，两者语义与服务分别表达。
-插件登记后启动有界订阅；同一实例最多一个等待领取，空闲等待上限 30 秒，有活跃传输时最多 20 ms。
-每次领取使用稳定的 fetch_id；领取响应丢失后调用 QueryTaskOffer 查询同一关联，fetch_pending 表示原等待仍在。
-只有有效空响应、完整错误确认或接纳原 offer 后才生成下一领取 ID；Receiving/Authorized 不重新交输入。
-ClaimExecution 的响应丢失后仅查询原 taskId、插件实例和节点；线上状态 AUTHORIZED
-才允许继续同一已准备任务，并扣除本次领取与查询总耗时，不再次领取执行权或重建计算。
-正常 ACK/通信关闭通知只唤醒结果确认处理，不取消正在领取的 RPC；停止取消领取和输入握手，并保留结果/退出报告尾部。
+正式交付顺序为 PublishTask/ConfirmTaskBinding → 插件 ExecuteTask → 完整输入校验 → ClaimExecution → ReportTaskResult。
+combined 使用本地执行入口，向插件的交付与分离执行节点一致。ConfirmTaskBinding 核对控制端已有绑定；
+ClaimExecution 在完整输入后原子取得一次执行权。无 Fetch/QueryTaskOffer/FetchTaskStream 或等待领取。
+ClaimExecution 响应丢失后仅查询原 taskId、插件实例和节点；只有 AUTHORIZED 允许继续同一准备任务，扣除原期限内耗时，不重新授权或执行。
+普通 brpc RPC 用于控制/握手，单任务 brpc Stream 用于分块输入和结果。没有永久订阅流或 Topic 框架。
+停止先关闭新交付，再取消并排空正文、结果确认和真实退出报告尾部。
 调用方完整校验、提交正文后才发送结果 ACK。ACK 丢失或 ReportTaskResult 应答丢失时查询原 taskId，
 RESULT_RECEIVED 允许重确认有限结果元数据，RESULT_CONFIRMED 表示已经确认；AUTHORIZED 和失联不证明交付成功，不能重投或重执行。
 投递、业务终态、通信尾部和真实算法退出分别维护，迟到结果不覆盖取消或失败。
@@ -709,11 +707,16 @@ v8→v9 只删除发布摘要列及其触发器，已有版本文本（包括历
 
 
 调用与任务上下文（RPC v12）：作者调用只提交逻辑目标、操作和输入；CallOptions 只控制窗口和失败策略。
-任务在首次 PublishTask／FetchTask 描述中接收精确选择、完整绑定、关联 ID、真实输入长度、有效结果上限，
-跨进程剩余期限由本地绝对 deadline 计算。FetchTaskStream 和 ClaimExecution 只发送任务、插件实例、节点实例引用，
+任务在首次 PublishTask／ExecuteTask 描述中接收精确选择、完整绑定、关联 ID、真实输入长度、有效结果上限，
+跨进程剩余期限由本地绝对 deadline 计算。ClaimExecution 只发送任务、插件实例、节点实例引用，
 节点从已有记录读取合同与期限。ConfirmTaskBinding 仍向控制端确认首次绑定有效性；授权响应丢失查询原任务状态，
 不重新授权或发布。输入编码由自身发布的操作定义确定；跨插件调用的远端编码仍由 SelectedOperation 返回。
 
 子任务结果上限为接收上限、控制端父任务预算和实际预留实例操作上限的最小值；
 接收上限来自父预算与本地集合固定容量，不使用瞬时空闲字节改变任务合同。
 首次 SelectedOperation 返回最终 max_result_size，绑定后不允许再缩小或扩大。
+
+直接交付与调度：现有 v12 服务删除领取接口并增加 ExecuteTask，Platform/插件必须整套更新，不与旧二进制混跑。
+根队列按数量和真实输入字节限制，暂满保持 Pending 并尝试其他可执行目标；容量释放/目录变化唤醒，派发前取消/过期释放正文。
+Job/任务记录容量与执行能力分开：控制端不再有全局4根/4计算窗口；节点 `maxComputeTasks` 与实例实际 `maxRunning` 原子预留。
+会话硬上限仍受 `maxLiveSessions` 控制，根任务可在队列等待；子调用只等待计算槽，会话/记录硬上限不足明确拒绝，防止父子资源互等。

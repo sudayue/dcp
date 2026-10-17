@@ -137,10 +137,7 @@ protected:
         m_rpc = std::make_unique<NodeExecutionRpc>(*m_tasks, m_workerId, 4096);
         m_invocationRpc = std::make_unique<PluginInvocationRpc>(
             *m_tasks, m_workerId, 4096, std::function<bool(const std::string&, const std::string&)>{},
-            PluginInvocationRpc::PrepareChildStream{},
-            [this](const auto& task, const auto& plugin, brpc::Controller& controller) {
-                return m_rpc->ConnectInput(task, plugin, controller);
-            }
+            PluginInvocationRpc::PrepareChildStream{}
         );
         ASSERT_TRUE(m_plugins->Start());
         ASSERT_TRUE(m_tasks->Start());

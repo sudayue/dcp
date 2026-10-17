@@ -737,7 +737,7 @@ TEST_F(PlatformAppTest, ReadsDeploymentConfigurationAndUsesCodePolicies)
     EXPECT_EQ(options.controlEndpoint, "127.0.0.1:8721");
     EXPECT_EQ(options.maxLiveSessions, 64U);
     EXPECT_EQ(options.jobs.resultRetention, 1h);
-    EXPECT_EQ(options.dispatch.executor.maxInflight, 4U);
+    EXPECT_EQ(options.maxComputeTasks, 4U);
     EXPECT_EQ(options.projection.mode, "platform");
     {
         std::ofstream output(path);

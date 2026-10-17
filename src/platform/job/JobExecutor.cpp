@@ -5,10 +5,10 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <exception>
 #include <mutex>
-#include <optional>
 #include <utility>
 
 #include <bthread/bthread.h>
@@ -32,7 +32,7 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
     };
     using Outcome = TaskOutcome;
     using Complete = std::function<void(Outcome)>;
-    using StartTask = std::function<void(Complete)>;
+    using StartTask = JobExecutor::TaskStart;
     struct Task
     {
         StartTask start;
@@ -52,7 +52,9 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
         {
             // 闭包可能引用 JobService；清理完毕后才允许 Stop 宣布窗口排空。
             task = {};
-            owner->Finish();
+            if (counted) {
+                owner->Finish();
+            }
         }
         void Complete(Outcome result)
         {
@@ -73,6 +75,8 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
         std::mutex completionMutex;
         std::shared_ptr<Impl> owner;
         Task task;
+        bool counted = false;
+        bool cancelled = false;  ///< 由 owner->mutex 保护，尝试返回前不销毁 start 捕获。
     };
 
     explicit Impl(JobExecutorOptions executorOptions)
@@ -89,8 +93,7 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
         if (state == State::kRunning) {
             return true;
         }
-        if (state != State::kStopped || options.maxInflight == 0 || options.queueCapacity == 0 ||
-            options.queueMaxPayloadSize == 0) {
+        if (state != State::kStopped || options.queueCapacity == 0 || options.queueMaxPayloadSize == 0) {
             return false;
         }
         state = State::kStarting;
@@ -105,7 +108,7 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
     /** @brief 锁内合并通知；默认 ExecutionQueue 从不原地执行业务函数 */
     bool WakeLocked()
     {
-        if (state != State::kRunning || pumpScheduled || queue.empty() || inflight >= options.maxInflight) {
+        if (state != State::kRunning || pumpScheduled || queue.empty()) {
             return true;
         }
         if (bthread::execution_queue_execute(pump, 0, &bthread::TASK_OPTIONS_NORMAL) != 0) {
@@ -113,7 +116,22 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
             return false;
         }
         pumpScheduled = true;
+        scanRemaining = queue.size();
+        scanRevision = wakeRevision;
         return true;
+    }
+
+    void Wake()
+    {
+        bool scheduled = true;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            ++wakeRevision;
+            scheduled = WakeLocked();
+        }
+        if (!scheduled) {
+            Close(true);
+        }
     }
 
     bool TrySubmit(Task task)
@@ -121,21 +139,23 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
         if (!task.start || !task.complete || !task.cancel) {
             return false;
         }
+        auto pending = std::make_shared<Flight>(shared_from_this(), std::move(task));
         bool scheduled = true;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if (state != State::kRunning || queue.size() >= options.queueCapacity ||
-                task.payloadSize > options.queueMaxPayloadSize - queuedSize) {
+            const auto pendingCount = queue.size() + (attempting ? 1U : 0U);
+            if (state != State::kRunning || pendingCount >= options.queueCapacity ||
+                pending->task.payloadSize > options.queueMaxPayloadSize - queuedSize) {
                 return false;
             }
-            const auto bytes = task.payloadSize;
             try {
-                queue.push_back(std::move(task));
+                queue.push_back(pending);
             } catch (const std::exception& error) {
                 ERRLOG("Job 入队失败：%s", error.what());
                 return false;
             }
-            queuedSize += bytes;
+            queuedSize += pending->task.payloadSize;
+            ++wakeRevision;
             scheduled = WakeLocked();
         }
         if (!scheduled) {
@@ -149,29 +169,45 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
         if (jobId.empty()) {
             return false;
         }
-        std::optional<Task> cancelled;
+        std::shared_ptr<Flight> cancelled;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            const auto found =
-                std::find_if(queue.begin(), queue.end(), [&jobId](const Task& task) { return task.jobId == jobId; });
+            const auto found = std::find_if(queue.begin(), queue.end(), [&jobId](const auto& pending) {
+                return pending->task.jobId == jobId;
+            });
             if (found == queue.end()) {
+                if (attempting && attempting->task.jobId == jobId) {
+                    attempting->cancelled = true;
+                    return true;
+                }
                 return false;
             }
-            queuedSize -= found->payloadSize;
-            cancelled.emplace(std::move(*found));
+            cancelled = std::move(*found);
+            queuedSize -= cancelled->task.payloadSize;
             queue.erase(found);
         }
-        try {
-            cancelled->cancel();
-        } catch (...) {
-            ERRLOG("排队Job取消通知异常，输入仍会释放");
-        }
+        CancelPending(cancelled, false);
         return true;
+    }
+
+    static void CancelPending(const std::shared_ptr<Flight>& pending, bool failed)
+    {
+        try {
+            if (failed) {
+                pending->Complete(TaskOutcome::Failed(
+                    ExecutionCode::kInternal, "无法派发 Job", execution_contract::ExecutionFact::kNotStarted
+                ));
+            } else {
+                pending->task.cancel();
+            }
+        } catch (...) {
+            ERRLOG("Job 取消处理发生异常");
+        }
     }
 
     void Close(bool failed = false)
     {
-        std::deque<Task> cancelled;
+        std::deque<std::shared_ptr<Flight>> cancelled;
         {
             std::unique_lock<std::mutex> lock(mutex);
             condition.wait(lock, [this] { return state != State::kStarting && state != State::kClosing; });
@@ -180,20 +216,13 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
             }
             state = State::kClosing;
             cancelled.swap(queue);
-            queuedSize = 0;
-        }
-        for (auto& task : cancelled) {
-            try {
-                if (failed) {
-                    task.complete(TaskOutcome::Failed(
-                        ExecutionCode::kInternal, "无法派发 Job", execution_contract::ExecutionFact::kNotStarted
-                    ));
-                } else {
-                    task.cancel();
-                }
-            } catch (...) {
-                ERRLOG("Job 取消处理发生异常");
+            queuedSize = attempting ? attempting->task.payloadSize : 0;
+            if (attempting) {
+                attempting->cancelled = true;
             }
+        }
+        for (const auto& pending : cancelled) {
+            CancelPending(pending, failed);
         }
         cancelled.clear();
         std::lock_guard<std::mutex> lock(mutex);
@@ -219,9 +248,9 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
                 }
             }
             state = State::kDraining;
-            if (!condition.wait_for(lock, std::chrono::seconds(30), [this] { return inflight == 0; })) {
+            if (!condition.wait_for(lock, std::chrono::seconds(30), [this] { return inflight == 0 && !attempting; })) {
                 WARNLOG("JobExecutor 排空超过 30 秒，继续等待 %zu 个任务", inflight);
-                condition.wait(lock, [this] { return inflight == 0; });
+                condition.wait(lock, [this] { return inflight == 0 && !attempting; });
             }
         }
         bthread::execution_queue_stop(pump);
@@ -238,6 +267,7 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
         {
             std::lock_guard<std::mutex> lock(mutex);
             --inflight;
+            ++wakeRevision;
             scheduled = WakeLocked();
             condition.notify_all();
         }
@@ -248,25 +278,22 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
 
     void Pump()
     {
-        constexpr std::size_t MAX_BATCH_SIZE = 32;
-        for (std::size_t index = 0; index < MAX_BATCH_SIZE; ++index) {
+        constexpr std::size_t kMaxBatchSize = 32;
+        for (std::size_t index = 0; index < kMaxBatchSize; ++index) {
             std::shared_ptr<Flight> flight;
-            try {
+            {
                 std::lock_guard<std::mutex> lock(mutex);
-                if (state != State::kRunning || queue.empty() || inflight >= options.maxInflight) {
+                if (state != State::kRunning || queue.empty() || scanRemaining == 0) {
                     break;
                 }
-                flight = std::make_shared<Flight>(shared_from_this(), std::move(queue.front()));
-                queuedSize -= flight->task.payloadSize;
+                flight = std::move(queue.front());
                 queue.pop_front();
-                ++inflight;
-            } catch (const std::exception& error) {
-                ERRLOG("无法建立 Job 派发状态：%s", error.what());
-                Close(true);
-                break;
+                attempting = flight;
+                --scanRemaining;
             }
+            bool taken = true;
             try {
-                flight->task.start([flight](Outcome outcome) mutable { flight->Complete(std::move(outcome)); });
+                taken = flight->task.start([flight](Outcome outcome) { flight->Complete(std::move(outcome)); });
             } catch (const std::exception& error) {
                 flight->Complete(
                     TaskOutcome::Failed(ExecutionCode::kInternal, "启动 Job 异常：" + std::string(error.what()))
@@ -274,12 +301,48 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
             } catch (...) {
                 flight->Complete(TaskOutcome::Failed(ExecutionCode::kInternal, "启动 Job 发生未知异常"));
             }
+            bool cancelled = false;
+            bool queueFailed = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                attempting.reset();
+                if (taken) {
+                    queuedSize -= flight->task.payloadSize;
+                    ++inflight;
+                    flight->counted = true;
+                } else if (state != State::kRunning || flight->cancelled) {
+                    queuedSize -= flight->task.payloadSize;
+                    cancelled = true;
+                } else {
+                    try {
+                        queue.push_back(flight);
+                    } catch (...) {
+                        queuedSize -= flight->task.payloadSize;
+                        queueFailed = true;
+                    }
+                }
+                condition.notify_all();
+            }
+            if (cancelled || queueFailed) {
+                CancelPending(flight, queueFailed);
+            }
+            if (queueFailed) {
+                Close(true);
+                break;
+            }
         }
         bool scheduled = true;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            pumpScheduled = false;
-            scheduled = WakeLocked();
+            if (scanRevision != wakeRevision) {
+                scanRemaining = queue.size();
+                scanRevision = wakeRevision;
+            }
+            if (state == State::kRunning && !queue.empty() && scanRemaining != 0) {
+                scheduled = bthread::execution_queue_execute(pump, 0, &bthread::TASK_OPTIONS_NORMAL) == 0;
+            } else {
+                pumpScheduled = false;
+            }
         }
         if (!scheduled) {
             Close(true);
@@ -302,7 +365,11 @@ struct JobExecutor::Impl : std::enable_shared_from_this<Impl>
     mutable std::mutex mutex;
     std::condition_variable condition;
     State state = State::kStopped;
-    std::deque<Task> queue;
+    std::deque<std::shared_ptr<Flight>> queue;
+    std::shared_ptr<Flight> attempting;
+    std::uint64_t wakeRevision = 0;
+    std::uint64_t scanRevision = 0;
+    std::size_t scanRemaining = 0;
     std::size_t queuedSize = 0;
     std::size_t inflight = 0;
     bthread::ExecutionQueueId<int> pump{};
@@ -330,6 +397,10 @@ bool JobExecutor::TrySubmit(
     }
     return m_impl->TrySubmit({std::move(start), std::move(complete), std::move(cancel), payloadSize, std::move(jobId)});
 }
+void JobExecutor::Wake()
+{
+    m_impl->Wake();
+}
 bool JobExecutor::Cancel(const std::string& jobId)
 {
     return m_impl->Cancel(jobId);
@@ -345,7 +416,7 @@ void JobExecutor::Stop()
 std::size_t JobExecutor::QueuedTaskCount() const
 {
     std::lock_guard<std::mutex> lock(m_impl->mutex);
-    return m_impl->queue.size();
+    return m_impl->queue.size() + (m_impl->attempting ? 1U : 0U);
 }
 std::size_t JobExecutor::QueuedPayloadSize() const
 {
@@ -355,6 +426,6 @@ std::size_t JobExecutor::QueuedPayloadSize() const
 std::size_t JobExecutor::InflightTaskCount() const
 {
     std::lock_guard<std::mutex> lock(m_impl->mutex);
-    return m_impl->inflight;
+    return m_impl->inflight + (m_impl->attempting ? 1U : 0U);
 }
 }  // namespace dcp

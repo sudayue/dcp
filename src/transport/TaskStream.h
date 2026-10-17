@@ -102,13 +102,6 @@ public:
         brpc::Controller& controller, TaskStreamContract contract, payload::Payload input,
         TaskStreamSourceCallbacks callbacks
     );
-    /** @brief 接纳订阅方创建的流并拥有待发输入；RPC 握手完成后调用 Session::StartInput。
-     * 与 Create 共用完整结果校验和一次完成权，不保存 Controller 指针。
-     */
-    std::shared_ptr<Session> AcceptSource(
-        brpc::Controller& controller, TaskStreamContract contract, payload::Payload input,
-        TaskStreamSourceCallbacks callbacks
-    );
     /** @brief 拥有单次握手 RPC 的 Channel、Controller、消息及回调尾部；握手后才推送正文。 */
     std::shared_ptr<Session> Invoke(
         std::shared_ptr<brpc::Channel> channel, const google::protobuf::MethodDescriptor& method,
@@ -127,12 +120,8 @@ public:
     std::shared_ptr<Session> Accept(
         brpc::Controller& controller, TaskStreamContract contract, TaskStreamExecutorCallbacks callbacks
     );
-    /** @brief 为订阅领取创建接收流；只有完整校验后的输入才交付 execute。
-     * 调用方自行发起并拥有领取 RPC 的 Controller 和消息尾部；握手失败须调用 FailHandshake。
-     */
-    std::shared_ptr<Session> CreateReceiver(
-        brpc::Controller& controller, TaskStreamContract contract, TaskStreamExecutorCallbacks callbacks
-    );
+    /** @brief 拒绝握手时保留有界流身份，供对端先读取错误回复；不接纳正文或执行。 */
+    bool AcceptRejected(brpc::Controller& controller, std::chrono::steady_clock::time_point deadline);
     void Close();
     /** @brief 等待流回调和发送尾部；禁止在本对象的完成或接收回调内等待。 */
     bool WaitDrained(std::chrono::milliseconds timeout);
@@ -174,6 +163,8 @@ public:
     /** @brief 明确握手拒绝，保留其失败码与未启动证明。 */
     void RejectHandshake(TaskOutcome failure);
     void Cancel();
+    /** @brief 返回不延长会话寿命的取消端口。 */
+    std::function<void()> Cancellation() const;
     ~Session();
 
 private:
@@ -234,8 +225,6 @@ class TaskRelay::Session final
 public:
     /** @brief 将下游流绑定到单次握手 Controller；不发送正文，重复绑定失败。 */
     bool Bind(brpc::Controller& downstream);
-    /** @brief 接纳订阅方创建的下游流；只有 ConfirmHandshake 后才转发正文，重复绑定失败。 */
-    bool AcceptConsumer(brpc::Controller& downstream);
     /** @brief 握手期间追加交付观察者；各通知单独隔离异常，捕获保持到两端真实关闭。
      * 正文开放后拒绝追加，交付一次完成权仍由本会话维护。
      */
@@ -252,6 +241,8 @@ public:
     /** @brief 下游握手拒绝时保留其错误事实；没有执行重试。 */
     void Reject(TaskReport failure);
     void Cancel();
+    /** @brief 返回不延长会话寿命的取消端口，允许 RPC 返回后安全请求停止。 */
+    std::function<void()> Cancellation() const;
 
 private:
     friend class TaskRelay;

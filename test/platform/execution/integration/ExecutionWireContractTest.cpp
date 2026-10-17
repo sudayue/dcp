@@ -217,7 +217,7 @@ TEST(ExecutionWireContractTest, WrongEncodingCannotBecomeReportedSuccessOrChange
     EXPECT_FALSE(response.has_delivered());
 }
 
-TEST(ExecutionWireContractTest, PluginUsesSubscriptionAndNodeHasOnlyPublication)
+TEST(ExecutionWireContractTest, PluginAcceptsDirectTasksAndNodeOwnsAuthorization)
 {
     const auto* pluginService = execution::v12::ExecutionControlService::descriptor();
     const auto* nodeService = node::v12::NodeExecutionService::descriptor();
@@ -226,8 +226,10 @@ TEST(ExecutionWireContractTest, PluginUsesSubscriptionAndNodeHasOnlyPublication)
     EXPECT_EQ(nodeService->FindMethodByName("Execute"), nullptr);
     ASSERT_NE(nodeService->FindMethodByName("PublishTask"), nullptr);
     const auto* subscriber = task::v12::PluginTaskService::descriptor();
-    EXPECT_NE(subscriber->FindMethodByName("FetchTask"), nullptr);
-    EXPECT_NE(subscriber->FindMethodByName("FetchTaskStream"), nullptr);
+    EXPECT_EQ(subscriber->FindMethodByName("FetchTask"), nullptr);
+    EXPECT_EQ(subscriber->FindMethodByName("QueryTaskOffer"), nullptr);
+    EXPECT_EQ(subscriber->FindMethodByName("FetchTaskStream"), nullptr);
+    EXPECT_NE(task::v12::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"), nullptr);
     EXPECT_NE(subscriber->FindMethodByName("ClaimExecution"), nullptr);
     EXPECT_EQ(subscriber->FindMethodByName("AuthorizeExecution"), nullptr);
     EXPECT_NE(subscriber->FindMethodByName("ReportTaskResult"), nullptr);
@@ -269,12 +271,6 @@ TEST(ExecutionWireContractTest, RolesHaveSeparateServicesAndResponsesChooseExact
     confirmationResponse.mutable_error()->set_code(execution::v12::ExecutionError::NOT_DISPATCHED);
     EXPECT_EQ(confirmationResponse.result_case(), task::v12::BoundTaskResponse::kError);
     EXPECT_EQ(confirmationResponse.remaining_timeout(), 0U);
-
-    task::v12::FetchTaskResponse offer;
-    offer.set_no_task(true);
-    offer.mutable_task();
-    EXPECT_EQ(offer.result_case(), task::v12::FetchTaskResponse::kTask);
-    EXPECT_FALSE(offer.no_task());
 }
 TEST(ExecutionWireContractTest, RegistrationUsesInstanceAdvertisementAndRejectsLegacyWire)
 {

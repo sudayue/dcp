@@ -182,7 +182,8 @@ void PluginRuntime::ValidateMechanisms() const
             throw std::invalid_argument("已启用操作缺少对应执行器");
         }
     }
-    if (m_advertisement.capabilities.maxLiveSessions > m_options.admission->MaxSessions() ||
+    if (m_advertisement.capabilities.maxRunning != m_options.activity->Capacity() ||
+        m_advertisement.capabilities.maxLiveSessions > m_options.admission->MaxSessions() ||
         m_options.activity->Capacity() > m_advertisement.definition.limits.maxRunning ||
         (m_compute && !m_compute->SharesState(*m_options.admission, *m_options.activity, *m_options.shutdown)) ||
         (m_workflow && (!m_workflow->SharesState(*m_options.admission, *m_options.activity, *m_options.shutdown) ||

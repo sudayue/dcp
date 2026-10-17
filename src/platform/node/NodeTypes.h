@@ -47,6 +47,7 @@ struct NodeProbeResult
     std::string instanceId;
     std::uint32_t capacity = 0;
     std::string message;
+    std::uint32_t computeCapacity = 4;
 };
 
 /** @brief 由 endpoint 和不可复用 instanceId 共同标识的 Worker 会话 */
@@ -90,7 +91,8 @@ struct NodeDispatchTarget
 enum class ReserveFailure
 {
     kNotFound,
-    kUnavailable,
+    kUnavailable,  ///< 计算槽暂满，未建立执行可等待。
+    kCapacity,     ///< 会话等硬接纳额度已满，子任务不可盲等。
 };
 
 /** @brief Worker 登记结果，实例替换时返回旧会话 */

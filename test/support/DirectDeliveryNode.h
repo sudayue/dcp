@@ -1,6 +1,6 @@
-/** @brief 测试的有限订阅来源；使用正式TaskStream，保留可注入的确认及编码错误。 */
-#ifndef DCP_TEST_SUPPORT_SUBSCRIPTION_NODE_H
-#define DCP_TEST_SUPPORT_SUBSCRIPTION_NODE_H
+/** @brief 测试的有限直接交付来源；使用正式TaskStream，保留可注入的确认及编码错误。 */
+#ifndef DCP_TEST_SUPPORT_DIRECT_DELIVERY_NODE_H
+#define DCP_TEST_SUPPORT_DIRECT_DELIVERY_NODE_H
 
 #include <algorithm>
 #include <atomic>
@@ -13,8 +13,10 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <utility>
 
+#include <brpc/channel.h>
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
 #include <brpc/server.h>
@@ -33,13 +35,13 @@ namespace dcp::test {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 using execution_contract::ExecutionCode;
-class SubscriptionNode final : public task::v12::PluginTaskService,
-                               public node::v12::PluginRegistrationService,
-                               public execution::v12::ExecutionReportService,
-                               public workflow::v12::WorkflowService
+class DirectDeliveryNode final : public task::v12::PluginTaskService,
+                                 public node::v12::PluginRegistrationService,
+                                 public execution::v12::ExecutionReportService,
+                                 public workflow::v12::WorkflowService
 {
 public:
-    explicit SubscriptionNode(std::shared_ptr<TaskStream> streams, std::string nodeId = GenerateUuidV4())
+    explicit DirectDeliveryNode(std::shared_ptr<TaskStream> streams, std::string nodeId = GenerateUuidV4())
         : streams(std::move(streams))
     {
         instanceId = std::move(nodeId);
@@ -53,10 +55,10 @@ public:
             server.AddService(static_cast<workflow::v12::WorkflowService*>(this), brpc::SERVER_DOESNT_OWN_SERVICE) !=
                 0 ||
             server.Start("127.0.0.1:0", nullptr) != 0) {
-            throw std::runtime_error("测试订阅节点启动失败");
+            throw std::runtime_error("测试直接交付节点启动失败");
         }
     }
-    ~SubscriptionNode() override
+    ~DirectDeliveryNode() override
     {
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -67,32 +69,44 @@ public:
         server.Join();
     }
     std::string Endpoint() const { return "127.0.0.1:" + std::to_string(server.listen_address().port); }
+    void SetPluginEndpoint(std::string endpoint)
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            pluginEndpoint = std::move(endpoint);
+        }
+        DeliverPending();
+    }
     void Publish(execution_contract::ExecutionAssignment value, std::string body)
     {
-        std::lock_guard<std::mutex> lock(mutex);
-        metadata = std::move(value);
-        taskDeadline = Clock::now() + taskTimeout;
-        bytes = std::move(body);
-        offered = false;
-        published = true;
-        received = false;
-        deliveryCancelled = false;
-        receivedReport.reset();
-        confirmedReport.reset();
-        reported = false;
-        authorized = false;
-        connected = false;
-        offerFetchId.clear();
-        changed.notify_all();
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            metadata = std::move(value);
+            taskDeadline = Clock::now() + taskTimeout;
+            bytes = std::move(body);
+            published = true;
+            received = false;
+            deliveryCancelled = false;
+            receivedReport.reset();
+            confirmedReport.reset();
+            reported = false;
+            authorized = false;
+            connected = false;
+        }
+        DeliverPending();
     }
     void RegisterPlugin(
-        google::protobuf::RpcController*, const common::v12::PluginInstanceAdvertisement*,
+        google::protobuf::RpcController*, const common::v12::PluginInstanceAdvertisement* request,
         common::v12::RegisterPluginResponse* response, google::protobuf::Closure* done
     ) override
     {
         brpc::ClosureGuard guard(done);
-
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            pluginEndpoints[request->instance_id()] = request->endpoint();
+        }
         response->set_success(true);
+        DeliverPending();
     }
     void PluginHeartbeat(
         google::protobuf::RpcController*, const common::v12::PluginHeartbeatRequest*,
@@ -124,96 +138,42 @@ public:
     bool Wait(std::function<bool()> ready)
     {
         std::unique_lock<std::mutex> lock(mutex);
-        return changed.wait_for(lock, 3s, std::move(ready));
+        const auto deadline = Clock::now() + 3s;
+        while (!ready()) {
+            if (Clock::now() >= deadline) {
+                return false;
+            }
+            changed.wait_until(lock, std::min(deadline, Clock::now() + 10ms));
+        }
+        return true;
     }
     std::optional<TaskReport> ConfirmedReport()
     {
         std::lock_guard<std::mutex> lock(mutex);
         return confirmedReport;
     }
-    void FetchTask(
-        google::protobuf::RpcController* controller, const task::v12::FetchTaskRequest* request,
-        task::v12::FetchTaskResponse* response, google::protobuf::Closure* done
-    ) override
+    void DeliverPending()
     {
-        brpc::ClosureGuard guard(done);
-        ++fetches;
-
-        response->set_node_instance_id(instanceId);
-        response->set_no_task(true);
-        std::unique_lock<std::mutex> lock(mutex);
-        waitingInstance = request->plugin_instance_id();
-        waitingFetchId = request->fetch_id();
-        changed.notify_all();
-        const auto ready = [&] {
-            return published && !offered && request->plugin_instance_id() == metadata.binding.pluginInstanceId;
-        };
-        const auto deadline =
-            Clock::now() + std::chrono::milliseconds(std::min<std::uint32_t>(30000, request->wait_timeout()));
-        while (!stopping && !ready() && !controller->IsCanceled() && Clock::now() < deadline) {
-            changed.wait_until(lock, std::min(deadline, Clock::now() + 20ms));
-        }
-        waitingInstance.clear();
-        waitingFetchId.clear();
-        if (ready() && !stopping && !controller->IsCanceled()) {
-            offered = true;
-            offerFetchId = request->fetch_id();
-            WriteOffer(*response);
-            if (dropFirstFetch && !fetchResponseDropped) {
-                fetchResponseDropped = true;
-                controller->SetFailed("模拟领取响应丢失");
-            }
-        }
-    }
-    void QueryTaskOffer(
-        google::protobuf::RpcController*, const task::v12::QueryTaskOfferRequest* request,
-        task::v12::FetchTaskResponse* response, google::protobuf::Closure* done
-    ) override
-    {
-        brpc::ClosureGuard guard(done);
-        ++offerQueries;
-
-        response->set_node_instance_id(instanceId);
-        response->set_no_task(true);
-        std::lock_guard<std::mutex> lock(mutex);
-        if (stopping || request->fetch_id().empty() ||
-            (!request->expected_node_instance_id().empty() && request->expected_node_instance_id() != instanceId)) {
-            return;
-        }
-        if (offered && !connected && request->plugin_instance_id() == metadata.binding.pluginInstanceId &&
-            request->fetch_id() == offerFetchId) {
-            WriteOffer(*response);
-        } else {
-            if (request->plugin_instance_id() == waitingInstance && request->fetch_id() == waitingFetchId) {
-                response->set_fetch_pending(true);
-            }
-        }
-        changed.notify_all();
-    }
-    void FetchTaskStream(
-        google::protobuf::RpcController* raw, const task::v12::TaskReference* request,
-        task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
-    ) override
-    {
-        brpc::ClosureGuard guard(done);
-        ++connections;
+        std::string endpoint;
+        std::string body;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if (!offered || connected || request->task_id() != metadata.binding.taskId) {
+            const auto registered = pluginEndpoints.find(metadata.binding.pluginInstanceId);
+            endpoint = registered == pluginEndpoints.end() ? pluginEndpoint : registered->second;
+            if (!published || connected || endpoint.empty() || stopping) {
                 return;
             }
             connected = true;
+            body = std::move(bytes);
+            ++connections;
         }
-        EXPECT_EQ(request->plugin_instance_id(), metadata.binding.pluginInstanceId);
-        EXPECT_EQ(request->expected_node_instance_id(), instanceId);
-
         TaskStreamContract contract;
         contract.request.requestId = metadata.requestId;
         contract.selection = metadata.selection;
         contract.inputEncoding = PayloadEncoding::kProtobuf;
         contract.outputEncoding = PayloadEncoding::kProtobuf;
         contract.pluginInstanceId = metadata.binding.pluginInstanceId;
-        contract.request.inputSize = bytes.size();
+        contract.request.inputSize = body.size();
         contract.request.maxInputSize = 4 * payload::kChunkBytes;
         contract.request.maxResultSize = metadata.maxResultSize;
         contract.request.deadline = taskDeadline;
@@ -241,19 +201,26 @@ public:
             }
             completed->set_value(std::move(outcome));
         };
-        auto session = streams->AcceptSource(
-            *static_cast<brpc::Controller*>(raw), std::move(contract), payload::Payload(std::move(bytes)),
-            std::move(callbacks)
+        auto channel = std::make_shared<brpc::Channel>();
+        brpc::ChannelOptions options;
+        options.max_retry = 0;
+        options.timeout_ms = 3000;
+        if (channel->Init(endpoint.c_str(), &options) != 0) {
+            callbacks.complete(TaskOutcome::Failed(ExecutionCode::kUnavailable, "测试直接交付通道失败"));
+            return;
+        }
+        task::v12::TaskAssignment request;
+        protocol::v12::WriteAssignment(metadata, taskDeadline, &request);
+        if (invalidAssignment) {
+            request.set_max_result_size(0);
+        }
+        if (wrongPluginInstance) {
+            request.mutable_binding()->set_plugin_instance_id(GenerateUuidV4());
+        }
+        streams->Invoke(
+            std::move(channel), *task::v12::PluginExecutionService::descriptor()->FindMethodByName("ExecuteTask"),
+            std::move(request), std::move(contract), payload::Payload(std::move(body)), std::move(callbacks)
         );
-        if (session) {
-            response->set_remaining_timeout(RemainingTimeout());
-        } else {
-            response->mutable_error()->set_code(execution::v12::ExecutionError::UNAVAILABLE);
-        }
-        guard.release()->Run();
-        if (session) {
-            session->StartInput();
-        }
     }
     void ClaimExecution(
         google::protobuf::RpcController* controller, const task::v12::TaskReference* request,
@@ -361,12 +328,10 @@ public:
     }
     std::string instanceId = GenerateUuidV4();
     std::shared_ptr<std::promise<TaskOutcome>> result = std::make_shared<std::promise<TaskOutcome>>();
-    std::atomic<int> fetches{0};
     std::atomic<int> connections{0};
     std::atomic<int> authorizations{0};
     std::atomic<int> reports{0};
     std::atomic<int> queries{0};
-    std::atomic<int> offerQueries{0};
     std::atomic<int> mismatchedReports{0};
     std::function<void(const TaskReport&)> beforeResultAcknowledgement;
     bool invalidAssignment = false;
@@ -375,7 +340,6 @@ public:
     bool denyAuthorization = false;
     bool dropFirstReport = false;
     bool applyDroppedReport = false;
-    bool dropFirstFetch = false;
     bool dropFirstAuthorization = false;
     std::atomic<bool> rejectReports{false};
     std::atomic<bool> queryError{false};
@@ -398,16 +362,6 @@ private:
         return failure.code == repeated.code && failure.fact == repeated.fact &&
                failure.diagnostics == repeated.diagnostics && failure.externalCode == repeated.externalCode;
     }
-    void WriteOffer(task::v12::FetchTaskResponse& response) const
-    {
-        protocol::v12::WriteAssignment(metadata, taskDeadline, response.mutable_task());
-        if (invalidAssignment) {
-            response.mutable_task()->set_max_result_size(0);
-        }
-        if (wrongPluginInstance) {
-            response.mutable_task()->mutable_binding()->set_plugin_instance_id(GenerateUuidV4());
-        }
-    }
     std::uint64_t RemainingTimeout() const
     {
         const auto remaining =
@@ -422,7 +376,6 @@ private:
     execution_contract::ExecutionAssignment metadata;
     std::string bytes;
     bool published = false;
-    bool offered = false;
     bool received = false;
     bool deliveryCancelled = false;
     bool reported = false;
@@ -431,11 +384,9 @@ private:
     bool authorized = false;
     std::optional<TaskReport> receivedReport;
     std::optional<TaskReport> confirmedReport;
-    bool fetchResponseDropped = false;
     bool authorizationResponseDropped = false;
-    std::string offerFetchId;
-    std::string waitingInstance;
-    std::string waitingFetchId;
+    std::string pluginEndpoint;
+    std::unordered_map<std::string, std::string> pluginEndpoints;
 };
 
 }  // namespace dcp::test

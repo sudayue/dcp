@@ -43,6 +43,7 @@ NodePluginReport MakeReport(
     report.session = {endpoint, instanceId};
     auto descriptor = test::TestDescriptor("test.model." + std::to_string(pluginId));
     descriptor.displayName = name;
+    descriptor.limits.maxRunning = 4;
     report.instances.push_back(test::AdvertisePlugin(std::move(descriptor), instanceId));
     return report;
 }
@@ -140,7 +141,7 @@ TEST_F(NodeServiceTest, PluginReportDrivesReservationAndCapacity)
     EXPECT_EQ("worker-a", std::get<NodeReservation>(first).Target().endpoint);
     const auto full = service.ReserveNode(Route("model/7"), 1, 1);
     ASSERT_TRUE(std::holds_alternative<ReserveFailure>(full));
-    EXPECT_EQ(ReserveFailure::kUnavailable, std::get<ReserveFailure>(full));
+    EXPECT_EQ(ReserveFailure::kCapacity, std::get<ReserveFailure>(full));
     first = ReserveFailure::kUnavailable;
     EXPECT_TRUE(std::holds_alternative<NodeReservation>(service.ReserveNode(Route("model/7"), 1, 1)));
 }
@@ -204,7 +205,7 @@ TEST_F(NodeServiceTest, OldReservationReleasesOnlyItsOwnSlot)
     oldReservation = ReserveFailure::kUnavailable;
     const auto overflow = service.ReserveNode(Route("model/7"), 1, 1);
     ASSERT_TRUE(std::holds_alternative<ReserveFailure>(overflow));
-    EXPECT_EQ(ReserveFailure::kUnavailable, std::get<ReserveFailure>(overflow));
+    EXPECT_EQ(ReserveFailure::kCapacity, std::get<ReserveFailure>(overflow));
 }
 
 TEST_F(NodeServiceTest, ReservationDistinguishesMissingRoute)
@@ -541,6 +542,51 @@ TEST_F(NodeServiceTest, ProjectionRetriesLatestFullSnapshotWithoutAnotherReport)
     EXPECT_STREQ(reinterpret_cast<const char*>(sqlite3_column_text(query, 0)), "test.model.8");
     sqlite3_finalize(query);
     sqlite3_close(external);
+}
+
+TEST_F(NodeServiceTest, CapacityNotificationsRunOutsideDirectoryLockAndCanBeDisconnected)
+{
+    NodeService service;
+    std::atomic<int> notifications{0};
+    service.SetCapacityChanged([&] {
+        EXPECT_EQ(service.NodeCount(), 1U);
+        ++notifications;
+    });
+    ASSERT_TRUE(service.RegisterNode("worker-a", "instance-a", 64, 1).accepted);
+    ASSERT_TRUE(service.ApplyReleaseReport(MakeReport("worker-a", "instance-a")).accepted);
+    const auto before = notifications.load();
+    auto reservation = service.ReserveNode(Route("model/7"), 1, 1);
+    ASSERT_TRUE(std::holds_alternative<NodeReservation>(reservation));
+    EXPECT_EQ(notifications.load(), before);
+    EXPECT_EQ(std::get<ReserveFailure>(service.ReserveNode(Route("model/7"), 1, 1)), ReserveFailure::kUnavailable);
+    reservation = ReserveFailure::kUnavailable;
+    EXPECT_EQ(notifications.load(), before + 1);
+    auto next = service.ReserveNode(Route("model/7"), 1, 1);
+    ASSERT_TRUE(std::holds_alternative<NodeReservation>(next));
+    service.SetCapacityChanged({});
+    next = ReserveFailure::kUnavailable;
+    EXPECT_EQ(notifications.load(), before + 1);
+}
+
+TEST_F(NodeServiceTest, OldReservationReleaseNotifiesWithoutFreeingNewInstanceSlot)
+{
+    NodeService service;
+    ASSERT_TRUE(service.RegisterNode("worker-a", "old", 1, 1).accepted);
+    ASSERT_TRUE(service.ApplyReleaseReport(MakeReport("worker-a", "old")).accepted);
+    auto old = service.ReserveNode(Route("model/7"), 1, 1);
+    ASSERT_TRUE(std::holds_alternative<NodeReservation>(old));
+    ASSERT_TRUE(service.RegisterNode("worker-a", "new", 1, 1).accepted);
+    ASSERT_TRUE(service.ApplyReleaseReport(MakeReport("worker-a", "new")).accepted);
+    auto current = service.ReserveNode(Route("model/7"), 1, 1);
+    ASSERT_TRUE(std::holds_alternative<NodeReservation>(current));
+    std::atomic<int> notifications{0};
+    service.SetCapacityChanged([&] { ++notifications; });
+    old = ReserveFailure::kUnavailable;
+    EXPECT_EQ(notifications.load(), 1);
+    EXPECT_EQ(std::get<ReserveFailure>(service.ReserveNode(Route("model/7"), 1, 1)), ReserveFailure::kCapacity);
+    current = ReserveFailure::kUnavailable;
+    EXPECT_EQ(notifications.load(), 2);
+    service.SetCapacityChanged({});
 }
 
 }  // namespace

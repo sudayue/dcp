@@ -163,12 +163,19 @@ public:
                 );
             }
         }
+        // StopPending 产生的兄弟取消不能掩盖最初触发失败的业务原因。
+        std::optional<ExecutionCode> failureCode;
+        for (const auto& result : results) {
+            if (!result.IsSucceeded() && (!failureCode || *failureCode == ExecutionCode::kCancelled)) {
+                failureCode = result.Code();
+            }
+        }
+        if (failureCode) {
+            return dcp::plugin::ExecutorOutcome::Failed(*failureCode, "集合子调用失败：" + failures.dump());
+        }
         int sum = 0;
         Json children = Json::array();
         for (const auto& result : results) {
-            if (!result.IsSucceeded()) {
-                return dcp::plugin::ExecutorOutcome::Failed(result.Code(), "集合子调用失败：" + failures.dump());
-            }
             auto child = Json::parse(std::get<ExecutionSuccess>(result.value).resultData);
             sum += child.at("value").get<int>();
             const auto& actualReceipt = std::get<ExecutionSuccess>(result.value).receipt;
@@ -255,8 +262,8 @@ int VerifyRejection(const dcp::YamlReader& reader)
     dcp::task::v12::BoundTaskResponse response;
     brpc::Controller execution;
     execution.set_max_retry(0);
-    dcp::task::v12::PluginTaskService_Stub subscriber(&channel);
-    subscriber.ClaimExecution(&execution, &request, &response, nullptr);
+    dcp::task::v12::PluginTaskService_Stub taskControl(&channel);
+    taskControl.ClaimExecution(&execution, &request, &response, nullptr);
     const bool pluginRejected = !execution.Failed() && response.has_error();
     if (duplicate) {
         std::cout

@@ -28,34 +28,17 @@ bool PluginInvocationRpc::RegisterServices(brpc::Server& server, bool registerSh
 
 namespace {
 using execution_contract::ExecutionCode;
-bool WriteOffer(
-    const NodeExecutionService::Task& task, const std::string&, const std::string&,
-    task::v12::FetchTaskResponse& response
-)
-{
-    auto metadata = task.Metadata();
-    const auto remaining =
-        std::chrono::duration_cast<std::chrono::milliseconds>(task.Deadline() - std::chrono::steady_clock::now())
-            .count();
-    if (remaining <= 0) {
-        return false;
-    }
-    protocol::v12::WriteAssignment(metadata, task.Deadline(), response.mutable_task());
-    return true;
-}
 }  // namespace
 
 PluginInvocationRpc::PluginInvocationRpc(
     NodeExecutionService& tasks, std::string nodeInstanceId, std::size_t maxInputSize,
-    std::function<bool(const std::string&, const std::string&)> cancelChild, PrepareChildStream prepareChildStream,
-    InputConnector connectInput
+    std::function<bool(const std::string&, const std::string&)> cancelChild, PrepareChildStream prepareChildStream
 )
     : m_tasks(tasks)
     , m_nodeInstanceId(std::move(nodeInstanceId))
     , m_cancelChild(std::move(cancelChild))
     , m_maxInputSize(maxInputSize)
     , m_prepareChildStream(std::move(prepareChildStream))
-    , m_connectInput(std::move(connectInput))
 {
 }
 
@@ -214,103 +197,6 @@ void PluginInvocationRpc::ClaimExecution(
     response->set_remaining_timeout(static_cast<std::uint64_t>(remaining));
 }
 
-void PluginInvocationRpc::FetchTask(
-    google::protobuf::RpcController* controller, const task::v12::FetchTaskRequest* request,
-    task::v12::FetchTaskResponse* response, google::protobuf::Closure* done
-)
-{
-    brpc::ClosureGuard completion(done);
-
-    response->set_node_instance_id(m_nodeInstanceId);
-    const auto fail = [&](execution_contract::ExecutionOutcome failure) {
-        protocol::v12::WriteExecutionError(
-            std::get<execution_contract::ExecutionFailure>(failure.value), std::move(failure.message),
-            response->mutable_error()
-        );
-    };
-    if (!request || !IsValidUuid(request->plugin_instance_id()) || !IsValidUuid(request->fetch_id()) ||
-        request->wait_timeout() == 0 || request->wait_timeout() > 30000 ||
-        (!request->expected_node_instance_id().empty() && request->expected_node_instance_id() != m_nodeInstanceId)) {
-        fail(execution_contract::ExecutionOutcome::Rejected(
-            ExecutionCode::kInvalidArgument, "领取版本、实例或等待期限无效"
-        ));
-        return;
-    }
-    auto fetched = m_tasks.FetchTask(
-        {request->plugin_endpoint(), request->plugin_instance_id()},
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(request->wait_timeout()),
-        [controller] { return controller && controller->IsCanceled(); }, request->fetch_id()
-    );
-    if (auto* failure = std::get_if<execution_contract::ExecutionOutcome>(&fetched)) {
-        if (failure->Code() != ExecutionCode::kTimeout) {
-            fail(std::move(*failure));
-        } else {
-            response->set_no_task(true);
-        }
-        return;
-    }
-    const auto& task = std::get<std::shared_ptr<NodeExecutionService::Task>>(fetched);
-    if (!WriteOffer(*task, m_nodeInstanceId, request->plugin_instance_id(), *response)) {
-        m_tasks.CancelExecution(task->Metadata().binding.taskId, ExecutionCode::kTimeout);
-        fail(execution_contract::ExecutionOutcome::Rejected(ExecutionCode::kTimeout, "领取时任务期限已到"));
-        return;
-    }
-}
-
-void PluginInvocationRpc::QueryTaskOffer(
-    google::protobuf::RpcController*, const task::v12::QueryTaskOfferRequest* request,
-    task::v12::FetchTaskResponse* response, google::protobuf::Closure* done
-)
-{
-    brpc::ClosureGuard completion(done);
-
-    response->set_node_instance_id(m_nodeInstanceId);
-    if (!request || !IsValidUuid(request->fetch_id()) || !IsValidUuid(request->plugin_instance_id()) ||
-        (!request->expected_node_instance_id().empty() && request->expected_node_instance_id() != m_nodeInstanceId)) {
-        response->mutable_error()->set_code(execution::v12::ExecutionError::INSTANCE_MISMATCH);
-        response->mutable_error()->set_message("领取查询的关联或节点代次失配");
-        return;
-    }
-    const node_execution::RuntimeToken plugin{request->plugin_endpoint(), request->plugin_instance_id()};
-    bool fetchPending = false;
-    auto task = m_tasks.QueryTaskOffer(plugin, request->fetch_id(), &fetchPending);
-    if (task) {
-        WriteOffer(**task, m_nodeInstanceId, request->plugin_instance_id(), *response);
-    } else {
-        if (fetchPending) {
-            response->set_fetch_pending(true);
-        } else {
-            response->set_no_task(true);
-        }
-    }
-}
-
-void PluginInvocationRpc::FetchTaskStream(
-    google::protobuf::RpcController* controller, const task::v12::TaskReference* request,
-    task::v12::BoundTaskResponse* response, google::protobuf::Closure* done
-)
-{
-    brpc::ClosureGuard completion(done);
-    auto* transport = dynamic_cast<brpc::Controller*>(controller);
-    if (!transport || !request || request->expected_node_instance_id() != m_nodeInstanceId ||
-        !IsValidUuid(request->task_id()) || !IsValidUuid(request->plugin_instance_id()) || !m_connectInput) {
-        controller->SetFailed("输入连接的任务引用或节点代次非法");
-        return;
-    }
-    const auto deadline = m_connectInput(request->task_id(), request->plugin_instance_id(), *transport);
-    if (!deadline) {
-        controller->SetFailed("输入连接已消费、实例失配或任务已关闭");
-        return;
-    }
-    const auto remaining =
-        std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - std::chrono::steady_clock::now()).count();
-    if (remaining <= 0) {
-        controller->SetFailed("输入连接期间任务期限已到");
-        return;
-    }
-    response->set_remaining_timeout(static_cast<std::uint64_t>(remaining));
-}
-
 void PluginInvocationRpc::ReportTaskResult(
     google::protobuf::RpcController*, const task::v12::ReportTaskResultRequest* request,
     execution::v12::ExecutionControlResponse* response, google::protobuf::Closure* done
@@ -376,16 +262,7 @@ void PluginInvocationRpc::QueryTaskDelivery(
         case State::kPrepared:
             response->set_state(task::v12::NOT_AUTHORIZED);
             break;
-        case State::kQueued:
-            response->set_state(task::v12::NOT_AUTHORIZED);
-            break;
-        case State::kOffered:
-            response->set_state(task::v12::NOT_AUTHORIZED);
-            break;
         case State::kReceiving:
-            response->set_state(task::v12::NOT_AUTHORIZED);
-            break;
-        case State::kInputReady:
             response->set_state(task::v12::NOT_AUTHORIZED);
             break;
         case State::kAuthorized:

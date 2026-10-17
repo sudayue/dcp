@@ -21,8 +21,8 @@
 #include "plugins/framework/execution/ExecutionTracker.h"
 #include "plugins/framework/execution/PluginRuntime.h"
 #include "plugins/framework/execution/PluginRuntimeRpc.h"
+#include "plugins/framework/execution/PluginTaskDelivery.h"
 #include "plugins/framework/execution/PluginTaskRpcBinding.h"
-#include "plugins/framework/execution/PluginTaskSubscription.h"
 #include "plugins/framework/execution/WorkflowRuntime.h"
 #include "plugins/framework/registration/PluginRegistrationClient.h"
 #include "plugins/framework/registration/RegistrationSession.h"
@@ -88,6 +88,7 @@ bool PluginHostGeneration::Start(std::string& error)
     status.instanceId = GenerateUuidV4();
     status.instanceName = m_options.instanceName.empty() ? status.descriptor.release.pluginId : m_options.instanceName;
     const auto limits = ConfigureLimits(status.descriptor, m_options);
+    status.policy.maxRunning = limits.maxRunning;
     const bool hasWorkflow = loaded->workflow != nullptr;
     if (limits.maxRunning > std::numeric_limits<std::size_t>::max() - limits.maxQueued) {
         throw std::invalid_argument("运行数与排队数之和超出实例支持范围");
@@ -220,20 +221,18 @@ bool PluginHostGeneration::Start(std::string& error)
     // 只有 Runtime 已接管执行器才保留借用回调；此前装配失败由局部 RAII 回收未运行的资源。
     m_drainOwnedResources = std::move(loaded->drainOwnedResources);
     if (!m_options.platformEndpoint.empty()) {
-        PluginTaskSubscriptionOptions subscription;
-        subscription.platformEndpoint = m_options.platformEndpoint;
-        subscription.pluginEndpoint = m_options.advertiseEndpoint;
-        subscription.instanceId = status.instanceId;
-        subscription.maxLiveSessions = status.policy.maxLiveSessions;
-        subscription.rpcTimeout = m_options.registrationTimeout;
-        subscription.retryBackoff = m_options.registrationRetryBackoff;
-        subscription.shutdown = m_shutdown;
-        subscription.registered = [this] { return m_registration && m_registration->IsRegistered(); };
-        m_subscription = std::make_unique<PluginTaskSubscription>(*m_runtime, m_streams, std::move(subscription));
+        PluginTaskDeliveryOptions delivery;
+        delivery.platformEndpoint = m_options.platformEndpoint;
+        delivery.instanceId = status.instanceId;
+        delivery.maxLiveSessions = status.policy.maxLiveSessions;
+        delivery.rpcTimeout = m_options.registrationTimeout;
+        delivery.retryBackoff = m_options.registrationRetryBackoff;
+        delivery.shutdown = m_shutdown;
+        m_delivery = std::make_unique<PluginTaskDelivery>(*m_runtime, m_streams, std::move(delivery));
     }
-    m_rpc = std::make_unique<PluginRuntimeRpc>(*m_runtime);
+    m_rpc = std::make_unique<PluginRuntimeRpc>(*m_runtime, m_delivery.get());
     m_server = std::make_unique<brpc::Server>();
-    if (m_server->AddService(m_rpc.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+    if (!m_rpc->RegisterServices(*m_server)) {
         error = "向插件 Server 添加 v12 执行控制服务失败";
         return false;
     }
@@ -245,6 +244,11 @@ bool PluginHostGeneration::Start(std::string& error)
         return false;
     }
     m_serverStarted = true;
+    // 节点在登记 RPC 返回前即可派发任务；公布实例能力之前必须准备好接收及结果确认端。
+    if (m_delivery && !m_delivery->Start()) {
+        error = "插件结果确认线程启动失败";
+        return false;
+    }
     if (!m_options.platformEndpoint.empty()) {
         auto transport = PreparePluginRegistration(
             {m_options.platformEndpoint, static_cast<int>(m_options.registrationTimeout.count())},
@@ -256,10 +260,6 @@ bool PluginHostGeneration::Start(std::string& error)
         m_registration = std::make_unique<RegistrationSession>(registration, std::move(transport));
         if (!m_registration->Start()) {
             error = "插件注册维护线程启动失败";
-            return false;
-        }
-        if (!m_subscription->Start()) {
-            error = "插件订阅维护线程启动失败";
             return false;
         }
     }
@@ -281,8 +281,8 @@ bool PluginHostGeneration::WaitForReady(
 
 bool PluginHostGeneration::Drain()
 {
-    if (m_subscription) {
-        m_subscription->CloseFetch();
+    if (m_delivery) {
+        m_delivery->CloseAdmission();
     }
     if (m_runtime) {
         m_runtime->RequestStop();
@@ -302,7 +302,7 @@ bool PluginHostGeneration::Drain()
     };
     bool clean = !m_streams || m_streams->WaitDrained(remaining());
     clean = (!m_runtime || m_runtime->WaitStopped()) && clean;
-    clean = (!m_subscription || m_subscription->WaitDrained(remaining())) && clean;
+    clean = (!m_delivery || m_delivery->WaitDrained(remaining())) && clean;
     if (m_subtasks) {
         if (clean) {
             m_subtasks->Close();

@@ -90,6 +90,7 @@ struct PluginCapabilities
 {
     std::vector<PluginOperationCapability> enabledOperations;
     std::size_t maxLiveSessions = 64;
+    std::size_t maxRunning = 1;  ///< 实例实际配置的计算活动容量，不是逻辑会话数。
 };
 
 /** @brief 申请某个逻辑插件的操作，版本尚由平台冻结表选择。 */

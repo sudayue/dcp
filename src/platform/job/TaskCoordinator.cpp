@@ -123,13 +123,6 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
                 }
             }
             bool ExecutionExited() const { return m_executionExited; }
-            bool HasReturningComputeCredit() const
-            {
-                return m_computeCredit &&
-                       (m_executionExited || m_observedPhase == execution_contract::ExecutionPhase::kReturned ||
-                        m_observedPhase == execution_contract::ExecutionPhase::kDrained);
-            }
-
             std::optional<execution_contract::ExecutionPhase> ObservedPhase() const { return m_observedPhase; }
             std::optional<ExecutionCode> StopReason() const { return m_stopReason; }
             const std::optional<execution_contract::ExecutionProgress>& Progress() const { return m_progress; }
@@ -217,8 +210,7 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
         , dependencies(std::move(policies))
         , options(limits)
     {
-        if (!IsValidUuid(controlInstanceId) || !execution || options.maxRootTrees == 0 || options.maxTaskRecords == 0 ||
-            options.maxComputeInvocations == 0) {
+        if (!IsValidUuid(controlInstanceId) || !execution || options.maxRootTrees == 0 || options.maxTaskRecords == 0) {
             throw std::invalid_argument("任务控制实例、派发端口或容量无效");
         }
         // 最近退出确认窗口上限复用任务记录容量，独立于活动树信用；不是无限历史。
@@ -305,6 +297,7 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
     std::vector<std::string> retiredExitOrder;
     std::size_t nextRetiredExit = 0;
     std::size_t taskRecords = 0;
+    std::size_t preparingChildren = 0;
     std::size_t computeInvocations = 0;
     ExecutionCancelPort cancel;
     bool closed = false;
@@ -536,8 +529,8 @@ std::optional<ExecutionOutcome> TaskCoordinator::AdmitRoot(const std::string& jo
     auto root = std::make_shared<Impl::Root>(jobId, prepared);
     std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
     if (m_impl->closed || m_impl->roots.size() >= m_impl->options.maxRootTrees ||
-        m_impl->taskRecords >= m_impl->options.maxTaskRecords || m_impl->taskRoots.count(jobId) != 0 ||
-        !m_impl->roots.emplace(jobId, std::move(root)).second) {
+        m_impl->taskRecords + m_impl->preparingChildren >= m_impl->options.maxTaskRecords ||
+        m_impl->taskRoots.count(jobId) != 0 || !m_impl->roots.emplace(jobId, std::move(root)).second) {
         return ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "根任务树准入已关闭或容量已满");
     }
     ++m_impl->taskRecords;
@@ -620,7 +613,7 @@ bool TaskCoordinator::WaitDrained(std::chrono::milliseconds timeout)
 bool TaskCoordinator::WaitDrainedUntil(TaskTimePoint deadline)
 {
     std::unique_lock<bthread::Mutex> lock(m_impl->mutex);
-    while (!m_impl->roots.empty()) {
+    while (!m_impl->roots.empty() || m_impl->preparingChildren != 0) {
         if (TaskTimePoint::clock::now() >= deadline) {
             return false;
         }
@@ -859,32 +852,46 @@ std::optional<ExecutionOutcome> TaskCoordinator::ConfirmTaskBinding(
     return std::nullopt;
 }
 
-void TaskCoordinator::ExecuteRoot(
-    const std::string& jobId, payload::Payload input, TaskPayloadReceiverFactory receiveResult, TaskDone done
+bool TaskCoordinator::TryExecuteRoot(
+    const std::string& jobId, payload::Payload& input, TaskPayloadReceiverFactory receiveResult, TaskDone done,
+    std::function<bool()> onDispatch
 )
 {
     std::shared_ptr<Call> call;
-    std::optional<ExecutionOutcome> capacityFailure;
     try {
-        call = std::make_shared<Call>(m_impl, done);
-        call->receiveResult = std::move(receiveResult);
+        std::shared_ptr<Impl::Root> root;
         {
             std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
-            call->root = m_impl->ActiveRoot(jobId);
-            if (m_impl->closed || !call->root) {
+            root = m_impl->ActiveRoot(jobId);
+            if (m_impl->closed || !root) {
                 throw std::runtime_error("根任务已关闭或没有控制准入");
             }
+            const auto rootTask = root->tree.Find(jobId);
+            if (rootTask->callsClosed || rootTask->deadline <= TaskTimePoint::clock::now()) {
+                throw std::runtime_error("待调度根任务已关闭或期限已到");
+            }
         }
-        const auto& selected = call->root->selected;
+        const auto& selected = root->selected;
         auto reserved = m_impl->nodes.ReserveNode(selected.selection, input.ByteSize(), selected.maxResultSize);
         if (const auto* failure = std::get_if<ReserveFailure>(&reserved)) {
-            call->Fail(ExecutionOutcome::Rejected(
-                *failure == ReserveFailure::kNotFound ? ExecutionCode::kNotFound : ExecutionCode::kUnavailable,
-                "根任务的精确发布不可用或逻辑会话已满"
-            ));
-            return;
+            if (*failure != ReserveFailure::kNotFound) {
+                return false;
+            }
+            DeliverRoot(
+                std::move(done), ExecutionOutcome::Rejected(ExecutionCode::kNotFound, "根任务冻结发布已不可用")
+            );
+            return true;
         }
-        call->reservation = std::make_shared<NodeReservation>(std::get<NodeReservation>(std::move(reserved)));
+        auto reservation = std::make_shared<NodeReservation>(std::get<NodeReservation>(std::move(reserved)));
+        // MarkRunning 与目录预留属于同一次派发尝试；失败不移动正文，也不进入执行端口。
+        if (onDispatch && !onDispatch()) {
+            DeliverRoot(std::move(done), ExecutionOutcome::Rejected(ExecutionCode::kCancelled, "根任务在派发前已终结"));
+            return true;
+        }
+        call = std::make_shared<Call>(m_impl, done);
+        call->receiveResult = std::move(receiveResult);
+        call->root = std::move(root);
+        call->reservation = std::move(reservation);
         call->target = call->reservation->Target();
         {
             std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
@@ -893,16 +900,7 @@ void TaskCoordinator::ExecuteRoot(
                 rootTask->deadline <= TaskTimePoint::clock::now()) {
                 throw std::runtime_error("根任务在预留期间关闭或期限已到");
             }
-            if (selected.operation.kind == PluginOperationKind::kCompute &&
-                m_impl->computeInvocations >= m_impl->options.maxComputeInvocations) {
-                capacityFailure = ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "控制端 Compute 信用已满");
-            } else {
-                m_impl->BindCall(call, input.ByteSize(), selected.maxResultSize, selected.operation);
-            }
-        }
-        if (capacityFailure) {
-            call->Fail(std::move(*capacityFailure));
-            return;
+            m_impl->BindCall(call, input.ByteSize(), selected.maxResultSize, selected.operation);
         }
         m_impl->ExecuteBound(call, std::move(input));
     } catch (const std::exception& error) {
@@ -913,9 +911,16 @@ void TaskCoordinator::ExecuteRoot(
         if (call) {
             call->Fail(std::move(failure));
         } else {
+            failure.ConfirmNotStarted();
             DeliverRoot(std::move(done), std::move(failure));
         }
     }
+    return true;
+}
+void TaskCoordinator::NotifyCapacityChanged()
+{
+    std::lock_guard<bthread::Mutex> lock(m_impl->mutex);
+    m_impl->condition.notify_all();
 }
 
 TaskCoordinator::Task::Task(std::shared_ptr<Call> call)
@@ -994,7 +999,7 @@ void TaskCoordinator::PrepareChildTaskRecord(const std::shared_ptr<Task>& task, 
                 }
             }
             if (!parentFailure) {
-                if (m_impl->taskRecords >= m_impl->options.maxTaskRecords) {
+                if (m_impl->taskRecords + m_impl->preparingChildren >= m_impl->options.maxTaskRecords) {
                     parentFailure = ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "全局任务记录容量已满");
                 }
             }
@@ -1023,11 +1028,60 @@ void TaskCoordinator::PrepareChildTaskRecord(const std::shared_ptr<Task>& task, 
             call->Fail(ExecutionOutcome::Rejected(ExecutionCode::kInstanceMismatch, "父执行节点代次已失效"));
             return;
         }
-        auto reserved = m_impl->nodes.ReserveChildNode(selected, *inputSize, metadata.request.maxResultSize);
-        if (auto* failure = std::get_if<ReserveFailure>(&reserved)) {
+        struct Preparation
+        {
+            std::shared_ptr<Impl> owner;
+            explicit Preparation(std::shared_ptr<Impl> value)
+                : owner(std::move(value))
+            {
+                std::lock_guard<bthread::Mutex> lock(owner->mutex);
+                if (owner->taskRecords + owner->preparingChildren >= owner->options.maxTaskRecords) {
+                    throw std::runtime_error("待准备子调用记录容量已满");
+                }
+                ++owner->preparingChildren;
+            }
+            ~Preparation()
+            {
+                std::lock_guard<bthread::Mutex> lock(owner->mutex);
+                --owner->preparingChildren;
+                owner->condition.notify_all();
+            }
+        } preparation(m_impl);
+        ReserveResult reserved{ReserveFailure::kUnavailable};
+        {
+            std::unique_lock<bthread::Mutex> lock(m_impl->mutex);
+            for (;;) {
+                parentFailure = root->ValidateParent(caller, TaskTimePoint::clock::now());
+                if (!parentFailure && m_impl->closed) {
+                    parentFailure = ExecutionOutcome::Rejected(ExecutionCode::kStopping, "子任务准备期间控制端关闭");
+                }
+                if (!parentFailure && TaskTimePoint::clock::now() >= deadline) {
+                    parentFailure = ExecutionOutcome::Rejected(ExecutionCode::kTimeout, "子任务等待计算槽时期限已到");
+                }
+                if (!parentFailure && !m_impl->nodes.IsCurrent({parentTarget.endpoint, parentTarget.nodeInstanceId})) {
+                    parentFailure =
+                        ExecutionOutcome::Rejected(ExecutionCode::kInstanceMismatch, "等待期间父执行节点代次已失效");
+                }
+                if (parentFailure) {
+                    break;
+                }
+                reserved = m_impl->nodes.ReserveChildNode(selected, *inputSize, metadata.request.maxResultSize);
+                const auto* failure = std::get_if<ReserveFailure>(&reserved);
+                if (!failure || *failure != ReserveFailure::kUnavailable) {
+                    break;
+                }
+                // 选择和进入等待都持有本账本锁，容量通知也先取本锁，避免丢失释放唤醒。
+                m_impl->condition.wait_until(lock, WallDeadline(deadline));
+            }
+        }
+        if (parentFailure) {
+            call->Fail(std::move(*parentFailure));
+            return;
+        }
+        if (const auto* failure = std::get_if<ReserveFailure>(&reserved)) {
             call->Fail(ExecutionOutcome::Rejected(
                 *failure == ReserveFailure::kNotFound ? ExecutionCode::kNotFound : ExecutionCode::kUnavailable,
-                "子任务的精确发布不可用或逻辑会话已满"
+                "子任务冻结发布不可用或会话硬接纳额度已满"
             ));
             return;
         }
@@ -1053,21 +1107,6 @@ void TaskCoordinator::PrepareChildTaskRecord(const std::shared_ptr<Task>& task, 
         }
         {
             std::unique_lock<bthread::Mutex> lock(m_impl->mutex);
-            const bool nativeDelivery = std::holds_alternative<TaskReportDone>(call->done);
-            while (nativeDelivery && !m_impl->closed && operation.kind == PluginOperationKind::kCompute &&
-                   m_impl->computeInvocations >= m_impl->options.maxComputeInvocations &&
-                   std::any_of(root->destinations.begin(), root->destinations.end(), [](const auto& entry) {
-                       return entry.second.HasReturningComputeCredit();
-                   })) {
-                parentFailure = root->ValidateParent(caller, TaskTimePoint::clock::now());
-                if (parentFailure || TaskTimePoint::clock::now() >= deadline) {
-                    break;
-                }
-                // 成功回传早于执行/通信尾部；等待已返回任务交还信用，不增加执行队列或重试执行。
-                // 有界唤醒同时复核父取消及目录代次，等待仍受原绝对期限约束。
-                const auto recheck = std::min(deadline, TaskTimePoint::clock::now() + std::chrono::milliseconds(20));
-                m_impl->condition.wait_until(lock, WallDeadline(recheck));
-            }
             if (!parentFailure) {
                 parentFailure = root->ValidateParentDestination(caller, TaskTimePoint::clock::now());
             }
@@ -1081,9 +1120,7 @@ void TaskCoordinator::PrepareChildTaskRecord(const std::shared_ptr<Task>& task, 
                 parentFailure =
                     ExecutionOutcome::Failed(ExecutionCode::kInstanceMismatch, "子选择期间父节点代次已失效");
             }
-            if (!parentFailure && (m_impl->taskRecords >= m_impl->options.maxTaskRecords ||
-                                   (operation.kind == PluginOperationKind::kCompute &&
-                                    m_impl->computeInvocations >= m_impl->options.maxComputeInvocations))) {
+            if (!parentFailure && m_impl->taskRecords >= m_impl->options.maxTaskRecords) {
                 parentFailure = ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "任务记录或Compute信用容量已满");
             }
             if (!parentFailure) {

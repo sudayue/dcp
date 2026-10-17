@@ -63,11 +63,15 @@ public:
 
     /** @brief 登记已由节点 Probe 验证的 v12 执行节点实例及固定 capacity。 */
     NodeRegisterResult RegisterNode(
-        const std::string& endpoint, const std::string& nodeInstanceId, std::uint32_t capacity
+        const std::string& endpoint, const std::string& nodeInstanceId, std::uint32_t capacity,
+        std::uint32_t computeCapacity = 4
     );
 
     /** @brief 精确匹配当前实例时刷新 Worker 心跳 */
     bool TouchNode(const NodeSessionIdentity& session);
+
+    /** @brief 锁外合并通知待调度消费者；清空时等待已进入的通知结束。 */
+    void SetCapacityChanged(std::function<void()> notify);
 
     // ==================== 路由选择 ====================
 
@@ -119,7 +123,8 @@ public:
 private:
     friend class NodeRegistration;
     NodeRegistrationChange CommitRegistration(
-        const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity
+        const std::string& endpoint, const std::string& instanceId, std::uint32_t capacity,
+        std::uint32_t computeCapacity
     );
     void PublishRegistration(const NodeRegistrationChange& change);
     void NotifyDirectoryChanged() const;

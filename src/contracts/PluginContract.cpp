@@ -75,7 +75,8 @@ bool operator==(const PluginOperationCapability& left, const PluginOperationCapa
 
 bool operator==(const PluginCapabilities& left, const PluginCapabilities& right) noexcept
 {
-    return left.maxLiveSessions == right.maxLiveSessions && left.enabledOperations == right.enabledOperations;
+    return left.maxLiveSessions == right.maxLiveSessions && left.maxRunning == right.maxRunning &&
+           left.enabledOperations == right.enabledOperations;
 }
 bool operator==(const PluginOperationRef& left, const PluginOperationRef& right) noexcept
 {
@@ -238,7 +239,8 @@ std::optional<std::string> PluginAdvertisement::Validate() const
     if (auto error = definition.Validate()) {
         return error;
     }
-    if (capabilities.maxLiveSessions == 0 || capabilities.enabledOperations.empty() ||
+    if (capabilities.maxLiveSessions == 0 || capabilities.maxRunning == 0 ||
+        capabilities.maxRunning > definition.limits.maxRunning || capabilities.enabledOperations.empty() ||
         capabilities.enabledOperations.size() > definition.operations.size()) {
         return "实例启用操作或逻辑会话容量非法";
     }

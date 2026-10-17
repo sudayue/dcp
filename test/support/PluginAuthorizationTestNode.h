@@ -1,4 +1,4 @@
-/** @brief 宿主的登记/完整订阅来源替身；正式拓扑由 PlatformApp 集成测试覆盖。 */
+/** @brief 宿主的登记/完整直接交付来源替身；正式拓扑由 PlatformApp 集成测试覆盖。 */
 #ifndef DCP_TEST_SUPPORT_PLUGIN_AUTHORIZATION_TEST_NODE_H
 #define DCP_TEST_SUPPORT_PLUGIN_AUTHORIZATION_TEST_NODE_H
 
@@ -6,7 +6,7 @@
 #include <memory>
 #include <string>
 
-#include "SubscriptionNode.h"
+#include "DirectDeliveryNode.h"
 #include "contracts/ExecutionCall.h"
 
 namespace dcp::test {
@@ -55,7 +55,7 @@ private:
     std::filesystem::path m_directory;
     std::shared_ptr<storage::FileStore> m_files;
     std::shared_ptr<TaskStream> m_streams;
-    SubscriptionNode m_node;
+    DirectDeliveryNode m_node;
 };
 }  // namespace dcp::test
 #endif

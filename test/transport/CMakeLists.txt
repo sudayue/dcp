@@ -11,8 +11,8 @@ dcp_add_gtest(dcp_transport_task_stream_test
     SOURCES ${PROJECT_SOURCE_DIR}/test/transport/integration/TaskStreamTest.cpp
     LIBS dcp_task_stream dcp_test_task_stream_protocol dcp_protocol_task_execution dcp_execution_codec dcp::identity dcp::brpc)
 set_tests_properties(dcp_transport_task_stream_test PROPERTIES TIMEOUT 40)
-dcp_add_gtest(dcp_transport_subscription_stream_test
+dcp_add_gtest(dcp_transport_direct_delivery_stream_test
     MODULE transport LAYER integration
-    SOURCES ${PROJECT_SOURCE_DIR}/test/transport/integration/SubscriptionStreamTest.cpp
+    SOURCES ${PROJECT_SOURCE_DIR}/test/transport/integration/DirectDeliveryStreamTest.cpp
     LIBS dcp_task_stream dcp_test_task_stream_protocol dcp_protocol_task_execution dcp_execution_codec dcp::identity dcp::brpc)
-set_tests_properties(dcp_transport_subscription_stream_test PROPERTIES TIMEOUT 40)
+set_tests_properties(dcp_transport_direct_delivery_stream_test PROPERTIES TIMEOUT 40)

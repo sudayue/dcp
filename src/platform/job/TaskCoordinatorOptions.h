@@ -13,12 +13,11 @@ struct TaskDependencyPolicy
     std::vector<std::string> dependencies;
 };
 
-/** @brief 所有根共享的记录与计算信用上限；记录包含根和已终态但尚未排空的任务。 */
+/** @brief 所有根共享的存活记录上限；记录包含根和已终态但尚未排空的任务。 */
 struct TaskCoordinatorOptions
 {
     std::size_t maxRootTrees = 10000;
     std::size_t maxTaskRecords = 65536;
-    std::size_t maxComputeInvocations = 4;
 };
 
 }  // namespace dcp

@@ -27,7 +27,7 @@ HTTP 计算统一为一次同步 POST /api/dcp/v4/plugins/{plugin_id}/calculate�
 
 任务输入随调用推送，完整接收后归执行运行时。根结果直接写入控制端已预留的最终文件；
 子结果沿原调用链返回父插件，在父 activity 消费前由父运行时持有本地内存或文件。
-combined 直接调用本机任务发布入口；分离控制角色通过正式 PublishTask RPC 发布，插件主动领取并连接输入。
+combined 直接调用本机任务执行入口；分离控制角色通过 PublishTask RPC 交付执行节点，执行节点向准确插件实例的 ExecuteTask 直接交付。
 跨节点 Platform 只逐块中转并传播背压。旧远端引用、生产者发布/解析/读取/消费协议及 src/data 已删除。
 载荷迁移的前置证据见 [重构记录](DCP_1011_任务载荷与执行交付重构方案.md)，
 前置重构范围见 [历史统一计划](1011/DCP_统一重构与整改实施计划.md)，当前实施范围见 DCP_1012 统一计划。
@@ -41,7 +41,7 @@ combined 直接调用本机任务发布入口；分离控制角色通过正式 P
 
 ## 1. 总体结构
 
-### 统一调用与订阅交付
+### 统一调用与直接交付
 
 `dcp_platform`（`src/platform/application`）支持 combined/control/execution 三种角色。
 组合根直接装配 Job、节点目录、插件目录、NodeExecutionService 和 RPC/HTTP 适配器，
@@ -77,16 +77,15 @@ PluginHostApp 支持 Compute、Workflow 或混合处理器；注册前装配共�
 
 节点 PublishTask 接纳时登记本地任务绑定：combined 直接确认控制绑定，execution 经控制任务
 RPC ConfirmTaskBinding 确认；已有绑定核验与插件 ClaimExecution 的一次执行权领取分别维护。
-插件通过 FetchTask 领取，再以 FetchTaskStream 连接正文；接收前保留本机资源，长度和接收完成状态核对后，
-才向本机确认精确任务绑定、操作、request_id、编码、长度和预算，并领取一次执行权。
-taskId 仅定位记录，执行确认须核对已选实例和合同，同 taskId 重送被拒绝。确认只传元数据和输入长度，不额外复制载荷；
-确认返回剩余期限并保守扣除往返耗时。控制、节点、插件 UUID 更换后旧授权不能复用。
-领取 RPC 使用稳定的 `fetch_id`；响应丢失后只以 QueryTaskOffer 查询同一实例、同一领取关联。
-原等待未结束时返回 fetch_pending，领取者继续查询；已连接输入的任务不再次交付。
+执行节点主动调用插件 ExecuteTask，TaskAssignment 交付冻结选择、绑定、关联、输入长度、结果上限与剩余期限。
+插件先保留本机会话和输入额度，再用同次 RPC 建立的 TaskStream 接收正文；完整长度及接收完成状态核对后，
+仅以 ExecutionReference 向执行节点 ClaimExecution。该原子授权与取消竞争，防止完整输入前或重复执行。
+taskId 定位现存记录，节点从记录读取合同和期限，控制、节点、插件 UUID 更换后旧授权不能复用。
+没有 FetchTask、QueryTaskOffer、FetchTaskStream、等待领取队列或 fetch_id。
 ClaimExecution 响应丢失后只查询原 taskId、插件实例和节点，只有线上投递状态 AUTHORIZED
 才继续同一已准备任务，并从原预算扣除领取及查询耗时；不再次领取执行权或新建计算。
 InvokeChildStream 先经本机验证当前任务绑定和插件 token；combined 直接协调，execution 拥有代理到 control。
-发布、领取输入及执行授权不透明重试、不发备用请求；授权后失联不自动重投。
+发布、直接交付及执行授权不透明重试、不发备用请求；授权后失联不自动重投。
 发布握手确认丢失时，在原期限内对原 taskId、节点实例查询一次，最多 200 ms；未知或 Returned
 仍保持可能继续，Drained 只证明实际退出，不补造未启动证明或成功正文。
 结果沿同一流完整交付，ReportTaskResult 只确认有界元数据。确认丢失查询原 taskId，
@@ -145,16 +144,16 @@ TaskStreamChildRequest 保存待选择约束，TaskStreamContract 保存完整�
 
 CallBatch 接收前预留真实结果字节，结果就绪后留在父插件。业务解码在父 activity 执行；
 文件读取先预留内存副本。完成通知不提前归还仍被执行或通信尾部使用的信用。
-新子调用仅在同树已有返回任务收尾时，在正文准入前按原期限等待信用；没有新 taskId、积压正文或重试。
+新子调用在计算槽暂满时，在正文准入前按父期限等待目录容量通知；没有新 taskId、积压正文或重试。
 
 FileStore 管理目录独占、容量、水位、增量写入、校验、提交和物理释放；FileWriter 析构回滚，
 FileLease 覆盖正在读取的物理文件寿命。缓存落盘不恢复任务、不重执行。
 控制最终结果独立预留、保留并在同次同步响应返回，已有下载不会被 TTL 截断。HTTP 仅报告平台 payload 本地缓存指标。
 
 ```text
-Client --HTTP v4--> Platform(control) --PublishTask v12--> Platform(execution) <-Fetch/Report v12-- Plugin Process
+Client --HTTP v4--> Platform(control) --PublishTask v12--> Platform(execution) --ExecuteTask v12--> Plugin Process
 combined = 同进程控制与执行组件，本地 PublishLocal；算法仍为独立进程
-Workflow(context.ForPlugin(...).Call(...)) --InvokeChildStream v12--> Platform --任务发布/领取--> Compute --> Workflow 汇总
+Workflow(context.ForPlugin(...).Call(...)) --InvokeChildStream v12--> Platform --直接交付--> Compute --> Workflow 汇总
 ```
 
 - Platform 控制能力处理根准入、任务树、选择、期限、终态和成功结果获取。
@@ -219,13 +218,15 @@ cmake/DcpModules.cmake 声明所有生产源文件及公开/私有头的唯一�
 1. HTTP 适配层校验 URI 的 PluginId/operation 和唯一 Content-Type，拥有原始字节，并记录入口的绝对单调期限。
 2. 目录确认至少一个完整容量配置同时支持输入和输出预算；不拼接不同实例的最大值。
 3. Registry 在接纳前预留元数据名额、输出总额和磁盘水位；队列数量或字节满时回滚预留。
-4. Executor 在途窗口内领取任务，使用同一期限，原子选择并预留一个执行节点。
+4. Executor 保留有界待调度队列，逐轮尝试原子预留；计算或会话暂满的根任务保持 Pending，跳过它继续尝试其他目标。
+   容量释放和目录变化合并唤醒，无可派发项时休眠。成功预留后才 MarkRunning、移动正文并交付，不为等待项创建执行线程。
+   根记录上限、待调度数量/字节与节点/插件的实际计算容量分别维护，不再由全局 4 个根任务窗口限制集群。
 5. NodeExecutionClient 保持 Channel、Controller、response、输入及完成权到发布握手和通信尾部真正收敛。
 6. 无透明计算重试、跨版本回退或失败请求重放。
 
 Job Registry 的磁盘水位检查与物理删除位于表锁外，时间在取得表锁后采样。单次准入通过最高在线发布索引
 返回完整操作或明确失败（合同不存在、实例容量不支持），不构造全量能力目录，不预留执行槽位。
-根/子任务共用 TaskCoordinator 的绑定入口；在同一同步边界内安装任务绑定、节点预留及 Compute 信用，
+根/子任务共用 TaskCoordinator 的绑定入口；在同一同步边界内安装任务绑定与准确实例预留，
 各入口仍独立完成授权和期限复核，真实执行退出与本地调用尾部共同决定资源归还。
 
 Job 状态为 Pending → Running → Publishing → Succeeded/Failed/TimedOut/Cancelled。
@@ -284,9 +285,9 @@ PluginReservation；NodeExecutionService 在上游捕获和发起尾部退出后
 原计算运行时为 ComputeRuntime；PluginRuntime 拥有 Compute/Workflow 机制及同实例共享账本，统一业务流程：
 
 ```text
-PluginTaskSubscription（串行 FetchTask、拥有领取握手、有限结果确认记录）
+执行节点 ExecuteTask → PluginTaskDelivery（直接接纳、有界结果确认记录）
   → PluginRuntime::PrepareTask（实例/能力/绑定复核、正文接收前准入和输入预留）
-  → TaskStream::CreateReceiver / FetchTaskStream（长度、编码和接收完成状态核对）
+  → TaskStream::Accept（长度和接收完成状态核对）
   → PluginRuntime（一次授权、执行记录、拥有完整输入）
   → ComputeRuntime / WorkflowRuntime（产生候选结果、报告真实业务返回）
   → PluginRuntime（校验输出/回执、交付本地结果、与取消竞争、提交唯一最终结果）
@@ -326,13 +327,13 @@ PluginHostGeneration 拥有整代执行器、动态库、运行机制、RPC、�
 状态/取消/退出报告能力保留到相关排空阶段结束，析构未排空时在任何组件析构之前失败退出。
 RegistrationSession 只维护冻结身份和能力的登记恢复；PluginIdentityResolver 独立编译，只读静态 plugin.db。
 
-PluginRuntimeRpc 仅提供准确实例取消 CancelExecution 和真实执行状态查询 QueryExecutionState。
+PluginRuntimeRpc 注册直接接收 ExecuteTask，以及准确实例取消 CancelExecution、真实执行状态查询 QueryExecutionState。
 插件反向探测、dcp_plugin_probe 和跨进程运行统计已移除，必要内部快照由所属对象维护。
-PluginTaskSubscription 在登记后启动，一个线程串行领取、查询和报告；每实例最多一个等待领取。
-空闲长轮询最多 30 秒，有活跃传输时缩短至 20 ms，让结果确认及时处理。
-正常 ACK/关闭通知只唤醒线程，不取消可能正在领取任务的 RPC；停止才取消领取/输入握手。
-流关闭、结果接管确认和真实算法退出分别计数，通信记录和待确认元数据有界，满额停止领取。
-宿主直接关闭共用 TaskStream，并在首次绝对期限内排空订阅、运行时和通信尾部；最终报告通道保留到相应收尾结束。
+PluginTaskDelivery 在登记公布前启动，接收端先就绪，避免节点已登记但插件仍等待登记回复的窗口。
+入站 RPC、正文流和有限确认记录均纳入原有有界排空。唯一后台线程仅处理结果确认，不等待或轮询新任务。
+正常 ACK/关闭唤醒结果确认；关闭先停止新接纳，再取消并排空 Runtime/Stream，报告通道保留到真实尾部结束。
+没有永久订阅流或通用 Topic。普通 brpc RPC 承载控制和一次任务握手，握手绑定的 brpc Stream 承载有界分块正文及结果。
+此选择保留大正文、文件载荷和背压，不把整个正文装进普通 protobuf，也不为短控制请求创建正文流。
 
 ## 4. 插件合同和身份
 
@@ -588,7 +589,7 @@ Release 的 DBGLOG 编译消除保持，来源位置和日志文件能力复用 
 
 PluginRuntime 在业务提交前校验 ExecutorOutcome 候选字节，从操作定义建立输出编码并提供实际插件实例回执；
 PluginRuntime 完成预算和数据发布后与取消/超时竞争并提交同一个结果。
-ExecutionRequest 表达关联、操作和正文；ExecutionAssignment 表达首次下发的冻结事实，ExecutionReference 表达后续连接和领取引用。Transport 的 BoundExecution 拥有 Assignment、Payload 和本地期限，TaskStreamChildRequest 表达待选择的逻辑目标与父来源。
+ExecutionRequest 表达关联、操作和正文；ExecutionAssignment 表达首次下发的冻结事实，ExecutionReference 表达完整接收后的执行授权引用。Transport 的 BoundExecution 拥有 Assignment、Payload 和本地期限，TaskStreamChildRequest 表达待选择的逻辑目标与父来源。
 工作流待选择字节由 framework 的 WorkflowCall 拥有；PluginRelease 不再用空版本表达逻辑目标。
 ExecutionRequest 不携带任务身份；Compute/Workflow 的上下文由 Runtime 提供只读溯源身份。
 惰性消费后仅返回 CallItemSummary 回执/失败摘要，不构造空载荷正式结果。
@@ -681,3 +682,18 @@ NodeDirectory 的 ReserveChildNode 与根任务严格 ReserveNode 共用既有�
 NodeReservation 保留最终上限，目录变化不会扩大旧预留或触发重新选择。
 SelectedOperation 在首次握手返回最终结果上限。待选择到已绑定可缩小，已绑定或正文开放后不可修改。
 各接收端在申请实际结果空间之前检查最终上限，集合仍按真实结果字节计费。
+
+### 实际容量与待调度边界
+
+控制目录接收实例实际 `PluginCapabilities.maxRunning` 和 `maxLiveSessions`，节点 Probe 分别报告会话 `capacity` 与 `compute_capacity`。
+Compute 预留同时占节点计算槽、实例计算槽和两者会话槽；Workflow 仅占会话槽，其等待子任务时已归还本地 activity。
+选择优先比较实际实例占用比例，再比较节点占用，同档轮转；字节能力仍来自同一个实例，不拼接容量。
+能力和占用来自实际配置及未归还预留，不采样远端瞬时 CPU 负载；Workflow 继续由本地共享 activity 约束实际运行。
+目录预留保留到真实执行退出和通信尾部均完成。结果提前返回不提前归还容量；实例更换后的迟到归还只释放旧槽。
+
+根任务队列的数量/字节以及 Registry 的存活记录与结果预留分别有界，满时拒绝新接纳。
+已接纳根任务在执行暂满时继续 Pending；超时、取消和停止撤销待调度项并释放正文，终态不被后续清理覆盖。
+结果写入尾部复用根接纳上限，移除根窗口不会引入无界结果队列。
+子调用计算槽暂满时，只保留计入 maxTaskRecords 的准备元数据，按父期限等待释放/目录事件；等待不建子 taskId、不接收正文或占执行槽。
+父取消、节点代次失效或期限到达立即结束准备。会话/记录硬上限耗尽仍明确失败，防止递归 Workflow 父会话与后代互等。
+TaskCoordinator 排空同时等待准备中的子调用；不轮询计算负载，不新增任务重试或重放。

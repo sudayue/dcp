@@ -28,16 +28,15 @@ execution 的 `ParseJsonInput` 与 `InputSnapshotWriter` 是供具体插件使�
 使用者拥有写入器，在本代 `drainOwnedResources` 中等待真实 IO 退出；超时保留资源。
 公共能力不会自动改变外部 Model ABI 的原始参数或启动额外 IO 线程。纯作者值接口仍只依赖 contracts。
 
-PluginRuntimeRpc 提供准确实例的 CancelExecution/QueryExecutionState；PluginTaskSubscription 主动领取并建立输入流，先预留运行资源，
+PluginRuntimeRpc 提供准确实例的 CancelExecution/QueryExecutionState；PluginTaskDelivery 接收执行节点直接指派的输入流，先预留运行资源，
 输入长度和接收完成状态核对后才向本机节点领取一次执行权。结果沿同一流交付，ReportTaskResult 只确认有限元数据。
-丢失确认查询原任务，不重执行。单个拥有线程串行领取/查询/报告，通信与待确认记录有界，满额停止领取。
-领取响应丢失保留 fetch_id，并用 QueryTaskOffer 查询同一 offer；fetch_pending 表示原等待尚未结束，
-此时不发起新领取，已连接输入的任务不重新交付。执行授权响应丢失只查询原 taskId、插件实例与节点，
+丢失确认查询原任务，不重执行。单个拥有线程串行查询/报告，通信与待确认记录有界，满额拒绝新任务接纳。
+执行节点直接调用插件 ExecuteTask 交付任务，插件先核对冻结合同并预留本地输入和执行记录。
+执行授权响应丢失只查询原 taskId、插件实例与节点，
 仅 AUTHORIZED 投递状态才在原预算扣除总耗时后继续同一已准备任务，不重新领取执行权或计算。
-同一实例最多一个等待领取，空闲长轮询最多 30 秒，有活跃传输时最多 20 ms。
-普通 ACK/closed 仅通知线程，不取消仍可能领取任务的 RPC；停止才取消领取与输入握手。
-PluginTaskSubscription 从已领取任务建立 TaskStreamContract，request 中保存关联、明确正文长度、预算和本地期限。
-CreateReceiver 按值接收 TaskStreamExecutorCallbacks；execute 拥有准备任务或拒绝值，admitInput 在正文预留前复核拒绝。
+停止接纳后保留既有结果确认通道至真实尾部结束；普通 ACK/closed 只推进对应投递事实。
+PluginTaskDelivery 从派发任务建立 TaskStreamContract，request 中保存关联、明确正文长度、预算和本地期限。
+TaskStream::Accept 按值接收 TaskStreamExecutorCallbacks，execute 拥有准备任务；拒绝发生在正文接收之前。
 resultReady 保存原编码报告及最多一份后续发送失败报告；观察成功早于实际发送，缺少 ACK 不能抹去原报告。
 节点严格确认实际接管的一份，明确拒绝才切换候选，响应不确定仍查询原任务；不重发正文或计算。
 resultConfirmed 推进有限结果确认，closed 只推进通信关闭。

@@ -58,6 +58,10 @@ ControlRuntime::ControlRuntime(
             return CancelExecution(target, taskId, reason);
         }
     );
+    m_nodes.SetCapacityChanged([this] {
+        m_coordinator.NotifyCapacityChanged();
+        m_dispatcher.NotifyCapacityChanged();
+    });
     m_http.SetReady(false);
 }
 
@@ -65,6 +69,7 @@ ControlRuntime::~ControlRuntime()
 {
     // 节点扫描可通知投影，先结束通知源，再允许逆序析构投影及其快照借用。
     m_nodes.Stop();
+    m_nodes.SetCapacityChanged({});
     m_nodeProjection.Stop();
 }
 
@@ -90,18 +95,15 @@ TaskExecutionPort ControlRuntime::MakeExecutionPort()
                                       NodeDispatchTarget target, BoundExecution invocation,
                                       TaskPayloadReceiverFactory receiveResult, TaskDone done
                                   ) {
-        auto metadata = std::move(invocation.assignment);
-        auto input = std::move(invocation.input);
-        const auto deadline = invocation.deadline;
         if (MatchesLocalTarget(target)) {
             ++m_localDispatches;
-            m_localPublication->PublishLocal(
-                std::move(metadata), std::move(input), deadline, m_streams, std::move(receiveResult), std::move(done)
+            m_localPublication->ExecuteLocal(
+                std::move(invocation), m_streams, std::move(receiveResult), std::move(done)
             );
         } else {
             m_nodeClient.ExecuteTaskAsync(
-                target, std::move(metadata), std::move(input), deadline, m_streams, std::move(receiveResult),
-                std::move(done)
+                target, std::move(invocation.assignment), std::move(invocation.input), invocation.deadline, m_streams,
+                std::move(receiveResult), std::move(done)
             );
         }
     };
@@ -119,7 +121,7 @@ TaskControlRpc::PrepareDispatch ControlRuntime::MakeChildDispatch()
         if (MatchesLocalTarget(target)) {
             dispatch.open = [this, metadata = std::move(metadata), contract](TaskRelay::Session& relay) {
                 ++m_localDispatches;
-                return m_localPublication->PublishRelay(metadata, relay, contract);
+                return m_localPublication->ExecuteRelay(metadata, relay, contract);
             };
         } else {
             dispatch.open = [this, target, metadata = std::move(metadata), contract](TaskRelay::Session& relay) {
@@ -148,7 +150,13 @@ NodeProbeFunction ControlRuntime::MakeProbePort()
     return [probe = &m_nodeProbe, local = m_localExecution, endpoint = m_endpoint,
             instanceId = m_instanceId](const std::string& target) {
         if (local && target == endpoint) {
-            return NodeProbeResult{true, instanceId, static_cast<std::uint32_t>(local->MaxTaskCount()), {}};
+            return NodeProbeResult{
+                true,
+                instanceId,
+                static_cast<std::uint32_t>(local->MaxTaskCount()),
+                {},
+                static_cast<std::uint32_t>(local->MaxComputeTaskCount())
+            };
         }
         return probe->Probe(target);
     };
@@ -251,10 +259,15 @@ ExecutionControlPorts ControlRuntime::ExecutionPorts()
 {
     ExecutionControlPorts ports;
     auto* nodes = &m_nodes;
-    ports.registration.registerNode = [nodes, instanceId = m_instanceId](
+    ports.registration.registerNode = [nodes, local = m_localExecution, instanceId = m_instanceId](
                                           const NodeSessionIdentity& identity, std::uint32_t capacity
                                       ) -> std::optional<std::string> {
-        if (!nodes->RegisterNode(identity.endpoint, identity.instanceId, capacity).accepted) {
+        if (!nodes
+                 ->RegisterNode(
+                     identity.endpoint, identity.instanceId, capacity,
+                     static_cast<std::uint32_t>(local->MaxComputeTaskCount())
+                 )
+                 .accepted) {
             return std::nullopt;
         }
         return instanceId;

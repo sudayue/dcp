@@ -15,6 +15,7 @@ inline PluginDefinition Definition(const PluginDefinition& value)
 inline PluginCapabilities EnabledCapabilities(const PluginDefinition& definition)
 {
     PluginCapabilities capabilities;
+    capabilities.maxRunning = definition.limits.maxRunning;
     if (definition.limits.maxRunning > std::numeric_limits<std::size_t>::max() - definition.limits.maxQueued) {
         throw std::invalid_argument("测试实例会话容量相加越界");
     }

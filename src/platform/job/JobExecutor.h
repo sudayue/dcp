@@ -13,11 +13,12 @@
 
 namespace dcp {
 
-/** @brief 仅派发短时启动函数；并发窗口跟随完成责任，不占用等待线程 */
+/** @brief 有界等待与容量事件驱动派发；在途计数仅用于真实尾部排空。 */
 class JobExecutor
 {
 public:
-    using TaskStart = std::function<void(TaskDone)>;
+    /** @brief true 表示已接管或终结；false 不接管完成权及输入，等待容量事件后再尝试。 */
+    using TaskStart = std::function<bool(TaskDone)>;
 
     explicit JobExecutor(JobExecutorOptions options = {});
     ~JobExecutor();
@@ -30,7 +31,9 @@ public:
         TaskStart start, TaskDone complete, std::function<void()> cancel, std::size_t payloadSize,
         std::string jobId = {}
     );
-    /** @brief 撤销指定未派发Job并锁外释放输入；已经派发返回false，实际执行由任务树取消。 */
+    /** @brief 合并容量或目录变化通知；没有待调度任务时不创建空派发。 */
+    void Wake();
+    /** @brief 撤销待调度Job；尝试中的取消在尝试返回后收敛，已经派发由任务树取消。 */
     bool Cancel(const std::string& jobId);
     /** @brief 关闭准入及新派发，在锁外取消排队项，不等待在途 RPC */
     void Close();

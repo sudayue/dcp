@@ -11,9 +11,11 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 
 #include <bthread/mutex.h>
 
+#include "NodeExecutionService.h"
 #include "contracts/ExecutionCall.h"
 #include "node_execution_v12.pb.h"
 #include "task_lifecycle.pb.h"
@@ -21,7 +23,8 @@
 
 namespace brpc {
 class Server;
-}
+class Channel;
+}  // namespace brpc
 namespace dcp {
 class NodeExecutionService;
 class NodeExecutionRpc final : public node::v12::NodeExecutionService, public execution::v12::ExecutionControlService
@@ -36,20 +39,13 @@ public:
     void
     PublishTask(google::protobuf::RpcController*, const task::v12::TaskAssignment*, task::v12::BoundTaskResponse*, google::protobuf::Closure*)
         override;
-    /** @brief combined 与分布式复用同一绑定发布；输入所有权保留到订阅方接管或取消。 */
-    void PublishLocal(
-        execution_contract::ExecutionAssignment metadata, payload::Payload input,
-        std::chrono::steady_clock::time_point deadline, TaskStream& streams, TaskPayloadReceiverFactory receiveResult,
-        TaskDone done
+    /** @brief 直接向准确插件实例交付任务，输入所有权覆盖完整通信尾部。 */
+    void ExecuteLocal(
+        BoundExecution execution, TaskStream& streams, TaskPayloadReceiverFactory receiveResult, TaskDone done
     );
-    /** @brief 本机中转发布使用冻结合同；保留任务到两端通信尾部，交付不推导算法退出。
-     * @return 已绑定合同或领取/握手失败；成功后由调用方 BindContract 并确认握手。
-     */
-    std::variant<TaskStreamContract, TaskReport> PublishRelay(
+    /** @brief 本机中转直接连接准确插件；成功后调用方冻结合同并确认上游握手。 */
+    std::variant<TaskStreamContract, TaskReport> ExecuteRelay(
         execution_contract::ExecutionAssignment metadata, TaskRelay::Session& relay, TaskStreamContract contract
-    );
-    std::optional<std::chrono::steady_clock::time_point> ConnectInput(
-        const std::string& taskId, const std::string& pluginInstanceId, brpc::Controller& controller
     );
     void CloseStreams();
     bool WaitStreamsDrained(std::chrono::milliseconds timeout);
@@ -67,11 +63,14 @@ public:
 
 private:
     dcp::NodeExecutionService& m_tasks;
-    struct Publication;
-    bool Publish(const std::shared_ptr<Publication>& publication);
-    void RemovePublication(const std::string& taskId, const std::shared_ptr<Publication>& publication);
-    bthread::Mutex m_publicationMutex;
-    std::map<std::string, std::shared_ptr<Publication>> m_publications;
+    std::shared_ptr<brpc::Channel> GetChannel(const std::string& endpoint, const std::string& instanceId);
+    std::variant<TaskStreamContract, TaskReport> OpenTask(
+        const std::shared_ptr<dcp::NodeExecutionService::Task>& task, TaskRelay::Session& relay,
+        TaskStreamContract contract
+    );
+    bthread::Mutex m_channelMutex;
+    // 同 endpoint 仅缓存最近使用的实例；旧 RPC 通过自己的 shared_ptr 保持旧 Channel。
+    std::map<std::string, std::pair<std::string, std::shared_ptr<brpc::Channel>>> m_channels;
     TaskRelay m_relay;
     std::string m_nodeInstanceId;
     std::uint32_t m_capacity;

@@ -52,10 +52,10 @@ NodeProbeResult NodeProbeClient::Probe(const std::string& endpoint) const
     if (controller.Failed()) {
         return {false, {}, 0, "Worker Probe RPC 失败：" + controller.ErrorText()};
     }
-    if (!IsValidUuid(response.instance_id()) || response.capacity() == 0) {
+    if (!IsValidUuid(response.instance_id()) || response.capacity() == 0 || response.compute_capacity() == 0) {
         return {false, {}, 0, "Worker Probe 响应版本、实例或容量无效"};
     }
-    return {true, response.instance_id(), response.capacity(), {}};
+    return {true, response.instance_id(), response.capacity(), {}, response.compute_capacity()};
 }
 
 }  // namespace dcp
