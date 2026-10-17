@@ -208,6 +208,19 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
     const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize, NodeServiceTimePoint now
 )
 {
+    return Reserve(selection, inputSize, maxResultSize, now, ResultBudgetRule::kRequireFullBudget);
+}
+std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveChildNode(
+    const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize, NodeServiceTimePoint now
+)
+{
+    return Reserve(selection, inputSize, maxResultSize, now, ResultBudgetRule::kLimitToCapability);
+}
+std::variant<NodeLease, ReserveFailure> NodeDirectory::Reserve(
+    const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize, NodeServiceTimePoint now,
+    ResultBudgetRule budgetRule
+)
+{
     const auto found = m_workersByRelease.find({selection.release.pluginId, selection.release.version});
     if (found == m_workersByRelease.end() || maxResultSize == 0) {
         return ReserveFailure::kNotFound;
@@ -222,7 +235,18 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
         }
         for (const auto& plugin : worker->second.reportedInstances) {
             const auto& advertisement = plugin->m_instance.advertisement;
-            if (!advertisement.Supports(selection, inputSize, maxResultSize)) {
+            auto effectiveResultSize = maxResultSize;
+            if (budgetRule == ResultBudgetRule::kLimitToCapability) {
+                const auto& enabled = advertisement.capabilities.enabledOperations;
+                const auto capability = std::find_if(enabled.begin(), enabled.end(), [&](const auto& operation) {
+                    return operation.operation == selection.operation;
+                });
+                if (capability == enabled.end()) {
+                    continue;
+                }
+                effectiveResultSize = std::min(maxResultSize, capability->maxResultSize);
+            }
+            if (!advertisement.Supports(selection, inputSize, effectiveResultSize)) {
                 continue;
             }
             eligible = true;
@@ -240,7 +264,7 @@ std::variant<NodeLease, ReserveFailure> NodeDirectory::ReserveNode(
                     candidates.clear();
                 }
             }
-            candidates.push_back({node, plugin});
+            candidates.push_back({node, plugin, effectiveResultSize});
         }
     }
     if (candidates.empty()) {

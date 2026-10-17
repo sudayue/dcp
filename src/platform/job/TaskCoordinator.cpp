@@ -289,8 +289,8 @@ struct TaskCoordinator::Impl : std::enable_shared_from_this<Impl>
     // 调用方持有账本锁并完成各自准入；子任务身份来自已接纳结果，缺失时绑定根任务。
     // taskId、预留和计数作为同一次接管安装，之后由 Call 的真实尾部与退出报告共同归还。
     void BindCall(
-        const std::shared_ptr<Call>& call, const TaskStreamRequest& request, const PluginOperation& operation,
-        const platform::ChildTaskAdmission* child = nullptr
+        const std::shared_ptr<Call>& call, std::size_t inputSize, std::size_t maxResultSize,
+        const PluginOperation& operation, const platform::ChildTaskAdmission* child = nullptr
     );
 
     std::string controlInstanceId;
@@ -458,8 +458,8 @@ void TaskCoordinator::Impl::ExecuteBound(const std::shared_ptr<Call>& call, payl
 }
 
 void TaskCoordinator::Impl::BindCall(
-    const std::shared_ptr<Call>& call, const TaskStreamRequest& request, const PluginOperation& operation,
-    const platform::ChildTaskAdmission* child
+    const std::shared_ptr<Call>& call, std::size_t inputSize, std::size_t maxResultSize,
+    const PluginOperation& operation, const platform::ChildTaskAdmission* child
 )
 {
     auto& root = *call->root;
@@ -474,7 +474,7 @@ void TaskCoordinator::Impl::BindCall(
         throw std::runtime_error("选择的发布和操作与已准入任务不符");
     }
     call->taskId = taskId;
-    Root::Binding binding{target, request.inputSize.value(), request.maxResultSize};
+    Root::Binding binding{target, inputSize, maxResultSize};
     binding.taskId = call->taskId;
     binding.RetainCall(call, call->reservation, operation.kind == PluginOperationKind::kCompute);
     const auto [installed, inserted] = root.destinations.emplace(call->taskId, std::move(binding));
@@ -497,8 +497,8 @@ void TaskCoordinator::Impl::BindCall(
         {task->release, operation.name},
         {taskId, root.rootTaskId, controlInstanceId, target.nodeInstanceId, target.pluginInstanceId},
         task->requestId,
-        request.inputSize.value(),
-        request.maxResultSize
+        inputSize,
+        maxResultSize
     };
     ++root.activeCalls;
     call->ownsCall = true;
@@ -899,11 +899,7 @@ void TaskCoordinator::ExecuteRoot(
                 m_impl->computeInvocations >= m_impl->options.maxComputeInvocations) {
                 capacityFailure = ExecutionOutcome::Failed(ExecutionCode::kUnavailable, "控制端 Compute 信用已满");
             } else {
-                const TaskStreamRequest request{
-                    rootTask->requestId, input.ByteSize(), std::max<std::size_t>(1, input.ByteSize()),
-                    selected.maxResultSize, rootTask->deadline
-                };
-                m_impl->BindCall(call, request, selected.operation);
+                m_impl->BindCall(call, input.ByteSize(), selected.maxResultSize, selected.operation);
             }
         }
         if (capacityFailure) {
@@ -971,6 +967,11 @@ void TaskCoordinator::PrepareChildTaskRecord(const std::shared_ptr<Task>& task, 
             call->Fail(ExecutionOutcome::Rejected(ExecutionCode::kInstanceMismatch, "父任务所属控制代次已失效"));
             return;
         }
+        const auto inputSize = metadata.request.inputSize;
+        if (!inputSize) {
+            call->Fail(ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "子任务缺少完整输入长度"));
+            return;
+        }
         const auto& callerTaskId = metadata.caller.taskId;
         if (callerTaskId.empty()) {
             call->Fail(ExecutionOutcome::Rejected(ExecutionCode::kInvalidArgument, "子调用必须只携带父作用域"));
@@ -1024,8 +1025,7 @@ void TaskCoordinator::PrepareChildTaskRecord(const std::shared_ptr<Task>& task, 
             call->Fail(ExecutionOutcome::Rejected(ExecutionCode::kInstanceMismatch, "父执行节点代次已失效"));
             return;
         }
-        auto reserved =
-            m_impl->nodes.ReserveNode(selected, (*metadata.request.inputSize), metadata.request.maxResultSize);
+        auto reserved = m_impl->nodes.ReserveChildNode(selected, *inputSize, metadata.request.maxResultSize);
         if (auto* failure = std::get_if<ReserveFailure>(&reserved)) {
             call->Fail(ExecutionOutcome::Rejected(
                 *failure == ReserveFailure::kNotFound ? ExecutionCode::kNotFound : ExecutionCode::kUnavailable,
@@ -1037,6 +1037,7 @@ void TaskCoordinator::PrepareChildTaskRecord(const std::shared_ptr<Task>& task, 
         call->reservation = std::make_shared<NodeReservation>(std::get<NodeReservation>(std::move(reserved)));
         const auto& selectedReservation = *call->reservation;
         call->target = selectedReservation.Target();
+        metadata.request.maxResultSize = selectedReservation.MaxResultSize();
         const auto& operation = *FindPluginOperation(call->target.descriptor.operations, selected.operation);
         if (operation.visibility == PluginOperationVisibility::kInternal &&
             parentTarget.descriptor.release.pluginId != selected.release.pluginId) {
@@ -1112,10 +1113,8 @@ void TaskCoordinator::PrepareChildTaskRecord(const std::shared_ptr<Task>& task, 
                 }
                 const auto& child = std::get<platform::ChildTaskAdmission>(admitted);
                 ++m_impl->taskRecords;
-                deadline = std::min(deadline, root->tree.Find(root->rootTaskId)->deadline);
                 try {
-                    metadata.request.deadline = deadline;
-                    m_impl->BindCall(call, metadata.request, operation, &child);
+                    m_impl->BindCall(call, *inputSize, metadata.request.maxResultSize, operation, &child);
                 } catch (...) {
                     root->tree.DiscardUnboundTask(childId);
                     m_impl->taskRoots.erase(childId);

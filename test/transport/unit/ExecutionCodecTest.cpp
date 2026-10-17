@@ -172,6 +172,16 @@ TEST(ExecutionCodecTest, PublicationUsesSharedDefinitionAndRetiresSourceFields)
     ASSERT_TRUE(duplicate);
     EXPECT_TRUE(duplicate->advertisement.Validate());
 }
+TEST(ExecutionCodecTest, ChildWireEncodingRequiresExplicitInputLength)
+{
+    TaskStreamChildRequest child;
+    workflow::v11::ChildTaskHeader wire;
+    EXPECT_THROW(protocol::v11::WriteChildMetadata(child, {}, {}, &wire), std::invalid_argument);
+    child.request.inputSize = 0;
+    EXPECT_NO_THROW(protocol::v11::WriteChildMetadata(child, {}, {}, &wire));
+    EXPECT_EQ(wire.input_size(), 0U);
+}
+
 TEST(ExecutionCodecTest, ExistingTaskCommandsContainOnlyReferences)
 {
     const auto* fields = task::v11::TaskReference::descriptor();

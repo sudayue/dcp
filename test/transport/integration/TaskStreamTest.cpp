@@ -868,9 +868,19 @@ TEST_F(TaskStreamTest, ChildContractBindsOnceWithoutChangingRequestOrExistingSel
         changed.outputEncoding = PayloadEncoding::kUnspecified;
         EXPECT_FALSE(session.BindContract(changed));
 
+        changed = contract;
+        changed.request.maxResultSize = 0;
+        EXPECT_FALSE(session.BindContract(changed));
+        contract.request.maxResultSize = 16;
         contract.request.deadline -= 1ms;
         EXPECT_TRUE(session.BindContract(contract));
         EXPECT_TRUE(session.BindContract(contract));
+        changed = contract;
+        --changed.request.maxResultSize;
+        EXPECT_FALSE(session.BindContract(changed));
+        changed = contract;
+        changed.selection.release.version = "2.0.0";
+        EXPECT_FALSE(session.BindContract(changed));
         changed = contract;
         changed.request.deadline -= 1ms;
         EXPECT_FALSE(session.BindContract(changed));
@@ -897,6 +907,31 @@ TEST_F(TaskStreamTest, ChildContractBindsOnceWithoutChangingRequestOrExistingSel
     ASSERT_EQ(hop.service.Reports().size(), 1U);
     EXPECT_TRUE(hop.service.Reports().front().IsSucceeded());
     EXPECT_EQ(m_service->calls.load(), 1);
+}
+
+TEST_F(TaskStreamTest, ResultAboveFinalChildBudgetIsRejectedBeforeReceiverAllocation)
+{
+    RelayHop hop("127.0.0.1:" + std::to_string(m_server.listen_address().port), m_instance);
+    hop.service.awaitSelection = true;
+    hop.service.beforeBinding = [](TaskRelay::Session&, TaskStreamContract& contract) {
+        contract.request.maxResultSize = 2;
+    };
+    brpc::ChannelOptions options;
+    options.protocol = "baidu_std";
+    options.max_retry = 0;
+    m_channel = std::make_unique<brpc::Channel>();
+    ASSERT_EQ(m_channel->Init(hop.Endpoint().c_str(), &options), 0);
+    std::atomic<int> allocations{0};
+    auto call = Open("abc", 2s, [&](PayloadEncoding, std::size_t bytes, std::string_view digest) {
+        ++allocations;
+        return payload::PayloadReceiver::Begin(bytes, bytes, *m_clientFiles, digest);
+    });
+    call.session->StartInput();
+    ASSERT_EQ(call.result.wait_for(2s), std::future_status::ready);
+    EXPECT_FALSE(call.result.get().IsSucceeded());
+    EXPECT_EQ(allocations.load(), 0);
+    EXPECT_EQ(m_service->calls.load(), 1);
+    EXPECT_TRUE(hop.service.relay.WaitDrained(2s));
 }
 
 TEST_F(TaskStreamTest, TwoRelayHopsForwardLargeBodiesWithoutIntermediateFiles)

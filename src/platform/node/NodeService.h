@@ -75,6 +75,8 @@ public:
     NodePluginReportResult ApplyReleaseReport(const NodePluginReport& report);
     /** @brief 预留支持完整合同及单个实际容量 profile 的 Worker；不拼接多个实例的字节上限。 */
     ReserveResult ReserveNode(const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize);
+    /** @brief 原子预留子任务实例，并把其能力裁剪后的结果上限保留在预留中。 */
+    ReserveResult ReserveChildNode(const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize);
     /** @brief 查询单个实例容量配置支持的完整操作或失败原因；不预留执行槽位。 */
     NodeAdmission CheckAdmission(const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize)
         const;

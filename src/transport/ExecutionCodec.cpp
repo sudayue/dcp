@@ -561,7 +561,10 @@ void WriteChildMetadata(
     output->set_plugin_id(child.operation.pluginId);
     output->set_operation(child.operation.operation);
     output->set_request_id(child.request.requestId);
-    output->set_input_size(child.request.inputSize.value());
+    if (!child.request.inputSize) {
+        throw std::invalid_argument("子任务线格式要求完整输入长度");
+    }
+    output->set_input_size(*child.request.inputSize);
     const auto remaining =
         std::chrono::duration_cast<std::chrono::milliseconds>(child.request.deadline - std::chrono::steady_clock::now())
             .count();

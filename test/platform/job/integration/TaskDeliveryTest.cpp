@@ -130,12 +130,10 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
     NodeService nodes({});
     ASSERT_TRUE(nodes.Start());
     ASSERT_TRUE(nodes.RegisterNode(endpoint, nodeId, 64).accepted);
+    auto advertised = test::AdvertisePublication(definition);
+    advertised.capabilities.enabledOperations.at(1).maxResultSize = 2 * payload::kChunkBytes;
     ASSERT_TRUE(
-        nodes
-            .ApplyReleaseReport(
-                {{endpoint, nodeId}, {{pluginId, endpoint, "测试实例", test::AdvertisePublication(definition)}}, 1}
-            )
-            .accepted
+        nodes.ApplyReleaseReport({{endpoint, nodeId}, {{pluginId, endpoint, "测试实例", advertised}}, 1}).accepted
     );
     dcp::BoundExecution parent;
     execution_contract::ExecutionDone parentDone;
@@ -201,6 +199,8 @@ TEST_P(TaskDeliveryTest, ParentNodeRelaysLargeChildResultToDirectCallerWithoutOw
             TaskStreamContract contract
         ) -> std::variant<TaskControlRpc::Dispatch, TaskReport> {
             childTaskId = metadata.binding.taskId;
+            EXPECT_EQ(metadata.maxResultSize, 2 * payload::kChunkBytes);
+            EXPECT_EQ(contract.request.maxResultSize, metadata.maxResultSize);
 
             TaskControlRpc::Dispatch dispatch;
             dispatch.contract = contract;

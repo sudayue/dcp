@@ -19,6 +19,7 @@ struct NodeLease
 {
     std::shared_ptr<NodeSlot> slot;
     std::shared_ptr<NodePluginSlot> pluginSlot;
+    std::size_t maxResultSize = 0;  ///< 本次实际预留实例冻结的结果上限，字节。
     /** @brief 按需复制固定实例目标；目标字段在槽位创建后不再改变 */
     NodeDispatchTarget Target() const;
 };
@@ -39,6 +40,10 @@ public:
     /** @brief 原子应用完整发布与实例容量 profile 集合，不合并互不相容的容量字段。 */
     NodePluginReportResult ApplyReleaseReport(const NodePluginReport& report, NodeServiceTimePoint now);
     std::variant<NodeLease, ReserveFailure> ReserveNode(
+        const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize, NodeServiceTimePoint now
+    );
+    /** @brief 子任务按候选实例能力缩小结果上限，与目标及槽位原子冻结。 */
+    std::variant<NodeLease, ReserveFailure> ReserveChildNode(
         const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize, NodeServiceTimePoint now
     );
     /** @brief 查询在线精确合同及单实例字节容量，返回完整操作或失败原因；不占用执行槽位。 */
@@ -64,6 +69,15 @@ public:
     bool IsCurrent(const NodeSessionIdentity& session, NodeServiceTimePoint now) const;
 
 private:
+    enum class ResultBudgetRule
+    {
+        kRequireFullBudget,
+        kLimitToCapability
+    };
+    std::variant<NodeLease, ReserveFailure> Reserve(
+        const PluginSelection& selection, std::size_t inputSize, std::size_t maxResultSize, NodeServiceTimePoint now,
+        ResultBudgetRule budgetRule
+    );
     std::vector<PluginDefinition> ListDescriptors(NodeServiceTimePoint now, bool publicOnly) const;
     struct WorkerState
     {

@@ -243,6 +243,19 @@ TEST_F(TaskCoordinatorTest, PreparedChildOwnsCreditBeforeBodyAndAbandonmentClose
     EXPECT_EQ(m_issued.size(), 1U);
 }
 
+TEST_F(TaskCoordinatorTest, MissingChildInputLengthCannotReserveOrCreateTask)
+{
+    StartRoot();
+    const auto before = m_tasks->Snapshot();
+    auto child = ChildMetadata();
+    child.request.inputSize.reset();
+    const auto prepared = m_tasks->PrepareChildTask(std::move(child));
+    ASSERT_TRUE(std::holds_alternative<TaskReport>(prepared));
+    EXPECT_EQ(std::get<TaskReport>(prepared).Code(), execution_contract::ExecutionCode::kInvalidArgument);
+    EXPECT_EQ(m_tasks->Snapshot().taskRecords, before.taskRecords);
+    EXPECT_EQ(m_tasks->Snapshot().computeInvocations, before.computeInvocations);
+}
+
 TEST_F(TaskCoordinatorTest, PublicCrossPluginCallUsesFrozenReleaseAndInternalRequiresIdDeclaration)
 {
     auto external = m_descriptor;

@@ -74,6 +74,75 @@ TEST(WorkerReleaseDirectory, SelectionDoesNotCombineByteMaximaFromDifferentInsta
     }
 }
 
+TEST(WorkerReleaseDirectory, ChildBudgetIsFrozenWithActualReservationAndRootRemainsStrict)
+{
+    NodeDirectory directory(std::chrono::seconds(10));
+    const NodeServiceTimePoint now{};
+    const NodeSessionIdentity node{"127.0.0.1:1", "node-1"};
+    ASSERT_TRUE(directory.RegisterNode(node.endpoint, node.instanceId, 2, now).result.accepted);
+    constexpr std::size_t kMiB = 1024 * 1024;
+    auto small = Descriptor();
+    small.limits.maxResultSize = 16 * kMiB;
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(node, {small}), now).accepted);
+    EXPECT_EQ(
+        std::get<ReserveFailure>(directory.ReserveNode(Selection(small), 1, 64 * kMiB, now)), ReserveFailure::kNotFound
+    );
+    auto reserved = directory.ReserveChildNode(Selection(small), 1, 64 * kMiB, now);
+    ASSERT_TRUE(std::holds_alternative<NodeLease>(reserved));
+    const auto lease = std::get<NodeLease>(reserved);
+    EXPECT_EQ(lease.maxResultSize, 16 * kMiB);
+    const auto instance = lease.Target().pluginInstanceId;
+    auto large = small;
+    large.limits.maxResultSize = 32 * kMiB;
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(node, {large}), now).accepted);
+    EXPECT_EQ(lease.maxResultSize, 16 * kMiB);
+    EXPECT_EQ(lease.Target().pluginInstanceId, instance);
+    auto next = directory.ReserveChildNode(Selection(large), 1, 64 * kMiB, now);
+    ASSERT_TRUE(std::holds_alternative<NodeLease>(next));
+    EXPECT_EQ(std::get<NodeLease>(next).maxResultSize, 32 * kMiB);
+    EXPECT_NE(std::get<NodeLease>(next).Target().pluginInstanceId, instance);
+    directory.Release(lease);
+    directory.Release(std::get<NodeLease>(next));
+}
+
+TEST(WorkerReleaseDirectory, ChildUsesOneProfileAndExistingRoundRobinWithoutCapacityPreference)
+{
+    NodeDirectory directory(std::chrono::seconds(10));
+    const NodeServiceTimePoint now{};
+    const NodeSessionIdentity node{"127.0.0.1:1", "node-1"};
+    ASSERT_TRUE(directory.RegisterNode(node.endpoint, node.instanceId, 4, now).result.accepted);
+    auto inputSmall = Descriptor();
+    inputSmall.limits.maxInputSize = 16;
+    auto outputSmall = Descriptor();
+    outputSmall.limits.maxResultSize = 16;
+    ASSERT_TRUE(directory.ApplyReleaseReport(Report(node, {inputSmall, outputSmall}), now).accepted);
+    auto reserved = directory.ReserveChildNode(Selection(inputSmall), 512, 4096, now);
+    ASSERT_TRUE(std::holds_alternative<NodeLease>(reserved));
+    EXPECT_EQ(std::get<NodeLease>(reserved).maxResultSize, 16U);
+    EXPECT_EQ(std::get<NodeLease>(reserved).Target().descriptor.limits, outputSmall.limits);
+    directory.Release(std::get<NodeLease>(reserved));
+    auto first = directory.ReserveChildNode(Selection(inputSmall), 16, 4096, now);
+    ASSERT_TRUE(std::holds_alternative<NodeLease>(first));
+    auto second = directory.ReserveChildNode(Selection(inputSmall), 16, 4096, now);
+    ASSERT_TRUE(std::holds_alternative<NodeLease>(second));
+    EXPECT_NE(
+        std::get<NodeLease>(first).Target().pluginInstanceId, std::get<NodeLease>(second).Target().pluginInstanceId
+    );
+    for (const auto* result : {&first, &second}) {
+        const auto& lease = std::get<NodeLease>(*result);
+        EXPECT_EQ(lease.maxResultSize, lease.Target().descriptor.limits.maxResultSize);
+        directory.Release(lease);
+    }
+    EXPECT_EQ(
+        std::get<ReserveFailure>(directory.ReserveChildNode(Selection(inputSmall), 1025, 4096, now)),
+        ReserveFailure::kNotFound
+    );
+    EXPECT_EQ(
+        std::get<ReserveFailure>(directory.ReserveChildNode(Selection(inputSmall), 1, 0, now)),
+        ReserveFailure::kNotFound
+    );
+}
+
 TEST(WorkerReleaseDirectory, WithdrawalAndSameUuidReappearanceKeepTheOutstandingSlot)
 {
     NodeDirectory directory(std::chrono::seconds(10));

@@ -476,6 +476,7 @@ std::variant<TaskStreamContract, TaskReport> TaskInvocationClient::OpenChildStre
             (child.operation.pluginId != selection.release.pluginId || child.operation.operation != selection.operation
             ) ||
             !IsValidUuid(selected.plugin_instance_id()) || selected.remaining_timeout() == 0 ||
+            selected.max_result_size() == 0 || selected.max_result_size() > child.request.maxResultSize ||
             startedAt + std::chrono::milliseconds(selected.remaining_timeout()) > child.request.deadline) {
             return rejected(
                 ExecutionCode::kTransportFailure, "子调用握手缺少有效输出选择或扩大了期限",
@@ -484,6 +485,7 @@ std::variant<TaskStreamContract, TaskReport> TaskInvocationClient::OpenChildStre
         }
         TaskStreamContract contract;
         contract.request = std::move(child.request);
+        contract.request.maxResultSize = static_cast<std::size_t>(selected.max_result_size());
         // 返回的剩余期限必须扣除本次本跳耗时，不能刷新为新的执行窗口。
         contract.request.deadline =
             std::min(contract.request.deadline, startedAt + std::chrono::milliseconds(selected.remaining_timeout()));

@@ -713,3 +713,7 @@ Platform、插件进程和运维脚本必须整套使用当前 RPC v11 和 HTTP 
 跨进程剩余期限由本地绝对 deadline 计算。FetchTaskStream 和 ClaimExecution 只发送任务、插件实例、节点实例引用，
 节点从已有记录读取合同与期限。ConfirmTaskBinding 仍向控制端确认首次绑定有效性；授权响应丢失查询原任务状态，
 不重新授权或发布。输入编码由自身发布的操作定义确定；跨插件调用的远端编码仍由 SelectedOperation 返回。
+
+子任务结果上限为接收上限、控制端父任务预算和实际预留实例操作上限的最小值；
+接收上限来自父预算与本地集合固定容量，不使用瞬时空闲字节改变任务合同。
+首次 SelectedOperation 返回最终 max_result_size，绑定后不允许再缩小或扩大。

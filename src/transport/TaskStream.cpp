@@ -175,7 +175,9 @@ public:
         const auto& child = std::get<TaskStreamChildRequest>(*value);
         auto request = bound.request;
         request.deadline = child.request.deadline;
+        request.maxResultSize = child.request.maxResultSize;
         if (!SameRequest(child.request, request) || bound.request.deadline > child.request.deadline ||
+            bound.request.maxResultSize > child.request.maxResultSize ||
             (child.operation.pluginId != bound.selection.release.pluginId ||
              child.operation.operation != bound.selection.operation)) {
             return false;
@@ -1465,11 +1467,13 @@ std::shared_ptr<TaskStream::Session> TaskStream::InvokeOwned(
             if (selected) {
                 const auto inputEncoding = protocol::v11::ReadPayloadEncoding(selected->input_encoding());
                 const auto outputEncoding = protocol::v11::ReadPayloadEncoding(selected->output_encoding());
-                if (!inputEncoding || !outputEncoding) {
-                    session->FailHandshake("子调用握手未确认有效编码");
+                if (!inputEncoding || !outputEncoding || selected->max_result_size() == 0 ||
+                    selected->max_result_size() > contract.Request().maxResultSize) {
+                    session->FailHandshake("子调用握手编码无效或结果预算扩大");
                     return;
                 }
                 bound.request = contract.Request();
+                bound.request.maxResultSize = static_cast<std::size_t>(selected->max_result_size());
                 bound.request.deadline =
                     std::min(bound.request.deadline, startedAt + std::chrono::milliseconds(remaining));
                 bound.selection = {
